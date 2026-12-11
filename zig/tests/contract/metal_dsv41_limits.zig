@@ -6,9 +6,9 @@ const sources = @import("kernel_sources");
 const limits = @import("contract").limits;
 const Launch = @import("metal_limits.zig").Launch;
 
-/// The tensor-unit prompt expert kernels: built only with tensor units, and the loader has no M1/M2 library.
+/// The tensor-unit prompt expert kernels and the opt-in EXL3 TensorOps prefill: tensor units only, no M1/M2 library.
 pub fn tensorOnly(name: []const u8) bool {
-    return std.mem.startsWith(u8, name, "dsv41 xmma units ");
+    return std.mem.startsWith(u8, name, "dsv41 xmma units ") or std.mem.startsWith(u8, name, "dsv41 exl3 tensorops ");
 }
 
 /// The dsv41 launch's sources, or null when the name belongs to another family.
@@ -136,6 +136,14 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
     if (std.mem.startsWith(u8, d.name, "dsv41 exl3 rows ")) {
         if (!assemble) return @as(Launch, undefined);
         return .{ .decl = d, .function = fun, .here = sources.core_exl3_rows, .pre_m5 = sources.core_exl3_rows };
+    }
+    if (std.mem.startsWith(u8, d.name, "dsv41 exl3 tensorops moe ")) {
+        if (!assemble) return @as(Launch, undefined);
+        return .{ .decl = d, .function = fun, .here = sources.core_exl3_tensorops_moe, .pre_m5 = "" };
+    }
+    if (std.mem.startsWith(u8, d.name, "dsv41 exl3 tensorops ")) {
+        if (!assemble) return @as(Launch, undefined);
+        return .{ .decl = d, .function = fun, .here = sources.core_exl3_tensorops_dense, .pre_m5 = "" };
     }
     if (std.mem.startsWith(u8, d.name, "dsv41 exl3 ")) {
         if (!assemble) return @as(Launch, undefined);

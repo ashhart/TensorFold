@@ -1,14 +1,17 @@
-//! DeepSeek-V4.1 EXL3 Metal lane: exact TwoSum kernels and pure Metal 3.2 fast indirect MoE + epilogues.
+//! EXL3 Metal lane: exact TwoSum kernels, fast indirect MoE and the opt-in TensorOps prefill.
 const std = @import("std");
 const mtl = @import("metal");
 const Config = @import("dsv41").config.Config;
 const x3 = @import("exl3_proj").exl3_projection;
 pub const x3_fast = @import("exl3_proj").exl3_fast;
+pub const x3_to = @import("exl3_proj").exl3_tensorops;
+pub const x3_to_moe = @import("exl3_proj").exl3_tensorops_moe;
 const xe = @import("experts_exl3.zig");
 const glue = @import("glue.zig");
 
 const Ref = glue.Ref;
 pub const Matrix = x3.Matrix;
+pub const ExpertTables = xe.Tables;
 
 /// Rows a launch takes on the exact lane: 1-256 rows bit-equal per row (32 and up use tf_exl3_matmul_prefill).
 pub const max_rows = 256;
@@ -25,6 +28,8 @@ pub const LoadOptions = struct {
     moe128: ?bool = null,
     /// TF_EXL3_ROW_SPLIT_K: K slices for the opt-in Split-K Compensated TwoSum; 0 keeps the default.
     split_k: u32 = 0,
+    /// TF_EXL3_PREFILL_TENSOROPS: eligible dense and routed-MoE launches take the tensor-unit path (default off).
+    prefill_tensorops: bool = false,
 };
 
 pub const Pipes = struct {
@@ -32,6 +37,8 @@ pub const Pipes = struct {
     gate_up: x3.gate_up.Pipelines,
     experts: xe.Pipelines,
     fast: ?x3_fast.Pipelines = null,
+    tensorops: ?x3_to.Pipelines = null,
+    tensorops_moe: ?x3_to_moe.Pipelines = null,
 
     pub fn load(device: mtl.Device) !Pipes {
         return loadWith(device, .{});
@@ -54,14 +61,26 @@ pub const Pipes = struct {
         errdefer pair.deinit();
         var ex_p = try xe.Pipelines.load(device);
         errdefer ex_p.deinit();
+        var to: ?x3_to.Pipelines = if (opts.prefill_tensorops and device.tensorUnits())
+            try x3_to.Pipelines.load(device)
+        else
+            null;
+        errdefer if (to) |*tp| tp.deinit();
+        var tom: ?x3_to_moe.Pipelines = if (opts.prefill_tensorops and device.tensorUnits())
+            try x3_to_moe.Pipelines.load(device)
+        else
+            null;
+        errdefer if (tom) |*tp| tp.deinit();
         const fp: ?x3_fast.Pipelines = if (opts.fast_moe)
             try x3_fast.Pipelines.loadWith(device, .{ .moe128 = opts.moe128 })
         else
             null;
-        return .{ .proj = rows, .gate_up = pair, .experts = ex_p, .fast = fp };
+        return .{ .proj = rows, .gate_up = pair, .experts = ex_p, .fast = fp, .tensorops = to, .tensorops_moe = tom };
     }
 
     pub fn deinit(p: *Pipes) void {
+        if (p.tensorops_moe) |*tp| tp.deinit();
+        if (p.tensorops) |*tp| tp.deinit();
         if (p.fast) |*fp| fp.deinit();
         p.proj.deinit();
         p.gate_up.deinit();
@@ -160,6 +179,9 @@ fn chunkRows(k: usize, n: usize, rows: u32, scratch_bytes: usize) !u32 {
 /// x [rows][k] bf16 through `m` into y [rows][n] (bf16 or fp32); `scratch` holds one launch.
 pub fn proj(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out: Ref, rows: u32, f32_out: bool, scratch: Ref) !void {
     if (rows == 0) return;
+    if (p.tensorops) |*to| {
+        if (try x3_to.encodeDense(to, e, m, view(in), view(out), .{ .count = rows, .x_stride = m.k, .y_stride = m.n, .output = if (f32_out) .f32 else .bf16 })) return;
+    }
     const ob: usize = if (f32_out) 4 else 2;
     const step = try chunkRows(m.k, m.n, rows, scratch.buf.length() -| scratch.off);
     var r: u32 = 0;
@@ -172,6 +194,17 @@ pub fn proj(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out: Ref
 
 /// The shared expert's w1 and w3 on x [rows][k], its clamped SwiGLU into y and that SwiGLU's act_quant into yq.
 pub fn gateUp(p: *const Pipes, e: mtl.ComputeEncoder, w1: Matrix, w3: Matrix, in: Ref, y: Ref, yq: Ref, rows: u32, limit: f32, scratch: Ref) !void {
+    if (p.tensorops) |*to| {
+        if (p.tensorops_moe) |*moe| {
+            const rs: x3.Rows = .{ .count = rows, .x_stride = w1.k, .y_stride = w1.n };
+            if (rows >= 16 and x3_to.supports(w1, rows, rs) and x3_to.supports(w3, rows, rs)) {
+                _ = try x3_to.encodeDense(to, e, w1, view(in), view(y), rs);
+                _ = try x3_to.encodeDense(to, e, w3, view(in), view(yq), rs);
+                x3_to_moe.encodeSwigluActq(moe, e, view(y), view(yq), view(y), view(yq), rows, @intCast(w1.n), limit);
+                return;
+            }
+        }
+    }
     var r: u32 = 0;
     while (r < rows) : (r += max_rows) {
         const n = @min(max_rows, rows - r);
@@ -186,6 +219,57 @@ pub fn experts(p: *const Pipes, e: mtl.ComputeEncoder, in: Ref, t: xe.Tables, r:
     try xe.check(c, t);
     xe.up(&p.experts, e, cast(in), t, r, cast(act), cast(scratch), c, limit);
     xe.down(&p.experts, e, cast(act), t, r, cast(out), cast(scratch), c);
+}
+
+/// True when the loaded MoE tensor path can take this call; its descriptors must hold the five served widths.
+pub fn canTensorOpsMoE(p: *const Pipes, t: xe.Tables, hidden: u32, expert_width: u32, topk: u32, rows: u32) bool {
+    if (p.tensorops_moe == null or t.count == 0 or t.count > x3_to_moe.max_experts) return false;
+    if (!x3_to_moe.descriptorsSupported(.{ .buffer = t.gate.buf, .offset = t.gate.off }, t.count)) return false;
+    if (!x3_to_moe.descriptorsSupported(.{ .buffer = t.up.buf, .offset = t.up.off }, t.count)) return false;
+    if (!x3_to_moe.descriptorsSupported(.{ .buffer = t.down.buf, .offset = t.down.off }, t.count)) return false;
+    return x3_to_moe.supports(.{ .rows = rows, .experts = t.count, .picks = topk, .hidden = hidden, .width = expert_width, .limit = 10.0 });
+}
+
+/// Count a loaded MoE lane's call that stayed on the exact kernels.
+pub fn noteMoeFallback() void {
+    x3_to_moe.noteFallback();
+}
+
+/// Routed MoE through the plan and five TensorOps buckets, then the fused act_quant and combine.
+pub fn expertsTensorOps(
+    p: *const Pipes,
+    e: mtl.ComputeEncoder,
+    in: Ref,
+    t: xe.Tables,
+    picks: Ref,
+    wts: Ref,
+    shared_down: Ref,
+    out: Ref,
+    act: Ref,
+    eout: Ref,
+    rows: u32,
+    hidden: u32,
+    expert_width: u32,
+    topk: u32,
+    limit: f32,
+    has_shared: bool,
+) !bool {
+    const moe = if (p.tensorops_moe) |*m| m else {
+        x3_to_moe.noteFallback();
+        return false;
+    };
+    const gate_desc = x3.View{ .buffer = t.gate.buf, .offset = t.gate.off };
+    const up_desc = x3.View{ .buffer = t.up.buf, .offset = t.up.off };
+    const down_desc = x3.View{ .buffer = t.down.buf, .offset = t.down.off };
+    return x3_to_moe.encodeMoE(moe, e, gate_desc, up_desc, down_desc, view(picks), view(wts), view(shared_down), view(in), view(act), view(eout), view(out), .{
+        .rows = rows,
+        .experts = t.count,
+        .picks = topk,
+        .hidden = hidden,
+        .width = expert_width,
+        .limit = limit,
+        .has_shared = has_shared,
+    });
 }
 
 /// Fast Metal 3.2 routed MoE (chip-aware W=8/moe128) with fused rot_swiglu_prerotate and rot_combine.
@@ -317,6 +401,7 @@ test "an EXL3 config's scratch holds its widest launch and the release's takes n
 
 test "EXL3 scratch caps the vocab head and exact experts at 16 rows" {
     const c: Config = .{};
+    try std.testing.expectEqual(false, (LoadOptions{}).prefill_tensorops);
     const bytes = try scratchBytes(&c);
     try std.testing.expectEqual(@as(usize, 34_209_792), bytes);
     try std.testing.expect(bytes < 40 * 1024 * 1024);
