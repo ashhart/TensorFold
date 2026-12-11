@@ -212,8 +212,8 @@ pub const Launcher = struct {
     /// The prompt tile keeps main's sums and needs the edge pass after it: dot2 here ignores a zero's sign.
     pub const edge_pass = if (caps.Caps.of(kernels.arch)) |c| !c.dot2_signed_zero else true;
 
-    /// Which kernels a run takes where two give the same bits; every one defaults on.
-    pub const Choices = struct { fuse: bool = true, wide: bool = true, products: affine.Choices = .{} };
+    /// Which kernels a run takes where two give the same bits, plus opt-in non-exact paths (default off).
+    pub const Choices = struct { fuse: bool = true, wide: bool = true, idx_wmma: bool = false, products: affine.Choices = .{} };
 
     /// Loads the code objects on the current device and resolves every kernel the launchers use.
     pub fn load(r: *const runtime.Runtime, choices: Choices, images: [kernels.group_count][]align(8) const u8) Error!Launcher {
@@ -382,7 +382,7 @@ pub const Launcher = struct {
         const fnx_mod = l.mods[@backingInt(kernels.Group.flashnext)];
         l.fnx = try flashnext.Fns.load(fnx_mod);
         l.fnx_tree = try flashnext_tree.Fns.load(fnx_mod);
-        l.fnx_tree.has_wmma = chip.matrix != .none and choices.products.matrix != .off;
+        l.fnx_tree.has_wmma = choices.idx_wmma and chip.matrix != .none and choices.products.matrix != .off;
         return l;
     }
 

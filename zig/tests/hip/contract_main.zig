@@ -154,7 +154,7 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     }
     var s = try hip.Stream.init(&r);
     defer s.deinit();
-    var l = try hip.Launcher.load(&r, .{ .products = .{ .gfx12 = true } }, hip.kernels.images);
+    var l = try hip.Launcher.load(&r, .{ .idx_wmma = true, .products = .{ .gfx12 = true } }, hip.kernels.images);
     defer l.unload();
     var ctl = try hip.Module.load(&r, &controls.bytes);
     defer ctl.unload();
@@ -431,8 +431,11 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     for (&idx_scores, std.enums.values(idx_k.Fault)) |*x, fault| x.* = .init(a, &r, s, &l, fault);
     defer for (&idx_scores) |*x| x.deinit();
     for (&idx_scores) |*x| try kernels.append(a, x.kernel());
-    var idx_scores_wmma: [2]idx_k.IdxScores = undefined;
-    for (&idx_scores_wmma, std.enums.values(idx_k.Fault)) |*x, fault| x.* = .initMode(a, &r, s, &l, .wmma_bf16, fault);
+    var idx_scores_wmma: [4]idx_k.IdxScores = undefined;
+    idx_scores_wmma[0] = .initMode(a, &r, s, &l, .wmma_bf16, .none);
+    idx_scores_wmma[1] = .initMode(a, &r, s, &l, .wmma_bf16, .one_head_short);
+    idx_scores_wmma[2] = .initMode(a, &r, s, &l, .wmma_bf16_tree, .none);
+    idx_scores_wmma[3] = .initMode(a, &r, s, &l, .wmma_bf16_tree, .one_head_short);
     defer for (&idx_scores_wmma) |*x| x.deinit();
     if (matrix or wmma12) for (&idx_scores_wmma) |*x| try kernels.append(a, x.kernel());
     var skews: [skew_k.cases.len]skew_k.Skew = undefined;

@@ -48,8 +48,26 @@ __device__ __forceinline__ unsigned fn_pack_bf16(unsigned lo, unsigned hi) {
     return (a >> 16) | (b & 0xffff0000u);
 }
 
-__device__ __forceinline__ float fn_bf16_u16(unsigned short bits) {
-    return __uint_as_float(static_cast<unsigned>(bits) << 16);
+__device__ __forceinline__ fn_f32x8 fn_wmma_score_4heads(const unsigned short* qs, const fn_wmma_frag (&kf)[8],
+                                                         int rows, int rl, int rh) {
+    constexpr int kHeads = 4;
+    constexpr int kDims = 128;
+    const fn_wmma_frag zero_bf = {};
+    const fn_f32x8 zero_f = {0, 0, 0, 0, 0, 0, 0, 0};
+    fn_f32x8 total = zero_f;
+#pragma unroll
+    for (int h = 0; h < kHeads; ++h) {
+        fn_f32x8 dot = zero_f;
+#pragma unroll
+        for (int ks_i = 0; ks_i < 8; ++ks_i) {
+            const fn_wmma_frag af = (rl < rows) ? fn_wmma_load(qs + (rl * kHeads + h) * kDims, ks_i * 16, rh)
+                                                : zero_bf;
+            dot = fn_wmma_mma(af, kf[ks_i], dot);
+        }
+#pragma unroll
+        for (int i = 0; i < 8; ++i) total[i] += fmaxf(dot[i], 0.f);
+    }
+    return total;
 }
 
 #endif  // TF_DEVICE_WMMA_GFX11 || TF_DEVICE_WMMA_GFX12
@@ -206,14 +224,14 @@ tf_fn_idx_scores_small_wmma_bf16(const float* q, const void* pooled_v, const voi
     const auto* pooled = static_cast<const unsigned short*>(pooled_v);
     const int base_b = row_pooled_v != nullptr ? (pos0_ptr[0] / ratio) : blocks;
     const float inv_norm = 1.f / sqrtf(static_cast<float>(kDims));
+    const fn_wmma_frag zero_bf = {};
 
-    // Fast path: all 16 blocks of this wave come from shared `pooled` (99.99% of waves).
-    if (row_pooled_v == nullptr || b0 + 15 < base_b) {
+    // Score every shared `pooled` block (< base_b) in this wave with the exact same WMMA order in plain and tree mode.
+    if (b0 < base_b) {
         const int b = b0 + rl;
-        const fn_wmma_frag zero_bf = {};
-        const fn_f32x8 zero_f = {0, 0, 0, 0, 0, 0, 0, 0};
+        const bool is_shared = b < blocks && b < max_comp && b < base_b;
         fn_wmma_frag kf[8];
-        if (b < blocks && b < max_comp) {
+        if (is_shared) {
 #pragma unroll
             for (int ks_i = 0; ks_i < 8; ++ks_i) {
                 kf[ks_i] = fn_wmma_load(pooled + static_cast<long long>(b) * kDims, ks_i * 16, rh);
@@ -222,20 +240,8 @@ tf_fn_idx_scores_small_wmma_bf16(const float* q, const void* pooled_v, const voi
 #pragma unroll
             for (int ks_i = 0; ks_i < 8; ++ks_i) kf[ks_i] = zero_bf;
         }
-        fn_f32x8 total = zero_f;
-#pragma unroll
-        for (int h = 0; h < kHeads; ++h) {
-            fn_f32x8 dot = zero_f;
-#pragma unroll
-            for (int ks_i = 0; ks_i < 8; ++ks_i) {
-                const fn_wmma_frag af = (rl < rows) ? fn_wmma_load(qs + (rl * kHeads + h) * kDims, ks_i * 16, rh)
-                                                    : zero_bf;
-                dot = fn_wmma_mma(af, kf[ks_i], dot);
-            }
-#pragma unroll
-            for (int i = 0; i < 8; ++i) total[i] += fmaxf(dot[i], 0.f);
-        }
-        if (b < blocks && b < max_comp) {
+        const fn_f32x8 total = fn_wmma_score_4heads(qs, kf, rows, rl, rh);
+        if (is_shared) {
 #pragma unroll
             for (int i = 0; i < 8; ++i) {
                 const int r = fn_wmma_row(i, rh);
@@ -244,44 +250,37 @@ tf_fn_idx_scores_small_wmma_bf16(const float* q, const void* pooled_v, const voi
                 }
             }
         }
-        return;
     }
+    if (row_pooled_v == nullptr || b0 + 15 < base_b) return;
 
-    // Tree tail wave (at most one wave at the end of cache): handle shared blocks and per-row `row_pooled` blocks.
+    // Tree tail: score each per-row `row_pooled` block (>= base_b) on the WMMA diagonal (row == col == rl) so every
+    // block uses the exact same 8-step WMMA reduction order as plain decode.
     const auto* row_pooled = static_cast<const unsigned short*>(row_pooled_v);
-    for (int bi = 0; bi < 16; ++bi) {
-        const int b = b0 + bi;
-        if (b >= blocks || b >= max_comp) break;
-        const bool shared = b < base_b;
+    const int b_start = max(b0, base_b);
+    const int b_end = min(b0 + 16, min(blocks, max_comp));
+    for (int b = b_start; b < b_end; ++b) {
         const int eb = b - base_b;
-        if (!shared && eb >= extra_blocks) continue;
-        float skey[4];
-        if (shared) {
+        if (eb >= extra_blocks) break;
+        const bool row_live = rl < rows && complete[rl] > top && b < complete[rl];
+        fn_wmma_frag kf[8];
+        if (row_live) {
+            const long long rslot = static_cast<long long>(rl) * extra_blocks + eb;
 #pragma unroll
-            for (int j = 0; j < 4; ++j) {
-                skey[j] = fn_bf16_u16(pooled[static_cast<long long>(b) * kDims + lane + 32 * j]);
+            for (int ks_i = 0; ks_i < 8; ++ks_i) {
+                kf[ks_i] = fn_wmma_load(row_pooled + rslot * kDims, ks_i * 16, rh);
             }
-        }
-        for (int r = 0; r < rows; ++r) {
-            if (complete[r] <= top || b >= complete[r]) continue;
-            if (!shared) {
-                const long long rslot = static_cast<long long>(r) * extra_blocks + eb;
+        } else {
 #pragma unroll
-                for (int j = 0; j < 4; ++j) {
-                    skey[j] = fn_bf16_u16(row_pooled[rslot * kDims + lane + 32 * j]);
+            for (int ks_i = 0; ks_i < 8; ++ks_i) kf[ks_i] = zero_bf;
+        }
+        const fn_f32x8 total = fn_wmma_score_4heads(qs, kf, rows, rl, rh);
+        if (row_live) {
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                if (fn_wmma_row(i, rh) == rl) {
+                    scores[static_cast<long long>(rl) * stride + b] = total[i] * inv_norm;
                 }
             }
-            float total = 0.f;
-            for (int h = 0; h < kHeads; ++h) {
-                const unsigned short* qh = qs + (r * kHeads + h) * kDims;
-                float dot = 0.f;
-#pragma unroll
-                for (int j = 0; j < 4; ++j) dot += fn_bf16_u16(qh[lane + 32 * j]) * skey[j];
-#pragma unroll
-                for (int mask = 16; mask > 0; mask >>= 1) dot += __shfl_xor(dot, mask, 32);
-                total += fmaxf(dot, 0.f);
-            }
-            if (lane == 0) scores[static_cast<long long>(r) * stride + b] = total * inv_norm;
         }
     }
 #else

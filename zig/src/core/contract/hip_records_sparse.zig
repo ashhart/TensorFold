@@ -55,9 +55,9 @@ pub const records = [_]Record{
         },
         .usage = .{
             .{ .vgprs = 0, .served = false },
-            .{ .vgprs = 124, .sgprs = 32, .lds = 16384, .private = 0, .bound = 128, .wave = 32 },
-            .{ .vgprs = 124, .sgprs = 32, .lds = 16384, .private = 0, .bound = 128, .wave = 32 },
-            .{ .vgprs = 73, .sgprs = 32, .lds = 16384, .private = 0, .bound = 128, .wave = 32 },
+            .{ .vgprs = 131, .sgprs = 29, .lds = 16384, .private = 0, .bound = 128, .wave = 32 },
+            .{ .vgprs = 131, .sgprs = 29, .lds = 16384, .private = 0, .bound = 128, .wave = 32 },
+            .{ .vgprs = 81, .sgprs = 29, .lds = 16384, .private = 0, .bound = 128, .wave = 32 },
         },
     },
     sparseLanes("8", "f16", 64, 152, 152, .{ 60, 60, 59, 60 }, 5728),
