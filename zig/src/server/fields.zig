@@ -238,11 +238,16 @@ pub fn thinkingFields(cx: *Cx, body: Value, levels: []const []const u8) errors.R
     if (kw_object and !has_enable) if (thinkingSwitch(if (kwargs) |k| k.get("thinking") else null)) |sw| {
         enable = .{ .bool = sw };
     };
-    // DeepSeek's own API (and GLM's and Kimi's) switches thinking with a top-level ``thinking``; the kwargs win.
-    const top: ?bool = if (enable == null) thinkingSwitch(body.get("thinking")) else null;
+    // DeepSeek/GLM/Kimi switch with top-level ``thinking``; OpenRouter/Hermes use ``reasoning: {enabled, effort}``.
+    const reasoning = if (body.get("reasoning")) |r| (if (r == .object) r else null) else null;
+    const reason_on: ?bool = if (reasoning) |r| (if (r.get("enabled")) |on| (if (on == .bool) on.bool else null) else null) else null;
+    const top: ?bool = if (enable == null) thinkingSwitch(body.get("thinking")) orelse reason_on else null;
     var effort = body.field("reasoning_effort");
     if (effort == null and kw_object) if (kwargs) |k| {
         effort = k.field("reasoning_effort");
+    };
+    if (effort == null) if (reasoning) |r| {
+        effort = r.field("effort");
     };
     if (effort) |e| {
         if (e != .string or !isEffort(e.string)) return cx.refuse("reasoning_effort must be none, minimal, low, medium, high, xhigh or max");
