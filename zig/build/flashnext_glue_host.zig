@@ -29,7 +29,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, fa
     const loop_graphs = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "loop graphs:", "loop late:", "loop open:", "window graph", "graph tail:", "rank graphs:" } }));
     b.step("test-flashnext-loop-graphs-host", "--loop-adapter at two passes: graph keys with the extra passes' Keep and scratch, the slots' pending-row logs, open under host allocation failure, without a GPU").dependOn(&loop_graphs.step);
     all.dependOn(&loop_graphs.step);
-    b.step("test-flashnext-mtp-prefill-host", "Lean MTP prefill cache bytes, poisoned outputs and eager pieces without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{"Flash Next MTP lean prefill:"} })).step);
+    b.step("test-flashnext-mtp-prefill-host", "Lean MTP prefill cache bytes, poisoned outputs, eager pieces and each shape's default without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{"Flash Next MTP lean prefill:"} })).step);
     const routed = b.step("test-flashnext-routed-plan-host", "One-rank routed plans exclude the shared placeholder with identical launch descriptors");
     routed.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{"CUDA routed plan:"} })).step);
     all.dependOn(routed);
