@@ -159,7 +159,7 @@ fn shaderBundle() q35v.engine.ShaderBundle {
         .norm = .{ .norm_bf16 = &q35s.norm_bf16, .add_bf16 = &q35s.add_bf16, .add_preserve_bf16 = &q35s.add_preserve_bf16, .swiglu_bf16 = &q35s.swiglu_bf16, .norm_f32 = &q35s.norm_f32, .norm_f32_in = &q35s.norm_f32_in, .norm_bf16_in = &q35s.norm_bf16_in, .add_f32 = &q35s.add_f32, .add_wide_bf16 = &q35s.add_wide_bf16, .add_bf16_f32 = &q35s.add_bf16_f32, .swiglu_f32 = &q35s.swiglu_f32 },
         .attention = .{ .rope_bf16 = &q35s.rope_bf16, .sdpa_rows_bf16 = &q35s.sdpa_rows_bf16, .gate_bf16 = &q35s.gate_bf16, .rope_f32 = &q35s.rope_f32, .rope_f32_kcache = &q35s.rope_f32_kcache, .sdpa_rows_f32q = &q35s.sdpa_rows_f32q, .gate_f32 = &q35s.gate_f32 },
         .gdn = .{ .conv_dw1d_bf16 = &q35s.conv_dw1d_bf16, .gdn_conv_decode_bf16 = &q35s.gdn_conv_decode_bf16, .gdn_split_bf16 = &q35s.gdn_split_bf16, .prefill_recur_bf16 = &q35s.prefill_recur_bf16, .gated_delta_decode_bf16 = &q35s.gated_delta_decode_bf16, .fast_norm_gated_bf16 = &q35s.fast_norm_gated_bf16, .copy_u16 = &q35s.copy_u16, .conv_dw1d_f32 = &q35s.conv_dw1d_f32, .gdn_split_f32 = &q35s.gdn_split_f32, .prefill_recur_f32 = &q35s.prefill_recur_f32, .fast_norm_gated_f32 = &q35s.fast_norm_gated_f32, .copy_u32 = &q35s.gdn_copy_u32 },
-        .greedy = .{ .finite_logits = &q35s.finite_logits, .finite_logits_sg = &q35s.finite_logits_sg, .argreduce_chunk = &q35s.argreduce_chunk, .argreduce_combine = &q35s.argreduce_combine },
+        .greedy = .{ .finite_logits = &q35s.finite_logits, .finite_logits_sg = vk.greedy.bundleScan(&q35s.finite_logits_sg, vk.greedy.scanOptInProcess()), .argreduce_chunk = &q35s.argreduce_chunk, .argreduce_combine = &q35s.argreduce_combine },
     };
 }
 

@@ -133,7 +133,7 @@ fn bundle() fam.engine.ShaderBundle {
         },
         .greedy = .{
             .finite_logits = &sh.finite_logits,
-            .finite_logits_sg = &sh.finite_logits_sg,
+            .finite_logits_sg = @import("vulkan").greedy.bundleScan(&sh.finite_logits_sg, @import("vulkan").greedy.scanOptInProcess()),
             .argreduce_chunk = &sh.argreduce_chunk,
             .argreduce_combine = &sh.argreduce_combine,
         },

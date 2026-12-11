@@ -239,6 +239,7 @@ pub fn serverModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
     const native_engines = b.createModule(.{ .root_source_file = b.path("zig/src/native/vulkan.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{
         .{ .name = "engine_api", .module = engine_api },
         .{ .name = "lanes", .module = lanes },
+        .{ .name = "vulkan", .module = vulkan },
         .{ .name = "qwen35_vulkan", .module = qwen35_vulkan },
         .{ .name = "qwen35_shaders", .module = qwen35_shaders },
     } });
