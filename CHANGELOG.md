@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 on CUDA: host-only groundwork for an opt-in paged KV cache (page layout and paged plan, with tests); nothing in serving uses it yet and default behaviour is unchanged.
+
 - Intel XPU Flash Next: opt-in `XPU_PLE_ASYNC=1` overlaps host PLE staging with GPU work through two double-buffered slabs (off by default) (#7482). Thanks to @tolewis.
 
 - Hexagon Gemma 4 E4B: layer 0 query and key RoPE are checked byte for byte against an ordered binary32 reference (#7474). Thanks to @tgerighty.
