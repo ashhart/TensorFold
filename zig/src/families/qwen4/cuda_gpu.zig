@@ -48,10 +48,9 @@ pub fn Gpu(comptime C: type) type {
         ple_readahead: bool = true,
         rope: ?C.DeviceBuffer = null,
         pack_columns: ?C.Function = null,
-        wide_x: ?C.DeviceBuffer = null, // the wide projection tiles' regrouped input, one pass on the inference stream at a time
+        wide_x: ?C.DeviceBuffer = null, // Reusable input scratch.
         split_sums: ?C.DeviceBuffer = null, // the split projection tiles' group sums, one row slice at a time, in the same custody
-        /// Regrouped copies of the matrices that prompt-wide passes project on the wide tiles, by weight address: made at
-        /// a matrix's first such pass (regroupedFor) and kept until drop, while the device has room for them.
+        /// Cache regrouped weights by device address.
         regrouped: std.AutoHashMapUnmanaged(usize, C.DeviceBuffer) = .empty,
         regrouped_a: ?std.mem.Allocator = null,
         regrouped_full: bool = false,
@@ -214,8 +213,7 @@ pub fn Gpu(comptime C: type) type {
             const width = @max(c.hidden * c.streams, c.valueWidth());
             return .{ rows * width * 2, core.weight_only.splitSumsBytes(width) };
         }
-        /// The regrouped copy of `w` for a prompt-wide pass on the wide tiles, made on the matrix's first such pass: one
-        /// allocation and one queued launch. Null for other passes and once the device has no room for another copy.
+        /// Regroup each matrix on its first wide pass.
         fn regroupedFor(g: *Self, w: *const Model.Matrix, p: core.weight_only.Params) !?*const C.DeviceBuffer {
             const k = &g.projection.?;
             if (@as(usize, @intCast(p.rows)) <= @import("native_admission.zig").serving_window or !k.hasWide4()) return null;
@@ -254,7 +252,7 @@ pub fn Gpu(comptime C: type) type {
             }
             try g.projection.?.encode(g.backend.stream, p, try view(Projection.View, &x), raw(Projection.View, &w.weight), raw(Projection.View, &w.scales), raw(Projection.View, &w.biases), try view(Projection.View, &y));
         }
-        /// One launch copies a pass's projection `y` into its columns of the packed rows; false leaves the caller's row copies.
+        /// Copy all projected columns in one launch or fall back to row copies.
         pub fn packColumns(g: *Self, y: Tensor, out: Tensor, col: usize) !bool {
             if (!g.projection.?.fast_enabled) return false;
             const f = g.pack_columns orelse return false;

@@ -22,11 +22,11 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
             "tf_qwen4_fast_f16_k512_m1", "tf_qwen4_fast_f16_k512_m2", "tf_qwen4_fast_f16_k512_m4", "tf_qwen4_fast_f16_k512_m8", "tf_qwen4_fast_f16_k512_m16",
             "tf_qwen4_fast_f16_k256_m1", "tf_qwen4_fast_f16_k256_m2", "tf_qwen4_fast_f16_k256_m4", "tf_qwen4_fast_f16_k256_m8", "tf_qwen4_fast_f16_k256_m16",
         };
-        /// The wide prompt tiles: x's regrouping, then a BF16 and an F16 tile for each of wo.wide_tile_rows; production only.
+        /// Input permutation followed by one BF16 and one F16 kernel per wide tile.
         pub const wide_names = [_][:0]const u8{ "tf_qwen4_wide_permute", "tf_qwen4_wide_bf16_r32", "tf_qwen4_wide_f16_r32", "tf_qwen4_wide_bf16_r24", "tf_qwen4_wide_f16_r24" };
-        /// The wide tiles over regrouped weights: a BF16 and an F16 tile for each of wo.wide4_tile_rows; production only.
+        /// BF16 and F16 wide tiles for regrouped weights.
         pub const wide4_names = [_][:0]const u8{ "tf_qwen4_wide4_bf16_r16", "tf_qwen4_wide4_f16_r16", "tf_qwen4_wide4_bf16_r8", "tf_qwen4_wide4_f16_r8" };
-        /// The split prompt tiles for matrices of few outputs: the BF16 and the F16 tile, then the in-order finish; production only.
+        /// Split BF16 and F16 kernels followed by the ordered sum.
         pub const split_names = [_][:0]const u8{ "tf_qwen4_split_bf16_r16", "tf_qwen4_split_f16_r16", "tf_qwen4_split_finish" };
         const control_suffixes = [_][:0]const u8{ "", "_bad_nan", "_bad_repeat", "_bad_tail", "_bad_sums" };
         pub const fast_names = blk: {
@@ -145,7 +145,7 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
                 }
                 return k.testEncode(stream, p, x, w, s, b, out, .production, 0);
             }
-            /// The current context's device for wo.widePlan: its multiprocessors and the fewest blocks one holds of any tile.
+            /// Use the lowest occupancy across the available tile kernels.
             fn wideDevice(d: *const cuda.Driver, tiles: []const cuda.Function) !wo.WideDevice {
                 var device: cuda.abi.Device = 0;
                 try d.check(d.api.cuCtxGetDevice(&device), "cuCtxGetDevice");
@@ -167,8 +167,7 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
                 const range = w.range(k.module.d) catch return false;
                 return wo.widePlan(p, range, k.wide_device) != null;
             }
-            /// Queues the regrouping of matrix `w` into `to` (wo.regroupedBytes) for the wide tiles over regrouped weights:
-            /// encodeWide may take `to` once the stream has run it. False when the matrix has no such tile.
+            /// Regroup matrix w into the caller's buffer for wide tiles.
             pub fn encodeRegroup(k: *const Kernels, stream: cuda.Stream, p: wo.Params, w: View, to: View) !bool {
                 if (!k.hasWide4()) return false;
                 if (stream.d != k.module.d) return error.WeightOnlyContext;
@@ -191,9 +190,7 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
             pub fn hasSplit(k: *const Kernels) bool {
                 return k.hasWide() and k.split_count == split_names.len;
             }
-            /// A BF16 or F16 pass of few outputs on the split tiles: x regrouped into `permuted`, every 64-element group's
-            /// sums into `sums`, then added in order. Both are the caller's scratch on this stream, free again once the
-            /// stream has run the finish. False when the pass has no split tile and encodeWide or encode must run.
+            /// Project narrow outputs by independent groups, then reduce in order.
             pub fn encodeSplit(k: *const Kernels, stream: cuda.Stream, p: wo.Params, x: View, w: View, s: View, b: View, out: View, permuted: View, sums: View) !bool {
                 if (!k.hasSplit()) return false;
                 if (stream.d != k.module.d) return error.WeightOnlyContext;
@@ -209,7 +206,7 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
                         if (xp.len >= wide.permuted_bytes and (xp.address & 15) == 0) return false;
                     }
                 }
-                // Row slices, one after another on the stream through the same scratch: each slice's sums stay in cache.
+                // Reuse the same scratch for consecutive slices on this stream.
                 const per = wo.splitSliceRows(p);
                 const widest = wo.splitSlice(p, per);
                 if (xp.len < widest.permuted_bytes or (xp.address & 15) != 0 or gs.len < widest.sums_bytes or (gs.address & 3) != 0) return false;
@@ -252,9 +249,7 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
                 }
                 return true;
             }
-            /// A BF16 or F16 pass on the wide tiles, x regrouped first into `permuted`: the caller's scratch on this
-            /// stream, free again once the stream has run the tile. False when the pass has no wide tile and encode must run.
-            /// `regrouped` is the matrix's copy from encodeRegroup, if it has one: its tiles run the same operations faster.
+            /// Queue a wide projection or return false for the standard path.
             pub fn encodeWide(k: *const Kernels, stream: cuda.Stream, p: wo.Params, x: View, w: View, s: View, b: View, out: View, permuted: View, regrouped: ?View) !bool {
                 if (!k.hasWide()) return false;
                 if (stream.d != k.module.d) return error.WeightOnlyContext;
