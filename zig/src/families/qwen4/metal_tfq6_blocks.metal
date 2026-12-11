@@ -22,16 +22,23 @@ inline uint tfq6_block_expert(const device int* picks, constant Tfq6Blocks& p, u
     return e < p.experts ? e : TFQ6_BLOCK_NONE;
 }
 
-// One tile row's 16 weights; an expert has one rate, so the switch is uniform over a threadgroup.
-#define TFQ6_BLOCK_RATE(R) case R: tfq6_decode_lane8<R>(tile, r2, lane, w0, w1); tfq6_decode_lane8<R>(tile, r2, ushort(lane + 1u), w2, w3); break;
-inline void tfq6_block_decode(const device uint* tile, uint r2, ushort lane, thread char4& w0, thread char4& w1, thread char4& w2, thread char4& w3) {
-    switch (r2) {
-        TFQ6_BLOCK_RATE(3u) TFQ6_BLOCK_RATE(4u) TFQ6_BLOCK_RATE(5u) TFQ6_BLOCK_RATE(6u) TFQ6_BLOCK_RATE(7u) TFQ6_BLOCK_RATE(8u) TFQ6_BLOCK_RATE(9u) TFQ6_BLOCK_RATE(10u) TFQ6_BLOCK_RATE(11u) TFQ6_BLOCK_RATE(12u)
-        default:
-            tfq6_decode_lane8<0u>(tile, r2, lane, w0, w1);
-            tfq6_decode_lane8<0u>(tile, r2, ushort(lane + 1u), w2, w3);
+// A thread's 128-weight dot per unit: rate fixed for the loop, activations from threadgroup memory, same products.
+template <uint R>
+inline void tfq6_block_dot_rows(const device uint* W_rb, ulong blk, uint tw, uint r2, uint sg, uint r,
+                                const threadgroup float4* xs, uint nb, thread float* acc) {
+    TFQ6_UNROLL for (uint tc8 = 0u; tc8 < 8u; ++tc8) {
+        const device uint* tile = W_rb + blk + ulong(8u * tc8 + sg) * ulong(tw);
+        char4 w0, w1, w2, w3;
+        tfq6_decode_lane8<R>(tile, r2, ushort(2u * r), w0, w1);
+        tfq6_decode_lane8<R>(tile, r2, ushort(2u * r + 1u), w2, w3);
+        for (uint m = 0u; m < nb; ++m) {
+            const threadgroup float4* xp = xs + m * 32u + 4u * tc8;
+            acc[m] = tfq6_fma8_exact(w0, w1, xp[0], xp[1], acc[m]);
+            acc[m] = tfq6_fma8_exact(w2, w3, xp[2], xp[3], acc[m]);
+        }
     }
 }
+#define TFQ6_BLOCK_DOT_RATE(R) case R: tfq6_block_dot_rows<R>(W_rb, blk, tw, r2, sg, r, &xs[0][0], nb, acc); break;
 
 // FWHT-128 and tfq6_moe_fill_sm_a8's int8 quantization of a row, as FP32; groups (k / 128, units * projections) of 32.
 [[max_total_threads_per_threadgroup(32)]]
@@ -131,15 +138,15 @@ kernel void tfq6_block_dot(
         unit[m] = m < nb ? (bucketed ? bucket_slots[first + m] : first + m) : 0u;
         acc[m] = 0.0f;
     }
-    TFQ6_UNROLL for (uint tc8 = 0u; tc8 < 8u; ++tc8) {
-        const device uint* tile = W_rb + blk + ulong(8u * tc8 + sg) * ulong(tw);
-        char4 w0, w1, w2, w3;
-        tfq6_block_decode(tile, r2, ushort(2u * r), w0, w1, w2, w3);
-        for (uint m = 0u; m < nb; ++m) {
-            const device float4* xp = XQ + ((ulong(unit[m] * projs + proj) * k + bc * 128u) >> 2) + 4u * tc8;
-            acc[m] = tfq6_fma8_exact(w0, w1, xp[0], xp[1], acc[m]);
-            acc[m] = tfq6_fma8_exact(w2, w3, xp[2], xp[3], acc[m]);
-        }
+    // Every unit's 128 activations once a threadgroup (nb and the units are uniform over it).
+    threadgroup float4 xs[TFQ6_MOE_TILE_BM][32];
+    if (tid < 32u)
+        for (uint m = 0u; m < nb; ++m) xs[m][tid] = XQ[((ulong(unit[m] * projs + proj) * k + bc * 128u) >> 2) + tid];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    switch (r2) {
+        TFQ6_BLOCK_DOT_RATE(3u) TFQ6_BLOCK_DOT_RATE(4u) TFQ6_BLOCK_DOT_RATE(5u) TFQ6_BLOCK_DOT_RATE(6u) TFQ6_BLOCK_DOT_RATE(7u)
+        TFQ6_BLOCK_DOT_RATE(8u) TFQ6_BLOCK_DOT_RATE(9u) TFQ6_BLOCK_DOT_RATE(10u) TFQ6_BLOCK_DOT_RATE(11u) TFQ6_BLOCK_DOT_RATE(12u)
+        default: tfq6_block_dot_rows<0u>(W_rb, blk, tw, r2, sg, r, &xs[0][0], nb, acc);
     }
     for (uint m = 0u; m < nb; ++m)
         DOT[(ulong(unit[m] * projs + proj) * n + rb * 128u + sg * 16u + r) * n_bc + bc] = acc[m];
