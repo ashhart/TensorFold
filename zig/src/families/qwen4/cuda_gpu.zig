@@ -83,6 +83,9 @@ pub fn Gpu(comptime C: type) type {
             if (c.ple_count > 0) out.lexical = try Ple.load(b.driver, images.ple, c);
             return out;
         }
+        pub fn tfq5ScratchBytes(c: *const cfg.Config, rows: usize) !usize {
+            return Routed.scratchBytes(c, rows);
+        }
         pub fn loadExperts(g: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: usize, p: *cfg.Problem) !void {
             if (Routed == void) return error.Qwen4RoutedLayer;
             g.experts = try Routed.load(a, io, dir, g, rows, p);
