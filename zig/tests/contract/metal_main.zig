@@ -91,6 +91,7 @@ pub fn main(init: std.process.Init) !u8 {
     std.debug.print("tf-kernel-contract on {s} (applegpu_g{d}, tensor units {}), seed 0x{x}\n", .{ device.name(), device.generation(), tensor, o.seed });
     if (o.repro) {
         try @import("metal_repro.zig").affineInf(a, device, queue);
+        try @import("metal_tfq5_moe_checks.zig").reproActInClamp(a, device, queue, o.seed);
         return 0;
     }
     if (o.gates) try @import("metal_delta_slots.zig").run(a, device, queue, o.only, o.seed);
@@ -554,6 +555,8 @@ pub fn main(init: std.process.Init) !u8 {
     var zonos3: @import("metal_zonos3.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer zonos3.deinit();
     try zonos3.collect(o.only);
+    const mlx_tf_tfq5_moe = try @import("metal_tfq5_moe.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer mlx_tf_tfq5_moe.destroy();
     try @import("metal_selection.zig").validate(o.only, kernels.items);
     var t: g.Tally = .{};
     const t0 = std.Io.Clock.awake.now(init.io);
@@ -569,6 +572,7 @@ pub fn main(init: std.process.Init) !u8 {
         if (try sn_mhc.invariance(o.seed) != 0) return 1;
         if (wanted(o, "sensenova")) try sn_lin.rowCountInvariant();
         try inkling2_suites.slidingZeroUlp(o.seed, o.only);
+        try @import("metal_tfq5_moe_checks.zig").gates(mlx_tf_tfq5_moe, o.seed);
         try @import("metal_gemma4_fuse_rows.zig").gates(a, device, queue, o.only, o.seed, &t);
     }
     const t1 = std.Io.Clock.awake.now(init.io);

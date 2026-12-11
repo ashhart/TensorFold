@@ -396,7 +396,7 @@ kernel void tfq5_moe_down_rmsnorm_sum_bf16(
         if (sg == 0u) {
             float total_sq = simd_sum(sq_part);
             if (lane == 0u) {
-                tg_inv_rms[0] = rsqrt(total_sq / float(H) + P.eps);
+                tg_inv_rms[0] = precise::rsqrt(total_sq / float(H) + P.eps);
             }
         }
         threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
