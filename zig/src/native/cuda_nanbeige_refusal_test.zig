@@ -43,3 +43,13 @@ test "Nanbeige4.3-3B on CUDA: loop, drafter, rank, cache-format and prompt-preci
     o.mtp_drafts = 2;
     try t.expectStringStartsWith(why(o), "--mtp-drafts");
 }
+
+test "Nanbeige4.3-3B on CUDA: planning refuses --context past 8192 by name, before any device or open" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var problem: []const u8 = "";
+    const asked: api.Open = .{ .dir = "absent", .model_type = F.model_type, .context = 16384 };
+    const got = try @import("cuda_plan.zig").resolve(F, arena.allocator(), std.testing.io, asked, &problem);
+    try std.testing.expect(got == null);
+    try std.testing.expectEqualStrings("--context 16384 exceeds this model's 8192-token window", problem);
+}
