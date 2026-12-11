@@ -22,3 +22,7 @@ test "flashnext exl3 tp commands: each is advertised, selected by its exact name
         try std.testing.expect(std.meta.stringToEnum(Command, other) == null);
     try std.testing.expect(std.mem.indexOf(u8, @embedFile("main.zig"), "@import(\"flashnext_exl3_tp_commands.zig\").run(gpu, cmd, rest)") != null);
 }
+
+test {
+    _ = @import("flashnext_exl3/tp/flashnext_exl3_tpe_gate.zig");
+}
