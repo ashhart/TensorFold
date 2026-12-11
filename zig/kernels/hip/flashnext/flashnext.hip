@@ -3,6 +3,7 @@
 #include "streams.hpp"
 #include "ngram.hpp"
 #include "indexer.hpp"
+#include "indexer_wmma.hpp"
 #include "sparse.hpp"
 #include "sparse_lanes.hpp"
 #include "tree.hpp"

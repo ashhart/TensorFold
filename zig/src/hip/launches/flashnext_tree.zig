@@ -65,6 +65,9 @@ pub const Fns = struct {
     ple_conv_tree: Function,
     idx_pool_tree: Function,
     idx_scores_tree: Function,
+    idx_scores_wmma_bf16: Function,
+    idx_scores_small_wmma_bf16: Function,
+    has_wmma: bool = false,
     sparse_parts_tree: [3]Function,
     sparse_lanes_tree: [3][2]Function,
     conv_split_tree: Function,
@@ -80,6 +83,8 @@ pub const Fns = struct {
             .ple_conv_tree = try m.function("tf_fn_ple_conv_tree"),
             .idx_pool_tree = try m.function("tf_fn_idx_pool_tree"),
             .idx_scores_tree = try m.function("tf_fn_idx_scores_tree"),
+            .idx_scores_wmma_bf16 = try m.function("tf_fn_idx_scores_wmma_bf16"),
+            .idx_scores_small_wmma_bf16 = try m.function("tf_fn_idx_scores_small_wmma_bf16"),
             .sparse_parts_tree = .{
                 try m.function("tf_fn_sparse_parts6_tree"),
                 try m.function("tf_fn_sparse_parts8_tree"),
@@ -197,6 +202,69 @@ pub fn idxScoresTree(
     var a: Args = .{};
     inline for (.{ ad(q), ad(pooled), ad(row_pooled), ad(pos0_ptr), ad(complete), ad(scores), kind, rows, heads, dims, blocks, stride, top, ratio, extra_blocks }) |v| try a.add(v);
     try l.go(l.fnx_tree.idx_scores_tree, dim(cdiv(blocks, 8), cdiv(rows, 8), 1), dim(threads, 1, 1), 0, s, &a);
+}
+
+/// BF16-rounded `q` indexer block scores: dispatches WMMA on gfx11/gfx12 when eligible, else fp32 reference.
+pub fn idxScoresBf16(
+    l: *const Launcher,
+    q: CF,
+    pooled: C,
+    complete: CI,
+    scores: F,
+    kind: c_int,
+    rows: c_int,
+    heads: c_int,
+    dims: c_int,
+    blocks: c_int,
+    stride: i64,
+    top: c_int,
+    s: S,
+) Error!void {
+    if (blocks == 0 or rows == 0) return;
+    if (l.fuse and l.fnx_tree.has_wmma and kind == 2 and dims == 128 and heads == 4 and rows > 0 and
+        ((ad(q) | ad(pooled)) & 15) == 0)
+    {
+        if (rows <= 16) {
+            var a: Args = .{};
+            inline for (.{ ad(q), ad(pooled), @as(u64, 0), @as(u64, 0), ad(complete), ad(scores), rows, blocks, stride, top, @as(c_int, 1), @as(c_int, 0) }) |v| try a.add(v);
+            return l.go(l.fnx_tree.idx_scores_small_wmma_bf16, dim(cdiv(blocks, 64), 1, 1), dim(128, 1, 1), 0, s, &a);
+        }
+        var a: Args = .{};
+        inline for (.{ ad(q), ad(pooled), ad(complete), ad(scores), rows, blocks, stride, top }) |v| try a.add(v);
+        return l.go(l.fnx_tree.idx_scores_wmma_bf16, dim(cdiv(blocks, 64), cdiv(rows, 64), 1), dim(256, 1, 1), 0, s, &a);
+    }
+    return l.fn_idx_scores(q, pooled, complete, scores, kind, rows, heads, dims, blocks, stride, top, s);
+}
+
+/// BF16-rounded `q` tree-decode indexer block scores: dispatches WMMA small-row path on gfx11/gfx12 when eligible.
+pub fn idxScoresTreeBf16(
+    l: *const Launcher,
+    q: CF,
+    pooled: C,
+    row_pooled: C,
+    pos0_ptr: CI,
+    complete: CI,
+    scores: F,
+    kind: c_int,
+    rows: c_int,
+    heads: c_int,
+    dims: c_int,
+    blocks: c_int,
+    stride: i64,
+    top: c_int,
+    ratio: c_int,
+    extra_blocks: c_int,
+    s: S,
+) Error!void {
+    if (blocks == 0 or rows == 0) return;
+    if (l.fuse and l.fnx_tree.has_wmma and kind == 2 and dims == 128 and heads == 4 and rows > 0 and rows <= 16 and
+        ratio > 0 and ((ad(q) | ad(pooled)) & 15) == 0 and (row_pooled == null or (ad(row_pooled) & 15) == 0))
+    {
+        var a: Args = .{};
+        inline for (.{ ad(q), ad(pooled), ad(row_pooled), ad(pos0_ptr), ad(complete), ad(scores), rows, blocks, stride, top, ratio, extra_blocks }) |v| try a.add(v);
+        return l.go(l.fnx_tree.idx_scores_small_wmma_bf16, dim(cdiv(blocks, 64), 1, 1), dim(128, 1, 1), 0, s, &a);
+    }
+    return idxScoresTree(l, q, pooled, row_pooled, pos0_ptr, complete, scores, kind, rows, heads, dims, blocks, stride, top, ratio, extra_blocks, s);
 }
 
 fn sparseBucket(heads: c_int, kv_heads: c_int) usize {
