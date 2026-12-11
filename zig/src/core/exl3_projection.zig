@@ -217,6 +217,7 @@ pub const Pipelines = struct {
                 prefill = null;
             }
         }
+        errdefer if (prefill) |pf| pf.deinit();
         var route32 = mtl.Pipeline.init(device, lib, "tf_exl3_matmul_route32", false) catch null;
         if (route32) |p| {
             if (p.simdWidth() != 32 or p.maxThreads() < 32) {
@@ -224,6 +225,7 @@ pub const Pipelines = struct {
                 route32 = null;
             }
         }
+        errdefer if (route32) |r| r.deinit();
         const row_split = optionalPipe(device, lib, "tf_exl3_matmul_row_split", 32);
         errdefer if (row_split) |x| x.deinit();
         const row_split_mul1 = optionalPipe(device, lib, "tf_exl3_matmul_row_split_mul1", 32);
@@ -231,9 +233,16 @@ pub const Pipelines = struct {
         const row_reduce = optionalPipe(device, lib, "tf_exl3_matmul_row_reduce", 32);
         errdefer if (row_reduce) |x| x.deinit();
         const split_on = opts.split_k > 1 and row_split != null and row_reduce != null;
-        const row_walk = if (split_on) optionalPipe(device, lib, "tf_exl3_matmul_row_walk", 64) else null;
+        var row_walk: ?mtl.Pipeline = null;
+        var row_walk_mul1: ?mtl.Pipeline = null;
+        if (split_on) {
+            if (mtl.Library.fromSourceNoLog(device, sources.core_exl3_walk, mtl.CompileOptions.mlx())) |walk_lib| {
+                defer walk_lib.deinit();
+                row_walk = optionalPipe(device, walk_lib, "tf_exl3_matmul_row_walk", 64);
+                row_walk_mul1 = optionalPipe(device, walk_lib, "tf_exl3_matmul_row_walk_mul1", 64);
+            } else |_| {}
+        }
         errdefer if (row_walk) |x| x.deinit();
-        const row_walk_mul1 = if (split_on) optionalPipe(device, lib, "tf_exl3_matmul_row_walk_mul1", 64) else null;
         errdefer if (row_walk_mul1) |x| x.deinit();
         const lut = try device.buffer(3 * 65536 * @sizeOf(f16), mtl.ResourceOptions.shared);
         errdefer lut.deinit();
