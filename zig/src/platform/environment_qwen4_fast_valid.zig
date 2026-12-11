@@ -1,4 +1,4 @@
-//! Valid-value rows for TF_QWEN4_FAST_PROJ and TF_QWEN4_FUSED_ARGMAX, kept outside environment_valid_cases.zig.
+//! Valid-value rows for Qwen4's fast-path switches and TF_WO_SPLIT, kept outside environment_valid_cases.zig.
 pub fn cases(comptime Case: type) []const Case {
     return &.{
         .{ .name = "TF_QWEN4_FAST_PROJ", .raw = "0", .n = 0 },
@@ -9,5 +9,7 @@ pub fn cases(comptime Case: type) []const Case {
         .{ .name = "TF_QWEN4_Q8_BACKBONE", .raw = "1", .n = 1 },
         .{ .name = "TF_QWEN4_TFP6_TIGHT_TILES", .raw = "0", .n = 0 },
         .{ .name = "TF_QWEN4_TFP6_TIGHT_TILES", .raw = "1", .n = 1 },
+        .{ .name = "TF_WO_SPLIT", .raw = "0", .n = 0 },
+        .{ .name = "TF_WO_SPLIT", .raw = "1", .n = 1 },
     };
 }
