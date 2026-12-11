@@ -5,6 +5,7 @@ const c = @import("contract").spec;
 pub const llama = @import("src/families/llama/llama.zig");
 pub const qwen27 = @import("src/families/qwen27/qwen27.zig");
 pub const row_projection = @import("src/core/row_projection.zig");
+pub const frags = @import("src/core/frags.zig");
 pub const affine_mm = @import("src/core/affine_mm.zig");
 pub const lane_projection = @import("src/core/lane_projection.zig");
 
@@ -80,4 +81,8 @@ test "Metal family contract: Qwen27 suite frees allocated precision fixtures onc
     try std.testing.expectEqual(@as(usize, 0), mtl.made);
     try std.testing.expectEqual(@as(usize, 0), mtl.libraries);
     try std.testing.expectEqual(@as(usize, 0), mtl.pipes);
+}
+
+comptime {
+    _ = @import("tests/contract/metal_affine_host_test.zig");
 }

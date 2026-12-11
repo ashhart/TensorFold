@@ -291,6 +291,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TENSORFOLD_WEB_NO_PROMPT` | release, tool, test | other |
 | `TENSORFOLD_WIRE` | release, tool, test | other |
 | `TENSORFOLD_XPU_MTP` | tool, test | other |
+| `TF_AFFINE_6BIT_SHIFTED` | release, tool, test | other |
 | `TF_ANE_COLUMNS` | release, tool, test | other |
 | `TF_ATTENTION_PV_FP32` | release, tool, test | other |
 | `TF_BF16_MATVEC_OUTPUTS` | release, tool, test | other |

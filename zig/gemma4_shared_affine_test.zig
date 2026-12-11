@@ -106,8 +106,8 @@ test "landed Metal source bytes are pinned without shader compilation" {
     {
         var hash: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(ks.core_affine_mm, &hash, .{});
-        // GLM's opt-in nonfinite groups go to the header's epilogue; Hy4's experts and SiLU stay behind caller defines
-        try std.testing.expectEqualStrings("a2116fd1a30b2de885aa159c56a3e4d3bae663d38b66c2c7162761a1fe6a4395", &std.fmt.bytesToHex(hash, .lower));
+        // GLM nonfinite groups use header epilogue; Hy4 experts, SiLU and 6-bit shifted unpack stay behind defines
+        try std.testing.expectEqualStrings("2666a3f2bf7a0cec642606c19f234f21041f8a6d2f19113ec3aa7fd79ca04a8f", &std.fmt.bytesToHex(hash, .lower));
     }
     {
         var hash: [32]u8 = undefined;
@@ -244,4 +244,45 @@ test "split-plane regBlock5 and regBlock6 match every coordinate's 5- and 6-bit 
         const hi2 = (o6[256 + 4 * ln + (w >> 1)] >> @intCast(16 * (j >> 2) + 8 * (w & 1) + 2 * (j & 3))) & 3;
         try std.testing.expectEqual(want, lo4 | (hi2 << 4));
     };
+}
+
+fn count(text: []const u8, needle: []const u8) usize {
+    return std.mem.count(u8, text, needle);
+}
+test "shared affine 6-bit shifted unpack: off unless TF_AFFINE_6BIT_SHIFTED=1, and only a 6-bit source takes it" {
+    const a = std.testing.allocator;
+    for ([_]?[]const u8{ null, "", "0" }) |raw| try std.testing.expect(!(try am.shift6Setting(raw)));
+    try std.testing.expect(try am.shift6Setting("1"));
+    for ([_][]const u8{ "2", "-1", "true", "on", "1x" }) |raw| try std.testing.expectError(error.InvalidEnvironment, am.shift6Setting(raw));
+    const define = "#define TF_SHIFT6 1\n";
+    for ([_]u8{ 2, 3, 4, 5, 6, 8 }) |bits| for ([_]u16{ 32, 64, 128 }) |group| for ([_]bool{ false, true }) |tensor| {
+        // null reads the process: this test runs with the variable unset, the default every server starts with
+        for ([_]?bool{ null, try am.shift6Setting(null), try am.shift6Setting("0"), try am.shift6Setting("1") }, 0..) |choice, i| {
+            const text = try am.source(.{ .tensor = tensor }, a, .{ .bits = bits, .group = group, .shift6 = choice });
+            defer a.free(text);
+            try std.testing.expectEqual(@as(usize, if (bits == 6 and i == 3) 1 else 0), count(text, define));
+            // the kernel text: the offset and both unpackers (codes a row, codes a column) sit behind the define
+            try std.testing.expectEqual(@as(usize, 1), count(text, "#ifndef TF_SHIFT6\n#define TF_SHIFT6 0"));
+            try std.testing.expectEqual(@as(usize, 1), count(text, "OFF = (TF_BITS == 4 || (TF_BITS == 6 && TF_SHIFT6)) ? 128.0f : 0.0f;"));
+            try std.testing.expectEqual(@as(usize, 2), count(text, "#elif TF_BITS == 6 && TF_SHIFT6\n"));
+            try std.testing.expectEqual(@as(usize, 0), count(text, "#elif TF_BITS == 6\n"));
+        }
+    };
+}
+fn bf16(bits: u16) f32 {
+    return @bitCast(@as(u32, bits) << 16);
+}
+test "shared affine 6-bit shifted unpack: the codes are exact, and the bias compensation still loses a small bias" {
+    // every 6-bit code ORed into 0x4300 is bf16(128 + q) exactly: the unpack itself is not the loss
+    for (0..64) |q| try std.testing.expectEqual(@as(f32, @floatFromInt(128 + q)), bf16(0x4300 | @as(u16, @intCast(q))));
+    // a group of 64 codes 0, scale 1, bias 2^-20, x = [1, 0, ...]: fp32 formulas of the two epilogues
+    const s: f32 = 1;
+    const b: f32 = bf16(0x3580); // 2^-20
+    try std.testing.expectEqual(@as(f32, 0x1p-20), b);
+    const sum_x: f32 = 1;
+    const plain = s * (0 * sum_x) + b * sum_x;
+    const shifted = s * (128 * sum_x) + (b - 128 * s) * sum_x;
+    try std.testing.expectEqual(@as(f32, 0x1p-20), plain);
+    try std.testing.expectEqual(@as(f32, 0), shifted);
+    try std.testing.expectEqual(@as(f32, -128), b - 128 * s);
 }

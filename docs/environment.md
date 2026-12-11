@@ -26,6 +26,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `GLM_EP_TRACE` | Presence only. GLM-5.3-Flash on Metal, paired ranks: traces the expert-parallel link. |
 | `GLM_WINDOWS` | Presence only. GLM-5.3-Flash on Metal: logs the decode windows' rows and picks. |
 | `GLM_NO_WARMUP` | Presence only. GLM-5.3-Flash on Metal: skips the load-time warmup prefill. |
+| `TF_AFFINE_6BIT_SHIFTED` | Metal, every family that uses the shared affine product: exactly `0` or `1`; default `0` keeps the 6-bit unpack and arithmetic as before. `1` unpacks 6-bit codes as `128 + q` without branches and subtracts `128 x scale` from the bias; a bias much smaller than `128 x scale` is rounded away, so replies can differ |
 | `TF_CACHE_EVICT` | `main` (default) or `decayed_resume`. The opt-in gives recently resumed RAM snapshots bounded recency credit, within the same cache budget. It changes victim choice, not stored state or token arithmetic. Paged stores keep their own policy. Blank keeps `main`; other values are refused at server startup. |
 | `TENSORFOLD_VIDEO_TOKENS` | Nonnegative whole video-token budget; default 16384; stored as an unsigned 64-bit count |
 | `TENSORFOLD_MAX_PDF_PAGES` | Whole count 1 through 4294967295, capped by `--vision-max-images`; default min(16, image limit) |
