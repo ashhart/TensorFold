@@ -178,6 +178,8 @@ fn dump(label: []const u8) void {
     std.debug.print("\n", .{});
 }
 fn gpu() !ze.Gpu {
+    // The fake Level Zero table loads libc.so.6; std.DynLib does not build on Windows.
+    if (builtin.os.tag != .linux or builtin.cpu.arch != .x86_64) return error.SkipZigTest;
     var g: ze.Gpu = .{ .lib = try std.DynLib.open("libc.so.6"), .api = undefined, .driver = null, .device = null, .context = null, .props = undefined };
     g.api.zeMemAllocHost = hostAlloc;
     g.api.zeMemAllocDevice = deviceAlloc;
