@@ -6,12 +6,14 @@ const controls = @import("hip_controls");
 const Rig = @import("contract_rig.zig").Rig;
 const Profile = @import("contract_entry.zig").Profile;
 const ref = @import("contract_tfq6_ref.zig");
+const matrix = @import("contract_tfq6_matrix.zig");
+const held = @import("contract_tfq6_held.zig");
 
 const tfq6 = core.tfq6_format;
 const c = core.contract.spec;
 const g = core.contract.gates;
 
-const nan_rule = "every output matches the exact A16/A8 host reference byte for byte (canonical NaN 0x7fc0/0x7fc00000)";
+pub const nan_rule = "every output matches the exact A16/A8 host reference byte for byte (canonical NaN 0x7fc0/0x7fc00000)";
 
 /// The `tfq6` contract entry (contract_families.zig): A16 and A8 gate+up/down (bf16/f32), batched==solo, and controls.
 pub fn run(a: std.mem.Allocator, _: std.Io, profile: Profile) anyerror!g.Tally {
@@ -57,14 +59,26 @@ pub fn run(a: std.mem.Allocator, _: std.Io, profile: Profile) anyerror!g.Tally {
         Case.init(a, &r, s, fns, ctl_down_a8, .down, true, true, true, false, profile),
     };
     defer for (&cases) |*x| x.deinit();
-    var list: [cases.len]g.Kernel = undefined;
-    for (&cases, &list) |*x, *k| k.* = x.kernel();
+    var old_mod = try hip.Module.load(&r, &controls.tfq6_old);
+    defer old_mod.unload();
+    // each scalar A8 symbol by name, bf16 and fp32, aligned and offset weights, then its planted control
+    var scalar: [matrix.symbols.len * 5]Case = undefined;
+    inline for (matrix.symbols, 0..) |sym, i| {
+        const f = @field(fns, sym.name["tf_tfq6_".len..]);
+        const old = try old_mod.function(sym.old);
+        inline for (0..4) |j| scalar[i * 5 + j] = held.case(a, &r, s, fns, f, old, sym, j % 2 == 1, j >= 2, false, profile);
+        scalar[i * 5 + 4] = held.case(a, &r, s, fns, try ctl_mod.function(sym.control), old, sym, false, false, true, profile);
+    }
+    defer for (&scalar) |*x| x.deinit();
+    var list: [cases.len + scalar.len]g.Kernel = undefined;
+    for (&cases, list[0..cases.len]) |*x, *k| k.* = x.kernel();
+    for (&scalar, list[cases.len..]) |*x, *k| k.* = x.kernel();
     var t: g.Tally = .{};
     try g.runAll(a, &list, 0x7466, &t);
     return t;
 }
 
-const Op = enum { gu, down };
+const Op = matrix.Op;
 
 const smoke_shapes = [_]c.Shape{
     .{ .rows = 1, .n = 128, .k = 256 },
@@ -96,7 +110,7 @@ const batched_shapes = [_]c.Shape{
 
 const control_shapes = [_]c.Shape{.{ .rows = 2, .n = 128, .k = 256 }};
 
-fn depthOf(s: c.Shape) usize {
+pub fn depthOf(s: c.Shape) usize {
     return (s.k / 128) + 8;
 }
 
@@ -125,7 +139,7 @@ fn specOf(op: Op, prefers_a8: bool, f32_io: bool, is_ctl: bool, is_batched: bool
     };
 }
 
-const Case = struct {
+pub const Case = struct {
     rig: Rig,
     fns: hip.tfq6.Fns,
     planted: ?hip.Function,
@@ -162,8 +176,14 @@ const Case = struct {
     out_pairs: usize = 0,
     want_bytes: []u8 = &.{},
     msg: [256]u8 = undefined,
+    /// Main's kernel for the symbol: outputs must equal its bytes too, and only its for a control.
+    old: ?hip.Function = null,
+    /// One item over every row, so strips split as the matrix plans; `pad` u32 words before the weights.
+    one_item: bool = false,
+    pad: usize = 0,
+    spec: ?c.Spec = null,
 
-    fn init(a: std.mem.Allocator, r: *const hip.Runtime, s: hip.Stream, fns: hip.tfq6.Fns, planted: ?hip.Function, op: Op, prefers_a8: bool, f32_io: bool, is_ctl: bool, is_batched: bool, profile: Profile) Case {
+    pub fn init(a: std.mem.Allocator, r: *const hip.Runtime, s: hip.Stream, fns: hip.tfq6.Fns, planted: ?hip.Function, op: Op, prefers_a8: bool, f32_io: bool, is_ctl: bool, is_batched: bool, profile: Profile) Case {
         return .{ .rig = .{ .a = a, .r = r, .s = s }, .fns = fns, .planted = planted, .op = op, .prefers_a8 = prefers_a8, .f32_io = f32_io, .is_ctl = is_ctl, .is_batched = is_batched, .profile = profile, .arena = .init(a) };
     }
 
@@ -195,7 +215,7 @@ const Case = struct {
 
     fn kernel(self: *Case) g.Kernel {
         return .{
-            .spec = specOf(self.op, self.prefers_a8, self.f32_io, self.is_ctl, self.is_batched, self.profile),
+            .spec = self.spec orelse specOf(self.op, self.prefers_a8, self.f32_io, self.is_ctl, self.is_batched, self.profile),
             .ctx = self,
             .vt = if (self.is_batched) &vt_rep else &vt_exact,
             .control = if (self.is_ctl) .shapes else null,
@@ -226,7 +246,7 @@ const Case = struct {
         self.rate_d = if (fill == .stress) 7 else if (fused_r9) 9 else if (fused_hi) 10 else if (self.profile == .smoke) smoke_rates[(idx_r + 2) % 3] else @intCast(3 + ((idx_r + 5) % 10));
         self.same_su = if (fused_r9 or fused_hi) true else (seed & 1) == 0;
         self.has_sentinel = self.op == .down and fill == .random and !self.is_ctl and !self.is_batched;
-        const multi_exp = fill == .random and !self.is_ctl and !self.is_batched and s.rows >= 2;
+        const multi_exp = fill == .random and !self.is_ctl and !self.is_batched and !self.one_item and s.rows >= 2;
         self.x_div = if (self.op == .gu and multi_exp) 2 else 1;
         self.act_mode = .swiglu_plain;
         self.param0 = 0;
@@ -283,7 +303,7 @@ const Case = struct {
         const sc_gu: usize = tfq6.matScales(@intCast(inter), @intCast(dims));
         const sc_d: usize = tfq6.matScales(@intCast(dims), @intCast(inter));
 
-        self.words = try a.alloc(u32, n_experts * (wg_n + wu_n + wd_n));
+        self.words = try a.alloc(u32, self.pad + n_experts * (wg_n + wu_n + wd_n));
         for (self.words) |*w| w.* = rng.int(u32);
         self.scales = try a.alloc(u16, n_experts * (sc_gu * 2 + sc_d));
         for (self.scales) |*sc| {
@@ -304,7 +324,7 @@ const Case = struct {
             const mats: []const MatOff = if (self.op == .down) &down_mats else &gu_mats;
             for (mats) |m| {
                 for (0..nbr_s) |br| for (0..nbc_k) |bc| {
-                    const blk = self.words[m.w + (br * nbc_k + bc) * bw ..][0..bw];
+                    const blk = self.words[self.pad + m.w + (br * nbc_k + bc) * bw ..][0..bw];
                     for (0..64) |ti| {
                         @memset(blk[ti * wt ..][0..12], 0);
                         @memset(blk[ti * wt + 12 ..][0..16], 0xFFFFFFFF);
@@ -323,7 +343,7 @@ const Case = struct {
         }
 
         self.metas = try a.alloc(tfq6.ExpertMeta, n_experts);
-        var w_off: u64 = 0;
+        var w_off: u64 = self.pad;
         var s_off: u32 = 0;
         var c_off: u32 = 0;
         const a8_flag: u32 = if (self.prefers_a8) 64 else 0;
@@ -480,8 +500,32 @@ const Case = struct {
         }
     }
 
+    /// Main's kernel on the same inputs into a poisoned scratch: the first byte the output differs from it at.
+    fn oldDiffers(self: *Case, f: hip.Function) !?[]const u8 {
+        const a = self.arena.allocator();
+        const len = self.count() * @as(usize, if (self.f32_io) 4 else 2);
+        const poison = try a.alloc(u8, len);
+        @memset(poison, 0xff);
+        const out = self.dout;
+        const kernel_fn = self.planted;
+        defer self.dout = out;
+        defer self.planted = kernel_fn;
+        self.dout = try self.rig.scratch(len);
+        try self.rig.put(self.dout, poison);
+        self.planted = f;
+        try self.run();
+        const old = try a.dupe(u8, try self.rig.bytes(self.dout, len));
+        const got = try self.rig.outputBytes();
+        const at = std.mem.indexOfDiff(u8, got, old) orelse return null;
+        return std.fmt.bufPrint(&self.msg, "byte {d} is 0x{x:0>2}, main's kernel gives 0x{x:0>2}", .{ at, got[at], old[at] }) catch "bytes differ from main's kernel";
+    }
+
     fn checkHook(ctx: *anyopaque, at: g.Gate) anyerror!?[]const u8 {
         const self: *Case = @ptrCast(@alignCast(ctx));
+        if (self.old) |f| {
+            if (try self.oldDiffers(f)) |why| return why;
+            if (self.is_ctl) return null;
+        }
         const want = try self.expectedBytes();
         const got = try self.rig.outputBytes();
         if (got.len != want.len) return "output byte length mismatch";
