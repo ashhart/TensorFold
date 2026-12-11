@@ -22,6 +22,10 @@ pub const TwoStage = struct {
     misorders: usize = 0,
     overlapped: usize = 0, // completions with another round still in flight
     most: usize = 0, // the most rounds in flight at once
+    seals: std.ArrayList(u64) = .empty, // each round in flight's window bytes at its issue
+    changed: usize = 0, // rounds whose window bytes changed between issue and completion
+    masked: usize = 0, // issued windows with grammar masks
+    trees: usize = 0, // issued windows with tree parents
 
     pub fn init(gpa: std.mem.Allocator) TwoStage {
         return .{ .gpa = gpa, .target = .{ .gpa = gpa } };
@@ -29,6 +33,7 @@ pub const TwoStage = struct {
 
     pub fn deinit(t: *TwoStage) void {
         t.flying.deinit(t.gpa);
+        t.seals.deinit(t.gpa);
         t.log.deinit(t.gpa);
         t.target.deinit();
     }
@@ -168,12 +173,31 @@ pub const TwoStage = struct {
         return t.inner.draft(ptr, requests);
     }
 
+    /// A hash of the windows' rows, parents, positions and masks.
+    fn seal(ws: []const be.Window) u64 {
+        var h = std.hash.Wyhash.init(0);
+        for (ws) |w| {
+            h.update(std.mem.asBytes(&w.pending));
+            h.update(std.mem.asBytes(&w.held));
+            for ([_][]const u8{ std.mem.sliceAsBytes(w.tokens), std.mem.sliceAsBytes(w.parents orelse &.{}), std.mem.sliceAsBytes(w.positions), std.mem.sliceAsBytes(w.masks) }) |b| {
+                h.update(std.mem.asBytes(&b.len));
+                h.update(b);
+            }
+        }
+        return h.final();
+    }
+
     /// The first stage took the round; the rest runs at its completion.
     fn issue(ptr: *anyopaque, ws: []const be.Window) anyerror!void {
         const t = of(ptr);
         if (t.flying.items.len == t.k) t.misorders += 1;
         t.windows(.issue, ws);
         try t.flying.append(t.gpa, ws);
+        try t.seals.append(t.gpa, seal(ws));
+        for (ws) |w| {
+            t.masked += @intFromBool(w.masks.len > 0);
+            t.trees += @intFromBool(w.parents != null);
+        }
         t.most = @max(t.most, t.flying.items.len);
     }
 
@@ -185,6 +209,7 @@ pub const TwoStage = struct {
             return error.NothingInFlight;
         }
         const oldest = t.flying.orderedRemove(0);
+        t.changed += @intFromBool(t.seals.orderedRemove(0) != seal(ws));
         if (oldest.ptr != ws.ptr or oldest.len != ws.len) t.misorders += 1;
         t.overlapped += @intFromBool(t.flying.items.len > 0);
         t.windows(.verify, ws);

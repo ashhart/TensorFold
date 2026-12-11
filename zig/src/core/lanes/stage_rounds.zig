@@ -85,9 +85,18 @@ fn issue(e: *Engine, chosen: []*Stream, comptime ask: anytype) !void {
     const r = (try if (e.cfg.plain_guard) shared_round.open(e, kept, true, ask) else shared_round.open(e, kept, false, ask)) orelse return;
     errdefer shared_round.abort(e);
     fl.round = r;
+    try keepMasks(e.arena.allocator(), &fl.round);
     mark(e, r.windows);
     try e.backend.vtable.verify_issue.?(e.backend.ptr, r.windows);
     st.count += 1;
+}
+
+/// Nonempty masks copied into the flight's arena: a parallel walk's are in job arenas the next group's walk resets.
+fn keepMasks(a: std.mem.Allocator, r: *shared_round.Open) !void {
+    for (r.plans, r.windows) |*p, *w| if (w.masks.len > 0) {
+        w.masks = try a.dupe(u32, w.masks);
+        p.masks = w.masks;
+    };
 }
 
 /// The oldest round's verify finished and the round concluded in its flight's arena (priced only at k = 1).
