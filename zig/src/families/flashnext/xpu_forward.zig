@@ -563,37 +563,7 @@ pub const Runner = struct {
     // Sampling & Logits Readout Helpers (Rank 0)
 
     pub fn rowCandidates(r: *Runner, row: u32, k: usize, v_out: *[64]f32, id_out: *[64]u32) !void {
-        const d0 = &r.devs[0];
-        const a0 = &r.acts[0];
-        try d0.launch(d0.k.topk64_part, .{ .x = 256 }, .{
-            a0.logits_bf16.?, @as(i32, vocab), @as(i32, @intCast(row)), a0.top64_v.?, a0.top64_i.?,
-        });
-        try d0.copy(r.host_topv.ptr, a0.top64_v.?, 256 * 64 * 4);
-        try d0.copy(r.host_topi.ptr, a0.top64_i.?, 256 * 64 * 4);
-        try d0.sync();
-
-        // Merge each of the 256 sorted 64-element runs on CPU in O(256 * k) (< 15 us!)
-        var cursor: [256]usize = @splat(0);
-        const want = @min(k, 64);
-        for (0..want) |out_idx| {
-            var best_v: f32 = -std.math.inf(f32);
-            var best_id: i32 = std.math.maxInt(i32);
-            var best_g: usize = 0;
-            for (0..256) |g| {
-                const c = cursor[g];
-                if (c >= 64) continue;
-                const v = r.host_topv[g * 64 + c];
-                const id = r.host_topi[g * 64 + c];
-                if (v > best_v or (v == best_v and id < best_id)) {
-                    best_v = v;
-                    best_id = id;
-                    best_g = g;
-                }
-            }
-            cursor[best_g] += 1;
-            v_out[out_idx] = best_v;
-            id_out[out_idx] = @intCast(best_id);
-        }
+        return @import("xpu_forward_logits.zig").rowCandidates(r, row, k, v_out, id_out);
     }
 
     pub fn fetchRowLogits(r: *Runner, out: []f32) !void {
