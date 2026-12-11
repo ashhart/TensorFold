@@ -4,6 +4,11 @@ const t = std.testing;
 const cfg = @import("config.zig");
 const fixture = @import("engine_test.zig");
 const E = @import("engine.zig").Engine(fixture.G);
+// Main e2a3e09dda: Windows mapped-file descriptors differ; State and Slot have the same 64-bit shape on all three OSes.
+const main_record = if (@import("builtin").os.tag == .windows)
+    "7ff49b1d1ae8a079f1a73ee80f636eb9d7e4f8de29ae71ec1e0f0399d73a9408"
+else
+    "54283c62243e3e2b592f7a3bdb1d274d2c861d2b489bc905d6346785ce401992";
 const Host = struct {
     sha: std.crypto.hash.sha2.Sha256 = .init(.{}),
     live: usize = 0,
@@ -32,6 +37,13 @@ const Host = struct {
     }
 };
 test "Qwen4 frames: default State and Slot contain no replay metadata" {
+    // Frozen main shape checks also reject a new field that fits in existing padding, including in cross-compiles.
+    comptime {
+        if (@typeInfo(E.State).@"struct".field_names.len != 16 or @sizeOf(E.State) != 66272 or @alignOf(E.State) != 8)
+            @compileError("Qwen4 frames: main State shape changed");
+        if (@typeInfo(E.Slot).@"struct".field_names.len != 7 or @sizeOf(E.Slot) != 66360 or @alignOf(E.Slot) != 8)
+            @compileError("Qwen4 frames: main Slot shape changed");
+    }
     try t.expect(!@hasField(E.State, "replay"));
     try t.expect(!@hasField(E.State, "generation"));
     try t.expect(!@hasField(E.Slot, "replay"));
@@ -63,7 +75,9 @@ test "Qwen4 frames: default constructor matches main host allocations and failur
     try t.expectEqual(@as(usize, 0), b.held);
     const hex = std.fmt.bytesToHex(h.sha.finalResult(), .lower);
     std.debug.print("default constructor State={d} Slot={d} host_calls={d} device_calls={d} record={s}\n", .{ @sizeOf(E.State), @sizeOf(E.Slot), calls, device_calls, hex });
-    try t.expectEqualStrings("54283c62243e3e2b592f7a3bdb1d274d2c861d2b489bc905d6346785ce401992", &hex);
+    try t.expectEqual(@as(usize, 75), calls);
+    try t.expectEqual(@as(usize, 56), device_calls);
+    try t.expectEqualStrings(main_record, &hex);
     for (1..calls + 1) |fail_at| {
         var failing: Host = .{ .fail_at = fail_at };
         var backend: fixture.B = .{};
