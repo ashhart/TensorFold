@@ -1,16 +1,10 @@
-"""Campaign EK parser: summarise ek_cells.py rows, the server logs and GPU samples, and gate token exactness.
-
-  ek_parse.py RUN_DIR [--reference REF_RUN_DIR/rows.jsonl] [--expert-bytes N] [--output RUN_DIR/summary.json]
-
-RUN_DIR holds rows.jsonl (ek_cells.py), index.tsv (one line per cell: label, server, log start/end byte, clock start/end)
-and per-server logs and samples written by ek_matrix.sh. Every number is either measured from those files or labelled
-``computed`` (the per-slot state arithmetic of families/qwen4/state_layout.zig). Exit 1 when any gate pair differs.
-Standard library only.
-"""
+"""Summarise EK evidence; qualification requires a complete valid campaign and all exact comparisons."""
 import argparse
 import json
 import math
 import re
+from ek_stream import row_errors
+from ek_campaign import coverage, peer_evidence
 from pathlib import Path
 
 PROFILE = re.compile(r"\[round-profile\] n=(\d+) rows=(\d+) offers=(\d+) kept=(\d+) held=([\d.]+) fwd=([\d.]+) "
@@ -38,7 +32,7 @@ def stream_stats(r: dict) -> dict:
     out["ttft_s"] = b[0][0] - r["sent"]
     out["gaps_ms"] = [(y[0] - x[0]) * 1e3 for x, y in zip(b, b[1:])]
     if n > 1 and b[-1][0] > b[0][0]:
-        out["decode_tps"] = (n - 1) / (b[-1][0] - b[0][0])
+        out["decode_tps"] = (n - b[0][2]) / (b[-1][0] - b[0][0])
     prompt = (r.get("usage") or {}).get("prompt_tokens")
     prefill = (r.get("runtime") or {}).get("prefill_seconds")
     if isinstance(prompt, int) and isinstance(prefill, (int, float)) and prefill > 0:
@@ -52,7 +46,7 @@ def cell_key(r: dict) -> tuple:
 
 def summarise_cell(rows: list[dict]) -> dict:
     stats = [stream_stats(r) for r in rows]
-    ok = [i for i, (s, r) in enumerate(zip(stats, rows)) if r.get("done") and not r.get("error") and s["decode_tps"]]
+    ok = [i for i, (s, r) in enumerate(zip(stats, rows)) if not row_errors(r) and s["decode_tps"]]
     gaps = [g for s in stats for g in s["gaps_ms"]]
     spec = [r.get("speculative") or {} for r in rows]
     rounds = sum(x.get("rounds") or 0 for x in spec)
@@ -65,9 +59,15 @@ def summarise_cell(rows: list[dict]) -> dict:
            "gap_p50_ms": pct(gaps, 50), "gap_p99_ms": pct(gaps, 99), "gap_max_ms": max(gaps, default=None),
            "draft_rounds": rounds, "drafted": sum(x.get("drafted") or 0 for x in spec), "accepted": accepted,
            "accepted_per_round": accepted / rounds if rounds else None}
-    if ok:
-        span = max(rows[i]["batches"][-1][0] for i in ok) - min(rows[i]["batches"][0][0] for i in ok)
-        out["aggregate_tps"] = sum(stats[i]["tokens"] - 1 for i in ok) / span if span > 0 else None
+    if len(ok) == len(rows) and ok and all(r.get("finished") is not None for r in rows):
+        span = max(r["finished"] for r in rows) - min(r["sent"] for r in rows)
+        out["aggregate_tps"] = sum(s["tokens"] for s in stats) / span if span > 0 else None
+    errors, overlap = peer_evidence(rows)
+    if not rows:
+        errors.append("empty cell")
+    errors += [e for r in rows for e in row_errors(r)]
+    out.update(status="incomplete" if errors else "complete", evidence_errors=errors, decode_overlap_s=overlap,
+               accepted_proposals=accepted)
     return out
 
 
@@ -120,41 +120,43 @@ def gate(rows: list[dict], reference: list[dict] | None = None) -> list[dict]:
     """Every gate pair, the resumed turn, greedy batch rows against solo, and solo against a pinned reference."""
     by = {}
     for r in rows:
-        if r["cell"] == "gate":
-            by[(r["label"], r["prompt"], r.get("sampler"))] = r
+        if r["cell"] == "gate" and r.get("stream", 0) == 0:
+            by[(r["label"], r.get("context"), r["prompt"], r.get("sampler"))] = r
     out = []
 
     def check(what, left, right, ids_left, ids_right):
         if left is None or right is None:
+            present = left or right
+            out.append(dict(check=what, left=(left or {}).get("label"), right=(right or {}).get("label"),
+                            prompt=present["prompt"], sampler=present.get("sampler"), status="missing", first_difference=None))
             return
-        bad = [x for x in (left, right) if x.get("error") or not x.get("done")]
+        bad = [x for x in (left, right) if row_errors(x)]
         diff = first_difference(ids_left, ids_right)
         out.append({"check": what, "left": left["label"], "right": right["label"], "prompt": left["prompt"],
-                    "sampler": left.get("sampler"), "status": "error" if bad else "equal" if diff is None else "differs",
+                    "sampler": left.get("sampler"), "status": "error" if bad or (what != "resumed == fresh" and left.get("prompt_sha256") != right.get("prompt_sha256")) else "equal" if diff is None else "differs",
                     "first_difference": diff})
 
     for a, b, what in PAIRS:
-        for (label, prompt, sampler), left in sorted(by.items()):
-            if label == a:
-                right = by.get((b, prompt, sampler))
-                if right is not None:
-                    check(what, left, right, left["token_ids"], right["token_ids"])
-    for (label, prompt, _), r in sorted(by.items()):
+        for (label, context, prompt, sampler), left in sorted(by.items()):
+            if label == a and (b == "solo-draft" or context == 4096):
+                right = by.get((b, context, prompt, sampler))
+                check(what, left, right, left["token_ids"], (right or {}).get("token_ids", []))
+    for (label, context, prompt, _), r in sorted(by.items()):
         if prompt.startswith("resumed-"):
-            src = by.get((label, r["resumed_from"], "greedy"))
+            src = by.get((label, context, r["resumed_from"], "greedy"))
             if src is not None:
-                half = len(src["token_ids"]) // 2
-                check("resumed == fresh", src, r, src["token_ids"][half:half + len(r["token_ids"])], r["token_ids"])
-    solo = {(r["prompt"], r.get("sampler")): r for r in rows if r["cell"] == "gate" and r["label"] == "solo-plain"}
+                half = src.get("expected_tokens", len(src["token_ids"])) // 2
+                check("resumed == fresh", src, r, src["token_ids"][half:], r["token_ids"])
+    solo = {(r["prompt"], r.get("sampler")): r for r in rows if r["cell"] == "gate" and r["label"] == "solo-plain" and r.get("stream", 0) == 0}
     for r in rows:
         if r["cell"] == "batch" and r.get("sampler") == "greedy" and r.get("draft") == "off":
             ref = solo.get((r["prompt"], "greedy"))
             if ref is not None:
                 check(f"solo == batch B={r['batch']}", ref, r, ref["token_ids"], r["token_ids"])
     for ref in reference or []:
-        mine = by.get((ref["label"], ref["prompt"], ref.get("sampler")))
-        if mine is not None and ref["cell"] == "gate":
-            check("pinned reference", ref, mine, ref["token_ids"], mine["token_ids"])
+        mine = by.get((ref["label"], ref.get("context"), ref["prompt"], ref.get("sampler")))
+        if ref["cell"] == "gate" and ref.get("stream", 0) == 0:
+            check("pinned reference", ref, mine, ref["token_ids"], (mine or {}).get("token_ids", []))
     return out
 
 
@@ -186,12 +188,15 @@ def log_facts(text: str) -> dict:
             "graph_captures": len(GRAPH.findall(text)), "mtp_off": MTP_OFF in text, "resumed_plain": text.count(RESUMED_PLAIN)}
 
 
-def samples(path: Path, start: float, end: float) -> dict:
-    """Peak device and server RSS MiB and PCIe MB moved, from ``epoch,fb_mib,rx_mb_s,tx_mb_s,rss_mib`` lines in [start, end].
+def startup_facts(text):
+    facts = log_facts(text)
+    shown = re.search(r"drafts: ([^;\n\r]+)", text)
+    facts["drafter_in_use"] = shown.group(1).strip() if shown else "copies only" if facts["mtp_off"] else "unknown"
+    return facts
 
-    A field the box does not report (N/A on unified memory) stays None; MB moved integrates each rate over the time
-    since the previous sample, capped at 2 s.
-    """
+
+def samples(path: Path, start: float, end: float) -> dict:
+    """Peak device/RSS MiB and integrated PCIe MB in [start, end]; unavailable counters stay null."""
     out = {"peak_mib": None, "rss_peak_mib": None, "rx_mb": None, "tx_mb": None, "samples": 0}
     if not path.is_file():
         return out
@@ -223,26 +228,62 @@ def samples(path: Path, start: float, end: float) -> dict:
 
 
 def read_index(path: Path) -> list[dict]:
-    keys = ("label", "server", "log_start", "log_end", "clock_start", "clock_end", "batch", "context")
+    keys = ("label", "server", "log_start", "log_end", "clock_start", "clock_end", "batch", "context", "cell_id")
     out = []
     for line in path.read_text().splitlines() if path.is_file() else []:
         parts = line.split("\t")
+        if len(parts) == len(keys) - 1:
+            parts.append("")
         if len(parts) == len(keys):
             out.append(dict(zip(keys, parts)))
     return out
 
 
-def summarise(run: Path, reference: list[dict] | None, expert_bytes: int | None) -> dict:
+def _summarise(run: Path, reference: list[dict] | None, expert_bytes: int | None) -> dict:
     rows = [json.loads(x) for x in (run / "rows.jsonl").read_text().splitlines() if x.strip()]
+    manifest_path = run / "campaign.json"
+    manifest = json.loads(manifest_path.read_text()) if manifest_path.is_file() else None
+    coverage_errors = coverage(manifest, rows)
+    if reference is not None:
+        refs = [r for r in reference if r.get("cell") == "gate" and r.get("stream", 0) == 0]
+        current = {(r.get("label"), r.get("context"), r.get("prompt"), r.get("sampler")) for r in rows
+                   if r.get("cell") == "gate" and r.get("stream", 0) == 0}
+        supplied = {(r.get("label"), r.get("context"), r.get("prompt"), r.get("sampler")) for r in refs}
+        if len(supplied) != len(refs) or not current or current != supplied:
+            coverage_errors.append("required reference coverage is empty, duplicated or differs")
+        reference_cells = {}
+        for r in reference:
+            coverage_errors.extend("reference: " + e for e in row_errors(r))
+            reference_cells.setdefault(r.get("cell_id") or cell_key(r), []).append(r)
+        for rs in reference_cells.values():
+            coverage_errors.extend("reference: " + e for e in peer_evidence(rs)[0])
     groups: dict = {}
     for r in rows:
-        groups.setdefault(cell_key(r), []).append(r)
+        groups.setdefault(r.get("cell_id") or cell_key(r), []).append(r)
     cells = []
     for key, rs in groups.items():
-        label, cell, batch, context, sampler, draft = key
-        c = {"label": label, "cell": cell, "batch": batch, "context": context, "sampler": sampler, "draft": draft}
-        c.update(admit_summary(rs) if cell == "admit" else summarise_cell(rs))
+        cid = rs[0].get("cell_id")
+        label, cell, batch, context, sampler, draft = cell_key(rs[0])
+        c = {"cell_id": cid, "label": label, "cell": cell, "batch": batch, "context": context, "sampler": sampler, "draft": draft}
+        c.update(summarise_cell(rs))
+        if cell == "admit":
+            c.update(admit_summary(rs))
         cells.append(c)
+    server_facts = {}
+    for server in (manifest or {}).get("servers", []):
+        log = run / f"{server['name']}.log"
+        text = log.read_bytes()[:server.get("startup_bytes", 0)].decode(errors="replace") if log.is_file() else ""
+        server_facts[server["name"]] = dict(server, startup=startup_facts(text))
+    for planned in (manifest or {}).get("cells", []):
+        found = next((c for c in cells if c["cell_id"] == planned["id"]), None)
+        if found is None:
+            found = dict(cell_id=planned["id"], cell=planned["mode"], **{k: planned[k] for k in
+                         ("label", "batch", "context", "sampler", "draft")}, **summarise_cell([]))
+            cells.append(found)
+        found.update(server=planned["server"], exit_code=planned.get("exit_code"), planned_status=planned.get("status"),
+                     startup=server_facts.get(planned["server"], {}).get("startup", {}), events=log_facts(""))
+        if planned.get("status") != "complete" or planned.get("exit_code") != 0:
+            found["status"] = "incomplete"
     servers = []
     for ix in read_index(run / "index.tsv"):
         log = run / f"{ix['server']}.log"
@@ -254,16 +295,32 @@ def summarise(run: Path, reference: list[dict] | None, expert_bytes: int | None)
                  "experts": expert_bytes, "kv_and_state": slots,
                  "overhead_and_dense": (mem["peak_mib"] * 2**20 - slots - expert_bytes)
                  if mem["peak_mib"] is not None and expert_bytes is not None else None}
-        servers.append({**ix, **log_facts(data), **mem, "memory_split": split,
+        startup = server_facts.get(ix["server"], {}).get("startup", {})
+        for c in cells:
+            if c["cell_id"] == ix.get("cell_id"):
+                c.update(server=ix["server"], startup=startup, events=log_facts(data))
+        servers.append({**ix, "startup": startup, "events": log_facts(data), **mem, "memory_split": split,
                         "expert_residency": "1.0 by construction on main (every shard uploaded, cuda_tfq6_pack.zig:131)"})
     checks = gate(rows, reference)
     margin = [dict(label=r["label"], **margins(r.get("top_logprobs") or [])) for r in rows if r.get("prompt") == "tool"]
     recall = [{"label": r["label"], "context": r["context"], "found": "4-1-9-3-8" in (r.get("text_tail") or "")}
               for r in rows if str(r.get("prompt", "")).startswith("recall-")]
     missing = sorted(({what for _, _, what in PAIRS} | {"resumed == fresh"}) - {c["check"] for c in checks})
-    return {"schema": 1, "cells": cells, "servers": servers, "gate": checks, "missing_checks": missing,
+    if reference is not None and not any(c["check"] == "pinned reference" for c in checks):
+        coverage_errors.append("required reference contributed no comparisons")
+    complete = not coverage_errors and not missing and bool(checks) and all(c["status"] == "equal" for c in checks)
+    status = "passed" if complete else "incomplete" if coverage_errors or missing else "failed"
+    return {"schema": 2, "status": status, "coverage_errors": coverage_errors, "campaign": manifest, "cells": cells, "servers": list(server_facts.values()), "measurements": servers, "gate": checks, "missing_checks": missing,
             "tool_margin": margin, "recall": recall,
-            "gate_passed": all(c["status"] == "equal" for c in checks) and bool(checks)}
+            "gate_passed": complete}
+
+
+def summarise(run, reference, expert_bytes):
+    try:
+        return _summarise(run, reference, expert_bytes)
+    except (ValueError, TypeError, KeyError, IndexError, OSError) as exc:
+        return dict(schema=2, status="incomplete", gate_passed=False, cells=[], servers=[], gate=[], missing_checks=[],
+                    coverage_errors=["malformed or missing campaign evidence: " + type(exc).__name__])
 
 
 def main(argv=None) -> int:
@@ -279,7 +336,9 @@ def main(argv=None) -> int:
     for c in doc["gate"]:
         if c["status"] != "equal":
             print(f"GATE {c['status']}: {c['check']} {c['left']} vs {c['right']} {c['prompt']} {c['sampler']} {c['first_difference']}")
-    print(f"gate {'passed' if doc['gate_passed'] else 'FAILED'}: {len(doc['gate'])} comparisons, {len(doc['cells'])} cells")
+    print(f"gate {doc['status']}: {len(doc['gate'])} comparisons, {len(doc['cells'])} cells")
+    for error in doc["coverage_errors"]:
+        print("INCOMPLETE: " + error)
     if doc["missing_checks"]:
         print("not compared (a server did not start or a cell failed): " + "; ".join(doc["missing_checks"]))
     return 0 if doc["gate_passed"] else 1
