@@ -10,3 +10,10 @@ pub fn host(b: *std.Build, m: *std.Build.Module, all: *std.Build.Step) void {
     b.step("test-gemma4-cuda-host", "Gemma 4 CUDA config copies, RoPE tables, snapshot runs and refusals without a GPU").dependOn(&run.step);
     all.dependOn(&run.step);
 }
+
+/// Gemma's shared prompt/decode images whose dependent entries need the assembly load-order gate.
+pub fn pdlImage(name: []const u8) bool {
+    for ([_][]const u8{ "norms", "act_rows", "qk_rows", "embed_rows", "tree_round", "window_rows", "window_attention", "window_pages" }) |image|
+        if (std.mem.eql(u8, name, image)) return true;
+    return false;
+}

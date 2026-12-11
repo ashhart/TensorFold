@@ -380,8 +380,8 @@ pub const Rows = struct {
         const n = self.call.rows;
         const w = self.win();
         if (self.f.prompt) {
-            try WA.promptWith(&self.fns, self.rig.s, self.dev[0], self.dev[1], self.dev[2], self.out, self.call.p0, n, w, if (self.f.image) self.dev[5] else null);
-        } else try WA.decodeWith(&self.fns, self.rig.s, self.dev[0], self.dev[1], self.dev[2], self.out, self.dev[3], self.dev[4], w, self.scratch, n);
+            try WA.promptWith(&self.fns, self.rig.s, self.dev[0], self.dev[1], self.dev[2], self.out, self.call.p0, n, w, if (self.f.image) self.dev[5] else null, false);
+        } else try WA.decodeWith(&self.fns, self.rig.s, self.dev[0], self.dev[1], self.dev[2], self.out, self.dev[3], self.dev[4], w, self.scratch, n, false);
         try self.rig.s.synchronize();
     }
 
@@ -408,7 +408,7 @@ pub const Rows = struct {
         k.merge = try self.ctl.?.function(baselineMerge(self.f.d));
         k.part = try self.ctl.?.function(baselinePart(self.f.d));
         if (self.f.d == 512) try k.part.allowDynamicShared(wa.staged_smem);
-        try WA.decodeWith(&k, self.rig.s, self.dev[0], self.dev[1], self.dev[2], self.before, self.dev[3], self.dev[4], self.win(), self.scratch, self.call.rows);
+        try WA.decodeWith(&k, self.rig.s, self.dev[0], self.dev[1], self.dev[2], self.before, self.dev[3], self.dev[4], self.win(), self.scratch, self.call.rows, false);
         try self.rig.s.synchronize();
         const want = try self.rig.bytes(self.before, got.len);
         const at = std.mem.indexOfDiff(u8, got, want) orelse return null;
