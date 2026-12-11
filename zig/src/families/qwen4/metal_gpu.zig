@@ -84,7 +84,7 @@ pub fn Gpu(comptime M: type) type {
             const metal4 = isMetal4(b);
             const body = @embedFile("../../../kernels/metal/core/weight_only.h");
             const hc_body = @embedFile("../../../kernels/metal/core/hc_activation.h");
-            const projection_text = try Projection.source(a, body, (@embedFile("../../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_argmax.metal")), false);
+            const projection_text = try Projection.source(a, body, (@embedFile("../../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_argmax.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_gemv.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_sg.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_gemv4.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_sg4.metal")), false);
             defer a.free(projection_text);
             out.projection = try Projection.Kernels.load(b.device, projection_text, false);
             if (comptime Bf16 != void) if (metal4) {
