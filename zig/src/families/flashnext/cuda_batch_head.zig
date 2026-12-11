@@ -108,10 +108,12 @@ pub fn head(self: anytype, logits_host: ?[]u8) !void {
 }
 
 /// The two-stage head for these rows: asked for, loaded, one GPU, the whole BF16 head on its one-slice lane tile.
+/// Invariant: head_k == 0 (flashnext-score-35b, logprobs, masks) or head_k > 64 ALWAYS stays on exact full-vocab BF16 projectHead.
 fn fast(self: anytype, n: usize) ?*const @import("cuda_head2.zig").Head2 {
+    const head2 = @import("cuda_head2.zig");
     const h2 = self.m.head2 orelse return null;
     const w = self.m.head.native orelse return null;
-    if (self.hooks.head_k == 0 or self.m.collective != null or self.m.head.n != vocab or n > @import("cuda_head2.zig").max_rows) return null;
+    if (!head2.fastHeadEligible(self.hooks.head_k, self.m.collective != null, self.m.head.n, n)) return null;
     if (w.mode != .bf16 or w.scale != 1.0 or cuda.qmmf.slices(w) != 1 or n >= cuda.qmmf.prompt_rows) return null;
     return h2;
 }

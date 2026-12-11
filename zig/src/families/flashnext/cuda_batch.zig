@@ -542,8 +542,9 @@ pub fn Pass(comptime Tri: type) type {
             if (!self.prepared and !self.staged) try s.ready();
             const emb = s.hostEmb(n);
             const xs = s.hostXs(n);
+            const gpu_ple = !self.prepared and !self.staged and self.lanes.len == 0 and self.m.ngram.hasGpuPle4();
             var gather: Gather = .{ .ngram = self.m.ngram, .history = self.seq.history[0..], .ids = ids, .emb = emb, .xs = xs, .io = self.io, .lanes = self.lanes };
-            var thread: ?std.Thread = if (self.prepared or self.staged) null else try std.Thread.spawn(.{}, Gather.main, .{&gather});
+            var thread: ?std.Thread = if (self.prepared or self.staged or gpu_ple) null else try std.Thread.spawn(.{}, Gather.main, .{&gather});
             defer if (thread) |th| th.join();
             if (!self.staged) try self.stage(ids);
             if (self.split != .post_ple) {
@@ -562,14 +563,28 @@ pub fn Pass(comptime Tri: type) type {
                         if (self.pending != null) try self.writeback(0, n);
                         return;
                     }
-                    if (thread) |th| th.join();
-                    thread = null;
-                    if (gather.failed) |err| return err;
-                    if (Kernels.profile()) std.debug.print("batch: {d} rows' n-gram rows gathered on the host in {d:.1} ms\n", .{ n, @as(f64, @floatFromInt(gather.ns)) / 1e6 });
-                    if (!self.staged) {
-                        try self.upload(s.ple_emb, std.mem.sliceAsBytes(emb));
-                        try self.upload(s.ple_xs, std.mem.sliceAsBytes(xs));
-                        if (!self.prepared) try s.uploaded();
+                    if (gpu_ple) {
+                        try self.m.ngram.gatherGpuTokens(
+                            self.stream,
+                            s.ids,
+                            0,
+                            @intCast(self.seq.history[0]),
+                            @intCast(self.seq.history[1]),
+                            s.ple_emb,
+                            s.ple_xs,
+                            n,
+                        );
+                        @import("cuda_ple.zig").Ngram.advanceHistory(self.seq.history[0..], ids);
+                    } else {
+                        if (thread) |th| th.join();
+                        thread = null;
+                        if (gather.failed) |err| return err;
+                        if (Kernels.profile()) std.debug.print("batch: {d} rows' n-gram rows gathered on the host in {d:.1} ms\n", .{ n, @as(f64, @floatFromInt(gather.ns)) / 1e6 });
+                        if (!self.staged) {
+                            try self.upload(s.ple_emb, std.mem.sliceAsBytes(emb));
+                            try self.upload(s.ple_xs, std.mem.sliceAsBytes(xs));
+                            if (!self.prepared) try s.uploaded();
+                        }
                     }
                     if (self.pending != null) try self.writeback(0, n);
                     try self.pleBlock(lw, ids);
@@ -577,6 +592,8 @@ pub fn Pass(comptime Tri: type) type {
                 if (hc.fuses(self, lw.attn_hc, n, keep.attn_hc)) {
                     try hc.writebackNorm(self, lw.attn_hc, 0, n);
                     try hc.readoutNative(self, lw.attn_hc, 0, n);
+                } else if (try thor_pass.wbAndReadoutMoe(self, lw.attn_hc, n, keep.attn_hc)) {
+                    // L2-hot stripped wb_moe -> attn_hc.down -> attn_hc.upmix
                 } else {
                     try self.writeback(0, n);
                     try self.readoutKeep(lw.attn_hc, 0, n, keep.attn_hc);
@@ -596,6 +613,8 @@ pub fn Pass(comptime Tri: type) type {
                 if (hc.fuses(self, lw.mlp_hc, n, keep.mlp_hc)) {
                     try hc.writebackNormSlices(self, lw.mlp_hc, sl.stride, n, sl.count, zero);
                     try hc.readoutNative(self, lw.mlp_hc, 0, n);
+                } else if (try thor_pass.wbAndReadoutSlices(self, lw.mlp_hc, sl.stride, n, sl.count, zero, keep.mlp_hc)) {
+                    // L2-hot stripped wb_slices -> mlp_hc.down -> mlp_hc.upmix
                 } else {
                     if (!try thor_pass.writebackSlices(self, sl.stride, n, sl.count, zero)) try self.tri.hcWriteback(s.h, s.h, s.pss, s.part, "*fp32", s.inj, s.dummy, "*bf16", s.dummy, "*bf16", sl.stride, n, dims, streams, 4, 1, 1, sl.count);
                     try self.readoutKeep(lw.mlp_hc, 0, n, keep.mlp_hc);

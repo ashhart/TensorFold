@@ -2,16 +2,22 @@
 //! Production flags (all default OFF = 0; --exact and --mxfp8 stay 100% bit-identical when unset):
 //!   - TF_THOR_DENSE_RHT4=1     -> quantize decoder linear_attn.in_proj (12352x2048) + target-lossless MTP to RHT-NVFP4 (0.5625 B/p)
 //!   - TF_THOR_HC_RHT4=1        -> quantize decoder hc_down (input_mix_weight_down + block_inject_weight, inject=true) to RHT-NVFP4
-//!   - TF_THOR_HC_UP_RHT4=1     -> opt-in also quantize hc_up (8192x256 bottleneck; default OFF per EAQ KL attribution)
-//!   - TF_THOR_LIN_OUT_RHT4=1   -> opt-in also quantize linear_attn.out_proj (default OFF per EAQ KL attribution)
-//!   - TF_THOR_SHARED_RHT4=1    -> opt-in also quantize mlp.shared_expert (default OFF per EAQ KL/speed attribution)
-//!   - TF_THOR_SELF_ATTN_RHT4=1 -> opt-in also quantize 10L self_attn (default OFF per Step 4A.0 G-B winner)
-//!   - TF_THOR_MTP_RHT4=0       -> disable target-lossless MTP draft dense/HC RHT4 (default ON when TF_THOR_DENSE_RHT4=1)
-//!   - TF_THOR_RHT4_MSE=N       -> discrete E4M3 MSE scale search range [e0-N .. e0+1] (default 10 per EAQ sweep)
+//!   - TF_THOR_HC_UP_RHT4=1            -> opt-in also quantize hc_up (8192x256 bottleneck; default OFF per EAQ KL attribution)
+//!   - TF_THOR_HC_UP_RHT4_SKIP_FIRST=N -> protect first N decoder layers (0..N-1) of hc_up in MXFP8 while N..end run RHT4 (default 0)
+//!   - TF_THOR_HC_UP_RHT4_SKIP_LAST=N  -> protect last N decoder layers of hc_up in MXFP8 (default 0)
+//!   - TF_THOR_LIN_OUT_RHT4=1          -> opt-in also quantize linear_attn.out_proj (default OFF per EAQ KL attribution)
+//!   - TF_THOR_LIN_OUT_RHT4_SKIP_FIRST=N -> protect first N decoder layers of linear_attn.out_proj in MXFP8 (default 0)
+//!   - TF_THOR_SHARED_RHT4=1           -> opt-in also quantize mlp.shared_expert (default OFF per EAQ KL/speed attribution)
+//!   - TF_THOR_SHARED_RHT4_SKIP_FIRST=N -> protect first N decoder layers of mlp.shared_expert in MXFP8 (default 0)
+//!   - TF_THOR_SELF_ATTN_RHT4=1        -> opt-in also quantize 10L self_attn (default OFF per Step 4A.0 G-B winner)
+//!   - TF_THOR_SELF_ATTN_OUT_RHT4=1    -> opt-in quantize self_attn.o_proj only (keeping q/k/v/qsa in MXFP8; default OFF)
+//!   - TF_THOR_MTP_RHT4=0              -> disable target-lossless MTP draft dense/HC RHT4 (default ON when TF_THOR_DENSE_RHT4=1)
+//!   - TF_THOR_RHT4_MSE=N              -> discrete E4M3 MSE scale search range [e0-N .. e0+1] (default 10 per EAQ sweep)
 //! Also retains Step 4A.0 simulation harness (`TF_THOR_RHT4_SIM`, default OFF) for reproducibility.
 const std = @import("std");
 const core = @import("core");
 const cuda = @import("cuda");
+const shape = @import("flashnext_shape");
 const projection = @import("cuda_projection.zig");
 const mtp_exp = @import("cuda_bf16_mtp_experts.zig");
 const f32ToE2m1 = mtp_exp.f32ToE2m1;
@@ -43,6 +49,11 @@ fn flagDefault(name: [*:0]const u8, default_val: bool) bool {
     return default_val;
 }
 
+fn envUsize(name: [*:0]const u8, default_val: usize) usize {
+    const raw = std.c.getenv(name) orelse return default_val;
+    return std.fmt.parseInt(usize, std.mem.span(raw), 10) catch default_val;
+}
+
 pub fn denseEnabled() bool {
     return flag("TF_THOR_DENSE_RHT4");
 }
@@ -55,16 +66,36 @@ pub fn hcUpEnabled() bool {
     return flagDefault("TF_THOR_HC_UP_RHT4", false);
 }
 
+pub fn hcUpSkipFirst() usize {
+    return envUsize("TF_THOR_HC_UP_RHT4_SKIP_FIRST", 0);
+}
+
+pub fn hcUpSkipLast() usize {
+    return envUsize("TF_THOR_HC_UP_RHT4_SKIP_LAST", 0);
+}
+
 pub fn linOutEnabled() bool {
     return flagDefault("TF_THOR_LIN_OUT_RHT4", false);
+}
+
+pub fn linOutSkipFirst() usize {
+    return envUsize("TF_THOR_LIN_OUT_RHT4_SKIP_FIRST", 0);
 }
 
 pub fn sharedEnabled() bool {
     return flagDefault("TF_THOR_SHARED_RHT4", false);
 }
 
+pub fn sharedSkipFirst() usize {
+    return envUsize("TF_THOR_SHARED_RHT4_SKIP_FIRST", 0);
+}
+
 pub fn selfAttnEnabled() bool {
     return flag("TF_THOR_SELF_ATTN_RHT4");
+}
+
+pub fn selfAttnOutEnabled() bool {
+    return flag("TF_THOR_SELF_ATTN_OUT_RHT4");
 }
 
 pub fn mtpRht4Enabled() bool {
@@ -72,8 +103,20 @@ pub fn mtpRht4Enabled() bool {
 }
 
 pub fn mseSteps() usize {
-    const raw = std.c.getenv("TF_THOR_RHT4_MSE") orelse return default_mse_steps;
-    return std.fmt.parseInt(usize, std.mem.span(raw), 10) catch default_mse_steps;
+    return envUsize("TF_THOR_RHT4_MSE", default_mse_steps);
+}
+
+/// Pure layer-index gate shared by loader, memory estimator, and unit tests.
+pub fn layerRangeAllowed(prefix: []const u8, skip_first: usize, skip_last: usize, total_layers: usize) bool {
+    const li = parseLayerIdx(prefix) orelse return true;
+    if (li < skip_first) return false;
+    if (skip_last > 0 and li + skip_last >= total_layers) return false;
+    return true;
+}
+
+pub fn hcUpAllowedFor(prefix: []const u8, enabled: bool, skip_first: usize, skip_last: usize, total_layers: usize) bool {
+    if (!enabled) return false;
+    return layerRangeAllowed(prefix, skip_first, skip_last, total_layers);
 }
 
 pub fn isMtp(name: []const u8) bool {
@@ -82,11 +125,18 @@ pub fn isMtp(name: []const u8) bool {
 
 pub fn isDenseTarget(name: []const u8) bool {
     if (std.mem.indexOf(u8, name, ".linear_attn") != null) {
-        if (std.mem.indexOf(u8, name, ".out_proj") != null) return linOutEnabled();
+        if (std.mem.indexOf(u8, name, ".out_proj") != null) {
+            return linOutEnabled() and layerRangeAllowed(name, linOutSkipFirst(), 0, shape.layers_n);
+        }
         return true;
     }
-    if (std.mem.indexOf(u8, name, ".mlp.shared_expert") != null) return sharedEnabled();
-    if (selfAttnEnabled() and std.mem.indexOf(u8, name, ".self_attn") != null) return true;
+    if (std.mem.indexOf(u8, name, ".mlp.shared_expert") != null) {
+        return sharedEnabled() and layerRangeAllowed(name, sharedSkipFirst(), 0, shape.layers_n);
+    }
+    if (std.mem.indexOf(u8, name, ".self_attn") != null) {
+        if (selfAttnEnabled()) return true;
+        if (selfAttnOutEnabled() and std.mem.indexOf(u8, name, ".o_proj") != null) return true;
+    }
     return false;
 }
 
@@ -98,7 +148,9 @@ pub fn isMtpDenseTarget(name: []const u8) bool {
 pub fn isHcTargetName(name: []const u8) bool {
     if (std.mem.indexOf(u8, name, "_hyper_connection.input_mix_weight_down") != null or
         std.mem.indexOf(u8, name, "_hyper_connection.block_inject_weight") != null) return true;
-    if (hcUpEnabled() and std.mem.indexOf(u8, name, "_hyper_connection.input_mix_weight_up") != null) return true;
+    if (std.mem.indexOf(u8, name, "_hyper_connection.input_mix_weight_up") != null) {
+        return hcUpAllowedFor(name, hcUpEnabled(), hcUpSkipFirst(), hcUpSkipLast(), shape.layers_n);
+    }
     return false;
 }
 
@@ -119,7 +171,7 @@ pub fn shouldQuantizeDense(prefix: []const u8) bool {
 pub fn shouldQuantizeHc(prefix: []const u8, inject: bool, is_up: bool) bool {
     if (!inject or !hcEnabled()) return false;
     if (isMtp(prefix)) return mtpRht4Enabled();
-    if (is_up and !hcUpEnabled()) return false;
+    if (is_up) return hcUpAllowedFor(prefix, hcUpEnabled(), hcUpSkipFirst(), hcUpSkipLast(), shape.layers_n);
     return true;
 }
 
@@ -405,13 +457,21 @@ pub fn uploadAsRht4(a: std.mem.Allocator, d: *const cuda.Driver, t: core.safeten
     const mse = mseSteps();
     if (is_hc) {
         if (!logged_hc.swap(true, .acq_rel))
-            std.log.info("flashnext(thor): TF_THOR_HC_RHT4=1 packing decoder HC (down=rht4, up={s}, MSE={d}, 0.5625 B/p)", .{ if (hcUpEnabled()) "rht4" else "mxfp8", mse });
+            std.log.info("flashnext(thor): TF_THOR_HC_RHT4=1 packing decoder HC (down=rht4, up={s}, skip_first={d}, skip_last={d}, MSE={d}, 0.5625 B/p)", .{
+                if (hcUpEnabled()) "rht4" else "mxfp8",
+                hcUpSkipFirst(),
+                hcUpSkipLast(),
+                mse,
+            });
     } else {
         if (!logged_dense.swap(true, .acq_rel))
-            std.log.info("flashnext(thor): TF_THOR_DENSE_RHT4=1 packing dense (lin_in=rht4, lin_out={s}, shared={s}, self_attn={s}, mtp={s}, MSE={d}, 0.5625 B/p)", .{
+            std.log.info("flashnext(thor): TF_THOR_DENSE_RHT4=1 packing dense (lin_in=rht4, lin_out={s}(skip={d}), shared={s}(skip={d}), self_attn={s}, self_attn_out={s}, mtp={s}, MSE={d}, 0.5625 B/p)", .{
                 if (linOutEnabled()) "rht4" else "mxfp8",
+                linOutSkipFirst(),
                 if (sharedEnabled()) "rht4" else "mxfp8",
+                sharedSkipFirst(),
                 if (selfAttnEnabled()) "rht4" else "mxfp8",
+                if (selfAttnOutEnabled()) "rht4" else "mxfp8",
                 if (mtpRht4Enabled()) "rht4" else "mxfp8",
                 mse,
             });
@@ -807,4 +867,16 @@ test "packTilesMt is 100% bit-identical to cuda.nvfp4.packWords + packScales and
         }
     }
     try std.testing.expect(@sqrt(sq_err / sq_ref) < 0.14);
+}
+
+test "selective HC up RHT4 layer protection: SKIP_FIRST=4 protects L0..L3 and quantizes L4..L39" {
+    var buf: [128]u8 = undefined;
+    for (0..40) |li| {
+        const pfx = try std.fmt.bufPrint(&buf, "language_model.model.layers.{d}.attn_hyper_connection", .{li});
+        try std.testing.expect(!hcUpAllowedFor(pfx, false, 4, 0, 40));
+        try std.testing.expectEqual(li >= 4, hcUpAllowedFor(pfx, true, 4, 0, 40));
+        try std.testing.expectEqual(li >= 4 and li <= 37, hcUpAllowedFor(pfx, true, 4, 2, 40));
+    }
+    // Non-indexed prefix stays allowed when enabled
+    try std.testing.expect(hcUpAllowedFor("language_model.model.hyper_connection_mixer", true, 4, 2, 40));
 }

@@ -41,11 +41,21 @@ pub fn enabled() bool {
     return envOn("TF_FLASHNEXT_HEAD_TWOSTAGE", true);
 }
 
-/// Sampled top_k <= 64 draws on the two-stage head too: auto-on when MXFP8 Stage-1 or high-precision Stage-1 loaded on cc 11.0,
+/// Opt-in Tiered 3-bit Hot / 1.008-bit Cold Had-32 lm_head + Exact BF16 Top-128 refinement (TF_THOR_HEAD1B=1).
+pub fn head1bEnabled() bool {
+    return envOn("TF_THOR_HEAD1B", false);
+}
+
+/// Fast Head2 eligibility: head_k == 0 (flashnext-score-35b / logprobs / masks) and head_k > max_k ALWAYS stay on exact BF16 projectHead.
+pub fn fastHeadEligible(head_k: u8, has_collective: bool, head_n: usize, n: usize) bool {
+    return head_k >= 1 and head_k <= max_k and !has_collective and head_n == vocab and n >= 1 and n <= max_rows;
+}
+
+/// Sampled top_k <= 64 draws on the two-stage head too: auto-on when Head1b, MXFP8 Stage-1 or high-precision Stage-1 loaded on cc 11.0,
 /// else off unless TF_FLASHNEXT_HEAD2_TOPK=1; TF_FLASHNEXT_HEAD2_TOPK=0 always disables.
 pub fn topkOn() bool {
     if (std.c.getenv("TF_FLASHNEXT_HEAD2_TOPK")) |v| return !std.mem.eql(u8, std.mem.span(v), "0");
-    return if (current) |h2| (h2.mx8 != null or h2.topk_stage1 != null) else false;
+    return if (current) |h2| (h2.head1b != null or h2.mx8 != null or h2.topk_stage1 != null) else false;
 }
 
 fn cint(v: usize) c_int {
@@ -278,9 +288,392 @@ pub const Mx8Stage1 = struct {
     }
 };
 
+pub const pinned_tool_tokens = [_]i32{
+    1, 11, 14, 25, 27, 28, 29, 58, 60, 90, 92,
+    198, 271, 510, 1628, 15229, 15449, 15704, 79114,
+    248058, 248059, 248068, 248069,
+};
+
+pub const VocabPartition = struct {
+    hot_ids: []i32,
+    cold_ids: []i32,
+    row_slot: []i32,
+    hot_total: usize,
+    cold_total: usize,
+
+    pub fn deinit(p: *VocabPartition, gpa: std.mem.Allocator) void {
+        gpa.free(p.hot_ids);
+        gpa.free(p.cold_ids);
+        gpa.free(p.row_slot);
+    }
+};
+
+/// Partition `total_vocab` (multiple of 128) into 3-bit Hot Tier (custom hot IDs or 0..32767 + pinned tool/XML IDs + last 384 special tokens,
+/// padded to multiple of 128 and interleaved across tiles) and 1.008-bit Cold Tier. Every token ID appears exactly once.
+pub fn buildVocabPartition(gpa: std.mem.Allocator, total_vocab: usize, custom_hot: ?[]const i32) !VocabPartition {
+    if (total_vocab < 128 or total_vocab % 128 != 0) return error.UnexpectedTensor;
+    const is_hot = try gpa.alloc(u8, total_vocab);
+    defer gpa.free(is_hot);
+    @memset(is_hot, 0);
+
+    var hot_ordered: std.ArrayList(i32) = .empty;
+    defer hot_ordered.deinit(gpa);
+    try hot_ordered.ensureTotalCapacity(gpa, @min(total_vocab, 34000));
+
+    if (custom_hot) |ids| {
+        if (ids.len > 0) {
+            for (ids) |gid| {
+                if (gid >= 0 and @as(usize, @intCast(gid)) < total_vocab) {
+                    const u: usize = @intCast(gid);
+                    if (is_hot[u] == 0) {
+                        is_hot[u] = 1;
+                        try hot_ordered.append(gpa, gid);
+                    }
+                }
+            }
+        }
+    }
+    if (hot_ordered.items.len == 0) {
+        const base_hot = @min(@as(usize, 32768), total_vocab);
+        for (0..base_hot) |u| {
+            is_hot[u] = 1;
+            try hot_ordered.append(gpa, @intCast(u));
+        }
+    }
+    for (pinned_tool_tokens) |gid| {
+        if (gid >= 0 and @as(usize, @intCast(gid)) < total_vocab) {
+            const u: usize = @intCast(gid);
+            if (is_hot[u] == 0) {
+                is_hot[u] = 1;
+                try hot_ordered.append(gpa, gid);
+            }
+        }
+    }
+    const tail_n = @min(@as(usize, 384), total_vocab);
+    for (total_vocab - tail_n..total_vocab) |u| {
+        if (is_hot[u] == 0) {
+            is_hot[u] = 1;
+            try hot_ordered.append(gpa, @intCast(u));
+        }
+    }
+    const pad_target = @min(total_vocab, @max(@as(usize, 128), std.mem.alignForward(usize, hot_ordered.items.len, 128)));
+    for (0..total_vocab) |u| {
+        if (hot_ordered.items.len >= pad_target) break;
+        if (is_hot[u] == 0) {
+            is_hot[u] = 1;
+            try hot_ordered.append(gpa, @intCast(u));
+        }
+    }
+
+    const hot_total = hot_ordered.items.len;
+    const cold_total = total_vocab - hot_total;
+    const hot_ids = try gpa.alloc(i32, hot_total);
+    errdefer gpa.free(hot_ids);
+    const cold_ids = try gpa.alloc(i32, cold_total);
+    errdefer gpa.free(cold_ids);
+    const row_slot = try gpa.alloc(i32, total_vocab);
+    errdefer gpa.free(row_slot);
+
+    const hot_tiles = hot_total / 128;
+    for (hot_ordered.items, 0..) |gid, idx| {
+        const dst = (idx % hot_tiles) * 128 + (idx / hot_tiles);
+        hot_ids[dst] = gid;
+        row_slot[@intCast(gid)] = -@as(i32, @intCast(dst)) - 1;
+    }
+    var ci: usize = 0;
+    for (0..total_vocab) |u| {
+        if (is_hot[u] == 0) {
+            cold_ids[ci] = @intCast(u);
+            row_slot[u] = @intCast(ci);
+            ci += 1;
+        }
+    }
+    std.debug.assert(ci == cold_total);
+    return .{
+        .hot_ids = hot_ids,
+        .cold_ids = cold_ids,
+        .row_slot = row_slot,
+        .hot_total = hot_total,
+        .cold_total = cold_total,
+    };
+}
+
+const c_stdio = struct {
+    const FILE = opaque {};
+    extern "c" fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*FILE;
+    extern "c" fn fclose(stream: *FILE) c_int;
+    extern "c" fn fseek(stream: *FILE, offset: c_long, whence: c_int) c_int;
+    extern "c" fn ftell(stream: *FILE) c_long;
+    extern "c" fn fread(ptr: [*]u8, size: usize, nmemb: usize, stream: *FILE) usize;
+    const seek_set: c_int = 0;
+    const seek_end: c_int = 2;
+};
+
+fn loadHotVocabFile(gpa: std.mem.Allocator) ?[]i32 {
+    const raw_env = std.c.getenv("TF_THOR_HEAD1B_HOT_VOCAB") orelse return null;
+    const path = std.mem.span(raw_env);
+    if (path.len == 0) return null;
+    const fp = c_stdio.fopen(raw_env, "rb") orelse {
+        std.log.warn("flashnext(thor): TF_THOR_HEAD1B_HOT_VOCAB not readable: {s} (using default 0..32767 + special tokens)", .{path});
+        return null;
+    };
+    defer _ = c_stdio.fclose(fp);
+    if (c_stdio.fseek(fp, 0, c_stdio.seek_end) != 0) return null;
+    const sz_long = c_stdio.ftell(fp);
+    if (sz_long < 4 or @rem(sz_long, 4) != 0 or sz_long > @as(c_long, @intCast(vocab * 4))) return null;
+    if (c_stdio.fseek(fp, 0, c_stdio.seek_set) != 0) return null;
+    const size: usize = @intCast(sz_long);
+    const raw = gpa.alloc(u8, size) catch return null;
+    defer gpa.free(raw);
+    if (c_stdio.fread(raw.ptr, 1, size, fp) != size) return null;
+    const count = size / 4;
+    const out = gpa.alloc(i32, count) catch return null;
+    for (0..count) |i| {
+        out[i] = std.mem.readInt(i32, raw[i * 4 ..][0..4], .little);
+    }
+    std.log.info("flashnext(thor): Head1b hot vocab loaded from {s} ({d} ids)", .{ path, count });
+    return out;
+}
+
+/// Thor (sm_110a) Tiered 3-Bit Hot / 1.008-Bit Cold Had-32 Stage-1 (~80 MiB) + Exact BF16 Top-128 Stage-2 Refinement.
+/// Loaded via Track A0 `Module.loadExternal(d, "thor_head1b", null)` and quantized on GPU at load time in <15 ms.
+pub const Head1b = struct {
+    pub const cta_grid: usize = 240;
+    pub const head_k_dim: usize = 2048;
+    pub const chunk_m: usize = 64;
+    pub const default_max_m: usize = 64;
+
+    mod: cuda.Module,
+    prerot_fn: cuda.Function,
+    stage1_m8_fn: cuda.Function,
+    stage1_m16_fn: cuda.Function,
+    fill_ninf_fn: cuda.Function,
+    merge_refine_fn: cuda.Function,
+    w_q3_hot: cuda.DeviceBuffer,
+    w_s3_hot: cuda.DeviceBuffer,
+    w_hot_ids: cuda.DeviceBuffer,
+    w_q1: cuda.DeviceBuffer,
+    w_rs1: cuda.DeviceBuffer,
+    w_cold_ids: cuda.DeviceBuffer,
+    x_had_h2: cuda.DeviceBuffer,
+    x_had_sc: cuda.DeviceBuffer,
+    cta_top32: cuda.DeviceBuffer,
+    hot_total: usize,
+    cold_total: usize,
+    ws2_3b: f32,
+    max_m: usize,
+
+    fn maxMFromEnv() usize {
+        const raw = std.c.getenv("TF_THOR_HEAD1B_MAX_M") orelse return default_max_m;
+        const v = std.fmt.parseInt(usize, std.mem.span(raw), 10) catch return default_max_m;
+        return @max(@as(usize, 1), @min(max_rows, v));
+    }
+
+    pub fn load(gpa: std.mem.Allocator, driver: *const cuda.Driver, bytes: []const u8) !?*Head1b {
+        if (!head1bEnabled()) return null;
+        if (dims != head_k_dim or vocab % 128 != 0 or bytes.len != vocab * dims * 2) return null;
+        if ((driver.currentCapability() catch 0) != 110) return null;
+
+        var mod = cuda.Module.loadExternal(driver, "thor_head1b", null) catch |err| {
+            std.log.warn("flashnext(thor): TF_THOR_HEAD1B=1 requested but thor_head1b.fatbin unavailable ({s}); falling back to Head2 MXFP8/affine4", .{@errorName(err)});
+            return null;
+        };
+        errdefer mod.unload();
+
+        const quant_pass1_fn = try mod.function("tf_thor_head1b_quant_pass1_k");
+        const quant_hot3b_fn = try mod.function("tf_thor_head1b_quant_hot3b_k");
+        const prerot_fn = try mod.function("tf_thor_head1b_prerot_k");
+        const stage1_m8_fn = try mod.function("tf_thor_head1b_stage1_m8_k");
+        const stage1_m16_fn = try mod.function("tf_thor_head1b_stage1_m16_k");
+        const fill_ninf_fn = try mod.function("tf_thor_head1b_fill_ninf_k");
+        const merge_refine_fn = try mod.function("tf_thor_head1b_merge_refine_k");
+
+        const custom_hot = loadHotVocabFile(gpa);
+        defer if (custom_hot) |ch| gpa.free(ch);
+        var part = try buildVocabPartition(gpa, vocab, custom_hot);
+        defer part.deinit(gpa);
+
+        const n_sg128 = head_k_dim >> 7; // 16
+        const q3_bytes = (part.hot_total / 32) * n_sg128 * 3 * 32 * 16;
+        const s3_bytes = (part.hot_total / 32) * n_sg128 * 32 * 4;
+        const q1_bytes = (part.cold_total / 32) * n_sg128 * 32 * 16;
+        const rs1_bytes = part.cold_total * 2;
+
+        var w_q3_hot = try cuda.DeviceBuffer.alloc(driver, @max(q3_bytes, 256));
+        errdefer w_q3_hot.free();
+        var w_s3_hot = try cuda.DeviceBuffer.alloc(driver, @max(s3_bytes, 256));
+        errdefer w_s3_hot.free();
+        var w_hot_ids = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(part.hot_ids));
+        errdefer w_hot_ids.free();
+        var w_q1 = try cuda.DeviceBuffer.alloc(driver, @max(q1_bytes, 256));
+        errdefer w_q1.free();
+        var w_rs1 = try cuda.DeviceBuffer.alloc(driver, @max(rs1_bytes, 256));
+        errdefer w_rs1.free();
+        var w_cold_ids = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(part.cold_ids));
+        errdefer w_cold_ids.free();
+        var x_had_h2 = try cuda.DeviceBuffer.alloc(driver, chunk_m * (head_k_dim / 2) * 4);
+        errdefer x_had_h2.free();
+        var x_had_sc = try cuda.DeviceBuffer.alloc(driver, chunk_m * 4);
+        errdefer x_had_sc.free();
+        var cta_top32 = try cuda.DeviceBuffer.alloc(driver, chunk_m * cta_grid * 32 * 8);
+        errdefer cta_top32.free();
+
+        // GPU load-time quantization (<15 ms): stream BF16 lm_head in 16,384-row chunks (64 MiB staging).
+        var st = try cuda.Stream.init(driver, true);
+        defer st.deinit();
+        var row_slot_dev = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(part.row_slot));
+        defer row_slot_dev.free();
+        var hot_had = try cuda.DeviceBuffer.alloc(driver, part.hot_total * head_k_dim * 4);
+        defer hot_had.free();
+        var amax_ws2 = try cuda.DeviceBuffer.alloc(driver, 16);
+        defer amax_ws2.free();
+        try driver.check(driver.api.cuMemsetD8_v2(amax_ws2.ptr, 0, 16), "cuMemsetD8");
+
+        const quant_chunk: usize = 16384;
+        var stage = try cuda.DeviceBuffer.alloc(driver, quant_chunk * head_k_dim * 2);
+        defer stage.free();
+
+        var row0: usize = 0;
+        while (row0 < vocab) {
+            const cn = @min(quant_chunk, vocab - row0);
+            const byte_off = row0 * head_k_dim * 2;
+            try stage.upload(0, bytes[byte_off..][0 .. cn * head_k_dim * 2]);
+            var a: cuda.Args = .{};
+            a.add(stage.ptr);
+            a.add(row_slot_dev.ptr);
+            a.add(cint(row0));
+            a.add(cint(cn));
+            a.add(w_q1.ptr);
+            a.add(w_rs1.ptr);
+            a.add(hot_had.ptr);
+            a.add(amax_ws2.ptr);
+            try cuda.launch.launch(quant_pass1_fn, .{ .grid = .{ .x = @intCast((cn + 3) / 4) }, .block = .{ .x = 128 } }, st, &a);
+            try st.synchronize();
+            row0 += cn;
+        }
+        {
+            var a: cuda.Args = .{};
+            a.add(hot_had.ptr);
+            a.add(cint(part.hot_total));
+            a.add(amax_ws2.ptr);
+            a.add(w_q3_hot.ptr);
+            a.add(w_s3_hot.ptr);
+            a.add(amax_ws2.ptr + 4);
+            try cuda.launch.launch(quant_hot3b_fn, .{ .grid = .{ .x = @intCast((part.hot_total + 3) / 4) }, .block = .{ .x = 128 } }, st, &a);
+            try st.synchronize();
+        }
+
+        var ws2_3b: f32 = 1.0;
+        try cuda.memory.download(driver, amax_ws2.ptr + 4, std.mem.asBytes(&ws2_3b));
+
+        const h1b = try gpa.create(Head1b);
+        h1b.* = .{
+            .mod = mod,
+            .prerot_fn = prerot_fn,
+            .stage1_m8_fn = stage1_m8_fn,
+            .stage1_m16_fn = stage1_m16_fn,
+            .fill_ninf_fn = fill_ninf_fn,
+            .merge_refine_fn = merge_refine_fn,
+            .w_q3_hot = w_q3_hot,
+            .w_s3_hot = w_s3_hot,
+            .w_hot_ids = w_hot_ids,
+            .w_q1 = w_q1,
+            .w_rs1 = w_rs1,
+            .w_cold_ids = w_cold_ids,
+            .x_had_h2 = x_had_h2,
+            .x_had_sc = x_had_sc,
+            .cta_top32 = cta_top32,
+            .hot_total = part.hot_total,
+            .cold_total = part.cold_total,
+            .ws2_3b = ws2_3b,
+            .max_m = maxMFromEnv(),
+        };
+        const total_mb = (w_q3_hot.len + w_s3_hot.len + w_hot_ids.len + w_q1.len + w_rs1.len + w_cold_ids.len) >> 20;
+        std.log.info("flashnext(thor): Head1b Stage-1 Tiered 3b-hot({d})/1b-cold({d}) Had-32 active ({d} MB; max_m={d}; exact BF16 Top-128 refine)", .{ part.hot_total, part.cold_total, total_mb, h1b.max_m });
+        return h1b;
+    }
+
+    pub fn free(h1b: *Head1b, gpa: std.mem.Allocator) void {
+        h1b.cta_top32.free();
+        h1b.x_had_sc.free();
+        h1b.x_had_h2.free();
+        h1b.w_cold_ids.free();
+        h1b.w_rs1.free();
+        h1b.w_q1.free();
+        h1b.w_hot_ids.free();
+        h1b.w_s3_hot.free();
+        h1b.w_q3_hot.free();
+        h1b.mod.unload();
+        gpa.destroy(h1b);
+    }
+
+    /// CUDA-graph capturable tiered 3b/1b Had-32 Stage-1 + exact BF16 Top-128 refinement.
+    /// When `direct_best_out != 0`, skips `out` completely and writes [n, 4] fp32 ([top, lse, idx_bits, 0]).
+    /// Otherwise fills `out` with -inf and scatters exact BF16 Top-128 logits so fn_row_best / fn_row_topk read exact answers.
+    pub fn projectBest(h1b: *const Head1b, st: cuda.Stream, x: u64, head: cuda.qmmf.Weight, out: u64, n: usize, direct_best_out: u64) !void {
+        var r0: usize = 0;
+        while (r0 < n) : (r0 += chunk_m) {
+            const m = @min(chunk_m, n - r0);
+            const x_at = x + r0 * head_k_dim * 2;
+            const out_at = out + r0 * vocab * 2;
+            const best_at = if (direct_best_out != 0) direct_best_out + r0 * 16 else 0;
+            {
+                var a: cuda.Args = .{};
+                a.add(x_at);
+                a.add(h1b.x_had_h2.ptr);
+                a.add(h1b.x_had_sc.ptr);
+                a.add(cint(m));
+                try cuda.launch.launch(h1b.prerot_fn, .{ .grid = .{ .x = @intCast(m) }, .block = .{ .x = 256 } }, st, &a);
+            }
+            var m0: usize = 0;
+            while (m0 < m) : (m0 += 16) {
+                const mc = @min(@as(usize, 16), m - m0);
+                const s1_fn = if (mc <= 8) h1b.stage1_m8_fn else h1b.stage1_m16_fn;
+                var a: cuda.Args = .{};
+                a.add(h1b.x_had_h2.ptr + m0 * (head_k_dim / 2) * 4);
+                a.add(h1b.x_had_sc.ptr + m0 * 4);
+                a.add(h1b.w_q3_hot.ptr);
+                a.add(h1b.w_s3_hot.ptr);
+                a.add(h1b.w_hot_ids.ptr);
+                a.add(cint(h1b.hot_total));
+                a.add(h1b.ws2_3b);
+                a.add(h1b.w_q1.ptr);
+                a.add(h1b.w_rs1.ptr);
+                a.add(h1b.w_cold_ids.ptr);
+                a.add(h1b.cta_top32.ptr + m0 * cta_grid * 32 * 8);
+                a.add(cint(mc));
+                a.add(cint(vocab));
+                try cuda.launch.launch(s1_fn, .{ .grid = .{ .x = @intCast(cta_grid) }, .block = .{ .x = 128 } }, st, &a);
+            }
+            if (direct_best_out == 0) {
+                const total_elems = m * vocab;
+                const gx = @min(cta_grid, ((total_elems / 8) + 255) / 256);
+                var a: cuda.Args = .{};
+                a.add(out_at);
+                a.add(cint(total_elems));
+                try cuda.launch.launch(h1b.fill_ninf_fn, .{ .grid = .{ .x = @intCast(gx) }, .block = .{ .x = 256 } }, st, &a);
+            }
+            {
+                var a: cuda.Args = .{};
+                a.add(h1b.cta_top32.ptr);
+                a.add(x_at);
+                a.add(cint(head_k_dim));
+                a.add(head.codes);
+                a.add(cint(head_k_dim));
+                a.add(head.scale);
+                a.add(cint(vocab));
+                a.add(if (direct_best_out != 0) @as(u64, 0) else out_at);
+                a.add(best_at);
+                try cuda.launch.launch(h1b.merge_refine_fn, .{ .grid = .{ .x = @intCast(m) }, .block = .{ .x = 256 } }, st, &a);
+            }
+        }
+    }
+};
+
 pub const Head2 = struct {
     q4: ?Q4 = null,
     mx8: ?*Mx8Stage1 = null,
+    head1b: ?*Head1b = null,
     c: ?cuda.DeviceBuffer = null, // [vocab] fp32 (affine4 Q4 bound, present iff q4 != null)
     argmax_keys: cuda.DeviceBuffer, // [stage2_chunk] u64 (reset in-place by fn_head2_seed_k1)
     seeds_v: cuda.DeviceBuffer, // [stage2_chunk, max_k] bf16
@@ -315,6 +708,9 @@ pub const Head2 = struct {
         var mod = try cuda.Module.load(driver, cuda.kernels.flashnext_mtp);
         errdefer mod.unload();
 
+        const head1b = try Head1b.load(gpa, driver, bytes);
+        errdefer if (head1b) |h| h.free(gpa);
+
         const mx8 = try Mx8Stage1.load(gpa, driver, mod, bytes);
         errdefer if (mx8) |m| m.free(gpa);
 
@@ -322,7 +718,11 @@ pub const Head2 = struct {
         errdefer if (q4_val) |*q| q.free();
         var c_q4_dev: ?cuda.DeviceBuffer = null;
         errdefer if (c_q4_dev) |*b| b.free();
-        if (mx8 == null or envOn("TF_THOR_HEAD2_KEEP_Q4", true)) {
+        const need_q4 = if (head1b != null)
+            envOn("TF_THOR_HEAD2_KEEP_Q4", false)
+        else
+            (mx8 == null or envOn("TF_THOR_HEAD2_KEEP_Q4", true));
+        if (need_q4) {
             const c_q4_host = try gpa.alloc(f32, vocab);
             defer gpa.free(c_q4_host);
             const words = try gpa.alloc(u8, vocab * dims / 2);
@@ -366,6 +766,7 @@ pub const Head2 = struct {
         errdefer gpa.destroy(h2);
         h2.q4 = q4_val;
         h2.mx8 = mx8;
+        h2.head1b = head1b;
         h2.c = c_q4_dev;
         h2.argmax_keys = try cuda.DeviceBuffer.alloc(driver, stage2_chunk * 8);
         try driver.check(driver.api.cuMemsetD8_v2(h2.argmax_keys.ptr, 0, stage2_chunk * 8), "cuMemsetD8");
@@ -374,7 +775,9 @@ pub const Head2 = struct {
         h2.hn = try cuda.DeviceBuffer.alloc(driver, max_rows * 4);
         h2.thr = try cuda.DeviceBuffer.alloc(driver, max_rows * 4);
         h2.count = try cuda.DeviceBuffer.alloc(driver, max_rows * 4);
+        try driver.check(driver.api.cuMemsetD8_v2(h2.count.ptr, 0, max_rows * 4), "cuMemsetD8");
         h2.flag = try cuda.DeviceBuffer.alloc(driver, max_rows * 4);
+        try driver.check(driver.api.cuMemsetD8_v2(h2.flag.ptr, 0, max_rows * 4), "cuMemsetD8");
         h2.cand = try cuda.DeviceBuffer.alloc(driver, stage2_chunk * cap * 4);
         h2.stats = try cuda.DeviceBuffer.alloc(driver, n_stats * 8);
         try driver.check(driver.api.cuMemsetD8_v2(h2.stats.ptr, 0, n_stats * 8), "cuMemsetD8");
@@ -399,7 +802,7 @@ pub const Head2 = struct {
         h2.blocks = @intCast(@max(sms, 1) * 8);
         h2.topk_split = try mtp_draw.TopkSplit.load(driver, mod);
         errdefer if (h2.topk_split) |*ts| ts.deinit();
-        h2.topk_stage1 = if (mx8 == null) try head2_topk.Stage1.maybeLoad(gpa, driver, mod, bytes, @intCast(@max(sms, 1))) else null;
+        h2.topk_stage1 = if (mx8 == null and head1b == null) try head2_topk.Stage1.maybeLoad(gpa, driver, mod, bytes, @intCast(@max(sms, 1))) else null;
         if (q4_val) |q4| {
             const c_len = if (h2.c) |cb| cb.len else 0;
             std.log.info("flashnext: two-stage head on: affine4 lm_head copy {d} MB beside the BF16 head (TF_FLASHNEXT_HEAD_TWOSTAGE=0: off)", .{(q4.w.len + q4.s.len + q4.b.len + c_len) >> 20});
@@ -419,6 +822,7 @@ pub const Head2 = struct {
         if (h2.topk_stage1) |st1| st1.free(gpa);
         if (h2.topk_split) |*ts| ts.deinit();
         if (h2.mx8) |m| m.free(gpa);
+        if (h2.head1b) |h| h.free(gpa);
         h2.module.unload();
         if (h2.check) |*b| b.free();
         if (h2.c) |*b| b.free();
@@ -438,6 +842,33 @@ pub const Head2 = struct {
         if (n == 0 or n > max_rows or k == 0 or k > max_k) return error.UnexpectedTensor;
         const s = pass.s;
         const st = pass.stream;
+        const direct_best = best_out != 0 and k == 1 and h2.check == null;
+        if (h2.head1b) |h1b| {
+            if (n <= h1b.max_m or (h2.mx8 == null and h2.q4 == null)) {
+                try h1b.projectBest(st, s.mixed, head, out, n, if (direct_best) best_out else 0);
+                if (h2.check) |chk| {
+                    var r0: usize = 0;
+                    while (r0 < n) : (r0 += stage2_chunk) {
+                        const m = @min(stage2_chunk, n - r0);
+                        const x_at = s.mixed + r0 * dims * 2;
+                        const out_at = out + r0 * vocab * 2;
+                        try pass.k.nativeMatmul(st, x_at, dims, m, head, chk.ptr, s.native_part, .bf16);
+                        const ba = chk.ptr + stage2_chunk * vocab * 2;
+                        const bb = ba + stage2_chunk * 16;
+                        inline for (.{ .{ out_at, ba }, .{ chk.ptr, bb } }) |pair| {
+                            var a: cuda.Args = .{};
+                            a.add(pair[0]);
+                            a.add(cint(vocab));
+                            a.add(@as(c_longlong, vocab));
+                            a.add(pair[1]);
+                            try cuda.launch.launch(h2.best_fn, .{ .grid = .{ .x = @intCast(m) }, .block = .{ .x = 1024 } }, st, &a);
+                        }
+                        try h2.statLaunch(st, m, ba, bb, h2.count.ptr + r0 * 4, h2.flag.ptr + r0 * 4);
+                    }
+                }
+                return;
+            }
+        }
         const use_mx8 = h2.mx8 != null and (h2.q4 == null or n >= 16 or k > 1);
         const use_s1 = !use_mx8 and k > 1 and h2.topk_stage1 != null;
         if (use_mx8) {
@@ -447,7 +878,6 @@ pub const Head2 = struct {
         } else {
             _ = try pass.lane(s.mixed, s.xsm, h2.q4.?, out, s.dummy, n, 1);
         }
-        const direct_best = best_out != 0 and k == 1 and h2.check == null;
         const clear_y: c_int = if (direct_best) 0 else 1;
         const c_err = if (use_mx8) h2.mx8.?.c_e.ptr else if (use_s1) h2.topk_stage1.?.c.ptr else h2.c.?.ptr;
         const c_w: u64 = if (use_mx8) h2.mx8.?.c_w.ptr else 0;
@@ -686,6 +1116,69 @@ test "mx8 row bound covers OCP E4M3 quantization error" {
     var cw: [1]f32 = undefined;
     try std.testing.expect(mx8RowBound(&bytes, &codes, &sf, &ce, &cw, 0));
     try std.testing.expect(ce[0] > 0 and ce[0] < cw[0]);
+}
+
+test "Head1b hot-tier partition forms exact bijection with 33280 hot / 215040 cold rows" {
+    const gpa = std.testing.allocator;
+    var p = try buildVocabPartition(gpa, vocab, null);
+    defer p.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 33280), p.hot_total);
+    try std.testing.expectEqual(@as(usize, 215040), p.cold_total);
+    try std.testing.expectEqual(@as(usize, 0), p.hot_total % 128);
+    try std.testing.expectEqual(@as(usize, 0), p.cold_total % 128);
+    try std.testing.expectEqual(vocab, p.hot_total + p.cold_total);
+
+    const seen = try gpa.alloc(u8, vocab);
+    defer gpa.free(seen);
+    @memset(seen, 0);
+    for (p.hot_ids, 0..) |gid, idx| {
+        const u: usize = @intCast(gid);
+        try std.testing.expectEqual(@as(u8, 0), seen[u]);
+        seen[u] = 1;
+        try std.testing.expectEqual(-@as(i32, @intCast(idx)) - 1, p.row_slot[u]);
+    }
+    for (p.cold_ids, 0..) |gid, idx| {
+        const u: usize = @intCast(gid);
+        try std.testing.expectEqual(@as(u8, 0), seen[u]);
+        seen[u] = 2;
+        try std.testing.expectEqual(@as(i32, @intCast(idx)), p.row_slot[u]);
+    }
+    for (seen) |s| try std.testing.expect(s == 1 or s == 2);
+    // All pinned tool tokens and last 384 special tokens must be in the 3-bit hot tier.
+    for (pinned_tool_tokens) |gid| try std.testing.expectEqual(@as(u8, 1), seen[@intCast(gid)]);
+    for (vocab - 384..vocab) |u| try std.testing.expectEqual(@as(u8, 1), seen[u]);
+    // Hot tokens are interleaved across hot_tiles = 260 tiles (first two hot_ids come from different tiles).
+    try std.testing.expectEqual(@as(i32, 0), p.hot_ids[0]);
+    try std.testing.expectEqual(@as(i32, 260), p.hot_ids[1]);
+}
+
+test "Head1b custom hot-vocab partition deduplicates, clamps out-of-range, and preserves bijection" {
+    const gpa = std.testing.allocator;
+    const custom = [_]i32{ 50000, -5, 50000, 999999, 42, 123456, 7 };
+    var p = try buildVocabPartition(gpa, 2048, &custom);
+    defer p.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 0), p.hot_total % 128);
+    try std.testing.expectEqual(@as(usize, 2048), p.hot_total + p.cold_total);
+    try std.testing.expect(p.row_slot[42] < 0);
+    try std.testing.expect(p.row_slot[7] < 0);
+    for (2048 - 384..2048) |u| try std.testing.expect(p.row_slot[u] < 0);
+    var seen: [2048]u8 = @splat(0);
+    for (p.hot_ids) |gid| seen[@intCast(gid)] += 1;
+    for (p.cold_ids) |gid| seen[@intCast(gid)] += 1;
+    for (seen) |c| try std.testing.expectEqual(@as(u8, 1), c);
+}
+
+test "Head2/Head1b top-k boundary invariant keeps head_k==0 and head_k>64 on exact full BF16" {
+    try std.testing.expect(!fastHeadEligible(0, false, vocab, 1));
+    try std.testing.expect(!fastHeadEligible(0, false, vocab, 16));
+    try std.testing.expect(fastHeadEligible(1, false, vocab, 1));
+    try std.testing.expect(fastHeadEligible(1, false, vocab, 16));
+    try std.testing.expect(fastHeadEligible(64, false, vocab, 64));
+    try std.testing.expect(!fastHeadEligible(65, false, vocab, 1));
+    try std.testing.expect(!fastHeadEligible(1, true, vocab, 1));
+    try std.testing.expect(!fastHeadEligible(1, false, vocab / 2, 1));
+    try std.testing.expect(!fastHeadEligible(1, false, vocab, 0));
+    try std.testing.expect(!fastHeadEligible(1, false, vocab, max_rows + 1));
 }
 
 test {

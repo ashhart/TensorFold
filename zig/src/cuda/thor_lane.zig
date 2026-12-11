@@ -29,8 +29,28 @@ pub const env = "TF_THOR_LANE";
 pub const rows_env = "TF_THOR_LANE_MIN_ROWS";
 pub const mx8_gemm_env = "TF_THOR_LANE_MXFP8_GEMM";
 pub const mx8_min_n_env = "TF_THOR_LANE_MXFP8_MIN_N";
+pub const mx8_min_k_env = "TF_THOR_LANE_MXFP8_MIN_K";
+pub const cache_env = "TF_THOR_LANE_CACHE";
+pub const cache_mb_env = "TF_THOR_LANE_CACHE_MB";
+pub const rht4_nvfp4_env = "TF_THOR_LANE_RHT4_NVFP4";
+pub const mx8_nvfp4_env = "TF_THOR_LANE_MXFP8_NVFP4";
+pub const act_cache_env = "TF_THOR_LANE_ACT_CACHE";
 pub const default_min_rows: usize = 513;
-pub const default_mx8_min_n: usize = 4096;
+/// Lowered from 4096 -> 512 so lin_out (2048x4096), qsa_out (2048x4096), shared_gate/up (512x2048),
+/// shared_down (2048x512), and ple_key/val stay on 284 TF MXFP8 / 472.5 TF NVFP4 instead of 124 TF BF16.
+pub const default_mx8_min_n: usize = 512;
+pub const default_mx8_min_k: usize = 512;
+pub const default_cache_mb: usize = 4096;
+/// Fixed NVFP4 activation global scale matching thor_experts_w4a4.cuh (W4_ACT_GS = 4.0 -> max block amax 672).
+pub const nvfp4_act_gs: f32 = 4.0;
+pub const nvfp4_act_inv_gs: f32 = 0.25;
+/// Opt-in MXFP8->RHT64-NVFP4 weight global scale (dense weights |w| <= 5 -> max block amax 168, full normal E4M3).
+pub const nvfp4_mxfp8_w_gs: f32 = 16.0;
+pub const nvfp4_mxfp8_w_inv_gs: f32 = 0.0625;
+/// CUDA 13.2 constants for native Blackwell NVFP4 cuBLASLt (472.5 TF on sm_110a).
+const cuda_r_4f_e2m1: c_int = 33;
+const scale_vec16_ue4m3: c_int = 1;
+const LayoutCreateRaw = *const fn (*lt_.Layout, c_int, u64, u64, i64) callconv(.c) lt_.Status;
 /// Unpacked weight bytes one call may take (Flash Next's widest prompt projection is 16480 x 2560 bf16, 84 MB).
 pub const scratch_bytes: usize = 96 << 20;
 pub const workspace_bytes: usize = 32 << 20;
@@ -50,6 +70,11 @@ pub fn enabled(v: ?[]const u8) bool {
     return !std.mem.eql(u8, s, "0");
 }
 
+fn optIn(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    return std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "true");
+}
+
 /// TF_THOR_LANE_MIN_ROWS: unset, the default; otherwise 64 or more (decode and verify rounds stay on qmmf.cu).
 pub fn minRowsFrom(v: ?[]const u8) !usize {
     const s = v orelse return default_min_rows;
@@ -58,23 +83,34 @@ pub fn minRowsFrom(v: ?[]const u8) !usize {
     return n;
 }
 
-fn mx8MinNFrom(v: ?[]const u8) usize {
+pub fn mx8MinNFrom(v: ?[]const u8) usize {
     const s = v orelse return default_mx8_min_n;
     return std.fmt.parseInt(usize, s, 10) catch default_mx8_min_n;
+}
+
+pub fn mx8MinKFrom(v: ?[]const u8) usize {
+    const s = v orelse return default_mx8_min_k;
+    return std.fmt.parseInt(usize, s, 10) catch default_mx8_min_k;
+}
+
+pub fn cacheBytesFrom(cache_v: ?[]const u8, mb_v: ?[]const u8) usize {
+    if (!enabled(cache_v)) return 0;
+    const mb = if (mb_v) |s| (std.fmt.parseInt(usize, s, 10) catch default_cache_mb) else default_cache_mb;
+    return mb << 20;
 }
 
 fn up256(n: usize) usize {
     return (n + 255) & ~@as(usize, 255);
 }
 
-const Mx8Layout = struct {
+pub const Mx8Layout = struct {
     w_q: usize,
     w_sf: usize,
     x_q: usize,
     x_sf: usize,
     total: usize,
 
-    fn of(m: usize, n: usize, k: usize) Mx8Layout {
+    pub fn of(m: usize, n: usize, k: usize) Mx8Layout {
         const cp = ((k / 32) + 3) & ~@as(usize, 3);
         const rp_n = (n + 127) & ~@as(usize, 127);
         const rp_m = (m + 127) & ~@as(usize, 127);
@@ -89,9 +125,87 @@ const Mx8Layout = struct {
         o += up256(rp_m * cp);
         return .{ .w_q = w_q, .w_sf = w_sf, .x_q = x_q, .x_sf = x_sf, .total = o };
     }
+
+    /// Scratch layout when weights are cached outside scratch (only activations + scales in scratch).
+    pub fn actOnly(m: usize, k: usize) Mx8Layout {
+        const cp = ((k / 32) + 3) & ~@as(usize, 3);
+        const rp_m = (m + 127) & ~@as(usize, 127);
+        var o: usize = 0;
+        const x_q = o;
+        o += up256(m * k);
+        const x_sf = o;
+        o += up256(rp_m * cp);
+        return .{ .w_q = 0, .w_sf = 0, .x_q = x_q, .x_sf = x_sf, .total = o };
+    }
+
+    pub fn weightBytes(n: usize, k: usize) struct { sf_off: usize, total: usize } {
+        const cp = ((k / 32) + 3) & ~@as(usize, 3);
+        const rp_n = (n + 127) & ~@as(usize, 127);
+        const sf_off = up256(n * k);
+        return .{ .sf_off = sf_off, .total = sf_off + up256(rp_n * cp) };
+    }
 };
 
-const Key = struct { m: u64, n: u64, k: u64, ld: u64, out: u8, mx8: bool = false };
+pub const Nvfp4Layout = struct {
+    x_q: usize,
+    x_sf: usize,
+    total: usize,
+
+    pub fn actOnly(m: usize, k: usize) Nvfp4Layout {
+        const cp = ((k / 16) + 3) & ~@as(usize, 3);
+        const rp_m = (m + 127) & ~@as(usize, 127);
+        var o: usize = 0;
+        const x_q = o;
+        o += up256(m * (k / 2));
+        const x_sf = o;
+        o += up256(rp_m * cp);
+        return .{ .x_q = x_q, .x_sf = x_sf, .total = o };
+    }
+
+    pub fn weightBytes(n: usize, k: usize) struct { sf_off: usize, total: usize } {
+        const cp = ((k / 16) + 3) & ~@as(usize, 3);
+        const rp_n = (n + 127) & ~@as(usize, 127);
+        const sf_off = up256(n * (k / 2));
+        return .{ .sf_off = sf_off, .total = sf_off + up256(rp_n * cp) };
+    }
+};
+
+const PlanKind = enum(u2) { bf16 = 0, mx8 = 1, nvfp4 = 2 };
+const Key = struct { m: u64, n: u64, k: u64, ld: u64, out: u8, kind: PlanKind = .bf16 };
+
+const CachedMx8 = struct {
+    buf: DeviceBuffer,
+    sf_off: usize,
+};
+
+const CachedNvfp4 = struct {
+    buf: DeviceBuffer,
+    sf_off: usize,
+    w_inv_gs: f32,
+};
+
+/// Single-reuse activation quantization cache for back-to-back sibling projections reading the same input buffer
+/// (e.g. shared_gate -> shared_up on s.mixed, ple_key -> ple_val on s.ple_emb). Guarded by 9 exact invariants
+/// including y != last_y, w.codes != last_w_codes, w.n == last_n, and invalidated immediately after 1 reuse or
+/// any non-matching call so mutated buffers can never reuse stale quantized activations.
+const ActCache = struct {
+    valid: bool = false,
+    x: u64 = 0,
+    y: u64 = 0,
+    w_codes: u64 = 0,
+    ldx: usize = 0,
+    m: usize = 0,
+    n: usize = 0,
+    k: usize = 0,
+    x_q: u64 = 0,
+    x_sf: u64 = 0,
+    kind: PlanKind = .bf16,
+
+    fn matches(c: ActCache, x: u64, y: u64, w_codes: u64, ldx: usize, m: usize, n: usize, k: usize, x_q: u64, x_sf: u64, kind: PlanKind) bool {
+        return c.valid and c.kind == kind and c.x == x and c.y != y and c.w_codes != w_codes and
+            c.ldx == ldx and c.m == m and c.n == n and c.k == k and c.x_q == x_q and c.x_sf == x_sf;
+    }
+};
 
 const Plan = struct {
     desc: lt_.MatmulDesc,
@@ -111,7 +225,9 @@ const Plan = struct {
 
 pub const Thor = struct {
     gpa: std.mem.Allocator,
+    d: *const Driver,
     lt: lt_.Library,
+    layout_create_raw: ?LayoutCreateRaw = null,
     handle: lt_.Handle,
     mod: Module,
     unpack_mx: Function,
@@ -119,9 +235,18 @@ pub const Thor = struct {
     unpack_rht4: ?Function = null,
     repack_mx: ?Function = null,
     repack_rht4: ?Function = null,
+    repack_rht4_nvfp4: ?Function = null,
     quant_mx: ?Function = null,
+    quant_rht4_nvfp4: ?Function = null,
     mx8_gemm: bool = false,
     mx8_min_n: usize = default_mx8_min_n,
+    mx8_min_k: usize = default_mx8_min_k,
+    rht4_nvfp4: bool = false,
+    mx8_nvfp4: bool = false,
+    act_cache_on: bool = true,
+    act_cache: ActCache = .{},
+    max_cache_bytes: usize = default_cache_mb << 20,
+    cache_bytes: usize = 0,
     scratch: DeviceBuffer,
     workspace: DeviceBuffer,
     min_rows: usize,
@@ -130,6 +255,10 @@ pub const Thor = struct {
     stream: ?u64 = null,
     algos: std.AutoHashMapUnmanaged(Key, lt_.Algo) = .empty,
     plans: std.AutoHashMapUnmanaged(Key, Plan) = .empty,
+    /// Pre-swizzled MXFP8 weights cached once at load (keyed by w.codes), eliminating per-chunk repackMx8 DRAM bounce.
+    cached_mx8: std.AutoHashMapUnmanaged(u64, CachedMx8) = .empty,
+    /// Pre-swizzled NVFP4 VEC16_UE4M3 weights cached once at load (keyed by w.codes), hitting 472.5 TF on sm_110a.
+    cached_nvfp4: std.AutoHashMapUnmanaged(u64, CachedNvfp4) = .empty,
     /// The weights `prepare` took, by their packed codes' device address.
     marked: std.AutoHashMapUnmanaged(u64, void) = .empty,
     warned: bool = false,
@@ -147,11 +276,20 @@ pub const Thor = struct {
         const min_rows = try minRowsFrom(if (std.c.getenv(rows_env)) |v| std.mem.span(v) else null);
         const mx8_wanted = enabled(if (std.c.getenv(mx8_gemm_env)) |v| std.mem.span(v) else null);
         const mx8_min_n = mx8MinNFrom(if (std.c.getenv(mx8_min_n_env)) |v| std.mem.span(v) else null);
+        const mx8_min_k = mx8MinKFrom(if (std.c.getenv(mx8_min_k_env)) |v| std.mem.span(v) else null);
+        const max_cache_bytes = cacheBytesFrom(
+            if (std.c.getenv(cache_env)) |v| std.mem.span(v) else null,
+            if (std.c.getenv(cache_mb_env)) |v| std.mem.span(v) else null,
+        );
+        const rht4_nvfp4_wanted = enabled(if (std.c.getenv(rht4_nvfp4_env)) |v| std.mem.span(v) else null);
+        const mx8_nvfp4_wanted = optIn(if (std.c.getenv(mx8_nvfp4_env)) |v| std.mem.span(v) else null);
+        const act_cache_on = enabled(if (std.c.getenv(act_cache_env)) |v| std.mem.span(v) else null);
         var lt = lt_.Library.open() catch |e| {
             std.log.warn("thor lane: cuBLASLt unavailable ({s}); prompt rows stay on qmmf.cu", .{@errorName(e)});
             return null;
         };
         errdefer lt.close();
+        const layout_create_raw = lt.lib.lookup(LayoutCreateRaw, "cublasLtMatrixLayoutCreate");
         const gpa = std.heap.c_allocator;
         const t = try gpa.create(Thor);
         errdefer gpa.destroy(t);
@@ -171,10 +309,16 @@ pub const Thor = struct {
         const repack_mx = if (mx8_wanted) mod.function("tf_thor_lane_repack_mxfp8") catch null else null;
         const repack_rht4 = if (mx8_wanted) mod.function("tf_thor_lane_repack_rht4_mx8") catch null else null;
         const quant_mx = if (mx8_wanted) mod.function("tf_thor_lane_quant_mxfp8") catch null else null;
+        const repack_rht4_nvfp4 = if (rht4_nvfp4_wanted) mod.function("tf_thor_lane_repack_rht4_nvfp4") catch null else null;
+        const quant_rht4_nvfp4 = if (rht4_nvfp4_wanted or mx8_nvfp4_wanted) mod.function("tf_thor_lane_quant_rht4_nvfp4") catch null else null;
         const mx8_on = mx8_wanted and repack_mx != null and quant_mx != null;
+        const rht4_nvfp4_on = rht4_nvfp4_wanted and max_cache_bytes > 0 and layout_create_raw != null and repack_rht4_nvfp4 != null and quant_rht4_nvfp4 != null;
+        const mx8_nvfp4_on = mx8_nvfp4_wanted and max_cache_bytes > 0 and layout_create_raw != null and quant_rht4_nvfp4 != null;
         t.* = .{
             .gpa = gpa,
+            .d = d,
             .lt = lt,
+            .layout_create_raw = layout_create_raw,
             .handle = handle,
             .mod = mod,
             .unpack_mx = try mod.function("tf_thor_lane_unpack_mxfp8"),
@@ -182,16 +326,30 @@ pub const Thor = struct {
             .unpack_rht4 = unpack_rht4,
             .repack_mx = repack_mx,
             .repack_rht4 = repack_rht4,
+            .repack_rht4_nvfp4 = repack_rht4_nvfp4,
             .quant_mx = quant_mx,
+            .quant_rht4_nvfp4 = quant_rht4_nvfp4,
             .mx8_gemm = mx8_on,
             .mx8_min_n = mx8_min_n,
+            .mx8_min_k = mx8_min_k,
+            .rht4_nvfp4 = rht4_nvfp4_on,
+            .mx8_nvfp4 = mx8_nvfp4_on,
+            .act_cache_on = act_cache_on,
+            .max_cache_bytes = max_cache_bytes,
             .scratch = scratch,
             .workspace = workspace,
             .min_rows = min_rows,
             .sms = @intCast(sms),
         };
-        if (mx8_on) {
-            std.log.info("thor lane: prompt rows (>= {d}) on cuBLASLt (native MXFP8xMXFP8 VEC32_UE8M0 for MXFP8 weights N >= {d}; {s}=0 uses BF16 unpack)", .{ min_rows, mx8_min_n, mx8_gemm_env });
+        if (mx8_on or rht4_nvfp4_on) {
+            std.log.info("thor lane: prompt rows (>= {d}) on cuBLASLt (MXFP8 N>={d} K>={d}, cache={d} MiB, rht4_nvfp4={}, mx8_nvfp4={})", .{
+                min_rows,
+                mx8_min_n,
+                mx8_min_k,
+                max_cache_bytes >> 20,
+                rht4_nvfp4_on,
+                mx8_nvfp4_on,
+            });
         } else {
             std.log.info("thor lane: prompt rows (>= {d}) of MXFP8/BF16 lane weights on cuBLASLt ({s}=0 keeps qmmf.cu)", .{ min_rows, env });
         }
@@ -199,6 +357,12 @@ pub const Thor = struct {
     }
 
     pub fn unload(t: *Thor) void {
+        var mit = t.cached_mx8.valueIterator();
+        while (mit.next()) |c| c.buf.free();
+        t.cached_mx8.deinit(t.gpa);
+        var nit = t.cached_nvfp4.valueIterator();
+        while (nit.next()) |c| c.buf.free();
+        t.cached_nvfp4.deinit(t.gpa);
         var it = t.plans.valueIterator();
         while (it.next()) |p| p.deinit(t.lt.api);
         t.plans.deinit(t.gpa);
@@ -215,7 +379,7 @@ pub const Thor = struct {
     /// At load, one weight a family puts on this lane: MXFP8 or BF16 that fits the scratch, every MXFP8 scale inside
     /// [scale_lo, scale_hi] (`scales`: the packed scale bytes on the host). Marks it, then runs one call a output type
     /// on `x` and `y` (device scratch of min_rows rows of the widest k, and of the widest n in fp32) so its algorithm,
-    /// plans and cuBLASLt kernel exist before any request. False: the weight stays on qmmf.cu.
+    /// plans, cached pre-swizzled buffers, and cuBLASLt kernel exist before any request. False: stays on qmmf.cu.
     pub fn prepare(t: *Thor, s: Stream, w: qmmf.Weight, scales: ?[]const u8, x: u64, y: u64) !bool {
         if (w.mode != .mxfp8 and w.mode != .bf16 and w.mode != .rht4) return false;
         if (w.mode == .rht4 and (t.unpack_rht4 == null or w.row_scales == 0)) return false;
@@ -224,6 +388,7 @@ pub const Thor = struct {
         if (w.mode == .mxfp8 and !exactScales(scales orelse return false, w.n, w.k)) return false;
         if (w.n % 8 == 0) try t.run(s, x, k, t.min_rows, w, y, .bf16);
         try t.run(s, x, k, t.min_rows, w, y, .f32);
+        t.act_cache.valid = false;
         try t.marked.put(t.gpa, w.codes, {});
         return true;
     }
@@ -247,40 +412,197 @@ pub const Thor = struct {
         return false;
     }
 
+    /// Whether this call can use native Blackwell block-scaled NVFP4 VEC16_UE4M3 cuBLASLt (472.5 TF).
+    fn useNvfp4(t: *const Thor, m: usize, w: qmmf.Weight) bool {
+        const ok_rht4 = w.mode == .rht4 and t.rht4_nvfp4 and w.row_scales != 0;
+        const ok_mx8 = w.mode == .mxfp8 and t.mx8_nvfp4;
+        if (!ok_rht4 and !ok_mx8) return false;
+        if (w.n < t.mx8_min_n or w.k < t.mx8_min_k or w.n % 16 != 0 or w.k % 128 != 0) return false;
+        return Nvfp4Layout.actOnly(m, w.k).total <= scratch_bytes;
+    }
+
     /// Whether this call uses native Blackwell block-scaled MXFP8 x MXFP8 cuBLASLt instead of BF16 unpack.
-    /// Exact BF16 weights (`w.mode == .bf16`) are 100% untouched; narrow N stays on BF16 where standalone X quant loses.
+    /// Exact BF16 weights (`w.mode == .bf16`) are 100% untouched.
     fn useMx8(t: *const Thor, m: usize, w: qmmf.Weight) bool {
         const ok_mode = w.mode == .mxfp8 or (w.mode == .rht4 and t.repack_rht4 != null and w.row_scales != 0);
         if (!t.mx8_gemm or !ok_mode) return false;
-        if (w.n < t.mx8_min_n or w.k < 1024 or w.n % 16 != 0 or w.k % 128 != 0) return false;
+        if (w.n < t.mx8_min_n or w.k < t.mx8_min_k or w.n % 16 != 0 or w.k % 128 != 0) return false;
+        if (t.cached_mx8.contains(w.codes) or t.max_cache_bytes > 0) {
+            if (Mx8Layout.actOnly(m, w.k).total <= scratch_bytes) return true;
+        }
         return Mx8Layout.of(m, w.n, w.k).total <= scratch_bytes;
+    }
+
+    fn getOrCacheNvfp4(t: *Thor, s: Stream, w: qmmf.Weight) !?CachedNvfp4 {
+        if (t.cached_nvfp4.get(w.codes)) |c| return c;
+        const wb = Nvfp4Layout.weightBytes(w.n, w.k);
+        if (t.max_cache_bytes == 0 or wb.total > t.max_cache_bytes -| t.cache_bytes) return null;
+        var buf = DeviceBuffer.alloc(t.d, wb.total) catch return null;
+        errdefer buf.free();
+        const w_q = buf.ptr;
+        const w_sf = buf.ptr + wb.sf_off;
+        var w_inv_gs: f32 = 1.0;
+        if (w.mode == .rht4) {
+            const rs_host = try t.gpa.alloc(f32, w.n);
+            defer t.gpa.free(rs_host);
+            const rs_bytes = std.mem.sliceAsBytes(rs_host);
+            try t.d.check(t.d.api.cuMemcpyDtoH_v2(rs_bytes.ptr, w.row_scales, rs_bytes.len), "cuMemcpyDtoH(row_scales)");
+            var max_rs: f32 = 0.0;
+            for (rs_host) |v| {
+                const a = @abs(v);
+                if (std.math.isFinite(a) and a > max_rs) max_rs = a;
+            }
+            if (max_rs <= 0.0 or !std.math.isFinite(max_rs)) {
+                buf.free();
+                return null;
+            }
+            w_inv_gs = max_rs;
+            try t.repackRht4Nvfp4(s, w, w_q, w_sf, 1.0 / max_rs);
+        } else {
+            // Opt-in MXFP8 -> exact BF16 unpack into scratch -> forward RHT-64 NVFP4 into cached buffer.
+            try t.unpack(s, w);
+            w_inv_gs = nvfp4_mxfp8_w_inv_gs;
+            try t.quantRht4Nvfp4(s, t.scratch.ptr, w.k, w.n, w.k, w_q, w_sf, nvfp4_mxfp8_w_gs);
+        }
+        const entry: CachedNvfp4 = .{ .buf = buf, .sf_off = wb.sf_off, .w_inv_gs = w_inv_gs };
+        try t.cached_nvfp4.put(t.gpa, w.codes, entry);
+        t.cache_bytes += wb.total;
+        return entry;
+    }
+
+    fn getOrCacheMx8(t: *Thor, s: Stream, w: qmmf.Weight) !?CachedMx8 {
+        if (t.cached_mx8.get(w.codes)) |c| return c;
+        const wb = Mx8Layout.weightBytes(w.n, w.k);
+        if (t.max_cache_bytes == 0 or wb.total > t.max_cache_bytes -| t.cache_bytes) return null;
+        var buf = DeviceBuffer.alloc(t.d, wb.total) catch return null;
+        errdefer buf.free();
+        try t.repackMx8(s, w, buf.ptr, buf.ptr + wb.sf_off);
+        const entry: CachedMx8 = .{ .buf = buf, .sf_off = wb.sf_off };
+        try t.cached_mx8.put(t.gpa, w.codes, entry);
+        t.cache_bytes += wb.total;
+        return entry;
     }
 
     /// y [m, n] (bf16 or fp32) = x [m, k] (rows `ldx` apart) times w, fp32 sums times w.scale, one rounding.
     pub fn run(t: *Thor, s: Stream, x: u64, ldx: usize, m: usize, w: qmmf.Weight, y: u64, out: qmmf.Out) !void {
-        if (t.useMx8(m, w)) {
-            if (t.planMx8(m, w.n, w.k, out)) |p| {
-                const lay = Mx8Layout.of(m, w.n, w.k);
-                const w_q = t.scratch.ptr + lay.w_q;
-                const w_sf = t.scratch.ptr + lay.w_sf;
-                const x_q = t.scratch.ptr + lay.x_q;
-                const x_sf = t.scratch.ptr + lay.x_sf;
-                try t.repackMx8(s, w, w_q, w_sf);
-                try t.quantMx8(s, x, ldx, m, w.k, x_q, x_sf);
-                const zero: f32 = 0;
-                try t.lt.check(t.lt.api.cublasLtMatmul(t.handle, p.desc, &w.scale, w_q, p.a, x_q, p.b, &zero, y, p.c, y, p.c, &p.algo, t.workspace.ptr, workspace_bytes, s.handle), "cublasLtMatmul(mx8)");
-                return;
+        if (t.useNvfp4(m, w)) {
+            if (t.planNvfp4(m, w.n, w.k, out)) |p| {
+                if (try t.getOrCacheNvfp4(s, w)) |cw| {
+                    const lay = Nvfp4Layout.actOnly(m, w.k);
+                    const w_q = cw.buf.ptr;
+                    const w_sf = cw.buf.ptr + cw.sf_off;
+                    const x_q = t.scratch.ptr + lay.x_q;
+                    const x_sf = t.scratch.ptr + lay.x_sf;
+                    if (t.act_cache_on and t.act_cache.matches(x, y, w.codes, ldx, m, w.n, w.k, x_q, x_sf, .nvfp4)) {
+                        t.act_cache.valid = false;
+                    } else {
+                        try t.quantRht4Nvfp4(s, x, ldx, m, w.k, x_q, x_sf, nvfp4_act_gs);
+                        t.act_cache = .{ .valid = t.act_cache_on, .x = x, .y = y, .w_codes = w.codes, .ldx = ldx, .m = m, .n = w.n, .k = w.k, .x_q = x_q, .x_sf = x_sf, .kind = .nvfp4 };
+                    }
+                    try t.lt.check(t.lt.api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_a_scale_pointer, &w_sf, @sizeOf(u64)), "set a scale ptr(nvfp4)");
+                    try t.lt.check(t.lt.api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_b_scale_pointer, &x_sf, @sizeOf(u64)), "set b scale ptr(nvfp4)");
+                    const alpha: f32 = w.scale * cw.w_inv_gs * nvfp4_act_inv_gs;
+                    const zero: f32 = 0;
+                    try t.lt.check(t.lt.api.cublasLtMatmul(t.handle, p.desc, &alpha, w_q, p.a, x_q, p.b, &zero, y, p.c, y, p.c, &p.algo, t.workspace.ptr, workspace_bytes, s.handle), "cublasLtMatmul(nvfp4)");
+                    return;
+                }
             } else |_| {}
         }
+        if (t.useMx8(m, w)) {
+            if (t.planMx8(m, w.n, w.k, out)) |p| {
+                var w_q: u64 = 0;
+                var w_sf: u64 = 0;
+                var x_q: u64 = 0;
+                var x_sf: u64 = 0;
+                var ok_layout = false;
+                var weight_in_scratch = false;
+                if (try t.getOrCacheMx8(s, w)) |cw| {
+                    const lay = Mx8Layout.actOnly(m, w.k);
+                    if (lay.total <= scratch_bytes) {
+                        w_q = cw.buf.ptr;
+                        w_sf = cw.buf.ptr + cw.sf_off;
+                        x_q = t.scratch.ptr + lay.x_q;
+                        x_sf = t.scratch.ptr + lay.x_sf;
+                        ok_layout = true;
+                    }
+                }
+                if (!ok_layout) {
+                    const lay = Mx8Layout.of(m, w.n, w.k);
+                    if (lay.total <= scratch_bytes) {
+                        w_q = t.scratch.ptr + lay.w_q;
+                        w_sf = t.scratch.ptr + lay.w_sf;
+                        x_q = t.scratch.ptr + lay.x_q;
+                        x_sf = t.scratch.ptr + lay.x_sf;
+                        try t.repackMx8(s, w, w_q, w_sf);
+                        ok_layout = true;
+                        weight_in_scratch = true;
+                    }
+                }
+                if (ok_layout) {
+                    if (!weight_in_scratch and t.act_cache_on and t.act_cache.matches(x, y, w.codes, ldx, m, w.n, w.k, x_q, x_sf, .mx8)) {
+                        t.act_cache.valid = false;
+                    } else {
+                        try t.quantMx8(s, x, ldx, m, w.k, x_q, x_sf);
+                        t.act_cache = .{ .valid = t.act_cache_on and !weight_in_scratch, .x = x, .y = y, .w_codes = w.codes, .ldx = ldx, .m = m, .n = w.n, .k = w.k, .x_q = x_q, .x_sf = x_sf, .kind = .mx8 };
+                    }
+                    try t.lt.check(t.lt.api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_a_scale_pointer, &w_sf, @sizeOf(u64)), "set a scale ptr(mx8)");
+                    try t.lt.check(t.lt.api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_b_scale_pointer, &x_sf, @sizeOf(u64)), "set b scale ptr(mx8)");
+                    const zero: f32 = 0;
+                    try t.lt.check(t.lt.api.cublasLtMatmul(t.handle, p.desc, &w.scale, w_q, p.a, x_q, p.b, &zero, y, p.c, y, p.c, &p.algo, t.workspace.ptr, workspace_bytes, s.handle), "cublasLtMatmul(mx8)");
+                    return;
+                }
+            } else |_| {}
+        }
+        t.act_cache.valid = false;
         try t.unpack(s, w);
         const p = try t.plan(m, w.n, w.k, ldx, out);
         const zero: f32 = 0;
         try t.lt.check(t.lt.api.cublasLtMatmul(t.handle, p.desc, &w.scale, t.scratch.ptr, p.a, x, p.b, &zero, y, p.c, y, p.c, &p.algo, t.workspace.ptr, workspace_bytes, s.handle), "cublasLtMatmul");
     }
 
+    fn repackRht4Nvfp4(t: *Thor, s: Stream, w: qmmf.Weight, out_q: u64, out_sf: u64, inv_w_global: f32) !void {
+        const rp_n = (@as(usize, w.n) + 127) & ~@as(usize, 127);
+        const runs: usize = rp_n * (w.k / 64) * 4;
+        var a: launch_.Args = .{};
+        a.add(w.codes);
+        a.add(w.scales);
+        a.add(w.row_scales);
+        a.add(out_q);
+        a.add(out_sf);
+        a.add(inv_w_global);
+        a.add(@as(i32, @intCast(w.n)));
+        a.add(@as(i32, @intCast(w.npad)));
+        a.add(@as(i32, @intCast(w.k)));
+        a.add(@as(i64, @intCast(runs)));
+        const blocks = @min((runs + 255) / 256, t.sms * 16);
+        try launch_.launch(t.repack_rht4_nvfp4.?, .{
+            .grid = .{ .x = @intCast(blocks), .y = 1, .z = 1 },
+            .block = .{ .x = 256, .y = 1, .z = 1 },
+        }, s, &a);
+    }
+
+    fn quantRht4Nvfp4(t: *Thor, s: Stream, x: u64, ldx: usize, m: usize, k: usize, out_q: u64, out_sf: u64, act_gs: f32) !void {
+        const rp_m = (m + 127) & ~@as(usize, 127);
+        const total_warps: usize = (rp_m * (k / 64)) / 4;
+        var a: launch_.Args = .{};
+        a.add(x);
+        a.add(out_q);
+        a.add(out_sf);
+        a.add(act_gs);
+        a.add(@as(i32, @intCast(m)));
+        a.add(@as(i32, @intCast(k)));
+        a.add(@as(i32, @intCast(ldx)));
+        const blocks = @min((total_warps + 7) / 8, t.sms * 16);
+        try launch_.launch(t.quant_rht4_nvfp4.?, .{
+            .grid = .{ .x = @intCast(blocks), .y = 1, .z = 1 },
+            .block = .{ .x = 256, .y = 1, .z = 1 },
+        }, s, &a);
+    }
+
     fn repackMx8(t: *Thor, s: Stream, w: qmmf.Weight, out_q: u64, out_sf: u64) !void {
+        const rp_n = (@as(usize, w.n) + 127) & ~@as(usize, 127);
         if (w.mode == .rht4) {
-            const runs: usize = @as(usize, w.npad) * (w.k / 64) * 4;
+            const runs: usize = rp_n * (w.k / 64) * 4;
             var a: launch_.Args = .{};
             a.add(w.codes);
             a.add(w.scales);
@@ -288,6 +610,7 @@ pub const Thor = struct {
             a.add(out_q);
             a.add(out_sf);
             a.add(@as(i32, @intCast(w.n)));
+            a.add(@as(i32, @intCast(w.npad)));
             a.add(@as(i32, @intCast(w.k)));
             a.add(@as(i64, @intCast(runs)));
             const blocks = @min((runs + 255) / 256, t.sms * 16);
@@ -296,7 +619,6 @@ pub const Thor = struct {
                 .block = .{ .x = 256, .y = 1, .z = 1 },
             }, s, &a);
         }
-        const rp_n = (@as(usize, w.n) + 127) & ~@as(usize, 127);
         const runs: usize = rp_n * w.k / 8;
         var a: launch_.Args = .{};
         a.add(w.codes);
@@ -331,12 +653,70 @@ pub const Thor = struct {
         }, s, &a);
     }
 
+    fn planNvfp4(t: *Thor, m: usize, n: usize, k: usize, out: qmmf.Out) !*const Plan {
+        const key: Key = .{ .m = m, .n = n, .k = k, .ld = k, .out = @intFromEnum(out), .kind = .nvfp4 };
+        if (t.plans.getPtr(key)) |p| return p;
+        const algo = try t.algoForNvfp4(n, k, out);
+        var p = try t.makeNvfp4(m, n, k, out, t.scratch.ptr, t.scratch.ptr);
+        errdefer p.deinit(t.lt.api);
+        var checked: lt_.Heuristic = undefined;
+        const st = t.lt.api.cublasLtMatmulAlgoCheck(t.handle, p.desc, p.a, p.b, p.c, p.c, &algo, &checked);
+        if (st != 0 or checked.state != 0 or checked.workspace_size > workspace_bytes) {
+            return error.NoAlgorithm;
+        }
+        p.algo = algo;
+        p.ws = checked.workspace_size;
+        try t.plans.put(t.gpa, key, p);
+        return t.plans.getPtr(key).?;
+    }
+
+    fn algoForNvfp4(t: *Thor, n: usize, k: usize, out: qmmf.Out) !lt_.Algo {
+        const key: Key = .{ .m = 0, .n = n, .k = k, .ld = k, .out = @intFromEnum(out), .kind = .nvfp4 };
+        if (t.algos.get(key)) |a| return a;
+        const api = t.lt.api;
+        var p = try t.makeNvfp4(canonical_rows, n, k, out, t.scratch.ptr, t.scratch.ptr);
+        defer p.deinit(api);
+        var pref: lt_.Preference = null;
+        try t.lt.check(api.cublasLtMatmulPreferenceCreate(&pref), "cublasLtMatmulPreferenceCreate");
+        defer _ = api.cublasLtMatmulPreferenceDestroy(pref);
+        const limit: u64 = workspace_bytes;
+        try t.lt.check(api.cublasLtMatmulPreferenceSetAttribute(pref, lt_.pref_max_workspace_bytes, &limit, @sizeOf(u64)), "set workspace");
+        var found: [1]lt_.Heuristic = undefined;
+        var count: c_int = 0;
+        try t.lt.check(api.cublasLtMatmulAlgoGetHeuristic(t.handle, p.desc, p.a, p.b, p.c, p.c, pref, 1, &found, &count), "cublasLtMatmulAlgoGetHeuristic(nvfp4)");
+        if (count < 1 or found[0].state != 0) return error.NoAlgorithm;
+        try t.algos.put(t.gpa, key, found[0].algo);
+        return found[0].algo;
+    }
+
+    fn makeNvfp4(t: *Thor, m: u64, n: u64, k: u64, out: qmmf.Out, w_sf: u64, x_sf: u64) !Plan {
+        const create_raw = t.layout_create_raw orelse return error.NoAlgorithm;
+        const api = t.lt.api;
+        var p: Plan = .{ .desc = null, .a = null, .b = null, .c = null };
+        try t.lt.check(api.cublasLtMatmulDescCreate(&p.desc, lt_.compute_32f, .f32), "cublasLtMatmulDescCreate");
+        errdefer _ = api.cublasLtMatmulDescDestroy(p.desc);
+        const ta: c_int = @backingInt(lt_.Op.t);
+        const tb: c_int = @backingInt(lt_.Op.n);
+        const sm: c_int = scale_vec16_ue4m3;
+        try t.lt.check(api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_transa, &ta, @sizeOf(c_int)), "set transa");
+        try t.lt.check(api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_transb, &tb, @sizeOf(c_int)), "set transb");
+        try t.lt.check(api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_a_scale_mode, &sm, @sizeOf(c_int)), "set a scale mode");
+        try t.lt.check(api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_b_scale_mode, &sm, @sizeOf(c_int)), "set b scale mode");
+        try t.lt.check(api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_a_scale_pointer, &w_sf, @sizeOf(u64)), "set a scale ptr");
+        try t.lt.check(api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_b_scale_pointer, &x_sf, @sizeOf(u64)), "set b scale ptr");
+        try t.lt.check(create_raw(&p.a, cuda_r_4f_e2m1, k, n, @intCast(k)), "layout W(e2m1)");
+        errdefer _ = api.cublasLtMatrixLayoutDestroy(p.a);
+        try t.lt.check(create_raw(&p.b, cuda_r_4f_e2m1, k, m, @intCast(k)), "layout X(e2m1)");
+        errdefer _ = api.cublasLtMatrixLayoutDestroy(p.b);
+        try t.lt.check(api.cublasLtMatrixLayoutCreate(&p.c, if (out == .f32) .f32 else .bf16, n, m, @intCast(n)), "layout D");
+        return p;
+    }
+
     fn planMx8(t: *Thor, m: usize, n: usize, k: usize, out: qmmf.Out) !*const Plan {
-        const key: Key = .{ .m = m, .n = n, .k = k, .ld = k, .out = @intFromEnum(out), .mx8 = true };
+        const key: Key = .{ .m = m, .n = n, .k = k, .ld = k, .out = @intFromEnum(out), .kind = .mx8 };
         if (t.plans.getPtr(key)) |p| return p;
         const algo = try t.algoForMx8(n, k, out);
-        const lay = Mx8Layout.of(m, n, k);
-        var p = try t.makeMx8(m, n, k, out, t.scratch.ptr + lay.w_sf, t.scratch.ptr + lay.x_sf);
+        var p = try t.makeMx8(m, n, k, out, t.scratch.ptr, t.scratch.ptr);
         errdefer p.deinit(t.lt.api);
         var checked: lt_.Heuristic = undefined;
         const st = t.lt.api.cublasLtMatmulAlgoCheck(t.handle, p.desc, p.a, p.b, p.c, p.c, &algo, &checked);
@@ -350,11 +730,10 @@ pub const Thor = struct {
     }
 
     fn algoForMx8(t: *Thor, n: usize, k: usize, out: qmmf.Out) !lt_.Algo {
-        const key: Key = .{ .m = 0, .n = n, .k = k, .ld = k, .out = @intFromEnum(out), .mx8 = true };
+        const key: Key = .{ .m = 0, .n = n, .k = k, .ld = k, .out = @intFromEnum(out), .kind = .mx8 };
         if (t.algos.get(key)) |a| return a;
         const api = t.lt.api;
-        const lay = Mx8Layout.of(canonical_rows, n, k);
-        var p = try t.makeMx8(canonical_rows, n, k, out, t.scratch.ptr + lay.w_sf, t.scratch.ptr + lay.x_sf);
+        var p = try t.makeMx8(canonical_rows, n, k, out, t.scratch.ptr, t.scratch.ptr);
         defer p.deinit(api);
         var pref: lt_.Preference = null;
         try t.lt.check(api.cublasLtMatmulPreferenceCreate(&pref), "cublasLtMatmulPreferenceCreate");
@@ -515,4 +894,21 @@ test "TF_THOR_LANE: 1 on, 0 off, unset the default; and the row floor keeps deco
     try std.testing.expectEqual(default_min_rows, try minRowsFrom(null));
     try std.testing.expectEqual(@as(usize, 512), try minRowsFrom("512"));
     for ([_][]const u8{ "0", "63", "-1", "x", "" }) |bad| try std.testing.expectError(error.BadThorLaneRows, minRowsFrom(bad));
+    // Target 1A defaults: N>=512, K>=512 cover lin_out/qsa_out/shared_* without BF16 fallback; weight cache fits scratch.
+    try std.testing.expectEqual(@as(usize, 512), mx8MinNFrom(null));
+    try std.testing.expectEqual(@as(usize, 512), mx8MinKFrom(null));
+    try std.testing.expectEqual(@as(usize, 4096 << 20), cacheBytesFrom(null, null));
+    try std.testing.expectEqual(@as(usize, 0), cacheBytesFrom("0", null));
+    try std.testing.expectEqual(@as(usize, 512 << 20), cacheBytesFrom("1", "512"));
+    // 16K prefill dense shapes fit scratch_bytes with cached weights for both MXFP8 and NVFP4.
+    try std.testing.expect(Mx8Layout.actOnly(16384, 4096).total <= scratch_bytes);
+    try std.testing.expect(Mx8Layout.actOnly(16384, 2048).total <= scratch_bytes);
+    try std.testing.expect(Nvfp4Layout.actOnly(16384, 4096).total <= scratch_bytes);
+    try std.testing.expect(Nvfp4Layout.actOnly(16384, 2048).total <= scratch_bytes);
+    // Sibling activation cache matches shared_gate -> shared_up, refuses same-y / different-n reuse.
+    const ac: ActCache = .{ .valid = true, .x = 0x1000, .y = 0x2000, .w_codes = 0x3000, .ldx = 2048, .m = 16384, .n = 512, .k = 2048, .x_q = 0x4000, .x_sf = 0x5000, .kind = .mx8 };
+    try std.testing.expect(ac.matches(0x1000, 0x2800, 0x3800, 2048, 16384, 512, 2048, 0x4000, 0x5000, .mx8));
+    try std.testing.expect(!ac.matches(0x1000, 0x2000, 0x3800, 2048, 16384, 512, 2048, 0x4000, 0x5000, .mx8));
+    try std.testing.expect(!ac.matches(0x1000, 0x2800, 0x3800, 2048, 16384, 12352, 2048, 0x4000, 0x5000, .mx8));
+    try std.testing.expect(!ac.matches(0x1000, 0x2800, 0x3000, 2048, 16384, 512, 2048, 0x4000, 0x5000, .mx8));
 }

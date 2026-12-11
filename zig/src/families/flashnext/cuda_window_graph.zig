@@ -32,6 +32,29 @@ pub fn retainSettleGraphs() bool {
     return retainSettleGraphsDefault(false);
 }
 
+/// TF_THOR_ZERO_BUBBLE_GRAPH=1: opt-in zero-bubble verify/rollback graph chaining on Thor
+/// (graphs tail copies + direct Head2/Head1b best_out + pinned ring lateCtl + device-scalar lateRollDev + flushLate).
+pub fn zeroBubbleOn() bool {
+    const v = std.c.getenv("TF_THOR_ZERO_BUBBLE_GRAPH") orelse return false;
+    const s = std.mem.span(v);
+    return s.len > 0 and !std.mem.eql(u8, s, "0") and !std.mem.eql(u8, s, "false");
+}
+
+/// Standard multi-row verify window widths (M = 1, 4, 8, 12, 16) captured cleanly by window graphs.
+pub const verify_window_buckets = [_]usize{ 1, 4, 8, 12, 16 };
+
+/// True when `ngram` holds a GPU-resident PLE table (Track A2 `hasGpuPle4` compatibility via comptime introspection).
+pub fn hasGpuPle(ngram: anytype) bool {
+    const T = switch (@typeInfo(@TypeOf(ngram))) {
+        .pointer => |p| p.child,
+        else => @TypeOf(ngram),
+    };
+    if (comptime @hasDecl(T, "hasGpuPle4")) return ngram.hasGpuPle4();
+    if (comptime @hasDecl(T, "hasGpu")) return ngram.hasGpu();
+    if (comptime @hasField(T, "gpu")) return ngram.gpu != null;
+    return false;
+}
+
 /// attnRows' host values for rows ending at `ends` in a `cap`-token cache: dense chunks, the score grid (0: none).
 pub const Geometry = struct {
     chunks: u32,
@@ -143,6 +166,10 @@ pub const Key = struct {
             h.fixed(1);
             const tv = tail.values();
             h.values(&tv);
+        }
+        if (hooks.head2_best != 0) { // absent: key hashes identically to v0.6.1
+            h.fixed(1);
+            h.values(&[_]u64{hooks.head2_best});
         }
         h.fixed(hooks.head_k);
         h.fixed(@intFromBool(s.part_zero));
@@ -322,6 +349,40 @@ pub const RollbackKey = struct {
     }
 };
 
+/// A device-scalar-driven late rollback (tf_thor_late_roll_dev_k): invariant to runtime `keep`, so 1 graph covers all keep in 1..max_rows.
+pub const LateRollKey = struct {
+    n_jobs: u32,
+    max_rows: u32,
+    shape: u64,
+    moving: u64,
+
+    pub fn init(seq_gen: u64, draft_gen: u64, n_jobs: usize, max_rows: usize, jobs_dev: u64, kept_dev: u64, dst_ctl: u64) LateRollKey {
+        var h: Hash = .{};
+        h.values(&[_]u64{ seq_gen, draft_gen, jobs_dev, kept_dev, dst_ctl });
+        return .{
+            .n_jobs = @intCast(n_jobs),
+            .max_rows = @intCast(max_rows),
+            .shape = h.shape.final(),
+            .moving = h.moving.final(),
+        };
+    }
+};
+
+/// A graphed RecoverSSM flushLate pass: commits all pending journal rows across all DeltaNet layers in 1 graph replay.
+pub const FlushLateKey = struct {
+    layers: u32,
+    shape: u64,
+    moving: u64,
+
+    pub fn init(seq: anytype, d: anytype, n_linear: usize) FlushLateKey {
+        var h: Hash = .{};
+        h.values(&[_]u64{ seq.gen, d.gen, if (d.log) |b| b.ptr else 0 });
+        for (seq.state) |b| h.values(&[_]u64{b.ptr});
+        h.keep(&d.keep);
+        return .{ .layers = @intCast(n_linear), .shape = h.shape.final(), .moving = h.moving.final() };
+    }
+};
+
 /// A key without what moves between runs of one held graph (`moving`): the graph's slot.
 pub fn slotOf(key: anytype) @TypeOf(key) {
     var slot = key;
@@ -371,15 +432,17 @@ pub fn Cache(comptime K: type) type {
             }
             const limit: usize = if (K == HeadManyKey or K == SharedKey) 512 else max_graphs;
             if (c.map.count() >= limit) c.clear(gpa) else if (c.seen.count() >= 4 * limit) c.seen.clearRetainingCapacity();
-            const capture_after: u8 = if (K == SharedKey) 2 else 1;
-            const entry = try c.seen.getOrPut(gpa, slot);
-            if (!entry.found_existing) {
-                entry.value_ptr.* = 1;
-                return pass.run();
-            }
-            if (entry.value_ptr.* < capture_after) {
-                entry.value_ptr.* += 1;
-                return pass.run();
+            const capture_after: u8 = if (K == SharedKey) 2 else if (K == LateRollKey or K == FlushLateKey) 0 else 1;
+            if (capture_after > 0) {
+                const entry = try c.seen.getOrPut(gpa, slot);
+                if (!entry.found_existing) {
+                    entry.value_ptr.* = 1;
+                    return pass.run();
+                }
+                if (entry.value_ptr.* < capture_after) {
+                    entry.value_ptr.* += 1;
+                    return pass.run();
+                }
             }
             var exec = capture(stream, pass) catch |err| return c.fail(err, pass);
             errdefer exec.deinit();
@@ -405,6 +468,8 @@ pub const Graphs = struct {
     window_post: Cache(Key) = .{},
     head: Cache(HeadKey) = .{},
     rollback: Cache(RollbackKey) = .{},
+    late_roll: Cache(LateRollKey) = .{},
+    flush_late: Cache(FlushLateKey) = .{},
     shared: Cache(SharedKey) = .{},
     shared_pre: Cache(SharedKey) = .{},
     shared_post: Cache(SharedKey) = .{},
@@ -416,6 +481,8 @@ pub const Graphs = struct {
         g.window_post.clear(gpa);
         g.head.clear(gpa);
         g.rollback.clear(gpa);
+        g.late_roll.clear(gpa);
+        g.flush_late.clear(gpa);
         g.shared.clear(gpa);
         g.shared_pre.clear(gpa);
         g.shared_post.clear(gpa);
@@ -459,6 +526,7 @@ fn refresh(stream: cuda.Stream, pass: anytype, exec: *cuda.graph.Exec) !void {
 }
 
 /// A window's uploads ahead of its pass: ids and positions, then its n-gram rows gathered and queued behind one fence.
+/// Compatible with both CPU PLE and A2's GPU-resident PLE (which avoids host gather/upload when present).
 pub fn stageWindow(p: anytype, ids: []const u32, pos0: usize) !void {
     const s = p.s;
     const n = ids.len;
@@ -469,6 +537,42 @@ pub fn stageWindow(p: anytype, ids: []const u32, pos0: usize) !void {
     p.prepared = true;
     defer p.prepared = was;
     try p.stage(ids);
+    const NgramT = @typeInfo(@TypeOf(p.m.ngram)).pointer.child;
+    if (hasGpuPle(p.m.ngram)) {
+        if (comptime @hasDecl(NgramT, "gatherGpuTokens") and @TypeOf(s.ids) == u64) {
+            if (p.lanes.len == 0) {
+                try s.uploaded();
+                try p.m.ngram.gatherGpuTokens(
+                    p.stream,
+                    s.ids,
+                    0,
+                    @intCast(p.seq.history[0]),
+                    @intCast(p.seq.history[1]),
+                    s.ple_emb,
+                    s.ple_xs,
+                    n,
+                );
+                if (comptime @hasDecl(NgramT, "advanceHistory")) {
+                    NgramT.advanceHistory(p.seq.history[0..], ids);
+                }
+                p.staged = true;
+                return;
+            }
+        }
+        if (comptime @hasDecl(NgramT, "stageGpu")) {
+            try p.m.ngram.stageGpu(p, ids);
+            try s.uploaded();
+            p.staged = true;
+            return;
+        }
+        if (comptime @hasDecl(NgramT, "skipsHostGather")) {
+            if (p.m.ngram.skipsHostGather()) {
+                try s.uploaded();
+                p.staged = true;
+                return;
+            }
+        }
+    }
     const emb = s.hostEmb(n);
     const xs = s.hostXs(n);
     var gather: parts.Gather = .{ .ngram = p.m.ngram, .history = p.seq.history[0..], .ids = ids, .emb = emb, .xs = xs, .io = p.io, .lanes = p.lanes };
@@ -496,9 +600,9 @@ pub fn Chunk(comptime P: type) type {
     };
 }
 
-/// TF_THOR_PLE_OVERLAP=0 disables Layer-0 split-graph overlap with O_DIRECT AIO (default ON when direct != null).
+/// TF_THOR_PLE_OVERLAP=0 disables Layer-0 split-graph overlap with O_DIRECT AIO (default ON when direct != null and GPU PLE inactive).
 pub fn pleOverlapOn(p: anytype) bool {
-    if (p.m.layers.len <= wt.ple_layer or p.m.ngram.direct == null) return false;
+    if (p.m.layers.len <= wt.ple_layer or hasGpuPle(p.m.ngram) or p.m.ngram.direct == null) return false;
     if (std.c.getenv("TF_THOR_PLE_OVERLAP")) |v| {
         const s = std.mem.span(v);
         if (std.mem.eql(u8, s, "0") or std.mem.eql(u8, s, "false")) return false;
@@ -610,6 +714,57 @@ pub fn runOverlap(e: anytype, key: anytype, p: anytype, ids: []const u32, pos0: 
     try post_cache.run(e.gpa, e.stream.*, key, SplitChunk(P, false){ .p = p, .ids = ids, .pos0 = pos0 });
 }
 
+test "LateRollKey is keep-invariant and isolates jobs/kept/ctl buffer changes" {
+    const a = LateRollKey.init(1, 2, 31, 8, 0x1000, 0x2000, 0);
+    const b = LateRollKey.init(1, 2, 31, 8, 0x1000, 0x2000, 0);
+    try std.testing.expectEqual(a, b);
+    // Moving buffers share the same slot so cuGraphExecUpdate updates in place.
+    const moved = LateRollKey.init(1, 2, 31, 8, 0x1100, 0x2000, 0);
+    try std.testing.expect(!std.meta.eql(a, moved));
+    try std.testing.expectEqual(slotOf(a), slotOf(moved));
+    // Enabling fused ctl advance (dst_ctl != 0) gets its own topology slot.
+    const fused = LateRollKey.init(1, 2, 31, 8, 0x1000, 0x2000, 0x3000);
+    try std.testing.expect(!std.meta.eql(slotOf(a), slotOf(fused)));
+    // Different max_rows (e.g. M=8 vs M=16 verify window) gets its own slot.
+    const m16 = LateRollKey.init(1, 2, 31, 16, 0x1000, 0x2000, 0);
+    try std.testing.expect(!std.meta.eql(slotOf(a), slotOf(m16)));
+}
+
+test "hasGpuPle detects A2 GPU PLE interfaces without breaking CPU-only Ngram" {
+    const CpuOnly = struct { direct: ?*anyopaque = null };
+    const WithHasGpuPle4 = struct {
+        on: bool,
+        pub fn hasGpuPle4(self: *const @This()) bool {
+            return self.on;
+        }
+    };
+    const WithHasGpu = struct {
+        on: bool,
+        pub fn hasGpu(self: *const @This()) bool {
+            return self.on;
+        }
+    };
+    const WithField = struct { gpu: ?*anyopaque = null };
+    var cpu: CpuOnly = .{};
+    try std.testing.expect(!hasGpuPle(&cpu));
+    var p4_off: WithHasGpuPle4 = .{ .on = false };
+    var p4_on: WithHasGpuPle4 = .{ .on = true };
+    try std.testing.expect(!hasGpuPle(&p4_off));
+    try std.testing.expect(hasGpuPle(&p4_on));
+    var g_off: WithHasGpu = .{ .on = false };
+    var g_on: WithHasGpu = .{ .on = true };
+    try std.testing.expect(!hasGpuPle(&g_off));
+    try std.testing.expect(hasGpuPle(&g_on));
+    var f_off: WithField = .{ .gpu = null };
+    var f_on: WithField = .{ .gpu = @ptrFromInt(0x1000) };
+    try std.testing.expect(!hasGpuPle(&f_off));
+    try std.testing.expect(hasGpuPle(&f_on));
+}
+
 test {
     _ = @import("cuda_window_graph_test.zig");
+    _ = @import("cuda_prompt_windows.zig");
+    _ = @import("cuda_mtp_roll.zig");
+    _ = @import("cuda_mtp_ops.zig");
+    _ = @import("cuda_head2.zig");
 }

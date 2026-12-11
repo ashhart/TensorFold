@@ -14,6 +14,7 @@ const pieces = @import("cuda_mtp_pieces.zig");
 const draw = @import("cuda_mtp_draw.zig");
 const graph_tail = @import("cuda_graph_tail.zig");
 const gdn_recover = @import("cuda_gdn_recover.zig");
+const window_graph = @import("cuda_window_graph.zig");
 const module = @This();
 
 /// One group of lanes in the batched head's pass: the lanes' drafts, their rows and whether the head scores.
@@ -83,28 +84,47 @@ pub const Main = struct {
     rollback: *const fn (*anyopaque, *prompt.Seq, *Draft, usize) anyerror!void,
 };
 
+/// True when solo greedy verify can write [n, 4] fp32 directly into `d.best` from Head1b/Head2 inside the verify graph.
+/// Mirrors `cuda_batch_head.fast` + `logits_host == null` + `check == null` so `head_k == 0` stays on exact full-vocab BF16.
+fn canDirectHead2Best(o: anytype, hooks: batch.Hooks, n: usize) bool {
+    if (hooks.host_logits or hooks.head_k != 1 or o.e.collective != null) return false;
+    const E = @TypeOf(o.e.*);
+    if (comptime !@hasField(E, "head2") or !@hasField(E, "head_q")) return false;
+    const h2 = o.e.head2 orelse return false;
+    if (h2.check != null) return false;
+    const w = o.e.head_q.native orelse return false;
+    const head2 = @import("cuda_head2.zig");
+    if (!head2.fastHeadEligible(hooks.head_k, false, o.e.head_q.n, n)) return false;
+    return w.mode == .bf16 and w.scale == 1.0 and cuda.qmmf.slices(w) == 1 and n < cuda.qmmf.prompt_rows;
+}
+
 /// Tail work only on one GPU; rank-side Ops has no head, so its eager pass and draw keep their own reductions.
 fn verifyTail(o: anytype, seq: *prompt.Seq, d: *Draft, ids: []const u32, hooks: batch.Hooks, keeps: bool) !void {
     const n = ids.len;
     const ahead = d.best_ahead;
     d.best_ahead = false;
     d.best_queued = false;
-    if (graph_tail.on() and o.e.collective == null) {
+    const zb = window_graph.zeroBubbleOn();
+    if ((graph_tail.on() or zb) and o.e.collective == null) {
         // the same copies and row best in the same order, inside the window's graph when it has one
         var tail: graph_tail.Tail = .{};
         if (keeps) {
             tail.before = .{ .dst = d.saved.ptr + d.layout.tail_at, .src = seq.tail.ptr, .n = ple_tail_n * wide * 2 };
             tail.after = .{ .dst = d.saved.ptr + d.layout.nrow_at, .n = n * wide * 2 };
         }
-        if (ahead) {
-            tail.head = o.h;
-            tail.scores = d.logits.ptr;
-            tail.vocab = vocab;
-            tail.rows = n;
-            tail.best = d.best.ptr;
-        }
         var with = hooks;
-        with.tail = &tail;
+        if (ahead) {
+            if (zb and canDirectHead2Best(o, hooks, n)) {
+                with.head2_best = d.best.ptr;
+            } else {
+                tail.head = o.h;
+                tail.scores = d.logits.ptr;
+                tail.vocab = vocab;
+                tail.rows = n;
+                tail.best = d.best.ptr;
+            }
+        }
+        if (keeps or tail.head != null or !zb) with.tail = &tail;
         try o.e.forward(@TypeOf(o.tri), o.tri, seq, ids, with);
         d.best_queued = ahead;
     } else {
@@ -142,7 +162,15 @@ pub fn Ops(comptime Tri: type) type {
             const ps = if (use_shared) try @import("cuda_mtp_load.zig").ensurePrefillStreams(o.h, o.e.driver, @max(o.e.chunk, stop - at)) else d.streams.ptr;
             try o.forwardMain(seq, ids[at..stop], .{ .logits = if (last) .last else .none, .streams = ps, .prompt = true, .marks = marks });
             const head_to = @min(stop, ids.len - 1);
-            if (head_to > at) try o.forwardPrefill(d, ids[at + 1 .. head_to + 1], ps);
+            if (head_to > at) {
+                // External drafters (Q4-DSpark-16 / DFlash2) replace the built-in 1-layer MTP head;
+                // skip the redundant 41st-layer MTP prefill pass while keeping d.len in lockstep.
+                if (@import("cuda_batch_taps.zig").on()) {
+                    d.len = head_to;
+                } else {
+                    try o.forwardPrefill(d, ids[at + 1 .. head_to + 1], ps);
+                }
+            }
             if (last) {
                 if (use_shared) {
                     try copyAsync(o.stream(), d.streams.ptr, ps + (stop - 1 - at) * wide * 2, wide * 2);
@@ -428,35 +456,50 @@ pub fn Ops(comptime Tri: type) type {
         /// The log's first pending row | its pending rows << 16 on the device (fn_late's ctl), in stream order.
         fn lateCtl(o: Self, d: *const Draft) !void {
             const st = o.stream();
-            try st.d.check(st.d.api.cuMemsetD32Async(d.log.?.ptr, d.log_first | d.pending << 16, 1, st.handle), "cuMemsetD32Async");
+            const word: u32 = d.log_first | (d.pending << 16);
+            if (window_graph.zeroBubbleOn()) {
+                if (try roll.stageLateCtl(st.d, st, d.log.?.ptr, word)) return;
+            }
+            try st.d.check(st.d.api.cuMemsetD32Async(d.log.?.ptr, word, 1, st.handle), "cuMemsetD32Async");
+        }
+
+        /// Graph-safe device-argument copy of RecoverSSM control word (`*d.log = *src_ctl_dev`).
+        pub fn lateCtlDev(o: Self, d: *const Draft, src_ctl_dev: u64) !void {
+            const log = d.log orelse return error.CannotRewind;
+            const st = o.stream();
+            try roll.lateCtlDev(st.d, st, log.ptr, src_ctl_dev);
+        }
+
+        /// Graph-safe device-argument RecoverSSM ring journal advance from `*kept_n_dev`.
+        pub fn lateCtlAdvanceDev(o: Self, d: *const Draft, kept_n_dev: u64) !void {
+            const log = d.log orelse return error.CannotRewind;
+            const st = o.stream();
+            const store_above: u32 = if (d.recover_ssm) Draft.recover_store_above else batch.late_store;
+            try roll.lateCtlAdvanceDev(st.d, st, log.ptr, kept_n_dev, batch.late_rows, store_above);
+        }
+
+        /// Graph-safe device-scalar rollback reading `*kept_n_dev` on GPU (no-op when keep <= 0 || keep >= max_rows).
+        pub fn lateRollDev(o: Self, seq: *prompt.Seq, d: *Draft, kept_n_dev: u64, max_rows: usize) !void {
+            if (d.log == null) return error.CannotRewind;
+            try roll.lateRollDev(o, seq, d, kept_n_dev, max_rows);
+        }
+
+        /// Fused graph-safe device-scalar rollback + RecoverSSM ring journal advance in 1 launch.
+        pub fn lateRollAndCtlDev(o: Self, seq: *prompt.Seq, d: *Draft, kept_n_dev: u64, max_rows: usize) !void {
+            if (d.log == null) return error.CannotRewind;
+            const store_above: u32 = if (d.recover_ssm) Draft.recover_store_above else batch.late_store;
+            try roll.lateRollAndCtlDev(o, seq, d, kept_n_dev, max_rows, store_above);
         }
 
         /// The pending rows applied to the DeltaNet states in place: they stand at seq.fed as without a log.
         pub fn flushLate(o: Self, seq: *prompt.Seq, d: *Draft) !void {
             if (d.log == null or d.pending == 0) return;
             if (d.open) return error.CannotRewind;
-            const st = o.stream();
             try o.lateCtl(d);
-            var li: usize = 0;
-            for (o.e.layers[0..o.e.n_layers], 0..) |*lw, layer| {
-                if (!lw.linear) continue;
-                defer li += 1;
-                const lk = d.keep.layers[layer];
-                if (d.recover_ssm) if (o.e.batch_k.gdn_recover) |rec| {
-                    try rec.flush(st, lk.log, lk.log_ctl, seq.state[li].ptr);
-                    continue;
-                };
-                var a: cuda.Args = .{};
-                a.add(@as(u64, 0));
-                a.add(lk.log);
-                a.add(lk.log_ctl);
-                a.add(cint(batch.late_rows));
-                a.add(cint(batch.late_rows));
-                a.add(seq.state[li].ptr);
-                a.add(seq.state[li].ptr);
-                a.add(cint(0));
-                a.add(@as(u64, 0));
-                try cuda.launch.launch(o.e.batch_k.chain_late, .{ .grid = .{ .x = gdn.nv, .y = gdn.dv / 16 }, .block = .{ .x = 128 } }, st, &a);
+            if (window_graph.zeroBubbleOn() and window_graph.enabled()) {
+                try roll.flushLateGraphed(o, seq, d);
+            } else {
+                try roll.flushLateRun(o, seq, d);
             }
             d.log_first = 0;
             d.pending = 0;
@@ -489,7 +532,11 @@ pub fn Ops(comptime Tri: type) type {
             seq.history = hist;
             if (d.log != null) {
                 // pending rows: the kept rows stay in the log; the conv windows and n-gram tail move on in one launch
-                try roll.lateRoll(o, seq, d, keep);
+                if (window_graph.zeroBubbleOn()) {
+                    try roll.lateRollGraphed(o, seq, d, keep);
+                } else {
+                    try roll.lateRoll(o, seq, d, keep);
+                }
                 d.keptLate(keep);
                 d.rows = keep;
                 d.open = false;
@@ -575,6 +622,77 @@ test "graph tail: a rank keeps eager copies and its draw's row best with the swi
     try std.testing.expect(!d.best_queued);
     try std.testing.expectEqual(@as(usize, 1), D.best_calls);
     try std.testing.expectEqualSlices(D.Event, &.{ .copy, .pass, .copy, .best, .wait, .read_best }, D.events[0..D.events_n]);
+}
+
+test "zero-bubble verifyTail routes greedy Head2/Head1b directly to best_out while keeping head_k == 0 untouched" {
+    const f = @import("cuda_mtp_nonfinite_fixture.zig");
+    const head2 = @import("cuda_head2.zig");
+    const D = f.Device;
+    const Scratch = struct { ple_nrow: u64 };
+    const Engine = struct {
+        stream: *const cuda.Stream,
+        batch_s: ?*const Scratch,
+        collective: ?*const anyopaque = null,
+        head2: ?*const head2.Head2 = null,
+        head_q: Q4,
+        seen_head2_best: u64 = 0,
+        seen_tail_head: bool = false,
+        fn forward(e: *@This(), comptime Tri: type, _: Tri, _: *prompt.Seq, _: []const u32, hooks: batch.Hooks) !void {
+            e.seen_head2_best = hooks.head2_best;
+            e.seen_tail_head = if (hooks.tail) |tail| tail.head != null else false;
+            if (hooks.tail) |tail| try tail.first(e.stream.*);
+            D.note(.pass);
+            if (hooks.tail) |tail| try tail.last(e.stream.*, e.batch_s.?.ple_nrow);
+        }
+    };
+    const Rig = struct {
+        e: *Engine,
+        h: *mtp.Head,
+        tri: struct {} = .{},
+        fn stream(r: @This()) cuda.Stream {
+            return r.e.stream.*;
+        }
+    };
+    const env = @import("sys").env;
+    _ = env.setenv("TF_THOR_ZERO_BUBBLE_GRAPH", "1", 1);
+    defer _ = env.unsetenv("TF_THOR_ZERO_BUBBLE_GRAPH");
+    var driver = D.driver();
+    defer cuda.download_stage.closeDriver(&driver);
+    var h = try f.head(&driver);
+    defer h.artifact.deinit();
+    const host = try std.testing.allocator.alloc(u16, vocab);
+    defer std.testing.allocator.free(host);
+    var d = f.draft(&driver, host);
+    d.saved = .{ .d = &driver, .ptr = 0x5000, .len = 0 };
+    d.layout.tail_at = 0x40;
+    d.layout.nrow_at = 0x80;
+    var seq: prompt.Seq = undefined;
+    seq.tail = .{ .d = &driver, .ptr = 0x6000, .len = 0 };
+    const st: cuda.Stream = .{ .d = &driver, .handle = null };
+    const scratch: Scratch = .{ .ple_nrow = 0x8800 };
+    var fake_h2: head2.Head2 = undefined;
+    fake_h2.check = null;
+    var hq: Q4 = undefined;
+    hq.n = vocab;
+    hq.native = .{ .codes = 0x9000, .scales = 0, .scale = 1.0, .n = vocab, .k = dims, .npad = vocab, .mode = .bf16 };
+    var e: Engine = .{ .stream = &st, .batch_s = &scratch, .head2 = &fake_h2, .head_q = hq };
+    const o: Rig = .{ .e = &e, .h = &h };
+
+    // Greedy verify (head_k == 1): Head1b/Head2 writes d.best directly inside the verify graph; no fn_row_best tail launch!
+    D.reset();
+    d.best_ahead = true;
+    try verifyTail(o, &seq, &d, &.{ 1, 2, 3, 4 }, .{ .logits = .all, .host_logits = false, .head_k = 1 }, true);
+    try std.testing.expect(d.best_queued);
+    try std.testing.expectEqual(d.best.ptr, e.seen_head2_best);
+    try std.testing.expect(!e.seen_tail_head);
+
+    // Exact full-vocab BF16 (head_k == 0): MUST NOT set head2_best; falls back to graph-tail fn_row_best.
+    D.reset();
+    d.best_ahead = true;
+    try verifyTail(o, &seq, &d, &.{ 1, 2, 3, 4 }, .{ .logits = .all, .host_logits = false, .head_k = 0 }, true);
+    try std.testing.expect(d.best_queued);
+    try std.testing.expectEqual(@as(u64, 0), e.seen_head2_best);
+    try std.testing.expect(e.seen_tail_head);
 }
 
 fn directTopK(sms: []const ?Sampling, act: []const usize) usize {

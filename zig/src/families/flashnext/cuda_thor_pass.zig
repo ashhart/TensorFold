@@ -70,22 +70,87 @@ pub fn settleShared(pass: anytype, r0: usize, n: usize) !void {
     try glue.sharedScatter(pass.stream, pass.s.shared_out + r0 * dims * 4, pass.s.y + r0 * pass.s.slots * dims * 4, n, dims, pass.s.slots);
 }
 
-/// Prompt HC read-out via thor_hc when active; returns true if handled.
-pub fn readoutHc(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize, keep: parts.HcKeep) !bool {
-    const th = pass.k.thor_hc orelse return false;
-    if (!isPrompt(pass)) return false;
-    const down = hc_w.down.native orelse return false;
-    const up = hc_w.up.native orelse return false;
+/// L2-hot fused (writeback -> HC down -> HC upmix) strip height via TF_THOR_HC_WB_STRIP (0: off; e.g. 1280 = 20 MiB H).
+pub fn wbStripRows() usize {
+    const raw = std.c.getenv("TF_THOR_HC_WB_STRIP") orelse return 0;
+    const v = std.fmt.parseInt(usize, std.mem.span(raw), 10) catch return 0;
+    if (v == 0) return 0;
+    return @max(@as(usize, 256), v & ~@as(usize, 127));
+}
+
+fn hcCanRun(pass: anytype, hc_w: wt.HcW, n: usize, keep: parts.HcKeep) ?struct { th: thor_hc.ThorHc, down: cuda.qmmf.Weight, up: cuda.qmmf.Weight } {
+    const th = pass.k.thor_hc orelse return null;
+    if (!isPrompt(pass)) return null;
+    const down = hc_w.down.native orelse return null;
+    const up = hc_w.up.native orelse return null;
     const down_ok = down.mode == .bf16 or (thor_hc.is_d8 and down.mode == .mxfp8 and down.scale == 1.0) or (thor_hc.is_d8 and down.mode == .rht4 and down.row_scales != 0 and th.tile_rht4 != null);
     const up_ok = up.mode == .bf16 or (thor_hc.is_d8 and up.mode == .mxfp8 and up.scale == 1.0) or (thor_hc.is_d8 and up.mode == .rht4 and up.row_scales != 0 and th.tile_rht4 != null);
-    if (!down_ok or !up_ok) return false;
-    if (!std.meta.eql(keep, parts.HcKeep{}) or pass.s.slots != wt.slots) return false;
+    if (!down_ok or !up_ok) return null;
+    if (!std.meta.eql(keep, parts.HcKeep{}) or pass.s.slots != wt.slots) return null;
+    if (!thor_hc.ThorHc.takes(n, pass.s.cap * wide * 2)) return null;
+    return .{ .th = th, .down = down, .up = up };
+}
+
+/// L2-hot stripped (wb_moe -> attn_hc.down -> attn_hc.upmix) keeping each H_strip (<=20 MiB) hot in Thor's 32 MiB L2.
+pub fn wbAndReadoutMoe(pass: anytype, hc_w: wt.HcW, n: usize, keep: parts.HcKeep) !bool {
+    if (pass.pending == null or pass.pending_f32) return false;
+    const strip = wbStripRows();
+    if (strip == 0 or n <= strip) return false;
+    const ok = hcCanRun(pass, hc_w, n, keep) orelse return false;
     const s = pass.s;
-    if (!thor_hc.ThorHc.takes(n, s.cap * wide * 2)) return false;
+    const pss_row_bytes: usize = @import("cuda_batch.zig").pss_n * 4;
+    const y16 = pass.y16;
+    const sh_direct = pass.shared_direct;
+    pass.pending = null;
+    pass.shared_direct = false;
+    pass.y16 = false;
+    var r0: usize = 0;
+    while (r0 < n) {
+        const m = @min(strip, n - r0);
+        const h_s = s.h + r0 * wide * 2;
+        const pss_s = s.pss + r0 * pss_row_bytes;
+        const inj_s = s.inj + r0 * streams * 2;
+        const y_s = s.y + r0 * s.slots * dims * 4;
+        const wts_s = s.wts + r0 * s.slots * 4;
+        const sh_s: u64 = if (sh_direct) s.shared_out + r0 * dims * 4 else 0;
+        const inj_out = if (hc_w.has_inj == 1) inj_s else s.dummy;
+        try ok.th.writebackMoe(pass.stream, h_s, pss_s, inj_s, y_s, wts_s, sh_s, m, y16);
+        try ok.th.run(pass.stream, h_s, pss_s, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed + r0 * dims * 2, s.xsm + r0 * (dims / 32) * 4, m, s.hc_up);
+        r0 += m;
+    }
+    return true;
+}
+
+/// L2-hot stripped (wb_slices -> mlp_hc.down -> mlp_hc.upmix) keeping each H_strip (<=20 MiB) hot in Thor's 32 MiB L2.
+pub fn wbAndReadoutSlices(pass: anytype, hc_w: wt.HcW, stride: usize, n: usize, count: usize, zero: bool, keep: parts.HcKeep) !bool {
+    const strip = wbStripRows();
+    if (strip == 0 or n <= strip) return false;
+    const ok = hcCanRun(pass, hc_w, n, keep) orelse return false;
+    const s = pass.s;
+    const pss_row_bytes: usize = @import("cuda_batch.zig").pss_n * 4;
+    var r0: usize = 0;
+    while (r0 < n) {
+        const m = @min(strip, n - r0);
+        const h_s = s.h + r0 * wide * 2;
+        const pss_s = s.pss + r0 * pss_row_bytes;
+        const inj_s = s.inj + r0 * streams * 2;
+        const br_s = s.part + r0 * dims * 4;
+        const inj_out = if (hc_w.has_inj == 1) inj_s else s.dummy;
+        try ok.th.writebackSlices(pass.stream, h_s, pss_s, br_s, inj_s, stride, m, count, zero);
+        try ok.th.run(pass.stream, h_s, pss_s, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed + r0 * dims * 2, s.xsm + r0 * (dims / 32) * 4, m, s.hc_up);
+        r0 += m;
+    }
+    return true;
+}
+
+/// Prompt HC read-out via thor_hc when active; returns true if handled.
+pub fn readoutHc(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize, keep: parts.HcKeep) !bool {
+    const ok = hcCanRun(pass, hc_w, n, keep) orelse return false;
+    const s = pass.s;
     const h = s.h + r0 * wide * 2;
     const pss = s.pss + r0 * @import("cuda_batch.zig").pss_n * 4;
     const inj = if (hc_w.has_inj == 1) s.inj + r0 * streams * 2 else s.dummy;
-    try th.run(pass.stream, h, pss, hc_w.scale.ptr, down, up, hc_w.n_down, inj, s.mixed + r0 * dims * 2, s.xsm + r0 * (dims / 32) * 4, n, s.hc_up);
+    try ok.th.run(pass.stream, h, pss, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj, s.mixed + r0 * dims * 2, s.xsm + r0 * (dims / 32) * 4, n, s.hc_up);
     return true;
 }
 

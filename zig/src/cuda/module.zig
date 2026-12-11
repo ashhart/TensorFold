@@ -6,18 +6,31 @@ const kernels = @import("kernels.zig");
 const Driver = @import("driver.zig").Driver;
 const Error = @import("driver.zig").Error;
 
+const c_stdio = struct {
+    const FILE = opaque {};
+    const SEEK_SET: c_int = 0;
+    const SEEK_END: c_int = 2;
+    extern "c" fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*FILE;
+    extern "c" fn fseek(stream: *FILE, offset: c_long, whence: c_int) c_int;
+    extern "c" fn ftell(stream: *FILE) c_long;
+    extern "c" fn fread(ptr: [*]u8, size: usize, nmemb: usize, stream: *FILE) usize;
+    extern "c" fn fclose(stream: *FILE) c_int;
+};
+
 fn readExternalFatbin(dir: []const u8, name: []const u8) ?[]align(16) u8 {
     var path_buf: [1024]u8 = undefined;
-    const path_z = std.fmt.bufPrintZ(&path_buf, "{s}/{s}.fatbin", .{ dir, name }) catch return null;
-    const fp = std.c.fopen(path_z.ptr, "rb") orelse return null;
-    defer _ = std.c.fclose(fp);
-    if (std.c.fseek(fp, 0, std.c.SEEK.END) != 0) return null;
-    const sz_long = std.c.ftell(fp);
+    const path = std.fmt.bufPrint(path_buf[0 .. path_buf.len - 1], "{s}/{s}.fatbin", .{ dir, name }) catch return null;
+    path_buf[path.len] = 0;
+    const path_z: [*:0]const u8 = @ptrCast(path_buf[0..path.len :0].ptr);
+    const fp = c_stdio.fopen(path_z, "rb") orelse return null;
+    defer _ = c_stdio.fclose(fp);
+    if (c_stdio.fseek(fp, 0, c_stdio.SEEK_END) != 0) return null;
+    const sz_long = c_stdio.ftell(fp);
     if (sz_long <= 0 or sz_long > 64 * 1024 * 1024) return null;
-    if (std.c.fseek(fp, 0, std.c.SEEK.SET) != 0) return null;
+    if (c_stdio.fseek(fp, 0, c_stdio.SEEK_SET) != 0) return null;
     const size: usize = @intCast(sz_long);
     const buf = std.heap.c_allocator.alignedAlloc(u8, .@"16", size) catch return null;
-    const n = std.c.fread(buf.ptr, 1, size, fp);
+    const n = c_stdio.fread(buf.ptr, 1, size, fp);
     if (n != size) {
         std.heap.c_allocator.free(buf);
         return null;

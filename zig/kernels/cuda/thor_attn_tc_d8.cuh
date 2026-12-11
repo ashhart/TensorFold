@@ -43,9 +43,14 @@ constexpr int S_P = S_V + VS * V_STG;
 constexpr int S_BAR = S_P + 2 * P_BUF;
 constexpr int NBAR = 19;
 constexpr int FWD_SMEM = S_BAR + NBAR * 8 + 16;  // 196,776 B < 227 KiB
-constexpr int RAW_STG = BT * KV4_B;              // 64 * 144 = 9,216 B per raw NVFP4 staging buffer
+constexpr int RAW_CODES = 16 * 128;              // 2,048 B per loader warp (16 keys x 128 B E2M1 codes)
+constexpr int RAW_SF = 16 * 16;                  // 256 B per loader warp (16 keys x 16 B E4M3 scales)
+constexpr int RAW_WARP = RAW_CODES + RAW_SF;     // 2,304 B = 16 * 144 B
+constexpr int RAW_STG = 4 * RAW_WARP;            // 9,216 B per raw NVFP4 staging buffer
 constexpr int S_RAW = (FWD_SMEM + 127) & ~127;   // 196,864 B (128B aligned)
-constexpr int FWD_KV4_SMEM = S_RAW + 2 * RAW_STG;  // 215,296 B < 227 KiB
+constexpr int S_OFF = S_RAW + 2 * RAW_STG;       // 215,296 B: 4 x 16 uint64 precomputed tile byte offsets (512 B)
+constexpr int S_OK = S_OFF + 4 * 16 * 8;         // 215,808 B: 4 x 16 uint8 valid flags (64 B)
+constexpr int FWD_KV4_SMEM = S_OK + 4 * 16;      // 215,872 B < 227 KiB
 constexpr int FWD_THREADS = 288;
 static_assert(FWD_KV4_SMEM + 1024 <= 227 * 1024, "one d8 tcgen05 kv4 attention CTA per SM");
 
@@ -138,11 +143,8 @@ __device__ __forceinline__ float ex2_approx(float x) {
   return y;
 }
 __device__ __forceinline__ float texp(float x) { return ex2_approx(__fmul_rn(x, 1.4426950408889634f)); }
-__device__ __forceinline__ void kv4_unpack8_bf16(uint32_t qword, uint8_t sf8, uint32_t& b0, uint32_t& b1,
-                                                 uint32_t& b2, uint32_t& b3) {
-  const uint16_t sh = static_cast<uint16_t>(sf8) | (static_cast<uint16_t>(sf8) << 8);
-  uint32_t sbf2;
-  asm("cvt.rn.bf16x2.e4m3x2 %0, %1;" : "=r"(sbf2) : "h"(sh));
+__device__ __forceinline__ void kv4_unpack8_bf16_scaled(uint32_t qword, uint32_t sbf2, uint32_t& b0, uint32_t& b1,
+                                                        uint32_t& b2, uint32_t& b3) {
   asm("{\n\t.reg .b8 q0, q1, q2, q3;\n\tmov.b32 {q0, q1, q2, q3}, %4;\n\t"
       "cvt.rn.bf16x2.e2m1x2 %0, q0;\n\tcvt.rn.bf16x2.e2m1x2 %1, q1;\n\t"
       "cvt.rn.bf16x2.e2m1x2 %2, q2;\n\tcvt.rn.bf16x2.e2m1x2 %3, q3;\n\t}"
@@ -151,6 +153,45 @@ __device__ __forceinline__ void kv4_unpack8_bf16(uint32_t qword, uint8_t sf8, ui
   asm("mul.rn.bf16x2 %0, %0, %1;" : "+r"(b1) : "r"(sbf2));
   asm("mul.rn.bf16x2 %0, %0, %1;" : "+r"(b2) : "r"(sbf2));
   asm("mul.rn.bf16x2 %0, %0, %1;" : "+r"(b3) : "r"(sbf2));
+}
+__device__ __forceinline__ void kv4_unpack8_bf16(uint32_t qword, uint8_t sf8, uint32_t& b0, uint32_t& b1,
+                                                 uint32_t& b2, uint32_t& b3) {
+  const uint16_t sh = static_cast<uint16_t>(sf8) | (static_cast<uint16_t>(sf8) << 8);
+  uint32_t sbf2;
+  asm("cvt.rn.bf16x2.e4m3x2 %0, %1;" : "=r"(sbf2) : "h"(sh));
+  kv4_unpack8_bf16_scaled(qword, sbf2, b0, b1, b2, b3);
+}
+
+// Coalesced NVFP4 -> contiguous BF16 KV dequantizer for token range [t0, t0 + count).
+// Grid: (count, HK), Block: 64 (warp 0 = K, warp 1 = V). Exact bit-identical output to kv4_unpack8_bf16!
+template <bool PAGED>
+__device__ __forceinline__ void kv4_dequant_range_impl(const unsigned char* __restrict__ KC,
+                                                       const unsigned char* __restrict__ VC,
+                                                       __nv_bfloat16* __restrict__ K_OUT,
+                                                       __nv_bfloat16* __restrict__ V_OUT, int t0, int HK, Pg pg = {}) {
+  const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+  const int tok = t0 + static_cast<int>(blockIdx.x);
+  const int hk = static_cast<int>(blockIdx.y);
+  const size_t kstride = static_cast<size_t>(HK) * KV4_B;
+  size_t off;
+  if constexpr (PAGED) {
+    const unsigned ut = static_cast<unsigned>(tok);
+    const int ptok = pg.ptok;
+    const bool p2 = (ptok & (ptok - 1)) == 0;
+    const int pg_id = p2 ? static_cast<int>(ut >> (__ffs(ptok) - 1)) : (tok / ptok);
+    const int pg_in = p2 ? static_cast<int>(ut & static_cast<unsigned>(ptok - 1)) : (tok % ptok);
+    off = static_cast<size_t>(__ldg(pg.pt + pg_id)) * (static_cast<size_t>(pg.ps) * 2) +
+          static_cast<size_t>(pg_in) * kstride + static_cast<size_t>(hk) * KV4_B;
+  } else {
+    off = (static_cast<size_t>(tok) * HK + hk) * KV4_B;
+  }
+  const unsigned char* src = (warp == 0 ? KC : VC) + off;
+  const uint32_t qw = __ldg(reinterpret_cast<const uint32_t*>(src) + lane);
+  const uint8_t sf8 = __ldg(src + 128 + (lane >> 1));
+  uint32_t b0, b1, b2, b3;
+  kv4_unpack8_bf16(qw, sf8, b0, b1, b2, b3);
+  __nv_bfloat16* dst = (warp == 0 ? K_OUT : V_OUT) + (static_cast<size_t>(tok) * HK + hk) * HD + lane * 8;
+  *reinterpret_cast<uint4*>(dst) = make_uint4(b0, b1, b2, b3);
 }
 #endif
 
@@ -165,9 +206,11 @@ __device__ __forceinline__ void union_impl(const int* __restrict__ IDS, const in
   const int g = blockIdx.x, tid = threadIdx.x, lane = tid & 31, wp = tid >> 5;
   const int r0 = g * GR, nr = min(GR, rows - r0), p0 = POS0[0];
   constexpr unsigned FULL = 0xffffffffu;
-#pragma unroll
-  for (int u = 0; u < WPT; ++u) bm[tid + u * T_UNION] = 0u;
-  for (int i = tid; i < GR * BW; i += T_UNION) rb[i] = 0u;
+  // Bound bitmap zeroing and prefix scan to the causal key horizon (32x less work at 32K vs 1M).
+  const int max_blk = (p0 + r0 + nr + 3) >> 2;
+  const int active_mw = max(1, min(MW, (max_blk + 31) >> 5));
+  const int wpt = (active_mw + T_UNION - 1) / T_UNION;
+  for (int w = tid; w < active_mw; w += T_UNION) bm[w] = 0u;
   __syncthreads();
   for (int j = 0; j < nr; ++j) {
     const int r = r0 + j;
@@ -180,16 +223,16 @@ __device__ __forceinline__ void union_impl(const int* __restrict__ IDS, const in
       }
     } else {
       const int nb = (p0 + r + 1 + 3) >> 2;
-      for (int w = tid; w < MW; w += T_UNION) {
+      for (int w = tid; w < active_mw; w += T_UNION) {
         if (32 * w < nb) atomicOr(&bm[w], nb - 32 * w >= 32 ? FULL : (1u << (nb - 32 * w)) - 1u);
       }
     }
   }
   __syncthreads();
-  const int w0 = tid * WPT;
+  const int w0 = tid * wpt;
+  const int w1 = min(active_mw, w0 + wpt);
   int c = 0;
-#pragma unroll
-  for (int u = 0; u < WPT; ++u) c += __popc(bm[w0 + u]);
+  for (int w = w0; w < w1; ++w) c += __popc(bm[w]);
   int x = c;
 #pragma unroll
   for (int o = 1; o < 32; o <<= 1) {
@@ -211,45 +254,48 @@ __device__ __forceinline__ void union_impl(const int* __restrict__ IDS, const in
   const int excl = x - c + (wp ? wsum[wp - 1] : 0), U = wsum[T_UNION / 32 - 1];
   int* const pt = PT + static_cast<long long>(g) * UMAX;
   int run = excl;
-#pragma unroll
-  for (int u = 0; u < WPT; ++u) {
-    pre[w0 + u] = run;
-    uint32_t m = bm[w0 + u];
+  for (int w = w0; w < w1; ++w) {
+    pre[w] = run;
+    uint32_t m = bm[w];
     const int cu = __popc(m);
     int k = run;
     while (m) {
-      pt[k++] = 32 * (w0 + u) + __ffs(m) - 1;
+      pt[k++] = 32 * w + __ffs(m) - 1;
       m &= m - 1;
     }
     run += cu;
   }
   const int pad = min(UMAX, ((U + 15) & ~15));
   for (int k = U + tid; k < pad; k += T_UNION) pt[k] = 0;
+  const int words = min(BW, (((4 * U + 63) >> 6) << 1));
+  for (int i = tid; i < GR * words; i += T_UNION) rb[i] = 0u;
   __syncthreads();
-  for (int j = 0; j < nr; ++j) {
-    const int r = r0 + j;
-    if (SPR[r]) {
-      const int n = NKR[r];
-      const int* id = IDS + static_cast<long long>(r) * idw;
-      for (int i = tid; i < n; i += T_UNION) {
-        const int k = __ldg(id + i), b = k >> 2, w = b >> 5;
-        const int u = 4 * (pre[w] + __popc(bm[w] & ((1u << (b & 31)) - 1u))) + (k & 3);
-        atomicOr(&rb[j * BW + (u >> 5)], 1u << (u & 31));
-      }
-    } else {
-      const int last = p0 + r;
-      for (int s = tid; s < U; s += T_UNION) {
-        const int kmax = last - 4 * pt[s];
-        if (kmax >= 0) atomicOr(&rb[j * BW + (s >> 3)], ((1u << min(4, kmax + 1)) - 1u) << (4 * (s & 7)));
+  if (words > 0) {
+    for (int j = 0; j < nr; ++j) {
+      const int r = r0 + j;
+      uint32_t* const rb_j = rb + j * words;
+      if (SPR[r]) {
+        const int n = NKR[r];
+        const int* id = IDS + static_cast<long long>(r) * idw;
+        for (int i = tid; i < n; i += T_UNION) {
+          const int k = __ldg(id + i), b = k >> 2, w = b >> 5;
+          const int u = 4 * (pre[w] + __popc(bm[w] & ((1u << (b & 31)) - 1u))) + (k & 3);
+          atomicOr(&rb_j[u >> 5], 1u << (u & 31));
+        }
+      } else {
+        const int last = p0 + r;
+        for (int s = tid; s < U; s += T_UNION) {
+          const int kmax = last - 4 * pt[s];
+          if (kmax >= 0) atomicOr(&rb_j[s >> 3], ((1u << min(4, kmax + 1)) - 1u) << (4 * (s & 7)));
+        }
       }
     }
-  }
-  __syncthreads();
-  const int words = min(BW, (((4 * U + 63) >> 6) << 1));
-  uint32_t* const out = BITS + static_cast<long long>(g) * GR * BW;
-  for (int i = tid; i < GR * words; i += T_UNION) {
-    const int j = i / words, w = i - j * words;
-    out[j * BW + w] = rb[j * BW + w];
+    __syncthreads();
+    uint32_t* const out = BITS + static_cast<long long>(g) * GR * BW;
+    for (int i = tid; i < GR * words; i += T_UNION) {
+      const int j = i / words, w = i - j * words;
+      out[j * BW + w] = rb[i];
+    }
   }
   if (tid == 0) SEQK[g] = 4 * U;
 }
@@ -330,6 +376,7 @@ __device__ __forceinline__ void fwd_impl(const __nv_bfloat16* __restrict__ Q, co
     }
 
     const uint32_t* const bits_row = BITS + (static_cast<long long>(grp) * GR + row_j) * BW;
+    const float scale_log2e = __fmul_rn(SCALE, 1.4426950408889634f);
     float m_run = -INFINITY;
     float l_run = 0.0f;
 
@@ -351,19 +398,19 @@ __device__ __forceinline__ void fwd_impl(const __nv_bfloat16* __restrict__ Q, co
 #pragma unroll
       for (int i = 0; i < 32; ++i) {
         const bool on = ((bm.x >> i) & 1u) != 0u;
-        const float sv = on ? __fmul_rn(__uint_as_float(raw0[i]), SCALE) : -INFINITY;
+        const float sv = on ? __fmul_rn(__uint_as_float(raw0[i]), scale_log2e) : -INFINITY;
         s[i] = sv;
         tm_max = fmaxf(tm_max, sv);
       }
 #pragma unroll
       for (int i = 0; i < 32; ++i) {
         const bool on = ((bm.y >> i) & 1u) != 0u;
-        const float sv = on ? __fmul_rn(__uint_as_float(raw1[i]), SCALE) : -INFINITY;
+        const float sv = on ? __fmul_rn(__uint_as_float(raw1[i]), scale_log2e) : -INFINITY;
         s[32 + i] = sv;
         tm_max = fmaxf(tm_max, sv);
       }
       const float next_m = fmaxf(m_run, tm_max);
-      const float alpha = (m_run == -INFINITY) ? 0.0f : texp(__fsub_rn(m_run, next_m));
+      const float alpha = (m_run == -INFINITY) ? 0.0f : ex2_approx(__fsub_rn(m_run, next_m));
       float sum_p = 0.0f;
       unsigned char* p_row = sm_f + S_P + sb * P_BUF + tid * 128;
 #pragma unroll
@@ -372,8 +419,8 @@ __device__ __forceinline__ void fwd_impl(const __nv_bfloat16* __restrict__ Q, co
 #pragma unroll
         for (int pair = 0; pair < 4; ++pair) {
           const int idx = 8 * c + 2 * pair;
-          const float p0 = (next_m == -INFINITY) ? 0.0f : texp(__fsub_rn(s[idx], next_m));
-          const float p1 = (next_m == -INFINITY) ? 0.0f : texp(__fsub_rn(s[idx + 1], next_m));
+          const float p0 = (next_m == -INFINITY) ? 0.0f : ex2_approx(__fsub_rn(s[idx], next_m));
+          const float p1 = (next_m == -INFINITY) ? 0.0f : ex2_approx(__fsub_rn(s[idx + 1], next_m));
           sum_p = __fadd_rn(__fadd_rn(sum_p, p0), p1);
           const __nv_bfloat162 b2 = __floats2bfloat162_rn(p0, p1);
           w[pair] = *reinterpret_cast<const uint32_t*>(&b2);
@@ -408,6 +455,7 @@ __device__ __forceinline__ void fwd_impl(const __nv_bfloat16* __restrict__ Q, co
       const int lb = (ntiles - 1) & 1;
       bar_wait(b_or + 8 * lb, ((ntiles - 1) >> 1) & 1);
       tc_after();
+      const float inv_l = (l_run > 0.0f) ? __fdiv_rn(1.0f, l_run) : 0.0f;
       __nv_bfloat16* out_row = OUT + (static_cast<long long>(r) * H + hk * G + head_i) * HD;
       for (int c = 0; c < 8; ++c) {
         uint32_t ov[32];
@@ -419,8 +467,8 @@ __device__ __forceinline__ void fwd_impl(const __nv_bfloat16* __restrict__ Q, co
 #pragma unroll
             for (int p = 0; p < 4; ++p) {
               const int idx = 8 * g4 + 2 * p;
-              const __nv_bfloat162 b2 = __floats2bfloat162_rn(__fdiv_rn(__uint_as_float(ov[idx]), l_run),
-                                                              __fdiv_rn(__uint_as_float(ov[idx + 1]), l_run));
+              const __nv_bfloat162 b2 = __floats2bfloat162_rn(__fmul_rn(__uint_as_float(ov[idx]), inv_l),
+                                                              __fmul_rn(__uint_as_float(ov[idx + 1]), inv_l));
               w[p] = *reinterpret_cast<const uint32_t*>(&b2);
             }
             *reinterpret_cast<uint4*>(out_row + 32 * c + 8 * g4) = make_uint4(w[0], w[1], w[2], w[3]);
@@ -484,61 +532,93 @@ __device__ __forceinline__ void fwd_impl(const __nv_bfloat16* __restrict__ Q, co
         if (lane == 0) bar_arrive(b_vf + 8 * v_slot);
       }
     } else {
-      // Double-buffered cp.async raw NVFP4 SMEM (2 x 9 KiB) overlapped with inline sm_110a unpack -> 128B-swizzled BF16.
+      // Double-buffered cp.async raw NVFP4 SMEM (2 x 9 KiB) with 128B block-coalesced codes + split scales,
+      // precomputed per-tile offsets (shared across K & V, power-of-2 page shift), and 2-key paired hardware unpack.
       const unsigned char* KC = reinterpret_cast<const unsigned char*>(KC_raw);
       const unsigned char* VC = reinterpret_cast<const unsigned char*>(VC_raw);
       const size_t kstride = static_cast<size_t>(HK) * KV4_B;
       const size_t hk_off = static_cast<size_t>(hk) * KV4_B;
       const size_t pg_stride = PAGED ? static_cast<size_t>(pg.ps) * 2 : 0;
-      const int sf_idx = 128 + (lane >> 1);
-      const uint32_t raw0_a = base + S_RAW + lw * 16 * KV4_B;
-      const uint32_t raw1_a = base + S_RAW + RAW_STG + lw * 16 * KV4_B;
-      unsigned char* const raw0_p = sm_f + S_RAW + lw * 16 * KV4_B;
-      unsigned char* const raw1_p = sm_f + S_RAW + RAW_STG + lw * 16 * KV4_B;
+      const bool p2 = PAGED && ((pg.ptok & (pg.ptok - 1)) == 0);
+      const int pshift = PAGED ? (__ffs(pg.ptok) - 1) : 0;
+      const unsigned pmask = PAGED ? static_cast<unsigned>(pg.ptok - 1) : 0u;
+      const int sf_lane = lane >> 1;
+      const uint32_t raw0_a = base + S_RAW + lw * RAW_WARP;
+      const uint32_t raw1_a = base + S_RAW + RAW_STG + lw * RAW_WARP;
+      unsigned char* const raw0_p = sm_f + S_RAW + lw * RAW_WARP;
+      unsigned char* const raw1_p = sm_f + S_RAW + RAW_STG + lw * RAW_WARP;
+      size_t* const off_sm = reinterpret_cast<size_t*>(sm_f + S_OFF) + lw * 16;
+      uint8_t* const ok_sm = sm_f + S_OK + lw * 16;
 
-      auto issue_raw = [&](const unsigned char* src_base, uint32_t dst_raw_a, int tile_idx) {
-        const int* const pt_tile = pt + tile_idx * 16 + lw * 4;
-#pragma unroll
-        for (int e = lane; e < 16 * 9; e += 32) {
-          const int idx = (e * 7282) >> 16;  // exact e / 9 for 0 <= e < 144
-          const int ch = e - idx * 9;
-          const int b = idx >> 2, j = idx & 3;
-          const int n = lw * 16 + idx;
-          const int key0 = __ldg(pt_tile + b) * 4;
+      auto prep_tile_offs = [&](int tile_idx) {
+        if (lane < 16) {
+          const int b = lane >> 2, j = lane & 3;
+          const int n = lw * 16 + lane;
+          const int key0 = __ldg(pt + tile_idx * 16 + lw * 4 + b) * 4;
           const int kid = key0 + j;
           const bool ok = (tile_idx * BT + n < seqk) && (kid < cap);
-          size_t off;
-          if constexpr (PAGED) {
-            const int safe = ok ? kid : 0;
-            off = static_cast<size_t>(__ldg(pg.pt + safe / pg.ptok)) * pg_stride +
-                  static_cast<size_t>(safe % pg.ptok) * kstride + hk_off;
-          } else {
-            off = static_cast<size_t>(ok ? kid : 0) * kstride + hk_off;
+          size_t off = 0;
+          if (ok) {
+            if constexpr (PAGED) {
+              const unsigned uk = static_cast<unsigned>(kid);
+              const int pg_id = p2 ? static_cast<int>(uk >> pshift) : (kid / pg.ptok);
+              const int pg_in = p2 ? static_cast<int>(uk & pmask) : (kid % pg.ptok);
+              off = static_cast<size_t>(__ldg(pg.pt + pg_id)) * pg_stride +
+                    static_cast<size_t>(pg_in) * kstride + hk_off;
+            } else {
+              off = static_cast<size_t>(kid) * kstride + hk_off;
+            }
           }
-          cp16z(dst_raw_a + idx * KV4_B + ch * 16, src_base + off + ch * 16, ok);
+          off_sm[lane] = off;
+          ok_sm[lane] = ok ? 1u : 0u;
+        }
+        __syncwarp();
+      };
+
+      auto issue_raw = [&](const unsigned char* src_base, uint32_t dst_raw_a) {
+        // 4 keys of QSA block b loaded in parallel by lanes [0..7], [8..15], [16..23], [24..31] = 4x 128B cache lines!
+#pragma unroll
+        for (int b = 0; b < 4; ++b) {
+          const int idx = 4 * b + kc;
+          const bool ok = ok_sm[idx] != 0u;
+          cp16z(dst_raw_a + idx * 128 + col8 * 16, src_base + off_sm[idx] + col8 * 16, ok);
+        }
+        if (lane < 16) {
+          const bool ok = ok_sm[lane] != 0u;
+          cp16z(dst_raw_a + RAW_CODES + lane * 16, src_base + off_sm[lane] + 128, ok);
         }
         cp_commit();
       };
 
       auto unpack_raw = [&](const unsigned char* src_raw_p, uint32_t dst_stage_off) {
         unsigned char* const dst_base = sm_f + dst_stage_off + kc * 8192;
+        const unsigned char* const sf_base = src_raw_p + RAW_CODES;
 #pragma unroll
-        for (int idx = 0; idx < 16; ++idx) {
-          const unsigned char* rp = src_raw_p + idx * KV4_B;
-          const uint32_t qw = *reinterpret_cast<const uint32_t*>(rp + lane * 4);
-          const uint8_t sf8 = rp[sf_idx];
-          uint32_t b0, b1, b2, b3;
-          kv4_unpack8_bf16(qw, sf8, b0, b1, b2, b3);
-          const int n = lw * 16 + idx;
-          *reinterpret_cast<uint4*>(dst_base + n * 128 + ((col8 ^ (n & 7)) << 4)) = make_uint4(b0, b1, b2, b3);
+        for (int idx = 0; idx < 16; idx += 2) {
+          const uint32_t qw0 = *reinterpret_cast<const uint32_t*>(src_raw_p + idx * 128 + lane * 4);
+          const uint32_t qw1 = *reinterpret_cast<const uint32_t*>(src_raw_p + (idx + 1) * 128 + lane * 4);
+          const uint16_t spair = static_cast<uint16_t>(sf_base[idx * 16 + sf_lane]) |
+                                 (static_cast<uint16_t>(sf_base[(idx + 1) * 16 + sf_lane]) << 8);
+          uint32_t p01;
+          asm("cvt.rn.bf16x2.e4m3x2 %0, %1;" : "=r"(p01) : "h"(spair));
+          const uint32_t sbf0 = __byte_perm(p01, p01, 0x1010);
+          const uint32_t sbf1 = __byte_perm(p01, p01, 0x3232);
+          uint32_t a0, a1, a2, a3, b0, b1, b2, b3;
+          kv4_unpack8_bf16_scaled(qw0, sbf0, a0, a1, a2, a3);
+          kv4_unpack8_bf16_scaled(qw1, sbf1, b0, b1, b2, b3);
+          const int n0 = lw * 16 + idx;
+          const int n1 = n0 + 1;
+          *reinterpret_cast<uint4*>(dst_base + n0 * 128 + ((col8 ^ (n0 & 7)) << 4)) = make_uint4(a0, a1, a2, a3);
+          *reinterpret_cast<uint4*>(dst_base + n1 * 128 + ((col8 ^ (n1 & 7)) << 4)) = make_uint4(b0, b1, b2, b3);
         }
       };
 
-      issue_raw(KC, raw0_a, 0);
+      prep_tile_offs(0);
+      issue_raw(KC, raw0_a);
       for (int tile = 0; tile < ntiles; ++tile) {
         const int k_slot = tile % KS;
         const int v_slot = tile % VS;
-        issue_raw(VC, raw1_a, tile);
+        issue_raw(VC, raw1_a);
         cp_wait1();
         __syncwarp();
         bar_wait(b_ke + 8 * k_slot, ((tile / KS) & 1) ^ 1);
@@ -548,7 +628,8 @@ __device__ __forceinline__ void fwd_impl(const __nv_bfloat16* __restrict__ Q, co
         if (lane == 0) bar_arrive(b_kf + 8 * k_slot);
 
         if (tile + 1 < ntiles) {
-          issue_raw(KC, raw0_a, tile + 1);
+          prep_tile_offs(tile + 1);
+          issue_raw(KC, raw0_a);
           cp_wait1();
         } else {
           cp_wait0();
@@ -656,4 +737,25 @@ extern "C" __global__ void __launch_bounds__(thor_attn_d8::FWD_THREADS, 1)
                                  __nv_bfloat16* __restrict__ OUT, int rows, int H, int HK, float SCALE, int cap,
                                  thor_attn_d8::Pg pg) {
   thor_attn_d8::fwd_impl<true, true>(Q, KC, VC, PT, SEQK, BITS, OUT, rows, H, HK, SCALE, cap, pg);
+}
+
+extern "C" __global__ void __launch_bounds__(64)
+    tf_thor_kv4_dequant_range(const unsigned char* __restrict__ KC, const unsigned char* __restrict__ VC,
+                              __nv_bfloat16* __restrict__ K_OUT, __nv_bfloat16* __restrict__ V_OUT, int t0, int HK) {
+#if TF_TA_TC
+  thor_attn_d8::kv4_dequant_range_impl<false>(KC, VC, K_OUT, V_OUT, t0, HK);
+#else
+  __trap();
+#endif
+}
+
+extern "C" __global__ void __launch_bounds__(64)
+    tf_thor_kv4_dequant_range_paged(const unsigned char* __restrict__ KC, const unsigned char* __restrict__ VC,
+                                    __nv_bfloat16* __restrict__ K_OUT, __nv_bfloat16* __restrict__ V_OUT, int t0,
+                                    int HK, thor_attn_d8::Pg pg) {
+#if TF_TA_TC
+  thor_attn_d8::kv4_dequant_range_impl<true>(KC, VC, K_OUT, V_OUT, t0, HK, pg);
+#else
+  __trap();
+#endif
 }

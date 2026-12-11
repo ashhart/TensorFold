@@ -9,11 +9,26 @@ const window_graph = @import("cuda_window_graph.zig");
 const Engine = prompt.Engine;
 const Seq = prompt.Seq;
 
+/// Whether a solo verify window (including multi-row M = 1, 4, 8, 12, 16 up to mtp.max_rows) is eligible for CUDA graph capture.
+pub fn canGraphVerifyWindow(
+    rows: usize,
+    scratch_cap: usize,
+    logits: batch.Logits,
+    host_logits: bool,
+    has_moe_add: bool,
+    has_collective: bool,
+    has_media: bool,
+    has_pocket: bool,
+) bool {
+    if (rows == 0 or rows > @import("cuda_mtp.zig").max_rows or rows > scratch_cap) return false;
+    return logits == .all and !host_logits and !has_moe_add and !has_collective and !has_media and !has_pocket;
+}
+
 /// A drafted window on one GPU as a graph (one chunk, scores left on the device, no media or adds); true once run.
 pub fn forwardGraph(e: *Engine, comptime Tri: type, p: *batch.Pass(Tri), seq: *Seq, ids: []const u32, hooks: batch.Hooks) !bool {
-    if (!window_graph.enabled() or hooks.logits != .all or hooks.host_logits or hooks.moe_add != null) return false;
-    if (ids.len > @import("cuda_mtp.zig").max_rows or ids.len > p.s.cap or e.collective != null or seq.media != null or p.m.pocket != null) return false;
-    const retain_parity = window_graph.retainSettleGraphsDefault(e.batch_k.thor != null);
+    if (!window_graph.enabled()) return false;
+    if (!canGraphVerifyWindow(ids.len, p.s.cap, hooks.logits, hooks.host_logits, hooks.moe_add != null, e.collective != null, seq.media != null, p.m.pocket != null)) return false;
+    const retain_parity = window_graph.retainSettleGraphsDefault(e.batch_k.thor != null or window_graph.zeroBubbleOn());
     const key = window_graph.Key.initParity(seq, seq.fed, ids.len, p.s, p.seq.scores, @intFromPtr(p.m.layers.ptr), hooks, retain_parity);
     if (window_graph.pleOverlapOn(p)) {
         try window_graph.runOverlap(e, key, p, ids, seq.fed, false);
@@ -116,4 +131,20 @@ pub fn windowsBest(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Windo
         }
     }
     for (wins) |w| w.seq.fed += w.ids.len;
+}
+
+test "canGraphVerifyWindow captures standard multi-row verify buckets M = 1, 4, 8, 12, 16 and rejects unsafe modes" {
+    const t = std.testing;
+    for (window_graph.verify_window_buckets) |m| {
+        try t.expect(canGraphVerifyWindow(m, 64, .all, false, false, false, false, false));
+    }
+    try t.expect(!canGraphVerifyWindow(0, 64, .all, false, false, false, false, false));
+    try t.expect(!canGraphVerifyWindow(@import("cuda_mtp.zig").max_rows + 1, 64, .all, false, false, false, false, false));
+    try t.expect(!canGraphVerifyWindow(16, 12, .all, false, false, false, false, false));
+    try t.expect(!canGraphVerifyWindow(8, 64, .last, false, false, false, false, false));
+    try t.expect(!canGraphVerifyWindow(8, 64, .all, true, false, false, false, false));
+    try t.expect(!canGraphVerifyWindow(8, 64, .all, false, true, false, false, false));
+    try t.expect(!canGraphVerifyWindow(8, 64, .all, false, false, true, false, false));
+    try t.expect(!canGraphVerifyWindow(8, 64, .all, false, false, false, true, false));
+    try t.expect(!canGraphVerifyWindow(8, 64, .all, false, false, false, false, true));
 }

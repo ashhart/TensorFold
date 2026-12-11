@@ -226,6 +226,7 @@ pub const Engine = struct {
         e.store.loaded(); // every layer is on the device: no pinned staging, borrowed plane or open shard while serving
         e.ngram = try ple.Ngram.init(gpa, io, e.model_dir);
         errdefer e.ngram.deinit();
+        _ = try e.ngram.attachGpu(driver);
         e.batch_k = try batch.Kernels.load(driver);
         errdefer e.batch_k.deinit();
         try @import("cuda_thor_lane.zig").attach(gpa, io, &e.batch_k.native_lane, driver, stream.*, e.layers[0..e.n_layers], &e.mixer);

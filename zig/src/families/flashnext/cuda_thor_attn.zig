@@ -15,12 +15,16 @@ const Pg = @import("cuda_glue.zig").Pg;
 
 pub const env = "TF_THOR_ATTN";
 pub const tc_env = "TF_THOR_ATTN_TC";
+pub const bf16_kv_env = "TF_THOR_ATTN_BF16_KV";
+pub const default_bf16_kv_max_keys: usize = 36864;
 pub const capability = 110;
 pub const symbol = "tf_thor_attn";
 pub const union_d8_symbol = "tf_thor_union_d8";
 pub const tc_d8_symbol = "tf_thor_attn_tc_d8";
 pub const tc_d8_kv4_symbol = "tf_thor_attn_tc_d8_kv4";
 pub const tc_d8_kv4_paged_symbol = "tf_thor_attn_tc_d8_kv4_paged";
+pub const kv4_dequant_symbol = "tf_thor_kv4_dequant_range";
+pub const kv4_dequant_paged_symbol = "tf_thor_kv4_dequant_range_paged";
 pub const threads: u32 = 128;
 
 /// thor_attn::smem_bytes: 4 warps' key slots (16 rows of 528 bytes) and value slots (64 rows of 144 bytes), the 16 x 72
@@ -38,7 +42,65 @@ pub const tc_union_threads: u32 = 512;
 pub const tc_union_smem: u32 = 8192 * 4 + 8192 * 4 + tc_gr * tc_bw * 4 + 16 * 4;
 pub const tc_fwd_threads: u32 = 288;
 pub const tc_fwd_smem: u32 = (3 + 2) * (64 * 256 * 2) + 2 * (128 * 64 * 2) + 19 * 8 + 16;
-pub const tc_fwd_kv4_smem: u32 = ((tc_fwd_smem + 127) & ~@as(u32, 127)) + 2 * (64 * 144);
+pub const tc_fwd_kv4_smem: u32 = ((tc_fwd_smem + 127) & ~@as(u32, 127)) + 2 * (64 * 144) + 4 * 16 * 8 + 4 * 16;
+
+/// Max prompt keys for the reusable single-layer BF16 KV dequant scratch (`TF_THOR_ATTN_BF16_KV`).
+/// Unset or "1": default_bf16_kv_max_keys (36,864 = 72 MiB shared across all 10 QSA layers). "0": disabled.
+pub fn bf16KvMaxKeysFrom(v: ?[]const u8) usize {
+    const s = v orelse return default_bf16_kv_max_keys;
+    if (std.mem.eql(u8, s, "0")) return 0;
+    if (std.mem.eql(u8, s, "1")) return default_bf16_kv_max_keys;
+    const raw = std.fmt.parseInt(usize, s, 10) catch return default_bf16_kv_max_keys;
+    return if (raw < tc_max_rows) 0 else @min(raw, tc_key_reach);
+}
+
+const KvState = struct {
+    gpa: std.mem.Allocator,
+    d: *const cuda.Driver,
+    bf16_k: ?cuda.DeviceBuffer = null,
+    bf16_v: ?cuda.DeviceBuffer = null,
+    alloc_keys: usize = 0,
+    alloc_kv: usize = 0,
+    oom: bool = false,
+    last_kc: u64 = 0,
+    last_vc: u64 = 0,
+    last_pg_pt: u64 = 0,
+    last_kv: usize = 0,
+    last_keys: usize = 0,
+    last_pos: u64 = 0,
+
+    fn deinit(st: *KvState) void {
+        if (st.bf16_k) |*b| b.free();
+        if (st.bf16_v) |*b| b.free();
+        st.gpa.destroy(st);
+    }
+
+    fn ensure(st: *KvState, max_keys: usize, kv: usize) bool {
+        if (st.oom) return false;
+        if (st.bf16_k != null and st.bf16_v != null and st.alloc_keys >= max_keys and st.alloc_kv == kv) return true;
+        if (st.bf16_k) |*b| b.free();
+        if (st.bf16_v) |*b| b.free();
+        st.bf16_k = null;
+        st.bf16_v = null;
+        st.last_kc = 0;
+        const bytes = max_keys * kv * wt.head_dim * 2;
+        const bk = cuda.DeviceBuffer.alloc(st.d, bytes) catch {
+            st.oom = true;
+            return false;
+        };
+        const bv = cuda.DeviceBuffer.alloc(st.d, bytes) catch {
+            var tmp = bk;
+            tmp.free();
+            st.oom = true;
+            return false;
+        };
+        st.bf16_k = bk;
+        st.bf16_v = bv;
+        st.alloc_keys = max_keys;
+        st.alloc_kv = kv;
+        return true;
+    }
+};
 
 fn up256(n: usize) usize {
     return (n + 255) & ~@as(usize, 255);
@@ -80,8 +142,12 @@ pub const ThorAttn = struct {
     tc_fwd: ?cuda.Function = null,
     tc_fwd_kv4: ?cuda.Function = null,
     tc_fwd_kv4_paged: ?cuda.Function = null,
+    kv4_dequant: ?cuda.Function = null,
+    kv4_dequant_paged: ?cuda.Function = null,
     tc_scratch: ?cuda.DeviceBuffer = null,
     tc_lay: TcLayout = TcLayout.of(tc_max_rows),
+    kv_state: ?*KvState = null,
+    bf16_kv_max_keys: usize = default_bf16_kv_max_keys,
 
     /// The kernel on compute capability 11.0 unless TF_THOR_ATTN=0; null otherwise.
     pub fn load(d: *const cuda.Driver) !?ThorAttn {
@@ -97,7 +163,11 @@ pub const ThorAttn = struct {
         var tc_fwd: ?cuda.Function = null;
         var tc_fwd_kv4: ?cuda.Function = null;
         var tc_fwd_kv4_paged: ?cuda.Function = null;
+        var kv4_dequant: ?cuda.Function = null;
+        var kv4_dequant_paged: ?cuda.Function = null;
         var tc_scratch: ?cuda.DeviceBuffer = null;
+        var kv_state: ?*KvState = null;
+        const bf16_kv_max_keys = bf16KvMaxKeysFrom(if (std.c.getenv(bf16_kv_env)) |v| std.mem.span(v) else null);
         const tc_lay = TcLayout.of(tc_max_rows);
         if (wt.q_heads / wt.kv_heads == 8 and wanted(if (std.c.getenv(tc_env)) |v| std.mem.span(v) else null)) {
             if (mod.function(union_d8_symbol)) |uf| {
@@ -115,18 +185,46 @@ pub const ThorAttn = struct {
                         fkp.allowDynamicShared(tc_fwd_kv4_smem) catch {};
                         tc_fwd_kv4_paged = fkp;
                     } else |_| {}
+                    kv4_dequant = mod.function(kv4_dequant_symbol) catch null;
+                    kv4_dequant_paged = mod.function(kv4_dequant_paged_symbol) catch null;
+                    if (bf16_kv_max_keys > 0 and kv4_dequant != null) {
+                        const gpa = std.heap.c_allocator;
+                        const st = try gpa.create(KvState);
+                        st.* = .{ .gpa = gpa, .d = d };
+                        kv_state = st;
+                    }
                 } else |_| {}
             } else |_| {}
         }
-        return .{ .mod = mod, .f = f, .tc_union = tc_union, .tc_fwd = tc_fwd, .tc_fwd_kv4 = tc_fwd_kv4, .tc_fwd_kv4_paged = tc_fwd_kv4_paged, .tc_scratch = tc_scratch, .tc_lay = tc_lay };
+        return .{
+            .mod = mod,
+            .f = f,
+            .tc_union = tc_union,
+            .tc_fwd = tc_fwd,
+            .tc_fwd_kv4 = tc_fwd_kv4,
+            .tc_fwd_kv4_paged = tc_fwd_kv4_paged,
+            .kv4_dequant = kv4_dequant,
+            .kv4_dequant_paged = kv4_dequant_paged,
+            .tc_scratch = tc_scratch,
+            .tc_lay = tc_lay,
+            .kv_state = kv_state,
+            .bf16_kv_max_keys = bf16_kv_max_keys,
+        };
     }
 
     pub fn unload(t: *ThorAttn) void {
+        if (t.kv_state) |st| {
+            st.deinit();
+            t.kv_state = null;
+        }
         if (t.tc_scratch) |*s| s.free();
         t.mod.unload();
     }
 
     /// Native sm_110a tcgen05 16-row union-paged QSA over NVFP4 KV cache (unpaged or paged, up to 1,048,576 keys).
+    /// When keys <= bf16_kv_max_keys, incrementally dequantizes the current layer's NVFP4 KV once into a shared
+    /// single-layer BF16 scratch (bit-exact with kv4_unpack8_bf16) so tf_thor_attn_tc_d8 runs at full BF16 speed
+    /// instead of re-dequantizing each key ~125x across QSA union groups.
     pub fn runKv4(t: ThorAttn, stream: cuda.Stream, q: u64, kc: u64, vc: u64, pos: u64, out: u64, ids: u64, nk: u64, sparse: u64, rows: usize, kv: usize, keys: usize, cap: usize, pg: Pg) !bool {
         if (rows == 0) return true;
         const fwd_fn = if (pg.pt != 0) t.tc_fwd_kv4_paged else t.tc_fwd_kv4;
@@ -136,6 +234,55 @@ pub const ThorAttn = struct {
         const pt = s + t.tc_lay.pt;
         const bits = s + t.tc_lay.bits;
         const seqk = s + t.tc_lay.seqk;
+        const lim = keyLimit(keys, cap);
+
+        const dq_fn = if (pg.pt != 0) t.kv4_dequant_paged else t.kv4_dequant;
+        if (t.bf16_kv_max_keys > 0 and lim <= t.bf16_kv_max_keys and t.tc_fwd != null and dq_fn != null) {
+            if (t.kv_state) |st| {
+                if (st.ensure(t.bf16_kv_max_keys, kv)) {
+                    const bk = st.bf16_k.?.ptr;
+                    const bv = st.bf16_v.?.ptr;
+                    const reuse = st.last_kc == kc and st.last_vc == vc and st.last_pg_pt == pg.pt and
+                        st.last_kv == kv and pos > st.last_pos and lim > st.last_keys;
+                    const t0: usize = if (reuse) st.last_keys else 0;
+                    if (lim > t0) {
+                        var da: cuda.Args = .{};
+                        for ([_]u64{ kc, vc, bk, bv }) |p| da.add(p);
+                        da.add(@as(c_int, @intCast(t0)));
+                        da.add(@as(c_int, @intCast(kv)));
+                        if (pg.pt != 0) da.add(pg);
+                        try cuda.launch.launch(dq_fn.?, .{
+                            .grid = .{ .x = @intCast(lim - t0), .y = @intCast(kv), .z = 1 },
+                            .block = .{ .x = 64 },
+                        }, stream, &da);
+                    }
+                    st.last_kc = kc;
+                    st.last_vc = vc;
+                    st.last_pg_pt = pg.pt;
+                    st.last_kv = kv;
+                    st.last_keys = lim;
+                    st.last_pos = pos;
+
+                    var ua: cuda.Args = .{};
+                    for ([_]u64{ ids, nk, sparse, pos }) |p| ua.add(p);
+                    ua.add(@as(c_int, @intCast(rows)));
+                    ua.add(@as(c_int, @intCast(wt.index_idw)));
+                    for ([_]u64{ pt, seqk, bits }) |p| ua.add(p);
+                    try cuda.launch.launch(t.tc_union.?, .{ .grid = .{ .x = @intCast(g), .y = 1, .z = 1 }, .block = .{ .x = tc_union_threads }, .shared = tc_union_smem }, stream, &ua);
+                    var fa: cuda.Args = .{};
+                    for ([_]u64{ q, bk, bv, pt, seqk, bits, out }) |p| fa.add(p);
+                    fa.add(@as(c_int, @intCast(rows)));
+                    fa.add(@as(c_int, @intCast(wt.q_heads)));
+                    fa.add(@as(c_int, @intCast(kv)));
+                    fa.add(@as(f32, 0.0625));
+                    fa.add(@as(c_int, @intCast(lim)));
+                    try cuda.launch.launch(t.tc_fwd.?, .{ .grid = .{ .x = @intCast(g), .y = @intCast(kv), .z = 1 }, .block = .{ .x = tc_fwd_threads }, .shared = tc_fwd_smem }, stream, &fa);
+                    return true;
+                }
+            }
+        }
+        if (t.kv_state) |st| st.last_kc = 0;
+
         var ua: cuda.Args = .{};
         for ([_]u64{ ids, nk, sparse, pos }) |p| ua.add(p);
         ua.add(@as(c_int, @intCast(rows)));
@@ -148,7 +295,7 @@ pub const ThorAttn = struct {
         fa.add(@as(c_int, @intCast(wt.q_heads)));
         fa.add(@as(c_int, @intCast(kv)));
         fa.add(@as(f32, 0.0625));
-        fa.add(@as(c_int, @intCast(keyLimit(keys, cap))));
+        fa.add(@as(c_int, @intCast(lim)));
         if (pg.pt != 0) fa.add(pg);
         try cuda.launch.launch(fwd_fn.?, .{ .grid = .{ .x = @intCast(g), .y = @intCast(kv), .z = 1 }, .block = .{ .x = tc_fwd_threads }, .shared = tc_fwd_kv4_smem }, stream, &fa);
         return true;
@@ -206,4 +353,10 @@ test "tcgen05 QSA keyLimit clamps to written prompt keys instead of sequence cap
     try std.testing.expectEqual(@as(usize, 833), keyLimit(833, 897));
     try std.testing.expectEqual(@as(usize, 1547), keyLimit(1547, 1627));
     try std.testing.expectEqual(@as(usize, 1600), keyLimit(1640, 1600));
+    try std.testing.expectEqual(@as(u32, 215872), tc_fwd_kv4_smem);
+    try std.testing.expect(tc_fwd_kv4_smem + 1024 <= 227 * 1024);
+    try std.testing.expectEqual(@as(usize, 36864), bf16KvMaxKeysFrom(null));
+    try std.testing.expectEqual(@as(usize, 0), bf16KvMaxKeysFrom("0"));
+    try std.testing.expectEqual(@as(usize, 36864), bf16KvMaxKeysFrom("1"));
+    try std.testing.expectEqual(@as(usize, 65536), bf16KvMaxKeysFrom("65536"));
 }

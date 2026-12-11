@@ -6,6 +6,7 @@ const Model = @import("config.zig").Model;
 const Stream = @import("stream.zig").Stream;
 const Held = @import("stream.zig").Held;
 const dr = @import("drafter.zig");
+const prop = @import("proposer.zig");
 
 /// What the wrapper knows of a drafting stream.
 const Lane = struct {
@@ -118,6 +119,10 @@ pub const Drafted = struct {
         m.draft_probabilities = false;
         m.head_trees = d.trees;
         m.copy_first = d.copy_first;
+        // Dual-SAM v2.1: when a drafter enables copy_first over a wide target verify window, widen the first copy ramp up to 32.
+        if (d.copy_first and target.first_copy_rows > 0 and target.first_copy_rows < target.exact_width and prop.dualSamEnabled()) {
+            m.first_copy_rows = @min(target.exact_width, @as(u32, 32));
+        }
         m.hold_costs = d.hold_costs;
         if (d.chances and x.drafter.vtable.chances != null) {
             // a chain's drafts priced by the drafter's own chances; the next hold as deep as the grant and its slack
@@ -163,6 +168,7 @@ pub const Drafted = struct {
     /// The target's prompt pass, then the drafter absorbs its rows but the last; a later failure releases both.
     fn prefill(ptr: *anyopaque, s: *Stream) anyerror!void {
         const x = self(ptr);
+        prop.syncStreamHints(s.proposer, s.prompt_len, s.think_open, s.think_end);
         if (s.drafts) if (x.target.vtable.prefill_features) |streamed| { // chunk by chunk: no whole prompt's taps held
             try x.lanes.ensureUnusedCapacity(x.gpa, 1);
             try x.drafter.open(s);
@@ -187,6 +193,7 @@ pub const Drafted = struct {
     /// A step of the target's prompt pass, then the drafter absorbs its rows (as `take`); it opens at the first step.
     fn prefillStep(ptr: *anyopaque, s: *Stream, max_rows: u32) anyerror!bool {
         const x = self(ptr);
+        prop.syncStreamHints(s.proposer, s.prompt_len, s.think_open, s.think_end);
         const step = x.target.vtable.prefill_step.?;
         if (!s.drafts) return step(x.target.ptr, s, max_rows);
         errdefer x.dropStream(s);
@@ -250,11 +257,14 @@ pub const Drafted = struct {
         x.windows.clearRetainingCapacity();
         try x.windows.appendSlice(x.gpa, windows);
         // a window carrying the stream's grown tree (allocation may keep only its first nodes): how many it offers
-        for (windows) |w| if (x.lanes.getPtr(w.stream)) |lane| {
-            const head = lane.tree_first orelse continue;
-            lane.offered = if (w.held == 0 and w.tokens.len > 0 and w.tokens[0] == head) @intCast(w.tokens.len) else 0;
-            lane.tree_first = null;
-        };
+        for (windows) |w| {
+            prop.syncStreamHints(w.stream.proposer, w.stream.prompt_len, w.stream.think_open, w.stream.think_end);
+            if (x.lanes.getPtr(w.stream)) |lane| {
+                const head = lane.tree_first orelse continue;
+                lane.offered = if (w.held == 0 and w.tokens.len > 0 and w.tokens[0] == head) @intCast(w.tokens.len) else 0;
+                lane.tree_first = null;
+            }
+        }
         var total: usize = 0;
         var through = x.held_on_target;
         for (windows) |w| {
@@ -313,6 +323,7 @@ pub const Drafted = struct {
         try x.firsts.resize(x.gpa, requests.len);
         var warmed_first = false;
         for (requests, x.firsts.items) |r, *tok| {
+            prop.syncStreamHints(r.stream.proposer, r.stream.prompt_len, r.stream.think_open, r.stream.think_end);
             if (r.lanes != null and !x.drafter.facts().trees) return error.TreesNotBuilt;
             const lane = x.lanes.getPtr(r.stream) orelse return error.NotDrafting;
             lane.filler = 0; // a new request supersedes fillers a copy round left unused

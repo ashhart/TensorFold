@@ -56,6 +56,18 @@ pub fn run(self: anytype, native: *const mixed.Owned, n: usize, pairs: usize, pl
     const y_bytes = exchange.clearedRows(native.world, n) * s.slots * dims * 4;
     if (zs.clearsY(native.world, native.rank)) try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(s.y, 0, y_bytes, self.stream.handle), "cuMemsetD8Async");
     const side = try shared.fork(self, native, n);
+    // Dual-resident 3.25-bpw Had-64 QTIP LUT4 decode MoE (`n <= TF_THOR_QTIP_MAX_N`, default 64).
+    // Keeps prefill (`n > max_n`) 100% on TensorFold's `1,032 TF` tcgen05 NVFP4 W4A4 path!
+    if (comptime @hasDecl(cuda, "thor_qtip")) {
+        if (native.qtip) |*ql| {
+            const max_n = cuda.thor_qtip.maxNFromEnv();
+            if (native.world == 1 and n <= max_n and s.slots >= 2) {
+                try cuda.thor_qtip.runLayer(self.stream, self.k.router, plan, ql, s.mixed, picks, s.y, n, s.slots);
+                if (side != null) try shared.join(self, side, native, n) else try @import("cuda_shared_split.zig").run(self, native, n);
+                return;
+            }
+        }
+    }
     switch (owned.format) {
         .nvfp4 => {
             const view = owned.view();

@@ -250,6 +250,8 @@ __device__ __forceinline__ void prep_vec_body(const __nv_bfloat16* __restrict__ 
                                               const unsigned long long* __restrict__ LP = nullptr,
                                               const int* __restrict__ LI = nullptr) {
     __shared__ float xs[4][256];
+    __shared__ float rc[4][32];
+    __shared__ float rs[4][32];
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int r = blockIdx.x * 4 + warp;
     if (r >= R) return;
@@ -300,6 +302,17 @@ __device__ __forceinline__ void prep_vec_body(const __nv_bfloat16* __restrict__ 
         for (int e = 0; e < 8; ++e) { x[e] = 0.0f; ss[e] = 0.0f; }
     }
     const float rinv = inv_rms(slice_sum_vec8(ss), width, eps);
+    if (HALF <= 32) {
+        if (lane < HALF) {
+            const double ang = static_cast<double>(__fmul_rn(static_cast<float>(pos), __ldg(INV + lane)));
+            const double q = rint(ang * 0.15915494309189533577);
+            const float rem = static_cast<float>(fma(-q, 6.2831853071795864769, ang));
+            float sv, cv;
+            __sincosf(rem, &sv, &cv);
+            rc[warp][lane] = cv;
+            rs[warp][lane] = sv;
+        }
+    }
     __syncwarp();
     if (!live) return;
 
@@ -307,13 +320,53 @@ __device__ __forceinline__ void prep_vec_body(const __nv_bfloat16* __restrict__ 
     const float4 w1 = __ldg(reinterpret_cast<const float4*>(w + d0 + 4));
     const float wd[8] = {w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w};
     float out_f[8];
+    if (HALF == 32 && width >= 64) {
+        float xn_v[8];
 #pragma unroll
-    for (int e = 0; e < 8; ++e) {
-        const int d = d0 + e;
-        const int p = partner(d, HALF);
-        const float xn = tf_glue::rbf(__fmul_rn(__fmul_rn(x[e], rinv), wd[e]));
-        const float xpn = tf_glue::rbf(__fmul_rn(__fmul_rn(xs[warp][p], rinv), __ldg(w + p)));
-        out_f[e] = rope(xn, xpn, d, HALF, pos, INV);
+        for (int e = 0; e < 8; ++e) {
+            xn_v[e] = tf_glue::rbf(__fmul_rn(__fmul_rn(x[e], rinv), wd[e]));
+        }
+        if (lane < 8) {
+            const int base_i = (lane & 3) * 8;
+            const bool lo_half = lane < 4;
+#pragma unroll
+            for (int e = 0; e < 8; ++e) {
+                const float xpn = __shfl_xor_sync(0x000000ffu, xn_v[e], 4);
+                const float cv = rc[warp][base_i + e];
+                const float sv = rs[warp][base_i + e];
+                out_f[e] = lo_half ? __fsub_rn(__fmul_rn(xn_v[e], cv), __fmul_rn(xpn, sv))
+                                   : __fadd_rn(__fmul_rn(xpn, sv), __fmul_rn(xn_v[e], cv));
+            }
+        } else {
+#pragma unroll
+            for (int e = 0; e < 8; ++e) out_f[e] = xn_v[e];
+        }
+    } else if (HALF <= 32) {
+#pragma unroll
+        for (int e = 0; e < 8; ++e) {
+            const int d = d0 + e;
+            const float xn = tf_glue::rbf(__fmul_rn(__fmul_rn(x[e], rinv), wd[e]));
+            if (d >= 2 * HALF) {
+                out_f[e] = xn;
+            } else {
+                const int p = partner(d, HALF);
+                const int i = d < HALF ? d : d - HALF;
+                const float xpn = tf_glue::rbf(__fmul_rn(__fmul_rn(xs[warp][p], rinv), __ldg(w + p)));
+                const float cv = rc[warp][i];
+                const float sv = rs[warp][i];
+                out_f[e] = d < HALF ? __fsub_rn(__fmul_rn(xn, cv), __fmul_rn(xpn, sv))
+                                    : __fadd_rn(__fmul_rn(xpn, sv), __fmul_rn(xn, cv));
+            }
+        }
+    } else {
+#pragma unroll
+        for (int e = 0; e < 8; ++e) {
+            const int d = d0 + e;
+            const int p = partner(d, HALF);
+            const float xn = tf_glue::rbf(__fmul_rn(__fmul_rn(x[e], rinv), wd[e]));
+            const float xpn = tf_glue::rbf(__fmul_rn(__fmul_rn(xs[warp][p], rinv), __ldg(w + p)));
+            out_f[e] = rope(xn, xpn, d, HALF, pos, INV);
+        }
     }
     if (head < NQ) {
         const uint4 packed = make_uint4(pack_bf2(out_f[0], out_f[1]), pack_bf2(out_f[2], out_f[3]),
