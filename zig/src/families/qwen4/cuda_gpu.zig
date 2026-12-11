@@ -66,7 +66,7 @@ pub fn Gpu(comptime C: type) type {
             out.projection = try Projection.Kernels.load(b.driver, images.projection, false);
             if (out.projection.?.hasWide()) out.wide_x = try C.DeviceBuffer.alloc(b.driver, tileBytes(c, projection_rows)[0]);
             if (out.projection.?.hasSplit()) out.split_sums = try C.DeviceBuffer.alloc(b.driver, tileBytes(c, projection_rows)[1]);
-            out.pack_columns = try out.projection.?.module.optionalFunction("tf_qwen4_pack_columns");
+            out.pack_columns = try out.projection.?.optionalFunction("tf_qwen4_pack_columns");
             out.activation = try Activation.Kernels.load(b.driver, images.hc_scalar, false);
             if (c.hidden == 2048 and c.streams == 4 and c.lowrank == 256) {
                 out.hcn_k256 = out.projection.?.module.function("tf_qwen4_hcn_upmix_k256") catch null;

@@ -68,6 +68,15 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
             split_count: usize = 0,
             argmax_fns: [argmax_names.len]cuda.Function = undefined,
             argmax_count: usize = 0,
+            /// Older projection images may lack individual tile kernels.
+            pub fn optionalFunction(self: *const Kernels, name: [:0]const u8) !?cuda.Function {
+                const m = self.module;
+                var f: cuda.abi.Function = null;
+                const result = m.d.api.cuModuleGetFunction(&f, m.handle, name.ptr);
+                if (result == cuda.abi.error_not_found) return null;
+                try m.d.check(result, "cuModuleGetFunction");
+                return .{ .d = m.d, .handle = f };
+            }
             pub fn load(d: *const cuda.Driver, image: []const u8, controls: bool) !Kernels {
                 return loadWithOptions(d, image, controls, .{
                     .fast = try wo.fastProjEnabled(),
@@ -92,7 +101,7 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
                 if (opts.fast) {
                     // An image without the F16 tiles keeps the reference kernel for F16 weights.
                     for (f16_names, 0..) |name, i| {
-                        out.f16_fns[i] = try out.module.optionalFunction(name) orelse break;
+                        out.f16_fns[i] = try out.optionalFunction(name) orelse break;
                         if (try out.f16_fns[i].attribute(.max_threads_per_block) < 128) return error.WeightOnlyThreads;
                         out.f16_count = i + 1;
                     }
@@ -100,20 +109,20 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
                 if (opts.fast) {
                     // An image without the wide tiles keeps the row tiles for every pass.
                     for (wide_names, 0..) |name, i| {
-                        out.wide_fns[i] = try out.module.optionalFunction(name) orelse break;
+                        out.wide_fns[i] = try out.optionalFunction(name) orelse break;
                         if (try out.wide_fns[i].attribute(.max_threads_per_block) < 128) return error.WeightOnlyThreads;
                         out.wide_count = i + 1;
                     }
                     if (out.wide_count == wide_names.len) out.wide_device = try wideDevice(d, out.wide_fns[1..]);
                     // An image without the regrouped-weight tiles keeps the wide tiles above.
                     if (out.wide_count == wide_names.len) for (wide4_names, 0..) |name, i| {
-                        out.wide4_fns[i] = try out.module.optionalFunction(name) orelse break;
+                        out.wide4_fns[i] = try out.optionalFunction(name) orelse break;
                         if (try out.wide4_fns[i].attribute(.max_threads_per_block) < 128) return error.WeightOnlyThreads;
                         out.wide4_count = i + 1;
                     };
                     // An image without the split tiles keeps the row tiles for matrices of few outputs.
                     for (split_names, 0..) |name, i| {
-                        out.split_fns[i] = try out.module.optionalFunction(name) orelse break;
+                        out.split_fns[i] = try out.optionalFunction(name) orelse break;
                         const threads = try out.split_fns[i].attribute(.max_threads_per_block);
                         if (threads < 128 or (i == 2 and threads < wo.split_finish_threads)) return error.WeightOnlyThreads;
                         out.split_count = i + 1;
