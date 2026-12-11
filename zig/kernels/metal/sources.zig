@@ -86,7 +86,9 @@ pub const core_tile_qmm = @embedFile("core/tile_qmm.metal") ++ @embedFile("core/
 pub const core_exl3_projection = @embedFile("core/exl3_projection.metal");
 pub const core_exl3_nax = @embedFile("core/exl3_nax.metal");
 /// The EXL3 projection with its 2-16 row bodies and the gate/up pair's SwiGLU (`core/exl3_rows.metal`).
-pub const core_exl3_rows = core_exl3_projection ++ @embedFile("core/exl3_row_walk.metal") ++ @embedFile("core/exl3_rows.metal");
+pub const core_exl3_rows = core_exl3_projection ++ @embedFile("core/exl3_rows.metal");
+/// Optional split-K walk library; never compiled by the default row or gate/up loader.
+pub const core_exl3_walk = core_exl3_projection ++ @embedFile("core/exl3_row_walk.metal");
 /// Pure Metal 3.2 EXL3 fast dense, indirect-bucketed MoE (16-col W=8 and 128-col), SGMM, and fused MoE epilogues.
 pub const core_exl3_fast = @embedFile("core/exl3_fast_common.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_dense.metal") ++
