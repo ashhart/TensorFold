@@ -74,6 +74,7 @@ pub const Pass = struct {
     param1: f32 = 0,
     in_f32: bool,
     out_f32: bool,
+    act_f32: bool = true,
     /// Opt-in FP16 MMA tile (TF_FLASHNEXT_TFQ5_MMA): not the per-pair bytes, but the same ones at every width and BM.
     mma: ?Tile = null,
 };
@@ -83,11 +84,12 @@ pub fn launch(g: Grouped, router: grouped.Router, plan: grouped.Plan, s: Stream,
     if (p.rows == 0 or p.top_k == 0 or p.top_k > p.pick_stride or l.dims == 0 or l.inter == 0) return error.InvalidTfq5Geometry;
     if (l.dims % 128 != 0 or l.inter % 128 != 0 or p.x_stride < l.dims or p.split == 0 or (l.dims / 128) % p.split != 0) return error.InvalidTfq5Geometry;
     if (l.experts > grouped.max_experts) return error.InvalidTfq5Geometry;
+    if (!p.act_f32 and p.mma != null) return error.InvalidTfq5Geometry;
     const cap = chunkRows(scratch_bytes, p.top_k, l.inter);
     if (cap == 0) return error.Tfq5ScratchNotReserved;
     const in_elem: usize = if (p.in_f32) 4 else 2;
     const out_elem: usize = if (p.out_f32) 4 else 2;
-    const flags: u32 = @as(u32, @intFromBool(p.in_f32)) | (@as(u32, @intFromBool(p.out_f32)) << 1) | 4;
+    const flags: u32 = @as(u32, @intFromBool(p.in_f32)) | (@as(u32, @intFromBool(p.out_f32)) << 1) | (@as(u32, @intFromBool(p.act_f32)) << 2);
     var done: usize = 0;
     while (done < p.rows) {
         const take = @min(p.rows - done, cap);
