@@ -75,7 +75,7 @@ pub const Drafter = struct {
         defer r.deinit(gpa);
         const c = &r.manifest.config;
         if (c.architecture != .eagle3) {
-            std.log.err("--drafter {s}: a {s} release; Kolibri-1 on CUDA serves eagle3 releases", .{ dir, @tagName(c.architecture) });
+            std.log.err("--drafter {s}: a {s} release; Bienenelfe-1 on CUDA serves eagle3 releases", .{ dir, @tagName(c.architecture) });
             return error.DrafterArchitectureNotServed;
         }
         _ = admit(c, r.vocab.len, load) catch |e| {
