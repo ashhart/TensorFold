@@ -32,6 +32,9 @@ pub const native = struct {
     pub const fits = N.fits;
     pub const ledgerPool = N.ledgerPool;
     pub const explain = N.explain;
+    /// The tested window: planning refuses a larger --context by name before a switch opens anything.
+    pub const trained_context: i64 = c.context_limit;
+    pub const admitDevice = R.admitDevice;
 
     const States = dense.backend.Dense(R).Snapshots;
     pub const snap_bytes = States.bytes;
