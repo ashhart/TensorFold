@@ -290,6 +290,7 @@ pub const Kernels = struct {
     /// Slice partials where no cluster meets them (before sm_90): the most any projection takes below fused_rows.
     part: ?DeviceBuffer = null,
     experts: ?cuda.experts.Nvfp4Experts = null, // a MoE's routed experts (cuda_modelopt_experts.zig)
+    act_fused: bool = false, // TF_Q35_MLP_ACT_FUSED enables the decode up/activation write-out.
     group: ?cuda.qmmf_group.Group = null, // TF_Q35_GROUP_PROJ: grouped same-input projections
 
     pub fn load(d: *const cuda.Driver, capability: u32, sms: usize, moe: bool) !Kernels {
@@ -305,7 +306,9 @@ pub const Kernels = struct {
         var experts: ?cuda.experts.Nvfp4Experts = if (moe) try cuda.experts.Nvfp4Experts.load(d, sms) else null;
         errdefer if (experts) |*x| x.unload();
         const group = try @import("cuda_group_proj.zig").load(&lane);
-        return .{ .lane = lane, .sk1 = sk1, .prompt = prompt, .pack = pack, .embed = try cuda.embed_rows.EmbedRows.load(d), .experts = experts, .group = group };
+        const act_fused = try @import("sys").environment.read(bool, "TF_Q35_MLP_ACT_FUSED", false);
+        lane.up_act = try cuda.qmmf_act.load(lane.mod, act_fused);
+        return .{ .lane = lane, .sk1 = sk1, .prompt = prompt, .pack = pack, .embed = try cuda.embed_rows.EmbedRows.load(d), .experts = experts, .group = group, .act_fused = act_fused };
     }
 
     pub fn unload(k: *Kernels) void {

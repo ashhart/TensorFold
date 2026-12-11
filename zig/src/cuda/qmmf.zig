@@ -191,6 +191,7 @@ const narrow48_wk2_shared: u32 = 32768;
 const prompt_k64_smtot_shared: u32 = 81920;
 
 pub const Lane = struct {
+    up_act: ?Function = null, // Loaded only for TF_Q35_MLP_ACT_FUSED.
     mod: Module,
     fns: [modes.len][7]Function, // per mode: lane16, lane16c, lane32, lane32c, lane64, lane64c, fused
     f32_fns: [modes.len][7]Function,

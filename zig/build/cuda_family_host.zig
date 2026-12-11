@@ -4,6 +4,12 @@ const std = @import("std");
 pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.Build.Step) void {
     @import("cuda_round_attribution_host.zig").compile(b, mods);
     const host = b.graph.host;
+    const act_host = b.step("test-qwen35-mlp-act-host", "Default-off fused activation lookup and launch controls");
+    const act_dispatch = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/cuda_mlp_act.zig"), .target = host, .link_libc = true, .imports = &.{.{ .name = "cuda", .module = cuda }} });
+    const act_contract = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_mlp_act_fused.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } } });
+    for ([_]*std.Build.Module{ cuda, act_dispatch, act_contract }) |m| act_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"MLP activation"} })).step);
+    step.dependOn(act_host);
+
     const adopt_bodies = b.addObject(.{ .name = "qwen35-adopt-draft-cache", .root_module = b.createModule(.{ .root_source_file = b.path("zig/qwen35_adopt_draft_cache_bodies.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "qwen35", .module = mods.qwen35 }, .{ .name = "cuda", .module = cuda }, .{ .name = "lanes", .module = mods.lanes } } }) });
     _ = adopt_bodies.getEmittedBin();
     b.step("check-qwen35-draft-cache-bodies", "Emit the real modified drafter startup without GPU execution").dependOn(&adopt_bodies.step);

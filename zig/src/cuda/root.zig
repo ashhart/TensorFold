@@ -42,6 +42,7 @@ pub const kernels = @import("kernels.zig");
 pub const affine4_kernels = @import("affine4_kernels.zig");
 pub const qmmf_shared = @import("qmmf_shared.zig");
 pub const qmmf = @import("qmmf.zig");
+pub const qmmf_act = @import("qmmf_act.zig");
 pub const qmmf_part_bytes = @import("qmmf_part_bytes.zig");
 pub const qmmf_group = @import("qmmf_group.zig");
 pub const qmmf_half = @import("qmmf_half.zig");
@@ -174,6 +175,7 @@ test {
     _ = aot;
     _ = @import("aot_pdl_test.zig");
     _ = segments;
+    _ = qmmf_act;
     _ = @import("qmmf.zig");
     _ = @import("qmmf_shared.zig");
     _ = @import("qmmf_group.zig");
