@@ -55,7 +55,7 @@ class Privacy(unittest.TestCase):
                     raise error
                 return start(children, argv, **kw)
             console = io.StringIO()
-            with mock.patch.dict(os.environ, env), mock.patch.object(ek_run.Children, "start", fail), redirect_stdout(console):
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(ek_run.Children, "start", fail), redirect_stdout(console):
                 self.assertEqual(ek_run.run(args, ek_run.Children()), 1)
             for name in ["campaign.json", "summary.json"]:
                 text = (args.out / name).read_text()
@@ -109,7 +109,7 @@ class Privacy(unittest.TestCase):
                     time.sleep(.01)
             return 0
         console = io.StringIO()
-        with mock.patch.dict(os.environ, env), mock.patch.object(children, "command", command), redirect_stdout(console):
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(children, "command", command), redirect_stdout(console):
             self.assertEqual(ek_run.run(args, children), 0)
         text = (args.out / "test.log").read_text()
         self.assert_private_absent(text)
