@@ -493,6 +493,16 @@ pub const Generation = struct {
         try spec.put(a, "accepted", try json.intValue(a, s.accepted));
         try spec.put(a, "acceptance_rate", .{ .float = if (s.drafted > 0) @as(f64, @floatFromInt(s.accepted)) / @as(f64, @floatFromInt(s.drafted)) else 0 });
         try spec.put(a, "tokens_per_round", .{ .float = if (s.rounds > 0) @as(f64, @floatFromInt(g.collected.items.len)) / @as(f64, @floatFromInt(s.rounds)) else 0 });
+        if (s.adaptive) |counts| {
+            const adaptive = try json.newObject(a);
+            try adaptive.put(a, "edit_cache", .{ .bool = counts.edit_cache });
+            try adaptive.put(a, "suffix_vote", .{ .bool = counts.suffix_vote });
+            try adaptive.put(a, "adaptive_depth", .{ .bool = counts.adaptive_depth });
+            try adaptive.put(a, "voted_tokens", try json.intValue(a, counts.voted_tokens));
+            try adaptive.put(a, "voted_accepted", try json.intValue(a, counts.voted_accepted));
+            try adaptive.put(a, "adjusted_estimates", try json.intValue(a, counts.adjusted_estimates));
+            try spec.put(a, "adaptive", .{ .object = adaptive });
+        }
         const counters = try a.dupe(u8, m.telemetry); // parsed strings point into it: it outlives the box
         if (counters.len > 0) switch (try json.parse(a, counters)) {
             .ok => |v| try spec.put(a, "proposer", v),
