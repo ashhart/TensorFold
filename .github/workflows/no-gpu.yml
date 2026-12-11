@@ -119,6 +119,8 @@ jobs:
         run: python -m unittest discover -s tools/tests -p "test_evidence*.py" -v
       - name: Leaderboard receipt verifier tests
         run: python -m unittest discover -s tools/tests -p "test_leaderboard_verify.py" -v
+      - name: Quality receipt tests
+        run: python -m unittest discover -s tools/tests -p "test_quality_receipt*.py" -v
   # pytest from the root, as an outside evaluator runs it, on its own runner: its five minutes no longer add to zig's.
   pytest:
     needs: [changes]

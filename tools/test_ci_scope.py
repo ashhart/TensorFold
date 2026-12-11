@@ -82,6 +82,7 @@ class CiScopeTests(unittest.TestCase):
             "tools/bench/mtp2485/test_receipts.py",
             "tools/evidence_index.py",
             "tools/evidence_capabilities.py",
+            "tools/quality_receipt/qr_math.py",
             "tools/tests/test_bench_suite.py",
             "tools/tests/test_evidence_index.py",
             "tools/tests/test_leaderboard_verify.py",
