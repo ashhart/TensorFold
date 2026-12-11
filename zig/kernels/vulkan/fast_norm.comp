@@ -68,7 +68,7 @@ void main() {
     const uint lid = gl_LocalInvocationID.x;
     for (uint row = gl_WorkGroupID.x; row < params.output_size; row += gl_NumWorkGroups.x) {
         uint base = params.lhs_offset + row * W;
-        float acc = 0.0;
+        precise float acc = 0.0;
         for (uint i = lid; i < W; i += 256u) {
             float x = readX(base + i);
             acc += x * x;
