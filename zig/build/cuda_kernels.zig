@@ -291,6 +291,7 @@ pub const kernels = [_]Kernel{
     // ours: Flash Next's EXL3 glue (an fp16 row split exactly into two bf16)
     .{ .name = "flashnext_exl3", .src = "flashnext_exl3/flashnext_exl3", .flags = glue },
     .{ .name = "flashnext_exl3_tp", .src = "flashnext_exl3/flashnext_exl3_tp", .flags = glue },
+    .{ .name = "flashnext_exl3_leaf", .src = "flashnext_exl3/flashnext_exl3_leaf", .flags = &.{ "-O3", "--fmad=false" }, .min_sm = 80 }, // full-pack only: the batch image's flags
     .{ .name = "zonos3", .flags = glue }, // ours: ZONOS3 Mini's fp32 row kernels over bf16 weights
     .{ .name = "zonos3_codec", .flags = glue }, // ours: ZONOS3's codec decoder in fp32
     .{ .name = "zonos3_encoder", .flags = glue }, // ours: ZONOS3's codec encoder front end in fp32

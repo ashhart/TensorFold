@@ -570,7 +570,7 @@ pub const Canons = struct {
     }
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, controls: cuda.Module) !Canons {
-        var mod = try cuda.Module.load(gpu.d, cuda.kernels.flashnext_batch);
+        var mod = try cuda.Module.load(gpu.d, cuda.kernels.flashnext_exl3_leaf);
         errdefer mod.unload();
         var self: Canons = .{ .mod = mod, .trees = undefined, .finishes = undefined };
         for (tree_plan, &self.trees) |plan, *t| {
