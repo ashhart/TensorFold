@@ -1,6 +1,9 @@
 //! Actual Runner allocation and snapshot lifecycle without a GPU.
 const std = @import("std");
 pub fn tests(b: *std.Build, parent: *std.Build.Step, owner: *std.Build.Module) void {
+    // Linux x86_64 only: the fixtures load a fake Level Zero table from libc.so.6 via std.DynLib.
+    const host = b.graph.host.result;
+    if (host.os.tag != .linux or host.cpu.arch != .x86_64) return;
     const root = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/xpu_cache_isolation_test.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true });
     var imports = owner.import_table.iterator();
     while (imports.next()) |entry| root.addImport(entry.key_ptr.*, entry.value_ptr.*);
