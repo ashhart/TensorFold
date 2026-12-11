@@ -40,3 +40,7 @@ fn reader(comptime name: [:0]const u8) !void {
 test "adaptive flags: TF_EDIT_CACHE production reader" {
     try reader("TF_EDIT_CACHE");
 }
+
+test "adaptive flags: TF_SUFFIX_VOTE production reader" {
+    try reader("TF_SUFFIX_VOTE");
+}

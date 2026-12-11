@@ -257,7 +257,7 @@ pub const Strict = struct {
 };
 
 pub const Mode = enum { plain, wrapped, wrapped_early };
-pub const Case = struct { root_copies: bool = false, copy_cap: ?usize = null, prompt: []const u32, max_new: u32 = 40, sampling: ?Sampling = null, drafts: bool = true, restored: u32 = 0, grammar: ?*grammar.Constraint = null };
+pub const Case = struct { suffix_vote: bool = false, root_copies: bool = false, copy_cap: ?usize = null, prompt: []const u32, max_new: u32 = 40, sampling: ?Sampling = null, drafts: bool = true, restored: u32 = 0, grammar: ?*grammar.Constraint = null };
 pub const Out = struct {
     tokens: [][]u32,
     drafted: u64 = 0,
@@ -313,7 +313,7 @@ pub fn run(cases: []const Case, mode: Mode, batched: bool) !Out {
             k.* = try target.save(&early, c.restored);
             b.release(&early);
         }
-        p.* = try SuffixLookup.init(gpa, .{ .min_match = 4 });
+        p.* = try SuffixLookup.init(gpa, .{ .min_match = 4, .vote_below = if (c.suffix_vote) cfg.enter_match else 0 });
         s.* = try sm.Stream.init(gpa, .{ .id = "s", .prompt = c.prompt, .max_new = c.max_new, .eos = &.{96}, .sampling = c.sampling, .drafts = c.drafts, .proposer = p.proposer(), .reuse = .{ .saved = k.*, .at = c.restored }, .grammar = c.grammar });
     }
     defer for (streams, proposers) |*s, *p| {
