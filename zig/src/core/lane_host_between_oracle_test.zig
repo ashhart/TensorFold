@@ -16,11 +16,11 @@ const failing_lead = 101;
 /// The script's backend path: stepped chunks, whole prompts (no prefill_step), or a pass that finds 300 rows restored.
 const Variant = struct { name: []const u8, stepped: bool = true, restore: u32 = 0, events: u64, digest: u64 };
 
-/// Each variant's trace on main a2543e1c2b, unset and 0 alike, as tools/zig/prefill_between_oracle.py printed it.
+/// Each variant's trace on main 609a9e93a2, unset and 0 alike, as tools/zig/prefill_between_oracle.py printed it.
 const variants = [_]Variant{
-    .{ .name = "stepped", .events = 1823, .digest = 0xbc73cd8edd0a452c },
-    .{ .name = "whole", .stepped = false, .events = 1520, .digest = 0x6c339c2219ab999e },
-    .{ .name = "restored", .restore = 300, .events = 1785, .digest = 0xbf855ed3e64b6710 },
+    .{ .name = "stepped", .events = 1823, .digest = 0xe9548cdfca9a41b9 },
+    .{ .name = "whole", .stepped = false, .events = 1520, .digest = 0x584645accd6ad590 },
+    .{ .name = "restored", .restore = 300, .events = 1785, .digest = 0xe2069ca8c8257247 },
 };
 
 const Script = struct {
@@ -47,7 +47,7 @@ const Script = struct {
                 r.more(f32, row.logprobs[0..row.count]);
             },
             .audio => |n| r.more(u64, &.{n}),
-            .finished => |f| { // stats' times (prefill, gpu, queued, grammar) are left out
+            .finished => |f| { // elapsed-time fields are left out
                 o.reasons[@intCast(id)] = f.reason;
                 const code: u64 = if (f.failure_code) |c| 1 + @as(u64, @backingInt(c)) else 0;
                 r.more(u64, &.{ @backingInt(f.reason), code, f.stats.rounds, f.stats.drafted, f.stats.accepted, f.stats.min_rows });
@@ -57,6 +57,8 @@ const Script = struct {
                 r.more(u8, f.stats.telemetry_json);
                 r.more(u64, &.{ f.stats.remote_prefix, f.stats.pulled_prefix, f.stats.loop_period orelse 0, @intFromBool(f.stats.loop_period != null), f.stats.memory_version orelse 0, @intFromBool(f.stats.memory_version != null), @intFromBool(f.stats.prompt_cache != null) });
                 if (f.stats.prompt_cache) |why| r.more(u64, &.{ @backingInt(why.reason), why.shared, why.resumed });
+                r.more(u64, &.{@intFromBool(f.stats.grammar != null)});
+                if (f.stats.grammar) |g| r.more(u64, &.{ g.windows, g.fills });
             },
         }
     }
@@ -243,6 +245,28 @@ test "prefill between: oracle: finish prompt cache resumed rows are observed" {
     const a: api.Stats = .{ .prompt_cache = .{ .reason = .none, .shared = 1, .resumed = 0 } };
     const b: api.Stats = .{ .prompt_cache = .{ .reason = .none, .shared = 1, .resumed = 1 } };
     try std.testing.expect(finishDigest(a) != finishDigest(b));
+}
+
+test "prefill between: oracle: finish grammar windows are observed" {
+    const a: api.Stats = .{ .grammar = .{ .windows = 1, .fills = 3 } };
+    const b: api.Stats = .{ .grammar = .{ .windows = 2, .fills = 3 } };
+    try std.testing.expect(finishDigest(a) != finishDigest(b));
+}
+
+test "prefill between: oracle: finish grammar fills are observed" {
+    const a: api.Stats = .{ .grammar = .{ .windows = 1, .fills = 3 } };
+    const b: api.Stats = .{ .grammar = .{ .windows = 1, .fills = 4 } };
+    try std.testing.expect(finishDigest(a) != finishDigest(b));
+}
+
+test "prefill between: oracle: finish grammar distinguishes null and present zero" {
+    try std.testing.expect(finishDigest(.{}) != finishDigest(.{ .grammar = .{} }));
+}
+
+test "prefill between: oracle: finish grammar times remain excluded" {
+    const a: api.Stats = .{ .grammar = .{ .windows = 1, .fills = 3, .window_ns = 7, .fill_ns = 11 } };
+    const b: api.Stats = .{ .grammar = .{ .windows = 1, .fills = 3, .window_ns = 13, .fill_ns = 17 } };
+    try std.testing.expectEqual(finishDigest(a), finishDigest(b));
 }
 
 test "prefill between: on, the script's replies, reasons and the long prompt's fill ends equal off's" {
