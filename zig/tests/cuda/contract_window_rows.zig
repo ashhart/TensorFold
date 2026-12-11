@@ -408,7 +408,7 @@ pub const Rows = struct {
         k.merge = try self.ctl.?.function(baselineMerge(self.f.d));
         k.part = try self.ctl.?.function(baselinePart(self.f.d));
         if (self.f.d == 512) try k.part.allowDynamicShared(wa.staged_smem);
-        try WA.decodeWith(&k, self.rig.s, self.dev[0], self.dev[1], self.dev[2], self.before, self.dev[3], self.dev[4], self.win(), self.scratch, self.call.rows);
+        try WA.decodeWith(&k, self.rig.s, self.dev[0], self.dev[1], self.dev[2], self.before, self.dev[3], self.dev[4], self.win(), self.scratch, self.call.rows, false);
         try self.rig.s.synchronize();
         const want = try self.rig.bytes(self.before, got.len);
         const at = std.mem.indexOfDiff(u8, got, want) orelse return null;
