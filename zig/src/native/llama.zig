@@ -183,9 +183,9 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
 }
 
-/// A row-prompt model's kept states: any row (its windows give one-row bits), message starts and a fork.
+/// Row prompts' kept states: any row (one-row bits), message starts, a fork, and a history-less prompt's tail.
 fn rowRules(chunk: u32) api.prompt_cache.Rules {
-    return .{ .lookahead = 0, .min_prompt = 0, .chunk = chunk, .message_starts = 4, .fork = true };
+    return .{ .lookahead = 0, .min_prompt = 0, .chunk = chunk, .message_starts = 4, .fork = true, .tail = true };
 }
 
 /// Why the served model did not load, by name: the GPU, an unqualified geometry, or a layout the family does not run.
@@ -296,7 +296,7 @@ test "llama host: a sliding window, float16 MLX tables and a stored head beside 
 
 test "llama host: a row-prompt model keeps states at any row, the tensor-unit path only at its planned chunks" {
     const r = rowRules(16);
-    try std.testing.expect(!r.planned and r.grid == 0 and r.chunk == 16 and r.min_prompt == 0 and r.fork);
+    try std.testing.expect(!r.planned and r.grid == 0 and r.chunk == 16 and r.min_prompt == 0 and r.fork and r.tail);
     try std.testing.expectEqual(@as(u8, 4), r.message_starts);
 }
 
