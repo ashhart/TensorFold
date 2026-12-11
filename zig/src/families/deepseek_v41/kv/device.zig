@@ -126,6 +126,14 @@ pub const DevicePool = struct {
 
     /// Uploads the table entries each slot changed since the last sync, on the compute stream.
     pub fn syncTables(p: *DevicePool) !void {
+        var dirty = false;
+        for (p.pool.slots.items) |s| {
+            if (s.dirty_lo < s.dirty_hi) {
+                dirty = true;
+                break;
+            }
+        }
+        if (!dirty) return;
         try p.compute.synchronize();
         for (p.pool.slots.items) |s| {
             if (s.id >= p.slots) return error.TooManySlots;

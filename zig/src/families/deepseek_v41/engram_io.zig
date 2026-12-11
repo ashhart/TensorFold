@@ -523,7 +523,7 @@ pub fn drain(r: *Rows, bi: u32) !void {
         // Include SQEs not accepted by a failed/partial submit in the completion barrier.
         while (g.sq_ready() > 0) _ = try g.submit();
     }
-    while (r.batches.items[bi].left > 0) try r.reap(1);
+    while (r.batches.items[bi].left > 0) try r.reap(@min(r.batches.items[bi].left, 64));
 }
 /// Only a completed batch may relinquish its three arrays and pending map entries.
 pub fn discard(r: anytype, bi: u32) void {
@@ -551,7 +551,7 @@ pub fn wait(r: *Rows, bi: u32) !void {
         if (r.batches.items[bi].failed) return error.EngramReadFailed;
         return;
     }
-    while (r.batches.items[bi].left > 0) try r.reap(1);
+    while (r.batches.items[bi].left > 0) try r.reap(@min(r.batches.items[bi].left, 64));
     if (r.batches.items[bi].failed) return error.EngramReadFailed;
 }
 
