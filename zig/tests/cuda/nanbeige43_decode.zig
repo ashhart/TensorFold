@@ -2,6 +2,7 @@
 const std = @import("std");
 const core = @import("core");
 const check = @import("check.zig");
+const family = @import("nanbeige43_cuda");
 
 const pq = core.quant.pack_quantized;
 
@@ -28,11 +29,12 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
     defer a.free(path);
     const json = try std.Io.Dir.cwd().readFileAlloc(gpu.io, path, a, .limited(1 << 20));
     defer a.free(json);
-    const root = try std.json.parseFromSlice(std.json.Value, a, json, .{});
-    defer root.deinit();
+    // Nanbeige's own admission, as the loader reads it; a control that cannot fail is refused below
     var why: pq.Why = .{};
-    var config = (try pq.config(a, root.value.object, &why)) orelse return error.NotPackQuantized;
-    defer config.deinit();
+    var storage = try family.config.admit(a, json, &why);
+    defer storage.deinit();
+    if (storage != .pack_quantized) return error.NotPackQuantized;
+    try plantedAllSymmetric(a, json);
     var q = try core.Checkpoint.openModel(a, gpu.io, args[0]);
     defer q.close();
     var ref = try core.Checkpoint.openModel(a, gpu.io, args[1]);
@@ -45,7 +47,7 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
     for (0..22) |layer| for (projections, shapes) |part, shape| {
         var name: [96]u8 = undefined;
         const module = try std.fmt.bufPrint(&name, "model.layers.{d}.{s}", .{ layer, part });
-        const scheme = config.schemeOf(module) orelse return error.ModuleNotQuantized;
+        const scheme = storage.schemeOf(module) orelse return error.ModuleNotQuantized;
         const h = pq.read(&q, module, scheme, shape[0], shape[1], &why) catch |err| {
             std.log.err("{s}", .{why.text()});
             return err;
@@ -61,6 +63,11 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
         modules += 1;
     };
     const asym = by_bits[0];
+    // the published split, so the zero-point control's denominator is the release's, not whatever the input holds
+    if (!published(asym, by_bits[1])) {
+        std.log.err("decode: {d} int4 g32 and {d} int8 g128 projections, the release has 121 and 33", .{ asym, by_bits[1] });
+        return error.UnpublishedSplit;
+    }
     std.debug.print("decode: {d} modules ({d} int4 g32 asymmetric, {d} int8 g128 symmetric)\n", .{ modules, asym, by_bits[1] });
     std.debug.print("SUMMARY decode: {d}/{d} bit-identical to the reference; plants differ: field_order {d}/{d}, " ++
         "zeros_transposed {d}/{d} (int4), twos_complement {d}/{d}\n", .{
@@ -69,4 +76,24 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
     });
     if (n.none != 0 or n.field_order != modules or n.zeros_transposed != asym or n.twos_complement != modules)
         return error.DecodeMismatch;
+}
+
+fn published(int4: usize, int8: usize) bool {
+    return int4 == 121 and int8 == 33;
+}
+
+/// Control: the release with every group symmetric must not reach the byte gate (admission refuses it, and an
+/// all-int8 split fails `published`).
+fn plantedAllSymmetric(a: std.mem.Allocator, json: []const u8) !void {
+    const sym = try std.mem.replaceOwned(u8, a, json, "\"symmetric\": false", "\"symmetric\": true");
+    defer a.free(sym);
+    if (std.mem.eql(u8, sym, json)) return error.PlantNotApplied;
+    var why: pq.Why = .{};
+    if (family.config.admit(a, sym, &why)) |st| {
+        var s = st;
+        s.deinit();
+        return error.AllSymmetricAdmitted;
+    } else |err| std.debug.print("RED plant all_symmetric: admission refuses it ({t}: {s})\n", .{ err, why.text() });
+    if (published(0, 154)) return error.AllSymmetricSplitAccepted;
+    std.debug.print("RED plant all_symmetric: a 0 int4 / 154 int8 split fails the published-split check\n", .{});
 }
