@@ -192,6 +192,10 @@ fn compileContractGlue() !void { // the contract glue's device path, built with 
     try compileInkling2Contracts();
 }
 fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
+    if (std.mem.eql(u8, cmd, "qwen4-dflash2-rope")) {
+        if (rest.len != 0) return error.Qwen4DeviceArguments;
+        return @import("qwen4_dflash2_rope.zig").run(gpu);
+    }
     if (std.mem.eql(u8, cmd, "qwen4-exl3-contract")) {
         if (rest.len != 0) return error.Qwen4DeviceArguments;
         return @import("contract_weight_only_suite.zig").exl3(gpu);
