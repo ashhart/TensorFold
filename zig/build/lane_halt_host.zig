@@ -3,6 +3,7 @@ const std = @import("std");
 
 pub fn steps(b: *std.Build) void {
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
+    b.step("test-adaptive-flags-host", "Strict production adaptive-setting readers and named blank refusals").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"adaptive flags:"} })).step);
     const context_tests = b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"ctx "} }));
     b.step("test-context-depth-host", "Context price isolation and mixed-context draft budgets without devices").dependOn(&context_tests.step);
     b.step("test-x3-copy-cap-host", "Copy-window prefix caps preserve real lane output bytes, sampled and greedy").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"copy cap:"} })).step);
