@@ -259,6 +259,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TENSORFOLD_P2P_PROBE` | release, tool, test | logs |
 | `TENSORFOLD_PARALLEL` | release, tool, test | other |
 | `TENSORFOLD_PHASE_METRICS` | release, tool, test | other |
+| `TENSORFOLD_PREFILL_BETWEEN` | release, tool, test | other |
 | `TENSORFOLD_PREFILL_BUDGET` | release, tool, test | other |
 | `TENSORFOLD_PREFILL_ORDER` | release, tool, test | other |
 | `TENSORFOLD_PREFILL_POLICY` | release, tool, test | other |
