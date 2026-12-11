@@ -66,6 +66,10 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     owned_run.has_side_effects = true;
     owned_step.dependOn(&owned_run.step);
     step.dependOn(owned_step);
+    const segments = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/shared_mtp_segments_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    const segments_step = b.step("test-qwen4-shared-mtp-segments-host", "Segmented head absorption, rollback and the serial byte oracle without serving activation");
+    segments_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = segments })).step);
+    step.dependOn(segments_step);
     _ = @import("shard_helper.zig").attach(b, step, b.addTest(.{ .root_module = m }), 8);
     step.dependOn(&shared.step);
     const mapped_step = b.step("test-qwen4-admission-host", "Real Metal plans reserve mapped lexical RAM and preserve explicit capacities");
