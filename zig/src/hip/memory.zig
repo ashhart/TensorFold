@@ -157,18 +157,19 @@ pub const HostBuffer = struct {
     bytes: []u8,
 
     pub fn alloc(r: *const runtime.Runtime, len: usize) runtime.Error!HostBuffer {
-        return allocFlags(r, len, 0);
+        return allocFlags(r, len, 0, false);
     }
 
     /// Pinned bytes mapped into the device's address space: kernels read and write them with no copy.
     pub fn allocMapped(r: *const runtime.Runtime, len: usize) runtime.Error!HostBuffer {
-        return allocFlags(r, len, abi.host_malloc_portable | abi.host_malloc_mapped);
+        return allocFlags(r, len, abi.host_malloc_portable | abi.host_malloc_mapped, true);
     }
 
-    fn allocFlags(r: *const runtime.Runtime, len: usize, flags: c_uint) runtime.Error!HostBuffer {
+    fn allocFlags(r: *const runtime.Runtime, len: usize, flags: c_uint, mapped: bool) runtime.Error!HostBuffer {
         if (len == 0) return error.Invalid;
         var ptr: abi.DevicePtr = null;
-        try runtime.check(r.api.hipHostMalloc(&ptr, len, flags));
+        const status = r.api.hipHostMalloc(&ptr, len, flags);
+        if (mapped) try checkHostMapping(r, status) else try runtime.check(status);
         if (ptr == null) return error.Invalid;
         const bytes: [*]u8 = @ptrCast(ptr.?);
         count(false, len, 0);
@@ -178,7 +179,7 @@ pub const HostBuffer = struct {
     /// The device address of a mapped buffer.
     pub fn device(self: HostBuffer) runtime.Error!u64 {
         var ptr: abi.DevicePtr = null;
-        try runtime.check(self.r.api.hipHostGetDevicePointer(&ptr, self.bytes.ptr, 0));
+        try checkHostMapping(self.r, self.r.api.hipHostGetDevicePointer(&ptr, self.bytes.ptr, 0));
         if (ptr == null) return error.Invalid;
         return @intFromPtr(ptr);
     }
@@ -194,13 +195,106 @@ pub const HostBuffer = struct {
         return @alignCast(std.mem.bytesAsSlice(T, @as([]align(@alignOf(T)) u8, @alignCast(whole))));
     }
 
-    /// All streams using these bytes must have completed before release.
+    /// Release for non-fallible teardown paths; fail-stop rather than let an owner disappear on failure.
     pub fn free(self: *HostBuffer) void {
-        _ = self.r.api.hipHostFree(self.bytes.ptr);
+        self.freeOrExit();
+    }
+
+    /// A failed release preserves ownership, but HIP state is uncertain; do not retry blindly.
+    pub fn freeChecked(self: *HostBuffer) runtime.Error!void {
+        const status = self.r.api.hipHostFree(self.bytes.ptr);
+        if (status != 0) return error.HipFailed;
         count(false, 0, self.bytes.len);
         self.* = undefined;
     }
+
+    /// Fail-stop cleanup for owners that cannot retain or report a failed release.
+    pub fn freeOrExit(self: *HostBuffer) void {
+        self.freeChecked() catch |err| {
+            std.log.err("HIP pinned-host cleanup failed ({t}); terminating before ownership is lost", .{err});
+            std.c._exit(1);
+        };
+    }
 };
+
+test "failed pinned-host release preserves ownership and accounting for retry" {
+    const Mock = struct {
+        var fail_free = true;
+
+        fn hostMalloc(ptr: *abi.DevicePtr, len: usize, _: c_uint) callconv(.c) abi.Result {
+            ptr.* = std.c.malloc(len) orelse return 1;
+            return 0;
+        }
+
+        fn hostFree(ptr: abi.DevicePtr) callconv(.c) abi.Result {
+            if (fail_free) return 1;
+            std.c.free(ptr);
+            return 0;
+        }
+
+        fn errorName(_: abi.Result) callconv(.c) ?[*:0]const u8 {
+            return "hipErrorInvalidValue";
+        }
+    };
+    var r: runtime.Runtime = undefined;
+    r.api.hipHostMalloc = Mock.hostMalloc;
+    r.api.hipHostFree = Mock.hostFree;
+    r.api.hipGetErrorName = Mock.errorName;
+    Mock.fail_free = true;
+    const before = usage(false).host;
+    var host = try HostBuffer.alloc(&r, 37);
+    var released = false;
+    defer if (!released) {
+        Mock.fail_free = false;
+        host.freeChecked() catch unreachable;
+    };
+    const ptr = host.bytes.ptr;
+    try std.testing.expectEqual(before + 37, usage(false).host);
+    try std.testing.expectError(error.HipFailed, host.freeChecked());
+    try std.testing.expectEqual(ptr, host.bytes.ptr);
+    try std.testing.expectEqual(@as(usize, 37), host.bytes.len);
+    try std.testing.expectEqual(before + 37, usage(false).host);
+    host.bytes[0] = 0xd4;
+    try std.testing.expectEqual(@as(u8, 0xd4), host.bytes[0]);
+
+    // A failed release must leave the allocation live so the allocator cannot hand its address out again.
+    var other = try HostBuffer.alloc(&r, 37);
+    var other_released = false;
+    defer if (!other_released) {
+        Mock.fail_free = false;
+        other.freeChecked() catch unreachable;
+    };
+    try std.testing.expect(other.bytes.ptr != ptr);
+
+    Mock.fail_free = false;
+    other.free();
+    other_released = true;
+    try host.freeChecked();
+    released = true;
+    try std.testing.expectEqual(before, usage(false).host);
+}
+
+/// Treat only unsupported mapping and host allocation exhaustion as optional failures.
+fn checkHostMapping(r: *const runtime.Runtime, status: abi.Result) runtime.Error!void {
+    return classifyHostMapping(status, if (status == 0) "" else r.errorName(status));
+}
+
+fn classifyHostMapping(status: abi.Result, name: []const u8) runtime.Error!void {
+    if (status == 0) return;
+    if (std.mem.eql(u8, name, "hipErrorNotSupported")) return error.HostMappingUnsupported;
+    if (std.mem.eql(u8, name, "hipErrorOutOfMemory") or std.mem.eql(u8, name, "hipErrorMemoryAllocation")) {
+        return error.HostMemoryExhausted;
+    }
+    return error.HipFailed;
+}
+
+test "mapped host status names classify only unsupported and host exhaustion" {
+    try classifyHostMapping(0, "");
+    try std.testing.expectError(error.HostMappingUnsupported, classifyHostMapping(1, "hipErrorNotSupported"));
+    try std.testing.expectError(error.HostMemoryExhausted, classifyHostMapping(2, "hipErrorOutOfMemory"));
+    try std.testing.expectError(error.HostMemoryExhausted, classifyHostMapping(2, "hipErrorMemoryAllocation"));
+    try std.testing.expectError(error.HipFailed, classifyHostMapping(3, "hipErrorInvalidValue"));
+}
 
 test "fills synchronize only the synchronous path and propagate errors" {
     const Mock = struct {

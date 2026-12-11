@@ -11,6 +11,8 @@ pub const tower = @import("backend/hip/tower.zig");
 
 test {
     _ = native;
+    _ = @import("backend/hip/embedding.zig");
+    _ = @import("core").host_memory;
     _ = config;
     _ = image;
     _ = weights;

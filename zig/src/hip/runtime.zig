@@ -3,7 +3,14 @@ const std = @import("std");
 const builtin = @import("builtin");
 const platform = @import("sys");
 const abi = @import("abi.zig");
-pub const Error = error{ DriverUnavailable, MissingSymbol, HipFailed, Invalid };
+pub const Error = error{
+    DriverUnavailable,
+    MissingSymbol,
+    HipFailed,
+    Invalid,
+    HostMappingUnsupported,
+    HostMemoryExhausted,
+};
 
 /// The runtime's file names, most specific first: Windows' unversioned DLL, then the SDK's versioned copies.
 const names: []const []const u8 = if (builtin.os.tag == .windows)
