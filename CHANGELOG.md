@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 on CUDA: host-only groundwork for an opt-in concurrency-aware MTP drafting policy (policy snapshots, precedence and caps, with tests); nothing in serving uses it yet and default behaviour is unchanged.
+
 - Hexagon Gemma 4 E4B: layer 0 query and key RoPE are checked byte for byte against an ordered binary32 reference (#7474). Thanks to @tgerighty.
 
 - Intel XPU Flash Next: opt-in `XPU_TP_SP_HC=1` splits the HC sublayers across two cards by sequence for prompt chunks of 64 rows or more (off by default) (#7485). Thanks to @tolewis.
