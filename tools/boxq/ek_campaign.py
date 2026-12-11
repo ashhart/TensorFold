@@ -6,13 +6,27 @@ from ek_stream import drafted_probe, row_errors, speculative_counts
 from ek_diagnostics import WIRE_MODEL
 
 
+AXES = {"solo-draft": "drafted == plain", "batched-plain": "solo == batched", "batched-draft": "drafted batched == plain",
+        "budget-plain": "prefill pacing changed == default", "roomy-plain": "auto lanes == one lane",
+        "capped-plain": "less free memory == more"}
+
+
+def oracle_requests(of, ctx, seeds, doc):
+    """Plain solo requests repeating every admission request, and every shifted-seed batch stream past stream 0."""
+    gen, seed = doc["generate"], ek_prompts.SEED
+    if of == "admit":
+        late = next(n for n in doc["prompts"] if n.startswith("admit-"))
+        return [(f"{k}-4096", "greedy", None, gen * 4) for k in ek_prompts.KINDS] + [(late, "greedy", None, gen)]
+    return [(f"{ek_prompts.KINDS[i % 3]}-{ctx}", "seeded", seed + i, gen) for i in range(1, seeds)]
+
+
 def probes(cell, doc):
     mode, ctx, batch = cell["mode"], cell["context"], cell["batch"]
-    gen = doc["generate"]
+    gen, seed = doc["generate"], ek_prompts.SEED
     out = []
-    def add(probe, stream, prompt, sampler, role, tokens):
+    def add(probe, stream, prompt, sampler, role, tokens, seed=None, **extra):
         r = dict(probe=probe, stream=stream, prompt=prompt, sampler=sampler, role=role, expected_tokens=tokens,
-                 model=WIRE_MODEL)
+                 model=WIRE_MODEL, seed=seed, **extra)
         if role != "resumed":
             r["prompt_sha256"] = ek_prompts.digest(doc["prompts"][prompt]["ids"])
         else:
@@ -24,21 +38,57 @@ def probes(cell, doc):
             for i in range(batch):
                 prompt = name if i == 0 else f"{ek_prompts.KINDS[i % 3]}-{ctx}"
                 add(f"{name}:{sampler}", i, prompt, sampler if i == 0 else "greedy",
-                    "probe" if i == 0 else "companion", 48 if name == "tool" and i == 0 else gen)
-        add("resumed", 0, f"resumed-{ctx}", "greedy", "resumed", gen - gen // 2)
+                    "probe" if i == 0 else "companion", 48 if name == "tool" and i == 0 else gen,
+                    seed if i == 0 and sampler == "seeded" else None)
+        add("resumed", 0, f"resumed-{ctx}", "greedy", "resumed", gen - gen // 2,
+            resumed_from=f"json-{ctx}", resume_offset=gen // 2, original_expected_tokens=gen)
     elif mode == "batch":
         for i in range(batch):
-            add("batch", i, f"{ek_prompts.KINDS[i % 3]}-{ctx}", cell["sampler"], "stream", gen)
+            add("batch", i, f"{ek_prompts.KINDS[i % 3]}-{ctx}", cell["sampler"], "stream", gen,
+                seed + i if cell["sampler"] == "seeded" else None)
     elif mode == "admit":
         for i in range(4):
             prompt = f"{ek_prompts.KINDS[i]}-4096" if i < 3 else next(n for n in doc["prompts"] if n.startswith("admit-"))
             add("admit", i, prompt, "greedy", "stream", gen * 4 if i < 3 else gen)
+    elif mode == "oracle":
+        for i, (prompt, sampler, s, tokens) in enumerate(oracle_requests(cell["of"], ctx, cell["seeds"], doc)):
+            add(f"oracle:{i}", 0, prompt, sampler, "oracle", tokens, s)
     else:
         raise ValueError("unknown cell mode")
     return out
 
 
-def make_manifest(plan, doc):
+def is_oracle(cell, e):
+    return e.get("role") == "oracle" or (cell["label"] == "solo-plain" and e.get("role") == "probe")
+
+
+def plan_comparisons(cells):
+    """Every claimed row against the plain solo row of its request (prompt, sampler, seed, length), or its source."""
+    key = lambda e: (e["prompt"], e["sampler"], e.get("seed"), e["expected_tokens"])  # noqa: E731
+    oracles = collections.defaultdict(list)
+    for c in cells:
+        for e in c["expected"]:
+            if is_oracle(c, e):
+                oracles[key(e)].append((c["context"], [c["id"], e["probe"], e["stream"]]))
+    out = []
+    for c in cells:
+        for e in c["expected"]:
+            right = [c["id"], e["probe"], e["stream"]]
+            if e.get("role") == "resumed":
+                spec = dict(check="resumed == fresh", left=[c["id"], f"{e['resumed_from']}:greedy", 0], right=right,
+                            offset=e["resume_offset"])
+            elif not is_oracle(c, e):
+                found = sorted(oracles[key(e)], key=lambda o: (o[0] != c["context"], o[0]))
+                check = (f"solo == batch B={c['batch']}" if c["mode"] == "batch" else "admission == serial"
+                         if c["mode"] == "admit" else AXES.get(c["label"], f"{c['label']} == solo-plain"))
+                spec = dict(check=check, left=found[0][1] if found else None, right=right)
+            else:
+                continue
+            out.append(dict(id=f"x{len(out):05d}", **spec))
+    return out
+
+
+def make_manifest(plan, doc, long=None):
     servers, cells = [], []
     for line in plan.splitlines():
         words = shlex.split(line)
@@ -53,11 +103,14 @@ def make_manifest(plan, doc):
                      context=int(opts["--context"]), batch=int(opts.get("--batch", 4)),
                      draft=opts["--draft"], sampler=opts.get("--sampler", "greedy"), status="pending", exit_code=None,
                      model=WIRE_MODEL)
+            if mode == "oracle":
+                c.update(of=opts.get("--of", "batch"), seeds=int(opts.get("--seeds", 1)))
             c["expected"] = probes(c, doc)
             cells.append(c)
     if len({s["name"] for s in servers}) != len(servers):
         raise ValueError("duplicate server name")
-    return dict(schema=2, status="running", model=WIRE_MODEL, servers=servers, cells=cells)
+    return dict(schema=2, status="running", model=WIRE_MODEL, servers=servers, cells=cells, long=long,
+                prompt_tokens={n: len(p["ids"]) for n, p in doc["prompts"].items()}, comparisons=plan_comparisons(cells))
 
 
 def peer_evidence(rows):

@@ -1,11 +1,14 @@
 """Summarise EK evidence; qualification requires a complete valid campaign and all exact comparisons."""
 import argparse
+import collections
+import hashlib
 import json
 import math
 import re
 import sys
+import ek_prompts
 from ek_stream import row_errors, speculative_counts
-from ek_campaign import coverage, peer_evidence
+from ek_campaign import coverage, peer_evidence, plan_comparisons
 from ek_diagnostics import WIRE_MODEL, PublicArgumentParser, diagnostic
 from pathlib import Path
 
@@ -101,65 +104,119 @@ def first_difference(a: list[int], b: list[int]) -> dict | None:
 
 
 def margins(top: list) -> dict:
-    """Per position top-1 minus runner-up logprob; the smallest one is the tool call's margin."""
+    """Per position top-1 minus runner-up finite logprob; the smallest one is the tool call's margin."""
     gaps = []
     for entry in top:
-        values = sorted((v for v in (entry or {}).values() if isinstance(v, (int, float))), reverse=True)
+        values = sorted((v for v in (entry if isinstance(entry, dict) else {}).values()
+                         if isinstance(v, (int, float)) and math.isfinite(v)), reverse=True)
         gaps.append(values[0] - values[1] if len(values) > 1 else None)
     known = [(g, i) for i, g in enumerate(gaps) if g is not None]
     low = min(known) if known else (None, None)
-    return {"min_margin": low[0], "min_at": low[1], "first8": gaps[:8]}
+    return {"min_margin": low[0], "min_at": low[1], "first8": gaps[:8], "gaps": gaps}
 
 
-# label pairs: (left, right, what the pair proves). Rows match on prompt and sampler.
-PAIRS = (("solo-plain", "solo-draft", "drafted == plain"), ("solo-plain", "batched-plain", "solo == batched"),
-         ("roomy-plain", "capped-plain", "less free memory == more"), ("solo-plain", "roomy-plain", "auto lanes == one lane"),
-         ("batched-plain", "budget-plain", "prefill pacing changed == default"),
-         ("solo-draft", "batched-draft", "drafted solo == drafted batched"))
+IDENTITY = ("label", "cell", "batch", "context", "sampler", "draft", "probe", "stream", "prompt", "seed")
+CAP = "TENSORFOLD_CUDA_MEMORY_LIMIT_GB"
 
 
-def gate(rows: list[dict], reference: list[dict] | None = None) -> list[dict]:
-    """Every gate pair, the resumed turn, greedy batch rows against solo, and solo against a pinned reference."""
-    by = {}
+def cells_from_rows(rows: list[dict]) -> list[dict]:
+    """Observed rows as plan cells: a diagnostic comparison list when the manifest is absent."""
+    cells = {}
     for r in rows:
-        if r["cell"] == "gate" and r.get("stream", 0) == 0:
-            by[(r["label"], r.get("context"), r["prompt"], r.get("sampler"))] = r
-    out = []
+        cells.setdefault(r.get("cell_id"), dict(id=r.get("cell_id"), label=r.get("label"), mode=r.get("cell"),
+                         context=r.get("context"), batch=r.get("batch"), expected=[]))["expected"].append(r)
+    return list(cells.values())
 
-    def check(what, left, right, ids_left, ids_right):
+
+def gate(rows: list[dict], specs: list[dict] | None = None, prompts: dict | None = None,
+         reference: list[dict] | None = None) -> list[dict]:
+    """Planned comparisons and every row against its reference row; an absent endpoint is MISSING, never skipped."""
+    at, out, sources = collections.defaultdict(list), [], (prompts or {}).get("prompts") or {}
+    specs = plan_comparisons(cells_from_rows(rows)) if specs is None else specs
+    for r in rows:
+        at[(r.get("cell_id"), r.get("probe"), r.get("stream"))].append(r)
+
+    def one(key):
+        found = at.get(tuple(key), []) if key else []
+        return found[0] if len(found) == 1 else None
+    name = lambda key: "/".join(map(str, key)) if key else None  # noqa: E731
+    jobs = [(x.get("id"), x["check"], name(x.get("left")), name(x["right"]), one(x.get("left")), one(x["right"]),
+             x.get("offset", 0)) for x in specs]
+    pinned = {tuple(r.get(k) for k in IDENTITY): r for r in reference or []}
+    for i, r in enumerate(rows if reference is not None else []):
+        key = name((r.get("cell_id"), r.get("probe"), r.get("stream")))
+        jobs.append((f"r{i:05d}", "pinned reference", "reference/" + key, key, pinned.get(tuple(r.get(k) for k in IDENTITY)), r, 0))
+    for cid, what, left_name, right_name, left, right, offset in jobs:
+        out.append(dict(id=cid, check=what, left=left_name, right=right_name, prompt=(right or {}).get("prompt"),
+                        context=(right or {}).get("context"), status="missing", first_difference=None))
         if left is None or right is None:
-            present = left or right
-            out.append(dict(check=what, left=(left or {}).get("label"), right=(right or {}).get("label"),
-                            prompt=present["prompt"], sampler=present.get("sampler"), status="missing", first_difference=None))
-            return
-        bad = [x for x in (left, right) if row_errors(x) or x.get("model") != WIRE_MODEL]
-        diff = first_difference(ids_left, ids_right)
-        out.append({"check": what, "left": left["label"], "right": right["label"], "prompt": left["prompt"],
-                    "sampler": left.get("sampler"), "status": "error" if bad or (what != "resumed == fresh" and left.get("prompt_sha256") != right.get("prompt_sha256")) else "equal" if diff is None else "differs",
-                    "first_difference": diff})
-
-    for a, b, what in PAIRS:
-        for (label, context, prompt, sampler), left in sorted(by.items()):
-            if label == a and (b == "solo-draft" or context == 4096):
-                right = by.get((b, context, prompt, sampler))
-                check(what, left, right, left["token_ids"], (right or {}).get("token_ids", []))
-    for (label, context, prompt, _), r in sorted(by.items()):
-        if prompt.startswith("resumed-"):
-            src = by.get((label, context, r["resumed_from"], "greedy"))
-            if src is not None:
-                half = src.get("expected_tokens", len(src["token_ids"])) // 2
-                check("resumed == fresh", src, r, src["token_ids"][half:], r["token_ids"])
-    solo = {(r["prompt"], r.get("sampler")): r for r in rows if r["cell"] == "gate" and r["label"] == "solo-plain" and r.get("stream", 0) == 0}
-    for r in rows:
-        if r["cell"] == "batch" and r.get("sampler") == "greedy" and r.get("draft") == "off":
-            ref = solo.get((r["prompt"], "greedy"))
-            if ref is not None:
-                check(f"solo == batch B={r['batch']}", ref, r, ref["token_ids"], r["token_ids"])
-    for ref in reference or []:
-        mine = by.get((ref["label"], ref.get("context"), ref["prompt"], ref.get("sampler")))
-        if ref["cell"] == "gate" and ref.get("stream", 0) == 0:
-            check("pinned reference", ref, mine, ref["token_ids"], (mine or {}).get("token_ids", []))
+            continue
+        bad = any(row_errors(x) or x.get("model") != WIRE_MODEL for x in (left, right))
+        if not bad and what == "resumed == fresh":  # the resumed input is the pinned source prompt plus its prefix
+            ids = (sources.get(left.get("prompt")) or {}).get("ids")
+            bad = ids is None or ek_prompts.digest(ids + left["token_ids"][:offset]) != right.get("prompt_sha256")
+        elif not bad:
+            bad = left.get("prompt_sha256") != right.get("prompt_sha256")
+        diff = first_difference(left["token_ids"][offset:], right["token_ids"])
+        out[-1].update(status="error" if bad else "equal" if diff is None else "differs", first_difference=diff)
     return out
+
+
+def receipts(run: Path) -> tuple:
+    """(verified prompt doc, its file digest, missing receipts) of one run: engine head, binary, device, prompts."""
+    try:
+        meta = json.loads((run / "meta.json").read_text())
+    except (OSError, ValueError):
+        meta = {}
+    meta = meta if isinstance(meta, dict) else {}
+    missing = [what for what, key, form in (("engine head", "head", "[0-9a-f]{40}"), ("binary sha256", "binary_sha256",
+               "[0-9a-f]{64}"), ("selected device", "device", "[0-9]+")) if not re.fullmatch(form, str(meta.get(key)))]
+    try:
+        digest = hashlib.sha256((run / "prompts.json").read_bytes()).hexdigest()
+        if (run / "prompts.sha256").read_text().strip() != digest:
+            raise ValueError("prompt receipt differs")
+        return ek_prompts.load(run / "prompts.json"), digest, missing
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None, None, missing + ["verified prompt file"]
+
+
+def conditions(manifest: dict | None, prompts: dict | None, rows: list[dict], measured: list[dict],
+               tool_margin: tuple | None) -> dict:
+    """Requested conditions, each established only by its own receipt; equal tokens alone establish none."""
+    m, state = manifest or {}, lambda ok: "established" if ok else "not_established"  # noqa: E731
+    out = {"fixed_vs_automatic_chunks": ("missing", "no engine interface selects or attests fixed/automatic prefill "
+                                         "chunks; budget-plain is a prefill pacing arm only")}
+    server = {c.get("label"): c.get("server") for c in m.get("cells") or []}
+    applied = {s.get("name"): s.get("effective") for s in m.get("servers") or []}
+    roomy, capped = (applied.get(server.get(k)) for k in ("roomy-plain", "capped-plain"))
+    peak = [{x.get("label"): x.get("peak_mib") for x in measured}.get(k) for k in ("roomy-plain", "capped-plain")]
+    if not roomy or not capped or None in peak:
+        out["less_vs_more_free_memory"] = ("missing", "no applied settings or memory samples for roomy and capped")
+    else:
+        device = roomy.get("CUDA_VISIBLE_DEVICES")
+        ok = (roomy.get(CAP) is None and capped.get(CAP) and device is not None
+              and device == capped.get("CUDA_VISIBLE_DEVICES") and peak[1] < peak[0])
+        out["less_vs_more_free_memory"] = (state(ok), f"cap {roomy.get(CAP)} vs {capped.get(CAP)} on device {device}, "
+                                           f"peak {peak[0]} vs {peak[1]} MiB")
+    tools = [margins(r.get("top_logprobs") or [])["gaps"] for r in rows if r.get("prompt") == "tool" and r.get("role") == "probe"]
+    if tool_margin is None:
+        out["tight_margin_tool_call"] = ("missing", "no lead-selected threshold (ek_parse --tool-margin MAX[@POSITION])")
+    else:
+        limit, at = tool_margin
+        ok = bool(tools) and all(g and None not in g and (min(g) if at is None else g[at] if 0 <= at < len(g)
+                                                           else math.inf) <= limit for g in tools)
+        out["tight_margin_tool_call"] = (state(ok), f"{len(tools)} tool probes, finite top-two margin <= {limit} at {at}")
+    long = m.get("long")
+    pinned = ((prompts or {}).get("prompts") or {}).get(f"recall-{long}")
+    count = (m.get("prompt_tokens") or {}).get(f"recall-{long}")
+    if not isinstance(long, int) or not pinned or count is None:
+        out["long_recall"] = ("missing", "no requested long extent or pinned long recall prompt")
+    else:
+        budget = ek_prompts.target_tokens(long, prompts["generate"])
+        seen = {(r.get("usage") or {}).get("prompt_tokens") for r in rows if r.get("prompt") == f"recall-{long}"}
+        ok = count == len(pinned["ids"]) and ek_prompts.PIN_LOW * budget <= count <= budget and seen == {count}
+        out["long_recall"] = (state(ok), f"recall-{long}: pinned {count} of a {budget}-token budget, served {sorted(seen, key=str)}")
+    return {k: dict(status=v[0], reason=v[1]) for k, v in out.items()}
 
 
 # Qwen4-35B-A3B Ultra text config (zig/src/server/fixtures/qwen4-tfq-ultra-config.json)
@@ -241,17 +298,21 @@ def read_index(path: Path) -> list[dict]:
     return out
 
 
-def _summarise(run: Path, reference: list[dict] | None, expert_bytes: int | None) -> dict:
+def _summarise(run: Path, reference: list[dict] | None, expert_bytes: int | None, reference_run: Path | None = None,
+               tool_margin: tuple | None = None) -> dict:
     rows = [json.loads(x) for x in (run / "rows.jsonl").read_text().splitlines() if x.strip()]
     manifest_path = run / "campaign.json"
     manifest = json.loads(manifest_path.read_text()) if manifest_path.is_file() else None
     coverage_errors = coverage(manifest, rows)
+    prompts, digest, missing = receipts(run)
     if reference is not None:
-        refs = [r for r in reference if r.get("cell") == "gate" and r.get("stream", 0) == 0]
-        current = {(r.get("label"), r.get("context"), r.get("prompt"), r.get("sampler")) for r in rows
-                   if r.get("cell") == "gate" and r.get("stream", 0) == 0}
-        supplied = {(r.get("label"), r.get("context"), r.get("prompt"), r.get("sampler")) for r in refs}
-        if len(supplied) != len(refs) or not current or current != supplied:
+        _, ref_digest, ref_missing = receipts(reference_run) if reference_run else (None, None, ["run receipts"])
+        missing += ["reference " + x for x in ref_missing]
+        if ref_digest != digest:
+            coverage_errors.append("reference pinned a different prompt file")
+        current = collections.Counter(tuple(r.get(k) for k in IDENTITY) for r in rows)
+        supplied = collections.Counter(tuple(r.get(k) for k in IDENTITY) for r in reference)
+        if not current or current != supplied or max(supplied.values()) > 1:
             coverage_errors.append("required reference coverage is empty, duplicated or differs")
         reference_cells = {}
         for r in reference:
@@ -305,26 +366,40 @@ def _summarise(run: Path, reference: list[dict] | None, expert_bytes: int | None
                 c.update(server=ix["server"], startup=startup, events=log_facts(data))
         servers.append({**ix, "startup": startup, "events": log_facts(data), **mem, "memory_split": split,
                         "expert_residency": "1.0 by construction on main (every shard uploaded, cuda_tfq6_pack.zig:131)"})
-    checks = gate(rows, reference)
+    plan_cells = (manifest or {}).get("cells") or cells_from_rows(rows)
+    specs = manifest.get("comparisons") if manifest else plan_comparisons(plan_cells)
+    if not isinstance(specs, list):
+        missing.append("expected comparison list")
+        specs = []
+    if len({x.get("id") for x in specs}) != len(specs):
+        coverage_errors.append("duplicate expected comparison id")
+    checks = gate(rows, specs, prompts, reference)
+    claimed = {tuple(x[k]) for x in specs for k in ("left", "right") if x.get(k)}
+    missing += ["unpaired " + "/".join(map(str, key)) for key in ((c["id"], e["probe"], e["stream"]) for c in plan_cells
+                for e in c.get("expected") or []) if key not in claimed]
+    missing += [f"{c['id']} {c['check']}: {c['left']} vs {c['right']}" for c in checks if c["status"] == "missing"]
+    indexed = collections.Counter(ix.get("cell_id") for ix in read_index(run / "index.tsv"))
+    missing += [f"index receipt {c['id']}" for c in (manifest or {}).get("cells") or [] if indexed[c["id"]] != 1]
     margin = [dict(label=r["label"], **margins(r.get("top_logprobs") or [])) for r in rows if r.get("prompt") == "tool"]
     recall = [{"label": r["label"], "context": r["context"], "found": "4-1-9-3-8" in (r.get("text_tail") or "")}
               for r in rows if str(r.get("prompt", "")).startswith("recall-")]
-    missing = sorted(({what for _, _, what in PAIRS} | {"resumed == fresh"}) - {c["check"] for c in checks})
-    if reference is not None and not any(c["check"] == "pinned reference" for c in checks):
-        coverage_errors.append("required reference contributed no comparisons")
-    complete = not coverage_errors and not missing and bool(checks) and all(c["status"] == "equal" for c in checks)
-    status = "passed" if complete else "incomplete" if coverage_errors or missing else "failed"
+    exact = not coverage_errors and not missing and bool(checks) and all(c["status"] == "equal" for c in checks)
+    conds = conditions(manifest, prompts, rows, servers, tool_margin)
+    complete = exact and all(c["status"] == "established" for c in conds.values())
+    differs = any(c["status"] == "differs" for c in checks) or not (coverage_errors or missing)
+    status = "passed" if complete else "exact_only" if exact else "failed" if differs else "incomplete"
     return {"schema": 2, "status": status, "coverage_errors": coverage_errors, "campaign": manifest, "cells": cells, "servers": list(server_facts.values()), "measurements": servers, "gate": checks, "missing_checks": missing,
-            "tool_margin": margin, "recall": recall,
+            "tool_margin": margin, "recall": recall, "conditions": conds, "exact_passed": exact,
             "gate_passed": complete}
 
 
-def summarise(run, reference, expert_bytes):
+def summarise(run, reference, expert_bytes, reference_run=None, tool_margin=None):
     try:
-        return _summarise(run, reference, expert_bytes)
-    except (ValueError, TypeError, KeyError, IndexError, OSError) as exc:
-        return dict(schema=2, status="incomplete", gate_passed=False, cells=[], servers=[], gate=[], missing_checks=[],
-                    coverage_errors=["malformed or missing campaign evidence: " + type(exc).__name__])
+        return _summarise(run, reference, expert_bytes, reference_run, tool_margin)
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, OSError) as exc:
+        reason = "malformed or missing campaign evidence: " + type(exc).__name__
+        return dict(schema=2, status="incomplete", gate_passed=False, exact_passed=False, cells=[], servers=[], gate=[],
+                    conditions={}, missing_checks=[reason], coverage_errors=[reason])
 
 
 def main(argv=None) -> int:
@@ -333,23 +408,31 @@ def main(argv=None) -> int:
     p.add_argument("--reference", type=Path, help="rows.jsonl of the pinned reference run")
     p.add_argument("--expert-bytes", type=int)
     p.add_argument("--output", type=Path)
+    p.add_argument("--tool-margin", help="lead-selected tight-margin threshold for the tool probe: MAX[@POSITION]")
+    p.add_argument("--scope", choices=("full", "exact"), default="full",
+                   help="exit 0 on full qualification (default), or on token equality alone")
     a = p.parse_args(argv)
     try:
+        limit, _, at = (a.tool_margin or "").partition("@")
+        margin = (float(limit), int(at) if at else None) if a.tool_margin else None
         ref = [json.loads(x) for x in a.reference.read_text().splitlines() if x.strip()] if a.reference else None
-        doc = summarise(a.run, ref, a.expert_bytes)
+        doc = summarise(a.run, ref, a.expert_bytes, a.reference.parent if a.reference else None, margin)
         (a.output or a.run / "summary.json").write_text(json.dumps(doc, indent=1) + "\n")
     except Exception as exc:  # noqa: BLE001 - the CLI must not expose operator inputs
         print(diagnostic(exc, "summary input/output"), file=sys.stderr)
         return 1
     for c in doc["gate"]:
-        if c["status"] != "equal":
-            print(f"GATE {c['status']}: {c['check']} {c['left']} vs {c['right']} {c['prompt']} {c['sampler']} {c['first_difference']}")
+        if c["status"] not in ("equal", "missing"):
+            print(f"GATE {c['status']}: {c['id']} {c['check']} {c['left']} vs {c['right']} {c['first_difference']}")
     print(f"gate {doc['status']}: {len(doc['gate'])} comparisons, {len(doc['cells'])} cells")
     for error in doc["coverage_errors"]:
         print("INCOMPLETE: " + error)
-    if doc["missing_checks"]:
-        print("not compared (a server did not start or a cell failed): " + "; ".join(doc["missing_checks"]))
-    return 0 if doc["gate_passed"] else 1
+    for item in doc["missing_checks"]:
+        print("MISSING: " + item)
+    for name, c in doc["conditions"].items():
+        if c["status"] != "established":
+            print(f"CONDITION {c['status']}: {name}: {c['reason']}")
+    return 0 if doc["gate_passed"] or (a.scope == "exact" and doc["exact_passed"]) else 1
 
 
 if __name__ == "__main__":

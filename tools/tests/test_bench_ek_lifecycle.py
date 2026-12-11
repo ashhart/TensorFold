@@ -64,7 +64,7 @@ class Lifecycle(unittest.TestCase):
         (root / "prompts.json").write_text(json.dumps(dict(schema=1, generate=6, prompts=prompts)))
         (root / "reference.jsonl").write_text("")
         env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"], EK_STUB_ROOT=str(root),
-                   EK_BOXQ=str(BOXQ), EK_STAGE=stage)
+                   EK_BOXQ=str(BOXQ), EK_STAGE=stage, EK_HEAD="0123456789abcdef0123456789abcdef01234567")
         command = ["bash", str(BOXQ / "ek_matrix.sh"), "--model", str(root), "--bin", str(root / "server"),
                    "--out", str(root / "out"), "--batches", "1", "--contexts", "4096", "--long", "4096",
                    "--reference", str(root / "reference.jsonl"), "--prompts", str(root / "prompts.json")]
