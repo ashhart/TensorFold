@@ -1,10 +1,21 @@
-//! LFM3's full-attention KV on the Intel GPU, grown as positions need it: slots double up to the context.
+//! LFM3's full-attention KV on the Intel GPU, with TF_XPU_LFM3_KV_GROW=1 grown on demand up to the context.
 const std = @import("std");
+const environment = @import("sys").environment;
 const cfg = @import("config.zig");
 const model = @import("xpu_model.zig");
 
 /// Full-attention KV slots a stream starts with (the context's when smaller): 48 MiB a stream, not 384 at 32768.
 pub const start_slots: u32 = 4096;
+
+/// TF_XPU_LFM3_KV_GROW: unset or 0 keeps main's KV, 1 grows it on demand; any other text is refused by name.
+pub fn growFlag(raw: ?[]const u8) environment.Error!bool {
+    return environment.value(bool, "TF_XPU_LFM3_KV_GROW", raw, false);
+}
+
+/// A new stream's full-attention slots: `slots`, else kv.start_slots when `m.grow`, else the context's (main's).
+pub fn fullSlots(m: anytype, slots: ?u32) u32 {
+    return @min(slots orelse if (m.grow) start_slots else m.cap, m.cap);
+}
 
 /// Slots for `need` positions: `have` doubled until they hold it, at most `cap` (forwardSegs refuses need > cap).
 pub fn grown(have: u32, need: u32, cap: u32) u32 {
@@ -21,14 +32,14 @@ pub fn slotsOf(a: model.Attn, slots: ?u32, full: u32) usize {
 /// Device bytes Model.newSeqSlots(slots) allocates.
 pub fn seqBytes(m: anytype, slots: ?u32) u64 {
     var n: u64 = 0;
-    const full = @min(slots orelse start_slots, m.cap);
+    const full = fullSlots(m, slots);
     for (m.layers) |ly| n += if (ly.mixer == .attn) 2 * slotsOf(ly.mixer.attn, slots, full) * model.slot_bytes else model.conv_bytes + model.ext_bytes;
     return n;
 }
 
-/// `q`'s full-attention KV holding `need` positions: keys keep their slots (the kernels' ring stays the context).
+/// `q`'s full-attention KV holding `need` positions when `m.grow` (keys keep their slots, the ring stays the context).
 pub fn fit(m: anytype, q: anytype, need: u32, slot_bytes: usize) !void {
-    if (need <= q.slots) return;
+    if (!m.grow or need <= q.slots) return;
     const want = grown(q.slots, need, m.cap);
     // a buffer at a time, freed once its copy is done; a failed allocation leaves each at least q.slots slots
     for (m.layers, 0..) |ly, i| if (ly.mixer == .attn and ly.mixer.attn.window == 0) {
@@ -81,7 +92,9 @@ const Fake = struct {
     }
 };
 
-fn fakeModel(layers: *[cfg.layers]model.Layer, r: *Fake, cap: u32) struct { layers: []model.Layer, r: *Fake, cap: u32 } {
+const FakeModel = struct { layers: []model.Layer, r: *Fake, cap: u32, grow: bool = true };
+
+fn fakeModel(layers: *[cfg.layers]model.Layer, r: *Fake, cap: u32) FakeModel {
     for (layers, cfg.schedule) |*ly, kind| {
         const ring: u32 = if (kind == .sliding_attention) @intCast(cfg.ring(128)) else cap;
         ly.mixer = if (kind == .conv) .{ .conv = undefined } else .{ .attn = .{ .q = undefined, .k = undefined, .v = undefined, .g = undefined, .o = undefined, .qn = undefined, .kn = undefined, .ring = ring, .window = @intCast(kind.window()) } };
@@ -171,4 +184,39 @@ test "lfm3 kv growth: a plant that frees before the copy is done is seen" {
     defer q.deinit();
     try fit(fakeModel(&layers, &f, 8), &q, 3, 1);
     try std.testing.expect(f.freed_pending);
+}
+
+test "lfm3 kv growth flag: TF_XPU_LFM3_KV_GROW unset and 0 keep main's KV, 1 opts in, other text is refused by name" {
+    try std.testing.expect(!try growFlag(null));
+    try std.testing.expect(!try growFlag("0"));
+    try std.testing.expect(try growFlag("1"));
+    for ([_][]const u8{ "", " ", "off", "false", "no", "on", "true", "yes", "2", " 0", "0 ", "01" }) |raw|
+        try std.testing.expectError(error.InvalidEnvironment, growFlag(raw));
+    const why = try environment.describe(std.testing.allocator, "TF_XPU_LFM3_KV_GROW", "on");
+    defer std.testing.allocator.free(why);
+    try std.testing.expect(std.mem.indexOf(u8, why, "TF_XPU_LFM3_KV_GROW=\"on\"") != null);
+}
+
+test "lfm3 kv growth off: unset or 0 sizes a new stream to the context as main did, and fit never moves a buffer" {
+    var f: Fake = .{ .gpa = std.testing.allocator };
+    var layers: [cfg.layers]model.Layer = undefined;
+    for ([_]?[]const u8{ null, "0" }) |raw| {
+        var m = fakeModel(&layers, &f, 32768);
+        m.grow = try growFlag(raw);
+        // main's newSeqSlots: every attention layer min(slots orelse ring, ring) slots, a full layer's ring the context
+        for ([_]?u32{ null, 16, 40000 }) |slots| {
+            var want: u64 = 0;
+            for (m.layers) |ly| want += if (ly.mixer == .attn) 2 * @as(u64, @min(slots orelse ly.mixer.attn.ring, ly.mixer.attn.ring)) * model.slot_bytes else model.conv_bytes + model.ext_bytes;
+            try std.testing.expectEqual(want, seqBytes(&m, slots));
+        }
+        try std.testing.expectEqual(@as(u32, 32768), fullSlots(&m, null));
+        // a stream past its slots (snapRestore's and forwardSegs' calls) is left alone: no allocation, copy or free
+        var q = try FakeSeq.init(&f, 4, 1);
+        defer q.deinit();
+        const allocs = f.allocs;
+        try fit(&m, &q, 9, 1);
+        try std.testing.expectEqual(@as(u32, 4), q.slots);
+        try std.testing.expectEqual(allocs, f.allocs);
+        try q.expectSlots(4, 1);
+    }
 }

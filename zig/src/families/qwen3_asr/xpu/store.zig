@@ -3,6 +3,10 @@ const std = @import("std");
 const xpu = @import("xpu");
 const core = @import("core");
 const rt = xpu.rt;
+const environment = @import("sys").environment;
+const cfg = @import("../config.zig");
+const tower = @import("../tower.zig");
+const lm = @import("../lm.zig");
 
 /// A span another value owns (a device address from the schedules), for one launch argument or copy.
 pub fn view(r: *rt.Runtime, ptr: u64, len: usize) rt.Buffer {
@@ -53,6 +57,29 @@ pub const Store = struct {
     }
 };
 
+/// TF_XPU_ASR_LAZY_LOAD: unset or 0 keeps main's whole-file maps, 1 loads through Unmapping; other text is refused.
+pub fn lazyFlag(raw: ?[]const u8) environment.Error!bool {
+    return environment.value(bool, "TF_XPU_ASR_LAZY_LOAD", raw, false);
+}
+
+pub const Loaded = struct { tw: tower.Weights, lw: lm.Weights };
+
+/// Both loaders over `dir` into `st`, every tensor used: from whole-file maps (main), or lazily, unmapped once put.
+pub fn loadWeights(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, c: cfg.Config, st: anytype, group: usize, lazy: bool) !Loaded {
+    var ck = if (lazy) try core.Checkpoint.openModelLazy(gpa, io, dir) else try core.Checkpoint.openModel(gpa, io, dir);
+    defer ck.close();
+    const src: Source = .{ .ck = &ck };
+    if (@hasField(@TypeOf(st.*), "ck")) st.ck = &ck; // the host test's store watches the maps during puts
+    var up: Unmapping(@TypeOf(st.*)) = .{ .st = st, .ck = &ck };
+    var tw = if (lazy) try tower.Weights.load(gpa, c.audio, src, &up, group) else try tower.Weights.load(gpa, c.audio, src, st, group);
+    errdefer tw.deinit(gpa);
+    var lw = if (lazy) try lm.Weights.load(gpa, c.text, src, &up) else try lm.Weights.load(gpa, c.text, src, st);
+    errdefer lw.deinit(gpa);
+    if (ck.unused() != 0) return error.UnexpectedTensors;
+    if (lazy) for (ck.files.items) |*f| if (f.lazy.?.views.count() != 0) return error.TensorsStillMapped;
+    return .{ .tw = tw, .lw = lw };
+}
+
 /// `S`'s put and taps, then a lazy checkpoint's maps dropped: the shared loaders hold no tensor across a put.
 pub fn Unmapping(comptime S: type) type {
     return struct {
@@ -71,10 +98,7 @@ pub fn Unmapping(comptime S: type) type {
     };
 }
 
-const cfg = @import("../config.zig");
 const names = @import("../names.zig");
-const tower = @import("../tower.zig");
-const lm = @import("../lm.zig");
 
 /// A host store: each put's bytes kept in order, with the most tensors mapped while any put ran.
 const Kept = struct {
@@ -82,6 +106,7 @@ const Kept = struct {
     ck: ?*core.Checkpoint = null,
     list: std.ArrayList([]u8) = .empty,
     most_mapped: usize = 0,
+    whole_puts: usize = 0, // puts made while the checkpoint was mapped whole (main's path)
 
     fn deinit(k: *Kept) void {
         for (k.list.items) |b| k.gpa.free(b);
@@ -90,7 +115,7 @@ const Kept = struct {
 
     pub fn put(k: *Kept, bytes: []const u8) !u64 {
         if (k.ck) |ck| for (ck.files.items) |*f| {
-            k.most_mapped = @max(k.most_mapped, f.lazy.?.views.count());
+            if (f.lazy) |l| k.most_mapped = @max(k.most_mapped, l.views.count()) else k.whole_puts += 1;
         };
         try k.list.append(k.gpa, try k.gpa.dupe(u8, bytes));
         return k.list.items.len;
@@ -102,27 +127,13 @@ const Kept = struct {
     }
 };
 
-/// Both loaders over `dir` into `kept`, lazily through Unmapping or from whole-file maps.
-fn loadAll(gpa: std.mem.Allocator, dir: []const u8, c: cfg.Config, kept: *Kept, lazy: bool) !void {
-    const io = std.testing.io;
-    var ck = if (lazy) try core.Checkpoint.openModelLazy(gpa, io, dir) else try core.Checkpoint.openModel(gpa, io, dir);
-    defer ck.close();
-    const src: Source = .{ .ck = &ck };
-    var tw: tower.Weights = undefined;
-    var lw: lm.Weights = undefined;
-    if (lazy) {
-        kept.ck = &ck;
-        var up: Unmapping(Kept) = .{ .st = kept, .ck = &ck };
-        tw = try tower.Weights.load(gpa, c.audio, src, &up, 2);
-        lw = try lm.Weights.load(gpa, c.text, src, &up);
-        for (ck.files.items) |*f| try std.testing.expectEqual(@as(usize, 0), f.lazy.?.views.count());
-    } else {
-        tw = try tower.Weights.load(gpa, c.audio, src, kept, 2);
-        lw = try lm.Weights.load(gpa, c.text, src, kept);
-    }
+/// Model.load's call: both loaders over `dir` into `kept`, the path TF_XPU_ASR_LAZY_LOAD=`raw` selects.
+fn loadAll(gpa: std.mem.Allocator, dir: []const u8, c: cfg.Config, kept: *Kept, raw: ?[]const u8) !void {
+    const w = try loadWeights(gpa, std.testing.io, dir, c, kept, 2, try lazyFlag(raw));
+    var tw = w.tw;
+    var lw = w.lw;
     tw.deinit(gpa);
     lw.deinit(gpa);
-    try std.testing.expectEqual(@as(usize, 0), ck.unused());
 }
 
 test "qwen3-asr xpu lazy load: the same bytes put as from whole maps, at most three tensors mapped at once" {
@@ -165,14 +176,36 @@ test "qwen3-asr xpu lazy load: the same bytes put as from whole maps, at most th
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "model.safetensors", .data = file });
     var buf: [96]u8 = undefined;
     const dir = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    // TF_XPU_ASR_LAZY_LOAD unset and 0: main's path, every put made with the checkpoint mapped whole
     var whole: Kept = .{ .gpa = gpa };
     defer whole.deinit();
-    try loadAll(gpa, dir, c, &whole, false);
+    try loadAll(gpa, dir, c, &whole, null);
+    try std.testing.expectEqual(whole.list.items.len, whole.whole_puts);
+    try std.testing.expectEqual(@as(usize, 0), whole.most_mapped);
+    var zero: Kept = .{ .gpa = gpa };
+    defer zero.deinit();
+    try loadAll(gpa, dir, c, &zero, "0");
+    try std.testing.expectEqual(zero.list.items.len, zero.whole_puts);
     var lazy: Kept = .{ .gpa = gpa };
     defer lazy.deinit();
-    try loadAll(gpa, dir, c, &lazy, true);
+    try loadAll(gpa, dir, c, &lazy, "1");
+    try std.testing.expectEqual(@as(usize, 0), lazy.whole_puts);
     try std.testing.expectEqual(whole.list.items.len, lazy.list.items.len);
-    for (whole.list.items, lazy.list.items) |a, b| try std.testing.expectEqualSlices(u8, a, b);
+    for (whole.list.items, lazy.list.items, zero.list.items) |a, b, z| {
+        try std.testing.expectEqualSlices(u8, a, b);
+        try std.testing.expectEqualSlices(u8, a, z);
+    }
     // q, k and v (tower.joined's parts) are the most mapped at once; whole maps would be every tensor
     try std.testing.expectEqual(@as(usize, 3), lazy.most_mapped);
+}
+
+test "qwen3-asr xpu lazy load flag: TF_XPU_ASR_LAZY_LOAD unset and 0 keep main's maps, 1 opts in, other text refused" {
+    try std.testing.expect(!try lazyFlag(null));
+    try std.testing.expect(!try lazyFlag("0"));
+    try std.testing.expect(try lazyFlag("1"));
+    for ([_][]const u8{ "", " ", "off", "false", "no", "on", "true", "yes", "2", " 0", "0 ", "01" }) |raw|
+        try std.testing.expectError(error.InvalidEnvironment, lazyFlag(raw));
+    const why = try environment.describe(std.testing.allocator, "TF_XPU_ASR_LAZY_LOAD", "on");
+    defer std.testing.allocator.free(why);
+    try std.testing.expect(std.mem.indexOf(u8, why, "TF_XPU_ASR_LAZY_LOAD=\"on\"") != null);
 }

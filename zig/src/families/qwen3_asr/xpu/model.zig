@@ -35,7 +35,7 @@ pub const Model = struct {
     lr: xlm.Lm,
     arena_bytes: usize, // the tower's and the language model's pass scratch, one allocation
 
-    /// The checkpoint at `dir` on the device (every tensor used, unmapped once put), scratch for `o`'s clips, passes.
+    /// The checkpoint at `dir` on the device (every tensor used; store.loadWeights), scratch for `o`'s clips, passes.
     pub fn load(gpa: std.mem.Allocator, io: std.Io, r: *xpu.rt.Runtime, dir: []const u8, c: cfg.Config, o: Options) !*Model {
         const m = try gpa.create(Model);
         errdefer gpa.destroy(m);
@@ -43,17 +43,10 @@ pub const Model = struct {
         m.c = c;
         m.st = .{ .gpa = gpa, .r = r };
         errdefer m.st.deinit();
-        {
-            var ck = try core.Checkpoint.openModelLazy(gpa, io, dir);
-            defer ck.close();
-            const src: store.Source = .{ .ck = &ck };
-            var up: store.Unmapping(store.Store) = .{ .st = &m.st, .ck = &ck };
-            m.tw = try tower.Weights.load(gpa, c.audio, src, &up, o.group);
-            errdefer m.tw.deinit(gpa);
-            m.lw = try lm.Weights.load(gpa, c.text, src, &up);
-            errdefer m.lw.deinit(gpa);
-            if (ck.unused() != 0) return error.UnexpectedTensors;
-        }
+        const lazy = try store.lazyFlag(@import("sys").environment.rawText("TF_XPU_ASR_LAZY_LOAD"));
+        const w = try store.loadWeights(gpa, io, dir, c, &m.st, o.group, lazy);
+        m.tw = w.tw;
+        m.lw = w.lw;
         errdefer m.tw.deinit(gpa);
         errdefer m.lw.deinit(gpa);
         m.weight_bytes = m.st.bytes;

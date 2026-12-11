@@ -124,6 +124,7 @@ pub const Model = struct {
     s: Scratch,
     host_rows: []u16,
     cap: u32,
+    grow: bool = false, // TF_XPU_LFM3_KV_GROW=1: full-attention KV from kv.start_slots, grown by kv.fit; else main's
     max_rows: u32,
     maxc: u32,
     pos: u32 = 0,
@@ -272,6 +273,7 @@ pub const Model = struct {
         // embed4 and the tied head read rows below V unchecked: [V, H / 8] words, [V, H / 64] bf16 scales and biases
         if (m.emb.w.len != V * (H / 8) * 4 or m.emb.s.len != V * (H / 64) * 2 or m.emb.b.len != m.emb.s.len) return error.UnexpectedShape;
         m.fuse = try @import("sys").environment.read(u32, "LFM3_FUSE", m.fuse);
+        m.grow = try kv.growFlag(@import("sys").environment.rawText("TF_XPU_LFM3_KV_GROW"));
         m.own = try m.newSeq();
         m.seq = m.own;
         return m;
@@ -282,11 +284,11 @@ pub const Model = struct {
         return m.newSeqSlots(null);
     }
 
-    /// newSeq with at most `slots` KV slots an attention layer (full ones: kv.start_slots when null, grown later).
+    /// newSeq with at most `slots` KV slots an attention layer (full ones when null: kv.fullSlots, grown if m.grow).
     pub fn newSeqSlots(m: *Model, slots: ?u32) !*Seq {
         const q = try m.gpa.create(Seq);
         errdefer m.gpa.destroy(q);
-        q.* = .{ .slots = @min(slots orelse kv.start_slots, m.cap) };
+        q.* = .{ .slots = kv.fullSlots(m, slots) };
         for (m.layers, 0..) |ly, i| switch (ly.mixer) {
             .conv => {
                 q.conv[i] = try m.r.alloc(conv_bytes);
