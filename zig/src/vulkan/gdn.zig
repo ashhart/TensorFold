@@ -8,6 +8,7 @@ const tensor = @import("tensor.zig");
 const c = @import("vk");
 const Device = @import("device.zig").Device;
 const subgroup = @import("subgroup.zig");
+const norm_sg_optin = @import("norm_subgroup_optin.zig");
 const Commands = @import("commands.zig").Commands;
 const Buffer = memory.Buffer;
 const Error = dispatch.Error;
@@ -170,6 +171,8 @@ pub const Gdn = struct {
         if (dev.v11.subgroupSize == 0 or dev.v11.subgroupSize % 4 != 0) return error.MissingFeature;
         // The decode kernel's octet shuffles need a guaranteed 32-lane span.
         if (!subgroup.lanes32(dev.features, dev.v11, dev.v13, .{ 256, 1, 1 })) return error.MissingFeature;
+        // A malformed TF_VULKAN_NORM_SUBGROUP is logged by name and refused before any device allocation.
+        const sg_opt = norm_sg_optin.fromProcess() catch return error.Invalid;
         var g: Gdn = .{
             .dev = dev,
             .copy_u16 = undefined,
@@ -200,7 +203,7 @@ pub const Gdn = struct {
         errdefer g.prefill_bf16.deinit();
         g.decode_bf16 = try dispatch.Pipeline.init(dev, shaders.gated_delta_decode_bf16, .{ .bindings = 10, .push_bytes = full_push_bytes, .writes = (1 << 6) | (1 << 7) });
         errdefer g.decode_bf16.deinit();
-        const sg = subgroup.shuffle32(dev.features, dev.v11, dev.v13);
+        const sg = sg_opt and subgroup.shuffle32(dev.features, dev.v11, dev.v13);
         g.norm_bf16 = try dispatch.Pipeline.init(dev, if (sg) shaders.fast_norm_gated_bf16_sg orelse shaders.fast_norm_gated_bf16 else shaders.fast_norm_gated_bf16, .{ .bindings = 4, .push_bytes = norm_push_bytes, .writes = 1 << 3 });
         errdefer g.norm_bf16.deinit();
         g.split_f32 = try dispatch.Pipeline.init(dev, shaders.gdn_split_f32, .{ .bindings = 8, .push_bytes = full_push_bytes, .writes = 0b1110_0000 });
