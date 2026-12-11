@@ -207,3 +207,19 @@ test "Metal launch map: all three EXL3 split stages are mapped on M3 and M5" {
     }
     try std.testing.expectEqual(@as(usize, 3), count);
 }
+
+test "Metal launch map: the 32-row EXL3 prefill is mapped on M3 and M5" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "dsv41 exl3 row tf_exl3_matmul_prefill")) continue;
+        count += 1;
+        try launches.requireMapped(d);
+        try std.testing.expectEqual(@as(u32, 128), d.threads);
+        try std.testing.expectEqual(@as(u32, 128), d.reserved);
+        try std.testing.expectEqual(@as(u32, 3072), d.tg_memory);
+        try std.testing.expect(d.offline);
+        try std.testing.expect(launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+    }
+    try std.testing.expectEqual(@as(usize, 1), count);
+}
