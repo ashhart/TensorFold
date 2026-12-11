@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 EXL3 on Metal: expand planner capacity while preserving default prompt chunking and generic H=4 arithmetic, retain full-width expert IDs, and check exact routed outputs (#7558). Thanks to @EugeneClaw.
+
 - flashnext: the XPU cache isolation test's fake GPU skips off Linux x86_64, so the Windows build compiles again.
 
 - docs: the optimization ledger marks 21 cells done or opt-in whose PRs have merged, with the missing PR links (#7564, thanks @jschmied).
