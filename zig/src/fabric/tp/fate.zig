@@ -14,6 +14,8 @@ const kind_fail: u32 = 2;
 /// rank 0's clean stop: the hang-up that follows is no failure (sent before rank 0 closes its sockets)
 const kind_stop: u32 = 3;
 const Frame = extern struct { magic: u32, kind: u32, value: i64 };
+/// The reason kept when a peer's FAIL body does not arrive whole and open: fixed text, never the peer's bytes.
+const cut_reason = "a peer's failure reason was cut short or did not open";
 
 pub const max_ranks = 64;
 pub const max_hooks = 8;
@@ -218,7 +220,12 @@ pub const Fate = struct {
         }
         var text: [512]u8 = undefined;
         const len: usize = @intCast(std.math.clamp(h.value, 0, text.len));
-        sock.recvExact(fd, text[0..len], deadline) catch {};
+        sock.recvExact(fd, text[0..len], deadline) catch {
+            // a reason cut short or not opened is never kept, logged or relayed: only this rank's own words
+            var buf: [128]u8 = undefined;
+            f.die(std.fmt.bufPrint(&buf, "rank {d} sent a failure whose reason was cut short or did not open", .{peer}) catch cut_reason, false);
+            return false;
+        };
         f.die(if (len > 0) text[0..len] else "a peer failed", false);
         return false;
     }
@@ -325,4 +332,90 @@ test "Failure boundaries: an abort worker that cannot start never runs a blockin
     try std.testing.expectEqual(@as(u32, 1), Fail.exits);
     try std.testing.expect(f.exited.load(.acquire));
     try std.testing.expect(f.hook_thread == null);
+}
+
+/// Rank 0's watcher after rank 1's FAIL header declares `peer_text`: what it keeps, gives its hooks and sends rank 2.
+const Cut = struct {
+    const peer_text = "PEER REASON 5e1f: never stored, logged or relayed whole or in part";
+    const fixed = "rank 1 sent a failure whose reason was cut short or did not open";
+    const End = enum { whole, closed, broken };
+    var exits: std.atomic.Value(u32) = .init(0);
+    var heard: [512]u8 = undefined;
+    var heard_len: std.atomic.Value(usize) = .init(0);
+    fn exit(_: u8) void {
+        _ = exits.fetchAdd(1, .acq_rel);
+    }
+    fn hook(_: *anyopaque, r: []const u8) void {
+        const n = @min(r.len, heard.len);
+        @memcpy(heard[0..n], r[0..n]);
+        heard_len.store(n, .release);
+    }
+    /// A connected pair of sockets, both sealed under one session when `keyed`.
+    fn pair(keyed: bool) ![2]sock.Fd {
+        const l = try @import("bootstrap.zig").testListener();
+        defer sock.close(l.fd);
+        const until = sock.nowNs() + 5 * std.time.ns_per_s;
+        const a = try sock.connect("localhost", l.port, until);
+        const b = try sock.accept(l.fd, until);
+        if (keyed) {
+            const session: [32]u8 = @splat(7);
+            try sock.seal(a, &session, true);
+            try sock.seal(b, &session, false);
+        }
+        return .{ a, b };
+    }
+    /// Rank 1 sends the header and `sent` bytes of the body, then ends as `end` says; checks what rank 0 did with it.
+    fn run(keyed: bool, sent: usize, end: End) !void {
+        const t = std.testing;
+        exits.store(0, .release);
+        heard_len.store(0, .release);
+        const one = try pair(keyed);
+        defer sock.close(one[0]);
+        const two = try pair(false);
+        defer sock.close(two[1]);
+        var fds: [max_ranks]sock.Fd = @splat(-1);
+        fds[1] = one[1];
+        fds[2] = two[0];
+        var f = Fate.init(.{ .world = 3, .rank = 0, .grace_ns = 0, .report_ns = 20 * std.time.ns_per_ms }, fds);
+        f.exit_fn = exit;
+        f.onFail(.{ .ctx = &f, .call = hook });
+        try f.start();
+        errdefer f.close();
+        const head: Frame = .{ .magic = magic, .kind = kind_fail, .value = peer_text.len };
+        try sock.sendAll(one[0], std.mem.asBytes(&head));
+        if (sent > 0) try sock.sendAll(one[0], peer_text[0..sent]);
+        switch (end) {
+            .whole => {},
+            .closed => _ = std.c.shutdown(one[0], posix.SHUT.WR),
+            .broken => _ = std.c.send(one[0], &@as([64]u8, @splat(0x5a)), 64, posix.MSG.NOSIGNAL),
+        }
+        const t0 = sock.nowNs();
+        while (exits.load(.acquire) < 1) {
+            if (sock.nowNs() - t0 > 5 * std.time.ns_per_s) return error.RankStayedUp;
+            sock.sleepNs(std.time.ns_per_ms);
+        }
+        f.close();
+        const want: []const u8 = if (end == .whole) peer_text else fixed;
+        try t.expectEqual(@as(u32, 1), exits.load(.acquire));
+        try t.expectEqualStrings(want, f.reason()); // the stored reason is the one the fail-fast log line prints
+        try t.expectEqualStrings(want, heard[0..heard_len.load(.acquire)]);
+        // rank 2 gets that FAIL and that reason, then the hang-up: no byte of a cut reason follows
+        var got: [@sizeOf(Frame) + 1 + peer_text.len]u8 = undefined;
+        const fwd: Frame = .{ .magic = magic, .kind = kind_fail, .value = @intCast(want.len) };
+        try sock.recvExact(two[1], got[0 .. @sizeOf(Frame) + want.len], sock.nowNs() + 5 * std.time.ns_per_s);
+        try t.expectEqualSlices(u8, std.mem.asBytes(&fwd), got[0..@sizeOf(Frame)]);
+        try t.expectEqualStrings(want, got[@sizeOf(Frame)..][0..want.len]);
+        try t.expectEqual(@as(isize, 0), std.c.recv(two[1], &got, got.len, 0));
+    }
+};
+
+test "Failure boundaries: a FAIL whose reason is cut short or does not open keeps, hooks and relays fixed text only" {
+    try Cut.run(false, 0, .closed);
+    try Cut.run(false, 12, .closed);
+    try Cut.run(true, 0, .closed);
+    try Cut.run(true, 12, .closed);
+    try Cut.run(true, 12, .broken);
+    // and a whole reason, keyed or not, is kept, hooked and relayed as sent
+    try Cut.run(false, Cut.peer_text.len, .whole);
+    try Cut.run(true, Cut.peer_text.len, .whole);
 }
