@@ -45,6 +45,27 @@ test "split exact comparison rejects one ULP, signed zero and changed NaN payloa
     try std.testing.expectError(error.InexactSplitOutput, requireExact(&.{0}, &.{}));
 }
 
+/// Temporarily removes the one-pass walk pipelines so the two-pass fallback is exercised.
+pub fn WalkOff(comptime Pipes: type) type {
+    return struct {
+        pipes: *Pipes,
+        walk: @FieldType(Pipes, "row_walk"),
+        walk_mul1: @FieldType(Pipes, "row_walk_mul1"),
+
+        pub fn init(p: *Pipes) @This() {
+            const saved: @This() = .{ .pipes = p, .walk = p.row_walk, .walk_mul1 = p.row_walk_mul1 };
+            p.row_walk = null;
+            p.row_walk_mul1 = null;
+            return saved;
+        }
+
+        pub fn deinit(s: @This()) void {
+            s.pipes.row_walk = s.walk;
+            s.pipes.row_walk_mul1 = s.walk_mul1;
+        }
+    };
+}
+
 const Buffer = struct {
     releases: *usize,
     fn deinit(b: Buffer) void {
