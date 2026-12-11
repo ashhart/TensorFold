@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 on CUDA: host-only groundwork for an opt-in paged KV cache (page layout and paged plan, with tests); nothing in serving uses it yet and default behaviour is unchanged.
+
 - Qwen4 on CUDA: host-only groundwork for an opt-in concurrency-aware MTP drafting policy (policy snapshots, precedence and caps, with tests); nothing in serving uses it yet and default behaviour is unchanged.
 
 - Hexagon: opt-in standalone Gemma 4 E4B layer 0 value-normalization and KV-cache diagnostic for the CDSP runner; served paths unchanged (#7523). Thanks to @tgerighty.
