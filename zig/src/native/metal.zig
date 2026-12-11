@@ -160,7 +160,8 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     if (std.mem.eql(u8, o.model_type, "inkling2_loop")) return @import("tensorfold").inkling2_native.open(a, gpa, io, o, problem);
     if (std.mem.eql(u8, o.model_type, "inkling2")) return @import("tensorfold").inkling2_small_native.open(a, gpa, io, o, problem);
     if (std.mem.eql(u8, o.model_type, "minimax_m3_vl")) return @import("minimax_m3.zig").open(a, gpa, io, o, problem);
-    if (std.mem.eql(u8, o.model_type, "llama") or std.mem.eql(u8, o.model_type, "mistral") or std.mem.eql(u8, o.model_type, "qwen2")) return @import("llama.zig").open(a, gpa, io, o, problem);
+    if (std.mem.eql(u8, o.model_type, "llama") or std.mem.eql(u8, o.model_type, "mistral") or std.mem.eql(u8, o.model_type, "qwen2") or
+        std.mem.eql(u8, o.model_type, "nanbeige")) return @import("llama.zig").open(a, gpa, io, o, problem);
     if (std.mem.eql(u8, o.model_type, "flint")) return @import("flint.zig").open(a, gpa, io, o, problem);
     if (std.mem.eql(u8, o.model_type, "ricursive")) return @import("ricursive.zig").open(a, gpa, io, o, problem);
     if (std.mem.eql(u8, o.model_type, "dory")) return @import("dory_metal.zig").open(a, gpa, io, o, problem);
