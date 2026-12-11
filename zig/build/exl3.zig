@@ -4,6 +4,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const files = b.addWriteFiles();
     _ = files.addCopyFile(b.path("zig/kernels/metal/core/exl3_projection.metal"), "exl3_projection.metal");
     _ = files.addCopyFile(b.path("zig/kernels/metal/core/exl3_rows.metal"), "exl3_rows.metal");
+    _ = files.addCopyFile(b.path("zig/kernels/metal/core/exl3_row_walk.metal"), "exl3_row_walk.metal");
     _ = files.addCopyFile(b.path("zig/kernels/metal/core/exl3_fast_common.metal"), "exl3_fast_common.metal");
     _ = files.addCopyFile(b.path("zig/kernels/metal/core/exl3_fast_dense.metal"), "exl3_fast_dense.metal");
     _ = files.addCopyFile(b.path("zig/kernels/metal/core/exl3_fast_moe.metal"), "exl3_fast_moe.metal");
@@ -14,7 +15,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     _ = files.addCopyFile(b.path("zig/kernels/metal/deepseek_v41/fused.metal"), "fused.metal");
     const sources = b.createModule(.{
         .root_source_file = files.add("sources.zig", "pub const core_exl3_projection = @embedFile(\"exl3_projection.metal\");\n" ++
-            "pub const core_exl3_rows = core_exl3_projection ++ @embedFile(\"exl3_rows.metal\");\n" ++
+            "pub const core_exl3_rows = core_exl3_projection ++ @embedFile(\"exl3_row_walk.metal\") ++ @embedFile(\"exl3_rows.metal\");\n" ++
             "pub const core_exl3_fast = @embedFile(\"exl3_fast_common.metal\") ++ \"\\n\" ++ @embedFile(\"exl3_fast_dense.metal\") ++ \"\\n\" ++ @embedFile(\"exl3_fast_moe.metal\") ++ \"\\n\" ++ @embedFile(\"exl3_fast_moe128.metal\") ++ \"\\n\" ++ @embedFile(\"exl3_fast_sgmm.metal\") ++ \"\\n\" ++ @embedFile(\"exl3_fast_epilogue.metal\");\n" ++
             "pub const dsv41 = struct {\n    pub const fused = @embedFile(\"segs.h\") ++ @embedFile(\"fused.metal\");\n};\n"),
     });

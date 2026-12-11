@@ -14,7 +14,7 @@ const fmt = ex.format;
 const base = "dsv41 exl3 row tf_exl3_matmul_row ";
 
 /// A registration: the matrix's width and codebook, the output, and whether it is the planted control.
-pub const Variant = struct { halves: u16, book: fmt.Codebook, out: ex.Output = .bf16, ctl: bool = false, split: u32 = 0, cancel: bool = false };
+pub const Variant = struct { halves: u16, book: fmt.Codebook, out: ex.Output = .bf16, ctl: bool = false, split: u32 = 0, cancel: bool = false, walk_ctl: bool = false };
 
 const why = "the K sums of decoded fp16 weights: no input makes them exact in fp32, so gate 4 proves fp16's miss (an overflow) alone";
 const rule = "tf_exl3_matmul_hoisted's bytes on the same inputs: a NaN and both infinities in x reach the outputs as its do";
@@ -63,13 +63,29 @@ pub const Proj = struct {
     scratch: rig_.Ref = undefined,
     yb: rig_.Ref = undefined,
     scratch_b: rig_.Ref = undefined,
+    walk_saved: ?mtl.Pipeline = null,
+    walk_mul1_saved: ?mtl.Pipeline = null,
     msg: [160]u8 = undefined,
 
     pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, v: Variant, name: []const u8) !Proj {
         var p: Proj = .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .v = v, .name = name, .pipes = try ex.Pipelines.load(device) };
         errdefer p.pipes.deinit();
         if (v.split > 1) try p.requireSplit();
-        if (v.ctl and v.split > 1) {
+        if (v.walk_ctl) {
+            const kept_walk = "sums[nb + lane] = high + low;";
+            if (std.mem.indexOf(u8, sources.core_exl3_rows, kept_walk) == null) return error.ControlNotPlanted;
+            const text = try std.mem.replaceOwned(u8, a, sources.core_exl3_rows, kept_walk, "sums[nb + lane] = 0.0f;");
+            defer a.free(text);
+            {
+                const planted_walk = try rig_.pipeline(device, text, "tf_exl3_matmul_row_walk");
+                errdefer planted_walk.deinit();
+                const planted_mul1 = try rig_.pipeline(device, text, "tf_exl3_matmul_row_walk_mul1");
+                p.pipes.row_walk.?.deinit();
+                p.pipes.row_walk = planted_walk;
+                p.pipes.row_walk_mul1.?.deinit();
+                p.pipes.row_walk_mul1 = planted_mul1;
+            }
+        } else if (v.ctl and v.split > 1) {
             const start = std.mem.indexOf(u8, sources.core_exl3_projection, "void tf_exl3_matmul_row_reduce(") orelse return error.ControlNotPlanted;
             const assignment = "sums[nb + col] = high + low;";
             const at = std.mem.indexOfPos(u8, sources.core_exl3_projection, start, assignment) orelse return error.ControlNotPlanted;
@@ -78,6 +94,10 @@ pub const Proj = struct {
             const planted = try rig_.pipeline(device, text, "tf_exl3_matmul_row_reduce");
             p.pipes.row_reduce.?.deinit();
             p.pipes.row_reduce = planted;
+            p.walk_saved = p.pipes.row_walk;
+            p.walk_mul1_saved = p.pipes.row_walk_mul1;
+            p.pipes.row_walk = null;
+            p.pipes.row_walk_mul1 = null;
         } else if (v.ctl) {
             const at = std.mem.indexOf(u8, sources.core_exl3_projection, kept) orelse return error.ControlNotPlanted;
             const text = try std.mem.concat(a, u8, &.{ sources.core_exl3_projection[0..at], sources.core_exl3_projection[at + kept.len ..] });
@@ -91,11 +111,14 @@ pub const Proj = struct {
 
     fn requireSplit(p: *const Proj) !void {
         if (p.pipes.row == null or p.pipes.row_split == null or p.pipes.row_reduce == null or
+            p.pipes.row_walk == null or p.pipes.row_walk_mul1 == null or
             (p.v.book == .mul1 and p.pipes.row_split_mul1 == null)) return error.SplitPipelinesUnavailable;
     }
 
     pub fn deinit(p: *Proj) void {
         p.drop();
+        if (p.walk_saved) |w| p.pipes.row_walk = w;
+        if (p.walk_mul1_saved) |w| p.pipes.row_walk_mul1 = w;
         p.pipes.deinit();
         p.rig.deinit();
     }
@@ -117,7 +140,7 @@ pub const Proj = struct {
     }
 
     pub fn kernel(p: *Proj) g.Kernel {
-        return .{ .spec = spec(p.v, p.name), .ctx = p, .vt = &vt, .control = if (p.v.ctl) .shapes else null };
+        return .{ .spec = spec(p.v, p.name), .ctx = p, .vt = &vt, .control = if (p.v.ctl or p.v.walk_ctl) .shapes else null };
     }
 
     const vt = g.hooks(Proj);
@@ -301,13 +324,22 @@ pub const Suite = struct {
         .{ .v = .{ .halves = 6, .book = .mul1, .out = .f32, .split = 3 }, .name = base ++ "split 3 mul1 fp32" },
         .{ .v = .{ .halves = 6, .book = .mul1, .out = .f32, .split = 16 }, .name = base ++ "split 16 mul1 fp32" },
         .{ .v = .{ .halves = 6, .book = .mul1, .out = .f32, .split = 32 }, .name = base ++ "split 32 mul1 fp32" },
+        .{ .v = .{ .halves = 3, .book = .mul1, .split = 3 }, .name = base ++ "split 3 mul1 h3 bf16" },
         .{ .v = .{ .halves = 4, .book = .mcg, .split = 3 }, .name = base ++ "split 3 mcg h4 bf16" },
         .{ .v = .{ .halves = 5, .book = .mul1, .split = 3 }, .name = base ++ "split 3 mul1 h5 bf16" },
+        .{ .v = .{ .halves = 8, .book = .mcg, .split = 3 }, .name = base ++ "split 3 mcg h8 bf16" },
         .{ .v = .{ .halves = 8, .book = .mul1, .split = 3 }, .name = base ++ "split 3 mul1 h8 bf16" },
+        .{ .v = .{ .halves = 10, .book = .mcg, .split = 3 }, .name = base ++ "split 3 mcg h10 bf16" },
+        .{ .v = .{ .halves = 10, .book = .mul1, .split = 3 }, .name = base ++ "split 3 mul1 h10 bf16" },
+        .{ .v = .{ .halves = 12, .book = .mcg, .split = 3 }, .name = base ++ "split 3 mcg h12 bf16" },
+        .{ .v = .{ .halves = 12, .book = .mul1, .split = 3 }, .name = base ++ "split 3 mul1 h12 bf16" },
         .{ .v = .{ .halves = 12, .book = .inst3, .split = 3 }, .name = base ++ "split 3 inst3 h12 bf16" },
         .{ .v = .{ .halves = 16, .book = .mcg, .split = 3 }, .name = base ++ "split 3 mcg h16 bf16" },
+        .{ .v = .{ .halves = 16, .book = .mul1, .split = 3 }, .name = base ++ "split 3 mul1 h16 bf16" },
         .{ .v = .{ .halves = 6, .book = .mul1, .out = .f32, .split = 3, .cancel = true }, .name = base ++ "split 3 cancellation" },
         .{ .v = .{ .halves = 6, .book = .mcg, .out = .f32, .split = 3, .ctl = true }, .name = base ++ "split control: reducer writes zero" },
+        .{ .v = .{ .halves = 6, .book = .mcg, .out = .f32, .split = 3, .walk_ctl = true }, .name = base ++ "split control: general walk reducer writes zero" },
+        .{ .v = .{ .halves = 6, .book = .mul1, .out = .f32, .split = 3, .walk_ctl = true }, .name = base ++ "split control: mul1 walk reducer writes zero" },
     };
 
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !*Suite {
@@ -446,4 +478,49 @@ test "dsv41 exl3 suite: TF_EXL3_ROW_SPLIT_K defaults to 0, so the default path i
     try std.testing.expectEqual(@as(u32, 0), p.pipes.split_k);
     try std.testing.expect(p.pipes.split_partials == null);
     try std.testing.expectEqual(@as(u32, 0), p.pipes.split_n);
+}
+
+test "dsv41 exl3 suite: two-pass fallback stays exact with the walk pipelines removed" {
+    const device = try mtl.Device.init();
+    defer device.deinit();
+    const queue = try device.queue();
+    defer queue.deinit();
+    const a = std.testing.allocator;
+    var p = try Proj.init(a, device, queue, .{ .halves = 6, .book = .mul1 }, base ++ "fallback");
+    defer p.deinit();
+    try p.requireSplit();
+    const shape = sh(512, 5120);
+    try std.testing.expect(try p.prepare(shape, .random, 0xfa11));
+    try p.run();
+    const default = try a.dupe(u8, p.rig.bytes(p.y, shape.rows * shape.n * p.es()));
+    defer a.free(default);
+    const part = try device.buffer(16 * shape.n * 8, mtl.ResourceOptions.shared);
+    defer part.deinit();
+    const attached = split_checks.Attachment(ex.Pipelines).init(&p.pipes, part, @intCast(shape.n), 16);
+    defer attached.deinit();
+    const off = split_checks.WalkOff(ex.Pipelines).init(&p.pipes);
+    defer off.deinit();
+    try p.run();
+    try split_checks.requireExact(default, p.rig.bytes(p.y, shape.rows * shape.n * p.es()));
+}
+
+test "dsv41 exl3 suite: the vocab head runs one-pass without split partials" {
+    const device = try mtl.Device.init();
+    defer device.deinit();
+    const queue = try device.queue();
+    defer queue.deinit();
+    const a = std.testing.allocator;
+    var p = try Proj.init(a, device, queue, .{ .halves = 6, .book = .mul1, .out = .f32, .split = 16 }, base ++ "wide head");
+    defer p.deinit();
+    try p.requireSplit();
+    const shape = sh(129280, 5120);
+    try std.testing.expect(try p.prepare(shape, .random, 0xead));
+    if (p.pipes.split_partials) |part| {
+        part.deinit();
+        p.pipes.split_partials = null;
+    }
+    p.pipes.split_n = 0;
+    const want = try p.replaced();
+    try p.run();
+    try split_checks.requireExact(want, p.rig.bytes(p.y, shape.rows * shape.n * p.es()));
 }
