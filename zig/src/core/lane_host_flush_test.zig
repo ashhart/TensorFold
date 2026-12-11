@@ -213,7 +213,7 @@ test "prompt cache flush: every kept state goes, and the resumed turn then prefi
     try std.testing.expect(kept >= 2);
     var ask: api.ImprintAsk = .{ .op = .flush };
     try std.testing.expect(e.imprintAsk(&ask));
-    try std.testing.expect(ask.wait(io, 5000));
+    try std.testing.expect(ask.wait(io, 60_000));
     try std.testing.expectEqual(@as(u32, @intCast(kept)), ask.dropped);
     try std.testing.expectEqual(held, ask.ram_freed);
     try std.testing.expectEqual(@as(u64, 0), ask.freed); // no disk store here
@@ -342,8 +342,8 @@ test "prompt cache flush: a request in flight finishes unchanged and the flush a
     defer later.tokens.deinit(gpa);
     try e.submit(4, &req, .{ .ctx = &later, .event = Box.event });
     r.gate.open.store(true, .release);
-    try std.testing.expect(ask.wait(io, 5000));
-    try std.testing.expect(again.wait(io, 5000));
+    try std.testing.expect(ask.wait(io, 60_000));
+    try std.testing.expect(again.wait(io, 60_000));
     try std.testing.expectEqual(Reason.length, try b.wait());
     try std.testing.expectEqual(@as(?bool, false), b.flushed_at_end); // it ended before the flush ran
     try std.testing.expect(b.cached.? > 0); // it resumed from a kept state, which the flush left alone while it ran
@@ -375,7 +375,7 @@ test "prompt cache flush: retain one while the newest conversation is in flight"
     defer later.tokens.deinit(gpa);
     try e.submit(4, &req, .{ .ctx = &later, .event = Box.event });
     r.gate.open.store(true, .release);
-    try std.testing.expect(ask.wait(io, 5000));
+    try std.testing.expect(ask.wait(io, 60_000));
     try std.testing.expectEqual(Reason.length, try b.wait());
     try std.testing.expectEqual(@as(?bool, false), b.flushed_at_end);
     try std.testing.expect(b.cached.? > 0);

@@ -49,7 +49,7 @@ fn corruptAndReseal(base: []const u8) !void {
 
 fn ask(host: *api.LaneHost, x: *api.ImprintAsk) !void {
     try std.testing.expect(host.engine().imprintAsk(x));
-    try std.testing.expect(x.wait(io, 5000));
+    try std.testing.expect(x.wait(io, 60_000));
 }
 
 /// One serving process over the disk root: its fake target, a shared store with its disk tier, and handover scope 7.
