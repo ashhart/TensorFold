@@ -220,8 +220,8 @@ pub const Model = struct {
             .qi = try m.buf(rows * @as(usize, ix.heads) * ix.dim * 2),
             .wts = try m.buf(rows * @as(usize, ix.heads) * 4),
             .scores = try m.buf(@min(rows, forward.score_rows) * positions * 4),
-            .picks = try m.buf(rows * window.topk * 4),
-            .picked = try m.buf(rows * 4),
+            .picks = try m.buf((rows + 1) / 2 * 2 * window.topk * 4), // two ranks' ceil(n / 2) rows (indexRows)
+            .picked = try m.buf((rows + 1) / 2 * 2 * 4),
             .tok = try m.buf(rows * list * 4),
             .cnt = try m.buf(rows * 4),
             .ol = try m.buf(rows * ml.heads * ml.kv_lora * 2),
@@ -288,6 +288,12 @@ pub const Model = struct {
     pub fn gather(m: *const Model, parts: u64, count: usize) !void {
         const p = m.peer orelse return;
         try p.comm.allGather(parts + p.rank * count * 4, parts, count, .f32, m.s.handle);
+    }
+
+    /// The other rank's i32 words into its slot of `words` (i32 [2][count]): an in-place all-gather; none alone.
+    pub fn gatherInts(m: *const Model, words: u64, count: usize) !void {
+        const p = m.peer orelse return;
+        try p.comm.allGather(words + p.rank * count * 4, words, count, .i32, m.s.handle);
     }
 
     /// After a synchronize: a failure of the peer's collectives so far (the transport's, not the stream's), none alone.
@@ -514,7 +520,11 @@ pub const Model = struct {
                     if (!m.split) {
                         try forward.dsaAttention(k, kx, s, c, &wl.attention.dsa, m.store.positions, b, m.h, m.x, p0, n);
                     } else {
-                        try forward.dsaShared(k, kx, s, c, &wl.attention.dsa, m.store.positions, b, m.h, p0, n);
+                        const own = forward.indexRows(n, if (m.peer) |p| p.rank else null, m.heads());
+                        try forward.dsaShared(k, kx, s, c, &wl.attention.dsa, m.store.positions, b, m.h, p0, n, own);
+                        if (own.count < n) try m.gatherInts(b.picks, (n + 1) / 2 * window.topk);
+                        if (own.count < n) try m.gatherInts(b.picked, (n + 1) / 2);
+                        try forward.dsaLists(kx, s, b, n);
                         const zc = n * @as(usize, c.mla.value) * hca_cuda.hca.vha_rank;
                         for (m.dr, 0..) |r, i| if (m.mine(i)) try forward.dsaRankFront(k, m.sk, s, c, &wl.attention.dsa, b, r, m.sb, i, n);
                         try m.gather(m.sb.zparts, zc);

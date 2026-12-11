@@ -33,4 +33,5 @@ test {
     _ = @import("tp.zig");
     _ = @import("follower.zig");
     _ = @import("halves.zig");
+    _ = @import("forward.zig");
 }
