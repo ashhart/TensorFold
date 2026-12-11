@@ -358,6 +358,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_BRANCHES_PRIO` | tool, test | other |
 | `TF_DSV41_BRANCHES_ROWS` | tool, test | other |
 | `TF_DSV41_C1_CONCAVE_COPY` | tool, test | other |
+| `TF_DSV41_CACHE_PREFIX` | release, tool, test | other |
 | `TF_DSV41_CALIB` | tool, test | writes |
 | `TF_DSV41_CALIB_BUDGET_MS` | tool, test | other |
 | `TF_DSV41_CALIB_CYCLE` | tool, test | other |
@@ -587,7 +588,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_EXL3_FAST_MOE128` | tool, test | other |
 | `TF_EXL3_ROW_SPLIT_K` | tool, test | other |
 | `TF_EXL3_PDL` | release, tool, test | other |
-| `TF_EXPERIMENTAL` | tool, test | other |
+| `TF_EXPERIMENTAL` | release, tool, test | other |
 | `TF_EXPLAIN` | release, tool, test | logs |
 | `TF_FLASHNEXT_ATTN_LANES` | release, tool, test | other |
 | `TF_FLASHNEXT_BATCH_DRAWS` | release, tool, test | other |

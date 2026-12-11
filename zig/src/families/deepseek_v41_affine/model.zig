@@ -56,8 +56,8 @@ pub const Model = struct {
         const config = try cfg.Config.read(gpa, io, dir);
         const m = try gpa.create(Model);
         errdefer gpa.destroy(m);
-        m.gpa = gpa;
-        m.config = config;
+        // one whole write applies every default (markov_packed, confidence, the audits); the rest are set below
+        m.* = .{ .gpa = gpa, .config = config, .device = undefined, .queue = undefined, .checkpoint = undefined, .weights = undefined, .kernels = undefined, .engram = undefined, .vision = null, .freq_plain = undefined, .freq_compressed = undefined };
         m.device = try mtl.Device.init();
         errdefer m.device.deinit();
         m.queue = try m.device.queue();

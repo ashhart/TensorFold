@@ -270,6 +270,8 @@ pub const glm_pocket = @embedFile("glm_pocket.metal");
 pub const core_moe_route = @embedFile("core/moe_route.metal");
 pub const core_tree_round = @embedFile("core/tree_round.metal");
 pub const core_affine_mm = @embedFile("core/affine_mm.metal") ++ @embedFile("core/affine_mm_glu.metal");
+/// core_affine_mm with DeepSeek-V4.1's route-weighted GLU (Glu.weighted); the shared text stays as landed.
+pub const deepseek_v41_affine_mm = @embedFile("core/affine_mm.metal") ++ @embedFile("deepseek_affine/v41_mm_glu.metal");
 pub const core_affine_nonfinite = @embedFile("core/affine_mm_nonfinite.h");
 /// A hyper-connection block boundary in two launches (core/hc.zig).
 pub const core_hc_boundary = @embedFile("core/hc_boundary.metal");

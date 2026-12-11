@@ -27,7 +27,7 @@ pub fn add(s: *Set, device: mtl.Device) !void {
     for ([_]u32{ 13, 15 }) |gen| try s.rawFrom("core", "tile-qmm", &.{ks.core_tile_qmm}, @import("../src/core/tile_qmm.zig").source(gen));
     for ([_]u8{ 2, 3, 4, 5, 6, 8 }) |bits| for ([_]u16{ 32, 64, 128 }) |group| {
         for ([_]bool{ false, true }) |float_out| for (std.enums.values(affine.Glu)) |glu|
-            try s.rawFrom("core-affine", try std.fmt.allocPrint(s.a, "b{d}-g{d}-{}-{t}", .{ bits, group, float_out, glu }), &.{ ks.core_affine_mm, ks.core_affine_nonfinite, ks.nax }, try affine.source(device, s.a, .{ .bits = bits, .group = group, .out_f32 = float_out, .glu = glu }));
+            try s.rawFrom("core-affine", try std.fmt.allocPrint(s.a, "b{d}-g{d}-{}-{t}", .{ bits, group, float_out, glu }), &.{ if (glu == .weighted) ks.deepseek_v41_affine_mm else ks.core_affine_mm, ks.core_affine_nonfinite, ks.nax }, try affine.source(device, s.a, .{ .bits = bits, .group = group, .out_f32 = float_out, .glu = glu }));
     };
     try s.fragments("core", "fragment-layout-probe", @import("../src/core/frags.zig").check_source);
     try s.raw("core", "counter-probe", ks.counter_probe);

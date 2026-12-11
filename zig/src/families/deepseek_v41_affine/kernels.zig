@@ -96,7 +96,7 @@ pub fn checkTwins(self: *Kernels, device: mtl.Device, mats: []const row.Weights)
 pub fn load(device: mtl.Device, config: *const cfg.Config, block_dense: cfg.Width) !Kernels {
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    const lib = try mtl.Library.fromSource(device, sources.deepseek_v41 ++ "\n" ++ @embedFile("projection_audit.metal"), mtl.CompileOptions.mlx());
+    const lib = try mtl.Library.fromSource(device, @import("library.zig").source, mtl.CompileOptions.mlx());
     defer lib.deinit();
     var out: Kernels = undefined;
     var made: usize = 0;
