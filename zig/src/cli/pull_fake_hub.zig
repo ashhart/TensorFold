@@ -227,10 +227,10 @@ pub const FakeHub = struct {
         } else if (std.mem.eql(u8, path, "/Org/Whole/resolve/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2/weights.safetensors")) {
             _ = fake.weight_requests.fetchAdd(1, .monotonic);
             fake.whole(conn, fake.weights);
-            return false;
+            return true;
         } else if (std.mem.eql(u8, path, nested_path) or std.mem.eql(u8, path, "/Org/Whole/resolve/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2/tensors/model-00001-of-00001.safetensors")) {
             fake.whole(conn, fake.nested);
-            return false;
+            return true;
         } else if (std.mem.eql(u8, path, weights_path)) {
             _ = fake.weight_requests.fetchAdd(1, .monotonic);
             const from = range_start orelse {
@@ -310,3 +310,43 @@ pub const FakeHub = struct {
         fake.allocator.free(fake.nested_sha_hex);
     }
 };
+
+test "fake hub: complete whole-file replies honor their keep-alive header" {
+    const Capture = struct {
+        fn operate(ctx: ?*anyopaque, op: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
+            const out: *std.Io.Writer.Allocating = @ptrCast(@alignCast(ctx));
+            const w = op.net_write;
+            out.writer.writeAll(w.header) catch unreachable;
+            var n = w.header.len;
+            for (w.data, 0..) |bytes, i| {
+                const repeats = if (i + 1 == w.data.len) w.splat else 1;
+                for (0..repeats) |_| out.writer.writeAll(bytes) catch unreachable;
+                n += repeats * bytes.len;
+            }
+            return .{ .net_write = n };
+        }
+    };
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    var table = std.testing.io.vtable.*;
+    table.operate = Capture.operate;
+    var fake: FakeHub = undefined;
+    fake.io = .{ .userdata = &out, .vtable = &table };
+    fake.route = null;
+    fake.weights = FakeHub.weights_body;
+    fake.nested = FakeHub.nested_body;
+    fake.weight_requests = .init(0);
+    for ([_][]const u8{
+        "/Org/Whole/resolve/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2/weights.safetensors",
+        FakeHub.nested_path,
+        "/Org/Whole/resolve/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2/tensors/model-00001-of-00001.safetensors",
+    }) |path| {
+        out.clearRetainingCapacity();
+        const head = try std.fmt.allocPrint(std.testing.allocator, "GET {s} HTTP/1.1\r\nRange: bytes=0-1249", .{path});
+        defer std.testing.allocator.free(head);
+        try std.testing.expect(fake.respondOne(undefined, head));
+        try std.testing.expect(std.mem.indexOf(u8, out.written(), "Connection: keep-alive\r\n") != null);
+        const body = if (std.mem.endsWith(u8, path, "/weights.safetensors")) fake.weights else fake.nested;
+        try std.testing.expect(std.mem.endsWith(u8, out.written(), body));
+    }
+}
