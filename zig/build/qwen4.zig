@@ -130,6 +130,14 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const trace_source = std.mem.replaceOwned(u8, b.allocator, @embedFile("../residency_recording_metal.zig"), "@import(\"src/metal/metal.zig\")", "@import(\"metal\")") catch @panic("out of memory");
     const trace = b.createModule(.{ .root_source_file = b.addWriteFiles().add("tfp6_recording.zig", trace_source), .target = b.graph.host, .imports = &.{.{ .name = "metal", .module = actual_metal }} });
     tfp6_schedule.addImport("recording", trace);
+    const tfp6_load = module(b, b.graph.host, .ReleaseSafe, core);
+    tfp6_load.root_source_file = b.path("zig/qwen4_tfp6_load_host.zig");
+    tfp6_load.addImport("recording", trace);
+    const load_run = b.addRunArtifact(b.addTest(.{ .root_module = tfp6_load, .filters = &.{"Qwen4 TFP6 load:"} }));
+    load_run.has_side_effects = true;
+    const load_step = b.step("test-qwen4-tfp6-load-host", "Real TFP6 load policy and emitted grids over a validated synthetic sidecar");
+    load_step.dependOn(&load_run.step);
+    parent.dependOn(load_step);
     const recording = b.createModule(.{ .root_source_file = b.path("zig/qwen4_recording_metal.zig"), .target = b.graph.host, .imports = &.{.{ .name = "real_metal", .module = actual_metal }} });
     const cproj = b.createModule(.{ .root_source_file = b.path("zig/src/core/weight_only_cuda.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu } } });
     const mproj = b.createModule(.{ .root_source_file = b.path("zig/src/core/weight_only_metal.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "metal", .module = recording } } });
