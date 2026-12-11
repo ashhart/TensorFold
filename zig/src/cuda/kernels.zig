@@ -210,6 +210,7 @@ pub const route_rows: []const u8 = if (available) &Blob("fatbin_route_rows").byt
 pub const flashnext_hc: []const u8 = if (available) &Blob("fatbin_flashnext_hc").bytes else &.{};
 pub const flashnext_hc_qwen4: []const u8 = if (available) &Blob("fatbin_flashnext_hc_qwen4").bytes else &.{};
 pub const flashnext_attn: []const u8 = if (available) &Blob("fatbin_flashnext_attn").bytes else &.{};
+pub const qwen4_paged_attn: []const u8 = if (available) &Blob("fatbin_qwen4_paged_attn").bytes else &.{};
 pub const hy4_hc: []const u8 = if (available) &Blob("fatbin_hy4_hc").bytes else &.{};
 pub const hy4_ihc_fused: []const u8 = if (available) &Blob("fatbin_hy4_ihc_fused").bytes else &.{};
 pub const hy4_route: []const u8 = if (available) &Blob("fatbin_hy4_route").bytes else &.{};
