@@ -13,7 +13,12 @@ pub fn Model(comptime B: type) type {
         pub const Linear = struct { qkv: Matrix, z: Matrix, a: Matrix, b: Matrix, out: Matrix, conv: B.Buffer, conv_bf16: bool, alog: B.Buffer, dt: B.Buffer, norm: Norm };
         pub const Indexed = struct { q: Matrix, k: Matrix, v: Matrix, out: Matrix, index: Matrix, qn: Norm, kn: Norm, iqn: Norm, ikn: Norm };
         pub const Ple = struct { key: Matrix, value: Matrix, key_norm: Norm, query_norm: Norm, conv_norm: Norm, conv: B.Buffer, table: []const u8, policy: ngram.View };
-        pub const Layer = struct { attention: Hc, mlp: Hc, dense: ?Dense, router: ?Matrix = null, shared_router: ?Matrix = null, mixer: union(enum) { linear: Linear, indexed: Indexed }, ple: ?Ple };
+        /// A routed feed-forward: router logits, the shared expert with its scalar gate, and every expert's matrices.
+        pub const Pool = Weights.Pool;
+        /// Pooled experts: gate, up and down pools plus the slot map; the per-expert matrices are then absent.
+        pub const Pools = struct { gate: Pool, up: Pool, down: Pool, slot_map: B.Buffer, map_offset: usize = 0, cache: if (Weights.cacheable) ?*Weights.Cache else ?*anyopaque = null };
+        pub const Routed = struct { router: Matrix, shared_gate: Matrix, shared: Dense, experts: []Dense, pools: ?Pools = null };
+        pub const Layer = struct { attention: Hc, mlp: Hc, dense: ?Dense, router: ?Matrix = null, shared_router: ?Matrix = null, routed: ?Routed = null, mixer: union(enum) { linear: Linear, indexed: Indexed }, ple: ?Ple };
         storage: std.heap.ArenaAllocator,
         weights: *Weights,
         c: *const cfg.Config,
@@ -43,6 +48,7 @@ pub fn Model(comptime B: type) type {
                         .up = try loader.matrix(stem, "mlp.shared_expert.up_proj", c.intermediate, c.hidden),
                         .down = try loader.matrix(stem, "mlp.shared_expert.down_proj", c.hidden, c.intermediate),
                     } else .{ .gate = try loader.matrix(stem, "mlp.gate_proj", c.intermediate, c.hidden), .up = try loader.matrix(stem, "mlp.up_proj", c.intermediate, c.hidden), .down = try loader.matrix(stem, "mlp.down_proj", c.hidden, c.intermediate) },
+                    .routed = if (c.experts > 0 and loader.placesExperts(stem)) try loader.routed(stem, i) else null,
                     .mixer = switch (c.kinds[i]) {
                         .linear_attention => .{ .linear = try loader.linear(stem) },
                         .indexed_attention => .{ .indexed = try loader.indexed(stem) },
@@ -145,6 +151,39 @@ pub fn Model(comptime B: type) type {
                 const m = l.w.matrices.get(key) orelse return l.p.reject(key);
                 if (m.params.n != n or m.params.k != k) return l.p.reject(key);
                 return m;
+            }
+            /// The placement holds this layer's NVFP4 experts itself: pooled, or each its own matrix (weights.zig).
+            fn placesExperts(l: *Loader, stem: []const u8) bool {
+                if (comptime !@hasField(Weights, "pools")) return false;
+                const gate = l.name("{s}.mlp.experts.gate_proj", .{stem}) catch return false;
+                if (l.w.pools.get(gate) != null) return true;
+                const first = l.name("{s}.mlp.experts.0.gate_proj", .{stem}) catch return false;
+                return l.w.matrices.get(first) != null;
+            }
+            fn routed(l: *Loader, stem: []const u8, layer: usize) !Routed {
+                const c = l.w.c;
+                const pooled: ?Pools = blk: {
+                    const gate = l.w.pools.get(try l.name("{s}.mlp.experts.gate_proj", .{stem})) orelse break :blk null;
+                    const up = l.w.pools.get(try l.name("{s}.mlp.experts.up_proj", .{stem})) orelse return l.p.reject(stem);
+                    const down = l.w.pools.get(try l.name("{s}.mlp.experts.down_proj", .{stem})) orelse return l.p.reject(stem);
+                    for ([_]Pool{ gate, up, down }) |pool| if (pool.filled != c.experts) return l.p.reject(stem);
+                    if (gate.n != c.moe_intermediate or gate.k != c.hidden or up.n != c.moe_intermediate or up.k != c.hidden or down.n != c.hidden or down.k != c.moe_intermediate) return l.p.reject(stem);
+                    const cache = l.w.expert_cache;
+                    const offset = if (comptime Weights.cacheable) (if (cache) |ec| ec.mapOffset(layer) else 0) else 0;
+                    break :blk .{ .gate = gate, .up = up, .down = down, .slot_map = l.w.slot_map orelse return l.p.reject(stem), .map_offset = offset, .cache = cache };
+                };
+                const experts = try l.a.alloc(Dense, if (pooled != null) 0 else c.experts);
+                for (experts, 0..) |*e, i| {
+                    const es = try l.name("{s}.mlp.experts.{d}", .{ stem, i });
+                    e.* = .{ .gate = try l.matrix(es, "gate_proj", c.moe_intermediate, c.hidden), .up = try l.matrix(es, "up_proj", c.moe_intermediate, c.hidden), .down = try l.matrix(es, "down_proj", c.hidden, c.moe_intermediate) };
+                }
+                return .{
+                    .router = try l.matrix(stem, "mlp.gate", c.experts, c.hidden),
+                    .shared_gate = try l.matrix(stem, "mlp.shared_expert_gate", 1, c.hidden),
+                    .shared = .{ .gate = try l.matrix(stem, "mlp.shared_expert.gate_proj", c.shared_intermediate, c.hidden), .up = try l.matrix(stem, "mlp.shared_expert.up_proj", c.shared_intermediate, c.hidden), .down = try l.matrix(stem, "mlp.shared_expert.down_proj", c.hidden, c.shared_intermediate) },
+                    .experts = experts,
+                    .pools = pooled,
+                };
             }
             fn vector(l: *Loader, stem: []const u8, tail: []const u8) !B.Buffer {
                 const key = try l.join(stem, tail);

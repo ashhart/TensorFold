@@ -9,6 +9,12 @@ pub fn readMany(files: anytype, requests: []const reader.Request, stats: *reader
     return group(Darwin, files, requests, stats);
 }
 
+/// readMany with up to `inflight` reads queued at once (a deeper queue for whole-expert reads).
+pub fn readManyWide(comptime inflight: usize, files: anytype, requests: []const reader.Request, stats: *reader.Stats) !void {
+    if (comptime !builtin.os.tag.isDarwin()) return error.FsrNeedsMacOS;
+    return groupOf(Darwin, inflight, files, requests, stats);
+}
+
 pub const Darwin = struct {
     pub const Event = extern struct { notify: c_int, signal: c_int, value: ?*anyopaque, function: ?*const anyopaque, attributes: ?*anyopaque };
     pub const Control = extern struct { fd: c_int, offset: i64, buffer: ?*volatile anyopaque, bytes: usize, priority: c_int, event: Event, opcode: c_int };
@@ -38,15 +44,19 @@ pub const Darwin = struct {
 };
 
 pub fn group(comptime Aio: type, files: anytype, requests: []const reader.Request, stats: *reader.Stats) !void {
-    if (requests.len > reader.batch_width) return error.InvalidExpertComponents;
+    return groupOf(Aio, reader.width, files, requests, stats);
+}
+
+pub fn groupOf(comptime Aio: type, comptime inflight: usize, files: anytype, requests: []const reader.Request, stats: *reader.Stats) !void {
+    if (requests.len > @max(reader.batch_width, inflight)) return error.InvalidExpertComponents;
     for (requests) |request| {
         if (request.span.file >= files.len) return error.NoFile;
         if (request.span.length != request.destination.len or request.span.offset > std.math.maxInt(i64))
             return error.InvalidTensorSpan;
     }
-    var controls: [reader.width]Aio.Control = undefined;
-    var slots: [reader.width]?usize = @splat(null);
-    var waiting: [reader.width]?*const Aio.Control = @splat(null);
+    var controls: [inflight]Aio.Control = undefined;
+    var slots: [inflight]?usize = @splat(null);
+    var waiting: [inflight]?*const Aio.Control = @splat(null);
     var next: usize = 0;
     var pending: usize = 0;
     var fallback = false;

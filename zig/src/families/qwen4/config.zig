@@ -59,6 +59,13 @@ pub const Config = struct {
     tie_embeddings: bool,
     quant: q.Config,
     tfq_v2b: bool = false,
+    /// The routed and shared experts' widths (qwen4_moe, both `intermediate`); 0 when every layer is dense.
+    moe_intermediate: usize = 0,
+    shared_intermediate: usize = 0,
+
+    pub fn routed(c: *const Config) bool {
+        return c.experts != 0;
+    }
 
     pub fn deinit(c: *Config) void {
         c.doc.deinit();
@@ -198,6 +205,8 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8, p: *Problem) !Config {
         .intermediate = intermediate,
         .experts = if (moe) try f.int(text, "num_experts", p) else 0,
         .top_k = if (moe) try f.int(text, "num_experts_per_tok", p) else 0,
+        .moe_intermediate = if (moe) intermediate else 0,
+        .shared_intermediate = if (moe) intermediate else 0,
         .context = try f.int(text, "max_position_embeddings", p),
         .heads = nh,
         .kv_heads = nkv,

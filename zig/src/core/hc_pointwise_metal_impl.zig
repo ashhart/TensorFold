@@ -41,6 +41,9 @@ pub fn Adapter(comptime h: type, comptime metal: type) type {
                     ranges[i] = .{ .address = try std.math.add(usize, @intCast(view.buffer.gpuAddress()), view.offset), .len = view.len };
                 }
                 const n = try h.validate(p, ranges);
+                // the kernel indexes the output and the gated branch with 32-bit integers
+                const sz = try h.sizes(p);
+                if (sz[0] / 2 > std.math.maxInt(u32) or sz[1] / 2 > std.math.maxInt(u32)) return error.HcPointwiseShape;
                 var params = p;
                 params.repeat = repeat;
                 e.setPipeline(k.pipes[@backingInt(control)]);

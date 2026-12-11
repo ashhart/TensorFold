@@ -1,4 +1,6 @@
 //! Dense Qwen4 checkpoint admission and the shared Flash Next layer graph.
+pub const app_env = @import("app_env.zig");
+pub const expert_flash_bench = @import("expert_flash_bench.zig");
 pub const config = @import("config.zig");
 pub const tfq_release = @import("tfq_release.zig");
 pub const quant = @import("quant.zig");
@@ -45,7 +47,10 @@ pub const metal_dflash2_nax = @import("metal_dflash2_nax.zig");
 pub const cuda_dflash2_kernels = @import("cuda_dflash2_kernels.zig");
 pub const dflash2_serve = @import("dflash2_serve.zig");
 pub const reader = @import("reader.zig");
+pub const gemv4_bench = @import("gemv4_bench.zig");
 pub const node_gate = @import("node_gate.zig");
+pub const node_trace = @import("node_trace.zig");
+pub const node_capture = @import("node_capture.zig");
 pub const device_gate = @import("device_gate.zig");
 pub const device_fixture = @import("device_fixture.zig");
 pub const device_weights = @import("device_weights.zig");
@@ -130,6 +135,9 @@ test {
     _ = @import("device_weights_test.zig");
     _ = @import("lazy_maps_test.zig");
     _ = @import("ple_rows_test.zig");
+    _ = @import("expert_cache.zig");
+    _ = @import("lossy_default_test.zig");
+    _ = @import("resident_file.zig");
     _ = @import("state_layout_test.zig");
     _ = @import("kv_pages_test.zig");
     _ = @import("kv_runs_test.zig");

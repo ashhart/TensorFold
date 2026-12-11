@@ -56,7 +56,7 @@ pub const Rule = struct {
 pub fn isReal(kind: Kind) bool {
     return kind == .real or kind == .positive_real or kind == .signed_real;
 }
-const stock_rules = [_]Rule{
+const stock_rules = @import("environment_wo_fast_rules.zig").rules ++ @import("environment_qwen4_pool_rules.zig").rules ++ @import("environment_qwen4_diag_rules.zig").rules ++ [_]Rule{
     .{ .name = "TF_X_PROBE_CACHE", .scope = .cuda, .kind = .word, .words = &.{ "0", "1", "verify" }, .forms = "0 (off), 1 (use a kept identity probe) or verify (run the probe again and compare it with the record)" },
     .{ .name = "TF_X_PROBE_CACHE_DIR", .scope = .cuda, .kind = .path, .forms = "a path without control characters to the folder the probe records are kept in (default ~/.cache/tensorfold/x-start-probe)" },
     .{ .name = "TF_X_DRAFT_CACHE", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0)" },

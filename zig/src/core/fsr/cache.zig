@@ -10,7 +10,11 @@ pub const Slot = struct {
     uses: u2 = 0, // demand hits, less the hand's passes: a new expert starts at none, so one used once leaves first
     leased: bool = false,
     displaced: ?usize = null, // the expert a forecast's reservation pushed out: its bytes stay until the read starts
+    since: u32 = 0, // the cache's `epoch` when the slot's expert was published, or given back
 };
+
+/// What became of a slot's expert if it was read ahead.
+const Ahead = packed struct(u8) { now: u2 = 0, before: u2 = 0, _: u4 = 0 };
 
 /// An owner's count of each key's demands (`of[key]`), for keys demanded in turn in `groups` groups of `per`.
 pub const Heat = struct { of: []const u32, per: usize, groups: usize, here: usize = 0 };
@@ -20,15 +24,22 @@ pub const Cache = struct {
     map: []i32,
     inflight: []i32,
     slots: []Slot,
+    ahead: []Ahead, // beside the slots, and not in them: a slot's size is part of the plan's metadata figure
     demand: []bool,
     current: []usize,
     current_count: usize = 0,
     hand: usize = 0,
     hits: u64 = 0, // demand hits: a resident or protected slab
     evictions: u64 = 0, // occupied slabs displaced to make room
+    /// Experts read ahead by what became of them.
+    ahead_used: u64 = 0,
+    ahead_late: u64 = 0,
+    ahead_wasted: u64 = 0,
     owns_map: bool = true,
     /// Set by the owner: a victim is then the coldest unleased key (`coldest`), not the hand's next; null is CLOCK.
     heat: ?Heat = null,
+    /// Counted by the owner (see `steady`).
+    epoch: u32 = 0,
 
     pub fn init(a: std.mem.Allocator, keys: usize, capacity: usize) !Cache {
         if (keys == 0 or capacity == 0 or capacity > std.math.maxInt(i32)) return error.InvalidPoolCapacity;
@@ -48,12 +59,15 @@ pub const Cache = struct {
         errdefer a.free(inflight);
         const slots = try a.alloc(Slot, capacity);
         errdefer a.free(slots);
+        const ahead = try a.alloc(Ahead, capacity);
+        errdefer a.free(ahead);
         const current = try a.alloc(usize, capacity);
+        @memset(ahead, .{});
         @memset(map, absent);
         @memset(inflight, absent);
         @memset(demand, false);
         @memset(slots, .{});
-        return .{ .a = a, .map = map, .inflight = inflight, .slots = slots, .demand = demand, .current = current, .owns_map = false };
+        return .{ .a = a, .map = map, .inflight = inflight, .slots = slots, .ahead = ahead, .demand = demand, .current = current, .owns_map = false };
     }
 
     pub fn deinit(c: *Cache) void {
@@ -62,6 +76,7 @@ pub const Cache = struct {
         c.a.free(c.inflight);
         c.a.free(c.demand);
         c.a.free(c.slots);
+        c.a.free(c.ahead);
         c.a.free(c.current);
     }
 
@@ -95,17 +110,29 @@ pub const Cache = struct {
             c.current[c.current_count] = key;
             c.current_count += 1;
         };
-        for (c.current[0..c.current_count]) |key| if (c.slotFor(key)) |s| {
+        for (c.current[0..c.current_count]) |key| if (c.slotFor(key)) |i| {
+            const s = &c.slots[i];
             s.leased = true;
             s.uses +|= 1;
             c.hits += 1;
+            const h = &c.ahead[i];
+            if (h.now == 1) c.ahead_used += 1 else if (h.now == 2) c.ahead_late += 1;
+            h.now = 0;
         };
     }
 
-    fn slotFor(c: *Cache, key: usize) ?*Slot {
+    /// The group of keys `first .. first + count` has just been demanded.
+    pub fn passed(c: *Cache, first: usize, count: usize) void {
+        for (c.slots, c.ahead) |s, *h| if (h.now == 1) {
+            const key = s.key orelse continue;
+            if (key >= first and key - first < count) h.now = 2;
+        };
+    }
+
+    fn slotFor(c: *Cache, key: usize) ?usize {
         const at = c.map[key];
-        if (at >= 0) return &c.slots[@intCast(at)];
-        if (c.pending(key)) |ticket_| return &c.slots[ticket_.slot];
+        if (at >= 0) return @intCast(at);
+        if (c.pending(key)) |ticket_| return ticket_.slot;
         return null;
     }
 
@@ -113,7 +140,7 @@ pub const Cache = struct {
     pub fn release(c: *Cache) void {
         for (c.current[0..c.current_count]) |key| {
             c.demand[key] = false;
-            if (c.slotFor(key)) |slot| slot.leased = false;
+            if (c.slotFor(key)) |i| c.slots[i].leased = false;
         }
         c.current_count = 0;
     }
@@ -141,6 +168,9 @@ pub const Cache = struct {
         const old = s.key;
         if (old != null) c.evictions += 1;
         if (old) |k| c.map[k] = absent;
+        const was = c.ahead[i].now;
+        if (was != 0) c.ahead_wasted += 1;
+        c.ahead[i] = .{ .now = @intFromBool(forecast), .before = if (forecast) was else 0 };
         s.* = .{ .key = key, .generation = s.generation +% 1, .reading = true, .leased = c.demand[key], .displaced = if (forecast) old else null };
         c.inflight[key] = @intCast(i);
         return .{ .key = key, .slot = i, .generation = s.generation };
@@ -198,7 +228,15 @@ pub const Cache = struct {
         s.reading = false;
         s.ready = true;
         s.displaced = null;
+        s.since = c.epoch;
         c.map[t.key] = @intCast(t.slot);
+    }
+
+    /// The slot of a resident `key` whose map entry has not changed since the owner last counted `epoch` on.
+    pub fn steady(c: *const Cache, key: usize) ?usize {
+        const at = c.map[key];
+        if (at < 0 or c.slots[@intCast(at)].since == c.epoch) return null;
+        return @intCast(at);
     }
 
     /// A forecast whose read never started: the expert it displaced is still in its slot, and stays, unless it moved.
@@ -211,7 +249,11 @@ pub const Cache = struct {
         s.reading = false;
         s.ready = true;
         s.displaced = null;
+        s.since = c.epoch;
         c.map[old] = @intCast(t.slot);
+        const h = &c.ahead[t.slot];
+        if (h.before != 0) c.ahead_wasted -= 1; // counted when this forecast took the slot, and the expert is back
+        h.* = .{ .now = h.before };
     }
 
     /// Ready slabs held, the resident demand and every slot: occupancy, hits and evictions at a glance.
@@ -231,5 +273,6 @@ pub const Cache = struct {
         s.key = null;
         s.leased = false;
         c.map[t.key] = absent;
+        c.ahead[t.slot] = .{};
     }
 };

@@ -157,7 +157,7 @@ pub fn Engine(comptime G: type) type {
             } else if (use_bf16_moe) blk: {
                 if (!@hasDecl(G, "bf16MoeBytes")) return error.Qwen4RoutedLayer;
                 break :blk try G.bf16MoeBytes(&e.reader, &e.c, p);
-            } else try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
+            } else if (Placed.holdsRouted(&e.reader)) 0 else try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
             const total = try std.math.add(usize, bytes, expert_bytes);
             var placed_options = e.o;
             placed_options.embedding = placement.embedding;
@@ -218,9 +218,9 @@ pub fn Engine(comptime G: type) type {
                 } else if (use_bf16_moe) {
                     if (!@hasDecl(G, "loadBf16Moe")) return error.Qwen4RoutedLayer;
                     try e.gpu.loadBf16Moe(a, &e.reader, p);
-                } else if (@hasDecl(G, "loadExperts")) {
+                } else if (!Placed.holdsRouted(&e.reader) and @hasDecl(G, "loadExperts")) {
                     try e.gpu.loadExperts(a, io, dir, e.plan.rows, p);
-                } else return error.Qwen4RoutedLayer;
+                } else if (!Placed.holdsRouted(&e.reader) or !@hasDecl(G, "moeExperts")) return error.Qwen4RoutedLayer;
             }
             if (loop_plan) |lp| {
                 if (comptime !@hasDecl(G, "loadLoop4Hc")) unreachable;
@@ -285,6 +285,7 @@ pub fn Engine(comptime G: type) type {
         }
         pub fn close(e: *Self) !void {
             try e.backend.drain();
+            if (comptime Placed.cacheable) if (e.atLeast(.weights)) if (e.weights.expert_cache) |ec| ec.quiesce() catch {}; // idle before scratch goes
             const a = e.a;
             e.drop();
             a.destroy(e);

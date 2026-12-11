@@ -204,7 +204,9 @@ pub const CommandBuffer = struct {
 
     /// GPU execution span in seconds (host clock), valid once completed.
     pub fn gpuSeconds(self: CommandBuffer) f64 {
-        return self.gpuEnd() - self.gpuStart();
+        const start = self.gpuStart();
+        const end = self.gpuEnd();
+        return if (start > 0 and end > start) end - start else 0;
     }
 
     pub fn gpuStart(self: CommandBuffer) f64 {
@@ -277,6 +279,8 @@ pub const BlitEncoder = struct {
 pub const ComputeEncoder = struct {
     id: Id,
     m4: ?*metal4.Slot = null,
+    /// Dispatches this thread has encoded (diagnostics).
+    pub threadlocal var dispatched: u64 = 0;
 
     /// The Metal 4 slot, a compile-time null where Metal 4 is not compiled in.
     inline fn slot(self: ComputeEncoder) ?*metal4.Slot {
@@ -315,11 +319,13 @@ pub const ComputeEncoder = struct {
     /// Whole threadgroups: `groups` of `threads` each.
     pub fn dispatchGroups(self: ComputeEncoder, groups: Size, threads: Size) void {
         objc.msg(void, self.id, "dispatchThreadgroups:threadsPerThreadgroup:", .{ groups, threads });
+        dispatched += 1;
         if (self.slot()) |s| s.dispatched(self.id);
     }
 
     /// Whole threadgroups of `threads` each, their counts (3 u32) read from `args` at `offset` when the dispatch runs.
     pub fn dispatchIndirect(self: ComputeEncoder, args: Buffer, offset: usize, threads: Size) void {
+        dispatched += 1;
         if (self.slot()) |s| return s.dispatchIndirect(self.id, args.id, offset, threads);
         objc.msg(void, self.id, "dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:", .{ args.id, offset, threads });
     }
@@ -327,6 +333,7 @@ pub const ComputeEncoder = struct {
     /// A grid of `grid` threads in groups of `threads` (edge groups may be partial), as MLX dispatches.
     pub fn dispatchThreads(self: ComputeEncoder, grid: Size, threads: Size) void {
         objc.msg(void, self.id, "dispatchThreads:threadsPerThreadgroup:", .{ grid, threads });
+        dispatched += 1;
         if (self.slot()) |s| s.dispatched(self.id);
     }
 
@@ -342,8 +349,12 @@ pub const ComputeEncoder = struct {
         objc.msg(void, self.id, "waitForFence:", .{fence});
     }
 
+    /// Set while a side by side group is encoded (the command session's `sideBySide`).
+    pub threadlocal var unordered: bool = false;
+
     /// Later dispatches see every buffer write before this point (concurrent encoders).
     pub fn barrier(self: ComputeEncoder) void {
+        if (unordered) return;
         if (self.slot()) |s| return s.barrier(self.id);
         objc.msg(void, self.id, "memoryBarrierWithScope:", .{types.BarrierScope.buffers});
     }

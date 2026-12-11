@@ -9,6 +9,9 @@ const quant = @import("core").quant;
 const embed = @import("input_embedding.zig");
 const exl3 = @import("exl3_checkpoint.zig");
 const batch_lookup = @import("batch_lookup.zig");
+const rf = @import("resident_file.zig");
+const q8 = @import("placed_q8.zig");
+const pools = @import("placed_pools.zig");
 
 pub fn centeredNorm(name: []const u8) bool {
     for ([_][]const u8{ ".pre_fc_norm_embedding.weight", ".pre_fc_norm_hidden.weight", ".hc_norm.weight", ".q_norm.weight", ".k_norm.weight", ".q_layernorm.weight", ".k_layernorm.weight", ".norm_key.weight", ".norm_query.weight", ".norm_conv.weight" }) |tail|
@@ -42,6 +45,15 @@ pub fn shardRow(first: st.Tensor, part: st.Tensor, id: usize, len: usize) ![]con
 pub fn Placed(comptime B: type) type {
     return struct {
         const Self = @This();
+        /// Only a host-visible backend on Darwin (Metal shared storage, F_NOCACHE reads) can stream experts.
+        pub const cacheable = @import("builtin").os.tag.isDarwin() and @hasDecl(B, "fill");
+        pub const Cache = if (cacheable) @import("expert_cache.zig").Cache(B) else void;
+        /// The schema walk names every NVFP4 routed expert to this sink (weights.zig), which pools or caches them.
+        pub const routed_matrices = cacheable;
+        /// NVFP4 routed experts this placement holds itself (pooled, maybe behind the expert cache).
+        pub fn holdsRouted(r: *const Reader) bool {
+            return routed_matrices and r.stats.routed == .nvfp4;
+        }
         pub const Matrix = struct {
             weight: B.Buffer,
             scales: B.Buffer,
@@ -50,12 +62,21 @@ pub fn Placed(comptime B: type) type {
             exl3_halves: u16 = 0,
             exl3_codebook: exl3.Codebook = .mul1,
         };
+        /// One layer's NVFP4 experts for one projection in a single strided pool (expert e at e * stride).
+        pub const Pool = struct { weight: B.Buffer, scales: B.Buffer, globals: B.Buffer, n: usize, k: usize, w_stride: usize, s_stride: usize, filled: usize = 0, host_globals: []f32, w_offset: usize = 0, s_offset: usize = 0, q2: bool = false };
         a: std.mem.Allocator,
         storage: std.heap.ArenaAllocator,
         backend: *B,
         reader: *Reader,
         c: *const cfg.Config,
         matrices: std.StringHashMapUnmanaged(Matrix) = .empty,
+        pools: std.StringHashMapUnmanaged(Pool) = .empty,
+        /// experts + 1 entries: expert e is pool slot e, and the route's sentinel id (= experts) is unmapped.
+        slot_map: ?B.Buffer = null,
+        slot_map_counted: bool = false,
+        /// TF_QWEN4_EXPERT_CACHE_MB: the routed experts are cataloged, not placed.
+        cache_budget: ?u64 = null,
+        expert_cache: if (cacheable) ?*Cache else ?*anyopaque = null,
         vectors: std.StringHashMapUnmanaged(B.Buffer) = .empty,
         ple_cache: std.StringHashMapUnmanaged(batch_lookup.CachedPle) = .empty,
         embed_cache: std.StringHashMapUnmanaged(batch_lookup.CachedEmbed) = .empty,
@@ -65,7 +86,21 @@ pub fn Placed(comptime B: type) type {
         dry: bool = true,
         input: embed.Held(B) = .{},
         embedding_bytes: embed.Bytes = .{},
-        /// The text model, or the MTP draft head (whose tensors plain decoding never places).
+        q8_bytes: u64 = 0,
+        q8_matrices: usize = 0,
+        q4_matrices: usize = 0,
+        /// TF_QWEN4_RESIDENT_Q8_FILE on a backend that can wrap mapped pages.
+        q8_file: bool = false,
+        q8_store: ?rf.Store = null,
+        q8_stale: bool = false,
+        /// TF_QWEN4_RESIDENT_Q8_MAP=0: the file is read into placed buffers (counted), not mapped.
+        q8_copy: bool = false,
+        pub const wraps = @hasDecl(B, "wrap");
+        fn cacheBudget() !?u64 {
+            if (comptime !cacheable) return null;
+            return @import("expert_cache.zig").budget();
+        }
+        /// The text model, or the multi-token draft head (whose tensors plain decoding never places).
         pub const Part = enum { model, mtp };
         fn walk(self: *Self, part: Part, problem: *cfg.Problem) !void {
             const r = self.reader;
@@ -79,9 +114,15 @@ pub fn Placed(comptime B: type) type {
         }
         pub fn measurePart(a: std.mem.Allocator, reader: *Reader, c: *const cfg.Config, part: Part, problem: *cfg.Problem) !u64 {
             var out: Self = .{ .a = a, .storage = .init(a), .backend = undefined, .reader = reader, .c = c };
+            if (part == .model) {
+                out.cache_budget = try cacheBudget();
+                out.q8_file = wraps and rf.configured();
+                out.q8_copy = rf.copies();
+            }
             defer out.storage.deinit();
             try out.addBytes(4);
             try out.walk(part, problem);
+            if (part == .model) try pools.openCache(&out);
             return out.bytes;
         }
         pub fn open(a: std.mem.Allocator, backend: *B, reader: *Reader, c: *const cfg.Config, budget: u64, problem: *cfg.Problem) !Self {
@@ -103,20 +144,33 @@ pub fn Placed(comptime B: type) type {
             var out: Self = .{ .a = a, .storage = .init(a), .backend = backend, .reader = reader, .c = c };
             errdefer out.drop();
             if (part == .model) {
+                out.cache_budget = try cacheBudget();
+                out.q8_file = wraps and rf.configured();
+                out.q8_copy = rf.copies();
+                if (out.q8_file) {
+                    const dir = std.fs.path.dirname(reader.checkpoint.files.items[0].path) orelse ".";
+                    out.q8_store = try rf.Store.open(a, (try rf.path(a, dir, q8.residentBits("") == 4)).?);
+                }
                 out.embedding_bytes = try embed.measure(B, reader, c, mode, problem);
                 if (comptime !@hasDecl(B, "Mapped")) if (mode == .host) return problem.reject("--embedding-residency host: backend has no mapped-host storage");
             }
             // The whole path is counted before the first device allocation, including widened scalar vectors.
             try out.addBytes(4);
             try out.walk(part, problem);
+            if (part == .model) try pools.openCache(&out);
             const added = part == .model and mode == .device and !c.tie_embeddings;
             if (added) try out.addBytes((try embed.weight(reader)).bytes.len);
             if (out.bytes > budget) return error.Qwen4WeightsDoNotFit;
+            // The dry walk has looked every 8-bit matrix up in the file.
+            if (out.q8_stale) try out.q8_store.?.rewrite();
             const expected = out.bytes;
             out.bytes = 0;
             out.dry = false;
+            out.pools = .empty;
+            out.slot_map_counted = false;
             out.dummy = try out.put(&.{ 0, 0, 0, 0 });
             try out.walk(part, problem);
+            if (part == .model) try pools.openCache(&out);
             if (part == .model) {
                 var key: [256]u8 = undefined;
                 const tied: ?B.Buffer = if (c.tie_embeddings) out.matrices.get(try std.fmt.bufPrint(&key, "{s}embed_tokens", .{reader.namespace.prefix()})).?.weight else null;
@@ -124,6 +178,14 @@ pub fn Placed(comptime B: type) type {
                 if (added) try out.addBytes((try embed.weight(reader)).bytes.len);
             }
             if (out.bytes != expected) return error.Qwen4PlacementChanged;
+            var mapped: u64 = 0;
+            var wrote = false;
+            if (out.q8_store) |*store| {
+                wrote = store.writing;
+                try store.finish();
+                mapped = store.mapped;
+            }
+            if (out.q8_matrices > 0) std.debug.print("QWEN4_RESIDENT_Q8 matrices={d} four_bit={d} q8_mb={d:.1} placed_mb={d:.1} mapped_mb={d:.1} file={s}\n", .{ out.q8_matrices, out.q4_matrices, @as(f64, @floatFromInt(out.q8_bytes)) / (1 << 20), @as(f64, @floatFromInt(out.bytes)) / (1 << 20), @as(f64, @floatFromInt(mapped)) / (1 << 20), if (!out.q8_file) "off" else if (wrote) "written" else if (out.q8_copy) "copied" else "read" });
             return out;
         }
         fn stack(self: *Self, name: []const u8, want: schema.Want) !void {
@@ -149,17 +211,35 @@ pub fn Placed(comptime B: type) type {
                 try self.matrices.put(mem, key, .{ .weight = try self.put(slice), .scales = self.dummy, .biases = self.dummy, .params = p });
             };
         }
-        fn addBytes(self: *Self, len: usize) !void {
+        pub fn addBytes(self: *Self, len: usize) !void {
             self.bytes = try std.math.add(u64, self.bytes, try B.allocationBytes(len));
         }
-        fn put(self: *Self, bytes: []const u8) !B.Buffer {
+        pub fn put(self: *Self, bytes: []const u8) !B.Buffer {
             try self.addBytes(bytes.len);
             const buffer = try self.backend.upload(bytes);
             errdefer self.backend.release(buffer);
             try self.allocations.append(self.a, buffer);
             return buffer;
         }
-        fn tensor(self: *Self, name: []const u8, tail: []const u8) !st.Tensor {
+        pub fn allocate(self: *Self, n: usize) !B.Buffer {
+            try self.addBytes(n);
+            if (self.dry) return undefined;
+            const buffer = try self.backend.allocate(n);
+            errdefer self.backend.release(buffer);
+            try self.allocations.append(self.a, buffer);
+            return buffer;
+        }
+        /// A tensor's byte length from the header (nothing mapped or read).
+        pub fn extent(self: *Self, name: []const u8, tail: []const u8) !usize {
+            var buf: [320]u8 = undefined;
+            const key = try std.fmt.bufPrint(&buf, "{s}.{s}", .{ name, tail });
+            const e = self.reader.header.get(key) orelse {
+                std.log.err("checkpoint has no tensor {s}", .{key});
+                return error.MissingTensor;
+            };
+            return e.end - e.begin;
+        }
+        pub fn tensor(self: *Self, name: []const u8, tail: []const u8) !st.Tensor {
             var buf: [320]u8 = undefined;
             return self.reader.get(try std.fmt.bufPrint(&buf, "{s}.{s}", .{ name, tail }));
         }
@@ -220,6 +300,8 @@ pub fn Placed(comptime B: type) type {
                 try self.vectors.put(mem, key, try self.put(std.mem.sliceAsBytes(widened)));
                 return;
             }
+            if (comptime @hasDecl(B, "fill")) if (try pools.pooled(self, name, want)) return;
+            if (q8.eligible(name, want)) return q8.take(self, name, want);
             const recipe = want.recipe;
             const n = want.shape.dims[0];
             const k = want.shape.dims[1];
@@ -494,8 +576,10 @@ pub fn Placed(comptime B: type) type {
         }
         fn drop(self: *Self) void {
             self.input.drop(self.backend);
+            if (comptime cacheable) if (self.expert_cache) |cache| cache.close();
             for (self.allocations.items) |buffer| self.backend.release(buffer);
             self.allocations.deinit(self.a);
+            if (self.q8_store) |*store| store.close();
             self.storage.deinit();
             self.* = undefined;
         }
