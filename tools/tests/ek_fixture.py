@@ -53,6 +53,8 @@ def write_run(root, rows, manifest=None):
     (root / "rows.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     if manifest is not None:  # with the run's receipts: engine head, binary, device, prompts and one index line per cell
         (root / "campaign.json").write_text(json.dumps(manifest))
+        if manifest.get("intended_plan") is not None:  # ek_run writes the plan text first, then builds the campaign
+            (root / "plan.txt").write_text(manifest["intended_plan"] + "\n")
         (root / "meta.json").write_text(json.dumps(dict(head=HEAD, binary_sha256="b" * 64, device="0")))
         (root / "prompts.json").write_text(json.dumps(PROMPTS))
         (root / "prompts.sha256").write_text(hashlib.sha256((root / "prompts.json").read_bytes()).hexdigest() + "\n")

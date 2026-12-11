@@ -1,8 +1,10 @@
-"""Engine head provenance, whole-matrix exactness, explicit MISSING evidence and declared conditions."""
+"""Engine head provenance, whole-matrix exactness, explicit MISSING evidence, plan binding and declared conditions."""
 import contextlib
 import copy
+import hashlib
 import io
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -122,14 +124,13 @@ class MissingEvidence(unittest.TestCase):
                  "both endpoints": lambda rs, m: [end(rs.pop(pick(rs, role=role, prompt="admit-16384")))
                                                   for role in ("stream", "stream", "oracle")][-1],
                  "duplicate row": lambda rs, m: end(rs.append(copy.deepcopy(rs[pick(rs, role="resumed")])) or rs[-1]),
-                 "planned comparison": lambda rs, m: "unpaired " + "/".join(map(str, m["comparisons"].pop(
-                     m["comparisons"].index(resumed))["right"])),
+                 "planned comparison": lambda rs, m: m["comparisons"].remove(resumed) or f"comparison {resumed['id']} ",
                  "comparison list": lambda rs, m: m.pop("comparisons") and "expected comparison list",
                  "resumed link": lambda rs, m: rs[pick(rs, role="resumed")].update(resumed_from="json-0") or "changed probe resumed",
                  "resumed offset": lambda rs, m: rs[pick(rs, role="resumed")].update(resume_offset=2) or "changed probe resumed"}
         receipts = {"meta.json": (Path.unlink, "engine head"), "prompts.json": (Path.unlink, "verified prompt file"),
                     "prompts.sha256": (lambda p: p.write_text("0" * 64), "verified prompt file"),
-                    "index.tsv": (lambda p: p.write_text(""), "index receipt c0000")}
+                    "index.tsv": (lambda p: p.write_text(""), "index receipt c0000"), "plan.txt": (Path.unlink, "intended plan")}
         for name, mutate in [*cases.items(), *((n, (c, w)) for n, (c, w) in receipts.items())]:
             with self.subTest(name=name):
                 rs, m = copy.deepcopy(rows), copy.deepcopy(manifest)
@@ -177,6 +178,98 @@ class Conditions(unittest.TestCase):
                  (state("long_recall", m=dict(plan, prompt_tokens={"recall-4096": 2}), p=PROMPTS,
                         rs=[dict(recall, usage=dict(prompt_tokens=2))]), "not_established")]
         self.assertEqual([got for got, _ in cases], [want for _, want in cases])
+
+
+def swap_code_prompt(run):
+    """A different same-length code prompt, with its own digest and the prompt file receipt both updated."""
+    path = run / "prompts.json"
+    doc = json.loads(path.read_text())
+    doc["prompts"]["code-4096"] = dict(ids=[3, 4], sha256=ek_prompts.digest([3, 4]))
+    path.write_text(json.dumps(doc))
+    (run / "prompts.sha256").write_text(hashlib.sha256(path.read_bytes()).hexdigest() + "\n")
+
+
+def planned(manifest, **fields):
+    return next(e for c in manifest["cells"] for e in c["expected"] if all(e.get(k) == v for k, v in fields.items()))
+
+
+class PlanBinding(unittest.TestCase):
+    def test_every_intended_edge_is_required(self):
+        rows, manifest = complete_campaign()
+        specs = manifest["comparisons"]
+        source = next(x for x in specs if x["check"] == "drafted == plain" and x["right"][1] == "json-4096:greedy")
+        resumed = next(x for x in specs if x["check"] == "resumed == fresh" and x["left"] == source["right"])
+        used = {tuple(e) for x in specs if x is not source for e in (x["left"], x["right"])}
+        self.assertTrue({tuple(source["left"]), tuple(source["right"])} <= used)  # both endpoints stay claimed without it
+        oracle = next(x["left"] for x in specs if x["left"] != source["left"] and x["check"] != "resumed == fresh")
+        cases = {"deleted": (source, []), "self-pair": (source, [dict(source, left=source["right"])]),
+                 "wrong oracle": (source, [dict(source, left=oracle)]), "offset": (resumed, [dict(resumed, offset=2)])}
+        self.assertEqual(summary(rows, manifest)["status"], "exact_only")
+        for name, (old, new) in cases.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+                m = copy.deepcopy(manifest)
+                at = m["comparisons"].index(old)
+                m["comparisons"][at:at + 1] = new
+                doc = summary(rows, m)
+                self.assertTrue([x for x in doc["missing_checks"] if x.startswith(f"comparison {old['id']} ")], doc["missing_checks"])
+                self.assertEqual((doc["status"], doc["exact_passed"]), ("incomplete", False))
+                write_run(Path(tmp), rows, m)
+                self.assertEqual(ek_parse.main([tmp, "--scope", "exact"]), 1)
+
+    def test_requests_bind_to_the_verified_prompt_document(self):
+        rows, manifest = complete_campaign()
+        doc = summary(rows, manifest, **{"prompts.json": lambda p: swap_code_prompt(p.parent)})
+        self.assertNotIn("verified prompt file", doc["missing_checks"])  # the prompt receipts verify; the requests do not
+        self.assertTrue([x for x in doc["missing_checks"] if x.startswith("plan binding: ") and "changed expected" in x])
+        self.assertEqual((doc["status"], doc["exact_passed"]), ("incomplete", False))
+        for field, value, where in [("prompt_sha256", "0" * 64, dict(prompt="code-4096")), ("expected_tokens", 7, dict(role="oracle")),
+                                    ("seed", 1, dict(role="oracle", sampler="seeded"))]:
+            with self.subTest(field=field):
+                m = copy.deepcopy(manifest)
+                planned(m, **where)[field] = value
+                doc = summary(rows, m)
+                self.assertTrue([x for x in doc["missing_checks"] if x.startswith("plan binding: ") and "changed expected" in x])
+                self.assertFalse(doc["exact_passed"])
+
+    def test_reference_run_binds_to_its_own_plan_and_prompts(self):
+        rows, manifest = complete_campaign()
+        def tamper(path):
+            m = json.loads(path.read_text())
+            planned(m, role="oracle", sampler="seeded")["seed"] = 1
+            path.write_text(json.dumps(m))
+        for name, change, want in [("intact", None, None), ("campaign.json", tamper, "reference plan binding: "),
+                                   ("plan.txt", Path.unlink, "reference intended plan")]:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as run, tempfile.TemporaryDirectory() as ref:
+                write_run(Path(run), rows, manifest)
+                write_run(Path(ref), rows, manifest)
+                if change:
+                    change(Path(ref) / name)
+                doc = ek_parse.summarise(Path(run), rows, 0, Path(ref))
+                self.assertEqual(doc["exact_passed"], want is None, doc["missing_checks"])
+                self.assertEqual(bool(want) and any(x.startswith(want) for x in doc["missing_checks"]), bool(want))
+
+
+class ToolMargin(unittest.TestCase):
+    def test_threshold_is_finite_and_the_position_recorded(self):
+        rows, manifest = complete_campaign()
+        with tempfile.TemporaryDirectory() as tmp:
+            write_run(Path(tmp), rows, manifest)
+            for bad in ("inf", "nan", "-inf", "1e999", "-0.5", "0.5@-1", f"0.5@{ek_parse.TOOL_TOKENS}", "inf@99999", "x", "0.5@1.5"):
+                with self.subTest(cli=bad):
+                    with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stop:
+                        ek_parse.main([tmp, "--tool-margin", bad, "--scope", "exact"])
+                    self.assertEqual(stop.exception.code, 2)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual([ek_parse.main([tmp, "--tool-margin", ok, "--scope", "exact"]) for ok in ("0", "0.5@47")], [0, 0])
+        tool = [dict(r, top_logprobs=[{"a": -0.5, "b": -0.5}, {"a": -0.5, "b": -1.0}])
+                for r in rows if r["prompt"] == "tool" and r["role"] == "probe"]
+        state = lambda t: ek_parse.conditions({}, None, tool, [], t)["tight_margin_tool_call"]["status"]  # noqa: E731
+        cases = [((math.inf, 99999), "invalid"), ((math.inf, None), "invalid"), ((math.nan, None), "invalid"),
+                 ((-1.0, None), "invalid"), ((0.5, -1), "invalid"), ((0.5, ek_parse.TOOL_TOKENS), "invalid"),
+                 ((True, None), "invalid"), (("0.5", None), "invalid"), ((0.5, 1.0), "invalid"), ((0.5,), "invalid"),
+                 ((0.5, 40), "not_established"), ((0.4, 1), "not_established"), ((0.5, 1), "established"),
+                 ((0, None), "established"), ((0.0, 0), "established")]
+        self.assertEqual([state(t) for t, _ in cases], [want for _, want in cases])
 
 
 if __name__ == "__main__":
