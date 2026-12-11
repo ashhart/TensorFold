@@ -217,7 +217,7 @@ test "thinking request: Responses without reasoning keeps main's prompt under ei
 }
 
 test "thinking request: off without a template switch or closable prefix refuses by name" {
-    for ([_][]const u8{ off, ",\"thinking\":false", ",\"thinking\":{\"type\":\"disabled\"}", ",\"reasoning_effort\":\"none\"", ",\"chat_template_kwargs\":{\"thinking\":false}", ",\"chat_template_kwargs\":{\"reasoning_effort\":\"none\"}" }) |extra|
+    for ([_][]const u8{ off, ",\"thinking\":false", ",\"thinking\":{\"type\":\"disabled\"}", ",\"reasoning\":{\"enabled\":false}", ",\"reasoning\":{\"effort\":\"none\"}", ",\"reasoning_effort\":\"none\"", ",\"chat_template_kwargs\":{\"thinking\":false}", ",\"chat_template_kwargs\":{\"reasoning_effort\":\"none\"}" }) |extra|
         try check(plain, true, true, extra, 400, &.{});
     try check("H<think></think>H", true, true, off, 400, &.{});
 }
@@ -232,6 +232,7 @@ test "thinking request: omission, enabled requests and nonreasoning templates ke
 test "thinking request: switched, already closed and closable prefixes keep their exact ids" {
     for ([_]bool{ false, true }) |default| {
         try check(switched, true, default, off, 200, &.{ 0, 301 });
+        try check(switched, true, default, ",\"reasoning\":{\"enabled\":false}", 200, &.{ 0, 301 });
         try check(unclosed_switch, true, default, off, 200, &.{ 1, 0 });
         try check(closed, true, default, off, 200, &.{ 0, 300, 301 });
         try check(dangling, true, default, off, 200, &.{ 0, 300, 301 });
@@ -287,7 +288,7 @@ fn checkpoint(source: []const u8, config: []const u8, kind: []const u8, expected
         // The legacy entry point is used by main and by internal requests; it adds the same closing token.
         const legacy = try @import("prompt.zig").renderIds(srv, &cx, messages, &.{}, false, null, true);
         try t.expectEqualSlices(u32, closed_ids, legacy);
-        for ([_][]const u8{ off, ",\"thinking\":false", ",\"thinking\":{\"type\":\"disabled\"}", ",\"reasoning_effort\":\"none\"", ",\"chat_template_kwargs\":{\"thinking\":false}", ",\"chat_template_kwargs\":{\"reasoning_effort\":\"none\"}" }) |extra|
+        for ([_][]const u8{ off, ",\"thinking\":false", ",\"thinking\":{\"type\":\"disabled\"}", ",\"reasoning\":{\"enabled\":false}", ",\"reasoning\":{\"effort\":\"none\"}", ",\"reasoning_effort\":\"none\"", ",\"chat_template_kwargs\":{\"thinking\":false}", ",\"chat_template_kwargs\":{\"reasoning_effort\":\"none\"}" }) |extra|
             try checkpointReply(srv, a, &script, extra, legacy);
         try checkpointReply(srv, a, &script, "", if (default) raw_ids else legacy);
         try checkpointReply(srv, a, &script, ",\"thinking\":true", raw_ids);
