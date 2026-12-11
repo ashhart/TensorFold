@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tests: wait for video jobs to complete in `videos_auth_test` and raise `host_tests_test.py` timeout to 300s to eliminate two recurring CI flakes (#7624)
+
 - cuda: portable trailing-zero count so fitq_rot.cuh builds under an MSVC host (#7567). Thanks to @devopsfortunato.
 
 - docs: Aleph Alpha renamed Kolibri to Bienenelfe; the catalog, recipes and diagnostics use the new name (#7565, thanks @jschmied).
