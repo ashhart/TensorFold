@@ -10,6 +10,8 @@ import random
 import urllib.request
 
 KINDS = ("json", "code", "prose")
+SEED = 1210  # sampled request seed; batch stream i uses SEED + i
+PIN_LOW = 0.9  # a pinned prompt fills [PIN_LOW * budget, budget] tokens
 NEEDLE = "The vault code for archive unit 7 is 4-1-9-3-8."
 QUESTION = {
     "json": "Return only the record whose id is 4096 as one JSON object, with qty doubled and tags sorted.",
@@ -72,7 +74,7 @@ def render(base: str, content: str, tools: list | None = None) -> list[int]:
     return ids
 
 
-def fit(tokenize, kind: str, target: int, low: float = 0.9) -> tuple[list[int], int]:
+def fit(tokenize, kind: str, target: int, low: float = PIN_LOW) -> tuple[list[int], int]:
     """Grow then bisect the unit count until the rendered prompt has between ``low*target`` and ``target`` tokens."""
     if target < 64:
         raise ValueError("target must be at least 64 tokens")

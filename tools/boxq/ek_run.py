@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -13,10 +14,34 @@ from ek_campaign import make_manifest
 from ek_diagnostics import ADMISSION, NativeLog, WIRE_MODEL, diagnostic
 
 HERE = Path(__file__).resolve().parent
+FULL_COMMIT = re.compile(r"[0-9a-f]{40}")
+CONTROLLED = ("TENSORFOLD_CUDA_MEMORY_LIMIT_GB", "TENSORFOLD_PREFILL_BUDGET", "TENSORFOLD_PREFILL_SHARE")
 
 
 class Cancelled(Exception):
     pass
+
+
+class Refused(Exception):
+    """A preflight refusal; its message is fixed public text."""
+
+
+def engine_head(source):
+    """Engine commit under test: EK_HEAD, else HEAD of an explicit engine checkout, never the harness folder's."""
+    value = os.environ.get("EK_HEAD", "")
+    if value:
+        if not FULL_COMMIT.fullmatch(value):
+            raise Refused("EK_HEAD must be the engine's full 40-hex commit")
+        return value, "EK_HEAD"
+    if source:
+        try:
+            top, head = subprocess.run(["git", "-C", str(source), "rev-parse", "--show-toplevel", "HEAD"], text=True,
+                                       capture_output=True, check=True, timeout=60).stdout.splitlines()
+            if Path(top).resolve() == Path(source).resolve() and FULL_COMMIT.fullmatch(head):
+                return head, "engine-src"
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    return None, "missing"
 
 
 class Children:
@@ -103,22 +128,7 @@ def run(a, children):
     out.mkdir(parents=True, exist_ok=True)
     if (out / "campaign.json").exists() or (out / "rows.jsonl").exists():
         raise ValueError("use a fresh output directory")
-    (out / "plan.txt").write_text(a.plan_text + "\n")
-    for name in ("rows.jsonl", "servers.tsv", "index.tsv"):
-        (out / name).touch()
-    plan = make_manifest(a.plan_text, ek_prompts.load(a.prompts)) if a.prompts else None
-    if plan is None:
-        plan = dict(schema=2, status="pinning", servers=[], cells=[], intended_plan=a.plan_text)
-    save(out, plan)
-    expert_bytes = sum(p.stat().st_size for p in Path(a.model).glob("moe_L*.tffp6"))
-    meta = dict(head=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=HERE, text=True).strip(),
-                binary_sha256=hashlib.sha256(Path(a.bin).read_bytes()).hexdigest(), expert_bytes=expert_bytes,
-                model=WIRE_MODEL)
-    (out / "meta.json").write_text(json.dumps(meta, indent=1) + "\n")
-    for args in (["nvidia-smi", "-L"], ["nvidia-smi", "--query-gpu=driver_version,memory.total", "--format=csv,noheader"]):
-        hardware = children.capture(args, out / "hardware.txt", append=True)
-        children.wait(hardware)
-        children.stop([hardware])
+    plan = dict(schema=2, status="pinning", servers=[], cells=[], intended_plan=a.plan_text)
     def server_start(server):
         name, par, ctx, drafter = (server[k] for k in ("name", "parallel", "context", "requested_drafter"))
         log = out / f"{name}.log"
@@ -128,12 +138,14 @@ def run(a, children):
             args += ["--parallel", str(par)]
         if drafter == "dflash2":
             args += ["--drafter", a.drafter]
-        env = dict(os.environ)
+        env = {k: v for k, v in os.environ.items() if k not in CONTROLLED}  # only the plan sets the compared knobs
+        env.update(CUDA_VISIBLE_DEVICES=device, CUDA_DEVICE_ORDER="PCI_BUS_ID")  # CUDA index == nvidia-smi index
         for entry in server.get("env", []):
             k, v = entry.split("=", 1)
             env[k] = str((expert_bytes + (7 << 30) - 1) >> 30) if v == "auto" else v
+        server["effective"] = {k: env.get(k) for k in (*CONTROLLED, "CUDA_VISIBLE_DEVICES")}
         p = children.capture(args, log, env=env)
-        sampler = children.start(["python3", "-B", str(HERE / "ek_sample.py"), str(p.pid), str(out / f"{name}.gpu.csv")])
+        sampler = children.start(["python3", "-B", str(HERE / "ek_sample.py"), str(p.pid), str(out / f"{name}.gpu.csv"), device])
         server["status"] = "starting"
         save(out, plan)
         until = time.monotonic() + 1800
@@ -159,6 +171,26 @@ def run(a, children):
         save(out, plan)
         return p, sampler
     try:
+        (out / "plan.txt").write_text(a.plan_text + "\n")
+        for name in ("rows.jsonl", "servers.tsv", "index.tsv"):
+            (out / name).touch()
+        if a.prompts:
+            plan = make_manifest(a.plan_text, ek_prompts.load(a.prompts), a.long)
+        save(out, plan)
+        head, source = engine_head(getattr(a, "engine_src", None))
+        device = os.environ.get("EK_GPU", "0")
+        if not re.fullmatch(r"[0-9]+", device) or os.environ.get("CUDA_VISIBLE_DEVICES", device) != device:
+            raise Refused("EK_GPU must be one nvidia-smi index, equal to CUDA_VISIBLE_DEVICES when that is set")
+        expert_bytes = sum(p.stat().st_size for p in Path(a.model).glob("moe_L*.tffp6"))
+        meta = dict(head=head, head_source=source, binary_sha256=hashlib.sha256(Path(a.bin).read_bytes()).hexdigest(),
+                    expert_bytes=expert_bytes, model=WIRE_MODEL, device=device)
+        (out / "meta.json").write_text(json.dumps(meta, indent=1) + "\n")
+        if head is None:
+            raise Refused("engine head missing: set EK_HEAD to the engine's full commit or pass --engine-src")
+        for args in (["nvidia-smi", "-L"], ["nvidia-smi", "--query-gpu=driver_version,memory.total", "--format=csv,noheader"]):
+            hardware = children.capture(args, out / "hardware.txt", append=True)
+            children.wait(hardware)
+            children.stop([hardware])
         if not a.prompts:
             pin = dict(name="pin", parallel="1", context=4096, requested_drafter="mtp", env=[])
             plan["servers"].append(pin)
@@ -173,7 +205,7 @@ def run(a, children):
             if code:
                 raise ValueError("prompt pinning failed")
             a.prompts = out / "prompts.json"
-            plan = make_manifest(a.plan_text, ek_prompts.load(a.prompts))
+            plan = make_manifest(a.plan_text, ek_prompts.load(a.prompts), a.long)
         elif Path(a.prompts).resolve() != out / "prompts.json":
             shutil.copyfile(a.prompts, out / "prompts.json")
         (out / "prompts.sha256").write_text(hashlib.sha256((out / "prompts.json").read_bytes()).hexdigest() + "\n")
@@ -219,7 +251,7 @@ def run(a, children):
         save(out, plan)
         return 128 + children.cancelled
     except Exception as exc:
-        plan.update(status="failed", error=diagnostic(exc, "campaign inputs"))
+        plan.update(status="failed", error=str(exc) if isinstance(exc, Refused) else diagnostic(exc, "campaign inputs"))
         (out / "summary.json").write_text(json.dumps(dict(status="incomplete", gate_passed=False, reason=plan["error"])) + "\n")
         save(out, plan)
         print(plan["error"])
@@ -237,6 +269,7 @@ def main():
     p.add_argument("--prompts", type=Path)
     p.add_argument("--drafter")
     p.add_argument("--reference")
+    p.add_argument("--engine-src", help="engine checkout --bin was built from; EK_HEAD takes precedence")
     a = p.parse_args()
     children = Children()
     signal.signal(signal.SIGINT, children.interrupt)

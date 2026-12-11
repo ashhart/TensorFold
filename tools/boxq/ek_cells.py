@@ -10,10 +10,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ek_prompts  # noqa: E402
 from ek_stream import read_stream, row_errors
-from ek_campaign import peer_evidence
+from ek_campaign import oracle_requests, peer_evidence
 from ek_diagnostics import WIRE_MODEL, PublicArgumentParser, diagnostic
 
-SEED = 1210
+SEED = ek_prompts.SEED
 SAMPLERS = {"greedy": {"temperature": 0.0}, "seeded": {"temperature": 0.7, "top_p": 0.95, "top_k": 20}}
 
 
@@ -103,7 +103,19 @@ def batch_cell(a, doc: dict) -> list[dict]:
     gen = doc["generate"]
     payloads = [body(a.model, doc["prompts"][n]["ids"], gen, a.sampler, SEED + i, a.draft == "on") for i, n in enumerate(names)]
     cell = {"cell": "batch", "label": a.label, "batch": a.batch, "context": a.context, "sampler": a.sampler, "draft": a.draft}
-    return [row(cell, i, n, got) for i, (n, got) in enumerate(zip(names, together(a.base, payloads)))]
+    return [row({**cell, "seed": SEED + i if a.sampler == "seeded" else None}, i, n, got)
+            for i, (n, got) in enumerate(zip(names, together(a.base, payloads)))]
+
+
+def oracle_cell(a, doc: dict) -> list[dict]:
+    """One plain request at a time: the exact solo oracle of each admission or shifted-seed batch request."""
+    cell, out = {"cell": "oracle", "label": a.label, "batch": a.batch, "context": a.context, "draft": a.draft}, []
+    for i, (name, sampler, seed, tokens) in enumerate(oracle_requests(a.of, a.context, a.seeds, doc)):
+        payload = body(a.model, doc["prompts"][name]["ids"], tokens, sampler, seed, False)
+        payload["cache_salt"] = f"ek-{getattr(a, 'cell_id', a.label)}-oracle-{i}"
+        out.append(row({**cell, "sampler": sampler, "seed": seed, "probe": f"oracle:{i}", "role": "oracle",
+                        "peer_count": 1}, 0, name, request(a.base, payload)))
+    return out
 
 
 def admit_cell(a, doc: dict) -> list[dict]:
@@ -123,7 +135,7 @@ def admit_cell(a, doc: dict) -> list[dict]:
     for t in threads:
         t.join()
     cell = {"cell": "admit", "label": a.label, "batch": 4, "context": a.context, "sampler": "greedy", "draft": a.draft,
-            "admitted_at": admitted}
+            "admitted_at": admitted, "seed": None}
     return [row(cell, i, n, got) for i, (n, got) in enumerate(zip([*names, late_name], results))]
 
 
@@ -145,6 +157,7 @@ def gate_cell(a, doc: dict) -> list[dict]:
             payload["cache_salt"] = f"ek-{getattr(a, 'cell_id', a.label)}-{name}-{sampler}-{i}"
         for i, got in enumerate(together(a.base, payloads)):
             out.append(row({**cell, "sampler": sampler if i == 0 else "greedy", "probe": f"{name}:{sampler}",
+                            "seed": SEED if i == 0 and sampler == "seeded" else None,
                             "role": "probe" if i == 0 else "companion"}, i, names[i], got))
         if name == f"json-{a.context}" and sampler == "greedy":
             first = out[0]
@@ -152,7 +165,7 @@ def gate_cell(a, doc: dict) -> list[dict]:
             payload = body(a.model, resumed, gen - gen // 2, "greedy", SEED, a.draft == "on")
             payload["cache_salt"] = f"ek-{getattr(a, 'cell_id', a.label)}-{first['prompt']}-greedy-0"
             again = request(a.base, payload)
-            out.append(row({**cell, "sampler": "greedy", "resumed_from": first["prompt"], "resume_offset": gen // 2,
+            out.append(row({**cell, "sampler": "greedy", "seed": None, "resumed_from": first["prompt"], "resume_offset": gen // 2,
                             "original_expected_tokens": gen,
                             "source_prompt_sha256": ek_prompts.digest(doc["prompts"][first["prompt"]]["ids"]), "probe": "resumed", "role": "resumed", "peer_count": 1},
                            0, f"resumed-{a.context}", again))
@@ -161,7 +174,7 @@ def gate_cell(a, doc: dict) -> list[dict]:
 
 def main(argv=None) -> int:
     p = PublicArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("mode", choices=("pin", "batch", "admit", "gate"))
+    p.add_argument("mode", choices=("pin", "batch", "admit", "gate", "oracle"))
     p.add_argument("--base", required=True)
     p.add_argument("--model", default=WIRE_MODEL, choices=(WIRE_MODEL,))
     p.add_argument("--prompts")
@@ -172,6 +185,8 @@ def main(argv=None) -> int:
     p.add_argument("--sampler", choices=tuple(SAMPLERS), default="greedy")
     p.add_argument("--draft", choices=("on", "off"), default="off")
     p.add_argument("--label", default="")
+    p.add_argument("--of", choices=("batch", "admit"), default="batch", help="oracle: which requests to repeat alone")
+    p.add_argument("--seeds", type=int, default=1, help="oracle: shifted seeds of the largest batch")
     p.add_argument("--warm", type=float, default=3.0, help="admit: seconds of live decode before the cold prompt")
     p.add_argument("--out", required=True)
     p.add_argument("--cell-id")
@@ -183,7 +198,7 @@ def main(argv=None) -> int:
             return 0
         a.cell_id = a.cell_id or f"{a.label}-{a.mode}-{a.context}-{a.batch}-{a.sampler}-{a.draft}"
         doc = ek_prompts.load(a.prompts)
-        rows = {"batch": batch_cell, "admit": admit_cell, "gate": gate_cell}[a.mode](a, doc)
+        rows = {"batch": batch_cell, "admit": admit_cell, "gate": gate_cell, "oracle": oracle_cell}[a.mode](a, doc)
         for r in rows:
             r["cell_id"] = a.cell_id
             r.setdefault("probe", a.mode)
