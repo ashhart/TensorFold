@@ -9,11 +9,13 @@ const SuffixLookup = @import("proposer.zig").SuffixLookup;
 const Sampling = @import("sampling.zig").Sampling;
 const TwoStage = @import("stage_fake.zig").TwoStage;
 const Event = @import("stage_fake.zig").Event;
+const ModGrammar = @import("preempt_fake.zig").ModGrammar;
+const grammar = @import("grammar.zig");
 
 const gpa = std.testing.allocator;
 const seeded: Sampling = .{ .temperature = 0.8, .seed = 7 };
 
-const Case = struct { prompt: []const u32, max_new: u32 = 40, sampling: ?Sampling = null, drafts: bool = true };
+const Case = struct { prompt: []const u32, max_new: u32 = 40, sampling: ?Sampling = null, drafts: bool = true, grammar: ?usize = null, logprobs: ?u8 = null };
 
 /// Four streams, greedy and seeded, drafting and plain, ending at different rounds.
 const four = [_]Case{
@@ -32,8 +34,10 @@ const Rig = struct {
     cfg: @import("config.zig").Config,
     clock: fake.FixedClock = .{},
     e: Engine = undefined,
-    streams: [8]sm.Stream = undefined,
-    proposers: [8]SuffixLookup = undefined,
+    streams: [12]sm.Stream = undefined,
+    proposers: [12]SuffixLookup = undefined,
+    grammars: [12]ModGrammar = undefined,
+    constraints: [12]grammar.Constraint = undefined,
     made: usize = 0,
 
     fn init(r: *Rig, pair: bool, k: u32, shape: Shape) !void {
@@ -64,7 +68,15 @@ const Rig = struct {
     fn stream(r: *Rig, c: Case) !*sm.Stream {
         const i = r.made;
         r.proposers[i] = try SuffixLookup.init(gpa, .{ .min_match = 4 });
-        r.streams[i] = sm.Stream.init(gpa, .{ .id = "s", .prompt = c.prompt, .max_new = c.max_new, .eos = &.{96}, .sampling = c.sampling, .drafts = c.drafts, .proposer = r.proposers[i].proposer() }) catch |err| {
+        if (c.grammar) |salt| {
+            // a matcher of its own a stream, so a group's walks take the parallel path
+            r.grammars[i] = .{ .salt = salt };
+            var rules = r.grammars[i].constraint().rules;
+            rules.parallel_walk = true;
+            r.constraints[i] = .init(rules, (fake.vocab + 31) / 32, null);
+        }
+        const g = if (c.grammar != null) &r.constraints[i] else null;
+        r.streams[i] = sm.Stream.init(gpa, .{ .id = "s", .prompt = c.prompt, .max_new = c.max_new, .eos = &.{96}, .sampling = c.sampling, .drafts = c.drafts, .proposer = r.proposers[i].proposer(), .grammar = g, .logprobs = c.logprobs }) catch |err| {
             r.proposers[i].deinit();
             return err;
         };
@@ -85,6 +97,9 @@ const Run = struct {
     misorders: usize,
     overlapped: usize,
     most: usize,
+    changed: usize,
+    masked: usize,
+    trees: usize,
 
     fn deinit(x: Run) void {
         for (x.tokens) |t| gpa.free(t);
@@ -94,9 +109,16 @@ const Run = struct {
 };
 
 fn run(pair: bool, k: u32, cases: []const Case) !Run {
+    return runFilled(pair, k, cases, 0);
+}
+
+/// `run` with windows grown to `fill` rows by suffix-match branches (trees; 0: chains only).
+fn runFilled(pair: bool, k: u32, cases: []const Case, fill: u32) !Run {
     var r: Rig = undefined;
     try r.init(pair, k, .whole);
     defer r.deinit();
+    r.cfg.fill_lanes = fill;
+    if (fill > 0) r.t.target.cycle_after = 0; // a reply that repeats, so suffix matches find branches
     for (cases) |c| try r.e.addStream(try r.stream(c));
     try r.finish();
     const tokens = try gpa.alloc([]u32, cases.len);
@@ -109,7 +131,7 @@ fn run(pair: bool, k: u32, cases: []const Case) !Run {
         t.* = try gpa.dupe(u32, s.emitted());
         made += 1;
     }
-    return .{ .tokens = tokens, .log = try r.t.rounds(gpa), .misorders = r.t.misorders, .overlapped = r.t.overlapped, .most = r.t.most };
+    return .{ .tokens = tokens, .log = try r.t.rounds(gpa), .misorders = r.t.misorders, .overlapped = r.t.overlapped, .most = r.t.most, .changed = r.t.changed, .masked = r.t.masked, .trees = r.t.trees };
 }
 
 fn expectTokens(want: Run, got: Run) !void {
@@ -367,4 +389,55 @@ test "stage rounds: a round in flight keeps nothing from the step's arena, which
     }
     try r.finish();
     try std.testing.expectEqual(@as(usize, 0), r.t.misorders);
+}
+
+/// Two groups of six: four with a grammar each (same-place matchers a salt apart), two drafting trees; some logprobs.
+const grammars = blk: {
+    var cs: [12]Case = undefined;
+    for (&cs, 0..) |*c, i| c.* = .{ .prompt = four[i % 4].prompt, .max_new = 24, .sampling = if (i % 2 == 1) .{ .temperature = 0.8, .seed = 7 + i } else null, .drafts = i % 3 == 2 or i % 4 < 2, .grammar = if (i % 3 == 2) null else if (i < 6) i else i + 1, .logprobs = if (i % 4 == 0) 2 else null };
+    break :blk cs;
+};
+
+test "stage rounds: groups walked by the parallel grammar pool keep their masks and rows through completion" {
+    const today = try runFilled(false, 1, &grammars, 9);
+    defer today.deinit();
+    const piped = try runFilled(true, 2, &grammars, 9);
+    defer piped.deinit();
+    try expectTokens(today, piped);
+    try std.testing.expectEqual(@as(usize, 0), piped.misorders);
+    try std.testing.expectEqual(@as(usize, 0), piped.changed); // window bytes at completion as at issue
+    try std.testing.expect(piped.masked > 0 and piped.trees > 0 and piped.overlapped > 0);
+    var flights: Recorder = .{};
+    defer flights.blocks.deinit(gpa);
+    var r: Rig = undefined;
+    try r.init(true, 2, .whole);
+    defer r.deinit();
+    r.cfg.fill_lanes = 9;
+    r.t.target.cycle_after = 0;
+    const Flight = std.meta.Child(@TypeOf(r.e.stage.flights));
+    r.e.stage.flights = try gpa.alloc(Flight, 2);
+    for (r.e.stage.flights) |*fl| fl.* = .{ .arena = .init(flights.allocator()) };
+    for (grammars) |c| try r.e.addStream(try r.stream(c));
+    var rows: usize = 0;
+    while (r.e.activeCount() > 0) {
+        try r.e.step();
+        for (0..r.e.stage.count) |i| {
+            // every slice a round in flight keeps is its flight's (a stream's own state aside)
+            const o = &r.e.stage.flights[(r.e.stage.first + i) % 2].round;
+            const B = std.mem.sliceAsBytes;
+            var kept: std.ArrayList([]const u8) = .empty;
+            defer kept.deinit(gpa);
+            try kept.appendSlice(gpa, &.{ B(o.entries), B(o.plans), B(o.windows), B(o.out) });
+            for (o.plans, o.windows, o.out) |p, w, v| {
+                rows += v.rows.len;
+                try kept.appendSlice(gpa, &.{ B(p.tokens), B(p.forced), B(p.parents orelse &.{}), B(p.masks), B(p.deferred_copy), B(p.graft_recalled) });
+                try kept.appendSlice(gpa, &.{ B(w.tokens), B(w.parents orelse &.{}), B(w.positions), B(w.masks), B(v.sampled), B(v.drafts), B(v.rows) });
+            }
+            for (kept.items) |x| try std.testing.expect(x.len == 0 or flights.owns(x));
+        }
+    }
+    try std.testing.expect(r.e.grammar_workers.pool != null); // the groups' walks took the parallel path
+    try std.testing.expect(rows > 0);
+    try std.testing.expectEqual(@as(usize, 0), r.t.changed);
+    for (today.tokens, r.streams[0..grammars.len]) |w, *x| try std.testing.expectEqualSlices(u32, w, x.emitted());
 }
