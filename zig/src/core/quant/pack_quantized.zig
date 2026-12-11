@@ -1,4 +1,4 @@
-//! compressed-tensors' pack-quantized integer weights: the config's schemes, the stored tensors, their exact BF16 values.
+//! compressed-tensors pack-quantized integer weights: config schemes, stored tensors, their exact BF16 values.
 const std = @import("std");
 const modelopt = @import("../modelopt.zig");
 const bf16_round = @import("bf16_round");
