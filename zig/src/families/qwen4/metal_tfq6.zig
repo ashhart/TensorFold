@@ -51,10 +51,10 @@ fn routedTiles(rows: usize) usize {
 pub fn scratchBytes(rows: usize) usize {
     return routedTiles(rows) * @sizeOf(Tile) + rows * moe.top * @sizeOf(u32);
 }
-/// The block plan's work buffers before M5 and the check's snapshot: zero unless they will be allocated.
-pub fn blockScratch(hidden: usize, inter: usize, rows: usize, tensor_units: bool) !usize {
+/// The block plan's work buffers and the check's snapshot: zero unless they will be allocated.
+pub fn blockScratch(hidden: usize, inter: usize, rows: usize) !usize {
     const on = try blocksEnabled();
-    return plan.switchScratch(hidden, inter, rows, on, on and try checks.enabled(), tensor_units);
+    return plan.switchScratch(hidden, inter, rows, on, on and try checks.enabled());
 }
 
 pub fn hasFirst(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
@@ -92,7 +92,7 @@ pub fn Experts(comptime M: type) type {
         pipes: [names.len]M.Pipeline,
         rows: u32,
         tight_tiles: bool = schedule.default_on,
-        /// The block plan's pipelines and work buffers (quantized rows, their scales, block dots); null on M5 or off.
+        /// The block plan's pipelines and work buffers (quantized rows, their scales, block dots); null when off.
         blocks: ?[block_names.len]M.Pipeline = null,
         work: ?[3]M.Buffer = null,
         block_rows: usize = 0,
@@ -111,10 +111,9 @@ pub fn Experts(comptime M: type) type {
             const device = g.backend.device;
             const on = try blocksEnabled();
             const tight_tiles = try schedule.enabled();
-            // One policy with tfp6Bytes: the block plan with the switch on before M5, its check with both on, any chip.
-            const active = plan.runs(on, device.tensorUnits());
+            // One policy with tfp6Bytes: the block plan with its switch on, its check with both on, on any chip.
             const checking = on and try checks.enabled();
-            const scratch = scratchBytes(rows) + plan.switchScratch(g.c.hidden, g.c.intermediate, rows, on, checking, device.tensorUnits());
+            const scratch = scratchBytes(rows) + plan.switchScratch(g.c.hidden, g.c.intermediate, rows, on, checking);
             if (scratch > budget) return error.Qwen4PathDoesNotFit;
             var remaining = budget - scratch;
             const options = M.CompileOptions.mlx();
@@ -123,13 +122,19 @@ pub fn Experts(comptime M: type) type {
             var blocks: ?[block_names.len]M.Pipeline = null;
             errdefer if (blocks) |made| for (made) |pipe| pipe.deinit();
             if (!device.tensorUnits() or !naxPipes(device, options, pipes[0..4])) {
-                const lib = try M.Library.fromSource(device, if (active) block_source else source, .{ .language = M.types.languageVersion(3, 1) });
+                const lib = try M.Library.fromSource(device, if (on) block_source else source, .{ .language = M.types.languageVersion(3, 1) });
                 defer lib.deinit();
                 try build(device, lib, 0, pipes[0..4], false);
                 errdefer for (pipes[0..4]) |pipe| pipe.deinit();
-                if (active) blocks = try blockPipes(device, lib);
+                if (on) blocks = try blockPipes(device, lib);
             }
             errdefer for (pipes[0..4]) |pipe| pipe.deinit();
+            // M5 built NAX pipelines above; the block plan's own pipelines come from the Metal 3.1 block library.
+            if (on and blocks == null) {
+                const lib = try M.Library.fromSource(device, block_source, .{ .language = M.types.languageVersion(3, 1) });
+                defer lib.deinit();
+                blocks = try blockPipes(device, lib);
+            }
             const route = try M.Library.fromSource(device, if (on) group_source else @import("limits_sources.zig").moe_source, options);
             defer route.deinit();
             try build(device, route, 4, pipes[4..], false);
