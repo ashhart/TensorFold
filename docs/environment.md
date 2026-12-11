@@ -468,8 +468,9 @@ either setting takes the unset default above, like every other setting here.
 These 15 settings are checked with the others when the engine loads. Only `TF_FLASHNEXT_EXL3_FULL_PACK=1` on an EXL3
 pack selects the full-pack loader, its expert pools, its canonical expert-parallel reduction and the separate
 `flashnext_exl3_leaf` kernel image. Unset or `0` keeps the existing loaders, kernel images and launches, and the
-other 14 then change nothing. The full-pack path is experimental; see
-[the recipe](recipes/flash-next-cuda.md#exl3-checkpoints).
+other 14 then select none of the full-pack paths when their values are valid. A malformed value of any of the 15 can
+still refuse a Flash Next startup, as `TF_FLASHNEXT_SHARED_DRAFTS` can on every Flash Next model. The full-pack path
+is experimental; see [the recipe](recipes/flash-next-cuda.md#exl3-checkpoints).
 
 | Variable | Accepted explicit value |
 | --- | --- |
