@@ -236,6 +236,22 @@ test "prefill between: a cancel between chunks ends the visit; a failure or requ
     try withHost(.{ .bound = 64 }, Requeued.body);
 }
 
+test "prefill between: the last decoder cancelled at the first chunk ends the visit before another" {
+    const Body = struct {
+        fn body(host: *LaneHost, rig: *Rig) !void {
+            rig.cancel_call = 0; // during the long prompt's first call: request 1, the only decoder
+            rig.cancel_id = 1;
+            fill.run(host);
+            try std.testing.expectEqual(@as(usize, 1), rig.n);
+            try std.testing.expectEqual(@as(u32, 16), rowsAfterVisit(host));
+            try std.testing.expectEqual(@as(usize, 0), fill.runnable(host));
+            try std.testing.expectEqual(@as(usize, 1), host.filling.items.len); // the long prompt still fills
+            try std.testing.expect(host.filling.items[0].fill_began);
+        }
+    };
+    try withHost(.{ .bound = 64, .budget = 0, .decoders = 1 }, Body.body);
+}
+
 /// Every fill end of the first long prompt, visit after visit to its end, under `setup`.
 fn allEnds(setup: Setup, out: []u32) ![]u32 {
     const Body = struct {

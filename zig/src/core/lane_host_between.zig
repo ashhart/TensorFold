@@ -38,6 +38,7 @@ pub fn visit(h: *LaneHost, at: usize, used: u64) void {
         // the same prompt only: a cancel ends the visit, and a requeued job begins again unbegun
         const i = std.mem.indexOfScalar(*LaneHost.Job, h.filling.items, job) orelse return;
         if (!job.fill_began or !fill.due(h)) return;
+        if (fill.runnable(h) == 0) return; // the cancels just taken may have ended the last decoder
         const rows = fill.longStep(h, i);
         long +|= rows;
         spent +|= rows;
