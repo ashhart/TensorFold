@@ -8,7 +8,7 @@ import re
 import sys
 import ek_prompts
 from ek_stream import row_errors, speculative_counts
-from ek_campaign import coverage, peer_evidence, plan_comparisons
+from ek_campaign import TOOL_TOKENS, coverage, make_manifest, peer_evidence, plan_comparisons
 from ek_diagnostics import WIRE_MODEL, PublicArgumentParser, diagnostic
 from pathlib import Path
 
@@ -117,6 +117,7 @@ def margins(top: list) -> dict:
 
 IDENTITY = ("label", "cell", "batch", "context", "sampler", "draft", "probe", "stream", "prompt", "seed")
 CAP = "TENSORFOLD_CUDA_MEMORY_LIMIT_GB"
+RUNTIME = ("status", "exit_code", "startup_bytes")
 
 
 def cells_from_rows(rows: list[dict]) -> list[dict]:
@@ -180,6 +181,58 @@ def receipts(run: Path) -> tuple:
         return None, None, missing + ["verified prompt file"]
 
 
+def campaign(run: Path | None) -> dict | None:
+    path = run / "campaign.json" if run else None
+    return json.loads(path.read_text()) if path and path.is_file() else None
+
+
+def bind(run: Path, manifest: dict, prompts: dict | None) -> tuple:
+    """(intended comparisons, errors): plan.txt rebuilt with the verified prompts must equal the stored servers, cells,
+    requests (prompt hashes, seeds, lengths, resume links), prompt lengths and every comparison edge."""
+    try:
+        want = make_manifest((run / "plan.txt").read_text().removesuffix("\n"), prompts, manifest.get("long"))
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, StopIteration):
+        return None, ["intended plan (plan.txt rebuilt with the verified prompt file)"]
+    errors = [f"plan binding: changed {k}" for k in ("model", "intended_plan", "prompt_tokens") if manifest.get(k) != want[k]]
+    for part, key in (("servers", "name"), ("cells", "id")):
+        got = manifest.get(part) or []
+        errors += [f"plan binding: {len(got)} {part}, intended {len(want[part])}"] if len(got) != len(want[part]) else []
+        for w, g in zip(want[part], got):
+            changed = [k for k, v in w.items() if k not in RUNTIME and g.get(k) != v]
+            errors += [f"plan binding: {w[key]} changed {', '.join(changed)}"] if changed else []
+    stored, by = manifest.get("comparisons"), collections.defaultdict(list)
+    for x in stored if isinstance(stored, list) else []:
+        by[x.get("id") if isinstance(x, dict) else None].append(x)
+    for w in want["comparisons"]:
+        got = by.pop(w["id"], [])
+        if got != [w]:
+            what = "missing" if not got else "duplicated" if len(got) > 1 else "changed " + ", ".join(
+                k for k in sorted({*w, *got[0]}) if got[0].get(k) != w.get(k))
+            errors.append(f"comparison {w['id']} ({w['check']}): {what}")
+    errors += [f"comparison {k}: not in the intended plan" for k in by]
+    return want["comparisons"], errors + ([] if isinstance(stored, list) else ["expected comparison list"])
+
+
+def margin_setting(value) -> bool:
+    """A finite threshold >= 0 and, when given, a position inside the tool probe's planned tokens."""
+    limit, at = value if isinstance(value, tuple) and len(value) == 2 else (None, None)
+    real = lambda x, kind: isinstance(x, kind) and not isinstance(x, bool)  # noqa: E731
+    return real(limit, (int, float)) and math.isfinite(limit) and limit >= 0 and (
+        at is None or real(at, int) and 0 <= at < TOOL_TOKENS)
+
+
+def parse_margin(text: str) -> tuple:
+    """--tool-margin MAX[@POSITION]; anything else is a typed argument error (exit 2)."""
+    limit, _, at = text.partition("@")
+    try:
+        value = (float(limit), int(at) if at else None)
+    except ValueError:
+        value = None
+    if not margin_setting(value):
+        raise argparse.ArgumentTypeError(f"MAX must be finite and >= 0, POSITION in 0..{TOOL_TOKENS - 1}")
+    return value
+
+
 def conditions(manifest: dict | None, prompts: dict | None, rows: list[dict], measured: list[dict],
                tool_margin: tuple | None) -> dict:
     """Requested conditions, each established only by its own receipt; equal tokens alone establish none."""
@@ -201,11 +254,15 @@ def conditions(manifest: dict | None, prompts: dict | None, rows: list[dict], me
     tools = [margins(r.get("top_logprobs") or [])["gaps"] for r in rows if r.get("prompt") == "tool" and r.get("role") == "probe"]
     if tool_margin is None:
         out["tight_margin_tool_call"] = ("missing", "no lead-selected threshold (ek_parse --tool-margin MAX[@POSITION])")
-    else:
+    elif not margin_setting(tool_margin):
+        out["tight_margin_tool_call"] = ("invalid", f"threshold must be finite and >= 0, position in 0..{TOOL_TOKENS - 1}")
+    else:  # the requested position must be recorded in every tool probe; nothing stands in for an absent margin
         limit, at = tool_margin
-        ok = bool(tools) and all(g and None not in g and (min(g) if at is None else g[at] if 0 <= at < len(g)
-                                                           else math.inf) <= limit for g in tools)
-        out["tight_margin_tool_call"] = (state(ok), f"{len(tools)} tool probes, finite top-two margin <= {limit} at {at}")
+        picked = [(min(g) if at is None else g[at]) if g and None not in g and (at is None or at < len(g)) else None
+                  for g in tools]
+        ok = bool(picked) and None not in picked and all(math.isfinite(v) and v <= limit for v in picked)
+        out["tight_margin_tool_call"] = (state(ok), f"{len(tools)} tool probes, finite top-two margin <= {limit} at {at}, "
+                                         f"recorded in {len(picked) - picked.count(None)}")
     long = m.get("long")
     pinned = ((prompts or {}).get("prompts") or {}).get(f"recall-{long}")
     count = (m.get("prompt_tokens") or {}).get(f"recall-{long}")
@@ -301,27 +358,20 @@ def read_index(path: Path) -> list[dict]:
 def _summarise(run: Path, reference: list[dict] | None, expert_bytes: int | None, reference_run: Path | None = None,
                tool_margin: tuple | None = None) -> dict:
     rows = [json.loads(x) for x in (run / "rows.jsonl").read_text().splitlines() if x.strip()]
-    manifest_path = run / "campaign.json"
-    manifest = json.loads(manifest_path.read_text()) if manifest_path.is_file() else None
+    manifest = campaign(run)
     coverage_errors = coverage(manifest, rows)
     prompts, digest, missing = receipts(run)
-    if reference is not None:
-        _, ref_digest, ref_missing = receipts(reference_run) if reference_run else (None, None, ["run receipts"])
-        missing += ["reference " + x for x in ref_missing]
+    if reference is not None:  # the reference run is bound to its own plan and verified prompts like the current one
+        ref_prompts, ref_digest, ref_missing = receipts(reference_run) if reference_run else (None, None, ["run receipts"])
+        ref_manifest = campaign(reference_run)
+        missing += ["reference " + x for x in ref_missing + (bind(reference_run, ref_manifest, ref_prompts)[1] if ref_manifest else [])]
         if ref_digest != digest:
             coverage_errors.append("reference pinned a different prompt file")
         current = collections.Counter(tuple(r.get(k) for k in IDENTITY) for r in rows)
         supplied = collections.Counter(tuple(r.get(k) for k in IDENTITY) for r in reference)
         if not current or current != supplied or max(supplied.values()) > 1:
             coverage_errors.append("required reference coverage is empty, duplicated or differs")
-        reference_cells = {}
-        for r in reference:
-            coverage_errors.extend("reference: " + e for e in row_errors(r))
-            if r.get("model") != WIRE_MODEL:
-                coverage_errors.append("reference: missing or changed model")
-            reference_cells.setdefault(r.get("cell_id") or cell_key(r), []).append(r)
-        for rs in reference_cells.values():
-            coverage_errors.extend("reference: " + e for e in peer_evidence(rs)[0])
+        coverage_errors.extend("reference: " + e for e in coverage(ref_manifest, reference))
     groups: dict = {}
     for r in rows:
         groups.setdefault(r.get("cell_id") or cell_key(r), []).append(r)
@@ -367,12 +417,10 @@ def _summarise(run: Path, reference: list[dict] | None, expert_bytes: int | None
         servers.append({**ix, "startup": startup, "events": log_facts(data), **mem, "memory_split": split,
                         "expert_residency": "1.0 by construction on main (every shard uploaded, cuda_tfq6_pack.zig:131)"})
     plan_cells = (manifest or {}).get("cells") or cells_from_rows(rows)
-    specs = manifest.get("comparisons") if manifest else plan_comparisons(plan_cells)
-    if not isinstance(specs, list):
-        missing.append("expected comparison list")
-        specs = []
-    if len({x.get("id") for x in specs}) != len(specs):
-        coverage_errors.append("duplicate expected comparison id")
+    specs, errors = bind(run, manifest, prompts) if manifest else (plan_comparisons(plan_cells), [])
+    missing += errors  # the intended edges are evaluated even when the stored list lost or changed one
+    if specs is None:
+        specs = manifest["comparisons"] if isinstance(manifest.get("comparisons"), list) else []
     checks = gate(rows, specs, prompts, reference)
     claimed = {tuple(x[k]) for x in specs for k in ("left", "right") if x.get(k)}
     missing += ["unpaired " + "/".join(map(str, key)) for key in ((c["id"], e["probe"], e["stream"]) for c in plan_cells
@@ -408,15 +456,14 @@ def main(argv=None) -> int:
     p.add_argument("--reference", type=Path, help="rows.jsonl of the pinned reference run")
     p.add_argument("--expert-bytes", type=int)
     p.add_argument("--output", type=Path)
-    p.add_argument("--tool-margin", help="lead-selected tight-margin threshold for the tool probe: MAX[@POSITION]")
+    p.add_argument("--tool-margin", type=parse_margin,
+                   help="lead-selected tight-margin threshold for the tool probe: MAX[@POSITION]")
     p.add_argument("--scope", choices=("full", "exact"), default="full",
                    help="exit 0 on full qualification (default), or on token equality alone")
     a = p.parse_args(argv)
     try:
-        limit, _, at = (a.tool_margin or "").partition("@")
-        margin = (float(limit), int(at) if at else None) if a.tool_margin else None
         ref = [json.loads(x) for x in a.reference.read_text().splitlines() if x.strip()] if a.reference else None
-        doc = summarise(a.run, ref, a.expert_bytes, a.reference.parent if a.reference else None, margin)
+        doc = summarise(a.run, ref, a.expert_bytes, a.reference.parent if a.reference else None, a.tool_margin)
         (a.output or a.run / "summary.json").write_text(json.dumps(doc, indent=1) + "\n")
     except Exception as exc:  # noqa: BLE001 - the CLI must not expose operator inputs
         print(diagnostic(exc, "summary input/output"), file=sys.stderr)

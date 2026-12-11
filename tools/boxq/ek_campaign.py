@@ -9,6 +9,7 @@ from ek_diagnostics import WIRE_MODEL
 AXES = {"solo-draft": "drafted == plain", "batched-plain": "solo == batched", "batched-draft": "drafted batched == plain",
         "budget-plain": "prefill pacing changed == default", "roomy-plain": "auto lanes == one lane",
         "capped-plain": "less free memory == more"}
+TOOL_TOKENS = 48  # the designated tool-call probe's planned length
 
 
 def oracle_requests(of, ctx, seeds, doc):
@@ -38,7 +39,7 @@ def probes(cell, doc):
             for i in range(batch):
                 prompt = name if i == 0 else f"{ek_prompts.KINDS[i % 3]}-{ctx}"
                 add(f"{name}:{sampler}", i, prompt, sampler if i == 0 else "greedy",
-                    "probe" if i == 0 else "companion", 48 if name == "tool" and i == 0 else gen,
+                    "probe" if i == 0 else "companion", TOOL_TOKENS if name == "tool" and i == 0 else gen,
                     seed if i == 0 and sampler == "seeded" else None)
         add("resumed", 0, f"resumed-{ctx}", "greedy", "resumed", gen - gen // 2,
             resumed_from=f"json-{ctx}", resume_offset=gen // 2, original_expected_tokens=gen)
@@ -109,7 +110,7 @@ def make_manifest(plan, doc, long=None):
             cells.append(c)
     if len({s["name"] for s in servers}) != len(servers):
         raise ValueError("duplicate server name")
-    return dict(schema=2, status="running", model=WIRE_MODEL, servers=servers, cells=cells, long=long,
+    return dict(schema=2, status="running", model=WIRE_MODEL, servers=servers, cells=cells, long=long, intended_plan=plan,
                 prompt_tokens={n: len(p["ids"]) for n, p in doc["prompts"].items()}, comparisons=plan_comparisons(cells))
 
 
