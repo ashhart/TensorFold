@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4: the replay-frames state is kept apart from served state, with tests that default construction is unchanged (first piece of the opt-in replay frames experiment).
+
 - tp ranks: every byte after the key proof crosses the bootstrap, fate and plan links in sealed records, and an incomplete gather reports its reason (#3101).
 
 
