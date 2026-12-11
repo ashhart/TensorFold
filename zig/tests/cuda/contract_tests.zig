@@ -363,15 +363,6 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer exl3_finish.destroy();
     const exl3_grouped = try @import("contract_exl3_grouped.zig").Group.create(a, gpu, s, mods[5], &kernels);
     defer exl3_grouped.destroy();
-    var sum_mod = try cuda.Module.load(gpu.d, cuda.kernels.attn_train);
-    defer sum_mod.unload();
-    const sum_parts = try sum_mod.function("tf_sum_parts");
-    var item_tests: [4]@import("contract_exl3_items.zig").Items = undefined;
-    for (&item_tests, 0..) |*t, i| {
-        t.* = .{ .rig = .{ .gpu = gpu, .s = s }, .mod = exl3_grouped.mod, .sum_parts = sum_parts, .down = i % 2 == 1, .short = i >= 2 };
-        try kernels.append(a, t.kernel());
-    }
-    defer for (&item_tests) |*t| t.deinit();
     const nvfp4_facts = try @import("contract_nvfp4_tile.zig").Group.create(a, gpu, s, sms, try cuda.grouped.Router.resolve(mods[6]), &kernels);
     defer nvfp4_facts.destroy();
     var round_mod = try cuda.Module.load(gpu.d, kk.tree_round);
