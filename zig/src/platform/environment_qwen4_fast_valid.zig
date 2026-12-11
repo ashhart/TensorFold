@@ -1,4 +1,4 @@
-//! Valid-value rows for the Qwen4 exact-1 switches, kept outside environment_valid_cases.zig.
+//! Valid-value rows for the Qwen4 exact-1 switches and TF_WO_SPLIT, kept outside environment_valid_cases.zig.
 pub fn cases(comptime Case: type) []const Case {
     return &.{
         .{ .name = "TF_QWEN4_DFLASH_SHARED_2", .raw = "0", .n = 0 },
@@ -13,5 +13,7 @@ pub fn cases(comptime Case: type) []const Case {
         .{ .name = "TF_QWEN4_Q8_BACKBONE", .raw = "1", .n = 1 },
         .{ .name = "TF_QWEN4_TFP6_TIGHT_TILES", .raw = "0", .n = 0 },
         .{ .name = "TF_QWEN4_TFP6_TIGHT_TILES", .raw = "1", .n = 1 },
+        .{ .name = "TF_WO_SPLIT", .raw = "0", .n = 0 },
+        .{ .name = "TF_WO_SPLIT", .raw = "1", .n = 1 },
     };
 }

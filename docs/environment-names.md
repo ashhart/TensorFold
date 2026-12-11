@@ -1082,6 +1082,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_VULKAN_BF16_ADD_FIX` | tool, test | other |
 | `TF_VULKAN_FINITE_LOGITS_SG` | tool, test | other |
 | `TF_WORDS_DUMP` | release, tool, test | logs-content |
+| `TF_WO_SPLIT` | release, tool, test | other |
 | `TF_X3_COPY_CAP` | release, tool, test | other |
 | `TF_XPU_ASR_LAZY_LOAD` | tool, test | other |
 | `TF_XPU_FAST_PREFILL` | tool, test | other |

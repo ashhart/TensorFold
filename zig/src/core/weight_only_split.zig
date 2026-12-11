@@ -1,0 +1,88 @@
+//! The split one-to-eight-row projection's launch: each thread one (column, 64-group) partial, a group sum in order.
+const std = @import("std");
+const wo = @import("weight_only.zig");
+
+/// Rows the split kernel takes in one launch; wider calls keep the production tile kernel.
+pub const max_rows = 8;
+/// Threadgroup partials the kernel declares (column sets x columns per thread x rows x groups), in floats.
+pub const partial_floats = 4096;
+/// Threadgroups a launch aims for before it trades columns per thread or threads for more groups.
+const target_groups = 320;
+
+/// The kernel's constant block after TfWeightOnly (buffer 6).
+pub const Meta = extern struct { cpt: c_int, groups: c_int, reserved0: c_int = 0, reserved1: c_int = 0 };
+
+pub const Plan = struct { threads: usize, meta: Meta, grid: usize };
+
+/// TF_WO_SPLIT: 1 routes one-to-eight-row bf16/mlx4/mlx8 group-64 projections through the split kernel.
+pub fn enabled() !bool {
+    return @import("sys").environment.read(bool, "TF_WO_SPLIT", false);
+}
+
+/// Column sets in a threadgroup: one per `groups` threads, or one striding every group past the threads.
+fn sets(threads: usize, groups: usize) usize {
+    return threads / @min(groups, threads);
+}
+
+fn grid(n: usize, threads: usize, groups: usize, cpt: usize) usize {
+    const per = sets(threads, groups) * cpt;
+    return (n + per - 1) / per;
+}
+
+fn fits(threads: usize, groups: usize, cpt: usize, rows: usize) bool {
+    return sets(threads, groups) * cpt * rows * groups <= partial_floats;
+}
+
+/// The launch for `p`, or null when the production kernel keeps it (shape, format or alignment).
+pub fn plan(p: wo.Params, x: wo.Range, w: wo.Range) ?Plan {
+    if (p.rows < 1 or p.rows > max_rows or p.group != 64 or @mod(p.k, 64) != 0) return null;
+    switch (p.format) {
+        .bf16, .mlx4, .mlx8 => {},
+        else => return null,
+    }
+    if (x.address % 16 != 0 or w.address % 16 != 0) return null;
+    const rows: usize = @intCast(p.rows);
+    const n: usize = @intCast(p.n);
+    const groups: usize = @intCast(@divExact(p.k, 64));
+    var threads: usize = 256;
+    var cpt: usize = 4;
+    while (cpt > 1 and (!fits(threads, groups, cpt, rows) or grid(n, threads, groups, cpt) < target_groups)) cpt /= 2;
+    // Halving past one column set a threadgroup only serializes its groups: it adds no threadgroups.
+    while (threads > 32 and threads / 2 >= groups and (!fits(threads, groups, cpt, rows) or grid(n, threads, groups, cpt) < target_groups)) threads /= 2;
+    if (!fits(threads, groups, cpt, rows)) return null;
+    return .{ .threads = threads, .meta = .{ .cpt = @intCast(cpt), .groups = @intCast(groups) }, .grid = grid(n, threads, groups, cpt) };
+}
+
+const t = std.testing;
+const aligned: wo.Range = .{ .address = 4096, .len = 1 << 30 };
+
+fn params(rows: c_int, n: c_int, k: c_int, format: wo.Format) wo.Params {
+    return .{ .rows = rows, .n = n, .k = k, .format = format, .group = 64, .scale_kind = .bf16 };
+}
+
+test "weight-only split plan: small outputs get many threadgroups, partials fit, every column covered" {
+    for ([_]c_int{ 1, 2, 4, 8 }) |rows| {
+        for ([_][2]c_int{ .{ 4, 8192 }, .{ 256, 8192 }, .{ 8192, 256 }, .{ 32, 2048 }, .{ 1, 2048 }, .{ 8192, 2048 }, .{ 248320, 2048 } }) |nk| {
+            const pl = plan(params(rows, nk[0], nk[1], .mlx8), aligned, aligned).?;
+            const groups: usize = @intCast(@divExact(nk[1], 64));
+            const cpt: usize = @intCast(pl.meta.cpt);
+            try t.expect(pl.threads <= 256 and fits(pl.threads, groups, cpt, @intCast(rows)));
+            try t.expect(pl.grid * sets(pl.threads, groups) * cpt >= @as(usize, @intCast(nk[0])));
+        }
+    }
+    try t.expect(plan(params(1, 256, 8192, .mlx8), aligned, aligned).?.grid >= 128);
+    // Group counts that are no power of two and columns longer than a threadgroup stride their groups.
+    try t.expect(plan(params(8, 5120, 192, .mlx8), aligned, aligned) != null);
+    try t.expect(plan(params(1, 4, 20480, .mlx4), aligned, aligned) != null);
+}
+
+test "weight-only split plan: other formats, groups, widths and misaligned inputs keep the production kernel" {
+    try t.expect(plan(params(9, 64, 2048, .mlx8), aligned, aligned) == null);
+    try t.expect(plan(params(1, 64, 2048, .fp8), aligned, aligned) == null);
+    try t.expect(plan(params(1, 64, 2000, .mlx8), aligned, aligned) == null);
+    try t.expect(plan(params(8, 64, 64 * 1024, .mlx8), aligned, aligned) == null);
+    var g32 = params(1, 64, 2048, .mlx4);
+    g32.group = 32;
+    try t.expect(plan(g32, aligned, aligned) == null);
+    try t.expect(plan(params(1, 64, 2048, .bf16), .{ .address = 4098, .len = 1 << 20 }, aligned) == null);
+}
