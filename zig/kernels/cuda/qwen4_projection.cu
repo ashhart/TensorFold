@@ -98,6 +98,12 @@ extern "C" __global__ void __launch_bounds__(256) tf_qwen4_hcn_upmix_k256_raw(
     qwen4_hcn_upmix_run<1>(x, weights, scales, biases, normed, mixed, mlx8);
 }
 
+// A pass's projection copied into its columns of the packed rows, one block row a pass row: out[row][col + i] = y[row][i].
+extern "C" __global__ void tf_qwen4_pack_columns(const unsigned short* y, unsigned short* out, int n, int width, int col) {
+    const int i = int(blockIdx.x * blockDim.x + threadIdx.x);
+    if (i < n) out[(TF_INDEX)blockIdx.y * (TF_INDEX)width + (TF_INDEX)(col + i)] = y[(TF_INDEX)blockIdx.y * (TF_INDEX)n + (TF_INDEX)i];
+}
+
 #include "qwen4_projection_fast_math.cuh"
 #include "qwen4_projection_fast.cuh"
 #include "qwen4_projection_argmax.cuh"
