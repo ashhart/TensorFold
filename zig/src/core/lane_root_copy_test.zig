@@ -29,6 +29,7 @@ const Box = struct {
     ids: [80]u32 = undefined,
     used: usize = 0,
     adaptive: ?api.Stats.Adaptive = null,
+    replay: @FieldType(api.Stats, "replay") = null,
 
     fn event(ptr: *anyopaque, _: api.Id, ev: *const api.Event) void {
         const b: *Box = @ptrCast(@alignCast(ptr));
@@ -41,6 +42,7 @@ const Box = struct {
             },
             .finished => |f| {
                 b.adaptive = f.stats.adaptive;
+                b.replay = f.stats.replay;
                 b.done = f.reason;
             },
             else => {},
@@ -149,5 +151,43 @@ test "root copy: the worker reports lane experiments only when TF_EDIT_CACHE is 
         // the default reply carries no adaptive block; without a prompt cache the edit cache reads as off
         const want: ?api.Stats.Adaptive = if (edit_cache) .{} else null;
         try std.testing.expectEqualDeep(want, box.adaptive);
+    }
+}
+
+test "root copy: prior output saves rounds and a stale continuation cannot change a greedy or seeded stream" {
+    var cfg = try lanes.Config.init(a, .{ .exact_width = 16, .batch_rows = 32, .hidden_rows = true }, 16, 15);
+    defer cfg.deinit(a);
+    var target = lanes.fake.Fake{ .gpa = a };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(a, &cfg, target.backend(), clock.clock());
+    defer core.deinit();
+    var host = api.LaneHost.init(a, std.testing.io, &core, .{ .lanes = 2 });
+    try host.start();
+    defer host.stop();
+    var id: u64 = 0;
+    for ([_]?lanes.Sampling{ null, .{ .seed = 52, .temperature = 0.7, .top_k = 0, .top_p = 0.95 } }) |sampling| {
+        var req = api.Request{ .prompt = &.{ 11, 8, 3, 1 }, .max_tokens = 32, .sampling = sampling, .drafts = false };
+        var reference = Box{};
+        id += 1;
+        try host.engine().submit(@intCast(id), &req, .{ .ctx = &reference, .event = Box.event });
+        try reference.wait();
+        // each one-position edit of the earlier answer keeps the reference reply, and some edit is proposed and refused
+        var caught = false;
+        for (0..33) |edit| {
+            var prior: [32]u32 = reference.ids[0..32].*;
+            if (edit < 32) prior[edit] = (prior[edit] + 1) % 97;
+            req.drafts = true;
+            req.draft_token_ids = &prior;
+            var result = Box{};
+            id += 1;
+            try host.engine().submit(@intCast(id), &req, .{ .ctx = &result, .event = Box.event });
+            try result.wait();
+            try std.testing.expectEqualSlices(u32, reference.ids[0..32], result.ids[0..result.used]);
+            const counts = result.replay orelse return error.NoReplay;
+            if (edit == 32) try std.testing.expect(counts.kept > 1 and counts.checked == counts.kept);
+            caught = caught or counts.checked > counts.kept;
+        }
+        try std.testing.expect(caught);
     }
 }
