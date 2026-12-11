@@ -19,9 +19,30 @@ fn depth(_: c.Shape) usize {
 }
 
 const why = "a lane's dims 32 apart, the 32-lane xor tree, then the heads";
+const why_wmma = "16-wide bf16 WMMA k-steps in fp32, then relu and sum over the 4 heads";
 const rule = "a dot that is NaN adds 0 (relu by fmaxf); an infinite q reaches the blocks whose key carries its sign";
 
-pub fn spec(k: kit.Kind) c.Spec {
+pub const Mode = enum { fp32, wmma_bf16 };
+
+pub fn spec(k: kit.Kind, mode: Mode) c.Spec {
+    if (mode == .wmma_bf16) {
+        return .{
+            .name = "hip tf_fn_idx_scores_wmma_bf16 (bf16 q and keys)",
+            .accum = .f32,
+            .depth = depth,
+            .ops = 2,
+            .out = .f32,
+            .nan = .{ .stated = rule },
+            .tiles = .{ .{ .size = 64, .min = 1 }, .{ .size = 64, .min = 1 }, .{} },
+            // exercises both small-row WMMA (<=16 rows) and prefill 64x64 WMMA (>16 rows) plus tails
+            .served = &.{
+                .{ .rows = 64, .n = 8192, .k = dims },
+                .{ .rows = 19, .n = 2051, .k = dims },
+                .{ .rows = 8, .n = 32768, .k = dims },
+            },
+            .sums = .{ .f16 = 0, .bf16 = 0, .why = why_wmma, .exact = false },
+        };
+    }
     return .{
         .name = if (k == .bf16) "hip tf_fn_idx_scores (bf16 keys)" else "hip tf_fn_idx_scores (fp16 keys)",
         .accum = .f32,
@@ -45,10 +66,13 @@ pub const Fault = enum {
     none,
     one_head_short,
 
-    fn name(f: Fault) ?[]const u8 {
+    fn name(f: Fault, mode: Mode) ?[]const u8 {
         return switch (f) {
             .none => null,
-            .one_head_short => "control: tf_fn_idx_scores leaves out each row's last head",
+            .one_head_short => if (mode == .wmma_bf16)
+                "control: tf_fn_idx_scores_wmma_bf16 leaves out each row's last head"
+            else
+                "control: tf_fn_idx_scores leaves out each row's last head",
         };
     }
 };
@@ -58,6 +82,7 @@ pub const IdxScores = struct {
     rig: rig_.Rig,
     l: *const hip.Launcher,
     k: kit.Kind,
+    mode: Mode,
     fault: Fault,
     arena: std.heap.ArenaAllocator,
     shape: c.Shape = undefined,
@@ -67,7 +92,12 @@ pub const IdxScores = struct {
     out: u64 = 0,
 
     pub fn init(a: std.mem.Allocator, rt: *const hip.Runtime, s: hip.Stream, l: *const hip.Launcher, f: Fault) IdxScores {
-        return .{ .rig = .{ .a = a, .r = rt, .s = s }, .l = l, .k = kit.act(), .fault = f, .arena = .init(a) };
+        return initMode(a, rt, s, l, .fp32, f);
+    }
+
+    pub fn initMode(a: std.mem.Allocator, rt: *const hip.Runtime, s: hip.Stream, l: *const hip.Launcher, m: Mode, f: Fault) IdxScores {
+        const k: kit.Kind = if (m == .wmma_bf16) .bf16 else kit.act();
+        return .{ .rig = .{ .a = a, .r = rt, .s = s }, .l = l, .k = k, .mode = m, .fault = f, .arena = .init(a) };
     }
 
     pub fn deinit(self: *IdxScores) void {
@@ -77,8 +107,8 @@ pub const IdxScores = struct {
 
     /// The control keeps the spec under its own name and must go red at gate 3 (shapes).
     pub fn kernel(self: *IdxScores) g.Kernel {
-        var s = spec(self.k);
-        const control = self.fault.name();
+        var s = spec(self.k, self.mode);
+        const control = self.fault.name(self.mode);
         if (control) |name| s.name = name;
         return .{ .spec = s, .ctx = self, .vt = &vt, .control = if (control != null) .shapes else null };
     }
@@ -96,8 +126,14 @@ pub const IdxScores = struct {
         const rng = prng.random();
         const stress = fill == .stress;
         self.q = try a.alloc(f32, shape.rows * heads * dims);
-        for (self.q) |*x| {
-            x.* = if (stress) @floatFromInt(rng.intRangeAtMost(i32, -3, 3)) else @floatCast(rng.float(f64) * 2 - 1);
+        if (self.mode == .wmma_bf16 and !stress) {
+            // Serving q comes from tf_qk_rope with kind=bf16, so each float is an exact BF16 value.
+            const qv, _ = try kit.values(a, rng, .bf16, self.q.len, -1, 1);
+            for (self.q, qv) |*dst, src| dst.* = @floatCast(src);
+        } else {
+            for (self.q) |*x| {
+                x.* = if (stress) @floatFromInt(rng.intRangeAtMost(i32, -3, 3)) else @floatCast(rng.float(f64) * 2 - 1);
+            }
         }
         self.keys, const kb = try kit.values(a, rng, self.k, shape.n * dims, -1, 1);
         if (stress) for (self.keys, 0..) |*x, i| {
@@ -105,10 +141,15 @@ pub const IdxScores = struct {
             kit.put(self.k, kb, i, x.*);
         };
         if (fill == .nonfinite) self.q[heads * dims] = std.math.inf(f32); // row 1, head 0, dim 0
+        const q_upload = if (self.mode == .wmma_bf16 and self.fault == .one_head_short) blk: {
+            const qf = try a.dupe(f32, self.q);
+            for (0..shape.rows) |r| @memset(qf[(r * heads + (heads - 1)) * dims ..][0..dims], 0);
+            break :blk qf;
+        } else self.q;
         const complete = try a.alloc(i32, shape.rows);
         @memset(complete, @intCast(shape.n));
         self.dev = .{
-            try self.rig.input(std.mem.sliceAsBytes(self.q)),
+            try self.rig.input(std.mem.sliceAsBytes(q_upload)),
             try self.rig.input(kb),
             try self.rig.input(std.mem.sliceAsBytes(complete)),
         };
@@ -119,21 +160,38 @@ pub const IdxScores = struct {
     pub fn run(self: *IdxScores) !void {
         const s = self.shape;
         const d = self.dev;
-        const run_heads: c_int = if (self.fault == .one_head_short) heads - 1 else heads;
-        try self.l.fn_idx_scores(
-            @ptrFromInt(d[0]),
-            @ptrFromInt(d[1]),
-            @ptrFromInt(d[2]),
-            @ptrFromInt(self.out),
-            @backingInt(self.k),
-            @intCast(s.rows),
-            run_heads,
-            dims,
-            @intCast(s.n),
-            @intCast(s.n),
-            top,
-            self.rig.s.handle,
-        );
+        if (self.mode == .wmma_bf16) {
+            try self.l.fn_idx_scores_bf16(
+                @ptrFromInt(d[0]),
+                @ptrFromInt(d[1]),
+                @ptrFromInt(d[2]),
+                @ptrFromInt(self.out),
+                @backingInt(self.k),
+                @intCast(s.rows),
+                heads,
+                dims,
+                @intCast(s.n),
+                @intCast(s.n),
+                top,
+                self.rig.s.handle,
+            );
+        } else {
+            const run_heads: c_int = if (self.fault == .one_head_short) heads - 1 else heads;
+            try self.l.fn_idx_scores(
+                @ptrFromInt(d[0]),
+                @ptrFromInt(d[1]),
+                @ptrFromInt(d[2]),
+                @ptrFromInt(self.out),
+                @backingInt(self.k),
+                @intCast(s.rows),
+                run_heads,
+                dims,
+                @intCast(s.n),
+                @intCast(s.n),
+                top,
+                self.rig.s.handle,
+            );
+        }
         try self.rig.s.synchronize();
     }
 

@@ -529,7 +529,7 @@ fn attend(
         if (sparse_rows) {
             const nb: usize = if (graphed) staged.?.bound else @intCast(complete[n - 1]);
             const scores = try o.arena.of(f32, n * nb);
-            try o.l.fn_idx_scores(
+            try o.l.fn_idx_scores_bf16(
                 @ptrFromInt(iq + r0 * d.index_heads * di * 4),
                 @ptrFromInt(kv.pooled),
                 @ptrFromInt(dev_complete),

@@ -125,8 +125,39 @@ __device__ int fn_scan(int v, int* waves, int* total) {
     return x - v + (wave > 0 ? waves[wave - 1] : 0);
 }
 
-// Keys a select thread holds in registers (a row's blocks in contiguous runs): wider rows take the global path.
-constexpr int kSelectHeld = 32;
+// Keys a select thread holds in registers (a row's blocks in contiguous runs): covers up to 65,536 blocks (256K).
+constexpr int kSelectHeld = 64;
+
+// Parallel 256-bin suffix scan over per-wave histograms `whist` to select the next radix byte of the top-k cut.
+__device__ __forceinline__ void fn_suffix_cut(int (*whist)[256], int* hist, unsigned* cut_s, int* need_s,
+                                              unsigned& prefix, int& need, int shift) {
+    const int t = threadIdx.x, lane = t & 31, wave = t >> 5;
+    int c = 0, x = 0;
+    if (t < 256) {
+#pragma unroll 4
+        for (int w = 0; w < kSelectWaves; ++w) c += whist[w][255 - t];  // t's rank from the top bin down
+        x = c;
+#pragma unroll
+        for (int off = 1; off < 32; off <<= 1) {
+            const int y = __shfl_up(x, off, 32);
+            if (lane >= off) x += y;
+        }
+        if (lane == 31) hist[wave] = x;  // the 8 waves' totals
+    }
+    __syncthreads();
+    if (t < 256) {
+        int before = 0;
+        for (int w = 0; w < wave; ++w) before += hist[w];
+        const int incl = x + before, above = incl - c;  // blocks in bins above bin 255 - t, and with it
+        if (incl >= need && above < need) {
+            *cut_s = prefix | (static_cast<unsigned>(255 - t) << shift);
+            *need_s = need - above;
+        }
+    }
+    __syncthreads();
+    prefix = *cut_s;
+    need = *need_s;
+}
 
 // tf_fn_idx_select's held-key cut: per pass a wave histogram, suffix-scanned over 256 bins; same cut as serial.
 __device__ __forceinline__ void fn_cut_held(const unsigned (&k)[kSelectHeld], int held, int top, int (*whist)[256],
@@ -142,32 +173,7 @@ __device__ __forceinline__ void fn_cut_held(const unsigned (&k)[kSelectHeld], in
         for (int i = 0; i < kSelectHeld; ++i)
             if (i < held && (k[i] & mask) == prefix) atomicAdd(&whist[wave][(k[i] >> shift) & 255u], 1);
         __syncthreads();
-        // bins on threads 0..255: the bin's count, then the count of bins above it (a suffix scan over 8 waves)
-        int c = 0, x = 0;
-        if (t < 256) {
-#pragma unroll 4
-            for (int w = 0; w < kSelectWaves; ++w) c += whist[w][255 - t];  // t's rank from the top bin down
-            x = c;
-#pragma unroll
-            for (int off = 1; off < 32; off <<= 1) {
-                const int y = __shfl_up(x, off, 32);
-                if (lane >= off) x += y;
-            }
-            if (lane == 31) hist[wave] = x;  // the 8 waves' totals
-        }
-        __syncthreads();
-        if (t < 256) {
-            int before = 0;
-            for (int w = 0; w < wave; ++w) before += hist[w];
-            const int incl = x + before, above = incl - c;  // blocks in bins above bin 255 - t, and with it
-            if (incl >= need && above < need) {
-                *cut_s = prefix | (static_cast<unsigned>(255 - t) << shift);
-                *need_s = need - above;
-            }
-        }
-        __syncthreads();
-        prefix = *cut_s;
-        need = *need_s;
+        fn_suffix_cut(whist, hist, cut_s, need_s, prefix, need, shift);
         mask |= 255u << shift;
     }
 }
@@ -181,7 +187,7 @@ tf_fn_idx_select(const float* scores, long long stride, const int* complete, con
     __shared__ int whist[kSelectWaves][256];
     __shared__ unsigned cut_s;
     __shared__ int need_s;
-    const int r = blockIdx.x, t = threadIdx.x;
+    const int r = blockIdx.x, t = threadIdx.x, lane = t & 31, wave = t >> 5;
     const int nb = complete[r], end = ends[r];
     if (nb <= top) {
         if (t == 0) {
@@ -197,29 +203,46 @@ tf_fn_idx_select(const float* scores, long long stride, const int* complete, con
     int need = top;
     unsigned k[kSelectHeld];
     const bool held = chunk <= kSelectHeld;
+    const bool sc_aligned = (reinterpret_cast<unsigned long long>(sc) & 15ull) == 0;
     if (held) {
+        const bool vec4_ok = sc_aligned && ((lo & 3) == 0);
 #pragma unroll
-        for (int i = 0; i < kSelectHeld; ++i) k[i] = lo + i < hi ? fn_order(sc[lo + i]) : 0u;
+        for (int g = 0; g < kSelectHeld / 4; ++g) {
+            const int p = lo + g * 4;
+            if (vec4_ok && p + 4 <= hi) {
+                const float4 v = *reinterpret_cast<const float4*>(sc + p);
+                k[g * 4 + 0] = fn_order(v.x);
+                k[g * 4 + 1] = fn_order(v.y);
+                k[g * 4 + 2] = fn_order(v.z);
+                k[g * 4 + 3] = fn_order(v.w);
+            } else {
+                k[g * 4 + 0] = p + 0 < hi ? fn_order(sc[p + 0]) : 0u;
+                k[g * 4 + 1] = p + 1 < hi ? fn_order(sc[p + 1]) : 0u;
+                k[g * 4 + 2] = p + 2 < hi ? fn_order(sc[p + 2]) : 0u;
+                k[g * 4 + 3] = p + 3 < hi ? fn_order(sc[p + 3]) : 0u;
+            }
+        }
         fn_cut_held(k, hi - lo, top, whist, hist, &cut_s, &need_s, prefix, need);
     } else {
         unsigned mask = 0;
+        const int nb4 = sc_aligned ? (nb & ~3) : 0;
         for (int shift = 24; shift >= 0; shift -= 8) {
-            for (int i = t; i < 256; i += kSelectThreads) hist[i] = 0;
+            for (int i = lane; i < 256; i += 32) whist[wave][i] = 0;
             __syncthreads();
-            for (int b = t; b < nb; b += kSelectThreads) {
+            for (int b = t * 4; b < nb4; b += kSelectThreads * 4) {
+                const float4 v = *reinterpret_cast<const float4*>(sc + b);
+                const unsigned k0 = fn_order(v.x), k1 = fn_order(v.y), k2 = fn_order(v.z), k3 = fn_order(v.w);
+                if ((k0 & mask) == prefix) atomicAdd(&whist[wave][(k0 >> shift) & 255u], 1);
+                if ((k1 & mask) == prefix) atomicAdd(&whist[wave][(k1 >> shift) & 255u], 1);
+                if ((k2 & mask) == prefix) atomicAdd(&whist[wave][(k2 >> shift) & 255u], 1);
+                if ((k3 & mask) == prefix) atomicAdd(&whist[wave][(k3 >> shift) & 255u], 1);
+            }
+            for (int b = nb4 + t; b < nb; b += kSelectThreads) {
                 const unsigned kb = fn_order(sc[b]);
-                if ((kb & mask) == prefix) atomicAdd(&hist[(kb >> shift) & 255u], 1);
+                if ((kb & mask) == prefix) atomicAdd(&whist[wave][(kb >> shift) & 255u], 1);
             }
             __syncthreads();
-            if (t == 0) {
-                int above = 0, bin = 255;
-                while (above + hist[bin] < need) above += hist[bin--];
-                cut_s = prefix | (static_cast<unsigned>(bin) << shift);
-                need_s = need - above;
-            }
-            __syncthreads();
-            prefix = cut_s;
-            need = need_s;
+            fn_suffix_cut(whist, hist, &cut_s, &need_s, prefix, need, shift);
             mask |= 255u << shift;
         }
     }

@@ -382,6 +382,7 @@ pub const Launcher = struct {
         const fnx_mod = l.mods[@backingInt(kernels.Group.flashnext)];
         l.fnx = try flashnext.Fns.load(fnx_mod);
         l.fnx_tree = try flashnext_tree.Fns.load(fnx_mod);
+        l.fnx_tree.has_wmma = chip.matrix != .none and choices.products.matrix != .off;
         return l;
     }
 
@@ -466,6 +467,7 @@ pub const Launcher = struct {
     pub const fn_idx_pool = flashnext.idxPool;
     pub const fn_idx_pool_at = flashnext.idxPoolAt;
     pub const fn_idx_scores = flashnext.idxScores;
+    pub const fn_idx_scores_bf16 = flashnext_tree.idxScoresBf16;
     pub const fn_idx_select = flashnext.idxSelect;
     pub const fn_sparse_attention = flashnext.sparseAttention;
     pub const fn_sparse_attention_scalar = flashnext.sparseAttentionScalar;
@@ -473,6 +475,7 @@ pub const Launcher = struct {
     pub const fn_ple_conv_tree = flashnext_tree.pleConvTree;
     pub const fn_idx_pool_tree = flashnext_tree.idxPoolTree;
     pub const fn_idx_scores_tree = flashnext_tree.idxScoresTree;
+    pub const fn_idx_scores_tree_bf16 = flashnext_tree.idxScoresTreeBf16;
     pub const fn_sparse_attention_tree = flashnext_tree.sparseAttentionTree;
     pub const fn_conv_split_tree = flashnext_tree.convSplitTree;
     pub const fn_gdn_tree = flashnext_tree.gdnTree;
