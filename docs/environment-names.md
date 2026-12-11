@@ -918,6 +918,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN4_CUDA_EXL3` | release, tool, test | other |
 | `TF_QWEN4_PROFILE` | release, tool, test | logs |
 | `TF_QWEN4_EXPERT_BLOCKS` | release, tool, test | other |
+| `TF_QWEN4_TFP6_TIGHT_TILES` | release, tool, test | other |
 | `TF_QWEN4_EXPERT_BLOCKS_CHECK` | release, tool, test | logs |
 | `TF_X_PROBE_CACHE` | release, tool, test | writes, loads |
 | `TF_X_PROBE_CACHE_DIR` | release, tool, test | writes, loads |

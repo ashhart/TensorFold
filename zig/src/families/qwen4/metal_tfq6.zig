@@ -11,6 +11,7 @@ const source = runtime.source;
 const block_source = runtime.block_source;
 const group_source = runtime.group_source;
 const checks = @import("metal_tfq6_check.zig");
+const schedule = @import("metal_tfq6_schedule.zig");
 const block_names = [_][]const u8{ "tfq6_block_quant", "tfq6_block_dot", "tfq6_block_gate_up", "tfq6_block_down" };
 const block_threads = [block_names.len]usize{ 32, 128, 32, 32 };
 const Blocks = extern struct { rows: u32, top: u32, experts: u32, shared: u32, hidden: u32, inter: u32, stage: u32 = 0, tiles: u32 = 0 };
@@ -89,7 +90,8 @@ pub fn Experts(comptime M: type) type {
         slots: M.Buffer,
         layers: []Layer,
         pipes: [names.len]M.Pipeline,
-        rows: usize,
+        rows: u32,
+        tight_tiles: bool = schedule.default_on,
         /// The block plan's pipelines and work buffers (quantized rows, their scales, block dots); null on M5 or off.
         blocks: ?[block_names.len]M.Pipeline = null,
         work: ?[3]M.Buffer = null,
@@ -108,6 +110,7 @@ pub fn Experts(comptime M: type) type {
                 return problem.reject("TFP6 expert launch geometry");
             const device = g.backend.device;
             const on = try blocksEnabled();
+            const tight_tiles = try schedule.enabled();
             // One policy with tfp6Bytes: the block plan with the switch on before M5, its check with both on, any chip.
             const active = plan.runs(on, device.tensorUnits());
             const checking = on and try checks.enabled();
@@ -163,7 +166,7 @@ pub fn Experts(comptime M: type) type {
                 errdefer xsc.deinit();
                 work = .{ xq, xsc, try g.backend.allocate(sizes[2]) };
             }
-            return .{ .a = a, .io = io, .tiles = tiles, .slots = slots, .layers = layers, .pipes = pipes, .rows = rows, .blocks = blocks, .work = work, .block_rows = few, .route_group = route_group, .check = check };
+            return .{ .a = a, .io = io, .tiles = tiles, .slots = slots, .layers = layers, .pipes = pipes, .rows = @intCast(rows), .tight_tiles = tight_tiles and !on, .blocks = blocks, .work = work, .block_rows = few, .route_group = route_group, .check = check };
         }
 
         /// The block plan's pipelines from the Metal 3.1 library; a chip below a kernel's threadgroup is refused.
@@ -225,6 +228,7 @@ pub fn Experts(comptime M: type) type {
         }
 
         fn projects(self: *const Self, enc: M.ComputeEncoder, layer: Layer, tile_count: usize, rows: usize, top: usize, hidden: usize, inter: usize, x: anytype, acts: anytype, out: anytype) void {
+            const groups = schedule.gridTiles(tile_count, rows, top, self.tight_tiles);
             const gate: Params = .{ .rows = @intCast(rows), .top_k = @intCast(top), .n = @intCast(inter), .k = @intCast(hidden), .orig_n = @intCast(inter), .orig_k = @intCast(hidden) };
             const down: Params = .{ .rows = gate.rows, .top_k = gate.top_k, .n = gate.k, .k = gate.n, .orig_n = gate.orig_k, .orig_k = gate.orig_n };
 
@@ -237,7 +241,7 @@ pub fn Experts(comptime M: type) type {
             enc.setBuffer(self.slots, 0, 9);
             bind(enc, acts, 10);
             enc.setBytes(std.mem.asBytes(&gate), 11);
-            enc.dispatchGroups(.{ .width = tile_count, .height = inter / 128 }, .{ .width = 256 });
+            enc.dispatchGroups(.{ .width = groups, .height = inter / 128 }, .{ .width = 256 });
             enc.barrier();
 
             enc.setPipeline(self.pipes[3]);
@@ -248,7 +252,7 @@ pub fn Experts(comptime M: type) type {
             enc.setBuffer(self.slots, 0, 8);
             bind(enc, out, 9);
             enc.setBytes(std.mem.asBytes(&down), 10);
-            enc.dispatchGroups(.{ .width = tile_count, .height = hidden / 128 }, .{ .width = 256 });
+            enc.dispatchGroups(.{ .width = groups, .height = hidden / 128 }, .{ .width = 256 });
             enc.barrier();
         }
 
