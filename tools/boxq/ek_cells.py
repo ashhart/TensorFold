@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ek_prompts  # noqa: E402
 from ek_stream import read_stream, row_errors
 from ek_campaign import peer_evidence
-from ek_diagnostics import WIRE_MODEL, diagnostic
+from ek_diagnostics import WIRE_MODEL, PublicArgumentParser, diagnostic
 
 SEED = 1210
 SAMPLERS = {"greedy": {"temperature": 0.0}, "seeded": {"temperature": 0.7, "top_p": 0.95, "top_k": 20}}
@@ -160,7 +160,7 @@ def gate_cell(a, doc: dict) -> list[dict]:
 
 
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = PublicArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("mode", choices=("pin", "batch", "admit", "gate"))
     p.add_argument("--base", required=True)
     p.add_argument("--model", default=WIRE_MODEL, choices=(WIRE_MODEL,))
@@ -176,19 +176,23 @@ def main(argv=None) -> int:
     p.add_argument("--out", required=True)
     p.add_argument("--cell-id")
     a = p.parse_args(argv)
-    if a.mode == "pin":
-        doc = ek_prompts.pin(a.base, [int(c) for c in a.contexts.split(",")], a.generate)
-        Path(a.out).write_text(json.dumps(doc) + "\n")
-        return 0
-    a.cell_id = a.cell_id or f"{a.label}-{a.mode}-{a.context}-{a.batch}-{a.sampler}-{a.draft}"
-    doc = ek_prompts.load(a.prompts)
-    rows = {"batch": batch_cell, "admit": admit_cell, "gate": gate_cell}[a.mode](a, doc)
-    for r in rows:
-        r["cell_id"] = a.cell_id
-        r.setdefault("probe", a.mode)
-        r.setdefault("role", "stream")
-    write(a.out, rows)
-    return 0 if rows and all(not row_errors(r) for r in rows) and not peer_evidence(rows)[0] else 1
+    try:
+        if a.mode == "pin":
+            doc = ek_prompts.pin(a.base, [int(c) for c in a.contexts.split(",")], a.generate)
+            Path(a.out).write_text(json.dumps(doc) + "\n")
+            return 0
+        a.cell_id = a.cell_id or f"{a.label}-{a.mode}-{a.context}-{a.batch}-{a.sampler}-{a.draft}"
+        doc = ek_prompts.load(a.prompts)
+        rows = {"batch": batch_cell, "admit": admit_cell, "gate": gate_cell}[a.mode](a, doc)
+        for r in rows:
+            r["cell_id"] = a.cell_id
+            r.setdefault("probe", a.mode)
+            r.setdefault("role", "stream")
+        write(a.out, rows)
+        return 0 if rows and all(not row_errors(r) for r in rows) and not peer_evidence(rows)[0] else 1
+    except Exception as exc:  # noqa: BLE001 - the CLI must not expose operator inputs
+        print(diagnostic(exc, "cell input/output"), file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

@@ -6,11 +6,15 @@ BIN=$ROOT/zig-out/native/bin/tensorfold-native; MODEL=""; OUT=""; PROMPTS=""; RE
 BATCHES=1,4,8,16,32; CONTEXTS=4096,32768,65536,131072; LONG=""; CAP=""; PORT=${EK_PORT:-18610}
 while [ $# -gt 0 ]; do
   case $1 in
+    --model|--out|--bin|--batches|--contexts|--prompts|--reference|--drafter|--long|--cap-gib)
+      [ $# -ge 2 ] || { echo "ek_matrix: option requires a value" >&2; exit 2; };;
+  esac
+  case $1 in
     --model) MODEL=$2; shift 2;; --out) OUT=$2; shift 2;; --bin) BIN=$2; shift 2;;
     --batches) BATCHES=$2; shift 2;; --contexts) CONTEXTS=$2; shift 2;; --prompts) PROMPTS=$2; shift 2;;
     --reference) REF=$2; shift 2;; --drafter) DRAFTER=$2; shift 2;; --long) LONG=$2; shift 2;;
     --cap-gib) CAP=$2; shift 2;; --plan) PLAN=1; shift;;
-    *) echo "ek_matrix: unknown argument $1" >&2; exit 2;;
+    *) echo "ek_matrix: unknown argument" >&2; exit 2;;
   esac
 done
 [ -n "$MODEL" ] && [ -n "$OUT" ] || { echo "ek_matrix: --model and --out are required" >&2; exit 2; }
@@ -52,7 +56,7 @@ plan() {
 
 if [ $PLAN = 1 ]; then plan; exit 0; fi
 command -v nvidia-smi > /dev/null || { echo "ek_matrix: nvidia-smi not found (CUDA boxes only)" >&2; exit 2; }
-[ -x "$BIN" ] || { echo "ek_matrix: no server binary at $BIN" >&2; exit 2; }
+[ -x "$BIN" ] || { echo "ek_matrix: server binary unavailable" >&2; exit 2; }
 ARGS=(--model "$MODEL" --bin "$BIN" --out "$OUT" --plan-text "$(plan)"
       --contexts "$CONTEXTS" --long "$LONG" --port "$PORT")
 [ -n "$PROMPTS" ] && ARGS+=(--prompts "$PROMPTS")
