@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1: default-off `TF_DSV41_DRAFT_TEMP_ADAPT` scales DSpark proposal temperature by a per-stream confidence EMA; the target still verifies with the request's own sampling (#7467). Thanks to @micachi.
+
 - Tools: `tools/quality_receipt` compares a reference arm with an opt-in arm (KL, top-1 agreement, tool-call margins, long-context recall) for opt-ins that are not bit-exact (part 1 of 3).
 
 - DeepSeek-V4.1 EXL3 on Metal: use larger dense/shared prefill batches while keeping the vocabulary head and exact routed expert calls capped at 16 rows (#7561). Thanks to @EugeneClaw.
