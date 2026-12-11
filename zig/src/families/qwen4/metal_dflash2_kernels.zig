@@ -25,6 +25,7 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
         inverse: B.Buffer,
         result: B.Buffer,
         scores: B.Buffer,
+        rope_table: hk.rope_table.DeviceTable(B) = .{},
         quant: if (Q != void) ?Q else void = if (Q != void) null else {},
         pub fn load(a: std.mem.Allocator, b: *B) !*Self {
             const k = try a.create(Self);
@@ -56,6 +57,7 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
         pub fn deinit(k: *Self) void {
             k.b.drain() catch {};
             if (comptime Q != void) if (k.quant) |*q| q.deinit();
+            k.rope_table.deinit(k.b);
             k.b.release(k.scores);
             k.b.release(k.result);
             k.b.release(k.inverse);
@@ -115,12 +117,13 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
             if (heads == 0 or dim == 0 or dim % 2 != 0 or dim > 512 or x.width != @as(usize, heads) * dim or positions.len != x.rows or positions.len > 128 or !std.math.isFinite(theta) or theta <= 0) return error.DraftOperatorShape;
             var pos: [128]i32 = undefined;
             for (pos[0..positions.len], positions) |*p, value| p.* = std.math.cast(i32, value) orelse return error.DraftOperatorShape;
-            var inv: [256]f32 = undefined;
-            for (inv[0 .. dim / 2], 0..) |*v, i| v.* = hk.inverse(theta, dim, i);
+            const words = try hk.rope_table.build(k.a, positions, dim, theta);
+            defer k.a.free(words);
+            const table = try k.rope_table.write(k.b, words);
             const e = try k.encoder(2);
             bind(e, x, 0);
             e.setBytes(std.mem.sliceAsBytes(pos[0..positions.len]), 1);
-            e.setBytes(std.mem.sliceAsBytes(inv[0 .. dim / 2]), 2);
+            e.setBuffer(table, 0, 2);
             e.setValue(source.Rope{ .rows = @intCast(x.rows), .heads = heads, .dim = dim }, 3);
             bind(e, y, 4);
             dispatch(e, x.rows * heads * (dim / 2));
