@@ -15,6 +15,7 @@ const Collective = flash.collective.Collective;
 const vocab = prompt.vocabulary;
 
 const engine = @import("flashnext_exl3_tpe_engine.zig");
+const gate = @import("flashnext_exl3_tpe_gate.zig");
 const cap_default = engine.cap_default;
 const out_rows = engine.out_rows;
 const promote = engine.promote;
@@ -110,8 +111,8 @@ pub fn tfMode(gpu: Gpu, rank: usize, world: usize, port: u16, dir: []const u8, g
         std.debug.print(" {d:3}  {d:9} ({d:6.3})  {d:9} ({d:6.3})  {d:.4}  {d}{s}\n", .{ pos, top1(x), margin(x), top1(y), margin(y), row_d, row_bits, if (same) "" else "  TOP-1 DIFFERS" });
     }
     std.debug.print("RESULT tp=2 vs tp=1 logits: top-1 equal {d}/{d}; bf16 bit-equal {d}/{d} ({d:.3}%); max |d| {d:.4}, mean |d| {e:.3}\n", .{ top_eq, n, bits, n * vocab, 100 * @as(f64, @floatFromInt(bits)) / @as(f64, @floatFromInt(n * vocab)), dmax, dsum / @as(f64, @floatFromInt(n * vocab)) });
-    try check.expect(top_eq == n, "tp=2 top-1 differs from tp=1", .{});
-    check.pass("tp=2 teacher-forced top-1 equals tp=1 at all {d} positions", .{n});
+    try check.expect(gate.exact(ref, logits), "tp=2 logits differ from tp=1 in {d} of {d} bf16 values (top-1 equal {d}/{d})", .{ logits.len - bits, logits.len, top_eq, n });
+    check.pass("tp=2 teacher-forced logits equal tp=1 bit for bit: {d} bf16 values at {d} positions", .{ logits.len, n });
     printPool(g, "after tf");
 }
 
