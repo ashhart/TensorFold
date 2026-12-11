@@ -137,7 +137,7 @@ When API authentication is enabled, `/health` returns only status.
 
 ## Prompt prefill share, budget and admission policy
 
-The native server reads four environment variables when it opens its lane host, and `serve` checks them before it loads the model.
+The native server reads five environment variables when it opens its lane host, and `serve` checks them before it loads the model.
 All are optional. Set them before starting the server.
 `TENSORFOLD_PREFILL_SHARE` takes a number from 0.01 to 1.
 The default is 1, and empty text gives the default. `serve` refuses any other value at start, naming the variable.
@@ -166,6 +166,14 @@ That delays the decoding streams' next round.
 Lowering it gives those streams their next round sooner.
 That costs more passes to finish the prompts.
 With the default 0 no cap applies: short prompts run as one burst beside decoders, bounded at a lane's worth of newly begun prompts while other work waits.
+
+`TENSORFOLD_PREFILL_BETWEEN` takes a whole number of prompt rows from 0 to 4,294,967,295. The default is 0, which is off, and empty text gives 0. `serve` refuses a negative number, a fractional form, a value above the range or any other text at start. The server reads it once, when it opens its lane host.
+It is for engines that cut their own prompt chunks and ignore the host's row limit (Qwen4 on CUDA cuts at 16 rows). Off, a long prompt runs one chunk per pass while streams decode, so a 16,384-row prompt waits about 1,024 decode rounds for its first token.
+Set to N, a pass may run more chunks of the same long prompt while a stream is ready to decode, each only if a whole chunk of the engine's declared step still fits within N rows of that prompt. The first chunk always runs, so N below one chunk gives one chunk. Rows restored from a kept state count toward N on the prompt's first call.
+The engine still makes every cut: a chunk can be shorter than the step at a request cut, a cache mark or the prompt's end, and the host passes the same row limit as with 0. `TENSORFOLD_PREFILL_BUDGET` still applies: another chunk runs only if a whole chunk also fits in what is left of the pass's budget after any short prompts.
+A pass stops after one chunk when no stream can decode, when `TENSORFOLD_PREFILL_SHARE` leaves decode time owed, when the prompt finishes, fails, is cancelled or goes back to the queue, or when the engine reports no progress. Requests admitted between chunks wait for the next pass, a long prompt with fewer rows left included. Each chunk counts as one turn for the eight-turn wait that lets a passed-over prompt go first.
+N bounds only these extra chunks, not all prompt work between two decode rounds: short prompts run before them as described above. When a cap is set and a long prompt has waited eight turns, its one step goes first and the pass ends after the short prompts, as with 0. `TENSORFOLD_PREFILL_POLICY=fcfs` does not use this setting.
+Larger N lengthens each decode pause in exchange for fewer rounds before the new prompt's first token. Token equality with the setting on is shown only by host tests with a test engine; no GPU result is recorded yet and no model family is qualified.
 
 `TENSORFOLD_PREFILL_POLICY` takes `fcfs`.
 Unset or empty keeps the default order described above. `serve` refuses any other text at start.
