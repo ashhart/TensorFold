@@ -3,6 +3,7 @@ const std = @import("std");
 pub const kimi_tiktoken = @import("tiktoken.zig");
 pub const unicode = @import("unicode.zig");
 const steps = @import("steps.zig");
+const mask_spans = @import("mask_spans.zig");
 const regex = @import("regex.zig");
 const models = @import("model.zig");
 pub const qwen2_slow = @import("qwen2_slow.zig");
@@ -274,18 +275,23 @@ pub const Tokenizer = struct {
             return;
         };
         var zero: usize = if (pre) |p| p.zero else if (first) unicode.decodeAt(text, 0).len else 0;
-        const normalized = if (pre) |p| p.text else if (t.normalizer) |*n| try n.apply(ctx, text, &zero) else text;
+        var mapped_spans = spans;
+        const can_map = if (t.normalizer) |*n| mask_spans.mapsSpans(n) else true;
+        const exact_offsets = if (t.normalizer) |*n| n.preservesBytes() else true;
+        const normalized = if (added and spans.len > 0 and !exact_offsets and can_map) blk: {
+            zero = if (first) unicode.decodeAt(text, 0).len else 0;
+            break :blk try mask_spans.apply(&t.normalizer.?, ctx, text, &zero, &mapped_spans);
+        } else if (pre) |p| p.text else if (t.normalizer) |*n| try n.apply(ctx, text, &zero) else text;
         const whole = [_]Segment{.{ .start = 0, .end = normalized.len, .id = null }};
         // A normalized match in a mixed gap requires exact byte offsets; otherwise refuse it.
-        const exact_offsets = if (t.normalizer) |*n| n.preservesBytes() else true;
-        if (added and spans.len > 0 and !exact_offsets and t.normalized.next(normalized, 0) != null)
+        if (added and spans.len > 0 and !can_map and t.normalized.next(normalized, 0) != null)
             return error.UnsafeNormalizedAddedTokenMask;
         const segs: []const Segment = if (!added)
             &whole
         else if (spans.len == 0)
             try t.splitAdded(ctx, &t.normalized, normalized)
-        else if (exact_offsets)
-            try t.splitAddedMasked(ctx, &t.normalized, normalized, spans, null)
+        else if (can_map)
+            try t.splitAddedMasked(ctx, &t.normalized, normalized, mapped_spans, null)
         else
             &whole;
         for (segs) |seg| {
