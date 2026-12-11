@@ -19,11 +19,6 @@ pub fn decode8(packed_row: []const u8, head_bias: []const u8, out: []f16) !void 
 }
 
 /// Decode a little-endian FP16 scale and a ring of K-bit symbols for any K in 1..8.
-///
-/// Stream bits [i*K, (i+1)*K) are the low K bits of position i's 16-bit trellis state; the
-/// state's upper bits are the symbols of the preceding positions, K bits each, tail-biting
-/// (mod dim). This is the exl3_ngram_trellis format written by exllamav3's util/convert_ngram.py
-/// for every supported quantization width, not just K = 8.
 pub fn decodeK(packed_row: []const u8, head_bias: []const u8, out: []f16, k: u8) !void {
     const dim = out.len;
     if (dim == 0 or k == 0 or k > 8) return error.BadExl3NgramRow;
