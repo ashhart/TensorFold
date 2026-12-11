@@ -6,4 +6,5 @@ test {
     _ = @import("tests/qwen4/hc_ops_launch_test.zig");
     _ = @import("tests/qwen4/attention_launch_test.zig");
     _ = @import("tests/qwen4/gdn_launch_test.zig");
+    _ = @import("tests/qwen4/tfq5_experts_launch_test.zig");
 }
