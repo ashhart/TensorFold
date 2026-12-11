@@ -561,7 +561,8 @@ fn sparseWith(
         parts,
     }) |x| try a.add(x);
     const wide = sparseBucket(heads, kv_heads);
-    if (kernel == .auto and (cache_kind == 1 or cache_kind == 2) and @rem(dims, 8) == 0) {
+    const aligned = ((ad(q) | ad(k) | ad(v) | ad(parts_o)) & 15) == 0;
+    if (kernel == .auto and (cache_kind == 1 or cache_kind == 2) and dims > 0 and @rem(dims, 8) == 0 and aligned) {
         var c: Args = .{};
         inline for (.{
             ad(q),
@@ -581,7 +582,8 @@ fn sparseWith(
             parts,
         }) |x| try c.add(x);
         const kind: usize = @intCast(cache_kind - 1);
-        try l.go(l.fnx.sparse_lanes[wide][kind], dim(kv_heads, rows, parts), dim(256, 1, 1), 0, s, &c);
+        const block_threads: u32 = if (wide == 2) 128 else 64;
+        try l.go(l.fnx.sparse_lanes[wide][kind], dim(kv_heads, rows, parts), dim(block_threads, 1, 1), 0, s, &c);
     } else try l.go(l.fnx.sparse_parts[wide], dim(kv_heads, rows, parts), dim(256, 1, 1), 0, s, &a);
     var b: Args = .{};
     inline for (.{ ad(parts_o), ad(parts_ms), ad(out), heads, dims, parts }) |x| try b.add(x);

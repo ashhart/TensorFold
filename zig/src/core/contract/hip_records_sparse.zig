@@ -4,15 +4,15 @@ const hip_records = @import("hip_records.zig");
 const Record = hip_records.Record;
 
 /// Flash Next's lanes sparse attention for `group` query heads a kv head (`early` VGPRs: gfx1030, gfx1100).
-fn sparseLanes(comptime group: []const u8, comptime kind: []const u8, comptime early: u32, comptime late: u32, comptime sgpr: [4]u32, comptime lds: u32) Record {
+fn sparseLanes(comptime group: []const u8, comptime kind: []const u8, comptime threads: u32, comptime early: u32, comptime late: u32, comptime sgpr: [4]u32, comptime lds: u32) Record {
     const symbol = "tf_fn_sparse_lanes" ++ group ++ "_" ++ kind;
     return .{
-        .launch = .{ .name = "flashnext " ++ symbol, .symbol = symbol, .image = "flashnext", .threads = 256 },
+        .launch = .{ .name = "flashnext " ++ symbol, .symbol = symbol, .image = "flashnext", .threads = threads },
         .usage = .{
-            .{ .vgprs = early, .sgprs = sgpr[0], .lds = lds, .private = 0, .bound = 256, .wave = 32 },
-            .{ .vgprs = early, .sgprs = sgpr[1], .lds = lds, .private = 0, .bound = 256, .wave = 32 },
-            .{ .vgprs = late, .sgprs = sgpr[2], .lds = lds, .private = 0, .bound = 256, .wave = 32 },
-            .{ .vgprs = late, .sgprs = sgpr[3], .lds = lds, .private = 0, .bound = 256, .wave = 32 },
+            .{ .vgprs = early, .sgprs = sgpr[0], .lds = lds, .private = 0, .bound = threads, .wave = 32 },
+            .{ .vgprs = early, .sgprs = sgpr[1], .lds = lds, .private = 0, .bound = threads, .wave = 32 },
+            .{ .vgprs = late, .sgprs = sgpr[2], .lds = lds, .private = 0, .bound = threads, .wave = 32 },
+            .{ .vgprs = late, .sgprs = sgpr[3], .lds = lds, .private = 0, .bound = threads, .wave = 32 },
         },
     };
 }
@@ -32,10 +32,10 @@ pub const records = [_]Record{
             .{ .vgprs = 23, .sgprs = 40, .lds = 16384, .private = 0, .bound = 256, .wave = 32 },
         },
     },
-    sparseLanes("8", "f16", 59, 57, .{ 55, 55, 57, 59 }, 26560),
-    sparseLanes("8", "bf16", 59, 57, .{ 55, 55, 57, 59 }, 26560),
-    sparseLanes("12", "f16", 73, 71, .{ 57, 57, 59, 61 }, 31264),
-    sparseLanes("12", "bf16", 88, 87, .{ 57, 57, 59, 61 }, 31264),
+    sparseLanes("8", "f16", 64, 152, 152, .{ 60, 60, 59, 60 }, 5728),
+    sparseLanes("8", "bf16", 64, 152, 152, .{ 60, 60, 59, 60 }, 5728),
+    sparseLanes("12", "f16", 128, 114, 114, .{ 51, 51, 51, 56 }, 6288),
+    sparseLanes("12", "bf16", 128, 116, 116, .{ 51, 51, 51, 56 }, 6288),
 };
 
 test "tf_fn_idx_scores and tf_fn_sparse_lanes8 carry Gate 5 records fitting every served RDNA chip" {
