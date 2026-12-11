@@ -14,7 +14,7 @@ pub const Experts = x3.Experts;
 pub const ExpertDescriptor = x3.ExpertDescriptor;
 pub const format = x3.format;
 
-/// Bytes required for the 5-bucket indirect MoE dispatch plan (`TfMoePlan` in `exl3_fast_moe.metal`).
+/// Bytes required for the 6-bucket indirect MoE dispatch plan (`TfMoePlan` in `exl3_fast_moe.metal`).
 pub const moe_plan_bytes: usize = 18560;
 /// Maximum slot rows supported by `tf_exl3_fast_moe_plan`.
 pub const moe_plan_max_rows: usize = 768;

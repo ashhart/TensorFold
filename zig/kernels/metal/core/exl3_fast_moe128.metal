@@ -241,7 +241,33 @@ inline void tf_exl3_fast_moe128_general_r1(const device half* x, const device uc
 TF_FAST_MOE128_BUCKET_KERNEL(tf_exl3_fast_moe128_h6_r4, 6, 1)
 TF_FAST_MOE128_BUCKET_KERNEL(tf_exl3_fast_moe128_h5_r4, 5, 2)
 TF_FAST_MOE128_BUCKET_KERNEL(tf_exl3_fast_moe128_h8_r4, 8, 3)
-TF_FAST_MOE128_BUCKET_KERNEL(tf_exl3_fast_moe128_h4_r4, 4, 4)
+
+// H4 exact begin: retain the generic per-row FMA chains and fold.
+[[kernel, max_total_threads_per_threadgroup(512)]] void tf_exl3_fast_moe128_h4_r4(
+    const device half* x [[buffer(0)]],
+    const device TfExl3FastExpert* descriptors [[buffer(1)]],
+    const device TfMoePlan* plan [[buffer(2)]],
+    device float* sums [[buffer(3)]],
+    constant TfExl3FastArgs& a [[buffer(4)]],
+    const device half* table [[buffer(5)]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint3 tg [[threadgroup_position_in_grid]]) {
+  constexpr uint KW = 2u;
+  threadgroup float red_buf[KW * 128u];
+  const TfMoeJob job = plan->jobs[plan->off[4] + tg.y];
+  const TfExl3FastExpert desc = descriptors[job.expert];
+  const uint nb = tg.x * 128u;
+  const uint width = desc.reserved != 0u ? desc.reserved : a.n;
+  if (nb >= width) return;
+  const uint n_sg = sg & 7u, k_sg = sg >> 3u;
+  const device half* tab = table + ulong(desc.codebook) * 65536u;
+  for (uint r = 0u; r < job.count; ++r) {
+    tf_exl3_fast_moe128_general_r1<KW>(x, desc.trellis, desc.tile_k_stride, desc.tile_n_stride, desc.halves, desc.codebook, tab, sums, a, job.rows[r], nb, width, lane, n_sg, k_sg, sg, red_buf);
+    if (r + 1u < job.count) threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+}
+// H4 exact end.
 
 [[kernel, max_total_threads_per_threadgroup(512)]] void tf_exl3_fast_moe128_other(
     const device half* x [[buffer(0)]],

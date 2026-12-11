@@ -66,10 +66,10 @@ pub const Pipes = struct {
     }
 };
 
-/// Maximum rows per fast ungrouped MoE chunk given `topk` (respects `moe_plan_max_rows` = 768 gate+up slots).
+/// Maximum rows per fast ungrouped MoE chunk given `topk` (keeps main's 224-slot gate/up grouping budget).
 pub fn fastMaxRows(topk: u32) u32 {
     const k = @max(topk, 1);
-    const by_plan: u32 = @intCast(x3_fast.moe_plan_max_rows / (2 * k));
+    const by_plan: u32 = @intCast(@min(x3_fast.moe_plan_max_rows, 224) / (2 * k));
     return @min(fast_max_rows, @max(by_plan, 1));
 }
 
@@ -280,8 +280,8 @@ test "an EXL3 config's scratch holds its widest launch and the release's takes n
     var c: Config = .{};
     try std.testing.expectEqual(@as(usize, 0), try scratchBytes(&.{ .format = .release_fp8 }));
     try check(&c);
-    try std.testing.expectEqual(@as(u32, 64), fastMaxRows(6));
-    try std.testing.expectEqual(@as(u32, 48), fastMaxRows(8));
+    try std.testing.expectEqual(@as(u32, 18), fastMaxRows(6));
+    try std.testing.expectEqual(@as(u32, 14), fastMaxRows(8));
     try std.testing.expect((try scratchBytes(&c)) >= 16 * 5120 * 2 + 16 * @as(usize, c.vocab) * 4);
     try std.testing.expect((try scratchBytes(&c)) >= try x3_fast.moeScratchBytes(c.hidden, c.expert_width, 18 * 6));
     c.q_lora = 1200;
