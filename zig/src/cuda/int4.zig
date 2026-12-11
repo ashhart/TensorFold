@@ -129,7 +129,7 @@ pub fn weight64(src: Source, n: usize, k: usize) f64 {
 
 pub const warps = 4;
 /// The three epilogues int4_kernel is built for: gate/up SwiGLU, down to fp32, down to bf16.
-const n_kinds = 3;
+const n_kinds = kinds.len;
 pub const nts = [_]usize{ 1, 2, 4 };
 /// Row tiles of 16 a pass: 1 (decode), 2 (prompt items of up to 64 pairs).
 pub const mts = [_]usize{ 1, 2 };
@@ -138,7 +138,7 @@ fn symbol(comptime gs: usize, comptime nt: usize, comptime mt: usize, comptime m
     return std.fmt.comptimePrint("_ZN10tf_fn_int411int4_kernelILi{d}ELi{d}ELi{d}ELi{d}ELi{d}ELi4EEEvPK13__nv_bfloat16iiPKjPK6__halfiiPKiSA_SA_iPvifi", .{ gs, nt, mt, mats, epi });
 }
 
-const kinds = [n_kinds]struct { mats: usize, epi: usize }{
+const kinds = [_]struct { mats: usize, epi: usize }{
     .{ .mats = 2, .epi = 2 }, .{ .mats = 1, .epi = 0 }, .{ .mats = 1, .epi = 3 },
 };
 
@@ -160,7 +160,7 @@ fn promptSymbol(comptime gs: usize, comptime epi: usize, comptime st: usize) [:0
 }
 
 /// The routed down of a prompt call: a block an (item of up to 64 pairs, 128 columns), 8 warps, by output type.
-pub const prompt_symbols = [2][:0]const u8{ promptSymbol(checkpoint_group, 0, 2), promptSymbol(checkpoint_group, 3, 2) };
+pub const prompt_symbols = [_][:0]const u8{ promptSymbol(checkpoint_group, 0, 2), promptSymbol(checkpoint_group, 3, 2) };
 
 /// The routed gate/up of a prompt call: {row warps, column warps, row tiles a warp, n8 tiles a warp, stages}.
 pub const PromptGu = struct { wr: usize, wc: usize, rt: usize, wn: usize, stages: usize };
