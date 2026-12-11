@@ -49,7 +49,7 @@ pub fn Gpu(comptime M: type) type {
         share: SharePtr = null,
         ane_pipes: AnePipes = null,
         projection: ?Projection.Kernels = null,
-        /// TF_QWEN4_METAL_PROJECTION=scalar keeps the scalar body; both give the same bits.
+        /// TF_QWEN4_METAL_PROJECTION=scalar forces main's body; wide loads require small aligned batches.
         projection_body: core.weight_only_wide.Body = .wide,
         bf16: ?Bf16 = null,
         q8: ?Q8 = null,
@@ -284,7 +284,7 @@ pub fn Gpu(comptime M: type) type {
                 const n = @min(core.weight_only.max_rows, x.rows - from);
                 var sp = p;
                 sp.rows = @intCast(n);
-                try g.projection.?.encode(try g.encoder(), g.projection_body, sp, try view(Projection.View, try x.subRows(from, n)), raw(Projection.View, w.weight), raw(Projection.View, w.scales), raw(Projection.View, w.biases), try view(Projection.View, try y.subRows(from, n)));
+                try g.projection.?.encode(try g.encoder(), core.weight_only_wide.forRows(g.projection_body, x.rows), sp, try view(Projection.View, try x.subRows(from, n)), raw(Projection.View, w.weight), raw(Projection.View, w.scales), raw(Projection.View, w.biases), try view(Projection.View, try y.subRows(from, n)));
             }
         }
         pub fn projectPair(g: *Self, w0: Model.Matrix, w1: Model.Matrix, x: Tensor, y0: Tensor, y1: Tensor) !bool {

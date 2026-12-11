@@ -1,4 +1,4 @@
-//! Qwen4's Metal projection: the wide-load body where its 16-byte loads are aligned, else today's scalar body.
+//! Qwen4's Metal projection: aligned wide loads for small decode batches, main's tiled body for larger batches.
 const std = @import("std");
 /// Qwen4-35B-A3B TFQ Ultra's distinct dense projections, outputs by inputs, from the family's loader geometry.
 pub const ultra = [_][2]usize{
@@ -6,6 +6,11 @@ pub const ultra = [_][2]usize{
     .{ 256, 2048 },    .{ 32, 2048 },   .{ 1, 2048 },    .{ 2048, 512 },  .{ 256, 8192 },  .{ 8192, 256 }, .{ 4, 8192 },
 };
 pub const Body = enum { wide, scalar };
+pub const max_decode_rows = 4;
+/// Use the whole projection's row count so a short tail of a large prompt keeps main's tiled dispatch.
+pub fn forRows(body: Body, rows: usize) Body {
+    return if (rows > 0 and rows <= max_decode_rows) body else .scalar;
+}
 /// Every 8-element chunk of x and w starts on a 16-byte boundary only when K is a multiple of 8.
 pub fn fits(k: c_int, x_address: usize, w_address: usize) bool {
     return @mod(k, 8) == 0 and x_address % 16 == 0 and w_address % 16 == 0;
@@ -51,9 +56,9 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                 k.scalar.deinit();
                 k.* = undefined;
             }
-            /// The body a launch uses: wide only when asked for and its loads are aligned; encode checks the views.
+            /// Wide loads require a small decode batch and aligned views; encode validates buffers before dispatch.
             pub fn pick(_: *const Kernels, body: Body, p: wo.Params, x: View, w: View) Body {
-                if (body == .scalar) return .scalar;
+                if (p.rows <= 0 or forRows(body, @intCast(p.rows)) == .scalar) return .scalar;
                 const xa = @as(usize, @intCast(x.buffer.gpuAddress())) +% x.offset;
                 const wa = @as(usize, @intCast(w.buffer.gpuAddress())) +% w.offset;
                 return if (fits(p.k, xa, wa)) .wide else .scalar;

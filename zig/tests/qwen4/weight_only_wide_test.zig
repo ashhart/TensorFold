@@ -7,7 +7,7 @@ extern fn tf_weight_only_body_cpu(x: [*]const u16, w: [*]const u8, s: [*]const u
 const a = std.testing.allocator;
 const Variant = struct { format: wo.Format, group: c_int = 64, scale_kind: wo.Scale = .bf16 };
 const variants = blk: {
-    var out: [21]Variant = undefined;
+    var out: [22]Variant = undefined;
     out[0] = .{ .format = .bf16 };
     out[1] = .{ .format = .fp8 };
     out[2] = .{ .format = .nvfp4 };
@@ -16,6 +16,7 @@ const variants = blk: {
         out[i] = .{ .format = format, .group = group, .scale_kind = kind };
         i += 1;
     };
+    out[i] = .{ .format = .f16 };
     break :blk out;
 };
 /// Tails: a partial last group, fewer groups than one 8-group pass, a lone chunk, odd columns and several rows.
@@ -45,7 +46,7 @@ const Fixture = struct {
         for (f.cols) |col| {
             const c: usize = @intCast(col);
             const wc = f.w[c * (sizes.weight / n) ..][0 .. sizes.weight / n];
-            if (v.format == .bf16) {
+            if (v.format == .bf16 or v.format == .f16) {
                 for (0..k) |i| std.mem.writeInt(u16, wc[2 * i ..][0..2], word(r), .little);
             } else r.bytes(wc);
             if (v.format == .nvfp4) {
@@ -129,6 +130,14 @@ test "weight-only wide: the scalar instrument is today's tf_weight_only_cpu" {
             try std.testing.expectEqualSlices(u16, want, got);
         }
     }
+}
+
+test "weight-only wide: every row count 1 through 128 preserves all formats across the dispatch boundary" {
+    for (variants, 0..) |v, vi| for (1..129) |rows| {
+        const f = (try Fixture.init(v, rows, 3, 256, vi * 128 + rows)).?;
+        defer f.deinit();
+        try std.testing.expectEqual(@as(usize, 0), try differ(f, 0, 0));
+    };
 }
 test "weight-only wide: planted lane order, tree order and group order are each detected" {
     // MLX group 128 gives each virtual lane four FMAs; with group 32 it has one and lane order cannot matter.
