@@ -125,6 +125,7 @@ test {
     _ = @import("dflash2_host_kernels_test.zig");
     _ = @import("dflash2_cuda_host_test.zig");
     _ = @import("dflash2_metal_host_test.zig");
+    _ = @import("dflash2_gather_test.zig");
     _ = @import("dflash2_nax_host_test.zig");
     _ = @import("metal_dflash2_source.zig");
     _ = @import("metal_dflash2_nax.zig");
