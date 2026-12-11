@@ -471,14 +471,20 @@ pub fn Gpu(comptime M: type) type {
         }
         pub fn delta(g: *Self, w: Model.Linear, state: anytype, layer: usize, x: Tensor, y: Tensor, _: Tensor) !void {
             const l = state.layout.layers[layer];
-            const last_only = g.last_state_only and x.rows > 1;
+            const is_tree = @hasField(@TypeOf(state.*), "tree") and state.tree != null;
+            const last_only = !is_tree and g.last_state_only and x.rows > 1;
             const p: @import("cuda_gdn.zig").Params = .{ .rows = x.rows, .keys = g.c.key_heads, .values = g.c.value_heads, .eps = g.c.eps, .gate = if (g.c.gate == .silu) .silu else .sigmoid, .row_stride = if (last_only) 0 else state.layout.state_bytes, .weight_flags = @import("cuda_gdn.zig").weightFlags(w.conv_bf16, w.norm.mid_bf16) };
-            try g.gdn.?.encodeLastOnly(try g.encoder(), p, .{
+            const views = .{
                 try view(Gdn.View, x),                               stateView(Gdn.View, try state.current(l.conv)), stateView(Gdn.View, try state.current(l.recurrent)),
                 raw(Gdn.View, w.conv),                               raw(Gdn.View, w.alog),                          raw(Gdn.View, w.dt),
                 raw(Gdn.View, w.norm.buffer),                        try view(Gdn.View, y),                          stateView(Gdn.View, try state.rowSpan(l.conv)),
                 stateView(Gdn.View, try state.rowSpan(l.recurrent)),
-            }, last_only);
+            };
+            if (is_tree) {
+                try g.gdn.?.encodeTree(try g.encoder(), p, views, &state.tree.?.gdn_table);
+            } else {
+                try g.gdn.?.encodeLastOnly(try g.encoder(), p, views, last_only);
+            }
             if (g.trace != null) for (0..x.rows) |r| {
                 const conv = try state.row(r, l.conv);
                 const recurrent = try state.row(r, l.recurrent);
@@ -512,6 +518,9 @@ pub fn Gpu(comptime M: type) type {
             const fuse_gate = (comptime Bf16 != void) and g.trace == null and g.bf16 != null;
             const merge_pipe = if (fuse_gate) g.bf16.?.qsaMergePipe() else null;
             const gated_view: ?Attention.View = if (fuse_gate) try view(Attention.View, y) else null;
+            if (comptime @hasField(@TypeOf(state.*), "tree")) if (state.tree) |t| {
+                return @import("metal_gpu_tree.zig").encodeIndexedTree(g, Pointwise, k, w, p, v, cache_pipe, merge_pipe, gated_view, fuse_gate, x, y, t);
+            };
             if (comptime @hasField(@TypeOf(state.*), "vision")) {
                 if (state.vision) |*vis| {
                     const plan = try @import("attention_plan.zig").Plan.init(k.geometry, p);
@@ -553,11 +562,19 @@ pub fn Gpu(comptime M: type) type {
         }
         pub fn ple(g: *Self, _: *Scratch, w: Model.Ple, state: anytype, layer: usize, projections: Tensor, h: Tensor, gated: Tensor, normed: Tensor, cin: Tensor) !void {
             const l = state.layout.layers[layer];
-            try g.lexical.?.encodeLastOnly(g.backend.commands.?, h.rows, .{
+            const views = .{
                 try view(Ple.View, projections),               try view(Ple.View, h),      raw(Ple.View, w.key_norm.buffer), raw(Ple.View, w.query_norm.buffer), raw(Ple.View, w.conv_norm.buffer),
                 try view(Ple.View, gated),                     try view(Ple.View, normed), try view(Ple.View, cin),          raw(Ple.View, w.conv),              stateView(Ple.View, try state.current(l.ple)),
                 stateView(Ple.View, try state.rowSpan(l.ple)),
-            }, state.layout.state_bytes, g.last_state_only);
+            };
+            if (comptime @hasField(@TypeOf(state.*), "tree")) if (state.tree) |t| {
+                try g.lexical.?.encodeTree(g.backend.commands.?, h.rows, views, state.layout.state_bytes, &t.gdn_table);
+                return;
+            };
+            try g.lexical.?.encodeLastOnly(g.backend.commands.?, h.rows, views, state.layout.state_bytes, g.last_state_only);
+        }
+        pub fn compactTreeKeep(g: *Self, model: *const Model, state: anytype, path: []const u32) !void {
+            try @import("metal_gpu_tree.zig").compactTreeKeep(g, Attention, model, state, path);
         }
         pub fn loop4hcWorkspaceEntry(g: *Self, w: *const LoopWeights, p_idx: usize, base: Tensor, prevs: []const Tensor, tilde: Tensor, cat: Tensor, base_rms: Tensor, mid: Tensor, out: Tensor) !void {
             const k = if (g.loop4hc) |*v| v else return error.Qwen4Loop4HcMissing;
