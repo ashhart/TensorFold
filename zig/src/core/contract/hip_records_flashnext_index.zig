@@ -12,6 +12,6 @@ fn row(vgprs: u32, sgprs: u32) U {
 pub const records = [_]Record{
     .{
         .launch = .{ .name = "flashnext tf_fn_idx_select", .symbol = "tf_fn_idx_select", .image = "flashnext", .threads = 1024 },
-        .usage = .{ row(50, 70), row(50, 70), row(50, 70), row(50, 66) },
+        .usage = .{ row(86, 107), row(86, 104), row(86, 104), row(86, 100) },
     },
 };

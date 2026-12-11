@@ -431,6 +431,10 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     for (&idx_scores, std.enums.values(idx_k.Fault)) |*x, fault| x.* = .init(a, &r, s, &l, fault);
     defer for (&idx_scores) |*x| x.deinit();
     for (&idx_scores) |*x| try kernels.append(a, x.kernel());
+    var idx_scores_wmma: [2]idx_k.IdxScores = undefined;
+    for (&idx_scores_wmma, std.enums.values(idx_k.Fault)) |*x, fault| x.* = .initMode(a, &r, s, &l, .wmma_bf16, fault);
+    defer for (&idx_scores_wmma) |*x| x.deinit();
+    if (matrix or wmma12) for (&idx_scores_wmma) |*x| try kernels.append(a, x.kernel());
     var skews: [skew_k.cases.len]skew_k.Skew = undefined;
     for (&skews, 0..) |*x, i| x.* = .init(a, &r, s, &l, i);
     defer for (&skews) |*x| x.deinit();
