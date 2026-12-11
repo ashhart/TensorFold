@@ -512,6 +512,11 @@ pub fn compile(b: *std.Build, cc: Hipcc, arch: []const u8, source: std.Build.Laz
     return compileSource(b, cc, arch, source, out, false);
 }
 
+/// `compile` with a strict group's flags: a test object that must build as its group's source does.
+pub fn compileStrict(b: *std.Build, cc: Hipcc, arch: []const u8, source: std.Build.LazyPath, out: []const u8) LazyPath {
+    return compileSource(b, cc, arch, source, out, true);
+}
+
 /// `compile`, with `-O2 -fno-fast-math -fdenormal-fp-math=ieee` after the common flags when `strict`.
 fn compileSource(b: *std.Build, cc: Hipcc, arch: []const u8, source: LazyPath, out: []const u8, strict: bool) LazyPath {
     const c = caps.Caps.of(arch).?;
