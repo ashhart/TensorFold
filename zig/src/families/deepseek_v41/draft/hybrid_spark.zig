@@ -330,7 +330,7 @@ pub const State = struct {
         var runner_mlen: usize = 0;
         var runner_next: u32 = 0;
         var i: usize = ctx.len - 1;
-        while (i > scan_start + 1) {
+        while (i > scan_start + 2) {
             i -= 1;
             if (ctx[i] != last0 or ctx[i - 1] != last1 or ctx[i - 2] != last2) continue;
             var mlen: usize = 3;
@@ -404,4 +404,21 @@ test "State.extend appends non-displacing copy tail after MTP drafts and tracks 
     st.recordWindow(1 + n, null, 2);
     st.consumeLast(1 + n);
     try std.testing.expect(st.ctx_kept > 0.0 and st.ctx_tried > 0.0);
+}
+
+test "State.extend does not underflow when ctx[0..2] matches the query tail" {
+    const gpa = std.testing.allocator;
+    var cal = try calib.Calibration.init(gpa, 5);
+    defer cal.deinit(gpa);
+    const ctx = [_]u32{ 40, 50, 99, 100 };
+    var held: [max_linear]u32 = @splat(0);
+    var conf: [max_linear]f64 = @splat(0.0);
+    held[0] = 40;
+    held[1] = 50;
+    conf[0] = 0.9;
+    conf[1] = 0.85;
+    var n: u32 = 2;
+    var st: State = .{};
+    st.extend(.{ .enabled = true, .max_rows = 32, .concave_copy = true, .copy_logistic = true, .contains = true }, &ctx, 30, &held, &conf, &n, 31, &cal);
+    try std.testing.expect(!st.last_from_ctx and n == 2);
 }
