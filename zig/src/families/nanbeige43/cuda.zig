@@ -46,7 +46,8 @@ pub const model_type = "nanbeige";
 pub const formats: []const []const u8 = &.{"bf16"};
 pub const default_context: i64 = c.context_limit;
 pub const reasoning = true;
-pub const reasoning_optional = true;
+/// The template opens `<think>` in the prompt, so a reply is reasoning until `</think>`.
+pub const reasoning_optional = false;
 pub const Weights = weights.Weights;
 pub const load = weights.load;
 pub const weightBytes = weights.weightBytes;
@@ -181,7 +182,7 @@ test "Nanbeige opens the 48/8 GQA-6 shape with 44 logical slots and a BF16-only 
     try std.testing.expectEqual(@as(u32, 65536), shape.shared);
     try std.testing.expectEqual(@as(i64, 8192), native.default_context);
     try std.testing.expectError(error.NoSafetensors, weightBytes(a, io, dir));
-    try std.testing.expect(native.reasoning and native.reasoning_optional);
+    try std.testing.expect(native.reasoning and !native.reasoning_optional);
     try std.testing.expectEqualStrings("bf16", native.formats[0]);
 }
 
