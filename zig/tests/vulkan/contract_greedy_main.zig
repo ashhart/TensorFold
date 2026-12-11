@@ -83,5 +83,8 @@ fn run(a: std.mem.Allocator, vendor: ?u32, timeout: u64) !u8 {
     try g.runAll(a, &kernels, 0x6b63, &t);
     std.debug.print("SUMMARY vulkan greedy contract on \"{s}\": {d} kernel, {d} pass gates 1-4, {d} fail; " ++
         "{d} control: {d} red as planted, {d} missed\n", .{ name, t.kernels, t.passed, t.failed, t.controls, t.caught, t.missed });
+    if (vk.greedy.scanFolds(dev.v11)) {
+        try @import("greedy_scan_pair.zig").run(a, &dev, &cmds, staging, shaderSet(), timeout);
+    } else std.debug.print("SKIP greedy scan pair: compute BASIC+ARITHMETIC unavailable; tree contract only\n", .{});
     return if (t.problems() > 0) 1 else 0;
 }
