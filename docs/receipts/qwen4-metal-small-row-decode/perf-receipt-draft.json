@@ -1,0 +1,196 @@
+{
+  "schema": 1,
+  "pack_id": "tf-receipt-v1",
+  "pack_sha256": "5647c3607229fbb83869ab2b88e0bdf48527425d4d2c887144e54bdcbddfed5d",
+  "generated_at_utc": "2026-12-11T22:29:12Z",
+  "claim": "With TF_WO_SPLIT=1 and TF_QWEN4_EXPERT_BLOCKS=1, Qwen4 Ultra MTP-drafted greedy decode on an M5 Max is at least 2x main's drafted decode, token-equal and equal to plain decode.",
+  "git": {
+    "base_sha": "77bd229122cdb13f4c0b0372fe4611f147197b2f",
+    "head_sha": "688317ced8f5ffc4e5f6e766a1e9c8e53aedbcdc"
+  },
+  "environment": {
+    "chip": "apple-m5-max",
+    "os": "darwin",
+    "arch": "arm64",
+    "checkpoint_id": "TensorFold/Qwen4-35B-A3B-TFQ-Ultra-4.50bpw@ecc9af014a43f7fe9d2774f008dae816544dfce4",
+    "draft": true,
+    "base_binary_sha256": "acf1b2b3327901020fa000e722fa5618bc9fb3ef865f1f4ac2a422f2474c7b4e",
+    "head_binary_sha256": "adfb023149128c33807cd891a2150a9c3c27be50fd8b337fe5efee87621ff7db"
+  },
+  "control": {
+    "prompt_id": "prose_seeded",
+    "seed_a": 424242,
+    "seed_b": 989898,
+    "base_token_sha256": "e91a466dc39bce1b9b97174ff5e2361de823dd008b9ac220e12e1a1e053d7dd1",
+    "alt_token_sha256": "bd8578dec36139e1c9e23974aff8bd7a1c802e1e2b5eb1f902a29cb1e9e779c0",
+    "diverged": true
+  },
+  "draft_check": {
+    "prompt_id": "prose_greedy",
+    "plain_token_sha256": "15913a39d4f8dfb6126e32632448c8ce05de9f04fa595307e17fd5582fbb6b1c",
+    "draft_token_sha256": "15913a39d4f8dfb6126e32632448c8ce05de9f04fa595307e17fd5582fbb6b1c",
+    "equal": true
+  },
+  "order": [
+    "base",
+    "head",
+    "head",
+    "base",
+    "base",
+    "head",
+    "head",
+    "base"
+  ],
+  "rounds": [
+    {
+      "index": 0,
+      "arm": "base",
+      "agg_tok_s": 23.149
+    },
+    {
+      "index": 1,
+      "arm": "head",
+      "agg_tok_s": 71.109
+    },
+    {
+      "index": 2,
+      "arm": "head",
+      "agg_tok_s": 70.95
+    },
+    {
+      "index": 3,
+      "arm": "base",
+      "agg_tok_s": 23.264
+    },
+    {
+      "index": 4,
+      "arm": "base",
+      "agg_tok_s": 23.356
+    },
+    {
+      "index": 5,
+      "arm": "head",
+      "agg_tok_s": 71.15
+    },
+    {
+      "index": 6,
+      "arm": "head",
+      "agg_tok_s": 70.98
+    },
+    {
+      "index": 7,
+      "arm": "base",
+      "agg_tok_s": 23.45
+    }
+  ],
+  "summary": {
+    "mean_base_tok_s": 23.305,
+    "mean_head_tok_s": 71.047,
+    "gain_pct": 204.862,
+    "base_noise_pct": 1.3
+  },
+  "prompts": {
+    "prose_greedy": {
+      "base": {
+        "tokens": 128,
+        "prompt_tokens": 41,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "15913a39d4f8dfb6126e32632448c8ce05de9f04fa595307e17fd5582fbb6b1c",
+        "output_sha256": "9f5c8a647e9994dea7999276e477c9ff7ced05d1335a732c419ae772e61a9624",
+        "tok_s": 23.002,
+        "ttft_s": 0.3808
+      },
+      "head": {
+        "tokens": 128,
+        "prompt_tokens": 41,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "15913a39d4f8dfb6126e32632448c8ce05de9f04fa595307e17fd5582fbb6b1c",
+        "output_sha256": "9f5c8a647e9994dea7999276e477c9ff7ced05d1335a732c419ae772e61a9624",
+        "tok_s": 67.959,
+        "ttft_s": 0.3345
+      },
+      "token_equal": true
+    },
+    "code_greedy": {
+      "base": {
+        "tokens": 128,
+        "prompt_tokens": 48,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "4cf8cf1544dfe5b8074d14f1bfc5e0a70ca16c9ff00cf23764f6cdc8258cc53c",
+        "output_sha256": "8bb65f5ed5963acb10b0277ef32d13bb378a0603b3838abdfc03f3a301b91bc7",
+        "tok_s": 22.824,
+        "ttft_s": 0.4114
+      },
+      "head": {
+        "tokens": 128,
+        "prompt_tokens": 48,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "4cf8cf1544dfe5b8074d14f1bfc5e0a70ca16c9ff00cf23764f6cdc8258cc53c",
+        "output_sha256": "8bb65f5ed5963acb10b0277ef32d13bb378a0603b3838abdfc03f3a301b91bc7",
+        "tok_s": 70.858,
+        "ttft_s": 0.3629
+      },
+      "token_equal": true
+    },
+    "reasoning_greedy": {
+      "base": {
+        "tokens": 128,
+        "prompt_tokens": 59,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "e2cdd81d21e30f79a9e416ccb835b76db1d8f710ba54dac582c62381eae6c5ea",
+        "output_sha256": "333d8a806f4150c3d16dcb3988ad964b782a2313bd36ee20d3eb9978cced6b6a",
+        "tok_s": 24.803,
+        "ttft_s": 0.5169
+      },
+      "head": {
+        "tokens": 128,
+        "prompt_tokens": 59,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "e2cdd81d21e30f79a9e416ccb835b76db1d8f710ba54dac582c62381eae6c5ea",
+        "output_sha256": "333d8a806f4150c3d16dcb3988ad964b782a2313bd36ee20d3eb9978cced6b6a",
+        "tok_s": 76.368,
+        "ttft_s": 0.4583
+      },
+      "token_equal": true
+    },
+    "prose_seeded": {
+      "base": {
+        "tokens": 64,
+        "prompt_tokens": 35,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "e91a466dc39bce1b9b97174ff5e2361de823dd008b9ac220e12e1a1e053d7dd1",
+        "output_sha256": "eb79653f1f1b957134294efd62a7505a5f6be20cc5f131134cfe1d7693091528",
+        "tok_s": 23.101,
+        "ttft_s": 0.3565
+      },
+      "head": {
+        "tokens": 64,
+        "prompt_tokens": 35,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "e91a466dc39bce1b9b97174ff5e2361de823dd008b9ac220e12e1a1e053d7dd1",
+        "output_sha256": "eb79653f1f1b957134294efd62a7505a5f6be20cc5f131134cfe1d7693091528",
+        "tok_s": 67.689,
+        "ttft_s": 0.2684
+      },
+      "token_equal": true
+    },
+    "logprobs_long": {
+      "base": {
+        "skipped": "skipped: logprobs are not supported by this model or backend"
+      },
+      "head": {
+        "skipped": "skipped: logprobs are not supported by this model or backend"
+      }
+    }
+  },
+  "exactness_sha256": "d97b4e51cb335a437edb12a3ad32bf9e1bfc63ed515f694d81ebdc1e2cb646a2",
+  "receipt_sha256": "0a34c16bf85bd24d0beeb30ee8193f996d7b71086a3b7e6b9607be1f88319ef7"
+}
