@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tests: the lane host and row cadence tests wait up to 60 s for a reply, so a busy build host no longer fails them (test-only).
+
 - DeepSeek-V4.1: default-off `TF_DSV41_DRAFT_TEMP_ADAPT` scales DSpark proposal temperature by a per-stream confidence EMA; the target still verifies with the request's own sampling (#7467). Thanks to @micachi.
 
 - docs: the optimization ledger marks 21 cells done or opt-in whose PRs have merged, with the missing PR links (#7564, thanks @jschmied).
