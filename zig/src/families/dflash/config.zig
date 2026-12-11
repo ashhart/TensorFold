@@ -9,7 +9,7 @@ pub const flint_tap_ids = [max_taps]u32{ 5, 15, 26, 36, 46, 0, 0, 0 };
 pub const ornith_tap_ids = [max_taps]u32{ 1, 7, 14, 20, 26, 32, 39, 45 };
 /// incoai/Qwen3.8-Flash-Next-DFlash2: five layers over Flash Next's 48, averaged over four streams.
 pub const flashnext_tap_ids = [max_taps]u32{ 5, 15, 25, 35, 45, 0, 0, 0 };
-/// Nanbeige/Nanbeige4.3-3B-Dflash2: five full-attention layers over the target's 44 logical steps (22 layers, 2 passes).
+/// Nanbeige/Nanbeige4.3-3B-Dflash2: five full-attention layers over 44 logical steps (22 layers, two passes).
 pub const nanbeige_tap_ids = [max_taps]u32{ 1, 10, 22, 32, 40, 0, 0, 0 };
 /// Its config.json as published at revision 0cf2149218bd.
 pub const nanbeige_fixture = @embedFile("nanbeige_fixture.json");
