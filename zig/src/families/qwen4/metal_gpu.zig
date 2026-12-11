@@ -258,28 +258,7 @@ pub fn Gpu(comptime M: type) type {
             return .{ .buffer = b, .len = b.length() };
         }
         pub fn project(g: *Self, w: Model.Matrix, x: Tensor, y: Tensor) !void {
-            var p = w.params;
-            p.rows = @intCast(x.rows);
-            if (y.rows != x.rows or y.width != w.params.n) return error.Qwen4ProjectionShape;
-            if (Exl3 != void and w.exl3_halves != 0) {
-                const exl3 = if (g.exl3) |*v| v else return error.Qwen4RoutedLayer;
-                return exl3.project(try g.encoder(), w, x, y);
-            }
-            if (g.nax_q8.encodeSingle(try g.encoder(), w, x, y, true)) return;
-            if (comptime Bf16 != void) if (g.bf16) |*fast| if (Bf16.canHandle(p, x.offset)) {
-                fast.encode(try g.encoder(), p, x.buffer, x.offset, w.weight, y.buffer, y.offset, y.width, 0, true);
-                return;
-            };
-            if (comptime Q8 != void) if (g.q8) |*q8| if (p.format == .bf16) {
-                if (q8.tryEncodeAct(try g.encoder(), p, x.buffer, x.offset, w.weight, y.buffer, y.offset, y.width, 0, 0, 1, true)) return;
-            };
-            var from: usize = 0;
-            while (from < x.rows) : (from += core.weight_only.max_rows) {
-                const n = @min(core.weight_only.max_rows, x.rows - from);
-                var sp = p;
-                sp.rows = @intCast(n);
-                try g.projection.?.encode(try g.encoder(), sp, try view(Projection.View, try x.subRows(from, n)), raw(Projection.View, w.weight), raw(Projection.View, w.scales), raw(Projection.View, w.biases), try view(Projection.View, try y.subRows(from, n)));
-            }
+            return fast_ops.project(g, Exl3, Bf16, Q8, Projection, w, x, y);
         }
         pub fn prepareNaxQ8(g: *Self, alloc: std.mem.Allocator, model: *const Model) void {
             g.nax_q8.prepare(alloc, g.backend.device, model);
@@ -304,6 +283,12 @@ pub fn Gpu(comptime M: type) type {
         }
         pub fn routedFused(g: *Self, layer: usize, router_w: Model.Matrix, shared_router_w: Model.Matrix, dense: Model.Dense, x: Tensor, logits: Tensor, shared_gate: Tensor, shared_act: Tensor, shared: Tensor, picks: Tensor, weights: Tensor, y: Tensor) !bool {
             return if (comptime Bf16 != void) fast_ops.routedFused(g, layer, router_w, shared_router_w, dense, x, logits, shared_gate, shared_act, shared, picks, weights, y) else false;
+        }
+        pub fn canFuseRouter(g: *const Self, rm: Model.Matrix, srm: Model.Matrix, rows: usize) bool {
+            return fast_ops.canFuseRouter(g, Tfp6, rm, srm, rows);
+        }
+        pub fn expertsForwardWithRouter(g: *Self, layer: usize, rm: Model.Matrix, srm: Model.Matrix, x: Tensor, logits: Tensor, shared_gate: Tensor, shared: Tensor, picks: Tensor, weights: Tensor, acts: Tensor, expert_out: Tensor, y: Tensor) !void {
+            return fast_ops.expertsForwardWithRouter(g, Tfp6, layer, rm, srm, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
         }
         pub fn supportsFusedArgmax(g: *const Self, w: Model.Matrix) bool {
             const proj = g.projection orelse return false;
