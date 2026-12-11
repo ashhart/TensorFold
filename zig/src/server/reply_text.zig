@@ -55,7 +55,10 @@ pub fn findTag(text: []const u8, from: usize, tag: []const u8) ?usize {
     if (tag.len == 0) return if (from <= text.len) from else null;
     var at = from;
     while (at < text.len) {
-        const i = std.mem.indexOfScalarPos(u8, text, at, tag[0]) orelse return null;
+        const found = std.mem.indexOfScalarPos(u8, text, at, tag[0]);
+        if (@import("builtin").is_test) @import("tool_scan_work.zig").add(if (found) |i| i - at + 1 else text.len - at);
+        const i = found orelse return null;
+        if (@import("builtin").is_test) @import("tool_scan_work.zig").add(@min(tag.len, text.len - i));
         if (std.mem.startsWith(u8, text[i..], tag)) return i;
         at = i + 1;
     }
