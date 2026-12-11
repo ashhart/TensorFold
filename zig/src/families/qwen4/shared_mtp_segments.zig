@@ -16,10 +16,11 @@ pub const Head = struct {
         h.* = .{ .key = h.key, .pos = to };
     }
 };
-/// One packed pass over a wave. `finish[i]`: segment i ends its lane's span, so its last row is kept for a hold.
+/// `run`: one packed pass (finish[i]: segment i ends its span). `rewind`: a lane's state to rows before `to`.
 pub const Exec = struct {
     ptr: *anyopaque,
     run: *const fn (ptr: *anyopaque, view: m.View, wave: p.Wave, finish: [8]bool) anyerror!void,
+    rewind: *const fn (ptr: *anyopaque, lane: usize, key: r.Key, to: u64, finish: bool) anyerror!void,
 };
 /// Drives an owner's waves against per-lane heads; heads[i] belongs to the owner's selected lane i.
 pub const Run = struct {
@@ -52,16 +53,22 @@ pub const Run = struct {
         o.completeDrained(w.ticket, true) catch unreachable;
         return true;
     }
-    /// Rewind lane i to head row `to` inside its owned span; its later rows stay owned and are absorbed again.
-    pub fn rollback(run: *Run, i: usize, to: u64) !void {
+    /// Rewind lane i to row `to` in its owned span, state then progress; later rows replay. A failed rewind poisons.
+    pub fn rollback(run: *Run, exec: Exec, i: usize, to: u64) !void {
         const o = run.owner;
         if (o.flight != null) return error.Busy;
         if (i >= run.heads.len) return error.SlotMismatch;
         const v = &o.spans[i];
         const first = v.at - v.shift;
         if (to < first) return error.BeforeSpan; // rows before the span are no longer owned
-        if (to - first > v.done) return error.Rollback;
-        try run.heads[i].rewind(to);
+        if (to - first > v.done or to > run.heads[i].pos) return error.Rollback;
+        const finish = v.rows > 0 and to - first == v.rows; // nothing is replayed, so the last row stays finished
+        exec.rewind(exec.ptr, i, run.heads[i].key, to, finish) catch |err| {
+            run.heads[i].poisoned = true;
+            return err;
+        };
+        run.heads[i].rewind(to) catch unreachable;
+        run.heads[i].absorbed = finish;
         v.done = @intCast(to - first);
     }
 };
