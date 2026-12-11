@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- docs: the optimization ledger marks 21 cells done or opt-in whose PRs have merged, with the missing PR links (#7564, thanks @jschmied).
+
 - Serving: opt-in `TENSORFOLD_PREFILL_BETWEEN=N` feeds a long prompt in whole prefill steps of at most N rows between decode rounds, within the prefill budget, so live streams keep decoding; off by default, tokens unchanged.
 
 - Kernel contract: the Qwen4 DFlash2 Metal norm check compares NaNs by class like the other Metal contracts, so it passes on M5 Ultra; finite values still compared bit for bit.
