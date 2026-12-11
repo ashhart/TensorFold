@@ -56,6 +56,13 @@ pub fn Gpu(comptime C: type) type {
         /// TF_QWEN4_PLE_HOST_MIB: the cap on mapped PLE table pages row reads keep resident (null: unbounded).
         ple_bound: ?*@import("ple_bound.zig").Bound = null,
         rope: ?C.DeviceBuffer = null,
+        pack_columns: ?C.Function = null,
+        wide_x: ?C.DeviceBuffer = null, // Reusable input scratch.
+        split_sums: ?C.DeviceBuffer = null, // the split projection tiles' group sums, one row slice at a time, in the same custody
+        /// Cache regrouped weights by device address.
+        regrouped: std.AutoHashMapUnmanaged(usize, C.DeviceBuffer) = .empty,
+        regrouped_a: ?std.mem.Allocator = null,
+        regrouped_full: bool = false,
         trace: ?@import("node_trace.zig").Sink(B) = null,
         profile: ?@import("profile.zig").Profile = null,
         marks: ?[2]C.Event = null, // TF_QWEN4_PROFILE's part start and end on the inference stream
@@ -66,9 +73,12 @@ pub fn Gpu(comptime C: type) type {
             try b.enter();
             if (b.stream.d != b.driver) return error.Qwen4DeviceContext;
             _ = try @import("native_admission.zig").check(c, .cuda, p);
-            var out: Self = .{ .backend = b, .c = c, .rounding = rounding };
+            var out: Self = .{ .backend = b, .c = c, .rounding = rounding, .regrouped_a = a };
             errdefer out.drop();
             out.projection = try Projection.Kernels.load(b.driver, images.projection, false);
+            if (out.projection.?.hasWide()) out.wide_x = try C.DeviceBuffer.alloc(b.driver, tileBytes(c, projection_rows)[0]);
+            if (out.projection.?.hasSplit()) out.split_sums = try C.DeviceBuffer.alloc(b.driver, tileBytes(c, projection_rows)[1]);
+            out.pack_columns = try out.projection.?.optionalFunction("tf_qwen4_pack_columns");
             out.activation = try Activation.Kernels.load(b.driver, images.hc_scalar, false);
             if (out.activation.?.module.function("tf_qwen4_gdn_save_conv") catch null) |f| {
                 if ((f.attribute(.max_threads_per_block) catch 0) >= 1024) out.gdn_save = f;
@@ -171,6 +181,11 @@ pub fn Gpu(comptime C: type) type {
                 k.attention.unload();
             }
             if (g.rope) |b| g.backend.release(b);
+            if (g.wide_x) |b| g.backend.release(b);
+            if (g.split_sums) |b| g.backend.release(b);
+            var copies = g.regrouped.valueIterator();
+            while (copies.next()) |b| g.backend.release(b.*);
+            if (g.regrouped_a) |a| g.regrouped.deinit(a);
             if (g.marks) |*m| for (m) |*e| e.deinit();
             if (g.ple_bound) |bound| bound.destroy();
             g.* = undefined;
@@ -232,6 +247,32 @@ pub fn Gpu(comptime C: type) type {
             const exl3 = if (g.exl3) |*v| v else return false;
             return exl3.projectPair(g.backend.stream, a, b, x, ya, yb);
         }
+        /// Bytes of the wide tiles' regrouped x for passes of `rows` rows, and of a split slice's group sums.
+        fn tileBytes(c: *const cfg.Config, rows: usize) [2]usize {
+            const width = @max(c.hidden * c.streams, c.valueWidth());
+            return .{ rows * width * 2, core.weight_only.splitSumsBytes(width) };
+        }
+        /// Regroup each matrix on its first wide pass.
+        fn regroupedFor(g: *Self, w: *const Model.Matrix, p: core.weight_only.Params) !?*const C.DeviceBuffer {
+            const k = &g.projection.?;
+            if (@as(usize, @intCast(p.rows)) <= @import("native_admission.zig").serving_window or !k.hasWide4()) return null;
+            const key: usize = @intCast(w.weight.ptr);
+            if (g.regrouped.getPtr(key)) |copy| return copy;
+            const a = g.regrouped_a orelse return null;
+            if (g.regrouped_full or !k.takesWide(p, raw(Projection.View, &w.weight))) return null;
+            const bytes = core.weight_only.regroupedBytes(p) orelse return null;
+            const copy = C.DeviceBuffer.alloc(g.backend.driver, bytes) catch {
+                g.regrouped_full = true;
+                return null;
+            };
+            errdefer g.backend.release(copy);
+            if (!try k.encodeRegroup(g.backend.stream, p, raw(Projection.View, &w.weight), raw(Projection.View, &copy))) {
+                g.backend.release(copy);
+                return null;
+            }
+            try g.regrouped.put(a, key, copy);
+            return g.regrouped.getPtr(key);
+        }
         pub fn project(g: *Self, w: Model.Matrix, x: Tensor, y: Tensor) !void {
             var p = w.params;
             p.rows = @intCast(x.rows);
@@ -240,7 +281,31 @@ pub fn Gpu(comptime C: type) type {
                 const exl3 = if (g.exl3) |*v| v else return error.Qwen4RoutedLayer;
                 return exl3.project(g.backend.stream, w, x, y);
             }
+            if (x.rows > projection_rows) return error.Qwen4ProjectionShape;
+            if (g.wide_x) |*scratch| {
+                if (g.split_sums) |*sums| {
+                    if (try g.projection.?.encodeSplit(g.backend.stream, p, try view(Projection.View, &x), raw(Projection.View, &w.weight), raw(Projection.View, &w.scales), raw(Projection.View, &w.biases), try view(Projection.View, &y), raw(Projection.View, scratch), raw(Projection.View, sums))) return;
+                }
+                const copy = try g.regroupedFor(&w, p);
+                if (try g.projection.?.encodeWide(g.backend.stream, p, try view(Projection.View, &x), raw(Projection.View, &w.weight), raw(Projection.View, &w.scales), raw(Projection.View, &w.biases), try view(Projection.View, &y), raw(Projection.View, scratch), if (copy) |v| raw(Projection.View, v) else null)) return;
+            }
             try g.projection.?.encode(g.backend.stream, p, try view(Projection.View, &x), raw(Projection.View, &w.weight), raw(Projection.View, &w.scales), raw(Projection.View, &w.biases), try view(Projection.View, &y));
+        }
+        /// Copy all projected columns in one launch or fall back to row copies.
+        pub fn packColumns(g: *Self, y: Tensor, out: Tensor, col: usize) !bool {
+            if (!g.projection.?.fast_enabled) return false;
+            const f = g.pack_columns orelse return false;
+            if (y.kind != .bf16 or out.kind != .bf16 or y.rows == 0 or y.rows != out.rows or y.width == 0 or col > out.width or y.width > out.width - col) return error.Qwen4ProjectionShape;
+            const from = try g.range(y.buffer, y.offset, try y.bytes());
+            const to = try g.range(out.buffer, out.offset, try out.bytes());
+            var args: C.Args = .{};
+            args.add(@as(u64, @intCast(from.address)));
+            args.add(@as(u64, @intCast(to.address)));
+            args.add(@as(c_int, @intCast(y.width)));
+            args.add(@as(c_int, @intCast(out.width)));
+            args.add(@as(c_int, @intCast(col)));
+            try C.launch.launch(f, .{ .grid = .{ .x = @intCast((y.width + 255) / 256), .y = @intCast(y.rows) }, .block = .{ .x = 256 } }, g.backend.stream, &args);
+            return true;
         }
         fn hcnWeight(w: Model.Matrix) bool {
             const p = w.params;
