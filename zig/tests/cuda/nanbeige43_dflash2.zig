@@ -1,5 +1,4 @@
-//! Nanbeige4.3-3B's DFlash2 acceptance by tap map: the published taps against planted wrong-pass and block-input
-//! maps over the same greedy run (every step's residual captured once), drafts scored against the target's tokens.
+//! Nanbeige4.3-3B DFlash2 acceptance by tap map: published vs planted wrong-pass and block-input maps, one greedy run.
 const std = @import("std");
 const cuda = @import("cuda");
 const lanes = @import("lanes");
@@ -18,7 +17,10 @@ const maps = [_]Map{
 };
 
 const Case = struct { ids: []const u32, prompt_tokens: ?usize = null };
-const Sum = struct { accepted: usize = 0, blocks: usize = 0 };
+/// Each block's accepted drafts, in the same block order for every map (the pairing the plant verdict reads).
+const Sum = struct { each: std.ArrayList(u8) = .empty };
+/// Consecutive blocks overlap (block t's drafts are block t+1's targets): the noise comes from means of this many.
+const batch = 8;
 
 /// Every step's post-block residual of each row the stream runs, kept on the host ([row][step][hidden] bf16).
 const Capture = struct {
@@ -55,6 +57,7 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
     const x = try family.Drafter.init(a, gpu.io, d, args[1]);
     defer x.deinit();
     var sums: [maps.len]Sum = @splat(.{});
+    defer for (&sums) |*m| m.each.deinit(a);
     for (args[2..]) |path| {
         const json = try std.Io.Dir.cwd().readFileAlloc(gpu.io, path, a, .limited(1 << 22));
         defer a.free(json);
@@ -68,27 +71,53 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
         defer cap.rows.deinit(a);
         try greedy(gpu, opened.backend, d, ids, 96, &tokens, &cap);
         for (maps, 0..) |m, i| {
-            const got = try score(a, gpu, x, cap.rows.items, steps, hidden, m.layers, tokens.items, prefix);
-            sums[i].accepted += got.accepted;
-            sums[i].blocks += got.blocks;
+            try score(a, gpu, x, cap.rows.items, steps, hidden, m.layers, tokens.items, prefix, &sums[i]);
         }
     }
-    const base = mean(sums[0].accepted, sums[0].blocks);
+    const base = sums[0].each.items;
+    const blocks = base.len;
     var missed: usize = 0;
-    for (maps, sums, 0..) |m, s, i| {
-        const got = mean(s.accepted, s.blocks);
-        const red = i > 0 and got < 0.6 * base;
+    for (maps, sums, 0..) |m, plant, i| {
+        const got = mean(plant.each.items);
+        const loss = paired(base, plant.each.items);
+        // red: the loss a block against the published map exceeds three standard errors of its batch means
+        const red = i > 0 and loss.mean > 3 * loss.se;
         if (i > 0 and !red) missed += 1;
         const label = if (i == 0) "BASE" else if (red) "RED" else "MISSED";
-        std.debug.print("{s} {s} taps {any}: {d:.3} drafts accepted a block over {d} blocks (accept length {d:.3})\n", .{ label, m.name, m.layers, got, s.blocks, got + 1 });
+        const fmt = "{s} {s} taps {any}: {d:.3} drafts accepted a block over {d} blocks (accept length {d:.3}); " ++
+            "loss {d:.3} a block, standard error {d:.3}\n";
+        std.debug.print(fmt, .{ label, m.name, m.layers, got, blocks, got + 1, loss.mean, loss.se });
     }
-    std.debug.print("SUMMARY Nanbeige DFlash2: published map {d:.3} accepted a block, {d} of {d} plants red\n", .{ base, maps.len - 1 - missed, maps.len - 1 });
-    if (base < 1.0) return error.AcceptanceFloor;
+    const say = "SUMMARY Nanbeige DFlash2: published map {d:.3} accepted a block, {d} of {d} plants red\n";
+    std.debug.print(say, .{ mean(base), maps.len - 1 - missed, maps.len - 1 });
+    if (blocks < 4 * batch or mean(base) < 1.0) return error.AcceptanceFloor;
     if (missed > 0) return error.PlantMissed;
 }
 
-fn mean(n: usize, of: usize) f64 {
-    return if (of == 0) 0 else @as(f64, @floatFromInt(n)) / @as(f64, @floatFromInt(of));
+fn mean(xs: []const u8) f64 {
+    var n: f64 = 0;
+    for (xs) |v| n += @floatFromInt(v);
+    return if (xs.len == 0) 0 else n / @as(f64, @floatFromInt(xs.len));
+}
+
+/// The mean of base - plant a block, and its standard error from the means of `batch`-block runs.
+fn paired(base: []const u8, plant: []const u8) struct { mean: f64, se: f64 } {
+    const runs = base.len / batch;
+    if (runs < 2) return .{ .mean = 0, .se = std.math.inf(f64) };
+    var means: [512]f64 = undefined;
+    const k = @min(runs, means.len);
+    var total: f64 = 0;
+    for (means[0..k], 0..) |*m, r| {
+        var d: f64 = 0;
+        for (r * batch..(r + 1) * batch) |j| d += @as(f64, @floatFromInt(base[j])) - @as(f64, @floatFromInt(plant[j]));
+        m.* = d / batch;
+        total += m.*;
+    }
+    const mu = total / @as(f64, @floatFromInt(k));
+    var v: f64 = 0;
+    for (means[0..k]) |m| v += (m - mu) * (m - mu);
+    const sd = @sqrt(v / @as(f64, @floatFromInt(k - 1)));
+    return .{ .mean = mu, .se = sd / @sqrt(@as(f64, @floatFromInt(k))) };
 }
 
 /// The prompt and `n` greedy tokens through the served backend, every row's 44 residuals into `cap`.
@@ -112,7 +141,7 @@ fn greedy(gpu: check.Gpu, b: lanes.backend.Backend, d: anytype, ids: []const u32
 }
 
 /// Drafts a block at each decoded row after the prompt: context rows [0, t], anchor tokens[t + 1], scored on t + 2..
-fn score(a: std.mem.Allocator, gpu: check.Gpu, x: anytype, rows: []const u16, n_steps: usize, hidden: usize, layers: [5]u32, tokens: []const u32, prefix: usize) !Sum {
+fn score(a: std.mem.Allocator, gpu: check.Gpu, x: anytype, rows: []const u16, n_steps: usize, hidden: usize, layers: [5]u32, tokens: []const u32, prefix: usize, out: *Sum) !void {
     const g = &x.graph;
     const c = g.config;
     const total = rows.len / (n_steps * hidden);
@@ -128,8 +157,6 @@ fn score(a: std.mem.Allocator, gpu: check.Gpu, x: anytype, rows: []const u16, n_
     const ops = x.ops.ops();
     const prep: df.operators.Preparation = .{ .mode = .bf16_reference };
     var ctx: df.operators.Context = .{ .cache = try x.ops.reset(0), .begin = 0, .end = 0 };
-    var accepted: usize = 0;
-    var blocks: usize = 0;
     var t: usize = prefix - 1;
     while (t + 1 + c.depth() < tokens.len and t + 1 < total) : (t += 1) {
         while (ctx.end < t + 1) {
@@ -147,8 +174,6 @@ fn score(a: std.mem.Allocator, gpu: check.Gpu, x: anytype, rows: []const u16, n_
         defer tree.deinit();
         var k: usize = 0;
         while (k < tree.tokens.len and tree.parents[k] == @as(i32, @intCast(k)) - 1 and tree.tokens[k] == tokens[t + 2 + k]) k += 1;
-        accepted += k;
-        blocks += 1;
+        try out.each.append(a, @intCast(k));
     }
-    return .{ .accepted = accepted, .blocks = blocks };
 }

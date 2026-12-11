@@ -25,7 +25,8 @@ test "Nanbeige4.3-3B on CUDA: loop, rank, cache-format and prompt-precision flag
     o.loop_passes = 3;
     try t.expectStringStartsWith(why(o), "--loop-passes");
     o = base;
-    o.drafter = "Nanbeige/Nanbeige4.3-3B-Dflash2"; // its DFlash2 is bound at open (cuda_dense/dflash2.zig refuses others)
+    // its DFlash2 is bound at open (cuda_dense/dflash2.zig refuses another target's by name)
+    o.drafter = "Nanbeige/Nanbeige4.3-3B-Dflash2";
     try t.expectEqualStrings("", why(o));
     try t.expect(F.takes_drafter);
     o = base;
