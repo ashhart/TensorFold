@@ -271,7 +271,8 @@ pub const Ops = struct {
         const o = of(p);
         if (mode != .bf16_reference) return error.DraftPreparationUnqualified;
         const in = try o.get(x);
-        switch (try o.weight(w)) {
+        const bound = try o.weight(w);
+        switch (bound) {
             .lane => |m| {
                 const y = try o.take(in.rows, m.n);
                 try o.matmul(m, in, y.ptr);
@@ -280,14 +281,14 @@ pub const Ops = struct {
             // gate|up in one projection; the second half reads the first's output when it has the same input
             .gate, .up => |i| {
                 const f: usize = o.c.intermediate;
-                const out = if (o.last_fused) |lf| (if (lf.index == i and lf.input == in.ptr and lf.rows == in.rows) lf.out else null) else null;
-                const y = out orelse blk: {
+                const hit = if (o.last_fused) |lf| lf.index == i and lf.input == in.ptr and lf.rows == in.rows else false;
+                const y = if (hit) o.last_fused.?.out else blk: {
                     const gu = try o.take(in.rows, 2 * f);
                     try o.matmul(o.fused.items[i], in, gu.ptr);
                     o.last_fused = .{ .index = i, .input = in.ptr, .out = gu.ptr, .rows = in.rows };
                     break :blk gu.ptr;
                 };
-                const half: u64 = if (try o.weight(w) == .up) f * 2 else 0;
+                const half: u64 = if (bound == .up) f * 2 else 0;
                 return o.view(.{ .ptr = y + half, .rows = in.rows, .width = f, .stride = 2 * f });
             },
             else => return error.DraftOperatorShape,
@@ -423,7 +424,7 @@ pub const Ops = struct {
         const o = of(p);
         const r = try o.get(x);
         if (first + count > r.rows) return error.DraftOperatorShape;
-        return o.view(.{ .ptr = r.ptr + first * r.stride * 2, .rows = count, .width = r.width, .stride = r.stride });
+        return o.view(.{ .ptr = r.ptr + @as(usize, first) * r.stride * 2, .rows = count, .width = r.width, .stride = r.stride });
     }
 
     /// The target's own head over the draft's rows.
@@ -494,7 +495,7 @@ pub const Ops = struct {
         const o = of(p);
         const x = try o.cacheOf(t);
         if (!x.pending or layer >= o.c.layers or positions.len == 0 or positions.len > absorb_rows) return error.BadCommittedTaps;
-        for (positions, 0..) |at, i| if (at != positions[0] + i) return error.BadCommittedTaps;
+        for (positions, 0..) |pos, i| if (pos != positions[0] + i) return error.BadCommittedTaps;
         const row = @as(usize, o.c.kvWidth()) * 2;
         const at: usize = @intCast(positions[0] % o.cap);
         const first = @min(positions.len, o.cap - at); // rows before the ring wraps; the rest start at slot 0
