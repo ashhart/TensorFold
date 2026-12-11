@@ -130,6 +130,7 @@ test "exl3: greedy verification host contracts" {
     _ = @import("cuda_mtp_ops.zig").NS(served);
     _ = @import("cuda_mtp_draft.zig").NS(served);
     _ = @import("exl3/model/cuda_exl3_dispatch_test.zig").NS(served);
+    _ = @import("exl3/pack/cuda_exl3_leaf.zig");
 }
 
 test "embed grid is one program per row and per group of 32" {
