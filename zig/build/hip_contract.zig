@@ -182,7 +182,9 @@ pub fn steps(b: *std.Build, o: Options) void {
     b.step("inkling2-hip-state-test", "Inkling 2 Mini HIP stream snapshots saved, clobbered and restored byte for byte on the GPU").dependOn(&ink_device_run.step);
     const source = b.path("zig/kernels/hip/contract_controls.hip");
     const own = hip.compile(b, o.hipcc, o.arch, source, "contract_controls.hsaco");
-    const exe = runner(b, o.target, o.optimize, o.gpu, o.lighton_gpu, controls(b, o.arch, own));
+    // main's TFQ6 scalar A8 kernels, strict as quant/tfq6_moe.hip builds: gate 3 holds the group's to their bytes
+    const old = hip.compileStrict(b, o.hipcc, o.arch, b.path("zig/kernels/hip/contract_tfq6_old.hip"), "tfq6_old.hsaco");
+    const exe = runner(b, o.target, o.optimize, o.gpu, o.lighton_gpu, controls(b, o.arch, own, old));
     b.step("hip-kernel-contract-build", "Compile and install the HIP kernel contract without running a GPU").dependOn(&b.addInstallArtifact(exe, .{}).step);
     const install = b.addInstallArtifact(exe, .{});
     const build_only = "Build the kernel contract's HIP gates and controls (-Dhip-arch, no run)";
@@ -204,15 +206,24 @@ pub fn steps(b: *std.Build, o: Options) void {
     const dir = b.addInstallDirectory(to);
     const each = "Every kernel group and the controls for each RDNA chip we serve (hsaco/)";
     b.step("hip-kernel-contract-objects", each).dependOn(&dir.step);
-    const audit = b.addRunArtifact(runner(b, b.graph.host, .Debug, o.host, o.lighton_host, controls(b, "", null)));
+    const audit = b.addRunArtifact(runner(b, b.graph.host, .Debug, o.host, o.lighton_host, controls(b, "", null, null)));
     audit.addArg("limits");
     audit.addDirectoryArg(all.getDirectory());
     const fits = "Every registered HIP launch against each served chip's code objects";
     b.step("hip-kernel-contract-limits", fits).dependOn(&audit.step);
     // the runner compiles on any host against stub kernels, so `test` catches what only it reaches
-    const host_runner = runner(b, b.graph.host, .Debug, o.host, o.lighton_host, controls(b, "", null));
+    const host_runner = runner(b, b.graph.host, .Debug, o.host, o.lighton_host, controls(b, "", null, null));
     o.test_step.dependOn(&host_runner.step);
     b.step("check-hip-kernel-contract-host", "Compile the complete HIP contract registry with inert kernels").dependOn(&host_runner.step);
+    const matrix = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/hip/contract_tfq6_matrix.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    }) }));
+    o.test_step.dependOn(&matrix.step);
+    if (b.top_level_steps.get("hip-host-test")) |host_test| host_test.step.dependOn(&matrix.step);
+    const reach = "TFQ6's scalar A8 contract shapes reach each strip path and both LDS capacity sides, without a GPU";
+    b.step("test-hip-tfq6-matrix-host", reach).dependOn(&matrix.step);
 }
 
 /// The family files Inkling 2's HIP launchers and state share (config, plan, names, loop, weights), in one module.
@@ -310,11 +321,12 @@ fn loopModel(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     return b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/loop_model.zig"), .target = target, .optimize = optimize });
 }
 
-/// The controls' code object as the `hip_controls` module (empty without hipcc).
-fn controls(b: *std.Build, arch: []const u8, object: ?std.Build.LazyPath) *std.Build.Module {
+/// The controls' and main's TFQ6 kernels' code objects as the `hip_controls` module (empty without hipcc).
+fn controls(b: *std.Build, arch: []const u8, object: ?std.Build.LazyPath, old: ?std.Build.LazyPath) *std.Build.Module {
     const files = b.addWriteFiles();
     if (object) |obj| _ = files.addCopyFile(obj, "controls.hsaco") else _ = files.add("controls.hsaco", "");
-    const bytes = "pub const bytes align(8) = @embedFile(\"controls.hsaco\").*;\n";
+    if (old) |obj| _ = files.addCopyFile(obj, "tfq6_old.hsaco") else _ = files.add("tfq6_old.hsaco", "");
+    const bytes = "pub const bytes align(8) = @embedFile(\"controls.hsaco\").*;\npub const tfq6_old align(8) = @embedFile(\"tfq6_old.hsaco\").*;\n";
     const src = b.fmt("pub const arch = \"{s}\";\n{s}", .{ arch, bytes });
     return b.createModule(.{ .root_source_file = files.add("controls.zig", src) });
 }
