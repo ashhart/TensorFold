@@ -22,6 +22,7 @@ pub fn add(s: *Set, device: mtl.Device) !void {
 
 fn direct(s: *Set) !void {
     try s.raw("core", "core_exl3_rows", ks.core_exl3_rows);
+    try s.raw("core", "core_exl3_walk", ks.core_exl3_walk);
     inline for (.{
         "hy4_flash_indexpool",
         "hy4_flash_index_recall",
