@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4: the replay-frames state is kept apart from served state, with tests that default construction is unchanged (first piece of the opt-in replay frames experiment).
+
 - Tools: `tools/quality_receipt` compares a reference arm with an opt-in arm (KL, top-1 agreement, tool-call margins, long-context recall) for opt-ins that are not bit-exact (part 1 of 3).
 
 - DeepSeek-V4.1 EXL3 on Metal: use larger dense/shared prefill batches while keeping the vocabulary head and exact routed expert calls capped at 16 rows (#7561). Thanks to @EugeneClaw.
