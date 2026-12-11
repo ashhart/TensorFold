@@ -31,7 +31,7 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
     defer a.free(json);
     // Nanbeige's own admission, as the loader reads it; a control that cannot fail is refused below
     var why: pq.Why = .{};
-    var storage = try family.config.admit(a, json, &why);
+    var storage = try family.admission.admit(a, json, &why);
     defer storage.deinit();
     if (storage != .pack_quantized) return error.NotPackQuantized;
     try plantedAllSymmetric(a, json);
@@ -89,7 +89,7 @@ fn plantedAllSymmetric(a: std.mem.Allocator, json: []const u8) !void {
     defer a.free(sym);
     if (std.mem.eql(u8, sym, json)) return error.PlantNotApplied;
     var why: pq.Why = .{};
-    if (family.config.admit(a, sym, &why)) |st| {
+    if (family.admission.admit(a, sym, &why)) |st| {
         var s = st;
         s.deinit();
         return error.AllSymmetricAdmitted;
