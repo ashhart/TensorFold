@@ -113,4 +113,5 @@ pub const rules = [_]Rule{
     .{ .name = "TF_Q27_PAIR_TRACE_EVERY", .scope = .metal, .kind = .u64, .trim = " \t", .first_digit = true, .min = 1, .max = 4294967295, .forms = "a whole number of rounds from 1 to 4294967295 between trace flushes" },
     .{ .name = "TF_QWEN4_METAL_PROJECTION", .scope = .metal, .kind = .word, .words = &.{"scalar"}, .forms = "scalar (default: aligned wide loads at 1-4 rows; main's tiled body otherwise)" },
     .{ .name = "TF_LING_AVX2", .scope = .cpu, .kind = .flag, .blank_default = false, .forms = "0 or 1 (1: approximate Ling CPU F32 GGUF dots on x86_64 Linux with AVX2/FMA and OS YMM state; selected at setup)" },
+    .{ .name = "TF_VULKAN_NORM_SUBGROUP", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0 keeps the ordered tree norms; 1 admits the two-level subgroup fold where the device qualifies)" },
 };
