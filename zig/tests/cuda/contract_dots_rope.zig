@@ -134,7 +134,8 @@ pub const Rope = struct {
         self.rows = r;
         const w = self.f.heads() * hd;
         const inv = try a.alloc(f32, half);
-        for (inv, 0..) |*v, i| v.* = 1 / std.math.pow(f32, self.f.theta, @as(f32, @floatFromInt(2 * i)) / hd); // HF's f32 inv_freq
+        // HF's f32 inv_freq
+        for (inv, 0..) |*v, i| v.* = 1 / std.math.pow(f32, self.f.theta, @as(f32, @floatFromInt(2 * i)) / hd);
         self.pos = try a.alloc(i32, r);
         for (self.pos, 0..) |*p, i| p.* = if (fill == .stress) 0 else if (i < special.len) (if (i == 0) @intCast(self.f.top) else special[i]) else @intCast(rng.uintAtMost(u32, self.f.top));
         self.acc = try a.alloc(f32, r * w);
