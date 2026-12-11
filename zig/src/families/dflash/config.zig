@@ -123,7 +123,7 @@ pub const Config = struct {
         _ = try std.math.mul(u32, c.hidden, c.tap_count);
         if (q % 64 != 0) return error.BadDraftConfig;
     }
-    /// Published Qwen, Ornith and Flint shapes admitted by the shared Metal draft runtime.
+    /// Published Qwen, Ornith, Flint and Nanbeige shapes the draft runtimes admit (each binds its own target after).
     pub fn requireStock(c: Config) !void {
         try c.check();
         if (c.causal) return error.NotStockDFlash2;
