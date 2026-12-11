@@ -823,6 +823,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_LILICORR_DEVICE` | release, tool, test | other |
 | `TF_LILICORR_DRAFTER` | release, tool, test | loads |
 | `TF_LILICORR_FIXTURE` | release, tool, test | loads |
+| `TF_LING_AVX2` | tool, test | other |
 | `TF_LOAD_DIRECT` | release, tool, test | other |
 | `TF_LOAD_PREFETCH` | release, tool, test | other |
 | `TF_LOOP_ADAPTER` | release, tool, test | loads |

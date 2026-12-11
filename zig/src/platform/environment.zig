@@ -115,6 +115,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_QWEN35_CPU_THREADS", .scope = .cpu, .kind = .positive, .max = 255, .forms = "a whole number from 1 to 255 (CPU worker threads beside the engine thread; unset: the logical CPUs less one)" },
     .{ .name = "TF_QWEN35_CPU_WINDOWS", .scope = .cpu, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_QWEN35_CPU_TRACE", .scope = .cpu, .kind = .flag, .forms = "0 or 1" },
+    .{ .name = "TF_LING_AVX2", .scope = .cpu, .kind = .flag, .forms = "0 or 1 (1: Ling CPU dense-row dots use four-way accumulators on x86_64 AVX2 hosts; reduction order differs)" },
     .{ .name = "TF_CUDA_DEVICE", .scope = .cuda, .kind = .device, .trim = " ", .forms = "a whole GPU ordinal from 0 to 4294967295, or empty for the default" },
     .{ .name = "TF_CUDA_SCHED", .scope = .cuda, .kind = .word, .trim = " \t", .words = &.{ "auto", "spin", "yield", "blocking" }, .forms = "auto, spin, yield or blocking (how the host waits for the GPU; unset keeps the driver's auto)" },
     .{ .name = "TF_CUDA_SEGMENTS", .scope = .cuda, .kind = .segments, .trim = " ", .forms = "a whole number from 1 to 4, or empty for the default" },
