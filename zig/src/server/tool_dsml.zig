@@ -51,7 +51,7 @@ pub const Opener = struct { at: usize, spelling: *const Spelling };
 /// The first block opener of either spelling at or after ``from``.
 pub fn findOpen(text: []const u8, from: usize) ?Opener {
     var first: ?Opener = null;
-    for (&spellings) |*sp| if (from <= text.len) if (std.mem.indexOfPos(u8, text, from, sp.open)) |at| {
+    for (&spellings) |*sp| if (@import("tool_scan_work.zig").find(text, from, sp.open, false)) |at| {
         if (first == null or at < first.?.at) first = .{ .at = at, .spelling = sp };
     };
     return first;
