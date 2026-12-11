@@ -1,5 +1,4 @@
-//! DFlash2's draft ops (the shared operators.Ops) on the dense engine: its qmmf lane, embedding and head, the core
-//! norms, and the shared draft kernels (qwen4_dflash2's conv, RoPE and gather, block_attention, Inkling's top-16).
+//! DFlash2's operators.Ops on the dense engine: its lane, embedding, head and norms, and the shared draft kernels.
 const std = @import("std");
 const cuda = @import("cuda");
 const df = @import("dflash");
