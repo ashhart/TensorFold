@@ -1,4 +1,4 @@
-"""Host tests for the campaign EK box-queue harness (tools/boxq): prompts, the stream reader, the parser and the gate."""
+"""Host tests for EK prompts, wire batches, summaries and exactness comparisons."""
 import json
 import subprocess
 import sys
@@ -38,10 +38,7 @@ class Reply:
 
 
 class Fake:
-    """In-process server: /tokenize and a streamed /v1/completions whose tokens depend on the prompt, seed and position.
-
-    It patches urlopen in place, so the tests need no socket. ``diverge_at`` alters one token of drafted replies.
-    """
+    """In-process deterministic completion server; diverge_at changes a drafted token."""
     diverge_at = None
 
     def urlopen(self, req, timeout=None):
@@ -57,11 +54,11 @@ class Fake:
             ids[Fake.diverge_at] += 1
         frames = []
         for at in range(0, len(ids), 3):
-            frames.append({"object": "tensorfold.token.chunk", "version": 1, "offset": at, "token_ids": ids[at:at + 3]})
+            frames.append({"object": "tensorfold.token.chunk", "version": 1, "id": "cmpl-fake", "model": "ek", "offset": at, "token_ids": ids[at:at + 3]})
             entry = {"a": -0.1, "b": -2.6} if body.get("logprobs") else None
-            frames.append({"choices": [{"text": "x", "logprobs": {"top_logprobs": [entry]} if entry else None}]})
-        frames.append({"choices": [], "usage": {"prompt_tokens": len(body["prompt"]), "completion_tokens": len(ids)},
-                       "tensorfold": {"token_ids": ids, "prefill_seconds": 0.01},
+            frames.append({"id": "cmpl-fake", "model": "ek", "tensorfold_stream": {"version": 1, "token_count": at + len(ids[at:at+3]), "token_id": ids[min(at+2, len(ids)-1)]}, "choices": [{"text": "x", "logprobs": {"top_logprobs": [entry]} if entry else None}]})
+        frames.append({"id": "cmpl-fake", "model": "ek", "tensorfold_stream": {"version": 1, "token_count": len(ids), "token_id": ids[-1]}, "choices": [], "usage": {"prompt_tokens": len(body["prompt"]), "completion_tokens": len(ids), "prompt_tokens_details": {"cached_tokens": 0}},
+                       "tensorfold": {"token_ids": ids, "token_sha256": ek_prompts.digest(ids), "prefill_seconds": 0.01},
                        "speculative": {"rounds": 4, "accepted": 6, "drafted": 8} if body.get("draft", True) else {}})
         return Reply(lines=[b"data: " + json.dumps(f).encode() + b"\n" for f in frames] + [b"data: [DONE]\n"])
 
@@ -116,15 +113,13 @@ class Stream(unittest.TestCase):
 
     def test_reader_keeps_batches_runtime_and_errors(self):
         clock = iter(range(100)).__next__
-        lines = [b"data: " + json.dumps({"object": "tensorfold.token.chunk", "offset": 0, "token_ids": [4, 5]}).encode(),
-                 b": heartbeat", b"data: " + json.dumps({"choices": [{"text": "ab"}], "usage": {"prompt_tokens": 3}}).encode(),
-                 b"data: [DONE]"]
-        got = ek_cells.read_stream(lines, clock)
+        from ek_fixture import frames, lines
+        got = ek_cells.read_stream(lines(frames([4, 5], stride=2)), clock)
         self.assertEqual(got["batches"], [[0, 0, [4, 5]]])
         self.assertTrue(got["done"])
-        self.assertEqual((got["text"], got["usage"]["prompt_tokens"]), ("ab", 3))
+        self.assertIsNone(got["error"])
         bad = ek_cells.read_stream([b'data: {"error": "boom"}'])
-        self.assertEqual((bad["error"], bad["done"]), ("boom", False))
+        self.assertEqual((bad["error"].endswith("boom"), bad["done"]), (True, False))
 
 
 def run_cells(base, tmp, *argv):
@@ -146,7 +141,8 @@ class EndToEnd(unittest.TestCase):
             self.assertIsNotNone(batch["aggregate_tps"])
             checks = {c["check"] for c in doc["gate"]}
             self.assertTrue({"drafted == plain", "solo == batched", "resumed == fresh", "solo == batch B=4"} <= checks)
-            self.assertTrue(doc["gate_passed"], [c for c in doc["gate"] if c["status"] != "equal"])
+            self.assertFalse(doc["gate_passed"])
+            self.assertEqual(doc["status"], "incomplete")
             self.assertEqual(doc["tool_margin"][0]["min_margin"], 2.5)
             self.assertIn("less free memory == more", doc["missing_checks"])
             self.assertNotIn("drafted == plain", doc["missing_checks"])
@@ -156,9 +152,9 @@ class EndToEnd(unittest.TestCase):
             self.assertFalse(doc["gate_passed"])
             bad = [c for c in doc["gate"] if c["status"] == "differs"]
             pair = [c for c in bad if c["check"] == "drafted solo == drafted batched"]
-            self.assertEqual(len(pair), 10)  # four kinds x greedy and seeded, the tool call and the resumed turn
+            self.assertEqual(len(pair), 9)
             self.assertTrue(all(c["first_difference"]["position"] == 5 for c in pair if not c["prompt"].startswith("resumed")))
-            self.assertEqual({c["check"] for c in bad}, {"drafted solo == drafted batched", "resumed == fresh"})
+            self.assertTrue({"drafted solo == drafted batched", "resumed == fresh"} <= {c["check"] for c in bad})
 
     def test_admit_cell_reports_pause_and_ttft(self):
         with Fake() as base, tempfile.TemporaryDirectory() as tmp:

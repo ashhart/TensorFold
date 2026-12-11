@@ -1,14 +1,4 @@
-"""Campaign EK cells: drive one running native server with pinned token-ID prompts and write one JSON row per stream.
-
-Each request streams with ``tensorfold_token_stream_version`` 1, so every committed token batch arrives with its offset
-and arrival time; token gaps, TTFT and the exact output IDs come from those batches. Rows go to a JSONL file that
-``ek_parse.py`` summarises and gates. Standard library only; run from any directory.
-
-  ek_cells.py pin    --base URL --contexts 4096,32768 --out prompts.json
-  ek_cells.py batch  --base URL --model M --prompts P --context 4096 --batch 8 --sampler greedy --draft on --out R
-  ek_cells.py admit  --base URL --model M --prompts P --context 32768 --out R      (3 live decodes, then a cold 16K)
-  ek_cells.py gate   --base URL --model M --prompts P --context 4096 --label solo-plain --out R
-"""
+"""Run EK measurement cells with pinned prompts and validated stream evidence."""
 import argparse
 import json
 import sys
@@ -19,6 +9,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ek_prompts  # noqa: E402
+from ek_stream import read_stream, row_errors
+from ek_campaign import peer_evidence
 
 SEED = 1210
 SAMPLERS = {"greedy": {"temperature": 0.0}, "seeded": {"temperature": 0.7, "top_p": 0.95, "top_k": 20}}
@@ -35,36 +27,6 @@ def body(model: str, ids: list[int], tokens: int, sampler: str, seed: int, draft
     if logprobs:
         out["logprobs"] = logprobs
     return out
-
-
-def read_stream(lines, clock=time.perf_counter) -> dict:
-    """Token batches (arrival, offset, ids), final runtime blocks and per-position top logprobs of one SSE reply."""
-    got = {"batches": [], "usage": {}, "tensorfold": {}, "speculative": {}, "top_logprobs": [], "text": "", "error": None, "done": False}
-    for raw in lines:
-        line = raw.decode() if isinstance(raw, bytes) else raw
-        line = line.strip()
-        if not line.startswith("data:"):
-            continue
-        now = clock()
-        data = line[5:].strip()
-        if data == "[DONE]":
-            got["done"] = True
-            break
-        chunk = json.loads(data)
-        if "error" in chunk:
-            got["error"] = str(chunk["error"])[:200]
-            break
-        if chunk.get("object") == "tensorfold.token.chunk":
-            got["batches"].append([now, chunk["offset"], list(chunk["token_ids"])])
-            continue
-        got["usage"] = chunk.get("usage") or got["usage"]
-        got["tensorfold"] = chunk.get("tensorfold") or got["tensorfold"]
-        got["speculative"] = chunk.get("speculative") or got["speculative"]
-        for choice in chunk.get("choices") or []:
-            got["text"] += choice.get("text") or ""
-            top = (choice.get("logprobs") or {}).get("top_logprobs") or []
-            got["top_logprobs"].extend(top)
-    return got
 
 
 def request(base: str, payload: dict, gate: threading.Barrier | None = None, timeout: float = 3600) -> dict:
@@ -84,6 +46,11 @@ def request(base: str, payload: dict, gate: threading.Barrier | None = None, tim
         got = {"batches": [], "usage": {}, "tensorfold": {}, "speculative": {}, "top_logprobs": [],
                "text": "", "error": type(exc).__name__, "done": False}
     got["sent"] = sent
+    got["finished"] = time.perf_counter()
+    got["expected_tokens"] = payload["max_tokens"]
+    got["prompt_sha256"] = ek_prompts.digest(payload["prompt"])
+    if len([t for _, _, batch in got["batches"] for t in batch]) != payload["max_tokens"]:
+        got["error"] = got["error"] or "requested completion length disagrees"
     return got
 
 
@@ -92,7 +59,10 @@ def row(cell: dict, stream: int, prompt: str, got: dict) -> dict:
     ids = [t for _, _, batch in got["batches"] for t in batch]
     final = got["tensorfold"].get("token_ids")
     return {**cell, "stream": stream, "prompt": prompt, "sent": got["sent"], "error": got["error"], "done": got["done"],
-            "batches": [[at, off, len(b)] for at, off, b in got["batches"]], "token_ids": ids,
+            "finished": got.get("finished"), "expected_tokens": got.get("expected_tokens"),
+            "prompt_sha256": got.get("prompt_sha256"), "request_id": got.get("request_id"),
+            "model": got.get("model"), "stream_version": got.get("stream_version"), "anchors": got.get("anchors", []),
+            "final_token_ids": final, "batches": [[at, off, len(b)] for at, off, b in got["batches"]], "token_ids": ids,
             "final_ids_match": final == ids if isinstance(final, list) else None,
             "usage": got["usage"], "speculative": got["speculative"],
             "runtime": {k: got["tensorfold"].get(k) for k in ("prefill_seconds", "time_to_first_token", "seconds",
@@ -155,25 +125,34 @@ def admit_cell(a, doc: dict) -> list[dict]:
 
 
 def gate_cell(a, doc: dict) -> list[dict]:
-    """Exactness probes, one at a time: a greedy and a seeded stream per kind, recall, the tool call and a resumed turn."""
+    """Run each fixed probe with all peers, then resume the first cold request while its state is kept."""
     gen, out = doc["generate"], []
     cell = {"cell": "gate", "label": a.label, "batch": a.batch, "context": a.context, "draft": a.draft}
     probes = [(f"{k}-{a.context}", s) for k in (*ek_prompts.KINDS, "recall") for s in ("greedy", "seeded")]
+    probes.append(("tool", "greedy"))
     for name, sampler in probes:
-        payloads = [body(a.model, doc["prompts"][name]["ids"], gen, sampler, SEED, a.draft == "on")]
-        # a batched gate fills the other lanes with the next kinds so the probe shares its rounds
+        payloads = [body(a.model, doc["prompts"][name]["ids"], 48 if name == "tool" else gen,
+                         sampler, SEED, a.draft == "on", logprobs=5 if name == "tool" else 0)]
+        names = [name]
         for j in range(1, a.batch):
             other = f"{ek_prompts.KINDS[j % 3]}-{a.context}"
+            names.append(other)
             payloads.append(body(a.model, doc["prompts"][other]["ids"], gen, "greedy", SEED, a.draft == "on"))
-        got = together(a.base, payloads)[0]
-        out.append(row({**cell, "sampler": sampler}, 0, name, got))
-    tool = body(a.model, doc["prompts"]["tool"]["ids"], 48, "greedy", SEED, a.draft == "on", logprobs=5)
-    out.append(row({**cell, "sampler": "greedy"}, 0, "tool", request(a.base, tool)))
-    first = out[0]
-    if first["token_ids"]:
-        resumed = doc["prompts"][first["prompt"]]["ids"] + first["token_ids"][: gen // 2]
-        again = request(a.base, body(a.model, resumed, gen - gen // 2, "greedy", SEED, a.draft == "on"))
-        out.append(row({**cell, "sampler": "greedy", "resumed_from": first["prompt"]}, 0, f"resumed-{a.context}", again))
+        for i, payload in enumerate(payloads):
+            payload["cache_salt"] = f"ek-{getattr(a, 'cell_id', a.label)}-{name}-{sampler}-{i}"
+        for i, got in enumerate(together(a.base, payloads)):
+            out.append(row({**cell, "sampler": sampler if i == 0 else "greedy", "probe": f"{name}:{sampler}",
+                            "role": "probe" if i == 0 else "companion"}, i, names[i], got))
+        if name == f"json-{a.context}" and sampler == "greedy":
+            first = out[0]
+            resumed = doc["prompts"][first["prompt"]]["ids"] + first["token_ids"][:gen // 2]
+            payload = body(a.model, resumed, gen - gen // 2, "greedy", SEED, a.draft == "on")
+            payload["cache_salt"] = f"ek-{getattr(a, 'cell_id', a.label)}-{first['prompt']}-greedy-0"
+            again = request(a.base, payload)
+            out.append(row({**cell, "sampler": "greedy", "resumed_from": first["prompt"], "resume_offset": gen // 2,
+                            "original_expected_tokens": gen,
+                            "source_prompt_sha256": ek_prompts.digest(doc["prompts"][first["prompt"]]["ids"]), "probe": "resumed", "role": "resumed", "peer_count": 1},
+                           0, f"resumed-{a.context}", again))
     return out
 
 
@@ -192,15 +171,21 @@ def main(argv=None) -> int:
     p.add_argument("--label", default="")
     p.add_argument("--warm", type=float, default=3.0, help="admit: seconds of live decode before the cold prompt")
     p.add_argument("--out", required=True)
+    p.add_argument("--cell-id")
     a = p.parse_args(argv)
     if a.mode == "pin":
         doc = ek_prompts.pin(a.base, [int(c) for c in a.contexts.split(",")], a.generate)
         Path(a.out).write_text(json.dumps(doc) + "\n")
         return 0
+    a.cell_id = a.cell_id or f"{a.label}-{a.mode}-{a.context}-{a.batch}-{a.sampler}-{a.draft}"
     doc = ek_prompts.load(a.prompts)
     rows = {"batch": batch_cell, "admit": admit_cell, "gate": gate_cell}[a.mode](a, doc)
+    for r in rows:
+        r["cell_id"] = a.cell_id
+        r.setdefault("probe", a.mode)
+        r.setdefault("role", "stream")
     write(a.out, rows)
-    return 0 if all(r["done"] and not r["error"] for r in rows) else 1
+    return 0 if rows and all(not row_errors(r) for r in rows) and not peer_evidence(rows)[0] else 1
 
 
 if __name__ == "__main__":
