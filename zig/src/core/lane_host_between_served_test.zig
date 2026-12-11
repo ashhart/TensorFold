@@ -17,6 +17,7 @@ const Log = struct {
     mutex: std.Io.Mutex = .init,
     tokens: [5]std.ArrayList(u32) = @splat(.empty),
     reasons: [5]?api.Reason = @splat(null),
+    finishes: [5]usize = @splat(0),
     done: usize = 0,
     long_began: bool = false,
     long_open: bool = false,
@@ -36,6 +37,7 @@ const Log = struct {
             },
             .finished => |f| {
                 o.reasons[@intCast(id)] = f.reason;
+                o.finishes[@intCast(id)] += 1;
                 o.done += 1;
             },
             else => {},
@@ -72,6 +74,14 @@ const Log = struct {
         return o.done == 4;
     }
 
+    fn longBegan(o: *const Log) bool {
+        return o.long_began;
+    }
+
+    fn cancelledAndFailed(o: *const Log) bool {
+        return o.reasons[1] != null and o.reasons[4] != null;
+    }
+
     fn deinit(o: *Log) void {
         for (&o.tokens) |*t| t.deinit(std.testing.allocator);
     }
@@ -79,6 +89,11 @@ const Log = struct {
 
 /// Three live decoders, then the long prompt, served to the end under `bound`; its fill ends go to `got`.
 fn served(bound: u32, log: *Log, got: []u32) ![]u32 {
+    return serve(bound, log, got, false);
+}
+
+/// `ends`: the long prompt's fourth call fails, decoder 1 is cancelled as it fills, the host stops before 2 and 3 end.
+fn serve(bound: u32, log: *Log, got: []u32, comptime ends: bool) ![]u32 {
     const gpa = std.testing.allocator;
     var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
     defer cfg.deinit(gpa);
@@ -86,6 +101,10 @@ fn served(bound: u32, log: *Log, got: []u32) ![]u32 {
     defer rig.target.deinit();
     rig.target.prefill_hook = Log.began;
     rig.target.prefill_hook_ctx = log;
+    if (ends) {
+        rig.fail_lead = long_lead;
+        rig.fail_call = 3;
+    }
     var clock: lanes.fake.FixedClock = .{};
     var core = lanes.Engine.init(gpa, &cfg, rig.backend(true), clock.clock());
     defer core.deinit();
@@ -93,7 +112,8 @@ fn served(bound: u32, log: *Log, got: []u32) ![]u32 {
     host.between_rows = bound;
     const prompts = [_][4]u32{ .{ 3, 1, 4, 1 }, .{ 2, 7, 1, 8 }, .{ 1, 6, 1, 8 } };
     var decoders: [3]api.Request = undefined;
-    for (&decoders, &prompts) |*r, *p| r.* = .{ .prompt = p, .max_tokens = decode_tokens, .drafts = false };
+    const tokens: u32 = if (ends) 1 << 20 else decode_tokens; // ends: still decoding when the host stops
+    for (&decoders, &prompts) |*r, *p| r.* = .{ .prompt = p, .max_tokens = tokens, .drafts = false };
     var rows: [long_rows]u32 = undefined;
     for (&rows, 0..) |*t, i| t.* = @intCast(i % 7 + 2);
     rows[0] = long_lead;
@@ -109,7 +129,11 @@ fn served(bound: u32, log: *Log, got: []u32) ![]u32 {
         log.mutex.unlock(std.testing.io);
         if (!live) return error.DecoderEndedBeforeTheLongPrompt;
         try e.submit(4, &long, .{ .ctx = log, .event = Log.event });
-        try log.wait(60_000, Log.allDone);
+        if (ends) {
+            try log.wait(10_000, Log.longBegan);
+            e.cancel(1);
+            try log.wait(10_000, Log.cancelledAndFailed);
+        } else try log.wait(60_000, Log.allDone);
     }
     for (rig.calls[0..rig.n]) |c| try std.testing.expectEqual(@as(u32, 0), c.cap); // max_rows as passed
     return rig.ends(long_lead, got);
@@ -136,5 +160,20 @@ test "prefill between: B = 3 + 1 served: the same replies, reasons and fill ends
         }
         try std.testing.expect(on.long_open and off.long_open);
         try std.testing.expect(on.rounds_during < off.rounds_during); // whole chunks a visit, not one
+    }
+}
+
+test "prefill between: B = 3 + 1 served: a failure, a cancel and the host's stop end each request once, on and off" {
+    for ([_]u32{ 0, 64 }) |bound| {
+        var log: Log = .{};
+        defer log.deinit();
+        var got: [256]u32 = undefined;
+        const fills = try serve(bound, &log, &got, true);
+        try std.testing.expectEqual(@as(usize, 3), fills.len); // three whole chunks, then the failing fourth call
+        try std.testing.expectEqual(@as(?api.Reason, .cancelled), log.reasons[1]);
+        try std.testing.expectEqual(@as(?api.Reason, .failed), log.reasons[4]);
+        for (1..5) |id| try std.testing.expectEqual(@as(usize, 1), log.finishes[id]);
+        for (2..4) |id| try std.testing.expectEqual(@as(?api.Reason, .cancelled), log.reasons[id]); // by the stop
+        try std.testing.expect(!log.long_open);
     }
 }
