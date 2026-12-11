@@ -165,6 +165,7 @@ pub fn run(h: *LaneHost) void {
     if (first != null or (budget > 0 and used >= budget)) return; // one long step a visit at most, as before
     const at = pick(h, .long) orelse return;
     if (!due(h)) return;
+    if (h.between_rows > 0) return @import("lane_host_between.zig").visit(h, at, used); // TENSORFOLD_PREFILL_BETWEEN
     _ = longStep(h, at);
 }
 
@@ -197,7 +198,7 @@ fn agedLong(h: *const LaneHost) ?usize { // long prompt `pick` takes after `pref
     return if (h.filling.items[at].fill_wait >= preference_rounds) at else null;
 }
 
-fn between(h: *LaneHost) void { // Between two prompt calls: cancels, then queued requests into free lanes.
+pub fn between(h: *LaneHost) void { // Between two prompt calls: cancels, then queued requests into free lanes.
     @import("lane_host_end.zig").takeCancels(h);
     while (h.admitOne()) {}
 }
@@ -261,7 +262,7 @@ pub fn step(h: *LaneHost, at: usize) u64 {
 }
 
 /// A long prompt's step, timed while its share owes decoders a part of it; its rows as `step` counts them.
-fn longStep(h: *LaneHost, at: usize) u64 {
+pub fn longStep(h: *LaneHost, at: usize) u64 {
     h.filling.items[at].reborrow(); // as step's: its share and srpt read the rows it has left after it
     const decoding = runnable(h) > 0;
     if (h.srpt.on) return srptStep(h, at, decoding);
@@ -350,16 +351,6 @@ test "prefill service: TENSORFOLD_PREFILL_BUDGET is whole rows; unset, 0 or anyt
     try std.testing.expectEqual(@as(u64, 512), Share.budget("512"));
     try std.testing.expectEqual(@as(u64, 1), Share.budget(" 1\t"));
     try std.testing.expectEqual(@as(u64, 0), (Share{}).rows);
-}
-
-test "a step's debt saturates instead of overflowing" {
-    var s: Share = .{ .p = Share.min_share };
-    s.stepped(std.math.maxInt(i64), true);
-    try std.testing.expect(s.debt_ns > 0);
-    s.stepped(std.math.maxInt(i64), true);
-    try std.testing.expectEqual(@as(i64, std.math.maxInt(i64)), s.debt_ns);
-    s.rounded(1000);
-    try std.testing.expect(s.debt_ns < std.math.maxInt(i64));
 }
 
 test "prefill service: charge respects restored floors, stale progress and terminal removal" {

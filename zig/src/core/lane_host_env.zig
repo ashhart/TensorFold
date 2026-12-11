@@ -21,7 +21,7 @@ pub fn problemIn(buf: []u8, get: *const fn ([:0]const u8) ?[]const u8) ?[]const 
         const s = std.mem.trim(u8, t, " \t");
         if (s.len > 0 and Share.policyOf(s) != .fcfs) return refuse(buf, "TENSORFOLD_PREFILL_POLICY", t, "fcfs, or unset for the default order");
     }
-    inline for (.{ "TENSORFOLD_PREFILL_TOKENS", "TENSORFOLD_PREFILL_BUDGET" }) |name| if (get(name)) |t| {
+    inline for (.{ "TENSORFOLD_PREFILL_TOKENS", "TENSORFOLD_PREFILL_BUDGET", "TENSORFOLD_PREFILL_BETWEEN" }) |name| if (get(name)) |t| {
         const s = std.mem.trim(u8, t, " \t");
         // budget's own reading: a leading digit, then a whole u32
         if (s.len > 0 and (s[0] < '0' or s[0] > '9' or (if (std.fmt.parseInt(u32, s, 10)) |_| false else |_| true)))
@@ -56,6 +56,7 @@ test "prefill variables: the values the readers take pass, as do unset and empty
         .{ "TENSORFOLD_PREFILL_SHARE", "" },      .{ "TENSORFOLD_PREFILL_POLICY", "fcfs" }, .{ "TENSORFOLD_PREFILL_POLICY", " fcfs\t" },
         .{ "TENSORFOLD_PREFILL_POLICY", "" },     .{ "TENSORFOLD_PREFILL_TOKENS", "2048" }, .{ "TENSORFOLD_PREFILL_TOKENS", "99999" },
         .{ "TENSORFOLD_PREFILL_TOKENS", " 512" }, .{ "TENSORFOLD_PREFILL_BUDGET", "0" },    .{ "TENSORFOLD_PREFILL_BUDGET", "4294967295" },
+        .{ "TENSORFOLD_PREFILL_BETWEEN", "256" },
     }) |kv| try std.testing.expectEqual(@as(?[]const u8, null), check(&.{kv}));
 }
 
@@ -66,7 +67,7 @@ test "prefill variables: a value its reader would turn into a default is refused
         .{ "TENSORFOLD_PREFILL_SHARE", " 0.5", "a number from 0.01 to 1" },       .{ "TENSORFOLD_PREFILL_POLICY", "FCFS", "fcfs" },
         .{ "TENSORFOLD_PREFILL_POLICY", "srpt", "fcfs" },                         .{ "TENSORFOLD_PREFILL_TOKENS", "2k", "a whole number of rows" },
         .{ "TENSORFOLD_PREFILL_TOKENS", "-64", "a whole number of rows" },        .{ "TENSORFOLD_PREFILL_BUDGET", "+5", "a whole number of rows" },
-        .{ "TENSORFOLD_PREFILL_BUDGET", "4294967296", "a whole number of rows" },
+        .{ "TENSORFOLD_PREFILL_BUDGET", "4294967296", "a whole number of rows" }, .{ "TENSORFOLD_PREFILL_BETWEEN", "16k", "a whole number of rows" },
     }) |c| {
         const got = check(&.{.{ c[0], c[1] }}) orelse return error.NotRefused;
         try std.testing.expect(std.mem.startsWith(u8, got, c[0]));
