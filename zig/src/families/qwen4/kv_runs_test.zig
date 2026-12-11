@@ -7,21 +7,37 @@ const pages = @import("kv_pages.zig");
 
 /// A pool of `n` one-byte pages and runs for `slots` slots.
 const Fixture = struct {
+    gpa: std.mem.Allocator,
     pool: kv.Pool,
     runs: runs.Runs,
     leases: [16]kv.Lease = @splat(.{}),
 
     fn init(f: *Fixture, n: usize, slots: usize) !void {
-        f.* = .{ .pool = try kv.Pool.init(t.allocator, n, 1), .runs = undefined };
-        f.runs = try runs.Runs.init(t.allocator, &f.pool, slots);
+        try f.initWith(t.allocator, n, slots);
+    }
+
+    fn initWith(f: *Fixture, gpa: std.mem.Allocator, n: usize, slots: usize) !void {
+        f.* = .{ .gpa = gpa, .pool = try kv.Pool.init(gpa, n, 1), .runs = undefined };
+        errdefer f.pool.deinit();
+        f.runs = try runs.Runs.init(gpa, &f.pool, slots);
     }
 
     fn deinit(f: *Fixture) void {
         for (&f.leases) |*l| f.pool.finish(l);
-        f.runs.deinit(t.allocator);
+        f.runs.deinit(f.gpa);
         f.pool.deinit();
     }
 };
+
+fn fixtureAllocation(gpa: std.mem.Allocator) !void {
+    var f: Fixture = undefined;
+    try f.initWith(gpa, 8, 2);
+    defer f.deinit();
+}
+
+test "Qwen4 KV pages: fixture allocation failure releases every successful allocation" {
+    try t.checkAllAllocationFailures(t.allocator, fixtureAllocation, .{});
+}
 
 fn expectCensus(p: *const kv.Pool, free: usize, promised: usize, leased: usize) !void {
     const c = p.census();
@@ -131,6 +147,7 @@ const Racer = struct {
     claims: usize = 0,
     clashes: usize = 0,
     held_at_end: bool = false,
+    done: std.atomic.Value(bool) = .init(false),
 
     fn go(r: *Racer) void {
         const lease = &r.f.leases[r.slot];
@@ -149,23 +166,58 @@ const Racer = struct {
             r.f.runs.finish(r.slot, lease) catch unreachable;
         }
         r.held_at_end = r.f.runs.of(r.slot) != null;
+        r.done.store(true, .release);
     }
 };
+
+const Workers = struct {
+    racers: [16]Racer = undefined,
+    threads: [16]std.Thread = undefined,
+    started: usize = 0,
+
+    fn start(w: *Workers, f: *Fixture, marks: *[64]std.atomic.Value(u32), fail_at: ?usize) !void {
+        errdefer w.join();
+        for (&w.racers, &w.threads, 0..) |*r, *th, slot| {
+            r.* = .{ .f = f, .slot = slot, .marks = marks, .rounds = 400 };
+            if (fail_at == slot) return error.InjectedSpawnFailure;
+            th.* = try std.Thread.spawn(.{}, Racer.go, .{r});
+            w.started += 1;
+        }
+    }
+
+    fn join(w: *Workers) void {
+        for (w.threads[0..w.started]) |th| th.join();
+        w.started = 0;
+    }
+};
+
+test "Qwen4 KV pages: a partial spawn failure joins all started workers before returning" {
+    for ([_]usize{ 0, 3, 15 }) |fail_at| {
+        var f: Fixture = undefined;
+        try f.init(64, 16);
+        defer f.deinit();
+        var marks: [64]std.atomic.Value(u32) = @splat(.init(0));
+        var workers: Workers = .{};
+        defer workers.join();
+        try t.expectError(error.InjectedSpawnFailure, workers.start(&f, &marks, fail_at));
+        try t.expectEqual(@as(usize, 0), workers.started);
+        for (workers.racers[0..fail_at]) |*r| try t.expect(r.done.load(.acquire));
+        try expectCensus(&f.pool, 64, 0, 0);
+        for (&marks) |*mark| try t.expectEqual(@as(u32, 0), mark.load(.acquire));
+    }
+}
 
 test "Qwen4 KV pages: concurrent run claims from 16 slots on 8 runs' pages: whole, disjoint, all returned" {
     var f: Fixture = undefined;
     try f.init(64, 16);
     defer f.deinit();
     var marks: [64]std.atomic.Value(u32) = @splat(.init(0));
-    var racers: [16]Racer = undefined;
-    var threads: [16]std.Thread = undefined;
-    for (&racers, &threads, 0..) |*r, *th, slot| {
-        r.* = .{ .f = &f, .slot = slot, .marks = &marks, .rounds = 400 };
-        th.* = try std.Thread.spawn(.{}, Racer.go, .{r});
-    }
+    var workers: Workers = .{};
+    defer workers.join();
+    try workers.start(&f, &marks, null);
+    workers.join();
     var claims: usize = 0;
-    for (&racers, &threads) |*r, th| {
-        th.join();
+    for (&workers.racers) |*r| {
         try t.expectEqual(@as(usize, 0), r.clashes);
         try t.expect(!r.held_at_end);
         claims += r.claims;
