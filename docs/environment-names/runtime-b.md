@@ -208,6 +208,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_VULKAN_FINITE_LOGITS_SG` | tool, test | other |
 | `TF_VULKAN_GDN_SPLIT_SG` | tool, test | other |
 | `TF_WORDS_DUMP` | release, tool, test | logs-content |
+| `TF_WO_SPLIT` | release, tool, test | other |
 | `TF_X3_COPY_CAP` | release, tool, test | other |
 | `TF_XPU_ASR_LAZY_LOAD` | tool, test | other |
 | `TF_XPU_FAST_PREFILL` | tool, test | other |

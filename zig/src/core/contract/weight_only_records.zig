@@ -22,11 +22,13 @@ pub const cuda = blk: {
     break :blk records;
 };
 pub const metal = blk: {
-    var records: [2 * suffixes.len]limits.MetalLaunch = undefined;
+    var records: [2 * suffixes.len + 1]limits.MetalLaunch = undefined;
     for (suffixes, 0..) |suffix, i| {
         records[i] = .{ .name = "weight-only tf_weight_only_projection" ++ suffix, .threads = 128, .tg_memory = 0, .reserved = 128 };
         records[suffixes.len + i] = .{ .name = "weight-only-wide tf_weight_only_wide" ++ suffix, .threads = 128, .tg_memory = 0, .reserved = 128 };
     }
+    // TF_WO_SPLIT's kernel: up to 256 threads and its declared part[4096] floats.
+    records[2 * suffixes.len] = .{ .name = "weight-only tf_weight_only_split", .threads = 256, .tg_memory = 4096 * 4, .reserved = 256 };
     break :blk records;
 };
 test "weight-only limits: unmeasured CUDA compiles never count as a pass" {
