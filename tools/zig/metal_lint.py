@@ -30,7 +30,7 @@ simdgroup_multiply_accumulate make_filled_simdgroup_matrix get_thread_elements g
 memcpy memset mem_flags
 """.split())
 STANDARD |= set("divide signbit ldexp atomic_thread_fence __metal_exp __metal_fabs get_destination_cooperative_tensor get_left_input_cooperative_tensor get_right_input_cooperative_tensor".split())
-MEMBERS = set("load store run slice get_extents get_rank get_dim_size get_shape thread_elements get_multidimensional_index read write sample get_width get_height".split())
+MEMBERS = set("load store run slice get_extents get_rank get_dim_size get_shape thread_elements get_capacity is_valid_element get_multidimensional_index read write sample get_width get_height".split())
 STANDARD.add("ilogb")
 STANDARD.add("nextafter")
 STANDARD_TYPES = set("tensor tensor_view simdgroup_matrix simdgroup_float8x8 simdgroup_half8x8 simdgroup_bfloat8x8 vec array matmul2d_descriptor dextents extents atomic_uint atomic_int atomic_ulong atomic_long atomic_float atomic_bool vote_t".split())
