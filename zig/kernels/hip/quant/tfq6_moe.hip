@@ -42,7 +42,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void tf_tfq6_moe_down_a8(
                                               experts, flags);
 }
 
-extern "C" __global__ __launch_bounds__(256) void tf_tfq6_moe_gu_a8_bm8(
+extern "C" __global__ __launch_bounds__(256, 2) void tf_tfq6_moe_gu_a8_bm8(
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales, const uint16_t* __restrict__ su_sv,
     const tf::rocm::Tfq6ExpertMeta* __restrict__ metas, const void* __restrict__ x,
     const int32_t* __restrict__ items, const int32_t* __restrict__ members, void* __restrict__ act_out, uint32_t dims,
@@ -52,7 +52,7 @@ extern "C" __global__ __launch_bounds__(256) void tf_tfq6_moe_gu_a8_bm8(
                                                 experts, x_div, x_stride, act_mode, param0, param1, flags);
 }
 
-extern "C" __global__ __launch_bounds__(256) void tf_tfq6_moe_down_a8_bm8(
+extern "C" __global__ __launch_bounds__(256, 2) void tf_tfq6_moe_down_a8_bm8(
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales, const uint16_t* __restrict__ su_sv,
     const tf::rocm::Tfq6ExpertMeta* __restrict__ metas, const void* __restrict__ act_in,
     const int32_t* __restrict__ items, const int32_t* __restrict__ members, void* __restrict__ y_out, uint32_t dims,
