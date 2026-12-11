@@ -49,12 +49,12 @@ class FullCoverage(unittest.TestCase):
             root = Path(tmp)
             write_run(root, rows, manifest)
             for reference in [None, rows]:
-                doc = ek_parse.summarise(root, reference, 0)
-                self.assertTrue(doc["gate_passed"], (doc["coverage_errors"], [c for c in doc["gate"] if c["status"] != "equal"]))
-                self.assertEqual(doc["status"], "passed")
+                doc = ek_parse.summarise(root, reference, 0, root)
+                self.assertTrue(doc["exact_passed"], (doc["coverage_errors"], doc["missing_checks"]))
+                self.assertEqual(doc["status"], "exact_only")
             reference = copy.deepcopy(rows)
             reference.pop(next(i for i, r in enumerate(reference) if r["stream"] == 3))
-            self.assertFalse(ek_parse.summarise(root, reference, 0)["gate_passed"])
+            self.assertFalse(ek_parse.summarise(root, reference, 0, root)["exact_passed"])
 
     def test_complete_matrix_rejects_missing_failed_and_nofit_cells(self):
         from ek_fixture import complete_campaign

@@ -49,13 +49,14 @@ class Integrity(unittest.TestCase):
                        dict(batches=[[10, 7, 3], [11, 10, 3]])]:
             with self.subTest(fields=fields):
                 a = sample()
-                b = sample(label="solo-draft", draft="on", **fields)
+                b = sample(label="solo-draft", draft="on", cell_id="c1", **fields)
                 pair = next(c for c in ek_parse.gate([a, b]) if c["check"] == "drafted == plain")
-                self.assertEqual(pair["status"], "error")
+                self.assertEqual(pair["status"], "missing" if "expected_tokens" in fields else "error")
 
     def test_resumed_length_comes_from_original_request(self):
         src = sample()
-        resumed = sample(prompt="resumed-4096", resumed_from="json-4096", token_ids=[13], expected_tokens=3)
+        resumed = sample(prompt="resumed-4096", resumed_from="json-4096", token_ids=[13], expected_tokens=3,
+                         probe="resumed", role="resumed", resume_offset=3)
         checks = ek_parse.gate([src, resumed])
         pair = next(c for c in checks if c["check"] == "resumed == fresh")
         self.assertNotEqual(pair["status"], "equal")

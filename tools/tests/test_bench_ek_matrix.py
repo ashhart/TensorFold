@@ -132,6 +132,7 @@ class EndToEnd(unittest.TestCase):
     def test_cells_parse_and_gate_against_a_fake_server(self):
         with Fake() as base, tempfile.TemporaryDirectory() as tmp:
             ek_cells.main(["pin", "--base", base, "--contexts", "4096", "--out", str(Path(tmp) / "prompts.json"), "--generate", "32"])
+            (Path(tmp) / "prompts.sha256").write_text(ek_parse.hashlib.sha256((Path(tmp) / "prompts.json").read_bytes()).hexdigest())
             run_cells(base, tmp, "batch", "--batch", "4", "--context", "4096", "--draft", "off")
             for label, batch, draft in (("solo-plain", "1", "off"), ("solo-draft", "1", "on"), ("batched-plain", "3", "off")):
                 run_cells(base, tmp, "gate", "--batch", batch, "--context", "4096", "--draft", draft, "--label", label)
@@ -144,17 +145,17 @@ class EndToEnd(unittest.TestCase):
             self.assertFalse(doc["gate_passed"])
             self.assertEqual(doc["status"], "incomplete")
             self.assertEqual(doc["tool_margin"][0]["min_margin"], 2.5)
-            self.assertIn("less free memory == more", doc["missing_checks"])
-            self.assertNotIn("drafted == plain", doc["missing_checks"])
+            self.assertIn("engine head", doc["missing_checks"])
+            self.assertEqual({c["status"] for c in doc["gate"]}, {"equal"})
             Fake.diverge_at = 5
             run_cells(base, tmp, "gate", "--batch", "1", "--context", "4096", "--draft", "on", "--label", "batched-draft")
             doc = ek_parse.summarise(Path(tmp), None, 1000)
             self.assertFalse(doc["gate_passed"])
             bad = [c for c in doc["gate"] if c["status"] == "differs"]
-            pair = [c for c in bad if c["check"] == "drafted solo == drafted batched"]
+            pair = [c for c in bad if c["check"] == "drafted batched == plain"]
             self.assertEqual(len(pair), 9)
             self.assertTrue(all(c["first_difference"]["position"] == 5 for c in pair if not c["prompt"].startswith("resumed")))
-            self.assertTrue({"drafted solo == drafted batched", "resumed == fresh"} <= {c["check"] for c in bad})
+            self.assertTrue({"drafted batched == plain", "resumed == fresh"} <= {c["check"] for c in bad})
 
     def test_admit_cell_reports_pause_and_ttft(self):
         with Fake() as base, tempfile.TemporaryDirectory() as tmp:
@@ -175,8 +176,9 @@ class Parse(unittest.TestCase):
         self.assertEqual(ek_parse.first_difference([1, 2], [1, 2, 3]), {"position": 2, "left": None, "right": 3, "left_len": 2, "right_len": 3})
 
     def test_gate_reports_errors_apart_from_differences(self):
-        base = {"cell": "gate", "prompt": "json-4096", "sampler": "greedy", "done": True, "error": None, "token_ids": [1, 2]}
-        rows = [dict(base, label="solo-plain"), dict(base, label="solo-draft", done=False, error="Timeout")]
+        base = {"cell": "gate", "prompt": "json-4096", "sampler": "greedy", "done": True, "error": None, "token_ids": [1, 2],
+                "probe": "p", "stream": 0, "role": "probe", "expected_tokens": 2}
+        rows = [dict(base, label="solo-plain", cell_id="a"), dict(base, label="solo-draft", cell_id="b", done=False, error="Timeout")]
         self.assertEqual(ek_parse.gate(rows)[0]["status"], "error")
 
     def test_slot_bytes_match_the_audit_arithmetic(self):

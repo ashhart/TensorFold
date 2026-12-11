@@ -1,0 +1,183 @@
+"""CX304R: engine head provenance, whole-matrix exactness, explicit MISSING evidence and declared conditions."""
+import contextlib
+import copy
+import io
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from ek_fixture import BOXQ, HEAD, PROMPTS, complete_campaign, ek_parse, ek_prompts, write_run
+import test_bench_ek_lifecycle as lifecycle
+
+
+def checkout(path):
+    git = lambda *a: subprocess.run(["git", "-C", str(path), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *a],  # noqa: E731
+                                    check=True, capture_output=True, text=True).stdout.strip()
+    path.mkdir()
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "engine")
+    return path, git("rev-parse", "HEAD")
+
+
+@unittest.skipUnless(os.name == "posix", "the CUDA campaign supervisor requires POSIX process groups")
+class EngineHead(unittest.TestCase):
+    def campaign(self, head, *extra, inside=None, no_git=False):
+        """The nine programs copied to a plain folder or into an unrelated checkout, run against stub servers."""
+        root, env, command = lifecycle.Lifecycle().fixture(self.enterContext(tempfile.TemporaryDirectory()), "nofit")
+        bundle = Path(self.enterContext(tempfile.TemporaryDirectory(dir=inside)))
+        for program in BOXQ.glob("ek_*"):
+            shutil.copy(program, bundle)
+        if no_git:
+            (root / "git").write_text("#!/bin/sh\necho 'fatal: not a git repository' >&2\nexit 128\n")
+            (root / "git").chmod(0o755)
+        env.update(EK_BOXQ=str(bundle), EK_HEAD=head or "", TENSORFOLD_CUDA_MEMORY_LIMIT_GB="12")
+        if head is None:
+            del env["EK_HEAD"]
+        proc = subprocess.run([command[0], str(bundle / "ek_matrix.sh"), *command[2:], *extra], env=env,
+                              capture_output=True, text=True, timeout=60)
+        read = lambda name: json.loads((root / "out" / name).read_text()) if (root / "out" / name).exists() else None  # noqa: E731
+        started = "server " in ((root / "events").read_text() if (root / "events").exists() else "")
+        return proc, read("meta.json"), read("summary.json"), read("campaign.json"), started
+
+    def test_env_head_wins_and_explicit_source_is_the_only_fallback(self):
+        unrelated, _ = checkout(Path(self.enterContext(tempfile.TemporaryDirectory())) / "unrelated")
+        engine, engine_head = checkout(unrelated.parent / "engine")
+        for head, extra, inside, no_git, want in [(HEAD, [], None, True, (HEAD, "EK_HEAD")),
+                                                  (HEAD, [], unrelated, False, (HEAD, "EK_HEAD")),
+                                                  (None, ["--engine-src", str(engine)], None, False, (engine_head, "engine-src"))]:
+            with self.subTest(head=head, inside=inside):
+                proc, meta, _, campaign, started = self.campaign(head, *extra, inside=inside, no_git=no_git)
+                self.assertEqual(((meta["head"], meta["head_source"]), len(meta["binary_sha256"]), started), (want, 64, True))
+                applied = {s["name"]: s["effective"] for s in campaign["servers"]}
+                self.assertIsNone(applied["roomy"]["TENSORFOLD_CUDA_MEMORY_LIMIT_GB"])  # inherited cap is not applied
+                self.assertTrue(applied["capped"]["TENSORFOLD_CUDA_MEMORY_LIMIT_GB"].isdigit())
+
+    def test_missing_or_invalid_head_is_typed_and_starts_nothing(self):
+        repo, _ = checkout(Path(self.enterContext(tempfile.TemporaryDirectory())) / "unrelated")
+        (repo / "sub").mkdir()
+        for head, extra, inside in [(None, [], None), ("", [], None), (None, [], repo), (None, ["--engine-src", str(repo.parent)], None),
+                                    (None, ["--engine-src", str(repo / "sub")], None), ("abc", ["--engine-src", str(repo)], None),
+                                    (HEAD.upper(), [], None), (HEAD + "0", [], None)]:
+            with self.subTest(head=head, extra=extra, inside=inside):
+                proc, meta, summary, _, started = self.campaign(head, *extra, inside=inside)
+                self.assertEqual((proc.returncode, started, summary["status"], summary["gate_passed"]), (1, False, "incomplete", False))
+                self.assertNotIn("Traceback", proc.stdout + proc.stderr)
+                self.assertRegex(summary["reason"], "engine head missing" if not head else "EK_HEAD must")
+                self.assertEqual(meta and (meta["head"], meta["head_source"]), (None, "missing") if not head else None)
+
+
+def retoken(r, pos):
+    """One different token with internally valid wire evidence (final IDs, hash and anchors agree)."""
+    ids = list(r["token_ids"])
+    ids[pos] += 1
+    r.update(token_ids=ids, final_token_ids=ids[:], runtime=dict(r["runtime"], token_sha256=ek_prompts.digest(ids)),
+             anchors=[[v, n, ids[n - 1] if n else None] for v, n, _ in r["anchors"]])
+
+
+def summary(rows, manifest, reference=None, **receipts):
+    with tempfile.TemporaryDirectory() as tmp:
+        write_run(Path(tmp), rows, manifest)
+        for name, change in receipts.items():
+            change(Path(tmp) / name)
+        return ek_parse.summarise(Path(tmp), reference, 0, Path(tmp))
+
+
+def pick(rows, **fields):
+    return next(i for i, r in enumerate(rows) if all(r.get(k) == v for k, v in fields.items()))
+
+
+CLASSES = [dict(cell="batch", sampler="greedy", draft="off", stream=3), dict(cell="batch", sampler="greedy", draft="on", stream=1),
+           dict(cell="batch", sampler="seeded", draft="off", stream=2), dict(cell="batch", sampler="seeded", draft="on", stream=3),
+           dict(role="companion", label="budget-plain"), dict(role="oracle", seed=1213), dict(label="solo-plain", prompt="tool"),
+           dict(label="solo-draft", sampler="seeded"), dict(role="resumed", label="batched-draft"),
+           *[dict(cell="admit", stream=i, draft=d) for i in range(4) for d in ("off", "on")]]
+
+
+class WholeMatrix(unittest.TestCase):
+    def test_one_token_in_any_claimed_row_fails(self):
+        rows, manifest = complete_campaign()
+        for where, fields in [("current", f) for f in CLASSES] + [("reference", dict(role="companion"))]:
+            for pos in (0, -1):
+                with self.subTest(where=where, row=fields, position=pos):
+                    changed = copy.deepcopy(rows)
+                    r = changed[pick(changed, **fields)]
+                    retoken(r, pos)
+                    self.assertEqual(ek_parse.row_errors(r), [])
+                    doc = summary(rows, manifest, changed) if where == "reference" else summary(changed, manifest)
+                    end = f"{r['cell_id']}/{r['probe']}/{r['stream']}"
+                    self.assertTrue(any(c["status"] == "differs" and end in (c["left"], c["right"]) for c in doc["gate"]))
+                    self.assertEqual((doc["status"], doc["exact_passed"], doc["gate_passed"]), ("failed", False, False))
+
+
+class MissingEvidence(unittest.TestCase):
+    def test_missing_endpoint_comparison_and_receipt_is_missing_not_pass(self):
+        rows, manifest = complete_campaign()
+        end = lambda r: f"{r['cell_id']}/{r['probe']}/{r['stream']}"  # noqa: E731
+        resumed = next(x for x in manifest["comparisons"] if x["check"] == "resumed == fresh")
+        cases = {"oracle row": lambda rs, m: end(rs.pop(pick(rs, role="oracle"))),
+                 "candidate row": lambda rs, m: end(rs.pop(pick(rs, cell="admit", stream=3))),
+                 "both endpoints": lambda rs, m: [end(rs.pop(pick(rs, role=role, prompt="admit-16384")))
+                                                  for role in ("stream", "stream", "oracle")][-1],
+                 "duplicate row": lambda rs, m: end(rs.append(copy.deepcopy(rs[pick(rs, role="resumed")])) or rs[-1]),
+                 "planned comparison": lambda rs, m: "unpaired " + "/".join(map(str, m["comparisons"].pop(
+                     m["comparisons"].index(resumed))["right"])),
+                 "comparison list": lambda rs, m: m.pop("comparisons") and "expected comparison list",
+                 "resumed link": lambda rs, m: rs[pick(rs, role="resumed")].update(resumed_from="json-0") or "changed probe resumed",
+                 "resumed offset": lambda rs, m: rs[pick(rs, role="resumed")].update(resume_offset=2) or "changed probe resumed"}
+        receipts = {"meta.json": (Path.unlink, "engine head"), "prompts.json": (Path.unlink, "verified prompt file"),
+                    "prompts.sha256": (lambda p: p.write_text("0" * 64), "verified prompt file"),
+                    "index.tsv": (lambda p: p.write_text(""), "index receipt c0000")}
+        for name, mutate in [*cases.items(), *((n, (c, w)) for n, (c, w) in receipts.items())]:
+            with self.subTest(name=name):
+                rs, m = copy.deepcopy(rows), copy.deepcopy(manifest)
+                if name in receipts:
+                    doc, expected = summary(rs, m, rs, **{name: mutate[0]}), mutate[1]
+                else:
+                    expected = mutate(rs, m)
+                    doc = summary(rs, m)
+                found = [x for x in doc["missing_checks"] + doc["coverage_errors"] if expected in x and not x.startswith("reference ")]
+                self.assertTrue(found, doc["missing_checks"])
+                self.assertEqual((doc["status"], doc["exact_passed"]), ("incomplete", False))
+
+
+class Conditions(unittest.TestCase):
+    def test_equal_tokens_do_not_establish_requested_conditions(self):
+        rows, manifest = complete_campaign()
+        doc = summary(rows, manifest)
+        self.assertEqual((doc["status"], doc["exact_passed"], doc["gate_passed"]), ("exact_only", True, False))
+        self.assertEqual(doc["conditions"]["fixed_vs_automatic_chunks"]["status"], "missing")
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            write_run(Path(tmp), rows, manifest)
+            self.assertEqual([ek_parse.main([tmp, *scope]) for scope in ([], ["--scope", "exact"])], [1, 0])
+
+    def test_condition_receipts(self):
+        rows, _ = complete_campaign()
+        prompts = copy.deepcopy(PROMPTS)
+        prompts["prompts"]["recall-4096"]["ids"] = list(range(3700))
+        recall = dict(prompt="recall-4096", usage=dict(prompt_tokens=3700))
+        servers = [dict(name="r", effective={"CUDA_VISIBLE_DEVICES": "0"}),
+                   dict(name="c", effective={"CUDA_VISIBLE_DEVICES": "0", "TENSORFOLD_CUDA_MEMORY_LIMIT_GB": "40"})]
+        plan = dict(long=4096, prompt_tokens={"recall-4096": 3700}, servers=servers,
+                    cells=[dict(label="roomy-plain", server="r"), dict(label="capped-plain", server="c")])
+        peaks = [dict(label="roomy-plain", peak_mib=30000), dict(label="capped-plain", peak_mib=20000)]
+        tool = lambda top: [dict(r, top_logprobs=top) for r in rows if r["prompt"] == "tool" and r["role"] == "probe"] + [recall]  # noqa: E731
+        state = lambda key, m=plan, p=prompts, rs=tool([{"a": -0.1, "b": -0.3}] * 3), x=peaks, t=(0.5, 1): (  # noqa: E731
+            ek_parse.conditions(m, p, rs, x, t)[key]["status"])
+        cases = [(state("less_vs_more_free_memory"), "established"), (state("tight_margin_tool_call"), "established"),
+                 (state("long_recall"), "established"), (state("fixed_vs_automatic_chunks"), "missing"),
+                 (state("tight_margin_tool_call", t=None), "missing"), (state("tight_margin_tool_call", rs=tool([])), "not_established"),
+                 (state("tight_margin_tool_call", rs=tool([{"a": -0.1, "b": -5.0}])), "not_established"),
+                 (state("tight_margin_tool_call", rs=tool([{"a": -0.1, "b": float("-inf")}])), "not_established"),
+                 (state("less_vs_more_free_memory", m=dict(plan, servers=[servers[0], dict(servers[0], name="c")])), "not_established"),
+                 (state("less_vs_more_free_memory", x=peaks[:1]), "missing"),
+                 (state("less_vs_more_free_memory", x=[peaks[0], dict(peaks[1], peak_mib=30000)]), "not_established"),
+                 (state("long_recall", m=dict(plan, prompt_tokens={"recall-4096": 2}), p=PROMPTS,
+                        rs=[dict(recall, usage=dict(prompt_tokens=2))]), "not_established")]
+        self.assertEqual([got for got, _ in cases], [want for _, want in cases])
+
+
+if __name__ == "__main__":
+    unittest.main()

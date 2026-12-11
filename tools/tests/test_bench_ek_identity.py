@@ -13,12 +13,12 @@ class Identity(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             write_run(root, rows, manifest)
-            doc = ek_parse.summarise(root, reference, 0)
-            self.assertEqual(doc["gate_passed"], passed)
-            self.assertEqual(doc["status"], "passed" if passed else "incomplete")
+            doc = ek_parse.summarise(root, reference, 0, root)
+            self.assertEqual(doc["exact_passed"], passed)
+            self.assertEqual(doc["status"], "exact_only" if passed else "incomplete")
             if reference is None:
                 with redirect_stdout(io.StringIO()):
-                    self.assertEqual(ek_parse.main([str(root)]), 0 if passed else 1)
+                    self.assertEqual(ek_parse.main([str(root), "--scope", "exact"]), 0 if passed else 1)
 
     def test_imported_model_is_required_and_matches_plan(self):
         rows, manifest = complete_campaign()
