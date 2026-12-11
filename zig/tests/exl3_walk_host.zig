@@ -1,0 +1,130 @@
+//! Frozen-main library identity through both actual public loaders, with poison and acquisition failures.
+const std = @import("std");
+const t = std.testing;
+const m = @import("metal");
+const ex = @import("exl3_proj").exl3_projection;
+const lane = @import("lane");
+const sources = @import("kernel_sources");
+fn clean() !void {
+    try t.expectEqual(@as(usize, 0), m.state.live_libs);
+    try t.expectEqual(@as(usize, 0), m.state.live_pipes);
+    try t.expectEqual(@as(usize, 0), m.state.live_buffers);
+}
+fn legacy(hash: [32]u8) !void {
+    try t.expectEqualStrings("914b9763dc2469b8ba1ce5889559a4404d4a6124e53353d2fad831749b3df727", &std.fmt.bytesToHex(hash, .lower));
+}
+test "EXL3 walk isolation: actual core and DeepSeek defaults never acquire walk resources" {
+    for ([_]?u32{ null, 0, 1 }) |k| {
+        m.state = .{ .poison_walk = true };
+        {
+            var p = if (k) |v| try ex.Pipelines.loadWith(.{}, .{ .split_k = v }) else try ex.Pipelines.load(.{});
+            defer p.deinit();
+            try t.expect(p.row_walk == null and p.row_walk_mul1 == null and p.split_partials == null);
+            try legacy(m.state.hashes[0]);
+            try t.expectEqual(@as(usize, 1), m.state.libraries);
+            try t.expectEqual(@as(usize, 0), m.state.walk_libraries + m.state.walk_pipes);
+        }
+        try clean();
+        m.state = .{ .poison_walk = true };
+        {
+            var p = if (k) |v| try lane.Pipes.loadWith(.{}, .{ .split_k = v }) else try lane.Pipes.load(.{});
+            defer p.deinit();
+            try t.expect(p.proj.row_walk == null and p.proj.row_walk_mul1 == null and p.proj.split_partials == null);
+            try legacy(m.state.hashes[0]);
+            try legacy(m.state.hashes[1]);
+            try t.expectEqual(@as(usize, 3), m.state.libraries);
+            try t.expectEqual(@as(usize, 0), m.state.walk_libraries + m.state.walk_pipes);
+        }
+        try clean();
+    }
+}
+test "EXL3 walk isolation: selected acquisition and failed optional loads retain the split fallback" {
+    for ([_]u32{ 7, 16, 24 }) |k| for (0..5) |fault| {
+        m.state = .{ .fail_walk = fault == 1, .fail_pipe = fault == 2, .fail_buffer = fault == 3, .fail_buffer_at = if (fault == 4) 1 else null };
+        if (fault == 3) {
+            try t.expectError(error.InjectedBufferFailure, ex.Pipelines.loadWith(.{}, .{ .split_k = k }));
+        } else if (fault == 4) {
+            try t.expectError(error.InjectedBufferFailure, lane.Pipes.loadWith(.{}, .{ .split_k = k }));
+        } else {
+            var p = try lane.Pipes.loadWith(.{}, .{ .split_k = k });
+            defer p.deinit();
+            try legacy(m.state.hashes[0]);
+            try t.expectEqual(@as(usize, 1), m.state.walk_libraries);
+            try t.expect(p.proj.row_split != null and p.proj.row_reduce != null and p.proj.split_partials != null);
+            try t.expectEqual(fault == 0, p.proj.row_walk != null and p.proj.row_walk_mul1 != null);
+            try t.expectEqual(k, p.proj.split_k);
+        }
+        try clean();
+    };
+}
+test "EXL3 walk isolation: legacy source provider equals frozen main" {
+    var hash: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(sources.core_exl3_rows, &hash, .{});
+    try legacy(hash);
+}
+
+fn selection(k: u32, book: ex.format.Codebook, output: ex.Output, threads: usize) !void {
+    m.state = .{ .walk_threads = threads };
+    var p = try ex.Pipelines.loadWith(.{}, .{ .split_k = k });
+    defer p.deinit();
+    const b = try m.Device.buffer(.{}, 128 * 1024, 0);
+    defer b.deinit();
+    p.split_partials = try m.Device.buffer(.{}, @as(usize, k) * 512 * 8, 0);
+    p.split_n = 512;
+    var a = std.mem.zeroes(ex.Args);
+    a.rows = 1;
+    a.k = 5120;
+    a.n = 512;
+    a.halves = 6;
+    a.codebook = @intCast(@backingInt(book));
+    a.tile_n_stride = 96;
+    a.tile_k_stride = 3072;
+    a.x_stride = 5120;
+    a.y_stride = 512;
+    a.output_f32 = @intFromBool(output == .f32);
+    a.repeat = 1;
+    const Trace = @import("contract/exl3_walk_trace.zig").Trace(m);
+    var trace: Trace = .{ .inner = .{}, .walk = if (book == .mul1) p.row_walk_mul1 else p.row_walk, .split = if (book == .mul1) p.row_split_mul1.? else p.row_split.?, .reduce = p.row_reduce.?, .n = 512, .slices = k };
+    const v: ex.View = .{ .buffer = b };
+    ex.stagesOn(&p, &trace, a, v, v, v, v, v, v, v, v, .{ .count = 1, .x_stride = 5120, .y_stride = 512, .output = output }, .{ .indexed = false });
+    if (threads >= k * 32) {
+        try trace.requireWalk();
+        const off = @import("contract/exl3_split_checks.zig").WalkOff(ex.Pipelines).init(&p);
+        defer off.deinit();
+        trace.seen = @splat(0);
+        trace.bad_shape = false;
+        ex.stagesOn(&p, &trace, a, v, v, v, v, v, v, v, v, .{ .count = 1, .x_stride = 5120, .y_stride = 512, .output = output }, .{ .indexed = false });
+        try t.expectError(error.WalkDispatchMissing, trace.requireWalk());
+        try trace.requireFallback();
+    } else {
+        try t.expectError(error.WalkDispatchMissing, trace.requireWalk());
+        try trace.requireFallback();
+    }
+}
+test "EXL3 walk isolation: production dispatch witness covers both kernels slices and output types" {
+    for ([_]ex.format.Codebook{ .mcg, .mul1 }) |book| for ([_]u32{ 7, 16, 24 }) |k| for ([_]ex.Output{ .bf16, .f32 }) |out| {
+        try selection(k, book, out, 1024);
+        try clean();
+    };
+}
+test "EXL3 walk isolation: insufficient-thread fallback is separate from a passing walk cell" {
+    for ([_]ex.format.Codebook{ .mcg, .mul1 }) |book| for ([_]u32{ 7, 16, 24 }) |k| {
+        try selection(k, book, .f32, 64);
+        try clean();
+    };
+}
+
+test "EXL3 walk isolation: boundary baseline explicitly uses split-disabled default" {
+    const text = @embedFile("contract/metal_dsv41_exl3_row.zig");
+    const start = std.mem.indexOf(u8, text, "const counts = [_]u32{ 0, 1, 2, 3, 7, 16, 24, 32 };").?;
+    const end = std.mem.indexOfPos(u8, text, start, "for (counts) |count|").?;
+    try t.expect(std.mem.indexOf(u8, text[start..end], "const default = try a.dupe(u8, try p.replaced());") != null);
+    try t.expect(std.mem.indexOf(u8, text[start..end], "try p.run();") == null);
+}
+
+test "EXL3 walk isolation: standalone provider keeps old concatenation and all walk controls are planted" {
+    const text = try std.Io.Dir.cwd().readFileAlloc(t.io, "zig/build/exl3.zig", t.allocator, .limited(1 << 20));
+    defer t.allocator.free(text);
+    try t.expect(std.mem.indexOf(u8, text, "core_exl3_rows = core_exl3_projection ++ @embedFile(\\\"exl3_rows.metal\\\");") != null);
+    try t.expectEqual(@as(usize, 3), std.mem.count(u8, sources.core_exl3_walk, "sums[nb + lane] = high + low;"));
+}

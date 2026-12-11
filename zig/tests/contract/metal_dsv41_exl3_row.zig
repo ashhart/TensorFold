@@ -73,8 +73,8 @@ pub const Proj = struct {
         if (v.split > 1) try p.requireSplit();
         if (v.walk_ctl) {
             const kept_walk = "sums[nb + lane] = high + low;";
-            if (std.mem.indexOf(u8, sources.core_exl3_rows, kept_walk) == null) return error.ControlNotPlanted;
-            const text = try std.mem.replaceOwned(u8, a, sources.core_exl3_rows, kept_walk, "sums[nb + lane] = 0.0f;");
+            if (std.mem.indexOf(u8, sources.core_exl3_walk, kept_walk) == null) return error.ControlNotPlanted;
+            const text = try std.mem.replaceOwned(u8, a, sources.core_exl3_walk, kept_walk, "sums[nb + lane] = 0.0f;");
             defer a.free(text);
             {
                 const planted_walk = try rig_.pipeline(device, text, "tf_exl3_matmul_row_walk");
@@ -403,7 +403,7 @@ test "dsv41 exl3 suite: split-K output bits equal the default at every served sh
     var worst_split: f64 = 0;
     var worst_default: f64 = 0;
     var ran: usize = 0;
-    const counts = [_]u32{ 0, 1, 2, 3, 16, 32 };
+    const counts = [_]u32{ 0, 1, 2, 3, 7, 16, 24, 32 };
     for ([_]fmt.Codebook{ .mcg, .mul1 }) |book| {
         var p = try Proj.init(a, device, queue, .{ .halves = 6, .book = book, .out = .f32, .split = 16 }, base ++ "exact split");
         defer p.deinit();
@@ -416,8 +416,7 @@ test "dsv41 exl3 suite: split-K output bits equal the default at every served sh
             const mag = try a.alloc(f64, len);
             defer a.free(mag);
             try p.reference(want, mag);
-            try p.run();
-            const default = try a.dupe(u8, p.rig.bytes(p.y, len * p.es()));
+            const default = try a.dupe(u8, try p.replaced());
             defer a.free(default);
             for (counts) |count| {
                 const part = try device.buffer(@as(usize, count) * shape.n * 8 + 8, mtl.ResourceOptions.shared);
@@ -506,35 +505,8 @@ test "dsv41 exl3 suite: no walk pipelines are created unless split-K is above 1"
     try std.testing.expect(off.row_walk == null and off.row_walk_mul1 == null);
 }
 
-test "dsv41 exl3 suite: two-pass fallback matches the walk arm in sums and output" {
-    const device = try mtl.Device.init();
-    defer device.deinit();
-    const queue = try device.queue();
-    defer queue.deinit();
-    const a = std.testing.allocator;
-    var p = try Proj.init(a, device, queue, .{ .halves = 6, .book = .mul1, .split = 16 }, base ++ "fallback");
-    defer p.deinit();
-    try p.requireSplit();
-    const shape = sh(512, 5120);
-    try std.testing.expect(try p.prepare(shape, .random, 0xfa11));
-    const part = try device.buffer(16 * shape.n * 8, mtl.ResourceOptions.shared);
-    defer part.deinit();
-    const attached = split_checks.Attachment(ex.Pipelines).init(&p.pipes, part, @intCast(shape.n), 16);
-    defer attached.deinit();
-    const rotated = try ex.rotatedBytes(shape.k, 1);
-    const sums_len = shape.n * 4;
-    try p.run();
-    const walk_out = try a.dupe(u8, p.rig.bytes(p.y, shape.rows * shape.n * p.es()));
-    defer a.free(walk_out);
-    const walk_sums = try a.dupe(u8, p.rig.bytes(p.scratch, rotated + sums_len)[rotated..]);
-    defer a.free(walk_sums);
-    const want = try p.replaced();
-    try split_checks.requireExact(want, walk_out);
-    const off = split_checks.WalkOff(ex.Pipelines).init(&p.pipes);
-    defer off.deinit();
-    try p.run();
-    try split_checks.requireExact(walk_out, p.rig.bytes(p.y, shape.rows * shape.n * p.es()));
-    try split_checks.requireExact(walk_sums, p.rig.bytes(p.scratch, rotated + sums_len)[rotated..]);
+test "dsv41 exl3 suite: observed walk and two-pass pairs cover both kernels slice counts and outputs" {
+    try @import("exl3_walk_pairs.zig").paired(Proj);
 }
 
 test "dsv41 exl3 suite: the vocab head runs one-pass without split partials" {
@@ -566,8 +538,8 @@ test "dsv41 exl3 suite: the vocab head runs one-pass without split partials" {
     for (part.contents()[0..bytes]) |v| try std.testing.expectEqual(@as(u8, 0xa5), v);
     // Planting the walk reducer's store must change the output, proving the walk arm ran.
     const kept_walk = "sums[nb + lane] = high + low;";
-    if (std.mem.indexOf(u8, sources.core_exl3_rows, kept_walk) == null) return error.ControlNotPlanted;
-    const text = try std.mem.replaceOwned(u8, a, sources.core_exl3_rows, kept_walk, "sums[nb + lane] = 0.0f;");
+    if (std.mem.indexOf(u8, sources.core_exl3_walk, kept_walk) == null) return error.ControlNotPlanted;
+    const text = try std.mem.replaceOwned(u8, a, sources.core_exl3_walk, kept_walk, "sums[nb + lane] = 0.0f;");
     defer a.free(text);
     const planted = try rig_.pipeline(device, text, "tf_exl3_matmul_row_walk_mul1");
     const orig = p.pipes.row_walk_mul1;
