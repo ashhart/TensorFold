@@ -19,7 +19,7 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
         pub const Attend_ = hk.Attend(T, B.Buffer);
         a: std.mem.Allocator,
         b: *B,
-        pipes: [5]M.Pipeline,
+        pipes: [6]M.Pipeline,
         conv_ops: Draft.Ops,
         top: Top.Ops,
         inverse: B.Buffer,
@@ -31,10 +31,10 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
             errdefer a.destroy(k);
             const lib = try M.Library.fromSource(b.device, source.text, .{ .language = M.CompileOptions.mlx().language, .math_functions = .precise });
             defer lib.deinit();
-            var pipes: [5]M.Pipeline = undefined;
+            var pipes: [6]M.Pipeline = undefined;
             var count: usize = 0;
             errdefer for (pipes[0..count]) |p| p.deinit();
-            for (&pipes, [_][]const u8{ "tf_q4d2_rms_sum", "tf_q4d2_rms", "tf_q4d2_rope", "tf_q4d2_scores", "tf_q4d2_attention" }) |*p, name| {
+            for (&pipes, [_][]const u8{ "tf_q4d2_rms_sum", "tf_q4d2_rms", "tf_q4d2_rope", "tf_q4d2_scores", "tf_q4d2_attention", "tf_q4d2_gather_taps" }) |*p, name| {
                 p.* = try M.Pipeline.init(b.device, lib, name, false);
                 count += 1;
             }
@@ -68,6 +68,13 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
             const e = try (k.b.commands orelse return error.Qwen4CommandSessionMissing).encoder();
             e.setPipeline(k.pipes[pipe]);
             return e;
+        }
+        pub fn hasGatherTaps(_: *const Self) bool {
+            return true;
+        }
+        pub fn gatherTapsRows(k: *Self, src: B.Buffer, dst: B.Buffer, p: source.gather.Params) !void {
+            const e = try (k.b.commands orelse return error.Qwen4CommandSessionMissing).encoder();
+            try source.gather.encode(M, e, k.pipes[5], src, dst, p);
         }
         fn dispatch(e: M.ComputeEncoder, n: usize) void {
             e.dispatchThreads(M.Size.of(n, 1, 1), M.Size.of(128, 1, 1));

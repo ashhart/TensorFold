@@ -45,6 +45,8 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     expert_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 EXLR8 experts:"} })).step);
     @import("qwen4_dflash2_cuda_host.zig").wire(b, m);
     @import("qwen4_dflash2_metal_host.zig").wire(b, m);
+    b.step("test-qwen4-dflash2-gather-host", "Draft tap bytes, deferred frames and unchanged proposal lattices")
+        .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "DFlash2 Metal gather:", "DFlash2 gather:" } })).step);
     const metal_draft = b.step("test-qwen4-dflash2-metal-host", "Actual scalar Metal bodies against the serial host kernels");
     metal_draft.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"DFlash2 Metal"} })).step);
     const draft = b.step("test-qwen4-dflash2-host", "DFlash2 binding, kernels and exact synthetic lanes without a GPU");
