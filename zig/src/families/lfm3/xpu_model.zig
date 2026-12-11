@@ -164,7 +164,7 @@ pub const Model = struct {
     /// Uploads the checkpoint: `cap` positions on full-attention layers, windows of at most `max_rows` rows.
     pub fn load(gpa: std.mem.Allocator, r: *rt.Runtime, l: *ld.Loader, c: *const cfg.Config, cap: u32, max_rows: u32) !Model {
         if (max_rows == 0 or max_rows > 256 or cap < max_rows) return error.Invalid;
-        const g32 = c.quant.global.group == 32; // LFM3-VL: projections in groups of 32, an 8-bit embedding (the head too)
+        const g32 = c.quant.global.group == 32; // LFM3-VL: groups of 32, an 8-bit embedding (the head too)
         const e8 = c.quant.width("embed_tokens").bits == 8;
         const ks = xpu.kernels;
         var em = try r.module(if (e8) ks.lfm3_q8 else ks.basic);
@@ -501,7 +501,7 @@ pub const Model = struct {
             try m.r.upload(s.ids, std.mem.sliceAsBytes(segs[0].ids));
             try run(&m.k.embed, .{ n, 1, 1 }, .{ m.emb.w, m.emb.s, m.emb.b, s.ids, s.x, H });
         }
-        if (segs.len == 1) for (m.images) |im| { // image rows over the embeddings of their positions (vision_spec's overlap)
+        if (segs.len == 1) for (m.images) |im| { // image rows over their positions' embeddings (vision_spec's overlap)
             if (spec.overlap(.{ .at = im.at, .rows = im.n, .source = 0 }, segs[0].q.pos, n)) |c|
                 try m.r.copy(from(s.x, c.row * H * 2), from(im.rows, c.source * H * 2), c.rows * H * 2);
         };
