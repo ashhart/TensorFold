@@ -463,6 +463,32 @@ the rows it must reach. An unset or blank solo chunk is the larger of that chunk
 (`--parallel 1` on one rank), and that chunk elsewhere, where solo passes are off. An empty or whitespace-only value of
 either setting takes the unset default above, like every other setting here.
 
+### Flash Next EXL3 full pack (CUDA)
+
+These 15 settings are checked with the others when the engine loads. Only `TF_FLASHNEXT_EXL3_FULL_PACK=1` on an EXL3
+pack selects the full-pack loader, its expert pools, its canonical expert-parallel reduction and the separate
+`flashnext_exl3_leaf` kernel image. Unset or `0` keeps the existing loaders, kernel images and launches, and the
+other 14 then change nothing. The full-pack path is experimental; see
+[the recipe](recipes/flash-next-cuda.md#exl3-checkpoints).
+
+| Variable | Accepted explicit value |
+| --- | --- |
+| `TF_FLASHNEXT_EXL3_FULL_PACK` | Exactly `0` or `1`; default `0`. `1` selects the full-pack EXL3 loader and its opt-in paths when the folder holds a matching pack |
+| `TF_FLASHNEXT_EXL3_ARCH` | Exactly `unqualified`; unset serves a full pack on sm_120 only. `unqualified` serves it on another device (sm_121 included) without an exactness claim |
+| `TF_FLASHNEXT_EXPERT_LINES` | Whole count of expert lines a layer keeps on the device; unset sizes from free memory; the pool refuses fewer than 10 |
+| `TF_FLASHNEXT_EXPERT_RESERVE_MB` | Whole MiB from 0 to 17592186044415 left free after the expert pools; unset uses the server's reserve |
+| `TF_FLASHNEXT_EXL3_STREAMS` | Positive whole stream count the pools leave room for; default 1; `--parallel` wins |
+| `TF_FLASHNEXT_EXL3_LINE_DELTAS` | `POOL:+N,POOL:-N` entries, as many lines added as removed, no control characters; default unset |
+| `TF_FLASHNEXT_EXL3_PROFILE_DIR` | Directory path without control characters where expert-use profiles persist; default unset |
+| `TF_FLASHNEXT_EXL3_PROFILE_SIZING` | Exactly `0` or `1`; default `0`. `1` sizes the pools from the stored profile; ignored with `TF_FLASHNEXT_EXPERT_LINES` |
+| `TF_FLASHNEXT_EXL3_ROUTED` | Exactly `host` or `device`; default `host`. `device` keeps every routed expert on the device |
+| `TF_FLASHNEXT_EXL3_MTP_RESIDENT` | Exactly `0` or `1`; default `0`. `1` keeps the MTP layer's experts on the device (one rank) |
+| `TF_FLASHNEXT_PLE_READ` | Exactly `map` or `pread`; default `map`. `pread` reads the n-gram embedding rows by positional read |
+| `TF_FLASHNEXT_SNAP_HOST` | Exactly `0` or `1`; read only with a full pack. Unset is `1` above 32,768 tokens of context, else `0`; `1` keeps prompt-cache states in pinned host memory |
+| `TF_FLASHNEXT_SHARED_DRAFTS` | Exactly `0` or `1`; default `1`. With a full pack and more than one open stream, `1` stops greedy chains at 0.6 and, on pools of at most 128 lines, caps draft depth and floors sampled chains at 0.6; `0` keeps the plain rule |
+| `TF_FLASHNEXT_CACHE_TELEMETRY` | Exactly `0` or `1`; default `0`. Diagnostics: `1` logs `EXL3-CACHE` expert-cache counters, with a sync at each boundary |
+| `TF_FLASHNEXT_EXL3_LAYER_TELEMETRY` | Exactly `0` or `1`; default `0`. Diagnostics: with the switch above, `1` adds per-layer counters |
+
 ## Inkling 2 Mini Metal EXL3
 
 Inkling 2 Mini Metal EXL3 validates these 21 settings when the engine loads, before any device or checkpoint work:
