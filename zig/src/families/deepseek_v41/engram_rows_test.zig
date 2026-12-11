@@ -404,3 +404,87 @@ test "engram rows: a row past a shard shortened after open fails by name in ever
         try testing.expectError(want, r.rows(0, &.{last}, 256, out));
     }
 }
+
+test "engram rows: TF_DSV41_ENGRAM_REAP_BATCH keeps single-completion waits by default/zero and handles batched failure and drain" {
+    if (@import("builtin").os.tag != .linux) return;
+    const env = @import("sys").env;
+    const eio = @import("engram_io.zig");
+    const a = testing.allocator;
+    const io = testing.io;
+    const fx: Fx = .{ .lo = 1000, .rows = 512, .total = 2000, .sets = undefined };
+    var q_wait: [8]i64 = undefined;
+    var q_drain: [8]i64 = undefined;
+    var q_close: [8]i64 = undefined;
+    var q_fail: [8]i64 = undefined;
+    var q_fail_close: [8]i64 = undefined;
+    for (0..8) |i| {
+        const step: i64 = @intCast(i * 32);
+        q_wait[i] = 1000 + step;
+        q_drain[i] = 1008 + step;
+        q_close[i] = 1016 + step;
+        q_fail[i] = 1256 + step;
+        q_fail_close[i] = 1264 + step;
+    }
+    const out = try a.alloc(u16, 8 * 256);
+    defer a.free(out);
+    defer _ = env.unsetenv("TF_DSV41_ENGRAM_REAP_BATCH");
+    for ([_]Mode{ .uring, .aio }) |mode| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try writeShard(a, io, tmp.dir, fx);
+        // Default (unset) and explicit 0 keep single-completion waits on both wait() and drain().
+        for ([_]?[:0]const u8{ null, "0" }) |raw| {
+            if (raw) |v| _ = env.setenv("TF_DSV41_ENGRAM_REAP_BATCH", v, 1) else _ = env.unsetenv("TF_DSV41_ENGRAM_REAP_BATCH");
+            const r = openRows(a, io, &tmp, mode) catch |e| if (mode == .aio and e == error.EngramAio) continue else return e;
+            if (mode == .uring and r.ring == null) {
+                try r.closeChecked();
+                continue;
+            }
+            try testing.expect(!r.reap_batch);
+            try r.rows(0, &q_wait, 256, out);
+            try testing.expect(r.stats.reap_calls >= 8);
+            try testing.expectEqual(@as(u32, 1), r.stats.reap_max_ask);
+            r.stats = .{};
+            try r.issue(0, &q_drain);
+            try eio.drain(r, 0);
+            try testing.expect(r.stats.reap_calls >= 8);
+            try testing.expectEqual(@as(u32, 1), r.stats.reap_max_ask);
+            try testing.expectEqual(@as(u32, 0), r.batches.items[0].left);
+            try r.issue(0, &q_close);
+            try r.closeChecked();
+        }
+        // Enabled (=1) batches wait() and drain() completions and handles partial-batch failure + closeChecked drain.
+        _ = env.setenv("TF_DSV41_ENGRAM_REAP_BATCH", "1", 1);
+        const r = openRows(a, io, &tmp, mode) catch |e| if (mode == .aio and e == error.EngramAio) continue else return e;
+        if (mode == .uring and r.ring == null) {
+            try r.closeChecked();
+            continue;
+        }
+        try testing.expect(r.reap_batch);
+        try r.rows(0, &q_wait, 256, out);
+        try testing.expectEqual(@as(u32, 8), r.stats.reap_max_ask);
+        for (q_wait, 0..) |x, i| {
+            const row: u64 = @intCast(x);
+            try testing.expectEqual(r.lut[@as(usize, recordByte(row, 256)) << 8 | recordByte(row, 0)], out[i * 256]);
+        }
+        r.stats = .{};
+        try r.issue(0, &q_drain);
+        try eio.drain(r, 0);
+        try testing.expectEqual(@as(u32, 8), r.stats.reap_max_ask);
+        try testing.expectEqual(@as(u32, 0), r.batches.items[0].left);
+        // Truncate shard midway through row 1400 so q_fail mixes valid extents and short-read extents.
+        var end = er.header_bytes + 400 * er.row_bytes + 100;
+        if (end % er.sector == 0) end += 1;
+        {
+            const f = try tmp.dir.openFile(io, "engram-l1-r0of2.bin", .{ .mode = .read_write });
+            defer f.close(io);
+            try f.setLength(io, end);
+        }
+        try testing.expectError(error.EngramReadFailed, r.rows(0, &q_fail, 256, out));
+        try r.rows(0, &.{1260}, 256, out[0..256]);
+        try testing.expectEqual(r.lut[@as(usize, recordByte(1260, 256)) << 8 | recordByte(1260, 0)], out[0]);
+        try testing.expectError(error.EngramReadFailed, r.rows(0, &.{q_fail[7]}, 256, out[0..256]));
+        try r.issue(0, &q_fail_close);
+        try r.closeChecked();
+    }
+}
