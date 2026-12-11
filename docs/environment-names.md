@@ -921,6 +921,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN4_EXPERT_BLOCKS` | release, tool, test | other |
 | `TF_QWEN4_TFP6_TIGHT_TILES` | release, tool, test | other |
 | `TF_QWEN4_EXPERT_BLOCKS_CHECK` | release, tool, test | logs |
+| `TF_SUFFIX_VOTE` | release, tool, test | other |
 | `TF_X_PROBE_CACHE` | release, tool, test | writes, loads |
 | `TF_X_PROBE_CACHE_DIR` | release, tool, test | writes, loads |
 | `TF_X_DRAFT_CACHE` | release, tool, test | writes, loads |
