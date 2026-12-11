@@ -55,7 +55,9 @@ pub const Record = struct {
     lanes: []const Lane,
     timing: Timing,
 };
-pub const Frame = struct { round: u64, geometry: Geometry, slots: []const Key };
+/// Freeze selected facts independently of the mutable record lanes.
+pub const SelectedLane = struct { key: Key, context: u32, sampled: bool = false, head_enabled: bool = false };
+pub const Frame = struct { round: u64, geometry: Geometry, slots: []const SelectedLane };
 pub const Totals = struct {
     rounds: u64 = 0,
     lane_rounds: u64 = 0,
@@ -115,11 +117,14 @@ pub const Reducer = struct {
         var hi: u32 = 0;
         var sampled = false;
         var rows: u16 = 0;
-        for (record.lanes, frame.slots) |lane, key| {
+        for (record.lanes, frame.slots) |lane, selected| {
+            const key = selected.key;
             if (key.slot >= 128 or !std.meta.eql(lane.stamp.key, key)) return error.SlotMismatch;
             if (seen[key.slot]) return error.DuplicateSlot;
             seen[key.slot] = true;
             if (lane.stamp.round != record.round) return error.RoundMismatch;
+            if (lane.context != selected.context or lane.sampled != selected.sampled or
+                lane.head_enabled != selected.head_enabled) return error.GeometryMismatch;
             if (lane.offered.total() > 15 or lane.accepted.head > lane.offered.head or
                 lane.accepted.copy > lane.offered.copy or lane.accepted.forced > lane.offered.forced or
                 lane.next_head > 15) return error.InvalidCounts;
