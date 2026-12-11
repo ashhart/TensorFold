@@ -28,6 +28,11 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const schedule_run = b.addRunArtifact(b.addTest(.{ .root_module = tfp6_schedule, .filters = &.{"Qwen4 TFP6 scheduling:"} }));
     schedule_run.has_side_effects = true;
     b.step("test-qwen4-tfp6-schedule-host", "Exact TFP6 padded-grid scheduling through the real production emitter").dependOn(&schedule_run.step);
+    const q8_move = b.createModule(.{ .root_source_file = b.path("zig/qwen4_enable_q8_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "hybrid_graph", .module = family.import_table.get("hybrid_graph").? }, .{ .name = "hybrid_ngram", .module = family.import_table.get("hybrid_ngram").? }, .{ .name = "qwen27_dflash", .module = family.import_table.get("qwen27_dflash").? } } });
+    const q8_run = b.addRunArtifact(b.addTest(.{ .root_module = q8_move, .filters = &.{"Qwen4 Q8 move:"} }));
+    q8_run.has_side_effects = true;
+    b.step("test-qwen4-enable-q8-host", "Frozen main Q8 branches, callbacks and body tokens without a GPU").dependOn(&q8_run.step);
+    parent.dependOn(&q8_run.step);
     @import("qwen4_projection_order.zig").wire(b, m);
     m.addCSourceFile(.{ .file = b.path("zig/tests/qwen4/weight_only_wide_host.cpp"), .flags = flags });
     @import("qwen4_hc_host.zig").wire(b, m);
