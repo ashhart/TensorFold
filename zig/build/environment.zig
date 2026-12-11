@@ -8,6 +8,13 @@ pub fn tests(b: *std.Build, parent: *std.Build.Step) void {
     // TF_VULKAN_BF16_ADD_FIX's parse and add-image choice: zig/src/vulkan/add_fix.zig needs no Vulkan headers.
     const add_fix = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/add_fix.zig"), .target = b.graph.host, .link_libc = true }) });
     environment_step.dependOn(&b.addRunArtifact(add_fix).step);
+    const scan_policy = b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/greedy.zig"), .target = b.graph.host, .link_libc = true });
+    scan_policy.addImport("stage1_params", b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/params.zig"), .target = b.graph.host }));
+    const scan = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/tests/vulkan/scan_policy_host.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "scan_policy", .module = scan_policy }} }), .filters = &.{"finite scan bundle policy:"} }));
+    scan.has_side_effects = true;
+    scan.setCwd(b.path("."));
+    environment_step.dependOn(&scan.step);
+    b.step("test-vulkan-scan-optin-host", "Actual finite-scan bundle policy and receipt/native wiring without SDK or driver").dependOn(&scan.step);
     const matvec = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/bf16_matvec.zig"), .target = b.graph.host, .link_libc = true }) });
     const matvec_step = b.step("test-bf16-matvec-host", "BF16 one-row multi-output count parsing and launch grids");
     matvec_step.dependOn(&b.addRunArtifact(matvec).step);

@@ -107,7 +107,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Build: fixed-count tables now take their length from their rows, and the lint flags the remaining literal-count forms, so two changes that each add a row no longer collide; values unchanged.
 
-- Vulkan: fold the greedy finite-logits scan with subgroup integer reductions behind `TF_VULKAN_FINITE_LOGITS_SG=1` when compute BASIC and ARITHMETIC operations and its shader image are available; unset or `0` retains the tree (#7303). Thanks to @joshuaswarren.
+- Vulkan: fold the greedy finite-logits scan with subgroup integer reductions behind `TF_VULKAN_FINITE_LOGITS_SG=1` when compute BASIC and ARITHMETIC operations and its shader image are available; unset or `0` retains the tree. The model receipt probe uses the same opt-in; device qualification is pending (#7303). Thanks to @joshuaswarren.
 
 - Qwen4: host-only MTP round evidence reducer for a future drafting policy (not yet called; served output unchanged).
 
