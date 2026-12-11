@@ -230,11 +230,13 @@ pub fn sparseAttentionTree(
 ) Error!void {
     if (dims > 256 or @rem(heads, kv_heads) != 0 or @divExact(heads, kv_heads) > 12) return util.invalid("sparseAttentionTree");
     const wide = sparseBucket(heads, kv_heads);
-    if ((cache_kind == 1 or cache_kind == 2) and @rem(dims, 8) == 0) {
+    const aligned = ((ad(q) | ad(k) | ad(v) | ad(parts_o)) & 15) == 0;
+    if ((cache_kind == 1 or cache_kind == 2) and dims > 0 and @rem(dims, 8) == 0 and aligned) {
         var c: Args = .{};
         inline for (.{ ad(q), ad(k), ad(v), ad(ids), id_stride, ad(count), ad(sparse), ad(parts_o), ad(parts_ms), heads, kv_heads, dims, cap, scale, parts, ad(tree_tab), ad(t_base_ptr) }) |x| try c.add(x);
         const kind: usize = @intCast(cache_kind - 1);
-        try l.go(l.fnx_tree.sparse_lanes_tree[wide][kind], dim(kv_heads, rows, parts), dim(256, 1, 1), 0, s, &c);
+        const block_threads: u32 = if (wide == 2) 128 else 64;
+        try l.go(l.fnx_tree.sparse_lanes_tree[wide][kind], dim(kv_heads, rows, parts), dim(block_threads, 1, 1), 0, s, &c);
     } else {
         var a: Args = .{};
         inline for (.{ ad(q), ad(k), ad(v), cache_kind, ad(ids), id_stride, ad(count), ad(sparse), ad(parts_o), ad(parts_ms), heads, kv_heads, dims, cap, scale, parts, ad(tree_tab), ad(t_base_ptr) }) |x| try a.add(x);

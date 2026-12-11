@@ -211,7 +211,7 @@ TF_FN_SPARSE_PARTS_TREE(tf_fn_sparse_parts12_tree, 12)
 #undef TF_FN_SPARSE_PARTS_TREE
 
 #define TF_FN_SPARSE_LANES_TREE(Name, G, K)                                                                        \
-    extern "C" __global__ void __launch_bounds__(kSparseWaves * 32, 2) Name(                                       \
+    extern "C" __global__ void __launch_bounds__((G) <= 8 ? 64 : 128, 4) Name(                                     \
         const float* q, const void* k, const void* v, const int* ids, long long id_stride, const int* count,       \
         const int* sparse, float* parts_o, float* parts_ms, int heads, int kv_heads, int dims, long long cap,      \
         float scale, int parts, const int* tree_tab, const int* t_base_ptr) {                                      \
