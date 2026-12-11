@@ -6,6 +6,7 @@ const params = @import("stage1_params");
 const tensor = @import("tensor.zig");
 const Device = @import("device.zig").Device;
 const subgroup = @import("subgroup.zig");
+const norm_sg_optin = @import("norm_subgroup_optin.zig");
 const Commands = @import("commands.zig").Commands;
 const add_fix = @import("add_fix.zig");
 const Buffer = memory.Buffer;
@@ -116,6 +117,8 @@ pub const NormMlp = struct {
         if (!dev.features.storage16 or !dev.features.int16) return error.MissingFeature;
         // A malformed TF_VULKAN_BF16_ADD_FIX is logged by name and refused before any device allocation.
         const fix = add_fix.fromProcess() catch return error.Invalid;
+        // A malformed TF_VULKAN_NORM_SUBGROUP is refused the same way; unset or 0 keeps the tree norms.
+        const sg_opt = norm_sg_optin.fromProcess() catch return error.Invalid;
         var m: NormMlp = .{
             .dev = dev,
             .add_fix = fix,
@@ -132,7 +135,7 @@ pub const NormMlp = struct {
             .dummy = try Buffer.init(dev, .device, dummy_bytes),
         };
         errdefer m.dummy.deinit();
-        const sg = subgroup.shuffle32(dev.features, dev.v11, dev.v13);
+        const sg = sg_opt and subgroup.shuffle32(dev.features, dev.v11, dev.v13);
         m.norm_bf16 = try dispatch.Pipeline.init(dev, if (sg) shaders.norm_bf16_sg orelse shaders.norm_bf16 else shaders.norm_bf16, .{ .bindings = 4, .push_bytes = norm_push_bytes, .writes = 1 << 3 });
         errdefer m.norm_bf16.deinit();
         m.add_bf16 = try dispatch.Pipeline.init(dev, addImage(shaders, fix, dev.v12.shaderDenormPreserveFloat32 != 0), .{ .bindings = 3, .push_bytes = add_push_bytes, .writes = 1 << 2 });
