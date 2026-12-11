@@ -16,12 +16,23 @@ pub const Sealed = struct {
     sending: std.atomic.Value(bool) = .init(false),
 };
 
+/// The allocator every seal comes from and goes back to (`dispose`).
+pub const seal_heap = std.heap.page_allocator;
+
 /// A line's seal under its proof's `session`; null on a group with no key, whose lines stay on one host as plain bytes.
-fn sealOf(secret: *const auth.Secret, session: *const auth.Key, connector: bool) !?*Sealed {
+fn sealOf(gpa: std.mem.Allocator, secret: *const auth.Secret, session: *const auth.Key, connector: bool) !?*Sealed {
     if (!secret.keyed) return null;
-    const s = try std.heap.page_allocator.create(Sealed);
+    const s = try gpa.create(Sealed);
     s.* = .{ .seal = .init(session, connector) };
     return s;
+}
+
+/// The one way a seal ends: its keys and plaintext wiped, its memory back to `gpa`, the pointer cleared.
+pub fn dispose(gpa: std.mem.Allocator, sealed: *?*Sealed) void {
+    const s = sealed.* orelse return;
+    sealed.* = null;
+    std.crypto.secureZero(u8, std.mem.asBytes(s));
+    gpa.destroy(s);
 }
 
 /// `bytes` on a line: one sealed record, or as they are on a line with no seal. A line that fails is its watcher's.
@@ -96,7 +107,7 @@ pub fn socket() !posix.socket_t {
     return fd;
 }
 
-/// Rank 0: a line from each other rank into `lines` and its seal into `seals`, each within `ms` of the last.
+/// Rank 0: each other rank's line and seal, each within `ms`; an error leaves none, success gives all to the watcher.
 pub fn gather(server: posix.socket_t, secret: *const auth.Secret, world: usize, lines: *[max_lines]posix.socket_t, seals: *[max_lines]?*Sealed, ms: u64) !void {
     return gatherWith(NativeLines, server, secret, world, lines, seals, ms);
 }
@@ -109,13 +120,17 @@ const NativeLines = struct {
     const prove = auth.accept;
     const peerText = auth.peerText;
     const close = posix.system.close;
+    const gpa = seal_heap;
 };
 
 fn gatherWith(comptime Ops: type, server: posix.socket_t, secret: *const auth.Secret, world: usize, lines: *[max_lines]posix.socket_t, seals: *[max_lines]?*Sealed, ms: u64) !void {
     var seen: u32 = 1; // a bit for each rank whose line is in; rank 0 has none
     var count: usize = 0;
-    errdefer for (lines[0..count]) |fd| {
-        _ = Ops.close(fd);
+    // nothing was published: each accepted line closes once and its seal is disposed, and the outputs are reset
+    errdefer for (lines[0..count], seals[0..count]) |*fd, *s| {
+        _ = Ops.close(fd.*);
+        fd.* = -1;
+        dispose(Ops.gpa, s);
     };
     var until = Ops.nowMs() + ms;
     while (count < world - 1) {
@@ -138,7 +153,7 @@ fn gatherWith(comptime Ops: type, server: posix.socket_t, secret: *const auth.Se
             _ = Ops.close(fd);
             continue;
         }
-        seals[count] = sealOf(secret, &who.session, false) catch {
+        seals[count] = sealOf(Ops.gpa, secret, &who.session, false) catch {
             _ = Ops.close(fd);
             continue;
         };
@@ -157,7 +172,7 @@ pub fn reach(io: std.Io, addr: *const posix.sockaddr.in, secret: *const auth.Sec
         if (posix.errno(posix.system.connect(fd, @ptrCast(addr), @sizeOf(posix.sockaddr.in))) == .SUCCESS) {
             errdefer _ = posix.system.close(fd);
             const session = try auth.connect(fd, secret, .liveness, @intCast(rank), @intCast(world), wait_ms);
-            return .{ fd, try sealOf(secret, &session, true), tries + 1 };
+            return .{ fd, try sealOf(seal_heap, secret, &session, true), tries + 1 };
         }
         _ = posix.system.close(fd);
         if (tries >= 3000) return error.RankNeverCame;
@@ -293,10 +308,12 @@ fn testLine(secret: auth.Secret) !struct { [2]posix.socket_t, [2]?*Sealed } {
 test "security: a keyed group's line shows the network none of rank 0's NCCL id, and a record lost on the way ends it" {
     if (platform.windows) return error.SkipZigTest;
     const id = "ncclUniqueId: 192.0.2.7:41233 magic 5f1a";
-    const fds, const seals = try testLine(try auth.Secret.fromBytes("the group's rank secret for the tests"));
+    const fds, const made = try testLine(try auth.Secret.fromBytes("the group's rank secret for the tests"));
     defer for (fds) |fd| {
         _ = posix.system.close(fd);
     };
+    var seals = made;
+    defer for (&seals) |*s| dispose(seal_heap, s);
     // both ways, as the ranks use it: rank 0's id to the rank, the rank's ready record back
     var got: [id.len]u8 = undefined;
     write(fds[0], seals[0], id);
@@ -375,6 +392,38 @@ const GatherFixture = struct {
         closes += 1;
         return 0;
     }
+    const gpa = SealHeap.gpa;
+};
+
+/// The fixture's seal allocator: live and freed seals, those all zero when freed, and a refusal to make the next one.
+const SealHeap = struct {
+    var live: usize = 0;
+    var freed: usize = 0;
+    var wiped: usize = 0;
+    var refuse: bool = false;
+    var tag: u8 = 0;
+    const gpa: std.mem.Allocator = .{ .ptr = &tag, .vtable = &.{ .alloc = alloc, .resize = std.mem.Allocator.noResize, .remap = std.mem.Allocator.noRemap, .free = free } };
+    fn reset() void {
+        live = 0;
+        freed = 0;
+        wiped = 0;
+        refuse = false;
+    }
+    fn alloc(_: *anyopaque, len: usize, a: std.mem.Alignment, ret: usize) ?[*]u8 {
+        if (refuse) {
+            refuse = false;
+            return null;
+        }
+        const p = std.testing.allocator.rawAlloc(len, a, ret) orelse return null;
+        live += 1;
+        return p;
+    }
+    fn free(_: *anyopaque, m: []u8, a: std.mem.Alignment, ret: usize) void {
+        if (std.mem.allEqual(u8, m, 0)) wiped += 1;
+        freed += 1;
+        live -= 1;
+        std.testing.allocator.rawFree(m, a, ret);
+    }
 };
 
 test "rank liveness cleanup: a late rank timeout closes the accepted unpublished prefix" {
@@ -398,4 +447,55 @@ test "rank liveness cleanup: accept failure closes prior lines and success trans
     try gatherWith(GatherFixture, 1, &auth.Secret.none, 3, &lines, &seals, 20);
     try std.testing.expectEqual(@as(usize, 0), GatherFixture.closes);
     try std.testing.expectEqual(@as(posix.socket_t, 102), lines[1]);
+}
+
+test "rank liveness cleanup: keyed, each failed start closes its accepted line once and wipes and frees its seal" {
+    const key = try auth.Secret.fromBytes("the group's rank secret for the tests");
+    var lines: [max_lines]posix.socket_t = @splat(999);
+    var seals: [max_lines]?*Sealed = @splat(null);
+    // a late rank, an accept error, then a late rank again: the outputs one start leaves are the next start's
+    for ([_]GatherFixture.Mode{ .timeout, .accept_error, .timeout }) |m| {
+        GatherFixture.reset(m);
+        SealHeap.reset();
+        const want: anyerror = if (m == .timeout) error.RankNeverCame else error.AcceptFailed;
+        try std.testing.expectError(want, gatherWith(GatherFixture, 1, &key, 3, &lines, &seals, 20));
+        try std.testing.expectEqual(@as(usize, 1), GatherFixture.closes);
+        try std.testing.expectEqual(@as(posix.socket_t, 101), GatherFixture.closed[0]);
+        try std.testing.expectEqual(@as(posix.socket_t, -1), lines[0]);
+        try std.testing.expectEqual(@as(posix.socket_t, 999), lines[1]);
+        try std.testing.expectEqual(@as(?*Sealed, null), seals[0]);
+        try std.testing.expectEqual(@as(usize, 0), SealHeap.live);
+        try std.testing.expectEqual(@as(usize, 1), SealHeap.freed);
+        try std.testing.expectEqual(@as(usize, 1), SealHeap.wiped);
+    }
+    // then a start where both ranks come: their lines and seals are the caller's, and its dispose ends each seal
+    GatherFixture.reset(.success);
+    SealHeap.reset();
+    try gatherWith(GatherFixture, 1, &key, 3, &lines, &seals, 20);
+    try std.testing.expectEqual(@as(usize, 0), GatherFixture.closes);
+    try std.testing.expectEqual([2]posix.socket_t{ 101, 102 }, lines[0..2].*);
+    try std.testing.expectEqual(@as(usize, 2), SealHeap.live);
+    for (seals[0..2]) |*s| {
+        try std.testing.expect(s.* != null);
+        dispose(SealHeap.gpa, s);
+        try std.testing.expectEqual(@as(?*Sealed, null), s.*);
+    }
+    try std.testing.expectEqual(@as(usize, 0), SealHeap.live);
+    try std.testing.expectEqual(@as(usize, 2), SealHeap.wiped);
+}
+
+test "rank liveness cleanup: keyed, a seal that cannot be made closes its connection and publishes nothing" {
+    const key = try auth.Secret.fromBytes("the group's rank secret for the tests");
+    var lines: [max_lines]posix.socket_t = @splat(999);
+    var seals: [max_lines]?*Sealed = @splat(null);
+    GatherFixture.reset(.timeout);
+    SealHeap.reset();
+    SealHeap.refuse = true;
+    try std.testing.expectError(error.RankNeverCame, gatherWith(GatherFixture, 1, &key, 3, &lines, &seals, 20));
+    try std.testing.expectEqual(@as(usize, 1), GatherFixture.closes);
+    try std.testing.expectEqual(@as(posix.socket_t, 101), GatherFixture.closed[0]);
+    try std.testing.expectEqual(@as(posix.socket_t, 999), lines[0]);
+    try std.testing.expectEqual(@as(?*Sealed, null), seals[0]);
+    try std.testing.expectEqual(@as(usize, 0), SealHeap.live);
+    try std.testing.expectEqual(@as(usize, 0), SealHeap.freed);
 }
