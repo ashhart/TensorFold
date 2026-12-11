@@ -43,6 +43,7 @@ pub fn reference(a: std.mem.Allocator, serial: Serial, inputs: []const m.Input, 
 pub fn drain(run: *s.Run, exec: s.Exec, probe: Probe, expected: []const Checkpoint) !void {
     var met: [128]usize = @splat(0);
     if (run.heads.len > met.len) return error.Overflow;
+    try cover(run, expected);
     while (try run.step(exec)) {
         for (run.heads, 0..) |h, lane| {
             const c = nth(expected, lane, met[lane]) orelse continue;
@@ -53,6 +54,19 @@ pub fn drain(run: *s.Run, exec: s.Exec, probe: Probe, expected: []const Checkpoi
         }
     }
     for (run.heads, 0..) |_, lane| if (nth(expected, lane, met[lane]) != null) return error.MissedCheckpoint;
+}
+/// Before any pass: known lanes only, and each lane's checkpoints are exactly main's remaining serial pass ends.
+pub fn cover(run: *const s.Run, expected: []const Checkpoint) !void {
+    for (expected) |c| if (c.lane >= run.heads.len) return error.Coverage;
+    for (run.owner.spans, 0..) |v, lane| {
+        const first = v.at - v.shift;
+        var done = v.done;
+        for (expected) |c| if (c.lane == lane) {
+            if (done == v.rows or c.pos != first + @min(v.rows, (done / prompt_rows + 1) * prompt_rows)) return error.Coverage;
+            done = @intCast(c.pos - first);
+        };
+        if (done != v.rows) return error.Coverage; // pending rows need a checkpoint at the span's last row
+    }
 }
 fn nth(cs: []const Checkpoint, lane: usize, k: usize) ?Checkpoint {
     var left = k;
