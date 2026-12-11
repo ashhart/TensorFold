@@ -5,4 +5,5 @@ pub const weights = q.dflash.weights;
 pub const operators = q.dflash.operators;
 pub const execution = q.dflash.execution;
 pub const selector = q.dflash.selector;
+pub const drafter = q.dflash.drafter;
 pub const checkpoint = q.checkpoint;
