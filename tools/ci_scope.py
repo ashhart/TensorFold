@@ -64,6 +64,7 @@ def _is_non_zig_path(path):
         "tools/bench/",
         "tools/bench_",
         "tools/evidence_",
+        "tools/quality_receipt/",
         "tools/tests/",
     )):
         return True
@@ -98,7 +99,8 @@ def classify(paths):
             scopes["zig"] = True
         if not _is_non_pytest_path(path):
             scopes["pytest"] = True
-        if (path.startswith(("tools/bench", "tools/tests/", "tools/evidence_", "docs/receipts/"))
+        if (path.startswith(("tools/bench", "tools/tests/", "tools/evidence_", "tools/quality_receipt/",
+                             "docs/receipts/"))
                 or path in EVIDENCE_DOCS or path == "tools/conformance.py"):
             scopes["bench"] = True
         if path.startswith("tools/comfyui_runtime/"):
