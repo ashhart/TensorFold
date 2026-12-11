@@ -1,6 +1,7 @@
 //! Keyed CUDA graph capture and replay for Qwen4 forward steps using pre-uploaded staging inputs.
 const std = @import("std");
 const cfg = @import("config.zig");
+const cuda_attention = @import("cuda_attention.zig");
 const graph = @import("graph.zig");
 
 pub const max_graphs: usize = 64;
@@ -42,6 +43,34 @@ pub const StagingLayout = struct {
     }
 };
 
+/// Indexed-attention launch parameters baked into captured Qwen4 CUDA graphs.
+pub const AttentionShape = struct {
+    chunks: u32 = 0,
+    sparse: bool = false,
+    score_stride: u32 = 0,
+
+    pub fn of(c: *const cfg.Config, start: usize, rows: usize, capacity: usize) !AttentionShape {
+        const has_indexed = for (c.kinds[0..c.layers]) |kind| {
+            if (kind == .indexed_attention) break true;
+        } else false;
+        if (!has_indexed) return .{};
+        var problem: cfg.Problem = .{};
+        const geom = try cuda_attention.Geometry.of(c, &problem);
+        const z = try cuda_attention.sizes(geom, .{
+            .rows = rows,
+            .start = start,
+            .capacity = capacity,
+            .eps = c.eps,
+            .gate = false,
+        });
+        return .{
+            .chunks = @intCast(z.chunks),
+            .sparse = z.sparse,
+            .score_stride = if (z.sparse) @intCast(z.score_stride) else 0,
+        };
+    }
+};
+
 /// Per-segment invariant metadata hashed into the graph cache key.
 pub const SegmentKey = struct {
     slot_index: u32,
@@ -51,6 +80,9 @@ pub const SegmentKey = struct {
     state_ptr: u64,
     last_ptr: u64,
     taps_ptr: u64,
+    attn_chunks: u32 = 0,
+    attn_sparse: bool = false,
+    attn_score_stride: u32 = 0,
 };
 
 /// Graph cache key compatible with `cuda.keyed_graph.Cache` (dynamic inputs live in fixed staging buffers).
@@ -62,6 +94,12 @@ pub const Key = struct {
     ptr_hash: u64,
     moving: u64 = 0,
 
+    pub fn slot(self: Key) Key {
+        var out = self;
+        out.moving = 0;
+        return out;
+    }
+
     pub fn build(
         scratch_ptr: u64,
         inputs_ptr: u64,
@@ -72,6 +110,8 @@ pub const Key = struct {
     ) Key {
         var sh = std.hash.Wyhash.init(0x517cc1b727220a95);
         var ph = std.hash.Wyhash.init(0x9e3779b97f4a7c15);
+        var mh = std.hash.Wyhash.init(0x2545f4914f6cdd1d);
+        var has_moving = false;
         const n: u16 = @intCast(segs.len);
         const rows: u16 = @intCast(total_rows);
         const taps: u8 = @intCast(tap_count);
@@ -81,14 +121,22 @@ pub const Key = struct {
         ph.update(std.mem.asBytes(&scratch_ptr));
         ph.update(std.mem.asBytes(&inputs_ptr));
         ph.update(std.mem.asBytes(&tap_scratch_ptr));
-        for (segs) |s| {
+        for (segs, 0..) |s, i| {
+            const sparse_flag: u8 = @intFromBool(s.attn_sparse);
+            const score_stride: u32 = if (s.attn_sparse) s.attn_score_stride else 0;
             sh.update(std.mem.asBytes(&s.slot_index));
             sh.update(std.mem.asBytes(&s.rows));
             sh.update(std.mem.asBytes(&s.capacity));
             sh.update(std.mem.asBytes(&s.state_bytes));
+            sh.update(std.mem.asBytes(&s.attn_chunks));
+            sh.update(&.{sparse_flag});
             ph.update(std.mem.asBytes(&s.state_ptr));
             ph.update(std.mem.asBytes(&s.last_ptr));
             ph.update(std.mem.asBytes(&s.taps_ptr));
+            if (score_stride != 0) has_moving = true;
+            const seg_idx: u32 = @intCast(i);
+            mh.update(std.mem.asBytes(&seg_idx));
+            mh.update(std.mem.asBytes(&score_stride));
         }
         return .{
             .streams = n,
@@ -96,7 +144,7 @@ pub const Key = struct {
             .tap_count = taps,
             .shape_hash = sh.final(),
             .ptr_hash = ph.final(),
-            .moving = 0,
+            .moving = if (has_moving) @max(@as(u64, 1), mh.final()) else 0,
         };
     }
 };
@@ -126,19 +174,21 @@ pub fn Runner(comptime B: type, comptime CacheType: type) type {
         /// Runs `pass` through the keyed graph cache and returns whether replay executed plus logits offset.
         pub fn run(self: *Self, a: std.mem.Allocator, stream: anytype, key: Key, pass: anytype) !struct { replayed: bool, logits_offset: usize } {
             const prev_cap = self.cache.captures;
+            const prev_upd = self.cache.updates;
             const prev_rep = self.cache.replays;
             const before_count = self.cache.map.count();
             pass.ran = false;
             try self.cache.run(a, stream, key, pass);
             if (self.cache.map.count() < before_count) self.logits_offsets.clearRetainingCapacity();
+            const slot_key = key.slot();
             if (pass.ran) {
-                if (self.cache.captures > prev_cap) {
-                    try self.logits_offsets.put(a, key, pass.logits_offset);
+                if (self.cache.captures > prev_cap or self.cache.updates > prev_upd) {
+                    try self.logits_offsets.put(a, slot_key, pass.logits_offset);
                 }
                 return .{ .replayed = false, .logits_offset = pass.logits_offset };
             }
             if (self.cache.replays <= prev_rep) return error.Qwen4GraphState;
-            const off = self.logits_offsets.get(key) orelse return error.Qwen4GraphLogitsMissing;
+            const off = self.logits_offsets.get(slot_key) orelse return error.Qwen4GraphLogitsMissing;
             return .{ .replayed = true, .logits_offset = off };
         }
     };
@@ -307,6 +357,7 @@ pub fn forwardGraphed(
     for (items, 0..) |item, i| {
         const slot = try e.slotOf(item.state);
         const slot_idx: u32 = @intCast((@intFromPtr(slot) - @intFromPtr(e.slots.ptr)) / @sizeOf(Slot));
+        const attn = try AttentionShape.of(&e.c, item.state.pos, item.tokens.len, item.state.layout.capacity);
         saved_pos[i] = item.state.pos;
         seg_keys[i] = .{
             .slot_index = slot_idx,
@@ -316,6 +367,9 @@ pub fn forwardGraphed(
             .state_ptr = @intCast(item.state.buffer.ptr),
             .last_ptr = @intCast(slot.last.ptr),
             .taps_ptr = if (e.features) if (e.graph_taps) |tb| @intCast(tb.ptr) else 0 else 0,
+            .attn_chunks = attn.chunks,
+            .attn_sparse = attn.sparse,
+            .attn_score_stride = attn.score_stride,
         };
     }
     const key = Key.build(
