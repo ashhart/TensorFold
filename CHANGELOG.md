@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA EXL3 Flash Next: expert-parallel TP=2 with the same tokens as TP=1, and MTP drafts (#1442). Thanks to @BlivionIaG.
+
 - qwen4: segmented MTP absorption, rollback and an independent oracle (inactive) (#7553).
 
 - Tools: `tools/quality_receipt` compares a reference arm with an opt-in arm (KL, top-1 agreement, tool-call margins, long-context recall) for opt-ins that are not bit-exact (part 1 of 3).
@@ -45,8 +47,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Hexagon: opt-in standalone Gemma 4 E4B layer 0 value-normalization and KV-cache diagnostic for the CDSP runner; served paths unchanged (#7523). Thanks to @tgerighty.
 
 - Intel XPU Flash Next: opt-in `XPU_PLE_ASYNC=1` overlaps host PLE staging with GPU work through two double-buffered slabs (off by default) (#7482). Thanks to @tolewis.
-
-- Flash Next on CUDA, EXL3: experimental opt-in `TF_FLASHNEXT_EXL3_FULL_PACK=1` serves a full EXL3 pack with pooled expert lines in pinned host memory, MTP drafting and expert-parallel TP=2. Experts reduce in one fixed F64 tree rounded once to F32, so TP=1 and TP=2 are built to give the same tokens; current-source TP=2, MTP and cache device receipts are still pending. It serves only on sm_120 unless `TF_FLASHNEXT_EXL3_ARCH=unqualified` is set, which another device (sm_121 included) needs; no device, sm_120 included, is qualified by a current-source run yet. Unset or `0`, the shared batch kernel image's source and build entry match main's and the leaf image is never loaded (by source review and a host test of its loader); no default-path allocation, launch or token run has been compared on a device yet (#1442). Thanks to @BlivionIaG.
 
 - Hexagon Gemma 4 E4B: layer 0 query and key RoPE are checked byte for byte against an ordered binary32 reference (#7474). Thanks to @tgerighty.
 
