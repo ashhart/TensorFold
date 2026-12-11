@@ -493,6 +493,7 @@ pub const Generation = struct {
         try spec.put(a, "accepted", try json.intValue(a, s.accepted));
         try spec.put(a, "acceptance_rate", .{ .float = if (s.drafted > 0) @as(f64, @floatFromInt(s.accepted)) / @as(f64, @floatFromInt(s.drafted)) else 0 });
         try spec.put(a, "tokens_per_round", .{ .float = if (s.rounds > 0) @as(f64, @floatFromInt(g.collected.items.len)) / @as(f64, @floatFromInt(s.rounds)) else 0 });
+        try @import("replay_tokens.zig").counters(a, spec, s);
         if (s.adaptive) |counts| {
             const adaptive = try json.newObject(a);
             try adaptive.put(a, "edit_cache", .{ .bool = counts.edit_cache });

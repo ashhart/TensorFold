@@ -107,7 +107,7 @@ pub const Plan = struct {
 /// The body's sampling and grammar fields: the first fields the chat route renders and samples with.
 pub fn copiedFields(cx: *Cx, body: Value) errors.Refused!*json.Object {
     const sampling = try json.newObject(cx.a);
-    for ([_][]const u8{ "temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty", "repetition_penalty", "seed", "priority", "model", "draft", "kv_transfer_params", "thinking_budget", "ignore_eos", "return_token_ids", "return_progress", "stop", "grammar_budget", "deadline_s" } ++ grammar.fields) |k| if (body.get(k)) |v| try sampling.put(cx.a, k, v);
+    for ([_][]const u8{ "temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty", "repetition_penalty", "seed", "priority", "model", "draft", "draft_token_ids", "kv_transfer_params", "thinking_budget", "ignore_eos", "return_token_ids", "return_progress", "stop", "grammar_budget", "deadline_s" } ++ grammar.fields) |k| if (body.get(k)) |v| try sampling.put(cx.a, k, v);
     return sampling;
 }
 

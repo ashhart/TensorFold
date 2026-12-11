@@ -70,6 +70,7 @@ pub const Params = struct {
     ngram: usize = 3,
     min_match: i64 = 6,
     vote_below: i64 = 0,
+    prior_reply: []const u32 = &.{},
     max_extension: i64 = 64,
     /// Asks (`propose` or `proposeAfter` calls with room) left empty after `window` rejected proposals in a row.
     silence_rounds: i64 = 16,
@@ -103,7 +104,8 @@ pub const SuffixLookup = struct {
     last_match: i64 = 0,
     last_confident: bool = false,
     last_end: usize = 0, // the history index the last match's continuation starts at
-    last_source: enum { none, raw, json, vote } = .none,
+    replay: @import("replay_draft.zig").Replay = .{},
+    last_source: enum { none, raw, json, vote, replay } = .none,
     json: json_copy.JsonCopy,
 
     pub fn init(gpa: Allocator, params: Params) !SuffixLookup {
@@ -277,6 +279,16 @@ pub const SuffixLookup = struct {
             s.json = .init(s.gpa);
         }
         if (max_draft <= 0) return s.out.items;
+        if (s.params.prior_reply.len != 0 and history.len >= s.params.prompt_len) {
+            if (s.replay.propose(s.params.prior_reply, history[s.params.prompt_len..], tail, @intCast(max_draft))) |m| {
+                s.last_source = .replay;
+                s.last_match = @intCast(m.matched);
+                s.last_end = history.len;
+                s.proposals += 1;
+                s.proposed_tokens += @intCast(m.tokens.len);
+                return m.tokens;
+            }
+        }
         const raw = try s.matchRaw(history, tail, max_draft);
         const want_len: usize = @intCast(max_draft);
         if (!raw.voted and raw.count >= want_len and raw.len >= s.params.confident_match) return s.emitRaw(history, raw);
@@ -350,6 +362,10 @@ pub const SuffixLookup = struct {
         s.judged_tokens += proposed;
         s.accepted_tokens += accepted;
         if (proposed <= 0) return;
+        if (s.last_source == .replay) {
+            s.replay.observe(@intCast(proposed), @intCast(accepted));
+            return;
+        }
         if (s.last_source == .json) {
             s.json.observe(proposed, accepted, s.params.window, s.params.silence_rounds);
             return;
