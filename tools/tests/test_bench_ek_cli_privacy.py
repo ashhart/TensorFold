@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
-from ek_fixture import complete_campaign, ek_cells, hermetic_env, write_run
+from ek_fixture import BASH, complete_campaign, ek_cells, hermetic_env, write_run
 
 ROOT = Path(__file__).resolve().parents[2]
 MARK = "cli-private.example-sk-dummy"
@@ -25,8 +25,10 @@ class CliPrivacy(unittest.TestCase):
         self.reference.write_text("".join(json.dumps(r) + "\n" for r in rows))
 
     def invoke(self, script, *args, env=None):
-        command = ["bash"] if script.endswith(".sh") else [sys.executable, "-B"]
-        return subprocess.run([*command, str(ROOT / "tools/boxq" / script), *map(str, args)],
+        if script.endswith(".sh") and not BASH:
+            self.skipTest("ek_matrix.sh needs a POSIX bash (Git Bash on Windows); none found")
+        command = [BASH] if script.endswith(".sh") else [sys.executable, "-B"]
+        return subprocess.run([*command, (ROOT / "tools" / "boxq" / script).as_posix(), *map(str, args)],
                               cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
 
     def safe(self, result, code, label):
@@ -104,6 +106,8 @@ class CliPrivacy(unittest.TestCase):
         result = self.invoke("ek_parse.py", self.root, "--reference", self.reference, "--scope", "exact")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(json.loads((self.root / "summary.json").read_text())["exact_passed"])
+
+    def test_valid_shell_plan(self):
         result = self.invoke("ek_matrix.sh", "--model", self.root, "--out", self.root, "--plan")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("CELL batched gate", result.stdout)

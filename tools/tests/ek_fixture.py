@@ -3,6 +3,7 @@ import copy
 import hashlib
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -14,6 +15,28 @@ import ek_prompts
 from ek_campaign import make_manifest, plan_comparisons
 
 HEAD = "0123456789abcdef0123456789abcdef01234567"
+# ek_matrix.sh --model m --out o --batches 1,4 --contexts 4096 --long 4096 --plan (test_bench_ek_matrix keeps it current)
+PLAN = (Path(__file__).resolve().parent / "fixtures" / "ek-plan.txt").read_text()
+
+
+def posix_bash():
+    """A bash that runs ek_matrix.sh on this checkout's paths, or None. On Windows a bare "bash" resolves to the WSL
+    launcher (System32 before PATH, or a WindowsApps alias), which runs another OS; use Git Bash, on PATH or beside git."""
+    if os.name != "nt":
+        return shutil.which("bash")
+    folders = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+    git = shutil.which("git")
+    folders += [str(p / "bin") for p in Path(git).parents][:3] if git else []
+    windows = os.path.normcase(os.environ.get("SYSTEMROOT", "C:\\Windows")).rstrip("\\") + "\\"
+    for folder in folders:
+        bash = os.path.join(folder, "bash.exe")
+        where = os.path.normcase(os.path.abspath(bash))
+        if not where.startswith(windows) and "\\windowsapps\\" not in where and os.path.isfile(bash):
+            return bash
+    return None
+
+
+BASH = posix_bash()
 
 
 def hermetic_env(stubs, **pinned):
@@ -88,10 +111,7 @@ def manifest_for(rows):
 
 
 def complete_campaign():
-    import subprocess
-    plan = subprocess.check_output(["bash", str(BOXQ / "ek_matrix.sh"), "--model", "m", "--out", "o", "--batches", "1,4",
-                                    "--contexts", "4096", "--long", "4096", "--plan"], text=True)
-    manifest = make_manifest(plan, PROMPTS, 4096)
+    manifest = make_manifest(PLAN, PROMPTS, 4096)
     manifest["status"] = "finished"
     rows = []
     for server in manifest["servers"]:
