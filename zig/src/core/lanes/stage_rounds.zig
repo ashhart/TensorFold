@@ -81,7 +81,8 @@ fn issue(e: *Engine, chosen: []*Stream, comptime ask: anytype) !void {
     _ = fl.arena.reset(.retain_capacity);
     std.mem.swap(std.heap.ArenaAllocator, &e.arena, &fl.arena);
     defer std.mem.swap(std.heap.ArenaAllocator, &e.arena, &fl.arena);
-    const r = (try if (e.cfg.plain_guard) shared_round.open(e, chosen, true, ask) else shared_round.open(e, chosen, false, ask)) orelse return;
+    const kept = try e.arena.allocator().dupe(*Stream, chosen); // `chosen` is the step's, the round outlives it
+    const r = (try if (e.cfg.plain_guard) shared_round.open(e, kept, true, ask) else shared_round.open(e, kept, false, ask)) orelse return;
     errdefer shared_round.abort(e);
     fl.round = r;
     mark(e, r.windows);
