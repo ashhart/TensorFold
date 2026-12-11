@@ -133,6 +133,9 @@ drafted at one stream, and about 1,430 prompt tokens a second from 2,048 to 65,5
 - `TF_GLM_DENSE_BITS=4` (EXL3 at TP=2, off by default) repacks the BF16 dense layers to 4 bits at load. Decode is
   faster (24.8 to 35.0 tok/s in one user's run), but replies differ from the default, so it is lossy and stays opt-in
   (#1761).
+- `TF_GLM_DENSE_BITS=12` and `TF_GLM_HEAD_BITS=12` explicitly select exact BF16 packing in 12 bits per weight.
+  Unset settings retain 16-bit BF16 on every GPU. Width 12 rebuilds the stored BF16 bits before the same MMA;
+  prompt/decode and whole-model device gates remain required on this rebase (#3509).
 
 ## Verified copy drafts
 
