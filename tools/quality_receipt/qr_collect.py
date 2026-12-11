@@ -1,0 +1,266 @@
+"""Collect one quality receipt arm from a TensorFold server along the reference continuation (see docs)."""
+import hashlib
+import http.client
+import json
+import os
+import signal
+import socket
+import subprocess
+import tempfile
+import time
+import urllib.parse
+from qr_receipt import ARM_SCHEMA, QualityError, check_provenance, digest, listing
+
+
+def need(obj, *keys):
+    """``obj[k1][k2]...``, or a QualityError naming the missing field."""
+    for i, key in enumerate(keys):
+        if not isinstance(obj, (dict, list)) or (key not in obj if isinstance(obj, dict) else key >= len(obj)):
+            raise QualityError("reply has no " + ".".join(map(str, keys[:i + 1])))
+        obj = obj[key]
+    return obj
+
+
+class Unix(http.client.HTTPConnection):
+    """HTTP over a Unix socket."""
+
+    def __init__(self, path, timeout):
+        super().__init__("localhost", timeout=timeout)
+        self.unix = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.unix)
+
+
+class Server:
+    """One arm's server: a URL (``QR_API_KEY``, when set, as a bearer key) or the Unix socket of one we launched."""
+
+    def __init__(self, base, extra=None, timeout=3600, unix=None):
+        self.base, self.extra, self.timeout, self.unix = base.rstrip("/"), dict(extra or {}), timeout, unix
+        self.key = "" if unix else os.environ.get("QR_API_KEY", "")
+
+    def call(self, path, body=None):
+        url = urllib.parse.urlsplit(self.base)
+        kind = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+        conn = Unix(self.unix, self.timeout) if self.unix else kind(url.hostname, url.port, timeout=self.timeout)
+        headers = {"Content-Type": "application/json", **({"Authorization": "Bearer " + self.key} if self.key else {})}
+        try:
+            conn.request("GET" if body is None else "POST", url.path + path,
+                         None if body is None else json.dumps(body), headers)
+            reply = conn.getresponse()
+            data = reply.read()
+        except OSError as e:
+            raise QualityError(f"{path}: {e}") from None
+        finally:
+            conn.close()
+        if reply.status != 200:
+            raise QualityError(f"{path}: HTTP {reply.status}: {data[:300].decode(errors='replace')}")
+        return json.loads(data)
+
+    def model(self, paths):
+        """The served id's sha256 (an id may hold a path or key); refuses a server without the logprobs paths need."""
+        entry = need(self.call("/v1/models"), "data", 0)
+        caps = entry.get("capabilities") or {}
+        for cap in ("logprobs", "prompt_logprobs") if "prompt" in paths else ("logprobs",):
+            if caps.get(cap) is not True:
+                raise QualityError(f"server does not advertise capabilities.{cap}")
+        return hashlib.sha256(str(entry.get("id")).encode()).hexdigest()
+
+    def tokenize(self, messages, tools, kwargs):
+        body = {"messages": messages, "add_generation_prompt": True, **({"tools": tools} if tools else {}),
+                **({"chat_template_kwargs": kwargs} if kwargs else {})}
+        ids = need(self.call("/tokenize", body), "tokens")
+        if not ids or not all(type(t) is int and t >= 0 for t in ids):
+            raise QualityError("/tokenize returned no token ids")
+        return ids
+
+    def generate(self, ids, n, k):
+        """``n`` greedy tokens after ``ids``: their ids, text and decode rows (alternatives keyed by text)."""
+        reply = self.call("/v1/completions", {**self.extra, "prompt": ids, "max_tokens": n, "temperature": 0,
+                                              "ignore_eos": True, "return_token_ids": True, "logprobs": k,
+                                              "stream": False})
+        got, choice = need(reply, "tensorfold", "token_ids"), need(reply, "choices", 0)
+        texts, lps, tops = (need(choice, "logprobs", f) for f in ("tokens", "token_logprobs", "top_logprobs"))
+        if not len(got) == len(texts) == len(lps) == len(tops) == n:
+            raise QualityError(f"asked {n} tokens; got {len(got)} ids and {len(lps)} logprob entries")
+        for i, (lp, top) in enumerate(zip(lps, tops)):
+            if not isinstance(lp, (int, float)) or not isinstance(top, dict) or not top:
+                raise QualityError(f"reply has no logprobs.top_logprobs[{i}] row")
+        rows = [{"id": t, "text": s, "lp": lp, "best": t, "top": sorted(top.items())}
+                for t, s, lp, top in zip(got, texts, lps, tops)]
+        return {"ids": got, "text": need(choice, "text"), "texts": texts, "rows": rows}
+
+    def score(self, ids, start, k):
+        """Prompt-pass rows for ``ids[start:]``, keyed by token id; ``best`` is the top logprob, ties by rank."""
+        reply = self.call("/v1/completions", {**self.extra, "prompt": ids, "max_tokens": 1, "temperature": 0,
+                                              "prompt_logprobs": k, "stream": False})
+        entries = need(reply, "choices", 0, "prompt_logprobs")
+        if len(entries) != len(ids):
+            raise QualityError(f"prompt_logprobs has {len(entries)} entries for {len(ids)} prompt tokens")
+        rows = []
+        for j in range(start, len(ids)):
+            row = entries[j]
+            if not isinstance(row, dict) or str(ids[j]) not in row:
+                raise QualityError(f"reply has no prompt_logprobs[{j}] row for its prompt token")
+            top = [(int(t), need(v, "logprob"), need(v, "rank")) for t, v in row.items()]
+            best = min(top, key=lambda x: (-x[1], x[2]))[0]
+            rows.append({"id": ids[j], "lp": row[str(ids[j])]["logprob"], "best": best, "top": [x[:2] for x in top]})
+        return rows
+
+
+def follow(server, prompt, forced, first, k):
+    """Decode rows along ``forced`` from ``first`` (a reply to ``prompt``), restarting past each parting token."""
+    rows, restarts, got = [], 0, first
+    while True:
+        at = len(rows)
+        for j, row in enumerate(got["rows"]):
+            rows.append(dict(row, src="prefill" if j == 0 else "decode"))
+            if row["id"] != forced[at + j]:
+                break
+        if len(rows) == len(forced):
+            return rows, restarts
+        restarts += 1
+        got = server.generate(prompt + forced[:len(rows)], len(forced) - len(rows), k)
+
+
+def collect(server, pack, pack_sha, arm, provenance, paths, k, reference=None, log=lambda *a: None):
+    """One arm file; the opt-in arm follows ``reference``'s continuations."""
+    check_provenance(provenance, arm)
+    if (arm == "optin") != (reference is not None):
+        raise QualityError("the opt-in arm, and only it, needs the reference arm's file")
+    if reference is not None and reference.get("pack_sha256") != pack_sha:
+        raise QualityError("the reference arm ran another prompt pack")
+    model = server.model(paths)
+    items = {}
+    for item in pack["items"]:
+        name, prompt = item["name"], item["ids"]
+        log(f"{arm}: {name} ({len(prompt)} prompt tokens)")
+        free = server.generate(prompt, item["tokens"], k)
+        forced = free["ids"] if reference is None else need(reference, "items", name, "free_ids")
+        rec = {"free_ids": free["ids"], "free_text": free["text"], "free_texts": free["texts"],
+               "forced_sha256": digest(forced)}
+        if item["kind"] != "needle":
+            if "prompt" in paths:
+                rec["prompt_rows"] = server.score(prompt + forced, len(prompt), k)
+            if "decode" in paths:
+                rec["decode_rows"], rec["restarts"] = follow(server, prompt, forced, free, k)
+        items[name] = rec
+    return {"schema": ARM_SCHEMA, "arm": arm, "provenance": provenance, "served_model_sha256": model,
+            "pack_sha256": pack_sha, "paths": list(paths), "top_k": k, "request": server.extra, "items": items}
+
+
+def wanted(pack, doc, other):
+    """``(item, position, context, token)`` per token ``other`` lists on a domain prompt row that ``doc`` does not."""
+    out = []
+    for item in (i for i in pack["items"] if i["kind"] == "domain"):
+        mine = need(doc, "items", item["name"]).get("prompt_rows") or []
+        theirs = need(other, "items", item["name"]).get("prompt_rows") or []
+        if len(mine) != len(theirs):
+            raise QualityError(f"{item['name']}: the arms scored different numbers of prompt rows")
+        for j, (a, b) in enumerate(zip(mine, theirs)):
+            context = item["ids"] + [r["id"] for r in mine[:j]]
+            out += [(item["name"], j, context, t) for t in sorted({e[0] for e in b["top"]} - {e[0] for e in a["top"]})]
+    return out
+
+
+def fill(server, pack, doc, other, log=lambda *a: None):
+    """Score on ``doc``'s server, a prompt pass each, the tokens only ``other`` lists; mark it filled against them."""
+    todo, fills = wanted(pack, doc, other), {}
+    log(f"{doc['arm']}: {len(todo)} fills")
+    for name, j, context, token in todo:
+        got = server.score(context + [token], len(context), 1)[0]
+        if got["best"] != doc["items"][name]["prompt_rows"][j]["best"]:  # the same server would agree
+            raise QualityError(f"{name}: a fill's best token differs from its row's: another server answered")
+        fills.setdefault((name, j), []).append([token, got["lp"]])
+    for name, item in doc["items"].items():
+        for j, row in enumerate(item.get("prompt_rows") or []):
+            row.pop("fill", None)
+            if (name, j) in fills:
+                row["fill"] = fills[name, j]
+    doc["filled_against"] = listing(other)
+    return doc
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def health(path, p, until):
+    """True when the server on ``path`` answers ``/health`` with 200 before ``until`` and while ``p`` runs."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(0.2)
+            s.connect(path)  # waits in the listen queue until the child accepts
+            s.sendall(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            got = b""
+            while time.monotonic() < until and p.poll() is None and b"\r\n" not in got:
+                try:
+                    chunk = s.recv(4096)
+                except socket.timeout:
+                    continue
+                if not chunk:
+                    break
+                got += chunk
+    except OSError:
+        return False
+    return got.split(b" ", 2)[1:2] == [b"200"]
+
+
+def launch(binary, model, env, args, log_path, wait=1800):
+    """``binary serve model`` with exactly ``env`` in its own process group, ready once it answers ``/health``."""
+    # it serves a Unix socket we bind in a private folder and pass (--listen-fd): only this child can answer on it
+    path = os.path.join(tempfile.mkdtemp(prefix="qr-"), "s")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as lis, open(log_path, "ab") as log:
+            lis.bind(path)
+            lis.listen(64)
+            p = subprocess.Popen([binary, "serve", model, "--listen-fd", str(lis.fileno()), "--no-update-check",
+                                  *args], env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+                                 pass_fds=(lis.fileno(),))
+    except BaseException:
+        tidy(path)
+        raise
+    p.socket = path  # our copy is closed: the child holds the only one
+    try:  # until it is ready the child is ours to stop, whatever ends the wait (an interrupt or SIGTERM included)
+        until = time.monotonic() + wait
+        while time.monotonic() < until:
+            if p.poll() is not None:
+                raise QualityError(f"server exited with {p.returncode} before it was ready; see {log_path}")
+            if health(path, p, until):
+                return p
+            time.sleep(0.2)
+        raise QualityError(f"server not ready after {wait} s; see {log_path}")
+    except BaseException:
+        stop(p)
+        raise
+
+
+def stop(p):
+    """Stop the server's own process group by its pid (TERM, then KILL after 30 s) and remove its socket."""
+    for sig, grace in ((signal.SIGTERM, 30), (signal.SIGKILL, 10)):
+        try:
+            os.killpg(p.pid, sig)
+        except ProcessLookupError:
+            break
+        try:
+            p.wait(timeout=grace)
+            break
+        except subprocess.TimeoutExpired:
+            pass
+    p.poll()
+    tidy(p.socket)
+
+
+def tidy(path):
+    """Remove a launch's socket and its private folder."""
+    for remove, target in ((os.unlink, path), (os.rmdir, os.path.dirname(path))):
+        try:
+            remove(target)
+        except OSError:
+            pass
