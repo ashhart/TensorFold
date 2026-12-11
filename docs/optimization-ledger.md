@@ -514,12 +514,14 @@ below; these are estimates for planning a port, not results.
 
     Those 12 Nov measurements predate the 13 Nov rebase onto main (`223da7659b2f1ec7a6fe666cb064d839382d6fce`); rerun the cold-prompt gate on the rebased candidate before treating them as current qualification evidence.
 
-    Flash Next CUDA has an opt-in `TF_FLASHNEXT_PREFILL_MTP_LEAN=1` prompt-head path. It retains the KV and indexer
+    Flash Next CUDA has a `TF_FLASHNEXT_PREFILL_MTP_LEAN` cache-only prompt-head path. It retains the KV and indexer
     caches, skips proposal attention, experts, last-row outputs, scores and graph capture, and bounds pieces by 3,072
     rows and one quarter of the admitted scratch capacity. #5332 uses that bound to keep the native `fc_h` lane's two
     four-stream `part` slices in the existing allocation while retaining pieces wider than 256 when capacity permits.
-    The default is off (on for the Qwen4-35B-A3B shape) and its `cap / 2`, 256-row plan is unchanged. Host checks cover cache bytes, poisoned outputs and
-    scratch plans at one- and five-stream capacities; device byte-equality, memory and timing qualification remain required.
+    The Qwen4-35B-A3B shape defaults to these cache-only quarter-capacity pieces (#7534, carrying #7382). Flash Next
+    keeps its default full-head `cap / 2`, 256-row plan, and an explicit `0` selects that plan on either shape. Host
+    checks cover cache bytes, poisoned outputs, scratch plans at one- and five-stream capacities and each shape's default
+    and overrides; device byte-equality, memory and timing qualification remain required.
 
 16. **DFlash and DFlash2 drafters.** An external block drafter reads the target's hidden taps and drafts a block (or a
     tree) a step. It needs a trained drafter for each target; see [training a drafter](recipes/training-a-drafter.md).
