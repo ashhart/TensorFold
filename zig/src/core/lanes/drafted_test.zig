@@ -257,7 +257,7 @@ pub const Strict = struct {
 };
 
 pub const Mode = enum { plain, wrapped, wrapped_early };
-pub const Case = struct { suffix_vote: bool = false, root_copies: bool = false, copy_cap: ?usize = null, prompt: []const u32, max_new: u32 = 40, sampling: ?Sampling = null, drafts: bool = true, restored: u32 = 0, grammar: ?*grammar.Constraint = null };
+pub const Case = struct { adaptive: bool = false, suffix_vote: bool = false, root_copies: bool = false, copy_cap: ?usize = null, prompt: []const u32, max_new: u32 = 40, sampling: ?Sampling = null, drafts: bool = true, restored: u32 = 0, grammar: ?*grammar.Constraint = null };
 pub const Out = struct {
     tokens: [][]u32,
     drafted: u64 = 0,
@@ -293,6 +293,7 @@ pub fn run(cases: []const Case, mode: Mode, batched: bool) !Out {
     var cfg = try Config.init(gpa, if (mode != .plain) wrapped.facts(m) else m, 16, 15);
     defer cfg.deinit(gpa);
     cfg.copy_cap = cases[0].copy_cap;
+    if (cases[0].adaptive) cfg.k.adaptive_depth = true;
     var clock: fake.FixedClock = .{};
     var engine = Engine.init(gpa, &cfg, if (mode != .plain) wrapped.backend() else target.backend(), clock.clock());
     defer engine.deinit();

@@ -44,3 +44,7 @@ test "adaptive flags: TF_EDIT_CACHE production reader" {
 test "adaptive flags: TF_SUFFIX_VOTE production reader" {
     try reader("TF_SUFFIX_VOTE");
 }
+
+test "adaptive flags: TF_ADAPTIVE_DEPTH production reader" {
+    try reader("TF_ADAPTIVE_DEPTH");
+}
