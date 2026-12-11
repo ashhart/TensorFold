@@ -141,6 +141,11 @@ fn topk(a: std.mem.Allocator, device: M.Device, queue: M.Queue) !void {
 }
 /// A byte-exact probe supplements gates 1-4; it does not claim compile-limit or whole-checkpoint qualification.
 pub fn run(a: std.mem.Allocator, device: M.Device, queue: M.Queue, only: ?[]const u8) !void {
+    if (only) |needle| if (std.mem.eql(u8, needle, "qwen4-dflash2-rope")) {
+        for ([_]usize{ 8, 128 }) |rows| for ([_]bool{ false, true }) |nf| try check(a, device, queue, .rope, rows, 128, nf, 0);
+        std.debug.print("QWEN4_DFLASH2 metal rope exact: cases=4 repeats=5 PASS; checkpoint tokens unchecked\n", .{});
+        return;
+    };
     if (only) |needle| if (std.mem.indexOf(u8, "qwen4 dflash2 metal exact", needle) == null) return;
     var cases: usize = 0;
     for ([_]usize{ 8, 128 }) |rows| {
