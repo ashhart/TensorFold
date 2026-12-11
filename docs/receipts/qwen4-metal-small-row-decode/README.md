@@ -36,7 +36,20 @@ tests and documentation. Runs alternate base, head, head, base.
 | Cold TTFT, 8,192 tokens (s) | 70.6 | 64.4 |
 | Cold TTFT, 32,768 tokens (s) | 275.6 | 263.9 |
 | Cold TTFT, 65,504 tokens (s) | 545.5 | 542.6 |
+| 4 distinct ~2k-token prompts at once, slowest TTFT (s) | 104.4, 102.0 | 86.0, 91.8 |
+| Sampled (0.7), code, 1 stream (tok/s) | 23.7, 23.8 | 65.3, 63.0 |
+| Sampled (0.7), code, 4 streams (aggregate tok/s) | 40.8, 40.9 | 100.3, 95.8 |
 
 The second head decode run was slower than the first; both base runs agree within 1 %.
+
+Run on the final code head `688317ced8f5ffc4e5f6e766a1e9c8e53aedbcdc`:
+
+- `long4-*.json`: `bench_concurrent.py --prompts long4-prompts.json --levels 4 --tokens 32 --reps 2`, prompt cache off.
+- `sampled-*.json`: `bench_concurrent.py --temperatures 0.7 --levels 1,4 --alone --serial`; every reply equals its
+  run alone and `"draft": false` on both arms.
+- `drafts-*.json`: head with and without `--no-drafts`, `bench_openai.py --temperatures 0,0.7`, alternating. Drafts
+  are faster greedy (65.2, 65.5 against 59.1, 56.0 tok/s) and sampled (59.2, 63.7 against 55.2, 54.3 tok/s).
+- `turns-*.json`: `bench_tail_turns.py --user-words 40`, nine turns. With the prompt cache on, turns 2 to 9 reuse
+  about 4,900 tokens; every turn's token and output hashes equal a run with the cache off.
 
 Only the M5 Max ran this. M1 to M4 are not run.
