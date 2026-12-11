@@ -119,7 +119,7 @@ class Stream(unittest.TestCase):
         self.assertTrue(got["done"])
         self.assertIsNone(got["error"])
         bad = ek_cells.read_stream([b'data: {"error": "boom"}'])
-        self.assertEqual((bad["error"].endswith("boom"), bad["done"]), (True, False))
+        self.assertEqual((bad["error"], bad["done"]), ("ValueError: token stream", False))
 
 
 def run_cells(base, tmp, *argv):
