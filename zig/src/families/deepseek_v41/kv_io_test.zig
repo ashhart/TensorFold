@@ -85,4 +85,7 @@ test "Snapshot state: failed page table publication restores the dirty range for
     try p.syncTables();
     try t.expect(slot.takeDirty() == null);
     try t.expectEqual(@as(i32, @intCast(slot.tableAt(0))), ht[0]);
+    mock.fail_sync = true;
+    try p.syncTables();
+    mock.fail_sync = false;
 }
