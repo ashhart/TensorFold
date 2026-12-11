@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core/lanes: pipelined shared rounds behind an optional verify_issue / verify_complete backend pair; each round keeps its turn list and grammar masks in its own arena and drains before prompt, cancel or release. No serving backend supplies the pair yet, so served output is unchanged (#7531, RFC #2005 v3 step 2, thanks @jschmied).
+
 - Kernel contract: refreshed the stale sm_121 register records for DeepSeek x3ld and Qwen4 EXLR8 jobs to the values measured on GB10 (records only).
 
 - Serving: opt-in `TENSORFOLD_PREFILL_BETWEEN=N` feeds a long prompt in whole prefill steps of at most N rows between decode rounds, within the prefill budget, so live streams keep decoding; off by default, tokens unchanged.
