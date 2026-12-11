@@ -1,0 +1,83 @@
+//! The real default Engine constructor records host allocation shapes and verifies cold cleanup.
+const std = @import("std");
+const t = std.testing;
+const cfg = @import("config.zig");
+const fixture = @import("engine_test.zig");
+const E = @import("engine.zig").Engine(fixture.G);
+const Host = struct {
+    sha: std.crypto.hash.sha2.Sha256 = .init(.{}),
+    live: usize = 0,
+    calls: usize = 0,
+    fail_at: usize = 0,
+    fn note(h: *Host, values: []const usize) void {
+        for (values) |v| h.sha.update(std.mem.asBytes(&std.mem.nativeToLittle(u64, v)));
+    }
+    fn alloc(ctx: *anyopaque, n: usize, alignment: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const h: *Host = @ptrCast(@alignCast(ctx));
+        h.calls += 1;
+        h.note(&.{ 1, n, alignment.toByteUnits() });
+        if (h.calls == h.fail_at) return null;
+        const out = t.allocator.rawAlloc(n, alignment, ra) orelse return null;
+        h.live += n;
+        return out;
+    }
+    fn free(ctx: *anyopaque, bytes: []u8, alignment: std.mem.Alignment, ra: usize) void {
+        const h: *Host = @ptrCast(@alignCast(ctx));
+        h.note(&.{ 2, bytes.len, alignment.toByteUnits() });
+        h.live -= bytes.len;
+        t.allocator.rawFree(bytes, alignment, ra);
+    }
+    fn allocator(h: *Host) std.mem.Allocator {
+        return .{ .ptr = h, .vtable = &.{ .alloc = alloc, .free = free, .resize = std.mem.Allocator.noResize, .remap = std.mem.Allocator.noRemap } };
+    }
+};
+test "Qwen4 frames: default State and Slot contain no replay metadata" {
+    try t.expect(!@hasField(E.State, "replay"));
+    try t.expect(!@hasField(E.State, "generation"));
+    try t.expect(!@hasField(E.Slot, "replay"));
+    try t.expect(!@hasField(E.Slot, "generation"));
+}
+test "Qwen4 frames: default constructor matches main host allocations and failure cleanup" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    const text = @embedFile("fixtures/native-dense.json");
+    var problem: cfg.Problem = .{};
+    var c = try cfg.parse(mem, text, &problem);
+    defer c.deinit();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = text });
+    try @import("reader_fixture.zig").write(tmp, mem, &c, false);
+    const path = try std.fmt.allocPrint(mem, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const o: @import("native_admission.zig").Options = .{ .capacity = 32, .window = 4, .streams = 2, .budget = std.math.maxInt(u64) };
+    var h: Host = .{};
+    var b: fixture.B = .{};
+    h.note(&.{ @sizeOf(E.State), @sizeOf(E.Slot), @alignOf(E.State), @alignOf(E.Slot) });
+    const e = try E.open(h.allocator(), t.io, path, &b, o, &problem, fixture.Loader{});
+    try t.expectEqual(@as(usize, 2), e.slots.len);
+    const calls = h.calls;
+    const device_calls = b.allocs;
+    try e.close();
+    try t.expectEqual(@as(usize, 0), h.live);
+    try t.expectEqual(@as(usize, 0), b.held);
+    const hex = std.fmt.bytesToHex(h.sha.finalResult(), .lower);
+    std.debug.print("default constructor State={d} Slot={d} host_calls={d} device_calls={d} record={s}\n", .{ @sizeOf(E.State), @sizeOf(E.Slot), calls, device_calls, hex });
+    try t.expectEqualStrings("54283c62243e3e2b592f7a3bdb1d274d2c861d2b489bc905d6346785ce401992", &hex);
+    for (1..calls + 1) |fail_at| {
+        var failing: Host = .{ .fail_at = fail_at };
+        var backend: fixture.B = .{};
+        if (E.open(failing.allocator(), t.io, path, &backend, o, &problem, fixture.Loader{})) |opened| {
+            try opened.close();
+        } else |err| try t.expectEqual(error.OutOfMemory, err);
+        try t.expectEqual(@as(usize, 0), failing.live);
+        try t.expectEqual(@as(usize, 0), backend.held);
+    }
+    for (1..device_calls + 1) |fail_at| {
+        var failing: Host = .{};
+        var backend: fixture.B = .{ .fail_alloc = fail_at };
+        try t.expectError(error.PlantedAllocation, E.open(failing.allocator(), t.io, path, &backend, o, &problem, fixture.Loader{}));
+        try t.expectEqual(@as(usize, 0), failing.live);
+        try t.expectEqual(@as(usize, 0), backend.held);
+    }
+}
