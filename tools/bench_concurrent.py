@@ -85,6 +85,8 @@ def _stream(base: str, model: str, item: dict, tokens: int, temperature: float, 
         body["seed"] = seed
     if not draft:
         body["draft"] = False
+    if "cache_salt" in item:
+        body["cache_salt"] = item["cache_salt"]
     if temperature > 0:
         body.update(top_k=20, top_p=0.95)
     if item["kind"] == "chat":
