@@ -126,6 +126,67 @@ test "Inkling decode graph native entry stages current tokens and metadata outsi
     }
 }
 
+test "Inkling conv table: streams on reordered sparse slots, each segment and its own history, one launch a site" {
+    rec.reset();
+    var d = rec.driver();
+    const s: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
+    var f: fixture.Fixture = undefined;
+    try f.init(&d);
+    defer f.deinit();
+    defer s.synchronize() catch unreachable;
+    const tokens = [_]u32{ 1, 2, 3, 4, 5, 6 };
+    const chains = [_]round.Chain{
+        .{ .slot = 9, .p0 = 2047, .tokens = tokens[0..1] },
+        .{ .slot = 2, .p0 = 8191, .tokens = tokens[1..4] },
+        .{ .slot = 5, .p0 = 100, .tokens = tokens[4..6] },
+    };
+    rec.uploads = 0;
+    rec.convs = 0;
+    rec.conv_table = @splat(0xa5);
+    try round.forward(&f.model, &f.kernels, s, &chains, 0, 6, true); // direct: the recorder sees each launch
+    try t.expectEqual(@as(usize, 6), rec.uploads);
+    const max_slots = 16;
+    var row0: i32 = 0;
+    for (0..max_slots) |i| {
+        const seg = std.mem.bytesToValue([4]i32, rec.conv_table[i * 16 ..][0..16]);
+        const hist = std.mem.readInt(u64, rec.conv_table[max_slots * 16 + i * 8 ..][0..8], .little);
+        if (i >= chains.len) {
+            try t.expectEqual([4]i32{ 0, 0, 0, 0 }, seg);
+            try t.expectEqual(@as(u64, 0), hist);
+            continue;
+        }
+        const n: i32 = @intCast(chains[i].tokens.len);
+        try t.expectEqual([4]i32{ row0, n, @intCast(chains[i].slot), 0 }, seg);
+        try t.expectEqual(f.model.slots[chains[i].slot].hist.ptr, hist);
+        row0 += n;
+    }
+    try t.expect(rec.convs > 4);
+    f.model.slot = 0;
+    var sites: std.ArrayList(u64) = .empty; // every (visit, site)'s offset into a slot's history, as histOf gives it
+    defer sites.deinit(t.allocator);
+    for (0..f.model.w.p.n_visits) |v| for (0..4) |site| {
+        try sites.append(t.allocator, f.model.histOf(@intCast(v), site) - f.model.slots[0].hist.ptr);
+    };
+    var used = try t.allocator.alloc(bool, sites.items.len);
+    defer t.allocator.free(used);
+    @memset(used, false);
+    var zero_site = false;
+    var later_site = false;
+    for (rec.conv_args[0..rec.convs], rec.conv_grid_y[0..rec.convs]) |a, gy| {
+        try t.expectEqual(@as(c_uint, chains.len), gy);
+        try t.expectEqual(f.model.s.conv_segs, a.segs);
+        try t.expectEqual(f.model.s.conv_segs + max_slots * 16, a.hists);
+        try t.expectEqual(@as(i64, @intCast(f.model.stride() / 4)), a.state_stride);
+        try t.expectEqual(@as(i32, 3), a.rows);
+        const at = std.mem.indexOfScalar(u64, sites.items, a.hist) orelse return error.ConvSiteOffsetUnknown;
+        try t.expect(!used[at]); // each site once a forward, at its own offset
+        used[at] = true;
+        zero_site = zero_site or a.hist == 0;
+        later_site = later_site or a.hist != 0;
+    }
+    try t.expect(zero_site and later_site);
+}
+
 test "Inkling decode graph retains at most eight shapes and destroys them on drop" {
     rec.reset();
     var d = rec.driver();
