@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Hexagon: opt-in standalone Gemma 4 E4B layer 0 value-normalization and KV-cache diagnostic for the CDSP runner; served paths unchanged (#7523). Thanks to @tgerighty.
+
 - Intel XPU Flash Next: opt-in `XPU_PLE_ASYNC=1` overlaps host PLE staging with GPU work through two double-buffered slabs (off by default) (#7482). Thanks to @tolewis.
 
 - Hexagon Gemma 4 E4B: layer 0 query and key RoPE are checked byte for byte against an ordered binary32 reference (#7474). Thanks to @tgerighty.
