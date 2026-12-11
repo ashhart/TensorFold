@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Serving: opt-in `TENSORFOLD_PREFILL_BETWEEN=N` feeds a long prompt in whole prefill steps of at most N rows between decode rounds, within the prefill budget, so live streams keep decoding; off by default, tokens unchanged.
+
 - Kernel contract: the Qwen4 DFlash2 Metal norm check compares NaNs by class like the other Metal contracts, so it passes on M5 Ultra; finite values still compared bit for bit.
 
 - Qwen4 (opt-in elastic KV, step 2): KV page runs claimed and released whole across slots; not yet wired to serving.
@@ -23,8 +25,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Qwen4 on CUDA: host-only groundwork for an opt-in concurrency-aware MTP drafting policy (policy snapshots, precedence and caps, with tests); nothing in serving uses it yet and default behaviour is unchanged.
 
 - Hexagon: opt-in standalone Gemma 4 E4B layer 0 value-normalization and KV-cache diagnostic for the CDSP runner; served paths unchanged (#7523). Thanks to @tgerighty.
-
-- Lanes: opt-in `TENSORFOLD_PREFILL_BETWEEN=N` bounds long-prompt prefill visits between decode rounds; default 0 keeps the existing schedule and backend-owned chunking is unchanged (#7528). GPU token equality and latency qualification remain pending.
 
 - Intel XPU Flash Next: opt-in `XPU_PLE_ASYNC=1` overlaps host PLE staging with GPU work through two double-buffered slabs (off by default) (#7482). Thanks to @tolewis.
 
