@@ -3,6 +3,15 @@ const std = @import("std");
 
 /// Each contract reference joins test-cuda-host and its own step; none needs a GPU.
 pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Module, mods: anytype, step: *std.Build.Step) void {
+    const grouped = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/cuda/contract_tfq5_grouped.zig"),
+        .target = host,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } },
+    }) }));
+    b.step("test-tfq5-grouped-contract-host", "TFQ5 native BF16 contract hooks, rate coverage and input bytes").dependOn(&grouped.step);
+    step.dependOn(&grouped.step);
     @import("qmmf_exact_host.zig").steps(b, cuda, mods.core, step);
     const mhc = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/src/cuda/mhc_ref.zig"),
