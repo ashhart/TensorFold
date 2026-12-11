@@ -102,9 +102,9 @@ class CliPrivacy(unittest.TestCase):
                 self.safe(self.invoke(script, "--" + MARK), 2, "command arguments")
 
     def test_valid_cli_controls(self):
-        result = self.invoke("ek_parse.py", self.root, "--reference", self.reference)
+        result = self.invoke("ek_parse.py", self.root, "--reference", self.reference, "--scope", "exact")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(json.loads((self.root / "summary.json").read_text())["gate_passed"])
+        self.assertTrue(json.loads((self.root / "summary.json").read_text())["exact_passed"])
         result = self.invoke("ek_matrix.sh", "--model", self.root, "--out", self.root, "--plan")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("CELL batched gate", result.stdout)

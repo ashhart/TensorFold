@@ -8,7 +8,7 @@ import time
 
 
 def main():
-    pid, output = int(sys.argv[1]), Path(sys.argv[2])
+    pid, output, device = int(sys.argv[1]), Path(sys.argv[2]), sys.argv[3] if len(sys.argv) > 3 else "0"
     cancelled = False
     def stop(signum, frame):
         nonlocal cancelled
@@ -21,7 +21,7 @@ def main():
                 os.kill(pid, 0)
             except ProcessLookupError:
                 return
-            child = subprocess.Popen(["nvidia-smi", "dmon", "-s", "mt", "-c", "1", "-i", "0"],
+            child = subprocess.Popen(["nvidia-smi", "dmon", "-s", "mt", "-c", "1", "-i", device],
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
             try:
                 until = time.monotonic() + 10

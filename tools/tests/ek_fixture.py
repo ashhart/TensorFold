@@ -1,5 +1,6 @@
 """Deterministic wire and campaign evidence for EK host regressions."""
 import copy
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -9,6 +10,11 @@ sys.path.insert(0, str(BOXQ))
 import ek_cells
 import ek_parse
 import ek_prompts
+from ek_campaign import make_manifest, plan_comparisons
+
+HEAD = "0123456789abcdef0123456789abcdef01234567"
+PROMPTS = dict(schema=1, generate=6, prompts={n: dict(ids=[1, 2], sha256=ek_prompts.digest([1, 2])) for n in
+               [f"{k}-{c}" for k in ("json", "code", "prose", "recall") for c in (4096, 32768)] + ["tool", "admit-16384"]})
 
 
 def frames(ids=(10, 11, 12, 13, 14, 15), stride=3):
@@ -45,8 +51,13 @@ def sample(**kw):
 
 def write_run(root, rows, manifest=None):
     (root / "rows.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
-    if manifest is not None:
+    if manifest is not None:  # with the run's receipts: engine head, binary, device, prompts and one index line per cell
         (root / "campaign.json").write_text(json.dumps(manifest))
+        (root / "meta.json").write_text(json.dumps(dict(head=HEAD, binary_sha256="b" * 64, device="0")))
+        (root / "prompts.json").write_text(json.dumps(PROMPTS))
+        (root / "prompts.sha256").write_text(hashlib.sha256((root / "prompts.json").read_bytes()).hexdigest() + "\n")
+        (root / "index.tsv").write_text("".join(f"{c['label']}\t{c['server']}\t0\t0\t0\t0\t{c['batch']}\t{c['context']}\t{c['id']}\n"
+                                                for c in manifest["cells"]))
 
 
 def manifest_for(rows):
@@ -62,17 +73,14 @@ def manifest_for(rows):
                           expected=[{k: copy.deepcopy(r[k]) for k in ("probe", "stream", "prompt", "sampler", "role",
                                                                     "expected_tokens", "prompt_sha256", "model")} for r in rs]))
     return dict(schema=2, status="finished", model="ek", servers=[dict(name="test", status="ready", exit_code=None, startup_bytes=0)],
-                cells=cells, mandatory_checks=[p[2] for p in ek_parse.PAIRS] + ["resumed == fresh"])
+                cells=cells, comparisons=plan_comparisons(cells))
 
 
 def complete_campaign():
-    from ek_campaign import make_manifest
     import subprocess
-    names = [f"{kind}-{ctx}" for kind in ["json", "code", "prose", "recall"] for ctx in [4096, 32768]]
-    doc = dict(schema=1, generate=6, prompts={n: dict(ids=[1, 2]) for n in [*names, "tool", "admit-16384"]})
     plan = subprocess.check_output(["bash", str(BOXQ / "ek_matrix.sh"), "--model", "m", "--out", "o", "--batches", "1,4",
                                     "--contexts", "4096", "--long", "4096", "--plan"], text=True)
-    manifest = make_manifest(plan, doc)
+    manifest = make_manifest(plan, PROMPTS, 4096)
     manifest["status"] = "finished"
     rows = []
     for server in manifest["servers"]:
@@ -88,7 +96,7 @@ def complete_campaign():
                      anchors=[[1, cut, 10], [1, n, 10]], runtime=dict(token_sha256=ek_prompts.digest(ids)),
                      usage=dict(completion_tokens=n, prompt_tokens=2, prompt_tokens_details=dict(cached_tokens=0)))
             if r["role"] == "resumed":
-                r.update(resumed_from=f"json-{c['context']}", original_expected_tokens=6, resume_offset=3, peer_count=1)
+                r.update(peer_count=1, prompt_sha256=ek_prompts.digest([1, 2] + [10] * 3))
                 r["usage"]["prompt_tokens_details"]["cached_tokens"] = 3
             rows.append(r)
     return rows, manifest
