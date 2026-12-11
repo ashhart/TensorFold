@@ -11,6 +11,7 @@ pub const Stats = struct {
     };
 
     adaptive: ?Adaptive = null,
+    replay: ?struct { checked: u64, kept: u64 } = null,
     rounds: u64 = 0,
     grammar: ?@import("lanes").grammar_time.Sum = null,
     drafted: u64 = 0,
