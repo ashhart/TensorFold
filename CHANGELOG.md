@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tp ranks: every byte after the key proof crosses the bootstrap, fate and plan links in sealed records, and an incomplete gather reports its reason (#3101).
+
 - tools/quality_receipt: collect an arm along the reference continuation (part 2 of 3): launches the server on a private socket, stops it on any interrupt, and records hashed model IDs.
 
 - server: the Ollama GET /api/show test looks for a 501 status line, not the digits anywhere in the reply, so a random id can no longer fail it.
