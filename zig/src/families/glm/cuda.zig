@@ -61,6 +61,7 @@ pub const page_disk = @import("cuda_page_disk.zig");
 pub const disk_ranks = @import("cuda_disk_ranks.zig");
 
 test {
+    _ = @import("cuda_tile_allocation_test.zig");
     _ = rank_meet;
     _ = @import("cuda_prefill_plan.zig");
     _ = @import("cuda_prefill_account.zig");

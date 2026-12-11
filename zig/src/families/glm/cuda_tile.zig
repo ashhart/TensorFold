@@ -176,8 +176,8 @@ pub fn tileLinears(gpa: std.mem.Allocator, w: *Weights, mk: *const mm_mod.Kernel
     for (list.items) |e| most = @max(most, e.n * e.k * 2);
     var tmp = try cuda.DeviceBuffer.alloc(d, most);
     defer tmp.free();
-    var count = try cuda.DeviceBuffer.alloc(d, 4); // width 12's raw blocks, one linear at a time
-    defer count.free();
+    var count: ?cuda.DeviceBuffer = null; // allocated only when a linear selects width 12
+    defer if (count) |*counter| counter.free();
     var kept: usize = 0; // width-12 linears left bf16: more raw blocks than their bytes hold
     errdefer @import("cuda_load_owner.zig").drain(s, d);
     var host: std.ArrayList(u16) = .empty; // a packed linear's bf16 rows, then its codes and scales, on the host
@@ -197,13 +197,15 @@ pub fn tileLinears(gpa: std.mem.Allocator, w: *Weights, mk: *const mm_mod.Kernel
         const ptr = e.field.*;
         const bits = if (i + 1 == list.items.len and w.head == .bf16) head_bits else dense_bits; // an MXFP8 head stays
         if (bits == 12) exact: {
+            if (count == null) count = try cuda.DeviceBuffer.alloc(d, 4);
+            const counter = count.?.ptr;
             const sizes = mm_mod.packedBytes(n, k, 12);
             const room = (n * k * 2 - sizes[0] - sizes[1]) / mm_mod.raw_bytes;
-            try d.check(d.api.cuMemsetD8Async(count.ptr, 0, 4, s.handle), "cuMemsetD8Async");
-            try mm_mod.tile12(mk, s, ptr, tmp.ptr, count.ptr, n, k, room);
+            try d.check(d.api.cuMemsetD8Async(counter, 0, 4, s.handle), "cuMemsetD8Async");
+            try mm_mod.tile12(mk, s, ptr, tmp.ptr, counter, n, k, room);
             var raw: [1]i32 = undefined;
             try s.synchronize();
-            try cuda.memory.download(d, count.ptr, std.mem.sliceAsBytes(&raw));
+            try cuda.memory.download(d, counter, std.mem.sliceAsBytes(&raw));
             const blocks: usize = @intCast(raw[0]);
             if (blocks > @min(room, mm_mod.max_raw)) {
                 kept += 1;
