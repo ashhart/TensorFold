@@ -127,9 +127,9 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     return null;
 }
 
-/// Whether the family that reads `model_type` takes pictures (declares `vision`, as LFM3-VL does).
+/// Whether `model_type` is a family's picture checkpoint (LFM3-VL's lfm3_vl); its text-only one (lfm3) is not.
 pub fn readsPictures(model_type: []const u8) bool {
-    inline for (specs) |S| if (reads(S, model_type)) return @hasDecl(S, "vision");
+    inline for (specs) |S| if (@hasDecl(S, "vision") and std.mem.eql(u8, model_type, S.vl_model_type)) return true;
     return false;
 }
 
@@ -155,25 +155,30 @@ fn openFamily(comptime S: type, a: Allocator, gpa: Allocator, io: std.Io, o: api
         return null;
     }
     const h = try gpa.create(Host(S));
+    errdefer gpa.destroy(h); // a null return below releases by hand, an error after the engine opens by these errdefers
     h.gpa = gpa;
     h.driver = xpu.Driver.open() catch |e| {
         problem.* = try std.fmt.allocPrint(a, "cannot open the Level Zero driver ({s})", .{@errorName(e)});
         gpa.destroy(h);
         return null;
     };
+    errdefer h.driver.close();
     h.ctx = xpu.Context.init(&h.driver, o.device) catch |e| {
         problem.* = try std.fmt.allocPrint(a, "no Intel GPU device ({s})", .{@errorName(e)});
         h.driver.close();
         gpa.destroy(h);
         return null;
     };
+    errdefer h.ctx.deinit();
     h.engine = (try S.init(a, io, &h.ctx, o, @intCast(window), problem)) orelse {
         h.ctx.deinit();
         h.driver.close();
         gpa.destroy(h);
         return null;
     };
+    errdefer h.engine.deinit();
     h.backend = try lane.Xpu(S).init(gpa, h.engine);
+    errdefer h.backend.deinit();
     h.backend.halt = &stopping;
     h.backend.started = chainStopHandlers;
     try h.backend.measure();
@@ -190,10 +195,13 @@ fn openFamily(comptime S: type, a: Allocator, gpa: Allocator, io: std.Io, o: api
     }
     const facts = h.backend.facts();
     h.cfg = try lanes.Config.init(gpa, facts, facts.exact_width, facts.exact_width - 1);
+    errdefer h.cfg.deinit(gpa);
     h.clock = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.cfg, h.backend.backend(), h.clock.clock());
+    errdefer h.core.deinit();
     const note = try S.note(a, h.engine);
     h.startup = try std.fmt.allocPrint(gpa, "Intel GPU engine: {s}, {d:.2} GB on the device, context {d}{s}; {d} stream(s) a round on the lane core, sampling on the host", .{ h.ctx.name(), @as(f64, @floatFromInt(xpu.rt.alloc_now)) / 1e9, window, note, h.backend.streams });
+    errdefer gpa.free(h.startup);
     const drafted = facts.exact_width > 1;
     // image input (LFM3-VL): the family's tower and processor, its rows spliced in the prompt windows
     const offer: ?api.Vision = if (@hasDecl(S, "vision")) (try S.vision(a, h.engine, o, problem)) else null;
@@ -211,6 +219,7 @@ fn openFamily(comptime S: type, a: Allocator, gpa: Allocator, io: std.Io, o: api
     }
     h.host.memory = .{ .read = readMemory };
     h.host.explain = .{ .text = lane.explain };
+    errdefer if (h.cache) |*store| store.deinit();
     try h.host.start();
     return .{ .engine = h.host.engine(), .close = Host(S).close, .ctx = h };
 }

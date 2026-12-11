@@ -7,20 +7,19 @@ test "draft sources: XPU refuses --vision and unsupported --tp before device acc
         var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
         defer arena.deinit();
         const a = arena.allocator();
-        for (native.families) |f| {
-            if (std.mem.eql(u8, f.model_type, "lfm3")) continue; // LFM3 reads pictures: checked below
+        for (native.families) |f| { // every served model type is text-only (LFM3's is lfm3, its VL checkpoint lfm3_vl)
             var problem: []const u8 = "";
             try std.testing.expect(try native.open(a, std.testing.allocator, std.testing.io, .{ .dir = "does-not-exist", .model_type = f.model_type, .vision = .{} }, &problem) == null);
             try std.testing.expect(std.mem.indexOf(u8, problem, "--vision") != null);
         }
         // the text-only families' refusal fires before their own open, and names the one family that reads pictures
-        for ([_][]const u8{ "nemotron_h", "gemma4", "qwen3_5", "qwen4_exp", "llama" }) |mt| {
+        for ([_][]const u8{ "nemotron_h", "gemma4", "qwen3_5", "qwen4_exp", "lfm3", "llama" }) |mt| {
             var problem: []const u8 = "";
             try std.testing.expect(try native.open(a, std.testing.allocator, std.testing.io, .{ .dir = "does-not-exist", .model_type = mt, .vision = .{} }, &problem) == null);
             try std.testing.expectStringStartsWith(problem, "--vision: the native Intel GPU engine reads pictures for LFM3-VL");
         }
         const nem = @import("xpu_nem.zig");
-        try std.testing.expect(nem.readsPictures("lfm3_vl") and nem.readsPictures("lfm3"));
+        try std.testing.expect(nem.readsPictures("lfm3_vl") and !nem.readsPictures("lfm3"));
         try std.testing.expect(!nem.readsPictures("nemotron_h") and !nem.readsPictures("gemma4") and !nem.readsPictures("qwen3_5"));
         if (@import("xpu_engine_options").qwen27) {
             for ([_][]const u8{ "qwen3_5", "qwen4_exp" }) |mt| {
@@ -47,4 +46,25 @@ test "draft sources: XPU refuses --vision and unsupported --tp before device acc
     try std.testing.expectError(error.InvalidEnvironment, env.parse("XPU_TP", "3"));
     try std.testing.expectEqual(@as(?u64, 4), try env.parse("XPU_TP", "4"));
     try std.testing.expectError(error.InvalidEnvironment, env.parse("XPU_DUMP_H", "bad\npath"));
+}
+
+test "lfm3 refusal: --vision on the text-only LFM3 is refused by name before any allocation or device memory" {
+    if (comptime @import("builtin").os.tag == .windows) return;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // a servable LFM3-1.7B config: an open that went on would allocate its host and open the driver
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = @import("lfm3_xpu").fixtures.text });
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var none: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .fail_index = 0 });
+    const device = @import("xpu").rt.alloc_now;
+    var problem: []const u8 = "";
+    const o: @import("engine_api").Open = .{ .dir = dir, .model_type = "lfm3", .context = 4096, .vision = .{} };
+    try std.testing.expect((try native.open(a, none.allocator(), io, o, &problem)) == null);
+    try std.testing.expectEqualStrings("--vision: the native Intel GPU engine reads pictures for LFM3-VL (lfm3_vl) only", problem);
+    try std.testing.expectEqual(@as(usize, 0), none.allocations);
+    try std.testing.expectEqual(device, @import("xpu").rt.alloc_now);
 }
