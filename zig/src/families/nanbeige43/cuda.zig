@@ -43,6 +43,8 @@ pub const native = struct {
     pub const snap_drop = States.dropOpaque;
     pub const kept_view = States.View;
 };
+/// config.json's admission and storage, for the device checks that read the release as the loader does.
+pub const config = c;
 pub const keeps_copied_prefixes = true;
 pub const name = "Nanbeige4.3-3B";
 pub const model_type = "nanbeige";
