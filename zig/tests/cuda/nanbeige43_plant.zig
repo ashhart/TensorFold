@@ -7,7 +7,7 @@ const check = @import("check.zig");
 
 const Fault = enum { none, shared_kv, skipped_norm, positions, grouping };
 
-/// Nanbeige's layer with one fault: pass 2 on pass 1's slots, no pass-end norm, next row's position, KV heads shifted.
+/// Nanbeige's layer with one fault: pass 2 on pass 1's slots, no pass-end norm, q ahead of its k, KV heads shifted.
 fn Planted(comptime f: Fault) type {
     return struct {
         const R = @This();
@@ -36,9 +36,14 @@ fn Planted(comptime f: Fault) type {
             }
             try p.norm(if (at == 0 and !(boundary and f == .skipped_norm)) null else x.r, w.ln1);
             try p.projectF32(w.qkv, x.x, x.acc);
-            const pos = if (f == .positions) x.pos + 4 else x.pos;
             const g = p.g;
-            try dense.rope.qkv128(p.own.rope, p.s, x.acc, null, p.m.inv, pos, x.q, x.kv, p.rows, g.heads, g.kv_heads);
+            try dense.rope.qkv128(p.own.rope, p.s, x.acc, null, p.m.inv, x.pos, x.q, x.kv, p.rows, g.heads, g.kv_heads);
+            // q one position ahead of the k it attends to (a shift of both would cancel in RoPE); k and v go to scratch
+            if (f == .positions) {
+                const ahead = x.pos + 4; // the next row's position
+                const rope = p.own.rope;
+                try dense.rope.qkv128(rope, p.s, x.acc, null, p.m.inv, ahead, x.q, x.wide, p.rows, g.heads, g.kv_heads);
+            }
             const kv = if (f == .grouping) x.kv + p.g.head_dim * 2 else x.kv;
             try p.attend(cacheSlot(slot, physical), x.q, kv, x.y);
             try p.project(w.o, x.y, x.r);
