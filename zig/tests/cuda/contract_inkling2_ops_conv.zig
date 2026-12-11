@@ -17,7 +17,7 @@ pub const Form = enum { kv_static, kv_dynamic, attn, attn_boundary, mlp };
 /// What a registration reads: the site's output, or the states and the inputs it keeps (hist).
 pub const View = enum { out, state };
 
-/// The served kernel, or a control: all streams on slot 0's state, or all inputs kept in stream 0's history.
+/// The served kernel, or a control: all streams on slot 0's state, or each stream's inputs in the next one's history.
 pub const Fault = enum { none, one_slot, one_hist };
 
 fn width(f: Form) usize {
@@ -54,7 +54,7 @@ fn servedAt(comptime C: usize) []const c.Shape {
 }
 
 /// Rows of the call x the site's width x streams (each its rows, its state slot): decode, windows, prompt chunks.
-pub fn convSpec(f: Form, v: View, fault: Fault, own_hist: bool) c.Spec {
+pub fn convSpec(f: Form, v: View, fault: Fault, own_hist: bool, rewind_at: ?usize) c.Spec {
     const served = if (width(f) == ref.kv_width) servedAt(ref.kv_width) else servedAt(ref.hidden);
     var s: c.Spec = .{
         .name = if (own_hist) "inkling2 ops tf_ink2_conv k/v static taps, states and inputs kept in each stream's history" else names[@backingInt(f)][@backingInt(v)],
@@ -70,8 +70,12 @@ pub fn convSpec(f: Form, v: View, fault: Fault, own_hist: bool) c.Spec {
         s.served = served[2..4];
         s.tiles = .{ .{}, .{}, .{} };
     }
+    if (rewind_at) |at| s.name = if (at == 0)
+        "inkling2 ops tf_ink2_conv + tf_ink2_conv_rewind: bf16 inputs, reordered sparse slots, own histories, site at byte 0"
+    else
+        "inkling2 ops tf_ink2_conv + tf_ink2_conv_rewind: bf16 inputs, reordered sparse slots, own histories, a later site";
     if (fault == .one_hist) {
-        s.name = "control: inkling2 ops tf_ink2_conv k/v static taps, every stream's inputs kept in stream 0's history";
+        s.name = "control: inkling2 ops tf_ink2_conv k/v static taps, each stream's inputs kept in the next stream's history";
         s.served = served[2..4];
         s.tiles = .{ .{}, .{}, .{} };
     }
@@ -93,13 +97,16 @@ pub const Conv = struct {
     state: []f32 = &.{}, // [slots][3][C]
     segs: [][4]i32 = &.{},
     own_hist: bool = false, // each stream's inputs in its own history (ConvArgs.hists), streams' last first
+    rewind_at: ?usize = null, // own_hist with bf16 inputs on slots 2k, the site this many bytes in, then a rewind
+    xb: []u16 = &.{}, // x in bf16 (rewind_at)
     args: ops.ConvArgs = undefined,
+    rw: [3]u64 = @splat(0), // the rewind's site, its backup (the slot's state before the call), the stream's history
     streams: usize = 0,
 
     pub const sums = {};
 
     pub fn spec(self: *const Conv) c.Spec {
-        return convSpec(self.form, self.view, self.fault, self.own_hist);
+        return convSpec(self.form, self.view, self.fault, self.own_hist, self.rewind_at);
     }
 
     pub fn control(self: *const Conv) ?g.Gate {
@@ -107,7 +114,7 @@ pub const Conv = struct {
     }
 
     pub fn free(self: *Conv, a: std.mem.Allocator) void {
-        inline for (.{ "x", "w", "dyn", "base", "resid", "state", "segs" }) |f| {
+        inline for (.{ "x", "w", "dyn", "base", "resid", "state", "segs", "xb" }) |f| {
             a.free(@field(self, f));
             @field(self, f) = &.{};
         }
@@ -135,6 +142,13 @@ pub const Conv = struct {
             }
         }
         if (fill == .nonfinite) ref.plant(f32, self.x, @min(rows, 4), C, ref.asF32);
+        if (self.rewind_at != null) {
+            self.xb = try a.alloc(u16, rows * C);
+            for (self.xb, self.x) |*b, *v| {
+                b.* = c.toBf16(v.*);
+                v.* = c.fromBf16(b.*);
+            }
+        }
         self.w = try a.alloc(u16, 4 * C);
         for (self.w) |*v| v.* = c.toBf16(if (stress) ref.int(rng, 64, 255) * (if (rng.boolean()) @as(f32, -1) else 1) else rng.float(f32) * 2 - 1);
         self.dyn = try a.alloc(f32, rows * heads * 4);
@@ -143,21 +157,23 @@ pub const Conv = struct {
         self.resid = try ref.f32s(a, rng, rows * C, -4, 4);
         self.streams = @min(shape.k, rows); // a call has no more streams than rows (gate 4 keeps four rows)
         const ns = self.streams;
-        const slots = ns + 1;
+        if (self.fault == .one_hist and rows % ns != 0) return false; // the control's streams are equally long
+        const sparse = self.rewind_at != null;
+        const slots = if (sparse) 2 * ns + 1 else ns + 1;
         self.state = try a.alloc(f32, slots * 3 * C);
         for (self.state) |*v| v.* = if (stress) ref.int(rng, -256, 256) else rng.float(f32) * 4 - 2;
         if (round) for (self.state) |*v| {
             v.* = c.fromBf16(c.toBf16(v.*));
         };
-        // streams of uneven lengths (weights 1, 2, ...), each its own slot: stream i in slot k - i
+        // streams of uneven lengths (weights 1, 2, ...), each its own slot: stream i in slot k - i (sparse: 2(k - i))
         self.segs = try a.alloc([4]i32, ns);
         const run_segs = try a.dupe([4]i32, self.segs);
         defer a.free(run_segs);
         var row0: usize = 0;
         const tri = ns * (ns + 1) / 2;
         for (self.segs, run_segs, 0..) |*sg, *rs, i| {
-            const n = if (i + 1 == ns) rows - row0 else 1 + (rows - ns) * (i + 1) / tri;
-            sg.* = .{ @intCast(row0), @intCast(n), @intCast(ns - i), 0 };
+            const n = if (self.fault == .one_hist) rows / ns else if (i + 1 == ns) rows - row0 else 1 + (rows - ns) * (i + 1) / tri;
+            sg.* = .{ @intCast(row0), @intCast(n), @intCast(if (sparse) 2 * (ns - i) else ns - i), 0 };
             rs.* = sg.*;
             if (self.fault == .one_slot) rs[2] = 0; // the control's kernel only: the reference keeps each stream's slot
             row0 += n;
@@ -165,7 +181,8 @@ pub const Conv = struct {
         const out_bytes = rows * C * @as(usize, if (mode(self.form) == 1) 4 else 2);
         const mine = self.view == .out;
         self.args = .{
-            .x = try ref.input(rig, self.x),
+            .x = if (sparse) try ref.input(rig, self.xb) else try ref.input(rig, self.x),
+            .x_bf16 = @intFromBool(sparse),
             .state = 0,
             .w = try ref.input(rig, self.w),
             .dyn = if (self.form == .kv_dynamic) try ref.input(rig, self.dyn) else 0,
@@ -190,21 +207,36 @@ pub const Conv = struct {
         self.args.state = if (mine) try rig.scratch(self.state.len * 4) else try rig.output(self.state.len * 4);
         self.args.hist = if (mine) try rig.scratch(rows * C * 4) else try rig.output(rows * C * 4);
         if (self.own_hist) {
-            // stream i's history starts at histRow(i), 64 bytes before the site's offset (`hist`, 64)
+            // stream i's history at histRow(i), `off` bytes before the site (`hist`); the control: the next stream's
+            const off = self.rewind_at orelse 64;
             var hists: [8]u64 = undefined;
-            for (self.segs, 0..) |sg, i| {
-                const at = if (self.fault == .one_hist) 0 else self.histRow(sg);
-                hists[i] = self.args.hist + at * C * 4 - 64;
+            for (self.segs, 0..) |_, i| {
+                const sg = self.segs[if (self.fault == .one_hist) (i + 1) % ns else i];
+                hists[i] = self.args.hist + self.histRow(sg) * C * 4 - off;
             }
             self.args.hists = try ref.input(rig, hists[0..ns]);
-            self.args.hist = 64;
+            self.args.hist = off;
+            if (sparse) {
+                const last = self.segs[ns - 1];
+                const slot: usize = @intCast(last[2]);
+                const site = [1]ops.RewindSite{.{ .state = self.args.state, .hist = @intCast(off), .backup = 0, .c = @intCast(C) }};
+                self.rw = .{ try ref.input(rig, std.mem.sliceAsBytes(&site)), try ref.input(rig, self.state[slot * 3 * C ..][0 .. 3 * C]), hists[ns - 1] };
+            }
         }
         return true;
+    }
+
+    /// The rewind variant: the last stream's window keeps its first half (at least one row fewer than it ran).
+    fn kept(self: *const Conv) usize {
+        return @as(usize, @intCast(self.segs[self.segs.len - 1][1])) / 2;
     }
 
     pub fn run(self: *Conv, rig: *rig_.Rig) !void {
         try ref.restore(rig, self.args.state, std.mem.sliceAsBytes(self.state));
         try ops.conv(self.kern, rig.s, self.args, self.streams);
+        if (self.rewind_at == null) return;
+        const slot: usize = @intCast(self.segs[self.segs.len - 1][2]);
+        try ops.rewind(self.kern, rig.s, self.rw[0], 1, width(self.form), self.rw[1], self.rw[2], slot, 0, self.kept());
     }
 
     pub fn count(self: *const Conv) usize {
@@ -242,6 +274,13 @@ pub const Conv = struct {
                 const ht = if (self.own_hist) self.histRow(sg) + t - r0 else t;
                 if (self.view == .state) hist[ht * C + col] = x else out[t * C + col] = self.y(s, t, col, h, x);
                 h = .{ h[1], h[2], x };
+            }
+            if (self.rewind_at != null and r0 + @as(usize, @intCast(sg[1])) == self.shape.rows) {
+                // the rewound slot: the last three of (its state before the call, its first kept() inputs)
+                for (0..3) |k| {
+                    const i = @as(isize, @intCast(self.kept())) - 3 + @as(isize, @intCast(k));
+                    h[k] = if (i < 0) Iv.of(st[@as(usize, @intCast(3 + i)) * C + col]) else self.input(s, r0 + @as(usize, @intCast(i)), col);
+                }
             }
             if (self.view == .state) for (h, 0..) |v, k| {
                 out[slot * 3 * C + k * C + col] = v;
