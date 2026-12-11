@@ -9,6 +9,13 @@ pub const quant = @import("src/core/quant/quant.zig");
 pub const exl3_format = @import("src/core/exl3_format.zig");
 pub const exl3_load = @import("src/core/exl3_load.zig");
 pub const exl3_ngram = @import("src/core/exl3_ngram.zig");
+pub const fsr = struct {
+    pub const file = @import("src/core/fsr/file.zig");
+    pub const reader = @import("src/core/fsr/reader.zig");
+    pub const arena = @import("src/core/fsr/arena.zig");
+    pub const plan = @import("src/core/fsr/plan.zig");
+    pub const io_macos = @import("src/core/fsr/io_macos.zig");
+};
 pub const replay_glue = @import("src/families/flashnext/replay_glue_source.zig").text;
 pub const flashnext_replay = struct {
     pub const glue_source = replay_glue;

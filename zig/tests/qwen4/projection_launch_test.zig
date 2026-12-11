@@ -149,7 +149,7 @@ test "weight-only launch: CUDA owner ABI A16 and rejection before any launch" {
 }
 test "weight-only launch: Metal real encoder path and constructor prefix cleanup" {
     const a = T.allocator;
-    const text = try M.source(a, @embedFile("../../kernels/metal/core/weight_only.h"), (@embedFile("../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../kernels/metal/core/weight_only_argmax.metal")), true);
+    const text = try M.source(a, @embedFile("../../kernels/metal/core/weight_only.h"), (@embedFile("../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../kernels/metal/core/weight_only_argmax.metal") ++ @embedFile("../../kernels/metal/core/weight_only_gemv.metal") ++ @embedFile("../../kernels/metal/core/weight_only_sg.metal") ++ @embedFile("../../kernels/metal/core/weight_only_gemv4.metal") ++ @embedFile("../../kernels/metal/core/weight_only_sg4.metal")), true);
     defer a.free(text);
     var k = try M.Kernels.load(.{}, text, true);
     var x: [64]u16 = @splat(0);
@@ -226,7 +226,7 @@ test "weight-only launch: fast and fused argmax opt-in paths match baseline on C
 
     // Metal opt-in fast + argmax launch
     {
-        const text = try M.source(a, @embedFile("../../kernels/metal/core/weight_only.h"), (@embedFile("../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../kernels/metal/core/weight_only_argmax.metal")), true);
+        const text = try M.source(a, @embedFile("../../kernels/metal/core/weight_only.h"), (@embedFile("../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../kernels/metal/core/weight_only_argmax.metal") ++ @embedFile("../../kernels/metal/core/weight_only_gemv.metal") ++ @embedFile("../../kernels/metal/core/weight_only_sg.metal") ++ @embedFile("../../kernels/metal/core/weight_only_gemv4.metal") ++ @embedFile("../../kernels/metal/core/weight_only_sg4.metal")), true);
         defer a.free(text);
         var k = try M.Kernels.loadWithOptions(.{}, text, true, .{ .fast = true, .fused_argmax = true });
         try T.expect(k.fast_enabled and k.supportsFusedArgmax(p));

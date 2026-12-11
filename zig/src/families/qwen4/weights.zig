@@ -60,6 +60,7 @@ pub fn walkLayout(c: *const cfg.Config, ns: Namespace, packed_ple: PackedPle, sh
             try w.proj(layer, "mlp.gate", c.experts, c.hidden);
             try w.proj(layer, "mlp.shared_expert_gate", 1, c.hidden);
             if (shared_expert == .safetensors) try w.shared(layer);
+            if (comptime routedMatrices(@TypeOf(sink))) try w.nvfp4Experts(layer);
         } else {
             try w.proj(layer, "mlp.gate_proj", c.intermediate, c.hidden);
             try w.proj(layer, "mlp.up_proj", c.intermediate, c.hidden);
@@ -113,6 +114,14 @@ pub fn admitMtp(a: std.mem.Allocator, c: *const cfg.Config, map: st.Header, p: *
     defer sink.projections.deinit(a);
     try walkMtp(c, &sink, p);
 }
+/// A sink that places NVFP4 routed experts as matrices of their own (device_weights.zig on Darwin's Metal).
+fn routedMatrices(comptime Sink: type) bool {
+    const T = switch (@typeInfo(Sink)) {
+        .pointer => |ptr| ptr.child,
+        else => Sink,
+    };
+    return @hasDecl(T, "routed_matrices") and T.routed_matrices;
+}
 fn Walker(comptime Sink: type) type {
     return struct {
         const W = @This();
@@ -144,6 +153,22 @@ fn Walker(comptime Sink: type) type {
             // The pinned V2b release keeps routers and GDN a/b in BF16 beside its affine Q8 projections.
             const recipe = if (w.tfp6 and w.c.tfq_v2b and @import("tfq_release.zig").bf16(name)) quant.Recipe{} else try w.c.quant.of(name, w.p);
             try w.sink.take(name, Want{ .role = role, .shape = .{ .rank = 2, .dims = .{ n, k, 1 } }, .recipe = recipe, .exl3_checkpoint = w.c.quant.mode == .exl3, .exl3_codebook = w.c.quant.exl3_codebook });
+        }
+        /// Every NVFP4 routed expert's three projections, each its own matrix; other formats keep their loaders.
+        fn nvfp4Experts(w: *W, layer: []const u8) !void {
+            const c = w.c;
+            if (c.quant.mode == .exl3) return;
+            var probe: cfg.Problem = .{};
+            var nb: [256]u8 = undefined;
+            const first = try std.fmt.bufPrint(&nb, "{s}.mlp.experts.0.gate_proj", .{layer});
+            const recipe = c.quant.of(first, &probe) catch return;
+            if (recipe.format != .nvfp4) return;
+            for (0..c.experts) |e| {
+                var eb: [64]u8 = undefined;
+                for ([_][]const u8{ "gate_proj", "up_proj" }) |part|
+                    try w.proj(layer, try std.fmt.bufPrint(&eb, "mlp.experts.{d}.{s}", .{ e, part }), c.moe_intermediate, c.hidden);
+                try w.proj(layer, try std.fmt.bufPrint(&eb, "mlp.experts.{d}.down_proj", .{e}), c.hidden, c.moe_intermediate);
+            }
         }
         fn proj(w: *W, stem: []const u8, tail: []const u8, n: usize, k: usize) !void {
             var b: [256]u8 = undefined;

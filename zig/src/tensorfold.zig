@@ -96,6 +96,14 @@ pub const dsv41_metal = @import("families/deepseek_v41/metal/contract_exports.zi
 pub const nemotron = @import("families/nemotron/nemotron.zig");
 pub const flashnext_vision_contract = @import("families/flashnext/vision_contract.zig");
 pub const flashnext_fsr_fixture = @import("families/flashnext/fsr_gpu_fixture.zig");
+/// The FSR pieces the Qwen4 Metal expert cache reuses; this module owns their files.
+pub const qwen4_fsr = struct {
+    pub const file = @import("core/fsr/file.zig");
+    pub const reader = @import("core/fsr/reader.zig");
+    pub const arena = @import("core/fsr/arena.zig");
+    pub const plan = @import("core/fsr/plan.zig");
+    pub const io_macos = @import("core/fsr/io_macos.zig");
+};
 pub const flashnext_fsr_contract = @import("families/flashnext/fsr_contract_source.zig");
 pub const flashnext_scale_index_fixture = @import("families/flashnext/scale_index_fixture.zig");
 pub const flashnext_grouped_fixture = @import("families/flashnext/grouped_fixture.zig");

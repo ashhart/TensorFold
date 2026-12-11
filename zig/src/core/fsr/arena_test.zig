@@ -189,3 +189,65 @@ test "FSR demand finds an expert a forecast displaced, when that forecast's read
     try std.testing.expectEqual(@as(usize, 36), source.bytes.load(.monotonic));
     try std.testing.expectEqual(@as(u64, 1), s.cancelled_forecasts);
 }
+
+test "FSR read-ahead by state at a demand's keys: finished, being read, queued behind that" {
+    var source: Gate = .{};
+    const ex = experts();
+    var memory: [9][6 * 4]u8 = undefined;
+    var slabs: [9][]u8 = undefined;
+    for (&slabs, &memory) |*dst, *src| dst.* = src;
+    var s = try Owned.init(std.testing.allocator, &source, &ex, @splat(4), slabs);
+    defer s.deinit();
+    try s.demand(&.{0});
+    try s.forecast(&.{ 1, 2 });
+    while (s.finished.load(.acquire) < 2) std.Thread.yield() catch {};
+    try std.testing.expectEqual([3]u32{ 2, 0, 0 }, s.aheadState(&.{ 0, 1, 2, 3 }));
+    try s.demand(&.{1});
+    try std.testing.expectEqual([3]u32{ 0, 0, 0 }, s.aheadState(&.{ 0, 1, 2, 3 }));
+    source.enabled = true;
+    try s.forecast(&.{ 3, 4, 5 });
+    defer source.release.store(true, .release);
+    while (!source.entered.load(.acquire)) std.Thread.yield() catch {};
+    try std.testing.expectEqual([3]u32{ 0, 1, 1 }, s.aheadState(&.{ 0, 3, 5 }));
+}
+
+const Hooked = struct {
+    gate: *Gate,
+    calls: *[3]std.atomic.Value(u32),
+    pub fn fileSize(h: Hooked, which: usize) !u64 {
+        return h.gate.fileSize(which);
+    }
+    pub fn readAt(h: Hooked, which: usize, dst: []u8, at: u64) !usize {
+        return h.gate.readAt(which, dst, at);
+    }
+    pub fn aheadStarted(h: Hooked) void {
+        _ = h.calls[0].fetchAdd(1, .monotonic);
+    }
+    pub fn aheadIssued(h: Hooked) void {
+        _ = h.calls[1].fetchAdd(1, .monotonic);
+    }
+    pub fn aheadTook(h: Hooked) void {
+        _ = h.calls[2].fetchAdd(1, .monotonic);
+    }
+};
+
+test "FSR read-ahead hooks: the worker's start once, each forecast issued, each read the worker takes" {
+    var source: Gate = .{};
+    var calls: [3]std.atomic.Value(u32) = @splat(.init(0));
+    const ex = experts();
+    var memory: [9][6 * 4]u8 = undefined;
+    var slabs: [9][]u8 = undefined;
+    for (&slabs, &memory) |*dst, *src| dst.* = src;
+    var s = try arena.Arena(Hooked).init(std.testing.allocator, .{ .gate = &source, .calls = &calls }, &ex, @splat(4), slabs);
+    defer s.deinit();
+    try s.demand(&.{0});
+    try s.forecast(&.{ 1, 2 });
+    while (s.finished.load(.acquire) < 2) std.Thread.yield() catch {};
+    try s.join();
+    try s.forecast(&.{3});
+    while (s.finished.load(.acquire) < 1) std.Thread.yield() catch {};
+    try s.join();
+    try s.forecast(&.{3}); // resident: nothing to read, so nothing is issued
+    try std.testing.expectEqual([3]u32{ 1, 2, 3 }, [3]u32{ calls[0].load(.monotonic), calls[1].load(.monotonic), calls[2].load(.monotonic) });
+    try std.testing.expect(s.clock.map[1] >= 0 and s.clock.map[2] >= 0 and s.clock.map[3] >= 0);
+}

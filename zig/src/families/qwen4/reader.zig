@@ -88,6 +88,16 @@ pub const Reader = struct {
             .parts = .{ .trellis = try r.part(stem, "trellis"), .suh = try r.part(stem, "suh"), .svh = try r.part(stem, "svh") },
         };
     }
+    /// Bytes [from, from + len) of tensor `name`.
+    pub fn slice(r: *Reader, name: []const u8, from: usize, len: usize, buf: []u8) ![]const u8 {
+        if (!r.lazy) {
+            const t = try r.get(name);
+            if (from > t.bytes.len or len > t.bytes.len - from) return error.ShortRead;
+            return t.bytes[from..][0..len];
+        }
+        try r.checkpoint.readAt(name, from, buf[0..len]);
+        return buf[0..len];
+    }
     fn constants(r: *Reader, c: *const cfg.Config, p: *cfg.Problem) !void {
         for (r.header.keys()) |name| {
             if (c.quant.mode == .exl3 and std.mem.endsWith(u8, name, ".mul1")) {

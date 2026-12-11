@@ -36,6 +36,8 @@ pub fn Session(comptime M: type) type {
         next_seq: u64 = 0,
         label: []const u8 = "metal-queue",
 
+        /// The dispatches encoded while this is set share one concurrent pass.
+        side: bool = false,
         pub fn init(a: std.mem.Allocator, queue: M.Queue) Self {
             return .{ .a = a, .queue = queue };
         }
@@ -94,7 +96,7 @@ pub fn Session(comptime M: type) type {
             try s.ensureHealthy();
             const cb = s.active orelse return error.MetalCommandMissing;
             try s.checkEpoch(s.active_epoch);
-            if (s.encoding == null) s.encoding = cb.compute(.serial);
+            if (s.encoding == null) s.encoding = cb.compute(if (s.side) .concurrent else .serial);
             return s.encoding.?;
         }
 
@@ -115,11 +117,19 @@ pub fn Session(comptime M: type) type {
             s.encoding = enc;
         }
 
+        /// From `true` to `false` the dispatches encoded are independent.
+        pub fn sideBySide(s: *Self, on: bool) void {
+            if (s.side == on) return;
+            s.endCompute();
+            s.side = on;
+            if (comptime @hasDecl(M.ComputeEncoder, "unordered")) M.ComputeEncoder.unordered = on;
+        }
         /// Transfer the retained command buffer after list admission; failures remain owned.
         pub fn submit(s: *Self) !void {
             try s.ensureHealthy();
             const cb = s.active orelse return error.MetalCommandMissing;
             try s.checkEpoch(s.active_epoch);
+            s.sideBySide(false);
             s.endCompute();
             try s.pending.ensureUnusedCapacity(s.a, 1);
             s.pending.appendAssumeCapacity(.{ .cb = cb, .epoch = s.active_epoch });
@@ -147,6 +157,7 @@ pub fn Session(comptime M: type) type {
         }
 
         pub fn discard(s: *Self) void {
+            s.sideBySide(false);
             s.endCompute();
             if (s.active) |cb| cb.release();
             s.active = null;

@@ -18,11 +18,11 @@ inline float tf_hc_pointwise_sigmoid(float x){const float e=metal::precise::exp(
 struct TfHcPointwise {int rows,hidden,streams,op,round_mid,gate_stride,gate_dim,repeat;};
 #define TF_HC_POINTWISE(NAME,CONTROL) \
 [[max_total_threads_per_threadgroup(256)]] [[kernel]] void NAME(device const ushort* x [[buffer(0)]],device const ushort* branch [[buffer(1)]],device const ushort* gate [[buffer(2)]],device ushort* out [[buffer(3)]],constant TfHcPointwise& p [[buffer(4)]],uint group [[threadgroup_position_in_grid]],uint lane [[thread_index_in_threadgroup]]) { \
-    const ulong i=ulong(group)*256+lane,count=ulong(p.rows)*p.hidden*(p.op==0?p.streams:1); \
-    if(i>=count || (CONTROL==3 && i==count-1))return; \
+    const uint i=group*256u+lane,count=uint(p.rows)*uint(p.hidden)*uint(p.op==0?p.streams:1); \
+    if(i>=count || (CONTROL==3 && i==count-1u))return; \
     ushort bits; \
-    if(p.op==0) {const ulong row=i/(p.hidden*p.streams),d=i%p.hidden,s=(i/p.hidden)%p.streams;bits=tf_hc_branch(x[i],branch[row*p.hidden+d],gate[row*p.streams+s],p.round_mid);} \
-    else {const ulong row=i/p.hidden,d=i%p.hidden,at=p.gate_dim>0?row*p.gate_stride+(d/p.gate_dim)*(2*p.gate_dim)+p.gate_dim+d%p.gate_dim:i;bits=tf_hc_output_gate(x[i],branch[at],p.round_mid);} \
+    if(p.op==0) {const uint hs=uint(p.hidden)*uint(p.streams),row=i/hs,rem=i-row*hs,s=rem/uint(p.hidden),d=rem-s*uint(p.hidden);bits=tf_hc_branch(x[i],branch[ulong(row)*uint(p.hidden)+d],gate[ulong(row)*uint(p.streams)+s],p.round_mid);} \
+    else {const uint h=uint(p.hidden),row=i/h,d=i-row*h;uint at=i;if(p.gate_dim>0){const uint gd=uint(p.gate_dim),blk=d/gd,off=d-blk*gd;at=row*uint(p.gate_stride)+blk*(2u*gd)+gd+off;}bits=tf_hc_output_gate(x[i],branch[at],p.round_mid);} \
     if(CONTROL==1 && isnan(tf_wo_bf(bits)))bits=0; \
     if(CONTROL==2)bits=tf_wo_round(tf_wo_bf(bits)+float(p.repeat)); \
     out[i]=bits; \

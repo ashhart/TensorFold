@@ -342,8 +342,12 @@ pub const ComputeEncoder = struct {
         objc.msg(void, self.id, "waitForFence:", .{fence});
     }
 
+    /// Set while a side by side group is encoded (the command session's `sideBySide`).
+    pub threadlocal var unordered: bool = false;
+
     /// Later dispatches see every buffer write before this point (concurrent encoders).
     pub fn barrier(self: ComputeEncoder) void {
+        if (unordered) return;
         if (self.slot()) |s| return s.barrier(self.id);
         objc.msg(void, self.id, "memoryBarrierWithScope:", .{types.BarrierScope.buffers});
     }

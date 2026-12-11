@@ -1,7 +1,13 @@
 //! Dense graph operations on one Metal inference session; all layer arithmetic stays on the device.
 const std = @import("std");
+const sys = @import("sys");
 const cfg = @import("config.zig");
 const core = @import("core");
+const warm = @import("gpu_warm.zig");
+/// TF_QWEN4_RESIDENT_Q4=1: the resident matrices are 4-bit codes (device_weights.zig residentBits).
+fn residentFour() bool {
+    return (sys.environment.read(bool, "TF_QWEN4_RESIDENT_Q4", false) catch false);
+}
 pub fn Gpu(comptime M: type) type {
     const B = @import("metal_storage.zig").Backend(M);
     const Model = @import("model.zig").Model(B);
@@ -27,9 +33,22 @@ pub fn Gpu(comptime M: type) type {
     const Loop4Hc = @import("metal_loop4hc.zig").Kernels(M);
     const LoopWeights = @import("loop4hc_weights.zig").DeviceWeights(B);
     const HcCascade = @import("metal_hc_cascade.zig").Kernels(M);
+    const Moe = @import("metal_glue.zig").Kernels(M);
+    const Experts = @import("metal_moe.zig").Kernels(M);
+    const Fused = @import("metal_fused.zig").Kernels(M);
+    const tg32 = @import("metal_tg32.zig");
+    const Tg32 = tg32.Kernels(M);
+    // The expert cache's GPU events; a backend without them (the host tests' mocks) has no gate.
+    const Event = if (@hasDecl(M, "SharedEvent")) M.SharedEvent else void;
     return struct {
         const Self = @This();
         pub const Metal = M;
+        pub const ScratchTensor = Tensor;
+        pub const MoeKernels = Moe;
+        pub const ExpertKernels = Experts;
+        pub const FusedKernels = Fused;
+        pub const ProjectionKernels = Projection;
+        pub const ShareLane = Lane;
         pub const Storage = B;
         pub const hc_cascade_ops = @import("metal_gpu_hc_cascade.zig");
         pub const kind: @import("native_admission.zig").Backend = .metal;
@@ -67,6 +86,20 @@ pub fn Gpu(comptime M: type) type {
         rope: ?M.Buffer = null,
         trace: ?@import("node_trace.zig").Sink(B) = null,
         profile: ?@import("profile.zig").Profile = null,
+        moe: ?Moe = null,
+        nvfp4: ?Experts = null,
+        /// The decode fusions (metal_fused.zig); null with TF_QWEN4_FUSED=0.
+        fused: ?Fused = null,
+        /// The projections on threadgroups of one simdgroup (metal_tg32.zig), loaded and used with TF_QWEN4_TG32.
+        narrow: ?Tg32 = null,
+        /// The expert cache's host gate (pipelined demand).
+        gate: ?Event = null,
+        /// The expert cache's pipe once it has a demand posted: submit and discard wait for it.
+        pipe: ?struct { ctx: *anyopaque, quiesce: *const fn (*anyopaque) anyerror!void } = null,
+        /// Set by the command buffer of each early expert pass at its end (TF_QWEN4_EXPERT_SPLIT with a filler).
+        early: ?Event = null,
+        /// TF_QWEN4_EXPERT_FORECAST_SRC=1: the mixer's predicted picks, a row a layer, and the event their buffer sets.
+        ahead: ?struct { picks: M.Buffer, told: Event } = null,
         fn isMetal4(b: *const B) bool {
             const has_m4 = comptime @hasDecl(M, "Queue") and @hasDecl(M.Queue, "isMetal4") and @hasDecl(M, "Device") and @hasDecl(M.Device, "tensorUnits");
             return if (has_m4) b.queue.isMetal4() and b.device.tensorUnits() else false;
@@ -84,7 +117,7 @@ pub fn Gpu(comptime M: type) type {
             const metal4 = isMetal4(b);
             const body = @embedFile("../../../kernels/metal/core/weight_only.h");
             const hc_body = @embedFile("../../../kernels/metal/core/hc_activation.h");
-            const projection_text = try Projection.source(a, body, (@embedFile("../../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_argmax.metal")), false);
+            const projection_text = try Projection.source(a, body, (@embedFile("../../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_argmax.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_gemv.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_sg.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_gemv4.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_sg4.metal")), false);
             defer a.free(projection_text);
             out.projection = try Projection.Kernels.load(b.device, projection_text, false);
             if (comptime Bf16 != void) if (metal4) {
@@ -102,6 +135,9 @@ pub fn Gpu(comptime M: type) type {
             defer a.free(pointwise_text);
             out.pointwise = try Pointwise.Kernels.load(b.device, pointwise_text, false);
             out.hc = try Hc.load(a, b.device, .{ .hidden = c.hidden, .streams = c.streams });
+            if (@import("metal_fused.zig").enabled()) out.fused = try Fused.load(a, b.device, c.hidden, c.streams);
+            // TF_QWEN4_RESIDENT_Q4 with TF_QWEN4_FUSED_Q4: the fused kernels over 4-bit codes too.
+            if (out.fused) |*f| if (@import("metal_fused.zig").fourEnabled() and residentFour()) try f.loadFour(a);
             var linear = false;
             var has_indexed = false;
             for (c.kinds[0..c.layers]) |layer_kind| {
@@ -121,6 +157,14 @@ pub fn Gpu(comptime M: type) type {
                 out.rope = try b.upload(std.mem.sliceAsBytes(table));
             }
             if (c.ple_count > 0) out.lexical = try Ple.load(a, b.device, c);
+            if (c.routed()) {
+                // The NVFP4 pooled experts' kernels; other routed formats never read them, so they may be missing.
+                out.moe = Moe.load(b.device) catch null;
+                out.nvfp4 = Experts.load(a, b.device) catch null;
+                // TF_QWEN4_EXPERT_Q2 with the expert cache: its slots' 2-bit codes have kernels of their own
+                if (out.nvfp4) |*k| if (@import("expert_env.zig").q2() and ((@import("expert_cache.zig").budget() catch null) != null)) try k.loadQ2(a);
+            }
+            if (tg32.bits() != 0) out.narrow = try Tg32.load(a, b.device);
             return out;
         }
         pub fn loadExperts(g: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: usize, p: *cfg.Problem) !void {
@@ -208,7 +252,17 @@ pub fn Gpu(comptime M: type) type {
                 }
             }
             if (g.pre_normed) |b| g.backend.release(b);
+            inline for (.{ "narrow", "fused", "nvfp4", "moe" }) |field| if (@field(g, field)) |*k| k.deinit();
             if (g.rope) |b| g.backend.release(b);
+            if (g.ahead) |a| {
+                a.told.deinit();
+                g.backend.release(a.picks);
+            }
+            if (g.gate) |e| {
+                warm.close();
+                if (g.early) |x| x.deinit();
+                e.deinit();
+            }
             g.* = undefined;
         }
         pub fn close(g: *Self) !void {
@@ -231,7 +285,10 @@ pub fn Gpu(comptime M: type) type {
             try g.backend.commands.?.begin();
         }
         pub fn submit(g: *Self) !void {
+            warm.end(.idle);
             try g.backend.commands.?.submit();
+            // A failed pipelined expert demand surfaces only at the pipe's next post or quiesce: logits never count.
+            if (g.pipe) |q| try q.quiesce(q.ctx);
         }
         /// Layers per committed buffer within one forward; queue order keeps every kernel in sequence.
         pub const flush_every = 4;
@@ -242,6 +299,8 @@ pub fn Gpu(comptime M: type) type {
         }
         pub fn discard(g: *Self) void {
             g.backend.commands.?.discard();
+            // A posted expert demand still reads this forward's picks and sets the GPU's gate: wait for the pipe.
+            if (g.pipe) |q| q.quiesce(q.ctx) catch {};
         }
         /// GPU timestamps' host clock; other hosts only compile the profiled path.
         pub fn profileNow(_: *Self) f64 {
@@ -254,16 +313,19 @@ pub fn Gpu(comptime M: type) type {
         pub fn encoder(g: *Self) !M.ComputeEncoder {
             return (g.backend.commands orelse return error.Qwen4CommandSessionMissing).encoder();
         }
-        fn view(comptime V: type, t: Tensor) !V {
+        pub fn view(comptime V: type, t: Tensor) !V {
             return .{ .buffer = t.buffer, .offset = t.offset, .len = try t.bytes() };
         }
-        fn raw(comptime V: type, b: M.Buffer) V {
+        pub fn raw(comptime V: type, b: M.Buffer) V {
             return .{ .buffer = b, .len = b.length() };
         }
         pub fn project(g: *Self, w: Model.Matrix, x: Tensor, y: Tensor) !void {
             var p = w.params;
             p.rows = @intCast(x.rows);
             if (y.rows != x.rows or y.width != w.params.n) return error.Qwen4ProjectionShape;
+            if (tg32.bits() & 1 != 0) if (g.narrow) |*k| {
+                if (try k.project(try g.encoder(), p, try view(Tg32.View, x), raw(Tg32.View, w.weight), raw(Tg32.View, w.scales), raw(Tg32.View, w.biases), try view(Tg32.View, y), false)) return;
+            };
             if (Exl3 != void and w.exl3_halves != 0) {
                 const exl3 = if (g.exl3) |*v| v else return error.Qwen4RoutedLayer;
                 return exl3.project(try g.encoder(), w, x, y);
@@ -338,6 +400,15 @@ pub fn Gpu(comptime M: type) type {
                 try g.hc.?.encode(try g.encoder(), .norm, p, &.{ try view(Hc.View, try x.subRows(from, chunk)), try view(Hc.View, try sums.subRows(from, chunk)), raw(Hc.View, n.buffer), try view(Hc.View, try y.subRows(from, chunk)) });
             }
         }
+        const fused_ops = @import("metal_gpu_fused.zig");
+        pub const fusesDownInject = fused_ops.fusesDownInject;
+        pub const hcDownInject = fused_ops.hcDownInject;
+        pub const hcWbNorm = fused_ops.hcWbNorm;
+        pub const fusesUpMix = fused_ops.fusesUpMix;
+        pub const hcUpMix = fused_ops.hcUpMix;
+        pub const fusesGateUp = fused_ops.fusesGateUp;
+        pub const gateUpAct = fused_ops.gateUpAct;
+        pub const routerPair = fused_ops.routerPair;
         pub fn hcActivation(g: *Self, x: Tensor, y: Tensor, streams: usize, injection: bool) !void {
             var from: usize = 0;
             while (from < x.rows) : (from += 128) {
@@ -364,6 +435,22 @@ pub fn Gpu(comptime M: type) type {
                 try g.pointwise.?.encode(try g.encoder(), p, .{ try view(Pointwise.View, try x.subRows(from, n)), try view(Pointwise.View, try branch.subRows(from, n)), try view(Pointwise.View, try injection.subRows(from, n)), try view(Pointwise.View, try y.subRows(from, n)) });
             }
         }
+        const pooled_gpu = @import("metal_gpu_pooled.zig");
+        pub const read = pooled_gpu.read;
+        pub const gateSignal = pooled_gpu.gateSignal;
+        pub const earlyCut = pooled_gpu.earlyCut;
+        pub const aheadPicks = pooled_gpu.aheadPicks;
+        pub const aheadCut = pooled_gpu.aheadCut;
+        pub const side = pooled_gpu.side;
+        pub const gateWait = pooled_gpu.gateWait;
+        pub const sync = pooled_gpu.sync;
+        pub const moeCombine = pooled_gpu.moeCombine;
+        pub const routerLogits = pooled_gpu.routerLogits;
+        pub const moeRoute = pooled_gpu.moeRoute;
+        pub const moeExperts = pooled_gpu.moeExperts;
+        pub const moeExpertsKeep = pooled_gpu.moeExpertsKeep;
+        pub const moeExpertsPair = pooled_gpu.moeExpertsPair;
+        pub const moeCombineShared = pooled_gpu.moeCombineShared;
         pub fn swiglu(g: *Self, gate: Tensor, up: Tensor, y: Tensor) !void {
             var from: usize = 0;
             while (from < gate.rows) : (from += 128) {
@@ -387,94 +474,12 @@ pub fn Gpu(comptime M: type) type {
                 e.waitForFence(f.id);
             }
         } else void;
-        /// The opt-in ANE prompt share joins the session: its programs, kernels and fp16 planes.
-        pub fn loadShare(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, columns: u32) !void {
-            if (comptime has_ane) {
-                if (g.share != null or columns == 0 or columns >= g.c.intermediate) return error.BadAneShare;
-                if (!M.ane.available()) return error.NoAneShare;
-                const lib = try M.Library.fromSource(g.backend.device, @embedFile("../../../kernels/metal/qwen4/ane_share.metal"), M.CompileOptions.mlx());
-                errdefer lib.deinit();
-                const pack = try M.Pipeline.init(g.backend.device, lib, "qwen4_ane_pack", false);
-                errdefer pack.deinit();
-                const merge = try M.Pipeline.init(g.backend.device, lib, "qwen4_ane_merge", false);
-                errdefer merge.deinit();
-                g.share = try @import("ane_share.zig").Worker(M).init(a, g.backend.device, g.backend.queue, reader, g.c, columns);
-                g.ane_pipes = .{ .lib = lib, .pack = pack, .merge = merge };
-            } else return error.NoAneShare;
-        }
-        /// A projection's stored rows [skip, n): the GPU computes what the share does not own.
-        pub fn projectTail(g: *Self, w: Model.Matrix, skip: usize, x: Tensor, y: Tensor) !void {
-            const n: usize = @intCast(w.params.n);
-            const k: usize = @intCast(w.params.k);
-            if (skip == 0 or skip >= n or x.width != k or x.kind != .bf16 or y.rows != x.rows or y.width != n - skip) return error.Qwen4ProjectionShape;
-            var p = w.params;
-            p.rows = @intCast(x.rows);
-            p.n = @intCast(n - skip);
-            const elem: usize = if (w.params.scale_kind == .f32) 4 else 2;
-            const w_row: usize = switch (w.params.format) {
-                .bf16, .f16 => k * 2,
-                .mlx4, .nvfp4 => k / 2,
-                .mlx8, .fp8 => k,
-            };
-            const s_row: usize = switch (w.params.format) {
-                .mlx4, .mlx8 => (k / @as(usize, @intCast(w.params.group))) * elem,
-                // nvfp4 weight_scale is one fp8 byte per 16 stored elements.
-                .nvfp4 => k / 16,
-                else => 0,
-            };
-            // Only the MLX quants carry biases; every other format's buffer is the dummy.
-            const b_row: usize = switch (w.params.format) {
-                .mlx4, .mlx8 => s_row,
-                else => 0,
-            };
-            try g.projection.?.encode(try g.encoder(), p, try view(Projection.View, x), tail(Projection.View, w.weight, skip * w_row), tail(Projection.View, w.scales, skip * s_row), tail(Projection.View, w.biases, skip * b_row), try view(Projection.View, y));
-        }
-        fn tail(comptime V: type, b: M.Buffer, off: usize) V {
-            return .{ .buffer = b, .offset = off, .len = b.length() - off };
-        }
-        /// x's rows go to the ANE's input plane and the pass's buffer commits; the share's programs run on it.
-        pub fn shareStart(g: *Self, layer: usize, x: Tensor) !?[2]u64 {
-            if (comptime has_ane) {
-                const sh = g.share orelse return null;
-                const cmds = g.backend.commands orelse return error.Qwen4CommandSessionMissing;
-                const pair = sh.next(layer, 1);
-                const enc = try g.encoder();
-                enc.setPipeline(g.ane_pipes.?.pack);
-                enc.setBuffer(x.buffer, x.offset, 0);
-                enc.setBuffer(sh.inputs[0].buffer, 0, 1);
-                enc.setValue(@as(i32, 0), 2);
-                enc.setValue(@as(i32, @intCast(x.rows)), 3);
-                enc.setValue(@as(u32, @intCast(g.c.hidden)), 4);
-                enc.dispatchThreads(M.Size.of(128, g.c.hidden, 1), M.Size.of(128, 1, 1));
-                var lane = Lane{ .cb = cmds.commandBuffer().?, .enc = enc, .fence = .{ .id = sh.fence } };
-                try sh.signal(&lane, pair[0], .serial);
-                cmds.adopt(lane.cb, lane.enc);
-                return pair;
-            } else return null;
-        }
-        /// The merge waits on the program's output; act[i] = silu(gate)*up over ANE and GPU columns.
-        pub fn shareMerge(g: *Self, pair: [2]u64, gate: Tensor, up: Tensor, y: Tensor) !void {
-            if (comptime has_ane) {
-                const sh = g.share orelse return error.NoAneShare;
-                const cmds = g.backend.commands orelse return error.Qwen4CommandSessionMissing;
-                var lane = Lane{ .cb = cmds.commandBuffer().?, .enc = try g.encoder(), .fence = .{ .id = sh.fence } };
-                sh.wait(&lane, pair[1], .serial);
-                cmds.adopt(lane.cb, lane.enc);
-                const enc = try g.encoder();
-                enc.setPipeline(g.ane_pipes.?.merge);
-                enc.setBuffer(sh.outputs[0].buffer, 0, 0);
-                enc.setBuffer(gate.buffer, gate.offset, 1);
-                enc.setBuffer(up.buffer, up.offset, 2);
-                enc.setBuffer(y.buffer, y.offset, 3);
-                enc.setValue(@as(i32, @intCast(sh.columns)), 4);
-                enc.setValue(@as(i32, @intCast(y.width)), 5);
-                enc.dispatchThreads(M.Size.of(@intCast(y.width), @intCast(y.rows), 1), M.Size.of(256, 1, 1));
-            } else return error.NoAneShare;
-        }
-        /// After a pass: the handoff's committed buffers finished and its programs ran.
-        pub fn shareDrain(g: *Self) !void {
-            if (comptime has_ane) if (g.share) |sh| try sh.drain();
-        }
+        const share_gpu = @import("metal_gpu_share.zig");
+        pub const loadShare = share_gpu.loadShare;
+        pub const projectTail = share_gpu.projectTail;
+        pub const shareStart = share_gpu.shareStart;
+        pub const shareMerge = share_gpu.shareMerge;
+        pub const shareDrain = share_gpu.shareDrain;
         fn stateView(comptime V: type, v: anytype) V {
             return .{ .buffer = v.buffer, .offset = v.offset, .len = v.len };
         }

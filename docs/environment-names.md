@@ -41,6 +41,13 @@ archives), so every host sees the same three release servers. It configures a se
 | `TF_CUDA_HOST_WFE` | release, tool, test | other |
 | `TF_CUDA_PREFILL_TRACE` | release, tool, test | logs |
 | `TF_VULKAN_BF16_ADD_FIX` | test | other |
+| `TF_WO_BF16_FAST` | release, tool, test | other |
+| `TF_WO_BF16_SG` | release, tool, test | other |
+| `TF_WO_BF16_TILED` | release, tool, test | other |
+| `TF_WO_MLX8_FAST` | release, tool, test | other |
+| `TF_WO_MLX8_SG` | release, tool, test | other |
+| `TF_WO_MLX8_SG64` | release, tool, test | other |
+| `TF_WO_MLX8_TILED` | release, tool, test | other |
 | `TF_XPU_FAST_Q4` | tool, test | other |
 | `TF_XPU_FAST_PREFILL` | tool, test | other |
 | `release` | A `tensorfold-native` server the `dist` archives ship: macOS arm64 and both Linux CUDA builds. |
@@ -80,6 +87,13 @@ equal the default path's, so replies and tokens can change. [Environment validat
 - `TF_QWEN4_EXPERT_BLOCKS` (`1`): Qwen4 TFP6 packs on Metal before M5 run the routed and shared experts by column
   block, with each 128-column block of activations quantized to int8 first; the default kernels there keep fp32
   activations. `TF_QWEN4_EXPERT_BLOCKS_CHECK=1` logs how many 16-bit words differ and refuses nothing.
+- `TF_WO_BF16_SG`, `TF_WO_MLX8_SG` and `TF_WO_MLX8_SG64` (`1`, with `TF_WO_BF16_FAST` or `TF_WO_MLX8_FAST`): Metal
+  weight-only projections of 16 rows or more (64 for `SG64`) run on simdgroup_matrix tiles, which add in another order
+  than the default kernels. `zig build test-qwen4-metal-bf16-gemv` prints how many outputs differ.
+- `TF_QWEN4_RESIDENT_Q8` (`1`): Qwen4 on Metal holds its large BF16 matrices as 8-bit affine codes (64 per group);
+  `TF_QWEN4_RESIDENT_Q4=1` makes them 4-bit, and `TF_QWEN4_RESIDENT_Q8_STEPS` narrows the 8-bit codes.
+- `TF_QWEN4_EXPERT_Q2` (`1`, with `TF_QWEN4_EXPERT_CACHE_MB`): the expert cache's slots hold 2-bit codes made from the
+  NVFP4 experts it reads.
 
 ## Variables
 
@@ -924,6 +938,61 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN4_FUSED_ARGMAX` | release, tool, test | other |
 | `TF_QWEN4_Q8_BACKBONE` | release, tool, test | other |
 | `TF_QWEN4_LAZY_MAPS` | release, tool, test | other |
+| `TF_QWEN4_CHECK_FIRST` | release, tool, test | other |
+| `TF_QWEN4_CHECK_PRIME` | release, tool, test | other |
+| `TF_QWEN4_CHECK_TEMPERATURE` | release, tool, test | other |
+| `TF_QWEN4_CHECK_STOP_AFTER` | release, tool, test | other |
+| `TF_QWEN4_FORCED_IDS` | release, tool, test | loads |
+| `TF_QWEN4_LOGITS_OUT` | release, tool, test | writes-content |
+| `TF_QWEN4_SEED` | release, tool, test | other |
+| `TF_QWEN4_SYSTEM` | release, tool, test | other |
+| `TF_QWEN4_RESIDENT_Q8` | release, tool, test | other |
+| `TF_QWEN4_RESIDENT_Q4` | release, tool, test | other |
+| `TF_QWEN4_RESIDENT_Q4_KEEP8` | release, tool, test | other |
+| `TF_QWEN4_RESIDENT_Q8_STEPS` | release, tool, test | other |
+| `TF_QWEN4_RESIDENT_Q8_FILE` | release, tool, test | writes, loads |
+| `TF_QWEN4_RESIDENT_Q8_MAP` | release, tool, test | other |
+| `TF_QWEN4_EXPERT_POOL` | release, tool, test | other |
+| `TF_QWEN4_EXPERT_CACHE_MB` | release, tool, test | other |
+| `TF_QWEN4_EXPERT_POLICY` | release, tool, test | other |
+| `TF_QWEN4_NOCACHE` | release, tool, test | other |
+| `TF_QWEN4_EXPERT_FAIL_LAYER` | release, tool, test | other |
+| `TF_QWEN4_EXPERT_PIPELINE` | release, tool, test | other |
+| `TF_QWEN4_EXPERT_Q2` | release, tool, test | other |
+| `TF_QWEN4_EXPERT_Q2_FILE` | release, tool, test | writes, loads |
+| `TF_QWEN4_EXPERT_Q2_WRITE` | release, tool, test | writes |
+| `TF_QWEN4_EXPERT_FORECAST` | release, tool, test | other |
+| `TF_QWEN4_EXPERT_FORECAST_MIN` | release, tool, test | other |
+| `TF_QWEN4_EXPERT_FORECAST_PREFILL` | release, tool, test | other |
+| `TF_QWEN4_EXPERT_FORECAST_SRC` | release, tool, test | other |
+| `TF_QWEN4_EXPERT_AHEAD_JOIN` | release, tool, test | other |
+| `TF_QWEN4_EXPERT_AHEAD_HOSTK` | release, tool, test | other |
+| `TF_QWEN4_EXPERT_AHEAD_BATCH` | release, tool, test | other |
+| `TF_QWEN4_EXPERT_AHEAD_QOS` | release, tool, test | other |
+| `TF_QWEN4_EXPERT_SPLIT` | release, tool, test | other |
+| `TF_QWEN4_EXPERT_CACHE_STATS` | release, tool, test | logs |
+| `TF_QWEN4_EXPERT_TRACE` | release, tool, test | writes-content |
+| `TF_QWEN4_EXPERT_REF` | release, tool, test | other |
+| `TF_QWEN4_EXPERT_READERS` | release, tool, test | other |
+| `TF_QWEN4_EXPERT_READ_CHUNK_KB` | release, tool, test | other |
+| `TF_QWEN4_EXPERT_READ_MBPS` | release, tool, test | other |
+| `TF_QWEN4_EXPERT_READ_TIME` | release, tool, test | logs |
+| `TF_QWEN4_THREAD_QOS` | release, tool, test | other |
+| `TF_QWEN4_GPU_WARM` | release, tool, test | other |
+| `TF_QWEN4_GPU_WARM_THREADS` | release, tool, test | other |
+| `TF_QWEN4_GPU_WARM_GAP_US` | release, tool, test | other |
+| `TF_QWEN4_FUSED` | release, tool, test | other |
+| `TF_QWEN4_FUSED_Q4` | release, tool, test | other |
+| `TF_QWEN4_SIDE` | release, tool, test | other |
+| `TF_QWEN4_HC_DEEP` | release, tool, test | other |
+| `TF_QWEN4_MOE_SERIAL` | release, tool, test | other |
+| `TF_QWEN4_MOE_SERIAL_T` | release, tool, test | other |
+| `TF_QWEN4_MOE_FAST` | release, tool, test | other |
+| `TF_QWEN4_MOE_GROUPED` | release, tool, test | other |
+| `TF_QWEN4_Q2_WIDE` | release, tool, test | other |
+| `TF_QWEN4_TG32` | release, tool, test | other |
+| `TF_QWEN4_TG32_MULTIROW` | release, tool, test | other |
+| `TF_QWEN4_GEMV4_LANES` | release, tool, test | other |
 | `TF_X_DRAFT_GATHER` | release, tool, test | other |
 | `TF_QWEN_BYTEHINGE_EMBED` | release, tool, test | other |
 | `TF_QWEN_DECODE_W2` | release, tool, test | other |

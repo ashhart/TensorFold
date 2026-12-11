@@ -2,6 +2,7 @@
 pub const replay_glue = @import("owner").flashnext_replay.glue_source;
 const owner = @import("owner");
 pub const checkpoint = owner.checkpoint_host;
+pub const fsr = owner.qwen4_fsr;
 pub const Checkpoint = checkpoint.Checkpoint;
 pub const safetensors = owner.safetensors;
 pub const quant = owner.quant;

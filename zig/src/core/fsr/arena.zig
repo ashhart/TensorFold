@@ -8,6 +8,12 @@ pub const components = 9;
 pub const worker_stack_bytes = 16 << 20;
 pub const Expert = [components]reader.Span;
 
+fn nowNs() u64 {
+    var t: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(std.c.CLOCK.MONOTONIC, &t);
+    return @as(u64, @intCast(t.sec)) * std.time.ns_per_s + @as(u64, @intCast(t.nsec));
+}
+
 pub fn Arena(comptime Reader: type) type {
     return ArenaOf(Reader, components);
 }
@@ -49,6 +55,8 @@ pub fn ArenaOf(comptime Reader: type, comptime component_count: usize) type {
         unique_demand_keys: u64 = 0,
         worker_joins: u64 = 0,
         cancelled_forecasts: u64 = 0,
+        ns_join: u64 = 0, // demand waiting for the read-ahead worker
+        ns_read: u64 = 0, // demand's own reads
 
         /// Slabs belong to the GPU owner. No separate selected-expert weight table or staging copy is made.
         pub fn init(a: std.mem.Allocator, source: Reader, experts: []const Self.Expert, strides: [component_count]usize, slabs: [component_count][]u8) !Self {
@@ -111,9 +119,15 @@ pub fn ArenaOf(comptime Reader: type, comptime component_count: usize) type {
         };
         /// Reads the worker takes at once: the reader's `ahead_batch`, else 1.
         const ahead_batch: usize = if (@hasDecl(Decls, "ahead_batch")) Decls.ahead_batch else 1;
+        /// A reader may size the batch at run time with `aheadBatch()` (at most `ahead_batch`).
+        fn aheadBatch() usize {
+            if (comptime @hasDecl(Decls, "aheadBatch")) return std.math.clamp(Decls.aheadBatch(), 1, ahead_batch);
+            return ahead_batch;
+        }
 
         /// The thread: asleep until a forecast, then its reads, then idle again; it ends when the arena does.
         fn work(s: *Self) void {
+            if (comptime @hasDecl(Decls, "aheadStarted")) s.ahead_source.aheadStarted();
             if (comptime !park.supported) return s.readAhead();
             while (s.park.next()) {
                 s.readAhead();
@@ -122,10 +136,12 @@ pub fn ArenaOf(comptime Reader: type, comptime component_count: usize) type {
         }
 
         fn readAhead(s: *Self) void {
+            const batch = aheadBatch();
             while (true) {
-                const i = s.next.fetchAdd(ahead_batch, .acq_rel);
+                const i = s.next.fetchAdd(batch, .acq_rel);
                 if (i >= s.ahead_count) return;
-                const end = @min(i + ahead_batch, s.ahead_count);
+                if (comptime @hasDecl(Decls, "aheadTook")) s.ahead_source.aheadTook();
+                const end = @min(i + batch, s.ahead_count);
                 const jobs = s.ahead[i..end];
                 reader.batchOf(component_count, s.ahead_source, jobs, s.experts, s.strides, s.slabs, s.ahead_sizes, &s.ahead_io) catch |err| {
                     for (jobs) |*job| job.failure = err;
@@ -170,6 +186,21 @@ pub fn ArenaOf(comptime Reader: type, comptime component_count: usize) type {
             if (!s.active or !s.stopped) return &.{};
             const at = s.finished.load(.acquire);
             return if (at < s.ahead_taken) s.ahead[at..s.ahead_taken] else &.{};
+        }
+
+        /// Of `keys`, the forecast's reads no demand has settled yet: finished, being read, and queued behind those.
+        pub fn aheadState(s: *const Self, keys: []const usize) [3]u32 {
+            var out: [3]u32 = @splat(0);
+            if (!s.active) return out;
+            const done = s.finished.load(.acquire);
+            const end = if (s.stopped) s.ahead_taken else s.ahead_count;
+            const taken = @min(s.next.load(.acquire), end);
+            if (s.ahead_settled >= end) return out;
+            for (s.ahead[s.ahead_settled..end], s.ahead_settled..) |job, i| {
+                if (std.mem.indexOfScalar(usize, keys, job.ticket.key) == null) continue;
+                out[if (i < done) 0 else if (i < taken) 1 else 2] += 1;
+            }
+            return out;
         }
 
         pub fn readingAhead(s: *const Self) bool {
@@ -233,7 +264,9 @@ pub fn ArenaOf(comptime Reader: type, comptime component_count: usize) type {
             const needed = for (running) |job| {
                 if (std.mem.indexOfScalar(usize, keys, job.ticket.key) != null) break true;
             } else false;
+            const t0 = nowNs();
             if (running.len == 0 or needed) try s.join();
+            s.ns_join += nowNs() - t0;
             s.clock.release();
             if (keys.len == 0) return error.NoExperts;
             try s.clock.protect(keys);
@@ -247,7 +280,9 @@ pub fn ArenaOf(comptime Reader: type, comptime component_count: usize) type {
                 return err;
             };
             s.demand_misses += s.job_count;
+            const t1 = nowNs();
             s.execute();
+            s.ns_read += nowNs() - t1;
             try s.finishDemand();
             for (s.clock.current[0..s.clock.current_count]) |key| if (try s.clock.resident(key) == null) return error.ExpertNotReady;
         }
@@ -282,6 +317,7 @@ pub fn ArenaOf(comptime Reader: type, comptime component_count: usize) type {
                 s.ahead_count = 0;
                 return err;
             };
+            if (comptime @hasDecl(Decls, "aheadIssued")) s.ahead_source.aheadIssued();
             s.active = true;
             if (comptime park.supported) s.park.start();
         }
