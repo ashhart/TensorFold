@@ -408,6 +408,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_ENGRAM_PREFETCH` | tool, test | other |
 | `TF_DSV41_ENGRAM_QD` | tool, test | other |
 | `TF_DSV41_ENGRAM_READERS` | tool, test | other |
+| `TF_DSV41_ENGRAM_REAP_BATCH` | tool, test | other |
 | `TF_DSV41_ENGRAM_URING` | tool, test | other |
 | `TF_DSV41_ENGRAM_VERIFY` | tool, test | other |
 | `TF_DSV41_ENGRAM_WAIT_S` | tool, test | other |
@@ -453,6 +454,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_KV_CHECK_POOL_TOKENS` | tool | other |
 | `TF_DSV41_KV_CHECK_TOPP` | tool | other |
 | `TF_DSV41_KV_NORM_STORE` | tool, test | other |
+| `TF_DSV41_KV_SKIP_CLEAN_SYNC` | tool, test | other |
 | `TF_DSV41_KV_SPLIT` | tool, test | other |
 | `TF_DSV41_KV_SPLIT_COMPACT` | tool, test | other |
 | `TF_DSV41_KV_SPLIT_DEDUP` | tool, test | other |
