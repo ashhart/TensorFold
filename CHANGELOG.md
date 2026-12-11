@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(hip): single-group K=64 gfx11 WMMA prefill fast path for MLX group=64 (#7566). Thanks to @AbrahamCete.
+
 - cuda: portable trailing-zero count so fitq_rot.cuh builds under an MSVC host (#7567). Thanks to @devopsfortunato.
 
 - docs: Aleph Alpha renamed Kolibri to Bienenelfe; the catalog, recipes and diagnostics use the new name (#7565, thanks @jschmied).
