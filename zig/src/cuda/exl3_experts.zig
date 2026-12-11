@@ -59,17 +59,6 @@ pub const Items = struct {
     reject_invalid: bool = false, // true: omit picks outside [0, l.experts), as Inkling's old group did
 };
 
-/// Maximum rotated input bytes per gate/up item run.
-pub const fold_x_bytes: usize = 6 << 20;
-
-/// The kernels' ItemRun after a per-pair kernel's own arguments: the plan and the run's first item.
-fn itemRun(a: *launch_.Args, uids: u64, ucount: u64, members: u64, first: usize) void {
-    a.add(uids);
-    a.add(ucount);
-    a.add(members);
-    a.add(@as(i32, @intCast(first)));
-}
-
 /// Select the split count for a projection.
 pub fn plan(k: usize, n: usize, gateup: bool) !u32 {
     const cands = [_]usize{ if (gateup) 4 else 1, 2, 1 };
@@ -169,9 +158,6 @@ pub const Experts = struct {
     down_items: ?Function = null,
     /// tf_exl3_gateup_fold_2: an item's gate or up sums over all four K splits in one program (mul1, 16-pair items).
     gateup_fold: ?Function = null,
-    /// Rotate and finish a contiguous run of items on large passes.
-    rot_in_items: ?Function = null,
-    gateup_items: ?Function = null,
     capped: Function = undefined, // the gate/up epilogue for act_mode 3
     prompt: prompt.Kernels = undefined,
     plan_rotate: Function = undefined,
@@ -218,8 +204,6 @@ pub const Experts = struct {
     pub fn loadItemKernels(e: *Experts) !void {
         e.down_items = try e.mod.function("tf_exl3_down_items_2");
         e.gateup_fold = try e.mod.function("tf_exl3_gateup_fold_2");
-        e.rot_in_items = try e.mod.function("tf_exl3_experts_rot_in_items");
-        e.gateup_items = try e.mod.function("tf_exl3_gateup_epilogue_items");
     }
 
     pub fn unload(e: *Experts) void {
@@ -304,12 +288,9 @@ pub const Experts = struct {
 
         // Finish four gate/up splits in the original order within one block.
         const fold: ?Function = if (!l.shared_input and items and !wide and l.codebook == .mul1 and g_sk == 4 and (d / 16) % 16 == 0) e.gateup_fold else null;
-        const fold_items: usize = @min(nx, @max(1, fold_x_bytes / (tile * d * 2)));
+        const fold_items: usize = @min(nx, @max(1, (6 << 20) / (tile * d * 2)));
         const ep_sk: usize = if (fold != null) 1 else g_sk;
-        // Chunk larger passes to reuse recently rotated inputs.
-        const rot_run: ?Function = if (fold != null and p * d * 4 > 4 * fold_x_bytes) e.rot_in_items else null;
-        const ep_run: ?Function = if (rot_run != null and l.act_mode != 3) e.gateup_items else null;
-        if (rot_run == null) try launch_.launch(e.rot_in, .{ .grid = .{ .x = @intCast(p), .y = @intCast(d / 128), .z = if (l.shared_input) 1 else 2 }, .block = .{ .x = 32, .y = 1, .z = 1 } }, s, &r);
+        try launch_.launch(e.rot_in, .{ .grid = .{ .x = @intCast(p), .y = @intCast(d / 128), .z = if (l.shared_input) 1 else 2 }, .block = .{ .x = 32, .y = 1, .z = 1 } }, s, &r);
 
         const kw = prompt.widths(l);
         const narrow_k8 = !wide and l.codebook == .mul1 and e.sm_count >= high_sm_min;
@@ -358,23 +339,12 @@ pub const Experts = struct {
             var first: usize = 0;
             while (first < nx) : (first += fold_items) {
                 const n = @min(fold_items, nx - first);
-                const pairs: launch_.Config = .{ .grid = .{ .x = @intCast(16 * n), .y = @intCast(d / 128), .z = 2 }, .block = .{ .x = 32, .y = 1, .z = 1 } };
-                if (rot_run) |rf| {
-                    var ra = r;
-                    itemRun(&ra, uids, ucount, members, first);
-                    try launch_.launch(rf, pairs, s, &ra);
-                }
                 var fa = g;
                 fa.add(@as(i64, @intCast(first))); // FoldArgs.first
                 try launch_.launch(f, .{ .grid = .{ .x = @intCast(n), .y = @intCast(w / 128), .z = 2 }, .block = .{ .x = 128, .y = 1, .z = 1 } }, s, &fa);
-                if (ep_run) |ef| {
-                    var ea = ep;
-                    itemRun(&ea, uids, ucount, members, first);
-                    try launch_.launch(ef, .{ .grid = .{ .x = pairs.grid.x, .y = @intCast(w / 128), .z = 1 }, .block = pairs.block }, s, &ea);
-                }
             }
         }
-        if (ep_run == null) try launch_.launch(if (l.act_mode == 3) e.capped else e.gateup, .{ .grid = .{ .x = @intCast(p), .y = @intCast(w / 128), .z = 1 }, .block = .{ .x = 32, .y = 1, .z = 1 } }, s, &ep);
+        try launch_.launch(if (l.act_mode == 3) e.capped else e.gateup, .{ .grid = .{ .x = @intCast(p), .y = @intCast(w / 128), .z = 1 }, .block = .{ .x = 32, .y = 1, .z = 1 } }, s, &ep);
 
         const dn_k8_nt2 = narrow_k8 and kw.d == 8 and rows <= 2 and d % 32 == 0;
         const dn_k8_nt4 = !dn_k8_nt2 and narrow_k8 and kw.d == 8 and d % 64 == 0;

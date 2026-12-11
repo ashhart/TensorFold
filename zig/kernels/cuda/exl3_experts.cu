@@ -122,8 +122,10 @@ struct RotInArgs {
     int k, slots, experts;
 };
 
-// Pair p of expert e: block `blk` of its gate (mat 0) or up input, scaled and rotated.
-__device__ __forceinline__ void rot_in_at(const RotInArgs& a, int p, int e, int blk, int mat) {
+extern "C" __global__ void tf_exl3_experts_rot_in(const RotInArgs a) {
+    const int p = blockIdx.x, blk = blockIdx.y, mat = blockIdx.z;
+    const int e = a.pick[p];
+    if (e < 0 || e >= a.experts) return;
     const int lane = threadIdx.x;
     const int row = p / a.slots;
     const half* suh = (mat ? a.suh1 : a.suh0) + (size_t)e * a.k + blk * 128 + 4 * lane;
@@ -187,42 +189,6 @@ extern "C" __global__ void __launch_bounds__(256) tf_exl3_experts_rot_in_fused(c
     *reinterpret_cast<uint2*>(a.out1 + ooff) = *reinterpret_cast<const uint2*>(hu);
 }
 
-extern "C" __global__ void tf_exl3_experts_rot_in(const RotInArgs a) {
-    const int p = blockIdx.x, e = a.pick[p];
-    if (e < 0 || e >= a.experts) return;
-    rot_in_at(a, p, e, blockIdx.y, blockIdx.z);
-}
-
-// Select the members of a contiguous run in the expert item plan.
-struct ItemRun {
-    const int* uids; // int32 [items, 3]: expert, first member, members
-    const int* ucount; // int32 [1]
-    const int* members; // int32, pair indices
-    int first;
-};
-
-// The pair and expert of block x, or false: past the plan's items or the item's members, or an expert to skip.
-__device__ __forceinline__ bool item_pair(const ItemRun& r, int experts, int& p, int& e) {
-    const int u = r.first + int(blockIdx.x >> 4), j = int(blockIdx.x & 15u);
-    if (u >= r.ucount[0] || j >= r.uids[3 * u + 2]) return false;
-    e = r.uids[3 * u];
-    if (e < 0 || e >= experts) return false;
-    p = r.members[r.uids[3 * u + 1] + j];
-    return true;
-}
-
-struct RotItemsArgs {
-    RotInArgs a;
-    ItemRun r;
-};
-
-// Grid (16 * items, K / 128, 2), 32 threads.
-extern "C" __global__ void tf_exl3_experts_rot_in_items(const RotItemsArgs b) {
-    int p, e;
-    if (!item_pair(b.r, b.a.experts, p, e)) return;
-    rot_in_at(b.a, p, e, blockIdx.y, blockIdx.z);
-}
-
 // Program (slot, 128-block of the width): splits summed in order, rotated, * svh, SwiGLU (0: bf16, 1: fp32), then Xd.
 struct GateUpArgs {
     const float* z; // [(mat * sk + split) * P + p] * N + col
@@ -261,8 +227,10 @@ __device__ __forceinline__ void gateup_store(const GateUpArgs& a, int p, int n, 
     for (int j = 0; j < 4; ++j) o[j] = __float2half_rn(v[j] * HAD_SCALE);
 }
 
-// Pair p of expert e: block `blk` of its activations, rotated into the down projection's inputs.
-__device__ __forceinline__ void gateup_at(const GateUpArgs& a, int p, int e, int blk) {
+extern "C" __global__ void tf_exl3_gateup_epilogue(const GateUpArgs a) {
+    const int p = blockIdx.x, blk = blockIdx.y;
+    const int e = a.pick[p];
+    if (e < 0 || e >= a.experts) return;
     const int lane = threadIdx.x;
     const int n = blk * 128 + 4 * lane;
     float gv[4], uv[4];
@@ -285,24 +253,6 @@ __device__ __forceinline__ void gateup_at(const GateUpArgs& a, int p, int e, int
         v[j] = act * __half2float(a.suh_d[(size_t)e * a.n + n + j]);
     }
     gateup_store(a, p, n, lane, v);
-}
-
-extern "C" __global__ void tf_exl3_gateup_epilogue(const GateUpArgs a) {
-    const int p = blockIdx.x, e = a.pick[p];
-    if (e < 0 || e >= a.experts) return;
-    gateup_at(a, p, e, blockIdx.y);
-}
-
-struct GateUpItemsArgs {
-    GateUpArgs a;
-    ItemRun r;
-};
-
-// Grid (16 * items, N / 128), 32 threads.
-extern "C" __global__ void tf_exl3_gateup_epilogue_items(const GateUpItemsArgs b) {
-    int p, e;
-    if (!item_pair(b.r, b.a.experts, p, e)) return;
-    gateup_at(b.a, p, e, blockIdx.y);
 }
 
 // act_mode 3, Inkling 2's softcapped SwiGLU: gate_cap tanh(g / gate_cap) sigmoid(g) up_cap tanh(u / up_cap), fp32.

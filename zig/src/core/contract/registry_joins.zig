@@ -94,6 +94,7 @@ pub const cuda_pending = @import("qmmf_sk1_pending.zig").records ++
     @import("flashnext_tile_records.zig").pending ++
     @import("int4_records.zig").records ++
     @import("exl3_prompt_pending.zig").records ++
+    @import("exl3_items_records.zig").cuda ++
     @import("exl3_mul1_prompt_records.zig").cuda ++
     @import("nemotron_draw_records.zig").records ++
     @import("cuda_lane_pending.zig").records ++
@@ -290,5 +291,6 @@ test {
     _ = @import("dsv41_release_records.zig");
     _ = @import("fitq_cuda_records.zig");
     _ = @import("qmmf_quarter_records.zig");
+    _ = @import("exl3_items_records.zig");
     _ = @import("exl3_mul1_prompt_records.zig");
 }

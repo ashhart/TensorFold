@@ -917,6 +917,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN35_METAL_SERIAL` | release, tool, test | other |
 | `TF_QWEN3_CUDA_ONE_ROW` | release, tool, test | other |
 | `TF_QWEN4_CUDA_EXL3` | release, tool, test | other |
+| `TF_QWEN4_CUDA_EXL3_ITEMS` | release, tool, test | other |
 | `TF_QWEN4_PROFILE` | release, tool, test | logs |
 | `TF_QWEN4_EXPERT_BLOCKS` | release, tool, test | other |
 | `TF_QWEN4_TFP6_TIGHT_TILES` | release, tool, test | other |
