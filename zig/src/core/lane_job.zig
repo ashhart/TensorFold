@@ -63,6 +63,13 @@ pub const Job = struct {
     exported: bool = false, // a handoff request's state went to the exporter (or its failure did)
     cut: [1]u32 = .{0}, // a handoff request's one chunk start: its prompt's last token
 
+    pub fn adaptiveStats(job: *const Job) ?api.Stats.Adaptive {
+        const cfg = job.host.core.cfg;
+        // TF_EDIT_CACHE is the one lane experiment this build has: vote and depth counts stay false and zero
+        if (!cfg.edit_cache) return null;
+        return .{ .edit_cache = if (job.promptStore()) |cache| cache.rules.edit_cache orelse cfg.edit_cache else false };
+    }
+
     /// Record first admission once (a family planner's too, a yielding background pass's kept) and clear its wait.
     pub fn noteAdmission(job: *Job) void {
         job.wait_reason = .engine_busy;

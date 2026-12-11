@@ -28,6 +28,7 @@ const Box = struct {
     done: ?api.Reason = null,
     ids: [80]u32 = undefined,
     used: usize = 0,
+    adaptive: ?api.Stats.Adaptive = null,
 
     fn event(ptr: *anyopaque, _: api.Id, ev: *const api.Event) void {
         const b: *Box = @ptrCast(@alignCast(ptr));
@@ -38,7 +39,10 @@ const Box = struct {
                 if (b.used < b.ids.len) b.ids[b.used] = t;
                 b.used += 1;
             },
-            .finished => |f| b.done = f.reason,
+            .finished => |f| {
+                b.adaptive = f.stats.adaptive;
+                b.done = f.reason;
+            },
             else => {},
         }
     }
@@ -121,4 +125,29 @@ test "root copy: edit-cache policy is frozen at startup before checkpoint planni
         a.free(marks);
     }
     try std.testing.expect(std.mem.indexOf(u8, @embedFile("prompt_interior.zig"), "environment.read") == null);
+}
+
+test "root copy: the worker reports lane experiments only when TF_EDIT_CACHE is on, vote and depth counts zero" {
+    const m: lanes.Model = .{ .exact_width = 16, .batch_rows = 32, .hidden_rows = true, .mtp = true, .speculate = true, .drafts = 4, .draft_streams = true };
+    for ([_]bool{ false, true }) |edit_cache| {
+        var cfg = try lanes.Config.init(a, m, 16, 15);
+        defer cfg.deinit(a);
+        cfg.edit_cache = edit_cache;
+        var target = lanes.fake.Fake{ .gpa = a, .head_accepts = 0 };
+        defer target.deinit();
+        var clock: lanes.fake.FixedClock = .{};
+        var core = lanes.Engine.init(a, &cfg, target.backend(), clock.clock());
+        defer core.deinit();
+        var host = api.LaneHost.init(a, std.testing.io, &core, .{ .lanes = 1 });
+        const prompt = [_]u32{ 29, 1, 2, 3, 27, 25, 7, 1, 2, 3, 27, 25, 8, 1, 2, 3, 27, 25, 6, 1, 2 };
+        const req: api.Request = .{ .prompt = &prompt, .max_tokens = 40 };
+        var box = Box{};
+        try host.start();
+        defer host.stop();
+        try host.engine().submit(1, &req, .{ .ctx = &box, .event = Box.event });
+        try box.wait();
+        // the default reply carries no adaptive block; without a prompt cache the edit cache reads as off
+        const want: ?api.Stats.Adaptive = if (edit_cache) .{} else null;
+        try std.testing.expectEqualDeep(want, box.adaptive);
+    }
 }

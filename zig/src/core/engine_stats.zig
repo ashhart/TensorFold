@@ -1,6 +1,16 @@
 //! Counters reported by an engine when one reply ends.
 
 pub const Stats = struct {
+    pub const Adaptive = struct {
+        edit_cache: bool = false,
+        suffix_vote: bool = false,
+        adaptive_depth: bool = false,
+        voted_tokens: u64 = 0,
+        voted_accepted: u64 = 0,
+        adjusted_estimates: u64 = 0,
+    };
+
+    adaptive: ?Adaptive = null,
     rounds: u64 = 0,
     grammar: ?@import("lanes").grammar_time.Sum = null,
     drafted: u64 = 0,
