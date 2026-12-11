@@ -105,7 +105,7 @@ pub const Greedy = struct {
             .partials = partials,
             .results = results,
         };
-        const scan = if (scanFolds(dev.v11)) shaders.finite_logits_sg orelse shaders.finite_logits else shaders.finite_logits;
+        const scan = scanImage(dev.v11, shaders);
         g.finite_logits = try dispatch.Pipeline.init(dev, scan, .{ .bindings = 2, .push_bytes = @sizeOf(FiniteParams), .writes = 1 << 1 });
         errdefer g.finite_logits.deinit();
         g.chunk = try dispatch.Pipeline.init(dev, shaders.argreduce_chunk, .{ .bindings = 2, .push_bytes = greedy_push_bytes, .writes = 1 << 1 });
@@ -187,7 +187,26 @@ pub fn scanFolds(v11: c.VkPhysicalDeviceVulkan11Properties) bool {
     return v11.subgroupSupportedOperations & want == want;
 }
 
+pub fn scanImage(v11: c.VkPhysicalDeviceVulkan11Properties, shaders: Shaders) []align(4) const u8 {
+    return if (scanFolds(v11)) shaders.finite_logits_sg orelse shaders.finite_logits else shaders.finite_logits;
+}
+
 const testing = std.testing;
+
+test "scanImage keeps a null-image bundle on the tree even on a capable device" {
+    const tree align(4) = [_]u8{ 1, 0, 0, 0 };
+    const subgroup align(4) = [_]u8{ 2, 0, 0, 0 };
+    var v11 = std.mem.zeroes(c.VkPhysicalDeviceVulkan11Properties);
+    v11.subgroupSupportedStages = c.VK_SHADER_STAGE_COMPUTE_BIT;
+    v11.subgroupSupportedOperations = c.VK_SUBGROUP_FEATURE_BASIC_BIT | c.VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+    var shaders: Shaders = .{ .finite_logits = &tree, .argreduce_chunk = &tree, .argreduce_combine = &tree };
+    try testing.expect(scanFolds(v11));
+    try testing.expect(scanImage(v11, shaders).ptr == &tree);
+    shaders.finite_logits_sg = &subgroup;
+    try testing.expect(scanImage(v11, shaders).ptr == &subgroup);
+    v11.subgroupSupportedStages = c.VK_SHADER_STAGE_FRAGMENT_BIT;
+    try testing.expect(scanImage(v11, shaders).ptr == &tree);
+}
 
 test "scanFolds needs compute-stage basic and arithmetic subgroup ops" {
     var v11 = std.mem.zeroes(c.VkPhysicalDeviceVulkan11Properties);
