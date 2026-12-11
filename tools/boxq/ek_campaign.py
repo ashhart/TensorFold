@@ -2,7 +2,8 @@
 import collections
 import shlex
 import ek_prompts
-from ek_stream import row_errors
+from ek_stream import drafted_probe, row_errors, speculative_counts
+from ek_diagnostics import WIRE_MODEL
 
 
 def probes(cell, doc):
@@ -10,7 +11,8 @@ def probes(cell, doc):
     gen = doc["generate"]
     out = []
     def add(probe, stream, prompt, sampler, role, tokens):
-        r = dict(probe=probe, stream=stream, prompt=prompt, sampler=sampler, role=role, expected_tokens=tokens)
+        r = dict(probe=probe, stream=stream, prompt=prompt, sampler=sampler, role=role, expected_tokens=tokens,
+                 model=WIRE_MODEL)
         if role != "resumed":
             r["prompt_sha256"] = ek_prompts.digest(doc["prompts"][prompt]["ids"])
         else:
@@ -49,12 +51,13 @@ def make_manifest(plan, doc):
             opts = dict(zip(args[::2], args[1::2]))
             c = dict(id=f"c{len(cells):04d}", server=name, mode=mode, args=args, label=opts["--label"],
                      context=int(opts["--context"]), batch=int(opts.get("--batch", 4)),
-                     draft=opts["--draft"], sampler=opts.get("--sampler", "greedy"), status="pending", exit_code=None)
+                     draft=opts["--draft"], sampler=opts.get("--sampler", "greedy"), status="pending", exit_code=None,
+                     model=WIRE_MODEL)
             c["expected"] = probes(c, doc)
             cells.append(c)
     if len({s["name"] for s in servers}) != len(servers):
         raise ValueError("duplicate server name")
-    return dict(schema=2, status="running", servers=servers, cells=cells)
+    return dict(schema=2, status="running", model=WIRE_MODEL, servers=servers, cells=cells)
 
 
 def peer_evidence(rows):
@@ -72,9 +75,12 @@ def peer_evidence(rows):
         overlaps[probe] = overlap
         if wanted > 1 and overlap <= 0:
             errors.append(f"{probe}: no common decode overlap")
-        if peers[0].get("draft") == "on" and not any((r.get("speculative") or {}).get("accepted", 0) > 0 for r in peers):
+        if peers[0].get("draft") == "on" and not any((speculative_counts(r) or {}).get("accepted", 0) > 0 for r in peers):
             errors.append(f"{probe}: no accepted proposal")
         for r in peers:
+            if drafted_probe(r):
+                if not (speculative_counts(r) or {}).get("accepted", 0):
+                    errors.append(f"{probe}: designated probe has no accepted proposal")
             cached = ((r.get("usage") or {}).get("prompt_tokens_details") or {}).get("cached_tokens")
             if r.get("role") == "resumed" or str(r.get("prompt", "")).startswith("resumed-"):
                 if type(cached) is not int or cached <= 0:
@@ -90,6 +96,8 @@ def coverage(manifest, rows):
         return ["missing campaign manifest"]
     if manifest.get("status") != "finished":
         errors.append("campaign did not finish")
+    if manifest.get("model") != WIRE_MODEL:
+        errors.append("missing or changed campaign model")
     servers = manifest.get("servers") or []
     if not servers or any(s.get("status") != "ready" for s in servers):
         errors.append("not every planned server was ready")
@@ -101,6 +109,8 @@ def coverage(manifest, rows):
         by[r.get("cell_id")].append(r)
     for c in cells:
         cid, observed = c["id"], by.pop(c["id"], [])
+        if c.get("model") != WIRE_MODEL:
+            errors.append(f"{cid}: missing or changed planned model")
         if c.get("status") != "complete" or type(c.get("exit_code")) is not int or c["exit_code"] != 0:
             errors.append(f"{cid}: cell incomplete (exit {c.get('exit_code')})")
         expected = c.get("expected") or []
@@ -109,10 +119,12 @@ def coverage(manifest, rows):
         identities = collections.defaultdict(list)
         for r in observed:
             identities[(r.get("probe"), r.get("stream"))].append(r)
-            for key in ("label", "batch", "context", "draft"):
+            for key in ("label", "batch", "context", "draft", "model"):
                 if r.get(key) != c.get(key):
                     errors.append(f"{cid}: changed {key}")
         for planned in expected:
+            if planned.get("model") != WIRE_MODEL:
+                errors.append(f"{cid}: missing or changed expected model")
             found = identities.pop((planned["probe"], planned["stream"]), [])
             if len(found) != 1 or any(found[0].get(k) != v for k, v in planned.items()):
                 errors.append(f"{cid}: missing or changed probe {planned['probe']} peer {planned['stream']}")

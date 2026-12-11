@@ -58,10 +58,10 @@ def manifest_for(rows):
         first = rs[0]
         cells.append(dict(id=cid, server="test", mode=first["cell"], status="complete", exit_code=0,
                           label=first["label"], batch=first["batch"], context=first["context"],
-                          sampler=first["sampler"], draft=first["draft"],
+                          sampler=first["sampler"], draft=first["draft"], model="ek",
                           expected=[{k: copy.deepcopy(r[k]) for k in ("probe", "stream", "prompt", "sampler", "role",
-                                                                    "expected_tokens", "prompt_sha256")} for r in rs]))
-    return dict(schema=2, status="finished", servers=[dict(name="test", status="ready", exit_code=None, startup_bytes=0)],
+                                                                    "expected_tokens", "prompt_sha256", "model")} for r in rs]))
+    return dict(schema=2, status="finished", model="ek", servers=[dict(name="test", status="ready", exit_code=None, startup_bytes=0)],
                 cells=cells, mandatory_checks=[p[2] for p in ek_parse.PAIRS] + ["resumed == fresh"])
 
 
