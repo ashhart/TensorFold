@@ -399,7 +399,7 @@ kernel void tfq5_moe_down_rmsnorm_sum_bf16(
                 tg_inv_rms[0] = rsqrt(total_sq / float(H) + P.eps);
             }
         }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
+        threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
 
         float inv_rms = tg_inv_rms[0];
         const device bfloat* e_scale = expert_norm_scale + ulong(e) * H;
@@ -415,7 +415,7 @@ kernel void tfq5_moe_down_rmsnorm_sum_bf16(
                 acc_buf[c] = next;
             }
         }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
+        threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
     }
 }
 
