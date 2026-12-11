@@ -570,6 +570,7 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     while (fn_imports.next()) |entry| fn_runner_host.addImport(entry.key_ptr.*, entry.value_ptr.*);
     const fn_compile = b.addExecutable(.{ .name = "xpu-flashnext-host", .root_module = fn_runner_host });
     b.step("compile-flashnext-xpu-host", "Compile the Flash Next XPU runner and DFlash2 load/propose path without kernel images or devices").dependOn(&fn_compile.step);
+    @import("xpu_cache_host.zig").tests(b, step, fn_host);
     const fn_tests = b.addRunArtifact(b.addTest(.{ .root_module = fn_host }));
     // the Flash Next geometry gate's own tests (xpu_shape.zig): the official Qwen4 FP8 config and its refusals
     const fn_shape = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/xpu_shape_test.zig"), .target = host, .optimize = .debug });

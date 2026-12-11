@@ -207,8 +207,6 @@ pub const Dev = struct {
     staging_used: usize = 0,
     snap_staging: []u8 = &.{},
     snap_staging_used: usize = 0,
-    snap_staging_b: []u8 = &.{},
-    snap_evs: [2]ze.H = .{ null, null },
     allocated: usize = 0,
 
     pub fn initFromGpu(g: ze.Gpu, model: geometry.Shape, want_ctrl_fast: bool) !Dev {
@@ -386,7 +384,12 @@ pub const Dev = struct {
     }
 
     pub fn deinit(d: *Dev) void {
-        @import("xpu_host_cache.zig").deinitStaging(d);
+        if (d.snap_staging.len > 0) {
+            d.sync() catch {};
+            d.g.free(d.snap_staging.ptr);
+            d.snap_staging = &.{};
+            d.snap_staging_used = 0;
+        }
     }
 
     pub fn launch(d: *Dev, k: ze.H, groups: ze.GroupCount, args: anytype) !void {

@@ -232,10 +232,11 @@ pub fn transfer(comptime Port: type, dir: Direction, ports: []Port, plans: []con
 
 const ZePort = struct {
     d: *store.Dev,
+    state: *hc.fast.Slot,
     chunk_cap: usize,
 
     pub fn staging(p: *ZePort, slot: u1) []u8 {
-        const raw = if (slot == 0) p.d.snap_staging else p.d.snap_staging_b;
+        const raw = if (slot == 0) p.d.snap_staging else p.state.second;
         return raw[0..@min(raw.len, p.chunk_cap)];
     }
 
@@ -244,15 +245,15 @@ const ZePort = struct {
     }
 
     pub fn signal(p: *ZePort, slot: u1) !void {
-        try ze.check(p.d.g.api.zeCommandListAppendSignalEvent(p.d.list, p.d.snap_evs[slot]));
+        try ze.check(p.d.g.api.zeCommandListAppendSignalEvent(p.d.list, p.state.events[slot]));
     }
 
     pub fn wait(p: *ZePort, slot: u1) !void {
-        try ze.check(p.d.g.api.zeEventHostSynchronize(p.d.snap_evs[slot], std.math.maxInt(u64)));
+        try ze.check(p.d.g.api.zeEventHostSynchronize(p.state.events[slot], std.math.maxInt(u64)));
     }
 
     pub fn reset(p: *ZePort, slot: u1) !void {
-        try ze.check(p.d.g.api.zeEventHostReset(p.d.snap_evs[slot]));
+        try ze.check(p.d.g.api.zeEventHostReset(p.state.events[slot]));
     }
 
     pub fn drain(p: *ZePort) !void {
@@ -260,23 +261,23 @@ const ZePort = struct {
     }
 };
 
-fn openPorts(r: anytype, total: usize, out: *[max_tp]ZePort) ![]ZePort {
+fn openPorts(r: anytype, context: *hc.fast.Context, total: usize, out: *[max_tp]ZePort) ![]ZePort {
     const per_rank = total / @max(r.tp, 1);
     for (0..r.tp) |rk| {
         const d = &r.devs[rk];
         defer r.gpus[rk] = d.g;
-        try hc.snapPipeline(d);
-        out[rk] = .{ .d = d, .chunk_cap = pipeChunkCap(per_rank, d.snap_staging.len) };
+        try context.slots[rk].pipeline(d);
+        out[rk] = .{ .d = d, .state = &context.slots[rk], .chunk_cap = pipeChunkCap(per_rank, d.snap_staging.len) };
     }
     return out[0..r.tp];
 }
 
 /// Save `s` into a page-aligned host slab via per-rank double-buffered async DMA pipelines.
-pub fn saveFast(r: anytype, sn: anytype, s: anytype, at: u32) !void {
+pub fn saveFast(r: anytype, context: *hc.fast.Context, sn: anytype, s: anytype, at: u32) !void {
     var plans: [max_tp]RankPlan = undefined;
     const total = buildRankPlans(r.shp, r.has_mtp, at, s.ranks[0..r.tp], plans[0..r.tp]);
     var port_buf: [max_tp]ZePort = undefined;
-    const ports = try openPorts(r, total, &port_buf);
+    const ports = try openPorts(r, context, total, &port_buf);
     const slab = try std.heap.page_allocator.alignedAlloc(u8, std.mem.Alignment.fromByteUnits(4096), total);
     errdefer std.heap.page_allocator.free(slab);
     if (comptime builtin.os.tag == .linux) {
@@ -287,13 +288,13 @@ pub fn saveFast(r: anytype, sn: anytype, s: anytype, at: u32) !void {
 }
 
 /// Restore `s` from `sn.host_slab` via per-rank double-buffered async DMA pipelines.
-pub fn restoreFast(r: anytype, sn: anytype, s: anytype) !void {
+pub fn restoreFast(r: anytype, context: *hc.fast.Context, sn: anytype, s: anytype) !void {
     const slab = sn.host_slab.?;
     var plans: [max_tp]RankPlan = undefined;
     const total = buildRankPlans(r.shp, r.has_mtp, sn.at, s.ranks[0..r.tp], plans[0..r.tp]);
     if (total != slab.len) return error.SnapshotShapeMismatch;
     var port_buf: [max_tp]ZePort = undefined;
-    const ports = try openPorts(r, total, &port_buf);
+    const ports = try openPorts(r, context, total, &port_buf);
     try transfer(ZePort, .restore, ports, plans[0..r.tp], slab);
     if (r.df) |df| {
         try df.resetSeq(&r.devs[0], &s.df);
