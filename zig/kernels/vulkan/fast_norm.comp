@@ -68,7 +68,7 @@ void main() {
     const uint lid = gl_LocalInvocationID.x;
     for (uint row = gl_WorkGroupID.x; row < params.output_size; row += gl_NumWorkGroups.x) {
         uint base = params.lhs_offset + row * W;
-        precise float acc = 0.0;
+        float acc = 0.0;
         for (uint i = lid; i < W; i += 256u) {
             float x = readX(base + i);
             acc += x * x;
@@ -78,7 +78,7 @@ void main() {
 #ifdef SUBGROUP_FOLD
         // The tree's own pair order on the first three levels; the xor-fold covers strides 16..1.
         // Every invocation runs the shuffles (uniform flow); lanes 32+ fold zeros lane 0 never reads.
-        precise float p = lid < 32u
+        float p = lid < 32u
             ? ((red[lid] + red[lid + 128u]) + (red[lid + 64u] + red[lid + 192u]))
                 + ((red[lid + 32u] + red[lid + 160u]) + (red[lid + 96u] + red[lid + 224u]))
             : 0.0;
