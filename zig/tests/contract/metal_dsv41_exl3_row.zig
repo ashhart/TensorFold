@@ -68,7 +68,7 @@ pub const Proj = struct {
     msg: [160]u8 = undefined,
 
     pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, v: Variant, name: []const u8) !Proj {
-        var p: Proj = .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .v = v, .name = name, .pipes = try ex.Pipelines.load(device) };
+        var p: Proj = .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .v = v, .name = name, .pipes = try ex.Pipelines.loadWith(device, .{ .split_k = if (v.split > 1) v.split else 0 }) };
         errdefer p.pipes.deinit();
         if (v.split > 1) try p.requireSplit();
         if (v.walk_ctl) {
@@ -324,6 +324,8 @@ pub const Suite = struct {
         .{ .v = .{ .halves = 6, .book = .mul1, .out = .f32, .split = 3 }, .name = base ++ "split 3 mul1 fp32" },
         .{ .v = .{ .halves = 6, .book = .mul1, .out = .f32, .split = 16 }, .name = base ++ "split 16 mul1 fp32" },
         .{ .v = .{ .halves = 6, .book = .mul1, .out = .f32, .split = 32 }, .name = base ++ "split 32 mul1 fp32" },
+        .{ .v = .{ .halves = 6, .book = .mul1, .out = .f32, .split = 24 }, .name = base ++ "split 24 mul1 fp32" },
+        .{ .v = .{ .halves = 6, .book = .mcg, .split = 7 }, .name = base ++ "split 7 mcg uneven bf16" },
         .{ .v = .{ .halves = 3, .book = .mul1, .split = 3 }, .name = base ++ "split 3 mul1 h3 bf16" },
         .{ .v = .{ .halves = 4, .book = .mcg, .split = 3 }, .name = base ++ "split 3 mcg h4 bf16" },
         .{ .v = .{ .halves = 5, .book = .mul1, .split = 3 }, .name = base ++ "split 3 mul1 h5 bf16" },
@@ -403,7 +405,7 @@ test "dsv41 exl3 suite: split-K output bits equal the default at every served sh
     var ran: usize = 0;
     const counts = [_]u32{ 0, 1, 2, 3, 16, 32 };
     for ([_]fmt.Codebook{ .mcg, .mul1 }) |book| {
-        var p = try Proj.init(a, device, queue, .{ .halves = 6, .book = book, .out = .f32 }, base ++ "exact split");
+        var p = try Proj.init(a, device, queue, .{ .halves = 6, .book = book, .out = .f32, .split = 16 }, base ++ "exact split");
         defer p.deinit();
         try p.requireSplit();
         for (served) |shape| {
@@ -455,14 +457,18 @@ test "dsv41 exl3 suite: an early error restores borrowed split scratch before pr
     defer device.deinit();
     const queue = try device.queue();
     defer queue.deinit();
-    var p = try Proj.init(std.testing.allocator, device, queue, .{ .halves = 6, .book = .mul1 }, base ++ "early error");
+    var p = try Proj.init(std.testing.allocator, device, queue, .{ .halves = 6, .book = .mul1, .split = 16 }, base ++ "early error");
     defer p.deinit();
     try p.requireSplit();
     try std.testing.expect(try p.prepare(sh(128, 384), .random, 7));
+    const saved_k = p.pipes.split_k;
+    const saved_n = p.pipes.split_n;
+    const saved_part = p.pipes.split_partials;
     try std.testing.expectError(error.ForcedEarlyError, forceEarlyError(&p));
-    try std.testing.expectEqual(@as(u32, 0), p.pipes.split_k);
-    try std.testing.expect(p.pipes.split_partials == null);
-    try std.testing.expectEqual(@as(u32, 0), p.pipes.split_n);
+    try std.testing.expectEqual(saved_k, p.pipes.split_k);
+    try std.testing.expect(saved_part != null and p.pipes.split_partials != null);
+    try std.testing.expectEqual(saved_part.?.id, p.pipes.split_partials.?.id);
+    try std.testing.expectEqual(saved_n, p.pipes.split_n);
     try p.run();
 }
 
@@ -478,30 +484,57 @@ test "dsv41 exl3 suite: TF_EXL3_ROW_SPLIT_K defaults to 0, so the default path i
     try std.testing.expectEqual(@as(u32, 0), p.pipes.split_k);
     try std.testing.expect(p.pipes.split_partials == null);
     try std.testing.expectEqual(@as(u32, 0), p.pipes.split_n);
+    try std.testing.expect(p.pipes.row_walk == null and p.pipes.row_walk_mul1 == null);
 }
 
-test "dsv41 exl3 suite: two-pass fallback stays exact with the walk pipelines removed" {
+test "dsv41 exl3 suite: no walk pipelines are created unless split-K is above 1" {
+    const device = try mtl.Device.init();
+    defer device.deinit();
+    for ([_]u32{ 0, 1 }) |k| {
+        var p = try ex.Pipelines.loadWith(device, .{ .split_k = k });
+        defer p.deinit();
+        try std.testing.expectEqual(@as(u32, 0), p.split_k);
+        try std.testing.expect(p.row_walk == null and p.row_walk_mul1 == null);
+        try std.testing.expect(p.split_partials == null);
+    }
+    var on = try ex.Pipelines.loadWith(device, .{ .split_k = 16 });
+    defer on.deinit();
+    try std.testing.expectEqual(@as(u32, 16), on.split_k);
+    try std.testing.expect(on.row_walk != null and on.row_walk_mul1 != null);
+    var off = try ex.Pipelines.load(device);
+    defer off.deinit();
+    try std.testing.expect(off.row_walk == null and off.row_walk_mul1 == null);
+}
+
+test "dsv41 exl3 suite: two-pass fallback matches the walk arm in sums and output" {
     const device = try mtl.Device.init();
     defer device.deinit();
     const queue = try device.queue();
     defer queue.deinit();
     const a = std.testing.allocator;
-    var p = try Proj.init(a, device, queue, .{ .halves = 6, .book = .mul1 }, base ++ "fallback");
+    var p = try Proj.init(a, device, queue, .{ .halves = 6, .book = .mul1, .split = 16 }, base ++ "fallback");
     defer p.deinit();
     try p.requireSplit();
     const shape = sh(512, 5120);
     try std.testing.expect(try p.prepare(shape, .random, 0xfa11));
-    try p.run();
-    const default = try a.dupe(u8, p.rig.bytes(p.y, shape.rows * shape.n * p.es()));
-    defer a.free(default);
     const part = try device.buffer(16 * shape.n * 8, mtl.ResourceOptions.shared);
     defer part.deinit();
     const attached = split_checks.Attachment(ex.Pipelines).init(&p.pipes, part, @intCast(shape.n), 16);
     defer attached.deinit();
+    const rotated = try ex.rotatedBytes(shape.k, 1);
+    const sums_len = shape.n * 4;
+    try p.run();
+    const walk_out = try a.dupe(u8, p.rig.bytes(p.y, shape.rows * shape.n * p.es()));
+    defer a.free(walk_out);
+    const walk_sums = try a.dupe(u8, p.rig.bytes(p.scratch, rotated + sums_len)[rotated..]);
+    defer a.free(walk_sums);
+    const want = try p.replaced();
+    try split_checks.requireExact(want, walk_out);
     const off = split_checks.WalkOff(ex.Pipelines).init(&p.pipes);
     defer off.deinit();
     try p.run();
-    try split_checks.requireExact(default, p.rig.bytes(p.y, shape.rows * shape.n * p.es()));
+    try split_checks.requireExact(walk_out, p.rig.bytes(p.y, shape.rows * shape.n * p.es()));
+    try split_checks.requireExact(walk_sums, p.rig.bytes(p.scratch, rotated + sums_len)[rotated..]);
 }
 
 test "dsv41 exl3 suite: the vocab head runs one-pass without split partials" {
@@ -520,7 +553,29 @@ test "dsv41 exl3 suite: the vocab head runs one-pass without split partials" {
         p.pipes.split_partials = null;
     }
     p.pipes.split_n = 0;
+    // A sentinel partials buffer: the one-pass walk must not write it, the two-pass arm would.
+    const bytes = 16 * shape.n * 8;
+    const part = try device.buffer(bytes, mtl.ResourceOptions.shared);
+    defer part.deinit();
+    @memset(part.contents()[0..bytes], 0xa5);
+    const attached = split_checks.Attachment(ex.Pipelines).init(&p.pipes, part, @intCast(shape.n), 16);
+    defer attached.deinit();
     const want = try p.replaced();
     try p.run();
     try split_checks.requireExact(want, p.rig.bytes(p.y, shape.rows * shape.n * p.es()));
+    for (part.contents()[0..bytes]) |v| try std.testing.expectEqual(@as(u8, 0xa5), v);
+    // Planting the walk reducer's store must change the output, proving the walk arm ran.
+    const kept_walk = "sums[nb + lane] = high + low;";
+    if (std.mem.indexOf(u8, sources.core_exl3_rows, kept_walk) == null) return error.ControlNotPlanted;
+    const text = try std.mem.replaceOwned(u8, a, sources.core_exl3_rows, kept_walk, "sums[nb + lane] = 0.0f;");
+    defer a.free(text);
+    const planted = try rig_.pipeline(device, text, "tf_exl3_matmul_row_walk_mul1");
+    const orig = p.pipes.row_walk_mul1;
+    p.pipes.row_walk_mul1 = planted;
+    defer {
+        p.pipes.row_walk_mul1 = orig;
+        planted.deinit();
+    }
+    try p.run();
+    try std.testing.expect(std.mem.indexOfDiff(u8, p.rig.bytes(p.y, shape.rows * shape.n * p.es()), want) != null);
 }
