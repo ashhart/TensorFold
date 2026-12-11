@@ -12,6 +12,8 @@ pub const records = [_]M{
     launch("tf_exl3_matmul_row_split_mul1"),
     launch("tf_exl3_matmul_row_reduce"),
     .{ .name = "dsv41 exl3 row tf_exl3_matmul_prefill", .threads = 128, .tg_memory = 3072, .reserved = 128 },
+    .{ .name = "dsv41 exl3 row tf_exl3_matmul_row_walk", .threads = 1024, .tg_memory = 4096, .reserved = 1024 },
+    .{ .name = "dsv41 exl3 row tf_exl3_matmul_row_walk_mul1", .threads = 1024, .tg_memory = 4096, .reserved = 1024 },
 };
 
 test "the DeepSeek V4.1 one-row and prefill EXL3 launches fit every Apple family" {
