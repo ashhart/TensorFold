@@ -17,6 +17,7 @@ pub const round_gpu = @import("round_gpu.zig");
 pub const runtime_frame = @import("runtime_frame.zig");
 pub const runtime_head = @import("runtime_head.zig");
 pub const runtime_lattice = @import("runtime_lattice.zig");
+pub const drafter = @import("drafter.zig");
 test {
     _ = checkpoint;
     _ = affine;
@@ -38,4 +39,6 @@ test {
     _ = runtime_lattice;
     _ = @import("absorb_batch_test.zig");
     _ = @import("execution_v1_test.zig");
+    _ = @import("nanbeige_config_test.zig");
+    _ = drafter;
 }
