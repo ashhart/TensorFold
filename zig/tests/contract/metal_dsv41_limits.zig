@@ -139,7 +139,8 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
     }
     if (std.mem.startsWith(u8, d.name, "dsv41 exl3 ")) {
         if (!assemble) return @as(Launch, undefined);
-        return .{ .decl = d, .function = fun, .here = sources.core_exl3_rows, .pre_m5 = sources.core_exl3_rows };
+        const text = if (std.mem.startsWith(u8, fun, "tf_exl3_matmul_row_walk")) sources.core_exl3_walk else sources.core_exl3_rows;
+        return .{ .decl = d, .function = fun, .here = text, .pre_m5 = text };
     }
     return null;
 }
