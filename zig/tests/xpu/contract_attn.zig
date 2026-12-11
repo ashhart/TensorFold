@@ -74,7 +74,8 @@ pub const Attn = struct {
             .old_grid => s.name = "control: xpu attn_decode launched on the old (slices, heads, rows) grid",
             .exp_lanes => s.name = "control: xpu attn_decode whose exponential vector holds the scores in lanes 0 to 7 only",
         }
-        return .{ .spec = s, .ctx = self, .vt = &vt, .control = if (self.plant == .none or self.plant == .decode1) null else .shapes };
+        const same = self.plant == .none or self.plant == .decode1; // attn_decode1 runs on attn_decode's inputs
+        return .{ .spec = s, .ctx = self, .vt = &vt, .input_group = if (same) ref.spec().name else null, .control = if (same) null else .shapes };
     }
 
     const vt = g.hooks(Attn);
