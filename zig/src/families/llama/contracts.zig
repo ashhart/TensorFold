@@ -21,6 +21,10 @@ pub const qwen3_06: Geometry = .{ .name = "qwen3-0.6B", .heads = 16, .kv_heads =
 pub const qwen3_4: Geometry = .{ .name = "qwen3-4B", .heads = 32, .kv_heads = 8, .hidden = 2560, .intermediate = 9728, .vocab = 151665 };
 pub const qwen3_8: Geometry = .{ .name = "qwen3-8B", .heads = 32, .kv_heads = 8, .hidden = 4096, .intermediate = 12288, .vocab = 151665 };
 pub const geometries = [_]Geometry{ nanbeige43, nanbeige41, qwen3_06, qwen3_4, qwen3_8 };
+/// Nanbeige4.3-3B's 48/8 (GQA-6), two passes: its prompts run as decode windows, so no prompt attention is compiled.
+pub const nanbeige43_3b: Geometry = .{ .name = "4.3-3B", .heads = 48, .kv_heads = 8, .hidden = 3072, .intermediate = 10752, .vocab = 166144 };
+/// Every geometry the decode-window kernels (ll_prep, ll_decode_vec) serve, row-prompt ones included.
+pub const window_geometries = geometries ++ [_]Geometry{nanbeige43_3b};
 
 pub const glue_names = model.glue_names;
 pub const gemm_names = [_][]const u8{ "ll_gemm_00", "ll_gemm_01", "ll_gemm_10", "ll_gemm_11" };
@@ -70,7 +74,9 @@ pub fn requireComplete(functions: []const []const u8) !void {
 
 test "llama contracts: every qualified checkpoint's attention geometry is one the contract registers" {
     for (cfg.qualified) |q| {
-        const registered = for (geometries) |geo| {
+        // a row-prompt checkpoint's attention is the decode windows' alone
+        const list: []const Geometry = if (q.row_prompts) &window_geometries else &geometries;
+        const registered = for (list) |geo| {
             if (geo.heads == q.heads and geo.kv_heads == q.kv_heads) break true;
         } else false;
         try std.testing.expect(registered);
