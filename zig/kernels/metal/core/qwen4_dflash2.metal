@@ -24,15 +24,15 @@ struct Q4D2Norm { uint rows, heads, dim; float eps; };
 }
 struct Q4D2Rope { uint rows, heads, dim; };
 [[max_total_threads_per_threadgroup(128)]] [[kernel]] void tf_q4d2_rope(device const bfloat* X [[buffer(0)]],
-    constant int* positions [[buffer(1)]], constant float* inv [[buffer(2)]],
+    constant int* positions [[buffer(1)]], device const float* table [[buffer(2)]],
     constant Q4D2Rope& a [[buffer(3)]], device bfloat* Y [[buffer(4)]],
     uint i [[thread_position_in_grid]]) {
   const uint pairs = a.dim / 2;
   if (i >= a.rows * a.heads * pairs) return;
   const uint col = i % pairs, h = i / pairs, row = h / a.heads;
   const size_t at = size_t(h) * a.dim + col;
-  const float angle = float(positions[row]) * inv[col];
-  const float cs = precise::cos(angle), sn = precise::sin(angle);
+  const size_t trig = pairs + 2 * (size_t(row) * pairs + col);
+  const float cs = table[trig], sn = table[trig + 1];
   const float lo = float(X[at]), hi = float(X[at + pairs]);
   Y[at] = bfloat(lo * cs - hi * sn);
   Y[at + pairs] = bfloat(hi * cs + lo * sn);
