@@ -12,6 +12,11 @@ pub fn main(init: std.process.Init) !void {
         if (app.tf_qwen4_gemv_bench(&stats) != 0) return error.GemvBench;
         return;
     }
+    if (args.len > 2 and std.mem.eql(u8, args[2], "flash")) {
+        var stats: app.Stats = .{};
+        if (app.tf_qwen4_flash_bench(dir, &stats) != 0) return error.FlashBench;
+        return;
+    }
     if (args.len > 3 and std.mem.eql(u8, args[2], "ask")) {
         var open_stats: app.Stats = .{};
         const s = app.tf_qwen4_open(dir, 4096, &open_stats) orelse return error.Open;

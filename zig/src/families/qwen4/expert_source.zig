@@ -1,6 +1,7 @@
 //! The expert cache's read source.
 const std = @import("std");
 const sys = @import("sys");
+const lat = @import("expert_lat.zig");
 const fsr = @import("core").fsr;
 const read_pool = @import("read_pool.zig");
 const q2_file = @import("expert_q2_file.zig");
@@ -37,6 +38,13 @@ pub const Source = struct {
     /// TF_QWEN4_EXPERT_AHEAD_BATCH=1..4.
     pub fn aheadBatch() usize {
         return (sys.environment.read(usize, "TF_QWEN4_EXPERT_AHEAD_BATCH", ahead_batch) catch ahead_batch);
+    }
+    /// A forecast was issued (the owner's thread), and its worker has reads of it in hand: TF_QWEN4_LAT times the two.
+    pub fn aheadIssued(_: Source) void {
+        lat.issued();
+    }
+    pub fn aheadTook(_: Source) void {
+        lat.took();
     }
     pub fn forAhead(s: Source) Source {
         var out = s;

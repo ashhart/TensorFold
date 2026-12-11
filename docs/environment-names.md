@@ -993,6 +993,12 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN4_TG32` | release, tool, test | other |
 | `TF_QWEN4_TG32_MULTIROW` | release, tool, test | other |
 | `TF_QWEN4_GEMV4_LANES` | release, tool, test | other |
+| `TF_QWEN4_GPU_STAGES` | release, tool, test | logs |
+| `TF_QWEN4_GPU_STAGES_ROWS` | release, tool, test | logs |
+| `TF_QWEN4_HEAD_REPEAT` | release, tool, test | other |
+| `TF_QWEN4_LAT` | release, tool, test | logs |
+| `TF_QWEN4_GPU_BW_PROBE` | release, tool, test | logs |
+| `TF_QWEN4_GPU_BW_STATE` | release, tool, test | logs |
 | `TF_X_DRAFT_GATHER` | release, tool, test | other |
 | `TF_QWEN_BYTEHINGE_EMBED` | release, tool, test | other |
 | `TF_QWEN_DECODE_W2` | release, tool, test | other |

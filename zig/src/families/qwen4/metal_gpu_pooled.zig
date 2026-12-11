@@ -1,6 +1,8 @@
 //! The pooled NVFP4 experts' encodes and the expert cache's GPU gates, for metal_gpu.zig's Gpu (as its methods).
 const std = @import("std");
 const warm = @import("gpu_warm.zig");
+const stages = @import("gpu_stages.zig");
+const lat = @import("expert_lat.zig");
 
 /// The host's copy of a tensor: submits and drains the queued work, then opens a new command buffer.
 pub fn read(g: anytype, t: anytype, out: []u8) !void {
@@ -28,6 +30,7 @@ pub fn gateSignal(g: anytype, reached: u64) !@TypeOf(g.gate.?) {
     warm.end(.idle);
     try s.submit();
     try s.begin();
+    stages.cut(.route);
     return ev;
 }
 /// Ends the command buffer after a layer's early expert pass (TF_QWEN4_EXPERT_SPLIT) and begins the next.
@@ -41,7 +44,9 @@ pub fn earlyCut(g: anytype, reached: u64) !void {
         (s.active orelse return error.MetalCommandMissing).signal(ev, reached);
     };
     try g.submit();
+    lat.early();
     try g.begin();
+    stages.cut(.early);
 }
 /// Where `layer`'s read-ahead prediction goes (`width` ids or logits, the same for every layer).
 pub fn aheadPicks(g: anytype, layer: usize, width: usize, rows: usize) !@TypeOf(g.*).ScratchTensor {
@@ -64,7 +69,9 @@ pub fn aheadCut(g: anytype, reached: u64, own: bool) !void {
     (s.active orelse return error.MetalCommandMissing).signal(ev, reached);
     if (!own) return;
     try g.submit();
+    lat.ahead();
     try g.begin();
+    stages.cut(.ahead);
 }
 /// See the command session's `sideBySide`.
 pub fn side(g: anytype, on: bool) void {
@@ -78,6 +85,7 @@ pub fn gateWait(g: anytype, resume_at: u64) !void {
         s.encoding = null;
     }
     (s.active orelse return error.MetalCommandMissing).waitFor(g.gate orelse return error.Qwen4GateMissing, resume_at);
+    stages.cut(.gate);
 }
 /// Submits and drains the queued work, then opens a new command buffer.
 pub fn sync(g: anytype) !void {

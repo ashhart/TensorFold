@@ -1,6 +1,7 @@
 //! NVFP4 routed experts the placement holds itself (device_weights.zig).
 const std = @import("std");
 const sys = @import("sys");
+const stages = @import("gpu_stages.zig");
 const ExpertGate = @import("expert_cache.zig").Gate;
 pub fn Pooled(comptime G: type) type {
     const B = G.Storage;
@@ -91,6 +92,7 @@ pub fn Pooled(comptime G: type) type {
             const n = rows * slots;
             const out = try Ops.take(o, rows, c.hidden);
             const mark = o.scratch.used;
+            stages.at(.router);
             const cached = comptime @TypeOf(pools.cache) != ?*anyopaque;
             // With the cache, the next layer's router also runs on this input: its picks are read ahead meanwhile.
             const next: ?Model.Routed = if (comptime cached) blk: {
@@ -128,6 +130,7 @@ pub fn Pooled(comptime G: type) type {
                 const ec = pools.cache.?;
                 if (!ec.pipelined(rows, topk)) break :pipe try routedDrained(o, layer, r, pools, x, picks, pick, weight, out, next != null);
                 const v = ec.nextTicket();
+                @import("expert_lat.zig").attach(o.gpu.backend.commands);
                 o.gpu.pipe = .{ .ctx = ec, .quiesce = struct {
                     fn wait(p: *anyopaque) anyerror!void {
                         return @as(@TypeOf(ec), @ptrCast(@alignCast(p))).quiesce();
@@ -150,9 +153,11 @@ pub fn Pooled(comptime G: type) type {
                 if (split) |late| {
                     // TF_QWEN4_EXPERT_SPLIT: the resident experts too, before the wait.
                     const t = try slotRows(o, n);
+                    stages.at(.early);
                     try slotPass(o, pools, null, x, pick, t, n, beside);
                     try o.gpu.earlyCut(v);
                     try o.gpu.gateWait(v + 1);
+                    stages.at(.late);
                     try slotPass(o, pools, late, x, pick, t, n, null);
                     try o.gpu.moeCombineShared(t.ys, weight, out, topk);
                 } else {
@@ -169,6 +174,7 @@ pub fn Pooled(comptime G: type) type {
         /// The read-ahead's prediction of layer + 1 (expert_ahead.zig) into `to`, then its event at `v`.
         fn aheadPass(o: *Ops, layer: usize, next: Model.Routed, to: Tensor, v: u64, own: bool) !void {
             if (comptime !@hasDecl(G, "aheadCut")) return;
+            stages.at(.ahead);
             try @import("expert_ahead.zig").encode(o, layer + 1, next, o.hidden.?, to);
             try o.gpu.aheadCut(v, own);
         }
@@ -221,6 +227,7 @@ pub fn Pooled(comptime G: type) type {
         }
         /// The shared expert into `out` (the combine adds the routed slots to it).
         fn sharedExpert(o: *Ops, shared: Model.Dense, x: Tensor, out: Tensor) !void {
+            stages.at(.shared);
             if (comptime fusing) if (fuses(o) and o.gpu.fusesGateUp(shared.gate, shared.up)) {
                 // gate, up and SwiGLU: one dispatch.
                 const sa = try Ops.take(o, x.rows, @intCast(shared.gate.params.n));
@@ -237,9 +244,11 @@ pub fn Pooled(comptime G: type) type {
         /// Pooled gate/up, SwiGLU, pooled down, then (after the shared expert, when given) the combine.
         fn pooledOnly(o: *Ops, pools: Model.Pools, x: Tensor, pick: Tensor, weight: Tensor, out: Tensor, n: usize, shared: ?Model.Dense) !void {
             const t = try slotRows(o, n);
+            stages.at(.late);
             const beside: ?Beside = if (shared) |sh| (if (sharedBeside(o, sh, n)) .{ .shared = sh, .out = out } else null) else null;
             try slotPass(o, pools, null, x, pick, t, n, beside);
             if (shared) |sh| if (beside == null) try sharedExpert(o, sh, x, out);
+            stages.at(.late);
             try o.gpu.moeCombineShared(t.ys, weight, out, o.model.c.top_k);
         }
         /// The routed slots' rows: each slot's gate and up projections, their activation and its down projection.

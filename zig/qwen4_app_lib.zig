@@ -532,6 +532,17 @@ pub export fn tf_qwen4_close(s: *Session) void {
     s.a.destroy(s);
 }
 
+/// The flash read speed the expert cache sees, with no GPU work and no model load (expert_flash_bench.zig).
+pub export fn tf_qwen4_flash_bench(dir: [*:0]const u8, stats: *Stats) c_int {
+    stats.* = .{};
+    var threaded: std.Io.Threaded = .init_single_threaded;
+    F.expert_flash_bench.run(split.allocator, threaded.io(), std.mem.span(dir)) catch |err| {
+        setError(stats, err);
+        return 1;
+    };
+    return 0;
+}
+
 /// The 4-bit decode GEMV on this GPU, with no model load (gemv4_bench.zig).
 pub export fn tf_qwen4_gemv_bench(stats: *Stats) c_int {
     stats.* = .{};

@@ -41,4 +41,6 @@ pub fn steps(b: *std.Build, draft_ids: *std.Build.Module) void {
     const check_root = b.createModule(.{ .root_source_file = b.path("zig/qwen4_app_check.zig"), .target = b.graph.host, .optimize = .fast, .link_libc = true, .imports = &.{.{ .name = "app", .module = app }} });
     const exe = b.addExecutable(.{ .name = "qwen4-app-check", .root_module = check_root });
     b.step("qwen4-app-check", "the app library's entries (tf_qwen4_greedy, the chat session) as a macOS check tool into zig-out/bin").dependOn(&b.addInstallArtifact(exe, .{}).step);
+    const dump = b.addExecutable(.{ .name = "qwen4-node-dump", .root_module = engine(b, b.graph.host, .fast, draft_ids, "zig/qwen4_node_dump.zig", false) });
+    b.step("qwen4-node-dump", "Diagnostic: the Metal engine's storage nodes for chosen positions as manifest.json + NNNN.bin (the CPU node dump's format)").dependOn(&b.addInstallArtifact(dump, .{}).step);
 }

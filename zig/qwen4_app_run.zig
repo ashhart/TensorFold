@@ -119,6 +119,8 @@ pub fn run(dir: []const u8, prompt: []const u32, out: []u32, context: usize, sta
     var token = argmax(logits[0..vocab]);
     stats.prefill_seconds = now() - t1;
     const t2 = now();
+    const gpu0 = commands.gpu_seconds;
+    defer std.debug.print("QWEN4_DECODE_GPU_S {d:.3}\n", .{commands.gpu_seconds - gpu0});
     // A quality comparison's two files.
     var forced: []u32 = &.{};
     if (try env.forcedIds()) |path| {

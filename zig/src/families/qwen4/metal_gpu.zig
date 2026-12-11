@@ -4,10 +4,6 @@ const sys = @import("sys");
 const cfg = @import("config.zig");
 const core = @import("core");
 const warm = @import("gpu_warm.zig");
-/// TF_QWEN4_RESIDENT_Q4=1: the resident matrices are 4-bit codes (device_weights.zig residentBits).
-fn residentFour() bool {
-    return (sys.environment.read(bool, "TF_QWEN4_RESIDENT_Q4", false) catch false);
-}
 pub fn Gpu(comptime M: type) type {
     const B = @import("metal_storage.zig").Backend(M);
     const Model = @import("model.zig").Model(B);
@@ -38,8 +34,9 @@ pub fn Gpu(comptime M: type) type {
     const Fused = @import("metal_fused.zig").Kernels(M);
     const tg32 = @import("metal_tg32.zig");
     const Tg32 = tg32.Kernels(M);
-    // The expert cache's GPU events; a backend without them (the host tests' mocks) has no gate.
-    const Event = if (@hasDecl(M, "SharedEvent")) M.SharedEvent else void;
+    const Event = if (@hasDecl(M, "SharedEvent")) M.SharedEvent else void; // void on the host tests' mocks: no gate
+    const staged = @hasDecl(M, "counters") and @hasDecl(M, "CommandSession");
+    const Stages = if (staged) @import("gpu_stages.zig").Metal(M) else void;
     return struct {
         const Self = @This();
         pub const Metal = M;
@@ -92,8 +89,7 @@ pub fn Gpu(comptime M: type) type {
         fused: ?Fused = null,
         /// The projections on threadgroups of one simdgroup (metal_tg32.zig), loaded and used with TF_QWEN4_TG32.
         narrow: ?Tg32 = null,
-        /// The expert cache's host gate (pipelined demand).
-        gate: ?Event = null,
+        gate: ?Event = null, // the expert cache's host gate (pipelined demand)
         /// The expert cache's pipe once it has a demand posted: submit and discard wait for it.
         pipe: ?struct { ctx: *anyopaque, quiesce: *const fn (*anyopaque) anyerror!void } = null,
         /// Set by the command buffer of each early expert pass at its end (TF_QWEN4_EXPERT_SPLIT with a filler).
@@ -110,7 +106,8 @@ pub fn Gpu(comptime M: type) type {
             return true;
         }
         pub fn load(a: std.mem.Allocator, b: *B, c: *const cfg.Config, p: *cfg.Problem, rounding: core.hc_pointwise.Rounding) !Self {
-            _ = b.commands orelse return error.Qwen4CommandSessionMissing;
+            const session = b.commands orelse return error.Qwen4CommandSessionMissing;
+            if (comptime staged) if (@TypeOf(session) == *M.CommandSession) Stages.init(session, b.device);
             const g = try @import("native_admission.zig").check(c, .metal, p);
             var out: Self = .{ .backend = b, .c = c, .rounding = rounding };
             errdefer out.drop();
@@ -128,6 +125,7 @@ pub fn Gpu(comptime M: type) type {
                     out.pre_normed_rows = pn_rows;
                 } else |_| {}
             };
+            if (comptime staged) @import("gpu_bw_probe.zig").run(M, b.device);
             const activation_text = try Activation.source(a, body, hc_body, @embedFile("../../../kernels/metal/core/hc_activation.metal"), false);
             defer a.free(activation_text);
             out.activation = try Activation.Kernels.load(b.device, activation_text, false);
@@ -137,7 +135,7 @@ pub fn Gpu(comptime M: type) type {
             out.hc = try Hc.load(a, b.device, .{ .hidden = c.hidden, .streams = c.streams });
             if (@import("metal_fused.zig").enabled()) out.fused = try Fused.load(a, b.device, c.hidden, c.streams);
             // TF_QWEN4_RESIDENT_Q4 with TF_QWEN4_FUSED_Q4: the fused kernels over 4-bit codes too.
-            if (out.fused) |*f| if (@import("metal_fused.zig").fourEnabled() and residentFour()) try f.loadFour(a);
+            if (out.fused) |*f| if (@import("metal_fused.zig").fourEnabled() and (sys.environment.read(bool, "TF_QWEN4_RESIDENT_Q4", false) catch false)) try f.loadFour(a);
             var linear = false;
             var has_indexed = false;
             for (c.kinds[0..c.layers]) |layer_kind| {
@@ -164,7 +162,8 @@ pub fn Gpu(comptime M: type) type {
                 // TF_QWEN4_EXPERT_Q2 with the expert cache: its slots' 2-bit codes have kernels of their own
                 if (out.nvfp4) |*k| if (@import("expert_env.zig").q2() and ((@import("expert_cache.zig").budget() catch null) != null)) try k.loadQ2(a);
             }
-            if (tg32.bits() != 0) out.narrow = try Tg32.load(a, b.device);
+            if (tg32.bits() != 0) out.narrow = try Tg32.load(a, b.device) else if ((sys.environment.path("TF_QWEN4_GPU_BW_STATE", sys.environment.rawText("TF_QWEN4_GPU_BW_STATE")) catch null) != null) out.narrow = Tg32.load(a, b.device) catch null;
+            if (comptime staged) @import("gpu_bw_state.zig").run(M, b.device, out.projection.?.mlx8_wide, if (out.narrow) |k| k.mlx8 else null, if (out.nvfp4) |*k| k else null);
             return out;
         }
         pub fn loadExperts(g: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: usize, p: *cfg.Problem) !void {
@@ -252,6 +251,7 @@ pub fn Gpu(comptime M: type) type {
                 }
             }
             if (g.pre_normed) |b| g.backend.release(b);
+            if (comptime staged) Stages.deinit();
             inline for (.{ "narrow", "fused", "nvfp4", "moe" }) |field| if (@field(g, field)) |*k| k.deinit();
             if (g.rope) |b| g.backend.release(b);
             if (g.ahead) |a| {

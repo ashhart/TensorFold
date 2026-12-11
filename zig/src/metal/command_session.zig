@@ -36,8 +36,17 @@ pub fn Session(comptime M: type) type {
         next_seq: u64 = 0,
         label: []const u8 = "metal-queue",
 
+        /// GPU execution seconds of every retired command buffer (diagnostics).
+        gpu_seconds: f64 = 0,
+        /// Diagnostics: told of each commit (true) and of each retired buffer's GPU and kernel start and end (false).
+        watch: ?*const fn (commit: bool, times: [4]f64) void = null,
+        /// Diagnostics (a GPU time split by stage).
+        stage: ?struct { open: *const fn (cb: M.CommandBuffer, was: ?M.ComputeEncoder, side: bool) M.ComputeEncoder, drained: *const fn (commits: u64, blits: u64) void } = null,
         /// The dispatches encoded while this is set share one concurrent pass.
         side: bool = false,
+        /// Command buffers committed and blit passes encoded (diagnostics).
+        commits: u64 = 0,
+        blits: u64 = 0,
         pub fn init(a: std.mem.Allocator, queue: M.Queue) Self {
             return .{ .a = a, .queue = queue };
         }
@@ -96,7 +105,7 @@ pub fn Session(comptime M: type) type {
             try s.ensureHealthy();
             const cb = s.active orelse return error.MetalCommandMissing;
             try s.checkEpoch(s.active_epoch);
-            if (s.encoding == null) s.encoding = cb.compute(if (s.side) .concurrent else .serial);
+            if (s.stage) |h| s.encoding = h.open(cb, s.encoding, s.side) else if (s.encoding == null) s.encoding = cb.compute(if (s.side) .concurrent else .serial);
             return s.encoding.?;
         }
 
@@ -134,6 +143,8 @@ pub fn Session(comptime M: type) type {
             try s.pending.ensureUnusedCapacity(s.a, 1);
             s.pending.appendAssumeCapacity(.{ .cb = cb, .epoch = s.active_epoch });
             cb.commit();
+            s.commits += 1;
+            if (s.watch) |w| w(true, @splat(0));
             s.active = null;
             s.pool.?.pop();
             s.pool = null;
@@ -172,6 +183,7 @@ pub fn Session(comptime M: type) type {
             if (own) try s.begin();
             errdefer if (own) s.discard();
             s.endCompute();
+            s.blits += 1;
             const e = s.active.?.blit();
             e.copy(from, from_offset, to, to_offset, n);
             e.end();
@@ -190,6 +202,7 @@ pub fn Session(comptime M: type) type {
             if (own) try s.begin();
             errdefer if (own) s.discard();
             s.endCompute();
+            s.blits += 1;
             const e = s.active.?.blit();
             e.fill(b, offset, n, 0);
             e.end();
@@ -220,6 +233,11 @@ pub fn Session(comptime M: type) type {
                     }
                     bad = true;
                 }
+                s.gpu_seconds += entry.cb.gpuSeconds();
+                if (s.watch) |w| {
+                    const plain = entry.cb.m4 == null;
+                    w(false, .{ entry.cb.gpuStart(), entry.cb.gpuEnd(), if (plain) M.objc.msg(f64, entry.cb.id, "kernelStartTime", .{}) else 0, if (plain) M.objc.msg(f64, entry.cb.id, "kernelEndTime", .{}) else 0 });
+                }
                 entry.cb.release();
                 _ = s.pending.orderedRemove(0);
             }
@@ -243,6 +261,7 @@ pub fn Session(comptime M: type) type {
             if (s.active != null) return error.MetalCommandUnsubmitted;
             try s.retire(true);
             if (s.pending.items.len != 0) return error.MetalCommandIncomplete;
+            if (s.stage) |h| h.drained(s.commits, s.blits);
         }
 
         /// Drain faulted-epoch buffers, rebind residency to `new_queue`, bump epoch and clear sticky poison.

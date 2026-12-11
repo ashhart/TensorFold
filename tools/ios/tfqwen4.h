@@ -48,3 +48,5 @@ void tf_qwen4_close(TFQwen4Session *session);
 // 32-lane one, then a GEMV4 line per decode shape on stderr (each kernel's GPU time a dispatch, and variants with
 // constant weights or only the reads, to show where the time goes). Returns 0 on success.
 int tf_qwen4_gemv_bench(TFQwen4Stats *stats);
+// The expert cache's flash read speed, no GPU work: QWEN4_FLASH lines on stderr. Returns 0 on success.
+int tf_qwen4_flash_bench(const char *model_dir, TFQwen4Stats *stats);

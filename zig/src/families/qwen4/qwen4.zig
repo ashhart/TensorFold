@@ -1,5 +1,6 @@
 //! Dense Qwen4 checkpoint admission and the shared Flash Next layer graph.
 pub const app_env = @import("app_env.zig");
+pub const expert_flash_bench = @import("expert_flash_bench.zig");
 pub const config = @import("config.zig");
 pub const tfq_release = @import("tfq_release.zig");
 pub const quant = @import("quant.zig");

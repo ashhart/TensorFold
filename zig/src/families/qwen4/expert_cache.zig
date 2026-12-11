@@ -23,6 +23,7 @@ const trace = @import("expert_trace.zig");
 const ahead = @import("expert_forecast.zig");
 const warm = @import("gpu_warm.zig");
 const env = @import("expert_env.zig");
+const lat = @import("expert_lat.zig");
 const Trust = @import("expert_split.zig").Trust;
 /// Where each projection's codes and scales sit inside a slot (the same for every expert).
 pub const Layout = struct { w_off: [3]usize, w_len: [3]usize, s_off: [3]usize, s_len: [3]usize };
@@ -50,7 +51,6 @@ pub const Piece = source.Piece;
 pub const Split = source.Split;
 pub const Source = source.Source;
 pub const split_shift = source.split_shift;
-
 pub const catalog = @import("expert_catalog.zig").catalog;
 
 pub const Gate = @import("expert_gate.zig").Gate;
@@ -209,6 +209,7 @@ pub fn Cache(comptime B: type) type {
                 .extra_layer = if (extra != null) model_layers else null,
             };
             if (heat.len != 0) out.arena.clock.heat = .{ .of = heat, .per = keysPerLayer(experts), .groups = layers };
+            lat.init(model_layers);
             // fast mode: how many slots the same request gives at 4 bits, beside the 2-bit count
             var tail: [64]u8 = undefined;
             const q2_text = if (!q2) "" else std.fmt.bufPrint(&tail, " q2=1 slots_4bit={d} q2_file_keys={d}", .{ if (plan(p.requested, cat.strides, layers, experts, topk)) |four| four.slots else |_| 0, pre_keys }) catch "";
@@ -225,6 +226,8 @@ pub fn Cache(comptime B: type) type {
             }
             s.report("close");
             if (s.readers.times) |t| t.print();
+            lat.summary();
+            @import("gpu_stages.zig").summary();
             s.arena.deinit();
             s.readers.destroy();
             s.a.free(s.host_globals);
@@ -269,6 +272,8 @@ pub fn Cache(comptime B: type) type {
         pub fn demand(s: *Self, layer: usize, picks: []const u32, rows: usize, stride: usize, topk: usize) !void {
             if (rows * topk > s.keys.len or picks.len < rows * stride) return error.Qwen4ExpertCacheUnion;
             // the extra layer's demand comes between forwards: it is none of the latency log's
+            const logged = lat.on and layer != s.extra_layer; // the extra layer's demand comes between forwards
+            if (layer != s.extra_layer) lat.forward(rows);
             if (s.fail_layer == layer) return error.ShortRead;
             var n: usize = 0;
             const base = layer * keysPerLayer(s.experts);
@@ -287,6 +292,7 @@ pub fn Cache(comptime B: type) type {
             }
             const misses = s.arena.demand_misses;
             if (s.split) |*x| if (rows <= s.pair_rows) x.before(&s.arena.clock, s.keys[0..n]);
+            if (logged) lat.routed(layer, rows, s.arena.aheadState(s.keys[0..n]));
             try s.arena.demand(s.keys[0..n]);
             s.arena.clock.passed(base, keysPerLayer(s.experts));
             if (s.odds) |*o| o.settle(layer, s.keys[0..n]);
@@ -367,6 +373,7 @@ pub fn Cache(comptime B: type) type {
         /// Queues a demand for the pipe.
         pub fn post(s: *Self, job: Job) !void {
             const p = s.pipe orelse return error.Qwen4ExpertPipe;
+            lat.posted(job.layer, job.rows);
             _ = std.c.pthread_mutex_lock(&p.mu);
             defer _ = std.c.pthread_mutex_unlock(&p.mu);
             if (p.failure) |err| return err;
@@ -406,6 +413,7 @@ pub fn Cache(comptime B: type) type {
                 const err = if (failed) null else s.serve(job, p.ids);
                 // The GPU resumes whatever happened; a failure poisons the pipe and surfaces at the next post.
                 warm.end(.gate);
+                lat.pipe(.set, job.layer, job.rows);
                 job.gate.set(job.gate.ctx, job.reached + 1);
                 const err2 = if (failed or err != null or !job.predicted) err else s.forecastAfter(job, p.ids);
                 _ = std.c.pthread_mutex_lock(&p.mu);
@@ -416,7 +424,9 @@ pub fn Cache(comptime B: type) type {
 
         fn serve(s: *Self, job: Job, ids: []u32) ?anyerror {
             const t0 = now();
+            lat.pipe(.asked, job.layer, job.rows);
             if (!job.gate.reach(job.reached)) return error.Qwen4ExpertGateTimeout;
+            lat.ids(job.layer, job.rows, s.arena.demand_misses, s.arena.ns_join, s.arena.ns_read, @import("expert_gate.zig").blocked);
             warm.begin(.gate, if (s.splitOffset(job.rows) != null) job.reached else 0);
             s.ns_drain += now() - t0;
             const n = (if (job.predicted and job.told == null) 2 * job.rows else job.rows) * job.stride;
@@ -425,6 +435,7 @@ pub fn Cache(comptime B: type) type {
             @memcpy(ids[0..n], job.picks[0..n]);
             const t = now();
             s.demand(job.layer, ids[0 .. job.rows * job.stride], job.rows, job.stride, job.topk) catch |err| return err;
+            lat.demanded(job.layer, job.rows, s.arena.demand_misses, s.arena.ns_join, s.arena.ns_read);
             s.ns_demand += now() - t;
             return null;
         }
