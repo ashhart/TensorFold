@@ -10,6 +10,8 @@ pub const images = @import("images.zig");
 pub const draws = @import("draws.zig");
 pub const backend = @import("backend.zig");
 pub const native = @import("native.zig");
+pub const dflash2 = @import("dflash2.zig");
+pub const dflash2_ops = @import("dflash2_ops.zig");
 
 pub const Native = native.Native;
 pub const Pass = pass.Pass;
@@ -27,6 +29,8 @@ test {
     _ = draws;
     _ = backend;
     _ = native;
+    _ = dflash2;
+    _ = dflash2_ops;
     _ = @import("native_test.zig");
     _ = @import("put_test.zig");
     _ = @import("device_fail_test.zig");
