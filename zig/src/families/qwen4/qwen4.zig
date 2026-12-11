@@ -40,6 +40,7 @@ pub const cuda_safetensors_experts = @import("cuda_safetensors_experts.zig");
 pub const cuda_gpu = @import("cuda_gpu.zig");
 pub const exlr8_release = @import("exlr8_release.zig");
 pub const metal_dflash2_kernels = @import("metal_dflash2_kernels.zig");
+pub const dflash2_bits = @import("../../../tests/contract/qwen4_dflash2_bits.zig");
 pub const metal_dflash2_nax = @import("metal_dflash2_nax.zig");
 pub const cuda_dflash2_kernels = @import("cuda_dflash2_kernels.zig");
 pub const dflash2_serve = @import("dflash2_serve.zig");
