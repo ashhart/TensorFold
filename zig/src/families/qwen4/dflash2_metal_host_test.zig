@@ -96,8 +96,6 @@ test "Qwen4 DFlash2 Metal RoPE: both query/key head counts and absorb rows match
         p0.* = positions[i % positions.len];
         p1.* = @intCast(p0.*);
     }
-    var inv: [64]f32 = undefined;
-    for (&inv, 0..) |*v, i| v.* = hk.inverse(1e7, 128, i);
     for ([_]u32{ 8, 128 }) |rows| for ([_]u32{ 16, 2 }) |heads| {
         const width = heads * 128;
         const words = try a.alloc(u16, rows * width);
@@ -111,7 +109,9 @@ test "Qwen4 DFlash2 Metal RoPE: both query/key head counts and absorb rows match
         const y = try r.tensor(want, rows, width);
         try k.rope(x, pos[0..rows], heads, 128, 1e7, y);
         try r.b.read(y.buffer, 0, std.mem.sliceAsBytes(want));
-        tf_q4d2_metal_rope(words.ptr, pi[0..rows].ptr, &inv, rows, heads, 128, got.ptr);
+        const table = try hk.rope_table.build(a, pos[0..rows], 128, 1e7);
+        defer a.free(table);
+        tf_q4d2_metal_rope(words.ptr, pi[0..rows].ptr, table.ptr, rows, heads, 128, got.ptr);
         try t.expectEqualSlices(u16, want, got);
         try t.expectEqualSlices(u16, words[0..width], got[0..width]);
     };
