@@ -99,7 +99,7 @@ pub const Eng = struct {
         g.stream = try cuda.Stream.init(gpu.d, true);
         g.glue = try flash.Glue.load(gpu.d);
         const t0 = check.now(gpu.io);
-        g.e = try prompt.Engine.initRank(gpu.gpa, gpu.io, @constCast(gpu.d), &g.stream, dir, world, rank);
+        g.e = try prompt.Engine.initRank(gpu.gpa, gpu.io, @constCast(gpu.d), &g.stream, dir, world, rank, true);
         try flash.exl3.kv.setup(g.e, true); // the server's load hook: EXL3 scratch format, chunk and head rows
         if (g.ranks) |r| g.e.collective = &r.collective;
         const t1 = check.now(gpu.io);
