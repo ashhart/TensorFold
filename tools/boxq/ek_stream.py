@@ -3,6 +3,7 @@ import json
 import math
 import time
 import ek_prompts
+from ek_diagnostics import diagnostic
 
 
 def uint(value):
@@ -24,7 +25,7 @@ def read_stream(lines, clock=time.perf_counter):
                 break
             chunk = json.loads(data)
             if "error" in chunk:
-                raise ValueError(str(chunk["error"])[:200])
+                raise ValueError("server error")
             rid, model = chunk.get("id"), chunk.get("model")
             if not isinstance(rid, str) or not rid or not isinstance(model, str) or not model:
                 raise ValueError("missing stream identity")
@@ -81,8 +82,28 @@ def read_stream(lines, clock=time.perf_counter):
         if got["tensorfold"].get("token_sha256") != ek_prompts.digest(ids):
             raise ValueError("output hash disagrees")
     except Exception as exc:
-        got["error"] = f"{type(exc).__name__}: {exc}"[:240]
+        got["error"] = diagnostic(exc, "token stream")
     return got
+
+
+def speculative_counts(r):
+    spec = r.get("speculative")
+    if spec is None or spec == {}:
+        return {}
+    if not isinstance(spec, dict):
+        return None
+    keys = ("rounds", "drafted", "accepted")
+    if any(type(spec.get(k)) is not int or not 0 <= spec[k] <= 0xffffffffffffffff for k in keys):
+        return None
+    if spec["accepted"] > spec["drafted"] or (spec["accepted"] and not spec["rounds"]):
+        return None
+    return {k: spec[k] for k in keys}
+
+
+def drafted_probe(r):
+    drafted = r.get("draft") == "on" or r.get("label") in ("solo-draft", "batched-draft")
+    designated = r.get("role") in ("probe", "resumed") or (r.get("cell") == "gate" and r.get("stream") == 0)
+    return drafted and designated
 
 
 def _row_errors(r):
@@ -96,8 +117,14 @@ def _row_errors(r):
     if not uint(expected) or expected != len(ids):
         errors.append("requested completion length disagrees")
     if (r.get("stream_version") != 1 or type(r.get("stream_version")) is not int
-            or not isinstance(r.get("request_id"), str) or not r.get("request_id")):
+            or not isinstance(r.get("request_id"), str) or not r.get("request_id")
+            or not isinstance(r.get("model"), str) or not r.get("model", "").strip()):
         errors.append("missing stream identity/version")
+    spec = speculative_counts(r)
+    if spec is None:
+        errors.append("invalid speculative counters")
+    if drafted_probe(r) and not (spec or {}).get("accepted", 0):
+        errors.append("designated drafted probe has no accepted proposal")
     if (r.get("final_ids_match") is not True or r.get("final_token_ids") != ids
             or not all(uint(t) for t in r.get("final_token_ids", []))):
         errors.append("final ids disagree")

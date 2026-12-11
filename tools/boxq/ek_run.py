@@ -10,6 +10,7 @@ import subprocess
 import time
 import ek_prompts
 from ek_campaign import make_manifest
+from ek_diagnostics import ADMISSION, NativeLog, WIRE_MODEL, diagnostic
 
 HERE = Path(__file__).resolve().parent
 
@@ -22,6 +23,7 @@ class Children:
     def __init__(self):
         self.cancelled = 0
         self.owned = []
+        self.captures = {}
 
     def interrupt(self, signum, frame):
         self.cancelled = signal.SIGINT
@@ -30,6 +32,8 @@ class Children:
         self.cancelled = signal.SIGTERM
 
     def check(self):
+        for capture in self.captures.values():
+            capture.drain()
         if self.cancelled:
             raise Cancelled()
 
@@ -38,6 +42,11 @@ class Children:
         p = subprocess.Popen(argv, start_new_session=True, **kw)
         self.owned.append(p)
         self.check()
+        return p
+
+    def capture(self, argv, path, append=False, **kw):
+        p = self.start(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
+        self.captures[p] = NativeLog(p.stdout, path, append)
         return p
 
     def wait(self, p):
@@ -66,6 +75,9 @@ class Children:
             except ProcessLookupError:
                 pass
             p.wait()
+            capture = self.captures.pop(p, None)
+            if capture:
+                capture.drain(final=True)
             if p in self.owned:
                 self.owned.remove(p)
 
@@ -83,9 +95,7 @@ def save(out, manifest):
 
 
 def startup_status(text):
-    known = ("fixed --parallel exceeds the CUDA memory budget", "not enough memory for the requested parallelism",
-             "CUDA memory admission refused", "error: Qwen4PathDoesNotFit")
-    return "nofit" if any(message in text for message in known) else "startup_failed"
+    return "nofit" if any(message in text for message in ADMISSION) else "startup_failed"
 
 
 def run(a, children):
@@ -103,15 +113,16 @@ def run(a, children):
     expert_bytes = sum(p.stat().st_size for p in Path(a.model).glob("moe_L*.tffp6"))
     meta = dict(head=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=HERE, text=True).strip(),
                 binary_sha256=hashlib.sha256(Path(a.bin).read_bytes()).hexdigest(), expert_bytes=expert_bytes,
-                model=Path(a.model).name)
+                model=WIRE_MODEL)
     (out / "meta.json").write_text(json.dumps(meta, indent=1) + "\n")
-    with (out / "hardware.txt").open("w") as stream:
-        for args in (["nvidia-smi", "-L"], ["nvidia-smi", "--query-gpu=driver_version,memory.total", "--format=csv,noheader"]):
-            children.command(args, stdout=stream, stderr=subprocess.STDOUT)
+    for args in (["nvidia-smi", "-L"], ["nvidia-smi", "--query-gpu=driver_version,memory.total", "--format=csv,noheader"]):
+        hardware = children.capture(args, out / "hardware.txt", append=True)
+        children.wait(hardware)
+        children.stop([hardware])
     def server_start(server):
         name, par, ctx, drafter = (server[k] for k in ("name", "parallel", "context", "requested_drafter"))
         log = out / f"{name}.log"
-        args = [a.bin, "serve", a.model, "--name", "ek", "--host", "127.0.0.1", "--port", a.port,
+        args = [a.bin, "serve", a.model, "--name", WIRE_MODEL, "--host", "127.0.0.1", "--port", a.port,
                 "--context", str(ctx), "--no-update-check", "--prompt-cache-gib", "2" if any(c["server"] == name and c["mode"] == "gate" for c in plan["cells"]) else "0"]
         if par != "auto":
             args += ["--parallel", str(par)]
@@ -121,8 +132,7 @@ def run(a, children):
         for entry in server.get("env", []):
             k, v = entry.split("=", 1)
             env[k] = str((expert_bytes + (7 << 30) - 1) >> 30) if v == "auto" else v
-        with log.open("w") as stream:
-            p = children.start(args, stdout=stream, stderr=subprocess.STDOUT, env=env)
+        p = children.capture(args, log, env=env)
         sampler = children.start(["python3", "-B", str(HERE / "ek_sample.py"), str(p.pid), str(out / f"{name}.gpu.csv")])
         server["status"] = "starting"
         save(out, plan)
@@ -142,6 +152,7 @@ def run(a, children):
                 status = "ready"
                 break
             time.sleep(.1)
+        children.check()
         server.update(status=status, startup_bytes=log.stat().st_size)
         with (out / "servers.tsv").open("a") as stream:
             stream.write(f"{name}\t{status}\t{server.get('exit_code')}\n")
@@ -208,7 +219,7 @@ def run(a, children):
         save(out, plan)
         return 128 + children.cancelled
     except Exception as exc:
-        plan.update(status="failed", error=f"{type(exc).__name__}: {exc}")
+        plan.update(status="failed", error=diagnostic(exc, "campaign inputs"))
         (out / "summary.json").write_text(json.dumps(dict(status="incomplete", gate_passed=False, reason=plan["error"])) + "\n")
         save(out, plan)
         print(plan["error"])
@@ -235,7 +246,7 @@ def main():
     except Cancelled:
         return 128 + children.cancelled
     except (ValueError, OSError) as exc:
-        print(str(exc))
+        print(diagnostic(exc, "campaign inputs"))
         return 1
     finally:
         children.stop()

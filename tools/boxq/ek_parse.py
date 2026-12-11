@@ -3,8 +3,9 @@ import argparse
 import json
 import math
 import re
-from ek_stream import row_errors
+from ek_stream import row_errors, speculative_counts
 from ek_campaign import coverage, peer_evidence
+from ek_diagnostics import WIRE_MODEL
 from pathlib import Path
 
 PROFILE = re.compile(r"\[round-profile\] n=(\d+) rows=(\d+) offers=(\d+) kept=(\d+) held=([\d.]+) fwd=([\d.]+) "
@@ -48,7 +49,7 @@ def summarise_cell(rows: list[dict]) -> dict:
     stats = [stream_stats(r) for r in rows]
     ok = [i for i, (s, r) in enumerate(zip(stats, rows)) if not row_errors(r) and s["decode_tps"]]
     gaps = [g for s in stats for g in s["gaps_ms"]]
-    spec = [r.get("speculative") or {} for r in rows]
+    spec = [speculative_counts(r) or {} for r in rows]
     rounds = sum(x.get("rounds") or 0 for x in spec)
     accepted = sum(x.get("accepted") or 0 for x in spec)
     out = {"streams": len(rows), "failed": sum(1 for r in rows if r.get("error") or not r.get("done")),
@@ -130,7 +131,7 @@ def gate(rows: list[dict], reference: list[dict] | None = None) -> list[dict]:
             out.append(dict(check=what, left=(left or {}).get("label"), right=(right or {}).get("label"),
                             prompt=present["prompt"], sampler=present.get("sampler"), status="missing", first_difference=None))
             return
-        bad = [x for x in (left, right) if row_errors(x)]
+        bad = [x for x in (left, right) if row_errors(x) or x.get("model") != WIRE_MODEL]
         diff = first_difference(ids_left, ids_right)
         out.append({"check": what, "left": left["label"], "right": right["label"], "prompt": left["prompt"],
                     "sampler": left.get("sampler"), "status": "error" if bad or (what != "resumed == fresh" and left.get("prompt_sha256") != right.get("prompt_sha256")) else "equal" if diff is None else "differs",
@@ -254,6 +255,8 @@ def _summarise(run: Path, reference: list[dict] | None, expert_bytes: int | None
         reference_cells = {}
         for r in reference:
             coverage_errors.extend("reference: " + e for e in row_errors(r))
+            if r.get("model") != WIRE_MODEL:
+                coverage_errors.append("reference: missing or changed model")
             reference_cells.setdefault(r.get("cell_id") or cell_key(r), []).append(r)
         for rs in reference_cells.values():
             coverage_errors.extend("reference: " + e for e in peer_evidence(rs)[0])

@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ek_prompts  # noqa: E402
 from ek_stream import read_stream, row_errors
 from ek_campaign import peer_evidence
+from ek_diagnostics import WIRE_MODEL, diagnostic
 
 SEED = 1210
 SAMPLERS = {"greedy": {"temperature": 0.0}, "seeded": {"temperature": 0.7, "top_p": 0.95, "top_k": 20}}
@@ -40,11 +41,13 @@ def request(base: str, payload: dict, gate: threading.Barrier | None = None, tim
         sent = time.perf_counter()
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             got = read_stream(resp)
+        if got.get("model") != WIRE_MODEL or payload["model"] != WIRE_MODEL:
+            got.update(model=None, error="changed configured wire model")
     except Exception as exc:  # noqa: BLE001 - a failed request is a reported row
         if gate is not None:
             gate.abort()
         got = {"batches": [], "usage": {}, "tensorfold": {}, "speculative": {}, "top_logprobs": [],
-               "text": "", "error": type(exc).__name__, "done": False}
+               "text": "", "error": diagnostic(exc, "completion request"), "done": False}
     got["sent"] = sent
     got["finished"] = time.perf_counter()
     got["expected_tokens"] = payload["max_tokens"]
@@ -160,7 +163,7 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("mode", choices=("pin", "batch", "admit", "gate"))
     p.add_argument("--base", required=True)
-    p.add_argument("--model", default="ek")
+    p.add_argument("--model", default=WIRE_MODEL, choices=(WIRE_MODEL,))
     p.add_argument("--prompts")
     p.add_argument("--contexts", default="4096,32768,65536,131072")
     p.add_argument("--generate", type=int, default=256)
