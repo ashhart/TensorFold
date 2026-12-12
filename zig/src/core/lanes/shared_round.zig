@@ -133,6 +133,7 @@ pub fn close(e: *Engine, round: *const Open, comptime independent: bool, comptim
             var n: usize = 0;
             for (heads.items, budgets) |i, d| if (d == 0) {
                 const s = plans[i].stream;
+                s.held_levels = 0; // as a lone request's: no head levels drafted for its next window
                 requests[n] = .{ .stream = s, .follow = outcomes[i].follow, .rows = outcomes[i].path, .start = plans[i].position, .position = s.cache_len + 1, .depth = 0 };
                 n += 1;
             };
