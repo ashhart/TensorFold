@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fitq: support mixed-code Inkling core groups in fitq_multi (#7633). Thanks to @shanedertrain.
+
 - Batch Qwen4 CUDA EXL3 routed experts after top-k selection (#7520). Thanks to @aakaash9.
 
 - inkling2 cuda: one conv launch a site over every decoding stream, same bits (#7647). Thanks to @jschmied.
