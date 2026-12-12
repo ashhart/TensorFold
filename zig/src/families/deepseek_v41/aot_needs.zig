@@ -165,8 +165,7 @@ pub const Served = struct {
     slot_drafts: bool,
     group: u32,
     graphs: graphs.Settings,
-    /// TF_DSV41_PREFILL=replay: the decoder pass's programs too
-    replay: bool = false,
+    mode: @import("serve_knobs.zig").PrefillMode = .full, // TF_DSV41_PREFILL: replay's decoder pass programs too, or the cone's
     /// TF_DSV41_PIECE_RUNS / TF_DSV41_REPLAY_RUNS (several slots, replay): the multi-segment runs' programs too
     runs: bool = false,
     replay_runs: bool = false,
@@ -197,6 +196,7 @@ pub const Served = struct {
         if (try knobs.indexBudget(&knobs.env)) |b| o.index_budget = b;
         // TF_DSV41_MHC_PFDEC: its norm is `_finish_k` without COEF at the windows it covers
         o.mhc_pf_rows = try knobs.mhcPfRows(&knobs.env);
+        if (try knobs.prefillMode(&knobs.env) == .cone) o.stash_rows = try @import("cone.zig").ring(&.{}); // as serve_knobs_apply
         const drafts = try envOn("TF_DSV41_DRAFTS", true);
         o.taps = drafts;
         o.pool = try poolFromEnv(o.limit, o.world);
@@ -211,7 +211,7 @@ pub const Served = struct {
             .slot_drafts = drafts and slots > 1 and (try rows_mod.enabled()),
             .group = try rows_mod.groupFromEnv((Config{}).dspark_block),
             .graphs = try graphs.Settings.fromEnvOr(true),
-            .replay = try knobs.prefillMode(&knobs.env) == .replay,
+            .mode = try knobs.prefillMode(&knobs.env),
             .runs = slots > 1 and try envOn("TF_DSV41_PIECE_RUNS", false) and try knobs.prefillMode(&knobs.env) == .replay,
             .replay_runs = slots > 1 and try envOn("TF_DSV41_REPLAY_RUNS", false) and try knobs.prefillMode(&knobs.env) == .replay,
             .images = try @import("sys").environment.read(u64, "TF_DSV41_IMAGES", 0) == 1,
@@ -452,6 +452,14 @@ fn prompts(gpa: std.mem.Allocator, a: std.mem.Allocator, n: *Needs, cfg: *const 
     }
     for (starts.items) |s0| {
         try @import("aot_sweep.zig").sweepPrefill(n, cfg, w, sv.o, layers, s0, @min(P, sv.o.limit - s0));
+        if (sv.mode == .cone) { // a cone pass: rows of a segment, layers 20 on
+            var rows: i64 = 1;
+            while (rows <= P and s0 + rows <= sv.o.limit) : (rows += 1) {
+                var pa = std.heap.ArenaAllocator.init(gpa);
+                defer pa.deinit();
+                _ = try n.program(try block_prefill.emitCone(pa.allocator(), cfg, w, sv.o, layers[try ced.decoderStart(cfg)..], rows, s0, s0));
+            }
+        }
         try log.print("aot-needs: prefill from {d}, {d} programs, {d} variants\n", .{ s0, n.programs, n.keys.count() });
         try log.flush();
     }
@@ -480,7 +488,7 @@ fn prompts(gpa: std.mem.Allocator, a: std.mem.Allocator, n: *Needs, cfg: *const 
     }
     if (sv.images) try images(gpa, n, cfg, w, sv, layers, starts.items, log);
     // CED replay's decoder pass: n > 128 replays 127 rows ending at n - 1 (the scan), shorter ones n - 1 rows from 0
-    if (sv.replay) {
+    if (sv.mode == .replay) {
         const dec = layers[try ced.decoderStart(cfg)..];
         const c: Ctx = .{ .cfg = cfg, .w = w, .o = sv.o, .layers = dec, .rows = ced.keep };
         try scan(n, .{ .ctx = &c, .emit = decoderAt }, ced.keep, sv.o.limit - 1);
@@ -522,7 +530,7 @@ fn images(gpa: std.mem.Allocator, n: *Needs, cfg: *const Config, w: *const block
     for (starts) |s0| {
         try @import("aot_sweep.zig").sweepPrefill(n, cfg, w, o, layers, s0, @min(P, sv.o.limit - s0));
     }
-    if (sv.replay) {
+    if (sv.mode == .replay) {
         const dec = layers[try ced.decoderStart(cfg)..];
         var m: i64 = 1;
         while (m <= ced.keep) : (m += 1) {
