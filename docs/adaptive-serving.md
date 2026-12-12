@@ -1,14 +1,15 @@
 # Replaying adaptive serving experiments
 
-These three native controls default to off. Start with one change per experiment.
+These two implemented native controls default to off. Start with one change per experiment.
 
 | Environment setting | What changes | Where to look |
 | --- | --- | --- |
 | `TF_EDIT_CACHE=1` | A previous change inside a long final user message can move its optional checkpoint earlier. The new position must already be a valid prefill boundary. | Compare cached tokens and time to first token on the third edit. |
 | `TF_SUFFIX_VOTE=1` | When a suffix falls short of the normal admission length, try 2 to 8 tokens supported by at least three and at least 75% of up to 16 recent matches. The target verifies every proposal. | Inspect the pattern task, prose and code for changes in acceptance, rounds and throughput. |
-| `TF_ADAPTIVE_DEPTH=1` | Each stream scores short and long running estimates of draft acceptance by depth. The scheduler gives more weight to the short estimate when it predicts better, then prices widths using the existing cost model. | Use a model with a multi-token draft head and compare verified rounds and decode rate. |
 
-The cache still checks the full prefix and state identity on restore. Editing needs a final user message of at least 8,192 tokens and enough cache space. Voting applies to the shared lane host's suffix lookup. The depth control needs a lane path that schedules head drafts. A switch can have no effect on a particular model or request.
+The cache still checks the full prefix and state identity on restore. Editing needs a final user message of at least 8,192 tokens and enough cache space. Voting applies to the shared lane host's suffix lookup. A switch can have no effect on a particular model or request.
+
+This export provides reply telemetry, offline paired-capture verification and bounded request-local replay through `draft_token_ids`. Replay proposes earlier answer IDs for ordinary target verification and falls back when a match is absent, ambiguous or exhausted. It is not a global predictor or auto-tuner. Adaptive depth is future work and unsupported here; its reserved telemetry fields remain false and zero.
 
 ## Check without a model
 
@@ -31,7 +32,7 @@ Run the control, candidate, candidate and control in that order. Restart the ser
 In the server shell set `TF_BINARY` to the native executable and `MODEL_DIR` to the pinned checkpoint. For the cache experiment set `EDIT=0` on A1 and A2 and `EDIT=1` on B1 and B2. Start the following command under the machine's usual resource manager.
 
 ```sh
-TF_EDIT_CACHE="$EDIT" TF_SUFFIX_VOTE=0 TF_ADAPTIVE_DEPTH=0 \
+TF_EDIT_CACHE="$EDIT" TF_SUFFIX_VOTE=0 \
   "$TF_BINARY" serve "$MODEL_DIR" --name local-model --host 127.0.0.1 --port 8080 \
   --parallel 2 --context 32768 --prompt-cache-gib 8
 ```
@@ -71,7 +72,7 @@ Each repetition has seven serial controls with drafting disabled, seven correspo
 
 Comparison requires the same rendered token IDs, inputs, output token and content digests, lengths and finish reasons across matching requests. It rejects missing evidence, unexpected cache hits, overlapping captures, nonoverlapping concurrent decodes and captures without an accepted draft. Cache candidates must reuse at least 2,048 tokens on each third revision. Reuse alone cannot establish an improvement over the control.
 
-A vote experiment needs a verified vote in each candidate capture. The comparison shows how many voted tokens the target checked and kept. A depth experiment needs at least one acceptance estimate influenced by the faster predictor. The `adjusted_estimates` field counts those updates. A changed estimate need not change the scheduled width. Inactive candidates fail the check and retain their raw receipts.
+A vote experiment needs a verified vote in each candidate capture. The comparison shows how many voted tokens the target checked and kept. Inactive candidates fail the check and retain their raw receipts. This recipe does not enable an adaptive-depth experiment.
 
 The client times first output from request submission. Decode rate divides generated tokens after the first by seconds from first to last output. Pair throughput divides both replies' total tokens by elapsed time from the earliest submission through the last completed response. The two pair rows share that rate. The comparator recalculates these rates from the saved clocks.
 
