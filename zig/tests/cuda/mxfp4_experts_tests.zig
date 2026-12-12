@@ -1,4 +1,4 @@
-//! Grouped MXFP4 experts' downs: bf16 experts' bytes on the host-decoded weights, in each form, and float64 bounds.
+//! Grouped MXFP4 experts: the downs' bf16 experts' bytes and float64 bounds in each form; the prompt up's decode bytes.
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");
@@ -10,8 +10,6 @@ const Bf16 = ex_.Bf16Experts;
 const Mx = ex_.Mxfp4Experts;
 
 const E = 6; // experts
-const D = 256; // outputs
-const W = 96; // inputs: three 32-value scale groups
 const K = 3; // picks a row
 
 fn bf(x: f32) u16 {
@@ -31,7 +29,14 @@ fn decoded(code: u4, s: u8) u16 {
     return @intCast((b >> 16) | (if (code & 8 != 0) @as(u32, 0x8000) else 0));
 }
 
+/// Downs from 96 inputs take the prompt's plain reads, the up from 256 its two shared stages; 384 refills the first.
 pub fn experts(gpu: Gpu) !void {
+    try case(gpu, 256, 96, 37); // 37 rows: three 16-pair decode items for the busiest expert and a partial prompt tile
+    try case(gpu, 384, 384, 150); // 150: a full prompt tile and a partial one
+}
+
+/// D outputs from W inputs (the up's W from D) on `rows` rows of K pairs.
+fn case(gpu: Gpu, comptime D: usize, comptime W: usize, comptime rows: usize) !void {
     const a = gpu.gpa;
     var rng = std.Random.DefaultPrng.init(0x3f4);
     const r = rng.random();
@@ -75,8 +80,6 @@ pub fn experts(gpu: Gpu) !void {
     const gm: ex_.Grouped = .{ .mxfp4 = &mx };
     const gb: ex_.Grouped = .{ .bf16 = &kx };
 
-    // 37 rows of K pairs: three 16-pair decode items for the busiest expert and a partial prompt tile
-    const rows = 37;
     const pairs = rows * K;
     const x = try a.alloc(u16, pairs * W);
     defer a.free(x);
@@ -101,9 +104,9 @@ pub fn experts(gpu: Gpu) !void {
     var whole: ?[2][]u8 = null;
     defer if (whole) |w| for (w) |b| a.free(b);
     for ([_]bool{ false, true }) |prompt| {
-        const got = try downs(gpu, router, gm, s, lm, dx.ptr, picks, pairs, prompt);
+        const got = try calls(gpu, router, gm, s, lm, .{ .x = dx.ptr, .stride = W }, picks, pairs, prompt, &.{ .down_f32, .down_bf16 });
         defer for (got) |b| a.free(b);
-        const want = try downs(gpu, router, gb, s, lb, dx.ptr, picks, pairs, prompt);
+        const want = try calls(gpu, router, gb, s, lb, .{ .x = dx.ptr, .stride = W }, picks, pairs, prompt, &.{ .down_f32, .down_bf16 });
         defer for (want) |b| a.free(b);
         const form = if (prompt) "prompt" else "decode";
         try check.sameBytes(if (prompt) "prompt fp32 down against bf16 experts" else "fp32 down against bf16 experts", got[0], want[0]);
@@ -131,16 +134,41 @@ pub fn experts(gpu: Gpu) !void {
     }
     // each row alone gives the bytes it gave beside the others
     for ([_]usize{ 0, 17, rows - 1 }) |row| {
-        const got = try downs(gpu, router, gm, s, lm, dx.ptr + row * K * W * 2, picks[row * K ..][0..K], K, false);
+        const got = try calls(gpu, router, gm, s, lm, .{ .x = dx.ptr + row * K * W * 2, .stride = W }, picks[row * K ..][0..K], K, false, &.{ .down_f32, .down_bf16 });
         defer for (got) |b| a.free(b);
         try check.sameBytes("row fp32 down", got[0], whole.?[0][row * K * D * 4 ..][0 .. K * D * 4]);
         try check.sameBytes("row bf16 down", got[1], whole.?[1][row * K * D * 2 ..][0 .. K * D * 2]);
     }
-    check.pass("mxfp4 experts: a row alone, beside 36 others and in the prompt form gives the same bytes", .{});
+    check.pass("mxfp4 experts: a row alone, beside {d} others and in the prompt form gives the same bytes", .{rows - 1});
+
+    // SiTU's up at ERNIE 5.5's betas (4 and 25) on token rows: the prompt form gives the decode form's bytes
+    const ucodes = try a.alloc(u8, Mx.codeBytes(2 * E, W, D)); // [E][2][W][D/2]: gate, then up
+    defer a.free(ucodes);
+    const uscales = try a.alloc(u8, Mx.scaleBytes(2 * E, W, D));
+    defer a.free(uscales);
+    for (ucodes) |*c| c.* = r.int(u8);
+    for (uscales) |*v| v.* = 118 + r.uintLessThan(u8, 7);
+    const tokens = try a.alloc(u16, rows * D);
+    defer a.free(tokens);
+    for (tokens) |*v| v.* = bf(r.float(f32) * 2 - 1);
+    var ducodes = try cuda.DeviceBuffer.fromHost(gpu.d, ucodes);
+    defer ducodes.free();
+    var duscales = try cuda.DeviceBuffer.fromHost(gpu.d, uscales);
+    defer duscales.free();
+    var dtokens = try cuda.DeviceBuffer.fromHost(gpu.d, std.mem.sliceAsBytes(tokens));
+    defer dtokens.free();
+    const lu: ex_.Layer = .{ .format = .mxfp4, .up = ducodes.ptr, .up_scale = duscales.ptr, .down = 0, .width = W, .dims = D, .experts = E, .situ = .{ 4, 25 } };
+    const ud = try calls(gpu, router, gm, s, lu, .{ .x = dtokens.ptr, .stride = D, .slots = K }, picks, pairs, false, &.{.up});
+    defer a.free(ud[0]);
+    const up = try calls(gpu, router, gm, s, lu, .{ .x = dtokens.ptr, .stride = D, .slots = K }, picks, pairs, true, &.{.up});
+    defer a.free(up[0]);
+    for (std.mem.bytesAsSlice(u16, ud[0])) |h| try check.expect(h != 0xffff, "mxfp4 experts: the up left a pair's value unwritten", .{});
+    try check.sameBytes("prompt up against decode", up[0], ud[0]);
+    check.pass("mxfp4 experts: SiTU's up over {d} pairs from {d} inputs gives its decode bytes in the prompt form", .{ pairs, D });
 }
 
-/// Plan and both downs over `pairs` pair rows; returns fp32 y and bf16 y.
-fn downs(gpu: Gpu, router: grouped.Router, g: ex_.Grouped, s: cuda.Stream, l: ex_.Layer, x: u64, picks: []const i32, pairs: usize, prompt: bool) ![2][]u8 {
+/// Plan and each of `epis` over `pairs` pair rows; returns each output's bytes (an up's bf16, a down's fp32 or bf16).
+fn calls(gpu: Gpu, router: grouped.Router, g: ex_.Grouped, s: cuda.Stream, l: ex_.Layer, in: ex_.Rows, picks: []const i32, pairs: usize, prompt: bool, comptime epis: []const ex_.Epi) ![epis.len][]u8 {
     const tile: usize = if (prompt) ex_.promptTile(l.format) else 16;
     var dpicks = try cuda.DeviceBuffer.fromHost(gpu.d, std.mem.sliceAsBytes(picks));
     defer dpicks.free();
@@ -156,18 +184,18 @@ fn downs(gpu: Gpu, router: grouped.Router, g: ex_.Grouped, s: cuda.Stream, l: ex
     }
     const plan: grouped.Plan = .{ .members = bufs[0].ptr, .items = bufs[1].ptr, .counts = bufs[2].ptr, .rank = bufs[3].ptr, .hist = bufs[4].ptr };
     try router.route(s, dpicks.ptr, pairs, l.experts, tile, plan);
-    var y32 = try cuda.DeviceBuffer.alloc(gpu.d, pairs * l.dims * 4);
-    defer y32.free();
-    var y16 = try cuda.DeviceBuffer.alloc(gpu.d, pairs * l.dims * 2);
-    defer y16.free();
-    for ([_]*cuda.DeviceBuffer{ &y32, &y16 }) |b| try b.fill8(0xff, s.handle); // a call that writes nothing fails
     const call = if (prompt) &ex_.Grouped.prompt else &ex_.Grouped.decode;
-    try call(g, s, .down_f32, .{ .x = x, .stride = l.width }, l, plan, y32.ptr, bound, pairs, tile, -1);
-    try call(g, s, .down_bf16, .{ .x = x, .stride = l.width }, l, plan, y16.ptr, bound, pairs, tile, -1);
-    try s.synchronize();
-    var out: [2][]u8 = undefined;
-    out[0] = try check.download(gpu, y32);
-    errdefer gpu.gpa.free(out[0]);
-    out[1] = try check.download(gpu, y16);
+    var out: [epis.len][]u8 = undefined;
+    var done: usize = 0;
+    errdefer for (out[0..done]) |b| gpu.gpa.free(b);
+    inline for (epis) |epi| {
+        var y = try cuda.DeviceBuffer.alloc(gpu.d, pairs * (if (epi == .up) l.width else l.dims) * @as(usize, if (epi == .down_f32) 4 else 2));
+        defer y.free();
+        try y.fill8(0xff, s.handle); // a call that writes nothing fails
+        try call(g, s, epi, in, l, plan, y.ptr, bound, pairs, tile, -1);
+        try s.synchronize();
+        out[done] = try check.download(gpu, y);
+        done += 1;
+    }
     return out;
 }
