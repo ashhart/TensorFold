@@ -13,13 +13,15 @@ const Kind = @typeInfo(@TypeOf(Kernels.blockGo)).@"fn".param_types[5].?;
 const Entry = @typeInfo(@FieldType(@FieldType(Kernels, "reg"), "entries")).pointer.child;
 const Call = @typeInfo(@typeInfo(@FieldType(Entry, "launch")).pointer.child).@"fn".param_types[1].?;
 
-const Case = struct { bits: u8 = 4, group: usize, name: []const u8 };
+const Case = struct { bits: u8 = 4, group: usize, name: []const u8, slim: bool = false };
 
 pub const cases = [_]Case{
     .{ .group = 32, .name = "hip affine_wmma_skew (4-bit, group 32, fp32 out)" },
     .{ .group = 64, .name = "hip affine_wmma_skew (4-bit, group 64, fp32 out)" },
     .{ .bits = 8, .group = 64, .name = "hip affine_wmma_skew (8-bit, group 64, fp32 out)" },
-};
+} ++ if (std.mem.eql(u8, hip.kernels.arch, "gfx1151")) [_]Case{
+    .{ .bits = 8, .group = 64, .name = "hip affine_wmma_slim<8> (8-bit, group 64, fp32 out)", .slim = true },
+} else [_]Case{};
 
 /// The 128-row tile's chain: a group's products by k, its scale and bias, then the groups' sum.
 fn depth(s: c.Shape) usize {
@@ -55,8 +57,11 @@ pub const Skew = struct {
                 .out = .f32,
                 .replaces = "affine_wmma_gemm",
                 .nan = .{ .stated = "the padded tile's bytes" },
-                // Qwen3.8-27B's prompt widths and Qwen3.6-35B-A3B's, cut to a few blocks, with partial edge blocks
-                .served = &.{ .{ .rows = 256, .n = 256, .k = 5120 }, .{ .rows = 130, .n = 1300, .k = 2048 }, .{ .rows = 300, .n = 136, .k = 6144 } },
+                // Include the four-column tail of the stacked down and inject projection and a short reduction.
+                .served = if (cfg.bits == 8)
+                    &.{ .{ .rows = 129, .n = 260, .k = 8192 }, .{ .rows = 256, .n = 1024, .k = 256 } }
+                else
+                    &.{ .{ .rows = 256, .n = 256, .k = 5120 }, .{ .rows = 130, .n = 1300, .k = 2048 }, .{ .rows = 300, .n = 136, .k = 6144 } },
                 .tiles = .{ .{ .size = 128 }, .{ .size = 128 }, .{ .size = 256, .step = cfg.group, .min = cfg.group } },
             },
             .ctx = self,
@@ -95,6 +100,10 @@ pub const Skew = struct {
     }
 
     pub fn run(self: *Skew) !void {
+        if (cases[self.index].slim) {
+            try self.l.affine.slim8Go(self.l.r, self.arg, self.rig.s.handle);
+            return self.rig.s.synchronize();
+        }
         for (self.l.affine.reg.entries) |*e| if (std.mem.eql(u8, e.id, "mlx.project.prefill.skew")) {
             const call: Call = .{ .r = self.l.r, .s = self.rig.s.handle, .arg = self.arg, .items = 1 };
             try e.launch(&self.l.affine, call);
