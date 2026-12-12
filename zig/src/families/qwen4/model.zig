@@ -88,7 +88,12 @@ pub fn Model(comptime B: type) type {
             const c = w.c;
             const stem = "mtp.layers.0";
             const experts = try l.a.alloc(Expert, c.experts);
-            for (experts, 0..) |*e, i| e.* = .{
+            const split = @import("weights.zig").mtpSplit(c, w.reader.header);
+            for (experts, 0..) |*e, i| e.* = if (split) .{
+                .gate = try l.matrix(try l.name(stem ++ ".mlp.experts.{d}.gate_proj", .{i}), "", c.intermediate, c.hidden),
+                .up = try l.matrix(try l.name(stem ++ ".mlp.experts.{d}.up_proj", .{i}), "", c.intermediate, c.hidden),
+                .down = try l.matrix(try l.name(stem ++ ".mlp.experts.{d}.down_proj", .{i}), "", c.hidden, c.intermediate),
+            } else .{
                 .gate = try l.matrix(try l.name(stem ++ ".mlp.experts.gate_up_proj.{d}", .{i}), "gate", c.intermediate, c.hidden),
                 .up = try l.matrix(try l.name(stem ++ ".mlp.experts.gate_up_proj.{d}", .{i}), "up", c.intermediate, c.hidden),
                 .down = try l.matrix(try l.name(stem ++ ".mlp.experts.down_proj.{d}", .{i}), "", c.hidden, c.intermediate),

@@ -71,7 +71,7 @@ pub fn Placed(comptime B: type) type {
             const r = self.reader;
             return switch (part) {
                 .model => schema.walkLayoutK(self.c, r.namespace, r.stats.packed_ple, r.stats.shared_expert, self, problem, r.ngram_k),
-                .mtp => schema.walkMtp(self.c, self, problem),
+                .mtp => schema.walkMtpLayout(self.c, schema.mtpSplit(self.c, r.header), self, problem),
             };
         }
         pub fn measure(a: std.mem.Allocator, reader: *Reader, c: *const cfg.Config, problem: *cfg.Problem) !u64 {
