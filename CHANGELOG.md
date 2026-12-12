@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Myelin: portable schedule suggestions enter local compilation and qualification without importing measurements or policies.
+
 - Core: add shared sparse BF16 KV reads with per-query accumulation order and isolated lane tails, covered by host tests.
 
 - fitq_moe: size runTok16 self-plan nitems for tile=16 instead of quarter_tile (#7634). Thanks to @shanedertrain.
