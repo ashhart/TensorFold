@@ -42,6 +42,7 @@ const valid = valid_cases ++ @import("environment_qwen35_fork_prefill_valid.zig"
     .{ .name = "TF_GEMMA4_GRAMMAR_HISTORY", .raw = "1", .n = 1 },
     .{ .name = "TF_GEMMA4_SHARED_GRAMMAR", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN4_METAL_PROJECTION", .raw = "scalar", .n = 0 },
+    .{ .name = "TENSORFOLD_GEMMA_CACHE_POOL", .raw = "/tmp/tf-cache", .n = 0 },
 };
 
 /// An environment whose carveout flag and source are set by the test, for the settings a source owns.
