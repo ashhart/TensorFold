@@ -43,5 +43,6 @@ test {
     _ = @import("shared_kernels_test.zig");
     _ = @import("loop_round.zig");
     _ = @import("loop_graph_test.zig");
+    _ = @import("loop_prompt_rows.zig");
     _ = @import("cuda_round_costs.zig");
 }
