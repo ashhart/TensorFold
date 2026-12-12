@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda: Qwen4 opt-in KV pages get an exact paged attention-score kernel (same arithmetic and order as the unpaged one) in its own image; nothing loads it by default.
+
+- Lanes: add default-off adaptive draft depth from per-stream verified outcomes, retaining target verification and existing cost bounds (`TF_ADAPTIVE_DEPTH`).
+
 - DeepSeek-V4.1: default-off `TF_DSV41_FORESPARK` bucket-aware joint depth allocator for all-DSpark rounds; mixed rounds keep the baseline allocator (#7468). Thanks to @micachi.
 
 - GLM Metal: refresh detached residency sets one at a time (#7181). Thanks to @heitke.

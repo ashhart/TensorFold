@@ -13,6 +13,7 @@ const dense = @import("contract_qwen4_dense.zig");
 const hcn_k256 = @import("contract_qwen4_hcn.zig");
 const qsa_norm = @import("contract_qwen4_qsa_norm.zig");
 const qsa_scores = @import("contract_qwen4_qsa_scores.zig");
+const qsa_scores_paged = @import("contract_qwen4_qsa_scores_paged.zig");
 const qsa_select = @import("contract_qwen4_qsa_select.zig");
 const qsa_attn = @import("contract_qwen4_qsa_attn.zig");
 pub const Suite = struct {
@@ -39,6 +40,7 @@ pub const Suite = struct {
     hcn_suite: ?*hcn_k256.Suite = null,
     qsa_norm_suite: ?*qsa_norm.Suite = null,
     qsa_scores_suite: ?*qsa_scores.Suite = null,
+    qsa_scores_paged_suite: ?*qsa_scores_paged.Suite = null,
     qsa_select_suite: ?*qsa_select.Suite = null,
     qsa_attn_suite: ?*qsa_attn.Suite = null,
     pub fn open(self: *Suite, a: std.mem.Allocator, gpu: check.Gpu, stream: cuda.Stream, out: *std.ArrayList(core.contract.gates.Kernel)) !void {
@@ -56,6 +58,8 @@ pub const Suite = struct {
         errdefer frontend.destroy(a);
         const scores = try qsa_scores.Suite.create(a, gpu, stream, out);
         errdefer scores.destroy(a);
+        const paged_scores = try qsa_scores_paged.Suite.create(a, gpu, stream, out);
+        errdefer paged_scores.destroy(a);
         const selection = try qsa_select.Suite.create(a, gpu, stream, out);
         errdefer selection.destroy(a);
         const attention = try qsa_attn.Suite.create(a, gpu, stream, out);
@@ -68,6 +72,7 @@ pub const Suite = struct {
         self.dense_suite = activation;
         self.qsa_norm_suite = frontend;
         self.qsa_scores_suite = scores;
+        self.qsa_scores_paged_suite = paged_scores;
         self.qsa_select_suite = selection;
         self.qsa_attn_suite = attention;
     }
@@ -108,6 +113,7 @@ pub const Suite = struct {
         if (self.dense_suite) |activation| activation.destroy(a);
         if (self.qsa_norm_suite) |frontend| frontend.destroy(a);
         if (self.qsa_scores_suite) |scores| scores.destroy(a);
+        if (self.qsa_scores_paged_suite) |scores| scores.destroy(a);
         if (self.qsa_select_suite) |selection| selection.destroy(a);
         if (self.qsa_attn_suite) |attention| attention.destroy(a);
         for (&self.cases) |*case| case.deinit();

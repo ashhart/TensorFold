@@ -104,6 +104,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "flashnext_hc", .flags = glue, .min_sm = 80 }, // ours: Flash Next's hyper-connection and n-gram glue
     .{ .name = "flashnext_hc_qwen4", .flags = &.{ "-O3", "--fmad=false", "--ftz=false", "--prec-div=true", "--prec-sqrt=true", "-DFLASHNEXT_DIMS=2048" }, .src = "flashnext_hc", .min_sm = 80 }, // the same glue at 2048 columns (8 slices)
     .{ .name = "flashnext_attn", .flags = glue, .min_sm = 80 }, // ours: Flash Next's attention glue and its indexer's pooling and scores
+    .{ .name = "qwen4_paged_attn", .flags = glue, .min_sm = 80 }, // ours: Qwen4's opt-in paged KV, fn_qsa_scores' exact paged twin
     .{ .name = "experts3", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: 3-bit experts on experts.cu's steps, nibble words from planes
     .{ .name = "experts3_prefill", .flags = &.{"-O3"}, .min_sm = 80 },
     .{ .name = "moe", .flags = &.{"-O3"}, .min_sm = 80 }, // cuda/moe.py: softmax top-k routing with a sigmoid-gated shared expert
