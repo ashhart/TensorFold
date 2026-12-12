@@ -51,17 +51,23 @@ pub fn WalkOff(comptime Pipes: type) type {
         pipes: *Pipes,
         walk: @FieldType(Pipes, "row_walk"),
         walk_mul1: @FieldType(Pipes, "row_walk_mul1"),
+        walk_rot: @FieldType(Pipes, "row_walk_rot"),
+        walk_rot_mul1: @FieldType(Pipes, "row_walk_rot_mul1"),
 
         pub fn init(p: *Pipes) @This() {
-            const saved: @This() = .{ .pipes = p, .walk = p.row_walk, .walk_mul1 = p.row_walk_mul1 };
+            const saved: @This() = .{ .pipes = p, .walk = p.row_walk, .walk_mul1 = p.row_walk_mul1, .walk_rot = p.row_walk_rot, .walk_rot_mul1 = p.row_walk_rot_mul1 };
             p.row_walk = null;
             p.row_walk_mul1 = null;
+            p.row_walk_rot = null;
+            p.row_walk_rot_mul1 = null;
             return saved;
         }
 
         pub fn deinit(s: @This()) void {
             s.pipes.row_walk = s.walk;
             s.pipes.row_walk_mul1 = s.walk_mul1;
+            s.pipes.row_walk_rot = s.walk_rot;
+            s.pipes.row_walk_rot_mul1 = s.walk_rot_mul1;
         }
     };
 }
