@@ -131,6 +131,7 @@ pub fn markTrimmed(who: depth.Who, kept: usize, offered: usize) void {
     const st = &(who.state.* orelse return);
     if (st.depth_rounds == 0) return;
     const end = @min(offered, st.seen.len);
+    if (kept >= end) return; // a grant past the stream's seen table (prior shorter than the drafts) marks nothing
     for (kept..end) |j| st.seen[j] = st.depth_rounds;
 }
 
@@ -362,4 +363,29 @@ test "tailRate: unobserved tail scales from last fresh depth without mutating pr
     try r.observeDepth(w, 3, 3);
     const updated = 1.0 - (1.0 - (try r.rates(w))[2]) * (1.0 - prior[3]) / (1.0 - prior[2]);
     try std.testing.expectApproxEqAbs(updated, try tailRate(&r, w, 3), 1e-12);
+}
+
+test "markTrimmed: a grant past the stream's seen table marks nothing" {
+    const a = std.testing.allocator;
+    const empty: @import("table.zig").Table = .{};
+    const prior = [_]f64{ 0.85, 0.75 };
+    var r: depth.Rule = .{
+        .gpa = a,
+        .prior = &prior,
+        .most_drafts = 2,
+        .family_costs = &empty,
+        .shared_costs = &empty,
+        .mtp_step_ms = 0,
+        .plain_guard = false,
+        .node_probabilities = true,
+        .batch_rows = 32,
+    };
+    defer r.deinit();
+    var st: ?depth.State = null;
+    defer if (st) |*s| s.deinit(a);
+    const w: depth.Who = .{ .state = &st, .draft_room = 100, .finished = false, .forced = false };
+    try r.observeDepth(w, 2, 2);
+    const before = st.?.seen[0..2].*;
+    markTrimmed(w, 3, 7);
+    try std.testing.expectEqualSlices(u64, &before, st.?.seen);
 }
