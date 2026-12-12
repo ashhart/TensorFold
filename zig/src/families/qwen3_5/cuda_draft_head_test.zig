@@ -58,10 +58,10 @@ test "DFlash head pruning: truncated candidates produce the identical bounded tr
             var cut_chances: [15]f64 = undefined;
             c.words = &words;
             c.projected = std.mem.sliceAsBytes(hp);
-            const a = walker.grow(64, c, 0, 15, budget, &all_ids, &all_parents, &all_chances);
+            const a = try walker.grow(64, c, 0, 15, budget, &all_ids, &all_parents, &all_chances);
             c.words = words[0 .. budget * lp_words * 4];
             c.projected = std.mem.sliceAsBytes(hp[0 .. budget * rank]);
-            const b = walker.grow(64, c, 0, budget, budget, &cut_ids, &cut_parents, &cut_chances);
+            const b = try walker.grow(64, c, 0, budget, budget, &cut_ids, &cut_parents, &cut_chances);
             try t.expectEqual(a, b);
             try t.expectEqualSlices(u32, all_ids[0..a], cut_ids[0..b]);
             try t.expectEqualSlices(i32, all_parents[0..a], cut_parents[0..b]);
@@ -443,4 +443,14 @@ test "DFlash head pruning: kernels skip single-stream 2D copy and pack pruned mu
     try t.expectEqual(@as(usize, 60), Trace.head_rows);
     try t.expectEqual(@as(usize, 60), Trace.topk_rows);
     try t.expectEqual(@as(usize, 60), Trace.selector_rows);
+}
+
+test "DFlash checkedColumnId: valid spans keep token ids and sentinels are refused" {
+    const t = std.testing;
+    try t.expectEqual(@as(u32, 0), try frame.checkedColumnId(0));
+    try t.expectEqual(@as(u32, 98303), try frame.checkedColumnId(98303));
+    try t.expectEqual(@as(u32, 248032), try frame.checkedColumnId(98304));
+    try t.expectEqual(@as(u32, 248319), try frame.checkedColumnId(98591));
+    try t.expectError(error.ProposalNonfinite, frame.checkedColumnId(98592));
+    try t.expectError(error.ProposalNonfinite, frame.checkedColumnId(0xFFFF_FFFF));
 }

@@ -176,7 +176,7 @@ pub fn forward(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx)
         for (0..per_stream) |r| {
             const row = i * per_stream + r;
             const w = std.mem.bytesAsSlice(u32, st[words_at + row * lp_words * 4 ..][0 .. lp_words * 4]);
-            for (w[2..][0..c.topk]) |*id| id.* = columnId(id.*);
+            for (w[2..][0..c.topk]) |*id| id.* = try checkedColumnId(id.*);
         }
     };
     try publishRows(d, items, contexts, per_stream);
@@ -471,6 +471,12 @@ pub fn logitsOf(d: anytype, contexts: []const *draft.Ctx, x: u64, logits: u64, r
 /// A top-k column's token id: past the first span, the tail's.
 pub fn columnId(column: u32) u32 {
     return if (column >= spans[0][1]) column + @as(u32, @intCast(spans[1][0] - spans[0][1])) else column;
+}
+
+/// A top-k column's token id, refusing out-of-range or non-finite sentinel columns before mapping.
+pub fn checkedColumnId(column: u32) !u32 {
+    if (column >= span_width) return error.ProposalNonfinite;
+    return columnId(column);
 }
 
 /// The column split and id shift a kernel maps spanned columns with (0: the whole head, ids are columns).
