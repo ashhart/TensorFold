@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4: DFlash2 draft RoPE reads host-built cos/sin words on Metal and CUDA, so every backend matches the reference bit for bit.
+
 - Myelin: portable schedule suggestions enter local compilation and qualification without importing measurements or policies.
 
 - Core: add shared sparse BF16 KV reads with per-query accumulation order and isolated lane tails, covered by host tests.
