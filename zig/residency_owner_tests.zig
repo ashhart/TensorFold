@@ -231,6 +231,49 @@ test "residency owner parts: every part is requested, attached and probed, and d
     try record.allFreed();
 }
 
+/// GLM's wiring for one GLM_RESIDENCY_REQUEST_ONLY text on a five-part model: strict parse, publish, one tick.
+fn published(text: ?[]const u8, attached: bool, serial: bool) !void {
+    const attach = try mtl.residency_policy.requestOnly(text);
+    var record: mtl.Record = .{ .gpa = a, .hollow = true, .max_live = 6 };
+    defer record.deinit();
+    const weights = try eighths(&record, 5);
+    defer a.free(weights);
+    {
+        var owner = (try mtl.resident.Resident.hold(a, std.testing.io, record.device(), record.queue(), weights, "glm")).?;
+        defer owner.deinit();
+        var target = mtl.residency_policy.publish(attach, &owner);
+        try std.testing.expectEqual(@as(usize, if (attached) 5 else 0), target.sets.len);
+        try std.testing.expectEqual(@as(usize, if (serial) 5 else 0), target.serial_sets.len);
+        for (record.sets.items) |s| try std.testing.expect(s.live and s.requested and s.attached == attached);
+        mtl.keepalive.Target.tick(&target);
+        const uses: usize = if (attached or serial) 1 else 0;
+        for (record.sets.items) |s| try std.testing.expectEqual(uses, s.uses);
+        try std.testing.expectEqual(@as(usize, if (serial) 5 else 1), record.copies);
+        try record.check();
+    }
+    for (weights) |b| b.deinit();
+    try record.allFreed();
+}
+
+test "residency owner request-only: unset and 0 keep every part attached and probed together" {
+    try published(null, true, false);
+    try published("0", true, false);
+}
+
+test "residency owner request-only: 1 detaches every requested part and 2 also probes each part in turn" {
+    try published("1", false, false);
+    try published("2", false, true);
+}
+
+test "residency owner request-only: blank, padded and malformed text refuse before any set is made" {
+    for ([_][]const u8{ "", " ", "01", "2 ", " 1", "3", "true", "1\n" }) |text|
+        try std.testing.expectError(error.BadResidencyRequest, published(text, true, false));
+    // GLM_RESIDENCY=0 holds no owner, so no mode applies; a malformed mode is still refused by its own parse.
+    try std.testing.expect(!try mtl.residency_policy.flag("0"));
+    try std.testing.expectEqual(mtl.residency_policy.Attach.serial, try mtl.residency_policy.requestOnly("2"));
+    try std.testing.expectError(error.BadResidencyRequest, mtl.residency_policy.requestOnly("on"));
+}
+
 test "residency owner parts: a refused hold releases every part it made" {
     { // past the 70% limit: all six parts made, then refused
         var record: mtl.Record = .{ .gpa = a, .hollow = true, .max_live = 6 };
