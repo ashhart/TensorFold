@@ -60,7 +60,7 @@ test "inkling2 kernels: one decode row at 1M splits 64 chunks into sub-chunks fo
             return .{ .d = drv, .handle = @ptrFromInt(i) };
         }
     };
-    const kern: k.Kernels = .{ .mod = .{ .d = &d, .handle = null }, .prep = fun.of(&d, 1), .rel_table = fun.of(&d, 2), .attn = fun.of(&d, 3), .merge = fun.of(&d, 4), .attn_fold = fun.of(&d, 3), .pmod = .{ .d = &d, .handle = null }, .attn_prompt = fun.of(&d, 3), .attn_slide = fun.of(&d, 5) };
+    const kern: k.Kernels = .{ .mod = .{ .d = &d, .handle = null }, .prep = fun.of(&d, 1), .rel_table = fun.of(&d, 2), .attn = fun.of(&d, 3), .merge = fun.of(&d, 4), .attn_fold = fun.of(&d, 3), .pmod = .{ .d = &d, .handle = null }, .attn_prompt = fun.of(&d, 3), .attn_slide = fun.of(&d, 5), .attn_slide_v2 = fun.of(&d, 6) };
     const s: cuda.Stream = .{ .d = &d, .handle = null };
     const r: k.Rows = .{ .rows = 1, .heads = 24, .kv_heads = 4, .pos = 0, .seg_of = 0, .segs = 0, .tiles = 0, .n_tiles = 1, .last_pos = 1048575 };
     const l = k.Layer.global(1048576);
@@ -224,4 +224,44 @@ test "inkling2 loop gateRoles: a bad shape is refused with Inkling2LoopGateShape
 test "loop_math ar takes the register kernel up to ar_reg_width columns" {
     const lm = @import("loop_math_cuda.zig");
     try std.testing.expect(2304 <= lm.ar_reg_width and 2560 == lm.ar_reg_width);
+}
+
+test "inkling2 kernels: sliding_v2 defaults off and selects 64-key split-KV or 256-key collaborative decode" {
+    var d: cuda.Driver = undefined;
+    d.api.cuLaunchKernel = Fake.launch;
+    const fun = struct {
+        fn of(drv: *const cuda.Driver, i: usize) cuda.Function {
+            return .{ .d = drv, .handle = @ptrFromInt(i) };
+        }
+    };
+    var kern: k.Kernels = .{ .mod = .{ .d = &d, .handle = null }, .prep = fun.of(&d, 1), .rel_table = fun.of(&d, 2), .attn = fun.of(&d, 3), .merge = fun.of(&d, 4), .attn_fold = fun.of(&d, 3), .pmod = .{ .d = &d, .handle = null }, .attn_prompt = fun.of(&d, 3), .attn_slide = fun.of(&d, 5), .attn_slide_v2 = fun.of(&d, 6) };
+    try t.expectEqual(@as(u8, 0), kern.sliding_v2);
+    const s: cuda.Stream = .{ .d = &d, .handle = null };
+    const r: k.Rows = .{ .rows = 4, .heads = 24, .kv_heads = 4, .pos = 0, .seg_of = 0, .segs = 0, .tiles = 0, .n_tiles = 1, .last_pos = 2048 };
+    const sl = k.Layer.sliding(1024, 2048);
+    const stride = k.slotsFor(sl, 2048);
+    const cap: usize = 2048 * 24 * stride;
+    Fake.grids[2] = .{ 0, 0, 0 };
+    Fake.grids[5] = .{ 0, 0, 0 };
+    try k.attend(&kern, s, r, sl, stride, cap, 0, .{ .k = 0, .v = 0 }, 0, 0, 0, 0, 0, 0);
+    try t.expectEqual([3]u32{ 1, 4, 6 }, Fake.grids[2]);
+    try t.expectEqual([3]u32{ 0, 0, 0 }, Fake.grids[5]);
+    kern.sliding_v2 = 1;
+    Fake.grids[2] = .{ 0, 0, 0 };
+    try k.attend(&kern, s, r, sl, stride, cap, 0, .{ .k = 0, .v = 0 }, 0, 0, 0, 0, 0, 0);
+    try t.expectEqual([3]u32{ 0, 0, 0 }, Fake.grids[2]);
+    try t.expectEqual([3]u32{ 1, 4, 18 }, Fake.grids[5]);
+    try t.expectEqual(@as(u32, 128), Fake.blocks[5]);
+    // Mode 1 falls back to default attn when partial slots cannot fit 64-key split-KV partials.
+    Fake.grids[2] = .{ 0, 0, 0 };
+    Fake.grids[5] = .{ 0, 0, 0 };
+    try k.attend(&kern, s, r, sl, stride, 4 * 24 * stride, 0, .{ .k = 0, .v = 0 }, 0, 0, 0, 0, 0, 0);
+    try t.expectEqual([3]u32{ 1, 4, 6 }, Fake.grids[2]);
+    try t.expectEqual([3]u32{ 0, 0, 0 }, Fake.grids[5]);
+    // Mode 2 uses 256-key chunks (6 chunks per tile, same stride as default attn).
+    kern.sliding_v2 = 2;
+    Fake.grids[2] = .{ 0, 0, 0 };
+    try k.attend(&kern, s, r, sl, stride, 4 * 24 * stride, 0, .{ .k = 0, .v = 0 }, 0, 0, 0, 0, 0, 0);
+    try t.expectEqual([3]u32{ 0, 0, 0 }, Fake.grids[2]);
+    try t.expectEqual([3]u32{ 1, 4, 6 }, Fake.grids[5]);
 }
