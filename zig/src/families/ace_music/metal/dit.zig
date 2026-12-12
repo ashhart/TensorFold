@@ -73,6 +73,7 @@ pub const DiT = struct {
     prompt_h_buf: u64,
     lyric_h_buf: u64,
     time_sin_buf: u64,
+    time_mid_buf: u64,
     time_h_buf: u64,
     scratch_owner: u8 = 0,
     bb_scratch: ?ql.LayerScratch = null,
@@ -144,6 +145,7 @@ pub const DiT = struct {
             .prompt_h_buf = undefined,
             .lyric_h_buf = undefined,
             .time_sin_buf = undefined,
+            .time_mid_buf = undefined,
             .time_h_buf = undefined,
         };
 
@@ -188,6 +190,7 @@ pub const DiT = struct {
         self.prompt_h_buf = try g.alloc(max_prompt_tokens * dit_hidden * 2);
         self.lyric_h_buf = try g.alloc(max_lyric_tokens * dit_hidden * 2);
         self.time_sin_buf = try g.alloc(256 * 2);
+        self.time_mid_buf = try g.alloc(dit_hidden * 2);
         self.time_h_buf = try g.alloc(dit_hidden * 2);
         return self;
     }
@@ -453,9 +456,9 @@ pub const DiT = struct {
         k.linearBf16(g, self.proj_in_w, self.audio_4d_buf, self.proj_in_b, self.audio_dyn_buf, padded, dit_hidden, 4 * dit_hidden, 4 * dit_hidden, dit_hidden, false);
 
         k.ditTimeSin(g, self.time_sin_buf, raw_t);
-        k.linearBf16(g, self.t_w0, self.time_sin_buf, self.t_b0, self.time_h_buf, 1, dit_hidden, 256, 256, dit_hidden, false);
-        k.siluBf16(g, self.time_h_buf, dit_hidden);
-        k.linearBf16(g, self.t_w2, self.time_h_buf, self.t_b2, self.time_h_buf, 1, dit_hidden, dit_hidden, dit_hidden, dit_hidden, false);
+        k.linearBf16(g, self.t_w0, self.time_sin_buf, self.t_b0, self.time_mid_buf, 1, dit_hidden, 256, 256, dit_hidden, false);
+        k.siluBf16(g, self.time_mid_buf, dit_hidden);
+        k.linearBf16(g, self.t_w2, self.time_mid_buf, self.t_b2, self.time_h_buf, 1, dit_hidden, dit_hidden, dit_hidden, dit_hidden, false);
 
         const audio_start = cond.prompt_len + cond.lyric_len + 2;
         const total_rows = audio_start + padded;
