@@ -18,8 +18,13 @@ pub fn metalNative(b: *std.Build, target: std.Build.ResolvedTarget, native: *std
 pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const fixture_compile = @import("qwen4_ngram_fixture.zig").steps(b); // fails to compile if the device Gpu lacks EXL3
     @import("qwen4_projection_order.zig").steps(b);
+    const split = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/weight_only_split.zig"), .target = b.graph.host }) });
+    b.step("test-weight-only-split-host", "Small-row split planner dimensions, partial bounds and ragged widths").dependOn(&b.addRunArtifact(split).step);
+    const qualification = b.createModule(.{ .root_source_file = b.path("zig/qwen4_small_row_host.zig"), .target = b.graph.host, .link_libc = true });
+    b.step("test-qwen4-small-row-host", "Production NAX loader and strict block byte qualification without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = qualification })).step);
     // ReleaseSafe keeps every runtime check and runs this host gate in minutes less than Debug (#2242).
     const core = b.createModule(.{ .root_source_file = b.path("zig/qwen4_core_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    qualification.addImport("core", core);
     core.addImport("lanes", b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host }));
     core.addImport("engine_api", b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .imports = &.{.{ .name = "lanes", .module = core.import_table.get("lanes").? }} }));
     const family = module(b, b.graph.host, .ReleaseSafe, core);

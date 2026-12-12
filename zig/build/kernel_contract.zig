@@ -284,6 +284,7 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
             .{ .name = "tensorfold", .module = engine },
             .{ .name = "kernel_sources", .module = sources },
             .{ .name = "contract", .module = module(b, target, optimize) },
+            .{ .name = "weight_only_metal_main", .module = b.createModule(.{ .root_source_file = b.path("zig/tests/fixtures/weight_only_metal_main.zig") }) },
             .{ .name = "h3_kernels", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/h3/kernels.zig") }) },
             .{ .name = "h3_image_encoder_kernels", .module = image[0].module },
             .{ .name = "h3_prompt_kernels", .module = image[1].module },

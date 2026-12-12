@@ -6,6 +6,7 @@ const binding = @import("metal_tfq6_layout.zig");
 const route_contract = @import("metal_experts.zig");
 const dispatch = @import("moe_route_dispatch.zig");
 
+pub const pipelines = @import("metal_tfq6_pipelines.zig");
 const runtime = @import("metal_tfq6_sources.zig");
 const source = runtime.source;
 const block_source = runtime.block_source;
@@ -18,7 +19,7 @@ const Blocks = extern struct { rows: u32, top: u32, experts: u32, shared: u32, h
 const plan = @import("metal_tfq6_plan.zig");
 const blockBytes = plan.blockBytes;
 const block_rows = plan.block_rows;
-/// TF_QWEN4_EXPERT_BLOCKS: 1 is on; unset, blank or 0 keeps the batched kernels and q4_route.
+/// TF_QWEN4_EXPERT_BLOCKS: 1 is on; unset or 0 keeps the batched kernels and q4_route; blank is invalid.
 pub fn blocksEnabled() !bool {
     return @import("sys").environment.read(bool, "TF_QWEN4_EXPERT_BLOCKS", plan.blocks_default);
 }
@@ -51,10 +52,10 @@ fn routedTiles(rows: usize) usize {
 pub fn scratchBytes(rows: usize) usize {
     return routedTiles(rows) * @sizeOf(Tile) + rows * moe.top * @sizeOf(u32);
 }
-/// The block plan's work buffers before M5 and the check's snapshot: zero unless they will be allocated.
-pub fn blockScratch(hidden: usize, inter: usize, rows: usize, tensor_units: bool) !usize {
+/// The block plan's work buffers and the check's snapshot: zero unless they will be allocated.
+pub fn blockScratch(hidden: usize, inter: usize, rows: usize) !usize {
     const on = try blocksEnabled();
-    return plan.switchScratch(hidden, inter, rows, on, on and try checks.enabled(), tensor_units);
+    return plan.switchScratch(hidden, inter, rows, on, on and try checks.enabled());
 }
 
 pub fn hasFirst(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
@@ -81,9 +82,7 @@ pub fn Experts(comptime M: type) type {
     const Layer = binding.Layer(M);
     return struct {
         const Self = @This();
-        const names = [_][]const u8{
-            "tfq6_moe_bucket_tokens", "q4_tfq6_shared_tiles", "tfq6_moe_gu_swiglu_batched_a8", "tfq6_moe_down_batched_a8_bf16", "q4_route", "q4_mix",
-        };
+        const names = pipelines.names;
         a: std.mem.Allocator,
         io: std.Io,
         tiles: M.Buffer,
@@ -92,7 +91,7 @@ pub fn Experts(comptime M: type) type {
         pipes: [names.len]M.Pipeline,
         rows: u32,
         tight_tiles: bool = schedule.default_on,
-        /// The block plan's pipelines and work buffers (quantized rows, their scales, block dots); null on M5 or off.
+        /// The block plan's pipelines and work buffers (quantized rows, their scales, block dots); null when off.
         blocks: ?[block_names.len]M.Pipeline = null,
         work: ?[3]M.Buffer = null,
         block_rows: usize = 0,
@@ -111,10 +110,9 @@ pub fn Experts(comptime M: type) type {
             const device = g.backend.device;
             const on = try blocksEnabled();
             const tight_tiles = try schedule.enabled();
-            // One policy with tfp6Bytes: the block plan with the switch on before M5, its check with both on, any chip.
-            const active = plan.runs(on, device.tensorUnits());
+            // One policy with tfp6Bytes: the block plan with its switch on, its check with both on, on any chip.
             const checking = on and try checks.enabled();
-            const scratch = scratchBytes(rows) + plan.switchScratch(g.c.hidden, g.c.intermediate, rows, on, checking, device.tensorUnits());
+            const scratch = scratchBytes(rows) + plan.switchScratch(g.c.hidden, g.c.intermediate, rows, on, checking);
             if (scratch > budget) return error.Qwen4PathDoesNotFit;
             var remaining = budget - scratch;
             const options = M.CompileOptions.mlx();
@@ -122,17 +120,23 @@ pub fn Experts(comptime M: type) type {
             // NAX only with tensor units (M5+); a Metal 4 failure falls back to the batched Metal 3.1 kernels
             var blocks: ?[block_names.len]M.Pipeline = null;
             errdefer if (blocks) |made| for (made) |pipe| pipe.deinit();
-            if (!device.tensorUnits() or !naxPipes(device, options, pipes[0..4])) {
-                const lib = try M.Library.fromSource(device, if (active) block_source else source, .{ .language = M.types.languageVersion(3, 1) });
+            if (!device.tensorUnits() or !pipelines.nax(M, device, pipes[0..4])) {
+                const lib = try M.Library.fromSource(device, if (on) block_source else source, .{ .language = M.types.languageVersion(3, 1) });
                 defer lib.deinit();
-                try build(device, lib, 0, pipes[0..4], false);
+                try pipelines.build(M, device, lib, 0, pipes[0..4], false);
                 errdefer for (pipes[0..4]) |pipe| pipe.deinit();
-                if (active) blocks = try blockPipes(device, lib);
+                if (on) blocks = try blockPipes(device, lib);
             }
             errdefer for (pipes[0..4]) |pipe| pipe.deinit();
+            // M5 built NAX pipelines above; the block plan's own pipelines come from the Metal 3.1 block library.
+            if (on and blocks == null) {
+                const lib = try M.Library.fromSource(device, block_source, .{ .language = M.types.languageVersion(3, 1) });
+                defer lib.deinit();
+                blocks = try blockPipes(device, lib);
+            }
             const route = try M.Library.fromSource(device, if (on) group_source else @import("limits_sources.zig").moe_source, options);
             defer route.deinit();
-            try build(device, route, 4, pipes[4..], false);
+            try pipelines.build(M, device, route, 4, pipes[4..], false);
             errdefer for (pipes[4..]) |pipe| pipe.deinit();
             var route_group: ?M.Pipeline = null;
             errdefer if (route_group) |pipe| pipe.deinit();
@@ -180,26 +184,6 @@ pub fn Experts(comptime M: type) type {
                 if (made[i].maxThreads() < block_threads[i] or made[i].simdWidth() != 32) return error.Qwen4Tfq6ThreadLimit;
             }
             return made;
-        }
-
-        /// The Metal 4 library's TFP6 pipelines, or false with none left alive when its compile or a pipeline fails.
-        fn naxPipes(device: M.Device, options: M.CompileOptions, out: []M.Pipeline) bool {
-            const lib = M.Library.fromSourceNoLog(device, source, options) catch return false;
-            defer lib.deinit();
-            build(device, lib, 0, out, true) catch return false;
-            return true;
-        }
-
-        /// Pipelines `names[first..][0..out.len]` from `lib`; on an error none of them is left alive.
-        fn build(device: M.Device, lib: M.Library, first: usize, out: []M.Pipeline, optional: bool) !void {
-            const threads = [names.len]usize{ 256, 64, 256, 256, dispatch.routeThreads().width, dispatch.mixThreads().width };
-            var made: usize = 0;
-            errdefer for (out[0..made]) |pipe| pipe.deinit();
-            for (out, first..) |*pipe, i| {
-                pipe.* = if (optional) try M.Pipeline.initOptional(device, lib, names[i], false) else try M.Pipeline.init(device, lib, names[i], false);
-                made += 1;
-                if (pipe.maxThreads() < threads[i] or pipe.simdWidth() != 32) return error.Qwen4Tfq6ThreadLimit;
-            }
         }
 
         pub fn deinit(self: *Self) void {

@@ -18,6 +18,11 @@ pub fn steps(b: *std.Build) void {
     root.addImport("qwen4", @import("qwen4.zig").module(b, target, .Debug, core));
     root.addImport("kernel_sources", b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = target }));
     root.addImport("contract", b.createModule(.{ .root_source_file = b.path("zig/qwen4_contract_facade.zig"), .target = target, .imports = &.{.{ .name = "core", .module = core }} }));
+    const small = b.createModule(.{ .root_source_file = b.path("zig/qwen4_small_row_contract_bodies.zig"), .target = target, .optimize = .Debug, .link_libc = true });
+    for (root.import_table.keys(), root.import_table.values()) |name, dependency| small.addImport(name, dependency);
+    const small_object = b.addObject(.{ .name = "qwen4-small-row-contract-bodies", .root_module = small });
+    _ = small_object.getEmittedBin();
+    b.step("test-qwen4-small-row-contract-bodies", "Compile actual small-row Metal qualification and split contract hooks without shaders").dependOn(&small_object.step);
     const object = b.addObject(.{ .name = "qwen4-metal-library-bodies", .root_module = root });
     _ = object.getEmittedBin();
     b.step("test-qwen4-metal-library-bodies", "aarch64-macos Qwen4 library, launch and native owner bodies without shaders").dependOn(&object.step);

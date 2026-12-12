@@ -107,6 +107,7 @@ Flash Next Metal's SSD expert forecast, rolling reads and reply-level draft-dept
 ([#5879], Refs [#3667]); the matched one-stream M6 comparison is in [the draft receipt](receipts/flashnext-ssd-3667/README.md).
 This is inference-time SSD read-ahead, separate from row 21's checkpoint load read-ahead.
 | 42. Parallel routing | ? | done M[#5506] | ? | ? | ? |
+| 44. Small-row Metal decode kernels | ? | ? | ? | ? | ? |
 
 | Optimization | kol1 | spk25 | dory | mm3 | dsv41 |
 | --- | --- | --- | --- | --- | --- |
@@ -153,6 +154,7 @@ This is inference-time SSD read-ahead, separate from row 21's checkpoint load re
 | 41. Optional sampler probability output | ? | ? | ? | yes C [#3711] | ? |
 | 42. Parallel routing | ? | ? | ? | ? | ? |
 | 43. Small-row FP8 prompt tile | no | no | done [#5244] (opt-in) | no | no |
+| 44. Small-row Metal decode kernels | ? | ? | ? | ? | ? |
 
 | Optimization | lfm2m | lfm3 | qwen4 | ling |
 | --- | --- | --- | --- | --- |
@@ -200,6 +202,7 @@ This is inference-time SSD read-ahead, separate from row 21's checkpoint load re
 | 42. Optional sampler probability output | ? | ? | ? | ? |
 | 42. Parallel routing | ? | ? | ? | ? |
 | 43. Small-row FP8 prompt tile | no | done [#5244] (opt-in) | no | no |
+| 44. Small-row Metal decode kernels | ? | ? | open M (opt-in) | no (no engine) |
 
 q3.5 `qwen3_5` (C, M, H, X), fnext `flashnext` (C, M, H), glm `glm` (C, M), gem4 `gemma4` (C, M, X),
 nemo `nemotron` (C, M, H, X), kol1 `kolibri1` (C), spk25 `spark25` (C, M),
@@ -252,6 +255,7 @@ ling `ling` (host package only, no engine yet; CUDA plan in [#850]).
 | 41. Optional sampler probability output | ? | ? | ? | ? |
 | 42. Parallel routing | ? | ? | ? | ? |
 | 43. Small-row FP8 prompt tile | no (Metal; the 27B on CUDA is q3.5's path) | no | no | no |
+| 44. Small-row Metal decode kernels | ? | ? | ? | ? |
 
 | Optimization | gdsa | kimi | qwen3 | snloop |
 | --- | --- | --- | --- | --- |
@@ -298,6 +302,7 @@ ling `ling` (host package only, no engine yet; CUDA plan in [#850]).
 | 41. Optional sampler probability output | ? | ? | ? | ? |
 | 42. Parallel routing | ? | ? | ? | ? |
 | 43. Small-row FP8 prompt tile | no | no | no | no |
+| 44. Small-row Metal decode kernels | ? | ? | ? | ? |
 
 q27 `qwen27` (M: Qwen3.8-27B and Qwen3.5-MoE), lfm2 `lfm2` (C: LFM2-VL, scores decisions and writes no text),
 llama `llama` (M), step5 `step5` (M), gdsa `glm_dsa` (M), kimi `kimi_k3` (M, native serving on [#2221]),
@@ -361,6 +366,7 @@ below; these are estimates for planning a port, not results.
 | 39. Drafted rows share the walk | none | medium | none | HIP qwen3_5: decode at one stream with drafts at 131K-258K, score half +1.0–5.1 %, values' half +0.4–6.9 % more |
 | 42. Parallel routing | none | low | none | Metal Flash Next TFQ3 (every Apple GPU runs it; measured on an M3 Ultra, published TFQ3 checkpoint): drafted decode +8.0 % against main, one row level, tokens equal |
 | 43. Small-row FP8 prompt tile | medium (kernel-only) | none | none | RTX 5090 Mobile synthetic gate; served-model qualification pending |
+| 44. Small-row Metal decode kernels | none | big | none | Metal Qwen4 TFP6 (M5 Max): plain greedy decode +213 %, drafted +201 %, tokens equal; opt-in |
 
 ## The optimizations
 
@@ -765,6 +771,15 @@ below; these are estimates for planning a port, not results.
     qualified so far; this does not qualify any served model family, another SM120 device, or SM121/GB10. Exact-byte
     checks cover dispatch boundaries and poisoned output guards. The synthetic benchmark reports hot-cache and
     rotating-weight timings; no model checkpoint or end-to-end TTFT/token results are qualified. [#4951]
+44. **Small-row Metal decode kernels.** Decode on Metal was launch- and occupancy-bound, not bandwidth-bound: the
+    weight-only projection gave a 1-8 row pass a few threadgroups, and Qwen4's TFP6 expert blocks were off on M5.
+    `TF_WO_SPLIT=1` runs group-64 bf16, mlx4 and mlx8 projections of 1-8 rows as one thread a column group, summed
+    in the production kernel's order, so the bytes match; `TF_QWEN4_EXPERT_BLOCKS=1` now runs the block plan on M5
+    with a block dot that fixes the rate per launch and stages activations in threadgroup memory. Both are opt-in.
+
+    | Family | Gain (measured) | Where |
+    | --- | --- | --- |
+    | qwen4 (TFP6 Ultra) | against main 77bd229, A-B-B-A twice: plain greedy 18.97 → 59.47 tok/s, drafted 23.25 → 69.99 tok/s; cold 2k-64k prompts no slower; tokens equal | M5 Max |
 
 [#458]: https://github.com/ashhart/TensorFold/pull/458
 [#468]: https://github.com/ashhart/TensorFold/pull/468
