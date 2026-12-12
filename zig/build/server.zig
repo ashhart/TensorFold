@@ -162,9 +162,14 @@ pub fn qwen4Release(b: *std.Build, m: *std.Build.Module, target: std.Build.Resol
     return b.createModule(.{ .root_source_file = source, .target = target, .optimize = optimize, .imports = &.{.{ .name = "qwen4", .module = family }} });
 }
 
-/// Isolated server tests share the pure family limits; native servers keep the family's existing file owner.
+/// Isolated server tests share family limits and checkpoint CLI over the test root's existing core owner.
 pub fn testImports(b: *std.Build, m: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
     m.addImport("nemotron_limits", b.createModule(.{ .root_source_file = b.path("zig/src/families/nemotron/limits.zig"), .target = target, .optimize = optimize }));
+    if (!m.import_table.contains("checkpoint_cli")) if (m.import_table.get("core")) |core| {
+        const api = m.import_table.get("engine_api").?;
+        const engines = m.import_table.get("native_engines") orelse b.createModule(.{ .root_source_file = b.path("zig/src/native/none.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "engine_api", .module = api }} });
+        m.addImport("checkpoint_cli", @import("cuda.zig").checkpointCli(b, target, optimize, null, engines, core));
+    };
 }
 
 /// Tool parsing and actual chat visibility checks share the aggregate's real modules.
