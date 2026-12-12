@@ -360,7 +360,14 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 for (path, 0..) |row, i| if (row != i) return error.Qwen4KeepPath;
                 _ = try l.find(w.stream);
             }
-            for (windows, paths) |w, path| try l.e.keep((try l.find(w.stream)).slot.?, path.len);
+            if (windows.len > 1) {
+                try l.e.gpu.begin();
+                errdefer l.e.gpu.discard();
+                for (windows, paths) |w, path| try l.e.keep((try l.find(w.stream)).slot.?, path.len);
+                try l.e.gpu.submit();
+            } else {
+                for (windows, paths) |w, path| try l.e.keep((try l.find(w.stream)).slot.?, path.len);
+            }
         }
         fn draft(_: *anyopaque, requests: []const be.DraftRequest) !void {
             for (requests) |r| if (r.depth != 0 or r.lanes != null or r.early) return error.Qwen4NoDraftHead;
