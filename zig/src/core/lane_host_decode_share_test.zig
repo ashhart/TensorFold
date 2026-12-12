@@ -351,3 +351,46 @@ test "prefill service: ordered chunks preserve the backend's cut unless it decla
     const capped = try prefillCalls(true, .fcfs);
     try std.testing.expectEqualSlices(u32, &.{ 1024, 1024 }, capped.caps[0..capped.n]);
 }
+
+test "prefill service: multiple live decoders favor decoding over 1:1 long fills unless share is forced" {
+    clearShareEnv();
+    const gpa = std.testing.allocator;
+    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(gpa);
+    var target: lanes.fake.Fake = .{ .gpa = gpa, .prefill_chunks = 4 };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(gpa, &cfg, target.stepped(), clock.clock());
+    defer core.deinit();
+    var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 4 });
+    host.share = .{};
+    defer {
+        @import("lane_host_end.zig").closeAll(&host);
+        host.stop();
+    }
+    const Sink = struct {
+        fn event(_: *anyopaque, _: api.Id, _: *const api.Event) void {}
+    };
+    const dec: api.Request = .{ .prompt = &.{ 3, 1, 4, 1 }, .max_tokens = 64, .drafts = false };
+    try host.engine().submit(1, &dec, .{ .ctx = &host, .event = Sink.event });
+    try host.engine().submit(2, &dec, .{ .ctx = &host, .event = Sink.event });
+    try std.testing.expect(host.admitOne());
+    try std.testing.expect(host.admitOne());
+    while (host.filling.items.len > 0) _ = fill.step(&host, 0);
+    try std.testing.expectEqual(@as(usize, 2), fill.runnable(&host));
+    const prompt: [2048]u32 = @splat(3);
+    const long_req: api.Request = .{ .prompt = &prompt, .max_tokens = 8, .drafts = false };
+    try host.engine().submit(3, &long_req, .{ .ctx = &host, .event = Sink.event });
+    try std.testing.expect(host.admitOne());
+    fill.run(&host);
+    try std.testing.expect(host.share.debt_ns > 0);
+    try std.testing.expect(!fill.due(&host));
+    const after_first = host.filling.items[0].stream.fill_at.load(.monotonic);
+    fill.run(&host);
+    try std.testing.expectEqual(after_first, host.filling.items[0].stream.fill_at.load(.monotonic));
+    host.share.rounded(host.share.debt_ns);
+    try std.testing.expect(fill.due(&host));
+    host.share.env_share = true; // explicit env p=1 disables automatic multi-decoder sharing
+    fill.run(&host);
+    try std.testing.expectEqual(@as(i64, 0), host.share.debt_ns);
+}
