@@ -1,4 +1,4 @@
-//! GLM's MTP head at its real fifteen-step chain: copies keep the rates' depth, and sampled draws carry no chance.
+//! GLM's MTP head at its real fifteen-step chain: copies keep the rates' depth and price sampled draws by the rates.
 const std = @import("std");
 const lanes = @import("lanes");
 const a = std.testing.allocator;
@@ -54,7 +54,7 @@ const Placeholder = struct {
     }
 };
 
-test "CUDA lane copies: GLM's sampled MTP drafts report no chance, so windows price them by rates, copies on or off" {
+test "CUDA lane copies: GLM's sampled MTP drafts report no chance with copies, so windows price them by rates; without, the held prefix goes whole" {
     const f = @import("glm_cuda");
     var target: f.engine.Engine = undefined;
     target.gpa = a;
@@ -77,10 +77,10 @@ test "CUDA lane copies: GLM's sampled MTP drafts report no chance, so windows pr
         defer s.deinit(a);
         try lanes.Engine.testing.askDrafts(&e, &.{.{ .stream = &s, .depth = 15, .position = 1, .follow = &.{}, .rows = null, .start = 0 }});
         var out: [15]f64 = undefined;
-        try std.testing.expectEqual(!sampled, try backend.vtable.probabilities.?(backend.ptr, &s, &out));
+        try std.testing.expectEqual(!(sampled and copies), try backend.vtable.probabilities.?(backend.ptr, &s, &out));
         const chances = try lanes.windows.nodeChances(&e, &s, 15);
-        // greedy: the head's own chances (all 1 here); sampled: the rates' chain, never the placeholder
-        for (chances) |c| try std.testing.expect(if (sampled) c < 1 else c == 1);
+        // greedy: the head's own chances (all 1 here); sampled: with copies the rates' chain, without the held prefix whole
+        for (chances) |c| try std.testing.expect(if (sampled and copies) c < 1 else c == 1);
         const held = try f.copy_policy.held(&b, &s, a);
         if (sampled or !copies) try std.testing.expect(held == null) else try std.testing.expectEqual(@as(u32, 15), held.?.count);
         // a sampled stream's held offer is the head's chain, uncut by placeholder chances
