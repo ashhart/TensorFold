@@ -13,7 +13,7 @@ pub fn bind(t: anytype, rows: usize, width: usize, kind: arena.Kind) !Binding {
 pub fn dispatchRoute(comptime C: type, f: C.Function, stream: C.Stream, scores: Binding, ids: Binding, weights: Binding, rows: usize) !void {
     var args: C.Args = .{};
     inline for (.{ scores, ids, weights }) |t| args.add(t.addr);
-    try C.launch.launch(f, .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 1 } }, stream, &args);
+    try C.launch.launch(f, .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 256 } }, stream, &args);
 }
 
 pub fn dispatchMix(comptime C: type, f: C.Function, stream: C.Stream, experts: Binding, weights: Binding, shared: Binding, gate: Binding, out: Binding, rows: usize, width: usize) !void {
