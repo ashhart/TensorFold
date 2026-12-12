@@ -56,8 +56,7 @@ test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying 
         defer text.deinit(a);
         try t.expectEqual(@as(usize, 0), try limits.cuda(record.launch, measured[4], limits.sms[4], &text, a));
         try t.expectEqual(@as(u32, 0), record.launch.dynamic);
-        const bound: u32 = if (std.mem.startsWith(u8, record.launch.symbol, "q4_route")) 32 else record.launch.threads;
-        try t.expectEqual(bound, measured[4].bound);
+        try t.expectEqual(record.launch.threads, measured[4].bound);
         for ([_]limits.Nvcc{ .{ .major = 13, .minor = 2 }, .{ .major = 13, .minor = 3 }, .{ .major = 14, .minor = 0 } }) |version|
             try t.expectEqualDeep(registry.none, registry.usageFor(record, version));
         var absent = record;
