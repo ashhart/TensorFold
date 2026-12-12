@@ -57,6 +57,7 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
             argmax_count: usize = 0,
             /// TF_WO_SPLIT: the one-to-eight-row split kernel (byte-identical to production); null when off.
             split: ?mtl.Pipeline = null,
+            split_bad_groups: ?mtl.Pipeline = null,
             pub fn load(device: mtl.Device, text: []const u8, controls: bool) !Kernels {
                 return loadWithOptions(device, text, controls, .{
                     .fast = try wo.fastProjEnabled(),
@@ -96,11 +97,17 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                     const pipe = try mtl.Pipeline.init(device, lib, "tf_weight_only_split", false);
                     out.split = pipe;
                     if (pipe.maxThreads() < 256 or pipe.simdWidth() != 32) return error.WeightOnlyThreads;
+                    if (controls) {
+                        const bad = try mtl.Pipeline.init(device, lib, "tf_weight_only_split_bad_groups", false);
+                        out.split_bad_groups = bad;
+                        if (bad.maxThreads() < 256 or bad.simdWidth() != 32) return error.WeightOnlyThreads;
+                    }
                 }
                 return out;
             }
             /// The owner must drain its command buffers before releasing these pipelines.
             pub fn deinit(k: *Kernels) void {
+                if (k.split_bad_groups) |pipe| pipe.deinit();
                 if (k.split) |pipe| pipe.deinit();
                 for (k.argmax_pipes[0..k.argmax_count]) |pipe| pipe.deinit();
                 for (k.fast_pipes[0..k.fast_count]) |pipe| pipe.deinit();

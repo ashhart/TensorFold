@@ -207,6 +207,6 @@ zig/src/families/inkling2/metal/dense_plan.zig	b83db90aa467bdf69d63f0fb7c7eaf148
 zig/src/core/weight_only_wide_metal_impl.zig	b9787b92475d6e7adbdd50dca161e8b9b5e0917aa40be91f634fbbc0c03f9ce2	raw	#6547: small-M dispatch and unchanged per-row projection arithmetic
 zig/src/families/qwen4/metal_gpu.zig	9f1c49ad3f90c2bfb4dac1f8c251e5b716998826cb92cb385699fdde7bafed76	raw	#6547: small-M dispatch and unchanged per-row projection arithmetic
 zig/kernels/metal/core/weight_only.h	9efe60daf3148b25550d182c7c6f834499710ace16e445c959a27964c60a190e	raw	#6547: small-M dispatch and unchanged per-row projection arithmetic
-zig/kernels/metal/core/weight_only.metal	c3420b21a2f45a7533707eaf92736ee2d37769b5a4ca5bdf841439b362c0b212	raw	#6547: small-M dispatch and unchanged per-row projection arithmetic
+zig/kernels/metal/core/weight_only.metal	713b7ec3012728bb6711c191e7e5aeeffd38582cde8945bf66172973adb2a302	raw	#6547: small-M dispatch and unchanged per-row projection arithmetic
 zig/kernels/metal/core/weight_only_wide.h	b1a30cd3fc7c76bae7bf6b46b5b8ab5cbcd53fb5b9779eda626b702fc1ae29c4	raw	#6547: small-M dispatch and unchanged per-row projection arithmetic
 zig/kernels/metal/core/weight_only_wide.metal	ccd0817873b2c2da9d69358d17b69f67d89bed413d8df2b5dd6ed21bd7f1f554	raw	#6547: small-M dispatch and unchanged per-row projection arithmetic

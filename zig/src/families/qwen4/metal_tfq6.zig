@@ -6,6 +6,7 @@ const binding = @import("metal_tfq6_layout.zig");
 const route_contract = @import("metal_experts.zig");
 const dispatch = @import("moe_route_dispatch.zig");
 
+pub const pipelines = @import("metal_tfq6_pipelines.zig");
 const runtime = @import("metal_tfq6_sources.zig");
 const source = runtime.source;
 const block_source = runtime.block_source;
@@ -18,7 +19,7 @@ const Blocks = extern struct { rows: u32, top: u32, experts: u32, shared: u32, h
 const plan = @import("metal_tfq6_plan.zig");
 const blockBytes = plan.blockBytes;
 const block_rows = plan.block_rows;
-/// TF_QWEN4_EXPERT_BLOCKS: 1 is on; unset, blank or 0 keeps the batched kernels and q4_route.
+/// TF_QWEN4_EXPERT_BLOCKS: 1 is on; unset or 0 keeps the batched kernels and q4_route; blank is invalid.
 pub fn blocksEnabled() !bool {
     return @import("sys").environment.read(bool, "TF_QWEN4_EXPERT_BLOCKS", plan.blocks_default);
 }
@@ -81,9 +82,7 @@ pub fn Experts(comptime M: type) type {
     const Layer = binding.Layer(M);
     return struct {
         const Self = @This();
-        const names = [_][]const u8{
-            "tfq6_moe_bucket_tokens", "q4_tfq6_shared_tiles", "tfq6_moe_gu_swiglu_batched_a8", "tfq6_moe_down_batched_a8_bf16", "q4_route", "q4_mix",
-        };
+        const names = pipelines.names;
         a: std.mem.Allocator,
         io: std.Io,
         tiles: M.Buffer,
@@ -121,10 +120,10 @@ pub fn Experts(comptime M: type) type {
             // NAX only with tensor units (M5+); a Metal 4 failure falls back to the batched Metal 3.1 kernels
             var blocks: ?[block_names.len]M.Pipeline = null;
             errdefer if (blocks) |made| for (made) |pipe| pipe.deinit();
-            if (!device.tensorUnits() or !naxPipes(device, options, pipes[0..4])) {
+            if (!device.tensorUnits() or !pipelines.nax(M, device, pipes[0..4])) {
                 const lib = try M.Library.fromSource(device, if (on) block_source else source, .{ .language = M.types.languageVersion(3, 1) });
                 defer lib.deinit();
-                try build(device, lib, 0, pipes[0..4], false);
+                try pipelines.build(M, device, lib, 0, pipes[0..4], false);
                 errdefer for (pipes[0..4]) |pipe| pipe.deinit();
                 if (on) blocks = try blockPipes(device, lib);
             }
@@ -137,7 +136,7 @@ pub fn Experts(comptime M: type) type {
             }
             const route = try M.Library.fromSource(device, if (on) group_source else @import("limits_sources.zig").moe_source, options);
             defer route.deinit();
-            try build(device, route, 4, pipes[4..], false);
+            try pipelines.build(M, device, route, 4, pipes[4..], false);
             errdefer for (pipes[4..]) |pipe| pipe.deinit();
             var route_group: ?M.Pipeline = null;
             errdefer if (route_group) |pipe| pipe.deinit();
@@ -185,26 +184,6 @@ pub fn Experts(comptime M: type) type {
                 if (made[i].maxThreads() < block_threads[i] or made[i].simdWidth() != 32) return error.Qwen4Tfq6ThreadLimit;
             }
             return made;
-        }
-
-        /// The Metal 4 library's TFP6 pipelines, or false with none left alive when its compile or a pipeline fails.
-        fn naxPipes(device: M.Device, options: M.CompileOptions, out: []M.Pipeline) bool {
-            const lib = M.Library.fromSourceNoLog(device, source, options) catch return false;
-            defer lib.deinit();
-            build(device, lib, 0, out, true) catch return false;
-            return true;
-        }
-
-        /// Pipelines `names[first..][0..out.len]` from `lib`; on an error none of them is left alive.
-        fn build(device: M.Device, lib: M.Library, first: usize, out: []M.Pipeline, optional: bool) !void {
-            const threads = [names.len]usize{ 256, 64, 256, 256, dispatch.routeThreads().width, dispatch.mixThreads().width };
-            var made: usize = 0;
-            errdefer for (out[0..made]) |pipe| pipe.deinit();
-            for (out, first..) |*pipe, i| {
-                pipe.* = if (optional) try M.Pipeline.initOptional(device, lib, names[i], false) else try M.Pipeline.init(device, lib, names[i], false);
-                made += 1;
-                if (pipe.maxThreads() < threads[i] or pipe.simdWidth() != 32) return error.Qwen4Tfq6ThreadLimit;
-            }
         }
 
         pub fn deinit(self: *Self) void {
