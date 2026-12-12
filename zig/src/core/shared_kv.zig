@@ -1,5 +1,10 @@
 //! One prompt prefix, then round-major lane blocks; addresses never move, and holes are hidden by byte masks.
 const std = @import("std");
+pub const attendShared = @import("kv_read_attention.zig").attend;
+pub const reads = @import("kv_reads.zig");
+test {
+    _ = @import("kv_reads_test.zig");
+}
 pub const max_lanes = 16;
 
 pub const Shape = struct {
@@ -180,11 +185,15 @@ pub const Cache = struct {
     pub fn visibility(c: *const Cache, view: View, rows: usize, out: []u8) !void {
         try c.disjoint(out);
         if (rows == 0 or rows > max_lanes or out.len != try std.math.mul(usize, rows, view.keys)) return error.InvalidVisibility;
+        try c.checkView(view);
+        for (0..rows) |r| @memcpy(out[r * view.keys ..][0..view.keys], c.valid[0..view.keys]);
+    }
+
+    pub fn checkView(c: *const Cache, view: View) !void {
         if (view.current_base) |base| {
             const p = c.pending orelse return error.StaleRound;
             if (view.generation != p.generation or p.base != base or view.keys != base + c.shape.lanes or c.filled != p.active) return error.StaleRound;
         } else if (view.keys > c.committed().keys) return error.StaleRound;
-        for (0..rows) |r| @memcpy(out[r * view.keys ..][0..view.keys], c.valid[0..view.keys]);
     }
 };
 
