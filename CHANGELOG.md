@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: accelerate Qwen4 FP16 and BF16 prefill projections behind TF_QWEN4_FAST_PROJ (#7612)
+
 - Lanes: opt-in `TF_SUFFIX_VOTE=1` (off by default) drafts a short continuation when at least three recent suffix matches agree on it; the target verifies every drafted token, so replies stay exact. Unset, `0` and the default path are unchanged.
 
 - perf(hip): reduce LDS and vectorize Flash Next sparse_lanes attention (#7556). Thanks to @AbrahamCete.
@@ -17,8 +19,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - xpu: LFM3 KV grown on demand at the default context, Qwen3-ASR checkpoint unmapped tensor by tensor; same bits (#7551). Thanks to @jschmied.
 
 - perf(hip): add Qwen4 DFlash2 shortlist lm_head, topk tail merge, and frame graph capture (#7550). Thanks to @AbrahamCete.
-
-- CUDA: extend opt-in Qwen4 fast projections with FP16 row tiles, BF16/FP16 prefill tiles and bounded packed weights, keeping the native prompt window unchanged (#7612). Thanks @aakaash9.
 
 - inkling2 cuda: generalize DFlash2 drafter to block_size <= 16 and layers <= 8 (#7643). Thanks to @shanedertrain.
 
