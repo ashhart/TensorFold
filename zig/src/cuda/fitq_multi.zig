@@ -1,4 +1,4 @@
-//! Multi-sign / multi-input rot_256_8 coalesced dense dispatcher (up to 4 x slots, 1 producer + 1-2 decode launches).
+//! Multi-sign / multi-input rot_256_8 coalesced dense dispatcher (up to 4 x slots, 1 producer + 1-3 decode launches).
 const std = @import("std");
 const Driver = @import("driver.zig").Driver;
 const Stream = @import("stream.zig").Stream;
@@ -12,6 +12,41 @@ const Code = host.Code;
 const Seg = host.Seg;
 
 pub const max_slots: usize = 4;
+pub const max_launches: usize = 3;
+
+/// One same-code matrix subset inside a 5-matrix Inkling core group.
+pub const CodeBatch = struct {
+    code: Code = .plain8,
+    idx: [5]u8 = undefined,
+    len: u8 = 0,
+};
+
+/// Partition five Inkling core matrices into at most `max_launches` same-code batches in first-seen order.
+pub fn groupInkCoreByCode(codes: [5]Code) host.Error!struct { batches: [max_launches]CodeBatch, n: u8 } {
+    var batches: [max_launches]CodeBatch = @splat(.{});
+    var n: u8 = 0;
+    var done = [_]bool{ false, false, false, false, false };
+    for (0..5) |i| {
+        if (done[i]) continue;
+        if (n >= max_launches) return error.FitqShape;
+        var b: CodeBatch = .{ .code = codes[i] };
+        for (i..5) |j| {
+            if (!done[j] and codes[j] == b.code) {
+                done[j] = true;
+                b.idx[b.len] = @intCast(j);
+                b.len += 1;
+            }
+        }
+        batches[n] = b;
+        n += 1;
+    }
+    return .{ .batches = batches, .n = n };
+}
+
+/// Device segment-table scratch bytes reserved for `n_groups` multi-slot groups (up to `max_launches` each).
+pub fn segBytes(n_groups: usize) usize {
+    return n_groups * max_launches * fd.aligned(host.seg_tab * @sizeOf(Seg));
+}
 
 /// One pre-planned multi-slot decode/prompt launch (<= seg_tab segments, each bound to its own x slot).
 pub const Launch = struct {
@@ -32,7 +67,7 @@ pub const Launch = struct {
 /// One coalesced multi-sign/multi-input projection group (e.g. Inkling core [wq,gate,wr] + [wk,wv] with 4 x slots).
 pub const Group = struct {
     rot_base: host.RotMulti256 = .{},
-    launches: [2]Launch = undefined,
+    launches: [max_launches]Launch = undefined,
     n_launches: u8 = 0,
     p4_launch: Launch = undefined,
     has_p4: bool = false,
@@ -52,7 +87,7 @@ pub const Scratch = struct {
         var sc: Scratch = .{ .cap = cap, .d = d };
         if (n_groups == 0 or cap == 0 or d == 0) return sc;
         const slot_bytes = fd.aligned(fitq.rowsBytes(cap, d));
-        const seg_bytes = n_groups * fd.aligned(8 * @sizeOf(Seg));
+        const seg_bytes = segBytes(n_groups);
         const total = max_slots * slot_bytes + acc_bytes + cnt_bytes + seg_bytes;
         const buf = try DeviceBuffer.alloc(drv, @max(total, 256));
         try buf.fill8(0, null);
@@ -112,22 +147,46 @@ pub const Scratch = struct {
         return l;
     }
 
-    /// Plan a 5-matrix group: 2-launch [wq,gate,wr]+[wk,wv] plus 1-launch 5-segment P4 decode.
+    /// Plan a 5-matrix group: 2-launch + P4 for uniform plain8, or <= 3 same-code launches for mixed-code layers.
     pub fn planInkCore(sc: *Scratch, k: *const Kernels, isigns: [4]u64, l0_mats: [3]host.Matrix, l0_outs: [3]u64, l0_ldos: [3]u32, l1_mats: [2]host.Matrix, l1_outs: [2]u64, l1_ldos: [2]u32) !Group {
-        var g: Group = .{ .n_launches = 2 };
+        var g: Group = .{ .n_launches = 0 };
         g.rot_base = .{ .isign = isigns, .n = 4, .ldi = @intCast(sc.d), .d = @intCast(sc.d), .ldq = @intCast(host.rowPitch(sc.d)) };
         for (0..4) |i| {
             g.rot_base.xq[i] = sc.x[i].xq;
             g.rot_base.xamax[i] = sc.x[i].amax;
             g.rot_base.xsum[i] = sc.x[i].sum;
         }
+        const mats5 = [5]host.Matrix{ l0_mats[0], l0_mats[1], l0_mats[2], l1_mats[0], l1_mats[1] };
+        const slots5 = [5]u8{ 0, 1, 1, 2, 3 };
+        const outs5 = [5]u64{ l0_outs[0], l0_outs[1], l0_outs[2], l1_outs[0], l1_outs[1] };
+        const ldos5 = [5]u32{ l0_ldos[0], l0_ldos[1], l0_ldos[2], l1_ldos[0], l1_ldos[1] };
+        var all_plain8 = true;
+        for (mats5) |m| if (m.code != .plain8) {
+            all_plain8 = false;
+            break;
+        };
+        if (!all_plain8) {
+            const grouped = try groupInkCoreByCode(.{ mats5[0].code, mats5[1].code, mats5[2].code, mats5[3].code, mats5[4].code });
+            for (grouped.batches[0..grouped.n]) |b| {
+                var bm: [5]host.Matrix = undefined;
+                var bs: [5]u8 = undefined;
+                var bo: [5]u64 = undefined;
+                var bl: [5]u32 = undefined;
+                for (b.idx[0..b.len], 0..) |idx, k_i| {
+                    bm[k_i] = mats5[idx];
+                    bs[k_i] = slots5[idx];
+                    bo[k_i] = outs5[idx];
+                    bl[k_i] = ldos5[idx];
+                }
+                g.launches[g.n_launches] = try sc.planLaunch(k, bm[0..b.len], bs[0..b.len], bo[0..b.len], bl[0..b.len]);
+                g.n_launches += 1;
+            }
+            return g;
+        }
+        g.n_launches = 2;
         g.launches[0] = try sc.planLaunch(k, &l0_mats, &.{ 0, 1, 1 }, &l0_outs, &l0_ldos);
         g.launches[1] = try sc.planLaunch(k, &l1_mats, &.{ 2, 3 }, &l1_outs, &l1_ldos);
         if (host.seg_tab >= 5) {
-            const mats5 = [5]host.Matrix{ l0_mats[0], l0_mats[1], l0_mats[2], l1_mats[0], l1_mats[1] };
-            const slots5 = [5]u8{ 0, 1, 1, 2, 3 };
-            const outs5 = [5]u64{ l0_outs[0], l0_outs[1], l0_outs[2], l1_outs[0], l1_outs[1] };
-            const ldos5 = [5]u32{ l0_ldos[0], l0_ldos[1], l0_ldos[2], l1_ldos[0], l1_ldos[1] };
             var l5: Launch = .{ .nseg = 5, .code = mats5[0].code, .k = mats5[0].k };
             var acc = sc.acc0;
             var cnt = sc.cnt0;
@@ -200,4 +259,27 @@ pub fn decodeChunked(k: *const Kernels, s: Stream, code: Code, base: []const Seg
         try k.decode(s, code, segs[0..base.len], take);
         done += take;
     }
+}
+
+test "fitq multi: groupInkCoreByCode partitions mixed codes into <= 3 launches and refuses 4+" {
+    const t = std.testing;
+    const g2 = try groupInkCoreByCode(.{ .t6, .t5, .t6, .plain8, .t5 });
+    try t.expectEqual(@as(u8, 3), g2.n);
+    try t.expectEqual(Code.t6, g2.batches[0].code);
+    try t.expectEqualSlices(u8, &.{ 0, 2 }, g2.batches[0].idx[0..g2.batches[0].len]);
+    try t.expectEqual(Code.t5, g2.batches[1].code);
+    try t.expectEqualSlices(u8, &.{ 1, 4 }, g2.batches[1].idx[0..g2.batches[1].len]);
+    try t.expectEqual(Code.plain8, g2.batches[2].code);
+    try t.expectEqualSlices(u8, &.{3}, g2.batches[2].idx[0..g2.batches[2].len]);
+
+    const g1 = try groupInkCoreByCode(.{ .t6, .t6, .t6, .t6, .t6 });
+    try t.expectEqual(@as(u8, 1), g1.n);
+    try t.expectEqualSlices(u8, &.{ 0, 1, 2, 3, 4 }, g1.batches[0].idx[0..g1.batches[0].len]);
+
+    try t.expectError(error.FitqShape, groupInkCoreByCode(.{ .t4, .t5, .t6, .plain8, .t6 }));
+
+    // Worst-case 3-launch aligned segment allocation must fit inside segBytes(1).
+    const worst_3 = 3 * fd.aligned(host.seg_tab * @sizeOf(Seg));
+    try t.expect(segBytes(1) >= worst_3);
+    try t.expect(segBytes(1) >= fd.aligned(8 * @sizeOf(Seg)));
 }
