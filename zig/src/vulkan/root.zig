@@ -22,6 +22,7 @@ pub const recordFill = commands.recordFill;
 pub const orExit = commands.orExit;
 pub const dispatch = @import("dispatch.zig");
 pub const subgroup = @import("subgroup.zig");
+pub const ple_path = @import("ple_path.zig");
 pub const params = @import("stage1_params");
 pub const tensor = @import("tensor.zig");
 pub const arena = @import("arena.zig");
@@ -50,4 +51,5 @@ test {
     _ = @import("commands_test.zig");
     _ = @import("dispatch_cache.zig");
     _ = @import("subgroup.zig");
+    _ = @import("ple_path.zig");
 }
