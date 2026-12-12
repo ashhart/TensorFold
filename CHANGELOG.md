@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - accel: dual-ANE round-robin dispatch pool (#7458). Thanks to @joshuaswarren.
 
+
+
 - perf(hip): coalesce TFQ6 MoE A8 decode weights through LDS with overlapped prefetch (#7603). Thanks to @AbrahamCete.
 
 - Qwen4 on Metal: draft tap rows are gathered inside the existing draft frame, keeping the raw BF16 words and the target arithmetic unchanged (from #7508).
