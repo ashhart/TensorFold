@@ -153,6 +153,7 @@ pub const Model = struct {
     d: *const cuda.Driver,
     w: *const weights_.Weights,
     context: usize,
+    pass_rows: usize = pass_rows,
     layout: loop.CacheLayout,
     caches: cuda.DeviceBuffer = undefined, // every slot's cache, slot i at i * slotAllocs()[0]: a slot is an offset
     slots: [max_slots]Slot = undefined,
@@ -362,6 +363,7 @@ pub const Model = struct {
             .d = d,
             .w = w,
             .context = context,
+            .pass_rows = @import("loop_prompt_rows.zig").read(prompt_rows, pass_rows),
             .layout = layout,
         };
         errdefer m.deinitBuffers();
@@ -369,7 +371,7 @@ pub const Model = struct {
         const h: usize = c.hidden;
         const q: usize = @as(usize, c.global.q) * c.global.dim;
         const kv: usize = @as(usize, c.local.kv) * c.local.dim;
-        const rows = pass_rows;
+        const rows = m.pass_rows;
         const rel_rows = prompt_rows * c.global.q * attention.extent;
         const local = attention.Layer.sliding(c.window, @intCast(@min(prompt_rows, context)));
         const global = attention.Layer.global(@intCast(context));
@@ -496,7 +498,7 @@ pub const Model = struct {
 
     /// One prompt chunk or one decode window of the current slot. `record` keeps every convolution input for rollback.
     pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, tokens: []const u32, p0: usize, head0: usize, heads: usize, record: bool) !void {
-        if (tokens.len == 0 or tokens.len > pass_rows or (!record and heads > window_rows)) return error.BadLoopRows;
+        if (tokens.len == 0 or tokens.len > m.pass_rows or (!record and heads > window_rows)) return error.BadLoopRows;
         if (record and tokens.len > window_rows) return error.WindowTooWide;
         return round.forward(m, k, s, &.{.{ .slot = m.slot, .p0 = p0, .tokens = tokens }}, head0, heads, record);
     }

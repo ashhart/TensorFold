@@ -236,7 +236,7 @@ pub const Backend = struct {
         if (s.isCancelled()) return error.Cancelled;
         // A drafter's tap buffers hold prompt_rows rows; TFQ checkpoints keep prompt_rows passes too (wide: ModelOpt).
         const wide = b.m.s.taps == 0 and b.m.taps == 0 and b.k.tfq3 == null and b.k.tfq5 == null;
-        const step = if (wide) pass_rows else prompt_rows;
+        const step = if (wide) b.m.pass_rows else prompt_rows;
         var end = @min(prompt.len, (at / step + 1) * step);
         for (s.reuse.marks) |mark| {
             if (mark > at and mark < end) end = mark;
