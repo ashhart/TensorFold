@@ -67,6 +67,34 @@ def _query(cmd: list[str]) -> tuple[str, str | None]:
     return out.stdout.strip(), None
 
 
+def card_memory(m: Machine) -> dict | None:
+    """A discrete NVIDIA card's own memory (the first card): {name, total, used}; None for unified memory or no card."""
+
+    if not m.gpus or m.unified_memory or m.backend != "cuda":
+        return None
+    out = _run(["nvidia-smi", "--query-gpu=memory.total,memory.used", "--format=csv,noheader,nounits", "-i", "0"])
+    try:
+        total, used = (int(float(x)) * 1024**2 for x in out.split(","))
+    except ValueError:
+        return None
+    return {"name": m.gpus[0].name, "total": total, "used": used}
+
+
+def with_card(mem: dict, proc: object | None) -> dict:
+    """On a discrete card the engine's figure is its VRAM: that goes to a card row, the RAM row gets the process."""
+
+    card = card_memory(detect())
+    if card is None:
+        return mem
+    card["engine"], host = mem["engine"], None
+    if proc is not None:
+        try:
+            host = psutil.Process(proc.pid).memory_info().rss
+        except (psutil.Error, AttributeError):
+            pass
+    return {**mem, "engine": host, "card": card}
+
+
 def _mac_chip() -> str:
     brand = _run(["sysctl", "-n", "machdep.cpu.brand_string"])
     return brand or "Apple Silicon"

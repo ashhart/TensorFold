@@ -53,3 +53,31 @@ def test_memory_by_holder_and_headroom_in_gb(monkeypatch):
     assert e.machine_memory(None)["headroom"] == "low" and e.machine_memory(None)["engine"] is None
     VM.total, VM.available = 128 * gib, 10 * gib            # 10 GB free of 128 is under a tenth: tight there
     assert e.machine_memory(None)["headroom"] == "tight"
+
+
+def test_a_discrete_card_gets_its_own_row_and_the_ram_row_keeps_the_process(monkeypatch):
+    gib = 1024**3
+
+    class VM:
+        total, available = 64 * gib, 40 * gib
+
+    from tensorfold_web import machine
+
+    monkeypatch.setattr(engine_mod.psutil, "virtual_memory", lambda: VM)
+    monkeypatch.setattr(machine, "detect", lambda: None)
+    monkeypatch.setattr(machine, "card_memory", lambda _m: {"name": "GPU", "total": 24 * gib, "used": 22 * gib})
+    m = Engine(Settings()).machine_memory({"active": 20 * gib})
+    assert m["card"] == {"name": "GPU", "total": 24 * gib, "used": 22 * gib, "engine": 20 * gib}
+    assert m["engine"] is None and m["total"] == 64 * gib       # the VRAM figure is not counted against the RAM
+
+
+def test_card_memory_reads_nvidia_smi_and_skips_unified_memory(monkeypatch):
+    from tensorfold_web import machine
+
+    monkeypatch.undo()                                       # the real card_memory, not conftest's stand-in
+    gpu = machine.Machine(os="Linux", os_version="", arch="x86_64", chip="", ram_bytes=0, ram_available_bytes=0,
+                          unified_memory=False, gpus=[machine.Gpu(name="RTX")], backend="cuda")
+    monkeypatch.setattr(machine, "_run", lambda _cmd: "24576, 1024")
+    assert machine.card_memory(gpu) == {"name": "RTX", "total": 24576 * 1024**2, "used": 1024 * 1024**2}
+    gpu.unified_memory = True
+    assert machine.card_memory(gpu) is None
