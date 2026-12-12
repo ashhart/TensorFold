@@ -127,6 +127,9 @@ pub const Draft = struct {
     confidence: u64, // bf16 [hidden + rank]; 0: none
 };
 
+/// The draft's Markov head alone: the other rank's half of a block's picks at two ranks (draft_halves.zig).
+pub const Markov = struct { w1: u64, w2: Weight };
+
 pub const Weights = struct {
     gpa: std.mem.Allocator,
     config: folder.config.Config,
@@ -195,6 +198,16 @@ pub const Weights = struct {
             .w2 = try w.bf16(d, e.w2, c.vocab, c.dspark.rank),
             .confidence = if (e.confidence.len == 0) 0 else try w.upload(d, e.confidence),
         };
+    }
+
+    /// The bundled draft's markov_w1 and markov_w2 from `dir`, nothing else of it.
+    pub fn loadMarkov(w: *Weights, io: std.Io, d: *const cuda.Driver, dir: []const u8) !Markov {
+        var f = try folder.open(w.gpa, io, dir);
+        defer f.close();
+        var arena: std.heap.ArenaAllocator = .init(w.gpa);
+        defer arena.deinit();
+        const e = try pack.draftEnds(arena.allocator(), &f.ck, &w.config);
+        return .{ .w1 = try w.upload(d, std.mem.sliceAsBytes(e.w1)), .w2 = try w.bf16(d, e.w2, w.config.vocab, w.config.dspark.rank) };
     }
 
     fn upload(w: *Weights, d: *const cuda.Driver, bytes: []const u8) !u64 {
