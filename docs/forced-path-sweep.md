@@ -37,6 +37,7 @@ Every alternative uses the default or its declared matched reference. `different
 | inkling2 | `TF_INKLING2_METAL_SERIAL` | `0` | metal | device-only | `1` (equal) | `zig/src/families/inkling2/metal/model.zig:331` |
 | inkling2 | `TF_INKLING2_PREFILL_CHUNKS` | `0` | metal | device-only | `1` (equal) | `zig/src/families/inkling2/metal/backend.zig:61` |
 | inkling2 | `TF_INKLING2_RELBIAS` | unset | metal | device-only | `0` (equal); `32768` (equal) | `zig/src/families/inkling2/metal/model.zig:312; zig/src/families/inkling2/metal/relbias_plan.zig:11` |
+| inkling2 | `TF_INKLING2_SLIDING_V2` | `0` | cuda | sliding-v2 | `1` (different: 64-key split-KV chunks change partial-reduction order relative to 256-key tf_ink2_attn chunks); `2` (equal) | `zig/src/families/inkling2/kernels.zig:106,197-214` |
 | inkling2 | `TF_INKLING2_UNIT_SUMS` | `0` | metal | device-only | `1` (different: 8-way partial sum order differs from default kernels) | `zig/src/families/inkling2/metal/experts.zig:73` |
 | inkling2 | `TF_INK_AUTO_DRAFTER` | `1` | metal | device-only | `0` (equal) | `zig/src/families/inkling2/drafter_sidecar.zig:8` |
 | inkling2 | `TF_INK_DF2_FLOOR` | `0.4` | metal | device-only | `0.5` (equal) | `zig/src/families/inkling2/metal_exl3/profile.zig:206` |
