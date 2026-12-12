@@ -402,13 +402,15 @@ fn fail(message: []const u8) u8 {
 }
 
 fn modelType(a: std.mem.Allocator, io: std.Io, dir: []const u8, problem: *[]const u8) ![]const u8 {
+    const ace_rel = @import("ace_music_request").release;
     const bytes = (try @import("checkpoint_config").read(a, io, dir, problem)) orelse {
         if (@import("checkpoint_config").isMistralLarge5Dir(io, dir)) return "mistral_large5";
-        return if (@import("zonos_request").release.present(io, dir)) "zonos3" else "unknown"; // a release without config.json
+        return if (ace_rel.present(io, dir)) ace_rel.model_type else if (@import("zonos_request").release.present(io, dir)) "zonos3" else "unknown";
     };
     const doc = std.json.parseFromSliceLeaky(std.json.Value, a, bytes, .{}) catch return "unknown";
     if (doc != .object) return "unknown";
-    const t = doc.object.get("model_type") orelse return "unknown";
+    if (ace_rel.matchesConfig(doc)) return ace_rel.model_type;
+    const t = doc.object.get("model_type") orelse return if (ace_rel.present(io, dir)) ace_rel.model_type else "unknown";
     return if (t == .string) @import("checkpoint_config").canonicalModelType(t.string) else "unknown";
 }
 

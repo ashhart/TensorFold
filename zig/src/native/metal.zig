@@ -124,6 +124,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     if (route) |r| switch (r) {
         .drama => return @import("drama_open.zig").openMetal(a, gpa, io, o, problem),
         .zonos => return @import("zonos_open.zig").openMetal(a, gpa, io, o, problem),
+        .ace_music => return @import("ace_music_open.zig").openMetal(a, gpa, io, o, problem),
         else => {},
     };
     if (o.cfg_enabled or o.cfg_batched) {

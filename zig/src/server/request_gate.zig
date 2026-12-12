@@ -66,6 +66,7 @@ pub const Entered = struct { held: Held, refusal: ?Refusal };
 const embeddings_only = "{\"error\":{\"message\":\"this model produces embeddings; use POST /v1/embeddings\",\"type\":\"invalid_request_error\"}}";
 const reranker_only = "{\"error\":{\"message\":\"this model is a reranker: use POST /v1/rerank\",\"type\":\"invalid_request_error\"}}";
 const image_only = "{\"error\":{\"message\":\"this model is an image model: use POST /v1/images/generations\",\"type\":\"invalid_request_error\"}}";
+const music_only = "{\"error\":{\"message\":\"this model is a music model: use POST /v1/audio/music\",\"type\":\"invalid_request_error\"}}";
 const readout_only = "{\"error\":{\"message\":\"this model answers decisions only; use POST /v1/systemone\",\"type\":\"invalid_request_error\"}}";
 
 /// Takes the counts and any lease, wiring a live HTTP connection's peerGone probe into idle wake.
@@ -123,6 +124,8 @@ fn modelKind(srv: *Server, kind: RouteKind) ?Refusal {
     // an image-only engine answers only its own route: its text, embedding and rerank routes would return nothing
     if (srv.info.image != null and !srv.info.text_generation and (kind.text or kind.embedding or kind.rerank))
         return .{ .model_kind = image_only };
+    if (srv.info.music != null and !srv.info.text_generation and (kind.text or kind.embedding or kind.rerank))
+        return .{ .model_kind = music_only };
     // a readout engine answers System One decisions and nothing else
     if (srv.info.readouts != null and !kind.systemone) return .{ .model_kind = readout_only };
     return null;
