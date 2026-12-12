@@ -70,14 +70,28 @@ fn encode(queue: mtl.Queue, cache: *const state.Cache, snap_buf: mtl.Buffer, sna
     }
 }
 
-/// GPU-private snapshots keep only the rows a later row can read, never full-capacity allocations.
-pub fn save(device: mtl.Device, queue: mtl.Queue, cache: *const state.Cache) !Snap {
+/// Saves only kept rows; when `shared` is true (disk cache), allocates `.shared` storage for zero-copy NVMe I/O.
+pub fn saveWithOptions(device: mtl.Device, queue: mtl.Queue, cache: *const state.Cache, shared: bool) !Snap {
     if (cache.pending != null) return error.Inkling2CacheTransaction;
     const size = bytes(cache.len);
-    const buf = try device.buffer(@intCast(size), mtl.ResourceOptions.private);
+    const opts = if (shared) mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked else mtl.ResourceOptions.private;
+    const buf = try device.buffer(@intCast(size), opts);
     errdefer buf.deinit();
     try encode(queue, cache, buf, null, "save");
     return .{ .buf = buf, .at = cache.len, .bytes = size };
+}
+
+/// GPU-private snapshots keep only the rows a later row can read, never full-capacity allocations.
+pub fn save(device: mtl.Device, queue: mtl.Queue, cache: *const state.Cache) !Snap {
+    return saveWithOptions(device, queue, cache, false);
+}
+
+/// Allocate an empty unified-memory `.shared` snapshot at `at` tokens for direct NVMe scatter/restore.
+pub fn blankShared(device: mtl.Device, at: usize) !Snap {
+    const size = bytes(at);
+    const buf = try device.buffer(@max(@as(usize, @intCast(size)), 16), mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
+    errdefer buf.deinit();
+    return .{ .buf = buf, .at = at, .bytes = size };
 }
 
 /// Restore into an empty cache whose rings hold the kept rows; they may be of another size than the saver's.

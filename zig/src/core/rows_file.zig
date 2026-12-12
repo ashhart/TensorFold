@@ -275,12 +275,54 @@ pub fn payload(o: *const Opened, into: Stage) ![]u8 {
     return into[0..@intCast(n)];
 }
 
+/// Multi-threaded aligned pread for large uncached chunks (`>= 1 MiB`) to saturate NVMe read bandwidth under F_NOCACHE.
+pub fn parallelPread(fd: c_int, dest: []u8, at: u64, max_threads: usize) bool {
+    if (dest.len == 0) return true;
+    const min_parallel: usize = 1 << 20;
+    const threads = @min(max_threads, 8);
+    if (threads <= 1 or dest.len < min_parallel) return get(fd, dest, at);
+    const chunk_raw = (dest.len + threads - 1) / threads;
+    const chunk = std.mem.alignForward(usize, chunk_raw, 4096);
+    const Worker = struct {
+        fd: c_int,
+        dest: []u8,
+        at: u64,
+        ok: bool = false,
+        fn run(w: *@This()) void {
+            w.ok = get(w.fd, w.dest, w.at);
+        }
+    };
+    var workers: [8]Worker = undefined;
+    var handles: [8]?std.Thread = @splat(null);
+    var count: usize = 0;
+    var off: usize = 0;
+    while (off < dest.len and count < threads) : (count += 1) {
+        const end = @min(dest.len, off + chunk);
+        workers[count] = .{ .fd = fd, .dest = dest[off..end], .at = at + off };
+        off = end;
+    }
+    for (1..count) |i| {
+        handles[i] = std.Thread.spawn(.{}, Worker.run, .{&workers[i]}) catch null;
+        if (handles[i] == null) workers[i].run();
+    }
+    workers[0].run();
+    for (1..count) |i| if (handles[i]) |h| h.join();
+    for (0..count) |i| if (!workers[i].ok) return false;
+    return true;
+}
+
 /// The next payload bytes into `into`, checked in file order by the caller's `hash`; empty at the payload's end.
 pub fn payloadChunk(o: *const Opened, into: Stage, offset: *u64, hash: *std.hash.Wyhash) ![]u8 {
     if (offset.* > o.trailer.payload) return error.RowsRead;
-    const n = @min(o.trailer.payload - offset.*, into.len);
-    const out = into[0..@intCast(n)];
-    if (!readUnaligned(o.fd, out, offset.*)) return error.RowsRead;
+    const n: usize = @intCast(@min(o.trailer.payload - offset.*, into.len));
+    const out = into[0..n];
+    if (offset.* % 4096 == 0 and n >= 4096) {
+        const aligned = std.mem.alignBackward(usize, n, 4096);
+        if (!parallelPread(o.fd, out[0..aligned], offset.*, 8)) return error.RowsRead;
+        if (aligned < n and !readUnaligned(o.fd, out[aligned..], offset.* + aligned)) return error.RowsRead;
+    } else if (!readUnaligned(o.fd, out, offset.*)) {
+        return error.RowsRead;
+    }
     hash.update(out);
     offset.* += n;
     return out;
