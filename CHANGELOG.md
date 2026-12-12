@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+CLI: list the pinned Inkling 2 Mini NVFP4 checkpoint with a plain Metal recipe and context-aware memory caveats.
+
 HIP (Flash Next): add BF16 WMMA indexer scores and 256K held-key selection.
 
 vulkan: fold finite_logits flag and min scan per subgroup
