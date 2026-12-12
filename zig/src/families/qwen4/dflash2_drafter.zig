@@ -65,7 +65,7 @@ pub fn Drafter(comptime L: type) type {
         }
         fn facts(p: *anyopaque) dr.Facts {
             const d = of(p);
-            return .{ .fixed_block = true, .depth = d.depth, .step_ms = d.step_ms, .plain_guard = false, .batched = d.batched, .shared_heads = !d.lone_only };
+            return .{ .fixed_block = true, .depth = d.depth, .step_ms = d.step_ms, .plain_guard = false, .batched = d.batched, .shared_heads = !d.lone_only, .prompt_reach = d.graph.config.span() - 1 };
         }
         fn entry(d: *Self, s: *const L.Stream) !*Entry {
             for (d.entries) |*e| if (e.stream == s) return e;
