@@ -558,7 +558,7 @@ test "a copy is trusted after a long match, or out of the prompt early in the re
     try std.testing.expect(!trustedCopy(&s)); // out of the prompt, past the reply's first tokens
 }
 
-/// The head's chance for each held draft, else chain chances from the stream's per-depth acceptance.
+/// The head's chance for each held draft, else (a sampled draw has none) chains from per-depth acceptance.
 pub fn nodeChances(e: *Engine, s: *Stream, n: usize) ![]const f64 {
     const a = e.arena.allocator();
     if (e.cfg.node_probabilities) {
@@ -567,7 +567,7 @@ pub fn nodeChances(e: *Engine, s: *Stream, n: usize) ![]const f64 {
             if (try chances(e.backend.ptr, s, out)) return out;
         }
     }
-    if (e.cfg.draft_confidence != null) return error.NoDraftProbabilities;
+    if (e.cfg.draft_confidence != null and s.sampling == null) return error.NoDraftProbabilities;
     return alloc.chainProbabilities(a, try e.rule.rates(who(s)), n);
 }
 
