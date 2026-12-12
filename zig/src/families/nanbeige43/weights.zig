@@ -26,10 +26,7 @@ pub const Weights = struct {
     }
 };
 
-const projections = [_][]const u8{
-    "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-    "mlp.gate_proj",    "mlp.up_proj",      "mlp.down_proj",
-};
+const projections = c.projections;
 const shapes = [_][2]usize{
     .{ c.q_width, c.hidden },      .{ c.kv_width, c.hidden },     .{ c.kv_width, c.hidden },     .{ c.hidden, c.q_width },
     .{ c.intermediate, c.hidden }, .{ c.intermediate, c.hidden }, .{ c.hidden, c.intermediate },
