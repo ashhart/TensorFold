@@ -15,25 +15,12 @@ pub const top_p_slack: f64 = 0.03;
 pub const fixed_prior = [_]f64{ 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99 };
 pub const default_prior = [_]f64{ 0.84, 0.80, 0.76, 0.72, 0.68, 0.64, 0.60, 0.56, 0.52, 0.48, 0.44, 0.40, 0.36, 0.32, 0.28 };
 
-pub fn windowCosts(comptime Cost: type) [16]Cost {
-    return .{
-        .{ .width = 1, .ms = 6.0 },
-        .{ .width = 2, .ms = 8.4 },
-        .{ .width = 3, .ms = 9.0 },
-        .{ .width = 4, .ms = 9.5 },
-        .{ .width = 5, .ms = 9.9 },
-        .{ .width = 6, .ms = 10.3 },
-        .{ .width = 7, .ms = 10.7 },
-        .{ .width = 8, .ms = 11.1 },
-        .{ .width = 9, .ms = 11.4 },
-        .{ .width = 10, .ms = 11.7 },
-        .{ .width = 11, .ms = 12.0 },
-        .{ .width = 12, .ms = 12.3 },
-        .{ .width = 13, .ms = 12.6 },
-        .{ .width = 14, .ms = 12.9 },
-        .{ .width = 15, .ms = 13.2 },
-        .{ .width = 16, .ms = 13.5 },
-    };
+/// The target's window ms by rows 1..16, used when tree drafting is on.
+const window_ms = [_]f64{ 6.0, 8.4, 9.0, 9.5, 9.9, 10.3, 10.7, 11.1, 11.4, 11.7, 12.0, 12.3, 12.6, 12.9, 13.2, 13.5 };
+pub fn windowCosts(comptime Cost: type) [window_ms.len]Cost {
+    var out: [window_ms.len]Cost = undefined;
+    for (&out, window_ms, 1..) |*c, ms, w| c.* = .{ .width = @intCast(w), .ms = ms };
+    return out;
 }
 
 /// Nucleus-filtered keyed Gumbel draw matching the GPU sampler's uniform24 stream.

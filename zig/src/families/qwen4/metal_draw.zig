@@ -105,16 +105,12 @@ pub fn Drawer(comptime M: type, comptime L: type, comptime B: type) type {
         words: usize,
         output: B.Buffer = undefined,
         meta: B.Buffer = undefined,
-        pipes: [7]?M.Pipeline = @splat(null),
+        pipes: [5]?M.Pipeline = @splat(null),
         pen_pipe: ?M.Pipeline = null,
         pen_rows: ?B.Buffer = null,
         pen_toks: ?B.Buffer = null,
         pen_subs: ?B.Buffer = null,
         buffers: usize = 0,
-        const topk_pg: usize = 32;
-        const topk_pt: usize = 512;
-        const topk_emax: usize = 16;
-        const topk_kmax: usize = 64;
         pub const bytes = drawBytes;
         pub fn load(a: std.mem.Allocator, b: *B, vocab: usize, rows: usize, streams: usize) !Self {
             if (b.commands == null) return error.Qwen4CommandSessionMissing;
@@ -131,21 +127,6 @@ pub fn Drawer(comptime M: type, comptime L: type, comptime B: type) type {
                 if (out.pipes[i].?.maxThreads() < @as(usize, if (i < 2) 1024 else 256) or out.pipes[i].?.simdWidth() != 32) return error.Qwen4DrawThreads;
                 const has_m4 = comptime @hasDecl(M, "Queue") and @hasDecl(M.Queue, "isMetal4") and @hasDecl(M, "Device") and @hasDecl(M.Device, "tensorUnits") and @hasField(B, "queue");
                 const metal4 = if (has_m4) b.queue.isMetal4() and b.device.tensorUnits() else false;
-                if (i == 0 and out.words >= topk_pg * topk_kmax * 2) {
-                    if (M.Pipeline.init(b.device, lib, "tf_topk_slices", false)) |ts| {
-                        if (ts.maxThreads() >= topk_pt and ts.simdWidth() == 32) {
-                            if (M.Pipeline.init(b.device, lib, "tf_topk_race", false)) |tr| {
-                                if (tr.maxThreads() >= 1024 and tr.simdWidth() == 32) {
-                                    out.pipes[5] = ts;
-                                    out.pipes[6] = tr;
-                                } else {
-                                    tr.deinit();
-                                    ts.deinit();
-                                }
-                            } else |_| ts.deinit();
-                        } else ts.deinit();
-                    } else |_| {}
-                }
                 if (i == 1 and metal4) {
                     if (M.Pipeline.init(b.device, lib, "qwen4_argmax_p1", false)) |p1| {
                         if (p1.maxThreads() >= 256) {
@@ -268,6 +249,8 @@ pub fn Drawer(comptime M: type, comptime L: type, comptime B: type) type {
             }
             if (active) try d.backend.write(d.meta, 0, std.mem.sliceAsBytes(pos[0..n]));
             const e = try d.backend.commands.?.encoder();
+            e.setPipeline(d.pipes[if (active) 0 else 1].?);
+            e.setBuffer(logits.buffer, logits.offset, 0);
             if (active) {
                 const rule = L.gpu_rule.rule(sampling.?);
                 var seeds: [256]u32 = undefined;
@@ -278,7 +261,6 @@ pub fn Drawer(comptime M: type, comptime L: type, comptime B: type) type {
                     cfgs[4 * i ..][0..4].* = rule.cfg();
                     caps[i] = rule.top_k;
                 }
-                e.setBuffer(logits.buffer, logits.offset, 0);
                 e.setBytes(std.mem.sliceAsBytes(seeds[0 .. 2 * n]), 1);
                 e.setBuffer(d.meta, 0, 2);
                 e.setBytes(std.mem.sliceAsBytes(cfgs[0 .. 4 * n]), 3);
@@ -286,30 +268,10 @@ pub fn Drawer(comptime M: type, comptime L: type, comptime B: type) type {
                 e.setBuffer(d.output, offset, 5);
                 e.setBuffer(d.output, offset, 6);
                 e.setBytes(std.mem.asBytes(&v), 7);
-                const use_two = d.pipes[5] != null and d.pipes[6] != null and d.words >= topk_pg * topk_kmax * 2 and
-                    d.vocab <= topk_pg * topk_pt * topk_emax and rule.top_k >= 1 and rule.top_k <= topk_kmax and rule.top_k < d.vocab;
-                if (use_two) {
-                    const ck_off = d.rows * 4;
-                    const ci_off = ck_off + n * topk_pg * topk_kmax * 4;
-                    e.setBuffer(d.meta, ck_off, 8);
-                    e.setBuffer(d.meta, ci_off, 9);
-                    e.setPipeline(d.pipes[5].?);
-                    e.dispatchGroups(M.Size.of(topk_pg, n, 1), M.Size.of(topk_pt, 1, 1));
-                    e.barrier();
-                    e.setPipeline(d.pipes[6].?);
-                    e.dispatchGroups(M.Size.of(n, 1, 1), M.Size.of(1024, 1, 1));
-                    e.barrier();
-                    return;
-                }
-                e.setPipeline(d.pipes[0].?);
-                e.dispatchGroups(M.Size.of(n, 1, 1), M.Size.of(1024, 1, 1));
-                e.barrier();
-                return;
+            } else {
+                e.setBuffer(d.output, offset, 1);
+                e.setBytes(std.mem.asBytes(&v), 2);
             }
-            e.setPipeline(d.pipes[1].?);
-            e.setBuffer(logits.buffer, logits.offset, 0);
-            e.setBuffer(d.output, offset, 1);
-            e.setBytes(std.mem.asBytes(&v), 2);
             e.dispatchGroups(M.Size.of(n, 1, 1), M.Size.of(1024, 1, 1));
             e.barrier();
         }

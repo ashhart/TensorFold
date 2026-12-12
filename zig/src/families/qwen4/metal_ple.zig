@@ -106,17 +106,6 @@ pub fn Kernels(comptime metal: type) type {
                 out.count += 1;
                 if (out.pipes[i].maxThreads() < 256 or out.pipes[i].simdWidth() != 32) return error.Qwen4PleThreads;
             }
-            if (control == .production) {
-                if (treeSource(a, c)) |tsrc| {
-                    defer a.free(tsrc);
-                    if (metal.Library.fromSource(d, tsrc, metal.CompileOptions.mlx())) |tlib| {
-                        defer tlib.deinit();
-                        if (metal.Pipeline.init(d, tlib, "qwen4_ple_conv_tree", false)) |pt| {
-                            if (pt.maxThreads() >= 256 and pt.simdWidth() == 32) out.conv_tree = pt else pt.deinit();
-                        } else |_| {}
-                    } else |_| {}
-                } else |_| {}
-            }
             return out;
         }
         /// The owner drains every inference command before releasing the pipelines.
@@ -129,6 +118,21 @@ pub fn Kernels(comptime metal: type) type {
             return k.encodeMode(session, rows, v, tail_stride, 0, false);
         }
         pub fn encodeLastOnly(k: *const Self, session: anytype, rows: usize, v: [11]View, tail_stride: usize, last_only: bool) !void {
+            return k.encodeMode(session, rows, v, tail_stride, 0, last_only);
+        }
+        /// TF_QWEN4_TREE only: the tree convolution; plain decode never loads or reads it.
+        pub fn loadTree(k: *Self, a: std.mem.Allocator) void {
+            if (k.control != .production or k.conv_tree != null) return;
+            const tsrc = treeSource(a, k.c) catch return;
+            defer a.free(tsrc);
+            const tlib = metal.Library.fromSource(k.device, tsrc, metal.CompileOptions.mlx()) catch return;
+            defer tlib.deinit();
+            const pt = metal.Pipeline.init(k.device, tlib, "qwen4_ple_conv_tree", false) catch return;
+            if (pt.maxThreads() >= 256 and pt.simdWidth() == 32) k.conv_tree = pt else pt.deinit();
+        }
+        /// A tree window takes the tree convolution; null keeps encodeLastOnly byte for byte.
+        pub fn encodeWindow(k: *const Self, session: anytype, rows: usize, v: [11]View, tail_stride: usize, last_only: bool, tree_table: ?[]const i32) !void {
+            if (tree_table) |tt| return k.encodeTree(session, rows, v, tail_stride, tt);
             return k.encodeMode(session, rows, v, tail_stride, 0, last_only);
         }
         pub fn encodeTree(k: *const Self, session: anytype, rows: usize, v: [11]View, tail_stride: usize, tree_table: []const i32) !void {

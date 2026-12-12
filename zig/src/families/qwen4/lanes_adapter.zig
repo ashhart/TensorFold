@@ -292,6 +292,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 if (w.parents) |parents| {
                     if (parents.len != n) return error.Qwen4VerifyShape;
                     const info = @import("tree_meta.zig").TreeInfo.fromParents(parents) catch return error.Qwen4TreeUnsupported;
+                    if (!@import("tree_meta.zig").TreeInfo.isChain(parents)) try @import("tree_window.zig").admit(l.e, state, @import("tree_window.zig").maxDepth(&info));
                     for (w.positions, 0..) |pos, r| if (pos != lane.slot.?.state.pos + @as(usize, @intCast(info.depths[r])) + 1) return error.Qwen4DrawPosition;
                 } else {
                     for (w.positions, 0..) |pos, r| if (pos != lane.slot.?.state.pos + r + 1) return error.Qwen4DrawPosition;
@@ -330,7 +331,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 var all_greedy = @import("hc_cascade_forward.zig").allowFusedArgmax(l.e, segments[0..windows.len]) and l.pens.len() == 0;
                 if (all_greedy) {
                     for (windows) |w| {
-                        if (!isGreedy(w.stream.sampling) or w.masks.len != 0 or w.parents != null) {
+                        if (!isGreedy(w.stream.sampling) or w.masks.len != 0 or @import("tree_window.zig").branching(w) != null) {
                             all_greedy = false;
                             break;
                         }
@@ -358,11 +359,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             const l = self(p);
             if (windows.len != paths.len) return error.Qwen4VerifyShape;
             for (windows, paths) |w, path| {
-                if (path.len > w.rows()) return error.Qwen4KeepPath;
-                for (path, 0..) |row, i| {
-                    if (row >= w.rows()) return error.Qwen4KeepPath;
-                    if (i > 0 and row <= path[i - 1]) return error.Qwen4KeepPath;
-                }
+                try @import("tree_window.zig").checkPath(w.parents, w.rows(), path);
                 _ = try l.find(w.stream);
             }
             for (windows, paths) |w, path| try l.e.keepPath((try l.find(w.stream)).slot.?, path);

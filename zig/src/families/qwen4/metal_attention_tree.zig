@@ -4,6 +4,7 @@ const qsa = @import("cuda_attention.zig");
 const generation = @import("metal_attention_source.zig");
 const tree_src = @import("metal_attention_tree_source.zig");
 const tree_meta = @import("tree_meta.zig");
+const tree_window = @import("tree_window.zig");
 
 const CacheArgs = extern struct { rows: u32, start: u32, kv: u32, proj_w: u32, index_dim: u32, v_off: u32, ik_off: u32, write_k: u32 = 1 };
 const MergeArgs = extern struct { rows: u32, heads: u32, parts: u32, proj_w: u32, round_mid: u32, pad0: u32 = 0 };
@@ -60,10 +61,12 @@ pub fn encodeTree(
 ) !void {
     const g = k.geometry;
     if (p.rows == 0 or p.rows > 16 or p.rows != tree.rows) return error.Qwen4TreeShape;
+    // Refused before any encoder: a row past start's index block needs pooling and wider selection than plain decode.
+    if (!tree_window.fits(g.ratio, p.start, tree_window.maxDepth(&tree))) return error.Qwen4TreeUnsupported;
     const base_blocks = p.start / g.ratio;
     const is_sparse = base_blocks > g.top;
     const score_stride: usize = if (base_blocks > 0) base_blocks else 1;
-    const ids_stride: usize = (try g.ids()) + 16;
+    const ids_stride: usize = try g.ids();
 
     var positions: [16]i32 = @splat(0);
     var complete: [16]i32 = @splat(@intCast(base_blocks));
@@ -73,12 +76,10 @@ pub fn encodeTree(
     var tree_mask_buf: [17]u32 = @splat(0);
     tree_mask_buf[0] = @intCast(p.start);
     for (0..p.rows) |r| {
-        const depth: usize = @intCast(tree.depths[r]);
-        positions[r] = @intCast(p.start + depth);
-        keys[r] = @intCast(if (is_sparse)
-            g.top * g.ratio + (p.start - base_blocks * g.ratio) + (depth + 1)
-        else
-            p.start + p.rows);
+        const plan = tree_window.row(g.ratio, g.top, p.start, @intCast(tree.depths[r]));
+        if (plan.sparse and plan.keys > ids_stride) return error.Qwen4TreeUnsupported;
+        positions[r] = @intCast(plan.position);
+        keys[r] = @intCast(plan.keys);
         tree_mask_buf[1 + r] = tree.masks[r];
     }
 
@@ -174,20 +175,5 @@ pub fn encodeTree(
     e.setPipeline(k.pipes[5]);
     bind(e, &.{ v[15], v[16], v[0], v[17] }, &.{ 0, 1, 2, 3 });
     e.dispatchGroups(metal.Size.of(1, g.heads, p.rows), metal.Size.of(256, 1, 1));
-    e.barrier();
-}
-
-/// Pool newly completed index blocks [first_pool, first_pool + pool_count) after tree KV compaction.
-pub fn encodePoolRange(comptime metal: type, k: anytype, session: anytype, ik_raw: anytype, ik_norm: anytype, rope: anytype, pooled: anytype, first_pool: usize, pool_count: usize, eps: f32) !void {
-    if (pool_count == 0) return;
-    const g = k.geometry;
-    const e = try session.encoder();
-    e.setPipeline(k.pipes[1]);
-    bind(e, &.{ ik_raw, ik_norm, rope }, &.{ 0, 2, 4 });
-    const first: i32 = @intCast(first_pool);
-    e.setBytes(std.mem.asBytes(&first), 1);
-    e.setBytes(std.mem.asBytes(&eps), 3);
-    e.setBuffer(pooled.buffer, pooled.offset + first_pool * g.index_dim * 2, 5);
-    e.dispatchGroups(metal.Size.of(1, pool_count, 1), metal.Size.of(128, 1, 1));
     e.barrier();
 }

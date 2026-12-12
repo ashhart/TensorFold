@@ -23,7 +23,8 @@ pub fn treeSource(a: std.mem.Allocator, g: qsa.Geometry) ![]u8 {
 
     var body3 = try edit.once(mem, try edit.reservedFunction(mem, select_file, select_old, "[[kernel]]", 1024), select_old, "qwen4_idx_select_tree");
     body3 = try integer(mem, body3, "TOP", 512, g.top);
-    body3 = try integer(mem, body3, "KW", 2051, (try g.ids()) + 16);
+    // One IDS row width in source, dispatch and allocation; tree_window.fits keeps every admitted row inside it.
+    body3 = try integer(mem, body3, "KW", 2051, try g.ids());
     const select_edits = [_][2][]const u8{
         .{ "j < 4;", "j < RATIO;" },
         .{ "keys[out * 4 + j] = 4 * (cid[i]) + j;", "keys[out * RATIO + j] = RATIO * (cid[i]) + j;" },

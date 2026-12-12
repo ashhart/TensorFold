@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 Metal: opt-in tree verification for DFlash2 drafts (`TF_QWEN4_TREE=1`, default off). A tree runs only where plain decode uses the same kernels (no fast GDN rows, no NAX attention, no vision) and every row stays in its index block; anything else drafts a chain (#7507).
+
 - Tests: remove timing races in video_jobs_test cancel-during-submit and delete tests
 
 - Qwen4 Metal: default to 128-bit wide-load weight-only projection kernels for aligned launches (`TF_QWEN4_METAL_PROJECTION=scalar` keeps the scalar fallback), delivering up to 1.76x faster chat decode and 1.14x–1.17x faster prefill on Apple M5 Ultra with bit-identical outputs (#6547).

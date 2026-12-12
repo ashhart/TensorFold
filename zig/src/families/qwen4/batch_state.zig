@@ -24,6 +24,7 @@ pub fn Batch(comptime S: type) type {
         }
         pub fn begin(b: *Self) !void {
             _ = try b.count();
+            for (b.items) |item| if (item.parents) |par| try @import("tree_window.zig").checkSegment(item.state, item.tokens.len, par, b.last_only);
             if (comptime @hasDecl(S, "canBeginMode")) {
                 if (b.last_only and b.items.len == 1) {
                     try b.items[0].state.canBeginMode(b.items[0].tokens.len, true);
@@ -34,15 +35,7 @@ pub fn Batch(comptime S: type) type {
             }
             for (b.items) |item| try item.state.canBegin(item.tokens.len);
             errdefer b.poison();
-            for (b.items) |item| {
-                if (comptime @hasDecl(S, "beginTree")) {
-                    if (item.parents) |par| {
-                        try item.state.beginTree(item.tokens.len, par);
-                        continue;
-                    }
-                }
-                try item.state.begin(item.tokens.len);
-            }
+            for (b.items) |item| try item.state.begin(item.tokens.len);
         }
         pub fn layers(b: *const Self) usize {
             return if (b.items.len == 0) 0 else b.items[0].state.layers();

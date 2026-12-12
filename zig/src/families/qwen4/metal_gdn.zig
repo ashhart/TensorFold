@@ -161,19 +161,17 @@ pub fn Kernels(comptime metal: type) type {
                 } else |_| {}
             };
             const chunk_nax = if (control == .production) ChunkNax.load(device, values, metal4) else null;
-            var pipe_tree: ?metal.Pipeline = null;
-            if (control == .production) {
-                if (treeSource(a, keys, values, gate)) |tsrc| {
-                    defer a.free(tsrc);
-                    if (metal.Library.fromSource(device, tsrc, metal.CompileOptions.mlx())) |tlib| {
-                        defer tlib.deinit();
-                        if (metal.Pipeline.init(device, tlib, "qwen4_gdn_tree", false)) |pt| {
-                            if (pt.maxThreads() >= 1024 and pt.simdWidth() == 32) pipe_tree = pt else pt.deinit();
-                        } else |_| {}
-                    } else |_| {}
-                } else |_| {}
-            }
-            return .{ .device = device, .pipe = pipe, .pipe_tree = pipe_tree, .fast_r1 = fast_r1, .fast_step = fast_step, .fast_norm = fast_norm, .fast_norm_b4 = fast_norm_b4, .chunk_nax = chunk_nax, .keys = keys, .values = values, .gate = gate, .control = control };
+            return .{ .device = device, .pipe = pipe, .fast_r1 = fast_r1, .fast_step = fast_step, .fast_norm = fast_norm, .fast_norm_b4 = fast_norm_b4, .chunk_nax = chunk_nax, .keys = keys, .values = values, .gate = gate, .control = control };
+        }
+        /// TF_QWEN4_TREE only: the tree recurrence; plain decode never loads or reads it.
+        pub fn loadTree(self: *Self, a: std.mem.Allocator) void {
+            if (self.control != .production or self.pipe_tree != null) return;
+            const tsrc = treeSource(a, self.keys, self.values, self.gate) catch return;
+            defer a.free(tsrc);
+            const tlib = metal.Library.fromSource(self.device, tsrc, metal.CompileOptions.mlx()) catch return;
+            defer tlib.deinit();
+            const pt = metal.Pipeline.init(self.device, tlib, "qwen4_gdn_tree", false) catch return;
+            if (pt.maxThreads() >= 1024 and pt.simdWidth() == 32) self.pipe_tree = pt else pt.deinit();
         }
         pub fn supportsLastOnly(self: *const Self) bool {
             return self.fast_step != null and self.fast_norm != null;
@@ -195,8 +193,9 @@ pub fn Kernels(comptime metal: type) type {
         pub fn encodeLastOnly(self: *Self, encoder: metal.ComputeEncoder, p: gdn.Params, views: [10]View, last_only: bool) !void {
             return self.encodeMode(encoder, p, views, 0, last_only, null);
         }
-        pub fn encodeTree(self: *Self, encoder: metal.ComputeEncoder, p: gdn.Params, views: [10]View, tree_table: []const i32) !void {
-            return self.encodeMode(encoder, p, views, 0, false, tree_table);
+        /// A tree window takes the tree recurrence and never the fast row bodies; null keeps encodeLastOnly.
+        pub fn encodeWindow(self: *Self, encoder: metal.ComputeEncoder, p: gdn.Params, views: [10]View, last_only: bool, tree_table: ?[]const i32) !void {
+            return self.encodeMode(encoder, p, views, 0, last_only and tree_table == null, tree_table);
         }
         pub fn testEncode(self: *Self, encoder: metal.ComputeEncoder, p: gdn.Params, views: [10]View, repeat: u32) !void {
             return self.encodeMode(encoder, p, views, repeat, false, null);

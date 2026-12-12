@@ -537,8 +537,16 @@ pub fn Bound(comptime O: type, comptime A: type, comptime L: type) type {
             const slots = b.ops.e.slots;
             return b.ops.reset((@intFromPtr(at) - @intFromPtr(slots.ptr)) / @sizeOf(O.Slot));
         }
+        fn treeOk(p: *anyopaque, s: *L.Stream, max_depth: u32) bool {
+            const b = of(p);
+            const at = b.slot(s) catch return false;
+            @import("tree_window.zig").admit(b.ops.e, &at.state, max_depth) catch return false;
+            return true;
+        }
+        /// Tree drafting is wired only when the engine is tree-ready; otherwise the drafter stays on main's chain path.
         pub fn source(b: *Self) @import("dflash2_drafter.zig").Source(L) {
-            return .{ .ptr = b, .taps = taps, .taps_rows = tapsRows, .cache = cache };
+            if (@import("tree_window.zig").ready(b.ops.e)) return .{ .ptr = b, .taps = taps, .taps_rows = tapsRows, .tree_ok = treeOk, .cache = cache };
+            return .{ .ptr = b, .taps = taps, .cache = cache };
         }
     };
 }

@@ -79,7 +79,6 @@ pub fn Kernels(comptime metal: type) type {
                     } else |_| {}
                 }
             };
-            out.tree = tree_mod.TreePipes(metal).load(a, device, g);
             return out;
         }
         /// The owner drains its inference session before releasing pipelines referenced by earlier encoders.
@@ -131,6 +130,10 @@ pub fn Kernels(comptime metal: type) type {
         ) !void {
             return k.encodeFastMrope(session, p, v, cache_pipe, merge_pipe, gated_out, round_mid, need_scores, null);
         }
+        /// TF_QWEN4_TREE only: tree selection and parts; plain decode never loads or reads them.
+        pub fn loadTree(k: *Self, a: std.mem.Allocator) void {
+            if (k.tree.select_tree == null and k.tree.parts_tree == null) k.tree = tree_mod.TreePipes(metal).load(a, k.device, k.geometry);
+        }
         pub fn encodeTree(
             k: *const Self,
             session: anytype,
@@ -143,9 +146,6 @@ pub fn Kernels(comptime metal: type) type {
             tree: tree_meta.TreeInfo,
         ) !void {
             return tree_mod.encodeTree(metal, k, session, p, v, cache_pipe, merge_pipe, gated_out, round_mid, tree);
-        }
-        pub fn encodePoolRange(k: *const Self, session: anytype, ik_raw: View, ik_norm: View, rope: View, pooled: View, first_pool: usize, pool_count: usize, eps: f32) !void {
-            return tree_mod.encodePoolRange(metal, k, session, ik_raw, ik_norm, rope, pooled, first_pool, pool_count, eps);
         }
         pub fn encodeFastMrope(
             k: *const Self,

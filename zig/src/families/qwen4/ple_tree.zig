@@ -1,7 +1,6 @@
 //! Tree-window PLE rows: each node hashes along its own ancestor path; chain windows never come here.
 const std = @import("std");
 const ngram = @import("hybrid_ngram");
-const tree_meta = @import("tree_meta.zig");
 
 /// The n-gram tail before node `r`: `history`'s last tokens, then `r`'s ancestors oldest first.
 pub fn nodeTail(tail: []u32, eos: u32, history: []const u32, tokens: []const u32, parents: []const i32, r: usize) !void {
@@ -62,13 +61,6 @@ pub fn lexicalRows(o: anytype, w: anytype, history: []const u32, tokens: []const
         try o.model.weights.lookup(w.table, ids[r * heads + j], segment[r * c.ple_dim + j * width ..][0..width], o.problem);
     };
     try o.scratch.backend.write(embedding.buffer, at, std.mem.sliceAsBytes(segment));
-}
-
-/// The window's parents when it branches; null keeps the plain chain path byte for byte.
-pub fn branching(seg: anytype) ?[]const i32 {
-    if (comptime !@hasField(@TypeOf(seg), "parents")) return null;
-    const ps = seg.parents orelse return null;
-    return if (tree_meta.TreeInfo.isChain(ps)) null else ps;
 }
 
 test "ple_tree: a chain path's node tails equal the plain stepped tail" {

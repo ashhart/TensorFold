@@ -33,7 +33,6 @@ pub fn State(comptime B: type) type {
         phase: Phase = .empty,
         base_valid: bool = false,
         last_only_run: bool = false,
-        tree: ?tree_meta.TreeInfo = null,
         vision: ?Vision = null,
         recorded: [cfg.max_layers]bool = @splat(false),
         /// Allocation alone queues no writes; reset initializes the frame after ownership has transferred.
@@ -70,7 +69,6 @@ pub fn State(comptime B: type) type {
             s.rows = 0;
             s.base_valid = false;
             s.last_only_run = false;
-            s.tree = null;
             s.vision = null;
             s.phase = .ready;
         }
@@ -129,16 +127,8 @@ pub fn State(comptime B: type) type {
             s.rows = rows;
             s.base_valid = true;
             s.last_only_run = last_only;
-            s.tree = null;
             s.recorded = @splat(false);
             s.phase = .working;
-        }
-        pub fn beginTree(s: *Self, rows: usize, parents: []const i32) !void {
-            if (parents.len != rows) return error.Qwen4TreeShape;
-            if (tree_meta.TreeInfo.isChain(parents)) return s.begin(rows);
-            const info = try tree_meta.TreeInfo.fromParents(parents);
-            try s.begin(rows);
-            s.tree = info;
         }
         pub fn admit(s: *const Self, rows: usize) !void {
             if (s.phase != .working or rows != s.rows or rows > s.layout.capacity - s.base_pos) return error.Qwen4StatePhase;
@@ -169,28 +159,24 @@ pub fn State(comptime B: type) type {
             s.rows = 0;
             s.base_valid = false;
             s.last_only_run = false;
-            s.tree = null;
             s.phase = .ready;
         }
-        /// Commit an accepted tree path after KV/index compaction; copies the path's final recurrent frame.
+        /// Commit an accepted tree path after KV/index compaction; a prefix path equals keep(path.len).
         pub fn keepPath(s: *Self, path: []const u32) !void {
-            if (s.phase != .verified or path.len > s.rows or s.last_only_run) return error.Qwen4StatePhase;
+            if (s.phase != .verified or path.len > s.rows or path.len > tree_meta.max_nodes or s.last_only_run) return error.Qwen4StatePhase;
             for (path, 0..) |row_idx, i| {
-                if (row_idx >= s.rows) return error.Qwen4KeepPath;
-                if (i > 0 and row_idx <= path[i - 1]) return error.Qwen4KeepPath;
+                if (row_idx >= s.rows or (i > 0 and row_idx <= path[i - 1])) return error.Qwen4KeepPath;
             }
             var compacted: [tree_meta.max_nodes]u32 = undefined;
-            if (path.len > compacted.len) return error.Qwen4KeepPath;
             for (path, 0..) |row_idx, i| compacted[i] = s.tokens[s.base_pos + row_idx];
             const source = if (path.len == 0) @as(usize, 1) else @as(usize, path[path.len - 1]) + 2;
             s.poison();
             try s.backend.copy(s.buffer, s.layout.kv_bytes, s.buffer, s.layout.kv_bytes + source * s.layout.state_bytes, s.layout.state_bytes);
-            if (path.len > 0) @memcpy(s.tokens[s.base_pos..][0..path.len], compacted[0..path.len]);
+            @memcpy(s.tokens[s.base_pos..][0..path.len], compacted[0..path.len]);
             s.pos = s.base_pos + path.len;
             s.rows = 0;
             s.base_valid = false;
             s.last_only_run = false;
-            s.tree = null;
             s.phase = .ready;
         }
         /// An interrupted forward rolls back to its untouched base; a failed base copy requires reset instead.
@@ -202,7 +188,6 @@ pub fn State(comptime B: type) type {
             s.rows = 0;
             s.base_valid = false;
             s.last_only_run = false;
-            s.tree = null;
             s.phase = .ready;
         }
     };

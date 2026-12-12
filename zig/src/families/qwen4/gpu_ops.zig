@@ -5,6 +5,7 @@ const cfg = @import("config.zig");
 const arena_ = @import("arena.zig");
 const Profile = @import("profile.zig").Profile;
 const Group = @import("profile.zig").Group;
+const tree_window = @import("tree_window.zig");
 pub fn Ops(comptime G: type) type {
     const B = G.Storage;
     const Model = @import("model.zig").Model(B);
@@ -375,6 +376,8 @@ pub fn Ops(comptime G: type) type {
                 var off: usize = 0;
                 for (state.segments()) |seg| {
                     const n = seg.tokens.len;
+                    try tree_window.enter(o.gpu, seg);
+                    defer tree_window.leave(o.gpu);
                     try o.gpu.delta(w, seg.state, state_slot, try input.subRows(off, n), try out.subRows(off, n), try sums.subRows(off, n));
                     off += n;
                 }
@@ -401,6 +404,8 @@ pub fn Ops(comptime G: type) type {
                 var off: usize = 0;
                 for (state.segments()) |seg| {
                     const n = seg.tokens.len;
+                    try tree_window.enter(o.gpu, seg);
+                    defer tree_window.leave(o.gpu);
                     try o.gpu.indexed(o.scratch, w, seg.state, state_slot, try input.subRows(off, n), try out.subRows(off, n));
                     off += n;
                 }
@@ -422,7 +427,7 @@ pub fn Ops(comptime G: type) type {
             if (@hasDecl(@TypeOf(state.*), "segments")) {
                 var off: usize = 0;
                 for (state.segments()) |seg| {
-                    if (@import("ple_tree.zig").branching(seg)) |ps| {
+                    if (tree_window.branching(seg)) |ps| {
                         try @import("ple_tree.zig").lexicalRows(o, w, seg.state.history(), seg.tokens, ps, embedding, off);
                     } else try o.lexicalRows(w, seg.state.history(), seg.tokens, embedding, off);
                     off += seg.tokens.len;
@@ -438,6 +443,8 @@ pub fn Ops(comptime G: type) type {
                 var off: usize = 0;
                 for (state.segments()) |seg| {
                     const n = seg.tokens.len;
+                    try tree_window.enter(o.gpu, seg);
+                    defer tree_window.leave(o.gpu);
                     const cin = try o.take(tail_rows + n, h.width);
                     try o.gpu.ple(o.scratch, w, seg.state, state_slot, try projections.subRows(off, n), try h.subRows(off, n), try gated.subRows(off, n), try normed.subRows(off, n), cin);
                     off += n;

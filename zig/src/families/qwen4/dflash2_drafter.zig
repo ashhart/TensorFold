@@ -14,6 +14,8 @@ pub fn Source(comptime L: type) type {
         taps: *const fn (ptr: *anyopaque, s: *L.Stream, start: u64, count: u32) anyerror!op.View,
         /// Scattered tree-kept tap rows `start + rows[i]` in path order; null if target has no tree gather.
         taps_rows: ?*const fn (ptr: *anyopaque, s: *L.Stream, start: u64, rows: []const u32) anyerror!op.View = null,
+        /// Whether a tree this deep (pending row at depth 0) verifies exactly now; set with taps_rows.
+        tree_ok: ?*const fn (ptr: *anyopaque, s: *L.Stream, max_depth: u32) bool = null,
         /// The stream's draft key/value caches (a nonzero handle), empty for a new stream.
         cache: *const fn (ptr: *anyopaque, s: *L.Stream) anyerror!u64,
     };
@@ -180,11 +182,32 @@ pub fn Drafter(comptime L: type) type {
             }
         }
         fn select(d: *Self, e: *Entry, lattice: op.Lattice, pending: u32, position: u64, n: u32, sampling: ?L.Sampling) !void {
-            const use_tree = d.source.taps_rows != null;
-            const sel = try tree_sel.select(L, d.gpa, d.graph, lattice, pending, position, n, d.depth, sampling, use_tree, &e.held, &e.parents, &e.probs);
+            if (d.source.taps_rows == null) return d.selectChain(e, lattice, pending, position, n);
+            const sel = try tree_sel.select(L, d.gpa, d.graph, lattice, pending, position, n, d.depth, sampling, true, &e.held, &e.parents, &e.probs);
+            var depths: [15]u32 = undefined;
+            var deepest: u32 = 0;
+            for (e.parents[0..sel.count], 0..) |parent, i| {
+                depths[i] = if (parent < 0) 1 else depths[@intCast(parent)] + 1;
+                deepest = @max(deepest, depths[i]);
+            }
+            const ok = if (d.source.tree_ok) |f| f(d.source.ptr, e.stream.?, deepest) else false;
+            if (!ok) return d.selectChain(e, lattice, pending, position, n);
             e.count = sel.count;
             e.is_tree = sel.is_tree;
             e.probs_valid = sel.probs_valid;
+        }
+        /// Main's chain: one child a node, each draft under the one before. Also the fallback for a refused tree.
+        fn selectChain(d: *Self, e: *Entry, lattice: op.Lattice, pending: u32, position: u64, n: u32) !void {
+            e.count = 0;
+            e.probs_valid = false;
+            e.is_tree = false;
+            var chain = try selector.propose(d.gpa, d.graph, lattice, pending, position, .{ .nodes = n, .children = 1 });
+            defer chain.deinit();
+            for (chain.tokens, chain.parents, 0..) |token, parent, i| {
+                if (parent != @as(i32, @intCast(i)) - 1) break;
+                e.held[i] = token;
+                e.count += 1;
+            }
         }
         /// Single-stream steady decode round: absorb committed rows and run the next block in one frame.
         fn draftRound(p: *anyopaque, absorbs: []const dr.Absorb, holds: []const dr.Hold) !void {
