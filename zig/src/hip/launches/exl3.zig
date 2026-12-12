@@ -19,12 +19,25 @@ pub const wave_counts = [_]u32{ 4, 8 };
 pub const Fns = struct {
     rot_in: Function,
     linear: [widths.len][wave_counts.len]Function,
+    /// The routed forms (a pair a grid row, its expert's tiles), at 4 waves, and the fp16 linears' product.
+    rot_routed: Function,
+    linear_routed: [widths.len]Function,
+    plain: Function,
 
     pub fn load(m: Module) Error!Fns {
-        var f: Fns = .{ .rot_in = try m.function("tf_exl3_rot_in"), .linear = undefined };
-        inline for (widths, 0..) |k2, i| inline for (wave_counts, 0..) |wk, j| {
-            f.linear[i][j] = try m.function(std.fmt.comptimePrint("tf_exl3_linear_k{d}_w{d}", .{ k2, wk }));
+        var f: Fns = .{
+            .rot_in = try m.function("tf_exl3_rot_in"),
+            .linear = undefined,
+            .rot_routed = try m.function("tf_exl3_rot_in_routed"),
+            .linear_routed = undefined,
+            .plain = try m.function("tf_exl3_plain"),
         };
+        inline for (widths, 0..) |k2, i| {
+            inline for (wave_counts, 0..) |wk, j| {
+                f.linear[i][j] = try m.function(std.fmt.comptimePrint("tf_exl3_linear_k{d}_w{d}", .{ k2, wk }));
+            }
+            f.linear_routed[i] = try m.function(std.fmt.comptimePrint("tf_exl3_linear_routed_k{d}", .{k2}));
+        }
         return f;
     }
 };
@@ -97,6 +110,82 @@ pub fn linear(
     try a.add(@as(c_int, @intCast(n)));
     const f = l.exl3.linear[wi][@intFromBool(wk == 8)];
     try l.go(f, dim(n / 128, 1, 1), dim(wk * 32, 1, 1), sharedBytes(wk, rows), s, &a);
+}
+
+/// A checkpoint's trellis as stored, [K/16, N/16, tile words]: its strides in 32-bit words.
+pub fn stored(words: u64, halves: u32, n: usize) Trellis {
+    const tw: u64 = 4 * @as(u64, halves);
+    return .{ .words = words, .halves = halves, .stride_k = (n / 16) * tw, .stride_nb = 8 * tw };
+}
+
+/// 32-bit words of one expert's stored trellis: the stride between experts of a stack.
+pub fn expertWords(halves: u32, k: usize, n: usize) u64 {
+    return (k / 16) * (n / 16) * 4 * @as(u64, halves);
+}
+
+/// A pair's rows a grid row: ids (int32, a pair each; 0 for expert 0 alone) and the stack's expert count.
+pub const Route = struct { ids: u64, experts: usize, pairs: usize };
+
+/// rot_in for each pair: input row p / x_div, expert ids[p]'s suh row of [experts, k]; an id past the stack zeros.
+pub fn rotInRouted(l: *const Launcher, x: u64, x_kind: c_int, x_div: usize, suh: u64, r: Route, xh: u64, k: usize, s: S) Error!void {
+    if (!fits(r.pairs, k, 128) or x_kind < 0 or x_kind > 2 or x_div == 0 or r.experts == 0) return invalid("exl3 rot_in routed");
+    var a: Args = .{};
+    try a.add(x);
+    try a.add(x_kind);
+    try a.add(@as(c_int, @intCast(x_div)));
+    try a.add(suh);
+    try a.add(r.ids);
+    try a.add(@as(c_int, @intCast(r.experts)));
+    try a.add(xh);
+    try a.add(@as(c_int, @intCast(k)));
+    try l.go(l.exl3.rot_routed, dim(cdiv(k / 128, 4), r.pairs, 1), dim(128, 1, 1), 0, s, &a);
+}
+
+/// y row p (at p y_stride, kind 0 fp32 or 2 bf16) = the linear of xh row p by expert ids[p] of a stack; past it zeros.
+pub fn linearRouted(l: *const Launcher, xh: u64, words: u64, halves: u32, svh: u64, r: Route, y: u64, y_kind: c_int, y_stride: usize, k: usize, n: usize, s: S) Error!void {
+    const wi = widthIndex(halves) orelse return invalid("exl3 linear routed width");
+    if (!fits(r.pairs, k, n) or (y_kind != 0 and y_kind != 2) or y_stride < n or r.experts == 0) return invalid("exl3 linear routed");
+    const t = stored(words, halves, n);
+    var a: Args = .{};
+    try a.add(xh);
+    try a.add(words);
+    try a.add(@as(c_longlong, @intCast(expertWords(halves, k, n))));
+    try a.add(@as(c_longlong, @intCast(t.stride_k)));
+    try a.add(@as(c_longlong, @intCast(t.stride_nb)));
+    try a.add(svh);
+    try a.add(r.ids);
+    try a.add(@as(c_int, @intCast(r.experts)));
+    try a.add(y);
+    try a.add(y_kind);
+    try a.add(@as(c_longlong, @intCast(y_stride)));
+    try a.add(@as(c_int, @intCast(k)));
+    try a.add(@as(c_int, @intCast(n)));
+    try l.go(l.exl3.linear_routed[wi], dim(n / 128, r.pairs, 1), dim(128, 1, 1), sharedBytes(4, 1), s, &a);
+}
+
+/// y [rows, n] (kind 0 fp32, 1 fp16, 2 bf16) = x [rows, k] . w [n, k], w a checkpoint's fp16 matrix as stored.
+pub fn plain(l: *const Launcher, x: u64, x_kind: c_int, w: u64, y: u64, y_kind: c_int, rows: usize, n: usize, k: usize, s: S) Error!void {
+    const most: usize = std.math.maxInt(c_int);
+    if (rows == 0 or n == 0 or k == 0 or rows > most or n > most or k > most) return invalid("exl3 plain");
+    if (x_kind < 0 or x_kind > 2 or y_kind < 0 or y_kind > 2) return invalid("exl3 plain kinds");
+    var a: Args = .{};
+    try a.add(x);
+    try a.add(x_kind);
+    try a.add(w);
+    try a.add(y);
+    try a.add(y_kind);
+    try a.add(@as(c_int, @intCast(rows)));
+    try a.add(@as(c_int, @intCast(n)));
+    try a.add(@as(c_int, @intCast(k)));
+    try l.go(l.exl3.plain, dim(cdiv(n, 8), rows, 1), dim(256, 1, 1), 0, s, &a);
+}
+
+test "exl3 launches: the stored layout's strides and an expert's words" {
+    // 4-bit gate of a 2048 -> 512 expert: 8 words a tile row of 128 columns (tile words 32), 128 x 32 tiles
+    const t = stored(0, 8, 512);
+    try std.testing.expectEqual(@as(u64, 32 * 32), t.stride_k);
+    try std.testing.expectEqual(@as(u64, 8 * 32), t.stride_nb);
+    try std.testing.expectEqual(@as(u64, 128 * 32 * 32), expertWords(8, 2048, 512));
 }
 
 test "exl3 launches: shapes in whole blocks, CUDA's wave counts, and LDS for at most 8 rows" {
