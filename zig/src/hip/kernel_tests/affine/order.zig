@@ -43,6 +43,9 @@ const shapes = [_]Case{
     dense("one column block", 300, 48, 2112),
     routed,
     .{ .name = "8-bit", .path = .prefill, .rows = 1300, .n = 4096, .k = 2048, .bits = 8 },
+    .{ .name = "8-bit down and inject", .path = .prefill, .rows = 4096, .n = 260, .k = 8192, .bits = 8 },
+    .{ .name = "8-bit up", .path = .prefill, .rows = 4096, .n = 8192, .k = 256, .bits = 8 },
+    .{ .name = "8-bit wide", .path = .prefill, .rows = 4096, .n = 2048, .k = 4096, .bits = 8 },
 };
 
 fn find(p: *const Product, id: []const u8) ?*const Entry {
