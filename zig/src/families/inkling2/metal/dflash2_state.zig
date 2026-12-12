@@ -5,6 +5,7 @@ const w = @import("dflash2_weights.zig");
 const st = @import("state.zig");
 const state_pool = @import("dflash2_state_pool.zig");
 
+pub const sampled_calib_init = state_pool.sampled_calib_init;
 pub const absorb_rows = state_pool.absorb_rows;
 pub const max_batch = state_pool.max_batch;
 pub const max_chunks = state_pool.max_chunks;
