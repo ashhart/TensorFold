@@ -15,6 +15,7 @@ pub fn Weights(comptime C: type) type {
         a: std.mem.Allocator,
         upload: U.Uploader,
         dense: C.exl3.Dense,
+        pair: C.exl3_group.Group,
         experts: E.Experts,
         layers: []E.Layer,
         storage: C.DeviceBuffer,
@@ -133,7 +134,14 @@ pub fn Weights(comptime C: type) type {
         fn denseRoom(c: *const cfg.Config) usize {
             // Reserve the head's split-K accumulation bytes plus rotated inputs and counters.
             const w: C.exl3.Weight = .{ .trellis = 0, .suh = 0, .svh = 0, .k = @intCast(c.hidden), .n = @intCast(c.vocab), .halves = 16, .codebook = cudaCodebook(c.quant.exl3_codebook), .stride_k = 0, .stride_nb = 0 };
-            return C.exl3.Linear.zBytes(w, 128) + C.exl3.Linear.counterBytes(w) + 128 * c.wide() * 2 + (16 << 20);
+            const shared: C.exl3.Weight = blk: {
+                var gate = w;
+                gate.n = @intCast(c.intermediate);
+                break :blk gate;
+            };
+            const rows = C.exl3_group.max_rows;
+            const pair = 2 * (rows * c.hidden * 2 + C.exl3.Linear.zBytes(shared, rows) + C.exl3.Linear.counterBytes(shared));
+            return pair + C.exl3.Linear.zBytes(w, 128) + C.exl3.Linear.counterBytes(w) + 128 * c.wide() * 2 + (16 << 20);
         }
 
         pub fn load(a: std.mem.Allocator, r: *Reader, g: anytype, matrices: anytype, rows: usize, p: *cfg.Problem) !Self {
@@ -165,9 +173,16 @@ pub fn Weights(comptime C: type) type {
                 }
                 layer.* = try U.layer(&u, a, c.hidden, c.intermediate, cudaCodebook(c.quant.exl3_codebook), 0, 0, projects[0], projects[1], projects[2]);
             }
+            var pair = try C.exl3_group.Group.init(driver, &dense.lin);
+            errdefer pair.deinit();
             var matrices_iter = matrices.valueIterator();
             while (matrices_iter.next()) |matrix| {
-                if (matrix.exl3_halves != 0) try dense.reserve(g.backend.stream, weight(matrix.*));
+                if (matrix.exl3_halves == 0) continue;
+                const w = weight(matrix.*);
+                try dense.reserve(g.backend.stream, w);
+                // Both shared projections have this shape. Reserve before any graph capture.
+                if (w.k == c.hidden and w.n == c.intermediate)
+                    try pair.reserve(g.backend.stream, &.{ w, w });
             }
             try g.backend.drain();
             const tile = try itemTile(rows, c.experts);
@@ -177,7 +192,7 @@ pub fn Weights(comptime C: type) type {
                 var copy = it;
                 copy.unload();
             };
-            return .{ .items = items, .a = a, .upload = u, .dense = dense, .experts = experts, .layers = layers, .storage = storage, .scratch = try E.scratch(storage.ptr, m, rows, c.top_k), .route = try g.activation.?.module.function("q4_route"), .mix = try g.activation.?.module.function("q4_mix_exl3") };
+            return .{ .items = items, .a = a, .upload = u, .dense = dense, .pair = pair, .experts = experts, .layers = layers, .storage = storage, .scratch = try E.scratch(storage.ptr, m, rows, c.top_k), .route = try g.activation.?.module.function("q4_route"), .mix = try g.activation.?.module.function("q4_mix_exl3") };
         }
 
         pub fn deinit(s: *Self) void {
@@ -185,6 +200,7 @@ pub fn Weights(comptime C: type) type {
             s.storage.free();
             s.a.free(s.layers);
             s.experts.unload();
+            s.pair.deinit();
             s.dense.unload();
             s.upload.deinit();
         }
@@ -194,6 +210,17 @@ pub fn Weights(comptime C: type) type {
             const k: usize = @intCast(matrix.params.k);
             const strides = C.exl3.strides(k, n, matrix.exl3_halves, false);
             return .{ .trellis = matrix.weight.ptr, .suh = matrix.scales.ptr, .svh = matrix.biases.ptr, .k = @intCast(k), .n = @intCast(n), .halves = matrix.exl3_halves, .codebook = cudaCodebook(matrix.exl3_codebook), .stride_k = strides.k, .stride_nb = strides.nb };
+        }
+
+        pub fn projectPair(s: *Self, stream: C.Stream, a: anytype, b: anytype, x: anytype, ya: anytype, yb: anytype) !bool {
+            const input = try x.buffer.at(x.offset);
+            const ms = [_]C.exl3_group.Member{
+                .{ .w = weight(a), .x = input, .y = try ya.buffer.at(ya.offset), .dt = .bf16 },
+                .{ .w = weight(b), .x = input, .y = try yb.buffer.at(yb.offset), .dt = .bf16 },
+            };
+            if (s.dense.implementation != .reference or !C.exl3_group.Group.fits(&ms, x.rows)) return false;
+            try s.pair.run(stream, &ms, x.rows);
+            return true;
         }
 
         pub fn project(s: *Self, stream: C.Stream, matrix: anytype, x: anytype, y: anytype) !void {

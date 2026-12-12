@@ -197,6 +197,14 @@ pub fn Gpu(comptime C: type) type {
         fn raw(comptime V: type, b: *const C.DeviceBuffer) V {
             return .{ .buffer = b, .len = b.len };
         }
+        /// Group two compatible EXL3 projections. A refusal queues no work.
+        pub fn projectPair(g: *Self, a: Model.Matrix, b: Model.Matrix, x: Tensor, ya: Tensor, yb: Tensor) !bool {
+            if (Exl3 == void) return false;
+            if (a.exl3_halves == 0 or b.exl3_halves == 0 or x.rows > 16) return false;
+            if (ya.rows != x.rows or yb.rows != x.rows or ya.width != a.params.n or yb.width != b.params.n) return false;
+            const exl3 = if (g.exl3) |*v| v else return false;
+            return exl3.projectPair(g.backend.stream, a, b, x, ya, yb);
+        }
         pub fn project(g: *Self, w: Model.Matrix, x: Tensor, y: Tensor) !void {
             var p = w.params;
             p.rows = @intCast(x.rows);
