@@ -297,7 +297,13 @@ pub fn Lifecycle(comptime B: type) type {
 
         fn openFn(ptr: *anyopaque, stream: *Stream) anyerror!void {
             const d = cast(ptr);
-            if (d.streams.contains(stream)) return error.DraftStreamOpen;
+            if (d.streams.getPtr(stream)) |existing| {
+                if (@hasField(B.Lane, "preopened") and existing.preopened) {
+                    existing.preopened = false;
+                    return;
+                }
+                return error.DraftStreamOpen;
+            }
             var lane = try d.backend.openLane(d.capacity);
             errdefer d.backend.closeLane(&lane);
             try d.streams.put(d.gpa, stream, lane);

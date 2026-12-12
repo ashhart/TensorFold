@@ -145,15 +145,32 @@ pub const Drafter = struct {
     }
 
     pub fn restoreSnap(d: *Drafter, stream: *Stream, snap: ?*const state.Snap, at_pos: usize) !void {
-        const lane = d.lanes.streams.getPtr(stream) orelse return;
+        const existing = d.lanes.streams.getPtr(stream);
+        if (existing == null and !stream.drafts) return;
         const s = snap orelse return error.DSparkSnapshotMissing;
         const expected_end = std.math.add(u64, s.end, if (s.tail_off != null) @as(u64, 1) else 0) catch return error.DSparkSnapshotGeometry;
-        if (expected_end != at_pos or expected_end > lane.rings[1]) return error.DSparkSnapshotGeometry;
+        const max_ring = if (existing) |lane| lane.rings[1] else host.globalRing(d.lanes.capacity);
+        if (expected_end != at_pos or expected_end > max_ring) return error.DSparkSnapshotGeometry;
         try d.settle();
+        var preopened = false;
+        const lane = existing orelse blk: {
+            var new_lane = try d.openLane(d.lanes.capacity);
+            new_lane.preopened = true;
+            errdefer d.closeLane(&new_lane);
+            try d.lanes.streams.put(d.lanes.gpa, stream, new_lane);
+            preopened = true;
+            break :blk d.lanes.streams.getPtr(stream).?;
+        };
+        errdefer if (preopened) {
+            if (d.lanes.streams.fetchRemove(stream)) |entry| {
+                var removed = entry.value;
+                d.closeLane(&removed);
+            }
+        };
         try state.Snap.restore(lane, d.target.queue, s);
         lane.sampled = false;
         if (s.tail_off) |tail_off| {
-            errdefer lane_snap.clearLane(lane);
+            errdefer if (!preopened) lane_snap.clearLane(lane);
             const pool = mtl.objc.Pool.push();
             defer pool.pop();
             const cb = d.target.queue.commandBuffer();
@@ -170,7 +187,27 @@ pub const Drafter = struct {
 
     pub fn resetLane(d: *Drafter, stream: *Stream) void {
         d.settle() catch {};
-        if (d.lanes.streams.getPtr(stream)) |lane| lane_snap.clearLane(lane);
+        if (d.lanes.streams.getPtr(stream)) |lane| {
+            if (lane.preopened) {
+                if (d.lanes.streams.fetchRemove(stream)) |entry| {
+                    var removed = entry.value;
+                    d.closeLane(&removed);
+                }
+                return;
+            }
+            lane_snap.clearLane(lane);
+        }
+    }
+
+    pub fn releasePreopened(d: *Drafter, stream: *Stream) void {
+        if (d.lanes.streams.getPtr(stream)) |lane| {
+            if (!lane.preopened) return;
+            d.settle() catch {};
+            if (d.lanes.streams.fetchRemove(stream)) |entry| {
+                var removed = entry.value;
+                d.closeLane(&removed);
+            }
+        }
     }
 
     pub fn policy(d: *const Drafter) dr.Facts {

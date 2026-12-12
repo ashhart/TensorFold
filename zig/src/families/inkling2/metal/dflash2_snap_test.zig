@@ -262,7 +262,7 @@ pub const SyntheticEnv = struct {
     }
 };
 
-fn readRingActive(queue: mtl.Queue, device: mtl.Device, lane: *const state.Lane, lo: u64, end: u64) ![]u8 {
+pub fn readRingActive(queue: mtl.Queue, device: mtl.Device, lane: *const state.Lane, lo: u64, end: u64) ![]u8 {
     const rows: usize = @intCast(end - lo);
     const total = rows * state.layer_row_bytes;
     const flat = try device.buffer(total, mtl.ResourceOptions.shared);

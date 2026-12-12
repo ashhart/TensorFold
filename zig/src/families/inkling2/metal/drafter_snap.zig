@@ -51,6 +51,13 @@ pub const Drafter = union(enum) {
             .dflash2 => |df| df.resetLane(stream),
         }
     }
+
+    pub fn releasePreopened(d: Drafter, stream: *lanes.Stream) void {
+        switch (d) {
+            .dspark => |ds| ds.releasePreopened(stream),
+            .dflash2 => |df| df.releasePreopened(stream),
+        }
+    }
 };
 
 pub const Snap = union(enum) {

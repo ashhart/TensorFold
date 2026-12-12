@@ -102,6 +102,7 @@ pub fn opening(self: anytype, stream: *lanes.Stream) !*st.Cache {
 }
 
 pub fn drop(self: anytype, stream: *lanes.Stream) void {
+    if (self.drafter) |d| d.releasePreopened(stream);
     const entry = self.caches.fetchRemove(stream) orelse return;
     self.held -= st.cacheBytes(entry.value.capacity);
     entry.value.deinit();
