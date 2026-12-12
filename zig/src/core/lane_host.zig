@@ -35,6 +35,8 @@ const reply_keep = @import("lane_host_reply_keep.zig");
 const remote = @import("lane_remote.zig");
 
 pub const LaneHost = struct {
+    pub const Elastic = @import("cache_elastic.zig").Pool;
+    elastic: ?*Elastic = null,
     gpa: Allocator,
     io: std.Io,
     core: *lanes.Engine,

@@ -148,6 +148,9 @@ pub fn open(h: *LaneHost, job: *Job) bool {
 fn kept(h: *LaneHost, job: *Job) lanes.stream.Reuse {
     const store = job.promptStore().?;
     if (store.confidential_keep and job.request.keep_s == 0) return .{}; // opt-in only: it asked no keep
+    if (h.elastic) |pool| {
+        if (job.request.scope == 0 and !job.request.salted and job.request.images.len == 0) pool.prepare(h, job.cacheKey().len);
+    }
     job.kept0 = store.counts.kept; // before the lookup: a failed one reports no keep it did not make
     const lookup_log = @import("prompt_cache_lookup_log.zig");
     const l = (if (job.request.scope != 0) scopedLookup(h, job, store) else @import("lane_cache_queue.zig").lookup(h, job)) catch |e| {

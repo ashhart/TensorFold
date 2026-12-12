@@ -40,6 +40,7 @@ pub const Host = struct {
         const h: *Host = @ptrCast(@alignCast(ctx));
         h.host.stop();
         if (h.cache) |*store| disk.close(h, store);
+        if (h.host.elastic) |pool| pool.destroy(h.gpa);
         h.core.deinit();
         if (h.wrap) |*w| w.deinit();
         g.residency.drop(h);
@@ -142,6 +143,13 @@ fn start(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Open, 
     try enableCache(h, a, o, served, @intCast(window), problem);
     errdefer if (h.cache) |*store| disk.close(h, store);
     try disk.attach(h, o, a, problem);
+    if (@import("sys").environment.rawText("TENSORFOLD_GEMMA_CACHE_POOL")) |path| {
+        if (path.len != 0) api.LaneHost.Elastic.attach(&h.host, path) catch |err| {
+            problem.* = try std.fmt.allocPrint(a, "Gemma cache pool could not reserve its minimum ({s}). Use an initialized pool and a text-only conversation store without --spill-gib.", .{@errorName(err)});
+            return error.Refused;
+        };
+    }
+    errdefer if (h.host.elastic) |pool| pool.destroy(h.gpa);
     h.warm = .{ .queue = model.queue };
     g.residency.hold(h) catch |err| std.log.warn("gemma4: no residency set ({s}); the first request after an idle second re-wires the weights", .{@errorName(err)});
     errdefer g.residency.drop(h);
