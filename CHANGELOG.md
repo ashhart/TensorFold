@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+lanes: pin same-turn pre-reply KV anchor when history_len is zero (#7684). Thanks to @lotar.
+
 lanes: extend --loop-guard detection to the answer phase after thinking ends (#7682). Thanks to @lotar.
 
 qwen4: skip out-of-window DFlash2 prefill taps and trailing-jump tap_ring writes (#7737). Thanks to @jayleaton.
