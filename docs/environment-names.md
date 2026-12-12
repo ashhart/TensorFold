@@ -925,6 +925,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN35_CPU_THREADS` | tool, test | other |
 | `TF_QWEN35_CPU_TRACE` | tool, test | logs |
 | `TF_QWEN35_CPU_WINDOWS` | tool, test | other |
+| `TF_QWEN35_FORK_PREFILL` | release, tool, test | other |
 | `TF_QWEN35_GPU_ACCEPT` | release, tool, test | other |
 | `TF_QWEN35_METAL_KV_PAGES` | release, tool, test | other |
 | `TF_QWEN35_METAL_SERIAL` | release, tool, test | other |
