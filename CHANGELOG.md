@@ -23,6 +23,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Qwen4: the Metal Q8 setup helper moved to the fast-path module without changing its branch order or cache loads; a frozen-main comparison test covers the move (an exact piece of #7505).
 
 - Added opt-in recurring-edit prompt checkpoint placement (`TF_EDIT_CACHE`, off by default) (#7636).
+- Vulkan Qwen4: default-off `TF_VULKAN_PLE_SHUFFLE=1` runs the PLE gate's sums as a subgroup-shuffle form of the same 32-lane tree, with 2 barriers per sum instead of 7. Unset keeps the shared-memory tree, and devices without the subgroup support keep it too (#7645). Thanks to @joshuaswarren.
 
 - Tests: remove timing races in video_jobs_test cancel-during-submit and delete tests
 
