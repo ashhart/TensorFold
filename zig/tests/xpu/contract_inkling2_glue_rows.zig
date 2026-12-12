@@ -150,6 +150,9 @@ const mix_mini = [_]c.Shape{
     shp(8, 2304, mixCode(3, false, 3, false)), shp(1, 2304, mixCode(2, false, 1, false)),  shp(5, 2304, mixCode(4, true, 1, false)),
     shp(9, 2304, mixCode(0, false, 3, false)), shp(33, 2304, mixCode(1, false, 3, false)), shp(40, 2304, mixCode(4, true, 3, false)),
     shp(8, 2304, mixCode(0, true, 3, true)),   shp(33, 2304, mixCode(0, true, 1, true)),
+    // Mini's 48 layers in blocks of 6: eight completed blocks and the partial, nine states
+      shp(8, 2304, mixCode(8, false, 3, false)),
+    shp(1, 2304, mixCode(8, true, 1, false)),
 };
 const mix_tiny = [_]c.Shape{
     shp(8, 256, mixCode(3, false, 3, false)),  shp(1, 256, mixCode(2, false, 1, false)), shp(9, 256, mixCode(4, true, 1, false)),
