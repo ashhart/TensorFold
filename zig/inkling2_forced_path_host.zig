@@ -304,6 +304,14 @@ fn slidingV2(value: ?[]const u8) !void {
     const want: u32 = if (value) |raw| try std.fmt.parseUnsigned(u32, raw, 10) else 0;
     try t.expectEqual(want, mode);
 }
+fn kvSpliceEnvironment(value: ?[]const u8) !void {
+    const enabled = try environment.value(bool, "TF_INK2_KV_SPLICE", value, false);
+    try t.expectEqual(value != null and std.mem.eql(u8, value.?, "1"), enabled);
+}
+fn kvSpliceZeroEnvironment(value: ?[]const u8) !void {
+    const enabled = try environment.value(bool, "TF_INK2_KV_SPLICE_ZERO", value, false);
+    try t.expectEqual(value != null and std.mem.eql(u8, value.?, "1"), enabled);
+}
 
 fn exl3Rows(value: ?[]const u8) !void {
     const v = value orelse return error.MissingFamilyValue;
@@ -336,6 +344,8 @@ fn runHost(sw: generated.Switch) !void {
     if (std.mem.eql(u8, sw.host, "q4-env-parser")) return each(sw, q4Environment);
     if (std.mem.eql(u8, sw.host, "batch-reset")) return each(sw, batchReset);
     if (std.mem.eql(u8, sw.host, "sliding-v2")) return each(sw, slidingV2);
+    if (std.mem.eql(u8, sw.host, "kv-splice-env-parser")) return each(sw, kvSpliceEnvironment);
+    if (std.mem.eql(u8, sw.host, "kv-splice-zero-env-parser")) return each(sw, kvSpliceZeroEnvironment);
     return error.UnknownHostCoverage;
 }
 
@@ -413,8 +423,8 @@ test "every generated Inkling selector and alternative is covered or explicitly 
             host_count += 1;
         }
     };
-    try t.expectEqual(@as(usize, 45), inkling_count);
-    try t.expectEqual(@as(usize, 16), host_count);
+    try t.expectEqual(@as(usize, 47), inkling_count);
+    try t.expectEqual(@as(usize, 18), host_count);
     try t.expectEqual(@as(usize, 29), device_count);
 }
 
