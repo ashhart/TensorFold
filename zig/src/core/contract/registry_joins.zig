@@ -83,6 +83,7 @@ pub const cuda_sets_after = [_]registry.CudaSet{
 pub const cuda_pending = @import("qmmf_sk1_pending.zig").records ++
     @import("gemma_exlr8_records.zig").cuda ++ @import("draft_staged_records.zig").records ++ @import("draft_gather_records.zig").records ++ @import("qwen_exlr8_records.zig").cuda ++ @import("exlr8_records.zig").cuda ++ @import("mhc_cuda_records.zig").cuda ++ @import("loop_cuda_records.zig").cuda ++ @import("glm_decode_records.zig").records ++
     @import("roce_sum_records.zig").records ++
+    @import("roce_fuse_records.zig").records ++
     @import("uocr_cuda_records.zig").cuda ++
     @import("qwen_whole_records.zig").records ++
     @import("glm_mtp_pick_records.zig").records ++

@@ -79,7 +79,7 @@ pub fn mtpMode(f: *const fw.Forward, ids: []const i32, hidden: []const u64, prop
         }
     }
     if (k_prop == 0) return;
-    try f.resolve(prop_rows);
+    _ = try f.resolve(prop_rows, null);
     for (f.ranks) |r| {
         const m = r.w.mtp.?;
         const b = r.b;
@@ -87,7 +87,7 @@ pub fn mtpMode(f: *const fw.Forward, ids: []const i32, hidden: []const u64, prop
         try glue.rmsnormBy(f.set(), f.stream, b.mx, D, m.layer.post_norm, b.normed, D, b.xs, c.eps, prop_rows, D);
         try f.ffn(r, m.layer, prop_rows, fw.Forward.slot(r, prop_rows));
     }
-    try f.resolve(prop_rows);
+    _ = try f.resolve(prop_rows, null);
     for (f.ranks) |r| {
         const m = r.w.mtp.?;
         const b = r.b;

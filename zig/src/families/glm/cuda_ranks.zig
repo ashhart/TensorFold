@@ -1,5 +1,4 @@
 //! A TP rank's settings fingerprint, all-gathered before weights load: a mismatch stops every rank.
-
 const std = @import("std");
 const cuda = @import("cuda");
 const heat = @import("heat");
@@ -36,6 +35,7 @@ pub const Settings = struct {
     dense_bits: u8 = 16, // TF_GLM_DENSE_BITS: the dense linears packed at load to 4, 6 or 8 bits (16: bf16)
     head_bits: u8 = 16, // TF_GLM_HEAD_BITS: the head, likewise
     roce_multi: bool = false, // TF_GLM_ROCE_MULTI: 1 (three ranks or more: small all-gathers on fabric/tp's multirank RoCE beside NCCL) or 0
+    roce_fuse: bool = false, // TF_GLM_ROCE_FUSE=1: TP2 whole-window gather + HC post or MTP residual in one kernel
     roce_wide: bool = false, // TF_ROCE=1: at three ranks or more the RoCE gather and the drafter MLP split (two ranks: always)
     kv_host: u8 = 0, // TF_GLM_KV_HOST=1: KV pages in host memory (1); with TF_GLM_KV_HOST_SHARED=1, one copy a host (2)
     kv_host_gib: f64 = 0, // TF_GLM_KV_HOST_GIB: the host pages' GiB (0: one full window)
@@ -52,7 +52,6 @@ pub const Settings = struct {
     pub fn draftWide(s: Settings) bool {
         return s.roce_wide or s.draft_split;
     }
-
     /// The settings `get` gives, blank text as unset; `problem` names a value that is not one of the choices.
     pub fn read(comptime get: *const fn ([:0]const u8) ?[]const u8, problem: *[]const u8) !Settings {
         return readSet(&struct {
@@ -62,7 +61,6 @@ pub const Settings = struct {
             }
         }.set, problem);
     }
-
     /// `read` from a lookup with no blank text, so every name below and in l2pf's reader is unset when blank.
     fn readSet(get: *const fn ([:0]const u8) ?[]const u8, problem: *[]const u8) !Settings {
         var s: Settings = .{};
@@ -132,6 +130,7 @@ pub const Settings = struct {
                 return error.BadSetting;
             }
         }
+        s.roce_fuse = try @import("cuda_ranks_flag.zig").read("TF_GLM_ROCE_FUSE", false, get("TF_GLM_ROCE_FUSE"), problem);
         if (get("TF_ROCE")) |v| s.roce_wide = std.mem.eql(u8, v, "1");
         if (get("TF_GLM_CHUNK_SOLO")) |v| {
             if (std.mem.eql(u8, v, "4096")) s.solo = true else if (std.mem.eql(u8, v, "2048")) s.solo = false else {
@@ -265,7 +264,6 @@ pub fn keptSlot(get: *const fn ([:0]const u8) ?[]const u8, problem: *[]const u8)
 }
 /// The most ranks a world holds: rank 0's greedy pick gathers every rank's top-1 into one host array of this size.
 pub const max_world = 16;
-
 /// A setting by name (null when unset): a registered switch through the profile registry, the rest as before.
 pub fn environment(name: [:0]const u8) ?[]const u8 {
     return @import("profile").lookup(name);
@@ -384,7 +382,7 @@ pub const Fingerprint = extern struct {
             .kept_slot = @intFromBool(s.kept_slot),
             .l2pf = s.l2pf.words(),
             .shared_expert = @intFromBool(s.shared_expert),
-            .gather_post = @intFromBool(s.gather_post),
+            .gather_post = @as(u32, @intFromBool(s.gather_post)) | (@as(u32, @intFromBool(s.roce_fuse)) << 1),
             .bits = @as(u32, s.dense_bits) << 8 | s.head_bits,
             .capacity = capacity,
             .heat_high = if (s.heat) |b| b.high_c else 0,
@@ -405,6 +403,7 @@ pub fn mismatch(all: []const Fingerprint) ?Mismatch {
     for (all, 0..) |f, r| {
         if (f.layout != all[0].layout) return .{ .field = .layout, .rank = r };
         if (f.rank != r) return .{ .field = .rank, .rank = r };
+        if ((f.gather_post ^ all[0].gather_post) & 2 != 0) return .{ .field = .roce_fuse, .rank = r };
         const fields = .{ "kv8", "pages", "kv_split", "prompt_fixed_k", "world", "tiled", "dsa_columns", "split", "kda_wide", "kda_pad", "kv_live_half", "pieces", "pair", "pair_experts", "prefill_overlap", "layers", "mtp", "mtp_chain", "vision", "video_tokens", "max_images", "max_videos", "max_frames", "roce_multi", "roce_wide", "draft_split", "index_share", "dflash2_one_sync", "kv_host", "solo", "index_nan", "keep_seqs", "kept_slot", "l2pf", "shared_expert", "gather_post", "bits", "capacity", "heat_high", "heat_low", "kv_host_gib", "config", "program", "checkpoint", "prefill_trace" };
         inline for (fields) |name| {
             if (!std.mem.eql(u8, std.mem.asBytes(&@field(f, name)), std.mem.asBytes(&@field(all[0], name))))

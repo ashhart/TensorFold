@@ -739,6 +739,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_GLM_PROMPT_TAIL` | release, tool, test | other |
 | `TF_GLM_RANK` | release, tool, test | other |
 | `TF_GLM_REQUEST_STARTS` | release, tool, test | other |
+| `TF_GLM_ROCE_FUSE` | release, tool, test | other |
 | `TF_GLM_ROCE_MULTI` | release, tool, test | other |
 | `TF_GLM_SHARED` | release, tool, test | other |
 | `TF_GLM_SHARED_EXPERT` | release, tool, test | other |

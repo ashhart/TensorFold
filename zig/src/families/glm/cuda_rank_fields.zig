@@ -47,4 +47,5 @@ pub const Field = enum {
     program,
     checkpoint,
     prefill_trace,
+    roce_fuse,
 };

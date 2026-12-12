@@ -165,8 +165,10 @@ pub const Pieces = pieces_mod.Pieces;
 pub const Exchange = union(enum) {
     local,
     // collective: the boundary's gathers through it (the group's RoCE route once installed); side streams stay raw
-    nccl: struct { lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, collective: ?@import("tp").Collective = null, gather_post: ?*@import("cuda").roce.Gather = null },
+    nccl: struct { lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, collective: ?@import("tp").Collective = null, gather_post: ?*@import("cuda").roce.Gather = null, group: ?*const cuda.tp_group.Group = null, fuse: bool = false },
 };
+pub const ResolvePost = cuda.roce.Post;
+
 /// One rank of the forward: its weights, its sequence's caches, the window's buffers.
 pub const Rank = struct {
     w: *const weights.Weights,
@@ -208,9 +210,10 @@ pub const Forward = struct {
     pub fn set(f: *const Forward) glue.Set {
         return .{ .glue = &f.m.glue, .index = if (f.m.index) |*x| x else null, .mm = if (f.m.tiled) &f.m.mm else null, .packs = f.m.packs, .prompt = f.ranks[0].b.prefill, .linear = .{ .lane = &f.m.lane }, .copy_rows = f.m.copy_rows, .dsel = f.m.dsel, .dscore = if (f.m.dscore) |*x| x else null, .mla = if (f.m.mla) |*x| x else null, .tfq3 = if (f.m.tfq3) |*x| x else null, .tfq5 = if (f.m.tfq5) |*x| x else null, .tfq5_prefill = f.m.tfq5_prefill, .mul1 = if (f.m.mul1) |*r| r else null };
     }
-    /// The layer sums' boundary (cuda_boundary.zig): every rank's fp32 partial into every gathered buffer.
-    pub fn resolve(f: *const Forward, rows: usize) !void {
-        return @import("cuda_boundary.zig").resolve(f, rows);
+
+    /// The layer sums' boundary; true means its optional post already ran in the gather kernel.
+    pub fn resolve(f: *const Forward, rows: usize, epilogue: ?ResolvePost) !bool {
+        return @import("cuda_boundary.zig").resolve(f, rows, epilogue);
     }
     pub fn slot(r: Rank, rows: usize) u64 {
         return r.b.gathered + r.w.share.rank * rows * r.w.config.hidden * 4;
@@ -560,19 +563,20 @@ pub const Forward = struct {
             }
         }
         if (!propose) return;
-        try f.resolve(rows);
+        const first = f.ranks[0].b;
+        const fused_a = try f.resolve(rows, .{ .residual_add = .{ .x = first.mx + tail, .xout = first.mx + tail } });
         for (f.ranks) |r| {
             const m = r.w.mtp.?;
             const b = r.b;
-            try glue.residualAdd(f.set(), f.stream, b.mx + tail, b.mx + tail, b.gathered, rows, D, r.w.share.world);
+            if (!fused_a) try glue.residualAdd(f.set(), f.stream, b.mx + tail, b.mx + tail, b.gathered, rows, D, r.w.share.world);
             try glue.rmsnormBy(f.set(), f.stream, b.mx + tail, D, m.layer.post_norm, b.normed, D, b.xs, c.eps, rows, D);
             try f.ffn(r, m.layer, rows, slot(r, rows));
         }
-        try f.resolve(rows);
+        const fused_b = try f.resolve(rows, .{ .residual_add = .{ .x = first.mx + tail, .xout = first.mx + tail } });
         for (f.ranks) |r| {
             const m = r.w.mtp.?;
             const b = r.b;
-            try glue.residualAdd(f.set(), f.stream, b.mx + tail, b.mx + tail, b.gathered, rows, D, r.w.share.world);
+            if (!fused_b) try glue.residualAdd(f.set(), f.stream, b.mx + tail, b.mx + tail, b.gathered, rows, D, r.w.share.world);
             try glue.rmsnorm(f.set(), f.stream, b.mx + (n - 1) * D * 2, D, m.norm, b.fnormed, D, b.fxs, c.eps, 1, D);
             if (!b.prefill) try m.draft.project(f.set(), &f.m.q4, if (f.m.tfq3) |*x| x else null, f.stream, b.fnormed, b.fxs, b.logits, 1);
         }

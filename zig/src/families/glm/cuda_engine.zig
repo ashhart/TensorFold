@@ -300,7 +300,7 @@ pub const Engine = struct {
 
     pub fn exchange(e: *const Engine) fw.Exchange {
         if (e.local.len > 0) return .local; // the held shares meet in this process
-        return .{ .nccl = .{ .lib = e.lib, .comm = e.comm, .collective = e.collective, .gather_post = if (e.group) |g| (if (e.settings.gather_post) g.fast else null) else null } };
+        return .{ .nccl = .{ .lib = e.lib, .comm = e.comm, .collective = e.collective, .gather_post = if (e.group) |g| (if (e.settings.gather_post) g.fast else null) else null, .group = e.group, .fuse = if (e.group != null) e.settings.roce_fuse else false } };
     }
 
     pub fn view(e: *Engine, b: *fw.Buffers, out: *[1]fw.Rank) fw.Forward {

@@ -72,6 +72,7 @@ const allowed = [_]Site{
     .{ .path = "zig/tests/cuda/libs_tests.zig", .func = "ncclPair", .why = .unauthenticated },
     .{ .path = "zig/tests/cuda/rank_scatter_tests.zig", .func = "comm", .why = .unauthenticated }, // one rank: InitAll
     .{ .path = "zig/tests/cuda/roce_gather_tests.zig", .func = "run", .why = .unauthenticated },
+    .{ .path = "zig/tests/cuda/glm_roce_fuse_tests.zig", .func = "run", .why = .unauthenticated },
     .{ .path = "zig/tests/cuda/glm_lanes_tests.zig", .func = "coverCheck", .why = .unauthenticated },
     .{ .path = "zig/tests/cuda/glm_lanes_tests.zig", .func = "concurrentCheck", .why = .unauthenticated },
     .{ .path = "zig/tests/cuda/glm_lanes_tests.zig", .func = "sharedCheck", .why = .unauthenticated },
