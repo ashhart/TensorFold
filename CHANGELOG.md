@@ -15,7 +15,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - xpu: LFM3 KV grown on demand at the default context, Qwen3-ASR checkpoint unmapped tensor by tensor; same bits (#7551). Thanks to @jschmied.
 
 - perf(hip): add Qwen4 DFlash2 shortlist lm_head, topk tail merge, and frame graph capture (#7550). Thanks to @AbrahamCete.
-- Lanes: opt-in `TF_SUFFIX_VOTE=1` (off by default) drafts a short continuation when at least three recent suffix matches agree on it; the target verifies every drafted token, so replies stay exact. Unset, `0` and the default path are unchanged.
 
 - inkling2 cuda: generalize DFlash2 drafter to block_size <= 16 and layers <= 8 (#7643). Thanks to @shanedertrain.
 
