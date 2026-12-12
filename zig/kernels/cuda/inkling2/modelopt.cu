@@ -248,6 +248,55 @@ __device__ __forceinline__ void combine(const int32_t* __restrict__ pick, const 
   out[i] = __float2bfloat16_rn(total);
 }
 
+// 1 warp (32 threads) x 2 cols = 64 cols/CTA, sorting active slots once/CTA with identical ascending-expert rounding.
+__device__ __forceinline__ void combine_v2(const int32_t* __restrict__ pick, const float* __restrict__ wts,
+                                           const __nv_bfloat16* __restrict__ ey, __nv_bfloat16* __restrict__ out,
+                                           int rows, int hidden, int slots, int experts) {
+  const int r = blockIdx.x;
+  if (r >= rows) return;
+  __shared__ int order[32];
+  __shared__ float wt[32];
+  __shared__ int count;
+  if (threadIdx.x == 0) {
+    uint32_t seen = 0;
+    int n_out = 0;
+    for (int n = 0; n < slots; ++n) {
+      int best = -1;
+      int32_t id = 0;
+      for (int s = 0; s < slots; ++s) {
+        if (seen & (1u << s)) continue;
+        const int32_t expert = pick[r * slots + s];
+        if (expert < 0 || expert >= experts) continue;
+        if (best < 0 || expert < id) {
+          best = s;
+          id = expert;
+        }
+      }
+      if (best < 0) break;
+      seen |= 1u << best;
+      const int pair = r * slots + best;
+      order[n_out] = pair;
+      wt[n_out] = __ldg(wts + pair);
+      ++n_out;
+    }
+    count = n_out;
+  }
+  __syncwarp();
+  const int h0 = (blockIdx.y * 32 + threadIdx.x) * 2;
+  if (h0 + 1 >= hidden) return;
+  float total0 = 0.f, total1 = 0.f;
+  const int n_active = count;
+  for (int k = 0; k < n_active; ++k) {
+    const size_t base = static_cast<size_t>(order[k]) * hidden + h0;
+    const float2 fv = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(ey + base));
+    const float wk = wt[k];
+    total0 = __fadd_rn(total0, __fmul_rn(wk, fv.x));
+    total1 = __fadd_rn(total1, __fmul_rn(wk, fv.y));
+  }
+  *reinterpret_cast<__nv_bfloat162*>(out + static_cast<size_t>(r) * hidden + h0) =
+      __floats2bfloat162_rn(total0, total1);
+}
+
 } // namespace ink2o
 
 #include "modelopt_prompt.cuh"
@@ -348,4 +397,8 @@ extern "C" __global__ void __launch_bounds__(256) tf_ink2moe_act(const __nv_bflo
 extern "C" __global__ void __launch_bounds__(256) tf_ink2moe_combine(const int32_t* p, const float* w, const __nv_bfloat16* e,
     __nv_bfloat16* o, int rows, int hidden, int slots, int experts) {
   ink2o::combine(p, w, e, o, rows, hidden, slots, experts);
+}
+extern "C" __global__ void __launch_bounds__(32) tf_ink2moe_combine_v2(const int32_t* p, const float* w, const __nv_bfloat16* e,
+    __nv_bfloat16* o, int rows, int hidden, int slots, int experts) {
+  ink2o::combine_v2(p, w, e, o, rows, hidden, slots, experts);
 }

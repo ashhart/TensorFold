@@ -37,5 +37,9 @@ pub const cuda = [_]registry.CudaRecord{
 };
 /// nvcc 13.2's, where it differs: none measured (no 13.2 compiler), so later_pending keeps every launch pending.
 pub const cuda_132 = [_]registry.Override{};
+/// Unmeasured launches awaiting five-SM nvcc cubin receipts on a CUDA runner.
+pub const pending = [_]registry.CudaRecord{
+    .{ .launch = .{ .name = "inkling2_modelopt tf_ink2moe_combine_v2", .symbol = "tf_ink2moe_combine_v2", .image = "inkling2_modelopt", .threads = 32, .min_sm = 80 }, .usage = registry.none, .later_pending = true },
+};
 /// nvcc 13.3's: none here, as later_pending reads 13.3 from measurements/pending_133.zig (all nine launches).
 pub const cuda_133 = [_]registry.Override{};
