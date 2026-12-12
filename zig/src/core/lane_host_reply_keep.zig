@@ -139,11 +139,12 @@ pub fn keepReply(h: *LaneHost, s: *lanes.Stream) void {
     const keyed = if (key_prefix.len == prompt_len and key_prefix.ptr != tokens.ptr) h.gpa.dupe(u32, tokens) catch return else tokens;
     defer if (keyed.ptr != tokens.ptr) h.gpa.free(keyed);
     if (keyed.ptr != tokens.ptr) @memcpy(keyed[0..prompt_len], key_prefix);
-    const prev_salt, const prev_gen = .{ store.salt, store.request_gen };
+    const prev_salt, const prev_gen, const prev_spliced = .{ store.salt, store.request_gen, store.keep_spliced };
     store.salt = job.request.cacheSalt();
+    store.keep_spliced = s.reuse.spliced and !s.reuse_failed;
     if (job.request_gen != 0) store.request_gen = job.request_gen else if (s.reuse.generation != 0) store.request_gen = s.reuse.generation;
     defer {
-        store.salt, store.request_gen = .{ prev_salt, prev_gen };
+        store.salt, store.request_gen, store.keep_spliced = .{ prev_salt, prev_gen, prev_spliced };
     }
     const target: u32 = if (s.history_len == 0) 0 else if (s.history_len == prompt_len and store.rules.lookahead > 0) prompt_len -| store.rules.lookahead else s.history_len;
     const pin = if (target > 0 and target < stands) findHistory(store, keyed, target, job.request.chunks, spans, job.request.images, job.frame, stands) else null;

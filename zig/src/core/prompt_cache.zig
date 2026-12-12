@@ -15,6 +15,7 @@ const forks = @import("prompt_cache_fork.zig");
 pub const why = @import("prompt_cache_why.zig"); // why a request resumed no further (#3686)
 pub const others = @import("prompt_cache_others.zig");
 pub const rows = @import("rows_store.zig");
+pub const splice = @import("prompt_splice.zig");
 /// A family's copy of one state.
 pub const Saved = *anyopaque;
 pub const singleReclaim = imprint.singleReclaim; // the learned-state file helpers, beside the Imprint that owns them
@@ -60,6 +61,7 @@ pub const Snapshots = struct {
         forget: ?*const fn (ptr: *anyopaque, dir: [:0]const u8, key: u64) void = null,
         /// --learn-conversations: the state's image as rows and parts, and copies out of and into kept states.
         rows: ?*const rows.Image = null,
+        splice: ?*const fn (ptr: *anyopaque, saved: Saved, holes: []const splice.Hole) anyerror!Saved = null, // COW zero-RoPE KV splice
     };
 };
 /// What a paged store asks of the backend's pages: who holds each, and how many are free.
@@ -112,8 +114,9 @@ pub const Entry = struct {
     ext: std.ArrayList(*Entry) = .empty, // live extensions born no earlier
     own: []u32 = &.{}, // the kept prompt's one copy, which `tokens` and at first `last` slice (empty: they own theirs)
     remote: bool = false, // built on another machine's prefix (#1594 step 2b): a stream resuming it is remote too
+    spliced: bool = false, // compacted via zero-RoPE KV splice: non-shared across conversations, never disk-written
 };
-pub const Counts = struct { hits: u64 = 0, misses: u64 = 0, kept: u64 = 0, evicted: u64 = 0, refused: u64 = 0, failed: u64 = 0, trimmed: u64 = 0, lookup_failed: u64 = 0 };
+pub const Counts = struct { hits: u64 = 0, misses: u64 = 0, kept: u64 = 0, evicted: u64 = 0, refused: u64 = 0, failed: u64 = 0, trimmed: u64 = 0, lookup_failed: u64 = 0, spliced: u64 = 0 };
 pub const RestoreDetails = @import("prompt_cache_restore.zig").Details;
 pub const RestoreLog = @import("prompt_cache_restore.zig").Log;
 /// Where a prompt pass starts and where it stops to keep its state (marks sorted, in `a`).
@@ -128,6 +131,7 @@ pub const Store = struct {
     salt: ?u64 = null, // current request identity, scoped by the lane host around lookup and keep
     message_starts: []const u32 = &.{}, // Request.message_starts, scoped by the lane host around lookup
     keep_remote: bool = false, // scoped to one keep: the state was built on another machine's prefix (#1594 step 2b)
+    keep_spliced: bool = false, // scoped to one keep: state stands on a zero-RoPE KV-spliced prefix (non-shared)
     restore_log: ?RestoreLog = null,
     lookup_failing: u64 = 0, // failed lookups since the last that succeeded (prompt_cache_lookup_log.zig)
     gpa: Allocator,
@@ -195,7 +199,7 @@ pub const Store = struct {
         policy.unlink(s, e);
         s.held -= e.bytes;
         // Clear and failed restores must not publish invalid state; backend expiry is still spillable.
-        if (s.disk) |r| if ((!e.expired or e.removed_as == .expired) and !e.remote) rows.write.evicted(r, e);
+        if (s.disk) |r| if ((!e.expired or e.removed_as == .expired) and !e.remote and !e.spliced) rows.write.evicted(r, e);
         if (!s.confidential_keep) s.gone.note(e.tokens, e.at, why.entryKey(e), e.gone); // confidential: no token ids
         s.free(e);
     }
@@ -259,7 +263,6 @@ pub const Store = struct {
     pub fn usable(s: *const Store, at: u32, starts: []const u32) bool {
         return at > 0 and (!s.rules.planned or s.startAt(starts, at) == at);
     }
-
     /// The chunk start at or before `at`: the request's, else the family's grid (0 when none).
     fn startAt(s: *const Store, starts: []const u32, at: u32) u32 {
         if (starts.len == 0 and s.rules.grid > 0) return at - at % s.rules.grid;
@@ -365,10 +368,8 @@ pub const Store = struct {
             kept.rewind = true;
         };
         const ram = s.find(prompt, starts, spans);
-        const e = if (disk)
-            rows.read.recall(s, prompt, born, starts, spans, s.recall(prompt, born, starts, spans, ram))
-        else
-            ram;
+        const exact = if (disk) rows.read.recall(s, prompt, born, starts, spans, s.recall(prompt, born, starts, spans, ram)) else ram;
+        const e = @import("prompt_cache_splice.zig").trySplice(s, prompt, born, spans, exact);
         // a state recalled under min_gap before the rewind is the rewind state: no second copy (keptNear's rule)
         if (e) |x| if (x != ram and x.at <= s.active_rewind_at and s.active_rewind_at - x.at < s.rules.min_gap) {
             x.rewind = true;
@@ -399,10 +400,10 @@ pub const Store = struct {
             a.free(laddered);
             return err;
         };
-        for (shared) |w| { // the shared cuts this pass keeps, and a short prompt's mark inside a shared block: other conversations resume them
+        if (e == null or !e.?.spliced) for (shared) |w| { // the shared cuts this pass keeps, and a short prompt's mark inside a shared block: other conversations resume them
             const at = if (s.rules.planned) s.startAt(starts, w) else w;
             for (marked) |m| if (m == at or (m < at and !s.rules.planned and prompt.len < s.rules.min_prompt)) s.noteShared(prompt[0 .. m + s.rules.lookahead]);
-        }
+        };
         var primary = @import("prompt_cache_reserve.zig").endpointFor(s, prompt, from, history_len, starts, spans);
         if (history_len == 0 and primary == 0) for (marked) |at| {
             if (at != s.active_rewind_at) primary = @max(primary, at);
