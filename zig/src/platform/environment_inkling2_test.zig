@@ -1,4 +1,4 @@
-//! Validation tests for the 25 Inkling 2 Mini Metal EXL3 and CUDA environment rules.
+//! Validation tests for the 27 Inkling 2 Mini Metal EXL3 and CUDA environment rules.
 const std = @import("std");
 const e = @import("environment.zig");
 const ink_rules = @import("environment_inkling2_rules.zig");
@@ -16,7 +16,7 @@ const Env = struct {
 
 test "environment: Inkling 2 Mini rules register with strict refusals" {
     const rules = ink_rules.rules(e.Rule);
-    try t.expectEqual(@as(usize, 25), rules.len);
+    try t.expectEqual(@as(usize, 27), rules.len);
     for (rules) |r| {
         try t.expect(r.scope == e.Scope.metal or r.scope == e.Scope.cuda);
         try t.expectEqual(@as(?u64, null), try e.parse(r.name, null));
@@ -42,6 +42,8 @@ test "environment: Inkling 2 Mini rules register with strict refusals" {
 test "environment: Inkling 2 Mini flag switches accept 0 or 1 and reject invalid values" {
     inline for (.{
         "TF_EXL3_DISP",
+        "TF_INK2_KV_SPLICE",
+        "TF_INK2_KV_SPLICE_ZERO",
         "TF_INK_AUTO_DRAFTER",
         "TF_INK_DF2_CHANCES",
         "TF_INK_DF2_CONF_LOG",
