@@ -357,7 +357,8 @@ const GdnNaxCase = struct {
         }
         try c.runMain(old, main);
         for (7..10) |i| if (!std.mem.eql(u8, viewBytes(c.views[i]), viewBytes(main[i]))) return error.Qwen4GdnR1NotMainBytes;
-        const state = try c.rig.input(viewBytes(c.views[2])); // planted control: one recurrent-state exponent changed
+        const state = try c.rig.scratch(c.views[2].len); // planted control: private state, outside the input transcript
+        @memcpy(c.rig.bytes(state, c.views[2].len), viewBytes(c.views[2]));
         c.rig.bytes(state, c.views[2].len)[3] ^= 0x40;
         main[2] = .{ .buffer = state.buf, .offset = state.off, .len = c.views[2].len };
         try c.runMain(old, main);
