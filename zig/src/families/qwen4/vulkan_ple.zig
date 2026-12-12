@@ -10,7 +10,10 @@ const State = @import("state.zig").State(Storage);
 const Region = vk.tfq6_a8.Region;
 
 pub const Shaders = struct {
+    /// qwen4_ple.comp -DQ4_PLE_GATE: main's shared tree, the default.
     gate: []align(4) const u8,
+    /// Also -DQ4_PLE_SHUFFLE: the subgroup butterfly, run only under vk.ple_path.choose.
+    gate_shuffle: []align(4) const u8,
     conv: []align(4) const u8,
 };
 
@@ -89,20 +92,33 @@ pub const Kernels = struct {
     c: *const cfg.Config,
     gate: vk.dispatch.Pipeline,
     conv: vk.dispatch.Pipeline,
+    /// Which gate image runs: main's shared tree unless TF_VULKAN_PLE_SHUFFLE=1 and the device admits the butterfly.
+    path: vk.ple_path.Path,
 
     pub fn init(b: *Storage, c: *const cfg.Config, shaders: Shaders) !Kernels {
         const d = b.dev;
         if (!d.features.storage16 or !d.features.int16) return error.MissingFeature;
-        // orderedSum reduces inside 32-lane groups by subgroup shuffle.
-        const subgroup_ops = d.v11.subgroupSupportedOperations;
-        const subgroup_want = vk.c.VK_SUBGROUP_FEATURE_BASIC_BIT | vk.c.VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
-        if (d.v11.subgroupSupportedStages & vk.c.VK_SHADER_STAGE_COMPUTE_BIT == 0) return error.MissingFeature;
-        if (subgroup_ops & subgroup_want != subgroup_want) return error.MissingFeature;
-        if (!vk.subgroup.lanes32(d.features, d.v11, d.v13, .{ 512, 1, 1 })) return error.MissingFeature;
-        var gate = try pipeline(d, shaders.gate, 512, .{ .bindings = 7, .push_bytes = @sizeOf(Push), .writes = 0b1100000 });
+        // A malformed TF_VULKAN_PLE_SHUFFLE is refused by name before any pipeline is built.
+        const on = try vk.ple_path.fromProcess();
+        const path = vk.ple_path.choose(on, caps(d));
+        // An opt-in the device cannot take is named, so a quiet =1 run is one that ran the butterfly.
+        if (on and path == .shared) std.log.warn("TF_VULKAN_PLE_SHUFFLE=1: this device does not admit the subgroup PLE gate; main's tree runs", .{});
+        const code = vk.ple_path.image(.{ .shared = shaders.gate, .shuffle = shaders.gate_shuffle }, path);
+        var gate = try pipeline(d, code, 512, .{ .bindings = 7, .push_bytes = @sizeOf(Push), .writes = 0b1100000 });
         errdefer gate.deinit();
         const conv = try pipeline(d, shaders.conv, 256, .{ .bindings = 4, .push_bytes = @sizeOf(Push), .writes = 0b1000 });
-        return .{ .storage = b, .c = c, .gate = gate, .conv = conv };
+        return .{ .storage = b, .c = c, .gate = gate, .conv = conv, .path = path };
+    }
+
+    /// The butterfly's needs at local size 512, read from the device; a missing one selects main's tree.
+    fn caps(d: *const vk.Device) vk.ple_path.Caps {
+        const ops = d.v11.subgroupSupportedOperations;
+        return .{
+            .compute = d.v11.subgroupSupportedStages & vk.c.VK_SHADER_STAGE_COMPUTE_BIT != 0,
+            .basic = ops & vk.c.VK_SUBGROUP_FEATURE_BASIC_BIT != 0,
+            .shuffle = ops & vk.c.VK_SUBGROUP_FEATURE_SHUFFLE_BIT != 0,
+            .lanes32 = vk.subgroup.lanes32(d.features, d.v11, d.v13, .{ 512, 1, 1 }),
+        };
     }
 
     fn pipeline(d: *const vk.Device, code: []align(4) const u8, size: u32, spec: vk.dispatch.Layout) !vk.dispatch.Pipeline {
