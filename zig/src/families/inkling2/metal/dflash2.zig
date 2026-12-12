@@ -3,13 +3,11 @@ const std = @import("std");
 const mtl = @import("metal");
 const lanes = @import("lanes");
 const sys = @import("sys");
-const ck = @import("../../../core/checkpoint_metal.zig");
 const Model = @import("model.zig").Model;
-const fwd = @import("forward.zig");
 const w = @import("dflash2_weights.zig");
 const k = @import("dflash2_kernels.zig");
 const state = @import("dflash2_state.zig");
-const probs = @import("dflash2_probs.zig");
+const batch_ops = @import("dflash2_batch.zig");
 const st = @import("state.zig");
 
 const dr = lanes.drafter;
@@ -23,9 +21,6 @@ pub const streamBytes = state.streamBytes;
 
 fn at(buf: mtl.Buffer, off: usize) Ref {
     return .{ .buf = buf, .off = off };
-}
-fn r(t: ck.Tensor) Ref {
-    return .{ .buf = t.buffer, .off = t.offset };
 }
 
 fn now() f64 {
@@ -150,6 +145,7 @@ pub const Drafter = struct {
             .step_ms = d.step_ms,
             .prior = &draft_prior,
             .plain_guard = false,
+            .batched = true,
             .chances = true,
             .slack = w.block_size - 1,
             .copy_first = true,
@@ -212,22 +208,20 @@ pub const Drafter = struct {
         }
     }
 
+    pub const BlockItem = batch_ops.BlockItem;
+
+    fn batchCtx(d: *const Drafter) batch_ops.Context {
+        return .{
+            .target = d.target,
+            .loaded = &d.loaded,
+            .pipelines = &d.pipelines,
+            .scratch = &d.scratch,
+            .use_embed_norm = d.use_embed_norm,
+        };
+    }
+
     pub fn absorbRows(d: *Drafter, e: mtl.ComputeEncoder, lane: *const state.Lane, taps: Ref, start: u64, rows: usize) void {
-        const c = &d.loaded.config;
-        const s = &d.scratch;
-        fwd.dense(d.target, e, d.loaded.weights.fc, taps, at(s.fcx, 0), rows);
-        k.norm16(&d.pipelines, e, at(s.fcx, 0), r(d.loaded.weights.hidden_norm), at(s.hctx, 0), .{ .rows = @intCast(rows), .width = c.hidden, .eps = c.eps, .add = 0 });
-        for (d.loaded.weights.layers, 0..) |layer, i| {
-            fwd.dense(d.target, e, layer.k_proj, at(s.hctx, 0), at(s.ck, 0), rows);
-            fwd.dense(d.target, e, layer.v_proj, at(s.hctx, 0), at(s.cv, 0), rows);
-            k.ctxKv(&d.pipelines, e, at(s.ck, 0), at(s.cv, 0), r(layer.k_norm), at(lane.k[i], 0), at(lane.v[i], 0), .{
-                .rows = @intCast(rows),
-                .pos0 = @intCast(start),
-                .ring = @intCast(w.ring_size),
-                .eps = c.eps,
-                .theta = c.theta,
-            });
-        }
+        batch_ops.absorbRows(d.batchCtx(), e, lane, taps, start, rows);
     }
 
     fn promptHorizon(stream: *const Stream, start: u64) u64 {
@@ -284,114 +278,65 @@ pub const Drafter = struct {
     }
 
     pub fn encodeBlock(d: *Drafter, e: mtl.ComputeEncoder, lane: *const state.Lane, pending: u32, anchor: u64) void {
-        const c = &d.loaded.config;
-        const s = &d.scratch;
-        const n = w.block_size;
-        const ids = s.ids.slice(u32, n);
-        ids[0] = pending;
-        for (1..n) |j| ids[j] = c.mask;
-        s.seq.slice(u32, n)[0] = pending;
-        k.embed(&d.pipelines, e, at(s.ids, 0), r(d.target.weights.embed.bf16), r(d.target.weights.embed_norm), at(s.resid, 0), .{
-            .rows = n,
-            .width = c.hidden,
-            .use_norm = @intFromBool(d.use_embed_norm),
-            .eps = c.eps,
-        });
-        const lo = @max(lane.from, (anchor + 1) -| c.window);
-        const retained: u32 = @intCast(anchor - lo);
-        const keys: u32 = retained + @as(u32, n);
-        const chunks: u32 = (keys + 127) / 128;
-        const attend_args: k.AttendArgs = .{
-            .rows = n,
-            .anchor = @intCast(anchor),
-            .from = @intCast(lane.from),
-            .lo = @intCast(lo),
-            .retained = retained,
-            .keys = keys,
-            .window = c.window,
-            .ring = @intCast(w.ring_size),
-            .chunks = chunks,
-            .scale = 1.0 / @sqrt(128.0),
+        const item = BlockItem{
+            .lane = @constCast(lane),
+            .pending = pending,
+            .anchor = anchor,
+            .depth = w.block_size - 1,
+            .sampled = false,
         };
-        for (d.loaded.weights.layers, 0..) |layer, i| {
-            k.norm(&d.pipelines, e, at(s.resid, 0), at(s.yc, 0), r(layer.in_norm), at(s.x, 0), .{ .rows = n, .width = c.hidden, .eps = c.eps, .add = @intFromBool(i > 0) });
-            fwd.dense(d.target, e, layer.attn_conv.proj, at(s.x, 0), at(s.dyn, 0), n);
-            k.conv(&d.pipelines, e, at(s.x, 0), at(s.dyn, 0), r(layer.attn_conv.base), at(s.xc, 0), .{ .rows = n, .width = c.hidden, .block = n, .groups = w.conv_groups, .side = 0 });
-            fwd.dense(d.target, e, layer.q_proj, at(s.xc, 0), at(s.q_raw, 0), n);
-            fwd.dense(d.target, e, layer.k_proj, at(s.xc, 0), at(s.k_raw, 0), n);
-            fwd.dense(d.target, e, layer.v_proj, at(s.xc, 0), at(s.v_raw, 0), n);
-            k.blockQkv(&d.pipelines, e, at(s.q_raw, 0), at(s.k_raw, 0), at(s.v_raw, 0), r(layer.q_norm), r(layer.k_norm), at(s.q, 0), at(s.kb, 0), at(s.vb, 0), .{ .rows = n, .block = n, .pos0 = @intCast(anchor), .eps = c.eps, .theta = c.theta });
-            k.attend(&d.pipelines, e, at(s.q, 0), at(s.kb, 0), at(s.vb, 0), at(lane.k[i], 0), at(lane.v[i], 0), at(s.part, 0), at(s.attn, 0), attend_args);
-            fwd.dense(d.target, e, layer.o_proj, at(s.attn, 0), at(s.y, 0), n);
-            k.conv(&d.pipelines, e, at(s.y, 0), at(s.dyn, 0), r(layer.attn_conv.base), at(s.yc, 0), .{ .rows = n, .width = c.hidden, .block = n, .groups = w.conv_groups, .side = 1 });
-            k.norm(&d.pipelines, e, at(s.resid, 0), at(s.yc, 0), r(layer.post_norm), at(s.x, 0), .{ .rows = n, .width = c.hidden, .eps = c.eps, .add = 1 });
-            fwd.dense(d.target, e, layer.mlp_conv.proj, at(s.x, 0), at(s.dyn, 0), n);
-            k.conv(&d.pipelines, e, at(s.x, 0), at(s.dyn, 0), r(layer.mlp_conv.base), at(s.xc, 0), .{ .rows = n, .width = c.hidden, .block = n, .groups = w.conv_groups, .side = 0 });
-            fwd.dense(d.target, e, layer.gate_proj, at(s.xc, 0), at(s.gate, 0), n);
-            fwd.dense(d.target, e, layer.up_proj, at(s.xc, 0), at(s.up, 0), n);
-            k.siluMul(&d.pipelines, e, at(s.gate, 0), at(s.up, 0), at(s.act, 0), n * w.intermediate);
-            fwd.dense(d.target, e, layer.down_proj, at(s.act, 0), at(s.y, 0), n);
-            k.conv(&d.pipelines, e, at(s.y, 0), at(s.dyn, 0), r(layer.mlp_conv.base), at(s.yc, 0), .{ .rows = n, .width = c.hidden, .block = n, .groups = w.conv_groups, .side = 1 });
-        }
-        k.norm(&d.pipelines, e, at(s.resid, 0), at(s.yc, 0), r(d.loaded.weights.norm), at(s.x, 0), .{ .rows = n, .width = c.hidden, .eps = c.eps, .add = 1 });
-        const draft_rows = n - 1;
-        const x_draft = at(s.x, w.hidden * 2);
-        fwd.dense(d.target, e, d.target.weights.unembed.bf16, x_draft, at(s.logits, 0), draft_rows);
-        fwd.dense(d.target, e, d.loaded.weights.hidden_proj, x_draft, at(s.hid, 0), draft_rows);
-        k.topk16(&d.pipelines, e, at(s.logits, 0), at(s.tval, 0), at(s.tid, 0), .{ .rows = draft_rows, .vocab = w.valid_vocab, .k = c.top_k, .stride = w.padded_vocab });
-        k.walk(&d.pipelines, e, at(s.tval, 0), at(s.tid, 0), at(s.hid, 0), r(d.loaded.weights.pred_cb), r(d.loaded.weights.succ_cb), at(s.seq, 0), .{ .slots = draft_rows, .rank = c.rank, .top = c.top_k, .vocab = w.valid_vocab, .softcap = c.softcap });
+        d.encodeBlocks(e, &.{item});
+    }
+
+    pub fn encodeBlocks(d: *Drafter, e: mtl.ComputeEncoder, batch: []const BlockItem) void {
+        batch_ops.encodeBlocks(d.batchCtx(), e, batch);
     }
 
     fn holdFn(ptr: *anyopaque, items: []const dr.Hold) anyerror!void {
         const d = cast(ptr);
-        try d.settle();
-        const pred_raw = d.loaded.weights.pred_cb.buffer.contents();
-        const succ_raw = d.loaded.weights.succ_cb.buffer.contents();
-        const have_cb = @intFromPtr(pred_raw) != 0 and @intFromPtr(succ_raw) != 0;
         const slots = w.block_size - 1;
-        const c = &d.loaded.config;
+        var gpu_items: [st.batch_rows]BlockItem = undefined;
+        var gpu_count: usize = 0;
         for (items) |item| {
             const lane = d.contexts.getPtr(item.stream) orelse return error.DraftStreamUnknown;
             if (item.depth == 0 or item.position == 0) return error.DraftDepth;
             const anchor = item.position - 1;
             if (lane.end != anchor) return error.DraftContextGap;
-            const depth: usize = @min(item.depth, slots);
-            const pool = mtl.objc.Pool.push();
-            defer pool.pop();
-            const cb = d.target.queue.commandBuffer();
-            const e = cb.compute(.serial);
-            d.encodeBlock(e, lane, item.pending, anchor);
-            e.end();
-            cb.commit();
-            try failed(cb, "hold");
-            const seq = d.scratch.seq.slice(u32, w.block_size);
-            for (seq[1..][0..depth], lane.held[0..depth]) |tok, *dst| {
-                if (tok >= w.valid_vocab) return error.DraftNonfinite;
-                dst.* = tok;
+            if (gpu_count >= gpu_items.len) return error.DraftStreamUnknown;
+            gpu_items[gpu_count] = .{
+                .lane = lane,
+                .pending = item.pending,
+                .anchor = anchor,
+                .depth = @min(item.depth, slots),
+                .sampled = if (item.sampling) |sp| sp.temperature > 0 else false,
+            };
+            gpu_count += 1;
+        }
+        if (gpu_count == 0) {
+            try d.settle();
+            return;
+        }
+        const pred_raw = d.loaded.weights.pred_cb.buffer.contents();
+        const succ_raw = d.loaded.weights.succ_cb.buffer.contents();
+        const have_cb = @intFromPtr(pred_raw) != 0 and @intFromPtr(succ_raw) != 0;
+        var off: usize = 0;
+        while (off < gpu_count) {
+            const take = @min(state.max_batch, gpu_count - off);
+            const batch = gpu_items[off..][0..take];
+            {
+                const pool = mtl.objc.Pool.push();
+                defer pool.pop();
+                const cb = d.target.queue.commandBuffer();
+                const e = cb.compute(.serial);
+                d.encodeBlocks(e, batch);
+                e.end();
+                cb.commit();
+                try failed(cb, "hold");
             }
-            const sampled = if (item.sampling) |sp| sp.temperature > 0 else false;
-            lane.sampled = sampled;
-            lane.probs_valid = false;
-            if (!sampled and have_cb) {
-                const pred_cb: [*]align(1) const u16 = @ptrCast(pred_raw + d.loaded.weights.pred_cb.offset);
-                const succ_cb: [*]align(1) const u16 = @ptrCast(succ_raw + d.loaded.weights.succ_cb.offset);
-                probs.computeSlotProbs(
-                    d.scratch.tval.slice(f32, slots * w.top_k),
-                    d.scratch.tid.slice(u32, slots * w.top_k),
-                    d.scratch.hid.slice(u16, slots * w.rank),
-                    pred_cb,
-                    succ_cb,
-                    seq,
-                    depth,
-                    c.rank,
-                    c.top_k,
-                    w.valid_vocab,
-                    c.softcap,
-                    lane.probs[0..depth],
-                );
-                lane.probs_valid = true;
-            }
-            lane.held_len = @intCast(depth);
+            // Absorb preceded hold on the same serial queue, so settling now catches errors with zero wait.
+            if (off == 0) try d.settle();
+            try batch_ops.finishBatch(&d.loaded, &d.scratch, batch, pred_raw, succ_raw, have_cb);
+            off += take;
         }
     }
 
@@ -422,7 +367,8 @@ test "DFlash2 facts and chancesFn expose fixed-block chances and fall back on sa
     defer d.contexts.deinit(t.allocator);
     const iface = d.drafter();
     const f = iface.facts();
-    try t.expect(f.fixed_block and f.chances and f.copy_first and !f.batched and !f.plain_guard);
+    try t.expect(f.fixed_block and f.chances and f.copy_first and f.batched and !f.plain_guard);
+    try t.expect(state.max_batch >= 4);
     try t.expectEqual(@as(u32, w.block_size - 1), f.slack);
     try t.expect(iface.vtable.chances != null and iface.vtable.clear_proposals != null);
     var stream = try Stream.init(t.allocator, .{ .id = "s", .prompt = &.{ 1, 2 }, .max_new = 16 });

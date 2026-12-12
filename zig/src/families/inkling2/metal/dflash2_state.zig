@@ -3,162 +3,21 @@ const std = @import("std");
 const mtl = @import("metal");
 const w = @import("dflash2_weights.zig");
 const st = @import("state.zig");
+const state_pool = @import("dflash2_state_pool.zig");
 
-pub const absorb_rows: usize = 256;
-pub const max_chunks: usize = (w.window_size + w.block_size + 127) / 128;
-pub const max_context: u64 = 1048576;
-pub const tap_row_bytes: usize = st.feature_row_bytes;
-pub const row_bytes: usize = w.kv_width * 2;
-pub const layer_row_bytes: u64 = @as(u64, w.layers_n) * 2 * row_bytes;
-pub const Tail = struct { buf: mtl.Buffer, off: usize = 0 };
-
-const scratch_fields = [_][]const u8{
-    "ids",  "resid", "x",  "xc",   "dyn", "q_raw", "k_raw",  "v_raw", "q",    "kb",  "vb",  "part",
-    "attn", "y",     "yc", "gate", "up",  "act",   "logits", "hid",   "tval", "tid", "seq", "fcx",
-    "hctx", "ck",    "cv",
-};
-
-fn scratchSizes() [scratch_fields.len]usize {
-    const n = w.block_size;
-    const d = n - 1;
-    const a = absorb_rows;
-    const bf = 2;
-    return .{
-        n * 4,
-        n * w.hidden * 4,
-        n * w.hidden * bf,
-        n * w.hidden * bf,
-        n * w.dyn_width * bf,
-        n * w.query_width * bf,
-        n * w.kv_width * bf,
-        n * w.kv_width * bf,
-        n * w.query_width * bf,
-        n * w.kv_width * bf,
-        n * w.kv_width * bf,
-        n * w.q_heads * max_chunks * 132 * 4,
-        n * w.query_width * bf,
-        n * w.hidden * bf,
-        n * w.hidden * bf,
-        n * w.intermediate * bf,
-        n * w.intermediate * bf,
-        n * w.intermediate * bf,
-        d * w.padded_vocab * bf,
-        d * w.rank * bf,
-        d * w.top_k * 4,
-        d * w.top_k * 4,
-        n * 4,
-        a * w.hidden * bf,
-        a * w.hidden * bf,
-        a * w.kv_width * bf,
-        a * w.kv_width * bf,
-    };
-}
-
-pub fn scratchBytes() u64 {
-    var total: u64 = 0;
-    for (scratchSizes()) |s| total += s;
-    return total;
-}
-
-pub fn streamBytes() u64 {
-    return @as(u64, w.layers_n) * 2 * w.ring_size * row_bytes;
-}
-
-pub const Scratch = struct {
-    ids: mtl.Buffer,
-    resid: mtl.Buffer,
-    x: mtl.Buffer,
-    xc: mtl.Buffer,
-    dyn: mtl.Buffer,
-    q_raw: mtl.Buffer,
-    k_raw: mtl.Buffer,
-    v_raw: mtl.Buffer,
-    q: mtl.Buffer,
-    kb: mtl.Buffer,
-    vb: mtl.Buffer,
-    part: mtl.Buffer,
-    attn: mtl.Buffer,
-    y: mtl.Buffer,
-    yc: mtl.Buffer,
-    gate: mtl.Buffer,
-    up: mtl.Buffer,
-    act: mtl.Buffer,
-    logits: mtl.Buffer,
-    hid: mtl.Buffer,
-    tval: mtl.Buffer,
-    tid: mtl.Buffer,
-    seq: mtl.Buffer,
-    fcx: mtl.Buffer,
-    hctx: mtl.Buffer,
-    ck: mtl.Buffer,
-    cv: mtl.Buffer,
-
-    pub fn init(device: mtl.Device) !Scratch {
-        @setEvalBranchQuota(10_000);
-        const ns = scratchSizes();
-        var s: Scratch = undefined;
-        var made: usize = 0;
-        errdefer inline for (scratch_fields, 0..) |f, i| if (i < made) @field(s, f).deinit();
-        inline for (scratch_fields, 0..) |f, i| {
-            @field(s, f) = try device.buffer(@max(ns[i], 16), mtl.ResourceOptions.shared);
-            made += 1;
-        }
-        return s;
-    }
-
-    pub fn deinit(s: *Scratch) void {
-        inline for (scratch_fields) |f| @field(s, f).deinit();
-        s.* = undefined;
-    }
-};
-
-pub const Lane = struct {
-    k: [w.layers_n]mtl.Buffer,
-    v: [w.layers_n]mtl.Buffer,
-    from: u64 = 0,
-    end: u64 = 0,
-    held: [w.block_size - 1]u32 = @splat(0),
-    probs: [w.block_size - 1]f32 = @splat(0),
-    held_len: u32 = 0,
-    probs_valid: bool = false,
-    sampled: bool = false,
-
-    pub fn init(device: mtl.Device) !Lane {
-        var l: Lane = .{ .k = undefined, .v = undefined };
-        const bytes = w.ring_size * row_bytes;
-        var made: usize = 0;
-        errdefer for (0..made) |i| {
-            l.k[i].deinit();
-            l.v[i].deinit();
-        };
-        for (0..w.layers_n) |i| {
-            l.k[i] = try device.buffer(bytes, mtl.ResourceOptions.private);
-            l.v[i] = device.buffer(bytes, mtl.ResourceOptions.private) catch |err| {
-                l.k[i].deinit();
-                return err;
-            };
-            made += 1;
-        }
-        return l;
-    }
-
-    pub fn deinit(l: *Lane) void {
-        for (0..w.layers_n) |i| {
-            l.k[i].deinit();
-            l.v[i].deinit();
-        }
-        l.* = undefined;
-    }
-};
-
-/// Reset a lane back to position zero with no held drafts after a reset or failed restore.
-pub fn clearLane(lane: *Lane) void {
-    lane.from = 0;
-    lane.end = 0;
-    lane.held_len = 0;
-    lane.probs_valid = false;
-    lane.sampled = false;
-}
+pub const absorb_rows = state_pool.absorb_rows;
+pub const max_batch = state_pool.max_batch;
+pub const max_chunks = state_pool.max_chunks;
+pub const max_context = state_pool.max_context;
+pub const tap_row_bytes = state_pool.tap_row_bytes;
+pub const row_bytes = state_pool.row_bytes;
+pub const layer_row_bytes = state_pool.layer_row_bytes;
+pub const Tail = state_pool.Tail;
+pub const scratchBytes = state_pool.scratchBytes;
+pub const streamBytes = state_pool.streamBytes;
+pub const Scratch = state_pool.Scratch;
+pub const Lane = state_pool.Lane;
+pub const clearLane = state_pool.clearLane;
 
 /// Resolve an unabsorbed prompt-end or multi-stream tail tap row when `lane_end + 1 == at_pos`.
 pub fn resolveTailTap(tap: st.Tap, at_pos: u32, lane_end: u64, tap_gen: u64) !?Tail {

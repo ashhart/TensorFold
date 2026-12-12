@@ -22,6 +22,8 @@ pub const Admission = struct {
         return a.active.deviceHeadroom() - a.promised;
     }
 
+    pub const recover = @import("low_memory_plan_recovery.zig").recover;
+
     pub fn prepare(
         a: *Admission,
         envelope: planner.Envelope,

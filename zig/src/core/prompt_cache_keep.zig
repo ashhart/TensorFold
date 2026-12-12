@@ -13,6 +13,20 @@ const rows = @import("rows_store.zig");
 const note = pc.note;
 const sharedKey = pc.Store.sharedKey;
 
+fn saveWithTrim(s: *Store, owner: ?*anyopaque, at: u32, bytes: u64) !pc.Saved {
+    const f = s.family;
+    return f.vtable.save(f.ptr, owner, at) catch |err| {
+        if (s.reservation_guard != null) return err;
+        if (err != error.OutOfMemory and err != (f.vtable.pressure_error orelse return err)) return err;
+        const trim = f.vtable.trim orelse return err;
+        const spare = s.spare();
+        if (spare == 0 or bytes > s.budget -| s.held) return err;
+        trim(f.ptr, 0);
+        if (s.spare() >= spare or bytes > s.budget -| s.held -| s.spare()) return err;
+        return f.vtable.save(f.ptr, owner, at);
+    };
+}
+
 pub fn keepBorn(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque, starts: []const u32, spans: []const modes.Span) bool {
     if (place(s, prompt, born, at, owner, starts, spans)) return true;
     pc.why.refused(s, prompt, at, spans); // a later prompt on this path says not_kept, not cold
@@ -88,7 +102,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
         s.gpa.destroy(e);
         return s.fail(at, error.OutOfMemory);
     };
-    const saved = s.family.vtable.save(s.family.ptr, owner, at) catch |err| {
+    const saved = saveWithTrim(s, owner, at, bytes) catch |err| {
         @import("prompt_cache_lifetime.zig").freeTokens(s, last);
         s.gpa.destroy(e);
         return s.fail(at, err);
