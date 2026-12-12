@@ -110,11 +110,12 @@ tf_fn_idx_scores_wmma_bf16(const float* q, const void* pooled_v, const int* comp
     for (int idx = threadIdx.x; idx < 64 * 16; idx += 256) {
         const int lb = idx >> 4;
         const int lk = (idx & 15) << 3;
-        uint4 v = {0, 0, 0, 0};
         if (lb < nb_valid) {
-            v = *reinterpret_cast<const uint4*>(pooled + static_cast<long long>(wg_b0 + lb) * kDims + lk);
+            *reinterpret_cast<uint4*>(ks + lb * kKStride + lk) =
+                *reinterpret_cast<const uint4*>(pooled + static_cast<long long>(wg_b0 + lb) * kDims + lk);
+        } else {
+            *reinterpret_cast<uint4*>(ks + lb * kKStride + lk) = make_uint4(0, 0, 0, 0);
         }
-        *reinterpret_cast<uint4*>(ks + lb * kKStride + lk) = v;
     }
 
     const fn_f32x8 zero_f = {0, 0, 0, 0, 0, 0, 0, 0};
@@ -222,7 +223,8 @@ tf_fn_idx_scores_small_wmma_bf16(const float* q, const void* pooled_v, const voi
     if (b0 >= blocks || b0 >= max_comp) return;
 
     const auto* pooled = static_cast<const unsigned short*>(pooled_v);
-    const int base_b = row_pooled_v != nullptr ? (pos0_ptr[0] / ratio) : blocks;
+    const bool has_tree = row_pooled_v != nullptr && pos0_ptr != nullptr && extra_blocks > 0;
+    const int base_b = has_tree ? max(0, pos0_ptr[0] / ratio) : blocks;
     const float inv_norm = 1.f / sqrtf(static_cast<float>(kDims));
     const fn_wmma_frag zero_bf = {};
 
@@ -251,7 +253,7 @@ tf_fn_idx_scores_small_wmma_bf16(const float* q, const void* pooled_v, const voi
             }
         }
     }
-    if (row_pooled_v == nullptr || b0 + 15 < base_b) return;
+    if (!has_tree || b0 + 15 < base_b) return;
 
     // Tree tail: score each per-row `row_pooled` block (>= base_b) on the WMMA diagonal (row == col == rl) so every
     // block uses the exact same 8-step WMMA reduction order as plain decode.
