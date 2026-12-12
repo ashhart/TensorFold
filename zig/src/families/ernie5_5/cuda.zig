@@ -14,6 +14,7 @@ pub const dspark = @import("dspark.zig");
 pub const drafter = @import("drafter.zig");
 pub const tp = @import("tp.zig");
 pub const follower = @import("follower.zig");
+pub const draft_halves = @import("draft_halves.zig");
 pub const head_cuda = @import("cuda_head.zig");
 pub const hca_cuda = @import("cuda_hca.zig");
 pub const index_cuda = @import("cuda_index.zig");
@@ -35,4 +36,5 @@ test {
     _ = @import("follower.zig");
     _ = @import("halves.zig");
     _ = @import("forward.zig");
+    _ = @import("draft_halves.zig");
 }
