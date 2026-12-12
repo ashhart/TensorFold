@@ -1,7 +1,7 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const E = @import("cuda_engine.zig");
-const reuse = @import("cuda_reuse.zig");
+const recurrent = @import("cuda_recurrent.zig");
 
 pub fn enabled() bool {
     inline for (.{ "TF_QWEN35_CUDA_INLINE", "TF_QWEN35_CUDA_ANCHOR", "TF_QWEN_REQUEST_STARTS", "TF_QWEN35_CUDA_TAIL" }) |key| {
@@ -16,23 +16,52 @@ pub const Capture = struct {
     at: usize,
     prefix: usize,
     end: usize,
-    buf: ?cuda.DeviceBuffer,
+    state: cuda.DeviceBuffer,
+    lease: recurrent.Lease,
     layers: usize = 0,
 
     pub fn finish(c: *Capture, e: *E.Engine) void {
         e.checkpoint = null;
-        if (c.buf) |*b| {
+        const pool = &e.rec_scratch;
+        if (pool.issued != pool.completed) {
             cuda.completion.drain(e.d, e.stream, "Qwen inline checkpoint did not drain");
-            b.free();
+            recurrent.completed(e);
         }
+        pool.release(@intFromPtr(e), c.lease) catch unreachable;
     }
 
-    pub fn take(c: *Capture) cuda.DeviceBuffer {
-        const buf = c.buf.?;
-        c.buf = null;
-        return buf;
+    pub fn view(c: *const Capture, e: *const E.Engine) !E.Cache {
+        if (c.cache.len != c.end or c.cache.pend != 0 or c.layers != e.g.deltas()) return error.IncompleteCheckpoint;
+        var result = c.cache.*;
+        result.len = c.at;
+        result.written = c.at;
+        result.state = c.state;
+        return result;
     }
 };
+
+fn room(bytes: usize, lane: usize, cap: usize, resident: usize) bool {
+    return bytes != 0 and bytes <= lane and bytes <= cap -| resident;
+}
+
+fn borrow(e: *E.Engine, cache: *E.Cache, at: usize, end: usize) !?Capture {
+    const pool = &e.rec_scratch;
+    if (cache.owner != pool) return null;
+    const bytes = e.g.stateBytes();
+    const domain = @intFromPtr(e);
+    const provider = recurrent.Provider{ .e = e };
+    if (!room(bytes, cache.scratch, pool.cap, pool.residentBytes())) {
+        if (bytes > cache.scratch) return null;
+        try pool.collect(domain, provider);
+        if (!room(bytes, cache.scratch, pool.cap, pool.residentBytes())) return null;
+    }
+    const lease = try pool.acquire(domain, bytes, provider);
+    errdefer pool.release(domain, lease) catch unreachable;
+    var state = try pool.view(domain, lease);
+    state.borrowed = true;
+    try pool.markUsed(domain, lease);
+    return .{ .cache = cache, .at = at, .prefix = at - cache.len, .end = end, .lease = lease, .state = state };
+}
 
 fn fits(start: usize, cut: usize, end: usize, cap: u32, chunks: []const u32, marks: []const u32) bool {
     if (cut <= start or cut >= end or cut - start < 1024 or start % E.grid_rows != 0) return false;
@@ -53,9 +82,16 @@ pub fn prepare(self: anytype, cache: *E.Cache, s: anytype, f: anytype, cut: usiz
     if (f.mtp_tap_from != null or f.mtp_prompt_taps or f.direct_mtp_norm or e.n_taps != 0) return null;
     if (end - f.at > @min(e.scratch_capacity, e.scratch_rows)) return null;
 
-    const len = reuse.layoutOf(e, cut).total();
-    const buf = cuda.DeviceBuffer.alloc(e.d, len) catch return null;
-    return .{ .cache = cache, .at = cut, .prefix = cut - f.at, .end = end, .buf = buf };
+    if (e.held != null or !e.g.heads or s.reuse.remote or s.reuse.pulled or s.reuse_failed) return null;
+    return borrow(e, cache, cut, end) catch null;
+}
+
+test "Qwen stepped prefill: checkpoints respect lane and resident workspace bounds" {
+    try std.testing.expect(room(40, 40, 120, 80));
+    try std.testing.expect(!room(40, 39, 120, 80));
+    try std.testing.expect(!room(40, 40, 120, 81));
+    try std.testing.expect(!room(40, 40, 120, 121));
+    try std.testing.expect(!room(0, 40, 120, 80));
 }
 
 test "Qwen stepped prefill: single pass respects scheduler limits and real cuts" {
