@@ -1,7 +1,7 @@
 #!/bin/bash
 # After Grok's review: short-prompt guard cells + one comment. Host tests, fail-before, lean, head binary (must equal
-# Path variables: OUT (this run), MAIN_DIR (holds tf-main), TREE (checkout), NGEN, MODELS.
 # c031f71a... measured), then card 0 only: perf_receipt main vs head for the new head sha.
+# Path variables: OUT (this run), MAIN_DIR (holds tf-main), TREE (checkout), NGEN, MODELS.
 O=$OUT; P=$MAIN_DIR; T=$TREE; mkdir -p $O; J(){ echo "$(date +%T) $*" >> $O/JOURNAL.txt; }
 NG="-Dngen-include=$NGEN"; cd $T
 [ "$(git rev-parse --short=10 HEAD)" = b353a2786b ] || { J "unexpected head"; exit 1; }
