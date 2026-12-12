@@ -1,4 +1,4 @@
-//! Exact production-dispatch versus original-fused comparisons for served shapes and future-value poison.
+//! Exact production-dispatch versus original-fused comparisons: served and edge shapes, poison, Inf keys, one key.
 const std = @import("std");
 const vk = @import("vulkan");
 const sh = @import("stage3_shaders");
@@ -30,7 +30,7 @@ fn download(cmds: *vk.Commands, staging: vk.Buffer, b: vk.Buffer, data: []u8, ti
     try vk.orExit(vk.download(cmds, b, 0, staging, data, timeout));
 }
 
-fn one(a: std.mem.Allocator, dev: *const vk.Device, cmds: *vk.Commands, staging: vk.Buffer, candidate: *vk.Attention, baseline: *vk.Attention, case: fixture.Case, wide: bool, poison: bool, timeout: u64) !bool {
+fn one(a: std.mem.Allocator, dev: *const vk.Device, cmds: *vk.Commands, staging: vk.Buffer, candidate: *vk.Attention, baseline: *vk.Attention, case: fixture.Case, wide: bool, fill: fixture.Fill, timeout: u64) !bool {
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const gpa = arena.allocator();
@@ -50,12 +50,14 @@ fn one(a: std.mem.Allocator, dev: *const vk.Device, cmds: *vk.Commands, staging:
         k.* = @intCast(0x3d00 + i % 251);
         v.* = @intCast(0x3e00 + (i * 7) % 509);
     }
-    if (poison) for (0..2) |kh| {
+    if (fill == .future_poison) for (0..2) |kh| {
         for (@intCast(case.prefix + 1)..@intCast(capacity)) |key| {
             const bits = ([_]u16{ 0x7fc0, 0x7f80, 0xff80 })[key % 3];
             @memset(values[(kh * @as(usize, @intCast(capacity)) + key) * 256 ..][0..256], bits);
         }
     };
+    // +Inf in lane 0 of KV head 1's last prefix key (the first block key when the prefix is empty): every row sees it
+    if (fill == .visible_inf) keys[(@as(usize, @intCast(capacity)) + @as(usize, @intCast(case.prefix))) * 256] = 0x7f80;
     const qbytes = if (wide) std.mem.sliceAsBytes(q32) else std.mem.sliceAsBytes(q16);
     var q = try upload(dev, cmds, staging, qbytes, timeout);
     defer q.deinit();
@@ -85,6 +87,12 @@ fn one(a: std.mem.Allocator, dev: *const vk.Device, cmds: *vk.Commands, staging:
         if (!fixture.equal(reference, got) or !fixture.equal(shell[0..guard], got[0..guard]) or
             !fixture.equal(shell[shell.len - guard ..], got[got.len - guard ..])) return false;
     }
+    // row 0 of an empty prefix sees one key: each head's bf16 output is its KV head's key-0 value, bit for bit
+    if (case.prefix == 0 and !wide and fill != .visible_inf) for (0..8) |h| for (0..256) |d| {
+        const at = guard + (h * 256 + d) * 2;
+        const bits = @as(u16, got[at]) | @as(u16, got[at + 1]) << 8;
+        if (bits != values[((h / 4) * @as(usize, @intCast(capacity))) * 256 + d]) return false;
+    };
     const back = try gpa.alloc(u8, @max(qbytes.len, std.mem.sliceAsBytes(keys).len));
     try download(cmds, staging, q, back[0..qbytes.len], timeout);
     if (!fixture.equal(qbytes, back[0..qbytes.len])) return false;
@@ -98,24 +106,24 @@ pub fn run(a: std.mem.Allocator, dev: *const vk.Device, cmds: *vk.Commands, stag
     var baseline = try original(dev, ops, null);
     defer baseline.deinit();
     var counts: Counts = .{};
-    for (fixture.cases) |case| for ([_]bool{ false, true }) |wide| for ([_]bool{ false, true }) |poison| {
+    for (fixture.cases ++ fixture.edges) |case| for ([_]bool{ false, true }) |wide| for (std.enums.values(fixture.Fill)) |fill| {
         counts.total += 1;
-        const ok = try one(a, dev, cmds, staging, candidate, &baseline, case, wide, poison, timeout);
+        const ok = try one(a, dev, cmds, staging, candidate, &baseline, case, wide, fill, timeout);
         counts.passed += @intFromBool(ok);
-        std.debug.print("{s} sdpa-served prefix={d} rows={d} f32={} poison={} five repeats and guards\n", .{ if (ok) "PASS" else "FAIL", case.prefix, case.rows, wide, poison });
+        std.debug.print("{s} sdpa-served prefix={d} rows={d} f32={} fill={t} five repeats and guards\n", .{ if (ok) "PASS" else "FAIL", case.prefix, case.rows, wide, fill });
     };
     const controls = [_]tile.Shaders{
         .{ .scores = &sh.prefill_scores_bad, .softmax = &sh.prefill_softmax, .values = &sh.prefill_values },
         .{ .scores = &sh.prefill_scores, .softmax = &sh.prefill_softmax_bad, .values = &sh.prefill_values },
         .{ .scores = &sh.prefill_scores, .softmax = &sh.prefill_softmax, .values = &sh.prefill_values_bad },
     };
-    for (controls, 0..) |control, i| {
+    for (controls, 0..) |control, i| for ([_]fixture.Case{ fixture.cases[1], fixture.edges[1] }) |case| {
         var bad = try original(dev, ops, control);
         defer bad.deinit();
-        const caught = !try one(a, dev, cmds, staging, &bad, &baseline, fixture.cases[1], false, false, timeout);
+        const caught = !try one(a, dev, cmds, staging, &bad, &baseline, case, false, .plain, timeout);
         counts.total += 1;
         counts.passed += @intFromBool(caught);
-        std.debug.print("{s} sdpa-prefill control={d}\n", .{ if (caught) "CAUGHT" else "MISSED", i });
-    }
+        std.debug.print("{s} sdpa-prefill control={d} prefix={d} rows={d}\n", .{ if (caught) "CAUGHT" else "MISSED", i, case.prefix, case.rows });
+    };
     return counts;
 }

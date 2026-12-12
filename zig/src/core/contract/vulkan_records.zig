@@ -24,8 +24,9 @@ pub const devices = [_]limits.VulkanDeviceLimits{
 };
 
 pub const records = [_]Record{
-    .{ .launch = .{ .name = "sdpa_global_bf16", .local_size = .{ 256, 1, 1 }, .shared_bytes = 2048 } },
-    .{ .launch = .{ .name = "sdpa_global_f32", .local_size = .{ 256, 1, 1 }, .shared_bytes = 2048 } },
+    // red[256], qs[256] and the scalar reduced, as declared (tests/vulkan/shared_source.zig); not a driver's layout
+    .{ .launch = .{ .name = "sdpa_global_bf16", .local_size = .{ 256, 1, 1 }, .shared_bytes = 2052 } },
+    .{ .launch = .{ .name = "sdpa_global_f32", .local_size = .{ 256, 1, 1 }, .shared_bytes = 2052 } },
     .{ .launch = .{ .name = "qmm_bf16", .local_size = .{ 256, 1, 1 } } },
     .{ .launch = .{ .name = "qmm_f32", .local_size = .{ 256, 1, 1 } } },
     .{ .launch = .{ .name = "qmm_q4_vec4", .local_size = .{ 256, 1, 1 } } },

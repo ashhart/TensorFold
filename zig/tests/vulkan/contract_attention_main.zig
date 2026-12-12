@@ -23,7 +23,7 @@ const Elapsed = struct {
     }
 };
 
-const repeats = 3;
+const repeats = 5;
 // Large FINITE bf16 planted over non-visible keys: an uncausal read turns the output huge and fails every check.
 const finite_poison: u16 = 0x7f7f;
 /// 1 MiB: the 7168-key cache buffers (7.3 MB each) upload in few chunks.
@@ -285,7 +285,7 @@ fn plantRefuse(f: anytype, good: []const u16, name: []const u8, gate: []const u8
     return true;
 }
 
-// Rope gates dispatch three byte-identical repeats, check stage3_fixture f64, refuse plants, and leave input unchanged.
+// Rope gates dispatch five byte-identical repeats, check stage3_fixture f64, refuse plants, and leave input unchanged.
 fn ropeGate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds: *vk.Commands, staging: vk.Buffer, attn: *vk.Attention, case: fx.RopeCase, timeout: u64) !bool {
     const f = try fx.Rope.init(a, case, 0x57a3);
     defer f.deinit();
@@ -338,7 +338,7 @@ fn ropeGate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds: *
     return true;
 }
 
-// SDPA: poison shell, 3 repeats, f64 bounds, composed-Vulkan byte parity, single-key exactness, plants refused.
+// SDPA: poison shell, 5 repeats, f64 bounds, composed-Vulkan byte parity, single-key exactness, plants refused.
 fn sdpaGate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds: *vk.Commands, staging: vk.Buffer, attn: *vk.Attention, composed: *ComposedSdpa, case: ca.SdpaCase, seed: u64, timeout: u64) !bool {
     const row_elems: u64 = fx.heads * fx.head_dim;
     const f = try ca.Sdpa.init(a, case, seed);
