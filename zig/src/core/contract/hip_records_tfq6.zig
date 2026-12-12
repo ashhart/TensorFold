@@ -57,4 +57,47 @@ pub const records = [_]Record{
             .{ .vgprs = 167, .sgprs = 81, .lds = 16752, .private = 0, .bound = 256, .wave = 32 },
         },
     },
+    // The fused prompt pipeline uses WMMA; gfx1030 carries only trap stubs.
+    .{
+        .launch = .{
+            .name = "tfq6 moe tf_tfq6_moe_prep_gu_a8",
+            .symbol = "tf_tfq6_moe_prep_gu_a8",
+            .image = "tfq6",
+            .threads = 256,
+        },
+        .usage = .{
+            .{ .vgprs = 0, .served = false },
+            .{ .vgprs = 38, .sgprs = 38, .lds = 80, .private = 0, .bound = 256, .wave = 32 },
+            .{ .vgprs = 37, .sgprs = 40, .lds = 80, .private = 0, .bound = 256, .wave = 32 },
+            .{ .vgprs = 37, .sgprs = 39, .lds = 80, .private = 0, .bound = 256, .wave = 32 },
+        },
+    },
+    .{
+        .launch = .{
+            .name = "tfq6 moe tf_tfq6_moe_gu_a8_wmma_fused",
+            .symbol = "tf_tfq6_moe_gu_a8_wmma_fused",
+            .image = "tfq6",
+            .threads = 512,
+        },
+        .usage = .{
+            .{ .vgprs = 0, .served = false },
+            .{ .vgprs = 141, .sgprs = 98, .lds = 25936, .private = 0, .bound = 512, .wave = 32 },
+            .{ .vgprs = 144, .sgprs = 81, .lds = 25936, .private = 0, .bound = 512, .wave = 32 },
+            .{ .vgprs = 143, .sgprs = 94, .lds = 25936, .private = 0, .bound = 512, .wave = 32 },
+        },
+    },
+    .{
+        .launch = .{
+            .name = "tfq6 moe tf_tfq6_moe_down_a8_wmma_fused",
+            .symbol = "tf_tfq6_moe_down_a8_wmma_fused",
+            .image = "tfq6",
+            .threads = 512,
+        },
+        .usage = .{
+            .{ .vgprs = 0, .served = false },
+            .{ .vgprs = 117, .sgprs = 74, .lds = 26192, .private = 0, .bound = 512, .wave = 32 },
+            .{ .vgprs = 120, .sgprs = 55, .lds = 26192, .private = 0, .bound = 512, .wave = 32 },
+            .{ .vgprs = 119, .sgprs = 68, .lds = 26192, .private = 0, .bound = 512, .wave = 32 },
+        },
+    },
 };
