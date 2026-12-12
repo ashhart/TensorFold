@@ -15,6 +15,14 @@ pub const vocab = 166144;
 pub const context_limit = 8192;
 pub const theta = 120000000;
 pub const eps: f32 = 1e-5;
+/// Each physical layer's projections, in the loader's order.
+pub const projections = [_][]const u8{
+    "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
+    "mlp.gate_proj",    "mlp.up_proj",      "mlp.down_proj",
+};
+/// The INT4 release's effective split over all 154 projections, as the loader resolves each one.
+pub const int4_modules = 121;
+pub const int8_modules = 33;
 /// The author's eager CPU rotary frequencies at the pinned revision, stored as IEEE FP32 words.
 pub const inv_freq = @import("rope_words.zig").referenceWords(head_dim / 2, @embedFile("nanbeige43_rope_inv_freq.txt"));
 
@@ -125,6 +133,18 @@ fn release(p: *const pq.Config, why: *pq.Why) !void {
         why.set("quantization_config.config_groups: no group targets Linear", .{});
         return error.NanbeigeQuantization;
     }
+    var int8: usize = 0;
+    for (0..physical_layers) |i| for (projections) |part| {
+        var name: [64]u8 = undefined;
+        const module = std.fmt.bufPrint(&name, "model.layers.{d}.{s}", .{ i, part }) catch unreachable;
+        if (p.schemeOf(module).?.bits == 8) int8 += 1;
+    };
+    if (int8 != int8_modules) {
+        why.set("quantization_config.config_groups: {d} int4 g32 and {d} int8 g128 projections, the release has {d} and {d}", .{
+            physical_layers * projections.len - int8, int8, int4_modules, int8_modules,
+        });
+        return error.NanbeigeQuantization;
+    }
 }
 
 /// config.json's storage, refused by name before any weight is read; the reason is logged.
@@ -146,4 +166,21 @@ pub fn read(a: std.mem.Allocator, io: std.Io, dir: []const u8) !void {
     const json = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20));
     defer a.free(json);
     try admit(a, json);
+}
+
+test "Nanbeige4.3-3B: shared BF16 admission stays strict while CUDA storage admits the INT4 split" {
+    const t = std.testing;
+    const json = @embedFile("fixtures/nanbeige43_3b_int4/config.json");
+    try t.expectError(error.NanbeigeRequiresBf16, admit(t.allocator, json));
+    var why: pq.Why = .{};
+    var storage = try admitStorage(t.allocator, json, &why);
+    defer storage.deinit();
+    try t.expect(storage == .pack_quantized);
+    var root = try std.json.parseFromSlice(std.json.Value, t.allocator, json, .{ .allocate = .alloc_always });
+    defer root.deinit();
+    _ = root.value.object.swapRemove("quantization_config");
+    var out: std.Io.Writer.Allocating = .init(t.allocator);
+    defer out.deinit();
+    try std.json.Stringify.value(root.value, .{}, &out.writer);
+    try admit(t.allocator, out.written());
 }
