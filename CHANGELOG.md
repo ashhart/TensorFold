@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(hip): reduce LDS and vectorize Flash Next sparse_lanes attention (#7556). Thanks to @AbrahamCete.
+
 - xpu: LFM3 KV grown on demand at the default context, Qwen3-ASR checkpoint unmapped tensor by tensor; same bits (#7551). Thanks to @jschmied.
 
 - perf(hip): add Qwen4 DFlash2 shortlist lm_head, topk tail merge, and frame graph capture (#7550). Thanks to @AbrahamCete.
