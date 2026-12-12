@@ -59,6 +59,17 @@ pub fn special(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *
     return .{ .opened = try lfm2.open(a, gpa, io, o, problem) };
 }
 
+/// Choose the CUDA shape before the plan or opener allocates GPU memory.
+pub fn qwen4Moe(gpa: Allocator, io: std.Io, o: api.Open) !bool {
+    const flashnext = @import("flashnext");
+    if (!std.mem.eql(u8, o.model_type, flashnext.native.model_type)) return false;
+    const shape = flashnext.shapeIn(gpa, io, o.dir) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return false, // the existing opener reports a missing or unsupported config
+    };
+    return flashnext.isQwen4Moe(shape);
+}
+
 /// A family that names its `ranks` (--tp) opens only at them; another family of its model_type takes the rest.
 pub fn ranked(comptime F: type, o: api.Open) bool {
     return !@hasDecl(F, "ranks") or o.tp == F.ranks;

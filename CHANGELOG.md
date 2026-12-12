@@ -265,6 +265,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Inkling 2 CUDA contract harness: fix ReleaseSafe out-of-bounds index on `Form.message` in `contract_inkling2_ops_mix.zig` (#7373). Thanks to @mcclanahanaman.
 
+- CUDA: a Flash Next build with `-Dflashnext-qwen4-moe=true` selects the 35B or stock shape from the checkpoint config. Default builds route NVFP4 to the dedicated Qwen4 CUDA engine. The server can read the tokenizer in the ModelOpt checkpoint’s `tokenizer-compat` directory (#6337).
+
 ## 1.4.2
 
 - GLM on CUDA: `TF_GLM_COPY_SHARE=1` lets shared rounds' copies ride the lone ramp up to each stream's row share, with every reply equal to its alone and draft-off runs; the default path is unchanged (#3333). Thanks to @Bizuayeu.

@@ -83,7 +83,7 @@ test "a rank's DeltaNet heads keep the design's rows of the full layout, and the
     const want = [_][2]usize{ .{ 0, 1024 }, .{ 2048, 1024 }, .{ 4096, 3072 }, .{ 10240, 3072 }, .{ 16384, 24 }, .{ 16432, 24 } };
     const step = [_]usize{ 1024, 1024, 3072, 3072, 24, 24 };
     for (0..2) |r| {
-        const cs = lay.cuts(.proj, .half, r);
+        const cs = lay.cuts(.proj, .full, .half, r);
         try std.testing.expectEqual(want.len, cs.slice().len);
         for (cs.slice(), want, step) |got, w, s| try std.testing.expectEqual(lay.Cut{ .from = w[0] + s * r, .len = w[1] }, got);
     }
@@ -95,14 +95,14 @@ test "a rank's DeltaNet heads keep the design's rows of the full layout, and the
         @memset(seen, 0);
         var local: usize = 0;
         for (0..2) |r| {
-            const cs = lay.cuts(part, .half, r);
+            const cs = lay.cuts(part, .full, .half, r);
             for (cs.slice()) |x| for (seen[x.from..][0..x.len]) |*v| {
                 v.* += 1;
             };
             for (cs.slice()) |x| local += x.len;
         }
         var at: usize = 0; // the full heads' one rank keeps every element in place
-        for (lay.cuts(part, .full, 0).slice()) |x| {
+        for (lay.cuts(part, .full, .full, 0).slice()) |x| {
             try std.testing.expectEqual(at, x.from);
             at += x.len;
         }
@@ -120,16 +120,16 @@ test "the gather copies each kept element from where fullIndex says it lies" {
     defer a.free(src);
     for (src, 0..) |*v, i| v.* = @intCast(i);
     for (0..2) |r| {
-        const got = try lay.gather(a, std.mem.sliceAsBytes(src), 4, .proj, .half, r);
+        const got = try lay.gather(a, std.mem.sliceAsBytes(src), 4, .proj, .full, .half, r);
         defer a.free(got);
         const vals = std.mem.bytesAsSlice(u32, got);
         const lw = lay.width(.proj, .half);
         try std.testing.expectEqual(rows * lw, vals.len);
         for (0..rows) |row| for (0..lw) |i| {
-            try std.testing.expectEqual(row * lay.width(.proj, .full) + lay.fullIndex(.proj, .half, r, i), vals[row * lw + i]);
+            try std.testing.expectEqual(row * lay.width(.proj, .full) + lay.fullIndex(.proj, .full, .half, r, i), vals[row * lw + i]);
         };
     }
-    const same = try lay.gather(a, std.mem.sliceAsBytes(src), 4, .proj, .full, 0);
+    const same = try lay.gather(a, std.mem.sliceAsBytes(src), 4, .proj, .full, .full, 0);
     defer a.free(same);
     try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(src), same);
 }

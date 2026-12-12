@@ -5,8 +5,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         //! Prompt-only MTP pieces retain identical cache bytes while unread proposal outputs stay poisoned.
         const std = @import("std");
         const cuda = @import("cuda");
-        const flash = @import("cuda_launch.zig");
-        const B = flash.prompt.batch;
+        const B = @import("cuda_batch.zig").NS(S);
         const mtp = @import("cuda_mtp.zig").NS(S);
         const pieces = @import("cuda_mtp_pieces.zig").NS(S);
 

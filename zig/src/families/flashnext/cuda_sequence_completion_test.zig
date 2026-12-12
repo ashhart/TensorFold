@@ -99,7 +99,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             defer _ = cuda.memory.setAllocationLimit(old_limit) catch unreachable;
             const before = cuda.usage(false);
             // Cover failures inside each fixed-state array and between arrays, including after the final tail fill.
-            for ([_]usize{ 1, 2, 35, 36, 37, 71, 72, 73, 83, 84, 85, 95, 96, 97, 107, 108, 109, 119, 120 }) |deny| {
+            const l = S.linear_n;
+            const a = S.attn_n;
+            const ends = [_]usize{ l, 2 * l, 2 * l + a, 2 * l + 2 * a, 2 * l + 3 * a, 2 * l + 4 * a };
+            for ([_]usize{ 1, 2, ends[0] - 1, ends[0], ends[0] + 1, ends[1] - 1, ends[1], ends[1] + 1, ends[2] - 1, ends[2], ends[2] + 1, ends[3] - 1, ends[3], ends[3] + 1, ends[4] - 1, ends[4], ends[4] + 1, ends[5] - 1, ends[5] }) |deny| {
                 var d = Fake.init(deny, 0);
                 var stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(325) };
                 var e: prompt.Engine = undefined;
@@ -123,7 +126,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         test "Flash Next completion: failed asynchronous fill and an interrupted prefill both drain before release" {
-            for ([_]usize{ 1, 36, 37, 72, 73 }) |fail_fill| {
+            const l = S.linear_n;
+            for ([_]usize{ 1, l, l + 1, 2 * l, 2 * l + 1 }) |fail_fill| {
                 var d = Fake.init(0, fail_fill);
                 var stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(326) };
                 var e: prompt.Engine = undefined;

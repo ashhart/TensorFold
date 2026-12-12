@@ -305,22 +305,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         }
 
-        fn parse(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !std.json.Parsed(std.json.Value) {
-            const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
-            defer gpa.free(path);
-            const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 24));
-            defer gpa.free(bytes);
-            const parsed = try std.json.parseFromSlice(std.json.Value, gpa, bytes, .{});
-            if (parsed.value != .object) {
-                parsed.deinit();
-                return error.UnsupportedCheckpoint;
-            }
-            return parsed;
-        }
-
-        fn textOf(root: std.json.ObjectMap) std.json.ObjectMap {
-            return if (root.get("text_config")) |v| (if (v == .object) v.object else root) else root;
-        }
+        const parse = h.parse;
+        const textOf = h.textOf;
 
         /// The served config's text fields, as the checked-in checkpoint has them.
         fn served(gpa: std.mem.Allocator, text: *std.json.ObjectMap, rope_params: *std.json.ObjectMap, mtp: *std.json.ObjectMap, kinds: *std.json.Array, ple: *std.json.Array) !void {
@@ -369,7 +355,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectEqualStrings("quantization", mismatch(text, null).?);
         }
 
-        test "a top-5 config with a 1280-wide shared expert selects that shape, and the MLX path refuses it by name" {
+        test "a top-5 config with a double-width shared expert selects that shape, and the MLX path refuses it by name" {
             var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
             defer arena.deinit();
             const gpa = arena.allocator();
@@ -381,16 +367,16 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try served(gpa, &text, &rope_params, &mtp, &kinds, &ple);
             try std.testing.expectEqual(widths.default, widthsOf(text).widths);
             try text.put(gpa, "num_experts_per_tok", .{ .integer = 5 });
-            try text.put(gpa, "shared_expert_intermediate_size", .{ .integer = 1280 });
+            try text.put(gpa, "shared_expert_intermediate_size", .{ .integer = 2 * wt.moe_w });
             try std.testing.expectEqual(@as(?[]const u8, null), geometry(text));
-            try std.testing.expectEqual(widths.Widths{ .top_k = 5, .shared = 1280 }, widthsOf(text).widths);
+            try std.testing.expectEqual(widths.Widths{ .top_k = 5, .shared = 2 * wt.moe_w }, widthsOf(text).widths);
             var quant: std.json.ObjectMap = .empty;
             try quant.put(gpa, "bits", .{ .integer = 4 });
             try quant.put(gpa, "group_size", .{ .integer = 32 });
             try std.testing.expectEqualStrings("num_experts_per_tok", mismatch(text, quant).?);
-            try text.put(gpa, "shared_expert_intermediate_size", .{ .integer = 640 });
+            try text.put(gpa, "shared_expert_intermediate_size", .{ .integer = wt.moe_w });
             try std.testing.expectEqualStrings("shared_expert_intermediate_size", geometry(text).?);
-            try text.put(gpa, "num_experts_per_tok", .{ .integer = 8 });
+            try text.put(gpa, "num_experts_per_tok", .{ .integer = 7 });
             try std.testing.expectEqualStrings("num_experts_per_tok", geometry(text).?);
         }
 
@@ -418,17 +404,17 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         test "the standalone width read takes a taught pocket count and its selection refuses the signed maximum" {
             const io = std.testing.io;
             const gpa = std.testing.allocator;
-            // a folder taught 64 neurons: 704 shared rows, read from config.json as the standalone engine reads it
+            // Read a folder taught 64 additional shared expert neurons through config.json.
             var tmp = std.testing.tmpDir(.{});
             defer tmp.cleanup();
-            const taught =
-                \\{"text_config": {"num_experts_per_tok": 10, "shared_expert_intermediate_size": 704, "tensorfold_learned_neurons": 64}}
-            ;
+            const taught = std.fmt.comptimePrint(
+                \\{{"text_config": {{"num_experts_per_tok": {d}, "shared_expert_intermediate_size": {d}, "tensorfold_learned_neurons": 64}}}}
+            , .{ widths.default.top_k, widths.default.shared + 64 });
             try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = taught });
             const dir = try tmp.dir.realPathFileAlloc(io, ".", gpa);
             defer gpa.free(dir);
             try std.testing.expectEqual(widths.default, try widthsIn(gpa, io, dir));
-            // the same fields with the signed maximum: the selection names the field
+            // The signed maximum is refused by field name before adding it to the width.
             const parsed = try std.json.parseFromSlice(std.json.Value, gpa,
                 \\{"num_experts_per_tok": 10, "shared_expert_intermediate_size": 640, "tensorfold_learned_neurons": 9223372036854775807}
             , .{});
@@ -531,7 +517,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
             defer arena.deinit();
             const gpa = arena.allocator();
-            try std.testing.expect(!fp8Admitted()); // flashnext: no fp8 export
+            try std.testing.expectEqual(flashnext_geom.hasFp8Export(S), fp8Admitted());
             try std.testing.expect(flashnext_geom.hasFp8Export(flashnext_geom.qwen4_moe));
             try std.testing.expect(!isFp8(null));
             var qc: std.json.ObjectMap = .empty;

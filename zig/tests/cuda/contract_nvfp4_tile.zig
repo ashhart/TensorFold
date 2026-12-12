@@ -11,8 +11,9 @@ pub const Group = struct {
     tile: cuda.experts_tile.Tile,
     b32: cuda.experts32.Nvfp4b32Experts,
     b32nz: cuda.experts32.Nvfp4b32Experts, // NVFP4_NZ5's entries
-    entries: [kinds.len + 3]fact.Experts, // every kind, then the K32 tile's up, down and control
+    entries: [kinds.len + tile_kinds.len]fact.Experts,
     const kinds = std.enums.values(fact.Kind);
+    const tile_kinds = [_]fact.Kind{ .up, .down, .control };
     pub fn create(a: std.mem.Allocator, gpu: check.Gpu, stream: cuda.Stream, sms: usize, router: cuda.grouped.Router, kernels: *std.ArrayList(core.contract.gates.Kernel)) !*Group {
         const self = try a.create(Group);
         errdefer a.destroy(self);
@@ -27,7 +28,7 @@ pub const Group = struct {
         errdefer self.b32.unload();
         self.b32nz = try cuda.experts32.Nvfp4b32Experts.load(gpu.d, sms, .nz5);
         errdefer self.b32nz.unload();
-        for (&self.entries, 0..) |*x, i| x.* = .{ .rig = .{ .gpu = gpu, .s = stream }, .kind = if (i < kinds.len) kinds[i] else kinds[i - kinds.len], .k = &self.four, .k1 = &self.one, .k32 = &self.b32, .k32nz = &self.b32nz, .tile = if (i >= kinds.len) &self.tile else null, .router = router };
+        for (&self.entries, 0..) |*x, i| x.* = .{ .rig = .{ .gpu = gpu, .s = stream }, .kind = if (i < kinds.len) kinds[i] else tile_kinds[i - kinds.len], .k = &self.four, .k1 = &self.one, .k32 = &self.b32, .k32nz = &self.b32nz, .tile = if (i >= kinds.len) &self.tile else null, .router = router };
         errdefer for (&self.entries) |*x| x.deinit();
         for (&self.entries) |*x| try kernels.append(a, try x.kernel());
         return self;

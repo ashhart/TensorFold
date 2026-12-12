@@ -106,11 +106,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const a = std.testing.allocator;
         const io = std.testing.io;
         const base = "layers.1.ple.ple_embedding.ngram_embedding";
-        const config =
-            \\{"text_config":{"num_hidden_layers":2,"hidden_size":32,"vocab_size":100,"ple_layer_ids":[2],
+        const config = std.fmt.comptimePrint(
+            \\{{"text_config":{{"num_hidden_layers":2,"hidden_size":32,"vocab_size":100,"ple_layer_ids":[2],
             \\ "ngram_size":3,"heads_per_ngram":2,"ngram_vocab_size_base":13,"make_ngram_vocab_size_divisible_by":2,
-            \\ "split_ngram_parts":2,"ple_embed_dim":2560,"eos_token_id":99}}
-        ;
+            \\ "split_ngram_parts":2,"ple_embed_dim":{d},"eos_token_id":99}}}}
+        , .{dims});
 
         const Kind = enum { nvfp4, mlx };
 
