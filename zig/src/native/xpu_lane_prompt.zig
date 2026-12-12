@@ -2,13 +2,18 @@
 const std = @import("std");
 const lanes = @import("lanes");
 
+pub fn checkLength(comptime S: type, prompt: usize, reply: u32, context: usize) !void {
+    const extra = if (@hasDecl(S, "extra_context_rows")) S.extra_context_rows else 1;
+    if (prompt == 0 or prompt >= context or @as(u64, reply) + extra > context - prompt) return error.PromptTooLong;
+}
+
 pub fn Prompt(comptime Self: type, comptime S: type) type {
     return struct {
         const has_solo = @hasDecl(S, "soloRows");
 
         pub fn open(self: *Self, s: *lanes.Stream, ids: []const u32) !*Self.Lane {
             const e = self.e;
-            if (ids.len == 0 or ids.len + s.max_new + 1 > e.max_len) return error.PromptTooLong;
+            try checkLength(S, ids.len, s.max_new, e.max_len);
             const gop = try self.lane_of.getOrPut(self.gpa, s);
             if (gop.found_existing) self.dropSeq(gop.value_ptr.seq);
             const own = self.own_free;

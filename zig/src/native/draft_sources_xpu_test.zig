@@ -335,3 +335,44 @@ test "lfm3 refusal: LFM3 and Nemotron refuse disk flags before allocating a host
         }
     }
 }
+
+test "lfm3 refusal: both XPU prefill paths allow the final reply token to fill the window" {
+    const std = @import("std");
+    const lanes = @import("lanes");
+    const spec = @import("xpu_lfm3.zig");
+    const Xpu = @import("xpu_lane.zig").Xpu(spec);
+    const ids: [17]u32 = @splat(1);
+    var e: spec.Engine = undefined;
+    e.max_len = 16;
+    for ([_]u32{ 1, 4 }) |reply| {
+        for ([_]usize{ 15, 16, 17 }) |total| {
+            var s = try lanes.Stream.init(std.testing.allocator, .{ .id = "edge", .prompt = ids[0 .. total - reply], .max_new = reply });
+            defer s.deinit(std.testing.allocator);
+            for ([_]bool{ false, true }) |step| {
+                // A valid request reaches the lane map's first allocation. Stop there, before any device call.
+                var fail = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+                var b: Xpu = .{ .gpa = fail.allocator(), .e = &e, .logits = &.{} };
+                const be = b.backend();
+                const expected = if (total <= e.max_len) error.OutOfMemory else error.PromptTooLong;
+                if (step)
+                    try std.testing.expectError(expected, be.vtable.prefill_step.?(be.ptr, &s, 1))
+                else
+                    try std.testing.expectError(expected, be.prefill(&s));
+                try std.testing.expectEqual(total <= e.max_len, fail.has_induced_failure);
+                try std.testing.expectEqual(0, b.lane_of.count());
+            }
+        }
+    }
+}
+
+test "lfm3 refusal: a prompt needs room for a reply and other engines keep their reserved row" {
+    const t = @import("std").testing;
+    const checkLength = @import("xpu_lane_prompt.zig").checkLength;
+    const lfm = @import("xpu_lfm3.zig");
+    const nem = @import("xpu_nemotron.zig");
+    try t.expectError(error.PromptTooLong, checkLength(lfm, 0, 1, 16));
+    try t.expectError(error.PromptTooLong, checkLength(lfm, 16, 0, 16));
+    try t.expectError(error.PromptTooLong, checkLength(lfm, 17, 1, 16));
+    try checkLength(nem, 14, 1, 16);
+    try t.expectError(error.PromptTooLong, checkLength(nem, 15, 1, 16));
+}
