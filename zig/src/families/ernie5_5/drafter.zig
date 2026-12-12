@@ -9,7 +9,7 @@ const dspark = @import("dspark.zig");
 const dr = lanes.drafter;
 const Stream = lanes.Stream;
 
-const Entry = struct {
+pub const Entry = struct {
     ctx: dspark.Context,
     held: [model.window_rows]u32 = undefined,
     count: usize = 0,

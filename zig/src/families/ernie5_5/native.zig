@@ -215,9 +215,10 @@ pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, ptr: *anyopaque, dir: []c
     // the draft runs on rank 0 alone (its taps and draws are rank 0's): the other rank serves without it
     if (own.m.peer) |p| if (p.rank != 0) return error.MtpDepthZero;
     if (own.w.draft != null) return error.DSparkAlreadyAttached;
+    // the confidence head prices greedy verify rows only at TF_ERNIE55_CONFIDENCE=1 (and never without the head)
+    const chances = try @import("sys").environment.read(bool, "TF_ERNIE55_CONFIDENCE", false);
     try own.w.loadDraft(io, own.m.d, dir);
-    // the confidence head's chances price a greedy stream's verify rows (none without the head or with the flag off)
-    const d = try drafter.Drafter.init(gpa, &own.m, try @import("sys").environment.read(bool, "TF_ERNIE55_CONFIDENCE", true));
+    const d = try drafter.Drafter.init(gpa, &own.m, chances);
     errdefer d.deinit();
     d.x.score = d.chances; // the hold is timed with the scoring on
     const hold = try d.time(io);

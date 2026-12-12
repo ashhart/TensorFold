@@ -8,6 +8,9 @@ pub fn tests(b: *std.Build, parent: *std.Build.Step) void {
     // TF_VULKAN_BF16_ADD_FIX's parse and add-image choice: zig/src/vulkan/add_fix.zig needs no Vulkan headers.
     const add_fix = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/add_fix.zig"), .target = b.graph.host, .link_libc = true }) });
     environment_step.dependOn(&b.addRunArtifact(add_fix).step);
+    // TF_ERNIE55_CONFIDENCE's strict default-off row, beside the pinned registry rather than inside it
+    const ernie = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/platform/environment_ernie5_5_test.zig"), .target = b.graph.host, .link_libc = true }) });
+    environment_step.dependOn(&b.addRunArtifact(ernie).step);
     const matvec = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/bf16_matvec.zig"), .target = b.graph.host, .link_libc = true }) });
     const matvec_step = b.step("test-bf16-matvec-host", "BF16 one-row multi-output count parsing and launch grids");
     matvec_step.dependOn(&b.addRunArtifact(matvec).step);
