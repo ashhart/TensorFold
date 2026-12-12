@@ -175,6 +175,7 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     // the inventory's structural check: what the module embeds is exactly what both branches copy
     const inventory_options = b.addOptions();
     inventory_options.addOption([]const []const u8, "embeds", &embedded);
+    inventory_options.addOption([]const []const u8, "ngen", ngenNames(b));
     const inventory_test = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/xpu/contract_images_inventory.zig"),
         .target = target,
@@ -350,6 +351,14 @@ fn expNgen(b: *std.Build, files: *std.Build.Step.WriteFile, ngen_include: []cons
         if (z.mx) run.addArg("mx");
         _ = files.addCopyFile(out, if (sub.len > 0) b.fmt("{s}/{s}.bin", .{ sub, z.name }) else b.fmt("{s}.bin", .{z.name}));
     }
+}
+
+/// The nGEN image names the runner's module embeds: the prompt projections, then the experts.
+fn ngenNames(b: *std.Build) []const []const u8 {
+    var list: std.ArrayList([]const u8) = .empty;
+    for (proj_p_images) |z| list.append(b.allocator, z[0]) catch @panic("OOM");
+    for (expImages(b)) |z| list.append(b.allocator, z.name) catch @panic("OOM");
+    return list.items;
 }
 
 /// The runner's images module, the nGEN images' part: ngen_names and ngen_blobs, one entry an image.
