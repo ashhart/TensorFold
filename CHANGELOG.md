@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+vulkan: fold finite_logits flag and min scan per subgroup
+
 - Populate measured CDNA3 (gfx942) BF16 affine and dense HIP dispatch tables
 
 GLM CUDA: follower skips a prompt step every rank refused before device work (#7756)
@@ -31,7 +33,6 @@ lanes: pin same-turn pre-reply KV anchor when history_len is zero (#7684). Thank
 lanes: extend --loop-guard detection to the answer phase after thinking ends (#7682). Thanks to @lotar.
 
 GLM CUDA MTP: bound MTP head depth with TF_GLM_COPIES=1 and --mtp-confidence (#7667)
-
 
 qwen4: skip out-of-window DFlash2 prefill taps and trailing-jump tap_ring writes (#7737). Thanks to @jayleaton.
 
@@ -75,8 +76,6 @@ lanes: pin same-turn pre-reply KV anchor when history_len is zero (#7684). Thank
 
 lanes: extend --loop-guard detection to the answer phase after thinking ends (#7682). Thanks to @lotar.
 
-
-
 hip: support host callback graph splits with owned context cleanup (#7734). Thanks to @jayleaton.
 
 Tests: insert tools directory onto sys.path in test_bench_suite.py for standalone pytest runs (#TBD)
@@ -86,8 +85,6 @@ Tests: insert tools directory onto sys.path in test_bench_suite.py for standalon
 - Wire keyed-Gumbel noise and temperature into Qwen4 DFlash2 selector (#7700). Thanks to @lotar.
 
 cuda: fix Qwen3.5 disk-reuse startup probe stream allocator mismatch and teardown leak
-
-
 
 - Scale multi-decoder longStep fill share when TENSORFOLD_PREFILL_BETWEEN is off (#7702). Thanks to @lotar.
 
@@ -103,15 +100,11 @@ hip: enable CDNA3 (`gfx942`) BF16 activation storage with ordered FP32 pair help
 
 - lanes: add opt-in interactive streaming continuity scheduling (#7743).
 
-
-
 - hip: add provisional CDNA3 (gfx942) wave64 bringup foundation (#7739).
 
 - cuda: Qwen4 opt-in KV pages get an exact paged attention-score kernel (same arithmetic and order as the unpaged one) in its own image; nothing loads it by default.
 
 - Lanes: add default-off adaptive draft depth from per-stream verified outcomes, retaining target verification and existing cost bounds (`TF_ADAPTIVE_DEPTH`).
-
-
 
 - qwen4: reuse verifier graph plan geometry and stack-stage up to 128 tokens with secure zero cleanup on release (#7730).
 
@@ -132,8 +125,6 @@ hip: enable CDNA3 (`gfx942`) BF16 activation storage with ordered FP32 pair help
 - Keep Qwen4 MTP drafting active after KV-cache prompt resumes (#7681). Thanks to @lotar.
 
 - Wire core SuffixLookup prompt-copy drafting into CUDA Inkling-2-Mini (#7709). Thanks to @lotar.
-
-
 
 - Flash Next: the Qwen4-35B-A3B shape keeps only the prompt-only MTP head's caches by default (`TF_FLASHNEXT_PREFILL_MTP_LEAN`; `0` opts out) (#7382). Thanks to @philip-pentatonic.
 
@@ -265,8 +256,6 @@ hip: enable CDNA3 (`gfx942`) BF16 activation storage with ordered FP32 pair help
 - DeepSeek-V4.1 Metal: split prompt command buffers before the Metal 4 constants limit, so long prompts no longer fail on that cap (#7486). Thanks to @EugeneClaw.
 
 - Build: fixed-count tables now take their length from their rows, and the lint flags the remaining literal-count forms, so two changes that each add a row no longer collide; values unchanged.
-
-- Vulkan: fold the greedy finite-logits scan with subgroup integer reductions behind `TF_VULKAN_FINITE_LOGITS_SG=1` when compute BASIC and ARITHMETIC operations and its shader image are available; unset or `0` retains the tree. The model receipt probe uses the same opt-in; device qualification is pending (#7303). Thanks to @joshuaswarren.
 
 - Qwen4: host-only MTP round evidence reducer for a future drafting policy (not yet called; served output unchanged).
 
