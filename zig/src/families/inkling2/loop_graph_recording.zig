@@ -17,6 +17,7 @@ pub const Trace = struct {
     }
 };
 pub var conv: abi.Function = null;
+pub var conv_v2: abi.Function = null;
 /// The conv launches' arguments and grids since the test last cleared `convs`, outside capture.
 pub var conv_args: [512]@import("ops.zig").ConvArgs = undefined;
 pub var conv_grid_y: [512]c_uint = undefined;
@@ -79,7 +80,7 @@ fn kernel(f: abi.Function, gx: c_uint, gy: c_uint, gz: c_uint, bx: c_uint, by: c
     hashValue(&h, args.count);
     for (args.sizes[0..args.count], args.offsets[0..args.count], 0..) |size, off, i| {
         hashValue(&h, size);
-        if (f == conv and i == 0) {
+        if ((f == conv or f == conv_v2) and i == 0) {
             const T = @import("ops.zig").ConvArgs;
             std.debug.assert(size == @sizeOf(T));
             const trace = if (recording) &captured else &executed;
