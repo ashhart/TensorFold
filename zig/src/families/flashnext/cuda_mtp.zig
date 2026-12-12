@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! Flash Next's MTP drafts on CUDA (Python qwen4_exp/cuda/mtp.py).
+        // Flash Next's MTP drafts on CUDA (Python qwen4_exp/cuda/mtp.py).
 
         const std = @import("std");
         const cuda = @import("cuda");
@@ -299,7 +299,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 h.norm_h = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(nh));
                 errdefer h.norm_h.free();
                 // one-thread head load: thread-local window, and the NVFP4 experts never pack through dense or denseFor
-                const recode_window = try @import("cuda_projection.zig").MtpWindow.begin();
+                const recode_window = try @import("cuda_projection.zig").NS(S).MtpWindow.begin();
                 defer recode_window.reset();
                 h.fc_e = try fc(gpa, driver, &store, &buf, "language_model.mtp.fc_embedding");
                 errdefer h.fc_e.free();
@@ -326,9 +326,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 defer gpa.free(ids);
                 const head_load = @import("cuda_mtp_load.zig").NS(S);
                 const role = try head_load.mode();
-                const head_t = try store.tensor("language_model.lm_head.weight");
-                const dense_head = head_t.dtype == .bf16 or (head_t.dtype == .u32 and head_t.rank == 2 and head_t.dim(1) == dims / 4);
-                h.artifact = try proposal.legacy.artifact(gpa, ids, .{ .vocab = vocab, .hidden = dims, .format = if (dense_head) "bf16" else "affine4", .group = if (dense_head) 0 else 32, .scale_recipe = if (dense_head) @tagName(role) else "stored affine4 group32" });
+                h.artifact = try @import("cuda_mtp_artifact.zig").NS(S).artifact(gpa, &store, ids, role);
                 errdefer h.artifact.deinit();
                 h.ids = h.artifact.ids();
                 h.service = try lanes.proposal_head.Service.legacy(gpa, &h.artifact);

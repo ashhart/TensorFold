@@ -15,7 +15,7 @@ pub fn open(h: anytype, comptime F: type, gpa: Allocator, loaded: anytype, o: ap
         // rules and budget from the family's snap_* declarations (cuda_snaps.zig)
         const image: ?*const pc.rows.Image = if (F == nemotron.native) &cuda_disk.image else if (comptime @import("cuda_glm_disk.zig").serves(F)) &@import("cuda_glm_disk.zig").image else if (comptime cuda_disk.keptDisk(F)) |K| &K.image else null;
         const copies: pc.Snapshots = .{ .ptr = loaded.target, .vtable = &snaps.Snaps(F, image).vtable };
-        const rules = snaps.storeRules(F, o.tp, @import("cuda_startup.zig").rows(F, loaded));
+        const rules = snaps.storeRulesLoaded(F, o.tp, @import("cuda_startup.zig").rows(F, loaded), snaps.loadedGrid(loaded));
         store.* = pc.Store.init(gpa, copies, rules, if (@hasDecl(F, "snap_slots")) cache else try snaps.cacheBudget(F, loaded.target, cache));
         if (@hasDecl(F, "snap_link")) F.snap_link(loaded.target, store);
         errdefer {

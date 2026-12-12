@@ -283,3 +283,39 @@ test "request starts: opt in is explicit, eligible and independent of cache rule
     try std.testing.expectEqualDeep(before, cacheRules(Qwen));
     try std.testing.expectEqual(@import("profile").Class.arithmetic, @import("profile").entry(.TF_QWEN_REQUEST_STARTS).class);
 }
+
+/// A full-pack decoder's prefill grid; zero preserves the family's existing cache rules.
+pub fn loadedRules(comptime F: type, prompt_rows: u32, snap_grid: u32) api.prompt_cache.Rules {
+    var rules = passRules(F, prompt_rows);
+    if (snap_grid > 0) {
+        rules.chunk_starts = false;
+        rules.planned = true;
+        rules.grid = snap_grid;
+    }
+    return rules;
+}
+
+pub fn loadedGrid(loaded: anytype) u32 {
+    return if (@hasField(@TypeOf(loaded), "snap_grid")) loaded.snap_grid else 0;
+}
+
+pub fn storeRulesLoaded(comptime F: type, tp: u32, prompt_rows: u32, snap_grid: u32) api.prompt_cache.Rules {
+    var rules = storeRules(F, tp, prompt_rows);
+    if (snap_grid > 0) {
+        rules.chunk_starts = false;
+        rules.planned = true;
+        rules.grid = snap_grid;
+    }
+    return rules;
+}
+
+test "EXL3 loaded grid: zero retains main rules and nonzero uses the loaded prefill boundary" {
+    const Family = struct {};
+    const default = passRules(Family, 3072);
+    try std.testing.expectEqualDeep(default, loadedRules(Family, 3072, 0));
+    try std.testing.expectEqualDeep(storeRules(Family, 1, 3072), storeRulesLoaded(Family, 1, 3072, 0));
+    const full = loadedRules(Family, 4096, 4096);
+    try std.testing.expect(full.planned and full.grid == 4096 and full.chunk == 4096 and !full.chunk_starts);
+    const loaded = .{ .snap_grid = @as(u32, 4096) };
+    try std.testing.expectEqual(@as(u32, 4096), loadedGrid(loaded));
+}

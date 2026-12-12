@@ -53,9 +53,7 @@ pub const Rule = struct {
         return r.scope == scope or r.also == scope;
     }
 };
-pub fn isReal(kind: Kind) bool {
-    return kind == .real or kind == .positive_real or kind == .signed_real;
-}
+pub const isReal = @import("environment_paths.zig").isReal;
 const stock_rules = [_]Rule{
     .{ .name = "TF_X_PROBE_CACHE", .scope = .cuda, .kind = .word, .words = &.{ "0", "1", "verify" }, .forms = "0 (off), 1 (use a kept identity probe) or verify (run the probe again and compare it with the record)" },
     .{ .name = "TF_X_PROBE_CACHE_DIR", .scope = .cuda, .kind = .path, .forms = "a path without control characters to the folder the probe records are kept in (default ~/.cache/tensorfold/x-start-probe)" },
@@ -351,7 +349,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_FLASHNEXT_REPEAT", .scope = .flashnext, .kind = .size, .forms = "a whole decode repeat count (default 1)" },
     .{ .name = "TF_FLASHNEXT_SEED", .scope = .flashnext, .kind = .u64, .blank_default = false, .forms = "a whole unsigned 64-bit sampling seed (unset keeps sampling off)" },
 } ++ @import("environment_deepseek.zig").rules(Rule) ++ @import("environment_nemotron_rules.zig").rules ++ @import("environment_remote.zig").rules(Rule) ++ @import("environment_qwen4_lazy.zig").rules(Rule);
-pub const rules = stock_rules ++ @import("environment_safe_rules.zig").rules ++ @import("environment_dsv41_rules.zig").rules ++ @import("environment_inkling2_rules.zig").rules(Rule) ++ @import("environment_stage_rules.zig").rules ++ @import("environment_flashnext_rules.zig").rules ++ @import("environment_loop_rules.zig").rules ++ @import("environment_ernie5_5_rules.zig").rules;
+pub const rules = stock_rules ++ @import("environment_flashnext_exl3_rules.zig").rules ++ @import("environment_safe_rules.zig").rules ++ @import("environment_dsv41_rules.zig").rules ++ @import("environment_inkling2_rules.zig").rules(Rule) ++ @import("environment_stage_rules.zig").rules ++ @import("environment_flashnext_rules.zig").rules ++ @import("environment_loop_rules.zig").rules ++ @import("environment_ernie5_5_rules.zig").rules;
 /// An alias the server refuses at `version` (semantic versions; a pre-release is before its release), else null.
 pub fn retired(name: []const u8, version: []const u8) ?Rule {
     for (rules) |r| if (std.mem.eql(u8, name, r.name)) {
@@ -478,7 +476,7 @@ pub fn rawText(name: [:0]const u8) ?[]const u8 {
 }
 
 /// A direct family/tool entry point gets the same refusal even when it has no server problem buffer.
-fn checked(name: [:0]const u8, raw: ?[]const u8) Error!?u64 {
+pub fn checked(name: [:0]const u8, raw: ?[]const u8) Error!?u64 {
     return parse(name, raw) catch {
         if (!@import("builtin").is_test) if (rule(name).kind == .path) std.log.err("{s}: expected {s}", .{ name, rule(name).forms }) else std.log.err("{s}=\"{f}\": expected {s}", .{ name, std.zig.fmtString(raw.?), rule(name).forms });
         return error.InvalidEnvironment;
@@ -512,6 +510,9 @@ pub fn canonicalRope() bool {
     return read(bool, "TF_CANONICAL_ROPE", false) catch @panic("TF_CANONICAL_ROPE must be 0 or 1");
 }
 
+pub fn readPath(name: [:0]const u8) Error!?[]const u8 {
+    return @import("environment_paths.zig").readPath(name, sys.getenv(name));
+}
 pub fn read(comptime T: type, name: [:0]const u8, default: T) Error!T {
     return value(T, name, sys.getenv(name), default);
 }

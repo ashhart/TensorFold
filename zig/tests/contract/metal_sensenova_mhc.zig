@@ -369,6 +369,7 @@ pub const Proj = struct {
 
     pub fn simulate(p: *Proj, acc: c.Accum, order: g.Order, out: []f64) !void {
         const m_acc: ref.Accum = switch (acc) {
+            .f64 => return error.UnsupportedAccum,
             .f32 => .f32,
             .f16 => .f16,
             .bf16 => .bf16,

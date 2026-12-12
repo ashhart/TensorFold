@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! The prompt scratch's buffers sized by use: head_local, native_part, hc_part.
+        // The prompt scratch's buffers sized by use: head_local, native_part, hc_part.
         const cuda = @import("cuda");
         const wt = @import("cuda_prompt_wt.zig").NS(S);
         const mtp = @import("cuda_mtp.zig").NS(S);
@@ -16,7 +16,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const head_rows_one: usize = 32;
 
         /// head_local rows, lane K-slice reduce, expert slots, widest shared expert, kept rows, EXL3 scratch.
-        pub const Sizes = struct { head_rows: usize = head_rows_one, lane_reduce: bool = true, slots: usize = wt.slots, shared: usize = wt.moe_w, keep_rows: usize = 0, exl3: bool = false };
+        pub const Sizes = struct { head_rows: usize = head_rows_one, lane_reduce: bool = true, slots: usize = wt.slots, shared: usize = wt.moe_w, keep_rows: usize = 0, exl3: bool = false, format: ScratchFormat = .classic, exl3_lanes: bool = false };
 
         /// Device bytes of fused EXL3 routed-expert scratch for `cap` rows and `slot_n` slots.
         pub fn exl3Bytes(cap: usize, slot_n: usize) usize {
@@ -54,6 +54,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// hc_part's bytes: a kept read-out writes hc_sk slices of each row.
         pub fn hcPartBytes(cap: usize, keep_rows: usize) usize {
             return hcPartRows(cap, keep_rows) * (wt.low + 4) * 4;
+        }
+
+        pub const ScratchFormat = enum { classic, exl3 };
+        pub fn partRowsFor(z: Sizes, cap: usize) usize {
+            return if (z.format == .exl3 or z.exl3_lanes) out_sk * cap else partRows(cap);
         }
 
         /// Engine.reserve keeps a scratch of `cap` rows and `hc_part_bytes`: the rows fit, and a trainer's kept rows.

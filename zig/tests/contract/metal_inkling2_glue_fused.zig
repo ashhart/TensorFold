@@ -37,6 +37,7 @@ pub fn fillStressQueries(queries: []f32, q_count: usize, rng: std.Random) void {
 pub fn arSim(acc: c.Accum, order: g.Order) p.ArSum {
     return .{
         .accum = switch (acc) {
+            .f64 => @panic("no Inkling2 glue kernel declares an f64 accumulator"),
             .none => .none,
             .f32 => .f32,
             .f16 => .f16,

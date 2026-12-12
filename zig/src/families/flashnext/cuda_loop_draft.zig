@@ -7,7 +7,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const cuda = @import("cuda");
         const wt = @import("cuda_prompt_wt.zig").NS(S);
         const parts = @import("cuda_batch_state.zig").NS(S);
-        const Loop = @import("cuda_loop_state.zig").Loop;
+        const Loop = @import("cuda_loop_state.zig").NS(S).Loop;
 
         /// A sequence's DeltaNet slot past linear_n: the extra pass (1 ..) and the base layer it runs.
         pub const Slot = @import("loop_adapter.zig").LinearSlot;
