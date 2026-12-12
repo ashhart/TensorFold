@@ -101,7 +101,6 @@ TF_HC_POINTWISE(qwen4_hc_pointwise_bad_nan,1)
 TF_HC_POINTWISE(qwen4_hc_pointwise_bad_repeat,2)
 TF_HC_POINTWISE(qwen4_hc_pointwise_bad_tail,3)
 
-// Dense activation preserves the BF16 SiLU node before the up product.
 // One block saves the three consecutive input rows needed to restart from a GDN frame.
 extern "C" __global__ void __launch_bounds__(1024) tf_qwen4_gdn_save_conv(
     uint4 *dest, const uint4 *projection, const uint4 *prior, unsigned long long stride,
@@ -116,6 +115,7 @@ extern "C" __global__ void __launch_bounds__(1024) tf_qwen4_gdn_save_conv(
     }
 }
 
+// Dense activation preserves the BF16 SiLU node before the up product.
 template<int CONTROL>
 __device__ __forceinline__ void qwen4_dense_run(const unsigned short* gate,const unsigned short* up,unsigned short* out,int width,int repeat) {
     const int row=blockIdx.x,col=blockIdx.y*blockDim.x+threadIdx.x;
