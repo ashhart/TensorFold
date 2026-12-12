@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Added opt-in recurring-edit prompt checkpoint placement (`TF_EDIT_CACHE`, off by default) (#7636).
+
 - accel: dual-ANE round-robin dispatch pool (#7458). Thanks to @joshuaswarren.
 
 - Tools: `tools/quality_receipt` pinned prompt pack, CLI (`pin`/`collect`/`fill`/`compare`/`run`) and documentation for measuring output-changing opt-ins against a pinned reference (part 3 of 3, #N).
