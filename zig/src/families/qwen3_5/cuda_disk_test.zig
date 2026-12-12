@@ -243,8 +243,10 @@ const ProbeTarget = struct {
     fn of(p: *anyopaque) *ProbeTarget {
         return @ptrCast(@alignCast(p));
     }
-    fn prefill(p: *anyopaque, _: *Stream) anyerror!void {
+    fn prefill(p: *anyopaque, s: *Stream) anyerror!void {
         if (of(p).fail) return error.Injected;
+        @import("lanes").prefill_widths.completed(std.testing.allocator, s, s.reuse.marks[0]); // as the lanes do
+        try std.testing.expectEqualSlices(u32, &.{s.reuse.marks[0]}, s.prefill_widths.items);
     }
     fn release(p: *anyopaque, _: *Stream) void {
         of(p).releases += 1;
@@ -285,7 +287,9 @@ test "the probe releases its stream once whether its prompt pass, its wait or it
         var target: ProbeTarget = .{ .fail = c.fail };
         HostFake.fail_sync = c.sync;
         defer HostFake.fail_sync = false;
-        try std.testing.expectError(c.err, disk.probe(std.testing.allocator, io, .{ .ptr = &target, .vtable = &ProbeTarget.vtable }, &f.t));
+        var scratch = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer scratch.deinit();
+        try std.testing.expectError(c.err, disk.probe(scratch.allocator(), io, .{ .ptr = &target, .vtable = &ProbeTarget.vtable }, &f.t));
         try std.testing.expectEqual(@as(usize, 1), target.releases);
     }
 }

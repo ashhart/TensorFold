@@ -376,6 +376,8 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     const mtp_memory = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{ "MTP startup peak", "MTP on a pool lane: admission includes the target tap ring exactly once", "MTP admission sizes" } }));
     b.step("test-qwen35-mtp-memory-host", "MTP startup device-memory accounting and overflow guards without a GPU").dependOn(&mtp_memory.step);
     step.dependOn(&mtp_memory.step);
+    const probe_release = b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"the probe releases its stream once"} });
+    b.step("test-qwen35-probe-release-host", "The Qwen CUDA disk probe frees its stream with the engine allocator on every path").dependOn(&b.addRunArtifact(probe_release).step);
 }
 
 pub fn registerCopyFamilies(b: *std.Build, native: *std.Build.Module, step: *std.Build.Step) void {
