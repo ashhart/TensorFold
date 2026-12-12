@@ -101,10 +101,11 @@ test "qwen27 bank boundary: snapshot drain preserves the picked bonus while rese
     try std.testing.expectEqual(@as(?u32, null), g.pending);
 }
 
-test "qwen27 bank boundary: decode rows retain the pre-M5 limit while solo prompt rows follow the frame" {
+test "qwen27 bank boundary: decode rows retain the prefix scratch limit while solo prompt rows follow the frame" {
     var model: q.model.Model = undefined;
     var runner: q.decode_round.Runner = undefined;
     runner.model = &model;
+    runner.slots = 1;
     for ([_]u32{ 128, 512, 2048 }) |capacity| {
         model.frame.capacity = capacity;
         runner.geometry = .{ .shared_prefix = false, .solo_prompt = true };
@@ -113,8 +114,12 @@ test "qwen27 bank boundary: decode rows retain the pre-M5 limit while solo promp
         runner.geometry.solo_prompt = false;
         try std.testing.expectEqual(@as(u32, 128), runner.promptRows(2048));
         runner.geometry.shared_prefix = true;
-        try std.testing.expectEqual(capacity, runner.decodeRows());
+        try std.testing.expectEqual(@as(u32, 128), runner.decodeRows());
     }
+    model.frame.capacity = 2048;
+    runner.slots = 16;
+    runner.geometry = .{ .shared_prefix = true, .solo_prompt = false };
+    try std.testing.expectEqual(@as(u32, 256), runner.decodeRows());
 }
 
 test "qwen27 bank boundary: prompt partial scratch fits packed rows and rejects one tile past its bytes" {
