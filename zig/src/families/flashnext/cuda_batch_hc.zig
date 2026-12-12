@@ -80,11 +80,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return @hasField(T, "tiles") and @hasField(T, "native_lane");
         }
 
-        /// Whether small-M MXFP8 up+mix can skip XSM (layer readouts whose consumers never read xsm).
+        /// Whether small-M MXFP8 up+mix can skip XSM: a layer readout, no loop, and every layer projection native.
         pub fn elideXsm(pass: anytype, hc_w: wt.HcW) bool {
-            if (hc_w.has_inj != 1) return false;
-            const K = derefType(@TypeOf(pass.k));
-            if (@hasField(K, "exl3") and pass.k.exl3 != null) return true;
+            if (hc_w.has_inj != 1) return false; // an EXL3 expert kit says nothing of the readers
             const P = derefType(@TypeOf(pass));
             if (@hasField(P, "m")) {
                 const M = derefType(@TypeOf(pass.m));
@@ -259,7 +257,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectEqual(@as(usize, 8), log[3].w);
         }
 
-        test "fused read-out: small-M MXFP8 up+mix elides XSM only on native/EXL3 layer readouts" {
+        test "fused read-out: small-M MXFP8 up+mix elides XSM only when every layer projection is native, EXL3 kit or not" {
             const cuda = @import("cuda");
             const zero: cuda.DeviceBuffer = .{ .d = undefined, .ptr = 0, .len = 0 };
             const nat_q4: wt.Q4 = .{ .w = zero, .s = zero, .b = zero, .n = dims, .k = dims, .native = cuda.mxfp8.weight(0, 0, dims, dims) };
@@ -273,11 +271,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const nat_layers = [_]Layer{.{ .proj = nat_q4 }};
             const mix_layers = [_]Layer{ .{ .proj = nat_q4 }, .{ .proj = q4_only } };
             var p_exl3: Pass = .{ .k = .{ .exl3 = 1 }, .m = .{ .layers = &mix_layers } };
+            var p_exl3_nat: Pass = .{ .k = .{ .exl3 = 1 }, .m = .{ .layers = &nat_layers } };
+            var p_exl3_loop: Pass = .{ .k = .{ .exl3 = 1 }, .m = .{ .layers = &nat_layers, .loop = 1 } };
             var p_nat: Pass = .{ .k = .{}, .m = .{ .layers = &nat_layers } };
             var p_q4: Pass = .{ .k = .{}, .m = .{ .layers = &mix_layers } };
             var p_loop: Pass = .{ .k = .{}, .m = .{ .layers = &nat_layers, .loop = 1 } };
-            try std.testing.expect(elideXsm(&p_exl3, layer_hc));
+            try std.testing.expect(!elideXsm(&p_exl3, layer_hc)); // a non-native projection still reads xsm
             try std.testing.expect(!elideXsm(&p_exl3, mixer_hc));
+            try std.testing.expect(elideXsm(&p_exl3_nat, layer_hc));
+            try std.testing.expect(!elideXsm(&p_exl3_loop, layer_hc));
             try std.testing.expect(elideXsm(&p_nat, layer_hc));
             try std.testing.expect(!elideXsm(&p_nat, mixer_hc));
             try std.testing.expect(!elideXsm(&p_q4, layer_hc));
