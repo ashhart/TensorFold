@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- lanes: add opt-in interactive streaming continuity scheduling (#7743).
+
 - hip: add provisional CDNA3 (gfx942) wave64 bringup foundation (#7739).
 
 - cuda: Qwen4 opt-in KV pages get an exact paged attention-score kernel (same arithmetic and order as the unpaged one) in its own image; nothing loads it by default.
