@@ -37,6 +37,9 @@ pub const Fake = struct {
     disk_forgets: usize = 0,
     disk_release: ?*const fn () void = null,
     fail_save: bool = false,
+    oom_saves: usize = 0,
+    pressure: anyerror = error.OutOfMemory,
+    save_calls: usize = 0,
     fail_write: bool = false,
     writes: usize = 0,
     fail_restore: bool = false,
@@ -130,7 +133,7 @@ pub const Fake = struct {
     }
     /// A pool-like family: a kept state holds 10 bytes under `bytes`, and a dropped one's storage stays spare.
     pub fn pooled(f: *Fake) Snapshots {
-        return .{ .ptr = f, .vtable = &.{ .bytes = bytesFn, .save = savePooledFn, .restore = restoreFn, .drop = dropSpareFn, .charged = chargedFn, .spare = spareFn, .trim = trimFn, .reuses = reusesFn } };
+        return .{ .ptr = f, .vtable = &.{ .bytes = bytesFn, .save = savePooledFn, .restore = restoreFn, .drop = dropSpareFn, .charged = chargedFn, .spare = spareFn, .trim = trimFn, .pressure_error = error.PoolFull, .reuses = reusesFn } };
     }
     fn reusesFn(ptr: *anyopaque, at: u32) bool {
         return of(ptr).spare_bytes >= 90 + at;
@@ -165,6 +168,11 @@ pub const Fake = struct {
     }
     fn saveFn(ptr: *anyopaque, _: ?*anyopaque, at: u32) anyerror!Saved {
         const f = of(ptr);
+        f.save_calls += 1;
+        if (f.oom_saves != 0) {
+            f.oom_saves -= 1;
+            return f.pressure;
+        }
         if (f.fail_save) return error.CopyFailed;
         if (at != f.at) return error.NotAtMark;
         const st = try f.gpa.create(State);
