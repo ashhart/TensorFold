@@ -31,6 +31,7 @@ pub const Host = struct {
     clock: lanes.backend.WallClock,
     core: lanes.Engine,
     host: api.LaneHost,
+    disk_owner: ?*api.prompt_cache.rows.Rows,
     cache: ?api.prompt_cache.Store = null, // kept prompt states (--prompt-cache-gib 0: none)
     /// The image wrapper's tokens (--vision): begin, image, end, and each image's rows between the first and last.
     markers: [3]u32 = .{ 255999, 258880, 258882 },
@@ -38,7 +39,7 @@ pub const Host = struct {
     fn close(ctx: *anyopaque) void {
         const h: *Host = @ptrCast(@alignCast(ctx));
         h.host.stop();
-        if (h.cache) |*store| disk.close(store);
+        if (h.cache) |*store| disk.close(h, store);
         h.core.deinit();
         if (h.wrap) |*w| w.deinit();
         g.residency.drop(h);
@@ -137,8 +138,9 @@ fn start(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Open, 
     const vis: ?api.Vision = if (o.vision) |v| .{ .ctx = h, .prepare = prepareImage, .image_token = h.markers[1], .markers = &h.markers, .wrap = .{ h.markers[0], h.markers[2] }, .part_type = "image", .image_tokens = v.image_tokens, .max_images = v.max_images, .image_share = v.image_share, .explain = g.image_steps.decoderProblem } else null;
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = served, .context_window = @intCast(window), .prefill_step = g.state.chunk_rows, .decode_share = o.decode_share, .draft_sources = .{ .drafter = if (drafter != null) .{ .kind = drafter.?.kind, .name = o.drafter_name orelse draft_dir orelse "" } else null }, .structures = true, .vision = vis });
     h.cache = null;
+    h.disk_owner = null;
     try enableCache(h, a, o, served, @intCast(window), problem);
-    errdefer if (h.cache) |*store| disk.close(store);
+    errdefer if (h.cache) |*store| disk.close(h, store);
     try disk.attach(h, o, a, problem);
     h.warm = .{ .queue = model.queue };
     g.residency.hold(h) catch |err| std.log.warn("gemma4: no residency set ({s}); the first request after an idle second re-wires the weights", .{@errorName(err)});

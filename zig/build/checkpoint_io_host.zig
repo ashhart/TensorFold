@@ -4,6 +4,11 @@ const std = @import("std");
 pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget) void {
     const disk = b.createModule(.{ .root_source_file = b.path("zig/src/native/gemma4_disk_layout.zig"), .target = b.graph.host });
     b.step("test-gemma4-disk-host", "Check the native Gemma snapshot layout and transfer ranges").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = disk })).step);
+    const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .link_libc = true });
+    const ownership = b.createModule(.{ .root_source_file = b.path("zig/gemma4_disk_owner_host.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
+    const cleanup = b.addRunArtifact(b.addTest(.{ .root_module = ownership, .filters = &.{"Gemma disk owner:"} }));
+    b.step("test-gemma4-disk-owner-host", "Actual native row ownership survives clear and failed startup").dependOn(&cleanup.step);
+    b.top_level_steps.get("test-gemma4-disk-host").?.step.dependOn(&cleanup.step);
     for ([_]std.builtin.OptimizeMode{ .debug, .fast }) |mode| {
         const name = if (mode == .fast) "test-checkpoint-io-fast" else "test-checkpoint-io-host";
         const step = b.step(name, "Header-only checkpoint admission, Qwen shard release and header checks without a GPU");
