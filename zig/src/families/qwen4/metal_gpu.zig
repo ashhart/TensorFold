@@ -33,6 +33,7 @@ pub fn Gpu(comptime M: type) type {
         pub const Storage = B;
         pub const hc_cascade_ops = @import("metal_gpu_hc_cascade.zig");
         pub const kind: @import("native_admission.zig").Backend = .metal;
+        pub const has_exl3 = Exl3 != void; // false if core lacks exl3_projection; EXL3 packs then refuse at open
         pub const projection_rows = 8192; // Bf16 handles arbitrary rows; weight_only slices at core.weight_only.max_rows
         /// Only the real Metal module answers `ane.available`; recording stubs keep the GPU-only path.
         pub const has_ane = @hasDecl(M, "ane_share") and @hasDecl(M.ane, "available");

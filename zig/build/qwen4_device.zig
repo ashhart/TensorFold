@@ -5,12 +5,12 @@ pub fn metal(b: *std.Build) void {
     const target = b.graph.host;
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target });
     const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .imports = &.{.{ .name = "lanes", .module = lanes }} });
-    const core = b.createModule(.{ .root_source_file = b.path("zig/qwen4_core_host.zig"), .target = target, .imports = &.{ .{ .name = "lanes", .module = lanes }, .{ .name = "engine_api", .module = api } } });
     const device = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = target, .link_libc = true });
     device.linkFramework("Metal", .{});
     device.linkFramework("Foundation", .{});
     device.linkFramework("IOSurface", .{}); // the qwen4 ANE prompt share passes IOSurfaces
     device.linkSystemLibrary("objc", .{});
+    const core = deviceCore(b, target, lanes, api, device);
     const root = b.createModule(.{ .root_source_file = b.path("zig/qwen4_metal_device.zig"), .target = target, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "qwen4", .module = @import("qwen4.zig").module(b, target, .Debug, core) }, .{ .name = "lanes", .module = lanes }, .{ .name = "metal", .module = device } } });
     const exe = b.addExecutable(.{ .name = "qwen4-metal-device", .root_module = root });
     b.step("compile-qwen4-metal-device", "Compile the real Qwen4 Metal device gate without executing it").dependOn(&exe.step);
@@ -21,4 +21,12 @@ pub fn metal(b: *std.Build) void {
     run.step.dependOn(sources);
     run.has_side_effects = true;
     b.step("test-qwen4-metal", "Run nonzero Qwen4 native Metal logits, picks and state exactness on a GPU").dependOn(&run.step);
+}
+
+/// The device gate's core carries exl3_projection so `Gpu(M)` loads EXL3 packs as the served Metal build does.
+pub fn deviceCore(b: *std.Build, target: std.Build.ResolvedTarget, lanes: *std.Build.Module, api: *std.Build.Module, metal_module: *std.Build.Module) *std.Build.Module {
+    const sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig") });
+    const core = b.createModule(.{ .root_source_file = b.path("zig/qwen4_core_device.zig"), .target = target, .imports = &.{ .{ .name = "lanes", .module = lanes }, .{ .name = "engine_api", .module = api }, .{ .name = "metal", .module = metal_module }, .{ .name = "kernel_sources", .module = sources } } });
+    core.addImport("core", core); // exl3_projection reads exl3_load and exl3_format through `@import("core")`
+    return core;
 }
