@@ -306,3 +306,32 @@ test "draft sources: XPU Qwen27 keeps a raw completion's tail on its 64-row grid
     const chat = try store.marks(arena.allocator(), prompt, 0, 700, &.{}, &.{}, &.{});
     try std.testing.expectEqualSlices(u32, &.{640}, chat);
 }
+
+test "lfm3 refusal: LFM3 and Nemotron refuse disk flags before allocating a host or opening a driver" {
+    const std = @import("std");
+    const api = @import("engine_api");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{ "lfm3", "nemotron_h" }) |family| {
+        const cases = [_]api.Open{
+            .{ .dir = "", .model_type = family, .learn = "disk", .learn_conversations = true },
+            .{ .dir = "", .model_type = family, .learn = "shared" },
+            .{ .dir = "", .model_type = family, .spill = .evicted },
+            .{ .dir = "", .model_type = family, .learn = "disk", .learn_conversations = true, .spill = .finish },
+        };
+        // A RAM-only cache reaches host allocation, where the failing allocator stops the open before Level Zero.
+        var ram = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+        const memory: api.Open = .{ .dir = "", .model_type = family, .prompt_cache_gib = 1 };
+        var why: []const u8 = "";
+        try std.testing.expectError(error.OutOfMemory, @import("xpu.zig").open(arena.allocator(), ram.allocator(), std.testing.io, memory, &why));
+        try std.testing.expect(ram.has_induced_failure);
+        for (cases) |o| {
+            var fail = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+            var problem: []const u8 = "";
+            const opened = try @import("xpu.zig").open(arena.allocator(), fail.allocator(), std.testing.io, o, &problem);
+            try std.testing.expect(opened == null and !fail.has_induced_failure);
+            for ([_][]const u8{ family, "--prompt-cache-disk", "--learn", "--spill-gib" }) |text|
+                try std.testing.expect(std.mem.indexOf(u8, problem, text) != null);
+        }
+    }
+}

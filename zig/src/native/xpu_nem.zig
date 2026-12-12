@@ -128,6 +128,13 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
 }
 
 fn openFamily(comptime S: type, a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
+    if (comptime S == @import("xpu_lfm3.zig") or S == @import("xpu_nemotron.zig")) {
+        if (o.learn != null or o.spill != .off) {
+            problem.* = S.model_type ++ " on the Intel GPU keeps no prompt states on disk. " ++
+                "Serve without --prompt-cache-disk, --learn and --spill-gib.";
+            return null;
+        }
+    }
     if (comptime @hasDecl(S, "refuse")) if (S.refuse(a, io, o)) |why| {
         problem.* = why;
         return null;
