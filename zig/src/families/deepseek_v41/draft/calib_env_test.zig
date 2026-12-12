@@ -115,6 +115,22 @@ test "sampled calibration is default off and rejects invalid flags" {
     Env.pairs = &.{};
 }
 
+test "ForeSpark production depth settings: unset and strict 0/1 only" {
+    defer Env.pairs = &.{};
+    Env.pairs = &.{};
+    try std.testing.expect(!(try calib_env.depthSettings(&Env.get)).forespark);
+    for ([_][]const u8{ "0", "1" }) |raw| {
+        const pairs = [_][2][]const u8{.{ "TF_DSV41_FORESPARK", raw }};
+        Env.pairs = &pairs;
+        try std.testing.expectEqual(std.mem.eql(u8, raw, "1"), (try calib_env.depthSettings(&Env.get)).forespark);
+    }
+    for ([_][]const u8{ "", " ", "\t", "\r", "\n", " \t\r\n", "on", "off", "true", "false", "YES", "no", "2", "-1", "00", "maybe", " 0 ", "1\n" }) |raw| {
+        const pairs = [_][2][]const u8{.{ "TF_DSV41_FORESPARK", raw }};
+        Env.pairs = &pairs;
+        try std.testing.expectError(error.InvalidEnvironment, calib_env.depthSettings(&Env.get));
+    }
+}
+
 const Env = struct {
     var pairs: []const [2][]const u8 = &.{};
     fn get(name: [*:0]const u8) ?[]const u8 {
