@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- accel: dual-ANE round-robin dispatch pool (#7458). Thanks to @joshuaswarren.
+
 - Nanbeige4.3-3B on CUDA: the BF16 checkpoint on the GB10 with prompt-cache resume (#7437 slice 1) (#7562). Thanks to @jschmied.
 
 - Qwen4 Metal: default-off `TF_QWEN4_TFP6_TIGHT_TILES=1` omits guaranteed-empty expert groups at 1–16 rows, keeping the existing kernels and arithmetic (the exact part of #7506).
