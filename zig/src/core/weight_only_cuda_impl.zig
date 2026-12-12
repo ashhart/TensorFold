@@ -18,16 +18,13 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
             "tf_qwen4_fast_mlx4_m4",         "tf_qwen4_fast_mlx8_m1",       "tf_qwen4_fast_mlx8_m4",
         };
         /// F16-weight row tiles in wo.F16Plan's index order; production only.
-        pub const f16_names = [_][:0]const u8{
-            "tf_qwen4_fast_f16_k512_m1", "tf_qwen4_fast_f16_k512_m2", "tf_qwen4_fast_f16_k512_m4", "tf_qwen4_fast_f16_k512_m8", "tf_qwen4_fast_f16_k512_m16",
-            "tf_qwen4_fast_f16_k256_m1", "tf_qwen4_fast_f16_k256_m2", "tf_qwen4_fast_f16_k256_m4", "tf_qwen4_fast_f16_k256_m8", "tf_qwen4_fast_f16_k256_m16",
-        };
+        pub const f16_names = @import("weight_only_projection_names.zig").f16_tiles;
         /// Input permutation followed by one BF16 and one F16 kernel per wide tile.
-        pub const wide_names = [_][:0]const u8{ "tf_qwen4_wide_permute", "tf_qwen4_wide_bf16_r32", "tf_qwen4_wide_f16_r32", "tf_qwen4_wide_bf16_r24", "tf_qwen4_wide_f16_r24" };
+        pub const wide_names = @import("weight_only_projection_names.zig").wide;
         /// BF16 and F16 wide tiles for regrouped weights.
-        pub const wide4_names = [_][:0]const u8{ "tf_qwen4_wide4_bf16_r16", "tf_qwen4_wide4_f16_r16", "tf_qwen4_wide4_bf16_r8", "tf_qwen4_wide4_f16_r8" };
+        pub const wide4_names = @import("weight_only_projection_names.zig").wide4;
         /// Split BF16 and F16 kernels followed by the ordered sum.
-        pub const split_names = [_][:0]const u8{ "tf_qwen4_split_bf16_r16", "tf_qwen4_split_f16_r16", "tf_qwen4_split_finish" };
+        pub const split_names = @import("weight_only_projection_names.zig").split;
         const control_suffixes = [_][:0]const u8{ "", "_bad_nan", "_bad_repeat", "_bad_tail", "_bad_sums" };
         pub const fast_names = blk: {
             var out: [control_suffixes.len * fast_bases.len][:0]const u8 = undefined;
@@ -110,7 +107,8 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
                     // An image without the wide tiles keeps the row tiles for every pass.
                     for (wide_names, 0..) |name, i| {
                         out.wide_fns[i] = try out.optionalFunction(name) orelse break;
-                        if (try out.wide_fns[i].attribute(.max_threads_per_block) < 128) return error.WeightOnlyThreads;
+                        const threads: c_int = if (i == 0) wo.wide_permute_threads else 128;
+                        if (try out.wide_fns[i].attribute(.max_threads_per_block) < threads) return error.WeightOnlyThreads;
                         out.wide_count = i + 1;
                     }
                     if (out.wide_count == wide_names.len) out.wide_device = try wideDevice(d, out.wide_fns[1..]);
