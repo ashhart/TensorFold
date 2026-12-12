@@ -87,6 +87,7 @@ pub const Config = struct {
     suffix_vote: bool = false,
     copy_cap: ?usize = null, // TF_X3_COPY_CAP: unset keeps the complete copied continuation
     shared_grammar: bool = false,
+    grammar_history: bool = false,
     family_width: u32,
     max_copy: u32,
     own_copy_rates: bool = false, // Model.own_copy_rates

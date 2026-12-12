@@ -14,6 +14,7 @@ const Matcher = struct {
     id: u32 = 0,
     at: u32 = 0,
     fail: bool = false,
+    no_proposals: bool = false,
     fills: usize = 0,
     budgets: usize = 0,
     fault_owner: ?std.Thread.Id = null,
@@ -56,6 +57,7 @@ const Matcher = struct {
     }
     fn drafts(p: *anyopaque, out: []u32) anyerror!usize {
         const m = cast(p);
+        if (m.no_proposals) return 0;
         const n = @min(out.len, 3 -| m.at);
         for (out[0..n], 0..) |*v, i| v.* = m.token(m.at + @as(u32, @intCast(i)));
         return n;
@@ -443,4 +445,29 @@ test "grammar parallel: respect assigned rows, no drafts, completion budget and 
     try t.expectEqual(0, Budget.init(&f.engine, plans, false).extra);
     f.cfg.batch_rows = 128;
     try t.expectEqual(7, Budget.init(&f.engine, plans, false).extra);
+}
+
+test "grammar history: a matcher truncates stale rows then proposes its own continuation" {
+    var f: Fixture = .{};
+    try f.init(4, .plain);
+    defer f.deinit();
+    f.cfg.shared_grammar = true;
+    f.cfg.grammar_history = true;
+    f.cfg.family_streams = true;
+    f.cfg.family_width = 8;
+    f.cfg.batch_rows = 16;
+    for (f.streams[0..4], f.matchers[0..4], 0..) |*s, m, i| {
+        s.drafts = true;
+        f.matchers[i].no_proposals = i != 2;
+        const old = if (i == 2) @as(u32, 888) else m.token(1);
+        try s.context.appendSlice(t.allocator, &.{ 9, m.token(0), old, m.token(2), 9 });
+    }
+    try parallel.constrain(&f.engine, f.plans[0..4]);
+    for (f.plans[0..4], f.matchers[0..4]) |p, m| {
+        try t.expectEqual(win.Kind.grammar, p.kind);
+        try t.expectEqualSlices(u32, &.{ m.token(0), m.token(1), m.token(2) }, p.tokens);
+        try t.expectEqual(1, p.grammar_from);
+        try t.expectEqual(4 * 7760, p.masks.len);
+        try t.expectEqual(0, m.at);
+    }
 }
