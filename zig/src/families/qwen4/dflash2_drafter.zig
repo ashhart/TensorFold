@@ -274,7 +274,7 @@ pub fn Drafter(comptime L: type) type {
                     d.ops.vtable.context_abort(d.ops.ptr, txs[k]); // frame completed: clears stage mark
                     entries_b[k].context = nexts[k];
                     const h_item = holds[off + k];
-                    try d.select(entries_b[k], out_lattices[k], h_item.pending, h_item.position, @min(h_item.depth, d.depth));
+                    try d.select(entries_b[k], out_lattices[k], h_item.pending, h_item.position, @min(h_item.depth, d.depth), h_item.sampling);
                 }
                 off += take;
             }
