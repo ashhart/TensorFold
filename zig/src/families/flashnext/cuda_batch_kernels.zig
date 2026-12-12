@@ -43,9 +43,29 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return @import("sys").environment.read(bool, "TF_FLASHNEXT_ROUTED_PLAN", false) catch false;
         }
 
+        /// Opt-in parallel-V bit-exact GDN prefill chain (`fn_gdn_chain_v8`, Qwen4-35B-A3B).
+        pub const GdnVsplit = struct {
+            mod: cuda.Module,
+            chain_v8: cuda.Function,
+
+            pub fn load(d: *const cuda.Driver) !GdnVsplit {
+                const vs = @import("cuda_gdn_vsplit.zig");
+                var mod = try cuda.Module.load(d, cuda.kernels.flashnext_gdn_vsplit);
+                errdefer mod.unload();
+                const chain_v8 = try mod.function(vs.symbol);
+                try chain_v8.allowDynamicShared(vs.smem_bytes);
+                return .{ .mod = mod, .chain_v8 = chain_v8 };
+            }
+
+            pub fn deinit(v: *GdnVsplit) void {
+                v.mod.unload();
+            }
+        };
+
         /// The prompt pass's kernel forms, each switch read once at load: the pass and the disk key read these.
         pub const Forms = struct {
             gdn_fused: bool = true, // TF_FLASHNEXT_GDN_FUSED
+            gdn_vsplit: bool = false, // TF_FLASHNEXT_GDN_VSPLIT
             routed_plan: bool = false, // TF_FLASHNEXT_ROUTED_PLAN
             gdn_chain_tpr: bool = false, // TF_FLASHNEXT_GDN_CHAIN_TPR
             hc_fuse: bool = true, // TF_FLASHNEXT_HC_FUSE
@@ -59,6 +79,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pub fn resolve() Forms {
                 return .{
                     .gdn_fused = @import("cuda_gdn_fused.zig").NS(S).on(),
+                    .gdn_vsplit = @import("sys").environment.read(bool, "TF_FLASHNEXT_GDN_VSPLIT", false) catch false,
                     .routed_plan = routedPlan(),
                     .gdn_chain_tpr = @import("cuda_gdn.zig").NS(S).chainTpr(),
                     .hc_fuse = @import("cuda_batch_hc.zig").NS(S).on(),
@@ -121,6 +142,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// TFQ5 routed experts grouped by expert for passes over cuda.tfq5_prompt.max_pair_rows rows.
             tfq5_grouped: ?cuda.tfq5_prompt.Grouped = null,
             expert_tile: ?cuda.experts_tile.Tile = null,
+            /// Opt-in parallel-V bit-exact GDN prefill chain (TF_FLASHNEXT_GDN_VSPLIT=1, Qwen4-35B-A3B).
+            gdn_vsplit: ?GdnVsplit = null,
             /// The DeltaNet kernels for the whole layer's heads and for a rank's half under the head split (gdnSet).
             gdn: Gdn,
             gdn_h8: Gdn,
@@ -158,6 +181,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 k.pdl = try @import("cuda_pdl.zig").read(d);
                 k.tfq5_grouped = null;
                 k.expert_tile = null;
+                k.gdn_vsplit = null;
                 k.qmm = try cuda.Module.load(d, cuda.kernels.qmm);
                 errdefer k.qmm.unload();
                 k.experts = try cuda.Module.load(d, cuda.kernels.experts);
@@ -195,6 +219,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 errdefer if (k.bf16) |*b| b.unload();
                 if (tile_mode != .off) k.expert_tile = try cuda.experts_tile.Tile.load(d, @intCast(sms), tile_mode);
                 errdefer if (k.expert_tile) |*tile| tile.unload();
+                if (k.forms.gdn_vsplit and flashnext_geom.isQwen4Moe(S)) k.gdn_vsplit = try GdnVsplit.load(d);
+                errdefer if (k.gdn_vsplit) |*v| v.deinit();
                 k.sum = try k.batch.function("fn_sum_slices");
                 k.moe_sum = try k.batch.function("fn_moe_sum");
                 k.copy_cols = try k.batch.function("fn_copy_cols");
@@ -278,6 +304,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (k.exl3) |*e| e.unload();
                 if (k.tfq5) |*t| t.unload();
                 if (k.tfq3) |*t| t.unload();
+                if (k.gdn_vsplit) |*v| v.deinit();
                 if (k.expert_tile) |*tile| tile.unload();
                 if (k.bf16) |*b| b.unload();
                 k.fp8.unload();
