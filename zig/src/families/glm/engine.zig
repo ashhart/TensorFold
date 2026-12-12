@@ -60,6 +60,7 @@ pub const Engine = struct {
     ep_arena: std.heap.ArenaAllocator, // the link settings, alive as long as the link
     residency: ?residency.Resident = null,
     residency_enabled: bool = true,
+    residency_attach: residency.policy.Attach = .attached, // GLM_RESIDENCY_REQUEST_ONLY, validated at load
     boundary_trace: ?*mtl.resident.trace.Trace = null,
     vision: ?*vision_mod.Vision = null, // --vision: the image tower
     vision_rows: Ref = undefined, // bf16 [image tokens, hidden]: a prompt's image rows (vision only)
@@ -84,6 +85,7 @@ pub const Engine = struct {
     /// `load` with EP link `ep_path`, `vision`, `GLM_POOL_TOKENS` (`cap`: its pool) and `--drafter` flags.
     pub fn loadWith(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, cap: u32, ep_path: ?[]const u8, learn: bool, vision: ?vision_mod.Limits, defer_residency: bool, pool_tokens: ?u32, external_drafter: bool) !*Engine {
         const keep_resident = try residency.policy.flag(platform.getenv("GLM_RESIDENCY"));
+        const attach = try residency.policy.requestOnly(platform.getenv("GLM_RESIDENCY_REQUEST_ONLY"));
         const e = try gpa.create(Engine); // undefined memory: the literal applies the defaults, the rest is set below
         errdefer gpa.destroy(e);
         e.* = .{ .gpa = undefined, .device = undefined, .queue = undefined, .event = undefined, .c = undefined, .k = undefined, .w = undefined, .arena = undefined, .s = undefined, .sc = undefined, .prompt_ids = undefined, .pick_ring = undefined, .pr = undefined, .ep = undefined, .ep_arena = undefined, .vision_rows = undefined, .keepalive_target = undefined, .limit = undefined };
@@ -94,6 +96,7 @@ pub const Engine = struct {
         e.ev = 0;
         e.residency = null;
         e.residency_enabled = keep_resident;
+        e.residency_attach = attach;
         e.boundary_trace = try residency.boundaryTrace();
         errdefer if (e.boundary_trace) |t| t.release();
         e.vision = null;

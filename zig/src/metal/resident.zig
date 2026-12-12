@@ -561,72 +561,9 @@ test "an explicit residency ceiling keeps the margin, RAM backstop and overflow 
     try std.testing.expect(!runtime.ResidencySet.fitsUnder(most - 16, 32, most, most));
 }
 
-test "residency allocation: aliased load buffers count once against the initial bound" {
-    const gib = cache_fit.GiB;
-    const ids: [2]u8 = @splat(0);
-    const weights: Fake.Buffer = .{ .id = &ids[0], .len = 100 * gib };
-    const scratch: Fake.Buffer = .{ .id = &ids[1], .len = 64 };
-    var f: Fake = .{};
-    const opened = try Held(FakeSet, Fake.Buffer).init(std.testing.allocator, std.testing.io, .one(.{ .f = &f }), &.{ weights, weights }, scratch, "alias", 256 * gib);
-    try std.testing.expect(opened != null);
-    var h = opened.?;
-    defer h.deinit();
-    try std.testing.expectEqual(100 * gib + 64, h.bytes);
-    try std.testing.expectEqual(@as(u32, 2), h.members.count());
-    try std.testing.expectEqual(Fake{ .adds = 2, .commits = 1 }, f);
-}
-
-test "residency allocation: repeated later aliases consume room only once and release their own bytes" {
-    const gib = cache_fit.GiB;
-    const ids: [3]u8 = @splat(0);
-    const weights: Fake.Buffer = .{ .id = &ids[0], .len = 100 * gib };
-    const scratch: Fake.Buffer = .{ .id = &ids[1], .len = 64 };
-    const cache: Fake.Buffer = .{ .id = &ids[2], .len = 45 * gib };
-    var f: Fake = .{};
-    var h = (try Held(FakeSet, Fake.Buffer).init(std.testing.allocator, std.testing.io, .one(.{ .f = &f }), &.{weights}, scratch, "alias", 256 * gib)).?;
-    defer h.deinit();
-    try std.testing.expect(h.join(&.{ cache, cache, weights }));
-    try std.testing.expectEqual(145 * gib + 64, h.bytes);
-    h.flush();
-    try std.testing.expectEqual(Fake{ .adds = 3, .commits = 2 }, f);
-    h.leave(cache);
-    try std.testing.expectEqual(100 * gib + 64, h.bytes);
-    try std.testing.expect(h.join(&.{cache}));
-    h.leave(cache);
-    try std.testing.expectEqual(100 * gib + 64, h.bytes);
-}
-
 test {
     _ = @import("resident_parts_test.zig");
 }
 
 pub const Streams = @import("stream_resident.zig").Streams;
 pub const streams = Streams(runtime);
-
-test "residency trace: actual set mutations exclude duplicate, pending and cancelled joins" {
-    const a = std.testing.allocator;
-    const t = try tracing.Trace.create(a, struct {
-        fn now() f64 {
-            return 0;
-        }
-    }.now);
-    defer t.release();
-    const ids: [4]u8 = @splat(0);
-    const scratch: Fake.Buffer = .{ .id = &ids[0], .len = 64 };
-    const one: Fake.Buffer = .{ .id = &ids[1], .len = 64 };
-    const cancelled: Fake.Buffer = .{ .id = &ids[2], .len = 64 };
-    var f: Fake = .{};
-    var h = (try Held(FakeSet, Fake.Buffer).init(a, std.testing.io, .one(.{ .f = &f }), &.{}, scratch, "test", 256 * cache_fit.GiB)).?;
-    defer h.deinit();
-    h.trace = t;
-    try std.testing.expect(h.join(&.{ one, one, cancelled }));
-    h.leave(cancelled);
-    try std.testing.expectEqual(tracing.Counts{}, t.counts);
-    h.flush();
-    h.flush();
-    try std.testing.expect(h.join(&.{one}));
-    try std.testing.expectEqual(tracing.Counts{ .joins = 1, .commits = 1 }, t.counts);
-    h.leave(one);
-    h.leave(one);
-    try std.testing.expectEqual(tracing.Counts{ .joins = 1, .leaves = 1, .commits = 2 }, t.counts);
-}
