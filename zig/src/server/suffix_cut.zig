@@ -4,9 +4,13 @@ const tile = 128;
 const margin = tile / 2;
 const minimum = 8 * tile;
 
+pub fn position(len: usize) ?u32 {
+    if (len < minimum + margin or len > std.math.maxInt(u32)) return null;
+    return @intCast(std.mem.alignBackward(usize, len - margin, tile));
+}
+
 pub fn plan(a: std.mem.Allocator, starts: []const u32, len: usize, header: bool) ![]const u32 {
-    if (len < minimum + margin or len > std.math.maxInt(u32)) return starts;
-    const cut: u32 = @intCast(std.mem.alignBackward(usize, len - margin, tile));
+    const cut = position(len) orelse return starts;
     var keep = starts.len;
     if (header and keep != 0 and starts[keep - 1] > len - margin) keep -= 1;
     const previous = if (keep == 0) 0 else starts[keep - 1];
