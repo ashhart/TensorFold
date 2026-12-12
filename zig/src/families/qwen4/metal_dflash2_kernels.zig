@@ -165,25 +165,51 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
             dispatch(e, y.rows * y.width);
         }
         pub fn topk(k: *Self, logits: T, kk: u32, ids: []u32, values: []f32) !void {
-            try check(logits);
-            if (logits.rows > 16 or logits.width > std.math.maxInt(u32)) return error.DraftOperatorShape;
-            if (ids.len != logits.rows * kk or values.len != ids.len or logits.kind != .bf16) return error.DraftOperatorShape;
-            const p: Top.contract.Params = .{ .rows = @intCast(logits.rows), .vocab = @intCast(logits.width), .k = kk, .stride = @intCast(logits.width) };
+            return k.topkBatch(&.{logits}, kk, &.{ids}, &.{values});
+        }
+        pub fn topkBatch(k: *Self, logits_list: []const T, kk: u32, ids_list: []const []u32, vals_list: []const []f32) !void {
+            if (logits_list.len != ids_list.len or logits_list.len != vals_list.len) return error.DraftOperatorShape;
             const commands = k.b.commands orelse return error.Qwen4CommandSessionMissing;
-            try Top.contract.check(p);
-            try commands.begin();
-            errdefer commands.discard();
-            try k.top.encode(try commands.encoder(), .{ .buf = logits.buffer, .off = logits.offset }, .{ .buf = k.result }, p);
-            // The caller submits its frame before top-k; this readback owns the short selection frame.
-            try commands.submit();
-            try k.b.drain();
-            const rows = k.result.slice(Top.contract.Row, logits.rows);
-            for (rows, 0..) |*row, r| {
-                const entries = Top.contract.decode(row, p) catch return error.DraftLatticeFinite;
-                for (entries, 0..) |entry, j| {
-                    ids[r * kk + j] = entry.token;
-                    values[r * kk + j] = entry.score;
+            var start: usize = 0;
+            while (start < logits_list.len) {
+                var end: usize = start;
+                var total_rows: usize = 0;
+                while (end < logits_list.len) {
+                    const l = logits_list[end];
+                    try check(l);
+                    if (l.rows == 0 or l.rows > 16 or l.width > std.math.maxInt(u32) or l.kind != .bf16) return error.DraftOperatorShape;
+                    if (ids_list[end].len != l.rows * kk or vals_list[end].len != ids_list[end].len) return error.DraftOperatorShape;
+                    if (total_rows > 0 and total_rows + l.rows > 16) break;
+                    total_rows += l.rows;
+                    end += 1;
                 }
+                try commands.begin();
+                errdefer commands.discard();
+                const enc = try commands.encoder();
+                var row_off: usize = 0;
+                for (logits_list[start..end]) |l| {
+                    const p: Top.contract.Params = .{ .rows = @intCast(l.rows), .vocab = @intCast(l.width), .k = kk, .stride = @intCast(l.width) };
+                    try Top.contract.check(p);
+                    try k.top.encode(enc, .{ .buf = l.buffer, .off = l.offset }, .{ .buf = k.result, .off = row_off * @sizeOf(Top.contract.Row) }, p);
+                    row_off += l.rows;
+                }
+                // The caller submits its frame before top-k; this readback owns the short selection frame.
+                try commands.submit();
+                try k.b.drain();
+                const all_rows = k.result.slice(Top.contract.Row, total_rows);
+                row_off = 0;
+                for (logits_list[start..end], ids_list[start..end], vals_list[start..end]) |l, ids, values| {
+                    const p: Top.contract.Params = .{ .rows = @intCast(l.rows), .vocab = @intCast(l.width), .k = kk, .stride = @intCast(l.width) };
+                    for (all_rows[row_off..][0..l.rows], 0..) |*row, r| {
+                        const entries = Top.contract.decode(row, p) catch return error.DraftLatticeFinite;
+                        for (entries, 0..) |entry, j| {
+                            ids[r * kk + j] = entry.token;
+                            values[r * kk + j] = entry.score;
+                        }
+                    }
+                    row_off += l.rows;
+                }
+                start = end;
             }
         }
         pub fn quantActive(k: *const Self) bool {
