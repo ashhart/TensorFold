@@ -30,6 +30,7 @@ pub fn engineModules(b: *std.Build, target: std.Build.ResolvedTarget, metal: *st
     }
     for ([_][2][]const u8{
         .{ "bf16_proj", "zig/kernels/metal/qwen4/bf16_proj.metal" },
+        .{ "bf16_proj_fused", "zig/kernels/metal/qwen4/bf16_proj_fused.metal" },
         .{ "bf16_nax", "zig/kernels/metal/qwen4/bf16_nax.metal" },
         .{ "moe_exl3", "zig/kernels/metal/qwen4/moe_exl3.metal" },
         .{ "moe_exl3_nax", "zig/kernels/metal/qwen4/moe_exl3_nax.metal" },
