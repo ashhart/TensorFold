@@ -88,6 +88,7 @@ pub const Server = struct {
     recipients: bool = false,
     close_id: ?u32 = null, // the close marker's own token, when the marker is one token
     chunks: chunk_plan.Plan = .{},
+    suffix_gate: @import("suffix_gate.zig").Gate = .{},
     effort_levels: []const []const u8 = &.{},
     /// The effort a template with no thinking switch hears with thinking off: its lowest level, not its default.
     off_effort: ?[]const u8 = null,
