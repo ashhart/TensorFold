@@ -182,6 +182,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         .not_mine => {},
         .opened => |engine| return engine,
     }
+    if (open_family.isFlashNextQwen4Moe(gpa, io, o)) return openWith(@import("flashnext").qwen4_moe_native, a, gpa, io, o, problem);
     inline for (registry) |F| if (std.mem.eql(u8, o.model_type, F.model_type) and open_family.ranked(F, o)) return openWith(F, a, gpa, io, o, problem);
     const at = @import("cuda_alias.zig").which(o.model_type);
     inline for (registry, 0..) |F, i| if (at == i and open_family.ranked(F, o)) return openWith(F, a, gpa, io, o, problem);

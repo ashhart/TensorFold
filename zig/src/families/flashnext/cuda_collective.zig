@@ -28,24 +28,24 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             roce: ?*cuda.roce.Gather = null,
 
             /// `link` has completed the source/settings handshake; it stays owned by the caller.
-            pub fn init(link: wire.Link, rank: usize, timeout_ms: u64) !Collective {
-                if (rank > 1 or timeout_ms == 0) return error.BadRank;
-                var c: Collective = .{ .lib = try nccl.Library.open(), .api = undefined, .link = link, .timeout_ms = timeout_ms, .rank = rank };
+            pub fn init(link: wire.Link, rank: usize, world: usize, timeout_ms: u64) !Collective {
+                if ((world != 2 and world != 4) or rank >= world or timeout_ms == 0) return error.BadRank;
+                var c: Collective = .{ .lib = try nccl.Library.open(), .api = undefined, .link = link, .timeout_ms = timeout_ms, .rank = rank, .world = world };
                 errdefer c.lib.close();
                 try c.lib.requireSupportedVersion();
                 const info = @typeInfo(Advanced).@"struct";
                 inline for (info.field_names, info.field_types) |name, T| @field(c.api, name) = c.lib.lib.lookup(T, name) orelse return error.MissingSymbol;
-                var diag = cuda.p2p_report.begin(rank, 2);
+                var diag = cuda.p2p_report.begin(rank, world);
                 defer diag.end();
                 var id: nccl.UniqueId = undefined;
                 const until = wire.deadline(timeout_ms);
                 if (rank == 0) {
                     try c.lib.check(c.lib.api.ncclGetUniqueId(&id), "ncclGetUniqueId");
-                    try link.send(std.mem.asBytes(&id), until);
+                    try link.sendAll(std.mem.asBytes(&id), until);
                 } else try link.receive(std.mem.asBytes(&id), until);
                 var config: nccl.Config = .{};
                 errdefer c.abort();
-                try c.submitted(c.api.ncclCommInitRankConfig(&c.comm, 2, id, @intCast(rank), &config));
+                try c.submitted(c.api.ncclCommInitRankConfig(&c.comm, @intCast(world), id, @intCast(rank), &config));
                 try c.wait(null, until);
                 cuda.p2p_report.afterInit(&diag, .{ .lib = &c.lib, .comm = c.comm }); // no driver here: no probe
                 return c;
@@ -131,7 +131,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pub fn benchmarkShape(c: *Collective) !nccl.Shape {
                 if (c.failed or c.comm == null) return error.RankDisconnected;
                 const actual = try c.lib.shape(c.comm);
-                if (actual.world != 2) return error.BadRank;
+                if (actual.world != c.world) return error.BadRank;
                 return actual;
             }
 

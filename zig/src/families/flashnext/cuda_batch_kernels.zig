@@ -158,20 +158,30 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 k.pdl = try @import("cuda_pdl.zig").read(d);
                 k.tfq5_grouped = null;
                 k.expert_tile = null;
-                k.qmm = try cuda.Module.load(d, cuda.kernels.qmm);
-                errdefer k.qmm.unload();
+                const none_mod: cuda.Module = .{ .d = d, .handle = null };
+                const none_fn: cuda.Function = .{ .d = d, .handle = null };
+                k.qmm = if (cuda.kernels.qmm.len > 0) try cuda.Module.load(d, cuda.kernels.qmm) else none_mod;
+                errdefer if (k.qmm.handle != null) k.qmm.unload();
                 k.experts = try cuda.Module.load(d, cuda.kernels.experts);
                 errdefer k.experts.unload();
-                k.rows = try cuda.Module.load(d, cuda.kernels.experts_rows);
-                errdefer k.rows.unload();
+                k.rows = if (cuda.kernels.experts_rows.len > 0) try cuda.Module.load(d, cuda.kernels.experts_rows) else none_mod;
+                errdefer if (k.rows.handle != null) k.rows.unload();
                 k.batch = try cuda.Module.load(d, if (flashnext_geom.isQwen4Moe(S)) cuda.kernels.flashnext_batch_qwen4 else cuda.kernels.flashnext_batch);
                 errdefer k.batch.unload();
-                k.lane = try k.qmm.function(cubin_qmm);
-                try k.lane.allowDynamicShared(qmm_smem);
+                if (k.qmm.handle != null) {
+                    k.lane = try k.qmm.function(cubin_qmm);
+                    try k.lane.allowDynamicShared(qmm_smem);
+                } else {
+                    k.lane = none_fn;
+                }
                 k.tiles = try tk.TileKernels.load(d, flashnext_geom.isQwen4Moe(S));
                 errdefer k.tiles.unload();
                 k.router = try cuda.grouped.Router.resolve(k.experts);
-                k.moe = try cuda.experts.RowsExperts.resolve(k.rows);
+                if (k.rows.handle != null) {
+                    k.moe = try cuda.experts.RowsExperts.resolve(k.rows);
+                } else {
+                    @memset(std.mem.asBytes(&k.moe), 0);
+                }
                 const cap = try d.currentCapability();
                 k.native_lane = try cuda.qmmf.Lane.load(d, cap / 10); // the current device: its tiles
                 errdefer k.native_lane.unload();
@@ -179,19 +189,28 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const bf16 = try @import("sys").environment.read(bool, "TF_FLASHNEXT_PROMPT_BF16", true);
                 if (bf16) try k.native_lane.loadPrompt(d); // the shapes qmmf-prompt-bench times
                 const sms = try currentSmCount(d);
-                k.affine8_mod = try cuda.Module.load(d, cuda.kernels.affine8);
-                errdefer k.affine8_mod.unload();
-                k.affine_prefill_mod = try cuda.Module.load(d, cuda.kernels.affine_prefill);
-                errdefer k.affine_prefill_mod.unload();
-                k.affine4_pack_mod = try cuda.Module.load(d, cuda.kernels.affine4_pack);
-                errdefer k.affine4_pack_mod.unload();
-                k.affine_n = try cuda.qlinear.AffineNKernels.resolveWithSplit(d, k.affine8_mod, k.affine_prefill_mod, k.affine4_pack_mod, @intCast(sms), cap == 121, true);
-                errdefer k.affine_n.deinit();
+                const have_affine = cuda.kernels.affine8.len > 0 and cuda.kernels.affine_prefill.len > 0;
+                k.affine8_mod = if (have_affine) try cuda.Module.load(d, cuda.kernels.affine8) else none_mod;
+                errdefer if (k.affine8_mod.handle != null) k.affine8_mod.unload();
+                k.affine_prefill_mod = if (have_affine) try cuda.Module.load(d, cuda.kernels.affine_prefill) else none_mod;
+                errdefer if (k.affine_prefill_mod.handle != null) k.affine_prefill_mod.unload();
+                k.affine4_pack_mod = if (have_affine) try cuda.Module.load(d, cuda.kernels.affine4_pack) else none_mod;
+                errdefer if (k.affine4_pack_mod.handle != null) k.affine4_pack_mod.unload();
+                if (have_affine) {
+                    k.affine_n = try cuda.qlinear.AffineNKernels.resolveWithSplit(d, k.affine8_mod, k.affine_prefill_mod, k.affine4_pack_mod, @intCast(sms), cap == 121, true);
+                } else {
+                    @memset(std.mem.asBytes(&k.affine_n), 0);
+                }
+                errdefer if (k.affine8_mod.handle != null) k.affine_n.deinit();
                 k.nvfp4 = try cuda.experts.Nvfp4Experts.load(d, @intCast(sms));
                 errdefer k.nvfp4.unload();
-                k.fp8 = try cuda.experts.Fp8Experts.load(d, @intCast(sms));
-                errdefer k.fp8.unload();
-                k.bf16 = if (flashnext_geom.isQwen4Moe(S)) try cuda.experts.Bf16Experts.load(d, @intCast(sms)) else null;
+                if (cuda.kernels.fp8_experts.len > 0) {
+                    k.fp8 = try cuda.experts.Fp8Experts.load(d, @intCast(sms));
+                } else {
+                    @memset(std.mem.asBytes(&k.fp8), 0);
+                }
+                errdefer if (k.fp8.mod.handle != null) k.fp8.unload();
+                k.bf16 = if (flashnext_geom.isQwen4Moe(S) and cuda.kernels.experts_bf16.len > 0) try cuda.experts.Bf16Experts.load(d, @intCast(sms)) else null;
                 errdefer if (k.bf16) |*b| b.unload();
                 if (tile_mode != .off) k.expert_tile = try cuda.experts_tile.Tile.load(d, @intCast(sms), tile_mode);
                 errdefer if (k.expert_tile) |*tile| tile.unload();
@@ -223,7 +242,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// Resident native projection (`qmmf` or g32 `affine8`) over m rows into BF16/FP32 `y`.
             pub fn projectionMatmul(k: *const Kernels, s: cuda.Stream, x: u64, ldx: usize, m: usize, w: @import("cuda_prompt_wt.zig").NS(S).Q4, y: u64, part: u64, out: cuda.qmmf.Out) !void {
                 if (w.native) |native| return k.nativeMatmul(s, x, ldx, m, native, y, part, out);
-                if (w.affine8) |a8| return k.affine_n.matmulG32(s, x, ldx, a8, y, m, out == .f32);
+                if (w.affine8) |a8| {
+                    if (k.affine_n.g32_gemv_fns[0].handle == null) return error.UnsupportedQuantization;
+                    return k.affine_n.matmulG32(s, x, ldx, a8, y, m, out == .f32);
+                }
                 return error.UnexpectedTensor;
             }
 
@@ -280,18 +302,20 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (k.tfq3) |*t| t.unload();
                 if (k.expert_tile) |*tile| tile.unload();
                 if (k.bf16) |*b| b.unload();
-                k.fp8.unload();
+                if (k.fp8.mod.handle != null) k.fp8.unload();
                 k.nvfp4.unload();
-                k.affine_n.deinit();
-                k.affine4_pack_mod.unload();
-                k.affine_prefill_mod.unload();
-                k.affine8_mod.unload();
+                if (k.affine8_mod.handle != null) {
+                    k.affine_n.deinit();
+                    k.affine4_pack_mod.unload();
+                    k.affine_prefill_mod.unload();
+                    k.affine8_mod.unload();
+                }
                 k.native_lane.unload();
                 k.batch.unload();
-                k.rows.unload();
+                if (k.rows.handle != null) k.rows.unload();
                 k.experts.unload();
                 k.tiles.unload();
-                k.qmm.unload();
+                if (k.qmm.handle != null) k.qmm.unload();
             }
         };
 

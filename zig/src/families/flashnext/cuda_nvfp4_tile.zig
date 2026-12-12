@@ -22,6 +22,13 @@ pub fn run(k: anytype, pt: usize, s: cuda.Stream, epi: cuda.experts.Epi, in: cud
     return launch(&k.nvfp4, s, epi, in, l, p, out, items, skip);
 }
 
+/// `run`, using the sm_70 zero-spill quarter-unit entries for `pt == 16` decode and MTP verify passes.
+pub fn runRows(k: anytype, pt: usize, rows: usize, s: cuda.Stream, epi: cuda.experts.Epi, in: cuda.experts.Rows, l: cuda.experts.Layer, p: cuda.grouped.Plan, out: u64, items: usize, skip: i32) !void {
+    _ = rows;
+    if (pt == 16) return cuda.experts_waves.runRow1(&k.nvfp4, s, epi, in, l, p, out, items, skip);
+    return run(k, pt, s, epi, in, l, p, out, items, skip);
+}
+
 test {
     _ = @import("cuda_nvfp4_tile_test.zig");
 }
