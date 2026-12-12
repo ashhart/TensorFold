@@ -1,12 +1,27 @@
 //! Qwen4's Metal projection: aligned wide loads for small decode batches, main's tiled body for larger batches.
 const std = @import("std");
+const exl3_fast_dispatch = @import("exl3_fast_dispatch.zig");
 /// Qwen4-35B-A3B TFQ Ultra's distinct dense projections, outputs by inputs, from the family's loader geometry.
 pub const ultra = [_][2]usize{
     .{ 248320, 2048 }, .{ 8192, 2048 }, .{ 4096, 2048 }, .{ 2048, 4096 }, .{ 2048, 2048 }, .{ 640, 2048 }, .{ 512, 2048 },
     .{ 256, 2048 },    .{ 32, 2048 },   .{ 1, 2048 },    .{ 2048, 512 },  .{ 256, 8192 },  .{ 8192, 256 }, .{ 4, 8192 },
 };
 pub const Body = enum { wide, scalar };
+pub const Mode = enum(u32) { scalar = 0, wide = 1, auto = 2 };
 pub const max_decode_rows = 4;
+/// Chip-tier projection body for explicit auto: wide loads on Apple Silicon Ultra GPUs, scalar elsewhere.
+pub fn autoForDevice(device_name: []const u8) Body {
+    return if (exl3_fast_dispatch.isUltraDevice(device_name)) .wide else .scalar;
+}
+/// Resolve TF_QWEN4_METAL_PROJECTION (0=scalar, 1=wide, 2=auto, or null for default wide) against device_name.
+pub fn resolveBody(override: ?u32, device_name: []const u8) Body {
+    return switch (override orelse @backingInt(Mode.wide)) {
+        @backingInt(Mode.scalar) => .scalar,
+        @backingInt(Mode.wide) => .wide,
+        @backingInt(Mode.auto) => autoForDevice(device_name),
+        else => .wide,
+    };
+}
 /// Use the whole projection's row count so a short tail of a large prompt keeps main's tiled dispatch.
 pub fn forRows(body: Body, rows: usize) Body {
     return if (rows > 0 and rows <= max_decode_rows) body else .scalar;

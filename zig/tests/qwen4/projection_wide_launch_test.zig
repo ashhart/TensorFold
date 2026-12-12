@@ -108,3 +108,32 @@ test "weight-only wide launch: short tails of larger projections retain main and
         try T.expectEqual(before, metal.calls);
     }
 }
+
+test "weight-only wide launch: unset/blank keeps wide, explicit auto picks Ultra vs scalar, and TF_QWEN4_METAL_PROJECTION is strict" {
+    const env = @import("sys").environment;
+    const ultra_devices = [_][]const u8{ "Apple M5 Ultra", "Apple M4 Ultra", "Apple M3 Ultra", "Apple M2 Ultra", "Apple M1 Ultra", "Apple M5 ultra", "APPLE M3 ULTRA" };
+    const non_ultra_devices = [_][]const u8{ "Apple M5 Max", "Apple M4 Max", "Apple M3 Pro", "Apple M5", "Unknown GPU", "" };
+    for (ultra_devices) |dev| {
+        try T.expectEqual(core.weight_only_wide.Body.wide, core.weight_only_wide.autoForDevice(dev));
+        for ([_]?[]const u8{ null, "", " ", "auto", "wide" }) |raw| {
+            const parsed = try env.value(?u32, "TF_QWEN4_METAL_PROJECTION", raw, null);
+            try T.expectEqual(core.weight_only_wide.Body.wide, core.weight_only_wide.resolveBody(parsed, dev));
+        }
+        const forced_scalar = try env.value(?u32, "TF_QWEN4_METAL_PROJECTION", "scalar", null);
+        try T.expectEqual(core.weight_only_wide.Body.scalar, core.weight_only_wide.resolveBody(forced_scalar, dev));
+    }
+    for (non_ultra_devices) |dev| {
+        try T.expectEqual(core.weight_only_wide.Body.scalar, core.weight_only_wide.autoForDevice(dev));
+        for ([_]?[]const u8{ null, "", " ", "wide" }) |raw| {
+            const parsed = try env.value(?u32, "TF_QWEN4_METAL_PROJECTION", raw, null);
+            try T.expectEqual(core.weight_only_wide.Body.wide, core.weight_only_wide.resolveBody(parsed, dev));
+        }
+        for ([_]?[]const u8{ "auto", "scalar" }) |raw| {
+            const parsed = try env.value(?u32, "TF_QWEN4_METAL_PROJECTION", raw, null);
+            try T.expectEqual(core.weight_only_wide.Body.scalar, core.weight_only_wide.resolveBody(parsed, dev));
+        }
+    }
+    for ([_][]const u8{ "WIDE", "SCALAR", "AUTO", "tiled" }) |bad| {
+        try T.expectError(error.InvalidEnvironment, env.value(?u32, "TF_QWEN4_METAL_PROJECTION", bad, null));
+    }
+}
