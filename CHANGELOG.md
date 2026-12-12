@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Nanbeige4.3-3B CUDA: serve INT4 release on GB10 through shared pack-quantized reader (#7736)
+
 vulkan: fold finite_logits flag and min scan per subgroup
 
 - Populate measured CDNA3 (gfx942) BF16 affine and dense HIP dispatch tables
