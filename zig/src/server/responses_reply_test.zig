@@ -61,6 +61,24 @@ test "Server recovery: Responses grows reasoning, text and interleaved call argu
     try t.expect(arena.queryCapacity() < 4 << 20);
 }
 
+test "Responses logprob rows accumulate per item without copying the carried arrays again" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cx: errors.Cx = .{ .a = a };
+    var srv: Server = undefined;
+    const key: ids.Key = .of(ids.test_key_text);
+    var r: responses.Reply = .{ .srv = &srv, .a = a, .sink = undefined, .base = try json.newObject(a), .streaming = false, .keep = false, .added = &.{}, .cx = &cx, .owner = null, .call_ids = .{ .key = &key, .body = .null } };
+    const rows = (try json.parse(a, "[{\"bytes\":[1,2,3,4,5]}]")).ok.array;
+    for (0..3000) |_| try r.write("message", "chunk", rows);
+    const part = r.current.?.get("content").?.array[0].object;
+    try t.expectEqual(@as(usize, 3000), part.get("logprobs").?.array.len);
+    for (0..3000) |_| try r.delta((try json.parse(a, "{\"content\":\"chunk\"}")).ok, (try json.parse(a, "{\"content\":[{\"bytes\":[1,2,3,4,5]}]}")).ok);
+    try t.expectEqual(@as(usize, 6000), part.get("logprobs").?.array.len);
+    for (0..6000) |i| try t.expectEqual(@as(usize, 5), part.get("logprobs").?.array[i].get("bytes").?.array.len);
+    try t.expect(arena.queryCapacity() < 8 << 20);
+}
+
 test "Responses custom calls preserve raw input only for offered custom tools" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
