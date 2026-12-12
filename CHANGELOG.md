@@ -4,13 +4,13 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Metal: opt-in split weight-only and M5 Qwen4 expert-block kernels (`TF_WO_SPLIT=1`, `TF_QWEN4_EXPERT_BLOCKS=1`) speeding up Qwen4-35B decode on M5 Max up to 2.34x byte-identically (#7617)
+
 - hip: add provisional CDNA3 (gfx942) wave64 bringup foundation (#7739).
 
 - cuda: Qwen4 opt-in KV pages get an exact paged attention-score kernel (same arithmetic and order as the unpaged one) in its own image; nothing loads it by default.
 
 - Lanes: add default-off adaptive draft depth from per-stream verified outcomes, retaining target verification and existing cost bounds (`TF_ADAPTIVE_DEPTH`).
-
-
 
 - qwen4: reuse verifier graph plan geometry and stack-stage up to 128 tokens with secure zero cleanup on release (#7730).
 
@@ -32,8 +32,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Wire core SuffixLookup prompt-copy drafting into CUDA Inkling-2-Mini (#7709). Thanks to @lotar.
 
-
-
 - Flash Next: the Qwen4-35B-A3B shape keeps only the prompt-only MTP head's caches by default (`TF_FLASHNEXT_PREFILL_MTP_LEAN`; `0` opts out) (#7382). Thanks to @philip-pentatonic.
 
 - qwen4: DFlash2 draft RoPE reads host-built cos/sin words on Metal and CUDA, so every backend matches the reference bit for bit.
@@ -49,7 +47,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Myelin: portable schedule suggestions enter local compilation and qualification without importing measurements or policies.
 
 - Core: add shared sparse BF16 KV reads with per-query accumulation order and isolated lane tails, covered by host tests.
-- Qwen4 Metal: default-off small-row weight-only split and TFP6 expert-block kernels, strict flag parsing and an M5 NAX byte gate (#7617). Thanks to @ajensenwaud.
 
 - fitq_moe: size runTok16 self-plan nitems for tile=16 instead of quarter_tile (#7634). Thanks to @shanedertrain.
 
