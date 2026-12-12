@@ -21,6 +21,7 @@ fn generateInternal(a: std.mem.Allocator, units: bool, generation: u32, os_major
     try @import("models.zig").add(&s, device);
     try @import("qwen27.zig").add(&s);
     try @import("dsv41.zig").add(&s, device);
+    try @import("dsv41_affine.zig").add(&s, device);
     try @import("flashnext.zig").add(&s);
     for (try @import("../src/families/qwen4/metal_source_inventory.zig").generate(a)) |e| {
         if (std.mem.endsWith(u8, e.name, "-production") or std.mem.endsWith(u8, e.name, "-0") or std.mem.startsWith(u8, e.name, "draw-") or

@@ -45,6 +45,7 @@ pub const Options = struct {
     /// DSpark's pass when the checkpoint has one (false: serial windows through the same lanes)
     drafts: bool = true,
     cache_bytes: u64 = 0,
+    cache_prefix: u32 = 0,
     prompt: prompt.Opts = .{},
     /// prompts a chunk at a time between the other streams' rounds (serve_lanes.stepsFromEnv); false: whole prompts
     steps: bool = false,
@@ -90,7 +91,7 @@ pub const Metal = struct {
         const m = try a.create(Metal);
         errdefer a.destroy(m);
         m.* = .{ .a = a, .parts = parts, .opt = opt, .t = undefined };
-        m.t = try target_.Target.init(a, parts.env, .{ .slots = opt.slots, .limit = opt.limit, .prompt = opt.prompt, .cache_bytes = opt.cache_bytes, .resident = parts.resident, .pool = opt.pool, .front = parts.front, .front_timing = opt.front_timing });
+        m.t = try target_.Target.init(a, parts.env, .{ .slots = opt.slots, .limit = opt.limit, .prompt = opt.prompt, .cache_bytes = opt.cache_bytes, .cache_prefix = opt.cache_prefix, .resident = parts.resident, .pool = opt.pool, .front = parts.front, .front_timing = opt.front_timing });
         errdefer m.t.deinit();
         if (opt.round_prof) {
             // a diagnostic: without memory for it the server runs unprofiled

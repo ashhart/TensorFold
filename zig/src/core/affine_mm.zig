@@ -5,8 +5,8 @@ const ks = @import("kernel_sources");
 const frags = @import("frags.zig");
 const bf16_round = @import("bf16_round");
 
-/// SwiGLU variants for clipped BF16 intermediates, directly rounded SiLU, and compiled MLX SiLU.
-pub const Glu = enum { clipped, clipped_silu, plain };
+/// The SwiGLU epilogue, with route weighting for DeepSeek's affine experts.
+pub const Glu = enum { clipped, clipped_silu, plain, weighted };
 
 /// The weights' bits (2-6 or 8) and group (32, 64 or 128), the output's type and the GLU epilogue.
 pub const Format = struct {
@@ -25,7 +25,8 @@ pub const Format = struct {
 pub fn source(device: mtl.Device, a: std.mem.Allocator, f: Format) ![]u8 {
     const group_ok = f.group == 32 or f.group == 64 or f.group == 128;
     if (f.bits < 2 or f.bits > 8 or f.bits == 7 or !group_ok) return error.UnsupportedFormat;
-    const with_nonfinite = try std.mem.replaceOwned(u8, a, ks.core_affine_mm, "#include \"affine_mm_nonfinite.h\"", ks.core_affine_nonfinite);
+    const text = if (f.glu == .weighted) ks.deepseek_v41_affine_mm else ks.core_affine_mm;
+    const with_nonfinite = try std.mem.replaceOwned(u8, a, text, "#include \"affine_mm_nonfinite.h\"", ks.core_affine_nonfinite);
     defer a.free(with_nonfinite);
     const body = try frags.source(device, a, with_nonfinite);
     defer a.free(body);
@@ -33,6 +34,7 @@ pub fn source(device: mtl.Device, a: std.mem.Allocator, f: Format) ![]u8 {
         .plain => "#define TF_GLU_PLAIN 1\n",
         .clipped_silu => "#define TF_GLU_ROUND_SILU 1\n",
         .clipped => "",
+        .weighted => "#define TF_GLU_WEIGHTED 1\n",
     };
     const m3 = if (f.glm_m3_fast and !device.tensorUnits()) "#define TF_GLM_M3_FAST 1\n" else "";
     const map = if (f.mapped_experts) "#define TF_AM_MAPPED_EXPERTS 1\n" else "";

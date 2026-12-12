@@ -4,6 +4,11 @@ const std = @import("std");
 
 /// DeepSeek-V4.1's sources live beside their kernels: users say sources.dsv41.NAME.
 pub const dsv41 = @import("deepseek_v41/sources.zig");
+pub const deepseek_v41 = @embedFile("deepseek_affine/v41.metal") ++ @embedFile("deepseek_affine/v41_index.metal") ++
+    @embedFile("deepseek_affine/v41_attend.metal") ++ @embedFile("deepseek_affine/v41_moe.metal") ++
+    @embedFile("deepseek_affine/v41_markov_rank.metal") ++ @embedFile("deepseek_affine/v41_markov_kernels.metal");
+pub const deepseek_v41_attend_nax = @embedFile("deepseek_affine/v41_attend_nax.metal");
+pub const deepseek_v41_index_nax = @embedFile("deepseek_affine/v41_index_nax.metal");
 
 pub const hy4_flash_indexpool = @embedFile("hy4_flash/indexpool.metal");
 pub const hy4_flash_index_recall = @embedFile("hy4_flash/index_recall.metal");
@@ -267,6 +272,8 @@ pub const glm_pocket = @embedFile("glm_pocket.metal");
 pub const core_moe_route = @embedFile("core/moe_route.metal");
 pub const core_tree_round = @embedFile("core/tree_round.metal");
 pub const core_affine_mm = @embedFile("core/affine_mm.metal") ++ @embedFile("core/affine_mm_glu.metal");
+/// core_affine_mm with DeepSeek-V4.1's route-weighted GLU (Glu.weighted); the shared text stays as landed.
+pub const deepseek_v41_affine_mm = @embedFile("core/affine_mm.metal") ++ @embedFile("deepseek_affine/v41_mm_glu.metal");
 pub const core_affine_nonfinite = @embedFile("core/affine_mm_nonfinite.h");
 /// A hyper-connection block boundary in two launches (core/hc.zig).
 pub const core_hc_boundary = @embedFile("core/hc_boundary.metal");

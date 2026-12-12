@@ -179,6 +179,7 @@ pub const Info = struct {
     prefill_min_chunk: u32 = 256,
     prompt_cache: bool = false, // the engine keeps prompt states between requests, so ``prefilled`` counts restored tokens
     cache_salt: bool = false, // requests may carry cache_salt: the prompt cache goes by Request.cacheKey() (the lane host's), apart per salt
+    prompt_cache_prefix: u32 = 0, // an extra prompt cache checkpoint at this rendered token position, 0 to disable
     confidential_keep: bool = false, // --confidential-keep-seconds wires a bound, a wipe and a per-key salt into its kept states
     /// Startup cache budget and the smallest state admitted by the family's existing keep plan.
     prompt_cache_capacity: ?PromptCacheCapacity = null,
