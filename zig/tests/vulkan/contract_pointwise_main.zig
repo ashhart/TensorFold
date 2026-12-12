@@ -9,6 +9,7 @@ const shaders3 = @import("stage3_shaders");
 const shaders4 = @import("stage4_shaders");
 
 const cx = contract.spec;
+const norm_pair = @import("contract_norm_pair.zig");
 
 const usage = "usage: tf-contract-pointwise [--vendor ID] [--timeout-ms MS] | --help\n" ++
     "  --help          show this text and exit without opening a loader or device\n" ++
@@ -79,7 +80,7 @@ pub fn main(init: std.process.Init) !u8 {
 fn probe(a: std.mem.Allocator, clock: Elapsed, vendor: ?u32, timeout: u64) !bool {
     var rt = try vk.Runtime.open();
     defer rt.close();
-    var dev = try vk.Device.open(&rt, .{ .features = .{ .storage16 = true, .int16 = true } });
+    var dev = try vk.Device.open(&rt, .{ .features = .{ .storage16 = true, .int16 = true }, .preferred = .{ .subgroup_size_control = true, .compute_full_subgroups = true } });
     defer dev.close();
     const pr = dev.properties;
     const name = std.mem.sliceTo(&pr.deviceName, 0);
@@ -104,6 +105,7 @@ fn probe(a: std.mem.Allocator, clock: Elapsed, vendor: ?u32, timeout: u64) !bool
     // Stage 2 tests production RMSNorm, residual add, SwiGLU, preserve-add, output gate and gated norm pipelines.
     var m = try vk.norm_mlp.NormMlp.init(&dev, .{
         .norm_bf16 = &shaders2.norm_bf16,
+        .norm_bf16_sg = &shaders2.norm_bf16_sg,
         .add_bf16 = &shaders2.add_bf16,
         .add_preserve_bf16 = &shaders2.add_preserve_bf16,
         .add_fix_bf16 = &shaders2.add_fix_bf16,
@@ -111,6 +113,9 @@ fn probe(a: std.mem.Allocator, clock: Elapsed, vendor: ?u32, timeout: u64) !bool
         .swiglu_bf16 = &shaders2.swiglu_bf16,
         .norm_f32 = &shaders2.norm_f32,
         .norm_f32_in = &shaders2.norm_f32_in,
+        .norm_f32_sg = &shaders2.norm_f32_sg,
+        .norm_f32_in_sg = &shaders2.norm_f32_in_sg,
+        .norm_bf16_in_sg = &shaders2.norm_bf16_in_sg,
         .norm_bf16_in = &shaders2.norm_bf16_in,
         .add_f32 = &shaders2.add_f32,
         .add_wide_bf16 = &shaders2.add_wide_bf16,
@@ -153,6 +158,18 @@ fn probe(a: std.mem.Allocator, clock: Elapsed, vendor: ?u32, timeout: u64) !bool
         total += 1;
         passed += @intFromBool(guardedGate("gated-norm", case.name, gatedNormGate, .{ a, clock, &dev, &cmds, staging, &gated, case, timeout }));
     }
+    if (vk.subgroup.shuffle32(dev.features, dev.v11, dev.v13)) {
+        const pairs = [_]norm_pair.Pair{
+            .{ .name = "norm_bf16", .tree = &shaders2.norm_bf16, .fold = &shaders2.norm_bf16_sg },
+            .{ .name = "norm_f32", .tree = &shaders2.norm_f32, .fold = &shaders2.norm_f32_sg, .in_f32 = true, .out_f32 = true },
+            .{ .name = "norm_f32_in", .tree = &shaders2.norm_f32_in, .fold = &shaders2.norm_f32_in_sg, .in_f32 = true },
+            .{ .name = "norm_bf16_in", .tree = &shaders2.norm_bf16_in, .fold = &shaders2.norm_bf16_in_sg, .out_f32 = true },
+            .{ .name = "gated_bf16", .tree = &shaders4.fast_norm_gated_bf16, .fold = &shaders4.fast_norm_gated_bf16_sg, .gated = true },
+            .{ .name = "gated_f32", .tree = &shaders4.fast_norm_gated_f32, .fold = &shaders4.fast_norm_gated_f32_sg, .gated = true, .in_f32 = true, .out_f32 = true },
+        };
+        total += 1;
+        passed += @intFromBool(guardedGate("norm-pair", "all six variants", norm_pair.run, .{ a, &dev, &cmds, &pairs, timeout }));
+    } else std.debug.print("UNRUN norm-pair: device lacks the shared shuffle32 capability; no paired result\n", .{});
     // Each refused shape or plan error counts as that case's failure, not process termination.
     std.debug.print("RESULT contract-pointwise elapsed_ms={d} on \"{s}\": passed={d} known={d} total={d}\n", .{ clock.ms(), name, passed, known_findings, total });
     return passed + known_findings == total;
