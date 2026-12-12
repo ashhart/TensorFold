@@ -445,7 +445,7 @@ extern "C" __global__ void __launch_bounds__(128) tf_ink2_conv(const ConvArgs a)
     state[C + c] = last ? h1 : input(end - 2);
     state[2 * C + c] = last ? h2 : input(end - 1);
 }
-
+#include "conv_v2.cuh"
 // A conv site of every slot: slot 0's state, its C, and byte offsets of its rows in a hist and in a slot's backup.
 struct RewindSite {
     float* state;
