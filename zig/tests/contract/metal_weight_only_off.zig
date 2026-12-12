@@ -7,7 +7,7 @@ const ct = @import("contract");
 const rig = @import("rig.zig");
 const common = tf.weight_only_contract;
 const A = tf.weight_only_metal_adapter(tf.weight_only, m);
-const Main = @import("../fixtures/weight_only_metal_main.zig").Adapter(tf.weight_only, m);
+const Main = @import("weight_only_metal_main").Adapter(tf.weight_only, m);
 
 const Backend = struct {
     pub const name = "metal frozen-main off";
@@ -89,7 +89,7 @@ pub const Suite = struct {
         defer a.free(text);
         var current = try A.Kernels.loadWithOptions(device, text, false, .{});
         errdefer current.deinit();
-        const frozen = try Main.source(a, sources.core_weight_only_body, @embedFile("../fixtures/weight_only_main.metal"), false);
+        const frozen = try Main.source(a, sources.core_weight_only_body, @import("weight_only_metal_main").shader, false);
         defer a.free(frozen);
         var main = try Main.Kernels.loadWithOptions(device, frozen, false, .{});
         errdefer main.deinit();

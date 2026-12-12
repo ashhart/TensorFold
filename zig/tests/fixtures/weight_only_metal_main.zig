@@ -1,5 +1,7 @@
 //! Shared launch adapter instantiated in its owning core or native family module.
 const std = @import("std");
+/// The frozen main shader beside this adapter, for contract roots that import it as a module.
+pub const shader = @embedFile("weight_only_main.metal");
 pub fn Adapter(comptime wo: type, comptime mtl: type) type {
     return struct {
         pub const Control = enum(u3) { production, nan, repeat, tail, sums };
