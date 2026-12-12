@@ -174,7 +174,7 @@ pub const Drafter = struct {
     }
 
     pub fn policy(d: *const Drafter) dr.Facts {
-        return .{ .depth = 7, .step_ms = d.step_ms, .prior = &draft_prior, .plain_guard = false, .batched = true, .chances = true, .copy_first = true, .hold_costs = d.hold_costs[0..d.hold_timed], .stream_bytes = 0 };
+        return .{ .depth = 7, .step_ms = d.step_ms, .prior = &draft_prior, .plain_guard = false, .batched = true, .chances = true, .copy_first = true, .copy_match = 12, .hold_costs = d.hold_costs[0..d.hold_timed], .stream_bytes = 0 };
     }
 
     pub fn settle(d: *Drafter) !void {
