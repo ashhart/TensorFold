@@ -25,14 +25,14 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
     const n = @as(usize, at) + s.rules.lookahead;
     if (at == 0 or n > prompt.len or s.hold) return false;
     s.clock += 1;
-    const shared = std.mem.indexOfScalar(u64, s.shared_keys.items, sharedKey(prompt[0..n])) != null;
-    for (s.entries.items) |e| if (!e.expired and e.salt == s.salt and (!e.remote or s.keep_remote) and e.at == at and std.mem.eql(u32, e.tokens, prompt[0..n]) and modes.equal(e.decode_spans, spans, at) and images.matches(s, e)) {
-        if (s.disk) |r| if (!e.remote and r.second_sight.enabledNow()) rows.write.queuedGen(r, e, starts, keepGen(s));
+    const shared = if (s.keep_spliced) false else std.mem.indexOfScalar(u64, s.shared_keys.items, sharedKey(prompt[0..n])) != null;
+    for (s.entries.items) |e| if (!e.expired and e.salt == s.salt and (!e.remote or s.keep_remote) and (!e.spliced or s.keep_spliced) and e.at == at and std.mem.eql(u32, e.tokens, prompt[0..n]) and modes.equal(e.decode_spans, spans, at) and images.matches(s, e)) {
+        if (s.disk) |r| if (!e.remote and !e.spliced and r.second_sight.enabledNow()) rows.write.queuedGen(r, e, starts, keepGen(s));
         e.used = e.seen.touch(s.clock); // the same state again: no copy
-        e.shared = e.shared or shared;
+        e.shared = e.shared or (shared and !e.spliced);
         @import("prompt_cache_decay.zig").kept(s, e, prompt);
         e.rewind = e.rewind or (at == s.active_rewind_at and sharedKey(e.tokens) == s.active_rewind_key);
-        if (shared and !e.remote) learned.learn(s, e, starts);
+        if (shared and !e.remote and !e.spliced) learned.learn(s, e, starts);
         return true;
     };
     const image_noted = s.disk != null and rows.write.imageNoted(s, prompt[0..n]);
@@ -94,7 +94,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
         return s.fail(at, err);
     };
     const charged = if (s.family.vtable.charged) |f| f(s.family.ptr, saved) else bytes;
-    e.* = .{ .salt = s.salt, .image_noted = image_noted, .tokens = last[0..n], .images = image_ids, .image_frame = s.image_frame, .decode_spans = decoded, .at = at, .saved = saved, .bytes = charged, .born = born, .used = s.clock, .seen = .of(s, last[0..n], decoded, starts, at), .last = last, .shared = shared, .rewind = at == s.active_rewind_at and sharedKey(last[0..n]) == s.active_rewind_key, .intermediate = @import("prompt_intermediate.zig").is(s.rules, prompt.len, at), .own = last, .remote = s.keep_remote };
+    e.* = .{ .salt = s.salt, .image_noted = image_noted, .tokens = last[0..n], .images = image_ids, .image_frame = s.image_frame, .decode_spans = decoded, .at = at, .saved = saved, .bytes = charged, .born = born, .used = s.clock, .seen = .of(s, last[0..n], decoded, starts, at), .last = last, .shared = shared, .rewind = at == s.active_rewind_at and sharedKey(last[0..n]) == s.active_rewind_key, .intermediate = @import("prompt_intermediate.zig").is(s.rules, prompt.len, at), .own = last, .remote = s.keep_remote, .spliced = s.keep_spliced };
     owns_decoded = false;
     owns_images = false;
     index.add(s, e) catch {
@@ -105,9 +105,9 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
     @import("prompt_cache_decay.zig").kept(s, e, prompt);
     s.held += charged;
     s.counts.kept += 1;
-    if (!e.remote) @import("prompt_cache_remote.zig").retireTwins(s, e); // the engine's own copy hides remote twins
-    if (shared and !e.remote) learned.learn(s, e, starts);
-    if (s.disk) |r| if (!e.remote) rows.write.queuedGen(r, e, starts, keepGen(s)); // a remote state is never written to disk
+    if (!e.remote and !e.spliced) @import("prompt_cache_remote.zig").retireTwins(s, e); // the engine's own copy hides remote twins
+    if (shared and !e.remote and !e.spliced) learned.learn(s, e, starts);
+    if (s.disk) |r| if (!e.remote and !e.spliced) rows.write.queuedGen(r, e, starts, keepGen(s)); // remote and spliced states never spill to disk
     if (s.family.vtable.trim) |f| f(s.family.ptr, s.budget -| s.held); // spare storage only within the budget's room
     return true;
 }

@@ -117,6 +117,9 @@ pub const Job = struct {
         const previous_remote = store.keep_remote;
         store.keep_remote = s.reuse.remote and !s.reuse_failed;
         defer store.keep_remote = previous_remote;
+        const previous_spliced = store.keep_spliced;
+        store.keep_spliced = s.reuse.spliced and !s.reuse_failed;
+        defer store.keep_spliced = previous_spliced;
         const cache = @import("lane_cache_queue.zig");
         if (cancelled) cache.interrupted(job.host, job, s, at) else cache.keep(job.host, job, s, at);
     }
@@ -127,6 +130,9 @@ pub const Job = struct {
         if (s.reuse.remote and !s.reuse_failed and !job.host.handoff.keep_remote) return; // TF_PREFILL_KEEP=0
         store.keep_remote = s.reuse.remote and !s.reuse_failed; // on another machine's prefix (a refused copy prefilled here)
         defer store.keep_remote = false;
+        const previous_spliced = store.keep_spliced;
+        store.keep_spliced = s.reuse.spliced and !s.reuse_failed;
+        defer store.keep_spliced = previous_spliced;
         _ = store.keepBornFrame(job.cacheKey(), job.request.bornLen(), at, s, job.request.chunks, job.host.spans(job.request), job.request.images, job.frame);
     }
 
