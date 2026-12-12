@@ -420,6 +420,36 @@ pub const Metal = struct {
         snap.free();
         cast(ptr).gpa.destroy(snap);
     }
+
+    pub fn snapSplice(ptr: *anyopaque, saved: *anyopaque, holes: []const [2]u32) anyerror!*anyopaque {
+        const self = cast(ptr);
+        try self.ring.drain();
+        const src: *const SavedSnap = @ptrCast(@alignCast(saved));
+        const df2_splice = @import("dflash2_state_splice.zig");
+        if (self.drafter) |d| switch (d) {
+            .dspark => return error.SpliceUnsupportedDrafter,
+            .dflash2 => {},
+        };
+        const dst = try self.gpa.create(SavedSnap);
+        errdefer self.gpa.destroy(dst);
+        dst.* = .{ .target = try snapshot.splice(self.model.device, self.model.queue, &self.model.weight_plan, &src.target, holes) };
+        errdefer dst.target.free();
+        const total_del = src.target.at - dst.target.at;
+        if (self.drafter) |d| switch (d) {
+            .dflash2 => {
+                if (total_del == 0) {
+                    if (src.drafter) |*dr| switch (dr.*) {
+                        .dflash2 => |*df| dst.drafter = .{ .dflash2 = try df2_splice.clone(self.model.device, self.model.queue, df) },
+                        .dspark => return error.SpliceUnsupportedDrafter,
+                    };
+                } else {
+                    dst.drafter = .{ .dflash2 = df2_splice.emptyAt(dst.target.at) };
+                }
+            },
+            .dspark => return error.SpliceUnsupportedDrafter,
+        };
+        return dst;
+    }
 };
 
 fn gib(bytes: u64) f64 {
