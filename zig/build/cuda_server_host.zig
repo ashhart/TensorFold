@@ -176,12 +176,23 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     stall_state.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"lane sentinel"} })).step);
     b.step("test-open-health-host", "Open health identity and spawned-child nonce serialization without sockets").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"the open health"} })).step);
     const server_bin = b.addTest(.{ .root_module = server_tests });
-    b.step("check-server-cpu-host", "Compile the complete HTTP server test root without executing socket fixtures").dependOn(&server_bin.step);
+    // Keep compile-only ownership separate so the executable shard runs can receive the shared runtime runner.
+    b.step("check-server-cpu-host", "Compile the complete HTTP server test root without executing socket fixtures").dependOn(&b.addTest(.{ .root_module = server_tests }).step);
     var server_runs: [8]*std.Build.Step.Run = undefined;
     inline for (0..server_runs.len) |shard_i| {
         const run = b.addRunArtifact(server_bin);
         run.addArg(std.fmt.comptimePrint("--tf-shard={d}/{d}", .{ shard_i, server_runs.len }));
         server_runs[shard_i] = run;
+    }
+    const runner_args = b.step("test-server-runner-args-host", "Actual shared server binary accepts runtime auto-fit filters and shard1/2/6 of8");
+    const all_fit = b.addRunArtifact(server_bin);
+    all_fit.addArg("--tf-filter=auto fit:");
+    runner_args.dependOn(&all_fit.step);
+    inline for ([_]usize{ 1, 2, 6 }) |shard_i| {
+        const probe = b.addRunArtifact(server_bin);
+        probe.addArg(std.fmt.comptimePrint("--tf-shard={d}/8", .{shard_i}));
+        probe.addArg("--tf-filter=auto fit:");
+        runner_args.dependOn(&probe.step);
     }
     // the 512 KiB grammar limit: a sent grammar by its text, tools by the grammar for one call (#3038)
     b.step("test-grammar-size-host", "Grammar and tool size limits before compiling, with the fake grammar library").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "a grammar over the size limit", "tools count once" } })).step);
