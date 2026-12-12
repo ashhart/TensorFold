@@ -35,9 +35,9 @@ pub fn State(comptime B: type) type {
         phase: Phase = .empty,
         base_valid: bool = false,
         last_only_run: bool = false,
-        cursor: if (supports_flip) Cursor else void = if (supports_flip) .{} else {},
         vision: ?Vision = null,
         recorded: [cfg.max_layers]bool = @splat(false),
+        cursor: if (supports_flip) Cursor else void = if (supports_flip) .{} else {},
         /// Allocation alone queues no writes; reset initializes the frame after ownership has transferred.
         pub fn openWithLayout(a: std.mem.Allocator, backend: *B, c: *const cfg.Config, layout: layout_.Layout, window: usize, budget: u64) !Self {
             if (layout.capacity == 0 or layout.capacity > c.context or layout.count == 0 or layout.count > cfg.max_layers) return error.Qwen4StateCapacity;
