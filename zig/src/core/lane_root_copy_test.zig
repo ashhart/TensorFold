@@ -129,27 +129,46 @@ test "root copy: edit-cache policy is frozen at startup before checkpoint planni
     try std.testing.expect(std.mem.indexOf(u8, @embedFile("prompt_interior.zig"), "environment.read") == null);
 }
 
-test "root copy: the worker reports lane experiments only when TF_EDIT_CACHE is on, vote and depth counts zero" {
-    const m: lanes.Model = .{ .exact_width = 16, .batch_rows = 32, .hidden_rows = true, .mtp = true, .speculate = true, .drafts = 4, .draft_streams = true };
-    for ([_]bool{ false, true }) |edit_cache| {
+test "root copy: worker telemetry reports independent vote activity and effective scoped edit-cache policy" {
+    const m: lanes.Model = .{ .exact_width = 16, .batch_rows = 32, .hidden_rows = true, .root_copies = true, .context_copies = true, .mtp = true, .speculate = true, .drafts = 4, .draft_streams = true };
+    const Cell = struct { edit: bool = false, vote: bool = false, override: ?bool = null, wrong: bool = false };
+    for ([_]Cell{ .{}, .{ .edit = true }, .{ .vote = true }, .{ .edit = true, .vote = true }, .{ .edit = true, .vote = true, .override = false }, .{ .override = true }, .{ .edit = true, .override = false }, .{ .vote = true, .wrong = true } }) |cell| {
         var cfg = try lanes.Config.init(a, m, 16, 15);
         defer cfg.deinit(a);
-        cfg.edit_cache = edit_cache;
+        cfg.edit_cache = cell.edit;
+        cfg.suffix_vote = cell.vote;
         var target = lanes.fake.Fake{ .gpa = a, .head_accepts = 0 };
         defer target.deinit();
         var clock: lanes.fake.FixedClock = .{};
         var core = lanes.Engine.init(a, &cfg, target.backend(), clock.clock());
         defer core.deinit();
+        const pc = @import("prompt_cache.zig");
+        var snapshots: @import("prompt_cache_fake.zig").Fake = .{ .gpa = a };
+        var cache = pc.Store.init(a, snapshots.snapshots(), .{ .planned = true, .grid = 2048 }, 1 << 20);
+        defer cache.deinit();
         var host = api.LaneHost.init(a, std.testing.io, &core, .{ .lanes = 1 });
-        const prompt = [_]u32{ 29, 1, 2, 3, 27, 25, 7, 1, 2, 3, 27, 25, 8, 1, 2, 3, 27, 25, 6, 1, 2 };
-        const req: api.Request = .{ .prompt = &prompt, .max_tokens = 40 };
+        host.cache = &cache;
+        const scope: u64 = if (cell.override != null) 7 else 0;
+        if (cell.override) |enabled| {
+            const slot = try host.scoped.open(a, &cache, scope);
+            slot.store.rules.edit_cache = enabled;
+        }
+        const guess: u32 = if (cell.wrong) 28 else 27;
+        const prompt = [_]u32{ 29 - 3 * (guess - 27), 1, 2, 3, guess, 25, 7, 1, 2, 3, guess, 25, 8, 1, 2, 3, guess, 25, 6, 1, 2 };
+        const req: api.Request = .{ .prompt = &prompt, .max_tokens = 4, .scope = scope };
         var box = Box{};
         try host.start();
         defer host.stop();
         try host.engine().submit(1, &req, .{ .ctx = &box, .event = Box.event });
         try box.wait();
-        // the default reply carries no adaptive block; without a prompt cache the edit cache reads as off
-        const want: ?api.Stats.Adaptive = if (edit_cache) .{} else null;
+        try std.testing.expectEqualSlices(u32, &.{ 3, 27, 25, 9 }, box.ids[0..box.used]);
+        const effective = cell.override orelse cell.edit;
+        const want: ?api.Stats.Adaptive = if (cell.edit or cell.vote or effective) .{
+            .edit_cache = effective,
+            .suffix_vote = cell.vote,
+            .voted_tokens = if (cell.vote) 2 else 0,
+            .voted_accepted = if (cell.vote and !cell.wrong) 2 else 0,
+        } else null;
         try std.testing.expectEqualDeep(want, box.adaptive);
     }
 }
