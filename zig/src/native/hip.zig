@@ -27,6 +27,7 @@ pub const std_options: std.Options = .{ .signal_stack_size = null };
 /// The serve flags past the common ones this backend takes (server/cli.zig lists and parses them).
 pub const serves: []const []const u8 = &.{ "--tp", "--policy", "--mtp-drafts", "--mtp-confidence", "--checkpoint-slots", "--fsr-route-trace", "--backend=rocm" };
 pub const families: []const api.Family = fam.list(registry);
+pub const fit = @import("fit_hip.zig"); // `tensorfold fit` and `serve --auto-fit`: the capability gate and pools
 
 /// Native gate labels preserve RDNA identities and name CDNA3 separately; null without a usable GPU.
 pub fn chip(a: Allocator) ?[]const u8 {
@@ -403,10 +404,6 @@ test "text-only Nemotron has no offer; Flash Next, GLM-OCR, Qwen3, Qwen3.5, dots
     try std.testing.expect(@hasDecl(parse, "refusal") and !@hasDecl(parse, "flagRefused"));
 }
 
-test {
-    _ = fam;
-}
-
 test "every registered family is listed for capabilities" {
     try std.testing.expectEqual(@as(usize, registry.len + 1), families.len);
     try std.testing.expectEqualStrings("qwen3_5", families[0].model_type);
@@ -572,6 +569,8 @@ test {
     _ = @import("mtp_drafts_hip_test.zig");
     _ = @import("hip_confidence_test.zig");
     _ = hip_drafter;
+    _ = fam;
+    _ = fit;
 }
 test "slide admission: hip refuses before checkpoint or device access" {
     try @import("slide_open_test.zig").check(open, "HIP", &.{ "qwen3_5", "qwen3_5_moe", "qwen4_exp", "nemotron_h" });

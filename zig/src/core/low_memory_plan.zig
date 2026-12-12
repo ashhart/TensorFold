@@ -8,12 +8,14 @@ pub const Envelope = enum {
     gb16,
     gb24,
     gb48,
+    measured, // a caller-measured capacity of any size: the limits carry the bytes
 
     pub fn label(e: Envelope) []const u8 {
         return switch (e) {
             .gb16 => "16GB",
             .gb24 => "24GB",
             .gb48 => "48GB",
+            .measured => "measured",
         };
     }
 };
@@ -55,6 +57,13 @@ pub const Drafter = struct {
     peak: Curve = .{},
 };
 
+/// A family's own device bytes at one candidate, for costs no curve states (row buckets, staging); `id` names it.
+pub const Cost = struct {
+    id: [32]u8,
+    ctx: *const anyopaque,
+    device: *const fn (ctx: *const anyopaque, context: u32, streams: u32) error{MemoryAccountingOverflow}!u64,
+};
+
 pub const Model = struct {
     checkpoint: [32]u8,
     weight_bytes: u64,
@@ -64,6 +73,7 @@ pub const Model = struct {
     recurrent: Curve = .{},
     drafter: ?Drafter = null,
     scratch: Curve = .{},
+    extra: ?Cost = null, // charged with scratch; the search enumerates every candidate, so it may be nonmonotone
 };
 
 pub const Weights = struct {
@@ -94,6 +104,8 @@ pub const Request = struct {
     drafter: bool = false,
     allow_without_drafter: bool = false,
     prompt_cache: u64 = 0,
+    prompt_cache_floor: ?u64 = null, // null: the cache is fixed; else it halves to this floor before streams drop
+    min_context: u32 = 1,
 };
 
 pub const Fallback = struct {
@@ -101,6 +113,7 @@ pub const Fallback = struct {
     context: bool,
     concurrency: bool,
     drafter: bool,
+    cache: bool = false,
 };
 
 pub const Peaks = struct {
@@ -224,20 +237,56 @@ const Attempt = struct {
     refusal: ?RefusalReason,
 };
 
+/// The automatic cache's candidates, largest first: the target, then halves down to the floor; at most 65 of them.
+const cache_steps = 65;
+
+fn cacheAt(request: Request, step: usize) ?u64 {
+    const floor = request.prompt_cache_floor orelse return if (step == 0) request.prompt_cache else null;
+    var cache = request.prompt_cache;
+    for (0..step) |_| {
+        if (cache <= floor) return null;
+        cache = @max(floor, cache / 2);
+    }
+    return cache;
+}
+
 pub fn choose(envelope: Envelope, measured: MeasuredLimits, model: Model, placements: []const Placement, request: Request) !Decision {
     try validate(measured, model, placements, request);
     var last: ?Refusal = null;
     var context = request.context;
-    while (context != 0) {
+    while (context >= request.min_context and context != 0) {
         var streams = request.streams;
         while (streams != 0) {
             var drop_drafter = false;
             while (true) {
                 const drafting = request.drafter and !drop_drafter;
-                for (placements, 0..) |placement, placement_index| {
-                    const attempt = try evaluate(model, placement, measured, request.prompt_cache, context, streams, drafting);
-                    if (attempt.refusal) |reason| {
-                        last = .{
+                for (0..cache_steps) |step| {
+                    const cache = cacheAt(request, step) orelse break;
+                    for (placements, 0..) |placement, placement_index| {
+                        const attempt = try evaluate(model, placement, measured, cache, context, streams, drafting);
+                        if (attempt.refusal) |reason| {
+                            last = .{
+                                .envelope = envelope,
+                                .measured = measured,
+                                .model = model,
+                                .placement = placement,
+                                .request = request,
+                                .context = context,
+                                .streams = streams,
+                                .drafter = drafting,
+                                .peaks = attempt.peaks,
+                                .reason = reason,
+                            };
+                            continue;
+                        }
+                        const fallback: Fallback = .{
+                            .placement = placement_index != 0,
+                            .context = context != request.context,
+                            .concurrency = streams != request.streams,
+                            .drafter = request.drafter and !drafting,
+                            .cache = cache != request.prompt_cache,
+                        };
+                        var plan: Plan = .{
                             .envelope = envelope,
                             .measured = measured,
                             .model = model,
@@ -247,32 +296,13 @@ pub fn choose(envelope: Envelope, measured: MeasuredLimits, model: Model, placem
                             .streams = streams,
                             .drafter = drafting,
                             .peaks = attempt.peaks,
-                            .reason = reason,
+                            .fallback = fallback,
+                            .full_service = !fallback.context and !fallback.concurrency and !fallback.drafter and !fallback.cache,
+                            .id = undefined,
                         };
-                        continue;
+                        plan.id = @import("low_memory_plan_identity.zig").identity(plan);
+                        return .{ .admitted = plan };
                     }
-                    const fallback: Fallback = .{
-                        .placement = placement_index != 0,
-                        .context = context != request.context,
-                        .concurrency = streams != request.streams,
-                        .drafter = request.drafter and !drafting,
-                    };
-                    var plan: Plan = .{
-                        .envelope = envelope,
-                        .measured = measured,
-                        .model = model,
-                        .placement = placement,
-                        .request = request,
-                        .context = context,
-                        .streams = streams,
-                        .drafter = drafting,
-                        .peaks = attempt.peaks,
-                        .fallback = fallback,
-                        .full_service = !fallback.context and !fallback.concurrency and !fallback.drafter,
-                        .id = undefined,
-                    };
-                    plan.id = identity(plan);
-                    return .{ .admitted = plan };
                 }
                 if (!request.drafter or !request.allow_without_drafter or drop_drafter) break;
                 drop_drafter = true;
@@ -296,7 +326,8 @@ fn validate(measured: MeasuredLimits, model: Model, placements: []const Placemen
     if (model.weight_bytes == 0 or model.max_context == 0 or model.max_streams == 0) return error.BadModelGeometry;
     if (model.drafter) |draft| if (draft.weight_bytes == 0) return error.BadModelGeometry;
     if (request.context == 0 or request.context > model.max_context or request.streams == 0 or
-        request.streams > model.max_streams or request.context_step == 0) return error.BadFitRequest;
+        request.streams > model.max_streams or request.context_step == 0 or request.min_context > request.context) return error.BadFitRequest;
+    if (request.prompt_cache_floor) |floor| if (floor > request.prompt_cache) return error.BadFitRequest;
     if (request.drafter and model.drafter == null) return error.DrafterUnavailable;
     if (placements.len == 0 or placements.len > max_placements) return error.BadPlacementCount;
     const windows: u64 = if (request.exact_context) 1 else (@as(u64, request.context) + request.context_step - 1) / request.context_step;
@@ -315,7 +346,8 @@ fn validate(measured: MeasuredLimits, model: Model, placements: []const Placemen
 fn evaluate(model: Model, placement: Placement, measured: MeasuredLimits, prompt_cache: u64, context: u32, streams: u32, drafting: bool) !Attempt {
     const kv = try model.kv.peak(context, streams);
     const recurrent = try model.recurrent.peak(context, streams);
-    const scratch = try model.scratch.peak(context, streams);
+    const family = if (model.extra) |cost| try cost.device(cost.ctx, context, streams) else 0;
+    const scratch = try sum(&.{ try model.scratch.peak(context, streams), family });
     const draft_curve = if (drafting) try model.drafter.?.peak.peak(context, streams) else 0;
     const draft_weights = if (drafting) placement.drafter.device else 0;
     const draft = try sum(&.{ draft_curve, draft_weights });
@@ -382,96 +414,6 @@ pub fn replacement(plan: Plan, original: Request, primary: Placement) Plan {
     return p;
 }
 
-fn identity(p: Plan) [32]u8 {
-    var h = std.crypto.hash.sha2.Sha256.init(.{});
-    h.update("tensorfold-low-memory-plan-v1");
-    hashInt(&h, @backingInt(p.envelope));
-    hashLimit(&h, p.measured.device);
-    hashLimit(&h, p.measured.host);
-    hashLimit(&h, p.measured.ssd);
-    hashModel(&h, p.model);
-    hashText(&h, p.placement.name);
-    h.update(&p.placement.checkpoint);
-    hashWeights(&h, p.placement.target);
-    hashWeights(&h, p.placement.drafter);
-    hashInt(&h, p.placement.device_expert_cache);
-    hashInt(&h, p.placement.host_expert_cache);
-    hashInt(&h, p.placement.ssd_expert_cache);
-    hashInt(&h, @intFromBool(p.placement.device_available));
-    hashInt(&h, @intFromBool(p.placement.host_available));
-    hashInt(&h, @intFromBool(p.placement.ssd_available));
-    hashInt(&h, p.request.context);
-    hashInt(&h, p.request.streams);
-    hashInt(&h, @intFromBool(p.request.exact_context));
-    hashInt(&h, @intFromBool(p.request.fixed_streams));
-    hashInt(&h, p.request.context_step);
-    hashInt(&h, @intFromBool(p.request.drafter));
-    hashInt(&h, @intFromBool(p.request.allow_without_drafter));
-    hashInt(&h, p.request.prompt_cache);
-    hashInt(&h, p.context);
-    hashInt(&h, p.streams);
-    hashInt(&h, @intFromBool(p.drafter));
-    hashPeaks(&h, p.peaks);
-    return h.finalResult();
-}
-
-fn hashModel(h: *std.crypto.hash.sha2.Sha256, model: Model) void {
-    h.update(&model.checkpoint);
-    hashInt(h, model.weight_bytes);
-    hashInt(h, model.max_context);
-    hashInt(h, model.max_streams);
-    hashCurve(h, model.kv);
-    hashCurve(h, model.recurrent);
-    hashCurve(h, model.scratch);
-    hashInt(h, @intFromBool(model.drafter != null));
-    if (model.drafter) |draft| {
-        h.update(&draft.checkpoint);
-        hashInt(h, draft.weight_bytes);
-        hashCurve(h, draft.peak);
-    }
-}
-
-fn hashCurve(h: *std.crypto.hash.sha2.Sha256, curve: Curve) void {
-    hashInt(h, curve.fixed_bytes);
-    hashInt(h, curve.stream_bytes);
-    hashInt(h, curve.shared_token_bytes);
-    hashInt(h, curve.stream_token_bytes);
-}
-
-fn hashPeaks(h: *std.crypto.hash.sha2.Sha256, peaks: Peaks) void {
-    hashInt(h, peaks.device_weights);
-    hashInt(h, peaks.device_expert_cache);
-    hashInt(h, peaks.kv_device);
-    hashInt(h, peaks.recurrent_device);
-    hashInt(h, peaks.draft_device);
-    hashInt(h, peaks.scratch_device);
-    hashInt(h, peaks.prompt_cache_device);
-    hashInt(h, peaks.device_total);
-    hashInt(h, peaks.host_total);
-    hashInt(h, peaks.ssd_total);
-}
-
-fn hashWeights(h: *std.crypto.hash.sha2.Sha256, weights: Weights) void {
-    hashInt(h, weights.device);
-    hashInt(h, weights.host);
-    hashInt(h, weights.ssd);
-}
-
-fn hashLimit(h: *std.crypto.hash.sha2.Sha256, limit: TierLimit) void {
-    hashInt(h, limit.limit_bytes);
-    hashInt(h, limit.reserve_bytes);
-}
-
-fn hashText(h: *std.crypto.hash.sha2.Sha256, text: []const u8) void {
-    hashInt(h, text.len);
-    h.update(text);
-}
-
-fn hashInt(h: *std.crypto.hash.sha2.Sha256, value: anytype) void {
-    var bytes: [8]u8 = undefined;
-    std.mem.writeInt(u64, &bytes, @as(u64, value), .little);
-    h.update(&bytes);
-}
 
 test {
     _ = @import("low_memory_plan_test.zig");

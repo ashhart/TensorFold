@@ -183,7 +183,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const native_ocr = b.step("test-glm-ocr-native-host", "GLM-OCR native registry and preallocation refusals without devices");
     native_ocr.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.native, .filters = &.{"GLM-OCR native flags:"} })).step);
     native_ocr.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.native.import_table.get("glm_ocr").?, .filters = &.{"GLM-OCR native admission:"} })).step);
-    b.step("test-hip-family-offers-host", "HIP optional native family metadata without device execution").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.native, .filters = &.{"HIP optional family offers:"} })).step);
+    b.step("test-hip-family-offers-host", "HIP optional native family metadata without device execution").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.native, .filters = &.{ "HIP optional family offers:", "auto fit:" } })).step);
     b.step("test-hip-native-options-host", "Shared HIP native open settings without device execution").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.serve, .filters = &.{"HIP native options:"} })).step);
     @import("flashnext_hip_tail_host.zig").steps(b, host.hip, host.flashnext, test_step);
     @import("hip_followers.zig").steps(b, &.{ host.serve, host.flashnext, host.nemotron });
@@ -442,6 +442,7 @@ pub fn engineModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
         .link_libc = true,
         .imports = &.{
             .{ .name = "hip", .module = hip },
+            .{ .name = "core", .module = core }, // the fit adapter's contract types
             .{ .name = "engine_api", .module = api },
             .{ .name = "lanes", .module = lanes },
             .{ .name = "qwen3_5", .module = family },
