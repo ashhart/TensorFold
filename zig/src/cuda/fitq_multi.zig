@@ -283,3 +283,7 @@ test "fitq multi: groupInkCoreByCode partitions mixed codes into <= 3 launches a
     try t.expect(segBytes(1) >= worst_3);
     try t.expect(segBytes(1) >= fd.aligned(8 * @sizeOf(Seg)));
 }
+
+test {
+    _ = @import("fitq_multi_plan_test.zig");
+}
