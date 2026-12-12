@@ -81,6 +81,15 @@ pub const sm70 = [_]CudaRecord{
     .{ .launch = .{ .name = "nvfp4_experts volta half gate-up", .symbol = "_ZN16tf_nvfp4_experts17nvfp4_expert_halfILi2ELi2ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_Pvifi", .image = "nvfp4_experts", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
     .{ .launch = .{ .name = "nvfp4_experts volta tf_nvfp4_fact_swiglu", .symbol = "tf_nvfp4_fact_swiglu", .image = "nvfp4_experts", .threads = 128, .dynamic = 34816, .min_sm = 70, .max_sm = 70 }, .usage = none },
     .{ .launch = .{ .name = "nvfp4_experts volta tf_nvfp4_fact_down_f32", .symbol = "tf_nvfp4_fact_down_f32", .image = "nvfp4_experts", .threads = 256, .dynamic = 34816, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    // experts_bf16 and fp8_experts: Volta sm_70 embedded MTP draft-head expert kernels
+    .{ .launch = .{ .name = "experts_bf16 volta tf_bf16_experts_swiglu", .symbol = "tf_bf16_experts_swiglu", .image = "experts_bf16", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    .{ .launch = .{ .name = "experts_bf16 volta tf_bf16_experts_down_f32", .symbol = "tf_bf16_experts_down_f32", .image = "experts_bf16", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    .{ .launch = .{ .name = "experts_bf16 volta tf_bf16_experts_prompt_swiglu", .symbol = "tf_bf16_experts_prompt_swiglu", .image = "experts_bf16", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    .{ .launch = .{ .name = "experts_bf16 volta tf_bf16_experts_prompt_down_f32", .symbol = "tf_bf16_experts_prompt_down_f32", .image = "experts_bf16", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    .{ .launch = .{ .name = "fp8_experts volta decode gate-up", .symbol = "_ZN14tf_fp8_experts17fp8_expert_kernelILi2ELi2ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_Pvifi", .image = "fp8_experts", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    .{ .launch = .{ .name = "fp8_experts volta decode down f32", .symbol = "_ZN14tf_fp8_experts17fp8_expert_kernelILi1ELi0ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_Pvifi", .image = "fp8_experts", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    .{ .launch = .{ .name = "fp8_experts volta prompt gate-up", .symbol = "_ZN14tf_fp8_experts24fp8_expert_prompt_kernelILi2ELi2ELi2ELi2EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_Pvifi", .image = "fp8_experts", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    .{ .launch = .{ .name = "fp8_experts volta prompt down f32", .symbol = "_ZN14tf_fp8_experts24fp8_expert_prompt_kernelILi1ELi0ELi4ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_Pvifi", .image = "fp8_experts", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
 };
 
 test "volta sm_70 Gate 5 records: unique names and symbols, exact sm_70 bounds, and p256_ids shared budget" {
