@@ -23,6 +23,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - cuda ranks: every record after the key proof crosses the liveness lines sealed, and a failed gather wipes and frees its buffers (#3102).
 
 - flashnext cuda: at `--tp 2` a resumed prompt sends only the images past its kept state through the tower, as one rank does since #3133; every rank restores first (#7629).
+- Server: a streamed reply whose output stays hidden for a long time (a long thinking phase) now gets its SSE keepalives even while the engine keeps sending tokens; visible output, reasoning, finish reasons and usage are unchanged. Fixes #7533.
 
 - xpu: LFM3 KV grown on demand at the default context, Qwen3-ASR checkpoint unmapped tensor by tensor; same bits (#7551). Thanks to @jschmied.
 
