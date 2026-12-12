@@ -71,4 +71,4 @@ zig/kernels/cuda/qmmf.cu	b1efe6706ae39186ca65e9faa836481be4569b81234fcaa0566d634
 zig/src/cuda/experts.zig	e5689f28381d570835aefef3ba89e8bbae90117a87f7152d1d1ba462b4ce240a	0	sm_70 Volta FlashNext NVFP4 support; sm_80+ unchanged
 zig/src/families/flashnext/cuda_head.zig	2757f3200b554e6f8701dc71609e37ca20002d257cb4fb5efebe9bd8770e3517	0	sm_70 Volta FlashNext 4-rank tensor parallelism; TP=1/TP=2 unchanged
 zig/src/families/flashnext/cuda_rank_engine.zig	6f047324c03e224d7a8a4a2ee17b78c93c76be82180c4909f4544e8d3b073b83	0	sm_70 Volta FlashNext 4-rank tensor parallelism; TP=1/TP=2 unchanged
-zig/src/families/flashnext/cuda_rank_memory.zig	daea0aad60819238e2389591c2579a0cbe930b76716163eebdb3d71d95719e46	0	sm_70 Volta FlashNext 4-rank tensor parallelism; TP=1/TP=2 unchanged
+zig/src/families/flashnext/cuda_rank_memory.zig	8cad828863a4806efcdbfacb48de6255a78a4a5c2e28191e99352d473b4df410	0	sm_70 Volta FlashNext 4-rank tensor parallelism; TP=1/TP=2 unchanged; sm_70 Volta FlashNext 125B sharded lm_head sizing; TP=1/TP=2 unchanged

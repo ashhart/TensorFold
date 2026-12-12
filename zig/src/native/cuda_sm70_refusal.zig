@@ -57,54 +57,68 @@ fn strEq(obj: std.json.ObjectMap, key: []const u8, want: []const u8) bool {
     return v == .string and std.mem.eql(u8, v.string, want);
 }
 
-/// True when `dir/config.json` names a 35B Qwen4-35B-A3B ModelOpt NVFP4 checkpoint.
-fn isQwen4Moe35BNvfp4(a: std.mem.Allocator, io: std.Io, dir: []const u8) !bool {
+const Qwen4Kind = enum { none, qwen4_35b, flashnext_125b };
+
+/// Classify `dir/config.json` as a 35B Qwen4-35B-A3B or 125B Qwen3.8-Flash-Next ModelOpt NVFP4 checkpoint.
+fn qwen4Nvfp4Kind(a: std.mem.Allocator, io: std.Io, dir: []const u8) !Qwen4Kind {
     const path = try std.fs.path.join(a, &.{ dir, "config.json" });
     defer a.free(path);
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20)) catch return false;
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20)) catch return .none;
     defer a.free(bytes);
-    const doc = std.json.parseFromSlice(std.json.Value, a, bytes, .{}) catch return false;
+    const doc = std.json.parseFromSlice(std.json.Value, a, bytes, .{}) catch return .none;
     defer doc.deinit();
-    if (doc.value != .object) return false;
+    if (doc.value != .object) return .none;
     const root = doc.value.object;
-    const text = if (root.get("text_config")) |v| (if (v == .object) v.object else return false) else root;
-    if (!intEq(text, "hidden_size", 2048) or !intEq(text, "num_experts", 256) or
-        !intEq(text, "num_experts_per_tok", 8) or !intEq(text, "moe_intermediate_size", 512)) return false;
-    const qv = root.get("quantization_config") orelse text.get("quantization_config") orelse return false;
-    if (qv != .object) return false;
+    const text = if (root.get("text_config")) |v| (if (v == .object) v.object else return .none) else root;
+    const kind: Qwen4Kind = if (intEq(text, "hidden_size", 2048) and intEq(text, "num_experts", 256) and
+        intEq(text, "num_experts_per_tok", 8) and intEq(text, "moe_intermediate_size", 512))
+        .qwen4_35b
+    else if (intEq(text, "hidden_size", 2560) and intEq(text, "num_experts", 512) and
+        intEq(text, "num_experts_per_tok", 10) and intEq(text, "moe_intermediate_size", 640))
+        .flashnext_125b
+    else
+        return .none;
+    const qv = root.get("quantization_config") orelse text.get("quantization_config") orelse return .none;
+    if (qv != .object) return .none;
     const q = qv.object;
-    if (!strEq(q, "quant_method", "modelopt") or !strEq(q, "quant_algo", "MIXED_PRECISION")) return false;
-    const qlv = q.get("quantized_layers") orelse return false;
-    if (qlv != .object) return false;
+    if (!strEq(q, "quant_method", "modelopt") or !strEq(q, "quant_algo", "MIXED_PRECISION")) return .none;
+    const qlv = q.get("quantized_layers") orelse return .none;
+    if (qlv != .object) return .none;
     const ql = qlv.object;
     const ev = ql.get("model.language_model.layers.0.mlp.experts") orelse
-        ql.get("language_model.model.layers.0.mlp.experts") orelse return false;
-    if (ev != .object) return false;
-    return strEq(ev.object, "quant_algo", "NVFP4") and intEq(ev.object, "group_size", 16);
+        ql.get("language_model.model.layers.0.mlp.experts") orelse return .none;
+    if (ev != .object) return .none;
+    return if (strEq(ev.object, "quant_algo", "NVFP4") and intEq(ev.object, "group_size", 16)) kind else .none;
 }
 
-/// Volta serves single-GPU Qwen3.5 MLX affine-4 (plain/DFlash2) and plain Qwen4-35B-A3B NVFP4 (--tp 1/2/4).
+/// Volta serves single-GPU dense Qwen3.5 MLX affine-4, plain Qwen4-35B (--tp 1/2/4) and Flash Next 125B (--tp 4) NVFP4.
 pub fn product(a: std.mem.Allocator, io: std.Io, o: api.Open, moss_image: bool, problem: *[]const u8) !bool {
     const model = if (moss_image) "MOSS-Image" else o.model_type;
     if (isQwen4Moe(model)) {
-        problem.* = if ((o.tp != 1 and o.tp != 2 and o.tp != 4) or o.rank >= o.tp)
-            "sm_70 product: Qwen4-35B-A3B on Volta serves --tp 1, --tp 2 or --tp 4 with --rank below --tp"
-        else if (o.vision != null)
+        if ((o.tp != 1 and o.tp != 2 and o.tp != 4) or o.rank >= o.tp) {
+            problem.* = "sm_70 product: Qwen4/Flash Next on Volta serves --tp 1, --tp 2 or --tp 4 with --rank below --tp";
+            return true;
+        }
+        problem.* = if (o.vision != null)
             "sm_70 product: --vision is not qualified; serve text without --vision"
         else if (o.precision == .full)
             "sm_70 product: --precision full is not qualified; use checkpoint precision"
         else if (o.slide)
             "sm_70 product: --slide is not qualified on Volta; omit it"
         else if (o.drafts or o.mtp_drafts != null or o.drafter != null)
-            "sm_70 product: drafting is not qualified for Qwen4-35B-A3B yet; pass --no-drafts"
-        else if (!try isQwen4Moe35BNvfp4(a, io, o.dir))
-            "sm_70 product: use a 35B Qwen4-35B-A3B ModelOpt NVFP4 checkpoint (hidden 2048, 256 experts)"
-        else
-            return false;
+            "sm_70 product: drafting is not qualified for Qwen4/Flash Next on Volta yet; pass --no-drafts"
+        else switch (try qwen4Nvfp4Kind(a, io, o.dir)) {
+            .qwen4_35b => return false,
+            .flashnext_125b => if (o.tp == 4)
+                return false
+            else
+                "sm_70 product: Qwen3.8-Flash-Next 125B on Volta requires --tp 4 with --rank below 4",
+            .none => "sm_70 product: use a Qwen4-35B-A3B or Qwen3.8-Flash-Next 125B ModelOpt NVFP4 checkpoint",
+        };
         return true;
     }
     if (!std.mem.eql(u8, model, qwen35.native.model_type)) {
-        problem.* = try std.fmt.allocPrint(a, "sm_70 product: {s} is not qualified; serve dense Qwen3.5 MLX affine 4-bit or Qwen4-35B-A3B ModelOpt NVFP4 checkpoints", .{model});
+        problem.* = try std.fmt.allocPrint(a, "sm_70 product: {s} is not qualified; serve dense Qwen3.5 MLX affine 4-bit or Qwen4/Flash Next ModelOpt NVFP4 checkpoints", .{model});
         return true;
     }
     problem.* = if (o.tp != 1 or o.rank != 0)
@@ -158,6 +172,15 @@ test "sm_70 product: admits plain Qwen4-35B ModelOpt NVFP4 (--tp 1/2/4) and refu
     try std.testing.expect(try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = false, .slide = true }, false, &problem));
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\"," ++ body35 ++ "}" });
     try std.testing.expect(try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = false }, false, &problem));
+    const body125 = "\"text_config\":{\"model_type\":\"qwen4_exp_text\",\"hidden_size\":2560,\"num_experts\":512,\"num_experts_per_tok\":10,\"moe_intermediate_size\":640}";
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_exp\"," ++ nvfp4 ++ "," ++ body125 ++ "}" });
+    try std.testing.expect(!try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = false, .tp = 4, .rank = 3 }, false, &problem));
+    try std.testing.expect(try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = false, .tp = 1 }, false, &problem));
+    try std.testing.expect(std.mem.indexOf(u8, problem, "--tp 4") != null);
+    try std.testing.expect(try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = false, .tp = 2, .rank = 1 }, false, &problem));
+    try std.testing.expect(std.mem.indexOf(u8, problem, "--tp 4") != null);
+    try std.testing.expect(try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = true, .tp = 4 }, false, &problem));
+    try std.testing.expect(std.mem.indexOf(u8, problem, "--no-drafts") != null);
 }
 
 test "sm_70 startup: gates -Dgpu=sm_70, -Dsm=70, -Dsm=70,86 and prebuilt -Dfatbins; skips release multi-SM" {
