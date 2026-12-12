@@ -1,0 +1,622 @@
+reset
+uploadPromptFrames n=5
+setPos 0
+embedBackbone c0=0 t=1
+backboneLayer li=0 t=1 c0=0
+backboneLayer li=1 t=1 c0=0
+backboneLayer li=2 t=1 c0=0
+backboneLayer li=3 t=1 c0=0
+backboneLayer li=4 t=1 c0=0
+backboneLayer li=5 t=1 c0=0
+backboneLayer li=6 t=1 c0=0
+backboneLayer li=7 t=1 c0=0
+backboneLayer li=8 t=1 c0=0
+backboneLayer li=9 t=1 c0=0
+backboneLayer li=10 t=1 c0=0
+backboneLayer li=11 t=1 c0=0
+backboneLayer li=12 t=1 c0=0
+backboneLayer li=13 t=1 c0=0
+backboneLayer li=14 t=1 c0=0
+backboneLayer li=15 t=1 c0=0
+backboneLayer li=16 t=1 c0=0
+backboneLayer li=17 t=1 c0=0
+backboneLayer li=18 t=1 c0=0
+backboneLayer li=19 t=1 c0=0
+backboneLayer li=20 t=1 c0=0
+backboneLayer li=21 t=1 c0=0
+backboneLayer li=22 t=1 c0=0
+backboneLayer li=23 t=1 c0=0
+backboneLayer li=24 t=1 c0=0
+backboneLayer li=25 t=1 c0=0
+backboneLayer li=26 t=1 c0=0
+backboneLayer li=27 t=1 c0=0
+backboneLayer li=28 t=1 c0=0
+backboneLayer li=29 t=1 c0=0
+backboneLayer li=30 t=1 c0=0
+backboneLayer li=31 t=1 c0=0
+backboneLayer li=32 t=1 c0=0
+backboneLayer li=33 t=1 c0=0
+backboneLayer li=34 t=1 c0=0
+backboneLayer li=35 t=1 c0=0
+backboneLayer li=36 t=1 c0=0
+backboneLayer li=37 t=1 c0=0
+backboneLayer li=38 t=1 c0=0
+backboneLayer li=39 t=1 c0=0
+finalNorm t=1
+towerLayer ti=0 tt=1 c0=0 hin=hfin hout=th0
+towerLayer ti=1 tt=1 c0=0 hin=th0 hout=th1
+towerLayer ti=2 tt=1 c0=0 hin=th1 hout=th0
+towerLayer ti=3 tt=1 c0=0 hin=th0 hout=th1
+towerLayer ti=4 tt=1 c0=0 hin=th1 hout=th0
+towerLayer ti=5 tt=1 c0=0 hin=th0 hout=th1
+towerLayer ti=6 tt=1 c0=0 hin=th1 hout=th0
+towerLayer ti=7 tt=1 c0=0 hin=th0 hout=th1
+towerLayer ti=8 tt=1 c0=0 hin=th1 hout=th0
+towerLayer ti=9 tt=1 c0=0 hin=th0 hout=th1
+towerLayer ti=10 tt=1 c0=0 hin=th1 hout=th0
+towerLayer ti=11 tt=1 c0=0 hin=th0 hout=th1
+towerLayer ti=12 tt=1 c0=0 hin=th1 hout=th0
+setPos 1
+embedBackbone c0=1 t=1
+backboneLayer li=0 t=1 c0=1
+backboneLayer li=1 t=1 c0=1
+backboneLayer li=2 t=1 c0=1
+backboneLayer li=3 t=1 c0=1
+backboneLayer li=4 t=1 c0=1
+backboneLayer li=5 t=1 c0=1
+backboneLayer li=6 t=1 c0=1
+backboneLayer li=7 t=1 c0=1
+backboneLayer li=8 t=1 c0=1
+backboneLayer li=9 t=1 c0=1
+backboneLayer li=10 t=1 c0=1
+backboneLayer li=11 t=1 c0=1
+backboneLayer li=12 t=1 c0=1
+backboneLayer li=13 t=1 c0=1
+backboneLayer li=14 t=1 c0=1
+backboneLayer li=15 t=1 c0=1
+backboneLayer li=16 t=1 c0=1
+backboneLayer li=17 t=1 c0=1
+backboneLayer li=18 t=1 c0=1
+backboneLayer li=19 t=1 c0=1
+backboneLayer li=20 t=1 c0=1
+backboneLayer li=21 t=1 c0=1
+backboneLayer li=22 t=1 c0=1
+backboneLayer li=23 t=1 c0=1
+backboneLayer li=24 t=1 c0=1
+backboneLayer li=25 t=1 c0=1
+backboneLayer li=26 t=1 c0=1
+backboneLayer li=27 t=1 c0=1
+backboneLayer li=28 t=1 c0=1
+backboneLayer li=29 t=1 c0=1
+backboneLayer li=30 t=1 c0=1
+backboneLayer li=31 t=1 c0=1
+backboneLayer li=32 t=1 c0=1
+backboneLayer li=33 t=1 c0=1
+backboneLayer li=34 t=1 c0=1
+backboneLayer li=35 t=1 c0=1
+backboneLayer li=36 t=1 c0=1
+backboneLayer li=37 t=1 c0=1
+backboneLayer li=38 t=1 c0=1
+backboneLayer li=39 t=1 c0=1
+finalNorm t=1
+towerLayer ti=0 tt=1 c0=1 hin=hfin hout=th0
+towerLayer ti=1 tt=1 c0=1 hin=th0 hout=th1
+towerLayer ti=2 tt=1 c0=1 hin=th1 hout=th0
+towerLayer ti=3 tt=1 c0=1 hin=th0 hout=th1
+towerLayer ti=4 tt=1 c0=1 hin=th1 hout=th0
+towerLayer ti=5 tt=1 c0=1 hin=th0 hout=th1
+towerLayer ti=6 tt=1 c0=1 hin=th1 hout=th0
+towerLayer ti=7 tt=1 c0=1 hin=th0 hout=th1
+towerLayer ti=8 tt=1 c0=1 hin=th1 hout=th0
+towerLayer ti=9 tt=1 c0=1 hin=th0 hout=th1
+towerLayer ti=10 tt=1 c0=1 hin=th1 hout=th0
+towerLayer ti=11 tt=1 c0=1 hin=th0 hout=th1
+towerLayer ti=12 tt=1 c0=1 hin=th1 hout=th0
+setPos 2
+embedBackbone c0=2 t=1
+backboneLayer li=0 t=1 c0=2
+backboneLayer li=1 t=1 c0=2
+backboneLayer li=2 t=1 c0=2
+backboneLayer li=3 t=1 c0=2
+backboneLayer li=4 t=1 c0=2
+backboneLayer li=5 t=1 c0=2
+backboneLayer li=6 t=1 c0=2
+backboneLayer li=7 t=1 c0=2
+backboneLayer li=8 t=1 c0=2
+backboneLayer li=9 t=1 c0=2
+backboneLayer li=10 t=1 c0=2
+backboneLayer li=11 t=1 c0=2
+backboneLayer li=12 t=1 c0=2
+backboneLayer li=13 t=1 c0=2
+backboneLayer li=14 t=1 c0=2
+backboneLayer li=15 t=1 c0=2
+backboneLayer li=16 t=1 c0=2
+backboneLayer li=17 t=1 c0=2
+backboneLayer li=18 t=1 c0=2
+backboneLayer li=19 t=1 c0=2
+backboneLayer li=20 t=1 c0=2
+backboneLayer li=21 t=1 c0=2
+backboneLayer li=22 t=1 c0=2
+backboneLayer li=23 t=1 c0=2
+backboneLayer li=24 t=1 c0=2
+backboneLayer li=25 t=1 c0=2
+backboneLayer li=26 t=1 c0=2
+backboneLayer li=27 t=1 c0=2
+backboneLayer li=28 t=1 c0=2
+backboneLayer li=29 t=1 c0=2
+backboneLayer li=30 t=1 c0=2
+backboneLayer li=31 t=1 c0=2
+backboneLayer li=32 t=1 c0=2
+backboneLayer li=33 t=1 c0=2
+backboneLayer li=34 t=1 c0=2
+backboneLayer li=35 t=1 c0=2
+backboneLayer li=36 t=1 c0=2
+backboneLayer li=37 t=1 c0=2
+backboneLayer li=38 t=1 c0=2
+backboneLayer li=39 t=1 c0=2
+finalNorm t=1
+towerLayer ti=0 tt=1 c0=2 hin=hfin hout=th0
+towerLayer ti=1 tt=1 c0=2 hin=th0 hout=th1
+towerLayer ti=2 tt=1 c0=2 hin=th1 hout=th0
+towerLayer ti=3 tt=1 c0=2 hin=th0 hout=th1
+towerLayer ti=4 tt=1 c0=2 hin=th1 hout=th0
+towerLayer ti=5 tt=1 c0=2 hin=th0 hout=th1
+towerLayer ti=6 tt=1 c0=2 hin=th1 hout=th0
+towerLayer ti=7 tt=1 c0=2 hin=th0 hout=th1
+towerLayer ti=8 tt=1 c0=2 hin=th1 hout=th0
+towerLayer ti=9 tt=1 c0=2 hin=th0 hout=th1
+towerLayer ti=10 tt=1 c0=2 hin=th1 hout=th0
+towerLayer ti=11 tt=1 c0=2 hin=th0 hout=th1
+towerLayer ti=12 tt=1 c0=2 hin=th1 hout=th0
+setPos 3
+embedBackbone c0=3 t=1
+backboneLayer li=0 t=1 c0=3
+backboneLayer li=1 t=1 c0=3
+backboneLayer li=2 t=1 c0=3
+backboneLayer li=3 t=1 c0=3
+backboneLayer li=4 t=1 c0=3
+backboneLayer li=5 t=1 c0=3
+backboneLayer li=6 t=1 c0=3
+backboneLayer li=7 t=1 c0=3
+backboneLayer li=8 t=1 c0=3
+backboneLayer li=9 t=1 c0=3
+backboneLayer li=10 t=1 c0=3
+backboneLayer li=11 t=1 c0=3
+backboneLayer li=12 t=1 c0=3
+backboneLayer li=13 t=1 c0=3
+backboneLayer li=14 t=1 c0=3
+backboneLayer li=15 t=1 c0=3
+backboneLayer li=16 t=1 c0=3
+backboneLayer li=17 t=1 c0=3
+backboneLayer li=18 t=1 c0=3
+backboneLayer li=19 t=1 c0=3
+backboneLayer li=20 t=1 c0=3
+backboneLayer li=21 t=1 c0=3
+backboneLayer li=22 t=1 c0=3
+backboneLayer li=23 t=1 c0=3
+backboneLayer li=24 t=1 c0=3
+backboneLayer li=25 t=1 c0=3
+backboneLayer li=26 t=1 c0=3
+backboneLayer li=27 t=1 c0=3
+backboneLayer li=28 t=1 c0=3
+backboneLayer li=29 t=1 c0=3
+backboneLayer li=30 t=1 c0=3
+backboneLayer li=31 t=1 c0=3
+backboneLayer li=32 t=1 c0=3
+backboneLayer li=33 t=1 c0=3
+backboneLayer li=34 t=1 c0=3
+backboneLayer li=35 t=1 c0=3
+backboneLayer li=36 t=1 c0=3
+backboneLayer li=37 t=1 c0=3
+backboneLayer li=38 t=1 c0=3
+backboneLayer li=39 t=1 c0=3
+finalNorm t=1
+towerLayer ti=0 tt=1 c0=3 hin=hfin hout=th0
+towerLayer ti=1 tt=1 c0=3 hin=th0 hout=th1
+towerLayer ti=2 tt=1 c0=3 hin=th1 hout=th0
+towerLayer ti=3 tt=1 c0=3 hin=th0 hout=th1
+towerLayer ti=4 tt=1 c0=3 hin=th1 hout=th0
+towerLayer ti=5 tt=1 c0=3 hin=th0 hout=th1
+towerLayer ti=6 tt=1 c0=3 hin=th1 hout=th0
+towerLayer ti=7 tt=1 c0=3 hin=th0 hout=th1
+towerLayer ti=8 tt=1 c0=3 hin=th1 hout=th0
+towerLayer ti=9 tt=1 c0=3 hin=th0 hout=th1
+towerLayer ti=10 tt=1 c0=3 hin=th1 hout=th0
+towerLayer ti=11 tt=1 c0=3 hin=th0 hout=th1
+towerLayer ti=12 tt=1 c0=3 hin=th1 hout=th0
+setPos 4
+embedBackbone c0=4 t=1
+backboneLayer li=0 t=1 c0=4
+backboneLayer li=1 t=1 c0=4
+backboneLayer li=2 t=1 c0=4
+backboneLayer li=3 t=1 c0=4
+backboneLayer li=4 t=1 c0=4
+backboneLayer li=5 t=1 c0=4
+backboneLayer li=6 t=1 c0=4
+backboneLayer li=7 t=1 c0=4
+backboneLayer li=8 t=1 c0=4
+backboneLayer li=9 t=1 c0=4
+backboneLayer li=10 t=1 c0=4
+backboneLayer li=11 t=1 c0=4
+backboneLayer li=12 t=1 c0=4
+backboneLayer li=13 t=1 c0=4
+backboneLayer li=14 t=1 c0=4
+backboneLayer li=15 t=1 c0=4
+backboneLayer li=16 t=1 c0=4
+backboneLayer li=17 t=1 c0=4
+backboneLayer li=18 t=1 c0=4
+backboneLayer li=19 t=1 c0=4
+backboneLayer li=20 t=1 c0=4
+backboneLayer li=21 t=1 c0=4
+backboneLayer li=22 t=1 c0=4
+backboneLayer li=23 t=1 c0=4
+backboneLayer li=24 t=1 c0=4
+backboneLayer li=25 t=1 c0=4
+backboneLayer li=26 t=1 c0=4
+backboneLayer li=27 t=1 c0=4
+backboneLayer li=28 t=1 c0=4
+backboneLayer li=29 t=1 c0=4
+backboneLayer li=30 t=1 c0=4
+backboneLayer li=31 t=1 c0=4
+backboneLayer li=32 t=1 c0=4
+backboneLayer li=33 t=1 c0=4
+backboneLayer li=34 t=1 c0=4
+backboneLayer li=35 t=1 c0=4
+backboneLayer li=36 t=1 c0=4
+backboneLayer li=37 t=1 c0=4
+backboneLayer li=38 t=1 c0=4
+backboneLayer li=39 t=1 c0=4
+finalNorm t=1
+copyLastHidden row=0
+setPos 4
+uploadCurInput main=14
+uploadWindow -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 10 11 12 13 14
+uploadStep 1
+setPromptCounts n=5
+reset
+uploadPromptFrames n=3
+setPos 0
+embedBackbone c0=0 t=3
+probe backbone_input_embeds ptr=x rows=3 width=2048 f32=false
+backboneLayer li=0 t=3 c0=0
+probe backbone_hidden.layer00 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=1 t=3 c0=0
+probe backbone_hidden.layer01 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=2 t=3 c0=0
+probe backbone_hidden.layer02 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=3 t=3 c0=0
+probe backbone_hidden.layer03 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=4 t=3 c0=0
+probe backbone_hidden.layer04 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=5 t=3 c0=0
+probe backbone_hidden.layer05 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=6 t=3 c0=0
+probe backbone_hidden.layer06 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=7 t=3 c0=0
+probe backbone_hidden.layer07 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=8 t=3 c0=0
+probe backbone_hidden.layer08 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=9 t=3 c0=0
+probe backbone_hidden.layer09 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=10 t=3 c0=0
+probe backbone_hidden.layer10 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=11 t=3 c0=0
+probe backbone_hidden.layer11 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=12 t=3 c0=0
+probe backbone_hidden.layer12 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=13 t=3 c0=0
+probe backbone_hidden.layer13 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=14 t=3 c0=0
+probe backbone_hidden.layer14 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=15 t=3 c0=0
+probe backbone_hidden.layer15 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=16 t=3 c0=0
+probe backbone_hidden.layer16 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=17 t=3 c0=0
+probe backbone_hidden.layer17 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=18 t=3 c0=0
+probe backbone_hidden.layer18 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=19 t=3 c0=0
+probe backbone_hidden.layer19 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=20 t=3 c0=0
+probe backbone_hidden.layer20 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=21 t=3 c0=0
+probe backbone_hidden.layer21 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=22 t=3 c0=0
+probe backbone_hidden.layer22 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=23 t=3 c0=0
+probe backbone_hidden.layer23 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=24 t=3 c0=0
+probe backbone_hidden.layer24 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=25 t=3 c0=0
+probe backbone_hidden.layer25 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=26 t=3 c0=0
+probe backbone_hidden.layer26 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=27 t=3 c0=0
+probe backbone_hidden.layer27 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=28 t=3 c0=0
+probe backbone_hidden.layer28 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=29 t=3 c0=0
+probe backbone_hidden.layer29 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=30 t=3 c0=0
+probe backbone_hidden.layer30 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=31 t=3 c0=0
+probe backbone_hidden.layer31 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=32 t=3 c0=0
+probe backbone_hidden.layer32 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=33 t=3 c0=0
+probe backbone_hidden.layer33 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=34 t=3 c0=0
+probe backbone_hidden.layer34 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=35 t=3 c0=0
+probe backbone_hidden.layer35 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=36 t=3 c0=0
+probe backbone_hidden.layer36 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=37 t=3 c0=0
+probe backbone_hidden.layer37 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=38 t=3 c0=0
+probe backbone_hidden.layer38 ptr=x rows=3 width=2048 f32=false
+backboneLayer li=39 t=3 c0=0
+probe backbone_hidden.layer39 ptr=x rows=3 width=2048 f32=false
+finalNorm t=3
+probe backbone_final_norm ptr=hfin rows=3 width=2048 f32=false
+copyLastHidden row=2
+towerLayer ti=0 tt=2 c0=0 hin=hfin hout=th0
+probe tower_prefill.layer00 ptr=th0 rows=2 width=2048 f32=false
+towerLayer ti=1 tt=2 c0=0 hin=th0 hout=th1
+probe tower_prefill.layer01 ptr=th1 rows=2 width=2048 f32=false
+towerLayer ti=2 tt=2 c0=0 hin=th1 hout=th0
+probe tower_prefill.layer02 ptr=th0 rows=2 width=2048 f32=false
+towerLayer ti=3 tt=2 c0=0 hin=th0 hout=th1
+probe tower_prefill.layer03 ptr=th1 rows=2 width=2048 f32=false
+towerLayer ti=4 tt=2 c0=0 hin=th1 hout=th0
+probe tower_prefill.layer04 ptr=th0 rows=2 width=2048 f32=false
+towerLayer ti=5 tt=2 c0=0 hin=th0 hout=th1
+probe tower_prefill.layer05 ptr=th1 rows=2 width=2048 f32=false
+towerLayer ti=6 tt=2 c0=0 hin=th1 hout=th0
+probe tower_prefill.layer06 ptr=th0 rows=2 width=2048 f32=false
+towerLayer ti=7 tt=2 c0=0 hin=th0 hout=th1
+probe tower_prefill.layer07 ptr=th1 rows=2 width=2048 f32=false
+towerLayer ti=8 tt=2 c0=0 hin=th1 hout=th0
+probe tower_prefill.layer08 ptr=th0 rows=2 width=2048 f32=false
+towerLayer ti=9 tt=2 c0=0 hin=th0 hout=th1
+probe tower_prefill.layer09 ptr=th1 rows=2 width=2048 f32=false
+towerLayer ti=10 tt=2 c0=0 hin=th1 hout=th0
+probe tower_prefill.layer10 ptr=th0 rows=2 width=2048 f32=false
+towerLayer ti=11 tt=2 c0=0 hin=th0 hout=th1
+probe tower_prefill.layer11 ptr=th1 rows=2 width=2048 f32=false
+towerLayer ti=12 tt=2 c0=0 hin=th1 hout=th0
+probe tower_prefill.layer12 ptr=th0 rows=2 width=2048 f32=false
+setPos 2
+uploadCurInput main=12
+uploadWindow -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 10 11 12
+uploadStep 1
+setPromptCounts n=3
+reset
+uploadPromptFrames n=4
+setPos 0
+embedBackbone c0=0 t=1
+backboneLayer li=0 t=1 c0=0
+backboneLayer li=1 t=1 c0=0
+backboneLayer li=2 t=1 c0=0
+backboneLayer li=3 t=1 c0=0
+backboneLayer li=4 t=1 c0=0
+backboneLayer li=5 t=1 c0=0
+backboneLayer li=6 t=1 c0=0
+backboneLayer li=7 t=1 c0=0
+backboneLayer li=8 t=1 c0=0
+backboneLayer li=9 t=1 c0=0
+backboneLayer li=10 t=1 c0=0
+backboneLayer li=11 t=1 c0=0
+backboneLayer li=12 t=1 c0=0
+backboneLayer li=13 t=1 c0=0
+backboneLayer li=14 t=1 c0=0
+backboneLayer li=15 t=1 c0=0
+backboneLayer li=16 t=1 c0=0
+backboneLayer li=17 t=1 c0=0
+backboneLayer li=18 t=1 c0=0
+backboneLayer li=19 t=1 c0=0
+backboneLayer li=20 t=1 c0=0
+backboneLayer li=21 t=1 c0=0
+backboneLayer li=22 t=1 c0=0
+backboneLayer li=23 t=1 c0=0
+backboneLayer li=24 t=1 c0=0
+backboneLayer li=25 t=1 c0=0
+backboneLayer li=26 t=1 c0=0
+backboneLayer li=27 t=1 c0=0
+backboneLayer li=28 t=1 c0=0
+backboneLayer li=29 t=1 c0=0
+backboneLayer li=30 t=1 c0=0
+backboneLayer li=31 t=1 c0=0
+backboneLayer li=32 t=1 c0=0
+backboneLayer li=33 t=1 c0=0
+backboneLayer li=34 t=1 c0=0
+backboneLayer li=35 t=1 c0=0
+backboneLayer li=36 t=1 c0=0
+backboneLayer li=37 t=1 c0=0
+backboneLayer li=38 t=1 c0=0
+backboneLayer li=39 t=1 c0=0
+finalNorm t=1
+towerLayer ti=0 tt=1 c0=0 hin=hfin hout=th0
+towerLayer ti=1 tt=1 c0=0 hin=th0 hout=th1
+towerLayer ti=2 tt=1 c0=0 hin=th1 hout=th0
+towerLayer ti=3 tt=1 c0=0 hin=th0 hout=th1
+towerLayer ti=4 tt=1 c0=0 hin=th1 hout=th0
+towerLayer ti=5 tt=1 c0=0 hin=th0 hout=th1
+towerLayer ti=6 tt=1 c0=0 hin=th1 hout=th0
+towerLayer ti=7 tt=1 c0=0 hin=th0 hout=th1
+towerLayer ti=8 tt=1 c0=0 hin=th1 hout=th0
+towerLayer ti=9 tt=1 c0=0 hin=th0 hout=th1
+towerLayer ti=10 tt=1 c0=0 hin=th1 hout=th0
+towerLayer ti=11 tt=1 c0=0 hin=th0 hout=th1
+towerLayer ti=12 tt=1 c0=0 hin=th1 hout=th0
+setPos 1
+embedBackbone c0=1 t=1
+backboneLayer li=0 t=1 c0=1
+backboneLayer li=1 t=1 c0=1
+backboneLayer li=2 t=1 c0=1
+backboneLayer li=3 t=1 c0=1
+backboneLayer li=4 t=1 c0=1
+backboneLayer li=5 t=1 c0=1
+backboneLayer li=6 t=1 c0=1
+backboneLayer li=7 t=1 c0=1
+backboneLayer li=8 t=1 c0=1
+backboneLayer li=9 t=1 c0=1
+backboneLayer li=10 t=1 c0=1
+backboneLayer li=11 t=1 c0=1
+backboneLayer li=12 t=1 c0=1
+backboneLayer li=13 t=1 c0=1
+backboneLayer li=14 t=1 c0=1
+backboneLayer li=15 t=1 c0=1
+backboneLayer li=16 t=1 c0=1
+backboneLayer li=17 t=1 c0=1
+backboneLayer li=18 t=1 c0=1
+backboneLayer li=19 t=1 c0=1
+backboneLayer li=20 t=1 c0=1
+backboneLayer li=21 t=1 c0=1
+backboneLayer li=22 t=1 c0=1
+backboneLayer li=23 t=1 c0=1
+backboneLayer li=24 t=1 c0=1
+backboneLayer li=25 t=1 c0=1
+backboneLayer li=26 t=1 c0=1
+backboneLayer li=27 t=1 c0=1
+backboneLayer li=28 t=1 c0=1
+backboneLayer li=29 t=1 c0=1
+backboneLayer li=30 t=1 c0=1
+backboneLayer li=31 t=1 c0=1
+backboneLayer li=32 t=1 c0=1
+backboneLayer li=33 t=1 c0=1
+backboneLayer li=34 t=1 c0=1
+backboneLayer li=35 t=1 c0=1
+backboneLayer li=36 t=1 c0=1
+backboneLayer li=37 t=1 c0=1
+backboneLayer li=38 t=1 c0=1
+backboneLayer li=39 t=1 c0=1
+finalNorm t=1
+towerLayer ti=0 tt=1 c0=1 hin=hfin hout=th0
+towerLayer ti=1 tt=1 c0=1 hin=th0 hout=th1
+towerLayer ti=2 tt=1 c0=1 hin=th1 hout=th0
+towerLayer ti=3 tt=1 c0=1 hin=th0 hout=th1
+towerLayer ti=4 tt=1 c0=1 hin=th1 hout=th0
+towerLayer ti=5 tt=1 c0=1 hin=th0 hout=th1
+towerLayer ti=6 tt=1 c0=1 hin=th1 hout=th0
+towerLayer ti=7 tt=1 c0=1 hin=th0 hout=th1
+towerLayer ti=8 tt=1 c0=1 hin=th1 hout=th0
+towerLayer ti=9 tt=1 c0=1 hin=th0 hout=th1
+towerLayer ti=10 tt=1 c0=1 hin=th1 hout=th0
+towerLayer ti=11 tt=1 c0=1 hin=th0 hout=th1
+towerLayer ti=12 tt=1 c0=1 hin=th1 hout=th0
+setPos 2
+embedBackbone c0=2 t=1
+backboneLayer li=0 t=1 c0=2
+backboneLayer li=1 t=1 c0=2
+backboneLayer li=2 t=1 c0=2
+backboneLayer li=3 t=1 c0=2
+backboneLayer li=4 t=1 c0=2
+backboneLayer li=5 t=1 c0=2
+backboneLayer li=6 t=1 c0=2
+backboneLayer li=7 t=1 c0=2
+backboneLayer li=8 t=1 c0=2
+backboneLayer li=9 t=1 c0=2
+backboneLayer li=10 t=1 c0=2
+backboneLayer li=11 t=1 c0=2
+backboneLayer li=12 t=1 c0=2
+backboneLayer li=13 t=1 c0=2
+backboneLayer li=14 t=1 c0=2
+backboneLayer li=15 t=1 c0=2
+backboneLayer li=16 t=1 c0=2
+backboneLayer li=17 t=1 c0=2
+backboneLayer li=18 t=1 c0=2
+backboneLayer li=19 t=1 c0=2
+backboneLayer li=20 t=1 c0=2
+backboneLayer li=21 t=1 c0=2
+backboneLayer li=22 t=1 c0=2
+backboneLayer li=23 t=1 c0=2
+backboneLayer li=24 t=1 c0=2
+backboneLayer li=25 t=1 c0=2
+backboneLayer li=26 t=1 c0=2
+backboneLayer li=27 t=1 c0=2
+backboneLayer li=28 t=1 c0=2
+backboneLayer li=29 t=1 c0=2
+backboneLayer li=30 t=1 c0=2
+backboneLayer li=31 t=1 c0=2
+backboneLayer li=32 t=1 c0=2
+backboneLayer li=33 t=1 c0=2
+backboneLayer li=34 t=1 c0=2
+backboneLayer li=35 t=1 c0=2
+backboneLayer li=36 t=1 c0=2
+backboneLayer li=37 t=1 c0=2
+backboneLayer li=38 t=1 c0=2
+backboneLayer li=39 t=1 c0=2
+finalNorm t=1
+towerLayer ti=0 tt=1 c0=2 hin=hfin hout=th0
+towerLayer ti=1 tt=1 c0=2 hin=th0 hout=th1
+towerLayer ti=2 tt=1 c0=2 hin=th1 hout=th0
+towerLayer ti=3 tt=1 c0=2 hin=th0 hout=th1
+towerLayer ti=4 tt=1 c0=2 hin=th1 hout=th0
+towerLayer ti=5 tt=1 c0=2 hin=th0 hout=th1
+towerLayer ti=6 tt=1 c0=2 hin=th1 hout=th0
+towerLayer ti=7 tt=1 c0=2 hin=th0 hout=th1
+towerLayer ti=8 tt=1 c0=2 hin=th1 hout=th0
+towerLayer ti=9 tt=1 c0=2 hin=th0 hout=th1
+towerLayer ti=10 tt=1 c0=2 hin=th1 hout=th0
+towerLayer ti=11 tt=1 c0=2 hin=th0 hout=th1
+towerLayer ti=12 tt=1 c0=2 hin=th1 hout=th0
+setPos 3
+embedBackbone c0=3 t=1
+backboneLayer li=0 t=1 c0=3
+backboneLayer li=1 t=1 c0=3
+backboneLayer li=2 t=1 c0=3
+backboneLayer li=3 t=1 c0=3
+backboneLayer li=4 t=1 c0=3
+backboneLayer li=5 t=1 c0=3
+backboneLayer li=6 t=1 c0=3
+backboneLayer li=7 t=1 c0=3
+backboneLayer li=8 t=1 c0=3
+backboneLayer li=9 t=1 c0=3
+backboneLayer li=10 t=1 c0=3
+backboneLayer li=11 t=1 c0=3
+backboneLayer li=12 t=1 c0=3
+backboneLayer li=13 t=1 c0=3
+backboneLayer li=14 t=1 c0=3
+backboneLayer li=15 t=1 c0=3
+backboneLayer li=16 t=1 c0=3
+backboneLayer li=17 t=1 c0=3
+backboneLayer li=18 t=1 c0=3
+backboneLayer li=19 t=1 c0=3
+backboneLayer li=20 t=1 c0=3
+backboneLayer li=21 t=1 c0=3
+backboneLayer li=22 t=1 c0=3
+backboneLayer li=23 t=1 c0=3
+backboneLayer li=24 t=1 c0=3
+backboneLayer li=25 t=1 c0=3
+backboneLayer li=26 t=1 c0=3
+backboneLayer li=27 t=1 c0=3
+backboneLayer li=28 t=1 c0=3
+backboneLayer li=29 t=1 c0=3
+backboneLayer li=30 t=1 c0=3
+backboneLayer li=31 t=1 c0=3
+backboneLayer li=32 t=1 c0=3
+backboneLayer li=33 t=1 c0=3
+backboneLayer li=34 t=1 c0=3
+backboneLayer li=35 t=1 c0=3
+backboneLayer li=36 t=1 c0=3
+backboneLayer li=37 t=1 c0=3
+backboneLayer li=38 t=1 c0=3
+backboneLayer li=39 t=1 c0=3
+finalNorm t=1
+copyLastHidden row=0
+setPos 3
+uploadCurInput main=13
+uploadWindow -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 10 11 12 13
+uploadStep 1
+setPromptCounts n=4
+sync
+frameStep top_k=30 graphs=false probe=false
+downloadFrames start=0 count=1
+frameStep top_k=30 graphs=false probe=false
+frameStep top_k=30 graphs=false probe=false
+downloadFrames start=1 count=2
+frameStep top_k=30 graphs=false probe=false
+frameStep top_k=30 graphs=false probe=false
+downloadFrames start=3 count=2
