@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM Metal: refresh detached residency sets one at a time (#7181). Thanks to @heitke.
+
 - fitq_moe: size runTok16 self-plan nitems for tile=16 instead of quarter_tile (#7634). Thanks to @shanedertrain.
 
 - Batch Qwen4 CUDA EXL3 routed experts after top-k selection (#7520). Thanks to @aakaash9.
