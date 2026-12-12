@@ -206,10 +206,23 @@ pub fn Ops(comptime G: type) type {
         pub fn hcDownAct(o: *Self, layer: usize, b: graph.Boundary, normed: Tensor, streams: usize) !?Tensor {
             if (!@hasDecl(G, "hcnDownAct") or o.trace != null or o.model.c.hidden != 2048) return null;
             const down = o.hc(layer, b).down;
-            if (!o.gpu.canHcnDownAct(down, normed, streams)) return null;
+            const fused = @hasDecl(G, "hcnDownInject") and o.gpu.canHcnDownInject(down, null, normed, streams);
+            if (!fused and !o.gpu.canHcnDownAct(down, normed, streams)) return null;
             const low = try o.take(normed.rows, 256);
-            try o.gpu.hcnDownAct(down, normed, low);
+            if (@hasDecl(G, "hcnDownInject") and fused) try o.gpu.hcnDownInject(down, null, normed, low, null) else try o.gpu.hcnDownAct(down, normed, low);
             return low;
+        }
+        /// One launch for a boundary's low rows and injection gates; null leaves the forward its separate steps.
+        pub fn hcDownInject(o: *Self, layer: usize, b: graph.Boundary, normed: Tensor, streams: usize) !?struct { low: Tensor, injection: Tensor } {
+            if (comptime !@hasDecl(G, "hcnDownInject")) return null;
+            if (o.trace != null or o.model.c.hidden != 2048) return null;
+            const h = o.hc(layer, b);
+            const inject = h.inject orelse return null;
+            if (!o.gpu.canHcnDownInject(h.down, inject, normed, streams)) return null;
+            const low = try o.take(normed.rows, 256);
+            const gates = try o.take(normed.rows, streams);
+            try o.gpu.hcnDownInject(h.down, inject, normed, low, gates);
+            return .{ .low = low, .injection = gates };
         }
         pub fn hcUpMix(o: *Self, layer: usize, b: graph.Boundary, low: Tensor, normed: Tensor, streams: usize) !?Tensor {
             if (!@hasDecl(G, "hcnUpMix") or o.trace != null or o.model.c.hidden != 2048) return null;
