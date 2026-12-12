@@ -32,7 +32,11 @@ pub fn bytes(at: usize, head: bool, h: Heads) usize {
 }
 
 pub fn bytesMode(at: usize, head: bool, h: Heads, nvfp4: bool) usize {
-    const own = wt.linear_n * (sizes.convBytes(h) + sizes.stateBytes(h)) + wt.attn_n * attnBytes(at, h, nvfp4) + tail_bytes;
+    return bytesModeFmt(at, head, h, nvfp4, .f32);
+}
+
+pub fn bytesModeFmt(at: usize, head: bool, h: Heads, nvfp4: bool, fmt: sizes.GdnStateFmt) usize {
+    const own = wt.linear_n * (sizes.convBytes(h) + sizes.stateBytesFmt(h, fmt)) + wt.attn_n * attnBytes(at, h, nvfp4) + tail_bytes;
     return own + if (head) attnBytes(at, head_heads, nvfp4) else 0;
 }
 
@@ -46,6 +50,7 @@ pub const Snap = struct {
     /// The model's heads its pieces hold (the saved sequence's): a sequence of other heads cannot take it.
     heads: Heads = .full,
     kv_nvfp4: bool = false,
+    gdn_state_fmt: sizes.GdnStateFmt = .f32,
 };
 
 /// Where a kept state's pieces sit in its buffer (move's order) for a pass's marks (Hooks.marks): whole heads only.
@@ -76,16 +81,21 @@ const Way = enum { save, restore, rows };
 
 /// A piece `move` copies: `layers` buffers of `n` bytes, rows of `row` bytes (0: whole) a `per`-position block each.
 pub const Piece = struct { layers: usize, n: usize, row: usize = 0, per: usize = 1 };
+pub const Order = struct { p: [11]Piece, len: usize };
 
 /// `move`'s pieces in order at `at` and the model's heads `h` (the disk image's at full): DeltaNet, attention, tail.
-pub fn order(at: usize, head: bool, h: Heads) struct { p: [11]Piece, len: usize } {
+pub fn order(at: usize, head: bool, h: Heads) Order {
     return orderMode(at, head, h, false);
 }
 
-pub fn orderMode(at: usize, head: bool, h: Heads, nvfp4: bool) struct { p: [11]Piece, len: usize } {
+pub fn orderMode(at: usize, head: bool, h: Heads, nvfp4: bool) Order {
+    return orderModeFmt(at, head, h, nvfp4, .f32);
+}
+
+pub fn orderModeFmt(at: usize, head: bool, h: Heads, nvfp4: bool, fmt: sizes.GdnStateFmt) Order {
     var o: [11]Piece = undefined;
     o[0] = .{ .layers = wt.linear_n, .n = sizes.convBytes(h) };
-    o[1] = .{ .layers = wt.linear_n, .n = sizes.stateBytes(h) };
+    o[1] = .{ .layers = wt.linear_n, .n = sizes.stateBytesFmt(h, fmt) };
     o[2..6].* = attnOrder(wt.attn_n, at, h, nvfp4);
     o[6] = .{ .layers = 1, .n = tail_bytes };
     if (head) o[7..11].* = attnOrder(1, at, head_heads, nvfp4);
@@ -108,7 +118,8 @@ fn move(stream: cuda.Stream, seq: *prompt.Seq, d: ?*Draft, base: u64, at: usize,
     const dr = stream.d;
     var off: u64 = 0;
     const nv4 = seq.kv_nvfp4;
-    const o = orderMode(at, d != null, seq.heads, nv4);
+    const sfmt = seq.gdn_state_fmt;
+    const o = orderModeFmt(at, d != null, seq.heads, nv4, sfmt);
     var bufs: [11][]cuda.DeviceBuffer = undefined;
     bufs[0..7].* = .{ seq.conv, seq.state, seq.kc, seq.vc, seq.ikc, seq.pooled, (&seq.tail)[0..1] };
     if (d) |h| bufs[7..11].* = .{ (&h.kc)[0..1], (&h.vc)[0..1], (&h.ikc)[0..1], (&h.pooled)[0..1] };
@@ -146,7 +157,7 @@ fn move(stream: cuda.Stream, seq: *prompt.Seq, d: ?*Draft, base: u64, at: usize,
             off += p.n;
         }
     }
-    std.debug.assert(off == bytesMode(at, d != null, seq.heads, nv4));
+    std.debug.assert(off == bytesModeFmt(at, d != null, seq.heads, nv4, sfmt));
 }
 
 /// A copy of `seq` (and of the head's cache, with `d`) as it stands after `seq.fed` tokens.
@@ -155,7 +166,7 @@ pub fn save(gpa: std.mem.Allocator, driver: *const cuda.Driver, stream: cuda.Str
     if (d) |h| if (h.len != at or h.drafted != 0) return error.NotAtMark;
     const snap = try gpa.create(Snap);
     errdefer gpa.destroy(snap);
-    snap.* = .{ .buf = try cuda.DeviceBuffer.alloc(driver, bytesMode(at, d != null, seq.heads, seq.kv_nvfp4)), .at = at, .history = seq.history, .head = d != null, .heads = seq.heads, .kv_nvfp4 = seq.kv_nvfp4 };
+    snap.* = .{ .buf = try cuda.DeviceBuffer.alloc(driver, bytesModeFmt(at, d != null, seq.heads, seq.kv_nvfp4, seq.gdn_state_fmt)), .at = at, .history = seq.history, .head = d != null, .heads = seq.heads, .kv_nvfp4 = seq.kv_nvfp4, .gdn_state_fmt = seq.gdn_state_fmt };
     errdefer snap.buf.free();
     errdefer cuda.completion.drain(driver, stream, "a failed snapshot save did not drain");
     try move(stream, seq, d, snap.buf.ptr, at, .save);
@@ -165,20 +176,24 @@ pub fn save(gpa: std.mem.Allocator, driver: *const cuda.Driver, stream: cuda.Str
 
 /// A kept state for position `at` that a pass running past it fills (Hooks.marks); `finish` adds the attention rows.
 pub fn prepare(gpa: std.mem.Allocator, driver: *const cuda.Driver, at: usize, history: [2]i64, head: bool, heads: Heads) !*Snap {
-    return prepareMode(gpa, driver, at, history, head, heads, false);
+    return prepareModeFmt(gpa, driver, at, history, head, heads, false, .f32);
 }
 
 pub fn prepareMode(gpa: std.mem.Allocator, driver: *const cuda.Driver, at: usize, history: [2]i64, head: bool, heads: Heads, nvfp4: bool) !*Snap {
+    return prepareModeFmt(gpa, driver, at, history, head, heads, nvfp4, .f32);
+}
+
+pub fn prepareModeFmt(gpa: std.mem.Allocator, driver: *const cuda.Driver, at: usize, history: [2]i64, head: bool, heads: Heads, nvfp4: bool, fmt: sizes.GdnStateFmt) !*Snap {
     const snap = try gpa.create(Snap);
     errdefer gpa.destroy(snap);
-    snap.* = .{ .buf = try cuda.DeviceBuffer.alloc(driver, bytesMode(at, head, heads, nvfp4)), .at = at, .history = history, .head = head, .heads = heads, .kv_nvfp4 = nvfp4 };
+    snap.* = .{ .buf = try cuda.DeviceBuffer.alloc(driver, bytesModeFmt(at, head, heads, nvfp4, fmt)), .at = at, .history = history, .head = head, .heads = heads, .kv_nvfp4 = nvfp4, .gdn_state_fmt = fmt };
     return snap;
 }
 
 /// After the pass ran past `snap.at`: the attention caches' first rows (and the head's) into `snap`, queued.
 pub fn finish(stream: cuda.Stream, seq: *prompt.Seq, d: ?*Draft, snap: *Snap) !void {
     if (seq.fed < snap.at) return error.NotAtMark;
-    if (snap.kv_nvfp4 != seq.kv_nvfp4) return error.SnapShape;
+    if (snap.kv_nvfp4 != seq.kv_nvfp4 or snap.gdn_state_fmt != seq.gdn_state_fmt) return error.SnapShape;
     if (d) |h| if (!snap.head or h.len < snap.at) return error.NotAtMark;
     try move(stream, seq, d, snap.buf.ptr, snap.at, .rows);
 }
@@ -186,7 +201,7 @@ pub fn finish(stream: cuda.Stream, seq: *prompt.Seq, d: ?*Draft, snap: *Snap) !v
 /// `seq` (and the head's cache, with `d`) becomes `snap`'s state; refused before any copy when it cannot hold it.
 pub fn restore(stream: cuda.Stream, seq: *prompt.Seq, d: ?*Draft, snap: *const Snap) !void {
     if (snap.at > seq.cap) return error.SequenceTooShort;
-    if (!snap.heads.eql(seq.heads) or snap.kv_nvfp4 != seq.kv_nvfp4) return error.SnapShape;
+    if (!snap.heads.eql(seq.heads) or snap.kv_nvfp4 != seq.kv_nvfp4 or snap.gdn_state_fmt != seq.gdn_state_fmt) return error.SnapShape;
     if (d) |h| if (!snap.head or snap.at > h.cap) return error.NoHeadState;
     // a state with the head's rows serves a stream without drafts too: those rows stay in the buffer
     try move(stream, seq, d, snap.buf.ptr, snap.at, .restore);
@@ -240,6 +255,11 @@ test "a state of the whole layer restores into no sequence of half the heads, an
         try std.testing.expectError(error.SnapShape, restore(stream, &seq, null, &kept));
         try std.testing.expectEqual(@as(usize, 0), seq.fed);
     }
+    // V13-F4 compact FP16 GDN state snapshots: reject f16 <-> f32 mismatch cleanly before any copy and verify size halving.
+    const kept_f16: Snap = .{ .buf = .{ .d = &driver, .ptr = 0x100, .len = 1, .borrowed = true }, .at = 1, .history = .{ 0, 0 }, .head = false, .heads = .full, .gdn_state_fmt = .f16 };
+    var seq_f32: prompt.Seq = .{ .heads = .full, .gdn_state_fmt = .f32, .conv = &.{}, .state = &.{}, .kc = &.{}, .vc = &.{}, .ikc = &.{}, .pooled = &.{}, .tail = .{ .d = &driver, .ptr = 0, .len = 0 }, .history = .{ 0, 0 }, .fed = 0, .logits = &.{}, .cap = 8 };
+    try std.testing.expectError(error.SnapShape, restore(stream, &seq_f32, null, &kept_f16));
+    try std.testing.expectEqual(wt.linear_n * (sizes.stateBytes(.full) / 2), bytesModeFmt(256, false, .full, true, .f32) - bytesModeFmt(256, false, .full, true, .f16));
 }
 
 test {

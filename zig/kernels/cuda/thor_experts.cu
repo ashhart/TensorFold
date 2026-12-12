@@ -246,3 +246,78 @@ tf_thor_down_w4a4_y16_v12(const uint8_t* __restrict__ XSF, int sf_stride, const 
   tf_thor_w4a4::body_down_w4a4_y16_v12_impl<true>(XSF, sf_stride, W_sfa, scale, KG, NB, items, counts, members, out, N,
                                                   skip, n_items, &tmx_fp4, &tmx_w_fp4, dyn_ctr);
 }
+
+// ==============================================================================================================
+// v13 Track V13-F4: sm_110a 2-CTA Cluster TMA Multicast MoE (__cluster_dims__(2, 1, 1), 10 TPC pairs!)
+// ==============================================================================================================
+extern "C" __global__ __cluster_dims__(2, 1, 1) void __launch_bounds__(tf_thor_w4a4::W4_UP13_THREADS, 1)
+tf_thor_up_w4a4_v13(const uint8_t* __restrict__ XSF, const float* __restrict__ XINVGS, int sf_stride, int slots,
+                    const uint8_t* __restrict__ W_sfa, const float* __restrict__ scale, int KG, int NB,
+                    const int* __restrict__ items, const int* __restrict__ counts, const int* __restrict__ members,
+                    uint8_t* __restrict__ out_q, uint8_t* __restrict__ out_sf, int N, float limit, int skip,
+                    int n_items, const __grid_constant__ CUtensorMap tmx_fp4,
+                    const __grid_constant__ CUtensorMap tmx_w_fp4, int* __restrict__ dyn_ctr) {
+  tf_thor_w4a4::body_up_w4a4_v13_impl<true>(XSF, XINVGS, sf_stride, slots, W_sfa, scale, KG, NB, items, counts,
+                                            members, out_q, out_sf, N, limit, skip, n_items, &tmx_fp4, &tmx_w_fp4,
+                                            dyn_ctr);
+}
+
+extern "C" __global__ __cluster_dims__(2, 1, 1) void __launch_bounds__(tf_thor_w4a4::W4_DN13_THREADS, 1)
+tf_thor_down_w4a4_y16_v13(const uint8_t* __restrict__ XSF, int sf_stride, const uint8_t* __restrict__ W_sfa,
+                          const float* __restrict__ scale, int KG, int NB, const int* __restrict__ items,
+                          const int* __restrict__ counts, const int* __restrict__ members, void* __restrict__ out,
+                          int N, int skip, int n_items, const __grid_constant__ CUtensorMap tmx_fp4,
+                          const __grid_constant__ CUtensorMap tmx_w_fp4, int* __restrict__ dyn_ctr) {
+  tf_thor_w4a4::body_down_w4a4_slot_v13_impl<false, true>(XSF, sf_stride, W_sfa, scale, KG, NB, items, counts, members,
+                                                          out, nullptr, N, skip, n_items, &tmx_fp4, &tmx_w_fp4,
+                                                          dyn_ctr);
+}
+
+extern "C" __global__ __cluster_dims__(2, 1, 1) void __launch_bounds__(tf_thor_w4a4::W4_DN13_THREADS, 1)
+tf_thor_down_w4a4_y8_v13(const uint8_t* __restrict__ XSF, int sf_stride, const uint8_t* __restrict__ W_sfa,
+                         const float* __restrict__ scale, int KG, int NB, const int* __restrict__ items,
+                         const int* __restrict__ counts, const int* __restrict__ members, uint8_t* __restrict__ out_q,
+                         uint8_t* __restrict__ out_sf, int N, int skip, int n_items,
+                         const __grid_constant__ CUtensorMap tmx_fp4, const __grid_constant__ CUtensorMap tmx_w_fp4,
+                         int* __restrict__ dyn_ctr) {
+  tf_thor_w4a4::body_down_w4a4_slot_v13_impl<true, true>(XSF, sf_stride, W_sfa, scale, KG, NB, items, counts, members,
+                                                         out_q, out_sf, N, skip, n_items, &tmx_fp4, &tmx_w_fp4,
+                                                         dyn_ctr);
+}
+
+// ==============================================================================================================
+// v13 Track V13-F4: Unified Native Pre-Packed W4A16 Decode & Medium-Batch Experts (-17.3 GiB duplicate BLK=576!)
+// ==============================================================================================================
+#define TF_THOR_NAT_CP16(NAME, GATED, NMAX, SW, SB, NDU, EW_, Y16) \
+  extern "C" __global__ void __launch_bounds__((16 + (EW_) + 3) * 32, 1) \
+      NAME(const __nv_bfloat16* __restrict__ X, int x_stride, int slots, const uint8_t* __restrict__ W_sfa, \
+           const float* __restrict__ scale, int KG, int NB, const int* __restrict__ items, \
+           const int* __restrict__ counts, const int* __restrict__ members, void* __restrict__ out, int N, \
+           float limit, int skip, int n_items, const __grid_constant__ CUtensorMap tmx_w_fp4, \
+           int* __restrict__ dyn_ctr) { \
+    body_nat_w4a16<GATED, NMAX, SW, SB, NDU, EW_, Y16, false>(X, x_stride, slots, W_sfa, scale, KG, NB, items, counts, \
+                                                              members, out, N, limit, skip, n_items, &tmx_w_fp4, \
+                                                              nullptr, dyn_ctr); \
+  }
+
+#define TF_THOR_NAT_TMA(NAME, GATED, NMAX, SW, SB, NDU, EW_, Y16) \
+  extern "C" __global__ void __launch_bounds__((16 + (EW_) + 3) * 32, 1) \
+      NAME(const __nv_bfloat16* __restrict__ X, int x_stride, int slots, const uint8_t* __restrict__ W_sfa, \
+           const float* __restrict__ scale, int KG, int NB, const int* __restrict__ items, \
+           const int* __restrict__ counts, const int* __restrict__ members, void* __restrict__ out, int N, \
+           float limit, int skip, int n_items, const __grid_constant__ CUtensorMap tmx_w_fp4, \
+           const __grid_constant__ CUtensorMap tmx_x, int* __restrict__ dyn_ctr) { \
+    body_nat_w4a16<GATED, NMAX, SW, SB, NDU, EW_, Y16, true>(X, x_stride, slots, W_sfa, scale, KG, NB, items, counts, \
+                                                             members, out, N, limit, skip, n_items, &tmx_w_fp4, \
+                                                             &tmx_x, dyn_ctr); \
+  }
+
+TF_THOR_NAT_CP16(tf_thor_up16_nat, true, 16, 8, 6, 4, 8, false)
+TF_THOR_NAT_CP16(tf_thor_down16_nat, false, 16, 8, 6, 4, 8, false)
+TF_THOR_NAT_CP16(tf_thor_down16_16_nat, false, 16, 8, 6, 4, 8, true)
+TF_THOR_NAT_TMA(tf_thor_up32_nat, true, 32, 6, 4, 4, 4, false)
+TF_THOR_NAT_TMA(tf_thor_down32_nat, false, 32, 8, 3, 4, 4, false)
+TF_THOR_NAT_TMA(tf_thor_down32_16_nat, false, 32, 8, 3, 4, 4, true)
+TF_THOR_NAT_TMA(tf_thor_up64_nat, true, 64, 5, 3, 2, 8, false)
+TF_THOR_NAT_TMA(tf_thor_down64_nat, false, 64, 5, 3, 2, 8, false)
+TF_THOR_NAT_TMA(tf_thor_down64_16_nat, false, 64, 5, 3, 2, 8, true)

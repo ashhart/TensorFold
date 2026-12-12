@@ -15,6 +15,10 @@
 //!   - TF_THOR_SELF_ATTN_OUT_RHT4=1    -> opt-in quantize self_attn.o_proj only (keeping q/k/v/qsa in MXFP8; default OFF)
 //!   - TF_THOR_MTP_RHT4=0              -> disable target-lossless MTP draft dense/HC RHT4 (default ON when TF_THOR_DENSE_RHT4=1)
 //!   - TF_THOR_RHT4_MSE=N              -> discrete E4M3 MSE scale search range [e0-N .. e0+1] (default 10 per EAQ sweep)
+//!   - TF_THOR_V13_F1_EPIQ=1           -> V13-F1 EAQ + fused-epilogue MXFP8 mode: protects {L0,L1,L38,L39} in MXFP8/BF16
+//!                                        and keeps linear_attn.out_proj + self_attn.o_proj in MXFP8 for fused epilogue
+//!   - TF_THOR_V13_EAQ_LAYERS=<spec>   -> explicit EAQ protected layer mask (e.g. "0,1,38,39", "0-1,38-39", "default", "none";
+//!                                        alias TF_THOR_V13_EAQ_SKIP)
 //! Also retains Step 4A.0 simulation harness (`TF_THOR_RHT4_SIM`, default OFF) for reproducibility.
 const std = @import("std");
 const core = @import("core");
@@ -67,12 +71,91 @@ pub fn allDenseNvfp4For(v12_dense: ?[]const u8, all_nvfp4: ?[]const u8) bool {
 }
 
 /// Single master toggle enabling ALL dense + HC NVFP4 targets (lin_in, lin_out, shared, self_attn, self_attn_out,
-/// hc_down, hc_up) via `TF_THOR_V12_DENSE=1` or `TF_THOR_DENSE_ALL_NVFP4=1`.
+/// hc_down, hc_up) via `TF_THOR_V12_DENSE=1`, `TF_THOR_DENSE_ALL_NVFP4=1`, or `TF_THOR_V13=1` (unless overridden `=0`).
 /// Default OFF (0) so v11 production behavior is 100% preserved.
 pub fn allDenseNvfp4Enabled() bool {
     const v12 = if (std.c.getenv("TF_THOR_V12_DENSE")) |v| std.mem.span(v) else null;
     const all = if (std.c.getenv("TF_THOR_DENSE_ALL_NVFP4")) |v| std.mem.span(v) else null;
-    return allDenseNvfp4For(v12, all);
+    if (v12 != null or all != null) return allDenseNvfp4For(v12, all);
+    const v13 = if (std.c.getenv("TF_THOR_V13")) |v| std.mem.span(v) else null;
+    return f1EpiqEnabledFor(v13);
+}
+
+/// Pure env resolver for V13-F1 EAQ + fused-epilogue MXFP8 mode (`TF_THOR_V13_F1_EPIQ=0/1`).
+pub fn f1EpiqEnabledFor(raw: ?[]const u8) bool {
+    const s = raw orelse return false;
+    return std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "true");
+}
+
+pub fn f1EpiqEnabled() bool {
+    const raw = if (std.c.getenv("TF_THOR_V13_F1_EPIQ")) |v| std.mem.span(v) else null;
+    if (raw) |s| return f1EpiqEnabledFor(s);
+    const v13 = if (std.c.getenv("TF_THOR_V13")) |v| std.mem.span(v) else null;
+    return f1EpiqEnabledFor(v13);
+}
+
+/// Default EAQ boundary protection mask: first 2 and last 2 decoder layers ({0, 1, 38, 39} for 40L Qwen4-35B).
+pub fn defaultEaqLayerMask(total_layers: usize) u64 {
+    const n = @min(total_layers, 64);
+    if (n == 0) return 0;
+    var mask: u64 = 0;
+    if (n <= 4) {
+        for (0..n) |i| mask |= @as(u64, 1) << @intCast(i);
+        return mask;
+    }
+    mask |= (@as(u64, 1) << 0) | (@as(u64, 1) << 1);
+    mask |= (@as(u64, 1) << @intCast(n - 2)) | (@as(u64, 1) << @intCast(n - 1));
+    return mask;
+}
+
+/// Parse an EAQ protected-layer specification (e.g. "0,1,38,39", "0-1,38-39", "default", "1", "none", "off", "0").
+pub fn parseEaqLayerMask(raw: []const u8, total_layers: usize) u64 {
+    const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+    if (trimmed.len == 0 or std.mem.eql(u8, trimmed, "0") or
+        std.ascii.eqlIgnoreCase(trimmed, "none") or std.ascii.eqlIgnoreCase(trimmed, "off") or
+        std.ascii.eqlIgnoreCase(trimmed, "false")) return 0;
+    if (std.mem.eql(u8, trimmed, "1") or std.ascii.eqlIgnoreCase(trimmed, "true") or
+        std.ascii.eqlIgnoreCase(trimmed, "default")) return defaultEaqLayerMask(total_layers);
+    const limit = @min(total_layers, 64);
+    var mask: u64 = 0;
+    var it = std.mem.tokenizeAny(u8, trimmed, ", ");
+    while (it.next()) |tok| {
+        if (std.mem.indexOfScalar(u8, tok, '-')) |dash| {
+            const lo = std.fmt.parseInt(usize, tok[0..dash], 10) catch continue;
+            const hi = std.fmt.parseInt(usize, tok[dash + 1 ..], 10) catch continue;
+            if (lo > hi) continue;
+            var li = lo;
+            while (li <= hi and li < limit) : (li += 1) {
+                mask |= @as(u64, 1) << @intCast(li);
+            }
+        } else {
+            const li = std.fmt.parseInt(usize, tok, 10) catch continue;
+            if (li < limit) mask |= @as(u64, 1) << @intCast(li);
+        }
+    }
+    return mask;
+}
+
+/// Pure EAQ mask resolver honoring `TF_THOR_V13_EAQ_LAYERS` > `TF_THOR_V13_EAQ_SKIP` > `TF_THOR_V13_F1_EPIQ=1` default.
+pub fn resolveEaqLayerMask(layers_env: ?[]const u8, skip_env: ?[]const u8, f1_epiq_env: ?[]const u8, total_layers: usize) u64 {
+    if (layers_env) |s| return parseEaqLayerMask(s, total_layers);
+    if (skip_env) |s| return parseEaqLayerMask(s, total_layers);
+    if (f1EpiqEnabledFor(f1_epiq_env)) return defaultEaqLayerMask(total_layers);
+    return 0;
+}
+
+pub fn eaqProtectedMask() u64 {
+    const layers = if (std.c.getenv("TF_THOR_V13_EAQ_LAYERS")) |v| std.mem.span(v) else null;
+    const skip = if (std.c.getenv("TF_THOR_V13_EAQ_SKIP")) |v| std.mem.span(v) else null;
+    const epiq = if (std.c.getenv("TF_THOR_V13_F1_EPIQ")) |v| std.mem.span(v) else if (std.c.getenv("TF_THOR_V13")) |v| std.mem.span(v) else null;
+    return resolveEaqLayerMask(layers, skip, epiq, shape.layers_n);
+}
+
+/// True if decoder tensor `prefix` belongs to an EAQ-protected layer (stays MXFP8/BF16, never quantized to RHT4-NVFP4).
+pub fn isEaqProtectedLayer(prefix: []const u8, mask: u64) bool {
+    if (mask == 0 or isMtp(prefix)) return false;
+    const li = parseLayerIdx(prefix) orelse return false;
+    return li < 64 and ((mask >> @intCast(li)) & 1) != 0;
 }
 
 pub fn denseEnabled() bool {
@@ -96,7 +179,7 @@ pub fn hcUpSkipLast() usize {
 }
 
 pub fn linOutEnabled() bool {
-    return flagDefault("TF_THOR_LIN_OUT_RHT4", allDenseNvfp4Enabled());
+    return flagDefault("TF_THOR_LIN_OUT_RHT4", allDenseNvfp4Enabled() and !f1EpiqEnabled());
 }
 
 pub fn linOutSkipFirst() usize {
@@ -116,11 +199,14 @@ pub fn selfAttnEnabled() bool {
 }
 
 pub fn selfAttnOutEnabled() bool {
-    return flagDefault("TF_THOR_SELF_ATTN_OUT_RHT4", allDenseNvfp4Enabled());
+    return flagDefault("TF_THOR_SELF_ATTN_OUT_RHT4", allDenseNvfp4Enabled() and !f1EpiqEnabled());
 }
 
-/// Pure env resolution helper for unit-testing `TF_THOR_DENSE_ALL_NVFP4` without mutating process env.
-pub fn targetFlagsFor(all_dense_nvfp4: bool, dense: ?bool, lin_out: ?bool, shared: ?bool, self_attn: ?bool, self_attn_out: ?bool, hc: ?bool, hc_up: ?bool) struct {
+pub fn selfAttnOutSkipFirst() usize {
+    return envUsize("TF_THOR_SELF_ATTN_OUT_RHT4_SKIP_FIRST", 0);
+}
+
+pub const TargetFlags = struct {
     lin_in: bool,
     lin_out: bool,
     shared: bool,
@@ -128,18 +214,59 @@ pub fn targetFlagsFor(all_dense_nvfp4: bool, dense: ?bool, lin_out: ?bool, share
     self_attn_out: bool,
     hc_down: bool,
     hc_up: bool,
-} {
+};
+
+/// Pure env resolution helper for unit-testing `TF_THOR_DENSE_ALL_NVFP4` + `TF_THOR_V13_F1_EPIQ` without mutating process env.
+pub fn targetFlagsForV13(
+    all_dense_nvfp4: bool,
+    f1_epiq: bool,
+    dense: ?bool,
+    lin_out: ?bool,
+    shared: ?bool,
+    self_attn: ?bool,
+    self_attn_out: ?bool,
+    hc: ?bool,
+    hc_up: ?bool,
+) TargetFlags {
     const d = dense orelse all_dense_nvfp4;
     const h = hc orelse all_dense_nvfp4;
+    const out_default = all_dense_nvfp4 and !f1_epiq;
     return .{
         .lin_in = d,
-        .lin_out = d and (lin_out orelse all_dense_nvfp4),
+        .lin_out = d and (lin_out orelse out_default),
         .shared = d and (shared orelse all_dense_nvfp4),
         .self_attn = d and (self_attn orelse all_dense_nvfp4),
-        .self_attn_out = d and ((self_attn orelse all_dense_nvfp4) or (self_attn_out orelse all_dense_nvfp4)),
+        .self_attn_out = d and (self_attn_out orelse out_default),
         .hc_down = h,
         .hc_up = h and (hc_up orelse all_dense_nvfp4),
     };
+}
+
+/// Pure env resolution helper for unit-testing `TF_THOR_DENSE_ALL_NVFP4` without mutating process env.
+pub fn targetFlagsFor(all_dense_nvfp4: bool, dense: ?bool, lin_out: ?bool, shared: ?bool, self_attn: ?bool, self_attn_out: ?bool, hc: ?bool, hc_up: ?bool) TargetFlags {
+    return targetFlagsForV13(all_dense_nvfp4, false, dense, lin_out, shared, self_attn, self_attn_out, hc, hc_up);
+}
+
+/// Pure per-prefix RHT4 quantization decision for dense projections under explicit flags & EAQ protection mask.
+pub fn denseTargetAllowedFor(name: []const u8, flags: TargetFlags, eaq_mask: u64, lin_out_skip: usize, shared_skip: usize, self_attn_out_skip: usize, total_layers: usize) bool {
+    if (!flags.lin_in) return false;
+    if (isEaqProtectedLayer(name, eaq_mask)) return false;
+    if (std.mem.indexOf(u8, name, ".linear_attn") != null) {
+        if (std.mem.indexOf(u8, name, ".out_proj") != null) {
+            return flags.lin_out and layerRangeAllowed(name, lin_out_skip, 0, total_layers);
+        }
+        return true;
+    }
+    if (std.mem.indexOf(u8, name, ".mlp.shared_expert") != null) {
+        return flags.shared and layerRangeAllowed(name, shared_skip, 0, total_layers);
+    }
+    if (std.mem.indexOf(u8, name, ".self_attn") != null) {
+        if (std.mem.indexOf(u8, name, ".o_proj") != null) {
+            return flags.self_attn_out and layerRangeAllowed(name, self_attn_out_skip, 0, total_layers);
+        }
+        return flags.self_attn;
+    }
+    return false;
 }
 
 pub fn mtpRht4Enabled() bool {
@@ -168,6 +295,7 @@ pub fn isMtp(name: []const u8) bool {
 }
 
 pub fn isDenseTarget(name: []const u8) bool {
+    if (isEaqProtectedLayer(name, eaqProtectedMask())) return false;
     if (std.mem.indexOf(u8, name, ".linear_attn") != null) {
         if (std.mem.indexOf(u8, name, ".out_proj") != null) {
             return linOutEnabled() and layerRangeAllowed(name, linOutSkipFirst(), 0, shape.layers_n);
@@ -178,8 +306,10 @@ pub fn isDenseTarget(name: []const u8) bool {
         return sharedEnabled() and layerRangeAllowed(name, sharedSkipFirst(), 0, shape.layers_n);
     }
     if (std.mem.indexOf(u8, name, ".self_attn") != null) {
-        if (selfAttnEnabled()) return true;
-        if (selfAttnOutEnabled() and std.mem.indexOf(u8, name, ".o_proj") != null) return true;
+        if (std.mem.indexOf(u8, name, ".o_proj") != null) {
+            return selfAttnOutEnabled() and layerRangeAllowed(name, selfAttnOutSkipFirst(), 0, shape.layers_n);
+        }
+        return selfAttnEnabled();
     }
     return false;
 }
@@ -190,6 +320,7 @@ pub fn isMtpDenseTarget(name: []const u8) bool {
 }
 
 pub fn isHcTargetName(name: []const u8) bool {
+    if (isEaqProtectedLayer(name, eaqProtectedMask())) return false;
     if (std.mem.indexOf(u8, name, "_hyper_connection.input_mix_weight_down") != null or
         std.mem.indexOf(u8, name, "_hyper_connection.block_inject_weight") != null) return true;
     if (std.mem.indexOf(u8, name, "_hyper_connection.input_mix_weight_up") != null) {
@@ -215,6 +346,7 @@ pub fn shouldQuantizeDense(prefix: []const u8) bool {
 pub fn shouldQuantizeHc(prefix: []const u8, inject: bool, is_up: bool) bool {
     if (!inject or !hcEnabled()) return false;
     if (isMtp(prefix)) return mtpRht4Enabled();
+    if (isEaqProtectedLayer(prefix, eaqProtectedMask())) return false;
     if (is_up) return hcUpAllowedFor(prefix, hcUpEnabled(), hcUpSkipFirst(), hcUpSkipLast(), shape.layers_n);
     return true;
 }
@@ -501,16 +633,17 @@ pub fn uploadAsRht4(a: std.mem.Allocator, d: *const cuda.Driver, t: core.safeten
     const mse = mseSteps();
     if (is_hc) {
         if (!logged_hc.swap(true, .acq_rel))
-            std.log.info("flashnext(thor): {s} packing decoder HC (down=rht4, up={s}, skip_first={d}, skip_last={d}, MSE={d}, 0.5625 B/p)", .{
+            std.log.info("flashnext(thor): {s} packing decoder HC (down=rht4, up={s}, skip_first={d}, skip_last={d}, eaq_mask=0x{x}, MSE={d}, 0.5625 B/p)", .{
                 if (allDenseNvfp4Enabled()) "TF_THOR_DENSE_ALL_NVFP4=1" else "TF_THOR_HC_RHT4=1",
                 if (hcUpEnabled()) "rht4" else "mxfp8",
                 hcUpSkipFirst(),
                 hcUpSkipLast(),
+                eaqProtectedMask(),
                 mse,
             });
     } else {
         if (!logged_dense.swap(true, .acq_rel))
-            std.log.info("flashnext(thor): {s} packing dense (lin_in=rht4, lin_out={s}(skip={d}), shared={s}(skip={d}), self_attn={s}, self_attn_out={s}, mtp={s}, MSE={d}, 0.5625 B/p)", .{
+            std.log.info("flashnext(thor): {s} packing dense (lin_in=rht4, lin_out={s}(skip={d}), shared={s}(skip={d}), self_attn={s}, self_attn_out={s}, mtp={s}, f1_epiq={}, eaq_mask=0x{x}, MSE={d}, 0.5625 B/p)", .{
                 if (allDenseNvfp4Enabled()) "TF_THOR_DENSE_ALL_NVFP4=1" else "TF_THOR_DENSE_RHT4=1",
                 if (linOutEnabled()) "rht4" else "mxfp8",
                 linOutSkipFirst(),
@@ -519,6 +652,8 @@ pub fn uploadAsRht4(a: std.mem.Allocator, d: *const cuda.Driver, t: core.safeten
                 if (selfAttnEnabled()) "rht4" else "mxfp8",
                 if (selfAttnOutEnabled()) "rht4" else "mxfp8",
                 if (mtpRht4Enabled()) "rht4" else "mxfp8",
+                f1EpiqEnabled(),
+                eaqProtectedMask(),
                 mse,
             });
     }
@@ -942,4 +1077,50 @@ test "TF_THOR_DENSE_ALL_NVFP4 master toggle enables all 7 targets while preservi
     try std.testing.expect(allDenseNvfp4For("1", null));
     try std.testing.expect(!allDenseNvfp4For("0", "1"));
     try std.testing.expect(allDenseNvfp4For(null, "1"));
+}
+
+test "V13-F1 EAQ layer protection protects {L0,L1,L38,L39} and keeps out_proj/o_proj on MXFP8 while preserving overrides" {
+    const def40 = defaultEaqLayerMask(40);
+    const expect40: u64 = (@as(u64, 1) << 0) | (@as(u64, 1) << 1) | (@as(u64, 1) << 38) | (@as(u64, 1) << 39);
+    try std.testing.expectEqual(expect40, def40);
+    try std.testing.expectEqual(expect40, parseEaqLayerMask("0,1,38,39", 40));
+    try std.testing.expectEqual(expect40, parseEaqLayerMask("0-1,38-39", 40));
+    try std.testing.expectEqual(expect40, parseEaqLayerMask("default", 40));
+    try std.testing.expectEqual(@as(u64, 0), parseEaqLayerMask("none", 40));
+    try std.testing.expectEqual(@as(u64, 0), parseEaqLayerMask("0", 40));
+    try std.testing.expectEqual(@as(u64, 0), resolveEaqLayerMask(null, null, null, 40));
+    try std.testing.expectEqual(expect40, resolveEaqLayerMask(null, null, "1", 40));
+    try std.testing.expectEqual(@as(u64, 0), resolveEaqLayerMask("none", null, "1", 40));
+    try std.testing.expectEqual((@as(u64, 1) << 0) | (@as(u64, 1) << 39), resolveEaqLayerMask("0,39", "default", "1", 40));
+    try std.testing.expectEqual(expect40, resolveEaqLayerMask(null, "1", null, 40));
+
+    // V13-F1 with TF_THOR_V12_DENSE=1 + TF_THOR_V13_F1_EPIQ=1:
+    // - lin_in, self_attn.proj, shared_expert, hc_down, hc_up stay RHT4 on L2..L37
+    // - lin_out and self_attn.o_proj stay MXFP8 across ALL 40 layers (for fused-epilogue MXFP8)
+    // - {L0, L1, L38, L39} stay MXFP8/BF16 across ALL projections
+    const f1 = targetFlagsForV13(true, true, null, null, null, null, null, null, null);
+    try std.testing.expect(f1.lin_in and !f1.lin_out and f1.shared and f1.self_attn and !f1.self_attn_out and f1.hc_down and f1.hc_up);
+
+    // Explicit opt-in override still allows forcing lin_out / self_attn_out to RHT4 for ablations.
+    const force_out = targetFlagsForV13(true, true, null, true, null, null, true, null, null);
+    try std.testing.expect(force_out.lin_out and force_out.self_attn_out);
+
+    var buf: [128]u8 = undefined;
+    for (0..40) |li| {
+        const protected = (li == 0 or li == 1 or li == 38 or li == 39);
+        const lin_in = try std.fmt.bufPrint(&buf, "language_model.model.layers.{d}.linear_attn.in_proj", .{li});
+        try std.testing.expectEqual(!protected, denseTargetAllowedFor(lin_in, f1, def40, 0, 0, 0, 40));
+        const lin_out = try std.fmt.bufPrint(&buf, "language_model.model.layers.{d}.linear_attn.out_proj", .{li});
+        try std.testing.expect(!denseTargetAllowedFor(lin_out, f1, def40, 0, 0, 0, 40));
+        const sa_in = try std.fmt.bufPrint(&buf, "language_model.model.layers.{d}.self_attn.", .{li});
+        try std.testing.expectEqual(!protected, denseTargetAllowedFor(sa_in, f1, def40, 0, 0, 0, 40));
+        const sa_out = try std.fmt.bufPrint(&buf, "language_model.model.layers.{d}.self_attn.o_proj", .{li});
+        try std.testing.expect(!denseTargetAllowedFor(sa_out, f1, def40, 0, 0, 0, 40));
+        const sh = try std.fmt.bufPrint(&buf, "language_model.model.layers.{d}.mlp.shared_expert.down_proj", .{li});
+        try std.testing.expectEqual(!protected, denseTargetAllowedFor(sh, f1, def40, 0, 0, 0, 40));
+        const hc = try std.fmt.bufPrint(&buf, "language_model.model.layers.{d}.attn_hyper_connection", .{li});
+        try std.testing.expectEqual(protected, isEaqProtectedLayer(hc, def40));
+    }
+    // MTP draft layers are never blocked by decoder EAQ mask.
+    try std.testing.expect(!isEaqProtectedLayer("language_model.mtp.layers.0.self_attn.o_proj", def40));
 }

@@ -537,6 +537,30 @@ __device__ __forceinline__ void st_cs_u4(void* dst, uint4 v) {
   asm volatile("st.global.cs.v4.b32 [%0], {%1, %2, %3, %4};\n" ::"l"(dst), "r"(v.x), "r"(v.y), "r"(v.z), "r"(v.w)
                : "memory");
 }
+__device__ __forceinline__ void st_cs_u2(void* dst, uint2 v) {
+  asm volatile("st.global.cs.v2.b32 [%0], {%1, %2};\n" ::"l"(dst), "r"(v.x), "r"(v.y) : "memory");
+}
+__device__ __forceinline__ void st_cs_u32(void* dst, uint32_t v) {
+  asm volatile("st.global.cs.b32 [%0], %1;\n" ::"l"(dst), "r"(v) : "memory");
+}
+// Swizzled 128x4 scale-factor byte offset matching cuBLASLt VEC32_UE8M0 / thor_lane.cu bit-for-bit.
+__device__ __forceinline__ size_t sf_swizzle_128x4(long long row, int col, int cp) {
+  return ((((size_t)(row >> 7) * (size_t)(cp >> 2) + (size_t)(col >> 2)) << 9) +
+          ((size_t)(row & 31) << 4) + ((size_t)((row >> 5) & 3) << 2) + (size_t)(col & 3));
+}
+// Hardware FP32x2 -> E4M3FNx2 (satfinite) & BF16x8 absmax matching thor_lane.cu:tf_thor_lane_quant_mxfp8 bit-for-bit.
+__device__ __forceinline__ uint16_t f2_to_e4m3x2(float a, float b) {
+  uint16_t h;
+  asm("cvt.rn.satfinite.e4m3x2.f32 %0, %2, %1;\n" : "=h"(h) : "f"(a), "f"(b));
+  return h;
+}
+__device__ __forceinline__ float blk8_bf16_absmax(uint32_t u0, uint32_t u1, uint32_t u2, uint32_t u3) {
+  uint32_t m0, m1, m;
+  asm("max.bf16x2 %0, %1, %2;\n" : "=r"(m0) : "r"(u0 & 0x7FFF7FFFu), "r"(u1 & 0x7FFF7FFFu));
+  asm("max.bf16x2 %0, %1, %2;\n" : "=r"(m1) : "r"(u2 & 0x7FFF7FFFu), "r"(u3 & 0x7FFF7FFFu));
+  asm("max.bf16x2 %0, %1, %2;\n" : "=r"(m) : "r"(m0), "r"(m1));
+  return fmaxf(__uint_as_float(m << 16), __uint_as_float(m & 0xFFFF0000u));
+}
 __device__ __forceinline__ uint4 ld_cs_u4(const void* src) {
   uint4 v;
   asm volatile("ld.global.cs.v4.b32 {%0, %1, %2, %3}, [%4];\n" : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "l"(src));
@@ -608,5 +632,67 @@ constexpr int S2_META = S2_SBUF1 + 128 * 64 * 2;           //    128 B (5 mbarri
 constexpr int SMEM_S2 = S2_META + 128;                     // 114,816 B
 constexpr uint32_t TS_SF = 0;                              // 0..127 (128 cols): FP32 state S (128 x 128)
 constexpr uint32_t TS_D1 = 128;                            // 128..255 (128 cols): Group 1 [U^T; Y^T], Group 2 [U_hi; U_lo]
+
+// -----------------------------------------------------------------------------
+// V13-F2 Persistent 16-CTA GDN (1 K-head + 2 V-heads/CTA, 1 CTA/SM, S in TMEM).
+// Keeps both FP32 states S0/S1 permanently resident in TMEM across all chunks:
+//   - 448 / 512 TMEM cols (S0=128, S1=128, D1=128, S16/U=64)
+//   - 225,280 B (220.00 KiB <= 227 KiB Thor opt-in SMEM), 0 spills
+//   - Deletes qk pre-pass (16.1 GB), 103x S reloads (12.96 GB), 6,150 launches!
+// -----------------------------------------------------------------------------
+constexpr int V13_CHAIN_WARP0 = 0;  // Warps 0..3 = Chain/Epilogue (128T), Warps 4..11 = Prep (256T)
+static_assert((V13_CHAIN_WARP0 & 3) == 0,
+              "Blackwell tcgen05 TMEM requires Chain/EPI warp_id % 4 == quarter_id");
+
+constexpr int V13_B1 = 0;                                  // 32,768 B ([-W ; Q~] 128 x 128 fp16)
+constexpr int V13_KT = V13_B1 + 128 * 128 * 2;             // 16,384 B (K~^T 128 x 64 fp16)
+constexpr int V13_VT = V13_KT + 128 * 64 * 2;              // 16,384 B (V^T 128 x 64 fp16)
+constexpr int V13_TB = V13_VT + 128 * 64 * 2;              //  8,192 B (T*diag(b) 64 x 64 fp16)
+constexpr int V13_PM = V13_TB + 64 * 64 * 2;               //  8,192 B (P 64 x 64 fp16)
+constexpr int V13_STG = V13_PM + 64 * 64 * 2;              // 81,920 B (80 KiB per head stage)
+constexpr int V13_STG0 = 0;                                // 81,920 B (V-head 0 operand stage)
+constexpr int V13_STG1 = V13_STG0 + V13_STG;               // 81,920 B (V-head 1 operand stage)
+// Prep private scratch (10 packed lower-tri 16x16 f32 XOR-swizzled m_off2 blocks = 10,240 B, 0 bank conflicts!):
+constexpr int V13_TRI_BYTES = 10 * 256 * 4;                // 10,240 B (10 KiB)
+constexpr int V13_PQ = V13_STG1 + V13_STG;                 // 16,384 B: Q (rsw) -> A0/T0 (10 KiB) + M[8..9] (2 KiB)
+constexpr int V13_PK = V13_PQ + 64 * 128 * 2;              // 16,384 B: K (rsw, live through W0 & W1)
+constexpr int V13_PA1 = V13_PK + 64 * 128 * 2;             // 10,240 B: A1/T1 (10 lower-tri 16x16 m_off2 f32 blocks)
+constexpr int V13_PTG = V13_PA1 + V13_TRI_BYTES;           //  8,192 B: M[0..7] (8 KiB) -> TG (64 x 64 fp16)
+// Chain private 32-row readout half-buffer (h=0: rows 0..31, h=1: rows 32..63; rsw bank-free!):
+constexpr int V13_PYB = V13_PTG + 64 * 64 * 2;             //  8,192 B
+// Shared metadata (2,048 B):
+constexpr int V13_META = V13_PYB + 32 * 128 * 2;           // 223,232 B
+constexpr int V13_O_CUM0 = V13_META + 0 * 256;             // 256 B
+constexpr int V13_O_BET0 = V13_META + 1 * 256;             // 256 B
+constexpr int V13_O_BG0 = V13_META + 2 * 256;              // 256 B
+constexpr int V13_O_CUM1 = V13_META + 3 * 256;             // 256 B
+constexpr int V13_O_BET1 = V13_META + 4 * 256;             // 256 B
+constexpr int V13_O_BG1 = V13_META + 5 * 256;              // 256 B
+constexpr int V13_O_RINV = V13_META + 6 * 256;             // 128 B (rinv[32], Chain private)
+constexpr int V13_O_CARRY = V13_O_RINV + 128;              //   8 B (Hillis-Steele carry[2], Prep private)
+constexpr int V13_O_G63 = V13_O_CARRY + 8;                 //   8 B (g63[2], guarded by empty/full)
+constexpr int V13_O_SLOT = V13_O_G63 + 8;                  //   4 B (TMEM alloc base)
+constexpr int V13_O_BARS = V13_META + 1792;                // 128 B (up to 16 mbarriers; 6 used, 8B aligned)
+constexpr int SMEM_V13 = V13_META + 2048;                  // 225,280 B = exact 220.00 KiB
+
+// TMEM column map: 448 / 512 columns used (64 spare cols 448..511):
+constexpr uint32_t TP_S0 = 0;                              //   0..127 (128 cols): V-head 0 FP32 state S
+constexpr uint32_t TP_S1 = 128;                            // 128..255 (128 cols): V-head 1 FP32 state S
+constexpr uint32_t TP_D1 = 256;                            // 256..383 (128 cols): Group 1/2 [U^T; Y^T] FP32
+constexpr uint32_t TP_S16 = 384;                           // 384..447 ( 64 cols): S_FP16 single-pass MMA A
+constexpr uint32_t TP_UHI = 384;                           // 384..415 ( 32 cols): U_hi FP16 (aliases dead TP_S16)
+constexpr uint32_t TP_ULO = 416;                           // 416..447 ( 32 cols): U_lo FP16 when !FAST_U
+constexpr uint32_t V13_TMEM_USED = 448;
+constexpr uint32_t V13_TMEM_ALLOC = 512;
+
+static_assert((V13_STG0 & 1023) == 0 && (V13_STG1 & 1023) == 0, "V13 stages must be 1024 B aligned for tcgen05");
+static_assert((V13_B1 & 1023) == 0 && (V13_KT & 1023) == 0 && (V13_VT & 1023) == 0 && (V13_TB & 1023) == 0 &&
+                  (V13_PM & 1023) == 0,
+              "V13 tcgen05 operand slabs must be 1024 B aligned");
+static_assert(V13_TRI_BYTES + 2 * 1024 <= 64 * 128 * 2, "A0/T0 + M[8..9] must fit in V13_PQ (16 KiB)");
+static_assert(SMEM_V13 == 225280 && SMEM_V13 <= 220 * 1024, "SMEM_V13 must stay <= 220 KiB");
+static_assert(SMEM_V13 + 1024 <= 227 * 1024, "SMEM_V13 + 1 KiB reserved must fit Thor 227 KiB opt-in SMEM");
+static_assert(V13_TMEM_USED == 448 && V13_TMEM_USED <= V13_TMEM_ALLOC && V13_TMEM_ALLOC == 512,
+              "V13 TMEM must stay within 448 / 512 cols");
 
 }  // namespace tg

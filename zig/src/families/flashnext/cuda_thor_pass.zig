@@ -4,6 +4,9 @@ const std = @import("std");
 const cuda = @import("cuda");
 const wt = @import("cuda_prompt_wt.zig");
 const parts = @import("cuda_batch_state.zig");
+const gdn = @import("cuda_gdn.zig");
+const gdn_fused = @import("cuda_gdn_fused.zig");
+const taps = @import("cuda_batch_taps.zig");
 const thor_hc = @import("cuda_thor_hc.zig");
 const thor_scores = @import("cuda_thor_scores.zig");
 const thor_select = @import("cuda_thor_select.zig");
@@ -167,23 +170,130 @@ fn hcCanRun(pass: anytype, hc_w: wt.HcW, n: usize, keep: parts.HcKeep) ?struct {
     return .{ .th = th, .down = down, .up = up };
 }
 
-/// L2-hot 3-kernel strip pipeline (wb_{mode0,moe_sum,moe16} -> attn_hc.down_mx8 -> attn_hc.upmix_d8) keeping H_strip (<=20 MiB) hot in L2.
-pub fn wbAndReadoutMoe(pass: anytype, hc_w: wt.HcW, n: usize, keep: parts.HcKeep) !bool {
+/// Track F2 GDN prompt dispatch: emit direct MXFP8 into `thor_lane`'s `PrequantPool` whenever `out_proj` is
+/// cached MXFP8 (zero BF16 `s.gout` write + zero standalone `quant_mxfp8`), else fallback to `tg.launchCuts`.
+pub fn gdnLaunch(pass: anytype, tg: anytype, fallback: cuda.Function, lw: anytype, in: gdn_fused.In, n: usize, out: u64, xs: u64, qk: u64) !void {
+    const cuts_clear = in.cuts[0].row == 0 and in.cuts[1].row == 0;
+    if (tg.supportsMx8() and cuts_clear and n >= 64 and pass.m.collective == null and lw.dense_cut == null and lw.out.exl3 == null) {
+        if (lw.out.native) |out_w| {
+            if (out_w.k == gdn.value_dim) {
+                if (cuda.thor_lane.tryAcquireWeightMxfp8(pass.stream, n, out_w)) |sl| {
+                    try tg.launchMx8(pass.stream, in, n, sl.x_q, sl.x_sf);
+                    cuda.thor_lane.publishPrequantGlobal(pass.stream, out, gdn.value_dim, n, gdn.value_dim, sl.x_q, sl.x_sf, .mx8, 1);
+                    return;
+                }
+            }
+        }
+    }
+    try tg.launchCuts(fallback, pass.stream, in, n, out, xs, qk);
+}
+
+const QuantAcquire = struct {
+    qout: thor_hc.QuantOut = .{},
+    kind: cuda.thor_lane.ActKind = .bf16,
+    uses: u8 = 0,
+};
+
+fn resolveUpmixEmit(th: thor_hc.ThorHc, kind: cuda.thor_lane.ActKind, need_bf16: bool) thor_hc.UpmixEmit {
+    if (!th.v13_f3) return .bf16;
+    if (th.v13_upmix_emit) |forced| {
+        return switch (forced) {
+            .bf16 => .bf16,
+            .rht4 => if (kind == .nvfp4_rht4 and !need_bf16 and th.upmix_256_rht4 != null)
+                .rht4
+            else if (kind == .nvfp4_rht4 and th.upmix_256_dual_rht4 != null)
+                .dual_rht4
+            else
+                .bf16,
+            .dual_rht4 => if (kind == .nvfp4_rht4 and th.upmix_256_dual_rht4 != null) .dual_rht4 else .bf16,
+            .mx8 => if (kind == .mx8 and !need_bf16 and th.upmix_256_mx8 != null)
+                .mx8
+            else if (kind == .mx8 and th.upmix_256_dual_mx8 != null)
+                .dual_mx8
+            else
+                .bf16,
+            .dual_mx8 => if (kind == .mx8 and th.upmix_256_dual_mx8 != null) .dual_mx8 else .bf16,
+        };
+    }
+    return switch (kind) {
+        .nvfp4_rht4 => if (need_bf16)
+            (if (th.upmix_256_dual_rht4 != null) .dual_rht4 else .bf16)
+        else if (th.upmix_256_rht4 != null)
+            .rht4
+        else
+            .bf16,
+        .mx8 => if (need_bf16)
+            (if (th.upmix_256_dual_mx8 != null) .dual_mx8 else .bf16)
+        else if (th.upmix_256_mx8 != null)
+            .mx8
+        else
+            .bf16,
+        else => .bf16,
+    };
+}
+
+fn acquireUpmixForProj(stream: cuda.Stream, th: thor_hc.ThorHc, next_proj: wt.Q4, n: usize, need_bf16: bool) QuantAcquire {
+    if (!th.v13_f3 or next_proj.exl3 != null) return .{};
+    const w = next_proj.native orelse return .{};
+    if (w.k != dims) return .{};
+    const wq = cuda.thor_lane.tryAcquireWeightQuantGlobal(stream, n, w) orelse return .{};
+    const mode = resolveUpmixEmit(th, wq.kind, need_bf16);
+    if (mode == .bf16) return .{};
+    return .{
+        .qout = .{ .mode = mode, .out_q = wq.slice.x_q, .out_sf = wq.slice.x_sf, .act_gs = cuda.thor_lane.nvfp4_act_gs },
+        .kind = wq.kind,
+        .uses = 1,
+    };
+}
+
+fn acquireUpmixForShared(stream: cuda.Stream, th: thor_hc.ThorHc, lw: anytype, n: usize, reserve_bank: bool) QuantAcquire {
+    if (!th.v13_f3) return .{};
+    const ne = lw.native_experts orelse return .{};
+    if (ne.split_shared or ne.world != 1) return .{};
+    if (ne.shared[0].exl3 != null or ne.shared[1].exl3 != null) return .{};
+    const w0 = ne.shared[0].native orelse return .{};
+    const w1 = ne.shared[1].native orelse return .{};
+    if (w0.k != dims or w1.k != dims) return .{};
+    const wq = (if (reserve_bank)
+        cuda.thor_lane.reserveWeightPairQuantGlobal(stream, n, w0, w1)
+    else
+        cuda.thor_lane.tryAcquireWeightPairQuantGlobal(stream, n, w0, w1)) orelse return .{};
+    // Always emit Dual BF16+quant before MoE because `route_rows` reads BF16 `s.mixed` while `shared_gate`+`shared_up` consume `PrequantPool`.
+    const mode = resolveUpmixEmit(th, wq.kind, true);
+    if (mode == .bf16) {
+        if (reserve_bank) cuda.thor_lane.clearReservedGlobal();
+        return .{};
+    }
+    return .{
+        .qout = .{ .mode = mode, .out_q = wq.slice.x_q, .out_sf = wq.slice.x_sf, .act_gs = cuda.thor_lane.nvfp4_act_gs },
+        .kind = wq.kind,
+        .uses = 2,
+    };
+}
+
+/// L2-hot 3-kernel strip pipeline (wb_{mode0,moe_sum,moe8,moe16} -> attn_hc.down_mx8 -> attn_hc.upmix_256[_quant])
+/// keeping H_strip (<=20 MiB) hot in L2 and optionally publishing pre-quantized `s.mixed` straight to `thor_lane`.
+pub fn wbAndReadoutMoe(pass: anytype, hc_w: wt.HcW, next_proj: wt.Q4, n: usize, keep: parts.HcKeep) !bool {
     const ok = hcCanRun(pass, hc_w, n, keep) orelse return false;
     const s = pass.s;
     const pss_row_bytes: usize = @import("cuda_batch.zig").pss_n * 4;
     const inj_out = if (hc_w.has_inj == 1) s.inj else s.dummy;
+    const need_bf16 = taps.on() and taps.plan.mode == .mixed;
     if (pass.pending == null) {
         if (ok.th.canPingPong(ok.down)) {
             pass.shared_direct = false;
             pass.y16 = false;
+            pass.y8 = false;
             ok.th.setSharedBf16(false);
-            try ok.th.runPingPong(pass.stream, .mode0, s.h, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed, s.xsm, n, s.hc_up);
+            const qa = acquireUpmixForProj(pass.stream, ok.th, next_proj, n, need_bf16);
+            try ok.th.runPingPongQuant(pass.stream, .mode0, s.h, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed, s.xsm, qa.qout, n, s.hc_up);
+            if (qa.uses > 0) cuda.thor_lane.publishPrequantGlobal(pass.stream, s.mixed, dims, n, dims, qa.qout.out_q, qa.qout.out_sf, qa.kind, qa.uses);
             return true;
         }
         if (ok.th.canStripFuse(ok.down)) {
             pass.shared_direct = false;
             pass.y16 = false;
+            pass.y8 = false;
             ok.th.setSharedBf16(false);
             try ok.th.runStripFused(pass.stream, .mode0, s.h, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed, s.xsm, n, s.hc_up);
             return true;
@@ -191,6 +301,7 @@ pub fn wbAndReadoutMoe(pass: anytype, hc_w: wt.HcW, n: usize, keep: parts.HcKeep
         if (ok.th.wb_mode0 == null) return false;
         pass.shared_direct = false;
         pass.y16 = false;
+        pass.y8 = false;
         ok.th.setSharedBf16(false);
         const strip = wbStripRows();
         const step = if (strip > 0) strip else n;
@@ -221,8 +332,11 @@ pub fn wbAndReadoutMoe(pass: anytype, hc_w: wt.HcW, n: usize, keep: parts.HcKeep
             pass.pending_f32 = false;
             pass.shared_direct = false;
             pass.y16 = false;
+            pass.y8 = false;
             const sh_ptr: u64 = if (sh_direct) s.shared_out else 0;
-            try ok.th.runPingPong(pass.stream, .{ .moe_sum = .{ .inj_in = s.inj, .moe_f32 = s.moe_f32, .wts = s.wts, .sh = sh_ptr, .sh_bf16 = sh_bf16 and sh_direct } }, s.h, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed, s.xsm, n, s.hc_up);
+            const qa = acquireUpmixForProj(pass.stream, ok.th, next_proj, n, need_bf16);
+            try ok.th.runPingPongQuant(pass.stream, .{ .moe_sum = .{ .inj_in = s.inj, .moe_f32 = s.moe_f32, .wts = s.wts, .sh = sh_ptr, .sh_bf16 = sh_bf16 and sh_direct } }, s.h, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed, s.xsm, qa.qout, n, s.hc_up);
+            if (qa.uses > 0) cuda.thor_lane.publishPrequantGlobal(pass.stream, s.mixed, dims, n, dims, qa.qout.out_q, qa.qout.out_sf, qa.kind, qa.uses);
             return true;
         }
         if (ok.th.wb_moe_sum == null) return false;
@@ -232,6 +346,7 @@ pub fn wbAndReadoutMoe(pass: anytype, hc_w: wt.HcW, n: usize, keep: parts.HcKeep
         pass.pending_f32 = false;
         pass.shared_direct = false;
         pass.y16 = false;
+        pass.y8 = false;
         const strip = wbStripRows();
         const step = if (strip > 0) strip else n;
         const prep = try ok.th.prepare(pass.stream, ok.down, ok.up, hc_w.n_down, s.hc_up);
@@ -257,14 +372,31 @@ pub fn wbAndReadoutMoe(pass: anytype, hc_w: wt.HcW, n: usize, keep: parts.HcKeep
         if (pinned) ok.th.setL2Window(pass.stream, 0, 0);
         return true;
     }
+    if (pass.y8 and ok.th.canPingPong(ok.down) and ok.th.wb_moe8_rinv != null) {
+        const sh_direct = pass.shared_direct;
+        const sh_bf16 = ok.th.takeSharedBf16();
+        pass.pending = null;
+        pass.shared_direct = false;
+        pass.y16 = false;
+        pass.y8 = false;
+        const sh_ptr: u64 = if (sh_direct) s.shared_out else 0;
+        const y8_lay = cuda.thor_experts.Thor.y8Layout(s.y, n * s.slots, dims);
+        const qa = acquireUpmixForProj(pass.stream, ok.th, next_proj, n, need_bf16);
+        try ok.th.runPingPongQuant(pass.stream, .{ .moe8 = .{ .inj_in = s.inj, .y8_codes = y8_lay.codes, .y8_scales = y8_lay.scales, .wts = s.wts, .sh = sh_ptr, .sh_bf16 = sh_bf16 and sh_direct } }, s.h, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed, s.xsm, qa.qout, n, s.hc_up);
+        if (qa.uses > 0) cuda.thor_lane.publishPrequantGlobal(pass.stream, s.mixed, dims, n, dims, qa.qout.out_q, qa.qout.out_sf, qa.kind, qa.uses);
+        return true;
+    }
     if (pass.y16 and ok.th.canPingPong(ok.down)) {
         const sh_direct = pass.shared_direct;
         const sh_bf16 = ok.th.takeSharedBf16();
         pass.pending = null;
         pass.shared_direct = false;
         pass.y16 = false;
+        pass.y8 = false;
         const sh_ptr: u64 = if (sh_direct) s.shared_out else 0;
-        try ok.th.runPingPong(pass.stream, .{ .moe16 = .{ .inj_in = s.inj, .y = s.y, .wts = s.wts, .sh = sh_ptr, .sh_bf16 = sh_bf16 and sh_direct } }, s.h, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed, s.xsm, n, s.hc_up);
+        const qa = acquireUpmixForProj(pass.stream, ok.th, next_proj, n, need_bf16);
+        try ok.th.runPingPongQuant(pass.stream, .{ .moe16 = .{ .inj_in = s.inj, .y = s.y, .wts = s.wts, .sh = sh_ptr, .sh_bf16 = sh_bf16 and sh_direct } }, s.h, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed, s.xsm, qa.qout, n, s.hc_up);
+        if (qa.uses > 0) cuda.thor_lane.publishPrequantGlobal(pass.stream, s.mixed, dims, n, dims, qa.qout.out_q, qa.qout.out_sf, qa.kind, qa.uses);
         return true;
     }
     if (pass.y16 and ok.th.canStripFuse(ok.down)) {
@@ -273,6 +405,7 @@ pub fn wbAndReadoutMoe(pass: anytype, hc_w: wt.HcW, n: usize, keep: parts.HcKeep
         pass.pending = null;
         pass.shared_direct = false;
         pass.y16 = false;
+        pass.y8 = false;
         const sh_ptr: u64 = if (sh_direct) s.shared_out else 0;
         try ok.th.runStripFused(pass.stream, .{ .moe16 = .{ .inj_in = s.inj, .y = s.y, .wts = s.wts, .sh = sh_ptr, .sh_bf16 = sh_bf16 and sh_direct } }, s.h, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed, s.xsm, n, s.hc_up);
         return true;
@@ -285,6 +418,7 @@ pub fn wbAndReadoutMoe(pass: anytype, hc_w: wt.HcW, n: usize, keep: parts.HcKeep
     pass.pending = null;
     pass.shared_direct = false;
     pass.y16 = false;
+    pass.y8 = false;
     const prep = try ok.th.prepare(pass.stream, ok.down, ok.up, hc_w.n_down, s.hc_up);
     var pinned = false;
     var r0: usize = 0;
@@ -309,14 +443,83 @@ pub fn wbAndReadoutMoe(pass: anytype, hc_w: wt.HcW, n: usize, keep: parts.HcKeep
     return true;
 }
 
-/// L2-hot 3-kernel strip pipeline (wb_slices -> mlp_hc.down_mx8 -> mlp_hc.upmix_d8) keeping H_strip (<=20 MiB) hot in L2.
-pub fn wbAndReadoutSlices(pass: anytype, hc_w: wt.HcW, stride: usize, n: usize, count: usize, zero: bool, keep: parts.HcKeep) !bool {
+/// Track F3 Sub-Layer A eligibility: L2-coupled strip ring (`out_proj -> wb_slices_bf16_rinv -> mlp_hc.down_64_s2 -> upmix_256_dual_*`)
+/// eliminating the 128 MiB `s.part` DRAM round-trip across all 40 layers on 1-rank prompts!
+pub fn canSublayerA(pass: anytype, lw: anytype, n: usize, keep: parts.LayerKeep, unread_tail: bool) bool {
+    if (unread_tail or !isPrompt(pass)) return false;
+    if (pass.m.collective != null or lw.dense_cut != null) return false;
+    if (keep.mix_branch != 0 or keep.gated != 0) return false;
+    if (lw.out.exl3 != null) return false;
+    const out_w = lw.out.native orelse return false;
+    if (!lw.heads.eql(.full) or out_w.k != wt.out_k or out_w.n != dims) return false;
+    const th = pass.k.thor_hc orelse return false;
+    if (!th.v13_sublayer_a or th.pingpong_rows == 0 or n < 2 * th.pingpong_rows) return false;
+    if (@import("cuda_batch_hc.zig").fuses(pass, lw.mlp_hc, n, keep.mlp_hc)) return false;
+    const ok = hcCanRun(pass, lw.mlp_hc, n, keep.mlp_hc) orelse return false;
+    if (!ok.th.canPingPong(ok.down)) return false;
+    const tl = pass.k.native_lane.thor orelse return false;
+    if (!tl.takesOut(pass.stream, th.pingpong_rows, out_w, wt.out_k, .bf16)) return false;
+    // part_ring = 2 * (2 * pingpong_rows) * dims * 2 fits inside first slice of s.part without touching zero slice.
+    const ring_bytes = 2 * (2 * th.pingpong_rows) * dims * 2;
+    return ring_bytes <= pass.s.cap * dims * 4;
+}
+
+/// Execute Track F3 Sub-Layer A coupled ring: consumes Bank 0 prequant (`out_proj`) strip-by-strip via `tl.run`,
+/// streams through L2-pinned 10 MiB `part_ring` in `s.part`, and publishes Bank 1 `upmix_256_dual_*` (2-use for shared_gate+up).
+pub fn runSublayerA(pass: anytype, lw: anytype, out_x: u64, n: usize) !void {
+    const th = pass.k.thor_hc.?;
+    const tl = pass.k.native_lane.thor.?;
+    const out_w = lw.out.native.?;
+    const down = lw.mlp_hc.down.native.?;
+    const up = lw.mlp_hc.up.native.?;
+    const s = pass.s;
+    const inj_out = if (lw.mlp_hc.has_inj == 1) s.inj else s.dummy;
+    const qa = acquireUpmixForShared(pass.stream, th, lw, n, true);
+    errdefer if (qa.uses > 0) cuda.thor_lane.clearReservedGlobal();
+    const EmitCtx = struct {
+        tl: *cuda.thor_lane.Thor,
+        x: u64,
+        w: cuda.qmmf.Weight,
+    };
+    const emit = struct {
+        fn f(ctx: EmitCtx, st: cuda.Stream, r0: usize, m: usize, pslot: u64) !void {
+            try ctx.tl.run(st, ctx.x + r0 * wt.out_k * 2, wt.out_k, m, ctx.w, pslot, .bf16);
+        }
+    }.f;
+    try th.runSublayerACoupled(
+        pass.stream,
+        s.h,
+        lw.mlp_hc.scale.ptr,
+        down,
+        up,
+        lw.mlp_hc.n_down,
+        s.inj,
+        inj_out,
+        s.part,
+        s.mixed,
+        s.xsm,
+        qa.qout,
+        n,
+        s.hc_up,
+        EmitCtx{ .tl = tl, .x = out_x, .w = out_w },
+        emit,
+    );
+    if (qa.uses > 0) {
+        cuda.thor_lane.publishPrequantGlobal(pass.stream, s.mixed, dims, n, dims, qa.qout.out_q, qa.qout.out_sf, qa.kind, qa.uses);
+    }
+}
+
+/// L2-hot 3-kernel strip pipeline (wb_slices -> mlp_hc.down_mx8 -> mlp_hc.upmix_256[_dual]) keeping H_strip (<=20 MiB) hot in L2.
+pub fn wbAndReadoutSlices(pass: anytype, lw: anytype, stride: usize, n: usize, count: usize, zero: bool, keep: parts.HcKeep) !bool {
+    const hc_w = lw.mlp_hc;
     const ok = hcCanRun(pass, hc_w, n, keep) orelse return false;
     const s = pass.s;
     if (ok.th.canPingPong(ok.down)) {
         const br_bf16 = ok.th.takePartBf16();
         const inj_out = if (hc_w.has_inj == 1) s.inj else s.dummy;
-        try ok.th.runPingPong(pass.stream, .{ .slices = .{ .br = s.part, .inj_in = s.inj, .rs = stride, .world = count, .zero = zero, .br_bf16 = br_bf16 } }, s.h, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed, s.xsm, n, s.hc_up);
+        const qa = acquireUpmixForShared(pass.stream, ok.th, lw, n, false);
+        try ok.th.runPingPongQuant(pass.stream, .{ .slices = .{ .br = s.part, .inj_in = s.inj, .rs = stride, .world = count, .zero = zero, .br_bf16 = br_bf16 } }, s.h, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed, s.xsm, qa.qout, n, s.hc_up);
+        if (qa.uses > 0) cuda.thor_lane.publishPrequantGlobal(pass.stream, s.mixed, dims, n, dims, qa.qout.out_q, qa.qout.out_sf, qa.kind, qa.uses);
         return true;
     }
     if (ok.th.canStripFuse(ok.down)) {
@@ -387,6 +590,28 @@ pub fn wantsMoeFusedSum(pass: anytype, world: usize, n: usize, pt: usize, l: cud
     if (pass.hooks.keep != null or pass.hooks.moe_add != null) return false;
     if (@hasField(T, "m") and @hasField(@TypeOf(pass.m), "pocket") and pass.m.pocket != null) return false;
     return world == 1 and n >= 512 and pass.s.slots == wt.slots and pt >= 64 and cuda.thor_experts.Thor.takes(l, .down_f32);
+}
+
+/// Whether routed NVFP4 down projection writes opt-in MXFP8 Y8 slots (TF_THOR_V13_MOE_Y8=1, default off).
+/// Strictly gated on layers followed directly by `wbAndReadoutMoe` (excludes PLE boundary and last layer before head()).
+pub fn wantsY8(pass: anytype, layer: usize, world: usize, n: usize, pt: usize, l: cuda.experts.Layer) bool {
+    if (!thor_hc.is_d8 or !isPrompt(pass)) return false;
+    const t = pass.k.thor orelse return false;
+    if (!t.hasW4A4V13() or !cuda.thor_experts.Thor.moeY8Wanted()) return false;
+    if (world != 1 or n < thor_hc.min_rows or pass.s.slots != wt.slots or pt < 64) return false;
+    if (pass.hooks.keep != null or pass.hooks.moe_add != null) return false;
+    const T = switch (@typeInfo(@TypeOf(pass))) {
+        .pointer => |p| p.child,
+        else => @TypeOf(pass),
+    };
+    if (@hasField(T, "m") and @hasField(@TypeOf(pass.m), "pocket") and pass.m.pocket != null) return false;
+    if (layer + 1 >= pass.m.layers.len or layer + 1 == wt.ple_layer) return false;
+    if (!cuda.thor_experts.Thor.takes(l, .down_f32)) return false;
+    const th = pass.k.thor_hc orelse return false;
+    if (th.wb_moe8_rinv == null or th.wb_moe8_shbf16_rinv == null) return false;
+    const next_hc = pass.m.layers[layer + 1].attn_hc;
+    const ok = hcCanRun(pass, next_hc, n, .{}) orelse return false;
+    return ok.th.canPingPong(ok.down);
 }
 
 /// Whether routed NVFP4 down projection writes V_Y16 bf16 slots directly for writeback (prompt passes only).

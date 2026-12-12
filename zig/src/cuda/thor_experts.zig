@@ -2,6 +2,7 @@
 //! packed blocks every NVFP4 kernel reads. It takes every call of a layer it qualifies for, decode and prompt alike, so a
 //! row's bits never depend on the call; `TF_THOR_EXPERTS=0` keeps the portable kernels, and any other GPU never loads it.
 const std = @import("std");
+const abi = @import("abi.zig");
 const experts = @import("experts.zig");
 const grouped = @import("grouped.zig");
 const kernels = @import("kernels.zig");
@@ -52,15 +53,23 @@ pub const Thor = struct {
     w4_sum_tpu: i32 = 0,
     /// v12 Track M2 native pre-packed tcgen05 MoE entries (UP-B8 + token-banded L2-co-resident DN_SUM, 0 unpack warps).
     w4_v12: ?W4V12 = null,
+    /// v13 Track V13-F4 2-CTA Cluster TMA Multicast MoE entries (`__cluster_dims__(2,1,1)`, 10 TPC pairs, DN_Y8, B=4/TPU=4 DN_SUM).
+    w4_v13: ?W4V13 = null,
+    /// v13 Track V13-F4 unified native pre-packed W4A16 decode & medium-batch entries (eliminates +17.3 GiB duplicate BLK=576!).
+    nat_decode: ?NativeDecode = null,
+    /// 24 MiB L2 persisting window driver hook for pinning X_q during UP-v13 (optional; no-op if driver lacks symbol).
+    stream_set_attr: ?StreamSetAttr = null,
+    max_l2_window_bytes: usize = 0,
+    v13_l2_pin: bool = false,
     /// 256 KiB persistent device worklist buffer for token-banded DN_SUM (`band_offs[0..64)` + `band_items[64..)`).
     band_buf: ?memory.DeviceBuffer = null,
-    /// Lazy per-layer native packed weight cache keyed by `(l.up, l.down)` (freed in `unload`).
+    /// Lazy per-layer native packed weight cache keyed by `(l.up, l.down)` or `(l.up_scale, l.down_scale)` (freed in `unload`).
     native_cache: ?*NativeCache = null,
-    /// Optional override for token-band count in DN_SUM v12 (0: auto ceil(M / 8192)).
+    /// Optional override for token-band count in DN_SUM v12/v13 (0: auto ceil(M / 8192)).
     dn_bands: i32 = 0,
     /// Optional per-band sub-item split cap in band_bounds (default 1024; 0: 1 item per expert per band).
     dn_band_tile: i32 = 1024,
-    /// DN_SUM v12 launch schedule: 0 = single 20-CTA cg-outer/band-inner launch, 1 = 8 cg launches, 2 = 8*B epoch launches.
+    /// DN_SUM v12/v13 launch schedule: 0 = single 20-CTA cg-outer/band-inner launch, 1 = cg launches, 2 = cg*B epoch launches.
     dn_v12_mode: u8 = 0,
 
     pub const Exp = struct { up: Function, down: Function, down16: Function };
@@ -83,6 +92,47 @@ pub const Thor = struct {
         down_sum_v12: Function,
         down_y16_v12: ?Function = null,
     };
+    pub const W4V13 = struct {
+        up_v13: Function,
+        down_y16_v13: Function,
+        down_y8_v13: Function,
+    };
+    pub const NativeDecode = struct {
+        up16: Function,
+        down16: Function,
+        down16_16: Function,
+        up32: Function,
+        down32: Function,
+        down32_16: Function,
+        up64: Function,
+        down64: Function,
+        down64_16: Function,
+    };
+    pub const Y8Layout = struct {
+        codes: u64,
+        scales: u64,
+        total: usize,
+    };
+    const cu_stream_attr_access_policy_window: c_int = 1;
+    const cu_access_property_normal: c_int = 0;
+    const cu_access_property_persisting: c_int = 2;
+    const cu_limit_persisting_l2_cache_size: c_int = 6;
+    const cu_dev_attr_max_persisting_l2_cache_size: c_int = 108;
+    const cu_dev_attr_max_access_policy_window_size: c_int = 109;
+    const AccessPolicyWindow = extern struct {
+        base_ptr: ?*anyopaque = null,
+        num_bytes: usize = 0,
+        hit_ratio: f32 = 0.0,
+        hit_prop: c_int = cu_access_property_normal,
+        miss_prop: c_int = cu_access_property_normal,
+    };
+    const StreamAttrValue = extern union {
+        pad: [64]u8,
+        window: AccessPolicyWindow,
+    };
+    const StreamSetAttr = *const fn (abi.Stream, c_int, *const StreamAttrValue) callconv(.c) abi.Result;
+    const CtxSetLimit = *const fn (c_int, usize) callconv(.c) abi.Result;
+    const DeviceGetAttrRaw = *const fn (*c_int, c_int, abi.Device) callconv(.c) abi.Result;
     pub const W4Scratch = struct {
         act_q: u64,
         act_sf: u64,
@@ -93,6 +143,8 @@ pub const Thor = struct {
     pub const NativeLayer = struct {
         src_up: u64,
         src_down: u64,
+        src_up_scale: u64 = 0,
+        src_down_scale: u64 = 0,
         w_up_fp4: memory.DeviceBuffer,
         w_up_sfa: memory.DeviceBuffer,
         w_dn_fp4: memory.DeviceBuffer,
@@ -117,7 +169,17 @@ pub const Thor = struct {
 
         pub fn find(self: *const NativeCache, src_up: u64, src_down: u64) ?*const NativeLayer {
             for (self.entries[0..self.len]) |*e| {
-                if (e.src_up == src_up and e.src_down == src_down) return e;
+                if (src_up != 0 and src_down != 0 and e.src_up == src_up and e.src_down == src_down) return e;
+            }
+            return null;
+        }
+
+        /// Lookup by legacy `(l.up, l.down)` OR by scale pointers `(l.up_scale, l.down_scale)` — remains valid
+        /// even after `prepackNativeConsume` frees the duplicate 17.3 GiB BLK=576 `up`/`down` buffers!
+        pub fn findLayer(self: *const NativeCache, l: experts.Layer) ?*const NativeLayer {
+            for (self.entries[0..self.len]) |*e| {
+                if (l.up != 0 and l.down != 0 and e.src_up == l.up and e.src_down == l.down) return e;
+                if (l.up_scale != 0 and l.down_scale != 0 and e.src_up_scale == l.up_scale and e.src_down_scale == l.down_scale) return e;
             }
             return null;
         }
@@ -132,6 +194,10 @@ pub const Thor = struct {
     pub const w4a4_env = "TF_THOR_MOE_W4A4";
     pub const v12_moe_env = "TF_THOR_V12_MOE";
     pub const moe_v12_env = "TF_THOR_MOE_V12";
+    pub const v13_moe2cta_env = "TF_THOR_V13_F4_MOE2CTA";
+    pub const v13_moe_y8_env = "TF_THOR_V13_MOE_Y8";
+    pub const v13_native_decode_env = "TF_THOR_V13_NATIVE_DECODE";
+    pub const v13_l2_pin_env = "TF_THOR_V13_MOE_L2_PIN";
     pub const dn_bands_env = "TF_THOR_DN_BANDS";
     pub const dn_band_tile_env = "TF_THOR_DN_BAND_TILE";
     pub const dn_v12_mode_env = "TF_THOR_DN_V12_MODE";
@@ -151,6 +217,13 @@ pub const Thor = struct {
     pub const b36_up32_smem: u32 = 196608;
     pub const b36_dn32_smem: u32 = 217088;
     pub const b36_64_smem: u32 = 212992;
+    pub const nat16_threads: u32 = 864;
+    pub const nat32_threads: u32 = 736;
+    pub const nat64_threads: u32 = 864;
+    pub const nat16_smem: u32 = 8 * 18432 + 6 * 8192; // 196,608 B (192 KiB <= 227 KiB)
+    pub const nat32_up_smem: u32 = 6 * 18432 + 4 * 16384; // 176,128 B (172 KiB <= 227 KiB)
+    pub const nat32_dn_smem: u32 = 8 * 18432 + 3 * 16384; // 196,608 B (192 KiB <= 227 KiB)
+    pub const nat64_smem: u32 = 5 * 18432 + 3 * 32768; // 190,464 B (186 KiB <= 227 KiB)
     pub const exp_threads: u32 = 608;
     pub const exp_up_smem: u32 = 172032; // 8 * 12288 + 16 * 4608
     pub const exp_dn_smem: u32 = 204800; // 8 * 16384 + 16 * 4608
@@ -163,6 +236,11 @@ pub const Thor = struct {
     pub const w4_dn12_threads: u32 = 608; // 19 warps: 16 EPI (EPI0=0) + WPROD + BPROD + MMAW (0 unpack warps)
     pub const w4_up12_smem: u32 = 217088; // 8*16384 + 4*16384 + 4*2048 + 2*2048 + 4096 + 4096 (212 KiB exact)
     pub const w4_dn12_smem: u32 = 184320; // 2*2*18432 + 3*2*18432 (180 KiB exact)
+    pub const w4_up13_threads: u32 = 640; // 2-CTA cluster (__cluster_dims__(2,1,1))
+    pub const w4_dn13_threads: u32 = 608; // 2-CTA cluster (__cluster_dims__(2,1,1))
+    pub const w4_up13_smem: u32 = 217088; // 212 KiB exact
+    pub const w4_dn13_smem: u32 = 184320; // 180 KiB exact
+    pub const v13_l2_pin_bytes: usize = 24 << 20; // 24 MiB persisting L2 window for X_q during UP-v13
     pub const band_buf_bytes: usize = 256 * 1024;
     pub const max_band_items: usize = (band_buf_bytes - 256) / 16;
 
@@ -383,6 +461,74 @@ pub const Thor = struct {
         return moeV12WantedFor(v12_v, leg_v, w4a4Wanted());
     }
 
+    /// Pure helper for v13 2-CTA cluster MoE toggle (`TF_THOR_V13_F4_MOE2CTA` or `TF_THOR_V13=1`).
+    pub fn moeV13WantedFor(v13_v: ?[]const u8, master_v: ?[]const u8) bool {
+        if (v13_v) |v| return enabled(v) and !std.mem.eql(u8, v, "");
+        const m = master_v orelse return false;
+        return std.mem.eql(u8, m, "1") or std.ascii.eqlIgnoreCase(m, "true");
+    }
+
+    pub fn moeV13Wanted() bool {
+        const spec = if (std.c.getenv(v13_moe2cta_env)) |v| std.mem.span(v) else null;
+        const mast = if (std.c.getenv("TF_THOR_V13")) |v| std.mem.span(v) else null;
+        return moeV13WantedFor(spec, mast);
+    }
+
+    /// Opt-in zero-atomic MXFP8 Y8 slot down epilogue (`TF_THOR_V13_MOE_Y8=1`, default OFF — lossless Y16 default).
+    pub fn moeY8WantedFor(v: ?[]const u8) bool {
+        const s = v orelse return false;
+        return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true");
+    }
+
+    pub fn moeY8Wanted() bool {
+        return moeY8WantedFor(if (std.c.getenv(v13_moe_y8_env)) |v| std.mem.span(v) else null);
+    }
+
+    /// Native pre-packed decode toggle (`TF_THOR_V13_NATIVE_DECODE=0` disables unified native decode).
+    pub fn nativeDecodeWanted() bool {
+        return enabled(if (std.c.getenv(v13_native_decode_env)) |v| std.mem.span(v) else null);
+    }
+
+    /// Even cluster grid dimension for 2-CTA TPC pairs (`__cluster_dims__(2,1,1)`).
+    pub fn clusterGridX(units: usize, sms: usize) u32 {
+        const max_clusters = @max(@as(usize, 1), sms / 2);
+        const n_clusters = @max(@as(usize, 1), @min(units, max_clusters));
+        return @intCast(n_clusters * 2);
+    }
+
+    /// Compact Block-32 MXFP8 Y8 slot layout packed inside `s.y` (`Y8_CODES [pairs, dims]` + `Y8_SCALES [pairs, dims/32]`).
+    /// Matches V13-F3 `WbMode.moe8` (`y8_row_slots = slots, y8_stride_b = dims, y8_sf_stride_b = dims / 32`).
+    pub fn y8Layout(y_base: u64, pairs: usize, dims: usize) Y8Layout {
+        const codes_b = align256(pairs * dims);
+        const scales_b = align256(pairs * (dims / 32));
+        return .{ .codes = y_base, .scales = y_base + codes_b, .total = codes_b + scales_b };
+    }
+
+    pub fn setL2Window(t: *const Thor, s: Stream, base_ptr: u64, bytes: usize) void {
+        if (!t.v13_l2_pin) return;
+        const set_attr = t.stream_set_attr orelse return;
+        if (t.max_l2_window_bytes == 0) return;
+        var val: StreamAttrValue = .{ .pad = @splat(0) };
+        if (bytes > 0) {
+            val.window = .{
+                .base_ptr = @ptrFromInt(base_ptr),
+                .num_bytes = @min(bytes, t.max_l2_window_bytes),
+                .hit_ratio = 1.0,
+                .hit_prop = cu_access_property_persisting,
+                .miss_prop = cu_access_property_normal,
+            };
+        } else {
+            val.window = .{
+                .base_ptr = null,
+                .num_bytes = 0,
+                .hit_ratio = 0.0,
+                .hit_prop = cu_access_property_normal,
+                .miss_prop = cu_access_property_normal,
+            };
+        }
+        _ = set_attr(s.handle, cu_stream_attr_access_policy_window, &val);
+    }
+
     fn align256(x: usize) usize {
         return (x + 255) & ~@as(usize, 255);
     }
@@ -541,6 +687,54 @@ pub const Thor = struct {
                                             const parsed = std.fmt.parseInt(u8, std.mem.span(x), 10) catch 0;
                                             t.dn_v12_mode = @min(@as(u8, 2), parsed);
                                         }
+                                        if (moeV13Wanted()) {
+                                            if (t.mod.function("tf_thor_up_w4a4_v13")) |up13| {
+                                                if (t.mod.function("tf_thor_down_w4a4_y16_v13")) |dy16_13| {
+                                                    if (t.mod.function("tf_thor_down_w4a4_y8_v13")) |dy8_13| {
+                                                        try up13.allowDynamicShared(w4_up13_smem);
+                                                        try dy16_13.allowDynamicShared(w4_dn13_smem);
+                                                        try dy8_13.allowDynamicShared(w4_dn13_smem);
+                                                        t.w4_v13 = .{ .up_v13 = up13, .down_y16_v13 = dy16_13, .down_y8_v13 = dy8_13 };
+                                                        var lib = d.lib;
+                                                        t.stream_set_attr = lib.lookup(StreamSetAttr, "cuStreamSetAttribute");
+                                                        const ctx_set_limit = lib.lookup(CtxSetLimit, "cuCtxSetLimit");
+                                                        const dev_get_attr = lib.lookup(DeviceGetAttrRaw, "cuDeviceGetAttribute");
+                                                        if (t.stream_set_attr != null and ctx_set_limit != null and dev_get_attr != null) {
+                                                            var max_p: c_int = 0;
+                                                            var max_w: c_int = 0;
+                                                            _ = dev_get_attr.?(&max_p, cu_dev_attr_max_persisting_l2_cache_size, 0);
+                                                            _ = dev_get_attr.?(&max_w, cu_dev_attr_max_access_policy_window_size, 0);
+                                                            if (max_p > 0 and max_w > 0) {
+                                                                const want_p = @min(@as(usize, @intCast(max_p)), v13_l2_pin_bytes);
+                                                                if (ctx_set_limit.?(cu_limit_persisting_l2_cache_size, want_p) == 0) {
+                                                                    t.max_l2_window_bytes = @min(@as(usize, @intCast(max_w)), v13_l2_pin_bytes);
+                                                                    t.v13_l2_pin = enabled(if (std.c.getenv(v13_l2_pin_env)) |lx| std.mem.span(lx) else null);
+                                                                }
+                                                            }
+                                                        }
+                                                    } else |_| {}
+                                                } else |_| {}
+                                            } else |_| {}
+                                        }
+                                        if (nativeDecodeWanted()) {
+                                            if (try loadB36(t.mod, .{ "tf_thor_up16_nat", "tf_thor_down16_nat", "tf_thor_down16_16_nat" }, nat16_smem, nat16_smem)) |n16| {
+                                                if (try loadB36(t.mod, .{ "tf_thor_up32_nat", "tf_thor_down32_nat", "tf_thor_down32_16_nat" }, nat32_up_smem, nat32_dn_smem)) |n32| {
+                                                    if (try loadB36(t.mod, .{ "tf_thor_up64_nat", "tf_thor_down64_nat", "tf_thor_down64_16_nat" }, nat64_smem, nat64_smem)) |n64| {
+                                                        t.nat_decode = .{
+                                                            .up16 = n16.up,
+                                                            .down16 = n16.down,
+                                                            .down16_16 = n16.down16,
+                                                            .up32 = n32.up,
+                                                            .down32 = n32.down,
+                                                            .down32_16 = n32.down16,
+                                                            .up64 = n64.up,
+                                                            .down64 = n64.down,
+                                                            .down64_16 = n64.down16,
+                                                        };
+                                                    }
+                                                }
+                                            }
+                                        }
                                     } else |_| {}
                                 } else |_| {}
                             } else |_| {}
@@ -621,7 +815,7 @@ pub const Thor = struct {
     }
 
     pub fn takesExp(t: *const Thor, l: experts.Layer, n: usize) bool {
-        return t.exp != null and t.rows_map != null and n >= exp_min_rows and takes(l, .up) and
+        return t.exp != null and t.rows_map != null and l.up != 0 and l.down != 0 and n >= exp_min_rows and takes(l, .up) and
             l.dims <= 2048 and l.width <= 512 and l.width % 256 == 0 and l.dims % 128 == 0;
     }
 
@@ -645,11 +839,38 @@ pub const Thor = struct {
         return t.hasW4A4V12() and t.w4_v12.?.down_y16_v12 != null;
     }
 
+    /// True when v13 2-CTA Cluster TMA Multicast MoE (`TF_THOR_V13_F4_MOE2CTA=1`) is loaded and ready.
+    pub fn hasW4A4V13(t: *const Thor) bool {
+        return t.w4_v13 != null and t.hasW4A4V12();
+    }
+
+    /// True when unified native pre-packed decode kernels are loaded (safe to free legacy 17.3 GiB BLK=576 buffers!).
+    pub fn hasNativeDecode(t: *const Thor) bool {
+        return t.nat_decode != null and t.dyn_ctr != null and t.native_cache != null;
+    }
+
     /// Eager load-time pre-packing of one NVFP4 MoE layer into native tcgen05 layout (0 ms on first cold prefill).
     pub fn prepackNative(t: *const Thor, s: Stream, l: experts.Layer) !bool {
         if (!t.hasW4A4V12() or !takes(l, .up)) return false;
         if (l.dims > 2048 or l.width > 512 or l.dims % 256 != 0 or l.width % 256 != 0) return false;
         _ = t.getOrPackNative(s, l) catch return false;
+        return true;
+    }
+
+    /// Load-time pre-packing that IMMEDIATELY frees the duplicate 17.3 GiB legacy BLK=576 `up`/`down` buffers once
+    /// native pre-packed weights are materialized (requires `hasNativeDecode()` so B=1..1023 decode stays unified!).
+    pub fn prepackNativeConsume(t: *const Thor, s: Stream, up_buf: *memory.DeviceBuffer, down_buf: *memory.DeviceBuffer, l: experts.Layer) !bool {
+        if (!(try t.prepackNative(s, l))) return false;
+        if (t.hasNativeDecode() and l.up_scale != 0 and l.down_scale != 0) {
+            try s.synchronize();
+            const d_up = up_buf.d;
+            const d_dn = down_buf.d;
+            up_buf.free();
+            down_buf.free();
+            // Reset to empty borrowed zero buffers so owned.view() sees 0 and deinit() free() is a safe no-op.
+            up_buf.* = .{ .d = d_up, .ptr = 0, .len = 0, .borrowed = true };
+            down_buf.* = .{ .d = d_dn, .ptr = 0, .len = 0, .borrowed = true };
+        }
         return true;
     }
 
@@ -705,6 +926,8 @@ pub const Thor = struct {
         return .{
             .src_up = l.up,
             .src_down = l.down,
+            .src_up_scale = l.up_scale,
+            .src_down_scale = l.down_scale,
             .w_up_fp4 = w_up_fp4,
             .w_up_sfa = w_up_sfa,
             .w_dn_fp4 = w_dn_fp4,
@@ -720,7 +943,8 @@ pub const Thor = struct {
     /// Lazy per-layer native cache lookup/populate (packs once on first prompt pass for a layer; O(1) hit thereafter).
     pub fn getOrPackNative(t: *const Thor, s: Stream, l: experts.Layer) !*const NativeLayer {
         const cache = t.native_cache orelse return error.OptionNotBuilt;
-        if (cache.find(l.up, l.down)) |hit| return hit;
+        if (cache.findLayer(l)) |hit| return hit;
+        if (l.up == 0 or l.down == 0) return error.OptionNotBuilt;
         if (cache.len >= cache.entries.len) return error.OutOfMemory;
         cache.entries[cache.len] = try t.packNativeLayer(cache.d, s, l);
         const idx = cache.len;
@@ -992,6 +1216,116 @@ pub const Thor = struct {
         }
     }
 
+    pub fn runW4A4Y16V13(t: *const Thor, s: Stream, x_bf16: u64, l: experts.Layer, p: grouped.Plan, moe_act_scratch: u64, out_y: u64, n: usize, slots: usize, items: usize, skip: i32, prequantized: bool) !void {
+        const nat = try t.getOrPackNative(s, l);
+        try t.runW4A4SlotV13Packed(s, x_bf16, l, nat, p, moe_act_scratch, out_y, 0, n, slots, items, skip, prequantized, false);
+    }
+
+    /// v13 Track V13-F4 zero-atomic MXFP8 Y8 slot pass (`DN_Y8_v13`, -520 MB/L vs Y16; pairs with V13-F3 `WbMode.moe8`).
+    pub fn runW4A4Y8V13(t: *const Thor, s: Stream, x_bf16: u64, l: experts.Layer, p: grouped.Plan, moe_act_scratch: u64, out_y8_codes: u64, out_y8_scales: u64, n: usize, slots: usize, items: usize, skip: i32, prequantized: bool) !void {
+        const nat = try t.getOrPackNative(s, l);
+        try t.runW4A4SlotV13Packed(s, x_bf16, l, nat, p, moe_act_scratch, out_y8_codes, out_y8_scales, n, slots, items, skip, prequantized, true);
+    }
+
+    pub fn runW4A4SlotV13Packed(t: *const Thor, s: Stream, x_bf16: u64, l: experts.Layer, nat: *const NativeLayer, p: grouped.Plan, moe_act_scratch: u64, out_primary: u64, out_y8_scales: u64, n: usize, slots: usize, items: usize, skip: i32, prequantized: bool, y8_mode: bool) !void {
+        const v13 = t.w4_v13 orelse return error.OptionNotBuilt;
+        const enc = t.rows_map orelse return error.OptionNotBuilt;
+        const ctr = t.dyn_ctr orelse return error.OptionNotBuilt;
+        const pairs = n * slots;
+        const sc = w4ScratchLayout(moe_act_scratch, n, pairs, l.dims, l.width);
+
+        if (!prequantized) {
+            const w4 = t.w4a4 orelse return error.OptionNotBuilt;
+            var qa: launch_.Args = .{};
+            qa.add(x_bf16);
+            qa.add(@as(i32, @intCast(l.dims)));
+            qa.add(@as(i32, @intCast(n)));
+            qa.add(@as(i32, @intCast(l.dims)));
+            qa.add(sc.x_q);
+            qa.add(sc.x_sf);
+            qa.add(sc.x_invgs);
+            const qgrid: u32 = @intCast((n + 3) / 4);
+            try launch_.launch(w4.quant, .{ .grid = .{ .x = qgrid, .y = 1, .z = 1 }, .block = .{ .x = 128, .y = 1, .z = 1 } }, s, &qa);
+        }
+
+        // 2. 2-CTA Cluster TMA Multicast UP-v13 + 24 MiB L2-pinned X_q window!
+        {
+            const nb = l.width / 32;
+            const kg = l.dims / 32;
+            const tiles_up = nb / 2;
+            const tu = (tiles_up + 7) / 8;
+            const units = items * tu;
+            if (units > 0) {
+                t.setL2Window(s, sc.x_q, @min(n * (l.dims / 2), v13_l2_pin_bytes));
+                defer t.setL2Window(s, 0, 0);
+                var ua: launch_.Args = .{};
+                ua.add(sc.x_sf);
+                ua.add(sc.x_invgs);
+                ua.add(@as(i32, @intCast(l.dims / 16)));
+                ua.add(@as(i32, @intCast(slots)));
+                ua.add(nat.w_up_sfa.ptr);
+                ua.add(l.up_scale);
+                ua.add(@as(i32, @intCast(kg)));
+                ua.add(@as(i32, @intCast(nb)));
+                ua.add(p.items);
+                ua.add(p.counts);
+                ua.add(p.members);
+                ua.add(sc.act_q);
+                ua.add(sc.act_sf);
+                ua.add(@as(i32, @intCast(l.width)));
+                ua.add(@as(f32, 0.0));
+                ua.add(skip);
+                ua.add(@as(i32, @intCast(items)));
+                ua.add(try rowsMapFp4(enc, sc.x_q, l.dims / 2));
+                ua.add(nat.tmx_w_up);
+                ua.add(ctr.ptr);
+                const ugrid = clusterGridX(units, t.sms);
+                try launch_.launch(v13.up_v13, .{
+                    .grid = .{ .x = ugrid, .y = 1, .z = 1 },
+                    .block = .{ .x = w4_up13_threads, .y = 1, .z = 1 },
+                    .shared = w4_up13_smem,
+                    .cluster = .{ .x = 2, .y = 1, .z = 1 },
+                }, s, &ua);
+            }
+        }
+
+        // 3. 2-CTA Cluster TMA Multicast DN_Y16_v13 (bit-exact BF16) or DN_Y8_v13 (MXFP8 -520 MB/L)
+        {
+            const nb = l.dims / 32;
+            const kg = l.width / 32;
+            const tiles = nb / 4;
+            const units = items * ((tiles + 7) / 8);
+            if (units > 0) {
+                var da: launch_.Args = .{};
+                da.add(sc.act_sf);
+                da.add(@as(i32, @intCast(l.width / 16)));
+                da.add(nat.w_dn_sfa.ptr);
+                da.add(l.down_scale);
+                da.add(@as(i32, @intCast(kg)));
+                da.add(@as(i32, @intCast(nb)));
+                da.add(p.items);
+                da.add(p.counts);
+                da.add(p.members);
+                da.add(out_primary);
+                if (y8_mode) da.add(out_y8_scales);
+                da.add(@as(i32, @intCast(l.dims)));
+                da.add(skip);
+                da.add(@as(i32, @intCast(items)));
+                da.add(try rowsMapFp4Box128(enc, sc.act_q, l.width / 2, pairs));
+                da.add(nat.tmx_w_dn);
+                da.add(ctr.ptr);
+                const dgrid = clusterGridX(units, t.sms);
+                const df = if (y8_mode) v13.down_y8_v13 else v13.down_y16_v13;
+                try launch_.launch(df, .{
+                    .grid = .{ .x = dgrid, .y = 1, .z = 1 },
+                    .block = .{ .x = w4_dn13_threads, .y = 1, .z = 1 },
+                    .shared = w4_dn13_smem,
+                    .cluster = .{ .x = 2, .y = 1, .z = 1 },
+                }, s, &da);
+            }
+        }
+    }
+
     pub fn runExp(t: *const Thor, s: Stream, epi: experts.Epi, in: experts.Rows, l: experts.Layer, p: grouped.Plan, out: u64, items: usize, skip: i32, y16: bool) !void {
         const exp = t.exp orelse return error.OptionNotBuilt;
         const enc = t.rows_map orelse return error.OptionNotBuilt;
@@ -1213,6 +1547,54 @@ pub const Thor = struct {
         const nb = (if (gate) l.width else l.dims) / 32;
         const kg = (if (gate) l.dims else l.width) / 32;
         const tiles = if (gate) nb / 2 else nb / 4;
+        // Unified native pre-packed decode path: when the layer is already pre-packed in NativeCache (including after
+        // freeing the duplicate 17.3 GiB legacy BLK=576 up/down buffers!), run 100% bit-exact native W4A16 directly!
+        if (t.nat_decode) |nd| if (t.native_cache) |cache| if (cache.findLayer(l)) |nat| {
+            const units_nat = items * tiles;
+            if (units_nat == 0) return;
+            var na: launch_.Args = .{};
+            na.add(in.x);
+            na.add(@as(i32, @intCast(in.stride)));
+            na.add(@as(i32, @intCast(if (gate) in.slots else 0)));
+            na.add(if (gate) nat.w_up_sfa.ptr else nat.w_dn_sfa.ptr);
+            na.add(if (gate) l.up_scale else l.down_scale);
+            na.add(@as(i32, @intCast(kg)));
+            na.add(@as(i32, @intCast(nb)));
+            na.add(p.items);
+            na.add(p.counts);
+            na.add(p.members);
+            na.add(out);
+            na.add(@as(i32, @intCast(if (gate) l.width else l.dims)));
+            na.add(@as(f32, 0.0));
+            na.add(skip);
+            na.add(@as(i32, @intCast(items)));
+            na.add(if (gate) nat.tmx_w_up else nat.tmx_w_dn);
+            const grid_nat: u32 = @intCast(@min(units_nat, t.sms));
+            const ctr_ptr = if (t.dyn_ctr) |c| c.ptr else @as(u64, 0);
+            switch (tile) {
+                16 => {
+                    na.add(ctr_ptr);
+                    const f = if (gate) nd.up16 else if (y16) nd.down16_16 else nd.down16;
+                    return launch_.launch(f, .{ .grid = .{ .x = grid_nat, .y = 1, .z = 1 }, .block = .{ .x = nat16_threads, .y = 1, .z = 1 }, .shared = nat16_smem }, s, &na);
+                },
+                32 => {
+                    const enc = t.rows_map orelse return error.OptionNotBuilt;
+                    na.add(try rowsMap(enc, in.x, in.stride, @as(usize, kg) * 32));
+                    na.add(ctr_ptr);
+                    const f = if (gate) nd.up32 else if (y16) nd.down32_16 else nd.down32;
+                    return launch_.launch(f, .{ .grid = .{ .x = grid_nat, .y = 1, .z = 1 }, .block = .{ .x = nat32_threads, .y = 1, .z = 1 }, .shared = if (gate) nat32_up_smem else nat32_dn_smem }, s, &na);
+                },
+                64 => {
+                    const enc = t.rows_map orelse return error.OptionNotBuilt;
+                    na.add(try rowsMap(enc, in.x, in.stride, @as(usize, kg) * 32));
+                    na.add(ctr_ptr);
+                    const f = if (gate) nd.up64 else if (y16) nd.down64_16 else nd.down64;
+                    return launch_.launch(f, .{ .grid = .{ .x = grid_nat, .y = 1, .z = 1 }, .block = .{ .x = nat64_threads, .y = 1, .z = 1 }, .shared = nat64_smem }, s, &na);
+                },
+                else => return error.UnsupportedTile,
+            }
+        };
+        if ((if (gate) l.up else l.down) == 0) return error.OptionNotBuilt;
         const one = t.oneTile(tile, items);
         const use_b36_32 = tile == 32;
         const use_b36_64 = tile == 64 and one and t.takesB36_64(l);
@@ -1410,6 +1792,62 @@ test "v12 native pre-packed MoE: exact 4.50 bpw parity with BLK=576 and SMEM bou
     comptime {
         _ = &Thor.hasW4A4Y16V12;
         _ = &Thor.prepackNative;
+        _ = &Thor.prepackNativeConsume;
         _ = &Thor.runW4A4Y16V12;
+        _ = &Thor.hasW4A4V13;
+        _ = &Thor.hasNativeDecode;
+        _ = &Thor.runW4A4Y16V13;
+        _ = &Thor.runW4A4Y8V13;
     }
+}
+
+test "v13-f4 2-CTA cluster MoE, Y8 layout, native decode SMEM & scale-keyed zero-dup cache" {
+    try std.testing.expectEqual(@as(usize, 64), @sizeOf(Thor.StreamAttrValue));
+    try std.testing.expectEqual(@as(u32, 640), Thor.w4_up13_threads);
+    try std.testing.expectEqual(@as(u32, 608), Thor.w4_dn13_threads);
+    try std.testing.expect(Thor.w4_up13_smem + 6144 <= 232448);
+    try std.testing.expect(Thor.w4_dn13_smem + 6144 <= 232448);
+    try std.testing.expect(Thor.nat16_smem + 4096 <= 232448);
+    try std.testing.expect(Thor.nat32_up_smem + 4096 <= 232448);
+    try std.testing.expect(Thor.nat32_dn_smem + 4096 <= 232448);
+    try std.testing.expect(Thor.nat64_smem + 4096 <= 232448);
+    // Cluster grid sizing must always be an even multiple of 2 (10 TPC pairs on 20-SM Thor).
+    try std.testing.expectEqual(@as(u32, 2), Thor.clusterGridX(1, 20));
+    try std.testing.expectEqual(@as(u32, 10), Thor.clusterGridX(5, 20));
+    try std.testing.expectEqual(@as(u32, 20), Thor.clusterGridX(256, 20));
+    try std.testing.expect(!Thor.moeV13WantedFor(null, null));
+    try std.testing.expect(!Thor.moeV13WantedFor("0", "1"));
+    try std.testing.expect(Thor.moeV13WantedFor("1", null));
+    try std.testing.expect(Thor.moeV13WantedFor(null, "1"));
+    try std.testing.expect(!Thor.moeY8WantedFor(null));
+    try std.testing.expect(!Thor.moeY8WantedFor("0"));
+    try std.testing.expect(Thor.moeY8WantedFor("1"));
+    // Y8 MXFP8 layout fits 3.87x inside existing s.y (pairs * dims * 4 bytes) with zero extra allocation!
+    const pairs_32k: usize = 32768 * 9;
+    const y8 = Thor.y8Layout(0x20000, pairs_32k, 2048);
+    try std.testing.expectEqual(@as(u64, 0x20000), y8.codes);
+    try std.testing.expectEqual(@as(u64, 0x20000 + pairs_32k * 2048), y8.scales);
+    try std.testing.expect(y8.total < pairs_32k * 2048 * 4);
+    try std.testing.expectEqual(@as(usize, pairs_32k * (2048 + 64)), y8.total);
+    // NativeCache.findLayer must still resolve a layer AFTER legacy BLK=576 up/down buffers are freed to 0!
+    var cache: Thor.NativeCache = .{ .d = undefined, .len = 1 };
+    cache.entries[0] = .{
+        .src_up = 0x1000,
+        .src_down = 0x2000,
+        .src_up_scale = 0x3000,
+        .src_down_scale = 0x4000,
+        .w_up_fp4 = undefined,
+        .w_up_sfa = undefined,
+        .w_dn_fp4 = undefined,
+        .w_dn_sfa = undefined,
+        .tmx_w_up = undefined,
+        .tmx_w_dn = undefined,
+        .experts = 256,
+        .dims = 2048,
+        .width = 512,
+    };
+    const legacy_layer: experts.Layer = .{ .format = .nvfp4, .up = 0x1000, .down = 0x2000, .up_scale = 0x3000, .down_scale = 0x4000, .width = 512, .dims = 2048, .experts = 256 };
+    const freed_layer: experts.Layer = .{ .format = .nvfp4, .up = 0, .down = 0, .up_scale = 0x3000, .down_scale = 0x4000, .width = 512, .dims = 2048, .experts = 256 };
+    try std.testing.expect(cache.findLayer(legacy_layer) != null);
+    try std.testing.expect(cache.findLayer(freed_layer) != null);
 }

@@ -122,8 +122,8 @@ pub const Engine = struct {
     chunk: usize,
     /// Rows a lane's prompt pass takes while another stream decodes: TF_FLASHNEXT_CHUNK.
     busy_chunk: usize = batch.default_chunk,
-    /// The heads every model layer holds on this rank, and whether K/V caches use native sm_110a NVFP4.
-    heads: Heads = .full, kv_nvfp4: bool = false,
+    /// The heads every model layer holds on this rank, whether K/V caches use native sm_110a NVFP4, and GDN state storage format.
+    heads: Heads = .full, kv_nvfp4: bool = false, gdn_state_fmt: sizes.GdnStateFmt = .f32,
     round_graph: round_graph.Cache = .{},
     graphs: @import("cuda_window_graph.zig").Graphs = .{}, // drafted windows, draft-head pieces, rollbacks on one GPU
     image_factory: ?*@import("cuda_images.zig").Vision = null,
@@ -291,13 +291,23 @@ pub const Engine = struct {
             const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
             var packed_n: usize = 0;
             var packed_bytes: usize = 0;
+            var freed_bytes: usize = 0;
+            const consume_legacy = th.hasNativeDecode();
             for (e.layers[0..e.n_layers]) |*l| {
                 if (l.native_experts) |*ne| {
                     if (ne.exl3 == null and ne.tfq5 == null and ne.tfq3 == null and ne.experts.format == .nvfp4) {
                         const view = ne.experts.view();
-                        if (try th.prepackNative(stream.*, view)) {
+                        const legacy_sz = ne.experts.up.len + ne.experts.down.len;
+                        const ok = if (consume_legacy)
+                            try th.prepackNativeConsume(stream.*, &ne.experts.up, &ne.experts.down, view)
+                        else
+                            try th.prepackNative(stream.*, view);
+                        if (ok) {
                             packed_n += 1;
                             packed_bytes += cuda.thor_experts.Thor.nativeLayerBytes(view).total;
+                            if (consume_legacy and ne.experts.up.ptr == 0 and ne.experts.down.ptr == 0) {
+                                freed_bytes += legacy_sz;
+                            }
                         }
                     }
                 }
@@ -305,11 +315,13 @@ pub const Engine = struct {
             if (packed_n > 0) {
                 try stream.synchronize();
                 const ms = @divTrunc(std.Io.Clock.awake.now(io).toNanoseconds() - t0, 1_000_000);
-                std.log.info("thor experts (v12): pre-packed {d} NVFP4 MoE layers ({d} MiB) at load in {d} ms ({s}=0 disables)", .{
+                std.log.info("thor experts (v13): pre-packed {d} NVFP4 MoE layers ({d} MiB, freed {d} MiB duplicate legacy BLK=576) at load in {d} ms ({s}=0 / {s}=0 disables)", .{
                     packed_n,
                     packed_bytes >> 20,
+                    freed_bytes >> 20,
                     ms,
                     cuda.thor_experts.Thor.v12_moe_env,
+                    cuda.thor_experts.Thor.v13_native_decode_env,
                 });
             }
         };
@@ -321,6 +333,18 @@ pub const Engine = struct {
         e.scores = null;
         e.chunk = chunk;
         e.busy_chunk = busy; e.kv_nvfp4 = e.batch_k.kv_nvfp4 != null and world == 1;
+        const want_sfmt = @import("cuda_batch_gdn_lanes.zig").stateFormat();
+        const rec_ok = if (e.batch_k.gdn_recover) |rec| rec.supportsFmt(want_sfmt) else false;
+        const late_ok = @import("cuda_mtp_draft.zig").Draft.lateWanted() orelse true;
+        e.gdn_state_fmt = if (world == 1 and e.heads.eql(.full) and rec_ok and late_ok) want_sfmt else .f32;
+        if (e.gdn_state_fmt != .f32) {
+            std.log.info("thor gdn (v13): compact {s} recurrent state S active ({d} MiB/stream, -{d} MiB @ C64; {s}=0 disables)", .{
+                @tagName(e.gdn_state_fmt),
+                (linear_n * sizes.stateBytesFmt(e.heads, e.gdn_state_fmt)) >> 20,
+                (64 * linear_n * (sizes.stateBytes(e.heads) - sizes.stateBytesFmt(e.heads, e.gdn_state_fmt))) >> 20,
+                @import("cuda_batch_gdn_lanes.zig").gdn_s_fp16_env,
+            });
+        }
         return e;
     }
 
@@ -396,9 +420,10 @@ pub const Engine = struct {
         e.round_graph.clear();
         if (cap == 0 or cap > max_tokens) return error.UnexpectedTensor;
         const nv4 = if (paged) |p| p.kv_nvfp4 else e.kv_nvfp4;
-        _ = try sizes.seqBytesPagedMode(cap, if (paged) |p| p.tokens else 0, e.heads, nv4);
+        const sfmt = e.gdn_state_fmt;
+        _ = try sizes.seqBytesPagedModeFmt(cap, if (paged) |p| p.tokens else 0, e.heads, nv4, sfmt);
         var seq: Seq = .{
-            .gen = @import("cuda_window_graph.zig").nextGen(), .stream = e.stream.*, .heads = e.heads, .paged = paged, .kv_nvfp4 = nv4,
+            .gen = @import("cuda_window_graph.zig").nextGen(), .stream = e.stream.*, .heads = e.heads, .paged = paged, .kv_nvfp4 = nv4, .gdn_state_fmt = sfmt,
             .conv = &.{}, .state = &.{}, .kc = &.{}, .vc = &.{}, .ikc = &.{}, .pooled = &.{},
             .tail = .{ .d = e.driver, .ptr = 0, .len = 0 }, .history = .{ e.eos, e.eos }, .fed = 0, .logits = &.{}, .cap = cap,
         };
@@ -407,7 +432,7 @@ pub const Engine = struct {
         errdefer seq.deinit(e.gpa);
         seq.logits = try e.gpa.alloc(u8, vocab * 2);
         seq.conv = try zeros(e.gpa, e.driver, e.stream.*, linear_n, sizes.convBytes(e.heads));
-        seq.state = try zeros(e.gpa, e.driver, e.stream.*, linear_n, sizes.stateBytes(e.heads));
+        seq.state = try zeros(e.gpa, e.driver, e.stream.*, linear_n, sizes.stateBytesFmt(e.heads, sfmt));
         seq.kc = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .key) else try zeros(e.gpa, e.driver, e.stream.*, attn_n, sizes.kvBytesMode(cap, e.heads, nv4));
         seq.vc = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .value) else try zeros(e.gpa, e.driver, e.stream.*, attn_n, sizes.kvBytesMode(cap, e.heads, nv4));
         seq.ikc = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .index) else try zeros(e.gpa, e.driver, e.stream.*, attn_n, sizes.indexBytes(cap));
@@ -591,11 +616,11 @@ pub const Seq = struct {
     logits: []u8,
     cap: usize,
     /// The model as shipped: no learned neuron acts on its rows (a lesson writer's and its judge's reads).
-    untaught: bool = false, kv_nvfp4: bool = false,
+    untaught: bool = false, kv_nvfp4: bool = false, gdn_state_fmt: sizes.GdnStateFmt = .f32,
 
     /// The caches a batched pass reads and leaves; `scores` the engine's block scores (Engine.reserveScores).
     pub fn view(s: *Seq, scores: u64) batch.SeqState {
-        return .{ .gen = s.gen, .media = if (s.media) |*m| m.view() else null, .conv = s.conv, .state = s.state, .kc = s.kc, .vc = s.vc, .ikc = s.ikc, .pooled = s.pooled, .tail = s.tail, .history = &s.history, .cap = s.cap, .scores = scores, .pg = s.pg(), .kv_nvfp4 = s.kv_nvfp4 };
+        return .{ .gen = s.gen, .media = if (s.media) |*m| m.view() else null, .conv = s.conv, .state = s.state, .kc = s.kc, .vc = s.vc, .ikc = s.ikc, .pooled = s.pooled, .tail = s.tail, .history = &s.history, .cap = s.cap, .scores = scores, .pg = s.pg(), .kv_nvfp4 = s.kv_nvfp4, .gdn_state_fmt = s.gdn_state_fmt };
     }
 
     /// The attention kernels' page argument (zero: contiguous caches).

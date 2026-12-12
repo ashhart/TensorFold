@@ -6,6 +6,7 @@ const prompt = @import("cuda_prompt.zig");
 const pages = @import("cuda_pages.zig");
 const mtp = @import("cuda_mtp.zig");
 const wt = @import("cuda_prompt_wt.zig");
+const sizes = @import("cuda_seq_bytes.zig");
 
 /// Rows past a request's prompt and reply its pages hold: one drafted window's, as many as the load's buffers hold.
 pub fn windowRows() usize {
@@ -44,7 +45,12 @@ const tail_bytes = wt.ple_tail_n * wt.wide * 2;
 
 /// A running stream's own states in its run: each DeltaNet layer's convolution tail and state, the n-gram tail.
 fn seqRunBytes() usize {
-    return wt.linear_n * (al(conv_bytes) + al(state_bytes)) + al(tail_bytes);
+    return seqRunBytesFmt(.f32);
+}
+
+pub fn seqRunBytesFmt(fmt: sizes.GdnStateFmt) usize {
+    const sb = sizes.stateBytesFmt(.full, fmt);
+    return wt.linear_n * (al(conv_bytes) + al(sb)) + al(tail_bytes);
 }
 
 /// The MTP head a drafting lane runs: its draft vocabulary and the widest prompt chunk whose streams it keeps.
@@ -52,12 +58,16 @@ pub const Head = struct { draft_n: usize, rows: usize };
 
 /// Fixed: lane table and `extra` (image rows); paged: attention caches (head's too); run: states; no snapshot slots.
 pub fn layout(capacity: usize, tokens: usize, head: ?Head, extra: usize) kv.Layout {
-    return layoutMode(capacity, tokens, head, extra, false);
+    return layoutModeFmt(capacity, tokens, head, extra, false, .f32);
 }
 
 pub fn layoutMode(capacity: usize, tokens: usize, head: ?Head, extra: usize, nvfp4: bool) kv.Layout {
+    return layoutModeFmt(capacity, tokens, head, extra, nvfp4, .f32);
+}
+
+pub fn layoutModeFmt(capacity: usize, tokens: usize, head: ?Head, extra: usize, nvfp4: bool, fmt: sizes.GdnStateFmt) kv.Layout {
     const layers = wt.attn_n + @intFromBool(head != null);
-    const run = seqRunBytes() + if (head) |h| mtp.Draft.runBytes(h.draft_n, h.rows) else 0;
+    const run = seqRunBytesFmt(fmt) + if (head) |h| mtp.Draft.runBytes(h.draft_n, h.rows) else 0;
     return .{ .fixed_bytes = mostPages(capacity, tokens) * 4 + extra, .token_bytes = pages.pageBytesOfMode(tokens, layers, nvfp4) / tokens, .page_tokens = @intCast(tokens), .snap_bytes = 0, .run_bytes = run };
 }
 
@@ -174,7 +184,7 @@ pub const Pool = struct {
         const none: cuda.DeviceBuffer = .{ .d = d, .ptr = 0, .len = 0, .borrowed = true };
         @memset(conv, none);
         @memset(state, none);
-        return .{ .conv = conv, .state = state, .kc = kc, .vc = vc, .ikc = ikc, .pooled = pooled, .paged = paged, .tail = none, .history = .{ p.e.eos, p.e.eos }, .fed = 0, .logits = try gpa.alloc(u8, prompt.vocabulary * 2), .cap = 0, .kv_nvfp4 = p.e.kv_nvfp4 };
+        return .{ .conv = conv, .state = state, .kc = kc, .vc = vc, .ikc = ikc, .pooled = pooled, .paged = paged, .tail = none, .history = .{ p.e.eos, p.e.eos }, .fed = 0, .logits = try gpa.alloc(u8, prompt.vocabulary * 2), .cap = 0, .kv_nvfp4 = p.e.kv_nvfp4, .gdn_state_fmt = p.e.gdn_state_fmt };
     }
 
     pub fn deinit(p: *Pool) void {
@@ -258,7 +268,10 @@ pub const Pool = struct {
 
     /// The lane's states as views of its run, laid out afresh (a kept window swaps state buffers with the head's).
     fn mapStates(p: *Pool, seq: *prompt.Seq) !void {
-        if (p.layout.runPages() * p.layout.pageBytes() < seqRunBytes()) return error.FlashNextRunTooShort;
+        const sfmt = p.e.gdn_state_fmt;
+        const sbytes = sizes.stateBytesFmt(.full, sfmt);
+        const run_need = seqRunBytesFmt(sfmt);
+        if (p.layout.runPages() * p.layout.pageBytes() < run_need) return error.FlashNextRunTooShort;
         const x = p.laneOf(seq).?;
         try p.arena.ensure(@as(u64, x.run) * p.layout.pageBytes(), p.layout.runPages() * p.layout.pageBytes(), p.e.stream.handle);
         var at = p.runBase(x);
@@ -267,10 +280,11 @@ pub const Pool = struct {
             at += al(conv_bytes);
         }
         for (seq.state) |*b| {
-            b.* = .{ .d = p.e.driver, .ptr = at, .len = state_bytes, .borrowed = true };
-            at += al(state_bytes);
+            b.* = .{ .d = p.e.driver, .ptr = at, .len = sbytes, .borrowed = true };
+            at += al(sbytes);
         }
         seq.tail = .{ .d = p.e.driver, .ptr = at, .len = tail_bytes, .borrowed = true };
+        seq.gdn_state_fmt = sfmt;
     }
 
     /// The MTP head of the stream on lane cache `seq`: its cache on the stream's pages, its buffers in the run.
@@ -278,8 +292,9 @@ pub const Pool = struct {
         const h = p.head orelse return error.FlashNextRunTooShort;
         const x = p.laneOf(seq) orelse return error.UnknownStream;
         const run_len = p.layout.runPages() * p.layout.pageBytes();
-        if (run_len < seqRunBytes()) return error.FlashNextRunTooShort;
-        return mtp.Draft.initIn(p.gpa, p.e.driver, cap, h.draft_n, h.rows, &x.seq.paged.?, p.runBase(x) + seqRunBytes(), run_len - seqRunBytes());
+        const run_need = seqRunBytesFmt(p.e.gdn_state_fmt);
+        if (run_len < run_need) return error.FlashNextRunTooShort;
+        return mtp.Draft.initIn(p.gpa, p.e.driver, cap, h.draft_n, h.rows, &x.seq.paged.?, p.runBase(x) + run_need, run_len - run_need);
     }
 
     fn laneOf(p: *Pool, seq: *const prompt.Seq) ?*Lane {
@@ -432,6 +447,11 @@ test "TF_FLASHNEXT_KV_PAGES: the layout asks for no snapshot slots, so a named p
         try std.testing.expectEqual(@as(usize, 0), p.snaps);
         try std.testing.expectEqual(cache, p.copied + p.kept); // what native/cuda_kv_pool.zig's kept() gives the store
     }
+    // V13-F4 FP16 GDN state halves per-lane run_bytes state footprint (-30 MiB/lane = -1.92 GiB @ C64 on 35B!).
+    const l32 = layoutModeFmt(32768, 512, null, 0, true, .f32);
+    const l16 = layoutModeFmt(32768, 512, null, 0, true, .f16);
+    const saved_per_lane = l32.run_bytes - l16.run_bytes;
+    try std.testing.expectEqual(@as(u64, wt.linear_n * (sizes.stateBytes(.full) / 2)), saved_per_lane);
 }
 
 test {

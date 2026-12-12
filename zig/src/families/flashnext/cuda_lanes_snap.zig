@@ -23,7 +23,7 @@ pub fn Snaps(comptime Cuda: type) type {
         pub fn cut(self: *Cuda, s: *lanes.Stream, l: anytype, ids: []const u32, at: usize, stop0: usize, marks: *[parts.max_marks]parts.Mark) struct { stop: usize, kept: usize } {
             var n: usize = 0;
             const forms = self.engine.batch_k.forms; // TF_FLASHNEXT_KEEP_INPASS and _GDN_FUSED as the load read them
-            const inpass = forms.in_pass and self.ranks == null and l.seq.media == null and forms.gdn_fused;
+            const inpass = forms.in_pass and self.ranks == null and l.seq.media == null and forms.gdn_fused and l.seq.gdn_state_fmt == .f32;
             for (s.reuse.marks) |m| if (m > at and m < stop0) {
                 if (inpass and n < parts.max_marks) {
                     if (snap.prepareMode(self.gpa, self.engine.driver, m, historyAt(l.seq.history, ids, at, m), l.draft != null, l.seq.heads, l.seq.kv_nvfp4)) |p| {
@@ -59,7 +59,7 @@ pub fn Snaps(comptime Cuda: type) type {
 
         pub fn bytes(ptr: *anyopaque, at: u32) u64 {
             const self = of(ptr);
-            return snap.bytesMode(at, self.head != null, self.engine.heads, self.engine.kv_nvfp4);
+            return snap.bytesModeFmt(at, self.head != null, self.engine.heads, self.engine.kv_nvfp4, self.engine.gdn_state_fmt);
         }
 
         /// The owner stream's state, its prompt pass standing at `at` (a drafting stream's with the head's rows).

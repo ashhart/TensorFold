@@ -30,6 +30,22 @@ pub const v12_route_shared: u32 = 3 * (128 * 64 * 2 + 256 * 64 * 2) + 10 * 8 + 4
 pub const v12_route_threads: u32 = 576;
 pub const v12_env = "TF_THOR_ROUTE_V12";
 pub const v12_moe_env = "TF_THOR_V12_MOE";
+pub const v13_env = "TF_THOR_V13";
+pub const v13_route_plan_env = "TF_THOR_V13_ROUTE_PLAN";
+pub const v13_plan_max_experts: usize = 520;
+pub const v13_plan_max_slots: usize = 12;
+
+/// V13 Track F4 fused Route+Quant+Plan toggle: on under `TF_THOR_V13_ROUTE_PLAN=1` or `TF_THOR_V13=1` unless `=0`.
+pub fn routePlanV13WantedFor(plan_v: ?[]const u8, master_v: ?[]const u8) bool {
+    if (plan_v) |s| return !std.mem.eql(u8, s, "0") and !std.ascii.eqlIgnoreCase(s, "false");
+    const m = master_v orelse return false;
+    return std.mem.eql(u8, m, "1") or std.ascii.eqlIgnoreCase(m, "true");
+}
+
+pub const RouteQuantPlanResult = struct {
+    prequantized: bool = false,
+    planned: bool = false,
+};
 
 /// A CUtensorMap (cuda.h: 16 opaque words, 128-byte aligned), passed by value to TMA entries.
 pub const TensorMap = extern struct { words: [16]u64 align(128) };
@@ -50,6 +66,9 @@ pub const RouteRows = struct {
     topk_w32_fn: ?Function,
     route_topk_tc_fn: ?Function = null,
     route_quant_v12_fn: ?Function = null,
+    route_quant_plan_v13_fn: ?Function = null,
+    plan_offsets_v13_fn: ?Function = null,
+    plan_scatter_v13_fn: ?Function = null,
     tma_encode: ?Encode = null,
     sms: usize = 20,
 
@@ -59,6 +78,9 @@ pub const RouteRows = struct {
         errdefer mod.unload();
         var route_topk_tc_fn: ?Function = null;
         var route_quant_v12_fn: ?Function = null;
+        var route_quant_plan_v13_fn: ?Function = null;
+        var plan_offsets_v13_fn: ?Function = null;
+        var plan_scatter_v13_fn: ?Function = null;
         var tma_encode: ?Encode = null;
         var sms: usize = 20;
         if (tcWanted(if (std.c.getenv(tc_env)) |v| std.mem.span(v) else null)) {
@@ -83,6 +105,21 @@ pub const RouteRows = struct {
                             route_quant_v12_fn = fv12;
                         } else |_| {}
                     } else |_| {}
+                    const rp_v = if (std.c.getenv(v13_route_plan_env)) |v| std.mem.span(v) else null;
+                    const v13_v = if (std.c.getenv(v13_env)) |v| std.mem.span(v) else null;
+                    if (routePlanV13WantedFor(rp_v, v13_v)) {
+                        if (mod.function("tf_thor_route_quant_plan_v13")) |fp13| {
+                            if (mod.function("tf_thor_plan_offsets_v13")) |fo13| {
+                                if (mod.function("tf_thor_plan_scatter_v13")) |fs13| {
+                                    if (fp13.allowDynamicShared(v12_route_shared)) |_| {
+                                        route_quant_plan_v13_fn = fp13;
+                                        plan_offsets_v13_fn = fo13;
+                                        plan_scatter_v13_fn = fs13;
+                                    } else |_| {}
+                                } else |_| {}
+                            } else |_| {}
+                        } else |_| {}
+                    }
                 }
             }
         }
@@ -96,6 +133,9 @@ pub const RouteRows = struct {
             .topk_w32_fn = mod.function("tf_route_topk_w32") catch null,
             .route_topk_tc_fn = route_topk_tc_fn,
             .route_quant_v12_fn = route_quant_v12_fn,
+            .route_quant_plan_v13_fn = route_quant_plan_v13_fn,
+            .plan_offsets_v13_fn = plan_offsets_v13_fn,
+            .plan_scatter_v13_fn = plan_scatter_v13_fn,
             .tma_encode = tma_encode,
             .sms = sms,
         };
@@ -123,6 +163,92 @@ pub const RouteRows = struct {
 
     pub fn hasRouteQuantV12(g: *const RouteRows) bool {
         return g.route_quant_v12_fn != null and g.tma_encode != null;
+    }
+
+    pub fn hasRouteQuantPlanV13(g: *const RouteRows) bool {
+        return g.route_quant_plan_v13_fn != null and g.plan_offsets_v13_fn != null and g.plan_scatter_v13_fn != null and g.tma_encode != null;
+    }
+
+    /// v13 Track F4 fused Route + Top-K + NVFP4 Quant + Tile Plan-Rank (`tf_thor_route_quant_plan_v13` +
+    /// `tf_thor_plan_offsets_v13` + `tf_thor_plan_scatter_v13`), eliminating `plan_rank` launch & global PICK re-read!
+    /// Falls back cleanly to `logitsTopkQuant` when conditions are not met.
+    pub fn logitsTopkQuantPlan(
+        g: *const RouteRows,
+        s: Stream,
+        x: u64,
+        x_ld: usize,
+        w: u64,
+        l_scratch: u64,
+        picks: u64,
+        wts: u64,
+        x_q: u64,
+        x_sf: u64,
+        x_invgs: u64,
+        plan: @import("grouped.zig").Plan,
+        plan_e: usize,
+        plan_tile: usize,
+        rows: usize,
+        d: usize,
+        experts: usize,
+        top_k: usize,
+        slots: usize,
+        shared: bool,
+    ) !RouteQuantPlanResult {
+        if (d % 16 != 0 or x_ld % 8 != 0 or x % 16 != 0 or w % 16 != 0) return error.RowShape;
+        if (experts > most_experts or top_k == 0 or top_k > most_picks or top_k > experts or slots < top_k + @intFromBool(shared)) return error.RowShape;
+        if (rows == 0) return .{};
+        if (g.route_quant_plan_v13_fn) |fp13| if (g.plan_offsets_v13_fn) |fo13| if (g.plan_scatter_v13_fn) |fs13| if (g.tma_encode) |enc| {
+            const pairs = rows * slots;
+            const ntiles = (rows + 127) / 128;
+            const nblk_hist = (pairs + 1023) / 1024;
+            if (rows >= 64 and d % 64 == 0 and experts <= 256 and top_k <= 8 and
+                slots <= v13_plan_max_slots and plan_e > 0 and plan_e <= v13_plan_max_experts and
+                plan_tile > 0 and ntiles <= nblk_hist and
+                x_q != 0 and x_sf != 0 and x_invgs != 0 and
+                plan.rank != 0 and plan.hist != 0 and plan.items != 0 and plan.counts != 0 and plan.members != 0)
+            {
+                const grid_x = @min(ntiles, g.sms);
+                var a: launch_.Args = .{};
+                a.add(x);
+                a.add(@as(i32, @intCast(x_ld)));
+                a.add(w);
+                a.add(picks);
+                a.add(wts);
+                a.add(x_q);
+                a.add(x_sf);
+                a.add(x_invgs);
+                a.add(plan.rank);
+                a.add(plan.hist);
+                for ([_]usize{ plan_e, rows, d, experts, top_k, slots, @intFromBool(shared) }) |v| a.add(@as(i32, @intCast(v)));
+                a.add(try bf16Box64x128Map(enc, x, x_ld, d, rows));
+                a.add(try bf16Box64x128Map(enc, w, d, d, experts));
+                try launch_.launch(fp13, .{
+                    .grid = .{ .x = @intCast(grid_x), .y = 1, .z = 1 },
+                    .block = .{ .x = v12_route_threads },
+                    .shared = v12_route_shared,
+                }, s, &a);
+
+                var b: launch_.Args = .{};
+                for ([_]usize{ ntiles, plan_e, plan_tile }) |v| b.add(@as(i32, @intCast(v)));
+                for ([_]u64{ plan.hist, plan.items, plan.counts }) |v| b.add(v);
+                try launch_.launch(fo13, .{
+                    .grid = .{ .x = 1, .y = 1, .z = 1 },
+                    .block = .{ .x = 1024 },
+                }, s, &b);
+
+                var c: launch_.Args = .{};
+                c.add(picks);
+                for ([_]usize{ pairs, plan_e, 128 * slots }) |v| c.add(@as(i32, @intCast(v)));
+                for ([_]u64{ plan.rank, plan.hist, plan.members }) |v| c.add(v);
+                try launch_.launch(fs13, .{
+                    .grid = .{ .x = @intCast((pairs + 255) / 256), .y = 1, .z = 1 },
+                    .block = .{ .x = 256 },
+                }, s, &c);
+                return .{ .prequantized = true, .planned = true };
+            }
+        };
+        const pq = try g.logitsTopkQuant(s, x, x_ld, w, l_scratch, picks, wts, x_q, x_sf, x_invgs, rows, d, experts, top_k, slots, shared);
+        return .{ .prequantized = pq, .planned = false };
     }
 
     /// v12 Track M2 fused persistent TMA Route + Top-K Softmax + NVFP4 Quantization (100% bit-exact to route_topk_tc + quant_nvfp4_rows).
@@ -254,4 +380,15 @@ test "the top-k scratch holds a 512-expert router's ten picks" {
     try std.testing.expect(v12_route_shared + 1024 <= 227 * 1024);
     try std.testing.expectEqual(@as(usize, 128), @sizeOf(TensorMap));
     try std.testing.expectEqual(@as(usize, 128), @alignOf(TensorMap));
+    // V13-F4 RouteQuant+Plan toggles, SMEM budget (+8,224 B static tile_cnt/tile_pk), and hist capacity invariant:
+    try std.testing.expect(!routePlanV13WantedFor(null, null));
+    try std.testing.expect(routePlanV13WantedFor(null, "1"));
+    try std.testing.expect(routePlanV13WantedFor("1", null));
+    try std.testing.expect(!routePlanV13WantedFor("0", "1"));
+    try std.testing.expect(v12_route_shared + 8224 + 1024 <= 227 * 1024);
+    for ([_]usize{ 64, 513, 1024, 7680, 16384, 32768 }) |rows| {
+        const ntiles = (rows + 127) / 128;
+        const nblk = (rows * 9 + 1023) / 1024;
+        try std.testing.expect(ntiles <= nblk);
+    }
 }

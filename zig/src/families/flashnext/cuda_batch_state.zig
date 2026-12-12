@@ -301,6 +301,8 @@ pub const Scratch = struct {
     gk: u64 = 0,
     gv: u64 = 0,
     ggb: u64 = 0,
+    /// Single-layer FP32 GDN recurrent state temp buffer (`2.0 MiB`) for prefill <-> compact FP16-S state handoff.
+    gdn_state_f32: u64 = 0,
     q: u64 = 0,
     iq: u64 = 0,
     po: u64 = 0,
@@ -480,7 +482,7 @@ pub const Scratch = struct {
         n += cap * wide * 2 + (if (z.lane_reduce) 8 * cap * dims * 4 else 0);
         n += cap * low * 2 + cap * (low / 32) * 4 + cap * streams * 2 + cap * dims * 2 + cap * (dims / 32) * 4;
         n += cap * proj_row * 2 + partRows(cap) * dims * 4 + cap * gdn.value_dim * (2 + 4 + 4) + cap * (gdn.value_dim / 32) * 4;
-        n += cap * (2 * gdn.nk * gdn.dk + 2 * gdn.nv) * 4;
+        n += cap * (2 * gdn.nk * gdn.dk + 2 * gdn.nv) * 4 + state_n * 4;
         n += cap * q_heads * head_dim * 2 + cap * index_heads * index_dim * 2;
         n += att_rows * nch * q_heads * (head_dim + 2) * 4 + cap * out_k * 2 * 2 + cap * (out_k / 32) * 4;
         n += fused_rows * (idw + 2) * 4 + lanes_bytes + lanes_dev_bytes;
@@ -547,6 +549,7 @@ pub const Scratch = struct {
         s.gk = try s.add(gpa, d, cap * gdn.nk * gdn.dk * 4);
         s.gv = try s.add(gpa, d, cap * gdn.value_dim * 4);
         s.ggb = try s.add(gpa, d, cap * gdn.nv * 2 * 4);
+        s.gdn_state_f32 = try s.add(gpa, d, state_n * 4);
         s.q = try s.add(gpa, d, cap * q_heads * head_dim * 2);
         s.iq = try s.add(gpa, d, cap * index_heads * index_dim * 2);
         s.po = try s.add(gpa, d, att_rows * nch * q_heads * head_dim * 4);
@@ -657,8 +660,8 @@ pub const SeqState = struct {
     cap: usize,
     /// Block scores for an attention block's rows [min(rows, att_rows), scoreStride(cap)] fp32 (the engine's).
     scores: u64,
-    /// The attention caches' pages (pt 0: contiguous) and whether K/V rows use 144 B/head NVFP4.
-    pg: @import("cuda_glue.zig").Pg = .{}, kv_nvfp4: bool = false,
+    /// The attention caches' pages (pt 0: contiguous), whether K/V rows use 144 B/head NVFP4, and GDN state storage format.
+    pg: @import("cuda_glue.zig").Pg = .{}, kv_nvfp4: bool = false, gdn_state_fmt: @import("cuda_seq_bytes.zig").GdnStateFmt = .f32,
 };
 
 pub const scoreStride = sizes.scoreStride;

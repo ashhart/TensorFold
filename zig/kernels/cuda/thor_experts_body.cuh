@@ -991,4 +991,349 @@ __device__ __forceinline__ void body_down_c36(const __nv_bfloat16* __restrict__ 
 #endif
 }
 
+#if TF_THOR_TC
+__device__ __forceinline__ void tma2d_hint_body(uint32_t dst, const void* m, int x, int y, uint32_t b, uint64_t policy) {
+  asm volatile(
+      "cp.async.bulk.tensor.2d.shared::cta.global.mbarrier::complete_tx::bytes.L2::cache_hint "
+      "[%0], [%1, {%2, %3}], [%4], %5;\n" ::"r"(dst),
+      "l"(m), "r"(x), "r"(y), "r"(b), "l"(policy)
+      : "memory");
+}
+
+__device__ __forceinline__ uint32_t e2m1b1(uint32_t x) {
+  uint32_t r;
+  asm("{\n\t.reg .b8 s;\n\t.reg .b16 l, h;\n\tmov.b32 {l, h}, %1;\n\tmov.b16 {_, s}, l;\n\tcvt.rn.bf16x2.e2m1x2 %0, s;\n\t}\n"
+      : "=r"(r)
+      : "r"(x));
+  return r;
+}
+
+__device__ __forceinline__ uint32_t e2m1b3(uint32_t x) {
+  uint32_t r;
+  asm("{\n\t.reg .b8 s;\n\t.reg .b16 l, h;\n\tmov.b32 {l, h}, %1;\n\tmov.b16 {_, s}, h;\n\tcvt.rn.bf16x2.e2m1x2 %0, s;\n\t}\n"
+      : "=r"(r)
+      : "r"(x));
+  return r;
+}
+
+// Zero-kpairs native pre-packed W4 -> BF16 TMEM decode (100% bit-exact to BLK=576 decode_tile for BOTH UP & DOWN!).
+// Reads SWIZZLE_128B W_fp4 [128 ch, 128 B] + tcgen05-order W_sfa [4 steps x 512 B] -> st32x32x16 into TMEM.
+__device__ __forceinline__ void decode_stage_nat(const uint8_t* __restrict__ wfp4_stage,
+                                                 const uint8_t* __restrict__ sfa_stage, uint32_t acol, int gc, int q,
+                                                 int step, int lane) {
+  const int r_out = 32 * q + lane;
+  const int row_sw = r_out & 7;
+  const uint32_t s_word = *reinterpret_cast<const uint32_t*>(sfa_stage + step * 512 + lane * 16 + q * 4);
+#pragma unroll
+  for (int sb = 0; sb < 2; ++sb) {
+    const int g = step * 2 + sb;
+    if (g >= gc) break;
+    const uint4 q4 = *reinterpret_cast<const uint4*>(wfp4_stage + r_out * 128 + ((g ^ row_sw) << 4));
+    const uint32_t sc = e4m3x2(sb ? (s_word >> 16) : s_word);
+    uint32_t r[16];
+    r[0] = bmul_lo(e2m1b0(q4.x), sc);
+    r[1] = bmul_lo(e2m1b1(q4.x), sc);
+    r[2] = bmul_lo(e2m1b2(q4.x), sc);
+    r[3] = bmul_lo(e2m1b3(q4.x), sc);
+    r[4] = bmul_lo(e2m1b0(q4.y), sc);
+    r[5] = bmul_lo(e2m1b1(q4.y), sc);
+    r[6] = bmul_lo(e2m1b2(q4.y), sc);
+    r[7] = bmul_lo(e2m1b3(q4.y), sc);
+    r[8] = bmul_hi(e2m1b0(q4.z), sc);
+    r[9] = bmul_hi(e2m1b1(q4.z), sc);
+    r[10] = bmul_hi(e2m1b2(q4.z), sc);
+    r[11] = bmul_hi(e2m1b3(q4.z), sc);
+    r[12] = bmul_hi(e2m1b0(q4.w), sc);
+    r[13] = bmul_hi(e2m1b1(q4.w), sc);
+    r[14] = bmul_hi(e2m1b2(q4.w), sc);
+    r[15] = bmul_hi(e2m1b3(q4.w), sc);
+    st32x32x16(acol + ((uint32_t)(32 * q) << 16) + g * 16, r);
+  }
+}
+
+template <int G, int NMAX, int SB, int BSTAGE>
+__device__ __forceinline__ void bprod_cp16_g8(const __nv_bfloat16* __restrict__ X, int x_stride, const Item& im,
+                                              int slots, bool gated, const int* __restrict__ members,
+                                              int* __restrict__ xr, uint8_t* __restrict__ bring, uint32_t bfull,
+                                              uint32_t bempty, int KG, int nst, int lane, int& it) {
+  __syncwarp();
+  for (int n = lane; n < im.cnt; n += 32) {
+    const int m = __ldg(members + im.first + n);
+    xr[n] = (gated && slots) ? m / slots : m;
+  }
+  __syncwarp();
+  for (int st = 0; st < nst; ++st, ++it) {
+    const int bslot = it % SB;
+    const int g0 = st * G, gc = min(G, KG - g0);
+    bar_wait(bempty + 8 * bslot, ((it / SB) & 1) ^ 1);
+    const uint32_t bs = su32(bring + bslot * BSTAGE);
+    const int pieces = gc * 4, total = im.cnt * pieces;
+    for (int id = lane; id < total; id += 32) {
+      const int n = id / pieces, c = id - n * pieces;
+      cp16(bs + c * (NMAX * 16) + (n >> 3) * 128 + (n & 7) * 16, X + (size_t)xr[n] * x_stride + g0 * 32 + c * 8);
+    }
+    cp_commit();
+    cp_wait<0>();
+    proxy_fence();
+    __syncwarp();
+    if (lane == 0) bar_arrive(bfull + 8 * bslot);
+  }
+}
+#endif
+
+// ==============================================================================================================
+// V13-F4 Unified Native Pre-Packed W4A16 Decode & Medium-Batch Experts (ELIMINATES +17.3 GiB Duplicate BLK=576!)
+//   - Reads the EXACT SAME pre-packed (tmx_w_fp4, W_sfa) weights as prefill UP-v13/DN-v13 (ZERO BLK=576 reads!).
+//   - G=8, PARTS=2, KPP=8 -> 100% BIT-EXACT W4A16 parity vs legacy up16/down16/b36_32/b36_64!
+//   - Covers ALL n < 1024: NMAX=16 (B=1..31, cp16), NMAX=32 (C32/C64, TMA gather4), NMAX=64 (257..1023, TMA gather4).
+// ==============================================================================================================
+template <bool GATED, int NMAX, int SW, int SB, int ND_U, int EW_, bool Y16, bool USE_TMA_X>
+__device__ __forceinline__ void body_nat_w4a16(const __nv_bfloat16* __restrict__ X, int x_stride, int slots,
+                                               const uint8_t* __restrict__ W_sfa, const float* __restrict__ scale,
+                                               int KG, int NB, const int* __restrict__ items,
+                                               const int* __restrict__ counts, const int* __restrict__ members,
+                                               void* __restrict__ out, int N, float limit, int skip, int n_items,
+                                               const CUtensorMap* tmx_w_fp4, const CUtensorMap* tmx_x,
+                                               int* __restrict__ dyn_ctr) {
+#if TF_THOR_TC
+  static_assert((DW & 3) == 0, "tcgen05 TMEM requires DW & EPI0 warp_id % 4 == quarter");
+  constexpr int G = 8, PARTS = 2, KPP = 8;
+  constexpr int WPROD_ = DW + EW_, BPROD_ = WPROD_ + 1, MMAW_ = BPROD_ + 1;
+  constexpr int WFP4_ST = 128 * 128;  // 16,384 B (1024B aligned)
+  constexpr int WSFA_ST = 4 * 512;    //  2,048 B (1024B aligned)
+  constexpr int NA = 2, ACOLS = G * 16, DCOL = NA * ACOLS;
+  static_assert(DCOL + ND_U * PARTS * NMAX <= TCOLS, "nat_w4a16 tensor memory fits in 512 cols");
+  constexpr int BSTAGE = NMAX * G * 32 * 2;
+  constexpr int CW = NMAX / (EW_ / 4);
+  constexpr int UQ = 128;
+  static_assert(CW == 8 || (CW % 16 == 0), "CW must be 8 or multiple of 16");
+  extern __shared__ __align__(1024) uint8_t smem[];
+  __shared__ __align__(8) uint64_t bars[2 * SW + 2 * SB + 2 * NA + 2 * ND_U + UQ];
+  __shared__ uint32_t tslot;
+  __shared__ int xrows[NMAX];
+  __shared__ int u_ring[UQ];
+
+  uint8_t* wfp4 = smem;
+  uint8_t* bring = wfp4 + SW * WFP4_ST;
+  uint8_t* sfa_sm = bring + SB * BSTAGE;
+  const uint32_t wfull = su32(&bars[0]), wempty = wfull + 8 * SW;
+  const uint32_t bfull = wempty + 8 * SW, bempty = bfull + 8 * SB;
+  const uint32_t afull = bempty + 8 * SB, aempty = afull + 8 * NA;
+  const uint32_t dfull = aempty + 8 * NA, dempty = dfull + 8 * ND_U;
+  const uint32_t ufull = dempty + 8 * ND_U;
+
+  const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+  const int T = GATED ? (NB / 2) : (NB / 4);
+  const int ni = min(n_items, __ldg(counts));
+  const int units = ni * T;
+  const int nst = (KG + G - 1) / G;
+
+  if (threadIdx.x == 0) {
+    for (int i = 0; i < SW; ++i) {
+      bar_init(wfull + 8 * i, 1);
+      bar_init(wempty + 8 * i, DW);
+    }
+    for (int i = 0; i < SB; ++i) {
+      bar_init(bfull + 8 * i, 1);
+      bar_init(bempty + 8 * i, 1);
+    }
+    for (int i = 0; i < NA; ++i) {
+      bar_init(afull + 8 * i, DW);
+      bar_init(aempty + 8 * i, 1);
+    }
+    for (int i = 0; i < ND_U; ++i) {
+      bar_init(dfull + 8 * i, 1);
+      bar_init(dempty + 8 * i, EW_);
+    }
+    for (int i = 0; i < UQ; ++i) bar_init(ufull + 8 * i, 1);
+    asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
+  }
+  if (warp == MMAW_) {
+    tm_alloc(su32(&tslot), TCOLS);
+    tm_relinquish();
+  }
+  tc_before();
+  __syncthreads();
+  tc_after();
+  const uint32_t tb = tslot;
+
+  if (warp == WPROD_) {
+    if (lane == 0) {
+      const uint64_t pol = evict_first();
+      int iw = 0, seq = 0, s_static = 0;
+      for (;;) {
+        Item im;
+        const int u = fetch_active_u(items, skip, T, units, dyn_ctr, s_static, im);
+        push_dyn_u<UQ>(u_ring, ufull, seq, u);
+        if (u >= units) break;
+        const int iu = u / T, tile = u - iu * T;
+        const int w_row0 = (im.e * T + tile) * 128;
+        const size_t sfa_tile = ((size_t)im.e * T + tile) * nst;
+        for (int st = 0; st < nst; ++st, ++iw) {
+          const int wslot = iw % SW;
+          bar_wait(wempty + 8 * wslot, ((iw / SW) & 1) ^ 1);
+          const uint32_t fb = wfull + 8 * wslot;
+          bar_expect(fb, (uint32_t)(WFP4_ST + WSFA_ST));
+          tma2d_hint_body(su32(wfp4 + wslot * WFP4_ST), tmx_w_fp4, st * 128, w_row0, fb, pol);
+          bulk(su32(sfa_sm + wslot * WSFA_ST), W_sfa + (sfa_tile + st) * WSFA_ST, (uint32_t)WSFA_ST, fb, pol);
+        }
+      }
+    }
+  } else if (warp < DW) {
+    const int q = warp & 3, step = warp >> 2;
+    int iw = 0, ia = 0, seq = 0;
+    for (;;) {
+      const int u = next_dyn_u<UQ>(u_ring, ufull, seq);
+      if (u >= units) break;
+      const Item im = item_of(items, u / T, skip);
+      if (im.cnt <= 0) continue;
+      for (int st = 0; st < nst; ++st, ++iw, ++ia) {
+        const int wslot = iw % SW, abuf = ia % NA, gc = min(G, KG - st * G);
+        bar_wait(wfull + 8 * wslot, (iw / SW) & 1);
+        bar_wait(aempty + 8 * abuf, ((ia / NA) & 1) ^ 1);
+        tc_after();
+        decode_stage_nat(wfp4 + wslot * WFP4_ST, sfa_sm + wslot * WSFA_ST, tb + (uint32_t)(abuf * ACOLS), gc, q, step,
+                         lane);
+        st_wait();
+        tc_before();
+        __syncwarp();
+        if (lane == 0) {
+          bar_arrive(wempty + 8 * wslot);
+          bar_arrive(afull + 8 * abuf);
+        }
+      }
+    }
+  } else if (warp < DW + EW_) {
+    const int w = warp - DW, q = w & 3, sub = w >> 2;
+    const uint32_t dlane = tb + ((uint32_t)(32 * q) << 16) + (uint32_t)DCOL;
+    const int c0 = sub * CW;
+    int it = 0, seq = 0;
+    for (;;) {
+      const int u = next_dyn_u<UQ>(u_ring, ufull, seq);
+      if (u >= units) break;
+      const int iu = u / T, tile = u - iu * T;
+      const Item im = item_of(items, iu, skip);
+      if (im.cnt <= 0) continue;
+      const int nm = max(16, (im.cnt + 15) & ~15);
+      const int m0 = lane < im.cnt ? __ldg(members + im.first + lane) : 0;
+      const int m1 = (NMAX > 32 && lane + 32 < im.cnt) ? __ldg(members + im.first + 32 + lane) : 0;
+      const float alpha = GATED ? __ldg(scale + 2 * im.e + (lane >> 4)) : __ldg(scale + im.e);
+      float acc[CW];
+#pragma unroll
+      for (int i = 0; i < CW; ++i) acc[i] = 0.f;
+      for (int st = 0; st < nst; ++st, ++it) {
+        const int db = it % ND_U, np = (2 * min(G, KG - st * G) + KPP - 1) / KPP;
+        bar_wait(dfull + 8 * db, (it / ND_U) & 1);
+        tc_after();
+        if (c0 < nm) {
+          for (int pp = 0; pp < np; ++pp) {
+            if constexpr (CW == 8) {
+              uint32_t v[8];
+              ldcols<8, true>(dlane + (uint32_t)((db * PARTS + pp) * NMAX + c0), v);
+#pragma unroll
+              for (int i = 0; i < 8; ++i) acc[i] += __uint_as_float(v[i]);
+            } else {
+#pragma unroll
+              for (int hc = 0; hc < CW; hc += 16) {
+                if (hc == 0 || nm > c0 + hc) {
+                  uint32_t v[16];
+                  ldcols<16, true>(dlane + (uint32_t)((db * PARTS + pp) * NMAX + c0 + hc), v);
+#pragma unroll
+                  for (int i = 0; i < 16; ++i) acc[hc + i] += __uint_as_float(v[i]);
+                }
+              }
+            }
+          }
+        }
+        tc_before();
+        __syncwarp();
+        if (lane == 0) bar_arrive(dempty + 8 * db);
+      }
+      const int ch = GATED ? (tile * 64 + q * 16 + (lane & 15)) : (tile * 128 + q * 32 + lane);
+      if (c0 < im.cnt) {
+        if constexpr (GATED) {
+          if constexpr (CW == 8) {
+            epi_gpairs<8>(acc, alpha, c0, im.cnt, m0, m1, lane, ch, out, N, limit);
+          } else {
+#pragma unroll
+            for (int hc = 0; hc < CW; hc += 16) {
+              if (c0 + hc < im.cnt)
+                epi_gpairs<16>(*reinterpret_cast<const float(*)[16]>(&acc[hc]), alpha, c0 + hc, im.cnt, m0, m1, lane,
+                               ch, out, N, limit);
+            }
+          }
+        } else if constexpr (Y16) {
+          if constexpr (CW == 8) {
+            epi_pairs<8>(acc, alpha, c0, im.cnt, m0, m1, lane, ch, out, N);
+          } else {
+#pragma unroll
+            for (int hc = 0; hc < CW; hc += 16) {
+              if (c0 + hc < im.cnt)
+                epi_pairs<16>(*reinterpret_cast<const float(*)[16]>(&acc[hc]), alpha, c0 + hc, im.cnt, m0, m1, lane,
+                              ch, out, N);
+            }
+          }
+        } else {
+#pragma unroll
+          for (int i = 0; i < CW; ++i) {
+            if (c0 + i >= im.cnt) break;
+            epi_col<false, false>(acc[i], alpha, c0 + i, im.cnt, m0, m1, lane, ch, out, N, limit);
+          }
+        }
+      }
+    }
+  } else if (warp == BPROD_) {
+    int it = 0, seq = 0;
+    for (;;) {
+      const int u = next_dyn_u<UQ>(u_ring, ufull, seq);
+      if (u >= units) break;
+      const Item im = item_of(items, u / T, skip);
+      if (im.cnt <= 0) continue;
+      if constexpr (USE_TMA_X) {
+        bprod_gather_g8<G, NMAX, SB, BSTAGE>(im, slots, GATED, members, xrows, bring, bfull, bempty, tmx_x, nst, lane,
+                                             it);
+      } else {
+        bprod_cp16_g8<G, NMAX, SB, BSTAGE>(X, x_stride, im, slots, GATED, members, xrows, bring, bfull, bempty, KG, nst,
+                                           lane, it);
+      }
+    }
+  } else {
+    int it = 0, seq = 0;
+    for (;;) {
+      const int u = next_dyn_u<UQ>(u_ring, ufull, seq);
+      if (u >= units) break;
+      const Item im = item_of(items, u / T, skip);
+      if (im.cnt <= 0) continue;
+      const uint32_t nm = (uint32_t)max(16, (im.cnt + 15) & ~15);
+      const uint32_t idesc = idesc_bf16(nm, 24);
+      for (int st = 0; st < nst; ++st, ++it) {
+        const int bslot = it % SB, abuf = it % NA, db = it % ND_U;
+        const int gc = min(G, KG - st * G);
+        bar_wait(afull + 8 * abuf, (it / NA) & 1);
+        bar_wait(bfull + 8 * bslot, (it / SB) & 1);
+        bar_wait(dempty + 8 * db, ((it / ND_U) & 1) ^ 1);
+        tc_after();
+        const uint32_t bs = su32(bring + bslot * BSTAGE);
+        for (int j = 0; j < 2 * gc; ++j)
+          mma_e(tb + (uint32_t)(DCOL + (db * PARTS + j / KPP) * NMAX), tb + (uint32_t)(abuf * ACOLS + j * 8),
+                bdesc<USE_TMA_X, NMAX>(bs, j), idesc, (j % KPP) != 0);
+        commit_e(bempty + 8 * bslot);
+        commit_e(aempty + 8 * abuf);
+        commit_e(dfull + 8 * db);
+      }
+    }
+  }
+  tc_before();
+  __syncthreads();
+  if (warp == MMAW_) {
+    __syncwarp();
+    tc_after();
+    tm_dealloc(tb, TCOLS);
+  }
+  finish_dyn_ctr(dyn_ctr);
+#else
+  __trap();
+#endif
+}
+
 }  // namespace tf_thor

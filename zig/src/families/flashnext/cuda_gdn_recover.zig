@@ -9,6 +9,7 @@ const cuda = @import("cuda");
 const gdn = @import("cuda_gdn.zig");
 const parts = @import("cuda_batch_state.zig");
 const wt = @import("cuda_prompt_wt.zig");
+pub const GdnStateFmt = @import("cuda_seq_bytes.zig").GdnStateFmt;
 
 pub const env = "TF_THOR_GDN_RECOVER_SSM";
 pub const commit_env = "TF_THOR_GDN_RECOVER_COMMIT";
@@ -135,6 +136,16 @@ pub const RecoverSsm = struct {
     batch_u32_set_dev: ?cuda.Function = null,
     batch_copy_u4_dev: ?cuda.Function = null,
     batch_copy_bytes_dev: ?cuda.Function = null,
+    chain_f16: ?cuda.Function = null,
+    lanes_chain_f16: ?cuda.Function = null,
+    lanes_chain_dev_f16: ?cuda.Function = null,
+    chain_bf16: ?cuda.Function = null,
+    lanes_chain_bf16: ?cuda.Function = null,
+    lanes_chain_dev_bf16: ?cuda.Function = null,
+    f32_to_f16: ?cuda.Function = null,
+    f16_to_f32: ?cuda.Function = null,
+    f32_to_bf16: ?cuda.Function = null,
+    bf16_to_f32: ?cuda.Function = null,
     store_above: u32,
 
     pub fn load(d: *const cuda.Driver) !?RecoverSsm {
@@ -158,8 +169,56 @@ pub const RecoverSsm = struct {
             .batch_u32_set_dev = mod.function("tf_thor_batch_u32_set_dev") catch null,
             .batch_copy_u4_dev = mod.function("tf_thor_batch_copy_u4_dev") catch null,
             .batch_copy_bytes_dev = mod.function("tf_thor_batch_copy_bytes_dev") catch null,
+            .chain_f16 = mod.function("tf_thor_gdn_recover_chain_v32_f16") catch null,
+            .lanes_chain_f16 = mod.function("tf_thor_gdn_recover_lanes_chain_v32_f16") catch null,
+            .lanes_chain_dev_f16 = mod.function("tf_thor_gdn_recover_lanes_chain_dev_v32_f16") catch null,
+            .chain_bf16 = mod.function("tf_thor_gdn_recover_chain_v32_bf16") catch null,
+            .lanes_chain_bf16 = mod.function("tf_thor_gdn_recover_lanes_chain_v32_bf16") catch null,
+            .lanes_chain_dev_bf16 = mod.function("tf_thor_gdn_recover_lanes_chain_dev_v32_bf16") catch null,
+            .f32_to_f16 = mod.function("tf_thor_gdn_state_f32_to_f16") catch null,
+            .f16_to_f32 = mod.function("tf_thor_gdn_state_f16_to_f32") catch null,
+            .f32_to_bf16 = mod.function("tf_thor_gdn_state_f32_to_bf16") catch null,
+            .bf16_to_f32 = mod.function("tf_thor_gdn_state_bf16_to_f32") catch null,
             .store_above = commitFrom(envSlice(commit_env)),
         };
+    }
+
+    pub fn supportsFmt(r: RecoverSsm, fmt: GdnStateFmt) bool {
+        return switch (fmt) {
+            .f32 => true,
+            .f16 => r.chain_f16 != null and r.lanes_chain_f16 != null and r.lanes_chain_dev_f16 != null and r.f32_to_f16 != null and r.f16_to_f32 != null,
+            .bf16 => r.chain_bf16 != null and r.lanes_chain_bf16 != null and r.lanes_chain_dev_bf16 != null and r.f32_to_bf16 != null and r.bf16_to_f32 != null,
+        };
+    }
+
+    pub fn convertF32ToCompact(r: RecoverSsm, stream: cuda.Stream, fmt: GdnStateFmt, src_f32: u64, dst_compact: u64, n_elems: usize) !void {
+        if (fmt == .f32 or n_elems == 0) return;
+        const f = switch (fmt) {
+            .f16 => r.f32_to_f16 orelse return error.OptionNotBuilt,
+            .bf16 => r.f32_to_bf16 orelse return error.OptionNotBuilt,
+            .f32 => return,
+        };
+        var a: cuda.Args = .{};
+        a.add(src_f32);
+        a.add(dst_compact);
+        a.add(cint(n_elems));
+        const n4 = (n_elems + 3) / 4;
+        try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(@min((n4 + 255) / 256, 1024)) }, .block = .{ .x = 256 } }, stream, &a);
+    }
+
+    pub fn convertCompactToF32(r: RecoverSsm, stream: cuda.Stream, fmt: GdnStateFmt, src_compact: u64, dst_f32: u64, n_elems: usize) !void {
+        if (fmt == .f32 or n_elems == 0) return;
+        const f = switch (fmt) {
+            .f16 => r.f16_to_f32 orelse return error.OptionNotBuilt,
+            .bf16 => r.bf16_to_f32 orelse return error.OptionNotBuilt,
+            .f32 => return,
+        };
+        var a: cuda.Args = .{};
+        a.add(src_compact);
+        a.add(dst_f32);
+        a.add(cint(n_elems));
+        const n4 = (n_elems + 3) / 4;
+        try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(@min((n4 + 255) / 256, 1024)) }, .block = .{ .x = 256 } }, stream, &a);
     }
 
     pub fn unload(r: *RecoverSsm) void {
@@ -168,6 +227,15 @@ pub const RecoverSsm = struct {
 
     /// Read-only verify recurrence on committed state + periodic in-place commit (ZERO state_out write).
     pub fn soloChain(r: RecoverSsm, stream: cuda.Stream, gq: u64, log: u64, ctl: u64, state: u64, rows: usize, ys: u64) !void {
+        return r.soloChainFmt(stream, gq, log, ctl, state, rows, ys, .f32);
+    }
+
+    pub fn soloChainFmt(r: RecoverSsm, stream: cuda.Stream, gq: u64, log: u64, ctl: u64, state: u64, rows: usize, ys: u64, fmt: GdnStateFmt) !void {
+        const f = switch (fmt) {
+            .f32 => r.chain,
+            .f16 => r.chain_f16 orelse return error.OptionNotBuilt,
+            .bf16 => r.chain_bf16 orelse return error.OptionNotBuilt,
+        };
         var a: cuda.Args = .{};
         a.add(gq);
         a.add(log);
@@ -177,11 +245,20 @@ pub const RecoverSsm = struct {
         a.add(state);
         a.add(cint(rows));
         a.add(ys);
-        try cuda.launch.launch(r.chain, .{ .grid = .{ .x = gdn.nv, .y = gdn.dv / 16 }, .block = .{ .x = 128 } }, stream, &a);
+        try cuda.launch.launch(f, .{ .grid = .{ .x = gdn.nv, .y = gdn.dv / 16 }, .block = .{ .x = 128 } }, stream, &a);
     }
 
     /// Explicit flushLate: commit all pending journal rows in-place into state (rows == 0).
     pub fn flush(r: RecoverSsm, stream: cuda.Stream, log: u64, ctl: u64, state: u64) !void {
+        return r.flushFmt(stream, log, ctl, state, .f32);
+    }
+
+    pub fn flushFmt(r: RecoverSsm, stream: cuda.Stream, log: u64, ctl: u64, state: u64, fmt: GdnStateFmt) !void {
+        const f = switch (fmt) {
+            .f32 => r.chain,
+            .f16 => r.chain_f16 orelse return error.OptionNotBuilt,
+            .bf16 => r.chain_bf16 orelse return error.OptionNotBuilt,
+        };
         var a: cuda.Args = .{};
         a.add(@as(u64, 0));
         a.add(log);
@@ -191,7 +268,7 @@ pub const RecoverSsm = struct {
         a.add(state);
         a.add(@as(c_int, 0));
         a.add(@as(u64, 0));
-        try cuda.launch.launch(r.chain, .{ .grid = .{ .x = gdn.nv, .y = gdn.dv / 16 }, .block = .{ .x = 128 } }, stream, &a);
+        try cuda.launch.launch(f, .{ .grid = .{ .x = gdn.nv, .y = gdn.dv / 16 }, .block = .{ .x = 128 } }, stream, &a);
     }
 
     /// Fused keep_hist + compact conv_dim keep_proj + in-place conv shift for one lane (1 launch).
@@ -218,6 +295,15 @@ pub const RecoverSsm = struct {
 
     /// Shared-round RecoverSSM/Plain recurrence across up to 64 lanes in 1 launch (ZERO state_out writes).
     pub fn lanesChain(r: RecoverSsm, stream: cuda.Stream, gq: u64, gk: u64, gv: u64, ggb: u64, ys: u64, t: RecoverLanes) !void {
+        return r.lanesChainFmt(stream, gq, gk, gv, ggb, ys, t, .f32);
+    }
+
+    pub fn lanesChainFmt(r: RecoverSsm, stream: cuda.Stream, gq: u64, gk: u64, gv: u64, ggb: u64, ys: u64, t: RecoverLanes, fmt: GdnStateFmt) !void {
+        const f = switch (fmt) {
+            .f32 => r.lanes_chain,
+            .f16 => r.lanes_chain_f16 orelse return error.OptionNotBuilt,
+            .bf16 => r.lanes_chain_bf16 orelse return error.OptionNotBuilt,
+        };
         var c: cuda.Args = .{};
         c.add(gq);
         c.add(gk);
@@ -227,7 +313,7 @@ pub const RecoverSsm = struct {
         c.add(cint(parts.late_rows));
         c.add(@as(c_int, @intCast(r.store_above)));
         c.add(t);
-        try cuda.launch.launch(r.lanes_chain, .{ .grid = .{ .x = gdn.nv, .y = gdn.dv / 16, .z = @intCast(t.n) }, .block = .{ .x = 128 } }, stream, &c);
+        try cuda.launch.launch(f, .{ .grid = .{ .x = gdn.nv, .y = gdn.dv / 16, .z = @intCast(t.n) }, .block = .{ .x = 128 } }, stream, &c);
     }
 
     /// Shared-round fused keep_hist + compact conv_dim keep_proj + conv shift across up to 64 lanes in 1 launch.
@@ -273,6 +359,15 @@ pub const RecoverSsm = struct {
     }
 
     pub fn lanesChainDev(r: RecoverSsm, stream: cuda.Stream, gq: u64, gk: u64, gv: u64, ggb: u64, ys: u64, n_lanes: usize, dev_ptr: u64) !void {
+        return r.lanesChainDevFmt(stream, gq, gk, gv, ggb, ys, n_lanes, dev_ptr, .f32);
+    }
+
+    pub fn lanesChainDevFmt(r: RecoverSsm, stream: cuda.Stream, gq: u64, gk: u64, gv: u64, ggb: u64, ys: u64, n_lanes: usize, dev_ptr: u64, fmt: GdnStateFmt) !void {
+        const f = switch (fmt) {
+            .f32 => r.lanes_chain_dev orelse return error.OptionNotBuilt,
+            .f16 => r.lanes_chain_dev_f16 orelse return error.OptionNotBuilt,
+            .bf16 => r.lanes_chain_dev_bf16 orelse return error.OptionNotBuilt,
+        };
         var c: cuda.Args = .{};
         c.add(gq);
         c.add(gk);
@@ -282,7 +377,7 @@ pub const RecoverSsm = struct {
         c.add(cint(parts.late_rows));
         c.add(@as(c_int, @intCast(r.store_above)));
         c.add(dev_ptr);
-        try cuda.launch.launch(r.lanes_chain_dev.?, .{ .grid = .{ .x = gdn.nv, .y = gdn.dv / 16, .z = @intCast(n_lanes) }, .block = .{ .x = 128 } }, stream, &c);
+        try cuda.launch.launch(f, .{ .grid = .{ .x = gdn.nv, .y = gdn.dv / 16, .z = @intCast(n_lanes) }, .block = .{ .x = 128 } }, stream, &c);
     }
 
     pub fn lanesKeepShiftDev(r: RecoverSsm, stream: cuda.Stream, n_lanes: usize, dev_ptr: u64) !void {

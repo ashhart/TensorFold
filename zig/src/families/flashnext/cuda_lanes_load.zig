@@ -75,7 +75,10 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     own.engine = try prompt.Engine.initRank(gpa, io, driver, &own.stream, dir, o.tp, o.rank);
     errdefer own.engine.deinit();
     own.engine.chunk = chunk;
-    if (o.slide or own.set != null) own.engine.kv_nvfp4 = false;
+    if (o.slide or own.set != null) {
+        own.engine.kv_nvfp4 = false;
+        own.engine.gdn_state_fmt = .f32;
+    }
     Draft.recover_ssm_on = Draft.late_on and own.engine.batch_k.gdn_recover != null and own.set == null;
     Draft.recover_store_above = if (own.engine.batch_k.gdn_recover) |r| r.store_above else @import("cuda_batch.zig").late_store;
     if (own.ranks) |r| {
@@ -135,7 +138,8 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     if (o.slide) own.lay = try @import("cuda_slide.zig").layoutOf(gpa, io, dir);
     const sizes = @import("cuda_seq_bytes.zig");
     const nv4 = own.engine.kv_nvfp4;
-    const own_seq_bytes = try sizes.seqBytesPagedMode(window, try @import("cuda_pages.zig").pageTest(), own.engine.heads, nv4);
+    const sfmt = own.engine.gdn_state_fmt;
+    const own_seq_bytes = try sizes.seqBytesPagedModeFmt(window, try @import("cuda_pages.zig").pageTest(), own.engine.heads, nv4, sfmt);
     var stream_bytes = own_seq_bytes;
     const draft_rows = mtp.bufferRows();
     if (own.head) |h| {
@@ -146,7 +150,7 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
         // per-stream draft streams hold verify rows; prompt chunks share Head.prefill_streams
         own.kv.head = if (own.head) |h| .{ .draft_n = h.ids.len, .rows = draft_rows } else null;
         const head_bytes = if (own.head) |h| mtp.Draft.bytesMode(window, h.ids.len, draft_rows, own.engine.heads, nv4) else 0;
-        own.kv.layout = @import("cuda_kv_lanes.zig").layoutMode(o.context, page_tokens, own.kv.head, stream_bytes - own_seq_bytes - head_bytes, nv4);
+        own.kv.layout = @import("cuda_kv_lanes.zig").layoutModeFmt(o.context, page_tokens, own.kv.head, stream_bytes - own_seq_bytes - head_bytes, nv4, sfmt);
     }
     if (own.ranks) |r| try load_cache.finishAfter(.{ r, std.math.maxInt(u64) }, ranks.Session.room) else load_cache.finish();
     // the weights are in: the n-gram table into the page cache behind them, so the first prompt finds its rows in RAM

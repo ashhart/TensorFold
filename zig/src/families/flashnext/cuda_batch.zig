@@ -121,6 +121,9 @@ pub fn Pass(comptime Tri: type) type {
         lanes_attn: bool = false,
         shared_direct: bool = false,
         y16: bool = false,
+        y8: bool = false,
+        defer_out: bool = false,
+        cur_layer: usize = 0,
         split: enum { full, pre_ple, post_ple } = .full,
         /// qmm.cu's arithmetic over m rows into out (bf16) or part (fp32 K slices); returns the slices (1 when folded).
         pub fn lane(self: *Self, x: u64, xs: u64, w: Q4, out: u64, part: u64, m: usize, sk: usize) !usize {
@@ -297,20 +300,46 @@ pub fn Pass(comptime Tri: type) type {
             if (fused and keep.log != 0) return error.UnexpectedTensor;
             if (fused) {
                 // the three in one kernel a value head: the same per-row op sequences, no fp32 rows through memory
-                const st = self.seq.state[li].ptr;
-                const in: gdn_fused.In = .{ .proj = s.proj, .conv = self.seq.conv[li].ptr, .cw = lw.cw.ptr, .a_log = lw.a_log.ptr, .dt = lw.dt.ptr, .state = st, .state_out = if (keep.state_out != 0) keep.state_out else st, .norm = lw.norm.ptr, .heads = h, .cuts = cuts };
-                if (self.k.thor_gdn != null and h.eql(.full)) try self.k.thor_gdn.?.launchCuts(g.fused, self.stream, in, n, s.gout, s.gxs, s.gq) else try gdn_fused.launch(g.fused, self.stream, in, n, s.gout, s.gxs);
+                const st_dst = if (keep.state_out != 0) keep.state_out else self.seq.state[li].ptr;
+                const sfmt = self.seq.gdn_state_fmt;
+                if (sfmt != .f32) {
+                    const rec_s = self.k.gdn_recover orelse return error.UnexpectedTensor;
+                    const state_elems = h.nv * gdn.dk * gdn.dv;
+                    try rec_s.convertCompactToF32(self.stream, sfmt, self.seq.state[li].ptr, s.gdn_state_f32, state_elems);
+                    const in: gdn_fused.In = .{ .proj = s.proj, .conv = self.seq.conv[li].ptr, .cw = lw.cw.ptr, .a_log = lw.a_log.ptr, .dt = lw.dt.ptr, .state = s.gdn_state_f32, .state_out = s.gdn_state_f32, .norm = lw.norm.ptr, .heads = h, .cuts = cuts };
+                    if (self.k.thor_gdn != null and h.eql(.full)) try thor_pass.gdnLaunch(self, self.k.thor_gdn.?, g.fused, lw, in, n, s.gout, s.gxs, s.gq) else try gdn_fused.launch(g.fused, self.stream, in, n, s.gout, s.gxs);
+                    try rec_s.convertF32ToCompact(self.stream, sfmt, s.gdn_state_f32, st_dst, state_elems);
+                } else {
+                    const st = self.seq.state[li].ptr;
+                    const in: gdn_fused.In = .{ .proj = s.proj, .conv = self.seq.conv[li].ptr, .cw = lw.cw.ptr, .a_log = lw.a_log.ptr, .dt = lw.dt.ptr, .state = st, .state_out = st_dst, .norm = lw.norm.ptr, .heads = h, .cuts = cuts };
+                    if (self.k.thor_gdn != null and h.eql(.full)) try thor_pass.gdnLaunch(self, self.k.thor_gdn.?, g.fused, lw, in, n, s.gout, s.gxs, s.gq) else try gdn_fused.launch(g.fused, self.stream, in, n, s.gout, s.gxs);
+                }
             } else if (self.lanes.len == 0 and keep.log != 0) {
                 try late.runSolo(self, lw, li, keep);
             } else if (self.lanes.len == 0) {
                 try self.gdnFront(g, lw, s.proj, self.seq.conv[li].ptr, n, s.gq, s.gk, s.gv, s.ggb);
-                try self.gdnChain(g, h, s.gq, s.gk, s.gv, s.ggb, self.seq.state[li].ptr, keep.state_out, n, s.ys);
+                const sfmt = self.seq.gdn_state_fmt;
+                if (sfmt != .f32) {
+                    const rec_s = self.k.gdn_recover orelse return error.UnexpectedTensor;
+                    if (keep.state_out == 0 and h.eql(.full)) {
+                        var rt: @import("cuda_gdn_recover.zig").RecoverLanes = .{ .n = 1 };
+                        rt.l[0] = .{ .state = self.seq.state[li].ptr, .log = 0, .ctl = 0, .row0 = 0, .rows = @intCast(n) };
+                        try rec_s.lanesChainFmt(self.stream, s.gq, s.gk, s.gv, s.ggb, s.ys, rt, sfmt);
+                    } else {
+                        const state_elems = h.nv * gdn.dk * gdn.dv;
+                        try rec_s.convertCompactToF32(self.stream, sfmt, self.seq.state[li].ptr, s.gdn_state_f32, state_elems);
+                        try self.gdnChain(g, h, s.gq, s.gk, s.gv, s.ggb, s.gdn_state_f32, 0, n, s.ys);
+                        try rec_s.convertF32ToCompact(self.stream, sfmt, s.gdn_state_f32, if (keep.state_out != 0) keep.state_out else self.seq.state[li].ptr, state_elems);
+                    }
+                } else {
+                    try self.gdnChain(g, h, s.gq, s.gk, s.gv, s.ggb, self.seq.state[li].ptr, keep.state_out, n, s.ys);
+                }
             } else if (!try gdn_lanes.once(self, lw, layer, li)) {
                 try late.sharedFallback(self, g, lw, layer, li);
             }
             if (!fused) try gdn_fused.norm(g.norm, self.stream, s.ys, s.proj, lw.norm.ptr, s.gout, s.gxs, n, h);
             if (self.lanes.len == 0 and !rec) try self.shiftWindow(self.seq.conv[li].ptr, s.proj, pw, n, gdn.taps - 1, cd);
-            self.out_slices = try split_lane.out(self, s.gout, s.gxs, lw);
+            if (!self.defer_out) self.out_slices = try split_lane.out(self, s.gout, s.gxs, lw);
         }
 
         /// fn_gdn_front over `rows` projection rows after the conv window `conv`.
@@ -399,7 +428,7 @@ pub fn Pass(comptime Tri: type) type {
                 gate_done = try self.attnRowsGate(lw, ai, pa, n, .{ .pos = s.pos, .q = s.q, .iq = s.iq, .ao = s.ao }, if (can_fuse_gate) gated else 0);
             }
             if (!gate_done) try self.tri.attnGate(s.ao, pa, gated, s.gxs_attn, n, pn, h.q, head_dim);
-            self.out_slices = try split_lane.out(self, gated, s.gxs_attn, lw);
+            if (!self.defer_out) self.out_slices = try split_lane.out(self, gated, s.gxs_attn, lw);
         }
 
         /// Where attnRows reads its rows' positions (16 bytes apart) and writes queries, indexer queries and outputs.
@@ -526,7 +555,8 @@ pub fn Pass(comptime Tri: type) type {
                         const layer_lim = self.pos0 + n;
                         const g_gate_p: u64 = if (want_gate) pa + g0 * pn * 2 else 0;
                         const g_gated: u64 = if (want_gate) gated_out + g0 * qr else 0;
-                        const res = try ta.runKv4Opt(self.stream, q0, kc, vc, p0, o0, g_gated, base_ids, base_nk, base_spr, gm, h.kv, keys, self.seq.cap, pg, sel_idw_arg, g_gate_p, pn, g0, layer_lim);
+                        const allow_epiq = want_gate and gated_out == s.gated and self.m.collective == null and lw.dense_cut == null and lw.out.exl3 == null and lw.out.native != null;
+                        const res = try ta.runKv4Opt(self.stream, q0, kc, vc, p0, o0, g_gated, base_ids, base_nk, base_spr, gm, h.kv, keys, self.seq.cap, pg, sel_idw_arg, g_gate_p, pn, g0, layer_lim, allow_epiq);
                         var path: []const u8 = "thor_kv4";
                         if (res == .not_handled) {
                             try self.k.kv_nvfp4.?.attnFused(self.stream, q0, kc, vc, p0, o0, base_ids, base_nk, base_spr, gm, h, pg);
@@ -555,16 +585,32 @@ pub fn Pass(comptime Tri: type) type {
             const pairs = n * s.slots;
             self.shared_direct = false;
             self.y16 = false;
+            self.y8 = false;
             try self.copy(keep.moe_x, s.mixed, n * dims * 2);
             var prequantized_moe = false;
+            var planned_moe = false;
+            const e = experts_n + 1;
+            const plan: cuda.grouped.Plan = .{ .members = s.members, .items = s.items, .counts = s.counts, .rank = s.rank, .hist = s.hist };
             const want_route_quant = s.moe_act != 0 and if (lw.native_experts) |*ne| blk: {
                 if (ne.exl3 != null or ne.tfq5 != null or ne.tfq3 != null or ne.experts.format != .nvfp4) break :blk false;
                 const th = if (self.k.thor) |*t| t else break :blk false;
                 break :blk th.hasW4A4V12() and th.takesW4A4(ne.experts.view(), n, s.slots);
             } else false;
+            const want_route_plan = want_route_quant and if (lw.native_experts) |*ne| blk: {
+                if (ne.world != 1) break :blk false;
+                if (comptime @hasDecl(cuda, "thor_qtip")) {
+                    if (ne.qtip != null and n <= cuda.thor_qtip.maxNFromEnv()) break :blk false;
+                }
+                break :blk true;
+            } else false;
             if (self.ownGlue("_router")) |g| {
                 if (self.ownGlue("_topk_rows") != null) {
-                    if (want_route_quant and g.route.hasRouteQuantV12()) {
+                    if (want_route_plan and g.route.hasRouteQuantPlanV13()) {
+                        const sc = cuda.thor_experts.Thor.w4ScratchLayout(s.moe_act, n, pairs, dims, lw.native_experts.?.experts.width);
+                        const rqp = try g.routerTopkQuantPlanMany(self.stream, s.mixed, lw.router.ptr, s.router_l, s.picks, s.wts, sc.x_q, sc.x_sf, sc.x_invgs, plan, self.k.thor.?.w4_tile, dims, n, s.slots);
+                        prequantized_moe = rqp.prequantized;
+                        planned_moe = rqp.planned;
+                    } else if (want_route_quant and g.route.hasRouteQuantV12()) {
                         const sc = cuda.thor_experts.Thor.w4ScratchLayout(s.moe_act, n, pairs, dims, lw.native_experts.?.experts.width);
                         prequantized_moe = try g.routerTopkQuantMany(self.stream, s.mixed, lw.router.ptr, s.router_l, s.picks, s.wts, sc.x_q, sc.x_sf, sc.x_invgs, dims, n, s.slots);
                     } else {
@@ -580,9 +626,7 @@ pub fn Pass(comptime Tri: type) type {
             }
             try self.copy(keep.moe_ids, s.picks, pairs * 4);
             try self.copy(keep.moe_wts, s.wts, pairs * 4);
-            const e = experts_n + 1;
-            const plan: cuda.grouped.Plan = .{ .members = s.members, .items = s.items, .counts = s.counts, .rank = s.rank, .hist = s.hist };
-            if (lw.native_experts) |*native| return moe_native.run(self, native, n, pairs, plan, prequantized_moe);
+            if (lw.native_experts) |*native| return moe_native.run(self, native, n, pairs, plan, prequantized_moe, planned_moe);
             if (n >= 64) {
                 // prompt rows on 64-pair factored tiles, expert_rows' bits
                 try self.k.router.route(self.stream, s.picks, pairs, e, tk.fexp_tile, plan);
@@ -683,6 +727,9 @@ pub fn Pass(comptime Tri: type) type {
             self.pending_f32 = false;
             self.shared_direct = false;
             self.y16 = false;
+            self.y8 = false;
+            self.defer_out = false;
+            self.cur_layer = 0;
             if (!self.prepared and !self.staged) try s.ready();
             const emb = s.hostEmb(n);
             const xs = s.hostXs(n);
@@ -701,6 +748,7 @@ pub fn Pass(comptime Tri: type) type {
             }
             const l0: usize = if (self.split == .post_ple) ple_layer else 0;
             for (self.m.layers[l0..], l0..) |*lw, layer| {
+                self.cur_layer = layer;
                 const keep: LayerKeep = if (self.hooks.keep) |kp| kp.layers[layer] else .{};
                 if (layer == ple_layer) {
                     if (self.split == .pre_ple) {
@@ -736,32 +784,41 @@ pub fn Pass(comptime Tri: type) type {
                 if (hc.fuses(self, lw.attn_hc, n, keep.attn_hc)) {
                     try hc.writebackNorm(self, lw.attn_hc, 0, n);
                     try hc.readoutNative(self, lw.attn_hc, 0, n);
-                } else if (try thor_pass.wbAndReadoutMoe(self, lw.attn_hc, n, keep.attn_hc)) {
-                    // L2-hot stripped wb_moe -> attn_hc.down -> attn_hc.upmix
+                } else if (try thor_pass.wbAndReadoutMoe(self, lw.attn_hc, lw.proj, n, keep.attn_hc)) {
+                    // L2-hot stripped wb_moe -> attn_hc.down -> attn_hc.upmix[_quant]
                 } else {
                     try self.writeback(0, n);
                     try self.readoutKeep(lw.attn_hc, 0, n, keep.attn_hc);
                 }
                 try @import("cuda_batch_taps.zig").capture(self, layer, n);
+                const unread_tail = (layer + 1 == self.m.layers.len and self.unreadTail());
+                const run_sub_a = thor_pass.canSublayerA(self, lw, n, keep, unread_tail);
+                self.defer_out = run_sub_a;
                 self.zero_slices = zs.usable(self.s.part_zero, keep.mix_branch, self.m.collective != null, lw.out.native != null or lw.out.exl3 != null) and !zs.usesRht4Slices(lw.out.native, n, s.cap);
                 if (lw.linear) {
                     try self.gdnBlock(lw, layer, wt.linearIndex(layer), keep);
                 } else {
                     try self.attnBlockKeep(lw, wt.attnIndex(layer), keep);
                 }
-                if (keep.mix_branch != 0) try self.sumSlices(s.part, keep.mix_branch, true, n * dims, self.out_slices);
-                const zero = self.zero_slices;
-                const sl = zs.slices(zero, s.cap, n, self.out_slices);
-                self.zero_slices = false;
-                if (layer + 1 == self.m.layers.len and self.unreadTail()) break;
-                if (hc.fuses(self, lw.mlp_hc, n, keep.mlp_hc)) {
-                    try hc.writebackNormSlices(self, lw.mlp_hc, sl.stride, n, sl.count, zero);
-                    try hc.readoutNative(self, lw.mlp_hc, 0, n);
-                } else if (try thor_pass.wbAndReadoutSlices(self, lw.mlp_hc, sl.stride, n, sl.count, zero, keep.mlp_hc)) {
-                    // L2-hot stripped wb_slices -> mlp_hc.down -> mlp_hc.upmix
+                self.defer_out = false;
+                if (run_sub_a) {
+                    self.zero_slices = false;
+                    try thor_pass.runSublayerA(self, lw, if (lw.linear) s.gout else s.gated, n);
                 } else {
-                    if (!try thor_pass.writebackSlices(self, sl.stride, n, sl.count, zero)) try self.tri.hcWriteback(s.h, s.h, s.pss, s.part, "*fp32", s.inj, s.dummy, "*bf16", s.dummy, "*bf16", sl.stride, n, dims, streams, 4, 1, 1, sl.count);
-                    try self.readoutKeep(lw.mlp_hc, 0, n, keep.mlp_hc);
+                    if (keep.mix_branch != 0) try self.sumSlices(s.part, keep.mix_branch, true, n * dims, self.out_slices);
+                    const zero = self.zero_slices;
+                    const sl = zs.slices(zero, s.cap, n, self.out_slices);
+                    self.zero_slices = false;
+                    if (unread_tail) break;
+                    if (hc.fuses(self, lw.mlp_hc, n, keep.mlp_hc)) {
+                        try hc.writebackNormSlices(self, lw.mlp_hc, sl.stride, n, sl.count, zero);
+                        try hc.readoutNative(self, lw.mlp_hc, 0, n);
+                    } else if (try thor_pass.wbAndReadoutSlices(self, lw, sl.stride, n, sl.count, zero, keep.mlp_hc)) {
+                        // L2-hot stripped wb_slices -> mlp_hc.down -> mlp_hc.upmix[_dual]
+                    } else {
+                        if (!try thor_pass.writebackSlices(self, sl.stride, n, sl.count, zero)) try self.tri.hcWriteback(s.h, s.h, s.pss, s.part, "*fp32", s.inj, s.dummy, "*bf16", s.dummy, "*bf16", sl.stride, n, dims, streams, 4, 1, 1, sl.count);
+                        try self.readoutKeep(lw.mlp_hc, 0, n, keep.mlp_hc);
+                    }
                 }
                 try self.moeBlockKeep(lw, keep);
                 try self.moeAdds(layer, keep);

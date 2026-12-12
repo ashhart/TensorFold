@@ -38,6 +38,8 @@ pub const fp4_nvfp4_env = "TF_THOR_LANE_FP4_NVFP4";
 pub const rht4_nvfp4_env = "TF_THOR_LANE_RHT4_NVFP4";
 pub const mx8_nvfp4_env = "TF_THOR_LANE_MXFP8_NVFP4";
 pub const v12_dense_env = "TF_THOR_V12_DENSE";
+pub const v13_env = "TF_THOR_V13";
+pub const f1_epiq_env = "TF_THOR_V13_F1_EPIQ";
 pub const act_cache_env = "TF_THOR_LANE_ACT_CACHE";
 pub const autotune_env = "TF_THOR_LANE_AUTOTUNE";
 pub const default_min_rows: usize = 513;
@@ -85,6 +87,11 @@ pub fn enabled(v: ?[]const u8) bool {
 fn optIn(v: ?[]const u8) bool {
     const s = v orelse return false;
     return std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "true");
+}
+
+pub fn f1EpiqWantedFor(spec: ?[]const u8, master: ?[]const u8) bool {
+    if (spec) |s| return !std.mem.eql(u8, s, "0") and !std.ascii.eqlIgnoreCase(s, "false") and !std.ascii.eqlIgnoreCase(s, "off");
+    return optIn(master);
 }
 
 /// TF_THOR_LANE_MIN_ROWS: unset, the default; otherwise 64 or more (decode and verify rounds stay on qmmf.cu).
@@ -211,8 +218,190 @@ pub const Nvfp4Layout = struct {
 };
 
 const PlanKind = enum(u2) { bf16 = 0, mx8 = 1, nvfp4 = 2 };
-const ActKind = enum(u2) { bf16 = 0, mx8 = 1, nvfp4_rht4 = 2, nvfp4_plain = 3 };
+pub const ActKind = enum(u2) { bf16 = 0, mx8 = 1, nvfp4_rht4 = 2, nvfp4_plain = 3 };
 const Key = struct { m: u64, n: u64, k: u64, ld: u64, out: u8, kind: PlanKind = .bf16 };
+
+pub const ScratchSlice = struct {
+    x_q: u64,
+    x_sf: u64,
+    rp_m: usize,
+    cp: usize,
+    scratch_lo: usize = 0,
+    scratch_hi: usize = 0,
+};
+
+pub const WeightQuantSlice = struct {
+    slice: ScratchSlice,
+    kind: ActKind,
+};
+
+pub const ConsumedSlice = struct {
+    x_q: u64,
+    x_sf: u64,
+};
+
+/// Producer-published pre-quantized activation slot (V13-F1/F2/F3 epilogue fusion handoff).
+/// Used when an upstream fused kernel (DSA epilogue_mxf8, fused shared_swiglu_*, GDN back_norm, HC upmix_256)
+/// writes quantized (x_q, x_sf) directly into thor_lane's scratch for `uses_remaining` immediate consumer(s)
+/// (e.g. 1 for o_proj/out_proj/shared_down/proj, 2 for mlp_hc upmix -> shared_gate + shared_up).
+/// Supports BOTH exact full-M consume AND 128-row-aligned strip-sliced consume (Sub-Layer A S=640, Shared Strip S=4096).
+pub const PrequantSlot = struct {
+    valid: bool = false,
+    stream: u64 = 0,
+    x: u64 = 0,
+    ldx: usize = 0,
+    m: usize = 0,
+    k: usize = 0,
+    x_q: u64 = 0,
+    x_sf: u64 = 0,
+    kind: ActKind = .bf16,
+    uses_remaining: u8 = 0,
+    rows_budget: usize = 0,
+    scratch_lo: usize = 0,
+    scratch_hi: usize = 0,
+
+    pub fn matches(p: PrequantSlot, stream_h: u64, x: u64, ldx: usize, m: usize, k: usize, x_q: u64, x_sf: u64, kind: ActKind) bool {
+        return p.valid and p.uses_remaining > 0 and p.stream == stream_h and p.kind == kind and
+            p.x == x and p.ldx == ldx and p.m == m and p.k == k and p.x_q == x_q and p.x_sf == x_sf;
+    }
+
+    pub fn consume(p: *PrequantSlot, stream_h: u64, x: u64, ldx: usize, m: usize, k: usize, x_q: u64, x_sf: u64, kind: ActKind) bool {
+        if (!p.matches(stream_h, x, ldx, m, k, x_q, x_sf, kind)) return false;
+        p.uses_remaining -= 1;
+        if (p.rows_budget >= m) p.rows_budget -= m else p.rows_budget = 0;
+        if (p.uses_remaining == 0) p.valid = false;
+        return true;
+    }
+
+    /// Consume either the full buffer (`x == p.x, m == p.m`) OR a 128-row-aligned strip slice `[r0..r0+m)`.
+    /// Returns the exact sliced `(x_q, x_sf)` device pointers on hit, or null without mutating state on miss.
+    pub fn consumeSlice(p: *PrequantSlot, stream_h: u64, x: u64, ldx: usize, m: usize, k: usize, kind: ActKind) ?ConsumedSlice {
+        if (!p.valid or p.stream != stream_h or p.kind != kind or p.ldx != ldx or p.k != k or m == 0) return null;
+        const budget = if (p.rows_budget > 0) p.rows_budget else @as(usize, p.uses_remaining) * p.m;
+        if (budget < m) return null;
+        if (x < p.x) return null;
+        const row_bytes = ldx * 2;
+        const byte_off = x - p.x;
+        if (byte_off % row_bytes != 0) return null;
+        const r0: usize = @intCast(byte_off / row_bytes);
+        if ((r0 & 127) != 0 or r0 + m > p.m) return null;
+        // Intermediate strips must be 128-row multiples so 128x4 SfAtom tiles align; final strip may end at p.m.
+        if (r0 + m < p.m and (m & 127) != 0) return null;
+        const q_row_bytes: usize = switch (kind) {
+            .mx8 => k,
+            .nvfp4_rht4, .nvfp4_plain => k / 2,
+            .bf16 => return null,
+        };
+        const cp: usize = switch (kind) {
+            .mx8 => ((k / 32) + 3) & ~@as(usize, 3),
+            .nvfp4_rht4, .nvfp4_plain => ((k / 16) + 3) & ~@as(usize, 3),
+            .bf16 => return null,
+        };
+        const out_q = p.x_q + r0 * q_row_bytes;
+        const out_sf = p.x_sf + r0 * cp; // (r0 / 128) * (cp / 4) * 512 == r0 * cp
+        const rem = budget - m;
+        p.rows_budget = rem;
+        p.uses_remaining = if (rem == 0) 0 else @intCast(@min(@as(usize, 255), (rem + p.m - 1) / p.m));
+        if (rem == 0) p.valid = false;
+        return .{ .x_q = out_q, .x_sf = out_sf };
+    }
+
+    pub fn overlapsScratch(p: PrequantSlot, lo: usize, hi: usize) bool {
+        return p.valid and p.scratch_hi > p.scratch_lo and lo < p.scratch_hi and p.scratch_lo < hi;
+    }
+
+    pub fn clear(p: *PrequantSlot) void {
+        p.valid = false;
+        p.uses_remaining = 0;
+        p.rows_budget = 0;
+        p.scratch_lo = 0;
+        p.scratch_hi = 0;
+    }
+};
+
+/// Two-slot disjoint-bank scratch pool over `thor_lane.scratch` (288 MiB):
+/// Bank 0 allocates at `[0 .. total)`, Bank 1 at `[scratch_bytes - total .. scratch_bytes)` (256B aligned).
+/// Allows two concurrent/nested producers without aliasing or extra VRAM:
+///   (1) F1/F2 `out_proj` (136 MiB @ bank 0) + F3 Sub-Layer A `upmix_256_dual` (36-66 MiB @ bank 1)
+///   (2) F3 `mlp_hc` `s.mixed` (36-66 MiB @ bank 0/1) + F1 Shared Strip `S=4096` `shared_act` (1.1 MiB @ opposite bank)
+pub const PrequantPool = struct {
+    slots: [2]PrequantSlot = .{ .{}, .{} },
+    reserved_lo: usize = 0,
+    reserved_hi: usize = 0,
+
+    pub fn clearAll(pool: *PrequantPool) void {
+        for (&pool.slots) |*s| s.clear();
+        pool.reserved_lo = 0;
+        pool.reserved_hi = 0;
+    }
+
+    pub fn reserveRange(pool: *PrequantPool, lo: usize, hi: usize) void {
+        pool.reserved_lo = lo;
+        pool.reserved_hi = hi;
+    }
+
+    pub fn clearReserved(pool: *PrequantPool) void {
+        pool.reserved_lo = 0;
+        pool.reserved_hi = 0;
+    }
+
+    pub fn clearOverlapping(pool: *PrequantPool, lo: usize, hi: usize) void {
+        for (&pool.slots) |*s| if (s.overlapsScratch(lo, hi)) s.clear();
+    }
+
+    /// Find a scratch offset in `[0, capacity)` for `total` bytes disjoint from all valid slots and any reserved range.
+    pub fn findDisjointOffset(pool: *const PrequantPool, total: usize, capacity: usize) ?usize {
+        if (total == 0 or total > capacity) return null;
+        if (!pool.overlapsAny(0, total)) return 0;
+        const hi_off = (capacity - total) & ~@as(usize, 255);
+        if (hi_off + total <= capacity and !pool.overlapsAny(hi_off, hi_off + total)) return hi_off;
+        return null;
+    }
+
+    pub fn overlapsAny(pool: *const PrequantPool, lo: usize, hi: usize) bool {
+        if (pool.reserved_hi > pool.reserved_lo and lo < pool.reserved_hi and pool.reserved_lo < hi) return true;
+        for (pool.slots) |s| if (s.overlapsScratch(lo, hi)) return true;
+        return false;
+    }
+
+    pub fn publish(pool: *PrequantPool, slot: PrequantSlot) void {
+        if (!slot.valid) return;
+        if (pool.reserved_hi > pool.reserved_lo and slot.scratch_lo == pool.reserved_lo and slot.scratch_hi == pool.reserved_hi) {
+            pool.clearReserved();
+        }
+        for (&pool.slots) |*s| {
+            if (s.valid and (s.x == slot.x or s.overlapsScratch(slot.scratch_lo, slot.scratch_hi))) s.clear();
+        }
+        for (&pool.slots) |*s| {
+            if (!s.valid) {
+                s.* = slot;
+                return;
+            }
+        }
+        pool.slots[0] = slot;
+    }
+
+    pub fn consumeSlice(pool: *PrequantPool, stream_h: u64, x: u64, ldx: usize, m: usize, k: usize, kind: ActKind) ?ConsumedSlice {
+        for (&pool.slots) |*s| {
+            if (s.consumeSlice(stream_h, x, ldx, m, k, kind)) |hit| return hit;
+        }
+        return null;
+    }
+
+    pub fn hasFor(pool: *const PrequantPool, stream_h: u64, x: u64, ldx: usize, m: usize, k: usize) bool {
+        for (pool.slots) |p| {
+            if (p.valid and p.stream == stream_h and p.x == x and p.ldx == ldx and p.m == m and p.k == k and
+                (p.rows_budget > 0 or p.uses_remaining > 0)) return true;
+        }
+        return false;
+    }
+};
+
+var active_thor = std.atomic.Value(?*Thor).init(null);
+
+inline fn streamHandle(s: Stream) u64 {
+    return if (s.handle) |p| @intFromPtr(p) else 0;
+}
 
 const CachedMx8 = struct {
     buf: DeviceBuffer,
@@ -281,6 +470,9 @@ pub const Thor = struct {
     quant_mx: ?Function = null,
     quant_fp4_nvfp4: ?Function = null,
     quant_rht4_nvfp4: ?Function = null,
+    swiglu_rht4_nvfp4: ?Function = null,
+    swiglu_fp4_nvfp4: ?Function = null,
+    swiglu_mxfp8: ?Function = null,
     mx8_gemm: bool = false,
     mx8_min_n: usize = default_mx8_min_n,
     mx8_min_k: usize = default_mx8_min_k,
@@ -289,9 +481,13 @@ pub const Thor = struct {
     fp4_nvfp4: bool = false,
     rht4_nvfp4: bool = false,
     mx8_nvfp4: bool = false,
+    f1_epiq_on: bool = false,
     act_cache_on: bool = true,
     autotune_on: bool = true,
     act_cache: ActCache = .{},
+    prequant: PrequantPool = .{},
+    out_proj_prepared: usize = 0,
+    out_proj_all_mx8: bool = true,
     max_cache_bytes: usize = default_cache_mb << 20,
     cache_bytes: usize = 0,
     scratch: DeviceBuffer,
@@ -331,6 +527,10 @@ pub const Thor = struct {
             if (std.c.getenv(cache_mb_env)) |v| std.mem.span(v) else null,
         );
         const v12_dense_on = enabled(if (std.c.getenv(v12_dense_env)) |v| std.mem.span(v) else null);
+        const f1_epiq_on = f1EpiqWantedFor(
+            if (std.c.getenv(f1_epiq_env)) |v| std.mem.span(v) else null,
+            if (std.c.getenv(v13_env)) |v| std.mem.span(v) else null,
+        );
         const fp4_nvfp4_wanted = v12_dense_on and enabled(if (std.c.getenv(fp4_nvfp4_env)) |v| std.mem.span(v) else null);
         const rht4_nvfp4_wanted = v12_dense_on and enabled(if (std.c.getenv(rht4_nvfp4_env)) |v| std.mem.span(v) else null);
         const mx8_nvfp4_wanted = optIn(if (std.c.getenv(mx8_nvfp4_env)) |v| std.mem.span(v) else null);
@@ -365,6 +565,9 @@ pub const Thor = struct {
         const quant_fp4_nvfp4 = if (fp4_nvfp4_wanted) mod.function("tf_thor_lane_quant_fp4_nvfp4") catch null else null;
         const repack_rht4_nvfp4 = if (rht4_nvfp4_wanted) mod.function("tf_thor_lane_repack_rht4_nvfp4") catch null else null;
         const quant_rht4_nvfp4 = if (rht4_nvfp4_wanted or mx8_nvfp4_wanted) mod.function("tf_thor_lane_quant_rht4_nvfp4") catch null else null;
+        const swiglu_rht4_nvfp4 = if (f1_epiq_on) mod.function("tf_thor_shared_swiglu_rht4_nvfp4") catch null else null;
+        const swiglu_fp4_nvfp4 = if (f1_epiq_on) mod.function("tf_thor_shared_swiglu_fp4_nvfp4") catch null else null;
+        const swiglu_mxfp8 = if (f1_epiq_on) mod.function("tf_thor_shared_swiglu_mxfp8") catch null else null;
         const mx8_on = mx8_wanted and repack_mx != null and quant_mx != null;
         const fp4_nvfp4_on = fp4_nvfp4_wanted and max_cache_bytes > 0 and layout_create_raw != null and repack_fp4_nvfp4 != null and quant_fp4_nvfp4 != null;
         const rht4_nvfp4_on = rht4_nvfp4_wanted and max_cache_bytes > 0 and layout_create_raw != null and repack_rht4_nvfp4 != null and quant_rht4_nvfp4 != null;
@@ -386,6 +589,9 @@ pub const Thor = struct {
             .quant_mx = quant_mx,
             .quant_fp4_nvfp4 = quant_fp4_nvfp4,
             .quant_rht4_nvfp4 = quant_rht4_nvfp4,
+            .swiglu_rht4_nvfp4 = swiglu_rht4_nvfp4,
+            .swiglu_fp4_nvfp4 = swiglu_fp4_nvfp4,
+            .swiglu_mxfp8 = swiglu_mxfp8,
             .mx8_gemm = mx8_on,
             .mx8_min_n = mx8_min_n,
             .mx8_min_k = mx8_min_k,
@@ -394,6 +600,7 @@ pub const Thor = struct {
             .fp4_nvfp4 = fp4_nvfp4_on,
             .rht4_nvfp4 = rht4_nvfp4_on,
             .mx8_nvfp4 = mx8_nvfp4_on,
+            .f1_epiq_on = f1_epiq_on,
             .act_cache_on = act_cache_on,
             .autotune_on = autotune_on,
             .max_cache_bytes = max_cache_bytes,
@@ -402,8 +609,9 @@ pub const Thor = struct {
             .min_rows = min_rows,
             .sms = @intCast(sms),
         };
+        active_thor.store(t, .release);
         if (mx8_on or fp4_nvfp4_on or rht4_nvfp4_on) {
-            std.log.info("thor lane: prompt rows (>= {d}) on cuBLASLt (MXFP8 N>={d} K>={d}, NVFP4 N>={d} K>={d}, cache={d} MiB, fp4_nvfp4={}, rht4_nvfp4={}, mx8_nvfp4={})", .{
+            std.log.info("thor lane: prompt rows (>= {d}) on cuBLASLt (MXFP8 N>={d} K>={d}, NVFP4 N>={d} K>={d}, cache={d} MiB, fp4_nvfp4={}, rht4_nvfp4={}, mx8_nvfp4={}, f1_epiq={})", .{
                 min_rows,
                 mx8_min_n,
                 mx8_min_k,
@@ -413,6 +621,7 @@ pub const Thor = struct {
                 fp4_nvfp4_on,
                 rht4_nvfp4_on,
                 mx8_nvfp4_on,
+                f1_epiq_on,
             });
         } else {
             std.log.info("thor lane: prompt rows (>= {d}) of MXFP8/BF16 lane weights on cuBLASLt ({s}=0 keeps qmmf.cu)", .{ min_rows, env });
@@ -421,6 +630,7 @@ pub const Thor = struct {
     }
 
     pub fn unload(t: *Thor) void {
+        _ = active_thor.cmpxchgStrong(t, null, .acq_rel, .monotonic);
         var mit = t.cached_mx8.valueIterator();
         while (mit.next()) |c| c.buf.free();
         t.cached_mx8.deinit(t.gpa);
@@ -461,6 +671,12 @@ pub const Thor = struct {
         if (w.n % 8 == 0) try t.run(s, x, k, t.min_rows, w, y, .bf16);
         try t.run(s, x, k, t.min_rows, w, y, .f32);
         t.act_cache.valid = false;
+        t.prequant.clearAll();
+        if (w.n == 2048 and w.k == 4096) {
+            t.out_proj_prepared += 1;
+            const is_cached_mx8 = !t.useNvfp4(t.min_rows, w) and t.useMx8(t.min_rows, w) and t.cached_mx8.contains(w.codes);
+            if (!is_cached_mx8) t.out_proj_all_mx8 = false;
+        }
         try t.marked.put(t.gpa, w.codes, {});
         return true;
     }
@@ -564,24 +780,37 @@ pub const Thor = struct {
 
     /// y [m, n] (bf16 or fp32) = x [m, k] (rows `ldx` apart) times w, fp32 sums times w.scale, one rounding.
     pub fn run(t: *Thor, s: Stream, x: u64, ldx: usize, m: usize, w: qmmf.Weight, y: u64, out: qmmf.Out) !void {
+        const stream_h = streamHandle(s);
         if (t.useNvfp4(m, w)) {
             if (t.planNvfp4(s, m, w.n, w.k, out)) |p| {
                 if (try t.getOrCacheNvfp4(s, w)) |cw| {
                     const lay = Nvfp4Layout.actOnly(m, w.k);
                     const w_q = cw.buf.ptr;
                     const w_sf = cw.buf.ptr + cw.sf_off;
-                    const x_q = t.scratch.ptr + lay.x_q;
-                    const x_sf = t.scratch.ptr + lay.x_sf;
                     const act_kind: ActKind = if (w.mode == .fp4) .nvfp4_plain else .nvfp4_rht4;
-                    if (t.act_cache_on and t.act_cache.matches(x, y, w.codes, ldx, m, w.n, w.k, x_q, x_sf, act_kind)) {
+                    var x_q: u64 = 0;
+                    var x_sf: u64 = 0;
+                    if (t.prequant.consumeSlice(stream_h, x, ldx, m, w.k, act_kind)) |hit| {
+                        x_q = hit.x_q;
+                        x_sf = hit.x_sf;
                         t.act_cache.valid = false;
                     } else {
-                        if (w.mode == .fp4) {
-                            try t.quantFp4Nvfp4(s, x, ldx, m, w.k, x_q, x_sf, nvfp4_act_gs);
+                        const off = t.prequant.findDisjointOffset(lay.total, scratch_bytes) orelse blk: {
+                            t.prequant.clearOverlapping(0, lay.total);
+                            break :blk @as(usize, 0);
+                        };
+                        x_q = t.scratch.ptr + off + lay.x_q;
+                        x_sf = t.scratch.ptr + off + lay.x_sf;
+                        if (t.act_cache_on and t.act_cache.matches(x, y, w.codes, ldx, m, w.n, w.k, x_q, x_sf, act_kind)) {
+                            t.act_cache.valid = false;
                         } else {
-                            try t.quantRht4Nvfp4(s, x, ldx, m, w.k, x_q, x_sf, nvfp4_act_gs);
+                            if (w.mode == .fp4) {
+                                try t.quantFp4Nvfp4(s, x, ldx, m, w.k, x_q, x_sf, nvfp4_act_gs);
+                            } else {
+                                try t.quantRht4Nvfp4(s, x, ldx, m, w.k, x_q, x_sf, nvfp4_act_gs);
+                            }
+                            t.act_cache = .{ .valid = t.act_cache_on, .x = x, .y = y, .w_codes = w.codes, .ldx = ldx, .m = m, .n = w.n, .k = w.k, .x_q = x_q, .x_sf = x_sf, .kind = act_kind };
                         }
-                        t.act_cache = .{ .valid = t.act_cache_on, .x = x, .y = y, .w_codes = w.codes, .ldx = ldx, .m = m, .n = w.n, .k = w.k, .x_q = x_q, .x_sf = x_sf, .kind = act_kind };
                     }
                     try t.lt.check(t.lt.api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_a_scale_pointer, &w_sf, @sizeOf(u64)), "set a scale ptr(nvfp4)");
                     try t.lt.check(t.lt.api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_b_scale_pointer, &x_sf, @sizeOf(u64)), "set b scale ptr(nvfp4)");
@@ -601,19 +830,31 @@ pub const Thor = struct {
                 var x_sf: u64 = 0;
                 var ok_layout = false;
                 var weight_in_scratch = false;
+                var prequant_hit = false;
                 if (try t.getOrCacheMx8(s, w)) |cw| {
                     const lay = Mx8Layout.actOnly(m, w.k);
                     if (lay.total <= scratch_bytes) {
                         w_q = cw.buf.ptr;
                         w_sf = cw.buf.ptr + cw.sf_off;
-                        x_q = t.scratch.ptr + lay.x_q;
-                        x_sf = t.scratch.ptr + lay.x_sf;
+                        if (t.prequant.consumeSlice(stream_h, x, ldx, m, w.k, .mx8)) |hit| {
+                            x_q = hit.x_q;
+                            x_sf = hit.x_sf;
+                            prequant_hit = true;
+                        } else {
+                            const off = t.prequant.findDisjointOffset(lay.total, scratch_bytes) orelse blk: {
+                                t.prequant.clearOverlapping(0, lay.total);
+                                break :blk @as(usize, 0);
+                            };
+                            x_q = t.scratch.ptr + off + lay.x_q;
+                            x_sf = t.scratch.ptr + off + lay.x_sf;
+                        }
                         ok_layout = true;
                     }
                 }
                 if (!ok_layout) {
                     const lay = Mx8Layout.of(m, w.n, w.k);
                     if (lay.total <= scratch_bytes) {
+                        t.prequant.clearOverlapping(0, lay.total);
                         w_q = t.scratch.ptr + lay.w_q;
                         w_sf = t.scratch.ptr + lay.w_sf;
                         x_q = t.scratch.ptr + lay.x_q;
@@ -624,7 +865,9 @@ pub const Thor = struct {
                     }
                 }
                 if (ok_layout) {
-                    if (!weight_in_scratch and t.act_cache_on and t.act_cache.matches(x, y, w.codes, ldx, m, w.n, w.k, x_q, x_sf, .mx8)) {
+                    if (prequant_hit) {
+                        t.act_cache.valid = false;
+                    } else if (!weight_in_scratch and t.act_cache_on and t.act_cache.matches(x, y, w.codes, ldx, m, w.n, w.k, x_q, x_sf, .mx8)) {
                         t.act_cache.valid = false;
                     } else {
                         try t.quantMx8(s, x, ldx, m, w.k, x_q, x_sf);
@@ -639,10 +882,186 @@ pub const Thor = struct {
             } else |_| {}
         }
         t.act_cache.valid = false;
+        t.prequant.clearAll();
         const p = try t.plan(s, m, w.n, w.k, ldx, out);
         try t.unpack(s, w);
         const zero: f32 = 0;
         try t.lt.check(t.lt.api.cublasLtMatmul(t.handle, p.desc, &w.scale, t.scratch.ptr, p.a, x, p.b, &zero, y, p.c, y, p.c, &p.algo, t.workspace.ptr, workspace_bytes, s.handle), "cublasLtMatmul");
+    }
+
+    /// Acquire a disjoint bank in thor_lane's scratch for an upstream fused epilogue kernel (F1 DSA, F2 GDN, F3 HC).
+    pub fn tryAcquireScratch(t: *Thor, s: Stream, m: usize, k: usize, kind: ActKind) ?ScratchSlice {
+        if (m < t.min_rows or k % 64 != 0) return null;
+        const h = streamHandle(s);
+        if (t.stream != null and t.stream.? != h) return null;
+        if (t.stream == null) t.stream = h;
+        const rp_m = (m + 127) & ~@as(usize, 127);
+        switch (kind) {
+            .mx8 => {
+                const lay = Mx8Layout.actOnly(m, k);
+                const off = t.prequant.findDisjointOffset(lay.total, scratch_bytes) orelse return null;
+                t.act_cache.valid = false;
+                return .{
+                    .x_q = t.scratch.ptr + off + lay.x_q,
+                    .x_sf = t.scratch.ptr + off + lay.x_sf,
+                    .rp_m = rp_m,
+                    .cp = ((k / 32) + 3) & ~@as(usize, 3),
+                    .scratch_lo = off,
+                    .scratch_hi = off + lay.total,
+                };
+            },
+            .nvfp4_rht4, .nvfp4_plain => {
+                const lay = Nvfp4Layout.actOnly(m, k);
+                const off = t.prequant.findDisjointOffset(lay.total, scratch_bytes) orelse return null;
+                t.act_cache.valid = false;
+                return .{
+                    .x_q = t.scratch.ptr + off + lay.x_q,
+                    .x_sf = t.scratch.ptr + off + lay.x_sf,
+                    .rp_m = rp_m,
+                    .cp = ((k / 16) + 3) & ~@as(usize, 3),
+                    .scratch_lo = off,
+                    .scratch_hi = off + lay.total,
+                };
+            },
+            .bf16 => return null,
+        }
+    }
+
+    /// Determine exact quantized activation basis `thor_lane.run` will execute for prepared weight `w` at `m` rows.
+    pub fn weightActKind(t: *const Thor, m: usize, w: qmmf.Weight) ?ActKind {
+        if (!t.marked.contains(w.codes)) return null;
+        if (t.useNvfp4(m, w) and t.cached_nvfp4.contains(w.codes)) {
+            return if (w.mode == .fp4) .nvfp4_plain else .nvfp4_rht4;
+        }
+        if (w.mode != .fp4 and t.useMx8(m, w) and t.cached_mx8.contains(w.codes)) return .mx8;
+        return null;
+    }
+
+    /// Acquire a disjoint scratch slice matching the exact quantized basis of prepared weight `w`.
+    pub fn tryAcquireForWeight(t: *Thor, s: Stream, m: usize, w: qmmf.Weight) ?WeightQuantSlice {
+        const kind = t.weightActKind(m, w) orelse return null;
+        const sl = t.tryAcquireScratch(s, m, w.k, kind) orelse return null;
+        return .{ .slice = sl, .kind = kind };
+    }
+
+    /// Acquire a disjoint scratch slice ONLY when BOTH weights `w0`, `w1` share the same quantized basis (e.g. shared_gate + shared_up).
+    pub fn tryAcquireForWeightPair(t: *Thor, s: Stream, m: usize, w0: qmmf.Weight, w1: qmmf.Weight) ?WeightQuantSlice {
+        if (w0.k != w1.k) return null;
+        const k0 = t.weightActKind(m, w0) orelse return null;
+        const k1 = t.weightActKind(m, w1) orelse return null;
+        if (k0 != k1) return null;
+        const sl = t.tryAcquireScratch(s, m, w0.k, k0) orelse return null;
+        return .{ .slice = sl, .kind = k0 };
+    }
+
+    /// Publish a freshly pre-quantized activation buffer for `uses` immediate downstream Thor.run consumer(s).
+    pub fn publishPrequant(t: *Thor, s: Stream, x: u64, ldx: usize, m: usize, k: usize, x_q: u64, x_sf: u64, kind: ActKind, uses: u8) void {
+        t.act_cache.valid = false;
+        if (uses == 0 or kind == .bf16) return;
+        const total = switch (kind) {
+            .mx8 => Mx8Layout.actOnly(m, k).total,
+            .nvfp4_rht4, .nvfp4_plain => Nvfp4Layout.actOnly(m, k).total,
+            .bf16 => 0,
+        };
+        const lo: usize = if (x_q >= t.scratch.ptr and x_q - t.scratch.ptr <= scratch_bytes) @intCast(x_q - t.scratch.ptr) else 0;
+        const hi: usize = @min(scratch_bytes, lo + total);
+        t.prequant.publish(.{
+            .valid = true,
+            .stream = streamHandle(s),
+            .x = x,
+            .ldx = ldx,
+            .m = m,
+            .k = k,
+            .x_q = x_q,
+            .x_sf = x_sf,
+            .kind = kind,
+            .uses_remaining = uses,
+            .rows_budget = m * uses,
+            .scratch_lo = lo,
+            .scratch_hi = hi,
+        });
+    }
+
+    pub fn hasPrequantFor(t: *const Thor, s: Stream, x: u64, ldx: usize, m: usize, k: usize) bool {
+        return t.prequant.hasFor(streamHandle(s), x, ldx, m, k);
+    }
+
+    /// Whether `shared_down` can consume fused SwiGLU+quant output directly from thor_lane scratch.
+    pub fn canFuseSharedSwiGLU(t: *const Thor, m: usize, width: usize, w_down: qmmf.Weight) bool {
+        if (!t.f1_epiq_on or width % 64 != 0 or w_down.k != width or m < t.min_rows) return false;
+        if (t.useNvfp4(m, w_down) and t.cached_nvfp4.contains(w_down.codes)) {
+            if (w_down.mode == .fp4) return t.swiglu_fp4_nvfp4 != null;
+            if (w_down.mode == .rht4) return t.swiglu_rht4_nvfp4 != null;
+        }
+        if (w_down.mode != .fp4 and t.useMx8(m, w_down) and t.cached_mx8.contains(w_down.codes)) {
+            return t.swiglu_mxfp8 != null;
+        }
+        return false;
+    }
+
+    /// V13-F1 Fused Shared-Expert SwiGLU + inline RHT4/FP4/MXFP8 quant straight into a disjoint bank of thor_lane scratch.
+    pub fn runFusedSharedSwiGLU(t: *Thor, s: Stream, gate: u64, up: u64, act_key: u64, m: usize, width: usize, w_down: qmmf.Weight, out: qmmf.Out) !bool {
+        if (!t.f1_epiq_on or width % 64 != 0 or w_down.k != width) return false;
+        if (!t.takesOut(s, m, w_down, width, out)) return false;
+        const rp_m = (m + 127) & ~@as(usize, 127);
+        if (t.useNvfp4(m, w_down) and t.cached_nvfp4.contains(w_down.codes)) {
+            const lay = Nvfp4Layout.actOnly(m, width);
+            const off = t.prequant.findDisjointOffset(lay.total, scratch_bytes) orelse return false;
+            const x_q = t.scratch.ptr + off + lay.x_q;
+            const x_sf = t.scratch.ptr + off + lay.x_sf;
+            if (w_down.mode == .rht4) {
+                const f = t.swiglu_rht4_nvfp4 orelse return false;
+                const total_warps: usize = (rp_m * (width / 64)) / 4;
+                var a: launch_.Args = .{};
+                a.add(gate);
+                a.add(up);
+                a.add(x_q);
+                a.add(x_sf);
+                a.add(nvfp4_act_gs);
+                a.add(@as(i32, @intCast(m)));
+                a.add(@as(i32, @intCast(width)));
+                const blocks = @min((total_warps + 7) / 8, t.sms * 16);
+                try launch_.launch(f, .{ .grid = .{ .x = @intCast(blocks), .y = 1, .z = 1 }, .block = .{ .x = 256, .y = 1, .z = 1 } }, s, &a);
+                t.publishPrequant(s, act_key, width, m, width, x_q, x_sf, .nvfp4_rht4, 1);
+                return true;
+            }
+            if (w_down.mode == .fp4) {
+                const f = t.swiglu_fp4_nvfp4 orelse return false;
+                const total_threads: usize = rp_m * (width / 64) * 8;
+                var a: launch_.Args = .{};
+                a.add(gate);
+                a.add(up);
+                a.add(x_q);
+                a.add(x_sf);
+                a.add(nvfp4_act_gs);
+                a.add(@as(i32, @intCast(m)));
+                a.add(@as(i32, @intCast(width)));
+                const blocks = @min((total_threads + 255) / 256, t.sms * 16);
+                try launch_.launch(f, .{ .grid = .{ .x = @intCast(blocks), .y = 1, .z = 1 }, .block = .{ .x = 256, .y = 1, .z = 1 } }, s, &a);
+                t.publishPrequant(s, act_key, width, m, width, x_q, x_sf, .nvfp4_plain, 1);
+                return true;
+            }
+        }
+        if (w_down.mode != .fp4 and t.useMx8(m, w_down) and t.cached_mx8.contains(w_down.codes)) {
+            const f = t.swiglu_mxfp8 orelse return false;
+            const lay = Mx8Layout.actOnly(m, width);
+            const off = t.prequant.findDisjointOffset(lay.total, scratch_bytes) orelse return false;
+            const x_q = t.scratch.ptr + off + lay.x_q;
+            const x_sf = t.scratch.ptr + off + lay.x_sf;
+            const total_threads: usize = rp_m * (width / 32) * 4;
+            var a: launch_.Args = .{};
+            a.add(gate);
+            a.add(up);
+            a.add(x_q);
+            a.add(x_sf);
+            a.add(@as(i32, @intCast(m)));
+            a.add(@as(i32, @intCast(width)));
+            const blocks = @min((total_threads + 255) / 256, t.sms * 16);
+            try launch_.launch(f, .{ .grid = .{ .x = @intCast(blocks), .y = 1, .z = 1 }, .block = .{ .x = 256, .y = 1, .z = 1 } }, s, &a);
+            t.publishPrequant(s, act_key, width, m, width, x_q, x_sf, .mx8, 1);
+            return true;
+        }
+        return false;
     }
 
     fn repackFp4Nvfp4(t: *Thor, s: Stream, w: qmmf.Weight, out_q: u64, out_sf: u64) !void {
@@ -828,6 +1247,7 @@ pub const Thor = struct {
         defer probe_y.free();
 
         t.act_cache.valid = false;
+        t.prequant.clearAll();
         t.d.check(t.d.api.cuMemsetD8Async(t.scratch.ptr, 0, ab_total_bytes, s.handle), "cuMemsetD8Async(autotune ab)") catch return found[fallback_idx].algo;
         if (w_sf_bytes > 0) {
             t.d.check(t.d.api.cuMemsetD8Async(w_sf_ptr, sf_fill_byte, w_sf_bytes, s.handle), "cuMemsetD8Async(autotune w_sf)") catch return found[fallback_idx].algo;
@@ -1099,6 +1519,69 @@ pub const Thor = struct {
     }
 };
 
+/// Cross-module zero-copy scratch acquisition for fused MXFP8 `out_proj`/`o_proj` epilogues (DSA F1 & GDN F2).
+pub fn tryAcquireOutProjMxfp8(s: Stream, m: usize, k: usize) ?ScratchSlice {
+    if (k != 4096) return null;
+    const t = active_thor.load(.acquire) orelse return null;
+    if (!t.f1_epiq_on or t.out_proj_prepared == 0 or !t.out_proj_all_mx8) return null;
+    return t.tryAcquireScratch(s, m, k, .mx8);
+}
+
+/// Cross-module per-weight zero-copy scratch acquisition for MXFP8 `out_proj` (F2 GDN).
+pub fn tryAcquireWeightMxfp8(s: Stream, m: usize, w: qmmf.Weight) ?ScratchSlice {
+    const t = active_thor.load(.acquire) orelse return null;
+    if ((t.weightActKind(m, w) orelse return null) != .mx8) return null;
+    return t.tryAcquireScratch(s, m, w.k, .mx8);
+}
+
+/// Cross-module check whether prepared weight `w` will consume MXFP8 activation at `m` rows.
+pub fn canConsumeMxfp8Global(m: usize, w: qmmf.Weight) bool {
+    const t = active_thor.load(.acquire) orelse return false;
+    return (t.weightActKind(m, w) orelse return false) == .mx8;
+}
+
+/// Cross-module per-weight zero-copy scratch acquisition matching exact quantized basis (F3 HC `upmix_256` -> `proj`).
+pub fn tryAcquireWeightQuantGlobal(s: Stream, m: usize, w: qmmf.Weight) ?WeightQuantSlice {
+    const t = active_thor.load(.acquire) orelse return null;
+    return t.tryAcquireForWeight(s, m, w);
+}
+
+/// Cross-module sibling-pair scratch acquisition (F3 HC `upmix_256_dual` -> `shared_gate` + `shared_up`).
+pub fn tryAcquireWeightPairQuantGlobal(s: Stream, m: usize, w0: qmmf.Weight, w1: qmmf.Weight) ?WeightQuantSlice {
+    const t = active_thor.load(.acquire) orelse return null;
+    return t.tryAcquireForWeightPair(s, m, w0, w1);
+}
+
+/// Cross-module sibling-pair acquisition that also reserves its scratch bank while an interleaved producer (e.g. Sub-Layer A) runs.
+pub fn reserveWeightPairQuantGlobal(s: Stream, m: usize, w0: qmmf.Weight, w1: qmmf.Weight) ?WeightQuantSlice {
+    const t = active_thor.load(.acquire) orelse return null;
+    const res = t.tryAcquireForWeightPair(s, m, w0, w1) orelse return null;
+    t.prequant.reserveRange(res.slice.scratch_lo, res.slice.scratch_hi);
+    return res;
+}
+
+pub fn clearReservedGlobal() void {
+    const t = active_thor.load(.acquire) orelse return;
+    t.prequant.clearReserved();
+}
+
+/// Cross-module zero-copy scratch acquisition for any fused epilogue (e.g. F3 HC `upmix_256` -> RHT4/MXFP8).
+pub fn tryAcquireScratchGlobal(s: Stream, m: usize, k: usize, kind: ActKind) ?ScratchSlice {
+    const t = active_thor.load(.acquire) orelse return null;
+    return t.tryAcquireScratch(s, m, k, kind);
+}
+
+/// Cross-module publish into active `thor_lane`'s `PrequantPool` for immediate downstream consumer(s).
+pub fn publishPrequantGlobal(s: Stream, x: u64, ldx: usize, m: usize, k: usize, x_q: u64, x_sf: u64, kind: ActKind, uses: u8) void {
+    const t = active_thor.load(.acquire) orelse return;
+    t.publishPrequant(s, x, ldx, m, k, x_q, x_sf, kind, uses);
+}
+
+pub fn clearPrequantGlobal() void {
+    const t = active_thor.load(.acquire) orelse return;
+    t.prequant.clearAll();
+}
+
 /// Every real row's UE8M0 scale (packed [npad/64][k/64][64][2], mxfp8.packScales) inside [scale_lo, scale_hi].
 pub fn exactScales(packed_: []const u8, n: usize, k: usize) bool {
     const kg = k / qmmf.group;
@@ -1194,4 +1677,168 @@ test "TF_THOR_LANE: 1 on, 0 off, unset the default; and the row floor keeps deco
     const ac_fp4: ActCache = .{ .valid = true, .x = 0x1000, .y = 0x2000, .w_codes = 0x3000, .ldx = 2048, .m = 32768, .n = 512, .k = 2048, .x_q = 0x4000, .x_sf = 0x5000, .kind = .nvfp4_plain };
     try std.testing.expect(ac_fp4.matches(0x1000, 0x2800, 0x3800, 2048, 32768, 512, 2048, 0x4000, 0x5000, .nvfp4_plain));
     try std.testing.expect(!ac_fp4.matches(0x1000, 0x2800, 0x3800, 2048, 32768, 512, 2048, 0x4000, 0x5000, .nvfp4_rht4));
+}
+
+test "V13-F1 PrequantSlot handoff supports 1-use epilogue (o_proj/shared_down) and 2-use shared_gate+up reuse" {
+    // 1-use handoff: DSA epilogue_mxf8 -> o_proj (M=32768, K=4096)
+    var pq: PrequantSlot = .{
+        .valid = true,
+        .stream = 0xAA,
+        .x = 0x1000,
+        .ldx = 4096,
+        .m = 32768,
+        .k = 4096,
+        .x_q = 0x4000,
+        .x_sf = 0x5000,
+        .kind = .mx8,
+        .uses_remaining = 1,
+    };
+    // Rejects wrong stream, wrong kind, wrong x/m/k without consuming.
+    try std.testing.expect(!pq.consume(0xBB, 0x1000, 4096, 32768, 4096, 0x4000, 0x5000, .mx8));
+    try std.testing.expect(!pq.consume(0xAA, 0x1000, 4096, 32768, 4096, 0x4000, 0x5000, .nvfp4_rht4));
+    try std.testing.expect(!pq.consume(0xAA, 0x1001, 4096, 32768, 4096, 0x4000, 0x5000, .mx8));
+    try std.testing.expect(pq.valid and pq.uses_remaining == 1);
+    // Exact match consumes and invalidates.
+    try std.testing.expect(pq.consume(0xAA, 0x1000, 4096, 32768, 4096, 0x4000, 0x5000, .mx8));
+    try std.testing.expect(!pq.valid and pq.uses_remaining == 0);
+    try std.testing.expect(!pq.consume(0xAA, 0x1000, 4096, 32768, 4096, 0x4000, 0x5000, .mx8));
+
+    // 2-use handoff: HC upmix -> shared_gate (use 1) + shared_up (use 2)
+    var pq2: PrequantSlot = .{
+        .valid = true,
+        .stream = 0xCC,
+        .x = 0x2000,
+        .ldx = 2048,
+        .m = 32768,
+        .k = 2048,
+        .x_q = 0x6000,
+        .x_sf = 0x7000,
+        .kind = .nvfp4_rht4,
+        .uses_remaining = 2,
+    };
+    try std.testing.expect(pq2.consume(0xCC, 0x2000, 2048, 32768, 2048, 0x6000, 0x7000, .nvfp4_rht4));
+    try std.testing.expect(pq2.valid and pq2.uses_remaining == 1);
+    try std.testing.expect(pq2.consume(0xCC, 0x2000, 2048, 32768, 2048, 0x6000, 0x7000, .nvfp4_rht4));
+    try std.testing.expect(!pq2.valid and pq2.uses_remaining == 0);
+}
+
+test "V13 unified 2-bank PrequantPool: disjoint Sub-Layer A (F1/F2+F3) and S=4096 Shared Strip + Fused SwiGLU" {
+    try std.testing.expect(!f1EpiqWantedFor(null, null));
+    try std.testing.expect(f1EpiqWantedFor("1", null));
+    try std.testing.expect(f1EpiqWantedFor(null, "1"));
+    try std.testing.expect(!f1EpiqWantedFor("0", "1"));
+
+    // Seam 1: F2 GDN MXFP8 (32768x4096 = 136 MiB @ bank 0) + F3 Sub-Layer A U256_DUAL_RHT4 (32768x2048 = 36 MiB @ bank 1)
+    var pool: PrequantPool = .{};
+    const lay_out = Mx8Layout.actOnly(32768, 4096);
+    const off0 = pool.findDisjointOffset(lay_out.total, scratch_bytes).?;
+    try std.testing.expectEqual(@as(usize, 0), off0);
+    const base_scratch: u64 = 0x1_0000_0000;
+    pool.publish(.{
+        .valid = true,
+        .stream = 0x11,
+        .x = 0x5000_0000,
+        .ldx = 4096,
+        .m = 32768,
+        .k = 4096,
+        .x_q = base_scratch + off0 + lay_out.x_q,
+        .x_sf = base_scratch + off0 + lay_out.x_sf,
+        .kind = .mx8,
+        .uses_remaining = 1,
+        .rows_budget = 32768,
+        .scratch_lo = off0,
+        .scratch_hi = off0 + lay_out.total,
+    });
+    const lay_mlp = Nvfp4Layout.actOnly(32768, 2048);
+    const off1 = pool.findDisjointOffset(lay_mlp.total, scratch_bytes).?;
+    try std.testing.expect(off1 >= off0 + lay_out.total);
+    try std.testing.expect(off1 + lay_mlp.total <= scratch_bytes);
+    // Sub-Layer A consumes Bank 0 in 50x640 + 1x768 strips (total 32768 rows):
+    var r0: usize = 0;
+    var strips: usize = 0;
+    while (r0 < 32768) {
+        const rem = 32768 - r0;
+        const m = if (rem < 1280) rem else 640;
+        const hit = pool.consumeSlice(0x11, 0x5000_0000 + r0 * 4096 * 2, 4096, m, 4096, .mx8).?;
+        try std.testing.expectEqual(base_scratch + lay_out.x_q + r0 * 4096, hit.x_q);
+        try std.testing.expectEqual(base_scratch + lay_out.x_sf + r0 * 128, hit.x_sf);
+        r0 += m;
+        strips += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 51), strips);
+    try std.testing.expect(!pool.overlapsAny(0, lay_out.total));
+
+    // Seam 2: Publish Bank 1 (`s.mixed` 32768x2048 RHT4, 2 uses) and consume in S=4096 strips while
+    // `runFusedSharedSwiGLU` concurrently allocates `4096x512` `shared_act` in Bank 0!
+    pool.publish(.{
+        .valid = true,
+        .stream = 0x11,
+        .x = 0x6000_0000,
+        .ldx = 2048,
+        .m = 32768,
+        .k = 2048,
+        .x_q = base_scratch + off1 + lay_mlp.x_q,
+        .x_sf = base_scratch + off1 + lay_mlp.x_sf,
+        .kind = .nvfp4_rht4,
+        .uses_remaining = 2,
+        .rows_budget = 32768 * 2,
+        .scratch_lo = off1,
+        .scratch_hi = off1 + lay_mlp.total,
+    });
+    const lay_act = Nvfp4Layout.actOnly(4096, 512);
+    var sr: usize = 0;
+    while (sr < 32768) : (sr += 4096) {
+        const h0 = pool.consumeSlice(0x11, 0x6000_0000 + sr * 2048 * 2, 2048, 4096, 2048, .nvfp4_rht4).?;
+        const h1 = pool.consumeSlice(0x11, 0x6000_0000 + sr * 2048 * 2, 2048, 4096, 2048, .nvfp4_rht4).?;
+        try std.testing.expectEqual(h0.x_q, h1.x_q);
+        try std.testing.expectEqual(base_scratch + off1 + lay_mlp.x_q + sr * 1024, h0.x_q);
+        try std.testing.expectEqual(base_scratch + off1 + lay_mlp.x_sf + sr * 128, h0.x_sf);
+        const act_off = pool.findDisjointOffset(lay_act.total, scratch_bytes).?;
+        try std.testing.expectEqual(@as(usize, 0), act_off);
+        try std.testing.expect(act_off + lay_act.total <= off1);
+        pool.publish(.{
+            .valid = true,
+            .stream = 0x11,
+            .x = 0x7000_0000,
+            .ldx = 512,
+            .m = 4096,
+            .k = 512,
+            .x_q = base_scratch + act_off + lay_act.x_q,
+            .x_sf = base_scratch + act_off + lay_act.x_sf,
+            .kind = .nvfp4_rht4,
+            .uses_remaining = 1,
+            .rows_budget = 4096,
+            .scratch_lo = act_off,
+            .scratch_hi = act_off + lay_act.total,
+        });
+        const hd = pool.consumeSlice(0x11, 0x7000_0000, 512, 4096, 512, .nvfp4_rht4).?;
+        try std.testing.expectEqual(base_scratch + lay_act.x_q, hd.x_q);
+    }
+    try std.testing.expect(!pool.overlapsAny(0, scratch_bytes));
+
+    // Seam 3: Reserved bank protection (Sub-Layer A when F1/F2 did NOT publish Bank 0):
+    // Bank 0 reserved for `upmix_256_dual` -> interleaved `tl.run(640x4096)` allocates strictly disjoint high offset!
+    const res_off = pool.findDisjointOffset(lay_mlp.total, scratch_bytes).?;
+    try std.testing.expectEqual(@as(usize, 0), res_off);
+    pool.reserveRange(res_off, res_off + lay_mlp.total);
+    const strip_out = Mx8Layout.actOnly(640, 4096);
+    const tmp_off = pool.findDisjointOffset(strip_out.total, scratch_bytes).?;
+    try std.testing.expect(tmp_off >= res_off + lay_mlp.total);
+    try std.testing.expect(tmp_off + strip_out.total <= scratch_bytes);
+    pool.publish(.{
+        .valid = true,
+        .stream = 0x11,
+        .x = 0x6000_0000,
+        .ldx = 2048,
+        .m = 32768,
+        .k = 2048,
+        .x_q = base_scratch + res_off + lay_mlp.x_q,
+        .x_sf = base_scratch + res_off + lay_mlp.x_sf,
+        .kind = .nvfp4_rht4,
+        .uses_remaining = 2,
+        .rows_budget = 65536,
+        .scratch_lo = res_off,
+        .scratch_hi = res_off + lay_mlp.total,
+    });
+    try std.testing.expectEqual(@as(usize, 0), pool.reserved_hi);
 }

@@ -279,7 +279,7 @@ pub fn flushLateRun(o: anytype, seq: *prompt.Seq, d: *Draft) !void {
         defer li += 1;
         const lk = d.keep.layers[layer];
         if (d.recover_ssm) if (o.e.batch_k.gdn_recover) |rec| {
-            try rec.flush(st, lk.log, lk.log_ctl, seq.state[li].ptr);
+            try rec.flushFmt(st, lk.log, lk.log_ctl, seq.state[li].ptr, seq.gdn_state_fmt);
             continue;
         };
         var a: cuda.Args = .{};

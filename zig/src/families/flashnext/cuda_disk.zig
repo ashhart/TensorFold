@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const api = @import("engine_api");
 const lanes = @import("lanes");
 const snap = @import("cuda_snap.zig");
+const sizes = @import("cuda_seq_bytes.zig");
 const kv4 = @import("cuda_kv_nvfp4.zig");
 const rows = api.prompt_cache.rows;
 const sh = snap.shape;
@@ -19,8 +20,12 @@ pub fn partsOf(at: u32, head: bool, out: *std.ArrayList(rows.image.Part), a: All
 
 /// DeltaNet tails and states, each attention piece by layer, the tail, the head's.
 fn body(at: u32, head: bool, nvfp4: bool, out: *std.ArrayList(rows.image.Part), a: Allocator) !void {
+    return bodyFmt(at, head, nvfp4, .f32, out, a);
+}
+
+fn bodyFmt(at: u32, head: bool, nvfp4: bool, fmt: sizes.GdnStateFmt, out: *std.ArrayList(rows.image.Part), a: Allocator) !void {
     try out.append(a, .{ .bytes = sh.linear * sh.conv });
-    try out.append(a, .{ .bytes = sh.linear * sh.state });
+    try out.append(a, .{ .bytes = sh.linear * sizes.stateBytesFmt(.full, fmt) });
     try attention(at, sh.attn, nvfp4, out, a);
     try out.append(a, .{ .bytes = sh.tail });
     if (head) try attention(at, 1, nvfp4, out, a);
@@ -75,7 +80,7 @@ pub fn View(comptime F: type) type {
         }
 
         pub fn parts(c: *const Target, at: u32, out: *std.ArrayList(rows.image.Part), a: Allocator) !void {
-            try body(at, c.head != null, c.engine.kv_nvfp4, out, a);
+            try bodyFmt(at, c.head != null, c.engine.kv_nvfp4, c.engine.gdn_state_fmt, out, a);
         }
 
         pub fn save(c: *Target, s: *lanes.Stream, at: u32) !*State {
@@ -90,15 +95,16 @@ pub fn View(comptime F: type) type {
         pub fn blank(c: *Target, at: u32) !*State {
             const head = c.head != null;
             const nv4 = c.engine.kv_nvfp4;
+            const sfmt = c.engine.gdn_state_fmt;
             const st = try c.gpa.create(snap.Snap);
             errdefer c.gpa.destroy(st);
-            st.* = .{ .buf = try cuda.DeviceBuffer.alloc(c.engine.driver, snap.bytesMode(at, head, .full, nv4)), .at = at, .history = .{ 0, 0 }, .head = head, .kv_nvfp4 = nv4 };
+            st.* = .{ .buf = try cuda.DeviceBuffer.alloc(c.engine.driver, snap.bytesModeFmt(at, head, .full, nv4, sfmt)), .at = at, .history = .{ 0, 0 }, .head = head, .kv_nvfp4 = nv4, .gdn_state_fmt = sfmt };
             return st;
         }
 
         /// A state from a stream that did not draft lacks the head's rows this server's parts name: it stays off disk.
         pub fn whole(c: *const Target, st: *const State) bool {
-            return st.head == (c.head != null) and st.rank_id == 0 and st.heads.eql(.full) and st.kv_nvfp4 == c.engine.kv_nvfp4;
+            return st.head == (c.head != null) and st.rank_id == 0 and st.heads.eql(.full) and st.kv_nvfp4 == c.engine.kv_nvfp4 and st.gdn_state_fmt == c.engine.gdn_state_fmt;
         }
 
         /// What else the states depend on: whether the MTP head's rows are part of them.
@@ -128,8 +134,8 @@ pub fn policyOf(c: anytype) [13]u64 {
         // TF_FLASHNEXT_CHUNK_SOLO and _CHUNK as resolved: a pass's rows alone, and beside a decoding stream
         e.chunk,
         e.busy_chunk,
-        // TF_FLASHNEXT_GDN_FUSED, TF_FLASHNEXT_GDN_CHAIN_TPR in bit 1, and TF_THOR_KV_NVFP4 in bit 2 (unset keeps key)
-        @intFromBool(f.gdn_fused) | @as(u64, @intFromBool(f.gdn_chain_tpr)) << 1 | @as(u64, @intFromBool(e.kv_nvfp4)) << 2,
+        // TF_FLASHNEXT_GDN_FUSED, TF_FLASHNEXT_GDN_CHAIN_TPR in bit 1, TF_THOR_KV_NVFP4 in bit 2, GDN state fmt in bits 3..4
+        @intFromBool(f.gdn_fused) | @as(u64, @intFromBool(f.gdn_chain_tpr)) << 1 | @as(u64, @intFromBool(e.kv_nvfp4)) << 2 | @as(u64, @intFromEnum(e.gdn_state_fmt)) << 3,
         // TF_FLASHNEXT_HC_FUSE, and TF_FLASHNEXT_READOUT_FUSED in bit 1
         @intFromBool(f.hc_fuse) | @as(u64, @intFromBool(f.readout_fused)) << 1,
         @intFromBool(f.in_pass),
@@ -226,4 +232,13 @@ test "NVFP4 KV disk image matches cuda_snap.orderMode byte-for-byte with and wit
         try std.testing.expectEqual(parts.items.len, i);
         try std.testing.expectEqual(@as(u64, want), moved);
     };
+    // V13-F4 FP16 GDN state disk image matches cuda_snap.orderModeFmt byte-for-byte.
+    for ([_]bool{ false, true }) |head| {
+        var parts: std.ArrayList(rows.image.Part) = .empty;
+        defer parts.deinit(a);
+        try parts.append(a, .{ .bytes = words });
+        try bodyFmt(256, head, true, .f16, &parts, a);
+        try std.testing.expect(rows.image.valid(parts.items, 256, rows.block_tokens));
+        try std.testing.expectEqual(words + snap.bytesModeFmt(256, head, .full, true, .f16), rows.image.imageBytes(parts.items));
+    }
 }
