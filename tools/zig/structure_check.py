@@ -20,6 +20,7 @@ ALLOWED_FAMILY_EDGES = {
     ("families/gemma4", "families/qwen_shared"): "Gemma reuses the EXLR8 reader with its own placement policy.",
     ("families/qwen27", "families/qwen_shared"): "Qwen27 Metal shares EXLR8 placement with its CUDA adapter.",
     ("families/qwen3_5", "families/qwen_shared"): "Qwen27 CUDA shares EXLR8 placement with its Metal adapter.",
+    ("families/qwen3_asr", "families/qwen_shared"): "Qwen3-ASR EXLR8 reuses its problem text and hash check.",
     ("families/qwen3", "families/llama"): "Qwen3's Metal prompt path runs llama's dense Metal forward.",
     ("families/qwen27", "families/dflash"): "qwen27 wires its z-lab DFlash2 drafter through the shared runtime.",
     ("families/flint", "families/dflash"): "flint's Ornith drafter runs the shared DFlash2 runtime.",

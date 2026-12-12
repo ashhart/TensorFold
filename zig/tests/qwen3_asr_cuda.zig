@@ -208,6 +208,15 @@ pub fn main(init: std.process.Init) !u8 {
     std.debug.print("TEXT {s}\n", .{reply});
     const one_row_ok = !check_one_row or (tally.rows > 0 and tally.differ == 0);
     if (check_one_row) std.debug.print("ONE-ROW {d} rows compared, 1-row algorithm against the batch one: {d} differ: {s}\n", .{ tally.rows, tally.differ, if (one_row_ok) "PASS" else "FAIL" });
+    // the greedy ids, end token included, as json.dumps writes them: the hash served replies call token_sha256
+    var listed: std.ArrayList(u8) = .empty;
+    defer listed.deinit(gpa);
+    try listed.append(gpa, '[');
+    for (out.items, 0..) |t, n| try listed.print(gpa, "{s}{d}", .{ if (n == 0) "" else ", ", t });
+    try listed.append(gpa, ']');
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(listed.items, &digest, .{});
+    std.debug.print("TOKENS {d} token_sha256 {s}\n", .{ out.items.len, std.fmt.bytesToHex(digest, .lower) });
     if (cmp) |*c| {
         const want = try c.case.ids(gpa, "greedy_ids");
         defer gpa.free(want);
