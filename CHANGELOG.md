@@ -16,16 +16,6 @@ lanes: pin same-turn pre-reply KV anchor when history_len is zero (#7684). Thank
 
 lanes: extend --loop-guard detection to the answer phase after thinking ends (#7682). Thanks to @lotar.
 
-- cuda experts: read MXFP4 prompt entry weights through shared memory (#7658). Thanks to @Bizuayeu.
-
-qwen4: skip out-of-window DFlash2 prefill taps and trailing-jump tap_ring writes (#7737). Thanks to @jayleaton.
-
-gemma4: opt-in shared-prefix prefill reuse across concurrent streams (`TF_GEMMA4_SHARED_PREFILL=1`, off by default) reducing shared-prefix wall time while preserving exact outputs
-
-lanes: pin same-turn pre-reply KV anchor when history_len is zero (#7684). Thanks to @lotar.
-
-lanes: extend --loop-guard detection to the answer phase after thinking ends (#7682). Thanks to @lotar.
-
 - qwen4: optimize PLE embedding window lookup with per-batch row selection (#7750).
 
 qwen4: skip out-of-window DFlash2 prefill taps and trailing-jump tap_ring writes (#7737). Thanks to @jayleaton.
