@@ -14,9 +14,9 @@ const Env = struct {
     }
 };
 
-test "environment: Inkling 2 Mini Metal EXL3 registers 23 metal-scoped rules with strict refusals" {
+test "environment: Inkling 2 Mini Metal EXL3 registers 24 metal-scoped rules with strict refusals" {
     const rules = ink_rules.rules(e.Rule);
-    try t.expectEqual(@as(usize, 23), rules.len);
+    try t.expectEqual(@as(usize, 24), rules.len);
     for (rules) |r| {
         try t.expectEqual(e.Scope.metal, r.scope);
         try t.expectEqual(@as(?u64, null), try e.parse(r.name, null));
@@ -42,6 +42,7 @@ test "environment: Inkling 2 Mini Metal EXL3 registers 23 metal-scoped rules wit
 test "environment: Inkling 2 Mini flag switches accept 0 or 1 and reject invalid values" {
     inline for (.{
         "TF_EXL3_DISP",
+        "TF_INK2_PGMD",
         "TF_INK_AUTO_DRAFTER",
         "TF_INK_DF2_CHANCES",
         "TF_INK_DF2_CONF_LOG",

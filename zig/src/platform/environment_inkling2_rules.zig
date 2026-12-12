@@ -7,6 +7,7 @@ fn Rules(comptime Rule: type) type {
     return struct {
         const all = [_]Rule{
             .{ .name = "TF_EXL3_DISP", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 logs EXL3 dispatch and barrier totals; default 0)" },
+            .{ .name = "TF_INK2_PGMD", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 enables opt-in Provenance-Gated Majority Decoding on Inkling 2 Mini Metal; default 0)" },
             .{ .name = "TF_INK_AUTO_DRAFTER", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 auto-loads a bundled Inkling 2 Mini drafter/ or dflash2/ DFlash2 sidecar when --drafter is omitted; default 1)" },
             .{ .name = "TF_INK_DF2_CHANCES", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 records DFlash2 draft token probabilities; default 0)" },
             .{ .name = "TF_INK_DF2_CONF_LOG", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 logs DFlash2 confidence; default 0)" },
