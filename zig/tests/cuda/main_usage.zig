@@ -7,6 +7,7 @@ pub const usage =
     \\  qwen4-exl3-contract       Verify the FP16 projection, FP32 expert combine and their CUDA launch records
     \\  qwen4-exl3-logits MODEL DIR   Capture CUDA logits on fixed reference prefixes for the EXL3 fidelity comparison
     \\  inkling2-serving MODEL IDS_FILE  Mini CUDA host-reference, resume, admission and copy-rollback serving equivalence
+    \\  inkling2-dflash2-absorb DRAFTER  Mini DFlash2 absorb: one call a round == one call a stream, K/V bytes and planted control
     \\  qwen-draft-frames MODEL DRAFTER IDS OUT  native 27B DFlash frames: raw bytes equal across partitions, controls red
     \\  qwen-loop-mtp             Loop greedy parity (TF_LOOP9B_DIR, optional TF_LOOP9B_MTP)
     \\  experts-rows              experts_rows.cu's windows and chunks against the decode kernel's one-row launches

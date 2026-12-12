@@ -90,7 +90,7 @@ pub fn streamBytes() u64 {
     return streamBytesFor(cfg.layers_n);
 }
 
-const Scratch = struct {
+pub const Scratch = struct {
     ids: cuda.DeviceBuffer,
     resid: cuda.DeviceBuffer,
     x: cuda.DeviceBuffer,
@@ -120,7 +120,7 @@ const Scratch = struct {
     cv: cuda.DeviceBuffer,
     gx: cuda.DeviceBuffer,
 
-    fn init(d: *const cuda.Driver, block: usize) !Scratch {
+    pub fn init(d: *const cuda.Driver, block: usize) !Scratch {
         @setEvalBranchQuota(10_000);
         const sizes = scratchSizesFor(block);
         var s: Scratch = undefined;
@@ -133,7 +133,7 @@ const Scratch = struct {
         return s;
     }
 
-    fn deinit(s: *Scratch) void {
+    pub fn deinit(s: *Scratch) void {
         inline for (@typeInfo(Scratch).@"struct".field_names) |name| @field(s, name).free();
         s.* = undefined;
     }
