@@ -24,47 +24,17 @@ pub const Reason = enum {
 };
 
 pub const Mode = enum { pipe, drain, verify, exit };
-pub const loop_max_period: usize = 8;
-pub const loop_min_run: usize = 256;
-pub const loop_warm_in: usize = 64;
-
-/// Return the shortest exact cycle at the end of a combined token prefix.
-fn cycleAt(head: []const u32, tail: []const u32, n: usize) ?u32 {
-    if (n < loop_min_run + 1) return null;
-    for (1..loop_max_period + 1) |period| {
-        if (n < loop_min_run + period) break;
-        if (n - loop_min_run - period < loop_warm_in) break;
-        var matches = true;
-        for (1..loop_min_run + 1) |k| {
-            const right = n - k;
-            const left = right - period;
-            const right_token = if (right < head.len) head[right] else tail[right - head.len];
-            const left_token = if (left < head.len) head[left] else tail[left - head.len];
-            if (right_token != left_token) {
-                matches = false;
-                break;
-            }
-        }
-        if (matches) return @intCast(period);
-    }
-    return null;
-}
-
-/// Return the first token index in a candidate batch that would fire the guard.
+pub const loop_max_period = long_loop.loop_max_period;
+pub const loop_min_run = long_loop.loop_min_run;
+pub const loop_warm_in = long_loop.loop_warm_in;
+pub const answer_short_min_run = long_loop.answer_short_min_run;
+pub const answer_warm_in = long_loop.answer_warm_in;
+pub const answer_long_min_repeat = long_loop.answer_long_min_repeat;
 pub fn loopCut(s: *const Stream, tokens: []const u32) ?usize {
-    if (!s.loop_guard or !s.think_open or s.think_end < 0 or s.loop_period != null) return null;
-    for (tokens, 0..) |token, i| {
-        if (@as(i64, token) == s.think_end) return null;
-        const n = s.emitted().len + i + 1;
-        if (cycleAt(s.emitted(), tokens, n) != null or s.long_loop.cycleAt(s.emitted(), tokens, n) != null) return i;
-    }
-    return null;
+    return long_loop.loopCut(s, tokens);
 }
-
-/// Return the detected period at the end of committed tokens, or null.
-pub fn detectLoop(emitted: []const u32) ?u32 {
-    return cycleAt(emitted, &.{}, emitted.len);
-}
+pub const detectLoop = long_loop.detectLoop;
+pub const detectAnswerLoop = long_loop.detectAnswerLoop;
 
 /// A stop-string check over the emitted tokens (the server's StopPolicy decodes their tail).
 pub const StopCheck = struct {
@@ -184,7 +154,9 @@ pub const Stream = struct {
     loop_guard: bool,
     loop_stop: bool = false,
     loop_period: ?u32 = null,
+    answer_loop_period: ?u32 = null,
     long_loop: long_loop.Index = .{}, // the reasoning's runs, for passages repeated verbatim (long_loop.zig)
+    answer_long_loop: long_loop.Index = .{}, // answer-phase runs after think_end (never trips on think->answer copy)
     chunks: []const u32,
     message_starts: []const u32,
     history_len: u32,
@@ -328,6 +300,7 @@ pub const Stream = struct {
         s.prefill_widths.deinit(gpa);
         s.force.deinit(gpa);
         s.long_loop.deinit(gpa);
+        s.answer_long_loop.deinit(gpa);
         s.dropRoundState(gpa);
     }
 
@@ -382,6 +355,13 @@ pub const Stream = struct {
         const e = s.emitted();
         const period = s.long_loop.cycleAt(e, &.{}, e.len);
         s.long_loop.addAssumeCapacity(e);
+        return period;
+    }
+
+    /// A long cycle ending at the last committed answer-phase token (indexed strictly within the answer slice).
+    fn answerLongCycle(s: *Stream, answer_emitted: []const u32) ?u32 {
+        const period = s.answer_long_loop.cycleAtMin(answer_emitted, &.{}, answer_emitted.len, long_loop.answer_long_min_repeat);
+        s.answer_long_loop.addAssumeCapacity(answer_emitted);
         return period;
     }
 
@@ -480,15 +460,7 @@ pub const Stream = struct {
         if (s.finished or tokens.len == 0) return 0;
         try s.context.ensureUnusedCapacity(gpa, tokens.len);
         if (rows.len > 0) try s.rows.ensureUnusedCapacity(gpa, rows.len);
-        if (s.loop_guard and s.think_open) try s.force.ensureTotalCapacity(gpa, s.think_close.len);
-        if (s.loop_guard and s.think_open and s.think_end >= 0 and s.loop_period == null) {
-            var end: usize = 0;
-            for (tokens) |t| {
-                if (@as(i64, t) == s.think_end) break;
-                end += 1;
-            }
-            try s.long_loop.reserve(gpa, s.emitted().len + end);
-        }
+        try long_loop.reserveBatch(s, gpa, tokens);
         var landed: usize = 0;
         for (tokens, 0..) |t, i| {
             if (s.finished) break;
@@ -506,7 +478,10 @@ pub const Stream = struct {
             landed += 1;
             if (@as(i64, t) == s.think_end) {
                 s.think_open = false;
-                if (s.answer_from == null) s.answer_from = s.emitted().len;
+                if (s.answer_from == null) {
+                    s.answer_from = s.emitted().len;
+                    s.answer_long_loop.reset();
+                }
             }
             if (s.grammar) |g| {
                 if (g.finished() and !s.isEos(t)) { // the grammar's stop token ends the reply (eos ignored or not)
@@ -515,12 +490,19 @@ pub const Stream = struct {
                     break;
                 }
             }
-            const guarded = s.loop_guard and s.think_open and s.think_end >= 0 and s.loop_period == null;
-            const fire = if (guarded) detectLoop(s.emitted()) orelse s.longCycle() else null;
+            const think_guarded = s.loop_guard and s.think_open and s.think_end >= 0 and s.loop_period == null;
+            const think_fire = if (think_guarded) detectLoop(s.emitted()) orelse s.longCycle() else null;
+            const ans_guarded = s.loop_guard and !s.think_open and s.force.items.len == 0 and s.answer_loop_period == null and @as(i64, t) != s.think_end;
+            const ans_fire = if (ans_guarded) blk: {
+                const ans_start = s.answer_from orelse 0;
+                if (s.emitted().len <= ans_start) break :blk null;
+                const ans = s.emitted()[ans_start..];
+                break :blk detectAnswerLoop(ans) orelse s.answerLongCycle(ans);
+            } else null;
             if (s.isEos(t) or s.stopped()) {
                 s.finished = true;
                 s.reason = .stop;
-            } else if (fire) |period| {
+            } else if (think_fire) |period| {
                 s.loop_period = period;
                 if (s.budgetLeft() <= 0) {
                     s.finished = true;
@@ -533,6 +515,12 @@ pub const Stream = struct {
                     s.force.clearRetainingCapacity();
                     s.force.appendSliceAssumeCapacity(s.think_close);
                 }
+                break;
+            } else if (ans_fire) |period| {
+                s.answer_loop_period = period;
+                if (s.loop_period == null) s.loop_period = period;
+                s.finished = true;
+                s.reason = if (s.budgetLeft() <= 0) .length else .stop;
                 break;
             } else if (s.budgetLeft() <= 0) {
                 s.finished = true;
