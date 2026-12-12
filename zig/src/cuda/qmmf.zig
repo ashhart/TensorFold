@@ -217,6 +217,7 @@ pub const Lane = struct {
     bf16_narrow48_wk4: ?Function = null, // BF16 N<=48 SK=4 fused narrow tail GEMM (sm_80+)
     bf16_narrow48_wk2: ?Function = null, // BF16 N<=48 SK=2 fused narrow tail GEMM (sm_80+)
     bf16_prompt_k64: ?Function = null, // BF16 64x128 BK=64 fused prompt tile GEMM (sm_80+)
+    skinny: ?@import("qmmf_skinny.zig").Set = null, // TF_QMMF_SKINNY_NA128 / TF_FLASHNEXT_SHARED_FUSE
     clusters: bool, // sm_90 on: slices meet in a cluster's shared memory
     pdl: bool = false, // decode launches dependent (qmmf_kernel waits after its weight loads); weights fixed after load
 
@@ -282,6 +283,9 @@ pub const Lane = struct {
         }
         try @import("qmmf_half.zig").apply(&l, d);
         try @import("qmmf_wide.zig").apply(&l, d);
+        if (capability_major >= 8 and @import("qmmf_skinny.zig").on()) {
+            l.skinny = try @import("qmmf_skinny.zig").Set.load(d, capability_major, l.pdl);
+        }
         return l;
     }
 
@@ -289,6 +293,7 @@ pub const Lane = struct {
     pub const loadPrompt = @import("qmmf_prompt.zig").loadPrompt;
 
     pub fn unload(l: *Lane) void {
+        if (l.skinny) |*sk| sk.unload();
         l.mod.unload();
     }
 
@@ -316,6 +321,11 @@ pub const Lane = struct {
 
     /// matmul() writing y as `out` says: bf16, or fp32.
     pub fn matmulOut(l: Lane, s: Stream, x: u64, ldx: usize, m: usize, w: Weight, y: u64, out: Out, part: u64) !void {
+        if (l.skinny) |sk_const| if (sk_const.enable_na128 and @import("qmmf_skinny.zig").eligible(m, w, ldx) and x % 16 == 0) {
+            var sk = sk_const;
+            sk.pdl = l.pdl;
+            return sk.matmul(s, x, ldx, m, w, y, out, part);
+        };
         const p = planFor(m, w, l.clusters);
         if (p.reduce and part == 0) return error.MissingLanePart;
         try l.tile(s, x, ldx, m, w, y, out, part, p);
