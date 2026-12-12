@@ -65,3 +65,36 @@ pub const Suite = struct {
         a.destroy(s);
     }
 };
+
+const SaveBackend = struct {
+    pub const name = "cuda";
+    pub const Rig = @import("contract_rig.zig").Rig;
+    pub const served: []const core.contract.spec.Shape = &.{
+        .{ .rows = 1, .n = 16, .k = 48 },
+        .{ .rows = 4, .n = 16, .k = 48 },
+        .{ .rows = 16, .n = 16, .k = 48 },
+    };
+    function: cuda.Function,
+    args: cuda.Args = .{},
+    pub fn bind(b: *SaveBackend, r: *Rig, f: common.Fixture, control: common.Control) !void {
+        const gdn = family.cuda_gdn;
+        const z = try gdn.sizes(f.p);
+        const n = try gdn.extent(f.p, z.conv_state);
+        const d: core.weight_only.Range = .{ .address = @intCast(try r.output(n)), .len = n };
+        const x: core.weight_only.Range = .{ .address = @intCast(try r.input(f.inputs[0])), .len = z.projection };
+        const c: core.weight_only.Range = .{ .address = @intCast(try r.input(f.inputs[1])), .len = z.conv_state };
+        const plan = gdn.savePlan(f.p, z, d, x, c) orelse return error.Qwen4SavePlan;
+        b.args = .{};
+        b.args.add(@as(u64, @intCast(d.address)));
+        b.args.add(@as(u64, @intCast(x.address)));
+        b.args.add(@as(u64, @intCast(c.address)));
+        b.args.add(plan.stride);
+        b.args.add(plan.input_stride);
+        b.args.add(plan.width - @as(u32, @intFromBool(control == .tail)));
+    }
+    pub fn launch(b: *SaveBackend, r: *Rig, f: common.Fixture, _: u32) !void {
+        try cuda.launch.launch(b.function, .{ .grid = .{ .x = @intCast(f.p.rows) }, .block = .{ .x = 1024 } }, r.s, &b.args);
+        try r.s.synchronize();
+    }
+};
+pub const SaveCase = common.Case(core.contract, SaveBackend);
