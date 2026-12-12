@@ -56,6 +56,7 @@
     "TF_INKLING2_METAL_DIR",
     "TF_INKLING2_METAL_SERIAL",
     "TF_INKLING2_PREFILL_CHUNKS",
+    "TF_INKLING2_PROMPT_ROWS",
     "TF_INKLING2_REAL",
     "TF_INKLING2_RELBIAS",
     "TF_INKLING2_TINY",
@@ -2933,6 +2934,12 @@
       "name": "TF_INKLING2_METAL_DIR",
       "kind": "lenient",
       "reason": "Metal checkpoint/test fixture directory; it locates model data rather than forcing kernel arithmetic",
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INKLING2_PROMPT_ROWS",
+      "reason": "caps CUDA Inkling-2-Mini prefill pass rows for 32 GB VRAM budgets without selecting an alternate kernel path",
+      "kind": "environment",
       "family": "inkling2"
     },
     {
