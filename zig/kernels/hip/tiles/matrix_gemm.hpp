@@ -48,13 +48,16 @@ __device__ __forceinline__ void wmma_decode_chunk(const uint32_t (&w)[Dec::kWord
 #endif
 
 // Dec reads the words and group terms, Act the rows of x, T (a matrix-core Dot) multiplies and Epi stores.
-// SKEW stages x and the codes in unpadded rows (less LDS, so three blocks a WGP on RDNA3.5); the sums are the same.
-template <class Dec, class Act, class T, class Epi, bool SKEW = false, bool PAIR_ROWS = false>
+// SKEW cuts LDS for three RDNA3.5 blocks/WGP; PAIR_ROWS visits paired row bands; SLIM splits each 32x64 tile over two waves without splitting K sums.
+template <class Dec, class Act, class T, class Epi, bool SKEW = false, bool PAIR_ROWS = false, bool SLIM = false>
 __device__ __forceinline__ void wmma_gemm_tile(typename Dec::Args& a) {
 #if TF_DEVICE_WMMA_GFX11
     if (!Dec::take_item(a, blockIdx.z)) return;
     int bx, by;
-    if constexpr (PAIR_ROWS) {
+    if constexpr (SLIM) {
+        bx = blockIdx.x;
+        by = blockIdx.y;
+    } else if constexpr (PAIR_ROWS) {
         // Visit the two row tiles sharing a weight panel together. A final odd row keeps its own columns.
         const int row = blockIdx.y & ~1;
         const int pos = (blockIdx.y & 1) * gridDim.x + blockIdx.x;
@@ -105,9 +108,10 @@ __device__ __forceinline__ void wmma_gemm_tile(typename Dec::Args& a) {
     const bool live1 = wm * 32 + 16 < rows_left;
 
     // Single-group K=64 fast path (group == 64): one 64-code group per iteration, register-prefetched, LDS-only sync.
-    if (a.group == 64) {
+    if (SLIM || a.group == 64) {
+        constexpr int kNT = SLIM ? 2 : 4;
         const bool is_w = (tid >= 128);
-        const bool wlive = wn * 64 < a.n - n0;
+        const bool wlive = wn * (16 * kNT) < a.n - n0;
         const int row_s = m0 + line < a.m ? m0 + line : 0;
         const int col_s = n0 + line < a.n ? n0 + line : a.n - 1;
         const u32x4* xsrc = reinterpret_cast<const u32x4*>(Act::row(a, row_s));
@@ -129,7 +133,11 @@ __device__ __forceinline__ void wmma_gemm_tile(typename Dec::Args& a) {
             } wc;
         } pf;
 
+        // Only the original eight waves stage the tile. All waves meet both barriers and compute.
         auto fetch64 = [&](int g) {
+            if constexpr (SLIM) {
+                if (tid >= 256) return;
+            }
             if (!is_w) {
 #pragma unroll
                 for (int v = 0; v < 8; ++v) pf.x[v] = xsrc[g * 8 + v];
@@ -165,6 +173,9 @@ __device__ __forceinline__ void wmma_gemm_tile(typename Dec::Args& a) {
         };
 
         auto stash64 = [&]() {
+            if constexpr (SLIM) {
+                if (tid >= 256) return;
+            }
             if (!is_w) {
                 u32x4* xdst = reinterpret_cast<u32x4*>(sh.k64.xs + line * kLdw64);
                 float run = 0.f;
@@ -233,11 +244,11 @@ __device__ __forceinline__ void wmma_gemm_tile(typename Dec::Args& a) {
         };
 
         const f32x8 zero = {0, 0, 0, 0, 0, 0, 0, 0};
-        f32x8 acc[2][4];
+        f32x8 acc[2][kNT];
 #pragma unroll
         for (int mt = 0; mt < 2; ++mt)
 #pragma unroll
-            for (int nt = 0; nt < 4; ++nt) acc[mt][nt] = zero;
+            for (int nt = 0; nt < kNT; ++nt) acc[mt][nt] = zero;
 
         fetch64(0);
         for (int g = 0; g < groups; ++g) {
@@ -245,30 +256,30 @@ __device__ __forceinline__ void wmma_gemm_tile(typename Dec::Args& a) {
             wmma_lds_sync();
             if (g + 1 < groups) fetch64(g + 1);
             if (live0 && wlive) {
-                f32x8 d[2][4];
+                f32x8 d[2][kNT];
 #pragma unroll
                 for (int mt = 0; mt < 2; ++mt)
 #pragma unroll
-                    for (int nt = 0; nt < 4; ++nt) d[mt][nt] = zero;
+                    for (int nt = 0; nt < kNT; ++nt) d[mt][nt] = zero;
 #pragma unroll
                 for (int t = 0; t < 4; ++t) {
-                    bf16x16 bf[4];
+                    bf16x16 bf[kNT];
 #pragma unroll
-                    for (int nt = 0; nt < 4; ++nt) {
-                        bf[nt] = frag16(sh.k64.ws + (wn * 64 + nt * 16 + rl) * kLdw64 + t * 8);
+                    for (int nt = 0; nt < kNT; ++nt) {
+                        bf[nt] = frag16(sh.k64.ws + (wn * (16 * kNT) + nt * 16 + rl) * kLdw64 + t * 8);
                     }
                     const bf16x16 a0 = frag16(sh.k64.xs + (wm * 32 + rl) * kLdw64 + t * 8);
                     const bf16x16 a1 = frag16(sh.k64.xs + (wm * 32 + 16 + rl) * kLdw64 + t * 8);
 #pragma unroll
-                    for (int nt = 0; nt < 4; ++nt) d[0][nt] = T::mma(a0, bf[nt], d[0][nt]);
+                    for (int nt = 0; nt < kNT; ++nt) d[0][nt] = T::mma(a0, bf[nt], d[0][nt]);
 #pragma unroll
-                    for (int nt = 0; nt < 4; ++nt) d[1][nt] = T::mma(a1, bf[nt], d[1][nt]);
+                    for (int nt = 0; nt < kNT; ++nt) d[1][nt] = T::mma(a1, bf[nt], d[1][nt]);
                 }
-                float sc[4], bi[4];
+                float sc[kNT], bi[kNT];
 #pragma unroll
-                for (int nt = 0; nt < 4; ++nt) {
-                    sc[nt] = sh.k64.sc[wn * 64 + nt * 16 + rl];
-                    bi[nt] = sh.k64.bi[wn * 64 + nt * 16 + rl];
+                for (int nt = 0; nt < kNT; ++nt) {
+                    sc[nt] = sh.k64.sc[wn * (16 * kNT) + nt * 16 + rl];
+                    bi[nt] = sh.k64.bi[wn * (16 * kNT) + nt * 16 + rl];
                 }
                 float sx[2][8];
 #pragma unroll
@@ -278,13 +289,13 @@ __device__ __forceinline__ void wmma_gemm_tile(typename Dec::Args& a) {
 #pragma unroll
                 for (int mt = 0; mt < 2; ++mt)
 #pragma unroll
-                    for (int nt = 0; nt < 4; ++nt)
+                    for (int nt = 0; nt < kNT; ++nt)
 #pragma unroll
                         for (int i = 0; i < 8; ++i) acc[mt][nt][i] = Dec::fold_scale(acc[mt][nt][i], d[mt][nt][i], sc[nt]);
 #pragma unroll
                 for (int mt = 0; mt < 2; ++mt)
 #pragma unroll
-                    for (int nt = 0; nt < 4; ++nt)
+                    for (int nt = 0; nt < kNT; ++nt)
 #pragma unroll
                         for (int i = 0; i < 8; ++i) acc[mt][nt][i] = Dec::fold_bias(acc[mt][nt][i], sx[mt][i], bi[nt]);
             }
@@ -323,8 +334,8 @@ __device__ __forceinline__ void wmma_gemm_tile(typename Dec::Args& a) {
                 const int row = m0 + wm * 32 + mt * 16 + 2 * i + rh;
                 if (row >= a.m) continue;
 #pragma unroll
-                for (int nt = 0; nt < 4; ++nt) {
-                    const int col = n0 + wn * 64 + nt * 16 + rl;
+                for (int nt = 0; nt < kNT; ++nt) {
+                    const int col = n0 + wn * (16 * kNT) + nt * 16 + rl;
                     if (col < a.n) Epi::store(a, row, col, acc[mt][nt][i]);
                 }
             }
