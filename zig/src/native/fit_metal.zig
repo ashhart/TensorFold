@@ -25,6 +25,12 @@ pub fn measure(a: std.mem.Allocator, io: std.Io) !fit_contract.Measured {
     return .{ .backend = "metal", .architecture = "apple", .domains = domains, .measured_at_ns = std.math.cast(u64, now) orelse 0 };
 }
 
+pub const family = @import("fit_qwen4.zig").family;
+
+test {
+    _ = @import("fit_qwen4.zig");
+}
+
 const GiB = fit_domains.GiB;
 
 test "auto fit: A05 the Metal adapter's room is the working set less held bytes and the 2 GiB margin, never the CUDA reserve" {

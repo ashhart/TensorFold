@@ -238,6 +238,7 @@ pub fn main(init: std.process.Init) !u8 {
     const up = startup.both(io, loadText, .{ gpa, io, dir, args.chat_template, text_arena.allocator(), &text_problem }, openEngine, .{ a, gpa, io, dir, model_type, &args, draft.automatic, &problem }) catch |e| {
         if (text_problem.len > 0) return fail(text_problem);
         if (problem.len > 0) return fail(problem); // an engine that failed after saying why
+        if (args.auto_fit and e == error.OutOfMemory) return fail("--auto-fit: startup ran out of memory after planning; reduce context/cache or stop competing loads");
         return e;
     } orelse return fail(problem);
     defer up.text.deinit();

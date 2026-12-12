@@ -27,9 +27,11 @@ pub fn domain(p: budget.Pool, held: u64, rank: u32) fit_domains.Domain {
     };
 }
 
-/// A card's free bytes need a CUDA context, which `fit` does not open; the plan stays unmeasured rather than guessed.
-pub fn measure(_: std.mem.Allocator, _: std.Io) !fit_contract.Measured {
-    return .{ .backend = "cuda", .blocked = .{ .reason = .measurement_unavailable, .detail = "CUDA counts device memory when an engine opens its context; fit opens none" } };
+/// Admission's current pool, from a temporary context view with no model or device-buffer allocation.
+pub const measure = @import("fit_cuda_probe.zig").measure;
+
+test {
+    _ = @import("fit_cuda_probe.zig");
 }
 
 const GiB = fit_domains.GiB;
@@ -51,7 +53,8 @@ test "auto fit: A05 the CUDA adapter's room is live admission's Pool.room for ev
     }
     try std.testing.expectError(error.BadReserve, pool(GiB, GiB, false, "nan", null));
     try std.testing.expectError(error.BadLimit, pool(GiB, GiB, false, null, "-1"));
-    try std.testing.expectEqual(core.fit_receipt.Reason.measurement_unavailable, (try measure(std.testing.allocator, std.testing.io)).blocked.?.reason);
+    const probe: *const fn (std.mem.Allocator, std.Io) anyerror!fit_contract.Measured = measure;
+    _ = probe;
 }
 
 test "auto fit: A05 the CUDA adapter prices the oracle's discrete and shared 16 GiB cells exactly" {
