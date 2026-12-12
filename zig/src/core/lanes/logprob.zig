@@ -11,6 +11,7 @@ pub const Row = struct {
     token: u32, // the committed token
     logprob: f32, // its log probability; NaN when it was forced and is not among the best `count`
     count: u8 = 0,
+    forced: bool = false, // true when forced to a token other than the model's pick via `forToken`
     ids: [max_top]u32 = undefined, // logit descending, ties by the lower id
     logprobs: [max_top]f32 = undefined,
     rank: u32 = 0, // vLLM's: the vocabulary's tokens at or above it, itself included, when the backend was asked for it
@@ -32,6 +33,7 @@ pub const Row = struct {
         if (token == r.token) return r;
         var out = r;
         out.token = token;
+        out.forced = true;
         out.logprob = std.math.nan(f32);
         for (r.ids[0..r.count], r.logprobs[0..r.count]) |id, lp| {
             if (id == token) out.logprob = lp;
@@ -83,7 +85,12 @@ test "a row reads the normalizer, the pick and the best ids from the backend's w
     try std.testing.expectEqualSlices(u32, &.{ 7, 9 }, r.ids[0..2]);
     try std.testing.expectEqual(@as(f32, -1.5), r.logprobs[1]);
     try std.testing.expectEqual(@as(f32, -1.5), r.forToken(9).logprob);
-    try std.testing.expect(std.math.isNan(r.forToken(3).logprob));
+    try std.testing.expect(r.forToken(9).forced);
+    try std.testing.expect(!r.forToken(7).forced);
+    const missing = r.forToken(3);
+    try std.testing.expect(missing.forced and std.math.isNan(missing.logprob));
+    const bare = Row.fromWords(&w, 7, 0).forToken(3);
+    try std.testing.expect(bare.forced and bare.count == 0 and std.math.isNan(bare.logprob));
 }
 
 test "a bf16 row: the normalizer, the best ids in order, ties to the lower id" {
