@@ -19,7 +19,7 @@ pub fn problemIn(buf: []u8, get: *const fn ([:0]const u8) ?[]const u8) ?[]const 
     };
     if (get("TENSORFOLD_PREFILL_POLICY")) |t| {
         const s = std.mem.trim(u8, t, " \t");
-        if (s.len > 0 and Share.policyOf(s) != .fcfs) return refuse(buf, "TENSORFOLD_PREFILL_POLICY", t, "fcfs, or unset for the default order");
+        if (s.len > 0 and Share.policyOf(s) == .stock) return refuse(buf, "TENSORFOLD_PREFILL_POLICY", t, "fcfs or adaptive, or unset for the default order");
     }
     inline for (.{ "TENSORFOLD_PREFILL_TOKENS", "TENSORFOLD_PREFILL_BUDGET", "TENSORFOLD_PREFILL_BETWEEN" }) |name| if (get(name)) |t| {
         const s = std.mem.trim(u8, t, " \t");

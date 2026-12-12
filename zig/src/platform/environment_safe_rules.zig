@@ -6,7 +6,7 @@ pub const rules = [_]Rule{
     .{ .name = "TENSORFOLD_PREFILL_SHARE", .scope = .common, .kind = .positive_real, .max = 1, .forms = "a finite share from 0.01 to 1 (unset or exactly empty uses the caller default; startup enforces the lower bound)" },
     .{ .name = "TENSORFOLD_PREFILL_BUDGET", .scope = .common, .kind = .u32, .trim = " \t", .first_digit = true, .forms = "a whole row budget from 0 to 4294967295 (0 disables the budget)" },
     .{ .name = "TENSORFOLD_PREFILL_BETWEEN", .scope = .common, .kind = .u32, .trim = " \t", .first_digit = true, .forms = "a whole row bound from 0 to 4294967295 for a long prompt's own chunks a visit beside decoders (0: one chunk)" },
-    .{ .name = "TENSORFOLD_PREFILL_POLICY", .scope = .common, .kind = .word, .trim = " \t", .words = &.{"fcfs"}, .forms = "fcfs (unset, blank, or whitespace: the stock order)" },
+    .{ .name = "TENSORFOLD_PREFILL_POLICY", .scope = .common, .kind = .word, .trim = " \t", .words = &.{ "fcfs", "adaptive" }, .forms = "fcfs or adaptive (unset, blank, or whitespace: the stock order)" },
     .{ .name = "TENSORFOLD_PREFILL_TOKENS", .scope = .common, .kind = .u32, .trim = " \t", .first_digit = true, .forms = "a whole u32 row count (0: 2048; nonzero values clamped by the reader to 64..16384)" },
     .{ .name = "TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S", .scope = .model_switch, .kind = .u64, .trim = " \t", .first_digit = true, .min = 1, .max = 600, .forms = "whole seconds from 1 to 600 (a model switch's drain deadline; default 120; checked only with --allow-switch)" },
     .{ .name = "TF_CUDA_TEST_MLP128", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (experimental SM120 MLP128 override; unset: automatic selection)" },
