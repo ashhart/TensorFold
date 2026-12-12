@@ -2,6 +2,8 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const lookup = @import("lookup.zig");
+const calib = @import("calib.zig");
+pub const max_linear: usize = hybrid_wide_max_rows;
 
 pub const default_max_rows: usize = 16;
 pub const hybrid_max_rows: usize = 32; // 1 warp: 31 copy drafts + 1 pending row
@@ -244,4 +246,179 @@ test "hybrid spark settings default off, enable cleanly, and reject invalid valu
     Env.pairs = &.{ .{ "TF_DSV41_HYBRID_SPARK", "on" }, .{ "TF_DSV41_HYBRID_MAX_ROWS", "128" } };
     try std.testing.expectError(error.InvalidEnvironment, Settings.parse(&Env.get));
     Env.pairs = &.{};
+}
+
+/// Per-stream post-MTP copy-tail tracker (non-displacing: only appends after DSpark MTP rows).
+pub const State = struct {
+    last_len: u32 = 0,
+    last_mtp: u32 = 0,
+    last_from_ctx: bool = false,
+    ctx_kept: f64 = 0.0,
+    ctx_tried: f64 = 0.0,
+
+    pub fn recordWindow(s: *State, tokens_len: usize, parents: ?[]const i32, mtp_n: u32) void {
+        if (parents == null and tokens_len <= max_linear) {
+            s.last_len = @intCast(tokens_len);
+            s.last_mtp = mtp_n;
+        } else {
+            s.last_len = 0;
+        }
+    }
+
+    pub fn consumeLast(s: *State, kept_rows: usize) void {
+        if (s.last_len == 0) return;
+        const total: usize = s.last_len;
+        const mtp: usize = s.last_mtp;
+        const from_ctx = s.last_from_ctx;
+        s.last_len = 0;
+        if (from_ctx and total > 1 + mtp and kept_rows >= 1 + mtp) {
+            const tail_total = total - (1 + mtp);
+            const tail_kept = kept_rows - (1 + mtp);
+            const tail_obs = @min(tail_total, tail_kept + 1);
+            s.ctx_kept = s.ctx_kept * 0.85 + @as(f64, @floatFromInt(tail_kept));
+            s.ctx_tried = s.ctx_tried * 0.85 + @as(f64, @floatFromInt(tail_obs));
+        }
+    }
+
+    fn tailProb(s: *const State) f64 {
+        return @min(0.95, (s.ctx_kept + 2.0 * 0.78) / (s.ctx_tried + 2.0));
+    }
+
+    /// Append matched context suffix tokens after DSpark MTP rows with logistic + Bayes shrunk confidences.
+    pub fn extend(
+        s: *State,
+        hybrid: Settings,
+        ctx_all: []const u32,
+        anchor: u32,
+        held: *[max_linear]u32,
+        conf: *[max_linear]f64,
+        n_held: *u32,
+        depth_cap: u32,
+        cal: *const calib.Calibration,
+    ) void {
+        s.last_from_ctx = false;
+        const base_n = n_held.*;
+        if (!hybrid.enabled or !hybrid.contains or base_n == 0) return;
+        const max_total: u32 = @min(depth_cap, @as(u32, @intCast(hybrid.max_rows - 1)));
+        if (max_total <= base_n) return;
+        const room: usize = @min(max_total - base_n, max_linear - base_n);
+        if (room == 0) return;
+
+        var qbuf: [default_max_rows]u32 = undefined;
+        var qlen: usize = 0;
+        const tail_need: usize = 1 + @min(base_n, default_max_rows - 1);
+        const ctx = if (ctx_all.len > 0 and ctx_all[ctx_all.len - 1] == anchor) ctx_all[0 .. ctx_all.len - 1] else ctx_all;
+        const ctx_take: usize = @min(ctx.len, default_max_rows -| tail_need);
+        if (ctx_take > 0) {
+            @memcpy(qbuf[0..ctx_take], ctx[ctx.len - ctx_take ..]);
+            qlen += ctx_take;
+        }
+        qbuf[qlen] = anchor;
+        qlen += 1;
+        const take_b: usize = @min(base_n, default_max_rows - qlen);
+        @memcpy(qbuf[qlen .. qlen + take_b], held[0..take_b]);
+        qlen += take_b;
+        const query = qbuf[0..qlen];
+        if (ctx.len < 4 or qlen < 3) return;
+
+        const scan_start: usize = if (ctx.len > 8192) ctx.len - 8192 else 0;
+        const last0 = query[qlen - 1];
+        const last1 = query[qlen - 2];
+        const last2 = query[qlen - 3];
+        var best_mlen: usize = 0;
+        var best_idx: usize = 0;
+        var runner_mlen: usize = 0;
+        var runner_next: u32 = 0;
+        var i: usize = ctx.len - 1;
+        while (i > scan_start + 2) {
+            i -= 1;
+            if (ctx[i] != last0 or ctx[i - 1] != last1 or ctx[i - 2] != last2) continue;
+            var mlen: usize = 3;
+            const max_m = @min(@as(usize, 15), @min(qlen, i + 1));
+            while (mlen < max_m and ctx[i - mlen] == query[qlen - 1 - mlen]) : (mlen += 1) {}
+            if (i + 1 < ctx.len) {
+                if (mlen > best_mlen) {
+                    if (best_mlen > 0) {
+                        runner_mlen = best_mlen;
+                        runner_next = ctx[best_idx];
+                    }
+                    best_mlen = mlen;
+                    best_idx = i + 1;
+                } else if (mlen > runner_mlen) {
+                    runner_mlen = mlen;
+                    runner_next = ctx[i + 1];
+                }
+            }
+        }
+        if (best_mlen < 3 or best_idx >= ctx.len) return;
+
+        const ext_len: usize = @min(room, ctx.len - best_idx);
+        if (hybrid.copy_logistic) {
+            var hs: [max_linear]f64 = undefined;
+            var qs: [max_linear]f64 = undefined;
+            const total_k = @min(@as(usize, base_n) + ext_len, max_linear);
+            const agree = runner_mlen >= 3 and runner_next == ctx[best_idx];
+            ngramConditionalProbs(best_mlen, agree, total_k, hs[0..total_k]);
+            bayesShrinkProbs(hs[base_n..total_k], s.ctx_kept, s.ctx_tried, 2.0, qs[0..ext_len]);
+            for (0..ext_len) |j| {
+                const idx = base_n + @as(u32, @intCast(j));
+                held[idx] = ctx[best_idx + j];
+                const fac = @max(cal.factor(idx), 0.05);
+                conf[idx] = @min(0.99, qs[j] / fac);
+            }
+        } else {
+            const q_tail = s.tailProb();
+            for (0..ext_len) |j| {
+                const idx = base_n + @as(u32, @intCast(j));
+                held[idx] = ctx[best_idx + j];
+                const fac = @max(cal.factor(idx), 0.05);
+                conf[idx] = @min(0.95, q_tail / fac);
+            }
+        }
+        n_held.* = base_n + @as(u32, @intCast(ext_len));
+        s.last_from_ctx = true;
+    }
+};
+
+test "State.extend appends non-displacing copy tail after MTP drafts and tracks acceptance" {
+    const gpa = std.testing.allocator;
+    var cal = try calib.Calibration.init(gpa, 5);
+    defer cal.deinit(gpa);
+    const ctx = [_]u32{ 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 10, 20 };
+    var held: [max_linear]u32 = @splat(0);
+    var conf: [max_linear]f64 = @splat(0.0);
+    held[0] = 40;
+    held[1] = 50;
+    conf[0] = 0.9;
+    conf[1] = 0.85;
+    var n: u32 = 2;
+    var st: State = .{};
+    st.extend(.{ .enabled = true, .max_rows = 32, .concave_copy = true, .copy_logistic = true, .contains = true }, &ctx, 30, &held, &conf, &n, 31, &cal);
+    try std.testing.expect(st.last_from_ctx);
+    try std.testing.expectEqual(@as(u32, 11), n);
+    try std.testing.expectEqualSlices(u32, &.{ 40, 50, 60, 70, 80, 90, 100, 110, 120, 10, 20 }, held[0..n]);
+    var n_off: u32 = 2;
+    var st_off: State = .{};
+    st_off.extend(.{}, &ctx, 30, &held, &conf, &n_off, 31, &cal);
+    try std.testing.expect(!st_off.last_from_ctx and n_off == 2);
+    st.recordWindow(1 + n, null, 2);
+    st.consumeLast(1 + n);
+    try std.testing.expect(st.ctx_kept > 0.0 and st.ctx_tried > 0.0);
+}
+
+test "State.extend does not underflow when ctx[0..2] matches the query tail" {
+    const gpa = std.testing.allocator;
+    var cal = try calib.Calibration.init(gpa, 5);
+    defer cal.deinit(gpa);
+    const ctx = [_]u32{ 40, 50, 99, 100 };
+    var held: [max_linear]u32 = @splat(0);
+    var conf: [max_linear]f64 = @splat(0.0);
+    held[0] = 40;
+    held[1] = 50;
+    conf[0] = 0.9;
+    conf[1] = 0.85;
+    var n: u32 = 2;
+    var st: State = .{};
+    st.extend(.{ .enabled = true, .max_rows = 32, .concave_copy = true, .copy_logistic = true, .contains = true }, &ctx, 30, &held, &conf, &n, 31, &cal);
+    try std.testing.expect(!st.last_from_ctx and n == 2);
 }

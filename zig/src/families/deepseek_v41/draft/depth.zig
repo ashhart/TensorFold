@@ -5,9 +5,11 @@ const Costs = @import("costs.zig").Costs;
 const calib = @import("calib.zig");
 const joint = @import("joint.zig");
 const tree = @import("tree.zig");
+const hybrid_spark = @import("hybrid_spark.zig");
 
 pub const rate_window = 16; // rounds in a slot's running rate
-pub const slot_rows = 16; // a slot's window at most
+pub const slot_rows = 16; // default single-slot window
+pub const max_slot_rows = hybrid_spark.max_linear; // widest Hybrid Spark window
 
 pub const Mode = enum { cost, static };
 
@@ -24,6 +26,7 @@ pub const Settings = struct {
     context_bucket: u64 = 2048, // TF_DSV41_GRAPH_BUCKET; short contexts only use its linear buckets
     plain_streams: usize = 0, // TF_DSV41_DRAFT_PLAIN_STREAMS: a round with this many active streams or more decodes plain; 0 = off
     sampled_cal: bool = false, // TF_DSV41_SAMPLED_CAL: separate greedy (T=0) and sampled (T>0) calibration
+    hybrid: hybrid_spark.Settings = .{}, // TF_DSV41_HYBRID_SPARK: opt-in 32/64-row post-MTP copy tail
 };
 
 /// [E(0) .. E(len)]: tokens a round verifying k drafts commits on average, into `out` (len + 1).
@@ -42,8 +45,8 @@ pub const Best = struct { k: usize, surplus: f64 };
 
 /// The k from `least` to len(qs) (bounded by the table) maximizing E(k) - rate verify[k]; ties to the smaller k.
 pub fn bestK(qs: []const f64, verify: []const f64, rate: f64, least: usize) Best {
-    var es: [slot_rows + 1]f64 = undefined;
-    const n = @min(qs.len, slot_rows);
+    var es: [max_slot_rows + 1]f64 = undefined;
+    const n = @min(qs.len, max_slot_rows);
     expectedTokens(qs[0..n], es[0 .. n + 1]);
     const top = @min(n, verify.len - 1);
     var best: Best = .{ .k = 0, .surplus = -std.math.inf(f64) };
@@ -84,7 +87,7 @@ const First = struct { token: u32, p: f64 };
 
 pub const Slot = struct {
     rounds: Ring = .{},
-    used: [slot_rows]f64 = undefined, // this window's confidences
+    used: [max_slot_rows]f64 = undefined, // this window's confidences
     used_len: usize = 0,
     drafted: bool = false,
     sampled: bool = false,
@@ -95,7 +98,7 @@ pub const Slot = struct {
     ms: ?f64 = null, // a tree round's modelled ms
 
     fn use(st: *Slot, conf: []const f64) void {
-        st.used_len = @min(conf.len, slot_rows);
+        st.used_len = @min(conf.len, max_slot_rows);
         @memcpy(st.used[0..st.used_len], conf[0..st.used_len]);
     }
 };
@@ -124,7 +127,14 @@ pub const Depth = struct {
         errdefer cal.deinit(gpa);
         var sampled_cal: ?calib.Calibration = if (set.sampled_cal) try calib.Calibration.init(gpa, block) else null;
         errdefer if (sampled_cal) |*sc| sc.deinit(gpa);
-        return .{ .gpa = gpa, .set = set, .costs = try costs.clone(gpa), .cal = cal, .sampled_cal = sampled_cal, .stats = .{ .positions = block } };
+        var cloned = try costs.clone(gpa);
+        errdefer cloned.deinit(gpa);
+        if (set.hybrid.enabled and set.hybrid.concave_copy and cloned.verify.len < set.hybrid.max_rows) {
+            const ext = try hybrid_spark.concaveVerifyTable(gpa, cloned.verify, set.hybrid.max_rows);
+            gpa.free(cloned.verify);
+            cloned.verify = ext;
+        }
+        return .{ .gpa = gpa, .set = set, .costs = cloned, .cal = cal, .sampled_cal = sampled_cal, .stats = .{ .positions = block } };
     }
 
     pub fn deinit(d: *Depth) void {
@@ -192,7 +202,7 @@ pub const Depth = struct {
         var k = top;
         if (d.set.mode == .cost) {
             const cal = d.calForConst(is_sampled);
-            var qs: [slot_rows]f64 = undefined;
+            var qs: [max_slot_rows]f64 = undefined;
             for (conf[0..top], qs[0..top], 0..) |p, *q, j| q.* = cal.q(j, p);
             const lo = d.least(alone, first);
             const r = try d.rate(slot);
@@ -253,7 +263,7 @@ pub const Depth = struct {
     }
 
     fn expandable(d: *Depth, a: Ask, k: usize) !bool {
-        const top = @min(@min(@min(a.most, a.conf.len), d.set.cap), slot_rows - 1);
+        const top = @min(@min(@min(a.most, a.conf.len), d.set.cap), (if (d.set.hybrid.enabled) d.set.hybrid.max_rows else slot_rows) - 1);
         // Keep context graph keys stable. Past the linear buckets leave the old policy in charge.
         return top > k and d.set.context_bucket > 0 and a.position + top < 16 * d.set.context_bucket and
             (a.position + k) / d.set.context_bucket == (a.position + top) / d.set.context_bucket and try d.eligible(a);
@@ -278,10 +288,10 @@ pub const Depth = struct {
         if (!any) return; // cold/prose/full windows allocate no policy scratch
         const slots = try d.gpa.alloc(joint.Slot, asks.len);
         defer d.gpa.free(slots);
-        const qs = try d.gpa.alloc([slot_rows]f64, asks.len);
+        const qs = try d.gpa.alloc([max_slot_rows]f64, asks.len);
         defer d.gpa.free(qs);
         for (asks, ks, slots, qs) |a, k, *s, *q| {
-            const top_available = @min(@min(@min(a.most, a.conf.len), d.set.cap), slot_rows - 1);
+            const top_available = @min(@min(@min(a.most, a.conf.len), d.set.cap), (if (d.set.hybrid.enabled) d.set.hybrid.max_rows else slot_rows) - 1);
             const active = try d.expandable(a, k);
             const top = if (active) top_available else k;
             const cal = d.calForConst(a.sampled);
@@ -307,14 +317,14 @@ pub const Depth = struct {
             return;
         }
         const two = d.set.joint == 2;
-        const qbuf = try d.gpa.alloc([slot_rows]f64, asks.len);
+        const qbuf = try d.gpa.alloc([max_slot_rows]f64, asks.len);
         defer d.gpa.free(qbuf);
         const slots = try d.gpa.alloc(joint.Slot, asks.len);
         defer d.gpa.free(slots);
         const tops = try d.gpa.alloc(usize, asks.len);
         defer d.gpa.free(tops);
         for (asks, qbuf, slots, tops) |a, *qb, *s, *t| {
-            t.* = @min(@min(@min(a.most, a.conf.len), d.set.cap), slot_rows - 1);
+            t.* = @min(@min(@min(a.most, a.conf.len), d.set.cap), (if (d.set.hybrid.enabled) d.set.hybrid.max_rows else slot_rows) - 1);
             const st = try d.state(a.slot);
             st.first = null;
             st.q1 = null;
