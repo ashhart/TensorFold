@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+cuda: size Qwen3.5 disk-reuse startup probe window to lane capacity so 4K context windows start cleanly
+
 lanes: refuse non-finite and out-of-bounds candidates in draft_tree before selection (#7740). Thanks to @jsarv32.
 
 - Add opt-in TF_INKLING2_PROMPT_ROWS prefill pass-row cap for CUDA Inkling-2-Mini (#7707). Thanks to @lotar.
