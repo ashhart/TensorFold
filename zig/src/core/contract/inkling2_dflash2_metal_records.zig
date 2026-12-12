@@ -12,4 +12,5 @@ pub const records = [_]M{
     .{ .name = "metal inkling2 dflash2 silu_mul tf_ink2_df2_silu_mul", .threads = 256, .tg_memory = 0, .reserved = 256 },
     .{ .name = "metal inkling2 dflash2 topk16 tf_ink2_df2_topk16", .threads = 512, .tg_memory = 10080, .reserved = 512 },
     .{ .name = "metal inkling2 dflash2 walk tf_ink2_df2_walk", .threads = 256, .tg_memory = 528, .reserved = 256 },
+    .{ .name = "metal inkling2 dflash2 walk_sample tf_ink2_df2_walk_sample", .threads = 256, .tg_memory = 528, .reserved = 256 },
 };

@@ -26,6 +26,21 @@ pub const AttendArgs = extern struct { rows: u32, anchor: u32, from: u32, lo: u3
 pub const ActArgs = extern struct { count: u32 };
 pub const TopkArgs = extern struct { rows: u32, vocab: u32, k: u32, stride: u32 };
 pub const WalkArgs = extern struct { slots: u32, rank: u32, top: u32, vocab: u32, softcap: f32 };
+pub const WalkSampleArgs = extern struct {
+    slots: u32,
+    rank: u32,
+    top: u32,
+    vocab: u32,
+    pos0: u32,
+    seed_lo: u32,
+    seed_hi: u32,
+    top_k: u32,
+    inv_t: f32,
+    top_p: f32,
+    min_log: f32,
+    softcap: f32,
+    alpha: f32,
+};
 
 pub const Kind = enum {
     embed,
@@ -39,6 +54,7 @@ pub const Kind = enum {
     silu_mul,
     topk16,
     walk,
+    walk_sample,
 
     pub fn symbol(k: Kind) [:0]const u8 {
         return switch (k) {
@@ -53,6 +69,7 @@ pub const Kind = enum {
             .silu_mul => "tf_ink2_df2_silu_mul",
             .topk16 => "tf_ink2_df2_topk16",
             .walk => "tf_ink2_df2_walk",
+            .walk_sample => "tf_ink2_df2_walk_sample",
         };
     }
 
@@ -75,6 +92,7 @@ pub const Pipelines = struct {
     silu_mul: mtl.Pipeline,
     topk16: mtl.Pipeline,
     walk: mtl.Pipeline,
+    walk_sample: mtl.Pipeline,
 
     pub fn load(device: mtl.Device) !Pipelines {
         return loadSource(device, sources.inkling2_dflash2);
@@ -203,6 +221,14 @@ pub fn walk(p: *const Pipelines, e: mtl.ComputeEncoder, vals: Ref, ids: Ref, hid
     e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(w.rank, 1, 1));
 }
 
+pub fn walkSample(p: *const Pipelines, e: mtl.ComputeEncoder, vals: Ref, ids: Ref, hid: Ref, pred: Ref, succ: Ref, seq: Ref, a: WalkSampleArgs) void {
+    e.setPipeline(p.walk_sample);
+    bind(e, &.{ vals, ids, hid, pred, succ });
+    e.setValue(a, 5);
+    e.setBuffer(seq.buf, seq.off, 6);
+    e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(w.rank, 1, 1));
+}
+
 test "DFlash2 kernel argument ABI sizes match Metal structs" {
     try std.testing.expectEqual(@as(usize, 16), @sizeOf(EmbedArgs));
     try std.testing.expectEqual(@as(usize, 16), @sizeOf(NormArgs));
@@ -212,4 +238,5 @@ test "DFlash2 kernel argument ABI sizes match Metal structs" {
     try std.testing.expectEqual(@as(usize, 40), @sizeOf(AttendArgs));
     try std.testing.expectEqual(@as(usize, 16), @sizeOf(TopkArgs));
     try std.testing.expectEqual(@as(usize, 20), @sizeOf(WalkArgs));
+    try std.testing.expectEqual(@as(usize, 52), @sizeOf(WalkSampleArgs));
 }

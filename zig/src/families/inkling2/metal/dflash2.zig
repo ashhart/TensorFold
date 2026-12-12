@@ -11,6 +11,7 @@ const k = @import("dflash2_kernels.zig");
 const state = @import("dflash2_state.zig");
 const probs = @import("dflash2_probs.zig");
 const st = @import("state.zig");
+const df2_tree = @import("../dflash2_tree.zig");
 
 const dr = lanes.drafter;
 const Stream = lanes.Stream;
@@ -52,9 +53,15 @@ pub const Drafter = struct {
     pending: ?mtl.CommandBuffer = null,
     step_ms: f64 = 0,
     use_embed_norm: bool = true,
+    gumbel_couple: bool = df2_tree.default_gumbel_couple,
+    gumbel_alpha: f32 = default_chain_gumbel_alpha,
+
+    const default_chain_gumbel_alpha: f32 = 1.0;
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, target: *const Model, drafter_dir: []const u8) !*Drafter {
         if (target.config.quant != .modelopt_nvfp4) return error.UnsupportedDFlash2TargetQuant;
+        const gumbel_couple = try df2_tree.gumbelCouple();
+        const gumbel_alpha = try sys.environment.read(f32, df2_tree.env_gumbel_alpha, default_chain_gumbel_alpha);
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const d = try gpa.create(Drafter);
@@ -65,6 +72,8 @@ pub const Drafter = struct {
             .loaded = try w.load(gpa, io, target, drafter_dir),
             .pipelines = undefined,
             .scratch = undefined,
+            .gumbel_couple = gumbel_couple,
+            .gumbel_alpha = gumbel_alpha,
         };
         errdefer d.loaded.deinit();
         d.pipelines = try k.Pipelines.load(device);
@@ -72,8 +81,8 @@ pub const Drafter = struct {
         d.scratch = try state.Scratch.init(device);
         errdefer d.scratch.deinit();
         try d.warm();
-        std.log.info("inkling2_loop DFlash2: loaded {s} (block={d}, top_k={d}, block_ms={d:.2})", .{
-            drafter_dir, d.loaded.config.block, d.loaded.config.top_k, d.step_ms * 7.0,
+        std.log.info("inkling2_loop DFlash2: loaded {s} (block={d}, top_k={d}, block_ms={d:.2}, gumbel_couple={s}, alpha={d:.2})", .{
+            drafter_dir, d.loaded.config.block, d.loaded.config.top_k, d.step_ms * 7.0, if (d.gumbel_couple) "on" else "off", d.gumbel_alpha,
         });
         return d;
     }
@@ -113,6 +122,8 @@ pub const Drafter = struct {
         try state.Snap.restore(lane, d.target.queue, s);
         lane.probs_valid = false;
         lane.sampled = false;
+        lane.verified_drafts = 0;
+        lane.calib = state.sampled_calib_init;
         if (s.tail_off) |tail_off| {
             errdefer state.clearLane(lane);
             const buf = s.buf orelse return error.DFlash2SnapshotGeometry;
@@ -162,6 +173,7 @@ pub const Drafter = struct {
         d.settle() catch {};
         if (d.contexts.getPtr(stream)) |lane| {
             lane.held_len = 0;
+            lane.verified_drafts = 0;
             lane.probs_valid = false;
             lane.sampled = false;
         }
@@ -170,7 +182,7 @@ pub const Drafter = struct {
     fn chancesFn(ptr: *anyopaque, stream: *Stream, out: []f64) anyerror!bool {
         const d = cast(ptr);
         const lane = d.contexts.getPtr(stream) orelse return false;
-        if (lane.held_len == 0 or !lane.probs_valid or lane.sampled or out.len > lane.held_len) return false;
+        if (lane.held_len == 0 or !lane.probs_valid or out.len > lane.held_len) return false;
         var reach: f64 = 1.0;
         for (out, lane.probs[0..out.len]) |*o, p| {
             reach *= @as(f64, p);
@@ -208,6 +220,7 @@ pub const Drafter = struct {
         for (streams, out) |stream, tokens| {
             const lane = d.contexts.getPtr(stream) orelse return error.DraftStreamUnknown;
             if (tokens.len > lane.held_len) return error.DraftHeldFewer;
+            lane.verified_drafts = @intCast(tokens.len);
             @memcpy(tokens, lane.held[0..tokens.len]);
         }
     }
@@ -273,8 +286,16 @@ pub const Drafter = struct {
                 d.absorbRows(e, lane, at(source, offset), position, rows);
                 position += rows;
             }
+            if (!item.prompt and lane.verified_drafts > 0 and lane.probs_valid and lane.sampled) {
+                const accepted_drafts: usize = if (features.rows > 0) @as(usize, features.rows) - 1 else 0;
+                const offered: usize = @min(@as(usize, lane.verified_drafts), @as(usize, lane.held_len));
+                const hits = @min(accepted_drafts, offered);
+                for (0..hits) |e_idx| lane.calib.observe(e_idx, lane.raw_probs[e_idx], true);
+                if (accepted_drafts < offered) lane.calib.observe(accepted_drafts, lane.raw_probs[accepted_drafts], false);
+            }
             lane.end = end;
             lane.held_len = 0;
+            lane.verified_drafts = 0;
             lane.probs_valid = false;
             lane.sampled = false;
         }
@@ -283,7 +304,7 @@ pub const Drafter = struct {
         d.pending = cb.retain();
     }
 
-    pub fn encodeBlock(d: *Drafter, e: mtl.ComputeEncoder, lane: *const state.Lane, pending: u32, anchor: u64) void {
+    pub fn encodeBlock(d: *Drafter, e: mtl.ComputeEncoder, lane: *const state.Lane, pending: u32, anchor: u64, sampling: ?lanes.Sampling) void {
         const c = &d.loaded.config;
         const s = &d.scratch;
         const n = w.block_size;
@@ -339,12 +360,38 @@ pub const Drafter = struct {
         fwd.dense(d.target, e, d.target.weights.unembed.bf16, x_draft, at(s.logits, 0), draft_rows);
         fwd.dense(d.target, e, d.loaded.weights.hidden_proj, x_draft, at(s.hid, 0), draft_rows);
         k.topk16(&d.pipelines, e, at(s.logits, 0), at(s.tval, 0), at(s.tid, 0), .{ .rows = draft_rows, .vocab = w.valid_vocab, .k = c.top_k, .stride = w.padded_vocab });
-        k.walk(&d.pipelines, e, at(s.tval, 0), at(s.tid, 0), at(s.hid, 0), r(d.loaded.weights.pred_cb), r(d.loaded.weights.succ_cb), at(s.seq, 0), .{ .slots = draft_rows, .rank = c.rank, .top = c.top_k, .vocab = w.valid_vocab, .softcap = c.softcap });
+        const active_samp: ?lanes.Sampling = if (d.gumbel_couple) (if (sampling) |sp| (if (sp.temperature > 0) sp else null) else null) else null;
+        if (active_samp) |sp| {
+            const rule = lanes.gpu_rule.rule(sp);
+            const halves = rule.seedHalves();
+            k.walkSample(&d.pipelines, e, at(s.tval, 0), at(s.tid, 0), at(s.hid, 0), r(d.loaded.weights.pred_cb), r(d.loaded.weights.succ_cb), at(s.seq, 0), .{
+                .slots = draft_rows,
+                .rank = c.rank,
+                .top = c.top_k,
+                .vocab = w.valid_vocab,
+                .pos0 = @intCast(anchor + 1),
+                .seed_lo = halves[0],
+                .seed_hi = halves[1],
+                .top_k = rule.top_k,
+                .inv_t = rule.inv_t,
+                .top_p = rule.top_p,
+                .min_log = rule.min_log,
+                .softcap = c.softcap,
+                .alpha = d.gumbel_alpha,
+            });
+        } else {
+            k.walk(&d.pipelines, e, at(s.tval, 0), at(s.tid, 0), at(s.hid, 0), r(d.loaded.weights.pred_cb), r(d.loaded.weights.succ_cb), at(s.seq, 0), .{ .slots = draft_rows, .rank = c.rank, .top = c.top_k, .vocab = w.valid_vocab, .softcap = c.softcap });
+        }
     }
 
     fn holdFn(ptr: *anyopaque, items: []const dr.Hold) anyerror!void {
         const d = cast(ptr);
-        try d.settle();
+        var ahead = d.pending;
+        d.pending = null;
+        defer if (ahead) |cb| {
+            cb.wait();
+            cb.release();
+        };
         const pred_raw = d.loaded.weights.pred_cb.buffer.contents();
         const succ_raw = d.loaded.weights.succ_cb.buffer.contents();
         const have_cb = @intFromPtr(pred_raw) != 0 and @intFromPtr(succ_raw) != 0;
@@ -360,9 +407,14 @@ pub const Drafter = struct {
             defer pool.pop();
             const cb = d.target.queue.commandBuffer();
             const e = cb.compute(.serial);
-            d.encodeBlock(e, lane, item.pending, anchor);
+            d.encodeBlock(e, lane, item.pending, anchor, item.sampling);
             e.end();
             cb.commit();
+            if (ahead) |prev_cb| {
+                ahead = null;
+                defer prev_cb.release();
+                try failed(prev_cb, "absorb");
+            }
             try failed(cb, "hold");
             const seq = d.scratch.seq.slice(u32, w.block_size);
             for (seq[1..][0..depth], lane.held[0..depth]) |tok, *dst| {
@@ -371,27 +423,63 @@ pub const Drafter = struct {
             }
             const sampled = if (item.sampling) |sp| sp.temperature > 0 else false;
             lane.sampled = sampled;
+            lane.verified_drafts = 0;
             lane.probs_valid = false;
-            if (!sampled and have_cb) {
+            if (have_cb) {
                 const pred_cb: [*]align(1) const u16 = @ptrCast(pred_raw + d.loaded.weights.pred_cb.offset);
                 const succ_cb: [*]align(1) const u16 = @ptrCast(succ_raw + d.loaded.weights.succ_cb.offset);
-                probs.computeSlotProbs(
-                    d.scratch.tval.slice(f32, slots * w.top_k),
-                    d.scratch.tid.slice(u32, slots * w.top_k),
-                    d.scratch.hid.slice(u16, slots * w.rank),
-                    pred_cb,
-                    succ_cb,
-                    seq,
-                    depth,
-                    c.rank,
-                    c.top_k,
-                    w.valid_vocab,
-                    c.softcap,
-                    lane.probs[0..depth],
-                );
+                if (sampled) {
+                    const rule = lanes.gpu_rule.rule(item.sampling.?);
+                    const gctx: df2_tree.GumbelCtx = .{
+                        .seed = rule.seed,
+                        .pos0 = @intCast(item.position),
+                        .inv_t = rule.inv_t,
+                        .top_p = rule.top_p,
+                        .min_log = rule.min_log,
+                        .top_k = rule.top_k,
+                        .alpha = d.gumbel_alpha,
+                    };
+                    probs.computeCoupledSlotProbs(
+                        d.scratch.tval.slice(f32, slots * w.top_k),
+                        d.scratch.tid.slice(u32, slots * w.top_k),
+                        d.scratch.hid.slice(u16, slots * w.rank),
+                        pred_cb,
+                        succ_cb,
+                        seq,
+                        depth,
+                        c.rank,
+                        c.top_k,
+                        w.valid_vocab,
+                        c.softcap,
+                        gctx,
+                        d.gumbel_couple,
+                        lane.raw_probs[0..depth],
+                    );
+                    for (0..depth) |e_idx| lane.probs[e_idx] = lane.calib.estProb(lane.raw_probs[e_idx], e_idx);
+                } else {
+                    probs.computeSlotProbs(
+                        d.scratch.tval.slice(f32, slots * w.top_k),
+                        d.scratch.tid.slice(u32, slots * w.top_k),
+                        d.scratch.hid.slice(u16, slots * w.rank),
+                        pred_cb,
+                        succ_cb,
+                        seq,
+                        depth,
+                        c.rank,
+                        c.top_k,
+                        w.valid_vocab,
+                        c.softcap,
+                        lane.probs[0..depth],
+                    );
+                }
                 lane.probs_valid = true;
             }
             lane.held_len = @intCast(depth);
+        }
+        if (ahead) |prev_cb| {
+            ahead = null;
+            defer prev_cb.release();
+            try failed(prev_cb, "absorb");
         }
     }
 
@@ -399,13 +487,14 @@ pub const Drafter = struct {
         var lane = try state.Lane.init(d.target.device);
         defer lane.deinit();
         var best: f64 = std.math.inf(f64);
+        const warm_samp: lanes.Sampling = .{ .seed = 1, .temperature = 1.0, .top_k = 0, .top_p = 1.0 };
         for (0..3) |run| {
             const t0 = now();
             const pool = mtl.objc.Pool.push();
             defer pool.pop();
             const cb = d.target.queue.commandBuffer();
             const e = cb.compute(.serial);
-            d.encodeBlock(e, &lane, 2, 0);
+            d.encodeBlock(e, &lane, 2, 0, if (run == 0) warm_samp else null);
             e.end();
             cb.commit();
             try failed(cb, "warm");
@@ -416,7 +505,7 @@ pub const Drafter = struct {
     }
 };
 
-test "DFlash2 facts and chancesFn expose fixed-block chances and fall back on sampled or cleared lanes" {
+test "DFlash2 facts and chancesFn expose fixed-block chances for greedy and sampled lanes and clear on reset" {
     const t = std.testing;
     var d: Drafter = .{ .gpa = t.allocator, .target = undefined, .loaded = undefined, .pipelines = undefined, .scratch = undefined, .step_ms = 0.75 };
     defer d.contexts.deinit(t.allocator);
@@ -438,8 +527,10 @@ test "DFlash2 facts and chancesFn expose fixed-block chances and fall back on sa
     try t.expectApproxEqAbs(@as(f64, 0.4), got[1], 1e-6);
     try t.expectApproxEqAbs(@as(f64, 0.2), got[2], 1e-6);
     d.contexts.getPtr(&stream).?.sampled = true;
-    try t.expect(!try iface.chances(&stream, &got));
-    d.contexts.getPtr(&stream).?.sampled = false;
+    try t.expect(try iface.chances(&stream, &got));
+    try t.expectApproxEqAbs(@as(f64, 0.8), got[0], 1e-6);
+    try t.expectApproxEqAbs(@as(f64, 0.4), got[1], 1e-6);
+    try t.expectApproxEqAbs(@as(f64, 0.2), got[2], 1e-6);
     iface.vtable.clear_proposals.?(&d, &stream);
     try t.expect(!try iface.chances(&stream, &got));
 }

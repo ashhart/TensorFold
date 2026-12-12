@@ -178,7 +178,7 @@ pub fn computeReference(kind: host.Kind, shape: c.Shape, attend_args: host.Atten
             const s = 1.0 / (1.0 + @exp(-gv));
             dst.* = bf(bf(gv * s) * f[1][i]);
         },
-        .topk16, .walk => @memset(want, 0),
+        .topk16, .walk, .walk_sample => @memset(want, 0),
     }
     for (mag, want) |*m, w| m.* = 1 + @abs(w);
 }
@@ -254,6 +254,111 @@ pub fn checkWalk(shape: c.Shape, f: [6][]f32, ui: []const u32, bytes: []const u8
         }
         const got_id = std.mem.readInt(u32, bytes[(1 + e) * 4 ..][0..4], .little);
         if (got_id != want_id) return "walk token differs from guarded greedy selector reference";
+        prev = want_id;
+    }
+    return null;
+}
+
+fn sm64(v: u64) u64 {
+    var x = v;
+    x ^= x >> 30;
+    x *%= 0xbf58_476d_1ce4_e5b9;
+    x ^= x >> 27;
+    x *%= 0x94d0_49bb_1331_11eb;
+    return x ^ (x >> 31);
+}
+
+fn raceUniform(seed: u64, pos: u32, id: u32) f32 {
+    const kb = sm64(sm64(seed +% 0x9e37_79b9_7f4a_7c15) ^ (@as(u64, pos) *% 0xd1b5_4a32_d192_ed03));
+    const x = sm64(kb ^ @as(u64, id));
+    const u: f32 = (@as(f32, @floatFromInt(@as(u32, @intCast(x >> 40)))) + 0.5) * (1.0 / 16777216.0);
+    return @min(u, @as(f32, @bitCast(@as(u32, 0x3f7f_ffff))));
+}
+
+pub fn checkWalkSample(shape: c.Shape, f: [6][]f32, ui: []const u32, bytes: []const u8, a: host.WalkSampleArgs) ?[]const u8 {
+    const slots = shape.rows;
+    const vocab = shape.n;
+    const top: usize = host.top_k;
+    const seed: u64 = (@as(u64, a.seed_hi) << 32) | @as(u64, a.seed_lo);
+    var prev: u32 = 2;
+    if (std.mem.readInt(u32, bytes[0..4], .little) != prev) return "walk_sample modified seed token seq[0]";
+    for (0..slots) |e| {
+        var want_id: u32 = 0xffffffff;
+        if (prev < vocab) {
+            var sz: [host.top_k]f32 = undefined;
+            var st_id: [host.top_k]u32 = undefined;
+            var n: usize = 0;
+            for (0..top) |ci| {
+                const tok = ui[e * top + ci];
+                if (tok >= vocab) continue;
+                var dot: f32 = 0;
+                for (0..RANK) |d| {
+                    const ah = bf(f[2][prev * RANK + d] * f[1][e * RANK + d]);
+                    dot += ah * f[3][tok * RANK + d];
+                }
+                const raw = f[0][e * top + ci] + dot;
+                const sc = if (a.softcap > 0) a.softcap * std.math.tanh(raw / a.softcap) else raw;
+                const z = sc * a.inv_t;
+                if (!std.math.isFinite(z)) continue;
+                var dup = false;
+                for (st_id[0..n]) |seen| if (seen == tok) {
+                    dup = true;
+                    break;
+                };
+                if (dup) continue;
+                var ins = n;
+                while (ins > 0 and (z > sz[ins - 1] or (z == sz[ins - 1] and tok < st_id[ins - 1]))) : (ins -= 1) {
+                    sz[ins] = sz[ins - 1];
+                    st_id[ins] = st_id[ins - 1];
+                }
+                sz[ins] = z;
+                st_id[ins] = tok;
+                n += 1;
+            }
+            if (n > 0) {
+                var keep = n;
+                if (a.top_k > 0 and a.top_k < keep) keep = a.top_k;
+                const eff_p: f32 = if (a.top_p > 0 and a.top_p < 1) @min(@as(f32, 1.0), a.top_p + 0.03) else a.top_p;
+                if (eff_p > 0 and eff_p < 1) {
+                    var wts: [host.top_k]f32 = undefined;
+                    var total: f32 = 0;
+                    for (0..keep) |j| {
+                        wts[j] = @exp(sz[j] - sz[0]);
+                        total += wts[j];
+                    }
+                    if (total > 0 and std.math.isFinite(total)) {
+                        var cum: f32 = 0;
+                        var below: usize = 0;
+                        for (0..keep) |j| {
+                            cum += wts[j] / total;
+                            if (cum < eff_p) below += 1;
+                        }
+                        keep = @min(keep, below + 1);
+                    }
+                }
+                if (std.math.isFinite(a.min_log)) {
+                    const fl = sz[0] + a.min_log;
+                    var m: usize = 0;
+                    for (0..keep) |j| if (sz[j] >= fl) {
+                        m += 1;
+                    } else break;
+                    keep = @max(1, m);
+                }
+                var best_s: f32 = -std.math.inf(f32);
+                want_id = st_id[0];
+                for (0..keep) |j| {
+                    const u = raceUniform(seed, a.pos0 + @as(u32, @intCast(e)), st_id[j]);
+                    const g = -@log(-@log(u));
+                    const score = sz[j] + a.alpha * g;
+                    if (j == 0 or score > best_s) {
+                        best_s = score;
+                        want_id = st_id[j];
+                    }
+                }
+            }
+        }
+        const got_id = std.mem.readInt(u32, bytes[(1 + e) * 4 ..][0..4], .little);
+        if (got_id != want_id) return "walk_sample token differs from keyed-Gumbel selector reference";
         prev = want_id;
     }
     return null;

@@ -3,6 +3,13 @@ const std = @import("std");
 const mtl = @import("metal");
 const w = @import("dflash2_weights.zig");
 const st = @import("state.zig");
+const df2_tree = @import("../dflash2_tree.zig");
+
+/// Calibrated initial logistic mapping for sampled top-16 coupled probabilities (refined online per stream).
+pub const sampled_calib_init: df2_tree.Calib = .{
+    .slope = 0.70,
+    .intercepts = .{ -0.25, -0.45, -0.60, -0.70, -0.75, -0.80, -0.80 },
+};
 
 pub const absorb_rows: usize = 256;
 pub const max_chunks: usize = (w.window_size + w.block_size + 127) / 128;
@@ -119,7 +126,10 @@ pub const Lane = struct {
     end: u64 = 0,
     held: [w.block_size - 1]u32 = @splat(0),
     probs: [w.block_size - 1]f32 = @splat(0),
+    raw_probs: [w.block_size - 1]f32 = @splat(0),
+    calib: df2_tree.Calib = sampled_calib_init,
     held_len: u32 = 0,
+    verified_drafts: u32 = 0,
     probs_valid: bool = false,
     sampled: bool = false,
 
@@ -156,8 +166,10 @@ pub fn clearLane(lane: *Lane) void {
     lane.from = 0;
     lane.end = 0;
     lane.held_len = 0;
+    lane.verified_drafts = 0;
     lane.probs_valid = false;
     lane.sampled = false;
+    lane.calib = sampled_calib_init;
 }
 
 /// Resolve an unabsorbed prompt-end or multi-stream tail tap row when `lane_end + 1 == at_pos`.
