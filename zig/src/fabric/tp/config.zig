@@ -90,6 +90,8 @@ pub const Config = struct {
     graph_cache: ?graph_cache.Settings = null,
     /// TF_GRAPH_CACHE as read (`Cache.init` applies the same value); only its effect on `graph_cache` is compared.
     graph_cache_env: ?[]const u8 = null,
+    /// A family's own rank-shared settings as bytes to compare at the bootstrap (empty: the family has none set).
+    family_settings: []const u8 = "",
     /// TF_RANK_SECRET_FILE's key, proven on every bootstrap connection; none meets ranks on this host only.
     secret: auth.Secret = .none,
     /// Set by the settings reader when no key file is named: the links prove the account's own key, not `secret`.
@@ -229,6 +231,11 @@ pub const Config = struct {
             h.update("four-rank-relay");
             h.update(std.mem.asBytes(&c.roce_relay_max_bytes));
         }
+        if (c.family_settings.len != 0) {
+            h.update("family-settings");
+            h.update(std.mem.asBytes(&c.family_settings.len));
+            h.update(c.family_settings);
+        }
         if (c.graph_cache) |g| h.update(&g.effective(c.graph_cache_env).digest());
         var out: [32]u8 = undefined;
         h.final(&out);
@@ -330,6 +337,18 @@ const Fake = struct {
         return null;
     }
 };
+
+test "family settings join the agreement digest: equal ones agree, a different or missing one does not" {
+    const t = std.testing;
+    const a: Config = .{ .family_settings = "TF_DSV41_PREFILL=cone" };
+    const b: Config = .{ .family_settings = "TF_DSV41_PREFILL=cone" };
+    const c: Config = .{ .family_settings = "TF_DSV41_PREFILL=full" };
+    try t.expectEqualSlices(u8, &a.digest(), &b.digest());
+    try t.expect(!std.mem.eql(u8, &a.digest(), &c.digest()));
+    try t.expect(!std.mem.eql(u8, &a.digest(), &(Config{}).digest()));
+    // a family without settings keeps the digest it had
+    try t.expectEqualSlices(u8, &(Config{}).digest(), &(Config{ .family_settings = "" }).digest());
+}
 
 test "defaults: the plan link 7 ports past the rendezvous, NCCL, fail-fast on" {
     Fake.pairs = &.{ .{ "TF_TP_RANK", "1" }, .{ "TF_TP_PORT", "29600" } };

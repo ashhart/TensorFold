@@ -1,5 +1,6 @@
 //! The served engine knobs onto a forward before its buffer plan (serve_knobs.zig reads them).
 const std = @import("std");
+const cone = @import("cone.zig");
 const pf = @import("forward_prefill.zig");
 const dk = @import("dsv41_kernels");
 const pk = @import("serve_knobs.zig");
@@ -82,16 +83,19 @@ pub fn apply(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32) !void {
         std.log.scoped(.dsv41).err("TF_DSV41_PF_OVERLAP={d} needs TF_DSV41_BRANCHES=1 (its side stream) and TP=2 (world {d})", .{ f.opts.pf_overlap, f.opts.world });
         return error.BadKnob;
     }
-    if (pf.state(f).mode == .replay) {
+    if (pf.state(f).mode != .full) {
         const ced = @import("ced.zig");
+        const mode = pf.state(f).mode;
         const d = ced.decoderStart(f.cfg) catch |e| {
-            std.log.scoped(.dsv41).err("TF_DSV41_PREFILL=replay: no decoder layer in this model ({t}: the first ratio-1 layer must be a kv source and no later layer Engram's)", .{e});
+            std.log.scoped(.dsv41).err("TF_DSV41_PREFILL={t}: no decoder layer in this model ({t}: the first ratio-1 layer must be a kv source and no later layer Engram's)", .{ mode, e });
             return e;
         };
         if (std.mem.indexOfScalar(u32, try f.backbone(a), d) == null) {
-            std.log.scoped(.dsv41).err("TF_DSV41_PREFILL=replay: the forward's layers do not reach the decoder's first ({d})", .{d});
+            std.log.scoped(.dsv41).err("TF_DSV41_PREFILL={t}: the forward's layers do not reach the decoder's first ({d})", .{ mode, d });
             return error.BadKnob;
         }
+        // TF_DSV41_PREFILL=cone: the stash ring holds the cone's rows (a call's encoder passes, the decoder's entry)
+        if (mode == .cone) f.opts.stash_rows = try cone.ring(f.cfg);
     }
     if (rank != 0) return;
     const log = std.log.scoped(.dsv41);

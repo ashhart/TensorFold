@@ -84,7 +84,7 @@ fn Rules(comptime Rule: type) type {
             .{ .name = "TF_DSV41_PF_TBO_GM_SMS", .scope = .dsv41, .kind = .u32, .min = 8, .max = 48, .zero_ok = true, .trim = " ", .forms = "a whole count 0 or 8..48 (default 0)" },
             .{ .name = "TF_DSV41_STREAM_RB", .scope = .dsv41, .kind = .u32, .only = &.{ 0, 1, 2, 4 }, .trim = " ", .forms = "a whole count 0 / 1 / 2 / 4 (default 0)" },
             .{ .name = "TF_DSV41_MHC_PFDEC", .scope = .dsv41, .kind = .u64, .max = 64, .trim = " \t", .forms = "a whole count 0..64 (default 0)" },
-            .{ .name = "TF_DSV41_PREFILL", .scope = .dsv41, .kind = .word, .words = &.{ "full", "replay" }, .fold = false, .trim = " ", .forms = "full or replay" },
+            .{ .name = "TF_DSV41_PREFILL", .scope = .dsv41, .kind = .word, .words = &.{ "full", "replay", "cone" }, .fold = false, .trim = " ", .forms = "full, replay or cone" },
             .{ .name = "TF_DSV41_PROMPT_TAIL", .scope = .dsv41, .kind = .word, .words = &.{ "verify", "prefill" }, .fold = false, .trim = " ", .forms = "verify or prefill" },
             .{ .name = "TF_DSV41_MHC_DEFER_AT", .scope = .dsv41, .kind = .word, .words = &.{ "0", "off", "exchange" }, .word_values = &.{ 0, 0, 1 }, .fold = true, .trim = " \t\r\n", .forms = "0 or off or exchange" },
             .{ .name = "TF_DSV41_MHC_DEFER_AT_ROWS", .scope = .dsv41, .kind = .u64, .max = 64, .trim = " \t\r\n", .forms = "a whole count 0..64 (default 0)" },
