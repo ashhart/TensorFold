@@ -6,6 +6,7 @@
 #include <hip/hip_runtime.h>
 
 #include "decode/pages.hpp"
+#include "common/bf16_pair.hpp"
 #include "prefill_nonfinite.hpp"
 
 #ifndef TF_DOT2_SIGNED_ZERO
@@ -41,7 +42,10 @@ struct Dot<hip_bfloat16> {
     static constexpr unsigned top = 0x7f80u;
     using pair = __bf16 __attribute__((ext_vector_type(2)));
     static __device__ __forceinline__ float dot(pair a, pair b, float acc) {
-#if TF_DOT2_BF16
+#if defined(__gfx942__)
+        return tf_bf16_pair(static_cast<float>(a.x), static_cast<float>(a.y),
+                            static_cast<float>(b.x), static_cast<float>(b.y), acc);
+#elif TF_DOT2_BF16
         return __builtin_amdgcn_fdot2_f32_bf16(a, b, acc, false);
 #else
         // RDNA2 has no bf16 dot2: its caches are fp16, this only keeps the kernel building

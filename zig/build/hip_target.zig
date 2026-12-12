@@ -17,7 +17,8 @@ pub fn add(b: *std.Build, run: *std.Build.Step.Run, c: Caps) void {
     run.addArg(waveFlag(c.wave) catch @panic("unsupported HIP native wave"));
     run.addArg(b.fmt("-DTF_WAVE={d}", .{c.wave}));
     run.addArg(b.fmt("-DTF_DOT2_F16={d}", .{@intFromBool(c.dot2_f16)}));
-    run.addArg(b.fmt("-DTF_DOT2_BF16={d}", .{@intFromBool(c.dot2_bf16)}));
+    // Historical name: this selects storage aliases; native BF16 dot2 remains a separate device guard.
+    run.addArg(b.fmt("-DTF_DOT2_BF16={d}", .{@intFromBool(c.act == .bf16)}));
     run.addArg(b.fmt("-DTF_SDOT4={d}", .{@intFromBool(c.sdot4)}));
     run.addArg(b.fmt("-DTF_SDOT8={d}", .{@intFromBool(c.sdot8)}));
     run.addArg(b.fmt("-DTF_MATRIX={d}", .{@intFromBool(c.matrix == .wmma11 or c.matrix == .wmma12)}));

@@ -1,15 +1,24 @@
-// Provisional portable FP16 choices; costs are ordering only, with no measured throughput claim.
+// CDNA ordering from the supplied affine sweep; costs rank choices, they are not microseconds.
+// Source log omits dtype/head: these crossover seeds require a new BF16 device receipt.
 .{
     .gfx = "gfx942",
     .entries = .{
         .{ .id = "mlx.project.decode.stream", .cost = 0 },
-        .{ .id = "mlx.project.decode.reference", .cost = 1 },
+        .{ .id = "mlx.project.decode.row", .cost = 1 },
+        .{ .id = "mlx.project.decode.lanes", .cost = 2 },
+        .{ .id = "mlx.project.decode.block", .cost = 3 },
         .{ .id = "mlx.group.decode.stream", .cost = 0 },
         .{ .id = "mlx.routed.decode.row", .cost = 0 },
         .{ .id = "mlx.routed.decode.lanes", .cost = 1 },
         .{ .id = "mlx.routed.decode.block", .cost = 2 },
         .{ .id = "mlx.routed_act.decode.stream", .cost = 0 },
-        .{ .id = "mlx.project.prefill.block", .cost = 0 },
-        .{ .id = "mlx.routed.prefill.block", .cost = 0 },
+        .{ .id = "mlx.project.prefill.kp3", .cost = 0, .rows = 8 },
+        .{ .id = "mlx.project.prefill.kp1", .cost = 1, .rows = 128 },
+        .{ .id = "mlx.project.prefill.gemm", .cost = 2 },
+        .{ .id = "mlx.project.prefill.block", .cost = 3 },
+        .{ .id = "mlx.routed.prefill.kp3", .cost = 0, .items = 1024, .pairs_per_item = 4 },
+        .{ .id = "mlx.routed.prefill.kp1", .cost = 1, .pairs_per_item = 6 },
+        .{ .id = "mlx.routed.prefill.gemm", .cost = 2 },
+        .{ .id = "mlx.routed.prefill.block", .cost = 3 },
     },
 }
