@@ -272,7 +272,7 @@ pub const Drafter = struct {
     fn priceLone(d: *Drafter) !void {
         var timed: [round_costs.widths.len]lanes.config.Cost = undefined;
         const n = try round_costs.time(@constCast(d.target), d.target_kernels, d.s, d.io, 1, d.config.block, &timed);
-        d.n_lone = round_costs.chainCosts(timed[0..n], d.config.block, &d.lone);
+        d.n_lone = round_costs.chainCosts(timed[0..n], round_costs.slotRows(d.config.block, d.target.context), &d.lone);
     }
 
     /// `k` serial held blocks at `anchor` as `holdFn` runs them (block, sync, download each), fastest of three.
