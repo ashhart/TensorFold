@@ -29,7 +29,7 @@ const ChunkNaxArgs = extern struct {
     off_beta: u64,
     off_gend: u64,
 };
-const FastArgs = extern struct {
+pub const FastArgs = extern struct {
     nk: u32,
     nv: u32,
     rows: u32,
