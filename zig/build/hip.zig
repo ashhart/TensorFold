@@ -72,6 +72,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     hip_test_module.addIncludePath(b.path("zig/kernels/hip"));
     hip_test_module.addCSourceFile(.{ .file = b.path("zig/tests/hip/wave64_host.cpp"), .flags = &.{ "-std=c++17", "-fno-fast-math", "-ffp-contract=off", "-DTF_WAVE=32", "-DTF_MATRIX=1", "-D__gfx1151__", "-DTEST_NAME=tf_native32" } });
     hip_test_module.addCSourceFile(.{ .file = b.path("zig/tests/hip/wave64_host.cpp"), .flags = &.{ "-std=c++17", "-fno-fast-math", "-ffp-contract=off", "-DTF_WAVE=64", "-DTF_MATRIX=0", "-D__gfx942__", "-DTEST_NAME=tf_native64" } });
+    hip_test_module.addCSourceFile(.{ .file = b.path("zig/tests/hip/bf16_pair_host.cpp"), .flags = &.{ "-std=c++17", "-fno-fast-math", "-ffp-contract=off" } });
     const hip_tests = b.addTest(.{ .root_module = hip_test_module });
     const run_hip_tests = b.addRunArtifact(hip_tests);
     test_step.dependOn(&run_hip_tests.step);
@@ -205,6 +206,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     b.step("test-qwen35-hip-faults-host", "Qwen HIP page-reference rollback without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.family, .filters = &.{"Qwen HIP page faults:"} })).step);
     const flashnext_host = b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext }));
     test_step.dependOn(&flashnext_host.step);
+    b.step("test-flashnext-admission-hip-host", "Flash Next format and capacity admission without devices or loopback").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext, .filters = &.{"admission:"} })).step);
     b.step("test-flashnext-hip-host", "Flash Next HIP family CPU tests with inert kernels").dependOn(&flashnext_host.step);
     b.step("test-flashnext-proposal-hip-host", "Original Flash Next HIP IDs and head-row spans without device runtime").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext, .filters = &.{"Flash Next proposal:"} })).step);
     b.step("test-flashnext-staging-hip-host", "Flash Next prompt staging holds the MTP head's uploads after a chunk, or falls back below").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext, .filters = &.{"Flash Next staging:"} })).step);

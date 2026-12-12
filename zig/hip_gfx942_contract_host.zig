@@ -5,7 +5,7 @@ const scope = @import("build/hip_audit_scope.zig");
 const core = @import("core");
 const hip = @import("hip");
 test "contract dtype follows native capabilities and refuses unknown targets" {
-    try std.testing.expectEqual(kit.Kind.f16, try kit.actFor("gfx942:sramecc+:xnack-"));
+    try std.testing.expectEqual(kit.Kind.bf16, try kit.actFor("gfx942:sramecc+:xnack-"));
     try std.testing.expectEqual(kit.Kind.f16, try kit.actFor("gfx1030"));
     try std.testing.expectEqual(kit.Kind.bf16, try kit.actFor("gfx1151"));
     try std.testing.expectError(error.UnknownArchitecture, kit.actFor("gfx943"));

@@ -5,6 +5,7 @@
 #include <hip/hip_fp16.h>
 
 #include "common/arch.hpp"
+#include "common/bf16_pair.hpp"
 
 namespace tf {
 namespace rocm {
@@ -43,7 +44,7 @@ struct DotF16 {
     }
 };
 
-// BF16 v_dot2_f32_bf16 (gfx11 / gfx12).
+// BF16 pairs: native RDNA dot2, or the CDNA ordered FP32 pair baseline.
 struct DotBF16 {
     using elem = __bf16;
     using pair = bf16x2;
@@ -55,6 +56,8 @@ struct DotBF16 {
     __device__ static float dot(pair x, pair q, float acc) {
 #if TF_DEVICE_BF16_DOT2
         return __builtin_amdgcn_fdot2_f32_bf16(x, q, acc, false);
+#elif defined(__gfx942__)
+        return tf_bf16_pair(lo(x), hi(x), lo(q), hi(q), acc);
 #else
         __builtin_trap();
         return acc;

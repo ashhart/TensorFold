@@ -1,31 +1,36 @@
 # CDNA3 gfx942 HIP foundation
 
-This is a provisional FP16 native-wave64 foundation. It does not qualify every checkpoint or the full HIP backend on gfx942. BF16 scalar-dot, WMMA11/12 and MFMA are unavailable. Existing family dtype/format refusals remain in force. A future BF16/MFMA implementation needs its own product and rounding contracts.
+gfx942 uses BF16 activations on native wave64. Its hardware capability row still refuses the RDNA BF16 dot2 instruction and WMMA11/12. The portable BF16 pair widens both elements exactly and performs FP32 FMA on the low pair with the accumulator, then the high pair with that result. Attention and affine/dense tiles share that primitive. It has two ordered FP32 rounding nodes, no intermediate BF16/FP16 sum, and IEEE nonfinite propagation. This is a GPU implementation; it does not dispatch inference to the CPU. No MFMA tile or throughput claim is added.
+
+The build macro `TF_DOT2_BF16` selects BF16 storage aliases; the independent `TF_DEVICE_BF16_DOT2` guard selects the native RDNA instruction. On gfx942 only the former is enabled. Flash Next TFQ6/NVFP4 therefore passes its existing BF16 storage admission check. This capability does not qualify a checkpoint or remove other format, shape, resource or feature refusals.
 
 The exact base target is `gfx942`. Runtime identities can include validated `sramecc+/-` and `xnack+/-` features. A generic image is accepted on the same base; an explicit compiled feature requirement must match the device. Unknown, malformed, repeated, incompatible and neighboring targets refuse rather than substitute.
 
 All compiler entry points select native64 for gfx942 and native32 for the existing RDNA targets. Logical32 routing, reduction, scratch and row ownership remain unchanged. The subwave mask selects the calling half only on a native64 wave. The prefill dot body is forced inline. ISA fallbacks retain the existing shuffle widths and fold order.
 
-The dedicated tuning table contains portable ordinal preferences, not measured performance costs. Mandatory selection coverage rejects an empty table or missing fallback. It preserves default family and policy checks; it supplies no target timing or occupancy claim.
+The dedicated tuning table uses target-only crossover seeds from the supplied MI300X affine sweep: kp3 for plain prompts up to 8 rows, then kp1 through 128 plain rows and portable GEMM beyond. Routed kp3 takes at most 1,024 items and four pairs per item; kp1 takes at most six pairs per item, then GEMM. These routed bounds use the actual plan fields; prompt row bounds do not constrain routed entries. A grid over the qualified steady timing cells chooses those item/density bounds by geometric relative loss. Block remains the fallback when GEMM policy is off. Costs are ordinal ranks, not microseconds.
+
+The supplied 3,962-line log contains 3,206 TUNE records over 727 cells, including 122 unqualified records and 9 with more than 3% noise. Its source head and activation dtype are absent. The supplied FP16 prerequisite suggests an FP16 run; these seeds require fresh BF16 timing and exactness receipts before any BF16 speed claim. Shape-specific winners vary, so the compact table does not claim to reproduce every measured winner. Mandatory BF16 selection coverage exercises stream and GEMM policies independently and rejects an empty table or missing fallback. Every existing RDNA tuning document and capability row is unchanged.
 
 Resource receipts are separate from capability admission. The existing four RDNA measured tables remain unchanged. The default `hip-kernel-contract-limits` input contains only gfx1030, gfx1100, gfx1151 and gfx1201, so their full audits remain usable. Optional `hip-kernel-contract-objects` exports also include gfx942 bringup images. Explicitly auditing that directory, or a live unrecorded gfx942 target, refuses with `UnqualifiedArchitecture`; it cannot return a successful N/A. Add real target metadata and an independently validated CDNA allocation model before calling that audit qualified. Do not fill those rows with RDNA measurements or placeholder successes.
 
 ## Host checks
 
 ```sh
-zigb -Dhip=true hip-host-test check-native-hip-host -Dfixed-cpu --test-timeout 5m
+zigb -Dhip=true -Dhip-arch=gfx942 hip-host-test check-native-hip-host -Dfixed-cpu --test-timeout 5m
 zigb test-hip-headers test-environment-host test-gradient-serving -Dfixed-cpu --test-timeout 5m
 python3 tools/zig/env_names.py --check
+python3 tools/zig/forced_path_switches.py --check
 ```
 
-The host tests instrument the actual production subwave helper header at native32 and native64, including logical groups at threads32/96, paired masks, group ownership and planted legacy faults. They also cover strict target matching, independent wave observations, portable selection, finite-reference NaN refusal and192-GiB discrete admission with mock transfers above2^32. Instrumented intrinsics do not establish AMD instruction lowering or real GPU byte equality.
+The host tests instrument the actual production subwave helper header at native32 and native64, including logical groups at threads32/96, paired masks, group ownership and planted legacy faults. They also cover strict target matching, independent wave observations, portable selection, finite-reference NaN refusal and192-GiB discrete admission with mock transfers above2^32. The production pair also runs on the host against independent FP64 replay at both FP32 nodes, with controls for swapped pair order and a narrowed intermediate, BF16-only range, cancellation, NaN and infinity. Host execution does not establish AMD instruction lowering or real GPU byte equality.
 
 ## Device qualification
 
 On a provisioned gfx942 ROCm system, using its installed HIP compiler and the normal device reservation:
 
 ```sh
-zigb -Dhip=true -Dhip-arch=gfx942 -Dhipcc=HIPCC hip-gpu-test hip-affine-test hip-kernel-test
+zigb -Dhip=true -Dhip-arch=gfx942 -Dhipcc=HIPCC hip-gpu-test hip-affine-test hip-kernel-test hip-affine-tune
 zigb -Dhip=true -Dhip-arch=gfx942 -Dhipcc=HIPCC hip-kernel-contract-objects
 zigb -Dhip=true -Dhip-arch=gfx942 -Dhipcc=HIPCC native-hip
 ```
