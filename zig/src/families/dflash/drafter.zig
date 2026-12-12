@@ -32,6 +32,7 @@ pub fn Drafter(comptime L: type) type {
         step_ms: f64,
         /// Draft only in rounds of one live stream (shared Qwen4 MoE rounds run faster plain, as default MTP).
         lone_only: bool = false,
+        stream_bytes: usize = 0, // device bytes a slot's draft caches hold once opened (Facts.stream_bytes, admission)
         preparation: op.Preparation = .{ .mode = .bf16_reference },
         entries: []Entry, // one a target slot: every admitted stream can draft at once
 
@@ -58,7 +59,7 @@ pub fn Drafter(comptime L: type) type {
         }
         fn facts(p: *anyopaque) dr.Facts {
             const d = of(p);
-            return .{ .fixed_block = true, .depth = d.depth, .step_ms = d.step_ms, .plain_guard = false, .shared_heads = !d.lone_only };
+            return .{ .fixed_block = true, .depth = d.depth, .step_ms = d.step_ms, .stream_bytes = d.stream_bytes, .plain_guard = false, .shared_heads = !d.lone_only };
         }
         fn entry(d: *Self, s: *const L.Stream) !*Entry {
             for (d.entries) |*e| if (e.stream == s) return e;
