@@ -127,7 +127,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen4: host-only MTP round evidence reducer for a future drafting policy (not yet called; served output unchanged).
 
-- Qwen4-35B-A3B on CUDA: the MTP head's prompt pass keeps only its KV and indexer caches by default, skipping the proposal work prefill never reads (`TF_FLASHNEXT_PREFILL_MTP_LEAN`, now on for this shape); Flash Next keeps its full-head default, and `TF_FLASHNEXT_PREFILL_MTP_LEAN=0` restores it on Qwen4 (#7534, carries #7382). Thanks to @philip-pentatonic.
+- Flash Next and Qwen4-35B-A3B on CUDA: `TF_FLASHNEXT_PREFILL_MTP_LEAN` is read through one per-shape reader with host tests; `1` keeps only the MTP head's KV and indexer caches during prefill, skipping the proposal work prefill never reads. The default stays off on both shapes until device equality and timing qualify a Qwen4-35B-A3B default, so served output is unchanged (#7534, carries #7382). Thanks to @philip-pentatonic.
 
 - Qwen4 on CUDA: host-only groundwork for an opt-in paged KV cache (page layout and paged plan, with tests); nothing in serving uses it yet and default behaviour is unchanged.
 
