@@ -335,7 +335,7 @@ fn refusal(a: Allocator, o: api.Open, dense: bool) !?[]const u8 {
     if (@import("qwen27_remote.zig").refusal(o.remote_prefill, dense and std.mem.eql(u8, t, "qwen3_5"), o.drafts and o.drafter != null)) |why| return why;
     if (o.learn == null) return null;
     // the 27B and SenseNova-Loop write conversation states
-    if (o.learn_conversations and (loop_sn or (std.mem.eql(u8, t, "qwen3_5") and dense))) return null;
+    if (o.learn_conversations and (metal_families.isGemma4(t) or loop_sn or (std.mem.eql(u8, t, "qwen3_5") and dense))) return null;
     const name = metal_families.learnRefusalName(t, dense) orelse return null;
     if (o.learn_conversations) return try std.fmt.allocPrint(a, "{s} keeps conversation states on disk for Qwen3.8-27B, Nemotron, Flash Next and GLM-5.3-Flash: serve {s} without it", .{ spill.flag(o), name });
     const or_talks: []const u8 = if (loop_sn) " (keeps conversation states on disk with --learn-conversations)" else if (dense and std.mem.eql(u8, t, "qwen3_5")) " (Qwen3.8-27B keeps conversation states on disk with --learn-conversations)" else "";
