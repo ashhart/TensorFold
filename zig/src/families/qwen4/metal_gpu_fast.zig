@@ -188,6 +188,12 @@ pub fn routedFused(
         fast.encode(enc, srp, x.buffer, x.offset, shared_router_w.weight, shared_gate.buffer, shared_gate.offset, shared_gate.width, 0, true);
         ex.encodeRouteRotGuR1(enc, g, layer, x, logits, picks, weights, false);
         fast.encodeGuSwiglu(enc, gp, x.buffer, x.offset, dense.gate.weight, dense.up.weight, shared_act.buffer, shared_act.offset, true);
+        if (ex.canFusedR1(g, layer, 1)) {
+            ex.encodeGuSwigluR1(enc, g, layer, picks, false);
+            fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
+            ex.encodeDownCombR1(enc, g, layer, shared_gate, shared, picks, weights, y, true);
+            return true;
+        }
         ex.encodeGu(enc, g, layer, x, picks, true);
         ex.encodeSwigluRot(enc, g, layer, x.rows, picks, false);
         fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);

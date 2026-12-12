@@ -280,6 +280,7 @@ const QsaIdxCase = struct {
 
 const GdnMode = enum { fast_split, chunk_nax, chunk_nax_bad_shapes };
 const gdn_fast_shapes = [_]spec.Shape{
+    .{ .rows = 1, .n = 256, .k = 128 },
     .{ .rows = 8, .n = 256, .k = 128 },
     .{ .rows = 16, .n = 256, .k = 128 },
 };
