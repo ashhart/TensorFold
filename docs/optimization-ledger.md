@@ -32,11 +32,12 @@ Shared helpers that hold the cross-family parts:
 Flash Next CUDA sampled reductions: one check in top-k and batched verify/draft completions prepared (#2920);
 CUDA candidate bytes, parity and served/speed qualification are pending.
 
-Qwen4 CUDA commits recurrent state by selecting a verified frame. A contiguous pass moves it only if neither side has room.
-
 Qwen4 CUDA EXL3 can batch selected expert pairs in groups of 16 during prefill. [#7520](https://github.com/ashhart/TensorFold/pull/7520)
 
 Four B70 ranks share selected Qwen4 FP8 sparse attention indices on long prompt chunks. [#6432](https://github.com/ashhart/TensorFold/pull/6432)
+
+Qwen4 CUDA can commit a verified recurrent frame by index. The frame moves only if neither side fits the next run.
+The default backend keeps its allocation size and copy path. [#7815](https://github.com/ashhart/TensorFold/pull/7815)
 
 Inkling 2, Spark2.5, Llama and Ricursive Metal have prepared one-row BF16 output sharing. OUT=4 is the default;
 OUT=2/8 and the legacy OUT=1 remain selectable. Linux host parsing and planted-control checks are green. The macOS

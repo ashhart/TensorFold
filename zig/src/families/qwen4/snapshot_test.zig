@@ -10,6 +10,10 @@ fn prefix(s: *State) ![]u8 {
     return v.buffer[v.offset..][0..v.len];
 }
 test "Qwen4 prompt state: exact frame and KV prefix, complete pooled blocks, different destination capacity" {
+    try roundTrip(false);
+    try roundTrip(true);
+}
+fn roundTrip(flip: bool) !void {
     var p: cfg.Problem = .{};
     var c = try cfg.parse(a, @embedFile("fixtures/tiny-dense.json"), &p);
     defer c.deinit();
@@ -18,8 +22,14 @@ test "Qwen4 prompt state: exact frame and KV prefix, complete pooled blocks, dif
     defer s.close() catch unreachable;
     var dest = try State.open(a, &b, &c, 64, 4, std.math.maxInt(u64));
     defer dest.close() catch unreachable;
-    s.cursor.enabled = true;
-    dest.cursor.enabled = true;
+    s.cursor.enabled = flip;
+    dest.cursor.enabled = flip;
+    if (flip) {
+        try dest.reset();
+        try dest.begin(1);
+        try support.complete(&dest, &.{9});
+        try dest.keep(1);
+    }
     try s.reset();
     try s.begin(3);
     try support.complete(&s, &.{ 1, 2, 3 });

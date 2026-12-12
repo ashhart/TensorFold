@@ -171,4 +171,11 @@ test "Qwen4 frames: selecting a verified row preserves the committed bytes acros
     try stateIs(&s, 18);
     try std.testing.expectEqual(@as(usize, 10), s.pos);
     try std.testing.expectEqual(@as(usize, 1), b.copies);
+    b.fail_copy = true;
+    try std.testing.expectError(error.PlantedCopy, s.begin(4));
+    try std.testing.expectError(error.Qwen4StateMissingBase, s.abort());
+    try std.testing.expectError(error.Qwen4StatePhase, s.begin(1));
+    b.fail_copy = false;
+    try s.reset();
+    try stateIs(&s, 0);
 }
