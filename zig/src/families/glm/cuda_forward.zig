@@ -333,7 +333,7 @@ pub const Forward = struct {
     /// reduce.shares: [lo, hi) of the rows of a piece of `n` each rank owns: about equal, the first n % world one more.
     pub const share = cuda.rank_scatter.share;
 
-    /// Whether piece [lo, lo + n) splits (TF_GLM_PREFILL_REDUCE=split): at least one row for every rank.
+    /// Whether piece [lo, lo + n) splits (TF_GLM_PREFILL_REDUCE=split): a row for every rank, link_rows on the links.
     pub const splits = pieces_mod.splits;
 
     pub const copy = pieces_mod.copy;

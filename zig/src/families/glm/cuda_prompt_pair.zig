@@ -11,6 +11,10 @@ const Engine = engine.Engine;
 /// The fewest rows a paired step's second chunk takes: a shorter one's sites end before the first's exchanges do.
 pub const min_rows = fw.prefill_rows / 4;
 
+comptime { // so a one-piece second chunk (TF_GLM_OVERLAP_PIECES=1) splits on the links too, as pairBody needs
+    std.debug.assert(@import("cuda_forward_pieces.zig").link_rows <= min_rows);
+}
+
 /// A paired step's second chunk: twins of the prompt buffers, pieces on their side stream, and its first position.
 pub const Pair = struct {
     bp: fw.Buffers,

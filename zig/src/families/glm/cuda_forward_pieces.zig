@@ -1,4 +1,5 @@
 //! The existing pieced prompt exchanges, isolated so their diagnostic spans stay beside each stream operation.
+const std = @import("std");
 const cuda = @import("cuda");
 const relay = @import("cuda_relay.zig");
 const taps = @import("cuda_taps.zig");
@@ -11,6 +12,9 @@ const share = fw.Forward.share;
 /// overlap.ROW_STEP and PIECES_MAX: piece boundaries on the BF16 prompt matmul's 128-row blocks, at most 16 pieces.
 pub const row_step = 128;
 pub const max_pieces = 16;
+
+/// TF_GLM_LINK_GRAPHS's links carry a piece of this many rows or more; a shorter one takes gather's all-gather.
+pub const link_rows = 512; // on the links 384-row pieces lost to gather, 512-row ones broke even, 640-row ones won
 
 /// overlap.ranges: [lo, hi) row pieces of a chunk of `rows`, about equal on row_step boundaries (fewer when short).
 pub fn ranges(rows: usize, pieces: usize, out: *[max_pieces][2]usize) usize {
@@ -287,7 +291,11 @@ pub fn shareGlued(f: *const Forward, p: *const Pieces, lo: usize, n: usize, last
 }
 
 pub fn splits(f: anytype, n: usize) bool {
-    return f.split and n >= f.ranks[0].w.share.world;
+    const linked = switch (f.exchange) {
+        .local => false,
+        .nccl => |x| x.links != null,
+    };
+    return f.split and n >= f.ranks[0].w.share.world and (n >= link_rows or !linked);
 }
 
 pub fn room(r: anytype, lo: usize) u64 {
@@ -296,4 +304,23 @@ pub fn room(r: anytype, lo: usize) u64 {
 
 pub fn copy(f: anytype, stream: cuda.Stream, dst: u64, src: u64, bytes: usize) !void {
     try f.d.check(f.d.api.cuMemcpyDtoDAsync_v2(dst, src, bytes, stream.handle), "cuMemcpyDtoDAsync");
+}
+
+test "on the links a piece under link_rows takes the all-gather, a full chunk's pieces the links; else main's rule" {
+    const R = struct { w: struct { share: struct { world: usize } } };
+    const F = struct { split: bool, ranks: []const R, exchange: union(enum) { local, nccl: struct { links: ?u8 } } };
+    const four = [_]R{.{ .w = .{ .share = .{ .world = 4 } } }};
+    const links: F = .{ .split = true, .ranks = &four, .exchange = .{ .nccl = .{ .links = 1 } } };
+    const bare: F = .{ .split = true, .ranks = &four, .exchange = .{ .nccl = .{ .links = null } } };
+    const local: F = .{ .split = true, .ranks = &four, .exchange = .local };
+    const gather: F = .{ .split = false, .ranks = &four, .exchange = .{ .nccl = .{ .links = 1 } } };
+    for ([_]usize{ 3, 4, 256, 384, 511, 512, 768, 2048 }) |n| {
+        try std.testing.expectEqual(n >= 4, splits(bare, n));
+        try std.testing.expectEqual(n >= 4, splits(local, n));
+        try std.testing.expectEqual(n >= link_rows, splits(links, n));
+        try std.testing.expect(!splits(gather, n));
+    }
+    var cut: [max_pieces][2]usize = undefined; // TF_GLM_OVERLAP_PIECES's 3
+    for (cut[0..ranges(fw.prefill_rows, 3, &cut)]) |p| try std.testing.expect(splits(links, p[1] - p[0]));
+    for (cut[0..ranges(1024, 3, &cut)]) |p| try std.testing.expect(!splits(links, p[1] - p[0]));
 }
