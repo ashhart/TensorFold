@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- glm cuda: at `--tp 2` a follower skips a prompt step every rank refused before device work (`BadChunk`, `BadResume`, `PromptTooLong`), as it already did for `Cancelled`, so one refused request no longer stops both ranks.
+
 - perf(hip): reduce LDS and vectorize Flash Next sparse_lanes attention (#7556). Thanks to @AbrahamCete.
 
 - qwen4: EXL3 n-gram embeddings with a general trellis width K (K4 tables alongside K8), qualified on paired synthetic checkpoints (#7563). Thanks to @0xWhiteMage.
