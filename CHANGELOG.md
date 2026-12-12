@@ -273,6 +273,8 @@ hip: enable CDNA3 (`gfx942`) BF16 activation storage with ordered FP32 pair help
 - Lanes: opt-in `TF_SUFFIX_VOTE=1` (off by default) drafts a short continuation when at least three recent suffix matches agree on it; the target verifies every drafted token, so replies stay exact. Unset, `0` and the default path are unchanged.
 - Metal: `TF_LOAD_DIRECT=1` reads copied checkpoint shards past the macOS file cache (`F_NOCACHE`); off by default, so unset or `0` loads as before, and blank or other text stops a Metal start by name. Other backends read the setting as before (#7654). Thanks to @joshuaswarren.
 
+- qwen27 Metal: replies carry `gpu_seconds` without TF_Q27_PROFILE, so a serve's real GPU-busy vs decode-wall split is measurable on a stock build (#2089). Thanks to @joshuaswarren.
+
 - perf(hip): reduce LDS and vectorize Flash Next sparse_lanes attention (#7556). Thanks to @AbrahamCete.
 
 - qwen4: EXL3 n-gram embeddings with a general trellis width K (K4 tables alongside K8), qualified on paired synthetic checkpoints (#7563). Thanks to @0xWhiteMage.
