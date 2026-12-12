@@ -354,15 +354,11 @@ pub fn Engine(comptime G: type) type {
                 try item.state.canBeginMode(item.tokens.len, last_only);
                 for (item.tokens) |token| if (token >= e.c.vocab) return error.TokenOutOfRange;
             }
-            const tokens = try e.a.alloc(u32, count);
-            defer e.a.free(tokens);
-            var off: usize = 0;
-            for (items) |item| {
-                @memcpy(tokens[off..][0..item.tokens.len], item.tokens);
-                off += item.tokens.len;
-            }
-            var ls: [cfg.max_layers]graph.Layer = undefined;
-            const geometry = try graph.geometry(&e.c, try graph.layers(&e.c, &ls));
+            var local: @import("verifier_plan.zig").Plan = .{};
+            const verifier = if (@hasField(G, "verifier_plan")) &e.gpu.verifier_plan else &local;
+            const tokens = try verifier.gather(e.a, items, count);
+            defer verifier.release(e.a, tokens);
+            const geometry = try verifier.geometry(&e.c);
             const profile = e.profiled(count);
             e.gpu.begin() catch |err| {
                 e.fail();
@@ -416,7 +412,7 @@ pub fn Engine(comptime G: type) type {
                 for (items) |item| (try e.own(item.state)).rows_end = item.state.base_pos + item.tokens.len;
             }
             try ops.at(.draw);
-            off = 0;
+            var off: usize = 0;
             for (items) |item| {
                 const slot = try e.own(item.state);
                 const row = off + item.tokens.len - 1;
@@ -533,16 +529,12 @@ pub fn Engine(comptime G: type) type {
                 try item.state.canBegin(item.tokens.len);
                 for (item.tokens) |token| if (token >= e.c.vocab) return error.TokenOutOfRange;
             }
-            const tokens = try e.a.alloc(u32, count);
-            defer e.a.free(tokens);
-            var off: usize = 0;
-            for (items) |item| {
-                @memcpy(tokens[off..][0..item.tokens.len], item.tokens);
-                off += item.tokens.len;
-            }
+            var local: @import("verifier_plan.zig").Plan = .{};
+            const verifier = if (@hasField(G, "verifier_plan")) &e.gpu.verifier_plan else &local;
+            const tokens = try verifier.gather(e.a, items, count);
+            defer verifier.release(e.a, tokens);
             if (e.hc_cascade) |*rt| try cascade_fwd.admitGreedy(e, rt, items, count);
-            var ls: [cfg.max_layers]graph.Layer = undefined;
-            const geometry = try graph.geometry(&e.c, try graph.layers(&e.c, &ls));
+            const geometry = try verifier.geometry(&e.c);
             e.gpu.begin() catch |err| {
                 e.fail();
                 return err;

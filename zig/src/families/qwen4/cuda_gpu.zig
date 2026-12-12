@@ -27,6 +27,7 @@ pub fn Gpu(comptime C: type) type {
         /// The ANE prompt share exists only on the Metal backend.
         pub const has_ane = false;
         pub const Images = struct { projection: []const u8, hc_scalar: []const u8, hc: []const u8, gdn: []const u8, attention: []const u8, batch: []const u8, ple: []const u8 };
+        verifier_plan: @import("verifier_plan.zig").Plan = .{},
         experts: ?Routed = null,
         tfp6: ?Tfp6 = null,
         exlr8: ?Exlr8 = null,
