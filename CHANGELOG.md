@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+qwen4(metal): add GDN fast_split contract oracle and R1 loader cleanup
+
 mlx_tf: order tfq5_moe_down_rmsnorm_sum_bf16 y_tmp scratch with device memory barriers
 
 lanes: guard markTrimmed when a grant starts past the stream length
