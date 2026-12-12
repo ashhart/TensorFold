@@ -476,7 +476,11 @@ pub const State = struct {
     pub fn loadCache(st: *State, out: []fg.CacheEntry, policy_out: *?fg.PolicyCache) usize {
         policy_out.* = null;
         const path = st.cache_path orelse return 0;
-        const data = std.Io.Dir.cwd().readFileAlloc(st.io, path, st.gpa, .limited(2 << 20)) catch return 0;
+        const suggestions = @import("transfer.zig");
+        const data = std.Io.Dir.cwd().readFileAlloc(st.io, path, st.gpa, .limited(2 << 20)) catch |err| switch (err) {
+            error.FileNotFound => return suggestions.load(st.gpa, st.io, path, out, 0),
+            else => return 0,
+        };
         defer st.gpa.free(data);
         var count: usize = 0;
         var lines = std.mem.splitScalar(u8, data, '\n');
@@ -493,7 +497,7 @@ pub const State = struct {
                 }
             }
         }
-        return count;
+        return suggestions.load(st.gpa, st.io, path, out, count);
     }
 
     pub fn deleteCacheFile(st: *State) void {

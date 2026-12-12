@@ -3,5 +3,6 @@ test {
     _ = @import("day0_admit_test.zig");
     _ = @import("exact.zig");
     _ = @import("genome.zig");
+    _ = @import("transfer.zig");
     _ = @import("observe_rows_test.zig");
 }
