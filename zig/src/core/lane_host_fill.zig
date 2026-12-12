@@ -41,7 +41,7 @@ fn pick(h: *const LaneHost, among: enum { all, short, long }) ?usize {
     return found;
 }
 
-fn remaining(h: *const LaneHost, j: *const LaneHost.Job) u64 {
+pub fn remaining(h: *const LaneHost, j: *const LaneHost.Job) u64 {
     const completed = if (j.fill_began and h.core.backend.vtable.reports_fill)
         @max(j.stream.cached, j.stream.fill_at.load(.monotonic))
     else if (!j.fill_began and !j.stream.reuse_failed)
@@ -70,10 +70,9 @@ pub const Share = struct {
     call_rows: u32 = 0, // the row hint policyRun set for the call in flight (capRows); 0 outside its calls
     defaulted: bool = false, // the share came from an engine default
     env_share: bool = false, // the env's TENSORFOLD_PREFILL_SHARE is set
-
     balance: @import("lane_host_adaptive.zig").Controller = .{},
     pub const short_rows = 512;
-    pub const Policy = enum { stock, fcfs, adaptive };
+    pub const Policy = @import("lane_host_continuity.zig").Policy;
     pub const default_tokens: u32 = 2048; // fcfs at 2048 stalls decoders ~1.7 s a chunk (8192: ~5.9 s) for ~+13% last TTFT at N=8 x 14336
     pub const min_tokens: u32 = 64;
     pub const max_tokens: u32 = 16384; // 2 x flashnext Metal's prompt step (PMAX 8192), the most one staggered call takes (a solo 14336-row prompt is one 2 x 7168 call)
@@ -101,6 +100,7 @@ pub const Share = struct {
         const t = std.mem.trim(u8, text, " \t");
         if (std.mem.eql(u8, t, "fcfs")) return .fcfs;
         if (std.mem.eql(u8, t, "adaptive")) return .adaptive;
+        if (std.mem.eql(u8, t, "interactive")) return .interactive;
         return .stock;
     }
     /// Whole rows clamped to [min_tokens, max_tokens]; no number is the default.
@@ -140,9 +140,10 @@ pub const decode_cap_rows: u32 = 512;
 /// Prompts before the next round: none waiting is main's round; short ones go whole; then a long one's step when due.
 pub fn run(h: *LaneHost) void {
     if (h.filling.items.len == 0 or runnable(h) == 0) h.share.debt_ns = 0; // owed to streams that ended or paused: no one's
+    if (h.filling.items.len == 0) h.share.balance.window = .{};
     if (h.filling.items.len == 0) return;
-    if (h.share.policy == .adaptive) {
-        if (due(h)) if (pick(h, .all)) |at| @import("lane_host_adaptive.zig").visit(h, at);
+    if (h.share.policy.measured()) {
+        if (due(h)) if (pick(h, .all)) |at| @import("lane_host_continuity.zig").visit(h, at);
         return;
     }
     if (h.share.policy != .stock) return policyRun(h); // opt-in only; the default path below
@@ -275,7 +276,7 @@ pub fn longStep(h: *LaneHost, at: usize) u64 {
     // an engine default shares only while the prompt has the threshold's rows left; the flag shares every long prompt
     const p = if (h.share.defaulted and remaining(h, h.filling.items[at]) < Share.default_arm_rows) 1 else h.share.p;
     // timed on the host, so a step owed to decoders ends on the GPU; at p = 1 none is owed, and no earlier mark stays
-    h.filling.items[at].stream.settle_step = decoding and (p < 1 or h.share.policy == .adaptive);
+    h.filling.items[at].stream.settle_step = decoding and (p < 1 or h.share.policy.measured());
     if (p >= 1) return step(h, at);
     const t0 = std.Io.Clock.awake.now(h.io);
     const rows = step(h, at);
@@ -291,7 +292,7 @@ fn srptStep(h: *LaneHost, at: usize, decoding: bool) u64 {
     const first = h.srpt.decodeFirst(remaining(h, job), left) and h.srpt.lends(job.stream.prompt_len -| job.stream.cached, job.fill_lent_ns);
     const base = if (h.share.defaulted and remaining(h, job) < Share.default_arm_rows) 1 else h.share.p;
     const p = h.srpt.share(first, base, h.decode_cap and h.share.p >= 1);
-    h.filling.items[at].stream.settle_step = decoding and (p < 1 or h.share.policy == .adaptive);
+    h.filling.items[at].stream.settle_step = decoding and (p < 1 or h.share.policy.measured());
     const t0 = std.Io.Clock.awake.now(h.io);
     const rows = step(h, at);
     const ns: i64 = @intCast(t0.durationTo(std.Io.Clock.awake.now(h.io)).toNanoseconds());
