@@ -67,6 +67,7 @@ pub const Kernels = struct {
     rowdot_small: cuda.Function,
     topk: cuda.Function,
     conv: cuda.Function,
+    conv_v2: cuda.Function,
     softcap: cuda.Function,
     top1: cuda.Function,
     tobf: cuda.Function,
@@ -102,6 +103,7 @@ pub const Kernels = struct {
             .rowdot_small = try mod.function("tf_ink2_rowdot_small"),
             .topk = try mod.function("tf_ink2_topk"),
             .conv = try mod.function("tf_ink2_conv"),
+            .conv_v2 = try mod.function("tf_ink2_conv_v2"),
             .softcap = try mod.function("tf_ink2_softcap"),
             .top1 = try mod.function("tf_ink2_top1"),
             .tobf = try mod.function("tf_ink2_tobf"),
@@ -254,12 +256,20 @@ pub fn topk(k: *const Kernels, s: cuda.Stream, scores: u64, bias: u64, pick: u64
     try go(k.topk, s, .{ .x = @intCast(rows) }, topkThreads(experts), &a);
 }
 
-/// A short convolution over each of `streams` streams' rows, their states carried (ops.cu's tf_ink2_conv).
+/// Decode conv uses 1 warp (32 channels) per CTA with hoisted tap weights when rows <= 32 (4x CTA count, bit-exact).
+pub fn useConvV2(rows: i32) bool {
+    return rows > 0 and rows <= 32;
+}
+
+/// A short convolution over each of `streams` streams' rows, their states carried (ops.cu's tf_ink2_conv / conv_v2).
 pub fn conv(k: *const Kernels, s: cuda.Stream, c: ConvArgs, streams: usize) !void {
     var a: cuda.Args = .{};
     a.add(c);
     // a stream's rows in blocks of 32 (blocks past a stream's rows return at once)
     const z: u32 = @intCast(std.math.divCeil(i32, c.rows, 32) catch unreachable);
+    if (useConvV2(c.rows)) {
+        return go(k.conv_v2, s, .{ .x = @intCast(std.math.divCeil(i32, c.c, 32) catch unreachable), .y = @intCast(streams), .z = z }, 32, &a);
+    }
     try go(k.conv, s, .{ .x = @intCast(std.math.divCeil(i32, c.c, 128) catch unreachable), .y = @intCast(streams), .z = z }, 128, &a);
 }
 
@@ -351,6 +361,37 @@ test "ops.rowdot: which calls take the tile kernels" {
     try t.expect(!tiled(129, 32, 2304 + 1, 0, 0, true));
     try t.expect(!tiled(31, 16, 2304, 0, 0, false)); // fp32 as before: 32 rows, c % 128
     try t.expect(!tiled(32, 16, 2304, 2, 2, false)); // misaligned fp32 bases fall back: uint4 tile loads need 16 bytes
+}
+
+test "ops.conv: decode batches <= 32 rows dispatch 1-warp conv_v2 (4x CTA grid) and prompt batches keep conv" {
+    const t = std.testing;
+    try t.expect(useConvV2(1) and useConvV2(7) and useConvV2(32));
+    try t.expect(!useConvV2(0) and !useConvV2(33) and !useConvV2(2048));
+    const Fake = struct {
+        var last_fn: usize = 0;
+        var grid: [3]u32 = .{ 0, 0, 0 };
+        var block: u32 = 0;
+        fn launch(f: cuda.abi.Function, gx: c_uint, gy: c_uint, gz: c_uint, bx: c_uint, _: c_uint, _: c_uint, _: c_uint, _: cuda.abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) c_int {
+            last_fn = @intFromPtr(f);
+            grid = .{ gx, gy, gz };
+            block = bx;
+            return 0;
+        }
+    };
+    var d: cuda.Driver = undefined;
+    d.api.cuLaunchKernel = Fake.launch;
+    var k: Kernels = undefined;
+    k.conv = .{ .d = &d, .handle = @ptrFromInt(1) };
+    k.conv_v2 = .{ .d = &d, .handle = @ptrFromInt(2) };
+    const s: cuda.Stream = .{ .d = &d, .handle = null };
+    try conv(&k, s, .{ .x = 0, .state = 0, .w = 0, .c = 2304, .rows = 7, .mode = 0 }, 4);
+    try t.expectEqual(@as(usize, 2), Fake.last_fn);
+    try t.expectEqual([3]u32{ 72, 4, 1 }, Fake.grid);
+    try t.expectEqual(@as(u32, 32), Fake.block);
+    try conv(&k, s, .{ .x = 0, .state = 0, .w = 0, .c = 2304, .rows = 64, .mode = 0 }, 1);
+    try t.expectEqual(@as(usize, 1), Fake.last_fn);
+    try t.expectEqual([3]u32{ 18, 1, 2 }, Fake.grid);
+    try t.expectEqual(@as(u32, 128), Fake.block);
 }
 
 test {

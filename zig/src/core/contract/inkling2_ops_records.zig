@@ -49,6 +49,10 @@ pub const pending = [_]registry.CudaRecord{
     .{ .launch = .{ .name = "inkling2 ops tf_ink2_rowdot_rows16", .symbol = "tf_ink2_rowdot_rows16", .image = "inkling2_rows", .threads = 256, .min_sm = 80 }, .usage = rowdot_rows16_usage, .later_pending = true },
     .{ .launch = .{ .name = "inkling2 ops tf_ink2_rowdot_rows16_bf16", .symbol = "tf_ink2_rowdot_rows16_bf16", .image = "inkling2_rows", .threads = 256, .min_sm = 80 }, .usage = rowdot_rows16_bf16_usage, .later_pending = true },
 };
+/// Unmeasured decode conv launch awaiting five-SM nvcc cubin receipts on a CUDA runner.
+pub const conv_v2_pending = [_]registry.CudaRecord{
+    .{ .launch = .{ .name = "inkling2 ops tf_ink2_conv_v2", .symbol = "tf_ink2_conv_v2", .image = "inkling2_ops", .threads = 32, .min_sm = 80 }, .usage = registry.none, .later_pending = true },
+};
 /// nvcc 13.3's, where it differs.
 pub const cuda_133 = [_]registry.Override{
     .{ .name = "inkling2 ops tf_ink2_mix", .usage = .{ .{ .regs = 76, .static = 45712, .bound = 512 }, .{ .regs = 76, .static = 45712, .bound = 512 }, .{ .regs = 76, .static = 45712, .bound = 512 }, .{ .regs = 74, .static = 45712, .bound = 512 }, .{ .regs = 74, .static = 45712, .bound = 512 } } },
