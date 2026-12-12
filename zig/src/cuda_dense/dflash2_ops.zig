@@ -175,6 +175,11 @@ pub const Ops = struct {
         x.* = .{};
     }
 
+    /// Device bytes one slot's caches take on first use: keys and values, every layer, span - 1 + 128 rows of bf16.
+    pub fn slotBytes(c: dcfg.Config) usize {
+        return 2 * @as(usize, c.layers) * (@as(usize, c.span()) - 1 + absorb_rows) * c.kvWidth() * 2;
+    }
+
     /// Cache `index` (its handle is index + 1), emptied: a new stream starts from no kept rows.
     pub fn reset(o: *Self, index: usize) !u64 {
         if (index >= o.caches.len) return error.DFlash2Streams;
@@ -185,7 +190,7 @@ pub const Ops = struct {
             @memset(x.keys, .{ .d = o.t.d, .ptr = 0, .len = 0 });
             x.values = try o.a.alloc(Buffer, o.c.layers);
             @memset(x.values, .{ .d = o.t.d, .ptr = 0, .len = 0 });
-            const bytes = o.cap * @as(usize, o.c.kvWidth()) * 2;
+            const bytes = slotBytes(o.c) / (2 * @as(usize, o.c.layers));
             for (x.keys, x.values) |*k, *v| {
                 k.* = try Buffer.alloc(o.t.d, bytes);
                 v.* = try Buffer.alloc(o.t.d, bytes);

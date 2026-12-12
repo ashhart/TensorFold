@@ -47,7 +47,8 @@ pub fn Drafter(comptime R: type) type {
             const e = b.e;
             x.ops = try draft_ops.Ops.init(gpa, .{ .d = b.d, .s = e.s, .k = e.k, .embed = e.w.embed, .head = R.head(e.w), .hidden = g.hidden, .vocab = g.vocab }, &x.graph, backend.round_rows);
             errdefer x.ops.deinit();
-            x.inner = try Inner.init(gpa, x.ops.ops(), &x.graph, .{ .ptr = x, .taps = taps, .cache = cache }, c.depth(), step_ms, backend.round_rows);
+            const inner = try Inner.init(gpa, x.ops.ops(), &x.graph, .{ .ptr = x, .taps = taps, .cache = cache }, c.depth(), step_ms, backend.round_rows);
+            x.inner = priced(inner, c);
             return x;
         }
 
@@ -109,12 +110,20 @@ pub fn readConfig(a: std.mem.Allocator, io: std.Io, dir: []const u8, hidden: usi
     return c;
 }
 
+/// `d` with each slot's draft caches declared, so lanes admission counts them before a stream opens.
+pub fn priced(d: df.drafter.Drafter(lanes), c: dcfg.Config) df.drafter.Drafter(lanes) {
+    var p = d;
+    p.stream_bytes = draft_ops.Ops.slotBytes(c);
+    return p;
+}
+
 /// The refusals a --drafter on the dense engine words; null: not one of these.
 pub fn words(err: anyerror) ?[]const u8 {
     return switch (err) {
         error.DraftForAnotherTarget, error.DraftTargetLayersMissing => "--drafter: this DFlash2 checkpoint was made for another target (its width, vocabulary or tapped step count differ)",
         error.NotStockDFlash2, error.UnsupportedDraftTaps => "--drafter: this DFlash2 checkpoint is not a published shape the CUDA dense engine admits (its taps, layers, norms or rope differ)",
         error.BadDraftConfig, error.DFlash2Config => "--drafter: the drafter's config.json is not a DFlash2 config this server reads",
+        error.DraftLayerTypes => "--drafter: the drafter's layer_types does not name one attention type for each of its layers",
         error.DFlash2Weights, error.DFlash2Tensors, error.DraftTensorCoverage, error.DraftNativeDType, error.ProjectionShape => "--drafter: the drafter's model.safetensors does not hold the DFlash2 tensors its config names (BF16, by name and shape)",
         else => null,
     };
@@ -159,4 +168,23 @@ test "the published Nanbeige draft spans the served context and a block" {
     const c = try readConfig(a, io, dir, 3072, 166144, 44, 8192);
     try std.testing.expectEqual(@as(u32, 8200), c.span());
     try std.testing.expectEqualSlices(u32, &.{ 1, 10, 22, 32, 40 }, c.tapIds());
+}
+
+test "lanes admission counts a slot's draft caches: keys and values, 5 layers, 8327 rows of 1024 at context 8192" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = dcfg.nanbeige_fixture });
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer a.free(dir);
+    const c = try readConfig(a, io, dir, 3072, 166144, 44, 8192);
+    const slot: usize = 2 * 5 * (8200 - 1 + 128) * 1024 * 2;
+    try std.testing.expectEqual(slot, draft_ops.Ops.slotBytes(c));
+    var bare: df.drafter.Drafter(lanes) = .{ .gpa = a, .ops = undefined, .graph = undefined, .source = undefined, .depth = 7, .step_ms = step_ms, .entries = &.{} };
+    var inner = priced(bare, c);
+    const plain: lanes.drafted.Drafted = .{ .gpa = a, .target = undefined, .drafter = bare.drafter() };
+    const wrapped: lanes.drafted.Drafted = .{ .gpa = a, .target = undefined, .drafter = inner.drafter() };
+    try std.testing.expectEqual(@as(usize, 4096), try plain.streamBytes(4096));
+    try std.testing.expectEqual(@as(usize, 4096) + slot, try wrapped.streamBytes(4096));
 }
