@@ -157,3 +157,104 @@ test "cache pool: attach refusals leave original budget and no published owner o
     h.cache = null;
     try t.expectError(error.CacheDisabled, Pool.attach(&h, path));
 }
+
+test "cache pool: unbacked first victim cannot hide backed capacity under either policy" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    for ([_]@import("prompt_cache_decay.zig").Policy{ .main, .decayed_resume }) |policy| {
+        for ([_]bool{ false, true }) |backed_second| {
+            var tmp = t.tmpDir(.{});
+            defer tmp.cleanup();
+            try credits_test.setup(tmp.dir);
+            const path = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+            defer t.allocator.free(path);
+            const first = try Fixture.open("eligible-owner", .off, true, 9 * mib);
+            var other: ?*Fixture = null;
+            var h: Host = .{ .cache = &first.s };
+            var peer: Host = .{ .cache = null };
+            defer {
+                first.close();
+                if (other) |x| x.close();
+                if (h.elastic) |p| p.destroy(t.allocator);
+                if (peer.elastic) |p| p.destroy(t.allocator);
+            }
+            const second = try Fixture.open("eligible-peer", .off, true, 9 * mib);
+            other = second;
+            peer.cache = &second.s;
+            first.s.budget = 3 * mib;
+            second.s.budget = 3 * mib;
+            first.s.eviction = policy;
+            first.r.cadence.policy.min_tokens = 512;
+            first.f.padding = mib / 2;
+            second.f.padding = mib;
+            try Pool.attach(&h, path);
+            try Pool.attach(&peer, path);
+            const a = @import("rows_async_fixture.zig").prompt(71);
+            const b = @import("rows_async_fixture.zig").prompt(93);
+            try first.keep(&a, 32);
+            const unbacked = first.s.entries.items[0];
+            try t.expectEqual(@as(usize, 0), first.r.states.items.len);
+            h.elastic.?.prepare(&h, b.len);
+            try t.expectEqual(@as(u64, 2 * mib), first.s.budget);
+            const at: u32 = if (backed_second) 600 else 64;
+            try first.keep(&b, at);
+            if (backed_second) try first.idle(1);
+            try t.expect(!pc.rows.write.pending(first.r));
+            try t.expectEqual(@as(usize, if (backed_second) 1 else 0), first.r.states.items.len);
+            try t.expectEqual(@as(usize, 2), first.s.entries.items.len);
+            try t.expect(first.s.held > mib and first.s.held < 2 * mib);
+            const before = first.s.held;
+            const small = unbacked.bytes;
+            const selected = @import("prompt_cache_policy.zig").victimBut(&first.s, null, &.{}, 0).?;
+            try t.expect(first.s.entries.items[selected] == unbacked);
+            if (!backed_second) {
+                try t.expect(try peer.elastic.?.credits.demand.tryLock(t.io, .exclusive));
+                for (0..3) |_| h.idle();
+                peer.elastic.?.credits.demand.unlock(t.io);
+                peer.elastic.?.prepare(&peer, b.len);
+                try t.expectEqual(before, first.s.held);
+                try t.expectEqual(@as(usize, 2), first.f.live);
+                try t.expectEqual(@as(u64, 0), first.s.counts.evicted);
+                try t.expectEqual(@as(u64, 2 * mib), first.s.budget);
+                try t.expectEqual(@as(u64, mib), second.s.budget);
+                continue;
+            }
+            const thread = try std.Thread.spawn(.{}, prepare, .{ &peer, b.len });
+            var joined = false;
+            defer if (!joined) thread.join();
+            const start = std.Io.Clock.awake.now(t.io);
+            while (!try h.elastic.?.credits.wanted()) {
+                if (start.durationTo(std.Io.Clock.awake.now(t.io)).toNanoseconds() > 2 * std.time.ns_per_s)
+                    return error.PeerDidNotAsk;
+                try std.Io.sleep(t.io, .fromMilliseconds(1), .awake);
+            }
+            h.idle();
+            thread.join();
+            joined = true;
+            try t.expectEqual(@as(usize, 1), first.s.entries.items.len);
+            try t.expect(first.s.entries.items[0] == unbacked);
+            try t.expectEqual(small, first.s.held);
+            try t.expectEqual(@as(usize, 1), first.f.live);
+            try t.expectEqual(@as(u64, 1), first.s.counts.evicted);
+            try t.expectEqual(@as(u64, mib), first.s.budget);
+            try t.expectEqual(@as(u64, 2 * mib), second.s.budget);
+            try t.expectEqual(@as(u64, 3 * mib), h.elastic.?.credits.bytes() + peer.elastic.?.credits.bytes());
+            for (0..3) |_| h.idle();
+            try t.expectEqual(@as(u64, 1), first.s.counts.evicted);
+            peer.idle();
+            try t.expectEqual(@as(u64, mib), second.s.budget);
+            h.elastic.?.prepare(&h, b.len);
+            const hit = try first.s.lookup(t.allocator, &b, 0, &.{}, &.{}, &.{});
+            defer t.allocator.free(hit.marks);
+            const restored = hit.entry orelse return error.MissingRestoredState;
+            defer first.s.release(restored);
+            try first.s.family.vtable.restore(first.s.family.ptr, null, restored.saved);
+            const image: *@import("rows_fake.zig").Kept = @ptrCast(@alignCast(restored.saved));
+            const fresh: @import("rows_fake.zig").Fake = .{ .gpa = t.allocator, .padding = mib / 2, .prompt = &b };
+            const expected = try t.allocator.alloc(u8, image.img.len);
+            defer t.allocator.free(expected);
+            fresh.build(at, expected);
+            try t.expectEqualSlices(u8, expected, image.img);
+            try t.expect(first.f.restored_ok and restored.at == at);
+        }
+    }
+}

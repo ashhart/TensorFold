@@ -104,10 +104,15 @@ fn backed(r: *const pc.rows.Rows, e: *const pc.Entry) bool {
     return false;
 }
 
+fn eligible(ctx: *const anyopaque, entry: *const pc.Entry) bool {
+    const r: *const pc.rows.Rows = @ptrCast(@alignCast(ctx));
+    return backed(r, entry);
+}
+
 fn shed(s: *pc.Store) bool {
     const r = s.disk orelse return false;
     if (r.stopped or r.spill != .off or pc.rows.write.pending(r) or s.reservation_guard != null) return false;
-    const index = @import("prompt_cache_policy.zig").victimBut(s, null, &.{}, 0) orelse return false;
+    const index = @import("prompt_cache_policy.zig").victimEligible(s, null, &.{}, 0, false, .{ .ctx = r, .allows = eligible }) orelse return false;
     const entry = s.entries.items[index];
     if (entry.borrowers != 0 or entry.spill_pins != 0 or !backed(r, entry)) return false;
     entry.removed_as = .shed;
