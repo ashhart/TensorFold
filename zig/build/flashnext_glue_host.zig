@@ -55,4 +55,9 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, fa
     const gdn_vsplit_run = b.addRunArtifact(b.addTest(.{ .root_module = gdn_vsplit }));
     b.step("test-flashnext-gdn-vsplit-host", "Parallel-V bit-exact GDN prefill math and contract, without a GPU").dependOn(&gdn_vsplit_run.step);
     all.dependOn(&gdn_vsplit_run.step);
+    const vs_contract = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_gdn_vsplit_host.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "flashnext", .module = family } } });
+    vs_contract.addAnonymousImport("fatbin_contract_controls", .{ .root_source_file = b.addWriteFiles().add("empty-gdn-controls.fatbin", "") });
+    const vs_contract_run = b.addRunArtifact(b.addTest(.{ .root_module = vs_contract }));
+    b.step("test-flashnext-gdn-vsplit-contract-host", "Real parallel-V launch packing, complete adapter compile and independent FP32 witness without devices").dependOn(&vs_contract_run.step);
+    all.dependOn(&vs_contract_run.step);
 }
