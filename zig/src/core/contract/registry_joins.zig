@@ -107,6 +107,7 @@ pub const cuda_pending = @import("nvfp4_prefill_records.zig").records ++
     @import("moss_image_decoder_records.zig").records ++
     @import("weight_only_records.zig").cuda ++
     @import("weight_only_fast_records.zig").cuda ++
+    @import("projection_tile_records.zig").cuda ++
     @import("hc_activation_records.zig").cuda ++
     @import("qwen4_records.zig").cuda ++
     @import("qwen4_moe_records.zig").cuda ++ @import("qwen4_paged_attn_pending.zig").records ++
