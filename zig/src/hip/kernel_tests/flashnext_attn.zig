@@ -553,7 +553,9 @@ test "flashnext: opt-in bf16 wmma tree, plain, and prefill scores match bit-for-
     try s_tree.fill8(0);
     const st = t.stream.handle;
     try t.on.fn_idx_scores_bf16(ptr(?[*]const f32, dq), ptr(?*const anyopaque, dp), ptr(?[*]const i32, dc), ptr(?[*]f32, s_big), t.kind(), rows_big, heads, dims, blocks, blocks, top, st);
+    try t.stream.synchronize();
     try t.on.fn_idx_scores_bf16(ptr(?[*]const f32, dq), ptr(?*const anyopaque, dp), ptr(?[*]const i32, dc), ptr(?[*]f32, s_plain), t.kind(), rows_small, heads, dims, blocks, blocks, top, st);
+    try t.stream.synchronize();
     // Copy blocks [base_b..blocks) into every row's row_pooled so tree mode must produce plain WMMA's exact bits.
     for ([_]usize{ 3, 11 }) |extra_blocks| {
         const base_b: usize = blocks - extra_blocks;
