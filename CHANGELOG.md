@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen4: the Metal Q8 setup helper moved to the fast-path module without changing its branch order or cache loads; a frozen-main comparison test covers the move (an exact piece of #7505).
 
+
+
 - Added opt-in recurring-edit prompt checkpoint placement (`TF_EDIT_CACHE`, off by default) (#7636).
 
 - Tests: remove timing races in video_jobs_test cancel-during-submit and delete tests
