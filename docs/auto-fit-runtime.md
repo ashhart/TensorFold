@@ -13,7 +13,7 @@ weight conversion, offload guess or retry after a partial model load is performe
 Native admission checks capacity again; a concurrent allocation can invalidate a
 planning snapshot. A receipt is neither a physical fit guarantee nor a no-OOM promise.
 
-The initial priced adapter is dense BF16 Qwen4 on Metal, at most eight streams,
+The first priced adapter is dense BF16 Qwen4 on Metal, at most eight streams,
 without a positive MTP head, a learned drafter, a variant or auxiliary features.
 It validates the actual config and tensor inventory through the native loader and
 calls the existing whole-path admission at every context/stream candidate.
@@ -24,6 +24,24 @@ Every stored tensor payload is conservatively charged again in shared RAM beside
 the Metal buffers, including retained lexical mappings. This may refuse a case
 whose reclaimable pages would otherwise permit it. The automatic cache target is
 1 GiB, with a floor of zero. Fixed overrides remain fixed.
+
+Llama on Metal (`llama`, `mistral` and `nanbeige`, served rows only) is priced by
+its own load's functions. The weights are each shard's whole data section, as the
+loader maps it. Scratch is the decode batch's and the prompt chunk's buffers. Each
+stream holds its caches one slot past the window, charged as kv_pool's stream plan
+charges them. The Llama load limit (75% of RAM, or `LLAMA_LOAD_LIMIT_GB` capped at
+the working set) less its 2 GiB margin caps the measured room. A plan that fits
+passes startup's budget, window and stream checks at the same tuple. TFQ5
+checkpoints (including `qwen2`) stay unpriced: their store's bytes appear only at load.
+
+Qwen3.8-27B-class checkpoints on Metal are priced by serve's startup charge
+(`qwen27Budget`), read once and charged at every candidate. The charge covers the
+weights, a tied head's repack, the widened prompt frame and each stream's KV, state
+and scratch. The cap is the working set less its own margin. That adapter compiles
+for macOS only; it has no host test.
+
+Gemma 4, Qwen3.5-2B and GLM on Metal, and every CUDA and HIP family, stay refused.
+Each refusal names the allocation that only a load counts today.
 
 Other families and formats remain explicitly unpriced. Qwen4's synthetic host
 adapter is not a newly qualified released checkpoint. Metal4, a Q8 backbone,
@@ -43,7 +61,7 @@ A missing driver or unknown free count is never replaced by total capacity.
 Host gates:
 
 ```sh
-zig build test-auto-fit-host test-auto-fit-runtime-host -Dfixed-cpu
+zig build test-auto-fit-host test-auto-fit-runtime-host test-llama-fit-host -Dfixed-cpu
 zig build check-native-cuda-host -Dfixed-cpu
 ```
 
