@@ -322,6 +322,7 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "ernie5_5-moe")) return @import("contract_ernie5_5_moe.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "ernie5_5-dsp-tap")) return @import("contract_ernie5_5_dsp_tap.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "ernie5_5-dsp-pick")) return @import("contract_ernie5_5_dsp_pick.zig").run(gpu);
+    if (std.mem.eql(u8, cmd, "ernie5_5-dsp-halves")) return @import("contract_ernie5_5_dsp_halves.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "ernie5_5-tfq6")) return @import("ernie5_5_tfq6.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "tfq6-a8-staged")) return @import("tfq6_a8_staged_tests.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "ernie5_5-hca-lists")) return @import("contract_ernie5_5_hca_lists.zig").run(gpu);

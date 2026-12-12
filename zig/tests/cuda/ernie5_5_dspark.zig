@@ -147,6 +147,10 @@ pub fn run(gpu: check.Gpu, ckpt: ?[]const u8) !void {
     try mv.tap(taps);
     var xv = try ernie.dspark.Draft.init(gpu.gpa, &mv);
     defer xv.deinit();
+    // the same with the head and the Markov picks on each virtual rank's half of the vocabulary, joined
+    var xh = try ernie.dspark.Draft.init(gpu.gpa, &mv);
+    defer xh.deinit();
+    xh.chain = try ernie.draft_halves.Chain.init(gpu.gpa, &mv, w.draft.?.w1, w.draft.?.w2, xh.rows);
 
     var prng = std.Random.DefaultPrng.init(0x6473_7061);
     const ids = try a.alloc(u32, context_len);
@@ -160,6 +164,8 @@ pub fn run(gpu: check.Gpu, ckpt: ?[]const u8) !void {
     @memset(ones, 1);
     const by_row = try drafted(a, &m, &x, ids, bonus, ones, 0);
     const virt = try drafted(a, &mv, &xv, ids, bonus, &.{}, 0);
+    const halved = try drafted(a, &mv, &xh, ids, bonus, &.{}, 0);
+    const halved_other = try drafted(a, &mv, &xh, ids, bonus ^ 1, &.{}, 0);
     const rev = try a.dupe(u32, ids);
     std.mem.reverse(u32, rev);
     const alone = try drafted(a, &m, &x, rev, bonus ^ 1, &.{}, 0);
@@ -193,9 +199,10 @@ pub fn run(gpu: check.Gpu, ckpt: ?[]const u8) !void {
     try check.expect(std.mem.eql(u32, whole.drafts, whole.replayed), "ernie5_5-dspark: the device's picks {any} differ from the host's replay {any}", .{ whole.drafts, whole.replayed });
     try check.expect(same(whole, cut) and same(whole, by_row), "ernie5_5-dspark: the drafts or head rows differ in calls ({}) or by row ({})", .{ !same(whole, cut), !same(whole, by_row) });
     try check.expect(same(whole, virt), "ernie5_5-dspark: the drafts or head rows differ under two virtual ranks", .{});
+    try check.expect(same(whole, halved) and same(other, halved_other), "ernie5_5-dspark: the drafts {any} on the vocabulary's halves differ from the whole's {any}", .{ halved.drafts, whole.drafts });
     try check.expect(same(whole, turns[0]) and same(alone, turns[1]), "ernie5_5-dspark: a stream's drafts differ by turns with another ({}, {})", .{ !same(whole, turns[0]), !same(alone, turns[1]) });
     try check.expect(same(whole, late), "ernie5_5-dspark: a context of the last {d} rows differs from the whole's", .{ernie.dspark.window});
     try check.expect(!std.mem.eql(u16, whole.head, short.head), "ernie5_5-dspark: planted: a context of the last 50 rows gives the whole's head rows", .{});
     try check.expect(!std.mem.eql(u16, whole.head, other.head), "ernie5_5-dspark: planted: another bonus gives the same head rows", .{});
-    check.pass("ernie5_5-dspark: {s}: a {d}-token context through the target's taps {any} into the draft's window, a {d}-row block through {d} draft layers: drafts {any}, the host's replay of the picks the same; byte-identical in calls across 128, row by row, under two virtual ranks, by turns with another stream and from the window's first row; a 50-row context and another bonus move the head rows", .{ if (ckpt == null) "the fixture" else "the checkpoint", context_len, taps, x.rows, x.w.layers.len, whole.drafts });
+    check.pass("ernie5_5-dspark: {s}: a {d}-token context through the target's taps {any} into the draft's window, a {d}-row block through {d} draft layers: drafts {any}, the host's replay of the picks the same; byte-identical in calls across 128, row by row, under two virtual ranks (whole, and on the vocabulary's halves joined), by turns with another stream and from the window's first row; a 50-row context and another bonus move the head rows", .{ if (ckpt == null) "the fixture" else "the checkpoint", context_len, taps, x.rows, x.w.layers.len, whole.drafts });
 }

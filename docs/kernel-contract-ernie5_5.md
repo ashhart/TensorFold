@@ -19,6 +19,15 @@ release's 201,216-logit vocabulary at rank 256 and the fixture's 2,048 at rank 8
 indices and reached without its bias at a third (`ernie5_5-dsp-pick`; two controls: ties taken to the higher index, and
 the bias not added). It has no sums, so gate 4 has nothing to replay.
 
+CUDA also checks the same pick on two halves of the vocabulary, as two ranks run it (`ernie5_5/head.cu`,
+`tf_ernie55_dsp_pick_half` and `tf_ernie55_dsp_join`): each half's greatest output, its lowest index in the half and its
+fault into a slot, then the join keeps the lower half's pick unless the upper half's output is greater and copies w1's
+row of the pick. Each kernel runs with the other's release kernel, and the pick, the fault and the row must be the
+host's whole-vocabulary pick to the byte, over the same two vocabularies, with the greatest output tied twice in the
+lower half and once in the upper and reached without its bias at a fourth index (`ernie5_5-dsp-halves`; three
+controls: a half's ties taken to its higher index, a half's bias not added, and the join taking a tie to the upper
+half). They have no sums, so gate 4 has nothing to replay.
+
 CUDA also checks ERNIE 5.5's target draw (`ernie5_5/head.cu`, `tf_ernie55_draw`): a block a row of a greedy stream's
 verify window or first draw (or a rank's half of the row at two ranks), the lowest index of the row's greatest fp32
 logit, -0 equal to +0, as the backend's host draw takes it (`Ernie.draw`; a sampled stream still draws on the host from
