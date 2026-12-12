@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Tests: insert tools directory onto sys.path in test_bench_suite.py for standalone pytest runs (#TBD)
+
 - cli: add non-loading tensorfold fit command and serve --auto-fit planning contract (#7735).
 
 - Wire keyed-Gumbel noise and temperature into Qwen4 DFlash2 selector (#7700). Thanks to @lotar.
