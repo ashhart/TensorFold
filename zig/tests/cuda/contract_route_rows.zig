@@ -12,7 +12,7 @@ const g = contract.gates;
 const Dense = contract.dense.Dense;
 const rr = cuda.route_rows;
 
-pub const Kind = enum { logits, few, wide, slice, mid32, mid64 };
+pub const Kind = enum { logits, few, wide, slice, mid32, mid64, w1, eb2_k256, eb4_k128 };
 
 /// One fp32 MMA chain over the inputs from zero.
 fn chain(s: c.Shape) usize {
@@ -52,6 +52,33 @@ const mid64_served = [_]c.Shape{
     .{ .rows = 128, .n = 37, .k = 1040 },
     .{ .rows = 65, .n = 128, .k = 2688 },
 };
+/// 1-warp 8-expert weight-first PDL logits for small M on sm_121.
+const w1_served = [_]c.Shape{
+    .{ .rows = 1, .n = fn_e, .k = fn_d },
+    .{ .rows = 8, .n = fn_e, .k = fn_d },
+    .{ .rows = 16, .n = fn_e, .k = fn_d },
+    .{ .rows = 32, .n = fn_e, .k = fn_d },
+    .{ .rows = 8, .n = 37, .k = 1040 },
+    .{ .rows = 16, .n = 128, .k = 2688 },
+};
+/// sm_121 decode logits (rows <= 8, 2 experts/CTA, 2 stages of 256, weight-first PDL).
+const eb2_served = [_]c.Shape{
+    .{ .rows = 1, .n = fn_e, .k = fn_d },
+    .{ .rows = 3, .n = fn_e, .k = fn_d },
+    .{ .rows = 8, .n = fn_e, .k = fn_d },
+    .{ .rows = 8, .n = 257, .k = fn_d },
+    .{ .rows = 3, .n = 37, .k = 1040 },
+    .{ .rows = 1, .n = 128, .k = 2688 },
+};
+/// sm_121 verify/small-batch logits (rows 9..32, 4 experts/CTA, 3 stages of 128, weight-first PDL).
+const eb4_served = [_]c.Shape{
+    .{ .rows = 9, .n = fn_e, .k = fn_d },
+    .{ .rows = 16, .n = fn_e, .k = fn_d },
+    .{ .rows = 32, .n = fn_e, .k = fn_d },
+    .{ .rows = 17, .n = 257, .k = fn_d },
+    .{ .rows = 9, .n = 37, .k = 1040 },
+    .{ .rows = 16, .n = 128, .k = 2688 },
+};
 
 /// A logits form bit-equal to tf_route_logits: its row, expert and K tiles (K in steps of 16) and served shapes.
 fn replacement(name: []const u8, tile: [3]usize, served: []const c.Shape) c.Spec {
@@ -78,6 +105,9 @@ pub fn spec(kind: Kind) c.Spec {
         .slice => replacement("cuda route_rows tf_route_logits_slice", .{ 8, 8, 256 }, &slice_served),
         .mid32 => replacement("cuda route_rows tf_route_logits_m32", .{ 32, 16, 512 }, &mid32_served),
         .mid64 => replacement("cuda route_rows tf_route_logits_m64", .{ 64, 16, 256 }, &mid64_served),
+        .w1 => replacement("cuda route_rows tf_route_logits_w1", .{ 16, 8, 256 }, &w1_served),
+        .eb2_k256 => replacement("cuda route_rows tf_route_logits_eb2_k256", .{ 16, 2, 256 }, &eb2_served),
+        .eb4_k128 => replacement("cuda route_rows tf_route_logits_eb4_k128", .{ 16, 4, 128 }, &eb4_served),
     };
 }
 
@@ -105,6 +135,9 @@ pub fn launchForm(
         .slice => r.slice_fn,
         .mid32 => r.mid32_fn,
         .mid64 => r.mid64_fn,
+        .w1 => r.w1_fn,
+        .eb2_k256 => r.eb2_k256_fn,
+        .eb4_k128 => r.eb4_k128_fn,
     };
     const shared: u32 = switch (kind) {
         .logits => rr.many_shared,
@@ -113,9 +146,12 @@ pub fn launchForm(
         .slice => @intCast(rr.sliceShared(sh.rows, sh.k)),
         .mid32 => rr.mid32_shared,
         .mid64 => rr.mid64_shared,
+        .w1 => rr.w1_shared,
+        .eb2_k256 => rr.eb2_k256_shared,
+        .eb4_k128 => rr.eb4_k128_shared,
     };
     const tm: usize = switch (kind) {
-        .logits, .few => 16,
+        .logits, .few, .w1, .eb2_k256, .eb4_k128 => 16,
         .wide => 128,
         .slice => 8,
         .mid32 => 32,
@@ -124,10 +160,16 @@ pub fn launchForm(
     const te: usize = switch (kind) {
         .logits, .few => 32,
         .wide => 64,
-        .slice => 8,
+        .slice, .w1 => 8,
+        .eb2_k256 => 2,
+        .eb4_k128 => 4,
         .mid32, .mid64 => 16,
     };
-    const threads: u32 = if (kind == .logits or kind == .few or kind == .slice) 128 else 256;
+    const threads: u32 = switch (kind) {
+        .w1, .eb2_k256, .eb4_k128 => 32,
+        .logits, .few, .slice => 128,
+        .wide, .mid32, .mid64 => 256,
+    };
     const row_blocks: u32 = @intCast((sh.rows + tm - 1) / tm);
     const expert_blocks: u32 = @intCast((sh.n + te - 1) / te);
     // wide's x walks the expert blocks, so a row tile's run together
@@ -250,6 +292,9 @@ test "each served route logits shape is one RouteRows.logits or logitsMid launch
             .slice => try t.expect(x.rows <= 16 and rr.sliceShared(x.rows, x.k) <= rr.slice_most),
             .mid32 => try t.expect(mid and x.rows <= 64),
             .mid64 => try t.expect(mid and x.rows > 64),
+            .w1 => try t.expect(x.rows <= 32),
+            .eb2_k256 => try t.expect(x.rows <= 8),
+            .eb4_k128 => try t.expect(x.rows > 8 and x.rows <= 32),
             else => {},
         }
     };
