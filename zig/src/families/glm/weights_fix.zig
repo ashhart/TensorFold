@@ -4,6 +4,7 @@ const platform = @import("sys");
 const st = @import("../../core/safetensors.zig");
 const paced_read = @import("engine_api").paced_read;
 const file_cache = @import("../../core/checkpoint_file_cache.zig");
+const loadDirect = platform.environment.loadDirect;
 
 /// Copied shards stay open through all readers; each unique descriptor is hinted and closed once afterward.
 pub const Files = struct {
@@ -17,7 +18,7 @@ pub const Files = struct {
         try f.fds.ensureUnusedCapacity(f.a, 1);
         const fd = platform.c.open(path, .{ .ACCMODE = .RDONLY });
         if (fd < 0) return error.OpenFailed;
-        _ = platform.c.fcntl(fd, 48, @as(c_int, 1)); // F_NOCACHE
+        if (loadDirect()) _ = file_cache.bypass(fd); // F_NOCACHE
         f.paths.putAssumeCapacity(path, fd);
         f.fds.appendAssumeCapacity(fd);
         return fd;
