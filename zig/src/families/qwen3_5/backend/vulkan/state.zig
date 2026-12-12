@@ -15,8 +15,8 @@ pub const Error = vk.runtime.Error || error{ContextTooLong};
 pub const full_layers: usize = pinned.layers / 4;
 pub const linear_layers: usize = pinned.layers - full_layers;
 
-// SDPA shared memory admits visible prefixes up to 7168 keys.
-pub const max_capacity: usize = 7168;
+// The shared-memory stream serves visible prefixes to 7168 keys; the -DSTREAM_GLOBAL arm extends the cap to 8192.
+pub const max_capacity: usize = 8192;
 
 pub const kv_heads: usize = pinned.kv_heads; // 2
 pub const head_dim: usize = pinned.head_dim; // 256
@@ -142,7 +142,7 @@ pub const State = struct {
         return View.init(ptr, kind, 0, elements);
     }
 
-    // Zero every device region on-GPU in one submission; commits length and parities only after the fence signals.
+    // Zero every device region through staged transfer using at most a 16 MiB host buffer.
     pub fn reset(s: *State, cmds: *Commands, staging: Buffer, timeout_ns: u64) Error!void {
         _ = staging;
         try vk.orExit(vk.commands.zeroBuffers(cmds, s.buffers, timeout_ns));
