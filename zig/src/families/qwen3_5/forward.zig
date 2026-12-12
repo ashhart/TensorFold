@@ -148,7 +148,7 @@ pub fn run(m: *Model, s: *st.Scratch, segments: []const Segment, tokens: []const
 
 /// Ends the pass's kernels, then copies each segment's newest states into its cache on the GPU, after them.
 fn publish(m: *Model, cb: mtl.CommandBuffer, e: mtl.ComputeEncoder, s: *st.Scratch, segments: []const Segment, record: bool) void {
-    // the only compute encoder in this command buffer (runPartial waits on its first): this fence covers every kernel
+    // runPartial's tap waits on its first buffer; ANE handoffs open each encoder behind the last: covers every kernel
     e.updateFence(m.fence.id);
     e.end();
     const bl = cb.blit();
