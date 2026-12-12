@@ -310,9 +310,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 {
                     var pack_mod = try cuda.Module.load(driver, cuda.kernels.experts_pack);
                     defer pack_mod.unload();
-                    var rows_mod = try cuda.Module.load(driver, cuda.kernels.experts_rows);
-                    defer rows_mod.unload();
-                    h.layer = try load.loadLayerAt(gpa, driver, stream, &store, try pack_mod.function(wt.pack_symbol), try @import("cuda_scale_index.zig").resolve(rows_mod, true), "language_model.mtp.layers.0", false, false);
+                    var rows_mod: ?cuda.Module = if (cuda.kernels.experts_rows.len > 0) try cuda.Module.load(driver, cuda.kernels.experts_rows) else null;
+                    defer if (rows_mod) |*m| m.unload();
+                    const idx_fn: ?cuda.Function = if (rows_mod) |m| try @import("cuda_scale_index.zig").resolve(m, true) else null;
+                    h.layer = try load.loadLayerAt(gpa, driver, stream, &store, try pack_mod.function(wt.pack_symbol), idx_fn, "language_model.mtp.layers.0", false, false);
                 }
                 store.dropStaging(); // the head's experts are on the device
                 recode_window.finish();
@@ -325,7 +326,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const ids = try draftIds(gpa);
                 defer gpa.free(ids);
                 const head_load = @import("cuda_mtp_load.zig").NS(S);
-                const role = try head_load.mode();
+                const role = try head_load.modeFor(cuda.kernels.qmm.len > 0);
                 const head_t = try store.tensor("language_model.lm_head.weight");
                 const dense_head = head_t.dtype == .bf16 or (head_t.dtype == .u32 and head_t.rank == 2 and head_t.dim(1) == dims / 4);
                 h.artifact = try proposal.legacy.artifact(gpa, ids, .{ .vocab = vocab, .hidden = dims, .format = if (dense_head) "bf16" else "affine4", .group = if (dense_head) 0 else 32, .scale_recipe = if (dense_head) @tagName(role) else "stored affine4 group32" });

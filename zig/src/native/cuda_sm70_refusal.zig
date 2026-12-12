@@ -91,7 +91,7 @@ fn qwen4Nvfp4Kind(a: std.mem.Allocator, io: std.Io, dir: []const u8) !Qwen4Kind 
     return if (strEq(ev.object, "quant_algo", "NVFP4") and intEq(ev.object, "group_size", 16)) kind else .none;
 }
 
-/// Volta serves single-GPU dense Qwen3.5 MLX affine-4, plain Qwen4-35B (--tp 1/2/4) and Flash Next 125B (--tp 4) NVFP4.
+/// Volta serves single-GPU dense Qwen3.5 MLX affine-4, Qwen4-35B (--tp 1/2/4) and Flash Next 125B (--tp 4) NVFP4.
 pub fn product(a: std.mem.Allocator, io: std.Io, o: api.Open, moss_image: bool, problem: *[]const u8) !bool {
     const model = if (moss_image) "MOSS-Image" else o.model_type;
     if (isQwen4Moe(model)) {
@@ -105,8 +105,8 @@ pub fn product(a: std.mem.Allocator, io: std.Io, o: api.Open, moss_image: bool, 
             "sm_70 product: --precision full is not qualified; use checkpoint precision"
         else if (o.slide)
             "sm_70 product: --slide is not qualified on Volta; omit it"
-        else if (o.drafts or o.mtp_drafts != null or o.drafter != null)
-            "sm_70 product: drafting is not qualified for Qwen4/Flash Next on Volta yet; pass --no-drafts"
+        else if (o.mtp_drafts != null or o.drafter != null)
+            "sm_70 product: external --drafter and --mtp-drafts are not qualified for Qwen4/Flash Next on Volta; use the embedded MTP head or --no-drafts"
         else switch (try qwen4Nvfp4Kind(a, io, o.dir)) {
             .qwen4_35b => return false,
             .flashnext_125b => if (o.tp == 4)
@@ -151,7 +151,7 @@ test "sm_70 product: refuses other families, multi-GPU, vision, full precision a
     try std.testing.expect(try product(a, io, .{ .dir = "d", .model_type = "qwen3_5", .drafter = "df", .drafter_bits = 8 }, false, &problem));
 }
 
-test "sm_70 product: admits plain Qwen4-35B ModelOpt NVFP4 (--tp 1/2/4) and refuses drafts, bad TP and other formats" {
+test "sm_70 product: admits Qwen4-35B (--tp 1/2/4) and Flash Next 125B (--tp 4) NVFP4 with embedded MTP or --no-drafts" {
     const a = std.testing.allocator;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
@@ -163,10 +163,13 @@ test "sm_70 product: admits plain Qwen4-35B ModelOpt NVFP4 (--tp 1/2/4) and refu
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\"," ++ nvfp4 ++ "," ++ body35 ++ "}" });
     var problem: []const u8 = "";
     try std.testing.expect(!try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = false }, false, &problem));
+    try std.testing.expect(!try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = true }, false, &problem));
     try std.testing.expect(!try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = false, .tp = 2, .rank = 1 }, false, &problem));
-    try std.testing.expect(!try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = false, .tp = 4, .rank = 3 }, false, &problem));
-    try std.testing.expect(try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = true }, false, &problem));
-    try std.testing.expect(std.mem.indexOf(u8, problem, "--no-drafts") != null);
+    try std.testing.expect(!try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = true, .tp = 4, .rank = 3 }, false, &problem));
+    try std.testing.expect(try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = true, .drafter = "df" }, false, &problem));
+    try std.testing.expect(std.mem.indexOf(u8, problem, "--drafter") != null);
+    try std.testing.expect(try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = true, .mtp_drafts = 4 }, false, &problem));
+    try std.testing.expect(std.mem.indexOf(u8, problem, "--mtp-drafts") != null);
     try std.testing.expect(try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = false, .tp = 3 }, false, &problem));
     try std.testing.expect(try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = false, .tp = 4, .rank = 4 }, false, &problem));
     try std.testing.expect(try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = false, .slide = true }, false, &problem));
@@ -175,12 +178,13 @@ test "sm_70 product: admits plain Qwen4-35B ModelOpt NVFP4 (--tp 1/2/4) and refu
     const body125 = "\"text_config\":{\"model_type\":\"qwen4_exp_text\",\"hidden_size\":2560,\"num_experts\":512,\"num_experts_per_tok\":10,\"moe_intermediate_size\":640}";
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_exp\"," ++ nvfp4 ++ "," ++ body125 ++ "}" });
     try std.testing.expect(!try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = false, .tp = 4, .rank = 3 }, false, &problem));
+    try std.testing.expect(!try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = true, .tp = 4, .rank = 0 }, false, &problem));
     try std.testing.expect(try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = false, .tp = 1 }, false, &problem));
     try std.testing.expect(std.mem.indexOf(u8, problem, "--tp 4") != null);
     try std.testing.expect(try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = false, .tp = 2, .rank = 1 }, false, &problem));
     try std.testing.expect(std.mem.indexOf(u8, problem, "--tp 4") != null);
-    try std.testing.expect(try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = true, .tp = 4 }, false, &problem));
-    try std.testing.expect(std.mem.indexOf(u8, problem, "--no-drafts") != null);
+    try std.testing.expect(try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = true, .tp = 4, .drafter = "df" }, false, &problem));
+    try std.testing.expect(std.mem.indexOf(u8, problem, "--drafter") != null);
 }
 
 test "sm_70 startup: gates -Dgpu=sm_70, -Dsm=70, -Dsm=70,86 and prebuilt -Dfatbins; skips release multi-SM" {
