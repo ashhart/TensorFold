@@ -45,40 +45,50 @@ const Fake = struct {
     }
 };
 
+/// The fake driver, a draft folder whose confidence head sits at `confidence` (0: none) and a model on them.
+const Rig = struct {
+    d: cuda.Driver,
+    w: weights.Weights,
+    k: model.Kernels,
+    m: model.Model,
+
+    fn init(r: *Rig, c: config.Config, confidence: u64) void {
+        r.d.api.cuMemAlloc_v2 = Fake.alloc;
+        r.d.api.cuMemFree_v2 = Fake.free;
+        r.d.api.cuMemcpyHtoD_v2 = Fake.copy;
+        r.d.api.cuStreamSynchronize = Fake.sync;
+        r.d.api.cuCtxSynchronize = Fake.context;
+        Fake.n = 0;
+        const lin: cuda.qmmf.Weight = .{ .mode = .bf16, .codes = 0, .scales = 0, .n = 256, .k = 256, .npad = 256 };
+        r.w = .{ .gpa = t.allocator, .config = c, .head = lin, .draft = .{
+            .layers = &.{},
+            .proj = lin,
+            .proj_norm = 0,
+            .norm = 0,
+            .fold_fnw = 0,
+            .fold_base = 0,
+            .fold_scale = 1,
+            .w1 = 0,
+            .w2 = lin,
+            .confidence = confidence,
+        } };
+        r.k.lane.clusters = false; // partBytes reads only this of the lane
+        r.m.d = &r.d;
+        r.m.w = &r.w;
+        r.m.k = &r.k;
+        r.m.rows = model.window_rows;
+    }
+};
+
 test "the DSpark draft's init frees its device buffers at any failed allocation, the fold scale's before its append" {
     var problem: config.Problem = .{};
     const c = try config.parse(t.allocator, @import("config_edit.zig").release_json, &problem);
-    var d: cuda.Driver = undefined;
-    d.api.cuMemAlloc_v2 = Fake.alloc;
-    d.api.cuMemFree_v2 = Fake.free;
-    d.api.cuMemcpyHtoD_v2 = Fake.copy;
-    d.api.cuStreamSynchronize = Fake.sync;
-    d.api.cuCtxSynchronize = Fake.context;
-    Fake.n = 0;
-    const lin: cuda.qmmf.Weight = .{ .mode = .bf16, .codes = 0, .scales = 0, .n = 256, .k = 256, .npad = 256 };
-    const w: weights.Weights = .{ .gpa = t.allocator, .config = c, .head = lin, .draft = .{
-        .layers = &.{},
-        .proj = lin,
-        .proj_norm = 0,
-        .norm = 0,
-        .fold_fnw = 0,
-        .fold_base = 0,
-        .fold_scale = 1,
-        .w1 = 0,
-        .w2 = lin,
-        .confidence = 0,
-    } };
-    var k: model.Kernels = undefined;
-    k.lane.clusters = false; // partBytes reads only this of the lane
-    var m: model.Model = undefined;
-    m.d = &d;
-    m.w = &w;
-    m.k = &k;
-    m.rows = model.window_rows;
+    var r: Rig = undefined;
+    r.init(c, 0);
     var fail: usize = 0;
     while (true) : (fail += 1) {
         var failing = std.testing.FailingAllocator.init(t.allocator, .{ .fail_index = fail });
-        var x = dspark.Draft.init(failing.allocator(), &m) catch |e| {
+        var x = dspark.Draft.init(failing.allocator(), &r.m, true) catch |e| {
             if (e != error.OutOfMemory) return e;
             try t.expectEqual(@as(usize, 0), Fake.n); // index 0 is the fold scale's append
             continue;
@@ -88,4 +98,21 @@ test "the DSpark draft's init frees its device buffers at any failed allocation,
         try t.expect(fail > 0);
         break;
     }
+}
+
+test "the DSpark draft's init without the chances reads and allocates nothing more for a folder with a confidence head" {
+    var problem: config.Problem = .{};
+    const c = try config.parse(t.allocator, @import("config_edit.zig").release_json, &problem);
+    var made: [2][3]usize = undefined; // host allocations, device buffers, the head's floats
+    for ([_]u64{ 0, 1 }, &made) |head, *got| {
+        var r: Rig = undefined;
+        r.init(c, head); // 1: a head no read may reach (the fake driver has no download)
+        var counting = std.testing.FailingAllocator.init(t.allocator, .{});
+        var x = try dspark.Draft.init(counting.allocator(), &r.m, false);
+        defer x.deinit();
+        got.* = .{ counting.allocations, Fake.n, x.conf.len };
+    }
+    try t.expectEqual(made[0], made[1]);
+    try t.expectEqual(@as(usize, 0), made[1][2]);
+    try t.expect(made[1][0] > 0 and made[1][1] > 0); // the counts see init's own
 }

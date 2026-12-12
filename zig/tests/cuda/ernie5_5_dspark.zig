@@ -164,7 +164,7 @@ pub fn run(gpu: check.Gpu, ckpt: ?[]const u8) !void {
     var m = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, rows, positions, false);
     defer m.deinit();
     try m.tap(taps);
-    var x = try ernie.dspark.Draft.init(gpu.gpa, &m);
+    var x = try ernie.dspark.Draft.init(gpu.gpa, &m, true);
     defer x.deinit();
     // every block also scores its rows' chances from the confidence head (the folder's, the fixture's included)
     try check.expect(x.conf.len > 0, "ernie5_5-dspark: the draft has no confidence head", .{});
@@ -173,7 +173,7 @@ pub fn run(gpu: check.Gpu, ckpt: ?[]const u8) !void {
     var mv = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, rows, positions, true);
     defer mv.deinit();
     try mv.tap(taps);
-    var xv = try ernie.dspark.Draft.init(gpu.gpa, &mv);
+    var xv = try ernie.dspark.Draft.init(gpu.gpa, &mv, true);
     defer xv.deinit();
     xv.score = true;
 

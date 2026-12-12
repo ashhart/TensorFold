@@ -51,10 +51,11 @@ pub const Drafter = struct {
     }
 
     /// The draft on `m`, whose weights hold it (weights.loadDraft); the target's taps come through the lane core.
-    pub fn init(gpa: std.mem.Allocator, m: *model.Model) !*Drafter {
+    pub fn init(gpa: std.mem.Allocator, m: *model.Model, chances: bool) !*Drafter {
         const out = try gpa.create(Drafter);
         errdefer gpa.destroy(out);
-        out.* = .{ .gpa = gpa, .x = try dspark.Draft.init(gpa, m) };
+        out.* = .{ .gpa = gpa, .x = try dspark.Draft.init(gpa, m, chances) };
+        out.chances = out.x.conf.len > 0;
         return out;
     }
 

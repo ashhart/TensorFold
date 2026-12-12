@@ -80,7 +80,8 @@ pub const Draft = struct {
         return b.ptr;
     }
 
-    pub fn init(gpa: std.mem.Allocator, m: *model.Model) !Draft {
+    /// `confidence`: read the folder's confidence head for the chances (false: none read, none allocated).
+    pub fn init(gpa: std.mem.Allocator, m: *model.Model, confidence: bool) !Draft {
         const c = &m.w.config;
         const w: *const weights.Draft = if (m.w.draft) |*d| d else return error.NoDraftHead;
         const rows: usize = c.dspark.block;
@@ -117,7 +118,7 @@ pub const Draft = struct {
         x.cnt_host = try gpa.alloc(i32, rows);
         x.picks_host = try gpa.alloc(i32, 2 * rows);
         x.head = try gpa.alloc(u16, rows * hidden);
-        if (w.confidence != 0) {
+        if (confidence and w.confidence != 0) {
             const wide = hidden + c.dspark.rank;
             const raw = try gpa.alloc(u16, wide);
             defer gpa.free(raw);
