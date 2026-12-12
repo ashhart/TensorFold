@@ -60,6 +60,7 @@
     "TF_INKLING2_PROMPT_ROWS",
     "TF_INKLING2_REAL",
     "TF_INKLING2_RELBIAS",
+    "TF_INKLING2_SLIDING_V2",
     "TF_INKLING2_TINY",
     "TF_INKLING2_UNIT_SUMS",
     "TF_INK_AUTO_DRAFTER",
@@ -860,6 +861,28 @@
         },
         {
           "value": "32768",
+          "expect": "equal"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INKLING2_SLIDING_V2",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "sliding-v2",
+      "selector": "zig/src/families/inkling2/kernels.zig:106,197-214",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "different",
+          "reason": "64-key split-KV chunks change partial-reduction order relative to 256-key tf_ink2_attn chunks"
+        },
+        {
+          "value": "2",
           "expect": "equal"
         }
       ],
