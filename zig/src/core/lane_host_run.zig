@@ -82,7 +82,7 @@ fn loop(comptime memory: bool, h: *LaneHost) void {
         }
         h.unlock();
         const owed = h.share.debt_ns > 0; // a round is timed only while it pays a prompt step's debt down
-        const timed = owed or h.srpt.on; // srpt samples every round's time and tokens
+        const timed = owed or h.srpt.on or h.share.policy == .adaptive; // srpt samples every round's time and tokens
         const r0 = if (timed) std.Io.Clock.awake.now(h.io) else std.Io.Timestamp.zero;
         const before = if (h.srpt.on) @import("lane_host_srpt.zig").emittedTotal(h.core.live.items) else 0;
         var round = if (h.trace) |t| lane_trace.Event.round(t, h.core.live.items.len) else undefined;
@@ -94,6 +94,7 @@ fn loop(comptime memory: bool, h: *LaneHost) void {
         if (h.trace) |t| t.end(&round);
         if (timed) {
             const ns: i64 = @intCast(r0.durationTo(std.Io.Clock.awake.now(h.io)).toNanoseconds());
+            if (h.share.policy == .adaptive) h.share.balance.decoded(ns);
             if (owed) h.share.rounded(ns);
             if (h.srpt.on) @import("lane_host_srpt.zig").round(&h.srpt, ns, h.core.live.items, before);
         }
