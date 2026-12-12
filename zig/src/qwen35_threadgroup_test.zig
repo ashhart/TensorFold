@@ -125,6 +125,7 @@ test "Qwen3.5 Metal libraries: every threadgroup variable is declared in a kerne
             std.debug.print("library of {s} ({d} bytes), line {d}: threadgroup declared in non-kernel function {s}\n", .{ lib.functions[0], lib.source.len, f.line, nameOf(f.function) });
         }
     }
+    bad += (try outsideKernels(arena.allocator(), @import("kernel_sources").qwen35_head_pair)).items.len; // loaded beside them
     try std.testing.expectEqual(@as(usize, 0), bad);
 }
 
