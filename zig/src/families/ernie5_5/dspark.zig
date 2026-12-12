@@ -8,6 +8,8 @@ const state = @import("state.zig");
 const hca = @import("hca.zig");
 const hca_cuda = @import("cuda_hca.zig");
 const multimax = @import("multimax.zig");
+const draft_halves = @import("draft_halves.zig");
+const tp = @import("tp.zig");
 
 const DeviceBuffer = cuda.DeviceBuffer;
 
@@ -60,6 +62,10 @@ pub const Draft = struct {
     cnt_host: []i32,
     picks_host: []i32,
     head: []u16, // bf16 [rows][hidden]: the block's head rows before the norm (for the float64 reference)
+    chain: ?draft_halves.Chain = null, // two ranks: the head and picks on each rank's half of the vocabulary
+    link: ?*tp.Session = null, // rank 0's: it asks the other rank for its half of each block
+    halved: ?bool = null, // whether the other rank holds its half (agreed on the first block that asks)
+    words: std.ArrayList(i64) = .empty,
 
     pub fn buf(x: *Draft, len: usize) !u64 {
         return x.keep(try DeviceBuffer.alloc(x.m.d, @max(len, 4)));
@@ -123,6 +129,8 @@ pub const Draft = struct {
         x.gpa.free(x.cnt_host);
         x.gpa.free(x.picks_host);
         x.gpa.free(x.head);
+        if (x.chain) |*c| c.deinit();
+        x.words.deinit(x.gpa);
     }
 
     /// The context's store row base of draft layer i.
@@ -182,6 +190,7 @@ pub const Draft = struct {
             if (id >= v) return error.TokenOutOfVocab;
             try k.copy2d(s, m.w.embed + id * hidden * 2, hidden * 2, m.e + r * hidden * 2, hidden * 2, hidden * 2, 1);
         }
+        const halved = try x.ask(pending);
         // every row's keys: the context's last window (ring rows), then the block's rows (non-causal)
         const seen = q0 - ctx.from;
         for (0..n) |r| {
@@ -223,19 +232,38 @@ pub const Draft = struct {
         // the draft's fold and norm, the target's head (fp32); then each draft on the device, read back once
         try m.k.mhc.head(s, m.res[cur], x.w.fold_fnw, x.fold_scale, x.w.fold_base, m.row, .{ .rows = n }, eps, @floatCast(c.hc.eps));
         try m.k.norms.rms(s, m.row, .bf16, x.w.norm, m.rown, .bf16, n, hidden, eps);
-        try m.k.lane.matmulOut(s, m.rown, hidden, n, m.w.head, m.logits, .f32, k.part);
-        const coeffs = multimax.Coeffs.fromBf16(m.w.ranges, m.w.ts);
-        const rank: usize = c.dspark.rank;
-        try k.copy2d(s, x.w.w1 + @as(usize, pending) * rank * 2, rank * 2, x.ev, rank * 2, rank * 2, 1);
-        for (0..n) |i| {
-            try m.k.lane.matmulOut(s, x.ev, rank, 1, x.w.w2, x.bias, .f32, k.part);
-            try m.k.head.pick(s, .{ .logits = m.logits + i * v * 4, .bias = x.bias, .vocab = v, .k = coeffs, .w1 = x.w.w1, .rank = rank, .ev = x.ev, .out = x.picks + i * 4, .fault = x.picks + (n + i) * 4 });
+        var picks = x.picks;
+        if (halved) {
+            const ch = &x.chain.?;
+            try ch.lift(m);
+            try ch.run(m, pending);
+            picks = ch.picks;
+        } else {
+            try m.k.lane.matmulOut(s, m.rown, hidden, n, m.w.head, m.logits, .f32, k.part);
+            const coeffs = multimax.Coeffs.fromBf16(m.w.ranges, m.w.ts);
+            const rank: usize = c.dspark.rank;
+            try k.copy2d(s, x.w.w1 + @as(usize, pending) * rank * 2, rank * 2, x.ev, rank * 2, rank * 2, 1);
+            for (0..n) |i| {
+                try m.k.lane.matmulOut(s, x.ev, rank, 1, x.w.w2, x.bias, .f32, k.part);
+                try m.k.head.pick(s, .{ .logits = m.logits + i * v * 4, .bias = x.bias, .vocab = v, .k = coeffs, .w1 = x.w.w1, .rank = rank, .ev = x.ev, .out = x.picks + i * 4, .fault = x.picks + (n + i) * 4 });
+            }
         }
         try s.synchronize();
+        if (halved) try m.checkPeer();
         try (DeviceBuffer{ .d = m.d, .ptr = m.row, .len = n * hidden * 2, .borrowed = true }).download(0, std.mem.sliceAsBytes(x.head));
-        try (DeviceBuffer{ .d = m.d, .ptr = x.picks, .len = 2 * n * 4, .borrowed = true }).download(0, std.mem.sliceAsBytes(x.picks_host));
+        try (DeviceBuffer{ .d = m.d, .ptr = picks, .len = 2 * n * 4, .borrowed = true }).download(0, std.mem.sliceAsBytes(x.picks_host));
         for (x.picks_host[n..]) |f| if (f != 0) return error.NonFiniteLogits;
         for (out, x.picks_host[0..n]) |*o, p| o.* = @intCast(p);
+    }
+
+    /// Whether this block halves its head and picks: rank 0 sends the other rank its pending token (agreeing once).
+    fn ask(x: *Draft, pending: u32) !bool {
+        if (x.chain == null or !(x.halved orelse true)) return false;
+        const l = x.link orelse return true;
+        try tp.encode(x.gpa, .{ .draft = .{ .pending = pending } }, &x.words);
+        try l.send(x.words.items);
+        if (x.halved == null) x.halved = try l.agree(x.m.s, true);
+        return x.halved.?;
     }
 
     /// The last block's drafts replayed on the host from its head logits, a token at a time (the tests' reference).
