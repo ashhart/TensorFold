@@ -43,6 +43,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     @import("qwen4_ple_cuda_host.zig").wire(b, m);
     @import("qwen4_qsa_norm_host.zig").wire(b, m);
     @import("qwen4_qsa_scores_host.zig").wire(b, m);
+    @import("qwen4_qsa_paged_host.zig").wire(b, m);
     @import("qwen4_qsa_select_host.zig").wire(b, m);
     @import("qwen4_qsa_attn_host.zig").wire(b, m);
     @import("qwen4_node_attention_host.zig").wire(b, m);
