@@ -21,9 +21,14 @@ pub fn sourceTests(b: *std.Build, all: *std.Build.Step) void {
     const files = b.addWriteFiles();
     inline for (.{ "fast_norm", "fast_norm_gated" }) |name|
         _ = files.addCopyFile(b.path("zig/kernels/vulkan/" ++ name ++ ".comp"), name ++ ".comp");
+    // The two production norm inits as text, so the site-wiring checks read the files that ship.
+    inline for (.{ "norm_mlp", "gdn" }) |name|
+        _ = files.addCopyFile(b.path("zig/src/vulkan/" ++ name ++ ".zig"), name ++ ".zig.txt");
     const sources = b.createModule(.{ .root_source_file = files.add("norm_sources.zig",
         \\pub const fast_norm = @embedFile("fast_norm.comp");
         \\pub const fast_norm_gated = @embedFile("fast_norm_gated.comp");
+        \\pub const norm_mlp_zig = @embedFile("norm_mlp.zig.txt");
+        \\pub const gdn_zig = @embedFile("gdn.zig.txt");
     ) });
     const root = b.createModule(.{ .root_source_file = b.path("zig/norm_pair_source_host.zig"), .target = b.graph.host, .imports = &.{.{ .name = "vulkan_comp_sources", .module = sources }} });
     const run = b.addRunArtifact(b.addTest(.{ .root_module = root }));

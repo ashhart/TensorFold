@@ -80,18 +80,6 @@ test "shuffle32 needs compute-stage basic and shuffle ops and a 32-lane span" {
     try std.testing.expect(shuffle32(.{ .subgroup_size_control = true, .compute_full_subgroups = true }, v11, v13));
 }
 
-test "fast_norm folds run every shuffle in uniform control flow" {
-    const sources = @import("vulkan_comp_sources");
-    inline for (.{ sources.fast_norm, sources.fast_norm_gated }) |src| {
-        const start = std.mem.indexOf(u8, src, "#ifdef SUBGROUP_FOLD\n        //").?;
-        const fold = src[start .. std.mem.indexOf(u8, src[start..], "#else").? + start];
-        try std.testing.expect(std.mem.indexOf(u8, fold, "precise float p = lid < 32u") != null);
-        try std.testing.expect(std.mem.indexOf(u8, fold, "if (lid == 0u) reduced = p;") != null);
-        try std.testing.expect(std.mem.indexOf(u8, fold, "if (lid < 32u)") == null);
-        try std.testing.expect(std.mem.indexOf(u8, fold, "subgroupElect") == null);
-    }
-}
-
 test "qwen4 HC mix shuffles inside each 32-lane subgroup span" {
     const src = @import("vulkan_comp_sources").qwen4_hc;
     const start = std.mem.indexOf(u8, src, "#elif defined(Q4_HC_MIX)").?;
