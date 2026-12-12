@@ -57,9 +57,6 @@ pub const metal = blk: {
     }
     out[at] = .{ .name = "qwen4-native exlr8 q4_exlr8_jobs", .threads = 32, .reserved = 32, .tg_memory = 0 };
     at += 1;
-    const save = "tf_qwen4_gdn_save_conv";
-    out[at] = .{ .launch = .{ .name = "qwen4_hc " ++ save, .symbol = save, .image = "qwen4_hc", .threads = 1024 }, .usage = registry.none, .later_pending = true };
-    at += 1;
     if (at != out.len) @compileError("Qwen4 Metal inventory changed");
     break :blk out;
 };
