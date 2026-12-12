@@ -116,6 +116,7 @@ Every alternative uses the default or its declared matched reference. `different
 | qwen35 | `TF_QWEN35_ATTN_ALL_ROWS` | `0` | cuda | host parseAllRows plus rowsOnly; kernel execution on CUDA | `1` (equal) | `zig/src/families/qwen3_5/cuda_attention.zig:5` |
 | qwen35 | `TF_QWEN35_CHUNK` | `128` | metal | host strict chunk value, served-context bound and chunk planning | `1` (equal); `256` (equal) | `zig/src/native/qwen35.zig:59` |
 | qwen35 | `TF_QWEN35_CHUNK_SOLO` | unset | cuda | host rowsOf exact 4096/8192 selector plus scratchRows/passRows planning | `4096` (equal); `8192` (equal) | `zig/src/families/qwen3_5/cuda_solo.zig:16` |
+| qwen35 | `TF_QWEN35_CUDA_TAIL` | `0` | cuda | host prompt_cache_tail_test natural-cut marks; cuda_host_store keeps it to one device without slide, drafters or confidential keep | `1` (equal) | `zig/src/native/cuda_host_store.zig:20` |
 | qwen35 | `TF_QWEN35_FORK_PREFILL` | `0` | metal | host strict flag plus planned-store raw tail marks on the Qwen chunk grid and salted suffix lookups; Metal snapshots on device | `1` (equal) | `zig/src/native/qwen35.zig:197` |
 | qwen35 | `TF_QWEN35_GPU_ACCEPT` | `0` | cuda | device-only: accepts Qwen drafted verify windows on the CUDA GPU tree round | `1` (equal) | `zig/src/families/qwen3_5/cuda_gpu_accept.zig:4` |
 | qwen35 | `TF_QWEN35_METAL_KV_PAGES` | `0` | metal | host strict flag and KV-page configuration reader; Metal model execution | `1` (equal) | `zig/src/native/qwen35.zig:51` |
@@ -158,7 +159,7 @@ zig build -Dhip=true device-inkling2-hip -- /models/Inkling2
 zig build -Dvulkan=true device-qwen35-vulkan -- /models/Qwen3.5
 ```
 
-Each matched receipt compares token ids, SHA-256 and any checked operation-output digest. A mismatch prints `DIFFERENT` and the first differing token index and values; a documented difference must actually differ. Sampling arms use the same rule and seed in their host reference; cache-policy arms require admitted six-turn histories and observed eviction. Compile without execution with the corresponding `compile-FAMILY-forced-path-BACKEND` step.
+Each matched receipt compares token ids, SHA-256 and any checked operation-output digest. A mismatch prints `DIFFERENT` and the first differing token index and values; a documented difference must actually differ. Sampling arms use the same rule and seed in their host reference; cache-policy arms require admitted six-turn histories and observed eviction. Raw-tail arms send fresh, repeated, suffix-edited and prefix-edited raw prompts across one natural 4096-token cut and compare all four replies; a `tail-retained` alternative must resume the suffix edit from that cut. Compile without execution with the corresponding `compile-FAMILY-forced-path-BACKEND` step.
 
 Standalone Metal semantic compilation without an Apple SDK link: `zig build -Dtarget=aarch64-macos compile-forced-path-metal-host`. The separate `compile-exl3-host` step compiles the actual EXL3 test roots and needs the Apple SDK.
 
