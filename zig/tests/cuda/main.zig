@@ -161,7 +161,7 @@ fn compileInkling2Contracts() !void {
     const gpu: check.Gpu = undefined;
     const stream: cuda.Stream = undefined;
     var list: std.ArrayList(@import("core").contract.gates.Kernel) = .empty;
-    const set = try @import("contract_inkling2.zig").Set.init(gpu, stream, a, &list);
+    const set = try @import("contract_inkling2.zig").Set.init(gpu, stream, a, &list, undefined);
     set.deinit();
     var rig: @import("contract_rig.zig").Rig = undefined;
     const rng: std.Random = undefined;
