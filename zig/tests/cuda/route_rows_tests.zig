@@ -146,7 +146,98 @@ pub fn run(gpu: check.Gpu) !void {
     try fusedParity(&r, &g, 2560, 511, 511, 10, false);
     try fusedParity(&r, &g, 1040, 510, 509, 8, true);
     try fusedParity(&r, &g, 1040, 37, 36, 6, true);
-    check.pass("route rows: logits, top-k and fused decode v2 within float64 tolerance (worst {d:.3}), bits equal", .{r.worst});
+    try sm121LogitsParity(&r, &g, 2560, 513);
+    try sm121LogitsParity(&r, &g, 2560, 257);
+    try sm121LogitsParity(&r, &g, 1040, 37);
+    try topkPlanR8Parity(&r, &g, 256, 8);
+    try topkPlanR8Parity(&r, &g, 128, 6);
+    try logitsTopkBm128Parity(&r, &g, 2560, 256, 8, true);
+    try logitsTopkBm128Parity(&r, &g, 1056, 128, 6, false);
+    check.pass("route rows: logits, top-k, fused decode v2 and sm_121a router kernels within float64 tolerance (worst {d:.3}), bits equal", .{r.worst});
+}
+
+fn sm121LogitsParity(r: *Rig, g: *const cuda.route_rows.RouteRows, d: usize, e: usize) !void {
+    const ld = d + 64;
+    const x = r.bfs(32 * ld, 1);
+    const w = r.bfs(e * d, 0.05);
+    const dx = try r.dev(std.mem.sliceAsBytes(x));
+    const dw = try r.dev(std.mem.sliceAsBytes(w));
+    const forms = @import("contract_route_rows.zig");
+    for ([_]usize{ 1, 3, 8, 9, 16, 17, 32 }) |m| {
+        const ref = try r.out(m * e * 4);
+        try forms.launchForm(g, .logits, r.s, dx, ld, dw, ref, .{ .rows = m, .n = e, .k = d });
+        const want = std.mem.sliceAsBytes(try r.back(f32, ref, m * e));
+        for ([_]forms.Kind{ .w1, .eb2_k256, .eb4_k128 }) |kind| {
+            const got = try r.out(m * e * 4);
+            try forms.launchForm(g, kind, r.s, dx, ld, dw, got, .{ .rows = m, .n = e, .k = d });
+            try check.sameBytes("sm_121a route logits", std.mem.sliceAsBytes(try r.back(f32, got, m * e)), want);
+        }
+    }
+}
+
+fn topkPlanR8Parity(r: *Rig, g: *const cuda.route_rows.RouteRows, experts: usize, k: usize) !void {
+    const ld = experts + 1;
+    const slots = k + 1;
+    const l = try r.a.alloc(f32, 8 * ld);
+    for (l) |*v| v.* = (r.rng.float(f32) * 2 - 1) * 4;
+    for (0..experts) |i| l[i] = @floatFromInt(i % 3);
+    const dl = try r.dev(std.mem.sliceAsBytes(l));
+    for ([_]usize{ 1, 3, 8 }) |m| {
+        const pref = try r.out(m * slots * 4);
+        const wref = try r.out(m * slots * 4);
+        try g.topkOn(.block, r.s, dl, ld, experts, k, pref, wref, slots, m, true);
+        const p2 = try r.out(m * slots * 4);
+        const w2 = try r.out(m * slots * 4);
+        const members = try r.out(m * k * 4);
+        const items = try r.out(experts * 3 * 4);
+        const counts = try r.out(4);
+        try g.topkPlanR8(r.s, dl, ld, experts, k, m, slots, p2, w2, members, items, counts);
+        const want_p = try r.back(i32, pref, m * slots);
+        try check.sameBytes("topkPlanR8 picks", std.mem.sliceAsBytes(try r.back(i32, p2, m * slots)), std.mem.sliceAsBytes(want_p));
+        try check.sameBytes("topkPlanR8 wts", std.mem.sliceAsBytes(try r.back(f32, w2, m * slots)), std.mem.sliceAsBytes(try r.back(f32, wref, m * slots)));
+        const got_cnt = try r.back(i32, counts, 1);
+        const got_items = try r.back(i32, items, experts * 3);
+        const got_members = try r.back(i32, members, m * k);
+        var exp_cnt: i32 = 0;
+        var off: i32 = 0;
+        for (0..experts) |ex| {
+            var c: i32 = 0;
+            for (0..m) |row| for (0..k) |j| if (want_p[row * slots + j] == @as(i32, @intCast(ex))) {
+                try check.expect(got_members[@intCast(off + c)] == @as(i32, @intCast(row * slots + j)), "topkPlanR8 member", .{});
+                c += 1;
+            };
+            if (c > 0) {
+                try check.expect(got_items[@intCast(exp_cnt * 3 + 0)] == @as(i32, @intCast(ex)), "topkPlanR8 item expert", .{});
+                try check.expect(got_items[@intCast(exp_cnt * 3 + 1)] == off, "topkPlanR8 item off", .{});
+                try check.expect(got_items[@intCast(exp_cnt * 3 + 2)] == c, "topkPlanR8 item count", .{});
+                off += c;
+                exp_cnt += 1;
+            }
+        }
+        try check.expect(got_cnt[0] == exp_cnt, "topkPlanR8 active expert count", .{});
+    }
+}
+
+fn logitsTopkBm128Parity(r: *Rig, g: *const cuda.route_rows.RouteRows, d: usize, experts: usize, k: usize, shared: bool) !void {
+    const e = experts + @intFromBool(shared);
+    const slots = k + @intFromBool(shared);
+    const ld = d + 64;
+    const x = r.bfs(300 * ld, 1);
+    const w = r.bfs(e * d, 0.05);
+    const dx = try r.dev(std.mem.sliceAsBytes(x));
+    const dw = try r.dev(std.mem.sliceAsBytes(w));
+    for ([_]usize{ 256, 300 }) |m| {
+        const lref = try r.out(m * e * 4);
+        const pref = try r.out(m * slots * 4);
+        const wref = try r.out(m * slots * 4);
+        try g.logits(r.s, dx, ld, dw, lref, m, d, e);
+        try g.topkOn(.block, r.s, lref, e, experts, k, pref, wref, slots, m, shared);
+        const p2 = try r.out(m * slots * 4);
+        const w2 = try r.out(m * slots * 4);
+        try check.expect(try g.logitsTopkBm128(r.s, dx, ld, dw, p2, w2, m, d, experts, k, slots, shared), "logitsTopkBm128 launched", .{});
+        try check.sameBytes("logitsTopkBm128 picks", std.mem.sliceAsBytes(try r.back(i32, p2, m * slots)), std.mem.sliceAsBytes(try r.back(i32, pref, m * slots)));
+        try check.sameBytes("logitsTopkBm128 wts", std.mem.sliceAsBytes(try r.back(f32, w2, m * slots)), std.mem.sliceAsBytes(try r.back(f32, wref, m * slots)));
+    }
 }
 
 fn fusedParity(r: *Rig, g: *const cuda.route_rows.RouteRows, d: usize, e: usize, experts: usize, k: usize, shared: bool) !void {
