@@ -246,6 +246,7 @@ pub const lin2Mode = lin2.lin2Mode;
 pub const lin2ModeWk = lin2.lin2ModeWk;
 pub const twoTile = lin2.twoTile;
 pub const Lin2 = lin2.Lin2;
+pub const lin2_k2s = lin2.lin2_k2s; // dense3 widths with lin2 programs (no 16)
 
 /// x3seg's (WK, MINB) instances (TF_SEG_WIDTH: WK 8 takes any minb) and dense3's (TF_D3_WIDTH).
 pub const seg_cfgs = [_][2]u32{ .{ 4, 3 }, .{ 4, 2 }, .{ 8, 1 } };

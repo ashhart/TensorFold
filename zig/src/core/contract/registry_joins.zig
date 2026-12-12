@@ -118,6 +118,7 @@ pub const cuda_pending = @import("nvfp4_prefill_records.zig").records ++
     @import("registry_media.zig").cuda_pending ++
     @import("h3_image_cuda_records.zig").records ++
     @import("dense_rows_cuda_pending.zig").records ++
+    @import("dsv41_dense3_k16_pending.zig").records ++
     @import("dots_mocr_cuda_records.zig").pending ++
     @import("gdn_vsplit_records.zig").records;
 pub const metal_before = @import("fsr_records.zig").metal ++
