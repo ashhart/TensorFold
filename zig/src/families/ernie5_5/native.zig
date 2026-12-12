@@ -255,14 +255,13 @@ pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, ptr: *anyopaque, dir: []c
     };
     if (own.w.draft != null) return error.DSparkAlreadyAttached;
     try own.w.loadDraft(io, own.m.d, dir);
-    const d = try drafter.Drafter.init(gpa, &own.m);
+    // the confidence head's chances price a greedy stream's verify rows (none without the head or with the flag off)
+    const d = try drafter.Drafter.init(gpa, &own.m, try @import("sys").environment.read(bool, "TF_ERNIE55_CONFIDENCE", true));
     errdefer d.deinit();
     if (halves and own.m.halves != null) {
         d.x.chain = try draft_halves.Chain.init(own.gpa, &own.m, own.w.draft.?.w1, own.w.draft.?.w2, d.x.rows);
         d.x.link = own.link;
     }
-    // the confidence head's chances price a greedy stream's verify rows (a folder without the head: none)
-    d.chances = d.x.conf.len > 0 and try @import("sys").environment.read(bool, "TF_ERNIE55_CONFIDENCE", true);
     d.x.score = d.chances; // the hold is timed with the scoring on
     // the timed hold's first block agrees on the halves with the other rank
     const hold = try d.time(io);
