@@ -47,6 +47,7 @@ pub const Copy = struct {
 
 /// The engine, the streams' caches a save copies, and their prompts' images (cuda_native.zig's Lanes owns the maps).
 pub const Target = struct {
+    capacity: usize = std.math.maxInt(usize),
     e: *Engine,
     caches: *std.AutoHashMapUnmanaged(*lanes.Stream, *Cache),
     seen: *std.AutoHashMapUnmanaged(*lanes.Stream, []Seen),
