@@ -18,7 +18,20 @@ pub const Family = struct {
     limits: fit_request.Limits,
     costs: ?Costs, // null: no priced adapter yet, and `missing` names what is unpriced
     missing: []const u8 = "",
+    load_limit: ?u64 = null, // the family's own load ceiling less its margin: the device room is capped there
 };
+
+/// A family without priced costs: `missing` names the allocation only a load knows today.
+pub fn unpriced(name: []const u8, trained: ?u32, missing: []const u8) Family {
+    const context = trained orelse 1;
+    return .{ .name = name, .limits = .{ .trained_context = context, .default_context = context, .max_streams = 1 }, .costs = null, .missing = missing };
+}
+
+/// The unpriced family `table` (model type, name, missing allocation) lists for `model_type`, else null.
+pub fn named(table: []const [3][]const u8, model_type: []const u8, trained: ?u32) ?Family {
+    for (table) |row| if (std.mem.eql(u8, row[0], model_type)) return unpriced(row[1], trained, row[2]);
+    return null;
+}
 
 /// A refusal found before pricing: a bad checkpoint, an unsupported format or device architecture.
 pub const Blocked = struct { reason: fit_receipt.Reason, detail: []const u8 };
@@ -56,7 +69,8 @@ pub fn decide(in: Inputs) Receipt {
     if (in.unmeasured) |u| return stop(r, u.reason, u.detail);
     const at = fit_domains.limiting(in.domains) catch |e| return stop(r, .measurement_unavailable, @errorName(e));
     r.limiting = @intCast(at);
-    const limits = measuredLimits(in.domains, at) catch |e| return stop(r, .measurement_unavailable, @errorName(e));
+    var limits = measuredLimits(in.domains, at) catch |e| return stop(r, .measurement_unavailable, @errorName(e));
+    if (family.load_limit) |most| limits.device = capped(limits.device, most);
     r.usable = limits.device.usable() catch unreachable;
     var model = costs.model;
     model.max_context = family.limits.trained_context;
@@ -163,6 +177,12 @@ fn weightsAlone(placements: []const plan.Placement, usable: u64) ?u64 {
     for (placements) |p| least = @min(least orelse p.target.device, p.target.device);
     const w = least orelse return null;
     return if (w > usable) w - usable else null;
+}
+
+/// The device tier with its usable room at most `most`; the reserve stays as measured.
+fn capped(t: plan.TierLimit, most: u64) plan.TierLimit {
+    const room = t.usable() catch return t;
+    return if (room > most) .{ .limit_bytes = most + t.reserve_bytes, .reserve_bytes = t.reserve_bytes } else t;
 }
 
 /// The limiting device domain, plus the first host and SSD domains on other pools: a unified host view adds no room.

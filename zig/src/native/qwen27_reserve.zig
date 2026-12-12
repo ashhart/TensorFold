@@ -62,8 +62,11 @@ fn tiedHeadBytes(a: std.mem.Allocator, text: []const u8, c: Config) !usize {
     return q.tied_head.bytes(c.vocab, c.hidden, s.bits, s.group_size);
 }
 
-/// Startup's charge for `dir` on this Mac, no drafter or images; `weights` bytes stand in for the loaded model.
-pub fn budget(a: std.mem.Allocator, io: std.Io, dir: []const u8, weights: u64, context: u32, streams: u32, fixed: bool) !Budget {
+/// What every charge of one start reads once: the served config and this Mac's window, units, frame and room.
+pub const Start = struct { c: Config, window: u32, shared: bool, generation: u32, current: u32, held: usize, left: usize, working_set: usize };
+
+/// The start for `dir` on this Mac, refusing a `context` past the config first; `weights` stand in for the model.
+pub fn start(a: std.mem.Allocator, io: std.Io, dir: []const u8, weights: u64, context: u32) !Start {
     const path = try std.fs.path.join(a, &.{ dir, "config.json" });
     const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20));
     var problem: q.config.Problem = .{};
@@ -77,8 +80,19 @@ pub fn budget(a: std.mem.Allocator, io: std.Io, dir: []const u8, weights: u64, c
     const geometry = try q.attention_plan.Geometry.fromConfig(c, shared);
     const current = @max(loaded_rows, q.model.promptRows(c, 0, geometry));
     const held = @as(usize, @intCast(weights)) + try tiedHeadBytes(a, text, c) + memory.frameBytes(c, current);
-    const f = fit(c, context, window, streams, shared, 0, q.taps.layers.len, current, try memory.room(dev.maxWorkingSet(), held, cap()));
-    const r = try rows(f, dev.generation(), window);
+    return .{ .c = c, .window = window, .shared = shared, .generation = dev.generation(), .current = current, .held = held, .left = try memory.room(dev.maxWorkingSet(), held, cap()), .working_set = try memory.workingSet(dev.maxWorkingSet(), cap()) };
+}
+
+/// Startup's charge at `context` and `streams` on `s`: the widened frame and the streams' KV, state and scratch.
+pub fn charge(s: Start, context: u32, streams: u32, fixed: bool) !Budget {
+    if (context == 0 or context > s.c.max_position) return error.ContextFull;
+    const f = fit(s.c, context, s.window, streams, s.shared, 0, q.taps.layers.len, s.current, s.left);
+    const r = try rows(f, s.generation, s.window);
     const slots = f.streams(r, fixed) catch |err| if (err == error.TooManyStreams) 0 else return err;
-    return .{ .context = context, .streams = streams, .rows = r, .slots = slots, .total = held + try f.cost(r, if (slots == 0) streams else slots), .working_set = try memory.workingSet(dev.maxWorkingSet(), cap()) };
+    return .{ .context = context, .streams = streams, .rows = r, .slots = slots, .total = s.held + try f.cost(r, if (slots == 0) streams else slots), .working_set = s.working_set };
+}
+
+/// Startup's charge for `dir` on this Mac, no drafter or images; `weights` bytes stand in for the loaded model.
+pub fn budget(a: std.mem.Allocator, io: std.Io, dir: []const u8, weights: u64, context: u32, streams: u32, fixed: bool) !Budget {
+    return charge(try start(a, io, dir, weights, context), context, streams, fixed);
 }
