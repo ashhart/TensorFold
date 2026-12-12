@@ -105,7 +105,7 @@ fn Rules(comptime Rule: type) type {
             .{ .name = "TF_DSV41_CALIB_DEEP_REPS", .scope = .dsv41, .kind = .u32, .trim = " \t\r\n", .min = 1, .max = 50, .forms = "a whole number of timed runs from 1 to 50" },
             .{ .name = "TF_DSV41_CODE_ACCEPT", .scope = .dsv41, .kind = .toggle, .trim = " \t\r\n", .no_word = false, .yes_word = false, .forms = "0, 1, on, off, true or false (any case)" },
             .{ .name = "TF_DSV41_DRAFT_SKIP", .scope = .dsv41, .kind = .toggle, .trim = " \t\r\n", .no_word = false, .yes_word = false, .forms = "0, 1, on, off, true or false (any case)" },
-            .{ .name = "TF_DSV41_FORESPARK", .scope = .dsv41, .kind = .toggle, .trim = " \t\r\n", .no_word = false, .yes_word = false, .forms = "0, 1, on, off, true or false (any case)" },
+            .{ .name = "TF_DSV41_FORESPARK", .scope = .dsv41, .kind = .flag, .blank_default = false, .forms = "0 or 1" },
             .{ .name = "TF_DSV41_SAMPLED_CAL", .scope = .dsv41, .kind = .toggle, .trim = " \t\r\n", .no_word = false, .yes_word = false, .forms = "0, 1, on, off, true or false (any case)" },
             .{ .name = "TF_DSV41_DRAFT_TEMP_SCALE", .scope = .dsv41, .kind = .real, .trim = " \t\r\n", .forms = "a finite draft temperature scale of at least 0 (1 = unchanged, 0 = greedy draft)" },
             .{ .name = "TF_DSV41_DRAFT_TEMP_ADAPT", .scope = .dsv41, .kind = .toggle, .trim = " \t\r\n", .no_word = false, .yes_word = false, .forms = "0, 1, on, off, true or false (any case)" },
