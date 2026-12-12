@@ -24,6 +24,15 @@ fn isFlashNextRoutedExl3(a: Allocator, io: std.Io, dir: []const u8) bool {
     return routed and dense_out and dense_shared;
 }
 
+/// Whether `o` routes to Flash Next's `qwen4_moe_native` backend (35B NVFP4 on sm_70 or multi-GPU `--tp > 1`).
+pub fn isFlashNextQwen4Moe(a: Allocator, io: std.Io, o: api.Open) bool {
+    if (!std.mem.eql(u8, o.model_type, "qwen4_exp") and !std.mem.eql(u8, o.model_type, "qwen4_exp_text")) return false;
+    const qwen4 = @import("qwen4").family;
+    if (qwen4.safetensors_moe.dirFormat(a, io, o.dir, o.model_type) != .nvfp4) return false;
+    const built_sm70 = (@import("cuda").kernels.built_sm orelse 0) == 70;
+    return built_sm70 or o.tp > 1;
+}
+
 /// Whether `o` routes to the Qwen4 CUDA engine (dense Qwen4 or a supported 35B qwen4_moe checkpoint).
 pub fn isQwen4(a: Allocator, io: std.Io, o: api.Open) bool {
     const qwen4 = @import("qwen4").family;
@@ -33,7 +42,8 @@ pub fn isQwen4(a: Allocator, io: std.Io, o: api.Open) bool {
     // a TFQ5 pack with MLX dense layers goes to Flash Next on a -Dflashnext-qwen4-moe build, which reads both
     const flashnext = tfq5 and @import("cuda").kernels.flashnext_qwen4_moe and qwen4.moe_quant.mlxDense(a, io, o.dir);
     const sf = qwen4.safetensors_moe.dirFormat(a, io, o.dir, o.model_type);
-    const safetensors = sf != .none and !(@import("cuda").kernels.flashnext_qwen4_moe and sf == .nvfp4);
+    const built_sm70 = (@import("cuda").kernels.built_sm orelse 0) == 70;
+    const safetensors = sf != .none and !((@import("cuda").kernels.flashnext_qwen4_moe or built_sm70 or o.tp > 1) and sf == .nvfp4);
     return std.mem.eql(u8, o.model_type, "qwen4") or std.mem.eql(u8, o.model_type, "qwen4_text") or
         tfp6 or qwen4_exl3 or (tfq5 and !flashnext) or qwen4.exlr8_release.matches(io, o.dir, o.model_type) or safetensors;
 }

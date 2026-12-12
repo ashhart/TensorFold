@@ -12,53 +12,17 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const wt = @import("cuda_prompt_wt.zig").NS(S);
         const mtp = @import("cuda_mtp.zig").NS(S);
         const verify_rows = @import("cuda_rank_verify.zig").NS(S);
-
-        pub const Identity = extern struct {
-            config: [32]u8,
-            index: [32]u8,
-            program: [32]u8,
-            checkpoint: [32]u8,
-            context: u64,
-            chunk: u64,
-            decode_graph: u64 = 0,
-            mtp: u64 = 0,
-            head_sharded: u64 = 0,
-            image_tokens: u64 = 0,
-            max_images: u64 = 0,
-            dense_split: u64 = 0,
-        };
-
-        fn fileHash(io: std.Io, path: []const u8) ![32]u8 {
-            return @import("sys").file_identity.hash(io, path, std.math.maxInt(u64));
-        }
-
-        /// The checkpoint's bytes as both ranks see them: the pinned digest.
-        pub fn identity(a: std.mem.Allocator, io: std.Io, dir: []const u8, context: usize, chunk: usize) !Identity {
-            var checkpoint: [32]u8 = undefined;
-            const env = @import("sys").environment;
-            const digest = try env.path("TENSORFOLD_CHECKPOINT_SHA256", (env.Process{}).get("TENSORFOLD_CHECKPOINT_SHA256"));
-            if (digest) |given| {
-                if (given.len != 64) return error.NoCheckpointIdentity;
-                _ = std.fmt.hexToBytes(&checkpoint, given) catch return error.NoCheckpointIdentity;
-            } else checkpoint = try @import("core").checkpoint_identity.fullIdentity(a, io, dir);
-            const config = try std.fs.path.join(a, &.{ dir, "config.json" });
-            defer a.free(config);
-            const index = try std.fs.path.join(a, &.{ dir, "model.safetensors.index.json" });
-            defer a.free(index);
-            const program = try std.process.executablePathAlloc(io, a);
-            defer a.free(program);
-            return .{ .config = try fileHash(io, config), .index = try fileHash(io, index), .program = try fileHash(io, program), .checkpoint = checkpoint, .context = context, .chunk = chunk, .decode_graph = @intFromBool(@import("cuda_round_graph.zig").NS(S).enabled()), .head_sharded = @intFromBool(try @import("cuda_head.zig").enabled()), .dense_split = @intFromBool(try @import("cuda_dense_split.zig").NS(S).appliesDir(a, io, dir, 2)) };
-        }
-
-        /// How long a rank waits for its peer: a minute, or 30 while hashing.
-        pub fn linkWait() u64 {
-            const env = @import("sys").environment;
-            return if ((env.path("TENSORFOLD_CHECKPOINT_SHA256", (env.Process{}).get("TENSORFOLD_CHECKPOINT_SHA256")) catch null) != null) 60_000 else 30 * 60_000;
-        }
+        const id_mod = @import("cuda_rank_identity.zig").NS(S);
+        pub const Identity = id_mod.Identity;
+        pub const identity = id_mod.identity;
+        pub const identityFor = id_mod.identityFor;
+        pub const linkWait = id_mod.linkWait;
+        const sameIdentity = id_mod.sameIdentity;
 
         pub const Session = struct {
             gpa: std.mem.Allocator,
             rank: usize,
+            world: usize = 2,
             benchmark_group: ?[]const u8 = null,
             link: wire.Link,
             collective: Collective,
@@ -73,35 +37,39 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             available: std.atomic.Value(bool) = .init(true),
 
             /// `wait_ms` bounds the link and the hello.
-            pub fn init(a: std.mem.Allocator, io: std.Io, host: []const u8, port: u16, rank: usize, mine: Identity, wait_ms: u64) !*Session {
-                if (rank > 1) return error.BadRank;
+            pub fn init(a: std.mem.Allocator, io: std.Io, host: []const u8, port: u16, rank: usize, world: usize, mine: Identity, wait_ms: u64) !*Session {
+                if ((world != 2 and world != 4) or rank >= world) return error.BadRank;
                 const s = try a.create(Session);
                 errdefer a.destroy(s);
-                if (wait_ms > 60_000) std.log.info("flashnext: rank {d} waits up to {d} min for rank {d} and its checkpoint digest", .{ rank, wait_ms / 60_000, 1 - rank });
+                if (wait_ms > 60_000) std.log.info("flashnext: rank {d}/{d} waits up to {d} min for peer ranks and checkpoint digests", .{ rank, world, wait_ms / 60_000 });
                 const secret = @import("sys").rank_auth.Secret.fromEnv() catch |e| {
                     std.log.err("flashnext: {s}", .{@import("sys").rank_auth.explain(e) orelse @errorName(e)});
                     return error.RankSecret;
                 };
-                const link = try wire.Link.open(io, host, port, rank, wait_ms, &secret);
+                const link = try wire.Link.openWorld(io, host, port, rank, world, wait_ms, &secret);
                 errdefer link.close();
                 const until = wire.deadline(wait_ms);
                 var peer: Identity = undefined;
                 const hello: wire.Header = .{ .kind = .hello, .arg = rank, .bytes = @sizeOf(Identity) };
                 if (rank == 0) {
-                    try link.sendHeader(hello, until);
-                    try link.send(std.mem.asBytes(&mine), until);
-                    const h = try link.receiveHeader(until);
-                    if (h.kind != .hello or h.sequence != 0 or h.arg != 1 or h.bytes != @sizeOf(Identity) or h.flags != 0 or h.object != 0) return error.RankIdentity;
-                    try link.receive(std.mem.asBytes(&peer), until);
+                    for (0..link.count) |i| {
+                        const pl = link.peer(i);
+                        try pl.sendHeader(hello, until);
+                        try pl.send(std.mem.asBytes(&mine), until);
+                        const h = try pl.receiveHeader(until);
+                        if (h.kind != .hello or h.sequence != 0 or h.arg != i + 1 or h.bytes != @sizeOf(Identity) or h.flags != 0 or h.object != 0) return error.RankIdentity;
+                        try pl.receive(std.mem.asBytes(&peer), until);
+                        if (!sameIdentity(mine, peer)) return error.RankIdentity;
+                    }
                 } else {
                     const h = try link.receiveHeader(until);
                     if (h.kind != .hello or h.sequence != 0 or h.arg != 0 or h.bytes != @sizeOf(Identity) or h.flags != 0 or h.object != 0) return error.RankIdentity;
                     try link.receive(std.mem.asBytes(&peer), until);
                     try link.sendHeader(hello, until);
                     try link.send(std.mem.asBytes(&mine), until);
+                    if (!sameIdentity(mine, peer)) return error.RankIdentity;
                 }
-                if (!sameIdentity(mine, peer)) return error.RankIdentity;
-                s.* = .{ .gpa = a, .rank = rank, .link = link, .collective = try Collective.init(link, rank, 30_000), .drafting = mine.mtp == 1 };
+                s.* = .{ .gpa = a, .rank = rank, .world = world, .link = link, .collective = try Collective.init(link, rank, world, 30_000), .drafting = mine.mtp == 1 };
                 return s;
             }
 
@@ -115,7 +83,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 s.stopped = true;
                 s.available.store(false, .release);
                 s.collective.abort();
-                _ = std.c.shutdown(s.link.fd, std.posix.SHUT.RDWR);
+                s.link.shutdown();
             }
 
             pub fn deinit(s: *Session) void {
@@ -145,20 +113,23 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pub fn room(s: *Session, local: u64) !u64 {
                 const until = wire.deadline(600_000);
                 errdefer s.poison();
-                const mine: wire.Header = .{ .kind = .ready, .arg = local };
-                const peer = if (s.rank == 0) peer: {
-                    try s.link.sendHeader(mine, until);
-                    break :peer try s.link.receiveHeader(until);
-                } else peer: {
-                    const h = try s.link.receiveHeader(until);
-                    try s.link.sendHeader(mine, until);
-                    break :peer h;
-                };
-                if (peer.kind != .ready or peer.sequence != 0 or peer.object != 0 or peer.bytes != 0 or peer.flags != 0) return error.BadRankFrame;
-                return @min(local, peer.arg);
+                if (s.rank == 0) {
+                    var best = local;
+                    for (0..s.link.count) |i| {
+                        const h = try s.link.peer(i).receiveHeader(until);
+                        if (h.kind != .ready or h.sequence != 0 or h.object != 0 or h.bytes != 0 or h.flags != 0) return error.BadRankFrame;
+                        best = @min(best, h.arg);
+                    }
+                    try s.link.sendHeaderAll(.{ .kind = .ready, .arg = best }, until);
+                    return best;
+                }
+                try s.link.sendHeader(.{ .kind = .ready, .arg = local }, until);
+                const h = try s.link.receiveHeader(until);
+                if (h.kind != .ready or h.sequence != 0 or h.object != 0 or h.bytes != 0 or h.flags != 0) return error.BadRankFrame;
+                return @min(local, h.arg);
             }
 
-            /// The first collective once the peer has loaded: the load-ready exchange.
+            /// The first collective once every peer has loaded: the load-ready exchange.
             pub fn afterLoad(s: *Session, io: std.Io, ctx: *const cuda.Context, stream: cuda.Stream) !void {
                 _ = try s.room(std.math.maxInt(u64));
                 s.benchmark_group = try @import("core").benchmark_group.cuda(s.gpa, io, ctx, &s.collective, stream);
@@ -174,17 +145,22 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 h.sequence = s.next;
                 s.next = std.math.add(u64, s.next, 1) catch return error.BadRankFrame;
                 const until = wire.deadline(30_000);
-                try s.link.sendHeader(h, until);
-                try s.link.send(payload, until);
+                try s.link.sendHeaderAll(h, until);
+                try s.link.sendAll(payload, until);
                 return h;
             }
 
             pub fn ack(s: *Session, sent: wire.Header) !void {
                 errdefer s.poison();
-                const h = try s.link.receiveHeader(wire.deadline(30_000));
-                if (h.kind != .ack or h.sequence != sent.sequence or h.object != sent.object or h.bytes != 0 or h.arg != 0) return error.BadRankFrame;
-                if (h.flags == 1) return error.OutOfDeviceMemory;
-                if (h.flags != 0) return error.RemoteRank;
+                const until = wire.deadline(30_000);
+                var status: u32 = 0;
+                for (0..s.link.count) |i| {
+                    const h = try s.link.peer(i).receiveHeader(until);
+                    if (h.kind != .ack or h.sequence != sent.sequence or h.object != sent.object or h.bytes != 0 or h.arg != 0) return error.BadRankFrame;
+                    if (status == 0 or h.flags == 1) status = h.flags;
+                }
+                if (status == 1) return error.OutOfDeviceMemory;
+                if (status != 0) return error.RemoteRank;
             }
 
             pub fn create(s: *Session, cap: usize) !prompt.Seq {
@@ -305,7 +281,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
 
             pub fn follow(s: *Session, comptime Tri: type, tri: Tri, logits: u64) !void {
-                if (s.rank != 1) return error.BadRank;
+                if (s.rank == 0) return error.BadRank;
                 errdefer s.poison();
                 const payload = try s.gpa.alloc(u8, wire.max_payload);
                 defer s.gpa.free(payload);
@@ -437,10 +413,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         }
 
-        fn sameIdentity(a: Identity, b: Identity) bool {
-            return std.mem.eql(u8, std.mem.asBytes(&a), std.mem.asBytes(&b));
-        }
-
         /// Refuse malformed operations before looking up an owner or touching the GPU.
         pub fn shape(h: wire.Header) !void {
             switch (h.kind) {
@@ -456,31 +428,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 .stop => if (h.object != 0 or h.arg != 0 or h.bytes != 0 or h.flags != 0) return error.BadRankFrame,
                 else => return error.BadRankFrame,
             }
-        }
-
-        test "rank identity binds checkpoint, config, index, program and execution settings" {
-            const base: Identity = .{ .config = @splat(1), .index = @splat(2), .program = @splat(3), .checkpoint = @splat(4), .context = 4096, .chunk = 64 };
-            try std.testing.expect(sameIdentity(base, base));
-            inline for (.{ "config", "index", "program", "checkpoint" }) |name| {
-                var other = base;
-                @field(other, name)[0] ^= 1;
-                try std.testing.expect(!sameIdentity(base, other));
-            }
-            var other = base;
-            other.context += 1;
-            try std.testing.expect(!sameIdentity(base, other));
-            other = base;
-            other.chunk += 1;
-            try std.testing.expect(!sameIdentity(base, other));
-            other = base;
-            other.decode_graph = 1;
-            try std.testing.expect(!sameIdentity(base, other));
-            other = base;
-            other.mtp = 1;
-            try std.testing.expect(!sameIdentity(base, other));
-            other = base;
-            other.head_sharded = 1;
-            try std.testing.expect(!sameIdentity(base, other));
         }
 
         test "rank operations refuse invalid geometry and unsupported hooks before execution" {
@@ -529,68 +476,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         test "tensor ranks agree on image admission limits" {
-            const base: Identity = .{ .config = @splat(1), .index = @splat(2), .program = @splat(3), .checkpoint = @splat(4), .context = 4096, .chunk = 64 };
-            inline for (.{ "image_tokens", "max_images" }) |name| {
-                var changed = base;
-                @field(changed, name) = 1;
-                try std.testing.expect(!sameIdentity(base, changed));
-            }
             try shape(.{ .kind = .media, .object = 1, .arg = 4096, .bytes = 12 });
             try std.testing.expectError(error.BadRankFrame, shape(.{ .kind = .media, .object = 1, .arg = 4096, .bytes = 65 * 12 }));
             _ = @import("cuda_rank_media.zig").NS(S);
         }
 
-        test "rank identity: the cached full digest by default, a given digest when set, and the wait each allows" {
-            const t = std.testing;
-            const env = @import("sys").env;
-            var tmp = t.tmpDir(.{});
-            defer tmp.cleanup();
-            const header = "{\"w\":{\"dtype\":\"U8\",\"shape\":[4],\"data_offsets\":[0,4]}}";
-            var shard: [8 + header.len + 4]u8 = undefined;
-            std.mem.writeInt(u64, shard[0..8], header.len, .little);
-            @memcpy(shard[8..][0..header.len], header);
-            @memcpy(shard[8 + header.len ..], "abcd");
-            try tmp.dir.writeFile(t.io, .{ .sub_path = "model.safetensors", .data = &shard });
-            try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = "{\"hidden_size\":8}" });
-            try tmp.dir.writeFile(t.io, .{ .sub_path = "model.safetensors.index.json", .data = "{\"weight_map\":{\"w\":\"model.safetensors\"}}" });
-            const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
-            defer t.allocator.free(dir);
-            _ = env.unsetenv("TENSORFOLD_CHECKPOINT_SHA256");
-            try t.expectEqual(@as(u64, 30 * 60_000), linkWait());
-            const computed = try identity(t.allocator, t.io, dir, 4096, 64);
-            try t.expectEqual(try @import("core").checkpoint_identity.fullIdentity(t.allocator, t.io, dir), computed.checkpoint);
-            _ = env.setenv("TENSORFOLD_CHECKPOINT_SHA256", "abababababababababababababababababababababababababababababababab", 1);
-            defer _ = env.unsetenv("TENSORFOLD_CHECKPOINT_SHA256");
-            try t.expectEqual(@as(u64, 60_000), linkWait());
-            try t.expectEqual(@as([32]u8, @splat(0xab)), (try identity(t.allocator, t.io, dir, 4096, 64)).checkpoint);
-            _ = env.setenv("TENSORFOLD_CHECKPOINT_SHA256", "ab", 1);
-            try t.expectError(error.NoCheckpointIdentity, identity(t.allocator, t.io, dir, 4096, 64));
-        }
-
-        test "rank identity: fileHash streams multi-chunk and empty files matching Sha256" {
-            const t = std.testing;
-            var tmp = t.tmpDir(.{});
-            defer tmp.cleanup();
-            const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
-            defer t.allocator.free(dir);
-            const payload = try t.allocator.alloc(u8, 100_000);
-            defer t.allocator.free(payload);
-            for (payload, 0..) |*b, i| b.* = @truncate((i *% 131) ^ (i >> 7));
-            try tmp.dir.writeFile(t.io, .{ .sub_path = "large.bin", .data = payload });
-            try tmp.dir.writeFile(t.io, .{ .sub_path = "empty.bin", .data = "" });
-            const large_path = try std.fs.path.join(t.allocator, &.{ dir, "large.bin" });
-            defer t.allocator.free(large_path);
-            const empty_path = try std.fs.path.join(t.allocator, &.{ dir, "empty.bin" });
-            defer t.allocator.free(empty_path);
-            var want_large: [32]u8 = undefined;
-            std.crypto.hash.sha2.Sha256.hash(payload, &want_large, .{});
-            var want_empty: [32]u8 = undefined;
-            std.crypto.hash.sha2.Sha256.hash("", &want_empty, .{});
-            try t.expectEqual(want_large, try fileHash(t.io, large_path));
-            try t.expectEqual(want_empty, try fileHash(t.io, empty_path));
-        }
-
         test {
+            _ = id_mod;
             if (@import("builtin").os.tag != .windows) _ = @import("cuda_rank_start_test.zig").NS(S); // over a Unix socket pair
         }
     };

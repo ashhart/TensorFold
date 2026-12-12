@@ -17,6 +17,11 @@ enum Mode : int { FP4 = 0, FP8 = 1, MXFP8 = 2, FP8G = 3, BF16 = 4 };
 
 constexpr int GS = 64;
 
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+using tf_common::e4m3f;
+using tf_common::fp8pair;
+#else
+using tf_common::e4m3f;
 __device__ __forceinline__ uint32_t fp8pair(uint32_t w) {
     const uint32_t x = (w & 0xFFu) | ((w & 0xFF00u) << 8);
     const uint32_t t = ((x & 0x007F007Fu) << 4) | ((x & 0x00800080u) << 8);
@@ -24,6 +29,7 @@ __device__ __forceinline__ uint32_t fp8pair(uint32_t w) {
     asm("fma.rn.bf16x2 %0, %1, %2, %3;\n" : "=r"(r) : "r"(t), "r"(0x7B807B80u), "r"(0x80008000u));
     return r;
 }
+#endif
 
 // UE8M0 has no zero encoding: byte 0 is 2^-127, byte 255 is NaN.
 __device__ __forceinline__ float e8m0f(uint8_t b) {
@@ -31,8 +37,6 @@ __device__ __forceinline__ float e8m0f(uint8_t b) {
 }
 
 __device__ __forceinline__ uint32_t comp(const uint4& v, int c) { return c == 0 ? v.x : c == 1 ? v.y : c == 2 ? v.z : v.w; }
-
-using tf_common::e4m3f;
 
 template <int MODE, int BM, int BN, int WM, int WN, int STAGES>
 struct Tile {

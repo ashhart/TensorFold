@@ -33,10 +33,14 @@ __device__ __forceinline__ uint32_t comp(const uint4& v, int c) {
 }
 
 __device__ __forceinline__ uint32_t nib2(uint32_t w, int sh) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+  return qmm_frag::pair(w, sh);
+#else
   uint32_t v = ((w >> sh) & LOW) | K128;
   const uint32_t k = K128;
   __nv_bfloat162 r = __hsub2(*reinterpret_cast<__nv_bfloat162*>(&v), *reinterpret_cast<const __nv_bfloat162*>(&k));
   return *reinterpret_cast<uint32_t*>(&r);
+#endif
 }
 
 __device__ __forceinline__ void mma(float (&d)[4], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0, uint32_t b1) { qmm_frag::mma(d, a0, a1, a2, a3, b0, b1); }

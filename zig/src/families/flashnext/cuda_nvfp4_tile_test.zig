@@ -73,6 +73,17 @@ test "K32 family dispatch: flag off, decode and up-only fallback keep the actual
         try t.expectEqual(@as(u32, 128), Mock.threads);
         try t.expectEqual(@as(u32, 0), Mock.shared);
     }
+    // runRows uses sm_70 quarter-unit entries across pt == 16 decode/verify rows when loaded, else falls back.
+    k.nvfp4.row1 = .{};
+    try tile.runRows(&k, 16, 8, s, .up, .{ .x = 10, .stride = 256, .slots = 3 }, layer, plan, 110, 3, 5);
+    try t.expectEqual(@as(usize, 7), Mock.selected);
+    k.nvfp4.row1 = .{ .fns = .{ Mock.function(&driver, 51), Mock.function(&driver, 52) }, .resident = .{ 64, 64 } };
+    for ([_]usize{ 1, 8 }) |rows| {
+        try tile.runRows(&k, 16, rows, s, .up, .{ .x = 10, .stride = 256, .slots = 3 }, layer, plan, 110, 3, 5);
+        try t.expectEqual(@as(usize, 51), Mock.selected);
+        try tile.runRows(&k, 16, rows, s, .down_f32, .{ .x = 10, .stride = 160 }, layer, plan, 110, 3, 5);
+        try t.expectEqual(@as(usize, 52), Mock.selected);
+    }
 }
 
 test "FACT_ROWS 128 alone widens prompt plan items; legacy thresholds and decode stay unchanged" {
