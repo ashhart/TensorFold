@@ -462,7 +462,6 @@ const max_depth: u32 = max_block - 1;
 const absorb_tile: usize = 24;
 const ring_cap: usize = 2048;
 const attn_splits: usize = 16;
-const default_fatbin_dir: []const u8 = "/home/brendanmcclanahan/thor-sparkbench/v07-tracks/A4";
 
 const Q3Weight = struct {
     q3: cuda.DeviceBuffer,
@@ -1604,9 +1603,8 @@ pub fn open(
     const cfg = try parseConfigJson(gpa, cfg_bytes);
     if (cfg.num_layers == 0 or cfg.num_layers > max_layers or cfg.hidden_size != 2048) return error.UnsupportedDrafterFormat;
 
-    // 2. Load thor_dspark16.fatbin via Track A0 Module.loadExternal (TF_THOR_FATBIN_DIR -> dir -> A4 staging fallback)
-    var mod = cuda.Module.loadExternal(d, "thor_dspark16", dir) catch
-        try cuda.Module.loadExternal(d, "thor_dspark16", default_fatbin_dir);
+    // 2. Load thor_dspark16.fatbin via Track A0 Module.loadExternal (TF_THOR_FATBIN_DIR -> drafter dir)
+    var mod = try cuda.Module.loadExternal(d, "thor_dspark16", dir);
     errdefer mod.unload();
     const k = try Kernels.resolve(mod);
 
