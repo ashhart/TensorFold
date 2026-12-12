@@ -26,15 +26,24 @@ pub fn family(probe: std.json.Value) bool {
     return kind == .string and (std.mem.eql(u8, kind.string, "qwen4_moe") or std.mem.eql(u8, kind.string, "qwen4_moe_text"));
 }
 
-fn isQwen4Moe35b(a: Allocator, raw: []const u8) bool {
-    const doc = std.json.parseFromSlice(std.json.Value, a, raw, .{}) catch return false;
+const Assets = enum { none, pinned, modelopt };
+
+fn moe35bAssets(a: Allocator, raw: []const u8) Assets {
+    const doc = std.json.parseFromSlice(std.json.Value, a, raw, .{}) catch return .none;
     defer doc.deinit();
-    if (!family(doc.value)) return false;
-    const text = doc.value.object.get("text_config") orelse doc.value;
-    if (text != .object) return false;
-    const vocab = text.object.get("vocab_size") orelse return false;
-    const hidden = text.object.get("hidden_size") orelse return false;
-    return vocab == .integer and vocab.integer == 248320 and hidden == .integer and hidden.integer == 2048;
+    if (!family(doc.value)) return .none;
+    const root = doc.value.object;
+    const text = root.get("text_config") orelse doc.value;
+    if (text != .object) return .none;
+    const vocab = text.object.get("vocab_size") orelse return .none;
+    const hidden = text.object.get("hidden_size") orelse return .none;
+    if (vocab != .integer or vocab.integer != 248320 or hidden != .integer or hidden.integer != 2048) return .none;
+    const quant = root.get("quantization_config") orelse text.object.get("quantization_config") orelse return .pinned;
+    const method = if (quant == .object) quant.object.get("quant_method") else null;
+    if (method) |m| {
+        if (m == .string and std.ascii.eqlIgnoreCase(m.string, "modelopt")) return .modelopt;
+    }
+    return .pinned;
 }
 
 const Paths = struct {
@@ -73,23 +82,32 @@ fn paths(a: Allocator, io: std.Io, model_dir: []const u8, exe: ?[]const u8, conf
         else => return e,
     };
     defer a.free(raw_config);
-    if (!matches(raw_config, config_pin) and !@import("qwen4_release").v2b(raw_config) and !isQwen4Moe35b(a, raw_config)) return null;
+    const assets: Assets = if (matches(raw_config, config_pin) or @import("qwen4_release").v2b(raw_config)) .pinned else moe35bAssets(a, raw_config);
+    if (assets == .none) return null;
     for ([_][]const u8{ "tokenizer.json", "tokenizer/tokenizer.json" }) |candidate| {
         const path = try std.fs.path.join(a, &.{ model_dir, candidate });
         defer a.free(path);
         if (try present(io, path)) return null;
     }
+    const own_json = try std.fs.path.join(a, &.{ model_dir, "tokenizer-compat", "tokenizer.json" });
+    const own_jinja = try std.fs.path.join(a, &.{ model_dir, "tokenizer-compat", "chat_template.jinja" });
+    const has_json = try present(io, own_json);
+    const has_jinja = try present(io, own_jinja);
+    // A ModelOpt export can bring its own complete tokenizer and template pair.
+    if (assets == .modelopt and has_json and has_jinja) {
+        a.free(own_json);
+        a.free(own_jinja);
+        return null;
+    }
     const executable = exe orelse try std.process.executablePathAlloc(io, a);
     defer if (exe == null) a.free(executable);
     const bin = std.fs.path.dirname(executable) orelse return error.MissingReleaseLocation;
     const root = std.fs.path.dirname(bin) orelse return error.MissingReleaseLocation;
-    const own_json = try std.fs.path.join(a, &.{ model_dir, "tokenizer-compat", "tokenizer.json" });
-    const own_jinja = try std.fs.path.join(a, &.{ model_dir, "tokenizer-compat", "chat_template.jinja" });
     return .{
         .tokenizer_config = try std.fs.path.join(a, &.{ model_dir, "tokenizer_config.json" }),
         .ranks = try std.fs.path.join(a, &.{ model_dir, "tiktoken.model" }),
-        .json = if (try present(io, own_json)) own_json else try std.fs.path.join(a, &.{ root, "share", "tensorfold", "tokenizers", "qwen4-ultra", "tokenizer.json" }),
-        .jinja = if (try present(io, own_jinja)) own_jinja else try std.fs.path.join(a, &.{ root, "share", "tensorfold", "tokenizers", "qwen4-ultra", "chat_template.jinja" }),
+        .json = if (has_json) own_json else try std.fs.path.join(a, &.{ root, "share", "tensorfold", "tokenizers", "qwen4-ultra", "tokenizer.json" }),
+        .jinja = if (has_jinja) own_jinja else try std.fs.path.join(a, &.{ root, "share", "tensorfold", "tokenizers", "qwen4-ultra", "chat_template.jinja" }),
     };
 }
 

@@ -19,7 +19,11 @@ test "Qwen4 tokenizer compatibility sidecar supplies the tokenizer and template 
     var problem: []const u8 = "";
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen3_5\"}" });
     try std.testing.expectError(error.Load, HfText.load(gpa, io, dir, null, a, &problem));
-    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\"}" });
+    const config =
+        \\{"model_type":"qwen4_moe","text_config":{"hidden_size":2048,"vocab_size":248320},
+        \\ "quantization_config":{"quant_method":"modelopt","quant_algo":"MIXED_PRECISION"}}
+    ;
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = config });
     try tmp.dir.writeFile(io, .{ .sub_path = "tokenizer_config.json", .data = "{\"tokenizer_class\":\"Qwen4Tokenizer\"}" });
     const messages = (try json.parse(a, "[{\"role\":\"user\",\"content\":\"H\"}]")).ok;
     const compat = try HfText.load(gpa, io, dir, null, a, &problem);
