@@ -47,6 +47,8 @@ const shapes = [_]Case{
     .{ .name = "8-bit short k", .path = .prefill, .rows = 4096, .n = 8192, .k = 256, .bits = 8 },
     .{ .name = "35b routed down", .path = .prefill, .rows = 4096, .n = 2048, .k = 512, .experts = 256, .slots = 8, .item_rows = 128, .down = true },
     .{ .name = "8-bit group 128", .path = .prefill, .rows = 257, .n = 260, .k = 2048, .bits = 8, .group = 128 },
+    .{ .name = "8-bit down and inject", .path = .prefill, .rows = 4096, .n = 260, .k = 8192, .bits = 8 },
+    .{ .name = "8-bit wide", .path = .prefill, .rows = 4096, .n = 2048, .k = 4096, .bits = 8 },
 };
 
 fn find(p: *const Product, id: []const u8) ?*const Entry {
