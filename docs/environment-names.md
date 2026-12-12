@@ -932,6 +932,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN4_LAZY_MAPS` | release, tool, test | other |
 | `TF_X_DRAFT_GATHER` | release, tool, test | other |
 | `TF_QWEN4_METAL_PROJECTION` | release, tool, test | other |
+| `TF_QWEN4_CUDA_MOE_DECODE` | release, tool, test | other |
 | `TF_QWEN_BYTEHINGE_EMBED` | release, tool, test | other |
 | `TF_QWEN_DECODE_W2` | release, tool, test | other |
 | `TF_QWEN_DRAFT_FULL_HEAD` | release, tool, test | other |

@@ -111,4 +111,5 @@ pub const rules = [_]Rule{
     .{ .name = "TF_Q27_PAIR_TRACE", .scope = .metal, .kind = .toggle, .forms = "0, 1, true, false, on or off (any case); set prints the pair trace counters" },
     .{ .name = "TF_Q27_PAIR_TRACE_EVERY", .scope = .metal, .kind = .u64, .trim = " \t", .first_digit = true, .min = 1, .max = 4294967295, .forms = "a whole number of rounds from 1 to 4294967295 between trace flushes" },
     .{ .name = "TF_QWEN4_METAL_PROJECTION", .scope = .metal, .kind = .word, .words = &.{"scalar"}, .forms = "scalar (default: aligned wide loads at 1-4 rows; main's tiled body otherwise)" },
+    .{ .name = "TF_QWEN4_CUDA_MOE_DECODE", .scope = .cuda, .kind = .word, .words = &.{"batched"}, .blank_default = false, .forms = "batched (restore A8 tiles; unset: exact one-row direct slots)" },
 };
