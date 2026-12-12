@@ -211,6 +211,7 @@ fn again(h: *LaneHost, job: *Job, always: bool) bool {
     job.started = false;
     job.fill_began = false;
     job.reached = 0;
+    job.fork_mark = false;
     job.cache_promise = .{};
     job.entry = null; // looked up again at its next admission
     job.lent = null;
