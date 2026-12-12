@@ -352,7 +352,7 @@ test "prefill service: ordered chunks preserve the backend's cut unless it decla
     try std.testing.expectEqualSlices(u32, &.{ 1024, 1024 }, capped.caps[0..capped.n]);
 }
 
-test "prefill service: multiple live decoders favor decoding over 1:1 long fills unless share is forced" {
+test "prefill service: multiple live decoders preserve defaults and honor an explicit share" {
     clearShareEnv();
     const gpa = std.testing.allocator;
     var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
@@ -383,6 +383,9 @@ test "prefill service: multiple live decoders favor decoding over 1:1 long fills
     try host.engine().submit(3, &long_req, .{ .ctx = &host, .event = Sink.event });
     try std.testing.expect(host.admitOne());
     fill.run(&host);
+    try std.testing.expectEqual(@as(i64, 0), host.share.debt_ns);
+    host.share.p = 1.0 / 3.0;
+    fill.run(&host);
     try std.testing.expect(host.share.debt_ns > 0);
     try std.testing.expect(!fill.due(&host));
     const after_first = host.filling.items[0].stream.fill_at.load(.monotonic);
@@ -390,7 +393,8 @@ test "prefill service: multiple live decoders favor decoding over 1:1 long fills
     try std.testing.expectEqual(after_first, host.filling.items[0].stream.fill_at.load(.monotonic));
     host.share.rounded(host.share.debt_ns);
     try std.testing.expect(fill.due(&host));
-    host.share.env_share = true; // explicit env p=1 disables automatic multi-decoder sharing
+    host.share.env_share = true;
+    host.share.p = 1;
     fill.run(&host);
     try std.testing.expectEqual(@as(i64, 0), host.share.debt_ns);
 }
