@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+lanes: extend --loop-guard detection to the answer phase after thinking ends (#7682). Thanks to @lotar.
+
 hip: support host callback graph splits with owned context cleanup (#7734). Thanks to @jayleaton.
 
 Tests: insert tools directory onto sys.path in test_bench_suite.py for standalone pytest runs (#TBD)
