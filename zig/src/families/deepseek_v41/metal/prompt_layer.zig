@@ -347,6 +347,23 @@ fn moeExl3(x: *const Px, e: mtl.ComputeEncoder, m: *const weights.X3, o: u32) !v
     try cl.actqRows(x.p, e, x.at(s.hn2, o, 2 * H), x.at(s.hq2, o, 2 * H), R, H);
     const sh = m.m.shared;
     if (p.fast) |*fp| {
+        if (p.nax_moe) |*nm| {
+            if (m.expert_kind) |kind| {
+                const nax_cap = pipelines.exl3.nax_moe_max_rows;
+                const scratch_len = s.x3.buf.length() -| s.x3.off;
+                if (pipelines.exl3.canNaxExperts(m.experts, H, W, K, @min(nax_cap, R), scratch_len)) {
+                    try pipelines.exl3.gateUp(p, e, sh[0], sh[2], x.at(s.hq2, o, 2 * H), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R, c.swiglu_limit, s.x3);
+                    try x.x3Proj(e, sh[1], x.at(s.sactq, o, 2 * W), x.at(s.sout, o, 2 * H), R, false);
+                    var t = o;
+                    while (t < x.b) : (t += nax_cap) {
+                        const rows = @min(nax_cap, x.b - t);
+                        try pipelines.exl3.expertsNax(fp, nm, kind, e, x.at(s.hq2, t, 2 * H), m.experts, x.at(s.picks, t, 4 * K), x.at(s.wts, t, 4 * K), x.at(s.sout, t, 2 * H), x.at(s.mout, t, 2 * H), s.x3, rows, H, W, K, c.swiglu_limit, true);
+                    }
+                    try cut(x, .shared);
+                    return;
+                }
+            }
+        }
         const chunk_cap = pipelines.exl3.fastMaxRows(K);
         if (pipelines.exl3.canFastExperts(m.experts, H, W, K, @min(chunk_cap, R))) {
             try pipelines.exl3.gateUp(p, e, sh[0], sh[2], x.at(s.hq2, o, 2 * H), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R, c.swiglu_limit, s.x3);

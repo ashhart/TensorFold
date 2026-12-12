@@ -16,7 +16,6 @@ const vw = @import("vision_weights.zig");
 const pool = @import("pool.zig");
 const pool_bufs = @import("pool_bufs.zig");
 const kv = @import("kv.zig");
-const admission = @import("load_admission.zig");
 
 const Config = host.config.Config;
 const eh = host.engram_host;
@@ -105,10 +104,12 @@ pub const Boot = struct {
         const slots: u32 = if (tail) 1 else o.slots;
         const blocks = try blocksOf(c.dspark_block);
         c.dspark_block = blocks.wide;
-        admission.checkDrafts(c, o.drafts) catch |err| {
+        var pack = if (o.bound) |bn| try host.pack.Pack.openBound(a, io, bn) else try host.pack.Pack.open(a, io, dir);
+        defer pack.deinit();
+        if (o.drafts and c.mtp_layers > 0 and c.format == .exl3 and !dspark.hasFp8Drafts(&pack)) {
             std.log.err("dsv41 metal: DSpark drafts run on the release's FP8 blocks only; serve an EXL3 pack with --no-drafts", .{});
-            return err;
-        };
+            return error.DsparkOnExl3;
+        }
         const default_ctx: u64 = if (tail) 131072 else 262144;
         const max_ctx: u64 = if (tail) @min(host.stage_range.max_context, c.rope.max_positions) else c.rope.max_positions;
         const context: u32 = @intCast(@min(o.context orelse default_ctx, max_ctx));
@@ -128,12 +129,11 @@ pub const Boot = struct {
         const row_split_k = try environment.read(u32, "TF_EXL3_ROW_SPLIT_K", 0);
         b.p = try pipelines.Pipelines.loadWith(a, b.device, c, .{ .exl3_fast = exl3_fast_on, .exl3_moe128 = exl3_moe128, .split_k = row_split_k });
         errdefer b.p.deinit();
-        var pack = if (o.bound) |bn| try host.pack.Pack.openBound(a, io, bn) else try host.pack.Pack.open(a, io, dir);
-        defer pack.deinit();
         b.w = try model_weights.Model.loadRange(a, io, b.device, b.queue, &pack, c, first_layer, null);
         errdefer b.w.deinit();
+        if (b.p.x3) |*x3p| try prepareExl3Nax(a, io, b.device, b.queue, x3p, b.w);
         if (ps) |x| try fits(b.device, c, x, slots);
-        if (o.drafts and c.mtp_layers > 0) b.ds = try dspark.loadWeights(a, io, b.device, &pack, c);
+        if (o.drafts and c.mtp_layers > 0) b.ds = try dspark.loadWeightsAdmitted(a, io, b.device, &pack, c);
         errdefer if (b.ds) |*w| w.deinit();
         if (!tail) try b.loadVision(io, dir, &pack, o);
         errdefer b.closeVision();
@@ -190,6 +190,26 @@ pub const Boot = struct {
         if (b.kit) |*k| k.deinit();
         b.vw = null;
         b.kit = null;
+    }
+
+    fn prepareExl3Nax(a: Allocator, io: std.Io, device: mtl.Device, queue: mtl.Queue, x3p: *pipelines.exl3.Pipes, m: *const model_weights.Model) !void {
+        if (x3p.nax == null) return;
+        const Mat = pipelines.exl3.Matrix;
+        var mats: std.ArrayList(Mat) = .empty;
+        defer mats.deinit(a);
+        for (m.layers) |l| {
+            const x = l.x3 orelse continue;
+            const d = x.m;
+            try mats.appendSlice(a, &.{ d.wq_a, d.wkv, d.wq_b, d.wo_b, d.shared[0], d.shared[1], d.shared[2] });
+            for (d.wo_a) |o| if (o) |mat| try mats.append(a, mat);
+            if (d.comp_wkv) |mat| try mats.append(a, mat);
+            if (d.comp_wgate) |mat| try mats.append(a, mat);
+            if (d.ix_wk) |mat| try mats.append(a, mat);
+            if (d.ix_wq_b) |mat| try mats.append(a, mat);
+            if (d.engram_wkv) |mat| try mats.append(a, mat);
+        }
+        if (m.top.head_x3) |mat| try mats.append(a, mat);
+        try x3p.prepareNaxMatrices(a, io, device, queue, mats.items);
     }
 
     /// TF_DSV41_DSPARK_BLOCK's passes: `wide` after a window of the checkpoint's block, else `narrow` (0: all wide).

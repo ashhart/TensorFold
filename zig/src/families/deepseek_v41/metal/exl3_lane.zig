@@ -4,11 +4,23 @@ const mtl = @import("metal");
 const Config = @import("dsv41").config.Config;
 const x3 = @import("exl3_proj").exl3_projection;
 pub const x3_fast = @import("exl3_proj").exl3_fast;
+pub const x3_nax = @import("exl3_proj").exl3_nax;
+pub const x3_nax_moe = @import("exl3_proj").exl3_nax_moe;
+const nax_lane = @import("exl3_nax_lane.zig");
 const xe = @import("experts_exl3.zig");
 const glue = @import("glue.zig");
 
 const Ref = glue.Ref;
 pub const Matrix = x3.Matrix;
+pub const NaxEntry = nax_lane.NaxEntry;
+pub const WaveItem = nax_lane.WaveItem;
+pub const nax_moe_max_rows = nax_lane.nax_moe_max_rows;
+pub const naxMoeScratchBytes = nax_lane.naxMoeScratchBytes;
+pub const canNaxExperts = nax_lane.canNaxExperts;
+pub const expertsNax = nax_lane.expertsNax;
+pub const OverlappedMoe = nax_lane.OverlappedMoe;
+pub const tryOverlappedMoeNax = nax_lane.tryOverlappedMoeNax;
+const trellisKey = nax_lane.trellisKey;
 
 /// Rows a launch takes on the exact lane: 1-256 rows bit-equal per row (32 and up use tf_exl3_matmul_prefill).
 pub const max_rows = 256;
@@ -32,6 +44,12 @@ pub const Pipes = struct {
     gate_up: x3.gate_up.Pipelines,
     experts: xe.Pipelines,
     fast: ?x3_fast.Pipelines = null,
+    nax: ?x3_nax.Pipelines = null,
+    nax_moe: ?x3_nax_moe.Pipelines = null,
+    nax_alloc: ?std.mem.Allocator = null,
+    nax_map: std.AutoHashMapUnmanaged(u64, NaxEntry) = .empty,
+    nax_bufs: std.ArrayList(mtl.Buffer) = .empty,
+    nax_resident: ?mtl.resident.Resident = null,
 
     pub fn load(device: mtl.Device) !Pipes {
         return loadWith(device, .{});
@@ -54,14 +72,81 @@ pub const Pipes = struct {
         errdefer pair.deinit();
         var ex_p = try xe.Pipelines.load(device);
         errdefer ex_p.deinit();
-        const fp: ?x3_fast.Pipelines = if (opts.fast_moe)
+        var fp: ?x3_fast.Pipelines = if (opts.fast_moe)
             try x3_fast.Pipelines.loadWith(device, .{ .moe128 = opts.moe128 })
         else
             null;
-        return .{ .proj = rows, .gate_up = pair, .experts = ex_p, .fast = fp };
+        errdefer if (fp) |*f| f.deinit();
+        var np: ?x3_nax.Pipelines = if (opts.fast_moe and device.hasMetal4())
+            x3_nax.Pipelines.load(device) catch null
+        else
+            null;
+        errdefer if (np) |*n| n.deinit();
+        const nm: ?x3_nax_moe.Pipelines = if (opts.fast_moe and device.hasMetal4())
+            x3_nax_moe.Pipelines.load(device) catch null
+        else
+            null;
+        return .{ .proj = rows, .gate_up = pair, .experts = ex_p, .fast = fp, .nax = np, .nax_moe = nm };
+    }
+
+    /// One-shot GPU K-repack of dense EXL3 matrices for Metal 4 NAX tensor-op projection kernels.
+    pub fn prepareNaxMatrices(p: *Pipes, a: std.mem.Allocator, io: std.Io, device: mtl.Device, queue: mtl.Queue, matrices: []const Matrix) !void {
+        const np = if (p.nax) |*n| n else return;
+        const max_chunk: usize = 1 << 30; // 1 GiB per repacked buffer chunk
+        const Item = struct { m: Matrix, kind: x3_nax.FastKind, buf_idx: usize, off: usize };
+        var items: std.ArrayList(Item) = .empty;
+        defer items.deinit(a);
+        var chunk_sizes: std.ArrayList(usize) = .empty;
+        defer chunk_sizes.deinit(a);
+        var cur_off: usize = 0;
+
+        for (matrices) |m| {
+            const kind = x3_nax.FastKind.from(m.codebook, m.width.halves) orelse continue;
+            const bytes = std.mem.alignForward(usize, try m.storageBytes(), 256);
+            if (cur_off > 0 and cur_off + bytes > max_chunk) {
+                try chunk_sizes.append(a, cur_off);
+                cur_off = 0;
+            }
+            try items.append(a, .{ .m = m, .kind = kind, .buf_idx = chunk_sizes.items.len, .off = cur_off });
+            cur_off += bytes;
+        }
+        if (items.items.len == 0) return;
+        try chunk_sizes.append(a, cur_off);
+
+        p.nax_alloc = a;
+        try p.nax_bufs.ensureTotalCapacity(a, chunk_sizes.items.len);
+        var total_bytes: u64 = 0;
+        for (chunk_sizes.items) |sz| {
+            const b = try device.buffer(sz, mtl.ResourceOptions.shared);
+            p.nax_bufs.appendAssumeCapacity(b);
+            total_bytes += sz;
+        }
+        try p.nax_map.ensureTotalCapacity(a, @intCast(items.items.len));
+        const pool = mtl.objc.Pool.push();
+        defer pool.pop();
+        const cb = queue.commandBuffer();
+        const enc = cb.compute(.serial);
+        for (items.items) |it| {
+            const dst = p.nax_bufs.items[it.buf_idx];
+            try np.encodeRepack(enc, it.m, dst, it.off);
+            p.nax_map.putAssumeCapacity(trellisKey(it.m), .{ .kind = it.kind, .buf = dst, .off = it.off });
+        }
+        enc.end();
+        cb.commit();
+        cb.wait();
+        p.nax_resident = try mtl.resident.Resident.holdUnder(a, io, device, queue, p.nax_bufs.items, "dsv41 exl3 nax", null);
+        std.log.info("dsv41 metal: EXL3 Metal 4 NAX repacked {d} dense matrices ({d} MiB)", .{ items.items.len, total_bytes >> 20 });
     }
 
     pub fn deinit(p: *Pipes) void {
+        if (p.nax_resident) |*r| r.deinit();
+        for (p.nax_bufs.items) |b| b.deinit();
+        if (p.nax_alloc) |a| {
+            p.nax_bufs.deinit(a);
+            p.nax_map.deinit(a);
+        }
+        if (p.nax_moe) |*nm| nm.deinit();
+        if (p.nax) |*np| np.deinit();
         if (p.fast) |*fp| fp.deinit();
         p.proj.deinit();
         p.gate_up.deinit();
@@ -157,6 +242,13 @@ fn chunkRows(k: usize, n: usize, rows: u32, scratch_bytes: usize) !u32 {
     return error.ScratchTooSmall;
 }
 
+fn lookupNax(p: *const Pipes, m: Matrix, rows: u32) ?NaxEntry {
+    if (p.nax == null) return null;
+    const entry = p.nax_map.get(trellisKey(m)) orelse return null;
+    if (rows > 8 or m.n >= 1024 or x3_fast.dispatch.fastHalvesIdx(m.width.halves) == null) return entry;
+    return null;
+}
+
 /// x [rows][k] bf16 through `m` into y [rows][n] (bf16 or fp32); `scratch` holds one launch.
 pub fn proj(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out: Ref, rows: u32, f32_out: bool, scratch: Ref) !void {
     if (rows == 0) return;
@@ -166,8 +258,33 @@ pub fn proj(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out: Ref
     while (r < rows) : (r += step) {
         const n = @min(step, rows - r);
         const rs: x3.Rows = .{ .count = n, .x_stride = m.k, .y_stride = m.n, .output = if (f32_out) .f32 else .bf16 };
-        try x3.encode(&p.proj, e, m, view(at(in, r * m.k * 2)), view(at(out, r * m.n * ob)), view(scratch), rs);
+        const xv = view(at(in, r * m.k * 2));
+        const yv = view(at(out, r * m.n * ob));
+        const sv = view(scratch);
+        if (p.fast) |*fp| {
+            if (lookupNax(p, m, n)) |ne| {
+                const sums = view(at(scratch, try x3_fast.sumsOffset(m.k, n)));
+                try x3_fast.encode.encodeDenseRotateIn(fp, e, m, xv, sv, rs);
+                p.nax.?.encodeMatmul(e, m, ne.kind, ne.buf, ne.off, sv, sums, n);
+                try x3_fast.encode.encodeDenseRotateOut(fp, e, m, sums, yv, rs);
+            } else {
+                try x3_fast.encode.encodeDense(fp, e, m, xv, yv, sv, rs, .{});
+            }
+        } else {
+            try x3.encode(&p.proj, e, m, xv, yv, sv, rs);
+        }
     }
+}
+
+/// Runs multiple independent dense EXL3 projections concurrently via NAX wave batching when eligible.
+pub fn projWave(p: *const Pipes, e: mtl.ComputeEncoder, items: []const WaveItem, rows: u32, scratch: Ref) !void {
+    if (rows == 0 or items.len == 0) return;
+    if (p.fast) |*fp| {
+        if (p.nax) |*np| {
+            if (try nax_lane.tryProjWave(fp, np, &p.nax_map, e, items, rows, scratch)) return;
+        }
+    }
+    for (items) |it| try proj(p, e, it.m, it.in, it.out, rows, it.f32_out, scratch);
 }
 
 /// The shared expert's w1 and w3 on x [rows][k], its clamped SwiGLU into y and that SwiGLU's act_quant into yq.
@@ -176,8 +293,42 @@ pub fn gateUp(p: *const Pipes, e: mtl.ComputeEncoder, w1: Matrix, w3: Matrix, in
     while (r < rows) : (r += max_rows) {
         const n = @min(max_rows, rows - r);
         const rs: x3.Rows = .{ .count = n, .x_stride = w1.k, .y_stride = w1.n };
+        const xo = r * w1.k * 2;
         const yo = r * w1.n * 2;
-        try x3.gate_up.encode(&p.proj, &p.gate_up, e, w1, w3, view(at(in, r * w1.k * 2)), view(at(y, yo)), view(at(yq, yo)), view(scratch), rs, limit);
+        if (p.fast) |*fp| {
+            const half = try x3.scratchBytes(w1.k, w1.n, n);
+            const sg = view(scratch);
+            const su = view(at(scratch, half));
+            const xv = view(at(in, xo));
+            const yv = view(at(y, yo));
+            const yqv = view(at(yq, yo));
+            const ag = try x3.matrixArgs(w1, xv, yv, sg, rs);
+            const au = try x3.matrixArgs(w3, xv, yqv, su, rs);
+            const ne1 = lookupNax(p, w1, n);
+            const ne3 = lookupNax(p, w3, n);
+            if (ne1 != null and ne3 != null) {
+                // Both w1 and w3 use disjoint scratch halves: batch rotate_in and NAX matmul concurrently.
+                try x3_fast.encode.encodeDenseRotateInNoBarrier(fp, e, w1, xv, sg, rs);
+                try x3_fast.encode.encodeDenseRotateInNoBarrier(fp, e, w3, xv, su, rs);
+                e.barrier();
+                p.nax.?.encodeMatmulNoBarrier(e, w1, ne1.?.kind, ne1.?.buf, ne1.?.off, sg, x3.sumsView(sg, ag), n);
+                p.nax.?.encodeMatmulNoBarrier(e, w3, ne3.?.kind, ne3.?.buf, ne3.?.off, su, x3.sumsView(su, au), n);
+                e.barrier();
+            } else {
+                try x3_fast.encode.encodeDense(fp, e, w1, xv, yv, sg, rs, .{ .no_epilogue = true });
+                try x3_fast.encode.encodeDense(fp, e, w3, xv, yqv, su, rs, .{ .no_epilogue = true });
+            }
+            e.setPipeline(p.gate_up.swiglu);
+            const views = [_]x3.View{ x3.sumsView(sg, ag), x3.sumsView(su, au), w1.svh, w3.svh, w1.bias orelse w1.svh, w3.bias orelse w3.svh, yv, yqv };
+            for (views, 0..) |v, i| e.setBuffer(v.buffer, v.offset, i);
+            e.setValue(ag, 8);
+            e.setValue(au, 9);
+            e.setValue(limit, 10);
+            e.dispatchGroups(.{ .width = w1.n / 128, .height = n }, .{ .width = 32 });
+            e.barrier();
+        } else {
+            try x3.gate_up.encode(&p.proj, &p.gate_up, e, w1, w3, view(at(in, xo)), view(at(y, yo)), view(at(yq, yo)), view(scratch), rs, limit);
+        }
     }
 }
 

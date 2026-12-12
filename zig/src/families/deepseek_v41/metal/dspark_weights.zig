@@ -93,11 +93,30 @@ fn readConf(a: std.mem.Allocator, io: std.Io, pack: *const Pack, name: []const u
     return out;
 }
 
+/// True when `pack` stores DSpark stages as native FP8/MXFP4 and keeps a bf16 `head.weight` sibling.
+pub fn hasFp8Drafts(pack: *const Pack) bool {
+    const p = host.projection.read(pack, "mtp.0.attn.wq_a") catch return false;
+    if (p != .fp8_block) return false;
+    const hw = pack.get("head.weight") orelse return false;
+    return hw.dtype == .bf16;
+}
+
 /// Every DSpark block and head of `pack`; the stages are the release's mtp.i in order.
 pub fn load(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const Pack, c: *const Config) !Weights {
     if (c.mtp_layers == 0 or c.dspark_targets.len == 0) return error.NoDspark;
-    // the DSpark stages run the FP8 kernels; an EXL3 pack's trellis blocks are refused, not read as FP8
+    // DSpark stages run FP8 kernels; EXL3 packs are refused unless they carry native FP8 drafts.
     try admission.checkDrafts(c, true);
+    return loadImpl(a, io, device, pack, c);
+}
+
+/// As `load`, admitting hybrid EXL3 checkpoints that carry native FP8/MXFP4 `mtp.*` stages and bf16 `head.weight`.
+pub fn loadAdmitted(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const Pack, c: *const Config) !Weights {
+    if (c.mtp_layers == 0 or c.dspark_targets.len == 0) return error.NoDspark;
+    if (c.format == .exl3 and !hasFp8Drafts(pack)) return error.DsparkOnExl3;
+    return loadImpl(a, io, device, pack, c);
+}
+
+fn loadImpl(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const Pack, c: *const Config) !Weights {
     var w: Weights = undefined;
     w.a = a;
     w.stages = try a.alloc(weights.Layer, c.mtp_layers);
@@ -105,7 +124,7 @@ pub fn load(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const P
     var made: usize = 0;
     errdefer for (w.stages[0..made]) |*s| s.deinit();
     for (w.stages, 0..) |*s, i| {
-        s.* = try weights.load(a, io, device, pack, c, c.layers + @as(u32, @intCast(i)));
+        s.* = try weights.loadFp8Layer(a, io, device, pack, c, c.layers + @as(u32, @intCast(i)));
         made = i + 1;
     }
     var l: weights.Loader = .{ .a = a, .pack = pack };
