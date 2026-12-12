@@ -37,7 +37,7 @@ pub fn generate(a: std.mem.Allocator) ![]const u8 {
     try out.writer.print("#include \"hc_native_support.h\"\nnamespace pc {{\nstatic uint3 cpu_block;\n{s}\n{s}\n", .{ helpers, text });
     const dense_source = @embedFile("../kernels/cuda/qwen4_hc.cu");
     var dense: []const u8 = dense_source[(std.mem.indexOf(u8, dense_source, "template<int CONTROL>\n__device__ __forceinline__ void qwen4_dense_run(") orelse return error.DenseSource)..];
-    dense = try std.mem.concat(a, u8, &.{ try edit.function(dense_source, "float hc_silu("), "\n", dense });
+    dense = try std.mem.concat(a, u8, &.{ try edit.function(@embedFile("../kernels/cuda/qwen4_hc_act.cuh"), "float hc_silu("), "\n", dense });
     for ([_][2][]const u8{
         .{ "__device__ __forceinline__ ", "inline " }, .{ "extern \"C\" __global__ void __launch_bounds__(256) ", "void " },
         .{ "tf_wo_bf(", "dense_bf(" },                 .{ "tf_wo_round(", "dense_round(" },

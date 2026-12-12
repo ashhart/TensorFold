@@ -101,3 +101,4 @@ extern "C" __global__ void __launch_bounds__(256) tf_qwen4_hcn_upmix_k256_raw(
 #include "qwen4_projection_fast_math.cuh"
 #include "qwen4_projection_fast.cuh"
 #include "qwen4_projection_argmax.cuh"
+#include "qwen4_hcn_rows.cuh"
