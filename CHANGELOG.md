@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+hip(exl3): add routed expert-stack rot_in/linear and fp16 plain linear kernels
+
 changelog: remove duplicate #7658 entry under Unreleased
 
 Inkling2 Metal: snapshot unabsorbed fill_tap rows and keep DFlash2 prompt absorb idempotent (#7686)
