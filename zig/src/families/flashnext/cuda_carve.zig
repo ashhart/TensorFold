@@ -157,18 +157,18 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         }
 
-        test "a full window's plan: whole planes, keys and values first" {
+        test "a 256K window's plan: whole planes, keys and values first" {
             // daemon 2,044 MiB: three K/V pairs (1,536 MiB), seven indexer keys, three pooled; 12 MiB left
             const h: Heads = .full;
-            const lent = fit(2044 << 20, wt.window, h);
+            const lent = fit(2044 << 20, flashnext_geom.flashnext.window, h);
             try std.testing.expectEqual(Counts{ 3, 3, 7, 3 }, lent);
-            try std.testing.expectEqual(@as(usize, 2032 << 20), kept(lent, wt.window, h));
+            try std.testing.expectEqual(@as(usize, 2032 << 20), kept(lent, flashnext_geom.flashnext.window, h));
             // the card's default 1,792 MiB: three pairs and four indexer keys, nothing left for a pooled plane
-            try std.testing.expectEqual(Counts{ 3, 3, 4, 0 }, fit(1792 << 20, wt.window, h));
+            try std.testing.expectEqual(Counts{ 3, 3, 4, 0 }, fit(1792 << 20, flashnext_geom.flashnext.window, h));
             // a short window keeps every plane there; no room, none
-            try std.testing.expectEqual(Counts{ 12, 12, 12, 12 }, fit(2044 << 20, 8192, h));
-            try std.testing.expectEqual(Counts{ 0, 0, 0, 0 }, fit(0, wt.window, h));
-            try std.testing.expectEqual(Counts{ 0, 0, 7, 3 }, fit(511 << 20, wt.window, h));
+            try std.testing.expectEqual(Counts{ attn_n, attn_n, attn_n, attn_n }, fit(2044 << 20, 8192, h));
+            try std.testing.expectEqual(Counts{ 0, 0, 0, 0 }, fit(0, flashnext_geom.flashnext.window, h));
+            try std.testing.expectEqual(Counts{ 0, 0, 7, 3 }, fit(511 << 20, flashnext_geom.flashnext.window, h));
         }
 
         test "every cache up to the window takes the window's planes from an empty carveout, in order" {

@@ -148,7 +148,7 @@ pub const flashnext: Shape = .{
     .out_sk = 8,
 };
 
-/// Qwen4-35B-A3B (`qwen4_moe`): descriptor, config admission and kernel images only; serving is not wired yet.
+/// Qwen4-35B-A3B (`qwen4_moe`): descriptor for the 35B checkpoint and its native kernel images.
 pub const qwen4_moe: Shape = .{
     .layers = 40,
     .dims = 2048,
@@ -199,7 +199,7 @@ pub const qwen4_moe: Shape = .{
     .out_sk = 8,
 };
 
-/// Every shape set with a descriptor and kernel images; only `flashnext` is served so far.
+/// Every shape set with a descriptor and native kernel images.
 pub const supported = [_]Shape{ flashnext, qwen4_moe };
 
 /// Which supported shape `hidden_size`, `num_hidden_layers` and `num_experts` name; null when none.

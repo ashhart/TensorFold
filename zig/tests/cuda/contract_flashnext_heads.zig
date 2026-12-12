@@ -173,13 +173,13 @@ pub const Rank = struct {
     /// Element i of row `row` of the rank's local layout, placed in the full-layout buffer.
     fn plant(self: *Rank, host: []u8, in: In, row: usize, i: usize, v: f32) void {
         const part = in.part.?;
-        put(host, in, row * lay.width(part, .full) + lay.fullIndex(part, self.heads, self.rank, i), v);
+        put(host, in, row * lay.width(part, .full) + lay.fullIndex(part, .full, self.heads, self.rank, i), v);
     }
 
     fn local(self: *Rank, host: []const u8, part: ?Part, elem: usize) ![]u8 {
         const a = self.rig.gpu.gpa;
         const p = part orelse return a.dupe(u8, host);
-        return lay.gather(a, host, elem, p, self.heads, self.rank);
+        return lay.gather(a, host, elem, p, .full, self.heads, self.rank);
     }
 
     pub fn prepare(self: *Rank, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
@@ -218,7 +218,7 @@ pub const Rank = struct {
 
     /// The kernel of this kind built for heads h, on inputs `in` into outputs `o`, as the pass binds it.
     fn launch(self: *Rank, h: Heads, in: []const u64, o: []const u64) !void {
-        const f = self.f.of(self.kind, h);
+        const f = self.f.of(self.kind, h.eql(.full));
         const s = self.rig.s;
         const m = self.rows;
         switch (self.kind) {
@@ -226,7 +226,7 @@ pub const Rank = struct {
             .norm => try lay.norm(f, s, h, m, in[0], in[1], in[2], o[0], o[1]),
             .rows => try lay.chain(f, s, .rows, h, m, in[0], in[1], in[2], in[3], o[1], o[1], o[0]),
             .rows_to, .tpr => try lay.chain(f, s, self.kind, h, m, in[0], in[1], in[2], in[3], in[4], o[1], o[0]),
-            .fused => try lay.fused(f, s, h, m, in[0], in[1], in[2], in[3], in[4], o[2], o[2], in[5], o[0], o[1], o[3]),
+            .fused => try lay.fused(f, s, h, h.eql(.full), m, in[0], in[1], in[2], in[3], in[4], o[2], o[2], in[5], o[0], o[1], o[3]),
         }
     }
 
@@ -262,7 +262,7 @@ pub const Rank = struct {
         self.want.clearRetainingCapacity();
         for (list, 0..) |x, i| {
             const got = try self.rig.bytes(o[i], bytesOf(x.part, x.elem, self.rows, .full));
-            const mine = try lay.gather(a, got, x.elem, x.part, self.heads, self.rank);
+            const mine = try lay.gather(a, got, x.elem, x.part, .full, self.heads, self.rank);
             defer a.free(mine);
             try self.want.appendSlice(a, mine);
         }

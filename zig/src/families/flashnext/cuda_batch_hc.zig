@@ -120,8 +120,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const enabled = Pass{ .k = .{ .forms = .{ .readout_fused = true } }, .hooks = .{ .prompt = true } };
             const disabled = Pass{ .k = .{ .forms = .{ .readout_fused = false } }, .hooks = .{ .prompt = true } };
             const decode = Pass{ .k = .{ .forms = .{ .readout_fused = true } }, .hooks = .{ .prompt = false } };
-            try std.testing.expect(promptFused(enabled, hc_w, tiles.fused_rows));
-            try std.testing.expect(promptFused(enabled, hc_w, 3072));
+            try std.testing.expectEqual(dims == 2560, promptFused(enabled, hc_w, tiles.fused_rows));
+            try std.testing.expectEqual(dims == 2560, promptFused(enabled, hc_w, 3072));
             try std.testing.expect(!promptFused(disabled, hc_w, 3072));
             try std.testing.expect(!promptFused(enabled, hc_w, tiles.fused_rows - 1));
             try std.testing.expect(!promptFused(decode, hc_w, 3072));

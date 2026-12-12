@@ -1,4 +1,4 @@
-//! The published Qwen4-35B-A3B-FP8 config through the qwen4_moe admission; one-field mutations refused by name.
+//! Published Qwen4-35B-A3B configs through the qwen4_moe CUDA admission.
 const std = @import("std");
 const flashnext_geom = @import("cuda_shape.zig");
 const h = @import("cuda_config_helpers.zig");
@@ -104,4 +104,22 @@ test "qwen4 fp8 config: each one-field mutation of the published config is refus
         // a changed quant_method also leaves the FP8 mode, so read() would not select fp8 for it
         try std.testing.expectEqual(!std.mem.eql(u8, c.field, "quant_method"), config.isFp8(quant));
     }
+}
+
+test "qwen4 nvfp4 config: the published checkpoint selects and passes the 35B CUDA loader" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const name = "config.json";
+    try tmp.dir.writeFile(io, .{ .sub_path = name, .data = @embedFile("fixtures/qwen4_35b_modelopt_config.json") });
+    try std.testing.expectEqual(flashnext_geom.qwen4_moe, try h.shapeIn(a, io, dir));
+    const checked = try config.read(a, io, dir);
+    try std.testing.expectEqual(config.Mode.modelopt, checked.mode);
+    try tmp.dir.writeFile(io, .{ .sub_path = name, .data = "{\"hidden_size\":2560,\"num_hidden_layers\":48,\"num_experts\":512}" });
+    try std.testing.expectEqual(flashnext_geom.flashnext, try h.shapeIn(a, io, dir));
+    try tmp.dir.writeFile(io, .{ .sub_path = name, .data = "{\"hidden_size\":2048,\"num_hidden_layers\":48,\"num_experts\":256}" });
+    try std.testing.expectError(error.UnsupportedFlashNextShape, h.shapeIn(a, io, dir));
 }

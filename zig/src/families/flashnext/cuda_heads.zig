@@ -77,12 +77,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectEqual(@as(usize, 1024), f.kvRow());
         }
 
-        test "half the heads: 5,120 conv channels, 8,240-wide DeltaNet rows, 3,072 values, 7,296-wide attention rows" {
+        test "half the heads preserve the projection widths for both shapes" {
             const h = Heads.half;
-            try std.testing.expectEqual(@as(usize, 5120), h.convDim());
-            try std.testing.expectEqual(@as(usize, 8240), h.projWidth());
-            try std.testing.expectEqual(@as(usize, 3072), h.valueDim());
-            try std.testing.expectEqual(@as(usize, 7296), h.projN());
+            const qwen4 = flashnext_geom.isQwen4Moe(S);
+            try std.testing.expectEqual(@as(usize, if (qwen4) 4096 else 5120), h.convDim());
+            try std.testing.expectEqual(@as(usize, if (qwen4) 6176 else 8240), h.projWidth());
+            try std.testing.expectEqual(@as(usize, if (qwen4) 2048 else 3072), h.valueDim());
+            try std.testing.expectEqual(@as(usize, if (qwen4) 5248 else 7296), h.projN());
             try std.testing.expectEqual(@as(usize, 512), h.kvRow());
             try std.testing.expectEqual(h.q / h.kv, Heads.full.q / Heads.full.kv);
         }

@@ -81,8 +81,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         test "Flash Next DFlash2 takes_drafter matches shape and refuses slide/bad drafter_bits before driver access" {
-            const Tri = @import("cuda_launch.zig").Tri;
-            const F = @import("cuda_lanes.zig").Namespace(S, Tri);
+            const flash = @import("cuda_launch.zig");
+            const F = if (comptime flashnext_geom.isQwen4Moe(S)) flash.qwen4_moe_native else flash.stock_native;
             try std.testing.expectEqual(flashnext_geom.isQwen4Moe(S), F.takes_drafter);
             var driver: cuda.Driver = undefined;
             const ctx: cuda.Context = .{ .d = &driver, .device = 0, .handle = null };

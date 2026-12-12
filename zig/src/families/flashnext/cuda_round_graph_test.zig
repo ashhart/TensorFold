@@ -11,7 +11,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const parts = @import("cuda_batch_state.zig").NS(S);
         const ple = @import("cuda_ple.zig").NS(S);
         const collective = @import("cuda_collective.zig").NS(S);
-        const dims = 2560;
+        const dims = S.dims;
 
         const Fake = struct {
             var capturing = false;

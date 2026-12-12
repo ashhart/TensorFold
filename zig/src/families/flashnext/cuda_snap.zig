@@ -266,26 +266,31 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             gpa.destroy(snap);
         }
 
-        test "a state's bytes: about 110 MiB of DeltaNet states and the n-gram tail, then 27 KiB a token" {
-            try std.testing.expectEqual(@as(usize, 12 * (2 * 2 * 256 * 2 + 128 * 2)), bytes(1, false, .full) - bytes(0, false, .full));
-            // a complete block of 4 adds its pooled row
-            try std.testing.expectEqual(@as(usize, 12 * (4 * (2 * 2 * 256 * 2 + 128 * 2) + 128 * 2)), bytes(4, false, .full) - bytes(0, false, .full));
-            // the head's cache is one more attention layer's rows
-            try std.testing.expectEqual(@as(usize, 13 * (2 * 2 * 256 * 2 + 128 * 2)), bytes(1, true, .full) - bytes(0, true, .full));
-            try std.testing.expect(bytes(0, false, .full) > 100 << 20 and bytes(0, false, .full) < 120 << 20);
+        test "a state's bytes include the recurrent state, n-gram tail and pooled attention rows" {
+            const index = S.index_dim * 2;
+            const row = 2 * S.kv_heads * S.head_dim * 2 + index;
+            const fixed = S.linear_n * ((S.taps - 1) * S.conv_dim * 2 + S.state_n * 4) + S.ple_tail_n * S.streams * S.dims * 2;
+            try std.testing.expectEqual(fixed, bytes(0, false, .full));
+            try std.testing.expectEqual(S.attn_n * row, bytes(1, false, .full) - fixed);
+            try std.testing.expectEqual(S.attn_n * (S.index_ratio * row + index), bytes(S.index_ratio, false, .full) - fixed);
+            try std.testing.expectEqual((S.attn_n + 1) * row, bytes(1, true, .full) - fixed);
         }
 
         test "a state at a rank's half of the heads: half the conv windows, states and KV rows, the indexer and the head's whole" {
             const h = Heads.half;
-            try std.testing.expectEqual(@as(usize, 36 * (3 * 5120 * 2 + 24 * 128 * 128 * 4) + 9 * 4 * 2560 * 2), bytes(0, false, h));
-            try std.testing.expectEqual(@as(usize, 12 * (2 * 256 * 2 + 128 * 2)), bytes(1, false, h) - bytes(0, false, h));
-            // the head's cache keeps its two KV heads beside the model's one
-            try std.testing.expectEqual(@as(usize, 12 * (2 * 256 * 2 + 128 * 2) + (2 * 2 * 256 * 2 + 128 * 2)), bytes(1, true, h) - bytes(0, true, h));
+            const conv = (S.taps - 1) * S.conv_dim;
+            const state = S.state_n * 2;
+            const kv = S.kv_heads * S.head_dim;
+            const index = S.index_dim * 2;
+            const fixed = S.linear_n * (conv + state) + S.ple_tail_n * S.streams * S.dims * 2;
+            try std.testing.expectEqual(fixed, bytes(0, false, h));
+            try std.testing.expectEqual(S.attn_n * (2 * kv + index), bytes(1, false, h) - fixed);
+            try std.testing.expectEqual(S.attn_n * (2 * kv + index) + 4 * kv + index, bytes(1, true, h) - fixed);
             const o = order(8, true, h);
-            try std.testing.expectEqual(@as(usize, 3 * 5120 * 2), o.p[0].n);
-            try std.testing.expectEqual(@as(usize, 24 * 128 * 128 * 4), o.p[1].n);
-            for (o.p[2..4]) |p| try std.testing.expectEqual(@as(usize, 512), p.row);
-            for (o.p[7..9]) |p| try std.testing.expectEqual(@as(usize, 1024), p.row);
+            try std.testing.expectEqual(conv, o.p[0].n);
+            try std.testing.expectEqual(state, o.p[1].n);
+            for (o.p[2..4]) |p| try std.testing.expectEqual(kv, p.row);
+            for (o.p[7..9]) |p| try std.testing.expectEqual(2 * kv, p.row);
             var sum: usize = 0;
             for (o.p[0..o.len]) |p| sum += p.layers * p.n;
             try std.testing.expectEqual(bytes(8, true, h), sum);

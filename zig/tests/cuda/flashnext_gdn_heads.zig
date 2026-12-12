@@ -5,7 +5,6 @@ const flash = @import("flashnext");
 
 pub const Heads = flash.Heads;
 const parts = flash.batch_state;
-const full = Heads.full;
 
 pub const dk = 128;
 pub const dv = 128;
@@ -80,7 +79,7 @@ pub const Cuts = struct {
 };
 
 /// Rank r's ranges of a full-layout row of `part`, in the order its local row (heads h) holds them.
-pub fn cuts(part: Part, h: Heads, r: usize) Cuts {
+pub fn cuts(part: Part, full: Heads, h: Heads, r: usize) Cuts {
     var c: Cuts = .{};
     switch (part) {
         .proj, .conv, .taps => {
@@ -106,9 +105,9 @@ pub fn cuts(part: Part, h: Heads, r: usize) Cuts {
 }
 
 /// The full-layout row index of element i of rank r's local row of `part`.
-pub fn fullIndex(part: Part, h: Heads, r: usize, i: usize) usize {
+pub fn fullIndex(part: Part, full: Heads, h: Heads, r: usize, i: usize) usize {
     var left = i;
-    const cs = cuts(part, h, r);
+    const cs = cuts(part, full, h, r);
     for (cs.slice()) |c| {
         if (left < c.len) return c.from + left;
         left -= c.len;
@@ -117,13 +116,13 @@ pub fn fullIndex(part: Part, h: Heads, r: usize, i: usize) usize {
 }
 
 /// Rank r's elements (`elem` bytes each) of a full-layout buffer of `part`, in the local layout of heads h.
-pub fn gather(a: std.mem.Allocator, src: []const u8, elem: usize, part: Part, h: Heads, r: usize) ![]u8 {
+pub fn gather(a: std.mem.Allocator, src: []const u8, elem: usize, part: Part, full: Heads, h: Heads, r: usize) ![]u8 {
     const fw = width(part, full) * elem;
     const lw = width(part, h) * elem;
     if (src.len % fw != 0) return error.LayoutLength;
     const n = src.len / fw;
     const out = try a.alloc(u8, n * lw);
-    const cs = cuts(part, h, r);
+    const cs = cuts(part, full, h, r);
     for (0..n) |row| {
         var at = row * lw;
         for (cs.slice()) |c| {
@@ -136,7 +135,7 @@ pub fn gather(a: std.mem.Allocator, src: []const u8, elem: usize, part: Part, h:
 
 pub const Kind = enum { front, norm, rows, rows_to, tpr, fused };
 
-/// The kernel of `kind`: the full layer's, or (half) its twin on one rank's 8 key and 24 value heads.
+/// The kernel of `kind`: the full layer's, or (half) its twin on one rank's half of the key and value heads.
 pub fn symbol(kind: Kind, half: bool) [:0]const u8 {
     return switch (kind) {
         .front => if (half) "fn_gdn_front_h8" else "fn_gdn_front",
@@ -187,8 +186,8 @@ pub const Fns = struct {
     }
 
     /// The kernel of `kind` built for heads h.
-    pub fn of(f: *const Fns, kind: Kind, h: Heads) cuda.Function {
-        return if (h.eql(.full)) f.full[@backingInt(kind)] else f.half[@backingInt(kind)];
+    pub fn of(f: *const Fns, kind: Kind, is_full: bool) cuda.Function {
+        return if (is_full) f.full[@backingInt(kind)] else f.half[@backingInt(kind)];
     }
 };
 
@@ -261,14 +260,14 @@ pub fn norm(f: cuda.Function, s: cuda.Stream, h: Heads, rows: usize, ys: u64, p:
 }
 
 /// fn_gdn_fused: front, chain and gated norm in one launch a value head; ys 0 keeps no fp32 readouts.
-pub fn fused(f: cuda.Function, s: cuda.Stream, h: Heads, rows: usize, p: u64, cs: u64, cw: u64, a_log: u64, dt: u64, st_in: u64, st_out: u64, nw: u64, out: u64, xs: u64, ys: u64) !void {
+pub fn fused(f: cuda.Function, s: cuda.Stream, h: Heads, is_full: bool, rows: usize, p: u64, cs: u64, cw: u64, a_log: u64, dt: u64, st_in: u64, st_out: u64, nw: u64, out: u64, xs: u64, ys: u64) !void {
     var a: cuda.Args = .{};
     for ([_]u64{ p, cs, cw, a_log, dt, st_in, st_out }) |x| a.add(x);
     a.add(cint(rows));
     a.add(nw);
     a.add(eps);
     for ([_]u64{ out, xs, ys }) |x| a.add(x);
-    if (h.eql(full)) for (0..2) |_| { // the whole-heads kernel's two cache marks: none here
+    if (is_full) for (0..2) |_| { // the whole-heads kernel's two cache marks: none here
         a.add(cint(0));
         a.add(@as(u64, 0));
     };
