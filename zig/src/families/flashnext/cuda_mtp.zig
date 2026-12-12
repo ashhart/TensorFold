@@ -144,7 +144,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// Head rows one launch takes at most (a prompt's rows go through in pieces).
         pub const piece_rows: usize = 256;
 
-        /// Whether prefill keeps only the head's caches and skips unread proposals (on for qwen4_moe).
+        /// Whether prefill keeps only the head's caches and skips unread proposals (default off on both shapes).
         pub fn prefillLean() bool {
             return @import("cuda_mtp_lean.zig").from(S, @import("sys").environment.Process{});
         }
