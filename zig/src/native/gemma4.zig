@@ -133,6 +133,7 @@ fn start(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Open, 
     h.config = try lanes.Config.init(gpa, facts, g.state.max_rows, g.state.max_rows - 1);
     errdefer h.config.deinit(gpa);
     h.config.shared_grammar = drafter == null and (@import("sys").environment.read(bool, "TF_GEMMA4_SHARED_GRAMMAR", false) catch false);
+    h.config.grammar_history = h.config.shared_grammar and (@import("sys").environment.read(bool, "TF_GEMMA4_GRAMMAR_HISTORY", false) catch false);
     h.clock = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.config, if (h.wrap) |*w| w.backend() else h.metal.backend(), h.clock.clock());
     errdefer h.core.deinit();
