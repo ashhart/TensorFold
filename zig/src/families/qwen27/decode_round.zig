@@ -493,7 +493,7 @@ pub const Runner = struct {
         return r.geometry.promptRows(@min(requested, r.model.frame.capacity));
     }
     pub fn decodeRows(r: *const Runner) u32 {
-        return if (r.geometry.shared_prefix) r.model.frame.capacity else attn.planning.max_rows;
+        return if (r.geometry.shared_prefix) @min(r.model.frame.capacity, @max(attn.planning.max_rows, r.slots * 16)) else attn.planning.max_rows;
     }
     pub fn attentionPlan(r: *Runner, round: *const Round) !attn.Plan {
         var windows: [attn.planning.max_streams]attn.planning.Window = undefined;
