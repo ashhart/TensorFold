@@ -218,6 +218,10 @@ pub const Drafted = struct {
     /// A step of the target's prompt pass, then the drafter absorbs its rows (as `take`); it opens at the first step.
     fn prefillStep(ptr: *anyopaque, s: *Stream, max_rows: u32) anyerror!bool {
         const x = self(ptr);
+        if (s.drafts and s.images.len != 0 and x.target.vtable.prefill_whole_images and x.target.vtable.prefill_features != null) {
+            try prefill(ptr, s);
+            return true;
+        }
         try refuseBusy(x, s); // admission, before the target's first step runs
         const step = x.target.vtable.prefill_step.?;
         if (!s.drafts) return step(x.target.ptr, s, max_rows);
