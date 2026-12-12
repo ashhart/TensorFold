@@ -18,6 +18,8 @@ test "Qwen4 prompt state: exact frame and KV prefix, complete pooled blocks, dif
     defer s.close() catch unreachable;
     var dest = try State.open(a, &b, &c, 64, 4, std.math.maxInt(u64));
     defer dest.close() catch unreachable;
+    s.flip = true;
+    dest.flip = true;
     try s.reset();
     try s.begin(3);
     try support.complete(&s, &.{ 1, 2, 3 });
