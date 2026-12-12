@@ -313,3 +313,67 @@ test "bad measurements, immutable weight sums and arithmetic overflow fail close
     huge.scratch.stream_bytes = 1;
     try std.testing.expectError(error.MemoryAccountingOverflow, planner.choose(.gb16, limits(25000, 0), huge, placements()[0..1], request()));
 }
+
+const Resident = struct {
+    active: []const u8 = "resident",
+    pending: ?[]const u8 = null,
+    attempts: usize = 0,
+    rollbacks: usize = 0,
+    deny: ?anyerror = null,
+
+    pub fn stage(r: *@This(), old: planner.Plan, next: planner.Plan) !void {
+        try std.testing.expectEqual(old.model.checkpoint, next.model.checkpoint);
+        try std.testing.expectEqualStrings(old.placement.name, r.active);
+        r.attempts += 1;
+        r.pending = next.placement.name;
+        if (r.deny) |err| {
+            r.deny = null;
+            return err;
+        }
+    }
+    pub fn publish(r: *@This()) void {
+        r.active = r.pending.?;
+        r.pending = null;
+    }
+    pub fn discard(r: *@This()) void {
+        r.rollbacks += 1;
+        r.pending = null;
+    }
+};
+
+test "low-memory pressure keeps leases live and switches placement before sacrificing a stream" {
+    const initial = try admitted(try planner.choose(.gb24, limits(25100, 0), model(), &placements(), request()));
+    var a = transaction.Admission.init(initial);
+    var owner: Resident = .{};
+    var lease: transaction.Lease = .{};
+    try a.promise(&lease, 700);
+    const next = try a.recover(limits(24600, 0), &placements(), &owner);
+    try std.testing.expectEqualStrings("split-ssd", owner.active);
+    try std.testing.expectEqualDeep(initial.request, next.request);
+    try std.testing.expect(next.fallback.placement);
+    try std.testing.expect(next.drafter and next.streams == initial.streams and next.context == initial.context);
+    try std.testing.expectEqual(700, a.promised);
+    try std.testing.expectError(error.NoSafePlacement, a.recover(limits(20000, 0), &placements(), &owner));
+    try std.testing.expectEqual(next.id, a.active.id);
+    try std.testing.expectEqual(1, owner.attempts);
+    try a.finish(&lease);
+    const back = try a.recover(limits(25100, 0), &placements(), &owner);
+    try std.testing.expectEqual(initial.id, back.id);
+    try std.testing.expectEqualStrings("resident", owner.active);
+}
+
+test "low-memory pressure retries allocation failure once per candidate and rolls back data errors" {
+    const initial = try admitted(try planner.choose(.gb24, limits(25100, 0), model(), &placements(), request()));
+    var a = transaction.Admission.init(initial);
+    var owner: Resident = .{ .deny = error.OutOfMemory };
+    const next = try a.recover(limits(25099, 0), &placements(), &owner);
+    try std.testing.expectEqualStrings("split-ssd", owner.active);
+    try std.testing.expectEqual(2, owner.attempts);
+    try std.testing.expectEqual(1, owner.rollbacks);
+    owner.deny = error.CorruptState;
+    try std.testing.expectError(error.CorruptState, a.recover(limits(26000, 0), &placements(), &owner));
+    try std.testing.expectEqual(2, owner.rollbacks);
+    try std.testing.expectEqual(next.id, a.active.id);
+    try std.testing.expect(a.pending == null and owner.pending == null);
+    try std.testing.expectEqualStrings("split-ssd", owner.active);
+}
