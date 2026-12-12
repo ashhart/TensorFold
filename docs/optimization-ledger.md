@@ -37,6 +37,8 @@ Operator byte equality and timing were measured on Thor. Served token identity a
 
 Qwen4 CUDA ranks all 256 expert logits per row in parallel, then normalizes the eight selected logits in order.
 
+Qwen4 CUDA commits recurrent state by selecting a verified frame. A contiguous pass moves it only if neither side has room.
+
 Qwen4 CUDA EXL3 can batch selected expert pairs in groups of 16 during prefill. [#7520](https://github.com/ashhart/TensorFold/pull/7520)
 
 Qwen4 CUDA can save a GDN layer's three convolution taps across all rows with one launch. GB10 byte checks passed.
