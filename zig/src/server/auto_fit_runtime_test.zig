@@ -74,7 +74,7 @@ test "auto fit: actual serve gate plans once and freezes the complete startup co
     try t.expectEqual(@as(?i64, 64), args.context);
     try t.expectEqualStrings("2", args.parallel);
     try t.expect(args.parallel_named);
-    try t.expectEqual(@as(?f64, 1.0 / 1024), args.prompt_cache_gib);
+    try t.expectEqual(@as(?f64, 1.0 / 1024.0), args.prompt_cache_gib);
     try t.expectEqualStrings("bf16", args.kv_cache);
     const planned = args;
     args.auto_fit = false;
