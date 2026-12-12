@@ -174,6 +174,20 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     crossBodies(b, parent);
     @import("qwen4_metal_bodies.zig").steps(b);
     @import("qwen4_device.zig").metal(b);
+    if (b.graph.host.result.os.tag == .macos) {
+        const bf16_test = b.createModule(.{
+            .root_source_file = b.path("zig/qwen4_metal_bf16_gemv_test.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+            .link_libc = true,
+            .imports = &.{.{ .name = "metal", .module = actual_metal }},
+        });
+        bf16_test.linkFramework("Foundation", .{});
+        bf16_test.linkFramework("Metal", .{});
+        const bf16_exe = b.addTest(.{ .root_module = bf16_test });
+        b.step("test-qwen4-metal-bf16-gemv", "Live Metal GPU bit-exact parity gate + microbench for fast BF16 GEMV (wide + deepk)")
+            .dependOn(&b.addRunArtifact(bf16_exe).step);
+    }
 }
 
 pub fn crossBodies(b: *std.Build, parent: *std.Build.Step) void {
