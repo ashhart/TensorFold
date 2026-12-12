@@ -39,11 +39,35 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
     // rows of several slots: each slot-bound stage is one dispatch over the layer's slot table
     const tab: ?Ref = if (segs_.many(x)) try segs_.table(x, l) else null;
     // every reader of hq and hn: wq_a, wkv, the compressor's linears, the index weights
-    try x.lin(e, s.hq, w, .wq_a, s.qa);
-    try x.lin(e, s.hq, w, .wkv, s.kv);
-    if (kv_src) try compressIn(x, e, w, ratio);
-    if (ix_src) try g.mv(gp, e, s.hn, w.ix_wp.?, s.ixw, R, c.hidden, c.index_heads, false);
-    e.barrier();
+    if (w.x3) |*m| {
+        // Launch ix_wp first so it overlaps with x3Wave's Wave 1 (x3Wave ends with a barrier).
+        if (ix_src) try g.mv(gp, e, s.hn, w.ix_wp.?, s.ixw, R, c.hidden, c.index_heads, false);
+        var wave: [4]pipelines.exl3.WaveItem = undefined;
+        var wn: usize = 0;
+        wave[wn] = .{ .m = m.m.wq_a, .in = s.hq, .out = s.qa };
+        wn += 1;
+        wave[wn] = .{ .m = m.m.wkv, .in = s.hq, .out = s.kv };
+        wn += 1;
+        if (kv_src) {
+            const cw = m.m.comp_wkv orelse return error.MissingProjection;
+            if (ratio == 1) {
+                wave[wn] = .{ .m = cw, .in = s.hn, .out = s.lat };
+                wn += 1;
+            } else {
+                wave[wn] = .{ .m = cw, .in = s.hn, .out = s.cf, .f32_out = true };
+                wn += 1;
+                wave[wn] = .{ .m = m.m.comp_wgate orelse return error.MissingProjection, .in = s.hn, .out = s.cg, .f32_out = true };
+                wn += 1;
+            }
+        }
+        try x.x3Wave(e, wave[0..wn]);
+    } else {
+        try x.lin(e, s.hq, w, .wq_a, s.qa);
+        try x.lin(e, s.hq, w, .wkv, s.kv);
+        if (kv_src) try compressIn(x, e, w, ratio);
+        if (ix_src) try g.mv(gp, e, s.hn, w.ix_wp.?, s.ixw, R, c.hidden, c.index_heads, false);
+        e.barrier();
+    }
     // q_norm; the window key (kv_norm, RoPE, act_quant) into both mirror slots of the ring; the ratio-2 pool
     try f.normq(&x.p.fused, e, cv(f.Ref, s.qa), cv(f.Ref, w.q_norm), cv(f.Ref, s.qr), cv(f.Ref, s.qrq), R, c.q_lora, c.eps);
     if (tab) |t| try each.kv(x, e, w, t) else for (segs) |*px| {
@@ -67,19 +91,39 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
     }
     e.barrier();
     // wq_b and the index queries' wq_b on the q latent; the compressed latent's norm
-    try x.lin(e, s.qrq, w, .wq_b, s.q);
-    if (ix_src) try x.lin(e, s.qrq, w, .ix_wq_b, s.ixq);
-    if (kv_src) g.rmsnorm(gp, e, s.lat, w.comp_norm.?, s.latn, R, D, c.eps);
-    e.barrier();
+    if (w.x3 != null and ix_src) {
+        // Overlap compressed latent norm with wq_b Wave 1 (x3Wave ends with a barrier).
+        if (kv_src) g.rmsnorm(gp, e, s.lat, w.comp_norm.?, s.latn, R, D, c.eps);
+        const m = &w.x3.?;
+        const wave = [_]pipelines.exl3.WaveItem{
+            .{ .m = m.m.wq_b, .in = s.qrq, .out = s.q },
+            .{ .m = m.m.ix_wq_b orelse return error.MissingProjection, .in = s.qrq, .out = s.ixq },
+        };
+        try x.x3Wave(e, &wave);
+    } else if (w.x3 != null) {
+        if (kv_src) g.rmsnorm(gp, e, s.lat, w.comp_norm.?, s.latn, R, D, c.eps);
+        try x.lin(e, s.qrq, w, .wq_b, s.q);
+    } else {
+        try x.lin(e, s.qrq, w, .wq_b, s.q);
+        if (ix_src) try x.lin(e, s.qrq, w, .ix_wq_b, s.ixq);
+        if (kv_src) g.rmsnorm(gp, e, s.lat, w.comp_norm.?, s.latn, R, D, c.eps);
+        e.barrier();
+    }
     // RoPE on each head's last 64 dims, the index queries' RoPE; the latent's index key and its RoPE
     try g.rope(gp, e, s.q, s.qrope, pos, table, R, c.heads, D, @intCast(x.tables.positions));
     if (ix_src) try g.rope(gp, e, s.ixq, s.ixqr, pos, table, R, c.index_heads, c.index_dim, @intCast(x.tables.positions));
     const cpos = x.byRatio(Meta.cpos, if (ratio > 0) ratio else 1);
     if (kv_src) {
-        if (w.x3) |*m| try x.x3Proj(e, m.m.ix_wk orelse return error.MissingProjection, s.latn, s.ik, false) else try g.mv(gp, e, s.latn, w.ix_wk.?, s.ik, R, D, c.index_dim, false);
         try g.rope(gp, e, s.latn, s.latr, cpos, table, R, 1, D, @intCast(x.tables.positions));
+        if (w.x3) |*m| {
+            try x.x3Proj(e, m.m.ix_wk orelse return error.MissingProjection, s.latn, s.ik, false);
+        } else {
+            try g.mv(gp, e, s.latn, w.ix_wk.?, s.ik, R, D, c.index_dim, false);
+            e.barrier();
+        }
+    } else {
+        e.barrier();
     }
-    e.barrier();
     if (ix_src) {
         const qdim = c.index_heads * c.index_dim;
         cp.fp4pack(&x.p.compress, e, s.ixqr, s.ixqc, s.ixqs, R, .{ .blocks = qdim / 32, .in_stride = qdim, .code_row = qdim / 2, .scale_row = qdim / 32 });
@@ -174,14 +218,18 @@ pub fn output(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
     try f.actq(&x.p.fused, e, cv(f.Ref, s.o), cv(f.Ref, s.oq), g.Strides{ .k = kg, .nb = R, .na = G, .sa = kg, .sb = c.heads * c.head_dim, .ta = R * kg, .tb = kg });
     e.barrier();
     if (w.x3) |*m| {
-        // an EXL3 pack holds each group of wo_a as its own matrix: one launch a group, its input and output R rows on
-        for (m.m.wo_a[0..G], 0..) |o, gi| try x.x3Proj(e, o orelse return error.MissingProjection, plus(s.oq, gi * R * kg * 2), plus(s.oa, gi * R * ol * 2), false);
+        // Batch all wo_a groups concurrently in 3 waves instead of 8 sequential launches (ends with barrier).
+        var wave: [pipelines.exl3.max_groups]pipelines.exl3.WaveItem = undefined;
+        for (m.m.wo_a[0..G], 0..) |o, gi| {
+            wave[gi] = .{ .m = o orelse return error.MissingProjection, .in = plus(s.oq, gi * R * kg * 2), .out = plus(s.oa, gi * R * ol * 2) };
+        }
+        try x.x3Wave(e, wave[0..G]);
     } else {
         // wo_a's groups in one dispatch: group gi's input, weight rows, scales and output a fixed stride on
         const wg: weights.Fp8 = .{ .w = w.wo_a.w, .s = w.wo_a.s, .k = kg, .n = ol };
         try x.projBatch(e, s.oq, wg, s.oa, false, .{ .n = G, .xs = R * kg * 2, .ws = ol * kg, .ss = ol / 32 * (kg / 32), .ys = R * ol * 2 });
+        e.barrier();
     }
-    e.barrier();
     try f.actq(&x.p.fused, e, cv(f.Ref, s.oa), cv(f.Ref, s.ob), g.Strides{ .k = ol, .nb = R, .na = G, .sa = R * ol, .sb = ol, .ta = ol, .tb = G * ol });
     e.barrier();
     try x.lin(e, s.ob, w, .wo_b, s.aout);

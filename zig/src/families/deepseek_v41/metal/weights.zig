@@ -335,8 +335,17 @@ fn loadFp8(w: *Layer, l: *Loader, a: std.mem.Allocator, io: std.Io, device: mtl.
     w.engram = if (eng_wkv) |v| .{ .wkv = fix(arena, v), .q = undefined, .k = undefined } else null;
 }
 
+/// Layer `layer`'s tensors from `pack` in the release FP8/MXFP4 format regardless of `c.format` (hybrid DSpark).
+pub fn loadFp8Layer(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const Pack, c: *const Config, layer: u32) !Layer {
+    return loadFromFormat(a, io, device, pack, c, layer, null, .release_fp8);
+}
+
 /// As `load`, with raw tensors wrapped in `map`'s shard buffers where their file offsets allow, the rest copied.
 pub fn loadFrom(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const Pack, c: *const Config, layer: u32, map: ?*Map) !Layer {
+    return loadFromFormat(a, io, device, pack, c, layer, map, c.format);
+}
+
+fn loadFromFormat(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const Pack, c: *const Config, layer: u32, map: ?*Map, fmt: host.config.Format) !Layer {
     var l: Loader = .{ .a = a, .pack = pack, .map = map };
     defer l.items.deinit(a);
     var block_buf: [32]u8 = undefined;
@@ -349,7 +358,7 @@ pub fn loadFrom(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *con
     w.gate_bvl = null;
     w.x3 = null;
     // the checkpoint's format picks the projections: the release's FP8 and MXFP4, or an EXL3 pack's trellises
-    switch (c.format) {
+    switch (fmt) {
         .release_fp8 => try loadFp8(&w, &l, a, io, device, block, c, layer),
         .exl3 => try x3w.load(&w, &l, a, io, device, block, c, layer),
     }

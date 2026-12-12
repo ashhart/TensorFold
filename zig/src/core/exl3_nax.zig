@@ -128,6 +128,60 @@ pub const Pipelines = struct {
         e.dispatchGroups(mtl.Size.of(m.k / 16, m.n / 32, 1), mtl.Size.of(32, 1, 1));
     }
 
+    /// Runs Metal 4 NAX K-contiguous matmul without a trailing barrier (caller batches concurrent dispatches).
+    pub fn encodeMatmulNoBarrier(
+        self: *const Pipelines,
+        e: mtl.ComputeEncoder,
+        m: exl3.Matrix,
+        kind: FastKind,
+        repacked: mtl.Buffer,
+        repacked_off: usize,
+        rotated: exl3.View,
+        sums: exl3.View,
+        rows: usize,
+    ) void {
+        const kp = &self.kinds[@backingInt(kind)];
+        const na = NaxArgs{ .rows = @intCast(rows), .k = @intCast(m.k), .n = @intCast(m.n) };
+        if (rows <= 8) {
+            e.setPipeline(kp.m8);
+            exl3.bind(e, rotated, 0);
+            e.setBuffer(repacked, repacked_off, 1);
+            exl3.bind(e, sums, 2);
+            e.setValue(na, 3);
+            e.dispatchGroups(mtl.Size.of(m.n / 32, 1, 1), mtl.Size.of(256, 1, 1));
+        } else if (rows <= 16) {
+            e.setPipeline(kp.m16);
+            exl3.bind(e, rotated, 0);
+            e.setBuffer(repacked, repacked_off, 1);
+            exl3.bind(e, sums, 2);
+            e.setValue(na, 3);
+            e.dispatchGroups(mtl.Size.of(m.n / 32, 1, 1), mtl.Size.of(256, 1, 1));
+        } else {
+            e.setPipeline(kp.prefill);
+            exl3.bind(e, rotated, 0);
+            e.setBuffer(repacked, repacked_off, 1);
+            exl3.bind(e, sums, 2);
+            e.setValue(na, 3);
+            e.dispatchGroups(mtl.Size.of(m.n / 32, (rows + 31) / 32, 1), mtl.Size.of(128, 1, 1));
+        }
+    }
+
+    /// Runs Metal 4 NAX K-contiguous matmul only: rotated [rows][k] fp16 -> sums [rows][n] fp32.
+    pub fn encodeMatmul(
+        self: *const Pipelines,
+        e: mtl.ComputeEncoder,
+        m: exl3.Matrix,
+        kind: FastKind,
+        repacked: mtl.Buffer,
+        repacked_off: usize,
+        rotated: exl3.View,
+        sums: exl3.View,
+        rows: usize,
+    ) void {
+        self.encodeMatmulNoBarrier(e, m, kind, repacked, repacked_off, rotated, sums, rows);
+        e.barrier();
+    }
+
     /// Runs rotate_in -> Metal 4 NAX K-contiguous matmul -> rotate_out using the caller's EXL3 scratch.
     pub fn encode(
         self: *const Pipelines,

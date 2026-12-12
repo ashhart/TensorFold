@@ -49,8 +49,8 @@ pub fn tileRows(rows: u32) u32 {
     return if (rows <= 1) 1 else if (rows == 2) 2 else 4;
 }
 
-/// Computes `y[row][col] = dot(x[row], w[col])` (bf16 `x`, bf16 or f16 `w`, fp32 `y`) with a trailing barrier.
-pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: Ref, y: Ref, d: Args) void {
+/// Computes `y[row][col] = dot(x[row], w[col])` (bf16 `x`, bf16 or f16 `w`, fp32 `y`) without a trailing barrier.
+pub fn encodeNoBarrier(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: Ref, y: Ref, d: Args) void {
     if (d.rows == 0 or d.n == 0) return;
     const rt = tileRows(d.rows);
     e.setPipeline(switch (rt) {
@@ -63,6 +63,11 @@ pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: Ref, y: Ref
     e.setBuffer(y.buf, y.off, 2);
     e.setValue(d, 3);
     e.dispatchGroups(.{ .width = (d.n + 3) / 4, .height = (d.rows + rt - 1) / rt }, .{ .width = 128 });
+}
+
+/// Computes `y[row][col] = dot(x[row], w[col])` (bf16 `x`, bf16 or f16 `w`, fp32 `y`) with a trailing barrier.
+pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: Ref, y: Ref, d: Args) void {
+    encodeNoBarrier(p, e, x, w, y, d);
     e.barrier();
 }
 
