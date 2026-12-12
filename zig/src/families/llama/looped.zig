@@ -88,3 +88,17 @@ test "looped: other loop settings and formats are refused by core's contract, a 
     try std.testing.expectEqual(llama.layers, llama.slots());
     try std.testing.expect(!llama.row_prompts and llama.inv_table == null);
 }
+
+/// On a full prompt window, reuse each activation for two columns of K, V and down only.
+pub fn pairedProjection(k: usize, n: usize) bool {
+    return (k == 3072 and n == 1024) or (k == 10752 and n == 3072);
+}
+
+test "looped prompt pairs only K, V and down" {
+    try std.testing.expect(pairedProjection(3072, 1024));
+    try std.testing.expect(pairedProjection(10752, 3072));
+    try std.testing.expect(!pairedProjection(3072, 6144));
+    try std.testing.expect(!pairedProjection(6144, 3072));
+    try std.testing.expect(!pairedProjection(3072, 10752));
+    try std.testing.expect(!pairedProjection(3072, 166144));
+}

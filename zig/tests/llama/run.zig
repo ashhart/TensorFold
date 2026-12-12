@@ -234,7 +234,7 @@ fn feed(m: *const fl.Model, small: *fl.state.Scratch, wide: *fl.state.Scratch, c
     var at: usize = 0;
     while (at < ids.len) {
         const n = @min(ids.len - at, fl.state.promptRows(&m.config));
-        try fl.forward.run(m, if (n > fl.state.batch_rows) wide else small, cache, ids[at..][0..n], .{});
+        try fl.forward.runPrompt(m, if (n > fl.state.batch_rows) wide else small, cache, ids[at..][0..n], at + n == ids.len);
         cache.len += n;
         at += n;
     }
