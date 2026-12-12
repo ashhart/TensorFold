@@ -169,6 +169,8 @@ pub const Pipelines = struct {
     row_reduce: ?mtl.Pipeline = null,
     row_walk: ?mtl.Pipeline = null,
     row_walk_mul1: ?mtl.Pipeline = null,
+    row_walk_rot: ?mtl.Pipeline = null,
+    row_walk_rot_mul1: ?mtl.Pipeline = null,
     /// K slices for the opt-in path; 0 keeps tf_exl3_matmul_row.
     split_k: u32 = 0,
     /// (high, low) pairs per slice and column, sized for the widest served shape.
@@ -235,15 +237,21 @@ pub const Pipelines = struct {
         const split_on = opts.split_k > 1 and row_split != null and row_reduce != null;
         var row_walk: ?mtl.Pipeline = null;
         var row_walk_mul1: ?mtl.Pipeline = null;
+        var row_walk_rot: ?mtl.Pipeline = null;
+        var row_walk_rot_mul1: ?mtl.Pipeline = null;
         if (split_on) {
             if (mtl.Library.fromSourceNoLog(device, sources.core_exl3_walk, mtl.CompileOptions.mlx())) |walk_lib| {
                 defer walk_lib.deinit();
                 row_walk = optionalPipe(device, walk_lib, "tf_exl3_matmul_row_walk", 64);
                 row_walk_mul1 = optionalPipe(device, walk_lib, "tf_exl3_matmul_row_walk_mul1", 64);
+                row_walk_rot = optionalPipe(device, walk_lib, "tf_exl3_matmul_row_walk_rot", 64);
+                row_walk_rot_mul1 = optionalPipe(device, walk_lib, "tf_exl3_matmul_row_walk_rot_mul1", 64);
             } else |_| {}
         }
         errdefer if (row_walk) |x| x.deinit();
         errdefer if (row_walk_mul1) |x| x.deinit();
+        errdefer if (row_walk_rot) |x| x.deinit();
+        errdefer if (row_walk_rot_mul1) |x| x.deinit();
         const lut = try device.buffer(3 * 65536 * @sizeOf(f16), mtl.ResourceOptions.shared);
         errdefer lut.deinit();
         {
@@ -253,7 +261,7 @@ pub const Pipelines = struct {
                 slot.* = @bitCast(format.codebookValue(books[i / 65536], @intCast(i % 65536)));
             }
         }
-        return .{ .rotate_in = ri, .matmul = mm, .rotate_out = ro, .prefill = prefill, .row = one, .rows = many, .route32 = route32, .row_split = row_split, .row_split_mul1 = row_split_mul1, .row_reduce = row_reduce, .row_walk = row_walk, .row_walk_mul1 = row_walk_mul1, .split_k = if (split_on) opts.split_k else 0, .split_partials = null, .split_n = 0, .lut = lut };
+        return .{ .rotate_in = ri, .matmul = mm, .rotate_out = ro, .prefill = prefill, .row = one, .rows = many, .route32 = route32, .row_split = row_split, .row_split_mul1 = row_split_mul1, .row_reduce = row_reduce, .row_walk = row_walk, .row_walk_mul1 = row_walk_mul1, .row_walk_rot = row_walk_rot, .row_walk_rot_mul1 = row_walk_rot_mul1, .split_k = if (split_on) opts.split_k else 0, .split_partials = null, .split_n = 0, .lut = lut };
     }
     pub fn deinit(p: *Pipelines) void {
         p.rotate_in.deinit();
@@ -268,6 +276,8 @@ pub const Pipelines = struct {
         if (p.row_reduce) |r| r.deinit();
         if (p.row_walk) |r| r.deinit();
         if (p.row_walk_mul1) |r| r.deinit();
+        if (p.row_walk_rot) |r| r.deinit();
+        if (p.row_walk_rot_mul1) |r| r.deinit();
         if (p.split_partials) |b| b.deinit();
         p.lut.deinit();
     }
