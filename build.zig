@@ -107,6 +107,7 @@ pub fn build(b: *std.Build) void {
     _ = ids_files.addCopyFile(b.path("zig/src/families/nemotron/draft_ids.txt"), "draft_ids.txt");
     const draft_ids = b.createModule(.{ .root_source_file = ids_files.add("draft_ids.zig", "pub const text = @embedFile(\"draft_ids.txt\");\n") });
     const test_step = b.step("test", "Unit tests (macOS includes available Metal device checks)");
+    @import("zig/build/host_tests.zig").sharedReads(b);
     const uocr_prompt = b.createModule(.{
         .root_source_file = b.path("zig/src/families/uocr/prompt_plan.zig"),
         .target = target,
