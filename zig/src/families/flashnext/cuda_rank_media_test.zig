@@ -168,5 +168,43 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectEqual(@as(usize, 0), Fake.bad_free);
             try std.testing.expectEqual(@as(usize, 0), Fake.live);
         }
+
+        test "a follower that restored a kept state first takes the image rows, and refuses a frame its state passed" {
+            const a = std.testing.allocator;
+            var d = Fake.driver();
+            var stream: cuda.Stream = .{ .d = &d, .handle = null };
+            var engine: prompt.Engine = undefined;
+            engine.driver = &d;
+            engine.stream = &stream;
+            engine.carve = null;
+            var v: images.Vision = undefined;
+            v.a = a;
+            v.limits = .{};
+            v.encoder = encoder(&d, stream);
+            v.prep = .{ .d = &d, .handle = null };
+            v.pool = .{ .d = &d, .handle = null };
+            v.prep_paged = .{ .d = &d, .handle = null };
+            v.pool_paged = .{ .d = &d, .handle = null };
+            engine.image_factory = &v;
+            var pair: [2]c_int = undefined;
+            var s = try session(&engine, 1, &pair);
+            defer close(pair);
+            var q: prompt.Seq = undefined;
+            q.media = null;
+            q.fed = 5; // restored before the media frame (images ending by 5 skipped the tower)
+            q.cap = 64;
+            var raw: [12]u8 = undefined;
+            for ([_]u32{ 2, 4, 6 }, 0..) |x, i| std.mem.writeInt(u32, raw[i * 4 ..][0..4], x, .little);
+            const h: wire.Header = .{ .kind = .media, .object = 1, .arg = 12, .bytes = raw.len };
+            q.fed = 12;
+            try std.testing.expectError(error.BadRankFrame, media.receive(&s, &q, h, &raw));
+            q.fed = 5;
+            try std.testing.expectError(error.RankDisconnected, media.receive(&s, &q, h, &raw));
+            try std.testing.expect(!Fake.pending);
+            try std.testing.expect(q.media != null);
+            q.media.?.deinit();
+            try std.testing.expectEqual(@as(usize, 0), Fake.bad_free);
+            try std.testing.expectEqual(@as(usize, 0), Fake.live);
+        }
     };
 }
