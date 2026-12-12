@@ -543,6 +543,11 @@ pub const Rule = struct {
         return r.headCost(depths, r.batched_heads and pricedBatched());
     }
 
+    /// The depths a round's head cost is read from: a timed fixed block's resolved holds, else the budgets as before.
+    pub fn heldDepths(r: *const Rule, asked: []const i64, held: []const i64) []const i64 {
+        return if (r.k.fixed_draft_block and r.k.hold_costs.len > 0) held else asked;
+    }
+
     fn headCost(r: *const Rule, depths: []const i64, batched: bool) f64 {
         if (r.k.fixed_draft_block and r.k.hold_costs.len > 0) { // a whole block a holding stream, as timed
             var holds: usize = 0;

@@ -211,4 +211,11 @@ test "a fixed block with timed holds charges a shared round a whole held block a
     try std.testing.expectApproxEqAbs(@as(f64, 2.5), rule.headMs(&.{ 2, 0, 0, 0 }), 1e-9);
     rule.k = .{ .hold_costs = &holds };
     try std.testing.expectApproxEqAbs(@as(f64, 17.5), rule.headMs(&.{ 3, 3, 1, 7 }), 1e-9);
+    // a budget headDepth resolved to no hold (a copy ahead under copy_first): the timed fixed block reads the holds
+    const budgets = [_]i64{ 2, 0 };
+    const held = [_]i64{ 0, 0 };
+    rule.k = .{ .fixed_draft_block = true, .hold_costs = &holds };
+    try std.testing.expectEqual(@as(f64, 0), rule.headMs(rule.heldDepths(&budgets, &held)));
+    rule.k = .{ .hold_costs = &holds }; // control: every other drafter keeps reading its budgets
+    try std.testing.expectApproxEqAbs(@as(f64, 2.5), rule.headMs(rule.heldDepths(&budgets, &held)), 1e-9);
 }
