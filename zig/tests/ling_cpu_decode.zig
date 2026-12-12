@@ -52,7 +52,7 @@ pub fn main(init: std.process.Init) !void {
     var session = try cpu.Gguf.Session.init(init.gpa, &file, c, @intCast(prompt.items.len + count), threads);
     defer session.deinit();
     const opened = std.Io.Clock.awake.now(init.io);
-    try w.print("model opened in {d:.2} s, {d} threads, exact\n", .{ @as(f64, @floatFromInt(opening.durationTo(opened).toNanoseconds())) / 1e9, threads });
+    try w.print("model opened in {d:.2} s, {d} threads, {s}\n", .{ @as(f64, @floatFromInt(opening.durationTo(opened).toNanoseconds())) / 1e9, threads, file.projection.label() });
     try w.flush();
 
     const hashes: [][32]u8 = if (step_hashes) try a.alloc([32]u8, count) else &.{};

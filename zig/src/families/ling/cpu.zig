@@ -8,6 +8,8 @@ pub const forward = @import("cpu_forward.zig");
 /// The exact forward over the published GGUF.
 pub const Gguf = forward.Forward(gguf.File);
 test {
+    _ = @import("cpu_avx2_entry_test.zig");
+    _ = @import("cpu_projection_test.zig");
     _ = rows;
     _ = step_hash;
     _ = State;
