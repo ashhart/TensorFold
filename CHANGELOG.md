@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Inkling2 Metal: snapshot unabsorbed fill_tap rows and keep DFlash2 prompt absorb idempotent (#7686)
+
 lanes: refuse non-finite and out-of-bounds candidates in draft_tree before selection (#7740). Thanks to @jsarv32.
 
 GLM CUDA MTP: bound MTP head depth with TF_GLM_COPIES=1 and --mtp-confidence (#7667)
