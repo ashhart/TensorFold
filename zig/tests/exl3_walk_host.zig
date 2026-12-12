@@ -19,7 +19,8 @@ test "EXL3 walk isolation: actual core and DeepSeek defaults never acquire walk 
         {
             var p = if (k) |v| try ex.Pipelines.loadWith(.{}, .{ .split_k = v }) else try ex.Pipelines.load(.{});
             defer p.deinit();
-            try t.expect(p.row_walk == null and p.row_walk_mul1 == null and p.split_partials == null);
+            try t.expect(p.row_walk == null and p.row_walk_mul1 == null and p.row_walk_rot == null and
+                p.row_walk_rot_mul1 == null and p.split_partials == null);
             try legacy(m.state.hashes[0]);
             try t.expectEqual(@as(usize, 1), m.state.libraries);
             try t.expectEqual(@as(usize, 0), m.state.walk_libraries + m.state.walk_pipes);
@@ -29,7 +30,8 @@ test "EXL3 walk isolation: actual core and DeepSeek defaults never acquire walk 
         {
             var p = if (k) |v| try lane.Pipes.loadWith(.{}, .{ .split_k = v }) else try lane.Pipes.load(.{});
             defer p.deinit();
-            try t.expect(p.proj.row_walk == null and p.proj.row_walk_mul1 == null and p.proj.split_partials == null);
+            try t.expect(p.proj.row_walk == null and p.proj.row_walk_mul1 == null and p.proj.row_walk_rot == null and
+                p.proj.row_walk_rot_mul1 == null and p.proj.split_partials == null);
             try legacy(m.state.hashes[0]);
             try legacy(m.state.hashes[1]);
             try t.expectEqual(@as(usize, 3), m.state.libraries);
@@ -51,7 +53,8 @@ test "EXL3 walk isolation: selected acquisition and failed optional loads retain
             try legacy(m.state.hashes[0]);
             try t.expectEqual(@as(usize, 1), m.state.walk_libraries);
             try t.expect(p.proj.row_split != null and p.proj.row_reduce != null and p.proj.split_partials != null);
-            try t.expectEqual(fault == 0, p.proj.row_walk != null and p.proj.row_walk_mul1 != null);
+            try t.expectEqual(fault == 0, p.proj.row_walk != null and p.proj.row_walk_mul1 != null and
+                p.proj.row_walk_rot != null and p.proj.row_walk_rot_mul1 != null);
             try t.expectEqual(k, p.proj.split_k);
         }
         try clean();
@@ -84,15 +87,15 @@ fn selection(k: u32, book: ex.format.Codebook, output: ex.Output, threads: usize
     a.output_f32 = @intFromBool(output == .f32);
     a.repeat = 1;
     const Trace = @import("contract/exl3_walk_trace.zig").Trace(m);
-    var trace: Trace = .{ .inner = .{}, .walk = if (book == .mul1) p.row_walk_mul1 else p.row_walk, .split = if (book == .mul1) p.row_split_mul1.? else p.row_split.?, .reduce = p.row_reduce.?, .n = 512, .slices = k };
+    var trace: Trace = .{ .inner = .{}, .walk = if (book == .mul1) p.row_walk_mul1 else p.row_walk, .fused = .{ p.row_walk_rot, p.row_walk_rot_mul1 }, .rotate_in = p.rotate_in, .split = if (book == .mul1) p.row_split_mul1.? else p.row_split.?, .reduce = p.row_reduce.?, .n = 512, .slices = k };
     const v: ex.View = .{ .buffer = b };
     ex.stagesOn(&p, &trace, a, v, v, v, v, v, v, v, v, .{ .count = 1, .x_stride = 5120, .y_stride = 512, .output = output }, .{ .indexed = false });
     if (threads >= k * 32) {
         try trace.requireWalk();
+        try trace.requireFused();
         const off = @import("contract/exl3_split_checks.zig").WalkOff(ex.Pipelines).init(&p);
         defer off.deinit();
-        trace.seen = @splat(0);
-        trace.bad_shape = false;
+        trace.reset();
         ex.stagesOn(&p, &trace, a, v, v, v, v, v, v, v, v, .{ .count = 1, .x_stride = 5120, .y_stride = 512, .output = output }, .{ .indexed = false });
         try t.expectError(error.WalkDispatchMissing, trace.requireWalk());
         try trace.requireFallback();
@@ -101,6 +104,43 @@ fn selection(k: u32, book: ex.format.Codebook, output: ex.Output, threads: usize
         try trace.requireFallback();
     }
 }
+fn fallbackTrace(book: ex.format.Codebook, dim_k: u32, input_ids: bool) !void {
+    m.state = .{ .walk_threads = 1024 };
+    var p = try ex.Pipelines.loadWith(.{}, .{ .split_k = 24 });
+    defer p.deinit();
+    const b = try m.Device.buffer(.{}, 128 * 1024, 0);
+    defer b.deinit();
+    p.split_partials = try m.Device.buffer(.{}, 24 * 512 * 8, 0);
+    p.split_n = 512;
+    var a = std.mem.zeroes(ex.Args);
+    a.rows = 1;
+    a.k = dim_k;
+    a.n = 512;
+    a.halves = 6;
+    a.codebook = @intCast(@backingInt(book));
+    a.tile_n_stride = 96;
+    a.tile_k_stride = 3072;
+    a.x_stride = dim_k;
+    a.y_stride = 512;
+    a.output_f32 = 1;
+    a.repeat = 1;
+    a.input_ids = @intFromBool(input_ids);
+    const Trace = @import("contract/exl3_walk_trace.zig").Trace(m);
+    var trace: Trace = .{ .inner = .{}, .walk = if (book == .mul1) p.row_walk_mul1 else p.row_walk, .fused = .{ p.row_walk_rot, p.row_walk_rot_mul1 }, .rotate_in = p.rotate_in, .split = if (book == .mul1) p.row_split_mul1.? else p.row_split.?, .reduce = p.row_reduce.?, .n = 512, .slices = 24 };
+    const v: ex.View = .{ .buffer = b };
+    ex.stagesOn(&p, &trace, a, v, v, v, v, v, v, v, v, .{ .count = 1, .x_stride = dim_k, .y_stride = 512, .output = .f32, .input_ids = if (input_ids) v else null, .input_rows = if (input_ids) 1 else 0 }, .{ .indexed = false });
+    try trace.requireRotated();
+}
+
+test "EXL3 walk isolation: fused only when the row fits the threadgroup stage" {
+    for ([_]ex.format.Codebook{ .mcg, .mul1 }) |book| {
+        try fallbackTrace(book, 8320, false);
+        try clean();
+        try fallbackTrace(book, 5120, true);
+        try clean();
+    }
+}
+
 test "EXL3 walk isolation: production dispatch witness covers both kernels slices and output types" {
     for ([_]ex.format.Codebook{ .mcg, .mul1 }) |book| for ([_]u32{ 7, 16, 24 }) |k| for ([_]ex.Output{ .bf16, .f32 }) |out| {
         try selection(k, book, out, 1024);
