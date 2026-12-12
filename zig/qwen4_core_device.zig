@@ -18,6 +18,7 @@ pub const lanes = h.lanes;
 pub const lanes_sampling = h.lanes_sampling;
 pub const lanes_gpu_rule = h.lanes_gpu_rule;
 pub const weight_only = h.weight_only;
+pub const weight_only_wide = h.weight_only_wide;
 pub const contract = h.contract;
 pub const weight_only_contract = h.weight_only_contract;
 pub const weight_only_cuda_adapter = h.weight_only_cuda_adapter;
