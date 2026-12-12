@@ -79,7 +79,7 @@ test "CUDA lane copies: GLM's sampled MTP drafts report no chance with copies, s
         var out: [15]f64 = undefined;
         try std.testing.expectEqual(!(sampled and copies), try backend.vtable.probabilities.?(backend.ptr, &s, &out));
         const chances = try lanes.windows.nodeChances(&e, &s, 15);
-        // greedy: the head's own chances (all 1 here); sampled: with copies the rates' chain, without the held prefix whole
+        // greedy: the head's own chances (all 1 here); sampled: the rates' chain with copies, the whole prefix without
         for (chances) |c| try std.testing.expect(if (sampled and copies) c < 1 else c == 1);
         const held = try f.copy_policy.held(&b, &s, a);
         if (sampled or !copies) try std.testing.expect(held == null) else try std.testing.expectEqual(@as(u32, 15), held.?.count);
