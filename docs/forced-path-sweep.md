@@ -161,7 +161,7 @@ zig build -Dhip=true device-inkling2-hip -- /models/Inkling2
 zig build -Dvulkan=true device-qwen35-vulkan -- /models/Qwen3.5
 ```
 
-Each matched receipt compares token ids, SHA-256 and any checked operation-output digest. A mismatch prints `DIFFERENT` and the first differing token index and values; a documented difference must actually differ. Sampling arms use the same rule and seed in their host reference; cache-policy arms require admitted six-turn histories and observed eviction. Compile without execution with the corresponding `compile-FAMILY-forced-path-BACKEND` step.
+Each matched receipt compares token ids, SHA-256 and any checked operation-output digest. A mismatch prints `DIFFERENT` and the first differing token index and values; a documented difference must actually differ. Sampling arms use the same rule and seed in their host reference; cache-policy arms require admitted six-turn histories and observed eviction. Raw-tail arms send fresh, repeated, suffix-edited and prefix-edited raw prompts across one natural 4096-token cut and compare all four replies; a `tail-retained` alternative must resume the suffix edit from that cut. Compile without execution with the corresponding `compile-FAMILY-forced-path-BACKEND` step.
 
 Standalone Metal semantic compilation without an Apple SDK link: `zig build -Dtarget=aarch64-macos compile-forced-path-metal-host`. The separate `compile-exl3-host` step compiles the actual EXL3 test roots and needs the Apple SDK.
 
