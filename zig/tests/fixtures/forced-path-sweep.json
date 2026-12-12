@@ -45,6 +45,7 @@
     "TF_INK2_GPU_TOKENS",
     "TF_INK2_KV_SPLICE",
     "TF_INK2_KV_SPLICE_ZERO",
+    "TF_INK2_PGMD",
     "TF_INK2_PREFILL_1024",
     "TF_INK2_PROF",
     "TF_INKLING2_BATCH_RESET",
@@ -746,6 +747,30 @@
         {
           "value": "1",
           "expect": "equal"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INK2_PGMD",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "pgmd-env-parser",
+      "selector": "zig/src/families/inkling2/pgmd.zig:62; zig/src/families/inkling2/metal/backend_decode.zig:70,201,218; zig/src/families/inkling2/metal/draw.zig:93",
+      "requires": {
+        "request": {
+          "temperature": 0.8,
+          "seed": 18508
+        }
+      },
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "different",
+          "reason": "Opt-in Provenance-Gated Majority Decoding locks sampled argmax tokens with p1 >= 0.5 on prompt-copy and answer-phase novel positions; greedy decoding and default TF_INK2_PGMD=0 are bit-exact."
         }
       ],
       "family": "inkling2"
