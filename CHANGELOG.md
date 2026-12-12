@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+cuda: add opt-in fouroversix_mae adaptive NVFP4 block scaling helpers and C++17 reference proof
+
 cuda: add sm_121a fused MoE router top-k kernel and host contract coverage
 
 Nanbeige4.3-3B CUDA: serve INT4 release on GB10 through shared pack-quantized reader (#7736)
