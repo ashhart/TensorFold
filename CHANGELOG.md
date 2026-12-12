@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- hip: add provisional CDNA3 (gfx942) wave64 bringup foundation (#7739).
+
 - qwen4: reuse verifier graph plan geometry and stack-stage up to 128 tokens with secure zero cleanup on release (#7730).
 
 - Batch shared-round Qwen4 Metal DFlash2 and MTP drafting with multi-stream keep (#7704). Thanks to @lotar.
