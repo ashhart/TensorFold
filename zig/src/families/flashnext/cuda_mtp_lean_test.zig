@@ -13,11 +13,11 @@ const Fixture = struct {
     }
 };
 
-test "Flash Next MTP lean prefill: unset, empty and blank text keep Flash Next full and Qwen4-35B-A3B lean" {
+test "Flash Next MTP lean prefill: unset, empty and blank text keep the full head on both shapes until device qualification" {
     try t.expect(!geom.isQwen4Moe(geom.flashnext) and geom.isQwen4Moe(geom.qwen4_moe));
     for ([_]?[]const u8{ null, "", " ", "\t", " \t\r\n" }) |raw| {
         try t.expect(!lean.from(geom.flashnext, Fixture{ .raw = raw }));
-        try t.expect(lean.from(geom.qwen4_moe, Fixture{ .raw = raw }));
+        try t.expect(!lean.from(geom.qwen4_moe, Fixture{ .raw = raw }));
     }
 }
 
