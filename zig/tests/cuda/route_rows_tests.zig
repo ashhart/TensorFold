@@ -190,12 +190,12 @@ fn topkPlanR8Parity(r: *Rig, g: *const cuda.route_rows.RouteRows, experts: usize
         const w2 = try r.out(m * slots * 4);
         const members = try r.out(m * k * 4);
         const items = try r.out(experts * 3 * 4);
-        const counts = try r.out(4);
-        try g.topkPlanR8(r.s, dl, ld, experts, k, m, slots, p2, w2, members, items, counts);
+        const active = try r.out(4);
+        try g.topkPlanR8(r.s, dl, ld, experts, k, m, slots, p2, w2, members, items, active);
         const want_p = try r.back(i32, pref, m * slots);
         try check.sameBytes("topkPlanR8 picks", std.mem.sliceAsBytes(try r.back(i32, p2, m * slots)), std.mem.sliceAsBytes(want_p));
         try check.sameBytes("topkPlanR8 wts", std.mem.sliceAsBytes(try r.back(f32, w2, m * slots)), std.mem.sliceAsBytes(try r.back(f32, wref, m * slots)));
-        const got_cnt = try r.back(i32, counts, 1);
+        const got_cnt = try r.back(i32, active, 1);
         const got_items = try r.back(i32, items, experts * 3);
         const got_members = try r.back(i32, members, m * k);
         var exp_cnt: i32 = 0;
