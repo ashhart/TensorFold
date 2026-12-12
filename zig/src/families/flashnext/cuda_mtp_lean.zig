@@ -4,9 +4,10 @@ const environment = @import("sys").environment;
 
 pub const name = "TF_FLASHNEXT_PREFILL_MTP_LEAN";
 
-/// Unset or blank text takes the shape's default: on for the Qwen4-35B-A3B shape (qwen4_moe), off for Flash Next.
+/// Unset or blank text is off on both shapes until device equality and timing qualify a qwen4_moe default.
 pub fn defaultFor(s: flashnext_geom.Shape) bool {
-    return flashnext_geom.isQwen4Moe(s);
+    _ = s;
+    return false;
 }
 
 /// The setting in `env` (the process in serving, a fixture in tests); `0` and `1` hold on every shape.

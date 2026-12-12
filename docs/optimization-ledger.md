@@ -518,10 +518,10 @@ below; these are estimates for planning a port, not results.
     caches, skips proposal attention, experts, last-row outputs, scores and graph capture, and bounds pieces by 3,072
     rows and one quarter of the admitted scratch capacity. #5332 uses that bound to keep the native `fc_h` lane's two
     four-stream `part` slices in the existing allocation while retaining pieces wider than 256 when capacity permits.
-    The Qwen4-35B-A3B shape defaults to these cache-only quarter-capacity pieces (#7534, carrying #7382). Flash Next
-    keeps its default full-head `cap / 2`, 256-row plan, and an explicit `0` selects that plan on either shape. Host
-    checks cover cache bytes, poisoned outputs, scratch plans at one- and five-stream capacities and each shape's default
-    and overrides; device byte-equality, memory and timing qualification remain required.
+    The default is off on both shapes, so the full-head `cap / 2`, 256-row plan is unchanged; `1` selects the cache-only
+    quarter-capacity pieces on either shape. A Qwen4-35B-A3B default (#7534, carrying #7382) waits for device
+    byte-equality, memory and timing qualification. Host checks cover cache bytes, poisoned outputs, scratch plans at
+    one- and five-stream capacities and each shape's default and overrides.
 
 16. **DFlash and DFlash2 drafters.** An external block drafter reads the target's hidden taps and drafts a block (or a
     tree) a step. It needs a trained drafter for each target; see [training a drafter](recipes/training-a-drafter.md).
