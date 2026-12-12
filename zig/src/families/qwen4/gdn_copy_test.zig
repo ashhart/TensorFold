@@ -46,3 +46,24 @@ test "Qwen4 GDN: actual CUDA owner copies every raw prefix tail with strided gua
         try std.testing.expectError(error.PlantedCopy, gdn.saveConv(&b, p, View{ .buffer = dest, .len = dest.len - 32 }, View{ .buffer = x, .len = z.projection }, View{ .buffer = prior, .len = z.conv_state }));
     }
 }
+test "Qwen4 GDN: vector save rejects overlapping, misaligned and partial-word spans" {
+    const t = std.testing;
+    const R = @import("core").weight_only.Range;
+    var p: gdn.Params = .{ .rows = 4, .keys = 4, .values = 8, .eps = 1e-6, .row_stride = 524304 };
+    const z = try gdn.sizes(p);
+    var d: R = .{ .address = 0x10000, .len = try gdn.extent(p, z.conv_state) };
+    const x: R = .{ .address = 0x200000, .len = z.projection };
+    const c: R = .{ .address = 0x300000, .len = z.conv_state };
+    const plan = gdn.savePlan(p, z, d, x, c).?;
+    try t.expectEqual(z.conv_state / 48, plan.width);
+    try t.expectEqual(z.projection / p.rows / 16, plan.input_stride);
+    try t.expectEqual(p.row_stride / 16, plan.stride);
+    try t.expect(gdn.savePlan(p, z, d, x, d) == null);
+    try t.expect(gdn.savePlan(p, z, d, d, c) == null);
+    d.address += 2;
+    try t.expect(gdn.savePlan(p, z, d, x, c) == null);
+    d.address -= 2;
+    p.keys = 1;
+    p.values = 2;
+    try t.expect(gdn.savePlan(p, try gdn.sizes(p), d, x, c) == null);
+}
