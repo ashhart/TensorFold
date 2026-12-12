@@ -235,3 +235,38 @@ test "lazy absorb: a shared round's heads granted no drafts absorb in one call, 
     try std.testing.expectEqual(each.head.rows, one.head.rows); // the same rows reached the drafter
     try std.testing.expect(one.head.absorbs < each.head.absorbs); // in fewer calls
 }
+
+/// Shared rounds in the log whose budgets grant at least two heads none and at least one head drafts.
+fn mixedRounds(log: *const @import("events.zig").Log) usize {
+    var n: usize = 0;
+    for (log.events.items) |fields| {
+        if (fields.len < 3 or fields[0].v != .str or !std.mem.eql(u8, fields[0].v.str, "budgets")) continue;
+        const d = fields[2].v.i64s;
+        const zero = std.mem.count(i64, d, &.{0});
+        n += @intFromBool(zero >= 2 and zero < d.len);
+    }
+    return n;
+}
+
+test "lazy absorb: rounds mixing drafting heads and heads granted none keep holds and rows, fewer absorb calls" {
+    const dt = @import("drafted_test.zig");
+    var log = @import("events.zig").Log.init(gpa);
+    defer log.deinit();
+    dt.log = &log;
+    defer dt.log = null;
+    var cases = [_]dt.Case{ .{ .prompt = &dt.p1, .max_new = 60 }, .{ .prompt = &dt.p2, .max_new = 50 }, .{ .prompt = &dt.long, .sampling = dt.sampled, .max_new = 45 }, .{ .prompt = &dt.p1, .max_new = 30 } };
+    const one = try dt.run(&cases, .wrapped, false);
+    defer dt.freeOut(one);
+    const mixed = mixedRounds(&log);
+    cases[0].zero_off = true;
+    const each = try dt.run(&cases, .wrapped, false);
+    defer dt.freeOut(each);
+    for (each.tokens, one.tokens) |a, b| try std.testing.expectEqualSlices(u32, a, b);
+    try std.testing.expectEqual(each.drafted, one.drafted);
+    try std.testing.expectEqual(each.accepted, one.accepted);
+    try std.testing.expectEqual(each.head.holds, one.head.holds); // the drafting heads held as before
+    try std.testing.expectEqual(each.head.rows, one.head.rows);
+    if (mixed == 0) std.debug.print("no mixed round: budgets never split\n", .{});
+    try std.testing.expect(mixed > 0);
+    try std.testing.expect(one.head.absorbs < each.head.absorbs);
+}
