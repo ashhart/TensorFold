@@ -463,5 +463,150 @@ __device__ __forceinline__ uint32_t gates_load(const Args& A, int r0, int p, int
   return (uint32_t)__ldg(pr) | ((uint32_t)__ldg(pr + NV_) << 16);
 }
 
+// Fast expf / rcp / sigmoid via MUFU.EX2 + MUFU.RCP (~2e-7 FP32 accuracy << 5e-4 FP16 / 4e-3 BF16 ULP).
+__device__ __forceinline__ float fast_expf_(float x) {
+  float y;
+  asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(y) : "f"(x * 1.4426950408889634f));
+  return y;
+}
+__device__ __forceinline__ float fast_rcp_(float d) {
+  float q;
+  asm("rcp.approx.ftz.f32 %0, %1;" : "=f"(q) : "f"(d));
+  return q;
+}
+__device__ __forceinline__ float fast_sigmoid_(float x) { return fast_rcp_(1.0f + fast_expf_(-x)); }
+
+// Hardware BF16x2 pack (1 F2FP instruction for 2 floats: low = bf16(a), high = bf16(b)).
+__device__ __forceinline__ uint32_t bf2_pack(float a, float b) {
+  uint32_t d;
+  asm("cvt.rn.bf16x2.f32 %0, %2, %1;" : "=r"(d) : "f"(a), "f"(b));
+  return d;
+}
+
+// Fast fused 4-tap causal conv + SiLU (unrounded f32; caller packs pairs with hardware bf2_pack -> 2x fewer insts!).
+__device__ __forceinline__ float conv4_silu_f32(float x0, float x1, float x2, float x3, float w0, float w1, float w2,
+                                                float w3, bool valid) {
+  float acc = __fmul_rn(w0, x0);
+  acc = __fmaf_rn(w1, x1, acc);
+  acc = __fmaf_rn(w2, x2, acc);
+  acc = __fmaf_rn(w3, x3, acc);
+  const float y = acc * fast_rcp_(1.0f + fast_expf_(-acc));
+  return valid ? y : 0.0f;
+}
+
+// 1-term & 2-term TF32 split + m16n8k8 TF32 warp MMA for T = (I + A)^-1.
+__device__ __forceinline__ uint32_t to_tf32(float x) {
+  uint32_t hi;
+  asm("cvt.rna.tf32.f32 %0, %1;" : "=r"(hi) : "f"(x));
+  return hi;
+}
+__device__ __forceinline__ void split_tf32(float x, uint32_t& hi, uint32_t& lo) {
+  asm("cvt.rna.tf32.f32 %0, %1;" : "=r"(hi) : "f"(x));
+  const float rem = x - __uint_as_float(hi);
+  asm("cvt.rna.tf32.f32 %0, %1;" : "=r"(lo) : "f"(rem));
+}
+__device__ __forceinline__ void mma_tf32(float (&d)[4], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0,
+                                         uint32_t b1) {
+  asm volatile(
+      "mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 "
+      "{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
+      : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
+      : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+}
+
+// L2 cache persistence hints for the L2-hot macro-strip scratch (Thor 32 MiB L2).
+__device__ __forceinline__ uint64_t l2_policy_evict_last() {
+  uint64_t p;
+  asm("createpolicy.fractional.L2::evict_last.b64 %0, 1.0;" : "=l"(p));
+  return p;
+}
+__device__ __forceinline__ uint64_t l2_policy_evict_first() {
+  uint64_t p;
+  asm("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(p));
+  return p;
+}
+__device__ __forceinline__ void st_l2_last_u32(void* dst, uint32_t v, uint64_t pol) {
+  asm volatile("st.global.L1::no_allocate.L2::cache_hint.b32 [%0], %1, %2;\n" ::"l"(dst), "r"(v), "l"(pol) : "memory");
+}
+__device__ __forceinline__ void st_l2_last_u4(void* dst, uint4 v, uint64_t pol) {
+  asm volatile("st.global.L1::no_allocate.L2::cache_hint.v4.b32 [%0], {%1, %2, %3, %4}, %5;\n" ::"l"(dst), "r"(v.x),
+               "r"(v.y), "r"(v.z), "r"(v.w), "l"(pol)
+               : "memory");
+}
+__device__ __forceinline__ void st_cs_u4(void* dst, uint4 v) {
+  asm volatile("st.global.cs.v4.b32 [%0], {%1, %2, %3, %4};\n" ::"l"(dst), "r"(v.x), "r"(v.y), "r"(v.z), "r"(v.w)
+               : "memory");
+}
+__device__ __forceinline__ uint4 ld_cs_u4(const void* src) {
+  uint4 v;
+  asm volatile("ld.global.cs.v4.b32 {%0, %1, %2, %3}, [%4];\n" : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "l"(src));
+  return v;
+}
+__device__ __forceinline__ uint4 ld_l2_last_u4(const void* src, uint64_t pol) {
+  uint4 v;
+  asm volatile("ld.global.L2::cache_hint.v4.b32 {%0, %1, %2, %3}, [%4], %5;\n"
+               : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w)
+               : "l"(src), "l"(pol));
+  return v;
+}
+__device__ __forceinline__ uint32_t ld_cs_u32(const void* src) {
+  uint32_t v;
+  asm volatile("ld.global.cs.b32 %0, [%1];\n" : "=r"(v) : "l"(src));
+  return v;
+}
+__device__ __forceinline__ unsigned short ld_cs_u16(const void* src) {
+  unsigned short v;
+  asm volatile("ld.global.cs.u16 %0, [%1];\n" : "=h"(v) : "l"(src));
+  return v;
+}
+__device__ __forceinline__ void bulk_g2s_hint(uint32_t dst, const void* src, uint32_t bytes, uint32_t b, uint64_t pol) {
+  asm volatile(
+      "cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes.L2::cache_hint [%0], [%1], %2, [%3], %4;\n" ::
+          "r"(dst),
+      "l"(src), "r"(bytes), "r"(b), "l"(pol)
+      : "memory");
+}
+
+// -----------------------------------------------------------------------------
+// 2-Stage L2-Hot Macro-Strip WY + Pure tcgen05 Scan layout (NV = 32, NK = 16).
+// -----------------------------------------------------------------------------
 #endif
+constexpr int STRIP_MAX_CHUNKS = 10;
+constexpr int S_B1 = 0;                                    // [-W ; Q~]: 128 x 128 fp16 (32,768 B)
+constexpr int S_VT = S_B1 + 128 * 128 * 2;                 // V^T:       128 x  64 fp16 (16,384 B)
+constexpr int S_TB = S_VT + 128 * 64 * 2;                  // T*diag(b):  64 x  64 fp16 ( 8,192 B)
+constexpr int S_G1_BYTES = S_TB + 64 * 64 * 2;             // 57,344 B (56 KiB): contiguous Group-1 TMA block
+constexpr int S_KT = S_G1_BYTES;                           // K~^T:      128 x  64 fp16 (16,384 B)
+constexpr int S_PM = S_KT + 128 * 64 * 2;                  // P:          64 x  64 fp16 ( 8,192 B)
+constexpr int S_G2_BYTES = 128 * 64 * 2 + 64 * 64 * 2;     // 24,576 B (24 KiB): contiguous Group-2 TMA block
+constexpr int S_SLOT_BYTES = S_G1_BYTES + S_G2_BYTES;      // 81,920 B (80 KiB) per (hv, c_local)
+
+// Stage 1 (tf_thor_gdn_wy_prep_strip_v32): 55,808 B (54.5 KiB -> 4 CTAs/SM = 80 CTAs/wave across all 20 SMs!).
+// A0 & A1 store only the 10 lower-triangular 16x16 blocks (16 x 20 f32 = 1,280 B/block -> 12,800 B each!).
+constexpr int S1_BLK_STRIDE = 20;                          // 16B-aligned, 0 bank conflicts on A & float4 diag solve
+constexpr int S1_BLK_FLOATS = 16 * S1_BLK_STRIDE;          // 320 floats = 1,280 B/block
+constexpr int S1_TRI_BYTES = 10 * S1_BLK_FLOATS * 4;       // 12,800 B (12.5 KiB)
+constexpr int S1_Q = 0;                                    // 16,384 B: Q (rsw 16 KiB) -> overwritten by A0 / T0 (12.5 KiB)
+constexpr int S1_K = S1_Q + 64 * 128 * 2;                  // 16,384 B: K (rsw 16 KiB, live through W0 & W1)
+constexpr int S1_A1 = S1_K + 64 * 128 * 2;                 // 12,800 B: A1 / T1 (10 lower-tri 16x20 f32 blocks)
+constexpr int S1_TG = S1_A1 + S1_TRI_BYTES;                //  8,192 B: K~^T staging (4 KiB), 8x M_buf (8 KiB), TG (8 KiB)
+constexpr int S1_META = S1_TG + 64 * 64 * 2;               //  2,048 B: lam0/cum0/bet0/bg0 + lam1/cum1/bet1/bg1
+constexpr int SMEM_S1 = S1_META + 8 * 64 * 4;              // 55,808 B (54.5 KiB; 4x(55808+1024)=227,328 <= 233,472 B!)
+
+// Stage 2 (tf_thor_gdn_tc_scan_strip_v32*): 114,816 B (112.125 KiB -> 2 CTAs/SM at 228 KiB carveout, K=64 bursts!).
+// 2 x (114,816 + 1,024) = 231,680 B <= 233,472 B (228 KiB) -> ALL 32 V-heads in 1 single wave!
+constexpr int S2_B1 = 0;                                   // 32,768 B
+constexpr int S2_VT = S2_B1 + 128 * 128 * 2;               // 16,384 B
+constexpr int S2_TB = S2_VT + 128 * 64 * 2;                //  8,192 B
+constexpr int S2_KT = S2_TB + 64 * 64 * 2;                 // 16,384 B
+constexpr int S2_PM = S2_KT + 128 * 64 * 2;                //  8,192 B
+constexpr int S2_SBUF0 = S2_PM + 64 * 64 * 2;              // 16,384 B (K=64 S_hi slab; aliases YB 16 KiB!)
+constexpr int S2_SBUF1 = S2_SBUF0 + 128 * 64 * 2;          // 16,384 B (K=64 S_lo slab; aliases rinv[64] in epilogue!)
+constexpr int S2_YB = S2_SBUF0;                            // 16,384 B (read-outs [64][128] fp16)
+constexpr int S2_RINV = S2_SBUF1;                          //    256 B (rinv[64] f32 during back_rinv/back_norm)
+constexpr int S2_META = S2_SBUF1 + 128 * 64 * 2;           //    128 B (5 mbarriers [0..39] + slot [40] + g63_sm[10] [48..87])
+constexpr int SMEM_S2 = S2_META + 128;                     // 114,816 B
+constexpr uint32_t TS_SF = 0;                              // 0..127 (128 cols): FP32 state S (128 x 128)
+constexpr uint32_t TS_D1 = 128;                            // 128..255 (128 cols): Group 1 [U^T; Y^T], Group 2 [U_hi; U_lo]
+
 }  // namespace tg

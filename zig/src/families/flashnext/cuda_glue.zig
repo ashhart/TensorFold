@@ -50,6 +50,7 @@ const Fns = struct {
     dense_mix8: cuda.Function, // fn_hc_dense_mix's bits, a warp a 32-column group, eight a block
     dense_mix: cuda.Function,
     shared_swiglu: cuda.Function,
+    shared_swiglu_vec: ?cuda.Function = null,
     shared_scatter: cuda.Function,
     down: cuda.Function,
     reduce_act: cuda.Function,
@@ -59,6 +60,8 @@ const Fns = struct {
     mix_h: cuda.Function,
     ple_gate: cuda.Function,
     ple_conv: cuda.Function,
+    ple_gate_vec: ?cuda.Function = null,
+    ple_conv_vec: ?cuda.Function = null,
     ple_conv_lanes: ?cuda.Function = null,
     ple_shift_lanes: ?cuda.Function = null,
     add_streams: cuda.Function,
@@ -115,9 +118,16 @@ fn mixedFromEnv() u32 {
     return bits;
 }
 
+fn envWanted(name: [*:0]const u8) bool {
+    const v = std.c.getenv(name) orelse return true;
+    return !std.mem.eql(u8, std.mem.span(v), "0");
+}
+
 pub const Glue = struct {
     /// Entries ours run even with a captured set loaded (TF_FLASHNEXT_OWNED, read once at load).
     mixed: u32 = 0,
+    shared_swiglu_vec_on: bool = true,
+    ple_vec_on: bool = true,
     hc: cuda.Module,
     attn: cuda.Module,
     emb: cuda.embed_rows.EmbedRows,
@@ -129,6 +139,8 @@ pub const Glue = struct {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
         var g: Glue = undefined;
         g.mixed = mixedFromEnv();
+        g.shared_swiglu_vec_on = envWanted("TF_THOR_SHARED_SWIGLU_VEC");
+        g.ple_vec_on = envWanted("TF_THOR_PLE_VEC");
         g.hc = try cuda.Module.load(d, cuda.kernels.flashnext_hc);
         errdefer g.hc.unload();
         g.attn = try cuda.Module.load(d, cuda.kernels.flashnext_attn);
@@ -158,6 +170,7 @@ pub const Glue = struct {
             .dense_mix8 = try g.hc.function("fn_hc_dense_mix8"),
             .dense_mix = try g.hc.function("fn_hc_dense_mix"),
             .shared_swiglu = try g.hc.function("fn_shared_swiglu"),
+            .shared_swiglu_vec = g.hc.function("fn_shared_swiglu_vec") catch null,
             .shared_scatter = try g.hc.function("fn_shared_scatter"),
             .down = try g.hc.function("fn_hc_down"),
             .reduce_act = try g.hc.function("fn_hc_reduce_act"),
@@ -167,6 +180,8 @@ pub const Glue = struct {
             .mix_h = try g.hc.function("fn_hc_mix_h"),
             .ple_gate = try g.hc.function("fn_ple_gate"),
             .ple_conv = try g.hc.function("fn_ple_conv"),
+            .ple_gate_vec = g.hc.function("tf_thor_ple_gate_vec") catch null,
+            .ple_conv_vec = g.hc.function("tf_thor_ple_conv_vec") catch null,
             .ple_conv_lanes = g.hc.function("fn_ple_conv_lanes") catch null,
             .ple_shift_lanes = g.hc.function("fn_ple_shift_lanes") catch null,
             .add_streams = try g.hc.function("fn_add_streams"),
@@ -430,6 +445,16 @@ pub const Glue = struct {
     }
 
     pub fn sharedSwiGLU(g: *const Glue, s: cuda.Stream, gate: u64, up: u64, act: u64, rows: usize, width: usize) !void {
+        if (g.shared_swiglu_vec_on and width % 8 == 0) {
+            if (g.f.shared_swiglu_vec) |fv| {
+                const n_vec8: usize = (rows * width) / 8;
+                if (n_vec8 == 0) return;
+                var av: cuda.Args = .{};
+                ptrs(&av, &.{ gate, up, act });
+                av.add(@as(i64, @intCast(n_vec8)));
+                return go(fv, s, .{ cdiv(n_vec8, 256), 1, 1 }, 256, 0, &av);
+            }
+        }
         var a: cuda.Args = .{};
         ptrs(&a, &.{ gate, up, act });
         ints(&a, &.{width});
@@ -600,6 +625,26 @@ pub const Glue = struct {
         try go(g.f.ple_conv, s, .{ rows, cdiv(streams * dims, 512), 1 }, 512, 0, &a);
     }
 
+    pub fn hasPleVec(g: *const Glue) bool {
+        return g.ple_vec_on and g.f.ple_gate_vec != null and g.f.ple_conv_vec != null;
+    }
+
+    pub fn pleGateVec(g: *const Glue, s: cuda.Stream, keys: u64, vals: u64, h: u64, norm_key: u64, norm_query: u64, sg: u64, rinv: u64, eps: f32, rows: usize, dims: usize, streams: usize) !void {
+        var a: cuda.Args = .{};
+        ptrs(&a, &.{ keys, vals, h, norm_key, norm_query, sg, rinv });
+        a.add(eps);
+        ints(&a, &.{ dims, streams });
+        try go(g.f.ple_gate_vec.?, s, .{ rows, 1, 1 }, 128, 0, &a);
+    }
+
+    pub fn pleConvVec(g: *const Glue, s: cuda.Stream, vals: u64, sg: u64, rinv: u64, norm_conv: u64, tail: u64, conv_w: u64, h: u64, hout: u64, nrow: u64, rows: usize, dims: usize, cut0: usize, cut1: usize) !void {
+        if (dims % 128 != 0) return error.RowShape;
+        var a: cuda.Args = .{};
+        ptrs(&a, &.{ vals, sg, rinv, norm_conv, tail, conv_w, h, hout, nrow });
+        ints(&a, &.{ rows, dims, cut0, cut1 });
+        try go(g.f.ple_conv_vec.?, s, .{ cdiv(rows, 64), dims / 128, 1 }, 512, 0, &a);
+    }
+
     pub fn hasPleLanes(g: *const Glue) bool {
         return g.f.ple_conv_lanes != null and g.f.ple_shift_lanes != null;
     }
@@ -627,6 +672,11 @@ pub const Glue = struct {
     /// Each row's top-k experts and the shared one: picks and weights [rows, slots] (core route rows).
     pub fn topkMany(g: *const Glue, s: cuda.Stream, logits: u64, pick: u64, wts: u64, rows: usize, slots: usize) !void {
         try g.route.topk(s, logits, wt.experts_n + 1, wt.experts_n, slots - 1, pick, wts, slots, rows, true);
+    }
+
+    /// Fused router GEMM + top-k softmax (tcgen05 on Thor sm_110a when enabled, else logits + topk).
+    pub fn routerTopkMany(g: *const Glue, s: cuda.Stream, x: u64, w: u64, logits_scratch: u64, pick: u64, wts: u64, x_stride: usize, rows: usize, slots: usize) !void {
+        try g.route.logitsTopk(s, x, x_stride, w, logits_scratch, pick, wts, rows, wt.dims, wt.experts_n, slots - 1, slots, true);
     }
 };
 

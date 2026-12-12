@@ -32,26 +32,21 @@ constexpr int NBAR = 1 + 2 * STAGES + 2 * 2;           // queries; keys full / e
 constexpr int SMEM = S_BAR + NBAR * 8 + 8;             // + the tensor-memory slot
 constexpr int EPI = 8, THREADS = 32 * (2 + EPI);       // load, MMA, 8 draining warps
 constexpr uint32_t TM_COLS = 2 * N;                    // two accumulators of [128 blocks][256 (row, head)] fp32
+constexpr float INV_SQRT_DI = 0x1.6a09e6p-4f;          // 1 / sqrt(128) = 0.08838834764831845f (1-cycle FMUL vs 25-cycle __fdiv_rn)
 static_assert(RATIO == 4 && DI == 128 && HI == 4, "the checkpoint's indexer shape (cuda_thor_scores.zig checks it)");
 static_assert(Q_HALF % 1024 == 0 && K_HALF % 1024 == 0, "swizzled boxes at 1,024-byte boundaries");
 static_assert(SMEM + 1024 <= 227 * 1024, "one CTA a multiprocessor");
-}  // namespace thor_scores
 
-// Grid: (64-row groups of the call's `rows`, `chunk`-block ranges of its blocks); thor_scores::THREADS threads;
-// thor_scores::SMEM bytes. tmq: iq [rows x 4][128] bf16, boxes of 64 inputs x 256 query vectors; tmk: pooled
-// [blocks][128] bf16, boxes of 64 inputs x 128 blocks; both 128-byte swizzle. SC [rows][NB] fp32: only sparse rows'
-// complete blocks are written.
-extern "C" __global__ void __launch_bounds__(thor_scores::THREADS, 1)
-    tf_thor_scores(const int* __restrict__ POS0, float* __restrict__ SC, int NB, int rows, int chunk,
-                   const __grid_constant__ CUtensorMap tmq, const __grid_constant__ CUtensorMap tmk) {
+template <bool USE_DIV>
+__device__ __forceinline__ void scores_impl(const int* __restrict__ POS0, float* __restrict__ SC, int NB, int rows,
+                                            int chunk, const CUtensorMap& tmq, const CUtensorMap& tmk) {
 #if TF_THOR_TC
-  using namespace thor_scores;
   extern __shared__ __align__(1024) unsigned char sm[];
   const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
   const int r0 = blockIdx.x * ROWS, pos0 = __ldg(POS0);
-  const int last = (pos0 + min(r0 + ROWS, rows)) / RATIO;  // the group's last row's complete blocks
+  const int last = (pos0 + min(r0 + ROWS, rows)) >> 2;  // the group's last row's complete blocks (RATIO == 4)
   const int b_begin = blockIdx.y * chunk;
-  if (last <= TOP || b_begin >= last) return;              // no sparse row, or no complete block in the range
+  if (last <= TOP || b_begin >= last) return;           // no sparse row, or no complete block in the range
   const int steps = (min(b_begin + chunk, last) - b_begin + BM - 1) / BM;
   const uint32_t base = su32(sm), qf = base + S_BAR, kf = qf + 8, ke = kf + 8 * STAGES, af = ke + 8 * STAGES, ae = af + 16;
   uint32_t* slot = reinterpret_cast<uint32_t*>(sm + S_BAR + NBAR * 8);
@@ -100,7 +95,7 @@ extern "C" __global__ void __launch_bounds__(thor_scores::THREADS, 1)
     }
   } else {  // drain: the warp's lane quarter (warp % 4) = 32 blocks, its half ((warp - 2) / 4) = 32 rows (128 columns)
     const int q = warp & 3, half = (warp - 2) >> 2;
-    const float scale = __fsqrt_rn(static_cast<float>(DI));
+    const float scale = USE_DIV ? __fsqrt_rn(static_cast<float>(DI)) : INV_SQRT_DI;
     for (int s = 0; s < steps; ++s) {
       const int b = s & 1, blk = b_begin + s * BM + 32 * q + lane;
       bar_wait(af + 8 * b, (s >> 1) & 1);
@@ -114,11 +109,13 @@ extern "C" __global__ void __launch_bounds__(thor_scores::THREADS, 1)
 #pragma unroll
         for (int i = 0; i < 8; ++i) {
           const int rl = 8 * c + i, r = r0 + 32 * half + rl;
-          const int complete = (pos0 + r + 1) / RATIO;
+          const int complete = (pos0 + r + 1) >> 2;
           float total = 0.0f;
 #pragma unroll
           for (int h = 0; h < HI; ++h) total = __fadd_rn(total, fmaxf(__uint_as_float(v[HI * i + h]), 0.0f));
-          if (r < rows && complete > TOP && blk < complete) out[static_cast<long long>(rl) * NB] = __fdiv_rn(total, scale);
+          if (r < rows && complete > TOP && blk < complete) {
+            out[static_cast<long long>(rl) * NB] = USE_DIV ? __fdiv_rn(total, scale) : __fmul_rn(total, scale);
+          }
         }
       }
       tc_before();
@@ -130,4 +127,23 @@ extern "C" __global__ void __launch_bounds__(thor_scores::THREADS, 1)
   tc_after();
   if (warp == 1) tm_dealloc(tm, TM_COLS);
 #endif
+}
+
+}  // namespace thor_scores
+
+// Grid: (64-row groups of the call's `rows`, `chunk`-block ranges of its blocks); thor_scores::THREADS threads;
+// thor_scores::SMEM bytes. tmq: iq [rows x 4][128] bf16, boxes of 64 inputs x 256 query vectors; tmk: pooled
+// [blocks][128] bf16, boxes of 64 inputs x 128 blocks; both 128-byte swizzle. SC [rows][NB] fp32: only sparse rows'
+// complete blocks are written.
+extern "C" __global__ void __launch_bounds__(thor_scores::THREADS, 1)
+    tf_thor_scores(const int* __restrict__ POS0, float* __restrict__ SC, int NB, int rows, int chunk,
+                   const __grid_constant__ CUtensorMap tmq, const __grid_constant__ CUtensorMap tmk) {
+  thor_scores::scores_impl<false>(POS0, SC, NB, rows, chunk, tmq, tmk);
+}
+
+// Legacy IEEE __fdiv_rn path for instant A/B via TF_THOR_SCORES_DIV=1.
+extern "C" __global__ void __launch_bounds__(thor_scores::THREADS, 1)
+    tf_thor_scores_div(const int* __restrict__ POS0, float* __restrict__ SC, int NB, int rows, int chunk,
+                       const __grid_constant__ CUtensorMap tmq, const __grid_constant__ CUtensorMap tmk) {
+  thor_scores::scores_impl<true>(POS0, SC, NB, rows, chunk, tmq, tmk);
 }

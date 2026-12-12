@@ -21,6 +21,15 @@ pub const few_shared: u32 = 3 * 48 * (256 + 8) * 2;
 pub const wide_shared: u32 = 2 * 192 * (64 + 8) * 2;
 /// tf_route_logits_wide288's: 64 inputs and 288 experts (single pass over X for 256+1 routers), two stages of 64.
 pub const wide288_shared: u32 = 2 * (64 + 288) * (64 + 8) * 2;
+/// tf_thor_route_topk_tc's: two stages of (128x64 + 256x64) bf16 SW128 + 5 mbarriers + TMEM slot (2 CTAs/SM on Thor).
+pub const tc_route_shared: u32 = 2 * (128 * 64 * 2 + 256 * 64 * 2) + 5 * 8 + 24;
+pub const tc_route_threads: u32 = 160;
+pub const tc_env = "TF_THOR_ROUTE_TC";
+
+/// On by default on sm_110a unless TF_THOR_ROUTE_TC=0 (fallback: wide288 + topk_w32).
+pub fn tcWanted(v: ?[]const u8) bool {
+    return if (v) |s| !std.mem.eql(u8, s, "0") else true;
+}
 
 pub const RouteRows = struct {
     mod: Module,
@@ -30,11 +39,22 @@ pub const RouteRows = struct {
     wide288_fn: ?Function,
     topk_fn: Function,
     topk_w32_fn: ?Function,
+    route_topk_tc_fn: ?Function = null,
 
     pub fn load(d: *const Driver) !RouteRows {
         if (!kernels.available) return error.BuiltWithoutKernels;
         var mod = try Module.load(d, kernels.route_rows);
         errdefer mod.unload();
+        var route_topk_tc_fn: ?Function = null;
+        if (tcWanted(if (std.c.getenv(tc_env)) |v| std.mem.span(v) else null)) {
+            if ((d.currentCapability() catch 0) == 110) {
+                if (mod.function("tf_thor_route_topk_tc")) |ftc| {
+                    if (ftc.allowDynamicShared(tc_route_shared)) |_| {
+                        route_topk_tc_fn = ftc;
+                    } else |_| {}
+                } else |_| {}
+            }
+        }
         const r: RouteRows = .{
             .mod = mod,
             .logits_fn = try mod.function("tf_route_logits"),
@@ -43,6 +63,7 @@ pub const RouteRows = struct {
             .wide288_fn = mod.function("tf_route_logits_wide288") catch null,
             .topk_fn = try mod.function("tf_route_topk"),
             .topk_w32_fn = mod.function("tf_route_topk_w32") catch null,
+            .route_topk_tc_fn = route_topk_tc_fn,
         };
         try r.few_fn.allowDynamicShared(few_shared);
         try r.wide_fn.allowDynamicShared(wide_shared);
@@ -52,6 +73,33 @@ pub const RouteRows = struct {
 
     pub fn unload(g: *RouteRows) void {
         g.mod.unload();
+    }
+
+    /// Fused router GEMM + Top-K softmax on Thor sm_110a (kills router_l DRAM + topk_w32); falls back to logits + topk.
+    pub fn logitsTopk(g: *const RouteRows, s: Stream, x: u64, x_ld: usize, w: u64, l_scratch: u64, picks: u64, wts: u64, rows: usize, d: usize, experts: usize, top_k: usize, slots: usize, shared: bool) !void {
+        const need = experts + @intFromBool(shared);
+        if (d % 16 != 0 or x_ld % 8 != 0 or x % 16 != 0 or w % 16 != 0) return error.RowShape;
+        if (experts > most_experts or top_k == 0 or top_k > most_picks or top_k > experts or slots < top_k + @intFromBool(shared)) return error.RowShape;
+        if (rows == 0) return;
+        if (g.route_topk_tc_fn) |ftc| {
+            if (rows >= 64 and d % 64 == 0 and experts <= 256 and top_k <= 8) {
+                var a: launch_.Args = .{};
+                a.add(x);
+                a.add(@as(i32, @intCast(x_ld)));
+                a.add(w);
+                a.add(picks);
+                a.add(wts);
+                for ([_]usize{ rows, d, experts, top_k, slots, @intFromBool(shared) }) |v| a.add(@as(i32, @intCast(v)));
+                try launch_.launch(ftc, .{
+                    .grid = .{ .x = @intCast((rows + 127) / 128), .y = 1, .z = 1 },
+                    .block = .{ .x = tc_route_threads },
+                    .shared = tc_route_shared,
+                }, s, &a);
+                return;
+            }
+        }
+        try g.logits(s, x, x_ld, w, l_scratch, rows, d, need);
+        try g.topk(s, l_scratch, need, experts, top_k, picks, wts, slots, rows, shared);
     }
 
     /// out [rows, e] fp32 = x [rows, d] (bf16, x_ld apart) times w [e, d] bf16 transposed; d % 16 == 0, 16-byte rows.
@@ -111,4 +159,9 @@ pub const RouteRows = struct {
 
 test "the top-k scratch holds a 512-expert router's ten picks" {
     try std.testing.expect(most_experts >= 513 and most_picks >= 11);
+    try std.testing.expect(tcWanted(null));
+    try std.testing.expect(tcWanted("1"));
+    try std.testing.expect(!tcWanted("0"));
+    try std.testing.expectEqual(@as(u32, 98368), tc_route_shared);
+    try std.testing.expect(2 * (tc_route_shared + 1024) <= 227 * 1024);
 }

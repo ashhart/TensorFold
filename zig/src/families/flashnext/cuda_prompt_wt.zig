@@ -387,6 +387,31 @@ pub const toBf16 = core.bf16_round.bits;
 pub fn promote(bits: u16) f32 {
     return @bitCast(@as(u32, bits) << 16);
 }
+pub fn promoteF16(bits: u16) f32 {
+    return @floatCast(@as(f16, @bitCast(bits)));
+}
+pub fn f16ToBf16Bytes(dst: []u8, src: []const u8) !void {
+    if (dst.len != src.len or (src.len & 1) != 0) return error.UnexpectedTensor;
+    const n = src.len / 2;
+    for (0..n) |i| {
+        const raw = std.mem.readInt(u16, src[2 * i ..][0..2], .little);
+        std.mem.writeInt(u16, dst[2 * i ..][0..2], toBf16(promoteF16(raw)), .little);
+    }
+}
+pub fn f16ToBf16Alloc(gpa: std.mem.Allocator, src: []const u8) ![]u8 {
+    const dst = try gpa.alloc(u8, src.len);
+    errdefer gpa.free(dst);
+    try f16ToBf16Bytes(dst, src);
+    return dst;
+}
+pub fn copyDenseToBf16(dst: []u8, t: Tensor) !void {
+    if (t.bytes.len != dst.len) return error.UnexpectedTensor;
+    switch (t.dtype) {
+        .bf16 => @memcpy(dst, t.bytes),
+        .f16 => try f16ToBf16Bytes(dst, t.bytes),
+        else => return error.UnexpectedTensor,
+    }
+}
 pub fn cint(v: usize) c_int {
     return @intCast(v);
 }
@@ -444,6 +469,8 @@ pub fn asF32(gpa: std.mem.Allocator, t: Tensor) ![]f32 {
         for (out, 0..) |*o, i| o.* = @bitCast(std.mem.readInt(u32, t.bytes[4 * i ..][0..4], .little));
     } else if (t.dtype == .bf16 and t.bytes.len == out.len * 2) {
         for (out, 0..) |*o, i| o.* = promote(std.mem.readInt(u16, t.bytes[2 * i ..][0..2], .little));
+    } else if (t.dtype == .f16 and t.bytes.len == out.len * 2) {
+        for (out, 0..) |*o, i| o.* = promoteF16(std.mem.readInt(u16, t.bytes[2 * i ..][0..2], .little));
     } else return error.UnexpectedTensor;
     return out;
 }
@@ -488,7 +515,7 @@ pub fn loadHc(gpa: std.mem.Allocator, driver: *cuda.Driver, store: *Store, prefi
     var buf: [180]u8 = undefined;
     const down_name = try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_down.weight", .{prefix});
     const down_tensor = try store.tensor(down_name);
-    if (down_tensor.dtype == .bf16) return loadDenseHc(gpa, driver, store, prefix, inject);
+    if (down_tensor.dtype == .bf16 or down_tensor.dtype == .f16) return loadDenseHc(gpa, driver, store, prefix, inject);
     if (down_tensor.dtype == .u32 and down_tensor.rank == 2 and down_tensor.dim(1) == wide / 4) return @import("cuda_tfq3.zig").loadMlx8Hc(gpa, driver, store, prefix, inject);
     const down = try join3(gpa, store, &buf, prefix, ".input_mix_weight_down");
     defer gpa.free(down.w);
@@ -547,12 +574,12 @@ fn loadDenseHc(gpa: std.mem.Allocator, driver: *cuda.Driver, store: *Store, pref
     const data = try gpa.alloc(u8, n * wide * 2);
     defer gpa.free(data);
     const down = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_down.weight", .{prefix}));
-    if (!down.is(.bf16, &.{ low, wide }) or down.bytes.len != low * wide * 2) return error.UnexpectedTensor;
-    @memcpy(data[0..down.bytes.len], down.bytes);
+    if ((down.dtype != .bf16 and down.dtype != .f16) or down.rank != 2 or down.dim(0) != low or down.dim(1) != wide or down.bytes.len != low * wide * 2) return error.UnexpectedTensor;
+    try copyDenseToBf16(data[0..down.bytes.len], down);
     if (inject) {
         const inj = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.block_inject_weight.weight", .{prefix}));
-        if (!inj.is(.bf16, &.{ streams, wide }) or inj.bytes.len != streams * wide * 2) return error.UnexpectedTensor;
-        @memcpy(data[low * wide * 2 ..], inj.bytes);
+        if ((inj.dtype != .bf16 and inj.dtype != .f16) or inj.rank != 2 or inj.dim(0) != streams or inj.dim(1) != wide or inj.bytes.len != streams * wide * 2) return error.UnexpectedTensor;
+        try copyDenseToBf16(data[low * wide * 2 ..], inj);
     }
     const mx_hc = (inject and mx.hcEnabled()) or (mx.mtpMxfp8Enabled() and std.mem.indexOf(u8, prefix, ".mtp.hyper_connection_mixer") != null);
     const rht4 = @import("cuda_bf16_rht4.zig");
@@ -566,8 +593,11 @@ fn loadDenseHc(gpa: std.mem.Allocator, driver: *cuda.Driver, store: *Store, pref
     else
         try mx.uploadOrDense(gpa, driver, down_t, mx_hc, true);
     errdefer dq.free();
-    const up = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_up.weight", .{prefix}));
-    if (!up.is(.bf16, &.{ wide, low })) return error.UnexpectedTensor;
+    const up_raw = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_up.weight", .{prefix}));
+    if ((up_raw.dtype != .bf16 and up_raw.dtype != .f16) or up_raw.rank != 2 or up_raw.dim(0) != wide or up_raw.dim(1) != low or up_raw.bytes.len != wide * low * 2) return error.UnexpectedTensor;
+    const up_conv: ?[]u8 = if (up_raw.dtype == .f16) try f16ToBf16Alloc(gpa, up_raw.bytes) else null;
+    defer if (up_conv) |c| gpa.free(c);
+    const up: core.safetensors.Tensor = if (up_conv) |c| .{ .dtype = .bf16, .rank = 2, .shape = .{ wide, low, 1, 1, 1 }, .bytes = c } else up_raw;
     var uq = if (rht4.simConfig()) |sc|
         (if (rht4.simMatchesHc(sc, prefix, inject, true)) try rht4.uploadSimBf16(gpa, driver, up, sc) else try mx.uploadOrDense(gpa, driver, up, mx_hc, true))
     else if (rht4_hc_up)

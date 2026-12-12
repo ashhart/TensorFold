@@ -10,30 +10,30 @@ pub fn run(g: anytype, ids: []const i64, out: []u16) !void {
         .pointer => |p| p.child,
         else => @TypeOf(g),
     };
-    // Fast lock-free path for RAM-resident 4-bit Lloyd-Max PLE: zero sorting, zero O_DIRECT, direct parallel gather.
-    if (comptime @hasField(G, "ple4")) {
-        if (g.ple4 != null) {
-            const parts = if (g.pool == null) 1 else @max(1, @min(pool.max_parts, ids.len / 16));
-            if (parts <= 1 or g.pool == null) {
-                try g.fill(ids, out, 0, ids.len);
-            } else {
-                const SplitPle4 = struct {
-                    reader: @TypeOf(g),
-                    ids: []const i64,
-                    out: []u16,
-                    per: usize,
-                    fn part(ctx: *const anyopaque, part_index: usize) anyerror!void {
-                        const self: *const @This() = @ptrCast(@alignCast(ctx));
-                        const lo = @min(self.ids.len, part_index * self.per);
-                        const hi = @min(self.ids.len, lo + self.per);
-                        if (lo < hi) try self.reader.fill(self.ids, self.out, lo, hi);
-                    }
-                };
-                const sp: SplitPle4 = .{ .reader = g, .ids = ids, .out = out, .per = (ids.len + parts - 1) / parts };
-                try g.pool.?.run(parts, .{ .ctx = &sp, .run = SplitPle4.part });
-            }
-            return;
+    // Fast lock-free path for RAM-resident 4-bit PLE (Lloyd-Max or EXL3 K=4 mul1): zero sorting, zero O_DIRECT, direct parallel gather.
+    const is_ram_ple4 = (if (comptime @hasField(G, "ple4")) g.ple4 != null else false) or
+        (if (comptime @hasField(G, "ple4_exl3")) g.ple4_exl3 != null else false);
+    if (is_ram_ple4) {
+        const parts = if (g.pool == null) 1 else @max(1, @min(pool.max_parts, ids.len / 16));
+        if (parts <= 1 or g.pool == null) {
+            try g.fill(ids, out, 0, ids.len);
+        } else {
+            const SplitPle4 = struct {
+                reader: @TypeOf(g),
+                ids: []const i64,
+                out: []u16,
+                per: usize,
+                fn part(ctx: *const anyopaque, part_index: usize) anyerror!void {
+                    const self: *const @This() = @ptrCast(@alignCast(ctx));
+                    const lo = @min(self.ids.len, part_index * self.per);
+                    const hi = @min(self.ids.len, lo + self.per);
+                    if (lo < hi) try self.reader.fill(self.ids, self.out, lo, hi);
+                }
+            };
+            const sp: SplitPle4 = .{ .reader = g, .ids = ids, .out = out, .per = (ids.len + parts - 1) / parts };
+            try g.pool.?.run(parts, .{ .ctx = &sp, .run = SplitPle4.part });
         }
+        return;
     }
     var order_stk: [2048]usize = undefined;
     var heads_stk: [2048]usize = undefined;

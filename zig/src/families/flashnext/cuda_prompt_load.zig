@@ -294,17 +294,14 @@ fn loadLayerAtRank(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: *cuda.S
     @memcpy(mlp_buf[0..mlp.len], mlp);
     const mlp_root = mlp_buf[0..mlp.len];
     const gate = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.gate.weight", .{mlp_root}));
-    if (!gate.is(.bf16, &.{ experts_n, dims })) return error.UnexpectedTensor;
-    const gate_copy = try gpa.alloc(u8, gate.bytes.len);
-    defer gpa.free(gate_copy);
-    @memcpy(gate_copy, gate.bytes);
+    if ((gate.dtype != .bf16 and gate.dtype != .f16) or gate.rank != 2 or gate.dim(0) != experts_n or gate.dim(1) != dims) return error.UnexpectedTensor;
     const router = try gpa.alloc(u16, (experts_n + 1) * dims);
     defer gpa.free(router);
-    @memcpy(std.mem.sliceAsBytes(router[0 .. experts_n * dims]), gate_copy);
+    try wt.copyDenseToBf16(std.mem.sliceAsBytes(router[0 .. experts_n * dims]), gate);
     const sg_tensor = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.shared_expert_gate.weight", .{mlp_root}));
-    if (sg_tensor.dtype == .bf16) {
-        if (!sg_tensor.is(.bf16, &.{ 1, dims }) or sg_tensor.bytes.len != dims * 2) return error.UnexpectedTensor;
-        @memcpy(std.mem.sliceAsBytes(router[experts_n * dims ..]), sg_tensor.bytes);
+    if (sg_tensor.dtype == .bf16 or sg_tensor.dtype == .f16) {
+        if (sg_tensor.rank != 2 or sg_tensor.dim(0) != 1 or sg_tensor.dim(1) != dims or sg_tensor.bytes.len != dims * 2) return error.UnexpectedTensor;
+        try wt.copyDenseToBf16(std.mem.sliceAsBytes(router[experts_n * dims ..]), sg_tensor);
     } else {
         const sg = try join3(gpa, store, &buf, mlp_root, ".shared_expert_gate");
         defer gpa.free(sg.w);
@@ -364,6 +361,10 @@ fn loadLayerAtRank(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: *cuda.S
             const kept = try heads_cut.convRows(gpa, conv, heads, at);
             defer gpa.free(kept);
             cw_b = try cuda.DeviceBuffer.fromHost(driver, kept);
+        } else if (conv.dtype == .f16) {
+            const conv_bf16 = try wt.f16ToBf16Alloc(gpa, conv.bytes);
+            defer gpa.free(conv_bf16);
+            cw_b = try cuda.DeviceBuffer.fromHost(driver, conv_bf16);
         } else cw_b = try cuda.DeviceBuffer.fromHost(driver, conv.bytes);
         const a_log = try asF32(gpa, try store.tensor(try std.fmt.bufPrint(&buf, "{s}.A_log", .{lp})));
         defer gpa.free(a_log);
@@ -372,7 +373,8 @@ fn loadLayerAtRank(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: *cuda.S
         if (a_log.len != gdn.nv or dt.len != gdn.nv) return error.UnexpectedTensor;
         a_b = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(try heads_cut.valueSlice(a_log, heads, at)));
         dt_b = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(try heads_cut.valueSlice(dt, heads, at)));
-        const norm = try store.copyOf(try std.fmt.bufPrint(&buf, "{s}.norm.weight", .{lp}));
+        const norm_t = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.norm.weight", .{lp}));
+        const norm = if (norm_t.dtype == .f16) try wt.f16ToBf16Alloc(gpa, norm_t.bytes) else try gpa.dupe(u8, norm_t.bytes);
         defer gpa.free(norm);
         nw_b = try cuda.DeviceBuffer.fromHost(driver, norm);
     } else {
@@ -419,7 +421,13 @@ fn loadLayerAtRank(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: *cuda.S
         nc_b = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(nc));
         const conv = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.conv1d.weight", .{pp}));
         if (conv.bytes.len != wide * 4 * 2) return error.UnexpectedTensor;
-        pcw_b = try cuda.DeviceBuffer.fromHost(driver, conv.bytes);
+        if (conv.dtype == .f16) {
+            const conv_bf16 = try wt.f16ToBf16Alloc(gpa, conv.bytes);
+            defer gpa.free(conv_bf16);
+            pcw_b = try cuda.DeviceBuffer.fromHost(driver, conv_bf16);
+        } else {
+            pcw_b = try cuda.DeviceBuffer.fromHost(driver, conv.bytes);
+        }
     }
 
     var native_experts: ?mixed.Owned = null;
@@ -431,6 +439,8 @@ fn loadLayerAtRank(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: *cuda.S
     if (@import("cuda_tfq3.zig").layerFile(gpa, store.io, store.dir, root)) |tffpw_path| {
         defer gpa.free(tffpw_path);
         native_experts = try @import("cuda_tfq3.zig").loadMixedRank(gpa, driver, store, mlp_root, tffpw_path, try @import("cuda_tfq3.zig").expectedLayer(root), world, rank, cut != null);
+    } else if (store.has(try std.fmt.bufPrint(&buf, "{s}.experts.0.gate_proj.trellis", .{mlp_root}))) {
+        native_experts = try mixed.loadExl3(gpa, driver, store, mlp_root, world, rank, cut != null);
     } else if (store.has(try std.fmt.bufPrint(&buf, "{s}.experts.0.gate_proj.weight", .{mlp_root}))) {
         native_experts = try mixed.load(gpa, driver, store, mlp_root, world, rank, cut != null);
     } else if (store.has(try std.fmt.bufPrint(&buf, "{s}.experts.gate_up_proj", .{mlp_root}))) {

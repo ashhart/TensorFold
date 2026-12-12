@@ -817,6 +817,96 @@ pub const Head2 = struct {
         return h2;
     }
 
+    /// Construct a Head1b-only Head2 directly from raw row-major BF16 [vocab, dims] bytes (e.g. EXL3 lm_head dequantized at load time).
+    /// Returns null if world != 1, sharded head, two-stage disabled, TF_THOR_HEAD1B=0, or Head1b.load returns null.
+    pub fn maybeLoadFromBf16(gpa: std.mem.Allocator, driver: *const cuda.Driver, bf16_bytes: []const u8, world: usize) !?*Head2 {
+        if (world != 1 or (try @import("cuda_head.zig").enabled()) or !enabled() or !head1bEnabled()) return null;
+        if (bf16_bytes.len != vocab * dims * 2) return error.UnexpectedTensor;
+        const head1b = (try Head1b.load(gpa, driver, bf16_bytes)) orelse return null;
+        errdefer head1b.free(gpa);
+
+        var mod = try cuda.Module.load(driver, cuda.kernels.flashnext_mtp);
+        errdefer mod.unload();
+
+        var seeds_v = try cuda.DeviceBuffer.alloc(driver, stage2_chunk * max_k * 2);
+        errdefer seeds_v.free();
+        var seeds_c = try cuda.DeviceBuffer.alloc(driver, stage2_chunk * max_k * 4);
+        errdefer seeds_c.free();
+        var count = try cuda.DeviceBuffer.alloc(driver, max_rows * 4);
+        errdefer count.free();
+        try driver.check(driver.api.cuMemsetD8_v2(count.ptr, 0, max_rows * 4), "cuMemsetD8");
+        var flag = try cuda.DeviceBuffer.alloc(driver, max_rows * 4);
+        errdefer flag.free();
+        try driver.check(driver.api.cuMemsetD8_v2(flag.ptr, 0, max_rows * 4), "cuMemsetD8");
+        // Plain decode rounds (cuda_plain_round.zig) write [n, 4] fp32 argmax rows into h2.cand.
+        var cand = try cuda.DeviceBuffer.alloc(driver, max_rows * 16);
+        errdefer cand.free();
+        var stats = try cuda.DeviceBuffer.alloc(driver, n_stats * 8);
+        errdefer stats.free();
+        try driver.check(driver.api.cuMemsetD8_v2(stats.ptr, 0, n_stats * 8), "cuMemsetD8");
+        var check: ?cuda.DeviceBuffer = if (envOn("TF_FLASHNEXT_HEAD2_CHECK", false))
+            try cuda.DeviceBuffer.alloc(driver, stage2_chunk * vocab * 2 + 2 * stage2_chunk * 16)
+        else
+            null;
+        errdefer if (check) |*b| b.free();
+
+        var dev: cuda.abi.Device = 0;
+        try driver.check(driver.api.cuCtxGetDevice(&dev), "cuCtxGetDevice");
+        var sms: c_int = 0;
+        try driver.check(driver.api.cuDeviceGetAttribute(&sms, .multiprocessor_count, dev), "cuDeviceGetAttribute");
+        var topk_split = try mtp_draw.TopkSplit.load(driver, mod);
+        errdefer if (topk_split) |*ts| ts.deinit();
+
+        const topk_fn = try mod.function("fn_row_topk");
+        const best_fn = try mod.function("fn_row_best");
+        const seed_fn = try mod.function("fn_head2_seed");
+        const seed_k1_fn = try mod.function("fn_head2_seed_k1");
+        const pick_fn = try mod.function("fn_head2_pick");
+        const pick_ex_fn = try mod.function("fn_head2_pick_ex");
+        const exact_ex_fn = try mod.function("fn_head2_exact_ex");
+        const full_ex_fn = try mod.function("fn_head2_full_ex");
+        const h2_best_fn = try mod.function("fn_head2_best");
+        const stat_fn = try mod.function("fn_head2_stats");
+        const argmax_fn = try mod.function("fn_head2_argmax");
+
+        const empty_buf: cuda.DeviceBuffer = .{ .d = driver, .ptr = 0, .len = 0 };
+        const h2 = try gpa.create(Head2);
+        h2.* = .{
+            .q4 = null,
+            .mx8 = null,
+            .head1b = head1b,
+            .c = null,
+            .argmax_keys = empty_buf,
+            .seeds_v = seeds_v,
+            .seeds_c = seeds_c,
+            .hn = empty_buf,
+            .thr = empty_buf,
+            .count = count,
+            .flag = flag,
+            .cand = cand,
+            .stats = stats,
+            .check = check,
+            .module = mod,
+            .topk_fn = topk_fn,
+            .best_fn = best_fn,
+            .seed_fn = seed_fn,
+            .seed_k1_fn = seed_k1_fn,
+            .pick_fn = pick_fn,
+            .pick_ex_fn = pick_ex_fn,
+            .exact_ex_fn = exact_ex_fn,
+            .full_ex_fn = full_ex_fn,
+            .h2_best_fn = h2_best_fn,
+            .stat_fn = stat_fn,
+            .argmax_fn = argmax_fn,
+            .topk_split = topk_split,
+            .topk_stage1 = null,
+            .blocks = @intCast(@max(sms, 1) * 8),
+            .show = envOn("TF_FLASHNEXT_HEAD2_STATS", false) or check != null,
+        };
+        current = h2;
+        return h2;
+    }
+
     pub fn free(h2: *Head2, gpa: std.mem.Allocator) void {
         if (current == h2) current = null;
         if (h2.topk_stage1) |st1| st1.free(gpa);

@@ -12,8 +12,11 @@ const cuda = @import("cuda");
 const wt = @import("cuda_prompt_wt.zig");
 
 pub const env = "TF_THOR_SCORES";
+pub const div_env = "TF_THOR_SCORES_DIV";
+pub const wave_env = "TF_THOR_SCORES_WAVE";
 pub const capability = 110;
 pub const symbol = "tf_thor_scores";
+pub const div_symbol = "tf_thor_scores_div";
 pub const threads: u32 = 320;
 /// attnRows calls from this many rows: a prompt pass (shared decode rounds keep qsa_tile::scores).
 pub const min_rows = 256;
@@ -24,18 +27,42 @@ pub const step = 128;
 /// 128 x 128 bytes), 13 barriers and the tensor-memory slot. One CTA a multiprocessor.
 pub const smem: u32 = 2 * 256 * 128 + 4 * 2 * 128 * 128 + 13 * 8 + 8;
 
-/// Blocks a CTA takes (a multiple of `step`): each of the call's 64-row groups split into sms / groups equal ranges, so
-/// the call is about one wave of CTAs.
-pub fn chunk(rows: usize, blocks: usize, sms: usize) usize {
+/// Legacy 1-wave chunking (kept for A/B via TF_THOR_SCORES_WAVE=0).
+pub fn chunkLegacy(rows: usize, blocks: usize, sms: usize) usize {
     const groups = (rows + rows_cta - 1) / rows_cta;
     const per = @max(1, sms / @max(1, groups));
     const steps = (blocks + step - 1) / step;
     return @max(1, (steps + per - 1) / per) * step;
 }
 
+/// Blocks a CTA takes (a multiple of `step`): wave-balanced across `sms` (20 SMs on Thor -> 512 rows = 8x5 = 40 CTAs =
+/// 2 exact waves; 1024 rows = 16x5 = 80 CTAs = 4 exact waves; <=256 rows = 1 wave).
+pub fn chunk(rows: usize, blocks: usize, sms: usize) usize {
+    const groups = @max(1, (rows + rows_cta - 1) / rows_cta);
+    const steps = (blocks + step - 1) / step;
+    var per: usize = @max(1, sms / groups);
+    if (groups > 4 and sms > 0 and (groups * per) % sms != 0) {
+        for ([_]usize{ 1, 2, 3, 4 }) |waves| {
+            const total = waves * sms;
+            if (total % groups == 0) {
+                const cand = total / groups;
+                if (steps >= cand * 2) {
+                    per = cand;
+                    break;
+                }
+            }
+        }
+    }
+    return @max(1, (steps + per - 1) / per) * step;
+}
+
 /// On unless TF_THOR_SCORES=0 (the kill switch: qsa_tile::scores).
 pub fn wanted(v: ?[]const u8) bool {
     return if (v) |s| !std.mem.eql(u8, s, "0") else true;
+}
+
+pub fn divWanted(v: ?[]const u8) bool {
+    return if (v) |s| std.mem.eql(u8, s, "1") else false;
 }
 
 const Encode = cuda.thor_experts.Thor.Encode;
@@ -59,6 +86,7 @@ pub const ThorScores = struct {
     mod: cuda.Module,
     f: cuda.Function,
     sms: usize,
+    wave_balance: bool = true,
 
     /// The kernel on compute capability 11.0 unless TF_THOR_SCORES=0; null otherwise.
     pub fn load(d: *const cuda.Driver) !?ThorScores {
@@ -70,13 +98,15 @@ pub const ThorScores = struct {
         const enc = lib.lookup(Encode, "cuTensorMapEncodeTiled") orelse return null;
         var mod = try cuda.Module.load(d, cuda.kernels.thor_scores);
         errdefer mod.unload();
-        const f = try mod.function(symbol);
+        const use_div = divWanted(if (std.c.getenv(div_env)) |v| std.mem.span(v) else null);
+        const f = if (use_div) (mod.function(div_symbol) catch try mod.function(symbol)) else try mod.function(symbol);
         try f.allowDynamicShared(smem);
+        const wave_balance = wanted(if (std.c.getenv(wave_env)) |v| std.mem.span(v) else null);
         var device: c_int = 0;
         var sms: c_int = 0;
         try d.check(d.api.cuDeviceGet(&device, 0), "cuDeviceGet");
         try d.check(d.api.cuDeviceGetAttribute(&sms, .multiprocessor_count, device), "cuDeviceGetAttribute");
-        return .{ .enc = enc, .mod = mod, .f = f, .sms = @intCast(@max(1, sms)) };
+        return .{ .enc = enc, .mod = mod, .f = f, .sms = @intCast(@max(1, sms)), .wave_balance = wave_balance };
     }
 
     pub fn unload(t: *ThorScores) void {
@@ -92,7 +122,7 @@ pub const ThorScores = struct {
         var a: cuda.Args = .{};
         a.add(pos);
         a.add(sc);
-        const c = chunk(rows, blocks, t.sms);
+        const c = if (t.wave_balance) chunk(rows, blocks, t.sms) else chunkLegacy(rows, blocks, t.sms);
         for ([_]usize{ nb, rows, c }) |v| a.add(@as(c_int, @intCast(v)));
         a.add(mq);
         a.add(mk);
@@ -105,6 +135,8 @@ test "TF_THOR_SCORES: on by default, only 0 turns it off" {
     try std.testing.expect(wanted(null));
     try std.testing.expect(wanted("1"));
     try std.testing.expect(!wanted("0"));
+    try std.testing.expect(!divWanted(null));
+    try std.testing.expect(divWanted("1"));
 }
 
 test "the shared bytes fit one CTA on an sm_110 multiprocessor (227 KiB a block, 1 KiB reserved)" {
@@ -121,4 +153,11 @@ test "a call's CTAs: about one wave on 20 multiprocessors, every block in a rang
         try std.testing.expect(c % step == 0 and c > 0);
         try std.testing.expect(groups * ((blocks + c - 1) / c) <= 20 + groups); // at most one range a group past a wave
     };
+    // 512 rows (8 groups) and 1024 rows (16 groups) at 32k (8192 blocks) hit exact 20-SM wave multiples (40 and 80 CTAs).
+    const c512 = chunk(512, 8192, 20);
+    try std.testing.expectEqual(@as(usize, 13 * 128), c512);
+    try std.testing.expectEqual(@as(usize, 40), 8 * ((8192 + c512 - 1) / c512));
+    const c1024 = chunk(1024, 8192, 20);
+    try std.testing.expectEqual(@as(usize, 13 * 128), c1024);
+    try std.testing.expectEqual(@as(usize, 80), 16 * ((8192 + c1024 - 1) / c1024));
 }

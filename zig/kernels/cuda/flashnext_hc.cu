@@ -591,6 +591,375 @@ extern "C" __global__ void fn_shared_swiglu(const __nv_bfloat16* GATE, const __n
     ACT[at] = __float2bfloat16_rn(__fmul_rn(bsilu(bf(GATE[at])), bf(UP[at])));
 }
 
+namespace fn_hc {
+
+__device__ __forceinline__ uint4 ld_cs_v4(const void* p) {
+    uint4 v;
+    asm volatile("ld.global.cs.v4.u32 {%0, %1, %2, %3}, [%4];\n"
+                 : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "l"(p));
+    return v;
+}
+
+__device__ __forceinline__ float rbf_silu_fast(float x) {
+    const float e = __expf(-x);
+    const float s = __fdividef(x, __fadd_rn(1.0f, e));
+    const int low = static_cast<int>(__float_as_uint(s) & 0xFFFFu);
+    if (!(fabsf(x) <= 16.0f) || abs(low - 0x8000) <= 64 || (x != x)) return bsilu(x);
+    return rbf(s);
+}
+
+__device__ __forceinline__ float ple_warp_sub32(const float (&a)[8]) {
+    constexpr unsigned FULL = 0xffffffffu;
+    float u[8];
+#pragma unroll
+    for (int e = 0; e < 8; ++e) {
+        const float t = __fadd_rn(a[e], __shfl_xor_sync(FULL, a[e], 2));
+        u[e] = __fadd_rn(t, __shfl_xor_sync(FULL, t, 1));
+    }
+    const float v0 = __fadd_rn(u[0], u[4]);
+    const float v1 = __fadd_rn(u[1], u[5]);
+    const float v2 = __fadd_rn(u[2], u[6]);
+    const float v3 = __fadd_rn(u[3], u[7]);
+    return __fadd_rn(__fadd_rn(v0, v2), __fadd_rn(v1, v3));
+}
+
+__device__ __forceinline__ float ple_reduce_d2048(const float (&lo)[8], const float (&hi)[8]) {
+    constexpr unsigned FULL = 0xffffffffu;
+    const float wlo = ple_warp_sub32(lo);
+    const float whi = ple_warp_sub32(hi);
+    float total = 0.0f;
+#pragma unroll
+    for (int g = 0; g < 8; ++g) total = __fadd_rn(total, __shfl_sync(FULL, wlo, 4 * g));
+#pragma unroll
+    for (int g = 0; g < 8; ++g) total = __fadd_rn(total, __shfl_sync(FULL, whi, 4 * g));
+    return total;
+}
+
+}  // namespace fn_hc
+
+// Vectorized uint4 (8 bf16/thread) bit-exact shared SwiGLU: streaming .cs reads, L2-warm ACT write.
+extern "C" __global__ void __launch_bounds__(256)
+    fn_shared_swiglu_vec(const __nv_bfloat16* __restrict__ GATE, const __nv_bfloat16* __restrict__ UP,
+                         __nv_bfloat16* __restrict__ ACT, long long n_vec8) {
+    const long long idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (idx >= n_vec8) return;
+    const uint4 gv = fn_hc::ld_cs_v4(reinterpret_cast<const uint4*>(GATE) + idx);
+    const uint4 uv = fn_hc::ld_cs_v4(reinterpret_cast<const uint4*>(UP) + idx);
+    const uint32_t gw[4] = {gv.x, gv.y, gv.z, gv.w};
+    const uint32_t uw[4] = {uv.x, uv.y, uv.z, uv.w};
+    uint32_t out[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const float g0 = __uint_as_float(gw[j] << 16);
+        const float g1 = __uint_as_float(gw[j] & 0xFFFF0000u);
+        const float u0 = __uint_as_float(uw[j] << 16);
+        const float u1 = __uint_as_float(uw[j] & 0xFFFF0000u);
+        out[j] = pack(__fmul_rn(fn_hc::rbf_silu_fast(g0), u0), __fmul_rn(fn_hc::rbf_silu_fast(g1), u1));
+    }
+    reinterpret_cast<uint4*>(ACT)[idx] = make_uint4(out[0], out[1], out[2], out[3]);
+}
+
+// Vectorized rank-1 PLE gate (4 warps/row = 1 warp/stream, uint4 loads, writes ONLY sg[r,S] + rinv[r,S]):
+// Eliminates 467 MB GATED write + 467 MB GATED read + 2nd KEYS/H read; 100% bit-exact to fn_ple_gate for D=2048, S=4.
+extern "C" __global__ void __launch_bounds__(128, 4)
+    tf_thor_ple_gate_vec(const __nv_bfloat16* __restrict__ KEYS, const __nv_bfloat16* __restrict__ VALS,
+                         const __nv_bfloat16* __restrict__ H, const float* __restrict__ NK,
+                         const float* __restrict__ NQ, float* __restrict__ SG, float* __restrict__ RINV,
+                         float eps, int D, int S) {
+    __shared__ __align__(16) uint4 s_vals[256];     // 4 KiB for D == 2048
+    __shared__ __align__(16) uint4 s_k[4][256];     // 16 KiB: single-pass KEYS cache
+    __shared__ __align__(16) uint4 s_h[4][256];     // 16 KiB: single-pass H cache (36 KiB total -> 6 CTAs/SM)
+    const int r = blockIdx.x;
+    const int tid = threadIdx.x;
+    const int s = tid >> 5;
+    const int lane = tid & 31;
+    const float fd = static_cast<float>(D);
+
+    if (D == 2048 && S == 4) {
+        // Stage VALS[r, 0..2047] once into 4 KiB SMEM for all 4 stream warps.
+        const uint4* vp = reinterpret_cast<const uint4*>(VALS + static_cast<long long>(r) * 2048);
+        s_vals[tid] = vp[tid];
+        s_vals[tid + 128] = vp[tid + 128];
+
+        const long long row = (static_cast<long long>(r) * 4 + s) * 2048;
+        const uint4* kp = reinterpret_cast<const uint4*>(KEYS + row);
+        const uint4* hp = reinterpret_cast<const uint4*>(H + row);
+        const float* nkp = NK + s * 2048;
+        const float* nqp = NQ + s * 2048;
+
+        // Pass 1: read KEYS and H ONCE from DRAM into SMEM, accumulate kss/qss in fn_ple_gate exact order.
+        float kss_lo[8] = {}, kss_hi[8] = {}, qss_lo[8] = {}, qss_hi[8] = {};
+        for (int c = 0; c < 8; ++c) {
+            const int idx = c * 32 + lane;
+            const uint4 kv = fn_hc::ld_cs_v4(kp + idx);
+            const uint4 hv = fn_hc::ld_cs_v4(hp + idx);
+            s_k[s][idx] = kv;
+            s_h[s][idx] = hv;
+            const uint32_t kw[4] = {kv.x, kv.y, kv.z, kv.w};
+            const uint32_t hw[4] = {hv.x, hv.y, hv.z, hv.w};
+            if (c & 1) {
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    const float k0 = __uint_as_float(kw[j] << 16);
+                    const float k1 = __uint_as_float(kw[j] & 0xFFFF0000u);
+                    const float h0 = __uint_as_float(hw[j] << 16);
+                    const float h1 = __uint_as_float(hw[j] & 0xFFFF0000u);
+                    kss_hi[2 * j] = __fmaf_rn(k0, k0, kss_hi[2 * j]);
+                    kss_hi[2 * j + 1] = __fmaf_rn(k1, k1, kss_hi[2 * j + 1]);
+                    qss_hi[2 * j] = __fmaf_rn(h0, h0, qss_hi[2 * j]);
+                    qss_hi[2 * j + 1] = __fmaf_rn(h1, h1, qss_hi[2 * j + 1]);
+                }
+            } else {
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    const float k0 = __uint_as_float(kw[j] << 16);
+                    const float k1 = __uint_as_float(kw[j] & 0xFFFF0000u);
+                    const float h0 = __uint_as_float(hw[j] << 16);
+                    const float h1 = __uint_as_float(hw[j] & 0xFFFF0000u);
+                    kss_lo[2 * j] = __fmaf_rn(k0, k0, kss_lo[2 * j]);
+                    kss_lo[2 * j + 1] = __fmaf_rn(k1, k1, kss_lo[2 * j + 1]);
+                    qss_lo[2 * j] = __fmaf_rn(h0, h0, qss_lo[2 * j]);
+                    qss_lo[2 * j + 1] = __fmaf_rn(h1, h1, qss_lo[2 * j + 1]);
+                }
+            }
+        }
+        const float krinv = tf_common::rms_scale(fn_hc::ple_reduce_d2048(kss_lo, kss_hi), 2048, eps);
+        const float qrinv = tf_common::rms_scale(fn_hc::ple_reduce_d2048(qss_lo, qss_hi), 2048, eps);
+
+        // Pass 2: read KEYS/H from SMEM (0 DRAM reads) + NK/NQ -> exact fn_ple_gate dot product.
+        float dot_lo[8] = {}, dot_hi[8] = {};
+        for (int c = 0; c < 8; ++c) {
+            const int idx = c * 32 + lane;
+            const int d0 = c * 256 + lane * 8;
+            const uint4 kv = s_k[s][idx];
+            const uint4 hv = s_h[s][idx];
+            const float4 nk0 = __ldg(reinterpret_cast<const float4*>(nkp + d0));
+            const float4 nk1 = __ldg(reinterpret_cast<const float4*>(nkp + d0 + 4));
+            const float4 nq0 = __ldg(reinterpret_cast<const float4*>(nqp + d0));
+            const float4 nq1 = __ldg(reinterpret_cast<const float4*>(nqp + d0 + 4));
+            const float nka[8] = {nk0.x, nk0.y, nk0.z, nk0.w, nk1.x, nk1.y, nk1.z, nk1.w};
+            const float nqa[8] = {nq0.x, nq0.y, nq0.z, nq0.w, nq1.x, nq1.y, nq1.z, nq1.w};
+            const uint32_t kw[4] = {kv.x, kv.y, kv.z, kv.w};
+            const uint32_t hw[4] = {hv.x, hv.y, hv.z, hv.w};
+            if (c & 1) {
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    const float kn0 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(kw[j] << 16), krinv), nka[2 * j]));
+                    const float kn1 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(kw[j] & 0xFFFF0000u), krinv), nka[2 * j + 1]));
+                    const float qn0 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(hw[j] << 16), qrinv), nqa[2 * j]));
+                    const float qn1 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(hw[j] & 0xFFFF0000u), qrinv), nqa[2 * j + 1]));
+                    dot_hi[2 * j] = __fadd_rn(dot_hi[2 * j], rbf(__fmul_rn(kn0, qn0)));
+                    dot_hi[2 * j + 1] = __fadd_rn(dot_hi[2 * j + 1], rbf(__fmul_rn(kn1, qn1)));
+                }
+            } else {
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    const float kn0 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(kw[j] << 16), krinv), nka[2 * j]));
+                    const float kn1 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(kw[j] & 0xFFFF0000u), krinv), nka[2 * j + 1]));
+                    const float qn0 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(hw[j] << 16), qrinv), nqa[2 * j]));
+                    const float qn1 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(hw[j] & 0xFFFF0000u), qrinv), nqa[2 * j + 1]));
+                    dot_lo[2 * j] = __fadd_rn(dot_lo[2 * j], rbf(__fmul_rn(kn0, qn0)));
+                    dot_lo[2 * j + 1] = __fadd_rn(dot_lo[2 * j + 1], rbf(__fmul_rn(kn1, qn1)));
+                }
+            }
+        }
+        const float dot = fn_hc::ple_reduce_d2048(dot_lo, dot_hi);
+        float gate = rbf(__fdiv_rn(dot, __fsqrt_rn(fd)));
+        const float mag = __fsqrt_rn(fmaxf(fabsf(gate), 1e-6f));
+        gate = rbf(gate > 0.0f ? mag : (gate < 0.0f ? -mag : 0.0f));
+        const float sg = bsig(gate);
+
+        __syncthreads();
+        float gss_lo[8] = {}, gss_hi[8] = {};
+        for (int c = 0; c < 8; ++c) {
+            const uint4 vv = s_vals[c * 32 + lane];
+            const uint32_t vw[4] = {vv.x, vv.y, vv.z, vv.w};
+            if (c & 1) {
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    const float gv0 = rbf(__fmul_rn(sg, __uint_as_float(vw[j] << 16)));
+                    const float gv1 = rbf(__fmul_rn(sg, __uint_as_float(vw[j] & 0xFFFF0000u)));
+                    gss_hi[2 * j] = __fmaf_rn(gv0, gv0, gss_hi[2 * j]);
+                    gss_hi[2 * j + 1] = __fmaf_rn(gv1, gv1, gss_hi[2 * j + 1]);
+                }
+            } else {
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    const float gv0 = rbf(__fmul_rn(sg, __uint_as_float(vw[j] << 16)));
+                    const float gv1 = rbf(__fmul_rn(sg, __uint_as_float(vw[j] & 0xFFFF0000u)));
+                    gss_lo[2 * j] = __fmaf_rn(gv0, gv0, gss_lo[2 * j]);
+                    gss_lo[2 * j + 1] = __fmaf_rn(gv1, gv1, gss_lo[2 * j + 1]);
+                }
+            }
+        }
+        const float gss = fn_hc::ple_reduce_d2048(gss_lo, gss_hi);
+        const float rinv = tf_common::rms_scale(gss, 2048, eps);
+        if (lane == 0) {
+            SG[static_cast<long long>(r) * 4 + s] = sg;
+            RINV[static_cast<long long>(r) * 4 + s] = rinv;
+        }
+        return;
+    }
+
+    // General D % 256 == 0, S <= 4 fallback.
+    if (s >= S) return;
+    const long long row = (static_cast<long long>(r) * S + s) * D;
+    const uint4* kp = reinterpret_cast<const uint4*>(KEYS + row);
+    const uint4* hp = reinterpret_cast<const uint4*>(H + row);
+    const uint4* vp = reinterpret_cast<const uint4*>(VALS + static_cast<long long>(r) * D);
+    const int nvec = D >> 3;
+    float kss = 0.0f, qss = 0.0f;
+    for (int idx = lane; idx < nvec; idx += 32) {
+        const uint4 kv = fn_hc::ld_cs_v4(kp + idx);
+        const uint4 hv = fn_hc::ld_cs_v4(hp + idx);
+        const uint32_t kw[4] = {kv.x, kv.y, kv.z, kv.w};
+        const uint32_t hw[4] = {hv.x, hv.y, hv.z, hv.w};
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const float k0 = __uint_as_float(kw[j] << 16), k1 = __uint_as_float(kw[j] & 0xFFFF0000u);
+            const float h0 = __uint_as_float(hw[j] << 16), h1 = __uint_as_float(hw[j] & 0xFFFF0000u);
+            kss = __fmaf_rn(k0, k0, __fmaf_rn(k1, k1, kss));
+            qss = __fmaf_rn(h0, h0, __fmaf_rn(h1, h1, qss));
+        }
+    }
+    const float krinv = tf_common::rms_scale(warp_sum(kss), D, eps);
+    const float qrinv = tf_common::rms_scale(warp_sum(qss), D, eps);
+    float dot = 0.0f;
+    for (int idx = lane; idx < nvec; idx += 32) {
+        const int d0 = idx * 8;
+        const uint4 kv = fn_hc::ld_cs_v4(kp + idx);
+        const uint4 hv = fn_hc::ld_cs_v4(hp + idx);
+        const float4 nk0 = __ldg(reinterpret_cast<const float4*>(NK + s * D + d0));
+        const float4 nk1 = __ldg(reinterpret_cast<const float4*>(NK + s * D + d0 + 4));
+        const float4 nq0 = __ldg(reinterpret_cast<const float4*>(NQ + s * D + d0));
+        const float4 nq1 = __ldg(reinterpret_cast<const float4*>(NQ + s * D + d0 + 4));
+        const float nka[8] = {nk0.x, nk0.y, nk0.z, nk0.w, nk1.x, nk1.y, nk1.z, nk1.w};
+        const float nqa[8] = {nq0.x, nq0.y, nq0.z, nq0.w, nq1.x, nq1.y, nq1.z, nq1.w};
+        const uint32_t kw[4] = {kv.x, kv.y, kv.z, kv.w};
+        const uint32_t hw[4] = {hv.x, hv.y, hv.z, hv.w};
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const float kn0 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(kw[j] << 16), krinv), nka[2 * j]));
+            const float kn1 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(kw[j] & 0xFFFF0000u), krinv), nka[2 * j + 1]));
+            const float qn0 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(hw[j] << 16), qrinv), nqa[2 * j]));
+            const float qn1 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(hw[j] & 0xFFFF0000u), qrinv), nqa[2 * j + 1]));
+            dot = __fadd_rn(dot, rbf(__fmul_rn(kn0, qn0)));
+            dot = __fadd_rn(dot, rbf(__fmul_rn(kn1, qn1)));
+        }
+    }
+    float gate = rbf(__fdiv_rn(warp_sum(dot), __fsqrt_rn(fd)));
+    const float mag = __fsqrt_rn(fmaxf(fabsf(gate), 1e-6f));
+    gate = rbf(gate > 0.0f ? mag : (gate < 0.0f ? -mag : 0.0f));
+    const float sg = bsig(gate);
+    float gss = 0.0f;
+    for (int idx = lane; idx < nvec; idx += 32) {
+        const uint4 vv = vp[idx];
+        const uint32_t vw[4] = {vv.x, vv.y, vv.z, vv.w};
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const float gv0 = rbf(__fmul_rn(sg, __uint_as_float(vw[j] << 16)));
+            const float gv1 = rbf(__fmul_rn(sg, __uint_as_float(vw[j] & 0xFFFF0000u)));
+            gss = __fmaf_rn(gv0, gv0, __fmaf_rn(gv1, gv1, gss));
+        }
+    }
+    const float rinv = tf_common::rms_scale(warp_sum(gss), D, eps);
+    if (lane == 0) {
+        SG[static_cast<long long>(r) * S + s] = sg;
+        RINV[static_cast<long long>(r) * S + s] = rinv;
+    }
+}
+
+// Row-tiled rank-1 PLE dilated conv (64 rows x 128 dims x 4 streams = 512 threads, stages 73x128 VALS in 20.5 KiB SMEM):
+// ZERO IEEE divides/sqrts (consumes precomputed SG + RINV), 4x fewer xv evaluations via 9-register sliding shift,
+// writes NROW ONLY for final 9 tail rows + up to 2 prompt-cache mark windows (cut0, cut1). 100% bit-exact for TAPS=4, DIL=3, S=4.
+extern "C" __global__ void __launch_bounds__(512)
+    tf_thor_ple_conv_vec(const __nv_bfloat16* __restrict__ VALS, const float* __restrict__ SG,
+                         const float* __restrict__ RINV, const float* __restrict__ NC,
+                         const __nv_bfloat16* __restrict__ TAIL, const __nv_bfloat16* __restrict__ CW,
+                         const __nv_bfloat16* __restrict__ H, __nv_bfloat16* __restrict__ HOUT,
+                         __nv_bfloat16* __restrict__ NROW, int R, int D, int cut0, int cut1) {
+    constexpr int S = 4;
+    constexpr int NT = 9;
+    constexpr int TR = 64;
+    constexpr int TD = 128;
+    __shared__ __align__(16) __nv_bfloat16 s_vals[TR + NT][TD];
+    __shared__ float s_sg[TR + NT][S];
+    __shared__ float s_rinv[TR + NT][S];
+
+    const int r0 = static_cast<int>(blockIdx.x) * TR;
+    const int d0 = static_cast<int>(blockIdx.y) * TD;
+    const int tid = threadIdx.x;
+    const int s = tid >> 7;
+    const int d_local = tid & 127;
+    const int w = S * D;
+    const int e = s * D + d0 + d_local;
+
+    // Cooperatively load 73 x 128 VALS via uint4 (1,168 loads / 512 threads = 2-3 per thread).
+    for (int idx = tid; idx < (TR + NT) * (TD / 8); idx += 512) {
+        const int k = idx >> 4;
+        const int v = idx & 15;
+        const int rr = r0 + k - NT;
+        uint4 loaded = make_uint4(0u, 0u, 0u, 0u);
+        if (rr >= 0 && rr < R) {
+            loaded = *reinterpret_cast<const uint4*>(VALS + static_cast<long long>(rr) * D + d0 + 8 * v);
+        }
+        *reinterpret_cast<uint4*>(&s_vals[k][8 * v]) = loaded;
+    }
+    if (tid < (TR + NT) * S) {
+        const int k = tid >> 2;
+        const int st = tid & 3;
+        const int rr = r0 + k - NT;
+        if (rr >= 0 && rr < R) {
+            s_sg[k][st] = SG[static_cast<long long>(rr) * S + st];
+            s_rinv[k][st] = RINV[static_cast<long long>(rr) * S + st];
+        } else {
+            s_sg[k][st] = 0.0f;
+            s_rinv[k][st] = 0.0f;
+        }
+    }
+    const float nc = __ldg(NC + e);
+    const uint2 cw_raw = __ldg(reinterpret_cast<const uint2*>(CW + static_cast<long long>(e) * 4));
+    const float cw0 = __uint_as_float(cw_raw.x << 16);
+    const float cw1 = __uint_as_float(cw_raw.x & 0xFFFF0000u);
+    const float cw2 = __uint_as_float(cw_raw.y << 16);
+    const float cw3 = __uint_as_float(cw_raw.y & 0xFFFF0000u);
+    __syncthreads();
+
+    auto eval_hist = [&](int k) -> float {
+        const int at = r0 + k;
+        if (at < NT) return bf(TAIL[static_cast<long long>(at) * w + e]);
+        const int rr = at - NT;
+        if (rr >= R) return 0.0f;
+        const float gv = rbf(__fmul_rn(s_sg[k][s], bf(s_vals[k][d_local])));
+        return rbf(__fmul_rn(__fmul_rn(gv, s_rinv[k][s]), nc));
+    };
+
+    float v0 = eval_hist(0), v1 = eval_hist(1), v2 = eval_hist(2);
+    float v3 = eval_hist(3), v4 = eval_hist(4), v5 = eval_hist(5);
+    float v6 = eval_hist(6), v7 = eval_hist(7), v8 = eval_hist(8);
+
+    const int n_rows = min(TR, R - r0);
+    for (int dr = 0; dr < n_rows; ++dr) {
+        const int r = r0 + dr;
+        const int k = dr + NT;
+        const float g = rbf(__fmul_rn(s_sg[k][s], bf(s_vals[k][d_local])));
+        const float xv_new = rbf(__fmul_rn(__fmul_rn(g, s_rinv[k][s]), nc));
+        float acc = __fmaf_rn(cw0, v0, 0.0f);
+        acc = __fmaf_rn(cw1, v3, acc);
+        acc = __fmaf_rn(cw2, v6, acc);
+        acc = __fmaf_rn(cw3, xv_new, acc);
+        const float act = fn_hc::rbf_silu_fast(rbf(acc));
+        const float ple = rbf(__fadd_rn(g, act));
+        const long long at_idx = static_cast<long long>(r) * w + e;
+        HOUT[at_idx] = __float2bfloat16_rn(__fadd_rn(bf(H[at_idx]), ple));
+        const bool need_nrow = (r >= R - NT) ||
+                               (cut0 > 0 && r < cut0 && r >= cut0 - NT) ||
+                               (cut1 > 0 && r < cut1 && r >= cut1 - NT);
+        if (need_nrow) NROW[at_idx] = __float2bfloat16_rn(xv_new);
+        v0 = v1; v1 = v2; v2 = v3; v3 = v4; v4 = v5; v5 = v6; v6 = v7; v7 = v8; v8 = xv_new;
+    }
+}
+
 // Write only the final reserved slot; routed slots retain their FP32 partial sums.
 extern "C" __global__ void fn_shared_scatter(const float* SHARED, float* Y, int D, int SLOTS) {
     const int r = blockIdx.x, j = blockIdx.y * blockDim.x + threadIdx.x;

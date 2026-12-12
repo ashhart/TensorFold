@@ -149,6 +149,44 @@ __device__ __forceinline__ uint32_t mul_bf16x2(uint32_t a, uint32_t b) {
 #endif
 }
 
+__device__ __forceinline__ uint32_t bf16x2_absmax(uint32_t a, uint32_t b) {
+    const uint32_t aa = a & 0x7FFF7FFFu;
+    const uint32_t bb = b & 0x7FFF7FFFu;
+#if __CUDA_ARCH__ >= 800
+    uint32_t out;
+    asm("max.bf16x2 %0, %1, %2;\n" : "=r"(out) : "r"(aa), "r"(bb));
+    return out;
+#else
+    const float a0 = __uint_as_float(aa << 16), a1 = __uint_as_float(aa & 0xFFFF0000u);
+    const float b0 = __uint_as_float(bb << 16), b1 = __uint_as_float(bb & 0xFFFF0000u);
+    return static_cast<uint32_t>(__bfloat16_as_ushort(__float2bfloat16_rn(fmaxf(a0, b0)))) |
+           (static_cast<uint32_t>(__bfloat16_as_ushort(__float2bfloat16_rn(fmaxf(a1, b1)))) << 16);
+#endif
+}
+
+__device__ __forceinline__ uint32_t f4_to_e4m3x4(float f0, float f1, float f2, float f3) {
+#if defined(__CUDA_ARCH_FEAT_SM100_ALL) || defined(__CUDA_ARCH_FEAT_SM103_ALL) || \
+    defined(__CUDA_ARCH_FEAT_SM110_ALL) || defined(__CUDA_ARCH_FEAT_SM120_ALL) || defined(__CUDA_ARCH_FEAT_SM121_ALL)
+    uint16_t lo, hi;
+    asm("cvt.rn.satfinite.e4m3x2.f32 %0, %2, %1;\n" : "=h"(lo) : "f"(f0), "f"(f1));
+    asm("cvt.rn.satfinite.e4m3x2.f32 %0, %2, %1;\n" : "=h"(hi) : "f"(f2), "f"(f3));
+    return static_cast<uint32_t>(lo) | (static_cast<uint32_t>(hi) << 16);
+#else
+    const uint16_t lo = static_cast<uint16_t>(__nv_cvt_float2_to_fp8x2(make_float2(f0, f1), __NV_SATFINITE, __NV_E4M3));
+    const uint16_t hi = static_cast<uint16_t>(__nv_cvt_float2_to_fp8x2(make_float2(f2, f3), __NV_SATFINITE, __NV_E4M3));
+    return static_cast<uint32_t>(lo) | (static_cast<uint32_t>(hi) << 16);
+#endif
+}
+
+__device__ __forceinline__ void kv4_unpack8_bf16_local(uint32_t qw, uint8_t sf8, uint32_t& b0, uint32_t& b1,
+                                                       uint32_t& b2, uint32_t& b3) {
+    const uint32_t sbf = e4m3_dup_bf16x2(sf8);
+    b0 = mul_bf16x2(unpack_e2m1x2_bf16x2(qw & 0xFFu), sbf);
+    b1 = mul_bf16x2(unpack_e2m1x2_bf16x2((qw >> 8) & 0xFFu), sbf);
+    b2 = mul_bf16x2(unpack_e2m1x2_bf16x2((qw >> 16) & 0xFFu), sbf);
+    b3 = mul_bf16x2(unpack_e2m1x2_bf16x2((qw >> 24) & 0xFFu), sbf);
+}
+
 __device__ __forceinline__ void st_cs_v4(void* p, uint4 v) {
     asm volatile("st.global.cs.v4.u32 [%0], {%1, %2, %3, %4};\n" ::"l"(p), "r"(v.x), "r"(v.y), "r"(v.z), "r"(v.w)
                  : "memory");
@@ -201,8 +239,10 @@ __device__ __forceinline__ float slice_sum_vec8(const float (&ss)[8]) {
     return total;
 }
 
-// Quantize & store one 256-dim head from a 32-lane warp (8 consecutive floats per lane) into 144 bytes at `dst`.
-__device__ __forceinline__ void quant_store_warp(unsigned char* __restrict__ dst, const float (&v)[8], int lane) {
+// Quantize & store one 256-dim head from a 32-lane warp (8 consecutive floats per lane) into 144 bytes at `dst`,
+// returning the packed E2M1 word and E4M3 scale byte in registers for zero-reload direct HK-major emission.
+__device__ __forceinline__ void quant_store_warp_ret(unsigned char* __restrict__ dst, const float (&v)[8], int lane,
+                                                     uint32_t& qw_out, uint8_t& sf8_out) {
     constexpr unsigned FULL = 0xffffffffu;
     float am = 0.0f;
 #pragma unroll
@@ -216,9 +256,18 @@ __device__ __forceinline__ void quant_store_warp(unsigned char* __restrict__ dst
     const uint32_t q1 = cvt_e2m1x2_f32(v[3] * inv, v[2] * inv);
     const uint32_t q2 = cvt_e2m1x2_f32(v[5] * inv, v[4] * inv);
     const uint32_t q3 = cvt_e2m1x2_f32(v[7] * inv, v[6] * inv);
-    reinterpret_cast<uint32_t*>(dst)[lane] = q0 | (q1 << 8) | (q2 << 16) | (q3 << 24);
+    const uint32_t qw = q0 | (q1 << 8) | (q2 << 16) | (q3 << 24);
+    reinterpret_cast<uint32_t*>(dst)[lane] = qw;
     const uint32_t s_gather = __shfl_sync(FULL, static_cast<uint32_t>(sf8), (lane & 15) * 2);
     if (lane < 16) dst[128 + lane] = static_cast<uint8_t>(s_gather);
+    qw_out = qw;
+    sf8_out = sf8;
+}
+
+__device__ __forceinline__ void quant_store_warp(unsigned char* __restrict__ dst, const float (&v)[8], int lane) {
+    uint32_t qw_unused;
+    uint8_t sf8_unused;
+    quant_store_warp_ret(dst, v, lane, qw_unused, sf8_unused);
 }
 
 // Bit-identical quantize & store for 256-thread block (1 thread per dim d = 0..255).
@@ -282,6 +331,7 @@ __device__ __forceinline__ void prep_vec_body(const __nv_bfloat16* __restrict__ 
                                            : (head < NQ + NKV ? NQ * 2 * HD + (head - NQ) * HD
                                                               : NQ * 2 * HD + 2 * NKV * HD + (head - NQ - NKV) * IHD));
     const float* w = head < NQ ? QW : (head < NQ + NKV ? KW : IW);
+    const bool fast_rope = (HALF == 32 && width >= 64);
     float x[8], ss[8];
     if (live) {
         const uint4 v = *reinterpret_cast<const uint4*>(P + src + d0);
@@ -294,8 +344,10 @@ __device__ __forceinline__ void prep_vec_body(const __nv_bfloat16* __restrict__ 
             x[2 * j + 1] = b;
             ss[2 * j] = __fmul_rn(a, a);
             ss[2 * j + 1] = __fmul_rn(b, b);
-            xs[warp][d0 + 2 * j] = a;
-            xs[warp][d0 + 2 * j + 1] = b;
+            if (!fast_rope) {
+                xs[warp][d0 + 2 * j] = a;
+                xs[warp][d0 + 2 * j + 1] = b;
+            }
         }
     } else {
 #pragma unroll
@@ -388,6 +440,186 @@ __device__ __forceinline__ void prep_vec_body(const __nv_bfloat16* __restrict__ 
             vf[2 * j + 1] = __uint_as_float(vw[j] & 0xFFFF0000u);
         }
         quant_store_warp(vc_dst + off, vf, lane);
+    } else {
+        const uint4 packed = make_uint4(pack_bf2(out_f[0], out_f[1]), pack_bf2(out_f[2], out_f[3]),
+                                        pack_bf2(out_f[4], out_f[5]), pack_bf2(out_f[6], out_f[7]));
+        st_cs_v4(IQ + (static_cast<long long>(r) * NI + head - NQ - NKV) * IHD + d0, packed);
+    }
+}
+
+// Fast chunk-shared RoPE-LUT prep (HALF == 32, 0 FP64 trig, 0 SMEM) with optional direct Q_FP8 and HK-major KV output.
+// Eliminates 220x/chunk redundant FP64 trig AND eliminates current-chunk KV4 dequant (0 dequant launches for pos0==0!).
+// hk_mode: 0 = none, 1 = BF16 HK-major K+V, 2 = FP8 K + K_SC + BF16 V, 3 = FP8 K + K_SC only (for all_pcv).
+template <bool PAGED>
+__device__ __forceinline__ void prep_lut_body(const __nv_bfloat16* __restrict__ P, const int* __restrict__ POS0,
+                                              const float* __restrict__ QW, const float* __restrict__ KW,
+                                              const float* __restrict__ IW, const float* __restrict__ COS_LUT,
+                                              const float* __restrict__ SIN_LUT, __nv_bfloat16* __restrict__ Q,
+                                              unsigned char* __restrict__ Q_FP8, float* __restrict__ Q_SC,
+                                              unsigned char* __restrict__ KC, unsigned char* __restrict__ VC,
+                                              void* __restrict__ K_HK, float* __restrict__ K_SC_HK,
+                                              __nv_bfloat16* __restrict__ V_HK, __nv_bfloat16* __restrict__ IQ,
+                                              __nv_bfloat16* __restrict__ IKC, float eps, int R, int PW, int NQ,
+                                              int NKV, int NI, int IHD, int HALF, int hk_mode, int hk_stride_toks,
+                                              const Pg& pg) {
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int r = static_cast<int>(blockIdx.x) * 4 + warp;
+    if (r >= R) return;
+    const int head = static_cast<int>(blockIdx.y);
+    const int pos = __ldg(POS0) + r;
+    const long long row = static_cast<long long>(r) * PW;
+    if (head >= NQ + NKV + NI) {
+        const long long at = PAGED ? page_row_bf16(pg, pos, pg.ptok, IHD) : static_cast<long long>(pos) * IHD;
+        const int d0 = lane * 8;
+        if (d0 < IHD) {
+            const uint4 v = *reinterpret_cast<const uint4*>(P + row + NQ * 2 * HD + 2 * NKV * HD + NI * IHD + d0);
+            st_cs_v4(IKC + at + d0, v);
+        }
+        return;
+    }
+    const bool index = head >= NQ + NKV;
+    const int width = index ? IHD : HD;
+    const int d0 = lane * 8;
+    const bool live = d0 < width;
+    const long long src = row + (head < NQ ? head * 2 * HD
+                                           : (head < NQ + NKV ? NQ * 2 * HD + (head - NQ) * HD
+                                                              : NQ * 2 * HD + 2 * NKV * HD + (head - NQ - NKV) * IHD));
+    const float* w = head < NQ ? QW : (head < NQ + NKV ? KW : IW);
+    float x[8], ss[8];
+    if (live) {
+        const uint4 v = *reinterpret_cast<const uint4*>(P + src + d0);
+        const uint32_t words[4] = {v.x, v.y, v.z, v.w};
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const float a = __uint_as_float(words[j] << 16);
+            const float b = __uint_as_float(words[j] & 0xFFFF0000u);
+            x[2 * j] = a;
+            x[2 * j + 1] = b;
+            ss[2 * j] = __fmul_rn(a, a);
+            ss[2 * j + 1] = __fmul_rn(b, b);
+        }
+    } else {
+#pragma unroll
+        for (int e = 0; e < 8; ++e) { x[e] = 0.0f; ss[e] = 0.0f; }
+    }
+    const float rinv = inv_rms(slice_sum_vec8(ss), width, eps);
+    if (!live) return;
+
+    const float4 w0 = __ldg(reinterpret_cast<const float4*>(w + d0));
+    const float4 w1 = __ldg(reinterpret_cast<const float4*>(w + d0 + 4));
+    const float wd[8] = {w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w};
+    float xn_v[8];
+#pragma unroll
+    for (int e = 0; e < 8; ++e) {
+        xn_v[e] = tf_glue::rbf(__fmul_rn(__fmul_rn(x[e], rinv), wd[e]));
+    }
+    float out_f[8];
+    if (lane < 8) {
+        const int base_i = (lane & 3) * 8;
+        const long long lut_off = static_cast<long long>(r) * HALF + base_i;
+        const float4 c0 = __ldg(reinterpret_cast<const float4*>(COS_LUT + lut_off));
+        const float4 c1 = __ldg(reinterpret_cast<const float4*>(COS_LUT + lut_off + 4));
+        const float4 s0 = __ldg(reinterpret_cast<const float4*>(SIN_LUT + lut_off));
+        const float4 s1 = __ldg(reinterpret_cast<const float4*>(SIN_LUT + lut_off + 4));
+        const float cv[8] = {c0.x, c0.y, c0.z, c0.w, c1.x, c1.y, c1.z, c1.w};
+        const float sv[8] = {s0.x, s0.y, s0.z, s0.w, s1.x, s1.y, s1.z, s1.w};
+        const bool lo_half = lane < 4;
+#pragma unroll
+        for (int e = 0; e < 8; ++e) {
+            const float xpn = __shfl_xor_sync(0x000000ffu, xn_v[e], 4);
+            out_f[e] = lo_half ? __fsub_rn(__fmul_rn(xn_v[e], cv[e]), __fmul_rn(xpn, sv[e]))
+                               : __fadd_rn(__fmul_rn(xpn, sv[e]), __fmul_rn(xn_v[e], cv[e]));
+        }
+    } else {
+#pragma unroll
+        for (int e = 0; e < 8; ++e) out_f[e] = xn_v[e];
+    }
+
+    if (head < NQ) {
+        const uint32_t p0 = pack_bf2(out_f[0], out_f[1]);
+        const uint32_t p1 = pack_bf2(out_f[2], out_f[3]);
+        const uint32_t p2 = pack_bf2(out_f[4], out_f[5]);
+        const uint32_t p3 = pack_bf2(out_f[6], out_f[7]);
+        const long long qh_idx = static_cast<long long>(r) * NQ + head;
+        if (Q != nullptr) {
+            st_cs_v4(Q + qh_idx * HD + d0, make_uint4(p0, p1, p2, p3));
+        }
+        if (Q_FP8 != nullptr && Q_SC != nullptr) {
+            const uint32_t m01 = bf16x2_absmax(p0, p1);
+            const uint32_t m23 = bf16x2_absmax(p2, p3);
+            const uint32_t m = bf16x2_absmax(m01, m23);
+            float am = fmaxf(__uint_as_float(m << 16), __uint_as_float(m & 0xFFFF0000u));
+#pragma unroll
+            for (int o = 16; o > 0; o >>= 1) am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, o));
+            const bool nz = (am > 1e-30f);
+            const float sc = nz ? __fmul_rn(am, 1.0f / 448.0f) : 0.0f;
+            const float inv = nz ? __fdiv_rn(448.0f, am) : 0.0f;
+            const uint32_t q0 = f4_to_e4m3x4(__fmul_rn(__uint_as_float(p0 << 16), inv),
+                                             __fmul_rn(__uint_as_float(p0 & 0xFFFF0000u), inv),
+                                             __fmul_rn(__uint_as_float(p1 << 16), inv),
+                                             __fmul_rn(__uint_as_float(p1 & 0xFFFF0000u), inv));
+            const uint32_t q1 = f4_to_e4m3x4(__fmul_rn(__uint_as_float(p2 << 16), inv),
+                                             __fmul_rn(__uint_as_float(p2 & 0xFFFF0000u), inv),
+                                             __fmul_rn(__uint_as_float(p3 << 16), inv),
+                                             __fmul_rn(__uint_as_float(p3 & 0xFFFF0000u), inv));
+            *reinterpret_cast<uint2*>(Q_FP8 + qh_idx * HD + d0) = make_uint2(q0, q1);
+            if (lane == 0) Q_SC[qh_idx] = sc;
+        }
+    } else if (!index) {
+        const int hk = head - NQ;
+        const long long off = PAGED ? page_byte_kv4(pg, pos, NKV) + static_cast<long long>(hk) * KV4_B
+                                    : (static_cast<long long>(pos) * NKV + hk) * KV4_B;
+        uint32_t qw_k, qw_v;
+        uint8_t sf8_k, sf8_v;
+        quant_store_warp_ret(KC + off, out_f, lane, qw_k, sf8_k);
+        const uint4 vv = *reinterpret_cast<const uint4*>(P + row + NQ * 2 * HD + NKV * HD + hk * HD + d0);
+        const uint32_t vw[4] = {vv.x, vv.y, vv.z, vv.w};
+        float vf[8];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            vf[2 * j] = __uint_as_float(vw[j] << 16);
+            vf[2 * j + 1] = __uint_as_float(vw[j] & 0xFFFF0000u);
+        }
+        quant_store_warp_ret(VC + off, vf, lane, qw_v, sf8_v);
+
+        if (hk_mode != 0 && pos < hk_stride_toks) {
+            const size_t flat_tok = static_cast<size_t>(hk) * hk_stride_toks + pos;
+            uint32_t kb0, kb1, kb2, kb3;
+            kv4_unpack8_bf16_local(qw_k, sf8_k, kb0, kb1, kb2, kb3);
+            if (hk_mode == 1) {
+                __nv_bfloat16* const kdst = reinterpret_cast<__nv_bfloat16*>(K_HK) + flat_tok * HD + d0;
+                *reinterpret_cast<uint4*>(kdst) = make_uint4(kb0, kb1, kb2, kb3);
+                uint32_t vb0, vb1, vb2, vb3;
+                kv4_unpack8_bf16_local(qw_v, sf8_v, vb0, vb1, vb2, vb3);
+                *reinterpret_cast<uint4*>(V_HK + flat_tok * HD + d0) = make_uint4(vb0, vb1, vb2, vb3);
+            } else {
+                const uint32_t m01 = bf16x2_absmax(kb0, kb1);
+                const uint32_t m23 = bf16x2_absmax(kb2, kb3);
+                const uint32_t m = bf16x2_absmax(m01, m23);
+                float am = fmaxf(__uint_as_float(m << 16), __uint_as_float(m & 0xFFFF0000u));
+#pragma unroll
+                for (int o = 16; o > 0; o >>= 1) am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, o));
+                const bool nz = (am > 1e-30f);
+                const float sc = nz ? __fmul_rn(am, 1.0f / 448.0f) : 0.0f;
+                const float inv = nz ? __fdiv_rn(448.0f, am) : 0.0f;
+                const uint32_t kq0 = f4_to_e4m3x4(__fmul_rn(__uint_as_float(kb0 << 16), inv),
+                                                  __fmul_rn(__uint_as_float(kb0 & 0xFFFF0000u), inv),
+                                                  __fmul_rn(__uint_as_float(kb1 << 16), inv),
+                                                  __fmul_rn(__uint_as_float(kb1 & 0xFFFF0000u), inv));
+                const uint32_t kq1 = f4_to_e4m3x4(__fmul_rn(__uint_as_float(kb2 << 16), inv),
+                                                  __fmul_rn(__uint_as_float(kb2 & 0xFFFF0000u), inv),
+                                                  __fmul_rn(__uint_as_float(kb3 << 16), inv),
+                                                  __fmul_rn(__uint_as_float(kb3 & 0xFFFF0000u), inv));
+                *reinterpret_cast<uint2*>(reinterpret_cast<unsigned char*>(K_HK) + flat_tok * HD + d0) =
+                    make_uint2(kq0, kq1);
+                if (lane == 0) K_SC_HK[flat_tok] = sc;
+                if (hk_mode == 2 && V_HK != nullptr) {
+                    uint32_t vb0, vb1, vb2, vb3;
+                    kv4_unpack8_bf16_local(qw_v, sf8_v, vb0, vb1, vb2, vb3);
+                    *reinterpret_cast<uint4*>(V_HK + flat_tok * HD + d0) = make_uint4(vb0, vb1, vb2, vb3);
+                }
+            }
+        }
     } else {
         const uint4 packed = make_uint4(pack_bf2(out_f[0], out_f[1]), pack_bf2(out_f[2], out_f[3]),
                                         pack_bf2(out_f[4], out_f[5]), pack_bf2(out_f[6], out_f[7]));
@@ -924,6 +1156,52 @@ extern "C" __global__ void __launch_bounds__(128)
                             thor_kv4::Pg pg) {
     thor_kv4::kv4_chunks_body<true, true>(Q, KC, VC, POS0, OUT, nullptr, nullptr, IDS, NKR, SPR, H, HK, G, CH, 1,
                                           SCALE, IDW, QSA, pg);
+}
+
+extern "C" __global__ void __launch_bounds__(256)
+    tf_thor_rope_lut(const int* __restrict__ POS0, const float* __restrict__ INV, float* __restrict__ COS_LUT,
+                     float* __restrict__ SIN_LUT, int R, int HALF) {
+    const long long idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const long long total = static_cast<long long>(R) * HALF;
+    if (idx >= total) return;
+    const int r = (HALF == 32) ? static_cast<int>(idx >> 5) : static_cast<int>(idx / HALF);
+    const int i = (HALF == 32) ? static_cast<int>(idx & 31) : static_cast<int>(idx % HALF);
+    const int pos = __ldg(POS0) + r;
+    const double ang = static_cast<double>(__fmul_rn(static_cast<float>(pos), __ldg(INV + i)));
+    const double q = rint(ang * 0.15915494309189533577);
+    const float rem = static_cast<float>(fma(-q, 6.2831853071795864769, ang));
+    float sv, cv;
+    __sincosf(rem, &sv, &cv);
+    COS_LUT[idx] = cv;
+    SIN_LUT[idx] = sv;
+}
+
+extern "C" __global__ void __launch_bounds__(128)
+    tf_thor_kv4_prep_lut(const __nv_bfloat16* __restrict__ P, const int* __restrict__ POS0,
+                         const float* __restrict__ QW, const float* __restrict__ KW, const float* __restrict__ IW,
+                         const float* __restrict__ COS_LUT, const float* __restrict__ SIN_LUT,
+                         __nv_bfloat16* __restrict__ Q, unsigned char* __restrict__ Q_FP8, float* __restrict__ Q_SC,
+                         unsigned char* __restrict__ KC, unsigned char* __restrict__ VC, void* __restrict__ K_HK,
+                         float* __restrict__ K_SC_HK, __nv_bfloat16* __restrict__ V_HK, __nv_bfloat16* __restrict__ IQ,
+                         __nv_bfloat16* __restrict__ IKC, float eps, int R, int PW, int NQ, int NKV, int NI, int IHD,
+                         int HALF, int hk_mode, int hk_stride_toks) {
+    thor_kv4::prep_lut_body<false>(P, POS0, QW, KW, IW, COS_LUT, SIN_LUT, Q, Q_FP8, Q_SC, KC, VC, K_HK, K_SC_HK, V_HK,
+                                   IQ, IKC, eps, R, PW, NQ, NKV, NI, IHD, HALF, hk_mode, hk_stride_toks,
+                                   thor_kv4::Pg{});
+}
+
+extern "C" __global__ void __launch_bounds__(128)
+    tf_thor_kv4_prep_lut_paged(const __nv_bfloat16* __restrict__ P, const int* __restrict__ POS0,
+                               const float* __restrict__ QW, const float* __restrict__ KW, const float* __restrict__ IW,
+                               const float* __restrict__ COS_LUT, const float* __restrict__ SIN_LUT,
+                               __nv_bfloat16* __restrict__ Q, unsigned char* __restrict__ Q_FP8,
+                               float* __restrict__ Q_SC, unsigned char* __restrict__ KC, unsigned char* __restrict__ VC,
+                               void* __restrict__ K_HK, float* __restrict__ K_SC_HK, __nv_bfloat16* __restrict__ V_HK,
+                               __nv_bfloat16* __restrict__ IQ, __nv_bfloat16* __restrict__ IKC, float eps, int R,
+                               int PW, int NQ, int NKV, int NI, int IHD, int HALF, int hk_mode, int hk_stride_toks,
+                               thor_kv4::Pg pg) {
+    thor_kv4::prep_lut_body<true>(P, POS0, QW, KW, IW, COS_LUT, SIN_LUT, Q, Q_FP8, Q_SC, KC, VC, K_HK, K_SC_HK, V_HK, IQ,
+                                  IKC, eps, R, PW, NQ, NKV, NI, IHD, HALF, hk_mode, hk_stride_toks, pg);
 }
 
 extern "C" __global__ void __launch_bounds__(128)

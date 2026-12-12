@@ -35,6 +35,7 @@ pub const cache_mb_env = "TF_THOR_LANE_CACHE_MB";
 pub const rht4_nvfp4_env = "TF_THOR_LANE_RHT4_NVFP4";
 pub const mx8_nvfp4_env = "TF_THOR_LANE_MXFP8_NVFP4";
 pub const act_cache_env = "TF_THOR_LANE_ACT_CACHE";
+pub const autotune_env = "TF_THOR_LANE_AUTOTUNE";
 pub const default_min_rows: usize = 513;
 /// Lowered from 4096 -> 512 so lin_out (2048x4096), qsa_out (2048x4096), shared_gate/up (512x2048),
 /// shared_down (2048x512), and ple_key/val stay on 284 TF MXFP8 / 472.5 TF NVFP4 instead of 124 TF BF16.
@@ -51,11 +52,14 @@ pub const nvfp4_mxfp8_w_inv_gs: f32 = 0.0625;
 const cuda_r_4f_e2m1: c_int = 33;
 const scale_vec16_ue4m3: c_int = 1;
 const LayoutCreateRaw = *const fn (*lt_.Layout, c_int, u64, u64, i64) callconv(.c) lt_.Status;
-/// Unpacked weight bytes one call may take (Flash Next's widest prompt projection is 16480 x 2560 bf16, 84 MB).
-pub const scratch_bytes: usize = 96 << 20;
+/// Unpacked weight or quantized activation scratch bytes (288 MiB covers 32K prefill rows up to k=8192 MXFP8/NVFP4
+/// without BF16 fallback: Mx8Layout.actOnly(32768, 8192) = 264 MiB, Nvfp4Layout.actOnly(32768, 8192) = 144 MiB).
+pub const scratch_bytes: usize = 288 << 20;
 pub const workspace_bytes: usize = 32 << 20;
-/// The rows each shape's algorithm is chosen at; every other row count keeps it.
+/// The rows each shape's algorithm is chosen at when autotune is disabled; autotune probes at `autotune_rows`.
 pub const canonical_rows: u64 = 8192;
+pub const autotune_rows: u64 = 16384;
+pub const autotune_max_candidates: usize = 16;
 /// UE8M0 group scales whose MXFP8 values production unpacks to bf16 (thor_dense.prepare: 3..134); a weight with any
 /// other scale stays on qmmf.cu, as there.
 pub const scale_lo: u8 = 3;
@@ -147,9 +151,27 @@ pub const Mx8Layout = struct {
 };
 
 pub const Nvfp4Layout = struct {
+    w_q: usize = 0,
+    w_sf: usize = 0,
     x_q: usize,
     x_sf: usize,
     total: usize,
+
+    pub fn of(m: usize, n: usize, k: usize) Nvfp4Layout {
+        const cp = ((k / 16) + 3) & ~@as(usize, 3);
+        const rp_n = (n + 127) & ~@as(usize, 127);
+        const rp_m = (m + 127) & ~@as(usize, 127);
+        var o: usize = 0;
+        const w_q = o;
+        o += up256(n * (k / 2));
+        const w_sf = o;
+        o += up256(rp_n * cp);
+        const x_q = o;
+        o += up256(m * (k / 2));
+        const x_sf = o;
+        o += up256(rp_m * cp);
+        return .{ .w_q = w_q, .w_sf = w_sf, .x_q = x_q, .x_sf = x_sf, .total = o };
+    }
 
     pub fn actOnly(m: usize, k: usize) Nvfp4Layout {
         const cp = ((k / 16) + 3) & ~@as(usize, 3);
@@ -244,6 +266,7 @@ pub const Thor = struct {
     rht4_nvfp4: bool = false,
     mx8_nvfp4: bool = false,
     act_cache_on: bool = true,
+    autotune_on: bool = true,
     act_cache: ActCache = .{},
     max_cache_bytes: usize = default_cache_mb << 20,
     cache_bytes: usize = 0,
@@ -284,6 +307,7 @@ pub const Thor = struct {
         const rht4_nvfp4_wanted = enabled(if (std.c.getenv(rht4_nvfp4_env)) |v| std.mem.span(v) else null);
         const mx8_nvfp4_wanted = optIn(if (std.c.getenv(mx8_nvfp4_env)) |v| std.mem.span(v) else null);
         const act_cache_on = enabled(if (std.c.getenv(act_cache_env)) |v| std.mem.span(v) else null);
+        const autotune_on = enabled(if (std.c.getenv(autotune_env)) |v| std.mem.span(v) else null);
         var lt = lt_.Library.open() catch |e| {
             std.log.warn("thor lane: cuBLASLt unavailable ({s}); prompt rows stay on qmmf.cu", .{@errorName(e)});
             return null;
@@ -335,6 +359,7 @@ pub const Thor = struct {
             .rht4_nvfp4 = rht4_nvfp4_on,
             .mx8_nvfp4 = mx8_nvfp4_on,
             .act_cache_on = act_cache_on,
+            .autotune_on = autotune_on,
             .max_cache_bytes = max_cache_bytes,
             .scratch = scratch,
             .workspace = workspace,
@@ -486,7 +511,7 @@ pub const Thor = struct {
     /// y [m, n] (bf16 or fp32) = x [m, k] (rows `ldx` apart) times w, fp32 sums times w.scale, one rounding.
     pub fn run(t: *Thor, s: Stream, x: u64, ldx: usize, m: usize, w: qmmf.Weight, y: u64, out: qmmf.Out) !void {
         if (t.useNvfp4(m, w)) {
-            if (t.planNvfp4(m, w.n, w.k, out)) |p| {
+            if (t.planNvfp4(s, m, w.n, w.k, out)) |p| {
                 if (try t.getOrCacheNvfp4(s, w)) |cw| {
                     const lay = Nvfp4Layout.actOnly(m, w.k);
                     const w_q = cw.buf.ptr;
@@ -509,7 +534,7 @@ pub const Thor = struct {
             } else |_| {}
         }
         if (t.useMx8(m, w)) {
-            if (t.planMx8(m, w.n, w.k, out)) |p| {
+            if (t.planMx8(s, m, w.n, w.k, out)) |p| {
                 var w_q: u64 = 0;
                 var w_sf: u64 = 0;
                 var x_q: u64 = 0;
@@ -554,8 +579,8 @@ pub const Thor = struct {
             } else |_| {}
         }
         t.act_cache.valid = false;
+        const p = try t.plan(s, m, w.n, w.k, ldx, out);
         try t.unpack(s, w);
-        const p = try t.plan(m, w.n, w.k, ldx, out);
         const zero: f32 = 0;
         try t.lt.check(t.lt.api.cublasLtMatmul(t.handle, p.desc, &w.scale, t.scratch.ptr, p.a, x, p.b, &zero, y, p.c, y, p.c, &p.algo, t.workspace.ptr, workspace_bytes, s.handle), "cublasLtMatmul");
     }
@@ -653,10 +678,129 @@ pub const Thor = struct {
         }, s, &a);
     }
 
-    fn planNvfp4(t: *Thor, m: usize, n: usize, k: usize, out: qmmf.Out) !*const Plan {
+    fn selectBestAlgo(
+        t: *Thor,
+        s: Stream,
+        p_probe: *const Plan,
+        p_min: *const Plan,
+        kind: PlanKind,
+        n: usize,
+        k: usize,
+        out: qmmf.Out,
+        w_ptr: u64,
+        x_ptr: u64,
+        w_sf_ptr: u64,
+        x_sf_ptr: u64,
+        w_sf_bytes: usize,
+        x_sf_bytes: usize,
+        sf_fill_byte: u8,
+        ab_total_bytes: usize,
+    ) !lt_.Algo {
+        const api = t.lt.api;
+        var pref: lt_.Preference = null;
+        try t.lt.check(api.cublasLtMatmulPreferenceCreate(&pref), "cublasLtMatmulPreferenceCreate");
+        defer _ = api.cublasLtMatmulPreferenceDestroy(pref);
+        const limit: u64 = workspace_bytes;
+        try t.lt.check(api.cublasLtMatmulPreferenceSetAttribute(pref, lt_.pref_max_workspace_bytes, &limit, @sizeOf(u64)), "set workspace");
+
+        var found: [autotune_max_candidates]lt_.Heuristic = undefined;
+        var count: c_int = 0;
+        const req: c_int = if (t.autotune_on) autotune_max_candidates else 1;
+        try t.lt.check(api.cublasLtMatmulAlgoGetHeuristic(t.handle, p_probe.desc, p_probe.a, p_probe.b, p_probe.c, p_probe.c, pref, req, &found, &count), "cublasLtMatmulAlgoGetHeuristic");
+        if (count < 1) return error.NoAlgorithm;
+        const n_cand: usize = @intCast(count);
+
+        var first_ok: ?usize = null;
+        for (0..n_cand) |i| {
+            if (found[i].state != 0 or found[i].workspace_size > workspace_bytes) continue;
+            var chk_min: lt_.Heuristic = undefined;
+            const st_min = api.cublasLtMatmulAlgoCheck(t.handle, p_min.desc, p_min.a, p_min.b, p_min.c, p_min.c, &found[i].algo, &chk_min);
+            if (st_min == 0 and chk_min.state == 0 and chk_min.workspace_size <= workspace_bytes) {
+                first_ok = i;
+                break;
+            }
+        }
+        const fallback_idx = first_ok orelse if (found[0].state == 0) @as(usize, 0) else return error.NoAlgorithm;
+        if (!t.autotune_on or n_cand <= 1 or ab_total_bytes > scratch_bytes) {
+            return found[fallback_idx].algo;
+        }
+
+        const elem_bytes: usize = if (out == .f32) 4 else 2;
+        const y_bytes: usize = @as(usize, autotune_rows) * n * elem_bytes;
+        var probe_y = DeviceBuffer.alloc(t.d, y_bytes) catch return found[fallback_idx].algo;
+        defer probe_y.free();
+
+        t.act_cache.valid = false;
+        t.d.check(t.d.api.cuMemsetD8Async(t.scratch.ptr, 0, ab_total_bytes, s.handle), "cuMemsetD8Async(autotune ab)") catch return found[fallback_idx].algo;
+        if (w_sf_bytes > 0) {
+            t.d.check(t.d.api.cuMemsetD8Async(w_sf_ptr, sf_fill_byte, w_sf_bytes, s.handle), "cuMemsetD8Async(autotune w_sf)") catch return found[fallback_idx].algo;
+        }
+        if (x_sf_bytes > 0) {
+            t.d.check(t.d.api.cuMemsetD8Async(x_sf_ptr, sf_fill_byte, x_sf_bytes, s.handle), "cuMemsetD8Async(autotune x_sf)") catch return found[fallback_idx].algo;
+        }
+        if (kind != .bf16) {
+            t.lt.check(api.cublasLtMatmulDescSetAttribute(p_probe.desc, lt_.desc_a_scale_pointer, &w_sf_ptr, @sizeOf(u64)), "autotune set a scale") catch return found[fallback_idx].algo;
+            t.lt.check(api.cublasLtMatmulDescSetAttribute(p_probe.desc, lt_.desc_b_scale_pointer, &x_sf_ptr, @sizeOf(u64)), "autotune set b scale") catch return found[fallback_idx].algo;
+        }
+
+        var ev_start = stream_.Event.init(t.d, true) catch return found[fallback_idx].algo;
+        defer ev_start.deinit();
+        var ev_end = stream_.Event.init(t.d, true) catch return found[fallback_idx].algo;
+        defer ev_end.deinit();
+
+        const alpha: f32 = 1.0;
+        const beta: f32 = 0.0;
+        var best_idx: usize = fallback_idx;
+        var best_ms: f32 = std.math.inf(f32);
+        var h0_ms: f32 = std.math.inf(f32);
+
+        for (0..n_cand) |i| {
+            if (found[i].state != 0 or found[i].workspace_size > workspace_bytes) continue;
+            var chk_min: lt_.Heuristic = undefined;
+            const st_min = api.cublasLtMatmulAlgoCheck(t.handle, p_min.desc, p_min.a, p_min.b, p_min.c, p_min.c, &found[i].algo, &chk_min);
+            if (st_min != 0 or chk_min.state != 0 or chk_min.workspace_size > workspace_bytes) continue;
+
+            // 1 warmup + 2 timed launches at M=16384 (~1-2 ms total per candidate, cached once per unique shape).
+            if (api.cublasLtMatmul(t.handle, p_probe.desc, &alpha, w_ptr, p_probe.a, x_ptr, p_probe.b, &beta, probe_y.ptr, p_probe.c, probe_y.ptr, p_probe.c, &found[i].algo, t.workspace.ptr, workspace_bytes, s.handle) != 0) continue;
+            ev_start.record(s) catch continue;
+            var run_ok = true;
+            for (0..2) |_| {
+                if (api.cublasLtMatmul(t.handle, p_probe.desc, &alpha, w_ptr, p_probe.a, x_ptr, p_probe.b, &beta, probe_y.ptr, p_probe.c, probe_y.ptr, p_probe.c, &found[i].algo, t.workspace.ptr, workspace_bytes, s.handle) != 0) {
+                    run_ok = false;
+                    break;
+                }
+            }
+            if (!run_ok) continue;
+            ev_end.record(s) catch continue;
+            ev_end.synchronize() catch continue;
+            const ms = (ev_start.elapsedMs(ev_end) catch continue) * 0.5;
+            if (i == fallback_idx) h0_ms = ms;
+            if (ms > 0.0 and ms < best_ms) {
+                best_ms = ms;
+                best_idx = i;
+            }
+        }
+        if (best_idx != fallback_idx and std.math.isFinite(h0_ms) and std.math.isFinite(best_ms)) {
+            std.log.info("thor lane autotune ({s}, M={d}, N={d}, K={d}, {s}): algo #{d} ({d:.3} ms) beat #{d} ({d:.3} ms, {d:.2}x)", .{
+                @tagName(kind),
+                autotune_rows,
+                n,
+                k,
+                @tagName(out),
+                best_idx,
+                best_ms,
+                fallback_idx,
+                h0_ms,
+                h0_ms / best_ms,
+            });
+        }
+        return found[best_idx].algo;
+    }
+
+    fn planNvfp4(t: *Thor, s: Stream, m: usize, n: usize, k: usize, out: qmmf.Out) !*const Plan {
         const key: Key = .{ .m = m, .n = n, .k = k, .ld = k, .out = @intFromEnum(out), .kind = .nvfp4 };
         if (t.plans.getPtr(key)) |p| return p;
-        const algo = try t.algoForNvfp4(n, k, out);
+        const algo = try t.algoForNvfp4(s, n, k, out);
         var p = try t.makeNvfp4(m, n, k, out, t.scratch.ptr, t.scratch.ptr);
         errdefer p.deinit(t.lt.api);
         var checked: lt_.Heuristic = undefined;
@@ -670,23 +814,23 @@ pub const Thor = struct {
         return t.plans.getPtr(key).?;
     }
 
-    fn algoForNvfp4(t: *Thor, n: usize, k: usize, out: qmmf.Out) !lt_.Algo {
+    fn algoForNvfp4(t: *Thor, s: Stream, n: usize, k: usize, out: qmmf.Out) !lt_.Algo {
         const key: Key = .{ .m = 0, .n = n, .k = k, .ld = k, .out = @intFromEnum(out), .kind = .nvfp4 };
         if (t.algos.get(key)) |a| return a;
         const api = t.lt.api;
-        var p = try t.makeNvfp4(canonical_rows, n, k, out, t.scratch.ptr, t.scratch.ptr);
+        const probe_m: u64 = if (t.autotune_on) autotune_rows else canonical_rows;
+        const lay = Nvfp4Layout.of(@intCast(probe_m), n, k);
+        const w_ptr = t.scratch.ptr + lay.w_q;
+        const w_sf = t.scratch.ptr + lay.w_sf;
+        const x_ptr = t.scratch.ptr + lay.x_q;
+        const x_sf = t.scratch.ptr + lay.x_sf;
+        var p = try t.makeNvfp4(probe_m, n, k, out, w_sf, x_sf);
         defer p.deinit(api);
-        var pref: lt_.Preference = null;
-        try t.lt.check(api.cublasLtMatmulPreferenceCreate(&pref), "cublasLtMatmulPreferenceCreate");
-        defer _ = api.cublasLtMatmulPreferenceDestroy(pref);
-        const limit: u64 = workspace_bytes;
-        try t.lt.check(api.cublasLtMatmulPreferenceSetAttribute(pref, lt_.pref_max_workspace_bytes, &limit, @sizeOf(u64)), "set workspace");
-        var found: [1]lt_.Heuristic = undefined;
-        var count: c_int = 0;
-        try t.lt.check(api.cublasLtMatmulAlgoGetHeuristic(t.handle, p.desc, p.a, p.b, p.c, p.c, pref, 1, &found, &count), "cublasLtMatmulAlgoGetHeuristic(nvfp4)");
-        if (count < 1 or found[0].state != 0) return error.NoAlgorithm;
-        try t.algos.put(t.gpa, key, found[0].algo);
-        return found[0].algo;
+        var p_min = try t.makeNvfp4(t.min_rows, n, k, out, w_sf, x_sf);
+        defer p_min.deinit(api);
+        const algo = try t.selectBestAlgo(s, &p, &p_min, .nvfp4, n, k, out, w_ptr, x_ptr, w_sf, x_sf, lay.x_q - lay.w_sf, lay.total - lay.x_sf, 0x38, lay.total);
+        try t.algos.put(t.gpa, key, algo);
+        return algo;
     }
 
     fn makeNvfp4(t: *Thor, m: u64, n: u64, k: u64, out: qmmf.Out, w_sf: u64, x_sf: u64) !Plan {
@@ -712,10 +856,10 @@ pub const Thor = struct {
         return p;
     }
 
-    fn planMx8(t: *Thor, m: usize, n: usize, k: usize, out: qmmf.Out) !*const Plan {
+    fn planMx8(t: *Thor, s: Stream, m: usize, n: usize, k: usize, out: qmmf.Out) !*const Plan {
         const key: Key = .{ .m = m, .n = n, .k = k, .ld = k, .out = @intFromEnum(out), .kind = .mx8 };
         if (t.plans.getPtr(key)) |p| return p;
-        const algo = try t.algoForMx8(n, k, out);
+        const algo = try t.algoForMx8(s, n, k, out);
         var p = try t.makeMx8(m, n, k, out, t.scratch.ptr, t.scratch.ptr);
         errdefer p.deinit(t.lt.api);
         var checked: lt_.Heuristic = undefined;
@@ -729,23 +873,23 @@ pub const Thor = struct {
         return t.plans.getPtr(key).?;
     }
 
-    fn algoForMx8(t: *Thor, n: usize, k: usize, out: qmmf.Out) !lt_.Algo {
+    fn algoForMx8(t: *Thor, s: Stream, n: usize, k: usize, out: qmmf.Out) !lt_.Algo {
         const key: Key = .{ .m = 0, .n = n, .k = k, .ld = k, .out = @intFromEnum(out), .kind = .mx8 };
         if (t.algos.get(key)) |a| return a;
         const api = t.lt.api;
-        var p = try t.makeMx8(canonical_rows, n, k, out, t.scratch.ptr, t.scratch.ptr);
+        const probe_m: u64 = if (t.autotune_on) autotune_rows else canonical_rows;
+        const lay = Mx8Layout.of(@intCast(probe_m), n, k);
+        const w_ptr = t.scratch.ptr + lay.w_q;
+        const w_sf = t.scratch.ptr + lay.w_sf;
+        const x_ptr = t.scratch.ptr + lay.x_q;
+        const x_sf = t.scratch.ptr + lay.x_sf;
+        var p = try t.makeMx8(probe_m, n, k, out, w_sf, x_sf);
         defer p.deinit(api);
-        var pref: lt_.Preference = null;
-        try t.lt.check(api.cublasLtMatmulPreferenceCreate(&pref), "cublasLtMatmulPreferenceCreate");
-        defer _ = api.cublasLtMatmulPreferenceDestroy(pref);
-        const limit: u64 = workspace_bytes;
-        try t.lt.check(api.cublasLtMatmulPreferenceSetAttribute(pref, lt_.pref_max_workspace_bytes, &limit, @sizeOf(u64)), "set workspace");
-        var found: [1]lt_.Heuristic = undefined;
-        var count: c_int = 0;
-        try t.lt.check(api.cublasLtMatmulAlgoGetHeuristic(t.handle, p.desc, p.a, p.b, p.c, p.c, pref, 1, &found, &count), "cublasLtMatmulAlgoGetHeuristic(mx8)");
-        if (count < 1 or found[0].state != 0) return error.NoAlgorithm;
-        try t.algos.put(t.gpa, key, found[0].algo);
-        return found[0].algo;
+        var p_min = try t.makeMx8(t.min_rows, n, k, out, w_sf, x_sf);
+        defer p_min.deinit(api);
+        const algo = try t.selectBestAlgo(s, &p, &p_min, .mx8, n, k, out, w_ptr, x_ptr, w_sf, x_sf, lay.x_q - lay.w_sf, lay.total - lay.x_sf, 0x7F, lay.total);
+        try t.algos.put(t.gpa, key, algo);
+        return algo;
     }
 
     fn makeMx8(t: *Thor, m: u64, n: u64, k: u64, out: qmmf.Out, w_sf: u64, x_sf: u64) !Plan {
@@ -804,10 +948,10 @@ pub const Thor = struct {
         }, s, &a);
     }
 
-    fn plan(t: *Thor, m: usize, n: usize, k: usize, ldx: usize, out: qmmf.Out) !*const Plan {
+    fn plan(t: *Thor, s: Stream, m: usize, n: usize, k: usize, ldx: usize, out: qmmf.Out) !*const Plan {
         const key: Key = .{ .m = m, .n = n, .k = k, .ld = ldx, .out = @intFromEnum(out) };
         if (t.plans.getPtr(key)) |p| return p;
-        const algo = try t.algoFor(n, k, ldx, out);
+        const algo = try t.algoFor(s, n, k, ldx, out);
         var p = try t.make(m, n, k, ldx, out);
         errdefer p.deinit(t.lt.api);
         var checked: lt_.Heuristic = undefined;
@@ -822,24 +966,21 @@ pub const Thor = struct {
         return t.plans.getPtr(key).?;
     }
 
-    /// The heuristic's first algorithm for (canonical_rows, n, k, ldx, out), kept for every row count.
-    fn algoFor(t: *Thor, n: usize, k: usize, ldx: usize, out: qmmf.Out) !lt_.Algo {
+    /// Top-16 autotuned (TF_THOR_LANE_AUTOTUNE=1, M=16384) or first heuristic (M=8192) for (n, k, ldx, out), cached once.
+    fn algoFor(t: *Thor, s: Stream, n: usize, k: usize, ldx: usize, out: qmmf.Out) !lt_.Algo {
         const key: Key = .{ .m = 0, .n = n, .k = k, .ld = ldx, .out = @intFromEnum(out) };
         if (t.algos.get(key)) |a| return a;
         const api = t.lt.api;
-        var p = try t.make(canonical_rows, n, k, ldx, out);
+        const probe_m: u64 = if (t.autotune_on) autotune_rows else canonical_rows;
+        var p = try t.make(probe_m, n, k, ldx, out);
         defer p.deinit(api);
-        var pref: lt_.Preference = null;
-        try t.lt.check(api.cublasLtMatmulPreferenceCreate(&pref), "cublasLtMatmulPreferenceCreate");
-        defer _ = api.cublasLtMatmulPreferenceDestroy(pref);
-        const limit: u64 = workspace_bytes;
-        try t.lt.check(api.cublasLtMatmulPreferenceSetAttribute(pref, lt_.pref_max_workspace_bytes, &limit, @sizeOf(u64)), "set workspace");
-        var found: [1]lt_.Heuristic = undefined;
-        var count: c_int = 0;
-        try t.lt.check(api.cublasLtMatmulAlgoGetHeuristic(t.handle, p.desc, p.a, p.b, p.c, p.c, pref, 1, &found, &count), "cublasLtMatmulAlgoGetHeuristic");
-        if (count < 1 or found[0].state != 0) return error.NoAlgorithm;
-        try t.algos.put(t.gpa, key, found[0].algo);
-        return found[0].algo;
+        var p_min = try t.make(t.min_rows, n, k, ldx, out);
+        defer p_min.deinit(api);
+        const w_bytes = up256(n * k * 2);
+        const x_bytes = up256(@as(usize, @intCast(probe_m)) * ldx * 2);
+        const algo = try t.selectBestAlgo(s, &p, &p_min, .bf16, n, k, out, t.scratch.ptr, t.scratch.ptr + w_bytes, 0, 0, 0, 0, 0, w_bytes + x_bytes);
+        try t.algos.put(t.gpa, key, algo);
+        return algo;
     }
 
     /// Column-major view of the row-major product: D^T [n, m] = W [n, k] (stored k x n, transposed) . X^T [k, m].
@@ -900,11 +1041,22 @@ test "TF_THOR_LANE: 1 on, 0 off, unset the default; and the row floor keeps deco
     try std.testing.expectEqual(@as(usize, 4096 << 20), cacheBytesFrom(null, null));
     try std.testing.expectEqual(@as(usize, 0), cacheBytesFrom("0", null));
     try std.testing.expectEqual(@as(usize, 512 << 20), cacheBytesFrom("1", "512"));
-    // 16K prefill dense shapes fit scratch_bytes with cached weights for both MXFP8 and NVFP4.
+    // 16K and 32K prefill dense shapes fit scratch_bytes (288 MiB) with cached weights for MXFP8 and NVFP4 up to K=8192.
     try std.testing.expect(Mx8Layout.actOnly(16384, 4096).total <= scratch_bytes);
     try std.testing.expect(Mx8Layout.actOnly(16384, 2048).total <= scratch_bytes);
+    try std.testing.expect(Mx8Layout.actOnly(32768, 2048).total <= scratch_bytes);
+    try std.testing.expect(Mx8Layout.actOnly(32768, 4096).total <= scratch_bytes);
+    try std.testing.expect(Mx8Layout.actOnly(32768, 8192).total <= scratch_bytes);
     try std.testing.expect(Nvfp4Layout.actOnly(16384, 4096).total <= scratch_bytes);
     try std.testing.expect(Nvfp4Layout.actOnly(16384, 2048).total <= scratch_bytes);
+    try std.testing.expect(Nvfp4Layout.actOnly(32768, 4096).total <= scratch_bytes);
+    try std.testing.expect(Nvfp4Layout.actOnly(32768, 8192).total <= scratch_bytes);
+    // Autotune probe buffers at M=16384 fit scratch_bytes for all 35B dense shapes.
+    try std.testing.expect(Mx8Layout.of(autotune_rows, 12352, 2048).total <= scratch_bytes);
+    try std.testing.expect(Mx8Layout.of(autotune_rows, 2048, 4096).total <= scratch_bytes);
+    try std.testing.expect(Mx8Layout.of(autotune_rows, 260, 8192).total <= scratch_bytes);
+    try std.testing.expect(Nvfp4Layout.of(autotune_rows, 12352, 2048).total <= scratch_bytes);
+    try std.testing.expect(Nvfp4Layout.of(autotune_rows, 2048, 4096).total <= scratch_bytes);
     // Sibling activation cache matches shared_gate -> shared_up, refuses same-y / different-n reuse.
     const ac: ActCache = .{ .valid = true, .x = 0x1000, .y = 0x2000, .w_codes = 0x3000, .ldx = 2048, .m = 16384, .n = 512, .k = 2048, .x_q = 0x4000, .x_sf = 0x5000, .kind = .mx8 };
     try std.testing.expect(ac.matches(0x1000, 0x2800, 0x3800, 2048, 16384, 512, 2048, 0x4000, 0x5000, .mx8));

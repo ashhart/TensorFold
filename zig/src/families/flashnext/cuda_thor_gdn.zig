@@ -15,6 +15,12 @@ pub const env = "TF_THOR_GDN";
 pub const cuts_env = "TF_THOR_GDN_CUTS";
 pub const two_head_env = "TF_THOR_GDN_2H";
 pub const fast_u_env = "TF_THOR_GDN_FAST_U";
+pub const strip_env = "TF_THOR_GDN_STRIP";
+pub const strip_chunks_env = "TF_THOR_GDN_STRIP_CHUNKS";
+pub const pingpong_env = "TF_THOR_GDN_PINGPONG";
+pub const s_fp16_env = "TF_THOR_GDN_S_FP16";
+pub const tf32_1term_env = "TF_THOR_GDN_TF32_1TERM";
+pub const skip_xs_env = "TF_THOR_GDN_SKIP_XS";
 pub const capability = 110;
 /// Four chain warps (a thread a state row) and eight prep warps.
 pub const threads = 384;
@@ -22,6 +28,17 @@ pub const threads = 384;
 pub const smem: u32 = 222320;
 /// Two-value-head-per-CTA (16 CTAs = 1 wave on 20 SMs) shared bytes: smem + 768 B for head 1's lam/cum/bet.
 pub const smem_2h: u32 = smem + 3 * 64 * 4;
+/// 2-stage L2-hot macro-strip constants (NV = 32, NK = 16):
+/// Stage 1 = 54.5 KiB (4 CTAs/SM = 80 CTAs/wave @ 228 KiB carveout), Stage 2 = 112.125 KiB (2 CTAs/SM = 1 wave, K=64).
+/// Serial single-buffer default = 5 chunks/strip (80 CTAs = 1.000 exact wave, 12.5 MiB << 32 MiB Thor L2; 0 tail!).
+pub const strip_max_chunks: usize = 10;
+pub const strip_default_chunks: usize = 5;
+pub const strip_nv: usize = 32;
+pub const strip_slot_bytes: usize = 81920;
+pub const strip_prep_threads: u32 = 256;
+pub const strip_prep_smem: u32 = 55808;
+pub const strip_scan_threads: u32 = 128;
+pub const strip_scan_smem: u32 = 114816;
 
 /// On unless TF_THOR_GDN=0 (the kill switch: fn_gdn_fused).
 pub fn wanted(v: ?[]const u8) bool {
@@ -43,10 +60,82 @@ pub fn fastUWanted(v: ?[]const u8) bool {
     return if (v) |s| std.mem.eql(u8, s, "1") else false;
 }
 
+/// 2-stage L2-hot macro-strip WY + pure tcgen05 scan for nv == 32 unless TF_THOR_GDN_STRIP=0.
+pub fn stripWanted(v: ?[]const u8) bool {
+    return if (v) |s| !std.mem.eql(u8, s, "0") else true;
+}
+
+/// Opt-in single-FP16 S path for Stage 2 scan (TF_THOR_GDN_S_FP16=1, default off; preserves exact S_hi + S_lo).
+pub fn sFp16Wanted(v: ?[]const u8) bool {
+    return if (v) |s| std.mem.eql(u8, s, "1") else false;
+}
+
+/// Opt-in 1-term TF32 warp MMA in Stage 1 T = (I + A)^-1 (TF_THOR_GDN_TF32_1TERM=1, default off: 2-term exact).
+pub fn tf32OneTermWanted(v: ?[]const u8) bool {
+    return if (v) |s| std.mem.eql(u8, s, "1") else false;
+}
+
+/// Opt-in 2-stream ping-pong overlap (TF_THOR_GDN_PINGPONG=1, default off: single 12.5 MiB buffer wins in 32 MiB L2).
+pub fn pingpongWanted(v: ?[]const u8) bool {
+    return if (v) |s| std.mem.eql(u8, s, "1") else false;
+}
+
+/// Chunks per L2-hot macro-strip (default 5 = 320 tokens -> 80 CTAs = 1 exact wave, 12.5 MiB, clamped to [1, strip_max_chunks]).
+pub fn stripChunks(v: ?[]const u8) usize {
+    const s = v orelse return strip_default_chunks;
+    const parsed = std.fmt.parseInt(usize, s, 10) catch return strip_default_chunks;
+    return std.math.clamp(parsed, 1, strip_max_chunks);
+}
+
+/// Skip dead s.gxs reduction/write when TF_THOR_GDN_SKIP_XS=1, or automatically when native dense out_proj is active.
+pub fn skipXsWanted(v: ?[]const u8, dense_mxfp8: ?[]const u8, exl3_native: ?[]const u8) bool {
+    if (v) |s| return !std.mem.eql(u8, s, "0");
+    if (dense_mxfp8) |s| if (std.mem.eql(u8, s, "1")) return true;
+    if (exl3_native) |s| if (std.mem.eql(u8, s, "1")) return true;
+    return false;
+}
+
+/// 256-byte aligned bytes for one slot of an L2-hot macro-strip (B1+VT+TB+KT+PM slots + g63 table, NV=32).
+pub fn stripPingSlotBytes(chunks: usize) usize {
+    return chunks * strip_nv * strip_slot_bytes + std.mem.alignForward(usize, chunks * strip_nv * 4, 256);
+}
+
+/// Total device bytes for the L2-hot strip scratch (1 slot serial default, 2 slots when pingpong=true).
+pub fn stripScratchBytes(chunks: usize, pingpong: bool) usize {
+    return (if (pingpong) @as(usize, 2) else 1) * stripPingSlotBytes(chunks);
+}
+
 /// tf_thor_gdn_qk's bytes for `rows` rows: q and k bf16 of every key head ([q | k][nk][rows][dk]); fits the scratch's
 /// fp32 q rows (rows x nk x dk x 4 bytes).
 pub fn qkBytes(rows: usize) usize {
     return 2 * gdn.nk * rows * gdn.dk * 2;
+}
+
+fn envSlice(name: [*:0]const u8) ?[]const u8 {
+    return if (std.c.getenv(name)) |v| std.mem.span(v) else null;
+}
+
+fn launchStripPrep(sp: cuda.Function, stream: cuda.Stream, in: fused.In, r: c_int, c0: usize, sc: usize, buf_ptr: u64, g63_ptr: u64) !void {
+    var p: cuda.Args = .{};
+    for ([_]u64{ in.proj, in.conv, in.cw, in.a_log, in.dt }) |v| p.add(v);
+    p.add(r);
+    p.add(@as(c_int, @intCast(c0)));
+    p.add(@as(c_int, @intCast(sc)));
+    p.add(buf_ptr);
+    p.add(g63_ptr);
+    try cuda.launch.launch(sp, .{ .grid = .{ .x = @intCast(sc), .y = gdn.nk }, .block = .{ .x = strip_prep_threads }, .shared = strip_prep_smem }, stream, &p);
+}
+
+fn launchStripScan(sc_fn: cuda.Function, stream: cuda.Stream, in: fused.In, st_in: u64, r: c_int, c0: usize, sc: usize, out: u64, eff_xs: u64, buf_ptr: u64, g63_ptr: u64) !void {
+    var a: cuda.Args = .{};
+    for ([_]u64{ in.proj, st_in, in.state_out }) |v| a.add(v);
+    a.add(r);
+    a.add(@as(c_int, @intCast(c0)));
+    a.add(@as(c_int, @intCast(sc)));
+    a.add(in.norm);
+    a.add(eps);
+    for ([_]u64{ out, eff_xs, buf_ptr, g63_ptr }) |v| a.add(v);
+    try cuda.launch.launch(sc_fn, .{ .grid = .{ .x = gdn.nv }, .block = .{ .x = strip_scan_threads }, .shared = strip_scan_smem }, stream, &a);
 }
 
 pub const ThorGdn = struct {
@@ -56,18 +145,28 @@ pub const ThorGdn = struct {
     cuts_on: bool = true,
     grid_x: u32 = gdn.nv,
     shared_bytes: u32 = smem,
+    strip_prep: ?cuda.Function = null,
+    strip_scan: ?cuda.Function = null,
+    strip_buf: ?cuda.DeviceBuffer = null,
+    prep_stream: ?cuda.Stream = null,
+    ev_start: ?cuda.Event = null,
+    ev_prep: [2]?cuda.Event = .{ null, null },
+    ev_scan: [2]?cuda.Event = .{ null, null },
+    strip_chunks: usize = strip_default_chunks,
+    skip_xs: bool = false,
 
     /// The kernel on compute capability 11.0 unless TF_THOR_GDN=0; null otherwise.
     pub fn load(d: *const cuda.Driver) !?ThorGdn {
-        if (!wanted(if (std.c.getenv(env)) |v| std.mem.span(v) else null)) return null;
+        if (!wanted(envSlice(env))) return null;
         if (!cuda.kernels.available or cuda.kernels.thor_gdn.len == 0) return null;
         if ((try d.capability(0)) != capability) return null;
         if (gdn.nk != 16 or (gdn.nv != 48 and gdn.nv != 32)) return null;
         const sfx: [:0]const u8 = if (gdn.nv == 32) "_v32" else "";
         var mod = try cuda.Module.load(d, cuda.kernels.thor_gdn);
         errdefer mod.unload();
-        const use_2h = gdn.nv == 32 and twoHeadWanted(if (std.c.getenv(two_head_env)) |v| std.mem.span(v) else null);
-        const fast_u = use_2h and fastUWanted(if (std.c.getenv(fast_u_env)) |v| std.mem.span(v) else null);
+        const use_2h = gdn.nv == 32 and twoHeadWanted(envSlice(two_head_env));
+        const fast_u_flag = fastUWanted(envSlice(fast_u_env));
+        const fast_u = use_2h and fast_u_flag;
         var f: cuda.Function = undefined;
         var grid_x: u32 = gdn.nv;
         var shared_bytes: u32 = smem;
@@ -86,7 +185,57 @@ pub const ThorGdn = struct {
             f = try mod.function("tf_thor_gdn" ++ sfx);
             try f.allowDynamicShared(smem);
         }
-        const cuts_on = cutsWanted(if (std.c.getenv(cuts_env)) |v| std.mem.span(v) else null);
+        var strip_prep: ?cuda.Function = null;
+        var strip_scan: ?cuda.Function = null;
+        var strip_buf: ?cuda.DeviceBuffer = null;
+        var prep_stream: ?cuda.Stream = null;
+        var ev_start: ?cuda.Event = null;
+        var ev_prep: [2]?cuda.Event = .{ null, null };
+        var ev_scan: [2]?cuda.Event = .{ null, null };
+        errdefer {
+            if (prep_stream) |*s| s.deinit();
+            if (ev_start) |*e| e.deinit();
+            for (&ev_prep) |*e| if (e.*) |*ev| ev.deinit();
+            for (&ev_scan) |*e| if (e.*) |*ev| ev.deinit();
+            if (strip_buf) |*b| b.free();
+        }
+        const chunks = stripChunks(envSlice(strip_chunks_env));
+        const use_pingpong = pingpongWanted(envSlice(pingpong_env));
+        const skip_xs = skipXsWanted(envSlice(skip_xs_env), envSlice("TF_THOR_DENSE_MXFP8"), envSlice("TF_THOR_EXL3_DENSE_NATIVE"));
+        if (gdn.nv == 32 and stripWanted(envSlice(strip_env))) {
+            const s_fp16 = sFp16Wanted(envSlice(s_fp16_env));
+            const tf32_1term = tf32OneTermWanted(envSlice(tf32_1term_env));
+            const prep_fn_res = if (tf32_1term)
+                (mod.function("tf_thor_gdn_wy_prep_strip_v32_tf1") catch mod.function("tf_thor_gdn_wy_prep_strip_v32"))
+            else
+                mod.function("tf_thor_gdn_wy_prep_strip_v32");
+            const scan_sym: [:0]const u8 = if (s_fp16)
+                "tf_thor_gdn_tc_scan_strip_v32_sfp16"
+            else if (fast_u_flag)
+                "tf_thor_gdn_tc_scan_strip_v32_fastu"
+            else
+                "tf_thor_gdn_tc_scan_strip_v32";
+            if (prep_fn_res) |sp| {
+                if (mod.function(scan_sym)) |sc| {
+                    try sp.allowDynamicShared(strip_prep_smem);
+                    try sp.setAttribute(.preferred_shared_memory_carveout, 100);
+                    try sc.allowDynamicShared(strip_scan_smem);
+                    try sc.setAttribute(.preferred_shared_memory_carveout, 100);
+                    strip_buf = try cuda.DeviceBuffer.alloc(d, stripScratchBytes(chunks, use_pingpong));
+                    if (use_pingpong) {
+                        prep_stream = try cuda.Stream.init(d, true);
+                        ev_start = try cuda.Event.init(d, false);
+                        for (0..2) |i| {
+                            ev_prep[i] = try cuda.Event.init(d, false);
+                            ev_scan[i] = try cuda.Event.init(d, false);
+                        }
+                    }
+                    strip_prep = sp;
+                    strip_scan = sc;
+                } else |_| {}
+            } else |_| {}
+        }
+        const cuts_on = cutsWanted(envSlice(cuts_env));
         return .{
             .mod = mod,
             .f = f,
@@ -94,10 +243,24 @@ pub const ThorGdn = struct {
             .cuts_on = cuts_on,
             .grid_x = grid_x,
             .shared_bytes = shared_bytes,
+            .strip_prep = strip_prep,
+            .strip_scan = strip_scan,
+            .strip_buf = strip_buf,
+            .prep_stream = prep_stream,
+            .ev_start = ev_start,
+            .ev_prep = ev_prep,
+            .ev_scan = ev_scan,
+            .strip_chunks = chunks,
+            .skip_xs = skip_xs,
         };
     }
 
     pub fn unload(t: *ThorGdn) void {
+        if (t.prep_stream) |*s| s.deinit();
+        if (t.ev_start) |*e| e.deinit();
+        for (&t.ev_prep) |*e| if (e.*) |*ev| ev.deinit();
+        for (&t.ev_scan) |*e| if (e.*) |*ev| ev.deinit();
+        if (t.strip_buf) |*b| b.free();
         t.mod.unload();
     }
 
@@ -105,6 +268,57 @@ pub const ThorGdn = struct {
     /// qk = qkBytes(rows) of device scratch for the pre-pass (the scratch's fp32 q rows: unused on the fused path).
     pub fn launch(t: ThorGdn, stream: cuda.Stream, in: fused.In, rows: usize, out: u64, xs: u64, qk: u64) !void {
         const r: c_int = @intCast(rows);
+        if (t.strip_prep) |sp| if (t.strip_scan) |sc| if (t.strip_buf) |sb| {
+            const nc = (rows + 63) / 64;
+            const g63_off = t.strip_chunks * strip_nv * strip_slot_bytes;
+            const eff_xs: u64 = if (t.skip_xs) 0 else xs;
+
+            if (t.prep_stream) |pstream| {
+                const ev_start = t.ev_start.?;
+                const ev_prep = [2]cuda.Event{ t.ev_prep[0].?, t.ev_prep[1].? };
+                const ev_scan = [2]cuda.Event{ t.ev_scan[0].?, t.ev_scan[1].? };
+                const n_strips = (nc + t.strip_chunks - 1) / t.strip_chunks;
+                const slot_stride = stripPingSlotBytes(t.strip_chunks);
+
+                // Opt-in 2-stream ping-pong (TF_THOR_GDN_PINGPONG=1): fork-join safe for CUDA graph capture.
+                try ev_start.record(stream);
+                try pstream.wait(ev_start);
+                try launchStripPrep(sp, pstream, in, r, 0, @min(t.strip_chunks, nc), sb.ptr, sb.ptr + g63_off);
+                try ev_prep[0].record(pstream);
+
+                var s: usize = 0;
+                while (s < n_strips) : (s += 1) {
+                    const cur = s & 1;
+                    const next = (s + 1) & 1;
+                    if (s + 1 < n_strips) {
+                        if (s >= 1) try pstream.wait(ev_scan[next]);
+                        const next_c0 = (s + 1) * t.strip_chunks;
+                        const next_sc = @min(t.strip_chunks, nc - next_c0);
+                        const next_base = sb.ptr + next * slot_stride;
+                        try launchStripPrep(sp, pstream, in, r, next_c0, next_sc, next_base, next_base + g63_off);
+                        try ev_prep[next].record(pstream);
+                    }
+                    try stream.wait(ev_prep[cur]);
+                    const cur_c0 = s * t.strip_chunks;
+                    const cur_sc = @min(t.strip_chunks, nc - cur_c0);
+                    const cur_base = sb.ptr + cur * slot_stride;
+                    const st_in: u64 = if (s == 0) in.state else in.state_out;
+                    try launchStripScan(sc, stream, in, st_in, r, cur_c0, cur_sc, out, eff_xs, cur_base, cur_base + g63_off);
+                    if (s + 2 < n_strips) try ev_scan[cur].record(stream);
+                }
+                return;
+            }
+
+            // Default serial single-buffer L2-hot strip loop (10.0 MiB << 32 MiB Thor L2, zero helper stream!).
+            var c0: usize = 0;
+            while (c0 < nc) : (c0 += t.strip_chunks) {
+                const cur_sc: usize = @min(t.strip_chunks, nc - c0);
+                try launchStripPrep(sp, stream, in, r, c0, cur_sc, sb.ptr, sb.ptr + g63_off);
+                const st_in: u64 = if (c0 == 0) in.state else in.state_out;
+                try launchStripScan(sc, stream, in, st_in, r, c0, cur_sc, out, eff_xs, sb.ptr, sb.ptr + g63_off);
+            }
+            return;
+        };
         var p: cuda.Args = .{};
         for ([_]u64{ in.proj, in.conv, in.cw }) |v| p.add(v);
         p.add(r);
@@ -197,4 +411,37 @@ test "TF_THOR_GDN_2H and smem_2h fit within Thor 227 KiB dynamic shared limit" {
     try std.testing.expect(!fastUWanted("0"));
     try std.testing.expectEqual(@as(u32, 223088), smem_2h);
     try std.testing.expect(smem_2h <= 227 * 1024);
+}
+
+test "TF_THOR_GDN_STRIP flags, L2-hot footprint, and 4/2-CTA/SM occupancy limits" {
+    try std.testing.expect(stripWanted(null));
+    try std.testing.expect(stripWanted("1"));
+    try std.testing.expect(!stripWanted("0"));
+    try std.testing.expect(!sFp16Wanted(null));
+    try std.testing.expect(sFp16Wanted("1"));
+    try std.testing.expect(!sFp16Wanted("0"));
+    try std.testing.expect(!tf32OneTermWanted(null));
+    try std.testing.expect(tf32OneTermWanted("1"));
+    try std.testing.expect(!tf32OneTermWanted("0"));
+    try std.testing.expect(!pingpongWanted(null));
+    try std.testing.expect(pingpongWanted("1"));
+    try std.testing.expect(!pingpongWanted("0"));
+    try std.testing.expectEqual(@as(usize, 5), stripChunks(null));
+    try std.testing.expectEqual(@as(usize, 8), stripChunks("8"));
+    try std.testing.expectEqual(@as(usize, 10), stripChunks("99"));
+    try std.testing.expectEqual(@as(usize, 1), stripChunks("0"));
+    try std.testing.expect(!skipXsWanted(null, null, null));
+    try std.testing.expect(skipXsWanted("1", null, null));
+    try std.testing.expect(!skipXsWanted("0", "1", "1"));
+    try std.testing.expect(skipXsWanted(null, "1", null));
+    try std.testing.expect(skipXsWanted(null, null, "1"));
+    // Thor 228 KiB carveout (+1 KiB driver reserved/CTA):
+    // Stage 1: 54.5 KiB -> 4 CTAs/SM = 80 CTAs/wave (0% tail at sc=5!); Stage 2: 112.125 KiB -> 2 CTAs/SM (1 wave!).
+    try std.testing.expectEqual(@as(u32, 55808), strip_prep_smem);
+    try std.testing.expect((strip_prep_smem + 1024) * 4 <= 228 * 1024);
+    try std.testing.expectEqual(@as(u32, 114816), strip_scan_smem);
+    try std.testing.expect((strip_scan_smem + 1024) * 2 <= 228 * 1024);
+    // Serial single-buffer default at 5 chunks = 12.5 MiB << 32 MiB Thor L2; opt-in ping-pong = 25.0 MiB < 32 MiB.
+    try std.testing.expect(stripScratchBytes(strip_default_chunks, false) < 13 * 1024 * 1024);
+    try std.testing.expect(stripScratchBytes(strip_default_chunks, true) < 26 * 1024 * 1024);
 }

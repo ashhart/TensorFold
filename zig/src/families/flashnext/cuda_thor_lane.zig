@@ -127,15 +127,37 @@ pub fn attachMtp(gpa: std.mem.Allocator, io: std.Io, t: *cuda.thor_lane.Thor, d:
 }
 
 /// AGX Thor's solo prompt rows when TF_FLASHNEXT_CHUNK_SOLO is unset: 11264 on 80B (3 passes @ 32k, keeping >= 26.1 GiB
-/// pure BF16 KV >= 25.3 GiB floor) and 16384 on 35B (2 passes @ 32k; 26.4 GiB weights leave ~79 GiB free -> full 33.7 GiB
-/// 5x262k BF16 KV).
+/// pure BF16 KV >= 25.3 GiB floor) and 16384 default on 35B (env-selectable up to 32768 via TF_THOR_CHUNK_SOLO=32768
+/// for single-pass 28.5K-32.6K prefill; Scratch.bytes(32768, exl3) = ~16.2 GiB << 66 GiB free RAM on 128 GiB Thor).
 pub const thor_chunk: usize = if (wt.dims == 2048) 16384 else 11264;
-pub fn defaultChunk(capability: u32) ?usize {
-    return if (capability == cuda.thor_lane.capability) thor_chunk else null;
+pub const thor_max_chunk: usize = if (wt.dims == 2048) 32768 else 16384;
+pub const thor_chunk_env = "TF_THOR_CHUNK_SOLO";
+
+pub fn parseThorChunk(v: ?[]const u8) usize {
+    const raw = v orelse return thor_chunk;
+    const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+    if (trimmed.len == 0) return thor_chunk;
+    const parsed = std.fmt.parseInt(usize, trimmed, 10) catch return thor_chunk;
+    if (parsed < 1 or parsed > thor_max_chunk) return thor_chunk;
+    return parsed;
 }
 
-test "Thor's pass: 11264 (80B) or 16384 (35B) rows on compute capability 11.0 only" {
+pub fn defaultChunk(capability: u32) ?usize {
+    if (capability != cuda.thor_lane.capability) return null;
+    const raw = if (std.c.getenv(thor_chunk_env)) |v| std.mem.span(v) else null;
+    return parseThorChunk(raw);
+}
+
+test "Thor's pass: 11264 (80B) or 16384 (35B) default, env-selectable up to 32768 on 35B" {
     try std.testing.expectEqual(@as(?usize, thor_chunk), defaultChunk(110));
     try std.testing.expectEqual(@as(?usize, null), defaultChunk(121));
     try std.testing.expectEqual(@as(?usize, null), defaultChunk(0));
+    try std.testing.expectEqual(thor_chunk, parseThorChunk(null));
+    try std.testing.expectEqual(thor_chunk, parseThorChunk(""));
+    try std.testing.expectEqual(thor_chunk, parseThorChunk("0"));
+    try std.testing.expectEqual(thor_chunk, parseThorChunk("65536"));
+    try std.testing.expectEqual(@as(usize, 16384), parseThorChunk("16384"));
+    if (wt.dims == 2048) {
+        try std.testing.expectEqual(@as(usize, 32768), parseThorChunk("32768"));
+    }
 }

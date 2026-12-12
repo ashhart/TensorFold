@@ -125,7 +125,7 @@ pub fn Pass(comptime Tri: type) type {
         /// qmm.cu's arithmetic over m rows into out (bf16) or part (fp32 K slices); returns the slices (1 when folded).
         pub fn lane(self: *Self, x: u64, xs: u64, w: Q4, out: u64, part: u64, m: usize, sk: usize) !usize {
             if (try zs.lane(self.k, self.stream, self.s, self.zero_slices, x, w, part, m, sk)) |one| return one;
-            return tiles.matmul(self.k, self.stream, x, xs, w, out, part, self.s.native_part, m, sk);
+            return tiles.matmul(self.k, self.stream, x, xs, w, out, part, self.s.native_part, tiles.Exl3Scratch.from(self.s), m, sk);
         }
         pub fn sumSlices(self: *Self, part: u64, out: u64, bf16: bool, n: usize, sk: usize) !void {
             return ops.sumSlices(self.k, self.stream, part, out, bf16, n, sk);
@@ -149,6 +149,13 @@ pub fn Pass(comptime Tri: type) type {
             try d.check(d.api.cuMemcpyDtoDAsync_v2(dst, src, n, self.stream.handle), "cuMemcpyDtoDAsync");
         }
 
+        fn ownGlue(self: *const Self, comptime entry: []const u8) ?*const @import("cuda_glue.zig").Glue {
+            if (comptime !(@hasField(Tri, "own") and @hasField(Tri, "set"))) return null;
+            if (self.tri.set == null) return self.tri.own;
+            const g = self.tri.own orelse return null;
+            return if (g.mixed & @import("cuda_glue.zig").entryBit(entry) != 0) g else null;
+        }
+
         /// A queued copy from pinned host bytes (the scratch's staging), which must stay unchanged until it lands.
         pub fn upload(self: *Self, dst: u64, bytes: []const u8) !void {
             try self.s.upload(dst, bytes);
@@ -170,6 +177,7 @@ pub fn Pass(comptime Tri: type) type {
             }
             self.pending = null;
             if (self.pending_f32) {
+                if (try thor_pass.writebackMoeSum(self, r0, n, h, pss, inj, s.moe_f32 + r0 * dims * 4, s.wts + r0 * s.slots * 4)) return;
                 // the fp32 branch rounded once, as MODE 2 rounds its sum (a slice of one)
                 self.pending_f32 = false;
                 try self.tri.hcWriteback(h, h, pss, s.moe_f32 + r0 * dims * 4, "*fp32", inj, dummy, "*bf16", dummy, "*bf16", rs, n, dims, streams, 4, 1, 1, 1);
@@ -223,6 +231,27 @@ pub fn Pass(comptime Tri: type) type {
             _ = try self.lane(s.ple_emb, s.ple_xs, lw.key, s.ple_keys, s.dummy, n, 1);
             const vsk = try self.lane(s.ple_emb, s.ple_xs, lw.val, s.dummy, s.ple_part, n, 4);
             try self.sumSlices(s.ple_part, s.ple_vals, true, n * dims, vsk);
+            if (self.lanes.len == 0 and self.hooks.tail == null and self.hooks.prompt and dims % 128 == 0 and streams == 4) {
+                if (self.ownGlue("_ple_gate")) |g| {
+                    if (self.ownGlue("_ple_conv") != null and g.hasPleVec()) {
+                        var cuts_arr: [2]usize = .{ 0, 0 };
+                        var ci: usize = 0;
+                        for (self.hooks.marks) |mk| {
+                            if (mk.base != 0 and mk.at > self.pos0 and mk.at <= self.pos0 + n) {
+                                if (ci < 2) {
+                                    cuts_arr[ci] = mk.at - self.pos0;
+                                    ci += 1;
+                                }
+                            }
+                        }
+                        try g.pleGateVec(self.stream, s.ple_keys, s.ple_vals, s.h, lw.nk.ptr, lw.nq.ptr, s.ple_gated, s.ple_pss, eps, n, dims, streams);
+                        try g.pleConvVec(self.stream, s.ple_vals, s.ple_gated, s.ple_pss, lw.nc.ptr, self.seq.tail.ptr, lw.ple_cw.ptr, s.h, s.h, s.ple_nrow, n, dims, cuts_arr[0], cuts_arr[1]);
+                        try marks.tails(self);
+                        try self.shiftWindow(self.seq.tail.ptr, s.ple_nrow, wide, n, ple_tail_n, wide);
+                        return;
+                    }
+                }
+            }
             try self.tri.pleGate(s.ple_keys, s.ple_vals, s.h, lw.nk.ptr, lw.nq.ptr, s.ple_gated, s.ple_pss, eps, n, dims, streams);
             if (self.lanes.len == 0) {
                 try self.tri.pleConv(s.ple_gated, s.ple_pss, lw.nc.ptr, self.seq.tail.ptr, lw.ple_cw.ptr, s.h, s.h, s.ple_nrow, eps, n, dims, streams, 4, 3);
@@ -343,6 +372,8 @@ pub fn Pass(comptime Tri: type) type {
             try self.copyCols(pa, pn, keep.pq, qw2, qw2, n);
             try self.copyCols(pa + qw2 * 2, pn, keep.pk, kw, kw, n);
             try self.copyCols(pa + (qw2 + kw) * 2, pn, keep.pv, kw, kw, n);
+            const gated = if (keep.gated != 0) keep.gated else s.gated;
+            var gate_done = false;
             if (self.lanes_attn) {
                 try batch_lanes.attn(self, lw, ai, pa);
             } else if (self.lanes.len > 0) {
@@ -360,9 +391,14 @@ pub fn Pass(comptime Tri: type) type {
                     try self.attnRows(lw, ai, pa + row0 * pn * 2, l.rows, .{ .pos = s.pos + i * 16, .q = s.q + row0 * h.q * head_dim * 2, .iq = s.iq + row0 * index_heads * index_dim * 2, .ao = s.ao + row0 * h.q * head_dim * 2 });
                     row0 += l.rows;
                 }
-            } else try self.attnRows(lw, ai, pa, n, .{ .pos = s.pos, .q = s.q, .iq = s.iq, .ao = s.ao });
-            const gated = if (keep.gated != 0) keep.gated else s.gated;
-            try self.tri.attnGate(s.ao, pa, gated, s.gxs_attn, n, pn, h.q, head_dim);
+            } else {
+                const can_fuse_gate = self.seq.kv_nvfp4 and h.eql(.full) and
+                    (lw.out.native != null or lw.out.exl3 != null) and
+                    self.ownGlue("_attn_gate") != null and
+                    self.k.thor_attn != null and self.k.thor_attn.?.useFusedGate();
+                gate_done = try self.attnRowsGate(lw, ai, pa, n, .{ .pos = s.pos, .q = s.q, .iq = s.iq, .ao = s.ao }, if (can_fuse_gate) gated else 0);
+            }
+            if (!gate_done) try self.tri.attnGate(s.ao, pa, gated, s.gxs_attn, n, pn, h.q, head_dim);
             self.out_slices = try split_lane.out(self, gated, s.gxs_attn, lw);
         }
 
@@ -375,21 +411,81 @@ pub fn Pass(comptime Tri: type) type {
         }
         /// `n` rows of attention and all of its proposal outputs; the default full path.
         pub fn attnRows(self: *Self, lw: *const Layer, ai: usize, pa: u64, n: usize, at: RowsAt) !void {
-            try self.attnRowsCache(lw, ai, pa, n, at);
+            _ = try self.attnRowsGate(lw, ai, pa, n, at, 0);
+        }
+
+        fn attnRowsGate(self: *Self, lw: *const Layer, ai: usize, pa: u64, n: usize, at: RowsAt, gated_out: u64) !bool {
             const s = self.s;
             const h = lw.heads;
             const qr = h.q * head_dim * 2; // a row's queries, and its attention output
+            const pn = h.projN();
             const kc = self.seq.kc[ai].ptr;
             const vc = self.seq.vc[ai].ptr;
+            const ikc = self.seq.ikc[ai].ptr;
             const pooled = self.seq.pooled[ai].ptr;
             const pg = self.seq.pg;
             const nb = scoreStride(self.seq.cap);
+            const thor_attn_mod = @import("cuda_thor_attn.zig");
+            const thor_sel_mod = @import("cuda_thor_select.zig");
+
             // prompt rows: selections for up to fused_rows rows, then one fused launch (chunks merged in the program)
             const fused = n > att_rows and self.tri.fusedAttentionOwned();
-            const group: usize = if (fused) parts.fused_rows else att_rows;
+            const use_compact = fused and self.seq.kv_nvfp4 and h.eql(.full) and
+                self.k.thor_attn != null and self.k.thor_attn.?.useCompactSelect() and
+                self.k.thor_select != null and n >= thor_sel_mod.min_rows;
+            const group: usize = if (!fused) att_rows else if (use_compact) self.k.thor_attn.?.fusedRows() else parts.fused_rows;
+
+            // Chunk-shared RoPE LUT + direct HK-major KV / FP8 Q emission for NVFP4 text prompt passes.
+            var prep_done = false;
+            if (self.seq.kv_nvfp4 and self.seq.media == null and self.lanes.len == 0 and h.eql(.full)) {
+                if (self.k.thor_attn) |ta| {
+                    if (ta.canUseRopeLut(n)) {
+                        const tail_rem = n % group;
+                        const all_tc = fused and (tail_rem == 0 or tail_rem >= thor_attn_mod.tc_min_rows) and
+                            thor_attn_mod.keyLimit(self.pos0 + n, self.seq.cap) <= ta.bf16_kv_max_keys;
+                        if (try ta.prepKv4Lut(
+                            self.stream,
+                            pa,
+                            at.pos,
+                            self.pos0,
+                            lw.q_scale.ptr,
+                            lw.k_scale.ptr,
+                            lw.i_scale.ptr,
+                            s.inv,
+                            at.q,
+                            kc,
+                            vc,
+                            at.iq,
+                            ikc,
+                            eps,
+                            n,
+                            h,
+                            self.seq.cap,
+                            pg,
+                            fused,
+                            fused,
+                            all_tc,
+                        )) {
+                            try self.tri.qsaPool(ikc, pooled, at.pos, lw.ik_scale.ptr, s.inv, eps, n, pg);
+                            prep_done = true;
+                        }
+                    }
+                }
+            }
+            if (!prep_done) try self.attnRowsCache(lw, ai, pa, n, at);
+
+            const want_gate = gated_out != 0 and fused;
             var g0: usize = 0;
             while (g0 < n) : (g0 += group) {
                 const gm = @min(group, n - g0);
+                const g_compact = use_compact and gm >= thor_attn_mod.tc_min_rows;
+                const cbufs = if (g_compact) self.k.thor_attn.?.compactIdsBufs().? else null;
+                const base_ids = if (cbufs) |cb| cb.ids else s.qids;
+                const base_nk = if (cbufs) |cb| cb.nk else s.qnk;
+                const base_spr = if (cbufs) |cb| cb.spr else s.qspr;
+                const sel_stride: usize = if (cbufs) |cb| cb.idw else idw;
+                const sel_idw_arg: c_int = if (cbufs) |cb| -@as(c_int, @intCast(cb.idw)) else cint(idw);
+
                 var r0 = g0;
                 while (r0 < g0 + gm) : (r0 += att_rows) {
                     const m = @min(att_rows, g0 + gm - r0);
@@ -405,11 +501,11 @@ pub fn Pass(comptime Tri: type) type {
                     var a: cuda.Args = .{};
                     a.add(self.seq.scores);
                     a.add(pos);
-                    a.add(s.qids + sel * idw * 4);
-                    a.add(s.qnk + sel * 4);
-                    a.add(s.qspr + sel * 4);
+                    a.add(base_ids + sel * sel_stride * 4);
+                    a.add(base_nk + sel * 4);
+                    a.add(base_spr + sel * 4);
                     a.add(cint(nb));
-                    a.add(cint(idw));
+                    a.add(sel_idw_arg);
                     a.add(cint(top));
                     a.add(cint(ratio));
                     try thor_pass.select(self, &a, n, m, @min(nb, ends / ratio));
@@ -419,8 +515,36 @@ pub fn Pass(comptime Tri: type) type {
                         try self.tri.attnMerge(s.po, s.pm, s.pl, pos, at.ao + r0 * qr, s.qnk, s.qspr, m, h, true);
                     }
                 }
-                if (fused) try thor_pass.attnFused(self, ai, at.q + g0 * qr, kc, vc, at.pos + (g0 / att_rows) * 16, at.ao + g0 * qr, g0, gm, h, pg);
+                if (fused) {
+                    const q0 = at.q + g0 * qr;
+                    const p0 = at.pos + (g0 / att_rows) * 16;
+                    const o0 = at.ao + g0 * qr;
+                    if (self.seq.kv_nvfp4 and h.eql(.full) and self.k.thor_attn != null) {
+                        const ta = self.k.thor_attn.?;
+                        if (self.k.attn_prof) |pf| try pf.begin(self.stream);
+                        const keys = self.pos0 + g0 + gm;
+                        const layer_lim = self.pos0 + n;
+                        const g_gate_p: u64 = if (want_gate) pa + g0 * pn * 2 else 0;
+                        const g_gated: u64 = if (want_gate) gated_out + g0 * qr else 0;
+                        const res = try ta.runKv4Opt(self.stream, q0, kc, vc, p0, o0, g_gated, base_ids, base_nk, base_spr, gm, h.kv, keys, self.seq.cap, pg, sel_idw_arg, g_gate_p, pn, g0, layer_lim);
+                        var path: []const u8 = "thor_kv4";
+                        if (res == .not_handled) {
+                            try self.k.kv_nvfp4.?.attnFused(self.stream, q0, kc, vc, p0, o0, base_ids, base_nk, base_spr, gm, h, pg);
+                            path = "kv4_fused";
+                        }
+                        if (self.k.attn_prof) |pf| try pf.end(self.stream, ai, self.pos0 + g0, gm, path);
+                        if (want_gate and res != .done_fused_gate) {
+                            try self.tri.attnGate(o0, pa + g0 * pn * 2, g_gated, s.gxs_attn + g0 * (h.q * head_dim / 32) * 4, gm, pn, h.q, head_dim);
+                        }
+                    } else {
+                        try thor_pass.attnFused(self, ai, q0, kc, vc, p0, o0, g0, gm, h, pg);
+                        if (want_gate) {
+                            try self.tri.attnGate(o0, pa + g0 * pn * 2, gated_out + g0 * qr, s.gxs_attn + g0 * (h.q * head_dim / 32) * 4, gm, pn, h.q, head_dim);
+                        }
+                    }
+                }
             }
+            return want_gate;
         }
         pub fn moeBlock(self: *Self, lw: *const Layer) !void {
             return self.moeBlockKeep(lw, .{});
@@ -432,8 +556,17 @@ pub fn Pass(comptime Tri: type) type {
             self.shared_direct = false;
             self.y16 = false;
             try self.copy(keep.moe_x, s.mixed, n * dims * 2);
-            try self.tri.routerMany(s.mixed, lw.router.ptr, s.router_l, dims, n);
-            try self.tri.topkMany(s.router_l, s.picks, s.wts, n, s.slots);
+            if (self.ownGlue("_router")) |g| {
+                if (self.ownGlue("_topk_rows") != null) {
+                    try g.routerTopkMany(self.stream, s.mixed, lw.router.ptr, s.router_l, s.picks, s.wts, dims, n, s.slots);
+                } else {
+                    try self.tri.routerMany(s.mixed, lw.router.ptr, s.router_l, dims, n);
+                    try self.tri.topkMany(s.router_l, s.picks, s.wts, n, s.slots);
+                }
+            } else {
+                try self.tri.routerMany(s.mixed, lw.router.ptr, s.router_l, dims, n);
+                try self.tri.topkMany(s.router_l, s.picks, s.wts, n, s.slots);
+            }
             try self.copy(keep.moe_ids, s.picks, pairs * 4);
             try self.copy(keep.moe_wts, s.wts, pairs * 4);
             const e = experts_n + 1;
@@ -599,7 +732,7 @@ pub fn Pass(comptime Tri: type) type {
                     try self.readoutKeep(lw.attn_hc, 0, n, keep.attn_hc);
                 }
                 try @import("cuda_batch_taps.zig").capture(self, layer, n);
-                self.zero_slices = zs.usable(self.s.part_zero, keep.mix_branch, self.m.collective != null, lw.out.native != null) and !zs.usesRht4Slices(lw.out.native, n, s.cap);
+                self.zero_slices = zs.usable(self.s.part_zero, keep.mix_branch, self.m.collective != null, lw.out.native != null or lw.out.exl3 != null) and !zs.usesRht4Slices(lw.out.native, n, s.cap);
                 if (lw.linear) {
                     try self.gdnBlock(lw, layer, wt.linearIndex(layer), keep);
                 } else {

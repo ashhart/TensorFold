@@ -118,7 +118,70 @@ fn geometry(text: std.json.ObjectMap) ?[]const u8 {
     return semantics(text);
 }
 
-pub const Mode = enum { affine, modelopt, tfq3 };
+pub const Mode = enum { affine, modelopt, tfq3, exl3 };
+
+fn isExl3Method(q: std.json.ObjectMap) bool {
+    const m = q.get("quant_method") orelse return false;
+    return holds(m, .{ .word = "exl3" });
+}
+
+fn exl3CodebookOk(book: []const u8) bool {
+    return std.mem.eql(u8, book, "mul1") or std.mem.eql(u8, book, "mcg") or std.mem.eql(u8, book, "inst3");
+}
+
+pub fn exl3Mismatch(text: std.json.ObjectMap, quant: std.json.ObjectMap) ?[]const u8 {
+    if (!isExl3Method(quant)) return "quantization_config.quant_method";
+    if (given(quant, "codebook")) |v| {
+        if (v != .string or !exl3CodebookOk(v.string)) return "quantization_config.codebook";
+    }
+    return geometry(text);
+}
+
+const SiblingExl3 = struct {
+    is_exl3: bool = false,
+    bad_codebook: bool = false,
+};
+
+/// Scan top-level `quant_method` and `codebook` from sibling `quantization_config.json` without DOM-allocating huge `tensor_storage` maps.
+fn readSiblingExl3(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) ?SiblingExl3 {
+    const path = std.fs.path.join(gpa, &.{ dir, "quantization_config.json" }) catch return null;
+    defer gpa.free(path);
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 27)) catch return null;
+    defer gpa.free(bytes);
+    var scanner = std.json.Scanner.initCompleteInput(gpa, bytes);
+    defer scanner.deinit();
+    if ((scanner.next() catch return null) != .object_begin) return null;
+    var res: SiblingExl3 = .{};
+    while (true) {
+        const tok = scanner.nextAlloc(gpa, .alloc_if_needed) catch return null;
+        switch (tok) {
+            .object_end => break,
+            .string, .allocated_string => |key| {
+                defer if (tok == .allocated_string) gpa.free(key);
+                if (std.mem.eql(u8, key, "quant_method")) {
+                    const val = scanner.nextAlloc(gpa, .alloc_if_needed) catch return null;
+                    defer if (val == .allocated_string) gpa.free(val.allocated_string);
+                    switch (val) {
+                        .string, .allocated_string => |s| res.is_exl3 = std.mem.eql(u8, s, "exl3"),
+                        else => {},
+                    }
+                } else if (std.mem.eql(u8, key, "codebook")) {
+                    const val = scanner.nextAlloc(gpa, .alloc_if_needed) catch return null;
+                    defer if (val == .allocated_string) gpa.free(val.allocated_string);
+                    switch (val) {
+                        .string, .allocated_string => |s| res.bad_codebook = !exl3CodebookOk(s),
+                        .null => {},
+                        else => res.bad_codebook = true,
+                    }
+                } else {
+                    scanner.skipValue() catch return null;
+                }
+            },
+            else => return null,
+        }
+    }
+    return if (res.is_exl3) res else null;
+}
 
 fn tfq3Mismatch(text: std.json.ObjectMap, quant: ?std.json.ObjectMap) ?[]const u8 {
     if (quant) |q| {
@@ -233,12 +296,24 @@ pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Checked {
     const root = parsed.value.object;
     const text = textOf(root);
     const quant = if (root.get("quantization")) |v| (if (v == .object) v.object else null) else null;
+    const qc_inline = object(root, "quantization_config") orelse object(text, "quantization_config");
     const is_tfq3 = @import("cuda_tfq3.zig").isTfq3(gpa, io, dir);
-    const selected: Mode = if (is_tfq3) .tfq3 else if (quant != null) .affine else .modelopt;
+    const sibling_exl3: ?SiblingExl3 = if (!is_tfq3 and quant == null and qc_inline == null) readSiblingExl3(gpa, io, dir) else null;
+    const selected: Mode = if (is_tfq3)
+        .tfq3
+    else if (qc_inline != null and isExl3Method(qc_inline.?))
+        .exl3
+    else if (quant != null)
+        .affine
+    else if (sibling_exl3 != null)
+        .exl3
+    else
+        .modelopt;
     var field = switch (selected) {
         .tfq3 => tfq3Mismatch(text, quant),
         .affine => mismatch(text, quant),
-        .modelopt => if (object(root, "quantization_config")) |q| modeloptMismatch(text, q) else "quantization",
+        .exl3 => if (qc_inline) |q| exl3Mismatch(text, q) else if (sibling_exl3.?.bad_codebook) "quantization_config.codebook" else geometry(text),
+        .modelopt => if (qc_inline) |q| modeloptMismatch(text, q) else "quantization",
     };
     if (field == null) if (given(root, "tie_word_embeddings")) |v| if (!holds(v, .{ .flag = false })) {
         field = "tie_word_embeddings";
@@ -580,6 +655,37 @@ fn addMxfp8(a: std.mem.Allocator, entries: *std.json.ObjectMap, layer: usize, pr
     try p.put(a, "group_size", .{ .integer = 32 });
     const name = try std.fmt.allocPrint(a, "model.language_model.layers.{d}.{s}.{s}", .{ layer, prefix, part });
     try entries.put(a, name, .{ .object = p });
+}
+
+test "EXL3 v2 config passes inline or via sibling quantization_config.json and refuses unknown codebooks" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var text: std.json.ObjectMap = .empty;
+    var rope_params: std.json.ObjectMap = .empty;
+    var mtp: std.json.ObjectMap = .empty;
+    var kinds: std.json.Array = .init(a);
+    var ple: std.json.Array = .init(a);
+    try served(a, &text, &rope_params, &mtp, &kinds, &ple);
+    var quant: std.json.ObjectMap = .empty;
+    try quant.put(a, "quant_method", .{ .string = "exl3" });
+    try quant.put(a, "codebook", .{ .string = "mul1" });
+    try std.testing.expect(exl3Mismatch(text, quant) == null);
+    try quant.put(a, "codebook", .{ .string = "bogus" });
+    try std.testing.expectEqualStrings("quantization_config.codebook", exl3Mismatch(text, quant).?);
+
+    // Sibling quantization_config.json when config.json omits quantization_config
+    const tio = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root: std.json.ObjectMap = .empty;
+    try root.put(a, "text_config", .{ .object = text });
+    const cfg_str = try std.json.Stringify.valueAlloc(a, std.json.Value{ .object = root }, .{});
+    try tmp.dir.writeFile(tio, .{ .sub_path = "config.json", .data = cfg_str });
+    try tmp.dir.writeFile(tio, .{ .sub_path = "quantization_config.json", .data = "{\"quant_method\":\"exl3\",\"codebook\":\"mul1\",\"tensor_storage\":{\"k\":{\"bits\":4}}}" });
+    const dir_path = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const checked = try read(a, tio, dir_path);
+    try std.testing.expectEqual(Mode.exl3, checked.mode);
 }
 
 test {

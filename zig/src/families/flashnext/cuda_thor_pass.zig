@@ -28,15 +28,32 @@ pub fn hcActive(pass: anytype, n: usize) bool {
     return pass.k.thor_hc != null and n >= thor_hc.min_rows and pass.s.slots == wt.slots;
 }
 
+/// Pending MoE fused-sum output writeback via thor_hc (handles any n >= 1, including n = 1 at head() and PLE layers).
+pub fn writebackMoeSum(pass: anytype, r0: usize, n: usize, h: u64, pss: u64, inj: u64, moe_f32: u64, wts: u64) !bool {
+    const th = pass.k.thor_hc orelse return false;
+    if (!thor_hc.is_d8 or !isPrompt(pass) or n == 0 or pass.s.slots != wt.slots or th.wb_moe_sum == null) return false;
+    const sh_bf16 = th.takeSharedBf16();
+    const shared: u64 = if (pass.shared_direct) pass.s.shared_out + r0 * dims * (if (sh_bf16) @as(usize, 2) else 4) else 0;
+    pass.pending_f32 = false;
+    pass.shared_direct = false;
+    pass.y16 = false;
+    try th.writebackMoeSum(pass.stream, h, pss, inj, moe_f32, wts, shared, n, sh_bf16 and shared != 0);
+    return true;
+}
+
 /// Pending MoE output writeback via thor_hc when active; returns true if handled.
 pub fn writebackMoe(pass: anytype, r0: usize, n: usize, h: u64, pss: u64, inj: u64, y: u64, wts: u64) !bool {
+    if (pass.pending_f32) {
+        return writebackMoeSum(pass, r0, n, h, pss, inj, pass.s.moe_f32 + r0 * dims * 4, wts);
+    }
     const th = pass.k.thor_hc orelse return false;
     if (!isPrompt(pass) or n < thor_hc.min_rows or pass.s.slots != wt.slots) return false;
-    const shared: u64 = if (pass.shared_direct) pass.s.shared_out + r0 * dims * 4 else 0;
+    const sh_bf16 = th.takeSharedBf16();
+    const shared: u64 = if (pass.shared_direct) pass.s.shared_out + r0 * dims * (if (sh_bf16) @as(usize, 2) else 4) else 0;
     const y16 = pass.y16;
     pass.shared_direct = false;
     pass.y16 = false;
-    try th.writebackMoe(pass.stream, h, pss, inj, y, wts, shared, n, y16);
+    try th.writebackMoe(pass.stream, h, pss, inj, y, wts, shared, n, y16, sh_bf16 and shared != 0);
     return true;
 }
 
@@ -45,7 +62,8 @@ pub fn writebackSlices(pass: anytype, stride: usize, n: usize, count: usize, zer
     const th = pass.k.thor_hc orelse return false;
     if (!isPrompt(pass) or n < thor_hc.min_rows or pass.s.slots != wt.slots) return false;
     const s = pass.s;
-    try th.writebackSlices(pass.stream, s.h, s.pss, s.part, s.inj, stride, n, count, zero);
+    const br_bf16 = th.takePartBf16();
+    try th.writebackSlices(pass.stream, s.h, s.pss, s.part, s.inj, stride, n, count, zero, br_bf16);
     return true;
 }
 
@@ -66,14 +84,72 @@ pub fn settleY16(pass: anytype, r0: usize, n: usize) !void {
 pub fn settleShared(pass: anytype, r0: usize, n: usize) !void {
     if (!pass.shared_direct) return;
     pass.shared_direct = false;
+    if (pass.k.thor_hc) |th| {
+        if (th.takeSharedBf16()) {
+            return th.scatterSh16(pass.stream, pass.s.shared_out + r0 * dims * 2, pass.s.y + r0 * pass.s.slots * dims * 4, n);
+        }
+    }
     const glue = pass.tri.own orelse return error.NativeGlueRequired;
     try glue.sharedScatter(pass.stream, pass.s.shared_out + r0 * dims * 4, pass.s.y + r0 * pass.s.slots * dims * 4, n, dims, pass.s.slots);
 }
 
-/// L2-hot fused (writeback -> HC down -> HC upmix) strip height via TF_THOR_HC_WB_STRIP (0: off; e.g. 1280 = 20 MiB H).
+/// Whether 1-rank prompt out-projection writes s.part directly as lossless BF16 for thor_hc writeback.
+pub fn wantsPartBf16(pass: anytype, lw: anytype, n: usize) bool {
+    if (!thor_hc.is_d8 or !isPrompt(pass)) return false;
+    const T = switch (@typeInfo(@TypeOf(pass))) {
+        .pointer => |p| p.child,
+        else => @TypeOf(pass),
+    };
+    if (!@hasField(T, "zero_slices") or !pass.zero_slices) return false;
+    if (!@hasField(@TypeOf(pass.k.*), "thor_hc")) return false;
+    const th = pass.k.thor_hc orelse return false;
+    if (!th.bf16_br or n < thor_hc.min_rows or pass.s.slots != wt.slots) return false;
+    if (lw.dense_cut != null) return false;
+    return lw.out.exl3 != null or lw.out.native != null;
+}
+
+pub fn setPartBf16(pass: anytype, v: bool) void {
+    if (!@hasField(@TypeOf(pass.k.*), "thor_hc")) return;
+    if (pass.k.thor_hc) |th| th.setPartBf16(v);
+}
+
+/// Whether 1-rank prompt shared expert down writes s.shared_out directly as BF16 for thor_hc writeback.
+pub fn wantsSharedBf16(pass: anytype, st: cuda.Stream, world: usize, n: usize) bool {
+    if (!thor_hc.is_d8 or !wantsSharedDirect(pass, st, world, n)) return false;
+    const T = switch (@typeInfo(@TypeOf(pass))) {
+        .pointer => |p| p.child,
+        else => @TypeOf(pass),
+    };
+    if (!@hasField(T, "hooks") or !@hasField(@TypeOf(pass.k.*), "thor_hc")) return false;
+    const th = pass.k.thor_hc orelse return false;
+    if (!th.bf16_br) return false;
+    if (pass.hooks.keep != null or pass.hooks.moe_add != null) return false;
+    if (@hasField(T, "m") and @hasField(@TypeOf(pass.m), "pocket") and pass.m.pocket != null) return false;
+    return true;
+}
+
+/// Copy row `r` of `s.shared_out` to row 0 at BF16 or FP32 stride (preserving `sh_bf16` for subsequent `settleShared`).
+pub fn copyLastShared(pass: anytype, r: usize) !void {
+    const sh_bf16 = if (@hasField(@TypeOf(pass.k.*), "thor_hc"))
+        if (pass.k.thor_hc) |th| th.isSharedBf16() else false
+    else
+        false;
+    const stride: usize = if (sh_bf16) dims * 2 else dims * 4;
+    try pass.copy(pass.s.shared_out, pass.s.shared_out + r * stride, stride);
+}
+
+pub fn setSharedBf16(pass: anytype, v: bool) void {
+    if (!@hasField(@TypeOf(pass.k.*), "thor_hc")) return;
+    if (pass.k.thor_hc) |th| th.setSharedBf16(v);
+}
+
+/// Default L2-hot 3-kernel strip height (wb -> down_mx8 -> upmix_d8): 1280 rows = 20.0 MiB H_strip (< 32 MiB Thor L2; 20 CTAs = 1 exact wave on Thor's 20 SMs).
+/// Override via TF_THOR_HC_WB_STRIP=0 (off) or 768/1024/1280 (rounded down to 128-row tiles).
+pub const default_wb_strip_rows: usize = 1280;
+
 pub fn wbStripRows() usize {
-    const raw = std.c.getenv("TF_THOR_HC_WB_STRIP") orelse return 0;
-    const v = std.fmt.parseInt(usize, std.mem.span(raw), 10) catch return 0;
+    const raw = std.c.getenv("TF_THOR_HC_WB_STRIP") orelse return default_wb_strip_rows;
+    const v = std.fmt.parseInt(usize, std.mem.span(raw), 10) catch return default_wb_strip_rows;
     if (v == 0) return 0;
     return @max(@as(usize, 256), v & ~@as(usize, 127));
 }
@@ -91,19 +167,98 @@ fn hcCanRun(pass: anytype, hc_w: wt.HcW, n: usize, keep: parts.HcKeep) ?struct {
     return .{ .th = th, .down = down, .up = up };
 }
 
-/// L2-hot stripped (wb_moe -> attn_hc.down -> attn_hc.upmix) keeping each H_strip (<=20 MiB) hot in Thor's 32 MiB L2.
+/// L2-hot 3-kernel strip pipeline (wb_{mode0,moe_sum,moe16} -> attn_hc.down_mx8 -> attn_hc.upmix_d8) keeping H_strip (<=20 MiB) hot in L2.
 pub fn wbAndReadoutMoe(pass: anytype, hc_w: wt.HcW, n: usize, keep: parts.HcKeep) !bool {
-    if (pass.pending == null or pass.pending_f32) return false;
-    const strip = wbStripRows();
-    if (strip == 0 or n <= strip) return false;
     const ok = hcCanRun(pass, hc_w, n, keep) orelse return false;
     const s = pass.s;
     const pss_row_bytes: usize = @import("cuda_batch.zig").pss_n * 4;
+    const inj_out = if (hc_w.has_inj == 1) s.inj else s.dummy;
+    if (pass.pending == null) {
+        if (ok.th.canStripFuse(ok.down)) {
+            pass.shared_direct = false;
+            pass.y16 = false;
+            ok.th.setSharedBf16(false);
+            try ok.th.runStripFused(pass.stream, .mode0, s.h, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed, s.xsm, n, s.hc_up);
+            return true;
+        }
+        if (ok.th.wb_mode0 == null) return false;
+        pass.shared_direct = false;
+        pass.y16 = false;
+        ok.th.setSharedBf16(false);
+        const strip = wbStripRows();
+        const step = if (strip > 0) strip else n;
+        const prep = try ok.th.prepare(pass.stream, ok.down, ok.up, hc_w.n_down, s.hc_up);
+        var pinned = false;
+        var r0: usize = 0;
+        while (r0 < n) {
+            const m = @min(step, n - r0);
+            const h_s = s.h + r0 * wide * 2;
+            const pss_s = s.pss + r0 * pss_row_bytes;
+            const inj_out_s = if (hc_w.has_inj == 1) s.inj + r0 * streams * 2 else s.dummy;
+            if (ok.th.l2_pin and m * wide * 2 <= 20 << 20) {
+                ok.th.setL2Window(pass.stream, h_s, m * wide * 2);
+                pinned = true;
+            }
+            try ok.th.writebackMode0(pass.stream, h_s, pss_s, m);
+            try ok.th.runPrepared(pass.stream, prep, h_s, pss_s, hc_w.scale.ptr, hc_w.n_down, inj_out_s, s.mixed + r0 * dims * 2, s.xsm + r0 * (dims / 32) * 4, m);
+            r0 += m;
+        }
+        if (pinned) ok.th.setL2Window(pass.stream, 0, 0);
+        return true;
+    }
+    if (pass.pending_f32) {
+        if (ok.th.wb_moe_sum == null) return false;
+        const sh_direct = pass.shared_direct;
+        const sh_bf16 = ok.th.takeSharedBf16();
+        pass.pending = null;
+        pass.pending_f32 = false;
+        pass.shared_direct = false;
+        pass.y16 = false;
+        const strip = wbStripRows();
+        const step = if (strip > 0) strip else n;
+        const prep = try ok.th.prepare(pass.stream, ok.down, ok.up, hc_w.n_down, s.hc_up);
+        var pinned = false;
+        var r0: usize = 0;
+        while (r0 < n) {
+            const m = @min(step, n - r0);
+            const h_s = s.h + r0 * wide * 2;
+            const pss_s = s.pss + r0 * pss_row_bytes;
+            const inj_s = s.inj + r0 * streams * 2;
+            const moe_s = s.moe_f32 + r0 * dims * 4;
+            const wts_s = s.wts + r0 * s.slots * 4;
+            const sh_s: u64 = if (sh_direct) s.shared_out + r0 * dims * (if (sh_bf16) @as(usize, 2) else 4) else 0;
+            const inj_out_s = if (hc_w.has_inj == 1) inj_s else s.dummy;
+            if (ok.th.l2_pin and m * wide * 2 <= 20 << 20) {
+                ok.th.setL2Window(pass.stream, h_s, m * wide * 2);
+                pinned = true;
+            }
+            try ok.th.writebackMoeSum(pass.stream, h_s, pss_s, inj_s, moe_s, wts_s, sh_s, m, sh_bf16 and sh_direct);
+            try ok.th.runPrepared(pass.stream, prep, h_s, pss_s, hc_w.scale.ptr, hc_w.n_down, inj_out_s, s.mixed + r0 * dims * 2, s.xsm + r0 * (dims / 32) * 4, m);
+            r0 += m;
+        }
+        if (pinned) ok.th.setL2Window(pass.stream, 0, 0);
+        return true;
+    }
+    if (pass.y16 and ok.th.canStripFuse(ok.down)) {
+        const sh_direct = pass.shared_direct;
+        const sh_bf16 = ok.th.takeSharedBf16();
+        pass.pending = null;
+        pass.shared_direct = false;
+        pass.y16 = false;
+        const sh_ptr: u64 = if (sh_direct) s.shared_out else 0;
+        try ok.th.runStripFused(pass.stream, .{ .moe16 = .{ .inj_in = s.inj, .y = s.y, .wts = s.wts, .sh = sh_ptr, .sh_bf16 = sh_bf16 and sh_direct } }, s.h, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed, s.xsm, n, s.hc_up);
+        return true;
+    }
+    const strip = wbStripRows();
+    if (strip == 0) return false;
     const y16 = pass.y16;
     const sh_direct = pass.shared_direct;
+    const sh_bf16 = ok.th.takeSharedBf16();
     pass.pending = null;
     pass.shared_direct = false;
     pass.y16 = false;
+    const prep = try ok.th.prepare(pass.stream, ok.down, ok.up, hc_w.n_down, s.hc_up);
+    var pinned = false;
     var r0: usize = 0;
     while (r0 < n) {
         const m = @min(strip, n - r0);
@@ -112,34 +267,53 @@ pub fn wbAndReadoutMoe(pass: anytype, hc_w: wt.HcW, n: usize, keep: parts.HcKeep
         const inj_s = s.inj + r0 * streams * 2;
         const y_s = s.y + r0 * s.slots * dims * 4;
         const wts_s = s.wts + r0 * s.slots * 4;
-        const sh_s: u64 = if (sh_direct) s.shared_out + r0 * dims * 4 else 0;
-        const inj_out = if (hc_w.has_inj == 1) inj_s else s.dummy;
-        try ok.th.writebackMoe(pass.stream, h_s, pss_s, inj_s, y_s, wts_s, sh_s, m, y16);
-        try ok.th.run(pass.stream, h_s, pss_s, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed + r0 * dims * 2, s.xsm + r0 * (dims / 32) * 4, m, s.hc_up);
+        const sh_s: u64 = if (sh_direct) s.shared_out + r0 * dims * (if (sh_bf16) @as(usize, 2) else 4) else 0;
+        const inj_out_s = if (hc_w.has_inj == 1) inj_s else s.dummy;
+        if (ok.th.l2_pin and m * wide * 2 <= 20 << 20) {
+            ok.th.setL2Window(pass.stream, h_s, m * wide * 2);
+            pinned = true;
+        }
+        try ok.th.writebackMoe(pass.stream, h_s, pss_s, inj_s, y_s, wts_s, sh_s, m, y16, sh_bf16 and sh_direct);
+        try ok.th.runPrepared(pass.stream, prep, h_s, pss_s, hc_w.scale.ptr, hc_w.n_down, inj_out_s, s.mixed + r0 * dims * 2, s.xsm + r0 * (dims / 32) * 4, m);
         r0 += m;
     }
+    if (pinned) ok.th.setL2Window(pass.stream, 0, 0);
     return true;
 }
 
-/// L2-hot stripped (wb_slices -> mlp_hc.down -> mlp_hc.upmix) keeping each H_strip (<=20 MiB) hot in Thor's 32 MiB L2.
+/// L2-hot 3-kernel strip pipeline (wb_slices -> mlp_hc.down_mx8 -> mlp_hc.upmix_d8) keeping H_strip (<=20 MiB) hot in L2.
 pub fn wbAndReadoutSlices(pass: anytype, hc_w: wt.HcW, stride: usize, n: usize, count: usize, zero: bool, keep: parts.HcKeep) !bool {
-    const strip = wbStripRows();
-    if (strip == 0 or n <= strip) return false;
     const ok = hcCanRun(pass, hc_w, n, keep) orelse return false;
     const s = pass.s;
+    if (ok.th.canStripFuse(ok.down)) {
+        const br_bf16 = ok.th.takePartBf16();
+        const inj_out = if (hc_w.has_inj == 1) s.inj else s.dummy;
+        try ok.th.runStripFused(pass.stream, .{ .slices = .{ .br = s.part, .inj_in = s.inj, .rs = stride, .world = count, .zero = zero, .br_bf16 = br_bf16 } }, s.h, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed, s.xsm, n, s.hc_up);
+        return true;
+    }
+    const strip = wbStripRows();
+    if (strip == 0) return false;
     const pss_row_bytes: usize = @import("cuda_batch.zig").pss_n * 4;
+    const br_bf16 = ok.th.takePartBf16();
+    const prep = try ok.th.prepare(pass.stream, ok.down, ok.up, hc_w.n_down, s.hc_up);
+    var pinned = false;
     var r0: usize = 0;
     while (r0 < n) {
         const m = @min(strip, n - r0);
         const h_s = s.h + r0 * wide * 2;
         const pss_s = s.pss + r0 * pss_row_bytes;
         const inj_s = s.inj + r0 * streams * 2;
-        const br_s = s.part + r0 * dims * 4;
+        const br_s = s.part + r0 * dims * (if (br_bf16) @as(usize, 2) else 4);
         const inj_out = if (hc_w.has_inj == 1) inj_s else s.dummy;
-        try ok.th.writebackSlices(pass.stream, h_s, pss_s, br_s, inj_s, stride, m, count, zero);
-        try ok.th.run(pass.stream, h_s, pss_s, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed + r0 * dims * 2, s.xsm + r0 * (dims / 32) * 4, m, s.hc_up);
+        if (ok.th.l2_pin and m * wide * 2 <= 20 << 20) {
+            ok.th.setL2Window(pass.stream, h_s, m * wide * 2);
+            pinned = true;
+        }
+        try ok.th.writebackSlices(pass.stream, h_s, pss_s, br_s, inj_s, stride, m, count, zero, br_bf16);
+        try ok.th.runPrepared(pass.stream, prep, h_s, pss_s, hc_w.scale.ptr, hc_w.n_down, inj_out, s.mixed + r0 * dims * 2, s.xsm + r0 * (dims / 32) * 4, m);
         r0 += m;
     }
+    if (pinned) ok.th.setL2Window(pass.stream, 0, 0);
     return true;
 }
 
@@ -154,12 +328,44 @@ pub fn readoutHc(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize, keep: parts.H
     return true;
 }
 
+/// Whether routed NVFP4 down projection writes fused weighted-sum s.moe_f32 [n, 2048] directly.
+/// Empirically verified on Thor sm_110a: tpu=1 REDG wins net for n <= 16384 (8 MiB slice fits L2), while streaming y16
+/// wins by ~2.5 ms/layer at n=32768 (16 MiB+ REDG evicts L2). Explicit TF_THOR_MOE_FUSED_SUM=1/0 overrides.
+pub fn wantsMoeFusedSum(pass: anytype, world: usize, n: usize, pt: usize, l: cuda.experts.Layer) bool {
+    if (!thor_hc.is_d8 or !isPrompt(pass)) return false;
+    const raw_env = if (std.c.getenv("TF_THOR_MOE_FUSED_SUM")) |v| std.mem.span(v) else null;
+    if (raw_env) |v| {
+        if (!thor_hc.wanted(v)) return false;
+    } else {
+        if (n > 16384) return false;
+    }
+    const T = switch (@typeInfo(@TypeOf(pass))) {
+        .pointer => |p| p.child,
+        else => @TypeOf(pass),
+    };
+    if (!@hasField(T, "hooks") or !@hasField(@TypeOf(pass.k.*), "thor_hc")) return false;
+    const th = pass.k.thor_hc orelse return false;
+    if (th.wb_moe_sum == null) return false;
+    const t = pass.k.thor orelse return false;
+    if (@hasField(@TypeOf(t), "down_w4_sum") and t.down_w4_sum == null) return false;
+    if (pass.hooks.keep != null or pass.hooks.moe_add != null) return false;
+    if (@hasField(T, "m") and @hasField(@TypeOf(pass.m), "pocket") and pass.m.pocket != null) return false;
+    return world == 1 and n >= 512 and pass.s.slots == wt.slots and pt >= 64 and cuda.thor_experts.Thor.takes(l, .down_f32);
+}
+
 /// Whether routed NVFP4 down projection writes V_Y16 bf16 slots directly for writeback (prompt passes only).
 pub fn wantsY16(pass: anytype, world: usize, n: usize, pt: usize, l: cuda.experts.Layer) bool {
     if (!isPrompt(pass)) return false;
     const t = pass.k.thor orelse return false;
     const ok_wb = if (pass.k.thor_hc) |th| th.slots == .bf16 else (dims == 2048 and pass.k.thor_moe_slots == .bf16 and pass.tri.writebackOwned());
     return ok_wb and t.y16 != null and world == 1 and n >= thor_hc.min_rows and pass.s.slots == wt.slots and (pt >= 64 or (pt == 32 and t.b36_32 != null)) and cuda.thor_experts.Thor.takes(l, .down_f32);
+}
+
+/// Whether routed EXL3 prefill down projection writes V_Y16 bf16 slots directly for writeback (prompt passes only).
+pub fn wantsY16Exl3(pass: anytype, world: usize, n: usize) bool {
+    if (!isPrompt(pass)) return false;
+    const ok_wb = if (pass.k.thor_hc) |th| th.slots == .bf16 else (dims == 2048 and pass.k.thor_moe_slots == .bf16 and pass.tri.writebackOwned());
+    return ok_wb and world == 1 and n >= thor_hc.min_rows and pass.s.slots == wt.slots;
 }
 
 /// Whether shared expert down skips scatter so writeback reads s.shared_out directly (prompt passes only).

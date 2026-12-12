@@ -14,6 +14,28 @@ const Module = module.Module;
 const Function = module.Function;
 const Stream = stream_.Stream;
 
+const c_stdio = struct {
+    const FILE = opaque {};
+    extern "c" fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*FILE;
+    extern "c" fn fclose(stream: *FILE) c_int;
+};
+
+fn loadExternalOr(d: *const Driver, comptime name: []const u8, embedded: []const u8) !Module {
+    if (platform.getenv("TF_THOR_FATBIN_DIR")) |dir| {
+        if (dir.len > 0) {
+            var path_buf: [1024]u8 = undefined;
+            if (std.fmt.bufPrintSentinel(&path_buf, "{s}/{s}.fatbin", .{ dir, name }, 0)) |path_z| {
+                if (c_stdio.fopen(path_z.ptr, "rb")) |fp| {
+                    _ = c_stdio.fclose(fp);
+                    return Module.loadExternal(d, name, null);
+                }
+            } else |_| {}
+        }
+    }
+    if (!kernels.available) return error.BuiltWithoutKernels;
+    return Module.load(d, embedded);
+}
+
 /// x's and y's element types (linear.cu DType).
 pub const DType = enum(i32) { f16 = 0, bf16 = 1, f32 = 2 };
 
@@ -76,9 +98,9 @@ pub const wide_blocks = 64;
 /// The kernel matmul launches after the rotation: a linear_wc, a mid-M kernel or the linear, by index.
 pub const Pick = union(enum) { wc: usize, mpg: usize, linear: usize };
 
-/// matmul's choice for m rows of `w` (null: no kernel for its width); a family's fixed plan keeps the linear.
-pub fn pick(w: Weight, m: usize, midm: bool, use_wc: bool, min_rows: usize) ?Pick {
-    const p = planOf(w);
+/// matmul's choice for m rows of `w` with explicit plan options (`blocks`, `min_tiles`, `max_wk`); a fixed plan keeps linear.
+pub fn pickWithOpts(w: Weight, m: usize, blocks: usize, min_tiles: usize, max_wk: u32, midm: bool, use_wc: bool, min_rows: usize) ?Pick {
+    const p = planWithOpts(w, blocks, min_tiles, max_wk);
     const idx = variantIndex(w.halves, w.codebook, p.wk) orelse return null;
     if (!midm or w.sk != 0) return .{ .linear = idx };
     if (use_wc) if (wcPick(w, m, p.sk, p.wk, min_rows)) |wi| return .{ .wc = wi };
@@ -87,19 +109,39 @@ pub fn pick(w: Weight, m: usize, midm: bool, use_wc: bool, min_rows: usize) ?Pic
     return .{ .linear = idx };
 }
 
-/// What one shape launches, from the shape alone so a row's bits never depend on the row count (linear.py plan).
-pub fn plan(k: usize, n: usize, blocks: usize, min_tiles: usize) struct { sk: u32, wk: u32 } {
+/// matmul's choice for m rows of `w` at split-K target `blocks` (null: no kernel for its width); a fixed plan keeps linear.
+pub fn pickWith(w: Weight, m: usize, blocks: usize, midm: bool, use_wc: bool, min_rows: usize) ?Pick {
+    return pickWithOpts(w, m, blocks, 8, 8, midm, use_wc, min_rows);
+}
+
+/// matmul's choice for m rows of `w` (null: no kernel for its width); a family's fixed plan keeps the linear.
+pub fn pick(w: Weight, m: usize, midm: bool, use_wc: bool, min_rows: usize) ?Pick {
+    return pickWith(w, m, 192, midm, use_wc, min_rows);
+}
+
+/// Launch split-K count and warps per CTA returned by `plan`, `planThor`, `planWith`, `planWithOpts`, `planOf`, and `Linear.planFor`.
+pub const Plan = struct { sk: u32, wk: u32 };
+
+/// What one shape launches with an explicit warp cap (`max_wk`: 2, 4 or 8) and minimum k-tiles per warp.
+pub fn planThor(k: usize, n: usize, blocks: usize, min_tiles: usize, max_wk: u32) Plan {
     const kt = k / 16;
     const nb = n / 128;
+    const cap_wk: usize = if (max_wk == 2 or max_wk == 4 or max_wk == 8) max_wk else 8;
+    const mt: usize = @max(min_tiles, 1);
     var sk: usize = 1;
-    var wk: usize = if (nb >= wide_blocks) 8 else 4;
+    var wk: usize = @min(if (nb >= wide_blocks) @as(usize, 8) else @as(usize, 4), cap_wk);
     if (nb < wide_blocks) {
         while (nb * sk < blocks and sk < 64) sk *= 2;
     }
-    while ((wk > 4 or sk > 1) and (kt % (sk * wk) != 0 or kt / (sk * wk) < min_tiles)) {
+    while ((wk > 4 or sk > 1) and (kt % (sk * wk) != 0 or kt / (sk * wk) < mt)) {
         if (wk > 4) wk = 4 else if (sk > 1) sk /= 2 else break;
     }
     return .{ .sk = @intCast(sk), .wk = @intCast(wk) };
+}
+
+/// What one shape launches, from the shape alone so a row's bits never depend on the row count (linear.py plan).
+pub fn plan(k: usize, n: usize, blocks: usize, min_tiles: usize) Plan {
+    return planThor(k, n, blocks, min_tiles, 8);
 }
 
 /// Words between k tiles and 128-column blocks of one layout: strips [N/128, K/16, 8, W] or stored [K/16, N/16, W].
@@ -109,6 +151,25 @@ pub fn strides(k: usize, n: usize, halves: usize, strips: bool) struct { k: usiz
         .{ .k = 8 * words, .nb = (k / 16) * 8 * words }
     else
         .{ .k = (n / 16) * words, .nb = 8 * words };
+}
+
+/// Repack stored `[K/16, N/16, halves*4]` u32 trellis into coalesced `[N/128, K/16, 8, halves*4]` strips
+/// matching `strides(k, n, halves, true)`.
+pub fn repackToStrips(dst: []u8, src: []const u8, k: usize, n: usize, halves: usize) void {
+    std.debug.assert(k % 16 == 0 and n % 128 == 0 and halves > 0);
+    const kt = k / 16;
+    const nb = n / 128;
+    const block_bytes = 8 * halves * 4 * 4; // 8 N-tiles * (halves * 4) u32 words * 4 bytes/word
+    const total = kt * nb * block_bytes;
+    std.debug.assert(src.len >= total and dst.len >= total);
+    for (0..nb) |b| {
+        const dst_strip = b * kt * block_bytes;
+        for (0..kt) |t| {
+            const src_off = (t * nb + b) * block_bytes;
+            const dst_off = dst_strip + t * block_bytes;
+            @memcpy(dst[dst_off..][0..block_bytes], src[src_off..][0..block_bytes]);
+        }
+    }
 }
 
 /// One layer's tensors on the device: the trellis words, the Hadamard scales, the optional bias, shape and layout.
@@ -149,11 +210,73 @@ pub const Weight = struct {
     }
 };
 
-/// A weight's launch: the family's fixed (sk, wk) when given, else plan()'s; either is the shape's alone.
-pub fn planOf(w: Weight) struct { sk: u32, wk: u32 } {
+/// A weight's launch with explicit split-K block target, minimum k-tiles/warp, and warp cap (`w.sk != 0` keeps its fixed plan).
+pub fn planWithOpts(w: Weight, blocks: usize, min_tiles: usize, max_wk: u32) Plan {
     if (w.sk != 0) return .{ .sk = w.sk, .wk = w.wk };
-    const p = plan(w.k, w.n, 192, 8);
-    return .{ .sk = p.sk, .wk = p.wk };
+    return planThor(w.k, w.n, blocks, min_tiles, max_wk);
+}
+
+/// A weight's launch for a specific split-K block target (`w.sk != 0` keeps its fixed plan).
+pub fn planWith(w: Weight, blocks: usize) Plan {
+    return planWithOpts(w, blocks, 8, 8);
+}
+
+/// A weight's launch: the family's fixed (sk, wk) when given, else plan()'s; either is the shape's alone.
+pub fn planOf(w: Weight) Plan {
+    return planWith(w, 192);
+}
+
+/// Default split-K target blocks: `TF_EXL3_BLOCKS` if valid positive integer, else 80 (`4 * 20` SMs on Thor `<= 24` SMs), else 192.
+pub fn targetBlocksFor(sm_count: c_int, env_override: ?[]const u8) usize {
+    if (env_override) |raw| {
+        const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+        if (trimmed.len > 0) {
+            if (std.fmt.parseInt(usize, trimmed, 10)) |parsed| {
+                if (parsed > 0) return parsed;
+            } else |_| {}
+        }
+    }
+    if (sm_count > 0 and sm_count <= 24) return 80;
+    return 192;
+}
+
+/// Default max warps per CTA: `TF_EXL3_MAX_WK` if valid (`2`, `4`, `8`), else 4 on `<= 24`-SM GPUs (Thor 4 CTAs/SM), else 8.
+pub fn maxWkFor(sm_count: c_int, env_override: ?[]const u8) u32 {
+    if (env_override) |raw| {
+        const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+        if (trimmed.len > 0) {
+            if (std.fmt.parseInt(u32, trimmed, 10)) |parsed| {
+                if (parsed == 2 or parsed == 4 or parsed == 8) return parsed;
+            } else |_| {}
+        }
+    }
+    if (sm_count > 0 and sm_count <= 24) return 4;
+    return 8;
+}
+
+/// Default min k-tiles per warp: `TF_EXL3_MIN_TILES` if valid (`1..16`), else 2 on `<= 24`-SM GPUs (saturates 20 SMs on small-N/K), else 8.
+pub fn minTilesFor(sm_count: c_int, env_override: ?[]const u8) usize {
+    if (env_override) |raw| {
+        const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+        if (trimmed.len > 0) {
+            if (std.fmt.parseInt(usize, trimmed, 10)) |parsed| {
+                if (parsed >= 1 and parsed <= 16) return parsed;
+            } else |_| {}
+        }
+    }
+    if (sm_count > 0 and sm_count <= 24) return 2;
+    return 8;
+}
+
+fn deviceSmCount(d: *const Driver) c_int {
+    var dev: abi.Device = 0;
+    var sm_count: c_int = 0;
+    if (d.api.cuCtxGetDevice(&dev) != abi.success or
+        d.api.cuDeviceGetAttribute(&sm_count, .multiprocessor_count, dev) != abi.success)
+    {
+        return 0;
+    }
+    return sm_count;
 }
 
 /// Whether the current context's device takes programmatic dependent launches (compute capability 9.0 or newer).
@@ -169,10 +292,17 @@ pub const Linear = struct {
     mod: Module,
     fns: [variants.len]Function,
     rot_in: Function,
+    rot_in_strided: ?Function = null,
     mpg: [mpg_variants.len]Function = undefined,
     group: [2]Function = undefined, // tf_exl3_group_8_2_{4,8}: projection groups of 4-bit mul1 layers
     rot_group: Function = undefined,
     wc: [wc_variants.len]Function = undefined,
+    /// Split-K target block count (auto-tuned to 80 on <=24-SM GPUs like Thor; override with TF_EXL3_BLOCKS).
+    target_blocks: usize = 192,
+    /// Minimum k-tiles per warp (auto-tuned to 2 on <=24-SM GPUs like Thor; override with TF_EXL3_MIN_TILES).
+    min_tiles: usize = 8,
+    /// Maximum warps per CTA (auto-tuned to 4 on <=24-SM GPUs like Thor; override with TF_EXL3_MAX_WK).
+    max_wk: u32 = 8,
     /// 17-128 rows of 4- and 6-bit mul1 layers on linear_wc (false: the mid-M kernels; the same bits either way).
     use_wc: bool = true,
     /// Programmatic dependent launch for the rotations and the decode-row linears (TF_EXL3_PDL=0: plain launches).
@@ -183,10 +313,10 @@ pub const Linear = struct {
     min_rows: usize = 17,
 
     pub fn load(d: *const Driver) !Linear {
-        if (!kernels.available) return error.BuiltWithoutKernels;
-        var l: Linear = .{ .mod = try Module.load(d, kernels.exl3_linear), .fns = undefined, .rot_in = undefined };
+        var l: Linear = .{ .mod = try loadExternalOr(d, "exl3_linear", kernels.exl3_linear), .fns = undefined, .rot_in = undefined };
         errdefer l.mod.unload();
         l.rot_in = try l.mod.function(rot_in_symbol);
+        l.rot_in_strided = l.mod.function("tf_exl3_rot_in_strided") catch null;
         inline for (0..variants.len) |i| {
             l.fns[i] = try l.mod.function(symbol(variants[i].halves, variants[i].codebook, variants[i].warps));
         }
@@ -199,6 +329,10 @@ pub const Linear = struct {
         }
         l.group = .{ try l.mod.function("tf_exl3_group_8_2_4"), try l.mod.function("tf_exl3_group_8_2_8") };
         l.rot_group = try l.mod.function("tf_exl3_rot_group");
+        const sm_count = deviceSmCount(d);
+        l.target_blocks = targetBlocksFor(sm_count, platform.getenv("TF_EXL3_BLOCKS"));
+        l.min_tiles = minTilesFor(sm_count, platform.getenv("TF_EXL3_MIN_TILES"));
+        l.max_wk = maxWkFor(sm_count, platform.getenv("TF_EXL3_MAX_WK"));
         l.pdl = dependentLaunches(d); // sm_90 and newer; the kernels' waits compile to nothing below
         if (platform.c.getenv("TF_EXL3_PDL")) |v| l.pdl = !std.mem.eql(u8, std.mem.span(v), "0");
         return l;
@@ -206,6 +340,28 @@ pub const Linear = struct {
 
     pub fn unload(l: *Linear) void {
         l.mod.unload();
+    }
+
+    /// This Linear's launch plan for `w` using `l.target_blocks`, `l.min_tiles`, `l.max_wk` (preserving fixed `w.sk`/`w.wk`).
+    pub fn planFor(l: *const Linear, w: Weight) Plan {
+        return planWithOpts(w, l.target_blocks, l.min_tiles, l.max_wk);
+    }
+
+    /// This Linear's kernel pick for `m` rows of `w` using `l.target_blocks`, `l.min_tiles`, `l.max_wk`.
+    pub fn pickFor(l: *const Linear, w: Weight, m: usize) ?Pick {
+        return pickWithOpts(w, m, l.target_blocks, l.min_tiles, l.max_wk, l.midm, l.use_wc, l.min_rows);
+    }
+
+    /// Shared bytes one call needs for `l`'s plan: WK * min(m, 8) * 128 floats of warp sums, at most 32 KB.
+    pub fn sharedBytesFor(l: *const Linear, w: Weight, m: usize) u32 {
+        const p = l.planFor(w);
+        return @intCast(p.wk * @min(m, 8) * 128 * 4);
+    }
+
+    /// Split partials one call needs (fp32 [sk, m, n]) under `l`'s plan when it splits K, else 0.
+    pub fn zBytesFor(l: *const Linear, w: Weight, m: usize) usize {
+        const p = l.planFor(w);
+        return if (p.sk > 1) @as(usize, p.sk) * m * w.n * 4 else 0;
     }
 
     /// Shared bytes one call needs: WK * min(m, 8) * 128 floats of warp sums, at most 32 KB.
@@ -229,45 +385,135 @@ pub const Linear = struct {
     pub fn matmul(l: *const Linear, s: Stream, w: Weight, x: u64, x_dtype: DType, m: usize, y: u64, y_dtype: DType, xh: u64, z: u64, counters: u64) !void {
         // Shapes the loader admits (linear.py's k % 128 and n % 128, 1..128 rows) are returned errors here too.
         if (m < 1 or m > 128) return error.Exl3Shape;
+        try l.matmulChunk(s, w, x, w.k, x_dtype, m, y, w.n, y_dtype, xh, z, counters);
+    }
+
+    /// Strided matmul supporting arbitrary m >= 1 (chunks > 128 in 128-row passes) and arbitrary x_ld / y_ld!
+    /// x [m, k] at stride x_ld elements, y [m, n] at stride y_ld elements.
+    pub fn matmulStrided(
+        l: *const Linear,
+        s: Stream,
+        w: Weight,
+        x: u64,
+        x_ld: usize,
+        x_dtype: DType,
+        m: usize,
+        y: u64,
+        y_ld: usize,
+        y_dtype: DType,
+        xh: u64,
+        z: u64,
+        counters: u64,
+    ) !void {
+        if (m < 1 or w.k % 128 != 0 or w.n % 128 != 0) return error.Exl3Shape;
+        if (x_ld < w.k or y_ld < w.n) return error.Exl3Shape;
+        if (x_ld > std.math.maxInt(i32) or y_ld > std.math.maxInt(i32)) return error.Exl3Shape;
+        const xe: u64 = if (x_dtype == .f32) 4 else 2;
+        const ye: u64 = if (y_dtype == .f32) 4 else 2;
+        var row: usize = 0;
+        while (row < m) : (row += 128) {
+            const cm = @min(m - row, 128);
+            const x_ptr = x + @as(u64, row) * @as(u64, x_ld) * xe;
+            const y_ptr = y + @as(u64, row) * @as(u64, y_ld) * ye;
+            try l.matmulChunk(s, w, x_ptr, x_ld, x_dtype, cm, y_ptr, y_ld, y_dtype, xh, z, counters);
+        }
+    }
+
+    fn matmulChunk(
+        l: *const Linear,
+        s: Stream,
+        w: Weight,
+        x: u64,
+        x_ld: usize,
+        x_dtype: DType,
+        m: usize,
+        y: u64,
+        y_ld: usize,
+        y_dtype: DType,
+        xh: u64,
+        z: u64,
+        counters: u64,
+    ) !void {
+        if (m < 1 or m > 128) return error.Exl3Shape;
         if (w.k % 128 != 0 or w.n % 128 != 0) return error.Exl3Shape;
-        const p = planOf(w);
+        const p = l.planFor(w);
         if ((w.k / 16) % (p.sk * p.wk) != 0) return error.Exl3Shape;
-        const how = pick(w, m, l.midm, l.use_wc, l.min_rows) orelse return error.UnsupportedExl3Width;
+        const allow_wc = l.use_wc and (y_ld == w.n or m == 1);
+        const how = pickWithOpts(w, m, l.target_blocks, l.min_tiles, l.max_wk, l.midm, allow_wc, l.min_rows) orelse return error.UnsupportedExl3Width;
         if (p.sk > 1 and z == 0) return error.Exl3Scratch;
 
-        var r: launch_.Args = .{};
-        r.add(x);
-        r.add(w.suh);
-        r.add(xh);
-        r.add(@as(i32, @backingInt(x_dtype)));
-        r.add(@as(i32, @intCast(m)));
-        r.add(@as(i32, @intCast(w.k)));
-        try launch_.launch(l.rot_in, .{
-            .grid = .{ .x = @intCast((w.k / 128 + 3) / 4), .y = @intCast(m), .z = 1 },
-            .block = .{ .x = 128, .y = 1, .z = 1 },
-            .shared = 0,
-            .pdl = l.pdl, // tf_exl3_rot_in waits for the previous kernel's rows itself
-        }, s, &r);
+        if (x_ld == w.k or m == 1) {
+            var r: launch_.Args = .{};
+            r.add(x);
+            r.add(w.suh);
+            r.add(xh);
+            r.add(@as(i32, @backingInt(x_dtype)));
+            r.add(@as(i32, @intCast(m)));
+            r.add(@as(i32, @intCast(w.k)));
+            try launch_.launch(l.rot_in, .{
+                .grid = .{ .x = @intCast((w.k / 128 + 3) / 4), .y = @intCast(m), .z = 1 },
+                .block = .{ .x = 128, .y = 1, .z = 1 },
+                .shared = 0,
+                .pdl = l.pdl, // tf_exl3_rot_in waits for the previous kernel's rows itself
+            }, s, &r);
+        } else {
+            const rot_s = l.rot_in_strided orelse return error.UnsupportedExl3Width;
+            var r: launch_.Args = .{};
+            const ra: RotInStridedC = .{
+                .x = x,
+                .suh = w.suh,
+                .xh = xh,
+                .x_dtype = @backingInt(x_dtype),
+                .m = @intCast(m),
+                .k = @intCast(w.k),
+                .x_ld = @intCast(x_ld),
+            };
+            r.add(ra);
+            try launch_.launch(rot_s, .{
+                .grid = .{ .x = @intCast((w.k / 128 + 3) / 4), .y = @intCast(m), .z = 1 },
+                .block = .{ .x = 128, .y = 1, .z = 1 },
+                .shared = 0,
+            }, s, &r);
+        }
 
-        var args: launch_.Args = .{};
-        args.add(xh);
-        args.add(w.trellis);
-        args.add(@as(i64, @intCast(w.stride_k)));
-        args.add(@as(i64, @intCast(w.stride_nb)));
-        args.add(w.svh);
-        args.add(w.bias);
-        args.add(y);
-        args.add(if (p.sk > 1) z else @as(u64, 0));
-        args.add(counters);
-        args.add(@as(i32, @backingInt(y_dtype)));
-        args.add(@as(i32, @intCast(w.n)));
-        args.add(@as(i32, @intCast(p.sk)));
-        args.add(@as(i32, @intCast(m)));
-        args.add(@as(i32, @intCast(w.k)));
+        const la: LinearArgsC = .{
+            .xh = xh,
+            .t = w.trellis,
+            .stride_k = @intCast(w.stride_k),
+            .stride_nb = @intCast(w.stride_nb),
+            .svh = w.svh,
+            .bias = w.bias,
+            .y = y,
+            .z = if (p.sk > 1) z else @as(u64, 0),
+            .counters = counters,
+            .y_dtype = @backingInt(y_dtype),
+            .n = @intCast(w.n),
+            .sk = @intCast(p.sk),
+            .m = @intCast(m),
+            .k = @intCast(w.k),
+        };
         switch (how) {
             .wc => |wi| {
                 const v = wc_variants[wi];
-                args.add(@as(i32, @intCast(p.wk))); // WcArgs: LinearArgs, then the plan's warps
+                var args: launch_.Args = .{};
+                const wa: WcArgsC = .{
+                    .xh = la.xh,
+                    .t = la.t,
+                    .stride_k = la.stride_k,
+                    .stride_nb = la.stride_nb,
+                    .svh = la.svh,
+                    .bias = la.bias,
+                    .y = la.y,
+                    .z = la.z,
+                    .counters = la.counters,
+                    .y_dtype = la.y_dtype,
+                    .n = la.n,
+                    .sk = la.sk,
+                    .m = la.m,
+                    .k = la.k,
+                    .wk = @intCast(p.wk),
+                };
+                args.add(wa);
                 const rg = 16 * v.mt;
                 try launch_.launch(l.wc[wi], .{
                     .grid = .{ .x = @intCast(w.n / 128 * ((m + rg - 1) / rg)), .y = if (v.fold) 1 else p.sk, .z = 1 },
@@ -276,25 +522,33 @@ pub const Linear = struct {
                 }, s, &args);
             },
             .mpg => |mi| {
+                var args: launch_.Args = .{};
+                args.add(la);
+                args.add(@as(i32, @intCast(y_ld)));
                 const rg = 16 * mpg_variants[mi].p;
                 try launch_.launch(l.mpg[mi], .{
                     .grid = .{ .x = @intCast(w.n / 128 * ((m + rg - 1) / rg)), .y = p.sk, .z = 1 },
                     .block = .{ .x = @intCast(p.wk * 32), .y = 1, .z = 1 },
-                    .shared = sharedBytes(w, m),
+                    .shared = l.sharedBytesFor(w, m),
                 }, s, &args);
             },
-            .linear => |idx| try launch_.launch(l.fns[idx], .{
-                .grid = .{ .x = @intCast(w.n / 128 * p.sk), .y = 1, .z = 1 },
-                .block = .{ .x = @intCast(p.wk * 32), .y = 1, .z = 1 },
-                .shared = sharedBytes(w, m),
-                .pdl = l.pdl, // prefetches its weights, then waits for the rotation
-            }, s, &args),
+            .linear => |idx| {
+                var args: launch_.Args = .{};
+                args.add(la);
+                args.add(@as(i32, @intCast(y_ld)));
+                try launch_.launch(l.fns[idx], .{
+                    .grid = .{ .x = @intCast(w.n / 128 * p.sk), .y = 1, .z = 1 },
+                    .block = .{ .x = @intCast(p.wk * 32), .y = 1, .z = 1 },
+                    .shared = l.sharedBytesFor(w, m),
+                    .pdl = l.pdl, // prefetches its weights, then waits for the rotation
+                }, s, &args);
+            },
         }
     }
 
     /// y_i = x through each of `ws` in one rotation and one launch (a member's own bits); scratch back to back, zeroed.
     pub fn matmulGroup(l: *const Linear, s: Stream, ws: []const Weight, x: u64, x_dtype: DType, m: usize, ys: []const u64, y_dtype: DType, xh: u64, z: u64, counters: u64) !void {
-        if (!groupable(ws, m) or ys.len != ws.len) return error.Exl3Group;
+        if (!groupableWithOpts(ws, m, l.target_blocks, l.min_tiles, l.max_wk) or ys.len != ws.len) return error.Exl3Group;
         const k = ws[0].k;
         var rot: RotGroupC = .{ .x = x, .suh = @splat(0), .xh = @splat(0), .x_dtype = @backingInt(x_dtype), .m = @intCast(m), .k = @intCast(k) };
         var g: GroupArgsC = .{ .l = undefined, .ends = @splat(0) };
@@ -302,12 +556,12 @@ pub const Linear = struct {
         var cat = counters;
         var end: i32 = 0;
         for (ws, ys, 0..) |w, y, i| {
-            const p = planOf(w);
+            const p = l.planFor(w);
             if (p.sk > 1 and z == 0) return error.Exl3Scratch;
             rot.suh[i] = w.suh;
             rot.xh[i] = xh + i * m * k * 2;
             g.l[i] = .{ .xh = rot.xh[i], .t = w.trellis, .stride_k = @intCast(w.stride_k), .stride_nb = @intCast(w.stride_nb), .svh = w.svh, .bias = w.bias, .y = y, .z = if (p.sk > 1) zat else 0, .counters = cat, .y_dtype = @backingInt(y_dtype), .n = @intCast(w.n), .sk = @intCast(p.sk), .m = @intCast(m), .k = @intCast(k) };
-            zat += zBytes(w, m);
+            zat += l.zBytesFor(w, m);
             cat += counterBytes(w);
             end += @intCast(w.n / 128 * p.sk);
             g.ends[i] = end;
@@ -318,32 +572,54 @@ pub const Linear = struct {
         try launch_.launch(l.rot_group, .{ .grid = .{ .x = @intCast((k / 128 + 3) / 4), .y = @intCast(m), .z = @intCast(ws.len) }, .block = .{ .x = 128, .y = 1, .z = 1 }, .pdl = l.pdl }, s, &ra);
         var ga: launch_.Args = .{};
         ga.add(g);
-        const wk = planOf(ws[0]).wk;
-        try launch_.launch(l.group[if (wk == 4) 0 else 1], .{ .grid = .{ .x = @intCast(end), .y = 1, .z = 1 }, .block = .{ .x = wk * 32, .y = 1, .z = 1 }, .shared = sharedBytes(ws[0], m), .pdl = l.pdl }, s, &ga);
+        const wk = l.planFor(ws[0]).wk;
+        try launch_.launch(l.group[if (wk == 4) 0 else 1], .{ .grid = .{ .x = @intCast(end), .y = 1, .z = 1 }, .block = .{ .x = wk * 32, .y = 1, .z = 1 }, .shared = l.sharedBytesFor(ws[0], m), .pdl = l.pdl }, s, &ga);
     }
 };
 
-/// Members one group launch takes: 2 or 3 4-bit mul1 layers of one K and one warp count, at 1 to 16 rows.
-pub fn groupable(ws: []const Weight, m: usize) bool {
+/// Members one group launch takes with explicit plan options: 2 or 3 4-bit mul1 layers of one K and one warp count, at 1 to 16 rows.
+pub fn groupableWithOpts(ws: []const Weight, m: usize, blocks: usize, min_tiles: usize, max_wk: u32) bool {
     if (ws.len < 2 or ws.len > 3 or m < 1 or m > 16) return false;
-    const wk = planOf(ws[0]).wk;
+    const wk = planWithOpts(ws[0], blocks, min_tiles, max_wk).wk;
     if (wk != 4 and wk != 8) return false;
     for (ws) |w| {
-        if (w.halves != 8 or w.codebook != .mul1 or w.k != ws[0].k or planOf(w).wk != wk) return false;
-        if (w.k % 128 != 0 or w.n % 128 != 0 or (w.k / 16) % (planOf(w).sk * wk) != 0) return false;
+        const p = planWithOpts(w, blocks, min_tiles, max_wk);
+        if (w.halves != 8 or w.codebook != .mul1 or w.k != ws[0].k or p.wk != wk) return false;
+        if (w.k % 128 != 0 or w.n % 128 != 0 or (w.k / 16) % (p.sk * wk) != 0) return false;
     }
     return true;
 }
 
-/// linear.cu's LinearArgs, GroupArgs and RotGroupArgs as the kernels read them.
+/// Members one group launch takes at split-K block target `blocks`: 2 or 3 4-bit mul1 layers of one K and one warp count, at 1 to 16 rows.
+pub fn groupableWith(ws: []const Weight, m: usize, blocks: usize) bool {
+    return groupableWithOpts(ws, m, blocks, 8, 8);
+}
+
+/// Members one group launch takes: 2 or 3 4-bit mul1 layers of one K and one warp count, at 1 to 16 rows.
+pub fn groupable(ws: []const Weight, m: usize) bool {
+    return groupableWith(ws, m, 192);
+}
+
+/// linear.cu's LinearArgs, WcArgs, RotInStridedArgs, GroupArgs and RotGroupArgs as the kernels read them.
 const LinearArgsC = extern struct { xh: u64, t: u64, stride_k: i64, stride_nb: i64, svh: u64, bias: u64, y: u64, z: u64, counters: u64, y_dtype: i32, n: i32, sk: i32, m: i32, k: i32 };
+const WcArgsC = extern struct { xh: u64, t: u64, stride_k: i64, stride_nb: i64, svh: u64, bias: u64, y: u64, z: u64, counters: u64, y_dtype: i32, n: i32, sk: i32, m: i32, k: i32, wk: i32 };
+const RotInStridedC = extern struct { x: u64, suh: u64, xh: u64, x_dtype: i32, m: i32, k: i32, x_ld: i32 };
 const GroupArgsC = extern struct { l: [3]LinearArgsC, ends: [3]i32 };
 const RotGroupC = extern struct { x: u64, suh: [3]u64, xh: [3]u64, x_dtype: i32, m: i32, k: i32 };
+
+comptime {
+    std.debug.assert(@sizeOf(LinearArgsC) == 96);
+    std.debug.assert(@sizeOf(WcArgsC) == 96);
+    std.debug.assert(@sizeOf(RotInStridedC) == 40);
+}
 
 /// The loaded kernels plus the scratch one stream's dense calls share; prompt rows run in 128-row blocks (forward.py).
 pub const Dense = struct {
     d: *const Driver,
     lin: Linear,
+    target_blocks: usize = 192,
+    min_tiles: usize = 8,
+    max_wk: u32 = 8,
     xh: ?memory.DeviceBuffer = null, // the rotated inputs, 128 rows of the widest layer at most
     z: ?memory.DeviceBuffer = null, // the split partials, 128 rows at most
     candidate_mod: ?Module = null,
@@ -352,7 +628,8 @@ pub const Dense = struct {
     counters: ?memory.DeviceBuffer = null, // per pass and block: zeroed on the calls' stream, reset by the kernel
 
     pub fn load(d: *const Driver) !Dense {
-        return .{ .d = d, .lin = try Linear.load(d) };
+        const lin = try Linear.load(d);
+        return .{ .d = d, .lin = lin, .target_blocks = lin.target_blocks, .min_tiles = lin.min_tiles, .max_wk = lin.max_wk };
     }
 
     pub fn unload(de: *Dense) void {
@@ -377,7 +654,8 @@ pub const Dense = struct {
 
     /// Grow every scratch buffer to what 128 rows of `w` need on `s`, so a call in a graph capture allocates nothing.
     pub fn reserve(de: *Dense, s: Stream, w: Weight) !void {
-        if (planOf(w).sk > 1) _ = try de.scratch(&de.z, Linear.zBytes(w, 128));
+        const p = planWithOpts(w, de.target_blocks, de.min_tiles, de.max_wk);
+        if (p.sk > 1) _ = try de.scratch(&de.z, @as(usize, p.sk) * 128 * w.n * 4);
         _ = try de.grownCounters(s, Linear.counterBytes(w));
         _ = try de.scratch(&de.xh, 128 * w.k * 2);
     }
@@ -392,7 +670,7 @@ pub const Dense = struct {
 
     /// `reserve` for a group `decodeGroup` launches at once: its members' scratch side by side, at 16 rows.
     pub fn reserveGroup(de: *Dense, s: Stream, ws: []const Weight) !void {
-        if (groupable(ws, 16)) _ = try de.groupScratch(s, ws, 16);
+        if (groupableWithOpts(ws, 16, de.target_blocks, de.min_tiles, de.max_wk)) _ = try de.groupScratch(s, ws, 16);
     }
 
     /// A group's scratch at `rows`: its members' split partials, counters and rotated inputs side by side.
@@ -400,7 +678,8 @@ pub const Dense = struct {
         var zb: usize = 0;
         var cb: usize = 0;
         for (ws) |w| {
-            zb += Linear.zBytes(w, 128);
+            const p = planWithOpts(w, de.target_blocks, de.min_tiles, de.max_wk);
+            if (p.sk > 1) zb += @as(usize, p.sk) * 128 * w.n * 4;
             cb += Linear.counterBytes(w);
         }
         return .{
@@ -450,7 +729,7 @@ pub const Dense = struct {
 
     /// Decode rows of a projection group in one launch where `groupable`, else member by member (the same bits).
     pub fn decodeGroup(de: *Dense, s: Stream, ws: []const Weight, x: u64, x_dtype: DType, rows: usize, ys: []const u64, y_dtype: DType) !void {
-        if (!groupable(ws, rows)) {
+        if (!groupableWithOpts(ws, rows, de.target_blocks, de.min_tiles, de.max_wk)) {
             for (ws, ys) |w, y| try de.decode(s, w, x, x_dtype, rows, y, y_dtype);
             return;
         }
@@ -459,8 +738,8 @@ pub const Dense = struct {
     }
 
     fn blocks(de: *Dense, s: Stream, w: Weight, x: u64, x_dtype: DType, rows: usize, y: u64, y_dtype: DType) !void {
-        const p = planOf(w);
-        const z: u64 = if (p.sk > 1) try de.scratch(&de.z, Linear.zBytes(w, 128)) else 0;
+        const p = planWithOpts(w, de.target_blocks, de.min_tiles, de.max_wk);
+        const z: u64 = if (p.sk > 1) try de.scratch(&de.z, @as(usize, p.sk) * 128 * w.n * 4) else 0;
         const counters = try de.grownCounters(s, Linear.counterBytes(w));
         const xe: u64 = if (x_dtype == .f32) 4 else 2;
         const ye: u64 = if (y_dtype == .f32) 4 else 2;
@@ -575,6 +854,220 @@ test "candidate selection refuses layouts it cannot represent" {
     w.bias = 0;
     w.stride_k = 0;
     try std.testing.expectError(error.CandidateFormat, Dense.candidateWeight(w));
+}
+
+test "targetBlocksFor and planFor retune 20-SM Thor to 80 blocks and honor TF_EXL3_BLOCKS" {
+    try std.testing.expectEqual(@as(usize, 80), targetBlocksFor(20, null));
+    try std.testing.expectEqual(@as(usize, 80), targetBlocksFor(24, null));
+    try std.testing.expectEqual(@as(usize, 192), targetBlocksFor(25, null));
+    try std.testing.expectEqual(@as(usize, 192), targetBlocksFor(128, null));
+    try std.testing.expectEqual(@as(usize, 192), targetBlocksFor(0, null));
+    try std.testing.expectEqual(@as(usize, 120), targetBlocksFor(20, "120"));
+    try std.testing.expectEqual(@as(usize, 64), targetBlocksFor(128, " 64 "));
+    try std.testing.expectEqual(@as(usize, 80), targetBlocksFor(20, "0"));
+    try std.testing.expectEqual(@as(usize, 80), targetBlocksFor(20, "bad"));
+
+    const st = strides(2048, 6144, 8, true);
+    const w: Weight = .{ .trellis = 1, .suh = 2, .svh = 3, .k = 2048, .n = 6144, .halves = 8, .codebook = .mul1, .stride_k = st.k, .stride_nb = st.nb };
+    var thor_lin: Linear = .{ .mod = undefined, .fns = undefined, .rot_in = undefined, .target_blocks = 80 };
+    var big_lin: Linear = .{ .mod = undefined, .fns = undefined, .rot_in = undefined, .target_blocks = 192 };
+    // nb = 48: 192 blocks -> sk=4 (192 CTAs); 80 blocks -> sk=2 (96 CTAs, half split-K overhead)
+    try std.testing.expectEqual(@as(u32, 4), big_lin.planFor(w).sk);
+    try std.testing.expectEqual(@as(u32, 2), thor_lin.planFor(w).sk);
+    // Fixed weight plans bypass target_blocks
+    var fixed = w;
+    fixed.sk = 1;
+    fixed.wk = 8;
+    try std.testing.expectEqual(@as(u32, 1), thor_lin.planFor(fixed).sk);
+    try std.testing.expectEqual(@as(u32, 8), thor_lin.planFor(fixed).wk);
+}
+
+test "repackToStrips transposes stored [K/16, N/16, halves*4] into coalesced [N/128, K/16, 8, halves*4] strips" {
+    const gpa = std.testing.allocator;
+    for ([_]struct { k: usize, n: usize, halves: usize }{
+        .{ .k = 128, .n = 256, .halves = 5 },
+        .{ .k = 256, .n = 384, .halves = 6 },
+        .{ .k = 256, .n = 512, .halves = 8 },
+        .{ .k = 128, .n = 512, .halves = 12 },
+    }) |c| {
+        const tw = c.halves * 4;
+        const kt = c.k / 16;
+        const nb = c.n / 128;
+        const total_words = kt * nb * 8 * tw;
+        const src = try gpa.alloc(u32, total_words);
+        defer gpa.free(src);
+        const dst = try gpa.alloc(u32, total_words);
+        defer gpa.free(dst);
+        for (src, 0..) |*w, i| w.* = @as(u32, @intCast(i * 2654435761 & 0xffffffff));
+
+        repackToStrips(std.mem.sliceAsBytes(dst), std.mem.sliceAsBytes(src), c.k, c.n, c.halves);
+
+        const st_stored = strides(c.k, c.n, c.halves, false);
+        const st_strips = strides(c.k, c.n, c.halves, true);
+        for (0..nb) |b| {
+            for (0..kt) |t| {
+                for (0..8) |j| {
+                    for (0..tw) |word| {
+                        const s_idx = t * st_stored.k + b * st_stored.nb + j * tw + word;
+                        const d_idx = b * st_strips.nb + t * st_strips.k + j * tw + word;
+                        try std.testing.expectEqual(src[s_idx], dst[d_idx]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "matmulStrided chunks >128 rows and routes strided x_ld/y_ld cleanly" {
+    const Trace = struct {
+        var calls: usize = 0;
+        var fns: [16]usize = undefined;
+        var rot_x: [8]u64 = undefined;
+        var rot_ld: [8]i32 = undefined;
+        var rot_m: [8]i32 = undefined;
+        var rot_n: usize = 0;
+        var lin_y: [8]u64 = undefined;
+        var lin_yld: [8]i32 = undefined;
+        var lin_m: [8]i32 = undefined;
+        var lin_sk: [8]i32 = undefined;
+        var lin_n: usize = 0;
+
+        fn reset() void {
+            calls = 0;
+            rot_n = 0;
+            lin_n = 0;
+        }
+        fn launchFn(f: abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, args: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            const id = @intFromPtr(f);
+            fns[calls] = id;
+            calls += 1;
+            if (id == 1) {
+                rot_x[rot_n] = @as(*const u64, @ptrCast(@alignCast(args.?[0].?))).*;
+                rot_m[rot_n] = @as(*const i32, @ptrCast(@alignCast(args.?[4].?))).*;
+                rot_ld[rot_n] = @as(*const i32, @ptrCast(@alignCast(args.?[5].?))).*;
+                rot_n += 1;
+            } else if (id == 2) {
+                const ra = @as(*const RotInStridedC, @ptrCast(@alignCast(args.?[0].?))).*;
+                rot_x[rot_n] = ra.x;
+                rot_m[rot_n] = ra.m;
+                rot_ld[rot_n] = ra.x_ld;
+                rot_n += 1;
+            } else if (id == 3 or id == 4) {
+                const la = @as(*const LinearArgsC, @ptrCast(@alignCast(args.?[0].?))).*;
+                const yld = @as(*const i32, @ptrCast(@alignCast(args.?[1].?))).*;
+                lin_y[lin_n] = la.y;
+                lin_yld[lin_n] = yld;
+                lin_m[lin_n] = la.m;
+                lin_sk[lin_n] = la.sk;
+                lin_n += 1;
+            }
+            return 0;
+        }
+    };
+
+    var d: Driver = undefined;
+    d.api.cuLaunchKernel = Trace.launchFn;
+    var l: Linear = .{ .mod = undefined, .fns = undefined, .rot_in = .{ .d = &d, .handle = @ptrFromInt(1) }, .rot_in_strided = .{ .d = &d, .handle = @ptrFromInt(2) }, .target_blocks = 80, .pdl = false };
+    for (&l.fns) |*f| f.* = .{ .d = &d, .handle = @ptrFromInt(3) };
+    for (&l.mpg) |*f| f.* = .{ .d = &d, .handle = @ptrFromInt(4) };
+    for (&l.wc) |*f| f.* = .{ .d = &d, .handle = @ptrFromInt(5) };
+
+    const st = strides(2048, 256, 8, true);
+    const w: Weight = .{ .trellis = 0x100, .suh = 0x200, .svh = 0x300, .k = 2048, .n = 256, .halves = 8, .codebook = .mul1, .stride_k = st.k, .stride_nb = st.nb };
+    const s: Stream = .{ .d = &d, .handle = null };
+
+    // Refuses invalid strides / zero rows
+    try std.testing.expectError(error.Exl3Shape, l.matmulStrided(s, w, 0x1000, 2048, .bf16, 0, 0x2000, 256, .bf16, 0x3000, 0x4000, 0x5000));
+    try std.testing.expectError(error.Exl3Shape, l.matmulStrided(s, w, 0x1000, 1024, .bf16, 4, 0x2000, 256, .bf16, 0x3000, 0x4000, 0x5000));
+    try std.testing.expectError(error.Exl3Shape, l.matmulStrided(s, w, 0x1000, 2048, .bf16, 4, 0x2000, 128, .bf16, 0x3000, 0x4000, 0x5000));
+
+    // m = 200 chunks into 128 + 72 with x_ld = 3072 (bf16 = 2B), y_ld = 768 (f32 = 4B), skipping wc and using mpg!
+    Trace.reset();
+    try l.matmulStrided(s, w, 0x10000, 3072, .bf16, 200, 0x20000, 768, .f32, 0x30000, 0x40000, 0x50000);
+    try std.testing.expectEqual(@as(usize, 2), Trace.rot_n);
+    try std.testing.expectEqual(@as(usize, 2), Trace.lin_n);
+    try std.testing.expectEqual(@as(usize, 2), Trace.fns[0]); // rot_in_strided
+    try std.testing.expectEqual(@as(usize, 4), Trace.fns[1]); // mpg (wc skipped for y_ld != w.n!)
+    try std.testing.expectEqual(@as(u64, 0x10000), Trace.rot_x[0]);
+    try std.testing.expectEqual(@as(i32, 128), Trace.rot_m[0]);
+    try std.testing.expectEqual(@as(i32, 3072), Trace.rot_ld[0]);
+    try std.testing.expectEqual(@as(u64, 0x10000 + 128 * 3072 * 2), Trace.rot_x[1]);
+    try std.testing.expectEqual(@as(i32, 72), Trace.rot_m[1]);
+    try std.testing.expectEqual(@as(u64, 0x20000), Trace.lin_y[0]);
+    try std.testing.expectEqual(@as(i32, 768), Trace.lin_yld[0]);
+    try std.testing.expectEqual(@as(i32, 128), Trace.lin_m[0]);
+    try std.testing.expectEqual(@as(u64, 0x20000 + 128 * 768 * 4), Trace.lin_y[1]);
+    try std.testing.expectEqual(@as(i32, 768), Trace.lin_yld[1]);
+    try std.testing.expectEqual(@as(i32, 72), Trace.lin_m[1]);
+    try std.testing.expectEqual(@as(i32, @intCast(l.planFor(w).sk)), Trace.lin_sk[0]);
+}
+
+test "planThor, maxWkFor and minTilesFor retune Qwen4-35B-A3B dense shapes for 20-SM Thor within 16 MiB exl3_z" {
+    try std.testing.expectEqual(@as(u32, 4), maxWkFor(20, null));
+    try std.testing.expectEqual(@as(u32, 4), maxWkFor(24, null));
+    try std.testing.expectEqual(@as(u32, 8), maxWkFor(25, null));
+    try std.testing.expectEqual(@as(u32, 8), maxWkFor(128, null));
+    try std.testing.expectEqual(@as(u32, 8), maxWkFor(0, null));
+    try std.testing.expectEqual(@as(u32, 2), maxWkFor(20, "2"));
+    try std.testing.expectEqual(@as(u32, 8), maxWkFor(20, " 8 "));
+    try std.testing.expectEqual(@as(u32, 4), maxWkFor(20, "6")); // invalid falls back to SM default
+    try std.testing.expectEqual(@as(u32, 4), maxWkFor(20, "bad"));
+
+    try std.testing.expectEqual(@as(usize, 2), minTilesFor(20, null));
+    try std.testing.expectEqual(@as(usize, 2), minTilesFor(24, null));
+    try std.testing.expectEqual(@as(usize, 8), minTilesFor(25, null));
+    try std.testing.expectEqual(@as(usize, 8), minTilesFor(0, null));
+    try std.testing.expectEqual(@as(usize, 4), minTilesFor(20, "4"));
+    try std.testing.expectEqual(@as(usize, 16), minTilesFor(128, "16"));
+    try std.testing.expectEqual(@as(usize, 2), minTilesFor(20, "0"));
+    try std.testing.expectEqual(@as(usize, 2), minTilesFor(20, "17"));
+    try std.testing.expectEqual(@as(usize, 2), minTilesFor(20, "bad"));
+
+    const thor_lin: Linear = .{ .mod = undefined, .fns = undefined, .rot_in = undefined, .target_blocks = 80, .min_tiles = 2, .max_wk = 4 };
+    const mkW = struct {
+        fn f(k: u32, n: u32, halves: u32) Weight {
+            const st = strides(k, n, halves, true);
+            return .{ .trellis = 1, .suh = 2, .svh = 3, .k = k, .n = n, .halves = halves, .codebook = .mul1, .stride_k = st.k, .stride_nb = st.nb };
+        }
+    }.f;
+
+    // qkv (2048x8192): kills WK=8 1-CTA/SM -> SK=1, WK=4 (64 CTAs @ 4 CTAs/SM), zBytes=0
+    const qkv = mkW(2048, 8192, 10);
+    try std.testing.expectEqual(Plan{ .sk = 1, .wk = 8 }, planOf(qkv));
+    try std.testing.expectEqual(Plan{ .sk = 1, .wk = 4 }, thor_lin.planFor(qkv));
+    try std.testing.expectEqual(@as(usize, 0), thor_lin.zBytesFor(qkv, 128));
+    try std.testing.expectEqual(Pick{ .linear = variantIndex(10, .mul1, 4).? }, thor_lin.pickFor(qkv, 1).?);
+
+    // out (4096x2048): SK=8, WK=4 (128 CTAs), zBytes(128) = 8 MiB <= 16 MiB
+    const out = mkW(4096, 2048, 10);
+    try std.testing.expectEqual(Plan{ .sk = 8, .wk = 4 }, thor_lin.planFor(out));
+    try std.testing.expectEqual(@as(usize, 8 << 20), thor_lin.zBytesFor(out, 128));
+
+    // shared_gate (2048x512): SK=16, WK=4 (64 CTAs instead of 16), zBytes(128) = 4 MiB <= 16 MiB
+    const shared_gate = mkW(2048, 512, 10);
+    try std.testing.expectEqual(Plan{ .sk = 4, .wk = 4 }, planOf(shared_gate));
+    try std.testing.expectEqual(Plan{ .sk = 16, .wk = 4 }, thor_lin.planFor(shared_gate));
+    try std.testing.expectEqual(@as(usize, 4 << 20), thor_lin.zBytesFor(shared_gate, 128));
+    // With min_tiles=4 override: SK=8, WK=4 (32 CTAs)
+    try std.testing.expectEqual(Plan{ .sk = 8, .wk = 4 }, planThor(2048, 512, 80, 4, 4));
+
+    // shared_down (512x2048): SK=4, WK=4 (64 CTAs instead of 16 leaving 4 SMs idle!), zBytes(128) = 4 MiB <= 16 MiB
+    const shared_down = mkW(512, 2048, 10);
+    try std.testing.expectEqual(Plan{ .sk = 1, .wk = 4 }, planOf(shared_down));
+    try std.testing.expectEqual(Plan{ .sk = 4, .wk = 4 }, thor_lin.planFor(shared_down));
+    try std.testing.expectEqual(@as(usize, 4 << 20), thor_lin.zBytesFor(shared_down, 128));
+
+    // lm_head (2048x248320): kills WK=8 -> SK=1, WK=4 (1940 CTAs @ 4 CTAs/SM), zBytes=0
+    const lm_head = mkW(2048, 248320, 12);
+    try std.testing.expectEqual(Plan{ .sk = 1, .wk = 8 }, planOf(lm_head));
+    try std.testing.expectEqual(Plan{ .sk = 1, .wk = 4 }, thor_lin.planFor(lm_head));
+    try std.testing.expectEqual(@as(usize, 0), thor_lin.zBytesFor(lm_head, 128));
+
+    // Verify all nb in 1..63 at blocks=80, min_tiles=2, max_wk=4 stay strictly <= 16 MiB exl3_z_bytes at m=128
+    for (1..64) |nb| {
+        const w = mkW(4096, @intCast(nb * 128), 10);
+        try std.testing.expect(thor_lin.zBytesFor(w, 128) <= (16 << 20));
+    }
 }
 
 pub const block = @import("exl3_block.zig");

@@ -44,8 +44,12 @@ pub const Thor = struct {
     b36_64: ?B36 = null,
     /// 256-byte zero-initialized self-resetting dynamic CTA work-stealing counter `[next_u, done_ctas]`.
     dyn_ctr: ?memory.DeviceBuffer = null,
-    /// Max tokens per grouped expert item for Exp/W4A4 (caps Zipfian hot-expert tail stragglers; default 384 = lcm(64,96,128)).
+    /// Max tokens per grouped expert item for Exp (caps Zipfian hot-expert tail stragglers; default 384 = lcm(64,96,128)).
     exp_tile: usize = default_exp_tile,
+    /// Max tokens per grouped expert item for W4A4 (default 512 = 4 full N=128 chunks -> balanced Zipfian load + high W_up reuse).
+    w4_tile: usize = default_w4_tile,
+    /// Optional override for tf_thor_down_w4a4_sum_dyn channel-group TPU (0: L2-adaptive from M).
+    w4_sum_tpu: i32 = 0,
 
     pub const Exp = struct { up: Function, down: Function, down16: Function };
     pub const B36 = struct { up: Function, down: Function, down16: Function };
@@ -57,13 +61,17 @@ pub const Thor = struct {
         up_dyn: ?Function = null,
         down_dyn: ?Function = null,
         down16_dyn: ?Function = null,
+        down_sum_dyn: ?Function = null,
     };
 
     pub const exp_env = "TF_THOR_EXPERTS_EXP";
     pub const w4a4_env = "TF_THOR_MOE_W4A4";
     pub const b36_env = "TF_THOR_EXPERTS_B36";
     pub const exp_tile_env = "TF_THOR_EXP_TILE";
+    pub const w4_tile_env = "TF_THOR_W4_TILE";
+    pub const w4_sum_tpu_env = "TF_THOR_W4_SUM_TPU";
     pub const default_exp_tile: usize = 384;
+    pub const default_w4_tile: usize = 768;
     pub const exp_min_rows: usize = 2048;
     pub const w4a4_min_rows: usize = 1024;
     pub const b36_min_rows: usize = 32;
@@ -78,7 +86,7 @@ pub const Thor = struct {
     pub const exp_dn_smem: u32 = 204800; // 8 * 16384 + 16 * 4608
     pub const w4_up_threads: u32 = 768;
     pub const w4_dn_threads: u32 = 480;
-    pub const w4_up_smem: u32 = 227328; // 8 * 16384 + 3 * 18432 + 2 * 18432 + 2 * 2048
+    pub const w4_up_smem: u32 = 227328; // 8*16384 + 3*(16384+2048) + 2*2048 + 2*18432 (222 KiB exact ABI)
     pub const w4_dn_smem: u32 = 184320; // 2 * 2 * 18432 + 2 * 18432 + 4 * 18432
     pub const w4_dn_dyn_smem: u32 = 221184; // 2 * 2 * 18432 + 2 * 2 * 18432 + 4 * 18432
 
@@ -261,6 +269,18 @@ pub const Thor = struct {
         return m;
     }
 
+    /// 2D TMA box={128,128} tensor map for contiguous permuted act_q [rows, row_bytes] (2 ops/chunk vs 64 gather4s!).
+    pub fn rowsMapFp4Box128(enc: Encode, xq: u64, row_bytes: usize, rows: usize) !TensorMap {
+        var m: TensorMap = undefined;
+        const dims = [2]u64{ row_bytes, @max(rows, 1) };
+        const strides = [1]u64{row_bytes};
+        const box = [2]u32{ 128, 128 };
+        const step = [2]u32{ 1, 1 };
+        // CU_TENSOR_MAP_DATA_TYPE_UINT8 0, INTERLEAVE_NONE 0, SWIZZLE_128B 3, L2_PROMOTION_L2_256B 3, OOB_FILL_NONE 0
+        if (enc(&m, 0, 2, @ptrFromInt(xq), &dims, &strides, &box, &step, 0, 3, 3, 0) != 0) return error.TensorMapRefused;
+        return m;
+    }
+
     pub fn w4a4Wanted() bool {
         if (std.c.getenv(w4a4_env)) |v| return enabled(std.mem.span(v));
         // Default ON when --mxfp8 (TF_THOR_DENSE_MXFP8=1), OFF on --exact (strictly lossless BF16/W4A16).
@@ -332,6 +352,16 @@ pub const Thor = struct {
                 const parsed = std.fmt.parseInt(usize, std.mem.span(x), 10) catch default_exp_tile;
                 t.exp_tile = @max(@as(usize, 64), parsed);
             }
+            if (std.c.getenv(w4_tile_env)) |x| {
+                const parsed = std.fmt.parseInt(usize, std.mem.span(x), 10) catch default_w4_tile;
+                t.w4_tile = @max(@as(usize, 128), (parsed + 127) & ~@as(usize, 127));
+            } else if (std.c.getenv(exp_tile_env) != null) {
+                t.w4_tile = t.exp_tile;
+            }
+            if (std.c.getenv(w4_sum_tpu_env)) |x| {
+                const parsed = std.fmt.parseInt(i32, std.mem.span(x), 10) catch 0;
+                t.w4_sum_tpu = @max(@as(i32, 0), parsed);
+            }
             if (enabled(if (std.c.getenv(exp_env)) |x| std.mem.span(x) else null)) {
                 if (try loadB36(t.mod, .{ "tf_thor_up_exp", "tf_thor_down_exp", "tf_thor_down_exp16" }, exp_up_smem, exp_dn_smem)) |e| {
                     t.exp = .{ .up = e.up, .down = e.down, .down16 = e.down16 };
@@ -350,6 +380,10 @@ pub const Thor = struct {
                                 w4.up_dyn = wd.up;
                                 w4.down_dyn = wd.down;
                                 w4.down16_dyn = wd.down16;
+                                if (t.mod.function("tf_thor_down_w4a4_sum_dyn")) |ds| {
+                                    try ds.allowDynamicShared(w4_dn_dyn_smem);
+                                    w4.down_sum_dyn = ds;
+                                } else |_| {}
                             }
                         }
                         t.w4a4 = w4;
@@ -424,6 +458,10 @@ pub const Thor = struct {
         return w4ScratchBytes(n, n * slots, l.dims, l.width) <= n * slots * l.width * 2;
     }
 
+    pub fn hasW4A4Sum(t: *const Thor) bool {
+        return t.w4a4 != null and t.w4a4.?.up_dyn != null and t.w4a4.?.down_sum_dyn != null and t.dyn_ctr != null and t.rows_map != null;
+    }
+
     pub fn runExp(t: *const Thor, s: Stream, epi: experts.Epi, in: experts.Rows, l: experts.Layer, p: grouped.Plan, out: u64, items: usize, skip: i32, y16: bool) !void {
         const exp = t.exp orelse return error.OptionNotBuilt;
         const enc = t.rows_map orelse return error.OptionNotBuilt;
@@ -481,11 +519,12 @@ pub const Thor = struct {
             const qgrid: u32 = @intCast((n + 3) / 4);
             try launch_.launch(w4.quant, .{ .grid = .{ .x = qgrid, .y = 1, .z = 1 }, .block = .{ .x = 128, .y = 1, .z = 1 } }, s, &qa);
         }
-        // 2. Native tcgen05 W4A4 UP (SMEM+TMEM-resident W, fused SwiGLU + contiguous permuted NVFP4 out)
+        // 2. Native tcgen05 W4A4 UP (W-resident TPU=1, 0-conflict unpack, fused SwiGLU + coalesced NVFP4 out)
         {
             const nb = l.width / 32;
             const kg = l.dims / 32;
-            const units = items * (nb / 2);
+            const tiles_up = nb / 2;
+            const units = items * tiles_up;
             if (units > 0) {
                 var ua: launch_.Args = .{};
                 ua.add(x_sf);
@@ -539,6 +578,101 @@ pub const Thor = struct {
                 const df = if (use_dyn) (if (y16) w4.down16_dyn.? else w4.down_dyn.?) else (if (y16) w4.down16 else w4.down);
                 const dsmem = if (use_dyn) w4_dn_dyn_smem else w4_dn_smem;
                 try launch_.launch(df, .{ .grid = .{ .x = dgrid, .y = 1, .z = 1 }, .block = .{ .x = w4_dn_threads, .y = 1, .z = 1 }, .shared = dsmem }, s, &da);
+            }
+        }
+    }
+
+    /// Native sm_110a W4A4 routed MoE with 100%-coalesced fused weighted red.global.add.f32 into zeroed `out_sum` [n, dims] FP32.
+    pub fn runW4A4Sum(t: *const Thor, s: Stream, x_bf16: u64, l: experts.Layer, p: grouped.Plan, moe_act_scratch: u64, wts: u64, out_sum: u64, n: usize, slots: usize, items: usize, skip: i32) !void {
+        const w4 = t.w4a4 orelse return error.OptionNotBuilt;
+        const enc = t.rows_map orelse return error.OptionNotBuilt;
+        const uf = w4.up_dyn orelse return error.OptionNotBuilt;
+        const df = w4.down_sum_dyn orelse return error.OptionNotBuilt;
+        const ctr = t.dyn_ctr orelse return error.OptionNotBuilt;
+        const pairs = n * slots;
+        const act_q = moe_act_scratch;
+        const act_sf = act_q + align256(pairs * (l.width / 2));
+        const x_q = act_sf + align256(pairs * (l.width / 16));
+        const x_sf = x_q + align256(n * (l.dims / 2));
+        const x_invgs = x_sf + align256(n * (l.dims / 16));
+
+        // 1. Per-row dynamic NVFP4 quantization of X [n, dims] -> (x_q, x_sf, x_invgs)
+        {
+            var qa: launch_.Args = .{};
+            qa.add(x_bf16);
+            qa.add(@as(i32, @intCast(l.dims)));
+            qa.add(@as(i32, @intCast(n)));
+            qa.add(@as(i32, @intCast(l.dims)));
+            qa.add(x_q);
+            qa.add(x_sf);
+            qa.add(x_invgs);
+            const qgrid: u32 = @intCast((n + 3) / 4);
+            try launch_.launch(w4.quant, .{ .grid = .{ .x = qgrid, .y = 1, .z = 1 }, .block = .{ .x = 128, .y = 1, .z = 1 } }, s, &qa);
+        }
+        // 2. Native tcgen05 W4A4 UP (W-resident TPU=1, 0-conflict unpack, coalesced NVFP4 out)
+        {
+            const nb = l.width / 32;
+            const kg = l.dims / 32;
+            const tiles_up = nb / 2;
+            const units = items * tiles_up;
+            if (units > 0) {
+                var ua: launch_.Args = .{};
+                ua.add(x_sf);
+                ua.add(x_invgs);
+                ua.add(@as(i32, @intCast(l.dims / 16)));
+                ua.add(@as(i32, @intCast(slots)));
+                ua.add(l.up);
+                ua.add(l.up_scale);
+                ua.add(@as(i32, @intCast(kg)));
+                ua.add(@as(i32, @intCast(nb)));
+                ua.add(p.items);
+                ua.add(p.counts);
+                ua.add(p.members);
+                ua.add(act_q);
+                ua.add(act_sf);
+                ua.add(@as(i32, @intCast(l.width)));
+                ua.add(@as(f32, 0.0));
+                ua.add(skip);
+                ua.add(@as(i32, @intCast(items)));
+                ua.add(try rowsMapFp4(enc, x_q, l.dims / 2));
+                ua.add(ctr.ptr);
+                const ugrid: u32 = @intCast(@min(units, t.sms));
+                try launch_.launch(uf, .{ .grid = .{ .x = ugrid, .y = 1, .z = 1 }, .block = .{ .x = w4_up_threads, .y = 1, .z = 1 }, .shared = w4_up_smem }, s, &ua);
+            }
+        }
+        // 3. Native tcgen05 W4A4 DOWN with 100%-coalesced fused weighted red.global.add.f32 into out_sum [n, dims]
+        {
+            const nb = l.dims / 32;
+            const kg = l.width / 32;
+            const tiles = nb / 4;
+            const tile_bytes = @max(n, 1) * 512;
+            const auto_tpu: usize = if (n > 4096) 1 else if (tile_bytes * 8 <= (28 << 20)) 8 else if (tile_bytes * 4 <= (32 << 20)) 4 else if (tile_bytes * 2 <= (32 << 20)) 2 else 1;
+            const tpu_eff: usize = @min(tiles, if (t.w4_sum_tpu > 0) @as(usize, @intCast(t.w4_sum_tpu)) else auto_tpu);
+            const tpu_arg: i32 = if (t.w4_sum_tpu > 0) t.w4_sum_tpu else if (n > 4096) 1 else 0;
+            const units = items * ((tiles + tpu_eff - 1) / tpu_eff);
+            if (units > 0) {
+                var da: launch_.Args = .{};
+                da.add(act_sf);
+                da.add(@as(i32, @intCast(l.width / 16)));
+                da.add(l.down);
+                da.add(l.down_scale);
+                da.add(@as(i32, @intCast(kg)));
+                da.add(@as(i32, @intCast(nb)));
+                da.add(p.items);
+                da.add(p.counts);
+                da.add(p.members);
+                da.add(wts);
+                da.add(@as(i32, @intCast(slots)));
+                da.add(out_sum);
+                da.add(@as(i32, @intCast(n)));
+                da.add(@as(i32, @intCast(l.dims)));
+                da.add(skip);
+                da.add(@as(i32, @intCast(items)));
+                da.add(try rowsMapFp4Box128(enc, act_q, l.width / 2, pairs));
+                da.add(ctr.ptr);
+                da.add(tpu_arg);
+                const dgrid: u32 = @intCast(@min(units, t.sms));
+                try launch_.launch(df, .{ .grid = .{ .x = dgrid, .y = 1, .z = 1 }, .block = .{ .x = w4_dn_threads, .y = 1, .z = 1 }, .shared = w4_dn_dyn_smem }, s, &da);
             }
         }
     }
@@ -692,14 +826,26 @@ test "b36 high-batch kernels: shared limits and row/width gating" {
     try std.testing.expect(Thor.b36_up32_smem <= 232448 - 1024);
     try std.testing.expect(Thor.b36_dn32_smem <= 232448 - 1024);
     try std.testing.expect(Thor.b36_64_smem <= 232448 - 1024);
+    try std.testing.expect(Thor.w4_up_smem == 227328 and Thor.w4_up_smem <= 232448 - 4096);
     try std.testing.expect(Thor.w4_dn_dyn_smem <= 232448 - 4096);
     var t: Thor = .{ .mod = undefined, .fns = undefined, .sms = 20, .parts = 1 };
     const layer: experts.Layer = .{ .format = .nvfp4, .up = 1, .down = 2, .width = 512, .dims = 2048, .experts = 256 };
     try std.testing.expect(!t.takesB36_32(layer, 64));
+    try std.testing.expect(!t.hasW4A4Sum());
+    try std.testing.expectEqual(@as(usize, 768), t.w4_tile);
     t.b36_32 = @as(Thor.B36, undefined);
     t.b36_64 = @as(Thor.B36, undefined);
     t.dyn_ctr = @as(memory.DeviceBuffer, undefined);
     t.rows_map = undefined;
+    t.w4a4 = .{
+        .quant = undefined,
+        .up = undefined,
+        .down = undefined,
+        .down16 = undefined,
+        .up_dyn = @as(Function, undefined),
+        .down_sum_dyn = @as(Function, undefined),
+    };
+    try std.testing.expect(t.hasW4A4Sum());
     try std.testing.expect(!t.takesB36_32(layer, 16));
     try std.testing.expect(!t.takesB36_32(layer, 31));
     for ([_]usize{ 32, 64, 128, 256 }) |n| try std.testing.expect(t.takesB36_32(layer, n));

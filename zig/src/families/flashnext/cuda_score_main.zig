@@ -109,7 +109,7 @@ pub fn main(init: std.process.Init) !u8 {
         var seq = try e.newSeq(l + n + 1);
         defer seq.deinit(gpa);
         const began = std.Io.Clock.awake.now(io).toNanoseconds();
-        if (l > 1) try e.forward(flash.Tri, own, &seq, ids[0 .. l - 1], .{ .logits = .none });
+        if (l > 1) try e.forward(flash.Tri, own, &seq, ids[0 .. l - 1], .{ .logits = .none, .prompt = true });
         const in = try gpa.alloc(u32, n);
         defer gpa.free(in);
         in[0] = ids[l - 1];

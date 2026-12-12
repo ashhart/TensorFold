@@ -14,6 +14,52 @@ const experts_n = wt.experts_n;
 /// moeBlockKeep's native layer: each routed pair's fp32 row into y [pairs, dims], the shared slot's on rank 0.
 pub fn run(self: anytype, native: *const mixed.Owned, n: usize, pairs: usize, plan: cuda.grouped.Plan) !void {
     const s = self.s;
+    if (native.exl3) |*el| {
+        const owned = &native.experts;
+        const picks = if (native.world == 1) s.picks else try ownPicks(self, s.picks, s.picks_ep, pairs, owned.first, owned.count);
+        const y_bytes = exchange.clearedRows(native.world, n) * s.slots * dims * 4;
+        if (zs.clearsY(native.world, native.rank)) try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(s.y, 0, y_bytes, self.stream.handle), "cuMemsetD8Async");
+        const side = try shared.fork(self, native, n);
+        var handled = false;
+        if (comptime @hasDecl(cuda, "thor_exl3_prefill")) {
+            if (n >= cuda.thor_exl3_prefill.Prefill.minMoeRows() and s.exl3_moe_pf != 0) {
+                if (self.k.thor_exl3_prefill) |*pf| {
+                    if (cuda.thor_exl3_prefill.Prefill.supportsMoe(el.layer, n)) {
+                        const y16 = @import("cuda_thor_pass.zig").wantsY16Exl3(self, native.world, n);
+                        try pf.runMoe(self.stream, self.k.router, plan, el.layer, s.mixed, dims, picks, n, s.slots, el.layer.experts, s.y, s.exl3_moe_pf, y16);
+                        if (y16) self.y16 = true;
+                        handled = true;
+                    }
+                }
+            }
+        }
+        if (!handled) {
+            const ek = if (self.k.exl3_experts) |*ex| ex else return error.UnsupportedQuantization;
+            if (s.exl3_moe == 0 or s.exl3_moe_rows == 0) return error.Exl3Scratch;
+            var r0: usize = 0;
+            while (r0 < n) {
+                const take = @min(s.exl3_moe_rows, n - r0);
+                const fused_sc = try cuda.exl3_experts.fusedScratch(s.exl3_moe, el.layer, take, s.slots);
+                const x_chunk = s.mixed + r0 * dims * 2;
+                const p_chunk = picks + r0 * s.slots * 4;
+                const y_chunk = s.y + r0 * s.slots * dims * 4;
+                const tile_sz: usize = if (take >= 64 and el.layer.codebook == .mul1) 32 else 16;
+                try ek.runWith(self.stream, el.layer, x_chunk, dims, .bf16, p_chunk, 0, take, 0, fused_sc, y_chunk, .{
+                    .router = &self.k.router,
+                    .plan = plan,
+                    .tile = tile_sz,
+                });
+                r0 += take;
+            }
+        }
+        if (side != null) try shared.join(self, side, native, n) else try @import("cuda_shared_split.zig").run(self, native, n);
+        if (native.world != 1) {
+            const collective = self.m.collective orelse return error.TensorParallelUnavailable;
+            if (exchange.rowSplit(native.world, n)) return exchange.run(self, collective, n);
+            try collective.sum(self.stream, s.y, pairs * dims);
+        }
+        return;
+    }
     if (native.tfq5) |*tl| {
         const tk = if (self.k.tfq5) |*t| t else return error.UnsupportedQuantization;
         const owned = &native.experts;
@@ -75,17 +121,26 @@ pub fn run(self: anytype, native: *const mixed.Owned, n: usize, pairs: usize, pl
             const use_exp = !use_w4 and (if (self.k.thor) |*th| th.takesExp(view, n) else false);
             const use_b36 = !use_w4 and !use_exp and (if (self.k.thor) |*th| th.takesB36_32(view, n) else false);
             if (use_w4 or use_exp) {
-                const pt = self.k.thor.?.exp_tile;
+                const pt = if (use_w4) self.k.thor.?.w4_tile else self.k.thor.?.exp_tile;
                 try self.k.router.route(self.stream, picks, pairs, e, pt, plan);
                 const items = cuda.grouped.maxItems(pairs, e, pt);
-                const y16 = @import("cuda_thor_pass.zig").wantsY16(self, native.world, n, pt, view);
-                if (use_w4) {
-                    try self.k.thor.?.runW4A4(self.stream, s.mixed, view, plan, s.moe_act, s.y, n, s.slots, items, skip, y16);
+                const fused_sum = use_w4 and self.k.thor.?.hasW4A4Sum() and
+                    @import("cuda_thor_pass.zig").wantsMoeFusedSum(self, native.world, n, pt, view);
+                if (fused_sum) {
+                    try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(s.moe_f32, 0, n * dims * 4, self.stream.handle), "cuMemsetD8Async");
+                    try self.k.thor.?.runW4A4Sum(self.stream, s.mixed, view, plan, s.moe_act, s.wts, s.moe_f32, n, s.slots, items, skip);
+                    self.pending_f32 = true;
+                    self.y16 = false;
                 } else {
-                    try self.k.thor.?.runExp(self.stream, .up, .{ .x = s.mixed, .stride = dims, .slots = s.slots }, view, plan, s.moe_act, items, skip, false);
-                    try self.k.thor.?.runExp(self.stream, .down_f32, .{ .x = s.moe_act, .stride = owned.width }, view, plan, s.y, items, skip, y16);
+                    const y16 = @import("cuda_thor_pass.zig").wantsY16(self, native.world, n, pt, view);
+                    if (use_w4) {
+                        try self.k.thor.?.runW4A4(self.stream, s.mixed, view, plan, s.moe_act, s.y, n, s.slots, items, skip, y16);
+                    } else {
+                        try self.k.thor.?.runExp(self.stream, .up, .{ .x = s.mixed, .stride = dims, .slots = s.slots }, view, plan, s.moe_act, items, skip, false);
+                        try self.k.thor.?.runExp(self.stream, .down_f32, .{ .x = s.moe_act, .stride = owned.width }, view, plan, s.y, items, skip, y16);
+                    }
+                    if (y16) self.y16 = true;
                 }
-                if (y16) self.y16 = true;
             } else {
                 const pt: usize = if (use_b36) 32 else nvfp4_tile.size(self.k, n);
                 try self.k.router.route(self.stream, picks, pairs, e, pt, plan);

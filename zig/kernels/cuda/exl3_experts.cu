@@ -10,8 +10,8 @@
 
 // ---------------------------------------------------------------------------------------------------------------
 
-// sm_120 and sm_121 read a warp's next k tile ahead, bit-equal (contract_exl3_grouped.zig); older SMs keep main's loop.
-#if __CUDA_ARCH__ >= 1200
+// sm_110 (Jetson AGX Thor), sm_120 and sm_121 read a warp's next k tile ahead, bit-equal (contract_exl3_grouped.zig); older SMs keep main's loop.
+#if __CUDA_ARCH__ >= 1100
 constexpr int GROUPED_LOAD = tf_exl3::AHEAD;
 #else
 constexpr int GROUPED_LOAD = tf_exl3::PLAIN;
@@ -32,6 +32,10 @@ extern "C" __global__ void tf_exl3_grouped_1(tf_exl3::GroupedArgs a) {  // mcg, 
 
 extern "C" __global__ void tf_exl3_grouped_2(tf_exl3::GroupedArgs a) {  // mul1, any width (RED-SNOW's experts)
     tf_exl3::grouped_body<2, 8, 4, GROUPED_LOAD>(a, blockIdx.x, blockIdx.y, blockIdx.z);
+}
+
+extern "C" __global__ void __launch_bounds__(128, 4) tf_exl3_grouped_2_k8(tf_exl3::GroupedArgs a) {  // mul1, specialized 4-bit (no 15-way switch)
+    tf_exl3::grouped_body_fixed<2, 8, 8, 4, GROUPED_LOAD, 1>(a, blockIdx.x, blockIdx.y, blockIdx.z);
 }
 
 namespace tf_exl3 {
@@ -119,10 +123,22 @@ extern "C" __global__ void tf_exl3_experts_rot_in(const RotInArgs a) {
     if (e < 0 || e >= a.experts) return;
     const int lane = threadIdx.x;
     const int row = p / a.slots;
-    const half* suh = (mat ? a.suh1 : a.suh0) + (size_t)e * a.k + blk * 128 + 4 * lane;
+    const uint2 su2 = *reinterpret_cast<const uint2*>((mat ? a.suh1 : a.suh0) + (size_t)e * a.k + blk * 128 + 4 * lane);
+    const half* suh = reinterpret_cast<const half*>(&su2);
     const uint16_t* xr = reinterpret_cast<const uint16_t*>(a.x) + (size_t)row * a.x_stride + blk * 128 + 4 * lane;
     float v[4];
-    if (a.x_dtype == 1) {
+    if ((a.x_stride & 3) == 0) {
+        const uint2 xr2 = *reinterpret_cast<const uint2*>(xr);
+        if (a.x_dtype == 1) {
+            const __nv_bfloat16* xv = reinterpret_cast<const __nv_bfloat16*>(&xr2);
+#pragma unroll
+            for (int j = 0; j < 4; ++j) v[j] = __bfloat162float(xv[j]) * __half2float(suh[j]);
+        } else {
+            const half* xv = reinterpret_cast<const half*>(&xr2);
+#pragma unroll
+            for (int j = 0; j < 4; ++j) v[j] = __half2float(xv[j]) * __half2float(suh[j]);
+        }
+    } else if (a.x_dtype == 1) {
         const __nv_bfloat16* xv = reinterpret_cast<const __nv_bfloat16*>(xr);
 #pragma unroll
         for (int j = 0; j < 4; ++j) v[j] = __bfloat162float(xv[j]) * __half2float(suh[j]);
@@ -133,8 +149,11 @@ extern "C" __global__ void tf_exl3_experts_rot_in(const RotInArgs a) {
     }
     fwht128(v, lane);
     half* o = (mat ? a.out1 : a.out0) + (size_t)p * a.k + blk * 128 + 4 * lane;
-#pragma unroll
-    for (int j = 0; j < 4; ++j) o[j] = __float2half_rn(v[j] * HAD_SCALE);
+    uint2 packed;
+    half2* h2 = reinterpret_cast<half2*>(&packed);
+    h2[0] = __floats2half2_rn(v[0] * HAD_SCALE, v[1] * HAD_SCALE);
+    h2[1] = __floats2half2_rn(v[2] * HAD_SCALE, v[3] * HAD_SCALE);
+    *reinterpret_cast<uint2*>(o) = packed;
 }
 
 // Program (slot, 128-block of the width): splits summed in order, rotated, * svh, SwiGLU (0: bf16, 1: fp32), then Xd.
@@ -153,15 +172,13 @@ struct GateUpArgs {
 // The gate and up splits of pair p summed in order and rotated back (before the scales).
 __device__ __forceinline__ void gateup_sums(const GateUpArgs& a, int p, int n, int lane, float (&gv)[4],
                                             float (&uv)[4]) {
-#pragma unroll
-    for (int j = 0; j < 4; ++j) {
-        float sg = 0.f, su = 0.f;
-        for (int s = 0; s < a.sk; ++s) {
-            sg += a.z[((size_t)(0 * a.sk + s) * a.p + p) * a.n + n + j];
-            su += a.z[((size_t)(1 * a.sk + s) * a.p + p) * a.n + n + j];
-        }
-        gv[j] = sg;
-        uv[j] = su;
+    gv[0] = gv[1] = gv[2] = gv[3] = 0.f;
+    uv[0] = uv[1] = uv[2] = uv[3] = 0.f;
+    for (int s = 0; s < a.sk; ++s) {
+        const float4 zg = *reinterpret_cast<const float4*>(a.z + ((size_t)(0 * a.sk + s) * a.p + p) * a.n + n);
+        const float4 zu = *reinterpret_cast<const float4*>(a.z + ((size_t)(1 * a.sk + s) * a.p + p) * a.n + n);
+        gv[0] += zg.x; gv[1] += zg.y; gv[2] += zg.z; gv[3] += zg.w;
+        uv[0] += zu.x; uv[1] += zu.y; uv[2] += zu.z; uv[3] += zu.w;
     }
     fwht128(gv, lane);
     fwht128(uv, lane);
@@ -171,8 +188,11 @@ __device__ __forceinline__ void gateup_sums(const GateUpArgs& a, int p, int n, i
 __device__ __forceinline__ void gateup_store(const GateUpArgs& a, int p, int n, int lane, float (&v)[4]) {
     fwht128(v, lane);
     half* o = a.xd + (size_t)p * a.n + n;
-#pragma unroll
-    for (int j = 0; j < 4; ++j) o[j] = __float2half_rn(v[j] * HAD_SCALE);
+    uint2 packed;
+    half2* h2 = reinterpret_cast<half2*>(&packed);
+    h2[0] = __floats2half2_rn(v[0] * HAD_SCALE, v[1] * HAD_SCALE);
+    h2[1] = __floats2half2_rn(v[2] * HAD_SCALE, v[3] * HAD_SCALE);
+    *reinterpret_cast<uint2*>(o) = packed;
 }
 
 extern "C" __global__ void tf_exl3_gateup_epilogue(const GateUpArgs a) {
@@ -183,22 +203,28 @@ extern "C" __global__ void tf_exl3_gateup_epilogue(const GateUpArgs a) {
     const int n = blk * 128 + 4 * lane;
     float gv[4], uv[4];
     gateup_sums(a, p, n, lane, gv, uv);
+    const uint2 sg2 = *reinterpret_cast<const uint2*>(a.svh_g + (size_t)e * a.n + n);
+    const uint2 su2 = *reinterpret_cast<const uint2*>(a.svh_u + (size_t)e * a.n + n);
+    const uint2 sd2 = *reinterpret_cast<const uint2*>(a.suh_d + (size_t)e * a.n + n);
+    const half* hsg = reinterpret_cast<const half*>(&sg2);
+    const half* hsu = reinterpret_cast<const half*>(&su2);
+    const half* hsd = reinterpret_cast<const half*>(&sd2);
     float v[4];
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
         float act;
         if (a.act_mode == 0) {
-            float gg = bf16r(gv[j] * HAD_SCALE * __half2float(a.svh_g[(size_t)e * a.n + n + j]));
-            float uu = bf16r(uv[j] * HAD_SCALE * __half2float(a.svh_u[(size_t)e * a.n + n + j]));
+            float gg = bf16r(gv[j] * HAD_SCALE * __half2float(hsg[j]));
+            float uu = bf16r(uv[j] * HAD_SCALE * __half2float(hsu[j]));
             if (a.limit > 0) { gg = upTo(gg, a.limit); uu = within(uu, a.limit); }
             act = bf16r(bf16r(gg / (1.f + expf(-gg))) * uu);
         } else {
-            float gg = gv[j] * HAD_SCALE * __half2float(a.svh_g[(size_t)e * a.n + n + j]);
-            float uu = uv[j] * HAD_SCALE * __half2float(a.svh_u[(size_t)e * a.n + n + j]);
+            float gg = gv[j] * HAD_SCALE * __half2float(hsg[j]);
+            float uu = uv[j] * HAD_SCALE * __half2float(hsu[j]);
             if (a.limit > 0) { gg = upTo(gg, a.limit); uu = within(uu, a.limit); }
             act = gg / (1.f + expf(-gg)) * uu;
         }
-        v[j] = act * __half2float(a.suh_d[(size_t)e * a.n + n + j]);
+        v[j] = act * __half2float(hsd[j]);
     }
     gateup_store(a, p, n, lane, v);
 }
@@ -251,22 +277,21 @@ extern "C" __global__ void tf_exl3_down_combine(const DownArgs a) {
     const int e = a.pick[p];
     float o[4];
     if (e >= 0 && e < a.experts) {
-        float v[4];
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            float s = 0.f;
-            for (int q = 0; q < a.sk; ++q) s += a.z[((size_t)q * a.p + p) * a.d + n + j];
-            v[j] = s;
+        float v[4] = {0.f, 0.f, 0.f, 0.f};
+        for (int q = 0; q < a.sk; ++q) {
+            const float4 z4 = *reinterpret_cast<const float4*>(a.z + ((size_t)q * a.p + p) * a.d + n);
+            v[0] += z4.x; v[1] += z4.y; v[2] += z4.z; v[3] += z4.w;
         }
         fwht128(v, lane);
+        const uint2 sv2 = *reinterpret_cast<const uint2*>(a.svh_d + (size_t)e * a.d + n);
+        const half* sv = reinterpret_cast<const half*>(&sv2);
 #pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            o[j] = v[j] * HAD_SCALE * __half2float(a.svh_d[(size_t)e * a.d + n + j]);
-            a.y[(size_t)p * a.d + n + j] = o[j];
-        }
+        for (int j = 0; j < 4; ++j) o[j] = v[j] * HAD_SCALE * __half2float(sv[j]);
+        *reinterpret_cast<float4*>(a.y + (size_t)p * a.d + n) = make_float4(o[0], o[1], o[2], o[3]);
     } else {
-#pragma unroll
-        for (int j = 0; j < 4; ++j) o[j] = a.y[(size_t)p * a.d + n + j];
+        if (!a.wts) return; // avoid reading shared-expert slot owned by a concurrent stream
+        const float4 y4 = *reinterpret_cast<const float4*>(a.y + (size_t)p * a.d + n);
+        o[0] = y4.x; o[1] = y4.y; o[2] = y4.z; o[3] = y4.w;
     }
     if (!a.wts) return; // runSlots reads the same post-rotation per-slot FP32 outputs without reducing them.
     part[k][lane] = make_float4(o[0], o[1], o[2], o[3]);
@@ -281,8 +306,7 @@ extern "C" __global__ void tf_exl3_down_combine(const DownArgs a) {
         acc[2] = fmaf(w, u.z, acc[2]);
         acc[3] = fmaf(w, u.w, acc[3]);
     }
-#pragma unroll
-    for (int j = 0; j < 4; ++j) a.out[(size_t)r * a.d + n + j] = acc[j];
+    *reinterpret_cast<float4*>(a.out + (size_t)r * a.d + n) = make_float4(acc[0], acc[1], acc[2], acc[3]);
 }
 
 }  // namespace tf_exl3

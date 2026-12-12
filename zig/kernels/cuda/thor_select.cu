@@ -1,21 +1,20 @@
 // Thor (sm_110) QSA block selection for prompt rows: fn_qsa_select's lists (attention._select's), bit for bit, as a
-// radix select with the row's keys in registers (the Thor Python recipe's thor_select.cu, THOR-K4-QSA-SEL, ported).
+// vectorized radix select with the row's keys in registers (I5-C: float4 coalesced loads, fire-and-forget SMEM
+// histogram with zero-skip, non-negative 11+10+10 split, exact-zero & cand==1 early exits, 4-block warp prefix
+// placement into SMEM, and 100%-coalesced int4 burst stores).
 //
 // A sparse row lists its TOP highest-scoring complete RATIO-key blocks in block order (score ties to lower block ids),
-// then its unfinished tail. The cut is the TOP-th largest of the row's order-preserving 32-bit keys: fn_qsa_select finds
-// it in four 8-bit passes over the scores in memory; here three digit steps (11, 11 and 10 bits) count the digits of
-// the keys that share the cut's bits found so far in a shared-memory histogram, the row's keys held in registers (KPT a
-// thread), and keep the digit where the count from the top reaches the cut's rank. Every block above the cut and the
-// first `need` blocks equal to it are then placed in block order by warp ballots and a sum over the CTA's warps. A row
-// wider than THREADS x KPT blocks is read again (L2), a tile of that width at a time, for each step. One CTA a row; the
-// launch picks (THREADS, KPT) from the widest row's block count (cuda_thor_select.zig), which changes no list.
+// then its unfinished tail. Supports both legacy full key IDs (idw > 0) and compact 512-block IDs (idw < 0,
+// stride = -idw). One CTA a row; the launch picks (THREADS, KPT) from the widest row's block count
+// (cuda_thor_select.zig), which changes no list.
 
 #include <stdint.h>
 
 namespace thor_sel {
 
 constexpr unsigned FULL = 0xffffffffu;
-constexpr int B0 = 11;  // the first digit's bits
+constexpr int B0 = 11;  // 2048-bin top radix pass (8 KiB SMEM)
+constexpr uint32_t ZERO_KEY = 0x80000000u;
 
 // fn_qsa_key: float order as unsigned order (negatives flipped, the sign bit set on the rest)
 __device__ __forceinline__ uint32_t key_of(float v) {
@@ -23,39 +22,63 @@ __device__ __forceinline__ uint32_t key_of(float v) {
     return (b & 0x80000000u) ? ~b : (b | 0x80000000u);
 }
 
-// step P's digit: bits [SHIFT, SHIFT + BITS) of the key; B0 bits first, then the other 32 - B0 in two digits
+// Generic (arbitrary signed float) step P's digit: 11 + 11 + 10 bits.
 template <int P> struct Digit {
     static constexpr int B1 = (33 - B0) / 2, B2 = 32 - B0 - B1;
     static constexpr int BITS = P == 0 ? B0 : P == 1 ? B1 : B2;
     static constexpr int SHIFT = P == 0 ? 32 - B0 : P == 1 ? B2 : 0;
 };
 
-// a warp's 32 x KPT blocks of a tile: lane l's key i is block base + 32 i + l (coalesced loads)
+template <int KPT> struct MaskType { using type = uint32_t; };
+template <> struct MaskType<64> { using type = uint64_t; };
+
+// Vectorized 16-byte coalesced load of a warp's 32 * KPT blocks in exact ascending 4-block order:
+// chunk i4 (0 .. KPT/4 - 1), lane l holds blocks base + 128*i4 + 4*l + {0,1,2,3}.
 template <int KPT>
-__device__ __forceinline__ void load_tile(uint32_t (&key)[KPT], const float* __restrict__ row, int base, int complete,
-                                          int lane) {
+__device__ __forceinline__ bool load_tile_f4(uint32_t (&key)[KPT], const float* __restrict__ row, int base,
+                                             int complete, int lane, bool aligned16) {
+    static_assert((KPT & 3) == 0, "KPT must be a multiple of 4");
+    uint32_t sign_and = 0x80000000u;
 #pragma unroll
-    for (int i = 0; i < KPT; ++i) {
-        const int b = base + 32 * i + lane;
-        key[i] = b < complete ? key_of(__ldg(row + b)) : 0u;
+    for (int i4 = 0; i4 < KPT / 4; ++i4) {
+        const int b0 = base + 128 * i4 + 4 * lane;
+        if (aligned16 && b0 + 3 < complete) {
+            const float4 v = __ldg(reinterpret_cast<const float4*>(row + b0));
+            const uint32_t k0 = key_of(v.x);
+            const uint32_t k1 = key_of(v.y);
+            const uint32_t k2 = key_of(v.z);
+            const uint32_t k3 = key_of(v.w);
+            key[4 * i4 + 0] = k0;
+            key[4 * i4 + 1] = k1;
+            key[4 * i4 + 2] = k2;
+            key[4 * i4 + 3] = k3;
+            sign_and &= (k0 & k1 & k2 & k3);
+        } else {
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const int b = b0 + j;
+                if (b < complete) {
+                    const uint32_t k = key_of(__ldg(row + b));
+                    key[4 * i4 + j] = k;
+                    sign_and &= k;
+                } else {
+                    key[4 * i4 + j] = 0u;
+                }
+            }
+        }
+    }
+    return (sign_and & 0x80000000u) == 0u;  // true iff any valid key is negative (or -0.0f)
+}
+
+template <int THREADS, int BINS>
+__device__ __forceinline__ void clear_hist(int* hist) {
+    constexpr int N4 = BINS / 4;
+    for (int i = threadIdx.x; i < N4; i += THREADS) {
+        *reinterpret_cast<int4*>(hist + 4 * i) = make_int4(0, 0, 0, 0);
     }
 }
 
-// step P's histogram: the digits of the keys whose higher bits equal the cut's so far (every key at step 0)
-template <int P, int KPT>
-__device__ __forceinline__ void count(int* hist, const uint32_t (&key)[KPT], uint32_t prefix, int base, int complete,
-                                      int lane) {
-    using D = Digit<P>;
-    constexpr int SH = D::SHIFT, MASK = (1 << D::BITS) - 1, HI = SH + D::BITS;
-#pragma unroll
-    for (int i = 0; i < KPT; ++i) {
-        bool in = base + 32 * i + lane < complete;
-        if constexpr (P > 0) in = in && (key[i] >> HI) == (prefix >> HI);
-        if (in) atomicAdd(&hist[(key[i] >> SH) & MASK], 1);
-    }
-}
-
-// the cut's digit at this step: the largest d with at least `need` counted keys of digit >= d; found = {d, the cut's
+// The cut's digit at this step: the largest d with at least `need` counted keys of digit >= d; found = {d, the cut's
 // rank among the keys of digit d}. Thread t sums bins t * BPT .. t * BPT + BPT - 1; a suffix sum over the threads.
 template <int THREADS, int BINS>
 __device__ __forceinline__ void find(const int* hist, int* wsum, int* found, int need, int w, int lane) {
@@ -76,6 +99,7 @@ __device__ __forceinline__ void find(const int* hist, int* wsum, int* found, int
     if (lane == 0) wsum[w] = x;
     __syncthreads();
     int after = 0;
+#pragma unroll 1
     for (int v = w + 1; v < NW; ++v) after += wsum[v];
     const int incl = x + after, excl = incl - s;
     if (has && excl < need && need <= incl) {  // exactly one thread: the counts from the top cross need here
@@ -85,6 +109,7 @@ __device__ __forceinline__ void find(const int* hist, int* wsum, int* found, int
             if (run + c >= need) {
                 found[0] = t * BPT + j;
                 found[1] = need - run;
+                found[3] = c;
                 break;
             }
             run += c;
@@ -93,21 +118,174 @@ __device__ __forceinline__ void find(const int* hist, int* wsum, int* found, int
     __syncthreads();
 }
 
+// Generic (arbitrary float / multi-tile) histogram step with fire-and-forget SMEM atomics & warp zcount zero-skip.
+template <int P, int KPT>
+__device__ __forceinline__ void count_generic(int* hist, const uint32_t (&key)[KPT], uint32_t prefix, int base,
+                                              int complete, int lane, int& zc) {
+    using D = Digit<P>;
+    constexpr int SH = D::SHIFT, MASK = (1 << D::BITS) - 1, HI = SH + D::BITS;
+#pragma unroll
+    for (int i4 = 0; i4 < KPT / 4; ++i4) {
+        const int b0 = base + 128 * i4 + 4 * lane;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const bool ok = (b0 + j) < complete;
+            if (!ok) continue;
+            const uint32_t k = key[4 * i4 + j];
+            if constexpr (P == 0) {
+                if (k == ZERO_KEY) {
+                    ++zc;
+                } else {
+                    atomicAdd(&hist[(k >> SH) & MASK], 1);
+                }
+            } else {
+                if ((k >> HI) == (prefix >> HI)) {
+                    if (k == ZERO_KEY) {
+                        ++zc;
+                    } else {
+                        atomicAdd(&hist[(k >> SH) & MASK], 1);
+                    }
+                }
+            }
+        }
+    }
+}
+
 template <int P, int THREADS, int KPT>
-__device__ __forceinline__ void step(int* hist, int* wsum, int* found, uint32_t (&key)[KPT], const float* row,
-                                     int complete, int tiles, uint32_t& prefix, int& need, int w, int lane) {
+__device__ __forceinline__ void step_generic(int* hist, int* wsum, int* found, uint32_t (&key)[KPT], const float* row,
+                                             int complete, uint32_t& prefix, int& need, int w, int lane,
+                                             bool aligned16) {
     constexpr int TILE = THREADS * KPT, BINS = 1 << Digit<P>::BITS;
-    for (int i = threadIdx.x; i < BINS; i += THREADS) hist[i] = 0;
+    constexpr int ZERO_BIN = (ZERO_KEY >> Digit<P>::SHIFT) & ((1 << Digit<P>::BITS) - 1);
+    clear_hist<THREADS, BINS>(hist);
     __syncthreads();
+    const int tiles = found[2];
+    int zc = 0;
     for (int t = 0; t < tiles; ++t) {
         const int base = t * TILE + w * 32 * KPT;
-        if (tiles > 1) load_tile<KPT>(key, row, base, complete, lane);
-        count<P, KPT>(hist, key, prefix, base, complete, lane);
+        if (tiles > 1) (void)load_tile_f4<KPT>(key, row, base, complete, lane, aligned16);
+        count_generic<P, KPT>(hist, key, prefix, base, complete, lane, zc);
     }
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) zc += __shfl_xor_sync(FULL, zc, o);
+    if (lane == 0 && zc > 0) atomicAdd(&hist[ZERO_BIN], zc);
     __syncthreads();
     find<THREADS, BINS>(hist, wsum, found, need, w, lane);
     prefix |= uint32_t(found[0]) << Digit<P>::SHIFT;
     need = found[1];
+}
+
+// 4-block warp-prefix placement (ascending block order, ties to lower block IDs) into SMEM hist[] or direct out[].
+template <int THREADS, int KPT>
+__device__ __forceinline__ void place_tile(int* hist, int* wa, int* we, const uint32_t (&key)[KPT], uint32_t cut,
+                                           int need, int base, int complete, bool all_nonneg, bool stage_smem,
+                                           bool compact, int* out, int ratio, int w, int lane, int& eq_carry,
+                                           int& placed) {
+    constexpr int NW = THREADS / 32;
+    using MaskT = typename MaskType<KPT>::type;
+    int na = 0, ne = 0;
+    MaskT ab_bits = 0, eq_bits = 0;
+#pragma unroll
+    for (int i4 = 0; i4 < KPT / 4; ++i4) {
+        const int b0 = base + 128 * i4 + 4 * lane;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const int idx = 4 * i4 + j;
+            const uint32_t k = key[idx];
+            const bool ok = all_nonneg ? true : ((b0 + j) < complete);
+            const bool ab = ok && (k > cut);
+            const bool eq = ok && (k == cut);
+            if (ab) {
+                ab_bits |= (static_cast<MaskT>(1) << idx);
+                ++na;
+            } else if (eq) {
+                eq_bits |= (static_cast<MaskT>(1) << idx);
+                ++ne;
+            }
+        }
+    }
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+        na += __shfl_xor_sync(FULL, na, o);
+        ne += __shfl_xor_sync(FULL, ne, o);
+    }
+    if (lane == 0) {
+        wa[w] = na;
+        we[w] = ne;
+    }
+    __syncthreads();
+    int eq_tile = 0, chosen_tile = 0, eq_before = 0, at = 0, mine = 0;
+#pragma unroll 1
+    for (int v = 0; v < NW; ++v) {  // warps in block order: equal keys, then chosen blocks before
+        const int e = we[v];
+        const int c = wa[v] + min(max(need - (eq_carry + eq_tile), 0), e);
+        if (v == w) {
+            eq_before = eq_carry + eq_tile;
+            at = placed + chosen_tile;
+            mine = c;
+        }
+        eq_tile += e;
+        chosen_tile += c;
+    }
+    __syncthreads();  // wa, we read by every warp before next tile or hist reuse
+    eq_carry += eq_tile;
+    placed += chosen_tile;
+    if (mine > 0) {
+        int eq_seen = eq_before;
+        int pos = at;
+        for (int i4 = 0; i4 < KPT / 4; ++i4) {
+            const uint32_t ab4 = static_cast<uint32_t>((ab_bits >> (4 * i4)) & 0xFu);
+            const uint32_t eq4 = static_cast<uint32_t>((eq_bits >> (4 * i4)) & 0xFu);
+            if (__any_sync(FULL, ab4 | eq4)) {
+                int eq_excl = eq_seen;
+                if (__any_sync(FULL, eq4)) {
+                    int e_inc = __popc(eq4);
+                    const int e_mine = e_inc;
+#pragma unroll
+                    for (int o = 1; o < 32; o <<= 1) {
+                        const int y = __shfl_up_sync(FULL, e_inc, o);
+                        if (lane >= o) e_inc += y;
+                    }
+                    eq_excl = eq_seen + e_inc - e_mine;
+                    eq_seen += __shfl_sync(FULL, e_inc, 31);
+                }
+                uint32_t ch4 = 0u;
+                int eq_r = eq_excl;
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    const bool ab = (ab4 >> j) & 1u;
+                    const bool eq = (eq4 >> j) & 1u;
+                    if (eq) ++eq_r;
+                    if (ab || (eq && eq_r <= need)) ch4 |= (1u << j);
+                }
+                int c_inc = __popc(ch4);
+                const int c_mine = c_inc;
+#pragma unroll
+                for (int o = 1; o < 32; o <<= 1) {
+                    const int y = __shfl_up_sync(FULL, c_inc, o);
+                    if (lane >= o) c_inc += y;
+                }
+                int p = pos + c_inc - c_mine;
+                pos += __shfl_sync(FULL, c_inc, 31);
+                if (ch4 != 0u) {
+                    const int b0 = base + 128 * i4 + 4 * lane;
+#pragma unroll
+                    for (int j = 0; j < 4; ++j) {
+                        if ((ch4 >> j) & 1u) {
+                            if (stage_smem) {
+                                hist[p] = b0 + j;
+                            } else if (compact) {
+                                out[p] = b0 + j;
+                            } else {
+                                for (int k = 0; k < ratio; ++k) out[p * ratio + k] = (b0 + j) * ratio + k;
+                            }
+                            ++p;
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 // fn_qsa_select's arguments and outputs: scores sc [rows][nb], ids [rows][idw], nkr / spr [rows]
@@ -117,83 +295,187 @@ __device__ __forceinline__ void select_row(const float* __restrict__ sc, const i
                                            int idw, int top, int ratio) {
     constexpr int NW = THREADS / 32, SEG = 32 * KPT, TILE = THREADS * KPT;
     static_assert(THREADS % 32 == 0, "whole warps");
-    __shared__ int hist[1 << B0];
+    __shared__ __align__(16) int hist[1 << B0];
     __shared__ int wsum[NW], wa[NW], we[NW];
-    __shared__ int found[2];
+    __shared__ int found[6];  // [0]=digit, [1]=need, [2]=tiles, [3]=cand_count, [4]=exact_zero_count, [5]=unique_cut
     const int r = blockIdx.x, lane = threadIdx.x & 31, w = threadIdx.x >> 5;
-    const int end = __ldg(pos0) + r + 1;
-    const int complete = end / ratio;
+    const int p0_val = __ldg(pos0);
+    const int complete = (p0_val + r + 1) / ratio;
     if (complete <= top) {  // a dense row: only its length (the whole CTA leaves)
         if (threadIdx.x == 0) {
-            nkr[r] = end;
+            nkr[r] = p0_val + r + 1;
             spr[r] = 0;
         }
         return;
     }
-    const float* row = sc + static_cast<long long>(r) * nb;
-    int* out = ids + static_cast<long long>(r) * idw;
-    const int tiles = (complete + TILE - 1) / TILE;
+    const float* const row = sc + static_cast<long long>(r) * nb;
+    const bool aligned16 = (reinterpret_cast<uintptr_t>(row) & 15u) == 0u;
     uint32_t key[KPT];
-    if (tiles == 1) load_tile<KPT>(key, row, w * SEG, complete, lane);
-    uint32_t prefix = 0;  // the cut's bits found so far
-    int need = top;       // the cut's rank among the keys that share them
-    step<0, THREADS, KPT>(hist, wsum, found, key, row, complete, tiles, prefix, need, w, lane);
-    step<1, THREADS, KPT>(hist, wsum, found, key, row, complete, tiles, prefix, need, w, lane);
-    step<2, THREADS, KPT>(hist, wsum, found, key, row, complete, tiles, prefix, need, w, lane);
-    const uint32_t cut = prefix;   // need: how many keys equal to the cut are taken (lowest blocks first)
-    int eq_carry = 0, placed = 0;  // equal keys seen and blocks placed in earlier tiles
-    for (int t = 0; t < tiles && placed < top; ++t) {
-        const int base = t * TILE + w * SEG;
-        if (tiles > 1) load_tile<KPT>(key, row, base, complete, lane);
-        int na = 0, ne = 0;
-#pragma unroll
-        for (int i = 0; i < KPT; ++i) {
-            const bool ok = base + 32 * i + lane < complete;
-            na += __popc(__ballot_sync(FULL, ok && key[i] > cut));
-            ne += __popc(__ballot_sync(FULL, ok && key[i] == cut));
+    uint32_t cut = 0u;
+    int need = top;
+    bool all_nonneg = false;
+
+    if (complete <= TILE) {
+        // Single-tile fast path (100% of calls up to 131K context): overlap float4 loads with SMEM clear!
+        const bool neg_seen = load_tile_f4<KPT>(key, row, w * SEG, complete, lane, aligned16);
+        clear_hist<THREADS, (1 << B0)>(hist);
+        if (threadIdx.x == 0) {
+            found[2] = 1;
+            found[4] = 0;
         }
-        if (lane == 0) {
-            wa[w] = na;
-            we[w] = ne;
-        }
-        __syncthreads();
-        int eq_tile = 0, chosen_tile = 0, eq_before = 0, at = 0, mine = 0;
-        for (int v = 0; v < NW; ++v) {  // warps in block order: equal keys, then chosen blocks before
-            const int e = we[v];
-            const int c = wa[v] + min(max(need - (eq_carry + eq_tile), 0), e);
-            if (v == w) {
-                eq_before = eq_carry + eq_tile;
-                at = placed + chosen_tile;
-                mine = c;
-            }
-            eq_tile += e;
-            chosen_tile += c;
-        }
-        __syncthreads();  // wa, we read by every warp before the next tile writes them
-        if (mine > 0) {
-            int eq_seen = eq_before;
+        all_nonneg = (__syncthreads_or(neg_seen) == 0);
+
+        if (all_nonneg) {
+            // Fast 11+10+10 radix select on non-negative floats (bit 31 == 1, OOB sentinel == 0u).
+            int zc = 0;
 #pragma unroll
             for (int i = 0; i < KPT; ++i) {
-                const int b = base + 32 * i + lane;
-                const bool ok = b < complete;
-                const bool above = ok && key[i] > cut, equal = ok && key[i] == cut;
-                const unsigned em = __ballot_sync(FULL, equal);
-                const int rank = eq_seen + __popc(em & ((2u << lane) - 1u));  // 1-based, block order
-                const bool chosen = above || (equal && rank <= need);
-                const unsigned cm = __ballot_sync(FULL, chosen);
-                if (chosen) {
-                    const int p = at + __popc(cm & ((1u << lane) - 1u));
-                    for (int k = 0; k < ratio; ++k) out[p * ratio + k] = b * ratio + k;
+                const uint32_t k = key[i];
+                if (k == ZERO_KEY) {
+                    ++zc;
+                } else if (k != 0u) {
+                    atomicAdd(&hist[(k >> 20) & 0x7FFu], 1);
                 }
-                eq_seen += __popc(em);
-                at += __popc(cm);
+            }
+#pragma unroll
+            for (int o = 16; o > 0; o >>= 1) zc += __shfl_xor_sync(FULL, zc, o);
+            if (lane == 0 && zc > 0) {
+                atomicAdd(&hist[0], zc);
+                atomicAdd(&found[4], zc);
+            }
+            __syncthreads();
+            find<THREADS, 2048>(hist, wsum, found, need, w, lane);
+            const int d0 = found[0];
+            need = found[1];
+            const int cand0 = found[3];
+            const int z_tot = found[4];
+            cut = ZERO_KEY | (static_cast<uint32_t>(d0) << 20);
+
+            if (d0 == 0 && cand0 == z_tot) {
+                // Early exit #1: exact +0.0f cut (0 subnormals in bin 0) -> skip steps 1 & 2!
+                cut = ZERO_KEY;
+            } else if (cand0 == 1) {
+                // Early exit #2: unique key in step 0 bucket -> skip steps 1 & 2!
+                const uint32_t p0 = cut >> 20;
+#pragma unroll
+                for (int i = 0; i < KPT; ++i) {
+                    if ((key[i] >> 20) == p0) found[5] = static_cast<int>(key[i]);
+                }
+                __syncthreads();
+                cut = static_cast<uint32_t>(found[5]);
+                need = 1;
+            } else {
+                // Step 1: 10-bit pass (bits 19..10, 1024 bins = half the SMEM clear & scan!)
+                clear_hist<THREADS, 1024>(hist);
+                __syncthreads();
+                const uint32_t p0 = cut >> 20;
+                bool has_cand = false;
+#pragma unroll
+                for (int i = 0; i < KPT; ++i) {
+                    const uint32_t k = key[i];
+                    if ((k >> 20) == p0) {
+                        has_cand = true;
+                        atomicAdd(&hist[(k >> 10) & 0x3FFu], 1);
+                    }
+                }
+                __syncthreads();
+                find<THREADS, 1024>(hist, wsum, found, need, w, lane);
+                const int d1 = found[0];
+                need = found[1];
+                const int cand1 = found[3];
+                cut |= static_cast<uint32_t>(d1) << 10;
+
+                if (cand1 == 1) {
+                    // Early exit #3 (~85% of positive rows): unique key in 21-bit bucket -> skip step 2!
+                    if (__any_sync(FULL, has_cand)) {
+                        const uint32_t p1 = cut >> 10;
+#pragma unroll
+                        for (int i = 0; i < KPT; ++i) {
+                            if ((key[i] >> 10) == p1) found[5] = static_cast<int>(key[i]);
+                        }
+                    }
+                    __syncthreads();
+                    cut = static_cast<uint32_t>(found[5]);
+                    need = 1;
+                } else {
+                    // Step 2: final 10-bit pass (bits 9..0, 1024 bins, warp-skip non-matching warps!)
+                    clear_hist<THREADS, 1024>(hist);
+                    __syncthreads();
+                    if (__any_sync(FULL, has_cand)) {
+                        const uint32_t p1 = cut >> 10;
+#pragma unroll
+                        for (int i = 0; i < KPT; ++i) {
+                            const uint32_t k = key[i];
+                            if ((k >> 10) == p1) atomicAdd(&hist[k & 0x3FFu], 1);
+                        }
+                    }
+                    __syncthreads();
+                    find<THREADS, 1024>(hist, wsum, found, need, w, lane);
+                    cut |= static_cast<uint32_t>(found[0]);
+                    need = found[1];
+                }
+            }
+        } else {
+            // General signed-float single-tile fallback (100% bit-exact for negative scores / -0.0f).
+            uint32_t prefix = 0u;
+            step_generic<0, THREADS, KPT>(hist, wsum, found, key, row, complete, prefix, need, w, lane, aligned16);
+            step_generic<1, THREADS, KPT>(hist, wsum, found, key, row, complete, prefix, need, w, lane, aligned16);
+            step_generic<2, THREADS, KPT>(hist, wsum, found, key, row, complete, prefix, need, w, lane, aligned16);
+            cut = prefix;
+        }
+    } else {
+        // Multi-tile path (> 131K context): 3 generic passes with float4 loads & zero-skip.
+        if (threadIdx.x == 0) found[2] = (complete + TILE - 1) / TILE;
+        __syncthreads();
+        uint32_t prefix = 0u;
+        step_generic<0, THREADS, KPT>(hist, wsum, found, key, row, complete, prefix, need, w, lane, aligned16);
+        step_generic<1, THREADS, KPT>(hist, wsum, found, key, row, complete, prefix, need, w, lane, aligned16);
+        step_generic<2, THREADS, KPT>(hist, wsum, found, key, row, complete, prefix, need, w, lane, aligned16);
+        cut = prefix;
+    }
+
+    const bool compact = idw < 0;
+    const bool stage_smem = (top <= (1 << B0));
+    int* const out = ids + static_cast<long long>(r) * (compact ? -idw : idw);
+    const int tiles = found[2];
+    int eq_carry = 0, placed = 0;
+    for (int t = 0; t < tiles && placed < top; ++t) {
+        const int base = t * TILE + w * SEG;
+        if (tiles > 1) (void)load_tile_f4<KPT>(key, row, base, complete, lane, aligned16);
+        place_tile<THREADS, KPT>(hist, wa, we, key, cut, need, base, complete, all_nonneg, stage_smem, compact, out,
+                                 ratio, w, lane, eq_carry, placed);
+    }
+
+    if (stage_smem) {
+        __syncthreads();
+        if (compact) {
+            if (((reinterpret_cast<uintptr_t>(out) & 15u) == 0u) && ((top & 3) == 0)) {
+                const int n4 = top >> 2;
+                for (int i = threadIdx.x; i < n4; i += THREADS) {
+                    *reinterpret_cast<int4*>(out + 4 * i) = *reinterpret_cast<const int4*>(hist + 4 * i);
+                }
+            } else {
+                for (int i = threadIdx.x; i < top; i += THREADS) out[i] = hist[i];
+            }
+        } else if (ratio == 4 && ((reinterpret_cast<uintptr_t>(out) & 15u) == 0u)) {
+            for (int p = threadIdx.x; p < top; p += THREADS) {
+                const int b4 = hist[p] * 4;
+                *reinterpret_cast<int4*>(out + 4 * p) = make_int4(b4, b4 + 1, b4 + 2, b4 + 3);
+            }
+        } else {
+            for (int p = threadIdx.x; p < top; p += THREADS) {
+                const int b = hist[p];
+                for (int k = 0; k < ratio; ++k) out[p * ratio + k] = b * ratio + k;
             }
         }
-        eq_carry += eq_tile;
-        placed += chosen_tile;
     }
-    const int tail = end - ratio * complete;  // the unfinished block's keys
-    if (threadIdx.x < tail) out[top * ratio + threadIdx.x] = ratio * complete + threadIdx.x;
+
+    const int tail = (p0_val + r + 1) - ratio * complete;  // the unfinished block's keys
+    if (compact) {
+        if (tail > 0 && threadIdx.x == 0) out[top] = complete;
+    } else {
+        if (threadIdx.x < tail) out[top * ratio + threadIdx.x] = ratio * complete + threadIdx.x;
+    }
     if (threadIdx.x == 0) {
         nkr[r] = top * ratio + tail;
         spr[r] = 1;
@@ -202,17 +484,17 @@ __device__ __forceinline__ void select_row(const float* __restrict__ sc, const i
 
 }  // namespace thor_sel
 
-// One entry a (threads, keys a thread) config; grid = rows, block = THREADS. Configs by the widest row's blocks:
-// <= 1,024 (128, 8), <= 2,048 (128, 16), <= 4,096 (256, 16), <= 8,192 (256, 32), <= 16,384 (512, 32), else (512, 64).
-#define TF_THOR_SELECT(T, K)                                                                                           \
-    extern "C" __global__ void __launch_bounds__(T)                                                                    \
+// One entry a (threads, keys a thread, min CTAs/SM) config; grid = rows, block = THREADS.
+// Configs by widest row's blocks: <=1024 (128,8), <=2048 (128,16), <=4096 (256,16), <=8192 (256,32), <=16384 (512,32), else (512,64).
+#define TF_THOR_SELECT(T, K, MIN_B)                                                                                    \
+    extern "C" __global__ void __launch_bounds__(T, MIN_B)                                                             \
         tf_thor_select_##T##_##K(const float* __restrict__ sc, const int* __restrict__ pos0, int* __restrict__ ids,   \
                                  int* __restrict__ nkr, int* __restrict__ spr, int nb, int idw, int top, int ratio) {  \
         thor_sel::select_row<T, K>(sc, pos0, ids, nkr, spr, nb, idw, top, ratio);                                     \
     }
-TF_THOR_SELECT(128, 8)
-TF_THOR_SELECT(128, 16)
-TF_THOR_SELECT(256, 16)
-TF_THOR_SELECT(256, 32)
-TF_THOR_SELECT(512, 32)
-TF_THOR_SELECT(512, 64)
+TF_THOR_SELECT(128, 8, 12)
+TF_THOR_SELECT(128, 16, 10)
+TF_THOR_SELECT(256, 16, 5)
+TF_THOR_SELECT(256, 32, 4)
+TF_THOR_SELECT(512, 32, 2)
+TF_THOR_SELECT(512, 64, 1)

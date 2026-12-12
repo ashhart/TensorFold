@@ -332,8 +332,8 @@ pub fn eosOf(gpa: std.mem.Allocator, io: std.Io, model_dir: []const u8) !i64 {
     return cfg.eos;
 }
 
-/// A table's row format: MLX affine words, NVFP4 codes with E4M3 group scales, FP8 rows, or 4-bit Gaussian Lloyd-Max.
-pub const Format = enum { mlx, nvfp4, fp8, ple4_lloyd };
+/// A table's row format: MLX affine words, NVFP4 codes with E4M3 group scales, FP8 rows, 4-bit Gaussian Lloyd-Max, or EXL3 K=4 mul1 trellis.
+pub const Format = enum { mlx, nvfp4, fp8, ple4_lloyd, ple4_exl3_mul1 };
 
 pub const ple4_env = "TF_THOR_PLE4_FILE";
 pub const ple4_env_alt = "TF_THOR_PLE_4BIT_PATH";
@@ -649,6 +649,291 @@ pub const Ple4Store = struct {
     }
 };
 
+pub const exl3_row_words: usize = 33;
+pub const exl3_row_bytes: usize = exl3_row_words * 2; // 66 B/row (word 0 = FP16 scale, words 1..32 = 128 4-bit nibbles)
+
+/// Decode one EXL3 K=4 mul1 n-gram trellis row (66 B) + FP16 head bias row (256 B) into 128 BF16 values.
+/// Exact bit-for-bit match to `ngram_codec.py` and `tf_thor_ple4_exl3_gather_*`.
+pub fn decodeExl3Row(row_bytes: []const u8, head_bias_bytes: []const u8, out: []u16) !void {
+    if (row_bytes.len != exl3_row_bytes or head_bias_bytes.len != 128 * 2 or out.len != 128)
+        return error.UnexpectedTensor;
+    const scale_bits = std.mem.readInt(u16, row_bytes[0..2], .little);
+    const scale: f32 = @floatCast(@as(f16, @bitCast(scale_bits)));
+    var syms: [128]u8 = undefined;
+    for (0..32) |w| {
+        const word = std.mem.readInt(u16, row_bytes[2 + w * 2 ..][0..2], .little);
+        syms[w * 4 + 0] = @intCast((word >> 0) & 0xF);
+        syms[w * 4 + 1] = @intCast((word >> 4) & 0xF);
+        syms[w * 4 + 2] = @intCast((word >> 8) & 0xF);
+        syms[w * 4 + 3] = @intCast((word >> 12) & 0xF);
+    }
+    for (0..128) |d| {
+        const s0: u16 = syms[d];
+        const s1: u16 = syms[(d +% 127) & 127];
+        const s2: u16 = syms[(d +% 126) & 127];
+        const s3: u16 = syms[(d +% 125) & 127];
+        const state: u16 = s0 | (s1 << 4) | (s2 << 8) | (s3 << 12);
+        const cb: f32 = @floatCast(core.exl3_format.codebookValue(.mul1, state));
+        const hb_bits = std.mem.readInt(u16, head_bias_bytes[d * 2 ..][0..2], .little);
+        const bias: f32 = @floatCast(@as(f16, @bitCast(hb_bits)));
+        out[d] = toBf16(cb * scale + bias);
+    }
+}
+
+/// GPU-resident EXL3 K=4 mul1 n-gram trellis PLE4 state + `thor_ple4.fatbin` kernels (100% CUDA-graph capturable).
+pub const Ple4Exl3Gpu = struct {
+    mod: cuda.Module,
+    gather_tokens: cuda.Function,
+    gather_rows: cuda.Function,
+    gather_lanes: cuda.Function,
+    trellis: cuda.DeviceBuffer, // [total_rows, 33] u16 (~9.84 GiB contiguous)
+    head_bias: cuda.DeviceBuffer, // [16, 128] u16 (FP16)
+    mult: cuda.DeviceBuffer,
+    sizes: cuda.DeviceBuffer,
+    offsets: cuda.DeviceBuffer,
+    total_rows: i64,
+    eos_id: i64,
+
+    const upload_chunk_bytes: usize = 64 * 1024 * 1024;
+
+    pub fn init(d: *const cuda.Driver, store: *const Ple4Exl3Store, hash: Hash) !Ple4Exl3Gpu {
+        if (hash.n != 3 or hash.heads != 16 or hash.dh != 128) return error.UnexpectedTensor;
+        var mod = try cuda.Module.loadExternal(d, "thor_ple4", null);
+        errdefer mod.unload();
+        const gather_tokens = try mod.function("tf_thor_ple4_exl3_gather_tokens");
+        const gather_rows = try mod.function("tf_thor_ple4_exl3_gather_rows");
+        const gather_lanes = try mod.function("tf_thor_ple4_exl3_gather_lanes");
+
+        const total_bytes = try std.math.mul(usize, @intCast(store.total_rows), exl3_row_bytes);
+        var trellis = try cuda.DeviceBuffer.alloc(d, total_bytes);
+        errdefer trellis.free();
+        var dst_off: usize = 0;
+        for (store.shards[0..store.n_shards]) |shard_bytes| {
+            var src_off: usize = 0;
+            while (src_off < shard_bytes.len) {
+                const take = @min(upload_chunk_bytes, shard_bytes.len - src_off);
+                try trellis.upload(dst_off, shard_bytes[src_off..][0..take]);
+                src_off += take;
+                dst_off += take;
+            }
+        }
+        if (dst_off != total_bytes) return error.UnexpectedTensor;
+
+        var head_bias = try cuda.DeviceBuffer.fromHost(d, store.head_bias);
+        errdefer head_bias.free();
+        var mult = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(hash.mult[0..3]));
+        errdefer mult.free();
+        var sizes = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(hash.sizes[0..16]));
+        errdefer sizes.free();
+        var offsets = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(hash.offsets[0..16]));
+        errdefer offsets.free();
+
+        // Release OS page-cache copy on Linux UMA after GPU upload so total unified RAM stays ~9.84 GiB.
+        if (@import("builtin").os.tag == .linux) {
+            if (store.file.file.map.section != null) {
+                _ = std.os.linux.madvise(store.file.file.map.memory.ptr, store.file.file.map.memory.len, std.os.linux.MADV.DONTNEED);
+            }
+        }
+        return .{
+            .mod = mod,
+            .gather_tokens = gather_tokens,
+            .gather_rows = gather_rows,
+            .gather_lanes = gather_lanes,
+            .trellis = trellis,
+            .head_bias = head_bias,
+            .mult = mult,
+            .sizes = sizes,
+            .offsets = offsets,
+            .total_rows = @intCast(store.total_rows),
+            .eos_id = hash.eos,
+        };
+    }
+
+    pub fn deinit(self: *Ple4Exl3Gpu) void {
+        self.offsets.free();
+        self.sizes.free();
+        self.mult.free();
+        self.head_bias.free();
+        self.trellis.free();
+        self.mod.unload();
+        self.* = undefined;
+    }
+
+    pub fn gatherTokens(
+        self: *const Ple4Exl3Gpu,
+        stream: cuda.Stream,
+        d_tok_ids: u64,
+        d_prev_toks: u64,
+        prev2: i32,
+        prev1: i32,
+        d_ple_emb: u64,
+        d_ple_xs: u64,
+        m: usize,
+    ) !void {
+        if (m == 0) return;
+        var a: cuda.Args = .{};
+        a.add(d_tok_ids);
+        a.add(d_prev_toks);
+        a.add(prev2);
+        a.add(prev1);
+        a.add(self.eos_id);
+        a.add(self.mult.ptr);
+        a.add(self.sizes.ptr);
+        a.add(self.offsets.ptr);
+        a.add(self.total_rows);
+        a.add(self.trellis.ptr);
+        a.add(self.head_bias.ptr);
+        a.add(d_ple_emb);
+        a.add(d_ple_xs);
+        a.add(@as(i32, @intCast(m)));
+        try cuda.launch.launch(self.gather_tokens, .{ .grid = .{ .x = @intCast(m), .y = 16, .z = 1 }, .block = .{ .x = 128 } }, stream, &a);
+    }
+
+    pub fn gatherRows(self: *const Ple4Exl3Gpu, stream: cuda.Stream, d_row_ids: u64, d_ple_emb: u64, d_ple_xs: u64, m: usize) !void {
+        if (m == 0) return;
+        var a: cuda.Args = .{};
+        a.add(d_row_ids);
+        a.add(self.total_rows);
+        a.add(self.trellis.ptr);
+        a.add(self.head_bias.ptr);
+        a.add(d_ple_emb);
+        a.add(d_ple_xs);
+        a.add(@as(i32, @intCast(m)));
+        try cuda.launch.launch(self.gather_rows, .{ .grid = .{ .x = @intCast(m), .y = 16, .z = 1 }, .block = .{ .x = 128 } }, stream, &a);
+    }
+
+    pub fn gatherLanes(
+        self: *const Ple4Exl3Gpu,
+        stream: cuda.Stream,
+        d_tok_ids: u64,
+        d_lane_of_row: u64,
+        d_row_in_lane: u64,
+        d_lane_prev: u64,
+        d_ple_emb: u64,
+        d_ple_xs: u64,
+        m: usize,
+    ) !void {
+        if (m == 0) return;
+        var a: cuda.Args = .{};
+        a.add(d_tok_ids);
+        a.add(d_lane_of_row);
+        a.add(d_row_in_lane);
+        a.add(d_lane_prev);
+        a.add(self.eos_id);
+        a.add(self.mult.ptr);
+        a.add(self.sizes.ptr);
+        a.add(self.offsets.ptr);
+        a.add(self.total_rows);
+        a.add(self.trellis.ptr);
+        a.add(self.head_bias.ptr);
+        a.add(d_ple_emb);
+        a.add(d_ple_xs);
+        a.add(@as(i32, @intCast(m)));
+        try cuda.launch.launch(self.gather_lanes, .{ .grid = .{ .x = @intCast(m), .y = 16, .z = 1 }, .block = .{ .x = 128 } }, stream, &a);
+    }
+};
+
+/// Mapped EXL3 `exl3_ngram_trellis` safetensors store (`ngram_embedding.safetensors`) with CPU fallback + GPU attach.
+pub const Ple4Exl3Store = struct {
+    file: Open,
+    shards: [max_shards][]const u8 = undefined,
+    n_shards: usize,
+    head_bias: []const u8,
+    total_rows: u64,
+    heads: usize,
+    gpu: ?Ple4Exl3Gpu = null,
+
+    pub fn open(gpa: std.mem.Allocator, io: std.Io, path: []const u8, hash: Hash) !*Ple4Exl3Store {
+        if (hash.dh != 128 or hash.shards == 0 or hash.shards > max_shards) return error.UnexpectedTensor;
+        var file = try Open.load(gpa, io, path);
+        errdefer file.close(gpa);
+        if (@import("builtin").os.tag != .windows) {
+            std.posix.madvise(file.file.map.memory.ptr, file.file.map.memory.len, std.posix.MADV.RANDOM) catch {};
+        }
+        const prefixes = [_][]const u8{
+            "model.language_model.layers.1.ple.ple_embedding.ngram_embedding",
+            "language_model.model.layers.1.ple.ple_embedding.ngram_embedding",
+        };
+        var name_buf: [200]u8 = undefined;
+        const base = for (prefixes) |cand| {
+            const probe = try std.fmt.bufPrint(&name_buf, "{s}.shard_0.trellis", .{cand});
+            if (file.file.get(probe) != null) break cand;
+        } else return error.MissingTensor;
+
+        const hb = try file.tensor(try std.fmt.bufPrint(&name_buf, "{s}.head_bias", .{base}), .f16);
+        if (hb.rank != 2 or hb.dim(0) != hash.heads or hb.dim(1) != 128 or hb.bytes.len != hash.heads * 128 * 2)
+            return error.UnexpectedTensor;
+
+        // Validate optional hash metadata tensors if embedded in ngram_embedding.safetensors.
+        if (file.file.get(try std.fmt.bufPrint(&name_buf, "{s}.head_offsets", .{base}))) |t| {
+            var got: [max_heads]i64 = undefined;
+            try readI64(t, got[0..hash.heads]);
+            if (!std.mem.eql(i64, got[0..hash.heads], hash.offsets[0..hash.heads])) return error.UnexpectedTensor;
+        }
+        if (file.file.get(try std.fmt.bufPrint(&name_buf, "{s}.head_vocab_sizes", .{base}))) |t| {
+            var got: [max_heads]i64 = undefined;
+            try readI64(t, got[0..hash.heads]);
+            if (!std.mem.eql(i64, got[0..hash.heads], hash.sizes[0..hash.heads])) return error.UnexpectedTensor;
+        }
+        if (file.file.get(try std.fmt.bufPrint(&name_buf, "{s}.layer_multipliers", .{base}))) |t| {
+            var got: [max_n]i64 = undefined;
+            try readI64(t, got[0..hash.n]);
+            if (!std.mem.eql(i64, got[0..hash.n], hash.mult[0..hash.n])) return error.UnexpectedTensor;
+        }
+
+        const self = try gpa.create(Ple4Exl3Store);
+        errdefer gpa.destroy(self);
+        self.* = .{
+            .file = file,
+            .n_shards = hash.shards,
+            .head_bias = hb.bytes,
+            .total_rows = @intCast(hash.starts[hash.shards]),
+            .heads = hash.heads,
+        };
+        for (0..hash.shards) |s| {
+            const expected_rows: usize = @intCast(hash.starts[s + 1] - hash.starts[s]);
+            const st_t = try self.file.tensor(try std.fmt.bufPrint(&name_buf, "{s}.shard_{d}.trellis", .{ base, s }), .i16);
+            if (st_t.rank != 2 or st_t.dim(0) != expected_rows or st_t.dim(1) != exl3_row_words or st_t.bytes.len != expected_rows * exl3_row_bytes)
+                return error.UnexpectedTensor;
+            self.shards[s] = st_t.bytes;
+        }
+        return self;
+    }
+
+    pub fn destroy(self: *Ple4Exl3Store, gpa: std.mem.Allocator) void {
+        if (self.gpu) |*g| g.deinit();
+        self.file.close(gpa);
+        gpa.destroy(self);
+    }
+
+    pub fn decodeRow(self: *const Ple4Exl3Store, hash: Hash, head: usize, row: i64, out: []u16) !void {
+        if (head >= self.heads) return error.UnexpectedTensor;
+        const loc = try hash.locate(row);
+        const raw = self.shards[loc.shard][loc.local * exl3_row_bytes ..][0..exl3_row_bytes];
+        const hb = self.head_bias[head * 128 * 2 ..][0 .. 128 * 2];
+        try decodeExl3Row(raw, hb, out);
+    }
+
+    pub fn attachGpu(self: *Ple4Exl3Store, d: *const cuda.Driver, hash: Hash) !void {
+        if (self.gpu != null) return;
+        self.gpu = try Ple4Exl3Gpu.init(d, self, hash);
+        const total_gib = @as(f64, @floatFromInt(self.total_rows * exl3_row_bytes)) / (1024.0 * 1024.0 * 1024.0);
+        std.log.info("n-gram table: attached GPU-resident EXL3 K=4 mul1 PLE ({d} rows x {d}B, {d:.2} GiB, {d} shards)", .{
+            self.total_rows, exl3_row_bytes, total_gib, self.n_shards,
+        });
+    }
+};
+
+fn exl3NgramPath(gpa: std.mem.Allocator, io: std.Io, model_dir: []const u8) ?[]u8 {
+    const path = std.fs.path.join(gpa, &.{ model_dir, "ngram_embedding.safetensors" }) catch return null;
+    const f = std.Io.Dir.cwd().openFile(io, path, .{}) catch {
+        gpa.free(path);
+        return null;
+    };
+    f.close(io);
+    return path;
+}
+
 pub fn ple4PathFromEnv() ?[]const u8 {
     for ([_][*:0]const u8{ ple4_env, ple4_env_alt }) |name| {
         if (std.c.getenv(name)) |v| {
@@ -676,6 +961,7 @@ pub const Ngram = struct {
     read_mode: ple_reader.Mode = .mmap,
     direct: ?*ple_odirect.DirectAio = null,
     ple4: ?*Ple4Store = null,
+    ple4_exl3: ?*Ple4Exl3Store = null,
     warm_ahead: bool = false,
     pool: ?*ple_pool.Pool = null, // the gather's parked workers (null: every row on the caller's thread)
     warmer: ?std.Thread = null, // warm's read-ahead thread until joined (waitWarm, deinit)
@@ -683,6 +969,10 @@ pub const Ngram = struct {
     pub fn init(gpa: std.mem.Allocator, io: std.Io, model_dir: []const u8) !Ngram {
         if (ple4PathFromEnv()) |ple4_path| {
             return initWithPle4(gpa, io, model_dir, ple4_path);
+        }
+        if (exl3NgramPath(gpa, io, model_dir)) |exl3_path| {
+            defer gpa.free(exl3_path);
+            return initWithExl3Ple4(gpa, io, model_dir, exl3_path);
         }
         const cfg = try readSpec(gpa, io, model_dir);
         var g: Ngram = .{ .gpa = gpa, .hash = try Hash.init(.{
@@ -721,7 +1011,7 @@ pub const Ngram = struct {
             .mlx => try tableScale(gpa, io, model_dir, wm),
             .nvfp4 => try readScale(gpa, io, model_dir, wm, "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale_2", true),
             .fp8 => try readScale(gpa, io, model_dir, wm, "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale", true),
-            .ple4_lloyd => unreachable,
+            .ple4_lloyd, .ple4_exl3_mul1 => unreachable,
         };
         const dh = g.hash.dh;
         var key: [180]u8 = undefined;
@@ -746,7 +1036,7 @@ pub const Ngram = struct {
                 .mlx => .u32,
                 .nvfp4 => .u8,
                 .fp8 => .f8_e4m3,
-                .ple4_lloyd => unreachable,
+                .ple4_lloyd, .ple4_exl3_mul1 => unreachable,
             };
             const w = try file.tensor(try partNameFor(&key, shard, nested, "weight", modelopt), dtype);
             const expected_rows: usize = @intCast(g.hash.starts[shard + 1] - g.hash.starts[shard]);
@@ -803,15 +1093,48 @@ pub const Ngram = struct {
         return g;
     }
 
+    /// Initialize Ngram backed by EXL3 `exl3_ngram_trellis` (`ngram_embedding.safetensors`, K=4 mul1, 66 B/row).
+    pub fn initWithExl3Ple4(gpa: std.mem.Allocator, io: std.Io, model_dir: []const u8, ngram_path: []const u8) !Ngram {
+        const cfg = try readSpec(gpa, io, model_dir);
+        var g: Ngram = .{ .gpa = gpa, .hash = try Hash.init(.{
+            .vocab = cfg.vocab,
+            .ngram = cfg.ngram,
+            .per = cfg.per,
+            .base = cfg.base,
+            .divisor = cfg.divisor,
+            .shards = cfg.shards,
+            .seed = cfg.seed,
+            .eos = cfg.eos,
+            .ple_dim = cfg.ple_dim,
+            .ple_index = cfg.ple_index,
+        }), .scale = 1, .format = .ple4_exl3_mul1 };
+        errdefer g.deinit();
+        const store = try Ple4Exl3Store.open(gpa, io, ngram_path, g.hash);
+        errdefer store.destroy(gpa);
+        g.ple4_exl3 = store;
+        g.pool = try ple_pool.Pool.create(gpa, io);
+        const total_gib = @as(f64, @floatFromInt(store.total_rows * exl3_row_bytes)) / (1024.0 * 1024.0 * 1024.0);
+        std.log.info("n-gram table: EXL3 K=4 mul1 PLE active ({d} rows x {d}B, {d:.2} GiB, {d} shards): {s}", .{
+            store.total_rows, exl3_row_bytes, total_gib, store.n_shards, ngram_path,
+        });
+        return g;
+    }
+
     /// Upload 4-bit PLE table into Thor unified GPU memory and load `thor_ple4.fatbin` for CUDA-graphable gather.
     pub fn attachGpu(g: *Ngram, d: *const cuda.Driver) !bool {
-        const p = g.ple4 orelse return false;
-        try p.attachGpu(d, g.hash);
-        return true;
+        if (g.ple4) |p| {
+            try p.attachGpu(d, g.hash);
+            return true;
+        }
+        if (g.ple4_exl3) |p| {
+            try p.attachGpu(d, g.hash);
+            return true;
+        }
+        return false;
     }
 
     pub fn hasGpuPle4(g: *const Ngram) bool {
-        return g.ple4 != null and g.ple4.?.gpu != null;
+        return (g.ple4 != null and g.ple4.?.gpu != null) or (g.ple4_exl3 != null and g.ple4_exl3.?.gpu != null);
     }
 
     /// Advance a sequence's n-gram history window past `tokens` identically to `rows()`.
@@ -834,13 +1157,27 @@ pub const Ngram = struct {
         d_ple_xs: u64,
         m: usize,
     ) !void {
-        const gpu = if (g.ple4) |p| (p.gpu orelse return error.Invalid) else return error.Invalid;
-        try gpu.gatherTokens(stream, d_tok_ids, d_prev_toks, prev2, prev1, d_ple_emb, d_ple_xs, m);
+        if (g.ple4) |p| {
+            const gpu = p.gpu orelse return error.Invalid;
+            return gpu.gatherTokens(stream, d_tok_ids, d_prev_toks, prev2, prev1, d_ple_emb, d_ple_xs, m);
+        }
+        if (g.ple4_exl3) |p| {
+            const gpu = p.gpu orelse return error.Invalid;
+            return gpu.gatherTokens(stream, d_tok_ids, d_prev_toks, prev2, prev1, d_ple_emb, d_ple_xs, m);
+        }
+        return error.Invalid;
     }
 
     pub fn gatherGpuRows(g: *const Ngram, stream: cuda.Stream, d_row_ids: u64, d_ple_emb: u64, d_ple_xs: u64, m: usize) !void {
-        const gpu = if (g.ple4) |p| (p.gpu orelse return error.Invalid) else return error.Invalid;
-        try gpu.gatherRows(stream, d_row_ids, d_ple_emb, d_ple_xs, m);
+        if (g.ple4) |p| {
+            const gpu = p.gpu orelse return error.Invalid;
+            return gpu.gatherRows(stream, d_row_ids, d_ple_emb, d_ple_xs, m);
+        }
+        if (g.ple4_exl3) |p| {
+            const gpu = p.gpu orelse return error.Invalid;
+            return gpu.gatherRows(stream, d_row_ids, d_ple_emb, d_ple_xs, m);
+        }
+        return error.Invalid;
     }
 
     pub fn gatherGpuLanes(
@@ -854,12 +1191,20 @@ pub const Ngram = struct {
         d_ple_xs: u64,
         m: usize,
     ) !void {
-        const gpu = if (g.ple4) |p| (p.gpu orelse return error.Invalid) else return error.Invalid;
-        try gpu.gatherLanes(stream, d_tok_ids, d_lane_of_row, d_row_in_lane, d_lane_prev, d_ple_emb, d_ple_xs, m);
+        if (g.ple4) |p| {
+            const gpu = p.gpu orelse return error.Invalid;
+            return gpu.gatherLanes(stream, d_tok_ids, d_lane_of_row, d_row_in_lane, d_lane_prev, d_ple_emb, d_ple_xs, m);
+        }
+        if (g.ple4_exl3) |p| {
+            const gpu = p.gpu orelse return error.Invalid;
+            return gpu.gatherLanes(stream, d_tok_ids, d_lane_of_row, d_row_in_lane, d_lane_prev, d_ple_emb, d_ple_xs, m);
+        }
+        return error.Invalid;
     }
 
     pub fn deinit(g: *Ngram) void {
         g.waitWarm();
+        if (g.ple4_exl3) |p| p.destroy(g.gpa);
         if (g.ple4) |p| p.destroy(g.gpa);
         if (g.direct) |d| d.destroy();
         if (g.pool) |p| p.destroy();
@@ -890,12 +1235,14 @@ pub const Ngram = struct {
         var bytes: usize = 0;
         if (g.format == .ple4_lloyd) {
             if (g.ple4) |p| bytes += advise(p.map.memory);
+        } else if (g.format == .ple4_exl3_mul1) {
+            if (g.ple4_exl3) |p| bytes += advise(p.file.file.map.memory);
         } else {
             for (0..g.hash.shards) |shard| switch (g.format) {
                 .nvfp4 => bytes += advise(g.tables[shard].codes) + advise(g.tables[shard].scales),
                 .mlx => bytes += advise(g.w[shard]) + advise(g.s[shard]) + advise(g.b[shard]),
                 .fp8 => bytes += advise(g.tables8[shard].codes),
-                .ple4_lloyd => unreachable,
+                .ple4_lloyd, .ple4_exl3_mul1 => unreachable,
             };
         }
         std.debug.print("n-gram table: {d:.1} GiB read ahead into the page cache\n", .{@as(f64, @floatFromInt(bytes)) / (1 << 30)});
@@ -926,6 +1273,14 @@ pub const Ngram = struct {
             }
             return;
         }
+        if (g.format == .ple4_exl3_mul1) {
+            const pe = g.ple4_exl3 orelse return error.UnexpectedTensor;
+            for (lo..hi) |i| {
+                const head = i % g.hash.heads;
+                try pe.decodeRow(g.hash, head, ids[i], out[i * dh ..][0..dh]);
+            }
+            return;
+        }
         for (lo..hi) |i| {
             const loc = try g.hash.locate(ids[i]);
             const row = out[i * dh ..][0..dh];
@@ -937,7 +1292,7 @@ pub const Ngram = struct {
                     try g.tables8[loc.shard].gather(&.{loc.local}, row)
                 else
                     try g.tables[loc.shard].gather(&.{loc.local}, row),
-                .ple4_lloyd => unreachable,
+                .ple4_lloyd, .ple4_exl3_mul1 => unreachable,
             }
         }
     }
@@ -1198,6 +1553,42 @@ test "Ngram.initWithPle4 gathers exact 4-bit Lloyd-Max rows (with and without FP
         }
         try std.testing.expectEqualSlices(i64, &ref_hist, &hist);
     }
+}
+
+test "decodeExl3Row matches ngram_codec.py K=4 mul1 bit-for-bit across all 128 columns" {
+    var raw: [exl3_row_bytes]u8 = undefined;
+    std.mem.writeInt(u16, raw[0..2], 0x3555, .little);
+    for (0..32) |i| {
+        const w: u16 = @truncate(i *% 0x9E37 +% 0x1357);
+        std.mem.writeInt(u16, raw[2 + i * 2 ..][0..2], w, .little);
+    }
+    var hb: [128 * 2]u8 = undefined;
+    for (0..128) |d| {
+        const val_f: f32 = (@as(f32, @floatFromInt(d % 17)) - 8.0) * 0.0625;
+        const h_bits: u16 = @bitCast(@as(f16, @floatCast(val_f)));
+        std.mem.writeInt(u16, hb[d * 2 ..][0..2], h_bits, .little);
+    }
+    var got: [128]u16 = undefined;
+    try decodeExl3Row(&raw, &hb, &got);
+    const want = [128]u16{
+        0xbf34, 0xbeb0, 0xbefa, 0xbe31, 0xbf42, 0xbe83, 0x3e10, 0x3e52,
+        0x3e76, 0x3e2e, 0x3ede, 0x3e80, 0x3ec6, 0xbc8e, 0x3e73, 0x3f21,
+        0x3f4f, 0xbd13, 0xbe4a, 0xbf8d, 0xbf1f, 0xbef7, 0x3aa5, 0xbddc,
+        0xbdf0, 0x3dfd, 0x3eae, 0x3e45, 0x3f29, 0x3e82, 0xbd2d, 0x3d14,
+        0x3f0d, 0x3cf9, 0xbf1c, 0xbf85, 0xbf29, 0xbcff, 0x3e9b, 0xbe2c,
+        0x3ded, 0x3f2d, 0x3efe, 0x3e82, 0x3f1f, 0x3e06, 0xbeb8, 0x3e83,
+        0x3f2f, 0x3ead, 0x3f18, 0xbec5, 0xbee6, 0xbd9b, 0x3e27, 0x3dc1,
+        0xbe78, 0xbf06, 0x3eb9, 0xbdd1, 0x3e37, 0xbdc6, 0x3df0, 0xbead,
+        0x3eee, 0x3f4a, 0x3ea1, 0x3d2a, 0xbe5e, 0xbe12, 0xbf0d, 0xbcc9,
+        0xbe93, 0xbd91, 0x3f28, 0x3ee9, 0x3efe, 0x3f22, 0x3e8f, 0x3e85,
+        0xbe6f, 0x3ef9, 0xbb92, 0x3e9c, 0x3efa, 0xbf44, 0xbf30, 0xbeae,
+        0xbf25, 0xbdf1, 0xbd61, 0xbef3, 0x3d5e, 0xbe2b, 0xbedf, 0xbd65,
+        0x3f05, 0x3e13, 0x3eae, 0x3ea5, 0x3ebc, 0x3f12, 0xbec9, 0xbecc,
+        0xbed3, 0xbf42, 0xbf45, 0x3cb1, 0xbef7, 0x3eee, 0xbe0b, 0x3eec,
+        0x3e5e, 0x3ed4, 0x3f23, 0x3f61, 0x3e16, 0xbe07, 0x3eb6, 0xbe36,
+        0xbe8e, 0xbed2, 0xbf69, 0xbeab, 0x3e6b, 0xbf6a, 0xbf5a, 0xbedc,
+    };
+    try std.testing.expectEqualSlices(u16, &want, &got);
 }
 
 test {

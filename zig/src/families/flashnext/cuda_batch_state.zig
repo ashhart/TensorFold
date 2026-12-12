@@ -355,6 +355,20 @@ pub const Scratch = struct {
     hc_part_bytes: usize = 0,
     inv: u64 = 0,
     dummy: u64 = 0,
+    /// EXL3 dense & routed expert scratch (allocated only when `Sizes.exl3` is true).
+    exl3_xh: u64 = 0,
+    exl3_z: u64 = 0,
+    exl3_cnt: u64 = 0,
+    exl3_seg_tmp: u64 = 0,
+    exl3_tail_tmp: u64 = 0,
+    exl3_moe: u64 = 0,
+    exl3_moe_rows: usize = 0,
+    exl3_pf: u64 = 0,
+    exl3_moe_pf: u64 = 0,
+    /// Dedicated side-stream EXL3 shared_expert scratch (concurrent overlap with routed MoE for n <= 128).
+    exl3_sh_xh: u64 = 0,
+    exl3_sh_z: u64 = 0,
+    exl3_sh_cnt: u64 = 0,
     /// Pinned host copies of what a pass uploads (ids, positions, n-gram rows and sums), owned until the copies land.
     host: ?cuda.HostBuffer = null,
     /// The uploads from `host` and the event recorded after a pass's last one: the next pass waits before writing it.
@@ -414,6 +428,46 @@ pub const Scratch = struct {
         return @alignCast(std.mem.bytesAsSlice(f32, s.host.?.bytes[hostAt(s.cap)[3]..][0 .. n * (dims / 32) * 4]));
     }
 
+    /// Sized for up to sk=16 on n<=4096 / sk=32 on n<=2048 / sk=8 on n=8192 at m=128 (32 MiB fp32 partials).
+    const exl3_z_bytes: usize = 32 << 20;
+    const exl3_moe_chunk_cap: usize = 256;
+
+    fn exl3MoeBytes(rows: usize, slot_n: usize) usize {
+        const dummy_layer: cuda.exl3_experts.Layer = .{
+            .gate = 0,
+            .up = 0,
+            .down = 0,
+            .gate_k2 = 0,
+            .up_k2 = 0,
+            .down_k2 = 0,
+            .suh_g = 0,
+            .suh_u = 0,
+            .svh_g = 0,
+            .svh_u = 0,
+            .suh_d = 0,
+            .svh_d = 0,
+            .experts = experts_n,
+            .dims = dims,
+            .width = moe_w,
+            .codebook = .mul1,
+        };
+        return cuda.exl3_experts.fusedBytes(dummy_layer, rows, slot_n) catch 0;
+    }
+
+    fn exl3PrefillDenseBytes(cap: usize) usize {
+        return if (comptime @hasDecl(cuda, "thor_exl3_prefill"))
+            cuda.thor_exl3_prefill.Prefill.scratchBytesDense(cap, @max(@max(dims, out_k), gdn.value_dim))
+        else
+            0;
+    }
+
+    fn exl3PrefillMoeBytes(cap: usize, slot_n: usize) usize {
+        return if (comptime @hasDecl(cuda, "thor_exl3_prefill"))
+            cuda.thor_exl3_prefill.Prefill.scratchBytesMoe(cap, slot_n, dims, moe_w)
+        else
+            0;
+    }
+
     /// Bytes `alloc(cap)` takes on the device.
     pub fn bytes(cap: usize, z: Sizes) usize {
         const head_rows = z.head_rows;
@@ -437,6 +491,17 @@ pub const Scratch = struct {
         n += cap * wide * 2 * 2 + cap * streams * 4 + vocab * 2 + head_rows * vocab + half * 4 + 4096;
         n += (cap + 1) * dims * 4 + cap * pocket_stride * 4;
         n += cap * out_k * 4 + cap * dims * 6;
+        if (z.exl3) {
+            const max_k: usize = @max(@max(dims, out_k), gdn.value_dim);
+            const moe_rows = @min(cap, exl3_moe_chunk_cap);
+            const sh_cap: usize = @min(cap, 128);
+            const sh_dim: usize = @max(dims, z.shared);
+            const sh_cnt_bytes: usize = @as(usize, 8) * cdiv(sh_dim, 128) * 4;
+            n += @as(usize, 128) * max_k * 2 + exl3_z_bytes + @as(usize, 8) * (vocab / 128) * 4;
+            n += @as(usize, 128) * proj_row * 2 + cap * 128 * 2 + exl3MoeBytes(moe_rows, z.slots);
+            n += sh_cap * sh_dim * 2 + @as(usize, 16) * sh_cap * sh_dim * 4 + sh_cnt_bytes;
+            n += exl3PrefillDenseBytes(cap) + exl3PrefillMoeBytes(cap, z.slots);
+        }
         return n;
     }
 
@@ -529,6 +594,30 @@ pub const Scratch = struct {
         try s.bufs.items[s.bufs.items.len - 1].uploadAsync(0, std.mem.sliceAsBytes(&inv), stream.handle);
         s.dummy = try s.add(gpa, d, 4096);
         try s.bufs.items[s.bufs.items.len - 1].fill8(0, stream.handle);
+        if (z.exl3) {
+            const max_k: usize = @max(@max(dims, out_k), gdn.value_dim);
+            s.exl3_xh = try s.add(gpa, d, @as(usize, 128) * max_k * 2);
+            s.exl3_z = try s.add(gpa, d, exl3_z_bytes);
+            s.exl3_cnt = try s.add(gpa, d, @as(usize, 8) * (vocab / 128) * 4);
+            try s.bufs.items[s.bufs.items.len - 1].fill8(0, stream.handle);
+            s.exl3_seg_tmp = try s.add(gpa, d, @as(usize, 128) * proj_row * 2);
+            s.exl3_tail_tmp = try s.add(gpa, d, cap * 128 * 2);
+            const moe_rows = @min(cap, exl3_moe_chunk_cap);
+            s.exl3_moe_rows = moe_rows;
+            const moe_bytes = exl3MoeBytes(moe_rows, z.slots);
+            if (moe_bytes > 0) s.exl3_moe = try s.add(gpa, d, moe_bytes);
+            const sh_cap: usize = @min(cap, 128);
+            const sh_dim: usize = @max(dims, z.shared);
+            const sh_cnt_bytes: usize = @as(usize, 8) * cdiv(sh_dim, 128) * 4;
+            s.exl3_sh_xh = try s.add(gpa, d, sh_cap * sh_dim * 2);
+            s.exl3_sh_z = try s.add(gpa, d, @as(usize, 16) * sh_cap * sh_dim * 4);
+            s.exl3_sh_cnt = try s.add(gpa, d, sh_cnt_bytes);
+            try s.bufs.items[s.bufs.items.len - 1].fill8(0, stream.handle);
+            const pf_dense = exl3PrefillDenseBytes(cap);
+            if (pf_dense > 0) s.exl3_pf = try s.add(gpa, d, pf_dense);
+            const pf_moe = exl3PrefillMoeBytes(cap, z.slots);
+            if (pf_moe > 0) s.exl3_moe_pf = try s.add(gpa, d, pf_moe);
+        }
         try stream.synchronize();
         s.host = try cuda.HostBuffer.alloc(d, hostAt(cap)[6]);
         s.staging = .{ .q = .{ .stream = stream, .event = try cuda.Event.init(d, false) } };
@@ -631,6 +720,16 @@ pub const Gather = struct {
 test {
     _ = @import("cuda_batch_state_test.zig");
     _ = @import("cuda_nvfp4_tile.zig");
+}
+
+test "32K single-pass EXL3 scratch budget fits safely inside Thor's 66 GiB free RAM on 35B" {
+    if (dims == 2048) {
+        const b16k = Scratch.bytes(16384, .{ .exl3 = true });
+        const b32k = Scratch.bytes(32768, .{ .exl3 = true });
+        try std.testing.expect(b32k > b16k);
+        // 35B single-pass 32K scratch (~16.2 GiB) leaves ~50 GiB free out of 66 GiB on 128 GiB Thor.
+        try std.testing.expect(b32k < @as(usize, 20) << 30);
+    }
 }
 
 pub const Pg = @import("cuda_glue.zig").Pg;

@@ -5,6 +5,9 @@ const mixed = @import("cuda_mixed_experts.zig");
 
 pub fn run(self: anytype, native: *const mixed.Owned, n: usize) !void {
     if (!native.split_shared and native.rank != 0) return;
+    if (!native.split_shared and (native.shared[0].exl3 != null or native.shared[1].exl3 != null or native.shared[2].exl3 != null)) {
+        return @import("cuda_batch_side.zig").run(self, self.stream, native, n);
+    }
     const s = self.s;
     const dims = wt.dims;
     const glue = self.tri.own orelse return error.NativeGlueRequired;

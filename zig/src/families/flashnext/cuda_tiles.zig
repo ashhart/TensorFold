@@ -36,8 +36,96 @@ fn sweepOf(m: usize, bm: usize, k: usize) usize {
     return @max(@as(usize, 1), @min(cdiv(m, bm), (12 << 20) / (bm * k * 2)));
 }
 
-/// x [m, k] times w: the native lane, the 16-row lane tile, or from 64 rows the prompt tile (folded with K slices).
-pub fn matmul(k: *const Kernels, stream: cuda.Stream, x: u64, xs: u64, w: Q4, out: u64, part: u64, native_part: u64, m: usize, sk: usize) !usize {
+/// EXL3 scratch pointers borrowed from `Scratch` for dense/stitched projections.
+pub const Exl3Scratch = struct {
+    xh: u64 = 0,
+    z: u64 = 0,
+    cnt: u64 = 0,
+    seg_tmp: u64 = 0,
+    tail_tmp: u64 = 0,
+    pf: u64 = 0,
+
+    pub fn from(s: *const Scratch) Exl3Scratch {
+        return .{
+            .xh = s.exl3_xh,
+            .z = s.exl3_z,
+            .cnt = s.exl3_cnt,
+            .seg_tmp = s.exl3_seg_tmp,
+            .tail_tmp = s.exl3_tail_tmp,
+            .pf = s.exl3_pf,
+        };
+    }
+
+    pub fn fromShared(s: *const Scratch) Exl3Scratch {
+        return .{
+            .xh = s.exl3_sh_xh,
+            .z = s.exl3_sh_z,
+            .cnt = s.exl3_sh_cnt,
+            .seg_tmp = 0,
+            .tail_tmp = 0,
+            .pf = 0,
+        };
+    }
+};
+
+/// EXL3 single or stitched projection (+ optional small dense BF16 tail) into `dst_ptr` (BF16 or FP32).
+pub fn matmulExl3(k: *const Kernels, stream: cuda.Stream, x: u64, w: Q4, dst_ptr: u64, native_part: u64, exl3_s: Exl3Scratch, m: usize, out_f32: bool) !void {
+    const ex = w.exl3 orelse return error.UnsupportedQuantization;
+    const elem_bytes: usize = if (out_f32) 4 else 2;
+    const out_dtype: cuda.exl3.DType = if (out_f32) .f32 else .bf16;
+    for (ex.segs[0..ex.count]) |seg| {
+        var handled = false;
+        if (comptime @hasDecl(cuda, "thor_exl3_prefill")) {
+            if (m >= cuda.thor_exl3_prefill.Prefill.minDenseRows() and exl3_s.pf != 0) {
+                if (k.thor_exl3_prefill) |*pf| {
+                    if (cuda.thor_exl3_prefill.Prefill.supportsDense(seg.weight, m)) {
+                        try pf.matmulDense(stream, seg.weight, x, w.k, m, dst_ptr + seg.col_offset * elem_bytes, w.n, out_f32, exl3_s.pf);
+                        handled = true;
+                    }
+                }
+            }
+        }
+        if (!handled) {
+            const lin = if (k.exl3_linear) |*l| l else return error.UnsupportedQuantization;
+            if (comptime @hasDecl(cuda.exl3.Linear, "matmulStrided")) {
+                try lin.matmulStrided(stream, seg.weight, x, w.k, .bf16, m, dst_ptr + seg.col_offset * elem_bytes, w.n, out_dtype, exl3_s.xh, exl3_s.z, exl3_s.cnt);
+            } else {
+                var r: usize = 0;
+                while (r < m) {
+                    const take = @min(@as(usize, 128), m - r);
+                    const x_row = x + r * w.k * 2;
+                    const dst_row = dst_ptr + (r * w.n + seg.col_offset) * elem_bytes;
+                    if (seg.weight.n == w.n and seg.col_offset == 0) {
+                        try lin.matmul(stream, seg.weight, x_row, .bf16, take, dst_row, out_dtype, exl3_s.xh, exl3_s.z, exl3_s.cnt);
+                    } else {
+                        if (out_f32 or exl3_s.seg_tmp == 0) return error.Exl3Scratch;
+                        try lin.matmul(stream, seg.weight, x_row, .bf16, take, exl3_s.seg_tmp, .bf16, exl3_s.xh, exl3_s.z, exl3_s.cnt);
+                        try @import("cuda_batch_ops.zig").copyCols(k, stream, exl3_s.seg_tmp, seg.weight.n, dst_row, w.n, seg.weight.n, take);
+                    }
+                    r += take;
+                }
+            }
+        }
+    }
+    if (ex.tail_native) |tw| {
+        if (out_f32 or exl3_s.tail_tmp == 0) return error.Exl3Scratch;
+        try k.nativeMatmul(stream, x, w.k, m, tw, exl3_s.tail_tmp, native_part, .bf16);
+        try @import("cuda_batch_ops.zig").copyCols(k, stream, exl3_s.tail_tmp, ex.tail_n, dst_ptr + ex.tail_col * 2, w.n, ex.tail_n, m);
+    }
+}
+
+/// x [m, k] times w: the EXL3 lane, the native lane, the 16-row lane tile, or from 64 rows the prompt tile (folded with K slices).
+pub fn matmul(k: *const Kernels, stream: cuda.Stream, x: u64, xs: u64, w: Q4, out: u64, part: u64, native_part: u64, exl3_s: Exl3Scratch, m: usize, sk: usize) !usize {
+    if (w.exl3 != null) {
+        if (sk == 1) {
+            try matmulExl3(k, stream, x, w, out, native_part, exl3_s, m, false);
+            return 1;
+        }
+        try matmulExl3(k, stream, x, w, part, native_part, exl3_s, m, true);
+        const bytes = m * w.n * 4;
+        try stream.d.check(stream.d.api.cuMemsetD8Async(part + bytes, 0, bytes, stream.handle), "cuMemsetD8Async");
+        return 2;
+    }
     if (w.native) |native| {
         if (sk == 1) {
             try k.nativeMatmul(stream, x, w.k, m, native, out, native_part, .bf16);

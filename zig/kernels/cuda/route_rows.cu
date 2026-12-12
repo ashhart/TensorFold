@@ -182,3 +182,340 @@ extern "C" __global__ void __launch_bounds__(128) tf_route_topk_w32(const float*
         WTS[static_cast<long long>(r) * SLOTS + TOPK] = rbf(tf_sigmoid(rbf(row[NE])));
     }
 }
+
+namespace tf_route_tc {
+
+#if defined(__CUDA_ARCH_FEAT_SM100_ALL) || defined(__CUDA_ARCH_FEAT_SM103_ALL) || defined(__CUDA_ARCH_FEAT_SM110_ALL)
+#define TF_ROUTE_TC 1
+#else
+#define TF_ROUTE_TC 0
+#endif
+
+constexpr int BM = 128;
+constexpr int BN = 256;
+constexpr int BK = 64;
+constexpr int A_STG = BM * BK * 2;          // 16,384 B (128 rows x 64 bf16, SW128)
+constexpr int B_STG = BN * BK * 2;          // 32,768 B (256 experts x 64 bf16, SW128)
+constexpr int S_A0 = 0;
+constexpr int S_B0 = S_A0 + A_STG;          // 16,384 B
+constexpr int S_A1 = S_B0 + B_STG;          // 49,152 B
+constexpr int S_B1 = S_A1 + A_STG;          // 65,536 B
+constexpr int S_BAR = S_B1 + B_STG;         // 98,304 B (96 KiB)
+constexpr int NBAR = 5;                     // b_full[2], b_empty[2], b_done
+constexpr int SMEM = S_BAR + NBAR * 8 + 24; // 98,368 B -> 2 CTAs/SM (2 * 99.4 KiB < 227 KiB)
+constexpr int THREADS = 160;                // 4 loader/epilogue warps (128) + 1 MMA warp (32)
+constexpr uint32_t TM_COLS = 256;           // 256 TMEM cols -> exact 2 CTAs/SM on Thor (512 cols/SM)
+static_assert((S_A0 & 1023) == 0 && (S_B0 & 1023) == 0 && (S_A1 & 1023) == 0 && (S_B1 & 1023) == 0,
+              "SW128 buffers must be 1024B aligned");
+static_assert(2 * (SMEM + 1024) <= 227 * 1024, "two fused router CTAs per SM on Thor");
+
+#if TF_ROUTE_TC
+__device__ __forceinline__ uint32_t su32(const void* p) { return static_cast<uint32_t>(__cvta_generic_to_shared(p)); }
+__device__ __forceinline__ void bar_init(uint32_t b, uint32_t n) {
+    asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;\n" ::"r"(b), "r"(n) : "memory");
+}
+__device__ __forceinline__ void bar_arrive(uint32_t b) {
+    asm volatile("{\n\t.reg .b64 st;\n\tmbarrier.arrive.shared::cta.b64 st, [%0];\n\t}\n" ::"r"(b) : "memory");
+}
+__device__ __forceinline__ void bar_wait(uint32_t b, uint32_t parity) {
+    uint32_t ok;
+    do {
+        asm volatile(
+            "{\n\t.reg .pred p;\n\tmbarrier.try_wait.parity.shared::cta.b64 p, [%1], %2;\n\tselp.u32 %0, 1, 0, p;\n\t}\n"
+            : "=r"(ok) : "r"(b), "r"(parity) : "memory");
+    } while (!ok);
+}
+__device__ __forceinline__ void cp16z(uint32_t dst, const void* src, bool ok) {
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" ::"r"(dst), "l"(src), "r"(ok ? 16 : 0) : "memory");
+}
+__device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n" ::: "memory"); }
+__device__ __forceinline__ void cp_wait0() { asm volatile("cp.async.wait_group 0;\n" ::: "memory"); }
+__device__ __forceinline__ void cp_wait1() { asm volatile("cp.async.wait_group 1;\n" ::: "memory"); }
+__device__ __forceinline__ void proxy_fence() { asm volatile("fence.proxy.async.shared::cta;\n" ::: "memory"); }
+__device__ __forceinline__ void tc_before() { asm volatile("tcgen05.fence::before_thread_sync;\n" ::: "memory"); }
+__device__ __forceinline__ void tc_after() { asm volatile("tcgen05.fence::after_thread_sync;\n" ::: "memory"); }
+__device__ __forceinline__ void tm_alloc(uint32_t dst, uint32_t cols) {
+    asm volatile("tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [%0], %1;\n" ::"r"(dst), "r"(cols)
+                 : "memory");
+    asm volatile("tcgen05.relinquish_alloc_permit.cta_group::1.sync.aligned;\n" ::: "memory");
+}
+__device__ __forceinline__ void tm_dealloc(uint32_t t, uint32_t cols) {
+    asm volatile("tcgen05.dealloc.cta_group::1.sync.aligned.b32 %0, %1;\n" ::"r"(t), "r"(cols) : "memory");
+}
+__device__ __forceinline__ void ld32(uint32_t t, uint32_t (&v)[32]) {
+    asm volatile(
+        "tcgen05.ld.sync.aligned.32x32b.x32.b32 {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, "
+        "%16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];\n"
+        : "=r"(v[0]), "=r"(v[1]), "=r"(v[2]), "=r"(v[3]), "=r"(v[4]), "=r"(v[5]), "=r"(v[6]), "=r"(v[7]), "=r"(v[8]),
+          "=r"(v[9]), "=r"(v[10]), "=r"(v[11]), "=r"(v[12]), "=r"(v[13]), "=r"(v[14]), "=r"(v[15]), "=r"(v[16]),
+          "=r"(v[17]), "=r"(v[18]), "=r"(v[19]), "=r"(v[20]), "=r"(v[21]), "=r"(v[22]), "=r"(v[23]), "=r"(v[24]),
+          "=r"(v[25]), "=r"(v[26]), "=r"(v[27]), "=r"(v[28]), "=r"(v[29]), "=r"(v[30]), "=r"(v[31])
+        : "r"(t) : "memory");
+    asm volatile("tcgen05.wait::ld.sync.aligned;\n" ::: "memory");
+}
+__device__ __forceinline__ void mma_s(uint32_t d, uint64_t a, uint64_t b, uint32_t idesc, uint32_t acc) {
+    asm volatile(
+        "{\n\t.reg .pred e, p;\n\telect.sync _|e, 0xffffffff;\n\tsetp.ne.b32 p, %4, 0;\n\t@e "
+        "tcgen05.mma.cta_group::1.kind::f16 [%0], %1, %2, %3, p;\n\t}\n" ::"r"(d),
+        "l"(a), "l"(b), "r"(idesc), "r"(acc) : "memory");
+}
+__device__ __forceinline__ void commit_e(uint32_t b) {
+    asm volatile(
+        "{\n\t.reg .pred e;\n\telect.sync _|e, 0xffffffff;\n\t@e "
+        "tcgen05.commit.cta_group::1.mbarrier::arrive::one.shared::cluster.b64 [%0];\n\t}\n" ::"r"(b) : "memory");
+}
+__device__ constexpr uint32_t idesc_bf16(uint32_t n) {
+    return (1u << 4) | (1u << 7) | (1u << 10) | ((n >> 3) << 17) | ((128u >> 4) << 24);
+}
+__device__ __forceinline__ uint64_t sdesc128_km(uint32_t addr) {
+    return (uint64_t)((addr & 0x3FFFFu) >> 4) | (1ull << 16) | ((uint64_t)(1024u >> 4) << 32) | (1ull << 46) |
+           (2ull << 61);
+}
+#endif
+
+}  // namespace tf_route_tc
+
+// sm_110a tcgen05 fused Router GEMM (M=128, N=256, 256 TMEM cols = 2 CTAs/SM) + Top-8 Softmax + shared gate.
+// Eliminates 2.34 GB router_l DRAM traffic and standalone topk_w32 launch; zero register spills via 8 x ld32 streaming.
+extern "C" __global__ void __launch_bounds__(tf_route_tc::THREADS, 2)
+    tf_thor_route_topk_tc(const __nv_bfloat16* __restrict__ X, int x_ld, const __nv_bfloat16* __restrict__ W,
+                          int* __restrict__ PICK, float* __restrict__ WTS, int M, int D, int NE, int TOPK, int SLOTS,
+                          int shared) {
+    using namespace tf_route_tc;
+#if TF_ROUTE_TC
+    extern __shared__ __align__(1024) unsigned char sm[];
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+    const int m0 = static_cast<int>(blockIdx.x) * BM;
+    const int nstages = D / BK;
+    if (nstages <= 0) return;
+
+    const uint32_t base = su32(sm);
+    const uint32_t b_full = base + S_BAR;
+    const uint32_t b_empty = b_full + 16;
+    const uint32_t b_done = b_empty + 16;
+    uint32_t* slot = reinterpret_cast<uint32_t*>(sm + S_BAR + NBAR * 8);
+
+    if (tid == 0) {
+        bar_init(b_full + 0, 4);
+        bar_init(b_full + 8, 4);
+        bar_init(b_empty + 0, 1);
+        bar_init(b_empty + 8, 1);
+        bar_init(b_done, 1);
+        asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
+    }
+    if (warp == 4) tm_alloc(su32(slot), TM_COLS);
+    tc_before();
+    __syncthreads();
+    tc_after();
+    const uint32_t tm = *slot;
+
+    if (warp < 4) {
+        const int r_in = lane >> 3, col8 = lane & 7;
+        auto issue_stage = [&](int st) {
+            const int buf = st & 1;
+            const int k0 = st * BK;
+            const uint32_t a_base = base + (buf ? S_A1 : S_A0);
+            const uint32_t b_base = base + (buf ? S_B1 : S_B0);
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                const int n = warp * 32 + i * 4 + r_in;
+                const int r = m0 + n;
+                const bool ok = r < M;
+                cp16z(a_base + n * 128 + ((col8 ^ (n & 7)) << 4),
+                      X + static_cast<long long>(ok ? r : 0) * x_ld + k0 + col8 * 8, ok);
+            }
+#pragma unroll
+            for (int i = 0; i < 16; ++i) {
+                const int n = warp * 64 + i * 4 + r_in;
+                const bool ok = n < NE;
+                cp16z(b_base + n * 128 + ((col8 ^ (n & 7)) << 4),
+                      W + static_cast<long long>(ok ? n : 0) * D + k0 + col8 * 8, ok);
+            }
+            cp_commit();
+        };
+
+        float shared_acc = 0.0f;
+        const int row_r = m0 + tid;
+        const bool row_ok = row_r < M;
+        const int sw = tid & 7;
+
+        issue_stage(0);
+        for (int st = 0; st < nstages; ++st) {
+            const int buf = st & 1;
+            if (st + 1 < nstages) {
+                const int ns = st + 1;
+                if (ns >= 2) bar_wait(b_empty + 8 * (ns & 1), ((ns >> 1) & 1) ^ 1);
+                issue_stage(ns);
+                cp_wait1();
+            } else {
+                cp_wait0();
+            }
+            proxy_fence();
+            __syncwarp();
+            if (lane == 0) bar_arrive(b_full + 8 * buf);
+
+            // Compute shared-expert gate dot product directly from staged A_smem (hidden behind tcgen05 MMA!).
+            if (shared && row_ok) {
+                const unsigned char* a_row = sm + (buf ? S_A1 : S_A0) + tid * 128;
+                const __nv_bfloat16* w_sh = W + static_cast<long long>(NE) * D + st * BK;
+#pragma unroll
+                for (int c8 = 0; c8 < 8; ++c8) {
+                    const uint4 xv = *reinterpret_cast<const uint4*>(a_row + ((c8 ^ sw) << 4));
+                    const uint4 wv = __ldg(reinterpret_cast<const uint4*>(w_sh + c8 * 8));
+                    const uint32_t xw[4] = {xv.x, xv.y, xv.z, xv.w};
+                    const uint32_t ww[4] = {wv.x, wv.y, wv.z, wv.w};
+#pragma unroll
+                    for (int j = 0; j < 4; ++j) {
+                        shared_acc = __fmaf_rn(__uint_as_float(xw[j] << 16), __uint_as_float(ww[j] << 16), shared_acc);
+                        shared_acc = __fmaf_rn(__uint_as_float(xw[j] & 0xFFFF0000u),
+                                               __uint_as_float(ww[j] & 0xFFFF0000u), shared_acc);
+                    }
+                }
+            }
+        }
+
+        // Wait for MMA completion, stream 8 x 32 logits from TMEM directly into sorted Top-8 registers (0 spills!).
+        bar_wait(b_done, 0);
+        tc_after();
+        const uint32_t tD = tm + ((uint32_t)(32 * warp) << 16);
+        float best_v[8];
+        int best_i[8];
+#pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            best_v[k] = -INFINITY;
+            best_i[k] = 0x7fffffff;
+        }
+#pragma unroll 1
+        for (int c = 0; c < 8; ++c) {
+            uint32_t raw[32];
+            ld32(tD + 32 * c, raw);
+#pragma unroll
+            for (int j = 0; j < 32; ++j) {
+                const int idx = 32 * c + j;
+                if (idx < NE) {
+                    const float v = __uint_as_float(raw[j]);
+                    if (v > best_v[7] || (v == best_v[7] && idx < best_i[7])) {
+                        best_v[7] = v;
+                        best_i[7] = idx;
+#pragma unroll
+                        for (int k = 6; k >= 0; --k) {
+                            if (best_v[k + 1] > best_v[k] ||
+                                (best_v[k + 1] == best_v[k] && best_i[k + 1] < best_i[k])) {
+                                const float tv = best_v[k];
+                                best_v[k] = best_v[k + 1];
+                                best_v[k + 1] = tv;
+                                const int ti = best_i[k];
+                                best_i[k] = best_i[k + 1];
+                                best_i[k + 1] = ti;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (row_ok) {
+            const float top = best_v[0];
+            float ex[8];
+            float total = 0.0f;
+#pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                if (k < TOPK) {
+                    ex[k] = tf_exp(__fsub_rn(best_v[k], top));
+                    total = __fadd_rn(total, ex[k]);
+                }
+            }
+            int* pick_row = PICK + static_cast<long long>(row_r) * SLOTS;
+            float* wts_row = WTS + static_cast<long long>(row_r) * SLOTS;
+#pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                if (k < TOPK) {
+                    pick_row[k] = best_i[k];
+                    wts_row[k] = rbf(__fdiv_rn(ex[k], total));
+                }
+            }
+            if (shared) {
+                pick_row[TOPK] = NE;
+                wts_row[TOPK] = rbf(tf_sigmoid(rbf(shared_acc)));
+            }
+        }
+    } else {
+        const uint32_t id_bf16 = idesc_bf16(BN);
+        for (int st = 0; st < nstages; ++st) {
+            const int buf = st & 1;
+            bar_wait(b_full + 8 * buf, (st >> 1) & 1);
+            tc_after();
+            const uint32_t a_base = base + (buf ? S_A1 : S_A0);
+            const uint32_t b_base = base + (buf ? S_B1 : S_B0);
+#pragma unroll
+            for (int k = 0; k < BK / 16; ++k) {
+                mma_s(tm, sdesc128_km(a_base + k * 32), sdesc128_km(b_base + k * 32), id_bf16,
+                      (st > 0 || k > 0) ? 1u : 0u);
+            }
+            if (st + 1 < nstages) {
+                commit_e(b_empty + 8 * buf);
+            } else {
+                commit_e(b_done);
+            }
+        }
+    }
+
+    tc_before();
+    __syncthreads();
+    tc_after();
+    if (warp == 4) tm_dealloc(tm, TM_COLS);
+#else
+    // Non-sm_110a safe fallback (exact dot product + Top-8 softmax, never traps).
+    const int r = static_cast<int>(blockIdx.x) * BM + static_cast<int>(threadIdx.x);
+    if (threadIdx.x >= BM || r >= M) return;
+    const __nv_bfloat16* xr = X + static_cast<long long>(r) * x_ld;
+    float best_v[8];
+    int best_i[8];
+#pragma unroll
+    for (int k = 0; k < 8; ++k) {
+        best_v[k] = -INFINITY;
+        best_i[k] = 0x7fffffff;
+    }
+    for (int e = 0; e < NE; ++e) {
+        const __nv_bfloat16* wr = W + static_cast<long long>(e) * D;
+        float acc = 0.0f;
+        for (int k = 0; k < D; ++k) acc = __fmaf_rn(bf(xr[k]), bf(wr[k]), acc);
+        if (acc > best_v[7] || (acc == best_v[7] && e < best_i[7])) {
+            best_v[7] = acc;
+            best_i[7] = e;
+#pragma unroll
+            for (int k = 6; k >= 0; --k) {
+                if (best_v[k + 1] > best_v[k] || (best_v[k + 1] == best_v[k] && best_i[k + 1] < best_i[k])) {
+                    const float tv = best_v[k]; best_v[k] = best_v[k + 1]; best_v[k + 1] = tv;
+                    const int ti = best_i[k]; best_i[k] = best_i[k + 1]; best_i[k + 1] = ti;
+                }
+            }
+        }
+    }
+    const float top = best_v[0];
+    float ex[8], total = 0.0f;
+#pragma unroll
+    for (int k = 0; k < 8; ++k) {
+        if (k < TOPK) {
+            ex[k] = tf_exp(__fsub_rn(best_v[k], top));
+            total = __fadd_rn(total, ex[k]);
+        }
+    }
+    int* pick_row = PICK + static_cast<long long>(r) * SLOTS;
+    float* wts_row = WTS + static_cast<long long>(r) * SLOTS;
+#pragma unroll
+    for (int k = 0; k < 8; ++k) {
+        if (k < TOPK) {
+            pick_row[k] = best_i[k];
+            wts_row[k] = rbf(__fdiv_rn(ex[k], total));
+        }
+    }
+    if (shared) {
+        const __nv_bfloat16* wr = W + static_cast<long long>(NE) * D;
+        float acc = 0.0f;
+        for (int k = 0; k < D; ++k) acc = __fmaf_rn(bf(xr[k]), bf(wr[k]), acc);
+        pick_row[TOPK] = NE;
+        wts_row[TOPK] = rbf(tf_sigmoid(rbf(acc)));
+    }
+#endif
+}

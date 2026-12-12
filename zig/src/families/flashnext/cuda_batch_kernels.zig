@@ -19,6 +19,15 @@ const kv_nvfp4 = @import("cuda_kv_nvfp4.zig");
 const gdn_recover = @import("cuda_gdn_recover.zig");
 const thor_attn_lanes = @import("cuda_thor_attn_lanes.zig");
 
+pub const has_thor_exl3_prefill = @hasDecl(cuda, "thor_exl3_prefill");
+pub const ThorExl3Prefill = if (has_thor_exl3_prefill) blk: {
+    if (@hasDecl(cuda.thor_exl3_prefill, "Prefill")) break :blk cuda.thor_exl3_prefill.Prefill;
+    if (@hasDecl(cuda.thor_exl3_prefill, "ThorExl3Prefill")) break :blk cuda.thor_exl3_prefill.ThorExl3Prefill;
+    break :blk cuda.thor_exl3_prefill.Kernels;
+} else struct {
+    pub fn unload(_: *@This()) void {}
+};
+
 /// The DeltaNet kernels of one head geometry: the full heads', or their `_h8` twins' (8 key and 24 value heads).
 pub const Gdn = struct {
     front: cuda.Function,
@@ -98,6 +107,10 @@ pub const Kernels = struct {
     tfq3: ?cuda.tfq3.Kernels = null,
     /// TFQ5 routed experts (1.5..5.0 bpw Gaussian Trellis) when serving a TFQ5 checkpoint.
     tfq5: ?cuda.tfq5.Kernels = null,
+    /// EXL3 dense & routed expert kernels (loaded when serving an EXL3 checkpoint).
+    exl3_linear: ?cuda.exl3.Linear = null,
+    exl3_experts: ?cuda.exl3_experts.Experts = null,
+    thor_exl3_prefill: ?ThorExl3Prefill = null,
     expert_tile: ?cuda.experts_tile.Tile = null,
     /// The DeltaNet kernels for the whole layer's heads and for a rank's half under the head split (gdnSet).
     gdn: Gdn,
@@ -148,6 +161,9 @@ pub const Kernels = struct {
         k.forms = Forms.resolve();
         k.tfq3 = null;
         k.tfq5 = null;
+        k.exl3_linear = null;
+        k.exl3_experts = null;
+        k.thor_exl3_prefill = null;
         k.expert_tile = null;
         k.thor_select = null;
         k.thor = null;
@@ -320,6 +336,16 @@ pub const Kernels = struct {
         }
     }
 
+    pub fn loadExl3(k: *Kernels, d: *const cuda.Driver) !void {
+        if (k.exl3_linear == null) k.exl3_linear = try cuda.exl3.Linear.load(d);
+        if (k.exl3_experts == null) k.exl3_experts = try cuda.exl3_experts.Experts.load(d);
+        if (comptime has_thor_exl3_prefill) {
+            if (k.thor_exl3_prefill == null) {
+                k.thor_exl3_prefill = try ThorExl3Prefill.load(d);
+            }
+        }
+    }
+
     pub fn deinit(k: *Kernels) void {
         if (k.thor_attn_lanes) |*t| t.unload();
         if (k.gdn_recover) |*t| t.unload();
@@ -332,6 +358,9 @@ pub const Kernels = struct {
         if (k.thor_gdn) |*t| t.unload();
         if (k.thor) |*t| t.unload();
         if (k.thor_select) |*t| t.unload();
+        if (k.thor_exl3_prefill) |*t| t.unload();
+        if (k.exl3_experts) |*t| t.unload();
+        if (k.exl3_linear) |*t| t.unload();
         if (k.tfq5) |*t| t.unload();
         if (k.tfq3) |*t| t.unload();
         if (k.expert_tile) |*tile| tile.unload();
