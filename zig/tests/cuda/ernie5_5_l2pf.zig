@@ -74,7 +74,9 @@ const Log = struct {
 /// A run's logits (every read, in order), its stream's state bytes after it, and each forward call's prefetch gate.
 const Run = struct { logits: std.ArrayList(f32) = .empty, state: []u8 = &.{}, eligible: [64]bool = undefined, calls: usize = 0 };
 
+/// Before each forward call of `n` rows: its boundary in the log and its gate, so `lg.run` checks the call on its own.
 fn note(r: *Run, m: *const Model, n: usize) void {
+    Log.put(.call);
     r.eligible[r.calls] = l2pf.rowsPrefetch(n, m.heads());
     r.calls += 1;
 }
@@ -95,27 +97,30 @@ fn argmax(xs: []const f32) u32 {
     return @intCast(best);
 }
 
-/// The prompt in chunks, a full verify window, a rewind and a 9-row call past heads(), then greedy one-row steps.
+/// The prompt a chunk per call (a feed of at most `rows` ids is one), a verify window, a 9-row call, greedy steps.
 fn sequence(a: std.mem.Allocator, m: *Model, prompt: []const u32, window: []const u32) !Run {
     var r: Run = .{};
     var st = try m.open();
     defer m.close(&st);
     for (st.buffers.items) |b| try b.fill8(0, m.s.handle); // unwritten rows compare too
-    try m.feed(&st, prompt);
     var at: usize = 0;
-    while (at < prompt.len) : (at += @min(rows, prompt.len - at)) note(&r, m, @min(rows, prompt.len - at));
+    while (at < prompt.len) : (at += rows) {
+        const part = prompt[at..@min(at + rows, prompt.len)];
+        note(&r, m, part.len);
+        try m.feed(&st, part);
+    }
     try read(a, &r, m, 1);
-    try m.feedWindow(&st, window);
     note(&r, m, window.len);
+    try m.feedWindow(&st, window);
     try read(a, &r, m, window.len);
     try m.rewind(&st, st.len - window.len);
-    try m.feed(&st, prompt[0 .. m.heads() + 1]);
     note(&r, m, m.heads() + 1);
+    try m.feed(&st, prompt[0 .. m.heads() + 1]);
     try read(a, &r, m, 1);
     for (0..steps) |_| {
         const v: usize = m.w.config.vocab;
-        try m.feed(&st, &.{argmax(r.logits.items[r.logits.items.len - v ..])});
         note(&r, m, 1);
+        try m.feed(&st, &.{argmax(r.logits.items[r.logits.items.len - v ..])});
         try read(a, &r, m, 1);
     }
     var bytes: std.ArrayList(u8) = .empty;
@@ -185,6 +190,7 @@ fn unjoined(on: *Model) !void {
     } else unreachable;
     const one = [_]lg.Site{.{ .at = p.spans[i].at, .rows = p.spans[i].rows }};
     Log.clear();
+    Log.put(.call);
     try p.fork(on.s, i / 3, @fromBackingInt(@intCast(i % 3)));
     const caught = if (lg.run(Log.ops[0..Log.n], ids(on, p), &one, &.{true})) false else |e| e == error.JoinMissing;
     try check.expect(caught, "ernie5_5-l2pf: a fork without its join passed the log check", .{});
