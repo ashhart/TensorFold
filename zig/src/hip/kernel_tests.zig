@@ -37,7 +37,7 @@ test "the code objects load on this device and every kernel the launchers use re
     defer ctx.deinit();
     var arch_buffer: [256]u8 = undefined;
     const arch = try @import("device_arch.zig").query(&r, 0, &arch_buffer);
-    try std.testing.expectEqualStrings(kernels.arch, arch);
+    try std.testing.expect(@import("caps.zig").compatible(kernels.arch, arch));
     var l = try Launcher.load(&r, .{ .products = .{ .gfx12 = true } }, kernels.images);
     defer l.unload();
 }

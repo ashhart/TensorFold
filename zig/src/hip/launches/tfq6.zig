@@ -38,6 +38,10 @@ pub const Fns = struct {
     moe_down_a8_wmma_fused: Function,
     has_wmma: bool = false,
 
+    pub fn configureWmma(fns: *Fns, chip: @import("../caps.zig").Caps, enabled: bool) void {
+        fns.has_wmma = enabled and (chip.matrix == .wmma11 or chip.matrix == .wmma12);
+    }
+
     pub fn load(m: Module) Error!Fns {
         return .{
             .moe_gu_a16 = try m.function("tf_tfq6_moe_gu_a16"),

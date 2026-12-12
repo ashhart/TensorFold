@@ -47,7 +47,7 @@ fn fillSigns(rng: *rig.Rng, n: u32, out: *std.ArrayList(u16)) !u32 {
 test "tfq6 a8 wmma gu and down match scalar a8 bit-for-bit across rates, shapes, and flags" {
     const t = try Rig.open(16 << 20);
     defer t.close();
-    if (!t.on.tfq6.has_wmma) return;
+    if (!t.on.tfq6.has_wmma) return error.SkipZigTest;
 
     const dims: u32 = 256;
     const x_stride: u32 = 260; // > dims and 4-element aligned for f32 vector loads
@@ -484,7 +484,7 @@ fn runFusedParityShape(t: *Rig, dims: u32, inter: u32, seed: u64) !void {
 test "tfq6 a8 fused wmma v2 matches scalar a8 bit-for-bit across rectangular shapes, nbc=1, BM=64 boundaries, and y aliasing" {
     const t = try Rig.open(32 << 20);
     defer t.close();
-    if (!t.on.tfq6.has_wmma) return;
+    if (!t.on.tfq6.has_wmma) return error.SkipZigTest;
     try runFusedParityShape(t, 256, 128, 0x51C0_F05E_D202_6BEE);
     try runFusedParityShape(t, 128, 256, 0x7A11_C0DE_9102_3344);
 }

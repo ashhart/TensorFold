@@ -80,7 +80,7 @@ fn fillConfig(n: u32) launch.Config {
     return .{ .grid = .{ .x = (n + 255) / 256 }, .block = .{ .x = 256 } };
 }
 
-test "device copies, word fills, mapped host memory, a module global and wave32" {
+test "device copies, word fills, mapped host memory, a module global and native wave size" {
     var r = try Runtime.open();
     defer r.close();
     var ctx = try Context.init(&r, 0);
@@ -141,7 +141,8 @@ test "device copies, word fills, mapped host memory, a module global and wave32"
     try stream.synchronize();
     var wave: i32 = 0;
     try b.download(0, std.mem.asBytes(&wave));
-    try std.testing.expectEqual(@as(i32, 32), wave);
+    const native = @import("caps.zig").Caps.of(codeobject.arch).?;
+    try std.testing.expect(@import("caps.zig").waveAgrees(native, wave, try ctx.attribute(.warp_size)));
 }
 
 const runtime_check = @import("runtime.zig").check;
@@ -272,7 +273,8 @@ test "a cooperative grid of one block a compute unit, and the device's attribute
     defer stream.deinit();
     var name_buf: [256]u8 = undefined;
     try std.testing.expect((try ctx.name(&name_buf)).len > 0);
-    try std.testing.expectEqual(@as(c_int, 32), try ctx.attribute(.warp_size));
+    const native = @import("caps.zig").Caps.of(codeobject.arch).?;
+    try std.testing.expectEqual(@as(c_int, native.wave), try ctx.attribute(.warp_size));
     // Windows HIP has no cooperative launch support (ROCm/HIP#3640), so the grid runs plain there.
     const cooperative = (try ctx.attribute(.cooperative_launch)) != 0;
     const cus: u32 = @intCast(try ctx.attribute(.multiprocessor_count));

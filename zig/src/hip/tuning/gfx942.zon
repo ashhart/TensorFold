@@ -1,0 +1,15 @@
+// Provisional portable FP16 choices; costs are ordering only, with no measured throughput claim.
+.{
+    .gfx = "gfx942",
+    .entries = .{
+        .{ .id = "mlx.project.decode.stream", .cost = 0 },
+        .{ .id = "mlx.project.decode.reference", .cost = 1 },
+        .{ .id = "mlx.group.decode.stream", .cost = 0 },
+        .{ .id = "mlx.routed.decode.row", .cost = 0 },
+        .{ .id = "mlx.routed.decode.lanes", .cost = 1 },
+        .{ .id = "mlx.routed.decode.block", .cost = 2 },
+        .{ .id = "mlx.routed_act.decode.stream", .cost = 0 },
+        .{ .id = "mlx.project.prefill.block", .cost = 0 },
+        .{ .id = "mlx.routed.prefill.block", .cost = 0 },
+    },
+}

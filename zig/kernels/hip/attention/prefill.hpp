@@ -74,7 +74,11 @@ __device__ __forceinline__ uint4 kept(word4 w, bool in) {
 // x from lane ^ M of its 16-lane row (M < 16): a DPP row_xmask move, all lanes active.
 template <int M>
 __device__ __forceinline__ float row_xor(float x) {
+    #if defined(__gfx942__)
+    return __shfl_xor(x, M, 16);
+#else
     return __builtin_bit_cast(float, __builtin_amdgcn_mov_dpp(__builtin_bit_cast(int, x), 0x160 + M, 0xf, 0xf, false));
+#endif
 }
 
 // A 16-lane row's max and sum by xor butterflies over lane distances 8, 4, 2, 1, each lane taking own then partner.
@@ -96,7 +100,11 @@ __device__ __forceinline__ float row_sum16(float x) {
 template <typename P>
 __device__ __forceinline__ P row_lane(P x, unsigned sel) {
     const int w = __builtin_bit_cast(int, x);
+    #if defined(__gfx942__)
+    return __builtin_bit_cast(P, __shfl(w, static_cast<int>(sel & 15), 16));
+#else
     return __builtin_bit_cast(P, __builtin_amdgcn_permlane16(w, w, sel, sel, true, false));
+#endif
 }
 
 // Either 16-bit half of `w` has every exponent bit of `top` set: an infinity or NaN.
@@ -106,7 +114,7 @@ __device__ __forceinline__ bool nonfinite2(unsigned w, unsigned top) {
 
 // q rounds to the cache type once into LDS, p stays in registers; PAGED: pooled k, v; !CAUSAL: rows see every key.
 template <typename Cache, bool PAGED, bool CAUSAL, bool MASKED, bool EDGE>
-__device__ void fa_dot2(const float* __restrict__ q, const Cache* __restrict__ k, const Cache* __restrict__ v,
+__device__ __forceinline__ void fa_dot2(const float* __restrict__ q, const Cache* __restrict__ k, const Cache* __restrict__ v,
                         float* __restrict__ out, int qlen, int span, int heads, int kv_heads, int d, float scale,
                         int q_pos0, long long k_sb, long long k_sh, long long k_ss, long long v_sb, long long v_sh,
                         long long v_ss, const unsigned* table, int count) {

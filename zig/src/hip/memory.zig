@@ -350,3 +350,40 @@ test "usage counts held bytes and the device peak" {
     count(false, 0, 7);
     try std.testing.expectEqual(before.device, usage(true).peak);
 }
+
+test "large discrete buffers preserve allocation copy length and offsets above32 bits" {
+    const Mock = struct {
+        var allocation: usize = 0;
+        var copied: usize = 0;
+        var destination: usize = 0;
+        fn alloc(out: *abi.DevicePtr, n: usize) callconv(.c) abi.Result {
+            allocation = n;
+            out.* = @ptrFromInt(4096);
+            return 0;
+        }
+        fn sync(_: abi.Stream) callconv(.c) abi.Result {
+            return 0;
+        }
+        fn free(_: abi.DevicePtr) callconv(.c) abi.Result {
+            return 0;
+        }
+        fn copy(dst: abi.DevicePtr, _: abi.DevicePtr, n: usize) callconv(.c) abi.Result {
+            destination = @intFromPtr(dst);
+            copied = n;
+            return 0;
+        }
+    };
+    var r: runtime.Runtime = undefined;
+    r.api.hipMalloc = Mock.alloc;
+    r.api.hipFree = Mock.free;
+    r.api.hipMemcpyDtoD = Mock.copy;
+    r.api.hipStreamSynchronize = Mock.sync;
+    const g: usize = 1 << 30;
+    var buffer = try DeviceBuffer.alloc(&r, 192 * g);
+    defer buffer.free();
+    try std.testing.expectEqual(192 * g, Mock.allocation);
+    try buffer.copyFrom(5 * g, 8192, 6 * g + 17);
+    try std.testing.expectEqual(4096 + 5 * g, Mock.destination);
+    try std.testing.expectEqual(6 * g + 17, Mock.copied);
+    try std.testing.expectEqual(@as(u64, 4096 + 191 * g), try buffer.address(191 * g));
+}
