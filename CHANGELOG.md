@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+hip: support host callback graph splits with owned context cleanup (#7734). Thanks to @jayleaton.
+
 - metal: serve Nanbeige4.3-3B BF16 on any Apple GPU through the Llama forward (#7678). Thanks to @jschmied.
 
 - lanes: add opt-in interactive streaming continuity scheduling (#7743).
