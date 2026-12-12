@@ -8,6 +8,7 @@ const other = [_]u32{ 19, 1, 4, 17, 9, 6, 12, 24 };
 const steps = 4;
 
 pub fn run(comptime G: type, comptime D: type, comptime L: type, comptime read: anytype, a: std.mem.Allocator, io: std.Io, b: *G.Storage, loader: anytype) !void {
+    if (comptime !G.has_exl3) @compileError("the K4 ngram gate opens EXL3 packs: build its Gpu over a core with exl3_projection");
     const E = @import("engine.zig").Engine(G);
     const Gate = @import("device_gate.zig").Gate(G, D, L, read);
     const S = struct {
