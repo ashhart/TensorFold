@@ -349,6 +349,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TF_QWEN35_CPU_THREADS` | Whole count 1 through 255 of CPU worker threads beside the engine thread; unset: the logical CPUs less one. The three `TF_QWEN35_CPU_*` settings are checked only by the `zig build native-cpu` binary |
 | `TF_QWEN35_CPU_WINDOWS` | `0` or `1`; `1` admits verify windows of up to 16 rows on the CPU engine once its exactness check passes |
 | `TF_QWEN35_CPU_TRACE` | `0` or `1`; `1` prints each one-token draw's top two logits and their margin on stderr |
+| `TF_LING_SME2` | Exactly `0` or `1`, checked once at first Ling CPU row projection; default off. `1` on an aarch64 Linux host with FEAT_SME2 (probed through AT_HWCAP2) accumulates each dense row dot through four independent 8-lane accumulators instead of one, feeding the wider vector pipes; the reduction order differs from the default kernel's, so the arm only exists when asked. On any other host `1` warns and rows keep the portable path |
 
 The video-token reader has no fixed model-independent token ceiling. Its unsigned storage width is not a useful token budget.
 The request geometry and model context decide whether a parsed budget fits; zero remains accepted as before.
