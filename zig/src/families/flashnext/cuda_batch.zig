@@ -419,6 +419,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     const plan: cuda.grouped.Plan = .{ .members = s.members, .items = s.items, .counts = s.counts, .rank = s.rank, .hist = s.hist };
                     if (lw.native_experts) |*native| return moe_native.run(self, native, n, pairs, plan);
                     if (n >= 64) {
+                        if (self.k.tiles.fexp_up.handle == null) return error.UnsupportedQuantization;
                         // prompt rows on 64-pair factored tiles, expert_rows' bits
                         try self.k.router.route(self.stream, s.picks, pairs, e, tk.fexp_tile, plan);
                         const items64 = cdiv(pairs, tk.fexp_tile) + e;
@@ -426,6 +427,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         try tiles.expertsMaybeIdx(self.stream, self.k.tiles.fexp_down, self.k.tiles.fexp_idx_down, 4, s.moe_act, moe_w, 0, lw.experts_down.ptr, lw.experts_down_table.ptr, moe_w / 32, dims / 32, plan, s.y, dims, items64);
                         return;
                     }
+                    if (self.k.moe.up_fn.handle == null) return error.UnsupportedQuantization;
                     try self.k.router.route(self.stream, s.picks, pairs, e, rows_tile, plan);
                     const items = cdiv(pairs, rows_tile) + e;
                     try self.k.moe.runMaybeIdx(self.stream, true, s.mixed, dims, s.slots, lw.experts_up.ptr, lw.experts_up_table.ptr, dims / 32, moe_w / 32, plan, s.moe_act, moe_w, items);
