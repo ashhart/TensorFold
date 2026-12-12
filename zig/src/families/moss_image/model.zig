@@ -5,6 +5,7 @@ const cfg = @import("config.zig");
 const host = @import("host.zig");
 const wts = @import("weights.zig");
 const ks = @import("kernels.zig");
+const tf = @import("transformer.zig");
 const Ref = @import("../../core/qwen_vl/weights.zig").Ref;
 
 const H = cfg.hidden;
@@ -47,7 +48,7 @@ pub const Scratch = struct {
     }
 };
 
-pub const Timing = struct { wall: f64, gpu: f64, host: f64 };
+pub const Timing = tf.Timing;
 
 /// A refined prompt: its rows after the refiner [rows, 3072] bf16, and the rotary tables of the image and its rows.
 pub const Prompt = struct {
@@ -158,9 +159,7 @@ pub const Model = struct {
 
     /// A prompt's rows (rows, 4096) bf16, the text encoder's last hidden states, through the refiner; with its tables.
     pub fn prompt(t: *Model, embeds: []const u16) !Prompt {
-        if (embeds.len == 0 or embeds.len % cfg.context != 0) return error.PromptRows;
-        const T = embeds.len / cfg.context;
-        if (T > t.max_text) return error.PromptTooLong;
+        const T = try tf.validatePrompt(embeds.len, t.max_text);
         const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
         var p: Prompt = .{ .rows = T, .text = try t.device.buffer(T * H * 2, opts), .rope = undefined };
         errdefer p.text.deinit();
@@ -175,9 +174,8 @@ pub const Model = struct {
         defer pool.pop();
         const cb = t.queue.commandBuffer();
         const e = cb.compute(.serial);
-        t.k.linearBias(e, t.ctx, t.w.text_in, t.w.text_in_b, t.sums, t.x, T, H, cfg.context);
-        const rope = t.image * half * 4;
-        for (t.w.text) |b| t.textBlock(e, b, T, p.cos().at(rope), p.sin(t.image).at(rope));
+        var pass: Pass = .{ .t = t, .p = &p, .enc = e };
+        try tf.promptPass(&pass, T);
         _ = try finish(cb, e, started, 0);
         @memcpy(halves(.{ .buf = p.text }, T * H), halves(t.x, T * H));
         return p;
@@ -186,8 +184,7 @@ pub const Model = struct {
     /// The velocity of `latents` (image rows, 128) at `timestep` under prompt `p`, skipping block `skip` if given.
     pub fn forward(t: *Model, p: *const Prompt, latents: []const f32, timestep: f32, skip: ?usize, velocity: []f32) !Timing {
         const R = t.image;
-        if (latents.len != R * cfg.channels or velocity.len != latents.len) return error.LatentRows;
-        if (skip) |s| if (s >= cfg.layers) return error.BadSkipLayer;
+        try tf.validateForward(R, latents.len, velocity.len, skip);
         const started = mtl.clock.seconds();
         const spent = try t.modulate(timestep);
         t.embed(p, latents);
@@ -196,10 +193,8 @@ pub const Model = struct {
         defer pool.pop();
         const cb = t.queue.commandBuffer();
         const e = cb.compute(.serial);
-        t.k.linearBias(e, t.lat, t.w.video_in, t.w.video_in_b, t.sums, t.x, R, H, cfg.channels);
-        for (t.w.blocks, 0..) |b, i| if (skip != i) t.block(e, b, N, p.cos(), p.sin(R));
-        t.norm(e, R, t.w.final_norm, .{ .scale = .scale_out, .shift = .shift_out });
-        t.k.linear(e, t.xn, t.w.final_out, t.vel, R, cfg.channels, H);
+        var pass: Pass = .{ .t = t, .p = p, .enc = e };
+        try tf.forwardPass(&pass, R, N, skip);
         const timing = try finish(cb, e, started, spent);
         for (velocity, halves(t.vel, velocity.len)) |*o, v| o.* = host.widen(v);
         return timing;
@@ -209,30 +204,13 @@ pub const Model = struct {
     pub fn steps(t: *Model, p: *const Prompt, latents: []const f32, timestep: f32, skip: ?usize, inputs: []const u16, rows: []u16, velocity: []f32) !void {
         const R = t.image;
         const N = R + p.rows;
-        const kept: usize = cfg.layers - @as(usize, @intFromBool(skip != null));
-        if (latents.len != R * cfg.channels or velocity.len != latents.len) return error.LatentRows;
-        if (skip) |s| if (s >= cfg.layers) return error.BadSkipLayer;
-        if (inputs.len != (kept + 1) * N * H or rows.len != inputs.len) return error.StreamRows;
+        _ = try tf.validateSteps(R, p.rows, latents.len, velocity.len, skip, inputs.len, rows.len);
         _ = try t.modulate(timestep);
         t.embed(p, latents);
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
-        var k: usize = 0;
-        while (k <= kept + 1) : (k += 1) {
-            if (k > 0) @memcpy(halves(t.x, N * H), inputs[(k - 1) * N * H ..][0 .. N * H]);
-            const cb = t.queue.commandBuffer();
-            const e = cb.compute(.serial);
-            if (k == 0) {
-                t.k.linearBias(e, t.lat, t.w.video_in, t.w.video_in_b, t.sums, t.x, R, H, cfg.channels);
-            } else if (k <= kept) {
-                t.block(e, t.w.blocks[if (skip) |s| (if (k - 1 < s) k - 1 else k) else k - 1], N, p.cos(), p.sin(R));
-            } else {
-                t.norm(e, R, t.w.final_norm, .{ .scale = .scale_out, .shift = .shift_out });
-                t.k.linear(e, t.xn, t.w.final_out, t.vel, R, cfg.channels, H);
-            }
-            _ = try finish(cb, e, 0, 0);
-            if (k <= kept) @memcpy(rows[k * N * H ..][0 .. N * H], halves(t.x, N * H));
-        }
+        var pass: Pass = .{ .t = t, .p = p };
+        try tf.stepsPass(&pass, R, N, skip, inputs, rows);
         for (velocity, halves(t.vel, velocity.len)) |*o, v| o.* = host.widen(v);
     }
 
@@ -264,63 +242,134 @@ pub const Model = struct {
         return .{ .wall = mtl.clock.seconds() - started, .gpu = cb.gpuSeconds(), .host = spent };
     }
 
-    const Modulated = struct { scale: host.Vector, shift: host.Vector };
+    const Pass = struct {
+        t: *Model,
+        p: *const Prompt,
+        cb: ?mtl.CommandBuffer = null,
+        enc: ?mtl.ComputeEncoder = null,
 
-    /// xn = the RMSNorm of the stream's `rows` rows with weight `w`, then modulated when given.
-    fn norm(t: *const Model, e: mtl.ComputeEncoder, rows: usize, w: Ref, m: ?Modulated) void {
-        const s = if (m) |v| t.vec(v.scale) else t.vec(.ones);
-        const b = if (m) |v| t.vec(v.shift) else t.vec(.ones);
-        ks.norm(e, t.k.get("mi_norm"), t.x, w, s, b, t.xn, rows, H, cfg.eps, m != null);
-    }
+        fn slot(ps: *const Pass, which: tf.Slot, rows: usize) Ref {
+            const t = ps.t;
+            return switch (which) {
+                .x => t.x,
+                .xn => t.xn,
+                .qr => t.qr,
+                .kr => t.kr,
+                .vr => t.vr,
+                .att => t.att,
+                .y => t.y,
+                .ug => t.ug,
+                .ug_gate => t.ug.at(rows * F * 2),
+                .ug_pair => t.ug.at(F * 2),
+                .s => t.s,
+                .lat => t.lat,
+                .vel => t.vel,
+                .ctx => t.ctx,
+            };
+        }
 
-    /// x += y gated by shared vector `gate` (ones: plain).
-    fn gateAdd(t: *const Model, e: mtl.ComputeEncoder, rows: usize, gate: host.Vector) void {
-        ks.gateAdd(e, t.k.get("mi_gate_add"), t.x, t.y, t.vec(gate), rows, H);
-    }
+        fn normW(ps: *const Pass, which: tf.NormWeight) Ref {
+            const w = &ps.t.w;
+            return switch (which) {
+                .block_norm1 => |i| w.blocks[i].norm1,
+                .block_norm2 => |i| w.blocks[i].norm2,
+                .text_norm1 => |i| w.text[i].norm1,
+                .text_norm2 => |i| w.text[i].norm2,
+                .final_norm => w.final_norm,
+            };
+        }
 
-    /// q k v rows of `stride` to normed, rotated heads in q, k_, v.
-    fn heads(t: *const Model, e: mtl.ComputeEncoder, qr: Ref, kr: Ref, vr: Ref, stride: usize, nq: Ref, nk: Ref, cos: Ref, sin: Ref, rows: usize) void {
-        ks.heads(e, t.k.get("mi_qk"), qr, kr, vr, nq, nk, cos, sin, t.q, t.k_, t.v, rows, cfg.heads, stride, cfg.eps);
-    }
+        fn weight(ps: *const Pass, which: tf.Weight) Ref {
+            const w = &ps.t.w;
+            return switch (which) {
+                .block_q => |i| w.blocks[i].q,
+                .block_k => |i| w.blocks[i].k,
+                .block_v => |i| w.blocks[i].v,
+                .block_o => |i| w.blocks[i].o,
+                .block_up_gate => |i| w.blocks[i].up_gate,
+                .block_down => |i| w.blocks[i].down,
+                .final_out => w.final_out,
+            };
+        }
 
-    /// s = situ(hidden, gate) of rows `stride` apart.
-    fn situ(t: *const Model, e: mtl.ComputeEncoder, hidden: Ref, gate: Ref, rows: usize, stride: usize) void {
-        ks.situ(e, t.k.get("mi_situ"), hidden, gate, t.s, rows, F, stride);
-    }
+        fn biasedW(ps: *const Pass, which: tf.BiasedWeight) struct { Ref, Ref } {
+            const w = &ps.t.w;
+            return switch (which) {
+                .text_in => .{ w.text_in, w.text_in_b },
+                .video_in => .{ w.video_in, w.video_in_b },
+                .text_qkv => |i| .{ w.text[i].qkv, w.text[i].qkv_b },
+                .text_proj => |i| .{ w.text[i].proj, w.text[i].proj_b },
+                .text_up => |i| .{ w.text[i].up, w.text[i].up_b },
+                .text_gate => |i| .{ w.text[i].gate, w.text[i].gate_b },
+                .text_down => |i| .{ w.text[i].down, w.text[i].down_b },
+            };
+        }
 
-    /// One joint block over the image and prompt rows (`rows` in all), under the shared modulation.
-    fn block(t: *const Model, e: mtl.ComputeEncoder, b: wts.Block, rows: usize, cos: Ref, sin: Ref) void {
-        t.norm(e, rows, b.norm1, .{ .scale = .scale_a, .shift = .shift_a });
-        t.k.linear(e, t.xn, b.q, t.qr, rows, H, H);
-        t.k.linear(e, t.xn, b.k, t.kr, rows, H, H);
-        t.k.linear(e, t.xn, b.v, t.vr, rows, H, H);
-        t.heads(e, t.qr, t.kr, t.vr, H, b.q_norm, b.k_norm, cos, sin, rows);
-        t.k.attention(e, t.q, t.k_, t.v, t.att, rows, cfg.heads);
-        t.k.linear(e, t.att, b.o, t.y, rows, H, H);
-        t.gateAdd(e, rows, .gate_a);
-        t.norm(e, rows, b.norm2, .{ .scale = .scale_f, .shift = .shift_f });
-        t.k.linear(e, t.xn, b.up_gate, t.ug, rows, 2 * F, H);
-        t.situ(e, t.ug, t.ug.at(F * 2), rows, 2 * F);
-        t.k.linear(e, t.s, b.down, t.y, rows, H, F);
-        t.gateAdd(e, rows, .gate_f);
-    }
+        pub fn beginStep(ps: *Pass) !void {
+            const cb = ps.t.queue.commandBuffer();
+            ps.cb = cb;
+            ps.enc = cb.compute(.serial);
+        }
 
-    /// One refiner block over the prompt's `rows` rows: plain norms and residuals, biased projections.
-    fn textBlock(t: *const Model, e: mtl.ComputeEncoder, b: wts.TextBlock, rows: usize, cos: Ref, sin: Ref) void {
-        t.norm(e, rows, b.norm1, null);
-        t.k.linearBias(e, t.xn, b.qkv, b.qkv_b, t.sums, t.ug, rows, 3 * H, H);
-        t.heads(e, t.ug, t.ug.at(H * 2), t.ug.at(2 * H * 2), 3 * H, b.q_norm, b.k_norm, cos, sin, rows);
-        t.k.attention(e, t.q, t.k_, t.v, t.att, rows, cfg.heads);
-        t.k.linearBias(e, t.att, b.proj, b.proj_b, t.sums, t.y, rows, H, H);
-        t.gateAdd(e, rows, .ones);
-        t.norm(e, rows, b.norm2, null);
-        const gate = t.ug.at(rows * F * 2);
-        t.k.linearBias(e, t.xn, b.up, b.up_b, t.sums, t.ug, rows, F, H);
-        t.k.linearBias(e, t.xn, b.gate, b.gate_b, t.sums, gate, rows, F, H);
-        t.situ(e, t.ug, gate, rows, F);
-        t.k.linearBias(e, t.s, b.down, b.down_b, t.sums, t.y, rows, H, F);
-        t.gateAdd(e, rows, .ones);
-    }
+        pub fn endStep(ps: *Pass) !void {
+            const cb = ps.cb.?;
+            const e = ps.enc.?;
+            ps.enc = null;
+            ps.cb = null;
+            _ = try finish(cb, e, 0, 0);
+        }
+
+        pub fn loadStream(ps: *Pass, input: []const u16) !void {
+            @memcpy(halves(ps.t.x, input.len), input);
+        }
+
+        pub fn saveStream(ps: *Pass, out: []u16) !void {
+            @memcpy(out, halves(ps.t.x, out.len));
+        }
+
+        pub fn norm(ps: *Pass, w: tf.NormWeight, rows: usize, m: ?tf.Modulated) !void {
+            const t = ps.t;
+            const s = if (m) |v| t.vec(v.scale) else t.vec(.ones);
+            const b = if (m) |v| t.vec(v.shift) else t.vec(.ones);
+            ks.norm(ps.enc.?, t.k.get("mi_norm"), t.x, ps.normW(w), s, b, t.xn, rows, H, cfg.eps, m != null);
+        }
+
+        pub fn linear(ps: *Pass, src: tf.Slot, w: tf.Weight, dst: tf.Slot, rows: usize, n: usize, k: usize) !void {
+            ps.t.k.linear(ps.enc.?, ps.slot(src, rows), ps.weight(w), ps.slot(dst, rows), rows, n, k);
+        }
+
+        pub fn linearBias(ps: *Pass, src: tf.Slot, w: tf.BiasedWeight, dst: tf.Slot, rows: usize, n: usize, k: usize) !void {
+            const wb = ps.biasedW(w);
+            ps.t.k.linearBias(ps.enc.?, ps.slot(src, rows), wb[0], wb[1], ps.t.sums, ps.slot(dst, rows), rows, n, k);
+        }
+
+        pub fn jointAttend(ps: *Pass, layer: usize, rows: usize) !void {
+            const t = ps.t;
+            const b = t.w.blocks[layer];
+            const e = ps.enc.?;
+            ks.heads(e, t.k.get("mi_qk"), t.qr, t.kr, t.vr, b.q_norm, b.k_norm, ps.p.cos(), ps.p.sin(t.image), t.q, t.k_, t.v, rows, cfg.heads, H, cfg.eps);
+            t.k.attention(e, t.q, t.k_, t.v, t.att, rows, cfg.heads);
+        }
+
+        pub fn textAttend(ps: *Pass, layer: usize, rows: usize) !void {
+            const t = ps.t;
+            const b = t.w.text[layer];
+            const e = ps.enc.?;
+            const rope = t.image * half * 4;
+            ks.heads(e, t.k.get("mi_qk"), t.ug, t.ug.at(H * 2), t.ug.at(2 * H * 2), b.q_norm, b.k_norm, ps.p.cos().at(rope), ps.p.sin(t.image).at(rope), t.q, t.k_, t.v, rows, cfg.heads, 3 * H, cfg.eps);
+            t.k.attention(e, t.q, t.k_, t.v, t.att, rows, cfg.heads);
+        }
+
+        pub fn gateAdd(ps: *Pass, rows: usize, gate: host.Vector) !void {
+            const t = ps.t;
+            ks.gateAdd(ps.enc.?, t.k.get("mi_gate_add"), t.x, t.y, t.vec(gate), rows, H);
+        }
+
+        pub fn situ(ps: *Pass, hidden: tf.Slot, gate: tf.Slot, rows: usize, stride: usize) !void {
+            const t = ps.t;
+            ks.situ(ps.enc.?, t.k.get("mi_situ"), ps.slot(hidden, rows), ps.slot(gate, rows), t.s, rows, F, stride);
+        }
+    };
 };
 
 test "scratch for a 1024 x 1024 image after prompts of up to 4,096 rows" {

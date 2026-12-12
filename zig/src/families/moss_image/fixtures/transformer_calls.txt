@@ -1,0 +1,1183 @@
+linearBias ctx->x w=text_in rows=3 n=3072 k=4096
+norm text_norm1 rows=3 mod=none
+linearBias xn->ug w=text_qkv rows=3 n=9216 k=3072
+textAttend layer=0 rows=3
+linearBias att->y w=text_proj rows=3 n=3072 k=3072
+gateAdd rows=3 gate=ones
+norm text_norm2 rows=3 mod=none
+linearBias xn->ug w=text_up rows=3 n=8192 k=3072
+linearBias xn->ug_gate w=text_gate rows=3 n=8192 k=3072
+situ ug/ug_gate rows=3 stride=8192
+linearBias s->y w=text_down rows=3 n=3072 k=8192
+gateAdd rows=3 gate=ones
+norm text_norm1 rows=3 mod=none
+linearBias xn->ug w=text_qkv rows=3 n=9216 k=3072
+textAttend layer=1 rows=3
+linearBias att->y w=text_proj rows=3 n=3072 k=3072
+gateAdd rows=3 gate=ones
+norm text_norm2 rows=3 mod=none
+linearBias xn->ug w=text_up rows=3 n=8192 k=3072
+linearBias xn->ug_gate w=text_gate rows=3 n=8192 k=3072
+situ ug/ug_gate rows=3 stride=8192
+linearBias s->y w=text_down rows=3 n=3072 k=8192
+gateAdd rows=3 gate=ones
+linearBias lat->x w=video_in rows=4 n=3072 k=128
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=0 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=2 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=3 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=4 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=5 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=6 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=7 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=8 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=9 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=10 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=11 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=12 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=13 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=14 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=15 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=16 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=17 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=18 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=19 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=20 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=21 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=22 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=23 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=24 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=25 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=26 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=27 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=28 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=29 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=30 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=31 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=32 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=33 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=34 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=35 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=36 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=37 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=38 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=39 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=40 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=41 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+norm final_norm rows=4 mod=scale_out/shift_out
+linear xn->vel w=final_out rows=4 n=128 k=3072
+beginStep
+linearBias lat->x w=video_in rows=4 n=3072 k=128
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=0 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=2 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=3 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=4 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=5 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=6 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=7 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=8 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=9 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=10 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=11 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=12 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=13 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=14 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=15 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=16 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=17 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=18 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=19 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=20 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=21 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=22 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=23 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=24 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=25 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=26 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=27 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=28 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=29 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=30 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=31 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=32 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=33 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=34 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=35 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=36 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=37 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=38 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=39 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=40 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm block_norm1 rows=7 mod=scale_a/shift_a
+linear xn->qr w=block_q rows=7 n=3072 k=3072
+linear xn->kr w=block_k rows=7 n=3072 k=3072
+linear xn->vr w=block_v rows=7 n=3072 k=3072
+jointAttend layer=41 rows=7
+linear att->y w=block_o rows=7 n=3072 k=3072
+gateAdd rows=7 gate=gate_a
+norm block_norm2 rows=7 mod=scale_f/shift_f
+linear xn->ug w=block_up_gate rows=7 n=16384 k=3072
+situ ug/ug_pair rows=7 stride=16384
+linear s->y w=block_down rows=7 n=3072 k=8192
+gateAdd rows=7 gate=gate_f
+endStep
+saveStream len=21504
+loadStream len=21504 first=11
+beginStep
+norm final_norm rows=4 mod=scale_out/shift_out
+linear xn->vel w=final_out rows=4 n=128 k=3072
+endStep
