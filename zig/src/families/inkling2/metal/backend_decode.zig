@@ -11,6 +11,37 @@ const mtl = @import("metal");
 const draws = @import("draw.zig");
 const prof = @import("profile.zig");
 const policy = @import("gpu_tokens_policy.zig");
+const pgmd = @import("../pgmd.zig");
+
+/// Compute the PGMD lock for row `r` of a verify window (handling both chain and tree parents).
+fn pgmdWindowLock(stream: *const lanes.Stream, tokens: []const u32, parents: ?[]const i32, r: usize, vocab: usize) pgmd.Lock {
+    var extra_buf: [st.window_rows]u32 = undefined;
+    var extra_len: usize = 0;
+    if (parents) |ps| {
+        var rev: [st.window_rows]u32 = undefined;
+        var rev_len: usize = 0;
+        var cur: usize = r;
+        while (cur > 0 and rev_len < rev.len) {
+            rev[rev_len] = tokens[cur - 1];
+            rev_len += 1;
+            const p = ps[cur];
+            if (p <= 0) break;
+            cur = @intCast(p);
+        }
+        for (0..rev_len) |j| extra_buf[j] = rev[rev_len - 1 - j];
+        extra_len = rev_len;
+    } else {
+        extra_len = @min(r, tokens.len);
+        @memcpy(extra_buf[0..extra_len], tokens[0..extra_len]);
+    }
+    return pgmd.lockAt(stream.context.items, extra_buf[0..extra_len], stream.prompt_len, stream.decode_spans, vocab);
+}
+
+/// The lock for `queue`'s draw after `token` at `position`: a landed draw is uncommitted, a pending token committed.
+fn pgmdQueueLock(stream: *const lanes.Stream, token: u32, position: u64, vocab: usize) pgmd.Lock {
+    const fed = stream.context.items[0..@min(stream.context.items.len, position - 1)];
+    return pgmd.lockAt(fed, &.{token}, stream.prompt_len, stream.decode_spans, vocab);
+}
 
 fn started(self: anytype) f64 {
     return if (self.profile != null) prof.now() else 0;
@@ -36,7 +67,8 @@ pub fn queue(self: anytype, stream: *lanes.Stream, what: be.Feed, position: u64)
     const cache = try self.cacheOf(stream);
     if (position != cache.len + 1 or cache.pending != null) return error.InvalidInklingPosition;
     if (cache.len + 1 > cache.capacity) return error.Inkling2ContextFull;
-    if (!policy.request(self.options.gpu_tokens, self.prepared, self.drafter != null, stream)) {
+    const pgmd_active = pgmd.enabled() and stream.sampling != null and stream.sampling.?.temperature > 0.0;
+    if (pgmd_active or !policy.request(self.options.gpu_tokens, self.prepared, self.drafter != null, stream)) {
         try self.ring.drain();
         const token = switch (what) {
             .handle => |h| blk: {
@@ -60,7 +92,13 @@ pub fn queue(self: anytype, stream: *lanes.Stream, what: be.Feed, position: u64)
         cache.len += 1;
         noteRead(self);
         const draw_start = started(self);
-        const next = if (gpu_pick) self.scratch.picks.slice(u32, 1)[0] else try self.draw(self.logits(cache), stream.sampling, position, &.{});
+        var next = if (gpu_pick) self.scratch.picks.slice(u32, 1)[0] else try self.draw(self.logits(cache), stream.sampling, position, &.{});
+        if (pgmd_active and draw_how != .greedy) {
+            const lock = pgmdQueueLock(stream, token, position, self.vocab());
+            if (lock != .none) if (draws.pgmdMajorityOverride(self.logits(cache), stream.sampling.?, lock)) |x1| {
+                next = x1;
+            };
+        }
         const handle = self.ring.put(next);
         host(self, .sampling, draw_start);
         finish(self, decode_start);
@@ -160,6 +198,15 @@ pub fn verify(self: anytype, windows: []const be.Window, out: []be.Verified) !vo
             @memcpy(o.sampled, picks[base..][0..seg.rows]);
             host(self, .read, pick_start);
             const sample_start = started(self);
+            if (pgmd.enabled()) if (w.stream.sampling) |smp| if (smp.temperature > 0.0) {
+                for (0..seg.rows) |r| {
+                    const lock = pgmdWindowLock(w.stream, w.tokens, w.parents, r, self.vocab());
+                    if (lock != .none) {
+                        const l = all[(base + r) * self.vocab() ..][0..self.vocab()];
+                        if (draws.pgmdMajorityOverride(l, smp, lock)) |x1| o.sampled[r] = x1;
+                    }
+                }
+            };
             if (o.rows.len == seg.rows) for (0..seg.rows) |r| {
                 o.rows[r] = draws.logprobRow(all[(base + r) * self.vocab() ..][0..self.vocab()], o.sampled[r], w.stream.logprobs orelse 0);
             };
@@ -168,6 +215,12 @@ pub fn verify(self: anytype, windows: []const be.Window, out: []be.Verified) !vo
             const sample_start = started(self);
             const l = all[(base + r) * self.vocab() ..][0..self.vocab()];
             o.sampled[r] = try self.draw(l, w.stream.sampling, w.positions[r], draws.maskRow(w.masks, words, r));
+            if (pgmd.enabled() and draws.maskOpen(draws.maskRow(w.masks, words, r), self.vocab())) if (w.stream.sampling) |smp| if (smp.temperature > 0.0) {
+                const lock = pgmdWindowLock(w.stream, w.tokens, w.parents, r, self.vocab());
+                if (lock != .none) if (draws.pgmdMajorityOverride(l, smp, lock)) |x1| {
+                    o.sampled[r] = x1;
+                };
+            };
             if (o.rows.len == seg.rows) o.rows[r] = draws.logprobRow(l, o.sampled[r], w.stream.logprobs orelse 0);
             host(self, .sampling, sample_start);
         }
@@ -181,4 +234,57 @@ fn gpuDraws(self: anytype, stream: *lanes.Stream) bool {
     return policy.request(self.options.gpu_tokens, self.prepared, self.drafter != null, stream) or
         policy.verifyDraws(self.prepared, self.drafter != null, stream) or
         sample.drawHow(stream.sampling, 0) == .greedy;
+}
+
+test "PGMD queue and verify read the same history: landed, pending and window rows" {
+    const t = std.testing;
+    const r = pgmd.inkling2_roles;
+    const vocab = 250000;
+    const Case = struct { prompt: []const u32, emitted: []const u32, token: u32, want: pgmd.Lock };
+    const cases = [_]Case{
+        // `token` closes the thought: answer phase, NOVEL locks (the history without it is still thinking).
+        .{ .prompt = &.{ r.user, r.text, 10, 11, r.end }, .emitted = &.{ r.model, r.thinking, 5, 6 }, .token = r.end, .want = .lock_any },
+        // `token` makes a period-1 run: SELF stays unlocked (the history without it is NOVEL).
+        .{ .prompt = &.{ r.user, r.text, 10, 11, r.end, r.model, r.text }, .emitted = &.{ 3, 7, 7 }, .token = 7, .want = .none },
+        // counted once `token` is NOVEL and locks (counted twice it would make a SELF run).
+        .{ .prompt = &.{ r.user, r.text, 10, 11, r.end, r.model, r.text }, .emitted = &.{ 3, 7 }, .token = 7, .want = .lock_any },
+    };
+    for (cases) |c| {
+        var s = try lanes.Stream.init(t.allocator, .{ .id = "pgmd", .prompt = c.prompt, .max_new = 64 });
+        defer s.deinit(t.allocator);
+        _ = try s.commit(t.allocator, c.emitted, &.{});
+        const n: u64 = s.context.items.len;
+        // land(): the draw is fed at n + 1 before it commits
+        const landed = pgmdQueueLock(&s, c.token, n + 1, vocab);
+        // verify: row 1 after the pending token, chain and tree
+        const chain = pgmdWindowLock(&s, &.{c.token}, null, 1, vocab);
+        const tree = pgmdWindowLock(&s, &.{c.token}, &.{ -1, 0 }, 1, vocab);
+        // engine verify -> pipe: the committed pending token is fed at n + 1
+        _ = try s.commit(t.allocator, &.{c.token}, &.{});
+        const pending = pgmdQueueLock(&s, c.token, n + 1, vocab);
+        try t.expectEqual(c.want, landed);
+        try t.expectEqual(c.want, chain);
+        try t.expectEqual(c.want, tree);
+        try t.expectEqual(c.want, pending);
+    }
+}
+
+test "PGMD tree rows read only their own path, never a sibling's token" {
+    const t = std.testing;
+    const r = pgmd.inkling2_roles;
+    const vocab = 250000;
+    var s = try lanes.Stream.init(t.allocator, .{ .id = "pgmd", .prompt = &.{ r.user, r.text, 10, 11, r.end, r.model, r.text }, .max_new = 64 });
+    defer s.deinit(t.allocator);
+    _ = try s.commit(t.allocator, &.{ 5, 7 }, &.{});
+    // rows: 0 pending, 1 = 7 and 2 = 3 both children of 0, 3 = 7 child of 1
+    const tokens = [_]u32{ 7, 3, 7 };
+    const parents = [_]i32{ -1, 0, 0, 1 };
+    const paths = [_][]const u32{ &.{}, &.{7}, &.{3}, &.{ 7, 7 } };
+    const want = [_]pgmd.Lock{ .lock_any, .lock_any, .lock_any, .none };
+    for (paths, want, 0..) |path, w, row| {
+        try t.expectEqual(w, pgmdWindowLock(&s, &tokens, &parents, row, vocab));
+        try t.expectEqual(w, pgmd.lockAt(s.context.items, path, s.prompt_len, s.decode_spans, vocab));
+    }
+    // the chain reading of row 3 (7, 3, 7) would be NOVEL and lock
+    try t.expectEqual(pgmd.Lock.lock_any, pgmdWindowLock(&s, &tokens, null, 3, vocab));
 }

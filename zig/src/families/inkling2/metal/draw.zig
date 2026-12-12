@@ -1,6 +1,7 @@
 //! Host logit draws, grammar masks and logprobs for Inkling 2 Mini, bit-identical to the Metal reference.
 const std = @import("std");
 const lanes = @import("lanes");
+const pgmd = @import("../pgmd.zig");
 
 const topk_capacity = 128;
 const topk_block = 16;
@@ -20,6 +21,17 @@ pub fn maskStride(masks_len: usize, rows: usize, unpadded_vocab: usize) !usize {
 /// Row `r` of a window's masks, or none where the window has none.
 pub fn maskRow(masks: []const u32, words: usize, r: usize) []const u32 {
     return if (masks.len == 0) &.{} else masks[r * words ..][0..words];
+}
+
+/// Whether a mask row allows every token below `vocab`: empty, or all ones as a grammar writes before it constrains.
+pub fn maskOpen(mask: []const u32, vocab: usize) bool {
+    if (mask.len == 0) return true;
+    if (mask.len < minMaskWords(vocab)) return false;
+    for (mask[0 .. vocab / 32]) |w| if (w != std.math.maxInt(u32)) return false;
+    const rest = vocab % 32;
+    if (rest == 0) return true;
+    const need = (@as(u32, 1) << @intCast(rest)) - 1;
+    return mask[vocab / 32] & need == need;
 }
 
 /// First index of the greatest logit, matching the scalar scan: a NaN is chosen only at index 0.
@@ -75,6 +87,39 @@ pub fn logprobRow(l: []const f32, pick: u32, count: u8) lanes.LogprobRow {
 pub fn firstLogprobRow(l: []const f32, tokens: []const u32, next: u64, count: u8) lanes.LogprobRow {
     std.debug.assert(tokens.len > 0 and next > 0);
     return logprobRow(l, tokens[@intCast((next - 1) % tokens.len)], count);
+}
+
+/// PGMD majority lock: argmax x1 iff p1 >= 0.5 at the sampler's temperature (others' mass <= 1) and it fits `lock`.
+pub fn pgmdMajorityOverride(l: []const f32, s: lanes.Sampling, lock: pgmd.Lock) ?u32 {
+    if (lock == .none or l.len == 0) return null;
+    const x1 = greedyArgmax(l);
+    switch (lock) {
+        .none => return null,
+        .lock_any => {},
+        .lock_if_token => |tok| if (x1 != tok) return null,
+    }
+    const top: f64 = l[x1];
+    if (!std.math.isFinite(top)) return null;
+    const inv_t: f64 = lanes.gpu_rule.rule(s).inv_t;
+    // exp below -745 is 0 in f64: logits under this floor add nothing to the sum, so skipping them is exact.
+    const floor: f32 = @floatCast(top - 800.0 / inv_t);
+    const V = @Vector(16, f32);
+    const vfloor: V = @splat(floor);
+    // Neumaier-compensated: a tie's 1.0 cannot swallow the tail's tiny terms, whatever the order.
+    var rest: f64 = 0.0;
+    var c: f64 = 0.0;
+    var i: usize = 0;
+    while (i < l.len) : (i += 16) {
+        if (i + 16 <= l.len and !@reduce(.Or, @as(V, l[i..][0..16].*) >= vfloor)) continue;
+        for (l[i..@min(i + 16, l.len)], i..) |v, j| if (j != x1 and v >= floor) {
+            const term = @exp((@as(f64, v) - top) * inv_t);
+            const sum = rest + term;
+            c += if (@abs(rest) >= @abs(term)) (rest - sum) + term else (term - sum) + rest;
+            rest = sum;
+            if (rest + c > 1.0) return null;
+        };
+    }
+    return x1;
 }
 
 const Entry = struct { key: u32, v: f32, i: u32 };
@@ -291,4 +336,80 @@ test "draw preserves candidate-order norm and unclamped uniform24 boundaries aga
     try std.testing.expectEqual(@as(u32, 1035), try draw(gpa, logits, scratch, s20, 42, &.{}));
     try std.testing.expectEqual(@as(u32, 3122), try lanes.gpu_full.draw(gpa, logits, s0_p9, 42, null));
     try std.testing.expectEqual(@as(u32, 3122), try draw(gpa, logits, scratch, s0_p9, 42, &.{}));
+}
+
+test "pgmdMajorityOverride locks iff p1 >= 0.5 and matches lock mode; default-off draw stays bit-exact" {
+    const t1: lanes.Sampling = .{ .seed = 0, .temperature = 1.0 };
+    var logits: [64]f32 = @splat(-50.0);
+    // Token 7 has p1 = 1 / (1 + e^-1) ~ 0.731 >= 0.5.
+    logits[7] = 10.0;
+    logits[3] = 9.0;
+    try std.testing.expectEqual(@as(?u32, 7), pgmdMajorityOverride(&logits, t1, .lock_any));
+    try std.testing.expectEqual(@as(?u32, 7), pgmdMajorityOverride(&logits, t1, .{ .lock_if_token = 7 }));
+    try std.testing.expectEqual(@as(?u32, null), pgmdMajorityOverride(&logits, t1, .{ .lock_if_token = 3 }));
+    try std.testing.expectEqual(@as(?u32, null), pgmdMajorityOverride(&logits, t1, .none));
+
+    // Token 7 tied with 2 others: p1 ~ 0.379 < 0.5 -> unlocked.
+    logits[3] = 9.8;
+    logits[4] = 9.8;
+    try std.testing.expectEqual(@as(?u32, null), pgmdMajorityOverride(&logits, t1, .lock_any));
+    try std.testing.expectEqual(@as(?u32, null), pgmdMajorityOverride(&logits, t1, .{ .lock_if_token = 7 }));
+
+    // Exactly p1 = 0.5 (a tie) locks.
+    var tie: [64]f32 = @splat(-std.math.inf(f32));
+    tie[7] = 1.0;
+    tie[9] = 1.0;
+    try std.testing.expectEqual(@as(?u32, 7), pgmdMajorityOverride(&tie, t1, .lock_any));
+    // T = 1e-9 scales by the sampler's 1/1e-6: two runners-up ~1.8e-7 below keep 2 e^-0.18 > 1 (1/T would lock).
+    tie[9] = 0.9999998;
+    tie[11] = 0.9999998;
+    try std.testing.expectEqual(@as(?u32, null), pgmdMajorityOverride(&tie, .{ .seed = 0, .temperature = 1e-9 }, .lock_any));
+
+    // draw() never consults PGMD: the host draw stays bit-identical to gpu_full.draw.
+    const gpa = std.testing.allocator;
+    const scratch = try gpa.alloc(f32, logits.len);
+    defer gpa.free(scratch);
+    const s: lanes.Sampling = .{ .seed = 42, .temperature = 1.0 };
+    try std.testing.expectEqual(try lanes.gpu_full.draw(gpa, &logits, s, 7, null), try draw(gpa, &logits, scratch, s, 7, &.{}));
+}
+
+test "maskOpen: only rows allowing every token below vocab are open" {
+    const max = std.math.maxInt(u32);
+    try std.testing.expect(maskOpen(&.{}, 40));
+    try std.testing.expect(maskOpen(&.{ max, max }, 40));
+    try std.testing.expect(maskOpen(&.{ max, 0xFF }, 40));
+    try std.testing.expect(!maskOpen(&.{ max, 0x7F }, 40));
+    try std.testing.expect(!maskOpen(&.{ max - 1, max }, 40));
+    try std.testing.expect(!maskOpen(&.{max}, 40));
+    try std.testing.expect(maskOpen(&.{ max, max }, 64));
+    try std.testing.expect(!maskOpen(&.{ max, 1 << 31 }, 64));
+    // A verify window whose grammar constrains row 1 only: row 0 (all ones) stays open as in a solo step.
+    const window = [_]u32{ max, max, 1 << 7, 0 };
+    try std.testing.expect(maskOpen(maskRow(&window, 2, 0), 40));
+    try std.testing.expect(!maskOpen(maskRow(&window, 2, 1), 40));
+    try std.testing.expect(maskOpen(maskRow(&.{}, 2, 1), 40));
+}
+
+test "pgmdMajorityOverride sums every other token: many far tails keep p1 below 0.5" {
+    // [0, -0.0001, -21 x 200056] at T = 1: the rest's mass is e^-0.0001 + 200056 e^-21 ~ 1.00005, so p1 < 0.5.
+    const l = try std.testing.allocator.alloc(f32, 200_058);
+    defer std.testing.allocator.free(l);
+    @memset(l, -21.0);
+    l[0] = 0.0;
+    l[1] = -0.0001;
+    try std.testing.expectEqual(@as(?u32, null), pgmdMajorityOverride(l, .{ .seed = 0, .temperature = 1.0 }, .lock_any));
+    // [0, 0, -37 x 200056]: a tie plus a tail is below 0.5 with the second 0 first or last.
+    @memset(l, -37.0);
+    l[0] = 0.0;
+    l[1] = 0.0;
+    try std.testing.expectEqual(@as(?u32, null), pgmdMajorityOverride(l, .{ .seed = 0, .temperature = 1.0 }, .lock_any));
+    l[1] = -37.0;
+    l[l.len - 1] = 0.0;
+    try std.testing.expectEqual(@as(?u32, null), pgmdMajorityOverride(l, .{ .seed = 0, .temperature = 1.0 }, .lock_any));
+    // Without the tail p1 ~ 0.500025 locks.
+    @memset(l, -21.0);
+    l[0] = 0.0;
+    l[1] = -0.0001;
+    @memset(l[2..], -std.math.inf(f32));
+    try std.testing.expectEqual(@as(?u32, 0), pgmdMajorityOverride(l, .{ .seed = 0, .temperature = 1.0 }, .lock_any));
 }

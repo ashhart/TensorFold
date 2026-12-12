@@ -12,6 +12,8 @@ fn Cases(comptime Case: type) type {
             .{ .name = "TF_INK2_KV_SPLICE", .raw = "1", .n = 1 },
             .{ .name = "TF_INK2_KV_SPLICE_ZERO", .raw = "0", .n = 0 },
             .{ .name = "TF_INK2_KV_SPLICE_ZERO", .raw = "1", .n = 1 },
+            .{ .name = "TF_INK2_PGMD", .raw = "0", .n = 0 },
+            .{ .name = "TF_INK2_PGMD", .raw = "1", .n = 1 },
             .{ .name = "TF_INK_AUTO_DRAFTER", .raw = "0", .n = 0 },
             .{ .name = "TF_INK_AUTO_DRAFTER", .raw = "1", .n = 1 },
             .{ .name = "TF_INK_DF2_CHANCES", .raw = "0", .n = 0 },

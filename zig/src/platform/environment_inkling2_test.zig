@@ -16,7 +16,7 @@ const Env = struct {
 
 test "environment: Inkling 2 Mini rules register with strict refusals" {
     const rules = ink_rules.rules(e.Rule);
-    try t.expectEqual(@as(usize, 27), rules.len);
+    try t.expectEqual(@as(usize, 28), rules.len);
     for (rules) |r| {
         try t.expect(r.scope == e.Scope.metal or r.scope == e.Scope.cuda);
         try t.expectEqual(@as(?u64, null), try e.parse(r.name, null));
@@ -44,6 +44,7 @@ test "environment: Inkling 2 Mini flag switches accept 0 or 1 and reject invalid
         "TF_EXL3_DISP",
         "TF_INK2_KV_SPLICE",
         "TF_INK2_KV_SPLICE_ZERO",
+        "TF_INK2_PGMD",
         "TF_INK_AUTO_DRAFTER",
         "TF_INK_DF2_CHANCES",
         "TF_INK_DF2_CONF_LOG",
