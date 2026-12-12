@@ -1307,6 +1307,16 @@ first (else -1), and its weight's bits (else 0). The ids and weights must be the
 at a window's and a prompt chunk's picks for both halves (`ernie5_5-moe-own`; two controls: the range's end taken in,
 and the ids not moved to the range's start). It has no sums, so gate 4 has nothing to replay.
 
+CUDA also checks ERNIE 5.5's rank partial (`ernie5_5/moe.cu`, `tf_ernie55_moe_combine`): a rank's fp32 partial at two
+ranks, each row's slots in order folded as fma(weight, y, acc) from +0 with y read only at the rank's slots (its
+range slot's id at least 0) and 0 taken at the others', so the others' rows of y need not be written or zeroed. Its
+bytes must be moe_glue's `tf_moe_combine`'s over the same weights and a y zeroed at the others' slots, while the
+kernel's own y holds NaN there, at a decode row, a verify window and a prompt chunk of the release's 10 picks over its
+2,048 latent dims, and their edges; gate 1 plants NaN and both infinities in the rank's y and an infinite weight at
+another's slot (NaN across its row, as the zeroed y gives); gate 4 runs fp32-exact sums that fp16 and bf16 miss
+(`ernie5_5-moe-own`; two controls: y read at every slot, which the NaN there catches, and the others' fma left out,
+caught where a row's own slot leaves the sum at -0 and the others' +0 products turn it to +0).
+
 CPU: Qwen3.5-2B's affine projection (4 bits, groups of 64, `cpu_kernels.zig`) at the widths the 2B calls it, one row
 to a 128-row prompt chunk, registered once for each chain count of its projection classes (16; 32 for the delta rule's
 a and b; 8 for the head), and its RMS norm over 2048-wide rows; each registration's runs take 1 to 8 threads in turn,
