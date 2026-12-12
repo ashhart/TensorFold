@@ -8,7 +8,7 @@ All compiler entry points select native64 for gfx942 and native32 for the existi
 
 The dedicated tuning table contains portable ordinal preferences, not measured performance costs. Mandatory selection coverage rejects an empty table or missing fallback. It preserves default family and policy checks; it supplies no target timing or occupancy claim.
 
-Resource receipts are separate from capability admission. The existing four RDNA measured tables remain unchanged. Build exports include gfx942 images, but active and offline resource audits reject an unrecorded gfx942 target with `UnqualifiedArchitecture`; they cannot return a successful N/A. Add real target metadata and an independently validated CDNA allocation model before calling that audit qualified. Do not fill those rows with RDNA measurements or placeholder successes.
+Resource receipts are separate from capability admission. The existing four RDNA measured tables remain unchanged. The default `hip-kernel-contract-limits` input contains only gfx1030, gfx1100, gfx1151 and gfx1201, so their full audits remain usable. Optional `hip-kernel-contract-objects` exports also include gfx942 bringup images. Explicitly auditing that directory, or a live unrecorded gfx942 target, refuses with `UnqualifiedArchitecture`; it cannot return a successful N/A. Add real target metadata and an independently validated CDNA allocation model before calling that audit qualified. Do not fill those rows with RDNA measurements or placeholder successes.
 
 ## Host checks
 
