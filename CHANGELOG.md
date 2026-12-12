@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Emit finite 0.0 logprob for forced budget tokens absent from top-k (#7692). Thanks to @lotar.
+
 - Batch shared-round Qwen4 Metal DFlash2 and MTP drafting with multi-stream keep (#7704). Thanks to @lotar.
 
 
