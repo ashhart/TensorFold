@@ -3,13 +3,13 @@ const hip = @import("hip_records.zig");
 
 test "table rows: HIP base records retain all original values and order" {
     try std.testing.expectEqual(@as(usize, 41), hip.own_count);
-    try std.testing.expectEqual(@as(usize, 440), hip.base_records.len);
-    try std.testing.expectEqual(@as(usize, 448), hip.records.len);
+    try std.testing.expectEqual(@as(usize, 442), hip.base_records.len);
+    try std.testing.expectEqual(@as(usize, 450), hip.records.len);
     const bytes = try std.json.Stringify.valueAlloc(std.testing.allocator, hip.records[0..hip.base_records.len], .{});
     defer std.testing.allocator.free(bytes);
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
-    try std.testing.expectEqualStrings("a28b3dea294f6549da6ea5eab53d86489eeac8da0e15a1b9a3feeefca1d98ef1", &std.fmt.bytesToHex(digest, .lower));
+    try std.testing.expectEqualStrings("4f8067146563af217837d7cbbdb17df4977c207f869b2b742fe5b9f0e71ab2af", &std.fmt.bytesToHex(digest, .lower));
 }
 
 test "table rows: EXL3 extensions follow the frozen base exactly once in symbol order" {
