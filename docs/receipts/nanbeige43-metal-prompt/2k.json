@@ -1,0 +1,60 @@
+{
+  "ids_sha256": "89046594b6aa81a5fe1fcbd04237c2cd613009a82c54c9583b8e869dcced9dcf",
+  "runs": [
+    {
+      "arm": "A",
+      "tokens": 2000,
+      "ms": 26704,
+      "sha256": "893324bb108a7bd7d575bb79c73bafa57452c332b544f59eaa0e754ce9180d45"
+    },
+    {
+      "arm": "B",
+      "tokens": 2000,
+      "ms": 24723,
+      "sha256": "893324bb108a7bd7d575bb79c73bafa57452c332b544f59eaa0e754ce9180d45"
+    },
+    {
+      "arm": "B",
+      "tokens": 2000,
+      "ms": 24722,
+      "sha256": "893324bb108a7bd7d575bb79c73bafa57452c332b544f59eaa0e754ce9180d45"
+    },
+    {
+      "arm": "A",
+      "tokens": 2000,
+      "ms": 26696,
+      "sha256": "893324bb108a7bd7d575bb79c73bafa57452c332b544f59eaa0e754ce9180d45"
+    },
+    {
+      "arm": "A",
+      "tokens": 2000,
+      "ms": 26677,
+      "sha256": "893324bb108a7bd7d575bb79c73bafa57452c332b544f59eaa0e754ce9180d45"
+    },
+    {
+      "arm": "B",
+      "tokens": 2000,
+      "ms": 24710,
+      "sha256": "893324bb108a7bd7d575bb79c73bafa57452c332b544f59eaa0e754ce9180d45"
+    },
+    {
+      "arm": "B",
+      "tokens": 2000,
+      "ms": 24712,
+      "sha256": "893324bb108a7bd7d575bb79c73bafa57452c332b544f59eaa0e754ce9180d45"
+    },
+    {
+      "arm": "A",
+      "tokens": 2000,
+      "ms": 26684,
+      "sha256": "893324bb108a7bd7d575bb79c73bafa57452c332b544f59eaa0e754ce9180d45"
+    }
+  ],
+  "summary": {
+    "base_ms": 26690.0,
+    "head_ms": 24717.0,
+    "paired_change_pct": -7.392281284770536,
+    "slower": 0,
+    "pairs": 4
+  }
+}
