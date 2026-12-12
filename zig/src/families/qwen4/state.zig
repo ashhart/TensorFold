@@ -18,6 +18,8 @@ pub fn State(comptime B: type) type {
             }
         };
         const Phase = enum { empty, ready, working, verified, poisoned };
+        /// CUDA commits an accepted row by index because its kernels only write the working frames.
+        const flips = @hasDecl(B, "frames_flip") and B.frames_flip;
         a: std.mem.Allocator,
         backend: *B,
         c: *const cfg.Config,
@@ -32,6 +34,10 @@ pub fn State(comptime B: type) type {
         phase: Phase = .empty,
         base_valid: bool = false,
         last_only_run: bool = false,
+        /// The committed frame and the working rows' first frame; these stay 0 and 2 unless `flip` is set.
+        at: usize = 0,
+        first: usize = 2,
+        flip: bool = flips,
         vision: ?Vision = null,
         recorded: [cfg.max_layers]bool = @splat(false),
         /// Allocation alone queues no writes; reset initializes the frame after ownership has transferred.
@@ -63,6 +69,8 @@ pub fn State(comptime B: type) type {
         pub fn reset(s: *Self) !void {
             s.poison();
             try s.backend.zero(s.buffer, s.layout.kv_bytes, s.bytes - s.layout.kv_bytes);
+            s.at = 0;
+            s.first = 2;
             s.pos = 0;
             s.base_pos = 0;
             s.rows = 0;
@@ -82,14 +90,19 @@ pub fn State(comptime B: type) type {
             return .{ .buffer = s.buffer, .offset = s.layout.kv_bytes + slot * s.layout.state_bytes + range.offset, .len = range.bytes };
         }
         pub fn current(s: *const Self, range: layout_.Range) !View {
-            return s.frame(0, range);
+            return s.frame(s.at, range);
         }
+        /// A flipping stream's committed frame is its own base: no forward writes it.
         pub fn base(s: *const Self, range: layout_.Range) !View {
-            return s.frame(1, range);
+            return s.frame(if (s.flip) s.at else 1, range);
+        }
+        /// Where the committed frame starts in `buffer`; a snapshot saves and restores these `state_bytes`.
+        pub fn committed(s: *const Self) usize {
+            return s.layout.kv_bytes + s.at * s.layout.state_bytes;
         }
         pub fn row(s: *const Self, index: usize, range: layout_.Range) !View {
             if ((s.phase != .working and s.phase != .verified) or index >= s.rows) return error.Qwen4StateRow;
-            return s.frame(if (s.last_only_run) 2 else index + 2, range);
+            return s.frame(if (s.last_only_run) s.first else index + s.first, range);
         }
         /// One layer's outputs occupy the same range in each complete kept frame, separated by the frame stride.
         pub fn rowSpan(s: *const Self, range: layout_.Range) !View {
@@ -121,7 +134,19 @@ pub fn State(comptime B: type) type {
             try s.canBeginMode(rows, last_only);
             s.base_valid = false;
             s.poison();
-            try s.backend.copy(s.buffer, s.layout.kv_bytes + s.layout.state_bytes, s.buffer, s.layout.kv_bytes, s.layout.state_bytes);
+            if (s.flip) {
+                // The rows take a run of frames beside the committed one; only a run too long for either side moves it.
+                const n = if (last_only) 1 else rows;
+                if (n <= s.window + 1 - s.at) {
+                    s.first = s.at + 1;
+                } else if (n <= s.at) {
+                    s.first = 0;
+                } else {
+                    try s.backend.copy(s.buffer, s.layout.kv_bytes, s.buffer, s.committed(), s.layout.state_bytes);
+                    s.at = 0;
+                    s.first = 1;
+                }
+            } else try s.backend.copy(s.buffer, s.layout.kv_bytes + s.layout.state_bytes, s.buffer, s.layout.kv_bytes, s.layout.state_bytes);
             s.base_pos = s.pos;
             s.rows = rows;
             s.base_valid = true;
@@ -153,7 +178,9 @@ pub fn State(comptime B: type) type {
             if (s.last_only_run and count != 0 and count != s.rows) return error.Qwen4StatePhase;
             const source = if (count == 0) @as(usize, 1) else if (s.last_only_run) @as(usize, 2) else count + 1;
             s.poison();
-            try s.backend.copy(s.buffer, s.layout.kv_bytes, s.buffer, s.layout.kv_bytes + source * s.layout.state_bytes, s.layout.state_bytes);
+            if (s.flip) {
+                if (count != 0) s.at = if (s.last_only_run) s.first else s.first + count - 1;
+            } else try s.backend.copy(s.buffer, s.layout.kv_bytes, s.buffer, s.layout.kv_bytes + source * s.layout.state_bytes, s.layout.state_bytes);
             s.pos = s.base_pos + count;
             s.rows = 0;
             s.base_valid = false;
@@ -164,7 +191,7 @@ pub fn State(comptime B: type) type {
         pub fn abort(s: *Self) !void {
             if (!s.base_valid) return error.Qwen4StateMissingBase;
             s.poison();
-            try s.backend.copy(s.buffer, s.layout.kv_bytes, s.buffer, s.layout.kv_bytes + s.layout.state_bytes, s.layout.state_bytes);
+            if (!s.flip) try s.backend.copy(s.buffer, s.layout.kv_bytes, s.buffer, s.layout.kv_bytes + s.layout.state_bytes, s.layout.state_bytes);
             s.pos = s.base_pos;
             s.rows = 0;
             s.base_valid = false;
