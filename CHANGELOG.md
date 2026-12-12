@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+HIP (Flash Next): add BF16 WMMA indexer scores and 256K held-key selection.
+
 vulkan: fold finite_logits flag and min scan per subgroup
 
 - Populate measured CDNA3 (gfx942) BF16 affine and dense HIP dispatch tables
