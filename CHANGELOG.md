@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+fit: wire runtime hardware probes and Qwen4 planning for tensorfold fit and serve --auto-fit
+
 inkling2(cuda): stop paying the DFlash2 drafter during prompt passes and multi-row steps
 
 lanes: guard markTrimmed when a grant starts past the stream length
