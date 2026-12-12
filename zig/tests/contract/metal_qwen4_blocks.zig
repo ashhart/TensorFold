@@ -1,9 +1,10 @@
-//! Qwen4's TFP6 expert-block kernels against the batched kernels they stand in for, byte for byte at 1 to 33 rows.
+//! TFP6 blocks against Metal 3.1 and, on tensor-capable chips, the production M5 NAX baseline at 1 to 33 rows.
 const std = @import("std");
 const mtl = @import("metal");
 const ct = @import("contract");
 const family = @import("qwen4").family;
 const controls = family.metal_tfq6_block_controls;
+const qualification = @import("../../src/families/qwen4/metal_tfq6_qualification.zig");
 const Control = controls.Control;
 const c = ct.spec;
 const g = ct.gates;
@@ -74,29 +75,29 @@ fn plan(control: Control) struct { kind: Kind, gate: ?g.Gate } {
     };
 }
 
-/// The batched production pipelines from the runtime Metal 3.1 library: the replaced kernels.
+/// The replaced production pipelines, with an additional actual NAX baseline on tensor-capable chips.
 pub const Base = struct {
     bucket: mtl.Pipeline,
     shared: mtl.Pipeline,
     gate_up: mtl.Pipeline,
     down: mtl.Pipeline,
     quant: mtl.Pipeline,
-    fn init(device: mtl.Device, runtime: bool) !Base {
+    nax: bool = false,
+    fn init(device: mtl.Device, nax: bool, runtime: bool) !Base {
         const options: mtl.CompileOptions = if (runtime and device.tensorUnits()) mtl.CompileOptions.mlx() else .{ .language = mtl.types.languageVersion(3, 1) };
         const lib = try mtl.Library.fromSource(device, family.metal_tfq6_sources.source, options);
         defer lib.deinit();
-        var out: Base = undefined;
-        var made: usize = 0;
-        errdefer inline for (.{ "bucket", "shared", "gate_up", "down", "quant" }, 0..) |field, i| {
-            if (i < made) @field(out, field).deinit();
+        var pipes: [4]mtl.Pipeline = undefined;
+        if (nax) {
+            if (!family.metal_tfq6.pipelines.nax(mtl, device, &pipes)) return error.Qwen4BlockNaxUnavailable;
+        } else try family.metal_tfq6.pipelines.build(mtl, device, lib, 0, &pipes, false);
+        errdefer for (pipes) |p| p.deinit();
+        const quant = try mtl.Pipeline.init(device, lib, "tfq6_fwht128_x_a8_bf16", false);
+        errdefer quant.deinit();
+        if (runtime) for (pipes ++ .{quant}) |pipe| {
+            if (pipe.maxThreads() < 256 or pipe.simdWidth() != 32) return error.Qwen4SchedulePipelineLimit;
         };
-        inline for (.{ "bucket", "shared", "gate_up", "down", "quant" }, .{ "tfq6_moe_bucket_tokens", "q4_tfq6_shared_tiles", "tfq6_moe_gu_swiglu_batched_a8", "tfq6_moe_down_batched_a8_bf16", "tfq6_fwht128_x_a8_bf16" }) |field, name| {
-            const pipe = try mtl.Pipeline.init(device, lib, name, false);
-            @field(out, field) = pipe;
-            made += 1;
-            if (runtime and (pipe.maxThreads() < 256 or pipe.simdWidth() != 32)) return error.Qwen4SchedulePipelineLimit;
-        }
-        return out;
+        return .{ .bucket = pipes[0], .shared = pipes[1], .gate_up = pipes[2], .down = pipes[3], .nax = nax, .quant = quant };
     }
     fn deinit(b: *Base) void {
         inline for (.{ "bucket", "shared", "gate_up", "down", "quant" }) |field| @field(b, field).deinit();
@@ -135,6 +136,8 @@ pub const Probe = struct {
     slots: [2]rig_.Ref = undefined,
     orig: [2]rig_.Ref = undefined,
     baseline: std.ArrayList(u8) = .empty,
+    block_launches: usize = 0,
+    nax_words: usize = 0,
 
     pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, base: *const Base, kind: Kind, control: Control) !Probe {
         const text = try controls.text(a, control);
@@ -171,7 +174,7 @@ pub const Probe = struct {
         const name = if (p.scheduling)
             std.fmt.bufPrint(&p.label, "{s}qwen4 tfp6 schedule {t}", .{ if (p.omit_work) "control: " else "", p.kind }) catch unreachable
         else if (p.control == .production)
-            std.fmt.bufPrint(&p.label, "qwen4 blocks {t}", .{p.kind}) catch unreachable
+            std.fmt.bufPrint(&p.label, "qwen4 blocks {s}{t}", .{ if (p.base.nax) "M5 NAX " else "", p.kind }) catch unreachable
         else
             std.fmt.bufPrint(&p.label, "control: qwen4 blocks {t}, {t}", .{ p.kind, p.control }) catch unreachable;
         return .{ .ctx = p, .vt = &vt, .control = if (p.omit_work) .shapes else plan(p.control).gate, .spec = .{
@@ -182,8 +185,8 @@ pub const Probe = struct {
             .served = if (p.scheduling) (if (p.kind == .down) &schedule_down else &schedule_up) else (if (p.kind == .down) &down_shapes else &up_shapes),
             .replaces = switch (p.kind) {
                 .quant => "tfq6_fwht128_x_a8_bf16",
-                .gate_up => "tfq6_moe_gu_swiglu_batched_a8",
-                .down => "tfq6_moe_down_batched_a8_bf16",
+                .gate_up => if (p.base.nax) "M5 NAX tfq6_moe_gu_swiglu_batched_a8" else "tfq6_moe_gu_swiglu_batched_a8",
+                .down => if (p.base.nax) "M5 NAX tfq6_moe_down_batched_a8_bf16" else "tfq6_moe_down_batched_a8_bf16",
             },
             .nan = .{ .stated = "non-finite scales and inputs reach the same outputs as the batched kernels'" },
             .sums = .{ .f16 = 0, .bf16 = 0, .why = what },
@@ -210,6 +213,7 @@ pub const Probe = struct {
         p.arena = .init(p.a);
         const a = p.arena.?.allocator();
         p.rows = s.rows;
+        p.block_launches = 0;
         var prng = std.Random.DefaultPrng.init(seed);
         const rng = prng.random();
         // Weights: random codes at every rate, signed block scales, su and sv on some experts only.
@@ -318,6 +322,7 @@ pub const Probe = struct {
     }
     /// One block launch as blockPass encodes it: 0 quant, 1 dot, 2 gate_up or down; `bad` breaks its grid.
     fn block(p: *Probe, e: mtl.ComputeEncoder, which: usize, bad: ?Bad) void {
+        if (which == 1 and bad == null) p.block_launches += 1;
         const blocks = p.params();
         const down = p.kind == .down;
         const projs: usize = if (down) 1 else 2;
@@ -407,6 +412,10 @@ pub const Probe = struct {
         try p.rig.finish(pass);
         p.baseline.clearRetainingCapacity();
         for (p.orig, p.lens) |ref, len| try p.baseline.appendSlice(p.a, p.rig.bytes(ref, len));
+        if (p.base.nax) {
+            const words = try qualification.requireEqual(try p.rig.outputBytes(), p.baseline.items, p.base.nax, p.block_launches);
+            p.nax_words += words.total;
+        }
         return p.baseline.items;
     }
     fn batched(p: *Probe, e: mtl.ComputeEncoder, outputs: [2]rig_.Ref, tight: bool) void {
@@ -480,16 +489,18 @@ pub const Suite = struct {
     a: std.mem.Allocator,
     base: Base,
     schedule_base: ?Base = null,
+    nax_base: ?Base = null,
     probes: std.ArrayList(Probe) = .empty,
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, out: *std.ArrayList(g.Kernel), only: ?[]const u8) !*Suite {
         const s = try a.create(Suite);
-        const base = Base.init(device, false) catch |err| {
+        const base = Base.init(device, false, false) catch |err| {
             a.destroy(s);
             return err;
         };
         s.* = .{ .a = a, .base = base };
         errdefer s.destroy();
-        try s.probes.ensureTotalCapacity(a, std.enums.values(Control).len + 6);
+        if (device.tensorUnits()) s.nax_base = try Base.init(device, true, false);
+        try s.probes.ensureTotalCapacity(a, std.enums.values(Control).len + 8);
         for (std.enums.values(Control)) |control| {
             const kinds: []const Kind = if (control == .production) &.{ .quant, .gate_up, .down } else &.{plan(control).kind};
             for (kinds) |kind| {
@@ -501,7 +512,7 @@ pub const Suite = struct {
             }
         }
         if (only == null or std.mem.indexOf(u8, "qwen4 tfp6 schedule", only.?) != null) {
-            s.schedule_base = try Base.init(device, true);
+            s.schedule_base = try Base.init(device, false, true);
             for ([_]Kind{ .gate_up, .down }) |kind| for ([_]bool{ false, true }) |omit| {
                 s.probes.appendAssumeCapacity(try Probe.init(a, device, queue, &s.schedule_base.?, kind, .production));
                 const probe = &s.probes.items[s.probes.items.len - 1];
@@ -510,12 +521,22 @@ pub const Suite = struct {
                 try out.append(a, probe.kernel());
             };
         }
+        if (s.nax_base) |*nax| for ([_]Kind{ .gate_up, .down }) |kind| {
+            s.probes.appendAssumeCapacity(try Probe.init(a, device, queue, nax, kind, .production));
+            const probe = &s.probes.items[s.probes.items.len - 1];
+            const k = probe.kernel();
+            if (only == null or std.mem.indexOf(u8, k.spec.name, only.?) != null) try out.append(a, k);
+        };
         return s;
     }
     pub fn destroy(s: *Suite) void {
-        for (s.probes.items) |*p| p.deinit();
+        for (s.probes.items) |*p| {
+            if (p.base.nax and p.nax_words != 0) std.log.info("qwen4 blocks M5 NAX {t}: 0 of {d} words differ", .{ p.kind, p.nax_words });
+            p.deinit();
+        }
         s.probes.deinit(s.a);
         if (s.schedule_base) |*base| base.deinit();
+        if (s.nax_base) |*base| base.deinit();
         s.base.deinit();
         s.a.destroy(s);
     }

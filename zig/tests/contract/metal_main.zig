@@ -480,11 +480,13 @@ pub fn main(init: std.process.Init) !u8 {
     const weight_only = @import("metal_weight_only.zig");
     const weight_source = try weight_only.text(a);
     defer a.free(weight_source);
-    var weight_kernels = try weight_only.Kernels.loadWithOptions(device, weight_source, true, .{ .fast = true, .fused_argmax = true });
+    var weight_kernels = try weight_only.Kernels.loadWithOptions(device, weight_source, true, .{ .fast = true, .fused_argmax = true, .split = true });
     defer weight_kernels.deinit();
     var weight_cases: [weight_only.count]weight_only.Case = undefined;
     const weight_made = try weight_only.collect(a, device, queue, &weight_kernels, &weight_cases, &kernels, o.only);
     defer for (weight_cases[0..weight_made]) |*case| case.deinit();
+    const weight_off = try @import("metal_weight_only_off.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer weight_off.destroy();
     const fused = @import("metal_weight_only_fast.zig").Suite;
     const fused_argmax = try fused.create(a, device, queue, &weight_kernels, &kernels, o.only);
     defer fused_argmax.destroy();

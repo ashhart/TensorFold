@@ -178,7 +178,9 @@ pub fn Case(comptime contract: type, comptime B: type) type {
             if (self.arena) |*arena| arena.deinit();
         }
         pub fn kernel(self: *Self) g.Kernel {
-            const name = if (comptime @hasField(B, "fast")) (if (self.backend.fast) B.name ++ " fast" else B.name) else B.name;
+            const fast = comptime @hasField(B, "fast");
+            const split = comptime @hasField(B, "split");
+            const name = if (split and self.backend.split) B.name ++ " split" else if (fast and self.backend.fast) B.name ++ " fast" else B.name;
             const label = std.fmt.bufPrint(&self.label, "{s} weight-only {t} g{d} {t} {t}", .{ name, self.format, self.group, self.scale_kind, self.control }) catch unreachable;
             const step: usize = switch (self.format) {
                 .mlx4, .mlx8 => @intCast(self.group),

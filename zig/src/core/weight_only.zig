@@ -15,6 +15,8 @@ pub const Params = extern struct {
 };
 /// The most rows one call takes; rows are independent, so a caller with more slices them.
 pub const max_rows = 128;
+/// The split one-to-eight-row launch plan (weight_only_split.zig).
+pub const split = @import("weight_only_split.zig");
 pub const Sizes = struct { x: usize, weight: usize, scales: usize, biases: usize, out: usize };
 pub fn validate(p: Params) !Sizes {
     if (p.rows < 1 or p.rows > max_rows or p.n < 1 or p.k < 1 or p.reserved0 != 0 or p.reserved1 != 0) return error.WeightOnlyShape;
