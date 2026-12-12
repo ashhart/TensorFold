@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+lanes: guard markTrimmed when a grant starts past the stream length
+
 Prompt cache: add a disabled-by-default, backend-agnostic interface for delete-only copy-on-write KV splices.
 
 mlx_tf: order tfq5_moe_down_rmsnorm_sum_bf16 y_tmp scratch with device memory barriers
