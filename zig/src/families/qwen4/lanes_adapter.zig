@@ -108,11 +108,6 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                     slot.phase.initFromPrefix(s.prompt()[0..lane.filled], rt.think, l.e.c.eos[0..l.e.c.eos_count]);
                 };
                 s.cached = @intCast(lane.filled);
-                // Target snapshots carry no MTP rows; this reply uses the same target's plain decoder.
-                if (l.mtp_attached and s.drafts and s.cached > 0) {
-                    s.drafts = false;
-                    std.log.info("Qwen4: MTP state is not cached; decoding this resumed reply without drafts (cached={d})", .{s.cached});
-                }
                 s.fill_at.store(@intCast(lane.filled), .release);
                 return lane;
             };

@@ -56,6 +56,7 @@ pub const Backend = struct {
     slot: [engine.max_slots][2]cuda.DeviceBuffer = undefined, // each slot's last prompt logits and sampling rule
     next: u64 = 0,
     held: usize = 0, // slots with buffers
+    copy_drafts: bool = true, // CLI --drafts / --no-drafts toggle for core lanes.SuffixLookup prompt copies
     sink: ?be.FeatureSink = null,
 
     const be = lanes.backend;
@@ -149,8 +150,8 @@ pub const Backend = struct {
         return .{ .ptr = b, .vtable = &vtable };
     }
 
-    pub fn facts(_: *const Backend) lanes.Model {
-        return .{ .exact_width = window_rows, .gpu_tokens = false, .mtp = false, .speculate = false, .hidden_rows = true, .plain_share = true, .batch_rows = round_rows, .max_streams = engine.max_slots, .streams_exact = true };
+    pub fn facts(b: *const Backend) lanes.Model {
+        return .{ .exact_width = window_rows, .gpu_tokens = false, .mtp = false, .speculate = false, .hidden_rows = true, .plain_share = true, .batch_rows = round_rows, .max_streams = engine.max_slots, .streams_exact = true, .copy_drafts = b.copy_drafts };
     }
 
     pub fn admits(b: *const Backend, prompt: usize, max_new: usize) bool {

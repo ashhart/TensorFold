@@ -306,7 +306,8 @@ fn cachedMtpReply(cut: u32, request_drafts: bool, head_present: bool) !void {
         try resumed.wait();
         try t.expectEqual(cut, resumed.cached);
         try t.expectEqualSlices(u32, fresh.tokens[0..fresh.count], resumed.tokens[0..resumed.count]);
-        if (head_present or !request_drafts) try t.expectEqual(@as(u64, 0), resumed.drafted);
+        if (!request_drafts) try t.expectEqual(@as(u64, 0), resumed.drafted);
+        if (head_present and request_drafts) try t.expect(resumed.drafted > 0);
     }
     var plain: Box = .{};
     var plain_request = request;
