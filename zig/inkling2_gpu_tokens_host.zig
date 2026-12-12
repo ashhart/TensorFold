@@ -396,6 +396,45 @@ test "Inkling GPU default: a drafted greedy decode verifies on the GPU's picks: 
     try t.expectEqual(@as(usize, 1), f.record.host_scans); // the prompt's first token alone
 }
 
+test "Inkling GPU default: a drafted sampled decode verifies on GPU draws with host fallback for logprobs" {
+    const samplings = [_]lanes.Sampling{
+        .{ .seed = 42, .temperature = 1.0, .top_k = 0, .top_p = 1.0 },
+        .{ .seed = 1234, .temperature = 1.0, .top_k = 20, .top_p = 0.95 },
+    };
+    for (samplings) |samp| {
+        var plain: Fixture = .{};
+        try plain.init(false);
+        defer plain.deinit();
+        const reference = try scenario(&plain, .{ .sampling = samp });
+        defer reference.deinit();
+
+        var f: Fixture = .{};
+        try f.init(false);
+        defer f.deinit();
+        var d: @import("inkling2_gpu_tokens_draft.zig").CopyDrafter = .{ .kind = "DFlash2", .oracle = reference.tokens[0], .prompt_len = 3 };
+        defer d.deinit();
+        var wrapped = try lanes.drafted.Drafted.init(t.allocator, f.be.backend(), d.drafter());
+        defer wrapped.deinit();
+        var facts = wrapped.facts(f.be.facts());
+        try t.expect(!facts.gpu_tokens);
+        facts.exact_width = 8;
+        var costs: [8]lanes.config.Cost = undefined;
+        for (&costs, 1..) |*c, i| c.* = .{ .width = @intCast(i), .ms = @floatFromInt(i) };
+        facts.window_costs = &costs;
+        var cfg = try lanes.Config.init(t.allocator, facts, 8, 8);
+        defer cfg.deinit(t.allocator);
+        var clock: lanes.fake.FixedClock = .{};
+        var e = lanes.Engine.init(t.allocator, &cfg, wrapped.backend(), clock.clock());
+        defer e.deinit();
+        var stream = try lanes.Stream.init(t.allocator, .{ .id = "drafted-sampled", .prompt = &.{ 1, 2, 3 }, .max_new = 8, .sampling = samp });
+        defer stream.deinit(t.allocator);
+        try e.addStream(&stream);
+        while (e.activeCount() > 0) try e.step();
+        try t.expectEqualSlices(u32, reference.tokens[0], stream.emitted());
+        try t.expectEqual(@as(usize, 1), f.record.host_scans); // only firstSlot; all verify rows used GPU draw_ops
+    }
+}
+
 test "Inkling GPU default: explicit opt-out reports host token selection" {
     var f: Fixture = .{};
     try f.init(false);

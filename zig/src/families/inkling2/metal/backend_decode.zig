@@ -51,15 +51,16 @@ pub fn queue(self: anytype, stream: *lanes.Stream, what: be.Feed, position: u64)
         const generation = if (self.prepared) self.nextTapGeneration() else 0;
         const taps: ?st.Ref = if (self.prepared) .{ .buf = self.scratch.taps.? } else null;
         _ = self.nextVerifyGeneration();
-        // T=0: the GPU's argmax over the logits it just wrote (the scan's own pick); only the token comes back
-        const greedy = sample.drawHow(stream.sampling, position) == .greedy;
-        const pick: ?sample.Draw = if (greedy) .{ .how = .greedy, .out = .{ .buf = self.scratch.picks } } else null;
+        // T=0 always, and drafted unconstrained rows, draw on the GPU over the logits it just wrote.
+        const draw_how = sample.drawHow(stream.sampling, position);
+        const gpu_pick = draw_how == .greedy or policy.verifyDraws(self.prepared, self.drafter != null, stream);
+        const pick: ?sample.Draw = if (gpu_pick) .{ .how = draw_how, .out = .{ .buf = self.scratch.picks } } else null;
         try fwd.run(self.model, &self.scratch, cache, &.{token}, .{ .taps = taps, .decode = true, .draw = pick, .profile = profiler(self) });
         if (self.prepared) cache.tap = .{ .buf = self.scratch.taps, .start = @intCast(cache.len), .rows = 1, .gen = generation };
         cache.len += 1;
         noteRead(self);
         const draw_start = started(self);
-        const next = if (greedy) self.scratch.picks.slice(u32, 1)[0] else try self.draw(self.logits(cache), stream.sampling, position, &.{});
+        const next = if (gpu_pick) self.scratch.picks.slice(u32, 1)[0] else try self.draw(self.logits(cache), stream.sampling, position, &.{});
         const handle = self.ring.put(next);
         host(self, .sampling, draw_start);
         finish(self, decode_start);
@@ -175,7 +176,9 @@ pub fn verify(self: anytype, windows: []const be.Window, out: []be.Verified) !vo
     finish(self, decode_start);
 }
 
-/// A window's rows are drawn on the GPU when token flights are on, and at T=0 always: greedy reads no logits back.
+/// Unconstrained verify rows draw on GPU with token flights or a drafter/tap consumer; T=0 greedy always uses GPU.
 fn gpuDraws(self: anytype, stream: *lanes.Stream) bool {
-    return policy.request(self.options.gpu_tokens, self.prepared, self.drafter != null, stream) or sample.drawHow(stream.sampling, 0) == .greedy;
+    return policy.request(self.options.gpu_tokens, self.prepared, self.drafter != null, stream) or
+        policy.verifyDraws(self.prepared, self.drafter != null, stream) or
+        sample.drawHow(stream.sampling, 0) == .greedy;
 }
