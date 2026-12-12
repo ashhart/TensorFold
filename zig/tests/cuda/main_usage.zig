@@ -126,6 +126,7 @@ pub const usage =
     \\  ernie5_5-moe              ERNIE 5.5's router (two sigmoid scores, top k by score + bias, scaled weights): contract gates 1-4, controls red
     \\  ernie5_5-dsp-tap          ERNIE 5.5's DSpark tap (a row's 4 mHC streams averaged in fp32, rounded once): contract gates 1-4, controls red
     \\  ernie5_5-dsp-pick         ERNIE 5.5's DSpark pick (MultiMax(logits + bias), the lowest greatest index, its Markov row): contract gates 1-4, controls red
+    \\  ernie5_5-dsp-halves       ERNIE 5.5's DSpark pick on two halves of the vocabulary (each half's slot, then their join): contract gates 1-4, controls red
     \\  ernie5_5-hca-lists        ERNIE 5.5's HCA key lists (a call's rows: the window on its ring, then the finished blocks): contract gates 1-4, controls red
     \\  ernie5_5-moe-own          ERNIE 5.5's range slots (a rank's picks as its experts' ids, an owner's weights, the rest -1 and 0) and a rank's partial over them: contract gates 1-4, controls red
     \\  ernie5_5-draw             ERNIE 5.5's target draw (each fp32 row's lowest greatest index and its logit, -0 equal to +0): contract gates 1-4, controls red
