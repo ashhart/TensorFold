@@ -2,7 +2,7 @@
 const Rule = @import("environment.zig").Rule;
 
 pub const rules = [_]Rule{
-    .{ .name = "TENSORFOLD_GEMMA_CACHE_POOL", .scope = .metal, .kind = .path, .forms = "absolute directory of a shared Gemma conversation cache budget (unset or empty disables)" },
+    .{ .name = "TENSORFOLD_GEMMA_CACHE_POOL", .scope = .metal, .kind = .path, .trim = " \t\r\n", .forms = "absolute directory of a shared Gemma conversation cache budget (unset or empty disables)" },
     .{ .name = "TF_LOAD_PREFETCH", .scope = .common, .kind = .size, .max = 16, .blank_default = false, .forms = "a whole reader-thread count from 0 to 16 (unset: the caller's default)" },
     .{ .name = "TENSORFOLD_PREFILL_SHARE", .scope = .common, .kind = .positive_real, .max = 1, .forms = "a finite share from 0.01 to 1 (unset or exactly empty uses the caller default; startup enforces the lower bound)" },
     .{ .name = "TENSORFOLD_PREFILL_BUDGET", .scope = .common, .kind = .u32, .trim = " \t", .first_digit = true, .forms = "a whole row budget from 0 to 4294967295 (0 disables the budget)" },

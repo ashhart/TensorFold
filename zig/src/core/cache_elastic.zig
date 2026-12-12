@@ -12,7 +12,7 @@ pub const Pool = struct {
         if (!std.fs.path.isAbsolute(path)) return error.AbsolutePoolPathRequired;
         const s = h.cache orelse return error.CacheDisabled;
         const disk = s.disk orelse return error.ConversationStoreRequired;
-        if (disk.spill != .off or disk.media != null or s.held != 0 or s.spare() != 0) return error.UnsupportedStore;
+        if (disk.spill != .off or s.held != 0 or s.spare() != 0) return error.UnsupportedStore;
         var dir = try Io.Dir.openDirAbsolute(h.io, path, .{ .follow_symlinks = false });
         defer dir.close(h.io);
         const p = try h.gpa.create(Pool);
@@ -194,4 +194,8 @@ test "cache pool: waiting work and handover reservations protect an idle host" {
     h.core.active = 0;
     h.closing.store(true, .release);
     try t.expect(!quiet(&h));
+}
+
+test {
+    _ = @import("cache_elastic_host_test.zig");
 }

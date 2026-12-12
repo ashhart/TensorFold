@@ -759,3 +759,20 @@ The DeepSeek loader keeps the existing selected split-partials allocation for th
 The one-pass and two-pass algorithms do not have universally identical arithmetic: the walk balances K blocks with floor boundaries, the two-pass arm uses ceil-sized chunks, and their local reductions differ. The retained source claims require exact byte tests on each qualified cell; a default-off switch does not waive equality. The paired fixture covers general/mcg and lean/mul1 kernels at 7 (uneven), 16 and 24 slices, BF16 and FP32 final output, and every raw FP32 sum. It requires an observed walk dispatch, observed split/reduce fallback and a rejected changed-store control in each cell. Insufficient-thread fallback is a separate case and cannot pass as a walk cell. The boundary matrix captures the literal split-disabled baseline before checking all counts.
 
 New host-only fixtures and source checks do not qualify device arithmetic, served tokens or speed. Qualification requires the named M3 Ultra and M5 Ultra device cells, exact sums/final bytes and token IDs, concurrent/solo and fresh/resumed equality, cached-token counts, and mirrored per-workload timings. Keep the existing external-drafter refusal for this EXL3 setup. No universal bit-equality or speed claim is made for unmeasured shapes, devices or settings.
+
+### Shared Gemma text snapshot capacity
+
+`TENSORFOLD_GEMMA_CACHE_POOL` is off when unset, empty or whitespace-only. A nonempty value selects an initialized
+absolute directory on a local filesystem supporting process file locks. See [cache-pool.md](cache-pool.md) for setup.
+Each participating Gemma Metal text server retains its own disk store, checkpoint/variant identity and prompt state.
+The common files hold local capacity credits only; no weights, KV payloads or state cross the pool or a machine boundary.
+
+Startup refuses a relative/unavailable path, malformed or incomplete layout, symlink/nonregular/hard-linked pool file,
+a local snapshot ceiling below the minimum, unavailable minimum credits, disabled conversation store or spill mode.
+Files open with independent no-follow and nonblocking flags, then descriptor validation; errors close acquired handles.
+Stop all participants before replacing the directory or layout. Keep its parent private to one trusted operator.
+
+Only an idle eligible host sheds a snapshot with complete matching backing and no borrowers, spill pins, pending writes,
+reservation or confidential/keep-other guard. It drops that snapshot before returning its credits. Exit releases locks.
+The budget covers accounted prompt snapshots only, excluding weights, live KV, scratch, staging, disk and total RSS.
+Vision, drafter and assistant restrictions of the text restart adapter remain. This adds no permission to admit media.
