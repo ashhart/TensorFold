@@ -24,7 +24,11 @@ pub fn NaxPipes(comptime M: type) type {
         pub const R1Pipes = struct {
             gu_swiglu: [3]M.Pipeline,
             down_comb: [3]M.Pipeline,
+            /// All six fused pipelines, or none: a missing one or a narrow thread limit releases those loaded.
             fn load(device: M.Device, lib: M.Library) ?R1Pipes {
+                return loadAll(device, lib) catch null;
+            }
+            fn loadAll(device: M.Device, lib: M.Library) !R1Pipes {
                 const cbs = [_][]const u8{ "mcg", "mul1", "mul1_8bpw" };
                 var out: R1Pipes = undefined;
                 var loaded: usize = 0;
@@ -32,19 +36,19 @@ pub fn NaxPipes(comptime M: type) type {
                     if (i < 3) out.gu_swiglu[i].deinit() else out.down_comb[i - 3].deinit();
                 };
                 inline for (cbs, 0..) |cb, c| {
-                    const gp = M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_nax_gu_swiglu_m1_" ++ cb, false) catch return null;
+                    const gp = try M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_nax_gu_swiglu_m1_" ++ cb, false);
                     if (gp.maxThreads() < 256) {
                         gp.deinit();
-                        return null;
+                        return error.NaxR1Threads;
                     }
                     out.gu_swiglu[c] = gp;
                     loaded += 1;
                 }
                 inline for (cbs, 0..) |cb, c| {
-                    const dp = M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_nax_down_comb_m1_" ++ cb, false) catch return null;
+                    const dp = try M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_nax_down_comb_m1_" ++ cb, false);
                     if (dp.maxThreads() < 128) {
                         dp.deinit();
-                        return null;
+                        return error.NaxR1Threads;
                     }
                     out.down_comb[c] = dp;
                     loaded += 1;
@@ -175,4 +179,48 @@ pub fn encodeDownComb(
     enc.setBytes(std.mem.asBytes(&nargs), 9);
     enc.dispatchGroups(.{ .width = c.hidden / 32, .height = c.top_k, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
     enc.barrier();
+}
+
+/// Pipelines that count their live handles; one call may fail or report a narrow thread limit.
+const FakeMetal = struct {
+    var live: usize = 0;
+    var calls: usize = 0;
+    var fail_at: ?usize = null;
+    var narrow_at: ?usize = null;
+    pub const Device = struct {};
+    pub const Library = struct {};
+    pub const Pipeline = struct {
+        threads: usize,
+        pub fn initOptional(_: Device, _: Library, _: []const u8, _: bool) !Pipeline {
+            defer calls += 1;
+            if (fail_at == calls) return error.MissingFunction;
+            live += 1;
+            return .{ .threads = if (narrow_at == calls) 64 else 1024 };
+        }
+        pub fn maxThreads(p: Pipeline) usize {
+            return p.threads;
+        }
+        pub fn deinit(_: Pipeline) void {
+            live -= 1;
+        }
+    };
+};
+
+test "qwen4 nax r1 pipes: any missing or narrow pipeline releases those loaded and leaves the old stages" {
+    const t = std.testing;
+    const R1 = NaxPipes(FakeMetal).R1Pipes;
+    for (0..6) |k| for ([_]bool{ false, true }) |narrow| {
+        FakeMetal.calls = 0;
+        FakeMetal.fail_at = if (narrow) null else k;
+        FakeMetal.narrow_at = if (narrow) k else null;
+        try t.expect(R1.load(.{}, .{}) == null);
+        try t.expectEqual(@as(usize, 0), FakeMetal.live);
+    };
+    FakeMetal.calls = 0;
+    FakeMetal.fail_at = null;
+    FakeMetal.narrow_at = null;
+    var all = R1.load(.{}, .{}).?;
+    try t.expectEqual(@as(usize, 6), FakeMetal.live);
+    all.deinit();
+    try t.expectEqual(@as(usize, 0), FakeMetal.live);
 }
