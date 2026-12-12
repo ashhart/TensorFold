@@ -41,13 +41,6 @@ archives), so every host sees the same three release servers. It configures a se
 | `TF_CUDA_HOST_WFE` | release, tool, test | other |
 | `TF_CUDA_PREFILL_TRACE` | release, tool, test | logs |
 | `TF_VULKAN_BF16_ADD_FIX` | test | other |
-| `TF_WO_BF16_FAST` | release, tool, test | other |
-| `TF_WO_BF16_SG` | release, tool, test | other |
-| `TF_WO_BF16_TILED` | release, tool, test | other |
-| `TF_WO_MLX8_FAST` | release, tool, test | other |
-| `TF_WO_MLX8_SG` | release, tool, test | other |
-| `TF_WO_MLX8_SG64` | release, tool, test | other |
-| `TF_WO_MLX8_TILED` | release, tool, test | other |
 | `TF_XPU_FAST_Q4` | tool, test | other |
 | `TF_XPU_FAST_PREFILL` | tool, test | other |
 | `release` | A `tensorfold-native` server the `dist` archives ship: macOS arm64 and both Linux CUDA builds. |
@@ -87,9 +80,13 @@ equal the default path's, so replies and tokens can change. [Environment validat
 - `TF_QWEN4_EXPERT_BLOCKS` (`1`): Qwen4 TFP6 packs on Metal before M5 run the routed and shared experts by column
   block, with each 128-column block of activations quantized to int8 first; the default kernels there keep fp32
   activations. `TF_QWEN4_EXPERT_BLOCKS_CHECK=1` logs how many 16-bit words differ and refuses nothing.
-- `TF_WO_BF16_SG`, `TF_WO_MLX8_SG` and `TF_WO_MLX8_SG64` (`1`, with `TF_WO_BF16_FAST` or `TF_WO_MLX8_FAST`): Metal
-  weight-only projections of 16 rows or more (64 for `SG64`) run on simdgroup_matrix tiles, which add in another order
-  than the default kernels. `zig build test-qwen4-metal-bf16-gemv` prints how many outputs differ.
+- `TF_WO_BF16_SG`, `TF_WO_MLX8_SG` and `TF_WO_MLX8_SG64` (`1`, with `TF_WO_BF16_FAST=1` or `TF_WO_MLX8_FAST=1`;
+  `SG64` also needs `TF_WO_MLX8_SG=1`): Metal weight-only projections of 16 rows or more (64 for `SG64`) run on
+  `simdgroup_matrix` tiles. Their operands (BF16 activations and weights, dequantized affine weights) are converted to
+  half first: values above 65504 in magnitude become infinite, small values lose precision or flush to zero, and
+  dequantized affine weights are rounded to a 10-bit mantissa. The additions also run in another order. The MLX8-named
+  settings also select the mlx4 kernels. `zig build test-qwen4-metal-bf16-gemv` prints how many outputs differ;
+  [the `TF_WO_*` section](environment.md#metal-weight-only-opt-in-kernels-tf_wo_) has the fallback order.
 
 ## Variables
 
@@ -1059,6 +1056,13 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_TP_WORLD` | release, tool, test | other |
 | `TF_UOCR_GROUPED_PROMPT` | release, tool, test | other |
 | `TF_WORDS_DUMP` | release, tool, test | logs-content |
+| `TF_WO_BF16_FAST` | release, tool, test | other |
+| `TF_WO_BF16_SG` | release, tool, test | other |
+| `TF_WO_BF16_TILED` | release, tool, test | other |
+| `TF_WO_MLX8_FAST` | release, tool, test | other |
+| `TF_WO_MLX8_SG` | release, tool, test | other |
+| `TF_WO_MLX8_SG64` | release, tool, test | other |
+| `TF_WO_MLX8_TILED` | release, tool, test | other |
 | `TF_X3_COPY_CAP` | release, tool, test | other |
 | `TMP` | release, tool, test | writes |
 | `TMPDIR` | release, tool, test | writes |

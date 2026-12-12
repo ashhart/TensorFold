@@ -4,13 +4,13 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal weight-only projections: default-off `TF_WO_BF16_FAST`/`TF_WO_MLX8_FAST` multi-column GEMV and 4-row GEMM kernels for BF16, mlx8 and mlx4 that keep the maintained arithmetic order, with `TF_WO_*_TILED` children. The `TF_WO_BF16_SG`, `TF_WO_MLX8_SG` and `TF_WO_MLX8_SG64` children use half-precision `simdgroup_matrix` tiles and can change tokens; they are not yet qualified for serving. All seven settings take exactly `0` or `1`, are read once at load, and when unset leave the default sources, pipelines and kernels as they were; see [the `TF_WO_*` section](docs/environment.md#metal-weight-only-opt-in-kernels-tf_wo_) (#7594). Thanks to @ThinkOffApp.
+
 - Tests: remove timing races in video_jobs_test cancel-during-submit and delete tests
 
 - Qwen4 Metal: default to 128-bit wide-load weight-only projection kernels for aligned launches (`TF_QWEN4_METAL_PROJECTION=scalar` keeps the scalar fallback), delivering up to 1.76x faster chat decode and 1.14x–1.17x faster prefill on Apple M5 Ultra with bit-identical outputs (#6547).
 
 - accel: dual-ANE round-robin dispatch pool (#7458). Thanks to @joshuaswarren.
-
-
 
 - perf(hip): coalesce TFQ6 MoE A8 decode weights through LDS with overlapped prefetch (#7603). Thanks to @AbrahamCete.
 

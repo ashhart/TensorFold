@@ -4,7 +4,14 @@ const mtl = @import("metal");
 const wo = @import("../../src/core/weight_only.zig");
 const Adapter = @import("../../src/core/weight_only_metal_impl.zig").Adapter(wo, mtl);
 
-extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+/// One kernel set per arm: the TF_WO_* policy is fixed at load, so an arm never changes after construction.
+fn loadArm(device: mtl.Device, a: std.mem.Allocator, controls: bool, policy: Adapter.Policy) !Adapter.Kernels {
+    const main_text = @embedFile("../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../kernels/metal/core/weight_only_argmax.metal");
+    const opt = @embedFile("../../kernels/metal/core/weight_only_gemv.metal") ++ @embedFile("../../kernels/metal/core/weight_only_sg.metal") ++ @embedFile("../../kernels/metal/core/weight_only_gemv4.metal") ++ @embedFile("../../kernels/metal/core/weight_only_sg4.metal");
+    const text = try Adapter.source(a, @embedFile("../../kernels/metal/core/weight_only.h"), if (policy.any()) main_text ++ opt else main_text, controls);
+    defer a.free(text);
+    return Adapter.Kernels.loadWithOptions(device, text, controls, .{ .wo = policy });
+}
 
 fn f32ToBf16(v: f32) u16 {
     const bits: u32 = @bitCast(v);
@@ -25,14 +32,14 @@ test "Metal BF16 GEMV (wide + deepk): 0-bit-diff parity vs tf_weight_only_projec
     const queue = try device.queue();
     defer queue.deinit();
 
-    const header = @embedFile("../../kernels/metal/core/weight_only.h");
-    const wrapper = @embedFile("../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../kernels/metal/core/weight_only_argmax.metal") ++ @embedFile("../../kernels/metal/core/weight_only_gemv.metal") ++ @embedFile("../../kernels/metal/core/weight_only_sg.metal") ++ @embedFile("../../kernels/metal/core/weight_only_gemv4.metal") ++ @embedFile("../../kernels/metal/core/weight_only_sg4.metal");
-    const text = try Adapter.source(a, header, wrapper, false);
-    defer a.free(text);
-    var kernels = try Adapter.Kernels.load(device, text, false);
-    defer kernels.deinit();
-    try std.testing.expect(kernels.bf16_wide != null);
-    try std.testing.expect(kernels.bf16_deepk != null);
+    var base = try loadArm(device, a, false, .{});
+    defer base.deinit();
+    var tiled = try loadArm(device, a, false, .{ .bf16_fast = true });
+    defer tiled.deinit();
+    var untiled = try loadArm(device, a, false, .{ .bf16_fast = true, .bf16_tiled = false });
+    defer untiled.deinit();
+    try std.testing.expect(tiled.have.contains(.bf16_gemv_wide) and tiled.have.contains(.bf16_gemv_deepk));
+    try std.testing.expect(!untiled.have.contains(.bf16_gemm_wide_4r) and base.have.count() == 0);
 
     var prng = std.Random.DefaultPrng.init(0x2026_1207_bf16_5eed);
     const rng = prng.random();
@@ -67,8 +74,11 @@ test "Metal BF16 GEMV (wide + deepk): 0-bit-diff parity vs tf_weight_only_projec
             defer out_ref.deinit();
             const out_fast = try device.buffer(rows * sh.n * 2, opts);
             defer out_fast.deinit();
+            const out_one = try device.buffer(rows * sh.n * 2, opts);
+            defer out_one.deinit();
             @memset(out_ref.slice(u8, rows * sh.n * 2), 0xA5);
             @memset(out_fast.slice(u8, rows * sh.n * 2), 0x5A);
+            @memset(out_one.slice(u8, rows * sh.n * 2), 0x3C);
 
             const p: wo.Params = .{
                 .rows = @intCast(rows),
@@ -85,31 +95,33 @@ test "Metal BF16 GEMV (wide + deepk): 0-bit-diff parity vs tf_weight_only_projec
 
             const cmd = queue.commandBuffer();
             const enc = cmd.compute(.serial);
-            _ = setenv("TF_WO_BF16_FAST", "0", 1);
-            try kernels.encode(enc, p, xview, wview, dview, dview, rview);
-            _ = setenv("TF_WO_BF16_FAST", "1", 1);
-            try kernels.encode(enc, p, xview, wview, dview, dview, fview);
+            try base.encode(enc, p, xview, wview, dview, dview, rview);
+            try tiled.encode(enc, p, xview, wview, dview, dview, fview);
+            try untiled.encode(enc, p, xview, wview, dview, dview, .{ .buffer = out_one, .len = rows * sh.n * 2 });
             enc.end();
             cmd.commit();
             cmd.wait();
 
             try std.testing.expectEqualSlices(u16, out_ref.slice(u16, rows * sh.n), out_fast.slice(u16, rows * sh.n));
+            try std.testing.expectEqualSlices(u16, out_ref.slice(u16, rows * sh.n), out_one.slice(u16, rows * sh.n));
+            try std.testing.expect((try tiled.selection(p, xview, wview, dview, dview, fview)) != null);
+            try std.testing.expect((try untiled.selection(p, xview, wview, dview, dview, fview)) != null);
+            try std.testing.expect((try base.selection(p, xview, wview, dview, dview, rview)) == null);
 
             if (sh.bench and rows == 1) {
                 const iters: usize = 40;
                 // Baseline timing
-                _ = setenv("TF_WO_BF16_FAST", "0", 1);
                 {
                     const warm = queue.commandBuffer();
                     const we = warm.compute(.serial);
-                    for (0..4) |_| try kernels.encode(we, p, xview, wview, dview, dview, rview);
+                    for (0..4) |_| try base.encode(we, p, xview, wview, dview, dview, rview);
                     we.end();
                     warm.commit();
                     warm.wait();
                 }
                 const c0 = queue.commandBuffer();
                 const e0 = c0.compute(.serial);
-                for (0..iters) |_| try kernels.encode(e0, p, xview, wview, dview, dview, rview);
+                for (0..iters) |_| try base.encode(e0, p, xview, wview, dview, dview, rview);
                 e0.end();
                 const t0 = std.Io.Timestamp.now(std.testing.io, .awake);
                 c0.commit();
@@ -117,18 +129,17 @@ test "Metal BF16 GEMV (wide + deepk): 0-bit-diff parity vs tf_weight_only_projec
                 const base_us = @as(f64, @floatFromInt(t0.durationTo(std.Io.Timestamp.now(std.testing.io, .awake)).nanoseconds)) / 1000.0 / @as(f64, @floatFromInt(iters));
 
                 // Fast timing
-                _ = setenv("TF_WO_BF16_FAST", "1", 1);
                 {
                     const warm = queue.commandBuffer();
                     const we = warm.compute(.serial);
-                    for (0..4) |_| try kernels.encode(we, p, xview, wview, dview, dview, fview);
+                    for (0..4) |_| try tiled.encode(we, p, xview, wview, dview, dview, fview);
                     we.end();
                     warm.commit();
                     warm.wait();
                 }
                 const c1 = queue.commandBuffer();
                 const e1 = c1.compute(.serial);
-                for (0..iters) |_| try kernels.encode(e1, p, xview, wview, dview, dview, fview);
+                for (0..iters) |_| try tiled.encode(e1, p, xview, wview, dview, dview, fview);
                 e1.end();
                 const t1 = std.Io.Timestamp.now(std.testing.io, .awake);
                 c1.commit();
@@ -139,37 +150,34 @@ test "Metal BF16 GEMV (wide + deepk): 0-bit-diff parity vs tf_weight_only_projec
             }
             if (sh.bench and rows == 16) {
                 const iters: usize = 30;
-                _ = setenv("TF_WO_BF16_FAST", "1", 1);
-                _ = setenv("TF_WO_BF16_TILED", "0", 1);
                 {
                     const warm = queue.commandBuffer();
                     const we = warm.compute(.serial);
-                    for (0..4) |_| try kernels.encode(we, p, xview, wview, dview, dview, rview);
+                    for (0..4) |_| try untiled.encode(we, p, xview, wview, dview, dview, rview);
                     we.end();
                     warm.commit();
                     warm.wait();
                 }
                 const c0 = queue.commandBuffer();
                 const e0 = c0.compute(.serial);
-                for (0..iters) |_| try kernels.encode(e0, p, xview, wview, dview, dview, rview);
+                for (0..iters) |_| try untiled.encode(e0, p, xview, wview, dview, dview, rview);
                 e0.end();
                 const t0 = std.Io.Timestamp.now(std.testing.io, .awake);
                 c0.commit();
                 c0.wait();
                 const untiled_us = @as(f64, @floatFromInt(t0.durationTo(std.Io.Timestamp.now(std.testing.io, .awake)).nanoseconds)) / 1000.0 / @as(f64, @floatFromInt(iters));
 
-                _ = setenv("TF_WO_BF16_TILED", "1", 1);
                 {
                     const warm = queue.commandBuffer();
                     const we = warm.compute(.serial);
-                    for (0..4) |_| try kernels.encode(we, p, xview, wview, dview, dview, fview);
+                    for (0..4) |_| try tiled.encode(we, p, xview, wview, dview, dview, fview);
                     we.end();
                     warm.commit();
                     warm.wait();
                 }
                 const c1 = queue.commandBuffer();
                 const e1 = c1.compute(.serial);
-                for (0..iters) |_| try kernels.encode(e1, p, xview, wview, dview, dview, fview);
+                for (0..iters) |_| try tiled.encode(e1, p, xview, wview, dview, dview, fview);
                 e1.end();
                 const t1 = std.Io.Timestamp.now(std.testing.io, .awake);
                 c1.commit();
@@ -180,7 +188,6 @@ test "Metal BF16 GEMV (wide + deepk): 0-bit-diff parity vs tf_weight_only_projec
             }
         }
     }
-    _ = setenv("TF_WO_BF16_FAST", "1", 1);
 }
 
 test "Metal MLX8 GEMV/GEMM (wide + deepk 4r): 0-bit-diff parity vs tf_weight_only_projection + microbench" {
@@ -192,15 +199,14 @@ test "Metal MLX8 GEMV/GEMM (wide + deepk 4r): 0-bit-diff parity vs tf_weight_onl
     const queue = try device.queue();
     defer queue.deinit();
 
-    const header = @embedFile("../../kernels/metal/core/weight_only.h");
-    const wrapper = @embedFile("../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../kernels/metal/core/weight_only_argmax.metal") ++ @embedFile("../../kernels/metal/core/weight_only_gemv.metal") ++ @embedFile("../../kernels/metal/core/weight_only_sg.metal") ++ @embedFile("../../kernels/metal/core/weight_only_gemv4.metal") ++ @embedFile("../../kernels/metal/core/weight_only_sg4.metal");
-    const text = try Adapter.source(a, header, wrapper, false);
-    defer a.free(text);
-    var kernels = try Adapter.Kernels.load(device, text, false);
-    defer kernels.deinit();
-    try std.testing.expect(kernels.mlx8_wide != null);
-    try std.testing.expect(kernels.mlx8_deepk != null);
-    try std.testing.expect(kernels.mlx8_wide_4r != null);
+    var base = try loadArm(device, a, false, .{});
+    defer base.deinit();
+    var tiled = try loadArm(device, a, false, .{ .affine_fast = true });
+    defer tiled.deinit();
+    var untiled = try loadArm(device, a, false, .{ .affine_fast = true, .affine_tiled = false });
+    defer untiled.deinit();
+    try std.testing.expect(tiled.have.contains(.mlx8_gemv_wide) and tiled.have.contains(.mlx8_gemv_deepk) and tiled.have.contains(.mlx8_gemm_wide_4r));
+    try std.testing.expect(!untiled.have.contains(.mlx8_gemm_wide_4r) and base.have.count() == 0);
 
     var prng = std.Random.DefaultPrng.init(0x2026_1207_0008_5eed);
     const rng = prng.random();
@@ -265,53 +271,49 @@ test "Metal MLX8 GEMV/GEMM (wide + deepk 4r): 0-bit-diff parity vs tf_weight_onl
 
             const cmd = queue.commandBuffer();
             const enc = cmd.compute(.serial);
-            _ = setenv("TF_WO_MLX8_FAST", "0", 1);
-            try kernels.encode(enc, p, xview, wview, sview, bview, rview);
-            _ = setenv("TF_WO_MLX8_FAST", "1", 1);
-            _ = setenv("TF_WO_MLX8_TILED", "0", 1);
-            try kernels.encode(enc, p, xview, wview, sview, bview, v1r);
-            _ = setenv("TF_WO_MLX8_TILED", "1", 1);
-            try kernels.encode(enc, p, xview, wview, sview, bview, v4r);
+            try base.encode(enc, p, xview, wview, sview, bview, rview);
+            try untiled.encode(enc, p, xview, wview, sview, bview, v1r);
+            try tiled.encode(enc, p, xview, wview, sview, bview, v4r);
             enc.end();
             cmd.commit();
             cmd.wait();
 
             try std.testing.expectEqualSlices(u16, out_ref.slice(u16, rows * sh.n), out_1r.slice(u16, rows * sh.n));
             try std.testing.expectEqualSlices(u16, out_ref.slice(u16, rows * sh.n), out_4r.slice(u16, rows * sh.n));
+            try std.testing.expect((try untiled.selection(p, xview, wview, sview, bview, v1r)) != null);
+            try std.testing.expect((try tiled.selection(p, xview, wview, sview, bview, v4r)) != null);
+            try std.testing.expect((try base.selection(p, xview, wview, sview, bview, rview)) == null);
 
             if (sh.bench and rows == 1) {
                 const iters: usize = 30;
-                _ = setenv("TF_WO_MLX8_FAST", "0", 1);
                 {
                     const warm = queue.commandBuffer();
                     const we = warm.compute(.serial);
-                    for (0..4) |_| try kernels.encode(we, p, xview, wview, sview, bview, rview);
+                    for (0..4) |_| try base.encode(we, p, xview, wview, sview, bview, rview);
                     we.end();
                     warm.commit();
                     warm.wait();
                 }
                 const c0 = queue.commandBuffer();
                 const e0 = c0.compute(.serial);
-                for (0..iters) |_| try kernels.encode(e0, p, xview, wview, sview, bview, rview);
+                for (0..iters) |_| try base.encode(e0, p, xview, wview, sview, bview, rview);
                 e0.end();
                 const t0 = std.Io.Timestamp.now(std.testing.io, .awake);
                 c0.commit();
                 c0.wait();
                 const us_ref = @as(f64, @floatFromInt(t0.durationTo(std.Io.Timestamp.now(std.testing.io, .awake)).nanoseconds)) / 1000.0 / @as(f64, @floatFromInt(iters));
 
-                _ = setenv("TF_WO_MLX8_FAST", "1", 1);
-                _ = setenv("TF_WO_MLX8_TILED", "1", 1);
                 {
                     const warm = queue.commandBuffer();
                     const we = warm.compute(.serial);
-                    for (0..4) |_| try kernels.encode(we, p, xview, wview, sview, bview, v1r);
+                    for (0..4) |_| try tiled.encode(we, p, xview, wview, sview, bview, v1r);
                     we.end();
                     warm.commit();
                     warm.wait();
                 }
                 const c1 = queue.commandBuffer();
                 const e1 = c1.compute(.serial);
-                for (0..iters) |_| try kernels.encode(e1, p, xview, wview, sview, bview, v1r);
+                for (0..iters) |_| try tiled.encode(e1, p, xview, wview, sview, bview, v1r);
                 e1.end();
                 const t1 = std.Io.Timestamp.now(std.testing.io, .awake);
                 c1.commit();
@@ -322,37 +324,34 @@ test "Metal MLX8 GEMV/GEMM (wide + deepk 4r): 0-bit-diff parity vs tf_weight_onl
             }
             if (sh.bench and rows == 32) {
                 const iters: usize = 20;
-                _ = setenv("TF_WO_MLX8_FAST", "1", 1);
-                _ = setenv("TF_WO_MLX8_TILED", "0", 1);
                 {
                     const warm = queue.commandBuffer();
                     const we = warm.compute(.serial);
-                    for (0..4) |_| try kernels.encode(we, p, xview, wview, sview, bview, v1r);
+                    for (0..4) |_| try untiled.encode(we, p, xview, wview, sview, bview, v1r);
                     we.end();
                     warm.commit();
                     warm.wait();
                 }
                 const c0 = queue.commandBuffer();
                 const e0 = c0.compute(.serial);
-                for (0..iters) |_| try kernels.encode(e0, p, xview, wview, sview, bview, v1r);
+                for (0..iters) |_| try untiled.encode(e0, p, xview, wview, sview, bview, v1r);
                 e0.end();
                 const t0 = std.Io.Timestamp.now(std.testing.io, .awake);
                 c0.commit();
                 c0.wait();
                 const us_1r = @as(f64, @floatFromInt(t0.durationTo(std.Io.Timestamp.now(std.testing.io, .awake)).nanoseconds)) / 1000.0 / @as(f64, @floatFromInt(iters));
 
-                _ = setenv("TF_WO_MLX8_TILED", "1", 1);
                 {
                     const warm = queue.commandBuffer();
                     const we = warm.compute(.serial);
-                    for (0..4) |_| try kernels.encode(we, p, xview, wview, sview, bview, v4r);
+                    for (0..4) |_| try tiled.encode(we, p, xview, wview, sview, bview, v4r);
                     we.end();
                     warm.commit();
                     warm.wait();
                 }
                 const c1 = queue.commandBuffer();
                 const e1 = c1.compute(.serial);
-                for (0..iters) |_| try kernels.encode(e1, p, xview, wview, sview, bview, v4r);
+                for (0..iters) |_| try tiled.encode(e1, p, xview, wview, sview, bview, v4r);
                 e1.end();
                 const t1 = std.Io.Timestamp.now(std.testing.io, .awake);
                 c1.commit();
@@ -363,6 +362,4 @@ test "Metal MLX8 GEMV/GEMM (wide + deepk 4r): 0-bit-diff parity vs tf_weight_onl
             }
         }
     }
-    _ = setenv("TF_WO_MLX8_FAST", "1", 1);
-    _ = setenv("TF_WO_MLX8_TILED", "1", 1);
 }

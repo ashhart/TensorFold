@@ -86,11 +86,14 @@ pub fn Gpu(comptime M: type) type {
             const metal4 = isMetal4(b);
             const body = @embedFile("../../../kernels/metal/core/weight_only.h");
             const hc_body = @embedFile("../../../kernels/metal/core/hc_activation.h");
-            const projection_text = try Projection.scalarSource(a, body, (@embedFile("../../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_argmax.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_gemv.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_sg.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_gemv4.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_sg4.metal")), false);
+            const wo_policy = try Projection.readPolicy();
+            const projection_main = (@embedFile("../../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_argmax.metal"));
+            const projection_wo = @embedFile("../../../kernels/metal/core/weight_only_gemv.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_sg.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_gemv4.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_sg4.metal");
+            const projection_text = try Projection.scalarSource(a, body, if (wo_policy.any()) projection_main ++ projection_wo else projection_main, false);
             defer a.free(projection_text);
             const wide_text = try Projection.source(a, body, @embedFile("../../../kernels/metal/core/weight_only_wide.h"), @embedFile("../../../kernels/metal/core/weight_only_wide.metal"), false);
             defer a.free(wide_text);
-            out.projection = try Projection.Kernels.load(b.device, projection_text, wide_text, false);
+            out.projection = try Projection.Kernels.loadPolicy(b.device, projection_text, wide_text, false, wo_policy);
             if (comptime Bf16 != void) if (metal4) {
                 out.bf16 = try Bf16.load(b.device, true);
                 const pn_rows = @min(@as(usize, 8192), c.context);
@@ -247,7 +250,6 @@ pub fn Gpu(comptime M: type) type {
         pub fn discard(g: *Self) void {
             g.backend.commands.?.discard();
         }
-        /// GPU timestamps' host clock; other hosts only compile the profiled path.
         pub fn profileNow(_: *Self) f64 {
             return if (comptime @import("builtin").os.tag == .macos) M.clock.seconds() else 0;
         }
@@ -381,7 +383,6 @@ pub fn Gpu(comptime M: type) type {
             enc: M.ComputeEncoder,
             fence: LaneFence,
         } else void;
-        /// The share's MTLFence token, exposing the pair of encoder calls the handoff needs.
         const LaneFence = if (has_ane) struct {
             id: M.objc.Id,
             pub fn update(f: @This(), e: M.ComputeEncoder) void {

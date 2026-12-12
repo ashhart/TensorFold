@@ -28,7 +28,9 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
     const weight = @embedFile("../../../kernels/metal/core/weight_only.h");
     const act = @embedFile("../../../kernels/metal/core/hc_activation.h");
     for ([_]bool{ false, true }) |controls| {
-        try add(a, &list, try std.fmt.allocPrint(a, "projection-{d}", .{@intFromBool(controls)}), try projection.source(a, weight, (@embedFile("../../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_argmax.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_gemv.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_sg.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_gemv4.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_sg4.metal")), controls));
+        try add(a, &list, try std.fmt.allocPrint(a, "projection-{d}", .{@intFromBool(controls)}), try projection.source(a, weight, (@embedFile("../../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_argmax.metal")), controls));
+        // The TF_WO_* opt-in library, compiled only when a FAST parent is set.
+        try add(a, &list, try std.fmt.allocPrint(a, "projection-wo-{d}", .{@intFromBool(controls)}), try projection.source(a, weight, (@embedFile("../../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_argmax.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_gemv.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_sg.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_gemv4.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_sg4.metal")), controls));
         try add(a, &list, try std.fmt.allocPrint(a, "projection-wide-{d}", .{@intFromBool(controls)}), try wide.source(a, weight, @embedFile("../../../kernels/metal/core/weight_only_wide.h"), @embedFile("../../../kernels/metal/core/weight_only_wide.metal"), controls));
         try add(a, &list, try std.fmt.allocPrint(a, "activation-{d}", .{@intFromBool(controls)}), try activation.source(a, weight, act, @embedFile("../../../kernels/metal/core/hc_activation.metal"), controls));
         try add(a, &list, try std.fmt.allocPrint(a, "pointwise-{d}", .{@intFromBool(controls)}), try pointwise.source(a, weight, act, @embedFile("../../../kernels/metal/core/hc_pointwise.metal"), controls));
@@ -115,5 +117,28 @@ test "Qwen4 Metal inventory: every block and grouped-router control keeps its co
             if (std.mem.eql(u8, entry.text, text) and entry.std == null) found = true;
         }
         try std.testing.expect(found);
+    }
+}
+
+test "Qwen4 Metal inventory: default scalar and wide source bytes retain the required main" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const entries = try generate(arena.allocator());
+    const frozen = [_][2][]const u8{
+        .{ "projection-0", "15a8da415136d021b4b98bb705d48d03b4885a8e6d4029c896c95b3fb0af0101" },
+        .{ "projection-wide-0", "ba184f01834d1e177aed1cd19277f11d34df886b54189292177889fa97fc715d" },
+        .{ "projection-1", "2fd257675b2e54104c82d6e39b03e92e380e3f9c08cd2ed6a31aa84f4304f9e9" },
+        .{ "projection-wide-1", "96e3e8523551812356cde4e54f036164a5919f5971840c9b2011680c2df7efa3" },
+    };
+    for (frozen) |pair| {
+        var found: usize = 0;
+        for (entries) |entry| {
+            if (!std.mem.eql(u8, entry.name, pair[0])) continue;
+            var hash: [32]u8 = undefined;
+            std.crypto.hash.sha2.Sha256.hash(entry.text, &hash, .{});
+            try std.testing.expectEqualStrings(pair[1], &std.fmt.bytesToHex(hash, .lower));
+            found += 1;
+        }
+        try std.testing.expectEqual(@as(usize, 1), found);
     }
 }
