@@ -2,6 +2,7 @@
 const Rule = @import("environment.zig").Rule;
 
 pub const rules = [_]Rule{
+    .{ .name = "TF_ERNIE55_CONFIDENCE", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 prices a greedy stream's verify rows by the DSpark draft's confidence head, not the depth rule's own rates, with the same tokens)" },
     .{ .name = "TF_ERNIE55_PDL", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 1; 0 launches ERNIE 5.5's decode qmmf linears plain, not dependent)" },
     .{ .name = "TF_ERNIE55_HEAD_HALVES", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 1; 0 runs ERNIE 5.5's greedy verify windows at two ranks through the whole head on both, with the same tokens)" },
 };

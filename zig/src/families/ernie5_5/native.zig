@@ -215,12 +215,15 @@ pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, ptr: *anyopaque, dir: []c
     // the draft runs on rank 0 alone (its taps and draws are rank 0's): the other rank serves without it
     if (own.m.peer) |p| if (p.rank != 0) return error.MtpDepthZero;
     if (own.w.draft != null) return error.DSparkAlreadyAttached;
+    // the confidence head prices greedy verify rows only at TF_ERNIE55_CONFIDENCE=1 (and never without the head)
+    const chances = try @import("sys").environment.read(bool, "TF_ERNIE55_CONFIDENCE", false);
     try own.w.loadDraft(io, own.m.d, dir);
-    const d = try drafter.Drafter.init(gpa, &own.m);
+    const d = try drafter.Drafter.init(gpa, &own.m, chances);
     errdefer d.deinit();
+    d.x.score = d.chances; // the hold is timed with the scoring on
     const hold = try d.time(io);
     d.step_ms = hold / @as(f64, @floatFromInt(d.x.rows));
-    std.log.info("ernie5_5: the bundled DSpark draft: {d} layers, a {d}-row block, taps {any}, a hold {d:.2} ms", .{ d.x.w.layers.len, d.x.rows, own.w.config.dspark.taps[0..own.w.config.dspark.taps_n], hold });
+    std.log.info("ernie5_5: the bundled DSpark draft: {d} layers, a {d}-row block, taps {any}, a hold {d:.2} ms, chances {}", .{ d.x.w.layers.len, d.x.rows, own.w.config.dspark.taps[0..own.w.config.dspark.taps_n], hold, d.chances });
     return .{ .drafter = d.drafter(), .ctx = d, .close = closeDrafter, .reserve = reserveDrafter };
 }
 

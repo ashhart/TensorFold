@@ -21,7 +21,7 @@ const positions = 1024;
 /// Calls across the window's first edge and a block's end; the rest `rows` a call.
 const cuts = [_]usize{ 1, 127, 1, 100 };
 
-const Got = struct { drafts: []u32, head: []u16, taps: []u16 = &.{}, replayed: []u32 = &.{}, hold_us: [5]u64 = @splat(0), replay_us: [5]u64 = @splat(0) };
+const Got = struct { drafts: []u32, head: []u16, chances: []f64 = &.{}, taps: []u16 = &.{}, replayed: []u32 = &.{}, hold_us: [5]u64 = @splat(0), replay_us: [5]u64 = @splat(0) };
 
 /// The context in calls of `calls` (then `rows`), taps from `from` on absorbed (a kept prompt's), then the block.
 fn drafted(a: std.mem.Allocator, m: *ernie.model.Model, x: *ernie.dspark.Draft, ids: []const u32, bonus: u32, calls: []const usize, from: usize) !Got {
@@ -55,7 +55,7 @@ fn draftedKept(a: std.mem.Allocator, m: *ernie.model.Model, x: *ernie.dspark.Dra
     }
     const drafts = try a.alloc(u32, x.rows);
     try x.block(&ctx, bonus, drafts);
-    var got: Got = .{ .drafts = drafts, .head = try a.dupe(u16, x.head), .taps = kept };
+    var got: Got = .{ .drafts = drafts, .head = try a.dupe(u16, x.head), .chances = try a.dupe(f64, x.chance), .taps = kept };
     // the host's replay of the picks from the same head logits (the device's reference)
     got.replayed = try a.alloc(u32, x.rows);
     try x.replay(bonus, got.replayed);
@@ -93,12 +93,37 @@ fn byTurns(a: std.mem.Allocator, m: *ernie.model.Model, x: *ernie.dspark.Draft, 
         g.drafts = try a.alloc(u32, x.rows);
         try x.block(&ctx[i], bonus[i], g.drafts);
         g.head = try a.dupe(u16, x.head);
+        g.chances = try a.dupe(f64, x.chance);
     }
     return got;
 }
 
 fn same(p: Got, q: Got) bool {
-    return std.mem.eql(u32, p.drafts, q.drafts) and std.mem.eql(u16, p.head, q.head);
+    return std.mem.eql(u32, p.drafts, q.drafts) and std.mem.eql(u16, p.head, q.head) and
+        std.mem.eql(u8, std.mem.sliceAsBytes(p.chances), std.mem.sliceAsBytes(q.chances));
+}
+
+fn bf16(h: u16) f64 {
+    return @as(f32, @bitCast(@as(u32, h) << 16));
+}
+
+/// Each row's chance in float64 as ernie5_5_ref_dspark.py sums it (row 0 after the bonus, row i after draft i-1).
+fn chancesRef(a: std.mem.Allocator, x: *ernie.dspark.Draft, bonus: u32, g: Got) ![]f64 {
+    const hidden: usize = x.m.w.config.hidden;
+    const rank: usize = x.m.w.config.dspark.rank;
+    const proj = try a.alloc(u16, hidden + rank);
+    try (cuda.DeviceBuffer{ .d = x.m.d, .ptr = x.w.confidence, .len = proj.len * 2, .borrowed = true }).download(0, std.mem.sliceAsBytes(proj));
+    const e = try a.alloc(u16, rank);
+    const out = try a.alloc(f64, g.drafts.len);
+    for (out, 0..) |*p, i| {
+        const prev: usize = if (i == 0) bonus else g.drafts[i - 1];
+        try (cuda.DeviceBuffer{ .d = x.m.d, .ptr = x.w.w1 + prev * rank * 2, .len = rank * 2, .borrowed = true }).download(0, std.mem.sliceAsBytes(e));
+        var z: f64 = 0;
+        for (proj[0..hidden], g.head[i * hidden ..][0..hidden]) |w, h| z += bf16(w) * bf16(h);
+        for (proj[hidden..], e) |w, h| z += bf16(w) * bf16(h);
+        p.* = 1 / (1 + @exp(-z));
+    }
+    return out;
 }
 
 /// |x - y| / |x| of two bf16 vectors.
@@ -139,14 +164,18 @@ pub fn run(gpu: check.Gpu, ckpt: ?[]const u8) !void {
     var m = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, rows, positions, false);
     defer m.deinit();
     try m.tap(taps);
-    var x = try ernie.dspark.Draft.init(gpu.gpa, &m);
+    var x = try ernie.dspark.Draft.init(gpu.gpa, &m, true);
     defer x.deinit();
+    // every block also scores its rows' chances from the confidence head (the folder's, the fixture's included)
+    try check.expect(x.conf.len > 0, "ernie5_5-dspark: the draft has no confidence head", .{});
+    x.score = true;
     // two virtual ranks under the target; the draft runs whole on rank 0's rows
     var mv = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, rows, positions, true);
     defer mv.deinit();
     try mv.tap(taps);
-    var xv = try ernie.dspark.Draft.init(gpu.gpa, &mv);
+    var xv = try ernie.dspark.Draft.init(gpu.gpa, &mv, true);
     defer xv.deinit();
+    xv.score = true;
 
     var prng = std.Random.DefaultPrng.init(0x6473_7061);
     const ids = try a.alloc(u32, context_len);
@@ -197,5 +226,12 @@ pub fn run(gpu: check.Gpu, ckpt: ?[]const u8) !void {
     try check.expect(same(whole, late), "ernie5_5-dspark: a context of the last {d} rows differs from the whole's", .{ernie.dspark.window});
     try check.expect(!std.mem.eql(u16, whole.head, short.head), "ernie5_5-dspark: planted: a context of the last 50 rows gives the whole's head rows", .{});
     try check.expect(!std.mem.eql(u16, whole.head, other.head), "ernie5_5-dspark: planted: another bonus gives the same head rows", .{});
-    check.pass("ernie5_5-dspark: {s}: a {d}-token context through the target's taps {any} into the draft's window, a {d}-row block through {d} draft layers: drafts {any}, the host's replay of the picks the same; byte-identical in calls across 128, row by row, under two virtual ranks, by turns with another stream and from the window's first row; a 50-row context and another bonus move the head rows", .{ if (ckpt == null) "the fixture" else "the checkpoint", context_len, taps, x.rows, x.w.layers.len, whole.drafts });
+    const ref = try chancesRef(a, &x, bonus, whole);
+    var off: f64 = 0;
+    for (whole.chances, ref) |p, q| off = @max(off, @abs(p - q));
+    std.debug.print("ernie5_5-dspark: the confidence head's chances {any}; the float64 sum's off by {e:.3} at most\n", .{ whole.chances, off });
+    try check.expect(std.mem.eql(u8, std.mem.sliceAsBytes(whole.chances), std.mem.sliceAsBytes(ref)), "ernie5_5-dspark: the chances {any} are not the float64 sum's {any} byte for byte (off by {e:.3})", .{ whole.chances, ref, off });
+    for (whole.chances) |p| try check.expect(p > 0 and p < 1, "ernie5_5-dspark: a chance {d} outside (0, 1)", .{p});
+    try check.expect(whole.chances[0] != other.chances[0], "ernie5_5-dspark: planted: another bonus gives row 0 the same chance", .{});
+    check.pass("ernie5_5-dspark: {s}: a {d}-token context through the target's taps {any} into the draft's window, a {d}-row block through {d} draft layers: drafts {any}, the host's replay of the picks the same; drafts, head rows and the confidence head's chances byte-identical in calls across 128, row by row, under two virtual ranks, by turns with another stream and from the window's first row, the chances the float64 sum's byte for byte; a 50-row context and another bonus move the head rows, another bonus row 0's chance", .{ if (ckpt == null) "the fixture" else "the checkpoint", context_len, taps, x.rows, x.w.layers.len, whole.drafts });
 }
