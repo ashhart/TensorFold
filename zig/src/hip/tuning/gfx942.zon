@@ -1,7 +1,11 @@
-// CDNA ordering from the supplied affine sweep; costs rank choices, they are not microseconds.
-// Source log omits dtype/head: these crossover seeds require a new BF16 device receipt.
+// CDNA3 portable choices; costs rank valid kernels rather than recording timings.
+// Dense overrides retain the ordered group-128 dot2 chain at the listed product dimensions.
 .{
     .gfx = "gfx942",
+    .dense_dot2_shapes = .{
+        .{ .m = 2, .n = 12288, .k = 4096 },
+        .{ .m = 4, .n = 12288, .k = 4096 },
+    },
     .entries = .{
         .{ .id = "mlx.project.decode.stream", .cost = 0 },
         .{ .id = "mlx.project.decode.row", .cost = 1 },
@@ -13,6 +17,7 @@
         .{ .id = "mlx.routed.decode.block", .cost = 2 },
         .{ .id = "mlx.routed_act.decode.stream", .cost = 0 },
         .{ .id = "mlx.project.prefill.kp3", .cost = 0, .rows = 8 },
+        .{ .id = "mlx.project.prefill.kp2", .cost = 0.5, .min_rows = 24, .rows = 32 },
         .{ .id = "mlx.project.prefill.kp1", .cost = 1, .rows = 128 },
         .{ .id = "mlx.project.prefill.gemm", .cost = 2 },
         .{ .id = "mlx.project.prefill.block", .cost = 3 },
