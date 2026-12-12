@@ -335,22 +335,20 @@ TF_INLINE void tf_wo_split_rows(device const uchar* wg, int format, float scale,
 }
 
 // 1-8 rows: thread (set, gt) takes groups gt, gt + Tg, ...; each column then adds its partials in group order.
-[[max_total_threads_per_threadgroup(256)]] [[kernel]] void tf_weight_only_split(
-    device const ushort* x [[buffer(0)]], device const uchar* w [[buffer(1)]],
-    device const uchar* s [[buffer(2)]], device const uchar* b [[buffer(3)]],
-    device ushort* out [[buffer(4)]], constant TfWeightOnly& p [[buffer(5)]],
-    constant TfWoSplit& q [[buffer(6)]], uint tid [[thread_index_in_threadgroup]],
-    uint threads [[threads_per_threadgroup]], uint group [[threadgroup_position_in_grid]]) {
-    threadgroup float part[4096];
+template <bool BadGroups>
+TF_INLINE void tf_wo_split_body(
+    device const ushort* x, device const uchar* w, device const uchar* s, device const uchar* b,
+    device ushort* out, constant TfWeightOnly& p, constant TfWoSplit& q,
+    uint tid, uint threads, uint group, threadgroup float* part) {
     const int G = q.groups, cpt = q.cpt, rows = p.rows;
     const int Tg = G < int(threads) ? G : int(threads);
     const int sets = int(threads) / Tg, per_tg = sets * cpt;
-    const int base = int(group) * per_tg;
+    const TF_INDEX base = TF_INDEX(group) * TF_INDEX(per_tg);
     const int set = int(tid) / Tg, gt = int(tid) % Tg;
     for (int j = 0; set < sets && j < cpt; ++j) {
         const int local = set * cpt + j;
-        const int col = base + local;
-        if (col >= p.n) continue;
+        const TF_INDEX col = base + TF_INDEX(local);
+        if (col >= TF_INDEX(p.n)) continue;
         for (int g = gt; g < G; g += Tg) {
             const TF_INDEX at = (TF_INDEX)col * p.k + (TF_INDEX)g * 64;
             device const uchar* wg = w + (p.format == 0 ? at * 2 : p.format == 2 ? at : at >> 1);
@@ -372,13 +370,30 @@ TF_INLINE void tf_wo_split_rows(device const uchar* wg, int format, float scale,
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (int item = int(tid); item < per_tg * rows; item += int(threads)) {
         const int local = item / rows, r = item % rows;
-        const int col = base + local;
-        if (col >= p.n) continue;
+        const TF_INDEX col = base + TF_INDEX(local);
+        if (col >= TF_INDEX(p.n)) continue;
         float total = 0.0f;
-        for (int gi = 0; gi < G; ++gi) total += part[(local * rows + r) * G + gi];
+        for (int gi = 0; gi < G; ++gi) if (!BadGroups || gi != 0) total += part[(local * rows + r) * G + gi];
         out[(TF_INDEX)r * p.n + col] = tf_wo_round(total);
     }
 }
+
+// The control drops group zero from the same split body; runtime builds instantiate only the production arm.
+#define TF_WO_SPLIT_METAL(NAME, BAD) \
+[[max_total_threads_per_threadgroup(256)]] [[kernel]] void NAME( \
+    device const ushort* x [[buffer(0)]], device const uchar* w [[buffer(1)]], \
+    device const uchar* s [[buffer(2)]], device const uchar* b [[buffer(3)]], \
+    device ushort* out [[buffer(4)]], constant TfWeightOnly& p [[buffer(5)]], \
+    constant TfWoSplit& q [[buffer(6)]], uint tid [[thread_index_in_threadgroup]], \
+    uint threads [[threads_per_threadgroup]], uint group [[threadgroup_position_in_grid]]) { \
+    threadgroup float part[4096]; \
+    tf_wo_split_body<BAD>(x, w, s, b, out, p, q, tid, threads, group, part); \
+}
+TF_WO_SPLIT_METAL(tf_weight_only_split, false)
+#ifdef TF_KERNEL_CONTRACT
+TF_WO_SPLIT_METAL(tf_weight_only_split_bad_groups, true)
+#endif
+#undef TF_WO_SPLIT_METAL
 
 #ifdef TF_KERNEL_CONTRACT
 #define TF_WO_METAL(NAME, CONTROL) \

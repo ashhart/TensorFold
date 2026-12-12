@@ -70,6 +70,7 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                 return k.scalar.encodeArgmax(enc, p, x, w, parts, out);
             }
             pub fn encode(k: *const Kernels, enc: mtl.ComputeEncoder, body: Body, p: wo.Params, x: View, w: View, s: View, b: View, out: View) !void {
+                if (k.scalar.split) |pipe| if (try k.scalar.encodeSplit(pipe, enc, p, x, w, s, b, out)) return;
                 if (k.scalar.fast_enabled and p.format != .f16) return k.scalar.testEncodeFast(enc, p, x, w, s, b, out, .production, 0);
                 return k.testEncode(enc, body, p, x, w, s, b, out, .production, 0);
             }

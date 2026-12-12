@@ -2,7 +2,7 @@
 const std = @import("std");
 const top = @import("moe_geometry.zig").top;
 
-/// TF_QWEN4_EXPERT_BLOCKS when unset or blank: off until exact device comparisons with main pass.
+/// TF_QWEN4_EXPERT_BLOCKS when unset: off until exact device comparisons with main pass.
 pub const blocks_default = false;
 
 /// Rows the block plan serves; wider passes keep the batched kernels.

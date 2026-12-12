@@ -35,7 +35,7 @@ fn fits(threads: usize, groups: usize, cpt: usize, rows: usize) bool {
 
 /// The launch for `p`, or null when the production kernel keeps it (shape, format or alignment).
 pub fn plan(p: wo.Params, x: wo.Range, w: wo.Range) ?Plan {
-    if (p.rows < 1 or p.rows > max_rows or p.group != 64 or @mod(p.k, 64) != 0) return null;
+    if (p.n < 1 or p.k < 1 or p.rows < 1 or p.rows > max_rows or p.group != 64 or @mod(p.k, 64) != 0) return null;
     switch (p.format) {
         .bf16, .mlx4, .mlx8 => {},
         else => return null,
@@ -44,6 +44,7 @@ pub fn plan(p: wo.Params, x: wo.Range, w: wo.Range) ?Plan {
     const rows: usize = @intCast(p.rows);
     const n: usize = @intCast(p.n);
     const groups: usize = @intCast(@divExact(p.k, 64));
+    if (groups > partial_floats / rows) return null;
     var threads: usize = 256;
     var cpt: usize = 4;
     while (cpt > 1 and (!fits(threads, groups, cpt, rows) or grid(n, threads, groups, cpt) < target_groups)) cpt /= 2;
@@ -85,4 +86,26 @@ test "weight-only split plan: other formats, groups, widths and misaligned input
     g32.group = 32;
     try t.expect(plan(g32, aligned, aligned) == null);
     try t.expect(plan(params(1, 64, 2048, .bf16), .{ .address = 4098, .len = 1 << 20 }, aligned) == null);
+}
+
+test "weight-only split plan: invalid dimensions refuse before division and casts" {
+    for ([_][3]c_int{ .{ 1, 0, 64 }, .{ 1, -1, 64 }, .{ 1, 1, 0 }, .{ 1, 1, -64 }, .{ 0, 1, 64 }, .{ -1, 1, 64 } }) |shape|
+        try t.expect(plan(params(shape[0], shape[1], shape[2], .bf16), aligned, aligned) == null);
+}
+
+test "weight-only split plan: ragged widths and large dimensions keep bounded partials and wide columns" {
+    var past_signed = false;
+    for (1..9) |rows| for ([_]c_int{ 1, 7, 31, 33, 255, 257, std.math.maxInt(c_int) }) |n| {
+        for ([_]c_int{ 64, 192, 20480, 262144 }) |k| {
+            const pl = plan(params(@intCast(rows), n, k, .mlx4), aligned, aligned) orelse continue;
+            const per = sets(pl.threads, @intCast(pl.meta.groups)) * @as(usize, @intCast(pl.meta.cpt));
+            const last: u64 = @as(u64, pl.grid - 1) * per + per - 1;
+            past_signed = past_signed or last > std.math.maxInt(c_int);
+            try t.expect(last >= @as(u64, @intCast(n - 1)));
+            try t.expect(last - @as(u64, @intCast(n - 1)) < per);
+            try t.expect(fits(pl.threads, @intCast(pl.meta.groups), @intCast(pl.meta.cpt), rows));
+        }
+    };
+    try t.expect(past_signed);
+    try t.expect(plan(params(1, 1, 2147483584, .mlx8), aligned, aligned) == null);
 }
