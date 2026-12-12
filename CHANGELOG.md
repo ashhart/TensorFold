@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Prompt cache: add a disabled-by-default, backend-agnostic interface for delete-only copy-on-write KV splices.
+
 cuda: add sm_121a fused MoE router top-k kernel and host contract coverage
 
 qwen4(metal): add GDN fast_split contract oracle and R1 loader cleanup
