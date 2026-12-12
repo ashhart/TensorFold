@@ -52,6 +52,7 @@ pub const Metal = struct {
     tap_gen: u64 = 0,
     drafter: ?DrafterHandle = null,
     verify_gen: u64 = 0,
+    shared_snapshots: bool = false,
     profile: ?prof.Profiler = null,
     pub var fail_first_draw_for_test: if (builtin.is_test) bool else void = if (builtin.is_test) false else {};
 
@@ -394,6 +395,11 @@ pub const Metal = struct {
         }
     }
 
+    pub fn drainQueue(self: *Metal) !void {
+        try self.ring.drain();
+        try self.syncQueue();
+    }
+
     pub fn snapSave(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!*anyopaque {
         const self = cast(ptr);
         try self.ring.drain();
@@ -403,7 +409,7 @@ pub const Metal = struct {
         if (self.prepared) try self.syncQueue();
         const snap = try self.gpa.create(SavedSnap);
         errdefer self.gpa.destroy(snap);
-        snap.* = .{ .target = try snapshot.save(self.model.device, self.model.queue, cache) };
+        snap.* = .{ .target = try snapshot.saveWithOptions(self.model.device, self.model.queue, cache, self.shared_snapshots) };
         errdefer snap.target.free();
         if (self.drafter) |d| {
             snap.drafter = try d.saveSnap(stream, at, cache.tap, self.tap_gen);
