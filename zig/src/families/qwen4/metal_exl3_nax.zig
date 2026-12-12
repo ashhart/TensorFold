@@ -3,6 +3,7 @@ const std = @import("std");
 const cfg = @import("config.zig");
 const moe_quant = @import("moe_quant.zig");
 const arena = @import("arena.zig");
+const r1_mod = @import("metal_exl3_nax_r1.zig");
 const st = @import("core").safetensors;
 const Reader = @import("reader.zig").Reader;
 
@@ -130,7 +131,7 @@ pub fn bytes(reader: *const Reader, c: *const cfg.Config, rows: usize, p: *cfg.P
     if (c.experts == 0) return 0;
     try moe_quant.geometry(c);
     const pre = reader.namespace.prefix();
-    var total: usize = try scratchBytes(c, rows);
+    var total: usize = try std.math.add(usize, try scratchBytes(c, rows), r1_mod.counterBytes(c));
     const desc_per_layer = try std.math.mul(usize, c.experts * 3, @sizeOf(ExpertDesc));
     for (0..c.layers) |l| {
         var slab: usize = 0;
@@ -155,71 +156,7 @@ pub fn Experts(comptime M: type) type {
     return struct {
         const Self = @This();
         const Layer = struct { slab: M.Buffer, gate: M.Buffer, up: M.Buffer, down: M.Buffer, nax_cb: u8 };
-        const NaxPipes = struct {
-            bucket: M.Pipeline,
-            route_bucket: M.Pipeline,
-            gu: [3][5]M.Pipeline,
-            down: [3][5]M.Pipeline,
-            gu_fused: ?[3][2]M.Pipeline = null,
-            fn load(device: M.Device, metal4: bool) ?NaxPipes {
-                return loadInner(device, metal4) catch null;
-            }
-            fn loadInner(device: M.Device, metal4: bool) !NaxPipes {
-                if (!metal4 or !device.tensorUnits()) return error.NaxUnsupported;
-                const lib = try M.Library.fromSourceNoLog(device, nax_source, M.CompileOptions.mlx());
-                defer lib.deinit();
-                const cbs = [_][]const u8{ "mcg", "mul1", "mul1_8bpw" };
-                const shs = [_][]const u8{ "m1", "m8", "m16", "p32", "p64" };
-                var out: NaxPipes = undefined;
-                out.gu_fused = null;
-                out.bucket = try M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_bucket", false);
-                errdefer out.bucket.deinit();
-                out.route_bucket = try M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_route_bucket", false);
-                var loaded: usize = 0;
-                errdefer {
-                    for (0..loaded) |i| if (i < 15) out.gu[i / 5][i % 5].deinit() else out.down[(i - 15) / 5][(i - 15) % 5].deinit();
-                    out.route_bucket.deinit();
-                }
-                inline for (cbs, 0..) |cb, c| inline for (shs, 0..) |sh, m| {
-                    const gp = try M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_nax_gu_" ++ sh ++ "_" ++ cb, false);
-                    out.gu[c][m] = gp;
-                    loaded += 1;
-                    if (gp.maxThreads() < (if (m < 3) @as(usize, 256) else 128)) return error.NaxThreads;
-                };
-                inline for (cbs, 0..) |cb, c| inline for (shs, 0..) |sh, m| {
-                    const dp = try M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_nax_down_" ++ sh ++ "_" ++ cb, false);
-                    out.down[c][m] = dp;
-                    loaded += 1;
-                    if (dp.maxThreads() < 128) return error.NaxThreads;
-                };
-                if (out.bucket.maxThreads() < 256 or out.route_bucket.maxThreads() < 256) return error.NaxThreads;
-                var gf: [3][2]M.Pipeline = undefined;
-                var lgf: usize = 0;
-                const fused_ok = blk: {
-                    inline for (cbs, 0..) |cb, c| inline for ([_][]const u8{ "p32", "p64" }, 0..) |sh, m| {
-                        const pipe = M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_nax_gu_" ++ sh ++ "_" ++ cb ++ "_fused", false) catch break :blk false;
-                        if (pipe.maxThreads() < 128) {
-                            pipe.deinit();
-                            break :blk false;
-                        }
-                        gf[c][m] = pipe;
-                        lgf += 1;
-                    };
-                    break :blk true;
-                };
-                if (fused_ok) out.gu_fused = gf else for (0..lgf) |i| gf[i / 2][i % 2].deinit();
-                return out;
-            }
-            fn deinit(n: *NaxPipes) void {
-                if (n.gu_fused) |*f| for (0..3) |c| for (0..2) |m| f[c][m].deinit();
-                for (0..3) |c| for (0..5) |m| {
-                    n.down[c][m].deinit();
-                    n.gu[c][m].deinit();
-                };
-                n.route_bucket.deinit();
-                n.bucket.deinit();
-            }
-        };
+        const NaxPipes = r1_mod.NaxPipes(M);
         a: std.mem.Allocator,
         route: M.Pipeline,
         rot_gu_in: M.Pipeline,
@@ -230,6 +167,7 @@ pub fn Experts(comptime M: type) type {
         rot_out_combine: M.Pipeline,
         nax: ?NaxPipes = null,
         scratch: M.Buffer,
+        r1_cnt: M.Buffer,
         max_rows: usize,
         layers: std.ArrayList(Layer) = .empty,
 
@@ -258,6 +196,11 @@ pub fn Experts(comptime M: type) type {
             const sc_bytes = try scratchBytes(g.c, rows);
             const scratch = try device.buffer(sc_bytes, M.ResourceOptions.private);
             errdefer g.backend.release(scratch);
+            const zeros = try a.alloc(u8, r1_mod.counterBytes(g.c));
+            defer a.free(zeros);
+            @memset(zeros, 0);
+            const r1_cnt = try g.backend.upload(zeros);
+            errdefer g.backend.release(r1_cnt);
 
             const has_m4 = comptime @hasDecl(M, "Queue") and @hasDecl(M.Queue, "isMetal4");
             const metal4 = if (has_m4) g.backend.queue.isMetal4() else false;
@@ -270,8 +213,9 @@ pub fn Experts(comptime M: type) type {
                 .swiglu_rot_in = swiglu_rot_in,
                 .down_matmul = down_matmul,
                 .rot_out_combine = rot_out_combine,
-                .nax = NaxPipes.load(device, metal4),
+                .nax = NaxPipes.load(device, nax_source, metal4),
                 .scratch = scratch,
+                .r1_cnt = r1_cnt,
                 .max_rows = rows,
             };
             errdefer if (out.nax) |*n| n.deinit();
@@ -375,6 +319,7 @@ pub fn Experts(comptime M: type) type {
         }
         pub fn deinit(s: *Self, b: anytype) void {
             s.dropLayers(b);
+            b.release(s.r1_cnt);
             b.release(s.scratch);
             if (s.nax) |*n| n.deinit();
             inline for (.{ s.rot_out_combine, s.down_matmul, s.swiglu_rot_in, s.gu_matmul, s.route_rot_gu_r1, s.rot_gu_in, s.route }) |pipe| pipe.deinit();
@@ -578,7 +523,23 @@ pub fn Experts(comptime M: type) type {
             enc.barrier();
         }
 
+        pub fn canFusedR1(s: *const Self, g: anytype, layer: usize, rows: usize) bool {
+            return rows == 1 and s.nax != null and s.nax.?.r1_fused != null and s.layers.items[layer].nax_cb != 0 and g.c.top_k > 0 and g.c.top_k <= 16 and g.c.hidden >= 128 and g.c.hidden % 128 == 0 and g.c.intermediate >= 128 and g.c.intermediate % 128 == 0;
+        }
+        pub fn encodeGuSwigluR1(s: *const Self, enc: M.ComputeEncoder, g: anytype, layer: usize, picks: anytype, with_barrier: bool) void {
+            const l = s.layers.items[layer];
+            r1_mod.encodeGuSwiglu(M, s.nax.?.r1_fused.?.gu_swiglu[@as(usize, l.nax_cb - 1)], enc, g.c, l, s.scratch, scratchOffsets(g.c.top_k, g.c.hidden, g.c.intermediate), s.r1_cnt, picks, with_barrier);
+        }
+        pub fn encodeDownCombR1(s: *const Self, enc: M.ComputeEncoder, g: anytype, layer: usize, shared_gate: anytype, shared: anytype, picks: anytype, weights: anytype, y: anytype, with_shared: bool) void {
+            const l = s.layers.items[layer];
+            r1_mod.encodeDownComb(M, s.nax.?.r1_fused.?.down_comb[@as(usize, l.nax_cb - 1)], enc, g.c, l, s.scratch, scratchOffsets(g.c.top_k, g.c.hidden, g.c.intermediate), s.r1_cnt, shared_gate, shared, picks, weights, y, with_shared);
+        }
         pub fn encodeMatmulsAndCombine(s: *const Self, enc: M.ComputeEncoder, g: anytype, layer: usize, x: anytype, shared_gate: anytype, shared: anytype, picks: anytype, weights: anytype, y: anytype) void {
+            if (s.canFusedR1(g, layer, x.rows)) {
+                s.encodeGuSwigluR1(enc, g, layer, picks, true);
+                s.encodeDownCombR1(enc, g, layer, shared_gate, shared, picks, weights, y, true);
+                return;
+            }
             s.encodeGu(enc, g, layer, x, picks, true);
             s.encodeSwigluRot(enc, g, layer, x.rows, picks, true);
             s.encodeDown(enc, g, layer, x.rows, picks, true);
