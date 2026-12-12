@@ -1,4 +1,4 @@
-//! Validation tests for the 23 Inkling 2 Mini Metal EXL3 environment rules.
+//! Validation tests for the 24 Inkling 2 Mini Metal EXL3 and CUDA environment rules.
 const std = @import("std");
 const e = @import("environment.zig");
 const ink_rules = @import("environment_inkling2_rules.zig");
@@ -14,11 +14,12 @@ const Env = struct {
     }
 };
 
-test "environment: Inkling 2 Mini Metal EXL3 registers 23 metal-scoped rules with strict refusals" {
+test "environment: Inkling 2 Mini registers 24 scoped rules with strict refusals" {
     const rules = ink_rules.rules(e.Rule);
-    try t.expectEqual(@as(usize, 23), rules.len);
+    try t.expectEqual(@as(usize, 24), rules.len);
     for (rules) |r| {
-        try t.expectEqual(e.Scope.metal, r.scope);
+        const is_cuda = r.scope == .cuda;
+        try t.expect(r.scope == .metal or is_cuda);
         try t.expectEqual(@as(?u64, null), try e.parse(r.name, null));
         const bad: []const []const u8 = if (r.kind == .path)
             &.{ "key\nfile", "key\x1b[2Kfile", "\x7f" }
@@ -29,13 +30,13 @@ test "environment: Inkling 2 Mini Metal EXL3 registers 23 metal-scoped rules wit
         for (bad) |raw| {
             try t.expectError(error.InvalidEnvironment, e.parse(r.name, raw));
             try t.expect((try e.refusal(a, Env{ .name = r.name, .raw = raw }, .{})) == null);
-            const why = (try e.refusal(a, Env{ .name = r.name, .raw = raw }, .{ .metal = true })).?;
+            const why = (try e.refusal(a, Env{ .name = r.name, .raw = raw }, .{ .metal = !is_cuda, .cuda = is_cuda })).?;
             defer a.free(why);
             try t.expect(std.mem.indexOf(u8, why, r.name) != null);
             try t.expect(std.mem.indexOf(u8, why, r.forms) != null);
             for (why) |byte| try t.expect(byte >= 0x20 and byte <= 0x7e);
         }
-        try t.expect((try e.refusal(a, Env{ .name = r.name, .raw = null }, .{ .metal = true })) == null);
+        try t.expect((try e.refusal(a, Env{ .name = r.name, .raw = null }, .{ .metal = !is_cuda, .cuda = is_cuda })) == null);
     }
 }
 
@@ -96,4 +97,10 @@ test "environment: Inkling 2 Mini drafter numeric, word and path controls parse 
     try t.expectError(error.InvalidEnvironment, e.parse("TF_INK_DRAFTER", "other"));
     try t.expectEqualStrings("/tmp/vocab.u32", (try e.path("TF_INK_DF2_VOCAB", "/tmp/vocab.u32")).?);
     try t.expectError(error.InvalidEnvironment, e.path("TF_INK_DF2_VOCAB", "/tmp/bad\npath"));
+    for ([_]?[]const u8{ null, "", " \t", "0" }) |raw| try t.expectEqual(@as(u32, 0), try e.value(u32, "TF_INKLING2_SLIDING_V2", raw, 0));
+    try t.expectEqual(@as(u32, 1), try e.value(u32, "TF_INKLING2_SLIDING_V2", "1", 0));
+    try t.expectEqual(@as(u32, 2), try e.value(u32, "TF_INKLING2_SLIDING_V2", "2", 0));
+    for ([_][]const u8{ "3", "-1", "yes" }) |raw| {
+        try t.expectError(error.InvalidEnvironment, e.value(u32, "TF_INKLING2_SLIDING_V2", raw, 0));
+    }
 }

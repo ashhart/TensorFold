@@ -98,9 +98,12 @@ pub const Kernels = struct {
     pmod: cuda.Module,
     attn_prompt: cuda.Function,
     attn_slide: cuda.Function,
+    attn_slide_v2: cuda.Function,
+    sliding_v2: u8 = 0,
 
     pub fn load(d: *const cuda.Driver) !Kernels {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
+        const sliding_v2: u8 = @intCast(try @import("sys").environment.read(u32, "TF_INKLING2_SLIDING_V2", 0));
         var mod = try cuda.Module.load(d, cuda.kernels.inkling2_attn);
         errdefer mod.unload();
         var pmod = try cuda.Module.load(d, cuda.kernels.inkling2_pattn);
@@ -114,6 +117,8 @@ pub const Kernels = struct {
             .pmod = pmod,
             .attn_prompt = attn_prompt,
             .attn_slide = attn_slide,
+            .attn_slide_v2 = try mod.function("tf_ink2_attn_slide_v2"),
+            .sliding_v2 = sliding_v2,
             .prep = try mod.function("tf_ink2_prep"),
             .rel_table = try mod.function("tf_ink2_rel_table"),
             .attn = try mod.function("tf_ink2_attn"),
@@ -186,12 +191,26 @@ pub fn attend(k: *const Kernels, s: cuda.Stream, r: Rows, l: Layer, stride: u32,
     var a: cuda.Args = .{};
     for ([_]u64{ q, kv.k, kv.v, tab, r.segs, r.tiles, part_o, part_ml }) |v| a.add(v);
     var slots_rh = stride; // partials a row and head
+    var merge_chunk = l.chunk;
     var per: u32 = 1; // partials a chunk: its sub-chunks' when split
     if (l.window > 0) {
-        for ([_]u32{ r.heads, r.kv_heads, l.ring, l.window, l.chunk, 0, stride }) |v| a.add(int(v));
-        a.add(scale);
-        a.add(int(0));
-        try go(k.attn, s, .{ .x = r.n_tiles, .y = r.kv_heads, .z = tileChunks(r.heads / r.kv_heads, l) }, 128, &a);
+        const v2_chunk: u32 = if (k.sliding_v2 == 1) tile_keys else l.chunk;
+        var lv = l;
+        lv.chunk = v2_chunk;
+        const v2_stride = slotsFor(lv, 0);
+        const use_v2 = k.sliding_v2 > 0 and !slides(r, l) and @as(usize, r.rows) * r.heads * v2_stride <= slots;
+        if (use_v2) {
+            slots_rh = v2_stride;
+            merge_chunk = v2_chunk;
+            for ([_]u32{ r.heads, r.kv_heads, l.ring, l.window, v2_chunk, v2_stride }) |v| a.add(int(v));
+            a.add(scale);
+            try go(k.attn_slide_v2, s, .{ .x = r.n_tiles, .y = r.kv_heads, .z = tileChunks(r.heads / r.kv_heads, lv) }, 128, &a);
+        } else {
+            for ([_]u32{ r.heads, r.kv_heads, l.ring, l.window, l.chunk, 0, stride }) |v| a.add(int(v));
+            a.add(scale);
+            a.add(int(0));
+            try go(k.attn, s, .{ .x = r.n_tiles, .y = r.kv_heads, .z = tileChunks(r.heads / r.kv_heads, l) }, 128, &a);
+        }
     } else if (split(r, stride, slots)) {
         // every sub-chunk of `stride` chunks (past the rows return at once), so graphs replay by stride
         per = subs;
@@ -214,7 +233,7 @@ pub fn attend(k: *const Kernels, s: cuda.Stream, r: Rows, l: Layer, stride: u32,
     }
     var b: cuda.Args = .{};
     for ([_]u64{ part_o, part_ml, sink, gate, r.pos, out }) |v| b.add(v);
-    for ([_]u32{ r.heads, l.window, l.chunk, 0, slots_rh, per }) |v| b.add(int(v));
+    for ([_]u32{ r.heads, l.window, merge_chunk, 0, slots_rh, per }) |v| b.add(int(v));
     try go(k.merge, s, .{ .x = r.rows * r.heads }, head_dim, &b);
 }
 

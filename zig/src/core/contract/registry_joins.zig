@@ -113,6 +113,7 @@ pub const cuda_pending = @import("qmmf_sk1_pending.zig").records ++
     @import("ricursive_dflash2_attn_records.zig").cuda ++
     @import("ricursive_dflash2_records.zig").cuda ++
     @import("inkling2_ops_records.zig").pending ++
+    @import("inkling2_attn_records.zig").pending ++
     @import("registry_media.zig").cuda_pending ++
     @import("h3_image_cuda_records.zig").records ++
     @import("dense_rows_cuda_pending.zig").records ++
