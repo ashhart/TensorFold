@@ -7,6 +7,7 @@ pub fn Backend(comptime cuda: type) type {
         driver: *const cuda.Driver,
         stream: cuda.Stream,
         context: ?*const cuda.Context = null,
+        projection: ?@import("cuda_projection_memory.zig").Plan = null,
         /// Every entry can run on a different lane worker; copy-source custody uses this same current context.
         pub fn enter(self: *Self) !void {
             const context = self.context orelse return error.Qwen4ContextMissing;
