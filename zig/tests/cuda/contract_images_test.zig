@@ -49,8 +49,8 @@ test "contract image: all Qwen4 launches select their own embedded images" {
         try names.put(std.testing.allocator, r.launch.image, {});
         count += 1;
     }
-    // 52 existing launches, 105 fast controls and six argmax entries share four images; the paged twin has a fifth.
-    try std.testing.expectEqual(@as(usize, 164), count);
+    // 52 prior, 105 fast, 20 HCN and six argmax launches share four images. The paged twin has a fifth.
+    try std.testing.expectEqual(@as(usize, 184), count);
     try std.testing.expectEqual(@as(usize, 5), names.count());
 }
 
