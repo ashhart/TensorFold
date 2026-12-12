@@ -1,4 +1,5 @@
 // Standalone C++17 host numerical unit test for nvfp4q.cuh (e2m1, UE4M3 block_scale, and fouroversix_mae).
+#undef NDEBUG  // asserts run in every mode; build: zig c++ -std=c++17 -O1 -I zig/kernels/cuda (this file)
 #include <algorithm>
 #include <cassert>
 #include <cmath>
@@ -59,19 +60,71 @@ static inline float __half(float x) { return x; }
 static inline float __half2float(float x) { return x; }
 static inline float __fdiv_rn(float a, float b) { return a / b; }
 
-// Simulated 4-lane warp quad shuffle state for compiling block_scale_fouroversix_quad on the host.
-static int g_quad_lane = 0;
-static int g_quad_pass = 0;
-static float g_quad_stage[2][4] = {{0.f}};
+static inline bool same_bits(float a, float b) {
+    if (std::isnan(a) || std::isnan(b)) return std::isnan(a) && std::isnan(b);
+    uint32_t x, y;
+    std::memcpy(&x, &a, 4);
+    std::memcpy(&y, &b, 4);
+    return x == y;
+}
+
+// One 4-lane quad on the host: call k of a lane must offer its staged value under the expected mask.
+struct QuadShim {
+    int lane = 0;
+    int call = 0;
+    int fault = 0;  // a control: 1 folds the second stage with the xor-1 lane, 2 feeds the mae4 folds the mae6 stages
+    int bad = 0;
+    float local6[4], fold6[4], local4[4], fold4[4];
+};
+static QuadShim g_quad;
 
 static inline float __shfl_xor_sync(uint32_t mask, float val, int lane_mask) {
-    (void)mask;
-    (void)val;
-    return g_quad_stage[g_quad_pass][g_quad_lane ^ lane_mask];
+    static const int want_mask[4] = {1, 2, 1, 2};
+    QuadShim& q = g_quad;
+    const float* offer[4] = {q.local6, q.fold6, q.local4, q.fold4};
+    const int k = q.call++;
+    if (k > 3 || mask != 0xffffffffu || lane_mask != want_mask[k] || !same_bits(val, offer[k][q.lane])) {
+        ++q.bad;
+        return 0.0f;
+    }
+    const int partner = (q.fault == 1 && k % 2 == 1) ? (q.lane ^ 1) : (q.lane ^ lane_mask);
+    return (q.fault == 2 && k >= 2) ? offer[k - 2][partner] : offer[k][partner];
 }
 
 #include "nvfp4q.cuh"
 
+// main's block_scale before the helper split, frozen as the legacy oracle: amax/6, E4M3 with SATFINITE, then g / sf.
+static nvfp4q::Scale legacy_block_scale(float amax, float g) {
+    const __nv_fp8_storage_t sf8 = __nv_cvt_float_to_fp8(g * (amax * (1.0f / 6.0f)), __NV_SATFINITE, __NV_E4M3);
+    const float sf = __half2float(__half(__nv_cvt_fp8_to_halfraw(sf8, __NV_E4M3)));
+    return {static_cast<uint32_t>(sf8), sf != 0.0f ? __fdiv_rn(g, sf) : 0.0f};
+}
+
+// The same frozen expression for either candidate divisor, with the decoded scale; independent of the header's helpers.
+static nvfp4q::Scale oracle_scale(float amax, float g, float inv_max, float& sf) {
+    const __nv_fp8_storage_t sf8 = __nv_cvt_float_to_fp8(g * (amax * inv_max), __NV_SATFINITE, __NV_E4M3);
+    sf = e4m3fn_to_float(sf8);
+    return {static_cast<uint32_t>(sf8), sf != 0.0f ? g / sf : 0.0f};
+}
+
+// The nearest e2m1 magnitude by search (ties to the even code), saturating at 6, as a value.
+static float oracle_e2m1_value(float a) {
+    static const float grid[8] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f};
+    int best = 0;
+    for (int c = 1; c < 8; ++c) {
+        const float d = std::fabs(a - grid[c]), e = std::fabs(a - grid[best]);
+        if (d < e || (d == e && c % 2 == 0)) best = c;
+    }
+    return grid[best];
+}
+
+static uint32_t oracle_e2m1_code(float v) {
+    static const float grid[8] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f};
+    const float m = oracle_e2m1_value(std::fabs(v));
+    uint32_t c = 0;
+    while (grid[c] != m) ++c;
+    return (v < 0.0f && c != 0) ? (c | 8u) : c;
+}
 // Quantize + dequantize a 16-element block with a given Scale and return (MAE, MSE).
 static void block_errors(const float (&f)[16], nvfp4q::Scale sc, float g, double& mae_out, double& mse_out) {
     const float sf = e4m3fn_to_float(static_cast<uint8_t>(sc.sf8));
@@ -120,10 +173,6 @@ static void test_edge_blocks() {
     auto scn6 = nvfp4q::block_scale(qnan, 1.0f);
     assert(scn.sf8 == scn6.sf8);
 
-    // Default legacy block_scale matches block_scale_with_inv_max(..., 1/6) bit-for-bit.
-    const auto leg = nvfp4q::block_scale(3.75f, 1.0f);
-    const auto ref6 = nvfp4q::block_scale_with_inv_max(3.75f, 1.0f, 1.0f / 6.0f);
-    assert(leg.sf8 == ref6.sf8 && leg.mul == ref6.mul);
 
     // Values on {0.5, 1, 1.5, 2, 3, 4} achieve exact zero error under amax/4.
     float ideal4[16] = {4.0f, -4.0f, 3.0f, -3.0f, 2.0f, -2.0f, 1.5f, -1.5f,
@@ -139,8 +188,96 @@ static void test_edge_blocks() {
     std::printf("[edge] ideal4 block: MAE(amax/6)=%.6f -> MAE(4o6)=%.6f (exact 0)\n", mae6, mae4);
 }
 
-// Simulate 4-lane warp-quad reduction from block_scale_fouroversix_quad against block_scale_fouroversix_16.
-static void test_quad_parity() {
+// block_scale against the frozen legacy expression: a log sweep, random pairs, underflow, saturation, zero and NaN.
+static void test_legacy_oracle() {
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<float> e(-30.0f, 30.0f);
+    std::vector<std::pair<float, float>> cases;
+    for (int i = 0; i < 4000; ++i) cases.push_back({std::ldexp(1.0f + (i % 97) / 97.0f, i / 97 - 20), 1.0f});
+    for (int i = 0; i < 20000; ++i) cases.push_back({std::exp2(e(rng)), std::exp2(e(rng) / 3.0f)});
+    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+    for (float g : {1.0f, 0.5f, 2.25f, 0.0f, -1.0f, nan}) {
+        for (float amax : {0.0f, -0.0f, 1e-30f, 1e-9f, 0.01f, 3.75f, 6.0f, 2688.0f, 1e6f, 1e30f, inf, nan}) {
+            cases.push_back({amax, g});
+        }
+    }
+    int seen = 0;
+    for (const auto& c : cases) {
+        const auto got = nvfp4q::block_scale(c.first, c.second);
+        const auto want = legacy_block_scale(c.first, c.second);
+        assert(got.sf8 == want.sf8 && same_bits(got.mul, want.mul));
+        ++seen;
+    }
+    std::printf("[legacy] block_scale equals the frozen legacy expression on %d (amax, g) cases\n", seen);
+}
+
+// The header's e2m1 against the search oracle over a dense sweep, both signs, with every rounding tie.
+static void test_e2m1_oracle() {
+    int seen = 0;
+    for (int i = -40000; i <= 40000; ++i) {
+        const float v = i / 4096.0f;
+        assert(nvfp4q::e2m1(v) == oracle_e2m1_code(v));
+        ++seen;
+    }
+    for (float tie : {0.25f, 0.75f, 1.25f, 1.75f, 2.5f, 3.5f, 5.0f}) {
+        assert(nvfp4q::e2m1(tie) == oracle_e2m1_code(tie) && nvfp4q::e2m1(-tie) == oracle_e2m1_code(-tie));
+    }
+    std::printf("[e2m1] %d values and the seven ties match the search oracle\n", seen);
+}
+
+struct QuadRun {
+    int blocks = 0;
+    int mismatches = 0;
+    int bad_calls = 0;
+};
+
+// One block through the actual quad helper on all four lanes against an independent quad-order oracle.
+static void quad_block(const float (&f)[16], float amax, float g, QuadRun& run, bool serial) {
+    float sf6 = 0.0f, sf4 = 0.0f;
+    const auto sc6 = oracle_scale(amax, g, 1.0f / 6.0f, sf6);
+    const auto sc4 = oracle_scale(amax, g, 1.0f / 4.0f, sf4);
+    const bool valid = (amax > 0.0f) && (g > 0.0f) && (sf4 > 0.0f) && (sc4.sf8 != sc6.sf8);
+    const float deq6 = valid ? sf6 * (1.0f / g) : 0.0f, deq4 = valid ? sf4 * (1.0f / g) : 0.0f;
+    QuadShim& q = g_quad;
+    for (int l = 0; l < 4; ++l) {
+        float m6 = 0.0f, m4 = 0.0f;
+        for (int k = 0; k < 4; ++k) {
+            const float a = std::fabs(f[l * 4 + k]);
+            const float e6 = std::fabs(a - oracle_e2m1_value(a * sc6.mul) * deq6);
+            const float e4 = std::fabs(a - oracle_e2m1_value(a * sc4.mul) * deq4);
+            m6 = k == 0 ? e6 : m6 + e6;
+            m4 = k == 0 ? e4 : m4 + e4;
+        }
+        q.local6[l] = valid ? m6 : 0.0f;
+        q.local4[l] = valid ? m4 : 0.0f;
+    }
+    for (int l = 0; l < 4; ++l) {
+        q.fold6[l] = q.local6[l] + q.local6[l ^ 1];
+        q.fold4[l] = q.local4[l] + q.local4[l ^ 1];
+    }
+    const bool four = valid && (q.fold4[0] + q.fold4[2] < q.fold6[0] + q.fold6[2]);
+    const auto want = four ? sc4 : sc6;
+    for (int l = 0; l < 4; ++l) {
+        q.lane = l;
+        q.call = 0;
+        const float* v = f + l * 4;
+        const auto got = nvfp4q::block_scale_fouroversix_quad(v[0], v[1], v[2], v[3], amax, g);
+        if (q.call != 4) ++q.bad;
+        if (got.sf8 != want.sf8 || !same_bits(got.mul, want.mul)) ++run.mismatches;
+    }
+    ++run.blocks;
+    if (!serial || !valid) return;
+    double mae_s, mse_s, mae_q, mse_q;
+    block_errors(f, nvfp4q::block_scale_fouroversix_16(f, amax, g), g, mae_s, mse_s);
+    block_errors(f, want, g, mae_q, mse_q);
+    assert(std::fabs(mae_s - mae_q) < 1e-6);  // the serial and quad sums may round a near tie apart
+}
+
+// Random blocks plus tie-to-six, all-zero, nonpositive or NaN scale and near-threshold blocks; `fault` is a control.
+static QuadRun run_quad_cases(int fault) {
+    g_quad = QuadShim{};
+    g_quad.fault = fault;
+    QuadRun run;
     std::mt19937 rng(42);
     std::normal_distribution<float> norm(0.0f, 1.5f);
     for (int blk = 0; blk < 10000; ++blk) {
@@ -150,47 +287,37 @@ static void test_quad_parity() {
             f[i] = (blk % 97 == 0) ? 0.0f : norm(rng);
             amax = std::fmax(amax, std::fabs(f[i]));
         }
-        const float g = (blk % 3 == 0) ? 1.0f : (blk % 3 == 1 ? 0.5f : 2.25f);
-        const auto ref = nvfp4q::block_scale_fouroversix_16(f, amax, g);
-
-        // Compute per-lane MAE contributions identically to block_scale_fouroversix_quad.
-        float sf6 = 0.0f, sf4 = 0.0f;
-        const auto sc6 = nvfp4q::block_scale_with_inv_max(amax, g, 1.0f / 6.0f, &sf6);
-        const auto sc4 = nvfp4q::block_scale_with_inv_max(amax, g, 1.0f / 4.0f, &sf4);
-        const bool valid = (amax > 0.0f) && (g > 0.0f) && (sf4 > 0.0f) && (sc4.sf8 != sc6.sf8);
-        const float inv_g = valid ? __fdiv_rn(1.0f, g) : 0.0f;
-        const float deq6 = sf6 * inv_g;
-        const float deq4 = sf4 * inv_g;
-        float m6[4], m4[4];
-        for (int lane = 0; lane < 4; ++lane) {
-            float s6 = 0.0f, s4 = 0.0f;
-            for (int k = 0; k < 4; ++k) {
-                const float a = std::fabs(f[lane * 4 + k]);
-                s6 += valid ? std::fabs(a - nvfp4q::e2m1_mag(nvfp4q::e2m1(a * sc6.mul)) * deq6) : 0.0f;
-                s4 += valid ? std::fabs(a - nvfp4q::e2m1_mag(nvfp4q::e2m1(a * sc4.mul)) * deq4) : 0.0f;
-            }
-            m6[lane] = s6;
-            m4[lane] = s4;
-        }
-        // Butterfly XOR(1) then XOR(2) across the 4 lanes.
-        float m6_1[4], m4_1[4], m6_2[4], m4_2[4];
-        for (int l = 0; l < 4; ++l) {
-            m6_1[l] = m6[l] + m6[l ^ 1];
-            m4_1[l] = m4[l] + m4[l ^ 1];
-        }
-        for (int l = 0; l < 4; ++l) {
-            m6_2[l] = m6_1[l] + m6_1[l ^ 2];
-            m4_2[l] = m4_1[l] + m4_1[l ^ 2];
-            const auto qsc = (valid && (m4_2[l] < m6_2[l])) ? sc4 : sc6;
-            // All 4 lanes agree identically and match block_scale_fouroversix_16 within fp32 tie tolerance.
-            assert(qsc.sf8 == ((valid && (m4_2[0] < m6_2[0])) ? sc4 : sc6).sf8);
-            double mae_ref, mse_ref, mae_q, mse_q;
-            block_errors(f, ref, g, mae_ref, mse_ref);
-            block_errors(f, qsc, g, mae_q, mse_q);
-            assert(std::fabs(mae_ref - mae_q) < 1e-6);
-        }
+        quad_block(f, amax, (blk % 3 == 0) ? 1.0f : (blk % 3 == 1 ? 0.5f : 2.25f), run, fault == 0);
     }
-    std::printf("[quad] 10,000-block 4-lane warp-quad parity PASS\n");
+    const float tie6[16] = {6.0f, 3.0f, 1.5f};  // both scales are exact here: an equal MAE keeps amax/6
+    const float zeros[16] = {0.0f};
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    for (float g : {1.0f, 0.0f, -1.0f}) quad_block(tie6, 6.0f, g, run, false);
+    quad_block(zeros, 0.0f, 1.0f, run, false);
+    quad_block(tie6, nan, 1.0f, run, false);
+    for (int s = 0; s < 64; ++s) {
+        float f[16];
+        const float th[7] = {0.25f, 0.75f, 1.25f, 1.75f, 2.5f, 3.5f, 5.0f};
+        for (int i = 0; i < 16; ++i) {
+            const float near = std::nextafter(th[(i + s) % 7], (i + s) % 2 ? 0.0f : 9.0f);
+            f[i] = s % 2 ? -near : near;
+        }
+        f[0] = 6.0f;
+        quad_block(f, 6.0f, 1.0f, run, false);
+    }
+    run.bad_calls = g_quad.bad;
+    return run;
+}
+
+static void test_quad_helper() {
+    const auto ok = run_quad_cases(0);
+    assert(ok.mismatches == 0 && ok.bad_calls == 0);
+    std::printf("[quad] actual helper on 4 lanes: %d blocks equal the quad-order oracle\n", ok.blocks);
+    for (int fault : {1, 2}) {
+        const auto c = run_quad_cases(fault);
+        assert(c.mismatches + c.bad_calls > 0);
+        std::printf("[quad] wrong-shuffle control %d caught: %d lanes, %d calls\n", fault, c.mismatches, c.bad_calls);
+    }
 }
 
 struct DistResult {
@@ -236,8 +363,10 @@ static DistResult eval_distribution(const char* name, int n_blocks, Gen&& gen) {
 
 int main() {
     test_e2m1_boundaries();
+    test_e2m1_oracle();
+    test_legacy_oracle();
     test_edge_blocks();
-    test_quad_parity();
+    test_quad_helper();
 
     std::mt19937 rng(20261211);
     std::normal_distribution<float> gauss(0.0f, 1.0f);
