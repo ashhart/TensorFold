@@ -22,7 +22,39 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, m: 
     const rt: g.Route = .{ .logits = s.logits, .bias = w.gate_b, .bias_vl = w.gate_bvl orelse w.gate_b, .image = s.image, .picks = s.picks, .weights = s.wts };
 
     if (p.fast) |*fp| {
-        if (lane.canFastExperts(m.experts, c.hidden, c.expert_width, sh.topk, R)) {
+        const scratch_len = s.x3.buf.length() -| s.x3.off;
+        const use_nax = p.nax_moe != null and m.expert_kind != null and lane.canNaxExperts(m.experts, c.hidden, c.expert_width, sh.topk, R, scratch_len);
+        if (use_nax and p.nax != null) {
+            ex.use(e, w.backing());
+            if (try lane.tryOverlappedMoeNax(fp, &p.nax.?, &p.nax_moe.?, p.gate_up.swiglu, &p.nax_map, &x.p.gate_fast, &x.p.fused, e, .{
+                .shared = m.m.shared,
+                .experts = m.experts,
+                .kind = m.expert_kind.?,
+                .hn2 = s.hn2,
+                .hq2 = s.hq2,
+                .gate_w = w.gate_w,
+                .logits = s.logits,
+                .sact = s.sact,
+                .sactq = s.sactq,
+                .sout = s.sout,
+                .mout = s.mout,
+                .scratch = s.x3,
+                .rt = rt,
+                .route_pipe = sh.route,
+                .fin = fin,
+                .rows = R,
+                .hidden = c.hidden,
+                .expert_width = c.expert_width,
+                .num_experts = sh.experts,
+                .topk = sh.topk,
+                .routed_scale = c.routed_scale,
+                .limit = c.swiglu_limit,
+            })) {
+                g.hcpost(&x.p.glue, e, s.mout, j.res, j.post, j.comb, j.out, R, c.hidden);
+                return;
+            }
+        }
+        if (use_nax or lane.canFastExperts(m.experts, c.hidden, c.expert_width, sh.topk, R)) {
             gf.encode(&x.p.gate_fast, e, cv(gf.Ref, s.hn2), cv(gf.Ref, w.gate_w), cv(gf.Ref, s.logits), .{
                 .rows = R,
                 .k = c.hidden,
@@ -36,7 +68,11 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, m: 
             e.barrier();
             try x.x3Proj(e, m.m.shared[1], s.sactq, s.sout, false);
             ex.use(e, w.backing());
-            try lane.expertsFast(fp, e, s.hq2, m.experts, s.picks, s.wts, s.sout, s.mout, s.x3, R, c.hidden, c.expert_width, sh.topk, c.swiglu_limit, true);
+            if (use_nax) {
+                try lane.expertsNax(fp, &p.nax_moe.?, m.expert_kind.?, e, s.hq2, m.experts, s.picks, s.wts, s.sout, s.mout, s.x3, R, c.hidden, c.expert_width, sh.topk, c.swiglu_limit, true);
+            } else {
+                try lane.expertsFast(fp, e, s.hq2, m.experts, s.picks, s.wts, s.sout, s.mout, s.x3, R, c.hidden, c.expert_width, sh.topk, c.swiglu_limit, true);
+            }
             g.hcpost(&x.p.glue, e, s.mout, j.res, j.post, j.comb, j.out, R, c.hidden);
             return;
         }

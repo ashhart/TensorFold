@@ -90,6 +90,7 @@ pub const core_exl3_nax = @embedFile("core/exl3_nax.metal");
 pub const core_exl3_tensorops_dense = @embedFile("core/exl3_tensorops_dense.metal");
 /// Metal 4 tensor-unit grouped MoE over disk-native expert descriptors, the same opt-in path.
 pub const core_exl3_tensorops_moe = @embedFile("core/exl3_tensorops_moe.metal");
+pub const core_exl3_nax_moe = @embedFile("core/exl3_nax_moe.metal");
 /// The EXL3 projection with its 2-16 row bodies and the gate/up pair's SwiGLU (`core/exl3_rows.metal`).
 pub const core_exl3_rows = core_exl3_projection ++ @embedFile("core/exl3_rows.metal");
 pub const core_exl3_small_m = core_exl3_rows ++ @embedFile("core/exl3_small_m.metal");

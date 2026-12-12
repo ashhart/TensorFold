@@ -70,7 +70,7 @@ fn baseArgs(k: usize, n: usize, r: Rows) !FastArgs {
     };
 }
 
-fn encodeRotateIn(p: *const Pipelines, e: mtl.ComputeEncoder, x: View, su: View, rot: View, a: FastArgs, r: Rows, routes: View, descriptors: View) void {
+fn encodeRotateInRaw(p: *const Pipelines, e: mtl.ComputeEncoder, x: View, su: View, rot: View, a: FastArgs, r: Rows, routes: View, descriptors: View) void {
     e.setPipeline(p.rotate_in);
     bind(e, x, 0);
     bind(e, su, 1);
@@ -81,10 +81,14 @@ fn encodeRotateIn(p: *const Pipelines, e: mtl.ComputeEncoder, x: View, su: View,
     bind(e, descriptors, 6);
     const width: usize = (a.k / 128 + 3) / 4;
     e.dispatchGroups(.{ .width = width, .height = a.rows }, .{ .width = 128 });
+}
+
+fn encodeRotateIn(p: *const Pipelines, e: mtl.ComputeEncoder, x: View, su: View, rot: View, a: FastArgs, r: Rows, routes: View, descriptors: View) void {
+    encodeRotateInRaw(p, e, x, su, rot, a, r, routes, descriptors);
     e.barrier();
 }
 
-fn encodeRotateOut(p: *const Pipelines, e: mtl.ComputeEncoder, sums: View, sv: View, bias: View, y: View, a: FastArgs, r: Rows, routes: View, descriptors: View) void {
+fn encodeRotateOutRaw(p: *const Pipelines, e: mtl.ComputeEncoder, sums: View, sv: View, bias: View, y: View, a: FastArgs, r: Rows, routes: View, descriptors: View) void {
     e.setPipeline(p.rotate_out);
     bind(e, sums, 0);
     bind(e, sv, 1);
@@ -96,6 +100,10 @@ fn encodeRotateOut(p: *const Pipelines, e: mtl.ComputeEncoder, sums: View, sv: V
     bind(e, descriptors, 7);
     const width: usize = (a.n / 128 + 3) / 4;
     e.dispatchGroups(.{ .width = width, .height = a.rows }, .{ .width = 128 });
+}
+
+fn encodeRotateOut(p: *const Pipelines, e: mtl.ComputeEncoder, sums: View, sv: View, bias: View, y: View, a: FastArgs, r: Rows, routes: View, descriptors: View) void {
+    encodeRotateOutRaw(p, e, sums, sv, bias, y, a, r, routes, descriptors);
     e.barrier();
 }
 
@@ -110,6 +118,68 @@ fn encodeRotateOutReduce(p: *const Pipelines, e: mtl.ComputeEncoder, partials: V
     const width: usize = (a.n / 128 + 3) / 4;
     e.dispatchGroups(.{ .width = width, .height = a.rows }, .{ .width = 128 });
     e.barrier();
+}
+
+/// Fast 4-warp dense rotate_in (`x` bf16 -> `rot` fp16) without a trailing barrier.
+pub fn encodeDenseRotateInNoBarrier(p: *const Pipelines, e: mtl.ComputeEncoder, m: Matrix, x: View, rot: View, r: Rows) !void {
+    try m.validate();
+    var a = try baseArgs(m.k, m.n, r);
+    a.su_signs = @intFromBool(m.suh_format == .packed_signs);
+    encodeRotateInRaw(p, e, x, m.suh, rot, a, r, rot, rot);
+}
+
+/// Fast 4-warp dense rotate_in (`x` bf16 -> `rot` fp16) for external NAX matmul callers.
+pub fn encodeDenseRotateIn(p: *const Pipelines, e: mtl.ComputeEncoder, m: Matrix, x: View, rot: View, r: Rows) !void {
+    try encodeDenseRotateInNoBarrier(p, e, m, x, rot, r);
+    e.barrier();
+}
+
+/// Fast 4-warp dense rotate_out (`sums` fp32 -> `y` bf16/fp32) without a trailing barrier.
+pub fn encodeDenseRotateOutNoBarrier(p: *const Pipelines, e: mtl.ComputeEncoder, m: Matrix, sums: View, y: View, r: Rows) !void {
+    try m.validate();
+    var a = try baseArgs(m.k, m.n, r);
+    a.sv_signs = @intFromBool(m.svh_format == .packed_signs);
+    a.has_bias = @intFromBool(m.bias != null);
+    const bias = m.bias orelse m.svh;
+    encodeRotateOutRaw(p, e, sums, m.svh, bias, y, a, r, sums, sums);
+}
+
+/// Fast 4-warp dense rotate_out (`sums` fp32 -> `y` bf16/fp32) for external NAX matmul callers.
+pub fn encodeDenseRotateOut(p: *const Pipelines, e: mtl.ComputeEncoder, m: Matrix, sums: View, y: View, r: Rows) !void {
+    try encodeDenseRotateOutNoBarrier(p, e, m, sums, y, r);
+    e.barrier();
+}
+
+/// Fast 4-warp indexed rotate_in (`x` bf16 -> `rot` fp16) without a trailing barrier.
+pub fn encodeIndexedRotateInNoBarrier(p: *const Pipelines, e: mtl.ComputeEncoder, experts: Experts, x: View, rot: View, r: Rows) !void {
+    if (r.routes == null or experts.count == 0 or experts.count > std.math.maxInt(u32)) return error.InvalidExl3Experts;
+    var a = try baseArgs(experts.k, experts.n, r);
+    a.indexed = 1;
+    a.experts = @intCast(experts.count);
+    encodeRotateInRaw(p, e, x, rot, rot, a, r, r.routes.?.ids, experts.descriptors);
+}
+
+/// Fast 4-warp indexed rotate_in (`x` bf16 -> `rot` fp16) for external NAX MoE callers.
+pub fn encodeIndexedRotateIn(p: *const Pipelines, e: mtl.ComputeEncoder, experts: Experts, x: View, rot: View, r: Rows) !void {
+    try encodeIndexedRotateInNoBarrier(p, e, experts, x, rot, r);
+    e.barrier();
+}
+
+/// Direct 16-col W=8 routed MoE matmul (`x_rot` fp16 -> `sums` fp32) without a trailing barrier; ideal for M=1 decode.
+pub fn encodeRoutedNarrowNoBarrier(p: *const Pipelines, e: mtl.ComputeEncoder, experts: Experts, x_rot: View, routes: View, sums: View, r: Rows) !void {
+    if (experts.count == 0 or experts.count > std.math.maxInt(u32)) return error.InvalidExl3Experts;
+    var a = try baseArgs(experts.k, experts.n, r);
+    a.indexed = 1;
+    a.experts = @intCast(experts.count);
+    a.splits = 1;
+    e.setPipeline(p.routed_narrow);
+    bind(e, x_rot, 0);
+    bind(e, experts.descriptors, 1);
+    bind(e, routes, 2);
+    bind(e, sums, 3);
+    e.setValue(a, 4);
+    e.setBuffer(p.codebook_table, 0, 5);
+    e.dispatchGroups(.{ .width = a.n / 16, .height = a.rows }, .{ .width = 256 });
 }
 
 /// Fast dense EXL3 projection: 128-col fused / 16-col narrow Split-K for `rows <= 8`, SGMM 16/32/64 for `rows >= 9`.
@@ -368,19 +438,24 @@ pub fn encodeBatched(p: *const Pipelines, e: mtl.ComputeEncoder, experts: Expert
     if (!opts.no_epilogue) encodeRotateOut(p, e, sums, scratch, scratch, y, a, r, routes, experts.descriptors);
 }
 
-/// Expands router picks `[rows * picks]` into fused gate+up routes `[2 * rows * picks]` and input row IDs.
-pub fn encodeGateUpRoutes(p: *const Pipelines, e: mtl.ComputeEncoder, picks: View, fused_ids: View, fused_sources: View, d: GateUpRoutesArgs) void {
+/// Expands router picks `[rows * picks]` into fused gate+up routes `[2 * rows * picks]` without a trailing barrier.
+pub fn encodeGateUpRoutesNoBarrier(p: *const Pipelines, e: mtl.ComputeEncoder, picks: View, fused_ids: View, fused_sources: View, d: GateUpRoutesArgs) void {
     e.setPipeline(p.gateup_routes);
     bind(e, picks, 0);
     bind(e, fused_ids, 1);
     bind(e, fused_sources, 2);
     e.setValue(d, 3);
     e.dispatchGroups(.{ .width = 1 }, .{ .width = 32 });
+}
+
+/// Expands router picks `[rows * picks]` into fused gate+up routes `[2 * rows * picks]` and input row IDs.
+pub fn encodeGateUpRoutes(p: *const Pipelines, e: mtl.ComputeEncoder, picks: View, fused_ids: View, fused_sources: View, d: GateUpRoutesArgs) void {
+    encodeGateUpRoutesNoBarrier(p, e, picks, fused_ids, fused_sources, d);
     e.barrier();
 }
 
-/// Fused MoE epilogue 1: gate/up `rotate_out` + clamped SwiGLU (+ optional E4M3 `act_quant`) + down `rotate_in`.
-pub fn encodeRotSwiGLUPreRotate(
+/// Fused MoE epilogue 1 without a trailing barrier (caller batches concurrent dispatches).
+pub fn encodeRotSwiGLUPreRotateNoBarrier(
     p: *const Pipelines,
     e: mtl.ComputeEncoder,
     sums_gate: View,
@@ -405,6 +480,23 @@ pub fn encodeRotSwiGLUPreRotate(
     e.setValue(d, 8);
     const width: usize = (d.k / 128 + 3) / 4;
     e.dispatchGroups(.{ .width = width, .height = d.rows }, .{ .width = 128 });
+}
+
+/// Fused MoE epilogue 1: gate/up `rotate_out` + clamped SwiGLU (+ optional E4M3 `act_quant`) + down `rotate_in`.
+pub fn encodeRotSwiGLUPreRotate(
+    p: *const Pipelines,
+    e: mtl.ComputeEncoder,
+    sums_gate: View,
+    sums_up: View,
+    weights: View,
+    routes: View,
+    gateup_routes: View,
+    gateup_desc: View,
+    down_desc: View,
+    rotated: View,
+    d: RotSwiGLU,
+) void {
+    encodeRotSwiGLUPreRotateNoBarrier(p, e, sums_gate, sums_up, weights, routes, gateup_routes, gateup_desc, down_desc, rotated, d);
     e.barrier();
 }
 

@@ -188,7 +188,12 @@ pub const Scratch = struct {
         s.yr = L.take(s, &off, R * H * 4);
         inline for (.{ "sg", "su", "sact", "sactq" }) |f| @field(s, f) = L.take(s, &off, R * W * 2);
         s.meta = L.take(s, &off, s.rec.ints * 4);
-        s.x3 = L.take(s, &off, try pipelines.exl3.scratchBytes(c));
+        var x3_bytes = try pipelines.exl3.scratchBytes(c);
+        if (c.format == .exl3) {
+            const nax_rows: usize = @min(rows, pipelines.exl3.nax_moe_max_rows);
+            x3_bytes = @max(x3_bytes, try pipelines.exl3.naxMoeScratchBytes(c.hidden, c.expert_width, nax_rows * c.topk));
+        }
+        s.x3 = L.take(s, &off, x3_bytes);
         return off;
     }
 

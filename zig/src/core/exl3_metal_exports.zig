@@ -5,3 +5,5 @@ pub const exl3_projection_decode = exl3_projection.decoder;
 pub const exl3_fast = @import("exl3_fast.zig");
 pub const exl3_tensorops = @import("exl3_tensorops.zig");
 pub const exl3_tensorops_moe = @import("exl3_tensorops_moe.zig");
+pub const exl3_nax = @import("exl3_nax.zig");
+pub const exl3_nax_moe = @import("exl3_nax_moe.zig");

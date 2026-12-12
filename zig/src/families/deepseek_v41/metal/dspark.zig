@@ -26,6 +26,8 @@ const R = pipelines.max_rows;
 
 pub const Weights = dw.Weights;
 pub const loadWeights = dw.load;
+pub const loadWeightsAdmitted = dw.loadAdmitted;
+pub const hasFp8Drafts = dw.hasFp8Drafts;
 pub const Run = plan_.Run;
 
 pub const Error = error{ Slots, NotAPrefix, DuplicateSlot, BadOutput, PastLimit, NoDspark };

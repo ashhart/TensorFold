@@ -77,6 +77,12 @@ pub const Ctx = struct {
         try pipelines.exl3.proj(p, e, m, in, out, x.rows, f32_out, x.s.x3);
     }
 
+    /// Runs independent EXL3 dense projections concurrently in 3 waves on NAX when eligible.
+    pub fn x3Wave(x: *const Ctx, e: mtl.ComputeEncoder, items: []const pipelines.exl3.WaveItem) !void {
+        const p = if (x.p.x3) |*q| q else return error.Exl3PipelinesMissing;
+        try pipelines.exl3.projWave(p, e, items, x.rows, x.s.x3);
+    }
+
     /// `proj` over a batch of same-shape launches in one dispatch; the kernel by row count, a row's bits the same.
     pub fn projBatch(x: *const Ctx, e: mtl.ComputeEncoder, in: Ref, w: weights.Fp8, out: Ref, f32_out: bool, b: fp8.Batch) !void {
         // an EXL3 layer's FP8 fields are empty: a launch that reaches one is refused, never run on them
