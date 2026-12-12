@@ -30,6 +30,7 @@ pub fn Serve(comptime P: type, comptime E: type, comptime A: type, comptime L: t
             errdefer o.deinit();
             s.* = .{ .a = a, .k = k, .o = o, .source = .{ .ops = o, .adapter = adapter }, .drafter = undefined };
             s.drafter = try Drafter.init(a, o.ops(), g, s.source.source(), depth, step_ms, e.slots.len);
+            s.drafter.batched = true;
             return s;
         }
         /// After the lane core and the drafted wrapper are gone, and the stream drained.
