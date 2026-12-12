@@ -69,7 +69,7 @@ pub fn open(e: *Engine, entries: []*Stream, comptime independent: bool, comptime
     if (calibration) {
         for (plans) |*p| try @import("window_cut.zig").prefix(a, p, 0);
     } else try win.allocate(e, plans);
-    try @import("grammar_parallel.zig").constrain(e, plans);
+    try @import("grammar_parallel.zig").run(e, plans, calibration);
     var windows = try a.alloc(be.Window, plans.len);
     var out = try a.alloc(be.Verified, plans.len);
     var total: u64 = 0;
