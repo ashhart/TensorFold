@@ -819,3 +819,50 @@ Only an idle eligible host sheds a snapshot with complete matching backing and n
 reservation or confidential/keep-other guard. It drops that snapshot before returning its credits. Exit releases locks.
 The budget covers accounted prompt snapshots only, excluding weights, live KV, scratch, staging, disk and total RSS.
 Vision, drafter and assistant restrictions of the text restart adapter remain. This adds no permission to admit media.
+
+## Metal weight-only opt-in kernels (`TF_WO_*`)
+
+Seven settings choose extra Metal kernels for weight-only projections. Each is exactly `0` or `1`. A blank value or any
+other text is refused by name when the projection kernels load. All seven are read once, before the projection library
+is compiled, and stay fixed for the life of the loaded kernels.
+
+| Setting | Default | Acts when |
+| --- | --- | --- |
+| `TF_WO_BF16_FAST` | `0` | Parent for BF16 projections. |
+| `TF_WO_BF16_TILED` | `1` | Only with `TF_WO_BF16_FAST=1`. `0` keeps one row a threadgroup. |
+| `TF_WO_BF16_SG` | `0` | Only with `TF_WO_BF16_FAST=1`. Can change tokens. |
+| `TF_WO_MLX8_FAST` | `0` | Parent for 8-bit and 4-bit affine projections (mlx8 and mlx4). |
+| `TF_WO_MLX8_TILED` | `1` | Only with `TF_WO_MLX8_FAST=1`. `0` keeps one row a threadgroup. |
+| `TF_WO_MLX8_SG` | `0` | Only with `TF_WO_MLX8_FAST=1`. Can change tokens. |
+| `TF_WO_MLX8_SG64` | `0` | Only with `TF_WO_MLX8_FAST=1` and `TF_WO_MLX8_SG=1`. Can change tokens. |
+
+The MLX8-named settings also select the mlx4 kernels.
+
+**Default path.** With both FAST parents unset or `0`, the projection library is compiled from main's four sources and
+no `TF_WO_*` pipeline is created. A child setting without its parent changes nothing. A set parent appends
+`weight_only_gemv.metal`, `weight_only_sg.metal`, `weight_only_gemv4.metal` and `weight_only_sg4.metal`, and creates
+only the pipelines its settings can select: `TILED=0` skips the 4-row kernels, SG off skips the SG kernels and
+`SG64` off skips the 64-row kernels. A missing pipeline, or one that allows too few threads, is not an error.
+
+**Which projections.** A production projection with group 64 and K a multiple of 64; BF16 needs 2-byte-aligned weights,
+affine needs BF16 scales and biases at 2-byte-aligned offsets. Other routes come first. Qwen4 selects EXL3, then
+eligible Metal 4 BF16, then Q8 before the shared projection. `TF_QWEN4_FAST_PROJ=1` sends every non-F16 projection to
+its own kernels before any `TF_WO_*` kernel is considered. The fused head argmax (`TF_QWEN4_FUSED_ARGMAX`) is separate.
+
+**Order.** Each step is taken only if its pipeline exists; otherwise the next one is tried.
+
+- BF16: SG at 16 rows or more (32-row tiles from 32 rows, else 16-row tiles); then, for K from 1024 to 16384 and N at
+  most 512, deep-K 4-row tiles (TILED, more than one row, N at least 64) or deep-K one row a threadgroup; then wide
+  4-row tiles (TILED, more than one row); then wide one row a threadgroup; then the maintained
+  `tf_weight_only_projection`.
+- Affine: deep-K for one row with K from 1024 to 16384 and N at most 512; then SG at 16 rows or more (64-row tiles
+  from 64 rows with `SG64`, 32-row tiles from 32 rows, else 16-row tiles); then wide 4-row tiles (TILED, more than one
+  row); then wide one row a threadgroup; then `tf_weight_only_projection`.
+
+**Exactness.** The FAST and TILED kernels keep the maintained kernel's per-lane FP32 FMA order, shuffle tree and
+group-sum order in source. They are exact candidates. Byte equality on M3 Ultra and M5 Ultra is still to be run.
+The SG kernels are not exact. They convert BF16 activations, BF16 weights and dequantized affine weights to half before
+the `simdgroup_matrix` multiply, with FP32 accumulators. Half narrows the range: values above 65504 in magnitude become
+infinite, and values below 2^-14 lose precision or flush to zero below 2^-24. Dequantized affine weights are rounded to
+half's 10-bit mantissa. The additions also run in another order. The SG settings have no quality receipt yet and are
+not qualified for serving.
