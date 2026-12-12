@@ -181,6 +181,7 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | inkling2 | `TF_INKLING2_EXL3_ALT_DIR` | Alternative EXL3 source/shard-layout fixture path used only by small_forward_test.zig for equality tests |
 | inkling2 | `TF_INKLING2_EXL3_DIR` | Test-only checkpoint path consumed by small_oracle_test.zig; it selects fixture weights and never selects production kernel arithmetic or dispatch |
 | inkling2 | `TF_INKLING2_METAL_DIR` | Metal checkpoint/test fixture directory; it locates model data rather than forcing kernel arithmetic |
+| inkling2 | `TF_INKLING2_PROMPT_ROWS` | caps CUDA Inkling-2-Mini prefill pass rows for 32 GB VRAM budgets without selecting an alternate kernel path |
 | inkling2 | `TF_INKLING2_REAL` | Real Mini checkpoint directory consumed by names_test.zig header comparisons, not an execution selector |
 | inkling2 | `TF_INKLING2_TINY` | Tiny model/header fixture directory used by names_test.zig, not an execution-path switch |
 | inkling2 | `TF_INK_DF2_CHANCES` | Records DFlash2 draft token probabilities for diagnostics. |
