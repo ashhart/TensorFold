@@ -230,7 +230,7 @@ test "Qwen draft trace: actual grow JSONL serializes every insertion and exact p
     var own: [6]f64 = undefined;
     var captured: [lanes.draft_tree.branch * 65]lanes.draft_tree.GrowNode = undefined;
     var capture: lanes.draft_tree.GrowTrace = .{ .nodes = &captured };
-    const grown = lanes.draft_tree.growTraced(64, candidates, 5, 2, 6, &nodes, &parents, &own, &capture);
+    const grown = try lanes.draft_tree.growTraced(64, candidates, 5, 2, 6, &nodes, &parents, &own, &capture);
     var text: std.Io.Writer.Allocating = .init(a);
     defer text.deinit();
     try trace.writeRecord(&text.writer, .{

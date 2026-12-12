@@ -593,7 +593,7 @@ pub fn forward(d: anytype, s: *Spine, items: []const dr.Hold, contexts: []const 
         for (0..c.block - 1) |r| {
             const row = i * (c.block - 1) + r;
             const words = std.mem.bytesAsSlice(u32, st[frame.words_at + row * lp_words * 4 ..][0 .. lp_words * 4]);
-            for (words[2..][0..c.topk]) |*id| id.* = frame.columnId(id.*);
+            for (words[2..][0..c.topk]) |*id| id.* = try frame.checkedColumnId(id.*);
         }
     };
     try frame.publish(d, items, contexts);
