@@ -71,6 +71,33 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return 1;
         }
 
+        fn derefType(comptime T: type) type {
+            return if (@typeInfo(T) == .pointer) @typeInfo(T).pointer.child else T;
+        }
+
+        fn hasSmallTiles(comptime K: type) bool {
+            const T = derefType(K);
+            return @hasField(T, "tiles") and @hasField(T, "native_lane");
+        }
+
+        /// Whether small-M MXFP8 up+mix can skip XSM (layer readouts whose consumers never read xsm).
+        pub fn elideXsm(pass: anytype, hc_w: wt.HcW) bool {
+            if (hc_w.has_inj != 1) return false;
+            const K = derefType(@TypeOf(pass.k));
+            if (@hasField(K, "exl3") and pass.k.exl3 != null) return true;
+            const P = derefType(@TypeOf(pass));
+            if (@hasField(P, "m")) {
+                const M = derefType(@TypeOf(pass.m));
+                if (@hasField(M, "loop") and pass.m.loop != null) return false;
+                if (@hasField(M, "layers")) {
+                    if (pass.m.layers.len == 0) return false;
+                    for (pass.m.layers) |lw| if (!lw.proj.isNative()) return false;
+                    return true;
+                }
+            }
+            return false;
+        }
+
         /// A native read-out over rows [r0, r0 + n) whose normed rows are in: down, act and gates, up, the mix.
         pub fn readoutNative(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize) !void {
             const s = pass.s;
@@ -80,27 +107,53 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const xs_act = s.xs_act + r0 * (low / 32) * 4;
             if (!hc_w.down.isNative() or !hc_w.up.isNative()) return error.UnexpectedTensor;
             if (n * hc_w.n_down * 4 > s.hc_part_bytes) return error.UnexpectedTensor; // one slice within hc_part (hcPartRows)
-            if (hc_w.down.isSplitParts()) {
-                if (hc_w.down.parts_len == 0 or hc_w.down.parts_len > hc_w.down.parts.len) return error.UnexpectedTensor;
-                var col_off: usize = 0;
-                for (hc_w.down.parts[0..hc_w.down.parts_len]) |p| {
-                    if (n == 1) {
-                        try pass.k.nativeMatmul(pass.stream, norm, wide, 1, p.weight, s.hc_part + col_off * 4, s.native_part, .f32);
-                    } else {
-                        // s.hc_up (cap * wide * 2 bytes) is idle until hc_w.up; copyCols copies 16-bit units.
-                        if (p.weight.n * 4 > wide * 2) return error.UnexpectedTensor;
-                        try pass.k.nativeMatmul(pass.stream, norm, wide, n, p.weight, s.hc_up, s.native_part, .f32);
-                        try pass.copyCols(s.hc_up, p.weight.n * 2, s.hc_part + col_off * 4, hc_w.n_down * 2, p.weight.n * 2, n);
-                    }
-                    col_off += p.weight.n;
+            const inj_ptr = if (hc_w.has_inj == 1) inj else act;
+            const down_native = if (!hc_w.down.isSplitParts()) hc_w.down.native else null;
+            const up_native = hc_w.up.native;
+            if (comptime hasSmallTiles(@TypeOf(pass.k))) {
+                if (down_native != null and up_native != null and tiles.smallMxfp8DownEligible(down_native.?, n, hc_w.n_down, hc_w.has_inj, s.hc_part_bytes)) {
+                    try tiles.downActSmallMxfp8(pass.k.tiles.hcn_down_act_2w_sk8, pass.k.native_lane.pdl, pass.stream, norm, down_native.?, s.hc_part, pass.k.tiles.hc_cnt.ptr, act, inj_ptr, n, hc_w.has_inj);
+                } else if (hc_w.down.isSplitParts()) {
+                    try downSplitParts(pass, hc_w, norm, n);
+                    try pass.tri.hcReduceAct(s.hc_part, act, xs_act, inj_ptr, 1, n, streams, low, hc_w.n_down, hc_w.has_inj);
+                } else {
+                    try pass.k.projectionMatmul(pass.stream, norm, wide, n, hc_w.down, s.hc_part, s.native_part, .f32);
+                    try pass.tri.hcReduceAct(s.hc_part, act, xs_act, inj_ptr, 1, n, streams, low, hc_w.n_down, hc_w.has_inj);
                 }
+                if (up_native != null and tiles.smallMxfp8UpEligible(up_native.?, n)) {
+                    if (elideXsm(pass, hc_w)) {
+                        return tiles.upMixSmallMxfp8N16(pass.k.tiles.hcn_up_mix_dec16_k4_n16, pass.k.native_lane.pdl, pass.stream, act, up_native.?, norm, s.mixed + r0 * dims * 2, n);
+                    }
+                    return tiles.upMixSmallMxfp8(pass.k.tiles.hcn_up_mix_dec16_k4, pass.k.native_lane.pdl, pass.stream, act, up_native.?, norm, s.mixed + r0 * dims * 2, s.xsm + r0 * (dims / 32) * 4, n);
+                }
+                try pass.k.projectionMatmul(pass.stream, act, low, n, hc_w.up, s.hc_up, s.native_part, .bf16);
+                return pass.tri.hcDenseMix(s.hc_up, norm, s.mixed + r0 * dims * 2, s.xsm + r0 * (dims / 32) * 4, n, dims, streams);
+            }
+            if (hc_w.down.isSplitParts()) {
+                try downSplitParts(pass, hc_w, norm, n);
             } else {
                 try pass.k.projectionMatmul(pass.stream, norm, wide, n, hc_w.down, s.hc_part, s.native_part, .f32);
             }
-            const inj_ptr = if (hc_w.has_inj == 1) inj else act;
             try pass.tri.hcReduceAct(s.hc_part, act, xs_act, inj_ptr, 1, n, streams, low, hc_w.n_down, hc_w.has_inj);
             try pass.k.projectionMatmul(pass.stream, act, low, n, hc_w.up, s.hc_up, s.native_part, .bf16);
             try pass.tri.hcDenseMix(s.hc_up, norm, s.mixed + r0 * dims * 2, s.xsm + r0 * (dims / 32) * 4, n, dims, streams);
+        }
+
+        fn downSplitParts(pass: anytype, hc_w: wt.HcW, norm: u64, n: usize) !void {
+            const s = pass.s;
+            if (hc_w.down.parts_len == 0 or hc_w.down.parts_len > hc_w.down.parts.len) return error.UnexpectedTensor;
+            var col_off: usize = 0;
+            for (hc_w.down.parts[0..hc_w.down.parts_len]) |p| {
+                if (n == 1) {
+                    try pass.k.nativeMatmul(pass.stream, norm, wide, 1, p.weight, s.hc_part + col_off * 4, s.native_part, .f32);
+                } else {
+                    // s.hc_up (cap * wide * 2 bytes) is idle until hc_w.up; copyCols copies 16-bit units.
+                    if (p.weight.n * 4 > wide * 2) return error.UnexpectedTensor;
+                    try pass.k.nativeMatmul(pass.stream, norm, wide, n, p.weight, s.hc_up, s.native_part, .f32);
+                    try pass.copyCols(s.hc_up, p.weight.n * 2, s.hc_part + col_off * 4, hc_w.n_down * 2, p.weight.n * 2, n);
+                }
+                col_off += p.weight.n;
+            }
         }
 
         test "fused read-out: on takes the tiles from 768 rows and 0 keeps the five launches" {
@@ -204,6 +257,31 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectEqual(@as(usize, 648), log[1].dp);
             try std.testing.expectEqual(@as(u64, 0x6000 + 320 * 4), log[3].dst);
             try std.testing.expectEqual(@as(usize, 8), log[3].w);
+        }
+
+        test "fused read-out: small-M MXFP8 up+mix elides XSM only on native/EXL3 layer readouts" {
+            const cuda = @import("cuda");
+            const zero: cuda.DeviceBuffer = .{ .d = undefined, .ptr = 0, .len = 0 };
+            const nat_q4: wt.Q4 = .{ .w = zero, .s = zero, .b = zero, .n = dims, .k = dims, .native = cuda.mxfp8.weight(0, 0, dims, dims) };
+            const q4_only: wt.Q4 = .{ .w = zero, .s = zero, .b = zero, .n = dims, .k = dims };
+            const layer_hc: wt.HcW = .{ .scale = zero, .down = nat_q4, .up = nat_q4, .n_down = low + streams, .has_inj = 1 };
+            const mixer_hc: wt.HcW = .{ .scale = zero, .down = nat_q4, .up = nat_q4, .n_down = low, .has_inj = 0 };
+            const Layer = struct { proj: wt.Q4 };
+            const Model = struct { layers: []const Layer, loop: ?u8 = null };
+            const K = struct { exl3: ?u8 = null };
+            const Pass = struct { k: K, m: Model };
+            const nat_layers = [_]Layer{.{ .proj = nat_q4 }};
+            const mix_layers = [_]Layer{ .{ .proj = nat_q4 }, .{ .proj = q4_only } };
+            var p_exl3: Pass = .{ .k = .{ .exl3 = 1 }, .m = .{ .layers = &mix_layers } };
+            var p_nat: Pass = .{ .k = .{}, .m = .{ .layers = &nat_layers } };
+            var p_q4: Pass = .{ .k = .{}, .m = .{ .layers = &mix_layers } };
+            var p_loop: Pass = .{ .k = .{}, .m = .{ .layers = &nat_layers, .loop = 1 } };
+            try std.testing.expect(elideXsm(&p_exl3, layer_hc));
+            try std.testing.expect(!elideXsm(&p_exl3, mixer_hc));
+            try std.testing.expect(elideXsm(&p_nat, layer_hc));
+            try std.testing.expect(!elideXsm(&p_nat, mixer_hc));
+            try std.testing.expect(!elideXsm(&p_q4, layer_hc));
+            try std.testing.expect(!elideXsm(&p_loop, layer_hc));
         }
     };
 }
