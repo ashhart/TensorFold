@@ -6,6 +6,9 @@ pub const Trace = struct {
     words: [8192][32]u8 = undefined,
     n: usize = 0,
     kernels: usize = 0,
+    conv_args: [512]@import("ops.zig").ConvArgs = undefined,
+    conv_grid_y: [512]c_uint = undefined,
+    convs: usize = 0,
     pub fn append(t: *Trace, hash: [32]u8, is_kernel: bool) void {
         std.debug.assert(t.n < t.words.len);
         t.words[t.n] = hash;
@@ -39,6 +42,7 @@ var held: [16]bool = @splat(false);
 pub fn reset() void {
     std.debug.assert(live == 0);
     recording = false;
+    convs = 0;
     began = 0;
     updates = 0;
     launches = 0;
@@ -78,6 +82,11 @@ fn kernel(f: abi.Function, gx: c_uint, gy: c_uint, gz: c_uint, bx: c_uint, by: c
         if (f == conv and i == 0) {
             const T = @import("ops.zig").ConvArgs;
             std.debug.assert(size == @sizeOf(T));
+            const trace = if (recording) &captured else &executed;
+            std.debug.assert(trace.convs < trace.conv_args.len);
+            trace.conv_args[trace.convs] = std.mem.bytesToValue(T, args.storage[off..][0..size]);
+            trace.conv_grid_y[trace.convs] = gy;
+            trace.convs += 1;
             if (!recording and convs < conv_args.len) {
                 conv_args[convs] = std.mem.bytesToValue(T, args.storage[off..][0..size]);
                 conv_grid_y[convs] = gy;
@@ -154,6 +163,9 @@ fn upload(_: abi.GraphExec, _: abi.Stream) callconv(.c) i32 {
 fn replay(exec: abi.GraphExec, _: abi.Stream) callconv(.c) i32 {
     launches += 1;
     executed = images[@intFromPtr(exec) - 1];
+    convs = executed.convs;
+    @memcpy(conv_args[0..convs], executed.conv_args[0..convs]);
+    @memcpy(conv_grid_y[0..convs], executed.conv_grid_y[0..convs]);
     pending = true;
     return 0;
 }

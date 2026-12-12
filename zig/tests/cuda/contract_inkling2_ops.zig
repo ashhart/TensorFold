@@ -9,6 +9,7 @@ const roles = @import("contract_inkling2_loop_roles.zig");
 const rows = @import("contract_inkling2_ops_rows.zig");
 const route = @import("contract_inkling2_ops_route.zig");
 const conv = @import("contract_inkling2_ops_conv.zig");
+const bytes = @import("contract_inkling2_conv_bytes.zig");
 const pick = @import("contract_inkling2_ops_pick.zig");
 
 const G = ref.Gated;
@@ -29,6 +30,7 @@ pub const Set = struct {
     gateups: [2]G(route.Gateup) = undefined,
     tails: [3]G(route.Tail) = undefined,
     convs: [12]G(conv.Conv) = undefined,
+    conv_bytes: [bytes.entries.len]bytes.Case = undefined,
     rewinds: [2]K(conv.Rewind) = undefined,
     top1s: [2]K(pick.Top1) = undefined,
     races: [2]K(pick.Race) = undefined,
@@ -36,11 +38,14 @@ pub const Set = struct {
     words: [2]K(pick.Words) = undefined,
 
     /// Every registration, each control after the kernel it breaks, appended to `list`.
-    pub fn init(set: *Set, gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !void {
+    pub fn init(set: *Set, gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), controls: cuda.Module) !void {
+        const old_conv = try controls.function("tf_ctl_ink2_conv_old");
         set.k = try ref.Kernels.load(gpu.d);
         errdefer set.k.unload();
         set.ex = try cuda.exl3_experts.Experts.load(gpu.d);
+        errdefer set.ex.unload();
         set.loaded = true;
+        errdefer set.loaded = false;
         const k = &set.k;
         const rig: @import("contract_rig.zig").Rig = .{ .gpu = gpu, .s = s };
         const forms = [_]mix.Form{ .attn, .mlp, .first, .attn, .mlp, .first, .mlp, .attn, .mlp, .first, .mlp, .attn, .attn };
@@ -78,12 +83,21 @@ pub const Set = struct {
         for (&set.races, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .late = i == 1 } };
         for (&set.tobfs, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .unpadded = i == 1 } };
         for (&set.words, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .short = i == 1 } };
+        for (&set.conv_bytes, 0..) |*x, i| x.* = .{
+            .rig = rig,
+            .arena = .init(gpu.gpa),
+            .kern = k,
+            .old = old_conv,
+            .entry = i,
+        };
+        for (&set.conv_bytes) |*x| try list.append(a, x.kernel());
         inline for (groups) |f| for (&@field(set, f)) |*x| try list.append(a, x.kernel());
     }
 
     pub fn deinit(set: *Set) void {
         if (!set.loaded) return;
         inline for (groups) |f| for (&@field(set, f)) |*x| x.deinit();
+        for (&set.conv_bytes) |*x| x.deinit();
         set.ex.unload();
         set.k.unload();
         set.loaded = false;

@@ -123,7 +123,7 @@ pub const Sets = struct {
         errdefer pocket.deinit();
         const minimax = try @import("contract_minimax.zig").Set.init(gpu, s, a, list);
         errdefer minimax.deinit();
-        const inkling2 = try @import("contract_inkling2.zig").Set.init(gpu, s, a, list);
+        const inkling2 = try @import("contract_inkling2.zig").Set.init(gpu, s, a, list, controls);
         errdefer inkling2.deinit();
         const moss = try @import("contract_moss_image.zig").Set.init(gpu, s, a, list);
         errdefer moss.deinit();
