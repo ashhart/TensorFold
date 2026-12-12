@@ -222,7 +222,27 @@ pub const Drafted = struct {
         const step = x.target.vtable.prefill_step.?;
         if (!s.drafts) return step(x.target.ptr, s, max_rows);
         errdefer x.dropStream(s);
+        // Defer prompt-cache mark hooks until the drafter lane is open and has absorbed this step's rows.
+        const saved_hook = s.reuse.hook;
+        const DeferHook = struct {
+            orig: @TypeOf(saved_hook),
+            mark: ?u32 = null,
+            fn at(p: *anyopaque, _: *Stream, pos: u32) void {
+                const d: *@This() = @ptrCast(@alignCast(p));
+                d.mark = pos;
+            }
+            fn interrupted(p: *anyopaque, sm: *Stream, pos: u32) void {
+                const d: *@This() = @ptrCast(@alignCast(p));
+                const orig = d.orig orelse return;
+                sm.reuse.hook = orig;
+                (orig.interrupted orelse orig.at)(orig.ptr, sm, pos);
+            }
+        };
+        var deferred: DeferHook = .{ .orig = saved_hook };
+        if (saved_hook != null) s.reuse.hook = .{ .ptr = &deferred, .at = DeferHook.at, .interrupted = DeferHook.interrupted };
+        defer s.reuse.hook = saved_hook;
         const done = try step(x.target.ptr, s, max_rows);
+        s.reuse.hook = saved_hook;
         if (!x.lanes.contains(s)) { // the target's lane is open now: the drafter that keeps its stream's rows finds it
             try x.lanes.ensureUnusedCapacity(x.gpa, 1);
             try x.drafter.open(s);
@@ -232,14 +252,16 @@ pub const Drafted = struct {
         const from = lane.stepped orelse passFrom(s); // a resumed pass starts at its kept state, or re-runs it
         const to: u64 = if (done) s.prompt().len else if (s.fed > 0) s.fed else s.fill_at.load(.monotonic);
         lane.stepped = if (done) null else to;
-        if (!drafting(s) or x.restored(s)) return done;
-        if (to > from and !done and x.waits(s, from)) {
-            if (lane.prompt_from == null) lane.prompt_from = from; // absorbed with the last chunk's rows
-        } else if (to > from) {
-            const kept = lane.prompt_from orelse from;
-            lane.prompt_from = null;
-            try x.absorbPrompt(s, kept, to);
+        if (drafting(s) and !x.restored(s)) {
+            if (to > from and !done and deferred.mark == null and x.waits(s, from)) {
+                if (lane.prompt_from == null) lane.prompt_from = from; // absorbed with the last chunk's rows
+            } else if (to > from) {
+                const kept = lane.prompt_from orelse from;
+                lane.prompt_from = null;
+                try x.absorbPrompt(s, kept, to);
+            }
         }
+        if (deferred.mark) |mark| if (saved_hook) |hook| hook.at(hook.ptr, s, mark);
         return done;
     }
 

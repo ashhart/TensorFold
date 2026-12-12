@@ -32,6 +32,7 @@ test {
     _ = @import("drafter_snap.zig");
     _ = @import("dflash2.zig");
     _ = @import("dflash2_snap_test.zig");
+    _ = @import("dflash2_step_snap_test.zig");
     _ = @import("affine4_ref.zig");
     _ = @import("affine4_pack_test.zig");
     _ = @import("affine4_test.zig");

@@ -100,21 +100,41 @@ pub const Drafter = struct {
     pub fn saveSnap(d: *Drafter, stream: *Stream, at_pos: u32, tap: st.Tap, tap_gen: u64) !?state.Snap {
         const lane = d.contexts.getPtr(stream) orelse return null;
         try d.settle();
+        if (stream.max_new <= 1 and lane.end < at_pos) {
+            // Single-token replies skip prompt-row absorption in Drafted; emit a valid empty sliding window at at_pos.
+            return .{ .buf = null, .from = at_pos, .end = at_pos, .bytes_held = 0, .tail_off = null };
+        }
         const tail = try state.resolveTailTap(tap, at_pos, lane.end, tap_gen);
         return try state.Snap.save(d.target.device, d.target.queue, lane, tail);
     }
 
     pub fn restoreSnap(d: *Drafter, stream: *Stream, snap: ?*const state.Snap, at_pos: usize) !void {
-        const lane = d.contexts.getPtr(stream) orelse return;
+        const existing = d.contexts.getPtr(stream);
+        if (existing == null and !stream.drafts) return;
         const s = snap orelse return error.DFlash2SnapshotMissing;
         const expected_end = std.math.add(u64, s.end, if (s.tail_off != null) @as(u64, 1) else 0) catch return error.DFlash2SnapshotGeometry;
         if (expected_end != at_pos or expected_end > state.max_context) return error.DFlash2SnapshotGeometry;
         try d.settle();
+        var preopened = false;
+        const lane = existing orelse blk: {
+            var new_lane = try state.Lane.init(d.target.device);
+            new_lane.preopened = true;
+            errdefer new_lane.deinit();
+            try d.contexts.put(d.gpa, stream, new_lane);
+            preopened = true;
+            break :blk d.contexts.getPtr(stream).?;
+        };
+        errdefer if (preopened) {
+            if (d.contexts.fetchRemove(stream)) |entry| {
+                var removed = entry.value;
+                removed.deinit();
+            }
+        };
         try state.Snap.restore(lane, d.target.queue, s);
         lane.probs_valid = false;
         lane.sampled = false;
         if (s.tail_off) |tail_off| {
-            errdefer state.clearLane(lane);
+            errdefer if (!preopened) state.clearLane(lane);
             const buf = s.buf orelse return error.DFlash2SnapshotGeometry;
             const pool = mtl.objc.Pool.push();
             defer pool.pop();
@@ -131,7 +151,27 @@ pub const Drafter = struct {
 
     pub fn resetLane(d: *Drafter, stream: *Stream) void {
         d.settle() catch {};
-        if (d.contexts.getPtr(stream)) |lane| state.clearLane(lane);
+        if (d.contexts.getPtr(stream)) |lane| {
+            if (lane.preopened) {
+                if (d.contexts.fetchRemove(stream)) |entry| {
+                    var removed = entry.value;
+                    removed.deinit();
+                }
+                return;
+            }
+            state.clearLane(lane);
+        }
+    }
+
+    pub fn releasePreopened(d: *Drafter, stream: *Stream) void {
+        if (d.contexts.getPtr(stream)) |lane| {
+            if (!lane.preopened) return;
+            d.settle() catch {};
+            if (d.contexts.fetchRemove(stream)) |entry| {
+                var removed = entry.value;
+                removed.deinit();
+            }
+        }
     }
 
     fn cast(ptr: *anyopaque) *Drafter {
@@ -188,7 +228,11 @@ pub const Drafter = struct {
 
     fn openFn(ptr: *anyopaque, stream: *Stream) anyerror!void {
         const d = cast(ptr);
-        if (d.contexts.contains(stream)) return error.DraftStreamOpen;
+        if (d.contexts.getPtr(stream)) |existing| {
+            if (!existing.preopened) return error.DraftStreamOpen;
+            existing.preopened = false;
+            return;
+        }
         var lane = try state.Lane.init(d.target.device);
         errdefer lane.deinit();
         try d.contexts.put(d.gpa, stream, lane);
