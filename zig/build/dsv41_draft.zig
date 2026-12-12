@@ -115,6 +115,9 @@ pub fn serverModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     m.addImport("drama_prompt", b.createModule(.{ .root_source_file = b.path("zig/src/families/drama3/prompt.zig"), .target = target, .optimize = optimize }));
     // likewise ZONOS3's request side, which tells its release folder by its files
     m.addImport("zonos_request", b.createModule(.{ .root_source_file = b.path("zig/src/families/zonos3/request.zig"), .target = target, .optimize = optimize }));
+    const ace_rel = b.createModule(.{ .root_source_file = b.path("zig/src/families/ace_music/release.zig"), .target = target, .optimize = optimize });
+    const ace_src = b.addWriteFiles().add("ace_music_request.zig", "pub const release = @import(\"ace_music_release\");\n");
+    m.addImport("ace_music_request", b.createModule(.{ .root_source_file = ace_src, .target = target, .optimize = optimize, .imports = &.{.{ .name = "ace_music_release", .module = ace_rel }} }));
     return m;
 }
 

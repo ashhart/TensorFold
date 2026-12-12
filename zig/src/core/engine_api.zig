@@ -92,6 +92,11 @@ pub const VideoProgress = @import("video_api.zig").VideoProgress;
 pub const VideoObserver = @import("video_api.zig").VideoObserver;
 pub const VideoError = @import("video_api.zig").VideoError;
 pub const VideoSubmitError = error{ Closed, Busy, InvalidRequest, Unsupported };
+pub const MusicSampler = @import("music_api.zig").MusicSampler;
+pub const MusicInfo = @import("music_api.zig").MusicInfo;
+pub const MusicRequest = @import("music_api.zig").MusicRequest;
+pub const MusicResult = @import("music_api.zig").MusicResult;
+pub const MusicSubmitError = error{ Closed, Busy, InvalidRequest, Unsupported };
 
 pub const Reason = enum { stop, length, cancelled, failed, silence };
 pub const speech_guard = @import("speech_guard.zig");
@@ -145,6 +150,8 @@ pub const Info = struct {
     image: ?ImageInfo = null,
     /// The engine serves one clip a request through `submit_video`; null: no video capability.
     video: ?VideoInfo = null,
+    /// The engine serves full-song generation through `submit_music`; null: no music capability.
+    music: ?MusicInfo = null,
     lanes: u32 = 1,
     /// Server preflight prompt-plus-reply limit (0: the engine owns admission).
     context_window: u32 = 0,
@@ -323,6 +330,8 @@ pub const Engine = struct {
         submit_image: ?*const fn (*anyopaque, Id, *const ImageRequest, Sink) ImageSubmitError!void = null,
         /// One clip a request; a `finished` (cancelled) event follows an observer's false or `cancel`.
         submit_video: ?*const fn (*anyopaque, Id, *const VideoRequest, Sink) VideoSubmitError!void = null,
+        /// One song a request through `POST /v1/audio/music`.
+        submit_music: ?*const fn (*anyopaque, Id, *const MusicRequest, Sink) MusicSubmitError!void = null,
         /// Ends a request between rounds; its ``finished`` (cancelled) still arrives. Unknown ids are ignored.
         cancel: *const fn (ctx: *anyopaque, id: Id) void,
         status: *const fn (ctx: *anyopaque, out: *Status, stream_tokens: []u32) void,
@@ -389,6 +398,11 @@ pub const Engine = struct {
         const f = e.vtable.submit_video orelse return error.Unsupported;
         const bounds = e.info().video orelse return error.Unsupported;
         bounds.admit(request) catch return error.InvalidRequest;
+        return f(e.ctx, id, request, sink);
+    }
+    /// The music hook, or Unsupported when this engine serves no music generation.
+    pub fn submitMusic(e: Engine, id: Id, request: *const MusicRequest, sink: Sink) MusicSubmitError!void {
+        const f = e.vtable.submit_music orelse return error.Unsupported;
         return f(e.ctx, id, request, sink);
     }
     pub fn cancel(e: Engine, id: Id) void {

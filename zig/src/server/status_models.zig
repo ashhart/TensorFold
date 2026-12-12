@@ -162,6 +162,16 @@ pub fn modelValue(a: Allocator, id: []const u8, info: api.Info, created: i64, re
         try speech.put(a, "max_input_code_points", try json.intValue(a, @import("speech.zig").max_input_chars));
         try m.put(a, "speech", .{ .object = speech });
     }
+    if (info.music) |mu| {
+        const music = try json.newObject(a);
+        try music.put(a, "sample_rate_hz", try json.intValue(a, mu.sample_rate));
+        try music.put(a, "channels", try json.intValue(a, mu.channels));
+        try music.put(a, "max_duration_seconds", try json.intValue(a, mu.max_duration_s));
+        try music.put(a, "default_steps", try json.intValue(a, mu.default_steps));
+        try music.put(a, "default_loop_depth", try json.intValue(a, mu.default_loop_depth));
+        try music.put(a, "has_drafter", .{ .bool = mu.has_drafter });
+        try m.put(a, "music", .{ .object = music });
+    }
     if (info.capability(.reasoning)) if (reasoning) |r| try m.put(a, "reasoning", r);
     try m.put(a, "input_types", try inputs.value(a)); // last: the keys before it keep their order and bytes (#3004)
     return .{ .object = m };

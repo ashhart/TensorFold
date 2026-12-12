@@ -72,6 +72,7 @@ pub const entries = [_]Entry{
     .{ .model_type = "qwen4_moe_text", .formats = @import("qwen4").family.native_host.formats, .vision = true },
     .{ .model_type = "fish_omni", .formats = &.{ "fp8-block128", "nvfp4" } },
     .{ .model_type = "zonos3", .formats = &.{"bf16"} },
+    .{ .model_type = "ace_music_v1_flash", .formats = &.{"bf16"}, .name = "ACE-Music-V1-Flash", .one_mac = true, .refuses_learn = true },
     .{ .model_type = "nemotron_h", .formats = affine_widths, .name = "Nemotron", .one_mac = true, .v3_slide = true },
     .{ .model_type = "nemotron_h_puzzle", .formats = affine_widths, .name = "Nemotron 3.5 Bolt", .one_mac = true },
     .{ .model_type = "qwen4_exp", .formats = &flashnext_formats, .vision = true, .refuses_recall = true },
