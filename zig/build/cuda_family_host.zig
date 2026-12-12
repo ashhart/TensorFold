@@ -4,6 +4,8 @@ const std = @import("std");
 pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.Build.Step) void {
     @import("cuda_round_attribution_host.zig").compile(b, mods);
     const host = b.graph.host;
+    const disk_probe = b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"cuda_disk_test"} });
+    b.step("test-qwen35-disk-probe-host", "Qwen CUDA disk probe windows and image round trips without a device").dependOn(&b.addRunArtifact(disk_probe).step);
     const adopt_bodies = b.addObject(.{ .name = "qwen35-adopt-draft-cache", .root_module = b.createModule(.{ .root_source_file = b.path("zig/qwen35_adopt_draft_cache_bodies.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "qwen35", .module = mods.qwen35 }, .{ .name = "cuda", .module = cuda }, .{ .name = "lanes", .module = mods.lanes } } }) });
     _ = adopt_bodies.getEmittedBin();
     b.step("check-qwen35-draft-cache-bodies", "Emit the real modified drafter startup without GPU execution").dependOn(&adopt_bodies.step);
