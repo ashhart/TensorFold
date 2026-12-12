@@ -55,28 +55,47 @@ pub const TileKernels = struct {
     /// `qwen4`: the 256-wide low-rank build of the read-out tiles (Qwen4-35B-A3B), else Flash Next's 320.
     pub fn load(d: *const cuda.Driver, qwen4: bool) !TileKernels {
         var k: TileKernels = undefined;
-        k.fact_mod = try cuda.Module.load(d, cuda.kernels.flashnext_fact);
-        errdefer k.fact_mod.unload();
-        k.fact = try k.fact_mod.function(cubin_fact);
-        try k.fact.allowDynamicShared(fact_smem);
-        k.fact_fold = try k.fact_mod.function(cubin_fact_fold);
-        try k.fact_fold.allowDynamicShared(fact_smem);
-        k.fexp_mod = try cuda.Module.load(d, cuda.kernels.flashnext_fexp);
-        errdefer k.fexp_mod.unload();
-        k.fexp_up = try k.fexp_mod.function(cubin_fexp_up);
-        try k.fexp_up.allowDynamicShared(fexp_smem);
-        k.fexp_down = try k.fexp_mod.function(cubin_fexp_down);
-        try k.fexp_down.allowDynamicShared(fexp_smem);
-        k.fexp_idx_up = try k.fexp_mod.function(cubin_fexp_idx_up);
-        try k.fexp_idx_up.allowDynamicShared(fexp_idx_smem);
-        k.fexp_idx_down = try k.fexp_mod.function(cubin_fexp_idx_down);
-        try k.fexp_idx_down.allowDynamicShared(fexp_idx_smem);
-        k.hcf_mod = try cuda.Module.load(d, cuda.kernels.flashnext_hcf);
-        errdefer k.hcf_mod.unload();
-        k.hcf_down = try k.hcf_mod.function(cubin_hcf_down);
-        try k.hcf_down.allowDynamicShared(hcf_down_smem);
-        k.hcf_up = try k.hcf_mod.function(cubin_hcf_up);
-        try k.hcf_up.allowDynamicShared(hcf_up_smem);
+        const none_mod: cuda.Module = .{ .d = d, .handle = null };
+        const none_fn: cuda.Function = .{ .d = d, .handle = null };
+        k.fact_mod = if (cuda.kernels.flashnext_fact.len > 0) try cuda.Module.load(d, cuda.kernels.flashnext_fact) else none_mod;
+        errdefer if (k.fact_mod.handle != null) k.fact_mod.unload();
+        if (k.fact_mod.handle != null) {
+            k.fact = try k.fact_mod.function(cubin_fact);
+            try k.fact.allowDynamicShared(fact_smem);
+            k.fact_fold = try k.fact_mod.function(cubin_fact_fold);
+            try k.fact_fold.allowDynamicShared(fact_smem);
+        } else {
+            k.fact = none_fn;
+            k.fact_fold = none_fn;
+        }
+        k.fexp_mod = if (cuda.kernels.flashnext_fexp.len > 0) try cuda.Module.load(d, cuda.kernels.flashnext_fexp) else none_mod;
+        errdefer if (k.fexp_mod.handle != null) k.fexp_mod.unload();
+        if (k.fexp_mod.handle != null) {
+            k.fexp_up = try k.fexp_mod.function(cubin_fexp_up);
+            try k.fexp_up.allowDynamicShared(fexp_smem);
+            k.fexp_down = try k.fexp_mod.function(cubin_fexp_down);
+            try k.fexp_down.allowDynamicShared(fexp_smem);
+            k.fexp_idx_up = try k.fexp_mod.function(cubin_fexp_idx_up);
+            try k.fexp_idx_up.allowDynamicShared(fexp_idx_smem);
+            k.fexp_idx_down = try k.fexp_mod.function(cubin_fexp_idx_down);
+            try k.fexp_idx_down.allowDynamicShared(fexp_idx_smem);
+        } else {
+            k.fexp_up = none_fn;
+            k.fexp_down = none_fn;
+            k.fexp_idx_up = none_fn;
+            k.fexp_idx_down = none_fn;
+        }
+        k.hcf_mod = if (cuda.kernels.flashnext_hcf.len > 0) try cuda.Module.load(d, cuda.kernels.flashnext_hcf) else none_mod;
+        errdefer if (k.hcf_mod.handle != null) k.hcf_mod.unload();
+        if (k.hcf_mod.handle != null) {
+            k.hcf_down = try k.hcf_mod.function(cubin_hcf_down);
+            try k.hcf_down.allowDynamicShared(hcf_down_smem);
+            k.hcf_up = try k.hcf_mod.function(cubin_hcf_up);
+            try k.hcf_up.allowDynamicShared(hcf_up_smem);
+        } else {
+            k.hcf_down = none_fn;
+            k.hcf_up = none_fn;
+        }
         k.hcn_mod = try cuda.Module.load(d, if (qwen4) cuda.kernels.flashnext_hcn_qwen4 else cuda.kernels.flashnext_hcn);
         errdefer k.hcn_mod.unload();
         for (&k.hcn_down, hcn_down_names, hcn_down_mt) |*f, sym, mt| {
@@ -95,8 +114,8 @@ pub const TileKernels = struct {
 
     pub fn unload(k: *TileKernels) void {
         k.hcn_mod.unload();
-        k.hcf_mod.unload();
-        k.fexp_mod.unload();
-        k.fact_mod.unload();
+        if (k.hcf_mod.handle != null) k.hcf_mod.unload();
+        if (k.fexp_mod.handle != null) k.fexp_mod.unload();
+        if (k.fact_mod.handle != null) k.fact_mod.unload();
     }
 };
