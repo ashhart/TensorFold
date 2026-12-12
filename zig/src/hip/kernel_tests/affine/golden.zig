@@ -1,4 +1,4 @@
-//! The 4-bit BF16 stream tile writes the bytes its code pairs made one at a time wrote: a digest per architecture.
+//! BF16 stream tile output digests per architecture.
 
 const std = @import("std");
 const base = @import("../rig.zig");
@@ -14,9 +14,7 @@ const Rig = prod.Rig;
 const rounds = [_]usize{ 1, 2, 3, 4, 5, 8, 16 };
 const most_rows = 16;
 const n = 512;
-const k_dim = 2048;
 const group = 64;
-const bits = 4;
 
 /// The Wyhash of the bytes the tile wrote with stream_pair's code pairs, on each architecture that recorded it.
 const pins = [_]struct { arch: []const u8, digest: u64 }{
@@ -25,7 +23,7 @@ const pins = [_]struct { arch: []const u8, digest: u64 }{
 
 const Kind = enum { plain, pair, routed };
 
-fn digestOf(t: *Rig, rng: *data.Rng, kind: Kind) !u64 {
+fn digestOf(t: *Rig, rng: *data.Rng, kind: Kind, comptime bits: usize, comptime k_dim: usize) !u64 {
     const experts: usize = if (kind == .routed) 2 else 1;
     const words_row = k_dim * bits / 32;
     const groups = k_dim / group;
@@ -107,7 +105,7 @@ test "the 4-bit BF16 stream tile writes the pinned bytes of its plain, pair and 
     var rng: data.Rng = .{ .state = 0x9E3779B97F4A7C15 };
     var h: u64 = 0;
     for ([_]Kind{ .plain, .pair, .routed }) |kind| {
-        h = std.hash.Wyhash.hash(h, std.mem.asBytes(&try digestOf(&rig, &rng, kind)));
+        h = std.hash.Wyhash.hash(h, std.mem.asBytes(&try digestOf(&rig, &rng, kind, 4, 2048)));
     }
     const want = for (pins) |p| {
         if (std.mem.eql(u8, p.arch, kernels.arch)) break p.digest;
@@ -116,4 +114,17 @@ test "the 4-bit BF16 stream tile writes the pinned bytes of its plain, pair and 
         return error.SkipZigTest;
     };
     try base.expect(h == want, "stream golden: digest 0x{x:0>16}, pinned 0x{x:0>16}", .{ h, want });
+}
+
+test "the 8-bit BF16 stream tile preserves short, full and ragged K rounds on gfx1151" {
+    if (!std.mem.eql(u8, kernels.arch, "gfx1151")) return error.SkipZigTest;
+    const b = try base.Rig.open(1 << 20);
+    defer b.close();
+    var rig = Rig.open(b);
+    var rng: data.Rng = .{ .state = 0x9E3779B97F4A7C15 };
+    var h: u64 = 0;
+    inline for (.{ 256, 2048, 8192, 1088 }) |k| {
+        h = std.hash.Wyhash.hash(h, std.mem.asBytes(&try digestOf(&rig, &rng, .plain, 8, k)));
+    }
+    try base.expect(h == 0x9705b4de2e003ad3, "8-bit stream golden: digest 0x{x:0>16}", .{h});
 }

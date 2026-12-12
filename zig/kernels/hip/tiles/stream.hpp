@@ -103,7 +103,7 @@ __device__ inline void stream_codes(const uint32_t (&w)[Dec::kWords], typename T
 template <class> struct StreamRound;
 
 // Epi::kPair: a lane's CB columns are CB / 2 gate columns and the same up columns; out is silu(gate) * up.
-template <class Dec, class Act, class T, class Epi, int R, int CB, bool WIDE>
+template <class Dec, class Act, class T, class Epi, int R, int CB, bool WIDE, bool FULL_K = false>
 __device__ inline void stream_body(const typename Dec::Args& a, int lpc_log2, int gshift, int bx, int by, int pair_cols,
                                    float limit) {
     using pair = typename T::pair;
@@ -144,7 +144,7 @@ __device__ inline void stream_body(const typename Dec::Args& a, int lpc_log2, in
 
     // The loads of one round: every column's chunk and its scale and bias, none waited for before the dots.
     auto fetch = [&](int base, uint32_t (&w)[CB][Dec::kWords], unsigned short (&sr)[CB], unsigned short (&br)[CB]) {
-        const int q = base + j < nch ? base + j : nch - 1;
+        const int q = FULL_K || base + j < nch ? base + j : nch - 1;
 #pragma unroll
         for (int c = 0; c < CB; ++c) {
             Dec::template load<WIDE>(wp[c] + static_cast<long long>(q) * Dec::kWords, w[c]);
@@ -156,7 +156,7 @@ __device__ inline void stream_body(const typename Dec::Args& a, int lpc_log2, in
     // The dots of one round. A lane past the row's last chunk read the last one: its scale and bias are zero.
     auto work = [&](int base, const uint32_t (&w)[CB][Dec::kWords], const unsigned short (&sr)[CB],
                     const unsigned short (&br)[CB]) {
-        const bool live = base + j < nch;
+        const bool live = FULL_K || base + j < nch;
         const int q = live ? base + j : nch - 1;
         float sc[CB];
         float bi[CB];
@@ -240,7 +240,7 @@ __device__ inline void stream_body(const typename Dec::Args& a, int lpc_log2, in
                 acc[r][c] = Dec::fold_bias(acc[r][c], sx, bi[c]);
             }
         };
-        if constexpr (R >= 8) {
+        if constexpr (R >= 8 && !FULL_K) {
 #pragma unroll 1
             for (int r = 0; r < R; ++r) {
                 if (row0 + r >= a.m) break;
@@ -337,6 +337,23 @@ __device__ inline void stream_tile(typename Dec::Args& a, const Sides& sides, in
         }
     }
     if (!Dec::take_item(a, blockIdx.z) || by * R >= a.m) return;
+#if defined(__gfx1151__)
+    // One row block, whole K rounds: every lane has a chunk. A fixed fold width and unrolled rows keep
+    // the accumulators directly addressable without changing the chunk rotation or the reduction order.
+    if constexpr ((Dec::kBits == 4 || Dec::kBits == 8) && (R == 4 || R == 8) && CB == 2 &&
+                  std::is_same_v<T, DotBF16> && std::is_same_v<Epi, StreamRound<T>>) {
+        if (!a.route.items && a.m <= R && Dec::wide_aligned(a)) {
+            if (lpc_log2 == 3 && a.k == 256) {
+                stream_body<Dec, Act, T, Epi, R, CB, true, true>(a, 3, gshift, bx, 0, sides.pair_cols, sides.limit);
+                return;
+            }
+            if (lpc_log2 == 5 && a.k % 1024 == 0) {
+                stream_body<Dec, Act, T, Epi, R, CB, true, true>(a, 5, gshift, bx, 0, sides.pair_cols, sides.limit);
+                return;
+            }
+        }
+    }
+#endif
     if constexpr (Dec::kWideBytes == 4) {
         stream_body<Dec, Act, T, Epi, R, CB, false>(a, lpc_log2, gshift, bx, by, sides.pair_cols, sides.limit);
     } else {
