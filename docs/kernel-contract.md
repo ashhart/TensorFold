@@ -1666,3 +1666,8 @@ control that reads the next row's picks, red. For several streams, `tf_tfq6_moe_
 planned windows of 1 to 100 rows and 8 to 512 slots against the one-row launches, with a control that reads the next
 row's picks and a refusal past 512 slots. `tfq6_moe_rows_records.zig` holds nvcc 13.0's usage on all five SMs; nvcc
 13.3 compiles the same registers and shared bytes.
+
+Inkling 2 Mini's Metal DFlash 2 selector adds `tf_ink2_df2_walk_sample` (`zig/kernels/metal/inkling2/dflash2_sample.metal`,
+registered in `inkling2_dflash2_metal_records.zig` with 256 threads and 528 bytes of threadgroup memory, tested by
+`metal_inkling2_dflash2*.zig`) for keyed-Gumbel coupled sampled walks matching `lanes.gpu_full`'s SplitMix64 uniform,
+with planted controls for dropping Gumbel noise (`walk_sample`) and unguarded invalid predecessors (`walk_sample_nonfinite`).
