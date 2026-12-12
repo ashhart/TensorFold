@@ -146,3 +146,38 @@ test "Qwen4 graph: malformed state is refused before operations and queued failu
     try std.testing.expectError(error.Poisoned, graph.forward(&o, g, &state, &.{3}));
     try std.testing.expectEqual(n, o.count);
 }
+
+test "Qwen4 graph: verifier plan rebinds on move and reuses only immutable geometry" {
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, @embedFile("fixtures/tiny-dense.json"), &p);
+    defer c.deinit();
+    var plan: @import("verifier_plan.zig").Plan = .{};
+    const first = try plan.geometry(&c);
+    var storage: [cfg.max_layers]graph.Layer = undefined;
+    try std.testing.expectEqualDeep(try graph.geometry(&c, try graph.layers(&c, &storage)), first);
+    try std.testing.expect((try plan.geometry(&c)).layers.ptr == first.layers.ptr);
+    var moved = plan;
+    const rebound = try moved.geometry(&c);
+    try std.testing.expect(rebound.layers.ptr != first.layers.ptr);
+    try std.testing.expectEqualDeep(first, rebound);
+    var next = c;
+    next.experts = 4;
+    try std.testing.expectEqual(.routed, (try moved.geometry(&next)).layers[0].feed_forward);
+}
+
+test "Qwen4 graph: token staging is allocation free at verifier widths and clears rejected suffixes" {
+    const Segment = struct { tokens: []const u32 };
+    var plan: @import("verifier_plan.zig").Plan = .{};
+    const small = std.testing.failing_allocator;
+    const batch = [_]Segment{ .{ .tokens = &.{ 2, 3 } }, .{ .tokens = &.{ 4, 5 } } };
+    const tokens = try plan.gather(small, &batch, 4);
+    try std.testing.expectEqualSlices(u32, &.{ 2, 3, 4, 5 }, tokens);
+    plan.release(small, tokens);
+    try std.testing.expectEqualSlices(u32, &.{ 0, 0, 0, 0 }, plan.ids[0..4]);
+    try std.testing.expectError(error.WrongTokenCount, plan.gather(small, &batch, 3));
+    try std.testing.expectError(error.WrongTokenCount, plan.gather(a, &batch, 129));
+    const long: [129]u32 = @splat(9);
+    const prefill = try plan.gather(a, &[_]Segment{.{ .tokens = &long }}, long.len);
+    defer plan.release(a, prefill);
+    try std.testing.expectEqualSlices(u32, &long, prefill);
+}
