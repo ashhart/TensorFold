@@ -47,10 +47,10 @@ fn selectHoldRowsBlock(d: *draft.Draft, ctx: *draft.Ctx, it: dr.Hold, row_count:
         // the whole budget whenever drafts are asked: the block's forward costs the same at any depth
         const n = if (it.depth == 0) 0 else limit;
         const capture: ?*draft.tree.GrowTrace = if (d.trace == null or d.trace.?.captures.len == 0) null else &d.trace.?.captures[ctx.trace_base / (d.c.block - 1)];
-        ctx.grown = draft.tree.growTraced(d.candidates(row_count), it.pending, row_count, n, &ctx.held, &ctx.parents, &ctx.own, capture);
+        ctx.grown = try draft.tree.growTraced(d.candidates(row_count), it.pending, row_count, n, &ctx.held, &ctx.parents, &ctx.own, capture);
         ctx.held_n = ctx.grown;
     } else {
-        d.select(ctx, it.pending, row_count);
+        try d.select(ctx, it.pending, row_count);
         ctx.held_n = @min(it.depth, row_count);
     }
 }

@@ -402,10 +402,10 @@ pub const Draft = struct {
             };
             if (d.tree_nodes > 0) {
                 const limit = if (it.depth == 0) 0 else d.tree_nodes;
-                ctx.grown = if (limit > 0) select.grow(context.most_held + 1, cand, it.pending, per, limit, &ctx.held, &ctx.parents, &ctx.own) else 0;
+                ctx.grown = if (limit > 0) try select.grow(context.most_held + 1, cand, it.pending, per, limit, &ctx.held, &ctx.parents, &ctx.own) else 0;
                 ctx.held_n = ctx.grown;
             } else {
-                select.chain(cand, it.pending, ctx.held[0..per]);
+                try select.chain(cand, it.pending, ctx.held[0..per]);
                 ctx.held_n = @min(it.depth, per);
             }
         }
