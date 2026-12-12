@@ -298,11 +298,17 @@ pub const Cache = struct {
         c.pending_has_tree = false;
     }
 
-    pub fn commitPath(c: *Cache, queue: mtl.Queue, path: []const u32, ops: *const tree.Pipelines) !void {
+    pub const CommitPlan = struct {
+        is_prefix: bool,
+        full_prefix: bool,
+        needs_rollback: bool,
+    };
+
+    pub fn planCommitPath(c: *const Cache, path: []const u32) !CommitPlan {
         const rows = c.pending orelse return error.Inkling2NoTransaction;
         if (!c.conv_backed_up) {
             if (path.len != 0) return error.Inkling2CacheTransaction;
-            return c.rollback(queue);
+            return .{ .is_prefix = true, .full_prefix = true, .needs_rollback = true };
         }
         try validateKeepPath(rows, if (c.pending_has_tree) c.pending_parents[0..rows] else null, path);
         var is_prefix = true;
@@ -310,37 +316,30 @@ pub const Cache = struct {
             is_prefix = false;
             break;
         };
-        const full_prefix = is_prefix and path.len == rows;
-        if (!full_prefix) {
-            const pool = mtl.objc.Pool.push();
-            defer pool.pop();
-            const cb = queue.commandBuffer();
-            const e = cb.compute(.serial);
-            if (!is_prefix) {
-                var kv_args: tree.plan.KeepKvArgs = .{
-                    .key_at = undefined,
-                    .value_at = undefined,
-                    .rings = c.rings,
-                    .start = @intCast(c.len),
-                    .path_len = @intCast(path.len),
-                    .path = @splat(0),
-                };
-                for (0..visit_slots) |slot| {
-                    kv_args.key_at[slot] = @intCast(c.key_at[slot]);
-                    kv_args.value_at[slot] = @intCast(c.value_at[slot]);
-                }
-                @memcpy(kv_args.path[0..path.len], path);
-                tree.keepKv(ops, e, .{ .buf = c.kv }, kv_args);
+        return .{ .is_prefix = is_prefix, .full_prefix = is_prefix and path.len == rows, .needs_rollback = false };
+    }
+
+    pub fn encodeCommitPath(c: *const Cache, e: mtl.ComputeEncoder, path: []const u32, is_prefix: bool, ops: *const tree.Pipelines) void {
+        if (!is_prefix) {
+            var kv_args: tree.plan.KeepKvArgs = .{
+                .key_at = undefined,
+                .value_at = undefined,
+                .rings = c.rings,
+                .start = @intCast(c.len),
+                .path_len = @intCast(path.len),
+                .path = @splat(0),
+            };
+            for (0..visit_slots) |slot| {
+                kv_args.key_at[slot] = @intCast(c.key_at[slot]);
+                kv_args.value_at[slot] = @intCast(c.value_at[slot]);
             }
-            tree.keepConv(ops, e, .{ .buf = c.taps }, .{ .buf = c.conv }, .{ .src = convHistorySrc(path), .tap_rows = stage_rows });
-            e.end();
-            cb.commit();
-            cb.wait();
-            if (cb.failure()) |msg| {
-                std.log.err("inkling2_loop cache commitPath: {s}", .{msg});
-                return error.GpuFailed;
-            }
+            @memcpy(kv_args.path[0..path.len], path);
+            tree.keepKv(ops, e, .{ .buf = c.kv }, kv_args);
         }
+        tree.keepConv(ops, e, .{ .buf = c.taps }, .{ .buf = c.conv }, .{ .src = convHistorySrc(path), .tap_rows = stage_rows });
+    }
+
+    pub fn finishCommitPath(c: *Cache, path: []const u32) void {
         const start = c.len;
         c.len += path.len;
         if (c.tap.buf != null and c.tap.start == start) {
@@ -349,6 +348,26 @@ pub const Cache = struct {
         c.pending = null;
         c.conv_backed_up = false;
         c.pending_has_tree = false;
+    }
+
+    pub fn commitPath(c: *Cache, queue: mtl.Queue, path: []const u32, ops: *const tree.Pipelines) !void {
+        const plan_ = try c.planCommitPath(path);
+        if (plan_.needs_rollback) return c.rollback(queue);
+        if (!plan_.full_prefix) {
+            const pool = mtl.objc.Pool.push();
+            defer pool.pop();
+            const cb = queue.commandBuffer();
+            const e = cb.compute(.serial);
+            c.encodeCommitPath(e, path, plan_.is_prefix, ops);
+            e.end();
+            cb.commit();
+            cb.wait();
+            if (cb.failure()) |msg| {
+                std.log.err("inkling2_loop cache commitPath: {s}", .{msg});
+                return error.GpuFailed;
+            }
+        }
+        c.finishCommitPath(path);
     }
 
     /// An unsubmitted window never wrote a convolution history or its backup.
