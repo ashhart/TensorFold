@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add opt-in TF_INKLING2_PROMPT_ROWS prefill pass-row cap for CUDA Inkling-2-Mini (#7707). Thanks to @lotar.
+
 - metal: refresh host check registry and import expectations (#7755).
 
 hip: enable CDNA3 (`gfx942`) BF16 activation storage with ordered FP32 pair helpers and target tuning table
