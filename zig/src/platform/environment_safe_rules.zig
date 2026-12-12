@@ -6,7 +6,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_GEMMA4_GRAMMAR_HISTORY", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (propose a stream's prior output inside shared Gemma grammar windows, default 0)" },
     .{ .name = "TF_GEMMA4_SHARED_GRAMMAR", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (use spare shared verification rows for Gemma Metal grammar drafts, default 0)" },
     .{ .name = "TF_QWEN35_FORK_PREFILL", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (retain a raw Qwen 3.5 prompt's last chunk start on Metal, default 0)" },
-    .{ .name = "TENSORFOLD_GEMMA_CACHE_POOL", .scope = .metal, .kind = .path, .forms = "absolute directory of a shared Gemma conversation cache budget (unset or empty disables)" },
+    .{ .name = "TENSORFOLD_GEMMA_CACHE_POOL", .scope = .metal, .kind = .path, .trim = " \t\r\n", .forms = "absolute directory of a shared Gemma conversation cache budget (unset or empty disables)" },
     .{ .name = "TF_LOAD_PREFETCH", .scope = .common, .kind = .size, .max = 16, .blank_default = false, .forms = "a whole reader-thread count from 0 to 16 (unset: the caller's default)" },
     .{ .name = "TENSORFOLD_PREFILL_SHARE", .scope = .common, .kind = .positive_real, .max = 1, .forms = "a finite share from 0.01 to 1 (unset or exactly empty uses the caller default; startup enforces the lower bound)" },
     .{ .name = "TENSORFOLD_PREFILL_BUDGET", .scope = .common, .kind = .u32, .trim = " \t", .first_digit = true, .forms = "a whole row budget from 0 to 4294967295 (0 disables the budget)" },
