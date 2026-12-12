@@ -45,17 +45,17 @@ __device__ __forceinline__ uint32_t pack_4xf32_to_e4m3(float2 a, float2 b) {
     return static_cast<uint32_t>(lo) | (static_cast<uint32_t>(hi) << 16);
 }
 
-constexpr int BM = 128;
-constexpr int BN = 128;
-constexpr int BK = 64;
-constexpr int WM = 2;
-constexpr int WN = 4;
-constexpr int THREADS = WM * WN * 32;  // 256
-constexpr int MT = BM / WM / 16;       // 4
-constexpr int NT = BN / WN / 8;        // 4
-constexpr int CHUNKS = BK / 16;        // 4 (16-byte chunks per X row)
-constexpr int X_STAGE_BYTES = BM * BK; // 8192
-constexpr int W_STAGE_BYTES = BN * BK; // 8192
+constexpr int TILE_M = 128;
+constexpr int TILE_N = 128;
+constexpr int TILE_K = 64;
+constexpr int WARPS_M = 2;
+constexpr int WARPS_N = 4;
+constexpr int THREADS = WARPS_M * WARPS_N * 32;  // 256
+constexpr int MT = TILE_M / WARPS_M / 16;        // 4
+constexpr int NT = TILE_N / WARPS_N / 8;         // 4
+constexpr int CHUNKS = TILE_K / 16;              // 4 (16-byte chunks per X row)
+constexpr int X_STAGE_BYTES = TILE_M * TILE_K;   // 8192
+constexpr int W_STAGE_BYTES = TILE_N * TILE_K;   // 8192
 
 // MXFP8: 3 stages of (X[8192] + W[8192]) = 49152 bytes (48 KiB exact -> 2 CTAs/SM on sm_120).
 constexpr int MX_STAGES = 3;
@@ -79,11 +79,11 @@ __device__ __forceinline__ void store_epilogue(const float (&acc)[MT][NT][4], fl
     for (int i = 0; i < MT; ++i) {
 #pragma unroll
         for (int j = 0; j < NT; ++j) {
-            const int col = n0 + wn * (BN / WN) + j * 8 + t * 2;
+            const int col = n0 + wn * (TILE_N / WARPS_N) + j * 8 + t * 2;
             if (col >= N) continue;
 #pragma unroll
             for (int h = 0; h < 2; ++h) {
-                const int row = m0 + wm * (BM / WM) + i * 16 + g + h * 8;
+                const int row = m0 + wm * (TILE_M / WARPS_M) + i * 16 + g + h * 8;
                 if (row >= M) continue;
                 const float v0 = acc[i][j][2 * h] * scale;
                 const float v1 = acc[i][j][2 * h + 1] * scale;
@@ -118,15 +118,15 @@ __device__ __forceinline__ void prompt_fp8_mxfp8_body(const uint8_t* __restrict_
     const int tid = threadIdx.x;
     const int lane = tid & 31;
     const int warp = tid >> 5;
-    const int wm = warp / WN;
-    const int wn = warp % WN;
+    const int wm = warp / WARPS_N;
+    const int wn = warp % WARPS_N;
     const int g = lane >> 2;
     const int t = lane & 3;
 
-    const int2 at = tile_of(blockIdx.x, M, N, BM, BN, band);
+    const int2 at = tile_of(blockIdx.x, M, N, TILE_M, TILE_N, band);
     const int m0 = at.x;
     const int n0 = at.y;
-    const int KG = K / BK;
+    const int KG = K / TILE_K;
     const int K32 = K >> 5;
     const int t0 = n0 / 64;
     const bool has_t1 = (n0 + 64) < npad;
@@ -144,8 +144,8 @@ __device__ __forceinline__ void prompt_fp8_mxfp8_body(const uint8_t* __restrict_
             const int r = c / CHUNKS;
             const int ch = c % CHUNKS;
             const int row = min(m0 + r, M - 1);
-            cp16z(px + r * BK + mma4::chunk<mma4::A8>(r, ch) * 16,
-                  x_fp8 + static_cast<size_t>(row) * K + gk * BK + ch * 16,
+            cp16z(px + r * TILE_K + mma4::chunk<mma4::A8>(r, ch) * 16,
+                  x_fp8 + static_cast<size_t>(row) * K + gk * TILE_K + ch * 16,
                   (m0 + r) < M);
         }
         // W: two 64x64 tiles = 8192 bytes = 512 16-byte chunks -> 2 iterations for 256 threads.
@@ -184,7 +184,7 @@ __device__ __forceinline__ void prompt_fp8_mxfp8_body(const uint8_t* __restrict_
         uint16_t sa_pair[MT];
 #pragma unroll
         for (int i = 0; i < MT; ++i) {
-            const int r = m0 + wm * (BM / WM) + i * 16 + g + ((t & 1) << 3);
+            const int r = m0 + wm * (TILE_M / WARPS_M) + i * 16 + g + ((t & 1) << 3);
             sa_pair[i] = r < M ? __ldg(reinterpret_cast<const uint16_t*>(x_scales + static_cast<size_t>(r) * K32 + gk * 2))
                                : 0x7F7Fu;
         }
@@ -214,9 +214,9 @@ __device__ __forceinline__ void prompt_fp8_mxfp8_body(const uint8_t* __restrict_
             uint32_t a[MT][4];
 #pragma unroll
             for (int i = 0; i < MT; ++i) {
-                const int r = wm * (BM / WM) + i * 16 + (lane & 15);
+                const int r = wm * (TILE_M / WARPS_M) + i * 16 + (lane & 15);
                 const int ch = h * 2 + (lane >> 4);
-                ldmatrix4(a[i], px + r * BK + mma4::chunk<mma4::A8>(r, ch) * 16);
+                ldmatrix4(a[i], px + r * TILE_K + mma4::chunk<mma4::A8>(r, ch) * 16);
             }
 #pragma unroll
             for (int i = 0; i < MT; ++i) {
@@ -255,15 +255,15 @@ __device__ __forceinline__ void prompt_fp8_bf16_body(const uint8_t* __restrict__
     const int tid = threadIdx.x;
     const int lane = tid & 31;
     const int warp = tid >> 5;
-    const int wm = warp / WN;
-    const int wn = warp % WN;
+    const int wm = warp / WARPS_N;
+    const int wn = warp % WARPS_N;
     const int g = lane >> 2;
     const int t = lane & 3;
 
-    const int2 at = tile_of(blockIdx.x, M, N, BM, BN, band);
+    const int2 at = tile_of(blockIdx.x, M, N, TILE_M, TILE_N, band);
     const int m0 = at.x;
     const int n0 = at.y;
-    const int KG = K / BK;
+    const int KG = K / TILE_K;
     const int K32 = K >> 5;
     const int t0 = n0 / 64;
     const bool has_t1 = (n0 + 64) < npad;
@@ -282,8 +282,8 @@ __device__ __forceinline__ void prompt_fp8_bf16_body(const uint8_t* __restrict__
             const int r = c / CHUNKS;
             const int ch = c % CHUNKS;
             const int row = min(m0 + r, M - 1);
-            cp16z(px + r * BK + mma4::chunk<mma4::A8>(r, ch) * 16,
-                  x_fp8 + static_cast<size_t>(row) * K + gk * BK + ch * 16,
+            cp16z(px + r * TILE_K + mma4::chunk<mma4::A8>(r, ch) * 16,
+                  x_fp8 + static_cast<size_t>(row) * K + gk * TILE_K + ch * 16,
                   (m0 + r) < M);
         }
         cp_commit();
@@ -368,7 +368,7 @@ __device__ __forceinline__ void prompt_fp8_bf16_body(const uint8_t* __restrict__
         uint16_t sa_pair[MT];
 #pragma unroll
         for (int i = 0; i < MT; ++i) {
-            const int r = m0 + wm * (BM / WM) + i * 16 + g + ((t & 1) << 3);
+            const int r = m0 + wm * (TILE_M / WARPS_M) + i * 16 + g + ((t & 1) << 3);
             sa_pair[i] = r < M ? __ldg(reinterpret_cast<const uint16_t*>(x_scales + static_cast<size_t>(r) * K32 + gk * 2))
                                : 0x7F7Fu;
         }
@@ -386,9 +386,9 @@ __device__ __forceinline__ void prompt_fp8_bf16_body(const uint8_t* __restrict__
             uint32_t a[MT][4];
 #pragma unroll
             for (int i = 0; i < MT; ++i) {
-                const int r = wm * (BM / WM) + i * 16 + (lane & 15);
+                const int r = wm * (TILE_M / WARPS_M) + i * 16 + (lane & 15);
                 const int ch = h * 2 + (lane >> 4);
-                ldmatrix4(a[i], px + r * BK + mma4::chunk<mma4::A8>(r, ch) * 16);
+                ldmatrix4(a[i], px + r * TILE_K + mma4::chunk<mma4::A8>(r, ch) * 16);
             }
 #pragma unroll
             for (int i = 0; i < MT; ++i) {
