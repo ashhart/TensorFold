@@ -159,6 +159,9 @@ test "Flash Next PDL: shared router stays plain by default, guarded logits shape
         .mod = undefined,
         .logits_fn = f,
         .few_fn = f,
+        .w1_fn = f,
+        .eb2_k256_fn = f,
+        .eb4_k128_fn = f,
         .wide_fn = f,
         .mid32_fn = f,
         .mid64_fn = f,
@@ -168,6 +171,8 @@ test "Flash Next PDL: shared router stays plain by default, guarded logits shape
         .topk_fn = f,
         .topk_warp_fn = f,
         .topk_warp_ep_fn = f,
+        .topk_plan_r8_fn = f,
+        .logits_topk_bm128_fn = f,
     };
     try t.expect(!router.pdl);
     Mock.sizes = &.{ 8, 4, 8, 8, 4, 4, 4 };
