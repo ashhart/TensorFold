@@ -4,6 +4,7 @@ const fill = @import("lane_host_fill.zig");
 const LaneHost = host.LaneHost;
 
 pub const Controller = struct {
+    window: @import("lane_host_continuity.zig").Window = .{},
     round_ns: u64 = 0,
     row_ns: u64 = 0,
 
@@ -48,6 +49,7 @@ pub fn visit(h: *LaneHost, at: usize) void {
 }
 
 pub fn exercise(comptime fixture: anytype, comptime Calls: type) !void {
+    try @import("lane_host_continuity.zig").exercise(fixture, Calls);
     const t = std.testing;
     var c: Controller = .{};
     c.decoded(128000);
