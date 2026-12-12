@@ -202,8 +202,9 @@ pub fn Dense(comptime R: type) type {
             return x.tap_layers.len * x.m.g.hidden * 2;
         }
 
+        /// A drafted stream's first token goes out before the drafter's first block (no drafter: nothing changes).
         pub fn backend(x: *D) be.Backend {
-            return .{ .ptr = x, .vtable = &vtable };
+            return .{ .ptr = x, .vtable = &vtable, .first_before_draft = true };
         }
 
         const vtable: be.Backend.VTable = .{ .prefill = prefill, .prefill_step = prefillStep, .prefill_features = prefillFeatures, .cancel_prefill = cancelPrefill, .prepare_features = prepareFeatures, .features = featuresFn, .first = first, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .release = release, .reports_fill = true };

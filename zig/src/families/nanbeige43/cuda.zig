@@ -19,7 +19,8 @@ pub const native = struct {
     pub const window_rows = N.window_rows;
     pub const explains_open = N.explains_open;
     pub const takes_drafter = N.takes_drafter;
-    pub const drafter_refusal = N.drafter_refusal;
+    pub const OpenedDrafter = N.OpenedDrafter;
+    pub const openDrafter = N.openDrafter;
     pub const loops_refusal = "--loops: Nanbeige4.3-3B runs its published two passes only; serve it without --loops";
     pub const reasoning = N.reasoning;
     pub const reasoning_optional = R.reasoning_optional;
@@ -52,6 +53,8 @@ pub const reasoning = true;
 /// The template opens `<think>` in the prompt, so a reply is reasoning until `</think>`.
 pub const reasoning_optional = false;
 pub const Weights = weights.Weights;
+/// --drafter: the publisher's DFlash2 over taps 1, 10, 22, 32 and 40 of the 44 logical steps (dense.dflash2).
+pub const Drafter = dense.dflash2.Drafter(R);
 pub const load = weights.load;
 pub const weightBytes = weights.weightBytes;
 
@@ -115,12 +118,15 @@ pub fn layer(p: P, slot: usize) !void {
     const x = p.m.s;
     const visit = order.at(slot);
     const w = p.w.layers[visit.layer];
+    // step slot - 1's post-block residual is h once a norm has added its r: tapped before the pass norm replaces it
     if (visit.repeat_start) {
         try p.norm(x.r, p.w.norm);
+        try p.tapLayer(slot - 1, x.h);
         try p.tap("pass0.final_norm", x.x, c.hidden);
         try p.carryNormalized();
     }
     try p.norm(if (visit.layer == 0) null else x.r, w.ln1);
+    if (visit.layer != 0) try p.tapLayer(slot - 1, x.h);
     try tapLayer(p, "input_norm", slot, x.x, c.hidden);
     try p.projectF32(w.qkv, x.x, x.acc);
     try p.own.rotate(p);
@@ -149,6 +155,7 @@ fn tapLayer(p: P, stage: []const u8, slot: usize, ptr: u64, width: usize) !void 
 
 pub fn final(p: P) !void {
     try p.norm(p.m.s.r, p.w.norm);
+    try p.tapLayer(order.len - 1, p.m.s.h);
     try p.tap("pass1.final_norm", p.m.s.x, c.hidden);
 }
 

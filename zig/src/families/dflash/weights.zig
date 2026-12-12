@@ -99,9 +99,16 @@ fn target(p: ck.Linear, c: Config) !void {
     }
 }
 pub fn load(gpa: std.mem.Allocator, source: Inventory, c: Config, embed: ck.Linear) !Graph {
+    try target(embed, c);
+    return build(gpa, source, c, embed);
+}
+/// The draft's own tensors for an engine whose ops embed and head through the target itself (no host embedding).
+pub fn loadOwn(gpa: std.mem.Allocator, source: Inventory, c: Config) !Graph {
+    return build(gpa, source, c, .{ .dense = absent });
+}
+fn build(gpa: std.mem.Allocator, source: Inventory, c: Config, embed: ck.Linear) !Graph {
     try c.check();
     try inventory(gpa, source.names, c);
-    try target(embed, c);
     const src = source.source;
     const layers = try gpa.alloc(Layer, c.layers);
     errdefer gpa.free(layers);

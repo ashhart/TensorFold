@@ -76,7 +76,8 @@ pub fn flashnextModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize
 pub fn engines(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module, nemotron: *std.Build.Module, heat: *std.Build.Module, qwen35: *std.Build.Module, qwen_vision: *std.Build.Module) struct { api: *std.Build.Module, engines: *std.Build.Module, canon: *std.Build.Module, verbs: *std.Build.Module, fabric: *std.Build.Module } {
     const api = qwen35.import_table.get("engine_api").?; // family()'s, so the server and qwen3_5 share one
     const canon = canonModule(b, target, optimize);
-    const dense = @import("cuda_dense.zig").module(b, target, optimize, cuda, core, lanes);
+    const qwen4 = @import("qwen4.zig").module(b, target, optimize, core);
+    const dense = @import("cuda_dense.zig").module(b, target, optimize, cuda, core, lanes, qwen4.import_table.get("qwen27_dflash").?);
     const verbs = @import("tp.zig").verbsModule(b, target, optimize);
     const glm = glmCudaShared(b, target, optimize, cuda, core, lanes, heat, api, canon, verbs);
     // the hand-off's producer (#1594 step 2b) and the cluster commands share this one module (one file, one module)
@@ -119,7 +120,7 @@ pub fn engines(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
             .{ .name = "uocr_cuda", .module = uocrCuda(b, target, optimize, cuda, core, lanes) },
         },
     });
-    mod.addImport("qwen4", @import("qwen4.zig").module(b, target, optimize, core));
+    mod.addImport("qwen4", qwen4);
     // MOSS-Image's picture host: the family module (denoiser, encoder, decoder, noise, schedule, PNG) and tokenizer
     mod.addImport("moss_image", b.createModule(.{ .root_source_file = b.path("zig/src/families/moss_image/cuda.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core } } }));
     mod.addImport("tokenizer", core.import_table.get("tokenizer").?);

@@ -9,6 +9,10 @@ pub const flint_tap_ids = [max_taps]u32{ 5, 15, 26, 36, 46, 0, 0, 0 };
 pub const ornith_tap_ids = [max_taps]u32{ 1, 7, 14, 20, 26, 32, 39, 45 };
 /// incoai/Qwen3.8-Flash-Next-DFlash2: five layers over Flash Next's 48, averaged over four streams.
 pub const flashnext_tap_ids = [max_taps]u32{ 5, 15, 25, 35, 45, 0, 0, 0 };
+/// Nanbeige/Nanbeige4.3-3B-Dflash2: five full-attention layers over 44 logical steps (22 layers, two passes).
+pub const nanbeige_tap_ids = [max_taps]u32{ 1, 10, 22, 32, 40, 0, 0, 0 };
+/// Its config.json as published at revision 0cf2149218bd.
+pub const nanbeige_fixture = @embedFile("nanbeige_fixture.json");
 /// DFlash2 (conv kernels and a candidate selector) or z-lab's DFlash v1 (a plain qwen3 body, taps fused by fc).
 pub const Variant = enum { dflash2, v1 };
 pub const Config = struct {
@@ -39,7 +43,11 @@ pub const Config = struct {
     history: u32 = 0,
     /// Positions kept: the ring's rows and the full layers' context; sliding layers see the last `window` - 1.
     pub fn span(c: Config) u32 {
-        return if (c.variant == .v1 and c.history > c.window) c.history else c.window;
+        return if ((c.variant == .v1 or c.allFull()) and c.history > c.window) c.history else c.window;
+    }
+    /// A DFlash2 draft whose every layer is full attention: its span is the served context (`history`), set at open.
+    pub fn allFull(c: Config) bool {
+        return c.variant == .dflash2 and c.layers > 0 and c.layers <= c.full.len and std.mem.allEqual(bool, c.full[0..c.layers], true);
     }
     /// Rows layer `i` attends behind its block: its own window, or the whole span for a full layer.
     pub fn layerWindow(c: Config, i: usize) u32 {
@@ -115,7 +123,7 @@ pub const Config = struct {
         _ = try std.math.mul(u32, c.hidden, c.tap_count);
         if (q % 64 != 0) return error.BadDraftConfig;
     }
-    /// Published Qwen, Ornith and Flint shapes admitted by the shared Metal draft runtime.
+    /// Published Qwen, Ornith, Flint and Nanbeige shapes the draft runtimes admit (each binds its own target after).
     pub fn requireStock(c: Config) !void {
         try c.check();
         if (c.causal) return error.NotStockDFlash2;
@@ -123,7 +131,13 @@ pub const Config = struct {
         const ornith = c.hidden == 3072 and c.intermediate == 9216 and c.layers == 6 and c.heads == 32 and c.kv_heads == 8 and c.target_layers == 48 and c.mask == 248077 and c.block == 16 and c.tap_count == 8 and std.mem.eql(u32, c.tapIds(), ornith_tap_ids[0..8]);
         const flint = c.hidden == 2048 and c.intermediate == 6144 and c.layers == 5 and c.heads == 32 and c.kv_heads == 8 and c.target_layers == 49 and c.vocab == 150144 and c.mask == 150019 and c.block == 8 and c.tap_count == 5 and c.theta == 10000 and std.mem.eql(u32, c.tapIds(), flint_tap_ids[0..5]);
         if (flint and c.head_dim == 128 and c.window == 2048 and c.group == 16 and c.conv == 2 and c.rank == 256 and c.topk == 16 and c.eps == 1e-6) return;
+        if (c.allFull() or std.mem.indexOfScalar(bool, &c.full, true) != null) return c.requireNanbeige();
         if (c.vocab != 248320 or c.head_dim != 128 or c.window != 2048 or c.group != 16 or c.conv != 2 or c.rank != 256 or c.topk != 16 or c.eps != 1e-6 or c.theta != 10000000 or !(stock or ornith)) return error.NotStockDFlash2;
+    }
+    /// The one published full-attention shape: Nanbeige4.3-3B's draft, every field pinned.
+    fn requireNanbeige(c: Config) !void {
+        const pinned: Config = .{ .hidden = 3072, .intermediate = 10752, .layers = 5, .vocab = 166144, .heads = 48, .kv_heads = 8, .target_layers = 44, .mask = 166143, .window = 8, .eps = 1e-5, .theta = 120000000, .taps = nanbeige_tap_ids, .full = .{ true, true, true, true, true, false, false, false }, .history = c.history };
+        if (!std.meta.eql(c, pinned)) return error.NotStockDFlash2;
     }
 };
 fn object(v: std.json.Value) !std.json.ObjectMap {
@@ -182,6 +196,7 @@ fn parseProfile(gpa: std.mem.Allocator, raw: []const u8, target: ?Target, causal
     const architectures = o.get("architectures") orelse return error.BadDraftConfig;
     if (!causal and architectures == .array and architectures.array.items.len == 1 and architectures.array.items[0] == .string and std.mem.eql(u8, architectures.array.items[0].string, "DFlashDraftModel")) return parseV1(o, d, target);
     if (architectures != .array or architectures.array.items.len != 1 or architectures.array.items[0] != .string or !std.mem.eql(u8, architectures.array.items[0].string, "DFlash2DraftModel")) return error.BadDraftConfig;
+    if (!causal and fullLayers(o)) return parseFull(o, d, target);
     try text(o, "model_type", "qwen3");
     try text(o, "dtype", "bfloat16");
     try text(o, "hidden_act", "silu");
@@ -211,6 +226,48 @@ fn parseProfile(gpa: std.mem.Allocator, raw: []const u8, target: ?Target, causal
     if (types != .array or types.array.items.len != c.layers) return error.BadDraftConfig;
     for (types.array.items) |v| if (v != .string or !std.mem.eql(u8, v.string, "sliding_attention")) return error.BadDraftConfig;
     if (causal) try checkQwen4(c, o, d, rope) else try c.requireStock();
+    return c;
+}
+
+/// Whether every entry of `layer_types` names full attention (a draft with no sliding window).
+fn fullLayers(o: std.json.ObjectMap) bool {
+    const types = o.get("layer_types") orelse return false;
+    if (types != .array or types.array.items.len == 0) return false;
+    for (types.array.items) |v| if (v != .string or !std.mem.eql(u8, v.string, "full_attention")) return false;
+    return true;
+}
+
+/// A full-attention DFlash2 (Nanbeige's): no window and no `is_causal` key; its span is the served context.
+fn parseFull(o: std.json.ObjectMap, d: std.json.ObjectMap, target: ?Target) !Config {
+    try text(o, "model_type", "qwen3");
+    try text(o, "dtype", "bfloat16");
+    try text(o, "hidden_act", "silu");
+    try text(d, "attention_mode", "gqa");
+    for ([_][]const u8{ "attention_bias", "tie_word_embeddings", "use_sliding_window" }) |key| {
+        const v = o.get(key) orelse return error.BadDraftConfig;
+        if (v != .bool or v.bool) return error.BadDraftConfig;
+    }
+    // the draft attends to its whole block both ways; a config that says otherwise is not this reading
+    if (o.get("is_causal")) |v| if (v != .bool or v.bool) return error.BadDraftConfig;
+    if ((o.get("sliding_window") orelse return error.BadDraftConfig) != .null) return error.BadDraftConfig;
+    if (try number(o, "attention_dropout") != 0) return error.BadDraftConfig;
+    const rope = try object(o.get("rope_parameters") orelse return error.BadDraftConfig);
+    try text(rope, "rope_type", "default");
+    if (o.get("rope_scaling")) |v| if (v != .null) return error.BadDraftConfig;
+    const block = try integer(o, "block_size");
+    if (d.get("block_size") != null and try integer(d, "block_size") != block) return error.BadDraftConfig;
+    var c = Config{ .hidden = try integer(o, "hidden_size"), .intermediate = try integer(o, "intermediate_size"), .layers = try integer(o, "num_hidden_layers"), .vocab = try integer(o, "vocab_size"), .heads = try integer(o, "num_attention_heads"), .kv_heads = try integer(o, "num_key_value_heads"), .head_dim = try integer(o, "head_dim"), .target_layers = try targetLayers(o, target, false), .block = block, .mask = try integer(d, "mask_token_id"), .window = block, .group = try integer(d, "conv_group_size"), .conv = try integer(d, "conv_kernel_size"), .rank = try integer(d, "selector_rank"), .topk = try integer(d, "selector_top_k"), .eps = @floatCast(try number(o, "rms_norm_eps")), .theta = try number(rope, "rope_theta"), .taps = @splat(0) };
+    if (try integer(o, "draft_vocab_size") != c.vocab or c.layers == 0 or c.layers > c.full.len) return error.BadDraftConfig;
+    if (o.get("layer_types").?.array.items.len != c.layers) return error.DraftLayerTypes; // one type a declared layer
+    const taps = d.get("target_layer_ids") orelse return error.BadDraftConfig;
+    if (taps != .array or taps.array.items.len == 0 or taps.array.items.len > max_taps) return error.BadDraftConfig;
+    c.tap_count = @intCast(taps.array.items.len);
+    for (taps.array.items, 0..) |v, i| {
+        if (v != .integer or v.integer < 0 or v.integer > std.math.maxInt(u32)) return error.BadDraftConfig;
+        c.taps[i] = @intCast(v.integer);
+    }
+    for (c.full[0..c.layers]) |*f| f.* = true;
+    try c.requireStock();
     return c;
 }
 
