@@ -8,6 +8,7 @@ const layout = @import("gemma4_disk_layout.zig");
 const Allocator = std.mem.Allocator;
 const identity = @import("disk_identity.zig");
 const file_id = @import("sys").file_identity;
+const owner = @import("gemma4_disk_owner.zig");
 
 pub const image: rows.Image = .{ .parts = parts, .gather = gather, .blank = blank, .scatter = scatter };
 
@@ -118,7 +119,7 @@ pub fn attach(h: *Host, o: api.Open, a: Allocator, problem: *[]const u8) !void {
         return error.Refused;
     }
     const gib = @import("metal_shared.zig").gibBytes;
-    const disk = try rows.attach(h.gpa, store, .{
+    const disk = try owner.attach(rows, h, store, .{
         .root = o.learn.?,
         .identity = try key(h, o, a),
         .cap = gib(o.learn_gib),
@@ -136,8 +137,6 @@ pub fn attach(h: *Host, o: api.Open, a: Allocator, problem: *[]const u8) !void {
     std.log.info("gemma4: conversation cache reopened with {d} states, {d} MiB", .{ disk.states.items.len, disk.held() >> 20 });
 }
 
-pub fn close(store: *api.prompt_cache.Store) void {
-    const disk = store.disk;
-    store.deinit();
-    if (disk) |r| r.deinit();
+pub fn close(h: *Host, store: *api.prompt_cache.Store) void {
+    owner.close(h, store);
 }
