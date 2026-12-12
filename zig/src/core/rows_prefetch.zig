@@ -6,6 +6,7 @@ const modes = @import("cache_modes.zig");
 const image = @import("rows_image.zig");
 const chain = @import("rows_chain.zig");
 const file = @import("rows_file.zig");
+const rowdir = @import("rows_dir.zig");
 const rows_store = @import("rows_store.zig");
 const write = @import("rows_write.zig");
 const select = @import("rows_select.zig");
@@ -89,17 +90,15 @@ pub const Read = struct {
 };
 
 pub const Counts = struct { made: u64 = 0, freed: u64 = 0, used: u64 = 0, failed: u64 = 0, cancelled: u64 = 0, timeouts: u64 = 0 };
-
 /// Called by the I/O thread, holding no lock of its own, when a read has finished or failed.
 pub const Notify = struct { ctx: *anyopaque, call: *const fn (ctx: *anyopaque) void };
-
 /// A store's reads ahead and the one I/O thread that runs them, oldest first; everything here under `mutex`.
 pub const Prefetch = struct {
     gpa: Allocator,
     io: std.Io,
     owned_io: std.Io.Threaded = .init_single_threaded,
     limits: Limits,
-    dir: [:0]u8,
+    dir_fd: c_int,
     block: u32,
     header: ?rows_store.Image.Header = null,
     mutex: std.Io.Mutex = .init,
@@ -364,7 +363,7 @@ pub const Prefetch = struct {
         if (f.refs.fetchSub(1, .acq_rel) != 1) return;
         f.reads.deinit(f.gpa);
         f.owned_io.deinit();
-        f.gpa.free(f.dir);
+        rowdir.close(f.dir_fd);
         f.gpa.destroy(f);
     }
 
@@ -503,7 +502,6 @@ pub const Prefetch = struct {
         if (rd.cancel.load(.acquire) and !rd.detached) f.release(rd);
     }
 };
-
 /// A store's prefetcher, made at first use with the environment's limits; `notify` is set if none is.
 pub fn ensure(r: *Rows, io: std.Io, notify: Notify) ?*Prefetch {
     if (r.fetch == null) r.fetch = make(r, io, .fromEnv()) catch return null;
@@ -518,7 +516,9 @@ pub fn make(r: *Rows, _: std.Io, limits: Limits) !*Prefetch {
     const a = write.io.allocator;
     const f = try a.create(Prefetch);
     errdefer a.destroy(f);
-    f.* = .{ .gpa = a, .io = undefined, .limits = limits, .dir = try a.dupeSentinel(u8, r.dir, 0), .block = r.keying.block, .header = r.img.header };
+    const owned = try rowdir.clone(r.dir_fd);
+    errdefer rowdir.close(owned);
+    f.* = .{ .gpa = a, .io = undefined, .limits = limits, .dir_fd = owned, .block = r.keying.block, .header = r.img.header };
     f.io = f.owned_io.io();
     r.fetch = f;
     return f;
@@ -555,7 +555,7 @@ pub fn readFiles(f: *Prefetch, rd: *Read) anyerror!void {
         const own = for (rd.plan.pieces) |p| {
             if (p.kind == .state) break p;
         } else return error.RowsRead;
-        try @import("rows_header.zig").check(f.dir, own.name, own.at, h);
+        try @import("rows_header.zig").check(f.dir_fd, own.name, own.at, h);
     }
     for (rd.plan.pieces, 0..) |p, piece| {
         if (rd.cancel.load(.acquire)) return error.Cancelled;
@@ -568,9 +568,9 @@ pub fn readFiles(f: *Prefetch, rd: *Read) anyerror!void {
             f.announce(rd);
             continue;
         }
-        var buf: [1200]u8 = undefined;
-        const path = try file.path(&buf, f.dir, &chain.hex(p.name), ext(p.kind), false);
-        var o = try file.open(path, p.kind, p.name);
+        var buf: [64]u8 = undefined;
+        const path = try std.fmt.bufPrintSentinel(&buf, "{s}{s}", .{ chain.hex(p.name), ext(p.kind) }, 0);
+        var o = try file.openAt(f.dir_fd, path.ptr, p.kind, p.name);
         defer o.close();
         if (o.trailer.payload != p.len or o.trailer.block != f.block or o.trailer.at != p.at) return error.RowsRead;
         var hash: std.hash.Wyhash = .init(0);

@@ -104,6 +104,7 @@ pub const Slots = struct {
     }
 
     pub fn deinit(sl: *Slots, gpa: std.mem.Allocator) void {
+        sl.disk.release();
         sl.land() catch {};
         sl.e.sync() catch {}; // logged; the slots' memory goes either way at close
         rp.report(sl.prof);
@@ -582,7 +583,6 @@ pub const Slots = struct {
     }
     pub const warmServedMtp = warmup.warmServedMtp;
 };
-
 /// `n` u32 words from `src` to `dst` on the GPU.
 fn copyWords(x: *const fwd.Ctx, enc: mtl.ComputeEncoder, src: Ref, dst: Ref, n: u32) void {
     enc.setPipeline(x.k.copy_u32);

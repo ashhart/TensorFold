@@ -100,7 +100,9 @@ test "page disk: another startup cannot unlink an active writer temporary while 
     const lock = try fs.rootLock(rz);
     var held = true;
     defer if (held) fs.unlock(lock);
-    var writer = try file.Writer.openUnique(dir, stem, ".pblk", 1);
+    const dir_fd = try @import("rows_dir.zig").openPath(dir);
+    defer @import("rows_dir.zig").close(dir_fd);
+    var writer = try file.Writer.openUnique(dir_fd, stem, ".pblk", 1);
     defer writer.abort();
     try writer.append("active");
     var start: Start = .{ .root = root, .dir = dir };

@@ -2,6 +2,7 @@
 const std = @import("std");
 const platform = @import("sys");
 const file = @import("rows_file.zig");
+const rowdir = @import("rows_dir.zig");
 const chain = @import("rows_chain.zig");
 const verify = @import("rows_io_verify.zig");
 const image = @import("rows_image.zig");
@@ -112,7 +113,7 @@ pub const Job = struct {
 pub const Promised = std.AutoHashMapUnmanaged(chain.Stem, void);
 
 pub const Worker = struct {
-    dir: [:0]u8,
+    dir_fd: c_int,
     io: file.IO,
     payload_alloc: std.mem.Allocator = allocator,
     limit: u64,
@@ -128,12 +129,12 @@ pub const Worker = struct {
     refs: std.atomic.Value(u32) = .init(2),
     thread: std.Thread,
 
-    pub fn open(dir: []const u8, limit: u64, eviction_allowance: u64, io: file.IO, payload_alloc: std.mem.Allocator) !*Worker {
+    pub fn open(dir_fd: c_int, limit: u64, eviction_allowance: u64, io: file.IO, payload_alloc: std.mem.Allocator) !*Worker {
         const w = try allocator.create(Worker);
         errdefer allocator.destroy(w);
-        const owned = try allocator.dupeSentinel(u8, dir, 0);
-        errdefer allocator.free(owned);
-        w.* = .{ .dir = owned, .io = io, .payload_alloc = payload_alloc, .limit = limit, .eviction_allowance = eviction_allowance, .thread = undefined };
+        const owned = try rowdir.clone(dir_fd);
+        errdefer rowdir.close(owned);
+        w.* = .{ .dir_fd = owned, .io = io, .payload_alloc = payload_alloc, .limit = limit, .eviction_allowance = eviction_allowance, .thread = undefined };
         w.thread = try std.Thread.spawn(.{}, run, .{w});
         return w;
     }
@@ -489,7 +490,7 @@ pub const Worker = struct {
             w.in_io.store(true, .release);
             defer w.in_io.store(false, .release);
             const ext: []const u8 = if (f.trailer.kind == @backingInt(file.Kind.state)) ".st" else ".blk";
-            f.writer = file.Writer.openUnique(w.dir, &chain.hex(f.trailer.name), ext, j.id) catch |err| return ioFailure(j, err);
+            f.writer = file.Writer.openUnique(w.dir_fd, &chain.hex(f.trailer.name), ext, j.id) catch |err| return ioFailure(j, err);
             const out = &f.writer.?;
             out.io = w.io;
             var off: u64 = 0;
@@ -554,7 +555,7 @@ pub const Worker = struct {
 
     fn release(w: *Worker) void {
         if (w.refs.fetchSub(1, .acq_rel) != 1) return;
-        allocator.free(w.dir);
+        rowdir.close(w.dir_fd);
         allocator.destroy(w);
     }
 };

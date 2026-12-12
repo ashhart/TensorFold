@@ -87,13 +87,13 @@ pub fn noteHostPlan(r: *const Rows) void {
 
 pub fn ensureWorker(r: *Rows) !*io.Worker {
     if (r.worker == null) {
-        r.worker = try io.Worker.open(r.dir, r.staging_bytes, r.sliced.eviction_bytes, r.file_io, r.sliced.payload_allocator);
+        r.worker = try io.Worker.open(r.dir_fd, r.staging_bytes, r.sliced.eviction_bytes, r.file_io, r.sliced.payload_allocator);
     }
     return r.worker.?;
 }
 
 fn overCap(r: *const Rows, bytes: u64) u64 {
-    const others = if (r.reclaim_others) dirs.totalOthers(r.root, r.dir) catch return 0 else 0;
+    const others = if (r.reclaim_others) dirs.totalOthersAt(r.root_fd, r.dir) catch return 0 else 0;
     return (others +| r.held() +| bytes) -| r.cap;
 }
 

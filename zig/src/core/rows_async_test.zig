@@ -483,3 +483,7 @@ test "write-behind: a kept remote state never reaches the disk's queue, and the 
     try x.keep(&tokens, 600); // the engine's own copy, which hides the remote one
     try std.testing.expectEqual(@as(usize, 1), x.r.queue.items.len);
 }
+
+test {
+    _ = @import("rows_async_publish_test.zig");
+}
