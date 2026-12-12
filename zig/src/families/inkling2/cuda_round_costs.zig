@@ -67,6 +67,24 @@ pub fn time(m: *engine.Model, k: *const engine.Kernels, s: cuda.Stream, io: std.
     return n;
 }
 
+/// Rows 1 .. block from the totals one slot timed: linear between two, scaled by rows past the widest.
+pub fn chainCosts(timed: []const Cost, block: usize, out: []Cost) usize {
+    if (timed.len == 0) return 0;
+    for (out[0..block], 1..) |*c, rows| {
+        var below = timed[0];
+        var above: ?Cost = null;
+        for (timed) |t| {
+            if (t.width <= rows) below = t;
+            if (t.width >= rows and above == null) above = t;
+        }
+        const r: f64 = @floatFromInt(rows);
+        const lo: f64 = @floatFromInt(below.width);
+        const ms = if (above) |a| (if (a.width == below.width) a.ms else below.ms + (a.ms - below.ms) * (r - lo) / @as(f64, @floatFromInt(a.width - below.width))) else below.ms * r / lo;
+        c.* = .{ .width = @intCast(rows), .ms = ms };
+    }
+    return block;
+}
+
 /// Each timed slot's recurrent state zeroed, as `opening` leaves a slot for its stream.
 fn clear(m: *engine.Model, s: cuda.Stream, streams: usize) !void {
     const keep = m.slot;
@@ -89,4 +107,18 @@ test "a round spreads a row a stream, at most a block each, and times what the s
         try std.testing.expectEqual(widest, widths[n - 1]);
         for (widths[0..n]) |w| try std.testing.expect(spread(w, streams, 8) <= streams);
     }
+}
+
+test "a lone chain prices every row count to the block from one slot's timed totals" {
+    const timed = [_]Cost{ .{ .width = 1, .ms = 30 }, .{ .width = 2, .ms = 32 }, .{ .width = 4, .ms = 40 }, .{ .width = 6, .ms = 46 }, .{ .width = 8, .ms = 50 } };
+    var out: [16]Cost = undefined;
+    try std.testing.expectEqual(@as(usize, 8), chainCosts(&timed, 8, &out));
+    const want = [_]f64{ 30, 32, 36, 40, 43, 46, 48, 50 };
+    for (out[0..8], want, 1..) |c, ms, rows| {
+        try std.testing.expectEqual(@as(u32, @intCast(rows)), c.width);
+        try std.testing.expectApproxEqAbs(ms, c.ms, 1e-9);
+    }
+    try std.testing.expectEqual(@as(usize, 10), chainCosts(&timed, 10, &out));
+    try std.testing.expectApproxEqAbs(@as(f64, 62.5), out[9].ms, 1e-9); // past the widest: scaled by rows
+    try std.testing.expectEqual(@as(usize, 0), chainCosts(&.{}, 8, &out));
 }
