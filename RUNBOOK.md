@@ -472,6 +472,10 @@ On one Mac, GLM loads only when its weights and caches fit in 70% of RAM, 179.2 
 Past 70% of RAM the server warns at startup: a load that wires most of the RAM can stall macOS until its watchdog restarts the Mac, so run nothing else large beside it.
 GLM enables a shared residency set by default when its unique Metal buffers and a 2 GiB margin fit the load bound.
 `GLM_RESIDENCY=1` keeps that default, `GLM_RESIDENCY=0` disables it, and every other value stops loading before Metal allocations.
+Large models split the set into up to six parts, one per eighth of RAM the buffers fill.
+`GLM_RESIDENCY_REQUEST_ONLY` is an experiment for how those parts meet submissions; unset and `0` keep them attached, as before.
+`1` detaches every part from submissions while keeping it requested, and `2` also has the idle keepalive probe each part in turn.
+A blank value, a padded value and every other value stop loading before Metal allocations; with `GLM_RESIDENCY=0` the setting has nothing to change.
 The startup log reports the GiB held or the reason the set was skipped.
 
 A successful Metal residency set keeps weights, live stream state and working buffers wired during idle keepalive.

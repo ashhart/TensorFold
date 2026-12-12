@@ -21,6 +21,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `GLM_MTP` | Exactly `0` or `1`; default `1`. GLM-5.3-Flash on Metal: a `0`-valued setting loads without the MTP head — no drafts, and its memory stays on disk. Drafts still verify, so a `0` value changes speed, not output. |
 | `GLM_PROMPT` | Exactly `0` or `1`; default `1`. GLM-5.3-Flash on Metal: prompt rows run in chunks; a `0`-valued setting runs the prompt unchunked. |
 | `GLM_RESIDENCY` | Exactly `0` or `1`; default `1`. GLM-5.3-Flash on Metal: `0` keeps eligible buffers out of the shared residency policy; every other value refuses the load. |
+| `GLM_RESIDENCY_REQUEST_ONLY` | Exactly `0`, `1` or `2`; unset means `0`. GLM-5.3-Flash on Metal, experimental: with the residency set held, `0` keeps its parts attached to every submission; `1` keeps them requested but detached from submissions, so the idle keepalive probes without them; `2` also probes each part in turn and waits for it. Blank, padded and every other value refuse the load before Metal allocations. No effect with `GLM_RESIDENCY=0`. |
 | `GLM_SPARSE_NAX` | Exactly `0` or `1`; default `1`. GLM-5.3-Flash on Metal: the prompt's sparse MLA runs on the tensor units; a `0`-valued setting takes the row kernel and keeps its output beside its queries. |
 | `GLM_RANKS` | Exactly `0` or `1`; default `0`. GLM-5.3-Flash on Metal: `1` logs the expert-parallel rank table at load; forced off under TP2. |
 | `GLM_EP_TRACE` | Presence only. GLM-5.3-Flash on Metal, paired ranks: traces the expert-parallel link. |
