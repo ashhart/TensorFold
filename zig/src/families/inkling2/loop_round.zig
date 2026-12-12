@@ -128,7 +128,7 @@ fn prepare(m: *Model, s: cuda.Stream, chains: []const Chain, head0: usize, heads
         const n = ch.tokens.len;
         if (n == 0 or ch.slot >= m.n_slots or ch.p0 + n > m.context or (record and n > window_rows)) return error.BadLoopRows;
         for (chains[0..i]) |o| if (o.slot == ch.slot) return error.BadLoopRows;
-        if (rows + n > pass_rows or (chains.len > 1 and rows + n > engine.round_rows)) return error.BadLoopRows;
+        if (rows + n > m.pass_rows or (chains.len > 1 and rows + n > engine.round_rows)) return error.BadLoopRows;
         for (ch.tokens, 0..) |token, j| {
             ids[rows + j] = @intCast(token);
             pos[rows + j] = @intCast(ch.p0 + j);
