@@ -24,13 +24,17 @@ pub fn family(a: std.mem.Allocator, io: std.Io, dir: []const u8, meta: core.fit_
     q.* = .{ .start = undefined, .weights = weights };
     q.start = reserve.start(a, io, dir, weights, 1) catch |err| {
         if (err == error.OutOfMemory) return err;
+        if (err == error.InvalidEnvironment) return fit_contract.unpriced("Qwen3.8-27B Metal", meta.trained_context, "TF_Q27_STACK_ROWS or TF_Q27_FIVE_BYTES is not 0 or 1, so serve refuses this start");
         return fit_contract.unpriced("Qwen3.8-27B Metal", meta.trained_context, try std.fmt.allocPrint(a, "the Qwen3.8-27B startup charge cannot read this checkpoint ({s})", .{@errorName(err)}));
     };
     const trained: u32 = @min(q.start.c.max_position, 262144);
     const windows = std.math.divCeil(u32, trained, 256) catch unreachable;
     const streams: u32 = @intCast(std.math.clamp(core.low_memory_plan.max_cells / windows, 1, 8));
     var id: [32]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash("qwen27-metal-startup-v1", &id, .{});
+    var cost_id = std.crypto.hash.sha2.Sha256.init(.{});
+    cost_id.update("qwen27-metal-startup-v2");
+    cost_id.update(&.{ @intFromBool(q.start.scratch.stack_rows), @intFromBool(q.start.scratch.five_bytes) });
+    cost_id.final(&id);
     return .{
         .name = "Qwen3.8-27B Metal",
         .limits = .{

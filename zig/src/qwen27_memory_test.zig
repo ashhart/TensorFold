@@ -465,3 +465,45 @@ test "qwen27 memory: default keeps main admission bytes and each opt-in adds onl
     f.stack_rows = false;
     try std.testing.expectEqual(base + memory.quantStageBytesFor(f.config, f.current_rows, false, true), try f.cost(f.current_rows, f.slots));
 }
+
+const start_charge = @import("families/qwen27/start_charge.zig");
+
+test "qwen27 memory: startup reads both scratch switches strictly, byte codes only on tensor units" {
+    const values = [_]?[]const u8{ null, "0", "1" };
+    for ([_]bool{ false, true }) |units| for (values) |stack| for (values) |five| {
+        const s = try start_charge.Scratch.of(units, stack, five);
+        try std.testing.expectEqual(stack != null and stack.?[0] == '1', s.stack_rows);
+        try std.testing.expectEqual(units and five != null and five.?[0] == '1', s.five_bytes);
+    };
+    try std.testing.expectError(error.InvalidEnvironment, start_charge.Scratch.of(false, "yes", null));
+    try std.testing.expectError(error.InvalidEnvironment, start_charge.Scratch.of(true, null, "yes"));
+    try std.testing.expect(!(try start_charge.Scratch.of(false, null, "yes")).five_bytes);
+}
+
+test "qwen27 memory: the fit quote charges each scratch switch at live startup's exact bytes" {
+    const c = config();
+    const rows_value = "512";
+    const base: start_charge.Start = .{ .c = c, .window = 128, .shared = true, .generation = 17, .current = 512, .held = 40 << 30, .left = 1 << 40, .working_set = 96 << 30, .scratch = .{} };
+    const plain = try start_charge.charge(base, 32768, 2, true, 5, rows_value);
+    for ([_]start_charge.Scratch{ .{ .stack_rows = true }, .{ .five_bytes = true }, .{ .stack_rows = true, .five_bytes = true } }) |scratch| {
+        var s = base;
+        s.scratch = scratch;
+        const quote = try start_charge.charge(s, 32768, 2, true, 5, rows_value);
+        const stage = memory.quantStageBytesFor(c, 512, scratch.stack_rows, scratch.five_bytes);
+        try std.testing.expect(stage > 0);
+        try std.testing.expectEqual(plain.total + stage, quote.total);
+        // serve's own sequence beside a loaded model: the same Fit, rows, streams and cost
+        var live = start_charge.fit(c, 32768, s.window, 2, s.shared, 0, 5, s.current, quote.total - s.held, scratch);
+        const rows_live = try start_charge.rows(live, s.generation, s.window, rows_value);
+        try std.testing.expectEqual(quote.rows, rows_live);
+        try std.testing.expectEqual(@as(u32, 2), try live.streams(rows_live, true));
+        live.left -= 1;
+        try std.testing.expectError(error.TooManyStreams, live.streams(rows_live, true));
+        s.left = quote.total - s.held;
+        try std.testing.expectEqual(@as(u32, 2), (try start_charge.charge(s, 32768, 2, true, 5, rows_value)).slots);
+        s.left -= 1;
+        try std.testing.expectEqual(@as(u32, 0), (try start_charge.charge(s, 32768, 2, true, 5, rows_value)).slots);
+        s.scratch = .{};
+        try std.testing.expectEqual(@as(u32, 2), (try start_charge.charge(s, 32768, 2, true, 5, rows_value)).slots);
+    }
+}
