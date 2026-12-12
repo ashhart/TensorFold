@@ -325,15 +325,14 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
                     if (self.engine.loop) |lp| try d.attachLoop(self.engine.driver, self.stream, lp);
                 }
                 s.cached = 0;
-                // one rank restores first so a kept state's images skip the tower; ranks send every image's rows unfed
-                if (self.ranks == null) try snaps.resumeKept(self, s, l, ids.len, &begun);
+                // every rank restores first, so a kept state's images skip the tower; peers take the rows past it
+                try snaps.resumeKept(self, s, l, ids.len, &begun);
                 if (s.images.len != 0) {
                     const v = self.vision orelse return error.VisionNotEnabled;
-                    l.seq.media = try v.state(ids, s.images, if (self.ranks == null) l.filled.? else 0);
+                    l.seq.media = try v.state(ids, s.images, l.filled.?);
                     if (self.ranks) |r| try r.setMedia(&l.seq);
                 }
                 if (l.draft) |*d| d.media = if (l.seq.media) |*m| m.view() else null;
-                if (self.ranks != null) try snaps.resumeKept(self, s, l, ids.len, &begun);
                 return l;
             }
             /// One prompt chunk, rows picked as it starts (busy for a warm pass), cut at an unkept mark; true at last.
