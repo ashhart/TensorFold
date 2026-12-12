@@ -163,6 +163,21 @@ fn walkPipeline(p: *const Pipelines, a: Args, trellis: View) ?mtl.Pipeline {
     return null;
 }
 
+/// The fused rotate_in walk for this launch, or null when the pre-rotated walk is the safe path.
+fn walkRotPipeline(p: *const Pipelines, a: Args, trellis: View) ?mtl.Pipeline {
+    if (p.split_k <= 1 or p.split_k > 32 or a.n % 16 != 0 or a.k > 8192 or a.k % 128 != 0) return null;
+    const want = @as(usize, p.split_k) * 32;
+    const lean = a.codebook == 2 and (a.halves == 4 or a.halves == 6 or a.halves == 8 or a.halves == 10 or a.halves == 12) and
+        trellis.offset % 4 == 0 and a.tile_k_stride % 4 == 0 and a.tile_n_stride % 4 == 0;
+    if (lean) if (p.row_walk_rot_mul1) |q| {
+        if (want <= q.maxThreads()) return q;
+    };
+    if (p.row_walk_rot) |q| {
+        if (want <= q.maxThreads()) return q;
+    }
+    return null;
+}
+
 /// Dispatch the split arm's two passes, or the one-row default, on an already-bound encoder.
 fn splitDispatch(p: *const Pipelines, e: anytype, a: Args, split: bool, sums_view: View) void {
     if (!split) {
@@ -245,7 +260,13 @@ fn stagesImpl(p: *const Pipelines, e: anytype, a: Args, trellis: View, su: View,
         .units => |u| u.rotate_in,
         .indexed => true,
     };
-    if (do_rotate_in) {
+    const indexed_middle = switch (middle) {
+        .indexed => true,
+        .units => false,
+    };
+    const rot_pipe = if (do_rotate_in and indexed_middle and p.row != null and a.rows == 1 and a.indexed == 0 and
+        a.routed == 0 and a.input_ids == 0) walkRotPipeline(p, a, trellis) else null;
+    if (do_rotate_in and rot_pipe == null) {
         e.setPipeline(p.rotate_in);
         bind(e, x, 0);
         bind(e, su, 1);
@@ -259,33 +280,45 @@ fn stagesImpl(p: *const Pipelines, e: anytype, a: Args, trellis: View, su: View,
     }
     switch (middle) {
         .indexed => |aligned4| {
-            const shared = p.prefill != null and a.rows >= 32 and a.indexed == 0 and a.routed == 0;
-            const one = p.row != null and a.rows == 1 and a.indexed == 0 and a.routed == 0;
-            const many = a.indexed == 0 and a.routed == 0 and p.takesRows(a.n, a.rows);
-            const wide = !shared and !one and !many and a.indexed == 1 and p.route32 != null and aligned4;
-            const arm = splitArm(p, a, one);
-            const walk_pipe = if (one) walkPipeline(p, a, trellis) else null;
-            const walk = walk_pipe != null;
-            e.setPipeline(if (walk) walk_pipe.? else if (arm.split) arm.pipe.? else if (one) p.row.? else if (many) p.rows.?[rowsGroup(a.rows)] else if (shared) p.prefill.? else if (wide) p.route32.? else p.matmul);
-            bind(e, scratch, 0);
-            bind(e, trellis, 1);
-            if (walk) {
-                bind(e, sums_view, 2);
+            if (rot_pipe) |rp| {
+                e.setPipeline(rp);
+                bind(e, x, 0);
+                bind(e, su, 1);
+                bind(e, trellis, 2);
+                bind(e, sums_view, 3);
                 var wa = a;
                 wa.expert_id = p.split_k;
-                e.setValue(wa, 3);
-            } else splitBind(p, e, a, arm.split, sums_view);
-            bind(e, routes, 4);
-            bind(e, descriptors, 5);
-            if (wide) bind(e, View{ .buffer = p.lut }, 6);
-            const group_rows: usize = if (shared) 32 else 8;
-            if (walk) {
+                e.setValue(wa, 4);
                 e.dispatchGroups(.{ .width = a.n / 16 }, .{ .width = @as(usize, p.split_k) * 32 });
-            } else if (arm.split or one) {
-                splitDispatch(p, e, a, arm.split, sums_view);
-            } else if (many) {
-                e.dispatchGroups(row_groups[rowsGroup(a.rows)].groups(a.n, a.rows), .{ .width = 32 });
-            } else e.dispatchGroups(.{ .width = if (wide) a.n / 32 else a.n / 16, .height = if (a.indexed == 1) a.rows else (@as(usize, a.rows) + group_rows - 1) / group_rows }, .{ .width = if (shared) @as(usize, 128) else 32 });
+            } else {
+                const shared = p.prefill != null and a.rows >= 32 and a.indexed == 0 and a.routed == 0;
+                const one = p.row != null and a.rows == 1 and a.indexed == 0 and a.routed == 0;
+                const many = a.indexed == 0 and a.routed == 0 and p.takesRows(a.n, a.rows);
+                const wide = !shared and !one and !many and a.indexed == 1 and p.route32 != null and aligned4;
+                const arm = splitArm(p, a, one);
+                const walk_pipe = if (one) walkPipeline(p, a, trellis) else null;
+                const walk = walk_pipe != null;
+                e.setPipeline(if (walk) walk_pipe.? else if (arm.split) arm.pipe.? else if (one) p.row.? else if (many) p.rows.?[rowsGroup(a.rows)] else if (shared) p.prefill.? else if (wide) p.route32.? else p.matmul);
+                bind(e, scratch, 0);
+                bind(e, trellis, 1);
+                if (walk) {
+                    bind(e, sums_view, 2);
+                    var wa = a;
+                    wa.expert_id = p.split_k;
+                    e.setValue(wa, 3);
+                } else splitBind(p, e, a, arm.split, sums_view);
+                bind(e, routes, 4);
+                bind(e, descriptors, 5);
+                if (wide) bind(e, View{ .buffer = p.lut }, 6);
+                const group_rows: usize = if (shared) 32 else 8;
+                if (walk) {
+                    e.dispatchGroups(.{ .width = a.n / 16 }, .{ .width = @as(usize, p.split_k) * 32 });
+                } else if (arm.split or one) {
+                    splitDispatch(p, e, a, arm.split, sums_view);
+                } else if (many) {
+                    e.dispatchGroups(row_groups[rowsGroup(a.rows)].groups(a.n, a.rows), .{ .width = 32 });
+                } else e.dispatchGroups(.{ .width = if (wide) a.n / 32 else a.n / 16, .height = if (a.indexed == 1) a.rows else (@as(usize, a.rows) + group_rows - 1) / group_rows }, .{ .width = if (shared) @as(usize, 128) else 32 });
+            }
         },
         .units => |u| {
             e.setPipeline(u.pipeline);
