@@ -86,7 +86,7 @@ pub const Runner = struct {
     /// Verify passes take the model's Metal 4 context when it has one; an A/B tool turns it off for one runner.
     metal4: bool = true,
     span: ?forward.StageSpan = null, // a pipeline stage's layers and boundary hop (RFC #2005); null: the whole model
-    gpu_seconds: f64 = 0, // with a trace attached: every pass's GPU-busy seconds, its spans' and share's buffers too
+    gpu_seconds: f64 = 0, // every pass's GPU-busy seconds; a trace adds its spans' buffers to the count
     trace: ?*@import("core").gpu_profile.Trace = null, // TF_Q27_PROFILE's: each pass run while it is enabled is a round
     current_round: ?*const Round = null,
     current_gdn: ?*const GdnPlan = null,
