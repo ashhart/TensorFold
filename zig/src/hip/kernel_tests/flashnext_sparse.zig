@@ -17,6 +17,7 @@ test "sparse attention: the lanes kernel gives the scalar kernel's bits at every
         .{ .heads = 24, .kv_heads = 2, .dims = 256, .parts = 16 },
         .{ .heads = 24, .kv_heads = 2, .dims = 256, .parts = 1 },
         .{ .heads = 16, .kv_heads = 2, .dims = 256, .parts = 16 },
+        .{ .heads = 16, .kv_heads = 2, .dims = 256, .parts = 3 },
         .{ .heads = 7, .kv_heads = 1, .dims = 72, .parts = 16 },
         .{ .heads = 6, .kv_heads = 1, .dims = 256, .parts = 3 },
         .{ .heads = 6, .kv_heads = 2, .dims = 128, .parts = 16 },
@@ -32,11 +33,18 @@ fn same(t: *Rig, s: Shape, kind: c_int, seed: u64) !void {
     const dims: usize = @intCast(s.dims);
     const parts: usize = @intCast(s.parts);
     const cap = 2100;
-    const stride = 2048;
-    // counts across tile seams, a part shorter than a tile, empty rows and the indexer's full budget
-    const count = [_]i32{ 0, 1, 7, 31, 32, 33, 63, 64, 65, 97, 300, 2000, 2048, 650 };
-    const sparse = [_]i32{ 1, 1, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0 };
-    const rows = count.len;
+    const stride = 2052;
+    // Include the indexer's 512 four-key blocks followed by each possible partial block.
+    const count = [_]i32{ 0, 1, 7, 31, 32, 33, 63, 64, 65, 97, 300, 2000, 2048, 650, 2049, 2050, 2051 };
+    const sparse = [_]i32{ 1, 1, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 1 };
+    // Cover the grouped launch as well as short slices, comparing each part before the merge.
+    const rows: usize = if (heads == 16 and parts == 16) 64 else count.len;
+    var counts: [64]i32 = undefined;
+    var flags: [64]i32 = undefined;
+    for (0..rows) |r| {
+        counts[r] = count[r % count.len];
+        flags[r] = sparse[r % sparse.len];
+    }
     const keys = try gpa.alloc(u16, kvh * cap * dims * 2);
     defer gpa.free(keys);
     for (keys) |*x| {
@@ -59,9 +67,9 @@ fn same(t: *Rig, s: Shape, kind: c_int, seed: u64) !void {
     defer dq.free();
     var di = try t.upload(ids);
     defer di.free();
-    var dc = try t.upload(&count);
+    var dc = try t.upload(counts[0..rows]);
     defer dc.free();
-    var ds = try t.upload(&sparse);
+    var ds = try t.upload(flags[0..rows]);
     defer ds.free();
     var outs: [2][3]DeviceBuffer = undefined;
     for (&outs) |*o| {
