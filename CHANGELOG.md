@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next: the Qwen4-35B-A3B shape keeps only the prompt-only MTP head's caches by default (`TF_FLASHNEXT_PREFILL_MTP_LEAN`; `0` opts out) (#7382). Thanks to @philip-pentatonic.
+
 - qwen4: DFlash2 draft RoPE reads host-built cos/sin words on Metal and CUDA, so every backend matches the reference bit for bit.
 
 - Lanes: opt-in `TF_SUFFIX_VOTE=1` (off by default) drafts a short continuation when at least three recent suffix matches agree on it; the target verifies every drafted token, so replies stay exact. Unset, `0` and the default path are unchanged.
@@ -110,8 +112,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Build: fixed-count tables now take their length from their rows, and the lint flags the remaining literal-count forms, so two changes that each add a row no longer collide; values unchanged.
 
 - Qwen4: host-only MTP round evidence reducer for a future drafting policy (not yet called; served output unchanged).
-
-- Flash Next and Qwen4-35B-A3B on CUDA: `TF_FLASHNEXT_PREFILL_MTP_LEAN` is read through one per-shape reader with host tests; `1` keeps only the MTP head's KV and indexer caches during prefill, skipping the proposal work prefill never reads. The default stays off on both shapes until device equality and timing qualify a Qwen4-35B-A3B default, so served output is unchanged (#7534, carries #7382). Thanks to @philip-pentatonic.
 
 - Qwen4 on CUDA: host-only groundwork for an opt-in paged KV cache (page layout and paged plan, with tests); nothing in serving uses it yet and default behaviour is unchanged.
 
