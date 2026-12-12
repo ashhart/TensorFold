@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Vulkan: `fast_norm` and `fast_norm_gated` reduce in two subgroup levels on devices that can pin 32-lane subgroups with compute-stage shuffles; others keep the tree (#7307). Thanks to @joshuaswarren.
+
 - GLM Metal: refresh detached residency sets one at a time (#7181). Thanks to @heitke.
 
 - perf(hip): reduce LDS and vectorize Flash Next sparse_lanes attention (#7556). Thanks to @AbrahamCete.
@@ -106,8 +108,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1 Metal: split prompt command buffers before the Metal 4 constants limit, so long prompts no longer fail on that cap (#7486). Thanks to @EugeneClaw.
 
 - Build: fixed-count tables now take their length from their rows, and the lint flags the remaining literal-count forms, so two changes that each add a row no longer collide; values unchanged.
-
-- Vulkan: opt-in `TF_VULKAN_NORM_SUBGROUP=1` lets the six norm pipelines pick a two-level subgroup fold that retains the ordered tree sum and falls back on unqualified devices; paired norm device checks cover all six variants. Thanks to @joshuaswarren (#7307).
 
 - Qwen4: host-only MTP round evidence reducer for a future drafting policy (not yet called; served output unchanged).
 
