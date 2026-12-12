@@ -139,6 +139,20 @@ test "proj_group: members of one width, K and warps fit; others do not" {
     try std.testing.expectEqual(@as(usize, 504), @sizeOf(GroupC));
 }
 
+test "Qwen4 shared expert: same-input BF16 pairs, with separate launches at seven bits" {
+    const w: exl3.Weight = .{ .trellis = 1, .suh = 2, .svh = 3, .k = 2048, .n = 512, .halves = 12, .codebook = .mul1, .stride_k = 0, .stride_nb = 0 };
+    const gate: Member = .{ .w = w, .x = 4, .y = 5, .dt = .bf16 };
+    var up = gate;
+    up.y = 6;
+    var pair = [_]Member{ gate, up };
+    for ([_]u32{ 8, 10, 12, 14 }) |bits| {
+        for (&pair) |*m| m.w.halves = bits;
+        try std.testing.expectEqual(bits != 14, Group.fits(&pair, 1));
+        try std.testing.expectEqual(bits != 14, Group.fits(&pair, max_rows));
+        try std.testing.expect(!Group.fits(&pair, max_rows + 1));
+    }
+}
+
 /// A host-only driver whose first `fail` stream fills are refused before they queue, as a bad stream's would be.
 const FillFault = struct {
     var next: u64 = 0x1000;

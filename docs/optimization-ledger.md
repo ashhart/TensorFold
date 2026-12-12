@@ -474,6 +474,10 @@ below; these are estimates for planning a port, not results.
     Flash Next on Metal before tensor units groups a decode window's 4-bit experts from five rows up, each
     (row, expert) pair keeping the per-row kernels' sums ([#2784], plan in [#2764]); its shared rounds do not yet.
 
+    Qwen4 CUDA shares Inkling 2's EXL3 group launcher for the shared expert's gate and up projections.
+    At 1–16 rows, compatible 4-, 5- and 6-bit pairs use two launches instead of four. Other widths and
+    tracing keep the separate projections. This leaves the routed experts unchanged.
+
     The paired-expert prompt path adds an opt-in GLM CUDA experiment: two paired prompt chunks share one grouped route and 128-pair
     block-16 NVFP4 items, with separate per-chunk activations and slot rows (`TF_GLM_PAIR_EXPERTS=1`). Each pair
     keeps its own K loop and epilogue; shared prefixes and slot combines retain the original piece and slot order.

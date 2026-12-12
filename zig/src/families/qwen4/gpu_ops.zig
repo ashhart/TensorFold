@@ -71,6 +71,21 @@ pub fn Ops(comptime G: type) type {
             try o.gpu.projectTail(matrix, skip, x, y);
             return y;
         }
+        /// project() of two matrices over one input: one launch pair where the backend groups them, the same bits.
+        fn projectTwo(o: *Self, a: Model.Matrix, b: Model.Matrix, x: Tensor) ![2]Tensor {
+            if (comptime @hasDecl(G, "projectPair")) {
+                const most: usize = if (@hasDecl(G, "projection_rows")) G.projection_rows else x.rows;
+                const eligible = a.exl3_halves != 0 and b.exl3_halves != 0 and o.trace == null;
+                if (eligible and x.rows != 0 and x.rows <= most and x.rows <= 16 and x.kind == .bf16 and x.width == a.params.k and x.width == b.params.k) {
+                    const mark = o.scratch.used;
+                    const ya = try o.take(x.rows, @intCast(a.params.n));
+                    const yb = try o.take(x.rows, @intCast(b.params.n));
+                    if (try o.gpu.projectPair(a, b, x, ya, yb)) return .{ ya, yb };
+                    try o.scratch.rewind(mark);
+                }
+            }
+            return .{ try o.project(a, x), try o.project(b, x) };
+        }
         /// Past `G.projection_rows` rows, row slices: each row has its own kernel blocks (grid y), so slices are exact.
         pub fn project(o: *Self, matrix: Model.Matrix, x: Tensor) !Tensor {
             if (x.rows == 0 or x.width != matrix.params.k or x.kind != .bf16) return o.refuse(matrix, x);
@@ -530,7 +545,8 @@ pub fn Ops(comptime G: type) type {
             const shared_gate = try o.project(l.shared_router orelse return error.Qwen4RoutedLayer, x);
             try o.at(.shared_expert);
             const shared = if (l.dense) |dense| blk: {
-                const gu = try o.swiglu(try o.project(dense.gate, x), try o.project(dense.up, x));
+                const two = try o.projectTwo(dense.gate, dense.up, x);
+                const gu = try o.swiglu(two[0], two[1]);
                 break :blk try o.project(dense.down, gu);
             } else blk: {
                 if (!@hasDecl(G, "sharedExpertForward")) return error.Qwen4RoutedLayer;
