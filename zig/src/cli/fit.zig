@@ -47,7 +47,7 @@ pub const Source = struct {
     measure: *const fn (ctx: *const anyopaque, a: std.mem.Allocator, io: std.Io) anyerror!fit_contract.Measured,
 };
 
-/// The receipt for `dir` under `flags`: metadata and family validation, one measurement, one decision; no engine or device weights.
+/// One receipt from metadata, native family validation and a measurement; no model engine or device weights.
 pub fn receipt(a: std.mem.Allocator, io: std.Io, dir: []const u8, flags: fit_request.Flags, source: Source) !fit_receipt.Receipt {
     var identity: fit_receipt.Identity = .{ .checkpoint = @splat(0), .format = "", .family = "", .backend = "", .architecture = "" };
     const request = fit_request.fromFlags(flags) catch |e| return stopped(identity, .{}, .usage, flagProblem(e));
