@@ -58,3 +58,151 @@ test "Qwen4 DFlash2 taps: id L keeps layer L's output, the mix entering layer L 
     }
     try f.e.release(slot);
 }
+
+test "Qwen4 DFlash2 taps: long stepped prefill skips out-of-window taps and absorbs with bit-exact lattices" {
+    const L = @import("core").lanes;
+    const D = @import("numeric_lanes_test.zig").D;
+    const A = @import("lanes_adapter.zig").Adapter(E, D, L);
+    const Drafter = @import("dflash2_drafter.zig").Drafter(L);
+    const fixtures = @import("qwen27_dflash").fixtures;
+    const op = @import("qwen27_dflash").operators;
+    const Reads = struct {
+        fn taps(_: *anyopaque, _: *L.Stream, start: u64, count: u32) !op.View {
+            const w = lt.draftConfig().tapWidth();
+            return .{ .handle = 1 + start, .rows = count, .width = w, .stride = w, .dtype = .bf16 };
+        }
+        fn cache(_: *anyopaque, _: *L.Stream) !u64 {
+            return 1;
+        }
+    };
+    const Full = struct {
+        inner: L.drafter.Drafter,
+        fn self(p: *anyopaque) *@This() {
+            return @ptrCast(@alignCast(p));
+        }
+        fn tapsFn(p: *anyopaque) []const u32 {
+            return self(p).inner.taps();
+        }
+        fn factsFn(p: *anyopaque) L.drafter.Facts {
+            var ft = self(p).inner.facts();
+            ft.prompt_reach = 0;
+            return ft;
+        }
+        fn openFn(p: *anyopaque, s: *L.Stream) !void {
+            return self(p).inner.open(s);
+        }
+        fn absorbFn(p: *anyopaque, it: []const L.drafter.Absorb) !void {
+            return self(p).inner.absorb(it);
+        }
+        fn holdFn(p: *anyopaque, it: []const L.drafter.Hold) !void {
+            return self(p).inner.hold(it);
+        }
+        fn roundFn(p: *anyopaque, ab: []const L.drafter.Absorb, hd: []const L.drafter.Hold) !void {
+            return self(p).inner.vtable.draft_round.?(self(p).inner.ptr, ab, hd);
+        }
+        fn heldFn(p: *anyopaque, ss: []const *L.Stream, o: []const []u32) !void {
+            return self(p).inner.held(ss, o);
+        }
+        fn relFn(p: *anyopaque, s: *L.Stream) void {
+            self(p).inner.release(s);
+        }
+        const vt: L.drafter.Drafter.VTable = .{ .taps = tapsFn, .facts = factsFn, .open = openFn, .absorb = absorbFn, .hold = holdFn, .draft_round = roundFn, .held = heldFn, .release = relFn };
+    };
+    var c = lt.draftConfig();
+    c.window = 8; // span - 1 = 7; with prefill window 8, prompts of 24 and 20 test aligned and straddling cuts
+    const long_prompt = [_]u32{ 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28 };
+    for ([_]struct { len: usize, first: u64, skipped_chunks: usize }{
+        .{ .len = 24, .first = 16, .skipped_chunks = 2 },
+        .{ .len = 20, .first = 12, .skipped_chunks = 1 },
+    }) |case| {
+        var store = try fixtures.Store.initConfig(a, c);
+        defer store.deinit();
+        lt.seed(&store);
+        var graph = try store.graph(a);
+        defer graph.deinit();
+        var f = try lt.Fx.openWindow(1, 8);
+        defer f.deinit();
+        var drawer: D = .{};
+        var adapter = try A.init(a, f.e, &drawer);
+        defer adapter.deinitDrained();
+        var ops: lt.Ops = .{};
+        var fake = try Drafter.init(a, ops.ops(), &graph, .{ .ptr = &ops, .taps = Reads.taps, .cache = Reads.cache }, 7, 0.01, 1);
+        defer fake.deinit();
+        try t.expectEqual(@as(u32, 7), fake.drafter().facts().prompt_reach);
+        var wrap = try L.drafted.Drafted.init(a, adapter.backend(), fake.drafter());
+        defer wrap.deinit();
+        var st = try L.Stream.init(a, .{ .id = "p", .prompt = long_prompt[0..case.len], .max_new = 8, .drafts = true });
+        defer st.deinit(a);
+        const wb = wrap.backend();
+        while (!try wb.vtable.prefill_step.?(wb.ptr, &st, 0)) {}
+        try t.expectEqual(@as(?u64, case.first), ops.first);
+        try t.expectEqual(@as(usize, 7), ops.rows);
+        wb.release(&st);
+        var f_real = try lt.Fx.openWindow(1, 8);
+        defer f_real.deinit();
+        var d_real: D = .{};
+        var ad_real = try A.init(a, f_real.e, &d_real);
+        defer ad_real.deinitDrained();
+        var plat: lt.Platform = .{ .b = f_real.b };
+        const served = try lt.Serve.open(a, &plat, f_real.e, &ad_real, &graph, 7, 0.01);
+        defer served.deinit();
+        var w_real = try L.drafted.Drafted.init(a, ad_real.backend(), served.drafter.drafter());
+        defer w_real.deinit();
+        var s_real = try L.Stream.init(a, .{ .id = "r", .prompt = long_prompt[0..case.len], .max_new = 8, .drafts = true });
+        defer s_real.deinit(a);
+        const rb = w_real.backend();
+        var chunks: usize = 0;
+        while (!try rb.vtable.prefill_step.?(rb.ptr, &s_real, 0)) {
+            chunks += 1;
+            const slot = (try ad_real.find(&s_real)).slot.?;
+            if (chunks <= case.skipped_chunks) {
+                try t.expectEqual(@as(usize, 0), slot.rows_end);
+                try t.expectError(error.Qwen4FeatureRows, f_real.e.featureRow(slot, 0));
+            } else try t.expect(slot.rows_end > 0);
+        }
+        rb.release(&s_real);
+        var digests: [2]u64 = .{ 0, 0 };
+        var outs: [2][]u32 = .{ &.{}, &.{} };
+        defer for (outs) |o| a.free(o);
+        for (0..2) |mode| {
+            var fm = try lt.Fx.openWindow(1, 8);
+            defer fm.deinit();
+            var dm: D = .{};
+            var adm = try A.init(a, fm.e, &dm);
+            defer adm.deinitDrained();
+            var pm: lt.Platform = .{ .b = fm.b };
+            const sm = try lt.Serve.open(a, &pm, fm.e, &adm, &graph, 7, 0.01);
+            defer sm.deinit();
+            var full: Full = .{ .inner = sm.drafter.drafter() };
+            if (mode == 1 and @hasField(A, "tap_reach")) adm.tap_reach = 0;
+            const dr_use: L.drafter.Drafter = if (mode == 1) .{ .kind = "DFlash2", .ptr = &full, .vtable = &Full.vt } else sm.drafter.drafter();
+            var wm = try L.drafted.Drafted.init(a, adm.backend(), dr_use);
+            defer wm.deinit();
+            const Stepped = struct {
+                fn prefill(p: *anyopaque, s: *L.Stream) !void {
+                    const b = @as(*L.drafted.Drafted, @ptrCast(@alignCast(p))).backend();
+                    while (!try b.vtable.prefill_step.?(b.ptr, s, 0)) {}
+                }
+            };
+            var wb_m = wm.backend();
+            var vt_m = wb_m.vtable.*;
+            vt_m.prefill = Stepped.prefill;
+            wb_m.vtable = &vt_m;
+            var cfg_m = try L.Config.init(a, wm.facts(adm.facts()), 8, 7);
+            defer cfg_m.deinit(a);
+            cfg_m.timed = false;
+            var clk: L.backend.WallClock = .{ .io = t.io };
+            var core = L.Engine.init(a, &cfg_m, wb_m, clk.clock());
+            defer core.deinit();
+            var sm_st = try L.Stream.init(a, .{ .id = "m", .prompt = long_prompt[0..case.len], .max_new = 8, .drafts = true });
+            defer sm_st.deinit(a);
+            try core.addStream(&sm_st);
+            while (core.activeCount() > 0) try core.step();
+            digests[mode] = sm.o.digest;
+            outs[mode] = try a.dupe(u32, sm_st.emitted());
+        }
+        try t.expect(digests[0] != 0);
+        try t.expectEqual(digests[0], digests[1]);
+        try t.expectEqualSlices(u32, outs[0], outs[1]);
+    }
+}

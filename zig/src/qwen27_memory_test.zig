@@ -403,6 +403,39 @@ test "qwen27 memory: a growing taps ring holds the same rows at the same places 
     try std.testing.expectEqual(@as(u32, 64), tap_ring.grownRows(48, 49, 16, 64));
 }
 
+test "qwen27 memory: absorbBytes past the window keeps the trailing window rows bit-exact" {
+    const window: u32 = 16;
+    const stride: usize = 4;
+    const whole_buf = try Growing.make(window, stride);
+    defer Growing.free(whole_buf);
+    var g = Growing{ .buf = try Growing.make(8, stride), .held = 8, .window = window, .stride = stride };
+    defer Growing.free(g.buf);
+    var whole_end: u64 = 5;
+    var grow_end: u64 = 5;
+    const whole = Ring{ .buf = whole_buf, .end = &whole_end, .window = window, .stride = stride };
+    const growing = Ring{ .buf = g.buf, .end = &grow_end, .window = window, .stride = stride, .grow = .{ .ctx = &g, .run = Growing.run } };
+    const src = try Growing.make(80, stride);
+    defer Growing.free(src);
+    var seed_val: u32 = 100;
+    for ([_]u32{ 53, 16, 17, 1 }) |n| {
+        const start = whole_end;
+        for (0..n) |i| std.mem.writeInt(u32, src.contents()[i * stride ..][0..4], seed_val + @as(u32, @intCast(i)), .little);
+        try whole.absorb(src, 0, n);
+        try growing.absorb(src, 0, n);
+        try std.testing.expectEqual(start + n, whole_end);
+        try std.testing.expectEqual(whole_end, grow_end);
+        const keep = @min(n, window);
+        for (0..keep) |k| {
+            const idx = n - keep + k;
+            const at = ((start + idx) % window) * stride;
+            const want = src.contents()[idx * stride ..][0..stride];
+            try std.testing.expectEqualSlices(u8, want, whole_buf.contents()[at..][0..stride]);
+            try std.testing.expectEqualSlices(u8, want, g.buf.contents()[at..][0..stride]);
+        }
+        seed_val += n;
+    }
+}
+
 test "qwen27 memory: startup reserve includes mixed-stack and byte-sum prompt stage buffers" {
     const c27 = config();
     var c9 = c27;

@@ -21,6 +21,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         next_handle: u64 = 1,
         key: [32]u8,
         mtp_attached: bool = false,
+        tap_reach: usize = 0,
         vision: ?VisionHook = null,
         pens: L.penalty_rows.Entries = .{},
         pub fn init(a: std.mem.Allocator, e: *E, d: *D) !Self {
@@ -155,10 +156,11 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 break;
             };
             var problem: cfg.Problem = .{};
+            const skip_taps = l.e.features and l.e.tap_count > 0 and l.tap_reach > 0 and s.images.len == 0 and end <= (s.prompt_len - 1) -| l.tap_reach;
             const head_rows: @import("arena.zig").HeadRows = if ((E.Gpu.kind == .cuda or E.Gpu.kind == .metal) and l.e.trace == null) (if (end < s.prompt_len) .none else .last) else .all;
             const apply_bridges = if (@hasDecl(E, "loopPromptSplit")) !l.e.loopPromptSplit() else true;
             if (@hasDecl(E, "forwardRowsPrefill")) {
-                try l.e.forwardRowsPrefill(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, E.NoDraw{}, &problem);
+                try l.e.forwardRowsPrefill(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, skip_taps, E.NoDraw{}, &problem);
             } else try l.e.forwardRowsMode(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, E.NoDraw{}, &problem);
             try l.e.keep(lane.slot.?, end - lane.filled);
             l.e.backend.drain() catch |err| {

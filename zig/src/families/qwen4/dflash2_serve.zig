@@ -31,10 +31,12 @@ pub fn Serve(comptime P: type, comptime E: type, comptime A: type, comptime L: t
             s.* = .{ .a = a, .k = k, .o = o, .source = .{ .ops = o, .adapter = adapter }, .drafter = undefined };
             s.drafter = try Drafter.init(a, o.ops(), g, s.source.source(), depth, step_ms, e.slots.len);
             s.drafter.batched = true;
+            if (@hasField(A, "tap_reach")) adapter.tap_reach = g.config.span() - 1;
             return s;
         }
         /// After the lane core and the drafted wrapper are gone, and the stream drained.
         pub fn deinit(s: *Self) void {
+            if (@hasField(A, "tap_reach")) s.source.adapter.tap_reach = 0;
             s.drafter.deinit();
             s.o.deinit();
             s.k.deinit();
