@@ -35,7 +35,7 @@ pub fn isQwen4(a: Allocator, io: std.Io, o: api.Open) bool {
     const sf = qwen4.safetensors_moe.dirFormat(a, io, o.dir, o.model_type);
     const safetensors = sf != .none and !(@import("cuda").kernels.flashnext_qwen4_moe and sf == .nvfp4);
     return std.mem.eql(u8, o.model_type, "qwen4") or std.mem.eql(u8, o.model_type, "qwen4_text") or
-        tfp6 or qwen4_exl3 or (tfq5 and !flashnext) or qwen4.exlr8_release.matches(io, o.dir, o.model_type) or safetensors;
+        tfp6 or qwen4.fitq_pack.matches(a, io, o.dir, o.model_type) or qwen4_exl3 or (tfq5 and !flashnext) or qwen4.exlr8_release.matches(io, o.dir, o.model_type) or safetensors;
 }
 
 /// Whether `special` opens `o` outside the CUDA registry table (so registry default-spill must not apply).

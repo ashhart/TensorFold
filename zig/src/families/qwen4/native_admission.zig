@@ -91,7 +91,11 @@ pub const Plan = struct {
         const indexed = for (c.kinds[0..c.layers]) |kind| {
             if (kind == .indexed_attention) break true;
         } else false;
-        const auxiliary: usize = if (indexed) try std.math.mul(usize, 3 + c.rotary / 2, 4) else 0;
+        var auxiliary: usize = if (indexed) try std.math.mul(usize, 3 + c.rotary / 2, 4) else 0;
+        if (backend == .cuda) {
+            const staging = try @import("cuda_graph.zig").StagingLayout.bytes(c, o.streams, rows);
+            auxiliary = try std.math.add(usize, auxiliary, @max(staging, 16));
+        }
         const ane: u64 = if (backend == .metal and o.ane_columns != 0) try @import("ane_share.zig").totalBytes(c, o.ane_columns, @import("ane_policy.zig").build_runtime_overhead) else 0;
         const total = try std.math.add(u64, auxiliary, try std.math.add(u64, ane, try std.math.add(u64, weights, try std.math.add(u64, scratch, slots))));
         const admitted = try std.math.add(u64, total, if (o.shared_pool) o.embedding.pinned else 0);

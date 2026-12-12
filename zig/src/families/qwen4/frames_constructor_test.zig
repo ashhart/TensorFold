@@ -4,11 +4,11 @@ const t = std.testing;
 const cfg = @import("config.zig");
 const fixture = @import("engine_test.zig");
 const E = @import("engine.zig").Engine(fixture.G);
-// Main e2a3e09dda: Windows mapped-file descriptors differ; State and Slot have the same 64-bit shape on all three OSes.
+// Main + #6802 FITQ Reader/Placed fields: Windows mapped descriptors differ; State/Slot keep main's shape.
 const main_record = if (@import("builtin").os.tag == .windows)
-    "7ff49b1d1ae8a079f1a73ee80f636eb9d7e4f8de29ae71ec1e0f0399d73a9408"
+    "db0e5ad855744a7506361020292115170a23ef28b32031f7c562f0abfb3928f1"
 else
-    "54283c62243e3e2b592f7a3bdb1d274d2c861d2b489bc905d6346785ce401992";
+    "d9fad4c7fa906ed3cf5c8ff808ee0dee6e82af1770e9a1f5bc4b383fbfd2a22a";
 const Host = struct {
     sha: std.crypto.hash.sha2.Sha256 = .init(.{}),
     live: usize = 0,

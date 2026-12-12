@@ -3,6 +3,7 @@ const std = @import("std");
 const cfg = @import("config.zig");
 const schema = @import("weights.zig");
 const Reader = @import("reader.zig").Reader;
+const fitq_pack = @import("fitq_pack.zig");
 const wo = @import("core").weight_only;
 const st = @import("core").safetensors;
 const quant = @import("core").quant;
@@ -49,6 +50,7 @@ pub fn Placed(comptime B: type) type {
             params: wo.Params,
             exl3_halves: u16 = 0,
             exl3_codebook: exl3.Codebook = .mul1,
+            fitq_index: ?u32 = null,
         };
         a: std.mem.Allocator,
         storage: std.heap.ArenaAllocator,
@@ -60,6 +62,7 @@ pub fn Placed(comptime B: type) type {
         ple_cache: std.StringHashMapUnmanaged(batch_lookup.CachedPle) = .empty,
         embed_cache: std.StringHashMapUnmanaged(batch_lookup.CachedEmbed) = .empty,
         allocations: std.ArrayList(B.Buffer) = .empty,
+        fitq_matrices: std.ArrayList([]const u8) = .empty,
         dummy: B.Buffer = undefined,
         bytes: u64 = 0,
         dry: bool = true,
@@ -88,6 +91,10 @@ pub fn Placed(comptime B: type) type {
             return openFor(a, backend, reader, c, budget, .auto, problem);
         }
         pub fn measureFor(a: std.mem.Allocator, reader: *Reader, c: *const cfg.Config, mode: embed.Residency, problem: *cfg.Problem) !embed.Summary {
+            if (reader.fitq != null) {
+                if (mode != .auto) return problem.reject("--embedding-residency: explicit placement is unsupported for FITQ");
+                return .{ .device = try measure(a, reader, c, problem), .embedding = .{} };
+            }
             if (comptime !@hasDecl(B, "Mapped")) if (mode == .host) return problem.reject("--embedding-residency host: backend has no mapped-host storage");
             const embedding = try embed.measure(B, reader, c, mode, problem);
             const extra = if (mode == .device and !c.tie_embeddings) embedding.device else 0;
@@ -103,13 +110,17 @@ pub fn Placed(comptime B: type) type {
             var out: Self = .{ .a = a, .storage = .init(a), .backend = backend, .reader = reader, .c = c };
             errdefer out.drop();
             if (part == .model) {
-                out.embedding_bytes = try embed.measure(B, reader, c, mode, problem);
-                if (comptime !@hasDecl(B, "Mapped")) if (mode == .host) return problem.reject("--embedding-residency host: backend has no mapped-host storage");
+                if (reader.fitq != null) {
+                    if (mode != .auto) return problem.reject("--embedding-residency: explicit placement is unsupported for FITQ");
+                } else {
+                    out.embedding_bytes = try embed.measure(B, reader, c, mode, problem);
+                    if (comptime !@hasDecl(B, "Mapped")) if (mode == .host) return problem.reject("--embedding-residency host: backend has no mapped-host storage");
+                }
             }
             // The whole path is counted before the first device allocation, including widened scalar vectors.
             try out.addBytes(4);
             try out.walk(part, problem);
-            const added = part == .model and mode == .device and !c.tie_embeddings;
+            const added = part == .model and reader.fitq == null and mode == .device and !c.tie_embeddings;
             if (added) try out.addBytes((try embed.weight(reader)).bytes.len);
             if (out.bytes > budget) return error.Qwen4WeightsDoNotFit;
             const expected = out.bytes;
@@ -117,7 +128,7 @@ pub fn Placed(comptime B: type) type {
             out.dry = false;
             out.dummy = try out.put(&.{ 0, 0, 0, 0 });
             try out.walk(part, problem);
-            if (part == .model) {
+            if (part == .model and reader.fitq == null) {
                 var key: [256]u8 = undefined;
                 const tied: ?B.Buffer = if (c.tie_embeddings) out.matrices.get(try std.fmt.bufPrint(&key, "{s}embed_tokens", .{reader.namespace.prefix()})).?.weight else null;
                 out.input = try embed.Held(B).open(backend, reader, mode, tied, problem);
@@ -190,12 +201,15 @@ pub fn Placed(comptime B: type) type {
         }
         /// A lazily mapped checkpoint keeps no tensor mapped past its placement: every byte taken here is copied.
         pub fn take(self: *Self, name: []const u8, want: schema.Want) !void {
-            const mark = self.reader.checkpoint.lazyMark();
-            defer if (self.reader.lazy) self.reader.checkpoint.unmapLazy(mark);
+            if (self.reader.lazy) {
+                const mark = self.reader.checkpoint.lazyMark();
+                defer self.reader.checkpoint.unmapLazy(mark);
+                return self.place(name, want);
+            }
             return self.place(name, want);
         }
         fn place(self: *Self, name: []const u8, want: schema.Want) !void {
-            if (want.role == .integer_vector or want.role == .fp8_table or want.role == .bf16_table or want.role == .table_scale) return;
+            if (want.role == .integer_vector or want.role == .fp8_table or want.role == .bf16_table or want.role == .int8row_table or want.role == .table_scale) return;
             if (want.role == .expert_stack) return self.stack(name, want);
             if (want.role == .embedding and !(self.c.tie_embeddings and std.mem.endsWith(u8, name, "embed_tokens"))) return;
             const mem = self.storage.allocator();
@@ -219,6 +233,33 @@ pub fn Placed(comptime B: type) type {
                 const key = try mem.dupe(u8, name);
                 try self.vectors.put(mem, key, try self.put(std.mem.sliceAsBytes(widened)));
                 return;
+            }
+            if (self.reader.fitq != null) {
+                var kbuf: [320]u8 = undefined;
+                const wname = try std.fmt.bufPrint(&kbuf, "{s}.weight", .{name});
+                const rec = self.reader.fitqRecord(wname) orelse return error.TensorNotFound;
+                if (rec.kind == .@"packed" or rec.kind == .plain8) {
+                    if (self.dry) return;
+                    const idx: u32 = @intCast(self.fitq_matrices.items.len);
+                    try self.fitq_matrices.append(self.a, try mem.dupe(u8, wname));
+                    const p: wo.Params = .{
+                        .rows = 1,
+                        .n = @intCast(want.shape.dims[0]),
+                        .k = @intCast(want.shape.dims[1]),
+                        .format = .bf16,
+                        .group = 64,
+                        .scale_kind = .bf16,
+                        .global_scale = 1,
+                    };
+                    try self.matrices.put(mem, try mem.dupe(u8, name), .{
+                        .weight = self.dummy,
+                        .scales = self.dummy,
+                        .biases = self.dummy,
+                        .params = p,
+                        .fitq_index = idx,
+                    });
+                    return;
+                }
             }
             const recipe = want.recipe;
             const n = want.shape.dims[0];
@@ -314,8 +355,8 @@ pub fn Placed(comptime B: type) type {
         }
         /// The stored bytes `lookup` reads for row `id` where they are one range (packed shards, BF16, FP8); else null.
         pub fn rowBytes(self: *Self, name: []const u8, id: usize, len: usize, problem: *cfg.Problem) !?[]const u8 {
-            // Lazy maps read a row and map none of its table: there is no page to name.
-            if (self.reader.lazy) return null;
+            // Lazy maps and FITQ tables read a row without a contiguous mapped safetensors page.
+            if (self.reader.lazy or self.reader.fitq != null) return null;
             if (self.packedTable(name)) {
                 if (self.reader.stats.packed_ple == .exl3) return null;
                 return (try self.packedRow(name, id, len, &.{})).row;
@@ -335,7 +376,7 @@ pub fn Placed(comptime B: type) type {
         /// Batched parallel PLE table lookup for prefill (8 threads when rows >= 256, single CachedPle fetch).
         pub fn lookupPleBatch(self: *Self, name: []const u8, ids_all: []const usize, rows: usize, heads: usize, width: usize, out: []u16, problem: *cfg.Problem) !void {
             if (rows == 0) return;
-            if (self.packedTable(name) and self.reader.stats.packed_ple != .exl3 and !self.reader.lazy) {
+            if (self.packedTable(name) and self.reader.stats.packed_ple != .exl3 and !self.reader.lazy and self.reader.fitq == null) {
                 try self.lookup(name, ids_all[0], out[0..width], problem);
                 const cached = self.ple_cache.get(name) orelse return error.Qwen4MoeTableShardShape;
                 return batch_lookup.runPleBatch(cached, ids_all, rows, heads, width, out);
@@ -362,6 +403,23 @@ pub fn Placed(comptime B: type) type {
         }
         /// The checkpoint's row is a lookup, not a projection: only the selected row is decoded and staged.
         pub fn lookup(self: *Self, name: []const u8, id: usize, out: []u16, problem: *cfg.Problem) !void {
+            if (self.reader.fitq != null) {
+                var kbuf: [320]u8 = undefined;
+                if (self.packedTable(name)) {
+                    const first = self.reader.fitqRecord(try std.fmt.bufPrint(&kbuf, "{s}.shard_0.weight", .{name})) orelse return error.Qwen4MoeTableShardShape;
+                    if (first.rank != 2 or first.shape[0] == 0 or first.shape[1] != out.len) return error.Qwen4MoeTableShardShape;
+                    const shard_id = id / first.shape[0];
+                    if (shard_id >= self.c.ngram_parts) return error.Qwen4LookupShape;
+                    const part = self.reader.fitqRecord(try std.fmt.bufPrint(&kbuf, "{s}.shard_{d}.weight", .{ name, shard_id })) orelse return error.Qwen4MoeTableShardShape;
+                    return fitq_pack.decodeInt8Row(part, id % first.shape[0], out);
+                }
+                const rec = self.reader.fitqRecord(try std.fmt.bufPrint(&kbuf, "{s}.weight", .{name})) orelse return error.TensorNotFound;
+                if (rec.kind == .int8row) return fitq_pack.decodeInt8Row(rec, id, out);
+                const w = try fitq_pack.exactTensor(rec);
+                if (w.dtype != .bf16 or w.rank != 2 or id >= w.shape[0] or w.shape[1] != out.len) return error.Qwen4LookupShape;
+                for (out, 0..) |*v, i| v.* = std.mem.readInt(u16, w.bytes[2 * (id * out.len + i) ..][0..2], .little);
+                return;
+            }
             // A lazy row is read into scratch: at most two bytes a value, on the heap past the stack's share.
             var small: [8192]u8 = undefined;
             const heap = if (self.reader.lazy and out.len * 2 > small.len) try self.a.alloc(u8, out.len * 2) else null;
@@ -495,6 +553,7 @@ pub fn Placed(comptime B: type) type {
         fn drop(self: *Self) void {
             self.input.drop(self.backend);
             for (self.allocations.items) |buffer| self.backend.release(buffer);
+            self.fitq_matrices.deinit(self.a);
             self.allocations.deinit(self.a);
             self.storage.deinit();
             self.* = undefined;

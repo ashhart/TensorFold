@@ -171,5 +171,26 @@ pub fn State(comptime B: type) type {
             s.last_only_run = false;
             s.phase = .ready;
         }
+        /// Advances host state after a replayed device graph performs the identical begin and forward writes.
+        pub fn commitReplay(s: *Self, tokens: []const u32) !void {
+            try s.canBegin(tokens.len);
+            for (tokens) |token| if (token >= s.c.vocab) return error.TokenOutOfRange;
+            s.base_pos = s.pos;
+            s.rows = tokens.len;
+            s.base_valid = true;
+            s.recorded = @splat(true);
+            @memcpy(s.tokens[s.base_pos..][0..tokens.len], tokens);
+            s.pos = s.base_pos + tokens.len;
+            s.phase = .verified;
+        }
+        /// Restores host state before an eager retry after an aborted graph capture attempt.
+        pub fn resetForRetry(s: *Self, saved_pos: usize) void {
+            s.pos = saved_pos;
+            s.base_pos = 0;
+            s.rows = 0;
+            s.base_valid = false;
+            s.recorded = @splat(false);
+            s.phase = .ready;
+        }
     };
 }
