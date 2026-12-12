@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+lanes: extend --loop-guard detection to the answer phase after thinking ends (#7682). Thanks to @lotar.
+
 - qwen4: optimize PLE embedding window lookup with per-batch row selection (#7750).
 
 qwen4: skip out-of-window DFlash2 prefill taps and trailing-jump tap_ring writes (#7737). Thanks to @jayleaton.
