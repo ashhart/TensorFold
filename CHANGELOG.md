@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4: DFlash2 draft RoPE reads host-built cos/sin words on Metal and CUDA, so every backend matches the reference bit for bit.
+
 - Lanes: opt-in `TF_SUFFIX_VOTE=1` (off by default) drafts a short continuation when at least three recent suffix matches agree on it; the target verifies every drafted token, so replies stay exact. Unset, `0` and the default path are unchanged.
 
 - perf(hip): reduce LDS and vectorize Flash Next sparse_lanes attention (#7556). Thanks to @AbrahamCete.
