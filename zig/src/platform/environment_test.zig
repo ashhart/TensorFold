@@ -38,6 +38,7 @@ test "environment: every strict reader refuses bad text before opening a model, 
 
 const valid_cases = @import("environment_valid_cases.zig").valid;
 const valid = valid_cases ++ [_]@TypeOf(valid_cases[0]){
+    .{ .name = "TF_GEMMA4_FORK_PREFILL", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN4_METAL_PROJECTION", .raw = "scalar", .n = 0 },
 };
 

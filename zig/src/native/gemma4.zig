@@ -142,6 +142,7 @@ fn start(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Open, 
     try enableCache(h, a, o, served, @intCast(window), problem);
     errdefer if (h.cache) |*store| disk.close(h, store);
     try disk.attach(h, o, a, problem);
+    h.host.prefix.discover = drafter == null and o.vision == null and (@import("sys").environment.read(u32, "TF_GEMMA4_FORK_PREFILL", 0) catch 0) == 1;
     h.warm = .{ .queue = model.queue };
     g.residency.hold(h) catch |err| std.log.warn("gemma4: no residency set ({s}); the first request after an idle second re-wires the weights", .{@errorName(err)});
     errdefer g.residency.drop(h);

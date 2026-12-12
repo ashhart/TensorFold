@@ -12,6 +12,7 @@ pub const Waiting = struct { leader: ?*const Job = null, id: api.Id = 0, at: u32
 /// The wait's bound (TENSORFOLD_PREFIX_WAIT_MS, 0: off) and what it did.
 pub const Wait = struct {
     ns: i96 = @as(i96, default_ms) * std.time.ns_per_ms,
+    discover: bool = false,
     waits: u64 = 0, // requests that waited for another fill's cut
     joins: u64 = 0, // of them, whole-fill joins: identical prompts that waited for a leader's whole fill
     timeouts: u64 = 0, // of them, released at the bound with the cut not reached
@@ -66,6 +67,7 @@ pub fn waits(h: *LaneHost, job: *Job) bool {
                 best = .{ .leader = l, .id = l.id, .at = at };
         }
     }
+    if (best.leader == null and h.prefix.discover) best = @import("lane_fork.zig").extend(h, job, least) orelse return false;
     if (best.leader == null) return false;
     best.since = std.Io.Clock.awake.now(h.io).toNanoseconds();
     best.waited = true;

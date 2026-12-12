@@ -2,6 +2,7 @@
 const std = @import("std");
 pub fn tests(b: *std.Build, api: *std.Build.Module, all: *std.Build.Step) void {
     b.step("test-spill-age-idle-host", "Rows retention runs on an actual idle turn without writer work").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{"spill age idle:"} })).step);
+    b.step("test-fork-prefill-host", "Scheduled and discovered prefix checkpoint sharing").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{ "prefix fork:", "prefix wait:", "whole fill:" } })).step);
     const filter = b.option([]const u8, "rows-filter", "One spill lifecycle host regression") orelse "rows_";
     const run = b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{filter} }));
     b.step("test-rows-host", "Spill lifecycle and file exactness without a GPU").dependOn(&run.step);
