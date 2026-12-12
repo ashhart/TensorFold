@@ -11,6 +11,9 @@ pub const Prepared = struct {
     forced: bool,
 };
 pub fn prepare(e: anytype, p: anytype) !Prepared {
+    return bounded(e, p, 0);
+}
+pub fn bounded(e: anytype, p: anytype, extra: usize) !Prepared {
     const a = e.arena.allocator();
     if (p.held > 0) {
         // the held drafts (a chain or a tree, in window order) come back as host tokens, grafts after them
@@ -24,7 +27,7 @@ pub fn prepare(e: anytype, p: anytype) !Prepared {
     rows[0] = p.stream.pending.?;
     @memcpy(rows[1..], p.tokens);
     const grows = p.stream.drafts and p.kind != .forced and e.alone;
-    const room = if (grows) @max(rows.len, e.cfg.family_width) else rows.len;
+    const room = if (grows) @max(rows.len, e.cfg.family_width) else rows.len + extra;
     const row_parents = try accept.rowParents(a, rows.len, p.parents);
     return .{ .constraint = p.stream.grammar.?, .rows = rows, .parents = row_parents, .room = room, .forced = p.kind == .forced };
 }
@@ -60,8 +63,11 @@ pub fn apply(e: anytype, p: anytype, prepared: Prepared, w: grammar.Window) !voi
     if (p.kind != .forced and w.rows.len == 1) p.kind = if (w.extra.len > 0) .grammar else .none;
 }
 pub fn constrain(e: anytype, p: anytype) !void {
+    return constrainBounded(e, p, 0);
+}
+pub fn constrainBounded(e: anytype, p: anytype, extra: usize) !void {
     if (p.stream.grammar == null) return @import("draft_hint.zig").attach(e, p);
-    const prepared = try prepare(e, p);
+    const prepared = try bounded(e, p, extra);
     var profile: timing.Profile = .{ .clock = e.clock };
     defer timing.record(e, p.stream, profile);
     try apply(e, p, prepared, try walk(prepared, e.arena.allocator(), &profile));
