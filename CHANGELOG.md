@@ -45,6 +45,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tp ranks: every byte after the key proof crosses the bootstrap, fate and plan links in sealed records, and an incomplete gather reports its reason (#3101).
 
+- CUDA ranks: seal liveness records after the key proof; failed gathers wipe and free their seals (#3102).
+
 
 
 - perf(hip): single-group K=64 gfx11 WMMA prefill fast path for MLX group=64 (#7566). Thanks to @AbrahamCete.
