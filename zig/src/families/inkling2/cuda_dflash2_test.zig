@@ -116,6 +116,7 @@ test "DFlash2 CUDA shared rounds are priced by the target's timed rows and a ser
     d.config = .{};
     d.step_ms = 0.25;
     d.n_shared = 0;
+    d.n_lone = 0;
     var target: lanes.fake.Fake = .{ .gpa = a };
     defer target.deinit();
     var wrapped = try lanes.drafted.Drafted.init(a, target.backend(), d.drafter());
@@ -162,10 +163,57 @@ test "Inkling 2 Mini CUDA wires copy_drafts and drafter copy_first consistently 
     d.config = .{};
     d.step_ms = 0.25;
     d.n_shared = 0;
+    d.n_lone = 0;
     try std.testing.expect(d.drafter().facts().copy_first);
     var ds: @import("cuda_dspark.zig").Drafter = undefined;
     ds.context = 4096;
     const ds_facts = ds.drafter().facts();
     try std.testing.expect(ds_facts.copy_first);
     try std.testing.expectEqual(@as(i64, 12), ds_facts.copy_match);
+}
+
+/// The depth a fresh lone stream drafts under `m` (its prior, its lone window costs if any).
+fn loneDepth(m: lanes.Model) !i64 {
+    const a = std.testing.allocator;
+    var c = try lanes.Config.init(a, m, 8, 7);
+    defer c.deinit(a);
+    var r: lanes.depth.Rule = .{ .gpa = a, .k = c.k, .prior = c.depth_prior, .most_drafts = c.most_drafts, .family_costs = &c.family_costs, .shared_costs = &c.shared_costs, .mtp_step_ms = c.mtp_step_ms, .plain_guard = c.plain_guard, .node_probabilities = c.node_probabilities, .batch_rows = c.batch_rows };
+    defer r.deinit();
+    var st: ?lanes.depth.State = null;
+    defer if (st) |*x| x.deinit(a);
+    return r.depth(.{ .state = &st, .draft_room = 1000, .finished = false, .forced = false, .sampled = true });
+}
+
+test "DFlash2 CUDA lone rounds price depths from one slot's timed verify; shared rounds keep their table" {
+    const a = std.testing.allocator;
+    var d: Drafter = undefined;
+    d.config = .{};
+    d.step_ms = 8.0 / 7.0;
+    d.n_shared = 0;
+    d.n_lone = 0;
+    var target: lanes.fake.Fake = .{ .gpa = a };
+    defer target.deinit();
+    var wrapped = try lanes.drafted.Drafted.init(a, target.backend(), d.drafter());
+    defer wrapped.deinit();
+    var tb: @import("loop_backend.zig").Backend = undefined;
+    tb.copy_drafts = true;
+    const target_facts = tb.facts();
+    try std.testing.expect(target_facts.window_costs_lone and target_facts.window_costs.len == 0);
+    // control: without lone costs a lone stream takes the no-cost rule, one draft at a first-depth rate below 0.8
+    try std.testing.expectEqual(@as(i64, 1), try loneDepth(wrapped.facts(target_facts)));
+    for (&d.shared, round_costs.widths) |*c, w| c.* = .{ .width = w, .ms = 40 + @as(f64, @floatFromInt(w)) };
+    d.n_shared = round_costs.widthsFor(4, cfg.block_size);
+    d.hold = .{.{ .streams = 1, .depth = 7, .ms = 7.9 }};
+    var before = try lanes.Config.init(a, wrapped.facts(target_facts), 8, 7);
+    defer before.deinit(a);
+    const timed = [_]lanes.config.Cost{ .{ .width = 1, .ms = 30 }, .{ .width = 2, .ms = 33 }, .{ .width = 3, .ms = 36 }, .{ .width = 4, .ms = 40 }, .{ .width = 6, .ms = 46 }, .{ .width = 8, .ms = 52 } };
+    d.n_lone = round_costs.chainCosts(&timed, cfg.block_size, &d.lone);
+    const m = wrapped.facts(target_facts);
+    try std.testing.expectEqual(@as(usize, 8), m.window_costs.len);
+    var c = try lanes.Config.init(a, m, 8, 7);
+    defer c.deinit(a);
+    for (1..9) |rows| try std.testing.expectEqual(d.lone[rows - 1].ms, c.family_costs.get(@intCast(rows)).?);
+    try std.testing.expectEqualSlices(?f64, before.shared_costs.slots, c.shared_costs.slots); // shared prices unchanged
+    // expected tokens a ms over the prior and verify(d + 1) + one block: depth 4 wins (3 a near second)
+    try std.testing.expectEqual(@as(i64, 4), try loneDepth(m));
 }
