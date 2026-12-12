@@ -3,6 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
 const check = @import("check.zig");
+const tiles = @import("contract_projection_tiles.zig");
 const probes = @import("contract_weight_only.zig");
 const fast = @import("contract_weight_only_fast.zig");
 const hc = @import("contract_hc_activation.zig");
@@ -23,6 +24,7 @@ pub const Suite = struct {
         return self;
     }
     kernels: probes.Kernels,
+    tile_cases: [tiles.count]tiles.Case = undefined,
     cases: [probes.count]probes.Case = undefined,
     hc_kernels: hc.Kernels,
     hc_cases: [hc.count]hc.Case = undefined,
@@ -90,6 +92,7 @@ pub const Suite = struct {
             .stream = stream,
             .greedy = greedy,
         };
+        try tiles.collect(a, gpu, stream, &self.kernels, &self.tile_cases, out);
         try probes.collect(a, gpu, stream, &self.kernels, &self.cases, out);
         const pick = try self.greedy.function("tf_argmax_rows_i32_kernel");
         try fast.collect(a, gpu, stream, &self.kernels, pick, &self.argmax_cases, out);
@@ -110,6 +113,7 @@ pub const Suite = struct {
         if (self.qsa_scores_suite) |scores| scores.destroy(a);
         if (self.qsa_select_suite) |selection| selection.destroy(a);
         if (self.qsa_attn_suite) |attention| attention.destroy(a);
+        for (&self.tile_cases) |*case| case.deinit();
         for (&self.cases) |*case| case.deinit();
         for (&self.hc_cases) |*case| case.deinit();
         for (&self.pointwise_cases) |*case| case.deinit();

@@ -3,8 +3,9 @@ const std = @import("std");
 const registry = @import("registry.zig");
 const limits = @import("limits.zig");
 const fast = @import("weight_only_fast_records.zig");
+const tiles = @import("projection_tile_records.zig");
 fn fiveSm(name: []const u8) bool {
-    for (fast.cuda) |r| if (std.mem.eql(u8, r.launch.name, name)) return true;
+    for (fast.cuda ++ tiles.cuda) |r| if (std.mem.eql(u8, r.launch.name, name)) return true;
     return false;
 }
 test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying another compiler" {
@@ -59,5 +60,5 @@ test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying 
         try t.expectEqual(@as(usize, 5), try registry.checkCuda(a, &.{absent}, true));
     }
     try t.expectEqual(@as(usize, 32 + 3 * 5 + 4), count);
-    try t.expectEqual(fast.cuda.len, five);
+    try t.expectEqual(fast.cuda.len + tiles.cuda.len, five);
 }
