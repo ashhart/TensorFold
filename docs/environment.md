@@ -458,6 +458,8 @@ stops the start with the variable, the supplied text and the accepted forms.
 | `TF_FLASHNEXT_CHUNK` | Whole prompt rows a pass, 1 through 16384; default 3072 |
 | `TF_FLASHNEXT_CHUNK_SOLO` | Whole prompt rows a pass with no stream decoding, from the chunk `TF_FLASHNEXT_CHUNK` resolves to through 16384; unset or blank is the larger of that chunk and 8192 on a server of one stream, and that chunk elsewhere |
 | `TF_FLASHNEXT_FACT_ROWS` | Exactly `0`, `64` or `128`; default 64. `128` uses the opt-in 128-pair items; `0` never takes the tiles; any other value stops the start |
+| `TF_FLASHNEXT_W4A4_PREFILL` | Exactly `0` or `1`; default off. On CUDA `sm_120a+` prompt tiles (`rows >= 32`), `1` quantizes activations to NVFP4 and runs NVFP4 x NVFP4 routed-expert tiles (`nvfp4_experts_w4a4_sm120`) |
+| `TF_FLASHNEXT_W4A4_UP_ONLY` | Exactly `0` or `1`; default off. With `TF_FLASHNEXT_W4A4_PREFILL=1`, restricts W4A4 tiles to RMSNorm-ed gate+up SwiGLU and keeps `down_f32` on BF16-act FACT128 |
 | `TF_FLASHNEXT_KV_PAGE_TEST` | Whole page size the kernels take: whole blocks of the indexer's ratio up to the window; unset or blank leaves the plain caches |
 | `TF_FLASHNEXT_CONFIDENCE` | Finite number, negative values included; default -0.4, the chain's own stop |
 | `TF_FLASHNEXT_PROMPT` | Exactly `rows` for the rows path; unset or blank keeps the plain path |

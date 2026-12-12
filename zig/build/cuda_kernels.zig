@@ -161,6 +161,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "nemotron_latent", .flags = glue }, // ours: a latent MoE's wide picks, share sums and shared add
     .{ .name = "ck_lane", .flags = &.{"-O3"}, .arch_specific = true, .min_sm = 80 }, // lane4.cu A8, FP8 x FP8; sm_12xa fp8 mma
     .{ .name = "ck_experts", .flags = &.{"-O3"}, .arch_specific = true, .min_sm = 80 }, // ours: NVFP4 x NVFP4 experts (sm_121a)
+    .{ .name = "nvfp4_experts_w4a4_sm120", .flags = &.{"-O3"}, .arch_specific = true, .min_sm = 80 }, // NVFP4 x NVFP4 expert prompt tiles (sm_12xa)
     .{ .name = "norms", .flags = &.{"-O3"} }, // ours: RMS norm rows for every family (cuda/norms.zig)
     .{ .name = "nvfp4_round", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: bf16 rows rounded to NVFP4 in place (cuda/nvfp4_round.zig)
     .{ .name = "embed_rows", .flags = &.{"-O3"} }, // ours: MLX affine and bf16 token rows (cuda/embed_rows.zig)

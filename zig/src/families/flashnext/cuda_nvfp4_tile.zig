@@ -22,6 +22,25 @@ pub fn run(k: anytype, pt: usize, s: cuda.Stream, epi: cuda.experts.Epi, in: cud
     return launch(&k.nvfp4, s, epi, in, l, p, out, items, skip);
 }
 
+/// Return loaded W4A4 prompt tiles when opted in (`rows` is tokens for up, routed pairs for down).
+pub fn w4a4(k: anytype, pt: usize, epi: cuda.experts.Epi, l: cuda.experts.Layer, rows: usize) ?*const cuda.nvfp4_w4a4.W4a4 {
+    if (comptime !@hasField(@typeInfo(@TypeOf(k)).pointer.child, "w4a4")) return null;
+    if (pt == 16) return null;
+    if (comptime @hasField(@typeInfo(@TypeOf(k)).pointer.child, "forms")) {
+        if (comptime @hasField(@TypeOf(k.forms), "w4a4_up_only")) {
+            if (k.forms.w4a4_up_only and epi != .up) return null;
+        }
+    }
+    const w = if (k.w4a4) |*w| w else return null;
+    return if (w.takes(cuda.nvfp4_w4a4.min_capability, epi, l, rows)) w else null;
+}
+
+/// `run`, with the W4A4 tiles in its place when `w4a4` takes the call.
+pub fn runRows(k: anytype, pt: usize, s: cuda.Stream, epi: cuda.experts.Epi, in: cuda.experts.Rows, l: cuda.experts.Layer, p: cuda.grouped.Plan, out: u64, items: usize, skip: i32, rows: usize) !void {
+    if (w4a4(k, pt, epi, l, rows)) |w| return w.run(s, epi, in, l, p, out, items, skip, rows);
+    return run(k, pt, s, epi, in, l, p, out, items, skip);
+}
+
 test {
     _ = @import("cuda_nvfp4_tile_test.zig");
 }

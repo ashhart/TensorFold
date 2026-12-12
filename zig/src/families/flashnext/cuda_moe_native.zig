@@ -110,8 +110,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     // Keep the interleaved 11-slot scan: only E and the routed launch bound change.
                     try self.k.router.route(self.stream, picks, pairs, e, pt, plan);
                     const items = cuda.grouped.maxItems(item_pairs, e, pt);
-                    try nvfp4_tile.run(self.k, pt, self.stream, .up, .{ .x = s.mixed, .stride = dims, .slots = s.slots }, owned.view(), plan, s.moe_act, items, skip);
-                    try nvfp4_tile.run(self.k, pt, self.stream, .down_f32, .{ .x = s.moe_act, .stride = owned.width }, owned.view(), plan, s.y, items, skip);
+                    try nvfp4_tile.runRows(self.k, pt, self.stream, .up, .{ .x = s.mixed, .stride = dims, .slots = s.slots }, owned.view(), plan, s.moe_act, items, skip, n);
+                    try nvfp4_tile.runRows(self.k, pt, self.stream, .down_f32, .{ .x = s.moe_act, .stride = owned.width }, owned.view(), plan, s.y, items, skip, pairs);
                 },
                 .fp8g => try fp8(self.k, self.stream, s.picks, s.mixed, owned.view(), plan, pairs, n, s.y, s.moe_act, s.slots, native.world),
                 .bf16 => {

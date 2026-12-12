@@ -36,7 +36,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, fa
     const moe = b.step("test-moetile-host", "Shared down slot fixtures, launch dispatch and contract records without a GPU");
     all.dependOn(moe);
     moe.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{ "shared down stride", "experts FACT layout" } })).step);
-    moe.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "K32 family dispatch", "FACT_ROWS 128" } })).step);
+    moe.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "K32 family dispatch", "FACT_ROWS 128", "W4A4 dispatch" } })).step);
     const fixtures = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/moetile_tests.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "flashnext", .module = family } } });
     moe.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fixtures })).step);
     const root = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_flashnext_glue_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "flashnext", .module = family } } });
@@ -60,4 +60,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, fa
     const vs_contract_run = b.addRunArtifact(b.addTest(.{ .root_module = vs_contract }));
     b.step("test-flashnext-gdn-vsplit-contract-host", "Real parallel-V launch packing, complete adapter compile and independent FP32 witness without devices").dependOn(&vs_contract_run.step);
     all.dependOn(&vs_contract_run.step);
+    const w4a4_run = b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"w4a4:"} }));
+    b.step("test-nvfp4-w4a4-host", "NVFP4 W4A4 expert tiles: quantizer, fragment and scale layout against the real packer, launch ABI, without a GPU").dependOn(&w4a4_run.step);
+    all.dependOn(&w4a4_run.step);
 }

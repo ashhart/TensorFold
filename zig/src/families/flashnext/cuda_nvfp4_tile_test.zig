@@ -94,3 +94,62 @@ test "FACT_ROWS 128 alone widens prompt plan items; legacy thresholds and decode
     k.forms.fact_rows = std.math.maxInt(usize);
     try std.testing.expectEqual(@as(usize, 16), tile.size(&k, 8192));
 }
+
+const Seen = struct {
+    var ids: [4]usize = undefined;
+    var n: usize = 0;
+    fn launch(f: cuda.abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: cuda.abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
+        ids[n] = @intFromPtr(f.?);
+        n += 1;
+        return 0;
+    }
+};
+
+test "W4A4 dispatch: loaded prompt tiles with enough rows quantize then multiply; up_only keeps down on FACT128" {
+    const t = std.testing;
+    var driver: cuda.Driver = undefined;
+    driver.api.cuLaunchKernel = Seen.launch;
+    var k: struct {
+        nvfp4: cuda.experts.Nvfp4Experts,
+        expert_tile: ?cuda.experts_tile.Tile,
+        w4a4: ?cuda.nvfp4_w4a4.W4a4,
+        forms: struct { w4a4_up_only: bool = false } = .{},
+    } = .{ .nvfp4 = undefined, .expert_tile = null, .w4a4 = null };
+    k.nvfp4.warps = 4;
+    for (&k.nvfp4.fact128_fns, 0..) |*f, i| f.* = Mock.function(&driver, i + 41);
+    const s: cuda.Stream = .{ .d = &driver, .handle = null };
+    const layer: cuda.experts.Layer = .{ .format = .nvfp4, .up = 20, .down = 30, .up_scale = 40, .down_scale = 50, .width = 192, .dims = 256, .experts = 6, .limit = 3 };
+    const plan: cuda.grouped.Plan = .{ .items = 60, .counts = 70, .members = 80, .rank = 90, .hist = 100 };
+    const up_in: cuda.experts.Rows = .{ .x = 10, .stride = 256, .slots = 3 };
+    const down_in: cuda.experts.Rows = .{ .x = 10, .stride = 192 };
+    // not loaded: FACT128
+    Seen.n = 0;
+    try tile.runRows(&k, 128, s, .up, up_in, layer, plan, 110, 3, 5, 100);
+    try t.expectEqualSlices(usize, &.{41}, Seen.ids[0..Seen.n]);
+    k.w4a4 = .{
+        .mod = undefined,
+        .quant = Mock.function(&driver, 101),
+        .fns = .{ Mock.function(&driver, 102), Mock.function(&driver, 103) },
+        .codes = .{ .d = &driver, .ptr = 0x1000, .len = 1 << 30 },
+        .scales = .{ .d = &driver, .ptr = 0x2000, .len = 1 << 30 },
+        .inv_g = .{ .d = &driver, .ptr = 0x3000, .len = 1 << 30 },
+    };
+    Seen.n = 0;
+    try tile.runRows(&k, 128, s, .up, up_in, layer, plan, 110, 3, 5, 100);
+    try tile.runRows(&k, 64, s, .down_f32, down_in, layer, plan, 110, 3, 5, 300);
+    try t.expectEqualSlices(usize, &.{ 101, 102, 101, 103 }, Seen.ids[0..Seen.n]);
+    // w4a4_up_only restricts W4A4 to gate+up SwiGLU and keeps down_f32 on FACT128
+    k.forms.w4a4_up_only = true;
+    Seen.n = 0;
+    try tile.runRows(&k, 128, s, .up, up_in, layer, plan, 110, 3, 5, 100);
+    try tile.runRows(&k, 128, s, .down_f32, down_in, layer, plan, 110, 3, 5, 300);
+    try t.expectEqualSlices(usize, &.{ 101, 102, 42 }, Seen.ids[0..Seen.n]);
+    k.forms.w4a4_up_only = false;
+    // decode form, too few rows, and unaligned width fall back to FACT128
+    Seen.n = 0;
+    try tile.runRows(&k, 128, s, .up, up_in, layer, plan, 110, 3, 5, 31);
+    var odd = layer;
+    odd.width = 160; // down's 160 inputs are 2.5 steps
+    try tile.runRows(&k, 128, s, .down_f32, down_in, odd, plan, 110, 3, 5, 300);
+    try t.expectEqualSlices(usize, &.{ 41, 42 }, Seen.ids[0..Seen.n]);
+}
