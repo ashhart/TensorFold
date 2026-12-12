@@ -61,3 +61,150 @@ test "loop guard fires, closes thinking, and latches once" {
     _ = try s.commit(gpa, &.{8}, &.{});
     try std.testing.expect(!s.finished and s.loop_period.? == 1);
 }
+
+test "answer-phase loop guard catches short and long cycles without cutting normal boilerplate" {
+    const gpa = std.testing.allocator;
+    // 1. Short cycle (period=2) in answer phase: 300 tokens (< 512) must not trip; 512+ after warm_in stops cleanly.
+    {
+        var s = try stream.Stream.init(gpa, .{
+            .id = "ans-short",
+            .prompt = &.{1},
+            .max_new = 2000,
+            .think_close = &.{ 90, 91, 92 },
+            .think_end = 91,
+            .loop_guard = true,
+        });
+        defer s.deinit(gpa);
+        var thk: [21]u32 = undefined;
+        for (0..20) |i| thk[i] = @intCast(500 + i);
+        thk[20] = 91;
+        _ = try s.commit(gpa, &thk, &.{});
+        try std.testing.expect(!s.think_open and s.answer_from.? == 21);
+
+        var ans: std.ArrayList(u32) = .empty;
+        defer ans.deinit(gpa);
+        for (0..stream.answer_warm_in) |i| try ans.append(gpa, @intCast(2000 + i));
+        for (0..300) |i| try ans.append(gpa, if (i % 2 == 0) 40 else 41);
+        try std.testing.expectEqual(ans.items.len, try s.commit(gpa, ans.items, &.{}));
+        try std.testing.expect(!s.finished and s.answer_loop_period == null);
+
+        var more: [250]u32 = undefined;
+        for (0..more.len) |i| more[i] = if ((300 + i) % 2 == 0) 40 else 41;
+        const landed = try s.commit(gpa, &more, &.{});
+        try std.testing.expect(s.finished and s.reason == .stop);
+        try std.testing.expectEqual(@as(?u32, 2), s.answer_loop_period);
+        // Fires at answer_warm_in + period(2) + answer_short_min_run(512) = 578 answer tokens -> 214 of `more`.
+        try std.testing.expectEqual(@as(usize, 214), landed);
+    }
+
+    // 2. Long heredoc cycle (period=48) in answer phase: 1-token vs 6-token windows stop at the exact same token.
+    const runLongAns = struct {
+        fn go(step: usize) !usize {
+            var prng = std.Random.DefaultPrng.init(17);
+            const r = prng.random();
+            var s = try stream.Stream.init(gpa, .{
+                .id = "ans-long",
+                .prompt = &.{1},
+                .max_new = 4000,
+                .think_close = &.{ 90, 91, 92 },
+                .think_end = 91,
+                .loop_guard = true,
+            });
+            defer s.deinit(gpa);
+            _ = try s.commit(gpa, &.{ 101, 102, 91 }, &.{});
+            var tokens: std.ArrayList(u32) = .empty;
+            defer tokens.deinit(gpa);
+            for (0..100) |_| try tokens.append(gpa, 1000 + r.uintLessThan(u32, 40000));
+            var heredoc: [48]u32 = undefined;
+            for (&heredoc) |*t| t.* = 1000 + r.uintLessThan(u32, 40000);
+            while (tokens.items.len < 2000) try tokens.append(gpa, heredoc[(tokens.items.len - 100) % heredoc.len]);
+            var at: usize = 0;
+            while (at < tokens.items.len and !s.finished) {
+                const win = tokens.items[at..@min(at + step, tokens.items.len)];
+                const take = if (stream.loopCut(&s, win)) |cut| win[0 .. cut + 1] else win;
+                _ = try s.commit(gpa, take, &.{});
+                at += take.len;
+            }
+            try std.testing.expect(s.finished and s.reason == .stop);
+            try std.testing.expectEqual(@as(?u32, 48), s.answer_loop_period);
+            return s.emitted().len - s.answer_from.?;
+        }
+    }.go;
+    const want_ans = 100 + 48 + stream.answer_long_min_repeat;
+    try std.testing.expectEqual(want_ans, try runLongAns(1));
+    try std.testing.expectEqual(want_ans, try runLongAns(6));
+
+    // 3. Copying a 1500-token solution verbatim once from thinking into the answer must not false-trigger.
+    {
+        var prng = std.Random.DefaultPrng.init(29);
+        const r = prng.random();
+        var s = try stream.Stream.init(gpa, .{
+            .id = "think-to-ans-copy",
+            .prompt = &.{1},
+            .max_new = 4000,
+            .think_close = &.{ 90, 91, 92 },
+            .think_end = 91,
+            .loop_guard = true,
+        });
+        defer s.deinit(gpa);
+        var code_block: [1500]u32 = undefined;
+        for (&code_block) |*t| t.* = 5000 + r.uintLessThan(u32, 40000);
+        _ = try s.commit(gpa, &code_block, &.{});
+        _ = try s.commit(gpa, &.{91}, &.{});
+        try std.testing.expect(!s.finished and !s.think_open);
+        _ = try s.commit(gpa, &code_block, &.{});
+        try std.testing.expect(!s.finished and s.answer_loop_period == null);
+    }
+
+    // 4. Non-thinking stream (think_open=false) with loop_guard catches repeated heredoc lines cleanly.
+    {
+        var prng = std.Random.DefaultPrng.init(41);
+        const r = prng.random();
+        var s = try stream.Stream.init(gpa, .{
+            .id = "no-think-guard",
+            .prompt = &.{1},
+            .max_new = 3072,
+            .think_close = &.{91},
+            .think_end = 91,
+            .think_open = false,
+            .loop_guard = true,
+        });
+        defer s.deinit(gpa);
+        var line: [20]u32 = undefined;
+        for (&line) |*t| t.* = 3000 + r.uintLessThan(u32, 30000);
+        var tokens: std.ArrayList(u32) = .empty;
+        defer tokens.deinit(gpa);
+        try tokens.append(gpa, 200001);
+        try tokens.append(gpa, 200004);
+        while (tokens.items.len < 2000) try tokens.append(gpa, line[(tokens.items.len - 2) % line.len]);
+        var at: usize = 0;
+        while (at < tokens.items.len and !s.finished) {
+            const win = tokens.items[at..@min(at + 6, tokens.items.len)];
+            const take = if (stream.loopCut(&s, win)) |cut| win[0 .. cut + 1] else win;
+            _ = try s.commit(gpa, take, &.{});
+            at += take.len;
+        }
+        try std.testing.expect(s.finished and s.reason == .stop);
+        try std.testing.expectEqual(@as(?u32, 20), s.answer_loop_period);
+        try std.testing.expectEqual(@as(usize, 2 + 20 + stream.answer_long_min_repeat), s.emitted().len);
+    }
+
+    // 5. Single batch crossing think_end into >32 answer tokens reserves answer_long_loop atomically.
+    {
+        var s = try stream.Stream.init(gpa, .{
+            .id = "cross-think-end",
+            .prompt = &.{1},
+            .max_new = 500,
+            .think_close = &.{91},
+            .think_end = 91,
+            .loop_guard = true,
+        });
+        defer s.deinit(gpa);
+        var batch: [45]u32 = undefined;
+        for (0..4) |i| batch[i] = @intCast(100 + i);
+        batch[4] = 91;
+        for (5..batch.len) |i| batch[i] = @intCast(300 + i);
+        try std.testing.expectEqual(@as(usize, 45), try s.commit(gpa, &batch, &.{}));
+        try std.testing.expect(!s.think_open and s.answer_from.? == 5 and s.answer_long_loop.upto == 40);
+    }
+}
