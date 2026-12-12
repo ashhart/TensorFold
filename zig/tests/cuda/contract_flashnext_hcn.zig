@@ -22,7 +22,7 @@ const most = 3072;
 
 pub const Kind = enum { down, up, mxfp8_down_act, mxfp8_up_mix, mxfp8_up_mix_n16 };
 pub const Fault = enum { none, rz, raw, mxfp8_rz, mxfp8_raw, mxfp8_n16_raw };
-pub const Entry = struct { name: []const u8, kind: Kind, di: usize = 1, fault: Fault = .none };
+pub const Entry = struct { name: []const u8, kind: Kind, di: usize = 1, fault: Fault = .none, pdl: bool = false, inj: usize = 1 };
 
 pub const entries = [_]Entry{
     .{ .name = "cuda flashnext fn_hcn_down2 (normalize and fp32 down, 32-row tiles)", .kind = .down, .di = 0 },
@@ -34,6 +34,10 @@ pub const entries = [_]Entry{
     .{ .name = "cuda flashnext fn_hcn_mxfp8_down_act_2w_sk8 (small-M SK=8 MXFP8 down+act)", .kind = .mxfp8_down_act },
     .{ .name = "cuda flashnext fn_hcn_mxfp8_up_mix_dec16_k4 (small-M MXFP8 up+mix with XSM)", .kind = .mxfp8_up_mix },
     .{ .name = "cuda flashnext fn_hcn_mxfp8_up_mix_dec16_k4_n16 (small-M 16-col MXFP8 up+mix)", .kind = .mxfp8_up_mix_n16 },
+    .{ .name = "cuda flashnext fn_hcn_mxfp8_down_act_2w_sk8 under PDL (sm_90 and later)", .kind = .mxfp8_down_act, .pdl = true },
+    .{ .name = "cuda flashnext fn_hcn_mxfp8_down_act_2w_sk8 without injection (mixer read-out)", .kind = .mxfp8_down_act, .inj = 0 },
+    .{ .name = "cuda flashnext fn_hcn_mxfp8_up_mix_dec16_k4 under PDL (sm_90 and later)", .kind = .mxfp8_up_mix, .pdl = true },
+    .{ .name = "cuda flashnext fn_hcn_mxfp8_up_mix_dec16_k4_n16 under PDL (sm_90 and later)", .kind = .mxfp8_up_mix_n16, .pdl = true },
     .{ .name = "control: fn_hcn_mxfp8_down_act_2w_sk8 rounding ACT toward zero", .kind = .mxfp8_down_act, .fault = .mxfp8_rz },
     .{ .name = "control: fn_hcn_mxfp8_up_mix_dec16_k4 gating unrounded up rows", .kind = .mxfp8_up_mix, .fault = .mxfp8_raw },
     .{ .name = "control: fn_hcn_mxfp8_up_mix_dec16_k4_n16 gating unrounded up rows", .kind = .mxfp8_up_mix_n16, .fault = .mxfp8_n16_raw },
@@ -79,6 +83,7 @@ pub const Hcn = struct {
     lane: *const cuda.qmmf.Lane,
     t: *const tk.TileKernels,
     ctl: ?cuda.Function = null,
+    pdl_ok: bool = false, // PDL launches where the engine would take them (cuda_pdl.enabled)
     shape: c.Shape = .{ .rows = 0, .n = 0, .k = 0 },
     w: cuda.qmmf.Weight = undefined,
     h: u64 = 0,
@@ -156,16 +161,18 @@ pub const Hcn = struct {
             if (fill == .nonfinite) plantNonfinite(norm, m, wide);
             self.norm = try self.rig.input(std.mem.sliceAsBytes(norm));
             if (self.entry.kind == .mxfp8_down_act) {
-                self.w = try self.uploadMxfp8(r, n_down, wide, 118);
-                self.part = try self.rig.scratch(8 * m * n_down * 4);
-                self.up = try self.rig.scratch(m * n_down * 4);
+                const rows = self.downRows();
+                self.w = try self.uploadMxfp8(r, rows, wide, 118);
+                self.part = try self.rig.scratch(8 * m * rows * 4);
+                self.up = try self.rig.scratch(m * rows * 4);
                 self.xs = try self.rig.scratch(m * (low / 32) * 4);
                 try self.out(m * low * 2);
-                try self.out(m * streams * 2);
+                if (self.entry.inj == 1) try self.out(m * streams * 2);
             } else {
                 const act = try a.alloc(u16, m * 256);
                 defer a.free(act);
                 for (act) |*x| x.* = c.toBf16(r.float(f32) * 2 - 1);
+                if (fill == .nonfinite) plantNonfinite(act, m, 256); // the up's ACT rows, as well as the normed rows
                 self.act = try self.rig.input(std.mem.sliceAsBytes(act));
                 self.w = try self.uploadMxfp8(r, wide, 256, 121);
                 self.up = try self.rig.scratch(m * wide * 2);
@@ -220,6 +227,16 @@ pub const Hcn = struct {
         return true;
     }
 
+    /// The down's rows: the low rows and, on a layer read-out, the four injection rows.
+    fn downRows(self: *const Hcn) usize {
+        return low + if (self.entry.inj == 1) streams else 0;
+    }
+
+    /// Without injection the act rows stand where the injection pointer goes, as readoutNative passes them.
+    fn injOut(self: *const Hcn, o: []const u64) u64 {
+        return if (self.entry.inj == 1) o[1] else o[0];
+    }
+
     fn out(self: *Hcn, len: usize) !void {
         self.outs[self.nout] = try self.rig.output(len);
         self.lens[self.nout] = len;
@@ -229,12 +246,13 @@ pub const Hcn = struct {
     fn ours(self: *Hcn, o: []const u64) !void {
         const m = self.shape.rows;
         const s = self.rig.s;
+        const pdl = self.entry.pdl and self.pdl_ok;
         switch (self.entry.kind) {
             .down => return tiles.fusedDown(self.ctl orelse self.t.hcn_down[self.entry.di], tk.hcn_down_mt[self.entry.di], s, self.h, self.pss, self.scale, self.w, o[0], m, eps),
             .up => return tiles.fusedUpMix(self.ctl orelse self.t.hcn_up, s, self.act, self.w, self.h, self.pss, self.scale, o[0], o[1], m, eps),
-            .mxfp8_down_act => return tiles.downActSmallMxfp8(self.ctl orelse self.t.hcn_down_act_2w_sk8, false, s, self.norm, self.w, self.part, self.t.hc_cnt.ptr, o[0], o[1], m, 1),
-            .mxfp8_up_mix => return tiles.upMixSmallMxfp8(self.ctl orelse self.t.hcn_up_mix_dec16_k4, false, s, self.act, self.w, self.norm, o[0], o[1], m),
-            .mxfp8_up_mix_n16 => return tiles.upMixSmallMxfp8N16(self.ctl orelse self.t.hcn_up_mix_dec16_k4_n16, false, s, self.act, self.w, self.norm, o[0], m),
+            .mxfp8_down_act => return tiles.downActSmallMxfp8(self.ctl orelse self.t.hcn_down_act_2w_sk8, pdl, s, self.norm, self.w, self.part, self.t.hc_cnt.ptr, o[0], self.injOut(o), m, self.entry.inj),
+            .mxfp8_up_mix => return tiles.upMixSmallMxfp8(self.ctl orelse self.t.hcn_up_mix_dec16_k4, pdl, s, self.act, self.w, self.norm, o[0], o[1], m),
+            .mxfp8_up_mix_n16 => return tiles.upMixSmallMxfp8N16(self.ctl orelse self.t.hcn_up_mix_dec16_k4_n16, pdl, s, self.act, self.w, self.norm, o[0], m),
         }
     }
 
@@ -253,7 +271,7 @@ pub const Hcn = struct {
             },
             .mxfp8_down_act => {
                 try self.lane.matmulF32(s, self.norm, wide, m, self.w, self.up, self.part);
-                return self.glue.hcReduceAct(s, self.up, o[0], self.xs, o[1], 1, m, streams, low, n_down, 1);
+                return self.glue.hcReduceAct(s, self.up, o[0], self.xs, self.injOut(o), 1, m, streams, low, self.downRows(), self.entry.inj);
             },
             .mxfp8_up_mix => {
                 try self.lane.matmul(s, self.act, 256, m, self.w, self.up, 0);
@@ -269,6 +287,14 @@ pub const Hcn = struct {
     pub fn run(self: *Hcn) !void {
         try self.ours(self.outs[0..self.nout]);
         try self.rig.s.synchronize();
+        if (self.entry.kind == .mxfp8_down_act) try self.countersReset();
+    }
+
+    /// The down's last-CTA counters are back at zero after every pass, whatever its row count, as the next pass needs.
+    fn countersReset(self: *Hcn) !void {
+        var cnt: [tk.hcn_down_act_max_tiles * 4]u8 = undefined;
+        try self.t.hc_cnt.download(0, &cnt);
+        if (std.mem.indexOfNone(u8, &cnt, &.{0}) != null) return error.HcnCountersNotReset;
     }
 
     /// The scratch the replaced launches write: the outputs' layout back to back, poisoned like them (0xff).
@@ -349,9 +375,11 @@ pub const Set = struct {
         const mxfp8_rz = try set.ctl.function("tf_ctl_hcn_mxfp8_down_act_2w_sk8_rz");
         const mxfp8_raw = try set.ctl.function("tf_ctl_hcn_mxfp8_up_mix_dec16_k4_raw");
         const mxfp8_n16_raw = try set.ctl.function("tf_ctl_hcn_mxfp8_up_mix_dec16_k4_n16_raw");
+        const pdl_ok = flash.pdl.enabled(true, try gpu.d.currentCapability());
         for (&set.items, entries) |*x, e| x.* = .{
             .rig = .{ .gpu = gpu, .s = s },
             .entry = e,
+            .pdl_ok = pdl_ok,
             .glue = &set.glue,
             .lane = &set.lane,
             .t = &set.t,
