@@ -264,10 +264,16 @@ pub fn step(h: *LaneHost, at: usize) u64 {
 /// A long prompt's step, timed while its share owes decoders a part of it; its rows as `step` counts them.
 pub fn longStep(h: *LaneHost, at: usize) u64 {
     h.filling.items[at].reborrow(); // as step's: its share and srpt read the rows it has left after it
-    const decoding = runnable(h) > 0;
+    const live = runnable(h);
+    const decoding = live > 0;
     if (h.srpt.on) return srptStep(h, at, decoding);
     // an engine default shares only while the prompt has the threshold's rows left; the flag shares every long prompt
-    const p = if (h.share.defaulted and remaining(h, h.filling.items[at]) < Share.default_arm_rows) 1 else h.share.p;
+    const base_p = if (h.share.defaulted and remaining(h, h.filling.items[at]) < Share.default_arm_rows) 1 else h.share.p;
+    // With multiple live decoders and no explicit/default share or PREFILL_BETWEEN bound, favor decoders over 1:1 fills
+    const p = if (live > 1 and base_p >= 1 and h.between_rows == 0 and !h.share.defaulted and !h.share.env_share and h.info_.decode_share == null)
+        @max(Share.min_share, 1.0 / @as(f64, @floatFromInt(live + 1)))
+    else
+        base_p;
     // timed on the host, so a step owed to decoders ends on the GPU; at p = 1 none is owed, and no earlier mark stays
     h.filling.items[at].stream.settle_step = decoding and p < 1;
     if (p >= 1) return step(h, at);

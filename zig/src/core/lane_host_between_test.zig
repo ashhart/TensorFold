@@ -105,6 +105,7 @@ test "prefill between: off is main's one chunk a visit; on runs whole chunks up 
 
 test "prefill between: nothing decoding keeps main's visit; a time share's debt still ends it" {
     try std.testing.expectEqual(@as(u32, 16), try oneVisit(.{ .bound = 64, .decoders = 0 }));
+    try std.testing.expectEqual(@as(u32, 64), try oneVisit(.{ .bound = 64, .decoders = 2 }));
     try std.testing.expectEqual(@as(u32, 16), try oneVisit(.{ .bound = 64, .p = 0.5 })); // the first chunk owes the round
 }
 
