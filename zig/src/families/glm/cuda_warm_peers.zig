@@ -97,6 +97,12 @@ pub fn graphs(value: ?[]const u8) error{LinkGraphs}!?[2][]const u8 {
     return .{ prev, next };
 }
 
+/// TF_GLM_LINK_GRAPHS's links share the world communicator's proxy: with their own, batched decode ran 2% slower.
+pub fn shareLinks() void {
+    const named = (graphs(@import("sys").environment.rawText("TF_GLM_LINK_GRAPHS")) catch null) != null;
+    if (named and std.c.getenv("NCCL_COMM_SPLIT_SHARE_RESOURCES") == null) _ = @import("sys").env.setenv("NCCL_COMM_SPLIT_SHARE_RESOURCES", "1", 0);
+}
+
 pub fn warm(io: std.Io, d: *const cuda.Driver, g: *cuda.tp_group.Group, peers: Peers, diag: *const cuda.p2p_report.Session) !void {
     return warmWith(d, g, peers, Clock{ .io = io }, deadline.timeout_ms, Action{ .g = g, .peers = peers, .diag = diag });
 }

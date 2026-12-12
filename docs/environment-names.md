@@ -202,6 +202,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `MUSE_TEACHER` | tool | other |
 | `NCCL_ALGO` | release, tool, test | other |
 | `NCCL_COMM_ID` | release, tool, test | other |
+| `NCCL_COMM_SPLIT_SHARE_RESOURCES` | release, tool, test | other |
 | `NCCL_CUMEM_ENABLE` | release, tool, test | other |
 | `NCCL_CUMEM_HOST_ENABLE` | release, tool, test | other |
 | `NCCL_DEBUG` | release, tool, test | logs |
