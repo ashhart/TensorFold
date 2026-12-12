@@ -74,6 +74,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_FLASHNEXT_CHUNK_SOLO` | release, tool, test | other |
 | `TF_FLASHNEXT_CONFIDENCE` | release, tool, test | other |
 | `TF_FLASHNEXT_DECODE_GRAPH` | release, tool, test | other |
+| `TF_FLASHNEXT_DENSE_QUANT` | release, tool, test | other |
 | `TF_FLASHNEXT_DEPTH_LOG` | release, tool, test | logs |
 | `TF_FLASHNEXT_DRAFTS` | release, tool, test | other |
 | `TF_FLASHNEXT_DRAFTS_GREEDY` | release, tool, test | other |
