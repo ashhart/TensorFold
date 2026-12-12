@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- gemma: add opt-in persistent text prompt-cache restart recovery (#7747).
+
 - Add opt-in TF_INKLING2_PROMPT_ROWS prefill pass-row cap for CUDA Inkling-2-Mini (#7707). Thanks to @lotar.
 
 - Scale multi-decoder longStep fill share when TENSORFOLD_PREFILL_BETWEEN is off (#7702). Thanks to @lotar.
