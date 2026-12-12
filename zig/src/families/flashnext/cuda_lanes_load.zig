@@ -24,7 +24,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
             if (o.context > prompt.max_tokens) return error.ContextOverWindow;
             if (o.segments != 1) return error.UnsupportedOption;
-            if (o.tp != 1 and o.tp != 2) return error.FlashNextRanksOverTwo;
+            if (o.tp != 1 and o.tp != 2 and o.tp != 4) return error.FlashNextRanksOverTwo;
             if (o.rank >= o.tp) return error.BadRank;
             const page_tokens = try @import("cuda_kv_lanes.zig").NS(S).paging();
             // TF_KV_SHARE, decided once: refused on ranks, without pages or with in-pass keeps; off without a cache
@@ -46,7 +46,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const mode = checked.mode;
             const served = mode == .modelopt or mode == .exl3 or mode == .tfq3;
             if (flashnext_geom.isQwen4Moe(S) and !flashnext_geom.qwen4MoeServes(served, o.tp, o.slide, captured != null)) {
-                std.log.warn("flashnext: the qwen4_moe shape serves ModelOpt NVFP4, EXL3 or TFQ on one GPU with our own glue", .{});
+                std.log.warn("flashnext: the qwen4_moe shape serves ModelOpt NVFP4, EXL3 or TFQ at --tp 1, 2 or 4 with our own glue", .{});
                 return error.FlashNextQwen4MoeScope;
             }
             if (captured != null and !@import("cuda_widths.zig").NS(S).capturedServes(checked.widths)) {
@@ -82,15 +82,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             // a captured set replaces our glue, for comparison, when it holds every entry point this engine launches
             if (captured) |kernels| own.set = try F.comparison(gpa, io, driver, ctx, kernels, o.drafts);
             errdefer if (own.set) |*x| x.deinit();
-            if (o.tp == 2) {
-                var id = try ranks.identity(gpa, io, dir, o.context, chunk);
+            if (o.tp > 1) {
+                var id = try ranks.identityFor(gpa, io, dir, o.context, chunk, o.tp);
                 id.mtp = @intFromBool(o.drafts);
                 if (o.vision) |v| {
                     try @import("qwen_vision").media.checkLimits(v);
                     id.image_tokens = v.image_tokens;
                     id.max_images = v.max_images;
                 }
-                own.ranks = try ranks.Session.init(gpa, io, o.master orelse "127.0.0.1", o.master_port, o.rank, id, ranks.linkWait());
+                own.ranks = try ranks.Session.init(gpa, io, o.master orelse "127.0.0.1", o.master_port, o.rank, o.tp, id, ranks.linkWait());
             }
             errdefer if (own.ranks) |r| {
                 r.poison();
@@ -170,7 +170,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             } else if (own.head) |h| {
                 stream_bytes += mtp.Draft.bytes(window, h.ids.len, own.engine.chunk, own.engine.heads);
                 stream_bytes += @import("cuda_loop_draft.zig").NS(S).Extra.bytes(own.engine.loop, mtp.Draft.Layout.of(own.engine.heads), mtp.Draft.late());
-            } else if (o.drafts and o.tp == 2) stream_bytes += mtp.Draft.bytes(window, 1, own.engine.chunk, own.engine.heads);
+            } else if (o.drafts and o.tp > 1) stream_bytes += mtp.Draft.bytes(window, 1, own.engine.chunk, own.engine.heads);
             if (o.vision) |v| stream_bytes += images.maxRows(v) * @import("cuda_prompt_wt.zig").NS(S).dims * 2 + 16 * o.context;
             if (page_tokens > 0) {
                 // the lane's head runs at the engine's chunk: its cache on the stream's pages, its buffers in the run

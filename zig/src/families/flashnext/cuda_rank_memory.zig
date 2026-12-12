@@ -11,7 +11,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const Entry = core.safetensors.Entry;
 
         pub fn estimate(a: std.mem.Allocator, io: std.Io, dir: []const u8, world: usize, rank: usize) !u64 {
-            if ((world != 1 and world != 2) or rank >= world) return error.BadRank;
+            if ((world != 1 and world != 2 and world != 4) or rank >= world) return error.BadRank;
             var store = try wt.Store.open(a, io, dir);
             defer store.deinit();
             const split = try dense_split.applies(&store, world);

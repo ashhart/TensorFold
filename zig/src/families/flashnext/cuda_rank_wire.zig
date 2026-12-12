@@ -6,6 +6,8 @@ const p = std.posix;
 const net = std.Io.net;
 const auth = platform.rank_auth;
 
+pub const max_world = 4;
+pub const max_peers = max_world - 1;
 pub const max_payload = 1 << 20;
 pub const Kind = enum(u32) { hello = 1, ready, create, forward, round, drop_seq, save, restore, drop_snap, stop, ack, verify, keep, media, verify_many };
 pub const Header = struct {
@@ -88,16 +90,34 @@ fn shortPoll(fds: []p.pollfd) !usize {
 
 pub const Link = struct {
     fd: p.socket_t,
+    extra: [max_peers - 1]p.socket_t = @splat(undefined),
+    count: usize = 1,
+
+    pub fn peer(l: Link, i: usize) Link {
+        return .{ .fd = if (i == 0) l.fd else l.extra[i - 1] };
+    }
+
+    pub fn shutdown(l: Link) void {
+        for (0..l.count) |i| _ = std.c.shutdown(l.peer(i).fd, p.SHUT.RDWR);
+    }
 
     pub fn close(l: Link) void {
-        _ = std.c.shutdown(l.fd, p.SHUT.RDWR);
-        _ = std.c.close(l.fd);
+        for (0..l.count) |i| {
+            const fd = l.peer(i).fd;
+            _ = std.c.shutdown(fd, p.SHUT.RDWR);
+            _ = std.c.close(fd);
+        }
     }
 
     /// Exactly two rank processes, each proving `secret` first. Retry only the connect, never an accepted command.
     pub fn open(io: std.Io, host: []const u8, port: u16, rank: usize, timeout_ms: u64, secret: *const auth.Secret) !Link {
+        return openWorld(io, host, port, rank, 2, timeout_ms, secret);
+    }
+
+    /// `world` rank processes (2 or 4), each proving `secret` first. Rank 0 stores follower r at peer(r - 1).
+    pub fn openWorld(io: std.Io, host: []const u8, port: u16, rank: usize, world: usize, timeout_ms: u64, secret: *const auth.Secret) !Link {
         if (builtin.os.tag != .linux) return error.RankPlatform;
-        if (rank > 1 or port == 0) return error.BadRank;
+        if ((world != 2 and world != 4) or rank >= world or port == 0) return error.BadRank;
         const address = net.IpAddress.parse(host, port) catch try net.IpAddress.resolve(io, host, port);
         var storage: std.Io.Threaded.PosixAddress = undefined;
         const len = std.Io.Threaded.addressToPosix(&address, &storage);
@@ -109,24 +129,42 @@ pub const Link = struct {
             const one: c_int = 1;
             try p.setsockopt(fd, p.SOL.SOCKET, p.SO.REUSEADDR, std.mem.asBytes(&one));
             if (std.c.bind(fd, &storage.any, len) != 0) return error.RankBind;
-            if (std.c.listen(fd, 1) != 0) return error.RankListen;
-            while (true) {
+            if (std.c.listen(fd, 16) != 0) return error.RankListen;
+            var out: Link = .{ .fd = -1, .count = world - 1 };
+            var seen: u32 = 1;
+            var got: usize = 0;
+            errdefer {
+                if (out.fd >= 0) _ = std.c.close(out.fd);
+                for (out.extra) |x| if (x >= 0) {
+                    _ = std.c.close(x);
+                };
+            }
+            while (got < world - 1) {
                 try wait(fd, p.POLL.IN, until);
-                const peer = std.c.accept4(fd, null, null, p.SOCK.NONBLOCK | p.SOCK.CLOEXEC);
-                switch (p.errno(peer)) {
+                const accepted = std.c.accept4(fd, null, null, p.SOCK.NONBLOCK | p.SOCK.CLOEXEC);
+                switch (p.errno(accepted)) {
                     .SUCCESS => {
-                        if (proven(peer, secret, until)) return .{ .fd = peer };
-                        _ = std.c.close(peer);
+                        if (provenRank(accepted, world, secret, until)) |r| {
+                            const bit = @as(u32, 1) << @intCast(r);
+                            if (seen & bit == 0) {
+                                seen |= bit;
+                                if (r == 1) out.fd = accepted else out.extra[r - 2] = accepted;
+                                got += 1;
+                                continue;
+                            }
+                        }
+                        _ = std.c.close(accepted);
                     },
                     .INTR, .AGAIN => continue,
                     else => return error.RankAccept,
                 }
             }
+            return out;
         }
         while (now() < until) {
             const fd = try socket(family);
             const rc = std.c.connect(fd, &storage.any, len);
-            if (rc == 0) return prove(fd, secret, until);
+            if (rc == 0) return proveRank(fd, rank, world, secret, until);
             const e = p.errno(rc);
             if (e == .INPROGRESS or e == .INTR) {
                 wait(fd, p.POLL.OUT, until) catch |err| {
@@ -137,12 +175,21 @@ pub const Link = struct {
                 };
                 var status: c_int = 0;
                 var size: p.socklen_t = @sizeOf(c_int);
-                if (std.c.getsockopt(fd, p.SOL.SOCKET, p.SO.ERROR, &status, &size) == 0 and status == 0) return prove(fd, secret, until);
+                if (std.c.getsockopt(fd, p.SOL.SOCKET, p.SO.ERROR, &status, &size) == 0 and status == 0) return proveRank(fd, rank, world, secret, until);
             }
             _ = std.c.close(fd);
             pause();
         }
         return error.RankTimeout;
+    }
+
+    pub fn sendAll(l: Link, bytes: []const u8, until: u64) !void {
+        for (0..l.count) |i| try l.peer(i).send(bytes, until);
+    }
+
+    pub fn sendHeaderAll(l: Link, h: Header, until: u64) !void {
+        const raw = try h.encode();
+        try l.sendAll(&raw, until);
     }
 
     pub fn send(l: Link, bytes: []const u8, until: u64) !void {
@@ -197,13 +244,15 @@ pub const Link = struct {
     /// A non-consuming EOF check while a GPU collective progresses. A future control frame stays queued.
     pub fn checkPeer(l: Link) !void {
         if (builtin.os.tag == .windows) return error.RankPlatform;
-        var byte: u8 = 0;
-        const rc = std.c.recv(l.fd, &byte, 1, p.MSG.PEEK | p.MSG.DONTWAIT);
-        if (rc == 0) return error.RankDisconnected;
-        if (rc < 0) switch (p.errno(rc)) {
-            .AGAIN, .INTR => {},
-            else => return error.RankDisconnected,
-        };
+        for (0..l.count) |i| {
+            var byte: u8 = 0;
+            const rc = std.c.recv(l.peer(i).fd, &byte, 1, p.MSG.PEEK | p.MSG.DONTWAIT);
+            if (rc == 0) return error.RankDisconnected;
+            if (rc < 0) switch (p.errno(rc)) {
+                .AGAIN, .INTR => {},
+                else => return error.RankDisconnected,
+            };
+        }
     }
 };
 
@@ -212,21 +261,22 @@ fn msLeft(until: u64) u64 {
     return (until -| now()) / std.time.ns_per_ms;
 }
 
-/// Rank 0: whether the connection `peer` proved the key as rank 1 of 2. One that did not is the caller's to close.
-fn proven(peer: p.socket_t, secret: *const auth.Secret, until: u64) bool {
-    noDelay(peer) catch return false;
-    const who = auth.accept(peer, secret, &.{.flashnext}, msLeft(until)) catch |e| {
+/// Rank 0: whether `peer` proved the key as a follower rank of `world`; returns its rank or null.
+fn provenRank(peer_fd: p.socket_t, world: usize, secret: *const auth.Secret, until: u64) ?usize {
+    noDelay(peer_fd) catch return null;
+    const who = auth.accept(peer_fd, secret, &.{.flashnext}, msLeft(until)) catch |e| {
         var at: [64]u8 = undefined;
-        std.log.warn("flashnext: a connection from {s} proved no key and is ignored: {s}", .{ auth.peerText(peer, &at), auth.explain(e) orelse @errorName(e) });
-        return false;
+        std.log.warn("flashnext: a connection from {s} proved no key and is ignored: {s}", .{ auth.peerText(peer_fd, &at), auth.explain(e) orelse @errorName(e) });
+        return null;
     };
-    return who.rank == 1 and who.world == 2;
+    if (who.world != world or who.rank == 0 or who.rank >= world) return null;
+    return who.rank;
 }
 
-/// Rank 1: proves the key to rank 0 over the connected `fd`, which closes when the proof fails.
-fn prove(fd: p.socket_t, secret: *const auth.Secret, until: u64) !Link {
-    _ = auth.connect(fd, secret, .flashnext, 1, 2, msLeft(until)) catch |e| {
-        std.log.warn("flashnext: rank 1 and rank 0 did not prove the group's key: {s}", .{auth.explain(e) orelse @errorName(e)});
+/// Follower rank: proves the key to rank 0 over `fd`, which closes when the proof fails.
+fn proveRank(fd: p.socket_t, rank: usize, world: usize, secret: *const auth.Secret, until: u64) !Link {
+    _ = auth.connect(fd, secret, .flashnext, @intCast(rank), @intCast(world), msLeft(until)) catch |e| {
+        std.log.warn("flashnext: rank {d} and rank 0 did not prove the group's key: {s}", .{ rank, auth.explain(e) orelse @errorName(e) });
         _ = std.c.close(fd);
         return error.RankUnproven;
     };
@@ -383,4 +433,64 @@ test "security: a rank 1 with another key is refused and rank 0 keeps waiting fo
     t0.join();
     try std.testing.expectEqual(@as(?anyerror, null), follow.err);
     try std.testing.expectEqual(@as(?anyerror, null), lead.err);
+}
+
+test "four-rank openWorld orders followers 1..3 by proven rank and exchanges headers" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const secret = try auth.Secret.fromBytes("four-rank group secret for wire test");
+    const port = try testPort();
+    const Run = struct {
+        err: ?anyerror = null,
+        got: u64 = 0,
+        fn lead(pt: u16, sec: auth.Secret, out: *@This()) void {
+            const link = Link.openWorld(std.testing.io, "127.0.0.1", pt, 0, 4, 5000, &sec) catch |e| {
+                out.err = e;
+                return;
+            };
+            defer link.close();
+            const until = deadline(5000);
+            link.sendHeaderAll(.{ .kind = .hello, .arg = 99 }, until) catch |e| {
+                out.err = e;
+                return;
+            };
+            for (0..3) |i| {
+                const h = link.peer(i).receiveHeader(until) catch |e| {
+                    out.err = e;
+                    return;
+                };
+                if (h.arg != i + 1) out.err = error.BadRank;
+            }
+            out.got = 3;
+        }
+        fn follow(pt: u16, rk: usize, sec: auth.Secret, out: *@This()) void {
+            const link = Link.openWorld(std.testing.io, "127.0.0.1", pt, rk, 4, 5000, &sec) catch |e| {
+                out.err = e;
+                return;
+            };
+            defer link.close();
+            const until = deadline(5000);
+            const h = link.receiveHeader(until) catch |e| {
+                out.err = e;
+                return;
+            };
+            out.got = h.arg;
+            link.sendHeader(.{ .kind = .ack, .arg = rk }, until) catch |e| {
+                out.err = e;
+            };
+        }
+    };
+    var lead_r: Run = .{};
+    var follows: [3]Run = @splat(.{});
+    const t0 = try std.Thread.spawn(.{}, Run.lead, .{ port, secret, &lead_r });
+    var ts: [3]std.Thread = undefined;
+    // Connect in reverse order (3, 2, 1) to verify peer(i) maps to rank i + 1 regardless of arrival order.
+    for ([_]usize{ 3, 2, 1 }, 0..) |rk, idx| ts[idx] = try std.Thread.spawn(.{}, Run.follow, .{ port, rk, secret, &follows[rk - 1] });
+    for (&ts) |*t| t.join();
+    t0.join();
+    try std.testing.expectEqual(@as(?anyerror, null), lead_r.err);
+    try std.testing.expectEqual(@as(u64, 3), lead_r.got);
+    for (follows) |f| {
+        try std.testing.expectEqual(@as(?anyerror, null), f.err);
+        try std.testing.expectEqual(@as(u64, 99), f.got);
+    }
 }

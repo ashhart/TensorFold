@@ -13,7 +13,7 @@ pub fn enabled() !bool {
 }
 
 pub fn shard(t: Tensor, world: usize, rank: usize) !Tensor {
-    if (world != 2 or rank >= world or t.rank != 2 or t.dtype != .bf16 or t.dim(0) == 0 or t.dim(0) % 256 != 0)
+    if ((world != 2 and world != 4) or rank >= world or t.rank != 2 or t.dtype != .bf16 or t.dim(0) == 0 or t.dim(0) % (world * 128) != 0)
         return error.BadHeadSharding;
     const bytes = try std.math.mul(usize, try std.math.mul(usize, t.dim(0), t.dim(1)), 2);
     if (t.bytes.len != bytes) return error.UnexpectedTensor;
@@ -32,6 +32,16 @@ test "head partitions preserve every BF16 byte in global vocabulary order" {
     try std.testing.expectEqual(@as(usize, 128), a.dim(0));
     try std.testing.expectEqualSlices(u8, bytes[0 .. bytes.len / 2], a.bytes);
     try std.testing.expectEqualSlices(u8, bytes[bytes.len / 2 ..], b.bytes);
+    var bytes4: [512 * 64 * 2]u8 = undefined;
+    for (&bytes4, 0..) |*v, i| v.* = @truncate(i * 19 + i / 251);
+    const t4: Tensor = .{ .dtype = .bf16, .rank = 2, .shape = .{ 512, 64, 0, 0, 0 }, .bytes = &bytes4 };
+    for (0..4) |rk| {
+        const s4 = try shard(t4, 4, rk);
+        try std.testing.expectEqual(@as(usize, 128), s4.dim(0));
+        try std.testing.expectEqualSlices(u8, bytes4[rk * (bytes4.len / 4) ..][0 .. bytes4.len / 4], s4.bytes);
+    }
+    try std.testing.expectError(error.BadHeadSharding, shard(t4, 4, 4));
+    try std.testing.expectError(error.BadHeadSharding, shard(t, 4, 0));
     try std.testing.expectError(error.BadHeadSharding, shard(t, 1, 0));
     try std.testing.expectError(error.BadHeadSharding, shard(t, 2, 2));
     var bad = t;
