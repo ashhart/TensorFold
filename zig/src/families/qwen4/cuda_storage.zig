@@ -5,7 +5,7 @@ pub fn Backend(comptime cuda: type) type {
         const Self = @This();
         pub const Buffer = cuda.DeviceBuffer;
         pub const Mapped = struct { host: cuda.HostBuffer, buffer: Buffer };
-        /// The recurrent, convolution and lexical kernels read a stream's committed frame and write its row frames only.
+        /// CUDA kernels read the committed frame and write only the new row frames.
         pub const frames_flip = true;
         driver: *const cuda.Driver,
         stream: cuda.Stream,
