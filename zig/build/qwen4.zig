@@ -4,7 +4,8 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     const graph = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/forward_graph.zig"), .target = target, .optimize = optimize });
     const ngram = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/ngram_geometry.zig"), .target = target, .optimize = optimize });
     const shared = b.createModule(.{ .root_source_file = b.path("zig/qwen4_qwen27_dflash.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "core", .module = core }} });
-    return b.createModule(.{ .root_source_file = b.path("zig/qwen4_family.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "hybrid_graph", .module = graph }, .{ .name = "hybrid_ngram", .module = ngram }, .{ .name = "qwen27_dflash", .module = shared } } });
+    const sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = target, .optimize = optimize });
+    return b.createModule(.{ .root_source_file = b.path("zig/qwen4_family.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "hybrid_graph", .module = graph }, .{ .name = "hybrid_ngram", .module = ngram }, .{ .name = "qwen27_dflash", .module = shared }, .{ .name = "kernel_sources", .module = sources } } });
 }
 const flags: []const []const u8 = &.{ "-std=c++17", "-fno-fast-math", "-ffp-contract=off" };
 pub fn metalNative(b: *std.Build, target: std.Build.ResolvedTarget, native: *std.Build.Module) void {
@@ -13,6 +14,8 @@ pub fn metalNative(b: *std.Build, target: std.Build.ResolvedTarget, native: *std
     const family = module(b, target, native.optimize orelse .Debug, core);
     // the engine's owner module holds the qwen27 DFlash files already: Qwen4 reads them through it
     family.addImport("qwen27_dflash", b.createModule(.{ .root_source_file = b.path("zig/qwen4_qwen27_dflash_owner.zig"), .target = target, .optimize = native.optimize, .imports = &.{.{ .name = "owner", .module = native.import_table.get("tensorfold").? }} }));
+    if (native.import_table.get("kernel_sources") orelse native.import_table.get("tensorfold").?.import_table.get("kernel_sources")) |sources|
+        family.addImport("kernel_sources", sources);
     native.addImport("qwen4", family);
 }
 pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
@@ -135,7 +138,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     bodies.addImport("lanes", lanes);
     bodies.addImport("engine_api", core.import_table.get("engine_api").?);
     bodies.addImport("tensorfold", core);
-    bodies.addImport("kernel_sources", b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = b.graph.host }));
+    bodies.addImport("kernel_sources", family.import_table.get("kernel_sources").?);
     const contract = b.createModule(.{ .root_source_file = b.path("zig/qwen4_contract_facade.zig"), .target = b.graph.host, .imports = &.{.{ .name = "core", .module = core }} });
     bodies.addImport("contract", contract);
     const startup_root = b.createModule(.{ .root_source_file = b.path("zig/qwen4_dflash2_startup_host.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true });

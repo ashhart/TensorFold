@@ -455,3 +455,4 @@ pub const dory_fp8_head_nax = dory_src.fp8_head_nax;
 pub const dory_exl3_pre_m5 = dory_src.exl3_pre_m5;
 /// Dory 1.0 128x128 OCP E4M3FN Block-FP8 LM head Metal 3 simdgroup_matrix kernels for pre-M5 Apple GPUs.
 pub const dory_fp8_pre_m5 = dory_src.fp8_pre_m5;
+pub const tfq6 = @import("tfq6/sources.zig");

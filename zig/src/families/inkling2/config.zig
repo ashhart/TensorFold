@@ -126,8 +126,8 @@ pub const Vision = struct {
     eps: f32, // layer_norm_eps
 };
 
-/// Checkpoint quantization declared by config.json: ModelOpt NVFP4, EXL3 pack, or MLX 4-bit affine g64.
-pub const Quant = enum { modelopt_nvfp4, exl3_kortexa_v1, exl3_mini_v1, mlx_affine4 };
+/// Checkpoint quantization declared by config.json: ModelOpt NVFP4, EXL3 pack, MLX 4-bit affine g64, or a TFQ6 pack.
+pub const Quant = enum { modelopt_nvfp4, exl3_kortexa_v1, exl3_mini_v1, mlx_affine4, tfq6 };
 
 pub const Config = struct {
     text: Text,
@@ -482,6 +482,15 @@ fn quantization(o: std.json.ObjectMap, small: bool, why: *Why) !Quant {
         }
         why.set("quantization_config: EXL3 format must be kortexa-inkling2-exl3-v1", .{});
         return error.Quant;
+    }
+    if (std.ascii.eqlIgnoreCase(method, "tfq6") or std.ascii.eqlIgnoreCase(method, "tfp6") or
+        std.ascii.eqlIgnoreCase(method, "tfq"))
+    {
+        if (!small) {
+            why.set("quantization_config: TFQ6 expert packs are admitted for Inkling 2 Small only", .{});
+            return error.Quant;
+        }
+        return .tfq6;
     }
     const is_mxfp8 = std.ascii.eqlIgnoreCase(method, "fp8") and
         std.ascii.eqlIgnoreCase(text(q, "scale_fmt") orelse "", "ue8m0");

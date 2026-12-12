@@ -223,3 +223,16 @@ test "Metal launch map: the 32-row EXL3 prefill is mapped on M3 and M5" {
     }
     try std.testing.expectEqual(@as(usize, 1), count);
 }
+
+test "Metal launch map: TFQ6 fallback and tensor launches follow the production capability gate" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "metal TFQ6 ")) continue;
+        count += 1;
+        try launches.requireMapped(d);
+        const tensor = std.mem.indexOf(u8, d.name, " tensor ") != null;
+        try std.testing.expectEqual(!tensor, launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+    }
+    try std.testing.expectEqual(@as(usize, 6), count);
+}
