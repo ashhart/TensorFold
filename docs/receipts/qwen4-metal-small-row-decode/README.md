@@ -16,6 +16,9 @@ both arms. The logprobs prompt is skipped on both arms because Qwen4 refuses log
 
 ## Benches in `raw/`
 
+`concurrent-*.json` and `sampled-*.json` keep each cell's and rep's rates and every token hash; per-chunk timings
+are trimmed.
+
 Measured against an earlier head of this branch, `783ffec67a0d52a722aff55622851976520308cf`, whose kernels and
 dispatch are the same as the final head's; later commits change only the switch's registry scope and description,
 tests and documentation. Runs alternate base, head, head, base.
