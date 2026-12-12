@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+cuda: size Qwen3.5 disk-reuse startup probe window to lane capacity so 4K context windows start cleanly
+
 cuda: add opt-in fouroversix_mae adaptive NVFP4 block scaling helpers and C++17 reference proof
 
 cuda: add sm_121a fused MoE router top-k kernel and host contract coverage
