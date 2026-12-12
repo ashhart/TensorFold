@@ -8,6 +8,12 @@ pub fn tests(b: *std.Build, parent: *std.Build.Step) void {
     // TF_VULKAN_BF16_ADD_FIX's parse and add-image choice: zig/src/vulkan/add_fix.zig needs no Vulkan headers.
     const add_fix = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/add_fix.zig"), .target = b.graph.host, .link_libc = true }) });
     environment_step.dependOn(&b.addRunArtifact(add_fix).step);
+    // TF_VULKAN_PLE_SHUFFLE's parse, admission and gate-image choice, with qwen4_ple.comp for its source checks.
+    const ple_comp = b.addWriteFiles();
+    _ = ple_comp.addCopyFile(b.path("zig/kernels/vulkan/qwen4_ple.comp"), "qwen4_ple.comp");
+    const ple_sources = b.createModule(.{ .root_source_file = ple_comp.add("comp_sources.zig", "pub const qwen4_ple = @embedFile(\"qwen4_ple.comp\");\n") });
+    const ple_path = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/ple_path.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "vulkan_comp_sources", .module = ple_sources }} }) });
+    environment_step.dependOn(&b.addRunArtifact(ple_path).step);
     const matvec = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/bf16_matvec.zig"), .target = b.graph.host, .link_libc = true }) });
     const matvec_step = b.step("test-bf16-matvec-host", "BF16 one-row multi-output count parsing and launch grids");
     matvec_step.dependOn(&b.addRunArtifact(matvec).step);
