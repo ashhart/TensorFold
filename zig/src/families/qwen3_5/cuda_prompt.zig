@@ -153,7 +153,7 @@ pub fn delta(e: *E.Engine, layer: usize, rows: usize) !void {
     const state = sg.rec + layer * g.v_heads * geometry.dk * geometry.dk * 4;
     const capture = e.checkpoint orelse return chain(e, 0, rows, state, state);
     if (capture.layers != layer or capture.prefix >= rows or layer >= g.deltas()) return error.InvalidCheckpoint;
-    const buf = capture.buf.?.ptr;
+    const buf = capture.state.ptr;
     const middle = buf + layer * g.recBytes();
     try chain(e, 0, capture.prefix, state, middle);
     try chain(e, capture.prefix, rows - capture.prefix, middle, state);
