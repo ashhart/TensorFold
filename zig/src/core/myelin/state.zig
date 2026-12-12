@@ -10,6 +10,7 @@ const bg = @import("block_graph.zig");
 const Allocator = std.mem.Allocator;
 
 pub const max_shapes = 48;
+pub const cache_capacity = max_shapes + @import("transfer.zig").cap;
 pub const max_events = 128;
 pub const max_speed_points = 120;
 pub const max_prefill_points = 48;
@@ -489,7 +490,7 @@ pub const State = struct {
                 policy_out.* = p;
                 continue;
             }
-            if (count >= out.len) continue;
+            if (count >= @min(max_shapes, out.len)) continue;
             if (fg.parseCacheLine(line)) |entry| {
                 if (entry.genome.isValid(entry.key, st.policy.allow_sk)) {
                     out[count] = entry;
