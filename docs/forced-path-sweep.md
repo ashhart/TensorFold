@@ -117,6 +117,7 @@ Every alternative uses the default or its declared matched reference. `different
 | qwen35 | `TF_QWEN35_CHUNK` | `128` | metal | host strict chunk value, served-context bound and chunk planning | `1` (equal); `256` (equal) | `zig/src/native/qwen35.zig:59` |
 | qwen35 | `TF_QWEN35_CHUNK_SOLO` | unset | cuda | host rowsOf exact 4096/8192 selector plus scratchRows/passRows planning | `4096` (equal); `8192` (equal) | `zig/src/families/qwen3_5/cuda_solo.zig:16` |
 | qwen35 | `TF_QWEN35_GPU_ACCEPT` | `0` | cuda | device-only: accepts Qwen drafted verify windows on the CUDA GPU tree round | `1` (equal) | `zig/src/families/qwen3_5/cuda_gpu_accept.zig:4` |
+| qwen35 | `TF_QWEN35_HEAD_PAIR` | `0` | metal | host strict flag plus recorded production forward: paired dispatch only for long contiguous prompt passes; Metal kernel bytes on device | `1` (equal) | `zig/src/families/qwen3_5/model.zig:52` |
 | qwen35 | `TF_QWEN35_METAL_KV_PAGES` | `0` | metal | host strict flag and KV-page configuration reader; Metal model execution | `1` (equal) | `zig/src/native/qwen35.zig:51` |
 | qwen35 | `TF_QWEN_BYTEHINGE_EMBED` | `0` | cuda | device-only: the packed BF16 input embedding is built and row-verified on the GPU at load; dense Qwen3.8-27B ModelOpt NVFP4 only | `1` (equal) | `zig/src/families/qwen3_5/cuda_host_embed.zig:65` |
 | qwen35 | `TF_QWEN_DECODE_W2` | `0` | cuda | attention-shape | `1` (equal) | `zig/src/families/qwen3_5/cuda_shapes.zig:51; zig/src/families/qwen3_5/cuda_mt2.zig:17` |
