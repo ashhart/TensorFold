@@ -1,6 +1,7 @@
 // Chunked-WY (C = 32) TF32 Tensor-Core GDN prefill: fn_gdn_wy_prep and fn_gdn_wy_recur.
 
 #include <stdint.h>
+#include "common/tf32_mma.cuh"
 #include "flashnext_pdl.cuh"
 
 #define GDN_WY_CHUNK 32     // C tokens per chunk (C = 32: A^-1 cond number and mma A-frag rows)
@@ -18,17 +19,11 @@ static __device__ __forceinline__ float gdn_wy_bf(float x) { return __bfloat162f
 
 // Round fp32 to tf32 for mma.sync.aligned.m16n8k8 (g = lane >> 2, t = lane & 3).
 static __device__ __forceinline__ uint32_t gdn_wy_tf32(float x) {
-    uint32_t r;
-    asm("cvt.rna.tf32.f32 %0, %1;\n" : "=r"(r) : "f"(x));
-    return r;
+    return tf_common::cvt_tf32(x);
 }
 
 static __device__ __forceinline__ void gdn_wy_mma(float (&d)[4], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0, uint32_t b1) {
-    asm volatile(
-        "mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 "
-        "{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
-        : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
-        : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+    tf_common::mma_tf32_m16n8k8(d, a0, a1, a2, a3, b0, b1);
 }
 
 // ---- Kernel 1: fn_gdn_wy_prep, block = 256, grid (n_chunks, NV, 1) ----
