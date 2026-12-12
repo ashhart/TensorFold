@@ -53,7 +53,7 @@ pub fn Gpu(comptime C: type) type {
         /// Cache regrouped weights by device address.
         regrouped: std.AutoHashMapUnmanaged(usize, C.DeviceBuffer) = .empty,
         regrouped_a: ?std.mem.Allocator = null,
-        regrouped_full: bool = false,
+        regrouped_left: usize = 0,
         trace: ?@import("node_trace.zig").Sink(B) = null,
         profile: ?@import("profile.zig").Profile = null,
         marks: ?[2]C.Event = null, // TF_QWEN4_PROFILE's part start and end on the inference stream
@@ -64,8 +64,6 @@ pub fn Gpu(comptime C: type) type {
             var out: Self = .{ .backend = b, .c = c, .rounding = rounding, .regrouped_a = a };
             errdefer out.drop();
             out.projection = try Projection.Kernels.load(b.driver, images.projection, false);
-            if (out.projection.?.hasWide()) out.wide_x = try C.DeviceBuffer.alloc(b.driver, tileBytes(c, projection_rows)[0]);
-            if (out.projection.?.hasSplit()) out.split_sums = try C.DeviceBuffer.alloc(b.driver, tileBytes(c, projection_rows)[1]);
             out.pack_columns = try out.projection.?.optionalFunction("tf_qwen4_pack_columns");
             out.activation = try Activation.Kernels.load(b.driver, images.hc_scalar, false);
             if (c.hidden == 2048 and c.streams == 4 and c.lowrank == 256) {
@@ -213,6 +211,34 @@ pub fn Gpu(comptime C: type) type {
             const width = @max(c.hidden * c.streams, c.valueWidth());
             return .{ rows * width * 2, core.weight_only.splitSumsBytes(width) };
         }
+        /// Reserve only the optional buffers that fit after charging model, KV and shared host memory.
+        pub fn reserveProjection(g: *Self, plan: *@import("native_admission.zig").Plan, o: @import("native_admission.zig").Options, matrices: anytype) !void {
+            const k = &g.projection.?;
+            const rows = @min(plan.rows, projection_rows);
+            if (rows <= 16 or !k.hasWide()) return;
+            const spare = o.budget -| plan.device -| (if (o.shared_pool) plan.embedding.pinned else 0);
+            const sizes = tileBytes(g.c, rows);
+            if (spare < sizes[0]) return;
+            g.wide_x = try C.DeviceBuffer.alloc(g.backend.driver, sizes[0]);
+            var reserved = sizes[0];
+            if (k.hasSplit() and sizes[1] <= spare - reserved) {
+                g.split_sums = try C.DeviceBuffer.alloc(g.backend.driver, sizes[1]);
+                reserved += sizes[1];
+            }
+            if (k.hasWide4()) {
+                var it = matrices.valueIterator();
+                while (it.next()) |matrix| {
+                    if (matrix.exl3_halves != 0) continue;
+                    var p = matrix.params;
+                    p.rows = @intCast(rows);
+                    if (!k.takesWide(p, raw(Projection.View, &matrix.weight))) continue;
+                    const bytes = core.weight_only.regroupedBytes(p) orelse continue;
+                    g.regrouped_left = @min(g.regrouped_left +| bytes, spare - reserved);
+                }
+            }
+            plan.auxiliary += reserved + g.regrouped_left;
+            plan.device += reserved + g.regrouped_left;
+        }
         /// Regroup each matrix on its first wide pass.
         fn regroupedFor(g: *Self, w: *const Model.Matrix, p: core.weight_only.Params) !?*const C.DeviceBuffer {
             const k = &g.projection.?;
@@ -220,10 +246,11 @@ pub fn Gpu(comptime C: type) type {
             const key: usize = @intCast(w.weight.ptr);
             if (g.regrouped.getPtr(key)) |copy| return copy;
             const a = g.regrouped_a orelse return null;
-            if (g.regrouped_full or !k.takesWide(p, raw(Projection.View, &w.weight))) return null;
+            if (g.regrouped_left == 0 or !k.takesWide(p, raw(Projection.View, &w.weight))) return null;
             const bytes = core.weight_only.regroupedBytes(p) orelse return null;
+            if (bytes > g.regrouped_left) return null;
             const copy = C.DeviceBuffer.alloc(g.backend.driver, bytes) catch {
-                g.regrouped_full = true;
+                g.regrouped_left = 0;
                 return null;
             };
             errdefer g.backend.release(copy);
@@ -232,6 +259,7 @@ pub fn Gpu(comptime C: type) type {
                 return null;
             }
             try g.regrouped.put(a, key, copy);
+            g.regrouped_left -= bytes;
             return g.regrouped.getPtr(key);
         }
         pub fn project(g: *Self, w: Model.Matrix, x: Tensor, y: Tensor) !void {
