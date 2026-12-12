@@ -7,12 +7,12 @@ const gpa = rig.gpa;
 const at = rig.at;
 const ptr = fnx.ptr;
 const hip = @import("../root.zig");
-const stride = 19;
+pub const stride = 19;
 // 8-row branched tree: 0->1->2, 0->3->4, 1->5->6, 3->7
-const test_parents = [_]i32{ -1, 0, 1, 0, 3, 1, 5, 3 };
-const test_branches = [_][]const u32{ &.{ 0, 1, 2 }, &.{ 0, 3, 4 }, &.{ 0, 1, 5, 6 }, &.{ 0, 3, 7 } };
+pub const test_parents = [_]i32{ -1, 0, 1, 0, 3, 1, 5, 3 };
+pub const test_branches = [_][]const u32{ &.{ 0, 1, 2 }, &.{ 0, 3, 4 }, &.{ 0, 1, 5, 6 }, &.{ 0, 3, 7 } };
 
-fn makeTreeTable(parents: []const i32, out: [][stride]i32) void {
+pub fn makeTreeTable(parents: []const i32, out: [][stride]i32) void {
     for (parents, 0..) |p, r| {
         @memset(&out[r], 0);
         if (r == 0) {
