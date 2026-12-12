@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Batch Qwen4 CUDA EXL3 routed experts after top-k selection (#7520). Thanks to @aakaash9.
+
+- Server: a streamed reply whose output stays hidden for a long time (a long thinking phase) now gets its SSE keepalives even while the engine keeps sending tokens; visible output, reasoning, finish reasons and usage are unchanged. Fixes #7533.
+
 - inkling2 cuda: one conv launch a site over every decoding stream, same bits (#7647). Thanks to @jschmied.
 
 - fitq: support mixed-code Inkling core groups in fitq_multi (#7633). Thanks to @shanedertrain.
