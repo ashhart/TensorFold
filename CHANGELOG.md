@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Prompt cache: add a disabled-by-default, backend-agnostic interface for delete-only copy-on-write KV splices.
+
 qwen4(metal): add GDN fast_split contract oracle and R1 loader cleanup
 
 mlx_tf: order tfq5_moe_down_rmsnorm_sum_bf16 y_tmp scratch with device memory barriers
