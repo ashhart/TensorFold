@@ -39,6 +39,7 @@ pub const Snapshots = struct {
         spare: ?*const fn (ptr: *anyopaque) u64 = null,
         /// Free spare storage until at most `room` bytes stay spare.
         trim: ?*const fn (ptr: *anyopaque, room: u64) void = null,
+        pressure_error: ?anyerror = null,
         /// Whether a save at `at` would take spare storage (no new storage).
         reuses: ?*const fn (ptr: *anyopaque, at: u32) bool = null,
         /// Write `saved` as learned state `key`, in files of the family's own under `dir` (null: nothing kept on disk).
