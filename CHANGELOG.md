@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal: refresh host check registry and import expectations (#7755).
+
 hip: enable CDNA3 (`gfx942`) BF16 activation storage with ordered FP32 pair helpers and target tuning table
 
 - gemma: add opt-in persistent text prompt-cache restart recovery (#7747).
