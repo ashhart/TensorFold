@@ -63,6 +63,7 @@ pub const Drafter = struct {
     proposal_head: ?*const @import("proposal_head.zig").Service = null,
     lazy: bool = false, // it owes rows (Facts.lazy_rows): the wrapper hands out the first token before a draft
     fresh_only: bool = false, // its state does not survive a prompt-cache restore: a restored stream holds nothing
+    marks_after_absorb: bool = false, // its prompt-cache part saves absorbed rows: a step's marks wait for its absorb
     ptr: *anyopaque,
     vtable: *const VTable,
 

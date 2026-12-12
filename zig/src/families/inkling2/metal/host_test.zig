@@ -35,6 +35,7 @@ test {
     _ = @import("dflash2.zig");
     _ = @import("dflash2_snap_test.zig");
     _ = @import("dflash2_fill_tap_test.zig");
+    _ = @import("dflash2_step_snap_test.zig");
     _ = @import("prefill_feed.zig");
     _ = @import("affine4_ref.zig");
     _ = @import("affine4_pack_test.zig");
