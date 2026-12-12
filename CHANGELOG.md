@@ -12,6 +12,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - perf(hip): add Qwen4 DFlash2 shortlist lm_head, topk tail merge, and frame graph capture (#7550). Thanks to @AbrahamCete.
 
+- CUDA: extend opt-in Qwen4 fast projections with FP16 row tiles, BF16/FP16 prefill tiles and bounded packed weights, keeping the native prompt window unchanged (#7612). Thanks @aakaash9.
+
 - inkling2 cuda: generalize DFlash2 drafter to block_size <= 16 and layers <= 8 (#7643). Thanks to @shanedertrain.
 
 - Qwen4: the Metal Q8 setup helper moved to the fast-path module without changing its branch order or cache loads; a frozen-main comparison test covers the move (an exact piece of #7505).
