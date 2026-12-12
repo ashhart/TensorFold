@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+qwen4(metal): add GDN fast_split contract oracle and R1 loader cleanup
+
 Qwen27 Metal: expose reply gpu_seconds without TF_Q27_PROFILE (#7674)
 
 cuda: size Qwen3.5 disk-reuse startup probe window to lane capacity so 4K context windows start cleanly
