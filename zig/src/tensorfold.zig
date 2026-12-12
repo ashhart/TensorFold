@@ -22,6 +22,7 @@ pub const digest_cache = @import("core/digest_cache.zig");
 pub const disk_checkpoint_identity = @import("core/disk_checkpoint_identity.zig");
 pub const checkpoint_identity = @import("core/checkpoint_identity.zig");
 /// The non-loading fit contract `tensorfold fit` and `serve --auto-fit` share, as core's root exports it.
+pub const low_memory_plan = @import("core/low_memory_plan.zig");
 pub const fit_request = @import("core/fit_request.zig");
 pub const fit_domains = @import("core/fit_domains.zig");
 pub const fit_receipt = @import("core/fit_receipt.zig");
