@@ -83,7 +83,9 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const dtype_core = coreModule(b, b.graph.host);
     dtype.addImport("core", dtype_core);
     dtype.addImport("hip", hostRuntime(b, b.graph.host, .Debug, dtype_core));
-    hip_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dtype })).step);
+    const dtype_run = b.addRunArtifact(b.addTest(.{ .root_module = dtype }));
+    hip_host.dependOn(&dtype_run.step);
+    b.step("test-hip-audit-scope-host", "Measured RDNA audit scope, RED controls and explicit gfx942 refusal").dependOn(&dtype_run.step);
     if (b.top_level_steps.get("test-hip-e4m3-decode-host")) |e4m3_step| hip_host.dependOn(&e4m3_step.step);
     const hipcc_resolved = resolveHipcc(b, o.hipcc);
     const hipcc = hipcc_resolved;

@@ -192,12 +192,8 @@ pub fn steps(b: *std.Build, o: Options) void {
     const run = b.addRunArtifact(exe);
     const gates = "Every registered HIP kernel through the contract's gates on this GPU, each control red";
     b.step("hip-kernel-contract", gates).dependOn(&run.step);
-    const all = b.addWriteFiles();
-    for (@import("hip_target.zig").object_arches) |arch| {
-        _ = all.addCopyDirectory(hip.objectFiles(b, o.hipcc, arch).getDirectory(), arch, .{});
-        const ctl = hip.compile(b, o.hipcc, arch, source, "contract_controls.hsaco");
-        _ = all.addCopyFile(ctl, b.fmt("{s}/contract_controls.hsaco", .{arch}));
-    }
+    const all = auditObjects(b, o.hipcc, .bringup);
+    const measured = auditObjects(b, o.hipcc, .measured);
     const to: std.Build.Step.InstallDir.Options = .{
         .source_dir = all.getDirectory(),
         .install_dir = .prefix,
@@ -208,8 +204,8 @@ pub fn steps(b: *std.Build, o: Options) void {
     b.step("hip-kernel-contract-objects", each).dependOn(&dir.step);
     const audit = b.addRunArtifact(runner(b, b.graph.host, .Debug, o.host, o.lighton_host, controls(b, "", null, null)));
     audit.addArg("limits");
-    audit.addDirectoryArg(all.getDirectory());
-    const fits = "Every registered HIP launch against each served chip's code objects";
+    audit.addDirectoryArg(measured.getDirectory());
+    const fits = "Every registered HIP launch against the four measured RDNA chips; bringup exports stay separate";
     b.step("hip-kernel-contract-limits", fits).dependOn(&audit.step);
     // the runner compiles on any host against stub kernels, so `test` catches what only it reaches
     const host_runner = runner(b, b.graph.host, .Debug, o.host, o.lighton_host, controls(b, "", null, null));
@@ -224,6 +220,16 @@ pub fn steps(b: *std.Build, o: Options) void {
     if (b.top_level_steps.get("hip-host-test")) |host_test| host_test.step.dependOn(&matrix.step);
     const reach = "TFQ6's scalar A8 contract shapes reach each strip path and both LDS capacity sides, without a GPU";
     b.step("test-hip-tfq6-matrix-host", reach).dependOn(&matrix.step);
+}
+
+fn auditObjects(b: *std.Build, cc: hip.Hipcc, scope: @import("hip_audit_scope.zig").Scope) *std.Build.Step.WriteFile {
+    const files = b.addWriteFiles();
+    for (@import("hip_audit_scope.zig").arches(scope)) |arch| {
+        _ = files.addCopyDirectory(hip.objectFiles(b, cc, arch).getDirectory(), arch, .{});
+        const ctl = hip.compile(b, cc, arch, b.path("zig/kernels/hip/contract_controls.hip"), "contract_controls.hsaco");
+        _ = files.addCopyFile(ctl, b.fmt("{s}/contract_controls.hsaco", .{arch}));
+    }
+    return files;
 }
 
 /// The family files Inkling 2's HIP launchers and state share (config, plan, names, loop, weights), in one module.

@@ -3,7 +3,7 @@ const std = @import("std");
 const Caps = @import("../src/hip/caps.zig").Caps;
 
 // Object export targets include bringup images; resource qualification still requires independent receipts.
-pub const object_arches = [_][]const u8{ "gfx1030", "gfx1100", "gfx1151", "gfx1201", "gfx942" };
+pub const object_arches = @import("hip_audit_scope.zig").bringup;
 
 pub fn waveFlag(wave: u8) error{UnsupportedWave}![]const u8 {
     return switch (wave) {
