@@ -3,6 +3,7 @@ pub const Constants = struct {
     fixed_draft_block: bool = false, // draft work is fixed across positive depths
     shared_step_ms: ?f64 = null, // a shared round's head step, when it differs from the lone price
 
+    adaptive_depth: bool = false,
     depth_rate: f64 = 0.15, // weight of the newest round in a depth's acceptance
     learn_rows: bool = false, // shared_costs came from another machine: learn what a row costs here
     depth_probe_every: u64 = 8, // rounds between probes one depth deeper

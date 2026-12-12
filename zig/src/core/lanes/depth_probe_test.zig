@@ -24,7 +24,7 @@ const Replay = struct {
 };
 
 // These complete linear fixtures reproduce a prior-limited grant; they are not measured device tables.
-fn replay(n: usize, intercept: f64, slope: f64, head_ms: f64, enabled: bool) !Replay {
+fn replay(n: usize, intercept: f64, slope: f64, head_ms: f64, probes: bool, adaptive: bool) !Replay {
     var costs: [32]Cost = undefined;
     for (&costs, 1..) |*c, row| c.* = .{ .width = @intCast(row), .ms = intercept + slope * @as(f64, @floatFromInt(row)) };
     var cfg = try Config.init(gpa, .{ .exact_width = 32, .mtp = true, .speculate = true, .speculate_early = false, .drafts = 8, .draft_prior = &prior, .window_costs = &costs, .mtp_step_ms = head_ms, .hidden_rows = true }, 32, 31);
@@ -34,7 +34,8 @@ fn replay(n: usize, intercept: f64, slope: f64, head_ms: f64, enabled: bool) !Re
     var clock: fake.FixedClock = .{};
     var e = Engine.init(gpa, &cfg, target.backend(), clock.clock());
     defer e.deinit();
-    if (!enabled) e.rule.k.depth_probe_every = 0;
+    e.rule.k.adaptive_depth = adaptive;
+    if (!probes) e.rule.k.depth_probe_every = 0;
     try e.rule.observeOverhead(@intCast(n), n, cfg.shared_costs.get(@intCast(n)).?, false, 0);
     var streams: [8]Stream = undefined;
     var made: usize = 0;
@@ -110,8 +111,8 @@ const replays = [2][2][2]Seen{
 test "shared depth probe: grants learn past a prior cap through ordinary window pricing" {
     for ([_][2]f64{ .{ 50, 3 }, .{ 55, 2.8 } }, replays) |price, by_n| {
         for ([_]usize{ 2, 4 }, by_n) |n, want| {
-            const old = try replay(n, price[0], price[1], 1, false);
-            const next = try replay(n, price[0], price[1], 1, true);
+            const old = try replay(n, price[0], price[1], 1, false, false);
+            const next = try replay(n, price[0], price[1], 1, true, false);
             try expectSeen(want[0], old);
             try expectSeen(want[1], next);
             try t.expectEqual(@as(u32, if (n == 2) 6 else 4), old.deepest);
@@ -123,9 +124,21 @@ test "shared depth probe: grants learn past a prior cap through ordinary window 
     }
 }
 
+test "adaptive depth: two streams reach 400 tokens a round earlier at the same synthetic price" {
+    const control = try replay(2, 55, 2.8, 1, false, false);
+    const adaptive = try replay(2, 55, 2.8, 1, false, true);
+    try t.expectEqualSlices(u32, &.{ 61, 61 }, control.crossed[0..2]);
+    try t.expectEqualSlices(u32, &.{ 60, 60 }, adaptive.crossed[0..2]);
+    try t.expectEqual(control.deepest, adaptive.deepest);
+    try t.expect(adaptive.untried_stays_prior);
+    const probes = try replay(2, 55, 2.8, 1, true, true);
+    try t.expect(probes.deepest > adaptive.deepest);
+    for (probes.crossed[0..2]) |round| try t.expect(round > 0 and round <= 60);
+}
+
 test "shared depth probe: eight streams already filling 32 rows stay unchanged" {
-    const old = try replay(8, 100, 0, 0, false);
-    const next = try replay(8, 100, 0, 0, true);
+    const old = try replay(8, 100, 0, 0, false, false);
+    const next = try replay(8, 100, 0, 0, true, false);
     try t.expectEqualDeep(old, next);
     try t.expectEqual(@as(u32, 3), next.deepest);
     const full: [8]u32 = @splat(100);

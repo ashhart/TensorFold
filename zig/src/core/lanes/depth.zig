@@ -1,6 +1,7 @@
 //! Draft depth by expected tokens a millisecond (Python family_depth.py DraftDepth and FamilyRounds._head_depth).
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Predictor = @import("adaptive_depth.zig").Predictor;
 const Table = @import("table.zig").Table;
 const alloc = @import("allocate.zig");
 const ctx = @import("ctx_bucket.zig");
@@ -25,12 +26,14 @@ pub const State = struct {
     copy_wait: ?u64 = null,
     copy_band: ?usize = null,
     copy_rounds: u64 = 0,
+    predictors: []Predictor = &.{},
     seen: []u64 = &.{},
     depth_rounds: u64 = 0,
     reprobe: @import("shared_reprobe.zig").Track = .{},
 
     pub fn deinit(st: *State, gpa: Allocator) void {
         gpa.free(st.p);
+        gpa.free(st.predictors);
         if (st.seen.len > 0) gpa.free(st.seen);
         if (st.ms) |*t| t.deinit(gpa);
         st.ms_ctx.deinit(gpa);
@@ -121,8 +124,11 @@ pub const Rule = struct {
             const p = try r.gpa.dupe(f64, r.prior[0..n]);
             errdefer r.gpa.free(p);
             const seen = try r.gpa.alloc(u64, n);
+            errdefer r.gpa.free(seen);
             @memset(seen, 0);
-            who.state.* = .{ .p = p, .seen = seen };
+            const predictors: []Predictor = if (r.k.adaptive_depth) try r.gpa.alloc(Predictor, n) else &.{};
+            for (predictors, 0..) |*predictor, i| predictor.* = .init(p[i]);
+            who.state.* = .{ .p = p, .seen = seen, .predictors = predictors };
         }
         return who.state.*.?.p;
     }
@@ -145,7 +151,11 @@ pub const Rule = struct {
             if (accepted < j) break;
             const hit: f64 = if (accepted > j) 1.0 else 0.0;
             const at: usize = @intCast(j);
-            p[at] += r.k.depth_rate * (hit - p[at]);
+            if (at < st.predictors.len) {
+                p[at] = st.predictors[at].observe(hit, r.k.depth_rate);
+            } else {
+                p[at] += r.k.depth_rate * (hit - p[at]);
+            }
             if (at < st.seen.len) st.seen[at] = st.depth_rounds;
         }
     }
