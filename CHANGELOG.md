@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(hip): reduce LDS and vectorize Flash Next sparse_lanes attention (#7556). Thanks to @AbrahamCete.
+
 - qwen4: EXL3 n-gram embeddings with a general trellis width K (K4 tables alongside K8), qualified on paired synthetic checkpoints (#7563). Thanks to @0xWhiteMage.
 
 - cuda ranks: every record after the key proof crosses the liveness lines sealed, and a failed gather wipes and frees its buffers (#3102).
