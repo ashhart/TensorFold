@@ -14,6 +14,11 @@ pub fn spread(rows: usize, streams: usize, block: usize) usize {
     return @max((rows + block - 1) / block, @min(rows, streams));
 }
 
+/// Rows a slot verifies at most: a block, or the whole context when that is shorter (a window past it never runs).
+pub fn slotRows(block: usize, context: usize) usize {
+    return @min(block, context);
+}
+
 /// Totals `streams` streams of at most `block` rows each can verify in one round.
 pub fn widthsFor(streams: usize, block: usize) usize {
     var n: usize = 0;
@@ -51,13 +56,13 @@ const Timer = struct {
 /// Every total `streams` slots verify, fastest run each, the slots cleared before and after; the count timed.
 pub fn time(m: *engine.Model, k: *const engine.Kernels, s: cuda.Stream, io: std.Io, streams: usize, block: usize, out: *[widths.len]Cost) !usize {
     if (streams > m.n_slots) return error.TimingSlots;
-    const n = widthsFor(streams, block);
+    const n = widthsFor(streams, slotRows(block, m.context));
     if (n == 0) return 0;
     var ids: [engine.round_rows]u32 = undefined; // spread ids, as Kolibri's row_costs.zig times its rounds
     for (&ids, 0..) |*t, i| t.* = @intCast((i * 7919 + 13) % m.w.c.text.unpadded_vocab);
     try clear(m, s, streams);
     defer clear(m, s, streams) catch {};
-    const timer: Timer = .{ .m = m, .k = k, .s = s, .io = io, .streams = streams, .block = block, .ids = &ids };
+    const timer: Timer = .{ .m = m, .k = k, .s = s, .io = io, .streams = streams, .block = slotRows(block, m.context), .ids = &ids };
     for (0..3) |_| _ = try timer.time(n - 1); // the widest round first, while the GPU's clocks ramp up
     var ms: [widths.len]f64 = undefined;
     for (ms[0..n], 0..) |*x, i| x.* = try lanes.cost_rule.fastest(timer, i);
@@ -121,4 +126,8 @@ test "a lone chain prices every row count to the block from one slot's timed tot
     try std.testing.expectEqual(@as(usize, 10), chainCosts(&timed, 10, &out));
     try std.testing.expectApproxEqAbs(@as(f64, 62.5), out[9].ms, 1e-9); // past the widest: scaled by rows
     try std.testing.expectEqual(@as(usize, 0), chainCosts(&.{}, 8, &out));
+    // a 7-token context times and publishes 7 rows a slot, never a window it cannot run; 8 keeps the block
+    try std.testing.expectEqual(@as(usize, 7), slotRows(8, 7));
+    try std.testing.expectEqual(@as(usize, 8), slotRows(8, 8));
+    try std.testing.expectEqual(@as(u32, 6), widths[widthsFor(1, slotRows(8, 7)) - 1]);
 }
