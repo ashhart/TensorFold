@@ -85,6 +85,10 @@ pub const core_tile_qmm = @embedFile("core/tile_qmm.metal") ++ @embedFile("core/
     @embedFile("core/tile_qmv_rows.metal");
 pub const core_exl3_projection = @embedFile("core/exl3_projection.metal");
 pub const core_exl3_nax = @embedFile("core/exl3_nax.metal");
+/// Metal 4 tensor-unit dense prefill over the stored trellis, the opt-in TF_EXL3_PREFILL_TENSOROPS path.
+pub const core_exl3_tensorops_dense = @embedFile("core/exl3_tensorops_dense.metal");
+/// Metal 4 tensor-unit grouped MoE over disk-native expert descriptors, the same opt-in path.
+pub const core_exl3_tensorops_moe = @embedFile("core/exl3_tensorops_moe.metal");
 /// The EXL3 projection with its 2-16 row bodies and the gate/up pair's SwiGLU (`core/exl3_rows.metal`).
 pub const core_exl3_rows = core_exl3_projection ++ @embedFile("core/exl3_rows.metal");
 /// Optional split-K walk library; never compiled by the default row or gate/up loader.

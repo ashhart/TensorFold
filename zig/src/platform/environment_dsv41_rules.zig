@@ -109,4 +109,5 @@ pub const rules = [_]Rule{
     .{ .name = "TF_EXL3_ROW_SPLIT_K", .scope = .metal, .kind = .u32, .max = 32, .forms = "a whole slice count from 0 to 32 (0 and 1 keep the default tf_exl3_matmul_row; n > 1 splits the 1-row decode into n K slices with a fixed-order compensated merge)" },
     .{ .name = "TF_EXL3_FAST", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 enables pure Metal 3.2 EXL3 fast MoE kernels, fused epilogues and gate_fast on EXL3 packs; default 1)" },
     .{ .name = "TF_EXL3_FAST_MOE128", .scope = .metal, .kind = .flag, .forms = "0 or 1 (explicitly forces 128-col coalesced MoE on or 16-col W=8 off; unset auto-dispatches by Apple Silicon GPU generation and Ultra die topology)" },
+    .{ .name = "TF_EXL3_PREFILL_TENSOROPS", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 runs the eligible dense and routed-MoE EXL3 prefill on Metal 4 tensor units over the stored trellis; default 0)" },
 };

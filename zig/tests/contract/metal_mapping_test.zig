@@ -240,3 +240,17 @@ test "Metal launch map: both EXL3 one-pass walk kernels are mapped on M3 and M5"
     }
     try std.testing.expectEqual(@as(usize, 2), count);
 }
+
+test "Metal launch map: the opt-in EXL3 TensorOps prefill launches are M5-only and mapped" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "dsv41 exl3 tensorops ")) continue;
+        count += 1;
+        try launches.requireMapped(d);
+        try std.testing.expectEqual(d.threads, d.reserved);
+        try std.testing.expect(!d.offline);
+        try std.testing.expect(!launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+    }
+    try std.testing.expectEqual(@as(usize, 20), count);
+}
