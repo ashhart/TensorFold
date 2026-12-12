@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+GLM CUDA: follower skips a prompt step every rank refused before device work (#7756)
+
 lanes: opt-in parallel grammar verification with per-stream history isolation and conservative mixed-batch gate (off by default)
 
 EXL3 core: add device matrix descriptor, N-block byte packer, and mul24 codebook helper (#7766)
