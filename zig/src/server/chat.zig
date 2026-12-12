@@ -374,6 +374,8 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
     if (sampling) |*s| s.seed = @import("choices.zig").seedOf(s.seed, input.choice); // choice 0: the seed as is
     const draft_field = f.get("draft");
     const drafts = srv.config.use_drafts and !(draft_field != null and draft_field.? == .bool and !draft_field.?.bool);
+    // checked whether or not this request drafts, so a malformed list is refused the same way either way
+    const draft_ids = try @import("replay_tokens.zig").parse(cx, f, @intCast(srv.text.vocabSize()));
     var request: api.Request = .{
         .prompt = rendered.ids,
         .max_tokens = @intCast(@min(limit, std.math.maxInt(u32))),
@@ -381,6 +383,7 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
         .penalties = try srv.resolvePenalties(cx, f, instruct),
         .eos = if (stops_opt.ignore_eos) &.{} else input.eos orelse srv.eos,
         .drafts = drafts,
+        .draft_token_ids = if (drafts) draft_ids else &.{},
         .background = background,
         .history_len = @intCast(rendered.history_len),
         .rewind_len = @intCast(rendered.rewind_len),

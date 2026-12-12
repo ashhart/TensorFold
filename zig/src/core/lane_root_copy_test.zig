@@ -28,6 +28,8 @@ const Box = struct {
     done: ?api.Reason = null,
     ids: [80]u32 = undefined,
     used: usize = 0,
+    adaptive: ?api.Stats.Adaptive = null,
+    replay: @FieldType(api.Stats, "replay") = null,
 
     fn event(ptr: *anyopaque, _: api.Id, ev: *const api.Event) void {
         const b: *Box = @ptrCast(@alignCast(ptr));
@@ -38,7 +40,11 @@ const Box = struct {
                 if (b.used < b.ids.len) b.ids[b.used] = t;
                 b.used += 1;
             },
-            .finished => |f| b.done = f.reason,
+            .finished => |f| {
+                b.adaptive = f.stats.adaptive;
+                b.replay = f.stats.replay;
+                b.done = f.reason;
+            },
             else => {},
         }
     }
@@ -121,4 +127,86 @@ test "root copy: edit-cache policy is frozen at startup before checkpoint planni
         a.free(marks);
     }
     try std.testing.expect(std.mem.indexOf(u8, @embedFile("prompt_interior.zig"), "environment.read") == null);
+}
+
+test "root copy: worker telemetry reports independent vote activity and effective scoped edit-cache policy" {
+    const m: lanes.Model = .{ .exact_width = 16, .batch_rows = 32, .hidden_rows = true, .root_copies = true, .context_copies = true, .mtp = true, .speculate = true, .drafts = 4, .draft_streams = true };
+    const Cell = struct { edit: bool = false, vote: bool = false, override: ?bool = null, wrong: bool = false };
+    for ([_]Cell{ .{}, .{ .edit = true }, .{ .vote = true }, .{ .edit = true, .vote = true }, .{ .edit = true, .vote = true, .override = false }, .{ .override = true }, .{ .edit = true, .override = false }, .{ .vote = true, .wrong = true } }) |cell| {
+        var cfg = try lanes.Config.init(a, m, 16, 15);
+        defer cfg.deinit(a);
+        cfg.edit_cache = cell.edit;
+        cfg.suffix_vote = cell.vote;
+        var target = lanes.fake.Fake{ .gpa = a, .head_accepts = 0 };
+        defer target.deinit();
+        var clock: lanes.fake.FixedClock = .{};
+        var core = lanes.Engine.init(a, &cfg, target.backend(), clock.clock());
+        defer core.deinit();
+        const pc = @import("prompt_cache.zig");
+        var snapshots: @import("prompt_cache_fake.zig").Fake = .{ .gpa = a };
+        var cache = pc.Store.init(a, snapshots.snapshots(), .{ .planned = true, .grid = 2048 }, 1 << 20);
+        defer cache.deinit();
+        var host = api.LaneHost.init(a, std.testing.io, &core, .{ .lanes = 1 });
+        host.cache = &cache;
+        const scope: u64 = if (cell.override != null) 7 else 0;
+        if (cell.override) |enabled| {
+            const slot = try host.scoped.open(a, &cache, scope);
+            slot.store.rules.edit_cache = enabled;
+        }
+        const guess: u32 = if (cell.wrong) 28 else 27;
+        const prompt = [_]u32{ 29 - 3 * (guess - 27), 1, 2, 3, guess, 25, 7, 1, 2, 3, guess, 25, 8, 1, 2, 3, guess, 25, 6, 1, 2 };
+        const req: api.Request = .{ .prompt = &prompt, .max_tokens = 4, .scope = scope };
+        var box = Box{};
+        try host.start();
+        defer host.stop();
+        try host.engine().submit(1, &req, .{ .ctx = &box, .event = Box.event });
+        try box.wait();
+        try std.testing.expectEqualSlices(u32, &.{ 3, 27, 25, 9 }, box.ids[0..box.used]);
+        const effective = cell.override orelse cell.edit;
+        const want: ?api.Stats.Adaptive = if (cell.edit or cell.vote or effective) .{
+            .edit_cache = effective,
+            .suffix_vote = cell.vote,
+            .voted_tokens = if (cell.vote) 2 else 0,
+            .voted_accepted = if (cell.vote and !cell.wrong) 2 else 0,
+        } else null;
+        try std.testing.expectEqualDeep(want, box.adaptive);
+    }
+}
+
+test "root copy: prior output saves rounds and a stale continuation cannot change a greedy or seeded stream" {
+    var cfg = try lanes.Config.init(a, .{ .exact_width = 16, .batch_rows = 32, .hidden_rows = true }, 16, 15);
+    defer cfg.deinit(a);
+    var target = lanes.fake.Fake{ .gpa = a };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(a, &cfg, target.backend(), clock.clock());
+    defer core.deinit();
+    var host = api.LaneHost.init(a, std.testing.io, &core, .{ .lanes = 2 });
+    try host.start();
+    defer host.stop();
+    var id: u64 = 0;
+    for ([_]?lanes.Sampling{ null, .{ .seed = 52, .temperature = 0.7, .top_k = 0, .top_p = 0.95 } }) |sampling| {
+        var req = api.Request{ .prompt = &.{ 11, 8, 3, 1 }, .max_tokens = 32, .sampling = sampling, .drafts = false };
+        var reference = Box{};
+        id += 1;
+        try host.engine().submit(@intCast(id), &req, .{ .ctx = &reference, .event = Box.event });
+        try reference.wait();
+        // each one-position edit of the earlier answer keeps the reference reply, and some edit is proposed and refused
+        var caught = false;
+        for (0..33) |edit| {
+            var prior: [32]u32 = reference.ids[0..32].*;
+            if (edit < 32) prior[edit] = (prior[edit] + 1) % 97;
+            req.drafts = true;
+            req.draft_token_ids = &prior;
+            var result = Box{};
+            id += 1;
+            try host.engine().submit(@intCast(id), &req, .{ .ctx = &result, .event = Box.event });
+            try result.wait();
+            try std.testing.expectEqualSlices(u32, reference.ids[0..32], result.ids[0..result.used]);
+            const counts = result.replay orelse return error.NoReplay;
+            if (edit == 32) try std.testing.expect(counts.kept > 1 and counts.checked == counts.kept);
+            caught = caught or counts.checked > counts.kept;
+        }
+        try std.testing.expect(caught);
+    }
 }
