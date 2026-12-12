@@ -482,7 +482,7 @@ const Attend = struct {
         const layer: usize = if (d.plant == .other_layer) 0 else layers - 1; // the control scores the first layer
         const at: draft.Attention = .{ .rows = s.rows, .block_rows = d.blk, .heads = heads, .kv_heads = kv_heads, .ring_rows = ring_rows, .window = window, .layer = layer };
         const p = draft.Partials.at(d.scratch, s.rows, heads);
-        try d.l.draftAttention(d.in[0], d.in[1], d.in[2], 0, d.in[3], @backingInt(d.k), at, p, d.out, d.rig.s.handle);
+        try draft.attentionWith(.scalar, d.l, d.in[0], d.in[1], d.in[2], 0, d.in[3], @backingInt(d.k), at, p, d.out, d.rig.s.handle);
         if (d.plant == .lost_partial) try dropFirst(d, p);
         try d.rig.s.synchronize();
     }

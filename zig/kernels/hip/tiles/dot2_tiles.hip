@@ -6,6 +6,7 @@
 #include "tiles/stream.hpp"
 #include "tiles/matrix_gemm.hpp"
 #include "quant/mlx_tiles.hpp"
+#include "tiles/affine_wmma12.hpp"
 #include "quant/dense_tiles.hpp"
 #include "quant/nvfp4_tiles.hpp"
 #include "quant/nvfp4_routed.hpp"
@@ -398,3 +399,84 @@ template __global__ void dense_wmma12_gemm_silu<DotBF16, W12Big>(Affine);
 
 }  // namespace rocm
 }  // namespace tf
+
+#if TF_DEVICE_WMMA_GFX12
+#define TF_AW12_BODY(MT, NT, G) tf::rocm::affine_wmma12_tile<MT, NT, G>(a, s);
+#else
+#define TF_AW12_BODY(MT, NT, G) (void)a, (void)s, __builtin_trap();
+#endif
+#define TF_AW12(MT, NT, G)                                                                                  \
+    extern "C" __global__ void __launch_bounds__(32 * tf::rocm::kAw12Waves)                                 \
+        tf_affine_wmma12_m##MT##_n##NT##_g##G(const tf::rocm::Affine a, const tf::rocm::StreamSides s) {    \
+        TF_AW12_BODY(MT, NT, G)                                                                             \
+    }
+#define TF_AW12_G(MT, NT) TF_AW12(MT, NT, 32) TF_AW12(MT, NT, 64) TF_AW12(MT, NT, 128)
+TF_AW12_G(1, 1) TF_AW12_G(1, 2) TF_AW12_G(1, 4)
+TF_AW12_G(2, 1) TF_AW12_G(2, 2) TF_AW12_G(2, 4)
+TF_AW12_G(3, 1) TF_AW12_G(4, 1)
+#if TF_DEVICE_WMMA_GFX12
+#define TF_AW12P_BODY(MT, G) tf::rocm::affine_wmma12_tile<MT, 2, G, tf::rocm::StreamSides, true>(a, s);
+#else
+#define TF_AW12P_BODY(MT, G) (void)a, (void)s, __builtin_trap();
+#endif
+#define TF_AW12P(MT, G, WPE)                                                                                \
+    extern "C" __global__ void __launch_bounds__(32 * tf::rocm::kAw12Waves) WPE                             \
+        tf_affine_wmma12_m##MT##_pair_g##G(const tf::rocm::Affine a, const tf::rocm::StreamSides s) {       \
+        TF_AW12P_BODY(MT, G)                                                                                \
+    }
+#if TF_DEVICE_WMMA_GFX12
+#define TF_AW12P_W12 __attribute__((amdgpu_waves_per_eu(12, 16)))
+#else
+#define TF_AW12P_W12
+#endif
+TF_AW12P(1, 32, TF_AW12P_W12) TF_AW12P(1, 64, TF_AW12P_W12) TF_AW12P(1, 128, )
+TF_AW12P(2, 32, ) TF_AW12P(2, 64, ) TF_AW12P(2, 128, )
+#undef TF_AW12P_W12
+#if TF_DEVICE_WMMA_GFX12
+#define TF_AW12D_BODY(G) tf::rocm::affine_wmma12_dynconv_tile<G>(a, base, xin, conv_group, block_rows);
+#else
+#define TF_AW12D_BODY(G) (void)a, (void)base, (void)xin, (void)conv_group, (void)block_rows, __builtin_trap();
+#endif
+#define TF_AW12D(G)                                                                                                  \
+    extern "C" __global__ void __launch_bounds__(32 * tf::rocm::kAw12Waves)                                          \
+        tf_affine_wmma12_m1_dynconv_g##G(const tf::rocm::Affine a, const float* base, void* xin, int conv_group,     \
+                                         int block_rows) {                                                           \
+        TF_AW12D_BODY(G)                                                                                             \
+    }
+TF_AW12D(32) TF_AW12D(64) TF_AW12D(128)
+#if TF_DEVICE_WMMA_GFX12
+#define TF_AW12RD_BODY(G) tf::rocm::affine_wmma12_rms_dynconv_tile<G>(a, p, base, xin, conv_group, block_rows);
+#else
+#define TF_AW12RD_BODY(G) (void)a, (void)p, (void)base, (void)xin, (void)conv_group, (void)block_rows, __builtin_trap();
+#endif
+#define TF_AW12RD(G)                                                                                                  \
+    extern "C" __global__ void __launch_bounds__(32 * tf::rocm::kAw12Waves)                                           \
+        tf_affine_wmma12_m1_rms_dynconv_g##G(const tf::rocm::Affine a, const tf::rocm::RmsDynConvPrev p,              \
+                                             const float* base, void* xin, int conv_group, int block_rows) {          \
+        TF_AW12RD_BODY(G)                                                                                             \
+    }
+TF_AW12RD(32) TF_AW12RD(64) TF_AW12RD(128)
+#if TF_DEVICE_WMMA_GFX12
+#define TF_AW12NRD_BODY(G) tf::rocm::affine_wmma12_n1_rms_dynconv_tile<G>(proj, conv, p, base, xin, conv_group, block_rows);
+#else
+#define TF_AW12NRD_BODY(G) (void)proj, (void)conv, (void)p, (void)base, (void)xin, (void)conv_group, (void)block_rows, __builtin_trap();
+#endif
+#define TF_AW12NRD(G)                                                                                                  \
+    extern "C" __global__ void __launch_bounds__(32 * tf::rocm::kAw12Waves)                                            \
+        tf_affine_wmma12_m1_n1_rms_dynconv_g##G(const tf::rocm::Affine proj, const tf::rocm::Affine conv,              \
+                                                const tf::rocm::RmsDynConvPrev p, const float* base, void* xin,        \
+                                                int conv_group, int block_rows) {                                      \
+        TF_AW12NRD_BODY(G)                                                                                             \
+    }
+TF_AW12NRD(32) TF_AW12NRD(64) TF_AW12NRD(128)
+#undef TF_AW12NRD
+#undef TF_AW12NRD_BODY
+#undef TF_AW12RD
+#undef TF_AW12RD_BODY
+#undef TF_AW12D
+#undef TF_AW12D_BODY
+#undef TF_AW12P
+#undef TF_AW12P_BODY
+#undef TF_AW12_G
+#undef TF_AW12
+#undef TF_AW12_BODY

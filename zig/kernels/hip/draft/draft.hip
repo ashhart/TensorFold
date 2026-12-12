@@ -14,6 +14,21 @@ struct DraftSegment {
     long long begin, position;
 };
 
+// Absorb pass streams: stream s owns rows [row0[s], row0[s + 1]); gathers/puts read `a`, `b`, `start`, `ring`.
+struct DraftPass {
+    int count;
+    int row0[17];
+    unsigned long long a[16], b[16];
+    long long start[16];
+    int ring[16];
+};
+
+__device__ inline int draft_pass_seg(const DraftPass& p, int row) {
+    int s = 0;
+    while (s + 1 < p.count && row >= p.row0[s + 1]) ++s;
+    return s;
+}
+
 namespace {
 
 constexpr int kHead = 128;   // the drafter's head width (q, k, v)
@@ -271,6 +286,30 @@ tf_draft_gather(const unsigned* ring, int R, long long start, DraftRows rows, in
     for (int i = threadIdx.x; i < words; i += blockDim.x) dst[i] = src[i];
 }
 
+// tf_draft_gather over a pass's streams, each its own tap ring's rows in order. Grid (rows).
+__global__ void __launch_bounds__(256) tf_draft_gather_pass(const DraftPass p, int words, unsigned* out) {
+    const int r = blockIdx.x;
+    const int s = draft_pass_seg(p, r);
+    const long long row = p.start[s] + (r - p.row0[s]);
+    const unsigned* src = reinterpret_cast<const unsigned*>(p.a[s]) + (row % p.ring[s]) * words;
+    unsigned* dst = out + static_cast<long long>(r) * words;
+    for (int i = threadIdx.x; i < words; i += blockDim.x) dst[i] = src[i];
+}
+
+// tf_draft_ring_put over a pass's streams, each into its own layer rings. Grid (rows).
+__global__ void __launch_bounds__(256)
+tf_draft_ring_put_pass(const float* K, const uint16_t* V, int kind, const DraftPass p, int width, int W) {
+    const int r = blockIdx.x;
+    const int s = draft_pass_seg(p, r);
+    const long long slot = (p.start[s] + (r - p.row0[s])) % W;
+    void* RK = reinterpret_cast<void*>(p.a[s]);
+    uint16_t* RV = reinterpret_cast<uint16_t*>(p.b[s]);
+    for (int c = threadIdx.x; c < width; c += blockDim.x) {
+        store(RK, kind, slot * width + c, K[static_cast<long long>(r) * width + c]);
+        RV[slot * width + c] = V[static_cast<long long>(r) * width + c];
+    }
+}
+
 // fp32 keys (stored as `kind`) and values of positions pos0 + i into a layer's rings at pos % W. Grid (rows).
 __global__ void __launch_bounds__(256)
 tf_draft_ring_put(const float* K, const uint16_t* V, int kind, void* RK, uint16_t* RV, int width, long long pos0, int W) {
@@ -350,3 +389,6 @@ tf_draft_attn_merge(const float* PM, const float* PL, const float* PO, int heads
 }
 
 }  // extern "C"
+
+#include "draft_fused.hpp"
+#include "draft_attn12.hpp"

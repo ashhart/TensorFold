@@ -249,6 +249,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_HEAT_HIGH` | release, tool, test | other |
 | `TF_HEAT_LOW` | release, tool, test | other |
 | `TF_HEAT_ROOT` | release, tool, test | loads |
+| `TF_HIP_DRAFT_WMMA` | tool, test | other |
 | `TF_HIP_GFX12_WMMA` | tool, test | other |
 | `TF_HIP_IDX_WMMA` | tool, test | other |
 | `TF_HOLD_PROFILE` | release, tool, test | logs |
