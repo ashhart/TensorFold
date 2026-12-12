@@ -122,6 +122,7 @@ pub const Lane = struct {
     held_len: u32 = 0,
     probs_valid: bool = false,
     sampled: bool = false,
+    preopened: bool = false,
 
     pub fn init(device: mtl.Device) !Lane {
         var l: Lane = .{ .k = undefined, .v = undefined };

@@ -152,3 +152,56 @@ test "a drafted backend forwards optional prompt cancellation and its failure be
         try std.testing.expectEqual(@as(u32, 0), head.releases);
     };
 }
+
+test "a stepping target's prompt-cache marks fire after the drafter opens and absorbs the chunk" {
+    var target: fake.Fake = .{ .gpa = gpa, .prefill_chunks = 3 };
+    defer target.deinit();
+    var head: FakeDrafter = .{ .facts_ = .{ .depth = 6, .step_ms = 0.5 } };
+    defer head.deinit();
+    var wrapped = try Drafted.init(gpa, target.stepped(), head.drafter());
+    defer wrapped.deinit();
+    const b = wrapped.backend();
+
+    // Fake steps in 3 chunks over `long`: step boundaries are len/3, 2*len/3, len.
+    const m0: u32 = @intCast(long.len / 3);
+    const m1: u32 = @intCast(long.len * 2 / 3);
+    const m2: u32 = @intCast(long.len);
+    const marks = [_]u32{ m0, m1, m2 };
+    const Hook = struct {
+        head: *const FakeDrafter,
+        seen: [3]u32 = @splat(0),
+        drafter_lens: [3]usize = @splat(0),
+        count: usize = 0,
+        fn at(ptr: *anyopaque, s: *sm.Stream, pos: u32) void {
+            const h: *@This() = @ptrCast(@alignCast(ptr));
+            const lane = h.head.lanes.getPtr(s) orelse unreachable;
+            h.seen[h.count] = pos;
+            h.drafter_lens[h.count] = lane.history.items.len;
+            h.count += 1;
+        }
+    };
+    var hook: Hook = .{ .head = &head };
+    var s = try sm.Stream.init(gpa, .{
+        .id = "marked",
+        .prompt = &long,
+        .max_new = 8,
+        .eos = &.{96},
+        .reuse = .{ .marks = &marks, .hook = .{ .ptr = &hook, .at = Hook.at } },
+    });
+    defer s.deinit(gpa);
+    defer b.release(&s);
+
+    var steps: usize = 0;
+    while (true) {
+        steps += 1;
+        const done = try b.vtable.prefill_step.?(b.ptr, &s, 0);
+        // Hook must always be restored after each step.
+        try std.testing.expectEqual(@as(?*anyopaque, &hook), if (s.reuse.hook) |hk| hk.ptr else null);
+        if (done) break;
+    }
+    try std.testing.expectEqual(@as(usize, 3), steps);
+    try std.testing.expectEqual(@as(usize, 3), hook.count);
+    try std.testing.expectEqualSlices(u32, &marks, &hook.seen);
+    // Intermediate marks see full absorb; prompt-end mark sees prompt_len - 1 (last row stays for first-token tap).
+    try std.testing.expectEqualSlices(usize, &.{ m0, m1, long.len - 1 }, &hook.drafter_lens);
+}

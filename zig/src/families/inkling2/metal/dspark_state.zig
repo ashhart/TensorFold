@@ -122,6 +122,7 @@ pub const Lane = struct {
     probs: [7]f32 = @splat(0),
     held_len: u32 = 0,
     sampled: bool = false,
+    preopened: bool = false,
 
     pub fn init(device: mtl.Device, capacity: usize) !Lane {
         if (capacity == 0 or capacity > 1048576) return error.DSparkLaneGeometry;
