@@ -456,18 +456,11 @@ pub fn Ops(comptime G: type) type {
             const width = c.ple_dim / heads;
             const ahead = @hasField(G, "ple_readahead") and o.gpu.ple_readahead;
             if (comptime @hasDecl(B, "beginStage")) {
-                if (ahead) {
-                    const ple_rows = @import("ple_rows.zig");
-                    ple_rows.adviseWindow(o.host, o.model.weights, w.table, w.policy, @intCast(c.ple_eos), history, tokens, width, o.problem, .{}) catch {};
-                }
-                const ids_all = try o.host.alloc(usize, try std.math.mul(usize, tokens.len, heads));
-                defer o.host.free(ids_all);
-                const tail = try o.host.alloc(u32, c.ngram - 1);
-                defer o.host.free(tail);
-                @memset(tail, @intCast(c.ple_eos));
-                const kept = @min(tail.len, history.len);
-                @memcpy(tail[tail.len - kept ..], history[history.len - kept ..]);
-                for (tokens, 0..) |token, r| try w.policy.step(tail, token, ids_all[r * heads ..][0..heads]);
+                const rows = @import("ple_rows.zig");
+                var window: rows.Window = .{};
+                defer window.deinit(o.host);
+                const ids_all = try window.select(o.host, w.policy, @intCast(c.ple_eos), history, tokens);
+                if (ahead) rows.adviseIds(o.host, o.model.weights, w.table, ids_all, width, o.problem, .{}) catch {};
                 const count = try std.math.mul(usize, tokens.len, c.ple_dim);
                 const stage = try o.scratch.backend.beginStage(count * 2);
                 errdefer o.scratch.backend.release(stage);
