@@ -135,27 +135,48 @@ pub const Drafter = struct {
     }
 
     pub fn drafter(d: *Drafter) dr.Drafter {
-        return d.lanes.drafter();
+        var out = d.lanes.drafter();
+        out.marks_after_absorb = true; // saveSnap copies the lane's absorbed rings
+        return out;
     }
 
     pub fn saveSnap(d: *Drafter, stream: *Stream, at_pos: u32, tap: st.Tap, tap_gen: u64) !?state.Snap {
         const lane = d.lanes.streams.getPtr(stream) orelse return null;
         // absorbs run asynchronously: the rings and lane.end must be final before they are copied
         try d.settle();
+        // Single-token replies absorb no prompt rows (Drafted): their states keep the target's part alone.
+        if (stream.max_new <= 1 and lane.end + 1 < at_pos) return null;
         const tail = try lane_snap.resolveTailTap(tap, at_pos, lane.end, tap_gen);
         return try state.Snap.save(d.target.device, d.target.queue, lane, tail);
     }
 
     pub fn restoreSnap(d: *Drafter, stream: *Stream, snap: ?*const state.Snap, at_pos: usize) !void {
-        const lane = d.lanes.streams.getPtr(stream) orelse return;
+        const existing = d.lanes.streams.getPtr(stream);
+        if (existing == null and !stream.drafts) return;
         const s = snap orelse return error.DSparkSnapshotMissing;
         const expected_end = std.math.add(u64, s.end, if (s.tail_off != null) @as(u64, 1) else 0) catch return error.DSparkSnapshotGeometry;
-        if (expected_end != at_pos or expected_end > lane.rings[1]) return error.DSparkSnapshotGeometry;
+        const max_ring = if (existing) |lane| lane.rings[1] else host.globalRing(d.lanes.capacity);
+        if (expected_end != at_pos or expected_end > max_ring) return error.DSparkSnapshotGeometry;
         try d.settle();
+        var preopened = false;
+        const lane = existing orelse blk: {
+            var new_lane = try d.openLane(d.lanes.capacity);
+            new_lane.preopened = true;
+            errdefer d.closeLane(&new_lane);
+            try d.lanes.streams.put(d.lanes.gpa, stream, new_lane);
+            preopened = true;
+            break :blk d.lanes.streams.getPtr(stream).?;
+        };
+        errdefer if (preopened) {
+            if (d.lanes.streams.fetchRemove(stream)) |entry| {
+                var removed = entry.value;
+                d.closeLane(&removed);
+            }
+        };
         try state.Snap.restore(lane, d.target.queue, s);
         lane.sampled = false;
         if (s.tail_off) |tail_off| {
-            errdefer lane_snap.clearLane(lane);
+            errdefer if (!preopened) lane_snap.clearLane(lane);
             const pool = mtl.objc.Pool.push();
             defer pool.pop();
             const cb = d.target.queue.commandBuffer();
@@ -172,7 +193,27 @@ pub const Drafter = struct {
 
     pub fn resetLane(d: *Drafter, stream: *Stream) void {
         d.settle() catch {};
-        if (d.lanes.streams.getPtr(stream)) |lane| lane_snap.clearLane(lane);
+        if (d.lanes.streams.getPtr(stream)) |lane| {
+            if (lane.preopened) {
+                if (d.lanes.streams.fetchRemove(stream)) |entry| {
+                    var removed = entry.value;
+                    d.closeLane(&removed);
+                }
+                return;
+            }
+            lane_snap.clearLane(lane);
+        }
+    }
+
+    pub fn releasePreopened(d: *Drafter, stream: *Stream) void {
+        if (d.lanes.streams.getPtr(stream)) |lane| {
+            if (!lane.preopened) return;
+            d.settle() catch {};
+            if (d.lanes.streams.fetchRemove(stream)) |entry| {
+                var removed = entry.value;
+                d.closeLane(&removed);
+            }
+        }
     }
 
     pub fn policy(d: *const Drafter) dr.Facts {
@@ -535,6 +576,23 @@ test "DSpark exposes batched priced chances, sampled fallback, and copy_first" {
     dr_vt.vtable.clear_proposals.?(dr_vt.ptr, s);
     try std.testing.expect(!d.lanes.streams.getPtr(s).?.sampled);
     try std.testing.expect(!try dr_vt.chances(s, &out));
+}
+
+test "DSpark keeps no part for a single-token reply's cold lane and still refuses a drafting reply's" {
+    const gpa = std.testing.allocator;
+    var d: Drafter = .{ .gpa = gpa, .target = undefined, .weights = undefined, .pipelines = undefined, .sampler = undefined, .scratch = undefined };
+    d.lanes = host.Lifecycle(Drafter).init(gpa, &d);
+    defer d.lanes.streams.deinit(gpa);
+    try std.testing.expect(d.drafter().marks_after_absorb);
+    const ids = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    for ([_]u32{ 1, 16 }) |max_new| {
+        var s = try Stream.init(gpa, .{ .id = "cold", .prompt = &ids, .max_new = max_new });
+        defer s.deinit(gpa);
+        try d.lanes.streams.put(gpa, &s, .{ .k = undefined, .v = undefined, .rings = .{ 1, 1, 1 }, .newest = undefined });
+        defer _ = d.lanes.streams.remove(&s);
+        const saved = d.saveSnap(&s, 8, .{}, 0);
+        if (max_new <= 1) try std.testing.expectEqual(@as(?state.Snap, null), try saved) else try std.testing.expectError(error.SnapshotOutOfStep, saved);
+    }
 }
 
 test {
