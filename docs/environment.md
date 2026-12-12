@@ -422,6 +422,7 @@ stops the start with the variable, the supplied text and the accepted forms.
 | `TF_FLASHNEXT_BATCH_GDN_WIDE` | Exactly `0` or `1`; default off. Metal batch segments of 8 or 16 rows use non-replay GDN when enabled |
 | `TF_FLASHNEXT_GDN_FUSED` | Exactly `0` or `1`; default on |
 | `TF_FLASHNEXT_GDN_VSPLIT` | Exactly `0` or `1`; default off. On CUDA `qwen4_moe` single-rank prefill (`rows >= 64`), `1` runs bit-exact parallel-V recurrence `fn_gdn_chain_v8` (grid `32x8`, `gdn_tpr::tree<2>` order) with in-pass snapshot cut support |
+| `TF_FLASHNEXT_GDN_WY` | Exactly `0` or `1`; default off. On CUDA `qwen4_moe` single-rank prefill (`rows >= 64`, no in-pass cuts, `sm_80+`), `1` runs C=32 chunked-WY TF32 Tensor-Core GDN prefill (`fn_gdn_wy_prep` + `fn_gdn_wy_recur`) |
 | `TF_FLASHNEXT_GDN_CHAIN_TPR` | Exactly `0` or `1`; default off: opt into the two-thread reduction for ordinary recurrence rows below 64 |
 | `TF_FLASHNEXT_GDN_LANES` | Exactly `0` or `1`; default on |
 | `TF_FLASHNEXT_BATCH_HEADS` | Exactly `0` or `1`; default on |

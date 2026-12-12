@@ -626,6 +626,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_FLASHNEXT_GDN_FUSED` | release, tool, test | other |
 | `TF_FLASHNEXT_GDN_LANES` | release, tool, test | other |
 | `TF_FLASHNEXT_GDN_VSPLIT` | release, tool, test | other |
+| `TF_FLASHNEXT_GDN_WY` | release, tool, test | other |
 | `TF_FLASHNEXT_GPU_TOPK` | release, tool, test | other |
 | `TF_FLASHNEXT_GRAPH_TAIL` | release, tool, test | other |
 | `TF_FLASHNEXT_GREEDY_WIDE` | release, tool, test | other |
