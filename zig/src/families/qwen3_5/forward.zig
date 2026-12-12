@@ -497,7 +497,8 @@ fn attention(enc: Encoder, s: *st.Scratch, a: wts.Attention, layer: usize, segme
         enc.sync();
         const nch = (seg.cache.len + seg.rows + 127) / 128;
         const dims = [8]i32{ @intCast(seg.cache.len), @intCast(seg.rows), @intCast(seg.cache.capacity), @intCast(nch), 0, @intCast(total), @intCast(base), 0 };
-        if (seg.cache.paged != null) enc.pipe("qwen35_attn_partial_paged") else enc.pipe("attn_partial");
+        const pair = if (seg.cache.paged == null and seg.rows >= 8) enc.m.head_pair else null;
+        if (pair) |p| e.setPipeline(p) else if (seg.cache.paged != null) enc.pipe("qwen35_attn_partial_paged") else enc.pipe("attn_partial");
         e.setBuffer(s.queries, 0, 0);
         e.setBuffer(cache.keys, part[0], 1);
         e.setBuffer(cache.values, part[1], 2);
@@ -507,7 +508,9 @@ fn attention(enc: Encoder, s: *st.Scratch, a: wts.Attention, layer: usize, segme
         e.setBuffer(s.pl, 0, 6);
         e.setBuffer(s.po, 0, 7);
         if (seg.cache.paged) |p| paging(e, p, 8);
-        enc.run(.{ 512, nch, c.kv_heads * seg.rows }, .{ 512, 1, 1 });
+        if (pair != null) {
+            enc.run(.{ 128, seg.rows, (c.query_heads / 2) * nch }, .{ 128, 1, 1 });
+        } else enc.run(.{ 512, nch, c.kv_heads * seg.rows }, .{ 512, 1, 1 });
         enc.sync();
         enc.pipe("attn_merge");
         e.setBuffer(s.pm, 0, 0);
