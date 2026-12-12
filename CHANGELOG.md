@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+gemma4: opt-in shared-prefix prefill reuse across concurrent streams (`TF_GEMMA4_SHARED_PREFILL=1`, off by default) reducing shared-prefix wall time while preserving exact outputs
+
 metal: fuse EXL3 rotate_in into opt-in one-pass row walk preserving bit-exact output (#7746). Thanks to @EugeneClaw.
 
 - Add opt-in TF_INKLING2_PROMPT_ROWS prefill pass-row cap for CUDA Inkling-2-Mini (#7707). Thanks to @lotar.
