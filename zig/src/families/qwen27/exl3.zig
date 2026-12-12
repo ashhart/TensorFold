@@ -213,7 +213,8 @@ const Bf16FastPipes = struct {
     fn load(device: mtl.Device) !Bf16FastPipes {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
-        const lib = try mtl.Library.fromSource(device, source.bf16_proj, mtl.CompileOptions.mlx());
+        const bf16_src = source.bf16_proj ++ "\n" ++ source.bf16_proj_fused;
+        const lib = try mtl.Library.fromSource(device, bf16_src, mtl.CompileOptions.mlx());
         defer lib.deinit();
         const g_names = [4][:0]const u8{ "qwen4_bf16_gemv_r1", "qwen4_bf16_gemv_r4", "qwen4_bf16_gemv_r8", "qwen4_bf16_gemv_r16" };
         const k_names = [4][:0]const u8{ "qwen4_bf16_ksplit_r1", "qwen4_bf16_ksplit_r4", "qwen4_bf16_ksplit_r8", "qwen4_bf16_ksplit_r16" };
