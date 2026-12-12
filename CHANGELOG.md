@@ -4,13 +4,13 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Qwen27 Metal: expose reply gpu_seconds without TF_Q27_PROFILE (#7674)
+
 - cli: add non-loading tensorfold fit command and serve --auto-fit planning contract (#7735).
 
 - Wire keyed-Gumbel noise and temperature into Qwen4 DFlash2 selector (#7700). Thanks to @lotar.
 
 cuda: fix Qwen3.5 disk-reuse startup probe stream allocator mismatch and teardown leak
-
-
 
 - Scale multi-decoder longStep fill share when TENSORFOLD_PREFILL_BETWEEN is off (#7702). Thanks to @lotar.
 
@@ -26,15 +26,11 @@ hip: enable CDNA3 (`gfx942`) BF16 activation storage with ordered FP32 pair help
 
 - lanes: add opt-in interactive streaming continuity scheduling (#7743).
 
-
-
 - hip: add provisional CDNA3 (gfx942) wave64 bringup foundation (#7739).
 
 - cuda: Qwen4 opt-in KV pages get an exact paged attention-score kernel (same arithmetic and order as the unpaged one) in its own image; nothing loads it by default.
 
 - Lanes: add default-off adaptive draft depth from per-stream verified outcomes, retaining target verification and existing cost bounds (`TF_ADAPTIVE_DEPTH`).
-
-
 
 - qwen4: reuse verifier graph plan geometry and stack-stage up to 128 tokens with secure zero cleanup on release (#7730).
 
@@ -55,8 +51,6 @@ hip: enable CDNA3 (`gfx942`) BF16 activation storage with ordered FP32 pair help
 - Keep Qwen4 MTP drafting active after KV-cache prompt resumes (#7681). Thanks to @lotar.
 
 - Wire core SuffixLookup prompt-copy drafting into CUDA Inkling-2-Mini (#7709). Thanks to @lotar.
-
-
 
 - Flash Next: the Qwen4-35B-A3B shape keeps only the prompt-only MTP head's caches by default (`TF_FLASHNEXT_PREFILL_MTP_LEAN`; `0` opts out) (#7382). Thanks to @philip-pentatonic.
 
@@ -86,8 +80,6 @@ hip: enable CDNA3 (`gfx942`) BF16 activation storage with ordered FP32 pair help
 
 - Lanes: opt-in `TF_SUFFIX_VOTE=1` (off by default) drafts a short continuation when at least three recent suffix matches agree on it; the target verifies every drafted token, so replies stay exact. Unset, `0` and the default path are unchanged.
 - Metal: `TF_LOAD_DIRECT=1` reads copied checkpoint shards past the macOS file cache (`F_NOCACHE`); off by default, so unset or `0` loads as before, and blank or other text stops a Metal start by name. Other backends read the setting as before (#7654). Thanks to @joshuaswarren.
-
-- qwen27 Metal: replies carry `gpu_seconds` without TF_Q27_PROFILE, so a serve's real GPU-busy vs decode-wall split is measurable on a stock build (#2089). Thanks to @joshuaswarren.
 
 - perf(hip): reduce LDS and vectorize Flash Next sparse_lanes attention (#7556). Thanks to @AbrahamCete.
 
