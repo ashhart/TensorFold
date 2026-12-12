@@ -17,3 +17,7 @@ pub const cuda_132 = [_]registry.Override{
 };
 /// nvcc 13.3 matches the 13.2 override for these launches.
 pub const cuda_133 = cuda_132;
+/// Unmeasured launches awaiting five-SM nvcc cubin receipts on a CUDA runner.
+pub const pending = [_]registry.CudaRecord{
+    .{ .launch = .{ .name = "inkling2_attn tf_ink2_attn_slide_v2", .symbol = "tf_ink2_attn_slide_v2", .image = "inkling2_attn", .threads = 128, .min_sm = 80 }, .usage = registry.none, .later_pending = true },
+};

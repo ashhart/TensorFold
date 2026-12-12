@@ -396,3 +396,15 @@ extern "C" __global__ void tf_ink2_merge(const float* __restrict__ part_o, const
     const float gv = bf(gate[rh * kDim + d]);
     out[rh * kDim + d] = tobf(y * (1.0f / (1.0f + expf(-gv))));
 }
+
+#include "attention_slide_v2.cuh"
+
+extern "C" __global__ void __launch_bounds__(128)
+    tf_ink2_attn_slide_v2(const uint16_t* __restrict__ q, const uint16_t* __restrict__ kc,
+                          const uint16_t* __restrict__ vc, const uint16_t* __restrict__ tab,
+                          const Seg* __restrict__ segs, const int2* __restrict__ tiles, float* __restrict__ part_o,
+                          float2* __restrict__ part_ml, int heads, int kv_heads, int ring, int window, int chunk,
+                          int chunks, float scale) {
+    ink2::attnSlideV2(q, kc, vc, tab, segs, tiles, part_o, part_ml, heads, kv_heads, ring, window, chunk, chunks,
+                      scale);
+}
