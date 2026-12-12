@@ -49,6 +49,8 @@ pub const Policy = struct {
     gfx12_wmma: bool = false,
     /// Flash Next BF16 WMMA indexer scores (TF_HIP_IDX_WMMA=1): faster on gfx11/gfx12, not exact, off by default.
     idx_wmma: bool = false,
+    /// Opt-in gfx12 WMMA DFlash2 drafter tiles, fused absorb/frame passes and WMMA attention (TF_HIP_DRAFT_WMMA=1).
+    draft_wmma: bool = false,
     /// Set from the serve flags, not keys: rank 0's travel to the other ranks.
     mtp: Mtp = .{},
     /// Snapshots the radix prompt cache keeps (`--checkpoint-slots`).
@@ -89,7 +91,7 @@ pub const Policy = struct {
             .on => .on,
             .off => .off,
         };
-        return .{ .fuse = p.fused(), .wide = p.wideAttention(), .idx_wmma = p.idx_wmma, .products = .{ .matrix = matrix, .stream = p.streamOn(), .gemm = p.gemmOn(), .gfx12 = p.gfx12_wmma } };
+        return .{ .fuse = p.fused(), .wide = p.wideAttention(), .idx_wmma = p.idx_wmma, .draft_wmma = p.draft_wmma, .products = .{ .matrix = matrix, .stream = p.streamOn(), .gemm = p.gemmOn(), .gfx12 = p.gfx12_wmma } };
     }
 
     /// Whether the 64-row prefill attention tile is on.
@@ -147,6 +149,7 @@ pub const Policy = struct {
         if (p.fuse != .auto) try w.print(",fuse={t}", .{p.fuse});
         if (p.gfx12_wmma) try w.writeAll(",gfx12_wmma=1");
         if (p.idx_wmma) try w.writeAll(",idx_wmma=1");
+        if (p.draft_wmma) try w.writeAll(",draft_wmma=1");
         if (p.kv_pages != .auto) try w.print(",kv_pages={t}", .{p.kv_pages});
         if (p.graph_fail >= 0) try w.print(",graph_fail={d}", .{p.graph_fail});
         if (p.rccl_lib.slice()) |path| try w.print(",rccl_lib={s}", .{path});
@@ -159,9 +162,9 @@ pub const Policy = struct {
     pub fn words(p: Policy) [word_count]u32 {
         const conf: u64 = @bitCast(p.mtp.confidence);
         const pack = [_]u32{
-            @backingInt(p.matrix),    @backingInt(p.attention), @backingInt(p.kernels), @backingInt(p.graphs),
-            @backingInt(p.stream),    @backingInt(p.gemm),      @backingInt(p.fuse),    @intFromBool(p.gfx12_wmma),
-            @intFromBool(p.idx_wmma),
+            @backingInt(p.matrix),    @backingInt(p.attention),   @backingInt(p.kernels), @backingInt(p.graphs),
+            @backingInt(p.stream),    @backingInt(p.gemm),        @backingInt(p.fuse),    @intFromBool(p.gfx12_wmma),
+            @intFromBool(p.idx_wmma), @intFromBool(p.draft_wmma),
         };
         var nibbles: [2]u32 = .{ 0, 0 };
         for (pack, 0..) |v, i| nibbles[i / 8] |= v << @intCast(4 * (i % 8));
@@ -171,7 +174,7 @@ pub const Policy = struct {
     /// `local` with every field rank 0 sent; a rank keeps its own graph fault and library path.
     pub fn fromWords(w: [word_count]u32, local: Policy) Policy {
         var p = local;
-        var vals: [9]u32 = undefined;
+        var vals: [10]u32 = undefined;
         for (&vals, 0..) |*v, i| v.* = (w[i / 8] >> @intCast(4 * (i % 8))) & 0xf;
         p.matrix = @fromBackingInt(@intCast(vals[0]));
         p.attention = @fromBackingInt(@intCast(vals[1]));
@@ -182,6 +185,7 @@ pub const Policy = struct {
         p.fuse = @fromBackingInt(@intCast(vals[6]));
         p.gfx12_wmma = vals[7] != 0;
         p.idx_wmma = vals[8] != 0;
+        p.draft_wmma = vals[9] != 0;
         p.mtp = .{ .drafts = @truncate(w[1] >> 24), .confidence = @bitCast(@as(u64, w[3]) | @as(u64, w[4]) << 32) };
         p.prefill_step = w[2];
         p.slots = w[5];
@@ -189,7 +193,7 @@ pub const Policy = struct {
         return p;
     }
 
-    /// Where TF_POLICY, TF_HIP_GFX12_WMMA, and TF_HIP_IDX_WMMA are read from, once, at resolution.
+    /// Where TF_POLICY, TF_HIP_GFX12_WMMA, TF_HIP_IDX_WMMA, and TF_HIP_DRAFT_WMMA are read from, once, at resolution.
     pub const Env = struct {
         /// Read the process's variables after `vars`.
         process: bool = false,
@@ -241,6 +245,10 @@ pub const Policy = struct {
             notes.add("TF_HIP_IDX_WMMA={s}; ", .{text});
             p.idx_wmma = if (std.mem.eql(u8, text, "1")) true else if (std.mem.eql(u8, text, "0")) false else return error.BadValue;
         };
+        if (env.get("TF_HIP_DRAFT_WMMA")) |text| {
+            notes.add("TF_HIP_DRAFT_WMMA={s}; ", .{text});
+            p.draft_wmma = if (std.mem.eql(u8, text, "1")) true else if (std.mem.eql(u8, text, "0")) false else return error.BadValue;
+        }
         return p;
     }
 };
@@ -280,7 +288,7 @@ test "the RDNA 3.5 iGPUs default to larger prompt chunks and every flag still ov
 }
 
 test "a policy survives its words" {
-    var p: Policy = .{ .mtp = .{ .drafts = 2, .confidence = 0.25 }, .slots = 4, .graph_fail = 1, .gfx12_wmma = true, .idx_wmma = true };
+    var p: Policy = .{ .mtp = .{ .drafts = 2, .confidence = 0.25 }, .slots = 4, .graph_fail = 1, .gfx12_wmma = true, .idx_wmma = true, .draft_wmma = true };
     try p.apply("matrix=on,attention=f32,graphs=off,fuse=reference,fill_rows=128");
     const back = Policy.fromWords(p.words(), .{ .graph_fail = 1 });
     try std.testing.expectEqualDeep(p, back);
@@ -328,6 +336,18 @@ test "TF_HIP_IDX_WMMA turns Flash Next BF16 WMMA indexer scores on, only as 1, a
     try std.testing.expect(on.idx_wmma and on.choices().idx_wmma);
     try std.testing.expect(!(Policy{}).choices().idx_wmma);
     try std.testing.expectError(error.BadValue, Policy.resolve("", .{ .vars = &.{.{ "TF_HIP_IDX_WMMA", "on" }} }, &notes));
+}
+
+test "TF_HIP_DRAFT_WMMA turns gfx12 WMMA DFlash2 opt-in on only as 1, stays off by default, and refuses blank" {
+    var notes: Policy.Notes = .{};
+    try std.testing.expect(!(try Policy.resolve("", .none, &notes)).draft_wmma);
+    try std.testing.expect(!(try Policy.resolve("", .{ .vars = &.{.{ "TF_HIP_DRAFT_WMMA", "0" }} }, &notes)).draft_wmma);
+    const on = try Policy.resolve("", .{ .vars = &.{.{ "TF_HIP_DRAFT_WMMA", "1" }} }, &notes);
+    try std.testing.expect(on.draft_wmma and on.choices().draft_wmma);
+    try std.testing.expect(!(Policy{}).choices().draft_wmma);
+    for ([_][]const u8{ "", " ", "\t", "on", "2", " 1" }) |bad| {
+        try std.testing.expectError(error.BadValue, Policy.resolve("", .{ .vars = &.{.{ "TF_HIP_DRAFT_WMMA", bad }} }, &notes));
+    }
 }
 
 test "kv_pages parses auto, on and off and formats non-default choices" {

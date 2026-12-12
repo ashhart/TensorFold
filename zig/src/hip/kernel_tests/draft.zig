@@ -450,3 +450,7 @@ test "the block attention refuses a window its partials cannot hold and a mask p
     const wide: Tensor = .{ .ptr = 0, .kind = .f32 };
     try std.testing.expectError(error.BadShape, draft.attention(o, 0, 0, wide, null, 0, at_, p, vb));
 }
+
+test {
+    _ = @import("draft_fuse.zig");
+}
