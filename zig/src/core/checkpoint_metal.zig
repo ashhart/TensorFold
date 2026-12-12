@@ -4,6 +4,7 @@ const platform = @import("sys");
 const mtl = @import("metal");
 const st = @import("core").safetensors;
 const file_cache = @import("core").checkpoint_file_cache;
+const loadDirect = platform.environment.loadDirect;
 const Bound = @import("core").checkpoint_identity.Bound;
 
 pub const DType = st.DType;
@@ -86,6 +87,7 @@ pub const Checkpoint = struct {
     /// As addHandleSplitPrefixes, pinning an immutable SHA-256-verified snapshot of `bound` shard `shard_idx`.
     pub fn addBoundSplitPrefixes(self: *Checkpoint, device: mtl.Device, bound: *const Bound, shard_idx: usize, prefix: []const u8, prefixes: []const []const u8, later: ?Later) !void {
         const dup = try bound.dupShard(shard_idx);
+        if (loadDirect()) _ = file_cache.bypass(dup.handle); // unaligned edge pages still cache: release stays
         var held = false;
         const snap = blk: {
             defer {
@@ -118,6 +120,8 @@ pub const Checkpoint = struct {
 
     fn addFdSplitPrefixes(self: *Checkpoint, device: mtl.Device, fd: platform.c.fd_t, prefix: []const u8, prefixes: []const []const u8, later: ?Later) !void {
         var held = false;
+        // F_NOCACHE keeps the copy's aligned pages out of the cache; release still clears the unaligned edges.
+        if (loadDirect()) _ = file_cache.bypass(fd);
         defer if (!held) {
             file_cache.release(fd);
             _ = platform.c.close(fd);
