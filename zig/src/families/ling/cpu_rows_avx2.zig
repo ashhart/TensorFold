@@ -3,11 +3,9 @@ const std = @import("std");
 const builtin = @import("builtin");
 const st = @import("core").safetensors;
 const rounding = @import("bf16_round");
-const sys = @import("sys");
 
 const x86 = builtin.cpu.arch == .x86_64 and builtin.os.tag == .linux;
 pub const Mode = enum(u8) { unread, off, on, no_avx2 };
-var mode = std.atomic.Value(Mode).init(.unread);
 
 /// What the setting and the host's CPUID allow: on only when asked on an x86_64 Linux host with AVX2.
 pub fn modeOf(asked: bool, avx2_ok: bool) Mode {
@@ -31,11 +29,11 @@ fn cpuid(leaf: u32, sub: u32) [4]u32 {
     return .{ eax, ebx, ecx, edx };
 }
 
-/// AVX2 is usable only when the OS also saves YMM state: OSXSAVE + AVX in leaf 1, XCR0 SSE+YMM set, AVX2 in leaf 7.
+/// Require FMA and OSXSAVE/AVX in leaf 1, XCR0 SSE+YMM state and AVX2 in leaf 7.
 pub fn hostAvx2() bool {
     if (x86) {
         const leaf1 = cpuid(1, 0);
-        if (leaf1[2] & (1 << 27) == 0 or leaf1[2] & (1 << 28) == 0) return false;
+        if (leaf1[2] & (1 << 27) == 0 or leaf1[2] & (1 << 28) == 0 or leaf1[2] & (1 << 12) == 0) return false;
         var lo: u32 = undefined;
         var hi: u32 = undefined;
         asm volatile ("xgetbv"
@@ -49,20 +47,8 @@ pub fn hostAvx2() bool {
     return false;
 }
 
-/// The setting, decided once per process; only the deciding caller logs.
-pub fn on() bool {
-    const m = mode.load(.acquire);
-    if (m != .unread) return m == .on;
-    const asked = sys.environment.read(bool, "TF_LING_AVX2", false) catch false; // startup refuses bad text
-    const v = modeOf(asked, x86 and hostAvx2());
-    if (mode.cmpxchgStrong(.unread, v, .acq_rel, .acquire)) |won| return won == .on;
-    switch (v) {
-        .on => std.log.info("ling rows: four-way dot accumulators (TF_LING_AVX2=1)", .{}),
-        .no_avx2 => std.log.warn("TF_LING_AVX2=1 needs x86_64 Linux with AVX2; rows keep the portable path", .{}),
-        .unread, .off => {},
-    }
-    return v == .on;
-}
+extern fn tf_ling_dot_f32_avx2([*]const u8, [*]const f32, usize) callconv(.c) f32;
+extern fn tf_ling_dot_bf16_avx2([*]const u8, [*]const f32, usize) callconv(.c) f32;
 
 fn weights8(comptime W: type, p: [*]align(1) const W) @Vector(8, f32) {
     const loaded: @Vector(8, W) = @as(*align(1) const [8]W, @ptrCast(p)).*;
@@ -75,6 +61,10 @@ fn weights8(comptime W: type, p: [*]align(1) const W) @Vector(8, f32) {
 }
 
 fn dot(comptime W: type, row: [*]align(1) const W, input: [*]const f32, width: usize) f32 {
+    if (comptime x86) {
+        const bytes: [*]const u8 = @ptrCast(row);
+        return if (W == u16) tf_ling_dot_bf16_avx2(bytes, input, width) else tf_ling_dot_f32_avx2(bytes, input, width);
+    }
     var sums: [4]@Vector(8, f32) = .{ @splat(0), @splat(0), @splat(0), @splat(0) };
     var i: usize = 0;
     const block_end = width & ~@as(usize, 31);
@@ -94,7 +84,7 @@ fn dot(comptime W: type, row: [*]align(1) const W, input: [*]const f32, width: u
     return acc;
 }
 
-/// Same contract as cpu_rows.projectRangeTyped; the scalar tail keeps input order, the 32-wide blocks do not.
+/// Setup must admit AVX2/FMA before calling; the scalar tail keeps input order, the 32-wide blocks do not.
 pub fn projectRange(t: st.Tensor, x: []const f32, y: []f32, rows: usize, width: usize, outputs: usize, rounded: bool, lo: usize, hi: usize) void {
     switch (t.dtype) {
         .bf16 => typed(u16, t.bytes.ptr, x, y, rows, width, outputs, rounded, lo, hi),
@@ -127,6 +117,7 @@ test "mode gate: ask on x86_64-with-AVX2 only" {
 }
 
 test "four-way dot matches an ordered multiply-accumulate within fp tolerance and exact on exact inputs" {
+    if (x86 and !hostAvx2()) return error.SkipZigTest;
     const w_bits = [_]u16{ 0x3f80, 0x4000, 0x4040, 0x4080, 0xbf80, 0x0000, 0x3f00, 0x3f80 };
     var weights_bytes: [64 * 2]u8 = undefined;
     var x_in: [64]f32 = undefined;
@@ -146,6 +137,7 @@ test "four-way dot matches an ordered multiply-accumulate within fp tolerance an
 }
 
 test "projectRange writes every output column" {
+    if (x86 and !hostAvx2()) return error.SkipZigTest;
     var bytes: [4 * 8]u8 = undefined;
     for (0..4) |i| std.mem.writeInt(u32, bytes[i * 4 ..][0..4], @bitCast(@as(f32, @floatFromInt(i + 1))), .little);
     const t = st.Tensor{ .dtype = .f32, .rank = 2, .shape = .{ 2, 2, 1, 1, 1 }, .bytes = &bytes };

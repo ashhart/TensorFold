@@ -74,8 +74,10 @@ pub const File = struct {
     validated: std.StringHashMapUnmanaged(void) = .empty,
     io: std.Io,
     pool: ?*Pool = null,
+    projection: @import("cpu_projection.zig").Selection = .{},
     pub const Pool = @import("cpu_gguf_pool.zig").Pool;
     pub fn open(a: std.mem.Allocator, io: std.Io, path: []const u8) !File {
+        const projection = try @import("cpu_projection.zig").setup();
         var source = try g.File.open(a, io, path, .{});
         errdefer source.close(io);
         try validateMetadata(&source.document);
@@ -83,7 +85,7 @@ pub const File = struct {
         errdefer arena.deinit();
         const plan = try names.tiny(arena.allocator());
         try validateTensors(&source.document, plan);
-        return .{ .source = source, .arena = arena, .plan = plan, .io = io };
+        return .{ .source = source, .arena = arena, .plan = plan, .io = io, .projection = projection };
     }
     pub fn config(f: *const File) !@import("config.zig").Config {
         return @import("cpu_gguf_config.zig").tiny(&f.source.document);
@@ -146,11 +148,13 @@ pub const File = struct {
             f.pool = null;
         }
         f.pool = try Pool.create(f.arena.child_allocator, f.io, threads);
+        f.pool.?.f32_range = f.projection.range;
         return f.pool.?;
     }
     pub fn project(f: *File, key: []const u8, input: []const f32, output: []f32, count: usize, width: usize, n: usize, rounded: bool, threads: usize) !void {
         const t = try f.matrix(key, width, n);
         if (threads > 1) return (try f.workers(threads)).project(t, input, output, count, rounded);
+        if (t.kind == .f32) return f.projection.project(.{ .dtype = .f32, .rank = 2, .shape = .{ n, width, 1, 1, 1 }, .bytes = t.bytes }, input, output, count, width, n, rounded, 1);
         try @import("cpu_gguf_rows.zig").projectValidatedOn(t, input, output, count, rounded, 1);
     }
     /// One row's routed experts on the workers; `out` holds each result, `hidden` values apiece, in `ids` order.
