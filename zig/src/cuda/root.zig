@@ -39,6 +39,7 @@ pub const peer_fabric_policy = @import("peer_fabric_policy.zig");
 pub const peer_fabric_deadline = @import("peer_fabric_deadline.zig");
 pub const roce = @import("roce.zig");
 pub const roce_bulk = @import("roce_bulk.zig");
+pub const p2p_collective = @import("p2p_collective.zig");
 pub const roce_pair_rule = @import("roce_pair_rule.zig");
 pub const host_wait = @import("host_wait.zig");
 pub const triton = @import("triton.zig");
@@ -170,6 +171,7 @@ test {
     _ = @import("sample.zig");
     _ = @import("roce.zig");
     _ = @import("roce_bulk.zig");
+    _ = @import("p2p_collective.zig");
     _ = @import("roce_nap.zig");
     _ = @import("roce_layout.zig");
     _ = @import("roce_pairs.zig");

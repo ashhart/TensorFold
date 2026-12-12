@@ -557,6 +557,9 @@ pub fn run(gpu: check.Gpu, opt: shard.Options) !void {
     const nvfp4 = try @import("contract_volta_nvfp4.zig").Group.create(a, gpu, s, &kernels);
     defer nvfp4.destroy();
 
+    const p2p_g = try @import("contract_volta_p2p.zig").Group.create(a, gpu, s, &kernels);
+    defer p2p_g.destroy();
+
     const sh = opt.effectiveShard();
     var t_start: i96 = t0;
     var listed: usize = 0;

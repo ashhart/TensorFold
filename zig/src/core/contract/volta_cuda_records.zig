@@ -72,8 +72,8 @@ pub const sm70 = [_]CudaRecord{
     .{ .launch = .{ .name = "sample volta tf_topk_slices", .symbol = "tf_topk_slices", .image = "sample", .threads = 256, .min_sm = 70, .max_sm = 70 }, .usage = none },
     .{ .launch = .{ .name = "sample volta tf_topk_merge", .symbol = "tf_topk_merge", .image = "sample", .threads = 256, .min_sm = 70, .max_sm = 70 }, .usage = none },
     // nvfp4_experts: Volta sm_70 small-item quarter-unit decode/verify, classic/waves decode, and FACT prompt tiles
-    .{ .launch = .{ .name = "nvfp4_experts volta tf_nvfp4_sm70_row1_up", .symbol = "tf_nvfp4_sm70_row1_up", .image = "nvfp4_experts", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
-    .{ .launch = .{ .name = "nvfp4_experts volta tf_nvfp4_sm70_row1_down", .symbol = "tf_nvfp4_sm70_row1_down", .image = "nvfp4_experts", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    .{ .launch = .{ .name = "nvfp4_experts volta tf_nvfp4_sm70_row1_up", .symbol = "tf_nvfp4_sm70_row1_up", .image = "nvfp4_experts", .threads = 32, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    .{ .launch = .{ .name = "nvfp4_experts volta tf_nvfp4_sm70_row1_down", .symbol = "tf_nvfp4_sm70_row1_down", .image = "nvfp4_experts", .threads = 32, .min_sm = 70, .max_sm = 70 }, .usage = none },
     .{ .launch = .{ .name = "nvfp4_experts volta decode gate-up", .symbol = "_ZN16tf_nvfp4_experts19nvfp4_expert_kernelILi2ELi2ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_Pvifi", .image = "nvfp4_experts", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
     .{ .launch = .{ .name = "nvfp4_experts volta decode down f32", .symbol = "_ZN16tf_nvfp4_experts19nvfp4_expert_kernelILi1ELi0ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_Pvifi", .image = "nvfp4_experts", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
     .{ .launch = .{ .name = "nvfp4_experts volta waves gate-up", .symbol = "_ZN16tf_nvfp4_experts18nvfp4_expert_wavesILi2ELi2ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_Pvifi", .image = "nvfp4_experts", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
@@ -90,6 +90,9 @@ pub const sm70 = [_]CudaRecord{
     .{ .launch = .{ .name = "fp8_experts volta decode down f32", .symbol = "_ZN14tf_fp8_experts17fp8_expert_kernelILi1ELi0ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_Pvifi", .image = "fp8_experts", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
     .{ .launch = .{ .name = "fp8_experts volta prompt gate-up", .symbol = "_ZN14tf_fp8_experts24fp8_expert_prompt_kernelILi2ELi2ELi2ELi2EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_Pvifi", .image = "fp8_experts", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
     .{ .launch = .{ .name = "fp8_experts volta prompt down f32", .symbol = "_ZN14tf_fp8_experts24fp8_expert_prompt_kernelILi1ELi0ELi4ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_Pvifi", .image = "fp8_experts", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    // p2p_collective: Volta sm_70 direct CUDA IPC P2P all-gather and rank-order FP32 all-reduce
+    .{ .launch = .{ .name = "p2p_collective volta tf_p2p_gather", .symbol = "tf_p2p_gather", .image = "p2p_collective", .threads = 256, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    .{ .launch = .{ .name = "p2p_collective volta tf_p2p_sum_f32", .symbol = "tf_p2p_sum_f32", .image = "p2p_collective", .threads = 256, .min_sm = 70, .max_sm = 70 }, .usage = none },
 };
 
 test "volta sm_70 Gate 5 records: unique names and symbols, exact sm_70 bounds, and p256_ids shared budget" {

@@ -26,7 +26,7 @@ pub fn load(d: *const Driver, mod: *Module, e: *Nvfp4Experts, sms: usize) !void 
     if (major < 8) {
         for (row1_symbols, &e.row1.fns, &e.row1.resident) |name, *f, *res| {
             f.* = try mod.function(name);
-            res.* = @max(1, try f.occupancy(128, 0)) * sms;
+            res.* = @max(1, try f.occupancy(32, 0)) * sms;
         }
     }
 }

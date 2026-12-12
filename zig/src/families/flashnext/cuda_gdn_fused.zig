@@ -30,9 +30,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             a.add(in.norm);
             a.add(eps);
             for ([_]u64{ out, xs, 0 }) |v| a.add(v); // no fp32 readouts kept
-            // the marks run with whole heads only: a rank's half set (fn_gdn_fused_h8) takes none
+            // the marks run with whole heads only: fn_gdn_fused_h8 (half) omits the cut args, batch_h4 keeps them at 0
             std.debug.assert(in.heads.nv == gdn.nv or (in.cuts[0].row == 0 and in.cuts[1].row == 0));
-            if (in.heads.nv == gdn.nv) for (in.cuts) |c| {
+            if (!in.heads.eql(.half)) for (in.cuts) |c| {
                 a.add(@as(c_int, @intCast(c.row)));
                 a.add(c.state);
             };

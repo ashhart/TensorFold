@@ -168,6 +168,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 s.benchmark_group = try @import("core").benchmark_group.cuda(s.gpa, io, ctx, &s.collective, stream);
                 const cap = try @import("cuda_collective.zig").NS(S).roceBytes((@import("sys").environment.Process{}).get("TF_ROCE_MAX_KB"));
                 try s.collective.openRoce(s.gpa, io, ctx.d, stream, cap);
+                try s.collective.openP2p(s.gpa, ctx.d, try ctx.capability(), stream, cuda.p2p_collective.default_max_bytes);
             }
 
             pub fn command(s: *Session, input: wire.Header, payload: []const u8) !wire.Header {

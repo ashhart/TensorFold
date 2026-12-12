@@ -42,7 +42,7 @@ pub fn runRow1(e: *const Nvfp4Experts, s: Stream, epi: Epi, in: Rows, l: Layer, 
     if (e.row1.fns[fi].handle == null) return run(e, s, epi, in, l, p, out, items, skip);
     const kg = (if (gate) l.dims else l.width) / 32;
     const nb = (if (gate) l.width else l.dims) / Nvfp4Experts.cols;
-    const grid = @min(items * nb, e.row1.resident[fi]);
+    const grid = @min(items * nb * 4, e.row1.resident[fi]);
     if (grid < 1) return;
     var a: launch_.Args = .{};
     a.add(in.x);
@@ -56,7 +56,7 @@ pub fn runRow1(e: *const Nvfp4Experts, s: Stream, epi: Epi, in: Rows, l: Layer, 
     a.add(@as(i32, @intCast(if (gate) l.width else l.dims)));
     a.add(if (gate) l.limit else @as(f32, 0.0));
     a.add(skip);
-    try launch_.launch(e.row1.fns[fi], .{ .grid = .{ .x = @intCast(grid), .y = 1, .z = 1 }, .block = .{ .x = 128, .y = 1, .z = 1 } }, s, &a);
+    try launch_.launch(e.row1.fns[fi], .{ .grid = .{ .x = @intCast(grid), .y = 1, .z = 1 }, .block = .{ .x = 32, .y = 1, .z = 1 } }, s, &a);
 }
 
 /// Entry `fi` (4 waves gate-up, 5 waves down, 6 half gate-up) on a 16-pair plan of at most `items` items.
