@@ -35,6 +35,8 @@ CUDA candidate bytes, parity and served/speed qualification are pending.
 Qwen3.8-27B on Thor has an experimental cuBLASLt path for 4,096-row NVFP4 gate/up prefill ([#7431](https://github.com/ashhart/TensorFold/issues/7431)).
 Operator byte equality and timing were measured on Thor. Served token identity and prompt latency are pending.
 
+Qwen4 CUDA ranks all 256 expert logits per row in parallel, then normalizes the eight selected logits in order.
+
 Qwen4 CUDA EXL3 can batch selected expert pairs in groups of 16 during prefill. [#7520](https://github.com/ashhart/TensorFold/pull/7520)
 
 Four B70 ranks share selected Qwen4 FP8 sparse attention indices on long prompt chunks. [#6432](https://github.com/ashhart/TensorFold/pull/6432)

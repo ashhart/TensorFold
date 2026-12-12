@@ -43,7 +43,7 @@ const Backend = struct {
         if (control != .production) args.add(repeat);
         if (kind == .mix) {
             try cuda.launch.launch(b.function, .{ .grid = .{ .x = @intCast((shape.n + 127) / 128), .y = @intCast(shape.rows) }, .block = .{ .x = 128 } }, r.s, &args);
-        } else try cuda.launch.launch(b.function, .{ .grid = .{ .x = @intCast(shape.rows) }, .block = .{ .x = 1 } }, r.s, &args);
+        } else try cuda.launch.launch(b.function, .{ .grid = .{ .x = @intCast(shape.rows) }, .block = .{ .x = 256 } }, r.s, &args);
         try r.s.synchronize();
     }
 };
