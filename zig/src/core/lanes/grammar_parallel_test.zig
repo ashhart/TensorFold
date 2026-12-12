@@ -471,3 +471,71 @@ test "grammar history: a matcher truncates stale rows then proposes its own cont
         try t.expectEqual(0, m.at);
     }
 }
+
+/// Four drafting streams with spare rows whose emitted output repeats their own grammar's first three tokens.
+fn historyRound(f: *Fixture) !void {
+    try f.init(4, .plain);
+    f.cfg.shared_grammar = true;
+    f.cfg.grammar_history = true;
+    f.cfg.family_streams = true;
+    f.cfg.family_width = 8;
+    f.cfg.batch_rows = 16;
+    for (f.streams[0..4], f.matchers[0..4]) |*s, *m| {
+        s.drafts = true;
+        m.no_proposals = true;
+        try s.context.appendSlice(t.allocator, &.{ 9, m.token(0), m.token(1), m.token(2), 9 });
+    }
+}
+
+test "grammar parallel: an unconstrained peer grants no optional rows, skips history and keeps every mask" {
+    const Budget = @import("grammar_share.zig").Budget;
+    var control: Fixture = .{};
+    try historyRound(&control);
+    defer control.deinit();
+    try t.expect(Budget.init(&control.engine, control.plans[0..4], false).extra > 0);
+    try parallel.constrain(&control.engine, control.plans[0..4]);
+    for (control.plans[0..4]) |p| try t.expectEqual(3, p.tokens.len); // capacity alone would grant here
+    var f: Fixture = .{};
+    try historyRound(&f);
+    defer f.deinit();
+    f.streams[3].grammar = null; // the text peer of a mixed JSON and text batch
+    const budget = Budget.init(&f.engine, f.plans[0..4], false);
+    try t.expectEqual(0, budget.extra);
+    for (f.plans[0..4]) |p| try t.expectEqual(0, budget.allow(p));
+    try parallel.constrain(&f.engine, f.plans[0..4]);
+    for (f.plans[0..3], f.matchers[0..3]) |p, m| {
+        try t.expectEqual(0, p.tokens.len);
+        try t.expectEqual(0, p.grammar_from);
+        try t.expectEqual(7760, p.masks.len); // the pending row is still masked by its own grammar
+        try t.expectEqual(0, m.at);
+    }
+}
+
+test "grammar parallel: four history streams on one grammar propose only from their own output" {
+    var f: Fixture = .{};
+    try f.init(4, .plain);
+    defer f.deinit();
+    f.cfg.shared_grammar = true;
+    f.cfg.grammar_history = true;
+    f.cfg.family_streams = true;
+    f.cfg.family_width = 8;
+    f.cfg.batch_rows = 16;
+    for (f.matchers[0..4]) |*m| {
+        m.id = 0; // one schema: any peer's continuation would pass every stream's mask
+        m.no_proposals = true;
+    }
+    const m = f.matchers[0];
+    const outputs = [_][]const u32{ &.{ 9, m.token(0), m.token(1), m.token(2), 9 }, &.{ 9, m.token(0), m.token(1), 9 }, &.{ 9, m.token(0), 9 }, &.{9} };
+    for (f.streams[0..4], outputs) |*s, out| {
+        s.drafts = true;
+        try s.context.appendSlice(t.allocator, out);
+    }
+    try parallel.constrain(&f.engine, f.plans[0..4]);
+    const own = [_]u32{ m.token(0), m.token(1), m.token(2) };
+    for (f.plans[0..3], 0..) |p, i| {
+        try t.expectEqualSlices(u32, own[0 .. 3 - i], p.tokens);
+        try t.expectEqual(1, p.grammar_from);
+    }
+    try t.expectEqual(0, f.plans[3].tokens.len); // its own output holds no earlier match; peers' never reach it
+    try t.expectEqual(0, f.plans[3].grammar_from);
+}
