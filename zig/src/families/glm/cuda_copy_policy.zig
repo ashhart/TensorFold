@@ -60,7 +60,7 @@ pub fn confidence(floor: ?f64, chances: []f64) void {
 /// Publish the explicit head prefix as the held count, so even a cheaper wider tile cannot cross the cap.
 pub fn held(ptr: *anyopaque, s: *lanes.Stream, _: @import("std").mem.Allocator) !?lanes.stream.Held {
     const self: *@import("cuda_lanes.zig").Lanes = @ptrCast(@alignCast(ptr));
-    if (self.mtp_confidence == null or !self.copy_confidence or self.x.e.drafter != null) return null;
+    if (self.mtp_confidence == null or !self.copy_confidence or self.x.e.drafter != null or s.sampling != null) return null;
     const l = self.lanes.getPtr(s) orelse return error.UnknownStream;
     if (l.held_n > engine.max_drafts) return error.NoHeldDrafts;
     var chances: [engine.max_drafts]f64 = undefined;

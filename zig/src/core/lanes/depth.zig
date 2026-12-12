@@ -319,7 +319,7 @@ pub const Rule = struct {
         // one token left: a verify of the pending row alone gives it
         const d: i64 = if (who.finished or who.draft_room <= 1) 0 else if (budget) |b| b else if (r.granted_depth)
             try r.grantDepth(who.*)
-        else if (r.node_probabilities and !((who.sampled or r.k.floor_rates) and r.confidence_floor != null))
+        else if (r.node_probabilities and !(r.k.floor_rates or (who.sampled and r.confidence_floor != null)))
             @min(@as(i64, r.most_drafts), @max(1, who.draft_room - 1))
         else
             try r.depth(who.*);

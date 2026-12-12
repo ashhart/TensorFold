@@ -563,6 +563,7 @@ test "qwen3 on CUDA refuses the flags it does not serve by name, before any chec
 }
 test {
     _ = @import("copy_drafts_cuda_test.zig");
+    _ = @import("glm_mtp_depth_cuda_test.zig");
     _ = cuda_families;
     _ = @import("cuda_slide_audit_test.zig"); // every model type learns or refuses --slide by name
     _ = @import("cuda_lifecycle_test.zig");
