@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+EXL3 core: add device matrix descriptor, N-block byte packer, and mul24 codebook helper (#7766)
+
 Qwen27 Metal: expose reply gpu_seconds without TF_Q27_PROFILE (#7674)
 
 - cli: add non-loading tensorfold fit command and serve --auto-fit planning contract (#7735).
