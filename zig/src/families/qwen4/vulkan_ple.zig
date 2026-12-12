@@ -93,6 +93,12 @@ pub const Kernels = struct {
     pub fn init(b: *Storage, c: *const cfg.Config, shaders: Shaders) !Kernels {
         const d = b.dev;
         if (!d.features.storage16 or !d.features.int16) return error.MissingFeature;
+        // orderedSum reduces inside 32-lane groups by subgroup shuffle.
+        const subgroup_ops = d.v11.subgroupSupportedOperations;
+        const subgroup_want = vk.c.VK_SUBGROUP_FEATURE_BASIC_BIT | vk.c.VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
+        if (d.v11.subgroupSupportedStages & vk.c.VK_SHADER_STAGE_COMPUTE_BIT == 0) return error.MissingFeature;
+        if (subgroup_ops & subgroup_want != subgroup_want) return error.MissingFeature;
+        if (!vk.subgroup.lanes32(d.features, d.v11, d.v13, .{ 512, 1, 1 })) return error.MissingFeature;
         var gate = try pipeline(d, shaders.gate, 512, .{ .bindings = 7, .push_bytes = @sizeOf(Push), .writes = 0b1100000 });
         errdefer gate.deinit();
         const conv = try pipeline(d, shaders.conv, 256, .{ .bindings = 4, .push_bytes = @sizeOf(Push), .writes = 0b1000 });

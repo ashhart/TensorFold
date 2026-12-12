@@ -1,6 +1,9 @@
 #version 460
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#if defined(Q4_PLE_GATE)
+#extension GL_KHR_shader_subgroup_shuffle : require
+#endif
 
 layout(push_constant, std430) uniform Params {
     uint hidden;
@@ -40,21 +43,21 @@ layout(set = 0, binding = 4, std430) readonly buffer ConvGain { float v[]; } con
 layout(set = 0, binding = 5, std430) writeonly buffer Gated { uint16_t v[]; } gated;
 layout(set = 0, binding = 6, std430) writeonly buffer Normalized { uint16_t v[]; } normalized;
 
-shared float partial[512];
+shared float partial[16];
 
 float orderedSum(float v) {
     uint t = gl_LocalInvocationID.x;
-    partial[t] = v;
-    barrier();
+    // The 32-lane tree's strides pair the same lanes as an xor butterfly:
+    // in registers, same adds in the same order, every lane lands the root.
+    precise float s = v;
     for (uint span = 16u; span > 0u; span >>= 1u) {
-        if ((t & 31u) < span) {
-            precise float pair = partial[t] + partial[t + span];
-            partial[t] = pair;
-        }
-        barrier();
+        precise float pair = s + subgroupShuffleXor(s, span);
+        s = pair;
     }
+    if ((t & 31u) == 0u) partial[t >> 5u] = s;
+    barrier();
     precise float total = 0.0;
-    for (uint warp = 0u; warp < 16u; ++warp) total += partial[warp * 32u];
+    for (uint warp = 0u; warp < 16u; ++warp) total += partial[warp];
     barrier();
     return total;
 }
