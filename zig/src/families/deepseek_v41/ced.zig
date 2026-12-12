@@ -15,6 +15,8 @@ pub const session_min: u64 = 64;
 pub const tag_fast: u32 = 1 << 8;
 /// with the CED field (replay mode index << 4): replay entries never resume full ones
 pub const tag: u32 = tag_fast | 1 << 4;
+/// with the CED field's cone index (2 << 4): cone entries resume only under the cone (cone.zig)
+pub const tag_cone: u32 = tag_fast | 2 << 4;
 
 pub const Error = error{ NoDecoder, EngramInDecoder, StashGap };
 
@@ -110,17 +112,22 @@ pub fn handoff(at: u64, rows: u32, window: u32) ?Handoff {
 /// One contiguous run of positions in the ring: rows [row, row + n) hold positions [at, at + n) of a range.
 pub const Span = struct { row: u32, n: u32, at: u32 };
 
-/// Positions [a, b) (at most `ring`) as at most two contiguous ring runs; `at` counts from a.
-pub fn spans(a: u64, b: u64, out: *[2]Span) []const Span {
-    std.debug.assert(b >= a and b - a <= ring);
+/// Positions [a, b) (at most `rows`) as at most two contiguous runs of a ring of `rows` rows; `at` counts from a.
+pub fn spansOf(a: u64, b: u64, rows: u32, out: *[2]Span) []const Span {
+    std.debug.assert(b >= a and b - a <= rows);
     const total: u32 = @intCast(b - a);
     if (total == 0) return out[0..0];
-    const r: u32 = @intCast(a % ring);
-    const first = @min(total, ring - r);
+    const r: u32 = @intCast(a % rows);
+    const first = @min(total, rows - r);
     out[0] = .{ .row = r, .n = first, .at = 0 };
     if (first == total) return out[0..1];
     out[1] = .{ .row = 0, .n = total - first, .at = first };
     return out[0..2];
+}
+
+/// Positions [a, b) (at most `ring`) as at most two contiguous ring runs; `at` counts from a.
+pub fn spans(a: u64, b: u64, out: *[2]Span) []const Span {
+    return spansOf(a, b, ring, out);
 }
 
 /// The stash roles (streams [ring, 4 D], normed input, fp32 pre / post [ring, 4], comb [ring, 16]) in glue-step order.

@@ -42,23 +42,25 @@ pub fn runPositions(f: *Forward, r: *run.Runner, c: *const calls.Call) !void {
     for (m.segs, m.row0) |sg, r0| try k.positions(@intCast(sg.start), @intCast(sg.ids.len), pos, mpos + 8 * r0, lo);
 }
 
-/// ced_stash (`store`): a segment's last rows into the ring at row p % ring; ced_load: ring rows back to rows 0 .. n.
+/// ced_stash (`store`): a segment's last rows into the ring at row p % rows; ced_load: ring rows back to rows 0 .. n.
 pub fn stashCopy(f: *Forward, r: *run.Runner, c: *const calls.Call, store: bool) !void {
     const p = f.slot.pending orelse return error.BadGlue;
     if (f.pf_stash) |h| try h.run(h.ctx); // the ring holds this slot's rows (slots.zig swaps it lazily)
     const x = c.args;
     if (x.len != 2 * ced.roles.len) return error.BadGlue;
-    const k: u64 = @min(p.n, ced.ring);
+    // the ring's rows: ced.ring, or the cone's under TF_DSV41_PREFILL=cone (block.Options.stash_rows)
+    const R = dim(x[ced.roles.len].arg.t, 0);
+    const k: u64 = @min(p.n, R);
     const a0: u64 = p.start + p.n - k;
     var sp: [2]ced.Span = undefined;
     for (0..ced.roles.len) |j| {
         const t = x[j].arg.t;
         const rg = x[ced.roles.len + j].arg.t;
         const row = dim(t, 1) * buffers.dtSize(t.dt);
-        if (dim(rg, 1) * buffers.dtSize(rg.dt) != row or ld(t) != dim(t, 1) or dim(rg, 0) != ced.ring) return error.BadGlue;
+        if (dim(rg, 1) * buffers.dtSize(rg.dt) != row or ld(t) != dim(t, 1) or dim(rg, 0) != R) return error.BadGlue;
         const ta = try r.tensorAddr(t);
         const ra = try r.tensorAddr(rg);
-        for (ced.spans(a0, a0 + k, &sp)) |s| {
+        for (ced.spansOf(a0, a0 + k, @intCast(R), &sp)) |s| {
             const tr = ta + (a0 - p.start + s.at) * row;
             const rr = ra + @as(u64, s.row) * row;
             if (store) try copy(r, rr, tr, s.n * row) else try copy(r, tr, rr, s.n * row);

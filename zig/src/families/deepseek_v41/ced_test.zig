@@ -6,6 +6,7 @@ const block = @import("block.zig");
 const bp = @import("block_prefill.zig");
 const check = @import("calls_check.zig");
 const ced = @import("ced.zig");
+const cone = @import("cone.zig");
 const Config = @import("config.zig").Config;
 const dspark_emit = @import("dspark_emit.zig");
 
@@ -152,6 +153,38 @@ test "CED: the decoder pass needs the decoder's first layer first, the encoder e
     // an encoder pass ending on a layer that is not a kv source has no compressor to run
     try testing.expectError(error.Unsupported, bp.emitReplay(a, &cfg, &w, o, &.{ 0, 1, 2, 3 }, 40, 0, .encoder));
     try testing.expectError(error.Unsupported, bp.emitReplay(a, &cfg, &w, o, &.{}, 40, 0, .decoder));
+}
+
+test "cone: a decoder pass is the replay's, every row's window from the cone's start, the stash at the cone's rows" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfg: Config = .{};
+    var w = try widths(a);
+    const d = try ced.decoderStart(&cfg);
+    var layers: [25]u32 = undefined;
+    for (&layers, 0..) |*l, i| l.* = @intCast(i);
+    const o: block.Options = .{ .limit = limit, .rope_rows = limit + 2048, .stash_rows = try cone.ring(&cfg) };
+    const lo: i64 = 100;
+    // a short first pass, a mid one, the cone's 624-row first and a whole segment, all after the cone's start
+    for ([_]i64{ 16, 64, 624, 2048 }) |n| {
+        const replay = try bp.emitReplay(a, &cfg, &w, o, layers[d..], n, 1000, .decoder);
+        const pass = try bp.emitCone(a, &cfg, &w, o, layers[d..], n, 1000, lo);
+        try testing.expectEqual(replay.len, pass.len);
+        for (replay, pass) |x, y| try testing.expect(same(x, y));
+        // the replay's windows from its own first row, the cone's from the cone's start
+        try testing.expectEqualStrings("glue.positions", pass[0].name);
+        try testing.expectEqual(@as(i64, 1000), replay[0].args[3].arg.i);
+        try testing.expectEqual(lo, pass[0].args[3].arg.i);
+        try testing.expectEqualStrings("glue.ced_load", pass[1].name);
+        for (pass[1].args[5..10]) |x| try testing.expectEqual(o.stash_rows, x.arg.t.shape[0]);
+    }
+    // the encoder pass stores into the same ring
+    const enc = try bp.emitReplay(a, &cfg, &w, o, layers[0 .. d + 1], 2048, 0, .encoder);
+    try testing.expectEqualStrings("glue.ced_stash", enc[enc.len - 1].name);
+    for (enc[enc.len - 1].args[5..10]) |x| try testing.expectEqual(o.stash_rows, x.arg.t.shape[0]);
+    // a window bound past the pass's first row is refused
+    try testing.expectError(error.Unsupported, bp.emitCone(a, &cfg, &w, o, layers[d..], 64, 1000, 1001));
 }
 
 test "CED: the decoder pass emits for every tail shape up to the served 1M limit (pooled and split KV)" {

@@ -13,6 +13,7 @@ const image_opts = @import("image_opts.zig");
 const fwd = @import("forward.zig");
 const eh = @import("engram_host.zig");
 const ced = @import("ced.zig");
+const cone_rules = @import("cone.zig");
 const ft = @import("forward_types.zig");
 const graphs = @import("graphs.zig");
 const serve_knobs = @import("serve_knobs.zig");
@@ -80,6 +81,24 @@ pub const State = struct {
 /// The prefill's state on `f` (`Forward.prefill_state`, made by `attach` at engine open).
 pub fn state(f: *const Forward) *State {
     return @ptrCast(@alignCast(f.prefill_state.?));
+}
+
+/// Refuses what a prefill mode leaves out: replay needs own prefill and a verify tail; the cone's list is coneRefusal.
+pub fn refuseUnsupported(f: *const Forward, own_prefill: bool, tail: serve_knobs.PromptTail) error{BadKnob}!void {
+    const mode = state(f).mode;
+    if (mode == .cone) {
+        // a front stage is headless and the cone's decoder runs the head, so the cone is refused on one
+        if (f.front_stage) {
+            if (!quiet) std.log.scoped(.dsv41).err("TF_DSV41_PREFILL=cone does not support a front stage (headless: the cone's decoder runs the head)", .{});
+            return error.BadKnob;
+        }
+        const why = serve_knobs.coneRefusal(own_prefill, tail, f.opts.pf4k, f.opts.pf_tbo) orelse return;
+        if (!quiet) std.log.scoped(.dsv41).err("TF_DSV41_PREFILL=cone does not support {s} (needs own prefill, a verify prompt tail, no PF_4K, no PF_TBO)", .{why});
+        return error.BadKnob;
+    }
+    if (mode == .full or (own_prefill and tail == .verify)) return;
+    std.log.scoped(.dsv41).err("TF_DSV41_PREFILL=replay needs TF_DSV41_OWN_PREFILL=1 and TF_DSV41_PROMPT_TAIL=verify, as Python's server (own prefill {}, prompt tail {t})", .{ own_prefill, tail });
+    return error.BadKnob;
 }
 
 /// Engine open: the forward's prefill state, released by Forward.deinit (forward_hooks.Prefill.deinit).
@@ -166,6 +185,7 @@ pub fn planPrograms(f: *Forward, p: *buffers.Plan, rows: u32, layers: []const u3
         }
     }
     if (state(f).mode == .replay) try planReplay(f, p, rows, layers);
+    if (state(f).mode == .cone) try @import("forward_prefill_cone.zig").plan(f, p, rows, layers);
     // the multi-segment runs (TF_DSV41_PIECE_RUNS / _REPLAY_RUNS): their own roles and their rows' at `rows`
     var ra = std.heap.ArenaAllocator.init(f.gpa);
     defer ra.deinit();
@@ -237,7 +257,7 @@ pub fn emits(f: *Forward, o: block.Options, layers: []const u32, n: u32, start: 
 }
 
 /// The last start an `n`-row segment emits at; the decoder pass's is one lower.
-fn lastStart(f: *Forward, layers: []const u32, n: u32, part: block_prefill.Part) !i64 {
+pub fn lastStart(f: *Forward, layers: []const u32, n: u32, part: block_prefill.Part) !i64 {
     return lastStartWith(f, f.opts, layers, n, part);
 }
 
@@ -300,6 +320,9 @@ pub fn prompt(f: *Forward, ids_in: []const u32) !void {
     if (st.k4 or (st.mode == .replay and f.opts.pf_tbo)) st.ws_ok = try wsAgreed(f);
     const seg: usize = segmentRows(f);
     defer st.next.clearRetainingCapacity();
+    // TF_DSV41_PREFILL=cone: a call of at least cone.rows runs encoder passes then the cone; never on a front stage
+    const cone = st.mode == .cone and !f.front_stage and ids.len >= try cone_rules.rows(f.cfg);
+    const enc = st.mode == .replay or cone;
     var at: usize = 0;
     while (at < ids.len) {
         // TF_DSV41_PF_TBO: two segments at a time (the second at least tbo_min rows), else one
@@ -313,9 +336,10 @@ pub fn prompt(f: *Forward, ids_in: []const u32) !void {
         }
         const n = @min(seg, ids.len - at);
         if (st.ahead) ahead(f, ids, at, n, seg);
-        try segment(f, ids[at .. at + n], at + n == ids.len and st.mode == .full and !f.front_stage);
+        try segment(f, ids[at .. at + n], at + n == ids.len and !enc and !f.front_stage, enc);
         at += n;
     }
+    if (cone) try @import("forward_prefill_cone.zig").decoder(f, ids);
 }
 
 /// TF_DSV41_PF_TBO's split of the `left` rows ahead into two segments; null when off, full mode, or under tbo_min.
@@ -417,22 +441,21 @@ fn readAhead(f: *Forward, ids: []const u32, at: usize, n: usize, next: []const u
     h.prefetch(f.gpa, src, next, lb, f.comm.rank(), f.comm.world());
 }
 
-/// One segment at the slot's position, run eagerly, then committed.
-fn segment(f: *Forward, ids: []const u32, head: bool) !void {
+/// One segment at the slot's position, run eagerly, then committed; `enc`: CED's encoder pass (replay, a cone call).
+fn segment(f: *Forward, ids: []const u32, head: bool, enc: bool) !void {
     const st = state(f);
     const n: u32 = @intCast(ids.len);
     var sa = std.heap.ArenaAllocator.init(f.gpa);
     defer sa.deinit();
     const a = sa.allocator();
-    // CED replay: the encoder pass (layers up to the decoder's first, its site and compressor, the stash; no head)
-    const replay = st.mode == .replay;
-    const layers = if (replay) try encoderLayers(f, try f.backbone(a)) else try f.backbone(a);
+    // CED's encoder pass (layers up to the decoder's first, its site and compressor, the stash; no head)
+    const layers = if (enc) try encoderLayers(f, try f.backbone(a)) else try f.backbone(a);
     const start = f.slot.pos;
     try reserve(f, start + n);
     // TF_DSV41_PF_4K: a segment past the forward's rows runs in the workspace (its own roles: block_prefill.ownCalls)
     const big = st.k4 and st.ws_ok and n > f.opts.prefill_rows;
     const o = if (big) k4Options(image_opts.segmentOptions(f, ids)) else image_opts.segmentOptions(f, ids);
-    const emitted = if (replay) block_prefill.emitReplay(a, f.cfg, f.widths, o, layers, n, @intCast(start), .encoder) else block_prefill.emitPrefill(a, f.cfg, f.widths, o, layers, n, @intCast(start), head);
+    const emitted = if (enc) block_prefill.emitReplay(a, f.cfg, f.widths, o, layers, n, @intCast(start), .encoder) else block_prefill.emitPrefill(a, f.cfg, f.widths, o, layers, n, @intCast(start), head);
     const plain = emitted catch |e| {
         if (e == error.Unsupported) if (!quiet) log.warn("prefill: the {d}-row segment at {d} is not on the prefill path (block_prefill: Unsupported)", .{ n, start });
         return e;
@@ -459,10 +482,10 @@ fn segment(f: *Forward, ids: []const u32, head: bool) !void {
     if (f.runner.prof) |pr| pr.prefillRows(@intCast(n), false);
     if (big) try commitRoles(f, n, 0, K4.tag, n) else try commit(f, n);
     // replay.encode: the stash's ids follow its rows (a segment that does not continue it starts it over)
-    if (replay) f.slot.ced.extend(start, ids);
-    f.last_rows = if (replay) 0 else n;
+    if (st.mode == .replay) f.slot.ced.extend(start, ids);
+    f.last_rows = if (enc) 0 else n;
     st.taps_at = start;
-    st.taps_rows = if (replay) 0 else n;
+    st.taps_rows = if (enc) 0 else n;
 }
 
 /// Pool pages agreed before any device table upload or model launch, on the same stream as the program.

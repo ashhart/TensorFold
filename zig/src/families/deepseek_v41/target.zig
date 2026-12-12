@@ -167,8 +167,8 @@ pub const GpuTarget = struct {
             if (save_at) |s_at| {
                 const cut: usize = @intCast(s_at);
                 try t.f.prefill(ids[at..cut]);
-                // full mode: the piece's last rows to the drafter first, so the snapshot's drafter rings hold them
-                if (pf.state(t.f).mode == .full) try t.handTaps(slot);
+                // full mode (and cone, whose calls end full): the piece's last rows to the drafter before the snapshot
+                if (pf.state(t.f).mode != .replay) try t.handTaps(slot);
                 _ = try t.sessions.?.savePrompt();
                 try t.f.prefill(ids[cut .. at + sp.prefill]);
             } else try t.f.prefill(rest[0..sp.prefill]);
@@ -276,7 +276,7 @@ pub const GpuTarget = struct {
                 try e.target.handTaps(e.slot);
             }
         };
-        @import("piece_handoff.zig").finish(End{ .target = t, .slot = slot }, pf.state(t.f).mode == .full, save and end >= ced.session_min) catch |err| {
+        @import("piece_handoff.zig").finish(End{ .target = t, .slot = slot }, pf.state(t.f).mode != .replay, save and end >= ced.session_min) catch |err| {
             if (err == error.PoolExhausted) t.abandon(slot);
             return err;
         };
