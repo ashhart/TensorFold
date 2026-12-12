@@ -10,7 +10,7 @@ const GiB = fit_domains.GiB;
 const MiB: u64 = 1 << 20;
 
 /// A mock family priced from checkpoint headers against a declared 16 GiB card; no device is opened.
-const Recorder = struct {
+pub const Recorder = struct {
     measures: u32 = 0,
     families: u32 = 0,
     device_allocations: u32 = 0,
@@ -36,7 +36,7 @@ const Recorder = struct {
         return .{ .backend = "mock", .architecture = r.architecture, .domains = &r.domains, .blocked = r.blocked, .measured_at_ns = 42 };
     }
 
-    fn source(r: *Recorder) fit.Source {
+    pub fn source(r: *Recorder) fit.Source {
         return .{ .ctx = r, .family = family, .measure = measure };
     }
 };
@@ -45,7 +45,7 @@ const header = "{\"w\":{\"dtype\":\"U8\",\"shape\":[12884901888],\"data_offsets\
 const config = "{\"model_type\":\"mock\",\"max_position_embeddings\":65536}";
 
 /// A cached checkpoint: config.json and one sparse 12 GiB shard whose payload is never written; reading it would stall.
-fn checkpoint(a: std.mem.Allocator, tmp: *std.testing.TmpDir, model_type: []const u8) ![]const u8 {
+pub fn checkpoint(a: std.mem.Allocator, tmp: *std.testing.TmpDir, model_type: []const u8) ![]const u8 {
     const io = std.testing.io;
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = try std.fmt.allocPrint(a, "{{\"model_type\":\"{s}\",\"max_position_embeddings\":65536}}", .{model_type}) });
     var file = try tmp.dir.createFile(io, "model.safetensors", .{});
