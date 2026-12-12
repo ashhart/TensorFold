@@ -315,7 +315,7 @@ hip: enable CDNA3 (`gfx942`) BF16 activation storage with ordered FP32 pair help
 
 - tools/quality_receipt: collect an arm along the reference continuation (part 2 of 3): launches the server on a private socket, stops it on any interrupt, and records hashed model IDs.
 
-- mlx_tf: `tfq5_moe_down_rmsnorm_sum_bf16` takes its RMSNorm reciprocal square root with `precise::rsqrt`, so it gives the bytes of the two kernels serving runs whatever math flags its library is compiled with. The kernel joins the Metal kernel contract: bit-equal to those kernels without a residual and with a zero one, bit-equal with a nonzero residual to a test-only copy of the second kernel that stores onto the residual, seven planted controls, M1/M2 launch limits, and one known finding (a NaN activation comes out finite) whose exact signature is checked. Serving does not call this kernel, so output is unchanged (#7440).
+- mlx_tf: `tfq5_moe_down_rmsnorm_sum_bf16` takes its RMSNorm reciprocal square root with `precise::rsqrt`, so it gives the bytes of the two kernels serving runs whatever math flags its library is compiled with. The kernel joins the Metal kernel contract: bit-equal to those kernels without a residual and with a zero one, bit-equal with a nonzero residual to a test-only copy of the second kernel that stores onto the residual, seven planted controls, M1/M2 launch limits, and one known finding (a NaN activation comes out finite) whose exact signature is checked. Serving does not call this kernel, so output is unchanged (#7440, #7782).
 
 - server: the Ollama GET /api/show test looks for a 501 status line, not the digits anywhere in the reply, so a random id can no longer fail it.
 
