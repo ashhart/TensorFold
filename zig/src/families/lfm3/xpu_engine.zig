@@ -57,6 +57,8 @@ pub const Engine = struct {
         e.tower = null;
         e.image_rows = null;
         e.image_tokens = 0;
+        e.n_spans = 0;
+        e.pictured = null;
         e.c = try cfg.Config.read(gpa, io, dir);
         errdefer e.c.deinit();
         try cfg.servedOn(&e.c, .xpu); // before the device: ModelOpt NVFP4 and block FP8 are CUDA's
