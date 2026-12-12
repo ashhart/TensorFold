@@ -1,16 +1,26 @@
 //! Decode admission bounds every scratch dimension before emitting a view or launch.
 const std = @import("std");
 const Config = @import("config.zig").Config;
+const partition = @import("partition.zig");
 
-/// Serving needs the even split: three ranks plan and write rank files, but have no exchanges yet.
+/// Serving needs the even split, or three ranks on whole output groups, such as 64 heads in 8 groups as 24, 24 and 16.
 pub fn serving(c: *const Config, world: u32) !void {
-    if (world == 0 or c.heads % world != 0 or c.o_groups % world != 0) return error.BadWorld;
+    if (world == 0 or (world != 3 and (c.heads % world != 0 or c.o_groups % world != 0))) return error.BadWorld;
+    for (0..world) |r| _ = partition.outputShare(c.heads, c.o_groups, r, world) catch return error.BadWorld;
 }
 
+/// Every rank's heads must reach the prefill core: whole 32-head tiles, or 16 or 24 padded to 32 in whole groups.
 pub fn nativePrefill(c: *const Config, world: u32) !void {
-    if (world == 0 or c.heads % world != 0) return error.BadWorld;
+    try serving(c, world);
     const tile: u32 = @intCast(@import("block_prefill.zig").bmq);
-    if (c.heads / world != 16 and (c.heads / world) % tile != 0) return error.UnsupportedPrefillHeads;
+    const pf_heads = @import("prefill_heads.zig");
+    for (0..world) |r| {
+        const heads = (try partition.outputShare(c.heads, c.o_groups, r, world)).len;
+        const width = heads / (try partition.outputGroups(c.o_groups, r, world)).len;
+        if (!pf_heads.padded(heads) and heads % tile != 0) return error.UnsupportedPrefillHeads;
+        // block_prefill_attn.attention's own rule: a padded share's groups tile the core's 32 heads whole
+        if (pf_heads.padded(heads) and @as(u32, @intCast(pf_heads.core_heads)) % width != 0) return error.UnsupportedPrefillHeads;
+    }
 }
 
 pub fn options(c: *const Config, o: anytype, layers: []const u32, n: i64) !void {
