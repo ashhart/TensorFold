@@ -3,6 +3,7 @@ const std = @import("std");
 const cfg = @import("config.zig");
 const a = std.testing.allocator;
 pub const Backend = struct {
+    pub const frames_flip = false;
     pub const Buffer = []align(16) u8;
     live: usize = 0,
     allocs: usize = 0,
@@ -142,7 +143,7 @@ test "Qwen4 frames: selecting a verified row preserves the committed bytes acros
     var b: Backend = .{};
     var s = try State.open(a, &b, &c, 32, 4, std.math.maxInt(u64));
     defer s.close() catch unreachable;
-    s.flip = true;
+    s.cursor.enabled = true;
     try s.reset();
     for (0..7) |_| {
         try s.begin(1);
