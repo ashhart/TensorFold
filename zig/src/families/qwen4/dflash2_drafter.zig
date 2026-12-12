@@ -2,6 +2,7 @@
 const std = @import("std");
 const op = @import("qwen27_dflash").operators;
 const execution = @import("qwen27_dflash").execution;
+const Span = std.meta.Elem(@FieldType(execution.Stacked, "spans"));
 const selector = @import("qwen27_dflash").selector;
 const dw = @import("qwen27_dflash").weights;
 
@@ -13,11 +14,15 @@ pub fn Source(comptime L: type) type {
         taps: *const fn (ptr: *anyopaque, s: *L.Stream, start: u64, count: u32) anyerror!op.View,
         /// The stream's draft key/value caches (a nonzero handle), empty for a new stream.
         cache: *const fn (ptr: *anyopaque, s: *L.Stream) anyerror!u64,
+        /// Optional multi-stream stacked tap copy into one contiguous view for batched absorb+block frames.
+        taps_stacked: ?*const fn (ptr: *anyopaque, streams: []const *L.Stream, starts: []const u64, counts: []const u32) anyerror!op.View = null,
     };
 }
 
 /// Rows one append takes (the device absorb pass's limit); longer spans go in pieces.
 pub const chunk = 128;
+/// Streams batched into one stacked DFlash2 absorb+block frame.
+pub const max_batch = 4;
 pub fn Drafter(comptime L: type) type {
     const dr = L.drafter;
     return struct {
@@ -32,6 +37,8 @@ pub fn Drafter(comptime L: type) type {
         step_ms: f64,
         /// Draft only in rounds of one live stream (shared Qwen4 MoE rounds run faster plain, as default MTP).
         lone_only: bool = false,
+        /// Ops supports batched `encodeStacked` + `encodeStreams` + `lattices` in one frame.
+        batched: bool = false,
         preparation: op.Preparation = .{ .mode = .bf16_reference },
         entries: []Entry, // one a target slot: every admitted stream can draft at once
 
@@ -58,7 +65,7 @@ pub fn Drafter(comptime L: type) type {
         }
         fn facts(p: *anyopaque) dr.Facts {
             const d = of(p);
-            return .{ .fixed_block = true, .depth = d.depth, .step_ms = d.step_ms, .plain_guard = false, .shared_heads = !d.lone_only };
+            return .{ .fixed_block = true, .depth = d.depth, .step_ms = d.step_ms, .plain_guard = false, .batched = d.batched, .shared_heads = !d.lone_only };
         }
         fn entry(d: *Self, s: *const L.Stream) !*Entry {
             for (d.entries) |*e| if (e.stream == s) return e;
@@ -109,7 +116,7 @@ pub fn Drafter(comptime L: type) type {
                 e.count += 1;
             }
         }
-        /// Single-stream steady decode round: absorb committed rows and run the next block in one frame.
+        /// Single-stream or batched multi-stream decode round: absorb committed rows and run draft blocks in one frame.
         fn draftRound(p: *anyopaque, absorbs: []const dr.Absorb, holds: []const dr.Hold) !void {
             const d = of(p);
             if (absorbs.len == 1 and holds.len == 1 and absorbs[0].stream == holds[0].stream and absorbs[0].rows == null and holds[0].depth > 0 and holds[0].lanes == null) {
@@ -131,8 +138,132 @@ pub fn Drafter(comptime L: type) type {
                     return d.select(e, lattice, h_item.pending, h_item.position, @min(h_item.depth, d.depth));
                 }
             }
+            if (d.batched and d.source.taps_stacked != null and holds.len >= 2 and absorbs.len <= 32 and holds.len <= 32) {
+                if (try d.draftRoundBatched(absorbs, holds)) return;
+            }
             if (absorbs.len > 0) try absorb(p, absorbs);
             if (holds.len > 0) try hold(p, holds);
+        }
+        fn draftRoundBatched(d: *Self, absorbs: []const dr.Absorb, holds: []const dr.Hold) anyerror!bool {
+            const span: u64 = d.graph.config.span();
+            const block = d.graph.config.block;
+            if (block < 2 or block > 16 or max_batch * block > chunk) return false;
+            var matched: [32]bool = @splat(false);
+            var hold_abs: [32]?usize = @splat(null);
+            for (holds, 0..) |h_item, hi| {
+                if (h_item.depth == 0 or h_item.lanes != null) return false;
+                const e = try d.entry(h_item.stream);
+                for (absorbs, 0..) |a_item, ai| {
+                    if (a_item.stream != h_item.stream) continue;
+                    if (matched[ai] or a_item.rows != null) return false;
+                    const end = a_item.start + a_item.features.rows;
+                    if (end > e.context.end and (a_item.start > e.context.end or end - e.context.end > chunk)) return false;
+                    matched[ai] = true;
+                    hold_abs[hi] = ai;
+                    break;
+                }
+            }
+            // Any absorb without a matching batched hold runs first via the standard absorb path.
+            for (absorbs, 0..) |a_item, ai| {
+                if (!matched[ai]) try absorb(d, &.{a_item});
+            }
+            var off: usize = 0;
+            while (off < holds.len) {
+                const take = @min(max_batch, holds.len - off);
+                if (take == 1) {
+                    const hi = off;
+                    if (hold_abs[hi]) |ai| {
+                        try draftRound(d, &.{absorbs[ai]}, &.{holds[hi]});
+                    } else {
+                        try hold(d, &.{holds[hi]});
+                    }
+                    off += 1;
+                    continue;
+                }
+                var entries_b: [max_batch]*Entry = undefined;
+                var nexts: [max_batch]op.Context = undefined;
+                var streams_b: [max_batch]execution.Stream = undefined;
+                var abs_streams: [max_batch]*L.Stream = undefined;
+                var abs_starts: [max_batch]u64 = undefined;
+                var abs_counts: [max_batch]u32 = undefined;
+                var spans_b: [max_batch]Span = undefined;
+                var positions: [chunk]u64 = undefined;
+                var abs_n: usize = 0;
+                var total_abs: u32 = 0;
+                var can_batch = true;
+                for (0..take) |k| {
+                    const hi = off + k;
+                    const h_item = holds[hi];
+                    const e = try d.entry(h_item.stream);
+                    entries_b[k] = e;
+                    var next = e.context;
+                    if (hold_abs[hi]) |ai| {
+                        const a_item = absorbs[ai];
+                        const end = a_item.start + a_item.features.rows;
+                        if (end > e.context.end) {
+                            const add_n: u32 = @intCast(end - e.context.end);
+                            if (total_abs + add_n > chunk) {
+                                can_batch = false;
+                                break;
+                            }
+                            abs_streams[abs_n] = h_item.stream;
+                            abs_starts[abs_n] = e.context.end;
+                            abs_counts[abs_n] = add_n;
+                            spans_b[abs_n] = .{ .stream = @intCast(k), .first = total_abs, .rows = add_n };
+                            for (positions[total_abs..][0..add_n], 0..) |*q, i| q.* = e.context.end + i;
+                            total_abs += add_n;
+                            abs_n += 1;
+                            next = .{ .cache = e.context.cache, .begin = @max(e.context.begin, end -| (span - 1)), .end = end };
+                        }
+                    }
+                    if (next.end == 0 or h_item.position != next.end + 1 or h_item.pending >= d.graph.config.vocab or next.end - next.begin > span - 1) {
+                        can_batch = false;
+                        break;
+                    }
+                    nexts[k] = next;
+                    streams_b[k] = .{ .context = next, .anchor = h_item.pending };
+                }
+                if (!can_batch) {
+                    for (0..take) |k| {
+                        const hi = off + k;
+                        if (hold_abs[hi]) |ai| {
+                            try draftRound(d, &.{absorbs[ai]}, &.{holds[hi]});
+                        } else {
+                            try hold(d, &.{holds[hi]});
+                        }
+                    }
+                    off += take;
+                    continue;
+                }
+                for (0..take) |k| entries_b[k].count = 0;
+                const frame = try d.ops.vtable.begin(d.ops.ptr);
+                defer d.ops.vtable.release(d.ops.ptr, frame);
+                var txs: [max_batch]u64 = undefined;
+                var tx_made: usize = 0;
+                errdefer for (0..tx_made) |k| d.ops.vtable.context_abort(d.ops.ptr, txs[k]);
+                for (0..take) |k| {
+                    txs[k] = try d.ops.vtable.context_begin(d.ops.ptr, entries_b[k].context);
+                    tx_made += 1;
+                }
+                if (abs_n > 0) {
+                    const taps_view = try d.source.taps_stacked.?(d.source.ptr, abs_streams[0..abs_n], abs_starts[0..abs_n], abs_counts[0..abs_n]);
+                    try execution.encodeStacked(d.ops, d.graph, d.preparation, frame, .{ .taps = taps_view, .positions = positions[0..total_abs], .spans = spans_b[0..abs_n] });
+                }
+                for (0..take) |k| try d.ops.vtable.context_stage(d.ops.ptr, txs[k], frame, nexts[k]);
+                const output = try execution.encodeStreams(d.ops, d.graph, d.preparation, streams_b[0..take], frame, block, &.{});
+                var out_lattices: [max_batch]op.Lattice = undefined;
+                try d.ops.vtable.lattices(d.ops.ptr, frame, output.head, output.projected, d.graph.config, block, out_lattices[0..take]);
+                defer for (out_lattices[0..take]) |*l| l.deinit();
+                for (out_lattices[0..take]) |l| try l.check(d.graph.config);
+                for (0..take) |k| {
+                    d.ops.vtable.context_abort(d.ops.ptr, txs[k]); // frame completed: clears stage mark
+                    entries_b[k].context = nexts[k];
+                    const h_item = holds[off + k];
+                    try d.select(entries_b[k], out_lattices[k], h_item.pending, h_item.position, @min(h_item.depth, d.depth));
+                }
+                off += take;
+            }
+            return true;
         }
         /// One block a stream: its lattice's best chain past the pending token, `depth` drafts at most.
         fn hold(p: *anyopaque, items: []const dr.Hold) !void {
