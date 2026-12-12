@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- inkling2 cuda: generalize DFlash2 drafter to block_size <= 16 and layers <= 8 (#7643). Thanks to @shanedertrain.
+
 - Qwen4: the Metal Q8 setup helper moved to the fast-path module without changing its branch order or cache loads; a frozen-main comparison test covers the move (an exact piece of #7505).
 
 - Tests: remove timing races in video_jobs_test cancel-during-submit and delete tests
