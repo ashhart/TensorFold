@@ -103,6 +103,8 @@ pub const Engine = struct {
     arena: DeviceBuffer, // persistent model weights; forward scratch is separate
     arena_at: usize = 0,
     scratch_buf: ?DeviceBuffer = null, // separate forward scratch allocation
+    inline_anchor: bool = false,
+    checkpoint: ?*@import("cuda_inline_anchor.zig").Capture = null,
     scratch_capacity: usize = 0,
     scratch_rows: usize = grid_rows, // prompt forward ceiling
     verify_rows: usize, // verify forward ceiling
@@ -261,6 +263,8 @@ pub const Engine = struct {
         e.window_rows = most_window;
         e.arena_at = 0;
         e.scratch_buf = null;
+        e.inline_anchor = @import("cuda_inline_anchor.zig").enabled();
+        e.checkpoint = null;
         e.scratch_capacity = 0;
         // Reserve the configured ceiling before running the 32-row warm-up forwards.
         e.scratch_rows = S.scratchRows(try S.rows(span != null), prompt_rows_limit); // refused before device memory

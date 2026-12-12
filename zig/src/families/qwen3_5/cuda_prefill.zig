@@ -11,6 +11,7 @@ const attribution = @import("cuda_prefill_stages.zig");
 const cuda_solo = @import("cuda_solo.zig");
 const merge = @import("cuda_prefill_merge.zig");
 const ring = @import("cuda_ring.zig");
+const inline_anchor = @import("cuda_inline_anchor.zig");
 
 /// Where a prompt pass from `at` cuts its chunk: grid_rows rows on, or the request's next chunk start before that.
 fn nextCut(len: usize, chunks: []const u32, at: usize, max_rows: u32) usize {
@@ -479,7 +480,19 @@ fn chunkMode(comptime traced: bool, self: anytype, stream: *lanes.Stream, f: *Fi
     const end = if (merged)
         merge.end(ids.len, stream.chunks, f, max_rows, merge.rows(rows, solo, max_rows), marks)
     else if (solo) soloEnd(ids.len, stream.chunks, f, rows, marks) else capped(ids.len, stream.chunks, f, max_rows);
-    const forward_end = targetForwardEnd(f.at, end, f.mtp_tap_from, f.stepped, f.direct_mtp_norm);
+    const ordinary = targetForwardEnd(f.at, end, f.mtp_tap_from, f.stepped, f.direct_mtp_norm);
+    const supports_anchor = comptime @TypeOf(self.e) == *E.Engine and @hasField(@TypeOf(self.*), "target") and @hasField(@TypeOf(self.*), "ring");
+    var capture: ?inline_anchor.Capture = if (supports_anchor and !merged)
+        inline_anchor.prepare(self, cache, stream, f, ordinary, ids.len, max_rows)
+    else
+        null;
+    if (supports_anchor) {
+        if (capture) |*c| self.e.checkpoint = c;
+    }
+    defer if (supports_anchor) {
+        if (capture) |*c| c.finish(self.e);
+    };
+    const forward_end = if (capture != null) ids.len else ordinary;
     if (merged) merge.note(f, merge.rows(rows, solo, max_rows));
     // an int8 projection that falls back in a merged forward does so chunk by chunk (cuda_projection.projectPieces)
     const real = comptime @TypeOf(self.e) == *E.Engine;
@@ -510,6 +523,13 @@ fn chunkMode(comptime traced: bool, self: anytype, stream: *lanes.Stream, f: *Fi
             if (comptime @hasField(@TypeOf(self.*), "last_mtp_direct_expected")) {
                 self.last_mtp_direct_expected = .{ .stream = stream, .chunk_start = f.at, .end = forward_end, .valid_from = valid_from, .epoch = self.e.mtp_prompt.epoch };
             }
+        }
+    }
+    if (supports_anchor) {
+        if (capture) |*c| {
+            if (c.layers != self.e.g.deltas() or cache.len != c.end) return error.IncompleteCheckpoint;
+            const hook = stream.reuse.hook.?;
+            hook.at(hook.ptr, stream, @intCast(c.at));
         }
     }
     const ready = if (traced) attribution.begin(.cache_publish, false) else null;
