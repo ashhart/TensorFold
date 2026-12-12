@@ -102,7 +102,22 @@ pub fn genRow(rng: *Rng, out: *[512]u16) void {
     }
 }
 
+/// Arbitrary finite bf16 row (off E2M1/E4M3-pair grid), as real CUDA activations produce before encodeRecord.
+pub fn genRealRow(rng: *Rng, out: *[512]u16) void {
+    for (out) |*v| v.* = c.f32ToBf16(rng.norm() * 1.5);
+}
+
+/// An index key as a CUDA export carries it: bf16 of e4m3 codes times one power-of-two fp32 scale a row.
 pub fn genIndex(rng: *Rng, out: *[128]u16) void {
+    const scale = std.math.pow(f32, 2, @floatFromInt(@as(i32, @intCast(rng.below(7))) - 3));
+    var k: [128]u16 = undefined;
+    for (&k) |*v| v.* = c.f32ToBf16(rng.norm() * scale);
+    var row: [g.cuda_index_fp8_bytes]u8 = undefined;
+    out.* = encodeIndex(&k, &row);
+}
+
+/// A key on the Metal index grid (E2M1, one power of two a row), not CUDA output: for exact-landing fixtures only.
+pub fn genIndexGrid(rng: *Rng, out: *[128]u16) void {
     const k: i32 = @as(i32, @intCast(rng.below(7))) - 3;
     const scale = std.math.pow(f32, 2, @floatFromInt(k));
     for (out) |*v| v.* = c.f32ToBf16(std.math.copysign(grid[rng.below(grid.len)] * scale, if (rng.below(2) == 0) -1 else 1));
@@ -133,11 +148,11 @@ pub const Truth = struct {
     ds: [3][]u16,
 };
 
-pub const Options = struct { upto: u64, world: u32 = 1, split: bool = false, index: ex.IndexFormat = .fp8, ds_rows: u32 = 0, seed: u64 = 1 };
+pub const Options = struct { upto: u64, world: u32 = 1, split: bool = false, index: ex.IndexFormat = .fp8, ds_rows: u32 = 0, seed: u64 = 1, real_cuda: bool = false };
 
 pub const World = struct { cuda: ex.Cuda, truth: Truth };
 
-fn ringOf(arena: std.mem.Allocator, rng: *Rng, upto: u64, n: u32, ring_rows: u32, expect: *[]u16) !ex.Ring {
+fn ringOf(arena: std.mem.Allocator, rng: *Rng, upto: u64, n: u32, ring_rows: u32, real_cuda: bool, expect: *[]u16) !ex.Ring {
     const values = try arena.alloc(u8, ring_rows * g.cuda_values_bytes);
     const scales = try arena.alloc(u8, ring_rows * g.cuda_scale_bytes);
     @memset(values, 0x5A);
@@ -146,7 +161,7 @@ fn ringOf(arena: std.mem.Allocator, rng: *Rng, upto: u64, n: u32, ring_rows: u32
     for (0..n) |i| {
         var row: [512]u16 = undefined;
         var rec: [g.cuda_record_bytes]u8 = undefined;
-        genRow(rng, &row);
+        if (real_cuda) genRealRow(rng, &row) else genRow(rng, &row);
         encodeRecord(&row, &rec);
         const slot = (upto - n + i) % ring_rows;
         @memcpy(values[slot * 576 ..][0..576], rec[0..576]);
@@ -170,13 +185,13 @@ pub fn make(arena: std.mem.Allocator, o: Options) !World {
         w.truth.idx[si] = try arena.alloc(u16, rows * 128);
         for (0..rows) |r| {
             var row: [512]u16 = undefined;
-            genRow(&rng, &row);
+            if (o.real_cuda) genRealRow(&rng, &row) else genRow(&rng, &row);
             const rec = try arena.create([g.cuda_record_bytes]u8);
             encodeRecord(&row, rec);
             comp_rows[r] = rec;
             @memcpy(w.truth.comp[si][r * 512 ..][0..512], &recordRef(rec));
             var k: [128]u16 = undefined;
-            genIndex(&rng, &k);
+            if (o.real_cuda) genIndex(&rng, &k) else genIndexGrid(&rng, &k);
             if (o.index == .fp8) {
                 const ir = try arena.create([g.cuda_index_fp8_bytes]u8);
                 @memcpy(w.truth.idx[si][r * 128 ..][0..128], &encodeIndex(&k, ir));
@@ -199,9 +214,9 @@ pub fn make(arena: std.mem.Allocator, o: Options) !World {
     }
     const wrows: u32 = @intCast(@min(o.upto, geo.window));
     const swa = try arena.alloc(?ex.Ring, geo.layers);
-    for (swa, 0..) |*r, l| r.* = try ringOf(arena, &rng, o.upto, wrows, 256, &w.truth.swa[l]);
+    for (swa, 0..) |*r, l| r.* = try ringOf(arena, &rng, o.upto, wrows, 256, o.real_cuda, &w.truth.swa[l]);
     const ds = try arena.alloc(ex.Ring, 3);
-    for (ds, 0..) |*r, i| r.* = try ringOf(arena, &rng, o.upto, o.ds_rows, 256, &w.truth.ds[i]);
+    for (ds, 0..) |*r, i| r.* = try ringOf(arena, &rng, o.upto, o.ds_rows, 256, o.real_cuda, &w.truth.ds[i]);
     w.cuda = .{ .index_format = o.index, .sources = sources, .swa = swa, .carries = carries, .drafter = if (o.ds_rows > 0) ds else &.{} };
     return w;
 }

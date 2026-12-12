@@ -38,7 +38,8 @@ pub fn assemble(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     const m = shared.moduleAt(b, target, optimize, file);
     m.addImport("cuda", cuda);
     m.addImport("dsv41_kernels", dk);
-    const tp = @import("tp.zig").module(b, target, optimize, cuda);
+    const verbs = @import("tp.zig").verbsModule(b, target, optimize);
+    const tp = @import("tp.zig").moduleWith(b, target, optimize, cuda, verbs);
     m.addImport("tp", tp);
     m.addImport("fabric", b.createModule(.{
         .root_source_file = b.path("zig/src/fabric/fabric.zig"),

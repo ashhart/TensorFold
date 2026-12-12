@@ -442,6 +442,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_GRAPH_LOG` | tool, test | logs |
 | `TF_DSV41_GRAPH_ROWS_MAX` | tool, test | other |
 | `TF_DSV41_GREEDY_GPU` | tool, test | other |
+| `TF_DSV41_HANDOFF_DUMP` | tool, test | writes-content |
 | `TF_DSV41_HYBRID_CONTAINS` | tool, test | other |
 | `TF_DSV41_HYBRID_MAX_ROWS` | tool, test | other |
 | `TF_DSV41_HYBRID_SPARK` | tool, test | other |
@@ -524,6 +525,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_PREPARED` | tool, test | loads |
 | `TF_DSV41_PREPARED_VERIFY` | tool, test | other |
 | `TF_DSV41_PREPARED_WRITE` | tool, test | writes |
+| `TF_DSV41_PRODUCE_LINK` | tool, test | other |
 | `TF_DSV41_PROFILE` | tool, test | writes |
 | `TF_DSV41_PROMPT_PROF` | tool, test | logs |
 | `TF_DSV41_PROMPT_TAIL` | tool, test | other |

@@ -99,6 +99,9 @@ pub fn allows(scopes: Scopes, method: []const u8, raw_path: []const u8) bool {
         if (std.mem.eql(u8, method, "DELETE")) return scopes.admin;
         return scopes.inference and std.mem.eql(u8, method, "POST");
     }
+    // a decoder that may trigger an export may read and release one held export by its id
+    const reads_or_releases = std.mem.eql(u8, method, "GET") or std.mem.eql(u8, method, "DELETE");
+    if (scopes.inference and reads_or_releases and @import("handoff_param.zig").routeId(route) != null) return true;
     if (std.mem.eql(u8, method, "GET")) {
         if ((scopes.inference or scopes.read) and (oneOf(route, &listing) or modelId(route) != null)) return true;
         if (scopes.inference and @import("video_route.zig").allowed(method, raw_path)) return true;

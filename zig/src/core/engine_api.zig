@@ -282,11 +282,8 @@ pub const Owned = @import("engine_plan.zig").Owned;
 pub const Release = @import("engine_plan.zig").Release;
 pub const SubmitError = error{ Closed, Busy, InvalidSpans, Stale, InvalidRequest, MemoryPressure }; // Stale: put-back has not reached the device
 
-/// What a request refused under critical memory pressure says (a 503).
-pub const pressure_message = "the system is under critical memory pressure: the server takes no new requests until it eases; retry shortly";
-
-/// What a reply refused or ended for `Stale` says, a submit's error and a queued job's failure alike.
-pub const stale_message = "a Living Weights delete could not be put back on the device: send the delete again to retry it, or restart the server";
+pub const pressure_message = @import("engine_messages.zig").pressure_message;
+pub const stale_message = @import("engine_messages.zig").stale_message;
 
 /// The longest engine refusal message the server keeps; a longer one is cut at a UTF-8 boundary.
 pub const refusal_bytes = 256;
@@ -350,6 +347,8 @@ pub const Engine = struct {
         /// TensorFold Myelin live telemetry and control API when opened with --myelin; null otherwise.
         myelin: ?*const fn (ctx: *anyopaque) ?MyelinApi = null,
         configure_stall: ?*const fn (*anyopaque, stall.Config) anyerror!void = null, // --stall-seconds, once after open; null: refused
+        /// The hand-off exports this engine holds, served over HTTP (`GET /v1/handoff/<id>`); null: it serves none.
+        handoff: ?*const fn (ctx: *anyopaque) ?@import("lane_export.zig").Serve = null,
     };
     pub fn info(e: Engine) Info {
         var out = e.vtable.info(e.ctx);

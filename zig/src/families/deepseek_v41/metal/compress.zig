@@ -102,3 +102,19 @@ pub fn fp4packSegs(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, segs: Ref
     e.setBuffer(slots.buf, slots.off, 6);
     grid(e, k.blocks, rows);
 }
+
+pub fn copyBf16(p: *const @import("exact_keys.zig").Pipelines, e: mtl.ComputeEncoder, x: Ref, y: Ref, dest: Ref, rows: u32, dim: u32) void {
+    e.setPipeline(p.copy_bf16);
+    bind(e, &.{ x, y, dest });
+    e.setValue(dim, 3);
+    grid(e, dim, rows);
+}
+
+pub fn copyBf16Segs(p: *const @import("exact_keys.zig").Pipelines, e: mtl.ComputeEncoder, x: Ref, dest: Ref, segs: Ref, slots: Ref, rows: u32, dim: u32) void {
+    e.setPipeline(p.copy_bf16_segs);
+    bind(e, &.{ x, dest });
+    e.setValue(dim, 2);
+    e.setBuffer(segs.buf, segs.off, 3);
+    e.setBuffer(slots.buf, slots.off, 4);
+    grid(e, dim, rows);
+}

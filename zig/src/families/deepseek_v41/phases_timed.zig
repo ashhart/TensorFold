@@ -17,7 +17,7 @@ pub const TimedTarget = struct {
         return .{ .ptr = t, .vtable = if (t.inner.vtable.scored_prompt != null) &scored_vtable else &vtable };
     }
 
-    const vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .admit = admit, .begin = begin, .piece = piece, .finish = finish, .tail = tail, .pieces = pieces, .replays = replays, .warm = warm, .images = images, .resumed = resumed, .first_mask = firstMask };
+    const vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .admit = admit, .begin = begin, .piece = piece, .finish = finish, .tail = tail, .pieces = pieces, .replays = replays, .warm = warm, .images = images, .resumed = resumed, .first_mask = firstMask, .arm = arm };
 
     fn images(p: *anyopaque, slot: u32, list: []const lanes.stream.Image) anyerror!void {
         return self(p).inner.setImages(slot, list);
@@ -47,6 +47,10 @@ pub const TimedTarget = struct {
 
     fn admit(p: *anyopaque, slot: u32, max_new: u64) void {
         self(p).inner.admit(slot, max_new);
+    }
+
+    fn arm(p: *anyopaque, slot: u32, cut: ?iface.Target.Cut) void {
+        self(p).inner.arm(slot, cut);
     }
 
     fn begin(p: *anyopaque, slot: u32, ids: []const u32) anyerror!iface.Target.Begun {
@@ -199,3 +203,108 @@ pub const TimedPass = struct {
         return self(p).inner.markov();
     }
 };
+
+test "TimedTarget forwards handoff arm callbacks and disarming across prefill" {
+    const Stub = struct {
+        armed: ?iface.Target.Cut = null,
+        armed_slot: u32 = 99,
+        cuts: u32 = 0,
+        fn target(st: *@This()) iface.Target {
+            return .{ .ptr = st, .vtable = &.{ .prefill = doPrefill, .window = doWindow, .keep = doKeep, .taps = doTaps, .release = doRelease, .arm = doArm } };
+        }
+        fn doPrefill(ptr: *anyopaque, _: u32, _: []const u32, _: ?lanes.Sampling, _: u64) anyerror!u32 {
+            const st: *@This() = @ptrCast(@alignCast(ptr));
+            if (st.armed) |c| {
+                st.armed = null;
+                c.run(c.ptr);
+            }
+            return 1;
+        }
+        fn doWindow(_: *anyopaque, _: []const iface.Segment, _: [][]u32) anyerror!void {}
+        fn doKeep(_: *anyopaque, _: u32, _: []const u32) anyerror!void {}
+        fn doTaps(_: *anyopaque, _: u32) iface.Taps {
+            return .{ .address = 0, .rows = 0, .stride = 0 };
+        }
+        fn doRelease(_: *anyopaque, _: u32) void {}
+        fn doArm(ptr: *anyopaque, slot: u32, cut: ?iface.Target.Cut) void {
+            const st: *@This() = @ptrCast(@alignCast(ptr));
+            st.armed_slot = slot;
+            st.armed = cut;
+        }
+        fn hitCut(ptr: *anyopaque) void {
+            const st: *@This() = @ptrCast(@alignCast(ptr));
+            st.cuts += 1;
+        }
+    };
+    var stub: Stub = .{};
+    var phases: ph.Phases = .{ .mode = .wall, .t0 = 1 };
+    var tt: TimedTarget = .{ .inner = stub.target(), .p = &phases, .gpa = std.testing.allocator, .io = std.testing.io };
+    const tgt = tt.target();
+    tgt.arm(2, .{ .ptr = &stub, .run = Stub.hitCut });
+    try std.testing.expectEqual(@as(u32, 2), stub.armed_slot);
+    try std.testing.expect(stub.armed != null);
+    _ = try tgt.prefill(2, &.{ 1, 2 }, null, 0);
+    try std.testing.expectEqual(@as(u32, 1), stub.cuts);
+    tgt.arm(2, .{ .ptr = &stub, .run = Stub.hitCut });
+    tgt.arm(2, null);
+    try std.testing.expect(stub.armed == null);
+}
+
+test "TimedTarget forwards begin, piece, finish, and piece-wise handoff arm cut" {
+    const PieceStub = struct {
+        armed: ?iface.Target.Cut = null,
+        begun: bool = false,
+        pieces_seen: u32 = 0,
+        cuts: u32 = 0,
+        fn target(st: *@This()) iface.Target {
+            return .{ .ptr = st, .vtable = &.{ .prefill = doPrefill, .window = doWindow, .keep = doKeep, .taps = doTaps, .release = doRelease, .begin = doBegin, .piece = doPiece, .finish = doFinish, .arm = doArm } };
+        }
+        fn doPrefill(_: *anyopaque, _: u32, _: []const u32, _: ?lanes.Sampling, _: u64) anyerror!u32 {
+            return 1;
+        }
+        fn doWindow(_: *anyopaque, _: []const iface.Segment, _: [][]u32) anyerror!void {}
+        fn doKeep(_: *anyopaque, _: u32, _: []const u32) anyerror!void {}
+        fn doTaps(_: *anyopaque, _: u32) iface.Taps {
+            return .{ .address = 0, .rows = 0, .stride = 0 };
+        }
+        fn doRelease(_: *anyopaque, _: u32) void {}
+        fn doBegin(ptr: *anyopaque, _: u32, _: []const u32) anyerror!iface.Target.Begun {
+            const st: *@This() = @ptrCast(@alignCast(ptr));
+            st.begun = true;
+            st.armed = null;
+            return .{};
+        }
+        fn doPiece(ptr: *anyopaque, _: u32, _: []const u32, _: u64, _: u64, _: bool) anyerror!void {
+            const st: *@This() = @ptrCast(@alignCast(ptr));
+            st.pieces_seen += 1;
+        }
+        fn doFinish(ptr: *anyopaque, _: u32, _: []const u32, _: ?lanes.Sampling, _: u64) anyerror!u32 {
+            const st: *@This() = @ptrCast(@alignCast(ptr));
+            if (st.armed) |c| {
+                st.armed = null;
+                c.run(c.ptr);
+            }
+            return 9;
+        }
+        fn doArm(ptr: *anyopaque, _: u32, cut: ?iface.Target.Cut) void {
+            const st: *@This() = @ptrCast(@alignCast(ptr));
+            st.armed = cut;
+        }
+        fn hitCut(ptr: *anyopaque) void {
+            const st: *@This() = @ptrCast(@alignCast(ptr));
+            st.cuts += 1;
+        }
+    };
+    var stub: PieceStub = .{};
+    var phases: ph.Phases = .{ .mode = .wall, .t0 = 1 };
+    var tt: TimedTarget = .{ .inner = stub.target(), .p = &phases, .gpa = std.testing.allocator, .io = std.testing.io };
+    const tgt = tt.target();
+    _ = try tgt.begin(1, &.{ 10, 11, 12 });
+    tgt.arm(1, .{ .ptr = &stub, .run = PieceStub.hitCut });
+    try tgt.piece(1, &.{ 10, 11, 12 }, 0, 2, false);
+    try std.testing.expectEqual(@as(u32, 0), stub.cuts);
+    try std.testing.expectEqual(@as(u32, 9), try tgt.finish(1, &.{ 10, 11, 12 }, null, 0));
+    try std.testing.expect(stub.begun);
+    try std.testing.expectEqual(@as(u32, 1), stub.pieces_seen);
+    try std.testing.expectEqual(@as(u32, 1), stub.cuts);
+}

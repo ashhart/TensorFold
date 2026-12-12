@@ -53,6 +53,8 @@ pub const GpuTarget = struct {
     ingest_window: u32 = 0,
     /// each slot's next request's reply budget (`admit`, before its prefill): its pool admission's price
     max_new: [16]?u64 = @splat(null),
+    /// each slot's armed export point (`arm`): run once at the next prompt's cut, then cleared
+    cut: [16]?iface.Target.Cut = @splat(null),
     /// the next `begin`'s admission as the round planner decided it (kv/sched.zig); null: priced at `begin`
     admission: ?Planned = null,
     /// each slot's last `prefill`'s resume point and miss account (`resumed` / `missed`, for the reply's cache stats)
@@ -77,7 +79,7 @@ pub const GpuTarget = struct {
         return .{ .ptr = t, .vtable = &vtable };
     }
 
-    const vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .release_checked = releaseChecked, .available = available, .admit = admit, .begin = begin, .piece = piece, .finish = finish, .tail = tail, .pieces = pieces, .replays = replays, .warm = warm, .first_mask = firstMask, .resumed = resumed, .missed = missed, .scored_prompt = scoredPrompt };
+    const vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .release_checked = releaseChecked, .available = available, .admit = admit, .begin = begin, .piece = piece, .finish = finish, .tail = tail, .pieces = pieces, .replays = replays, .warm = warm, .first_mask = firstMask, .resumed = resumed, .missed = missed, .scored_prompt = scoredPrompt, .arm = arm };
 
     fn admit(p: *anyopaque, slot: u32, max_new: u64) void {
         const t = self_(p);
@@ -99,23 +101,11 @@ pub const GpuTarget = struct {
         return if (slot < t.last_miss.len) t.last_miss[slot] else null;
     }
 
-    /// The slot's first token's bits, once (empty: none).
-    fn takeFirst(t: *GpuTarget, slot: u32) []const u32 {
-        if (slot >= t.first_bits.len) return &.{};
-        defer t.first_bits[slot] = &.{};
-        return t.first_bits[slot];
-    }
-
-    /// Rank 0, before a forward's picks: its masked rows; none clears what an earlier forward staged.
-    fn stage(t: *GpuTarget, rows: []const gg.Row) !void {
-        const g = t.grammar orelse return if (rows.len > 0) error.StructuresUnsupported else {};
-        try g.stage(rows);
-    }
-
-    /// Before a prompt's pick: its last row `row` drawn among `bits` (empty: unmasked).
-    fn stageLast(t: *GpuTarget, row: u32, bits: []const u32) !void {
-        return t.stage(if (bits.len > 0) &.{.{ .row = row, .bits = bits }} else &.{});
-    }
+    const takeFirst = @import("target_slot.zig").takeFirst;
+    pub const stage = @import("target_slot.zig").stage;
+    const stageLast = @import("target_slot.zig").stageLast;
+    const arm = @import("target_slot.zig").arm;
+    const runCut = @import("target_slot.zig").runCut;
 
     fn self_(p: *anyopaque) *GpuTarget {
         return @ptrCast(@alignCast(p));
@@ -161,6 +151,8 @@ pub const GpuTarget = struct {
         if (t.own_prefill and t.prompt_tail == .verify) {
             // the rows before the last token prefill; the last token is the pending row of the first verify window
             const sp = pk.promptSplit(rest.len, .verify);
+            @import("target_slot.zig").listenCut(t, slot); // a hand-off's cut hears of each segment, so its export streams
+            defer t.f.segment_done = null;
             pf.state(t.f).taps_rows = 0; // a one-token prompt prefills nothing: no stale taps handed over
             // sessions: the prompt's snapshot at its replay point: its rows prefilled, an entry, then the rest
             const save_at: ?u64 = if (t.sessions != null) ced.savePoint(ids.len, at) else null;
@@ -175,6 +167,8 @@ pub const GpuTarget = struct {
             // the decoder replay over the prompt's tail (full mode: nothing)
             try t.f.finishPrompt();
             try t.handTaps(slot);
+            // the slot stands after the prompt's tokens but the last: the hand-off's export point
+            t.runCut(slot);
             var one: [1]u32 = undefined;
             var out = [_][]u32{&one};
             try window(p, &.{.{ .slot = slot, .start = ids.len - sp.window, .tokens = ids[ids.len - sp.window ..], .parents = null, .draws = &.{draw}, .sampling = sampling, .masks = bits, .logprobs = if (t.prompt_row != null) t.prompt_k else null, .logrows = if (t.prompt_row) |v| @as([*]LogRow, @ptrCast(v))[0..1] else &.{} }}, &out);
@@ -230,6 +224,7 @@ pub const GpuTarget = struct {
         if (!(t.own_prefill and t.prompt_tail == .verify)) return error.NoPieces;
         if (t.f.opts.trace) try @import("layer_hash_forward.zig").begin(t.f, slot, ids);
         _ = t.takeReplayed(slot); // a batched replay of a request that never finished is not this one's
+        if (slot < t.cut.len) t.cut[slot] = null; // an export point of a prompt that never finished is not this one's
         const planned = t.admission;
         t.admission = null;
         try t.onSlot(slot);
@@ -293,6 +288,7 @@ pub const GpuTarget = struct {
             try t.f.finishPrompt();
             try t.handTaps(slot);
         }
+        t.runCut(slot); // the hand-off's export point: the replay is in, the last token's window is not
         var one: [1]u32 = undefined;
         var out = [_][]u32{&one};
         try window(p, &.{.{ .slot = slot, .start = ids.len - 1, .tokens = ids[ids.len - 1 ..], .parents = null, .draws = &.{draw}, .sampling = sampling, .masks = bits, .logprobs = if (t.prompt_row != null) t.prompt_k else null, .logrows = if (t.prompt_row) |v| @as([*]LogRow, @ptrCast(v))[0..1] else &.{} }}, &out);
@@ -353,6 +349,7 @@ pub const GpuTarget = struct {
             try t.f.finishPrompt();
             try t.handTaps(slot);
         }
+        t.runCut(slot); // the hand-off's export point, as in `finish`
         return null;
     }
 
@@ -562,6 +559,7 @@ pub const GpuTarget = struct {
     fn releaseChecked(p: *anyopaque, slot: u32) !void {
         const t = self_(p);
         if (slot >= t.releasing.len) return error.Slots;
+        t.cut[slot] = null; // a prompt that leaves exports nothing at a cut it never reached
         t.releasing[slot] = true;
         if (!t.defer_release) try t.completeRelease(slot);
     }

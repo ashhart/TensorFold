@@ -28,6 +28,7 @@ WRAPPERS = (
     ("zig/src/families/deepseek_v41/draft/calib_env.zig", "env", 0, "public"),
     ("zig/src/families/deepseek_v41/dev_arena.zig", "env", 0, "file"),
     ("zig/src/families/deepseek_v41/draft/lanes.zig", "envOn", 0, "file"),
+    ("zig/src/families/deepseek_v41/draft/lanes_env.zig", "envOn", 0, "public"),
     ("zig/src/families/deepseek_v41/draft/spec.zig", "env", 0, "file"),
     ("zig/src/families/deepseek_v41/draft/tree.zig", "env", 0, "file"),
     ("zig/src/families/deepseek_v41/engram_gate.zig", "get", 0, "file"),

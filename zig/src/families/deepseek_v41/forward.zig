@@ -127,6 +127,10 @@ pub const Forward = struct {
     sess: ?Sess = null,
     /// a workstream's plan-link operations (slots.zig 16-19), run by a follower in the leader's order
     ext: ?Ext = null,
+    /// a KV_SPLIT follower's hand-off shard export (cuda_export_split.zig).
+    export_shard: ?Ext = null,
+    /// a hand-off's prompt under way (rank 0): called after each prompt segment with the position the slot stands at
+    segment_done: ?SegmentDone = null,
     /// rank 0's clean stop of every rank (model.zig: the TP session's announceStop), run by `stop`
     on_stop: ?struct { ctx: *anyopaque, run: *const fn (ctx: *anyopaque) void } = null,
     pf_switch: ?PfSwitch = null, // several live slots: a multi-segment prefill run's slot switch; null: one slot
@@ -456,6 +460,7 @@ pub const Forward = struct {
     /// A slot's views made current on this rank (slots.zig SlotSet.view), for a multi-segment run's segments.
     pub const PfSwitch = struct { ctx: *anyopaque, run: *const fn (ctx: *anyopaque, slot: u32) anyerror!void };
     pub const PfStash = struct { ctx: *anyopaque, run: *const fn (ctx: *anyopaque) anyerror!void };
+    pub const SegmentDone = struct { ptr: *anyopaque, run: *const fn (ptr: *anyopaque, at: u64) void };
 
     pub const prefillMulti = fwd_follow.prefillMulti;
     pub const finishPrompt = fwd_follow.finishPrompt;
@@ -545,51 +550,4 @@ pub const Forward = struct {
 
 pub const Graphed = fwd_graph.Graphed;
 
-/// A world-2 peer for one GPU: the peer's half of every all-gather is zeros (only the forward's all-gather exists).
-pub const ZeroPeer = struct {
-    d: *const cuda.Driver,
-
-    const C = tp.collective;
-
-    fn rank(_: *anyopaque) u32 {
-        return 0;
-    }
-    fn world(_: *anyopaque) u32 {
-        return 2;
-    }
-    fn allGather(ptr: *anyopaque, send: C.DevicePtr, recv: C.DevicePtr, count: usize, t: C.DType, stream: C.Stream) C.Error!void {
-        const z: *ZeroPeer = @ptrCast(@alignCast(ptr));
-        const n = count * t.size();
-        z.d.check(z.d.api.cuMemcpyDtoDAsync_v2(recv, send, n, stream), "cuMemcpyDtoDAsync") catch return error.BackendFailed;
-        z.d.check(z.d.api.cuMemsetD8Async(recv + n, 0, n, stream), "cuMemsetD8Async") catch return error.BackendFailed;
-    }
-    fn unsupported(_: *anyopaque, _: C.DevicePtr, _: C.DevicePtr, _: usize, _: C.DType, _: C.Op, _: C.Stream) C.Error!void {
-        return error.Unsupported;
-    }
-    fn exchange(_: *anyopaque, _: C.DevicePtr, _: C.DevicePtr, _: usize, _: C.DType, _: u32, _: C.Stream) C.Error!void {
-        return error.Unsupported;
-    }
-    fn p2p(_: *anyopaque, _: C.DevicePtr, _: usize, _: C.DType, _: u32, _: C.Stream) C.Error!void {
-        return error.Unsupported;
-    }
-    fn none(_: *anyopaque) C.Error!void {}
-    fn abort(_: *anyopaque) void {}
-
-    const vtable: C.Collective.VTable = .{
-        .kind = .host,
-        .rank = rank,
-        .world = world,
-        .all_reduce = unsupported,
-        .all_gather = allGather,
-        .exchange = exchange,
-        .send = p2p,
-        .recv = p2p,
-        .barrier = none,
-        .check = none,
-        .abort = abort,
-    };
-
-    pub fn collective(z: *ZeroPeer) C.Collective {
-        return .{ .ptr = z, .vtable = &vtable };
-    }
-};
+pub const ZeroPeer = @import("forward_zero_peer.zig").ZeroPeer;
