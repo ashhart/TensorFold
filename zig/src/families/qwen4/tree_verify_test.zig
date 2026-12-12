@@ -226,3 +226,17 @@ test "tree verify: keepPath on a prefix equals keep, and a branch path keeps its
     try st.complete(&s, &.{ 5, 6, 7, 8 });
     try t.expectError(error.Qwen4KeepPath, s.keepPath(&.{ 0, 2, 2 }));
 }
+
+test "tree verify: branch compaction joins an already owned multi-window submission" {
+    var rec: Rec = .{};
+    var gpu: CompactGpu = .{ .backend = .{ .commands = &rec } };
+    try gpu.begin();
+    try gpu_tree.compactTreeKeep(&gpu, &CompactState{ .base_pos = 16 }, &.{ 0, 2, 4 });
+    try gpu_tree.compactTreeKeep(&gpu, &CompactState{ .base_pos = 24 }, &.{ 0, 1, 3 });
+    try t.expectEqual(@as(usize, 1), rec.begun);
+    try t.expectEqual(@as(usize, 0), rec.submitted);
+    try t.expectEqual(@as(usize, 9), rec.n);
+    try t.expect(rec.active != null);
+    try gpu.submit();
+    try t.expectEqual(@as(usize, 1), rec.submitted);
+}
