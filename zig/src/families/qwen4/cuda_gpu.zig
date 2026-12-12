@@ -48,6 +48,8 @@ pub fn Gpu(comptime C: type) type {
         copy_cols: ?C.Function = null,
         last_state_only: bool = false,
         gdn_save: ?C.Function = null,
+        /// Fast projections by format, log2 rows and direction (down with injection, up with mix).
+        hcn_rows: ?[2][5][2]C.Function = null,
         gdn: ?Gdn = null,
         attention: ?Attention = null,
         lexical: ?Ple = null,
@@ -99,6 +101,7 @@ pub fn Gpu(comptime C: type) type {
             if (c.hidden == 2048 and c.streams == 4 and c.lowrank == 256) {
                 out.hcn_k256 = out.projection.?.module.function("tf_qwen4_hcn_upmix_k256") catch null;
                 out.hcn_downact = out.activation.?.module.function("tf_qwen4_hcn_downact_k256") catch null;
+                if (out.projection.?.fast_enabled) out.hcn_rows = hcnRowKernels(&out.projection.?.module);
             }
             out.pointwise = try Pointwise.Kernels.load(b.driver, images.hc_scalar, false);
             out.hc = try Hc.load(b.driver, images.hc, .{ .hidden = c.hidden, .streams = c.streams });
@@ -311,6 +314,51 @@ pub fn Gpu(comptime C: type) type {
             try C.launch.launch(f, .{ .grid = .{ .x = @intCast((y.width + 255) / 256), .y = @intCast(y.rows) }, .block = .{ .x = 256 } }, g.backend.stream, &args);
             return true;
         }
+        fn hcnRowKernels(m: *const C.Module) ?[2][5][2]C.Function {
+            var fns: [2][5][2]C.Function = undefined;
+            inline for (.{ "bf16", "f16" }, 0..) |format, f| inline for (.{ "1", "2", "4", "8", "16" }, 0..) |rm, i| {
+                fns[f][i][0] = m.function("tf_qwen4_hcn_downinj_" ++ format ++ "_m" ++ rm) catch return null;
+                fns[f][i][1] = m.function("tf_qwen4_hcn_upmix_" ++ format ++ "_m" ++ rm) catch return null;
+            };
+            return fns;
+        }
+        /// The row kernels' weight format index: whole BF16 or F16 matrices at a 16-byte aligned address.
+        fn hcnRowFormat(w: Model.Matrix) ?usize {
+            if (w.exl3_halves != 0 or w.params.group != 64 or @as(usize, @intCast(w.weight.ptr)) & 15 != 0) return null;
+            return switch (w.params.format) {
+                .bf16 => 0,
+                .f16 => 1,
+                else => null,
+            };
+        }
+        /// The row kernel of `rows` rows a block: 1, 2, 4, 8 or 16.
+        fn hcnRowIndex(rows: usize) usize {
+            return if (rows == 1) 0 else if (rows == 2) 1 else if (rows <= 4) 2 else if (rows <= 8) 3 else 4;
+        }
+        fn hcnRowsFit(g: *const Self, x: Tensor, width: usize) bool {
+            return g.hcn_rows != null and x.rows > 0 and x.rows <= @import("native_admission.zig").serving_window and x.kind == .bf16 and
+                x.width == width and (@as(usize, @intCast(x.buffer.ptr)) + x.offset) & 15 == 0;
+        }
+        /// Whether one launch can make a boundary's low rows and, with `inject`, its injection gates.
+        pub fn canHcnDownInject(g: *const Self, down: Model.Matrix, inject: ?Model.Matrix, normed: Tensor, streams: usize) bool {
+            const format = hcnRowFormat(down) orelse return false;
+            if (inject) |w| if ((hcnRowFormat(w) orelse return false) != format or w.params.n != 4 or w.params.k != 8192) return false;
+            return streams == 4 and g.hcnRowsFit(normed, 8192) and down.params.n == 256 and down.params.k == 8192;
+        }
+        /// The low rows of `normed` after their activation and, with `inject`, each row's four injection gates.
+        pub fn hcnDownInject(g: *Self, down: Model.Matrix, inject: ?Model.Matrix, normed: Tensor, low: Tensor, gates: ?Tensor) !void {
+            if ((inject == null) != (gates == null) or low.rows != normed.rows or low.width != 256) return error.Qwen4HcGeometry;
+            if (gates) |t| if (t.rows != normed.rows or t.width != 4 or t.kind != .bf16) return error.Qwen4HcGeometry;
+            const f = g.hcn_rows.?[hcnRowFormat(down).?][hcnRowIndex(normed.rows)][0];
+            var args: C.Args = .{};
+            args.add(normed.buffer.ptr + normed.offset);
+            args.add(down.weight.ptr);
+            args.add(low.buffer.ptr + low.offset);
+            args.add(if (inject) |w| w.weight.ptr else down.weight.ptr);
+            args.add(if (gates) |t| t.buffer.ptr + t.offset else low.buffer.ptr + low.offset);
+            args.add(@as(c_int, @intCast(normed.rows)));
+            try C.launch.launch(f, .{ .grid = .{ .x = if (inject != null) 260 else 256 }, .block = .{ .x = 32 } }, g.backend.stream, &args);
+        }
         fn hcnWeight(w: Model.Matrix) bool {
             const p = w.params;
             return w.exl3_halves == 0 and p.group == 64 and (p.format == .bf16 or (p.format == .mlx8 and p.scale_kind == .bf16));
@@ -327,12 +375,28 @@ pub fn Gpu(comptime C: type) type {
             args.add(@as(c_int, @intFromBool(w.params.format == .mlx8)));
             try C.launch.launch(g.hcn_downact.?, .{ .grid = .{ .x = 256, .y = @intCast(low.rows) }, .block = .{ .x = 256 } }, g.backend.stream, &args);
         }
+        fn hcnUpMixRows(g: *const Self, w: Model.Matrix, low: Tensor, normed: Tensor, streams: usize) ?C.Function {
+            const format = hcnRowFormat(w) orelse return null;
+            if (streams != 4 or !g.hcnRowsFit(low, 256) or normed.kind != .bf16 or normed.rows != low.rows or normed.width != 8192 or
+                w.params.k != 256 or w.params.n != 8192) return null;
+            return g.hcn_rows.?[format][hcnRowIndex(low.rows)][1];
+        }
         pub fn canHcnUpMix(g: *const Self, w: Model.Matrix, low: Tensor, normed: Tensor, streams: usize) bool {
+            if (g.hcnUpMixRows(w, low, normed, streams) != null) return true;
             return g.hcn_k256 != null and streams == 4 and low.rows > 0 and low.rows <= projection_rows and
                 low.kind == .bf16 and low.width == 256 and normed.kind == .bf16 and normed.rows == low.rows and normed.width == 8192 and
                 w.params.k == 256 and w.params.n == 8192 and hcnWeight(w);
         }
         pub fn hcnUpMix(g: *Self, w: Model.Matrix, low: Tensor, normed: Tensor, mixed: Tensor) !void {
+            if (g.hcnUpMixRows(w, low, normed, 4)) |f| {
+                var row_args: C.Args = .{};
+                row_args.add(low.buffer.ptr + low.offset);
+                row_args.add(w.weight.ptr);
+                row_args.add(normed.buffer.ptr + normed.offset);
+                row_args.add(mixed.buffer.ptr + mixed.offset);
+                row_args.add(@as(c_int, @intCast(low.rows)));
+                return C.launch.launch(f, .{ .grid = .{ .x = 1024 }, .block = .{ .x = 128 } }, g.backend.stream, &row_args);
+            }
             var args: C.Args = .{};
             args.add(low.buffer.ptr + low.offset);
             for ([_]C.DeviceBuffer{ w.weight, w.scales, w.biases }) |buf| args.add(buf.ptr);
