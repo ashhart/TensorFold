@@ -16,6 +16,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Added opt-in recurring-edit prompt checkpoint placement (`TF_EDIT_CACHE`, off by default) (#7636).
 
+- ERNIE 5.5 at two ranks on CUDA: while a rank waits on a gather, the weights it reads next are read into L2 on a side stream (`TF_ERNIE55_L2PF`, default `1`; `0` turns it off). Calls of 8 rows or fewer use it: verify windows and short prompt cuts. Tokens are the same either way. The contributor measured +2.1% aggregate tokens per second on two GB10s at concurrency 1 with short prompts (#7632). Thanks to @Bizuayeu.
+
 - Tests: remove timing races in video_jobs_test cancel-during-submit and delete tests
 
 - Qwen4 Metal: default to 128-bit wide-load weight-only projection kernels for aligned launches (`TF_QWEN4_METAL_PROJECTION=scalar` keeps the scalar fallback), delivering up to 1.76x faster chat decode and 1.14x–1.17x faster prefill on Apple M5 Ultra with bit-identical outputs (#6547).

@@ -13,4 +13,5 @@ test {
     _ = @import("contract_ernie5_5_hca_lists.zig");
     _ = @import("contract_ernie5_5_moe_own.zig");
     _ = @import("contract_ernie5_5_draw.zig");
+    _ = @import("ernie5_5_l2pf_log.zig");
 }

@@ -288,9 +288,9 @@ pub const Model = struct {
         return if (m.peer) |p| p.rank == i else true;
     }
 
-    /// Layer li's weights after `site` into L2 while its gather waits, a verify window's calls only; none without it.
+    /// Layer li's weights after `site` into L2 while its gather waits, on calls of at most heads() rows (l2pf.zig).
     fn prefetch(m: *const Model, li: usize, site: l2pf.Site, n: usize) !void {
-        if (n > m.heads()) return;
+        if (!l2pf.rowsPrefetch(n, m.heads())) return;
         if (m.l2) |*p| try p.fork(m.s, li, site);
     }
 
@@ -540,7 +540,7 @@ pub const Model = struct {
             cur = 1 - cur;
             if (m.taps) |t| if (t.slot(li)) |j| try m.k.dsp.tap(s, m.res[cur], wide * 2, t.buf + j * hidden * 2, t.rowBytes(), n, hidden, c.hc.streams);
         }
-        if (m.l2) |*p| if (n <= m.heads()) try p.join(s);
+        if (m.l2) |*p| if (l2pf.rowsPrefetch(n, m.heads())) try p.join(s);
         if (m.taps) |*t| {
             t.start, t.rows = .{ p0, n };
         }
