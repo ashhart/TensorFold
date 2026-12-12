@@ -1,6 +1,7 @@
 // Greedy: max finite, +0/-0 ties to lowest index, any NaN/Inf refuses; chunked argreduce max over one row.
 const std = @import("std");
 const c = @import("vk");
+const environment = @import("sys").environment;
 const commands = @import("commands.zig");
 const dispatch = @import("dispatch.zig");
 const memory = @import("memory.zig");
@@ -13,9 +14,10 @@ const View = tensor.View;
 
 pub const Error = dispatch.Error || error{NonFinite};
 
-// finite_logits scans; argreduce_chunk and argreduce_combine reduce; chunk/combine use -DUSE_BF16; scan has no defines.
+// finite_logits scans; argreduce_chunk/combine reduce; -DUSE_BF16 on both; scan also builds -DSUBGROUP_FOLD.
 pub const Shaders = struct {
     finite_logits: []align(4) const u8,
+    finite_logits_sg: ?[]align(4) const u8 = null,
     argreduce_chunk: []align(4) const u8,
     argreduce_combine: []align(4) const u8,
 };
@@ -104,7 +106,8 @@ pub const Greedy = struct {
             .partials = partials,
             .results = results,
         };
-        g.finite_logits = try dispatch.Pipeline.init(dev, shaders.finite_logits, .{ .bindings = 2, .push_bytes = @sizeOf(FiniteParams), .writes = 1 << 1 });
+        const scan = scanImage(dev.v11, shaders);
+        g.finite_logits = try dispatch.Pipeline.init(dev, scan, .{ .bindings = 2, .push_bytes = @sizeOf(FiniteParams), .writes = 1 << 1 });
         errdefer g.finite_logits.deinit();
         g.chunk = try dispatch.Pipeline.init(dev, shaders.argreduce_chunk, .{ .bindings = 2, .push_bytes = greedy_push_bytes, .writes = 1 << 1 });
         errdefer g.chunk.deinit();
@@ -178,7 +181,87 @@ fn widen(bits: u16) f32 {
     return @bitCast(@as(u32, bits) << 16);
 }
 
+/// finite_logits -DSUBGROUP_FOLD needs compute-stage basic and arithmetic subgroup ops; any subgroup width.
+pub fn scanFolds(v11: c.VkPhysicalDeviceVulkan11Properties) bool {
+    const want = c.VK_SUBGROUP_FEATURE_BASIC_BIT | c.VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+    if (v11.subgroupSupportedStages & c.VK_SHADER_STAGE_COMPUTE_BIT == 0) return false;
+    return v11.subgroupSupportedOperations & want == want;
+}
+
+pub fn scanImage(v11: c.VkPhysicalDeviceVulkan11Properties, shaders: Shaders) []align(4) const u8 {
+    return if (scanFolds(v11)) shaders.finite_logits_sg orelse shaders.finite_logits else shaders.finite_logits;
+}
+
+/// Unset or 0 keeps the tree; TF_VULKAN_FINITE_LOGITS_SG=1 admits the compute basic/arithmetic subgroup image.
+pub fn scanOptIn(raw: ?[]const u8) error{InvalidEnvironment}!bool {
+    return environment.value(bool, "TF_VULKAN_FINITE_LOGITS_SG", raw, false);
+}
+
+/// The process's opt-in, read once per shader bundle; malformed text is refused by name.
+pub fn scanOptInProcess() bool {
+    return scanOptIn(environment.rawText("TF_VULKAN_FINITE_LOGITS_SG")) catch @panic("TF_VULKAN_FINITE_LOGITS_SG must be 0 or 1");
+}
+
+/// Only the opt-in publishes a subgroup image; scanImage retains capability and null-image fallback.
+pub fn bundleScan(sg: ?[]align(4) const u8, opt_in: bool) ?[]align(4) const u8 {
+    return if (opt_in) sg else null;
+}
+
 const testing = std.testing;
+
+test "scanImage keeps a null-image bundle on the tree even on a capable device" {
+    const tree align(4) = [_]u8{ 1, 0, 0, 0 };
+    const subgroup align(4) = [_]u8{ 2, 0, 0, 0 };
+    var v11 = std.mem.zeroes(c.VkPhysicalDeviceVulkan11Properties);
+    v11.subgroupSupportedStages = c.VK_SHADER_STAGE_COMPUTE_BIT;
+    v11.subgroupSupportedOperations = c.VK_SUBGROUP_FEATURE_BASIC_BIT | c.VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+    var shaders: Shaders = .{ .finite_logits = &tree, .argreduce_chunk = &tree, .argreduce_combine = &tree };
+    try testing.expect(scanFolds(v11));
+    try testing.expect(scanImage(v11, shaders).ptr == &tree);
+    shaders.finite_logits_sg = &subgroup;
+    try testing.expect(scanImage(v11, shaders).ptr == &subgroup);
+    v11.subgroupSupportedStages = c.VK_SHADER_STAGE_FRAGMENT_BIT;
+    try testing.expect(scanImage(v11, shaders).ptr == &tree);
+}
+
+test "scanFolds needs compute-stage basic and arithmetic subgroup ops" {
+    var v11 = std.mem.zeroes(c.VkPhysicalDeviceVulkan11Properties);
+    v11.subgroupSupportedStages = c.VK_SHADER_STAGE_COMPUTE_BIT;
+    v11.subgroupSupportedOperations = c.VK_SUBGROUP_FEATURE_BASIC_BIT | c.VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+    try testing.expect(scanFolds(v11));
+    // Arithmetic reported for fragment shaders only keeps the tree.
+    v11.subgroupSupportedStages = c.VK_SHADER_STAGE_FRAGMENT_BIT;
+    try testing.expect(!scanFolds(v11));
+    v11.subgroupSupportedStages = c.VK_SHADER_STAGE_COMPUTE_BIT;
+    v11.subgroupSupportedOperations = c.VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+    try testing.expect(!scanFolds(v11));
+    v11.subgroupSupportedOperations = c.VK_SUBGROUP_FEATURE_BASIC_BIT;
+    try testing.expect(!scanFolds(v11));
+}
+
+test "TF_VULKAN_FINITE_LOGITS_SG: unset and 0 withhold the image, 1 publishes it, malformed text is refused" {
+    try testing.expect(!try scanOptIn(null));
+    try testing.expect(!try scanOptIn("0"));
+    try testing.expect(try scanOptIn("1"));
+    for ([_][]const u8{ "", " ", "2", "true", "on", "yes", "01", " 1", "1\n", "-1", "typo" }) |raw|
+        try testing.expectError(error.InvalidEnvironment, scanOptIn(raw));
+}
+
+test "a bundle without the opt-in never exposes the subgroup image, and scanImage still falls back on caps" {
+    const tree align(4) = [_]u8{ 1, 0, 0, 0 };
+    const subgroup align(4) = [_]u8{ 2, 0, 0, 0 };
+    // Unset or 0: the bundle carries no subgroup image, so even a capable device scans the tree.
+    for ([_]?[]const u8{ null, "0" }) |raw|
+        try testing.expect(bundleScan(&subgroup, try scanOptIn(raw)) == null);
+    // Opted in: the image reaches scanImage, which still resolves tree on a device without the caps.
+    const shaders: Shaders = .{ .finite_logits = &tree, .finite_logits_sg = bundleScan(&subgroup, try scanOptIn("1")), .argreduce_chunk = &tree, .argreduce_combine = &tree };
+    var v11 = std.mem.zeroes(c.VkPhysicalDeviceVulkan11Properties);
+    v11.subgroupSupportedStages = c.VK_SHADER_STAGE_COMPUTE_BIT;
+    v11.subgroupSupportedOperations = c.VK_SUBGROUP_FEATURE_BASIC_BIT | c.VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+    try testing.expect(scanImage(v11, shaders).ptr == &subgroup);
+    v11.subgroupSupportedStages = c.VK_SHADER_STAGE_FRAGMENT_BIT;
+    try testing.expect(scanImage(v11, shaders).ptr == &tree);
+}
 
 test "greedyPlan derives 4096-wide chunks and refuses empty, oversized and over-partitioned rows" {
     const plan = try greedyPlan(248320);

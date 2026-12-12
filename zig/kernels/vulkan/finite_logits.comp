@@ -3,6 +3,10 @@
 
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#ifdef SUBGROUP_FOLD
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#endif
 
 layout(local_size_x = 256) in;
 
@@ -18,8 +22,10 @@ layout(push_constant) uniform Params {
   uint count;
 } params;
 
+#ifndef SUBGROUP_FOLD
 shared uint block_bad[256];
 shared uint block_flags[256];
+#endif
 
 void main() {
   uint thread = gl_LocalInvocationID.x;
@@ -38,6 +44,18 @@ void main() {
       }
     }
   }
+#ifdef SUBGROUP_FOLD
+  // min/or are order-free, so each subgroup folds in registers and contributes
+  // its partial straight to the results words the tree atomics into. Clean
+  // subgroups contribute (0, 0xffffffff): no-ops on both words.
+  uint sg_bad = subgroupMin(local_bad);
+  uint sg_flag = subgroupOr(local_flag);
+  // Clean subgroups contribute (0, 0xffffffff): skip the L2 atomics entirely.
+  if (subgroupElect() && sg_flag != 0u) {
+    atomicOr(results.finite_flag, sg_flag);
+    atomicMin(results.first_bad, sg_bad);
+  }
+#else
   block_bad[thread] = local_bad;
   block_flags[thread] = local_flag;
   barrier();
@@ -53,4 +71,5 @@ void main() {
     atomicOr(results.finite_flag, block_flags[0]);
     atomicMin(results.first_bad, block_bad[0]);
   }
+#endif
 }

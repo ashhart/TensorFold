@@ -363,6 +363,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/nemotron_parse.zig").hostTests(b, test_step);
     if (with_hip) hip_build.steps(b, target, optimize, build_options, test_step, hip_options);
     const with_vulkan = b.option(bool, "vulkan", "Enable the opt-in Vulkan backend and its host/device targets") orelse false;
+    @import("zig/build/vulkan_greedy_words.zig").tests(b, test_step);
     const vulkan_options = vulkan_build.options(b); // declared on every target, used only with -Dvulkan=true
     if (with_vulkan) {
         vulkan_build.steps(b, target, optimize, test_step, vulkan_options);

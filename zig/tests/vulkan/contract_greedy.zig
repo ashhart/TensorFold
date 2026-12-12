@@ -359,6 +359,10 @@ pub fn rowHasNonFinite(row: []const u16) bool {
 
 const testing = std.testing;
 
+test {
+    _ = @import("greedy_scan_pair.zig");
+}
+
 test "the spec serves the vocab, a draft window and the max_chunks edge; the chunk edges ride one row" {
     const s = spec();
     try testing.expect(s.nan.stated.len > 0);

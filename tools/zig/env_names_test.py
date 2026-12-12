@@ -289,20 +289,23 @@ class Scopes(unittest.TestCase):
             srcs = tree(Path(d), {"zig/src/server/main.zig": loose})
             self.assertIn("called outside slide_test_hooks", env_names.gate_problems(srcs)[0])
 
-    def test_the_opt_in_hip_graph_adds_its_server_s_reads_as_tool(self):
+    def test_opt_in_hip_and_vulkan_graphs_add_tool_reads_without_claiming_release(self):
         def configure(argv, cwd, check, stdout):
-            hip = "-Dhip=true" in argv
             rows = ["M\t0\tzig/src/server.zig", "C\texe\ttensorfold-native\t0\tdist"]
-            if hip:  # the opt-in graph's dist server reaches HIP too, and native-hip is a tool
-                rows += ["M\t1\tzig/src/hip/server.zig", "I\t0\thip\t1", "C\texe\ttensorfold-native\t1\t-"]
+            for backend in ("hip", "vulkan"):
+                if f"-D{backend}=true" in argv:
+                    rows += [f"M\t1\tzig/src/{backend}/server.zig", f"I\t0\t{backend}\t1", "C\texe\ttensorfold-native\t1\t-"]
             out = next(a for a in argv if a.startswith("-Denv-graph=")).split("=", 1)[1]
             Path(out).write_text("\n".join(rows) + "\n")
-        files = {"zig/src/server.zig": 'const hip = @import("hip");\n',
-                 "zig/src/hip/server.zig": 'const r = @import("runtime.zig");\n', "zig/src/hip/runtime.zig": ""}
+        files = {"zig/src/server.zig": 'const hip = @import("hip"); const vk = @import("vulkan");\n'}
+        for backend in ("hip", "vulkan"):
+            files[f"zig/src/{backend}/server.zig"] = 'const r = @import("runtime.zig");\n'
+            files[f"zig/src/{backend}/runtime.zig"] = ""
         with tempfile.TemporaryDirectory() as d, mock.patch.object(env_scope.subprocess, "run", configure):
             tree(Path(d), files)
             reached = env_scope.reach(Path(d), env_scope.graph_text(Path(d)))
-        self.assertEqual(reached["zig/src/hip/runtime.zig"], {"tool"})
+        for backend in ("hip", "vulkan"):
+            self.assertEqual(reached[f"zig/src/{backend}/runtime.zig"], {"tool"})
         self.assertEqual(reached["zig/src/server.zig"], {"release"})
 
     def test_preloaded_reach_and_overlapped_collect_match_direct_scan(self):

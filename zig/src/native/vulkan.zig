@@ -4,6 +4,7 @@ const api = @import("engine_api");
 const lanes = @import("lanes");
 const fam = @import("qwen35_vulkan"); // the family's thin vulkan root: backend and engine
 const sh = @import("qwen35_shaders"); // the build's compiled SPIR-V images, one decl per shader
+const vk_api = @import("vulkan");
 const Allocator = std.mem.Allocator;
 
 /// Every fence wait inside the engine is bound by this; the probes serve with the same bound.
@@ -133,6 +134,7 @@ fn bundle() fam.engine.ShaderBundle {
         },
         .greedy = .{
             .finite_logits = &sh.finite_logits,
+            .finite_logits_sg = vk_api.greedy.bundleScan(&sh.finite_logits_sg, vk_api.greedy.scanOptInProcess()),
             .argreduce_chunk = &sh.argreduce_chunk,
             .argreduce_combine = &sh.argreduce_combine,
         },
