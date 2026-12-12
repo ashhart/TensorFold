@@ -85,6 +85,7 @@ test {
     _ = @import("kernel_tests/flashnext_attn.zig");
     _ = @import("kernel_tests/flashnext_idx_select.zig");
     _ = @import("kernel_tests/flashnext_tree.zig");
+    _ = @import("kernel_tests/flashnext_tree_bf16.zig");
     _ = @import("kernel_tests/moe_gate.zig");
     _ = @import("kernel_tests/moe_live.zig");
     _ = @import("kernel_tests/flashnext_sparse.zig");
