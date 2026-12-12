@@ -14,6 +14,7 @@ const Rig = struct {
     caches: std.AutoHashMapUnmanaged(*lanes.Stream, Cache) = .empty,
     fills: std.AutoHashMapUnmanaged(*lanes.Stream, void) = .empty,
     ends: std.ArrayList(u32) = .empty,
+    heads: std.ArrayList(u32) = .empty,
     held: usize = 0,
     drains: usize = 0,
     fail_at: ?usize = null,
@@ -67,12 +68,13 @@ const Rig = struct {
     pub fn promptRows(_: *Rig) usize {
         return 2048;
     }
-    pub fn promptChunk(r: *Rig, cache: *Cache, ids: []const u32) !void {
+    pub fn promptChunk(r: *Rig, cache: *Cache, ids: []const u32, last: bool) !void {
         if (r.fail_at == cache.len) return error.GpuFailed;
         const history = &r.target.lanes.getPtr(cache.stream).?.history;
         try t.expectEqual(cache.len, history.items.len);
         try history.appendSlice(gpa, ids);
         try r.ends.append(gpa, @intCast(cache.len + ids.len));
+        if (last) try r.heads.append(gpa, @intCast(cache.len + ids.len));
     }
     pub fn drop(r: *Rig, s: *lanes.Stream) void {
         _ = r.fills.remove(s);
@@ -83,6 +85,7 @@ const Rig = struct {
         r.caches.deinit(gpa);
         r.fills.deinit(gpa);
         r.ends.deinit(gpa);
+        r.heads.deinit(gpa);
         r.target.deinit();
     }
 };
@@ -133,6 +136,7 @@ test "Llama Metal steps: whole and stepped passes preserve cuts, restored positi
             }
             try t.expectEqualSlices(u32, &.{ 333, 700, 1200, 1500, 3548, 5003 }, rig.ends.items);
             try t.expectEqualSlices(u32, &.{ 333, 1500 }, o.marks.items);
+            try t.expectEqualSlices(u32, &.{5003}, rig.heads.items);
             try t.expectEqual(restored, s.cached);
             try t.expectEqual(@as(usize, ids.len), (try rig.cacheOf(&s)).len);
             try t.expectEqualSlices(u32, &ids, rig.target.lanes.getPtr(&s).?.history.items);

@@ -26,6 +26,8 @@ pub const Matvec = struct {
     rig: rig_.Rig,
     lib: mtl.Library,
     pipe: mtl.Pipeline,
+    baseline: ?mtl.Pipeline,
+    oracle: rig_.Ref = undefined,
     per: u32,
     outputs: u32,
     mutation: controls.Mutation,
@@ -43,7 +45,8 @@ pub const Matvec = struct {
     }
 
     pub fn initOut(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, per: u32, outputs: u32, mutation: controls.Mutation) !Matvec {
-        if ((per != 1 and outputs != 1) or (outputs != 1 and outputs != 2 and outputs != 4 and outputs != 8)) return error.InvalidMatvecOutputs;
+        const pair = per == 16 and outputs == 2;
+        if ((!pair and per != 1 and outputs != 1) or (outputs != 1 and outputs != 2 and outputs != 4 and outputs != 8)) return error.InvalidMatvecOutputs;
         const lib = try controls.glueLibrary(device, a, mutation);
         errdefer lib.deinit();
         const name = if (outputs == 1) try std.fmt.allocPrint(a, "llama glue ll_matvec_{d}", .{per}) else try std.fmt.allocPrint(a, "llama glue ll_matvec_{d}_o{d}", .{ per, outputs });
@@ -55,7 +58,27 @@ pub const Matvec = struct {
             32 => 17,
             else => per,
         };
-        return .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .lib = lib, .pipe = try llama.pipelineOf(lib, device, fun), .per = per, .outputs = outputs, .mutation = mutation, .name = name, .served = .{ .{ .rows = per, .n = 1024, .k = G33.intermediate }, .{ .rows = tail_rows, .n = G33.hidden, .k = G3.hidden } } };
+        const pipe = try llama.pipelineOf(lib, device, fun);
+        errdefer pipe.deinit();
+        const nb = family.nanbeige43_3b;
+        return .{
+            .a = a,
+            .rig = .{ .a = a, .device = device, .queue = queue },
+            .lib = lib,
+            .pipe = pipe,
+            .baseline = if (pair) try llama.pipelineOf(lib, device, "ll_matvec_16") else null,
+            .per = per,
+            .outputs = outputs,
+            .mutation = mutation,
+            .name = name,
+            .served = if (pair) .{
+                .{ .rows = per, .n = nb.kv_heads * 128, .k = nb.hidden },
+                .{ .rows = per, .n = nb.hidden, .k = nb.intermediate },
+            } else .{
+                .{ .rows = per, .n = 1024, .k = G33.intermediate },
+                .{ .rows = tail_rows, .n = G33.hidden, .k = G3.hidden },
+            },
+        };
     }
 
     fn drop(p: *Matvec) void {
@@ -67,6 +90,7 @@ pub const Matvec = struct {
     }
 
     pub fn deinit(p: *Matvec) void {
+        if (p.baseline) |pipe| pipe.deinit();
         p.drop();
         p.rig.deinit();
         p.pipe.deinit();
@@ -85,7 +109,7 @@ pub const Matvec = struct {
     const vt = g.hooks(Matvec);
 
     pub fn kernel(p: *Matvec) g.Kernel {
-        return controls.mark(.{ .spec = .{ .name = p.name, .accum = .f32, .depth = matvecDepth, .out = .bf16, .tiles = .{ .{ .size = p.per, .step = 1, .min = 1 }, .{ .size = 8 * p.outputs, .step = 1, .min = 1 }, .{ .size = 256, .step = 8, .min = 8 } }, .served = &p.served }, .ctx = p, .vt = &vt }, p.mutation);
+        return controls.mark(.{ .spec = .{ .name = p.name, .accum = .f32, .depth = matvecDepth, .out = .bf16, .replaces = if (p.baseline != null) "ll_matvec_16" else null, .tiles = .{ .{ .size = p.per, .step = 1, .min = 1 }, .{ .size = 8 * p.outputs, .step = 1, .min = 1 }, .{ .size = 256, .step = 8, .min = 8 } }, .served = &p.served }, .ctx = p, .vt = &vt }, p.mutation);
     }
 
     pub fn prepare(p: *Matvec, s: c.Shape, fill: g.Fill, seed: u64) !bool {
@@ -100,6 +124,7 @@ pub const Matvec = struct {
         p.x = try p.rig.input(std.mem.sliceAsBytes(d.x));
         p.w = try p.rig.input(std.mem.sliceAsBytes(p.w16));
         p.y = try p.rig.output(d.outputs() * 2);
+        if (p.baseline != null) p.oracle = try p.rig.scratch(d.outputs() * 2);
         return true;
     }
 
@@ -108,18 +133,27 @@ pub const Matvec = struct {
     }
 
     pub fn run(p: *Matvec) !void {
+        try p.dispatch(p.pipe, p.outputs, p.y);
+    }
+
+    pub fn replaced(p: *Matvec) ![]const u8 {
+        try p.dispatch(p.baseline.?, 1, p.oracle);
+        return p.rig.bytes(p.oracle, p.count() * 2);
+    }
+
+    fn dispatch(p: *Matvec, pipe: mtl.Pipeline, outputs: u32, y: rig_.Ref) !void {
         const s = p.shape;
         const pass = p.rig.begin();
         const e = pass.e;
-        e.setPipeline(p.pipe);
+        e.setPipeline(pipe);
         var at: usize = 0;
         while (at < s.rows) : (at += p.per) {
             const here: u32 = @intCast(@min(p.per, s.rows - at));
             e.setBuffer(p.x.buf, p.x.off + at * s.k * 2, 0);
             e.setBuffer(p.w.buf, p.w.off, 1);
             e.setValue(MArgs{ .rows = here, .n = @intCast(s.n), .k = @intCast(s.k), .ldy = @intCast(s.n) }, 2);
-            e.setBuffer(p.y.buf, p.y.off + at * s.n * 2, 3);
-            e.dispatchGroups(mtl.Size.of((s.n + 8 * p.outputs - 1) / (8 * p.outputs), 1, 1), mtl.Size.of(256, 1, 1));
+            e.setBuffer(y.buf, y.off + at * s.n * 2, 3);
+            e.dispatchGroups(mtl.Size.of((s.n + 8 * outputs - 1) / (8 * outputs), 1, 1), mtl.Size.of(256, 1, 1));
         }
         try p.rig.finish(pass);
     }

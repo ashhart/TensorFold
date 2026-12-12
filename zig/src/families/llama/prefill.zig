@@ -53,7 +53,7 @@ fn step(b: anytype, cache: anytype, stream: *lanes.Stream) !bool {
     for (stream.reuse.marks) |x| if (x > at and x < end) {
         end = x;
     };
-    try b.promptChunk(cache, ids[at..end]);
+    try b.promptChunk(cache, ids[at..end], end == ids.len);
     cache.len = end;
     lanes.prefill_widths.completed(b.gpa, stream, end - at);
     stream.fill_at.store(@intCast(end), .monotonic);
