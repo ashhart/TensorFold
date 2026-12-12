@@ -4,13 +4,13 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4: EXL3 n-gram embeddings with a general trellis width K (K4 tables alongside K8), qualified on paired synthetic checkpoints (#7563). Thanks to @0xWhiteMage.
+
 - Tests: remove timing races in video_jobs_test cancel-during-submit and delete tests
 
 - Qwen4 Metal: default to 128-bit wide-load weight-only projection kernels for aligned launches (`TF_QWEN4_METAL_PROJECTION=scalar` keeps the scalar fallback), delivering up to 1.76x faster chat decode and 1.14x–1.17x faster prefill on Apple M5 Ultra with bit-identical outputs (#6547).
 
 - accel: dual-ANE round-robin dispatch pool (#7458). Thanks to @joshuaswarren.
-
-
 
 - perf(hip): coalesce TFQ6 MoE A8 decode weights through LDS with overlapped prefetch (#7603). Thanks to @AbrahamCete.
 
@@ -19,7 +19,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Nanbeige4.3-3B on CUDA: the BF16 checkpoint on the GB10 with prompt-cache resume (#7437 slice 1) (#7562). Thanks to @jschmied.
 
 - Qwen4 Metal: default-off `TF_QWEN4_TFP6_TIGHT_TILES=1` omits guaranteed-empty expert groups at 1–16 rows, keeping the existing kernels and arithmetic (the exact part of #7506).
-- Qwen4: synthetic paired K4 ngram and BF16 reference packs now check the real loader and row lookups, with a Metal logits, tokens and saved-state qualification fixture; device results pending (#7563, thanks @0xWhiteMage).
 
 - Tools: `tools/quality_receipt` pinned prompt pack, CLI (`pin`/`collect`/`fill`/`compare`/`run`) and documentation for measuring output-changing opt-ins against a pinned reference (part 3 of 3, #N).
 
@@ -32,8 +31,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tp ranks: every byte after the key proof crosses the bootstrap, fate and plan links in sealed records, and an incomplete gather reports its reason (#3101).
 
-
-
 - perf(hip): single-group K=64 gfx11 WMMA prefill fast path for MLX group=64 (#7566). Thanks to @AbrahamCete.
 
 - Tests: wait for video jobs to complete in `videos_auth_test` and raise `host_tests_test.py` timeout to 300s to eliminate two recurring CI flakes (#7624)
@@ -45,8 +42,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - CUDA EXL3 Flash Next: expert-parallel TP=2 with the same tokens as TP=1, and MTP drafts (#1442). Thanks to @BlivionIaG.
 
 - qwen4: segmented MTP absorption, rollback and an independent oracle (inactive) (#7553).
-
-
 
 - tools/quality_receipt: collect an arm along the reference continuation (part 2 of 3): launches the server on a private socket, stops it on any interrupt, and records hashed model IDs.
 
