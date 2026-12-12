@@ -40,11 +40,71 @@ pub fn startup(
     return product(a, io, o, moss_image, problem);
 }
 
-/// Volta serves single-GPU dense Qwen3.5 MLX affine 4-bit/group-64 text checkpoints (plain or DFlash2).
+fn isQwen4Moe(model_type: []const u8) bool {
+    return std.mem.eql(u8, model_type, "qwen4_exp") or
+        std.mem.eql(u8, model_type, "qwen4_exp_text") or
+        std.mem.eql(u8, model_type, "qwen4_moe") or
+        std.mem.eql(u8, model_type, "qwen4_moe_text");
+}
+
+fn intEq(obj: std.json.ObjectMap, key: []const u8, want: i64) bool {
+    const v = obj.get(key) orelse return false;
+    return v == .integer and v.integer == want;
+}
+
+fn strEq(obj: std.json.ObjectMap, key: []const u8, want: []const u8) bool {
+    const v = obj.get(key) orelse return false;
+    return v == .string and std.mem.eql(u8, v.string, want);
+}
+
+/// True when `dir/config.json` names a 35B Qwen4-35B-A3B ModelOpt NVFP4 checkpoint.
+fn isQwen4Moe35BNvfp4(a: std.mem.Allocator, io: std.Io, dir: []const u8) !bool {
+    const path = try std.fs.path.join(a, &.{ dir, "config.json" });
+    defer a.free(path);
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20)) catch return false;
+    defer a.free(bytes);
+    const doc = std.json.parseFromSlice(std.json.Value, a, bytes, .{}) catch return false;
+    defer doc.deinit();
+    if (doc.value != .object) return false;
+    const root = doc.value.object;
+    const text = if (root.get("text_config")) |v| (if (v == .object) v.object else return false) else root;
+    if (!intEq(text, "hidden_size", 2048) or !intEq(text, "num_experts", 256) or
+        !intEq(text, "num_experts_per_tok", 8) or !intEq(text, "moe_intermediate_size", 512)) return false;
+    const qv = root.get("quantization_config") orelse text.get("quantization_config") orelse return false;
+    if (qv != .object) return false;
+    const q = qv.object;
+    if (!strEq(q, "quant_method", "modelopt") or !strEq(q, "quant_algo", "MIXED_PRECISION")) return false;
+    const qlv = q.get("quantized_layers") orelse return false;
+    if (qlv != .object) return false;
+    const ql = qlv.object;
+    const ev = ql.get("model.language_model.layers.0.mlp.experts") orelse
+        ql.get("language_model.model.layers.0.mlp.experts") orelse return false;
+    if (ev != .object) return false;
+    return strEq(ev.object, "quant_algo", "NVFP4") and intEq(ev.object, "group_size", 16);
+}
+
+/// Volta serves single-GPU Qwen3.5 MLX affine-4 (plain/DFlash2) and plain Qwen4-35B-A3B NVFP4 (--tp 1/2/4).
 pub fn product(a: std.mem.Allocator, io: std.Io, o: api.Open, moss_image: bool, problem: *[]const u8) !bool {
     const model = if (moss_image) "MOSS-Image" else o.model_type;
+    if (isQwen4Moe(model)) {
+        problem.* = if ((o.tp != 1 and o.tp != 2 and o.tp != 4) or o.rank >= o.tp)
+            "sm_70 product: Qwen4-35B-A3B on Volta serves --tp 1, --tp 2 or --tp 4 with --rank below --tp"
+        else if (o.vision != null)
+            "sm_70 product: --vision is not qualified; serve text without --vision"
+        else if (o.precision == .full)
+            "sm_70 product: --precision full is not qualified; use checkpoint precision"
+        else if (o.slide)
+            "sm_70 product: --slide is not qualified on Volta; omit it"
+        else if (o.drafts or o.mtp_drafts != null or o.drafter != null)
+            "sm_70 product: drafting is not qualified for Qwen4-35B-A3B yet; pass --no-drafts"
+        else if (!try isQwen4Moe35BNvfp4(a, io, o.dir))
+            "sm_70 product: use a 35B Qwen4-35B-A3B ModelOpt NVFP4 checkpoint (hidden 2048, 256 experts)"
+        else
+            return false;
+        return true;
+    }
     if (!std.mem.eql(u8, model, qwen35.native.model_type)) {
-        problem.* = try std.fmt.allocPrint(a, "sm_70 product: {s} is not qualified; serve dense Qwen3.5 MLX affine 4-bit checkpoints", .{model});
+        problem.* = try std.fmt.allocPrint(a, "sm_70 product: {s} is not qualified; serve dense Qwen3.5 MLX affine 4-bit or Qwen4-35B-A3B ModelOpt NVFP4 checkpoints", .{model});
         return true;
     }
     problem.* = if (o.tp != 1 or o.rank != 0)
@@ -75,6 +135,29 @@ test "sm_70 product: refuses other families, multi-GPU, vision, full precision a
     try std.testing.expect(try product(a, io, .{ .dir = "d", .model_type = "qwen3_5", .precision = .full }, false, &problem));
     try std.testing.expect(try product(a, io, .{ .dir = "d", .model_type = "qwen3_5", .mtp_drafts = 2 }, false, &problem));
     try std.testing.expect(try product(a, io, .{ .dir = "d", .model_type = "qwen3_5", .drafter = "df", .drafter_bits = 8 }, false, &problem));
+}
+
+test "sm_70 product: admits plain Qwen4-35B ModelOpt NVFP4 (--tp 1/2/4) and refuses drafts, bad TP and other formats" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const body35 = "\"text_config\":{\"model_type\":\"qwen4_moe_text\",\"hidden_size\":2048,\"num_experts\":256,\"num_experts_per_tok\":8,\"moe_intermediate_size\":512}";
+    const nvfp4 = "\"quantization_config\":{\"quant_method\":\"modelopt\",\"quant_algo\":\"MIXED_PRECISION\",\"quantized_layers\":{\"model.language_model.layers.0.mlp.experts\":{\"quant_algo\":\"NVFP4\",\"group_size\":16}}}";
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\"," ++ nvfp4 ++ "," ++ body35 ++ "}" });
+    var problem: []const u8 = "";
+    try std.testing.expect(!try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = false }, false, &problem));
+    try std.testing.expect(!try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = false, .tp = 2, .rank = 1 }, false, &problem));
+    try std.testing.expect(!try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = false, .tp = 4, .rank = 3 }, false, &problem));
+    try std.testing.expect(try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = true }, false, &problem));
+    try std.testing.expect(std.mem.indexOf(u8, problem, "--no-drafts") != null);
+    try std.testing.expect(try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = false, .tp = 3 }, false, &problem));
+    try std.testing.expect(try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = false, .tp = 4, .rank = 4 }, false, &problem));
+    try std.testing.expect(try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = false, .slide = true }, false, &problem));
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\"," ++ body35 ++ "}" });
+    try std.testing.expect(try product(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = false }, false, &problem));
 }
 
 test "sm_70 startup: gates -Dgpu=sm_70, -Dsm=70, -Dsm=70,86 and prebuilt -Dfatbins; skips release multi-SM" {

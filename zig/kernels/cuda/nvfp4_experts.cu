@@ -33,8 +33,13 @@ __device__ __forceinline__ void compute_stage(float (&acc)[M][1][NTW][4], const 
 #pragma unroll
       for (int j = 0; j < NTW; ++j) {
         const uint32_t word = comp(st.w[m], j);
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+        float p[4];
+        qmm_frag::mma0(p, a0, a1, a2, a3, fp4pair(word, 8 * h), fp4pair(word, 8 * h + 4));
+#else
         float p[4] = {0.f, 0.f, 0.f, 0.f};
         mma(p, a0, a1, a2, a3, fp4pair(word, 8 * h), fp4pair(word, 8 * h + 4));
+#endif
         const uint32_t sw = comp(st.s[m], 2 * h + (j >> 1));
         const int sh = (j & 1) * 16;
         const float s0 = e4m3f((sw >> sh) & 0xFFu), s1 = e4m3f((sw >> (sh + 8)) & 0xFFu);
@@ -49,7 +54,7 @@ __device__ __forceinline__ void compute_stage(float (&acc)[M][1][NTW][4], const 
     }
 }
 
-#if __CUDA_ARCH__ == 1210
+#if __CUDA_ARCH__ == 1210 || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800)
 // GB10's register form of Ring: two k32 stages held in registers, each refilled as soon as it has been summed.
 #define TF_RING_STORAGE
 template <int M, int WARPS, typename Word>
@@ -243,8 +248,13 @@ __device__ __forceinline__ void compute_half(float (&acc)[M][2][4], const Half<M
 #pragma unroll
       for (int jj = 0; jj < 2; ++jj) {
         const uint32_t word = jj ? st.w[m].y : st.w[m].x;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+        float p[4];
+        qmm_frag::mma0(p, a0, a1, a2, a3, fp4pair(word, 8 * h), fp4pair(word, 8 * h + 4));
+#else
         float p[4] = {0.f, 0.f, 0.f, 0.f};
         mma(p, a0, a1, a2, a3, fp4pair(word, 8 * h), fp4pair(word, 8 * h + 4));
+#endif
         const int sh = jj * 16;
         const float s0 = e4m3f((sw >> sh) & 0xFFu), s1 = e4m3f((sw >> (sh + 8)) & 0xFFu);
         float(&a)[4] = acc[m][jj];
@@ -345,10 +355,14 @@ struct Prompt4 {
 
 // An e4m3 scale in both bf16 halves (bytes 0 and 2 of x, the others zero), exact.
 __device__ __forceinline__ uint32_t e4m3x2(uint32_t x) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+  return tf_common::fp8pair((x & 0xFFu) | ((x >> 8) & 0xFF00u));
+#else
   const uint32_t t = ((x & 0x007F007Fu) << 4) | ((x & 0x00800080u) << 8);
   uint32_t r;
   asm("fma.rn.bf16x2 %0, %1, %2, %3;\n" : "=r"(r) : "r"(t), "r"(0x7B807B80u), "r"(0x80008000u));
   return r;
+#endif
 }
 
 // a * b in bf16 pairs; exact for e2m1 codes times e4m3 scales (six significant bits at most).
@@ -560,3 +574,4 @@ template __global__ void nvfp4_expert_kernel<1, 1, 1>(const __nv_bfloat16* __res
 }
 
 #include "nvfp4_experts_prompt.cuh"
+#include "nvfp4_experts_sm70.cuh"

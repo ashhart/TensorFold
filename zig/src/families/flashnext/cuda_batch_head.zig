@@ -85,10 +85,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 _ = try self.lane(s.mixed, s.xsm, self.m.head, out, s.dummy, n, 1);
                 return;
             }
-            if (self.m.head.n != vocab / 2 or n > s.cap or n > s.head_rows) return error.UnexpectedTensor;
             const c = self.m.collective orelse return error.TensorParallelUnavailable;
+            if (vocab % c.world != 0) return error.UnexpectedTensor;
+            const part = vocab / c.world;
+            if (self.m.head.n != part or n > s.cap or n > s.head_rows) return error.UnexpectedTensor;
             _ = try self.lane(s.mixed, s.xsm, self.m.head, s.head_local, s.dummy, n, 1);
-            for (0..n) |r| try c.gather(self.stream, s.head_local + r * vocab, out + r * vocab * 2, vocab / 2);
+            for (0..n) |r| try c.gather(self.stream, s.head_local + r * part * 2, out + r * vocab * 2, part);
         }
     };
 }

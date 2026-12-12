@@ -94,16 +94,16 @@ pub const kernels = [_]Kernel{
     .{ .name = "train_attn", .flags = &.{"-O3"} },
     .{ .name = "flashnext_train", .flags = &.{"-O3"} },
     .{ .name = "flashnext_gdn", .flags = &.{ "-O3", "--fmad=false" } }, // qwen4_exp/cuda/gdn.cu chain, one row
-    .{ .name = "flashnext_gdn_qwen4", .flags = &.{ "-O3", "--fmad=false", "-DFLASHNEXT_NV=32" }, .src = "flashnext_gdn", .min_sm = 80 }, // the same chain at Qwen4-35B-A3B's 32 value heads
-    .{ .name = "flashnext_batch", .flags = &.{ "-O3", "--fmad=false" }, .min_sm = 80 }, // ours: Flash Next's batched prompt pass glue
-    .{ .name = "flashnext_batch_qwen4", .flags = &.{ "-O3", "--fmad=false", "-DFLASHNEXT_NV=32" }, .src = "flashnext_batch", .min_sm = 80 }, // the same pass at 32 value heads
+    .{ .name = "flashnext_gdn_qwen4", .flags = &.{ "-O3", "--fmad=false", "-DFLASHNEXT_NV=32" }, .src = "flashnext_gdn" }, // the same chain at Qwen4-35B-A3B's 32 value heads
+    .{ .name = "flashnext_batch", .flags = &.{ "-O3", "--fmad=false" } }, // ours: Flash Next's batched prompt pass glue
+    .{ .name = "flashnext_batch_qwen4", .flags = &.{ "-O3", "--fmad=false", "-DFLASHNEXT_NV=32" }, .src = "flashnext_batch" }, // the same pass at 32 value heads
     .{ .name = "flashnext_mtp", .flags = &.{"-O3"} }, // ours: Flash Next's MTP drafts, a row's best score and log-sum-exp
     .{ .name = "qmm", .flags = &.{"-O3"}, .min_sm = 80 }, // cuda/kernels/qmm.py lane matmul, groups of 32
     .{ .name = "experts_rows", .flags = &.{"-O3"}, .min_sm = 80 }, // experts.cu's decode sums over a window or prompt chunk's rows
-    .{ .name = "route_rows", .flags = glue, .min_sm = 80 }, // ours: router logits and softmax top-k rows (cuda/route_rows.zig)
-    .{ .name = "flashnext_hc", .flags = glue, .min_sm = 80 }, // ours: Flash Next's hyper-connection and n-gram glue
-    .{ .name = "flashnext_hc_qwen4", .flags = &.{ "-O3", "--fmad=false", "--ftz=false", "--prec-div=true", "--prec-sqrt=true", "-DFLASHNEXT_DIMS=2048" }, .src = "flashnext_hc", .min_sm = 80 }, // the same glue at 2048 columns (8 slices)
-    .{ .name = "flashnext_attn", .flags = glue, .min_sm = 80 }, // ours: Flash Next's attention glue and its indexer's pooling and scores
+    .{ .name = "route_rows", .flags = glue }, // ours: router logits and softmax top-k rows (cuda/route_rows.zig)
+    .{ .name = "flashnext_hc", .flags = glue }, // ours: Flash Next's hyper-connection and n-gram glue
+    .{ .name = "flashnext_hc_qwen4", .flags = &.{ "-O3", "--fmad=false", "--ftz=false", "--prec-div=true", "--prec-sqrt=true", "-DFLASHNEXT_DIMS=2048" }, .src = "flashnext_hc" }, // the same glue at 2048 columns (8 slices)
+    .{ .name = "flashnext_attn", .flags = glue }, // ours: Flash Next's attention glue and its indexer's pooling and scores
     .{ .name = "experts3", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: 3-bit experts on experts.cu's steps, nibble words from planes
     .{ .name = "experts3_prefill", .flags = &.{"-O3"}, .min_sm = 80 },
     .{ .name = "moe", .flags = &.{"-O3"}, .min_sm = 80 }, // cuda/moe.py: softmax top-k routing with a sigmoid-gated shared expert
@@ -115,12 +115,12 @@ pub const kernels = [_]Kernel{
     .{ .name = "qmm_prefill", .flags = &.{"-O3"}, .min_sm = 80 },
     .{ .name = "flashnext_fact", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: prompt rows on qmm.cu's factored arithmetic
     .{ .name = "flashnext_hcf", .flags = glue, .min_sm = 80 }, // ours: the hyper-connection read-out's prompt tiles, fn_hc's bits
-    .{ .name = "flashnext_hcn", .flags = glue, .min_sm = 80 }, // ours: the BF16 read-out's prompt tiles, the normalize folded in
-    .{ .name = "flashnext_hcn_qwen4", .flags = &.{ "-O3", "--fmad=false", "--ftz=false", "--prec-div=true", "--prec-sqrt=true", "-DFLASHNEXT_LOWG=4" }, .src = "flashnext_hcn", .min_sm = 80 }, // the same tiles at the Qwen4-35B-A3B shape's 256-wide low rank
+    .{ .name = "flashnext_hcn", .flags = glue }, // ours: the BF16 read-out's prompt tiles, the normalize folded in
+    .{ .name = "flashnext_hcn_qwen4", .flags = &.{ "-O3", "--fmad=false", "--ftz=false", "--prec-div=true", "--prec-sqrt=true", "-DFLASHNEXT_LOWG=4" }, .src = "flashnext_hcn" }, // the same tiles at the Qwen4-35B-A3B shape's 256-wide low rank
     .{ .name = "flashnext_loop", .flags = glue, .min_sm = 80 }, // ours: the looped overlay's entry, mixers and low-rank adds
     .{ .name = "flashnext_fexp", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: prompt pairs' experts on expert_rows' factored arithmetic
     .{ .name = "w4a8_prefill", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: prompt matmuls, int8 activations on MLX affine 4-bit weights
-    .{ .name = "experts", .flags = &.{"-O3"}, .min_sm = 80 }, // cuda/experts.py, tensorfold_experts_v7
+    .{ .name = "experts", .flags = &.{"-O3"} }, // cuda/experts.py, tensorfold_experts_v7
     .{ .name = "experts_prefill", .flags = &.{"-O3"}, .min_sm = 80 },
     .{ .name = "experts_pack", .flags = &.{"-O3"} },
     .{ .name = "prefill_attention", .flags = &.{ "-O3", "--fmad=false" }, .min_sm = 80 }, // tensorfold_prefill_attention_v1
@@ -137,7 +137,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "nvfp4_experts_tile", .flags = &.{"-O3"}, .min_sm = 80 },
     .{ .name = "experts_bf16", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: grouped bf16 experts on the plan, mma fragment blocks
     .{ .name = "experts_mxfp4", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: grouped MXFP4 experts as stored, experts_bf16's chain
-    .{ .name = "nvfp4_experts", .flags = &.{"-O3"}, .min_sm = 80 }, // nvfp4/experts.cu's device code, the NVFP4 expert kernels
+    .{ .name = "nvfp4_experts", .flags = &.{"-O3"} }, // nvfp4/experts.cu's device code, the NVFP4 expert kernels
     .{ .name = "nvfp4_experts32", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: GLM's routed experts at block 32 with csf0 scales
     .{ .name = "rank_sum", .flags = &.{"-O3"} }, // ours: the rank-order sum of a reduce-scatter (rank_scatter.zig)
     .{ .name = "lane_gemv", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: qmm_group's arithmetic, a column tile's K slices in one CTA
@@ -180,7 +180,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "gemma4_ple", .flags = &.{"-O3"} }, // ours: Gemma 4 E-series per-layer inputs (gemma4/cuda_ple.zig)
     .{ .name = "gdn_prep", .flags = &.{"-O3"} }, // ours: Gated DeltaNet conv, norms, g and beta (cuda/gdn_prep.zig)
     .{ .name = "qk_rows", .flags = &.{"-O3"} }, // ours: QK norm, RoPE and the cache write (cuda/qk_rows.zig)
-    .{ .name = "qmmf", .flags = &.{"-O3"}, .native_fp = true, .min_sm = 80 }, // nvfp4/qmmf.cu (FP8G, FP4), tensorfold_nvfp4_v3
+    .{ .name = "qmmf", .flags = &.{"-O3"}, .native_fp = true }, // nvfp4/qmmf.cu (FP8G, FP4), tensorfold_nvfp4_v3
     .{ .name = "prompt16", .flags = &.{"-O3"}, .native_fp = true, .min_sm = 80 }, // nvfp4/prompt.cu FP4/FP8 tile 4, nvfp4_prompt_v1
     .{ .name = "tree_attention", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: committed keys and paths (cuda/tree_attention.zig)
     .{ .name = "topk_rows", .flags = &.{ "-O3", "--ftz=false" } }, // ours: every family's exact row top-k (cuda/topk_rows.zig)
@@ -234,7 +234,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "idol_decoder", .flags = glue, .min_sm = 80 }, // ours: Idol's decoders' stem, to_kv, head norms and attention
     .{ .name = "inkling2_attn", .src = "inkling2/attention", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: Inkling 2's relative-bias attention
     .{ .name = "inkling2_pattn", .src = "inkling2/prompt_attention", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: Inkling 2's global-layer prompt attention
-    .{ .name = "inkling2_ops", .src = "inkling2/ops", .flags = glue }, // ours: Inkling 2's residual mix, convs, router
+    .{ .name = "inkling2_ops", .src = "inkling2/ops", .flags = glue, .min_sm = 80 }, // ours: Inkling 2's residual mix, convs, router
     .{ .name = "inkling2_rows", .src = "inkling2/rows", .flags = glue }, // ours: Inkling 2's router row dots on prompt rows
     // ours: Inkling 2's DSpark drafter glue
     .{ .name = "inkling2_dspark", .src = "inkling2/dspark", .flags = glue },
@@ -247,7 +247,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "inkling2_experts", .src = "inkling2/experts", .flags = &.{ "-O3", "--expt-relaxed-constexpr" }, .min_sm = 80 },
     .{ .name = "inkling2_modelopt", .src = "inkling2/modelopt", .flags = &.{ "-O3", "--expt-relaxed-constexpr" }, .min_sm = 80 }, // Mini packed experts on BF16 activations
     .{ .name = "inkling2_modelopt_check", .src = "inkling2/modelopt_check", .flags = &.{ "-O3", "--expt-relaxed-constexpr" }, .min_sm = 80 }, // exhaustive NVFP4 decode vs main; same FP flags as inkling2_modelopt
-    .{ .name = "inkling2_loop_math", .src = "inkling2/loop_math", .flags = &.{"-O3"} }, // Mini residuals, cross-pass messages, gates and split QKV
+    .{ .name = "inkling2_loop_math", .src = "inkling2/loop_math", .flags = &.{"-O3"}, .min_sm = 80 }, // Mini residuals, cross-pass messages, gates and split QKV
     // ours: Inkling 2's vision tower glue
     .{ .name = "inkling2_vision", .src = "inkling2/vision", .flags = glue },
     .{ .name = "ricursive_dflash2", .flags = glue, .min_sm = 80 }, // ours: Ripple's DFlash2 drafter glue (norms, attention prep, block conv, SiLU), dflash2.metal step for step
