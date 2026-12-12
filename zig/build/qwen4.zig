@@ -142,6 +142,10 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const gdn_step = b.step("test-qwen4-gdn-host", "Real recurrence launch wrappers under owned recording drivers");
     gdn_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = gdn_host })).step);
     parent.dependOn(gdn_step);
+    const nax_r1 = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/metal_exl3_nax_r1.zig"), .target = b.graph.host });
+    const nax_r1_step = b.step("test-qwen4-nax-r1-host", "Fused one-row EXL3 MoE pipelines load all or none under a counting fake");
+    nax_r1_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = nax_r1 })).step);
+    parent.dependOn(nax_r1_step);
     const actual_metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host });
     const trace_source = std.mem.replaceOwned(u8, b.allocator, @embedFile("../residency_recording_metal.zig"), "@import(\"src/metal/metal.zig\")", "@import(\"metal\")") catch @panic("out of memory");
     const trace = b.createModule(.{ .root_source_file = b.addWriteFiles().add("tfp6_recording.zig", trace_source), .target = b.graph.host, .imports = &.{.{ .name = "metal", .module = actual_metal }} });
