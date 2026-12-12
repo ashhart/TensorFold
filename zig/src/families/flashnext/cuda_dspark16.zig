@@ -462,7 +462,23 @@ const max_depth: u32 = max_block - 1;
 const absorb_tile: usize = 24;
 const ring_cap: usize = 2048;
 const attn_splits: usize = 16;
-const default_fatbin_dir: []const u8 = "/home/brendanmcclanahan/thor-sparkbench/v07-tracks/A4";
+
+fn loadDsparkFatbin(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, drafter_dir: []const u8) !cuda.Module {
+    if (cuda.Module.loadExternal(d, "thor_dspark16", drafter_dir)) |m| return m else |_| {}
+    if (std.process.executableDirPathAlloc(io, gpa)) |exe_dir| {
+        defer gpa.free(exe_dir);
+        const rels = [_][]const u8{ "fatbins", "../fatbins", "../fatbins-ext", "" };
+        var path_buf: [1024]u8 = undefined;
+        for (rels) |rel| {
+            const cand = if (rel.len == 0)
+                exe_dir
+            else
+                std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ exe_dir, rel }) catch continue;
+            if (cuda.Module.loadExternal(d, "thor_dspark16", cand)) |m| return m else |_| {}
+        }
+    } else |_| {}
+    return error.Invalid;
+}
 
 const Q3Weight = struct {
     q3: cuda.DeviceBuffer,
@@ -1604,9 +1620,8 @@ pub fn open(
     const cfg = try parseConfigJson(gpa, cfg_bytes);
     if (cfg.num_layers == 0 or cfg.num_layers > max_layers or cfg.hidden_size != 2048) return error.UnsupportedDrafterFormat;
 
-    // 2. Load thor_dspark16.fatbin via Track A0 Module.loadExternal (TF_THOR_FATBIN_DIR -> dir -> A4 staging fallback)
-    var mod = cuda.Module.loadExternal(d, "thor_dspark16", dir) catch
-        try cuda.Module.loadExternal(d, "thor_dspark16", default_fatbin_dir);
+    // 2. Load thor_dspark16.fatbin via Module.loadExternal (TF_THOR_FATBIN_DIR -> drafter dir -> exe-relative fatbins)
+    var mod = try loadDsparkFatbin(gpa, io, d, dir);
     errdefer mod.unload();
     const k = try Kernels.resolve(mod);
 

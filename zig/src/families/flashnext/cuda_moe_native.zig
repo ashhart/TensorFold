@@ -12,7 +12,7 @@ const dims = wt.dims;
 const experts_n = wt.experts_n;
 
 /// moeBlockKeep's native layer: each routed pair's fp32 row into y [pairs, dims], the shared slot's on rank 0.
-pub fn run(self: anytype, native: *const mixed.Owned, n: usize, pairs: usize, plan: cuda.grouped.Plan) !void {
+pub fn run(self: anytype, native: *const mixed.Owned, n: usize, pairs: usize, plan: cuda.grouped.Plan, prequantized: bool) !void {
     const s = self.s;
     if (native.exl3) |*el| {
         const owned = &native.experts;
@@ -124,17 +124,26 @@ pub fn run(self: anytype, native: *const mixed.Owned, n: usize, pairs: usize, pl
                 const pt = if (use_w4) self.k.thor.?.w4_tile else self.k.thor.?.exp_tile;
                 try self.k.router.route(self.stream, picks, pairs, e, pt, plan);
                 const items = cuda.grouped.maxItems(pairs, e, pt);
+                const use_v12 = use_w4 and self.k.thor.?.hasW4A4V12();
                 const fused_sum = use_w4 and self.k.thor.?.hasW4A4Sum() and
                     @import("cuda_thor_pass.zig").wantsMoeFusedSum(self, native.world, n, pt, view);
                 if (fused_sum) {
                     try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(s.moe_f32, 0, n * dims * 4, self.stream.handle), "cuMemsetD8Async");
-                    try self.k.thor.?.runW4A4Sum(self.stream, s.mixed, view, plan, s.moe_act, s.wts, s.moe_f32, n, s.slots, items, skip);
+                    if (use_v12) {
+                        try self.k.thor.?.runW4A4SumV12(self.stream, s.mixed, view, plan, s.moe_act, s.wts, s.moe_f32, n, s.slots, items, skip, prequantized);
+                    } else {
+                        try self.k.thor.?.runW4A4Sum(self.stream, s.mixed, view, plan, s.moe_act, s.wts, s.moe_f32, n, s.slots, items, skip);
+                    }
                     self.pending_f32 = true;
                     self.y16 = false;
                 } else {
                     const y16 = @import("cuda_thor_pass.zig").wantsY16(self, native.world, n, pt, view);
                     if (use_w4) {
-                        try self.k.thor.?.runW4A4(self.stream, s.mixed, view, plan, s.moe_act, s.y, n, s.slots, items, skip, y16);
+                        if (use_v12 and y16 and self.k.thor.?.hasW4A4Y16V12()) {
+                            try self.k.thor.?.runW4A4Y16V12(self.stream, s.mixed, view, plan, s.moe_act, s.y, n, s.slots, items, skip, prequantized);
+                        } else {
+                            try self.k.thor.?.runW4A4(self.stream, s.mixed, view, plan, s.moe_act, s.y, n, s.slots, items, skip, y16);
+                        }
                     } else {
                         try self.k.thor.?.runExp(self.stream, .up, .{ .x = s.mixed, .stride = dims, .slots = s.slots }, view, plan, s.moe_act, items, skip, false);
                         try self.k.thor.?.runExp(self.stream, .down_f32, .{ .x = s.moe_act, .stride = owned.width }, view, plan, s.y, items, skip, y16);

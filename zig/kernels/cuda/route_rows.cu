@@ -2,6 +2,7 @@
 
 // Router logits on mma tiles, K ascending from zero (a row's sums never depend on the row count), and top-k rows.
 
+#include <cuda.h>
 #include <cuda_bf16.h>
 #include <math.h>
 #include <stdint.h>
@@ -271,7 +272,92 @@ __device__ __forceinline__ uint64_t sdesc128_km(uint32_t addr) {
     return (uint64_t)((addr & 0x3FFFFu) >> 4) | (1ull << 16) | ((uint64_t)(1024u >> 4) << 32) | (1ull << 46) |
            (2ull << 61);
 }
+
+__device__ __forceinline__ void bar_expect(uint32_t b, uint32_t bytes) {
+    asm volatile("{\n\t.reg .b64 st;\n\tmbarrier.arrive.expect_tx.shared::cta.b64 st, [%0], %1;\n\t}\n" ::"r"(b),
+                 "r"(bytes)
+                 : "memory");
+}
+__device__ __forceinline__ uint64_t evict_last_rt() {
+    uint64_t p;
+    asm volatile("createpolicy.fractional.L2::evict_last.b64 %0, 1.0;\n" : "=l"(p));
+    return p;
+}
+__device__ __forceinline__ void tma2d_hint_rt(uint32_t dst, const void* m, int x, int y, uint32_t b, uint64_t policy) {
+    asm volatile(
+        "cp.async.bulk.tensor.2d.shared::cta.global.mbarrier::complete_tx::bytes.L2::cache_hint "
+        "[%0], [%1, {%2, %3}], [%4], %5;\n" ::"r"(dst),
+        "l"(m), "r"(x), "r"(y), "r"(b), "l"(policy)
+        : "memory");
+}
+__device__ __forceinline__ uint4 ld_cs_u4(const void* p) {
+    uint4 r;
+    asm volatile("ld.global.cs.v4.u32 {%0, %1, %2, %3}, [%4];\n"
+                 : "=r"(r.x), "=r"(r.y), "=r"(r.z), "=r"(r.w)
+                 : "l"(p));
+    return r;
+}
+__device__ __forceinline__ void st_cs_u2(void* p, uint2 v) {
+    asm volatile("st.global.cs.v2.u32 [%0], {%1, %2};\n" ::"l"(p), "r"(v.x), "r"(v.y) : "memory");
+}
+__device__ __forceinline__ uint32_t bf16x2_absmax_rt(uint32_t a, uint32_t b) {
+    uint32_t r;
+    asm("max.bf16x2 %0, %1, %2;\n" : "=r"(r) : "r"(a & 0x7FFF7FFFu), "r"(b & 0x7FFF7FFFu));
+    return r;
+}
+__device__ __forceinline__ float blk16_bf16_absmax_rt(const uint4& a, const uint4& b) {
+    const uint32_t m0 = bf16x2_absmax_rt(a.x, a.y);
+    const uint32_t m1 = bf16x2_absmax_rt(a.z, a.w);
+    const uint32_t m2 = bf16x2_absmax_rt(b.x, b.y);
+    const uint32_t m3 = bf16x2_absmax_rt(b.z, b.w);
+    uint32_t m01, m23, m;
+    asm("max.bf16x2 %0, %1, %2;\n" : "=r"(m01) : "r"(m0), "r"(m1));
+    asm("max.bf16x2 %0, %1, %2;\n" : "=r"(m23) : "r"(m2), "r"(m3));
+    asm("max.bf16x2 %0, %1, %2;\n" : "=r"(m) : "r"(m01), "r"(m23));
+    return fmaxf(__uint_as_float(m << 16), __uint_as_float(m & 0xFFFF0000u));
+}
+__device__ __forceinline__ uint32_t cvt_e2m1x2_rt(float lo_val, float hi_val) {
+    uint32_t out;
+    asm("{\n\t.reg .b8 q;\n\tcvt.rn.satfinite.e2m1x2.f32 q, %1, %2;\n\tcvt.u32.u8 %0, q;\n\t}\n"
+        : "=r"(out)
+        : "f"(hi_val), "f"(lo_val));
+    return out;
+}
+__device__ __forceinline__ uint32_t cvt_e4m3_byte_rt(float v) {
+    uint16_t h;
+    asm("cvt.rn.satfinite.e4m3x2.f32 %0, %1, %2;\n" : "=h"(h) : "f"(0.0f), "f"(v));
+    return static_cast<uint32_t>(h & 0xFFu);
+}
+__device__ __forceinline__ float e4m3_to_f32_rt(uint32_t b) {
+    const uint32_t t = ((b & 0x7Fu) << 4) | ((b & 0x80u) << 8);
+    uint32_t r;
+    asm("fma.rn.bf16x2 %0, %1, %2, %3;\n" : "=r"(r) : "r"(t), "r"(0x7B807B80u), "r"(0x80008000u));
+    return __uint_as_float(r << 16);
+}
 #endif
+
+// v12 Track M2 persistent 3-stage TMA Route+TopK+NVFP4-Quant constants (20 CTAs = 1 CTA/SM, 512 TMEM cols = 2x256 D):
+//   W0..3:   EPI  (4 warps = 128 threads: Top-8 softmax -> PICK[0..TOPK-1], WTS[0..TOPK-1]; warp%4 == ew for tcgen05 TMEM!)
+//   W4..7:   SHW  (4 warps = 128 threads: shared_acc directly from A_smem -> PICK[TOPK], WTS[TOPK])
+//   W8..15:  QUANT (8 warps: quantizes L2-hot 128-row X tile -> XQ/XSF/XINVGS, 100% bit-exact to quant_rows_impl!)
+//   W16:     TMAW (2D TMA SWIZZLE_128B box={64,128} for X + 2x box={64,128} for W, L2::evict_last)
+//   W17:     MMAW (tcgen05 BF16 MMA into double-buffered TMEM D0/D1)
+[[maybe_unused]] constexpr int V12_EPI0 = 0;
+[[maybe_unused]] constexpr int V12_SHW0 = 4;
+[[maybe_unused]] constexpr int V12_QUANT0 = 8;
+[[maybe_unused]] constexpr int V12_QW = 8;
+[[maybe_unused]] constexpr int V12_TMAW = 16;
+[[maybe_unused]] constexpr int V12_MMAW = 17;
+constexpr int V12_STAGES = 3;
+constexpr int V12_STAGE_B = A_STG + B_STG;                               // 49,152 B (48 KiB)
+constexpr int V12_S_BAR = V12_STAGES * V12_STAGE_B;                      // 147,456 B (144 KiB)
+constexpr int V12_NBAR = 2 * V12_STAGES + 4;                             // b_full[3], b_empty[3], b_dfull[2], b_dempty[2]
+constexpr int V12_SMEM = V12_S_BAR + V12_NBAR * 8 + 48;                  // 147,584 B (144.1 KiB <= 227 KiB)
+constexpr int V12_THREADS = (V12_MMAW + 1) * 32;                         // 18 warps = 576 threads
+[[maybe_unused]] constexpr uint32_t V12_TM_COLS = 512;                   // 2 x 256 TMEM cols (double-buffered D!)
+static_assert((V12_EPI0 & 3) == 0, "tcgen05 TMEM requires EPI warp_id % 4 == quarter");
+static_assert((V12_STAGE_B & 1023) == 0 && (V12_S_BAR & 1023) == 0, "v12 SW128 stages 1024B aligned");
+static_assert(V12_SMEM + 1024 <= 227 * 1024, "v12 fused route+quant fits in 227 KiB");
 
 }  // namespace tf_route_tc
 
@@ -517,5 +603,330 @@ extern "C" __global__ void __launch_bounds__(tf_route_tc::THREADS, 2)
         pick_row[TOPK] = NE;
         wts_row[TOPK] = rbf(tf_sigmoid(rbf(acc)));
     }
+#endif
+}
+
+// v12 Track M2: Single 20-CTA Persistent 3-Stage TMA Fused Route + Top-8 Softmax + NVFP4 Activation Quantization.
+// Computes exact BF16 tcgen05 router logits + Top-8 softmax + shared_acc AND immediately quantizes the L2-hot 128-row
+// X tile into (XQ, XSF, XINVGS) overlapped with the next tile's TMA+MMA (100% bit-exact to route_topk_tc + quant_nvfp4_rows!).
+// Pass XQ == nullptr to run routing only without quantization.
+extern "C" __global__ void __launch_bounds__(tf_route_tc::V12_THREADS, 1)
+    tf_thor_route_quant_v12(const __nv_bfloat16* __restrict__ X, int x_ld, const __nv_bfloat16* __restrict__ W,
+                            int* __restrict__ PICK, float* __restrict__ WTS, uint8_t* __restrict__ XQ,
+                            uint8_t* __restrict__ XSF, float* __restrict__ XINVGS, int M, int D, int NE, int TOPK,
+                            int SLOTS, int shared, const __grid_constant__ CUtensorMap tmx_x,
+                            const __grid_constant__ CUtensorMap tmx_w) {
+    using namespace tf_route_tc;
+#if TF_ROUTE_TC
+    extern __shared__ __align__(1024) unsigned char sm[];
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+    const int nstages = D / BK;
+    const int ntiles = (M + BM - 1) / BM;
+    if (nstages <= 0 || ntiles <= 0) return;
+
+    const bool do_quant = (XQ != nullptr && XSF != nullptr && XINVGS != nullptr);
+    const uint32_t base = su32(sm);
+    const uint32_t b_full = base + V12_S_BAR;
+    const uint32_t b_empty = b_full + 8 * V12_STAGES;
+    const uint32_t b_dfull = b_empty + 8 * V12_STAGES;
+    const uint32_t b_dempty = b_dfull + 8 * 2;
+    uint32_t* slot = reinterpret_cast<uint32_t*>(sm + V12_S_BAR + V12_NBAR * 8);
+
+    if (tid == 0) {
+        for (int i = 0; i < V12_STAGES; ++i) {
+            bar_init(b_full + 8 * i, 1);
+            bar_init(b_empty + 8 * i, shared ? 5 : 1);
+        }
+        for (int i = 0; i < 2; ++i) {
+            bar_init(b_dfull + 8 * i, 1);
+            bar_init(b_dempty + 8 * i, 4 + (do_quant ? V12_QW : 0));
+        }
+        asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
+    }
+    if (warp == V12_MMAW) tm_alloc(su32(slot), V12_TM_COLS);
+    tc_before();
+    __syncthreads();
+    tc_after();
+    const uint32_t tm = *slot;
+
+    if (warp == V12_TMAW) {
+        // W16 (TMAW): 3-stage 2D TMA SWIZZLE_128B for X (box={64,128}) + W (2 x box={64,128}), L2::evict_last!
+        if (lane == 0) {
+            const uint64_t pol_keep = evict_last_rt();
+            int si = 0;
+            for (int t = static_cast<int>(blockIdx.x); t < ntiles; t += static_cast<int>(gridDim.x)) {
+                const int m0 = t * BM;
+                for (int st = 0; st < nstages; ++st, ++si) {
+                    const int buf = si % V12_STAGES;
+                    bar_wait(b_empty + 8 * buf, ((si / V12_STAGES) & 1) ^ 1);
+                    const uint32_t fb = b_full + 8 * buf;
+                    const uint32_t a_base = base + static_cast<uint32_t>(buf * V12_STAGE_B);
+                    const uint32_t b_base = a_base + A_STG;
+                    bar_expect(fb, static_cast<uint32_t>(A_STG + B_STG));
+                    tma2d_hint_rt(a_base, &tmx_x, st * BK, m0, fb, pol_keep);
+                    tma2d_hint_rt(b_base, &tmx_w, st * BK, 0, fb, pol_keep);
+                    tma2d_hint_rt(b_base + 16384u, &tmx_w, st * BK, 128, fb, pol_keep);
+                }
+            }
+        }
+    } else if (warp == V12_MMAW) {
+        // W17 (MMAW): tcgen05 BF16 MMA across 3-stage SMEM into double-buffered TMEM D0/D1 (512 cols)!
+        const uint32_t id_bf16 = idesc_bf16(BN);
+        int si = 0, ti = 0;
+        for (int t = static_cast<int>(blockIdx.x); t < ntiles; t += static_cast<int>(gridDim.x), ++ti) {
+            const int db = ti & 1;
+            bar_wait(b_dempty + 8 * db, ((ti >> 1) & 1) ^ 1);
+            const uint32_t d_tm = tm + static_cast<uint32_t>(db * 256);
+            for (int st = 0; st < nstages; ++st, ++si) {
+                const int buf = si % V12_STAGES;
+                bar_wait(b_full + 8 * buf, (si / V12_STAGES) & 1);
+                tc_after();
+                const uint32_t a_base = base + static_cast<uint32_t>(buf * V12_STAGE_B);
+                const uint32_t b_base = a_base + A_STG;
+#pragma unroll
+                for (int k = 0; k < BK / 16; ++k) {
+                    mma_s(d_tm, sdesc128_km(a_base + k * 32), sdesc128_km(b_base + k * 32), id_bf16,
+                          (st > 0 || k > 0) ? 1u : 0u);
+                }
+                commit_e(b_empty + 8 * buf);
+            }
+            commit_e(b_dfull + 8 * db);
+        }
+    } else if (warp < V12_EPI0 + 4) {
+        // W0..3 (EPI): 4 warps = 128 threads (warp%4 == ew for tcgen05 TMEM!), 8 x ld32 -> exact Top-8 softmax!
+        const int ew = warp - V12_EPI0;
+        const int row_in_tile = ew * 32 + lane;
+        const uint32_t t_lane = (static_cast<uint32_t>(32 * ew) << 16);
+        int ti = 0;
+        for (int t = static_cast<int>(blockIdx.x); t < ntiles; t += static_cast<int>(gridDim.x), ++ti) {
+            const int db = ti & 1;
+            const int row_r = t * BM + row_in_tile;
+            const bool row_ok = row_r < M;
+            bar_wait(b_dfull + 8 * db, (ti >> 1) & 1);
+            tc_after();
+            const uint32_t tD = tm + static_cast<uint32_t>(db * 256) + t_lane;
+            float best_v[8];
+            int best_i[8];
+#pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                best_v[k] = -INFINITY;
+                best_i[k] = 0x7fffffff;
+            }
+#pragma unroll 1
+            for (int c = 0; c < 8; ++c) {
+                uint32_t raw[32];
+                ld32(tD + 32 * c, raw);
+#pragma unroll
+                for (int j = 0; j < 32; ++j) {
+                    const int idx = 32 * c + j;
+                    if (idx < NE) {
+                        const float v = __uint_as_float(raw[j]);
+                        if (v > best_v[7] || (v == best_v[7] && idx < best_i[7])) {
+                            best_v[7] = v;
+                            best_i[7] = idx;
+#pragma unroll
+                            for (int k = 6; k >= 0; --k) {
+                                if (best_v[k + 1] > best_v[k] ||
+                                    (best_v[k + 1] == best_v[k] && best_i[k + 1] < best_i[k])) {
+                                    const float tv = best_v[k];
+                                    best_v[k] = best_v[k + 1];
+                                    best_v[k + 1] = tv;
+                                    const int ti_ = best_i[k];
+                                    best_i[k] = best_i[k + 1];
+                                    best_i[k + 1] = ti_;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            tc_before();
+            __syncwarp();
+            if (lane == 0) bar_arrive(b_dempty + 8 * db);
+
+            if (row_ok) {
+                const float top = best_v[0];
+                float ex[8];
+                float total = 0.0f;
+#pragma unroll
+                for (int k = 0; k < 8; ++k) {
+                    if (k < TOPK) {
+                        ex[k] = tf_exp(__fsub_rn(best_v[k], top));
+                        total = __fadd_rn(total, ex[k]);
+                    }
+                }
+                int* pick_row = PICK + static_cast<long long>(row_r) * SLOTS;
+                float* wts_row = WTS + static_cast<long long>(row_r) * SLOTS;
+#pragma unroll
+                for (int k = 0; k < 8; ++k) {
+                    if (k < TOPK) {
+                        pick_row[k] = best_i[k];
+                        wts_row[k] = rbf(__fdiv_rn(ex[k], total));
+                    }
+                }
+            }
+        }
+    } else if (warp < V12_SHW0 + 4) {
+        // W4..7 (SHW): 4 dedicated shared-expert gate warps (1 thread/row), overlapped with MMA on A_smem[buf]!
+        if (shared) {
+            const int sw_w = warp - V12_SHW0;
+            const int row_in_tile = sw_w * 32 + lane;
+            const int sw = row_in_tile & 7;
+            const __nv_bfloat16* const w_sh_base = W + static_cast<long long>(NE) * D;
+            int si = 0;
+            for (int t = static_cast<int>(blockIdx.x); t < ntiles; t += static_cast<int>(gridDim.x)) {
+                const int row_r = t * BM + row_in_tile;
+                const bool row_ok = row_r < M;
+                float shared_acc = 0.0f;
+                for (int st = 0; st < nstages; ++st, ++si) {
+                    const int buf = si % V12_STAGES;
+                    bar_wait(b_full + 8 * buf, (si / V12_STAGES) & 1);
+                    if (row_ok) {
+                        const unsigned char* a_row = sm + buf * V12_STAGE_B + row_in_tile * 128;
+                        const __nv_bfloat16* w_sh = w_sh_base + st * BK;
+#pragma unroll
+                        for (int c8 = 0; c8 < 8; ++c8) {
+                            const uint4 xv = *reinterpret_cast<const uint4*>(a_row + ((c8 ^ sw) << 4));
+                            const uint4 wv = __ldg(reinterpret_cast<const uint4*>(w_sh + c8 * 8));
+                            const uint32_t xw[4] = {xv.x, xv.y, xv.z, xv.w};
+                            const uint32_t ww[4] = {wv.x, wv.y, wv.z, wv.w};
+#pragma unroll
+                            for (int j = 0; j < 4; ++j) {
+                                shared_acc =
+                                    __fmaf_rn(__uint_as_float(xw[j] << 16), __uint_as_float(ww[j] << 16), shared_acc);
+                                shared_acc = __fmaf_rn(__uint_as_float(xw[j] & 0xFFFF0000u),
+                                                       __uint_as_float(ww[j] & 0xFFFF0000u), shared_acc);
+                            }
+                        }
+                    }
+                    __syncwarp();
+                    if (lane == 0) bar_arrive(b_empty + 8 * buf);
+                }
+                if (row_ok) {
+                    PICK[static_cast<long long>(row_r) * SLOTS + TOPK] = NE;
+                    WTS[static_cast<long long>(row_r) * SLOTS + TOPK] = rbf(tf_sigmoid(rbf(shared_acc)));
+                }
+            }
+        }
+    } else {
+        // W8..15 (QUANT): 8 warps quantizing L2-hot 128-row X tile -> (XQ, XSF, XINVGS), 100% bit-exact to quant_rows_impl!
+        if (do_quant) {
+            constexpr int ROWS_PER_QW = BM / V12_QW;  // 16 rows per warp
+            const int qw = warp - V12_QUANT0;
+            const int nblk = D >> 4;
+            int ti = 0;
+            for (int t = static_cast<int>(blockIdx.x); t < ntiles; t += static_cast<int>(gridDim.x), ++ti) {
+                const int db = ti & 1;
+                const int r_base = t * BM + qw * ROWS_PER_QW;
+                bar_wait(b_dfull + 8 * db, (ti >> 1) & 1);
+                if (nblk <= 128) {
+#pragma unroll 1
+                    for (int ri = 0; ri < ROWS_PER_QW; ++ri) {
+                        const int r = r_base + ri;
+                        if (r >= M) break;
+                        const __nv_bfloat16* const xrow = X + static_cast<size_t>(r) * x_ld;
+                        uint4 v0[4], v1[4];
+                        float bmax[4];
+                        float amax = 0.0f;
+#pragma unroll
+                        for (int b = 0; b < 4; ++b) {
+                            const int blk = b * 32 + lane;
+                            if (blk < nblk) {
+                                const __nv_bfloat16* p = xrow + blk * 16;
+                                v0[b] = ld_cs_u4(p);
+                                v1[b] = ld_cs_u4(p + 8);
+                                const float m = blk16_bf16_absmax_rt(v0[b], v1[b]);
+                                bmax[b] = m;
+                                amax = fmaxf(amax, m);
+                            } else {
+                                bmax[b] = 0.0f;
+                            }
+                        }
+#pragma unroll
+                        for (int off = 16; off > 0; off >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, off));
+                        const float gs = amax > 0.0f ? __fdividef(448.0f * 6.0f, amax) : 0.0f;
+                        const float gs_div6 = gs * (1.0f / 6.0f);
+                        const float inv_gs = amax > 0.0f ? (amax * (1.0f / (448.0f * 6.0f))) : 0.0f;
+                        if (lane == 0) __stcs(&XINVGS[r], inv_gs);
+                        uint8_t* const qrow = XQ + static_cast<size_t>(r) * (D >> 1);
+                        uint8_t* const sfrow = XSF + static_cast<size_t>(r) * nblk;
+#pragma unroll
+                        for (int b = 0; b < 4; ++b) {
+                            const int blk = b * 32 + lane;
+                            if (blk < nblk) {
+                                const uint32_t sf8 = cvt_e4m3_byte_rt(bmax[b] * gs_div6);
+                                const float sff = e4m3_to_f32_rt(sf8);
+                                const float mul = sff != 0.0f ? __fdividef(gs, sff) : 0.0f;
+                                const __nv_bfloat162* p0 = reinterpret_cast<const __nv_bfloat162*>(&v0[b]);
+                                const __nv_bfloat162* p1 = reinterpret_cast<const __nv_bfloat162*>(&v1[b]);
+                                uint32_t w0 = 0u, w1 = 0u;
+#pragma unroll
+                                for (int i = 0; i < 4; ++i) {
+                                    const float2 f0 = __bfloat1622float2(p0[i]);
+                                    const float2 f1 = __bfloat1622float2(p1[i]);
+                                    w0 |= cvt_e2m1x2_rt(f0.x * mul, f0.y * mul) << (8 * i);
+                                    w1 |= cvt_e2m1x2_rt(f1.x * mul, f1.y * mul) << (8 * i);
+                                }
+                                st_cs_u2(qrow + blk * 8, make_uint2(w0, w1));
+                                __stcs(sfrow + blk, static_cast<uint8_t>(sf8));
+                            }
+                        }
+                    }
+                } else {
+#pragma unroll 1
+                    for (int ri = 0; ri < ROWS_PER_QW; ++ri) {
+                        const int r = r_base + ri;
+                        if (r >= M) break;
+                        const __nv_bfloat16* const xrow = X + static_cast<size_t>(r) * x_ld;
+                        float amax = 0.0f;
+                        for (int blk = lane; blk < nblk; blk += 32) {
+                            const uint4 a = __ldg(reinterpret_cast<const uint4*>(xrow + blk * 16));
+                            const uint4 b = __ldg(reinterpret_cast<const uint4*>(xrow + blk * 16 + 8));
+                            amax = fmaxf(amax, blk16_bf16_absmax_rt(a, b));
+                        }
+#pragma unroll
+                        for (int off = 16; off > 0; off >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, off));
+                        const float gs = amax > 0.0f ? __fdividef(448.0f * 6.0f, amax) : 0.0f;
+                        const float gs_div6 = gs * (1.0f / 6.0f);
+                        const float inv_gs = amax > 0.0f ? (amax * (1.0f / (448.0f * 6.0f))) : 0.0f;
+                        if (lane == 0) __stcs(&XINVGS[r], inv_gs);
+                        uint8_t* const qrow = XQ + static_cast<size_t>(r) * (D >> 1);
+                        uint8_t* const sfrow = XSF + static_cast<size_t>(r) * nblk;
+                        for (int blk = lane; blk < nblk; blk += 32) {
+                            const uint4 a = ld_cs_u4(xrow + blk * 16);
+                            const uint4 b = ld_cs_u4(xrow + blk * 16 + 8);
+                            const float bm = blk16_bf16_absmax_rt(a, b);
+                            const uint32_t sf8 = cvt_e4m3_byte_rt(bm * gs_div6);
+                            const float sff = e4m3_to_f32_rt(sf8);
+                            const float mul = sff != 0.0f ? __fdividef(gs, sff) : 0.0f;
+                            const __nv_bfloat162* p0 = reinterpret_cast<const __nv_bfloat162*>(&a);
+                            const __nv_bfloat162* p1 = reinterpret_cast<const __nv_bfloat162*>(&b);
+                            uint32_t w0 = 0u, w1 = 0u;
+#pragma unroll
+                            for (int i = 0; i < 4; ++i) {
+                                const float2 f0 = __bfloat1622float2(p0[i]);
+                                const float2 f1 = __bfloat1622float2(p1[i]);
+                                w0 |= cvt_e2m1x2_rt(f0.x * mul, f0.y * mul) << (8 * i);
+                                w1 |= cvt_e2m1x2_rt(f1.x * mul, f1.y * mul) << (8 * i);
+                            }
+                            st_cs_u2(qrow + blk * 8, make_uint2(w0, w1));
+                            __stcs(sfrow + blk, static_cast<uint8_t>(sf8));
+                        }
+                    }
+                }
+                __syncwarp();
+                if (lane == 0) bar_arrive(b_dempty + 8 * db);
+            }
+        }
+    }
+
+    tc_before();
+    __syncthreads();
+    tc_after();
+    if (warp == V12_MMAW) tm_dealloc(tm, V12_TM_COLS);
+#else
+    (void)X; (void)x_ld; (void)W; (void)PICK; (void)WTS; (void)XQ; (void)XSF; (void)XINVGS;
+    (void)M; (void)D; (void)NE; (void)TOPK; (void)SLOTS; (void)shared; (void)tmx_x; (void)tmx_w;
+    __trap();
 #endif
 }

@@ -33,10 +33,22 @@ pub const l2_pin_env = "TF_THOR_HC_L2_PIN";
 pub const strip_fuse_env = "TF_THOR_HC_STRIP_FUSE";
 /// 100% lossless BF16 BR (s.part) & SH (s.shared_out) on 1-rank prompt (default ON on 35B d8; =0 kill switch).
 pub const bf16_br_env = "TF_THOR_HC_BF16_BR";
-/// Legacy standalone strip tiling disabled by default (use TF_THOR_HC_STRIP_FUSE=1 for 2-kernel wb_down64 strip fusion).
+/// v12 Track M1 master toggle (`TF_THOR_V12_HC=0` falls back cleanly to v11 serial S=1280 HC).
+pub const v12_env = "TF_THOR_V12_HC";
+/// M1 L2-resident direct-RINV strip pipeline (default ON on 35B d8; =0 kill switch falls back to v11 serial).
+pub const pingpong_env = "TF_THOR_HC_PINGPONG";
+/// 2-stream ping-pong overlap for M1 (default ON on 35B d8; =0 forces 1-stream strips).
+pub const pingpong_2stream_env = "TF_THOR_HC_2STREAM";
+/// 2-stream CUDA-Graph capture/replay for M1 (`GRAPH2 S=640 M64_S2+U256`, -134.9 ms / 1.16x; =0 disables graph capture).
+pub const graph_env = "TF_THOR_HC_GRAPH";
+/// Strip height override for M1 direct-RINV pipeline (default 640 rows = 10 MiB H_strip, 20 CTAs down + 40 CTAs upmix; =0 disables).
+pub const wb_strip_env = "TF_THOR_HC_WB_STRIP";
+/// Legacy standalone strip tiling disabled by default (use M1 or TF_THOR_HC_STRIP_FUSE=1).
 pub const default_strip_rows: usize = 0;
 /// 20 SMs x 64 rows x 16 KiB = 20.0 MiB H_strip (< 32 MiB Thor L2), 1 exact wave of wb_down64 + 8 exact waves of upmix_128.
 pub const default_strip_fuse_rows: usize = 1280;
+/// M1 L2-resident strip height: 640 rows = 10.0 MiB H_strip (20 CTAs down_64_s2 = 1.0 SM wave, 40 CTAs upmix_256 = 1.0 2/SM wave!).
+pub const default_pingpong_rows: usize = 640;
 pub const Slots = enum { bf16, fp32 };
 
 /// Opt-in helper: off unless explicitly "1".
@@ -57,6 +69,14 @@ pub fn stripRowsFrom(value: ?[]const u8) usize {
     if (raw == 0) return 0;
     return @max(@as(usize, 128), raw & ~@as(usize, 127));
 }
+
+/// Strip rows for M1 2-stream ping-pong from `TF_THOR_HC_WB_STRIP`: default 512; 0 disables; rounded down to 128-row tile multiple (>= 256).
+pub fn pingPongRowsFrom(value: ?[]const u8) usize {
+    const s = value orelse return default_pingpong_rows;
+    const raw = std.fmt.parseInt(usize, s, 10) catch return default_pingpong_rows;
+    if (raw == 0) return 0;
+    return @max(@as(usize, 256), raw & ~@as(usize, 127));
+}
 pub const is_d8 = wt.dims == 2048 and wt.low == 256;
 pub const capability = 110;
 /// thor_hc.cu's launch shapes: the down kernel's 14 warps (sum, normalize, load, MMA) and 4 stages of 55,296 bytes
@@ -69,13 +89,18 @@ pub const down_mx8_smem: u32 = 4 * 35840 + 4 * 256 + 13 * 8 + 8;
 pub const down_mx8_1c_smem: u32 = 4 * 46080 + 4 * 256 + 13 * 8 + 8;
 pub const down_mx8_64_threads: u32 = 384;
 pub const down_mx8_64_smem: u32 = 4 * 37888 + 4 * 256 + 13 * 8 + 8;
+pub const down_mx8_64_s2_smem: u32 = 4 * 27648 + 4 * 256 + 13 * 8 + 8;
+pub const down_mx8_32_threads: u32 = 224;
+pub const down_mx8_32_s2_smem: u32 = 4 * 23552 + 4 * 256 + 13 * 8 + 8;
 pub const wb_down64_threads: u32 = 512;
 pub const wb_down64_smem: u32 = 4 * 33792 + 4 * 256 + 64 * 16 + 13 * 8 + 8;
 pub const up_threads = 320;
 pub const up_smem: u32 = 2 * 49152 + 7 * 8 + 8;
+pub const up256_smem: u32 = 2 * 49152 + 16384 + 11 * 8 + 8;
 /// Down columns a CTA (122B: two CTAs of 176 cover 324; 35B: one CTA covers 256+16=272), the up kernel's dims a CTA.
 pub const tn = if (is_d8) 272 else 176;
 pub const db = 64;
+pub const db4 = 4 * db;
 /// The lane path's down slices (122B: 8; 35B single-accumulator matches cuBLASLt SK=1).
 pub const slices = if (is_d8) 1 else 8;
 /// From this many rows (qmmf's fused kernel: the slices meet in one block; smaller passes keep the lane path).
@@ -134,17 +159,114 @@ const CtxSetLimit = *const fn (c_int, usize) callconv(.c) cuda.abi.Result;
 const DeviceGetAttrRaw = *const fn (*c_int, c_int, cuda.abi.Device) callconv(.c) cuda.abi.Result;
 
 const CacheKey = struct { codes: u64, is_up: bool, n_rows: u32, fp8: bool };
+const max_cached_graphs: usize = 128;
+
+const GraphKey = struct {
+    stream: u64,
+    wb_tag: u8,
+    flags: u8,
+    world: u16,
+    n_down: u32,
+    rows: u32,
+    step: u32,
+    h: u64,
+    scale: u64,
+    wd: u64,
+    wu: u64,
+    inj_out: u64,
+    mixed: u64,
+    xsm: u64,
+    act_base: u64,
+    a0: u64,
+    a1: u64,
+    a2: u64,
+    a3: u64,
+
+    fn make(stream: cuda.Stream, wb: WbMode, lean: bool, h: u64, scale: u64, wd: u64, wu: u64, n_down: usize, inj_out: u64, mixed: u64, xsm: u64, act_base: u64, rows: usize, step: usize) GraphKey {
+        const st_h: u64 = if (stream.handle) |p| @intFromPtr(p) else 0;
+        var wb_tag: u8 = 0;
+        var flags: u8 = if (n_down > wt.low) 4 else 0;
+        var world: u16 = 0;
+        var a0: u64 = 0;
+        var a1: u64 = 0;
+        var a2: u64 = 0;
+        var a3: u64 = 0;
+        switch (wb) {
+            .mode0 => wb_tag = 0,
+            .slices => |sl| {
+                wb_tag = 1;
+                if (sl.zero and sl.world > 1 and lean) flags |= 1;
+                if (sl.br_bf16) flags |= 2;
+                world = @intCast(sl.world);
+                a0 = sl.inj_in;
+                a1 = sl.br;
+                a2 = sl.rs;
+            },
+            .moe16 => |mo| {
+                wb_tag = 2;
+                if (mo.sh_bf16 and mo.sh != 0) flags |= 2;
+                a0 = mo.inj_in;
+                a1 = mo.y;
+                a2 = mo.wts;
+                a3 = mo.sh;
+            },
+            .moe_sum => |ms| {
+                wb_tag = 3;
+                if (ms.sh_bf16 and ms.sh != 0) flags |= 2;
+                a0 = ms.inj_in;
+                a1 = ms.moe_f32;
+                a2 = ms.wts;
+                a3 = ms.sh;
+            },
+        }
+        return .{
+            .stream = st_h,
+            .wb_tag = wb_tag,
+            .flags = flags,
+            .world = world,
+            .n_down = @intCast(n_down),
+            .rows = @intCast(rows),
+            .step = @intCast(step),
+            .h = h,
+            .scale = scale,
+            .wd = wd,
+            .wu = wu,
+            .inj_out = inj_out,
+            .mixed = mixed,
+            .xsm = xsm,
+            .act_base = act_base,
+            .a0 = a0,
+            .a1 = a1,
+            .a2 = a2,
+            .a3 = a3,
+        };
+    }
+};
 
 const State = struct {
     gpa: std.mem.Allocator,
     d: *const cuda.Driver,
     cache: std.AutoHashMapUnmanaged(CacheKey, cuda.DeviceBuffer) = .empty,
+    graphs: std.AutoHashMapUnmanaged(GraphKey, cuda.graph.Exec) = .empty,
     stream_set_attr: ?StreamSetAttr = null,
     max_window_bytes: usize = 0,
     part_bf16: bool = false,
     sh_bf16: bool = false,
+    hc_stream: cuda.Stream,
+    ev_start: cuda.Event,
+    ev_end: cuda.Event,
+    ev_wb: [2]cuda.Event,
+    ev_hc: [2]cuda.Event,
 
     fn deinit(s: *State) void {
+        var git = s.graphs.valueIterator();
+        while (git.next()) |exec| exec.deinit();
+        s.graphs.deinit(s.gpa);
+        s.hc_stream.deinit();
+        s.ev_start.deinit();
+        s.ev_end.deinit();
+        for (&s.ev_wb) |*e| e.deinit();
+        for (&s.ev_hc) |*e| e.deinit();
         var it = s.cache.valueIterator();
         while (it.next()) |buf| buf.free();
         s.cache.deinit(s.gpa);
@@ -165,7 +287,7 @@ fn streamsMap(enc: Encode, h: u64, rows: usize) !TensorMap {
     return m;
 }
 
-/// The wb_down64 kernel's map of the streams h [rows][wide] bf16: boxes of 64 inputs x 64 rows, 128-byte swizzle.
+/// The wb_down64 / down_mx8_64 kernel's map of the streams h [rows][wide] bf16: boxes of 64 inputs x 64 rows, 128-byte swizzle.
 fn streamsMap64(enc: Encode, h: u64, rows: usize) !TensorMap {
     var m: TensorMap = undefined;
     const dims = [2]u64{ wt.wide, rows };
@@ -176,10 +298,22 @@ fn streamsMap64(enc: Encode, h: u64, rows: usize) !TensorMap {
     return m;
 }
 
+/// The down_mx8_32_s2 kernel's map of the streams h [rows][wide] bf16: boxes of 64 inputs x 32 rows, 128-byte swizzle.
+fn streamsMap32(enc: Encode, h: u64, rows: usize) !TensorMap {
+    var m: TensorMap = undefined;
+    const dims = [2]u64{ wt.wide, rows };
+    const strides = [1]u64{wt.wide * 2};
+    const box = [2]u32{ 64, 32 };
+    const step = [2]u32{ 1, 1 };
+    if (enc(&m, 9, 2, @ptrFromInt(h), &dims, &strides, &box, &step, 0, 3, 3, 0) != 0) return error.TensorMapRefused;
+    return m;
+}
+
 pub const WbMode = union(enum) {
     mode0,
     slices: struct { br: u64, inj_in: u64, rs: usize, world: usize, zero: bool, br_bf16: bool },
     moe16: struct { inj_in: u64, y: u64, wts: u64, sh: u64, sh_bf16: bool },
+    moe_sum: struct { inj_in: u64, moe_f32: u64, wts: u64, sh: u64, sh_bf16: bool },
 };
 
 pub const ThorHc = struct {
@@ -193,14 +327,19 @@ pub const ThorHc = struct {
     down: cuda.Function,
     down_s2: ?cuda.Function = null,
     down_mx8: ?cuda.Function = null,
+    down_mx8_rinv: ?cuda.Function = null,
     down_mx8_1c: ?cuda.Function = null,
     down_mx8_64: ?cuda.Function = null,
+    down_mx8_64_rinv: ?cuda.Function = null,
+    down_mx8_64_s2_rinv: ?cuda.Function = null,
+    down_mx8_32_s2_rinv: ?cuda.Function = null,
     wb_down64_mode0: ?cuda.Function = null,
     wb_down64_slices: ?cuda.Function = null,
     wb_down64_slices_bf16: ?cuda.Function = null,
     wb_down64_moe16: ?cuda.Function = null,
     wb_down64_moe16_shbf16: ?cuda.Function = null,
     upmix: cuda.Function,
+    upmix_256: ?cuda.Function = null,
     wb_mode0: ?cuda.Function = null,
     wb_slices: cuda.Function,
     wb_slices_bf16: ?cuda.Function = null,
@@ -210,9 +349,16 @@ pub const ThorHc = struct {
     wb_moe16_shbf16: ?cuda.Function = null,
     wb_moe_sum: ?cuda.Function = null,
     wb_moe_sum_shbf16: ?cuda.Function = null,
+    wb_mode0_rinv: ?cuda.Function = null,
+    wb_slices_rinv: ?cuda.Function = null,
+    wb_slices_bf16_rinv: ?cuda.Function = null,
+    wb_moe16_rinv: ?cuda.Function = null,
+    wb_moe16_shbf16_rinv: ?cuda.Function = null,
+    wb_moe_sum_rinv: ?cuda.Function = null,
+    wb_moe_sum_shbf16_rinv: ?cuda.Function = null,
     widen: cuda.Function,
     sh16_scatter: ?cuda.Function = null,
-    /// Heap-owned mutable cache + L2 access policy state (safe across value copies of ThorHc).
+    /// Heap-owned mutable cache, L2 access policy, and M1 ping-pong stream/event state (safe across value copies).
     state: ?*State = null,
     /// Pre-tile down/up weights once and cache on device (eliminating 80x per-chunk retiling).
     cache_on: bool = true,
@@ -222,6 +368,14 @@ pub const ThorHc = struct {
     strip_fuse: bool = false,
     /// Strip height for strip-fused wb_down64 -> upmix_128 (1280 rows = 20 MiB H_strip, or TF_THOR_HC_STRIP_ROWS override).
     strip_fuse_rows: usize = default_strip_fuse_rows,
+    /// M1 direct-RINV L2-resident strip pipeline (default ON on 35B d8; TF_THOR_V12_HC=0 / TF_THOR_HC_PINGPONG=0 kill switch).
+    pingpong: bool = false,
+    /// Use 2-stream overlap inside runPingPong (default ON on 35B d8; TF_THOR_HC_2STREAM=0 forces 1-stream strips).
+    two_stream: bool = false,
+    /// Capture & replay 2-stream ping-pong via CUDA Graph (`GRAPH2 S=640 M64_S2+U256`; TF_THOR_HC_GRAPH=0 disables).
+    graph2: bool = false,
+    /// Strip height for M1 pipeline (default 640 rows = 10 MiB H_strip; override via TF_THOR_HC_WB_STRIP).
+    pingpong_rows: usize = default_pingpong_rows,
     /// 100% lossless BF16 BR (s.part) & SH (s.shared_out) on 1-rank prompt (default ON on 35B d8; TF_THOR_HC_BF16_BR=0 disables).
     bf16_br: bool = false,
     /// Use 516 TF MXFP8 down kernel on non-BF16 (mxfp8/rht4) weights.
@@ -249,8 +403,13 @@ pub const ThorHc = struct {
         try upmix.allowDynamicShared(up_smem);
         var down_s2: ?cuda.Function = null;
         var down_mx8: ?cuda.Function = null;
+        var down_mx8_rinv: ?cuda.Function = null;
         var down_mx8_1c: ?cuda.Function = null;
         var down_mx8_64: ?cuda.Function = null;
+        var down_mx8_64_rinv: ?cuda.Function = null;
+        var down_mx8_64_s2_rinv: ?cuda.Function = null;
+        var down_mx8_32_s2_rinv: ?cuda.Function = null;
+        var upmix_256: ?cuda.Function = null;
         var wb_down64_mode0: ?cuda.Function = null;
         var wb_down64_slices: ?cuda.Function = null;
         var wb_down64_slices_bf16: ?cuda.Function = null;
@@ -262,17 +421,30 @@ pub const ThorHc = struct {
         var wb_moe16_shbf16: ?cuda.Function = null;
         var wb_moe_sum: ?cuda.Function = null;
         var wb_moe_sum_shbf16: ?cuda.Function = null;
+        var wb_mode0_rinv: ?cuda.Function = null;
+        var wb_slices_rinv: ?cuda.Function = null;
+        var wb_slices_bf16_rinv: ?cuda.Function = null;
+        var wb_moe16_rinv: ?cuda.Function = null;
+        var wb_moe16_shbf16_rinv: ?cuda.Function = null;
+        var wb_moe_sum_rinv: ?cuda.Function = null;
+        var wb_moe_sum_shbf16_rinv: ?cuda.Function = null;
         var sh16_scatter: ?cuda.Function = null;
         var tile_mx8_fp8: ?cuda.Function = null;
         var tile_rht4_fp8: ?cuda.Function = null;
         var state: ?*State = null;
+        errdefer if (state) |st| st.deinit();
         const cache_on = is_d8 and wanted(if (std.c.getenv(cache_env)) |v| std.mem.span(v) else null);
         const strip_rows = if (is_d8) stripRowsFrom(if (std.c.getenv(strip_rows_env)) |v| std.mem.span(v) else null) else 0;
         const fp8_down = is_d8 and wanted(if (std.c.getenv(fp8_env)) |v| std.mem.span(v) else null);
         const strip_fuse_req = is_d8 and optIn(if (std.c.getenv(strip_fuse_env)) |v| std.mem.span(v) else null);
+        const pingpong_req = is_d8 and wanted(if (std.c.getenv(v12_env)) |v| std.mem.span(v) else null) and wanted(if (std.c.getenv(pingpong_env)) |v| std.mem.span(v) else null);
+        const two_stream_req = is_d8 and wanted(if (std.c.getenv(pingpong_2stream_env)) |v| std.mem.span(v) else null);
+        const graph2_req = is_d8 and two_stream_req and wanted(if (std.c.getenv(graph_env)) |v| std.mem.span(v) else null);
+        const pingpong_rows = if (is_d8) pingPongRowsFrom(if (std.c.getenv(wb_strip_env)) |v| std.mem.span(v) else null) else 0;
         const bf16_br_req = is_d8 and wanted(if (std.c.getenv(bf16_br_env)) |v| std.mem.span(v) else null);
         var strip_fuse = false;
         const strip_fuse_rows: usize = if (strip_rows > 0) strip_rows else default_strip_fuse_rows;
+        var pingpong = false;
         var bf16_br = false;
         var l2_pin = false;
         if (is_d8) {
@@ -284,6 +456,10 @@ pub const ThorHc = struct {
                 f.allowDynamicShared(down_mx8_smem) catch {};
                 down_mx8 = f;
             } else |_| {}
+            if (mod.function("tf_thor_hc_down_d8_mx8_rinv")) |f| {
+                f.allowDynamicShared(down_mx8_smem) catch {};
+                down_mx8_rinv = f;
+            } else |_| {}
             if (mod.function("tf_thor_hc_down_d8_mx8_1c")) |f| {
                 f.allowDynamicShared(down_mx8_1c_smem) catch {};
                 down_mx8_1c = f;
@@ -291,6 +467,22 @@ pub const ThorHc = struct {
             if (mod.function("tf_thor_hc_down_d8_mx8_64")) |f| {
                 f.allowDynamicShared(down_mx8_64_smem) catch {};
                 down_mx8_64 = f;
+            } else |_| {}
+            if (mod.function("tf_thor_hc_down_d8_mx8_64_rinv")) |f| {
+                f.allowDynamicShared(down_mx8_64_smem) catch {};
+                down_mx8_64_rinv = f;
+            } else |_| {}
+            if (mod.function("tf_thor_hc_down_d8_mx8_64_s2_rinv")) |f| {
+                f.allowDynamicShared(down_mx8_64_s2_smem) catch {};
+                down_mx8_64_s2_rinv = f;
+            } else |_| {}
+            if (mod.function("tf_thor_hc_down_d8_mx8_32_s2_rinv")) |f| {
+                f.allowDynamicShared(down_mx8_32_s2_smem) catch {};
+                down_mx8_32_s2_rinv = f;
+            } else |_| {}
+            if (mod.function("tf_thor_hc_upmix_d8_256")) |f| {
+                f.allowDynamicShared(up256_smem) catch {};
+                upmix_256 = f;
             } else |_| {}
             if (mod.function("tf_thor_hc_wb_down64_mode0_mx8_d8")) |f| {
                 f.allowDynamicShared(wb_down64_smem) catch {};
@@ -318,10 +510,23 @@ pub const ThorHc = struct {
             wb_moe16_shbf16 = mod.function("tf_thor_hc_wb_moe16_shbf16_d8") catch null;
             wb_moe_sum = mod.function("tf_thor_hc_wb_moe_sum_d8") catch null;
             wb_moe_sum_shbf16 = mod.function("tf_thor_hc_wb_moe_sum_shbf16_d8") catch null;
+            wb_mode0_rinv = mod.function("tf_thor_hc_wb_mode0_rinv_d8") catch null;
+            wb_slices_rinv = mod.function("tf_thor_hc_wb_slices_rinv_d8") catch null;
+            wb_slices_bf16_rinv = mod.function("tf_thor_hc_wb_slices_bf16_rinv_d8") catch null;
+            wb_moe16_rinv = mod.function("tf_thor_hc_wb_moe16_rinv_d8") catch null;
+            wb_moe16_shbf16_rinv = mod.function("tf_thor_hc_wb_moe16_shbf16_rinv_d8") catch null;
+            wb_moe_sum_rinv = mod.function("tf_thor_hc_wb_moe_sum_rinv_d8") catch null;
+            wb_moe_sum_shbf16_rinv = mod.function("tf_thor_hc_wb_moe_sum_shbf16_rinv_d8") catch null;
             sh16_scatter = mod.function("tf_thor_hc_sh16_scatter_d8") catch null;
             tile_mx8_fp8 = mod.function("tf_thor_hc_tile_d8_mx8_fp8") catch null;
             tile_rht4_fp8 = mod.function("tf_thor_hc_tile_d8_rht4_fp8") catch null;
             strip_fuse = strip_fuse_req and fp8_down and wb_down64_mode0 != null and wb_down64_slices != null and wb_down64_moe16 != null;
+            pingpong = pingpong_req and pingpong_rows > 0 and !strip_fuse and fp8_down and
+                (down_mx8_64_s2_rinv != null or down_mx8_64_rinv != null) and
+                wb_mode0_rinv != null and
+                wb_slices_rinv != null and wb_slices_bf16_rinv != null and
+                wb_moe16_rinv != null and wb_moe16_shbf16_rinv != null and
+                wb_moe_sum_rinv != null and wb_moe_sum_shbf16_rinv != null;
             bf16_br = bf16_br_req and wb_slices_bf16 != null and wb_moe16_shbf16 != null and wb_moe_shbf16 != null and sh16_scatter != null and
                 (wb_moe_sum == null or wb_moe_sum_shbf16 != null) and
                 (!strip_fuse or (wb_down64_slices_bf16 != null and wb_down64_moe16_shbf16 != null));
@@ -330,6 +535,20 @@ pub const ThorHc = struct {
             const gpa = std.heap.c_allocator;
             const st = try gpa.create(State);
             errdefer gpa.destroy(st);
+            var hc_stream = try cuda.Stream.init(d, true);
+            errdefer hc_stream.deinit();
+            var ev_start = try cuda.Event.init(d, false);
+            errdefer ev_start.deinit();
+            var ev_end = try cuda.Event.init(d, false);
+            errdefer ev_end.deinit();
+            var ev_wb0 = try cuda.Event.init(d, false);
+            errdefer ev_wb0.deinit();
+            var ev_wb1 = try cuda.Event.init(d, false);
+            errdefer ev_wb1.deinit();
+            var ev_hc0 = try cuda.Event.init(d, false);
+            errdefer ev_hc0.deinit();
+            var ev_hc1 = try cuda.Event.init(d, false);
+            errdefer ev_hc1.deinit();
             var max_win: usize = 0;
             const set_attr = lib.lookup(StreamSetAttr, "cuStreamSetAttribute");
             if (l2_pin and set_attr != null) {
@@ -357,9 +576,19 @@ pub const ThorHc = struct {
                 .d = d,
                 .stream_set_attr = if (max_win > 0) set_attr else null,
                 .max_window_bytes = max_win,
+                .hc_stream = hc_stream,
+                .ev_start = ev_start,
+                .ev_end = ev_end,
+                .ev_wb = .{ ev_wb0, ev_wb1 },
+                .ev_hc = .{ ev_hc0, ev_hc1 },
             };
             state = st;
-            std.log.info("thor hc (d8): strip_fuse={} ({d} rows), bf16_br={}, moe_sum={}, cache={}, fp8_down={}, l2_pin_win={d} MiB", .{
+            std.log.info("thor hc (d8): m1={} ({d} rows, 2strm={}, graph2={}, up256={}), strip_fuse={} ({d} rows), bf16_br={}, moe_sum={}, cache={}, fp8_down={}, l2_pin_win={d} MiB", .{
+                pingpong,
+                pingpong_rows,
+                two_stream_req,
+                graph2_req,
+                upmix_256 != null,
                 strip_fuse,
                 strip_fuse_rows,
                 bf16_br,
@@ -380,14 +609,19 @@ pub const ThorHc = struct {
             .down = down,
             .down_s2 = down_s2,
             .down_mx8 = down_mx8,
+            .down_mx8_rinv = down_mx8_rinv,
             .down_mx8_1c = down_mx8_1c,
             .down_mx8_64 = down_mx8_64,
+            .down_mx8_64_rinv = down_mx8_64_rinv,
+            .down_mx8_64_s2_rinv = down_mx8_64_s2_rinv,
+            .down_mx8_32_s2_rinv = down_mx8_32_s2_rinv,
             .wb_down64_mode0 = wb_down64_mode0,
             .wb_down64_slices = wb_down64_slices,
             .wb_down64_slices_bf16 = wb_down64_slices_bf16,
             .wb_down64_moe16 = wb_down64_moe16,
             .wb_down64_moe16_shbf16 = wb_down64_moe16_shbf16,
             .upmix = upmix,
+            .upmix_256 = upmix_256,
             .wb_mode0 = wb_mode0,
             .wb_slices = try mod.function(if (is_d8) "tf_thor_hc_wb_slices_d8" else "tf_thor_hc_wb_slices"),
             .wb_slices_bf16 = wb_slices_bf16,
@@ -397,6 +631,13 @@ pub const ThorHc = struct {
             .wb_moe16_shbf16 = wb_moe16_shbf16,
             .wb_moe_sum = wb_moe_sum,
             .wb_moe_sum_shbf16 = wb_moe_sum_shbf16,
+            .wb_mode0_rinv = wb_mode0_rinv,
+            .wb_slices_rinv = wb_slices_rinv,
+            .wb_slices_bf16_rinv = wb_slices_bf16_rinv,
+            .wb_moe16_rinv = wb_moe16_rinv,
+            .wb_moe16_shbf16_rinv = wb_moe16_shbf16_rinv,
+            .wb_moe_sum_rinv = wb_moe_sum_rinv,
+            .wb_moe_sum_shbf16_rinv = wb_moe_sum_shbf16_rinv,
             .widen = try mod.function(if (is_d8) "tf_thor_hc_y16_widen_d8" else "tf_thor_hc_y16_widen"),
             .sh16_scatter = sh16_scatter,
             .state = state,
@@ -404,6 +645,10 @@ pub const ThorHc = struct {
             .strip_rows = strip_rows,
             .strip_fuse = strip_fuse,
             .strip_fuse_rows = strip_fuse_rows,
+            .pingpong = pingpong,
+            .two_stream = two_stream_req,
+            .graph2 = graph2_req,
+            .pingpong_rows = pingpong_rows,
             .bf16_br = bf16_br,
             .fp8_down = fp8_down,
             .l2_pin = l2_pin,
@@ -454,6 +699,11 @@ pub const ThorHc = struct {
 
     pub fn canStripFuse(t: ThorHc, down: cuda.qmmf.Weight) bool {
         return is_d8 and t.strip_fuse and t.fp8_down and
+            ((down.mode == .mxfp8 and t.tile_mx8_fp8 != null) or (down.mode == .rht4 and t.tile_rht4_fp8 != null));
+    }
+
+    pub fn canPingPong(t: ThorHc, down: cuda.qmmf.Weight) bool {
+        return is_d8 and t.pingpong and t.fp8_down and t.state != null and
             ((down.mode == .mxfp8 and t.tile_mx8_fp8 != null) or (down.mode == .rht4 and t.tile_rht4_fp8 != null));
     }
 
@@ -690,6 +940,7 @@ pub const ThorHc = struct {
                     const f = if (mo.sh_bf16 and sh_s != 0) t.wb_down64_moe16_shbf16.? else t.wb_down64_moe16.?;
                     try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(tiles64) }, .block = .{ .x = wb_down64_threads }, .shared = wb_down64_smem }, stream, &b);
                 },
+                .moe_sum => return error.UnsupportedWbMode,
             }
             var u: cuda.Args = .{};
             for ([_]u64{ act_base, wu, rinv_s, scale, mixed_s, xsm_s }) |v| u.add(v);
@@ -699,6 +950,243 @@ pub const ThorHc = struct {
             r0 += m;
         }
         if (t.l2_pin) t.setL2Window(stream, 0, 0);
+    }
+
+    fn launchWbRinv(t: ThorHc, stream: cuda.Stream, wb: WbMode, h: u64, rinv: u64, r0: usize, m: usize) !void {
+        const h_s = h + r0 * wt.wide * 2;
+        var a: cuda.Args = .{};
+        switch (wb) {
+            .mode0 => {
+                a.add(h_s);
+                a.add(rinv);
+                a.add(wt.eps);
+                try cuda.launch.launch(t.wb_mode0_rinv.?, .{ .grid = .{ .x = @intCast(m) }, .block = .{ .x = 256 } }, stream, &a);
+            },
+            .slices => |sl| {
+                const br_s = sl.br + r0 * wt.dims * (if (sl.br_bf16) @as(usize, 2) else 4);
+                const inj_in_s = sl.inj_in + r0 * wt.streams * 2;
+                for ([_]u64{ h_s, h_s, rinv, br_s, inj_in_s }) |v| a.add(v);
+                a.add(@as(i64, @intCast(sl.rs)));
+                a.add(@as(c_int, @intCast(sl.world)));
+                a.add(@as(c_int, @intFromBool(sl.zero and sl.world > 1 and t.lean)));
+                a.add(wt.eps);
+                const f = if (sl.br_bf16) t.wb_slices_bf16_rinv.? else t.wb_slices_rinv.?;
+                try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(m) }, .block = .{ .x = 256 } }, stream, &a);
+            },
+            .moe16 => |mo| {
+                const inj_in_s = mo.inj_in + r0 * wt.streams * 2;
+                const y_s = mo.y + r0 * wt.slots * wt.dims * 4;
+                const wts_s = mo.wts + r0 * wt.slots * 4;
+                const sh_s: u64 = if (mo.sh != 0) mo.sh + r0 * wt.dims * (if (mo.sh_bf16) @as(usize, 2) else 4) else 0;
+                for ([_]u64{ h_s, h_s, rinv, inj_in_s, y_s, wts_s }) |v| a.add(v);
+                a.add(@as(c_int, @intCast(wt.slots - 1)));
+                a.add(@as(c_int, @intCast(wt.slots)));
+                a.add(sh_s);
+                a.add(wt.eps);
+                const f = if (mo.sh_bf16 and sh_s != 0) t.wb_moe16_shbf16_rinv.? else t.wb_moe16_rinv.?;
+                try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(m) }, .block = .{ .x = 256 } }, stream, &a);
+            },
+            .moe_sum => |ms| {
+                const inj_in_s = ms.inj_in + r0 * wt.streams * 2;
+                const moe_s = ms.moe_f32 + r0 * wt.dims * 4;
+                const wts_s = ms.wts + r0 * wt.slots * 4;
+                const sh_s: u64 = if (ms.sh != 0) ms.sh + r0 * wt.dims * (if (ms.sh_bf16) @as(usize, 2) else 4) else 0;
+                for ([_]u64{ h_s, h_s, rinv, inj_in_s, moe_s, wts_s }) |v| a.add(v);
+                a.add(@as(c_int, @intCast(wt.slots)));
+                a.add(sh_s);
+                a.add(wt.eps);
+                const f = if (ms.sh_bf16 and sh_s != 0) t.wb_moe_sum_shbf16_rinv.? else t.wb_moe_sum_rinv.?;
+                try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(m) }, .block = .{ .x = 256 } }, stream, &a);
+            },
+        }
+    }
+
+    fn launchDownUpmixRinv(
+        t: ThorHc,
+        stream: cuda.Stream,
+        wd: u64,
+        wu: u64,
+        h: u64,
+        rinv: u64,
+        scale: u64,
+        n_down: usize,
+        inj_out: u64,
+        mixed: u64,
+        xsm: u64,
+        act: u64,
+        r0: usize,
+        m: usize,
+    ) !void {
+        const tiles128: usize = (m + 127) / 128;
+        const h_s = h + r0 * wt.wide * 2;
+        const inj_out_s = if (n_down > wt.low) inj_out + r0 * wt.streams * 2 else inj_out;
+        const mixed_s = mixed + r0 * wt.dims * 2;
+        const xsm_s = xsm + r0 * (wt.dims / 32) * 4;
+        const map128 = try streamsMap(t.enc, h_s, m);
+        var b: cuda.Args = .{};
+        for ([_]u64{ h_s, rinv, scale, wd, act, inj_out_s }) |v| b.add(v);
+        b.add(@as(c_int, @intCast(m)));
+        b.add(@as(c_int, @intCast(n_down)));
+        // Guarantee >=20 CTAs (>=1.0 full Thor SM wave) across ALL L2-resident strip heights:
+        //   tiles128 >= 10 (e.g. S=1280): down_mx8_rinv (20+ CTAs, BM=128, 100% live TC rows)
+        //   tiles128 >= 5  (S=640..1152): down_mx8_64_s2_rinv (20..36 CTAs, 2 CTAs/SM, 0 bank conflicts)
+        //   tiles128 < 5   (S<=512):      down_mx8_32_s2_rinv (16..32 CTAs, 2 CTAs/SM, 0 bank conflicts)
+        if (tiles128 >= 10 and t.down_mx8_rinv != null) {
+            b.add(map128);
+            try cuda.launch.launch(t.down_mx8_rinv.?, .{ .grid = .{ .x = @intCast(tiles128 * 2) }, .block = .{ .x = down_threads }, .shared = down_mx8_smem }, stream, &b);
+        } else if (tiles128 >= 5 and t.down_mx8_64_s2_rinv != null) {
+            const map64 = try streamsMap64(t.enc, h_s, m);
+            b.add(map64);
+            try cuda.launch.launch(t.down_mx8_64_s2_rinv.?, .{ .grid = .{ .x = @intCast(tiles128 * 4) }, .block = .{ .x = down_mx8_64_threads }, .shared = down_mx8_64_s2_smem }, stream, &b);
+        } else if (t.down_mx8_32_s2_rinv != null) {
+            const map32 = try streamsMap32(t.enc, h_s, m);
+            b.add(map32);
+            try cuda.launch.launch(t.down_mx8_32_s2_rinv.?, .{ .grid = .{ .x = @intCast(tiles128 * 8) }, .block = .{ .x = down_mx8_32_threads }, .shared = down_mx8_32_s2_smem }, stream, &b);
+        } else {
+            const map64 = try streamsMap64(t.enc, h_s, m);
+            b.add(map64);
+            try cuda.launch.launch(t.down_mx8_64_rinv.?, .{ .grid = .{ .x = @intCast(tiles128 * 2) }, .block = .{ .x = down_mx8_64_threads }, .shared = down_mx8_64_smem }, stream, &b);
+        }
+        var u: cuda.Args = .{};
+        for ([_]u64{ act, wu, rinv, scale, mixed_s, xsm_s }) |v| u.add(v);
+        u.add(@as(c_int, @intCast(m)));
+        u.add(map128);
+        if (t.upmix_256) |up256| {
+            try cuda.launch.launch(up256, .{ .grid = .{ .x = @intCast(tiles128 * (wt.dims / db4)) }, .block = .{ .x = up_threads }, .shared = up256_smem }, stream, &u);
+        } else {
+            try cuda.launch.launch(t.upmix, .{ .grid = .{ .x = @intCast(tiles128 * (wt.dims / db)) }, .block = .{ .x = up_threads }, .shared = up_smem }, stream, &u);
+        }
+    }
+
+    fn runTwoStreamBody(
+        t: ThorHc,
+        st: *State,
+        stream: cuda.Stream,
+        wb: WbMode,
+        h: u64,
+        scale: u64,
+        wd: u64,
+        wu: u64,
+        n_down: usize,
+        inj_out: u64,
+        mixed: u64,
+        xsm: u64,
+        act_base: u64,
+        rows: usize,
+        step: usize,
+    ) !void {
+        const hc_stream = st.hc_stream;
+        const act_slot_bytes = actBytes(step);
+        const rinv_slot_bytes = std.mem.alignForward(usize, step * wt.streams * 4, 256);
+        const act_buf = [2]u64{ act_base, act_base + act_slot_bytes };
+        const rinv_buf = [2]u64{ act_base + 2 * act_slot_bytes, act_base + 2 * act_slot_bytes + rinv_slot_bytes };
+        const n_strips = (rows + step - 1) / step;
+
+        try st.ev_start.record(stream);
+        try hc_stream.wait(st.ev_start);
+        var s: usize = 0;
+        while (s < n_strips) : (s += 1) {
+            const r0 = s * step;
+            const m = @min(step, rows - r0);
+            const buf = s & 1;
+            // Wait until hc_stream finishes strip (s - 2) before reusing rinv_buf[buf] (also bounds L2 to <= 2 in-flight strips).
+            if (s >= 2) try stream.wait(st.ev_hc[buf]);
+            try t.launchWbRinv(stream, wb, h, rinv_buf[buf], r0, m);
+            try st.ev_wb[buf].record(stream);
+            try hc_stream.wait(st.ev_wb[buf]);
+            try t.launchDownUpmixRinv(hc_stream, wd, wu, h, rinv_buf[buf], scale, n_down, inj_out, mixed, xsm, act_buf[buf], r0, m);
+            try st.ev_hc[buf].record(hc_stream);
+        }
+        try st.ev_end.record(hc_stream);
+        try stream.wait(st.ev_end);
+    }
+
+    /// M1-v2 direct-RINV L2-resident strip pipeline (`GRAPH2 S=640 M64_S2+U256`, -134.9 ms / 1.16x 40L MoE16, 0 diffs).
+    /// Runs cached 2-stream CUDA Graph by default (0 host launch gaps, 10 MiB H_strip < 32 MiB L2); falls back cleanly
+    /// to eager 2-stream (TF_THOR_HC_GRAPH=0) or 1-stream (TF_THOR_HC_2STREAM=0) or when outer capture is active.
+    pub fn runPingPong(
+        t: ThorHc,
+        stream: cuda.Stream,
+        wb: WbMode,
+        h: u64,
+        scale: u64,
+        down: cuda.qmmf.Weight,
+        up: cuda.qmmf.Weight,
+        n_down: usize,
+        inj_out: u64,
+        mixed: u64,
+        xsm: u64,
+        rows: usize,
+        scratch: u64,
+    ) !void {
+        if (rows == 0) return;
+        const wd_fallback = scratch;
+        const wu_fallback = wd_fallback + down_tile_bytes;
+        const wd = try t.resolveWeight(stream, down, false, n_down, true, wd_fallback);
+        const wu = try t.resolveWeight(stream, up, true, wt.wide, false, wu_fallback);
+        const weights_cached = (wd != wd_fallback and wu != wu_fallback);
+        const act_base = if (weights_cached) scratch else (wu_fallback + up_tile_bytes);
+        const step = t.pingpong_rows;
+
+        // Single strip (rows <= step): run directly on `stream` with zero cross-stream event overhead.
+        if (rows <= step) {
+            const rinv0 = act_base + actBytes(rows);
+            try t.launchWbRinv(stream, wb, h, rinv0, 0, rows);
+            try t.launchDownUpmixRinv(stream, wd, wu, h, rinv0, scale, n_down, inj_out, mixed, xsm, act_base, 0, rows);
+            return;
+        }
+
+        const act_slot_bytes = actBytes(step);
+        const rinv_slot_bytes = std.mem.alignForward(usize, step * wt.streams * 4, 256);
+        const can_double_buf = weights_cached or (2 * (act_slot_bytes + rinv_slot_bytes) <= actBytes(rows) + rows * wt.streams * 4);
+        if (!t.two_stream or !can_double_buf) {
+            const rinv0 = act_base + act_slot_bytes;
+            var r0: usize = 0;
+            while (r0 < rows) {
+                const m = @min(step, rows - r0);
+                try t.launchWbRinv(stream, wb, h, rinv0, r0, m);
+                try t.launchDownUpmixRinv(stream, wd, wu, h, rinv0, scale, n_down, inj_out, mixed, xsm, act_base, r0, m);
+                r0 += m;
+            }
+            return;
+        }
+
+        const st = t.state.?;
+        if (t.graph2 and (cuda.graph.captureStatus(stream) catch .active) == .none) {
+            const key = GraphKey.make(stream, wb, t.lean, h, scale, wd, wu, n_down, inj_out, mixed, xsm, act_base, rows, step);
+            if (st.graphs.get(key)) |exec| {
+                try exec.launchOn(stream);
+                return;
+            }
+            if (st.graphs.count() >= max_cached_graphs) {
+                stream.synchronize() catch {};
+                var git = st.graphs.valueIterator();
+                while (git.next()) |exec| exec.deinit();
+                st.graphs.clearRetainingCapacity();
+            }
+            if (cuda.graph.beginCapture(stream, .thread_local)) |_| {
+                var ended = false;
+                errdefer if (!ended) {
+                    if (cuda.graph.endCapture(stream)) |bad| {
+                        var tmp = bad;
+                        tmp.deinit();
+                    } else |_| {}
+                };
+                try t.runTwoStreamBody(st, stream, wb, h, scale, wd, wu, n_down, inj_out, mixed, xsm, act_base, rows, step);
+                var g = try cuda.graph.endCapture(stream);
+                ended = true;
+                defer g.deinit();
+                if (g.instantiate()) |exec| {
+                    var owned = exec;
+                    errdefer owned.deinit();
+                    try st.graphs.put(st.gpa, key, owned);
+                    try owned.launchOn(stream);
+                    return;
+                } else |_| {}
+            } else |_| {}
+        }
+
+        try t.runTwoStreamBody(st, stream, wb, h, scale, wd, wu, n_down, inj_out, mixed, xsm, act_base, rows, step);
     }
 
     pub const Prepared = struct {
@@ -816,6 +1304,39 @@ test "the read-out's slices are the lane path's; the scratch is the pass capacit
     try std.testing.expect(down_mx8_smem + 1024 <= 227 * 1024);
     try std.testing.expect(down_mx8_1c_smem + 1024 <= 227 * 1024);
     try std.testing.expect(down_mx8_64_smem + 1024 <= 227 * 1024);
+    try std.testing.expect(down_mx8_64_smem <= 155 * 1024);
+    try std.testing.expect(2 * (down_mx8_64_s2_smem + 1024) <= 228 * 1024);
+    try std.testing.expect(2 * (down_mx8_32_s2_smem + 1024) <= 228 * 1024);
+    try std.testing.expect(2 * (up256_smem + 1024) <= 228 * 1024);
     try std.testing.expect(wb_down64_smem + 1024 <= 227 * 1024);
     try std.testing.expectEqual(@as(usize, 1280), default_strip_fuse_rows);
+    try std.testing.expectEqual(@as(usize, 640), default_pingpong_rows);
+    try std.testing.expectEqual(@as(usize, 640), pingPongRowsFrom(null));
+    try std.testing.expectEqual(@as(usize, 0), pingPongRowsFrom("0"));
+    try std.testing.expectEqual(@as(usize, 256), pingPongRowsFrom("128"));
+    try std.testing.expectEqual(@as(usize, 256), pingPongRowsFrom("256"));
+    try std.testing.expectEqual(@as(usize, 512), pingPongRowsFrom("512"));
+    try std.testing.expectEqual(@as(usize, 640), pingPongRowsFrom("640"));
+    try std.testing.expectEqual(@as(usize, 640), pingPongRowsFrom("700"));
+    try std.testing.expectEqual(@as(usize, 768), pingPongRowsFrom("768"));
+    try std.testing.expectEqual(@as(usize, 1280), pingPongRowsFrom("1280"));
+    if (is_d8) {
+        try std.testing.expectEqual(@as(usize, 320 * 1024), actBytes(default_pingpong_rows));
+        try std.testing.expectEqual(@as(usize, 10 * 1024), default_pingpong_rows * wt.streams * 4);
+        try std.testing.expectEqual(@as(usize, 8), wt.dims / db4);
+        const s0: cuda.Stream = .{ .d = undefined, .handle = null };
+        const k1 = GraphKey.make(s0, .{ .moe16 = .{ .inj_in = 1, .y = 2, .wts = 3, .sh = 4, .sh_bf16 = true } }, true, 10, 20, 30, 40, 260, 50, 60, 70, 80, 32768, 640);
+        const k2 = GraphKey.make(s0, .{ .moe16 = .{ .inj_in = 1, .y = 2, .wts = 3, .sh = 4, .sh_bf16 = false } }, true, 10, 20, 30, 40, 260, 50, 60, 70, 80, 32768, 640);
+        const k3 = GraphKey.make(s0, .{ .slices = .{ .br = 2, .inj_in = 1, .rs = 3, .world = 1, .zero = true, .br_bf16 = true } }, true, 10, 20, 30, 40, 260, 50, 60, 70, 80, 32768, 640);
+        try std.testing.expect(!std.meta.eql(k1, k2));
+        try std.testing.expect(!std.meta.eql(k1, k3));
+        try std.testing.expectEqual(@as(u8, 6), k1.flags); // has_inj_out(4) | sh_bf16(2)
+        try std.testing.expectEqual(@as(u8, 4), k2.flags);
+    }
+    comptime {
+        _ = &ThorHc.load;
+        _ = &ThorHc.unload;
+        _ = &ThorHc.canPingPong;
+        _ = &ThorHc.runPingPong;
+    }
 }

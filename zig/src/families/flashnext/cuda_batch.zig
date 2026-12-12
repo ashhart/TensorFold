@@ -556,9 +556,20 @@ pub fn Pass(comptime Tri: type) type {
             self.shared_direct = false;
             self.y16 = false;
             try self.copy(keep.moe_x, s.mixed, n * dims * 2);
+            var prequantized_moe = false;
+            const want_route_quant = s.moe_act != 0 and if (lw.native_experts) |*ne| blk: {
+                if (ne.exl3 != null or ne.tfq5 != null or ne.tfq3 != null or ne.experts.format != .nvfp4) break :blk false;
+                const th = if (self.k.thor) |*t| t else break :blk false;
+                break :blk th.hasW4A4V12() and th.takesW4A4(ne.experts.view(), n, s.slots);
+            } else false;
             if (self.ownGlue("_router")) |g| {
                 if (self.ownGlue("_topk_rows") != null) {
-                    try g.routerTopkMany(self.stream, s.mixed, lw.router.ptr, s.router_l, s.picks, s.wts, dims, n, s.slots);
+                    if (want_route_quant and g.route.hasRouteQuantV12()) {
+                        const sc = cuda.thor_experts.Thor.w4ScratchLayout(s.moe_act, n, pairs, dims, lw.native_experts.?.experts.width);
+                        prequantized_moe = try g.routerTopkQuantMany(self.stream, s.mixed, lw.router.ptr, s.router_l, s.picks, s.wts, sc.x_q, sc.x_sf, sc.x_invgs, dims, n, s.slots);
+                    } else {
+                        try g.routerTopkMany(self.stream, s.mixed, lw.router.ptr, s.router_l, s.picks, s.wts, dims, n, s.slots);
+                    }
                 } else {
                     try self.tri.routerMany(s.mixed, lw.router.ptr, s.router_l, dims, n);
                     try self.tri.topkMany(s.router_l, s.picks, s.wts, n, s.slots);
@@ -571,7 +582,7 @@ pub fn Pass(comptime Tri: type) type {
             try self.copy(keep.moe_wts, s.wts, pairs * 4);
             const e = experts_n + 1;
             const plan: cuda.grouped.Plan = .{ .members = s.members, .items = s.items, .counts = s.counts, .rank = s.rank, .hist = s.hist };
-            if (lw.native_experts) |*native| return moe_native.run(self, native, n, pairs, plan);
+            if (lw.native_experts) |*native| return moe_native.run(self, native, n, pairs, plan, prequantized_moe);
             if (n >= 64) {
                 // prompt rows on 64-pair factored tiles, expert_rows' bits
                 try self.k.router.route(self.stream, s.picks, pairs, e, tk.fexp_tile, plan);

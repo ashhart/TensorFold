@@ -515,6 +515,7 @@ pub fn loadHc(gpa: std.mem.Allocator, driver: *cuda.Driver, store: *Store, prefi
     var buf: [180]u8 = undefined;
     const down_name = try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_down.weight", .{prefix});
     const down_tensor = try store.tensor(down_name);
+    if (down_tensor.dtype == .u8) return loadNvfp4Hc(gpa, driver, store, prefix, inject);
     if (down_tensor.dtype == .bf16 or down_tensor.dtype == .f16) return loadDenseHc(gpa, driver, store, prefix, inject);
     if (down_tensor.dtype == .u32 and down_tensor.rank == 2 and down_tensor.dim(1) == wide / 4) return @import("cuda_tfq3.zig").loadMlx8Hc(gpa, driver, store, prefix, inject);
     const down = try join3(gpa, store, &buf, prefix, ".input_mix_weight_down");
@@ -567,6 +568,24 @@ pub fn loadHc(gpa: std.mem.Allocator, driver: *cuda.Driver, store: *Store, prefi
     return .{ .scale = scale_b, .down = down_q, .up = up_q, .n_down = n, .has_inj = @intFromBool(inject) };
 }
 
+fn loadNvfp4Hc(gpa: std.mem.Allocator, driver: *cuda.Driver, store: *Store, prefix: []const u8, inject: bool) !HcW {
+    const projections = @import("cuda_projection_load.zig");
+    var buf: [256]u8 = undefined;
+    const n = low + if (inject) streams else @as(usize, 0);
+    var dq = if (inject)
+        try projections.loadStitched(gpa, driver, store, prefix, &.{ ".input_mix_weight_down", ".block_inject_weight" }, n, wide)
+    else
+        try projections.load(gpa, driver, store, try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_down", .{prefix}), low, wide);
+    errdefer dq.free();
+    var uq = try projections.load(gpa, driver, store, try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_up", .{prefix}), wide, low);
+    errdefer uq.free();
+    const gamma = try store.normScale(gpa, try store.tensor(try std.fmt.bufPrint(&buf, "{s}.hc_norm.weight", .{prefix})));
+    defer gpa.free(gamma);
+    if (gamma.len != wide) return error.UnexpectedTensor;
+    const scale = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(gamma));
+    return .{ .scale = scale, .down = dq, .up = uq, .n_down = n, .has_inj = @intFromBool(inject) };
+}
+
 fn loadDenseHc(gpa: std.mem.Allocator, driver: *cuda.Driver, store: *Store, prefix: []const u8, inject: bool) !HcW {
     const mx = @import("cuda_bf16_mxfp8.zig");
     var buf: [200]u8 = undefined;
@@ -594,16 +613,20 @@ fn loadDenseHc(gpa: std.mem.Allocator, driver: *cuda.Driver, store: *Store, pref
         try mx.uploadOrDense(gpa, driver, down_t, mx_hc, true);
     errdefer dq.free();
     const up_raw = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_up.weight", .{prefix}));
-    if ((up_raw.dtype != .bf16 and up_raw.dtype != .f16) or up_raw.rank != 2 or up_raw.dim(0) != wide or up_raw.dim(1) != low or up_raw.bytes.len != wide * low * 2) return error.UnexpectedTensor;
-    const up_conv: ?[]u8 = if (up_raw.dtype == .f16) try f16ToBf16Alloc(gpa, up_raw.bytes) else null;
-    defer if (up_conv) |c| gpa.free(c);
-    const up: core.safetensors.Tensor = if (up_conv) |c| .{ .dtype = .bf16, .rank = 2, .shape = .{ wide, low, 1, 1, 1 }, .bytes = c } else up_raw;
-    var uq = if (rht4.simConfig()) |sc|
-        (if (rht4.simMatchesHc(sc, prefix, inject, true)) try rht4.uploadSimBf16(gpa, driver, up, sc) else try mx.uploadOrDense(gpa, driver, up, mx_hc, true))
-    else if (rht4_hc_up)
-        try rht4.uploadAsRht4(gpa, driver, up, true)
-    else
-        try mx.uploadOrDense(gpa, driver, up, mx_hc, true);
+    var uq = if (up_raw.dtype == .u8)
+        try @import("cuda_projection_load.zig").load(gpa, driver, store, try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_up", .{prefix}), wide, low)
+    else up_dense: {
+        if ((up_raw.dtype != .bf16 and up_raw.dtype != .f16) or up_raw.rank != 2 or up_raw.dim(0) != wide or up_raw.dim(1) != low or up_raw.bytes.len != wide * low * 2) return error.UnexpectedTensor;
+        const up_conv: ?[]u8 = if (up_raw.dtype == .f16) try f16ToBf16Alloc(gpa, up_raw.bytes) else null;
+        defer if (up_conv) |c| gpa.free(c);
+        const up: core.safetensors.Tensor = if (up_conv) |c| .{ .dtype = .bf16, .rank = 2, .shape = .{ wide, low, 1, 1, 1 }, .bytes = c } else up_raw;
+        break :up_dense if (rht4.simConfig()) |sc|
+            (if (rht4.simMatchesHc(sc, prefix, inject, true)) try rht4.uploadSimBf16(gpa, driver, up, sc) else try mx.uploadOrDense(gpa, driver, up, mx_hc, true))
+        else if (rht4_hc_up)
+            try rht4.uploadAsRht4(gpa, driver, up, true)
+        else
+            try mx.uploadOrDense(gpa, driver, up, mx_hc, true);
+    };
     errdefer uq.free();
     const gamma = try store.normScale(gpa, try store.tensor(try std.fmt.bufPrint(&buf, "{s}.hc_norm.weight", .{prefix})));
     defer gpa.free(gamma);

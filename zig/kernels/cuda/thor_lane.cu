@@ -221,6 +221,38 @@ __device__ __forceinline__ uint32_t cvt_e2m1x2_f32(float lo_val, float hi_val) {
 #endif
 }
 
+// Exact FP32 lookup table for (e4m3_to_f32(b) != 0 ? 4.0f / e4m3_to_f32(b) : 0.0f) for non-negative E4M3FN b in [0..127].
+// Matches thor_experts_w4a4.cuh W4_INV_E4M3 bit-for-bit; eliminates MUFU.RCP and e4m3 decode on the activation quant hot path.
+static __device__ __constant__ const float W4_INV_E4M3[128] = {
+    0.0f,         2048.0f,       1024.0f,       682.6667f,     512.0f,        409.6f,        341.333344f,   292.571442f,
+    256.0f,       227.555557f,   204.8f,        186.181824f,   170.666672f,   157.538467f,   146.285721f,   136.53334f,
+    128.0f,       113.777779f,   102.4f,        93.09091f,     85.3333359f,   78.76923f,     73.14286f,     68.26667f,
+    64.0f,        56.88889f,     51.2f,         46.5454559f,   42.6666679f,   39.3846169f,   36.57143f,     34.1333351f,
+    32.0f,        28.4444447f,   25.6f,         23.272728f,    21.333334f,    19.6923084f,   18.2857151f,   17.0666676f,
+    16.0f,        14.2222223f,   12.8f,         11.636364f,    10.666667f,    9.846154f,     9.142858f,     8.533334f,
+    8.0f,         7.111111f,     6.4f,          5.818182f,     5.33333349f,   4.923077f,     4.571429f,     4.266667f,
+    4.0f,         3.55555558f,   3.2f,          2.909091f,     2.66666675f,   2.46153855f,   2.28571439f,   2.13333344f,
+    2.0f,         1.77777779f,   1.6f,          1.4545455f,    1.33333337f,   1.23076928f,   1.14285719f,   1.06666672f,
+    1.0f,         0.8888889f,    0.8f,          0.727272749f,  0.6666667f,    0.615384638f,  0.5714286f,    0.533333361f,
+    0.5f,         0.444444448f,  0.4f,          0.363636374f,  0.333333343f,  0.307692319f,  0.2857143f,    0.266666681f,
+    0.25f,        0.222222224f,  0.2f,          0.181818187f,  0.166666672f,  0.15384616f,   0.142857149f,  0.13333334f,
+    0.125f,       0.111111112f,  0.1f,          0.09090909f,   0.0833333358f, 0.07692308f,   0.0714285746f, 0.06666667f,
+    0.0625f,      0.055555556f,  0.05f,         0.0454545468f, 0.0416666679f, 0.03846154f,   0.0357142873f, 0.0333333351f,
+    0.03125f,     0.027777778f,  0.025f,        0.0227272734f, 0.020833334f,  0.01923077f,   0.0178571437f, 0.0166666675f,
+    0.015625f,    0.013888889f,  0.0125f,       0.0113636367f, 0.010416667f,  0.009615385f,  0.008928572f,  0.0f,
+};
+
+// Bit-exact nibble de-interleave of one qmmf / nvfp4.packWords uint32 word (offs = {0, 8, 16, 24, 1, 9, 17, 25}):
+// Input nibbles [p7 p6 p5 p4 | p3 p2 p1 p0] -> 4 packed E2M1 bytes [(p7,p3), (p6,p2), (p5,p1), (p4,p0)]
+// corresponding to row-major byte offsets (0+c, 4+c, 8+c, 12+c) inside a 32-element half-step.
+__device__ __forceinline__ uint32_t unpack_k32_word(uint32_t w) {
+    uint32_t e = __byte_perm(w, 0u, 0x4140u);
+    uint32_t o = __byte_perm(w, 0u, 0x4342u);
+    e = (e | (e << 4)) & 0x0F0F0F0Fu;
+    o = (o | (o << 4)) & 0x0F0F0F0Fu;
+    return e | (o << 4);
+}
+
 }  // namespace thor_lane
 
 // Repack qmmf-packed MXFP8 weights (codes + scales) into row-major E4M3 [n, k] + swizzled 128x4 UE8M0 scales
@@ -572,6 +604,112 @@ extern "C" __global__ void __launch_bounds__(256)
         }
         if ((l8 & 1) == 0) {
             out_sf[sf_swizzle_off(row, g * 4 + (l8 >> 1), cp)] = static_cast<uint8_t>(sf8);
+        }
+    }
+}
+
+// 100% BIT-LOSSLESS permutation of qmmf .fp4 tiles (nvfp4.packWords + nvfp4.packScales) into row-major
+// CUDA_R_4F_E2M1 [n, k/2] + 128x4 swizzled VEC16_UE4M3 scales for native sm_110a cuBLASLt NVFP4 (1,035 TF ootst).
+// Pure integer PRMT + 3-shuffle warp transpose (zero FP math, zero scale re-quantization, zero SMEM, zero spills).
+// runs = rp(n) * (k / 64) * 4 where rp(n) = (n + 127) & ~127; rows >= npad only zero-fill scale padding.
+extern "C" __global__ void __launch_bounds__(256)
+    tf_thor_lane_repack_fp4_nvfp4(const uint8_t* __restrict__ codes, const uint8_t* __restrict__ scales,
+                                  uint8_t* __restrict__ out_q, uint8_t* __restrict__ out_sf,
+                                  int n, int npad, int k, long long runs) {
+    using namespace thor_lane;
+    const int kg = k / G;
+    const bool p2 = (kg & (kg - 1)) == 0;
+    const int ksh = __ffs(kg) - 1;
+    const unsigned kmask = static_cast<unsigned>(kg - 1);
+    const int cp = ((k >> 4) + 3) & ~3;
+    const unsigned full = 0xffffffffu;
+    for (long long r = blockIdx.x * (long long)blockDim.x + threadIdx.x; r < runs; r += (long long)gridDim.x * blockDim.x) {
+        const int lane = static_cast<int>(r & 31);
+        const int c = lane & 3;
+        const int a = static_cast<int>((r >> 5) & 7);
+        const uint32_t tg = static_cast<uint32_t>(r >> 8);
+        const int g = p2 ? static_cast<int>(tg & kmask) : static_cast<int>(tg % static_cast<uint32_t>(kg));
+        const long long t = p2 ? static_cast<long long>(tg >> ksh) : static_cast<long long>(tg / static_cast<uint32_t>(kg));
+        const long long row = t * 64 + a * 8 + (lane >> 2);
+        // Warp-uniform check (npad is a multiple of 64; each warp spans 8 rows in one 64-row tile).
+        if (row >= npad) {
+            if (c == 0) *reinterpret_cast<uint32_t*>(out_sf + sf_swizzle_off(row, g << 2, cp)) = 0u;
+            continue;
+        }
+        const uint2 w = reinterpret_cast<const uint2*>(codes)[r];
+        const uint32_t u0 = unpack_k32_word(w.x);
+        const uint32_t u1 = unpack_k32_word(w.y);
+        uint32_t p0 = u0 & 0xFFFFu, p1 = u0 >> 16;
+        uint32_t p2_h = u1 & 0xFFFFu, p3 = u1 >> 16;
+        // 4x4 byte-pair transpose across c = lane & 3 (only 3 shuffles total for 64 FP4 elements!)
+        const uint32_t t0 = __shfl_xor_sync(full, (c & 1) ? p0 : p1, 1);
+        const uint32_t t2 = __shfl_xor_sync(full, (c & 1) ? p2_h : p3, 1);
+        if (c & 1) { p0 = t0; p2_h = t2; } else { p1 = t0; p3 = t2; }
+        uint32_t lo = __byte_perm(p0, p1, 0x5140u);
+        uint32_t hi = __byte_perm(p2_h, p3, 0x5140u);
+        const uint32_t sw = __shfl_xor_sync(full, (c & 2) ? lo : hi, 2);
+        if (c & 2) { lo = sw; } else { hi = sw; }
+        const uint32_t my_w0 = __byte_perm(lo, hi, 0x5410u);
+        const uint32_t my_w1 = __byte_perm(lo, hi, 0x7632u);
+        if (row < n) {
+            *reinterpret_cast<uint2*>(out_q + row * (k >> 1) + g * 32 + c * 8) = make_uint2(my_w0, my_w1);
+        }
+        if (c == 0) {
+            const uint32_t sc4 = (row < n) ? reinterpret_cast<const uint32_t*>(scales)[static_cast<size_t>(tg) * 64 + (row & 63)] : 0u;
+            *reinterpret_cast<uint32_t*>(out_sf + sf_swizzle_off(row, g << 2, cp)) = sc4;
+        }
+    }
+}
+
+// Plain (NO FWHT) vectorized dynamic NVFP4 activation quantizer:
+// BF16 X [m, k] (stride ldx, k % 64 == 0) -> row-major CUDA_R_4F_E2M1 [m, k/2] + 128x4 swizzled VEC16_UE4M3 scales.
+// 2 adjacent lanes process one gs=16 block (coalesced 128B uint4 loads -> coalesced 128B uint32 stores across all 32 lanes);
+// uses exact __constant__ W4_INV_E4M3 LUT (zero MUFU.RCP), 4-byte packed swizzled SF stores, zero SMEM, zero spills.
+extern "C" __global__ void __launch_bounds__(256)
+    tf_thor_lane_quant_fp4_nvfp4(const __nv_bfloat16* __restrict__ x, uint8_t* __restrict__ out_q,
+                                 uint8_t* __restrict__ out_sf, float act_gs, int m, int k, int ldx) {
+    using namespace thor_lane;
+    const int k64 = k >> 6;
+    const bool p2 = (k64 & (k64 - 1)) == 0;
+    const int ksh = __ffs(k64) - 1;
+    const unsigned kmask = static_cast<unsigned>(k64 - 1);
+    const int cp = ((k >> 4) + 3) & ~3;
+    const int rp = (m + 127) & ~127;
+    const long long total_threads = static_cast<long long>(rp) * k64 * 8;
+    const unsigned full = 0xffffffffu;
+    const float gs_div6 = act_gs * (1.0f / 6.0f);
+    const float act_gs_ratio = act_gs * 0.25f;
+    for (long long tid = blockIdx.x * (long long)blockDim.x + threadIdx.x; tid < total_threads;
+         tid += (long long)gridDim.x * blockDim.x) {
+        const int l8 = static_cast<int>(tid & 7);
+        const uint32_t g4 = static_cast<uint32_t>(tid >> 3);
+        const int g = p2 ? static_cast<int>(g4 & kmask) : static_cast<int>(g4 % static_cast<uint32_t>(k64));
+        const long long row = p2 ? static_cast<long long>(g4 >> ksh) : static_cast<long long>(g4 / static_cast<uint32_t>(k64));
+        const bool valid = row < m;
+        const uint4 raw = valid ? ld_cs_v4(x + row * ldx + g * 64 + l8 * 8) : make_uint4(0u, 0u, 0u, 0u);
+        float amax = blk8_bf16_absmax(raw);
+        amax = fmaxf(amax, __shfl_xor_sync(full, amax, 1));
+        uint32_t sf8 = valid ? cvt_e4m3_byte(amax * gs_div6) : 0u;
+        if (valid && amax > 0.0f && sf8 == 0u) sf8 = 1u;
+        const float mul = valid ? (W4_INV_E4M3[sf8 & 127u] * act_gs_ratio) : 0.0f;
+        if (valid) {
+            const uint32_t q0 = cvt_e2m1x2_f32(__uint_as_float(raw.x << 16) * mul,
+                                               __uint_as_float(raw.x & 0xFFFF0000u) * mul);
+            const uint32_t q1 = cvt_e2m1x2_f32(__uint_as_float(raw.y << 16) * mul,
+                                               __uint_as_float(raw.y & 0xFFFF0000u) * mul);
+            const uint32_t q2 = cvt_e2m1x2_f32(__uint_as_float(raw.z << 16) * mul,
+                                               __uint_as_float(raw.z & 0xFFFF0000u) * mul);
+            const uint32_t q3 = cvt_e2m1x2_f32(__uint_as_float(raw.w << 16) * mul,
+                                               __uint_as_float(raw.w & 0xFFFF0000u) * mul);
+            *reinterpret_cast<uint32_t*>(out_q + row * (k >> 1) + g * 32 + l8 * 4) =
+                q0 | (q1 << 8) | (q2 << 16) | (q3 << 24);
+        }
+        const uint32_t s1 = __shfl_down_sync(full, sf8, 2);
+        const uint32_t s2 = __shfl_down_sync(full, sf8, 4);
+        const uint32_t s3 = __shfl_down_sync(full, sf8, 6);
+        if (l8 == 0) {
+            const uint32_t sf4 = (sf8 & 0xFFu) | ((s1 & 0xFFu) << 8) | ((s2 & 0xFFu) << 16) | ((s3 & 0xFFu) << 24);
+            *reinterpret_cast<uint32_t*>(out_sf + sf_swizzle_off(row, g << 2, cp)) = sf4;
         }
     }
 }

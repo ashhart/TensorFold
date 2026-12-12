@@ -50,6 +50,18 @@ pub const Thor = struct {
     w4_tile: usize = default_w4_tile,
     /// Optional override for tf_thor_down_w4a4_sum_dyn channel-group TPU (0: L2-adaptive from M).
     w4_sum_tpu: i32 = 0,
+    /// v12 Track M2 native pre-packed tcgen05 MoE entries (UP-B8 + token-banded L2-co-resident DN_SUM, 0 unpack warps).
+    w4_v12: ?W4V12 = null,
+    /// 256 KiB persistent device worklist buffer for token-banded DN_SUM (`band_offs[0..64)` + `band_items[64..)`).
+    band_buf: ?memory.DeviceBuffer = null,
+    /// Lazy per-layer native packed weight cache keyed by `(l.up, l.down)` (freed in `unload`).
+    native_cache: ?*NativeCache = null,
+    /// Optional override for token-band count in DN_SUM v12 (0: auto ceil(M / 8192)).
+    dn_bands: i32 = 0,
+    /// Optional per-band sub-item split cap in band_bounds (default 1024; 0: 1 item per expert per band).
+    dn_band_tile: i32 = 1024,
+    /// DN_SUM v12 launch schedule: 0 = single 20-CTA cg-outer/band-inner launch, 1 = 8 cg launches, 2 = 8*B epoch launches.
+    dn_v12_mode: u8 = 0,
 
     pub const Exp = struct { up: Function, down: Function, down16: Function };
     pub const B36 = struct { up: Function, down: Function, down16: Function };
@@ -63,15 +75,73 @@ pub const Thor = struct {
         down16_dyn: ?Function = null,
         down_sum_dyn: ?Function = null,
     };
+    pub const W4V12 = struct {
+        pack_up: Function,
+        pack_down: Function,
+        band_bounds: Function,
+        up_v12: Function,
+        down_sum_v12: Function,
+        down_y16_v12: ?Function = null,
+    };
+    pub const W4Scratch = struct {
+        act_q: u64,
+        act_sf: u64,
+        x_q: u64,
+        x_sf: u64,
+        x_invgs: u64,
+    };
+    pub const NativeLayer = struct {
+        src_up: u64,
+        src_down: u64,
+        w_up_fp4: memory.DeviceBuffer,
+        w_up_sfa: memory.DeviceBuffer,
+        w_dn_fp4: memory.DeviceBuffer,
+        w_dn_sfa: memory.DeviceBuffer,
+        tmx_w_up: TensorMap,
+        tmx_w_dn: TensorMap,
+        experts: usize,
+        dims: usize,
+        width: usize,
+
+        pub fn free(self: *NativeLayer) void {
+            self.w_dn_sfa.free();
+            self.w_dn_fp4.free();
+            self.w_up_sfa.free();
+            self.w_up_fp4.free();
+        }
+    };
+    pub const NativeCache = struct {
+        d: *const driver_.Driver,
+        len: usize = 0,
+        entries: [64]NativeLayer = undefined,
+
+        pub fn find(self: *const NativeCache, src_up: u64, src_down: u64) ?*const NativeLayer {
+            for (self.entries[0..self.len]) |*e| {
+                if (e.src_up == src_up and e.src_down == src_down) return e;
+            }
+            return null;
+        }
+
+        pub fn deinit(self: *NativeCache) void {
+            for (self.entries[0..self.len]) |*e| e.free();
+            self.len = 0;
+        }
+    };
 
     pub const exp_env = "TF_THOR_EXPERTS_EXP";
     pub const w4a4_env = "TF_THOR_MOE_W4A4";
+    pub const v12_moe_env = "TF_THOR_V12_MOE";
+    pub const moe_v12_env = "TF_THOR_MOE_V12";
+    pub const dn_bands_env = "TF_THOR_DN_BANDS";
+    pub const dn_band_tile_env = "TF_THOR_DN_BAND_TILE";
+    pub const dn_v12_mode_env = "TF_THOR_DN_V12_MODE";
     pub const b36_env = "TF_THOR_EXPERTS_B36";
     pub const exp_tile_env = "TF_THOR_EXP_TILE";
     pub const w4_tile_env = "TF_THOR_W4_TILE";
     pub const w4_sum_tpu_env = "TF_THOR_W4_SUM_TPU";
     pub const default_exp_tile: usize = 384;
     pub const default_w4_tile: usize = 768;
+    pub const default_w4_tile_v12: usize = 1536;
     pub const exp_min_rows: usize = 2048;
     pub const w4a4_min_rows: usize = 1024;
     pub const b36_min_rows: usize = 32;
@@ -89,6 +159,12 @@ pub const Thor = struct {
     pub const w4_up_smem: u32 = 227328; // 8*16384 + 3*(16384+2048) + 2*2048 + 2*18432 (222 KiB exact ABI)
     pub const w4_dn_smem: u32 = 184320; // 2 * 2 * 18432 + 2 * 18432 + 4 * 18432
     pub const w4_dn_dyn_smem: u32 = 221184; // 2 * 2 * 18432 + 2 * 2 * 18432 + 4 * 18432
+    pub const w4_up12_threads: u32 = 640; // 20 warps (5/sub-part -> 96 regs!): 16 EPI (EPI0=0) + WPROD + BPROD + SFPROD + MMAW
+    pub const w4_dn12_threads: u32 = 608; // 19 warps: 16 EPI (EPI0=0) + WPROD + BPROD + MMAW (0 unpack warps)
+    pub const w4_up12_smem: u32 = 217088; // 8*16384 + 4*16384 + 4*2048 + 2*2048 + 4096 + 4096 (212 KiB exact)
+    pub const w4_dn12_smem: u32 = 184320; // 2*2*18432 + 3*2*18432 (180 KiB exact)
+    pub const band_buf_bytes: usize = 256 * 1024;
+    pub const max_band_items: usize = (band_buf_bytes - 256) / 16;
 
     /// The entries of a variant: D parts a stage (1: the tensor core sums 128 inputs a part, 2: 64).
     pub fn symbols(parts: usize) [4][:0]const u8 {
@@ -281,11 +357,30 @@ pub const Thor = struct {
         return m;
     }
 
+    /// 2D TMA box={128,128} SWIZZLE_128B tensor map for native pre-packed W_fp4 [E * T * 128, nst * 128].
+    pub fn weightMapFp4(enc: Encode, w_fp4: u64, row_bytes: usize, total_rows: usize) !TensorMap {
+        return rowsMapFp4Box128(enc, w_fp4, row_bytes, total_rows);
+    }
+
     pub fn w4a4Wanted() bool {
         if (std.c.getenv(w4a4_env)) |v| return enabled(std.mem.span(v));
         // Default ON when --mxfp8 (TF_THOR_DENSE_MXFP8=1), OFF on --exact (strictly lossless BF16/W4A16).
         const mx = if (std.c.getenv("TF_THOR_DENSE_MXFP8")) |v| std.mem.span(v) else return false;
         return enabled(mx) and !std.mem.eql(u8, mx, "");
+    }
+
+    /// Pure helper for v12 native pre-packed MoE toggle (`TF_THOR_V12_MOE=0/1` master, `TF_THOR_MOE_V12` alias).
+    pub fn moeV12WantedFor(v12_v: ?[]const u8, legacy_v: ?[]const u8, w4a4_on: bool) bool {
+        if (v12_v) |v| return enabled(v);
+        if (legacy_v) |v| return enabled(v);
+        return w4a4_on;
+    }
+
+    /// v12 native pre-packed MoE toggle (`TF_THOR_V12_MOE=0` cleanly falls back to legacy BLK=576 v11).
+    pub fn moeV12Wanted() bool {
+        const v12_v = if (std.c.getenv(v12_moe_env)) |v| std.mem.span(v) else null;
+        const leg_v = if (std.c.getenv(moe_v12_env)) |v| std.mem.span(v) else null;
+        return moeV12WantedFor(v12_v, leg_v, w4a4Wanted());
     }
 
     fn align256(x: usize) usize {
@@ -295,6 +390,34 @@ pub const Thor = struct {
     pub fn w4ScratchBytes(n: usize, pairs: usize, dims: usize, width: usize) usize {
         return align256(pairs * (width / 2)) + align256(pairs * (width / 16)) +
             align256(n * (dims / 2)) + align256(n * (dims / 16)) + align256(n * 4);
+    }
+
+    /// Shared byte layout of `s.moe_act` scratch for W4A4 (lets fused Route+Quant pre-populate x_q/x_sf/x_invgs).
+    pub fn w4ScratchLayout(moe_act_scratch: u64, n: usize, pairs: usize, dims: usize, width: usize) W4Scratch {
+        const act_q = moe_act_scratch;
+        const act_sf = act_q + align256(pairs * (width / 2));
+        const x_q = act_sf + align256(pairs * (width / 16));
+        const x_sf = x_q + align256(n * (dims / 2));
+        const x_invgs = x_sf + align256(n * (dims / 16));
+        return .{ .act_q = act_q, .act_sf = act_sf, .x_q = x_q, .x_sf = x_sf, .x_invgs = x_invgs };
+    }
+
+    /// Exact native pre-packed tcgen05 weight byte counts for one MoE layer (4.50 bpw exact, 0 extra bytes vs BLK=576).
+    pub fn nativeLayerBytes(l: experts.Layer) struct { up_fp4: usize, up_sfa: usize, dn_fp4: usize, dn_sfa: usize, total: usize } {
+        const kg_up = l.dims / 32;
+        const nb_up = l.width / 32;
+        const t_up = nb_up / 2;
+        const nst_up = (kg_up + 7) / 8;
+        const up_fp4 = l.experts * t_up * 128 * (nst_up * 128);
+        const up_sfa = l.experts * t_up * nst_up * 2048;
+
+        const kg_dn = l.width / 32;
+        const nb_dn = l.dims / 32;
+        const t_dn = nb_dn / 4;
+        const nst_dn = (kg_dn + 7) / 8;
+        const dn_fp4 = l.experts * t_dn * 128 * (nst_dn * 128);
+        const dn_sfa = l.experts * t_dn * nst_dn * 2048;
+        return .{ .up_fp4 = up_fp4, .up_sfa = up_sfa, .dn_fp4 = dn_fp4, .dn_sfa = dn_sfa, .total = up_fp4 + up_sfa + dn_fp4 + dn_sfa };
     }
 
     pub fn variantSmem16(v: Variant) u32 {
@@ -389,8 +512,52 @@ pub const Thor = struct {
                         t.w4a4 = w4;
                     }
                 } else |_| {}
+                if (moeV12Wanted()) {
+                    if (t.mod.function("tf_thor_pack_w4_native_up")) |pu| {
+                        if (t.mod.function("tf_thor_pack_w4_native_down")) |pd| {
+                            if (t.mod.function("tf_thor_moe_band_bounds")) |bb| {
+                                if (t.mod.function("tf_thor_up_w4a4_v12")) |uv| {
+                                    if (t.mod.function("tf_thor_down_w4a4_sum_v12")) |dv| {
+                                        try uv.allowDynamicShared(w4_up12_smem);
+                                        try dv.allowDynamicShared(w4_dn12_smem);
+                                        var dy16: ?Function = null;
+                                        if (t.mod.function("tf_thor_down_w4a4_y16_v12")) |fy16| {
+                                            try fy16.allowDynamicShared(w4_dn12_smem);
+                                            dy16 = fy16;
+                                        } else |_| {}
+                                        t.w4_v12 = .{ .pack_up = pu, .pack_down = pd, .band_bounds = bb, .up_v12 = uv, .down_sum_v12 = dv, .down_y16_v12 = dy16 };
+                                        if (std.c.getenv(w4_tile_env) == null and std.c.getenv(exp_tile_env) == null) {
+                                            t.w4_tile = default_w4_tile_v12;
+                                        }
+                                        if (std.c.getenv(dn_bands_env)) |x| {
+                                            const parsed = std.fmt.parseInt(i32, std.mem.span(x), 10) catch 0;
+                                            t.dn_bands = @max(@as(i32, 0), @min(@as(i32, 16), parsed));
+                                        }
+                                        if (std.c.getenv(dn_band_tile_env)) |x| {
+                                            const parsed = std.fmt.parseInt(i32, std.mem.span(x), 10) catch 1024;
+                                            t.dn_band_tile = @max(@as(i32, 0), parsed);
+                                        }
+                                        if (std.c.getenv(dn_v12_mode_env)) |x| {
+                                            const parsed = std.fmt.parseInt(u8, std.mem.span(x), 10) catch 0;
+                                            t.dn_v12_mode = @min(@as(u8, 2), parsed);
+                                        }
+                                    } else |_| {}
+                                } else |_| {}
+                            } else |_| {}
+                        } else |_| {}
+                    } else |_| {}
+                }
             }
-            if (t.b36_32 != null or t.b36_64 != null or (t.w4a4 != null and t.w4a4.?.up_dyn != null)) {
+            if (t.w4_v12 != null) {
+                var bb = try memory.DeviceBuffer.alloc(d, band_buf_bytes);
+                errdefer bb.free();
+                try bb.fill8(0, null);
+                t.band_buf = bb;
+                const cache = try std.heap.page_allocator.create(NativeCache);
+                cache.* = .{ .d = d };
+                t.native_cache = cache;
+            }
+            if (t.b36_32 != null or t.b36_64 != null or (t.w4a4 != null and t.w4a4.?.up_dyn != null) or t.w4_v12 != null) {
                 var ctr = try memory.DeviceBuffer.alloc(d, 256);
                 errdefer ctr.free();
                 try ctr.fill8(0, null);
@@ -419,6 +586,12 @@ pub const Thor = struct {
     }
 
     pub fn unload(t: *Thor) void {
+        if (t.native_cache) |cache| {
+            cache.deinit();
+            std.heap.page_allocator.destroy(cache);
+            t.native_cache = null;
+        }
+        if (t.band_buf) |*b| b.free();
         if (t.dyn_ctr) |*c| c.free();
         t.mod.unload();
     }
@@ -460,6 +633,363 @@ pub const Thor = struct {
 
     pub fn hasW4A4Sum(t: *const Thor) bool {
         return t.w4a4 != null and t.w4a4.?.up_dyn != null and t.w4a4.?.down_sum_dyn != null and t.dyn_ctr != null and t.rows_map != null;
+    }
+
+    /// True when v12 native pre-packed MoE (UP-B8 + token-banded L2-co-resident DN_SUM) is loaded and ready.
+    pub fn hasW4A4V12(t: *const Thor) bool {
+        return t.w4_v12 != null and t.band_buf != null and t.dyn_ctr != null and t.rows_map != null and t.native_cache != null;
+    }
+
+    /// True when v12 native pre-packed DN_Y16 fast path (`tf_thor_down_w4a4_y16_v12`) is loaded and ready.
+    pub fn hasW4A4Y16V12(t: *const Thor) bool {
+        return t.hasW4A4V12() and t.w4_v12.?.down_y16_v12 != null;
+    }
+
+    /// Eager load-time pre-packing of one NVFP4 MoE layer into native tcgen05 layout (0 ms on first cold prefill).
+    pub fn prepackNative(t: *const Thor, s: Stream, l: experts.Layer) !bool {
+        if (!t.hasW4A4V12() or !takes(l, .up)) return false;
+        if (l.dims > 2048 or l.width > 512 or l.dims % 256 != 0 or l.width % 256 != 0) return false;
+        _ = t.getOrPackNative(s, l) catch return false;
+        return true;
+    }
+
+    /// One-time GPU conversion of a layer's BLK=576 weights into native pre-packed tcgen05 FP4 + SFA layout (0 extra bytes vs BLK=576).
+    pub fn packNativeLayer(t: *const Thor, d: *const driver_.Driver, s: Stream, l: experts.Layer) !NativeLayer {
+        const v12 = t.w4_v12 orelse return error.OptionNotBuilt;
+        const enc = t.rows_map orelse return error.OptionNotBuilt;
+        const sz = nativeLayerBytes(l);
+        const kg_up = l.dims / 32;
+        const nb_up = l.width / 32;
+        const t_up = nb_up / 2;
+        const nst_up = (kg_up + 7) / 8;
+        const kg_dn = l.width / 32;
+        const nb_dn = l.dims / 32;
+        const t_dn = nb_dn / 4;
+        const nst_dn = (kg_dn + 7) / 8;
+
+        var w_up_fp4 = try memory.DeviceBuffer.alloc(d, sz.up_fp4);
+        errdefer w_up_fp4.free();
+        var w_up_sfa = try memory.DeviceBuffer.alloc(d, sz.up_sfa);
+        errdefer w_up_sfa.free();
+        var w_dn_fp4 = try memory.DeviceBuffer.alloc(d, sz.dn_fp4);
+        errdefer w_dn_fp4.free();
+        var w_dn_sfa = try memory.DeviceBuffer.alloc(d, sz.dn_sfa);
+        errdefer w_dn_sfa.free();
+
+        {
+            var a: launch_.Args = .{};
+            a.add(l.up);
+            a.add(w_up_fp4.ptr);
+            a.add(w_up_sfa.ptr);
+            a.add(@as(i32, @intCast(l.experts)));
+            a.add(@as(i32, @intCast(kg_up)));
+            a.add(@as(i32, @intCast(nb_up)));
+            try launch_.launch(v12.pack_up, .{
+                .grid = .{ .x = @intCast(nst_up), .y = @intCast(t_up), .z = @intCast(l.experts) },
+                .block = .{ .x = 128, .y = 1, .z = 1 },
+            }, s, &a);
+        }
+        {
+            var a: launch_.Args = .{};
+            a.add(l.down);
+            a.add(w_dn_fp4.ptr);
+            a.add(w_dn_sfa.ptr);
+            a.add(@as(i32, @intCast(l.experts)));
+            a.add(@as(i32, @intCast(kg_dn)));
+            a.add(@as(i32, @intCast(nb_dn)));
+            try launch_.launch(v12.pack_down, .{
+                .grid = .{ .x = @intCast(nst_dn), .y = @intCast(t_dn), .z = @intCast(l.experts) },
+                .block = .{ .x = 128, .y = 1, .z = 1 },
+            }, s, &a);
+        }
+        return .{
+            .src_up = l.up,
+            .src_down = l.down,
+            .w_up_fp4 = w_up_fp4,
+            .w_up_sfa = w_up_sfa,
+            .w_dn_fp4 = w_dn_fp4,
+            .w_dn_sfa = w_dn_sfa,
+            .tmx_w_up = try weightMapFp4(enc, w_up_fp4.ptr, nst_up * 128, l.experts * t_up * 128),
+            .tmx_w_dn = try weightMapFp4(enc, w_dn_fp4.ptr, nst_dn * 128, l.experts * t_dn * 128),
+            .experts = l.experts,
+            .dims = l.dims,
+            .width = l.width,
+        };
+    }
+
+    /// Lazy per-layer native cache lookup/populate (packs once on first prompt pass for a layer; O(1) hit thereafter).
+    pub fn getOrPackNative(t: *const Thor, s: Stream, l: experts.Layer) !*const NativeLayer {
+        const cache = t.native_cache orelse return error.OptionNotBuilt;
+        if (cache.find(l.up, l.down)) |hit| return hit;
+        if (cache.len >= cache.entries.len) return error.OutOfMemory;
+        cache.entries[cache.len] = try t.packNativeLayer(cache.d, s, l);
+        const idx = cache.len;
+        cache.len += 1;
+        return &cache.entries[idx];
+    }
+
+    /// v12 Track M2 winning DN_Y16 path (-111.2 ms @ 32K, -81.6 ms @ 16K, 100% bit-exact):
+    /// optional quant (skipped when `prequantized` via fused Route+Quant) -> persistent B-resident TPU=8 UP-B8
+    /// -> native pre-packed 0-unpack-warp TPU=8 DN_Y16_v12 writing paired BF16 slots directly into `out_y`.
+    pub fn runW4A4Y16V12(t: *const Thor, s: Stream, x_bf16: u64, l: experts.Layer, p: grouped.Plan, moe_act_scratch: u64, out_y: u64, n: usize, slots: usize, items: usize, skip: i32, prequantized: bool) !void {
+        const nat = try t.getOrPackNative(s, l);
+        try t.runW4A4Y16V12Packed(s, x_bf16, l, nat, p, moe_act_scratch, out_y, n, slots, items, skip, prequantized);
+    }
+
+    pub fn runW4A4Y16V12Packed(t: *const Thor, s: Stream, x_bf16: u64, l: experts.Layer, nat: *const NativeLayer, p: grouped.Plan, moe_act_scratch: u64, out_y: u64, n: usize, slots: usize, items: usize, skip: i32, prequantized: bool) !void {
+        const v12 = t.w4_v12 orelse return error.OptionNotBuilt;
+        const dy16 = v12.down_y16_v12 orelse return error.OptionNotBuilt;
+        const enc = t.rows_map orelse return error.OptionNotBuilt;
+        const ctr = t.dyn_ctr orelse return error.OptionNotBuilt;
+        const pairs = n * slots;
+        const sc = w4ScratchLayout(moe_act_scratch, n, pairs, l.dims, l.width);
+
+        // 1. Per-row NVFP4 quant (skipped when tf_thor_route_quant_v12 already populated x_q/x_sf/x_invgs!)
+        if (!prequantized) {
+            const w4 = t.w4a4 orelse return error.OptionNotBuilt;
+            var qa: launch_.Args = .{};
+            qa.add(x_bf16);
+            qa.add(@as(i32, @intCast(l.dims)));
+            qa.add(@as(i32, @intCast(n)));
+            qa.add(@as(i32, @intCast(l.dims)));
+            qa.add(sc.x_q);
+            qa.add(sc.x_sf);
+            qa.add(sc.x_invgs);
+            const qgrid: u32 = @intCast((n + 3) / 4);
+            try launch_.launch(w4.quant, .{ .grid = .{ .x = qgrid, .y = 1, .z = 1 }, .block = .{ .x = 128, .y = 1, .z = 1 } }, s, &qa);
+        }
+
+        // 2. Native pre-packed persistent B-resident TPU=8 UP-B8 (0 unpack warps, 32B-sector out_sf!)
+        {
+            const nb = l.width / 32;
+            const kg = l.dims / 32;
+            const tiles_up = nb / 2;
+            const tu = (tiles_up + 7) / 8;
+            const units = items * tu;
+            if (units > 0) {
+                var ua: launch_.Args = .{};
+                ua.add(sc.x_sf);
+                ua.add(sc.x_invgs);
+                ua.add(@as(i32, @intCast(l.dims / 16)));
+                ua.add(@as(i32, @intCast(slots)));
+                ua.add(nat.w_up_sfa.ptr);
+                ua.add(l.up_scale);
+                ua.add(@as(i32, @intCast(kg)));
+                ua.add(@as(i32, @intCast(nb)));
+                ua.add(p.items);
+                ua.add(p.counts);
+                ua.add(p.members);
+                ua.add(sc.act_q);
+                ua.add(sc.act_sf);
+                ua.add(@as(i32, @intCast(l.width)));
+                ua.add(@as(f32, 0.0));
+                ua.add(skip);
+                ua.add(@as(i32, @intCast(items)));
+                ua.add(try rowsMapFp4(enc, sc.x_q, l.dims / 2));
+                ua.add(nat.tmx_w_up);
+                ua.add(ctr.ptr);
+                const ugrid: u32 = @intCast(@min(units, t.sms));
+                try launch_.launch(v12.up_v12, .{ .grid = .{ .x = ugrid, .y = 1, .z = 1 }, .block = .{ .x = w4_up12_threads, .y = 1, .z = 1 }, .shared = w4_up12_smem }, s, &ua);
+            }
+        }
+
+        // 3. Native pre-packed 0-unpack-warp TPU=8 DN_Y16_v12 (2D TMA act_q + W_down_fp4, 100% bit-exact paired BF16!)
+        {
+            const nb = l.dims / 32;
+            const kg = l.width / 32;
+            const tiles = nb / 4;
+            const units = items * ((tiles + 7) / 8);
+            if (units > 0) {
+                var da: launch_.Args = .{};
+                da.add(sc.act_sf);
+                da.add(@as(i32, @intCast(l.width / 16)));
+                da.add(nat.w_dn_sfa.ptr);
+                da.add(l.down_scale);
+                da.add(@as(i32, @intCast(kg)));
+                da.add(@as(i32, @intCast(nb)));
+                da.add(p.items);
+                da.add(p.counts);
+                da.add(p.members);
+                da.add(out_y);
+                da.add(@as(i32, @intCast(l.dims)));
+                da.add(skip);
+                da.add(@as(i32, @intCast(items)));
+                da.add(try rowsMapFp4Box128(enc, sc.act_q, l.width / 2, pairs));
+                da.add(nat.tmx_w_dn);
+                da.add(ctr.ptr);
+                const dgrid: u32 = @intCast(@min(units, t.sms));
+                try launch_.launch(dy16, .{ .grid = .{ .x = dgrid, .y = 1, .z = 1 }, .block = .{ .x = w4_dn12_threads, .y = 1, .z = 1 }, .shared = w4_dn12_smem }, s, &da);
+            }
+        }
+    }
+
+    /// v12 Track M2 native pre-packed MoE pass: optional quant (skipped when `prequantized` via fused Route+Quant)
+    /// -> persistent B-resident TPU=8 UP-B8 -> <3us band_bounds -> token-banded L2-co-resident cg-outer DN_SUM.
+    pub fn runW4A4SumV12(t: *const Thor, s: Stream, x_bf16: u64, l: experts.Layer, p: grouped.Plan, moe_act_scratch: u64, wts: u64, out_sum: u64, n: usize, slots: usize, items: usize, skip: i32, prequantized: bool) !void {
+        const nat = try t.getOrPackNative(s, l);
+        try t.runW4A4SumV12Packed(s, x_bf16, l, nat, p, moe_act_scratch, wts, out_sum, n, slots, items, skip, prequantized);
+    }
+
+    pub fn runW4A4SumV12Packed(t: *const Thor, s: Stream, x_bf16: u64, l: experts.Layer, nat: *const NativeLayer, p: grouped.Plan, moe_act_scratch: u64, wts: u64, out_sum: u64, n: usize, slots: usize, items: usize, skip: i32, prequantized: bool) !void {
+        const v12 = t.w4_v12 orelse return error.OptionNotBuilt;
+        const enc = t.rows_map orelse return error.OptionNotBuilt;
+        const ctr = t.dyn_ctr orelse return error.OptionNotBuilt;
+        const bbuf = t.band_buf orelse return error.OptionNotBuilt;
+        const pairs = n * slots;
+        const sc = w4ScratchLayout(moe_act_scratch, n, pairs, l.dims, l.width);
+
+        // 1. Per-row NVFP4 quant (skipped when tf_thor_route_quant_v12 already populated x_q/x_sf/x_invgs!)
+        if (!prequantized) {
+            const w4 = t.w4a4 orelse return error.OptionNotBuilt;
+            var qa: launch_.Args = .{};
+            qa.add(x_bf16);
+            qa.add(@as(i32, @intCast(l.dims)));
+            qa.add(@as(i32, @intCast(n)));
+            qa.add(@as(i32, @intCast(l.dims)));
+            qa.add(sc.x_q);
+            qa.add(sc.x_sf);
+            qa.add(sc.x_invgs);
+            const qgrid: u32 = @intCast((n + 3) / 4);
+            try launch_.launch(w4.quant, .{ .grid = .{ .x = qgrid, .y = 1, .z = 1 }, .block = .{ .x = 128, .y = 1, .z = 1 } }, s, &qa);
+        }
+
+        // 2. Native pre-packed persistent B-resident TPU=8 UP-B8 (0 unpack warps, 32B-sector out_sf!)
+        {
+            const nb = l.width / 32;
+            const kg = l.dims / 32;
+            const tiles_up = nb / 2;
+            const tu = (tiles_up + 7) / 8;
+            const units = items * tu;
+            if (units > 0) {
+                var ua: launch_.Args = .{};
+                ua.add(sc.x_sf);
+                ua.add(sc.x_invgs);
+                ua.add(@as(i32, @intCast(l.dims / 16)));
+                ua.add(@as(i32, @intCast(slots)));
+                ua.add(nat.w_up_sfa.ptr);
+                ua.add(l.up_scale);
+                ua.add(@as(i32, @intCast(kg)));
+                ua.add(@as(i32, @intCast(nb)));
+                ua.add(p.items);
+                ua.add(p.counts);
+                ua.add(p.members);
+                ua.add(sc.act_q);
+                ua.add(sc.act_sf);
+                ua.add(@as(i32, @intCast(l.width)));
+                ua.add(@as(f32, 0.0));
+                ua.add(skip);
+                ua.add(@as(i32, @intCast(items)));
+                ua.add(try rowsMapFp4(enc, sc.x_q, l.dims / 2));
+                ua.add(nat.tmx_w_up);
+                ua.add(ctr.ptr);
+                const ugrid: u32 = @intCast(@min(units, t.sms));
+                try launch_.launch(v12.up_v12, .{ .grid = .{ .x = ugrid, .y = 1, .z = 1 }, .block = .{ .x = w4_up12_threads, .y = 1, .z = 1 }, .shared = w4_up12_smem }, s, &ua);
+            }
+        }
+
+        // 3. Token-band bounds builder (1 CTA, 512 threads, < 3 us): exact (expert, band) work items
+        const num_bands: usize = if (t.dn_bands > 0)
+            @min(@as(usize, 16), @as(usize, @intCast(t.dn_bands)))
+        else
+            @max(@as(usize, 1), @min(@as(usize, 16), (n + 8191) / 8192));
+        const band_offs_ptr = bbuf.ptr;
+        const band_items_ptr = bbuf.ptr + 256;
+        {
+            var ba: launch_.Args = .{};
+            ba.add(p.items);
+            ba.add(p.counts);
+            ba.add(p.members);
+            ba.add(@as(i32, @intCast(items)));
+            ba.add(@as(i32, @intCast(l.experts)));
+            ba.add(@as(i32, @intCast(n)));
+            ba.add(@as(i32, @intCast(slots)));
+            ba.add(skip);
+            ba.add(@as(i32, @intCast(num_bands)));
+            ba.add(t.dn_band_tile);
+            ba.add(@as(i32, @intCast(max_band_items)));
+            ba.add(band_items_ptr);
+            ba.add(band_offs_ptr);
+            try launch_.launch(v12.band_bounds, .{ .grid = .{ .x = 1, .y = 1, .z = 1 }, .block = .{ .x = 512, .y = 1, .z = 1 } }, s, &ba);
+        }
+
+        // 4. Token-banded L2-co-resident cg-outer DN_SUM v12 (TPU=2 -> 18.0 MiB W_down[cg] + 8.0 MiB out_sum_band < 32 MiB L2!)
+        {
+            const nb = l.dims / 32;
+            const kg = l.width / 32;
+            const tiles = nb / 4;
+            const tpu_arg: i32 = if (t.w4_sum_tpu > 0) t.w4_sum_tpu else 2;
+            const tpu_eff: usize = @min(tiles, @as(usize, @intCast(tpu_arg)));
+            const num_cgs: usize = (tiles + tpu_eff - 1) / tpu_eff;
+            const tmx_act = try rowsMapFp4Box128(enc, sc.act_q, l.width / 2, pairs);
+            const dgrid: u32 = @intCast(t.sms);
+
+            const launchWave = struct {
+                fn go(
+                    f: Function,
+                    st: Stream,
+                    grid_x: u32,
+                    act_sf_p: u64,
+                    sf_st: i32,
+                    w_sfa_p: u64,
+                    dn_scale_p: u64,
+                    kg_i: i32,
+                    nb_i: i32,
+                    b_items_p: u64,
+                    b_offs_p: u64,
+                    members_p: u64,
+                    wts_p: u64,
+                    slots_i: i32,
+                    out_p: u64,
+                    m_i: i32,
+                    n_i: i32,
+                    nbands_i: i32,
+                    tmx_a: TensorMap,
+                    tmx_w: TensorMap,
+                    ctr_p: u64,
+                    tpu_i: i32,
+                    cg_only: i32,
+                    band_only: i32,
+                ) !void {
+                    var da: launch_.Args = .{};
+                    da.add(act_sf_p);
+                    da.add(sf_st);
+                    da.add(w_sfa_p);
+                    da.add(dn_scale_p);
+                    da.add(kg_i);
+                    da.add(nb_i);
+                    da.add(b_items_p);
+                    da.add(b_offs_p);
+                    da.add(members_p);
+                    da.add(wts_p);
+                    da.add(slots_i);
+                    da.add(out_p);
+                    da.add(m_i);
+                    da.add(n_i);
+                    da.add(nbands_i);
+                    da.add(tmx_a);
+                    da.add(tmx_w);
+                    da.add(ctr_p);
+                    da.add(tpu_i);
+                    da.add(cg_only);
+                    da.add(band_only);
+                    try launch_.launch(f, .{ .grid = .{ .x = grid_x, .y = 1, .z = 1 }, .block = .{ .x = w4_dn12_threads, .y = 1, .z = 1 }, .shared = w4_dn12_smem }, st, &da);
+                }
+            }.go;
+
+            if (t.dn_v12_mode == 0) {
+                try launchWave(v12.down_sum_v12, s, dgrid, sc.act_sf, @intCast(l.width / 16), nat.w_dn_sfa.ptr, l.down_scale, @intCast(kg), @intCast(nb), band_items_ptr, band_offs_ptr, p.members, wts, @intCast(slots), out_sum, @intCast(n), @intCast(l.dims), @intCast(num_bands), tmx_act, nat.tmx_w_dn, ctr.ptr, tpu_arg, -1, -1);
+            } else if (t.dn_v12_mode == 1) {
+                for (0..num_cgs) |cg| {
+                    try launchWave(v12.down_sum_v12, s, dgrid, sc.act_sf, @intCast(l.width / 16), nat.w_dn_sfa.ptr, l.down_scale, @intCast(kg), @intCast(nb), band_items_ptr, band_offs_ptr, p.members, wts, @intCast(slots), out_sum, @intCast(n), @intCast(l.dims), @intCast(num_bands), tmx_act, nat.tmx_w_dn, ctr.ptr, tpu_arg, @intCast(cg), -1);
+                }
+            } else {
+                for (0..num_cgs) |cg| {
+                    for (0..num_bands) |b| {
+                        try launchWave(v12.down_sum_v12, s, dgrid, sc.act_sf, @intCast(l.width / 16), nat.w_dn_sfa.ptr, l.down_scale, @intCast(kg), @intCast(nb), band_items_ptr, band_offs_ptr, p.members, wts, @intCast(slots), out_sum, @intCast(n), @intCast(l.dims), @intCast(num_bands), tmx_act, nat.tmx_w_dn, ctr.ptr, tpu_arg, @intCast(cg), @intCast(b));
+                    }
+                }
+            }
+        }
     }
 
     pub fn runExp(t: *const Thor, s: Stream, epi: experts.Epi, in: experts.Rows, l: experts.Layer, p: grouped.Plan, out: u64, items: usize, skip: i32, y16: bool) !void {
@@ -855,4 +1385,31 @@ test "b36 high-batch kernels: shared limits and row/width gating" {
     wide.width = 640;
     try std.testing.expect(!t.takesB36_32(wide, 64));
     try std.testing.expect(!t.takesB36_64(wide));
+}
+
+test "v12 native pre-packed MoE: exact 4.50 bpw parity with BLK=576 and SMEM bounds" {
+    try std.testing.expectEqual(@as(u32, 640), Thor.w4_up12_threads);
+    try std.testing.expectEqual(@as(u32, 608), Thor.w4_dn12_threads);
+    try std.testing.expectEqual(@as(u32, 217088), Thor.w4_up12_smem);
+    try std.testing.expectEqual(@as(u32, 184320), Thor.w4_dn12_smem);
+    try std.testing.expect(Thor.w4_up12_smem + 6144 <= 232448);
+    try std.testing.expect(Thor.w4_dn12_smem + 6144 <= 232448);
+    const layer: experts.Layer = .{ .format = .nvfp4, .up = 1, .down = 2, .width = 512, .dims = 2048, .experts = 256 };
+    const sz = Thor.nativeLayerBytes(layer);
+    try std.testing.expectEqual(experts.Nvfp4Experts.bytes(256, 512, 2048, 2), sz.up_fp4 + sz.up_sfa);
+    try std.testing.expectEqual(experts.Nvfp4Experts.bytes(256, 2048, 512, 1), sz.dn_fp4 + sz.dn_sfa);
+    try std.testing.expectEqual(@as(usize, 432 * 1024 * 1024), sz.total);
+    const sc = Thor.w4ScratchLayout(0x10000, 16384, 16384 * 9, 2048, 512);
+    try std.testing.expectEqual(@as(u64, 0x10000), sc.act_q);
+    try std.testing.expect(sc.x_invgs + 16384 * 4 <= 0x10000 + Thor.w4ScratchBytes(16384, 16384 * 9, 2048, 512));
+    try std.testing.expect(Thor.moeV12WantedFor(null, null, true));
+    try std.testing.expect(!Thor.moeV12WantedFor(null, null, false));
+    try std.testing.expect(!Thor.moeV12WantedFor("0", "1", true));
+    try std.testing.expect(Thor.moeV12WantedFor("1", "0", false));
+    try std.testing.expect(!Thor.moeV12WantedFor(null, "0", true));
+    comptime {
+        _ = &Thor.hasW4A4Y16V12;
+        _ = &Thor.prepackNative;
+        _ = &Thor.runW4A4Y16V12;
+    }
 }

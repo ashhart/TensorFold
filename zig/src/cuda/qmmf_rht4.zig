@@ -61,7 +61,7 @@ fn flagOn(name: [*:0]const u8) bool {
 }
 
 pub fn requested() bool {
-    return flagOn("TF_THOR_DENSE_RHT4") or flagOn("TF_THOR_HC_RHT4");
+    return flagOn("TF_THOR_DENSE_RHT4") or flagOn("TF_THOR_HC_RHT4") or flagOn("TF_THOR_DENSE_ALL_NVFP4") or flagOn("TF_THOR_V12_DENSE");
 }
 
 /// Thor-optimal split-K slices for RHT-NVFP4 (shape-only -> 100% row-independent Plain === MTP === DFlash2):

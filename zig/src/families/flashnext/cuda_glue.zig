@@ -678,6 +678,12 @@ pub const Glue = struct {
     pub fn routerTopkMany(g: *const Glue, s: cuda.Stream, x: u64, w: u64, logits_scratch: u64, pick: u64, wts: u64, x_stride: usize, rows: usize, slots: usize) !void {
         try g.route.logitsTopk(s, x, x_stride, w, logits_scratch, pick, wts, rows, wt.dims, wt.experts_n, slots - 1, slots, true);
     }
+
+    /// v12 Track M2 fused persistent TMA Route + Top-K Softmax + NVFP4 Quantization (100% bit-exact).
+    /// Returns true if BOTH routing and NVFP4 quant into `(x_q, x_sf, x_invgs)` ran; false if it fell back to routing only.
+    pub fn routerTopkQuantMany(g: *const Glue, s: cuda.Stream, x: u64, w: u64, logits_scratch: u64, pick: u64, wts: u64, x_q: u64, x_sf: u64, x_invgs: u64, x_stride: usize, rows: usize, slots: usize) !bool {
+        return g.route.logitsTopkQuant(s, x, x_stride, w, logits_scratch, pick, wts, x_q, x_sf, x_invgs, rows, wt.dims, wt.experts_n, slots - 1, slots, true);
+    }
 };
 
 test "every entry point has its own bit" {

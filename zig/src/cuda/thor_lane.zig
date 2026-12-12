@@ -30,17 +30,25 @@ pub const rows_env = "TF_THOR_LANE_MIN_ROWS";
 pub const mx8_gemm_env = "TF_THOR_LANE_MXFP8_GEMM";
 pub const mx8_min_n_env = "TF_THOR_LANE_MXFP8_MIN_N";
 pub const mx8_min_k_env = "TF_THOR_LANE_MXFP8_MIN_K";
+pub const nvfp4_min_n_env = "TF_THOR_LANE_NVFP4_MIN_N";
+pub const nvfp4_min_k_env = "TF_THOR_LANE_NVFP4_MIN_K";
 pub const cache_env = "TF_THOR_LANE_CACHE";
 pub const cache_mb_env = "TF_THOR_LANE_CACHE_MB";
+pub const fp4_nvfp4_env = "TF_THOR_LANE_FP4_NVFP4";
 pub const rht4_nvfp4_env = "TF_THOR_LANE_RHT4_NVFP4";
 pub const mx8_nvfp4_env = "TF_THOR_LANE_MXFP8_NVFP4";
+pub const v12_dense_env = "TF_THOR_V12_DENSE";
 pub const act_cache_env = "TF_THOR_LANE_ACT_CACHE";
 pub const autotune_env = "TF_THOR_LANE_AUTOTUNE";
 pub const default_min_rows: usize = 513;
-/// Lowered from 4096 -> 512 so lin_out (2048x4096), qsa_out (2048x4096), shared_gate/up (512x2048),
-/// shared_down (2048x512), and ple_key/val stay on 284 TF MXFP8 / 472.5 TF NVFP4 instead of 124 TF BF16.
+/// Lowered from 4096 -> 512 so lin_out (2048x4096), qsa_out (2048x4096), shared_gate/up (512x2048 or stitched
+/// 1024x2048), shared_down (2048x512), and ple_key/val stay on 284 TF MXFP8 / 1,035 TF NVFP4 instead of 124 TF BF16.
 pub const default_mx8_min_n: usize = 512;
 pub const default_mx8_min_k: usize = 512;
+/// Native NVFP4 (ootst) floor: N>=512, K>=256 covers in_proj (12352x2048), self_attn.proj (9856x2048),
+/// out_proj (2048x4096), shared_gate/up (512/1024x2048), shared_down (2048x512), ple (8192x2048), and hc_up (8192x256).
+pub const default_nvfp4_min_n: usize = 512;
+pub const default_nvfp4_min_k: usize = 256;
 pub const default_cache_mb: usize = 4096;
 /// Fixed NVFP4 activation global scale matching thor_experts_w4a4.cuh (W4_ACT_GS = 4.0 -> max block amax 672).
 pub const nvfp4_act_gs: f32 = 4.0;
@@ -95,6 +103,16 @@ pub fn mx8MinNFrom(v: ?[]const u8) usize {
 pub fn mx8MinKFrom(v: ?[]const u8) usize {
     const s = v orelse return default_mx8_min_k;
     return std.fmt.parseInt(usize, s, 10) catch default_mx8_min_k;
+}
+
+pub fn nvfp4MinNFrom(v: ?[]const u8) usize {
+    const s = v orelse return default_nvfp4_min_n;
+    return std.fmt.parseInt(usize, s, 10) catch default_nvfp4_min_n;
+}
+
+pub fn nvfp4MinKFrom(v: ?[]const u8) usize {
+    const s = v orelse return default_nvfp4_min_k;
+    return std.fmt.parseInt(usize, s, 10) catch default_nvfp4_min_k;
 }
 
 pub fn cacheBytesFrom(cache_v: ?[]const u8, mb_v: ?[]const u8) usize {
@@ -193,6 +211,7 @@ pub const Nvfp4Layout = struct {
 };
 
 const PlanKind = enum(u2) { bf16 = 0, mx8 = 1, nvfp4 = 2 };
+const ActKind = enum(u2) { bf16 = 0, mx8 = 1, nvfp4_rht4 = 2, nvfp4_plain = 3 };
 const Key = struct { m: u64, n: u64, k: u64, ld: u64, out: u8, kind: PlanKind = .bf16 };
 
 const CachedMx8 = struct {
@@ -208,8 +227,8 @@ const CachedNvfp4 = struct {
 
 /// Single-reuse activation quantization cache for back-to-back sibling projections reading the same input buffer
 /// (e.g. shared_gate -> shared_up on s.mixed, ple_key -> ple_val on s.ple_emb). Guarded by 9 exact invariants
-/// including y != last_y, w.codes != last_w_codes, w.n == last_n, and invalidated immediately after 1 reuse or
-/// any non-matching call so mutated buffers can never reuse stale quantized activations.
+/// including y != last_y, w.codes != last_w_codes, w.n == last_n, distinct plain vs RHT4 activation basis,
+/// and invalidated immediately after 1 reuse or any non-matching call so mutated buffers never reuse stale state.
 const ActCache = struct {
     valid: bool = false,
     x: u64 = 0,
@@ -221,9 +240,9 @@ const ActCache = struct {
     k: usize = 0,
     x_q: u64 = 0,
     x_sf: u64 = 0,
-    kind: PlanKind = .bf16,
+    kind: ActKind = .bf16,
 
-    fn matches(c: ActCache, x: u64, y: u64, w_codes: u64, ldx: usize, m: usize, n: usize, k: usize, x_q: u64, x_sf: u64, kind: PlanKind) bool {
+    fn matches(c: ActCache, x: u64, y: u64, w_codes: u64, ldx: usize, m: usize, n: usize, k: usize, x_q: u64, x_sf: u64, kind: ActKind) bool {
         return c.valid and c.kind == kind and c.x == x and c.y != y and c.w_codes != w_codes and
             c.ldx == ldx and c.m == m and c.n == n and c.k == k and c.x_q == x_q and c.x_sf == x_sf;
     }
@@ -257,12 +276,17 @@ pub const Thor = struct {
     unpack_rht4: ?Function = null,
     repack_mx: ?Function = null,
     repack_rht4: ?Function = null,
+    repack_fp4_nvfp4: ?Function = null,
     repack_rht4_nvfp4: ?Function = null,
     quant_mx: ?Function = null,
+    quant_fp4_nvfp4: ?Function = null,
     quant_rht4_nvfp4: ?Function = null,
     mx8_gemm: bool = false,
     mx8_min_n: usize = default_mx8_min_n,
     mx8_min_k: usize = default_mx8_min_k,
+    nvfp4_min_n: usize = default_nvfp4_min_n,
+    nvfp4_min_k: usize = default_nvfp4_min_k,
+    fp4_nvfp4: bool = false,
     rht4_nvfp4: bool = false,
     mx8_nvfp4: bool = false,
     act_cache_on: bool = true,
@@ -300,11 +324,15 @@ pub const Thor = struct {
         const mx8_wanted = enabled(if (std.c.getenv(mx8_gemm_env)) |v| std.mem.span(v) else null);
         const mx8_min_n = mx8MinNFrom(if (std.c.getenv(mx8_min_n_env)) |v| std.mem.span(v) else null);
         const mx8_min_k = mx8MinKFrom(if (std.c.getenv(mx8_min_k_env)) |v| std.mem.span(v) else null);
+        const nvfp4_min_n = nvfp4MinNFrom(if (std.c.getenv(nvfp4_min_n_env)) |v| std.mem.span(v) else null);
+        const nvfp4_min_k = nvfp4MinKFrom(if (std.c.getenv(nvfp4_min_k_env)) |v| std.mem.span(v) else null);
         const max_cache_bytes = cacheBytesFrom(
             if (std.c.getenv(cache_env)) |v| std.mem.span(v) else null,
             if (std.c.getenv(cache_mb_env)) |v| std.mem.span(v) else null,
         );
-        const rht4_nvfp4_wanted = enabled(if (std.c.getenv(rht4_nvfp4_env)) |v| std.mem.span(v) else null);
+        const v12_dense_on = enabled(if (std.c.getenv(v12_dense_env)) |v| std.mem.span(v) else null);
+        const fp4_nvfp4_wanted = v12_dense_on and enabled(if (std.c.getenv(fp4_nvfp4_env)) |v| std.mem.span(v) else null);
+        const rht4_nvfp4_wanted = v12_dense_on and enabled(if (std.c.getenv(rht4_nvfp4_env)) |v| std.mem.span(v) else null);
         const mx8_nvfp4_wanted = optIn(if (std.c.getenv(mx8_nvfp4_env)) |v| std.mem.span(v) else null);
         const act_cache_on = enabled(if (std.c.getenv(act_cache_env)) |v| std.mem.span(v) else null);
         const autotune_on = enabled(if (std.c.getenv(autotune_env)) |v| std.mem.span(v) else null);
@@ -333,9 +361,12 @@ pub const Thor = struct {
         const repack_mx = if (mx8_wanted) mod.function("tf_thor_lane_repack_mxfp8") catch null else null;
         const repack_rht4 = if (mx8_wanted) mod.function("tf_thor_lane_repack_rht4_mx8") catch null else null;
         const quant_mx = if (mx8_wanted) mod.function("tf_thor_lane_quant_mxfp8") catch null else null;
+        const repack_fp4_nvfp4 = if (fp4_nvfp4_wanted) mod.function("tf_thor_lane_repack_fp4_nvfp4") catch null else null;
+        const quant_fp4_nvfp4 = if (fp4_nvfp4_wanted) mod.function("tf_thor_lane_quant_fp4_nvfp4") catch null else null;
         const repack_rht4_nvfp4 = if (rht4_nvfp4_wanted) mod.function("tf_thor_lane_repack_rht4_nvfp4") catch null else null;
         const quant_rht4_nvfp4 = if (rht4_nvfp4_wanted or mx8_nvfp4_wanted) mod.function("tf_thor_lane_quant_rht4_nvfp4") catch null else null;
         const mx8_on = mx8_wanted and repack_mx != null and quant_mx != null;
+        const fp4_nvfp4_on = fp4_nvfp4_wanted and max_cache_bytes > 0 and layout_create_raw != null and repack_fp4_nvfp4 != null and quant_fp4_nvfp4 != null;
         const rht4_nvfp4_on = rht4_nvfp4_wanted and max_cache_bytes > 0 and layout_create_raw != null and repack_rht4_nvfp4 != null and quant_rht4_nvfp4 != null;
         const mx8_nvfp4_on = mx8_nvfp4_wanted and max_cache_bytes > 0 and layout_create_raw != null and quant_rht4_nvfp4 != null;
         t.* = .{
@@ -350,12 +381,17 @@ pub const Thor = struct {
             .unpack_rht4 = unpack_rht4,
             .repack_mx = repack_mx,
             .repack_rht4 = repack_rht4,
+            .repack_fp4_nvfp4 = repack_fp4_nvfp4,
             .repack_rht4_nvfp4 = repack_rht4_nvfp4,
             .quant_mx = quant_mx,
+            .quant_fp4_nvfp4 = quant_fp4_nvfp4,
             .quant_rht4_nvfp4 = quant_rht4_nvfp4,
             .mx8_gemm = mx8_on,
             .mx8_min_n = mx8_min_n,
             .mx8_min_k = mx8_min_k,
+            .nvfp4_min_n = nvfp4_min_n,
+            .nvfp4_min_k = nvfp4_min_k,
+            .fp4_nvfp4 = fp4_nvfp4_on,
             .rht4_nvfp4 = rht4_nvfp4_on,
             .mx8_nvfp4 = mx8_nvfp4_on,
             .act_cache_on = act_cache_on,
@@ -366,12 +402,15 @@ pub const Thor = struct {
             .min_rows = min_rows,
             .sms = @intCast(sms),
         };
-        if (mx8_on or rht4_nvfp4_on) {
-            std.log.info("thor lane: prompt rows (>= {d}) on cuBLASLt (MXFP8 N>={d} K>={d}, cache={d} MiB, rht4_nvfp4={}, mx8_nvfp4={})", .{
+        if (mx8_on or fp4_nvfp4_on or rht4_nvfp4_on) {
+            std.log.info("thor lane: prompt rows (>= {d}) on cuBLASLt (MXFP8 N>={d} K>={d}, NVFP4 N>={d} K>={d}, cache={d} MiB, fp4_nvfp4={}, rht4_nvfp4={}, mx8_nvfp4={})", .{
                 min_rows,
                 mx8_min_n,
                 mx8_min_k,
+                nvfp4_min_n,
+                nvfp4_min_k,
                 max_cache_bytes >> 20,
+                fp4_nvfp4_on,
                 rht4_nvfp4_on,
                 mx8_nvfp4_on,
             });
@@ -406,11 +445,19 @@ pub const Thor = struct {
     /// on `x` and `y` (device scratch of min_rows rows of the widest k, and of the widest n in fp32) so its algorithm,
     /// plans, cached pre-swizzled buffers, and cuBLASLt kernel exist before any request. False: stays on qmmf.cu.
     pub fn prepare(t: *Thor, s: Stream, w: qmmf.Weight, scales: ?[]const u8, x: u64, y: u64) !bool {
-        if (w.mode != .mxfp8 and w.mode != .bf16 and w.mode != .rht4) return false;
+        if (w.mode != .fp4 and w.mode != .mxfp8 and w.mode != .bf16 and w.mode != .rht4) return false;
         if (w.mode == .rht4 and (t.unpack_rht4 == null or w.row_scales == 0)) return false;
+        if (w.mode == .fp4 and !t.useNvfp4(t.min_rows, w)) return false;
         const k: usize = w.k;
-        if (k % qmmf.group != 0 or w.n % 4 != 0 or @as(usize, w.npad) * k * 2 > scratch_bytes) return false;
+        if (k % qmmf.group != 0 or w.n % 4 != 0) return false;
+        if (w.mode != .fp4 and @as(usize, w.npad) * k * 2 > scratch_bytes) return false;
         if (w.mode == .mxfp8 and !exactScales(scales orelse return false, w.n, w.k)) return false;
+        if (w.mode == .fp4) {
+            // Plain .fp4 runs exclusively on native NVFP4 cuBLASLt (no BF16 unpack fallback); verify plan + cache first.
+            if (w.n % 8 == 0) _ = t.planNvfp4(s, t.min_rows, w.n, k, .bf16) catch return false;
+            _ = t.planNvfp4(s, t.min_rows, w.n, k, .f32) catch return false;
+            if ((try t.getOrCacheNvfp4(s, w)) == null) return false;
+        }
         if (w.n % 8 == 0) try t.run(s, x, k, t.min_rows, w, y, .bf16);
         try t.run(s, x, k, t.min_rows, w, y, .f32);
         t.act_cache.valid = false;
@@ -428,6 +475,7 @@ pub const Thor = struct {
     /// belongs to (another stream's calls stay on qmmf.cu, said once).
     pub fn takes(t: *Thor, s: Stream, m: usize, w: qmmf.Weight, ldx: usize) bool {
         if (m < t.min_rows or !t.marked.contains(w.codes)) return false;
+        if (w.mode == .fp4 and (!t.useNvfp4(m, w) or !t.cached_nvfp4.contains(w.codes))) return false;
         if (ldx < w.k or ldx % 8 != 0) return false;
         const h: u64 = if (s.handle) |p| @intFromPtr(p) else 0;
         if (t.stream == null) t.stream = h;
@@ -437,12 +485,13 @@ pub const Thor = struct {
         return false;
     }
 
-    /// Whether this call can use native Blackwell block-scaled NVFP4 VEC16_UE4M3 cuBLASLt (472.5 TF).
+    /// Whether this call can use native Blackwell block-scaled NVFP4 VEC16_UE4M3 cuBLASLt (1,035 TF ootst).
     fn useNvfp4(t: *const Thor, m: usize, w: qmmf.Weight) bool {
+        const ok_fp4 = w.mode == .fp4 and t.fp4_nvfp4;
         const ok_rht4 = w.mode == .rht4 and t.rht4_nvfp4 and w.row_scales != 0;
         const ok_mx8 = w.mode == .mxfp8 and t.mx8_nvfp4;
-        if (!ok_rht4 and !ok_mx8) return false;
-        if (w.n < t.mx8_min_n or w.k < t.mx8_min_k or w.n % 16 != 0 or w.k % 128 != 0) return false;
+        if (!ok_fp4 and !ok_rht4 and !ok_mx8) return false;
+        if (w.n < t.nvfp4_min_n or w.k < t.nvfp4_min_k or w.n % 16 != 0 or w.k % 128 != 0) return false;
         return Nvfp4Layout.actOnly(m, w.k).total <= scratch_bytes;
     }
 
@@ -467,7 +516,12 @@ pub const Thor = struct {
         const w_q = buf.ptr;
         const w_sf = buf.ptr + wb.sf_off;
         var w_inv_gs: f32 = 1.0;
-        if (w.mode == .rht4) {
+        if (w.mode == .fp4) {
+            // 100% bit-lossless permutation of qmmf .fp4 tiles -> row-major E2M1 + swizzled VEC16_UE4M3 scales.
+            // w.scale carries weight_scale_2 directly, so w_inv_gs = 1.0.
+            w_inv_gs = 1.0;
+            try t.repackFp4Nvfp4(s, w, w_q, w_sf);
+        } else if (w.mode == .rht4) {
             const rs_host = try t.gpa.alloc(f32, w.n);
             defer t.gpa.free(rs_host);
             const rs_bytes = std.mem.sliceAsBytes(rs_host);
@@ -518,11 +572,16 @@ pub const Thor = struct {
                     const w_sf = cw.buf.ptr + cw.sf_off;
                     const x_q = t.scratch.ptr + lay.x_q;
                     const x_sf = t.scratch.ptr + lay.x_sf;
-                    if (t.act_cache_on and t.act_cache.matches(x, y, w.codes, ldx, m, w.n, w.k, x_q, x_sf, .nvfp4)) {
+                    const act_kind: ActKind = if (w.mode == .fp4) .nvfp4_plain else .nvfp4_rht4;
+                    if (t.act_cache_on and t.act_cache.matches(x, y, w.codes, ldx, m, w.n, w.k, x_q, x_sf, act_kind)) {
                         t.act_cache.valid = false;
                     } else {
-                        try t.quantRht4Nvfp4(s, x, ldx, m, w.k, x_q, x_sf, nvfp4_act_gs);
-                        t.act_cache = .{ .valid = t.act_cache_on, .x = x, .y = y, .w_codes = w.codes, .ldx = ldx, .m = m, .n = w.n, .k = w.k, .x_q = x_q, .x_sf = x_sf, .kind = .nvfp4 };
+                        if (w.mode == .fp4) {
+                            try t.quantFp4Nvfp4(s, x, ldx, m, w.k, x_q, x_sf, nvfp4_act_gs);
+                        } else {
+                            try t.quantRht4Nvfp4(s, x, ldx, m, w.k, x_q, x_sf, nvfp4_act_gs);
+                        }
+                        t.act_cache = .{ .valid = t.act_cache_on, .x = x, .y = y, .w_codes = w.codes, .ldx = ldx, .m = m, .n = w.n, .k = w.k, .x_q = x_q, .x_sf = x_sf, .kind = act_kind };
                     }
                     try t.lt.check(t.lt.api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_a_scale_pointer, &w_sf, @sizeOf(u64)), "set a scale ptr(nvfp4)");
                     try t.lt.check(t.lt.api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_b_scale_pointer, &x_sf, @sizeOf(u64)), "set b scale ptr(nvfp4)");
@@ -533,6 +592,7 @@ pub const Thor = struct {
                 }
             } else |_| {}
         }
+        if (w.mode == .fp4) return error.NoAlgorithm;
         if (t.useMx8(m, w)) {
             if (t.planMx8(s, m, w.n, w.k, out)) |p| {
                 var w_q: u64 = 0;
@@ -583,6 +643,43 @@ pub const Thor = struct {
         try t.unpack(s, w);
         const zero: f32 = 0;
         try t.lt.check(t.lt.api.cublasLtMatmul(t.handle, p.desc, &w.scale, t.scratch.ptr, p.a, x, p.b, &zero, y, p.c, y, p.c, &p.algo, t.workspace.ptr, workspace_bytes, s.handle), "cublasLtMatmul");
+    }
+
+    fn repackFp4Nvfp4(t: *Thor, s: Stream, w: qmmf.Weight, out_q: u64, out_sf: u64) !void {
+        const rp_n = (@as(usize, w.n) + 127) & ~@as(usize, 127);
+        const runs: usize = rp_n * (w.k / 64) * 4;
+        var a: launch_.Args = .{};
+        a.add(w.codes);
+        a.add(w.scales);
+        a.add(out_q);
+        a.add(out_sf);
+        a.add(@as(i32, @intCast(w.n)));
+        a.add(@as(i32, @intCast(w.npad)));
+        a.add(@as(i32, @intCast(w.k)));
+        a.add(@as(i64, @intCast(runs)));
+        const blocks = @min((runs + 255) / 256, t.sms * 16);
+        try launch_.launch(t.repack_fp4_nvfp4.?, .{
+            .grid = .{ .x = @intCast(blocks), .y = 1, .z = 1 },
+            .block = .{ .x = 256, .y = 1, .z = 1 },
+        }, s, &a);
+    }
+
+    fn quantFp4Nvfp4(t: *Thor, s: Stream, x: u64, ldx: usize, m: usize, k: usize, out_q: u64, out_sf: u64, act_gs: f32) !void {
+        const rp_m = (m + 127) & ~@as(usize, 127);
+        const total_threads: usize = rp_m * (k / 64) * 8;
+        var a: launch_.Args = .{};
+        a.add(x);
+        a.add(out_q);
+        a.add(out_sf);
+        a.add(act_gs);
+        a.add(@as(i32, @intCast(m)));
+        a.add(@as(i32, @intCast(k)));
+        a.add(@as(i32, @intCast(ldx)));
+        const blocks = @min((total_threads + 255) / 256, t.sms * 16);
+        try launch_.launch(t.quant_fp4_nvfp4.?, .{
+            .grid = .{ .x = @intCast(blocks), .y = 1, .z = 1 },
+            .block = .{ .x = 256, .y = 1, .z = 1 },
+        }, s, &a);
     }
 
     fn repackRht4Nvfp4(t: *Thor, s: Stream, w: qmmf.Weight, out_q: u64, out_sf: u64, inv_w_global: f32) !void {
@@ -1035,12 +1132,42 @@ test "TF_THOR_LANE: 1 on, 0 off, unset the default; and the row floor keeps deco
     try std.testing.expectEqual(default_min_rows, try minRowsFrom(null));
     try std.testing.expectEqual(@as(usize, 512), try minRowsFrom("512"));
     for ([_][]const u8{ "0", "63", "-1", "x", "" }) |bad| try std.testing.expectError(error.BadThorLaneRows, minRowsFrom(bad));
-    // Target 1A defaults: N>=512, K>=512 cover lin_out/qsa_out/shared_* without BF16 fallback; weight cache fits scratch.
+    // Target 1A + M4 defaults: MXFP8 N>=512/K>=512 and NVFP4 N>=512/K>=256 cover all Qwen4 dense shapes without BF16 fallback.
     try std.testing.expectEqual(@as(usize, 512), mx8MinNFrom(null));
     try std.testing.expectEqual(@as(usize, 512), mx8MinKFrom(null));
+    try std.testing.expectEqual(@as(usize, 512), nvfp4MinNFrom(null));
+    try std.testing.expectEqual(@as(usize, 256), nvfp4MinKFrom(null));
+    try std.testing.expectEqual(@as(usize, 1024), nvfp4MinNFrom("1024"));
+    try std.testing.expectEqual(@as(usize, 512), nvfp4MinKFrom("512"));
     try std.testing.expectEqual(@as(usize, 4096 << 20), cacheBytesFrom(null, null));
     try std.testing.expectEqual(@as(usize, 0), cacheBytesFrom("0", null));
     try std.testing.expectEqual(@as(usize, 512 << 20), cacheBytesFrom("1", "512"));
+    // Every Qwen4-35B dense shape takes native NVFP4 (ootst) for both plain .fp4 and .rht4 at M=32768.
+    var mock_thor: Thor = undefined;
+    mock_thor.fp4_nvfp4 = true;
+    mock_thor.rht4_nvfp4 = true;
+    mock_thor.mx8_nvfp4 = false;
+    mock_thor.nvfp4_min_n = default_nvfp4_min_n;
+    mock_thor.nvfp4_min_k = default_nvfp4_min_k;
+    const dense_shapes = [_][2]u32{
+        .{ 12352, 2048 }, // linear_attn in_proj
+        .{ 9856, 2048 }, // self_attn proj
+        .{ 2048, 4096 }, // out_proj / o_proj
+        .{ 512, 2048 }, // shared_gate / shared_up
+        .{ 1024, 2048 }, // stitched shared_gate_up
+        .{ 2048, 512 }, // shared_down
+        .{ 8192, 2048 }, // ple.key_proj
+        .{ 8192, 256 }, // hc_up
+    };
+    for (dense_shapes) |sh| {
+        const w_fp4: qmmf.Weight = .{ .mode = .fp4, .codes = 1, .scales = 2, .scale = 0.01, .n = sh[0], .k = sh[1], .npad = (sh[0] + 127) & ~@as(u32, 127) };
+        const w_rht4: qmmf.Weight = .{ .mode = .rht4, .codes = 1, .scales = 2, .row_scales = 3, .scale = 1.0, .n = sh[0], .k = sh[1], .npad = (sh[0] + 127) & ~@as(u32, 127) };
+        try std.testing.expect(mock_thor.useNvfp4(32768, w_fp4));
+        try std.testing.expect(mock_thor.useNvfp4(32768, w_rht4));
+    }
+    // hc_down (260x8192, n % 16 != 0 and n < 512) cleanly declines useNvfp4.
+    const w_hc_down: qmmf.Weight = .{ .mode = .fp4, .codes = 1, .scales = 2, .scale = 0.01, .n = 260, .k = 8192, .npad = 384 };
+    try std.testing.expect(!mock_thor.useNvfp4(32768, w_hc_down));
     // 16K and 32K prefill dense shapes fit scratch_bytes (288 MiB) with cached weights for MXFP8 and NVFP4 up to K=8192.
     try std.testing.expect(Mx8Layout.actOnly(16384, 4096).total <= scratch_bytes);
     try std.testing.expect(Mx8Layout.actOnly(16384, 2048).total <= scratch_bytes);
@@ -1057,10 +1184,14 @@ test "TF_THOR_LANE: 1 on, 0 off, unset the default; and the row floor keeps deco
     try std.testing.expect(Mx8Layout.of(autotune_rows, 260, 8192).total <= scratch_bytes);
     try std.testing.expect(Nvfp4Layout.of(autotune_rows, 12352, 2048).total <= scratch_bytes);
     try std.testing.expect(Nvfp4Layout.of(autotune_rows, 2048, 4096).total <= scratch_bytes);
-    // Sibling activation cache matches shared_gate -> shared_up, refuses same-y / different-n reuse.
+    try std.testing.expect(Nvfp4Layout.of(autotune_rows, 8192, 256).total <= scratch_bytes);
+    // Sibling activation cache matches shared_gate -> shared_up, refuses same-y / different-n / plain-vs-rht4 reuse.
     const ac: ActCache = .{ .valid = true, .x = 0x1000, .y = 0x2000, .w_codes = 0x3000, .ldx = 2048, .m = 16384, .n = 512, .k = 2048, .x_q = 0x4000, .x_sf = 0x5000, .kind = .mx8 };
     try std.testing.expect(ac.matches(0x1000, 0x2800, 0x3800, 2048, 16384, 512, 2048, 0x4000, 0x5000, .mx8));
     try std.testing.expect(!ac.matches(0x1000, 0x2000, 0x3800, 2048, 16384, 512, 2048, 0x4000, 0x5000, .mx8));
     try std.testing.expect(!ac.matches(0x1000, 0x2800, 0x3800, 2048, 16384, 12352, 2048, 0x4000, 0x5000, .mx8));
     try std.testing.expect(!ac.matches(0x1000, 0x2800, 0x3000, 2048, 16384, 512, 2048, 0x4000, 0x5000, .mx8));
+    const ac_fp4: ActCache = .{ .valid = true, .x = 0x1000, .y = 0x2000, .w_codes = 0x3000, .ldx = 2048, .m = 32768, .n = 512, .k = 2048, .x_q = 0x4000, .x_sf = 0x5000, .kind = .nvfp4_plain };
+    try std.testing.expect(ac_fp4.matches(0x1000, 0x2800, 0x3800, 2048, 32768, 512, 2048, 0x4000, 0x5000, .nvfp4_plain));
+    try std.testing.expect(!ac_fp4.matches(0x1000, 0x2800, 0x3800, 2048, 32768, 512, 2048, 0x4000, 0x5000, .nvfp4_rht4));
 }

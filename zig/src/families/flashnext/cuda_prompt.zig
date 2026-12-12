@@ -287,6 +287,32 @@ pub const Engine = struct {
         e.batch_k = try batch.Kernels.load(driver);
         errdefer e.batch_k.deinit();
         try @import("cuda_thor_lane.zig").attach(gpa, io, &e.batch_k.native_lane, driver, stream.*, e.layers[0..e.n_layers], &e.mixer);
+        if (!e.has_exl3) if (e.batch_k.thor) |*th| if (th.hasW4A4V12()) {
+            const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
+            var packed_n: usize = 0;
+            var packed_bytes: usize = 0;
+            for (e.layers[0..e.n_layers]) |*l| {
+                if (l.native_experts) |*ne| {
+                    if (ne.exl3 == null and ne.tfq5 == null and ne.tfq3 == null and ne.experts.format == .nvfp4) {
+                        const view = ne.experts.view();
+                        if (try th.prepackNative(stream.*, view)) {
+                            packed_n += 1;
+                            packed_bytes += cuda.thor_experts.Thor.nativeLayerBytes(view).total;
+                        }
+                    }
+                }
+            }
+            if (packed_n > 0) {
+                try stream.synchronize();
+                const ms = @divTrunc(std.Io.Clock.awake.now(io).toNanoseconds() - t0, 1_000_000);
+                std.log.info("thor experts (v12): pre-packed {d} NVFP4 MoE layers ({d} MiB) at load in {d} ms ({s}=0 disables)", .{
+                    packed_n,
+                    packed_bytes >> 20,
+                    ms,
+                    cuda.thor_experts.Thor.v12_moe_env,
+                });
+            }
+        };
         if (@import("cuda_tfq3.zig").isTfq3(gpa, io, e.model_dir)) try e.batch_k.loadTfq3(driver);
         if (e.has_exl3) try e.batch_k.loadExl3(driver);
         e.batch_k.native_lane.fuse_split_n = fuse_split_n;

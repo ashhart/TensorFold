@@ -70,6 +70,224 @@ fn uploadMicro(a: std.mem.Allocator, d: *const cuda.Driver, value: Micro) !wt.Q4
     return projection.mxfp8(a, d, .{ .dtype = .f8_e4m3, .rank = 2, .shape = .{ value.n, value.k, 1, 1, 1 }, .bytes = value.codes }, .{ .dtype = .u8, .rank = 2, .shape = .{ value.n, value.k / 32, 1, 1, 1 }, .bytes = value.scales });
 }
 
+/// Stitching policy for ModelOpt NVFP4 (.u8) sub-tensors combined along output rows.
+pub const Nvfp4StitchPolicy = enum {
+    /// All sub-tensors share identical `weight_scale_2`: 100% bit-lossless byte concatenation.
+    lossless,
+    /// Sub-tensors differ in `weight_scale_2` with `max/min <= 4.0`: `weight_scale` rescaled cleanly to `max(global)`.
+    rescaled,
+    /// `max/min > 4.0` (or mixed dtypes): caller falls back per sub-tensor without dynamic-range loss.
+    fallback,
+};
+
+pub const max_nvfp4_stitch_ratio: f32 = 4.0;
+
+pub const StitchedNvfp4 = struct {
+    policy: Nvfp4StitchPolicy,
+    linear: ?core.nvfp4_slice.Linear,
+
+    pub fn deinit(self: *StitchedNvfp4, a: std.mem.Allocator) void {
+        if (self.linear) |*lin| lin.deinit(a);
+        self.* = undefined;
+    }
+};
+
+const nvfp4_e2m1_lut = [16]f32{
+    0.0,  0.5,  1.0,  1.5,  2.0,  3.0,  4.0,  6.0,
+    -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0,
+};
+
+/// Read a ModelOpt NVFP4 projection (`weight` U8 + `weight_scale` FP8 E4M3/CSF + `weight_scale_2` F32) via
+/// `core.nvfp4_slice.read()` and release any held shard mappings before returning.
+pub fn readNvfp4(a: std.mem.Allocator, store: anytype, prefix: []const u8, expected_n: ?usize, expected_k: ?usize) !core.nvfp4_slice.Linear {
+    defer store.release();
+    var buf: [512]u8 = undefined;
+    const w = try store.get(try std.fmt.bufPrint(&buf, "{s}.weight", .{prefix}));
+    if (w.dtype != .u8 or w.rank != 2 or w.dim(0) == 0 or w.dim(1) == 0) return error.UnexpectedTensor;
+    const n = w.dim(0);
+    const k = try std.math.mul(usize, w.dim(1), 2);
+    if (k % cuda.qmmf.group != 0) return error.UnexpectedTensor;
+    if (expected_n) |en| if (n != en) return error.UnexpectedTensor;
+    if (expected_k) |ek| if (k != ek) return error.UnexpectedTensor;
+    var lin = try core.nvfp4_slice.read(store, a, prefix, .{ .from = 0, .to = n }, .{ .from = 0, .to = k });
+    errdefer lin.deinit(a);
+    if (!std.math.isFinite(lin.global) or lin.global <= 0) return error.UnsupportedQuantization;
+    return lin;
+}
+
+/// Stitch 1..6 ModelOpt NVFP4 sub-tensors along output rows (`in_proj_qkv+z+b+a`, `q+k+v+idx`, `shared_gate+up`, `hc_down+inj`):
+/// - Shared `weight_scale_2`: lossless byte-concat (`codes` and `scales` untouched).
+/// - Differing `weight_scale_2` with `max/min <= 4.0`: rescale E4M3 `weight_scale` cleanly to `max(global)` (clamped <= 448.0).
+/// - `max/min > 4.0`: return `.fallback` so the caller dequantizes each sub-tensor independently without precision collapse.
+pub fn stitchNvfp4Parts(a: std.mem.Allocator, parts: []const core.nvfp4_slice.Linear) !StitchedNvfp4 {
+    if (parts.len == 0 or parts.len > 6) return error.UnexpectedTensor;
+    const k = parts[0].k;
+    if (k == 0 or k % cuda.qmmf.group != 0) return error.UnexpectedTensor;
+    var total_n: usize = 0;
+    var min_g: f32 = parts[0].global;
+    var max_g: f32 = parts[0].global;
+    var all_equal = true;
+    for (parts) |p| {
+        if (p.n == 0 or p.k != k) return error.UnexpectedTensor;
+        if (p.codes.len != try std.math.mul(usize, p.n, k / 2)) return error.UnexpectedTensor;
+        if (p.scales.len != try std.math.mul(usize, p.n, k / 16)) return error.UnexpectedTensor;
+        if (!std.math.isFinite(p.global) or p.global <= 0) return error.UnsupportedQuantization;
+        if (p.global != parts[0].global) all_equal = false;
+        if (p.global < min_g) min_g = p.global;
+        if (p.global > max_g) max_g = p.global;
+        total_n = try std.math.add(usize, total_n, p.n);
+    }
+    if (!all_equal and (max_g / min_g) > max_nvfp4_stitch_ratio) {
+        return .{ .policy = .fallback, .linear = null };
+    }
+    const codes = try a.alloc(u8, try std.math.mul(usize, total_n, k / 2));
+    errdefer a.free(codes);
+    const scales = try a.alloc(u8, try std.math.mul(usize, total_n, k / 16));
+    errdefer a.free(scales);
+    const f32ToE4m3 = @import("cuda_bf16_mtp_experts.zig").f32ToE4m3;
+    var row: usize = 0;
+    for (parts) |p| {
+        @memcpy(codes[row * (k / 2) ..][0..p.codes.len], p.codes);
+        const dst_sc = scales[row * (k / 16) ..][0..p.scales.len];
+        if (p.global == max_g) {
+            @memcpy(dst_sc, p.scales);
+        } else {
+            const ratio: f32 = p.global / max_g;
+            for (p.scales, dst_sc) |sb, *out_b| {
+                if (sb == 0 or sb == 0x80) {
+                    out_b.* = 0;
+                } else {
+                    const old_f: f32 = @floatCast(core.quant.fp8.e4m3(sb));
+                    if (!std.math.isFinite(old_f) or old_f <= 0.0) {
+                        out_b.* = 0;
+                    } else {
+                        out_b.* = f32ToE4m3(@min(old_f * ratio, 448.0));
+                    }
+                }
+            }
+        }
+        row += p.n;
+    }
+    return .{
+        .policy = if (all_equal) .lossless else .rescaled,
+        .linear = .{ .n = total_n, .k = k, .codes = codes, .scales = scales, .global = max_g },
+    };
+}
+
+/// Exact host dequantization of one ModelOpt NVFP4 projection into row-major BF16 bytes `[n, k]`.
+pub fn dequantNvfp4ToBf16(dst_bf16: []u8, lin: core.nvfp4_slice.Linear) !void {
+    const need = try std.math.mul(usize, try std.math.mul(usize, lin.n, lin.k), 2);
+    if (dst_bf16.len != need or lin.k % 16 != 0) return error.UnexpectedTensor;
+    const k2 = lin.k / 2;
+    const kg16 = lin.k / 16;
+    for (0..lin.n) |r| {
+        const src_c = lin.codes[r * k2 ..][0..k2];
+        const src_s = lin.scales[r * kg16 ..][0..kg16];
+        const dst_r = dst_bf16[r * lin.k * 2 ..][0 .. lin.k * 2];
+        for (0..kg16) |g| {
+            const sf: f32 = @floatCast(core.quant.fp8.e4m3(src_s[g]));
+            const eff: f32 = if (std.math.isFinite(sf)) sf * lin.global else 0.0;
+            for (0..8) |j| {
+                const byte = src_c[g * 8 + j];
+                const v0 = nvfp4_e2m1_lut[byte & 0xF] * eff;
+                const v1 = nvfp4_e2m1_lut[byte >> 4] * eff;
+                const col = g * 16 + 2 * j;
+                std.mem.writeInt(u16, dst_r[col * 2 ..][0..2], core.bf16_round.bits(v0), .little);
+                std.mem.writeInt(u16, dst_r[(col + 1) * 2 ..][0..2], core.bf16_round.bits(v1), .little);
+            }
+        }
+    }
+}
+
+/// Pack a ModelOpt NVFP4 linear into `qmmf` `.fp4` tiles (`cuda.nvfp4.packWords` + `packScales`) and upload to device.
+pub fn uploadNvfp4(a: std.mem.Allocator, d: *const cuda.Driver, lin: core.nvfp4_slice.Linear) !wt.Q4 {
+    if (lin.n == 0 or lin.k == 0 or lin.k % cuda.nvfp4.group != 0) return error.UnexpectedTensor;
+    if (!std.math.isFinite(lin.global) or lin.global <= 0) return error.UnsupportedQuantization;
+    if (lin.codes.len != try std.math.mul(usize, lin.n, lin.k / 2)) return error.UnexpectedTensor;
+    if (lin.scales.len != try std.math.mul(usize, lin.n, lin.k / 16)) return error.UnexpectedTensor;
+    const npad = cuda.nvfp4.padded(lin.n);
+    const words = try a.alloc(u32, (npad / 64) * (lin.k / cuda.nvfp4.group) * 512);
+    defer a.free(words);
+    const scales = try a.alloc(u8, npad * (lin.k / 16));
+    defer a.free(scales);
+    cuda.nvfp4.packWords(words, lin.codes, lin.n, lin.k);
+    cuda.nvfp4.packScales(scales, lin.scales, lin.n, lin.k);
+    var p = wt.Q4.empty(d);
+    p.w = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(words));
+    errdefer p.w.free();
+    p.s = try cuda.DeviceBuffer.fromHost(d, scales);
+    p.n = lin.n;
+    p.k = lin.k;
+    p.native = cuda.nvfp4.weight(p.w.ptr, p.s.ptr, lin.global, lin.n, lin.k);
+    return p;
+}
+
+fn loadNvfp4Stitched(a: std.mem.Allocator, d: *const cuda.Driver, store: *wt.Store, prefix: []const u8, names: []const []const u8, n: usize, k: usize) !wt.Q4 {
+    if (names.len == 0 or names.len > 6 or k == 0 or k % cuda.qmmf.group != 0) return error.UnexpectedTensor;
+    var buf: [512]u8 = undefined;
+    var all_u8 = true;
+    for (names) |name| {
+        const t = try store.tensor(try std.fmt.bufPrint(&buf, "{s}{s}.weight", .{ prefix, name }));
+        if (t.dtype != .u8) {
+            if (t.dtype != .bf16 and t.dtype != .f16) return error.UnsupportedQuantization;
+            all_u8 = false;
+        }
+    }
+    if (all_u8) {
+        var parts: [6]core.nvfp4_slice.Linear = undefined;
+        var held: usize = 0;
+        defer for (parts[0..held]) |*part| part.deinit(a);
+        var total_n: usize = 0;
+        for (names) |name| {
+            const full = try std.fmt.bufPrint(&buf, "{s}{s}", .{ prefix, name });
+            parts[held] = try readNvfp4(a, store, full, null, k);
+            total_n = try std.math.add(usize, total_n, parts[held].n);
+            held += 1;
+        }
+        if (total_n != n) return error.UnexpectedTensor;
+        var stitched = try stitchNvfp4Parts(a, parts[0..held]);
+        defer stitched.deinit(a);
+        if (stitched.linear) |lin| return uploadNvfp4(a, d, lin);
+        std.log.warn("flashnext(nvfp4): {s} stitched weight_scale_2 max/min > {d:.1}; falling back per sub-tensor to BF16", .{ prefix, max_nvfp4_stitch_ratio });
+        const bf16_bytes = try a.alloc(u8, try std.math.mul(usize, try std.math.mul(usize, n, k), 2));
+        defer a.free(bf16_bytes);
+        var at: usize = 0;
+        for (parts[0..held]) |part| {
+            const seg_bytes = part.n * k * 2;
+            try dequantNvfp4ToBf16(bf16_bytes[at..][0..seg_bytes], part);
+            at += seg_bytes;
+        }
+        if (at != bf16_bytes.len) return error.UnexpectedTensor;
+        return projection.dense(a, d, .{ .dtype = .bf16, .rank = 2, .shape = .{ n, k, 1, 1, 1 }, .bytes = bf16_bytes });
+    }
+    // Mixed NVFP4 (.u8) + dense BF16/F16 stitched sub-tensors (e.g. unquantized in_proj_b/a or block_inject_weight):
+    // gracefully dequantize each NVFP4 sub-tensor independently and concatenate in BF16.
+    std.log.warn("flashnext(nvfp4): {s} mixes NVFP4 (.u8) and BF16/F16 sub-tensors; falling back per sub-tensor to BF16", .{prefix});
+    const bf16_bytes = try a.alloc(u8, try std.math.mul(usize, try std.math.mul(usize, n, k), 2));
+    defer a.free(bf16_bytes);
+    var at: usize = 0;
+    for (names) |name| {
+        const full = try std.fmt.bufPrint(&buf, "{s}{s}", .{ prefix, name });
+        var wt_buf: [540]u8 = undefined;
+        const t = try store.tensor(try std.fmt.bufPrint(&wt_buf, "{s}.weight", .{full}));
+        if (t.dtype == .u8) {
+            var part = try readNvfp4(a, store, full, null, k);
+            defer part.deinit(a);
+            const seg_bytes = try std.math.mul(usize, try std.math.mul(usize, part.n, k), 2);
+            if (seg_bytes > bf16_bytes.len - at) return error.UnexpectedTensor;
+            try dequantNvfp4ToBf16(bf16_bytes[at..][0..seg_bytes], part);
+            at += seg_bytes;
+        } else if (t.dtype == .bf16 or t.dtype == .f16) {
+            if (t.rank != 2 or t.dim(1) != k or t.bytes.len != t.dim(0) * k * 2 or t.bytes.len > bf16_bytes.len - at)
+                return error.UnexpectedTensor;
+            try wt.copyDenseToBf16(bf16_bytes[at..][0..t.bytes.len], t);
+            at += t.bytes.len;
+        } else return error.UnsupportedQuantization;
+    }
+    if (at != bf16_bytes.len) return error.UnexpectedTensor;
+    return projection.dense(a, d, .{ .dtype = .bf16, .rank = 2, .shape = .{ n, k, 1, 1, 1 }, .bytes = bf16_bytes });
+}
+
 /// Repack stored EXL3 trellis `[K/16, N/16, 8*halves]` (i16) into coalesced 128-col strips `[N/128, K/16, 8, 8*halves]`.
 pub fn repackToStrips(dst: []u8, src: []const u8, k: usize, n: usize, halves: usize) !void {
     if (k == 0 or n == 0 or k % 16 != 0 or n % 128 != 0 or halves == 0) return error.UnexpectedTensor;
@@ -643,6 +861,11 @@ pub fn load(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, prefix: []c
             if (value.n != n or value.k != k) return error.UnexpectedTensor;
             return uploadMicro(a, d, value);
         },
+        .u8 => {
+            var lin = try readNvfp4(a, store, prefix, n, k);
+            defer lin.deinit(a);
+            return uploadNvfp4(a, d, lin);
+        },
         .u32 => {
             if (t.is(.u32, &.{ n, k / 4 })) return @import("cuda_tfq3.zig").loadMlx8Dense(a, d, store, prefix, n, k);
             if (!t.is(.u32, &.{ n, k / 8 })) return error.UnexpectedTensor;
@@ -664,6 +887,7 @@ pub fn loadStitched(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, pre
         return loadExl3Stitched(a, d, store, prefix, names, n, k);
     }
     const first = try store.tensor(try std.fmt.bufPrint(&buf, "{s}{s}.weight", .{ prefix, names[0] }));
+    if (first.dtype == .u8) return loadNvfp4Stitched(a, d, store, prefix, names, n, k);
     if (first.dtype == .f8_e4m3) {
         var value = try readStitched(a, store, prefix, names);
         defer value.deinit(a);
@@ -881,6 +1105,89 @@ test "EXL3 dense native materializer: capability, env kill-switch, lm_head guard
     // Empty cache release is idempotent and safe without CUDA.
     releaseExl3DequantCache();
     releaseExl3DequantCache();
+}
+
+test "ModelOpt .u8 NVFP4 stitch: lossless shared global, <=4x clean rescale, >4x per-sub-tensor fallback" {
+    const a = std.testing.allocator;
+    const k: usize = 64;
+    const FakeNvfp4Store = struct {
+        codes: [4 * (k / 2)]u8,
+        scales: [4 * (k / 16)]u8,
+        global_bytes: [4]u8,
+        released: usize = 0,
+
+        pub fn has(_: *const @This(), name: []const u8) bool {
+            return std.mem.eql(u8, name, "m.weight") or
+                std.mem.eql(u8, name, "m.weight_scale") or
+                std.mem.eql(u8, name, "m.weight_scale_2");
+        }
+
+        pub fn get(self: *@This(), name: []const u8) !core.safetensors.Tensor {
+            if (std.mem.eql(u8, name, "m.weight"))
+                return .{ .dtype = .u8, .rank = 2, .shape = .{ 4, k / 2, 1, 1, 1 }, .bytes = &self.codes };
+            if (std.mem.eql(u8, name, "m.weight_scale"))
+                return .{ .dtype = .f8_e4m3, .rank = 2, .shape = .{ 4, k / 16, 1, 1, 1 }, .bytes = &self.scales };
+            if (std.mem.eql(u8, name, "m.weight_scale_2"))
+                return .{ .dtype = .f32, .rank = 0, .shape = .{ 1, 1, 1, 1, 1 }, .bytes = &self.global_bytes };
+            return error.MissingTensor;
+        }
+
+        pub fn release(self: *@This()) void {
+            self.released += 1;
+        }
+    };
+
+    var store: FakeNvfp4Store = .{ .codes = undefined, .scales = undefined, .global_bytes = undefined };
+    for (&store.codes, 0..) |*b, i| b.* = @truncate(i * 19 + 3);
+    for (&store.scales, 0..) |*b, i| b.* = @as(u8, 0x38) + @as(u8, @intCast(i % 16)); // E4M3 1.0..4.0
+    std.mem.writeInt(u32, &store.global_bytes, @bitCast(@as(f32, 0.01)), .little);
+
+    var p0 = try readNvfp4(a, &store, "m", 4, k);
+    defer p0.deinit(a);
+    try std.testing.expectEqual(@as(usize, 1), store.released);
+    try std.testing.expectEqual(@as(f32, 0.01), p0.global);
+
+    // Case 1: Shared weight_scale_2 (e.g. shared_gate+up / Cloud Job 2 export contract) -> 100% lossless byte-concat.
+    var p1 = try readNvfp4(a, &store, "m", 4, k);
+    defer p1.deinit(a);
+    var loss = try stitchNvfp4Parts(a, &.{ p0, p1 });
+    defer loss.deinit(a);
+    try std.testing.expectEqual(Nvfp4StitchPolicy.lossless, loss.policy);
+    try std.testing.expectEqual(@as(usize, 8), loss.linear.?.n);
+    try std.testing.expectEqual(@as(f32, 0.01), loss.linear.?.global);
+    try std.testing.expectEqualSlices(u8, p0.codes, loss.linear.?.codes[0..p0.codes.len]);
+    try std.testing.expectEqualSlices(u8, p1.codes, loss.linear.?.codes[p0.codes.len..]);
+    try std.testing.expectEqualSlices(u8, p0.scales, loss.linear.?.scales[0..p0.scales.len]);
+    try std.testing.expectEqualSlices(u8, p1.scales, loss.linear.?.scales[p0.scales.len..]);
+
+    // Case 2: Differing weight_scale_2 with max/min == 4.0 -> clean scale rescaling to max(global).
+    p1.global = 0.04;
+    var resc = try stitchNvfp4Parts(a, &.{ p0, p1 });
+    defer resc.deinit(a);
+    try std.testing.expectEqual(Nvfp4StitchPolicy.rescaled, resc.policy);
+    try std.testing.expectEqual(@as(f32, 0.04), resc.linear.?.global);
+    // Max-global sub-tensor scales are bit-identical; smaller sub-tensor scales are exact 0.25x in E4M3.
+    try std.testing.expectEqualSlices(u8, p1.scales, resc.linear.?.scales[p0.scales.len..]);
+    for (p0.scales, resc.linear.?.scales[0..p0.scales.len]) |old_b, new_b| {
+        const orig = core.quant.fp8.e4m3(old_b) * 0.01;
+        const now = core.quant.fp8.e4m3(new_b) * 0.04;
+        try std.testing.expect(@abs(orig - now) <= 1e-6);
+    }
+
+    // Case 3: Differing weight_scale_2 with max/min > 4.0 -> graceful fallback + exact per-sub-tensor BF16 dequant.
+    p1.global = 0.041;
+    var fb = try stitchNvfp4Parts(a, &.{ p0, p1 });
+    defer fb.deinit(a);
+    try std.testing.expectEqual(Nvfp4StitchPolicy.fallback, fb.policy);
+    try std.testing.expect(fb.linear == null);
+
+    var bf16 = try a.alloc(u8, p0.n * k * 2);
+    defer a.free(bf16);
+    try dequantNvfp4ToBf16(bf16, p0);
+    const sf0: f32 = @floatCast(core.quant.fp8.e4m3(p0.scales[0]));
+    const want0 = nvfp4_e2m1_lut[p0.codes[0] & 0xF] * sf0 * p0.global;
+    const got0: f32 = @bitCast(@as(u32, std.mem.readInt(u16, bf16[0..2], .little)) << 16);
+    try std.testing.expect(@abs(want0 - got0) <= @abs(want0) * 0.01 + 1e-6);
 }
 
 test {

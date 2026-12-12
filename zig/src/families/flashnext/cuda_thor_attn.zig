@@ -4,6 +4,7 @@
 //!     zero-tile/4-key skip, lazy softmax, LJF + 20-SM Wave-Tail Split-K, `fused_rows = 2048`, fused `attnGate` epilogue
 //!   - `TF_THOR_ATTN_FP8`:
 //!       - `qk` (DEFAULT): Hybrid 516 TF FP8-QK + exact 258 TF BF16-PV (21.9 MiB/head @ 28.5K, ~+0.0001 dNLL, zero c_run bug)
+//!       - `mxf8_hv`:      Hadamard-256 per-token FP8 V + hardware MXFP8 block-32 P (14.6 MiB/head, 516 TF QK & PV, causal!)
 //!       - `off` / `0`:    100% lossless HK-major BF16 K+V (29.2 MiB/head @ 28.5K)
 //!       - `all_pcv`:      Per-Channel-V 516 TF FP8 K+V (14.6 MiB/head @ 28.5K, commutes exact sV[hk, d] to epilogue)
 //!   - Shared chunk RoPE `cos/sin` LUT (`tf_thor_rope_lut`) + direct HK-major KV / FP8 Q emission (`tf_thor_kv4_prep_lut[_paged]`)
@@ -18,6 +19,7 @@ pub const env = "TF_THOR_ATTN";
 pub const tc_env = "TF_THOR_ATTN_TC";
 pub const bf16_kv_env = "TF_THOR_ATTN_BF16_KV";
 pub const fp8_env = "TF_THOR_ATTN_FP8";
+pub const v12_mxf8_hv_env = "TF_THOR_V12_MXF8_HV";
 pub const split_tail_env = "TF_THOR_ATTN_SPLIT_TAIL";
 pub const fuse_gate_env = "TF_THOR_ATTN_FUSE_GATE";
 pub const fused_rows_env = "TF_THOR_ATTN_FUSED_ROWS";
@@ -38,6 +40,8 @@ pub const tc_d8_qk_fp8_symbol = "tf_thor_attn_tc_d8_qk_fp8";
 pub const tc_d8_qk_fp8_split_symbol = "tf_thor_attn_tc_d8_qk_fp8_split";
 pub const tc_d8_pcv_fp8_symbol = "tf_thor_attn_tc_d8_pcv_fp8";
 pub const tc_d8_pcv_fp8_split_symbol = "tf_thor_attn_tc_d8_pcv_fp8_split";
+pub const tc_d8_mxf8_hv_symbol = "tf_thor_attn_tc_d8_mxf8_hv";
+pub const tc_d8_mxf8_hv_split_symbol = "tf_thor_attn_tc_d8_mxf8_hv_split";
 pub const split_merge_symbol = "tf_thor_attn_split_merge";
 pub const kv4_dequant_symbol = "tf_thor_kv4_dequant_range";
 pub const kv4_dequant_paged_symbol = "tf_thor_kv4_dequant_range_paged";
@@ -51,6 +55,8 @@ pub const kv4_v_pcv_amax_symbol = "tf_thor_kv4_v_pcv_amax";
 pub const kv4_v_pcv_amax_paged_symbol = "tf_thor_kv4_v_pcv_amax_paged";
 pub const kv4_v_pcv_quant_symbol = "tf_thor_kv4_v_pcv_quant";
 pub const kv4_v_pcv_quant_paged_symbol = "tf_thor_kv4_v_pcv_quant_paged";
+pub const kv4_dequant_hv_fp8_symbol = "tf_thor_kv4_dequant_hv_fp8_contig";
+pub const kv4_dequant_hv_fp8_paged_symbol = "tf_thor_kv4_dequant_hv_fp8_paged";
 pub const rope_lut_symbol = "tf_thor_rope_lut";
 pub const prep_lut_symbol = "tf_thor_kv4_prep_lut";
 pub const prep_lut_paged_symbol = "tf_thor_kv4_prep_lut_paged";
@@ -81,6 +87,8 @@ const tc_fwd_base_qk: u32 = ((4 * (64 * 256) + 3 * (64 * 256 * 2) + 2 * (128 * 6
 pub const tc_fwd_qk_fp8_smem: u32 = tc_fwd_base_qk + tc_fwd_extra_smem;
 const tc_fwd_base_pcv: u32 = (((4 + 4) * (64 * 256) + 2 * (128 * 64) + 8 * 64 * 4 + 256 * 4 + 25 * 8 + 16) + 15) & ~@as(u32, 15);
 pub const tc_fwd_pcv_fp8_smem: u32 = tc_fwd_base_pcv + tc_fwd_extra_smem;
+const tc_fwd_base_mxf8_hv: u32 = (((5 + 5) * (64 * 256) + 2 * (128 * 64) + 2 * (8 * 64 * 4) + 128 + 3 * 512 + 512 + 29 * 8 + 16) + 15) & ~@as(u32, 15);
+pub const tc_fwd_mxf8_hv_smem: u32 = tc_fwd_base_mxf8_hv + tc_fwd_extra_smem;
 
 // Thor T5000 (20 SMs) Wave-Tail Split-K parameters.
 pub const thor_sms: usize = 20;
@@ -91,6 +99,7 @@ pub const Fp8Mode = enum(u8) {
     off = 0,
     qk = 1,
     all_pcv = 2,
+    mxf8_hv = 3,
 };
 
 pub const RunResult = enum {
@@ -153,13 +162,27 @@ pub fn splitTailPlan(n_tasks: usize, keys: usize) ?SplitPlan {
 }
 
 /// FP8 attention policy (`TF_THOR_ATTN_FP8`): default `.qk` (Hybrid FP8-QK + exact BF16-PV);
-/// `"off"`/`"0"` -> lossless BF16 `.off`; `"all_pcv"`/`"pcv"` -> Per-Channel-V FP8 K+V `.all_pcv`.
+/// `"off"`/`"0"` -> lossless BF16 `.off`; `"mxf8_hv"`/`"hv"` -> Hadamard-256 per-token V_FP8 + MXFP8 block-32 P `.mxf8_hv`;
+/// `"all_pcv"`/`"pcv"` -> Per-Channel-V FP8 K+V `.all_pcv`.
 pub fn fp8ModeFrom(v: ?[]const u8) Fp8Mode {
     const s = v orelse return .qk;
     if (std.mem.eql(u8, s, "0") or std.mem.eql(u8, s, "off") or std.mem.eql(u8, s, "bf16")) return .off;
+    if (std.mem.eql(u8, s, "mxf8_hv") or std.mem.eql(u8, s, "hv")) return .mxf8_hv;
     if (std.mem.eql(u8, s, "all_pcv") or std.mem.eql(u8, s, "pcv")) return .all_pcv;
     if (std.mem.eql(u8, s, "qk") or std.mem.eql(u8, s, "1")) return .qk;
     return .qk;
+}
+
+/// Resolve FP8 attention mode honoring master v12 toggle `TF_THOR_V12_MXF8_HV=0/1` over `TF_THOR_ATTN_FP8`.
+pub fn fp8ModeWithV12(fp8_v: ?[]const u8, v12_hv_v: ?[]const u8) Fp8Mode {
+    if (v12_hv_v) |s| {
+        if (std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "true")) return .mxf8_hv;
+        if (std.mem.eql(u8, s, "0") or std.mem.eql(u8, s, "false")) {
+            const base = fp8ModeFrom(fp8_v);
+            return if (base == .mxf8_hv) .qk else base;
+        }
+    }
+    return fp8ModeFrom(fp8_v);
 }
 
 /// Fused prompt-row grouping (`TF_THOR_ATTN_FUSED_ROWS`): default 2048 (kill switch `1024`).
@@ -217,6 +240,7 @@ const KvState = struct {
     k_buf: ?cuda.DeviceBuffer = null,
     v_buf: ?cuda.DeviceBuffer = null,
     k_sc: ?cuda.DeviceBuffer = null,
+    v_sc: ?cuda.DeviceBuffer = null,
     v_amax: ?cuda.DeviceBuffer = null,
     v_pcv_sc: ?cuda.DeviceBuffer = null,
     split_buf: ?cuda.DeviceBuffer = null,
@@ -270,6 +294,7 @@ const KvState = struct {
         if (st.k_buf) |*b| b.free();
         if (st.v_buf) |*b| b.free();
         if (st.k_sc) |*b| b.free();
+        if (st.v_sc) |*b| b.free();
         if (st.v_amax) |*b| b.free();
         if (st.v_pcv_sc) |*b| b.free();
         if (st.split_buf) |*b| b.free();
@@ -291,19 +316,23 @@ const KvState = struct {
         if (st.oom) return false;
         const aligned_keys = (max_keys + 3) & ~@as(usize, 3);
         const need_ksc = mode != .off;
+        const need_vsc = mode == .mxf8_hv;
         const need_pcv = mode == .all_pcv;
-        const ok_extra = (!need_ksc or st.k_sc != null) and (!need_pcv or (st.v_amax != null and st.v_pcv_sc != null));
+        const ok_extra = (!need_ksc or st.k_sc != null) and (!need_vsc or st.v_sc != null) and
+            (!need_pcv or (st.v_amax != null and st.v_pcv_sc != null));
         if (st.k_buf != null and st.v_buf != null and ok_extra and st.alloc_keys >= aligned_keys and st.alloc_kv == kv and st.alloc_mode == mode) {
             return true;
         }
         if (st.k_buf) |*b| b.free();
         if (st.v_buf) |*b| b.free();
         if (st.k_sc) |*b| b.free();
+        if (st.v_sc) |*b| b.free();
         if (st.v_amax) |*b| b.free();
         if (st.v_pcv_sc) |*b| b.free();
         st.k_buf = null;
         st.v_buf = null;
         st.k_sc = null;
+        st.v_sc = null;
         st.v_amax = null;
         st.v_pcv_sc = null;
         st.last_kc = 0;
@@ -311,7 +340,7 @@ const KvState = struct {
         st.clearDirect();
 
         const k_elem: usize = if (mode == .off) 2 else 1;
-        const v_elem: usize = if (mode == .all_pcv) 1 else 2;
+        const v_elem: usize = if (mode == .all_pcv or mode == .mxf8_hv) 1 else 2;
         const k_bytes = aligned_keys * kv * wt.head_dim * k_elem;
         const v_bytes = aligned_keys * kv * wt.head_dim * v_elem;
 
@@ -333,6 +362,16 @@ const KvState = struct {
                 return false;
             };
         }
+        var vsc_tok: ?cuda.DeviceBuffer = null;
+        if (need_vsc) {
+            vsc_tok = cuda.DeviceBuffer.alloc(st.d, aligned_keys * kv * 4) catch {
+                kb.free();
+                vb.free();
+                if (ksc) |*b| b.free();
+                st.oom = true;
+                return false;
+            };
+        }
         var vam: ?cuda.DeviceBuffer = null;
         var vsc: ?cuda.DeviceBuffer = null;
         if (need_pcv) {
@@ -340,6 +379,7 @@ const KvState = struct {
                 kb.free();
                 vb.free();
                 if (ksc) |*b| b.free();
+                if (vsc_tok) |*b| b.free();
                 st.oom = true;
                 return false;
             };
@@ -347,6 +387,7 @@ const KvState = struct {
                 kb.free();
                 vb.free();
                 if (ksc) |*b| b.free();
+                if (vsc_tok) |*b| b.free();
                 if (vam) |*b| b.free();
                 st.oom = true;
                 return false;
@@ -355,6 +396,7 @@ const KvState = struct {
         st.k_buf = kb;
         st.v_buf = vb;
         st.k_sc = ksc;
+        st.v_sc = vsc_tok;
         st.v_amax = vam;
         st.v_pcv_sc = vsc;
         st.alloc_keys = aligned_keys;
@@ -481,6 +523,8 @@ pub const ThorAttn = struct {
     tc_fwd_qk_fp8_split: ?cuda.Function = null,
     tc_fwd_pcv_fp8: ?cuda.Function = null,
     tc_fwd_pcv_fp8_split: ?cuda.Function = null,
+    tc_fwd_mxf8_hv: ?cuda.Function = null,
+    tc_fwd_mxf8_hv_split: ?cuda.Function = null,
     split_merge: ?cuda.Function = null,
     kv4_dequant: ?cuda.Function = null,
     kv4_dequant_paged: ?cuda.Function = null,
@@ -494,6 +538,8 @@ pub const ThorAttn = struct {
     kv4_v_pcv_amax_paged: ?cuda.Function = null,
     kv4_v_pcv_quant: ?cuda.Function = null,
     kv4_v_pcv_quant_paged: ?cuda.Function = null,
+    kv4_dequant_hv_fp8: ?cuda.Function = null,
+    kv4_dequant_hv_fp8_paged: ?cuda.Function = null,
     rope_lut_fn: ?cuda.Function = null,
     prep_lut_fn: ?cuda.Function = null,
     prep_lut_paged_fn: ?cuda.Function = null,
@@ -536,6 +582,8 @@ pub const ThorAttn = struct {
         var tc_fwd_qk_fp8_split: ?cuda.Function = null;
         var tc_fwd_pcv_fp8: ?cuda.Function = null;
         var tc_fwd_pcv_fp8_split: ?cuda.Function = null;
+        var tc_fwd_mxf8_hv: ?cuda.Function = null;
+        var tc_fwd_mxf8_hv_split: ?cuda.Function = null;
         var split_merge: ?cuda.Function = null;
         var kv4_dequant: ?cuda.Function = null;
         var kv4_dequant_paged: ?cuda.Function = null;
@@ -549,11 +597,13 @@ pub const ThorAttn = struct {
         var kv4_v_pcv_amax_paged: ?cuda.Function = null;
         var kv4_v_pcv_quant: ?cuda.Function = null;
         var kv4_v_pcv_quant_paged: ?cuda.Function = null;
+        var kv4_dequant_hv_fp8: ?cuda.Function = null;
+        var kv4_dequant_hv_fp8_paged: ?cuda.Function = null;
         var tc_scratch: ?cuda.DeviceBuffer = null;
         var kv_state: ?*KvState = null;
 
         const bf16_kv_max_keys = bf16KvMaxKeysFrom(envSlice(bf16_kv_env));
-        const fp8_mode = fp8ModeFrom(envSlice(fp8_env));
+        const fp8_mode = fp8ModeWithV12(envSlice(fp8_env), envSlice(v12_mxf8_hv_env));
         const split_tail = wanted(envSlice(split_tail_env));
         const fuse_gate = wanted(envSlice(fuse_gate_env));
         const fused_rows = fusedRowsFrom(envSlice(fused_rows_env));
@@ -605,6 +655,14 @@ pub const ThorAttn = struct {
                         fpcvs.allowDynamicShared(tc_fwd_pcv_fp8_smem) catch {};
                         tc_fwd_pcv_fp8_split = fpcvs;
                     } else |_| {}
+                    if (mod.function(tc_d8_mxf8_hv_symbol)) |fmhv| {
+                        fmhv.allowDynamicShared(tc_fwd_mxf8_hv_smem) catch {};
+                        tc_fwd_mxf8_hv = fmhv;
+                    } else |_| {}
+                    if (mod.function(tc_d8_mxf8_hv_split_symbol)) |fmhvs| {
+                        fmhvs.allowDynamicShared(tc_fwd_mxf8_hv_smem) catch {};
+                        tc_fwd_mxf8_hv_split = fmhvs;
+                    } else |_| {}
                     split_merge = mod.function(split_merge_symbol) catch null;
                     kv4_dequant = mod.function(kv4_dequant_symbol) catch null;
                     kv4_dequant_paged = mod.function(kv4_dequant_paged_symbol) catch null;
@@ -618,6 +676,8 @@ pub const ThorAttn = struct {
                     kv4_v_pcv_amax_paged = mod.function(kv4_v_pcv_amax_paged_symbol) catch null;
                     kv4_v_pcv_quant = mod.function(kv4_v_pcv_quant_symbol) catch null;
                     kv4_v_pcv_quant_paged = mod.function(kv4_v_pcv_quant_paged_symbol) catch null;
+                    kv4_dequant_hv_fp8 = mod.function(kv4_dequant_hv_fp8_symbol) catch null;
+                    kv4_dequant_hv_fp8_paged = mod.function(kv4_dequant_hv_fp8_paged_symbol) catch null;
 
                     if (rope_lut and cuda.kernels.thor_lane.len > 0) {
                         if (cuda.Module.load(d, cuda.kernels.thor_lane)) |lm| {
@@ -659,6 +719,8 @@ pub const ThorAttn = struct {
             .tc_fwd_qk_fp8_split = tc_fwd_qk_fp8_split,
             .tc_fwd_pcv_fp8 = tc_fwd_pcv_fp8,
             .tc_fwd_pcv_fp8_split = tc_fwd_pcv_fp8_split,
+            .tc_fwd_mxf8_hv = tc_fwd_mxf8_hv,
+            .tc_fwd_mxf8_hv_split = tc_fwd_mxf8_hv_split,
             .split_merge = split_merge,
             .kv4_dequant = kv4_dequant,
             .kv4_dequant_paged = kv4_dequant_paged,
@@ -672,6 +734,8 @@ pub const ThorAttn = struct {
             .kv4_v_pcv_amax_paged = kv4_v_pcv_amax_paged,
             .kv4_v_pcv_quant = kv4_v_pcv_quant,
             .kv4_v_pcv_quant_paged = kv4_v_pcv_quant_paged,
+            .kv4_dequant_hv_fp8 = kv4_dequant_hv_fp8,
+            .kv4_dequant_hv_fp8_paged = kv4_dequant_hv_fp8_paged,
             .rope_lut_fn = rope_lut_fn,
             .prep_lut_fn = prep_lut_fn,
             .prep_lut_paged_fn = prep_lut_paged_fn,
@@ -707,7 +771,7 @@ pub const ThorAttn = struct {
     }
 
     pub fn useFusedGate(t: ThorAttn) bool {
-        return t.fuse_gate and t.bf16_kv_max_keys > 0 and (t.tc_fwd_qk_fp8 != null or t.tc_fwd_hk != null or t.tc_fwd_pcv_fp8 != null);
+        return t.fuse_gate and t.bf16_kv_max_keys > 0 and (t.tc_fwd_qk_fp8 != null or t.tc_fwd_mxf8_hv != null or t.tc_fwd_hk != null or t.tc_fwd_pcv_fp8 != null);
     }
 
     pub fn compactIdsBufs(t: ThorAttn) ?CompactBufs {
@@ -789,6 +853,7 @@ pub const ThorAttn = struct {
         var k_hk_ptr: u64 = 0;
         var k_sc_hk_ptr: u64 = 0;
         var v_hk_ptr: u64 = 0;
+        var v_sc_hk_ptr: u64 = 0;
         const lim_all = keyLimit(pos0 + rows, cap);
         if (emit_hk_kv and t.bf16_kv_max_keys > 0 and lim_all <= t.bf16_kv_max_keys) {
             if (st.ensure(t.bf16_kv_max_keys, h.kv, active_mode)) {
@@ -808,6 +873,12 @@ pub const ThorAttn = struct {
                         hk_mode = 3;
                         k_sc_hk_ptr = st.k_sc.?.ptr;
                     },
+                    .mxf8_hv => {
+                        hk_mode = 4;
+                        k_sc_hk_ptr = st.k_sc.?.ptr;
+                        v_hk_ptr = st.v_buf.?.ptr;
+                        v_sc_hk_ptr = st.v_sc.?.ptr;
+                    },
                 }
                 // Invalidate previous layer's scratch state and record direct range [pos0, lim_all).
                 st.last_kc = 0;
@@ -825,7 +896,7 @@ pub const ThorAttn = struct {
 
         const q_bf16_arg: u64 = if (skip_q_when_fp8 and q_fp8_ptr != 0) 0 else q;
         var pa: cuda.Args = .{};
-        for ([_]u64{ proj, pos_dev, qw, kw, iw, cos_ptr, sin_ptr, q_bf16_arg, q_fp8_ptr, q_sc_ptr, kc, vc, k_hk_ptr, k_sc_hk_ptr, v_hk_ptr, iq, ikc }) |p| pa.add(p);
+        for ([_]u64{ proj, pos_dev, qw, kw, iw, cos_ptr, sin_ptr, q_bf16_arg, q_fp8_ptr, q_sc_ptr, kc, vc, k_hk_ptr, k_sc_hk_ptr, v_hk_ptr, v_sc_hk_ptr, iq, ikc }) |p| pa.add(p);
         pa.add(eps);
         for ([_]usize{ rows, h.projN(), h.q, h.kv, wt.index_heads, wt.index_dim, wt.half }) |v| pa.add(@as(c_int, @intCast(v)));
         pa.add(hk_mode);
@@ -844,10 +915,11 @@ pub const ThorAttn = struct {
         return true;
     }
 
-    fn effectiveFp8Mode(t: ThorAttn) Fp8Mode {
+    pub fn effectiveFp8Mode(t: ThorAttn) Fp8Mode {
         return switch (t.fp8_mode) {
             .off => .off,
             .qk => if (t.tc_fwd_qk_fp8 != null and t.kv4_dequant_qk_fp8 != null) .qk else .off,
+            .mxf8_hv => if (t.tc_fwd_mxf8_hv != null and t.kv4_dequant_hv_fp8 != null) .mxf8_hv else if (t.tc_fwd_qk_fp8 != null and t.kv4_dequant_qk_fp8 != null) .qk else .off,
             .all_pcv => if (t.tc_fwd_pcv_fp8 != null and t.kv4_dequant_k_fp8 != null and t.kv4_v_pcv_amax != null and t.kv4_v_pcv_quant != null) .all_pcv else if (t.tc_fwd_qk_fp8 != null and t.kv4_dequant_qk_fp8 != null) .qk else .off,
         };
     }
@@ -1051,6 +1123,91 @@ pub const ThorAttn = struct {
                             .grid = .{ .x = @intCast(g), .y = @intCast(kv), .z = 1 },
                             .block = .{ .x = tc_fwd_threads },
                             .shared = tc_fwd_qk_fp8_smem,
+                        }, stream, &fa);
+                        return if (want_gate) .done_fused_gate else .done_unfused;
+                    }
+                }
+            }
+        }
+
+        // 1b) OPT-IN: Hadamard-256 Per-Token V_FP8 + Hardware MXFP8 Block-32 P (`TF_THOR_ATTN_FP8=mxf8_hv`) — 14.6 MiB/head, 516 TF QK & PV, 100% causal.
+        if (mode == .mxf8_hv and t.bf16_kv_max_keys > 0 and lim <= t.bf16_kv_max_keys and t.tc_fwd_mxf8_hv != null) {
+            const dq_hv = if (pg.pt != 0) t.kv4_dequant_hv_fp8_paged else t.kv4_dequant_hv_fp8;
+            if (dq_hv != null) {
+                if (t.kv_state) |st| {
+                    if (st.ensure(t.bf16_kv_max_keys, kv, .mxf8_hv)) {
+                        const kf = st.k_buf.?.ptr;
+                        const ksc = st.k_sc.?.ptr;
+                        const vf = st.v_buf.?.ptr;
+                        const vsc = st.v_sc.?.ptr;
+                        const tok_stride = st.alloc_keys;
+                        const rng = computeDequantRange(st, kc, vc, pg.pt, kv, .mxf8_hv, pos, lim);
+                        if (rng.t1 > rng.t0) {
+                            const count = rng.t1 - rng.t0;
+                            var da: cuda.Args = .{};
+                            for ([_]u64{ kc, vc, kf, ksc, vf, vsc }) |p| da.add(p);
+                            da.add(@as(c_int, @intCast(rng.t0)));
+                            da.add(@as(c_int, @intCast(count)));
+                            da.add(@as(c_int, @intCast(kv)));
+                            da.add(@as(c_int, @intCast(tok_stride)));
+                            if (pg.pt != 0) da.add(pg);
+                            try cuda.launch.launch(dq_hv.?, .{
+                                .grid = .{ .x = @intCast((count + 3) / 4), .y = @intCast(kv), .z = 1 },
+                                .block = .{ .x = 256 },
+                            }, stream, &da);
+                        }
+                        recordDequantDone(st, kc, vc, pg.pt, kv, pos, lim, rng.used_direct, rng.t1);
+
+                        try t.launchUnion(stream, ids, nk, sparse, pos, rows, idw_arg, pt, seqk, bits, g, lim);
+
+                        if (t.split_tail and t.tc_fwd_mxf8_hv_split != null and t.split_merge != null) {
+                            if (splitTailPlan(g * kv, lim)) |plan| {
+                                if (st.ensureSplit()) |sbuf| {
+                                    const slay = SplitLayout.of(max_split_slices);
+                                    const sp: SplitSpec = .{
+                                        .po = sbuf + slay.po,
+                                        .pm = sbuf + slay.pm,
+                                        .pl = sbuf + slay.pl,
+                                        .n_full = @intCast(plan.n_full),
+                                        .g_groups = @intCast(g),
+                                        .split_s = @intCast(plan.split_s),
+                                    };
+                                    var fa: cuda.Args = .{};
+                                    for ([_]u64{ q, q_fp8_ptr, q_sc_ptr, kf, vf, ksc, vsc, pt, seqk, bits, out_hk }) |p| fa.add(p);
+                                    fa.add(@as(c_int, @intCast(rows)));
+                                    fa.add(@as(c_int, @intCast(wt.q_heads)));
+                                    fa.add(@as(c_int, @intCast(kv)));
+                                    fa.add(@as(f32, 0.0625));
+                                    fa.add(@as(c_int, @intCast(lim)));
+                                    fa.add(@as(c_int, @intCast(tok_stride)));
+                                    fa.add(sp);
+                                    fa.add(gp_arg);
+                                    fa.add(@as(c_int, @intCast(gpw_arg)));
+                                    try cuda.launch.launch(t.tc_fwd_mxf8_hv_split.?, .{
+                                        .grid = .{ .x = @intCast(plan.total_ctas), .y = 1, .z = 1 },
+                                        .block = .{ .x = tc_fwd_threads },
+                                        .shared = tc_fwd_mxf8_hv_smem,
+                                    }, stream, &fa);
+                                    try t.launchSplitMerge(stream, sp, out_hk, rows, plan, gp_arg, gpw_arg);
+                                    return if (want_gate) .done_fused_gate else .done_unfused;
+                                }
+                            }
+                        }
+
+                        var fa: cuda.Args = .{};
+                        for ([_]u64{ q, q_fp8_ptr, q_sc_ptr, kf, vf, ksc, vsc, pt, seqk, bits, out_hk }) |p| fa.add(p);
+                        fa.add(@as(c_int, @intCast(rows)));
+                        fa.add(@as(c_int, @intCast(wt.q_heads)));
+                        fa.add(@as(c_int, @intCast(kv)));
+                        fa.add(@as(f32, 0.0625));
+                        fa.add(@as(c_int, @intCast(lim)));
+                        fa.add(@as(c_int, @intCast(tok_stride)));
+                        fa.add(gp_arg);
+                        fa.add(@as(c_int, @intCast(gpw_arg)));
+                        try cuda.launch.launch(t.tc_fwd_mxf8_hv.?, .{
+                            .grid = .{ .x = @intCast(g), .y = @intCast(kv), .z = 1 },
+                            .block = .{ .x = tc_fwd_threads },
+                            .shared = tc_fwd_mxf8_hv_smem,
                         }, stream, &fa);
                         return if (want_gate) .done_fused_gate else .done_unfused;
                     }
@@ -1358,9 +1515,11 @@ test "tcgen05 QSA dynamic union, hybrid QK-FP8, PCV-FP8, Wave-Tail Split-K, and 
     try std.testing.expectEqual(@as(u32, 217920), tc_fwd_kv4_smem);
     try std.testing.expectEqual(@as(u32, 200976), tc_fwd_qk_fp8_smem);
     try std.testing.expectEqual(@as(u32, 152864), tc_fwd_pcv_fp8_smem);
+    try std.testing.expectEqual(@as(u32, 188864), tc_fwd_mxf8_hv_smem);
     try std.testing.expect(tc_fwd_kv4_smem + 1024 <= 227 * 1024);
     try std.testing.expect(tc_fwd_qk_fp8_smem + 1024 <= 227 * 1024);
     try std.testing.expect(tc_fwd_pcv_fp8_smem + 1024 <= 227 * 1024);
+    try std.testing.expect(tc_fwd_mxf8_hv_smem + 1024 <= 227 * 1024);
     try std.testing.expectEqual(@as(usize, 40), @sizeOf(SplitSpec));
 
     // Env policy checks.
@@ -1368,6 +1527,13 @@ test "tcgen05 QSA dynamic union, hybrid QK-FP8, PCV-FP8, Wave-Tail Split-K, and 
     try std.testing.expectEqual(Fp8Mode.qk, fp8ModeFrom("qk"));
     try std.testing.expectEqual(Fp8Mode.off, fp8ModeFrom("off"));
     try std.testing.expectEqual(Fp8Mode.off, fp8ModeFrom("0"));
+    try std.testing.expectEqual(Fp8Mode.mxf8_hv, fp8ModeFrom("mxf8_hv"));
+    try std.testing.expectEqual(Fp8Mode.mxf8_hv, fp8ModeFrom("hv"));
+    try std.testing.expectEqual(Fp8Mode.mxf8_hv, fp8ModeWithV12("qk", "1"));
+    try std.testing.expectEqual(Fp8Mode.mxf8_hv, fp8ModeWithV12(null, "1"));
+    try std.testing.expectEqual(Fp8Mode.qk, fp8ModeWithV12("mxf8_hv", "0"));
+    try std.testing.expectEqual(Fp8Mode.off, fp8ModeWithV12("off", "0"));
+    try std.testing.expectEqual(Fp8Mode.qk, fp8ModeWithV12(null, null));
     try std.testing.expectEqual(Fp8Mode.all_pcv, fp8ModeFrom("all_pcv"));
     try std.testing.expectEqual(Fp8Mode.all_pcv, fp8ModeFrom("pcv"));
     try std.testing.expectEqual(@as(usize, 2048), fusedRowsFrom(null));

@@ -1,5 +1,7 @@
 //! Opt-in load-time Block-64 Random Hadamard Transform (RHT) + NVFP4 dense & HC quantization (Thor Stage 4A / EAQ v2).
 //! Production flags (all default OFF = 0; --exact and --mxfp8 stay 100% bit-identical when unset):
+//!   - TF_THOR_DENSE_ALL_NVFP4=1 -> single master toggle enabling ALL 7 dense/HC targets (lin_in, lin_out, shared,
+//!                                  self_attn, self_attn_out, hc_down, hc_up; individual =0 overrides still respected)
 //!   - TF_THOR_DENSE_RHT4=1     -> quantize decoder linear_attn.in_proj (12352x2048) + target-lossless MTP to RHT-NVFP4 (0.5625 B/p)
 //!   - TF_THOR_HC_RHT4=1        -> quantize decoder hc_down (input_mix_weight_down + block_inject_weight, inject=true) to RHT-NVFP4
 //!   - TF_THOR_HC_UP_RHT4=1            -> opt-in also quantize hc_up (8192x256 bottleneck; default OFF per EAQ KL attribution)
@@ -54,16 +56,35 @@ fn envUsize(name: [*:0]const u8, default_val: usize) usize {
     return std.fmt.parseInt(usize, std.mem.span(raw), 10) catch default_val;
 }
 
+/// Pure env resolver for `TF_THOR_V12_DENSE=0/1` and `TF_THOR_DENSE_ALL_NVFP4=0/1`.
+pub fn allDenseNvfp4For(v12_dense: ?[]const u8, all_nvfp4: ?[]const u8) bool {
+    if (v12_dense) |s| {
+        if (std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "true")) return true;
+        if (std.mem.eql(u8, s, "0") or std.mem.eql(u8, s, "false")) return false;
+    }
+    if (all_nvfp4) |s| return std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "true");
+    return false;
+}
+
+/// Single master toggle enabling ALL dense + HC NVFP4 targets (lin_in, lin_out, shared, self_attn, self_attn_out,
+/// hc_down, hc_up) via `TF_THOR_V12_DENSE=1` or `TF_THOR_DENSE_ALL_NVFP4=1`.
+/// Default OFF (0) so v11 production behavior is 100% preserved.
+pub fn allDenseNvfp4Enabled() bool {
+    const v12 = if (std.c.getenv("TF_THOR_V12_DENSE")) |v| std.mem.span(v) else null;
+    const all = if (std.c.getenv("TF_THOR_DENSE_ALL_NVFP4")) |v| std.mem.span(v) else null;
+    return allDenseNvfp4For(v12, all);
+}
+
 pub fn denseEnabled() bool {
-    return flag("TF_THOR_DENSE_RHT4");
+    return flagDefault("TF_THOR_DENSE_RHT4", allDenseNvfp4Enabled());
 }
 
 pub fn hcEnabled() bool {
-    return flag("TF_THOR_HC_RHT4");
+    return flagDefault("TF_THOR_HC_RHT4", allDenseNvfp4Enabled());
 }
 
 pub fn hcUpEnabled() bool {
-    return flagDefault("TF_THOR_HC_UP_RHT4", false);
+    return flagDefault("TF_THOR_HC_UP_RHT4", allDenseNvfp4Enabled());
 }
 
 pub fn hcUpSkipFirst() usize {
@@ -75,7 +96,7 @@ pub fn hcUpSkipLast() usize {
 }
 
 pub fn linOutEnabled() bool {
-    return flagDefault("TF_THOR_LIN_OUT_RHT4", false);
+    return flagDefault("TF_THOR_LIN_OUT_RHT4", allDenseNvfp4Enabled());
 }
 
 pub fn linOutSkipFirst() usize {
@@ -83,7 +104,7 @@ pub fn linOutSkipFirst() usize {
 }
 
 pub fn sharedEnabled() bool {
-    return flagDefault("TF_THOR_SHARED_RHT4", false);
+    return flagDefault("TF_THOR_SHARED_RHT4", allDenseNvfp4Enabled());
 }
 
 pub fn sharedSkipFirst() usize {
@@ -91,11 +112,34 @@ pub fn sharedSkipFirst() usize {
 }
 
 pub fn selfAttnEnabled() bool {
-    return flag("TF_THOR_SELF_ATTN_RHT4");
+    return flagDefault("TF_THOR_SELF_ATTN_RHT4", allDenseNvfp4Enabled());
 }
 
 pub fn selfAttnOutEnabled() bool {
-    return flag("TF_THOR_SELF_ATTN_OUT_RHT4");
+    return flagDefault("TF_THOR_SELF_ATTN_OUT_RHT4", allDenseNvfp4Enabled());
+}
+
+/// Pure env resolution helper for unit-testing `TF_THOR_DENSE_ALL_NVFP4` without mutating process env.
+pub fn targetFlagsFor(all_dense_nvfp4: bool, dense: ?bool, lin_out: ?bool, shared: ?bool, self_attn: ?bool, self_attn_out: ?bool, hc: ?bool, hc_up: ?bool) struct {
+    lin_in: bool,
+    lin_out: bool,
+    shared: bool,
+    self_attn: bool,
+    self_attn_out: bool,
+    hc_down: bool,
+    hc_up: bool,
+} {
+    const d = dense orelse all_dense_nvfp4;
+    const h = hc orelse all_dense_nvfp4;
+    return .{
+        .lin_in = d,
+        .lin_out = d and (lin_out orelse all_dense_nvfp4),
+        .shared = d and (shared orelse all_dense_nvfp4),
+        .self_attn = d and (self_attn orelse all_dense_nvfp4),
+        .self_attn_out = d and ((self_attn orelse all_dense_nvfp4) or (self_attn_out orelse all_dense_nvfp4)),
+        .hc_down = h,
+        .hc_up = h and (hc_up orelse all_dense_nvfp4),
+    };
 }
 
 pub fn mtpRht4Enabled() bool {
@@ -457,7 +501,8 @@ pub fn uploadAsRht4(a: std.mem.Allocator, d: *const cuda.Driver, t: core.safeten
     const mse = mseSteps();
     if (is_hc) {
         if (!logged_hc.swap(true, .acq_rel))
-            std.log.info("flashnext(thor): TF_THOR_HC_RHT4=1 packing decoder HC (down=rht4, up={s}, skip_first={d}, skip_last={d}, MSE={d}, 0.5625 B/p)", .{
+            std.log.info("flashnext(thor): {s} packing decoder HC (down=rht4, up={s}, skip_first={d}, skip_last={d}, MSE={d}, 0.5625 B/p)", .{
+                if (allDenseNvfp4Enabled()) "TF_THOR_DENSE_ALL_NVFP4=1" else "TF_THOR_HC_RHT4=1",
                 if (hcUpEnabled()) "rht4" else "mxfp8",
                 hcUpSkipFirst(),
                 hcUpSkipLast(),
@@ -465,7 +510,8 @@ pub fn uploadAsRht4(a: std.mem.Allocator, d: *const cuda.Driver, t: core.safeten
             });
     } else {
         if (!logged_dense.swap(true, .acq_rel))
-            std.log.info("flashnext(thor): TF_THOR_DENSE_RHT4=1 packing dense (lin_in=rht4, lin_out={s}(skip={d}), shared={s}(skip={d}), self_attn={s}, self_attn_out={s}, mtp={s}, MSE={d}, 0.5625 B/p)", .{
+            std.log.info("flashnext(thor): {s} packing dense (lin_in=rht4, lin_out={s}(skip={d}), shared={s}(skip={d}), self_attn={s}, self_attn_out={s}, mtp={s}, MSE={d}, 0.5625 B/p)", .{
+                if (allDenseNvfp4Enabled()) "TF_THOR_DENSE_ALL_NVFP4=1" else "TF_THOR_DENSE_RHT4=1",
                 if (linOutEnabled()) "rht4" else "mxfp8",
                 linOutSkipFirst(),
                 if (sharedEnabled()) "rht4" else "mxfp8",
@@ -879,4 +925,21 @@ test "selective HC up RHT4 layer protection: SKIP_FIRST=4 protects L0..L3 and qu
     }
     // Non-indexed prefix stays allowed when enabled
     try std.testing.expect(hcUpAllowedFor("language_model.model.hyper_connection_mixer", true, 4, 2, 40));
+}
+
+test "TF_THOR_DENSE_ALL_NVFP4 master toggle enables all 7 targets while preserving v11 default OFF" {
+    // Default OFF: every target disabled when unset.
+    const off = targetFlagsFor(false, null, null, null, null, null, null, null);
+    try std.testing.expect(!off.lin_in and !off.lin_out and !off.shared and !off.self_attn and !off.self_attn_out and !off.hc_down and !off.hc_up);
+    // TF_THOR_DENSE_ALL_NVFP4=1: all 7 targets enabled.
+    const on = targetFlagsFor(true, null, null, null, null, null, null, null);
+    try std.testing.expect(on.lin_in and on.lin_out and on.shared and on.self_attn and on.self_attn_out and on.hc_down and on.hc_up);
+    // Explicit per-target opt-out remains respected for sensitivity ablations.
+    const ablate = targetFlagsFor(true, null, null, false, false, null, null, false);
+    try std.testing.expect(ablate.lin_in and ablate.lin_out and !ablate.shared and !ablate.self_attn and ablate.self_attn_out and ablate.hc_down and !ablate.hc_up);
+    // TF_THOR_V12_DENSE master toggle precedence over TF_THOR_DENSE_ALL_NVFP4.
+    try std.testing.expect(!allDenseNvfp4For(null, null));
+    try std.testing.expect(allDenseNvfp4For("1", null));
+    try std.testing.expect(!allDenseNvfp4For("0", "1"));
+    try std.testing.expect(allDenseNvfp4For(null, "1"));
 }

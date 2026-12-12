@@ -174,6 +174,13 @@ pub fn wbAndReadoutMoe(pass: anytype, hc_w: wt.HcW, n: usize, keep: parts.HcKeep
     const pss_row_bytes: usize = @import("cuda_batch.zig").pss_n * 4;
     const inj_out = if (hc_w.has_inj == 1) s.inj else s.dummy;
     if (pass.pending == null) {
+        if (ok.th.canPingPong(ok.down)) {
+            pass.shared_direct = false;
+            pass.y16 = false;
+            ok.th.setSharedBf16(false);
+            try ok.th.runPingPong(pass.stream, .mode0, s.h, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed, s.xsm, n, s.hc_up);
+            return true;
+        }
         if (ok.th.canStripFuse(ok.down)) {
             pass.shared_direct = false;
             pass.y16 = false;
@@ -207,6 +214,17 @@ pub fn wbAndReadoutMoe(pass: anytype, hc_w: wt.HcW, n: usize, keep: parts.HcKeep
         return true;
     }
     if (pass.pending_f32) {
+        if (ok.th.canPingPong(ok.down)) {
+            const sh_direct = pass.shared_direct;
+            const sh_bf16 = ok.th.takeSharedBf16();
+            pass.pending = null;
+            pass.pending_f32 = false;
+            pass.shared_direct = false;
+            pass.y16 = false;
+            const sh_ptr: u64 = if (sh_direct) s.shared_out else 0;
+            try ok.th.runPingPong(pass.stream, .{ .moe_sum = .{ .inj_in = s.inj, .moe_f32 = s.moe_f32, .wts = s.wts, .sh = sh_ptr, .sh_bf16 = sh_bf16 and sh_direct } }, s.h, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed, s.xsm, n, s.hc_up);
+            return true;
+        }
         if (ok.th.wb_moe_sum == null) return false;
         const sh_direct = pass.shared_direct;
         const sh_bf16 = ok.th.takeSharedBf16();
@@ -237,6 +255,16 @@ pub fn wbAndReadoutMoe(pass: anytype, hc_w: wt.HcW, n: usize, keep: parts.HcKeep
             r0 += m;
         }
         if (pinned) ok.th.setL2Window(pass.stream, 0, 0);
+        return true;
+    }
+    if (pass.y16 and ok.th.canPingPong(ok.down)) {
+        const sh_direct = pass.shared_direct;
+        const sh_bf16 = ok.th.takeSharedBf16();
+        pass.pending = null;
+        pass.shared_direct = false;
+        pass.y16 = false;
+        const sh_ptr: u64 = if (sh_direct) s.shared_out else 0;
+        try ok.th.runPingPong(pass.stream, .{ .moe16 = .{ .inj_in = s.inj, .y = s.y, .wts = s.wts, .sh = sh_ptr, .sh_bf16 = sh_bf16 and sh_direct } }, s.h, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed, s.xsm, n, s.hc_up);
         return true;
     }
     if (pass.y16 and ok.th.canStripFuse(ok.down)) {
@@ -285,6 +313,12 @@ pub fn wbAndReadoutMoe(pass: anytype, hc_w: wt.HcW, n: usize, keep: parts.HcKeep
 pub fn wbAndReadoutSlices(pass: anytype, hc_w: wt.HcW, stride: usize, n: usize, count: usize, zero: bool, keep: parts.HcKeep) !bool {
     const ok = hcCanRun(pass, hc_w, n, keep) orelse return false;
     const s = pass.s;
+    if (ok.th.canPingPong(ok.down)) {
+        const br_bf16 = ok.th.takePartBf16();
+        const inj_out = if (hc_w.has_inj == 1) s.inj else s.dummy;
+        try ok.th.runPingPong(pass.stream, .{ .slices = .{ .br = s.part, .inj_in = s.inj, .rs = stride, .world = count, .zero = zero, .br_bf16 = br_bf16 } }, s.h, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed, s.xsm, n, s.hc_up);
+        return true;
+    }
     if (ok.th.canStripFuse(ok.down)) {
         const br_bf16 = ok.th.takePartBf16();
         const inj_out = if (hc_w.has_inj == 1) s.inj else s.dummy;
@@ -347,6 +381,8 @@ pub fn wantsMoeFusedSum(pass: anytype, world: usize, n: usize, pt: usize, l: cud
     const th = pass.k.thor_hc orelse return false;
     if (th.wb_moe_sum == null) return false;
     const t = pass.k.thor orelse return false;
+    // Window #10 silicon proof: v12 native pre-packed DN_Y16 + GRAPH2 S=640 moe16 beats BandedSUM net at BOTH 16K and 32K.
+    if (comptime @hasDecl(@TypeOf(t), "hasW4A4Y16V12")) if (raw_env == null and t.hasW4A4Y16V12()) return false;
     if (@hasField(@TypeOf(t), "down_w4_sum") and t.down_w4_sum == null) return false;
     if (pass.hooks.keep != null or pass.hooks.moe_add != null) return false;
     if (@hasField(T, "m") and @hasField(@TypeOf(pass.m), "pocket") and pass.m.pocket != null) return false;

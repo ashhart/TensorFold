@@ -187,6 +187,68 @@ __device__ __forceinline__ void kv4_unpack8_bf16_local(uint32_t qw, uint8_t sf8,
     b3 = mul_bf16x2(unpack_e2m1x2_bf16x2((qw >> 24) & 0xFFu), sbf);
 }
 
+// 8-step normalized FWHT H_256 (3 local register butterflies + 5 shfl_xor butterflies, 1/16 norm) + per-token E4M3 V.
+// 100% causal (zero cross-token BOS pollution), bit-identical to thor_attn_d8::kv4_dequant_hv_fp8_impl.
+__device__ __forceinline__ void quant_hv256_store_warp(unsigned char* __restrict__ v_fp8_dst,
+                                                       float* __restrict__ v_sc_dst, uint32_t vb0, uint32_t vb1,
+                                                       uint32_t vb2, uint32_t vb3, int lane) {
+    float v[8] = {
+        __uint_as_float(vb0 << 16), __uint_as_float(vb0 & 0xFFFF0000u),
+        __uint_as_float(vb1 << 16), __uint_as_float(vb1 & 0xFFFF0000u),
+        __uint_as_float(vb2 << 16), __uint_as_float(vb2 & 0xFFFF0000u),
+        __uint_as_float(vb3 << 16), __uint_as_float(vb3 & 0xFFFF0000u),
+    };
+#pragma unroll
+    for (int i = 0; i < 8; i += 2) {
+        const float a = __fadd_rn(v[i], v[i + 1]);
+        const float b = __fsub_rn(v[i], v[i + 1]);
+        v[i] = a;
+        v[i + 1] = b;
+    }
+#pragma unroll
+    for (int i = 0; i < 8; i += 4) {
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            const float a = __fadd_rn(v[i + j], v[i + j + 2]);
+            const float b = __fsub_rn(v[i + j], v[i + j + 2]);
+            v[i + j] = a;
+            v[i + j + 2] = b;
+        }
+    }
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const float a = __fadd_rn(v[j], v[j + 4]);
+        const float b = __fsub_rn(v[j], v[j + 4]);
+        v[j] = a;
+        v[j + 4] = b;
+    }
+    constexpr unsigned FULL = 0xffffffffu;
+#pragma unroll
+    for (int d = 1; d <= 16; d <<= 1) {
+        const bool hi = (lane & d) != 0;
+#pragma unroll
+        for (int e = 0; e < 8; ++e) {
+            const float o = __shfl_xor_sync(FULL, v[e], d);
+            v[e] = hi ? __fsub_rn(o, v[e]) : __fadd_rn(v[e], o);
+        }
+    }
+    float am_raw = 0.0f;
+#pragma unroll
+    for (int e = 0; e < 8; ++e) am_raw = fmaxf(am_raw, fabsf(v[e]));
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) am_raw = fmaxf(am_raw, __shfl_xor_sync(FULL, am_raw, o));
+    const float am = __fmul_rn(am_raw, 0.0625f);
+    const bool nz = (am > 1e-30f);
+    const float sc = nz ? __fmul_rn(am, 1.0f / 448.0f) : 0.0f;
+    const float inv = nz ? __fdiv_rn(448.0f, am_raw) : 0.0f;
+    const uint32_t q0 = f4_to_e4m3x4(__fmul_rn(v[0], inv), __fmul_rn(v[1], inv),
+                                     __fmul_rn(v[2], inv), __fmul_rn(v[3], inv));
+    const uint32_t q1 = f4_to_e4m3x4(__fmul_rn(v[4], inv), __fmul_rn(v[5], inv),
+                                     __fmul_rn(v[6], inv), __fmul_rn(v[7], inv));
+    *reinterpret_cast<uint2*>(v_fp8_dst) = make_uint2(q0, q1);
+    if (lane == 0) *v_sc_dst = sc;
+}
+
 __device__ __forceinline__ void st_cs_v4(void* p, uint4 v) {
     asm volatile("st.global.cs.v4.u32 [%0], {%1, %2, %3, %4};\n" ::"l"(p), "r"(v.x), "r"(v.y), "r"(v.z), "r"(v.w)
                  : "memory");
@@ -449,7 +511,8 @@ __device__ __forceinline__ void prep_vec_body(const __nv_bfloat16* __restrict__ 
 
 // Fast chunk-shared RoPE-LUT prep (HALF == 32, 0 FP64 trig, 0 SMEM) with optional direct Q_FP8 and HK-major KV output.
 // Eliminates 220x/chunk redundant FP64 trig AND eliminates current-chunk KV4 dequant (0 dequant launches for pos0==0!).
-// hk_mode: 0 = none, 1 = BF16 HK-major K+V, 2 = FP8 K + K_SC + BF16 V, 3 = FP8 K + K_SC only (for all_pcv).
+// hk_mode: 0 = none, 1 = BF16 HK-major K+V, 2 = FP8 K + K_SC + BF16 V, 3 = FP8 K + K_SC only (all_pcv),
+//          4 = FP8 K + K_SC + Hadamard-256 per-token FP8 V + V_SC (mxf8_hv).
 template <bool PAGED>
 __device__ __forceinline__ void prep_lut_body(const __nv_bfloat16* __restrict__ P, const int* __restrict__ POS0,
                                               const float* __restrict__ QW, const float* __restrict__ KW,
@@ -458,10 +521,10 @@ __device__ __forceinline__ void prep_lut_body(const __nv_bfloat16* __restrict__ 
                                               unsigned char* __restrict__ Q_FP8, float* __restrict__ Q_SC,
                                               unsigned char* __restrict__ KC, unsigned char* __restrict__ VC,
                                               void* __restrict__ K_HK, float* __restrict__ K_SC_HK,
-                                              __nv_bfloat16* __restrict__ V_HK, __nv_bfloat16* __restrict__ IQ,
-                                              __nv_bfloat16* __restrict__ IKC, float eps, int R, int PW, int NQ,
-                                              int NKV, int NI, int IHD, int HALF, int hk_mode, int hk_stride_toks,
-                                              const Pg& pg) {
+                                              void* __restrict__ V_HK, float* __restrict__ V_SC_HK,
+                                              __nv_bfloat16* __restrict__ IQ, __nv_bfloat16* __restrict__ IKC,
+                                              float eps, int R, int PW, int NQ, int NKV, int NI, int IHD, int HALF,
+                                              int hk_mode, int hk_stride_toks, const Pg& pg) {
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int r = static_cast<int>(blockIdx.x) * 4 + warp;
     if (r >= R) return;
@@ -591,7 +654,8 @@ __device__ __forceinline__ void prep_lut_body(const __nv_bfloat16* __restrict__ 
                 *reinterpret_cast<uint4*>(kdst) = make_uint4(kb0, kb1, kb2, kb3);
                 uint32_t vb0, vb1, vb2, vb3;
                 kv4_unpack8_bf16_local(qw_v, sf8_v, vb0, vb1, vb2, vb3);
-                *reinterpret_cast<uint4*>(V_HK + flat_tok * HD + d0) = make_uint4(vb0, vb1, vb2, vb3);
+                *reinterpret_cast<uint4*>(reinterpret_cast<__nv_bfloat16*>(V_HK) + flat_tok * HD + d0) =
+                    make_uint4(vb0, vb1, vb2, vb3);
             } else {
                 const uint32_t m01 = bf16x2_absmax(kb0, kb1);
                 const uint32_t m23 = bf16x2_absmax(kb2, kb3);
@@ -616,7 +680,13 @@ __device__ __forceinline__ void prep_lut_body(const __nv_bfloat16* __restrict__ 
                 if (hk_mode == 2 && V_HK != nullptr) {
                     uint32_t vb0, vb1, vb2, vb3;
                     kv4_unpack8_bf16_local(qw_v, sf8_v, vb0, vb1, vb2, vb3);
-                    *reinterpret_cast<uint4*>(V_HK + flat_tok * HD + d0) = make_uint4(vb0, vb1, vb2, vb3);
+                    *reinterpret_cast<uint4*>(reinterpret_cast<__nv_bfloat16*>(V_HK) + flat_tok * HD + d0) =
+                        make_uint4(vb0, vb1, vb2, vb3);
+                } else if (hk_mode == 4 && V_HK != nullptr && V_SC_HK != nullptr) {
+                    uint32_t vb0, vb1, vb2, vb3;
+                    kv4_unpack8_bf16_local(qw_v, sf8_v, vb0, vb1, vb2, vb3);
+                    quant_hv256_store_warp(reinterpret_cast<unsigned char*>(V_HK) + flat_tok * HD + d0,
+                                           V_SC_HK + flat_tok, vb0, vb1, vb2, vb3, lane);
                 }
             }
         }
@@ -1182,11 +1252,11 @@ extern "C" __global__ void __launch_bounds__(128)
                          const float* __restrict__ COS_LUT, const float* __restrict__ SIN_LUT,
                          __nv_bfloat16* __restrict__ Q, unsigned char* __restrict__ Q_FP8, float* __restrict__ Q_SC,
                          unsigned char* __restrict__ KC, unsigned char* __restrict__ VC, void* __restrict__ K_HK,
-                         float* __restrict__ K_SC_HK, __nv_bfloat16* __restrict__ V_HK, __nv_bfloat16* __restrict__ IQ,
-                         __nv_bfloat16* __restrict__ IKC, float eps, int R, int PW, int NQ, int NKV, int NI, int IHD,
-                         int HALF, int hk_mode, int hk_stride_toks) {
+                         float* __restrict__ K_SC_HK, void* __restrict__ V_HK, float* __restrict__ V_SC_HK,
+                         __nv_bfloat16* __restrict__ IQ, __nv_bfloat16* __restrict__ IKC, float eps, int R, int PW,
+                         int NQ, int NKV, int NI, int IHD, int HALF, int hk_mode, int hk_stride_toks) {
     thor_kv4::prep_lut_body<false>(P, POS0, QW, KW, IW, COS_LUT, SIN_LUT, Q, Q_FP8, Q_SC, KC, VC, K_HK, K_SC_HK, V_HK,
-                                   IQ, IKC, eps, R, PW, NQ, NKV, NI, IHD, HALF, hk_mode, hk_stride_toks,
+                                   V_SC_HK, IQ, IKC, eps, R, PW, NQ, NKV, NI, IHD, HALF, hk_mode, hk_stride_toks,
                                    thor_kv4::Pg{});
 }
 
@@ -1196,12 +1266,12 @@ extern "C" __global__ void __launch_bounds__(128)
                                const float* __restrict__ COS_LUT, const float* __restrict__ SIN_LUT,
                                __nv_bfloat16* __restrict__ Q, unsigned char* __restrict__ Q_FP8,
                                float* __restrict__ Q_SC, unsigned char* __restrict__ KC, unsigned char* __restrict__ VC,
-                               void* __restrict__ K_HK, float* __restrict__ K_SC_HK, __nv_bfloat16* __restrict__ V_HK,
-                               __nv_bfloat16* __restrict__ IQ, __nv_bfloat16* __restrict__ IKC, float eps, int R,
-                               int PW, int NQ, int NKV, int NI, int IHD, int HALF, int hk_mode, int hk_stride_toks,
-                               thor_kv4::Pg pg) {
-    thor_kv4::prep_lut_body<true>(P, POS0, QW, KW, IW, COS_LUT, SIN_LUT, Q, Q_FP8, Q_SC, KC, VC, K_HK, K_SC_HK, V_HK, IQ,
-                                  IKC, eps, R, PW, NQ, NKV, NI, IHD, HALF, hk_mode, hk_stride_toks, pg);
+                               void* __restrict__ K_HK, float* __restrict__ K_SC_HK, void* __restrict__ V_HK,
+                               float* __restrict__ V_SC_HK, __nv_bfloat16* __restrict__ IQ,
+                               __nv_bfloat16* __restrict__ IKC, float eps, int R, int PW, int NQ, int NKV, int NI,
+                               int IHD, int HALF, int hk_mode, int hk_stride_toks, thor_kv4::Pg pg) {
+    thor_kv4::prep_lut_body<true>(P, POS0, QW, KW, IW, COS_LUT, SIN_LUT, Q, Q_FP8, Q_SC, KC, VC, K_HK, K_SC_HK, V_HK,
+                                  V_SC_HK, IQ, IKC, eps, R, PW, NQ, NKV, NI, IHD, HALF, hk_mode, hk_stride_toks, pg);
 }
 
 extern "C" __global__ void __launch_bounds__(128)

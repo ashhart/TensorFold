@@ -25,6 +25,15 @@ pub const wide288_shared: u32 = 2 * (64 + 288) * (64 + 8) * 2;
 pub const tc_route_shared: u32 = 2 * (128 * 64 * 2 + 256 * 64 * 2) + 5 * 8 + 24;
 pub const tc_route_threads: u32 = 160;
 pub const tc_env = "TF_THOR_ROUTE_TC";
+/// v12 Track M2 persistent 3-stage TMA Route+TopK+NVFP4-Quant (20 CTAs = 1 CTA/SM, 512 TMEM cols = 2x256 D).
+pub const v12_route_shared: u32 = 3 * (128 * 64 * 2 + 256 * 64 * 2) + 10 * 8 + 48;
+pub const v12_route_threads: u32 = 576;
+pub const v12_env = "TF_THOR_ROUTE_V12";
+pub const v12_moe_env = "TF_THOR_V12_MOE";
+
+/// A CUtensorMap (cuda.h: 16 opaque words, 128-byte aligned), passed by value to TMA entries.
+pub const TensorMap = extern struct { words: [16]u64 align(128) };
+pub const Encode = *const fn (*TensorMap, c_uint, u32, ?*anyopaque, [*]const u64, [*]const u64, [*]const u32, [*]const u32, c_uint, c_uint, c_uint, c_uint) callconv(.c) c_int;
 
 /// On by default on sm_110a unless TF_THOR_ROUTE_TC=0 (fallback: wide288 + topk_w32).
 pub fn tcWanted(v: ?[]const u8) bool {
@@ -40,12 +49,18 @@ pub const RouteRows = struct {
     topk_fn: Function,
     topk_w32_fn: ?Function,
     route_topk_tc_fn: ?Function = null,
+    route_quant_v12_fn: ?Function = null,
+    tma_encode: ?Encode = null,
+    sms: usize = 20,
 
     pub fn load(d: *const Driver) !RouteRows {
         if (!kernels.available) return error.BuiltWithoutKernels;
         var mod = try Module.load(d, kernels.route_rows);
         errdefer mod.unload();
         var route_topk_tc_fn: ?Function = null;
+        var route_quant_v12_fn: ?Function = null;
+        var tma_encode: ?Encode = null;
+        var sms: usize = 20;
         if (tcWanted(if (std.c.getenv(tc_env)) |v| std.mem.span(v) else null)) {
             if ((d.currentCapability() catch 0) == 110) {
                 if (mod.function("tf_thor_route_topk_tc")) |ftc| {
@@ -53,6 +68,22 @@ pub const RouteRows = struct {
                         route_topk_tc_fn = ftc;
                     } else |_| {}
                 } else |_| {}
+                var lib = d.lib;
+                tma_encode = lib.lookup(Encode, "cuTensorMapEncodeTiled");
+                var dev: @import("abi.zig").Device = 0;
+                if (d.api.cuCtxGetDevice(&dev) == @import("abi.zig").success) {
+                    var sm_c: c_int = 20;
+                    if (d.api.cuDeviceGetAttribute(&sm_c, .multiprocessor_count, dev) == @import("abi.zig").success and sm_c > 0) {
+                        sms = @intCast(sm_c);
+                    }
+                }
+                if (tma_encode != null and tcWanted(if (std.c.getenv(v12_moe_env)) |v| std.mem.span(v) else null) and tcWanted(if (std.c.getenv(v12_env)) |v| std.mem.span(v) else null)) {
+                    if (mod.function("tf_thor_route_quant_v12")) |fv12| {
+                        if (fv12.allowDynamicShared(v12_route_shared)) |_| {
+                            route_quant_v12_fn = fv12;
+                        } else |_| {}
+                    } else |_| {}
+                }
             }
         }
         const r: RouteRows = .{
@@ -64,6 +95,9 @@ pub const RouteRows = struct {
             .topk_fn = try mod.function("tf_route_topk"),
             .topk_w32_fn = mod.function("tf_route_topk_w32") catch null,
             .route_topk_tc_fn = route_topk_tc_fn,
+            .route_quant_v12_fn = route_quant_v12_fn,
+            .tma_encode = tma_encode,
+            .sms = sms,
         };
         try r.few_fn.allowDynamicShared(few_shared);
         try r.wide_fn.allowDynamicShared(wide_shared);
@@ -73,6 +107,58 @@ pub const RouteRows = struct {
 
     pub fn unload(g: *RouteRows) void {
         g.mod.unload();
+    }
+
+    /// 2D TMA box={64 bf16, 128 rows} SWIZZLE_128B tensor map for fused Route+Quant X [rows, d] and W [experts, d].
+    pub fn bf16Box64x128Map(enc: Encode, ptr: u64, stride: usize, d: usize, rows: usize) !TensorMap {
+        var m: TensorMap = undefined;
+        const dims = [2]u64{ d, @max(rows, 1) };
+        const strides = [1]u64{stride * 2};
+        const box = [2]u32{ 64, 128 };
+        const step = [2]u32{ 1, 1 };
+        // CU_TENSOR_MAP_DATA_TYPE_BFLOAT16 9, INTERLEAVE_NONE 0, SWIZZLE_128B 3, L2_PROMOTION_L2_256B 3, OOB_FILL_NONE 0
+        if (enc(&m, 9, 2, @ptrFromInt(ptr), &dims, &strides, &box, &step, 0, 3, 3, 0) != 0) return error.TensorMapRefused;
+        return m;
+    }
+
+    pub fn hasRouteQuantV12(g: *const RouteRows) bool {
+        return g.route_quant_v12_fn != null and g.tma_encode != null;
+    }
+
+    /// v12 Track M2 fused persistent TMA Route + Top-K Softmax + NVFP4 Quantization (100% bit-exact to route_topk_tc + quant_nvfp4_rows).
+    /// Returns true if BOTH routing and NVFP4 quant into `(x_q, x_sf, x_invgs)` ran; returns false if it fell back to `logitsTopk` (routing only).
+    pub fn logitsTopkQuant(g: *const RouteRows, s: Stream, x: u64, x_ld: usize, w: u64, l_scratch: u64, picks: u64, wts: u64, x_q: u64, x_sf: u64, x_invgs: u64, rows: usize, d: usize, experts: usize, top_k: usize, slots: usize, shared: bool) !bool {
+        if (d % 16 != 0 or x_ld % 8 != 0 or x % 16 != 0 or w % 16 != 0) return error.RowShape;
+        if (experts > most_experts or top_k == 0 or top_k > most_picks or top_k > experts or slots < top_k + @intFromBool(shared)) return error.RowShape;
+        if (rows == 0) return false;
+        if (g.route_quant_v12_fn) |fv12| {
+            if (g.tma_encode) |enc| {
+                if (rows >= 64 and d % 64 == 0 and experts <= 256 and top_k <= 8 and x_q != 0 and x_sf != 0 and x_invgs != 0) {
+                    const ntiles = (rows + 127) / 128;
+                    const grid_x = @min(ntiles, g.sms);
+                    var a: launch_.Args = .{};
+                    a.add(x);
+                    a.add(@as(i32, @intCast(x_ld)));
+                    a.add(w);
+                    a.add(picks);
+                    a.add(wts);
+                    a.add(x_q);
+                    a.add(x_sf);
+                    a.add(x_invgs);
+                    for ([_]usize{ rows, d, experts, top_k, slots, @intFromBool(shared) }) |v| a.add(@as(i32, @intCast(v)));
+                    a.add(try bf16Box64x128Map(enc, x, x_ld, d, rows));
+                    a.add(try bf16Box64x128Map(enc, w, d, d, experts));
+                    try launch_.launch(fv12, .{
+                        .grid = .{ .x = @intCast(grid_x), .y = 1, .z = 1 },
+                        .block = .{ .x = v12_route_threads },
+                        .shared = v12_route_shared,
+                    }, s, &a);
+                    return true;
+                }
+            }
+        }
+        try g.logitsTopk(s, x, x_ld, w, l_scratch, picks, wts, rows, d, experts, top_k, slots, shared);
+        return false;
     }
 
     /// Fused router GEMM + Top-K softmax on Thor sm_110a (kills router_l DRAM + topk_w32); falls back to logits + topk.
@@ -164,4 +250,8 @@ test "the top-k scratch holds a 512-expert router's ten picks" {
     try std.testing.expect(!tcWanted("0"));
     try std.testing.expectEqual(@as(u32, 98368), tc_route_shared);
     try std.testing.expect(2 * (tc_route_shared + 1024) <= 227 * 1024);
+    try std.testing.expectEqual(@as(u32, 147584), v12_route_shared);
+    try std.testing.expect(v12_route_shared + 1024 <= 227 * 1024);
+    try std.testing.expectEqual(@as(usize, 128), @sizeOf(TensorMap));
+    try std.testing.expectEqual(@as(usize, 128), @alignOf(TensorMap));
 }

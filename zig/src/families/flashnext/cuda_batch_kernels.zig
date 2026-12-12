@@ -248,6 +248,7 @@ pub const Kernels = struct {
             if (t.one != null) std.log.info("thor experts: two tiles/unit from {d} rows, one below ({s})", .{ two_rows, cuda.thor_experts.Thor.two_rows_env });
             if (t.ek_store) |es| std.log.info("thor experts: gate-up SwiGLU store {s} ({s}=cols kill switch)", .{ @tagName(es), cuda.thor_experts.Thor.ek_store_env });
             if (t.w4a4 != null) std.log.info("thor experts: native tcgen05 W4A4 from {d} rows ({s}=0 disables)", .{ cuda.thor_experts.Thor.w4a4_min_rows, cuda.thor_experts.Thor.w4a4_env });
+            if (t.hasW4A4Y16V12()) std.log.info("thor experts (v12): native pre-packed UP-B8 + DN_Y16_v12 (tile={d}, {s}=0 keeps v11)", .{ t.w4_tile, cuda.thor_experts.Thor.v12_moe_env });
             if (t.exp != null) std.log.info("thor experts: expert-persistent lossless W4A16 from {d} rows ({s}=0 disables)", .{ cuda.thor_experts.Thor.exp_min_rows, cuda.thor_experts.Thor.exp_env });
         }
         k.thor_gdn = try thor_gdn.ThorGdn.load(d);
@@ -278,7 +279,7 @@ pub const Kernels = struct {
         errdefer if (k.thor_attn) |*t| t.unload();
         if (k.thor_attn) |ta| {
             if (ta.tc_fwd != null) {
-                std.log.info("prompt attention rows: thor tcgen05 16-row union QSA {s} (cc 11.0 default; {s}=0 keeps {s})", .{ thor_attn.tc_d8_symbol, thor_attn.tc_env, thor_attn.symbol });
+                std.log.info("prompt attention rows: thor tcgen05 16-row union QSA {s} (fp8={s}, {s}=0/1; {s}=0 keeps {s})", .{ thor_attn.tc_d8_symbol, @tagName(ta.effectiveFp8Mode()), thor_attn.v12_mxf8_hv_env, thor_attn.tc_env, thor_attn.symbol });
             } else {
                 std.log.info("prompt attention rows: thor row attention {s} (cc 11.0 default; {s}=0 keeps fn_attn_fused)", .{ thor_attn.symbol, thor_attn.env });
             }

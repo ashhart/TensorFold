@@ -293,7 +293,7 @@ pub const Lane = struct {
     }
     /// matmul() writing y as `out` says: bf16, or fp32.
     pub fn matmulOut(l: Lane, s: Stream, x: u64, ldx: usize, m: usize, w: Weight, y: u64, out: Out, part: u64) !void {
-        if (m >= 64 and (w.mode == .mxfp8 or w.mode == .bf16 or w.mode == .rht4)) if (l.thor) |t| if (t.takesOut(s, m, w, if (m == 1) w.k else ldx, out)) return t.run(s, x, if (m == 1) w.k else ldx, m, w, y, out);
+        if (m >= 64 and (w.mode == .fp4 or w.mode == .mxfp8 or w.mode == .bf16 or w.mode == .rht4)) if (l.thor) |t| if (t.takesOut(s, m, w, if (m == 1) w.k else ldx, out)) return t.run(s, x, if (m == 1) w.k else ldx, m, w, y, out);
         if (w.mode == .rht4) return @import("qmmf_rht4.zig").matmulOut(l, s, x, ldx, m, w, y, out, part);
         const p = planFor(m, w, l.clusters);
         if (p.reduce and part == 0) return error.MissingLanePart;
@@ -596,5 +596,55 @@ test "a cut weight pinned to the whole weight's K slices plans as the whole one 
     try std.testing.expectEqual(splitK(cut.n, cut.k), slices(cut));
     try std.testing.expectEqual(@as(u32, 4), (try pinned(cut, 4)).sk); // 40 groups: 10 a slice
     for ([_]u32{ 0, 3, 8, 16 }) |bad| try std.testing.expectError(error.BadSplit, pinned(cut, bad)); // 8: 5 a slice
+}
+
+test "plain .fp4 decode uses direct qmmf FP4 cluster+PDL kernel with zero rht4 overhead" {
+    const Seen = struct {
+        var id: usize = 0;
+        var cluster_z: u32 = 0;
+        var pdl: bool = false;
+        var smem: u32 = 0;
+        var calls: usize = 0;
+        fn ex(c: *const abi.LaunchConfig, f: abi.Function, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            calls += 1;
+            id = @intFromPtr(f.?);
+            smem = c.shared_bytes;
+            cluster_z = 0;
+            pdl = false;
+            if (c.attrs) |attrs| for (attrs[0..c.num_attrs]) |at| {
+                if (at.id == .cluster_dimension) cluster_z = at.value.cluster_dim.z;
+                if (at.id == .programmatic_stream_serialization and at.value.int == 1) pdl = true;
+            };
+            return abi.success;
+        }
+    };
+    var d: Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuLaunchKernelEx = Seen.ex;
+    var l: Lane = .{
+        .mod = undefined,
+        .fns = undefined,
+        .f32_fns = undefined,
+        .reduce = undefined,
+        .half = undefined,
+        .half_below = 0,
+        .clusters = true,
+        .pdl = true,
+    };
+    for (&l.fns, 0..) |*set, mi| for (set, 0..) |*f, i| {
+        f.* = .{ .d = &d, .handle = @ptrFromInt(100 + mi * 10 + i) };
+    };
+    for (&l.f32_fns, 0..) |*set, mi| for (set, 0..) |*f, i| {
+        f.* = .{ .d = &d, .handle = @ptrFromInt(200 + mi * 10 + i) };
+    };
+    const s: Stream = .{ .d = &d, .handle = null };
+    // out_proj (2048x4096): splitK = 8 -> B=1 decode takes fp4 BM=16 cluster kernel (index 1) + PDL, 1 launch total.
+    const w: Weight = .{ .mode = .fp4, .codes = 0x1000, .scales = 0x2000, .scale = 0.002, .n = 2048, .k = 4096, .npad = 2048 };
+    try l.matmul(s, 0x3000, 4096, 1, w, 0x4000, 0);
+    try std.testing.expectEqual(@as(usize, 1), Seen.calls);
+    try std.testing.expectEqual(@as(usize, 101), Seen.id); // modeIndex(.fp4)=0, ti=0 (bm=16), cluster=1
+    try std.testing.expectEqual(splitK(w.n, w.k), Seen.cluster_z);
+    try std.testing.expectEqual(@as(u32, 8), Seen.cluster_z);
+    try std.testing.expect(Seen.pdl);
+    try std.testing.expectEqual(sharedBytes(.fp4, 16), Seen.smem);
 }
 test { _ = @import("qmmf_many.zig"); _ = @import("qmmf_rht4.zig"); }
