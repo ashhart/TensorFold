@@ -21,16 +21,19 @@ fn reader(comptime name: [:0]const u8) !void {
         try std.testing.expectEqual(raw != null and std.mem.eql(u8, raw.?, "1"), enabled);
     }
     for ([_][:0]const u8{ "", " ", "\t", "\n", "2", "true", " 1" }) |raw| {
+        try std.testing.expectError(error.InvalidEnvironment, sys.environment.value(bool, name, raw, false));
+        const message = try sys.environment.describe(a, name, raw);
+        defer a.free(message);
+        try std.testing.expect(std.mem.indexOf(u8, message, name) != null);
+        try std.testing.expect(std.mem.indexOf(u8, message, "0 or 1") != null);
+        // Windows' CRT removes a variable when its value is set to empty.
+        if (sys.windows and raw.len == 0) continue;
         _ = sys.env.setenv(name.ptr, raw.ptr, 1);
         if (Config.init(a, .{}, 8, 7)) |value| {
             var cfg = value;
             cfg.deinit(a);
             return error.AcceptedInvalidAdaptiveSetting;
         } else |err| try std.testing.expectEqual(error.InvalidEnvironment, err);
-        const message = try sys.environment.describe(a, name, raw);
-        defer a.free(message);
-        try std.testing.expect(std.mem.indexOf(u8, message, name) != null);
-        try std.testing.expect(std.mem.indexOf(u8, message, "0 or 1") != null);
     }
 }
 
