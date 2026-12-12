@@ -7,6 +7,7 @@
 
 #include "common/cp_async.cuh"
 #include "common/glue_math.cuh"
+#include "common/ldg_stream.cuh"
 #include "common/qmm_frag.cuh"
 #include "flashnext_pdl.cuh"
 
@@ -21,16 +22,7 @@ __device__ __forceinline__ float bflo(uint32_t p) { return __uint_as_float(p << 
 __device__ __forceinline__ float bfhi(uint32_t p) { return __uint_as_float(p & 0xFFFF0000u); }
 
 __device__ __forceinline__ uint4 ld_stream_v4(const uint4* p) {
-    uint4 r;
-#if __CUDA_ARCH__ >= 900
-    uint64_t pol;
-    asm("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;\n" : "=l"(pol));
-    asm("ld.global.nc.L1::evict_first.L2::cache_hint.L2::256B.v4.u32 {%0,%1,%2,%3}, [%4], %5;\n"
-        : "=r"(r.x), "=r"(r.y), "=r"(r.z), "=r"(r.w) : "l"(p), "l"(pol));
-#else
-    r = __ldg(p);
-#endif
-    return r;
+    return tf_common::ld_stream_v4(p);
 }
 
 template <int BM>
