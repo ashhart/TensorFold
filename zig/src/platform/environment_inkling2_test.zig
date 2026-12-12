@@ -14,11 +14,11 @@ const Env = struct {
     }
 };
 
-test "environment: Inkling 2 Mini Metal EXL3 registers 23 metal-scoped rules with strict refusals" {
+test "environment: Inkling 2 Mini rules register with strict refusals" {
     const rules = ink_rules.rules(e.Rule);
-    try t.expectEqual(@as(usize, 23), rules.len);
+    try t.expectEqual(@as(usize, 24), rules.len);
     for (rules) |r| {
-        try t.expectEqual(e.Scope.metal, r.scope);
+        try t.expect(r.scope == e.Scope.metal or r.scope == e.Scope.cuda);
         try t.expectEqual(@as(?u64, null), try e.parse(r.name, null));
         const bad: []const []const u8 = if (r.kind == .path)
             &.{ "key\nfile", "key\x1b[2Kfile", "\x7f" }
@@ -29,13 +29,13 @@ test "environment: Inkling 2 Mini Metal EXL3 registers 23 metal-scoped rules wit
         for (bad) |raw| {
             try t.expectError(error.InvalidEnvironment, e.parse(r.name, raw));
             try t.expect((try e.refusal(a, Env{ .name = r.name, .raw = raw }, .{})) == null);
-            const why = (try e.refusal(a, Env{ .name = r.name, .raw = raw }, .{ .metal = true })).?;
+            const why = (try e.refusal(a, Env{ .name = r.name, .raw = raw }, .{ .metal = r.scope == .metal, .cuda = r.scope == .cuda })).?;
             defer a.free(why);
             try t.expect(std.mem.indexOf(u8, why, r.name) != null);
             try t.expect(std.mem.indexOf(u8, why, r.forms) != null);
             for (why) |byte| try t.expect(byte >= 0x20 and byte <= 0x7e);
         }
-        try t.expect((try e.refusal(a, Env{ .name = r.name, .raw = null }, .{ .metal = true })) == null);
+        try t.expect((try e.refusal(a, Env{ .name = r.name, .raw = null }, .{ .metal = r.scope == .metal, .cuda = r.scope == .cuda })) == null);
     }
 }
 
