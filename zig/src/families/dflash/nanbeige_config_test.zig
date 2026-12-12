@@ -54,6 +54,22 @@ test "a full-attention draft refuses another shape, tap, window or causal readin
     try std.testing.expectError(error.BadDraftConfig, config.parse(a, mixed));
 }
 
+test "a full-attention draft names one layer type a layer: a short or long layer_types is refused by name" {
+    const a = std.testing.allocator;
+    const five = "[\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\"\n  ]";
+    const lists = [_][]const u8{
+        "[\"full_attention\"]",
+        "[\"full_attention\", \"full_attention\", \"full_attention\", \"full_attention\"]",
+        "[\"full_attention\", \"full_attention\", \"full_attention\", \"full_attention\", \"full_attention\", \"full_attention\"]",
+    };
+    for (lists) |list| {
+        const json = try std.mem.replaceOwned(u8, a, fixture, five, list);
+        defer a.free(json);
+        try std.testing.expect(!std.mem.eql(u8, json, fixture));
+        try std.testing.expectError(error.DraftLayerTypes, config.parse(a, json));
+    }
+}
+
 test "the stock sliding drafts keep their own span: a full flag never leaks into them" {
     var c = try config.parse(std.testing.allocator, config.fixture);
     try std.testing.expect(!c.allFull());

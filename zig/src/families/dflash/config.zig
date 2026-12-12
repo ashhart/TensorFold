@@ -258,6 +258,7 @@ fn parseFull(o: std.json.ObjectMap, d: std.json.ObjectMap, target: ?Target) !Con
     if (d.get("block_size") != null and try integer(d, "block_size") != block) return error.BadDraftConfig;
     var c = Config{ .hidden = try integer(o, "hidden_size"), .intermediate = try integer(o, "intermediate_size"), .layers = try integer(o, "num_hidden_layers"), .vocab = try integer(o, "vocab_size"), .heads = try integer(o, "num_attention_heads"), .kv_heads = try integer(o, "num_key_value_heads"), .head_dim = try integer(o, "head_dim"), .target_layers = try targetLayers(o, target, false), .block = block, .mask = try integer(d, "mask_token_id"), .window = block, .group = try integer(d, "conv_group_size"), .conv = try integer(d, "conv_kernel_size"), .rank = try integer(d, "selector_rank"), .topk = try integer(d, "selector_top_k"), .eps = @floatCast(try number(o, "rms_norm_eps")), .theta = try number(rope, "rope_theta"), .taps = @splat(0) };
     if (try integer(o, "draft_vocab_size") != c.vocab or c.layers == 0 or c.layers > c.full.len) return error.BadDraftConfig;
+    if (o.get("layer_types").?.array.items.len != c.layers) return error.DraftLayerTypes; // one type a declared layer
     const taps = d.get("target_layer_ids") orelse return error.BadDraftConfig;
     if (taps != .array or taps.array.items.len == 0 or taps.array.items.len > max_taps) return error.BadDraftConfig;
     c.tap_count = @intCast(taps.array.items.len);
