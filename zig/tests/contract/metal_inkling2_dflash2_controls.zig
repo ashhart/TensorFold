@@ -16,10 +16,12 @@ pub const Control = enum {
     topk16_nonfinite,
     walk,
     walk_nonfinite,
+    walk_sample,
+    walk_sample_nonfinite,
 
     pub fn gate(ctl: Control) g.Gate {
         return switch (ctl) {
-            .topk16_nonfinite, .walk_nonfinite => .nonfinite,
+            .topk16_nonfinite, .walk_nonfinite, .walk_sample_nonfinite => .nonfinite,
             else => .shapes,
         };
     }
@@ -79,6 +81,14 @@ fn edit(ctl: Control) Edit {
         },
         .walk_nonfinite => .{
             .from = "    if (prev >= a.vocab) {\n      if (t == 0) seq[1 + e] = 0xffffffffu;\n      continue;\n    }",
+            .to = "    if (prev >= a.vocab) {\n      prev = 0u;\n    }",
+        },
+        .walk_sample => .{
+            .from = "const float score = sz[j] + a.alpha * g;",
+            .to = "const float score = sz[j];",
+        },
+        .walk_sample_nonfinite => .{
+            .from = "    if (prev >= a.vocab) {\n      if (t == 0u) seq[1u + e] = 0xffffffffu;\n      continue;\n    }",
             .to = "    if (prev >= a.vocab) {\n      prev = 0u;\n    }",
         },
     };
