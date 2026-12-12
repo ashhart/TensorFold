@@ -267,13 +267,12 @@ pub const Out = struct {
     rounds: u64,
 };
 var costs: [16]Cost = undefined;
-
 pub fn base() Model {
     for (&costs, 1..) |*c, w| c.* = .{ .width = @intCast(w), .ms = 5.0 + 0.8 * @as(f64, @floatFromInt(w)) };
     return .{ .exact_width = 16, .gpu_tokens = true, .window_costs = &costs, .hidden_rows = true, .batch_rows = 32, .max_streams = 8 };
 }
-
 pub var lazy_rows: u32 = 0; // Facts.lazy_rows of run's drafter (drafted_lazy_test sets it)
+pub var log: ?*@import("events.zig").Log = null; // run's decision log (drafted_lazy_test reads the budgets)
 pub fn run(cases: []const Case, mode: Mode, batched: bool) !Out {
     var target: fake.Fake = .{ .gpa = gpa };
     defer target.deinit();
@@ -297,6 +296,7 @@ pub fn run(cases: []const Case, mode: Mode, batched: bool) !Out {
     cfg.allocate_shared_drafts = cfg.allocate_shared_drafts and cases[0].plain_streams == 0;
     var clock: fake.FixedClock = .{};
     var engine = Engine.init(gpa, &cfg, if (mode != .plain) wrapped.backend() else target.backend(), clock.clock());
+    engine.log = log;
     defer engine.deinit();
     const streams = try gpa.alloc(sm.Stream, cases.len);
     defer gpa.free(streams);
