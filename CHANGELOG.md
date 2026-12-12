@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+hip: support host callback graph splits with owned context cleanup (#7734). Thanks to @jayleaton.
+
 - cli: add non-loading tensorfold fit command and serve --auto-fit planning contract (#7735).
 
 - Wire keyed-Gumbel noise and temperature into Qwen4 DFlash2 selector (#7700). Thanks to @lotar.
