@@ -382,7 +382,7 @@ pub const Launcher = struct {
         const fnx_mod = l.mods[@backingInt(kernels.Group.flashnext)];
         l.fnx = try flashnext.Fns.load(fnx_mod);
         l.fnx_tree = try flashnext_tree.Fns.load(fnx_mod);
-        l.fnx_tree.has_wmma = choices.idx_wmma and chip.matrix != .none and choices.products.matrix != .off;
+        l.fnx_tree.has_wmma = @import("launches/flashnext_wmma.zig").enabled(choices.idx_wmma, chip.matrix, choices.products.matrix);
         return l;
     }
 

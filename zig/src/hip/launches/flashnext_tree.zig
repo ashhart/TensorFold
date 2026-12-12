@@ -16,6 +16,7 @@ const Error = util.Error;
 const ad = util.ad;
 const dim = util.dim;
 const cdiv = util.cdiv;
+const wmma = @import("flashnext_wmma.zig");
 
 /// Matches `FnTreePath` in `flashnext/tree.hpp`: kept window row indices in ascending order.
 pub const TreePath = extern struct {
@@ -221,19 +222,19 @@ pub fn idxScoresBf16(
     s: S,
 ) Error!void {
     if (blocks == 0 or rows == 0) return;
-    if (l.fuse and l.fnx_tree.has_wmma and kind == 2 and dims == 128 and heads == 4 and rows > 0 and
-        ((ad(q) | ad(pooled)) & 15) == 0)
-    {
-        if (rows <= 16) {
+    switch (wmma.plain(.{ .fuse = l.fuse, .has_wmma = l.fnx_tree.has_wmma, .kind = kind, .rows = rows, .heads = heads, .dims = dims, .q = ad(q), .pooled = ad(pooled) })) {
+        .small => {
             var a: Args = .{};
             inline for (.{ ad(q), ad(pooled), @as(u64, 0), @as(u64, 0), ad(complete), ad(scores), rows, blocks, stride, top, @as(c_int, 1), @as(c_int, 0) }) |v| try a.add(v);
             return l.go(l.fnx_tree.idx_scores_small_wmma_bf16, dim(cdiv(blocks, 64), 1, 1), dim(128, 1, 1), 0, s, &a);
-        }
-        var a: Args = .{};
-        inline for (.{ ad(q), ad(pooled), ad(complete), ad(scores), rows, blocks, stride, top }) |v| try a.add(v);
-        return l.go(l.fnx_tree.idx_scores_wmma_bf16, dim(cdiv(blocks, 64), cdiv(rows, 64), 1), dim(256, 1, 1), 0, s, &a);
+        },
+        .tiles => {
+            var a: Args = .{};
+            inline for (.{ ad(q), ad(pooled), ad(complete), ad(scores), rows, blocks, stride, top }) |v| try a.add(v);
+            return l.go(l.fnx_tree.idx_scores_wmma_bf16, dim(cdiv(blocks, 64), cdiv(rows, 64), 1), dim(256, 1, 1), 0, s, &a);
+        },
+        .fp32 => return l.fn_idx_scores(q, pooled, complete, scores, kind, rows, heads, dims, blocks, stride, top, s),
     }
-    return l.fn_idx_scores(q, pooled, complete, scores, kind, rows, heads, dims, blocks, stride, top, s);
 }
 
 /// BF16-rounded `q` tree-decode indexer block scores: dispatches WMMA small-row path on gfx11/gfx12 when eligible.
@@ -257,9 +258,8 @@ pub fn idxScoresTreeBf16(
     s: S,
 ) Error!void {
     if (blocks == 0 or rows == 0) return;
-    if (l.fuse and l.fnx_tree.has_wmma and kind == 2 and dims == 128 and heads == 4 and rows > 0 and rows <= 16 and
-        ratio > 0 and ((ad(q) | ad(pooled)) & 15) == 0 and (row_pooled == null or (ad(row_pooled) & 15) == 0))
-    {
+    const call: wmma.Call = .{ .fuse = l.fuse, .has_wmma = l.fnx_tree.has_wmma, .kind = kind, .rows = rows, .heads = heads, .dims = dims, .q = ad(q), .pooled = ad(pooled), .row_pooled = ad(row_pooled), .ratio = ratio };
+    if (wmma.tree(call) == .small) {
         var a: Args = .{};
         inline for (.{ ad(q), ad(pooled), ad(row_pooled), ad(pos0_ptr), ad(complete), ad(scores), rows, blocks, stride, top, ratio, extra_blocks }) |v| try a.add(v);
         return l.go(l.fnx_tree.idx_scores_small_wmma_bf16, dim(cdiv(blocks, 64), 1, 1), dim(128, 1, 1), 0, s, &a);
