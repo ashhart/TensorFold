@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+cuda: group native Qwen4 TFQ5 prefill rows by expert with budgeted scratch
+
 cuda: add sm_121a fused MoE router top-k kernel and host contract coverage
 
 qwen4(metal): add GDN fast_split contract oracle and R1 loader cleanup
