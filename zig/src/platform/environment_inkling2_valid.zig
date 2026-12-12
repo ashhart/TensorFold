@@ -8,6 +8,8 @@ fn Cases(comptime Case: type) type {
         const all = [_]Case{
             .{ .name = "TF_EXL3_DISP", .raw = "0", .n = 0 },
             .{ .name = "TF_EXL3_DISP", .raw = "1", .n = 1 },
+            .{ .name = "TF_INK2_PGMD", .raw = "0", .n = 0 },
+            .{ .name = "TF_INK2_PGMD", .raw = "1", .n = 1 },
             .{ .name = "TF_INK_AUTO_DRAFTER", .raw = "0", .n = 0 },
             .{ .name = "TF_INK_AUTO_DRAFTER", .raw = "1", .n = 1 },
             .{ .name = "TF_INK_DF2_CHANCES", .raw = "0", .n = 0 },

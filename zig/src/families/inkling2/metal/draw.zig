@@ -1,6 +1,7 @@
 //! Host logit draws, grammar masks and logprobs for Inkling 2 Mini, bit-identical to the Metal reference.
 const std = @import("std");
 const lanes = @import("lanes");
+const pgmd = @import("../pgmd.zig");
 
 const topk_capacity = 128;
 const topk_block = 16;
@@ -75,6 +76,42 @@ pub fn logprobRow(l: []const f32, pick: u32, count: u8) lanes.LogprobRow {
 pub fn firstLogprobRow(l: []const f32, tokens: []const u32, next: u64, count: u8) lanes.LogprobRow {
     std.debug.assert(tokens.len > 0 and next > 0);
     return logprobRow(l, tokens[@intCast((next - 1) % tokens.len)], count);
+}
+
+/// PGMD majority lock over fp32 logits: returns argmax x1 iff p1 >= 0.5 (Z <= 2.0) and x1 matches `lock`.
+pub fn pgmdMajorityOverride(l: []const f32, inv_t: f32, lock: pgmd.Lock) ?u32 {
+    if (lock == .none or l.len == 0 or !(inv_t > 0.0) or !std.math.isFinite(inv_t)) return null;
+    const x1 = greedyArgmax(l);
+    switch (lock) {
+        .none => return null,
+        .lock_any => {},
+        .lock_if_token => |tok| if (x1 != tok) return null,
+    }
+    const m: f32 = l[x1] * inv_t;
+    if (!std.math.isFinite(m)) return null;
+    const floor: f32 = m - 20.0;
+    const V = @Vector(16, f32);
+    const vinv: V = @splat(inv_t);
+    const vfloor: V = @splat(floor);
+    var sum: f64 = 0.0;
+    var i: usize = 0;
+    while (i + 16 <= l.len) : (i += 16) {
+        const v: V = l[i..][0..16].* * vinv;
+        if (!@reduce(.Or, v >= vfloor)) continue;
+        const arr: [16]f32 = v;
+        for (arr) |w| if (w >= floor) {
+            sum += @exp(@as(f64, w) - @as(f64, m));
+            if (sum > 2.0) return null;
+        };
+    }
+    for (l[i..]) |raw| {
+        const w = raw * inv_t;
+        if (w >= floor) {
+            sum += @exp(@as(f64, w) - @as(f64, m));
+            if (sum > 2.0) return null;
+        }
+    }
+    return if (sum > 0.0 and sum <= 2.0) x1 else null;
 }
 
 const Entry = struct { key: u32, v: f32, i: u32 };
@@ -291,4 +328,31 @@ test "draw preserves candidate-order norm and unclamped uniform24 boundaries aga
     try std.testing.expectEqual(@as(u32, 1035), try draw(gpa, logits, scratch, s20, 42, &.{}));
     try std.testing.expectEqual(@as(u32, 3122), try lanes.gpu_full.draw(gpa, logits, s0_p9, 42, null));
     try std.testing.expectEqual(@as(u32, 3122), try draw(gpa, logits, scratch, s0_p9, 42, &.{}));
+}
+
+test "pgmdMajorityOverride locks iff p1 >= 0.5 and matches lock mode; default-off draw stays bit-exact" {
+    var logits: [64]f32 = @splat(-50.0);
+    // Token 7 has p1 = 1 / (1 + e^-1) ~ 0.731 >= 0.5.
+    logits[7] = 10.0;
+    logits[3] = 9.0;
+    try std.testing.expectEqual(@as(?u32, 7), pgmdMajorityOverride(&logits, 1.0, .lock_any));
+    try std.testing.expectEqual(@as(?u32, 7), pgmdMajorityOverride(&logits, 1.0, .{ .lock_if_token = 7 }));
+    try std.testing.expectEqual(@as(?u32, null), pgmdMajorityOverride(&logits, 1.0, .{ .lock_if_token = 3 }));
+    try std.testing.expectEqual(@as(?u32, null), pgmdMajorityOverride(&logits, 1.0, .none));
+
+    // Token 7 tied with 2 others: p1 ~ 0.379 < 0.5 -> unlocked.
+    logits[3] = 9.8;
+    logits[4] = 9.8;
+    try std.testing.expectEqual(@as(?u32, null), pgmdMajorityOverride(&logits, 1.0, .lock_any));
+    try std.testing.expectEqual(@as(?u32, null), pgmdMajorityOverride(&logits, 1.0, .{ .lock_if_token = 7 }));
+
+    // Default-off check: unset TF_INK2_PGMD keeps pgmd.enabled() false and draw() bit-identical to gpu_full.draw.
+    const sys = @import("sys");
+    _ = sys.env.unsetenv("TF_INK2_PGMD");
+    try std.testing.expect(!pgmd.enabled());
+    const gpa = std.testing.allocator;
+    const scratch = try gpa.alloc(f32, logits.len);
+    defer gpa.free(scratch);
+    const s: lanes.Sampling = .{ .seed = 42, .temperature = 1.0 };
+    try std.testing.expectEqual(try lanes.gpu_full.draw(gpa, &logits, s, 7, null), try draw(gpa, &logits, scratch, s, 7, &.{}));
 }

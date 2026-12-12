@@ -21,6 +21,7 @@ test {
     _ = @import("dspark_units.zig");
     _ = @import("dspark.zig");
     _ = @import("draw.zig");
+    _ = @import("../pgmd.zig");
     _ = @import("flight.zig");
     _ = @import("sample.zig");
     _ = @import("gpu_tokens_test.zig");
