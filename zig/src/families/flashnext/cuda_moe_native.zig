@@ -137,12 +137,6 @@ pub fn run(self: anytype, native: *const mixed.Owned, n: usize, pairs: usize, pl
                     }
                     self.pending_f32 = true;
                     self.y16 = false;
-                    self.y8 = false;
-                } else if (use_v13 and @import("cuda_thor_pass.zig").wantsY8(self, self.cur_layer, native.world, n, pt, view)) {
-                    const y8_lay = cuda.thor_experts.Thor.y8Layout(s.y, pairs, dims);
-                    try self.k.thor.?.runW4A4Y8V13(self.stream, s.mixed, view, plan, s.moe_act, y8_lay.codes, y8_lay.scales, n, s.slots, items, skip, prequantized);
-                    self.y8 = true;
-                    self.y16 = false;
                 } else {
                     const y16 = @import("cuda_thor_pass.zig").wantsY16(self, native.world, n, pt, view);
                     if (use_w4) {

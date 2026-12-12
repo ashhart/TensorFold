@@ -268,21 +268,8 @@ tf_thor_down_w4a4_y16_v13(const uint8_t* __restrict__ XSF, int sf_stride, const 
                           const int* __restrict__ counts, const int* __restrict__ members, void* __restrict__ out,
                           int N, int skip, int n_items, const __grid_constant__ CUtensorMap tmx_fp4,
                           const __grid_constant__ CUtensorMap tmx_w_fp4, int* __restrict__ dyn_ctr) {
-  tf_thor_w4a4::body_down_w4a4_slot_v13_impl<false, true>(XSF, sf_stride, W_sfa, scale, KG, NB, items, counts, members,
-                                                          out, nullptr, N, skip, n_items, &tmx_fp4, &tmx_w_fp4,
-                                                          dyn_ctr);
-}
-
-extern "C" __global__ __cluster_dims__(2, 1, 1) void __launch_bounds__(tf_thor_w4a4::W4_DN13_THREADS, 1)
-tf_thor_down_w4a4_y8_v13(const uint8_t* __restrict__ XSF, int sf_stride, const uint8_t* __restrict__ W_sfa,
-                         const float* __restrict__ scale, int KG, int NB, const int* __restrict__ items,
-                         const int* __restrict__ counts, const int* __restrict__ members, uint8_t* __restrict__ out_q,
-                         uint8_t* __restrict__ out_sf, int N, int skip, int n_items,
-                         const __grid_constant__ CUtensorMap tmx_fp4, const __grid_constant__ CUtensorMap tmx_w_fp4,
-                         int* __restrict__ dyn_ctr) {
-  tf_thor_w4a4::body_down_w4a4_slot_v13_impl<true, true>(XSF, sf_stride, W_sfa, scale, KG, NB, items, counts, members,
-                                                         out_q, out_sf, N, skip, n_items, &tmx_fp4, &tmx_w_fp4,
-                                                         dyn_ctr);
+  tf_thor_w4a4::body_down_w4a4_y16_v13_impl<true>(XSF, sf_stride, W_sfa, scale, KG, NB, items, counts, members, out, N,
+                                                  skip, n_items, &tmx_fp4, &tmx_w_fp4, dyn_ctr);
 }
 
 // ==============================================================================================================

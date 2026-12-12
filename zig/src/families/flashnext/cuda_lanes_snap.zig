@@ -23,10 +23,10 @@ pub fn Snaps(comptime Cuda: type) type {
         pub fn cut(self: *Cuda, s: *lanes.Stream, l: anytype, ids: []const u32, at: usize, stop0: usize, marks: *[parts.max_marks]parts.Mark) struct { stop: usize, kept: usize } {
             var n: usize = 0;
             const forms = self.engine.batch_k.forms; // TF_FLASHNEXT_KEEP_INPASS and _GDN_FUSED as the load read them
-            const inpass = forms.in_pass and self.ranks == null and l.seq.media == null and forms.gdn_fused and l.seq.gdn_state_fmt == .f32;
+            const inpass = forms.in_pass and self.ranks == null and l.seq.media == null and forms.gdn_fused and (l.seq.gdn_state_fmt == .f32 or self.engine.batch_k.gdn_recover != null);
             for (s.reuse.marks) |m| if (m > at and m < stop0) {
                 if (inpass and n < parts.max_marks) {
-                    if (snap.prepareMode(self.gpa, self.engine.driver, m, historyAt(l.seq.history, ids, at, m), l.draft != null, l.seq.heads, l.seq.kv_nvfp4)) |p| {
+                    if (snap.prepareModeFmt(self.gpa, self.engine.driver, m, historyAt(l.seq.history, ids, at, m), l.draft != null, l.seq.heads, l.seq.kv_nvfp4, l.seq.gdn_state_fmt)) |p| {
                         l.prepared[n] = p;
                         marks[n] = .{ .at = m, .base = p.buf.ptr };
                         n += 1;

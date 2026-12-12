@@ -64,16 +64,23 @@ pub const layout = struct {
     pub fn conv(li: usize) u64 {
         return li * conv_bytes;
     }
-    /// Linear layer li's DeltaNet state.
+    /// Linear layer li's DeltaNet state (FP32 default).
     pub fn state(li: usize) u64 {
-        return wt.linear_n * conv_bytes + li * state_bytes;
+        return stateFmt(li, .f32);
+    }
+    /// Linear layer li's DeltaNet state at `fmt` (FP32 2 MiB or FP16/BF16 1 MiB stride).
+    pub fn stateFmt(li: usize, fmt: sizes.GdnStateFmt) u64 {
+        return wt.linear_n * conv_bytes + li * sizes.stateBytesFmt(.full, fmt);
     }
     /// The n-gram tail of a state after `n` tokens (after every attention cache's rows).
     pub fn tail(n: usize) u64 {
-        return tailMode(n, false);
+        return tailModeFmt(n, false, .f32);
     }
     pub fn tailMode(n: usize, nvfp4: bool) u64 {
-        return wt.linear_n * (conv_bytes + state_bytes) + wt.attn_n * attnBytes(n, .full, nvfp4);
+        return tailModeFmt(n, nvfp4, .f32);
+    }
+    pub fn tailModeFmt(n: usize, nvfp4: bool, fmt: sizes.GdnStateFmt) u64 {
+        return wt.linear_n * (conv_bytes + sizes.stateBytesFmt(.full, fmt)) + wt.attn_n * attnBytes(n, .full, nvfp4);
     }
 };
 
@@ -260,6 +267,36 @@ test "a state of the whole layer restores into no sequence of half the heads, an
     var seq_f32: prompt.Seq = .{ .heads = .full, .gdn_state_fmt = .f32, .conv = &.{}, .state = &.{}, .kc = &.{}, .vc = &.{}, .ikc = &.{}, .pooled = &.{}, .tail = .{ .d = &driver, .ptr = 0, .len = 0 }, .history = .{ 0, 0 }, .fed = 0, .logits = &.{}, .cap = 8 };
     try std.testing.expectError(error.SnapShape, restore(stream, &seq_f32, null, &kept_f16));
     try std.testing.expectEqual(wt.linear_n * (sizes.stateBytes(.full) / 2), bytesModeFmt(256, false, .full, true, .f32) - bytesModeFmt(256, false, .full, true, .f16));
+}
+
+test "snapshot layout stateFmt and tailModeFmt align exactly with bytesModeFmt across all GdnStateFmt and KV modes" {
+    const fmts = [_]sizes.GdnStateFmt{ .f32, .f16, .bf16 };
+    const ns = [_]usize{ 0, 1, 15, 256, 8192, 32768 };
+    for (fmts) |fmt| {
+        const sb = sizes.stateBytesFmt(.full, fmt);
+        try std.testing.expectEqual(@as(u64, wt.linear_n * layout.conv_size), layout.stateFmt(0, fmt));
+        try std.testing.expectEqual(layout.conv(wt.linear_n - 1) + layout.conv_size, layout.stateFmt(0, fmt));
+        for (0..wt.linear_n) |li| {
+            const off = layout.stateFmt(li, fmt);
+            if (li + 1 < wt.linear_n) {
+                try std.testing.expectEqual(off + sb, layout.stateFmt(li + 1, fmt));
+            }
+        }
+        if (fmt == .f32) {
+            for (0..wt.linear_n) |li| try std.testing.expectEqual(layout.state(li), layout.stateFmt(li, .f32));
+        }
+        for ([_]bool{ false, true }) |nvfp4| {
+            for (ns) |n| {
+                const tail_off = layout.tailModeFmt(n, nvfp4, fmt);
+                const state_end = layout.stateFmt(wt.linear_n - 1, fmt) + sb;
+                try std.testing.expect(tail_off >= state_end);
+                try std.testing.expectEqual(bytesModeFmt(n, false, .full, nvfp4, fmt), tail_off + layout.tail_size);
+                if (fmt == .f32) {
+                    try std.testing.expectEqual(layout.tailMode(n, nvfp4), tail_off);
+                }
+            }
+        }
+    }
 }
 
 test {

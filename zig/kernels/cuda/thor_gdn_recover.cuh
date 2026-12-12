@@ -72,6 +72,31 @@ __device__ __forceinline__ void store_state4(void* __restrict__ state, size_t el
     }
 }
 
+template <StateFmt FMT>
+__device__ __forceinline__ void round_state4(float (&v)[4]) {
+    if constexpr (FMT == SF_F16) {
+        const __half2 h0 = __floats2half2_rn(fminf(fmaxf(v[0], -65504.0f), 65504.0f),
+                                             fminf(fmaxf(v[1], -65504.0f), 65504.0f));
+        const __half2 h1 = __floats2half2_rn(fminf(fmaxf(v[2], -65504.0f), 65504.0f),
+                                             fminf(fmaxf(v[3], -65504.0f), 65504.0f));
+        const float2 f0 = __half22float2(h0);
+        const float2 f1 = __half22float2(h1);
+        v[0] = f0.x;
+        v[1] = f0.y;
+        v[2] = f1.x;
+        v[3] = f1.y;
+    } else if constexpr (FMT == SF_BF16) {
+        const __nv_bfloat162 b0 = __floats2bfloat162_rn(v[0], v[1]);
+        const __nv_bfloat162 b1 = __floats2bfloat162_rn(v[2], v[3]);
+        const float2 f0 = __bfloat1622float2(b0);
+        const float2 f1 = __bfloat1622float2(b1);
+        v[0] = f0.x;
+        v[1] = f0.y;
+        v[2] = f1.x;
+        v[3] = f1.y;
+    }
+}
+
 constexpr int NK = 16;
 constexpr int NV = 32;
 constexpr int DK = 128;
@@ -278,6 +303,12 @@ __device__ __forceinline__ void recover_chain_body(
         }
 
         if (p + 1 < total) {
+            // Keep compact FP16/BF16 speculative verify 100% bit-exact invariant to draft length and commit cadence
+            // (matches M=1 inplace_chain_body<FMT> regardless of np > store_above). No-op for SF_F32.
+            if constexpr (FMT != SF_F32) {
+#pragma unroll
+                for (int j = 0; j < 4; ++j) round_state4<FMT>(s[j]);
+            }
 #pragma unroll
             for (int i = 0; i < 4; ++i) {
                 kk[i] = nk[i];

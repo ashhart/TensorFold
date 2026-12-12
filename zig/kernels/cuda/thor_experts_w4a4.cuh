@@ -3539,81 +3539,6 @@ __device__ __forceinline__ void epi_up_fp4_stage_v13(const uint32_t (&v)[COLS], 
     }
   }
 }
-
-__device__ __forceinline__ uint32_t cvt_e4m3x2_f32_v13(float lo_v, float hi_v) {
-  uint16_t h;
-  asm("cvt.rn.satfinite.e4m3x2.f32 %0, %1, %2;\n" : "=h"(h) : "f"(hi_v), "f"(lo_v));
-  return static_cast<uint32_t>(h);
-}
-
-__device__ __forceinline__ uint32_t ue8m0_ceil_from_amax_v13(float amax, float& inv_scale) {
-  const float s_req = amax * (1.0f / 448.0f);
-  if (s_req <= 0.0f) {
-    inv_scale = 0.0f;
-    return 127u;  // Matches OCP MXFP8 / V13-F3 wb_moe8 neutral 2^0 scale on zero blocks!
-  }
-  const uint32_t u = __float_as_uint(s_req);
-  uint32_t exp = (u >> 23) & 0xFFu;
-  if ((u & 0x007FFFFFu) != 0u) ++exp;
-  if (exp < 1u) exp = 1u;
-  if (exp > 253u) exp = 253u;
-  inv_scale = __uint_as_float((254u - exp) << 23);
-  return exp;
-}
-
-// V13 Zero-Atomic Block-32 MXFP8 (E4M3 + UE8M0) Down Epilogue (coalesced 32B/sector streaming STG on BOTH out_q & out_sf!):
-//   - 1 warp = exact 32-channel MXFP8 block (`ch_base = (t0 + k)*128 + q*32`, `lane = 0..31`).
-//   - Packs 4 rows -> full 32-lane st.global.cs.u32 (32B sectors) for `out_q`, and stages 1-byte UE8M0 scales into
-//     `sf_sub_sm[32 rows][32 B]` (4 KiB total across 4 subs) so `out_sf` flushes as 32B-sector-aligned st.global.cs.v4.u32!
-//   - Pairs cleanly with V13-F3 (F3-B) wb_moe8 combine, cutting Y16 DRAM bounce 1,074 -> 554 MB/L (-520 MB/L, 0 RMW!).
-template <int COLS>
-__device__ __forceinline__ void epi_down_w4_y8_cw32(const uint32_t (&v)[COLS], float ascale, int n0, int cnt,
-                                                    int r_base, int k_tile, int q, int my_mr, int lane, int ch_base,
-                                                    uint8_t* __restrict__ out_q, uint8_t* __restrict__ sf_sub_sm,
-                                                    int N) {
-  static_assert((COLS & 3) == 0, "COLS must be multiple of 4");
-  const int row_off = lane >> 3;
-  const int word_id = lane & 7;
-  const int sf_col_loc = (k_tile << 2) + q;
-#pragma unroll
-  for (int i = 0; i < COLS; i += 4) {
-    if (n0 + i >= cnt) break;
-    uint32_t w4[4];
-    uint32_t sf_b[4];
-#pragma unroll
-    for (int r = 0; r < 4; ++r) {
-      const float a = __uint_as_float(v[i + r]) * ascale;
-      float amax = fabsf(a);
-      amax = fmaxf(amax, __shfl_xor_sync(FULL, amax, 16));
-      amax = fmaxf(amax, __shfl_xor_sync(FULL, amax, 8));
-      amax = fmaxf(amax, __shfl_xor_sync(FULL, amax, 4));
-      amax = fmaxf(amax, __shfl_xor_sync(FULL, amax, 2));
-      amax = fmaxf(amax, __shfl_xor_sync(FULL, amax, 1));
-      float inv_s = 0.0f;
-      sf_b[r] = ue8m0_ceil_from_amax_v13(amax, inv_s);
-      const float aq = a * inv_s;
-      const float aq_hi = __shfl_xor_sync(FULL, aq, 1);
-      const uint32_t b2 = cvt_e4m3x2_f32_v13(aq, aq_hi);
-      w4[r] = b2 | (__shfl_down_sync(FULL, b2, 2) << 16);
-    }
-    const int src_l = word_id * 4;
-    const uint32_t p0 = __shfl_sync(FULL, w4[0], src_l);
-    const uint32_t p1 = __shfl_sync(FULL, w4[1], src_l);
-    const uint32_t p2 = __shfl_sync(FULL, w4[2], src_l);
-    const uint32_t p3 = __shfl_sync(FULL, w4[3], src_l);
-    const uint32_t st_val = (row_off == 0) ? p0 : (row_off == 1) ? p1 : (row_off == 2) ? p2 : p3;
-    const int n_row = n0 + i + row_off;
-    const int pr = __shfl_sync(FULL, my_mr, n_row & 31);
-    if (n_row < cnt) {
-      void* dst_q = out_q + (size_t)(uint32_t)pr * (size_t)N + (size_t)ch_base + (size_t)word_id * 4u;
-      asm volatile("st.global.cs.u32 [%0], %1;" ::"l"(dst_q), "r"(st_val) : "memory");
-      if (word_id == 0) {
-        const uint32_t sf_v = (row_off == 0) ? sf_b[0] : (row_off == 1) ? sf_b[1] : (row_off == 2) ? sf_b[2] : sf_b[3];
-        sf_sub_sm[(r_base + i + row_off) * 32 + sf_col_loc] = static_cast<uint8_t>(sf_v);
-      }
-    }
-  }
-}
 #endif
 
 // ==============================================================================================================
@@ -4064,16 +3989,15 @@ __device__ __forceinline__ void body_up_w4a4_v13_impl(
 }
 
 // ==============================================================================================================
-// V13-F4 DN_Y16_v13 & DN_Y8_v13: sm_110a 2-CTA Cluster TMA Multicast Native W4A4 DOWN (__cluster_dims__(2, 1, 1))
-//   - Y8_MODE == false: 100% bit-exact paired BF16 Y16 slots (0-diff vs DN_Y16_v12).
-//   - Y8_MODE == true:  zero-atomic Block-32 MXFP8 (E4M3 + UE8M0) slots (-520 MB/L, pairs with V13-F3 F3-B!).
+// V13-F4 DN_Y16_v13: sm_110a 2-CTA Cluster TMA Multicast Native W4A4 DOWN (__cluster_dims__(2, 1, 1))
+//   - 100% bit-exact paired BF16 Y16 slots (0-diff vs DN_Y16_v12).
 // ==============================================================================================================
-template <bool Y8_MODE, bool DYN>
-__device__ __forceinline__ void body_down_w4a4_slot_v13_impl(
+template <bool DYN>
+__device__ __forceinline__ void body_down_w4a4_y16_v13_impl(
     const uint8_t* __restrict__ XSF, int sf_stride, const uint8_t* __restrict__ W_sfa,
     const float* __restrict__ scale, int KG, int NB, const int* __restrict__ items,
     const int* __restrict__ counts, const int* __restrict__ members, void* __restrict__ out,
-    uint8_t* __restrict__ out_sf, int N, int skip, int n_items, const CUtensorMap* tmx_fp4,
+    int N, int skip, int n_items, const CUtensorMap* tmx_fp4,
     const CUtensorMap* tmx_w_fp4, int* __restrict__ dyn_ctr) {
 #if TF_THOR_TC
   static_assert((W4_DN13_EPI0 & 3) == 0, "tcgen05 TMEM requires EPI warp_id % 4 == quarter");
@@ -4084,7 +4008,6 @@ __device__ __forceinline__ void body_down_w4a4_slot_v13_impl(
   __shared__ __align__(8) uint64_t bars[2 * DN12_SB + 2 * DN12_SWT + 2 + 2 * DN12_ND + (DYN ? UQ : 0)];
   __shared__ uint32_t tslot;
   __shared__ int u_ring[DYN ? UQ : 1];
-  __shared__ __align__(16) uint8_t y8_sf_sm[Y8_MODE ? (4 * 32 * 32) : 16];
 
   uint8_t* bmem = smem;
   uint8_t* wfp4 = bmem + DN12_SB * DN4_MAX_ST * W4_BFP4;
@@ -4365,49 +4288,12 @@ __device__ __forceinline__ void body_down_w4a4_slot_v13_impl(
                 __syncwarp();
                 if (lane == 0) bar_arrive(dempty + 8 * db);
               }
-              if constexpr (Y8_MODE) {
-                epi_down_w4_y8_cw32<16>(v, ascale, c0 + 16 * h, c_cnt, 16 * h, k, q, my_mr, lane, ch_base,
-                                        reinterpret_cast<uint8_t*>(out), y8_sf_sm + sub * 1024, N);
-              } else {
-                epi_down_w4_y16_cw32<16>(v, ascale, c0 + 16 * h, c_cnt, my_mr, lane, ch, out, N);
-              }
+              epi_down_w4_y16_cw32<16>(v, ascale, c0 + 16 * h, c_cnt, my_mr, lane, ch, out, N);
             }
           } else {
             tc_before();
             __syncwarp();
             if (lane == 0) bar_arrive(dempty + 8 * db);
-          }
-        }
-        if constexpr (Y8_MODE) {
-          if (c0 < nm) {
-            uint8_t* const sf_sub_sm = y8_sf_sm + sub * 1024;
-            asm volatile("bar.sync %0, 128;\n" ::"r"(sub + 1) : "memory");
-            const int sf_stride = N >> 5;
-            const int sf_col0 = t0 << 2;
-            if (nt == 8 && (sf_stride & 15) == 0 && (sf_col0 & 15) == 0) {
-              // Fast path (N=2048, TPU=8): 32 contiguous SF bytes = 1 exact 32B L2 sector per row (0 RMW!).
-              if (q < 2) {
-                const int r_loc = q * 16 + (lane >> 1);
-                const int half16 = lane & 1;
-                const int pr = __shfl_sync(FULL, my_mr, r_loc);
-                if (c0 + r_loc < c_cnt) {
-                  const uint4 v4 = *reinterpret_cast<const uint4*>(sf_sub_sm + r_loc * 32 + half16 * 16);
-                  void* dst_sf = out_sf + (size_t)(uint32_t)pr * (size_t)sf_stride + (size_t)(sf_col0 + half16 * 16);
-                  asm volatile("st.global.cs.v4.u32 [%0], {%1, %2, %3, %4};"
-                               ::"l"(dst_sf), "r"(v4.x), "r"(v4.y), "r"(v4.z), "r"(v4.w) : "memory");
-                }
-              }
-            } else {
-              // General alignment/tail fallback: 4-byte coalesced streaming st.global.cs.u32.
-              for (int k = q; k < nt; k += 4) {
-                if (c0 + lane < c_cnt) {
-                  const uint32_t sf4 = *reinterpret_cast<const uint32_t*>(sf_sub_sm + lane * 32 + k * 4);
-                  void* dst_sf = out_sf + (size_t)(uint32_t)my_mr * (size_t)sf_stride + (size_t)(sf_col0 + k * 4);
-                  asm volatile("st.global.cs.u32 [%0], %1;" ::"l"(dst_sf), "r"(sf4) : "memory");
-                }
-              }
-            }
-            asm volatile("bar.sync %0, 128;\n" ::"r"(sub + 1) : "memory");
           }
         }
       }

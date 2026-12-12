@@ -167,7 +167,7 @@ pub fn hcEnabled() bool {
 }
 
 pub fn hcUpEnabled() bool {
-    return flagDefault("TF_THOR_HC_UP_RHT4", allDenseNvfp4Enabled());
+    return flagDefault("TF_THOR_HC_UP_RHT4", allDenseNvfp4Enabled() and !f1EpiqEnabled());
 }
 
 pub fn hcUpSkipFirst() usize {
@@ -238,7 +238,7 @@ pub fn targetFlagsForV13(
         .self_attn = d and (self_attn orelse all_dense_nvfp4),
         .self_attn_out = d and (self_attn_out orelse out_default),
         .hc_down = h,
-        .hc_up = h and (hc_up orelse all_dense_nvfp4),
+        .hc_up = h and (hc_up orelse out_default),
     };
 }
 
@@ -1095,15 +1095,15 @@ test "V13-F1 EAQ layer protection protects {L0,L1,L38,L39} and keeps out_proj/o_
     try std.testing.expectEqual(expect40, resolveEaqLayerMask(null, "1", null, 40));
 
     // V13-F1 with TF_THOR_V12_DENSE=1 + TF_THOR_V13_F1_EPIQ=1:
-    // - lin_in, self_attn.proj, shared_expert, hc_down, hc_up stay RHT4 on L2..L37
-    // - lin_out and self_attn.o_proj stay MXFP8 across ALL 40 layers (for fused-epilogue MXFP8)
+    // - lin_in, self_attn.proj, shared_expert, hc_down stay RHT4 on L2..L37
+    // - lin_out, self_attn.o_proj, and hc_up (pre-tiled to BF16 in thor_hc = 0.00 ms cost!) stay MXFP8 across ALL 40 layers
     // - {L0, L1, L38, L39} stay MXFP8/BF16 across ALL projections
     const f1 = targetFlagsForV13(true, true, null, null, null, null, null, null, null);
-    try std.testing.expect(f1.lin_in and !f1.lin_out and f1.shared and f1.self_attn and !f1.self_attn_out and f1.hc_down and f1.hc_up);
+    try std.testing.expect(f1.lin_in and !f1.lin_out and f1.shared and f1.self_attn and !f1.self_attn_out and f1.hc_down and !f1.hc_up);
 
-    // Explicit opt-in override still allows forcing lin_out / self_attn_out to RHT4 for ablations.
-    const force_out = targetFlagsForV13(true, true, null, true, null, null, true, null, null);
-    try std.testing.expect(force_out.lin_out and force_out.self_attn_out);
+    // Explicit opt-in override still allows forcing lin_out / self_attn_out / hc_up to RHT4 for ablations.
+    const force_out = targetFlagsForV13(true, true, null, true, null, null, true, null, true);
+    try std.testing.expect(force_out.lin_out and force_out.self_attn_out and force_out.hc_up);
 
     var buf: [128]u8 = undefined;
     for (0..40) |li| {

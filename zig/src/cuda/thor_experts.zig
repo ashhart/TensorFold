@@ -95,7 +95,6 @@ pub const Thor = struct {
     pub const W4V13 = struct {
         up_v13: Function,
         down_y16_v13: Function,
-        down_y8_v13: Function,
     };
     pub const NativeDecode = struct {
         up16: Function,
@@ -107,11 +106,6 @@ pub const Thor = struct {
         up64: Function,
         down64: Function,
         down64_16: Function,
-    };
-    pub const Y8Layout = struct {
-        codes: u64,
-        scales: u64,
-        total: usize,
     };
     const cu_stream_attr_access_policy_window: c_int = 1;
     const cu_access_property_normal: c_int = 0;
@@ -195,7 +189,6 @@ pub const Thor = struct {
     pub const v12_moe_env = "TF_THOR_V12_MOE";
     pub const moe_v12_env = "TF_THOR_MOE_V12";
     pub const v13_moe2cta_env = "TF_THOR_V13_F4_MOE2CTA";
-    pub const v13_moe_y8_env = "TF_THOR_V13_MOE_Y8";
     pub const v13_native_decode_env = "TF_THOR_V13_NATIVE_DECODE";
     pub const v13_l2_pin_env = "TF_THOR_V13_MOE_L2_PIN";
     pub const dn_bands_env = "TF_THOR_DN_BANDS";
@@ -474,16 +467,6 @@ pub const Thor = struct {
         return moeV13WantedFor(spec, mast);
     }
 
-    /// Opt-in zero-atomic MXFP8 Y8 slot down epilogue (`TF_THOR_V13_MOE_Y8=1`, default OFF — lossless Y16 default).
-    pub fn moeY8WantedFor(v: ?[]const u8) bool {
-        const s = v orelse return false;
-        return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true");
-    }
-
-    pub fn moeY8Wanted() bool {
-        return moeY8WantedFor(if (std.c.getenv(v13_moe_y8_env)) |v| std.mem.span(v) else null);
-    }
-
     /// Native pre-packed decode toggle (`TF_THOR_V13_NATIVE_DECODE=0` disables unified native decode).
     pub fn nativeDecodeWanted() bool {
         return enabled(if (std.c.getenv(v13_native_decode_env)) |v| std.mem.span(v) else null);
@@ -494,14 +477,6 @@ pub const Thor = struct {
         const max_clusters = @max(@as(usize, 1), sms / 2);
         const n_clusters = @max(@as(usize, 1), @min(units, max_clusters));
         return @intCast(n_clusters * 2);
-    }
-
-    /// Compact Block-32 MXFP8 Y8 slot layout packed inside `s.y` (`Y8_CODES [pairs, dims]` + `Y8_SCALES [pairs, dims/32]`).
-    /// Matches V13-F3 `WbMode.moe8` (`y8_row_slots = slots, y8_stride_b = dims, y8_sf_stride_b = dims / 32`).
-    pub fn y8Layout(y_base: u64, pairs: usize, dims: usize) Y8Layout {
-        const codes_b = align256(pairs * dims);
-        const scales_b = align256(pairs * (dims / 32));
-        return .{ .codes = y_base, .scales = y_base + codes_b, .total = codes_b + scales_b };
     }
 
     pub fn setL2Window(t: *const Thor, s: Stream, base_ptr: u64, bytes: usize) void {
@@ -690,29 +665,26 @@ pub const Thor = struct {
                                         if (moeV13Wanted()) {
                                             if (t.mod.function("tf_thor_up_w4a4_v13")) |up13| {
                                                 if (t.mod.function("tf_thor_down_w4a4_y16_v13")) |dy16_13| {
-                                                    if (t.mod.function("tf_thor_down_w4a4_y8_v13")) |dy8_13| {
-                                                        try up13.allowDynamicShared(w4_up13_smem);
-                                                        try dy16_13.allowDynamicShared(w4_dn13_smem);
-                                                        try dy8_13.allowDynamicShared(w4_dn13_smem);
-                                                        t.w4_v13 = .{ .up_v13 = up13, .down_y16_v13 = dy16_13, .down_y8_v13 = dy8_13 };
-                                                        var lib = d.lib;
-                                                        t.stream_set_attr = lib.lookup(StreamSetAttr, "cuStreamSetAttribute");
-                                                        const ctx_set_limit = lib.lookup(CtxSetLimit, "cuCtxSetLimit");
-                                                        const dev_get_attr = lib.lookup(DeviceGetAttrRaw, "cuDeviceGetAttribute");
-                                                        if (t.stream_set_attr != null and ctx_set_limit != null and dev_get_attr != null) {
-                                                            var max_p: c_int = 0;
-                                                            var max_w: c_int = 0;
-                                                            _ = dev_get_attr.?(&max_p, cu_dev_attr_max_persisting_l2_cache_size, 0);
-                                                            _ = dev_get_attr.?(&max_w, cu_dev_attr_max_access_policy_window_size, 0);
-                                                            if (max_p > 0 and max_w > 0) {
-                                                                const want_p = @min(@as(usize, @intCast(max_p)), v13_l2_pin_bytes);
-                                                                if (ctx_set_limit.?(cu_limit_persisting_l2_cache_size, want_p) == 0) {
-                                                                    t.max_l2_window_bytes = @min(@as(usize, @intCast(max_w)), v13_l2_pin_bytes);
-                                                                    t.v13_l2_pin = enabled(if (std.c.getenv(v13_l2_pin_env)) |lx| std.mem.span(lx) else null);
-                                                                }
+                                                    try up13.allowDynamicShared(w4_up13_smem);
+                                                    try dy16_13.allowDynamicShared(w4_dn13_smem);
+                                                    t.w4_v13 = .{ .up_v13 = up13, .down_y16_v13 = dy16_13 };
+                                                    var lib = d.lib;
+                                                    t.stream_set_attr = lib.lookup(StreamSetAttr, "cuStreamSetAttribute");
+                                                    const ctx_set_limit = lib.lookup(CtxSetLimit, "cuCtxSetLimit");
+                                                    const dev_get_attr = lib.lookup(DeviceGetAttrRaw, "cuDeviceGetAttribute");
+                                                    if (t.stream_set_attr != null and ctx_set_limit != null and dev_get_attr != null) {
+                                                        var max_p: c_int = 0;
+                                                        var max_w: c_int = 0;
+                                                        _ = dev_get_attr.?(&max_p, cu_dev_attr_max_persisting_l2_cache_size, 0);
+                                                        _ = dev_get_attr.?(&max_w, cu_dev_attr_max_access_policy_window_size, 0);
+                                                        if (max_p > 0 and max_w > 0) {
+                                                            const want_p = @min(@as(usize, @intCast(max_p)), v13_l2_pin_bytes);
+                                                            if (ctx_set_limit.?(cu_limit_persisting_l2_cache_size, want_p) == 0) {
+                                                                t.max_l2_window_bytes = @min(@as(usize, @intCast(max_w)), v13_l2_pin_bytes);
+                                                                t.v13_l2_pin = enabled(if (std.c.getenv(v13_l2_pin_env)) |lx| std.mem.span(lx) else null);
                                                             }
                                                         }
-                                                    } else |_| {}
+                                                    }
                                                 } else |_| {}
                                             } else |_| {}
                                         }
@@ -1218,16 +1190,10 @@ pub const Thor = struct {
 
     pub fn runW4A4Y16V13(t: *const Thor, s: Stream, x_bf16: u64, l: experts.Layer, p: grouped.Plan, moe_act_scratch: u64, out_y: u64, n: usize, slots: usize, items: usize, skip: i32, prequantized: bool) !void {
         const nat = try t.getOrPackNative(s, l);
-        try t.runW4A4SlotV13Packed(s, x_bf16, l, nat, p, moe_act_scratch, out_y, 0, n, slots, items, skip, prequantized, false);
+        try t.runW4A4Y16V13Packed(s, x_bf16, l, nat, p, moe_act_scratch, out_y, n, slots, items, skip, prequantized);
     }
 
-    /// v13 Track V13-F4 zero-atomic MXFP8 Y8 slot pass (`DN_Y8_v13`, -520 MB/L vs Y16; pairs with V13-F3 `WbMode.moe8`).
-    pub fn runW4A4Y8V13(t: *const Thor, s: Stream, x_bf16: u64, l: experts.Layer, p: grouped.Plan, moe_act_scratch: u64, out_y8_codes: u64, out_y8_scales: u64, n: usize, slots: usize, items: usize, skip: i32, prequantized: bool) !void {
-        const nat = try t.getOrPackNative(s, l);
-        try t.runW4A4SlotV13Packed(s, x_bf16, l, nat, p, moe_act_scratch, out_y8_codes, out_y8_scales, n, slots, items, skip, prequantized, true);
-    }
-
-    pub fn runW4A4SlotV13Packed(t: *const Thor, s: Stream, x_bf16: u64, l: experts.Layer, nat: *const NativeLayer, p: grouped.Plan, moe_act_scratch: u64, out_primary: u64, out_y8_scales: u64, n: usize, slots: usize, items: usize, skip: i32, prequantized: bool, y8_mode: bool) !void {
+    pub fn runW4A4Y16V13Packed(t: *const Thor, s: Stream, x_bf16: u64, l: experts.Layer, nat: *const NativeLayer, p: grouped.Plan, moe_act_scratch: u64, out_y: u64, n: usize, slots: usize, items: usize, skip: i32, prequantized: bool) !void {
         const v13 = t.w4_v13 orelse return error.OptionNotBuilt;
         const enc = t.rows_map orelse return error.OptionNotBuilt;
         const ctr = t.dyn_ctr orelse return error.OptionNotBuilt;
@@ -1289,7 +1255,7 @@ pub const Thor = struct {
             }
         }
 
-        // 3. 2-CTA Cluster TMA Multicast DN_Y16_v13 (bit-exact BF16) or DN_Y8_v13 (MXFP8 -520 MB/L)
+        // 3. 2-CTA Cluster TMA Multicast DN_Y16_v13 (bit-exact BF16)
         {
             const nb = l.dims / 32;
             const kg = l.width / 32;
@@ -1306,8 +1272,7 @@ pub const Thor = struct {
                 da.add(p.items);
                 da.add(p.counts);
                 da.add(p.members);
-                da.add(out_primary);
-                if (y8_mode) da.add(out_y8_scales);
+                da.add(out_y);
                 da.add(@as(i32, @intCast(l.dims)));
                 da.add(skip);
                 da.add(@as(i32, @intCast(items)));
@@ -1315,8 +1280,7 @@ pub const Thor = struct {
                 da.add(nat.tmx_w_dn);
                 da.add(ctr.ptr);
                 const dgrid = clusterGridX(units, t.sms);
-                const df = if (y8_mode) v13.down_y8_v13 else v13.down_y16_v13;
-                try launch_.launch(df, .{
+                try launch_.launch(v13.down_y16_v13, .{
                     .grid = .{ .x = dgrid, .y = 1, .z = 1 },
                     .block = .{ .x = w4_dn13_threads, .y = 1, .z = 1 },
                     .shared = w4_dn13_smem,
@@ -1797,11 +1761,10 @@ test "v12 native pre-packed MoE: exact 4.50 bpw parity with BLK=576 and SMEM bou
         _ = &Thor.hasW4A4V13;
         _ = &Thor.hasNativeDecode;
         _ = &Thor.runW4A4Y16V13;
-        _ = &Thor.runW4A4Y8V13;
     }
 }
 
-test "v13-f4 2-CTA cluster MoE, Y8 layout, native decode SMEM & scale-keyed zero-dup cache" {
+test "v13-f4 2-CTA cluster MoE, native decode SMEM & scale-keyed zero-dup cache" {
     try std.testing.expectEqual(@as(usize, 64), @sizeOf(Thor.StreamAttrValue));
     try std.testing.expectEqual(@as(u32, 640), Thor.w4_up13_threads);
     try std.testing.expectEqual(@as(u32, 608), Thor.w4_dn13_threads);
@@ -1819,16 +1782,6 @@ test "v13-f4 2-CTA cluster MoE, Y8 layout, native decode SMEM & scale-keyed zero
     try std.testing.expect(!Thor.moeV13WantedFor("0", "1"));
     try std.testing.expect(Thor.moeV13WantedFor("1", null));
     try std.testing.expect(Thor.moeV13WantedFor(null, "1"));
-    try std.testing.expect(!Thor.moeY8WantedFor(null));
-    try std.testing.expect(!Thor.moeY8WantedFor("0"));
-    try std.testing.expect(Thor.moeY8WantedFor("1"));
-    // Y8 MXFP8 layout fits 3.87x inside existing s.y (pairs * dims * 4 bytes) with zero extra allocation!
-    const pairs_32k: usize = 32768 * 9;
-    const y8 = Thor.y8Layout(0x20000, pairs_32k, 2048);
-    try std.testing.expectEqual(@as(u64, 0x20000), y8.codes);
-    try std.testing.expectEqual(@as(u64, 0x20000 + pairs_32k * 2048), y8.scales);
-    try std.testing.expect(y8.total < pairs_32k * 2048 * 4);
-    try std.testing.expectEqual(@as(usize, pairs_32k * (2048 + 64)), y8.total);
     // NativeCache.findLayer must still resolve a layer AFTER legacy BLK=576 up/down buffers are freed to 0!
     var cache: Thor.NativeCache = .{ .d = undefined, .len = 1 };
     cache.entries[0] = .{

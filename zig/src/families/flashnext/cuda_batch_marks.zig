@@ -20,7 +20,7 @@ pub fn inPass(p: anytype) bool {
 /// Each mark's n-gram tail: the window before the pass moved on by the mark's rows.
 pub fn tails(p: anytype) !void {
     for (p.hooks.marks) |m| if (cutOf(p, m)) |cut| {
-        const dst = m.base + snap_at.tailMode(m.at, p.seq.kv_nvfp4);
+        const dst = m.base + snap_at.tailModeFmt(m.at, p.seq.kv_nvfp4, p.seq.gdn_state_fmt);
         try p.copy(dst, p.seq.tail.ptr, snap_at.tail_size);
         try p.shiftWindow(dst, p.s.ple_nrow, wt.wide, cut, wt.ple_tail_n, wt.wide);
     };
@@ -32,7 +32,7 @@ pub fn cuts(p: anytype, li: usize, fused: bool) ![parts.max_marks]gdn_fused.Cut 
     for (p.hooks.marks, 0..) |m, i| if (cutOf(p, m)) |cut| {
         if (!fused) return error.UnexpectedTensor;
         const dst = m.base + snap_at.conv(li);
-        c[i] = .{ .row = @intCast(cut), .state = m.base + snap_at.state(li), .conv = dst };
+        c[i] = .{ .row = @intCast(cut), .state = m.base + snap_at.stateFmt(li, p.seq.gdn_state_fmt), .conv = dst };
         try p.copy(dst, p.seq.conv[li].ptr, snap_at.conv_size);
         try p.shiftWindow(dst, p.s.proj, gdn.proj_width, cut, gdn.taps - 1, gdn.conv_dim);
     };

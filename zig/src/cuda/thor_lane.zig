@@ -69,7 +69,7 @@ pub const workspace_bytes: usize = 32 << 20;
 /// The rows each shape's algorithm is chosen at when autotune is disabled; autotune probes at `autotune_rows`.
 pub const canonical_rows: u64 = 8192;
 pub const autotune_rows: u64 = 16384;
-pub const autotune_max_candidates: usize = 16;
+pub const autotune_max_candidates: usize = 32;
 /// UE8M0 group scales whose MXFP8 values production unpacks to bf16 (thor_dense.prepare: 3..134); a weight with any
 /// other scale stays on qmmf.cu, as there.
 pub const scale_lo: u8 = 3;
@@ -321,35 +321,20 @@ pub const PrequantSlot = struct {
 
 /// Two-slot disjoint-bank scratch pool over `thor_lane.scratch` (288 MiB):
 /// Bank 0 allocates at `[0 .. total)`, Bank 1 at `[scratch_bytes - total .. scratch_bytes)` (256B aligned).
-/// Allows two concurrent/nested producers without aliasing or extra VRAM:
-///   (1) F1/F2 `out_proj` (136 MiB @ bank 0) + F3 Sub-Layer A `upmix_256_dual` (36-66 MiB @ bank 1)
-///   (2) F3 `mlp_hc` `s.mixed` (36-66 MiB @ bank 0/1) + F1 Shared Strip `S=4096` `shared_act` (1.1 MiB @ opposite bank)
+/// Allows concurrent producers without aliasing or extra VRAM (e.g., F3 `mlp_hc` `s.mixed` 36-66 MiB +
+/// F1 Shared Strip `S=4096` `shared_act` 1.1 MiB on opposite bank).
 pub const PrequantPool = struct {
     slots: [2]PrequantSlot = .{ .{}, .{} },
-    reserved_lo: usize = 0,
-    reserved_hi: usize = 0,
 
     pub fn clearAll(pool: *PrequantPool) void {
         for (&pool.slots) |*s| s.clear();
-        pool.reserved_lo = 0;
-        pool.reserved_hi = 0;
-    }
-
-    pub fn reserveRange(pool: *PrequantPool, lo: usize, hi: usize) void {
-        pool.reserved_lo = lo;
-        pool.reserved_hi = hi;
-    }
-
-    pub fn clearReserved(pool: *PrequantPool) void {
-        pool.reserved_lo = 0;
-        pool.reserved_hi = 0;
     }
 
     pub fn clearOverlapping(pool: *PrequantPool, lo: usize, hi: usize) void {
         for (&pool.slots) |*s| if (s.overlapsScratch(lo, hi)) s.clear();
     }
 
-    /// Find a scratch offset in `[0, capacity)` for `total` bytes disjoint from all valid slots and any reserved range.
+    /// Find a scratch offset in `[0, capacity)` for `total` bytes disjoint from all valid slots.
     pub fn findDisjointOffset(pool: *const PrequantPool, total: usize, capacity: usize) ?usize {
         if (total == 0 or total > capacity) return null;
         if (!pool.overlapsAny(0, total)) return 0;
@@ -359,16 +344,12 @@ pub const PrequantPool = struct {
     }
 
     pub fn overlapsAny(pool: *const PrequantPool, lo: usize, hi: usize) bool {
-        if (pool.reserved_hi > pool.reserved_lo and lo < pool.reserved_hi and pool.reserved_lo < hi) return true;
         for (pool.slots) |s| if (s.overlapsScratch(lo, hi)) return true;
         return false;
     }
 
     pub fn publish(pool: *PrequantPool, slot: PrequantSlot) void {
         if (!slot.valid) return;
-        if (pool.reserved_hi > pool.reserved_lo and slot.scratch_lo == pool.reserved_lo and slot.scratch_hi == pool.reserved_hi) {
-            pool.clearReserved();
-        }
         for (&pool.slots) |*s| {
             if (s.valid and (s.x == slot.x or s.overlapsScratch(slot.scratch_lo, slot.scratch_hi))) s.clear();
         }
@@ -1177,6 +1158,11 @@ pub const Thor = struct {
         }, s, &a);
     }
 
+    pub fn quantMx8At(t: *Thor, s: Stream, x: u64, ldx: usize, m: usize, k: usize, out_q: u64, out_sf: u64) !void {
+        if (t.quant_mx == null) return error.NoAlgorithm;
+        return t.quantMx8(s, x, ldx, m, k, out_q, out_sf);
+    }
+
     fn quantMx8(t: *Thor, s: Stream, x: u64, ldx: usize, m: usize, k: usize, out_q: u64, out_sf: u64) !void {
         const rp_m = (m + 127) & ~@as(usize, 127);
         const total_threads: usize = rp_m * (k / 32) * 4;
@@ -1238,6 +1224,18 @@ pub const Thor = struct {
         }
         const fallback_idx = first_ok orelse if (found[0].state == 0) @as(usize, 0) else return error.NoAlgorithm;
         if (!t.autotune_on or n_cand <= 1 or ab_total_bytes > scratch_bytes) {
+            if (kind != .bf16 and t.autotune_on) {
+                std.log.info("thor lane autotune ({s}, M={d}, N={d}, K={d}, {s}): algo #{d} kept (cand={d}, ab={d} MiB)", .{
+                    @tagName(kind),
+                    autotune_rows,
+                    n,
+                    k,
+                    @tagName(out),
+                    fallback_idx,
+                    n_cand,
+                    ab_total_bytes >> 20,
+                });
+            }
             return found[fallback_idx].algo;
         }
 
@@ -1270,12 +1268,17 @@ pub const Thor = struct {
         var best_idx: usize = fallback_idx;
         var best_ms: f32 = std.math.inf(f32);
         var h0_ms: f32 = std.math.inf(f32);
+        var tested: usize = 0;
+        var rej_min: usize = 0;
 
         for (0..n_cand) |i| {
             if (found[i].state != 0 or found[i].workspace_size > workspace_bytes) continue;
             var chk_min: lt_.Heuristic = undefined;
             const st_min = api.cublasLtMatmulAlgoCheck(t.handle, p_min.desc, p_min.a, p_min.b, p_min.c, p_min.c, &found[i].algo, &chk_min);
-            if (st_min != 0 or chk_min.state != 0 or chk_min.workspace_size > workspace_bytes) continue;
+            if (st_min != 0 or chk_min.state != 0 or chk_min.workspace_size > workspace_bytes) {
+                rej_min += 1;
+                continue;
+            }
 
             // 1 warmup + 2 timed launches at M=16384 (~1-2 ms total per candidate, cached once per unique shape).
             if (api.cublasLtMatmul(t.handle, p_probe.desc, &alpha, w_ptr, p_probe.a, x_ptr, p_probe.b, &beta, probe_y.ptr, p_probe.c, probe_y.ptr, p_probe.c, &found[i].algo, t.workspace.ptr, workspace_bytes, s.handle) != 0) continue;
@@ -1291,6 +1294,7 @@ pub const Thor = struct {
             ev_end.record(s) catch continue;
             ev_end.synchronize() catch continue;
             const ms = (ev_start.elapsedMs(ev_end) catch continue) * 0.5;
+            tested += 1;
             if (i == fallback_idx) h0_ms = ms;
             if (ms > 0.0 and ms < best_ms) {
                 best_ms = ms;
@@ -1298,7 +1302,7 @@ pub const Thor = struct {
             }
         }
         if (best_idx != fallback_idx and std.math.isFinite(h0_ms) and std.math.isFinite(best_ms)) {
-            std.log.info("thor lane autotune ({s}, M={d}, N={d}, K={d}, {s}): algo #{d} ({d:.3} ms) beat #{d} ({d:.3} ms, {d:.2}x)", .{
+            std.log.info("thor lane autotune ({s}, M={d}, N={d}, K={d}, {s}): algo #{d} ({d:.3} ms) beat #{d} ({d:.3} ms, {d:.2}x; cand={d}, tested={d}, rej_min={d})", .{
                 @tagName(kind),
                 autotune_rows,
                 n,
@@ -1309,6 +1313,22 @@ pub const Thor = struct {
                 fallback_idx,
                 h0_ms,
                 h0_ms / best_ms,
+                n_cand,
+                tested,
+                rej_min,
+            });
+        } else if (kind != .bf16 and std.math.isFinite(best_ms)) {
+            std.log.info("thor lane autotune ({s}, M={d}, N={d}, K={d}, {s}): algo #{d} ({d:.3} ms) kept (cand={d}, tested={d}, rej_min={d})", .{
+                @tagName(kind),
+                autotune_rows,
+                n,
+                k,
+                @tagName(out),
+                best_idx,
+                best_ms,
+                n_cand,
+                tested,
+                rej_min,
             });
         }
         return found[best_idx].algo;
@@ -1552,17 +1572,10 @@ pub fn tryAcquireWeightPairQuantGlobal(s: Stream, m: usize, w0: qmmf.Weight, w1:
     return t.tryAcquireForWeightPair(s, m, w0, w1);
 }
 
-/// Cross-module sibling-pair acquisition that also reserves its scratch bank while an interleaved producer (e.g. Sub-Layer A) runs.
-pub fn reserveWeightPairQuantGlobal(s: Stream, m: usize, w0: qmmf.Weight, w1: qmmf.Weight) ?WeightQuantSlice {
-    const t = active_thor.load(.acquire) orelse return null;
-    const res = t.tryAcquireForWeightPair(s, m, w0, w1) orelse return null;
-    t.prequant.reserveRange(res.slice.scratch_lo, res.slice.scratch_hi);
-    return res;
-}
-
-pub fn clearReservedGlobal() void {
-    const t = active_thor.load(.acquire) orelse return;
-    t.prequant.clearReserved();
+/// Cross-module MXFP8 activation quantizer into caller-supplied `(out_q, out_sf)` (used by V13-F2 `launchCutsMx8` tail tiles).
+pub fn quantMx8AtGlobal(s: Stream, x: u64, ldx: usize, m: usize, k: usize, out_q: u64, out_sf: u64) !void {
+    const t = active_thor.load(.acquire) orelse return error.NoAlgorithm;
+    return t.quantMx8At(s, x, ldx, m, k, out_q, out_sf);
 }
 
 /// Cross-module zero-copy scratch acquisition for any fused epilogue (e.g. F3 HC `upmix_256` -> RHT4/MXFP8).
@@ -1816,29 +1829,7 @@ test "V13 unified 2-bank PrequantPool: disjoint Sub-Layer A (F1/F2+F3) and S=409
     }
     try std.testing.expect(!pool.overlapsAny(0, scratch_bytes));
 
-    // Seam 3: Reserved bank protection (Sub-Layer A when F1/F2 did NOT publish Bank 0):
-    // Bank 0 reserved for `upmix_256_dual` -> interleaved `tl.run(640x4096)` allocates strictly disjoint high offset!
-    const res_off = pool.findDisjointOffset(lay_mlp.total, scratch_bytes).?;
-    try std.testing.expectEqual(@as(usize, 0), res_off);
-    pool.reserveRange(res_off, res_off + lay_mlp.total);
-    const strip_out = Mx8Layout.actOnly(640, 4096);
-    const tmp_off = pool.findDisjointOffset(strip_out.total, scratch_bytes).?;
-    try std.testing.expect(tmp_off >= res_off + lay_mlp.total);
-    try std.testing.expect(tmp_off + strip_out.total <= scratch_bytes);
-    pool.publish(.{
-        .valid = true,
-        .stream = 0x11,
-        .x = 0x6000_0000,
-        .ldx = 2048,
-        .m = 32768,
-        .k = 2048,
-        .x_q = base_scratch + res_off + lay_mlp.x_q,
-        .x_sf = base_scratch + res_off + lay_mlp.x_sf,
-        .kind = .nvfp4_rht4,
-        .uses_remaining = 2,
-        .rows_budget = 65536,
-        .scratch_lo = res_off,
-        .scratch_hi = res_off + lay_mlp.total,
-    });
-    try std.testing.expectEqual(@as(usize, 0), pool.reserved_hi);
+    // Verify (mx8, M=16384, N=2048, K=4096) autotune probe fits scratch_bytes with headroom and checks up to 32 candidates.
+    try std.testing.expectEqual(@as(usize, 32), autotune_max_candidates);
+    try std.testing.expect(Mx8Layout.of(@intCast(autotune_rows), 2048, 4096).total <= scratch_bytes);
 }
