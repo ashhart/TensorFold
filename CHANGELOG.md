@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+flashnext(cuda): add bit-exact small-M MXFP8 HC readout kernels with 2-warp SK=8 down+act and 128-CTA up+mix
+
 qwen4(metal): add GDN fast_split contract oracle and R1 loader cleanup
 
 Qwen27 Metal: expose reply gpu_seconds without TF_Q27_PROFILE (#7674)
