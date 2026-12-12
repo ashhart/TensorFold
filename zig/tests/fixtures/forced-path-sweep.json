@@ -145,6 +145,7 @@
     "TF_QWEN35_CHUNK",
     "TF_QWEN35_CHUNK_SOLO",
     "TF_QWEN35_CUDA_NVFP4_PREFILL_V2",
+    "TF_QWEN35_CUDA_TAIL",
     "TF_QWEN35_FORK_PREFILL",
     "TF_QWEN35_GPU_ACCEPT",
     "TF_QWEN35_HEAD_PAIR",
@@ -2333,6 +2334,27 @@
           "expect": "equal"
         }
       ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN35_CUDA_TAIL",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host prompt_cache_tail_test natural-cut marks; cuda_host_store keeps it to one device without slide, drafters or confidential keep",
+      "selector": "zig/src/native/cuda_host_store.zig:20",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal",
+          "witness": "tail-retained"
+        }
+      ],
+      "requires": {
+        "scenario": "raw-tail"
+      },
       "family": "qwen35"
     },
     {
