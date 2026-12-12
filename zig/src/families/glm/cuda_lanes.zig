@@ -561,8 +561,7 @@ pub const Lanes = struct {
     fn chancesFn(ptr: *anyopaque, s: *lanes.Stream, out: []f64) anyerror!bool {
         const self = of(ptr);
         if (self.x.e.drafter == null and self.mtp_confidence == null) return false;
-        // a sampled draw's chance is a placeholder 1: copies price it by the rates; without them its held prefix, already the
-        // rates' depth, goes to the window whole
+        // a sampled pick's chance is a placeholder 1: with copies the rates price it, else its held prefix goes whole
         if (self.x.e.drafter == null and s.sampling != null and self.copy_confidence) return false;
         const l = self.lanes.getPtr(s) orelse return false;
         if (l.held_n == 0) return false;
