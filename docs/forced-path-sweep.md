@@ -29,6 +29,8 @@ Every alternative uses the default or its declared matched reference. `different
 | inkling2 | `INKLING2_VISION_SMALL_ROWS` | `tiled` | metal | device-only | `rows` (equal) | `zig/src/families/inkling2/metal/vision_gemm.zig:34-55,66-92` |
 | inkling2 | `INKLING2_VISION_TILE_LAYOUT` | `aligned_m_n` | metal | device-only | `ragged_m` (equal); `ragged_n` (equal); `ragged_m_n` (equal) | `zig/src/families/inkling2/metal/vision_gemm.zig:39-46,82-92` |
 | inkling2 | `TF_INK2_GPU_TOKENS` | `0` | metal | device-only | `1` (equal) | `zig/src/native/inkling2.zig:154; zig/src/families/inkling2/metal/backend.zig:21,58-68` |
+| inkling2 | `TF_INK2_KV_SPLICE` | `0` | metal | kv-splice-env-parser | `1` (equal) | `zig/src/native/inkling2.zig:304-305,307; zig/src/native/inkling2_kv_splice.zig:10,19,35; zig/src/families/inkling2/metal/backend.zig:471` |
+| inkling2 | `TF_INK2_KV_SPLICE_ZERO` | `0` | metal | kv-splice-zero-env-parser | `1` (equal) | `zig/src/native/inkling2.zig:306; zig/src/native/inkling2_kv_splice.zig:20` |
 | inkling2 | `TF_INK2_PREFILL_1024` | `0` | metal | device-only | `1` (equal) | `zig/src/families/inkling2/metal/prefill_rows.zig:4` |
 | inkling2 | `TF_INKLING2_BATCH_RESET` | `1` | metal | batch-reset | `unset` (equal); `0` (equal) | `zig/src/families/inkling2/metal/model.zig:331; zig/src/families/inkling2/metal/reset.zig:35-44; zig/src/families/inkling2/metal/forward.zig:173-179` |
 | inkling2 | `TF_INKLING2_COMMIT_VISITS` | unset | metal | device-only | `0` (equal); `4` (equal); `16` (equal); `48` (equal) | `zig/src/families/inkling2/metal/commit.zig:4` |
