@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+GLM CUDA: follower skips a prompt step every rank refused before device work (#7756)
+
 EXL3 core: add device matrix descriptor, N-block byte packer, and mul24 codebook helper (#7766)
 
 Qwen27 Metal: expose reply gpu_seconds without TF_Q27_PROFILE (#7674)
