@@ -1,7 +1,7 @@
 //! Both device factories serve one native forward owner through the existing lane host and prompt-cache store.
 const std = @import("std");
 const cfg = @import("config.zig");
-pub const formats: []const []const u8 = &.{ "exlr8", "bf16", "mlx-q4g32", "mlx-q4g64", "mlx-q4g128", "mlx-q8g32", "mlx-q8g64", "mlx-q8g128", "modelopt-fp8", "modelopt-nvfp4", "fp8-block128" };
+pub const formats: []const []const u8 = &.{ "exlr8", "bf16", "fitq", "mlx-q4g32", "mlx-q4g64", "mlx-q4g128", "mlx-q8g32", "mlx-q8g64", "mlx-q8g128", "modelopt-fp8", "modelopt-nvfp4", "fp8-block128" };
 pub fn refusal(o: anytype) ?[]const u8 {
     return refusalFor(o, .cuda);
 }
@@ -37,10 +37,19 @@ pub const default_mtp_depth: u32 = 4;
 pub fn mtpLoneOnly(mtp_drafts: ?u32, kind: @import("native_admission.zig").Backend) bool {
     return mtp_drafts == null or kind == .metal;
 }
-
+/// GPU memory reserve for the standalone FITQ DFlash2 drafter, per-stream KV rings, and target tap buffers.
+pub fn dflash2ReserveBytes(streams: usize, window: usize, hidden: usize, drafter_file_bytes: u64) u64 {
+    const weights_bytes: u64 = if (drafter_file_bytes > 0) drafter_file_bytes else (@as(u64, 512) << 20);
+    const scratch_bytes: u64 = @as(u64, 32) << 20;
+    const rings_bytes: u64 = @as(u64, streams) * (@as(u64, 11) << 20);
+    const taps_bytes: u64 = @as(u64, streams) * @as(u64, 2 * window) * @as(u64, 5 * hidden * 2);
+    return weights_bytes +| scratch_bytes +| rings_bytes +| taps_bytes;
+}
 pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
     const E = P.Engine;
     const D = P.Drawer;
+    const has_fitq_drafter = @hasDecl(P, "FitqDrafter") and @hasDecl(P, "openFitqDrafter");
+    const FitqDrafterPtr = if (has_fitq_drafter) ?*P.FitqDrafter else ?*anyopaque;
     const A = @import("lanes_adapter.zig").Adapter(E, D, L);
     const Mtp = @import("mtp_drafter.zig").Drafter(E, A, L);
     const Hooks = @import("lane_snapshots.zig").Hooks(A, Api.prompt_cache);
@@ -56,6 +65,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
         e: ?*E = null,
         d: D = undefined,
         adapter: A = undefined,
+        fitq_drafter: FitqDrafterPtr = null,
         hooks: Hooks = undefined,
         store: Api.prompt_cache.Store = undefined,
         config: L.Config = undefined,
@@ -103,6 +113,17 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             }
             return retained == null;
         }
+        fn isFitqDrafter(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
+            const path = @import("dflash2_config.zig").resolveFitqPath(a, io, dir) catch return false;
+            a.free(path);
+            return true;
+        }
+        fn drafterFileBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8) u64 {
+            const path = @import("dflash2_config.zig").resolveFitqPath(a, io, dir) catch return 0;
+            defer a.free(path);
+            const st = std.Io.Dir.cwd().statFile(io, path, .{}) catch return 0;
+            return if (st.kind == .file) st.size else 0;
+        }
         pub fn open(a: std.mem.Allocator, io: std.Io, o: Api.Open, p: *cfg.Problem) !Api.Opened {
             if (!recover()) return error.Qwen4RetainedOwner;
             const h = try a.create(Self);
@@ -126,9 +147,17 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             _ = try @import("native_admission.zig").check(&c, E.Gpu.kind, p);
             const uses_tfp6 = if (@hasDecl(E.Gpu, "usesTfp6")) c.experts > 0 and E.Gpu.usesTfp6(a, io, o.dir) else false;
             // --no-drafts never drafts, so it never reads --drafter's files (missing or not, they refuse nothing)
+            var fitq_drafter_dir: ?[]const u8 = null;
+            var fitq_drafter_bytes: u64 = 0;
             if (o.drafts) if (o.drafter) |dir| {
-                // the reader layout the engine will use: packed TFP6 shared experts where the device takes them
-                h.bound = try @import("dflash2.zig").startup(a, io, o.dir, dir, &c, if (uses_tfp6) .tfp6 else .safetensors, has_draft, p);
+                if (isFitqDrafter(a, io, dir)) {
+                    if (!has_fitq_drafter) return p.reject("Qwen4: FITQ --drafter requires CUDA");
+                    fitq_drafter_dir = dir;
+                    fitq_drafter_bytes = drafterFileBytes(a, io, dir);
+                } else {
+                    // the reader layout the engine will use: packed TFP6 shared experts where the device takes them
+                    h.bound = try @import("dflash2.zig").startup(a, io, o.dir, dir, &c, if (uses_tfp6) .tfp6 else .safetensors, has_draft, p);
+                }
             };
             h.p = try P.open(a, io, o);
             const platform = h.p.?;
@@ -151,14 +180,16 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 } else null
             else
                 null;
+            const win = @import("native_admission.zig").serving_window;
             var streams: usize = o.lanes;
             while (streams > 0) : (streams -= 1) {
-                const rows = @min(@as(usize, 128), streams * 16);
+                const rows = @min(@as(usize, 128), streams * win);
                 const vis_bytes: u64 = if (comptime has_vision and @hasDecl(P, "visionBytes"))
                     if (o.vision) |vo| try platform.visionBytes(a, io, o.dir, c.hidden, streams, vo, p) else 0
                 else
                     0;
-                const draw = try D.bytes(c.vocab, rows, streams) + drafterBytes(h, streams, o.drafts) + vis_bytes;
+                const fitq_reserve: u64 = if (fitq_drafter_dir != null) dflash2ReserveBytes(streams, win, c.hidden, fitq_drafter_bytes) else 0;
+                const draw = try std.math.add(u64, try D.bytes(c.vocab, rows, streams) + drafterBytes(h, streams, o.drafts) + vis_bytes, fitq_reserve);
                 if (draw > room - cache) {
                     if (o.lanes_fixed) {
                         if (@hasDecl(P, "fitHint")) P.fitHint(a, io, o, &c, room, p);
@@ -175,7 +206,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const prefill_candidates: []const usize = if (wide_prefill) metal_pw[pw_start..] else &.{0};
                 var opened = false;
                 for (prefill_candidates) |pw| {
-                    const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = @import("native_admission.zig").serving_window, .prefill_window = pw, .streams = streams, .budget = room - cache - draw, .config_digest = digest, .embedding_residency = mode, .pinned_budget = pinned, .shared_pool = shared_pool, .loops = o.loops, .hc_cascade = if (@hasField(Api.Open, "hc_cascade")) o.hc_cascade else null, .hc_cascade_phase_gated = if (@hasField(Api.Open, "hc_cascade_phase_gated")) o.hc_cascade_phase_gated else null, .variant = if (@hasField(Api.Open, "variant")) o.variant else null, .mapped = mapped };
+                    const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = win, .prefill_window = pw, .streams = streams, .budget = room - cache - draw, .config_digest = digest, .embedding_residency = mode, .pinned_budget = pinned, .shared_pool = shared_pool, .loops = o.loops, .hc_cascade = if (@hasField(Api.Open, "hc_cascade")) o.hc_cascade else null, .hc_cascade_phase_gated = if (@hasField(Api.Open, "hc_cascade_phase_gated")) o.hc_cascade_phase_gated else null, .variant = if (@hasField(Api.Open, "variant")) o.variant else null, .mapped = mapped };
                     h.e = E.open(a, io, o.dir, &platform.storage, options, p, platform.loader()) catch |err| {
                         if (err == error.Qwen4PathDoesNotFit) continue;
                         return err;
@@ -201,14 +232,22 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 h.adapter.vision = h.vis.?.hook();
                 vision_offer = h.vis.?.offer();
             }
-            h.store = Api.prompt_cache.Store.init(a, h.hooks.snapshots(), .{ .lookahead = 0, .chunk = 16, .warm = .on }, cache);
+            h.store = Api.prompt_cache.Store.init(a, h.hooks.snapshots(), .{ .lookahead = 0, .chunk = @intCast(e.o.window), .warm = .on }, cache);
             h.store_ready = true;
             if (o.keep) |n| h.store.most = @intCast(n);
             var facts = h.adapter.facts();
             facts.copy_drafts = o.drafts;
             var backend = h.adapter.backend();
+            if (has_fitq_drafter) if (fitq_drafter_dir) |ddir| {
+                const dr = try platform.openFitqDrafter(a, io, ddir, e, &h.adapter);
+                h.fitq_drafter = dr;
+                h.wrap = try L.drafted.Drafted.init(a, backend, dr.drafter());
+                h.wrap_ready = true;
+                facts = h.wrap.facts(facts);
+                backend = h.wrap.backend();
+            };
             // DFlash2 drafts lone rounds at the block's full depth; shared Qwen4 MoE rounds stay plain, as default MTP
-            if (has_draft and o.drafts) if (h.bound) |*b| {
+            if (!h.wrap_ready and has_draft and o.drafts) if (h.bound) |*b| {
                 h.dflash = try Dflash.open(a, platform, e, &h.adapter, &b.graph, b.config.block - 1, 2);
                 h.dflash.?.drafter.lone_only = true;
                 h.wrap = try L.drafted.Drafted.init(a, backend, h.dflash.?.drafter.drafter());
@@ -239,7 +278,12 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             h.core_ready = true;
             var state = e.slots[0].state;
             state.pos = 1;
-            const draft_sources: Api.DraftSources = if (has_draft and h.dflash != null) .{ .drafter = .{ .kind = "DFlash2", .name = o.drafter_name orelse o.drafter.? } } else .{};
+            const draft_sources: Api.DraftSources = if (has_fitq_drafter and h.fitq_drafter != null)
+                .{ .drafter = .{ .kind = "DFlash2", .name = o.drafter_name orelse o.drafter.? } }
+            else if (has_draft and h.dflash != null)
+                .{ .drafter = .{ .kind = "DFlash2", .name = o.drafter_name orelse o.drafter.? } }
+            else
+                .{};
             const prefill_step: u32 = @intCast(@import("native_admission.zig").prefillWindow(e.o));
             h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .lanes = @intCast(e.o.streams), .context_window = @intCast(e.o.capacity), .context_fitted = e.o.capacity != cap, .structures = true, .penalties = @hasDecl(D, "penalize"), .prefill_step = prefill_step, .vision = vision_offer, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .draft_sources = draft_sources, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = policyOf(&c, e) });
             h.host.health = .{ .ctx = h, .read = healthy };
@@ -256,6 +300,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             return .{ .engine = h.host.engine(), .ctx = h, .close = close, .halt = halt };
         }
         fn policyOf(c: *const cfg.Config, e: anytype) []const u8 {
+            if (comptime @hasField(@TypeOf(e.reader), "fitq")) if (e.reader.fitq != null) return "Qwen4 MoE, FITQ A8 weights";
             if (c.quant.mode == .exl3) return "Qwen4 MoE, EXL3 projections and experts with disk-mapped n-gram rows";
             if (e.reader.stats.shared_expert == .tfp6) return "Qwen4 MoE, TFP6 routed and shared experts with checkpoint-flagged A8";
             if (comptime @hasField(E, "expert_identity")) if (e.expert_identity != null) return "Qwen4 MoE, EXLR8 routed units with bf16 activations";
@@ -319,6 +364,10 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 h.store_ready = false;
             }
             if (h.p) |p| try p.storage.drain();
+            if (has_fitq_drafter) if (h.fitq_drafter) |dr| {
+                dr.close();
+                h.fitq_drafter = null;
+            };
             if (h.mtp) |m| {
                 m.deinitDrained();
                 h.mtp = null;

@@ -1,17 +1,22 @@
 //! Owned read-only checkpoint maps are admitted completely before any GPU allocation or driver call.
 const std = @import("std");
-const checkpoint = @import("core").checkpoint;
-const st = @import("core").safetensors;
+const core = @import("core");
+const checkpoint = core.checkpoint;
+const st = core.safetensors;
+const fitq = core.fitq;
 const cfg = @import("config.zig");
 const weights = @import("weights.zig");
+const fitq_pack = @import("fitq_pack.zig");
 const ngram = @import("hybrid_ngram");
 const exl3 = @import("exl3_checkpoint.zig");
 const exl3_load = @import("core").exl3_load;
 
 pub const Reader = struct {
     a: std.mem.Allocator,
-    checkpoint: checkpoint.Checkpoint,
-    header: st.Header,
+    checkpoint: checkpoint.Checkpoint = undefined,
+    header: st.Header = .empty,
+    fitq: ?fitq.File = null,
+    fitq_io: ?std.Io = null,
     namespace: weights.Namespace,
     stats: weights.Stats,
     /// The checkpoint maps a tensor on its first `get` and no shard whole (`lazyMaps`); row lookups read, not map.
@@ -59,12 +64,39 @@ pub const Reader = struct {
         if (lazy) out.checkpoint.unmapLazy(0); // the constants were checked by value: an open reader has nothing mapped
         return out;
     }
+    pub fn openFitq(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, p: *cfg.Problem) !Reader {
+        const path = try std.fs.path.join(a, &.{ dir, fitq_pack.filename });
+        defer a.free(path);
+        var why: fitq.Why = .{};
+        var file = fitq.File.open(a, io, path, .{ .why = &why }) catch |err| {
+            if (why.text().len > 0) _ = p.reject(why.text()) catch {};
+            return err;
+        };
+        var transferred = false;
+        errdefer if (!transferred) file.close(io);
+        const ns = try fitq_pack.namespace(&file, p);
+        try normPolicy(ns, c, p);
+        const stats = try fitq_pack.admit(c, ns, &file, p);
+        var out: Reader = .{ .a = a, .fitq = file, .fitq_io = io, .namespace = ns, .stats = stats };
+        transferred = true;
+        errdefer out.close();
+        try out.constants(c, p);
+        return out;
+    }
     pub fn close(r: *Reader) void {
-        r.header.deinit(r.a);
-        r.checkpoint.close();
+        if (r.fitq) |*f| {
+            f.close(r.fitq_io.?);
+        } else {
+            r.header.deinit(r.a);
+            r.checkpoint.close();
+        }
         r.* = undefined;
     }
     pub fn get(r: *Reader, name: []const u8) !st.Tensor {
+        if (r.fitq) |*f| {
+            const rec = f.record(name) orelse return error.TensorNotFound;
+            return fitq_pack.exactTensor(rec);
+        }
         return r.checkpoint.get(name);
     }
     /// Tensor `name` with its dtype and shape; lazy, the header's alone with no byte mapped (`readAt` reads them).
@@ -87,6 +119,10 @@ pub const Reader = struct {
             .codebook = spec.codebook,
             .parts = .{ .trellis = try r.part(stem, "trellis"), .suh = try r.part(stem, "suh"), .svh = try r.part(stem, "svh") },
         };
+    }
+    pub fn fitqRecord(r: *const Reader, name: []const u8) ?*const fitq.Record {
+        if (r.fitq) |*f| return f.record(name);
+        return null;
     }
     fn constants(r: *Reader, c: *const cfg.Config, p: *cfg.Problem) !void {
         for (r.header.keys()) |name| {

@@ -125,14 +125,15 @@ pub fn Engine(comptime G: type) type {
             var hc_plan = try cascade_fwd.planOpen(G, a, io, dir, &e.c, o, want_passes, p);
             defer if (hc_plan) |*hp| hp.deinit(a);
 
-            const use_exl3 = e.c.quant.mode == .exl3;
-            const use_tfp6 = if (@hasDecl(G, "usesTfp6")) !use_exl3 and e.c.experts > 0 and G.usesTfp6(a, io, dir) else false;
+            const use_fitq = if (@hasDecl(G, "usesFitq")) G.usesFitq(a, io, dir) else false;
+            const use_exl3 = !use_fitq and e.c.quant.mode == .exl3;
+            const use_tfp6 = if (!use_fitq and !use_exl3 and @hasDecl(G, "usesTfp6")) e.c.experts > 0 and G.usesTfp6(a, io, dir) else false;
             // A named packed shard must fail before opening the dense checkpoint.
             const packed_expert_bytes: ?usize = if (use_tfp6) blk: {
                 if (!@hasDecl(G, "tfp6Bytes")) return error.Qwen4RoutedLayer;
                 break :blk try G.tfp6Bytes(b, a, io, dir, &e.c, try admission.maxBatchRows(o), p);
             } else null;
-            e.reader = try @import("reader.zig").Reader.openLayout(a, io, dir, &e.c, if (use_tfp6) .tfp6 else .safetensors, p);
+            e.reader = if (use_fitq) try @import("reader.zig").Reader.openFitq(a, io, dir, &e.c, p) else try @import("reader.zig").Reader.openLayout(a, io, dir, &e.c, if (use_tfp6) .tfp6 else .safetensors, p);
             e.stage = .reader;
             if (o.embedding_residency != .auto and G.kind != .cuda) return p.reject("--embedding-residency: explicit Qwen4 placement requires CUDA");
             if (comptime (G.kind == .metal and @hasDecl(G, "has_ane") and G.has_ane)) {
@@ -141,14 +142,14 @@ pub fn Engine(comptime G: type) type {
             const placement = try Placed.measureFor(a, &e.reader, &e.c, o.embedding_residency, p);
             const bytes = placement.device;
             // EXLR8 routed experts come only through the core interface, after every other tensor is admitted.
-            const exlr8 = !use_exl3 and packed_expert_bytes == null and e.c.experts > 0 and @import("exlr8_release.zig").is(io, dir);
+            const exlr8 = !use_fitq and !use_exl3 and packed_expert_bytes == null and e.c.experts > 0 and @import("exlr8_release.zig").is(io, dir);
             var units: ?@import("exlr8_experts.zig").Source = if (exlr8) try @import("exlr8_experts.zig").open(a, io, dir, o.variant, &e.c, p) else null;
             defer if (units) |*s| s.deinit();
             if (units) |s| e.expert_identity = s.identity;
             if (o.variant != null and !exlr8) return p.reject("--variant requires a Qwen4 EXLR8 release folder");
-            const use_safetensors_moe = !use_exl3 and packed_expert_bytes == null and units == null and (if (@hasDecl(G, "usesSafetensorsMoe")) G.usesSafetensorsMoe(&e.reader, &e.c) else false);
-            const use_bf16_moe = !use_exl3 and packed_expert_bytes == null and units == null and !use_safetensors_moe and (if (@hasDecl(G, "usesBf16Moe")) G.usesBf16Moe(&e.reader, &e.c) else false);
-            const expert_bytes = if (use_exl3) blk: {
+            const use_safetensors_moe = !use_fitq and !use_exl3 and packed_expert_bytes == null and units == null and (if (@hasDecl(G, "usesSafetensorsMoe")) G.usesSafetensorsMoe(&e.reader, &e.c) else false);
+            const use_bf16_moe = !use_fitq and !use_exl3 and packed_expert_bytes == null and units == null and !use_safetensors_moe and (if (@hasDecl(G, "usesBf16Moe")) G.usesBf16Moe(&e.reader, &e.c) else false);
+            const expert_bytes = if (use_fitq) try @import("fitq_pack.zig").expertBytes(G, a, &e.c, &e.reader, try admission.maxBatchRows(o), p) else if (use_exl3) blk: {
                 if (!@hasDecl(G, "exl3Bytes")) return error.Qwen4RoutedLayer;
                 break :blk try G.exl3Bytes(&e.reader, &e.c, try admission.maxBatchRows(o));
             } else packed_expert_bytes orelse if (units) |s| s.bytes else if (use_safetensors_moe) blk: {
@@ -195,12 +196,12 @@ pub fn Engine(comptime G: type) type {
             e.stage = .weights;
             e.model = try Model.init(a, &e.weights, p);
             e.stage = .model;
-            if (G.kind == .cuda and !use_exl3 and !use_safetensors_moe) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
+            if (!use_fitq and G.kind == .cuda and !use_exl3 and !use_safetensors_moe) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
             // Lazy maps: the placed model holds copies alone, so nothing mapped so far is still read.
-            if (e.reader.lazy) e.reader.checkpoint.unmapLazy(0);
+            if (!use_fitq and e.reader.lazy) e.reader.checkpoint.unmapLazy(0);
             e.gpu = try loader.load(a, b, &e.c, p);
             e.stage = .gpu;
-            if (use_exl3) {
+            if (use_fitq) try @import("fitq_pack.zig").loadInto(G, &e.gpu, a, &e.reader, e.weights.fitq_matrices.items, e.plan.rows, p) else if (use_exl3) {
                 if (!@hasDecl(G, "loadExl3")) return error.Qwen4RoutedLayer;
                 try e.gpu.loadExl3(a, &e.reader, &e.weights.matrices, e.plan.rows, p);
                 @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
