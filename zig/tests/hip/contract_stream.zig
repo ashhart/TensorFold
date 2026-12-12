@@ -54,6 +54,15 @@ pub const Stream = struct {
             .served = if (cfg.bits == 4 and cfg.group == 64) &.{
                 .{ .rows = 1, .n = 1856, .k = 2688 },
                 .{ .rows = 2, .n = 3712, .k = 2688 },
+                .{ .rows = 4, .n = 64, .k = 2048 },
+                .{ .rows = 8, .n = 64, .k = 2048 },
+            } else if (cfg.bits == 8 and cfg.group == 64) &.{
+                .{ .rows = 1, .n = 32, .k = 384 },
+                .{ .rows = 2, .n = 64, .k = 512 },
+                .{ .rows = 4, .n = 64, .k = 256 },
+                .{ .rows = 8, .n = 64, .k = 256 },
+                .{ .rows = 4, .n = 64, .k = 2048 },
+                .{ .rows = 8, .n = 64, .k = 2048 },
             } else if (cfg.bits == 2) &.{
                 .{ .rows = 1, .n = 32, .k = 384 },
                 .{ .rows = 2, .n = 64, .k = 512 },
