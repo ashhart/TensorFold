@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cache: retry a pressured snapshot save once after trimming idle pool storage (#7725).
+
 - lanes: opt-in request-local replay drafting (`draft_token_ids`, 1-8,192 in-vocab tokens) and `speculative.adaptive` telemetry (`TF_EDIT_CACHE=1` or `TF_SUFFIX_VOTE=1`) with offline paired capture verification (`tools/bench_adaptive.py`) (#7722).
 
 - Emit finite 0.0 logprob for forced budget tokens absent from top-k (#7692). Thanks to @lotar.
@@ -26,18 +28,13 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - qwen4: DFlash2 draft RoPE reads host-built cos/sin words on Metal and CUDA, so every backend matches the reference bit for bit.
 
-
-
 - Accept Qwen4-35B-A3B-FP8 tiktoken.model digest when tokenizer-compat matches (#7693). Thanks to @lotar.
 
 - fix(metal): identify unsupported GLM-5.3 TFQ v6 checkpoints (#7466). Thanks to @garvrao80.
-- Prompt cache: a snapshot save that fails for lack of memory (out of memory, or the family's own pressure error, such as Flash Next's memory shortfall) frees the family's idle spare storage and retries once when that makes room; copy faults, other save errors and saves under an active reservation fail as before.
 
 - DeepSeek-V4.1: default-off `TF_DSV41_FORESPARK` bucket-aware joint depth allocator for all-DSpark rounds; mixed rounds keep the baseline allocator (#7468). Thanks to @micachi.
 
 - GLM Metal: refresh detached residency sets one at a time (#7181). Thanks to @heitke.
-
-
 
 - Myelin: portable schedule suggestions enter local compilation and qualification without importing measurements or policies.
 
