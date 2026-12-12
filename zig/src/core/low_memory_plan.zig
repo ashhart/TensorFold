@@ -410,10 +410,9 @@ pub fn replacement(plan: Plan, original: Request, primary: Placement) Plan {
         .drafter = original.drafter and !p.drafter,
     };
     p.full_service = !p.fallback.context and !p.fallback.concurrency and !p.fallback.drafter;
-    p.id = identity(p);
+    p.id = @import("low_memory_plan_identity.zig").identity(p);
     return p;
 }
-
 
 test {
     _ = @import("low_memory_plan_test.zig");
