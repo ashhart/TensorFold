@@ -586,6 +586,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_X3LD_EPI` | tool, test | other |
 | `TF_EDIT_CACHE` | release, tool, test | other |
 | `TF_ERNIE55_HEAD_HALVES` | release, tool, test | other |
+| `TF_ERNIE55_L2PF` | release, tool, test | other |
 | `TF_ERNIE55_PDL` | release, tool, test | other |
 | `TF_EXL3_DISP` | release, tool, test | logs |
 | `TF_EXL3_FAST` | tool, test | other |

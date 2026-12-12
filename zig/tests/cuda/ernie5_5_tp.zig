@@ -68,7 +68,7 @@ fn same(x: Run, y: Run) bool {
 const fabric = ernie.tp.fabric;
 
 /// World 2's NCCL collective behind the rank key proof: tp_watch.start (TF_RANK_SECRET_FILE, NCCL_COMM_ID), the id.
-fn communicator(gpu: check.Gpu, lib: *const cuda.nccl.Library, rank: c_int) !fabric.nccl.Nccl {
+pub fn communicator(gpu: check.Gpu, lib: *const cuda.nccl.Library, rank: c_int) !fabric.nccl.Nccl {
     try cuda.tp_watch.start(gpu.io, @intCast(rank), 2);
     var id: cuda.nccl.UniqueId = undefined;
     if (rank == 0) {

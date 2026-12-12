@@ -15,6 +15,7 @@ const follower = @import("follower.zig");
 const folder = @import("load.zig");
 const plan = @import("plan.zig");
 const Paging = @import("pages.zig").Paging;
+const l2pf = @import("l2pf.zig");
 
 pub const model_type = "ernie5_5_moe";
 pub const formats: []const []const u8 = &.{ "fp8-block128", "mxfp4" };
@@ -99,6 +100,10 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     own.m = try model.Model.init(gpa, ctx.d, own.s, &own.w, &own.k, prompt_rows, @intCast(o.context + window_rows), o.tp == 2);
     errdefer own.m.deinit();
     if (own.link) |l| own.m.peer = l.peer();
+    // at two ranks, the weights after each gather read into L2 while it waits (TF_ERNIE55_L2PF=0: none)
+    if (own.m.peer) |p| if (try @import("sys").environment.read(bool, "TF_ERNIE55_L2PF", true)) {
+        own.m.l2 = try l2pf.L2pf.init(gpa, ctx.d, &own.w, p.rank);
+    };
     own.b = try backend.Ernie.init(gpa, &own.m, 1);
     errdefer own.b.deinit();
     if (o.rank == 0) own.b.link = own.link;

@@ -13,6 +13,7 @@ pub const snap = @import("snap.zig");
 pub const dspark = @import("dspark.zig");
 pub const drafter = @import("drafter.zig");
 pub const tp = @import("tp.zig");
+pub const l2pf = @import("l2pf.zig");
 pub const follower = @import("follower.zig");
 pub const head_cuda = @import("cuda_head.zig");
 pub const hca_cuda = @import("cuda_hca.zig");
@@ -33,4 +34,5 @@ test {
     _ = @import("tp.zig");
     _ = @import("follower.zig");
     _ = @import("halves.zig");
+    _ = @import("l2pf.zig");
 }
