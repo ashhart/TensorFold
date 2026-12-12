@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - dsv41: opt-in Engram gate staging layer by layer, batched io_uring reaps (TF_DSV41_ENGRAM_REAP_BATCH) and skipping clean table syncs (TF_DSV41_KV_SKIP_CLEAN_SYNC); all off by default (#7547). Thanks to @micachi.
 
+
+
 - qwen4: the replay-frames state is kept apart from served state, with tests that default construction is unchanged (first piece of the opt-in replay frames experiment).
 
 - tp ranks: every byte after the key proof crosses the bootstrap, fate and plan links in sealed records, and an incomplete gather reports its reason (#3101).
