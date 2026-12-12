@@ -4,8 +4,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- Prompt cache: a snapshot save that fails for lack of memory (out of memory, or the family's own pressure error, such as Flash Next's memory shortfall) frees the family's idle spare storage and retries once when that makes room; copy faults, other save errors and saves under an active reservation fail as before.
-
 - DeepSeek-V4.1: default-off `TF_DSV41_FORESPARK` bucket-aware joint depth allocator for all-DSpark rounds; mixed rounds keep the baseline allocator (#7468). Thanks to @micachi.
 
 - GLM Metal: refresh detached residency sets one at a time (#7181). Thanks to @heitke.
