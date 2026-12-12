@@ -139,11 +139,16 @@ const Case = struct {
     answer_max: u32 = 0,
 };
 
-const Run = struct { tokens: [][]u32, drafted: u64, consulted: usize };
+const Run = struct { tokens: [][]u32, drafted: u64, consulted: usize, steps: u64, shared_rounds: u64 };
 
 /// Every case's reply, admitted together and stepped until done.
 fn run(cases: []const Case) !Run {
-    var cfg = try model();
+    return runShared(cases, false);
+}
+
+fn runShared(cases: []const Case, enable: bool) !Run {
+    var cfg = if (enable) try @import("engine_test.zig").modelWith(false) else try model();
+    cfg.shared_grammar = enable;
     defer cfg.deinit(gpa);
     var target: fake.Fake = .{ .gpa = gpa };
     defer target.deinit();
@@ -173,7 +178,7 @@ fn run(cases: []const Case) !Run {
     };
     for (streams) |*s| try engine.addStream(s);
     while (engine.activeCount() > 0) try engine.step();
-    var out: Run = .{ .tokens = try gpa.alloc([]u32, n), .drafted = 0, .consulted = 0 };
+    var out: Run = .{ .tokens = try gpa.alloc([]u32, n), .drafted = 0, .consulted = 0, .steps = engine.steps, .shared_rounds = engine.shared_rounds };
     for (out.tokens, streams, calls) |*o, *s, g| {
         o.* = try gpa.dupe(u32, s.emitted());
         out.drafted += s.drafted;
@@ -301,4 +306,42 @@ test "grammar budget: a grammar without the hook refuses to arm" {
     var k: grammar.Constraint = .init(c.rules(), words, null);
     try std.testing.expectError(error.GrammarBudgetUnsupported, k.arm());
     try std.testing.expect(k.budget == null);
+}
+
+test "grammar budget: multiple calls use spare rows and match independent undrafted completions" {
+    for ([_]u32{ 9, 12, 30 }) |limit| {
+        var cases: [prompts.len]Case = undefined;
+        for (&cases, prompts) |*c, prompt| c.* = .{ .prompt = prompt, .max_new = limit };
+        const together = try runShared(&cases, true);
+        defer release(together);
+        try std.testing.expect(together.shared_rounds > 0);
+        try std.testing.expect(together.drafted > 0);
+        for (&cases, together.tokens) |*c, tokens| {
+            c.drafts = false;
+            const solo = try run(&.{c.*});
+            defer release(solo);
+            try std.testing.expectEqualSlices(u32, solo.tokens[0], tokens);
+        }
+        const plain = try runShared(&cases, true);
+        defer release(plain);
+        try std.testing.expectEqual(0, plain.drafted);
+        try std.testing.expect(together.steps < plain.steps);
+    }
+}
+
+test "grammar budget: uneven limits and mixed sampling retain independent token paths" {
+    const jobs = [_]Case{
+        .{ .prompt = prompts[0], .max_new = 9 },
+        .{ .prompt = prompts[1], .max_new = 14, .sampling = sampled },
+        .{ .prompt = prompts[2], .max_new = 11, .drafts = false },
+    };
+    const together = try runShared(&jobs, true);
+    defer release(together);
+    for (jobs, together.tokens) |job, tokens| {
+        var reference = job;
+        reference.drafts = false;
+        const solo = try run(&.{reference});
+        defer release(solo);
+        try std.testing.expectEqualSlices(u32, solo.tokens[0], tokens);
+    }
 }
