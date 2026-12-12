@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+cuda: group native Qwen4 TFQ5 prefill rows by expert with budgeted scratch
+
 cuda: add sm_121a fused MoE router top-k kernel and host contract coverage
 
 flashnext(cuda): add bit-exact small-M MXFP8 HC readout kernels with 2-warp SK=8 down+act and 128-CTA up+mix
