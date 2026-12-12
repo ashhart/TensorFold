@@ -206,25 +206,33 @@ pub const Case = struct {
     pub fn run(self: *Case) !void {
         const m = self.shape.rows;
         const mlx8: c_int = @intFromBool(self.entry.format == .mlx8);
+        if (self.entry.symbol != null) {
+            const down = self.entry.kind == .downact;
+            const blocks: u32 = if (down) 260 else 1024;
+            const grid = blocks - @as(u32, @intFromBool(self.entry.control));
+            // The nonfinite gate feeds at least five rows, even to a one-row kernel.
+            const tile = self.entry.shapes[0].rows;
+            var start: usize = 0;
+            while (start < m) : (start += tile) {
+                var args: cuda.Args = .{};
+                args.add(self.x_ptr + start * (if (down) @as(usize, wide) else low) * 2);
+                args.add(self.w_ptr);
+                if (down) {
+                    args.add(self.out_ptr + start * low * 2);
+                    args.add(self.w_ptr + (low - streams) * wide * 2);
+                    args.add(self.out_ptr + (m * low + start * streams) * 2);
+                } else {
+                    args.add(self.norm_ptr + start * wide * 2);
+                    args.add(self.out_ptr + start * dims * 2);
+                }
+                args.add(@as(c_int, @intCast(@min(tile, m - start))));
+                try cuda.launch.launch(self.func, .{ .grid = .{ .x = grid }, .block = .{ .x = if (down) 32 else 128 } }, self.rig.s, &args);
+            }
+            return self.rig.s.synchronize();
+        }
         var args: cuda.Args = .{};
         args.add(self.x_ptr);
         args.add(self.w_ptr);
-        if (self.entry.symbol != null) {
-            const down = self.entry.kind == .downact;
-            if (down) {
-                args.add(self.out_ptr);
-                args.add(self.w_ptr + (low - streams) * wide * 2);
-                args.add(self.out_ptr + m * low * 2);
-            } else {
-                args.add(self.norm_ptr);
-                args.add(self.out_ptr);
-            }
-            args.add(@as(c_int, @intCast(m)));
-            const blocks: u32 = if (down) 260 else 1024;
-            const grid = blocks - @as(u32, @intFromBool(self.entry.control));
-            try cuda.launch.launch(self.func, .{ .grid = .{ .x = grid }, .block = .{ .x = if (down) 32 else 128 } }, self.rig.s, &args);
-            return self.rig.s.synchronize();
-        }
         args.add(self.s_ptr);
         args.add(self.b_ptr);
         if (self.entry.kind == .downact) {
