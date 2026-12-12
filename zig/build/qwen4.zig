@@ -218,6 +218,8 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const nax_r1_step = b.step("test-qwen4-nax-r1-host", "Fused one-row EXL3 MoE pipelines load all or none under a counting fake");
     nax_r1_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = nax_r1 })).step);
     parent.dependOn(nax_r1_step);
+    b.step("test-qwen4-projection-prefill-host", "CUDA prefill symbols, default constructor transcript and budgeted copies")
+        .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = gdn_host, .filters = &.{"Qwen4 projection"} })).step);
     const actual_metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host });
     const contract_shim = b.addWriteFiles().add("qwen4_contract_shim.zig", "const c = @import(\"owner\").contract;\npub const gates = c.gates;\npub const spec = c.spec;\npub const rows = c.rows;\n");
     const contract_mod = b.createModule(.{ .root_source_file = contract_shim, .target = b.graph.host, .optimize = .Debug, .imports = &.{.{ .name = "owner", .module = core }} });
