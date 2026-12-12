@@ -26,6 +26,7 @@ pub const Suite = struct {
     kernels: probes.Kernels,
     cases: [probes.count]probes.Case = undefined,
     hc_kernels: hc.Kernels,
+    save_cases: [2]gdn.SaveCase = undefined,
     hc_cases: [hc.count]hc.Case = undefined,
     pointwise_kernels: pointwise.Kernels,
     pointwise_cases: [pointwise.count]pointwise.Case = undefined,
@@ -100,11 +101,17 @@ pub const Suite = struct {
         try fast.collect(a, gpu, stream, &self.kernels, pick, &self.argmax_cases, out);
         try hc.collect(a, gpu, stream, &self.hc_kernels, &self.hc_cases, out);
         try pointwise.collect(a, gpu, stream, &self.pointwise_kernels, &self.pointwise_cases, out);
+        const save = try self.hc_kernels.module.function("tf_qwen4_gdn_save_conv");
+        for (&self.save_cases, [_]@import("qwen4").family.gdn_contract.Control{ .production, .tail }) |*case, control| {
+            case.* = .{ .a = a, .rig = .{ .gpu = gpu, .s = stream }, .backend = .{ .function = save }, .part = .conv, .control = control };
+            try out.append(a, case.kernel());
+        }
         self.hcn_suite = try hcn_k256.Suite.create(a, gpu, stream, &self.kernels, &self.hc_kernels, out);
     }
     /// A failed drain retains the heap owner, cases and module until device teardown.
     pub fn destroy(self: *Suite, a: std.mem.Allocator) void {
         self.stream.synchronize() catch return;
+        for (&self.save_cases) |*case| case.deinit();
         if (self.hcn_suite) |hcn| hcn.destroy(a);
         if (self.exlr8_suite) |s| s.destroy(a);
         if (self.moe_suite) |moe| moe.destroy(a);
