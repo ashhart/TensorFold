@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- hip: add provisional CDNA3 (gfx942) wave64 bringup foundation (#7739).
+
 - cuda: Qwen4 opt-in KV pages get an exact paged attention-score kernel (same arithmetic and order as the unpaged one) in its own image; nothing loads it by default.
 
 - Lanes: add default-off adaptive draft depth from per-stream verified outcomes, retaining target verification and existing cost bounds (`TF_ADAPTIVE_DEPTH`).
