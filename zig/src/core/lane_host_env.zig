@@ -52,11 +52,11 @@ fn check(vars: []const [2][]const u8) ?[]const u8 {
 test "prefill variables: the values the readers take pass, as do unset and empty ones" {
     try std.testing.expectEqual(@as(?[]const u8, null), check(&.{}));
     for ([_][2][]const u8{
-        .{ "TENSORFOLD_PREFILL_SHARE", "0.5" },   .{ "TENSORFOLD_PREFILL_SHARE", "0.01" },  .{ "TENSORFOLD_PREFILL_SHARE", "1" },
-        .{ "TENSORFOLD_PREFILL_SHARE", "" },      .{ "TENSORFOLD_PREFILL_POLICY", "fcfs" }, .{ "TENSORFOLD_PREFILL_POLICY", " fcfs\t" },
-        .{ "TENSORFOLD_PREFILL_POLICY", "" },     .{ "TENSORFOLD_PREFILL_TOKENS", "2048" }, .{ "TENSORFOLD_PREFILL_TOKENS", "99999" },
-        .{ "TENSORFOLD_PREFILL_TOKENS", " 512" }, .{ "TENSORFOLD_PREFILL_BUDGET", "0" },    .{ "TENSORFOLD_PREFILL_BUDGET", "4294967295" },
-        .{ "TENSORFOLD_PREFILL_BETWEEN", "256" },
+        .{ "TENSORFOLD_PREFILL_SHARE", "0.5" },   .{ "TENSORFOLD_PREFILL_SHARE", "0.01" },      .{ "TENSORFOLD_PREFILL_SHARE", "1" },
+        .{ "TENSORFOLD_PREFILL_SHARE", "" },      .{ "TENSORFOLD_PREFILL_POLICY", "fcfs" },     .{ "TENSORFOLD_PREFILL_POLICY", " fcfs\t" },
+        .{ "TENSORFOLD_PREFILL_POLICY", "" },     .{ "TENSORFOLD_PREFILL_TOKENS", "2048" },     .{ "TENSORFOLD_PREFILL_TOKENS", "99999" },
+        .{ "TENSORFOLD_PREFILL_TOKENS", " 512" }, .{ "TENSORFOLD_PREFILL_BUDGET", "0" },        .{ "TENSORFOLD_PREFILL_BUDGET", "4294967295" },
+        .{ "TENSORFOLD_PREFILL_BETWEEN", "256" }, .{ "TENSORFOLD_PREFILL_POLICY", "adaptive" }, .{ "TENSORFOLD_PREFILL_POLICY", " interactive\t" },
     }) |kv| try std.testing.expectEqual(@as(?[]const u8, null), check(&.{kv}));
 }
 

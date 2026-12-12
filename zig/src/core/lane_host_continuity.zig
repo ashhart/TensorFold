@@ -57,6 +57,10 @@ pub fn visit(h: *LaneHost, at: usize) void {
 pub fn exercise(comptime fixture: anytype, comptime Calls: type) !void {
     const t = std.testing;
     try t.expectEqual(Policy.interactive, fill.Share.policyOf(" interactive "));
+    for ([_]i96{ max_ns - 1, max_ns, max_ns + 1, -1 }, [_]bool{ true, false, false, false }) |now, allowed| {
+        var deadline: Window = .{ .start = 0 };
+        try t.expectEqual(allowed, deadline.hold(now, 1, 1));
+    }
     var w: Window = .{};
     try t.expect(!w.hold(0, 97, 1));
     try t.expect(!w.hold(0, 10, 0));
@@ -101,4 +105,18 @@ pub fn exercise(comptime fixture: anytype, comptime Calls: type) !void {
             h.core.live.items[0].paused = false;
         }
     }.body, true, &.{2048}, .{ .policy = .interactive });
+    try fixture(struct {
+        fn body(h: *LaneHost, calls: *Calls) !void {
+            h.core.backend.chunk_invariant = false;
+            h.share.balance.round_ns = 30_000_000;
+            fill.run(h);
+            try t.expectEqual(0, calls.n);
+            h.filling.items[0].fill_wait = fill.preference_rounds;
+            h.filling.items[1].fill_wait = fill.preference_rounds;
+            const oldest = &h.filling.items[0].stream;
+            fill.run(h);
+            try t.expectEqual(1, calls.n);
+            try t.expectEqual(oldest, calls.streams[0]);
+        }
+    }.body, true, &.{ 4096, 2048 }, .{ .policy = .interactive });
 }
