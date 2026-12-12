@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+lanes: extend --loop-guard detection to the answer phase after thinking ends (#7682). Thanks to @lotar.
+
 - gemma: add opt-in persistent text prompt-cache restart recovery (#7747).
 
 - metal: serve Nanbeige4.3-3B BF16 on any Apple GPU through the Llama forward (#7678). Thanks to @jschmied.
