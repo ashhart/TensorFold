@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - GLM Metal: refresh detached residency sets one at a time (#7181). Thanks to @heitke.
 
+
+
 - Myelin: portable schedule suggestions enter local compilation and qualification without importing measurements or policies.
 
 - Core: add shared sparse BF16 KV reads with per-query accumulation order and isolated lane tails, covered by host tests.
