@@ -199,11 +199,12 @@ test "DeepSeek runtime: legacy aliases, sets, case and pair grammar retain accep
 }
 
 test "DeepSeek runtime: bounds and tool controls never leak into common startup" {
+    for ([_][]const u8{ "15", "31", "63" }) |v| try t.expect((try e.parse("TF_DSV41_DRAFT_DEPTH", v)) != null);
     for ([_][2][]const u8{
         .{ "TF_DSV41_MHC_SITE_ROWS", "257" },     .{ "TF_DSV41_PF_TBO_GM_SMS", "7" },
         .{ "TF_DSV41_GRAPH_BUCKET_GROW", "0.5" }, .{ "TF_DSV41_GRAPH_BUCKET_GROW", "17" },
         .{ "TF_DSV41_MAX_ROWS", "17" },           .{ "TF_DSV41_TREE", "1" },
-        .{ "TF_DSV41_DRAFT_DEPTH", "16" },        .{ "TF_DSV41_STALL_EXIT_S", "18446744074" },
+        .{ "TF_DSV41_DRAFT_DEPTH", "64" },        .{ "TF_DSV41_STALL_EXIT_S", "18446744074" },
         .{ "TF_DSV41_DRAFT_TEMP_SCALE", "-0.1" }, .{ "TF_DSV41_DRAFT_TEMP_SCALE", "nan" },
     }) |c| try t.expectError(error.InvalidEnvironment, e.parse(c[0], c[1]));
     for ([_][]const u8{ "COUNT", "FN_LAYERS", "TF_TP_WORLD", "TF_TP_RANK", "HOME", "TF_DSV41_SESSION_SLOTS_TURNS" }) |name|

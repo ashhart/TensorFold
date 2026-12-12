@@ -230,3 +230,44 @@ test "TF_DSV41_CALIB=measure / zig: the engine measures; a stored Zig table is r
     defer other.deinit(gpa);
     try std.testing.expectEqual(calib_env.Source.measure, other.source);
 }
+
+test "Hybrid Spark boot: explicit wide caps share parsed settings and loaded graph/forward admission" {
+    const BootEnv = struct {
+        var on: ?[]const u8 = null;
+        var rows: ?[]const u8 = null;
+        var cap: ?[]const u8 = null;
+        fn get(name: [*:0]const u8) ?[]const u8 {
+            const n = std.mem.span(name);
+            if (std.mem.eql(u8, n, "TF_DSV41_HYBRID_SPARK")) return on;
+            if (std.mem.eql(u8, n, "TF_DSV41_HYBRID_MAX_ROWS")) return rows;
+            if (std.mem.eql(u8, n, "TF_DSV41_DRAFT_DEPTH")) return cap;
+            if (std.mem.eql(u8, n, "TF_DSV41_DEPTH")) return "cost";
+            return null;
+        }
+    };
+    defer {
+        BootEnv.on = null;
+        BootEnv.rows = null;
+        BootEnv.cap = null;
+    }
+    BootEnv.cap = "15";
+    try std.testing.expectEqual(@as(usize, 15), (try calib_env.bootDepthSettings(&BootEnv.get, 16, 16, true, 0)).cap);
+    BootEnv.cap = "16";
+    try std.testing.expectError(error.InvalidEnvironment, calib_env.bootDepthSettings(&BootEnv.get, 64, 64, true, 0));
+    BootEnv.on = "1";
+    for ([_][2][]const u8{ .{ "32", "31" }, .{ "64", "63" } }) |v| {
+        BootEnv.rows = v[0];
+        BootEnv.cap = v[1];
+        const n = try std.fmt.parseInt(usize, v[0], 10);
+        const s = try calib_env.bootDepthSettings(&BootEnv.get, n, n, true, 0);
+        try std.testing.expect(s.hybrid.enabled and s.cap == n - 1 and s.hybrid.max_rows == n);
+        try std.testing.expectError(error.GraphRowsTooSmall, calib_env.bootDepthSettings(&BootEnv.get, n, n - 1, true, 0));
+        try std.testing.expectError(error.ContainsIncompatibleWithTree, calib_env.bootDepthSettings(&BootEnv.get, n, n, true, 1));
+        try std.testing.expectError(error.HybridForwardRowsTooSmall, calib_env.bootDepthSettings(&BootEnv.get, n - 1, n, false, 0));
+        try std.testing.expectEqual(n - 1, (try calib_env.bootDepthSettings(&BootEnv.get, n, 1, false, 0)).cap);
+        BootEnv.cap = null;
+        try std.testing.expectEqual(n - 1, (try calib_env.bootDepthSettings(&BootEnv.get, n, n, true, 0)).cap);
+        BootEnv.cap = v[0];
+        if (n == 32) try std.testing.expectError(error.DraftDepthExceedsRows, calib_env.depthSettings(&BootEnv.get)) else try std.testing.expectError(error.InvalidEnvironment, calib_env.depthSettings(&BootEnv.get));
+    }
+}

@@ -696,7 +696,7 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_SPEC_DRAFT` | 0, 1, on, off, true or false (any case) |
 | `TF_DSV41_SPEC_NUCLEUS` | 0, 1, on, off, true or false (any case) |
 | `TF_DSV41_DEPTH` | cost or static (case-insensitive) |
-| `TF_DSV41_DRAFT_DEPTH` | a whole count 0..15 (default 5 cost / 3 static) |
+| `TF_DSV41_DRAFT_DEPTH` | 0..15; enabled Hybrid Spark: 0..max_rows-1 (up to 63) |
 | `TF_DSV41_DEPTH_JOINT` | 0 or off or false or 1 or on or true or 2 (case-insensitive) |
 | `TF_DSV41_DEPTH_FAIR` | a finite number from 0 to 4 (default existing fair term) |
 | `TF_DSV41_DEPTH_HOST_MS` | a finite number from 0 to 100 (default existing host term) |
