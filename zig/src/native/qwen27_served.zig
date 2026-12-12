@@ -343,9 +343,7 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?q.
     // the MTP head's keys and values: one more attention layer a slot, beside the drafter's ring when there is one
     const head_kv: usize = if (mtp_on) @as(usize, capacity + window) * model.config.kvDim() * 2 * 2 else 0;
     const sn_ring: usize = if (sn_on) q.sn_mtp.Mtp.kvSlotBytes(model.config, capacity + window) else 0; // in a ring's place
-    var fit_prompt = reserve.fit(model.config, capacity, window, o.streams, shared, head_kv + if (draft_model) |d| @as(usize, d.ring().window) * d.ring().stride else sn_ring, if (draft_model) |d| d.tapIds().len else if (sn_on) 1 else q.taps.layers.len, model.frame.capacity, room(model));
-    fit_prompt.stack_rows = model.kernels.stack_rows;
-    fit_prompt.five_bytes = model.device.tensorUnits() and try platform.environment.read(bool, "TF_Q27_FIVE_BYTES", false);
+    var fit_prompt = reserve.fit(model.config, capacity, window, o.streams, shared, head_kv + if (draft_model) |d| @as(usize, d.ring().window) * d.ring().stride else sn_ring, if (draft_model) |d| d.tapIds().len else if (sn_on) 1 else q.taps.layers.len, model.frame.capacity, room(model), try reserve.scratch(model.device.tensorUnits()));
     if (draft_model) |d| {
         if (d.dflash()) |m| fit_prompt.tap_row = memory.tapRowBytes(model.config.hidden, m.graph.config.tap_count, m.graph.config.variant == .v1);
     }
