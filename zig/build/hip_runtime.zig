@@ -9,6 +9,8 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     if (hip_include) |dir| {
         hip.addIncludePath(.{ .cwd_relative = dir });
         hip.addCSourceFile(.{ .file = b.path("zig/src/hip/device_arch.c"), .flags = &.{"-D__HIP_PLATFORM_AMD__"} });
+    } else {
+        hip.addCSourceFile(.{ .file = b.path("zig/src/hip/device_arch_stub.c"), .flags = &.{} });
     }
     return hip;
 }

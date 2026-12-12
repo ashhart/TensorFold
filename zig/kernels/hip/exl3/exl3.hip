@@ -92,7 +92,11 @@ __device__ __forceinline__ float dot2(uint32_t a, uint32_t b, float c) {
 
 __device__ __forceinline__ float partner(float x) {
     const uint32_t u = __builtin_bit_cast(uint32_t, x);
+    #if defined(__gfx942__)
+    return __builtin_bit_cast(float, __shfl_xor(u, 16, 32));
+#else
     return __builtin_bit_cast(float, __builtin_amdgcn_permlanex16(u, u, 0x76543210u, 0xfedcba98u, false, false));
+#endif
 }
 
 __device__ __forceinline__ void lds_fence() {

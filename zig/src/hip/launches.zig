@@ -371,7 +371,7 @@ pub const Launcher = struct {
         l.dsv41 = try dsv41.Fns.load(l.mods[@backingInt(kernels.Group.dsv41)], l.mods[@backingInt(kernels.Group.dsv41_route)]);
         const chip = caps.Caps.of(kernels.arch) orelse return error.Invalid;
         l.tfq6 = try tfq6.Fns.load(l.mods[@backingInt(kernels.Group.tfq6)]);
-        l.tfq6.has_wmma = chip.matrix != .none and choices.products.matrix != .off;
+        l.tfq6.configureWmma(chip, choices.products.matrix != .off);
         const tiles = l.mods[@backingInt(kernels.Group.affine_tiles)];
         const dot2 = l.mods[@backingInt(kernels.Group.affine_dot2)];
         l.affine = try affine.Kernels.load(tiles, dot2, chip, choices.products);

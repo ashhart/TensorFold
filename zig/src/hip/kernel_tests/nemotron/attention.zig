@@ -54,6 +54,7 @@ fn relative(got: []const f32, want: []const f64) f64 {
     var scale: f64 = 0;
     var max: f64 = 0;
     for (got, want) |g, w| {
+        if (!std.math.isFinite(g) or !std.math.isFinite(w)) return std.math.inf(f64);
         max = @max(max, @abs(@as(f64, g) - w));
         scale = @max(scale, @abs(w));
     }

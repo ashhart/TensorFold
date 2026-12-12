@@ -154,3 +154,5 @@ streams at different lengths. After changing a kernel or runtime, regenerate ser
 
 Measure dependent operations and complete requests. Independent microbenchmarks can hide launch cost,
 weight-cache effects and lost overlap with other work.
+
+For provisional backend bringup, see the [CDNA3 gfx942 HIP foundation](amd-cdna3-hip.md).

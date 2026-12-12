@@ -10,7 +10,11 @@ pub const Kind = enum(c_int) { f32 = 0, f16 = 1, bf16 = 2 };
 
 /// The activation kind this build's chip serves: bf16 with a bf16 dot2, fp16 on RDNA2.
 pub fn act() Kind {
-    const caps = hip.Caps.of(hip.kernels.arch) orelse return .bf16;
+    return actFor(hip.kernels.arch) catch @panic("unknown HIP contract architecture");
+}
+
+pub fn actFor(arch: []const u8) error{UnknownArchitecture}!Kind {
+    const caps = hip.Caps.of(arch) orelse return error.UnknownArchitecture;
     return if (caps.act == .bf16) .bf16 else .f16;
 }
 

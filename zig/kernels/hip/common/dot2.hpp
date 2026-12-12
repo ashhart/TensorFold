@@ -32,7 +32,7 @@ struct DotF16 {
     // On RDNA2 the DPP form of v_dot2c_f32_f16 does it in one instruction at full rate (row_share would halve it).
     template <int I>
     __device__ static float quad(uint32_t x, uint32_t w, float acc) {
-#if !TF_DOT2_BF16
+#if !TF_DOT2_BF16 && !defined(__gfx942__)
         asm("v_dot2c_f32_f16_dpp %0, %1, %2 quad_perm:[%3,%3,%3,%3] row_mask:0xf bank_mask:0xf"
             : "+v"(acc)
             : "v"(x), "v"(w), "n"(I));

@@ -193,10 +193,10 @@ pub fn steps(b: *std.Build, o: Options) void {
     const gates = "Every registered HIP kernel through the contract's gates on this GPU, each control red";
     b.step("hip-kernel-contract", gates).dependOn(&run.step);
     const all = b.addWriteFiles();
-    for (limits.rdna) |t| {
-        _ = all.addCopyDirectory(hip.objectFiles(b, o.hipcc, t.name).getDirectory(), t.name, .{});
-        const ctl = hip.compile(b, o.hipcc, t.name, source, "contract_controls.hsaco");
-        _ = all.addCopyFile(ctl, b.fmt("{s}/contract_controls.hsaco", .{t.name}));
+    for (@import("hip_target.zig").object_arches) |arch| {
+        _ = all.addCopyDirectory(hip.objectFiles(b, o.hipcc, arch).getDirectory(), arch, .{});
+        const ctl = hip.compile(b, o.hipcc, arch, source, "contract_controls.hsaco");
+        _ = all.addCopyFile(ctl, b.fmt("{s}/contract_controls.hsaco", .{arch}));
     }
     const to: std.Build.Step.InstallDir.Options = .{
         .source_dir = all.getDirectory(),
@@ -204,7 +204,7 @@ pub fn steps(b: *std.Build, o: Options) void {
         .install_subdir = "hsaco",
     };
     const dir = b.addInstallDirectory(to);
-    const each = "Every kernel group and the controls for each RDNA chip we serve (hsaco/)";
+    const each = "Every target image and controls, including unqualified gfx942 bringup images (hsaco/)";
     b.step("hip-kernel-contract-objects", each).dependOn(&dir.step);
     const audit = b.addRunArtifact(runner(b, b.graph.host, .Debug, o.host, o.lighton_host, controls(b, "", null, null)));
     audit.addArg("limits");

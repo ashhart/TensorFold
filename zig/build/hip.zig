@@ -65,13 +65,25 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         .link_libc = true,
     });
     hip_test_module.addOptions("hip_fixtures", hip_fixtures);
+    hip_test_module.addCSourceFile(.{ .file = b.path("zig/src/hip/device_arch_stub.c"), .flags = &.{} });
     hip_test_module.addImport("hip_kernels", b.createModule(.{ .root_source_file = b.addWriteFiles().add("kernels.zig", stub) }));
     hip_test_module.addImport("core", coreModule(b, b.graph.host));
+    hip_test_module.addIncludePath(b.path("zig/tests/hip/wave_mock"));
+    hip_test_module.addIncludePath(b.path("zig/kernels/hip"));
+    hip_test_module.addCSourceFile(.{ .file = b.path("zig/tests/hip/wave64_host.cpp"), .flags = &.{ "-std=c++17", "-fno-fast-math", "-ffp-contract=off", "-DTF_WAVE=32", "-DTF_MATRIX=1", "-D__gfx1151__", "-DTEST_NAME=tf_native32" } });
+    hip_test_module.addCSourceFile(.{ .file = b.path("zig/tests/hip/wave64_host.cpp"), .flags = &.{ "-std=c++17", "-fno-fast-math", "-ffp-contract=off", "-DTF_WAVE=64", "-DTF_MATRIX=0", "-D__gfx942__", "-DTEST_NAME=tf_native64" } });
     const hip_tests = b.addTest(.{ .root_module = hip_test_module });
     const run_hip_tests = b.addRunArtifact(hip_tests);
     test_step.dependOn(&run_hip_tests.step);
     const hip_host = b.step("hip-host-test", "HIP admission tests without GPU work");
     hip_host.dependOn(&run_hip_tests.step);
+    const flags_test = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/hip_gfx942_flags_host.zig"), .target = b.graph.host }) });
+    hip_host.dependOn(&b.addRunArtifact(flags_test).step);
+    const dtype = b.createModule(.{ .root_source_file = b.path("zig/hip_gfx942_contract_host.zig"), .target = b.graph.host, .link_libc = true });
+    const dtype_core = coreModule(b, b.graph.host);
+    dtype.addImport("core", dtype_core);
+    dtype.addImport("hip", hostRuntime(b, b.graph.host, .Debug, dtype_core));
+    hip_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dtype })).step);
     if (b.top_level_steps.get("test-hip-e4m3-decode-host")) |e4m3_step| hip_host.dependOn(&e4m3_step.step);
     const hipcc_resolved = resolveHipcc(b, o.hipcc);
     const hipcc = hipcc_resolved;
@@ -81,6 +93,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     if (caps.Caps.of(hip_arch) == null or std.mem.indexOfScalar(u8, hip_arch, ':') != null)
         std.debug.panic("-Dhip-arch {s} is not an exact name in the caps table (zig/src/hip/caps.zig)", .{hip_arch});
     const hip_compile = hipccRun(b, hipcc, &.{ "--genco", b.fmt("--offload-arch={s}", .{hip_arch}), "-O2", "-ffp-contract=off" });
+    @import("hip_target.zig").add(b, hip_compile, caps.Caps.of(hip_arch).?);
     hip_compile.addFileArg(b.path("zig/kernels/hip/runtime_tests.hip"));
     hip_compile.addArg("-o");
     const hip_object = hip_compile.addOutputFileArg("hip-runtime-probe.hsaco");
@@ -95,6 +108,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     b.step("hip-gpu-build", "Compile HIP runtime tests without running GPU work").dependOn(&hip_gpu_test.step);
     b.step("hip-gpu-test", "Real HIP copies, fills and architecture-selected module launches").dependOn(&b.addRunArtifact(hip_gpu_test).step);
     const affine_compile = hipccRun(b, hipcc, &.{ "--genco", b.fmt("--offload-arch={s}", .{hip_arch}), "-O2", "-ffp-contract=off" });
+    @import("hip_target.zig").add(b, affine_compile, caps.Caps.of(hip_arch).?);
     affine_compile.addFileArg(b.path("zig/kernels/hip/affine.hip"));
     affine_compile.addArg("-o");
     const affine_image = affine_compile.addOutputFileArg("affine.hsaco");
@@ -142,6 +156,13 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     b.step("hip-dense-tune", "Time the dot2 and WMMA BF16 dense tiles at Qwen3-8B's shapes (-Dhip-arch)").dependOn(&dense_tune_run.step);
     const stub_kernels = b.createModule(.{ .root_source_file = b.addWriteFiles().add("kernels.zig", stub) });
     const host = engineModules(b, b.graph.host, .Debug, stub_kernels, null);
+    const body_images = b.createModule(.{ .root_source_file = b.addWriteFiles().add("gfx942-compile-kernels.zig", b.fmt("pub const arch = \"gfx942\";\npub const images: [{d}][]align(8) const u8 = @splat(&.{{}});\n", .{groups.len})) });
+    const body_tests = b.createModule(.{ .root_source_file = b.path("zig/src/hip/kernel_tests.zig"), .target = b.graph.host, .link_libc = true });
+    body_tests.addCSourceFile(.{ .file = b.path("zig/src/hip/device_arch_stub.c"), .flags = &.{} });
+    body_tests.addImport("hip_kernels", body_images);
+    @import("flashnext_reach.zig").wire(b, b.graph.host, body_tests, coreModule(b, b.graph.host));
+    b.step("check-hip-kernel-tests-host", "Compile actual gfx942 model-free test bodies with inert images, without GPU execution").dependOn(&b.addTest(.{ .root_module = body_tests }).step);
+
     b.step("test-environment-hip-host", "Named HIP budget refusals without GPU work").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.hip, .filters = &.{ "HIP environment:", "a carve-out needs the card" } })).step);
     b.step("test-slide-hip-host", "Unsupported HIP learning refuses before device or checkpoint access").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.native, .filters = &.{"slide admission:"} })).step);
     const blas_host = b.addRunArtifact(b.addTest(.{ .root_module = host.hip, .filters = &.{ "HIP BLAS:", "HIP fixed BLAS:", "HIP convolution:", "HIP AOTriton:" } }));
@@ -481,7 +502,7 @@ const groups = [_]Source{
 /// What the group sources include, so an edit to one rebuilds them: every .hpp under the kernels root.
 const headers = @import("hip_headers.zig");
 /// The flags of the kernels' first build: no contraction, wave32 on RDNA, C++20.
-const flags = [_][]const u8{ "-D__HIP_PLATFORM_AMD__=1", "-DUSE_ROCM=1", "-DHIPBLAS_V2", "-fPIC", "-DCUDA_HAS_FP16=1", "-DHIP_ENABLE_WARP_SYNC_BUILTINS=1", "-std=c++20", "-fno-gpu-rdc", "-mno-wavefrontsize64", "-ffp-contract=off" };
+const flags = [_][]const u8{ "-D__HIP_PLATFORM_AMD__=1", "-DUSE_ROCM=1", "-DHIPBLAS_V2", "-fPIC", "-DCUDA_HAS_FP16=1", "-DHIP_ENABLE_WARP_SYNC_BUILTINS=1", "-std=c++20", "-fno-gpu-rdc", "-ffp-contract=off" };
 const stub = std.fmt.comptimePrint("pub const arch = \"\";\npub const images: [{d}][]align(8) const u8 = @splat(&.{{}});\n", .{groups.len});
 /// One code object a group for `arch`, built with the caps table's instruction switches, as the `hip_kernels` module.
 pub fn kernelObjects(b: *std.Build, hipcc: []const u8, hipcc_resolved: []const u8, device_lib: ?[]const u8, relax_branches: bool, arch: []const u8) *std.Build.Module {
@@ -524,13 +545,7 @@ fn compileSource(b: *std.Build, cc: Hipcc, arch: []const u8, source: LazyPath, o
     const run = hipccRun(b, cc.name, &.{"--genco"});
     run.addArgs(&flags);
     if (strict) run.addArgs(&.{ "-O2", "-fno-fast-math", "-fdenormal-fp-math=ieee" });
-    run.addArg(b.fmt("-DTF_WAVE={d}", .{c.wave}));
-    run.addArg(b.fmt("-DTF_DOT2_F16={d}", .{@intFromBool(c.dot2_f16)}));
-    run.addArg(b.fmt("-DTF_DOT2_BF16={d}", .{@intFromBool(c.dot2_bf16)}));
-    run.addArg(b.fmt("-DTF_SDOT4={d}", .{@intFromBool(c.sdot4)}));
-    run.addArg(b.fmt("-DTF_SDOT8={d}", .{@intFromBool(c.sdot8)}));
-    run.addArg(b.fmt("-DTF_MATRIX={d}", .{@intFromBool(c.matrix != .none)}));
-    run.addArg(b.fmt("-DTF_DOT2_SIGNED_ZERO={d}", .{@intFromBool(c.dot2_signed_zero)}));
+    @import("hip_target.zig").add(b, run, c);
     run.addArg(b.fmt("--rocm-path={s}", .{root}));
     run.addArg(b.fmt("--rocm-device-lib-path={s}", .{cc.device_lib orelse b.fmt("{s}/lib/llvm/amdgcn/bitcode", .{root})}));
     run.addArg(b.fmt("--offload-arch={s}", .{arch}));

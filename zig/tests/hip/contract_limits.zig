@@ -62,12 +62,7 @@ pub fn live(a: std.mem.Allocator, r: *const hip.Runtime, ctx: hip.Context, arch:
 
 /// `live` over `list`: each record checked in its own code object, whatever image the selection spans.
 pub fn liveOf(a: std.mem.Allocator, r: *const hip.Runtime, ctx: hip.Context, arch: []const u8, list: []const records.Record) !usize {
-    const at = for (limits.rdna, 0..) |t, i| {
-        if (std.mem.eql(u8, t.name, arch)) break i;
-    } else {
-        std.debug.print("N/A  limits live: {s} is not a chip the records cover\n", .{arch});
-        return 0;
-    };
+    const at = try hip.caps.resourceIndex(arch, limits.rdna);
     const t = limits.rdna[at];
     var n: usize = 0;
     const dev = [_]struct { []const u8, hip.abi.DeviceAttribute, u32 }{
@@ -117,6 +112,13 @@ pub fn liveOf(a: std.mem.Allocator, r: *const hip.Runtime, ctx: hip.Context, arc
 
 /// tf-hip-kernel-contract limits DIR: each record against DIR/<chip>/'s code objects, every chip we serve.
 pub fn objects(a: std.mem.Allocator, io: std.Io, dir: []const u8) !usize {
+    var directory = try std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true });
+    defer directory.close(io);
+    var iter = directory.iterate();
+    while (try iter.next(io)) |entry| {
+        if (entry.kind != .directory or !std.mem.startsWith(u8, entry.name, "gfx")) continue;
+        _ = try hip.caps.resourceIndex(entry.name, limits.rdna);
+    }
     var n: usize = 0;
     for (all) |rec| {
         const control = isControl(rec);

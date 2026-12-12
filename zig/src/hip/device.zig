@@ -31,9 +31,8 @@ pub const Device = struct {
         var buf: [64]u8 = undefined;
         const arch = archName(r, index, &buf) catch return error.UnsupportedGpu;
         const caps = Caps.of(arch) orelse return error.UnsupportedGpu;
-        const end = std.mem.indexOfScalar(u8, arch, ':') orelse arch.len;
-        if (!std.mem.eql(u8, arch[0..end], kernels.arch)) {
-            std.log.err("this GPU is {s}; this build's kernels are for {s} (-Dhip-arch)", .{ arch[0..end], kernels.arch });
+        if (!@import("caps.zig").compatible(kernels.arch, arch)) {
+            std.log.err("this GPU is {s}; this build's kernels are for {s} (-Dhip-arch)", .{ arch, kernels.arch });
             return error.KernelArch;
         }
         return caps;
@@ -55,18 +54,10 @@ pub const Device = struct {
 
     /// The card's gfx name ("gfx1100", "gfx906:sramecc+:xnack-"), found in its properties record by its prefix.
     pub fn archName(r: *runtime.Runtime, index: c_int, out: []u8) runtime.Error![]const u8 {
-        const Properties = *const fn (*anyopaque, c_int) callconv(.c) c_int;
-        const get = r.lib.lookup(Properties, "hipGetDevicePropertiesR0600") orelse return error.MissingSymbol;
-        var props: [16384]u8 align(8) = @splat(0);
-        try runtime.check(get(&props, index));
-        var at: usize = 256;
-        while (at + 4 < props.len) : (at += 1) {
-            if (!std.mem.startsWith(u8, props[at..], "gfx") or !std.ascii.isHex(props[at + 3])) continue;
-            const text = std.mem.sliceTo(props[at..], 0);
-            if (text.len > out.len) return error.Invalid;
-            @memcpy(out[0..text.len], text);
-            return out[0..text.len];
-        }
-        return error.Invalid;
+        var buffer: [256]u8 = undefined;
+        const arch = try @import("device_arch.zig").query(r, index, &buffer);
+        if (arch.len > out.len) return error.Invalid;
+        @memcpy(out[0..arch.len], arch);
+        return out[0..arch.len];
     }
 };
