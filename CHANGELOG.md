@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server: keep Responses logprob rows in one append-only buffer (#7721). Thanks to @joshuaswarren.
+
 - Flash Next: the Qwen4-35B-A3B shape keeps only the prompt-only MTP head's caches by default (`TF_FLASHNEXT_PREFILL_MTP_LEAN`; `0` opts out) (#7382). Thanks to @philip-pentatonic.
 
 - qwen4: DFlash2 draft RoPE reads host-built cos/sin words on Metal and CUDA, so every backend matches the reference bit for bit.
