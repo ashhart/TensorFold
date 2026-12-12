@@ -17,6 +17,13 @@ pub var bindings: [5]View = undefined;
 pub var params: Params = undefined;
 pub var repetition: c_int = 0;
 pub var selected: c_int = 0;
+/// Every pipeline name a constructor asked for, in order, and the name each launch used.
+pub var attempts: [64][]const u8 = undefined;
+pub var attempt_count: usize = 0;
+pub var picked: []const u8 = "";
+/// A TF_WO_* name to report missing, and one to report with too few threads.
+pub var refuse: ?[]const u8 = null;
+pub var narrow: ?[]const u8 = null;
 var argmax_x: View = undefined;
 var argmax_w: View = undefined;
 var argmax_params: Params = undefined;
@@ -24,7 +31,7 @@ var argmax_meta: ArgmaxMeta = undefined;
 const HcParams = extern struct { rows: c_int, cols: c_int, streams: c_int, injection: c_int, repeat: c_int };
 extern fn tf_hc_activation_cpu([*]const u16, [*]u16, c_int, c_int, c_int, c_int, c_int) void;
 var hc_params: HcParams = undefined;
-pub const Op = enum { projection, hc, fast_projection, argmax_part, argmax_join, wide };
+pub const Op = enum { projection, hc, fast_projection, argmax_part, argmax_join, wide, wo_opt };
 pub var selected_op: Op = .projection;
 pub const View = struct { b: Buffer, off: usize };
 pub const Buffer = struct {
@@ -57,7 +64,10 @@ pub const Library = struct {
 pub const Pipeline = struct {
     variant: usize,
     op: Op,
+    name: []const u8 = "",
     pub fn init(_: Device, lib: Library, name: []const u8, _: bool) !Pipeline {
+        if (attempt_count < attempts.len) attempts[attempt_count] = name;
+        attempt_count += 1;
         const suffixes = [_][]const u8{ "", "_bad_nan", "_bad_repeat", "_bad_tail", "_bad_sums" };
         if (std.mem.startsWith(u8, name, "tf_wo_fast_")) {
             for (suffixes[1..], 1..) |suffix, i| {
@@ -65,22 +75,28 @@ pub const Pipeline = struct {
                     const base = name[0 .. name.len - suffix.len];
                     if (std.mem.indexOf(u8, lib.text, base) == null) return error.BadOwnedSymbol;
                     live += 1;
-                    return .{ .variant = i, .op = .fast_projection };
+                    return .{ .variant = i, .op = .fast_projection, .name = name };
                 }
             }
             if (std.mem.indexOf(u8, lib.text, name) == null) return error.BadOwnedSymbol;
             live += 1;
-            return .{ .variant = 0, .op = .fast_projection };
+            return .{ .variant = 0, .op = .fast_projection, .name = name };
         }
         if (std.mem.startsWith(u8, name, "tf_wo_bf16_argmax_part_m")) {
             if (std.mem.indexOf(u8, lib.text, name) == null) return error.BadOwnedSymbol;
             live += 1;
-            return .{ .variant = 0, .op = .argmax_part };
+            return .{ .variant = 0, .op = .argmax_part, .name = name };
         }
         if (std.mem.eql(u8, name, "tf_wo_bf16_argmax_join")) {
             if (std.mem.indexOf(u8, lib.text, name) == null) return error.BadOwnedSymbol;
             live += 1;
-            return .{ .variant = 0, .op = .argmax_join };
+            return .{ .variant = 0, .op = .argmax_join, .name = name };
+        }
+        if (std.mem.startsWith(u8, name, "tf_wo_")) {
+            if (std.mem.indexOf(u8, lib.text, name) == null) return error.BadOwnedSymbol;
+            if (refuse) |r| if (std.mem.eql(u8, r, name)) return error.BadOwnedSymbol;
+            live += 1;
+            return .{ .variant = 0, .op = .wo_opt, .name = name };
         }
         const prefix = if (std.mem.startsWith(u8, name, "qwen4_hc_activation")) "qwen4_hc_activation" else if (std.mem.startsWith(u8, name, "tf_weight_only_wide")) "tf_weight_only_wide" else "tf_weight_only_projection";
         if (!std.mem.startsWith(u8, name, prefix)) return error.BadOwnedSymbol;
@@ -88,12 +104,13 @@ pub const Pipeline = struct {
             if (!std.mem.eql(u8, name[prefix.len..], suffix)) continue;
             if (fail_pipe == i) return error.PlantedPipelineFailure;
             live += 1;
-            return .{ .variant = i, .op = if (std.mem.eql(u8, prefix, "qwen4_hc_activation")) .hc else if (std.mem.eql(u8, prefix, "tf_weight_only_wide")) .wide else .projection };
+            return .{ .variant = i, .op = if (std.mem.eql(u8, prefix, "qwen4_hc_activation")) .hc else if (std.mem.eql(u8, prefix, "tf_weight_only_wide")) .wide else .projection, .name = name };
         }
         return error.BadOwnedSymbol;
     }
     pub fn maxThreads(p: Pipeline) usize {
-        return if (p.op == .hc) 256 else 128;
+        if (narrow) |n| if (std.mem.eql(u8, n, p.name)) return 64;
+        return if (p.op == .hc or p.op == .wo_opt) 256 else 128;
     }
     pub fn simdWidth(_: Pipeline) usize {
         return 32;
@@ -112,6 +129,7 @@ pub const ComputeEncoder = struct {
         calls += 1;
         selected = @intCast(p.variant);
         selected_op = p.op;
+        picked = p.name;
     }
     pub fn setBuffer(_: ComputeEncoder, b: Buffer, off: usize, i: usize) void {
         bindings[i] = .{ .b = b, .off = off };
@@ -133,6 +151,8 @@ pub const ComputeEncoder = struct {
             tf_hc_activation_cpu(@ptrCast(@alignCast(bindings[0].b.bytes[bindings[0].off..].ptr)), @ptrCast(@alignCast(bindings[1].b.bytes[bindings[1].off..].ptr)), hc_params.rows * hc_params.cols, hc_params.streams, hc_params.injection, selected, hc_params.repeat);
             return;
         }
+        // The opt-in kernels have no CPU body: only their symbol and grid are recorded.
+        if (selected_op == .wo_opt) return;
         if (selected_op == .fast_projection) {
             tf_weight_only_fast_cpu(@ptrCast(@alignCast(bindings[0].b.bytes[bindings[0].off..].ptr)), bindings[1].b.bytes[bindings[1].off..].ptr, bindings[2].b.bytes[bindings[2].off..].ptr, bindings[3].b.bytes[bindings[3].off..].ptr, @ptrCast(@alignCast(bindings[4].b.bytes[bindings[4].off..].ptr)), params, selected, repetition, 0);
             return;

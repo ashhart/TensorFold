@@ -20,6 +20,8 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
     return struct {
         pub const Control = Scalar.Control;
         pub const View = Scalar.View;
+        pub const Policy = Scalar.Policy;
+        pub const readPolicy = Scalar.readPolicy;
         pub const names = [_][]const u8{
             "tf_weight_only_wide",          "tf_weight_only_wide_bad_nan",  "tf_weight_only_wide_bad_repeat",
             "tf_weight_only_wide_bad_tail", "tf_weight_only_wide_bad_sums",
@@ -38,7 +40,10 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
             pipes: [names.len]mtl.Pipeline = undefined,
             count: usize = 0,
             pub fn load(device: mtl.Device, scalar_text: []const u8, wide_text: []const u8, controls: bool) !Kernels {
-                var out: Kernels = .{ .scalar = try Scalar.Kernels.load(device, scalar_text, controls) };
+                return loadPolicy(device, scalar_text, wide_text, controls, try readPolicy());
+            }
+            pub fn loadPolicy(device: mtl.Device, scalar_text: []const u8, wide_text: []const u8, controls: bool, policy: Policy) !Kernels {
+                var out: Kernels = .{ .scalar = try Scalar.Kernels.loadPolicy(device, scalar_text, controls, policy) };
                 errdefer out.deinit();
                 const lib = try mtl.Library.fromSource(device, wide_text, mtl.CompileOptions.mlx());
                 defer lib.deinit();
@@ -74,6 +79,10 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                 return k.testEncode(enc, body, p, x, w, s, b, out, .production, 0);
             }
             pub fn testEncode(k: *const Kernels, enc: mtl.ComputeEncoder, body: Body, p: wo.Params, x: View, w: View, s: View, b: View, out: View, control: Control, repetition: c_int) !void {
+                if (control == .production and k.scalar.policy.any()) {
+                    if (try k.scalar.selection(p, x, w, s, b, out) != null)
+                        return k.scalar.testEncode(enc, p, x, w, s, b, out, control, repetition);
+                }
                 if (k.pick(body, p, x, w) == .scalar) return k.scalar.testEncode(enc, p, x, w, s, b, out, control, repetition);
                 if (@backingInt(control) >= k.count) return error.WeightOnlyControl;
                 if (enc.deviceId() != k.scalar.device.id) return error.WeightOnlyContext;
