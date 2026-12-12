@@ -11,13 +11,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - dsv41: opt-in Engram gate staging layer by layer, batched io_uring reaps (TF_DSV41_ENGRAM_REAP_BATCH) and skipping clean table syncs (TF_DSV41_KV_SKIP_CLEAN_SYNC); all off by default (#7547). Thanks to @micachi.
 
-- EXL3 on Metal: add default-off `TF_EXL3_ROW_SPLIT_K=2..32` for compensated split-K decode. Counts 0 and 1 keep the default path; see [split-K eligibility and qualification](docs/environment.md#exl3-split-k-on-metal) (#7461). Thanks to @EugeneClaw.
-- EXL3 on Metal: isolate optional split-K walk libraries from default loads, retain two-pass fallback, and check observed dispatches and exact bytes at 7, 16 and 24 slices (#7515, thanks @EugeneClaw)
-
-- dsv41: opt-in Engram gate staging layer by layer, batched io_uring reaps (TF_DSV41_ENGRAM_REAP_BATCH) and skipping clean table syncs (TF_DSV41_KV_SKIP_CLEAN_SYNC); all off by default (#7547). Thanks to @micachi.
-
-
-
 - qwen4: the replay-frames state is kept apart from served state, with tests that default construction is unchanged (first piece of the opt-in replay frames experiment).
 
 - tp ranks: every byte after the key proof crosses the bootstrap, fate and plan links in sealed records, and an incomplete gather reports its reason (#3101).
