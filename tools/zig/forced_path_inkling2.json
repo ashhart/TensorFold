@@ -850,6 +850,43 @@
           "expect": "equal"
         }
       ]
+    },
+    {
+      "name": "TF_INK2_KV_SPLICE",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "kv-splice-env-parser",
+      "selector": "zig/src/native/inkling2.zig:304-305,307; zig/src/native/inkling2_kv_splice.zig:10,19,35; zig/src/families/inkling2/metal/backend.zig:471",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_INK2_KV_SPLICE_ZERO",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "kv-splice-zero-env-parser",
+      "selector": "zig/src/native/inkling2.zig:306; zig/src/native/inkling2_kv_splice.zig:20",
+      "requires": {
+        "env": {
+          "TF_INK2_KV_SPLICE": "1"
+        }
+      },
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
     }
   ],
   "non_selectors": [

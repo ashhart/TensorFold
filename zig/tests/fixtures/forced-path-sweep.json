@@ -43,6 +43,8 @@
     "TF_GLM_RANK",
     "TF_GLM_WORLD",
     "TF_INK2_GPU_TOKENS",
+    "TF_INK2_KV_SPLICE",
+    "TF_INK2_KV_SPLICE_ZERO",
     "TF_INK2_PREFILL_1024",
     "TF_INK2_PROF",
     "TF_INKLING2_BATCH_RESET",
@@ -698,6 +700,45 @@
       "default": "0",
       "host": "device-only",
       "selector": "zig/src/native/inkling2.zig:154; zig/src/families/inkling2/metal/backend.zig:21,58-68",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INK2_KV_SPLICE",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "kv-splice-env-parser",
+      "selector": "zig/src/native/inkling2.zig:304-305,307; zig/src/native/inkling2_kv_splice.zig:10,19,35; zig/src/families/inkling2/metal/backend.zig:471",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INK2_KV_SPLICE_ZERO",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "kv-splice-zero-env-parser",
+      "selector": "zig/src/native/inkling2.zig:306; zig/src/native/inkling2_kv_splice.zig:20",
+      "requires": {
+        "env": {
+          "TF_INK2_KV_SPLICE": "1"
+        }
+      },
       "alternatives": [
         {
           "value": "1",
