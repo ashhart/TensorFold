@@ -507,6 +507,7 @@ test {
     _ = @import("glm_f32w_pending.zig");
     _ = @import("glm_l2pf_pending.zig");
     _ = @import("exl3_prompt_pending.zig");
+    _ = @import("dsv41_dense3_k16_pending.zig");
     _ = @import("registry_pending_test.zig");
     _ = @import("window_rows_records.zig");
     _ = @import("flashnext_pages_pending.zig");
