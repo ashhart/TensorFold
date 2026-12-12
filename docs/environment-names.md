@@ -681,6 +681,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_GEMMA4_COPIES` | release, tool, test | other |
 | `TF_GEMMA4_FORK_PREFILL` | release, tool | other |
 | `TF_GEMMA4_FUSE_ROWS` | release, tool, test | other |
+| `TF_GEMMA4_GRAMMAR_HISTORY` | release, tool | other |
 | `TF_GEMMA4_SHARED_GRAMMAR` | release, tool | other |
 | `TF_GLM_CHUNK_SOLO` | release, tool, test | other |
 | `TF_GLM_CLEAR_THINKING` | release, tool, test | other |
