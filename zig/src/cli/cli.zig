@@ -19,6 +19,9 @@ const lora_merge = @import("core").lora_merge;
 pub const onDisk = models.onDisk;
 /// `tensorfold start`'s view of the existing registry, fit selector and pull implementation.
 pub const start = @import("start.zig");
+/// `tensorfold fit` and the source `serve --auto-fit` shares with it: one non-loading fit contract.
+pub const fit = @import("fit.zig");
+pub const fit_source = @import("fit_source.zig");
 
 const usage =
     \\usage: tensorfold models [--all] [--json]
@@ -31,6 +34,7 @@ const usage =
     \\       tensorfold pull REPO[@REVISION] --tfq TIER|GIB [--node R/N] --dir DIR
     \\                (tiers: ultra|pro|balanced|compact|micro, grades: 15..50 step 5, or RAM: 512g; --tfq5 alias)
     \\                (a gated or private REPO: set HF_TOKEN, or log in with `hf auth login`)
+    \\       tensorfold fit MODEL [--json] [--context N] [--parallel N|auto] [--prompt-cache-gib GIB] [--kv-cache bf16|fp8]
     \\       tensorfold plan MODEL [--memory-gb GIB] [--ram GB]... [--context N] [--parallel N|auto] [--prompt-cache-gib GIB]
     \\       tensorfold merge MODEL ADAPTER OUT
     \\       tensorfold merge DENSE ADAPTER OUT --quantize SHIPPED
@@ -52,7 +56,7 @@ pub const memory = info.memory;
 pub fn wants(args: []const []const u8) bool {
     if (args.len == 0) return false;
     const cmd = args[0];
-    return std.mem.eql(u8, cmd, "models") or std.mem.eql(u8, cmd, "info") or std.mem.eql(u8, cmd, "pull") or std.mem.eql(u8, cmd, "merge") or std.mem.eql(u8, cmd, "plan") or std.mem.eql(u8, cmd, "rm") or std.mem.eql(u8, cmd, "tfq3") or std.mem.eql(u8, cmd, "exl3") or std.mem.eql(u8, cmd, "log") or std.mem.eql(u8, cmd, "setup") or std.mem.eql(u8, cmd, "tune");
+    return std.mem.eql(u8, cmd, "models") or std.mem.eql(u8, cmd, "info") or std.mem.eql(u8, cmd, "pull") or std.mem.eql(u8, cmd, "merge") or std.mem.eql(u8, cmd, "plan") or std.mem.eql(u8, cmd, "fit") or std.mem.eql(u8, cmd, "rm") or std.mem.eql(u8, cmd, "tfq3") or std.mem.eql(u8, cmd, "exl3") or std.mem.eql(u8, cmd, "log") or std.mem.eql(u8, cmd, "setup") or std.mem.eql(u8, cmd, "tune");
 }
 
 /// Runs a checkpoint subcommand; `argv` is argv[1..] as in cluster.cli.main.
@@ -123,6 +127,7 @@ pub fn main(init: std.process.Init, argv: []const [:0]const u8) !u8 {
         }
         return journal_log.run(a, init.io, &out.interface, &err.interface, env, args[1..]);
     }
+    if (std.mem.eql(u8, args[0], "fit")) return fit_source.main(a, init.io, &out.interface, &err.interface, env, args[1..]);
     if (std.mem.eql(u8, args[0], "tune")) {
         return tune.run(a, init.io, &out.interface, &err.interface, env, args[1..]);
     }
@@ -172,6 +177,7 @@ test "wants only the checkpoint subcommands" {
     try std.testing.expect(wants(&.{"log"}) and wants(&.{ "log", "show", "chatcmpl-a" }));
     try std.testing.expect(wants(&.{ "setup", "claude-code" }));
     try std.testing.expect(wants(&.{"tune"}) and wants(&.{ "tune", "--catalog" }));
+    try std.testing.expect(wants(&.{ "fit", "Org/Flash", "--json" }));
     try std.testing.expect(!wants(&.{"run"}) and !wants(&.{}) and !wants(&.{"serve"}));
 }
 

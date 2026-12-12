@@ -64,6 +64,8 @@ hip: enable CDNA3 (`gfx942`) BF16 activation storage with ordered FP32 pair help
 
 - fix(metal): identify unsupported GLM-5.3 TFQ v6 checkpoints (#7466). Thanks to @garvrao80.
 
+- Fit: `tensorfold fit MODEL [--json]` and the opt-in `serve MODEL --auto-fit` share one non-loading fit contract. It reads config.json and safetensors headers only, keeps every named setting and the checkpoint's precision, and returns a receipt with exact bytes and an exit code: 0 fits, 1 does not fit, 2 cannot be priced. An omitted context shrinks only when a smaller one fits; a named one refuses with its shortfall and a replanned suggestion. No family is priced by this contract yet, so a real checkpoint is reported as `unpriced_component`; CUDA and HIP report `measurement_unavailable` because fit opens no device context. Serving without `--auto-fit` is unchanged.
+
 - DeepSeek-V4.1: default-off `TF_DSV41_FORESPARK` bucket-aware joint depth allocator for all-DSpark rounds; mixed rounds keep the baseline allocator (#7468). Thanks to @micachi.
 
 - GLM Metal: refresh detached residency sets one at a time (#7181). Thanks to @heitke.

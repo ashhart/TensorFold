@@ -21,6 +21,12 @@ pub const checkpoint_file_cache = @import("core/checkpoint_file_cache.zig");
 pub const digest_cache = @import("core/digest_cache.zig");
 pub const disk_checkpoint_identity = @import("core/disk_checkpoint_identity.zig");
 pub const checkpoint_identity = @import("core/checkpoint_identity.zig");
+/// The non-loading fit contract `tensorfold fit` and `serve --auto-fit` share, as core's root exports it.
+pub const fit_request = @import("core/fit_request.zig");
+pub const fit_domains = @import("core/fit_domains.zig");
+pub const fit_receipt = @import("core/fit_receipt.zig");
+pub const fit_contract = @import("core/fit_contract.zig");
+pub const fit_checkpoint = @import("core/fit_checkpoint.zig");
 pub const checkpoint_metal = checkpoint;
 pub const qwen27 = @import("families/qwen27/qwen27.zig");
 pub const fabric = @import("fabric"); // #1594 step 2b: the hand-off for native families

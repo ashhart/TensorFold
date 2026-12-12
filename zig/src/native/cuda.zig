@@ -13,6 +13,7 @@ const lfm2 = @import("lfm2.zig");
 const qwen35 = @import("qwen35");
 const Allocator = std.mem.Allocator;
 pub const budget = @import("cuda_memory.zig");
+pub const fit = @import("fit_cuda.zig");
 /// The #4816 non-loading plan and the process-owned ledger a switch and an idle park are gated by.
 const cuda_plan = @import("cuda_plan.zig");
 pub const plan = cuda_plan.plan;

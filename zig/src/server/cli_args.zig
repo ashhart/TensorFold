@@ -79,6 +79,7 @@ pub const Args = struct {
     tool_think_close: bool = false,
     responses_strict: bool = false, // a required or named tool call closes thinking in time for the call
     no_drafts: bool = false,
+    auto_fit: bool = false, // --auto-fit: the `tensorfold fit` contract before the load (cli.zig's fit, opt-in)
     keep_warm: i64 = 900, // seconds the idle keepalive runs after the last request ends (0: off)
     // Seconds idle past the last request before closing (0: never; next request reloads).
     idle_unload: i64 = 0,
