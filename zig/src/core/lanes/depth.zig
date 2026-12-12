@@ -544,6 +544,11 @@ pub const Rule = struct {
     }
 
     fn headCost(r: *const Rule, depths: []const i64, batched: bool) f64 {
+        if (r.k.fixed_draft_block and r.k.hold_costs.len > 0) { // a whole block a holding stream, as timed
+            var holds: usize = 0;
+            for (depths) |d| holds += @intFromBool(d > 0);
+            return if (holds == 0) 0 else hold_price.holdMs(r.k.hold_costs, holds, r.most_drafts);
+        }
         var steps: i64 = 0;
         for (depths) |d| steps = if (batched) @max(steps, d) else steps + d;
         return r.sharedStepMs() * @as(f64, @floatFromInt(steps));
