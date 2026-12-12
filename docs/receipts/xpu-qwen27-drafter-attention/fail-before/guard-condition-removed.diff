@@ -1,0 +1,14 @@
+diff --git a/zig/src/native/xpu_dflash2.zig b/zig/src/native/xpu_dflash2.zig
+index 82d55499a..c4fe13e26 100644
+--- a/zig/src/native/xpu_dflash2.zig
++++ b/zig/src/native/xpu_dflash2.zig
+@@ -76,3 +76,3 @@ pub fn feedPrompt(d: anytype, taps: *anyopaque, n: u32, skip: *u32, row_bytes: u
+     skip.* -= k;
+-    if (k > 0) d.skip(k); // skip(0) would drop the window the earlier chunks left
++    d.skip(k);
+     if (k < n) try d.addTaps(@ptrFromInt(@intFromPtr(taps) + @as(usize, k) * row_bytes), n - k);
+@@ -203,3 +203,3 @@ pub fn Adapter(comptime M: type, comptime H: type) type {
+             const k = @min(n, (len -| M.WIN) -| from);
+-            if (k > 0) d.skip(@intCast(k)); // skip(0) would drop the window the earlier chunks left
++            d.skip(@intCast(k));
+             if (k < n) try d.addTaps(@ptrFromInt(@intFromPtr(taps) + k * H.tap_row), @intCast(n - k));

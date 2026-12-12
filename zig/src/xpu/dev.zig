@@ -103,6 +103,7 @@ pub const Dev = struct {
         repack: ze.H,
         gdn_step: ze.H,
         attn_decode: ze.H,
+        attn_decode1: ze.H,
         attn_merge: ze.H,
         attn_pref: ze.H,
         attn_pref8: ze.H,
