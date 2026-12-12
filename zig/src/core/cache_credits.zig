@@ -35,7 +35,14 @@ const Unit = struct {
 };
 
 fn regular(dir: Io.Dir, io: Io, name: []const u8) !File {
-    const file = try dir.openFile(io, name, .{ .allow_directory = false, .follow_symlinks = false });
+    if (comptime @import("builtin").os.tag == .windows) return error.UnsupportedPoolPlatform;
+    const fd = try std.posix.openat(dir.handle, name, .{
+        .ACCMODE = .RDONLY,
+        .CLOEXEC = true,
+        .NOFOLLOW = true,
+        .NONBLOCK = true,
+    }, 0);
+    const file: File = .{ .handle = fd, .flags = .{ .nonblocking = true } };
     errdefer file.close(io);
     const stat = try file.stat(io);
     if (stat.kind != .file or stat.nlink != 1) return error.InvalidPoolFile;
@@ -179,4 +186,8 @@ test "cache credits: incomplete files never form a smaller pool" {
     defer tmp.cleanup();
     try setup(tmp.dir, "TFPOOL1 1 4 2", 3);
     try t.expectError(error.FileNotFound, Credits.open(t.io, tmp.dir));
+}
+
+test {
+    _ = @import("cache_credits_test.zig");
 }

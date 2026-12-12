@@ -235,6 +235,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TENSORFOLD_DEVICE_CHECK` | release, tool | other |
 | `TENSORFOLD_DORY_GRAPHS` | release, tool, test | other |
 | `TENSORFOLD_DORY_KV_PAGES` | release, tool, test | other |
+| `TENSORFOLD_GEMMA_CACHE_POOL` | release, tool, test | loads |
 | `TENSORFOLD_GEMMA4_GRAPHS` | release, tool, test | other |
 | `TENSORFOLD_GEMMA4_KV_PAGES` | release, tool, test | other |
 | `TENSORFOLD_HIP` | tool, test | loads |
