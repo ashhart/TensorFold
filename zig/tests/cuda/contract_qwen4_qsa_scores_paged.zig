@@ -24,6 +24,20 @@ const Backend = struct {
     output: u64 = undefined,
     /// fn_qsa_scores' per-row scores, then the batched plain, paged and wrong-table scores.
     want: u64 = undefined,
+    /// The routing witness's own buffers: page-distinct positive data on which a wrong page must visibly reroute.
+    route: struct {
+        query: u64 = undefined,
+        pool: u64 = undefined,
+        pooled: u64 = undefined,
+        table: u64 = undefined,
+        wrong: u64 = undefined,
+        pos: u64 = undefined,
+        zero: u64 = undefined,
+        correct: u64 = undefined,
+        redirected: u64 = undefined,
+        flat: u64 = undefined,
+        silent: u64 = undefined,
+    } = .{},
     batch: [3]u64 = undefined,
     pub fn bind(b: *@This(), r: *Rig, f: common.Fixture, control: common.Control) !void {
         if (control != .production) return error.Qwen4ExistingKernelControl;
@@ -47,6 +61,28 @@ const Backend = struct {
         b.pos0 = try r.input(std.mem.sliceAsBytes(&start));
         b.output = try r.output(f.rows * f.blocks * 4);
         b.want = try r.scratch(f.rows * f.blocks * 4);
+        // the witness's data, independent of the gate's fill: positive queries over a distinct positive value a row
+        const queries = try a.alloc(u16, 4 * 128);
+        defer a.free(queries);
+        @memset(queries, core.contract.spec.toBf16(1));
+        const distinct = try a.alloc(u16, f.blocks * 128);
+        defer a.free(distinct);
+        for (distinct, 0..) |*v, i| v.* = core.contract.spec.toBf16(@floatFromInt(1 + @mod(i / 128, 200)));
+        const rt = try layout.scatter(a, distinct, f.blocks, .reversed);
+        defer rt.deinit(a);
+        const rw = try layout.scatter(a, distinct, f.blocks, .wrong);
+        defer rw.deinit(a);
+        b.route.query = try r.input(std.mem.sliceAsBytes(queries));
+        b.route.pool = try r.input(std.mem.sliceAsBytes(rt.pool));
+        b.route.pooled = try r.input(std.mem.sliceAsBytes(distinct));
+        b.route.table = try r.input(std.mem.sliceAsBytes(rt.table));
+        b.route.wrong = try r.input(std.mem.sliceAsBytes(rw.table));
+        // one row at the last position reads every page; position zero is past all work and stores nothing
+        const full = [_]i32{@intCast(f.blocks * 8 - 1)};
+        const empty = [_]i32{0};
+        b.route.pos = try r.input(std.mem.sliceAsBytes(&full));
+        b.route.zero = try r.input(std.mem.sliceAsBytes(&empty));
+        for ([_]*u64{ &b.route.correct, &b.route.redirected, &b.route.flat, &b.route.silent }) |x| x.* = try r.scratch((f.blocks + tail) * 4);
         for (&b.batch) |*x| x.* = try r.scratch((f.rows * f.blocks + tail) * 4);
     }
     fn scores(r: *Rig, function: cuda.Function, pt: ?u64, ptrs: [4]u64, f: common.Fixture, rows: usize) !void {
@@ -83,8 +119,34 @@ const Backend = struct {
         try scores(r, b.function, b.table, .{ b.input[0], b.input[1] + layout.lead * 2, b.pos0, b.batch[1] }, f, f.rows);
         try scores(r, b.function, b.wrong, .{ b.input[0], b.input[1] + layout.lead * 2, b.pos0, b.batch[2] }, f, f.rows);
         if (!try same(r, b.batch[0], b.batch[1], len)) return error.Qwen4PagedBatchDiffers;
+        // equal pooled rows legitimately read equal bytes through the wrong table: the stress fill's own shape
+        var identical = true;
+        for (1..f.blocks) |blk| identical = identical and std.mem.eql(u16, f.pooled[0..128], f.pooled[blk * 128 ..][0..128]);
+        if (identical and !try same(r, b.batch[0], b.batch[2], len)) return error.Qwen4PagedWrongPageDifferedOnEqualPages;
+        try b.witness(r, f);
+    }
+    /// The wrong-page witness on page-distinct data: equal pages may read equal bytes, so only this cell differs.
+    fn witness(b: *@This(), r: *Rig, f: common.Fixture) !void {
+        const rl = (f.blocks + tail) * 4;
+        for ([_]u64{ b.route.correct, b.route.redirected, b.route.flat, b.route.silent }) |x| try poison(r, x, rl);
+        // one row at the last position, every page read, so every page's score is stored exactly once
+        try scores(r, b.function, b.route.table, .{ b.route.query, b.route.pool + layout.lead * 2, b.route.pos, b.route.correct }, f, 1);
+        try scores(r, b.plain, null, .{ b.route.query, b.route.pooled, b.route.pos, b.route.flat }, f, 1);
+        try scores(r, b.function, b.route.wrong, .{ b.route.query, b.route.pool + layout.lead * 2, b.route.pos, b.route.redirected }, f, 1);
+        // the same wrong table at position zero: the twin stores nothing there, so its poison stays unchanged
+        try scores(r, b.function, b.route.wrong, .{ b.route.query, b.route.pool + layout.lead * 2, b.route.zero, b.route.silent }, f, 1);
+        // the correct map is still exactly the flat kernel on the same data, poison tails included
+        if (!try same(r, b.route.correct, b.route.flat, rl)) return error.Qwen4RouteCorrectNotFlat;
+        const ok = try r.gpu.gpa.dupe(u8, try r.bytes(b.route.correct, f.blocks * 4));
+        defer r.gpu.gpa.free(ok);
+        const mis = try r.gpu.gpa.dupe(u8, try r.bytes(b.route.redirected, f.blocks * 4));
+        defer r.gpu.gpa.free(mis);
         // a table naming the wrong page must change the stored scores: the twin really reads through the table
-        if (try same(r, b.batch[0], b.batch[2], len)) return error.Qwen4PagedWrongPagePassed;
+        if (std.mem.eql(u8, ok, mis)) return error.Qwen4PagedWrongPagePassed;
+        // the redirected first page holds the second page's own scores, byte for byte: written, then rerouted
+        for (0..layout.per) |i| if (!std.mem.eql(u8, ok[(layout.per + i) * 4 ..][0..4], mis[i * 4 ..][0..4])) return error.Qwen4RouteRedirectNotRerouted;
+        // the no-work cell stays poison under the wrong table: unchanged bytes cannot stand in for the difference
+        for (try r.bytes(b.route.silent, rl)) |v| if (v != 0xff) return error.Qwen4RouteWroteWithoutWork;
     }
 };
 pub const Case = common.Case(core.contract, Backend);
