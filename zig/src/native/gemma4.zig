@@ -15,7 +15,9 @@ const default_context = 32768;
 /// --drafter loads z-lab's DFlash drafter (31B) or Google's MTP assistant (12B) in front of the engine.
 pub const takes_drafter = true;
 
-const Host = struct {
+const disk = @import("gemma4_disk.zig");
+
+pub const Host = struct {
     gpa: std.mem.Allocator,
     io: std.Io, // the image decoder's, on the HTTP thread
     model: *g.Model,
@@ -36,7 +38,7 @@ const Host = struct {
     fn close(ctx: *anyopaque) void {
         const h: *Host = @ptrCast(@alignCast(ctx));
         h.host.stop();
-        if (h.cache) |*store| store.deinit();
+        if (h.cache) |*store| disk.close(store);
         h.core.deinit();
         if (h.wrap) |*w| w.deinit();
         g.residency.drop(h);
@@ -136,7 +138,8 @@ fn start(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Open, 
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = served, .context_window = @intCast(window), .prefill_step = g.state.chunk_rows, .decode_share = o.decode_share, .draft_sources = .{ .drafter = if (drafter != null) .{ .kind = drafter.?.kind, .name = o.drafter_name orelse draft_dir orelse "" } else null }, .structures = true, .vision = vis });
     h.cache = null;
     try enableCache(h, a, o, served, @intCast(window), problem);
-    errdefer if (h.cache) |*store| store.deinit();
+    errdefer if (h.cache) |*store| disk.close(store);
+    try disk.attach(h, o, a, problem);
     h.warm = .{ .queue = model.queue };
     g.residency.hold(h) catch |err| std.log.warn("gemma4: no residency set ({s}); the first request after an idle second re-wires the weights", .{@errorName(err)});
     errdefer g.residency.drop(h);
@@ -189,7 +192,7 @@ fn enableCache(h: *Host, a: std.mem.Allocator, o: api.Open, served: u32, window:
     if (plan.budget_bytes == 0) return;
     // a prompt chunk's rows are its own arithmetic: keep and resume only where the request's chunks start
     const rules: api.prompt_cache.Rules = .{ .planned = true, .grid = g.state.chunk_rows, .min_prompt = 0 };
-    h.cache = api.prompt_cache.Store.init(h.gpa, .{ .ptr = h, .vtable = &.{ .bytes = Snaps.bytes, .save = Snaps.save, .restore = Snaps.restore, .drop = Snaps.drop } }, rules, plan.budget_bytes);
+    h.cache = api.prompt_cache.Store.init(h.gpa, .{ .ptr = h, .vtable = &.{ .bytes = Snaps.bytes, .save = Snaps.save, .restore = Snaps.restore, .drop = Snaps.drop, .rows = &disk.image } }, rules, plan.budget_bytes);
     h.host.cache = &h.cache.?;
     h.host.info_.prompt_cache = true;
     h.host.info_.prompt_cache_plan = plan;
