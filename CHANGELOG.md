@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Populate measured CDNA3 (gfx942) BF16 affine and dense HIP dispatch tables
+
 GLM CUDA: follower skips a prompt step every rank refused before device work (#7756)
 
 lanes: opt-in parallel grammar verification with per-stream history isolation and conservative mixed-batch gate (off by default)
