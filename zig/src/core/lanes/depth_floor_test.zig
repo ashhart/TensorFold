@@ -38,3 +38,23 @@ test "depth floor: a model's floor_rates reaches the depth rule's constants, off
     defer on.deinit(gpa);
     try std.testing.expect(on.k.floor_rates);
 }
+
+test "depth floor: with node chances and no floor (copies on), floor_rates still gives the rates' depth, not fifteen" {
+    const gpa = std.testing.allocator;
+    const empty: Table = .{};
+    var unused: u8 = 0;
+    const probe: depth.Probe = .{ .ptr = &unused, .copy = noCopy };
+    const prior: [15]f64 = @splat(0.5);
+    for ([_]bool{ false, true }) |rates| for ([_]?f64{ null, 0.5 }) |floor| for ([_]bool{ false, true }) |node| {
+        var rule: depth.Rule = .{ .gpa = gpa, .k = .{ .floor_rates = rates }, .prior = &prior, .most_drafts = 15, .family_costs = &empty, .shared_costs = &empty, .mtp_step_ms = 0.5, .plain_guard = false, .node_probabilities = node, .confidence_floor = floor, .batch_rows = 8 };
+        defer rule.deinit();
+        var states: [2]?depth.State = .{ null, null };
+        defer for (&states) |*s| if (s.*) |*x| x.deinit(gpa);
+        for ([_]bool{ false, true }, &states) |sampled, *state| {
+            const who: depth.Who = .{ .state = state, .draft_room = 100, .finished = false, .forced = false, .sampled = sampled };
+            // GLM sets floor_rates: its head keeps the rates' depth (one here) whether or not copies cleared the floor
+            const most = !rates and if (node) !(sampled and floor != null) else floor != null and !sampled;
+            try std.testing.expectEqual(@as(i64, if (most) 15 else 1), try rule.headDepth(&who, null, probe));
+        }
+    };
+}

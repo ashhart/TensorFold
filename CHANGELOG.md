@@ -7,6 +7,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - cuda ranks: every record after the key proof crosses the liveness lines sealed, and a failed gather wipes and frees its buffers (#3102).
 
 - flashnext cuda: at `--tp 2` a resumed prompt sends only the images past its kept state through the tower, as one rank does since #3133; every rank restores first (#7629).
+- GLM CUDA: with `TF_GLM_COPIES=1` and `--mtp-confidence`, a lone stream's MTP head again drafts the depth its rates pay for instead of the whole 15-step chain every round, and a sampled draft's placeholder chance no longer prices its window as certain; tokens are unchanged. Fixes #7527.
 
 - xpu: LFM3 KV grown on demand at the default context, Qwen3-ASR checkpoint unmapped tensor by tensor; same bits (#7551). Thanks to @jschmied.
 
