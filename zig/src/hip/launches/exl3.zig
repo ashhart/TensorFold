@@ -123,12 +123,34 @@ pub fn expertWords(halves: u32, k: usize, n: usize) u64 {
     return (k / 16) * (n / 16) * 4 * @as(u64, halves);
 }
 
+/// The routed counts the kernels take as int: a pair's input row divisor and the stack's experts, each at least one.
+pub fn routedCounts(x_div: usize, experts: usize) bool {
+    const most: usize = std.math.maxInt(c_int);
+    return x_div > 0 and x_div <= most and experts > 0 and experts <= most;
+}
+
+/// The routed linear's byte offsets within long long: the last pair's output row and the last expert's trellis.
+pub fn routedSpans(pairs: usize, experts: usize, halves: u32, k: usize, n: usize, y_kind: c_int, y_stride: usize) bool {
+    const most: u64 = std.math.maxInt(c_longlong);
+    const out = std.math.mul(u64, pairs, y_stride) catch return false;
+    const stack = std.math.mul(u64, experts, expertWords(halves, k, n)) catch return false;
+    const out_bytes = std.math.mul(u64, out, if (y_kind == 0) 4 else 2) catch return false;
+    const stack_bytes = std.math.mul(u64, stack, 4) catch return false;
+    return out_bytes <= most and stack_bytes <= most;
+}
+
+/// The plain kernel's int indices: a lane's last k plus its step of 32 and the grid's last column stay within int.
+pub fn plainFits(rows: usize, n: usize, k: usize) bool {
+    const most: usize = std.math.maxInt(c_int) - 32;
+    return rows > 0 and n > 0 and k > 0 and rows <= most and n <= most and k <= most;
+}
+
 /// A pair's rows a grid row: ids (int32, a pair each; 0 for expert 0 alone) and the stack's expert count.
 pub const Route = struct { ids: u64, experts: usize, pairs: usize };
 
 /// rot_in for each pair: input row p / x_div, expert ids[p]'s suh row of [experts, k]; an id past the stack zeros.
 pub fn rotInRouted(l: *const Launcher, x: u64, x_kind: c_int, x_div: usize, suh: u64, r: Route, xh: u64, k: usize, s: S) Error!void {
-    if (!fits(r.pairs, k, 128) or x_kind < 0 or x_kind > 2 or x_div == 0 or r.experts == 0) return invalid("exl3 rot_in routed");
+    if (!fits(r.pairs, k, 128) or x_kind < 0 or x_kind > 2 or !routedCounts(x_div, r.experts)) return invalid("exl3 rot_in routed");
     var a: Args = .{};
     try a.add(x);
     try a.add(x_kind);
@@ -144,7 +166,8 @@ pub fn rotInRouted(l: *const Launcher, x: u64, x_kind: c_int, x_div: usize, suh:
 /// y row p (at p y_stride, kind 0 fp32 or 2 bf16) = the linear of xh row p by expert ids[p] of a stack; past it zeros.
 pub fn linearRouted(l: *const Launcher, xh: u64, words: u64, halves: u32, svh: u64, r: Route, y: u64, y_kind: c_int, y_stride: usize, k: usize, n: usize, s: S) Error!void {
     const wi = widthIndex(halves) orelse return invalid("exl3 linear routed width");
-    if (!fits(r.pairs, k, n) or (y_kind != 0 and y_kind != 2) or y_stride < n or r.experts == 0) return invalid("exl3 linear routed");
+    if (!fits(r.pairs, k, n) or (y_kind != 0 and y_kind != 2) or y_stride < n or !routedCounts(1, r.experts)) return invalid("exl3 linear routed");
+    if (!routedSpans(r.pairs, r.experts, halves, k, n, y_kind, y_stride)) return invalid("exl3 linear routed spans");
     const t = stored(words, halves, n);
     var a: Args = .{};
     try a.add(xh);
@@ -165,8 +188,7 @@ pub fn linearRouted(l: *const Launcher, xh: u64, words: u64, halves: u32, svh: u
 
 /// y [rows, n] (kind 0 fp32, 1 fp16, 2 bf16) = x [rows, k] . w [n, k], w a checkpoint's fp16 matrix as stored.
 pub fn plain(l: *const Launcher, x: u64, x_kind: c_int, w: u64, y: u64, y_kind: c_int, rows: usize, n: usize, k: usize, s: S) Error!void {
-    const most: usize = std.math.maxInt(c_int);
-    if (rows == 0 or n == 0 or k == 0 or rows > most or n > most or k > most) return invalid("exl3 plain");
+    if (!plainFits(rows, n, k)) return invalid("exl3 plain");
     if (x_kind < 0 or x_kind > 2 or y_kind < 0 or y_kind > 2) return invalid("exl3 plain kinds");
     var a: Args = .{};
     try a.add(x);
@@ -203,4 +225,18 @@ test "exl3 launches: shapes in whole blocks, CUDA's wave counts, and LDS for at 
     try std.testing.expectEqual(@as(u32, 8 * 8 * 128 * 4), sharedBytes(8, 64));
     try std.testing.expectEqual(@as(?usize, 5), widthIndex(16));
     try std.testing.expectEqual(@as(?usize, null), widthIndex(14));
+}
+
+test "exl3 launches: routed counts, byte spans and the plain domain stay within the kernels' signed arguments" {
+    const int_most: usize = std.math.maxInt(c_int);
+    try std.testing.expect(routedCounts(2, 3) and routedCounts(int_most, int_most));
+    try std.testing.expect(!routedCounts(0, 3) and !routedCounts(2, 0) and !routedCounts(int_most + 1, 3) and !routedCounts(2, int_most + 1));
+    try std.testing.expect(routedSpans(16, 3, 8, 2048, 512, 0, 1024));
+    const ll_most: usize = std.math.maxInt(c_longlong);
+    try std.testing.expect(routedSpans(1, 1, 8, 128, 128, 2, ll_most / 2));
+    try std.testing.expect(!routedSpans(1, 1, 8, 128, 128, 2, ll_most / 2 + 1) and !routedSpans(2, 1, 8, 128, 128, 0, ll_most / 8 + 1));
+    try std.testing.expect(!routedSpans(std.math.maxInt(usize), 1, 8, 128, 128, 0, 2));
+    try std.testing.expect(!routedSpans(1, int_most, 16, 128 * 1024, 128 * 1024, 0, 128 * 1024));
+    try std.testing.expect(plainFits(5, 128, 2048) and plainFits(1, int_most - 32, int_most - 32));
+    try std.testing.expect(!plainFits(0, 128, 2048) and !plainFits(1, 128, int_most - 31) and !plainFits(1, int_most - 31, 64));
 }
