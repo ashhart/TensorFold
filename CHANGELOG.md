@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Populate measured CDNA3 (gfx942) BF16 affine and dense HIP dispatch tables
+
 hip(exl3): add routed expert-stack rot_in/linear and fp16 plain linear kernels
 
 changelog: remove duplicate #7658 entry under Unreleased
