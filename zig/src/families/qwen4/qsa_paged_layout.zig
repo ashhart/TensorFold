@@ -68,3 +68,41 @@ test "Qwen4 QSA scores paged layout: every mapping keeps its rows apart, a wrong
     }
     try std.testing.expectError(error.OnePage, scatter(a, &.{}, 0, .wrong));
 }
+
+test "Qwen4 QSA scores paged layout: equal stress rows pass the wrong table, distinct rows show the redirect" {
+    const a = std.testing.allocator;
+    for ([_]usize{ 129, 513, 4097 }) |blocks| {
+        // the device's stress fill: every pooled row the same 128 values, so a redirected page reads equal bytes
+        const stress = try a.alloc(u16, blocks * 128);
+        defer a.free(stress);
+        for (stress, 0..) |*v, i| v.* = if (i % 128 < 64) @as(u16, 0x42fe) else @as(u16, 0xc300);
+        for ([_]Mapping{ .contiguous, .reversed, .wrong }) |m| {
+            const p = try scatter(a, stress, blocks, m);
+            defer p.deinit(a);
+            var same: usize = 0;
+            for (0..blocks) |b| same += @intFromBool(std.mem.eql(u16, p.pool[row(p.table, b)..][0..128], stress[b * 128 ..][0..128]));
+            // equal pages: the exact-table oracles stay exact, and the wrong table's rows read equal bytes too
+            try std.testing.expectEqual(blocks, same);
+            if (m == .wrong) try std.testing.expectEqual(p.table[0], p.table[1]);
+        }
+        // the device witness's own data: 0x3f80 upward is a distinct positive bf16 real a row
+        const distinct = try a.alloc(u16, blocks * 128);
+        defer a.free(distinct);
+        for (distinct, 0..) |*v, i| v.* = 0x3f80 + @as(u16, @truncate(i / 128));
+        const p = try scatter(a, distinct, blocks, .reversed);
+        defer p.deinit(a);
+        const wrong = try a.dupe(i32, p.table);
+        defer a.free(wrong);
+        wrong[0] = wrong[1];
+        for (0..per) |b| {
+            // the wrong table's first page reads the second page's bytes: not its own, so the redirect is visible
+            try std.testing.expectEqualSlices(u16, distinct[(per + b) * 128 ..][0..128], p.pool[row(wrong, b)..][0..128]);
+            try std.testing.expect(!std.mem.eql(u16, distinct[b * 128 ..][0..128], p.pool[row(wrong, b)..][0..128]));
+        }
+        // every page's lead and 64-element tail stay NaN: unread poison cannot stand in for the difference
+        for (0..pages(blocks)) |pg| {
+            for (0..lead) |i| try std.testing.expectEqual(@as(u16, 0x7fc0), p.pool[pg * page_elems + i]);
+            for (0..64) |i| try std.testing.expectEqual(@as(u16, 0x7fc0), p.pool[pg * page_elems + lead + per * 128 + i]);
+        }
+    }
+}

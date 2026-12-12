@@ -29,6 +29,19 @@ const Backend = struct {
     plain: []f32 = undefined,
     output: []f32 = undefined,
     mapping: layout.Mapping = .reversed,
+    /// The device's routing witness on the same rig: distinct positive data, two tables over one pool.
+    route: struct {
+        query: []const u16 = undefined,
+        pages: layout.Pages = undefined,
+        wrong: layout.Pages = undefined,
+        pooled: []const u16 = undefined,
+        pos: []const i32 = undefined,
+        zero: []const i32 = undefined,
+        correct: []f32 = undefined,
+        redirected: []f32 = undefined,
+        flat: []f32 = undefined,
+        silent: []f32 = undefined,
+    } = .{},
     pub fn bind(b: *@This(), r: *Rig, f: common.Fixture, control: common.Control) !void {
         if (control != .production) return error.Qwen4ExistingKernelControl;
         const p = try layout.scatter(a, f.pooled, f.blocks, b.mapping);
@@ -42,6 +55,29 @@ const Backend = struct {
         @memset(positions, @intCast(f.blocks * 8 - 1));
         b.positions = @alignCast(std.mem.bytesAsSlice(i32, try r.add(std.mem.sliceAsBytes(positions), positions.len * 4)));
         b.plain = @alignCast(std.mem.bytesAsSlice(f32, try r.add(null, f.rows * f.blocks * 4)));
+        // the witness's data, independent of the gate's fill: positive queries over a distinct positive value a row
+        const queries = try a.alloc(u16, 4 * 128);
+        defer a.free(queries);
+        @memset(queries, ct.spec.toBf16(1));
+        const distinct = try a.alloc(u16, f.blocks * 128);
+        defer a.free(distinct);
+        for (distinct, 0..) |*v, i| v.* = ct.spec.toBf16(@floatFromInt(1 + @mod(i / 128, 200)));
+        const rt = try layout.scatter(a, distinct, f.blocks, .reversed);
+        defer rt.deinit(a);
+        const rw = try layout.scatter(a, distinct, f.blocks, .wrong);
+        defer rw.deinit(a);
+        b.route.query = @alignCast(std.mem.bytesAsSlice(u16, try r.add(std.mem.sliceAsBytes(queries), queries.len * 2)));
+        b.route.pages.pool = @alignCast(std.mem.bytesAsSlice(u16, try r.add(std.mem.sliceAsBytes(rt.pool), rt.pool.len * 2)));
+        b.route.pages.table = @alignCast(std.mem.bytesAsSlice(i32, try r.add(std.mem.sliceAsBytes(rt.table), rt.table.len * 4)));
+        b.route.wrong.pool = b.route.pages.pool;
+        b.route.wrong.table = @alignCast(std.mem.bytesAsSlice(i32, try r.add(std.mem.sliceAsBytes(rw.table), rw.table.len * 4)));
+        b.route.pooled = @alignCast(std.mem.bytesAsSlice(u16, try r.add(std.mem.sliceAsBytes(distinct), distinct.len * 2)));
+        // one row at the last position reads every page; position zero is past all work and stores nothing
+        const full = [_]i32{@intCast(f.blocks * 8 - 1)};
+        const empty = [_]i32{0};
+        b.route.pos = @alignCast(std.mem.bytesAsSlice(i32, try r.add(std.mem.sliceAsBytes(&full), 4)));
+        b.route.zero = @alignCast(std.mem.bytesAsSlice(i32, try r.add(std.mem.sliceAsBytes(&empty), 4)));
+        for ([_]*[]f32{ &b.route.correct, &b.route.redirected, &b.route.flat, &b.route.silent }) |x| x.* = @alignCast(std.mem.bytesAsSlice(f32, try r.add(null, (f.blocks + 64) * 4)));
         // added last: the rig hands its last slot to the gates as the output
         b.output = @alignCast(std.mem.bytesAsSlice(f32, try r.add(null, f.rows * f.blocks * 4)));
     }
@@ -52,6 +88,25 @@ const Backend = struct {
             plain(4, q, b.pooled, b.positions[row..], b.plain[row * f.blocks ..], f.blocks, 1);
         }
         if (!std.mem.eql(u8, std.mem.sliceAsBytes(b.output), std.mem.sliceAsBytes(b.plain))) return error.Qwen4PagedBytesDiffer;
+        try b.witness(f);
+    }
+    /// The device's wrong-page witness: equal pages may read equal bytes, so only this page-distinct cell differs.
+    fn witness(b: *@This(), f: common.Fixture) !void {
+        for ([_][]f32{ b.route.correct, b.route.redirected, b.route.flat, b.route.silent }) |x| @memset(std.mem.sliceAsBytes(x), 0xff);
+        // one row at the last position, every page read, so every page's score is stored exactly once
+        paged(4, b.route.query, b.route.pages, b.route.pos, b.route.correct, f.blocks, 1);
+        plain(4, b.route.query, b.route.pooled, b.route.pos, b.route.flat, f.blocks, 1);
+        paged(4, b.route.query, b.route.wrong, b.route.pos, b.route.redirected, f.blocks, 1);
+        // the same wrong table at position zero: the twin stores nothing there, so its poison stays unchanged
+        paged(4, b.route.query, b.route.wrong, b.route.zero, b.route.silent, f.blocks, 1);
+        // the correct map is still exactly the flat kernel on the same data, poison tails included
+        if (!std.mem.eql(u8, std.mem.sliceAsBytes(b.route.correct), std.mem.sliceAsBytes(b.route.flat))) return error.Qwen4RouteCorrectNotFlat;
+        // a table naming the wrong page must change the stored scores: the twin really reads through the table
+        if (std.mem.eql(u8, std.mem.sliceAsBytes(b.route.correct[0..f.blocks]), std.mem.sliceAsBytes(b.route.redirected[0..f.blocks]))) return error.Qwen4PagedWrongPagePassed;
+        // the redirected first page holds the second page's own scores, byte for byte: written, then rerouted
+        for (0..layout.per) |i| if (!std.mem.eql(u8, std.mem.sliceAsBytes(b.route.correct[layout.per + i ..][0..1]), std.mem.sliceAsBytes(b.route.redirected[i..][0..1]))) return error.Qwen4RouteRedirectNotRerouted;
+        // the no-work cell stays poison under the wrong table: unchanged bytes cannot stand in for the difference
+        for (b.route.silent) |v| if (@as(u32, @bitCast(v)) != 0xffffffff) return error.Qwen4RouteWroteWithoutWork;
     }
 };
 
@@ -108,5 +163,15 @@ test "Qwen4 QSA scores: batched rows from one POS0 cross the early return and th
             // the wrong table changes a row only where some stored score read the first page
             try std.testing.expectEqual(mapping != .wrong, same);
         }
+        // the device's positive regression: identical stress rows read equal bytes through the wrong table
+        const stress = try common.Fixture.make(m, rows, blocks, .stress, 0x367);
+        const swant = try m.alloc(f32, rows * blocks + tail);
+        @memset(std.mem.sliceAsBytes(swant), 0xff);
+        plain(@intCast(h), query, stress.pooled, &pos0, swant, blocks, rows);
+        const sp = try layout.scatter(m, stress.pooled, blocks, .wrong);
+        const sgot = try m.alloc(f32, rows * blocks + tail);
+        @memset(std.mem.sliceAsBytes(sgot), 0xff);
+        paged(@intCast(h), query, sp, &pos0, sgot, blocks, rows);
+        try std.testing.expect(std.mem.eql(u8, std.mem.sliceAsBytes(swant), std.mem.sliceAsBytes(sgot)));
     }
 }
