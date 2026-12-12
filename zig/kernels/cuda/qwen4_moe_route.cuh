@@ -21,8 +21,7 @@ __device__ __forceinline__ void route_emit(const int *ids, float *values, int *p
     }
 }
 #ifndef __CUDACC__
-// Serial oracle for the EXLR8 host fixture.
-// Ties retain the lower expert index; softmax normalizes the selected logits.
+// EXLR8 host oracle. Ties retain the lower expert index.
 template<int fault>
 __device__ __forceinline__ void route_row(const __nv_bfloat16 *logits, int *picks, __nv_bfloat16 *weights, unsigned repeat) {
     const int row = blockIdx.x;
