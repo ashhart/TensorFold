@@ -68,6 +68,14 @@ pub fn pinned(w: Weight, sk: u32) error{BadSplit}!Weight {
     return out;
 }
 
+const wave_mod = @import("qmmf_wave.zig");
+pub const wave_fill = wave_mod.wave_fill;
+pub const Wave = wave_mod.Wave;
+pub const validSlices = wave_mod.validSlices;
+pub const waveSplitK = wave_mod.waveSplitK;
+pub const waveSplitEnabled = wave_mod.waveSplitEnabled;
+pub const waveWeight = wave_mod.waveWeight;
+
 /// The base tile and slice meeting from shapes alone; Lane may enlarge a BF16 prompt tile on sm_12x.
 pub const Plan = struct { bm: u32, sk: u32, fused: bool, cluster: bool, reduce: bool };
 
@@ -126,7 +134,7 @@ pub const half_below_default: usize = 96;
 pub const half_below_wide: usize = 200;
 pub const quarter_below_default: usize = 128;
 
-fn halfBelow(sms: usize) !usize {
+pub fn halfBelow(sms: usize) !usize {
     const default = if (sms >= 96) half_below_wide else half_below_default;
     return @import("sys").environment.read(usize, "TF_QMMF_HALF_BELOW", default);
 }

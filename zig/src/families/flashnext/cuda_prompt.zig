@@ -209,6 +209,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
                 e.heads = e.layers[0].heads;
                 for (e.layers[0..e.n_layers]) |*l| if (!l.heads.eql(e.heads)) return error.UnexpectedTensor;
+                @import("cuda_dense_quant.zig").logOnce();
                 if (learned > 0) std.log.info("flashnext: the folder's Living Weights pockets hold {d} learned neurons beside the shared experts", .{learned});
                 e.store.loaded(); // every layer is on the device: no pinned staging, borrowed plane or open shard while serving
                 e.ngram = try ple.Ngram.init(gpa, io, e.model_dir);
