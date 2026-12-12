@@ -4,6 +4,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
         //! A shared expert keeps full dot products: gather BF16 intermediate rows, then write disjoint output columns.
         const wt = @import("cuda_prompt_wt.zig").NS(S);
+        const cuda = @import("cuda");
         const ops = @import("cuda_batch_ops.zig").NS(S);
         const mixed = @import("cuda_mixed_experts.zig").NS(S);
 
@@ -13,9 +14,22 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const dims = wt.dims;
             const glue = self.tri.own orelse return error.NativeGlueRequired;
             const width = if (native.split_shared) native.shared_width / 2 else native.shared_width;
-            try self.k.projectionMatmul(self.stream, s.mixed, dims, n, native.shared[0], s.shared_gate, s.native_part, .bf16);
-            try self.k.projectionMatmul(self.stream, s.mixed, dims, n, native.shared[1], s.shared_up, s.native_part, .bf16);
-            try glue.sharedSwiGLU(self.stream, s.shared_gate, s.shared_up, s.shared_act, n, width);
+            const fused = blk: {
+                if (!self.k.forms.shared_fuse) break :blk false;
+                const gate_w = native.shared[0].native orelse break :blk false;
+                const up_w = native.shared[1].native orelse break :blk false;
+                const sk_const = self.k.native_lane.skinny orelse break :blk false;
+                if (!cuda.qmmf_skinny.sharedSwigluEligible(n, gate_w, up_w, dims) or s.mixed % 16 != 0) break :blk false;
+                var sk = sk_const;
+                sk.pdl = self.k.pdl;
+                try sk.sharedSwiGLU(self.stream, s.mixed, dims, n, gate_w, up_w, s.shared_act, s.native_part);
+                break :blk true;
+            };
+            if (!fused) {
+                try self.k.projectionMatmul(self.stream, s.mixed, dims, n, native.shared[0], s.shared_gate, s.native_part, .bf16);
+                try self.k.projectionMatmul(self.stream, s.mixed, dims, n, native.shared[1], s.shared_up, s.native_part, .bf16);
+                try glue.sharedSwiGLU(self.stream, s.shared_gate, s.shared_up, s.shared_act, n, width);
+            }
             var input = s.shared_act;
             if (native.split_shared) {
                 const c = self.m.collective orelse return error.TensorParallelUnavailable;

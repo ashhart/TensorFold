@@ -664,6 +664,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_FLASHNEXT_SCALE_INDEX` | release, tool, test | other |
 | `TF_FLASHNEXT_SEED` | release, tool, test | other |
 | `TF_FLASHNEXT_SHARD_HEAD` | release, tool, test | other |
+| `TF_FLASHNEXT_SHARED_FUSE` | release, tool, test | other |
 | `TF_FLASHNEXT_SHARED_SIDE` | release, tool, test | other |
 | `TF_FLASHNEXT_SPLIT_DENSE` | release, tool, test | other |
 | `TF_FLASHNEXT_TABLE_WARM` | release, tool, test | other |
@@ -913,6 +914,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QMMF_HALF_BELOW` | release, tool, test | other |
 | `TF_QMMF_HALF_BN` | release, tool, test | other |
 | `TF_QMMF_PROMPT16_SMALLM` | release, tool, test | other |
+| `TF_QMMF_SKINNY_NA128` | release, tool, test | other |
 | `TF_QWEN27_COPIES` | release, tool, test | other |
 | `TF_QWEN27_FIT_FOOTPRINT_BYTES` | release, tool, test | other |
 | `TF_QWEN27_FIT_RAM_BYTES` | release, tool, test | other |

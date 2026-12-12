@@ -40,6 +40,18 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub fn run(pass: anytype, st: cuda.Stream, native: anytype, n: usize) !void {
             const s = pass.s;
             const glue = pass.tri.own orelse return error.NativeGlueRequired;
+            if (pass.k.forms.shared_fuse) {
+                if (native.shared[0].native) |gate_w| if (native.shared[1].native) |up_w| {
+                    if (pass.k.native_lane.skinny) |sk_const| {
+                        if (cuda.qmmf_skinny.sharedSwigluEligible(n, gate_w, up_w, dims) and s.mixed % 16 == 0) {
+                            var sk = sk_const;
+                            sk.pdl = pass.k.pdl;
+                            try sk.sharedSwiGLU(st, s.mixed, dims, n, gate_w, up_w, s.shared_act, s.native_part);
+                            return down(pass, st, s.shared_act, native, n);
+                        }
+                    }
+                };
+            }
             if (native.shared[0].native != null and native.shared[1].native != null) {
                 const many = [_]cuda.qmmf.Many{
                     .{ .w = native.shared[0].native.?, .out = s.shared_gate },
