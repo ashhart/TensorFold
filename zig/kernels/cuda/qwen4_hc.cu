@@ -102,6 +102,20 @@ TF_HC_POINTWISE(qwen4_hc_pointwise_bad_repeat,2)
 TF_HC_POINTWISE(qwen4_hc_pointwise_bad_tail,3)
 
 // Dense activation preserves the BF16 SiLU node before the up product.
+// One block saves the three consecutive input rows needed to restart from a GDN frame.
+extern "C" __global__ void __launch_bounds__(1024) tf_qwen4_gdn_save_conv(
+    uint4 *dest, const uint4 *projection, const uint4 *prior, unsigned long long stride,
+    unsigned long long input_stride, unsigned width) {
+    uint4 *frame = dest + blockIdx.x * stride;
+#pragma unroll
+    for (unsigned tap = 0; tap < 3; ++tap) {
+        const unsigned at = blockIdx.x + tap + 1;
+        const uint4 *src = at < 3 ? prior + at * width : projection + (at - 3) * input_stride;
+        for (unsigned i = threadIdx.x; i < width; i += blockDim.x)
+            frame[tap * width + i] = src[i];
+    }
+}
+
 template<int CONTROL>
 __device__ __forceinline__ void qwen4_dense_run(const unsigned short* gate,const unsigned short* up,unsigned short* out,int width,int repeat) {
     const int row=blockIdx.x,col=blockIdx.y*blockDim.x+threadIdx.x;
@@ -123,18 +137,4 @@ extern "C" __global__ void __launch_bounds__(256) qwen4_dense_act_bad_repeat(con
 }
 extern "C" __global__ void __launch_bounds__(256) qwen4_dense_act_bad_tail(const unsigned short* gate,const unsigned short* up,unsigned short* out,int width,int repeat) {
     qwen4_dense_run<3>(gate,up,out,width,repeat);
-}
-
-// One block saves the three consecutive input rows needed to restart from a GDN frame.
-extern "C" __global__ void __launch_bounds__(1024) tf_qwen4_gdn_save_conv(
-    uint4 *dest, const uint4 *projection, const uint4 *prior, unsigned long long stride,
-    unsigned long long input_stride, unsigned width) {
-    uint4 *frame = dest + blockIdx.x * stride;
-#pragma unroll
-    for (unsigned tap = 0; tap < 3; ++tap) {
-        const unsigned at = blockIdx.x + tap + 1;
-        const uint4 *src = at < 3 ? prior + at * width : projection + (at - 3) * input_stride;
-        for (unsigned i = threadIdx.x; i < width; i += blockDim.x)
-            frame[tap * width + i] = src[i];
-    }
 }
