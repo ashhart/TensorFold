@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+metal: fuse EXL3 rotate_in into opt-in one-pass row walk preserving bit-exact output (#7746). Thanks to @EugeneClaw.
+
 - ernie5_5: split a prompt chunk's indexer rows across two ranks (#7712). Thanks to @Bizuayeu.
 
 cuda: size Qwen3.5 disk-reuse startup probe window to lane capacity so 4K context windows start cleanly
