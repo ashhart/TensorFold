@@ -396,3 +396,51 @@ test "grammar parallel: mixed constrained and free streams keep serial bytes whe
     try t.expectEqual(@as(usize, 0), threaded.engine.activeCount());
     for (0..6) |i| try t.expectEqual(serial.classes[i].at, threaded.classes[i].at);
 }
+
+test "grammar parallel: spare rows extend each chain independently and roll back every matcher" {
+    var f: Fixture = .{};
+    try f.init(4, .plain);
+    defer f.deinit();
+    f.cfg.shared_grammar = true;
+    f.cfg.family_streams = true;
+    f.cfg.family_width = 8;
+    f.cfg.batch_rows = 12;
+    for (f.streams[0..4]) |*s| s.drafts = true;
+    try parallel.constrain(&f.engine, f.plans[0..4]);
+    for (f.plans[0..4], f.matchers[0..4]) |p, m| {
+        try t.expectEqual(win.Kind.grammar, p.kind);
+        try t.expectEqualSlices(u32, &.{ m.token(0), m.token(1) }, p.tokens);
+        try t.expectEqual(3 * 7760, p.masks.len);
+        try t.expectEqual(0, m.at);
+    }
+}
+
+test "grammar parallel: respect assigned rows, no drafts, completion budget and plain rounds" {
+    const Budget = @import("grammar_share.zig").Budget;
+    var f: Fixture = .{};
+    try f.init(4, .plain);
+    defer f.deinit();
+    const plans = f.plans[0..4];
+    f.cfg.family_streams = true;
+    f.cfg.family_width = 8;
+    f.cfg.batch_rows = 14;
+    for (f.streams[0..3]) |*s| s.drafts = true;
+    f.streams[1].max_new = 2;
+    plans[2].kind = .copy;
+    plans[2].tokens = &.{ 2, 3 };
+    try t.expectEqual(0, Budget.init(&f.engine, plans, false).extra);
+    f.cfg.shared_grammar = true;
+    const budget = Budget.init(&f.engine, plans, false);
+    try t.expectEqual(4, budget.allow(plans[0]));
+    try t.expectEqual(1, budget.allow(plans[1]));
+    try t.expectEqual(0, budget.allow(plans[2]));
+    try t.expectEqual(0, budget.allow(plans[3]));
+    try t.expectEqual(0, Budget.init(&f.engine, plans, true).extra);
+    f.cfg.plain_streams = 4;
+    try t.expectEqual(0, Budget.init(&f.engine, plans, false).extra);
+    f.cfg.plain_streams = 0;
+    f.cfg.batch_rows = 6;
+    try t.expectEqual(0, Budget.init(&f.engine, plans, false).extra);
+    f.cfg.batch_rows = 128;
+    try t.expectEqual(7, Budget.init(&f.engine, plans, false).extra);
+}
