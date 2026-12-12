@@ -70,4 +70,8 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, fa
     const vs_contract_run = b.addRunArtifact(b.addTest(.{ .root_module = vs_contract }));
     b.step("test-flashnext-gdn-vsplit-contract-host", "Real parallel-V launch packing, complete adapter compile and independent FP32 witness without devices").dependOn(&vs_contract_run.step);
     all.dependOn(&vs_contract_run.step);
+    const gdn_wy = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/cuda_gdn_wy_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
+    const gdn_wy_run = b.addRunArtifact(b.addTest(.{ .root_module = gdn_wy }));
+    b.step("test-flashnext-gdn-wy-host", "Chunked-WY TF32 Tensor-Core GDN prefill math and contract, without a GPU").dependOn(&gdn_wy_run.step);
+    all.dependOn(&gdn_wy_run.step);
 }
