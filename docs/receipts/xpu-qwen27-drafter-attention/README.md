@@ -1,6 +1,7 @@
 # XPU Qwen3.8-27B: keep the drafter's prompt window, then make its attention and one-stream decode cheaper
 
-Receipts for three commits on `main` at `8520b7a49f`, measured on 2026-12-11:
+Receipts for four commits on `main` at `8520b7a49f`, measured on 2026-12-11 (the contract and `perf_receipt` again on
+2026-12-12 for the fourth):
 
 - `a6942c2c40`, the guard. `Drafter.skip(n)` sets the context's `start` to its `end` (`zig/src/xpu/drafter.zig`), and
   the prompt feed called it for every chunk, `skip(0)` included. Each chunk that skipped no rows therefore dropped the
@@ -12,6 +13,8 @@ Receipts for three commits on `main` at `8520b7a49f`, measured on 2026-12-11:
   update runs key by key as in dattn; its running max is a subgroup prefix max of the same scores. Bytes equal.
 - `b353a2786b`: `attn_decode1`, `attn_decode` with its multi-stream, KV-cap and prefix branches fixed at compile time,
   used for one bf16 stream at TP 1. Same arithmetic in the same order. Bytes equal.
+- `e90b273600`: the kernel contract runs `attn_decode1` on `attn_decode`'s fixture inputs (one `input_group` for both
+  registrations in `zig/tests/xpu/contract_attn.zig`). Test only; the served binary does not change.
 
 With the window kept, the drafter attends up to `WIN` = 2,047 prompt positions every round instead of a few: its
 acceptance rises (the needle prompt: 3.74 to 6.55 tokens a round), and so does its cost, which is why the guard alone
@@ -20,9 +23,10 @@ is slower than `main` at most lengths. The two kernels take that cost back.
 ## Builds and hardware
 
 - Binaries: `zig build xpu-native -Doptimize=ReleaseFast -Dxpu=true -Docloc=/usr/bin/ocloc -Dxpu-device=bmg
-  -Dngen-include=<nGEN>`. `binaries.sha256`: main (`ead0ae38…`), main + guard (`dc07c70d…`), head (`c031f71a…`);
-  main and head are the binaries `perf-receipt.json` records. The guard binary was built before two lines of the
-  guard's test changed, and the head binary was rebuilt at `b353a2786b` after the last comment change: same SHA-256.
+  -Dngen-include=<nGEN>`. `binaries.sha256`: main (`ead0ae38…`), main + guard (`dc07c70d…`), head (`c031f71a…`); main
+  and head are the binaries `perf-receipt.json` records. The guard binary was built before two lines of the guard's test
+  changed, and the head binary was rebuilt at `b353a2786b` after the last comment change, and at `e90b273600`: same
+  SHA-256.
 - Cards: two Intel Arc Pro B70 (BMG-G31, PCI id `0xe223`), one behind a PCIe 5.0 x16 root port and one behind a
   PCIe 4.0 x4 root port (`environment.out`, which also prints each device's own link line). Every timing ran with
   `ZE_AFFINITY_MASK=0` and nothing else started on the other card; the byte benches and the kernel contract ran with
@@ -43,21 +47,25 @@ is slower than `main` at most lengths. The two kernels take that cost back.
   lone feed at a 1,500-token prompt in chunks of 1,024 (`expected 0, found 1024`), and the drafted feed at 28,946
   tokens in chunks of 4,096 (`expected 26899, found 28672`). The lone test also covers prompts of 2,047, 2,560, 28,946
   and 30,000 tokens; it stops at its first failure.
-- `contract/drafter-attention.out` (`zig build xpu-drafter-attention-contract`, card 1): `dscore4` + `dchain_s`
-  against `dattn` on 50 served cells, three repeats each, byte-equal; a NaN key, 12 of 12 equal; 6 cells of 2 and 3
-  KV blocks, byte-equal, with two controls red: the blocks' caches swapped, and a context start moved back to
-  `end - WIN`. The cells are built in `zig/tests/xpu/drafter_attention.zig`: rows 1, 4 and 5, ends 17, 2,080 and
-  8,195, and the 2,080 block with its context start at `end - 100`, above `end - WIN`. The split-grid bench (`dattn_scores` + `dattn_replay`): 50 cells byte-equal
-  on five repeats; its control, the replay one key short, goes red in all 50.
-- `contract/contract-run.out` (`zig build tf-xpu-contract-run -Dxpu-contract=true`, card 1): 58 kernels pass gates 1-4,
-  0 fail; 38 planted controls, 38 red. `attn_decode1` against `attn_decode` on its 20 shapes: bit-equal, five repeats
-  byte-identical, nonfinite and sums PASS. The first line (`Size of SLM (163840) larger than available`) is printed by
-  main's runner too (`docs/receipts/xpu-qwen27-attn-exp/contract/contract-run-main.out`); a NUL byte after it was
-  removed from this copy.
-- The device logs ran on earlier builds of the two kernel commits, before the guard went under them. Since the
-  drafter log, `zig/kernels`, `zig/tests/xpu`, `zig/src/xpu` and `zig/build` changed by one comment
-  (`zig/src/xpu/drafter.zig`); since the contract log, also by the drafter byte test's context-start cell (not part of
-  the contract runner) and two more comments (`zig/build/xpu.zig`, `drafter_attention.cl`).
+- `contract/drafter-attention.out` (`zig build xpu-drafter-attention-contract`, card 1): `dscore4` + `dchain_s` against
+  `dattn` on 50 served cells, three repeats each, byte-equal; a NaN key, 12 of 12 equal; 6 cells of 2 and 3 KV blocks,
+  byte-equal, with two controls red: the blocks' caches swapped, and a context start moved back to `end - WIN`. The
+  cells are built in `zig/tests/xpu/drafter_attention.zig`: rows 1, 4 and 5, ends 17, 2,080 and 8,195, and the 2,080
+  block with its context start at `end - 100`, above `end - WIN`. The split-grid bench (`dattn_scores` +
+  `dattn_replay`): 50 cells byte-equal on five repeats; its control, the replay one key short, goes red in all 50.
+- `contract/contract-run.out` (`zig build tf-xpu-contract-run -Dxpu-contract=true` at `e90b273600`, card 1): 58 kernels
+  pass gates 1-4, 0 fail; 38 planted controls, 38 red. `attn_decode` + `attn_merge` and `attn_decode1` + `attn_merge`
+  share the input group `xpu attn_decode + attn_merge (bf16 cache, tree)`, so their fixture seed (`inputSeed` in
+  `zig/src/core/contract/gates.zig`: the group, else the kernel's name) and every input buffer are the same. On those
+  inputs each pair is compared with upstream `1a5644892`'s `attn_decode` + `attn_merge`, run on the same input buffers:
+  20 shapes bit-equal, five repeats byte-identical, nonfinite and sums PASS, for both. `attn_decode1` therefore equals
+  `attn_decode` byte for byte on those 20 shapes. The three attention controls stay red at shapes: the merge losing its
+  last slice, `attn_decode` on the old launch grid, its exponential vector half filled. The first line (`Size of SLM
+  (163840) larger than available`) is printed by main's runner too
+  (`docs/receipts/xpu-qwen27-attn-exp/contract/contract-run-main.out`); a NUL byte after it was removed from this copy.
+- The drafter log ran on an earlier build of the drafter-attention commit, before the guard went under it. Since then
+  `zig/kernels`, `zig/tests/xpu`, `zig/src/xpu` and `zig/build` changed by one comment (`zig/src/xpu/drafter.zig`) and
+  by the input group in `zig/tests/xpu/contract_attn.zig`, which the drafter bench does not build.
 
 ## Speed
 
@@ -66,12 +74,13 @@ speed, not output.
 
 ### perf_receipt
 
-`perf-receipt.json`, from `tools/perf_receipt.py run` (`scripts/chain5.sh`), `verify --expect-base
-8520b7a49f18ce9955e216fdfe969a6807ddef7b --expect-head b353a2786b87e59fb8b27093241ef5a44ebd791f`: PASS
-`958aa3a01204394a`. Aggregate 142.233 → 158.954 tok/s, **+11.8 %**, base noise 0.509 %; tokens equal on all five
-prompts, `--check-draft` equal, the planted seed control diverged. `logprobs_long` (16,384 generated tokens) 143.279 →
-160.487, +12.0 %; the four short prompts (one request each from an arm's last round: 128 tokens, `prose_seeded` 64)
-+0.7 to +0.9 %. An earlier run on the same two binaries, before the commits were rewritten, gave +11.7 %.
+`perf-receipt.json`, from `tools/perf_receipt.py run` (`scripts/chain6.sh`), `verify --expect-base
+8520b7a49f18ce9955e216fdfe969a6807ddef7b --expect-head e90b2736007abe13bfe09270cc0e9fce83d9c909`: PASS
+`26b6120253002707`. Aggregate 142.278 → 158.924 tok/s, **+11.7 %**, base noise 0.55 %; tokens equal on all five
+prompts, `--check-draft` equal, the planted seed control diverged. `logprobs_long` (16,384 generated tokens) 143.321 →
+160.638, +12.1 %; the four short prompts (one request each from an arm's last round: 128 tokens, `prose_seeded` 64)
++0.7 to +1.6 %. Two earlier runs on the same two binaries, for earlier head commits, gave +11.8 % and
++11.7 %.
 
 ### Prompt lengths: main, main + guard, head
 
