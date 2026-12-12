@@ -3,6 +3,7 @@
 #include <cuda_fp8.h>
 #include <stdint.h>
 
+#include "common/vec.cuh"
 #include "experts.cuh"
 #include "mma4.cuh"
 #include "nvfp4q.cuh"
@@ -40,15 +41,6 @@ __device__ __forceinline__ uint32_t pack_block(const uint32_t (&c)[16], int tl) 
 #pragma unroll
     for (int i = 0; i < 8; ++i) w |= c[P[i] + 4 * tl] << (4 * i);
     return w;
-}
-
-__device__ __forceinline__ void unpack8(const uint4& v, float* f) {
-    const uint32_t w[4] = {v.x, v.y, v.z, v.w};
-#pragma unroll
-    for (int i = 0; i < 4; ++i) {
-        f[2 * i] = __uint_as_float(w[i] << 16);
-        f[2 * i + 1] = __uint_as_float(w[i] & 0xFFFF0000u);
-    }
 }
 
 // A packed e4m3 scale quad with its sign bits cleared and the NaN byte (0x7F) read as the largest finite (0x7E).
@@ -220,8 +212,8 @@ extern "C" __global__ void __launch_bounds__(256)
     float amax = 0.0f;
     for (int b = lane; b < nblk; b += 32) {
         float f[16];
-        tf_w4a4::unpack8(__ldg(src + 2 * b), f);
-        tf_w4a4::unpack8(__ldg(src + 2 * b + 1), f + 8);
+        tf_common::unpack8(__ldg(src + 2 * b), f);
+        tf_common::unpack8(__ldg(src + 2 * b + 1), f + 8);
 #pragma unroll
         for (int i = 0; i < 16; ++i) amax = tf_w4a4::max_nan(amax, fabsf(f[i]));
     }
@@ -235,8 +227,8 @@ extern "C" __global__ void __launch_bounds__(256)
     if (lane == 0) inv_g[row] = 1.0f / g;
     for (int b = lane; b < nblk; b += 32) {
         float f[16];
-        tf_w4a4::unpack8(__ldg(src + 2 * b), f);
-        tf_w4a4::unpack8(__ldg(src + 2 * b + 1), f + 8);
+        tf_common::unpack8(__ldg(src + 2 * b), f);
+        tf_common::unpack8(__ldg(src + 2 * b + 1), f + 8);
         float bm = 0.0f;
 #pragma unroll
         for (int i = 0; i < 16; ++i) bm = tf_w4a4::max_nan(bm, fabsf(f[i]));
