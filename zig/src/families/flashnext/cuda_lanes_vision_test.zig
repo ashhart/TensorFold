@@ -8,6 +8,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         pub fn Cases(comptime F: type) type {
             return struct {
+                test {
+                    _ = @import("cuda_rank_resume_test.zig").NS(S).Cases(F.Cuda);
+                }
                 test "--vision on a checkpoint without a vision tower is refused by name before a stream, a module or a buffer" {
                     const a = std.testing.allocator;
                     var tmp = std.testing.tmpDir(.{});
