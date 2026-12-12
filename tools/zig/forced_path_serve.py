@@ -267,8 +267,9 @@ class Server:
                 body = {"model": "forced-path-sweep", "messages": [{"role": "user", "content": a.prompt}],
                         "temperature": 0, "max_tokens": a.max_tokens, "return_token_ids": True, "stream": False,
                         **case.get("request", {})}
+                route = "completions" if case.get("scenario") == "raw-tail" else "chat/completions"
                 def send(request_body):
-                    request = urllib.request.Request(f"http://127.0.0.1:{a.port}/v1/chat/completions",
+                    request = urllib.request.Request(f"http://127.0.0.1:{a.port}/v1/{route}",
                                                      data=json.dumps(request_body).encode(), headers={"Content-Type": "application/json"})
                     with urllib.request.urlopen(request, timeout=a.request_timeout) as response:
                         return json.loads(response.read())
@@ -276,6 +277,10 @@ class Server:
                     import forced_path_cache
                     reply = forced_path_cache.run(send, body, a.cache_pressure_conversations,
                                                   a.cache_pressure_words, parse_reply)
+                elif case.get("scenario") == "raw-tail":
+                    import forced_path_tail
+                    raw = {key: value for key, value in body.items() if key != "messages"}
+                    reply = forced_path_tail.run(send, raw, a.tail_sentences, a.tail_grid, parse_reply, case.get("witness"))
                 else:
                     reply = send(body)
             finally:
@@ -305,6 +310,8 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--cache-gib", type=float, default=0.5)
     parser.add_argument("--cache-pressure-conversations", type=int, default=32)
     parser.add_argument("--cache-pressure-words", type=int, default=128)
+    parser.add_argument("--tail-sentences", type=int, default=480, help="raw-tail prompt size; it must cross one natural cut")
+    parser.add_argument("--tail-grid", type=int, default=4096, help="natural prefill cut the raw-tail prompt crosses")
     parser.add_argument("--env", action="append", default=[], type=key_value,
                         help="fixed KEY=VALUE needed by this checkpoint, after the clean TF environment")
     parser.add_argument("--serve-arg", action="append", default=[], help="one extra native serve argument; repeat as needed")
@@ -313,6 +320,8 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("token and timeout values must be positive")
     if args.cache_pressure_conversations < 2 or args.cache_pressure_words < 1:
         parser.error("cache pressure requires two conversations and a positive history size")
+    if args.tail_sentences < 1 or args.tail_grid < 1:
+        parser.error("the raw tail scenario requires positive sentences and grid")
     return args
 
 
