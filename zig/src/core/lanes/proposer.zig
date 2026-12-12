@@ -100,6 +100,8 @@ pub const SuffixLookup = struct {
     proposed_tokens: i64 = 0,
     judged_tokens: i64 = 0,
     accepted_tokens: i64 = 0,
+    voted_tokens: u64 = 0,
+    voted_accepted: u64 = 0,
     silenced_rounds: i64 = 0, // asks the silence answered empty (Python's name: a round may ask more than once)
     last_match: i64 = 0,
     last_confident: bool = false,
@@ -362,6 +364,10 @@ pub const SuffixLookup = struct {
         s.judged_tokens += proposed;
         s.accepted_tokens += accepted;
         if (proposed <= 0) return;
+        if (s.last_source == .vote) {
+            s.voted_tokens +|= @intCast(proposed);
+            s.voted_accepted +|= @intCast(accepted);
+        }
         if (s.last_source == .replay) {
             s.replay.observe(@intCast(proposed), @intCast(accepted));
             return;
