@@ -34,7 +34,7 @@ const Backend = struct {
         const kernels = b.kernels;
         // As production's encode routes it: the split kernel where its plan takes the shape, else the tile kernel.
         const result = if (b.split)
-            (if (kernels.encodeSplit(kernels.split orelse return error.SplitNotLoaded, pass.e, p, b.views[0], b.views[1], b.views[2], b.views[3], b.views[4])) |taken| (if (!taken) kernels.testEncode(pass.e, p, b.views[0], b.views[1], b.views[2], b.views[3], b.views[4], .production, repetition)) else |err| err)
+            b.launchSplit(pass.e, p, control, repetition)
         else if (b.fast)
             kernels.testEncodeFast(pass.e, p, b.views[0], b.views[1], b.views[2], b.views[3], b.views[4], @fromBackingInt(@backingInt(control)), repetition)
         else
@@ -46,9 +46,23 @@ const Backend = struct {
         };
         try r.finish(pass);
     }
+    fn launchSplit(b: *Backend, enc: metal.ComputeEncoder, p: tf.weight_only.Params, control: common.Control, repetition: c_int) !void {
+        const k = b.kernels;
+        const pipe = switch (control) {
+            .production => k.split,
+            .sums => k.split_bad_groups,
+            else => return error.WeightOnlyControl,
+        } orelse return error.SplitNotLoaded;
+        const taken = try k.encodeSplit(pipe, enc, p, b.views[0], b.views[1], b.views[2], b.views[3], b.views[4]);
+        // These guarded fixtures are aligned; supported small shapes must actually select split, all others fall back.
+        const expected = p.rows >= 1 and p.rows <= 8 and p.group == 64 and p.k > 0 and @mod(p.k, 64) == 0 and
+            @as(i64, @divTrunc(p.k, 64)) * p.rows <= 4096 and (p.format == .bf16 or p.format == .mlx4 or p.format == .mlx8);
+        if (taken != expected) return error.WeightOnlySplitPathNotObserved;
+        if (!taken) try k.testEncode(enc, p, b.views[0], b.views[1], b.views[2], b.views[3], b.views[4], .production, repetition);
+    }
 };
 pub const Case = common.Case(contract, Backend);
-/// Variants the split kernel takes (group 64 bf16, mlx4 and mlx8), each its production case only.
+/// Each split format has a production case and a wrong-group control checked by the accumulation gate.
 const split_variants = blk: {
     var n: usize = 0;
     for (common.variants) |v| if (splits(v)) {
@@ -59,7 +73,7 @@ const split_variants = blk: {
 fn splits(v: common.Variant) bool {
     return v.group == 64 and (v.format == .bf16 or v.format == .mlx4 or v.format == .mlx8);
 }
-pub const count = 2 * common.variants.len * std.enums.values(common.Control).len + split_variants;
+pub const count = 2 * common.variants.len * std.enums.values(common.Control).len + 2 * split_variants;
 pub const Kernels = api.Kernels;
 pub fn text(a: std.mem.Allocator) ![]u8 {
     return api.source(a, sources.core_weight_only_body, sources.core_weight_only, true);
@@ -71,8 +85,8 @@ pub fn collect(a: std.mem.Allocator, device: metal.Device, queue: metal.Queue, k
         cases[i] = .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .backend = .{ .kernels = kernels, .fast = fast }, .format = variant.format, .group = variant.group, .scale_kind = variant.scale_kind, .control = control };
         i += 1;
     };
-    for (common.variants) |variant| if (splits(variant)) {
-        cases[i] = .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .backend = .{ .kernels = kernels, .split = true }, .format = variant.format, .group = variant.group, .scale_kind = variant.scale_kind, .control = .production };
+    for (common.variants) |variant| if (splits(variant)) for ([_]common.Control{ .production, .sums }) |control| {
+        cases[i] = .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .backend = .{ .kernels = kernels, .split = true }, .format = variant.format, .group = variant.group, .scale_kind = variant.scale_kind, .control = control };
         i += 1;
     };
     for (cases[0..i]) |*case| {
