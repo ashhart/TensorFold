@@ -192,3 +192,59 @@ test "Qwen4 PLE read-ahead: a hint that fails leaves the staged rows as they are
     try t.expectEqualSlices(u16, off.values.items, on.values.items);
     try t.expectEqual(@as(usize, 0), recorder.ranges.items.len);
 }
+
+test "Qwen4 PLE read-ahead: stale advice cannot replace a changed candidate or its accepted history" {
+    var policy = try ngram.Policy.init(t.allocator, 3, 2, 64, 0, 700, 7, 1);
+    defer policy.deinit();
+    const view = policy.view();
+    const total = view.offsets[view.offsets.len - 1] + @as(usize, @intCast(view.sizes[view.sizes.len - 1]));
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var table = try Table.open(tmp, (total + 1) / 2);
+    defer table.close();
+    var recorder: Recorder = .{};
+    defer recorder.ranges.deinit(t.allocator);
+    const old = [_]u32{ 3, 8, 7, 15, 13 };
+    var actual = old;
+    for (0..old.len) |at| {
+        actual = old;
+        try ple_rows.adviseWindow(t.allocator, &table, "t", view, 0, &.{ 9, 4 }, &actual, width, {}, recorder.advise());
+        actual[at] += 5;
+        const history = [_]u32{ 9, 31 };
+        var full: Rows = .{};
+        defer full.values.deinit(t.allocator);
+        try ple_rows.stage(t.failing_allocator, &table, "t", view, 0, &history, &actual, width, {}, &full, null);
+        const expected = history ++ actual;
+        for (0..actual.len) |i| {
+            var isolated: Rows = .{};
+            defer isolated.values.deinit(t.allocator);
+            try ple_rows.stage(t.allocator, &table, "t", view, 0, expected[0 .. history.len + i], actual[i..][0..1], width, {}, &isolated, null);
+            const off = i * 4 * width;
+            try t.expectEqualSlices(u16, isolated.values.items, full.values.items[off..][0 .. 4 * width]);
+        }
+    }
+    try t.expect(recorder.ranges.items.len > 0);
+}
+
+test "Qwen4 PLE read-ahead: one fresh index window serves advice and lookup across size changes" {
+    var policy = try ngram.Policy.init(t.allocator, 3, 2, 64, 0, 700, 7, 1);
+    defer policy.deinit();
+    const view = policy.view();
+    var tokens: [80]u32 = @splat(7);
+    var window: ple_rows.Window = .{};
+    defer window.deinit(t.allocator);
+    try t.expectError(error.OutOfMemory, window.select(t.failing_allocator, view, 0, &.{}, &tokens));
+    for ([_]usize{ 0, 1, 9, 64, 65, 80, 2, 66 }) |n| {
+        const a = if (n <= 64) t.failing_allocator else t.allocator;
+        if (n > 0) tokens[n - 1] +%= 1;
+        const history = [_]u32{ 9, @intCast(n % 30) };
+        const ids = try window.select(a, view, 0, &history, tokens[0..n]);
+        try t.expectEqual(n * 4, ids.len);
+        var tail = history;
+        var expected: [4]usize = undefined;
+        for (tokens[0..n], 0..) |token, i| {
+            try view.step(&tail, token, &expected);
+            try t.expectEqualSlices(usize, &expected, ids[i * 4 ..][0..4]);
+        }
+    }
+}
