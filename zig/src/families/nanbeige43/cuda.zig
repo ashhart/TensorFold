@@ -246,6 +246,28 @@ test "Nanbeige admits the INT4 release's config, which declares an int8 g128 mod
     try std.testing.expectEqual(@as(?pq.Scheme, null), storage.schemeOf("lm_head"));
 }
 
+test "Nanbeige refuses an int8 group that names all 154 projections: the release's split is 121 int4 and 33 int8" {
+    const a = std.testing.allocator;
+    const int4 = @embedFile("config_int4_fixture.json");
+    const open = "\"group_1\": {\n        \"targets\": [";
+    const from = std.mem.indexOf(u8, int4, open).? + open.len;
+    const to = std.mem.indexOfScalarPos(u8, int4, from, ']').?;
+    var json: std.ArrayList(u8) = .empty;
+    defer json.deinit(a);
+    try json.appendSlice(a, int4[0..from]);
+    for (0..c.physical_layers) |i| for (c.projections, 0..) |part, k| {
+        const sep = if (i == 0 and k == 0) "" else ",";
+        try json.print(a, "{s}\"model.layers.{d}.{s}\"", .{ sep, i, part });
+    };
+    try json.appendSlice(a, int4[to..]);
+    var why: @import("core").quant.pack_quantized.Why = .{};
+    try std.testing.expectError(error.NanbeigeQuantization, c.admitStorage(a, json.items, &why));
+    const says = "0 int4 g32 and 154 int8 g128 projections, the release has 121 and 33";
+    try std.testing.expect(std.mem.indexOf(u8, why.text(), says) != null);
+    var storage = try c.admitStorage(a, int4, &why);
+    storage.deinit();
+}
+
 test "Nanbeige refuses other int4 schemes, the FP8 and INT8 releases and a quantized KV cache by name from config.json" {
     const a = std.testing.allocator;
     const int4 = @embedFile("config_int4_fixture.json");
