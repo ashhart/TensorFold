@@ -350,6 +350,12 @@ pub const CommandBuffer = struct {
     }
 };
 
+/// A recording runs its encoders in order, so a fence holds nothing and allocates nothing.
+pub const Fence = struct {
+    id: objc.Id = @ptrFromInt(1),
+    pub fn deinit(_: Fence) void {}
+};
+
 pub const BlitEncoder = struct {
     record: *Record,
     pub fn copy(e: BlitEncoder, from: Buffer, at: usize, to: Buffer, out: usize, n: usize) void {

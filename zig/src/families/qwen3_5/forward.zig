@@ -128,7 +128,7 @@ pub fn run(m: *Model, s: *st.Scratch, segments: []const Segment, tokens: []const
             base += seg.rows;
         }
     }
-    e.end();
+    publish(m, cb, e, s, segments, record);
     cb.commit();
     cb.wait();
     if (cb.failure()) |msg| {
@@ -141,9 +141,24 @@ pub fn run(m: *Model, s: *st.Scratch, segments: []const Segment, tokens: []const
         const logit_row = if (head == .all) base + seg.rows - 1 else 0;
         if (!(fast and gpu_picks.len > 0 and gpu_picks[i]))
             @memcpy(seg.cache.logits.contents()[0 .. c.vocab * 2], (s.logits.contents() + logit_row * c.vocab * 2)[0 .. c.vocab * 2]);
-        seg.cache.commit(s, base, seg.rows, record);
+        seg.cache.commit(base, seg.rows, record);
         base += seg.rows;
     }
+}
+
+/// Ends the pass's kernels, then copies each segment's newest states into its cache on the GPU, after them.
+fn publish(m: *Model, cb: mtl.CommandBuffer, e: mtl.ComputeEncoder, s: *st.Scratch, segments: []const Segment, record: bool) void {
+    // runPartial's tap waits on its first buffer; ANE handoffs open each encoder behind the last: covers every kernel
+    e.updateFence(m.fence.id);
+    e.end();
+    const bl = cb.blit();
+    bl.waitForFence(m.fence.id);
+    var base: usize = 0;
+    for (segments) |seg| {
+        seg.cache.publish(s, bl, base, seg.rows, record);
+        base += seg.rows;
+    }
+    bl.end();
 }
 
 /// Partial forward to `layer_sem`; residuals at `layer_lex` -> `tap_lex`, at `layer_sem` -> `s.h` (bf16).
@@ -208,7 +223,7 @@ pub fn runPartial(
         enc.sync();
         try mlp(&enc, &cb, s, block, i, total);
     }
-    enc.e.end();
+    publish(m, cb, enc.e, s, &segs, false);
     cb.commit();
     cb.wait();
     if (cb.failure()) |msg| {
@@ -216,7 +231,7 @@ pub fn runPartial(
         return error.GpuFailed;
     }
     if (m.ane) |sh| try sh.drain();
-    cache.commit(s, 0, total, false);
+    cache.commit(0, total, false);
 }
 
 fn deltaProjection(enc: Encoder, s: *st.Scratch, d: wts.Delta, total: usize) void {

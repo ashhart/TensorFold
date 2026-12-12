@@ -22,6 +22,7 @@ pub const ComputeEncoder = @import("command.zig").ComputeEncoder;
 pub const BlitEncoder = @import("command.zig").BlitEncoder;
 pub const SharedEvent = @import("sync.zig").SharedEvent;
 pub const Event = @import("sync.zig").Event;
+pub const Fence = @import("sync.zig").Fence;
 pub const IndirectCommandBuffer = @import("icb.zig").IndirectCommandBuffer;
 pub const IndirectCommand = @import("icb.zig").Command;
 pub const ResidencySet = @import("residency.zig").ResidencySet;
