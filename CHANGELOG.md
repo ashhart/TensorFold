@@ -15,6 +15,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - fitq: support mixed-code Inkling core groups in fitq_multi (#7633). Thanks to @shanedertrain.
 
 - Lanes: opt-in `TF_SUFFIX_VOTE=1` (off by default) drafts a short continuation when at least three recent suffix matches agree on it; the target verifies every drafted token, so replies stay exact. Unset, `0` and the default path are unchanged.
+- Metal: `TF_LOAD_DIRECT=1` reads copied checkpoint shards past the macOS file cache (`F_NOCACHE`); off by default, so unset or `0` loads as before, and blank or other text stops a Metal start by name. Other backends read the setting as before (#7654). Thanks to @joshuaswarren.
 
 - perf(hip): reduce LDS and vectorize Flash Next sparse_lanes attention (#7556). Thanks to @AbrahamCete.
 

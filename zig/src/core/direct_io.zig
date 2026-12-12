@@ -35,15 +35,20 @@ pub const File = struct {
     /// macOS F_NOCACHE: aligned reads bypass the file cache; a failed fcntl leaves this false.
     nocache: bool,
 
-    /// `path` read-only, direct when its file system allows it, else through the page cache.
+    /// `path` read-only, O_DIRECT where allowed; macOS hints F_NOCACHE only for TF_LOAD_DIRECT=1, read before opening.
     pub fn open(path: [:0]const u8) !File {
+        return openWith(path, builtin.os.tag == .macos and try platform.environment.loadDirectMetal());
+    }
+
+    /// As `open`, with the macOS cache hint chosen by the caller (`hint` false: no fcntl, main's plain descriptor).
+    pub fn openWith(path: [:0]const u8, hint: bool) !File {
         if (builtin.os.tag == .linux or builtin.os.tag == .windows) {
             const fd = platform.c.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true, .DIRECT = true });
             if (fd >= 0) return .{ .fd = fd, .direct = true, .nocache = false };
         }
         const fd = platform.c.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true });
         if (fd < 0) return error.FileNotFound;
-        return .{ .fd = fd, .direct = false, .nocache = file_cache.bypass(fd) };
+        return .{ .fd = fd, .direct = false, .nocache = hint and file_cache.bypass(fd) };
     }
 
     pub fn close(f: *File) void {
@@ -67,10 +72,11 @@ fn readAt(f: File, buf: Buffer, offset: u64, len: usize, ctx: *anyopaque, pread:
     const want: usize = @intCast(offset + len - lo);
     const whole = span(offset, len);
     if (whole > buf.len) return error.BufferTooSmall;
-    var aligned = f.direct or f.nocache;
+    // F_NOCACHE takes any offset: a short read there goes on from where it stopped, and only a zero read is the end
+    var aligned = f.direct;
     var got: usize = 0;
     while (got < want) {
-        // A short uncached read is retried from the last aligned boundary so the next pread stays aligned.
+        // A short O_DIRECT read is retried from the last aligned boundary so the next pread stays aligned.
         const at: usize = if (aligned) std.mem.alignBackward(usize, got, alignment) else got;
         const ask = whole - at;
         const n = pread(ctx, f.fd, buf.ptr + at, ask, lo + @as(u64, @intCast(at)));
@@ -146,7 +152,7 @@ test "F_NOCACHE reads return the same bytes as cached reads" {
     defer a.free(path);
     const z = try a.dupeSentinel(u8, path, 0);
     defer a.free(z);
-    var f = try File.open(z);
+    var f = try File.openWith(z, true); // the enabled policy asked for, not inherited from the process
     defer f.close();
     try std.testing.expect(f.nocache);
     const buf = try a.alignedAlloc(u8, .fromByteUnits(alignment), data.len + 2 * alignment);
@@ -204,11 +210,17 @@ const Script = struct {
     i: usize = 0,
     calls: usize = 0,
     bad: bool = false,
+    /// The call (from 0) that fails with EINTR instead of reading, if any.
+    intr: ?usize = null,
 
     fn pread(ctx: *anyopaque, _: platform.c.fd_t, buf: [*]u8, len: usize, offset: u64) isize {
         const s: *Script = @ptrCast(@alignCast(ctx));
         if (s.calls < s.offs.len) s.offs[s.calls] = offset;
         s.calls += 1;
+        if (s.intr == s.calls - 1) {
+            std.c._errno().* = @backingInt(std.c.E.INTR);
+            return -1;
+        }
         if (offset % alignment != 0 or len % alignment != 0 or @intFromPtr(buf) % alignment != 0) s.bad = true;
         const step = if (s.i < s.plan.len) s.plan[s.i] else len;
         if (s.i < s.plan.len) s.i += 1;
@@ -251,4 +263,53 @@ test "a direct read past the end of the file is a short file, not a failed read"
     try std.testing.expectError(error.EndOfFile, direct(&tail, &got, 0));
     try std.testing.expect(!tail.bad);
     try std.testing.expectEqual(@as(usize, 2), tail.calls);
+}
+
+fn uncached(script: *Script, out: []u8, offset: u64, hinted: bool) !void {
+    var storage: [4 * alignment]u8 align(alignment) = undefined;
+    const f: File = .{ .fd = -1, .direct = false, .nocache = hinted };
+    const got = try readAt(f, &storage, offset, out.len, script, Script.pread);
+    @memcpy(out, got);
+}
+
+test "an F_NOCACHE read cut short twice goes on from where each stopped and completes" {
+    for ([_]bool{ true, false }) |hinted| { // a failed hint reads the same way as a plain descriptor
+        var script: Script = .{ .plan = &.{ 100, 100 } };
+        var got: [alignment]u8 = undefined;
+        try uncached(&script, &got, 0, hinted);
+        try std.testing.expectEqual(@as(usize, 3), script.calls);
+        try std.testing.expectEqualSlices(u64, &.{ 0, 100, 200 }, script.offs[0..3]);
+        for (got, 0..) |b, i| try std.testing.expectEqual(@as(u8, @intCast(i % 251)), b);
+        // a short read past an aligned boundary, then a tail and an unaligned start
+        var past: Script = .{ .plan = &.{ alignment + 5, 3 } };
+        var wide: [2 * alignment + 7]u8 = undefined;
+        try uncached(&past, &wide, 9, hinted);
+        try std.testing.expectEqualSlices(u64, &.{ 0, alignment + 5, alignment + 8 }, past.offs[0..3]);
+        for (wide, 9..) |b, i| try std.testing.expectEqual(@as(u8, @intCast(i % 251)), b);
+    }
+}
+
+test "an F_NOCACHE read ends only at a zero read, and an interrupted one is read again" {
+    var truncated: Script = .{ .plan = &.{ 100, 0 } };
+    var got: [alignment]u8 = undefined;
+    try std.testing.expectError(error.EndOfFile, uncached(&truncated, &got, 0, true));
+    try std.testing.expectEqual(@as(usize, 2), truncated.calls);
+    var interrupted: Script = .{ .plan = &.{ 100, 0 }, .intr = 1 };
+    try std.testing.expectError(error.EndOfFile, uncached(&interrupted, &got, 0, true));
+    try std.testing.expectEqualSlices(u64, &.{ 0, 100, 100 }, interrupted.offs[0..3]);
+    var resumed: Script = .{ .plan = &.{100}, .intr = 0 };
+    try uncached(&resumed, &got, 0, true);
+    try std.testing.expectEqualSlices(u64, &.{ 0, 0, 100 }, resumed.offs[0..3]);
+    for (got, 0..) |b, i| try std.testing.expectEqual(@as(u8, @intCast(i % 251)), b);
+}
+
+test "macOS opens without F_NOCACHE unless the caller asks for it, and closes either descriptor once" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    for ([_]bool{ false, true }) |hint| {
+        var f = try File.openWith("/bin/sh", hint);
+        try std.testing.expectEqual(hint, f.nocache);
+        const fd = f.fd;
+        f.close();
+        try std.testing.expect(platform.c.fcntl(fd, std.c.F.GETFD) < 0);
+    }
 }
