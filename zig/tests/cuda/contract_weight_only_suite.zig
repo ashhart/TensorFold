@@ -32,6 +32,7 @@ pub const Suite = struct {
     pointwise_cases: [pointwise.count]pointwise.Case = undefined,
     greedy: cuda.Module,
     argmax_cases: [fast.argmax_count]fast.ArgmaxCase = undefined,
+    tiles: @import("contract_qwen4_projection_tiles.zig").Set = .{},
     stream: cuda.Stream,
     exlr8_suite: ?*@import("contract_qwen4_exlr8.zig").Suite = null,
     moe_suite: ?*@import("contract_qwen4_moe.zig").Suite = null,
@@ -94,6 +95,8 @@ pub const Suite = struct {
         };
         try tiles.collect(a, gpu, stream, &self.kernels, &self.tile_cases, out);
         try probes.collect(a, gpu, stream, &self.kernels, &self.cases, out);
+        errdefer self.tiles.deinit();
+        try self.tiles.collect(a, gpu, stream, &self.kernels, out);
         const pick = try self.greedy.function("tf_argmax_rows_i32_kernel");
         try fast.collect(a, gpu, stream, &self.kernels, pick, &self.argmax_cases, out);
         try hc.collect(a, gpu, stream, &self.hc_kernels, &self.hc_cases, out);
@@ -118,6 +121,7 @@ pub const Suite = struct {
         for (&self.hc_cases) |*case| case.deinit();
         for (&self.pointwise_cases) |*case| case.deinit();
         for (&self.argmax_cases) |*case| case.deinit();
+        self.tiles.deinit();
         self.greedy.unload();
         self.pointwise_kernels.close(self.stream) catch return;
         self.hc_kernels.close(self.stream) catch return;
