@@ -212,3 +212,19 @@ test "residency keepalive: detached parts submit serially, never through a busy 
     T.tick(&t);
     try std.testing.expectEqualSlices(Recorded.Step, &.{ .flush, .lock, .use, .copy, .commit, .wait, .unlock }, Recorded.steps[0..Recorded.count]);
 }
+
+test "residency keepalive: serial part probes keep the observer, once per part before each commit" {
+    const T = TargetFor(Recorded);
+    var owner: u8 = 0;
+    const sets = [2]Recorded.ResidencySet{ .{}, .{} };
+    const seen = struct {
+        fn before(_: *anyopaque, _: Recorded.CommandBuffer) void {
+            Recorded.note(.observe);
+        }
+    }.before;
+    var t: T = .{ .queue = .{}, .serial_sets = &sets, .scratch = .{}, .observer = .{ .ctx = &owner, .before = seen } };
+    Recorded.failed = null;
+    Recorded.count = 0;
+    T.tick(&t);
+    try std.testing.expectEqualSlices(Recorded.Step, &.{ .use, .copy, .observe, .commit, .wait, .use, .copy, .observe, .commit, .wait }, Recorded.steps[0..Recorded.count]);
+}
