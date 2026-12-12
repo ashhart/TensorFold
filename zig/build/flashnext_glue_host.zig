@@ -70,4 +70,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, fa
     const vs_contract_run = b.addRunArtifact(b.addTest(.{ .root_module = vs_contract }));
     b.step("test-flashnext-gdn-vsplit-contract-host", "Real parallel-V launch packing, complete adapter compile and independent FP32 witness without devices").dependOn(&vs_contract_run.step);
     all.dependOn(&vs_contract_run.step);
+    const dense_quant_run = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "dense quant:", "wave split-K:", "cuda_dflash_head:" } }));
+    b.step("test-flashnext-dense-quant-host", "Load-time MXFP8/NVFP4 dense projection encoders and sm_12x wave-balanced split-K, without a GPU").dependOn(&dense_quant_run.step);
+    all.dependOn(&dense_quant_run.step);
 }

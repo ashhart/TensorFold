@@ -195,7 +195,20 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return p;
         }
 
+        /// Pin an unpinned native weight's K slices to fill SM waves when TF_QMMF_WAVE_SPLITK=1.
+        fn waved(d: *const cuda.Driver, p: wt.Q4) !wt.Q4 {
+            var out = p;
+            if (out.native) |*w| w.* = try cuda.qmmf.waveWeight(d, w.*);
+            return out;
+        }
+
         pub fn load(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, prefix: []const u8, n: usize, k: usize) !wt.Q4 {
+            var p = try loadPacked(a, d, store, prefix, n, k);
+            errdefer p.free();
+            return waved(d, p);
+        }
+
+        fn loadPacked(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, prefix: []const u8, n: usize, k: usize) !wt.Q4 {
             var buf: [512]u8 = undefined;
             const t = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.weight", .{prefix}));
             try projection.recodable(prefix, t.dtype);
@@ -230,6 +243,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         pub fn loadStitched(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, prefix: []const u8, names: []const []const u8, n: usize, k: usize) !wt.Q4 {
+            var p = try loadStitchedPacked(a, d, store, prefix, names, n, k);
+            errdefer p.free();
+            return waved(d, p);
+        }
+
+        fn loadStitchedPacked(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, prefix: []const u8, names: []const []const u8, n: usize, k: usize) !wt.Q4 {
             if (names.len == 0) return error.UnexpectedTensor;
             var buf: [512]u8 = undefined;
             const first = try store.tensor(try std.fmt.bufPrint(&buf, "{s}{s}.weight", .{ prefix, names[0] }));

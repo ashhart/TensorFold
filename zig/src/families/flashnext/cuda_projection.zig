@@ -195,6 +195,8 @@ pub fn recodable(prefix: []const u8, dtype: core.safetensors.DType) !void {
 
 /// A BF16 tensor loaded for `prefix`: re-coded under mxfp8 unless `mtp_weights` leaves that linear as stored.
 pub fn denseFor(prefix: []const u8, gpa: std.mem.Allocator, driver: *const cuda.Driver, t: core.safetensors.Tensor) !Projection {
+    // TF_FLASHNEXT_DENSE_QUANT re-codes target dense linears outside the drafter window; off falls through.
+    if (recode == .checkpoint) if (try @import("cuda_dense_quant.zig").recode(gpa, driver, prefix, t)) |p| return p;
     // the format is chosen per call and handed down; the window itself is not touched
     if (recode == .mxfp8 and @import("mtp_weights.zig").kept(prefix)) {
         kept += t.bytes.len;
