@@ -2,6 +2,7 @@
 #include <cuda_bf16.h>
 #include <stdint.h>
 
+#include "common/cp_async.cuh"
 #include "flashnext_pdl.cuh"
 
 namespace gdn_vsplit {
@@ -30,25 +31,18 @@ __device__ __forceinline__ float tree(float (&x)[32 / T]) {
     return r;
 }
 
-__device__ __forceinline__ void cp16(void* dst, const void* src) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(static_cast<uint32_t>(__cvta_generic_to_shared(dst))), "l"(src));
-}
-__device__ __forceinline__ void cp8(void* dst, const void* src) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 8;\n" ::"r"(static_cast<uint32_t>(__cvta_generic_to_shared(dst))), "l"(src));
-}
-
 __device__ __forceinline__ void load_stage(unsigned char* buf, const float* __restrict__ kn, const float* __restrict__ qn,
                                            const float* __restrict__ v, const float* __restrict__ gb,
                                            int hv, int hk, int dv0, int r0, int n, int tid) {
     for (int rr = 0; rr < n; ++rr) {
         const size_t kbase = ((size_t)(r0 + rr) * NK + hk) * DK;
         unsigned char* d = buf + rr * ROW_BYTES;
-        cp16(d + K_OFF + tid * 16, kn + kbase + tid * 4);
-        cp16(d + Q_OFF + tid * 16, qn + kbase + tid * 4);
-        if (tid < ROWS_PER_BLK / 4) cp16(d + V_OFF + tid * 16, v + ((size_t)(r0 + rr) * NV + hv) * DV + dv0 + tid * 4);
-        if (tid == ROWS_PER_BLK / 4) cp8(d + GB_OFF, gb + ((size_t)(r0 + rr) * NV + hv) * 2);
+        tf_common::cp16(d + K_OFF + tid * 16, kn + kbase + tid * 4);
+        tf_common::cp16(d + Q_OFF + tid * 16, qn + kbase + tid * 4);
+        if (tid < ROWS_PER_BLK / 4) tf_common::cp16(d + V_OFF + tid * 16, v + ((size_t)(r0 + rr) * NV + hv) * DV + dv0 + tid * 4);
+        if (tid == ROWS_PER_BLK / 4) tf_common::cp8(d + GB_OFF, gb + ((size_t)(r0 + rr) * NV + hv) * 2);
     }
-    asm volatile("cp.async.commit_group;\n" ::: "memory");
+    tf_common::cp_commit();
 }
 
 template <bool CUTS>
@@ -81,9 +75,9 @@ __device__ __forceinline__ void body(const float* __restrict__ qn, const float* 
             const int nr0 = (bi + 1) * STEPS;
             const int nr = (rows - nr0) < STEPS ? (rows - nr0) : STEPS;
             load_stage(smem + ((bi + 1) & 1) * STAGE_BYTES, kn, qn, v, gb, hv, hk, dv0, nr0, nr, tid);
-            asm volatile("cp.async.wait_group 1;\n" ::: "memory");
+            tf_common::cp_wait<1>();
         } else {
-            asm volatile("cp.async.wait_group 0;\n" ::: "memory");
+            tf_common::cp_wait<0>();
         }
         const unsigned char* base = smem + (bi & 1) * STAGE_BYTES;
         __syncwarp();
