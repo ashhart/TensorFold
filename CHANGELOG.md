@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Emit finite 0.0 logprob for forced budget tokens absent from top-k (#7692). Thanks to @lotar.
 
+
+
 - server: keep Responses logprob rows in one append-only buffer (#7721). Thanks to @joshuaswarren.
 
 - Keep Qwen4 MTP drafting active after KV-cache prompt resumes (#7681). Thanks to @lotar.
