@@ -39,4 +39,8 @@ pub const Rules = struct {
     intermediate_min: u32 = 32768,
     /// Message starts a request keeps states at, latest first; the rewind moves to its message's start (0: off).
     message_starts: u8 = 0,
+    /// Minimum surviving tail tokens after the last deleted span for zero-RoPE KV splice (0: off; Inkling2: 1027).
+    splice_min_tail: u32 = 0,
+    /// Opt-in 0-length hole parity gate: route exact prefix hits through copy-on-write splice([at/2, at/2)).
+    splice_zero_test: bool = false,
 };
