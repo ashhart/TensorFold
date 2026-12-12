@@ -100,6 +100,38 @@ pub const Drafter = struct {
     pub fn saveSnap(d: *Drafter, stream: *Stream, at_pos: u32, tap: st.Tap, tap_gen: u64) !?state.Snap {
         const lane = d.contexts.getPtr(stream) orelse return null;
         try d.settle();
+        // At in-chunk prefill marks or decode end, trailing rows may still sit unabsorbed in `tap`.
+        if (lane.end + 1 < at_pos) {
+            if (at_pos > state.max_context) return error.SnapshotOutOfStep;
+            const buf = tap.buf orelse return error.SnapshotOutOfStep;
+            if (tap.gen) |g| if (g != tap_gen) return error.StaleInkling2Taps;
+            if (lane.end < tap.start) return error.SnapshotOutOfStep;
+            const rows_before = std.math.cast(usize, lane.end - tap.start) orelse return error.SnapshotOutOfStep;
+            const need = std.math.cast(usize, @as(u64, at_pos) - lane.end) orelse return error.SnapshotOutOfStep;
+            if (need == 0 or rows_before + need > tap.rows) return error.SnapshotOutOfStep;
+            const delta = std.math.mul(usize, rows_before, state.tap_row_bytes) catch return error.SnapshotOutOfStep;
+            const src_off = std.math.add(usize, tap.off, delta) catch return error.SnapshotOutOfStep;
+            const src_bytes = std.math.mul(usize, need, state.tap_row_bytes) catch return error.SnapshotOutOfStep;
+            const src_end = std.math.add(usize, src_off, src_bytes) catch return error.SnapshotOutOfStep;
+            if (src_end > buf.length()) return error.SnapshotOutOfStep;
+            const pool = mtl.objc.Pool.push();
+            defer pool.pop();
+            const cb = d.target.queue.commandBuffer();
+            const e = cb.compute(.serial);
+            var done: usize = 0;
+            while (done < need) {
+                const take = @min(state.absorb_rows, need - done);
+                d.absorbRows(e, lane, at(buf, src_off + done * state.tap_row_bytes), lane.end + done, take);
+                done += take;
+            }
+            e.end();
+            cb.commit();
+            try failed(cb, "saveSnap absorb");
+            lane.end = at_pos;
+            lane.held_len = 0;
+            lane.probs_valid = false;
+            lane.sampled = false;
+        }
         const tail = try state.resolveTailTap(tap, at_pos, lane.end, tap_gen);
         return try state.Snap.save(d.target.device, d.target.queue, lane, tail);
     }
@@ -244,14 +276,18 @@ pub const Drafter = struct {
         if (items.len == 0) return;
         const row_bytes = w.taps_n * w.hidden * 2;
         const keep_window: u64 = w.window_size + w.block_size;
+        var any_work = false;
         for (items) |item| {
             const lane = d.contexts.getPtr(item.stream) orelse return error.DraftStreamUnknown;
             const features = item.features;
             if (features.space != .device or features.dtype != .bf16 or features.row_bytes != row_bytes) return error.DraftFeaturesUnsupported;
             if (item.rows != null) return error.TreesNotBuilt;
             if (features.rows == 0 or features.rows > state.max_context) return error.DraftFeaturesUnsupported;
-            if (item.start < lane.end or item.start > state.max_context or features.rows > state.max_context - item.start) return error.DraftContextGap;
+            if (item.start > state.max_context or features.rows > state.max_context - item.start) return error.DraftContextGap;
+            if (item.start < lane.end and !item.prompt) return error.DraftContextGap;
+            if (item.start + features.rows > lane.end) any_work = true;
         }
+        if (!any_work) return;
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const cb = d.target.queue.commandBuffer();
@@ -259,10 +295,12 @@ pub const Drafter = struct {
         for (items) |item| {
             const lane = d.contexts.getPtr(item.stream).?;
             const features = item.features;
-            if (item.start > lane.end) lane.from = item.start;
             const end = item.start + features.rows;
-            const horizon = if (item.prompt) promptHorizon(item.stream, item.start) else end;
-            const keep_from = if (item.prompt) @max(item.start, horizon -| keep_window) else item.start;
+            if (end <= lane.end) continue; // already absorbed during an in-chunk prefill mark saveSnap
+            const eff_start = @max(item.start, lane.end);
+            if (eff_start > lane.end) lane.from = eff_start;
+            const horizon = if (item.prompt) promptHorizon(item.stream, eff_start) else end;
+            const keep_from = if (item.prompt) @max(eff_start, horizon -| keep_window) else eff_start;
             const next_from = @min(keep_from, end);
             if (next_from > lane.from and next_from > lane.end) lane.from = next_from;
             const source = mtl.Buffer{ .id = @ptrFromInt(features.buffer) };

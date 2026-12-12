@@ -406,7 +406,12 @@ pub const Metal = struct {
         snap.* = .{ .target = try snapshot.save(self.model.device, self.model.queue, cache) };
         errdefer snap.target.free();
         if (self.drafter) |d| {
-            snap.drafter = try d.saveSnap(stream, at, cache.tap, self.tap_gen);
+            const fill_fresh = cache.fill_tap.buf != null and
+                (cache.fill_tap.gen == null or cache.fill_tap.gen.? == self.tap_gen) and
+                cache.fill_tap.start <= at and
+                at <= cache.fill_tap.start + cache.fill_tap.rows;
+            const tap_for_snap = if (fill_fresh) cache.fill_tap else cache.tap;
+            snap.drafter = try d.saveSnap(stream, at, tap_for_snap, self.tap_gen);
         }
         return snap;
     }
