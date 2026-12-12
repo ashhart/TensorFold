@@ -141,3 +141,31 @@ test "DFlash2 CUDA shared rounds are priced by the target's timed rows and a ser
     try std.testing.expectEqual(@as(usize, 15), m16.draft_prior.len);
     try std.testing.expectEqual(@as(usize, @intCast(dflash2.streamBytesFor(8))), d.drafter().facts().stream_bytes);
 }
+
+test "Inkling 2 Mini CUDA wires copy_drafts and drafter copy_first consistently with Metal" {
+    const a = std.testing.allocator;
+    const be = @import("loop_backend.zig");
+    var b: be.Backend = undefined;
+    b.copy_drafts = true;
+    const on = b.facts();
+    try std.testing.expect(on.copy_drafts);
+    var c_on = try lanes.Config.init(a, on, 16, 7);
+    defer c_on.deinit(a);
+    try std.testing.expectEqual(@as(u32, 15), c_on.max_copy);
+    b.copy_drafts = false;
+    const off = b.facts();
+    try std.testing.expect(!off.copy_drafts);
+    var c_off = try lanes.Config.init(a, off, 16, 7);
+    defer c_off.deinit(a);
+    try std.testing.expectEqual(@as(u32, 0), c_off.max_copy);
+    var d: Drafter = undefined;
+    d.config = .{};
+    d.step_ms = 0.25;
+    d.n_shared = 0;
+    try std.testing.expect(d.drafter().facts().copy_first);
+    var ds: @import("cuda_dspark.zig").Drafter = undefined;
+    ds.context = 4096;
+    const ds_facts = ds.drafter().facts();
+    try std.testing.expect(ds_facts.copy_first);
+    try std.testing.expectEqual(@as(i64, 12), ds_facts.copy_match);
+}
