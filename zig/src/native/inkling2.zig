@@ -293,8 +293,17 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.cache_cap = promptCacheCap(o.prompt_cache_gib, budget);
     if (h.cache_cap > 0) {
         const M = backend.Metal;
-        const rules: api.prompt_cache.Rules = .{ .lookahead = 0, .planned = true, .grid = h.metal.prefill_rows, .min_prompt = 0 };
-        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h.metal, .vtable = &.{ .bytes = M.snapBytes, .save = M.snapSave, .restore = M.snapRestore, .drop = M.snapDrop } }, rules, @min(h.cache_cap, budget - reserved));
+        const kv_splice = try @import("sys").environment.read(bool, "TF_INK2_KV_SPLICE", false);
+        const kv_splice_zero = try @import("sys").environment.read(bool, "TF_INK2_KV_SPLICE_ZERO", false);
+        const rules: api.prompt_cache.Rules = .{
+            .lookahead = 0,
+            .planned = true,
+            .grid = h.metal.prefill_rows,
+            .min_prompt = 0,
+            .splice_min_tail = if (kv_splice) api.prompt_cache.splice.inkling2_min_tail else 0,
+            .splice_zero_test = kv_splice and kv_splice_zero,
+        };
+        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h.metal, .vtable = &.{ .bytes = M.snapBytes, .save = M.snapSave, .restore = M.snapRestore, .drop = M.snapDrop, .splice = if (kv_splice) M.snapSplice else null } }, rules, @min(h.cache_cap, budget - reserved));
         h.host.cache = &h.cache.?;
         h.host.info_.prompt_cache = true;
         h.metal.room = .{ .ctx = h, .fit = cache_room.fit(Host) };

@@ -40,7 +40,7 @@ const Snapshot = struct {
             };
         };
         for (h.cache.?.by_position.items) |e| if (!e.expired and
-            h.cache.?.usable(e.at, job.request.chunks) and extends(current, job, e))
+            @import("prompt_cache_splice.zig").usableEntry(h.cache.?, e, job.request.chunks) and extends(current, job, e))
         {
             if (out.replacement) |at| if (at > e.at and takesPrefix(h, current, job, at)) continue;
             if (std.mem.indexOfScalar(*const pc.Entry, out.entries.items, e) == null) try out.entries.append(h.gpa, e);
