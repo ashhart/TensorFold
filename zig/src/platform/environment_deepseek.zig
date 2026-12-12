@@ -117,7 +117,7 @@ fn Rules(comptime Rule: type) type {
             .{ .name = "TF_DSV41_SPEC_DRAFT", .scope = .dsv41, .kind = .toggle, .trim = " \t\r\n", .no_word = false, .yes_word = false, .forms = "0, 1, on, off, true or false (any case)" },
             .{ .name = "TF_DSV41_SPEC_NUCLEUS", .scope = .dsv41, .kind = .toggle, .trim = " \t\r\n", .no_word = false, .yes_word = false, .forms = "0, 1, on, off, true or false (any case)" },
             .{ .name = "TF_DSV41_DEPTH", .scope = .dsv41, .kind = .word, .words = &.{ "cost", "static" }, .fold = true, .trim = " \t\r\n", .forms = "cost or static" },
-            .{ .name = "TF_DSV41_DRAFT_DEPTH", .scope = .dsv41, .kind = .size, .max = 15, .trim = " \t\r\n", .forms = "a whole count 0..15 (default 5 cost / 3 static)" },
+            .{ .name = "TF_DSV41_DRAFT_DEPTH", .scope = .dsv41, .kind = .size, .max = 63, .trim = " \t\r\n", .forms = "0..15; enabled Hybrid Spark: 0..max_rows-1 (up to 63)" },
             .{ .name = "TF_DSV41_DEPTH_JOINT", .scope = .dsv41, .kind = .word, .words = &.{ "0", "off", "false", "1", "on", "true", "2" }, .word_values = &.{ 0, 0, 0, 1, 1, 1, 2 }, .fold = true, .trim = " \t\r\n", .forms = "0 or off or false or 1 or on or true or 2" },
             .{ .name = "TF_DSV41_DEPTH_FAIR", .scope = .dsv41, .kind = .real, .max = 4, .trim = " \t\r\n", .forms = "a finite number from 0 to 4 (default existing fair term)" },
             .{ .name = "TF_DSV41_DEPTH_HOST_MS", .scope = .dsv41, .kind = .real, .max = 100, .trim = " \t\r\n", .forms = "a finite number from 0 to 100 (default existing host term)" },
