@@ -8,6 +8,7 @@ const spares = @import("cuda_spares.zig");
 const keep = @import("cuda_keep.zig");
 
 const Engine = engine.Engine;
+const Capture = @import("cuda_inline_anchor.zig").Capture;
 const Cache = engine.Cache;
 const Geometry = geometry.Geometry;
 const head_dim = geometry.head_dim;
@@ -125,11 +126,11 @@ fn partOf(cache: *const Cache, l: Layout, i: usize, p: Piece) W.Part {
 }
 
 /// Pieces 0..`n` of `cache` to (`out`) or from `copy`'s bytes on the engine's stream: the core walk, a call a piece.
-fn walkKept(e: *Engine, cache: *const Cache, l: Layout, copy: *const Copy, n: usize, out: bool) !void {
+fn walkKept(e: *Engine, cache: *const Cache, l: Layout, copy: *const Copy, n: usize, out: bool, state_ready: bool) !void {
     const ids: []const u32 = if (cache.paged) |pg| pg.ids else &.{};
     const h: KeptCopy = .{ .e = e, .out = out, .device = copy.dev != null };
-    var off: usize = 0;
-    for (0..n) |i| {
+    var off: usize = if (state_ready) l.piece(0).len else 0;
+    for (@intFromBool(state_ready)..n) |i| {
         const p = l.piece(i);
         const part = partOf(cache, l, i, p);
         // a restore reads a host piece where cuda_keep.zig holds it: lazily kept rows sit in their conversation buffer
@@ -211,12 +212,23 @@ pub fn save(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!*anyopaque {
     const t: *Target = @ptrCast(@alignCast(ptr));
     const s: *lanes.Stream = @ptrCast(@alignCast(owner orelse return error.NoStream));
     const cache = t.caches.get(s) orelse return error.UnknownStream;
-    return @ptrCast(try saveCache(t.e, cache, at, t.seen.get(s) orelse &.{}, t.onDevice(), &t.spares));
+    const seen = t.seen.get(s) orelse &.{};
+    if (t.e.checkpoint) |c| {
+        if (c.cache == cache and c.at == at) {
+            if (!t.onDevice() or c.end != cache.len or c.layers != t.e.g.deltas() or c.buf == null) return error.NotAtMark;
+            return @ptrCast(try saveInner(t.e, cache, at, seen, true, &t.spares, c));
+        }
+    }
+    return @ptrCast(try saveCache(t.e, cache, at, seen, t.onDevice(), &t.spares));
 }
 
 /// A copy of `cache` at `at` rows, on the host (from `kept` when given) or the `device`, naming its prompt's images.
 pub fn saveCache(e: *Engine, cache: *Cache, at: usize, seen: []const Seen, device: bool, kept: ?*spares.Spares) !*Copy {
-    if (cache.len != at or cache.last != null or at > cache.cap) return error.NotAtMark;
+    return saveInner(e, cache, at, seen, device, kept, null);
+}
+
+fn saveInner(e: *Engine, cache: *Cache, at: usize, seen: []const Seen, device: bool, kept: ?*spares.Spares, capture: ?*Capture) !*Copy {
+    if ((capture == null and cache.len != at) or cache.last != null or at > cache.cap) return error.NotAtMark;
     try cache.flush(e); // the copy holds the state with the pending kept rows landed
     const l: Layout = .{ .g = e.g, .format = formatOf(e), .cap = cache.cap, .at = at };
     var n: usize = 0;
@@ -237,7 +249,7 @@ pub fn saveCache(e: *Engine, cache: *Cache, at: usize, seen: []const Seen, devic
     const bare = lazy and keep.room(e, cache, at, kept);
     errdefer if (lazy) keep.settle(e, cache); // a buffer `room` gave the cache goes if no state came to need it
     const pool = if (lazy) &keep.slots else kept;
-    const dev = if (device) try cuda.DeviceBuffer.alloc(e.d, len) else null;
+    const dev = if (capture) |c| c.take() else if (device) try cuda.DeviceBuffer.alloc(e.d, len) else null;
     const host: cuda.HostBuffer = if (dev) |_| .{ .d = e.d, .bytes = &.{} } else try spares.pin(pool, e.d, if (lazy) l.piece(0).len else len);
     copy.* = .{
         .host = host,
@@ -252,7 +264,7 @@ pub fn saveCache(e: *Engine, cache: *Cache, at: usize, seen: []const Seen, devic
     errdefer drainThenFree(e, copy);
     // bf16 pages: the state through the walk, keys and values a 2D copy a page; a lazy save copies the state alone
     const whole = !lazy and wholePages(cache, l);
-    try walkKept(e, cache, l, copy, if (lazy or whole) 1 else l.count(), true);
+    try walkKept(e, cache, l, copy, if (lazy or whole) 1 else l.count(), true, capture != null);
     if (whole) try pageCopies(e, cache, l, copy, l.piece(0).len, .save);
     try e.stream.synchronize();
     if (lazy) {
@@ -300,7 +312,7 @@ pub fn restoreCache(e: *Engine, cache: *Cache, saved: *anyopaque, seen: []const 
     } else |_| std.log.warn("qwen3_5: a failed restore's stream did not drain: its kept state's copy stays", .{});
     // bf16 pages: the state through the walk, keys and values a 2D copy a page; a cache with its rows takes the state
     const whole = !here and copy.rows == null and wholePages(cache, l);
-    try walkKept(e, cache, l, copy, if (here or whole) 1 else l.count(), false);
+    try walkKept(e, cache, l, copy, if (here or whole) 1 else l.count(), false, false);
     if (whole) try pageCopies(e, cache, l, copy, l.piece(0).len, .restore);
     try e.stream.synchronize(); // the copy may be dropped once this returns
     copy.reading = false;
