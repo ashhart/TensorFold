@@ -99,8 +99,23 @@ pub fn Drafter(comptime L: type) type {
                 }
             }
         }
-        fn select(d: *Self, e: *Entry, lattice: op.Lattice, pending: u32, position: u64, n: u32) !void {
-            var tree = try selector.propose(d.gpa, d.graph, lattice, pending, position, .{ .nodes = n, .children = 1 });
+        fn select(d: *Self, e: *Entry, lattice: op.Lattice, pending: u32, position: u64, n: u32, sampling: ?L.Sampling) !void {
+            const KeyedNoise = struct {
+                seed: u64,
+                fn draw(ptr: *anyopaque, pos: u64, tok: u32) anyerror!f64 {
+                    const self: *const @This() = @ptrCast(@alignCast(ptr));
+                    const u: f64 = @as(f64, L.gpu_full.raceUniform(self.seed, @intCast(pos), tok));
+                    return -@log(-@log(u));
+                }
+            };
+            var noise_ctx: KeyedNoise = .{ .seed = 0 };
+            var opts: selector.Options = .{ .nodes = n, .children = 1 };
+            if (sampling) |s| if (std.math.isFinite(s.temperature) and s.temperature > 0) {
+                noise_ctx.seed = s.seed;
+                opts.temperature = @max(s.temperature, 1e-6);
+                opts.noise = .{ .ptr = &noise_ctx, .draw = KeyedNoise.draw };
+            };
+            var tree = try selector.propose(d.gpa, d.graph, lattice, pending, position, opts);
             defer tree.deinit();
             // one child a node: a chain, each draft under the one before it
             for (tree.tokens, tree.parents, 0..) |token, parent, i| {
@@ -128,7 +143,7 @@ pub fn Drafter(comptime L: type) type {
                     var lattice = try execution.appendBlock(d.ops, d.graph, d.preparation, e.context, view, positions[0..n], next, h_item.pending, d.graph.config.block);
                     defer lattice.deinit();
                     e.context = next;
-                    return d.select(e, lattice, h_item.pending, h_item.position, @min(h_item.depth, d.depth));
+                    return d.select(e, lattice, h_item.pending, h_item.position, @min(h_item.depth, d.depth), h_item.sampling);
                 }
             }
             if (absorbs.len > 0) try absorb(p, absorbs);
@@ -146,7 +161,7 @@ pub fn Drafter(comptime L: type) type {
                 const n = @min(item.depth, d.depth);
                 var lattice = try execution.forwardBlock(d.ops, d.graph, d.preparation, e.context, item.pending, d.graph.config.block);
                 defer lattice.deinit();
-                try d.select(e, lattice, item.pending, item.position, n);
+                try d.select(e, lattice, item.pending, item.position, n, item.sampling);
             }
         }
         fn held(p: *anyopaque, streams: []const *L.Stream, out: []const []u32) !void {
