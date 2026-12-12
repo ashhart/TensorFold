@@ -17,13 +17,23 @@ const pace_gbps: u32 = 150;
 const chunk: u32 = 32 << 10;
 const max_sources = 16;
 
+/// Whether a call of `n` rows prefetches: at most `heads` rows, so every verify window and any prompt chunk that short.
+pub fn rowsPrefetch(n: usize, heads: usize) bool {
+    return n <= heads;
+}
+
 const Sources = struct {
     ptrs: [max_sources]u64 = undefined,
     len: usize = 0,
+    /// A source past `max_sources` was dropped: the table turns prefetch off rather than run a partial site.
+    over: bool = false,
 
     fn add(s: *Sources, p: u64) void {
         if (p == 0) return;
-        std.debug.assert(s.len < max_sources);
+        if (s.len == max_sources) {
+            s.over = true;
+            return;
+        }
         s.ptrs[s.len] = p;
         s.len += 1;
     }
@@ -100,13 +110,17 @@ pub fn take(sizes: []const u64, limit: u64, out: []u64) void {
     }
 }
 
-/// Rank r's rows of (address, bytes) for every site from `bufs`, the weights' uploads; false when a source starts none.
+/// Rank r's (address, bytes) rows per site from `bufs`; false if a source starts no upload or a site has too many.
 pub fn table(gpa: std.mem.Allocator, bufs: []const cuda.DeviceBuffer, layers: []const weights.Layer, r: usize, limit: u64, rows: *std.ArrayList([2]i64), spans: []Span) !bool {
     std.debug.assert(spans.len == layers.len * 3);
     for (layers, 0..) |_, j| for ([_]Site{ .a, .b, .c }) |site| {
         const sp = &spans[j * 3 + @backingInt(site)];
         sp.* = .{ .at = @intCast(rows.items.len) };
         const src = sources(layers, j, site, r);
+        if (src.over) {
+            std.log.warn("TF_ERNIE55_L2PF: layer {d}'s site {t} reads more than {d} weight buffers; prefetch off", .{ j, site, max_sources });
+            return false;
+        }
         var sizes: [max_sources]u64 = undefined;
         for (src.ptrs[0..src.len], sizes[0..src.len]) |p, *n| n.* = for (bufs) |b| {
             if (b.ptr == p) break b.len;
@@ -278,4 +292,71 @@ test "take: each size in order within the budget, in 16-byte multiples, the last
     try t.expectEqual([3]u64{ 1 << 20, 11 << 20, 0 }, out);
     take(&.{ 1000, 50, 7 }, 4096, &out);
     try t.expectEqual([3]u64{ 992, 48, 0 }, out);
+}
+
+/// One HCA, dense layer whose rank-1 site a reads `groups` o_proj groups plus its gate and o_proj half.
+fn capacityLayer(wa: []cuda.qmmf.Weight, w: fn (u64) cuda.qmmf.Weight) weights.Layer {
+    const g: u64 = wa.len;
+    for (wa, 0..) |*x, i| x.* = w(i);
+    var l: weights.Layer = undefined;
+    l.attention = .{ .hca = undefined };
+    l.attention.hca.wa = wa;
+    l.attention.hca.gate_ranks[1] = w(g);
+    l.attention.hca.wb[1] = w(g + 1);
+    l.hyper[1].fnw = w(g + 2).codes;
+    l.ffn = .{ .dense = undefined };
+    l.ffn.dense.gate_ranks[1] = w(g + 3);
+    l.ffn.dense.up_ranks[1] = w(g + 4);
+    return l;
+}
+
+fn capAt(i: u64) u64 {
+    return 0x20_0000_0000 + i * 0x1000_0000;
+}
+
+fn capFp8(i: u64) cuda.qmmf.Weight {
+    return .{ .mode = .fp8g, .codes = capAt(2 * i + 1), .scales = capAt(2 * i), .n = 64, .k = 64, .npad = 64 };
+}
+
+fn capBf16(i: u64) cuda.qmmf.Weight {
+    return bf16At(capAt(2 * i + 1));
+}
+
+test "the table: a site of exactly 16 sources builds, more turns prefetch off, zero scale pointers count none" {
+    const t = std.testing;
+    const MiB = 1 << 20;
+    var bufs: [64]cuda.DeviceBuffer = undefined;
+    for (&bufs, 0..) |*b, i| b.* = .{ .d = undefined, .ptr = capAt(i), .len = MiB };
+    var rows: std.ArrayList([2]i64) = .empty;
+    defer rows.deinit(t.allocator);
+    var spans: [3]Span = undefined;
+    // 6 rank-1 fp8 groups, then the gate and o_proj half: 2 * 6 + 2 + 2 = 16 sources, the capacity
+    var wa16: [12]cuda.qmmf.Weight = undefined;
+    try t.expect(try table(t.allocator, &bufs, &.{capacityLayer(&wa16, capFp8)}, 1, budget, &rows, &spans));
+    try t.expectEqual(Span{ .at = 0, .rows = 12, .bytes = 12 * MiB }, spans[0]);
+    try t.expectEqual(@as(i64, @intCast(capAt(12))), rows.items[0][0]);
+    // 7 groups: 18 sources, past the capacity; the table refuses before any write past it
+    rows.clearRetainingCapacity();
+    var wa18: [14]cuda.qmmf.Weight = undefined;
+    try t.expect(!try table(t.allocator, &bufs, &.{capacityLayer(&wa18, capFp8)}, 1, budget, &rows, &spans));
+    // the same 7 groups in BF16 have no scales: 7 + 1 + 1 = 9 sources, which fit
+    rows.clearRetainingCapacity();
+    try t.expect(try table(t.allocator, &bufs, &.{capacityLayer(&wa18, capBf16)}, 1, budget, &rows, &spans));
+    try t.expectEqual(Span{ .at = 0, .rows = 9, .bytes = 9 * MiB }, spans[0]);
+    // rank 1's first scales (at 12) starting no upload still turns prefetch off
+    rows.clearRetainingCapacity();
+    try t.expect(!try table(t.allocator, bufs[13..], &.{capacityLayer(&wa16, capFp8)}, 1, budget, &rows, &spans));
+}
+
+test "rowsPrefetch: calls of up to heads() rows prefetch: verify windows and short prompt cuts, not longer chunks" {
+    const t = std.testing;
+    // heads() is min(window_rows 8, the prompt chunk's rows): 8 for 512-row chunks
+    try t.expect(rowsPrefetch(1, 8));
+    try t.expect(rowsPrefetch(8, 8));
+    try t.expect(!rowsPrefetch(9, 8));
+    try t.expect(!rowsPrefetch(512, 8));
+    // feed's last cut of a 515-token prompt in 512-row chunks is 3 rows, so it prefetches
+    try t.expect(rowsPrefetch(515 - 512, 8));
+    // with 4-row prompt chunks heads() is 4, and every call, chunk or window, prefetches
+    for (1..5) |n| try t.expect(rowsPrefetch(n, 4));
 }
