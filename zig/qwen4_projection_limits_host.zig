@@ -4,6 +4,7 @@ const wo = @import("src/core/weight_only.zig");
 const records = @import("src/core/contract/weight_only_fast_records.zig");
 test {
     _ = records;
+    _ = @import("src/core/contract/projection_tile_records.zig");
 }
 test "weight-only fast limits: the launch records name every fast and argmax kind in order" {
     try std.testing.expectEqual(records.fast_kinds.len, wo.fast_kind_count);
