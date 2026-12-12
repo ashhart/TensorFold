@@ -16,6 +16,6 @@ pub fn tests(b: *std.Build, glm: *std.Build.Module, lanes: *std.Build.Module, cu
     b.step("test-glm-logprobs-host", "Actual GLM prompt row ownership and head policy without GPU calls").dependOn(&run.step);
     const structured = b.createModule(.{ .root_source_file = b.path("zig/glm_structured_host.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "glm", .module = glm }, .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cuda } } });
     b.step("test-glm-structured-host", "Actual prompt redraw workflow without GPU calls").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = structured })).step);
-    const protocol = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{ "flag 1", "the head's columns" } }));
+    const protocol = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{ "flag 1", "the head's columns", "a follower skips" } }));
     b.step("test-glm-protocol-host", "Prompt and grammar follow flags without GPU calls").dependOn(&protocol.step);
 }
