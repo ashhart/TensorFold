@@ -245,6 +245,56 @@ test "Server recovery: token staging allocation failure ends the loop without co
     }
 }
 
+test "Server keepalive: chunks that are always waiting still let a silent stream beat, and a fresh write keeps it quiet" {
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const srv = try gpa.create(Server);
+    defer gpa.destroy(srv);
+    srv.io = std.testing.io;
+    // a reply whose text shows nothing yet (a long hidden think): every pass finds a chunk, none writes a byte
+    for ([_]i96{ 10 * std.time.ns_per_s, 0 }) |silent| {
+        var m: Mailbox = .{ .io = std.testing.io, .gpa = gpa, .finished = true };
+        defer m.deinit();
+        for (0..8) |i| {
+            try m.tokens.append(gpa, ' ');
+            try m.chunks.append(gpa, i + 1);
+        }
+        m.unread.store(8, .monotonic);
+        var g: Generation = undefined;
+        g.srv = srv;
+        g.a = arena.allocator();
+        g.box = &m;
+        g.chunk_index = 0;
+        g.consumed = 0;
+        g.lp = null;
+        g.return_progress = false;
+        g.asked = null;
+        g.deadline_ns = null;
+        g.engine_done = false;
+        g.reason = "stop"; // the chunks are only drained: the gate is what this checks
+        g.wrote_ns = clock.nowNs(std.testing.io) - silent;
+        const Gone = struct {
+            beats: *u32,
+            pub fn check(_: @This()) bool {
+                return false;
+            }
+            pub fn beat(s: @This(), silent_ns: i96) error{Closed}!bool {
+                if (silent_ns < std.time.ns_per_s) return false;
+                s.beats.* += 1;
+                return true;
+            }
+        };
+        var beats: u32 = 0;
+        try g.loop(Gone{ .beats = &beats });
+        try std.testing.expect(g.engine_done);
+        try std.testing.expectEqual(@as(usize, 8), g.consumed);
+        try std.testing.expectEqual(@as(u32, 0), m.unread.load(.monotonic));
+        // one keepalive once silent for the period, then the beat's own write restarts the count
+        try std.testing.expectEqual(@as(u32, if (silent > 0) 1 else 0), beats);
+    }
+}
+
 /// A request rendered and checked but not submitted; it holds the preparing count until generate or release.
 pub const Prepared = struct {
     input: Input,
