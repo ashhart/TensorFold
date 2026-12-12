@@ -42,6 +42,7 @@ pub fn Gpu(comptime C: type) type {
         hc: ?Hc = null,
         hcn_k256: ?C.Function = null,
         hcn_downact: ?C.Function = null,
+        gdn_save: ?C.Function = null,
         gdn: ?Gdn = null,
         attention: ?Attention = null,
         lexical: ?Ple = null,
@@ -59,6 +60,9 @@ pub fn Gpu(comptime C: type) type {
             errdefer out.drop();
             out.projection = try Projection.Kernels.load(b.driver, images.projection, false);
             out.activation = try Activation.Kernels.load(b.driver, images.hc_scalar, false);
+            if (out.activation.?.module.function("tf_qwen4_gdn_save_conv") catch null) |f| {
+                if ((f.attribute(.max_threads_per_block) catch 0) >= 1024) out.gdn_save = f;
+            }
             if (c.hidden == 2048 and c.streams == 4 and c.lowrank == 256) {
                 out.hcn_k256 = out.projection.?.module.function("tf_qwen4_hcn_upmix_k256") catch null;
                 out.hcn_downact = out.activation.?.module.function("tf_qwen4_hcn_downact_k256") catch null;
@@ -284,6 +288,26 @@ pub fn Gpu(comptime C: type) type {
             const buffer = if (@TypeOf(v.buffer) == C.DeviceBuffer) v.buffer else v.buffer.*;
             try sink.view(try @import("node_trace.zig").label(&key, layer, scope, node), .{ .buffer = buffer, .offset = v.offset }, rows, width, element, first);
         }
+        /// Use the queued copies for older images, unaligned spans or overlapping state.
+        fn saveConv(g: *Self, p: @import("cuda_gdn.zig").Params, dest: anytype, projection: anytype, prior: anytype) !void {
+            const gdn = @import("cuda_gdn.zig");
+            const f = g.gdn_save orelse return gdn.saveConv(g.backend, p, dest, projection, prior);
+            const z = try gdn.sizes(p);
+            const bytes = try gdn.extent(p, z.conv_state);
+            if (dest.len < bytes or projection.len < z.projection or prior.len < z.conv_state) return error.Qwen4GdnBuffer;
+            const d = try g.range(dest.buffer, dest.offset, bytes);
+            const x = try g.range(projection.buffer, projection.offset, z.projection);
+            const c = try g.range(prior.buffer, prior.offset, z.conv_state);
+            const plan = gdn.savePlan(p, z, d, x, c) orelse return gdn.saveConv(g.backend, p, dest, projection, prior);
+            var args: C.Args = .{};
+            args.add(@as(u64, @intCast(d.address)));
+            args.add(@as(u64, @intCast(x.address)));
+            args.add(@as(u64, @intCast(c.address)));
+            args.add(plan.stride);
+            args.add(plan.input_stride);
+            args.add(plan.width);
+            try C.launch.launch(f, .{ .grid = .{ .x = @intCast(p.rows) }, .block = .{ .x = 1024 } }, g.backend.stream, &args);
+        }
         pub fn delta(g: *Self, w: Model.Linear, state: anytype, layer: usize, x: Tensor, y: Tensor, sums: Tensor) !void {
             const l = state.layout.layers[layer];
             const cs = try state.current(l.conv);
@@ -295,7 +319,7 @@ pub fn Gpu(comptime C: type) type {
                 try g.range(w.alog, 0, w.alog.len),                      try g.range(w.dt, 0, w.dt.len),               try g.range(w.norm.buffer, 0, w.norm.buffer.len), try g.range(y.buffer, y.offset, try y.bytes()),
                 try g.range(sums.buffer, sums.offset, try sums.bytes()), try g.range(out.buffer, out.offset, out.len),
             });
-            try @import("cuda_gdn.zig").saveConv(g.backend, p, try state.rowSpan(l.conv), .{ .buffer = x.buffer, .offset = x.offset, .len = try x.bytes() }, cs);
+            try g.saveConv(p, try state.rowSpan(l.conv), .{ .buffer = x.buffer, .offset = x.offset, .len = try x.bytes() }, cs);
             if (g.trace != null) for (0..x.rows) |r| {
                 const conv = try state.row(r, l.conv);
                 const recurrent = try state.row(r, l.recurrent);

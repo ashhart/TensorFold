@@ -45,10 +45,10 @@ test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying 
         try t.expect(record.later_pending);
         try t.expectEqualDeep(record.usage, registry.usageFor(record, null));
         try t.expectEqualDeep(record.usage, registry.usageFor(record, .{ .major = 13, .minor = 1 }));
-        const routed = std.mem.startsWith(u8, record.launch.symbol, "q4_");
-        if (routed) try t.expectEqualDeep(registry.none, record.usage);
+        const audit_only = std.mem.startsWith(u8, record.launch.symbol, "q4_") or std.mem.eql(u8, record.launch.symbol, "tf_qwen4_gdn_save_conv");
+        if (audit_only) try t.expectEqualDeep(registry.none, record.usage);
         for (record.usage[0..4]) |missing| try t.expectEqualDeep(limits.Usage{ .regs = 0, .static = 0 }, missing);
-        try t.expectEqual(@as(usize, if (routed) 5 else 4), try registry.checkCuda(a, &.{record}, true));
+        try t.expectEqual(@as(usize, if (audit_only) 5 else 4), try registry.checkCuda(a, &.{record}, true));
         var fresh = record;
         fresh.usage = measured;
         try t.expectEqual(@as(usize, 0), try registry.checkCuda(a, &.{fresh}, true));
@@ -64,6 +64,6 @@ test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying 
         absent.usage = registry.none;
         try t.expectEqual(@as(usize, 5), try registry.checkCuda(a, &.{absent}, true));
     }
-    try t.expectEqual(@as(usize, 32 + 3 * 5 + 4), count);
+    try t.expectEqual(@as(usize, 33 + 3 * 5 + 4), count);
     try t.expectEqual(fast.cuda.len, five);
 }
