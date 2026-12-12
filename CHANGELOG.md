@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+cuda: add sm_121a fused MoE router top-k kernel and host contract coverage
+
 qwen4(metal): add GDN fast_split contract oracle and R1 loader cleanup
 
 mlx_tf: order tfq5_moe_down_rmsnorm_sum_bf16 y_tmp scratch with device memory barriers
