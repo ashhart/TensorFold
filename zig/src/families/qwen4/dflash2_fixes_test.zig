@@ -323,3 +323,53 @@ test "Qwen4 DFlash2 ops: optional kernel project hook intercepts multi-row proje
     defer l2.deinit();
     try t.expect(k.calls > prev_hits and k.hits == prev_hits);
 }
+
+test "Qwen4 DFlash2 drafter: sampled hold wires keyed-Gumbel noise while greedy stays unchanged" {
+    var store = try fixtures.Store.initConfig(a, lt.draftConfig());
+    defer store.deinit();
+    var graph = try store.graph(a);
+    defer graph.deinit();
+    var ops: lt.Ops = .{};
+    const Src = struct {
+        fn taps(_: *anyopaque, _: *L.Stream, start: u64, count: u32) !op.View {
+            const c = lt.draftConfig();
+            return .{ .handle = 1 + start, .rows = count, .width = c.tapWidth(), .stride = c.tapWidth(), .dtype = .bf16 };
+        }
+        fn cache(_: *anyopaque, _: *L.Stream) !u64 {
+            return 1;
+        }
+    };
+    var d = try @import("dflash2_drafter.zig").Drafter(L).init(a, ops.ops(), &graph, .{ .ptr = &ops, .taps = Src.taps, .cache = Src.cache }, 4, 0.01, 2);
+    defer d.deinit();
+    const v = d.drafter();
+    var s = try L.Stream.init(a, .{ .id = "g", .prompt = &.{ 1, 2 }, .max_new = 4, .drafts = true });
+    defer s.deinit(a);
+    try v.vtable.open(v.ptr, &s);
+    try v.vtable.absorb(v.ptr, &.{.{ .stream = &s, .start = 0, .follow = &.{ 2, 3 }, .features = .{ .buffer = 1, .rows = 2, .row_bytes = 2, .space = .host, .dtype = .bf16 } }});
+    var greedy_null: [4]u32 = undefined;
+    try v.vtable.hold(v.ptr, &.{.{ .stream = &s, .pending = 2, .position = 3, .depth = 4, .sampling = null }});
+    try v.vtable.held(v.ptr, &.{&s}, &.{&greedy_null});
+    var greedy_zero: [4]u32 = undefined;
+    try v.vtable.hold(v.ptr, &.{.{ .stream = &s, .pending = 2, .position = 3, .depth = 4, .sampling = .{ .temperature = 0, .seed = 42 } }});
+    try v.vtable.held(v.ptr, &.{&s}, &.{&greedy_zero});
+    try t.expectEqualSlices(u32, &greedy_null, &greedy_zero);
+    var sampled_a: [4]u32 = undefined;
+    var sampled_b: [4]u32 = undefined;
+    const samp: L.Sampling = .{ .temperature = 2.0, .seed = 42 };
+    try v.vtable.hold(v.ptr, &.{.{ .stream = &s, .pending = 2, .position = 3, .depth = 4, .sampling = samp }});
+    try v.vtable.held(v.ptr, &.{&s}, &.{&sampled_a});
+    try v.vtable.hold(v.ptr, &.{.{ .stream = &s, .pending = 2, .position = 3, .depth = 4, .sampling = samp }});
+    try v.vtable.held(v.ptr, &.{&s}, &.{&sampled_b});
+    try t.expectEqualSlices(u32, &sampled_a, &sampled_b);
+    var differed = false;
+    for (1..32) |seed| {
+        var other: [4]u32 = undefined;
+        try v.vtable.hold(v.ptr, &.{.{ .stream = &s, .pending = 2, .position = 3, .depth = 4, .sampling = .{ .temperature = 2.0, .seed = seed } }});
+        try v.vtable.held(v.ptr, &.{&s}, &.{&other});
+        if (!std.mem.eql(u32, &other, &greedy_null)) {
+            differed = true;
+            break;
+        }
+    }
+    try t.expect(differed);
+}
