@@ -39,6 +39,7 @@ pub fn Gpu(comptime M: type) type {
         pub const has_ane = @hasDecl(M, "ane_share") and @hasDecl(M.ane, "available");
         const SharePtr = if (has_ane) ?*M.ane_share.Share else ?*const struct {};
         const AnePipes = if (has_ane) ?struct { lib: M.Library, pack: M.Pipeline, merge: M.Pipeline } else ?struct {};
+        verifier_plan: @import("verifier_plan.zig").Plan = .{},
         experts: ?Routed = null,
         tfp6: ?Tfp6 = null,
         exlr8: ?Exlr8 = null,
