@@ -367,6 +367,21 @@ fn sum(values: []const u64) !u64 {
     return total;
 }
 
+/// Keep the original service request in a replacement receipt after a lease-constrained search.
+pub fn replacement(plan: Plan, original: Request, primary: Placement) Plan {
+    var p = plan;
+    p.request = original;
+    p.fallback = .{
+        .placement = !std.meta.eql(primary, p.placement),
+        .context = p.context != original.context,
+        .concurrency = p.streams != original.streams,
+        .drafter = original.drafter and !p.drafter,
+    };
+    p.full_service = !p.fallback.context and !p.fallback.concurrency and !p.fallback.drafter;
+    p.id = identity(p);
+    return p;
+}
+
 fn identity(p: Plan) [32]u8 {
     var h = std.crypto.hash.sha2.Sha256.init(.{});
     h.update("tensorfold-low-memory-plan-v1");
