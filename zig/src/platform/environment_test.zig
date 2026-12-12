@@ -530,3 +530,11 @@ test "environment: Qwen4 CUDA EXL3 item batching defaults off and accepts only 1
     try std.testing.expectEqual(@as(u64, 16), try e.value(u64, name, "16", 0));
     try std.testing.expectError(error.InvalidEnvironment, e.value(u64, name, "32", 0));
 }
+
+test "environment: Gemma cache pool is strictly default-off and paths retain named validation" {
+    const name = "TENSORFOLD_GEMMA_CACHE_POOL";
+    for ([_]?[]const u8{ null, "", " \t\r\n" }) |raw|
+        try std.testing.expect(try e.path(name, raw) == null);
+    try std.testing.expectEqualStrings("/tmp/tf-cache", (try e.path(name, " \t/tmp/tf-cache \r\n")).?);
+    try std.testing.expectError(error.InvalidEnvironment, e.path(name, "/tmp/a\nb"));
+}
