@@ -324,8 +324,8 @@ pub const Generation = struct {
                     g.srv.engine.cancel(g.id); // the engine ends the stream: its tokens and usage stay whole
                 }
             };
-            if (chunk == null and @hasDecl(Gone, "beat")) {
-                // queueing and a long prefill send nothing: a client that times out a silent stream would leave
+            if (@hasDecl(Gone, "beat")) {
+                // queueing, a long prefill and a hidden think write nothing, chunks or not: the client would leave
                 const now = nowNs(g.srv.io);
                 const since = g.wrote_ns orelse now;
                 if (g.wrote_ns == null) g.wrote_ns = now;

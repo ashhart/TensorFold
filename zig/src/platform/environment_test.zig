@@ -36,7 +36,10 @@ test "environment: every strict reader refuses bad text before opening a model, 
     }
 }
 
-const valid = @import("environment_valid_cases.zig").valid;
+const valid_cases = @import("environment_valid_cases.zig").valid;
+const valid = valid_cases ++ [_]@TypeOf(valid_cases[0]){
+    .{ .name = "TF_QWEN4_METAL_PROJECTION", .raw = "scalar", .n = 0 },
+};
 
 /// An environment whose carveout flag and source are set by the test, for the settings a source owns.
 const CarveEnv = struct {
@@ -134,6 +137,7 @@ test "environment: range, enum, whitespace and native prompt geometry refusals a
         .{ "TF_Q27_GEMM", "wide" },                               .{ "TF_Q27_GEMM", "NARROW" },
         .{ "TF_QWEN4_CUDA_EXL3", "2" },                           .{ "TF_QWEN4_CUDA_EXL3", "true" },
         .{ "TF_Q27_TAIL", "on" },                                 .{ "TF_Q27_TAIL", "OFF" },
+        .{ "TF_QWEN4_METAL_PROJECTION", "wide" },                 .{ "TF_QWEN4_METAL_PROJECTION", "SCALAR" },
         .{ "TF_Q27_POCKET_OFF", "no\ncontrol" },                  .{ "TF_QWEN_KEEP_LATE", "2" },
         .{ "TF_TIMING", "2" },                                    .{ "TF_NO_TREES", "true" },
         .{ "TF_GEMMA4_ARGMAX_GRAPH", "2" },                       .{ "TF_GEMMA4_ARGMAX_GRAPH", "on" },
@@ -514,4 +518,11 @@ test "environment: EXL3 split count accepts the default boundaries and refuses 3
         try t.expectEqual(@as(?u64, n), try e.parse(name, raw));
     }
     try t.expectError(error.InvalidEnvironment, e.parse(name, "33"));
+}
+
+test "environment: Qwen4 CUDA EXL3 item batching defaults off and accepts only 16 as the opt-in" {
+    const name = "TF_QWEN4_CUDA_EXL3_ITEMS";
+    try std.testing.expectEqual(@as(u64, 0), try e.value(u64, name, null, 0));
+    try std.testing.expectEqual(@as(u64, 16), try e.value(u64, name, "16", 0));
+    try std.testing.expectError(error.InvalidEnvironment, e.value(u64, name, "32", 0));
 }

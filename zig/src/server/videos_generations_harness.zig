@@ -72,6 +72,7 @@ pub const Stub = struct {
     gate_frame: u32 = 0,
     register_gate: bool = false,
     drop_early_cancel: bool = false,
+    hold_until_cancel: bool = false, // an async engine makes no frame, so stops on no report, until a cancel reaches it
     late: bool = false,
     async: bool = false,
     release: std.atomic.Value(bool) = .init(false),
@@ -118,6 +119,7 @@ pub const Stub = struct {
         thread.detach();
     }
     fn loop(s: *Stub, id: api.Id, request: *const api.VideoRequest, sink: api.Sink) void {
+        if (s.hold_until_cancel) while (!s.cancelled.load(.acquire)) std.Thread.yield() catch {};
         var frame: u32 = 0;
         while (frame < request.frames) {
             frame += 1;

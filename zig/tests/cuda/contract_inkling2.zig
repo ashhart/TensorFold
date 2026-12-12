@@ -15,13 +15,13 @@ pub const Set = struct {
     group5: @import("contract_inkling2_group5.zig").Set = .{},
 
     /// The set, its kernels appended to `list`.
-    pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !*Set {
+    pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), controls: cuda.Module) !*Set {
         const set = try gpu.gpa.create(Set);
         errdefer gpu.gpa.destroy(set);
         set.* = .{ .gpa = gpu.gpa };
         try set.attn.init(gpu, s, a, list);
         errdefer set.attn.deinit();
-        try set.ops.init(gpu, s, a, list);
+        try set.ops.init(gpu, s, a, list, controls);
         errdefer set.ops.deinit();
         try set.dspark.init(gpu, s, a, list);
         errdefer set.dspark.deinit();

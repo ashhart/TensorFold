@@ -3,6 +3,7 @@ const std = @import("std");
 const xpu = @import("xpu");
 const cfg = @import("config.zig");
 const model = @import("xpu_model.zig");
+const kv = @import("xpu_kv.zig");
 
 pub const Options = struct { context: usize = 4096, window_rows: u32 = 64 };
 
@@ -246,11 +247,16 @@ test "lfm3 timing stream: KV slots for its 16 positions, not the context's (3276
     }
     var m: model.Model = undefined;
     m.layers = &layers;
+    m.cap = 32768;
+    m.grow = true;
     const slot: u64 = cfg.kv_heads * cfg.head_dim * 2;
     const attn: u64 = cfg.layers - cfg.count(.conv);
-    const timing = m.seqBytes(timing_slots);
+    const timing = kv.seqBytes(&m, timing_slots);
     try std.testing.expect(timing_slots >= model.window_rows); // timeRounds' windows: positions 0 .. window_rows - 1
-    try std.testing.expectEqual(m.seqBytes(0) + attn * 2 * timing_slots * slot, timing);
+    try std.testing.expectEqual(kv.seqBytes(&m, 0) + attn * 2 * timing_slots * slot, timing);
     try std.testing.expect(timing < 6 << 20);
-    try std.testing.expect(m.seqBytes(null) - timing > 380 << 20);
+    try std.testing.expect(kv.seqBytes(&m, 32768) - timing > 380 << 20);
+    try std.testing.expect(kv.seqBytes(&m, null) < 54 << 20); // a new stream: kv.start_slots full slots, grown later
+    m.grow = false; // TF_XPU_LFM3_KV_GROW unset or 0: a new stream holds the context's slots, as on main
+    try std.testing.expectEqual(kv.seqBytes(&m, 32768), kv.seqBytes(&m, null));
 }

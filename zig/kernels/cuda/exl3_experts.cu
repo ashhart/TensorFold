@@ -338,6 +338,8 @@ extern "C" __global__ void tf_exl3_down_combine(const DownArgs a) {
     for (int j = 0; j < 4; ++j) a.out[(size_t)r * a.d + n + j] = acc[j];
 }
 
+#include "exl3_expert_items.cuh"
+
 }  // namespace tf_exl3
 
 extern "C" __global__ void tf_exl3_plan_rotate(const PlanStage a) {

@@ -510,6 +510,12 @@ export fn qwen4MetalDflash2Probe(device: *const metal.Device, queue: *const meta
     @import("tests/contract/metal_qwen4_dflash2.zig").run(std.heap.page_allocator, device.*, queue.*, "qwen4 dflash2") catch return false;
     return true;
 }
+export fn qwen4MetalTapGatherProbe(device: *const metal.Device, queue: *const metal.Queue) bool {
+    var probe = @import("tests/contract/metal_qwen4_tap_gather.zig").Probe.init(std.heap.page_allocator, device.*, queue.*, false, false) catch return false;
+    defer probe.deinit();
+    const kernel = probe.kernel();
+    return (@import("contract").gates.shapes(std.heap.page_allocator, kernel, 0) catch return false) == .pass;
+}
 const MetalTfq6BlocksSuite = @import("tests/contract/metal_qwen4_blocks.zig").Suite;
 export fn qwen4NativeMetalTfq6BlocksSuiteOpen(device: *const metal.Device, queue: *const metal.Queue, kernels: *std.ArrayList(@import("contract").gates.Kernel)) ?*MetalTfq6BlocksSuite {
     return MetalTfq6BlocksSuite.create(std.heap.page_allocator, device.*, queue.*, kernels, null) catch null;

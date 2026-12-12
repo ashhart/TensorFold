@@ -91,6 +91,7 @@ const Scratch = struct {
     pos: u64,
     seg_of: u64,
     segs: u64,
+    conv_segs: u64, // ops.ConvArgs.segs of every stream (int4 each), then their histories' addresses (u64 each)
     tiles: u64,
     blocks: [ops.max_blocks]u64 = @splat(0),
     partial_a: u64,
@@ -380,6 +381,7 @@ pub const Model = struct {
             .pos = try m.alloc(rows * 4),
             .seg_of = try m.alloc(rows * 4),
             .segs = try m.alloc(max_slots * @sizeOf(attention.Seg)),
+            .conv_segs = try m.alloc(max_slots * (16 + 8)),
             .tiles = try m.alloc(max_slots * 2 * 128 * @sizeOf(attention.Tile)),
             .partial_a = try m.alloc(rows * h * 2),
             .partial_b = try m.alloc(rows * h * 2),

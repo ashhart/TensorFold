@@ -138,6 +138,18 @@ pub fn useMatrix(e: mtl.ComputeEncoder, m: Matrix) void {
 /// Common K,N; descriptor weights must remain resident and disjoint from writable views through completion.
 pub const Experts = struct { descriptors: View, count: usize, k: usize, n: usize };
 
+/// What a load creates beside the always-present kernels: the opt-in split-K arms, walks included.
+pub const LoadOptions = struct { split_k: u32 = 0 };
+
+fn optionalPipe(device: mtl.Device, lib: mtl.Library, name: []const u8, min_threads: u32) ?mtl.Pipeline {
+    var p = mtl.Pipeline.init(device, lib, name, false) catch return null;
+    if (p.simdWidth() != 32 or p.maxThreads() < min_threads) {
+        p.deinit();
+        return null;
+    }
+    return p;
+}
+
 pub const Pipelines = struct {
     rotate_in: mtl.Pipeline,
     matmul: mtl.Pipeline,
@@ -155,6 +167,8 @@ pub const Pipelines = struct {
     row_split: ?mtl.Pipeline = null,
     row_split_mul1: ?mtl.Pipeline = null,
     row_reduce: ?mtl.Pipeline = null,
+    row_walk: ?mtl.Pipeline = null,
+    row_walk_mul1: ?mtl.Pipeline = null,
     /// K slices for the opt-in path; 0 keeps tf_exl3_matmul_row.
     split_k: u32 = 0,
     /// (high, low) pairs per slice and column, sized for the widest served shape.
@@ -170,6 +184,10 @@ pub const Pipelines = struct {
     }
 
     pub fn load(device: mtl.Device) !Pipelines {
+        return loadWith(device, .{});
+    }
+
+    pub fn loadWith(device: mtl.Device, opts: LoadOptions) !Pipelines {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const lib = try mtl.Library.fromSource(device, sources.core_exl3_rows, mtl.CompileOptions.mlx());
@@ -199,6 +217,7 @@ pub const Pipelines = struct {
                 prefill = null;
             }
         }
+        errdefer if (prefill) |pf| pf.deinit();
         var route32 = mtl.Pipeline.init(device, lib, "tf_exl3_matmul_route32", false) catch null;
         if (route32) |p| {
             if (p.simdWidth() != 32 or p.maxThreads() < 32) {
@@ -206,30 +225,25 @@ pub const Pipelines = struct {
                 route32 = null;
             }
         }
-        var row_split = mtl.Pipeline.init(device, lib, "tf_exl3_matmul_row_split", false) catch null;
+        errdefer if (route32) |r| r.deinit();
+        const row_split = optionalPipe(device, lib, "tf_exl3_matmul_row_split", 32);
         errdefer if (row_split) |x| x.deinit();
-        if (row_split) |p2| {
-            if (p2.simdWidth() != 32 or p2.maxThreads() < 32) {
-                p2.deinit();
-                row_split = null;
-            }
-        }
-        var row_split_mul1 = mtl.Pipeline.init(device, lib, "tf_exl3_matmul_row_split_mul1", false) catch null;
+        const row_split_mul1 = optionalPipe(device, lib, "tf_exl3_matmul_row_split_mul1", 32);
         errdefer if (row_split_mul1) |x| x.deinit();
-        if (row_split_mul1) |p2| {
-            if (p2.simdWidth() != 32 or p2.maxThreads() < 32) {
-                p2.deinit();
-                row_split_mul1 = null;
-            }
-        }
-        var row_reduce = mtl.Pipeline.init(device, lib, "tf_exl3_matmul_row_reduce", false) catch null;
+        const row_reduce = optionalPipe(device, lib, "tf_exl3_matmul_row_reduce", 32);
         errdefer if (row_reduce) |x| x.deinit();
-        if (row_reduce) |p2| {
-            if (p2.simdWidth() != 32 or p2.maxThreads() < 32) {
-                p2.deinit();
-                row_reduce = null;
-            }
+        const split_on = opts.split_k > 1 and row_split != null and row_reduce != null;
+        var row_walk: ?mtl.Pipeline = null;
+        var row_walk_mul1: ?mtl.Pipeline = null;
+        if (split_on) {
+            if (mtl.Library.fromSourceNoLog(device, sources.core_exl3_walk, mtl.CompileOptions.mlx())) |walk_lib| {
+                defer walk_lib.deinit();
+                row_walk = optionalPipe(device, walk_lib, "tf_exl3_matmul_row_walk", 64);
+                row_walk_mul1 = optionalPipe(device, walk_lib, "tf_exl3_matmul_row_walk_mul1", 64);
+            } else |_| {}
         }
+        errdefer if (row_walk) |x| x.deinit();
+        errdefer if (row_walk_mul1) |x| x.deinit();
         const lut = try device.buffer(3 * 65536 * @sizeOf(f16), mtl.ResourceOptions.shared);
         errdefer lut.deinit();
         {
@@ -239,7 +253,7 @@ pub const Pipelines = struct {
                 slot.* = @bitCast(format.codebookValue(books[i / 65536], @intCast(i % 65536)));
             }
         }
-        return .{ .rotate_in = ri, .matmul = mm, .rotate_out = ro, .prefill = prefill, .row = one, .rows = many, .route32 = route32, .row_split = row_split, .row_split_mul1 = row_split_mul1, .row_reduce = row_reduce, .split_k = 0, .split_partials = null, .split_n = 0, .lut = lut };
+        return .{ .rotate_in = ri, .matmul = mm, .rotate_out = ro, .prefill = prefill, .row = one, .rows = many, .route32 = route32, .row_split = row_split, .row_split_mul1 = row_split_mul1, .row_reduce = row_reduce, .row_walk = row_walk, .row_walk_mul1 = row_walk_mul1, .split_k = if (split_on) opts.split_k else 0, .split_partials = null, .split_n = 0, .lut = lut };
     }
     pub fn deinit(p: *Pipelines) void {
         p.rotate_in.deinit();
@@ -252,6 +266,8 @@ pub const Pipelines = struct {
         if (p.row_split) |r| r.deinit();
         if (p.row_split_mul1) |r| r.deinit();
         if (p.row_reduce) |r| r.deinit();
+        if (p.row_walk) |r| r.deinit();
+        if (p.row_walk_mul1) |r| r.deinit();
         if (p.split_partials) |b| b.deinit();
         p.lut.deinit();
     }

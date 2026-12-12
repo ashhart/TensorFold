@@ -5,6 +5,7 @@ const dw = @import("qwen27_dflash").weights;
 const dcfg = @import("qwen27_dflash").config;
 const ck = @import("qwen27_dflash").checkpoint;
 const cfg = @import("config.zig");
+const gather = @import("dflash2_tap_gather.zig");
 
 /// Rows one absorb pass takes; the drafter appends longer spans in pieces of this size.
 pub const absorb_rows = 128;
@@ -60,6 +61,7 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         c: dcfg.Config,
         scratch: Scratch,
         taps: T,
+        pending_taps: ?struct { source: B.Buffer, params: gather.Params } = null,
         weights: std.AutoHashMapUnmanaged(usize, Weight) = .empty,
         owned: std.ArrayList(B.Buffer) = .empty,
         caches: []Cache,
@@ -229,9 +231,32 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         }
         /// `count` tapped rows from `start` out of the engine's ring, as the absorb pass's input view.
         pub fn tapView(o: *Self, slot: *const E.Slot, start: u64, count: u32) !op.View {
+            return o.tapViewRows(slot, start, count, null);
+        }
+        /// Optional row selection is copied into owned arguments; no caller slice outlives this call.
+        pub fn tapViewRows(o: *Self, slot: *const E.Slot, start: u64, count: u32, rows: ?[]const u32) !op.View {
+            if (!o.submitted) return error.DFlash2FrameOpen;
+            o.pending_taps = null;
             if (count == 0 or count > absorb_rows) return error.DFlash2AbsorbRows;
             if (o.e.featureRowBytes() != @as(usize, o.c.tapWidth()) * 2) return error.DFlash2TapWidth;
-            try o.e.copyTaps(slot, start, count, o.taps.buffer, 0);
+            const first = std.math.cast(usize, start) orelse return error.Qwen4FeatureRows;
+            if (rows) |rs| {
+                if (rs.len != count or rs.len > 16) return error.DFlash2AbsorbRows;
+                for (rs) |r| _ = try o.e.featureRow(slot, std.math.add(usize, first, r) catch return error.Qwen4FeatureRows);
+            } else {
+                _ = try o.e.featureRow(slot, first);
+                _ = try o.e.featureRow(slot, std.math.add(usize, first, count - 1) catch return error.Qwen4FeatureRows);
+            }
+            if (comptime @hasDecl(K, "hasGatherTaps") and @hasDecl(K, "gatherTapsRows")) {
+                if (o.k.hasGatherTaps() and slot.rows != null and o.e.c.hidden % 8 == 0) {
+                    o.pending_taps = .{ .source = slot.rows.?, .params = try gather.plan(first, count, rows, o.e.tap_count, o.e.featureRows(), o.e.c.hidden) };
+                }
+            }
+            if (o.pending_taps == null) {
+                if (rows) |rs| {
+                    for (rs, 0..) |r, i| try o.e.copyTaps(slot, first + r, 1, o.taps.buffer, i * o.e.featureRowBytes());
+                } else try o.e.copyTaps(slot, first, count, o.taps.buffer, 0);
+            }
             return .{ .handle = 1, .rows = count, .width = o.c.tapWidth(), .stride = o.c.tapWidth(), .dtype = .bf16 };
         }
         fn get(o: *Self, v: op.View) !T {
@@ -269,6 +294,14 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             if (!o.submitted) return error.DFlash2FrameOpen;
             try o.e.gpu.begin();
             o.submitted = false;
+            errdefer {
+                o.e.gpu.discard();
+                o.submitted = true;
+            }
+            if (comptime @hasDecl(K, "gatherTapsRows")) if (o.pending_taps) |pending| {
+                o.pending_taps = null;
+                try o.k.gatherTapsRows(pending.source, o.taps.buffer, pending.params);
+            };
             o.views.clearRetainingCapacity();
             try o.scratch.rewind(0);
             o.frame += 1;

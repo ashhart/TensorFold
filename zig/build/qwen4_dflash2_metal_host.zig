@@ -16,10 +16,14 @@ pub fn generate(a: std.mem.Allocator) ![]const u8 {
         text = try std.mem.concat(a, u8, &.{ text[0..at], text[end..] });
     }
     for ([_][]const u8{ "simd_sum", "threadgroup_barrier", "atomic_" }) |s| if (std.mem.indexOf(u8, text, s) != null) return error.CrossThreadKernel;
-    return std.mem.concat(a, u8, &.{ "#define TF_METAL_STRICT_BFLOAT 1\n#include \"hc_native_support.h\"\nnamespace dflash2 {\nusing ulong = uint64_t;\n", text, runners });
+    return std.mem.concat(a, u8, &.{ "#define TF_METAL_STRICT_BFLOAT 1\n#include \"hc_native_support.h\"\nnamespace dflash2 {\nusing ulong = uint64_t;\nstruct uint4 { uint x,y,z,w; };\n", text, runners });
 }
 const runners =
     \\} // namespace dflash2
+    \\extern "C" void tf_q4d2_metal_gather(const uint16_t* src, uint16_t* dst, const dflash2::Q4D2GatherTaps* a) {
+    \\  for(uint k=0;k<a->tap_count;++k)for(uint i=0;i<a->count;++i)for(uint t=0;t<256;++t)
+    \\    dflash2::tf_q4d2_gather_taps(reinterpret_cast<const dflash2::uint4*>(src),reinterpret_cast<dflash2::uint4*>(dst),*a,t,uint2{k,i});
+    \\}
     \\extern "C" void tf_q4d2_metal_rms(const uint16_t* x, const float* w, uint rows, uint heads, uint dim, float eps, uint16_t* y) {
     \\  const dflash2::Q4D2Norm a{rows,heads,dim,eps};
     \\  auto* inv=static_cast<float*>(malloc(rows*heads*4));

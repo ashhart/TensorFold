@@ -82,6 +82,8 @@ pub const LogprobRow = logprob.Row;
 pub const Trim = trim.Trim;
 
 test {
+    _ = @import("suffix_inactive_test.zig");
+    _ = @import("adaptive_flags_test.zig");
     _ = @import("copy_cap_test.zig");
     std.testing.refAllDecls(@This());
     _ = @import("engine_test.zig");
@@ -108,6 +110,7 @@ test {
     _ = @import("drafted_chances_test.zig");
     _ = @import("drafted_copy_test.zig");
     _ = @import("root_copy_test.zig");
+    _ = @import("suffix_vote_test.zig");
     _ = @import("json_copy_test.zig");
     _ = @import("shared_copy_test.zig");
     _ = @import("drafted_grammar_test.zig");

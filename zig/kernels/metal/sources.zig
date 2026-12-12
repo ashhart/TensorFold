@@ -91,6 +91,8 @@ pub const core_exl3_tensorops_dense = @embedFile("core/exl3_tensorops_dense.meta
 pub const core_exl3_tensorops_moe = @embedFile("core/exl3_tensorops_moe.metal");
 /// The EXL3 projection with its 2-16 row bodies and the gate/up pair's SwiGLU (`core/exl3_rows.metal`).
 pub const core_exl3_rows = core_exl3_projection ++ @embedFile("core/exl3_rows.metal");
+/// Optional split-K walk library; never compiled by the default row or gate/up loader.
+pub const core_exl3_walk = core_exl3_projection ++ @embedFile("core/exl3_row_walk.metal");
 /// Pure Metal 3.2 EXL3 fast dense, indirect-bucketed MoE (16-col W=8 and 128-col), SGMM, and fused MoE epilogues.
 pub const core_exl3_fast = @embedFile("core/exl3_fast_common.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_dense.metal") ++
@@ -400,6 +402,8 @@ pub const drama3 = struct {
 
 pub const core_weight_only_body = @embedFile("core/weight_only.h");
 pub const core_weight_only = (@embedFile("core/weight_only.metal") ++ @embedFile("core/weight_only_fast_math.metal") ++ @embedFile("core/weight_only_fast.metal") ++ @embedFile("core/weight_only_argmax.metal"));
+pub const core_weight_only_wide_body = @embedFile("core/weight_only_wide.h");
+pub const core_weight_only_wide = @embedFile("core/weight_only_wide.metal");
 pub const core_hc_activation_body = @embedFile("core/hc_activation.h");
 pub const core_hc_activation = @embedFile("core/hc_activation.metal");
 pub const core_hc_pointwise = @embedFile("core/hc_pointwise.metal");

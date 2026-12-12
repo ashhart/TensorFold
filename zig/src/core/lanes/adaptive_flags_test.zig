@@ -1,0 +1,46 @@
+const std = @import("std");
+const sys = @import("sys");
+const Config = @import("config.zig").Config;
+const a = std.testing.allocator;
+
+fn reader(comptime name: [:0]const u8) !void {
+    const old = if (sys.environment.rawText(name)) |raw| try a.dupeSentinel(u8, raw, 0) else null;
+    defer {
+        if (old) |raw| {
+            _ = sys.env.setenv(name.ptr, raw.ptr, 1);
+            a.free(raw);
+        } else _ = sys.env.unsetenv(name.ptr);
+    }
+    for ([_]?[:0]const u8{ null, "0", "1" }) |raw| {
+        if (raw) |value| {
+            _ = sys.env.setenv(name.ptr, value.ptr, 1);
+        } else _ = sys.env.unsetenv(name.ptr);
+        var cfg = try Config.init(a, .{}, 8, 7);
+        defer cfg.deinit(a);
+        const enabled = if (comptime std.mem.eql(u8, name, "TF_EDIT_CACHE")) cfg.edit_cache else if (comptime std.mem.eql(u8, name, "TF_SUFFIX_VOTE")) cfg.suffix_vote else cfg.k.adaptive_depth;
+        try std.testing.expectEqual(raw != null and std.mem.eql(u8, raw.?, "1"), enabled);
+    }
+    for ([_][:0]const u8{ "", " ", "\t", "\n", "2", "true", " 1" }) |raw| {
+        try std.testing.expectError(error.InvalidEnvironment, sys.environment.value(bool, name, raw, false));
+        const message = try sys.environment.describe(a, name, raw);
+        defer a.free(message);
+        try std.testing.expect(std.mem.indexOf(u8, message, name) != null);
+        try std.testing.expect(std.mem.indexOf(u8, message, "0 or 1") != null);
+        // Windows' CRT removes a variable when its value is set to empty.
+        if (sys.windows and raw.len == 0) continue;
+        _ = sys.env.setenv(name.ptr, raw.ptr, 1);
+        if (Config.init(a, .{}, 8, 7)) |value| {
+            var cfg = value;
+            cfg.deinit(a);
+            return error.AcceptedInvalidAdaptiveSetting;
+        } else |err| try std.testing.expectEqual(error.InvalidEnvironment, err);
+    }
+}
+
+test "adaptive flags: TF_EDIT_CACHE production reader" {
+    try reader("TF_EDIT_CACHE");
+}
+
+test "adaptive flags: TF_SUFFIX_VOTE production reader" {
+    try reader("TF_SUFFIX_VOTE");
+}

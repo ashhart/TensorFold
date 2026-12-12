@@ -15,6 +15,11 @@ const max_segs = 8; // streams a decode launch takes (paged_attn.cuh's MAXSEG)
 const chunk_blocks = 64; // key chunks a decode launch walks in parallel at most (the families' chunk_blocks)
 const pad = 64; // elements between a page's values and the next page: a stride that ignores PS reads them
 
+fn stressColumn(rng: std.Random, col: []f32) void {
+    // At 8K, even the sum of absolute values stays below 2^24 (8192 * 255 * 8).
+    attn.mirroredScaled(rng, col, if (col.len > 4096) 8 else 64);
+}
+
 /// Decode: the chunk and merge kernels' symbols; prompt: pattn_kernel's symbol, rows a block, dynamic shared bytes.
 pub const Form = union(enum) {
     decode: struct { chunk: [:0]const u8, merge: [:0]const u8 },
@@ -66,7 +71,27 @@ const dense = struct {
     const decode12 = decode(12);
     const decode16 = decode(16);
 
+    // 48/8 GQA-6 with exact 2K/8K endpoints and offset chunks spanning a page boundary.
+    const prompt48 = [_]c.Shape{
+        .{ .rows = 64, .n = 48, .k = 1984 },
+        .{ .rows = 64, .n = 48, .k = 8128 },
+        .{ .rows = 4, .n = 48, .k = 2046 },
+        .{ .rows = 4, .n = 48, .k = 7678 },
+    };
+    // Decode k is the endpoint of stream zero, whereas prompt k is the first position.
+    const decode48 = [_]c.Shape{
+        .{ .rows = 1, .n = 48, .k = 2048 },
+        .{ .rows = 1, .n = 48, .k = 8192 },
+        .{ .rows = 4, .n = 48, .k = 2050 },
+        .{ .rows = 4, .n = 48, .k = 7682 },
+    };
+
     const cfgs = [_]Cfg{
+        // Nanbeige4.3-3B: 48 query heads over 8 KV heads of 128.
+        .{ .name = "cuda paged prompt 48/8 heads of 128", .h = 48, .hk = 8, .d = 128, .form = p128, .served = &prompt48 },
+        .{ .name = "control: cuda paged prompt 48/8, shifted V dims", .h = 48, .hk = 8, .d = 128, .form = c128, .control = true, .served = &prompt48 },
+        .{ .name = "cuda paged decode 48/8 heads of 128", .h = 48, .hk = 8, .d = 128, .form = d128, .served = &decode48 },
+        .{ .name = "control: cuda paged decode 48/8, shifted V dims", .h = 48, .hk = 8, .d = 128, .form = dctl, .control = true, .served = &decode48 },
         // dots.mocr: 12 query heads over 2 KV heads of 128
         .{ .name = "cuda paged prompt pattn_kernel<128, 8, 2, 8>, 12/2 heads of 128, 512-key pages", .h = 12, .hk = 2, .d = 128, .form = p128, .served = &prompt12 },
         .{ .name = "control: paged prompt rows at head 128, two heads a block, 12/2, values from the neighbouring 8 dims", .h = 12, .hk = 2, .d = 128, .form = c128, .control = true, .served = &prompt12 },
@@ -92,14 +117,19 @@ fn keyChain(s: c.Shape) usize {
 }
 
 pub fn spec(f: Cfg) c.Spec {
-    return switch (f.form) {
+    var s: c.Spec = switch (f.form) {
         .decode => .{ .name = f.name, .accum = .f32, .depth = keyChain, .ops = 1, .out = .bf16, .tiles = .{ .{}, .{}, .{ .size = 64 } }, .served = f.served, .sums = .{ .why = decode_why } },
         .prompt => |p| .{ .name = f.name, .accum = .f32, .depth = keyChain, .ops = 1, .out = .bf16, .tiles = .{ .{ .size = p.rows }, .{}, .{ .size = 64, .min = 0 } }, .served = f.served, .sums = .{ .why = attn.why } },
     };
+    if (f.form == .prompt and f.h == 48 and !f.control) s.known = .{
+        .gate = .nonfinite,
+        .finding = "the tiled diagnostic skips a last tile whose only visible score is NaN (position 1984)",
+    };
+    return s;
 }
 
 /// nemotron_attention.cu's AttnSegs (paged_attn.cuh): each stream's caches, position, page table and first row.
-const AttnSegs = extern struct { kc: [max_segs]u64, vc: [max_segs]u64, meta: [max_segs]u64, pt: [max_segs]u64, ps: i64, row0: [max_segs]c_int, n: c_int };
+pub const AttnSegs = extern struct { kc: [max_segs]u64, vc: [max_segs]u64, meta: [max_segs]u64, pt: [max_segs]u64, ps: i64, row0: [max_segs]c_int, n: c_int };
 
 /// One stream: its rows from row0 on at positions pos0.., and its pages (the first of them at `first` in `ids`).
 const Seg = struct { row0: usize, rows: usize, pos0: usize, first: usize, pages: usize };
@@ -241,6 +271,15 @@ pub const Paged = struct {
         self.arena.items[self.keyAt(s, p, 2 % f.hk)] = c.toBf16(std.math.nan(f32));
     }
 
+    /// The second row's key and value in an otherwise finite head must stay invisible to row zero.
+    pub fn plantFuture(self: *Paged) !void {
+        const s = self.segs.items[0];
+        const hk = self.f.hk - 1;
+        self.arena.items[self.keyAt(s, s.pos0 + 1, hk)] = c.toBf16(std.math.nan(f32));
+        self.arena.items[self.value(s, s.pos0 + 1, hk)] = c.toBf16(std.math.inf(f32));
+        self.dev.arena = try self.rig.input(std.mem.sliceAsBytes(self.arena.items));
+    }
+
     /// Gate 4: every key of the stream alike (each p is 1); values mirrored over the keys row 0 sees, 0 after them.
     fn stress(self: *Paged, rng: std.Random) !void {
         const a = self.rig.gpu.gpa;
@@ -257,7 +296,7 @@ pub const Paged = struct {
         const col = try a.alloc(f32, s.pos0 + 1);
         defer a.free(col);
         for (0..f.hk) |kh| for (0..f.d) |e| {
-            attn.mirrored(rng, col);
+            stressColumn(rng, col);
             for (col, 0..) |y, k| self.arena.items[self.value(s, k, kh) + e] = c.toBf16(y);
         };
     }
@@ -279,17 +318,7 @@ pub const Paged = struct {
                 }
                 sg.ps = @intCast(self.ps());
                 sg.n = @intCast(self.segs.items.len);
-                var a: cuda.Args = .{};
-                a.add(sg);
-                inline for (.{ "q", "po", "pm", "pl" }) |name| a.add(@field(self.dev, name));
-                for ([_]usize{ f.h * f.d, f.h, f.hk, g_, page, self.nch }) |v| a.add(@as(c_int, @intCast(v)));
-                a.add(@as(f32, @floatCast(self.scale())));
-                try cuda.launch.launch(self.fns[0], .{ .grid = .{ .x = @intCast(n), .y = @intCast(f.hk), .z = @intCast(@min(self.nch, chunk_blocks)) }, .block = .{ .x = 256 } }, s, &a);
-                var b: cuda.Args = .{};
-                b.add(sg);
-                inline for (.{ "po", "pm", "pl", "out", "xs" }) |name| b.add(@field(self.dev, name));
-                for ([_]usize{ f.h, f.hk, g_, page, self.nch }) |v| b.add(@as(c_int, @intCast(v)));
-                try cuda.launch.launch(self.fns[1], .{ .grid = .{ .x = @intCast(n), .y = @intCast(f.hk), .z = 1 }, .block = .{ .x = 256 } }, s, &b);
+                try self.decode(false, self.fns, sg, n, self.dev.q, self.dev.out);
             },
             .prompt => |p| {
                 const x = self.segs.items[0];
@@ -307,6 +336,43 @@ pub const Paged = struct {
             },
         }
         try s.synchronize();
+    }
+
+    pub fn promptSegments(self: *const Paged) AttnSegs {
+        var sg = std.mem.zeroes(AttnSegs);
+        sg.kc[0] = self.dev.arena;
+        sg.vc[0] = sg.kc[0] + page * self.kvd() * 2;
+        sg.meta[0] = self.dev.meta;
+        sg.pt[0] = self.dev.ids;
+        sg.ps = @intCast(self.ps());
+        sg.n = 1;
+        return sg;
+    }
+
+    pub fn decode(self: *Paged, comptime pair: bool, fns: [2]cuda.Function, sg: AttnSegs, n: usize, q: u64, out: u64) !void {
+        const f = self.f;
+        const group = f.h / f.hk;
+        var a: cuda.Args = .{};
+        a.add(sg);
+        a.add(q);
+        inline for (.{ "po", "pm", "pl" }) |name| a.add(@field(self.dev, name));
+        for ([_]usize{ f.h * f.d, f.h, f.hk }) |v| a.add(@as(c_int, @intCast(v)));
+        if (!pair) for ([_]usize{ group, page }) |v| a.add(@as(c_int, @intCast(v)));
+        a.add(@as(c_int, @intCast(self.nch)));
+        a.add(@as(f32, @floatCast(self.scale())));
+        if (pair) a.add(@as(c_int, @intCast(n)));
+        const grid: cuda.launch.Dim3 = .{ .x = @intCast(n), .y = @intCast(f.hk), .z = 1 };
+        try cuda.launch.launch(fns[0], .{
+            .grid = .{ .x = if (pair) (grid.x + 1) / 2 else grid.x, .y = grid.y, .z = @intCast(@min(self.nch, chunk_blocks)) },
+            .block = .{ .x = if (pair) 192 else 256 },
+        }, self.rig.s, &a);
+        var b: cuda.Args = .{};
+        b.add(sg);
+        inline for (.{ "po", "pm", "pl" }) |name| b.add(@field(self.dev, name));
+        b.add(out);
+        b.add(self.dev.xs);
+        for ([_]usize{ f.h, f.hk, group, page, self.nch }) |v| b.add(@as(c_int, @intCast(v)));
+        try cuda.launch.launch(fns[1], .{ .grid = grid, .block = .{ .x = 256 } }, self.rig.s, &b);
     }
 
     pub fn count(self: *Paged) usize {
@@ -382,6 +448,83 @@ pub const Set = struct {
     }
 };
 
+/// Compare the prompt and serial decode launches with identical Q rows and shuffled KV pages.
+pub fn comparePromptSerial(gpu: check.Gpu) !void {
+    var stream = try cuda.Stream.init(gpu.d, false);
+    defer stream.deinit();
+    var prompt = try cuda.Module.load(gpu.d, cuda.kernels.prefill_attention);
+    defer prompt.unload();
+    var segs = try cuda.Module.load(gpu.d, cuda.kernels.nemotron_attention);
+    defer segs.unload();
+    const p = dense.p128.prompt;
+    const fn_ = try prompt.function(p.sym);
+    try fn_.allowDynamicShared(p.smem);
+    const d = dense.d128.decode;
+    const decode_fns = [2]cuda.Function{ try segs.function(d.chunk), try segs.function(d.merge) };
+    const pair_fns = [2]cuda.Function{ try segs.function("tf_paged_attn_prompt_pair_reuse_128_g6"), decode_fns[1] };
+    var test_case: Paged = .{
+        .rig = .{ .gpu = gpu, .s = stream },
+        .f = .{ .name = "48/8 prompt versus serial", .h = 48, .hk = 8, .d = 128, .form = dense.p128, .served = &dense.prompt48 },
+        .fns = .{ fn_, fn_ },
+    };
+    defer test_case.deinit();
+    const row_elements = test_case.f.h * test_case.f.d;
+    // The nonfinite serving probe puts a finite score beside the planted NaN in the 64-key tile.
+    const nonfinite: c.Shape = .{ .rows = 8, .n = 48, .k = 1985 };
+    for (dense.prompt48 ++ [_]c.Shape{nonfinite}) |shape| {
+        const probe = shape.k == nonfinite.k;
+        if (!try test_case.prepare(shape, if (probe) .nonfinite else .random, 0x4e423433)) return error.BadShape;
+        test_case.dev.xs = try test_case.rig.scratch(shape.rows * row_elements / 64 * 4);
+        const parts = shape.rows * test_case.nch * test_case.f.h;
+        test_case.dev.po = try test_case.rig.scratch(parts * test_case.f.d * 4);
+        test_case.dev.pm = try test_case.rig.scratch(parts * 4);
+        test_case.dev.pl = try test_case.rig.scratch(parts * 4);
+        var sg = test_case.promptSegments();
+        if (probe) {
+            try test_case.decode(true, pair_fns, sg, shape.rows, test_case.dev.q, test_case.dev.out);
+            if (try test_case.check(.nonfinite)) |finding| {
+                std.log.err("GQA-6 segmented prompt nonfinite: {s}", .{finding});
+                return error.NonFiniteAttention;
+            }
+            if (!try test_case.rig.intact()) return error.AttentionGuardCorrupted;
+            std.log.info("GQA-6 segmented prompt nonfinite classes match float64", .{});
+            continue;
+        }
+
+        try test_case.run();
+        const n = test_case.count();
+        const first = try gpu.gpa.dupe(u8, try test_case.rig.bytes(test_case.dev.out, n * 2));
+        defer gpu.gpa.free(first);
+        const out = try test_case.rig.output(n * 2);
+        for (0..shape.rows) |r| {
+            const pos: i32 = @intCast(shape.k + r);
+            sg.meta[0] = try test_case.rig.input(std.mem.asBytes(&pos));
+            const offset = r * row_elements * 2;
+            try test_case.decode(false, decode_fns, sg, 1, test_case.dev.q + offset, out + offset);
+        }
+        const serial = try gpu.gpa.dupe(u8, try test_case.rig.bytes(out, n * 2));
+        defer gpu.gpa.free(serial);
+        const multi = try test_case.rig.output(n * 2);
+        const p0: i32 = @intCast(shape.k);
+        sg.meta[0] = try test_case.rig.input(std.mem.asBytes(&p0));
+        try test_case.decode(true, pair_fns, sg, shape.rows, test_case.dev.q, multi);
+        try check.sameBytes("GQA-6 paired prompt vs serial attention", try test_case.rig.bytes(multi, n * 2), serial);
+        var differed: usize = 0;
+        var max_abs: f64 = 0;
+        for (0..n) |i| {
+            const a = c.read(.bf16, first, i);
+            const b = c.read(.bf16, serial, i);
+            if (!std.math.isFinite(a) or !std.math.isFinite(b)) return error.NonFiniteAttention;
+            differed += @intFromBool(!std.mem.eql(u8, first[i * 2 ..][0..2], serial[i * 2 ..][0..2]));
+            max_abs = @max(max_abs, @abs(a - b));
+        }
+        if (!try test_case.rig.intact()) return error.AttentionGuardCorrupted;
+        std.log.info("GQA-6 start {d}, rows {d}: segmented matches serial; tiled differs in {d}/{d}, max abs {e}", .{
+            shape.k, shape.rows, differed, n, max_abs,
+        });
+    }
+}
+
 test "the paged forms' geometry: whole groups a block, groups the decode kernels take, AttnSegs as nemotron_attention.cu pads it" {
     try std.testing.expectEqual(@as(usize, 304), @sizeOf(AttnSegs));
     try std.testing.expectEqual(@as(usize, 32), prompt64.prompt.rows);
@@ -397,6 +540,52 @@ test "the paged forms' geometry: whole groups a block, groups the decode kernels
                 try std.testing.expectEqual(@as(u32, @intCast(8 * 32 * ((f.d / 8 + 7) / 8 * 8) * 16)), p.smem);
             },
             .decode => try std.testing.expect(group <= 16), // paged_attn.cuh's GMAX
+        }
+    }
+}
+
+test "8K paged attention stress stays exact in FP32 and rejects reduced sums" {
+    const orders = [_]g.Order{ .sequential, .pairwise, .strided };
+    const accums = [_]c.Accum{ .f16, .bf16 };
+    var prng = std.Random.DefaultPrng.init(0x4e423433);
+    var col: [8192]f32 = undefined;
+    var terms: [8192]f64 = undefined;
+    const ones: [8192]f64 = @splat(1);
+    for (dense.cfgs) |f| {
+        if (f.control or f.h != 48) continue;
+        const n = switch (f.form) {
+            .prompt => dense.prompt48[1].k + 1,
+            .decode => dense.decode48[1].k,
+        };
+        const s = spec(f);
+        const len: f64 = @floatFromInt(n);
+        var worst: [orders.len][accums.len]f64 = @splat(@splat(0));
+        for (0..12) |_| {
+            stressColumn(prng.random(), col[0..n]);
+            var total: f64 = 0;
+            var magnitude: f64 = 0;
+            for (terms[0..n], col[0..n]) |*term, value| {
+                term.* = c.fromBf16(c.toBf16(value));
+                total += term.*;
+                magnitude += @abs(term.*);
+            }
+            try std.testing.expect(magnitude <= 0x1p24);
+            const want = total / len;
+            const allow = c.boundExact(s, want);
+            for (orders, &worst) |order, *errors| {
+                try std.testing.expectEqual(total, contract.rows.sumIn(.f32, order, terms[0..n]));
+                for (accums, errors) |acc, *err| {
+                    const sum = contract.rows.sumIn(acc, order, terms[0..n]);
+                    const count = contract.rows.sumIn(acc, order, ones[0..n]);
+                    const got = sum / count;
+                    const ratio = if (std.math.isFinite(got)) @abs(got - want) / allow else std.math.inf(f64);
+                    err.* = @max(err.*, ratio);
+                }
+            }
+        }
+        for (worst) |errors| {
+            try std.testing.expect(errors[0] >= s.sums.f16);
+            try std.testing.expect(errors[1] >= s.sums.bf16);
         }
     }
 }

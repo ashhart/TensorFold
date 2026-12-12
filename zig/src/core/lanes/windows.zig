@@ -225,7 +225,7 @@ pub fn copyProposal(e: *Engine, s: *Stream) !Copy {
         if (p.vtable.priced) return .{ .tokens = p.propose(s.context.items, @min(@as(i64, e.cfg.max_copy), s.draftRoom() - 1)) catch &.{} };
         const copied = p.proposeAfter(s.context.items, &.{}, @min(@as(i64, @import("shared_copy.zig").width(e, s, width)), s.draftRoom() - 1)) catch &.{};
         const least: usize = if (e.alone and e.cfg.context_copies) 1 else 2;
-        if (copied.len >= least and p.lastMatch() >= e.cfg.enter_match) return .{ .tokens = copied };
+        if (copied.len >= least and p.eligible(e.cfg.enter_match)) return .{ .tokens = copied };
     };
     const r = s.recall orelse return .{};
     if (most < 2) return .{};

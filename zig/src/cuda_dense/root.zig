@@ -3,6 +3,7 @@ pub const recipe = @import("recipe.zig");
 pub const pages = @import("pages.zig");
 pub const rope = @import("rope.zig");
 pub const kernels = @import("kernels.zig");
+pub const bf16_weights = @import("bf16_weights.zig");
 pub const model = @import("model.zig");
 pub const pass = @import("pass.zig");
 pub const images = @import("images.zig");

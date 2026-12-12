@@ -2,7 +2,8 @@
 const std = @import("std");
 pub const body = @embedFile("../../../kernels/metal/core/qwen4_dflash2.metal");
 pub const prefix = "#define TF_QH 16\n#define TF_KVH 2\n#define TF_D 128\n";
-pub const text = prefix ++ body;
+pub const gather = @import("dflash2_tap_gather.zig");
+pub const text = prefix ++ body ++ gather.source;
 pub const Norm = extern struct { rows: u32, heads: u32, dim: u32, eps: f32 };
 pub const Rope = extern struct { rows: u32, heads: u32, dim: u32 };
 pub const Attention = extern struct { rows: u32, cap: u32, kept: u32, window: u32, causal: u32, scale: f32, begin: u64, end: u64 };

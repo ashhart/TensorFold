@@ -53,7 +53,6 @@ const common = [_]Reg{
 } ++ affine_k.half ++ affine_k.glm_m3 ++ affine_k.draft_twins;
 /// The lane kernel takes every format on the M5's tensor units, and 6-bit groups of 32 alone before them.
 const m5_only = @import("metal_lane_variants.zig").m5;
-
 const Moe = @import("metal_moe.zig").Moe;
 fn wanted(o: Opts, name: []const u8) bool {
     const only = o.only orelse return true;
@@ -106,6 +105,15 @@ pub fn main(init: std.process.Init) !u8 {
         gemma_list.deinit(a);
     }
     var kernels: std.ArrayList(g.Kernel) = .empty;
+    var tap_probes: [4]@import("metal_qwen4_tap_gather.zig").Probe = undefined;
+    var tap_made: usize = 0;
+    defer for (tap_probes[0..tap_made]) |*probe| probe.deinit();
+    for ([_]bool{ false, true }) |scatter| for ([_]bool{ false, true }) |bad| {
+        if (!wanted(o, @import("metal_qwen4_tap_gather.zig").Probe.name(scatter, bad))) continue;
+        tap_probes[tap_made] = try @import("metal_qwen4_tap_gather.zig").Probe.init(a, device, queue, scatter, bad);
+        tap_made += 1;
+        try kernels.append(a, tap_probes[tap_made - 1].kernel());
+    };
     try @import("metal_q27.zig").collectMixed(a, device, queue, o.only, &kernels);
     for (gemma.all_entries) |v| {
         if (!wanted(o, v.name)) continue;
@@ -381,7 +389,6 @@ pub fn main(init: std.process.Init) !u8 {
     var glm_ep: @import("metal_glm_ep.zig").Suite = .{ .a = a, .device = device, .queue = queue };
     defer glm_ep.deinit();
     try glm_ep.collect(&kernels, o.only);
-
     var flint: @import("metal_flint.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer flint.deinit();
     try flint.collect(o.only);
@@ -481,6 +488,8 @@ pub fn main(init: std.process.Init) !u8 {
     const fused = @import("metal_weight_only_fast.zig").Suite;
     const fused_argmax = try fused.create(a, device, queue, &weight_kernels, &kernels, o.only);
     defer fused_argmax.destroy();
+    const weight_wide = try @import("metal_weight_only_wide.zig").Set.create(a, device, queue, &kernels, o.only);
+    defer weight_wide.destroy();
     const hc = @import("metal_hc_activation.zig");
     const hc_source = try hc.text(a);
     defer a.free(hc_source);

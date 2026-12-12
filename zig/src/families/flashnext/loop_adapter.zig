@@ -1,5 +1,6 @@
 //! Looped Qwen3.8-Flash-Next (qwen4_exp) overlay, host side: sidecar, checkpoint, folded pass gates, layer order.
 const std = @import("std");
+const Order = @import("core").loop_order.Order;
 
 pub const max_passes: usize = 8;
 pub const rms_eps: f32 = 1e-6;
@@ -445,11 +446,24 @@ pub fn schedule(gpa: std.mem.Allocator, cfg: Config, layers: usize, passes: usiz
         for (0..layers) |l| try out.append(gpa, .{ .layer = @intCast(l) });
         return out.toOwnedSlice(gpa);
     }
-    for (0..cfg.core_end) |l| try out.append(gpa, .{ .layer = @intCast(l), .save_anchor = l == cfg.core_start });
-    for (1..passes) |p| for (0..cfg.coreLen()) |i| {
-        try out.append(gpa, .{ .layer = @intCast(cfg.core_start + i), .pass = @intCast(p), .core_step = @intCast(i), .save_mprev = i == 0, .entry = i == 0, .mixer = true, .save_m0 = p == 1 and i == 0 and cfg.cdOn(passes) and cfg.cd_ref_first });
-    };
-    for (cfg.core_end..layers) |l| try out.append(gpa, .{ .layer = @intCast(l), .loop_cd = l == cfg.core_end and cfg.cdOn(passes) });
+    const order = try Order.init(layers, cfg.core_start, cfg.core_end, passes);
+    for (0..order.len) |slot| {
+        const v = order.at(slot);
+        const layer: u16 = @intCast(v.layer);
+        var step: Step = .{ .layer = layer };
+        if (v.pass > 0) {
+            step.pass = @intCast(v.pass);
+            step.core_step = @intCast(v.layer - cfg.core_start);
+            step.save_mprev = v.repeat_start;
+            step.entry = v.repeat_start;
+            step.mixer = true;
+            step.save_m0 = v.pass == 1 and v.repeat_start and cfg.cdOn(passes) and cfg.cd_ref_first;
+        } else {
+            step.save_anchor = v.layer == cfg.core_start;
+            step.loop_cd = v.layer == cfg.core_end and cfg.cdOn(passes);
+        }
+        try out.append(gpa, step);
+    }
     return out.toOwnedSlice(gpa);
 }
 

@@ -197,4 +197,117 @@ extern "C" __global__ void tf_topk(const uint16_t* logits, int n, const int* ks,
     }
 }
 
+// Total order matching tf_topk: larger order_key wins; equal order_key picks lower token id.
+__device__ __forceinline__ bool topk_better(uint32_t ka, int ia, uint32_t kb, int ib) {
+    return ka > kb || (ka == kb && ia < ib);
+}
+
+constexpr int kMergeMaxK = 64;
+
+// Merges tail_n logits at global ids [tail_offset, tail_offset + tail_n) into each row's ks[r] winners.
+extern "C" __global__ void __launch_bounds__(32)
+tf_topk_merge_tail(const uint16_t* tail_logits, int tail_n, int tail_offset, const int* ks, int stride, int* ids,
+                   uint16_t* values) {
+    const int r = blockIdx.x, lane = threadIdx.x, k = ks[r];
+    if (k <= 0 || k > kMergeMaxK || k > stride || tail_n <= 0) return;
+    __shared__ uint32_t sk[kMergeMaxK];
+    __shared__ int si[kMergeMaxK];
+    __shared__ uint16_t sb[kMergeMaxK];
+    __shared__ uint32_t ck[32];
+    __shared__ int ci[32];
+    __shared__ uint16_t cb[32];
+
+    const long long out_base = static_cast<long long>(r) * stride;
+    for (int i = lane; i < k; i += 32) {
+        const uint16_t bits = values[out_base + i];
+        si[i] = ids[out_base + i];
+        sb[i] = bits;
+        sk[i] = order_key(bits);
+    }
+    __syncthreads();
+
+    int w_pos = 0;
+    uint32_t w_key = 0;
+    int w_id = 0;
+    if (lane == 0) {
+        w_key = sk[0];
+        w_id = si[0];
+        for (int i = 1; i < k; ++i) {
+            if (topk_better(w_key, w_id, sk[i], si[i])) {
+                w_pos = i;
+                w_key = sk[i];
+                w_id = si[i];
+            }
+        }
+    }
+    w_key = __shfl(w_key, 0, 32);
+    w_id = __shfl(w_id, 0, 32);
+
+    const uint16_t* row = tail_logits + static_cast<long long>(r) * tail_n;
+    for (int base = 0; base < tail_n; base += 32) {
+        const int j = base + lane;
+        const bool active = j < tail_n;
+        const uint16_t bits = active ? row[j] : 0;
+        const uint32_t key = order_key(bits);
+        const int id = active ? (tail_offset + j) : 0;
+        const bool beats = active && topk_better(key, id, w_key, w_id);
+        unsigned long long mask = __ballot(beats);
+        if (mask == 0ull) continue;
+        if (beats) {
+            ck[lane] = key;
+            ci[lane] = id;
+            cb[lane] = bits;
+        }
+        __syncthreads();
+        if (lane == 0) {
+            while (mask != 0ull) {
+                const int l = __ffsll(mask) - 1;
+                mask &= mask - 1ull;
+                if (topk_better(ck[l], ci[l], w_key, w_id)) {
+                    sk[w_pos] = ck[l];
+                    si[w_pos] = ci[l];
+                    sb[w_pos] = cb[l];
+                    w_pos = 0;
+                    w_key = sk[0];
+                    w_id = si[0];
+                    for (int i = 1; i < k; ++i) {
+                        if (topk_better(w_key, w_id, sk[i], si[i])) {
+                            w_pos = i;
+                            w_key = sk[i];
+                            w_id = si[i];
+                        }
+                    }
+                }
+            }
+        }
+        __syncthreads();
+        w_key = __shfl(w_key, 0, 32);
+        w_id = __shfl(w_id, 0, 32);
+    }
+
+    // Sort k winners by (order_key desc, id asc) so equal logits keep lowest token id first.
+    if (lane == 0) {
+        for (int i = 1; i < k; ++i) {
+            const uint32_t key = sk[i];
+            const int id = si[i];
+            const uint16_t bits = sb[i];
+            int j = i - 1;
+            while (j >= 0 && topk_better(key, id, sk[j], si[j])) {
+                sk[j + 1] = sk[j];
+                si[j + 1] = si[j];
+                sb[j + 1] = sb[j];
+                --j;
+            }
+            sk[j + 1] = key;
+            si[j + 1] = id;
+            sb[j + 1] = bits;
+        }
+    }
+    __syncthreads();
+    for (int i = lane; i < k; i += 32) {
+        ids[out_base + i] = si[i];
+        values[out_base + i] = sb[i];
+    }
+}
+
 }  // namespace

@@ -1,0 +1,46 @@
+//! The Metal device gate's core: the shader-free host surface plus EXL3 projections, as served Metal has.
+const h = @import("qwen4_core_host.zig");
+pub const exl3_projection = @import("src/core/exl3_projection.zig");
+pub const safetensors = h.safetensors;
+pub const checkpoint = h.checkpoint;
+pub const Checkpoint = h.Checkpoint;
+pub const checkpoint_host = h.checkpoint_host;
+pub const rope_yarn = h.rope_yarn;
+pub const bf16_topk = h.bf16_topk;
+pub const quant = h.quant;
+pub const exl3_format = h.exl3_format;
+pub const exl3_load = h.exl3_load;
+pub const exl3_ngram = h.exl3_ngram;
+pub const replay_glue = h.replay_glue;
+pub const flashnext_replay = h.flashnext_replay;
+pub const api = h.api;
+pub const lanes = h.lanes;
+pub const lanes_sampling = h.lanes_sampling;
+pub const lanes_gpu_rule = h.lanes_gpu_rule;
+pub const weight_only = h.weight_only;
+pub const weight_only_wide = h.weight_only_wide;
+pub const contract = h.contract;
+pub const weight_only_contract = h.weight_only_contract;
+pub const weight_only_cuda_adapter = h.weight_only_cuda_adapter;
+pub const weight_only_metal_adapter = h.weight_only_metal_adapter;
+pub const hc_activation = h.hc_activation;
+pub const hc_activation_contract = h.hc_activation_contract;
+pub const hc_activation_cuda_adapter = h.hc_activation_cuda_adapter;
+pub const hc_activation_metal_adapter = h.hc_activation_metal_adapter;
+pub const hc_pointwise = h.hc_pointwise;
+pub const hc_pointwise_cuda_adapter = h.hc_pointwise_cuda_adapter;
+pub const hc_pointwise_metal_adapter = h.hc_pointwise_metal_adapter;
+pub const hc_pointwise_contract = h.hc_pointwise_contract;
+pub const attention_ref = h.attention_ref;
+pub const rope_freq = h.rope_freq;
+pub const tfq6_format = h.tfq6_format;
+pub const tfq6_moe_layout = h.tfq6_moe_layout;
+pub const exlr8 = h.exlr8;
+pub const draft_ops = h.draft_ops;
+pub const bf16_topk_gpu = h.bf16_topk_gpu;
+pub const dflash_checkpoint = h.dflash_checkpoint;
+pub const bf16_round = h.bf16_round;
+pub const kv_pool = h.kv_pool;
+comptime { // every host core decl must be re-exported here, or the device gate builds a different family
+    for (@typeInfo(h).@"struct".decl_names) |name| if (!@hasDecl(@This(), name)) @compileError("qwen4_core_device.zig lacks host core decl " ++ name);
+}

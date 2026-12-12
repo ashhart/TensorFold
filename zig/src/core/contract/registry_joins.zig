@@ -94,6 +94,7 @@ pub const cuda_pending = @import("qmmf_sk1_pending.zig").records ++
     @import("flashnext_tile_records.zig").pending ++
     @import("int4_records.zig").records ++
     @import("exl3_prompt_pending.zig").records ++
+    @import("exl3_items_records.zig").cuda ++
     @import("exl3_mul1_prompt_records.zig").cuda ++
     @import("nemotron_draw_records.zig").records ++
     @import("cuda_lane_pending.zig").records ++
@@ -114,7 +115,8 @@ pub const cuda_pending = @import("qmmf_sk1_pending.zig").records ++
     @import("inkling2_ops_records.zig").pending ++
     @import("registry_media.zig").cuda_pending ++
     @import("h3_image_cuda_records.zig").records ++
-    @import("dense_rows_cuda_pending.zig").records;
+    @import("dense_rows_cuda_pending.zig").records ++
+    @import("dots_mocr_cuda_records.zig").pending;
 pub const metal_before = @import("fsr_records.zig").metal ++
     @import("tfq3_records.zig").metal ++
     @import("scale_index_records.zig").metal ++
@@ -289,5 +291,6 @@ test {
     _ = @import("dsv41_release_records.zig");
     _ = @import("fitq_cuda_records.zig");
     _ = @import("qmmf_quarter_records.zig");
+    _ = @import("exl3_items_records.zig");
     _ = @import("exl3_mul1_prompt_records.zig");
 }

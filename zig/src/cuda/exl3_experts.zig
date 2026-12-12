@@ -59,7 +59,7 @@ pub const Items = struct {
     reject_invalid: bool = false, // true: omit picks outside [0, l.experts), as Inkling's old group did
 };
 
-/// What one projection launches (experts.py default_config): the 8-tile 4-warp K splits, shape-fixed; n % 128 required.
+/// Select the split count for a projection.
 pub fn plan(k: usize, n: usize, gateup: bool) !u32 {
     const cands = [_]usize{ if (gateup) 4 else 1, 2, 1 };
     for (cands) |sk| {
@@ -154,6 +154,10 @@ pub const Experts = struct {
     k8_nt4: Function = undefined, // tf_exl3_grouped_mul1_k8_nt4: 4-bit mul1, 64 columns
     k8_nt2: Function = undefined, // tf_exl3_grouped_mul1_k8_nt2: 4-bit mul1, 32 columns
     sm_count: usize = 0, // GPU SM count; narrow k8 tiles activate at >= high_sm_min SMs
+    /// tf_exl3_down_items_2: a 16-pair item's down projection and its rows' end in one program (mul1, one K split).
+    down_items: ?Function = null,
+    /// tf_exl3_gateup_fold_2: an item's gate or up sums over all four K splits in one program (mul1, 16-pair items).
+    gateup_fold: ?Function = null,
     capped: Function = undefined, // the gate/up epilogue for act_mode 3
     prompt: prompt.Kernels = undefined,
     plan_rotate: Function = undefined,
@@ -195,6 +199,11 @@ pub const Experts = struct {
         try d.check(d.api.cuDeviceGetAttribute(&sms, .multiprocessor_count, dev), "cuDeviceGetAttribute");
         e.sm_count = @intCast(@max(sms, 1));
         return e;
+    }
+
+    pub fn loadItemKernels(e: *Experts) !void {
+        e.down_items = try e.mod.function("tf_exl3_down_items_2");
+        e.gateup_fold = try e.mod.function("tf_exl3_gateup_fold_2");
     }
 
     pub fn unload(e: *Experts) void {
@@ -276,6 +285,11 @@ pub const Experts = struct {
         r.add(i32d(d));
         r.add(i32d(slots));
         r.add(i32d(l.experts));
+
+        // Finish four gate/up splits in the original order within one block.
+        const fold: ?Function = if (!l.shared_input and items and !wide and l.codebook == .mul1 and g_sk == 4 and (d / 16) % 16 == 0) e.gateup_fold else null;
+        const fold_items: usize = @min(nx, @max(1, (6 << 20) / (tile * d * 2)));
+        const ep_sk: usize = if (fold != null) 1 else g_sk;
         try launch_.launch(e.rot_in, .{ .grid = .{ .x = @intCast(p), .y = @intCast(d / 128), .z = if (l.shared_input) 1 else 2 }, .block = .{ .x = 32, .y = 1, .z = 1 } }, s, &r);
 
         const kw = prompt.widths(l);
@@ -305,7 +319,7 @@ pub const Experts = struct {
         g.add(i32d(l.gu_stride));
         g.add(std_a);
         g.add(skip_a);
-        try launch_.launch(gu_fn, .{ .grid = .{ .x = @intCast(nx), .y = @intCast(w / gu_cols), .z = @intCast(2 * g_sk * mtu) }, .block = .{ .x = 128, .y = 1, .z = 1 } }, s, &g);
+        if (fold == null) try launch_.launch(gu_fn, .{ .grid = .{ .x = @intCast(nx), .y = @intCast(w / gu_cols), .z = @intCast(2 * g_sk * mtu) }, .block = .{ .x = 128, .y = 1, .z = 1 } }, s, &g);
 
         var ep: launch_.Args = .{};
         ep.add(sc.z);
@@ -316,11 +330,20 @@ pub const Experts = struct {
         ep.add(sc.xd);
         ep.add(i32d(p));
         ep.add(i32d(w));
-        ep.add(i32d(g_sk));
+        ep.add(i32d(ep_sk));
         ep.add(i32d(l.experts));
         ep.add(l.limit);
         ep.add(l.act_mode);
         if (l.act_mode == 3) for (l.caps) |c| ep.add(c); // tf_exl3_gateup_capped's CappedArgs
+        if (fold) |f| {
+            var first: usize = 0;
+            while (first < nx) : (first += fold_items) {
+                const n = @min(fold_items, nx - first);
+                var fa = g;
+                fa.add(@as(i64, @intCast(first))); // FoldArgs.first
+                try launch_.launch(f, .{ .grid = .{ .x = @intCast(n), .y = @intCast(w / 128), .z = 2 }, .block = .{ .x = 128, .y = 1, .z = 1 } }, s, &fa);
+            }
+        }
         try launch_.launch(if (l.act_mode == 3) e.capped else e.gateup, .{ .grid = .{ .x = @intCast(p), .y = @intCast(w / 128), .z = 1 }, .block = .{ .x = 32, .y = 1, .z = 1 } }, s, &ep);
 
         const dn_k8_nt2 = narrow_k8 and kw.d == 8 and rows <= 2 and d % 32 == 0;
@@ -349,6 +372,13 @@ pub const Experts = struct {
         dn.add(@as(i32, 0));
         dn.add(std_a);
         dn.add(skip_a);
+        // Finish unweighted slot outputs directly when the down projection has one split.
+        const down_items: ?Function = if (items and !wide and l.codebook == .mul1 and d_sk == 1 and wts == 0) e.down_items else null;
+        if (down_items) |f| {
+            dn.add(l.svh_d);
+            dn.add(if (ey != 0) ey else sc.y);
+            return launch_.launch(f, .{ .grid = .{ .x = @intCast(nx), .y = @intCast(d / 128), .z = 1 }, .block = .{ .x = 128, .y = 1, .z = 1 } }, s, &dn);
+        }
         try launch_.launch(dn_fn, .{ .grid = .{ .x = @intCast(nx), .y = @intCast(d / dn_cols), .z = @intCast(d_sk * mtu) }, .block = .{ .x = 128, .y = 1, .z = 1 } }, s, &dn);
 
         var cb: launch_.Args = .{};

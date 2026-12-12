@@ -408,6 +408,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_ENGRAM_PREFETCH` | tool, test | other |
 | `TF_DSV41_ENGRAM_QD` | tool, test | other |
 | `TF_DSV41_ENGRAM_READERS` | tool, test | other |
+| `TF_DSV41_ENGRAM_REAP_BATCH` | tool, test | other |
 | `TF_DSV41_ENGRAM_URING` | tool, test | other |
 | `TF_DSV41_ENGRAM_VERIFY` | tool, test | other |
 | `TF_DSV41_ENGRAM_WAIT_S` | tool, test | other |
@@ -453,6 +454,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_KV_CHECK_POOL_TOKENS` | tool | other |
 | `TF_DSV41_KV_CHECK_TOPP` | tool | other |
 | `TF_DSV41_KV_NORM_STORE` | tool, test | other |
+| `TF_DSV41_KV_SKIP_CLEAN_SYNC` | tool, test | other |
 | `TF_DSV41_KV_SPLIT` | tool, test | other |
 | `TF_DSV41_KV_SPLIT_COMPACT` | tool, test | other |
 | `TF_DSV41_KV_SPLIT_DEDUP` | tool, test | other |
@@ -582,6 +584,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_TREE_ROWS` | tool, test | other |
 | `TF_DSV41_WIN_PROF` | tool, test | logs |
 | `TF_DSV41_X3LD_EPI` | tool, test | other |
+| `TF_EDIT_CACHE` | release, tool, test | other |
 | `TF_ERNIE55_HEAD_HALVES` | release, tool, test | other |
 | `TF_ERNIE55_PDL` | release, tool, test | other |
 | `TF_EXL3_DISP` | release, tool, test | logs |
@@ -915,9 +918,12 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN35_METAL_SERIAL` | release, tool, test | other |
 | `TF_QWEN3_CUDA_ONE_ROW` | release, tool, test | other |
 | `TF_QWEN4_CUDA_EXL3` | release, tool, test | other |
+| `TF_QWEN4_CUDA_EXL3_ITEMS` | release, tool, test | other |
 | `TF_QWEN4_PROFILE` | release, tool, test | logs |
 | `TF_QWEN4_EXPERT_BLOCKS` | release, tool, test | other |
+| `TF_QWEN4_TFP6_TIGHT_TILES` | release, tool, test | other |
 | `TF_QWEN4_EXPERT_BLOCKS_CHECK` | release, tool, test | logs |
+| `TF_SUFFIX_VOTE` | release, tool, test | other |
 | `TF_X_PROBE_CACHE` | release, tool, test | writes, loads |
 | `TF_X_PROBE_CACHE_DIR` | release, tool, test | writes, loads |
 | `TF_X_DRAFT_CACHE` | release, tool, test | writes, loads |
@@ -928,6 +934,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN4_Q8_BACKBONE` | release, tool, test | other |
 | `TF_QWEN4_LAZY_MAPS` | release, tool, test | other |
 | `TF_X_DRAFT_GATHER` | release, tool, test | other |
+| `TF_QWEN4_METAL_PROJECTION` | release, tool, test | other |
 | `TF_QWEN_BYTEHINGE_EMBED` | release, tool, test | other |
 | `TF_QWEN_DECODE_W2` | release, tool, test | other |
 | `TF_QWEN_DRAFT_FULL_HEAD` | release, tool, test | other |
@@ -1047,6 +1054,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_UOCR_GROUPED_PROMPT` | release, tool, test | other |
 | `TF_WORDS_DUMP` | release, tool, test | logs-content |
 | `TF_X3_COPY_CAP` | release, tool, test | other |
+| `TF_XPU_ASR_LAZY_LOAD` | tool, test | other |
+| `TF_XPU_LFM3_KV_GROW` | tool, test | other |
 | `TMP` | release, tool, test | writes |
 | `TMPDIR` | release, tool, test | writes |
 | `USERPROFILE` | release, tool, test | writes-content, loads |

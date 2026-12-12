@@ -103,6 +103,14 @@ pub fn Pass(comptime R: type) type {
             try p.k.norms.addRmsTail(p.s, x.h, r, w, x.h, x.x, null, p.rows, p.g.hidden, p.g.eps, tail);
         }
 
+        /// Carry a materialized pass-end norm into the next pass as its residual.
+        pub fn carryNormalized(p: *const P) !void {
+            const x = p.m.s;
+            const d = p.m.d;
+            const bytes = p.rows * p.g.hidden * 2;
+            try d.check(d.api.cuMemcpyDtoDAsync_v2(x.h, x.x, bytes, p.s.handle), "cuMemcpyDtoDAsync");
+        }
+
         /// out [rows, f] = bf16(bf16(silu(gate)) * up) from gate|up [rows, 2 f].
         pub fn siluMul(p: *const P, gu: u64, out: u64, f: usize) !void {
             try p.k.siluMul(p.s, gu, out, p.rows, f);
@@ -136,11 +144,42 @@ pub fn Pass(comptime R: type) type {
                 const qa = q + row0 * qw * 2;
                 const oa = out + row0 * qw * 2;
                 if (p.prompt) {
-                    try p.k.prompt(p.s, qa, kc, vc, oa, group[0].p0, rows, m.tableOf(group[0].slot), m.pageElems());
+                    switch (p.g.prompt_attention) {
+                        .tiled => try p.k.prompt(p.s, qa, kc, vc, oa, group[0].p0, rows, m.tableOf(group[0].slot), m.pageElems()),
+                        .segmented, .segmented_pair, .segmented_pair_reuse => try p.attendPrompt(sg, qa, oa, rows),
+                    }
                 } else {
                     try p.k.attend(p.s, sg, qa, x.po, x.pm, x.pl, oa, x.xs + row0 * (qw / 64) * 4, rows, m.chunks(), m.chunkBlocks());
                 }
                 row0 += rows;
+            }
+        }
+
+        /// Tile only the scratch, keeping the query row's causal position and its FP32 reductions.
+        fn attendPrompt(p: *const P, sg: kern.AttnSegs, q: u64, out: u64, rows: usize) !void {
+            const m = p.m;
+            const x = m.s;
+            var seg = sg; // a prompt always contains exactly one chain
+            const stride = p.g.qWidth() * 2;
+            var at: usize = 0;
+            while (at < rows) {
+                const n = @min(rows - at, mdl.round_rows);
+                seg.meta[0] = x.pos + at * @sizeOf(i32);
+                try p.k.attendPrompt(
+                    p.s,
+                    seg,
+                    q + at * stride,
+                    x.po,
+                    x.pm,
+                    x.pl,
+                    out + at * stride,
+                    x.xs,
+                    n,
+                    m.chunks(),
+                    m.chunkBlocks(),
+                    p.g.prompt_attention,
+                );
+                at += n;
             }
         }
     };

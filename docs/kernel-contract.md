@@ -1372,6 +1372,16 @@ FP16 and BF16 simulations must fail in each of the three accumulator orders. Poo
 reduction separately from the physical grid width, so the small stress grid remains a valid launch.
 NaN and both infinity signs have explicit class controls. These registrations still require the device gates.
 
+## Qwen4 draft tap gather
+
+Qwen4's draft-only `tf_q4d2_gather_taps` copies raw BF16 words from tap planes into position-major draft rows.
+The `qwen4-dflash2 gather` entries compare all bytes with independent row copies, including nonfinite payloads,
+contiguous and scattered rows, ring wraps, five repeats, input guards and 16-byte vector tile edges.
+Each entry has a wrong-position launch control that must fail shapes. There are no sums or output/input aliases.
+`qwen4_dflash2_records.zig` declares 256 reserved threads and zero threadgroup storage; compiler reflection and
+device runs remain required. The pipeline belongs to the drafter, and its gather encodes before draft arithmetic
+in the same command frame. It does not prepare or dispatch target projections.
+
 ## Shared M5 attention products
 
 The shared `attention_nax` defaults to the relaxed tensor P x V: float P is truncated to ten fraction bits.

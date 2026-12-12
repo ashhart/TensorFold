@@ -70,7 +70,7 @@ pub fn Placed(comptime B: type) type {
         fn walk(self: *Self, part: Part, problem: *cfg.Problem) !void {
             const r = self.reader;
             return switch (part) {
-                .model => schema.walkLayout(self.c, r.namespace, r.stats.packed_ple, r.stats.shared_expert, self, problem),
+                .model => schema.walkLayoutK(self.c, r.namespace, r.stats.packed_ple, r.stats.shared_expert, self, problem, r.ngram_k),
                 .mtp => schema.walkMtp(self.c, self, problem),
             };
         }
@@ -305,11 +305,12 @@ pub fn Placed(comptime B: type) type {
                 const size: usize = @intCast(std.mem.readInt(i64, sizes.bytes[i * 8 ..][0..8], .little));
                 if (id >= offset and id - offset < size) break i;
             } else return p.reject(name);
-            const stride = exl3.row_dim + 2;
+            const ngram_k = self.reader.ngram_k;
+            const stride = 2 + @as(usize, exl3.row_dim) * @as(usize, ngram_k) / 8;
             const row = shard.bytes[(id % shard_rows) * stride ..][0..stride];
             const bias = biases.bytes[head * exl3.row_dim * 2 ..][0 .. exl3.row_dim * 2];
             var decoded: [exl3.row_dim]f16 = undefined;
-            try @import("core").exl3_ngram.decode8(row, bias, &decoded);
+            try @import("core").exl3_ngram.decodeK(row, bias, &decoded, ngram_k);
             for (out, decoded) |*v, h| v.* = quant.convert.bf16(@floatCast(h));
         }
         /// The stored bytes `lookup` reads for row `id` where they are one range (packed shards, BF16, FP8); else null.

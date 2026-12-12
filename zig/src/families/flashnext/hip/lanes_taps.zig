@@ -49,6 +49,7 @@ pub fn draftTarget(e: *const Engine) serve.draft.Target {
         .taps = &m.taps,
         .tp = m.tp != null,
         .tree_nodes = cache.max_window - 1,
+        .graphs = serve.draft_frame.graphsEnabled(e),
     };
 }
 
@@ -250,4 +251,18 @@ test "setTaps and prepareFeatures invalidate idle pooled caches and reconcile f.
     try fx.lanes.put(gpa, &stream, &lane);
     try std.testing.expectError(error.TapsAfterStreams, prepareFeatures(&fx, &.{ 5, 15 }));
     try std.testing.expectEqual(@as(usize, 1), e.pool.slots.items.len);
+}
+
+test "draftTarget derives .graphs through draft_frame.graphsEnabled" {
+    var e: Engine = undefined;
+    e.o = .{};
+    e.act = .bf16;
+    e.weights.model.dims = std.mem.zeroes(@TypeOf(e.weights.model.dims));
+    e.weights.model.dims.hidden = 2048;
+    e.weights.model.dims.vocab = 248320;
+    e.weights.model.tp = null;
+    e.o.policy.graphs = .auto;
+    try std.testing.expect(draftTarget(&e).graphs);
+    e.o.policy.graphs = .off;
+    try std.testing.expect(!draftTarget(&e).graphs);
 }

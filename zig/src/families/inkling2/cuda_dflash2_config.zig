@@ -1,10 +1,11 @@
-//! The one Inkling2 Mini DFlash2 checkpoint layout accepted by the CUDA drafter.
+//! Supported Inkling2 Mini DFlash2 checkpoint layouts accepted by the CUDA drafter.
 const std = @import("std");
 const target_config = @import("config.zig");
 const engine = @import("loop_engine.zig");
 
 pub const hidden = 2304;
 pub const layers_n = 5;
+pub const max_layers = 8;
 pub const q_heads = 32;
 pub const kv_heads = 8;
 pub const head_dim = 128;
@@ -15,10 +16,11 @@ pub const conv_group_size = 16;
 pub const conv_groups = hidden / conv_group_size;
 pub const dyn_width = 2 * conv_groups * 2;
 pub const block_size = 8;
+pub const max_block_size = 16;
 pub const rank = 256;
 pub const top_k = 16;
 pub const window_size = 2048;
-pub const ring_size = std.mem.alignForward(usize, window_size + block_size, 128);
+pub const ring_size = std.mem.alignForward(usize, window_size + max_block_size, 128);
 pub const padded_vocab = 201024;
 pub const valid_vocab = 200058;
 pub const taps_n = 4;
@@ -97,9 +99,9 @@ pub const Config = struct {
         if ((try read.int(root, "head_dim")) != head_dim or
             (try read.int(root, "vocab_size")) != padded_vocab or
             (try read.int(dc, "conv_kernel_size")) != 2 or
-            c.layers != layers_n or c.heads != q_heads or c.kv_heads != kv_heads or
+            c.layers == 0 or c.layers > max_layers or c.heads != q_heads or c.kv_heads != kv_heads or
             c.hidden != hidden or c.ffn != intermediate or c.window != window_size or
-            c.block != block_size or c.rank != rank or c.top_k != top_k or
+            c.block < 2 or c.block > max_block_size or c.rank != rank or c.top_k != top_k or
             c.conv_group_size != conv_group_size or c.mask >= padded_vocab or
             !std.mem.eql(u32, &c.taps, &engine.tap_layers)) return error.UnsupportedDFlash2Config;
         return c;
@@ -139,17 +141,37 @@ const valid =
     \\"target_layer_ids":[5,23,41,48]}}
 ;
 
-test "CUDA DFlash2 config accepts only the served geometry" {
-    const c = try Config.parse(std.testing.allocator, valid);
+test "CUDA DFlash2 config accepts served block_size (2..16) and layers (1..8) and refuses out-of-range" {
+    const a = std.testing.allocator;
+    const c = try Config.parse(a, valid);
     try std.testing.expectEqual(@as(u32, block_size), c.block);
+    try std.testing.expectEqual(@as(u32, layers_n), c.layers);
     try std.testing.expectEqual(engine.tap_layers, c.taps);
     try std.testing.expectEqual(@as(u32, 200056), c.mask);
-    const bad = try std.mem.replaceOwned(u8, std.testing.allocator, valid, "\"block_size\":8", "\"block_size\":16");
-    defer std.testing.allocator.free(bad);
-    try std.testing.expectError(error.UnsupportedDFlash2Config, Config.parse(std.testing.allocator, bad));
-    const other = try std.mem.replaceOwned(u8, std.testing.allocator, valid, "\"architectures\":[\"DFlash2DraftModel\"]", "\"architectures\":[\"OtherDraftModel\"]");
-    defer std.testing.allocator.free(other);
-    try std.testing.expectError(error.NotDFlash2Config, Config.parse(std.testing.allocator, other));
+
+    const b16 = try std.mem.replaceOwned(u8, a, valid, "\"block_size\":8", "\"block_size\":16");
+    defer a.free(b16);
+    try std.testing.expectEqual(@as(u32, 16), (try Config.parse(a, b16)).block);
+
+    const l8 = try std.mem.replaceOwned(u8, a, b16, "\"num_hidden_layers\":5", "\"num_hidden_layers\":8");
+    defer a.free(l8);
+    const c8 = try Config.parse(a, l8);
+    try std.testing.expectEqual(@as(u32, 8), c8.layers);
+    try std.testing.expectEqual(@as(u32, 16), c8.block);
+
+    for ([_][2][]const u8{
+        .{ "\"block_size\":8", "\"block_size\":1" },
+        .{ "\"block_size\":8", "\"block_size\":17" },
+        .{ "\"num_hidden_layers\":5", "\"num_hidden_layers\":9" },
+    }) |pair| {
+        const bad = try std.mem.replaceOwned(u8, a, valid, pair[0], pair[1]);
+        defer a.free(bad);
+        try std.testing.expectError(error.UnsupportedDFlash2Config, Config.parse(a, bad));
+    }
+
+    const other = try std.mem.replaceOwned(u8, a, valid, "\"architectures\":[\"DFlash2DraftModel\"]", "\"architectures\":[\"OtherDraftModel\"]");
+    defer a.free(other);
+    try std.testing.expectError(error.NotDFlash2Config, Config.parse(a, other));
 }
 
 test "CUDA DFlash2 target compatibility counts scheduled visits, not physical layers" {

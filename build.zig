@@ -151,6 +151,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/steer.zig").tests(b, test_step);
     @import("zig/build/dsv41_metal.zig").hostSteps(b);
     @import("zig/build/exl3_prompt_host.zig").add(b);
+    @import("zig/build/exl3_walk_host.zig").add(b);
     const compile_kernels = b.step("compile-kernels-all", "Compile all registered CUDA fatbins and Metal runtime libraries without a GPU");
     @import("zig/build/step.zig").steps(b, test_step);
     if (b.graph.host.result.os.tag == .macos) {
@@ -327,6 +328,13 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/living_tools_host.zig").steps(b);
     cuda_build.hostTests(b, draft_ids, build_options, test_step, target.result.os.tag != .macos);
     @import("zig/build/flashnext_loop_host.zig").group(b);
+    const loop_order = b.step("test-cuda-loop-order-host", "Legacy visit and cache-slot parity for the published CUDA loop configs");
+    for ([_][]const u8{
+        "test-nanbeige43-cuda-host",
+        "test-qwen35-loop-host",
+        "test-flashnext-loop-adapter-host",
+        "test-flashnext-loop-graphs-host",
+    }) |name| loop_order.dependOn(&b.top_level_steps.get(name).?.step);
     @import("zig/build/pull_tests.zig").compile(b, target, draft_ids);
     @import("zig/build/env_defaults.zig").steps(b, draft_ids, test_step);
     @import("zig/build/no_backend_host.zig").steps(b, test_step);

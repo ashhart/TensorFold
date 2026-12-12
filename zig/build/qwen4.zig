@@ -16,6 +16,7 @@ pub fn metalNative(b: *std.Build, target: std.Build.ResolvedTarget, native: *std
     native.addImport("qwen4", family);
 }
 pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
+    const fixture_compile = @import("qwen4_ngram_fixture.zig").steps(b); // fails to compile if the device Gpu lacks EXL3
     @import("qwen4_projection_order.zig").steps(b);
     // ReleaseSafe keeps every runtime check and runs this host gate in minutes less than Debug (#2242).
     const core = b.createModule(.{ .root_source_file = b.path("zig/qwen4_core_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
@@ -23,7 +24,18 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     core.addImport("engine_api", b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .imports = &.{.{ .name = "lanes", .module = core.import_table.get("lanes").? }} }));
     const family = module(b, b.graph.host, .ReleaseSafe, core);
     const m = family;
+    const tfp6_schedule = module(b, b.graph.host, .ReleaseSafe, core);
+    tfp6_schedule.root_source_file = b.path("zig/qwen4_tfp6_schedule_host.zig");
+    const schedule_run = b.addRunArtifact(b.addTest(.{ .root_module = tfp6_schedule, .filters = &.{"Qwen4 TFP6 scheduling:"} }));
+    schedule_run.has_side_effects = true;
+    b.step("test-qwen4-tfp6-schedule-host", "Exact TFP6 padded-grid scheduling through the real production emitter").dependOn(&schedule_run.step);
+    const q8_move = b.createModule(.{ .root_source_file = b.path("zig/qwen4_enable_q8_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "hybrid_graph", .module = family.import_table.get("hybrid_graph").? }, .{ .name = "hybrid_ngram", .module = family.import_table.get("hybrid_ngram").? }, .{ .name = "qwen27_dflash", .module = family.import_table.get("qwen27_dflash").? } } });
+    const q8_run = b.addRunArtifact(b.addTest(.{ .root_module = q8_move, .filters = &.{"Qwen4 Q8 move:"} }));
+    q8_run.has_side_effects = true;
+    b.step("test-qwen4-enable-q8-host", "Frozen main Q8 branches, callbacks and body tokens without a GPU").dependOn(&q8_run.step);
+    parent.dependOn(&q8_run.step);
     @import("qwen4_projection_order.zig").wire(b, m);
+    m.addCSourceFile(.{ .file = b.path("zig/tests/qwen4/weight_only_wide_host.cpp"), .flags = flags });
     @import("qwen4_hc_host.zig").wire(b, m);
     @import("qwen4_gdn_host.zig").wire(b, m);
     @import("qwen4_gdn_cuda_host.zig").wire(b, m);
@@ -37,7 +49,11 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     @import("qwen4_cuda_attention_host.zig").wire(b, m);
     m.addCSourceFile(.{ .file = b.path("zig/tests/qwen4/exlr8_host.cpp"), .flags = flags });
     @import("qwen4_exlr8_host.zig").wire(b, m);
+    const ngram_fixture = @import("qwen4_ngram_fixture.zig").host(b, core, family);
+    parent.dependOn(ngram_fixture);
     const exl3_step = b.step("test-qwen4-exl3-host", "Qwen4 EXL3 Mia-AiLab MCG, MUL1 and inline BF16 PLE admission");
+    exl3_step.dependOn(ngram_fixture);
+    exl3_step.dependOn(fixture_compile);
     exl3_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 EXL3"} })).step);
     const preflight_step = b.step("test-qwen4-exlr8-preflight-host", "Selected EXLR8 ownership and named corruption refusals");
     preflight_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 EXLR8 experts: selected", "Qwen4 EXLR8 experts: variant" } })).step);
@@ -45,6 +61,8 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     expert_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 EXLR8 experts:"} })).step);
     @import("qwen4_dflash2_cuda_host.zig").wire(b, m);
     @import("qwen4_dflash2_metal_host.zig").wire(b, m);
+    b.step("test-qwen4-dflash2-gather-host", "Draft tap bytes, deferred frames and unchanged proposal lattices")
+        .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "DFlash2 Metal gather:", "DFlash2 gather:" } })).step);
     const metal_draft = b.step("test-qwen4-dflash2-metal-host", "Actual scalar Metal bodies against the serial host kernels");
     metal_draft.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"DFlash2 Metal"} })).step);
     const draft = b.step("test-qwen4-dflash2-host", "DFlash2 binding, kernels and exact synthetic lanes without a GPU");
@@ -67,15 +85,22 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     owned_run.has_side_effects = true;
     owned_step.dependOn(&owned_run.step);
     step.dependOn(owned_step);
+    const segments = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/shared_mtp_segments_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    const segments_step = b.step("test-qwen4-shared-mtp-segments-host", "Segmented head absorption, rollback and the serial byte oracle without serving activation");
+    segments_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = segments })).step);
+    step.dependOn(segments_step);
     _ = @import("shard_helper.zig").attach(b, step, b.addTest(.{ .root_module = m }), 8);
     step.dependOn(&shared.step);
+    b.step("test-qwen4-frames-default-host", "Default frame constructor and host allocation identity").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 frames: default"} })).step);
     const mapped_step = b.step("test-qwen4-admission-host", "Real Metal plans reserve mapped lexical RAM and preserve explicit capacities");
     mapped_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 mapped admission:", "Qwen4 mapped engine:" } })).step);
     const inventory = b.createModule(.{ .root_source_file = b.path("zig/qwen4_metal_inventory_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = inventory })).step);
     b.step("test-qwen4-ane-host", "Qwen4 ANE default-off logits and explicit sharing policy without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "ANE policy:", "ANE share default-off:" } })).step);
     const state = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/state_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "core", .module = core }} });
-    b.step("test-qwen4-state-host", "Qwen4 frame rollback, reset and KV-capacity preservation").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = state, .filters = &.{"Qwen4 frames:"} })).step);
+    b.step("test-qwen4-frames-record-host", "Main backend frame call and byte oracle").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = state, .filters = &.{"Qwen4 frames: unset replay"} })).step);
+    const state_step = b.step("test-qwen4-state-host", "Qwen4 frame rollback, reset and KV-capacity preservation");
+    state_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = state, .filters = &.{"Qwen4 frames:"} })).step);
     const kv_pages_step = b.step("test-qwen4-kv-pages-host", "Opt-in Qwen4 KV page layout, TF_QWEN4_KV_PAGES refusals, paged plan and page runs; unset keeps Plan.make");
     kv_pages_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 KV pages:"} })).step);
     kv_pages_step.dependOn(&b.addFmt(.{ .paths = &.{ b.path("zig/build/qwen4.zig"), b.path("zig/src/families/qwen4/kv_pages.zig"), b.path("zig/src/families/qwen4/kv_pages_test.zig"), b.path("zig/src/families/qwen4/kv_runs.zig"), b.path("zig/src/families/qwen4/kv_runs_test.zig"), b.path("zig/src/families/qwen4/qwen4.zig"), b.path("zig/qwen4_core_host.zig") }, .check = true }).step);
@@ -115,11 +140,23 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     gdn_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = gdn_host })).step);
     parent.dependOn(gdn_step);
     const actual_metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host });
+    const trace_source = std.mem.replaceOwned(u8, b.allocator, @embedFile("../residency_recording_metal.zig"), "@import(\"src/metal/metal.zig\")", "@import(\"metal\")") catch @panic("out of memory");
+    const trace = b.createModule(.{ .root_source_file = b.addWriteFiles().add("tfp6_recording.zig", trace_source), .target = b.graph.host, .imports = &.{.{ .name = "metal", .module = actual_metal }} });
+    tfp6_schedule.addImport("recording", trace);
+    const tfp6_load = module(b, b.graph.host, .ReleaseSafe, core);
+    tfp6_load.root_source_file = b.path("zig/qwen4_tfp6_load_host.zig");
+    tfp6_load.addImport("recording", trace);
+    const load_run = b.addRunArtifact(b.addTest(.{ .root_module = tfp6_load, .filters = &.{"Qwen4 TFP6 load:"} }));
+    load_run.has_side_effects = true;
+    const load_step = b.step("test-qwen4-tfp6-load-host", "Real TFP6 load policy and emitted grids over a validated synthetic sidecar");
+    load_step.dependOn(&load_run.step);
+    parent.dependOn(load_step);
     const recording = b.createModule(.{ .root_source_file = b.path("zig/qwen4_recording_metal.zig"), .target = b.graph.host, .imports = &.{.{ .name = "real_metal", .module = actual_metal }} });
     const cproj = b.createModule(.{ .root_source_file = b.path("zig/src/core/weight_only_cuda.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu } } });
     const mproj = b.createModule(.{ .root_source_file = b.path("zig/src/core/weight_only_metal.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "metal", .module = recording } } });
     const wrapper = b.createModule(.{ .root_source_file = b.path("zig/qwen4_projection_host.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cu }, .{ .name = "metal", .module = recording }, .{ .name = "core", .module = core }, .{ .name = "cuda_projection", .module = cproj }, .{ .name = "metal_projection", .module = mproj } } });
     @import("qwen4_projection_order.zig").wire(b, wrapper);
+    wrapper.addCSourceFile(.{ .file = b.path("zig/tests/qwen4/weight_only_wide_host.cpp"), .flags = flags });
     const launch = b.step("test-qwen4-projection-host", "Real Metal/CUDA projection wrappers under owned recording devices");
     launch.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = wrapper, .filters = &.{ "launch:", "Metal session:" } })).step);
     parent.dependOn(launch);

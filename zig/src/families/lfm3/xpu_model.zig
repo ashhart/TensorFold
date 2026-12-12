@@ -4,6 +4,7 @@ const std = @import("std");
 const xpu = @import("xpu");
 const cfg = @import("config.zig");
 const names = @import("names.zig");
+const kv = @import("xpu_kv.zig");
 const tiles = xpu.attn_tiles;
 const rt = xpu.rt;
 const ld = xpu.loader;
@@ -57,6 +58,7 @@ pub const Seq = struct {
     conv: [cfg.layers]Buf = undefined,
     kc: [cfg.layers]Buf = undefined,
     vc: [cfg.layers]Buf = undefined,
+    slots: u32 = 0, // each full-attention layer's KV slots: xpu_kv.fit grows them as positions need
     pos: u32 = 0,
     /// Each conv layer's state before the last verified window, then its rows' B * x: keepRows' source.
     ext: [cfg.layers]Buf = undefined,
@@ -79,9 +81,9 @@ pub const Out = enum { none, last, rows };
 /// A kept prompt state at `at`: conv rows, the full layers' first `at` KV slots, the sliding rings, in one buffer.
 pub const Snap = struct { at: u32, buf: Buf };
 
-const conv_bytes: usize = 6 * H * 2;
-const ext_bytes: usize = (6 + window_rows) * H * 2;
-const slot_bytes: usize = NKV * HD * 2;
+pub const conv_bytes: usize = 6 * H * 2;
+pub const ext_bytes: usize = (6 + window_rows) * H * 2;
+pub const slot_bytes: usize = NKV * HD * 2;
 
 /// `b` from byte `off` on.
 fn addr(b: Buf) u64 {
@@ -122,6 +124,7 @@ pub const Model = struct {
     s: Scratch,
     host_rows: []u16,
     cap: u32,
+    grow: bool = false, // TF_XPU_LFM3_KV_GROW=1: full-attention KV from kv.start_slots, grown by kv.fit; else main's
     max_rows: u32,
     maxc: u32,
     pos: u32 = 0,
@@ -270,6 +273,7 @@ pub const Model = struct {
         // embed4 and the tied head read rows below V unchecked: [V, H / 8] words, [V, H / 64] bf16 scales and biases
         if (m.emb.w.len != V * (H / 8) * 4 or m.emb.s.len != V * (H / 64) * 2 or m.emb.b.len != m.emb.s.len) return error.UnexpectedShape;
         m.fuse = try @import("sys").environment.read(u32, "LFM3_FUSE", m.fuse);
+        m.grow = try kv.growFlag(@import("sys").environment.rawText("TF_XPU_LFM3_KV_GROW"));
         m.own = try m.newSeq();
         m.seq = m.own;
         return m;
@@ -280,30 +284,23 @@ pub const Model = struct {
         return m.newSeqSlots(null);
     }
 
-    /// newSeq with at most `slots` KV slots an attention layer: a stream that never reaches position `slots`.
+    /// newSeq with at most `slots` KV slots an attention layer (full ones when null: kv.fullSlots, grown if m.grow).
     pub fn newSeqSlots(m: *Model, slots: ?u32) !*Seq {
         const q = try m.gpa.create(Seq);
         errdefer m.gpa.destroy(q);
-        q.* = .{};
+        q.* = .{ .slots = kv.fullSlots(m, slots) };
         for (m.layers, 0..) |ly, i| switch (ly.mixer) {
             .conv => {
                 q.conv[i] = try m.r.alloc(conv_bytes);
                 q.ext[i] = try m.r.alloc(ext_bytes);
             },
             .attn => |a| {
-                q.kc[i] = try m.r.alloc(@as(usize, @min(slots orelse a.ring, a.ring)) * slot_bytes);
-                q.vc[i] = try m.r.alloc(@as(usize, @min(slots orelse a.ring, a.ring)) * slot_bytes);
+                q.kc[i] = try m.r.alloc(kv.slotsOf(a, slots, q.slots) * slot_bytes);
+                q.vc[i] = try m.r.alloc(kv.slotsOf(a, slots, q.slots) * slot_bytes);
             },
         };
         try m.zeroConv(q);
         return q;
-    }
-
-    /// Device bytes newSeqSlots(slots) allocates.
-    pub fn seqBytes(m: *const Model, slots: ?u32) u64 {
-        var n: u64 = 0;
-        for (m.layers) |ly| n += if (ly.mixer == .attn) 2 * @as(u64, @min(slots orelse ly.mixer.attn.ring, ly.mixer.attn.ring)) * slot_bytes else conv_bytes + ext_bytes;
-        return n;
     }
 
     pub fn freeSeq(m: *Model, q: *Seq) void {
@@ -389,6 +386,7 @@ pub const Model = struct {
 
     /// The bound stream continues from a kept state.
     pub fn snapRestore(m: *Model, sn: *const Snap) !void {
+        try kv.fit(m, m.seq, sn.at, slot_bytes);
         m.seq.pos = sn.at;
         m.seq.win_start = 0;
         m.seq.win_rows = 0;
@@ -492,6 +490,7 @@ pub const Model = struct {
         for (segs) |g| {
             if (g.ids.len == 0 or (hist and g.ids.len > window_rows)) return error.Invalid;
             if (g.q.pos + g.ids.len > m.cap) return error.ContextFull;
+            try kv.fit(m, g.q, g.q.pos + @as(u32, @intCast(g.ids.len)), slot_bytes);
             for (g.ids) |id| if (id >= V) return error.InvalidLfmToken; // embed4 reads the table at id unchecked
             n += @intCast(g.ids.len);
         }

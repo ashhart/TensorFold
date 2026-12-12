@@ -17,7 +17,7 @@ pub fn Gpu(comptime M: type) type {
     const Bf16 = if (@hasDecl(M, "Pipeline")) @import("metal_bf16.zig").Kernels(M) else void;
     const Q8 = if (@hasDecl(M, "Pipeline")) @import("metal_q8.zig").Cache(M) else void;
     const fast_ops = @import("metal_gpu_fast.zig");
-    const Projection = core.weight_only_metal_adapter(core.weight_only, M);
+    const Projection = core.weight_only_wide.Adapter(core.weight_only, M);
     const Activation = core.hc_activation_metal_adapter(core.hc_activation, M);
     const Pointwise = core.hc_pointwise_metal_adapter(core.hc_pointwise, M);
     const Hc = @import("metal_hc.zig").Kernels(M);
@@ -33,6 +33,7 @@ pub fn Gpu(comptime M: type) type {
         pub const Storage = B;
         pub const hc_cascade_ops = @import("metal_gpu_hc_cascade.zig");
         pub const kind: @import("native_admission.zig").Backend = .metal;
+        pub const has_exl3 = Exl3 != void; // false if core lacks exl3_projection; EXL3 packs then refuse at open
         pub const projection_rows = 8192; // Bf16 handles arbitrary rows; weight_only slices at core.weight_only.max_rows
         /// Only the real Metal module answers `ane.available`; recording stubs keep the GPU-only path.
         pub const has_ane = @hasDecl(M, "ane_share") and @hasDecl(M.ane, "available");
@@ -49,6 +50,8 @@ pub fn Gpu(comptime M: type) type {
         share: SharePtr = null,
         ane_pipes: AnePipes = null,
         projection: ?Projection.Kernels = null,
+        /// TF_QWEN4_METAL_PROJECTION=scalar forces main's body; wide loads require small aligned batches.
+        projection_body: core.weight_only_wide.Body = .wide,
         bf16: ?Bf16 = null,
         q8: ?Q8 = null,
         pre_normed: ?M.Buffer = null,
@@ -84,9 +87,11 @@ pub fn Gpu(comptime M: type) type {
             const metal4 = isMetal4(b);
             const body = @embedFile("../../../kernels/metal/core/weight_only.h");
             const hc_body = @embedFile("../../../kernels/metal/core/hc_activation.h");
-            const projection_text = try Projection.source(a, body, (@embedFile("../../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_argmax.metal")), false);
+            const projection_text = try Projection.scalarSource(a, body, (@embedFile("../../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_argmax.metal")), false);
             defer a.free(projection_text);
-            out.projection = try Projection.Kernels.load(b.device, projection_text, false);
+            const wide_text = try Projection.source(a, body, @embedFile("../../../kernels/metal/core/weight_only_wide.h"), @embedFile("../../../kernels/metal/core/weight_only_wide.metal"), false);
+            defer a.free(wide_text);
+            out.projection = try Projection.Kernels.load(b.device, projection_text, wide_text, false);
             if (comptime Bf16 != void) if (metal4) {
                 out.bf16 = try Bf16.load(b.device, true);
                 const pn_rows = @min(@as(usize, 8192), c.context);
@@ -219,13 +224,7 @@ pub fn Gpu(comptime M: type) type {
             g.drop();
         }
         pub fn enableQ8(g: *Self, a: std.mem.Allocator) void {
-            if (comptime Bf16 != void) if (g.bf16) |*b| {
-                b.enableQ8(a, g.backend.device);
-                return;
-            };
-            if (comptime Q8 != void) if (g.q8 == null) {
-                g.q8 = Q8.load(a, g.backend.device);
-            };
+            fast_ops.enableQ8(Bf16, Q8, g, a);
         }
         pub fn begin(g: *Self) !void {
             try g.backend.commands.?.begin();
@@ -280,7 +279,7 @@ pub fn Gpu(comptime M: type) type {
                 const n = @min(core.weight_only.max_rows, x.rows - from);
                 var sp = p;
                 sp.rows = @intCast(n);
-                try g.projection.?.encode(try g.encoder(), sp, try view(Projection.View, try x.subRows(from, n)), raw(Projection.View, w.weight), raw(Projection.View, w.scales), raw(Projection.View, w.biases), try view(Projection.View, try y.subRows(from, n)));
+                try g.projection.?.encode(try g.encoder(), core.weight_only_wide.forRows(g.projection_body, x.rows), sp, try view(Projection.View, try x.subRows(from, n)), raw(Projection.View, w.weight), raw(Projection.View, w.scales), raw(Projection.View, w.biases), try view(Projection.View, try y.subRows(from, n)));
             }
         }
         pub fn projectPair(g: *Self, w0: Model.Matrix, w1: Model.Matrix, x: Tensor, y0: Tensor, y1: Tensor) !bool {
@@ -427,7 +426,7 @@ pub fn Gpu(comptime M: type) type {
                 .mlx4, .mlx8 => s_row,
                 else => 0,
             };
-            try g.projection.?.encode(try g.encoder(), p, try view(Projection.View, x), tail(Projection.View, w.weight, skip * w_row), tail(Projection.View, w.scales, skip * s_row), tail(Projection.View, w.biases, skip * b_row), try view(Projection.View, y));
+            try g.projection.?.encode(try g.encoder(), g.projection_body, p, try view(Projection.View, x), tail(Projection.View, w.weight, skip * w_row), tail(Projection.View, w.scales, skip * s_row), tail(Projection.View, w.biases, skip * b_row), try view(Projection.View, y));
         }
         fn tail(comptime V: type, b: M.Buffer, off: usize) V {
             return .{ .buffer = b, .offset = off, .len = b.length() - off };
