@@ -171,8 +171,10 @@ test "Qwen4 weights: the published checkpoint's conditional namespace admits pac
     const stats = try weights.admitLayout(a, &c, .conditional, sink.map, .tfp6, &p);
     try std.testing.expectEqual(weights.SharedExpert.tfp6, stats.shared_expert);
     // A routed-expert tensor in safetensors is refused: routed weights must be packed.
+    // safetensors_moe.detect requires one uniform expert layout across layers, so the
+    // stray layer-0 tensor fails the layout check at the next layer's experts prefix.
     const routed = layer0 ++ "experts.0.gate_proj.weight";
     try sink.map.put(mem, routed, entry(.bf16, &.{ 16, 32 }));
     try std.testing.expectError(error.UnsupportedQwen4, weights.admitLayout(a, &c, .conditional, sink.map, .tfp6, &p));
-    try std.testing.expectEqualStrings(routed, p.name());
+    try std.testing.expectEqualStrings("model.language_model.layers.1.mlp.experts", p.name());
 }
