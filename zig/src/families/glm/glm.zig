@@ -61,6 +61,7 @@ test {
     _ = @import("../../core/copy_index.zig");
     _ = @import("attn_check.zig");
     _ = @import("eh_check.zig");
+    _ = @import("sh8_moe_test.zig");
     _ = @import("launch_check.zig");
     _ = @import("load_plan.zig");
     _ = @import("page_cache.zig");
@@ -103,4 +104,5 @@ test {
     _ = metal_dflash_head_depth;
     _ = @import("draft_head_q4.zig");
     _ = @import("mtp_opt_test.zig");
+    _ = @import("moe_sh8.zig");
 }
