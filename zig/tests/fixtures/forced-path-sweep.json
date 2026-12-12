@@ -144,6 +144,7 @@
     "TF_QWEN35_ATTN_ALL_ROWS",
     "TF_QWEN35_CHUNK",
     "TF_QWEN35_CHUNK_SOLO",
+    "TF_QWEN35_FORK_PREFILL",
     "TF_QWEN35_GPU_ACCEPT",
     "TF_QWEN35_METAL_KV_PAGES",
     "TF_QWEN_BYTEHINGE_EMBED",
@@ -2310,6 +2311,23 @@
         },
         {
           "value": "8192",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN35_FORK_PREFILL",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host strict flag plus planned-store raw tail marks on the Qwen chunk grid and salted suffix lookups; Metal snapshots on device",
+      "selector": "zig/src/native/qwen35.zig:197",
+      "alternatives": [
+        {
+          "value": "1",
           "expect": "equal"
         }
       ],

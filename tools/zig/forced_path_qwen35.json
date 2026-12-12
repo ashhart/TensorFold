@@ -796,6 +796,22 @@
       ]
     },
     {
+      "name": "TF_QWEN35_FORK_PREFILL",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host strict flag plus planned-store raw tail marks on the Qwen chunk grid and salted suffix lookups; Metal snapshots on device",
+      "selector": "zig/src/native/qwen35.zig:197",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
       "name": "TF_QWEN27_METAL_KV_PAGES",
       "kind": "environment",
       "backends": [
