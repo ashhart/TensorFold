@@ -4,5 +4,6 @@ test {
     _ = @import("exact.zig");
     _ = @import("genome.zig");
     _ = @import("transfer.zig");
+    _ = @import("transfer_dispatch_test.zig");
     _ = @import("observe_rows_test.zig");
 }

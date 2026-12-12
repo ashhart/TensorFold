@@ -3,7 +3,7 @@ const fg = @import("genome.zig");
 const Alloc = std.mem.Allocator;
 const Str = []const u8;
 const version = 1;
-const cap = 256;
+pub const cap = 256;
 
 const Candidate = struct {
     key: fg.ShapeKey,
