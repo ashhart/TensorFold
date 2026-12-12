@@ -196,6 +196,11 @@ test "the DeltaNet prompt routes keep the tile's and the wave's exact bits on fi
         // 64 rows or more at dk = dv = 128 take tf_gdn_prompt_128, held to the tile's bits (27B and 35B-A3B heads)
         .{ .shape = .{ .length = 64, .key_heads = 16, .value_heads = 48, .dk = 128, .dv = 128 }, .want = 0x27aebe37a9ff41d1 },
         .{ .shape = .{ .length = 83, .key_heads = 16, .value_heads = 32, .dk = 128, .dv = 128 }, .want = 0x24b5519dab7aaa08 },
+        // Qwen4 35B-A3B: both sides of a 16-step boundary and the complete 4096-row chunk, including final state.
+        .{ .shape = .{ .length = 79, .key_heads = 16, .value_heads = 32, .dk = 128, .dv = 128 }, .want = 0x3a367a6f61625b48 },
+        .{ .shape = .{ .length = 80, .key_heads = 16, .value_heads = 32, .dk = 128, .dv = 128 }, .want = 0xafc4cb46d199d606 },
+        .{ .shape = .{ .length = 81, .key_heads = 16, .value_heads = 32, .dk = 128, .dv = 128 }, .want = 0xbbef90c13562ada7 },
+        .{ .shape = .{ .length = 4096, .key_heads = 16, .value_heads = 32, .dk = 128, .dv = 128 }, .want = 0xfa6d8fc8fe7da57f },
     };
     var ok = true;
     for (cases, 0..) |c, i| {
