@@ -9,7 +9,7 @@ const plan = core.low_memory_plan;
 const GiB = fit_domains.GiB;
 const MiB: u64 = 1 << 20;
 
-/// A test source: the oracle's mock family priced from the checkpoint's own header bytes and a 16 GiB card it never opens.
+/// A mock family priced from checkpoint headers against a declared 16 GiB card; no device is opened.
 const Recorder = struct {
     measures: u32 = 0,
     families: u32 = 0,

@@ -5,10 +5,10 @@ const hip = @import("hip");
 const fit_domains = core.fit_domains;
 const fit_contract = core.fit_contract;
 
-/// A GPU outside the capability table (gfx942/CDNA3 until its kernels land) is unsupported before any capacity.
+/// Fit keeps its RDNA policy separate from the low-level table, which also describes CDNA3 foundation kernels.
 pub fn architecture(name: []const u8) ?fit_contract.Blocked {
-    if (hip.Caps.of(name) != null) return null;
-    return .{ .reason = .unsupported_architecture, .detail = "this HIP GPU is outside the RDNA capability table its kernels need" };
+    if (hip.Caps.of(name)) |caps| if (caps.generation != .cdna3) return null;
+    return .{ .reason = .unsupported_architecture, .detail = "this HIP GPU has no complete RDNA fit adapter; CDNA3 foundation capabilities do not qualify a fit" };
 }
 
 /// One rank's admission plan as a domain: a card or carve-out keeps the card reserve, host-shared memory its own.
