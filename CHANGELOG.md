@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Nanbeige4.3-3B CUDA: serve INT4 release on GB10 through shared pack-quantized reader (#7736)
+
 Gemma4 Metal: add opt-in elastic shared prompt-cache pool and conversation snapshot recovery (#TBD)
 
 - cli: add non-loading tensorfold fit command and serve --auto-fit planning contract (#7735).
