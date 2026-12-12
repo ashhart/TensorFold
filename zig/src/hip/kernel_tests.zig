@@ -60,6 +60,7 @@ test {
     _ = @import("kernel_tests/tap.zig");
     _ = @import("kernel_tests/draft.zig");
     _ = @import("kernel_tests/exl3.zig");
+    _ = @import("kernel_tests/exl3_routed.zig");
     _ = @import("kernel_tests/tfq6_wmma.zig");
     _ = @import("kernel_tests/dsv41.zig");
     _ = @import("kernel_tests/dsv41_route.zig");
