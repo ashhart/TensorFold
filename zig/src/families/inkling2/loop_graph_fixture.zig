@@ -64,6 +64,7 @@ pub const Fixture = struct {
         functions(engine.Kernels, &f.kernels, d, &next);
         f.kernels.moe.resident = 8;
         @import("loop_graph_recording.zig").conv = f.kernels.glue.conv.handle;
+        @import("loop_graph_recording.zig").conv_v2 = f.kernels.glue.conv_v2.handle;
         f.model = .{ .gpa = a, .d = d, .w = &f.weights, .context = 32768, .layout = try @import("loop.zig").CacheLayout.init(&c.text, &f.weights.p, 32768) };
         f.model.s = std.mem.zeroes(@TypeOf(f.model.s));
         addresses(@TypeOf(f.model.s), &f.model.s, &ptr);

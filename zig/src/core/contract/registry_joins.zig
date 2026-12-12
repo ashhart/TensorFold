@@ -120,6 +120,7 @@ pub const cuda_pending = @import("nvfp4_prefill_records.zig").records ++
     @import("ricursive_dflash2_attn_records.zig").cuda ++
     @import("ricursive_dflash2_records.zig").cuda ++
     @import("inkling2_ops_records.zig").pending ++
+    @import("inkling2_ops_records.zig").conv_v2_pending ++
     @import("inkling2_experts_records.zig").pending ++
     @import("registry_media.zig").cuda_pending ++
     @import("h3_image_cuda_records.zig").records ++
