@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Emit finite 0.0 logprob for forced budget tokens absent from top-k (#7692). Thanks to @lotar.
+
 - Accept Qwen4-35B-A3B-FP8 tiktoken.model digest when tokenizer-compat matches (#7693). Thanks to @lotar.
 
 - fix(metal): identify unsupported GLM-5.3 TFQ v6 checkpoints (#7466). Thanks to @garvrao80.
