@@ -264,7 +264,7 @@ test "Qwen4 native resource sources: every registered launch resolves its actual
         try std.testing.expect(std.mem.indexOf(u8, text, reservation) != null);
         seen += 1;
     };
-    try std.testing.expectEqual(@as(usize, 240), seen);
+    try std.testing.expectEqual(@as(usize, 246), seen);
     for (@import("gdn_control_source.zig").cuda_names ++ @import("ple_control_source.zig").names ++ [_][:0]const u8{ "qwen4_dense_act_bad_nan", "qwen4_dense_act_bad_repeat", "qwen4_dense_act_bad_tail" }) |symbol| {
         var matches: usize = 0;
         for (registry.cuda_pending) |record| if (std.mem.eql(u8, record.launch.symbol, symbol)) {
