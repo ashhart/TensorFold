@@ -60,4 +60,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, fa
     const vs_contract_run = b.addRunArtifact(b.addTest(.{ .root_module = vs_contract }));
     b.step("test-flashnext-gdn-vsplit-contract-host", "Real parallel-V launch packing, complete adapter compile and independent FP32 witness without devices").dependOn(&vs_contract_run.step);
     all.dependOn(&vs_contract_run.step);
+    const prompt_fp8 = b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"qmmf prompt fp8:"} }));
+    b.step("test-qmmf-prompt-fp8-host", "Blackwell sm_120a W8A8 FP8 TC dense prefill GEMM quant, layout and dispatch without a GPU").dependOn(&prompt_fp8.step);
+    all.dependOn(&prompt_fp8.step);
 }

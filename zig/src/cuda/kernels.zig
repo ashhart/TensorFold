@@ -107,6 +107,7 @@ pub const qwen35_kv8: []const u8 = if (available) &Blob("fatbin_qwen35_kv8").byt
 pub const qwen35_bf16_rows: []const u8 = if (available) &Blob("fatbin_qwen35_bf16_rows").bytes else &.{};
 pub const gdn_prefill: []const u8 = if (available) &Blob("fatbin_gdn_prefill").bytes else &.{};
 pub const qmmf: []const u8 = if (available) &Blob("fatbin_qmmf").bytes else &.{};
+pub const qmmf_prompt_fp8_sm120: []const u8 = if (available) &Blob("fatbin_qmmf_prompt_fp8_sm120").bytes else &.{};
 pub const prompt16: []const u8 = if (available) &Blob("fatbin_prompt16").bytes else &.{};
 pub const tree_attention: []const u8 = if (available) &Blob("fatbin_tree_attention").bytes else &.{};
 pub const sparse_index: []const u8 = if (available) &Blob("fatbin_sparse_index").bytes else &.{};

@@ -182,6 +182,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "gdn_prep", .flags = &.{"-O3"} }, // ours: Gated DeltaNet conv, norms, g and beta (cuda/gdn_prep.zig)
     .{ .name = "qk_rows", .flags = &.{"-O3"} }, // ours: QK norm, RoPE and the cache write (cuda/qk_rows.zig)
     .{ .name = "qmmf", .flags = &.{"-O3"}, .native_fp = true, .min_sm = 80 }, // nvfp4/qmmf.cu (FP8G, FP4), tensorfold_nvfp4_v3
+    .{ .name = "qmmf_prompt_fp8_sm120", .flags = &.{"-O3"}, .arch_specific = true, .min_sm = 120 }, // Blackwell sm_120a W8A8 FP8 TC dense prefill GEMM
     .{ .name = "prompt16", .flags = &.{"-O3"}, .native_fp = true, .min_sm = 80 }, // nvfp4/prompt.cu FP4/FP8 tile 4, nvfp4_prompt_v1
     .{ .name = "tree_attention", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: committed keys and paths (cuda/tree_attention.zig)
     .{ .name = "topk_rows", .flags = &.{ "-O3", "--ftz=false" } }, // ours: every family's exact row top-k (cuda/topk_rows.zig)
