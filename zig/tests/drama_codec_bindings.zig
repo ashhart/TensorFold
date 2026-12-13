@@ -1,4 +1,4 @@
-//! Compiles codec_net.zig, tts.zig, forward.zig and weight_names.zig schedules over every backend's bindings.
+//! Compiles the codec_net, tts, forward, engine and weight_names schedules over every backend's bindings.
 const d3 = @import("drama3");
 
 comptime {
@@ -15,5 +15,16 @@ comptime {
     _ = &F.towerLayer;
     _ = &F.enqueueFrame;
     _ = &F.enqueueFrameGuided;
+    const E = d3.Engine;
+    _ = &E.create;
+    _ = &E.prefill;
+    _ = &E.startPrompt;
+    _ = &E.backboneChunk;
+    _ = &E.promptChunk;
+    _ = &E.finishPrompt;
+    _ = &E.towerOnly;
+    _ = &E.frameForced;
+    _ = &E.frameStep;
+    _ = &E.generate;
     _ = &d3.weights.load;
 }
