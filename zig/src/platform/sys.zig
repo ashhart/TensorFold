@@ -170,7 +170,7 @@ pub const MachTimebaseInfo = extern struct { numer: u32, denom: u32 };
 
 /// Monotonic tick counter matching Apple Silicon's 24 MHz Mach timebase on Linux.
 pub fn machAbsoluteTime() u64 {
-    if (comptime builtin.os.tag == .macos) return std.c.mach_absolute_time();
+    if (comptime builtin.os.tag.isDarwin()) return std.c.mach_absolute_time();
     if (comptime builtin.os.tag == .linux) {
         var ts: std.c.timespec = undefined;
         _ = std.c.clock_gettime(.MONOTONIC, &ts);
@@ -182,7 +182,7 @@ pub fn machAbsoluteTime() u64 {
 
 /// Fill the tick-to-nanosecond ratio for machAbsoluteTime().
 pub fn machTimebaseInfo(info: *MachTimebaseInfo) c_int {
-    if (comptime builtin.os.tag == .macos) {
+    if (comptime builtin.os.tag.isDarwin()) {
         var raw: std.c.mach_timebase_info_data = undefined;
         const r = std.c.mach_timebase_info(&raw);
         info.* = .{ .numer = raw.numer, .denom = raw.denom };
@@ -192,17 +192,21 @@ pub fn machTimebaseInfo(info: *MachTimebaseInfo) c_int {
     return 0;
 }
 
-/// macOS sysctlbyname wrapper that returns -1 on non-macOS targets.
+/// Native Darwin sysctlbyname; unsupported targets return -1.
 pub fn sysctlByName(name: [*:0]const u8, oldp: ?*anyopaque, oldlenp: ?*usize, newp: ?*anyopaque, newlen: usize) c_int {
-    if (comptime builtin.os.tag == .macos) return std.c.sysctlbyname(name, oldp, oldlenp, newp, newlen);
+    if (comptime builtin.os.tag.isDarwin()) return std.c.sysctlbyname(name, oldp, oldlenp, newp, newlen);
     return -1;
 }
 
-test "machTimebaseInfo and machAbsoluteTime are monotonic" {
+test "platform clock: ticks advance across real elapsed time" {
+    if (comptime !builtin.os.tag.isDarwin() and builtin.os.tag != .linux) return error.SkipZigTest;
     var info: MachTimebaseInfo = undefined;
     try std.testing.expectEqual(@as(c_int, 0), machTimebaseInfo(&info));
     try std.testing.expect(info.numer > 0 and info.denom > 0);
     const t0 = machAbsoluteTime();
+    try std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake);
     const t1 = machAbsoluteTime();
-    try std.testing.expect(t1 >= t0);
+    try std.testing.expect(t0 > 0 and t1 > t0);
+    const elapsed_ns = @as(u128, t1 - t0) * info.numer / info.denom;
+    try std.testing.expect(elapsed_ns > 0);
 }
