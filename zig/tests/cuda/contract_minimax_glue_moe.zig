@@ -272,7 +272,7 @@ pub const Route = struct {
     }
 
     pub fn run(self: *Route, rig: *rig_.Rig) !void {
-        try kern.route(self.kern, rig.s, self.dev[0], self.dev[1], self.out[0], self.out[1], self.shape.rows, self.shape.n, topk);
+        try kern.route(self.kern, rig.s, self.dev[0], self.dev[1], self.out[0], self.out[1], self.shape.rows, self.shape.n, topk, topk);
     }
 
     pub fn count(self: *const Route) usize {

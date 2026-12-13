@@ -22,6 +22,8 @@ pub const Config = struct {
     shared_intermediate: u32 = 3072,
     experts: u32 = 128,
     topk: u32 = 4,
+    /// --moe-top-k: the served routed width (0 or topk: every pick); selection and norm stay `topk`-wide.
+    moe_topk: u32 = 0,
     routed_scale: f32 = 2.0,
     swiglu_alpha: f32 = 1.702,
     swiglu_limit: f32 = 7.0,
@@ -56,6 +58,11 @@ pub const Config = struct {
     /// Index blocks a context of `len` keys spans.
     pub fn blocks(c: *const Config, len: usize) usize {
         return std.math.divCeil(usize, len, c.block) catch unreachable;
+    }
+
+    /// The served routed width: `moe_topk` when set, the checkpoint's own `topk` otherwise (Eq.4, "Watch Your Norms").
+    pub fn served(c: *const Config) usize {
+        return if (c.moe_topk == 0) c.topk else c.moe_topk;
     }
 };
 
@@ -175,7 +182,7 @@ pub fn validate(c: *const Config) error{ UnsupportedMiniMaxAttention, Unsupporte
         c.index_heads != c.kv_heads or c.index_heads != 4 or c.rotary == 0 or c.rotary > c.head_dim or c.rotary % 2 != 0 or c.block != 128 or
         c.topk_blocks == 0 or c.topk_blocks > 32) return error.UnsupportedMiniMaxAttention;
     if (c.hidden == 0 or c.hidden % 1024 != 0 or c.experts == 0 or c.experts % 8 != 0 or c.experts > 256 or c.topk == 0 or c.topk > 8 or
-        c.moe_intermediate % 64 != 0 or c.shared_intermediate % 64 != 0 or c.dense_intermediate % 64 != 0) return error.UnsupportedMiniMaxExperts;
+        c.moe_topk > c.topk or c.moe_intermediate % 64 != 0 or c.shared_intermediate % 64 != 0 or c.dense_intermediate % 64 != 0) return error.UnsupportedMiniMaxExperts;
 }
 
 test "minimax_m3 config: the release's shape, three dense layers, every layer sparse" {
