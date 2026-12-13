@@ -18,7 +18,7 @@ pub const ViterbiArgs = extern struct {
     write_deq: u32,
     codebook: u32,
     pred_pack_shift: u32,
-    pad2: u32 = 0,
+    flags: u32 = 0,
 };
 
 comptime {
@@ -47,7 +47,7 @@ pub fn costElemBytes(width: params.Width) usize {
 }
 
 pub fn sramExactIndex(halves: u16) ?usize {
-    return if (halves >= 8 and halves <= 16 and (halves & 1) == 0) (halves - 8) / 2 else null;
+    return if (halves >= 6 and halves <= 16 and (halves & 1) == 0) (halves - 6) / 2 else null;
 }
 
 pub fn encodeFwhtRows(pipes: *const metal_pipelines.Pipelines, enc: mtl.ComputeEncoder, src: mtl.Buffer, dst: mtl.Buffer, scale_buf: mtl.Buffer, k: usize, n: usize, mode: u32) void {
@@ -74,13 +74,17 @@ pub fn dispatchViterbi(
     cost_a_buf: ?mtl.Buffer,
     cost_b_buf: ?mtl.Buffer,
     pred_buf: mtl.Buffer,
+    row_weights_buf: ?mtl.Buffer,
     enc: mtl.ComputeEncoder,
     w_in: mtl.Buffer,
     w_hat: mtl.Buffer,
     trellis: mtl.Buffer,
-    args: ViterbiArgs,
+    args_in: ViterbiArgs,
     fast_sram: bool,
 ) void {
+    var args = args_in;
+    const rw_buf = row_weights_buf orelse w_in;
+    if (row_weights_buf != null) args.flags |= 1 else args.flags &= ~@as(u32, 1);
     if (fast_sram) {
         var tg_w: usize = 256;
         const pipe = if (args.halves >= 4 and args.halves <= 7)
@@ -110,18 +114,54 @@ pub fn dispatchViterbi(
         enc.setBuffer(trellis, 0, 2);
         enc.setBuffer(pred_buf, 0, 3);
         enc.setValue(args, 4);
-        if (args.halves >= 4) enc.setBuffer(lut_buf, 0, 5);
+        if (args.halves >= 4) {
+            enc.setBuffer(lut_buf, 0, 5);
+            enc.setBuffer(rw_buf, 0, 6);
+        } else {
+            enc.setBuffer(rw_buf, 0, 5);
+        }
         enc.dispatchGroups(.{ .width = args.batch_tiles }, .{ .width = tg_w });
         return;
     }
     if (sramExactIndex(@intCast(args.halves))) |idx| {
-        enc.setPipeline(pipes.viterbi_sram[idx]);
+        var tg_w: usize = 256;
+        const pipe = switch (idx) {
+            0 => blk: {
+                if (args.batch_tiles <= 64) {
+                    tg_w = 1024;
+                    break :blk pipes.viterbi_sram_k3_1024;
+                }
+                tg_w = 512;
+                break :blk pipes.viterbi_sram_k3_512;
+            },
+            1 => blk: {
+                if (args.batch_tiles <= 64) {
+                    tg_w = 1024;
+                    break :blk pipes.viterbi_sram_k4_1024;
+                } else if (args.batch_tiles <= 160) {
+                    tg_w = 512;
+                    break :blk pipes.viterbi_sram_k4_512;
+                }
+                break :blk pipes.viterbi_sram_k4_256;
+            },
+            2 => blk: {
+                if (args.batch_tiles <= 160) {
+                    tg_w = 512;
+                    break :blk pipes.viterbi_sram_k5_512;
+                }
+                break :blk pipes.viterbi_sram_k5_256;
+            },
+            else => pipes.viterbi_sram_ge6[idx - 3],
+        };
+        enc.setPipeline(pipe);
         enc.setBuffer(w_in, 0, 0);
         enc.setBuffer(w_hat, 0, 1);
         enc.setBuffer(trellis, 0, 2);
         enc.setBuffer(pred_buf, 0, 3);
         enc.setValue(args, 4);
-        enc.dispatchGroups(.{ .width = args.batch_tiles }, .{ .width = 256 });
+        enc.setBuffer(lut_buf, 0, 5);
+        enc.setBuffer(rw_buf, 0, 6);
+        enc.dispatchGroups(.{ .width = args.batch_tiles }, .{ .width = tg_w });
         return;
     }
     enc.setPipeline(if (args.halves > 8) pipes.viterbi_tiles_f32 else pipes.viterbi_tiles);
@@ -133,6 +173,7 @@ pub fn dispatchViterbi(
     enc.setBuffer(cost_b_buf.?, 0, 5);
     enc.setBuffer(pred_buf, 0, 6);
     enc.setValue(args, 7);
+    enc.setBuffer(rw_buf, 0, 8);
     enc.dispatchGroups(.{ .width = args.batch_tiles }, .{ .width = 256 });
 }
 
@@ -142,6 +183,7 @@ pub fn encodeViterbiStrip(
     cost_a_buf: ?mtl.Buffer,
     cost_b_buf: ?mtl.Buffer,
     pred_buf: mtl.Buffer,
+    row_weights_buf: ?mtl.Buffer,
     enc: mtl.ComputeEncoder,
     w_in: mtl.Buffer,
     w_hat: mtl.Buffer,
@@ -161,7 +203,7 @@ pub fn encodeViterbiStrip(
     var t0: usize = 0;
     while (t0 < tiles_n) : (t0 += batch) {
         const cnt = @min(batch, tiles_n - t0);
-        dispatchViterbi(pipes, lut_buf, cost_a_buf, cost_b_buf, pred_buf, enc, w_in, w_hat, trellis, .{
+        dispatchViterbi(pipes, lut_buf, cost_a_buf, cost_b_buf, pred_buf, row_weights_buf, enc, w_in, w_hat, trellis, .{
             .n = @intCast(n),
             .strip_row = strip_row,
             .hat_row = hat_row,
@@ -184,6 +226,7 @@ pub fn encodeLdlqSuperblock(
     cost_a_buf: ?mtl.Buffer,
     cost_b_buf: ?mtl.Buffer,
     pred_buf: mtl.Buffer,
+    row_weights_buf: ?mtl.Buffer,
     enc: mtl.ComputeEncoder,
     t_buf: mtl.Buffer,
     u_buf: mtl.Buffer,
@@ -206,7 +249,7 @@ pub fn encodeLdlqSuperblock(
         s -= 1;
         const strip_idx = sb * 8 + s;
         const strip_row: u32 = @intCast(strip_idx * params.tile_dim);
-        encodeViterbiStrip(pipes, lut_buf, cost_a_buf, cost_b_buf, pred_buf, enc, t_buf, w_hat_buf, trellis_buf, n_pad, strip_row, strip_row, strip_idx * tiles_n, batch, width, codebook, q_stride, true, fast_sram);
+        encodeViterbiStrip(pipes, lut_buf, cost_a_buf, cost_b_buf, pred_buf, row_weights_buf, enc, t_buf, w_hat_buf, trellis_buf, n_pad, strip_row, strip_row, strip_idx * tiles_n, batch, width, codebook, q_stride, true, fast_sram);
         if (s > 0) {
             const span = strip_row - @as(u32, @intCast(sb_start));
             enc.setPipeline(pipes.ldlq_update);
@@ -275,7 +318,7 @@ pub fn encodeDataFreeWaves(
     var w_idx: usize = 0;
     while (t0.* < total_tiles and w_idx < waves_per_cb) : (w_idx += 1) {
         const cnt = @min(batch, total_tiles - t0.*);
-        dispatchViterbi(pipes, lut_buf, cost_a_buf, cost_b_buf, pred_buf, enc, w_rot_buf, w_hat_buf, trellis_buf, .{
+        dispatchViterbi(pipes, lut_buf, cost_a_buf, cost_b_buf, pred_buf, null, enc, w_rot_buf, w_hat_buf, trellis_buf, .{
             .n = @intCast(n_pad),
             .strip_row = 0xFFFF_FFFF,
             .hat_row = 0,
@@ -386,7 +429,7 @@ pub fn searchOptimalGScale(
             const enc = cmd.compute(.serial);
             for (0..scales.len) |idx| {
                 const row_off: u32 = @intCast(idx * params.tile_dim);
-                encodeViterbiStrip(p_ref, lut, ca, cb, pr, enc, in_b, out_b, tr_b, n_s, row_off, row_off, idx * m_t, m_t, o.width, o.codebook, qs, true, o.fast_sram);
+                encodeViterbiStrip(p_ref, lut, ca, cb, pr, null, enc, in_b, out_b, tr_b, n_s, row_off, row_off, idx * m_t, m_t, o.width, o.codebook, qs, true, o.fast_sram);
             }
             enc.end();
             cmd.commit();
