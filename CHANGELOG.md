@@ -28,7 +28,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **ERNIE 5.5 `prompt_logprobs` with chunk-boundary vocab guard (carries #8168):** Scores ERNIE 5.5 prompt tokens through the head and MultiMax at rank 0 with explicit `TokenOutOfVocab` bounds checks at chunk edges.
 
-- GLM-5.3-Flash on Metal adds experimental opt-in float32 activations for single-Mac text inference with MLX affine weights. The default remains bfloat16 (thanks @feni6 for #118).
+- GLM-5.3-Flash on Metal adds experimental opt-in float32 activations for single-Mac text inference with MLX affine weights. The default remains bfloat16 (thanks @feni6 for #118) (#7946).
 
 - **DeepSeek V4.1 CUDA opt-in Coal4 path (refs #7504):** Adds opt-in coalesced 4-column CUDA kernel path with bounded row-count guards while preserving exact defaults.
 
