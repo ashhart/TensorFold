@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Tools: add fail-closed profile qualification tooling and receipt verifier (@Haki0x).
+
 GLM CUDA adds TFQ3 MoE prompt tiles with contract and host test coverage. Thanks @jschmied and @aakaash9.
 
 HIP (gfx942): add compiler-bound CDNA3 resource rows and unserved-trap classifications for the 25 Flash Next decode kernels, restoring full Gate 5 limits coverage.
