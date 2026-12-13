@@ -22,7 +22,7 @@ BACKENDS = ("cuda", "metal", "hip", "xpu", "cpu")
 REQUIRED_LEVELS = (1, 2, 4, 8)  # #1660 names solo, concurrent 1/2/4/8 and resumed, so all four are required
 CHECKS = ("metadata", "conformance", "concurrent", "solo", "resumed", "producer")
 SHA256 = re.compile(r"[0-9a-f]{64}")
-HOME_PATH = re.compile(r"(?:/(?:Users|home)/[^/\s]+|/root(?:/|$)|[A-Za-z]:[\\/]Users[\\/][^\\/\s]+)")
+HOME_PATH = re.compile(r"(?:/(?:Users|home)/[^/\s]+|/root(?:/|$)|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s]+)")
 IPV4 = re.compile(r"(?<![\d.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![\d.])")
 PUBLISHED = 160  # most characters of a receipt's own profile text a verdict echoes
 
@@ -88,8 +88,13 @@ def redacted(value: str, limit: int = 120) -> str:
 
 def described(value, limit: int = 120) -> str:
     """One receipt value for a failure message: quoted and cut, and replaced when it cannot be published."""
+    if type(value) not in (str, int, float, bool, type(None)):
+        return f"<{type(value).__name__}>"
     if not isinstance(value, str):
-        return repr(value)
+        try:
+            return repr(value)[:limit]
+        except (ValueError, OverflowError):
+            return f"<{type(value).__name__}>"
     return "<not publishable>" if private_problem([("text", value)]) else repr(value[:limit])
 
 
@@ -102,6 +107,7 @@ class Verdict:
 
     def fail(self, check: str, message: str) -> None:
         """Record one reason, under its check and in the flat list the CLI prints."""
+        check, message = redacted(check, 64), redacted(message, 512)
         group = self.checks.setdefault(check, {"passed": True, "failures": []})
         group["passed"] = False
         group["failures"].append(message)
@@ -138,18 +144,18 @@ def reply_problem(row, field: str = "sha") -> str | None:
     if not isinstance(row, dict):
         return "not an object"
     if row.get("error"):
-        return f"status {row.get('status')!r} error {described(row.get('error'))}"
+        return f"status {described(row.get('status'))} error {described(row.get('error'))}"
     if field == "sha":
         if type(row.get("status")) is not int or row["status"] != 200:
-            return f"status {row.get('status')!r} is not 200"
+            return f"status {described(row.get('status'))} is not 200"
     elif row.get("status") is not None and (type(row["status"]) is not int or row["status"] != 200):
-        return f"status {row['status']!r} is not 200"
+        return f"status {described(row['status'])} is not 200"
     if field == "token_sha256" and row.get("complete") is not True:
-        return f"complete {row.get('complete')!r} is not true"
+        return f"complete {described(row.get('complete'))} is not true"
     if not digest(row.get(field)):
-        return f"{field} {row.get(field)!r} is not a full 64-hex digest"
+        return f"{field} {described(row.get(field))} is not a full 64-hex digest"
     if not (type(row.get("tokens")) is int and row["tokens"] > 0):
-        return f"tokens {row.get('tokens')!r} is not a positive integer"
+        return f"tokens {described(row.get('tokens'))} is not a positive integer"
     return None
 
 
@@ -183,7 +189,7 @@ def compare_rows(check: str, label: str, stable: list, candidate: list, verdict:
     right = sorted(row.get(field) for row in candidate)
     for index, (one, other) in enumerate(zip(left, right)):
         if one != other:
-            verdict.fail(check, f"{label}: {field} {one!r} != {other!r}, the first of {len(left)} sorted digests "
+            verdict.fail(check, f"{label}: {field} {described(one)} != {described(other)}, the first of {len(left)} sorted digests "
                                 "that differs")
             return
 
@@ -207,7 +213,7 @@ def compare_in_order(check: str, label: str, stable: list, candidate: list, verd
             continue
         first, second = sha_of(one), sha_of(other)
         if first == second:
-            verdict.fail(check, f"{label} rep {index}: the reply is unverified (complete {one.get('complete')!r} "
-                                f"against {other.get('complete')!r})")
+            verdict.fail(check, f"{label} rep {index}: the reply is unverified (complete {described(one.get('complete'))} "
+                                f"against {described(other.get('complete'))})")
         else:
-            verdict.fail(check, f"{label} rep {index}: token_sha256 {first!r} != {second!r}")
+            verdict.fail(check, f"{label} rep {index}: token_sha256 {described(first)} != {described(second)}")

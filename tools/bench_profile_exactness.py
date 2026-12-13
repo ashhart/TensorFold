@@ -66,7 +66,7 @@ def metadata_check(meta, verdict: Verdict) -> None:
             verdict.fail("metadata", f"{name} is empty")
     backend = supplied_value(meta, "backend")
     if backend not in BACKENDS:
-        verdict.fail("metadata", f"--backend {backend!r} is not one of {', '.join(BACKENDS)}")
+        verdict.fail("metadata", f"--backend {described(backend)} is not one of {', '.join(BACKENDS)}")
     problem = private_problem([(name, value) for name, value in named if isinstance(value, str)])
     if problem:
         verdict.fail("metadata", f"supplied metadata is not publishable: {problem}")
@@ -96,7 +96,7 @@ def arm_binding(meta, profile, arm: str, verdict: Verdict) -> None:
     levels = profile.get("levels")
     lost = [level for level in REQUIRED_LEVELS if not has_level(levels, level)]
     if lost:
-        verdict.fail("conformance", f"{arm}: profile levels {levels!r} miss {lost}")
+        verdict.fail("conformance", f"{arm}: profile levels {described(levels)} miss {lost}")
 
 
 def conformance_shape(doc, arm: str, verdict: Verdict) -> bool:
@@ -109,7 +109,7 @@ def conformance_shape(doc, arm: str, verdict: Verdict) -> bool:
             verdict.fail("conformance", f"{arm}: the receipt has no {field}")
             return False
     if doc.get("plant") is not None:
-        verdict.fail("conformance", f"{arm}: the receipt is a planted negative control (plant {doc['plant']!r})")
+        verdict.fail("conformance", f"{arm}: the receipt is a planted negative control (plant {described(doc['plant'])})")
     if not doc["rows"]:
         verdict.fail("conformance", f"{arm}: the receipt has no reply rows")
         return False
@@ -127,11 +127,11 @@ def gates_check(doc: dict, arm: str, verdict: Verdict) -> None:
     for name in EXACTNESS_GATES:
         gate = recorded.get(name)
         if gate is None:
-            verdict.fail("conformance", f"{arm}: no {name!r} gate record")
+            verdict.fail("conformance", f"{arm}: no {described(name)} gate record")
         elif gate.get("skipped"):
-            verdict.fail("conformance", f"{arm}: {name!r} was skipped ({gate.get('line') or gate.get('counts')})")
+            verdict.fail("conformance", f"{arm}: {described(name)} was skipped ({described(gate.get('line') or gate.get('counts'))})")
         elif gate.get("passed") is not True:
-            verdict.fail("conformance", f"{arm}: {name!r} did not pass ({gate.get('line') or gate.get('counts')})")
+            verdict.fail("conformance", f"{arm}: {described(name)} did not pass ({described(gate.get('line') or gate.get('counts'))})")
 
 
 def keyed(rows, kind: str, label: str, verdict: Verdict) -> dict | None:
@@ -140,7 +140,7 @@ def keyed(rows, kind: str, label: str, verdict: Verdict) -> dict | None:
     for row in rows:
         key = row.get("key") if isinstance(row, dict) else None
         if not isinstance(key, list) or not key or any(type(part) not in (str, int, bool) for part in key):
-            verdict.fail("conformance", f"{label}: {kind} row has no usable key ({key!r})")
+            verdict.fail("conformance", f"{label}: {kind} row has no usable key ({described(key)})")
             return None
         groups[tuple(key)].append(row)
     return groups
@@ -161,13 +161,13 @@ def exactness_rows(doc: dict, arm: str, verdict: Verdict) -> dict:
     for row in (row for row in rows if row.get("kind") == "overlap"):
         found = row.get("peaks")
         if not isinstance(found, list):
-            verdict.fail("conformance", f"{arm}: the overlap row's peaks {found!r} is not a list")
+            verdict.fail("conformance", f"{arm}: the overlap row's peaks {described(found)} is not a list")
             continue
         peaks += found
     if not peaks:
         verdict.fail("conformance", f"{arm}: no overlap row with GET /v1/load peaks")
     elif any(type(peak) is not int or peak < 2 for peak in peaks):
-        verdict.fail("conformance", f"{arm}: overlap peaks {peaks} never show two requests open at once")
+        verdict.fail("conformance", f"{arm}: overlap peaks {described(peaks)} never show two requests open at once")
     return kinds
 
 
@@ -177,7 +177,7 @@ def cache_check(arm: str, kinds: dict, verdict: Verdict) -> None:
     for key, rows in fresh.items():
         for row in rows:
             if count(row.get("cached")) != 0:
-                verdict.fail("conformance", f"{arm}: fresh turn {list(key)} reports cached {row.get('cached')!r}, "
+                verdict.fail("conformance", f"{arm}: fresh turn {list(key)} reports cached {described(row.get('cached'))}, "
                                             "so it did not run cold")
     for key in sorted(set(fresh) | set(resumed), key=repr):
         if type(key[-1]) is not int or key[-1] < 0:
@@ -193,7 +193,7 @@ def cache_check(arm: str, kinds: dict, verdict: Verdict) -> None:
             continue
         if key[-1] > 0 and any(not (count(row.get("cached")) or 0) for row in rows):
             verdict.fail("conformance", f"{arm}: resumed turn {list(key)} reports cached "
-                                        f"{[row.get('cached') for row in rows]!r}, so it reused no prompt")
+                                        f"{described([row.get('cached') for row in rows])}, so it reused no prompt")
         compare_rows("conformance", f"{arm} fresh/resumed {list(key)}", fresh[key], rows, verdict)
     later = [key for key in resumed if type(key[-1]) is int and key[-1] > 0]
     for mode in sorted({key[:-1] for key in fresh}, key=repr):
@@ -224,8 +224,8 @@ def rows_check(arm: str, kinds: dict, verdict: Verdict) -> None:
                 continue  # the reply check already named the row
             for row in rows:
                 if isinstance(row, dict) and row.get("sha") != twins[0].get("sha"):
-                    verdict.fail("conformance", f"{arm}: {kind} {list(key)} answers {row.get('sha')!r} where the "
-                                                f"solo row answers {twins[0].get('sha')!r}")
+                    verdict.fail("conformance", f"{arm}: {kind} {list(key)} answers {described(row.get('sha'))} where the "
+                                                f"solo row answers {described(twins[0].get('sha'))}")
     drafts: dict[bool, dict] = {True: {}, False: {}}
     bad_flag = False
     for key, rows in solo.items():
@@ -251,8 +251,8 @@ def rows_check(arm: str, kinds: dict, verdict: Verdict) -> None:
             continue
         for row in rows:
             if isinstance(row, dict) and row.get("sha") != twin[0].get("sha"):
-                verdict.fail("conformance", f"{arm}: drafted solo {list(name)} answers {row.get('sha')!r} where the "
-                                            f"plain reply answers {twin[0].get('sha')!r}, so drafting changed the "
+                verdict.fail("conformance", f"{arm}: drafted solo {list(name)} answers {described(row.get('sha'))} where the "
+                                            f"plain reply answers {described(twin[0].get('sha'))}, so drafting changed the "
                                             "tokens")
 
 
@@ -280,7 +280,7 @@ def conformance_check(meta, stable, candidate, verdict: Verdict) -> None:
         docs[arm] = doc
     for key in BINDING_KEYS:
         if docs["stable"]["profile"].get(key) != docs["candidate"]["profile"].get(key):
-            verdict.fail("conformance", f"profile {key!r} differs between the arms, so they measured different "
+            verdict.fail("conformance", f"profile {described(key)} differs between the arms, so they measured different "
                                         "workloads")
     for arm, doc in docs.items():
         arm_binding(meta, doc["profile"], arm, verdict)
