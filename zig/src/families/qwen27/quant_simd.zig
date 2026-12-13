@@ -120,8 +120,7 @@ pub fn nrmTwin(k: anytype, m: row.simd.Matrix, width: u32, shift: bool, has_r: b
     return ok;
 }
 
-/// normShift + tf_sq_scalar vs tf_sq_nrm on one H + R pair, at 1 and 2 rows: OUT and HO must match exactly.
-/// `has_r` picks the input_norm kernel kind for the reference side (no residual, no combined write).
+/// normShift + tf_sq_scalar vs tf_sq_nrm on one H + R pair at 1 and 2 rows; has_r picks the input_norm kind.
 fn nrmExact(k: anytype, m: row.simd.Matrix, width: u32, shift: bool, has_r: bool) !bool {
     if (k.simd == null) k.simd = try row.simd.Pipelines.load(k.device);
     const pool = mtl.objc.Pool.push();
@@ -151,7 +150,11 @@ fn nrmExact(k: anytype, m: row.simd.Matrix, width: u32, shift: bool, has_r: bool
         xo.* = try k.device.buffer(4 * width * 2, mtl.ResourceOptions.shared);
         o.* = try k.device.buffer(4 * m.n * 2, mtl.ResourceOptions.shared);
     }
-    defer for (hos, xos, outs) |ho, xo, o| { ho.deinit(); xo.deinit(); o.deinit(); };
+    defer for (hos, xos, outs) |ho, xo, o| {
+        ho.deinit();
+        xo.deinit();
+        o.deinit();
+    };
     const queue = try k.device.queue();
     defer queue.deinit();
     for ([_]usize{ 1, 2 }) |rows| {
@@ -176,7 +179,6 @@ fn nrmExact(k: anytype, m: row.simd.Matrix, width: u32, shift: bool, has_r: bool
     }
     return true;
 }
-
 
 /// mlp + tf_sq_scalar vs tf_sq_glu on one gate|up row pair, at 1 and 2 rows.
 fn gluExact(k: anytype, m: row.simd.Matrix, width: u32) !bool {
