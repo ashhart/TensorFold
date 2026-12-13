@@ -90,8 +90,8 @@ test "forced path: every Qwen default and alternative is covered or externally c
             host += 1;
         }
     }
-    try t.expectEqual(@as(usize, 97), switches);
-    try t.expectEqual(@as(usize, 67), host);
+    try t.expectEqual(@as(usize, 99), switches);
+    try t.expectEqual(@as(usize, 69), host);
     try t.expectEqual(@as(usize, 29), device);
     try t.expectEqual(@as(usize, 1), external);
     try t.expectEqual(@as(bool, true), try attention.parseAllRows("1"));
