@@ -1,19 +1,24 @@
 //! Thread-scoped decoded image limits shared across every picture module instance in a process.
 
+/// Default per-picture decode ceilings and Pillow's decompression-bomb pixel bound.
+pub const default_side: u64 = 8192;
+pub const default_pixels: u64 = 16 << 20;
+pub const bomb_pixels: u64 = 89478485;
+
 pub const Limits = struct {
     side: u64,
     pixels: u64,
     side_set: bool = false,
     pixels_set: bool = false,
 
-    /// Returns the explicit side limit when set, otherwise `default_side`.
-    pub fn resolveSide(l: Limits, default_side: u64) u64 {
-        return if (l.side_set) l.side else default_side;
+    /// Returns the explicit side limit when set, otherwise `fallback`.
+    pub fn resolveSide(l: Limits, fallback: u64) u64 {
+        return if (l.side_set) l.side else fallback;
     }
 
-    /// Returns the explicit pixel limit when set, otherwise `default_pixels`.
-    pub fn resolvePixels(l: Limits, default_pixels: u64) u64 {
-        return if (l.pixels_set) l.pixels else default_pixels;
+    /// Returns the explicit pixel limit when set, otherwise `fallback`.
+    pub fn resolvePixels(l: Limits, fallback: u64) u64 {
+        return if (l.pixels_set) l.pixels else fallback;
     }
 };
 

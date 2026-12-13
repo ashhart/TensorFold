@@ -1,15 +1,15 @@
 //! Configurable --vision decoded and encoded image limits, parsed beside cli.zig.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const picture = @import("core").picture;
+const picture_limits = @import("sys").picture_limits;
 const cli = @import("cli.zig");
 const images = @import("images.zig");
 
-pub const default_side: u64 = picture.max_side;
-pub const default_pixels: u64 = picture.max_pixels;
+pub const default_side: u64 = picture_limits.default_side;
+pub const default_pixels: u64 = picture_limits.default_pixels;
 pub const default_image_bytes: usize = images.max_image_bytes;
 pub const max_side_cap: u64 = 65536;
-pub const max_pixels_cap: u64 = picture.bomb_pixels;
+pub const max_pixels_cap: u64 = picture_limits.bomb_pixels;
 pub const max_image_bytes_cap: usize = 64 << 20;
 
 pub const flags = [_]cli.Flag{
@@ -40,11 +40,11 @@ pub const Limits = struct {
         return l.pixels_set or l.max_pixels != default_pixels;
     }
 
-    pub fn pictureLimits(l: Limits) picture.Limits {
+    pub fn pictureLimits(l: Limits) @import("core").picture.Limits {
         return .{ .side = l.max_side, .pixels = l.max_pixels };
     }
 
-    pub fn resolvePictureLimits(l: Limits, defaults: picture.Limits) picture.Limits {
+    pub fn resolvePictureLimits(l: Limits, defaults: @import("core").picture.Limits) @import("core").picture.Limits {
         return .{
             .side = if (l.sideExplicit()) l.max_side else defaults.side,
             .pixels = if (l.pixelsExplicit()) l.max_pixels else defaults.pixels,
@@ -69,7 +69,7 @@ pub const Limits = struct {
         };
     }
 
-    pub fn imageLimitsFor(l: Limits, byte_override: ?images.ByteLimits, pic_override: ?picture.Limits) images.ImageLimits {
+    pub fn imageLimitsFor(l: Limits, byte_override: ?images.ByteLimits, pic_override: ?@import("core").picture.Limits) images.ImageLimits {
         var out = l.imageLimits(byte_override);
         if (pic_override) |p| {
             out.picture = p;
@@ -140,8 +140,8 @@ pub fn formatRequestPixels(a: Allocator, pixels: u64) error{OutOfMemory}![]const
 }
 
 /// Thread-scoped limits derived from `l`, inferring explicitness when values differ from the generic defaults.
-pub fn scopedImageLimits(l: images.ImageLimits) @import("sys").picture_limits.Limits {
-    return .{ .side = l.picture.side, .pixels = l.picture.pixels, .side_set = l.side_set or l.picture.side != picture.max_side, .pixels_set = l.pixels_set or l.picture.pixels != picture.max_pixels };
+pub fn scopedImageLimits(l: images.ImageLimits) picture_limits.Limits {
+    return .{ .side = l.picture.side, .pixels = l.picture.pixels, .side_set = l.side_set or l.picture.side != default_side, .pixels_set = l.pixels_set or l.picture.pixels != default_pixels };
 }
 
 /// Resolves `l` against a family's default decoded ceilings once for both preparation and refusal formatting.
@@ -154,7 +154,7 @@ pub fn resolveImageLimits(l: images.ImageLimits, defaults: @import("engine_api")
 }
 
 /// Exact thread-scoped view of already-resolved `l`, preserving its explicitness bits verbatim.
-pub fn scopeOf(l: images.ImageLimits) @import("sys").picture_limits.Limits {
+pub fn scopeOf(l: images.ImageLimits) picture_limits.Limits {
     return .{ .side = l.picture.side, .pixels = l.picture.pixels, .side_set = l.side_set, .pixels_set = l.pixels_set };
 }
 
