@@ -84,7 +84,7 @@ pub const Engine = struct {
     bp: fw.Buffers, // prompt chunks
     pair: ?prompt_pair.Pair = null, // TF_GLM_PROMPT_PAIR: a paired prompt step's second chunk
     bd: fw.Buffers, // verify windows
-    bm: fw.Buffers, // the MTP head's rows
+    bm: ?fw.Buffers = null, // the MTP head's rows (only when the native MTP head is loaded)
     bs: ?fw.Buffers = null, // shared verify windows (with the MTP head, as the lane core shares only then)
     pairs: cuda.DeviceBuffer, // every rank's (value, id) of a greedy draw
     waiter: cuda.host_wait.Waiter = .{}, // TF_CUDA_HOST_WFE: the greedy picks' parked waits
@@ -192,19 +192,19 @@ pub const Engine = struct {
         if (o.settings.layers > c.layers) return error.BadLayers;
         const layers = try a.alloc(u32, if (o.settings.layers > 0) o.settings.layers else c.layers);
         for (layers, 0..) |*l, i| l.* = @intCast(i);
-        e.* = .{ .gpa = gpa, .io = io, .heat_gate = .{ .bands = o.settings.heat, .root = @import("cuda_engine_prof.zig").heatRoot() }, .shared_buf = undefined, .d = d, .c = c, .share = share, .spans = spans, .lib = lib, .comm = comm, .group = null, .mesh = place, .backend = backend, .collective = backend.collective(), .checkpoint_digest = checkpoint_digest, .settings = o.settings, .m = m, .stream = stream, .pieces = pieces, .w = undefined, .capacity = o.capacity, .bp = undefined, .bd = undefined, .bm = undefined, .pairs = undefined, .smp = undefined, .prompt_out = undefined, .mtp = o.mtp, .has_drafter = o.drafter, .graphs = if (o.settings.graphs) .{} else null, .snap_drafter = rank == 0 and @import("cuda_env.zig").requestStarts() };
+        e.* = .{ .gpa = gpa, .io = io, .heat_gate = .{ .bands = o.settings.heat, .root = @import("cuda_engine_prof.zig").heatRoot() }, .shared_buf = undefined, .d = d, .c = c, .share = share, .spans = spans, .lib = lib, .comm = comm, .group = null, .mesh = place, .backend = backend, .collective = backend.collective(), .checkpoint_digest = checkpoint_digest, .settings = o.settings, .m = m, .stream = stream, .pieces = pieces, .w = undefined, .capacity = o.capacity, .bp = undefined, .bd = undefined, .pairs = undefined, .smp = undefined, .prompt_out = undefined, .mtp = o.mtp and (c.mtp > 0 or o.drafter), .has_drafter = o.drafter, .graphs = if (o.settings.graphs) .{} else null, .snap_drafter = rank == 0 and @import("cuda_env.zig").requestStarts() };
         // The engine copy owns mutable mul1 scratch before weights.load can reserve or grow it.
         m.mul1 = null;
         errdefer if (e.m.mul1) |*r| r.deinit();
         e.keep_seqs = o.settings.keep_seqs; // release keeps a slot's sequence with TF_GLM_KEEP_SEQS=1
-        if (o.settings.mtp_chain and o.mtp and !o.drafter and world == 2 and !c.dsa)
+        if (o.settings.mtp_chain and e.mtpHead() and world == 2 and !c.dsa)
             e.mtp_pick = try m.mods[6].function("tf_glm_mtp_pick");
         if (e.mtp_pick != null and rank == 0) std.log.info("glm: TF_GLM_MTP_CHAIN=1, greedy MTP IDs stay on device between drafts", .{});
         const has_packs = o.settings.dense_bits != 16 or o.settings.head_bits != 16;
         if (has_packs and !o.settings.tiled) return error.PackedNeedsGlmMm;
         if (held.count > 1) try held_shares.refused(&o, o.drafter, o.vision != null or has_packs);
         const tiler: tile.Tiler = .{ .gpa = gpa, .mk = &e.m.mm, .s = stream, .d = d, .enabled = o.settings.tiled, .dense = o.settings.dense_bits, .head = o.settings.head_bits, .packs = &e.packs };
-        const mtp_load: weights.MtpLoad = if (!o.mtp) .none else if (o.drafter) .draft_only else .full;
+        const mtp_load: weights.MtpLoad = if (!e.mtp) .none else if (o.drafter) .draft_only else .full;
         e.w = try @import("cuda_load_owner.zig").finish(try weights.load(gpa, io, d, stream, e.m.tools(), checkpoint, c, share, layers, mtp_load), tiler, tile.Tiler.apply);
         errdefer e.w.deinit();
         errdefer {
@@ -216,7 +216,11 @@ pub const Engine = struct {
         if (o.settings.tiled) e.m.packs = &e.packs;
         if (held.count == 1 and o.settings.l2pf.want(try ctx.capability(), world)) e.l2pf = try l2pf_mod.L2pf.init(gpa, d, &e.w, o.settings.l2pf);
         errdefer if (e.l2pf) |*p| p.deinit();
-        if (o.settings.pages) try pages_mod.ownSequence(e) else try e.bind(0); // on pages: no window, its pool places it
+        if (e.settings.pages and pages_mod.pageBytes(e) == 0) {
+            e.settings.pages = false;
+            e.settings.kv_split = false;
+        }
+        if (e.settings.pages) try pages_mod.ownSequence(e) else try e.bind(0); // on pages: no window, its pool places it
         errdefer {
             e.free(0);
             e.seqs.deinit(gpa);
@@ -229,9 +233,9 @@ pub const Engine = struct {
         errdefer if (e.pair) |*p| p.deinit();
         e.bd = try fw.Buffers.init(d, &e.w, fw.window_rows, false, o.capacity);
         errdefer e.bd.deinit();
-        e.bm = try fw.Buffers.init(d, &e.w, fw.window_rows, false, o.capacity);
-        errdefer e.bm.deinit();
-        if (o.mtp) e.bs = try fw.Buffers.initShared(d, &e.w, shared_rows, o.capacity);
+        if (e.mtpHead()) e.bm = try fw.Buffers.init(d, &e.w, fw.window_rows, false, o.capacity);
+        errdefer if (e.bm) |*b| b.deinit();
+        if (e.mtp) e.bs = try fw.Buffers.initShared(d, &e.w, shared_rows, o.capacity);
         errdefer if (e.bs) |*b| b.deinit();
         e.pairs = try cuda.DeviceBuffer.alloc(d, pair_bytes * held.total * pick_rows);
         errdefer e.pairs.free();
@@ -276,7 +280,7 @@ pub const Engine = struct {
         e.pairs.free();
         e.waiter.deinit();
         if (e.bs) |*b| b.deinit();
-        e.bm.deinit();
+        if (e.bm) |*b| b.deinit();
         e.bd.deinit();
         if (e.pair) |*p| p.deinit();
         e.bp.deinit();
@@ -469,8 +473,9 @@ pub const Engine = struct {
         defer e.drawing_draft = false;
         if (!e.mtpHead()) return error.NoDraftHead;
         if (depth > max_drafts) return error.TooDeep;
+        const bm = if (e.bm) |*b| b else return error.NoDraftHead;
         var one: [1]fw.Rank = undefined;
-        const f = e.view(&e.bm, &one);
+        const f = e.view(bm, &one);
         const D = e.c.hidden;
         const hidden = if (from_prompt) @import("cuda_prompt_hold.zig").input(e) else e.cur.rows_at;
         try held_shares.setMtpLen(e, e.cur.st.mtp_len - e.cur.in_head);

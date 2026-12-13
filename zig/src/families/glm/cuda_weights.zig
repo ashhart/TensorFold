@@ -475,7 +475,7 @@ fn recipeTable(r: *const core.modelopt.Recipes) ?*const core.modelopt.Recipes {
 pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: cuda.Stream, tools: Tools, dir: []const u8, c: cfg.Config, share: shard.Share, layers: []const u32, mtp_load: MtpLoad) !Weights {
     if (@import("cuda_tfq3.zig").isTfq3(gpa, io, dir)) return @import("cuda_tfq3.zig").loadWeights(gpa, io, d, stream, tools, dir, c, share, layers, mtp_load);
     if (c.exl3_mul1 and share.world != 1) return error.Mul1NeedsSingleRank;
-    if (c.exl3_mul1 and mtp_load != .none and c.mtp > 0) return error.Mul1MtpNotLoaded;
+    if (c.exl3_mul1 and (mtp_load == .draft_only or (mtp_load == .full and c.mtp > 0))) return error.Mul1MtpNotLoaded;
     var w: Weights = .{ .gpa = gpa, .config = c, .share = share };
     errdefer w.deinit();
     const prefix = prefixOf(&c);
@@ -506,11 +506,13 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: c
         L.ck = &ck;
         L.prefix = prefix;
     } else w.head = try formats.cut(&L, &head_ck, &.{"lm_head"}, &.{vocab}, &.{ .bf16, .mxfp8 }, "head", .{});
-    if (c.mtp > 0) switch (mtp_load) {
+    switch (mtp_load) {
         .none => {},
         .draft_only => w.draft_head = try @import("cuda_mtp_load.zig").draft(&L, &head_ck),
-        .full => w.mtp = try @import("cuda_mtp_load.zig").load(&L, &head_ck),
-    };
+        .full => if (c.mtp > 0) {
+            w.mtp = try @import("cuda_mtp_load.zig").load(&L, &head_ck);
+        },
+    }
     return w;
 }
 

@@ -15,7 +15,7 @@ pub const max_held = 3;
 const pair_bytes = 16;
 
 /// A share past the process's first: its weights and buffers (each sequence's state for it is in Seq.more).
-pub const Local = struct { w: weights.Weights, bp: fw.Buffers, bd: fw.Buffers, bm: fw.Buffers };
+pub const Local = struct { w: weights.Weights, bp: fw.Buffers, bd: fw.Buffers, bm: ?fw.Buffers = null };
 
 /// Shares [first, first + count) of `total` that rank `rank` of `world` holds.
 pub const Held = struct { first: usize, count: usize, total: usize };
@@ -51,14 +51,14 @@ pub fn load(e: anytype, h: Held, how: anytype) !void {
         errdefer l.bp.deinit();
         l.bd = try fw.Buffers.init(e.d, &l.w, fw.window_rows, false, e.capacity);
         errdefer l.bd.deinit();
-        l.bm = try fw.Buffers.init(e.d, &l.w, fw.window_rows, false, e.capacity);
+        l.bm = if (e.mtpHead()) try fw.Buffers.init(e.d, &l.w, fw.window_rows, false, e.capacity) else null;
         made += 1;
     }
     e.local = out;
 }
 
 fn deinitOne(l: *Local) void {
-    l.bm.deinit();
+    if (l.bm) |*b| b.deinit();
     l.bd.deinit();
     l.bp.deinit();
     l.w.deinit();
@@ -117,7 +117,7 @@ pub fn freeStates(gpa: std.mem.Allocator, more: []fw.State) void {
 fn peer(e: anytype, b: *const fw.Buffers, l: *Local) !*fw.Buffers {
     if (b == &e.bp) return &l.bp;
     if (b == &e.bd) return &l.bd;
-    if (b == &e.bm) return &l.bm;
+    if (e.bm) |*bm| if (b == bm) return if (l.bm) |*o| o else error.SharesOneRankEach;
     return error.SharesOneRankEach; // a paired, shared or prompt-head pass's buffers
 }
 
@@ -145,7 +145,13 @@ fn mine(e: anytype, logits: u64, out: *[max_held]sampler.Local) ![]const sampler
     out[0] = .{ .rank = e.share.rank, .logits = logits };
     const v0 = e.share.vocab.len() * 2;
     for (e.local, 1..) |*l, j| {
-        const own, const other = for ([_]*const fw.Buffers{ &e.bp, &e.bd, &e.bm }, [_]*const fw.Buffers{ &l.bp, &l.bd, &l.bm }) |b, o| {
+        const own, const other = for ([_]struct { ?*const fw.Buffers, ?*const fw.Buffers }{
+            .{ &e.bp, &l.bp },
+            .{ &e.bd, &l.bd },
+            .{ if (e.bm) |*b| b else null, if (l.bm) |*o| o else null },
+        }) |pair| {
+            const b = pair[0] orelse continue;
+            const o = pair[1] orelse continue;
             const rows = if (b == &e.bp) @import("cuda_state.zig").prompt_heads else b.rows; // its logits rows alone
             if (logits >= b.logits and (logits - b.logits) % v0 == 0 and logits - b.logits < rows * v0) break .{ b, o };
         } else return error.SharesOneRankEach;

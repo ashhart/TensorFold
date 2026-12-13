@@ -19,6 +19,7 @@ pub fn layout(gpa: std.mem.Allocator, e: *const Engine, extra: u64) !kv.Layout {
     const fixed = try state.State.pagedBytesOf(gpa, &e.w, e.capacity, tableLen(e.capacity), e.settings.kv_split, e.mtpHead());
     // TF_GLM_KV_HOST: a page costs the device only its pooled keys (the pages themselves are in host memory)
     const page = if (kv_host.onHost()) pkPageBytes(e) else pageBytes(e);
+    if (page == 0) return error.NoPagedCaches;
     const classes: u32 = if (e.settings.kv_split) @intCast(e.share.world) else 1; // TF_GLM_KV_SPLIT: an owner class a rank
     return .{ .fixed_bytes = fixed + extra, .token_bytes = page / state.page_rows, .page_tokens = state.page_rows, .snap_bytes = 0, .classes = classes };
 }
@@ -419,4 +420,24 @@ test "external drafter drops the MTP layer's KV page budget while keeping native
     const with_drafter = pageBytes(&e);
     try std.testing.expect(with_drafter < with_mtp);
     try std.testing.expectEqual(state.pageBytesOf(&e.w, false, false), with_drafter);
+    e.settings.kv8 = true;
+    try std.testing.expectEqual(state.pageBytesOf(&e.w, true, false), pageBytes(&e));
+}
+
+test "external drafter on KDA-only thin layers (no MLA caches) refuses 0-byte paged layout" {
+    const weights = @import("cuda_weights.zig");
+    var layers: [3]weights.Layer = undefined;
+    for (&layers) |*l| l.mixer = .{ .kda = undefined };
+    const c: @import("config.zig").Config = .{};
+    var e: Engine = undefined;
+    e.w = .{ .gpa = std.testing.allocator, .config = c, .share = try @import("cuda_shard.zig").Share.of(&c, 0, 2), .layers = &layers };
+    e.capacity = 4096;
+    e.settings = .{};
+    e.mtp = true;
+    e.has_drafter = false;
+    try std.testing.expect(pageBytes(&e) > 0);
+    e.has_drafter = true;
+    try std.testing.expectEqual(@as(u64, 0), pageBytes(&e));
+    try std.testing.expectEqual(@as(u64, 0), pkPageBytes(&e));
+    try std.testing.expectError(error.NoPagedCaches, layout(std.testing.allocator, &e, 0));
 }

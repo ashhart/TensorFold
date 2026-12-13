@@ -42,25 +42,32 @@ fn Native(comptime E: type, comptime F: type) type {
             return eligible(e.settings.mtp_chain, e.share.world, e.local.len, e.c.dsa, e.cur.sampling != null, e.structured, depth) and e.mtp_pick != null and depth * e.share.world * 16 <= e.pairs.len;
         }
 
+        fn mtpBuffers(e: *const E) !*const if (@typeInfo(@FieldType(E, "bm")) == .optional) @typeInfo(@FieldType(E, "bm")).optional.child else @FieldType(E, "bm") {
+            if (@typeInfo(@FieldType(E, "bm")) == .optional) return if (e.bm) |*b| b else error.NoDraftHead;
+            return &e.bm;
+        }
+
         pub fn pick(o: *@This(), j: usize, sums: bool, token: *[1]u32) !chance.Pick {
             const e = o.e;
+            const bm = try mtpBuffers(e);
             if (sums and !e.structured and e.cur.sampling == null and e.local.len == 0)
-                return e.greedyChance(e.bm.logits);
-            try e.draw(e.bm.logits, 1, e.cur.st.pos + 1 + j, 0, token);
+                return e.greedyChance(bm.logits);
+            try e.draw(bm.logits, 1, e.cur.st.pos + 1 + j, 0, token);
             return .{ .token = token[0] };
         }
 
         pub fn queue(o: *@This(), j: usize, sums: bool, more: bool) !void {
             const e = o.e;
+            const bm = try mtpBuffers(e);
             const words = e.pairs.ptr + j * e.share.world * 16;
-            try @import("cuda_engine_pick.zig").enqueue(e, e.bm.logits, words, sums);
+            try @import("cuda_engine_pick.zig").enqueue(e, bm.logits, words, sums);
             try e.stream.synchronize();
             try e.checkGathers();
             if (more) {
                 var a: cuda.Args = .{};
                 a.add(words);
                 a.add(@as(u32, @intCast(e.share.world)));
-                a.add(e.bm.ids);
+                a.add(bm.ids);
                 try cuda_pdl.launch(e.mtp_pick.?, .{ .grid = .{ .x = 1 }, .block = .{ .x = 32 } }, e.stream, &a);
             }
         }
@@ -83,7 +90,8 @@ fn Native(comptime E: type, comptime F: type) type {
 
         pub fn next(o: *@This(), token: u32, device: bool) !void {
             const e = o.e;
-            if (device) try o.f.mtpDevice(e.bm.ids, &.{e.bm.fnormed}) else try o.f.mtp(@ptrCast(&[1]u32{token}), &.{e.bm.fnormed});
+            const bm = try mtpBuffers(e);
+            if (device) try o.f.mtpDevice(bm.ids, &.{bm.fnormed}) else try o.f.mtp(@ptrCast(&[1]u32{token}), &.{bm.fnormed});
             try held.setMtpLen(e, e.cur.st.mtp_len + 1);
             e.cur.in_head += 1;
         }

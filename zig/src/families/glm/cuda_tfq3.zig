@@ -522,7 +522,7 @@ pub fn loadWeights(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, st
         w.head = .{ .bf16 = head_ptr };
         draft_head = .{ .bf16 = .{ .w = head_ptr, .n = vs.len(), .k = c.hidden } };
     }
-    if (c.mtp > 0 and mtp_load == .draft_only) w.draft_head = draft_head;
+    if (mtp_load == .draft_only) w.draft_head = draft_head;
     if (mtp_load == .full and c.mtp > 0) {
         const mi = c.layers;
         const ss = share.shared;

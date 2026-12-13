@@ -477,8 +477,10 @@ test "shared head costs: cohort validation precedes every keep and device operat
     e.seqs.items = &ptrs;
     e.seqs.capacity = ptrs.len;
     e.w.mtp = @as(@TypeOf(e.w.mtp.?), undefined);
-    e.bm.rows = fw.window_rows;
-    e.bm.prefill = false;
+    var bm: fw.Buffers = undefined;
+    bm.rows = fw.window_rows;
+    bm.prefill = false;
+    e.bm = bm;
     var output: [2][3]u32 = undefined;
     var parts = [_]mtp_shared.DraftPart{
         .{ .slot = 0, .kept = 2, .follow = &.{ 1, 2 }, .depth = 3, .out = &output[0] },
@@ -510,6 +512,7 @@ test "GLM external drafter: native MTP entry points refuse with error.NoDraftHea
     e.mtp = true;
     e.has_drafter = true;
     e.w.mtp = null;
+    e.bm = null;
     var out: [2]u32 = undefined;
     try std.testing.expectError(error.NoDraftHead, e.draft(false, &.{1}, 1, &out, null));
     var parts = [_]mtp_shared.DraftPart{
@@ -518,6 +521,9 @@ test "GLM external drafter: native MTP entry points refuse with error.NoDraftHea
     try std.testing.expectError(error.NoDraftHead, e.draftShared(&parts));
     var self: Lanes = .{ .x = .{ .e = &e, .link = undefined } };
     try std.testing.expectError(error.NoDraftHead, Lanes.draftRound(&self, &.{}));
+    // Even if mtpHead() were true, missing bm scratch refuses cleanly instead of dereferencing null.
+    e.has_drafter = false;
+    try std.testing.expectError(error.NoDraftHead, e.draft(false, &.{1}, 1, &out, null));
 }
 
 test "resident slots: preferredSlot claims a free resident home and falls back when taken or ineligible" {
