@@ -27,7 +27,11 @@ __device__ __forceinline__ void fn_st_g_u4(void* p, FnU32x4 v) {
 
 template <int M>
 __device__ __forceinline__ float fn_row_xor(float x) {
+#if TF_WAVE == 32
     return __builtin_bit_cast(float, __builtin_amdgcn_mov_dpp(__builtin_bit_cast(int, x), 0x160 + M, 0xf, 0xf, false));
+#else
+    return __shfl_xor(x, M, 32);
+#endif
 }
 
 // Exact wave xor-tree sum (16, 8, 4, 2, 1) without LDS, matching __shfl_xor(16..1) bit for bit.
