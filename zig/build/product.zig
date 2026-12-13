@@ -22,6 +22,7 @@ const Options = struct {
     version: ?[]const u8,
     nvcc: ?[]const u8,
     prebuilt: ?[]const u8,
+    dspark16: ?[]const u8,
     /// the first option given that the product does not read (a development build option, or none at all)
     other: ?[]const u8,
 
@@ -35,6 +36,7 @@ const Options = struct {
             .strip = b.option(bool, "strip", "No debug info in the server (default true with -Dgpu)") orelse true,
             .version = b.option([]const u8, "version", "Release version, exactly MAJOR.MINOR.PATCH"),
             .nvcc = b.option([]const u8, "nvcc", "nvcc (or a wrapper) that builds the kernel images"),
+            .dspark16 = b.option([]const u8, "dspark16-src", "Optional pinned ALDRISE checkout for the Linux GB10 DSpark-16 backend"),
             .prebuilt = b.option([]const u8, "fatbins", "absolute directory of prebuilt <name>.fatbin files, each checked for its one SASS profile"),
             .other = null,
         };
@@ -67,6 +69,12 @@ fn refusal(b: *std.Build, name: []const u8, gpu: ?Gpu, o: Options) ?[]const u8 {
     if (o.hip_options.hip_arch != null) return "-Dhip-arch: -Dgpu sets the architecture";
     if (o.other) |key| return b.fmt("-D{s}: not an option of the -Dgpu={s} build; drop it, or build without -Dgpu", .{ key, name });
     const os = o.target.result.os.tag;
+    if (o.dspark16) |src| {
+        if (g != .cuda or !std.mem.eql(u8, g.cuda, "121") or os != .linux or o.target.result.cpu.arch != .aarch64 or o.target.result.abi != .gnu)
+            return "-Ddspark16-src requires a Linux aarch64 GNU build with -Dgpu=spark";
+        if (!std.fs.path.isAbsolute(src) or !std.fs.path.isAbsolute(o.nvcc orelse ""))
+            return "-Ddspark16-src and -Dnvcc must be absolute paths";
+    }
     switch (g) {
         .cuda => {
             for ([_][]const u8{ "hipcc", "hip-include", "hip-device-lib", "hip-relax-branches" }) |option| {
@@ -116,11 +124,11 @@ pub fn build(b: *std.Build, name: []const u8) void {
 /// The development `native` server for one SM, with every image built for it (nvcc) or checked (prebuilt).
 fn cudaServer(b: *std.Build, o: Options, build_options: *std.Build.Step.Options, sm: []const u8) *std.Build.Step.Compile {
     @import("tp.zig").configureProduct(b, o.nvcc, sm);
-    return cudaProduct(b, o.target, o.optimize, o.nvcc, o.prebuilt, build_options, sm);
+    return cudaProduct(b, o.target, o.optimize, o.nvcc, o.prebuilt, build_options, sm, o.dspark16);
 }
 
 /// The CUDA server; with neither nvcc nor prebuilt images, every image is an empty file, for a compile-only check.
-fn cudaProduct(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, nvcc: ?[]const u8, prebuilt: ?[]const u8, build_options: *std.Build.Step.Options, sm: []const u8) *std.Build.Step.Compile {
+fn cudaProduct(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, nvcc: ?[]const u8, prebuilt: ?[]const u8, build_options: *std.Build.Step.Options, sm: []const u8, dspark16: ?[]const u8) *std.Build.Step.Compile {
     const cuda_build = @import("cuda.zig");
     const version: ?std.Build.LazyPath = if (nvcc) |tool| blk: {
         const run = b.addSystemCommand(&.{ tool, "--version" });
@@ -149,7 +157,9 @@ fn cudaProduct(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
             }
         }
     }
-    const rt = @import("cuda_runtime.zig").runtimeFor(b, target, optimize, &images, std.fmt.parseInt(u32, sm, 10) catch unreachable);
+    const rt = @import("cuda_runtime.zig").runtimeWithTargets(b, target, optimize, &images, std.fmt.parseInt(u32, sm, 10) catch unreachable, "");
+    if (dspark16 != null) build_options.addOption(bool, "dspark16", true);
+    if (dspark16) |src| @import("dspark16.zig").attach(b, rt, target, nvcc.?, src);
     const ids_files = b.addWriteFiles();
     _ = ids_files.addCopyFile(b.path("zig/src/families/nemotron/draft_ids.txt"), "draft_ids.txt");
     const draft_ids = b.createModule(.{ .root_source_file = ids_files.add("draft_ids.zig", "pub const text = @embedFile(\"draft_ids.txt\");\n") });
@@ -166,7 +176,7 @@ pub fn windowsCompile(b: *std.Build) *std.Build.Step {
     options.addOption([]const u8, "version", @import("../../build.zig.zon").version);
     options.addOption(bool, "is_release", false);
     options.addOption(bool, "slide_test_hooks", false);
-    const exe = cudaProduct(b, target, .ReleaseSafe, null, null, options, "120");
+    const exe = cudaProduct(b, target, .ReleaseSafe, null, null, options, "120", null);
     const step = b.step("compile-native-cuda-windows", "Type-check the sm_120 Windows CUDA product (x86_64-windows-gnu), with empty kernel images");
     step.dependOn(&exe.step); // nothing asks for the binary, so the compiler checks without emitting or linking
     return step;
