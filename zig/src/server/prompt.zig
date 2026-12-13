@@ -10,6 +10,10 @@ const images = @import("images.zig");
 const audio = @import("audio.zig");
 const Server = @import("server.zig").Server;
 const Value = json.Value;
+
+test {
+    _ = @import("audio_literal_test.zig");
+}
 const Cx = errors.Cx;
 
 /// With image input, `ids` holds each image's tokens, `images` the images and `cache_key` the prompt the cache matches.
@@ -151,8 +155,10 @@ fn render(srv: *Server, a: std.mem.Allocator, messages: Value, options_: model_t
     var options = options_;
     if (starts != null) options.message_starts = &bytes;
     // audio input: the messages the chat template renders (audio.zig)
-    const view = if (srv.info.audio) |o| try audio.forTemplate(a, messages, o.locator) else messages;
-    var rendered = try srv.text.render(a, view, options, problem);
+    const literal = try @import("audio_literal.zig").prepare(a, messages, if (srv.info.audio) |o| o.locator else "", srv.text, options);
+    const view = if (srv.info.audio) |o| try audio.forTemplate(a, literal.messages, o.locator) else messages;
+    var rendered = try literal.restore(a, try srv.text.render(a, view, options, problem));
+    if (literal.marker != null) bytes = &.{};
     if (srv.info.vision) |v| if (v.video) |o| if (o.video_text.len > 0) {
         const word = try srv.text.tokenString(a, o.video_token);
         rendered = try rendered.replaceTemplate(a, o.video_text, word);
@@ -165,7 +171,9 @@ fn render(srv: *Server, a: std.mem.Allocator, messages: Value, options_: model_t
 
 /// The template's text for `messages`; with image input, a marker the text spells is ordinary text (images.zig).
 pub fn renderText(srv: *Server, a: std.mem.Allocator, messages: Value, options: model_text.RenderOptions, problem: *[]const u8) model_text.Error!model_text.Rendered {
-    var rendered = try srv.text.render(a, messages, options, problem);
+    const literal = try @import("audio_literal.zig").prepare(a, messages, if (srv.info.audio) |o| o.locator else "", srv.text, options);
+    const view = if (srv.info.audio) |o| try audio.forTemplate(a, literal.messages, o.locator) else messages;
+    var rendered = try literal.restore(a, try srv.text.render(a, view, options, problem));
     if (srv.info.vision) |v| if (v.video) |o| if (o.video_text.len > 0) {
         const word = try srv.text.tokenString(a, o.video_token);
         rendered = try rendered.replaceTemplate(a, o.video_text, word);
