@@ -422,7 +422,7 @@ pub const Model = struct {
             .logits = try m.alloc(round_rows * c.unpadded_vocab * 4),
         };
         for (0..ops.max_blocks) |i| m.s.blocks[i] = try m.alloc(rows * h * 2);
-        try m.addSlots(s, 1);
+        try @import("cuda_pack.zig").callPaused(Model.addSlots, .{ &m, s, 1 });
         return m;
     }
 
