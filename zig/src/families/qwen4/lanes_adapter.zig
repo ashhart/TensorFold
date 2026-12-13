@@ -221,12 +221,14 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             }
             const head_rows: @import("arena.zig").HeadRows = if (s.readout != null) .none else if ((E.Gpu.kind == .cuda or E.Gpu.kind == .metal) and l.e.trace == null) (if (end < s.prompt_len) .none else .last) else .all;
             const apply_bridges = if (@hasDecl(E, "loopPromptSplit")) !l.e.loopPromptSplit() else true;
+            var decision_rows: ?E.Tensor = null;
+            const capture = E.NoDraw{ .decision_rows = if (lane.decision != null) &decision_rows else null };
             if (@hasDecl(E, "forwardRowsPrefill")) {
-                try l.e.forwardRowsPrefill(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, skip_taps, E.NoDraw{}, &problem);
-            } else try l.e.forwardRowsMode(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, E.NoDraw{}, &problem);
+                try l.e.forwardRowsPrefill(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, skip_taps, capture, &problem);
+            } else try l.e.forwardRowsMode(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, capture, &problem);
             if (lane.decision) |st| {
                 const j = l.joint.?;
-                try j.consume(j.ptr, st, l.e.decision_rows orelse return error.MissingReadout, lane.filled, end - lane.filled);
+                try j.consume(j.ptr, st, decision_rows orelse return error.MissingReadout, lane.filled, end - lane.filled);
             }
             try l.e.keep(lane.slot.?, end - lane.filled);
             l.e.backend.drain() catch |err| {
