@@ -23,6 +23,7 @@ pub const moe_cuda = @import("cuda_moe.zig");
 pub const dspark_cuda = @import("cuda_dspark.zig");
 
 test {
+    _ = @import("backend.zig");
     _ = @import("load_test.zig");
     _ = @import("pack_test.zig");
     _ = @import("work_rows_test.zig");
