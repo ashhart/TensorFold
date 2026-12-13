@@ -43,6 +43,7 @@ test {
     _ = @import("forward_test.zig");
     _ = prompt;
     _ = wav;
+    _ = @import("engine_test.zig");
     _ = kernels;
     _ = load_limit;
     _ = guidance;
