@@ -14,7 +14,7 @@ pub const row_step = 128;
 pub const max_pieces = 16;
 
 /// TF_GLM_LINK_GRAPHS's links carry a piece of this many rows or more; a shorter one takes gather's all-gather.
-pub const link_rows = 512; // on the links 384-row pieces lost to gather, 512-row ones broke even, 640-row ones won
+pub const link_rows = 512; // Linked peer exchanges start at this many rows.
 
 /// overlap.ranges: [lo, hi) row pieces of a chunk of `rows`, about equal on row_step boundaries (fewer when short).
 pub fn ranges(rows: usize, pieces: usize, out: *[max_pieces][2]usize) usize {
