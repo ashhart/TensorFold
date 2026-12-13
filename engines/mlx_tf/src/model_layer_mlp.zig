@@ -10,6 +10,9 @@ const GateParams = model_params.GateParams;
 const MlpActParams = model_params.MlpActParams;
 const Model = model.Model;
 const MoeExpertParams = model_params.MoeExpertParams;
+const MoeBucketParams = model_params.MoeBucketParams;
+const MoeGatherSumsParams = model_params.MoeGatherSumsParams;
+const MoeQkParams = model_params.MoeQkParams;
 const MoeSwigluCombineParams = model_params.MoeSwigluCombineParams;
 const MoeSwigluParams = model_params.MoeSwigluParams;
 const NormParams = model.NormParams;
@@ -129,33 +132,126 @@ pub fn mlpMoe(self: *Model, f: *Fwd, enc: *mtl.Encoder, li: usize, lw: w_mod.Lay
     };
     switch (mw.storage) {
         .qk4 => {
-            enc.setPipeline(self.p.moe_swiglu_gu_qk4.?);
-            enc.setBuffer(self.normed_buf, 0, 0);
-            enc.setRef(mw.gate_codes, 1);
-            enc.setRef(mw.up_codes, 2);
-            enc.setBuffer(self.moe_inds_buf, 0, 3);
-            enc.setBuffer(self.moe_act_buf, 0, 4);
-            enc.setValue(gu_p, 5);
-            enc.dispatchGroups(.{ .width = c.moe_intermediate_size / 32, .height = c.num_experts_per_tok, .depth = rows }, .{ .width = 32, .height = 1, .depth = 1 });
-            enc.barrier();
+            const max_bucket_experts = @import("model_prefill_layout.zig").moe_bucket_max_experts;
+            if (Model.use_batched_moe and rows >= 4 and c.n_routed_experts <= max_bucket_experts and self.p.moe_swiglu_qk64_batched != null and self.p.moe_expert_qk64_batched != null) {
+                const total_slots: u32 = rows * @as(u32, @intCast(c.num_experts_per_tok));
+                const moe_sums_stride: u32 = ((total_slots + 15) / 16) * 16;
 
-            enc.setPipeline(self.p.moe_expert_qmv.?);
-            enc.setBuffer(self.moe_act_buf, 0, 0);
-            enc.setRef(mw.down_codes, 1);
-            enc.setBuffer(self.moe_inds_buf, 0, 2);
-            enc.setBuffer(self.moe_out_buf, 0, 3);
-            enc.setValue(MoeExpertParams{
-                .rows = rows,
-                .top_k = @intCast(c.num_experts_per_tok),
-                .K = @intCast(c.moe_intermediate_size),
-                .N = @intCast(c.hidden_size),
-                .G = @intCast(c.moe_intermediate_size / 64),
-                .apply_relu2 = 0,
-                .x_per_expert = 1,
-                .expert_stride = mw.dn_code_stride,
-            }, 4);
-            enc.dispatchGroups(.{ .width = c.hidden_size / 32, .height = c.num_experts_per_tok, .depth = rows }, .{ .width = 32, .height = 1, .depth = 1 });
-            enc.barrier();
+                enc.setPipeline(self.p.moe_bucket_tokens.?);
+                enc.setBuffer(self.moe_inds_buf, 0, 0);
+                enc.setBuffer(self.moe_offsets_buf, 0, 1);
+                enc.setBuffer(self.moe_counts_buf, 0, 2);
+                enc.setBuffer(self.moe_buckets_buf, 0, 3);
+                enc.setValue(MoeBucketParams{
+                    .rows = rows,
+                    .top_k = @intCast(c.num_experts_per_tok),
+                    .n_experts = @intCast(c.n_routed_experts),
+                }, 4);
+                enc.dispatchGroups(.{ .width = 1, .height = 1, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+                enc.barrier();
+
+                enc.setPipeline(self.p.moe_gather_x_sums.?);
+                enc.setBuffer(self.normed_buf, 0, 0);
+                enc.setBuffer(self.moe_buckets_buf, 0, 1);
+                enc.setBuffer(self.moe_x_buf, 0, 2);
+                enc.setBuffer(self.moe_sums_buf, 0, 3);
+                enc.setValue(MoeGatherSumsParams{
+                    .total_slots = total_slots,
+                    .top_k = @intCast(c.num_experts_per_tok),
+                    .K = @intCast(c.hidden_size),
+                    .sums_stride = moe_sums_stride,
+                    .identity = 0,
+                }, 4);
+                enc.dispatchGroups(.{ .width = c.hidden_size / 64, .height = total_slots, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
+                enc.barrier();
+
+                enc.setPipeline(self.p.moe_swiglu_qk64_batched.?);
+                enc.setBuffer(self.moe_x_buf, 0, 0);
+                enc.setRef(mw.gate_codes, 1);
+                enc.setRef(mw.up_codes, 2);
+                enc.setBuffer(self.moe_sums_buf, 0, 3);
+                enc.setBuffer(self.moe_offsets_buf, 0, 4);
+                enc.setBuffer(self.moe_counts_buf, 0, 5);
+                enc.setBuffer(self.moe_act_buf, 0, 6);
+                enc.setValue(MoeQkParams{
+                    .total_slots = total_slots,
+                    .n_experts = @intCast(c.n_routed_experts),
+                    .K = @intCast(c.hidden_size),
+                    .N = @intCast(c.moe_intermediate_size),
+                    .G = @intCast(c.hidden_size / 64),
+                    .sums_stride = @intCast(moe_sums_stride),
+                    .apply_relu2 = 0,
+                    .scatter_out = 0,
+                    .expert_stride = mw.gu_code_stride,
+                }, 7);
+                enc.dispatchGroups(.{ .width = c.moe_intermediate_size / 32, .height = c.n_routed_experts, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+                enc.barrier();
+
+                enc.setPipeline(self.p.moe_gather_x_sums.?);
+                enc.setBuffer(self.moe_act_buf, 0, 0);
+                enc.setBuffer(self.moe_buckets_buf, 0, 1);
+                enc.setBuffer(self.moe_act_buf, 0, 2);
+                enc.setBuffer(self.moe_sums_buf, 0, 3);
+                enc.setValue(MoeGatherSumsParams{
+                    .total_slots = total_slots,
+                    .top_k = @intCast(c.num_experts_per_tok),
+                    .K = @intCast(c.moe_intermediate_size),
+                    .sums_stride = moe_sums_stride,
+                    .identity = 1,
+                }, 4);
+                enc.dispatchGroups(.{ .width = c.moe_intermediate_size / 64, .height = total_slots, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
+                enc.barrier();
+
+                enc.setPipeline(self.p.moe_expert_qk64_batched.?);
+                enc.setBuffer(self.moe_act_buf, 0, 0);
+                enc.setRef(mw.down_codes, 1);
+                enc.setBuffer(self.moe_sums_buf, 0, 2);
+                enc.setBuffer(self.moe_offsets_buf, 0, 3);
+                enc.setBuffer(self.moe_counts_buf, 0, 4);
+                enc.setBuffer(self.moe_buckets_buf, 0, 5);
+                enc.setBuffer(self.moe_out_buf, 0, 6);
+                enc.setValue(MoeQkParams{
+                    .total_slots = total_slots,
+                    .n_experts = @intCast(c.n_routed_experts),
+                    .K = @intCast(c.moe_intermediate_size),
+                    .N = @intCast(c.hidden_size),
+                    .G = @intCast(c.moe_intermediate_size / 64),
+                    .sums_stride = @intCast(moe_sums_stride),
+                    .apply_relu2 = 0,
+                    .scatter_out = 1,
+                    .expert_stride = mw.dn_code_stride,
+                }, 7);
+                enc.dispatchGroups(.{ .width = c.hidden_size / 32, .height = c.n_routed_experts, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+                enc.barrier();
+            } else {
+                enc.setPipeline(self.p.moe_swiglu_gu_qk4.?);
+                enc.setBuffer(self.normed_buf, 0, 0);
+                enc.setRef(mw.gate_codes, 1);
+                enc.setRef(mw.up_codes, 2);
+                enc.setBuffer(self.moe_inds_buf, 0, 3);
+                enc.setBuffer(self.moe_act_buf, 0, 4);
+                enc.setValue(gu_p, 5);
+                enc.dispatchGroups(.{ .width = c.moe_intermediate_size / 32, .height = c.num_experts_per_tok, .depth = rows }, .{ .width = 32, .height = 1, .depth = 1 });
+                enc.barrier();
+
+                enc.setPipeline(self.p.moe_expert_qmv.?);
+                enc.setBuffer(self.moe_act_buf, 0, 0);
+                enc.setRef(mw.down_codes, 1);
+                enc.setBuffer(self.moe_inds_buf, 0, 2);
+                enc.setBuffer(self.moe_out_buf, 0, 3);
+                enc.setValue(MoeExpertParams{
+                    .rows = rows,
+                    .top_k = @intCast(c.num_experts_per_tok),
+                    .K = @intCast(c.moe_intermediate_size),
+                    .N = @intCast(c.hidden_size),
+                    .G = @intCast(c.moe_intermediate_size / 64),
+                    .apply_relu2 = 0,
+                    .x_per_expert = 1,
+                    .expert_stride = mw.dn_code_stride,
+                }, 4);
+                enc.dispatchGroups(.{ .width = c.hidden_size / 32, .height = c.num_experts_per_tok, .depth = rows }, .{ .width = 32, .height = 1, .depth = 1 });
+                enc.barrier();
+            }
         },
         .affine => {
             enc.setPipeline(self.p.moe_swiglu_gu_affine.?);
