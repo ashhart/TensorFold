@@ -370,6 +370,13 @@ pub fn open(
         .{ o.streams, gibs(p.per * o.streams), p.window, gibs(p.room), p.fit },
     );
     const streams = @min(p.fit, @max(o.streams, 1));
+    const credited: u64 = if (p.draft) |x| x.pool.items.len * x.streamBytes() else 0;
+    @import("kv_pages.zig").open(p.e, streams, p.per, credited) catch |err| return steps.refuseAll(
+        a,
+        problem,
+        "the native HIP engine cannot make the KV page pool ({s})",
+        .{@errorName(err)},
+    );
     const own = lanesOf(gpa, dev, o, p, streams) catch |err| return steps.refuseAll(
         a,
         problem,

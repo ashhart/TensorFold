@@ -162,6 +162,7 @@ pub const Fx = struct {
             .queue = queueFn,
             .read = readFn,
             .verify = verifyFn,
+            .grow = @import("kv_pages.zig").grow,
             .keep = keepFn,
             .draft = draftFn,
             .tree = heldFn,
@@ -255,6 +256,7 @@ pub const Fx = struct {
         while (f.slotBusy(slot, gop.key_ptr.*)) slot += 1;
         const caches = try e.lease(slot);
         errdefer e.unlease(caches);
+        if (caches.paged) |pg| try pg.admit(total, prompt.len); // LaneMemory: the request waits for pages
         var head: ?cache.Caches = if (m.taps.n == 0) if (m.mtp) |*h| try head_mod.caches(
             f.gpa,
             &e.driver,

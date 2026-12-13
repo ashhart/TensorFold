@@ -170,6 +170,7 @@ pub const Engine = struct {
         errdefer e.host.staging.free();
         e.eos = e.tables.hasher.ref.eos;
         e.narrowed = null;
+        e.pool = .{}; // before the scratch's dry run makes caches (unpaged: no pages yet)
         // every weight is on the device now: only the n-gram rows a gather reads stay resident
         const live = try e.tables.spans(e.keep.allocator());
         e.ck.releaseExcept(live);
@@ -190,7 +191,6 @@ pub const Engine = struct {
         if (@import("tail.zig").Tail.enabled(tail_on, e.graphed, o.world, o.want, o.policy.failsCapture(o.rank))) e.tail = try @import("tail.zig").Tail.init(gpa, &e.driver);
         errdefer if (e.tail) |*t| t.deinit();
         e.chosen = null;
-        e.pool = .{};
         // a window runs from the plan where its shapes are the plan kernels': else a snapshot a row stays
         e.gdn = null;
         if (gdn.supported(e.weights.model.dims, e.cfg.layers)) {
@@ -264,7 +264,7 @@ pub const Engine = struct {
     pub fn caches(e: *Engine, cap: usize) !cache.Caches {
         var buf: [config.max_layers]bool = undefined;
         const m = &e.weights.model;
-        return cache.Caches.initWithTap(e.gpa, &e.driver, m.dims, try e.kinds(&buf), cap, e.act, e.eos, m.taps.ringBytes(m.dims.hidden));
+        return cache.Caches.initWith(e.gpa, &e.driver, m.dims, try e.kinds(&buf), cap, e.act, e.eos, m.taps.ringBytes(m.dims.hidden), e.pool.pages);
     }
 
     /// Device bytes a stream takes at `cap` positions: its caches, window snapshots, the head's caches and its rows.
@@ -277,12 +277,13 @@ pub const Engine = struct {
             const hl = cache.Layout.of(h.dims, &.{false}, cap, e.act);
             break :blk hl.bytes() + hl.cinBytes() + 4;
         } else 0;
-        return l.bytes() + l.windowBytes() + l.cinBytes() + extra + cache.max_window * m.dims.wide() * e.act.size();
+        return @import("kv_pages.zig").slotBytes(e, l) + l.windowBytes() + l.cinBytes() + extra + cache.max_window * m.dims.wide() * e.act.size();
     }
 
     /// The scratch for `o.chunk` rows, or the fallback's when the larger chunk admits fewer of the streams asked for.
     fn fittedScratch(e: *Engine) !usize {
         const larger = try e.scratchBytes();
+        e.o.policy.kv_pages = try @import("kv_pages.zig").resolve(e, larger); // before any stream's bytes are counted
         const small = e.o.fallback orelse return larger;
         if (small >= e.o.chunk) return larger;
         const pool = try hip.admission.budget(e.gpa, e.io, e.ctx);
@@ -431,6 +432,7 @@ pub const Engine = struct {
             e.host.used = 0;
             held.stage = try forward.stageWith(&e.weights.model, &e.host, &segs, false, true);
         }
+        try c.prepareWrite(c.len, tokens.len);
         e.stage_from = held.stage.?.from;
         const out = try forward.run(e.ops(&e.arena), &e.weights.model, &e.host, &segs, false, held.take());
         c.len += tokens.len;
@@ -461,6 +463,7 @@ pub const Engine = struct {
             g.c.pooled = (g.pos + g.tokens.len) / e.cfg.index_ratio;
         };
         try @import("tail.zig").beforeRound(e);
+        for (segs) |g| try g.c.prepareWrite(g.pos, g.tokens.len);
         e.host.used = 0;
         e.host.limit = e.host.staging.bytes.len;
         e.stage_from = 0;

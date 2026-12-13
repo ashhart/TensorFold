@@ -19,6 +19,11 @@ pub fn usage(reset_peak: bool) Usage {
     return .{ .device = device_bytes, .host = host_bytes, .peak = peak_bytes };
 }
 
+/// Device bytes held or freed outside DeviceBuffer (virtual memory's physical pages), in the same counts.
+pub fn account(held: usize, freed: usize) void {
+    count(true, held, freed);
+}
+
 fn count(device: bool, held: usize, freed: usize) void {
     lock();
     defer counts_lock.unlock();

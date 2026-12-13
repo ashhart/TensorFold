@@ -2,6 +2,7 @@
 const std = @import("std");
 const hip = @import("hip");
 const model = @import("model.zig");
+const kv_pages = @import("kv_pages.zig");
 
 const Dims = model.Dims;
 
@@ -55,7 +56,7 @@ pub const Layout = struct {
         };
     }
 
-    fn sparseBytes(l: Layout) usize {
+    pub fn sparseBytes(l: Layout) usize {
         return 2 * l.kv_bytes + l.raw_bytes + l.pooled_bytes;
     }
 
@@ -108,6 +109,8 @@ pub const Caches = struct {
     history: [2]i64,
     /// The slot these caches fill in the engine's pool (every rank's the same): a round's graph is keyed by it.
     id: u32 = 0,
+    /// `mem` as a reserved range on the shared pool's pages (null: one allocation of its own).
+    paged: ?*kv_pages.Slot = null,
     /// A drafter's tap ring (`ringBytes` + 8-byte self-pointer descriptor at `tap_desc`); null without a drafter.
     tap: ?hip.DeviceBuffer = null,
     tap_desc: u64 = 0,
@@ -121,6 +124,21 @@ pub const Caches = struct {
         act: model.Kind,
         eos: i64,
     ) !Caches {
+        return initWith(gpa, d, dims, kinds, cap, act, eos, 0, null);
+    }
+
+    /// Stream caches, optionally backed by `pages` and a tap ring when `tap_ring_bytes` is nonzero.
+    pub fn initWith(
+        gpa: std.mem.Allocator,
+        d: *const hip.Runtime,
+        dims: Dims,
+        kinds: []const bool,
+        cap: usize,
+        act: model.Kind,
+        eos: i64,
+        tap_ring_bytes: usize,
+        pages: ?*kv_pages.Shared,
+    ) !Caches {
         const layout = Layout.of(dims, kinds, cap, act);
         const slot = try gpa.alloc(usize, kinds.len);
         errdefer gpa.free(slot);
@@ -131,14 +149,19 @@ pub const Caches = struct {
         }
         const linear = try gpa.dupe(bool, kinds);
         errdefer gpa.free(linear);
-        var mem = try hip.DeviceBuffer.alloc(d, layout.bytes());
-        errdefer mem.free();
-        try mem.fill8(0);
+        const paged = if (pages) |pg| try kv_pages.Slot.init(pg, layout) else null;
+        errdefer if (paged) |p| p.deinit();
+        var mem = if (paged) |p|
+            hip.DeviceBuffer{ .r = d, .ptr = @ptrFromInt(p.base), .len = layout.bytes() }
+        else
+            try hip.DeviceBuffer.alloc(d, layout.bytes());
+        errdefer if (paged == null) mem.free();
+        if (paged != null) try zeroRest(mem, layout) else try mem.fill8(0);
         var window = try hip.DeviceBuffer.alloc(d, @max(layout.windowBytes(), 4));
         errdefer window.free();
         var cin = try hip.DeviceBuffer.alloc(d, layout.cinBytes());
         errdefer cin.free();
-        return .{
+        var c: Caches = .{
             .layout = layout,
             .slot = slot,
             .linear = linear,
@@ -146,15 +169,32 @@ pub const Caches = struct {
             .window = window,
             .cin = cin,
             .history = .{ eos, eos },
+            .paged = paged,
         };
+        if (tap_ring_bytes > 0) try c.attachTap(d, tap_ring_bytes);
+        return c;
+    }
+
+    /// Zeros only linear conv/recurrent states and the n-gram tail; paged sparse KV/indexer pages clear on map.
+    fn zeroRest(mem: hip.DeviceBuffer, l: Layout) !void {
+        const off = l.sparse * l.sparseBytes();
+        const n = l.restBytes();
+        if (n == 0) return;
+        try hip.runtime.check(mem.r.api.hipMemset(@ptrFromInt(mem.base() + off), 0, n));
+        try hip.runtime.check(mem.r.api.hipStreamSynchronize(null));
     }
 
     /// The state of fresh caches again, the memory kept: zeros, no positions, eos before any row.
     pub fn reset(c: *Caches, eos: i64) !void {
-        try c.mem.fill8(0);
+        if (c.paged != null) try zeroRest(c.mem, c.layout) else try c.mem.fill8(0);
         c.len = 0;
         c.pooled = 0;
         c.history = .{ eos, eos };
+    }
+
+    /// Before a forward writes rows [pos, pos + rows): a paged range's pages mapped.
+    pub fn prepareWrite(c: *const Caches, pos: usize, rows: usize) !void {
+        if (c.paged) |p| try p.cover(pos + rows);
     }
 
     /// Device bytes reserved for a tap ring of `ring_bytes` plus its trailing 8-byte device descriptor.
@@ -173,10 +213,7 @@ pub const Caches = struct {
         eos: i64,
         tap_ring_bytes: usize,
     ) !Caches {
-        var c = try init(gpa, d, dims, kinds, cap, act, eos);
-        errdefer c.deinit(gpa);
-        if (tap_ring_bytes > 0) try c.attachTap(d, tap_ring_bytes);
-        return c;
+        return initWith(gpa, d, dims, kinds, cap, act, eos, tap_ring_bytes, null);
     }
 
     /// Allocates this stream's tap ring (`bytes`) with a trailing 8-byte device descriptor pointing to its base.
@@ -196,7 +233,7 @@ pub const Caches = struct {
         if (c.tap) |*t| t.free();
         c.cin.free();
         c.window.free();
-        c.mem.free();
+        if (c.paged) |p| p.deinit() else c.mem.free();
         gpa.free(c.slot);
         gpa.free(c.linear);
         c.* = undefined;
@@ -252,6 +289,8 @@ pub const Pool = struct {
     slots: std.ArrayList(?Caches) = .empty,
     /// Each slot's buffers as made (zeros: none yet), leased or not: caches made elsewhere never take a slot's graphs.
     made: std.ArrayList([3]u64) = .empty,
+    /// The pages every slot's KV maps from when the caches are paged (kv_pages.zig), made before any slot.
+    pages: ?*kv_pages.Shared = null,
 
     /// Slot `slot`'s caches, fresh (`maker.caches(cap)` makes them the first time); a failed reset keeps them there.
     pub fn lease(
@@ -283,8 +322,9 @@ pub const Pool = struct {
         p.made.items[slot] = buffersOf(&held.*.?);
     }
 
-    /// A finished stream's caches back to their slot.
+    /// A finished stream's caches back to their slot, the pages it grew into back to the pool.
     pub fn unlease(p: *Pool, c: Caches) void {
+        if (c.paged) |s| s.release();
         p.slots.items[c.id] = c;
     }
 
@@ -312,6 +352,7 @@ pub const Pool = struct {
         p.clear(gpa);
         p.slots.deinit(gpa);
         p.made.deinit(gpa);
+        if (p.pages) |s| s.deinit();
     }
 };
 
