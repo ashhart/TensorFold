@@ -50,7 +50,8 @@ if str(TOOLS) not in sys.path:
 
 import bench_concurrent  # noqa: E402
 import conformance  # noqa: E402
-from bench_profile_verify import BACKENDS, REQUIRED_LEVELS, Verdict, verify_bundle  # noqa: E402
+from bench_profile_guards import BACKENDS, REQUIRED_LEVELS, Verdict, failure_pairs  # noqa: E402
+from bench_profile_verify import verify_bundle  # noqa: E402
 
 URL = re.compile(r"^https?://[^\s/]+")
 PAIRS = ("stable_conformance", "candidate_conformance", "stable_concurrent", "candidate_concurrent",
@@ -87,7 +88,8 @@ def report(verdict: dict, output) -> int:
     for note in verdict["unmeasured"]:
         print(f"unmeasured: {note}")
     if output:
-        Path(output).write_text(json.dumps(verdict, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        text = json.dumps(verdict, indent=1, sort_keys=True, allow_nan=False)
+        Path(output).write_text(text + "\n", encoding="utf-8")
     return 0 if verdict["passed"] else 1
 
 
@@ -97,6 +99,14 @@ def meta_of(args) -> dict:
             "switch": args.switch, "fixture": args.fixture}
 
 
+def same_file(one, other) -> bool:
+    """Whether two receipt arguments resolve to the same file, so one arm would be compared with itself."""
+    try:
+        return Path(one).resolve() == Path(other).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def verify(args) -> int:
     """Verify the supplied receipts and write the verdict."""
     paths = {name: (name.split("_")[1], getattr(args, name)) for name in PAIRS}
@@ -104,10 +114,14 @@ def verify(args) -> int:
     for check in ("solo", "resumed"):
         if (paths[f"stable_{check}"][1] is None) != (paths[f"candidate_{check}"][1] is None):
             verdict.fail(check, f"pass both --stable-{check} and --candidate-{check}, or neither")
+    for check in ("conformance", "concurrent", "solo", "resumed"):
+        stable, candidate = paths[f"stable_{check}"][1], paths[f"candidate_{check}"][1]
+        if stable and candidate and same_file(stable, candidate):
+            verdict.fail(check, f"--stable-{check} and --candidate-{check} name the same file, so one receipt would "
+                                "be verified against itself")
     receipts = {name: (load_receipt(path, kind, name.replace("_", "-"), verdict) if path else None)
                 for name, (kind, path) in paths.items()}
-    bundle = verify_bundle(meta_of(args), receipts, [(check, message) for check, group in verdict.checks.items()
-                                                     for message in group["failures"]])
+    bundle = verify_bundle(meta_of(args), receipts, failure_pairs(verdict))
     bundle["receipts"] = {name: file_digest(Path(path)) for name, (_, path) in paths.items() if path}
     return report(bundle, args.output)
 
@@ -134,7 +148,11 @@ def driven(argv: list, function) -> None:
 
 
 def endpoint_problems(args) -> tuple[list, set]:
-    """Why the four endpoints cannot be measured as two independent arms, and which arm each problem breaks."""
+    """Why the four endpoints cannot be measured as two independent arms, and which arm each problem breaks.
+
+    The values are not echoed back: a mistyped ``--*-url`` may hold a home path or a remote address, and a verdict
+    must stay publishable.
+    """
     problems, seen, broken = [], {}, set()
     for name, url in (("stable", args.stable_url), ("stable-fresh", args.stable_fresh_url),
                       ("candidate", args.candidate_url), ("candidate-fresh", args.candidate_fresh_url)):
@@ -144,13 +162,14 @@ def endpoint_problems(args) -> tuple[list, set]:
             broken.add(arm)
             continue
         if URL.match(url) is None:
-            problems.append(f"--{name}-url {url!r} is not an http(s) URL")
+            problems.append(f"--{name}-url is not an http(s) URL")
             broken.add(arm)
-        if url.rstrip("/") in seen:
-            problems.append(f"--{name}-url is the same endpoint as --{seen[url.rstrip('/')]}, so the arms would "
+        key = url.rstrip("/")
+        if key in seen:
+            problems.append(f"--{name}-url is the same endpoint as --{seen[key]}-url, so the arms would "
                             "measure one server")
-            broken.update((arm, seen[url.rstrip("/")].split("-")[0]))
-        seen.setdefault(url.rstrip("/"), name)
+            broken.update((arm, seen[key].split("-")[0]))
+        seen.setdefault(key, name)
     return problems, broken
 
 
@@ -188,9 +207,7 @@ def run(args) -> int:
         verdict.fail("producer", message)
     receipts = {f"{arm}_{kind}": load_receipt(out / f"{arm}-{kind}.json", kind, f"{arm}-{kind}", verdict)
                 for arm in ("stable", "candidate") for kind in ("conformance", "concurrent")}
-    bundle = verify_bundle(meta_of(args), receipts, [("producer", message) for message in problems if message])
-    for check, group in verdict.checks.items():
-        bundle["checks"][check].update(group)
+    bundle = verify_bundle(meta_of(args), receipts, failure_pairs(verdict))
     bundle["receipts"] = {name: file_digest(out / f"{name.replace('_', '-')}.json") for name in receipts}
     bundle["profile_sha256"] = hashlib.sha256(Path(args.profile_json).read_bytes()).hexdigest()
     return report(bundle, out / "qualification.json")
