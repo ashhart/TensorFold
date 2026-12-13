@@ -25,10 +25,12 @@ const chat_cli = @import("chat_cli.zig");
 const launch_cli = @import("launch_cli.zig");
 const device_cli = @import("device_cli.zig");
 const mcp = @import("mcp.zig");
+const tune_run = @import("tune_run.zig");
+const tune_startup = @import("tune_startup.zig");
 
 const usage_line = "usage: tensorfold serve [-h] [--config FILE.toml] [--host HOST] [--port PORT] [--unix-socket PATH] [--listen-fd N] [--name NAME] [--chat-template FILE]" ++
     " [--alias ALIAS] [--allowed-host NAME] [--allowed-origin ORIGIN] [--cors-origin ORIGIN] [--stall-seconds N] [--stall-exit] [--api-key API_KEY] [--api-key-file API_KEY_FILE] [--metrics-open] [--dashboard] [--log-json]" ++
-    " [--max-inflight N] [--max-inflight-per-key N] [--requests-per-second N] [--request-burst N] [--auto-fit]" ++
+    " [--max-inflight N] [--max-inflight-per-key N] [--requests-per-second N] [--request-burst N] [--auto-fit] [--no-recipe]" ++
     " [--max-connections N] [--max-connections-per-address N] [--trusted-proxy ADDRESS]" ++
     " [--vision] [--vision-urls] [--vision-pdf] [--vision-max-images N] [--vision-max-videos N] [--vision-image-tokens N] [--vision-image-share {request,fixed}] [--vision-video-tokens N] [--vision-image-cache-mib N] [--vision-max-side PX] [--vision-max-pixels PX] [--vision-max-image-bytes BYTES]" ++
     " [--context CONTEXT] [--profile stable] [--speed-up SETTINGS] [--prompt-cache-gib PROMPT_CACHE_GIB] [--prompt-cache-disk DIR]" ++
@@ -109,6 +111,9 @@ pub fn main(init: std.process.Init) !u8 {
     }
     // the checkpoint commands need no model, GPU or driver either
     if (argv.len >= 2 and std.mem.eql(u8, argv[1], "start")) return server_start.main(init, argv[2..]);
+    // `tune --run` measures serve children of this binary; the rest of `tune` needs no model, GPU or driver
+    if (argv.len >= 3 and std.mem.eql(u8, argv[1], "tune") and tune_run.wanted(@ptrCast(argv[2..])))
+        return tune_run.main(init, argv[2..], @import("build_options").version, engines.driverGpus);
     if (argv.len >= 2 and checkpoint_cli.wants(@ptrCast(argv[1..]))) return checkpoint_cli.main(init, argv[1..]);
     if (argv.len >= 2 and std.mem.eql(u8, argv[1], "mcp")) {
         log.init(io, true); // stdout carries protocol messages only, so no [tensorfold] line may reach it
@@ -194,6 +199,16 @@ pub fn main(init: std.process.Init) !u8 {
         if (e == error.OutOfMemory) return e;
         return fail(problem);
     };
+    // a sealed `tensorfold tune` recipe for this device, build and checkpoint: exact settings only, no default changes
+    const tuned = try tune_startup.apply(a, io, init.environ_map, args.no_recipe, .{
+        .model_dir = dir,
+        .model_type = model_type,
+        .backend = backend,
+        .device_index = try tune_startup.ordinal(backend, args.device, init.environ_map),
+        .version = @import("build_options").version,
+        .driver_gpus = engines.driverGpus,
+    });
+    if (try tune_startup.line(a, tuned)) |text| log.line("{s}", .{text});
     const explicit_none = if (args.drafter) |n| std.mem.eql(u8, n, "none") else false;
     const loop_cuda = std.mem.eql(u8, model_type, "sensenova_loop") and std.mem.eql(u8, backend, "cuda");
     const draft = drafter.loopSelection(model_type, backend, args.drafter, dir) orelse

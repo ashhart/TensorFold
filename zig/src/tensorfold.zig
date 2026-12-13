@@ -55,6 +55,11 @@ pub const shard_edit = @import("core/shard_edit.zig");
 pub const lora_merge = @import("core/lora_merge_dir.zig");
 pub const tune_profile = @import("core/tune_profile.zig");
 pub const tune_runner = @import("core/tune_runner.zig");
+pub const tune_registry = @import("core/tune_registry.zig");
+pub const tune_fingerprint = @import("core/tune_fingerprint.zig");
+pub const tune_recipe = @import("core/tune_recipe.zig");
+pub const tune_driver = @import("core/tune_driver.zig");
+pub const tune_loader = @import("core/tune_loader.zig");
 pub const npy = @import("core/npy.zig");
 pub const picture = @import("core/picture/picture.zig");
 /// Diffusion host primitives: the shared seeded latents, FP32 FlowMatch/UniPC schedules and CFG.

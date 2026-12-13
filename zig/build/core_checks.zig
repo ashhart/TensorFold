@@ -157,6 +157,23 @@ pub fn tuneHostTests(b: *std.Build, target: std.Build.ResolvedTarget, test_step:
     step.dependOn(&catalog.step);
     step.dependOn(&core_tests.step);
     step.dependOn(&cli_tests.step);
+    // the exact-knob registry, fingerprint, sealed recipe, corpus driver and serve loader
+    const switches = b.createModule(.{ .root_source_file = b.path("zig/src/platform/forced_path_switches.zig"), .target = target });
+    const roots = [_][]const u8{
+        "zig/src/core/tune_registry_test.zig",
+        "zig/src/core/tune_recipe_test.zig",
+        "zig/src/core/tune_driver_test.zig",
+        "zig/src/core/tune_fingerprint_test.zig",
+    };
+    for (roots) |root| {
+        step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+            .root_source_file = b.path(root),
+            .target = target,
+            .optimize = .Debug,
+            .link_libc = true,
+            .imports = &.{.{ .name = "forced_path_switches", .module = switches }},
+        }) })).step);
+    }
     test_step.dependOn(step);
 }
 

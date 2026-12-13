@@ -399,6 +399,30 @@ The `TF_GLM_*` rows are checked when GLM's CUDA family opens, on every rank, so 
 Common server settings are checked before checkpoint resolution, including when no request would use them yet.
 Direct family readers also refuse malformed values when called without the server.
 
+## Tuned recipes
+
+`tensorfold tune --run MODEL` measures this device's exact settings against the stock defaults on a fixed prompt
+corpus and saves the winner, if any, as a sealed recipe; serve applies a matching recipe before its engine loads.
+
+| Variable | Accepted values |
+| --- | --- |
+| `TF_TUNE_RECIPE` | `0` or `1`. Unset or `1` lets serve apply a recipe that matches this device, build and checkpoint; `0` serves the defaults, as `--no-recipe` does. |
+| `TF_TUNE_RECIPE_DIR` | A folder path without control characters. Unset uses `~/.cache/tensorfold/recipes` (`USERPROFILE` on Windows when `HOME` is unset). |
+
+A recipe applies only when its seal, schema, fingerprint (backend, GPU name, architecture, memory tier, driver,
+engine build, model type, format and checkpoint identity) and exactness receipt all verify, and every setting in it is
+an order-preserving catalog setting whose reviewed class is identical and whose device guards pass. Anything else is
+logged once and serve keeps its defaults. A variable already set in the environment is never replaced by a recipe.
+With no recipe file in the folder, serve neither scans nor hashes anything and logs nothing.
+The checkpoint identity covers the path and content of every file under the model folder, nested folders and symlink
+targets included, so weights, tokenizer and chat template all bind it. Only the first start with a recipe reads every
+byte; later ones reuse each file's verified digest until its size, inode or time changes. On CUDA the GPU is the
+driver's device at `--device`, else `TF_CUDA_DEVICE`, after its own visibility mapping; Metal and HIP need a single
+GPU of their vendor. A GPU, architecture or driver version that cannot be read leaves the machine unidentified, and no
+recipe applies. `tensorfold tune --run` gates on token ids and on serve's `logprob_rows_sha256`: the engine's top-20
+log-probability row for every generated token, in order, as f32 bits. That is the evidence a recipe records, not every
+logit.
+
 ## Pull behind a proxy
 
 `tensorfold pull` reads the proxy variables the Hugging Face CLI reads: `HTTPS_PROXY` for https requests,
