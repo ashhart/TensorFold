@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Qwen27 Metal: expose reply gpu_seconds without TF_Q27_PROFILE
+
 Flash Next HIP: paged device KV cache on a shared HIP VMM pool with checked retirement, cross-slot flush ordering, and failure ownership retention. Thanks to @jayleaton.
 
 DeepSeek-V4.1: opt-in `TF_DSV41_HYBRID_SPARK` 32/64-row post-MTP copy tail and concave verify cap with strict startup validation (off by default). Thanks to @micachi.
@@ -33,8 +35,6 @@ Gemma4 Metal: add opt-in elastic shared prompt-cache pool and conversation snaps
 Auto-fit: price Llama and Qwen3.8-27B Metal startup from native admission, including selected Qwen prompt-stage scratch and named unpriced-component refusals.
 
 CUDA Inkling 2 Mini: combine decode MoE outputs two columns per lane with one warp per 64 columns, preserving ascending expert-order rounding. Thanks @lotar.
-
-
 
 - exl3/metal: fuse rotate-in into the opt-in row walk when staging fits, retaining the default and fallback paths (#7746).
 
@@ -268,8 +268,6 @@ hip: enable CDNA3 (`gfx942`) BF16 activation storage with ordered FP32 pair help
 
 - Lanes: opt-in `TF_SUFFIX_VOTE=1` (off by default) drafts a short continuation when at least three recent suffix matches agree on it; the target verifies every drafted token, so replies stay exact. Unset, `0` and the default path are unchanged.
 - Metal: `TF_LOAD_DIRECT=1` reads copied checkpoint shards past the macOS file cache (`F_NOCACHE`); off by default, so unset or `0` loads as before, and blank or other text stops a Metal start by name. Other backends read the setting as before (#7654). Thanks to @joshuaswarren.
-
-- qwen27 Metal: replies carry `gpu_seconds` without TF_Q27_PROFILE, so a serve's real GPU-busy vs decode-wall split is measurable on a stock build (#2089). Thanks to @joshuaswarren.
 
 - perf(hip): reduce LDS and vectorize Flash Next sparse_lanes attention (#7556). Thanks to @AbrahamCete.
 
