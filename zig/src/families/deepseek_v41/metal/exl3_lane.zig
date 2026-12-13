@@ -23,6 +23,7 @@ pub const canNaxExperts = nax_lane.canNaxExperts;
 pub const expertsNax = nax_lane.expertsNax;
 pub const OverlappedMoe = nax_lane.OverlappedMoe;
 pub const tryOverlappedMoeNax = nax_lane.tryOverlappedMoeNax;
+pub const tryFusedOutputNax = nax_lane.tryFusedOutputNax;
 const trellisKey = nax_lane.trellisKey;
 
 /// Rows a launch takes on the exact lane: 1-256 rows bit-equal per row (32 and up use tf_exl3_matmul_prefill).
@@ -149,7 +150,11 @@ pub const Pipes = struct {
         enc.end();
         cb.commit();
         cb.wait();
-        p.nax_resident = try mtl.resident.Resident.holdUnder(a, io, device, queue, p.nax_bufs.items, "dsv41 exl3 nax", null);
+        var res_bufs: std.ArrayList(mtl.Buffer) = .empty;
+        defer res_bufs.deinit(a);
+        try res_bufs.appendSlice(a, p.nax_bufs.items);
+        if (p.fast) |fp| try res_bufs.append(a, fp.codebook_table);
+        p.nax_resident = try mtl.resident.Resident.holdUnder(a, io, device, queue, res_bufs.items, "dsv41 exl3 nax", null);
         std.log.info("dsv41 metal: EXL3 Metal 4 NAX repacked {d} dense matrices ({d} MiB)", .{ items.items.len, total_bytes >> 20 });
     }
 

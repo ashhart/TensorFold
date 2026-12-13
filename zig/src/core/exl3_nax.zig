@@ -154,15 +154,9 @@ pub const Pipelines = struct {
     ) void {
         const kp = &self.kinds[@backingInt(kind)];
         const na = NaxArgs{ .rows = @intCast(rows), .k = @intCast(m.k), .n = @intCast(m.n) };
-        if (rows <= 8) {
-            e.setPipeline(kp.m8);
-            exl3.bind(e, rotated, 0);
-            e.setBuffer(repacked, repacked_off, 1);
-            exl3.bind(e, sums, 2);
-            e.setValue(na, 3);
-            e.dispatchGroups(mtl.Size.of(m.n / 32, 1, 1), mtl.Size.of(256, 1, 1));
-        } else if (rows <= 16) {
-            e.setPipeline(kp.m16);
+        if (rows <= 64) {
+            const pipe = if (rows <= 8) kp.m8 else if (rows <= 16) kp.m16 else if (rows <= 32) kp.m32 else kp.m64;
+            e.setPipeline(pipe);
             exl3.bind(e, rotated, 0);
             e.setBuffer(repacked, repacked_off, 1);
             exl3.bind(e, sums, 2);

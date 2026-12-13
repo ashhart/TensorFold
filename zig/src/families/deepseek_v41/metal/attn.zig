@@ -116,33 +116,55 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
     if (kv_src) {
         try g.rope(gp, e, s.latn, s.latr, cpos, table, R, 1, D, @intCast(x.tables.positions));
         if (w.x3) |*m| {
+            // Overlap ix_wk (3-stage EXL3 proj) with fp4pack(ixqr) and fp4rt(latr) once RoPE finishes.
+            e.barrier();
+            if (ix_src) {
+                const qdim = c.index_heads * c.index_dim;
+                cp.fp4pack(&x.p.compress, e, s.ixqr, s.ixqc, s.ixqs, R, .{ .blocks = qdim / 32, .in_stride = qdim, .code_row = qdim / 2, .scale_row = qdim / 32 });
+            }
+            if (tab) |t| each.roundTrip(x, e, ratio, t) else for (segs) |*px| {
+                cp.fp4rt(&x.p.compress, e, px.row(s.latr, D * 2), kv.poolRef(&px.slot.regions[l]), px.byRatio(Meta.dest, ratio), px.rows, D);
+            }
             try x.x3Proj(e, m.m.ix_wk orelse return error.MissingProjection, s.latn, s.ik, false);
+            g.rmsnorm(gp, e, s.ik, w.ix_k_norm.?, s.ikn, R, c.index_dim, c.eps);
+            e.barrier();
+            try g.rope(gp, e, s.ikn, s.ikr, cpos, table, R, 1, c.index_dim, @intCast(x.tables.positions));
+            e.barrier();
+            if (tab) |t| each.pack(x, e, ratio, t) else for (segs) |*px| {
+                const keys = kv.keysRef(&px.slot.regions[l]);
+                const p: cp.Pack = .{ .blocks = c.index_dim / 32, .in_stride = c.index_dim, .code_row = 68, .scale_row = 68, .scale_off = c.index_dim / 2, .dest = px.byRatio(Meta.dest, ratio) };
+                cp.fp4pack(&x.p.compress, e, px.row(s.ikr, c.index_dim * 2), keys, keys, px.rows, p);
+            }
+            e.barrier();
         } else {
             try g.mv(gp, e, s.latn, w.ix_wk.?, s.ik, R, D, c.index_dim, false);
+            e.barrier();
+            if (ix_src) {
+                const qdim = c.index_heads * c.index_dim;
+                cp.fp4pack(&x.p.compress, e, s.ixqr, s.ixqc, s.ixqs, R, .{ .blocks = qdim / 32, .in_stride = qdim, .code_row = qdim / 2, .scale_row = qdim / 32 });
+            }
+            g.rmsnorm(gp, e, s.ik, w.ix_k_norm.?, s.ikn, R, c.index_dim, c.eps);
+            if (tab) |t| each.roundTrip(x, e, ratio, t) else for (segs) |*px| {
+                cp.fp4rt(&x.p.compress, e, px.row(s.latr, D * 2), kv.poolRef(&px.slot.regions[l]), px.byRatio(Meta.dest, ratio), px.rows, D);
+            }
+            e.barrier();
+            try g.rope(gp, e, s.ikn, s.ikr, cpos, table, R, 1, c.index_dim, @intCast(x.tables.positions));
+            e.barrier();
+            if (tab) |t| each.pack(x, e, ratio, t) else for (segs) |*px| {
+                const keys = kv.keysRef(&px.slot.regions[l]);
+                const p: cp.Pack = .{ .blocks = c.index_dim / 32, .in_stride = c.index_dim, .code_row = 68, .scale_row = 68, .scale_off = c.index_dim / 2, .dest = px.byRatio(Meta.dest, ratio) };
+                cp.fp4pack(&x.p.compress, e, px.row(s.ikr, c.index_dim * 2), keys, keys, px.rows, p);
+            }
             e.barrier();
         }
     } else {
         e.barrier();
-    }
-    if (ix_src) {
-        const qdim = c.index_heads * c.index_dim;
-        cp.fp4pack(&x.p.compress, e, s.ixqr, s.ixqc, s.ixqs, R, .{ .blocks = qdim / 32, .in_stride = qdim, .code_row = qdim / 2, .scale_row = qdim / 32 });
-    }
-    if (kv_src) {
-        g.rmsnorm(gp, e, s.ik, w.ix_k_norm.?, s.ikn, R, c.index_dim, c.eps);
-        if (tab) |t| each.roundTrip(x, e, ratio, t) else for (segs) |*px| {
-            cp.fp4rt(&x.p.compress, e, px.row(s.latr, D * 2), kv.poolRef(&px.slot.regions[l]), px.byRatio(Meta.dest, ratio), px.rows, D);
-        }
-        e.barrier();
-        try g.rope(gp, e, s.ikn, s.ikr, cpos, table, R, 1, c.index_dim, @intCast(x.tables.positions));
-        e.barrier();
-        if (tab) |t| each.pack(x, e, ratio, t) else for (segs) |*px| {
-            const keys = kv.keysRef(&px.slot.regions[l]);
-            const p: cp.Pack = .{ .blocks = c.index_dim / 32, .in_stride = c.index_dim, .code_row = 68, .scale_row = 68, .scale_off = c.index_dim / 2, .dest = px.byRatio(Meta.dest, ratio) };
-            cp.fp4pack(&x.p.compress, e, px.row(s.ikr, c.index_dim * 2), keys, keys, px.rows, p);
+        if (ix_src) {
+            const qdim = c.index_heads * c.index_dim;
+            cp.fp4pack(&x.p.compress, e, s.ixqr, s.ixqc, s.ixqs, R, .{ .blocks = qdim / 32, .in_stride = qdim, .code_row = qdim / 2, .scale_row = qdim / 32 });
+            e.barrier();
         }
     }
-    if (ix_src or kv_src) e.barrier();
     if (ix_src) try indexer.select(x, e, w, ratio, tab);
     // sparse attention over the window and the selected compressed rows, each slot's rows over its own state
     if (tab) |t| try each.attend(x, e, w, ratio, t) else for (segs, 0..) |*px, si| {
@@ -215,6 +237,14 @@ pub fn output(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
     const G = c.o_groups;
     const kg = c.heads / G * c.head_dim;
     const ol = c.o_lora;
+    if (w.x3) |*m| {
+        if (x.p.x3) |*xp| {
+            if (xp.fast != null and xp.nax != null) {
+                pipelines.experts.use(e, w.backing());
+                if (try pipelines.exl3.tryFusedOutputNax(&xp.fast.?, &xp.nax.?, &xp.nax_map, e, s.o, m.m.wo_a[0..G], m.m.wo_b, s.aout, R, s.x3)) return;
+            }
+        }
+    }
     try f.actq(&x.p.fused, e, cv(f.Ref, s.o), cv(f.Ref, s.oq), g.Strides{ .k = kg, .nb = R, .na = G, .sa = kg, .sb = c.heads * c.head_dim, .ta = R * kg, .tb = kg });
     e.barrier();
     if (w.x3) |*m| {

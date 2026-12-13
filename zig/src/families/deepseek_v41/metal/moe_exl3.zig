@@ -42,6 +42,7 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, m: 
                 .rt = rt,
                 .route_pipe = sh.route,
                 .fin = fin,
+                .hc = .{ .res = j.res, .post = j.post, .comb = j.comb, .out = j.out },
                 .rows = R,
                 .hidden = c.hidden,
                 .expert_width = c.expert_width,
@@ -50,7 +51,6 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, m: 
                 .routed_scale = c.routed_scale,
                 .limit = c.swiglu_limit,
             })) {
-                g.hcpost(&x.p.glue, e, s.mout, j.res, j.post, j.comb, j.out, R, c.hidden);
                 return;
             }
         }

@@ -67,7 +67,7 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, io:
     e.barrier();
     mixFin(x, e, ma);
     try attn.encode(x, e, w);
-    e.barrier();
+    if (w.x3 == null) e.barrier();
     try ffn(x, e, w, io, .{ .experts = c.experts, .topk = c.topk, .route = x.p.route, .plan = x.p.gate_plan, .plan_256 = x.p.gate_plan_256 });
 }
 
