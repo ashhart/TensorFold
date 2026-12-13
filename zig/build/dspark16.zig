@@ -33,3 +33,11 @@ fn link(b: *std.Build, mod: *std.Build.Module, archive: std.Build.LazyPath, lib:
     for ([_][]const u8{ "libstdc++.so.6", "libgcc_s.so.1" }) |name|
         mod.addObjectFile(b.graph.cwdRelativePath(b.pathJoin(&.{ "/usr/lib/aarch64-linux-gnu", name })));
 }
+
+pub fn hostTests(b: *std.Build, build_options: *std.Build.Step.Options, step: *std.Build.Step) void {
+    const ds_module = b.createModule(.{ .root_source_file = b.path("zig/src/native/qwen4_dspark16.zig"), .target = b.graph.host });
+    ds_module.addOptions("build_options", build_options);
+    const dspark = b.addRunArtifact(b.addTest(.{ .root_module = ds_module }));
+    b.step("test-dspark16-host", "DSpark-16 file and digest validation without CUDA").dependOn(&dspark.step);
+    step.dependOn(&dspark.step);
+}
