@@ -575,6 +575,7 @@ pub fn main(init: std.process.Init) !u8 {
         t.failed += try @import("metal_inkling2_decode_exact.zig").run(a, device, queue, o.only);
         t.failed += try @import("metal_inkling2_mma_decode_exact.zig").run(a, device, queue, o.only);
         t.failed += try @import("metal_weight_only_fast.zig").run(a, device, queue, o.only);
+        try @import("metal_weight_only_wide_paired.zig").gates(a, device, queue, &weight_wide.kernels, o.only, o.seed, &t);
         if (try sn_mhc.invariance(o.seed) != 0) return 1;
         if (wanted(o, "sensenova")) try sn_lin.rowCountInvariant();
         try inkling2_suites.slidingZeroUlp(o.seed, o.only);

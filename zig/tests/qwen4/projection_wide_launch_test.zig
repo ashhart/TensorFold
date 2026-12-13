@@ -137,3 +137,94 @@ test "weight-only wide launch: unset/blank keeps wide, explicit auto picks Ultra
         try T.expectError(error.InvalidEnvironment, env.value(?u32, "TF_QWEN4_METAL_PROJECTION", bad, null));
     }
 }
+
+test "weight-only wide launch: paired wide vs scalar bytes across formats, asymmetric offsets, tail skips and Qwen4 shapes" {
+    var k = try load(T.allocator);
+    defer k.deinit();
+    var prng = std.Random.DefaultPrng.init(7773);
+    const rng = prng.random();
+    var x: [8 * 128 + 16]u16 align(16) = undefined;
+    var w: [9 * 128 * 2 + 160]u8 align(16) = undefined;
+    var s: [9 * 8 * 4 + 32]u8 align(16) = undefined;
+    var b: [9 * 8 * 4 + 32]u8 align(16) = undefined;
+    var out_scalar: [8 * 9]u16 align(16) = undefined;
+    var out_wide: [8 * 9]u16 align(16) = undefined;
+    for (&x) |*v| v.* = (rng.int(u16) & 0x807f) | (@as(u16, rng.intRangeAtMost(u8, 0x76, 0x84)) << 7);
+    rng.bytes(&w);
+    for (0..s.len / 2) |i| {
+        std.mem.writeInt(u16, s[2 * i ..][0..2], 0x3c00 | (rng.int(u16) & 0x7f), .little);
+        std.mem.writeInt(u16, b[2 * i ..][0..2], 0xbe00 | (rng.int(u16) & 0x7f), .little);
+    }
+    var nv_scales: [9 * 8 + 32]u8 align(16) = undefined;
+    for (&nv_scales) |*v| v.* = rng.intRangeAtMost(u8, 0x20, 0x4f);
+
+    const shifts = [_][2]usize{ .{ 0, 0 }, .{ 16, 0 }, .{ 0, 16 }, .{ 16, 16 }, .{ 2, 0 }, .{ 8, 0 }, .{ 0, 1 }, .{ 0, 2 }, .{ 0, 8 } };
+    for ([_]wo.Format{ .bf16, .f16, .fp8, .nvfp4, .mlx4, .mlx8 }) |fmt| {
+        if (fmt == .bf16 or fmt == .f16) {
+            for (0..w.len / 2) |i| {
+                const bits: u16 = if (fmt == .bf16) (rng.int(u16) & 0x807f) | 0x3d80 else 0x3400 | (rng.int(u16) & 0x3ff);
+                std.mem.writeInt(u16, w[2 * i ..][0..2], bits, .little);
+            }
+        } else if (fmt == .fp8) {
+            for (&w) |*v| {
+                var code = rng.int(u8);
+                if ((code & 0x7f) == 0x7f) code ^= 1;
+                v.* = code;
+            }
+        } else rng.bytes(&w);
+        const sb_view = if (fmt == .nvfp4) mv(&nv_scales, 0) else mv(&s, 0);
+        for (shifts) |sh| {
+            const p: wo.Params = .{ .rows = 2, .n = 9, .k = 128, .format = fmt, .group = 64, .scale_kind = .bf16, .global_scale = 0.3712 };
+            const xv = mv(std.mem.sliceAsBytes(&x), sh[0]);
+            const wv = mv(&w, sh[1]);
+            const expect: core.weight_only_wide.Body = if (sh[0] % 16 == 0 and sh[1] % 16 == 0) .wide else .scalar;
+            try T.expectEqual(expect, k.pick(.wide, p, xv, wv));
+            @memset(&out_scalar, 0xffff);
+            @memset(&out_wide, 0xffff);
+            try k.testEncode(.{}, .scalar, p, xv, wv, sb_view, mv(&b, 0), mv(std.mem.sliceAsBytes(&out_scalar), 0), .production, 0);
+            try T.expectEqual(metal.Op.projection, metal.selected_op);
+            try k.testEncode(.{}, .wide, p, xv, wv, sb_view, mv(&b, 0), mv(std.mem.sliceAsBytes(&out_wide), 0), .production, 0);
+            try T.expectEqual(if (expect == .wide) metal.Op.wide else metal.Op.projection, metal.selected_op);
+            try T.expectEqualSlices(u16, out_scalar[0 .. 2 * 9], out_wide[0 .. 2 * 9]);
+        }
+        for ([_]c_int{ 1, 2, 3, 4, 5, 8 }) |rows| {
+            const p: wo.Params = .{ .rows = rows, .n = 9, .k = 128, .format = fmt, .group = 64, .scale_kind = .bf16, .global_scale = 0.3712 };
+            const xv = mv(std.mem.sliceAsBytes(&x), 0);
+            const wv = mv(&w, 0);
+            const expect: core.weight_only_wide.Body = if (rows <= 4) .wide else .scalar;
+            try T.expectEqual(expect, k.pick(.wide, p, xv, wv));
+            try k.testEncode(.{}, .scalar, p, xv, wv, sb_view, mv(&b, 0), mv(std.mem.sliceAsBytes(&out_scalar), 0), .production, 0);
+            try k.testEncode(.{}, .wide, p, xv, wv, sb_view, mv(&b, 0), mv(std.mem.sliceAsBytes(&out_wide), 0), .production, 0);
+            try T.expectEqual(if (expect == .wide) metal.Op.wide else metal.Op.projection, metal.selected_op);
+            const elems: usize = @intCast(rows * 9);
+            try T.expectEqualSlices(u16, out_scalar[0..elems], out_wide[0..elems]);
+        }
+    }
+    // projectTail skip edge: nvfp4 k=80 skip=1 (w_off=40, s_off=5) falls back; skip=2 (80, 10) stays wide.
+    for ([_]struct { w_off: usize, s_off: usize, expect: core.weight_only_wide.Body }{
+        .{ .w_off = 40, .s_off = 5, .expect = .scalar },
+        .{ .w_off = 80, .s_off = 10, .expect = .wide },
+    }) |tc| {
+        const p: wo.Params = .{ .rows = 2, .n = 7, .k = 80, .format = .nvfp4, .group = 64, .scale_kind = .bf16, .global_scale = 0.3712 };
+        const xv = mv(std.mem.sliceAsBytes(&x), 0);
+        const wv = mv(&w, tc.w_off);
+        const sv = mv(&nv_scales, tc.s_off);
+        try T.expectEqual(tc.expect, k.pick(.wide, p, xv, wv));
+        try k.testEncode(.{}, .scalar, p, xv, wv, sv, mv(&b, 0), mv(std.mem.sliceAsBytes(&out_scalar), 0), .production, 0);
+        try k.testEncode(.{}, .wide, p, xv, wv, sv, mv(&b, 0), mv(std.mem.sliceAsBytes(&out_wide), 0), .production, 0);
+        try T.expectEqual(if (tc.expect == .wide) metal.Op.wide else metal.Op.projection, metal.selected_op);
+        try T.expectEqualSlices(u16, out_scalar[0..14], out_wide[0..14]);
+    }
+    // Every Qwen4-35B-A3B Ultra dense shape picks wide for rows 1..4 and scalar for rows>=5 or bad offsets.
+    const xv0 = mv(std.mem.sliceAsBytes(&x), 0);
+    const wv0 = mv(&w, 0);
+    const wv2 = mv(&w, 2);
+    for (core.weight_only_wide.ultra) |shape| {
+        for ([_]c_int{ 1, 4, 5 }) |rows| {
+            const p: wo.Params = .{ .rows = rows, .n = @intCast(shape[0]), .k = @intCast(shape[1]), .format = .nvfp4, .group = 64, .scale_kind = .bf16 };
+            try T.expectEqual(if (rows <= 4) core.weight_only_wide.Body.wide else core.weight_only_wide.Body.scalar, k.pick(.wide, p, xv0, wv0));
+            try T.expectEqual(core.weight_only_wide.Body.scalar, k.pick(.wide, p, xv0, wv2));
+            try T.expectEqual(core.weight_only_wide.Body.scalar, k.pick(.scalar, p, xv0, wv0));
+        }
+    }
+}
