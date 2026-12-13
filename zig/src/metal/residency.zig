@@ -10,7 +10,26 @@ pub const ResidencySet = struct {
 
     pub const GiB: u64 = 1 << 30;
 
+    var cached_linux_ram: std.atomic.Value(u64) = .init(0);
+
+    /// Host unified RAM estimate from Metal's recommended working set (about 84% of RAM).
+    pub fn ramFromWorkingSet(working_set: u64) ?u64 {
+        if (working_set == 0) return null;
+        return (working_set / 84) * 100 + ((working_set % 84) * 100) / 84;
+    }
+
     pub fn totalRam() ?u64 {
+        if (comptime @import("builtin").os.tag == .linux) {
+            const cached = cached_linux_ram.load(.acquire);
+            if (cached != 0) return cached;
+            if (@import("device.zig").Device.init()) |dev| {
+                defer dev.deinit();
+                if (ramFromWorkingSet(dev.maxWorkingSet())) |est| {
+                    cached_linux_ram.store(est, .release);
+                    return est;
+                }
+            } else |_| {}
+        }
         return std.process.totalSystemMemory() catch null;
     }
 
@@ -110,3 +129,9 @@ pub const ResidencySet = struct {
         objc.release(self.id);
     }
 };
+
+test "ramFromWorkingSet rejects zero and scales working set to host RAM" {
+    try std.testing.expectEqual(@as(?u64, null), ResidencySet.ramFromWorkingSet(0));
+    const est = ResidencySet.ramFromWorkingSet(107_520_000_000).?;
+    try std.testing.expect(est >= 127_000_000_000 and est <= 129_000_000_000);
+}
