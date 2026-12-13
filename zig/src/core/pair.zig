@@ -66,7 +66,7 @@ threadlocal var raised = false;
 /// This thread at the user-interactive QoS once: busy CPUs must not delay the pair's sends and commands.
 pub fn raise() void {
     if (raised) return;
-    _ = platform.c.pthread_set_qos_class_self_np(.USER_INTERACTIVE, 0);
+    if (comptime @import("builtin").os.tag == .macos) _ = platform.c.pthread_set_qos_class_self_np(.USER_INTERACTIVE, 0);
     raised = true;
 }
 
@@ -357,7 +357,7 @@ pub const Pair = struct {
         var beat_at: u64 = 0;
         var probe_at: u64 = 0;
         while (!p.stop.load(.acquire)) {
-            const now = platform.c.mach_absolute_time();
+            const now = platform.machAbsoluteTime();
             if (now -% probe_at >= 24_000) {
                 probe_at = now;
                 if (failure.poll(p, p.word64(p.l.flags() + FLAG), next_x -% 1)) |err|

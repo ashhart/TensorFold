@@ -525,7 +525,7 @@ pub fn readAt(fd: c_int, dest: []u8, at: u64) bool {
 /// This Mac's OS build (sysctl kern.osversion): its Metal compiler can change a kernel's bits.
 pub fn osBuild(buf: []u8) []const u8 {
     var n: usize = buf.len;
-    if (platform.c.sysctlbyname("kern.osversion", buf.ptr, &n, null, 0) != 0) return "";
+    if (platform.sysctlByName("kern.osversion", buf.ptr, &n, null, 0) != 0) return "";
     return std.mem.sliceTo(buf[0..n], 0);
 }
 
