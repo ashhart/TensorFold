@@ -135,6 +135,7 @@ pub fn run(gpu: check.Gpu, ckpt: ?[]const u8) !void {
     defer k.unload();
     var s = try cuda.Stream.init(gpu.d, false);
     defer s.deinit();
+    if (ckpt == null) try @import("ernie5_5_mixcap.zig").run(gpu, &w, &k, s);
     const taps = c.dspark.taps[0..c.dspark.taps_n];
     var m = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, rows, positions, false);
     defer m.deinit();
