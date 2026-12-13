@@ -134,6 +134,7 @@ pub const Kernels = struct {
     gemm: [bit_widths.len]Function,
     wmma_gemm: [bit_widths.len]Function,
     wmma_skew: [bit_widths.len]Function,
+    wmma_slim8: ?Function,
     item: @import("matrix_item.zig").Functions,
     /// gfx12 only: the matrix tile on blocks of 64 and 32 rows.
     rows12: @import("matrix_rows.zig").Functions,
@@ -152,6 +153,10 @@ pub const Kernels = struct {
         const wmma = caps.act == .bf16;
         k.caps = caps;
         k.wmma = wmma;
+        k.wmma_slim8 = if (std.mem.eql(u8, @import("../kernels.zig").arch, "gfx1151"))
+            try tiles_obj.function("_ZN2tf4rocm16affine_wmma_slimILi8EEEvNS0_6AffineE")
+        else
+            null;
         // gfx12's tiles sum a group in another order than dot2, so a prompt's bytes change: only when asked
         k.matrix = wmma and (caps.matrix == .wmma11 or (caps.matrix == .wmma12 and choices.gfx12));
         k.matrix_item = wmma and caps.matrix == .wmma11;
@@ -396,25 +401,34 @@ pub const Kernels = struct {
     /// The 128 x 128 tile of a kind over every item of a plan (or the plain product).
     pub fn blockGo(k: *const Kernels, r: *const runtime.Runtime, a: Arg, s: abi.Stream, items: c_int, kind: BlockKind) Error!void {
         const b = bitIndex(a.bits) orelse return refuse("bits");
+        // The extra waves pay for the narrow dimension only on long plain group-64 projections.
+        if (kind == .skew and k.wmma_slim8 != null and items == 1 and a.route.items == 0 and
+            a.bits == 8 and a.group == 64 and a.out16 == 0 and a.m >= 4096 and
+            ((a.n >= 8192 and a.k == 256) or (a.n >= 256 and a.n <= 384 and a.k == 8192)))
+            return k.slim8Go(r, a, s);
         const f = switch (kind) {
             .matrix => k.wmma_gemm[b],
             .skew => k.wmma_skew[b],
             .gemm => k.gemm[b],
             .block => k.block[b],
         };
-        try blockLaunch(r, f, a, s, items);
+        try blockLaunch(r, f, a, s, items, 256);
+    }
+
+    pub fn slim8Go(k: *const Kernels, r: *const runtime.Runtime, a: Arg, s: abi.Stream) Error!void {
+        try blockLaunch(r, k.wmma_slim8.?, a, s, 1, 512);
     }
 
     /// A contract control in place of the matrix tile, on the served tile's own grid and block.
     pub fn blockWith(_: *const Kernels, r: *const runtime.Runtime, f: Function, a: Arg, s: abi.Stream) Error!void {
-        try blockLaunch(r, f, a, s, 1);
+        try blockLaunch(r, f, a, s, 1, 256);
     }
 
-    /// The 128 x 128 tiles' launch: 256 threads, one block a tile, z over a plan's items.
-    fn blockLaunch(r: *const runtime.Runtime, f: Function, a: Arg, s: abi.Stream, items: c_int) Error!void {
+    /// The 128 x 128 tiles' launch: one block a tile, z over a plan's items.
+    fn blockLaunch(r: *const runtime.Runtime, f: Function, a: Arg, s: abi.Stream, items: c_int, threads: c_uint) Error!void {
         var args: hl.Args = .{};
         try args.add(a);
-        try go(r, f, .{ .x = cdiv(a.n, 128), .y = cdiv(a.m, 128), .z = @intCast(items) }, .{ .x = 256 }, s, &args);
+        try go(r, f, .{ .x = cdiv(a.n, 128), .y = cdiv(a.m, 128), .z = @intCast(items) }, .{ .x = threads }, s, &args);
     }
 
     /// K-parallel tile `tier` (an index of kp_tiles) of a short prompt.
