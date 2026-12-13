@@ -1,5 +1,4 @@
-//! The Allotrope slab's own proofs: allocator invariants, codec round-trips,
-//! policy formats, and bit-exact denseView parity vs the Layered reference.
+//! The Allotrope slab's proofs: allocator invariants, codec round-trips, policy formats, parity.
 const std = @import("std");
 const at = @import("allotrope.zig");
 

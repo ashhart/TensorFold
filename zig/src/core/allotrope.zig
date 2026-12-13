@@ -1,12 +1,4 @@
-//! Allotrope's storage layer over the core pool (arXiv:2612.14202): one byte
-//! slab of format-tagged K/V pages at any precision, a virtual page table from
-//! (layer, keys|values, block) to spans, and a dense staged read that keeps the
-//! contiguous-rows contract the attention kernels already take.
-//!
-//! A page is one full block of `block_tokens` rows in bf16, quantized through
-//! the production affine codec at group 64 (affine4_host for 4-bit, the same
-//! min/bias over levels at 8-bit) or stored as raw bf16 bytes; a sub-block tail
-//! waits dense outside the slab so decode-step updates mint no pages.
+//! Allotrope's storage layer (arXiv:2612.14202): one byte slab of format-tagged K/V pages plus a virtual page table.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -34,9 +26,7 @@ pub const Format = struct {
     }
 };
 
-/// The paper's two format-changing choices: which layer, and whether the block
-/// is an attention sink. First and last `anchor_layers` and every layer's first
-/// `sink_blocks` blocks keep `anchor_bits`; the middle blocks take `mid_bits`.
+/// Anchor layers and each layer's first `sink_blocks` keep `anchor_bits`; middle blocks take `mid_bits`.
 pub const Policy = struct {
     anchor_layers: u16 = 2,
     sink_blocks: u16 = 1,
@@ -152,8 +142,7 @@ pub const Span = struct {
 
 pub const SlabFull = error{SlabFull};
 
-/// One logical byte arena: variable spans over a first-fit free list with
-/// neighbour coalescing on free, so a quantized page's bytes are real savings.
+/// One logical byte arena: variable spans over a first-fit free list with coalescing on free.
 pub const Slab = struct {
     buf: []u8,
     free_list: std.ArrayList(Span), // sorted by off
@@ -261,13 +250,10 @@ pub const PageTable = struct {
     }
 };
 
-/// A dense sub-block tail: elements still short of one whole page, plus the
-/// stream's row width so its row count reads back.
+/// A dense sub-block tail: elements short of one whole page, plus the stream's row width.
 const Pending = struct { elems: std.ArrayList(u16), row: u32 };
 
-/// The unified cache: one slab, mixed-precision pages, a pending dense tail a
-/// (layer, k|v) stream until a whole block lands, and `denseView` readback —
-/// the drop-in contract a serve adapter feeds one-token decode steps into.
+/// The unified cache: one slab of mixed-precision pages plus dense pending tails, with `denseView` readback.
 pub const Cache = struct {
     n_layers: u32,
     policy: Policy,
@@ -312,9 +298,7 @@ pub const Cache = struct {
         try c.vpt.append(a, layer, which, .{ .span = span, .fmt = fmt, .rows = block_tokens, .row = @intCast(x.len / block_tokens) });
     }
 
-    /// New rows for `layer`: whole blocks land as pages in the slab at the
-    /// policy's format, the ragged tail stays dense and pending. `keys` and
-    /// `values` share a row count and row width (`row` elements).
+    /// Whole blocks land as pages at the policy's format; the ragged tail stays dense and pending.
     pub fn update(c: *Cache, a: Allocator, layer: u32, keys: []const u16, values: []const u16, row: u32) !void {
         const elems: usize = @as(usize, row) * block_tokens;
         for ([_]struct { which: u8, x: []const u16 }{ .{ .which = 'k', .x = keys }, .{ .which = 'v', .x = values } }) |in| {
@@ -328,8 +312,7 @@ pub const Cache = struct {
         }
     }
 
-    /// `layer`'s `which` rows back as one contiguous bf16 run — the input the
-    /// attention kernels already take, paged or pending alike.
+    /// `layer`'s `which` rows back as one contiguous bf16 run, paged or pending alike.
     pub fn denseView(c: *const Cache, a: Allocator, layer: u32, which: u8, out: *std.ArrayList(u16)) !void {
         out.clearRetainingCapacity();
         for (c.vpt.pages(layer, which)) |p| {
@@ -359,8 +342,7 @@ pub const Cache = struct {
     }
 };
 
-/// The naive reference: the same policy and codecs, one independent list a
-/// (layer, kv), no shared arena — denseView bytes the parity gate compares.
+/// The naive reference: same policy and codecs, one independent list per (layer, kv).
 pub const Layered = struct {
     n_layers: u32,
     policy: Policy,

@@ -283,6 +283,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - metal core: export artifact_resolution and drafter_release so Mac CLI tests compile (thanks @karthikodes)
 
+- KV core: Allotrope-style unified mixed-precision KV slab allocator and virtual page table (fp16/Q8/Q4 per-block formats via the production host affine codec, dense staged readout, no serving path wired yet). #7901
+
 - Qwen4 CUDA: opt-in EXL3 routed-expert and grouped shared-projection overlap with strict startup flag validation and fail-closed side-stream completion checks (off by default). Thanks to @aakaash9.
 
 - Qwen27 Metal: expose reply gpu_seconds without TF_Q27_PROFILE

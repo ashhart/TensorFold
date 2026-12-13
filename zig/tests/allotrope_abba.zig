@@ -1,6 +1,4 @@
-//! tf-allotrope-abba: matched ABBA for the Allotrope mixed-precision KV slab —
-//! fp16 vs Q8 vs Q4 mid pages on a Qwen3-class cache shape at long context,
-//! slab bytes and fill/readout wall times, then bit-exact parity vs Layered.
+//! tf-allotrope-abba: matched ABBA for the Allotrope KV slab (fp16/Q8/Q4 mid pages, parity vs Layered).
 const std = @import("std");
 
 fn nanos() u64 {
