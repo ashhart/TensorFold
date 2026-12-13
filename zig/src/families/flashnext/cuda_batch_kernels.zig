@@ -75,6 +75,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             readout_fused: bool = true, // TF_FLASHNEXT_READOUT_FUSED
             tfq3_mma: bool = false, // TF_FLASHNEXT_TFQ3_MMA
             tfq5_mma: bool = false, // TF_FLASHNEXT_TFQ5_MMA
+            attn_union4: bool = false, // TF_FLASHNEXT_ATTN_UNION4
 
             pub fn resolve() Forms {
                 return .{
@@ -89,6 +90,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .readout_fused = @import("readout_fused.zig").on(),
                     .tfq3_mma = @import("sys").environment.read(bool, "TF_FLASHNEXT_TFQ3_MMA", false) catch false,
                     .tfq5_mma = @import("sys").environment.read(bool, "TF_FLASHNEXT_TFQ5_MMA", false) catch false,
+                    .attn_union4 = @import("sys").environment.read(bool, "TF_FLASHNEXT_ATTN_UNION4", false) catch false,
                 };
             }
 

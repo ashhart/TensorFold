@@ -27,6 +27,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return rows >= 4 and h.kv > 0 and h.q / h.kv <= 8 and ratio == 4;
         }
 
+        /// True only when explicitly opted in via TF_FLASHNEXT_ATTN_UNION4=1 on an eligible lone fused prompt pass.
+        pub fn dispatch(enabled: bool, rows: usize, att_rows: usize, h: Heads, ratio: usize, lanes_len: usize, lanes_attn: bool, fused_owned: bool) bool {
+            return enabled and eligible(rows, h, ratio) and lanes_len == 0 and !lanes_attn and rows > att_rows and fused_owned;
+        }
+
         /// Launches fn_attn_fused_g8_union4 (or its paged twin when pg.pt != 0), with optional fused gate epilogue.
         pub fn launch(
             f_plain: cuda.Function,
@@ -131,8 +136,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         };
 
-        test "union4 sparse attention: eligibility, 48,640 B SMEM, and plain/paged launch geometry" {
+        test "union4 sparse attention: default-off opt-in, exact fallback, 48,640 B SMEM, and plain/paged launch geometry" {
             const t = std.testing;
+            const env = @import("sys").env;
+            const kernels = @import("cuda_batch_kernels.zig").NS(S);
             try t.expectEqual(@as(u32, 48640), union4_smem);
             const g8: Heads = .{ .nk = 16, .nv = 32, .q = 16, .kv = 2 };
             const g12: Heads = .{ .nk = 16, .nv = 48, .q = 24, .kv = 2 };
@@ -141,6 +148,34 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try t.expect(!eligible(3, g8, 4));
             try t.expect(!eligible(257, g12, 4));
             try t.expect(!eligible(257, g8, 8));
+
+            // Default Forms and unset/0 env keep existing target attention selected; 1 opts into union4.
+            try t.expect(!(kernels.Forms{}).attn_union4);
+            try t.expect(!dispatch(false, 257, 16, g8, 4, 0, false, true));
+            try t.expect(dispatch(true, 257, 16, g8, 4, 0, false, true));
+            try t.expect(!dispatch(true, 16, 16, g8, 4, 0, false, true));
+            try t.expect(!dispatch(true, 257, 16, g12, 4, 0, false, true));
+            try t.expect(!dispatch(true, 257, 16, g8, 8, 0, false, true));
+            try t.expect(!dispatch(true, 257, 16, g8, 4, 2, false, true));
+            try t.expect(!dispatch(true, 257, 16, g8, 4, 0, true, true));
+            try t.expect(!dispatch(true, 257, 16, g8, 4, 0, false, false));
+
+            if (comptime @import("builtin").os.tag != .windows) {
+                const name = "TF_FLASHNEXT_ATTN_UNION4";
+                const prev = if (std.c.getenv(name)) |v| try t.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+                defer {
+                    if (prev) |v| {
+                        _ = env.setenv(name, v, 1);
+                        t.allocator.free(v);
+                    } else _ = env.unsetenv(name);
+                }
+                _ = env.unsetenv(name);
+                try t.expect(!kernels.Forms.resolve().attn_union4);
+                try t.expectEqual(@as(c_int, 0), env.setenv(name, "0", 1));
+                try t.expect(!kernels.Forms.resolve().attn_union4);
+                try t.expectEqual(@as(c_int, 0), env.setenv(name, "1", 1));
+                try t.expect(kernels.Forms.resolve().attn_union4);
+            }
 
             var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
             d.api.cuLaunchKernel = Capture.onLaunch;

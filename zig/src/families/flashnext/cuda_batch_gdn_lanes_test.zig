@@ -121,6 +121,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var kept_logged = pass(&d, sc, round(&d, &conv, &state, ls[0..2], 8, &logged), &layers, 0x400000);
             try expectOnce(&kept_logged, &lw, true, 3); // ReplaySSM: front folds keep, chain skips state_out
             try t.expectEqual(@as(u64, 0), kept_logged.gdn_lanes_keeps);
+            const mixed_lanes = round(&d, &conv, &state, ls[0..2], 8, &logged);
+            mixed_lanes[1].keep = &keep;
+            var kept_mixed = pass(&d, sc, mixed_lanes, &layers, 0x400000);
+            try expectOnce(&kept_mixed, &lw, true, 4); // mixed logged + unlogged kept lanes still run lanes_keep
+            try t.expectEqual(@as(u64, 1), kept_mixed.gdn_lanes_keeps);
 
             // fallbacks & negative controls: false and 0 launches
             var one = pass(&d, sc, round(&d, &conv, &state, ls[0..1], 9, null), &layers, 0x400000);
