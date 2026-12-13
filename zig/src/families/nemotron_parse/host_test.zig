@@ -50,6 +50,9 @@ test "Parse lane facts keep the untimed one-step head out of shared rounds" {
     try std.testing.expectEqual(@as(u32, 32), facts.exact_width);
     try std.testing.expectEqual(@as(u32, 128), facts.batch_rows);
     try std.testing.expectEqual(@as(u32, 4), facts.max_streams);
+    var cfg = try @import("lanes").Config.init(a, facts, 32, 31);
+    defer cfg.deinit(a);
+    try cfg.checkSharedPrices();
 }
 
 fn replace(text: []const u8, old: []const u8, new: []const u8) ![]u8 {

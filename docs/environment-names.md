@@ -237,6 +237,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TENSORFOLD_DORY_KV_PAGES` | release, tool, test | other |
 | `TENSORFOLD_GEMMA4_GRAPHS` | release, tool, test | other |
 | `TENSORFOLD_GEMMA4_KV_PAGES` | release, tool, test | other |
+| `TENSORFOLD_GEMMA_CACHE_POOL` | release, tool, test | loads |
 | `TENSORFOLD_HIP` | tool, test | loads |
 | `TENSORFOLD_HIP_MEMORY_LIMIT_GB` | tool, test | other |
 | `TENSORFOLD_HTTP_STRICT_INPUT_LIMITS` | release, tool, test | other |
@@ -334,6 +335,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DENSE_DECODE_GRAPH` | release, tool, test | other |
 | `TF_DENSE_PROMPT_BF16` | release, tool, test | other |
 | `TF_DENSE_ROWS_COLS` | release, tool, test | other |
+| `TF_DFLASH2_PRUNED_VOCAB` | release, tool, test | other |
 | `TF_DFLASH_GRAPH` | release, tool, test | other |
 | `TF_DFLASH_QL_SPAN` | release, tool, test | other |
 | `TF_DORY_COPIES` | release, tool, test | other |
@@ -597,7 +599,9 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_EXL3_DISP` | release, tool, test | logs |
 | `TF_EXL3_FAST` | tool, test | other |
 | `TF_EXL3_FAST_MOE128` | tool, test | other |
+| `TF_EXL3_METAL_SMALL_M` | release, tool, test | other |
 | `TF_EXL3_PDL` | release, tool, test | other |
+| `TF_EXL3_PREFILL_TENSOROPS` | tool, test | other |
 | `TF_EXL3_ROW_SPLIT_K` | tool, test | other |
 | `TF_EXPERIMENTAL` | tool, test | other |
 | `TF_EXPLAIN` | release, tool, test | logs |
@@ -621,11 +625,13 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_FLASHNEXT_GDN_CHAIN_TPR` | release, tool, test | other |
 | `TF_FLASHNEXT_GDN_FUSED` | release, tool, test | other |
 | `TF_FLASHNEXT_GDN_LANES` | release, tool, test | other |
+| `TF_FLASHNEXT_GDN_VSPLIT` | release, tool, test | other |
 | `TF_FLASHNEXT_GPU_TOPK` | release, tool, test | other |
 | `TF_FLASHNEXT_GRAPH_TAIL` | release, tool, test | other |
 | `TF_FLASHNEXT_GREEDY_WIDE` | release, tool, test | other |
 | `TF_FLASHNEXT_GROUPED_ROWS` | release, tool, test | other |
 | `TF_FLASHNEXT_HC_FUSE` | release, tool, test | other |
+| `TF_FLASHNEXT_HIP_EXL3` | tool, test | other |
 | `TF_FLASHNEXT_HIP_TAIL_GRAPH` | tool, test | other |
 | `TF_FLASHNEXT_KEEP_INPASS` | release, tool, test | other |
 | `TF_FLASHNEXT_KEEP_LATE` | release, tool, test | other |
@@ -925,12 +931,19 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN35_CPU_THREADS` | tool, test | other |
 | `TF_QWEN35_CPU_TRACE` | tool, test | logs |
 | `TF_QWEN35_CPU_WINDOWS` | tool, test | other |
+| `TF_QWEN35_CUDA_ANCHOR` | release, tool, test | other |
+| `TF_QWEN35_CUDA_INLINE` | release, tool, test | other |
+| `TF_QWEN35_CUDA_NVFP4_PREFILL_V2` | release, tool, test | other |
+| `TF_QWEN35_CUDA_TAIL` | release, tool, test | other |
+| `TF_QWEN35_FORK_PREFILL` | release, tool, test | other |
 | `TF_QWEN35_GPU_ACCEPT` | release, tool, test | other |
+| `TF_QWEN35_HEAD_PAIR` | release, tool, test | other |
 | `TF_QWEN35_METAL_KV_PAGES` | release, tool, test | other |
 | `TF_QWEN35_METAL_SERIAL` | release, tool, test | other |
 | `TF_QWEN3_CUDA_ONE_ROW` | release, tool, test | other |
 | `TF_QWEN4_CUDA_EXL3` | release, tool, test | other |
 | `TF_QWEN4_CUDA_EXL3_ITEMS` | release, tool, test | other |
+| `TF_QWEN4_CUDA_EXL3_OVERLAP` | release, tool, test | other |
 | `TF_QWEN4_EXPERT_BLOCKS` | release, tool, test | other |
 | `TF_QWEN4_EXPERT_BLOCKS_CHECK` | release, tool, test | logs |
 | `TF_QWEN4_FAST_PROJ` | release, tool, test | other |

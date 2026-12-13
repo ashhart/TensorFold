@@ -127,6 +127,7 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
     family_host.addImport("tensorfold", family_host);
     const family_run = b.addRunArtifact(b.addTest(.{ .root_module = family_host, .filters = &.{"Metal family contract:"} }));
     b.step("test-metal-family-contract-host", "Production llama catalogue and Qwen27 fixture lifetime without devices").dependOn(&family_run.step);
+    b.step("test-llama-fit-host", "Llama's Metal fit against its live load budget, stream plan and shard bytes, no device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family_host, .filters = &.{"llama fit:"} })).step);
     const ling_mla_controls = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/metal_ling_mla_controls.zig"),
         .target = b.graph.host,
@@ -153,6 +154,8 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
             .{ .name = "metal", .module = mapping_stub },
             .{ .name = "tensorfold", .module = mapping_tf },
             .{ .name = "kernel_sources", .module = mapping_stub },
+            .{ .name = "mlx_tf_kernels", .module = b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/kernels/embed.zig") }) },
+            .{ .name = "mlx_tf_tfq5_tables", .module = b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/src/tfq5_tables.zig") }) },
         },
     });
     const mapping = b.addRunArtifact(b.addTest(.{ .root_module = mapping_root }));
@@ -260,6 +263,8 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
 pub fn metalRootImports(b: *std.Build, engine: *std.Build.Module, root: *std.Build.Module) void {
     inline for (.{ "inkling2_metal", "inkling2_exl3_metal", "inkling2_glue_plan", "inkling2_loop_plan", "inkling2_small_ops_plan" }) |name| root.addImport(name, engine.import_table.get(name).?);
     root.addImport("inkling2_runtime_plan", runtimePlan(b, engine.import_table.get("inkling2_glue_plan").?));
+    root.addImport("mlx_tf_kernels", b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/kernels/embed.zig") }));
+    root.addImport("mlx_tf_tfq5_tables", b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/src/tfq5_tables.zig") }));
     for (@import("h3_image_contract.zig").sources(b)) |image| root.addImport(image.name, image.module);
 }
 
@@ -298,6 +303,8 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
             .{ .name = "inkling2_tree_plan", .module = inkling2_tree_plan },
             .{ .name = "inkling2_runtime_plan", .module = runtimePlan(b, inkling2_glue_plan) },
             .{ .name = "inkling2_small_ops_plan", .module = inkling2_small_ops_plan },
+            .{ .name = "mlx_tf_kernels", .module = b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/kernels/embed.zig") }) },
+            .{ .name = "mlx_tf_tfq5_tables", .module = b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/src/tfq5_tables.zig") }) },
         },
     }) });
     const mixed_check = b.addExecutable(.{ .name = "tf-q27-mixed", .root_module = b.createModule(.{
@@ -336,8 +343,9 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     b.step("tf-kernel-contract", "Build the kernel contract's Metal gates and controls (no run)").dependOn(&install.step);
     const exl3_suites = b.step("test-dsv41-exl3-contract", "DeepSeek V4.1 EXL3 contract suites free all they took when an allocation fails; short tables refused");
     for ([_][]const u8{
-        "metal_dsv41_exl3_row.zig",  "metal_dsv41_exl3_prefill.zig",
-        "metal_dsv41_exl3_rows.zig", "metal_dsv41_x3.zig",
+        "metal_dsv41_exl3_row.zig",       "metal_dsv41_exl3_prefill.zig",
+        "metal_dsv41_exl3_rows.zig",      "metal_dsv41_x3.zig",
+        "metal_dsv41_exl3_tensorops.zig", "metal_dsv41_exl3_tensorops_moe.zig",
     }) |file| {
         const root = b.createModule(.{ .root_source_file = b.path(b.fmt("zig/tests/contract/{s}", .{file})), .target = target, .optimize = optimize, .link_libc = true });
         for (exe.root_module.import_table.keys(), exe.root_module.import_table.values()) |name, m| root.addImport(name, m);

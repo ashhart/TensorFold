@@ -311,7 +311,7 @@ pub const Slots = struct {
         var segs: [st.max_rows]fwd.Seg = undefined;
         if (wins.len == 0 or wins.len > segs.len) return error.WindowOutOfStep;
         const masks = try slot_masks.stage(sl, wins);
-        const t_in = platform.c.mach_absolute_time();
+        const t_in = platform.machAbsoluteTime();
         sl.settleAll();
         try sl.launch(); // the GPU runs the keeps and drafts while the window encodes
         const ids = Engine.u32s(e.sc.ids, st.max_rows);
@@ -343,7 +343,7 @@ pub const Slots = struct {
         const waited = sl.flushBy(true, null);
         if (sl.follow) |f| f.land(f.ctx, sl, if (waited) |_| true else |_| false);
         try waited;
-        const ret = platform.c.mach_absolute_time();
+        const ret = platform.machAbsoluteTime();
         if (sl.log) {
             const first = if (sl.ahead[1] > 0) sl.ahead[0] else e.gpu[0];
             // start: commit to GPU start; seen: GPU end to the host seeing it (GPU times are host-clock seconds)

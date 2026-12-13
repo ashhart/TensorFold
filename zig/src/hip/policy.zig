@@ -31,6 +31,9 @@ pub const Path = struct {
 };
 
 pub const Policy = struct {
+    /// Device KV on pages of one shared pool (HIP virtual memory): `auto` when the asked streams' windows do not fit.
+    pub const KvPages = enum { auto, on, off };
+
     matrix: Choice = .auto,
     attention: Attention = .auto,
     kernels: Pick = .auto,
@@ -54,6 +57,8 @@ pub const Policy = struct {
     graph_fail: i32 = -1,
     /// The RCCL library to load first. Local to a rank.
     rccl_lib: Path = .{},
+    /// KV ranges backed by a shared page pool as streams grow (`auto`: when flat KV admits too few). Local.
+    kv_pages: KvPages = .auto,
 
     pub const Error = error{ UnknownKey, BadValue, StepNotAligned };
 
@@ -123,7 +128,11 @@ pub const Policy = struct {
             p.fill_rows = std.fmt.parseInt(u32, value, 10) catch return error.BadValue;
         } else if (eql(u8, key, "graph_fail")) {
             p.graph_fail = std.fmt.parseInt(i32, value, 10) catch return error.BadValue;
-        } else if (eql(u8, key, "rccl_lib")) try p.rccl_lib.set(value) else return error.UnknownKey;
+        } else if (eql(u8, key, "rccl_lib")) {
+            try p.rccl_lib.set(value);
+        } else if (eql(u8, key, "kv_pages")) {
+            p.kv_pages = try parseEnum(KvPages, value);
+        } else return error.UnknownKey;
     }
 
     fn parseEnum(comptime E: type, value: []const u8) Error!E {
@@ -138,6 +147,7 @@ pub const Policy = struct {
         if (p.fuse != .auto) try w.print(",fuse={t}", .{p.fuse});
         if (p.gfx12_wmma) try w.writeAll(",gfx12_wmma=1");
         if (p.idx_wmma) try w.writeAll(",idx_wmma=1");
+        if (p.kv_pages != .auto) try w.print(",kv_pages={t}", .{p.kv_pages});
         if (p.graph_fail >= 0) try w.print(",graph_fail={d}", .{p.graph_fail});
         if (p.rccl_lib.slice()) |path| try w.print(",rccl_lib={s}", .{path});
         try w.print("; mtp drafts {d} under {d}, {d} snapshots", .{ p.mtp.drafts, p.mtp.confidence, p.slots });
@@ -318,4 +328,17 @@ test "TF_HIP_IDX_WMMA turns Flash Next BF16 WMMA indexer scores on, only as 1, a
     try std.testing.expect(on.idx_wmma and on.choices().idx_wmma);
     try std.testing.expect(!(Policy{}).choices().idx_wmma);
     try std.testing.expectError(error.BadValue, Policy.resolve("", .{ .vars = &.{.{ "TF_HIP_IDX_WMMA", "on" }} }, &notes));
+}
+
+test "kv_pages parses auto, on and off and formats non-default choices" {
+    var p: Policy = .{};
+    try std.testing.expectEqual(Policy.KvPages.auto, p.kv_pages);
+    try p.apply("kv_pages=on");
+    try std.testing.expectEqual(Policy.KvPages.on, p.kv_pages);
+    var buf: [256]u8 = undefined;
+    const text = try std.fmt.bufPrint(&buf, "{f}", .{p});
+    try std.testing.expect(std.mem.indexOf(u8, text, ",kv_pages=on") != null);
+    try p.apply("kv_pages=off");
+    try std.testing.expectEqual(Policy.KvPages.off, p.kv_pages);
+    try std.testing.expectError(error.BadValue, p.apply("kv_pages=maybe"));
 }

@@ -57,6 +57,7 @@ pub const Reuse = struct {
     generation: u64 = 0, // prompt-cache request generation shared by prompt and reply-end keeps
     remote: bool = false, // built on another machine's prefix, pulled or kept (#1594 step 2b): not the engine's own
     pulled: bool = false, // pulled for this stream just now (a fresh remote prefix), not a kept remote state restored
+    spliced: bool = false, // restored from a zero-RoPE KV-spliced prefix: descendant keeps stay non-shared
 };
 
 /// Called between prompt chunks, the pass standing at `at` (the GPU done with the chunk that ends there).
@@ -225,7 +226,7 @@ pub const Stream = struct {
     min_rows: u32 = 0,
     grammar_time: @import("grammar_time.zig").Sum = .{},
     grammar_round: @import("grammar_time.zig").Round = .{},
-    gpu_seconds: ?f64 = null, // a timed backend's passes this stream ran in (TF_Q27_PROFILE); null: untimed
+    gpu_seconds: ?f64 = null, // a timed backend's passes this stream ran in; null: untimed
     paused: bool = false,
     depth: ?State = null,
     mode: ?Mode = null,

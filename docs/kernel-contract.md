@@ -285,6 +285,11 @@ Hy4-flash's `tf_hy4_group_scores` scores a NaN dot as 0 where float64 keeps the 
 Hy4-flash's SwiGLU clip, in `tf_affine_experts_up_4` and `_8` and in affine_mm's `am_swiglu`, gives a finite output for
 a NaN gate or up sum where float64 keeps the NaN: `min(gate, 10)` and `clamp(up, -10, 10)` drop it. Its 4-bit tensor
 gathers carry affine_mm's +128 code offset finding above.
+mlx_tf's `tfq5_moe_down_rmsnorm_sum_bf16` gives a finite output for a NaN in its activations where float64 keeps the
+NaN: `tfq5_rowblk_dot_fused`, the row-block helper it shares with `tfq5_moe_down_f32`, clamps its rotated input to
+fp16's range, which drops the NaN. It has an entry of its own that plants the NaN. The contract and `--repro` both
+fail unless exactly that happens: every output of the planted row NaN in float64 and finite on the GPU, and every
+other row finite and equal to the bytes of the two kernels serving runs.
 
 HIP’s MLX stream tile keeps its finite dot2 sums unchanged. A non-finite result with an actual non-finite
 operand is recomputed by full quantization groups using the factored float64 formula. The plain tile is

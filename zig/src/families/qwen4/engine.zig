@@ -157,7 +157,7 @@ pub fn Engine(comptime G: type) type {
             } else if (use_bf16_moe) blk: {
                 if (!@hasDecl(G, "bf16MoeBytes")) return error.Qwen4RoutedLayer;
                 break :blk try G.bf16MoeBytes(&e.reader, &e.c, p);
-            } else try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
+            } else try @import("moe_quant.zig").residentBytes(G, a, io, dir, &e.c, o, p);
             const total = try std.math.add(usize, bytes, expert_bytes);
             var placed_options = e.o;
             placed_options.embedding = placement.embedding;

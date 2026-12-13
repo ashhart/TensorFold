@@ -86,7 +86,7 @@ fn sysctl(name: [*:0]const u8) ?u64 {
     if (builtin.os.tag != .macos) return null;
     var v: u64 = 0;
     var len: usize = @sizeOf(u64);
-    if (std.c.sysctlbyname(name, &v, &len, null, 0) != 0 or len != @sizeOf(u64)) return null;
+    if (@import("sys").sysctlByName(name, &v, &len, null, 0) != 0 or len != @sizeOf(u64)) return null;
     return v;
 }
 

@@ -4,11 +4,143 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Flash Next HIP: transpose exact index-score reductions with isolated four-head replacement controls.
+
+qwen3_5(cuda): add opt-in TAIL, ANCHOR, and INLINE prompt checkpoint edges (default off)
+
+lanes: refuse unpriced shared-MTP startup unconditionally with isolated host coverage
+
+EXL3 Metal: add opt-in Metal 4 TensorOps prefill for dense and grouped MoE projections (carries #7626)
+
+Flash Next HIP: add batched decode/verify QSA, GDN, and MoE fusions with wave64 portability guards.
+
+qwen4(metal): add batched QSA, PLE, GDN, C=32/64 route+bucket, and 1x-W dense EXL3 decode
+
+build: add -Dmetal-lib option for Linux arm64 Metal builds
+
+pull: reject unsupported EXLR8 node profiles before bulk downloads
+
+dflash2: add opt-in compact draft vocabulary head (TF_DFLASH2_PRUNED_VOCAB, default off)
+
+vulkan_tf: skip host-ptr zero-copy safetensors import on Intel UMA by default
+
+hip(contract): add compiler-bound gfx942 CDNA3 wave64 resource records and live limits gate
+
+flashnext(hip): load and serve EXL3 checkpoints behind strict opt-in TF_FLASHNEXT_HIP_EXL3 (thanks @jayleaton)
+
+metal core: export artifact_resolution and drafter_release so Mac CLI tests compile (thanks @karthikodes)
+
+Qwen4 CUDA: opt-in EXL3 routed-expert and grouped shared-projection overlap with strict startup flag validation and fail-closed side-stream completion checks (off by default). Thanks to @aakaash9.
+
+Qwen27 Metal: expose reply gpu_seconds without TF_Q27_PROFILE
+
+
+
+flashnext/cuda: add opt-in bit-exact parallel-V GDN prefill kernel with CUDA contract tests and controls.
+
+Nanbeige4.3-3B INT4 on Intel Gen12LP (Iris Xe): packed INT4/INT8 weights, single-stream serving up to 2K context, and startup admission guards. Thanks to @jschmied.
+
+Flash Next HIP: paged device KV cache on a shared HIP VMM pool with checked retirement, cross-slot flush ordering, and failure ownership retention. Thanks to @jayleaton.
+
+DeepSeek-V4.1: opt-in `TF_DSV41_HYBRID_SPARK` 32/64-row post-MTP copy tail and concave verify cap with strict startup validation (off by default). Thanks to @micachi.
+
+Metal: opt-in `TF_EXL3_METAL_SMALL_M=1` shares decoded EXL3 weights across 2..32 rows in small-M Metal tiles, preserving the solo-row FP32 TwoSum chain.
+
+Server: opt-in `x-tensorfold-normalize-arguments: true` tool annotation normalizes schema-typed tool-call arguments across JSON and XML streaming reply parsers while leaving legacy behavior unchanged when omitted or false.
+
+Metal: add opt-in paired query heads for long contiguous Qwen3.5 prefill with TF_QWEN35_HEAD_PAIR=1; keep the default attention path unchanged.
+
+HIP: `tf-hip-kernel-contract` runs on GPUs that report target-feature suffixes, such as MI300X's `gfx942:sramecc+:xnack-`, with kernels built for `gfx942`; a different base or a feature the build requires still fails.
+
+MOSS-Image shares transformer schedule and weight names across CUDA and Metal while preserving each backend's scratch and capability gates. Thanks @lxman.
+
+cuda(qwen3.5): add default-off NVFP4 prompt projection tiles and refresh forced-path coverage.
+
+XPU refuses disk prompt caching by name for LFM3 and Nemotron and serves LFM3 replies that exactly fill the context window. Thanks @jschmied.
+
+Metal TFQ5: use precise reciprocal square root in the fused expert down/RMSNorm operator and add replacement-byte contracts. Thanks @davesecops.
+
+Drama 3 shares TTS burst scheduling and WAV encoding across CUDA and Metal while preserving each backend's audio flush order. Thanks @lxman.
+
+HIP: remove gfx942 minimum-occupancy preferences from sparse tree, sparse-lane and Inkling expert declarations while retaining thread limits and other targets.
+
+Gemma4 Metal: add opt-in elastic shared prompt-cache pool and conversation snapshot recovery.
+
+Auto-fit: price Llama and Qwen3.8-27B Metal startup from native admission, including selected Qwen prompt-stage scratch and named unpriced-component refusals.
+
+CUDA Inkling 2 Mini: combine decode MoE outputs two columns per lane with one warp per 64 columns, preserving ascending expert-order rounding. Thanks @lotar.
+
+- exl3/metal: fuse rotate-in into the opt-in row walk when staging fits, retaining the default and fallback paths (#7746).
+
+qwen35(metal): add opt-in TF_QWEN35_FORK_PREFILL=1 raw prompt tail checkpoint retention
+
+inkling2/metal: stream image-prefill feature chunks to the DFlash2 drafter without retaining whole-prompt taps.
+
+- tests: mark Windows XPU checkpoint-fixture shards sparse before writes and extension; preserve unsupported-filesystem fallback.
+
+hip(exl3): add routed expert-stack rot_in/linear and fp16 plain linear kernels
+
+fit: wire runtime hardware probes, Qwen4 planning, and native Metal low-memory planner export for tensorfold fit and serve --auto-fit.
+
+cuda: group native Qwen4 TFQ5 prefill rows by expert with budgeted scratch
+
+cuda: add sm_121a fused MoE router top-k kernel and host contract coverage
+
+qwen4(metal): add GDN fast_split contract oracle and R1 loader cleanup
+
+mlx_tf: order tfq5_moe_down_rmsnorm_sum_bf16 y_tmp scratch with device memory barriers
+
+lanes: guard markTrimmed when a grant starts past the stream length
+
+Prompt cache: add a disabled-by-default, backend-agnostic interface for delete-only copy-on-write KV splices.
+
+cuda: add sm_121a fused MoE router top-k kernel and host contract coverage
+
+qwen4(metal): add GDN fast_split contract oracle and R1 loader cleanup
+
+mlx_tf: order tfq5_moe_down_rmsnorm_sum_bf16 y_tmp scratch with device memory barriers
+
+lanes: guard markTrimmed when a grant starts past the stream length
+
+Prompt cache: add a disabled-by-default, backend-agnostic interface for delete-only copy-on-write KV splices.
+
+flashnext(cuda): add bit-exact small-M MXFP8 HC readout kernels with 2-warp SK=8 down+act and 128-CTA up+mix
+
+qwen4(metal): add GDN fast_split contract oracle and R1 loader cleanup
+
+mlx_tf: order tfq5_moe_down_rmsnorm_sum_bf16 y_tmp scratch with device memory barriers
+
+lanes: guard markTrimmed when a grant starts past the stream length
+
+Prompt cache: add a disabled-by-default, backend-agnostic interface for delete-only copy-on-write KV splices.
+
+qwen4(metal): add GDN fast_split contract oracle and R1 loader cleanup
+
+mlx_tf: order tfq5_moe_down_rmsnorm_sum_bf16 y_tmp scratch with device memory barriers
+
+lanes: guard markTrimmed when a grant starts past the stream length
+
+Prompt cache: add a disabled-by-default, backend-agnostic interface for delete-only copy-on-write KV splices.
+
+mlx_tf: order tfq5_moe_down_rmsnorm_sum_bf16 y_tmp scratch with device memory barriers
+
+lanes: guard markTrimmed when a grant starts past the stream length
+
+Prompt cache: add a disabled-by-default, backend-agnostic interface for delete-only copy-on-write KV splices.
+
+inkling2(cuda): stop paying the DFlash2 drafter during prompt passes and multi-row steps
+
+lanes: guard markTrimmed when a grant starts past the stream length
+
+Prompt cache: add a disabled-by-default, backend-agnostic interface for delete-only copy-on-write KV splices.
+
+lanes: guard markTrimmed when a grant starts past the stream length
+
+Prompt cache: add a disabled-by-default, backend-agnostic interface for delete-only copy-on-write KV splices.
+
 CLI: list the pinned Inkling 2 Mini NVFP4 checkpoint with a plain Metal recipe and context-aware memory caveats.
 
 HIP (Flash Next): add BF16 WMMA indexer scores and 256K held-key selection.
-
-
 
 cuda: size Qwen3.5 disk-reuse startup probe window to lane capacity so 4K context windows start cleanly
 
@@ -17,8 +149,6 @@ cuda: add opt-in fouroversix_mae adaptive NVFP4 block scaling helpers and C++17 
 cuda: add sm_121a fused MoE router top-k kernel and host contract coverage
 
 Nanbeige4.3-3B CUDA: serve INT4 release on GB10 through shared pack-quantized reader (#7736)
-
-
 
 Nanbeige4.3-3B CUDA: serve INT4 release on GB10 through shared pack-quantized reader (#7736)
 

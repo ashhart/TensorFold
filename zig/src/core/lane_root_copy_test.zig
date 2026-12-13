@@ -62,7 +62,7 @@ const Box = struct {
 };
 
 test "root copy: the production lane host serves copied requests without positive head depths" {
-    var m: lanes.Model = .{ .exact_width = 16, .batch_rows = 32, .hidden_rows = true, .context_copies = true, .copy_match = 3, .mtp = true, .speculate = true, .speculate_early = true, .drafts = 6, .draft_streams = true };
+    var m: lanes.Model = .{ .exact_width = 16, .batch_rows = 32, .hidden_rows = true, .context_copies = true, .copy_match = 3, .mtp = true, .shared_costs = &.{ .{ .width = 1, .ms = 1 }, .{ .width = 32, .ms = 32 } }, .speculate = true, .speculate_early = true, .drafts = 6, .draft_streams = true };
     m.root_copies = true;
     var cfg = try lanes.Config.init(a, m, 16, 15);
     defer cfg.deinit(a);
@@ -130,7 +130,7 @@ test "root copy: edit-cache policy is frozen at startup before checkpoint planni
 }
 
 test "root copy: worker telemetry reports independent vote activity and effective scoped edit-cache policy" {
-    const m: lanes.Model = .{ .exact_width = 16, .batch_rows = 32, .hidden_rows = true, .root_copies = true, .context_copies = true, .mtp = true, .speculate = true, .drafts = 4, .draft_streams = true };
+    const m: lanes.Model = .{ .exact_width = 16, .batch_rows = 32, .hidden_rows = true, .root_copies = true, .context_copies = true, .mtp = true, .shared_costs = &.{ .{ .width = 1, .ms = 1 }, .{ .width = 32, .ms = 32 } }, .speculate = true, .drafts = 4, .draft_streams = true };
     const Cell = struct { edit: bool = false, vote: bool = false, override: ?bool = null, wrong: bool = false };
     for ([_]Cell{ .{}, .{ .edit = true }, .{ .vote = true }, .{ .edit = true, .vote = true }, .{ .edit = true, .vote = true, .override = false }, .{ .override = true }, .{ .edit = true, .override = false }, .{ .vote = true, .wrong = true } }) |cell| {
         var cfg = try lanes.Config.init(a, m, 16, 15);

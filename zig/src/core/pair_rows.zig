@@ -118,12 +118,12 @@ threadlocal var raised = false;
 /// This thread at the user-interactive QoS once: busy CPUs must not delay the pair's sends and commands.
 pub fn raise() void {
     if (raised) return;
-    _ = platform.c.pthread_set_qos_class_self_np(.USER_INTERACTIVE, 0);
+    if (comptime @import("builtin").os.tag == .macos) _ = platform.c.pthread_set_qos_class_self_np(.USER_INTERACTIVE, 0);
     raised = true;
 }
 
 fn ticksNow() u64 {
-    return platform.c.mach_absolute_time();
+    return platform.machAbsoluteTime();
 }
 
 /// A short sleep, for the host threads' waits that are not on the seam's critical path.

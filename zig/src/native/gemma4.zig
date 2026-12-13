@@ -40,6 +40,7 @@ pub const Host = struct {
         const h: *Host = @ptrCast(@alignCast(ctx));
         h.host.stop();
         if (h.cache) |*store| disk.close(h, store);
+        if (h.host.elastic) |pool| pool.destroy(h.gpa);
         h.core.deinit();
         if (h.wrap) |*w| w.deinit();
         g.residency.drop(h);
@@ -145,6 +146,15 @@ fn start(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Open, 
     errdefer if (h.cache) |*store| disk.close(h, store);
     try disk.attach(h, o, a, problem);
     h.host.prefix.discover = drafter == null and o.vision == null and (@import("sys").environment.read(u32, "TF_GEMMA4_FORK_PREFILL", 0) catch 0) == 1;
+    const pool_path = @import("sys").environment.path("TENSORFOLD_GEMMA_CACHE_POOL", @import("sys").environment.rawText("TENSORFOLD_GEMMA_CACHE_POOL")) catch {
+        problem.* = "TENSORFOLD_GEMMA_CACHE_POOL: expected an absolute local pool directory, unset or blank";
+        return error.Refused;
+    };
+    if (pool_path) |path| api.LaneHost.Elastic.attach(&h.host, path) catch |err| {
+        problem.* = try std.fmt.allocPrint(a, "TENSORFOLD_GEMMA_CACHE_POOL could not reserve its minimum ({s}). Use an initialized pool and a text-only conversation store without --spill-gib.", .{@errorName(err)});
+        return error.Refused;
+    };
+    errdefer if (h.host.elastic) |pool| pool.destroy(h.gpa);
     h.warm = .{ .queue = model.queue };
     g.residency.hold(h) catch |err| std.log.warn("gemma4: no residency set ({s}); the first request after an idle second re-wires the weights", .{@errorName(err)});
     errdefer g.residency.drop(h);

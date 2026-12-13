@@ -110,13 +110,13 @@ pub fn destroy(p: ?*Prof, gpa: std.mem.Allocator) void {
 
 /// A clock reading for `since`, or 0 with the profile off.
 pub fn tick(p: ?*Prof) u64 {
-    return if (p != null) platform.c.mach_absolute_time() else 0;
+    return if (p != null) platform.machAbsoluteTime() else 0;
 }
 
 /// The host time from `t0` added to this round's `which` phase.
 pub fn since(p: ?*Prof, which: Metric, t0: u64) void {
     const q = p orelse return;
-    q.pend[@backingInt(which)] += millis(platform.c.mach_absolute_time() -| t0);
+    q.pend[@backingInt(which)] += millis(platform.machAbsoluteTime() -| t0);
 }
 
 fn millis(ticks: u64) f64 {
@@ -143,7 +143,7 @@ pub fn window(p: *Prof, w: Window) void {
 /// The window's picks are on the host: the lane core's accept time starts.
 pub fn verified(p: ?*Prof) void {
     const q = p orelse return;
-    q.verify_end = platform.c.mach_absolute_time();
+    q.verify_end = platform.machAbsoluteTime();
     q.lane_open = true;
 }
 
@@ -152,7 +152,7 @@ pub fn laneEnd(p: ?*Prof) void {
     const q = p orelse return;
     if (!q.lane_open) return;
     q.lane_open = false;
-    q.pend[@backingInt(Metric.lane)] += millis(platform.c.mach_absolute_time() -| q.verify_end);
+    q.pend[@backingInt(Metric.lane)] += millis(platform.machAbsoluteTime() -| q.verify_end);
 }
 
 /// One stream's keep: `kept` of the window's `rows` stay.

@@ -70,7 +70,15 @@ pub fn ceiling(total: u64, most: u64, text: ?[]const u8) error{BadLoadLimit}!Cei
 pub const ram = mtl.ResidencySet.totalRam;
 
 /// The shared process-footprint reader used by load accounting and prompt-cache sizing.
-pub const footprint = @import("sys").memory_policy.footprint;
+pub fn footprint() ?u64 {
+    if (comptime builtin.os.tag == .linux and !builtin.is_test) {
+        if (mtl.Device.init()) |dev| {
+            defer dev.deinit();
+            return dev.allocated();
+        } else |_| {}
+    }
+    return @import("sys").memory_policy.footprint();
+}
 
 /// The Mac hosts' session peak: the footprint's high-water mark since the last `reset_peak`.
 var host_peak: std.atomic.Value(u64) = .init(0);
@@ -367,4 +375,9 @@ test "Nemotron Metal automatic --parallel leaves prompt cache room at 48 and 64 
     var off = auto;
     off.prompt_cache_gib = 0;
     try std.testing.expectEqual(left64, automaticStreamRoom(left64, unit, scratch_fixed, off));
+}
+
+test "Linux host footprint query needs no Metal device ABI" {
+    if (comptime builtin.os.tag != .linux) return error.SkipZigTest;
+    try std.testing.expectEqual(@as(?u64, null), footprint());
 }

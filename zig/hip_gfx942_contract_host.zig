@@ -12,7 +12,7 @@ test "contract dtype follows native capabilities and refuses unknown targets" {
     try std.testing.expectError(error.UnknownArchitecture, kit.actFor("gfx942:"));
 }
 
-test "default HIP audit plans every measured RDNA row and RED control while gfx942 stays unqualified" {
+test "default HIP audit plans every measured RDNA row and RED control while gfx942 uses separate compiler-bound records" {
     const t = std.testing;
     const limits = core.contract.limits;
     const records = core.contract.hip_records;
@@ -31,4 +31,7 @@ test "default HIP audit plans every measured RDNA row and RED control while gfx9
     try t.expectEqual(measured.len + 1, bringup.len);
     try t.expectEqualStrings("gfx942", bringup[measured.len]);
     try t.expectError(error.UnqualifiedArchitecture, hip.caps.resourceIndex(bringup[measured.len], limits.rdna));
+    const cdna = records.gfx942;
+    try cdna.validate();
+    try t.expectEqual(@as(usize, 0), try hip.caps.resourceIndex(bringup[measured.len], [_]cdna.Architecture{cdna.architecture}));
 }
