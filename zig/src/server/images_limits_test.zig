@@ -73,6 +73,21 @@ const FitsCounter = struct {
     }
 };
 
+const StrictEnv = struct {
+    saved: ?[:0]u8,
+    fn set(val: ?[:0]const u8) !StrictEnv {
+        const name = "TENSORFOLD_HTTP_STRICT_INPUT_LIMITS";
+        const prev = if (std.c.getenv(name)) |v| try t.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+        _ = if (val) |v| @import("sys").env.setenv(name, v, 1) else @import("sys").env.unsetenv(name);
+        return .{ .saved = prev };
+    }
+    fn deinit(s: StrictEnv) void {
+        const name = "TENSORFOLD_HTTP_STRICT_INPUT_LIMITS";
+        _ = if (s.saved) |v| @import("sys").env.setenv(name, v, 1) else @import("sys").env.unsetenv(name);
+        if (s.saved) |v| t.allocator.free(v);
+    }
+};
+
 const DummyEngine = struct {
     vision: ?api.Vision = null,
     audio: ?api.AudioOffer = null,
@@ -175,13 +190,8 @@ test "vision image limits: dynamic refusal messages report the effective side, p
 }
 
 test "vision image limits: raised encoded bytes auto-scale request total and HTTP body limit" {
-    const strict_name = "TENSORFOLD_HTTP_STRICT_INPUT_LIMITS";
-    const saved_strict = if (std.c.getenv(strict_name)) |v| try t.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
-    defer {
-        _ = if (saved_strict) |v| @import("sys").env.setenv(strict_name, v, 1) else @import("sys").env.unsetenv(strict_name);
-        if (saved_strict) |v| t.allocator.free(v);
-    }
-    _ = @import("sys").env.unsetenv(strict_name);
+    const strict_env = try StrictEnv.set(null);
+    defer strict_env.deinit();
 
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
@@ -237,13 +247,8 @@ test "vision image limits: raised encoded bytes auto-scale request total and HTT
 }
 
 test "HTTP limits: strict per-request pixel ceiling keeps 32 MiPixels default and scales when raised" {
-    const name = "TENSORFOLD_HTTP_STRICT_INPUT_LIMITS";
-    const saved = if (std.c.getenv(name)) |v| try t.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
-    defer {
-        _ = if (saved) |v| @import("sys").env.setenv(name, v, 1) else @import("sys").env.unsetenv(name);
-        if (saved) |v| t.allocator.free(v);
-    }
-    try t.expectEqual(@as(c_int, 0), @import("sys").env.setenv(name, "1", 1));
+    const strict_env = try StrictEnv.set("1");
+    defer strict_env.deinit();
 
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
@@ -337,6 +342,8 @@ test "prepared-image cache: unscoped, implicit default and explicit default with
 }
 
 test "vision image limits: GLM-OCR chat resolves family 32 MiP default across unset, side-only, explicit and raised" {
+    const strict_env = try StrictEnv.set(null);
+    defer strict_env.deinit();
     const GlmOffer = struct {
         calls: u32 = 0,
         fn prepare(ctx: *anyopaque, a: std.mem.Allocator, bytes: []const u8, _: u32) anyerror!api.PreparedImage {
@@ -387,6 +394,50 @@ test "vision image limits: GLM-OCR chat resolves family 32 MiP default across un
     try t.expectEqualStrings("image 1 exceeds the limits: 10 MB encoded, 8192 pixels a side, 40000000 pixels", cx.message);
 }
 
+test "HTTP limits: strict GLM-OCR multi-image aggregate keeps 32 MiP default until --vision-max-pixels is set" {
+    const strict_env = try StrictEnv.set("1");
+    defer strict_env.deinit();
+
+    const GlmOffer = struct {
+        fn prepare(_: *anyopaque, a: std.mem.Allocator, bytes: []const u8, _: u32) anyerror!api.PreparedImage {
+            const lim = picture.effectiveLimitsWithDefaults(.{ .pixels = 32 << 20 });
+            if (@import("ocr/size.zig").of(bytes)) |wh| try lim.fits(wh[0], wh[1]);
+            return .{ .pixels = try a.alloc(f32, 0), .gh = 1, .gw = 1, .tokens = 1, .hash = 1 };
+        }
+        fn vision(self: *@This()) api.Vision {
+            return .{ .ctx = self, .prepare = prepare, .image_token = 9, .image_tokens = 64, .max_images = 4, .default_picture_limits = .{ .pixels = 32 << 20 } };
+        }
+    };
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var glm: GlmOffer = .{};
+    var cx: Cx = .{ .a = a };
+    const u_scan = try pngDataUrl(a, 4576, 3900);
+    const u_16m = try pngDataUrl(a, 8192, 2048);
+    const u_a4 = try pngDataUrl(a, 4960, 7016);
+    const m2_scan = try imageMessages(a, &.{ u_scan, u_scan });
+
+    // Unset and side-only keep the 32 MiP strict request total (refusing 2 x 17.8 MP = 35.7 MP)
+    _ = (try images.expandWithLimits(glm.vision(), null, images.MarkText.text(), &cx, try imageMessages(a, &.{u_scan}), &[_]u32{9}, 0, .{}, null)).?;
+    try t.expectError(error.Refused, images.expandWithLimits(glm.vision(), null, images.MarkText.text(), &cx, m2_scan, &[_]u32{ 9, 9 }, 0, .{}, null));
+    try t.expectEqualStrings("the request's images exceed 32 MiPixels decoded", cx.message);
+    const side_only = (vision_limits_cli.Limits{ .max_side = 16384, .side_set = true }).imageLimits(null);
+    try t.expectError(error.Refused, images.expandWithLimits(glm.vision(), null, images.MarkText.text(), &cx, m2_scan, &[_]u32{ 9, 9 }, 0, side_only, null));
+    try t.expectEqualStrings("the request's images exceed 32 MiPixels decoded", cx.message);
+
+    // Explicit 16777216 keeps 32 MiP total; raised 40000000 scales to 80,000,000 total (admitting 2 x 34.8 MP)
+    const exp_16m = (vision_limits_cli.Limits{ .max_pixels = 16 << 20, .pixels_set = true }).imageLimits(null);
+    _ = (try images.expandWithLimits(glm.vision(), null, images.MarkText.text(), &cx, try imageMessages(a, &.{ u_16m, u_16m }), &[_]u32{ 9, 9 }, 0, exp_16m, null)).?;
+    try t.expectError(error.Refused, images.expandWithLimits(glm.vision(), null, images.MarkText.text(), &cx, try imageMessages(a, &.{ u_16m, u_16m, u_16m }), &[_]u32{ 9, 9, 9 }, 0, exp_16m, null));
+    try t.expectEqualStrings("the request's images exceed 32 MiPixels decoded", cx.message);
+    const hi_40m = (vision_limits_cli.Limits{ .max_pixels = 40_000_000, .pixels_set = true }).imageLimits(null);
+    const x2 = (try images.expandWithLimits(glm.vision(), null, images.MarkText.text(), &cx, try imageMessages(a, &.{ u_a4, u_a4 }), &[_]u32{ 9, 9 }, 0, hi_40m, null)).?;
+    try t.expectEqual(@as(usize, 2), x2.images.len);
+    try t.expectError(error.Refused, images.expandWithLimits(glm.vision(), null, images.MarkText.text(), &cx, try imageMessages(a, &.{ u_a4, u_a4, u_a4 }), &[_]u32{ 9, 9, 9 }, 0, hi_40m, null));
+    try t.expectEqualStrings("the request's images exceed 80000000 pixels decoded", cx.message);
+}
+
 test "vision image limits: OCR byte override stays intact while server decoded limits apply" {
     var text: TestText = .{};
     var eng: DummyEngine = .{};
@@ -415,13 +466,8 @@ test "vision image limits: OCR byte override stays intact while server decoded l
 }
 
 test "HTTP limits: strict JSON rejects over-1 MiB inline strings while strict URL fetch admits raised images" {
-    const name = "TENSORFOLD_HTTP_STRICT_INPUT_LIMITS";
-    const saved = if (std.c.getenv(name)) |v| try t.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
-    defer {
-        _ = if (saved) |v| @import("sys").env.setenv(name, v, 1) else @import("sys").env.unsetenv(name);
-        if (saved) |v| t.allocator.free(v);
-    }
-    try t.expectEqual(@as(c_int, 0), @import("sys").env.setenv(name, "1", 1));
+    const strict_env = try StrictEnv.set("1");
+    defer strict_env.deinit();
 
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();

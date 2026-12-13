@@ -30,7 +30,9 @@ const tolerance = 2.0; // max_pixels_tolerance
 const cap_pixels = 1024 * 1024; // the d1 recipe's MAX_PIXELS
 
 pub const max_grid = 10; // max_tiles: a grid is at most 10 tiles a side
+pub const max_patches = max_tokens * downsample * downsample; // 1024 patches per tile (256 tokens)
 pub const patch_width = 3 * patch * patch;
+pub const PrepareError = Allocator.Error || error{TileTooLarge};
 
 /// The processor's candidate grids (columns, rows) for 2 to 10 tiles, in the order it tries them.
 const grids = [_][2]u8{ .{ 1, 2 }, .{ 2, 1 }, .{ 3, 1 }, .{ 1, 3 }, .{ 2, 2 }, .{ 4, 1 }, .{ 1, 4 }, .{ 5, 1 }, .{ 1, 5 }, .{ 1, 6 }, .{ 6, 1 }, .{ 3, 2 }, .{ 2, 3 }, .{ 7, 1 }, .{ 1, 7 }, .{ 4, 2 }, .{ 2, 4 }, .{ 1, 8 }, .{ 8, 1 }, .{ 1, 9 }, .{ 3, 3 }, .{ 9, 1 }, .{ 2, 5 }, .{ 5, 2 }, .{ 10, 1 }, .{ 1, 10 } };
@@ -275,12 +277,14 @@ pub const Marks = struct {
 };
 
 /// The size cap, then the processor: 512-pixel tiles and a thumbnail, or one tile; torch's uint8 bicubic.
-pub fn prepare(a: Allocator, rgb: Rgb) Allocator.Error!Picture {
+pub fn prepare(a: Allocator, rgb: Rgb) PrepareError!Picture {
+    const w, const h = cappedSize(rgb.width, rgb.height);
+    const sw, const sh = smartSize(w, h);
+    if ((sh / patch) * (sw / patch) > max_patches or (sh / patch) % downsample != 0 or (sw / patch) % downsample != 0)
+        return error.TileTooLarge;
     const capped = try cap(a, rgb);
     defer if (capped) |c| a.free(c.pixels);
     const src = capped orelse rgb;
-    const w, const h = .{ src.width, src.height };
-    const sw, const sh = smartSize(w, h);
     const cols: usize, const rows: usize = if (tooLarge(w, h)) closestGrid(w, h) else .{ 1, 1 };
     const count = rows * cols + @intFromBool(rows * cols > 1);
     const tiles = try a.alloc(Grid, count);
@@ -306,12 +310,20 @@ pub fn prepare(a: Allocator, rgb: Rgb) Allocator.Error!Picture {
     return .{ .patches = patches, .tiles = tiles, .rows = rows, .cols = cols };
 }
 
+/// Dimensions after the `cap_pixels` shrink, computed without allocating pixels.
+fn cappedSize(w: usize, h: usize) [2]usize {
+    if (w * h <= cap_pixels) return .{ w, h };
+    const s = @sqrt(@as(f64, cap_pixels) / @as(f64, @floatFromInt(w * h)));
+    return .{
+        @max(1, @as(usize, @intFromFloat(@as(f64, @floatFromInt(w)) * s))),
+        @max(1, @as(usize, @intFromFloat(@as(f64, @floatFromInt(h)) * s))),
+    };
+}
+
 /// A picture over `cap_pixels` shrunk to fit with Pillow's bicubic; null when it already fits.
 fn cap(a: Allocator, rgb: Rgb) Allocator.Error!?Rgb {
     if (rgb.width * rgb.height <= cap_pixels) return null;
-    const s = @sqrt(@as(f64, cap_pixels) / @as(f64, @floatFromInt(rgb.width * rgb.height)));
-    const w = @max(1, @as(usize, @intFromFloat(@as(f64, @floatFromInt(rgb.width)) * s)));
-    const h = @max(1, @as(usize, @intFromFloat(@as(f64, @floatFromInt(rgb.height)) * s)));
+    const w, const h = cappedSize(rgb.width, rgb.height);
     return .{ .width = w, .height = h, .pixels = try resample.resize(a, .pillow, .of(rgb.pixels, rgb.width, rgb.height), w, h) };
 }
 

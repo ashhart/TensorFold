@@ -138,7 +138,8 @@ pub fn resolveImageLimits(l: images.ImageLimits, defaults: @import("engine_api")
     const sc = scopedImageLimits(l);
     const side = sc.resolveSide(defaults.side);
     const pixels = sc.resolvePixels(defaults.pixels);
-    return .{ .bytes = l.bytes, .picture = .{ .side = side, .pixels = pixels }, .side_set = sc.side_set, .pixels_set = sc.pixels_set, .request_pixels = @max(l.request_pixels, pixels *| 2) };
+    const request_pixels = if (sc.pixels_set) @max(images.max_request_pixels, pixels *| 2) else l.request_pixels;
+    return .{ .bytes = l.bytes, .picture = .{ .side = side, .pixels = pixels }, .side_set = sc.side_set, .pixels_set = sc.pixels_set, .request_pixels = request_pixels };
 }
 
 /// Exact thread-scoped view of already-resolved `l`, preserving its explicitness bits verbatim.
@@ -167,6 +168,10 @@ pub fn dataUrlByteLen(url: []const u8, max: usize) ?usize {
         const decoded = (payload.len / 4) * 3 - pad;
         if (decoded > max) return null;
         for (payload[0 .. payload.len - pad]) |c| if (!isBase64Digit(c)) return null;
+        if (pad > 0) {
+            var tail: [3]u8 = undefined;
+            std.base64.standard.Decoder.decode(tail[0 .. 3 - pad], payload[payload.len - 4 ..]) catch return null;
+        }
         return decoded;
     }
     if (payload.len > max *| 3) return null;
@@ -322,5 +327,7 @@ test "vision image limits CLI: dataUrlByteLen validates base64 alphabet, padding
         "data:image/png;base64,====",
         "data:image/png;base64,A===",
         "data:image/png;base64,A=A=",
+        "data:image/png;base64,TR==",
+        "data:image/png;base64,TWF=",
     }) |malformed| try std.testing.expectEqual(@as(?usize, null), dataUrlByteLen(malformed, 1024));
 }

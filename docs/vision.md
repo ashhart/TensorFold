@@ -182,7 +182,8 @@ the per-image decode and byte limits from their defaults:
 
 Per-request ceilings scale automatically when these flags rise above their defaults: total encoded image bytes per
 request is `max(20 MiB, 2 × --vision-max-image-bytes)`, strict per-request decoded pixels
-(`TENSORFOLD_HTTP_STRICT_INPUT_LIMITS=1`) is `max(32 MiP, 2 × effective per-image pixels)`, and when
+(`TENSORFOLD_HTTP_STRICT_INPUT_LIMITS=1`) stays at 32 MiP across all engines when `--vision-max-pixels` is unset and
+scales as `max(32 MiP, 2 × --vision-max-pixels)` when explicitly set, and when
 `--vision-max-image-bytes` exceeds 10 MiB the HTTP request body limit scales as
 `max(route base, 4 × ceil(total / 3) + 4 MiB)` (the route's base floor still applies when the scaled value is smaller,
 such as 10 MiB + 1 byte):
@@ -198,10 +199,12 @@ such as 10 MiB + 1 byte):
   `--vision-max-image-bytes`), so three 7 MiB pictures exceed the default 20 MiB aggregate unless
   `--vision-max-image-bytes` is raised. Under strict mode (`TENSORFOLD_HTTP_STRICT_INPUT_LIMITS=1`), LFM2 preflights
   recognized PNG/JPEG/WebP header dimensions against the per-request decoded pixel budget before decoding.
-- **GLM-OCR chat defaults and refusals:** GLM-OCR chat keeps its 32 MiP per-image decoded default (and 64 MiP strict
-  per-request total) when `--vision-max-pixels` is unset; setting `--vision-max-pixels` (including explicitly to
-  `16777216`) or `--vision-max-side` overrides the corresponding ceiling for both preparation and refusals. Refusals
-  report the active resolved ceilings (whole MiB/MiP when exact, exact bytes/pixels otherwise).
+- **GLM-OCR chat defaults and refusals:** GLM-OCR chat keeps its 32 MiP per-image decoded default when
+  `--vision-max-pixels` is unset while keeping the 32 MiP strict per-request total across all engines until
+  `--vision-max-pixels` is explicitly set; setting `--vision-max-pixels` (including explicitly to `16777216`) or
+  `--vision-max-side` overrides the corresponding ceiling for both preparation and refusals. Refusals report the active
+  resolved ceilings (whole MiB/MiP when exact, exact bytes/pixels otherwise), and inputs whose resized dimensions exceed
+  GLM-OCR's 16,384-pixel model output bound are refused naming that model output limit.
 - **Anthropic `/v1/messages/count_tokens`:** counts rendered image placeholders without decoding or fetching media
   (matching [the API reference](api.md#anthropic-messages)); `/v1/messages` generation enforces the configured image
   limits.

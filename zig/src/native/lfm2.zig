@@ -128,7 +128,10 @@ const Engine = struct {
             var problem: []const u8 = "";
             const rgb = lfm2.image.loadWithBudget(io, a, url, &budget, &problem) catch return error.Failed;
             const decoded = rgb orelse return refuse(d, problem);
-            pic.* = lfm2.image.prepare(a, decoded) catch return error.Failed;
+            pic.* = lfm2.image.prepare(a, decoded) catch |err| switch (err) {
+                error.TileTooLarge => return refuse(d, "image geometry exceeds LFM2's 1024-patch per-tile limit"),
+                error.OutOfMemory => return error.Failed,
+            };
             pic.appendIds(a, &ids, marks) catch return error.Failed;
         }
         ids.appendSlice(a, d.trunk[d.at..]) catch return error.Failed;
@@ -255,4 +258,50 @@ test "LFM2 native loadPictures enforces 3x7 MiB aggregate boundary and strict he
     var d_strict: api.Decision = .{ .trunk = &trunk, .at = 1, .pictures = &strict_urls, .max_request_pixels = 10_000_000 };
     try std.testing.expectError(error.Refused, Engine.loadPictures(std.testing.io, a, &marks, &d_strict, pics[0..1]));
     try std.testing.expectEqualStrings("the request's images exceed 10000000 pixels decoded", d_strict.problem);
+}
+
+test "LFM2 native loadPictures refuses thin pictures past 1024 patches under raised side limits and keeps 8192x16" {
+    const strict_name = "TENSORFOLD_HTTP_STRICT_INPUT_LIMITS";
+    const saved = if (std.c.getenv(strict_name)) |v| try std.testing.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer {
+        _ = if (saved) |v| @import("sys").env.setenv(strict_name, v, 1) else @import("sys").env.unsetenv(strict_name);
+        if (saved) |v| std.testing.allocator.free(v);
+    }
+    _ = @import("sys").env.unsetenv(strict_name);
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const b64 = std.base64.standard.Encoder;
+    const pl = @import("sys").picture_limits;
+    const marks: lfm2.image.Marks = .{ .image = 10, .start = 11, .end = 12, .thumbnail = 13, .tiles = @splat(@splat(14)) };
+    const trunk = [_]u32{ 1, 2 };
+    const pics = try a.alloc(lfm2.image.Picture, 1);
+
+    const raised = pl.enter(.{ .side = 9216, .pixels = core.picture.max_pixels, .side_set = true });
+    defer raised.deinit();
+
+    for ([_][2]u32{ .{ 8192, 16 }, .{ 16, 8192 } }) |wh| {
+        const png = try core.picture.test_png.solid(a, wh[0], wh[1]);
+        const enc = try a.alloc(u8, b64.calcSize(png.len));
+        _ = b64.encode(enc, png);
+        const url = try std.fmt.allocPrint(a, "data:image/png;base64,{s}", .{enc});
+        const urls = [_][]const u8{url};
+        var d: api.Decision = .{ .trunk = &trunk, .at = 1, .pictures = &urls };
+        const expanded = try Engine.loadPictures(std.testing.io, a, &marks, &d, pics);
+        try std.testing.expect(expanded.len > trunk.len);
+        try std.testing.expectEqual(@as(usize, 1), pics[0].tiles.len);
+        try std.testing.expectEqual(lfm2.image.max_patches, pics[0].tiles[0].h * pics[0].tiles[0].w);
+    }
+
+    for ([_][2]u32{ .{ 9216, 16 }, .{ 16, 9216 } }) |wh| {
+        const png = try core.picture.test_png.solid(a, wh[0], wh[1]);
+        const enc = try a.alloc(u8, b64.calcSize(png.len));
+        _ = b64.encode(enc, png);
+        const url = try std.fmt.allocPrint(a, "data:image/png;base64,{s}", .{enc});
+        const urls = [_][]const u8{url};
+        var d: api.Decision = .{ .trunk = &trunk, .at = 1, .pictures = &urls };
+        try std.testing.expectError(error.Refused, Engine.loadPictures(std.testing.io, a, &marks, &d, pics));
+        try std.testing.expectEqualStrings("image geometry exceeds LFM2's 1024-patch per-tile limit", d.problem);
+    }
 }

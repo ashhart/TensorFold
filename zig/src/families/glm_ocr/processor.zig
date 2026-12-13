@@ -4,8 +4,17 @@ const picture = @import("core").picture;
 const c = @import("config.zig");
 const Allocator = std.mem.Allocator;
 pub const input_limits: picture.Limits = .{ .pixels = 32 << 20 };
-const output_limits: picture.Limits = .{ .side = 16384, .pixels = c.max_pixels / c.temporal };
-pub const Error = picture.Error || error{ BadPixels, AspectRatio, ImageBudget, ContextExceeded };
+pub const output_max_side = 16384;
+const output_limits: picture.Limits = .{ .side = output_max_side, .pixels = c.max_pixels / c.temporal };
+pub const Error = picture.Error || error{ BadPixels, AspectRatio, ImageBudget, ContextExceeded, OutputOversized };
+
+/// Explains GLM-OCR processor geometry refusals while preserving optional-library error explanations.
+pub fn explain(err: anyerror) ?[]const u8 {
+    return switch (err) {
+        error.OutputOversized => "image exceeds GLM-OCR's 16384-pixel model output limit",
+        else => @import("sys").optional_libraries.explain(err),
+    };
+}
 
 /// Active input limits: explicit server settings when set, otherwise GLM-OCR's 8192 px/side and 32 MiP default.
 pub fn effectiveInputLimits() picture.Limits {
@@ -55,7 +64,10 @@ pub fn geometry(height: usize, width: usize) Error!Geometry {
         wb = @ceil(w * beta / factor) * factor;
     }
     const g: Geometry = .{ .h = @intFromFloat(hb), .w = @intFromFloat(wb) };
-    try output_limits.fits(g.w, g.h);
+    output_limits.fits(g.w, g.h) catch |err| return switch (err) {
+        error.Oversized => error.OutputOversized,
+        error.Invalid => error.Invalid,
+    };
     return g;
 }
 
