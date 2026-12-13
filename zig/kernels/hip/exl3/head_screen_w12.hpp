@@ -1,4 +1,4 @@
-// Stage 1 (gfx12 FP16 WMMA): 4-bit screened scores + exact Cauchy-Schwarz upper bounds per 32-col wave + xstats.
+// gfx12 FP16 WMMA scores the codes4 layout and bounds each 32-column wave with Cauchy–Schwarz.
 __device__ __forceinline__ void screen4_w12_body(const HeadScreenArgs& a) {
     typedef _Float16 f16x8 __attribute__((ext_vector_type(8)));
     typedef float f32x8 __attribute__((ext_vector_type(8)));

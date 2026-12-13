@@ -1,5 +1,5 @@
 #pragma once
-// Exact lossless head screen (4-bit plane 1 + 4-bit column-major residual plane 2 + Cauchy-Schwarz L2 upper bounds):
+// Bound each residual plane and rescore the surviving blocks with exact mm16_list before selecting top-k.
 namespace tf_exl3 {
 struct HeadScreenPackArgs {
     const float* w;     // [128, N] fp32 rotated head columns for K-group g

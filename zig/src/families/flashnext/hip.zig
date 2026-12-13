@@ -24,6 +24,7 @@ pub const snapshot = @import("hip/snapshot.zig");
 pub const native = @import("hip/native.zig");
 
 test {
+    _ = @import("hip/head_screen_graph_test.zig");
     _ = config;
     _ = index;
     _ = plan;
