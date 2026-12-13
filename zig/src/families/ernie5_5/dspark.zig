@@ -51,7 +51,7 @@ pub const Draft = struct {
     kvn: u64,
     tok: u64, // i32 [rows][window + rows]: every block row's keys (the context's, then the block's), counts in cnt
     cnt: u64,
-    parts: cuda.mla.Partials,
+    hb: forward.HcaBufs,
     ev: u64, // bf16 [rank]: the previous token's Markov row
     bias: u64, // fp32 [vocab]: its bias on the next token's logits
     picks: u64, // i32 [2][rows]: each row's draft, then its fault (1: an output not finite)
@@ -61,7 +61,7 @@ pub const Draft = struct {
     picks_host: []i32,
     head: []u16, // bf16 [rows][hidden]: the block's head rows before the norm (for the float64 reference)
 
-    fn buf(x: *Draft, len: usize) !u64 {
+    pub fn buf(x: *Draft, len: usize) !u64 {
         return x.keep(try DeviceBuffer.alloc(x.m.d, @max(len, 4)));
     }
 
@@ -85,7 +85,7 @@ pub const Draft = struct {
         const v: usize = c.vocab;
         const width = window + rows;
         const nch = (width + hca_cuda.hca.chunk - 1) / hca_cuda.hca.chunk;
-        var x: Draft = .{ .gpa = gpa, .m = m, .w = w, .rows = rows, .part = 0, .fold_scale = 0, .proj = 0, .mx = 0, .kv = 0, .kvn = 0, .tok = 0, .cnt = 0, .parts = undefined, .ev = 0, .bias = 0, .picks = 0, .tok_host = &.{}, .cnt_host = &.{}, .picks_host = &.{}, .head = &.{} };
+        var x: Draft = .{ .gpa = gpa, .m = m, .w = w, .rows = rows, .part = 0, .fold_scale = 0, .proj = 0, .mx = 0, .kv = 0, .kvn = 0, .tok = 0, .cnt = 0, .hb = m.hb, .ev = 0, .bias = 0, .picks = 0, .tok_host = &.{}, .cnt_host = &.{}, .picks_host = &.{}, .head = &.{} };
         errdefer x.deinit();
         x.fold_scale = try x.keep(try DeviceBuffer.fromHost(m.d, std.mem.asBytes(&w.fold_scale)));
         const lane = &m.k.lane;
@@ -104,7 +104,8 @@ pub const Draft = struct {
         x.tok = try x.buf(rows * width * 4);
         x.cnt = try x.buf(rows * 4);
         const part = nch * rows * @as(usize, c.hca.heads);
-        x.parts = .{ .po = try x.buf(part * hca.head_dim * 4), .pm = try x.buf(part * 4), .pl = try x.buf(part * 4) };
+        if (m.split) try @import("work_rows.zig").fullHca(&x, &x.hb, c, rows);
+        x.hb.parts = .{ .po = try x.buf(part * hca.head_dim * 4), .pm = try x.buf(part * 4), .pl = try x.buf(part * 4) };
         x.ev = try x.buf(@as(usize, c.dspark.rank) * 2);
         x.bias = try x.buf(v * 4);
         x.picks = try x.buf(2 * rows * 4);
@@ -201,8 +202,8 @@ pub const Draft = struct {
                 try forward.mhcPre(k, s, c, wl.hyper[0], m.mix, m.res[cur], m.h, n);
             }
             const a = &wl.attention.hca;
-            var b = m.hb;
-            b.store, b.pos, b.tok, b.cnt, b.freq, b.parts = .{ x.store(ctx, i), m.posv + q0 * 4, x.tok, x.cnt, m.inv, x.parts };
+            var b = x.hb;
+            b.store, b.pos, b.tok, b.cnt, b.freq = .{ x.store(ctx, i), m.posv + q0 * 4, x.tok, x.cnt, m.inv };
             // q's and kv's down projections and norms; the block's keys at its rows after the window's, turned
             try k.mm(s, m.h, hidden, n, a.q_down, b.qr, .bf16);
             try k.mm(s, m.h, hidden, n, a.kv, b.kv, .bf16);
