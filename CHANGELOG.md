@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+build: add -Dmetal-lib option for Linux arm64 Metal builds
+
 pull: reject unsupported EXLR8 node profiles before bulk downloads
 
 dflash2: add opt-in compact draft vocabulary head (TF_DFLASH2_PRUNED_VOCAB, default off)
