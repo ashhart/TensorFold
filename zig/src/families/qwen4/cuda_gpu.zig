@@ -307,9 +307,15 @@ pub fn Gpu(comptime C: type) type {
             return .{ .buffer = v.buffer, .offset = v.offset, .rows = 1, .width = (v.len + 3) / 4, .kind = .f32 };
         }
         pub fn indexed(g: *Self, scratch: *Scratch, w: Model.Indexed, state: anytype, layer: usize, x: Tensor, y: Tensor) !void {
+            return g.indexedImpl(scratch, w, state, layer, x, y);
+        }
+        pub fn cacheIndexed(g: *Self, scratch: *Scratch, w: Model.Indexed, state: anytype, x: Tensor) !void {
+            return g.indexedImpl(scratch, w, state, 0, x, null);
+        }
+        fn indexedImpl(g: *Self, scratch: *Scratch, w: Model.Indexed, state: anytype, layer: usize, x: Tensor, output: ?Tensor) !void {
             var problem: cfg.Problem = .{};
             const geometry = try @import("cuda_attention.zig").Geometry.of(g.c, &problem);
-            const p: @import("cuda_attention.zig").Call = .{ .rows = x.rows, .start = state.base_pos, .capacity = state.layout.capacity, .eps = g.c.eps, .gate = false };
+            const p: @import("cuda_attention.zig").Call = .{ .rows = x.rows, .start = state.base_pos, .capacity = state.layout.capacity, .eps = g.c.eps, .gate = false, .cache_only = output == null };
             const z = try @import("cuda_attention.zig").sizes(geometry, p);
             const l = state.layout.layers[layer];
             const mark = scratch.used;
@@ -337,6 +343,7 @@ pub fn Gpu(comptime C: type) type {
             const start: i32 = @intCast(state.base_pos);
             try g.backend.write(buffers[1], views[1].offset, std.mem.asBytes(&start));
             try g.attention.?.encode(g.backend.stream, geometry, p, views);
+            const y = output orelse return;
             if (g.trace != null) {
                 try g.note(layer, "self_attn", "rotary_frequencies", views[6], 1, @max(@as(usize, 1), g.c.rotary / 2), .f32, 0);
                 try g.note(layer, "self_attn", "position_base", views[1], 1, 1, .i32, 0);
