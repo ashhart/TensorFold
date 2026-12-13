@@ -36,6 +36,8 @@ pub const metal_q8 = @import("metal_q8.zig");
 pub const metal_nax_q8 = @import("metal_nax_q8.zig");
 pub const metal_nax_q8_dense = @import("metal_nax_q8_dense.zig");
 pub const metal_nax_q8_pack = @import("metal_nax_q8_pack.zig");
+pub const metal_hc32_prefill = @import("metal_hc32_prefill.zig");
+pub const metal_int8_prefill = @import("metal_int8_prefill.zig");
 pub const metal_bf16_moe = @import("metal_bf16_moe.zig");
 pub const metal_fused_router = @import("metal_fused_router.zig");
 pub const metal_lm_head_argmax = @import("metal_lm_head_argmax.zig");
@@ -267,6 +269,8 @@ test {
     _ = @import("metal_safetensors_experts_test.zig");
     _ = @import("metal_safetensors_mmap_test.zig");
     _ = @import("metal_fused_router_test.zig");
+    _ = metal_hc32_prefill;
+    _ = metal_int8_prefill;
     _ = @import("hybrid_ngram");
 }
 pub const moe_quant = @import("moe_quant.zig");
