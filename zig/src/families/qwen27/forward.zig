@@ -182,10 +182,7 @@ pub const Stages = struct {
         if (dir) |d| {
             try norm_steer.encode(&m.kernels, d.plan, e, s.hidden, s.pending.?, wts.ref(layer.norm), f.get(.eps), f.get(.dims), s.residual, f.get(.input), f.get(.sums), d.buffer, h, s.rows);
         } else {
-            // Where the mixer's entry quants take tf_sq_nrm, this norm defers into them: each stages the
-            // same norm_xs row in place of X, and the first one writes the combined residual. A tap or
-            // stage_planes read of the residual between here and the mixer would race its HO write, and
-            // a folded/SN projection path has no scalar kernel to stage it in.
+            // input_norm defers into mixer tf_sq_nrm quants (first writes HO); barred when a tap/planes read races it.
             const mixer_scalar = switch (layer.mixer) {
                 .attention => |a| a.kv.n != 0,
                 .linear => |g| g.zba.n != 0,
@@ -257,15 +254,13 @@ pub const Stages = struct {
             if (s.reduce.?.broken()) return error.PairFailed;
             e.barrier();
         }
-        // ANE slices run the shared columns; the GPU adds its remaining columns. Hoisted so the norm's
-        // fused branch can tell whether the post-norm row also feeds the ANE share below.
+        // ANE slices run the shared columns and the GPU the rest; hoisted so the norm's fused branch can see it.
         const shared = if (m.ane) |sh| m.kernels.prompt and s.rows <= sh.capacity() else false;
         var fused_nrm = false;
         if (m.config.mhc_roles[index] != .none) {
             try @import("loop.zig").postMhcMid(&m.mhc.?, &m.kernels, m.config, layer, m.weights.mhc[m.config.exec_phys[index]], f, s.rows, e);
         } else {
-            // post_norm's only dense-path reader is gate_up: tf_sq_nrm stages the norm inside its scalar
-            // GEMV (and writes the combined residual), deleting the norm dispatch and its barrier edge.
+            // post_norm's only dense-path reader is gate_up: tf_sq_nrm stages the norm in its GEMV and writes HO.
             fused_nrm = !shared and layer.moe == null and s.reduce == null and
                 try m.kernels.nrmQuant(e, layer.gu, t.at(s.hidden, h), t.at(f.get(.output), h), wts.ref(layer.post_norm), f.get(.eps), t.at(s.residual, h), t.at(f.get(.mixed), layer.gu.n), h, t.n, m.config.shift_norms);
             if (!fused_nrm) try m.kernels.normShift(e, t.at(s.hidden, h), t.at(f.get(.output), h), wts.ref(layer.post_norm), f.get(.eps), t.dims, t.at(s.residual, h), t.at(f.get(.input), h), t.sums(f.get(.sums)), h, t.n, m.config.shift_norms);
@@ -344,7 +339,7 @@ pub const Stages = struct {
         }
         lane.enc.barrier();
         if (!glu_done) {
-            // Seam B: gate|up gives each rank its columns, so down_proj's full K needs the peer's; `.mlp` keeps it whole.
+            // Seam B: each rank holds its gate|up columns, so down_proj needs the peer's; `.mlp` keeps K whole.
             var down_in = t.at(f.get(.activated), width);
             const acts = if (s.reduce) |r| r.next() else null;
             if (acts) |sm| {

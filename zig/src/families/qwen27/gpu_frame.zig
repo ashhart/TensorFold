@@ -55,9 +55,7 @@ pub fn decodeSizes(config: Config, capacity: u32) [scratch_fields.len]usize {
     return result;
 }
 
-/// A norm deferred into the mixer's entry quants (tf_sq_nrm stages it in place of X): the pre-norm rows,
-/// the optional residual (input_norm has none — no add, no combined write), the norm weight, eps and the
-/// combined-residual target. `block()` sets it for one layer; the mixer's first fused quant writes `ho`.
+/// A norm deferred into the mixer's tf_sq_nrm entry quants; the first fused quant writes `ho`.
 pub const NrmCtx = struct { h: Ref, r: ?Ref, wt: Ref, eps: Ref, ho: Ref, width: u32, rows: u32, shift: bool };
 
 pub const Frame = struct {
