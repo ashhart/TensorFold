@@ -15,7 +15,7 @@ pub fn Weights(comptime C: type) type {
         a: std.mem.Allocator,
         upload: U.Uploader,
         dense: C.exl3.Dense,
-        pair: C.exl3_group.Group,
+        pair: C.exl3.proj_group.Group,
         experts: E.Experts,
         layers: []E.Layer,
         storage: C.DeviceBuffer,
@@ -139,7 +139,7 @@ pub fn Weights(comptime C: type) type {
                 gate.n = @intCast(c.intermediate);
                 break :blk gate;
             };
-            const rows = C.exl3_group.max_rows;
+            const rows = C.exl3.proj_group.max_rows;
             const pair = 2 * (rows * c.hidden * 2 + C.exl3.Linear.zBytes(shared, rows) + C.exl3.Linear.counterBytes(shared));
             return pair + C.exl3.Linear.zBytes(w, 128) + C.exl3.Linear.counterBytes(w) + 128 * c.wide() * 2 + (16 << 20);
         }
@@ -173,7 +173,7 @@ pub fn Weights(comptime C: type) type {
                 }
                 layer.* = try U.layer(&u, a, c.hidden, c.intermediate, cudaCodebook(c.quant.exl3_codebook), 0, 0, projects[0], projects[1], projects[2]);
             }
-            var pair = try C.exl3_group.Group.init(driver, &dense.lin);
+            var pair = try C.exl3.proj_group.Group.init(driver, &dense.lin);
             errdefer pair.deinit();
             var matrices_iter = matrices.valueIterator();
             while (matrices_iter.next()) |matrix| {
@@ -214,11 +214,11 @@ pub fn Weights(comptime C: type) type {
 
         pub fn projectPair(s: *Self, stream: C.Stream, a: anytype, b: anytype, x: anytype, ya: anytype, yb: anytype) !bool {
             const input = try x.buffer.at(x.offset);
-            const ms = [_]C.exl3_group.Member{
+            const ms = [_]C.exl3.proj_group.Member{
                 .{ .w = weight(a), .x = input, .y = try ya.buffer.at(ya.offset), .dt = .bf16 },
                 .{ .w = weight(b), .x = input, .y = try yb.buffer.at(yb.offset), .dt = .bf16 },
             };
-            if (s.dense.implementation != .reference or !C.exl3_group.Group.fits(&ms, x.rows)) return false;
+            if (s.dense.implementation != .reference or !C.exl3.proj_group.Group.fits(&ms, x.rows)) return false;
             try s.pair.run(stream, &ms, x.rows);
             return true;
         }
