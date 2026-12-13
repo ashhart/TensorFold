@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+pull: reject unsupported EXLR8 node profiles before bulk downloads
+
 dflash2: add opt-in compact draft vocabulary head (TF_DFLASH2_PRUNED_VOCAB, default off)
 
 vulkan_tf: skip host-ptr zero-copy safetensors import on Intel UMA by default
