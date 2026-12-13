@@ -194,6 +194,7 @@ const Qmmf = struct {
         if (m.handle != lane.mod.handle) try remap(c, &l, m);
         l.clusters = clusters;
         l.pdl = mode == .dependent;
+        l.skinny = null;
         try l.matmulOut(c.s, b.in.ptr, w.k, 1, w, b.out.ptr, .bf16, part);
     }
 

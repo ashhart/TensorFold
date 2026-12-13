@@ -309,6 +309,7 @@ test "dspark head init sizes attention partials for one stream instead of max_st
     tw.c.text.unpadded_vocab = 200_058;
     var lane: cuda.qmmf.Lane = undefined;
     lane.clusters = false;
+    lane.skinny = null;
     const target: dspark.Target = .{ .w = &tw, .lane = &lane, .unembed = w.unembed };
     const drv: *const cuda.Driver = @ptrFromInt(0x1000);
     const dk: *const dsp.Kernels = @ptrFromInt(0x2000);
@@ -374,6 +375,7 @@ test "dspark head reservePartials grows monotonically, rolls back on failure, an
     tw.c.text.unpadded_vocab = 200_058;
     var lane: cuda.qmmf.Lane = undefined;
     lane.clusters = false;
+    lane.skinny = null;
     const target: dspark.Target = .{ .w = &tw, .lane = &lane, .unembed = w.unembed };
     const drv: *const cuda.Driver = @ptrFromInt(0x1000);
     const dk: *const dsp.Kernels = @ptrFromInt(0x2000);
