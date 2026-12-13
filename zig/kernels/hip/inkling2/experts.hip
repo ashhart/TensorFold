@@ -297,8 +297,8 @@ __device__ __forceinline__ bool wide16(const uint8_t* w, const uint8_t* s, int k
 
 using namespace ink2e;
 
-// Served kernels keep 16 waves a SIMD of 1,536 VGPRs (96 each, no spill); gfx1030 and the controls take what they need.
-#if defined(__gfx1030__)
+// Keep the RDNA occupancy preference; gfx1030 and gfx942 leave occupancy to the compiler.
+#if defined(__gfx1030__) || defined(__gfx942__)
 #define INK2_WAVES(plant)
 #else
 #define INK2_WAVES(plant) __attribute__((amdgpu_waves_per_eu(plant == kServed ? 14 : 1)))
