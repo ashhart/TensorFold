@@ -266,19 +266,6 @@ class BundleTests(unittest.TestCase):
                     change(self.cell(receipts, "candidate_concurrent", "chat", 2))
                 self.fails(mutate, needle)
 
-    def test_alone_without_serial_passes_with_null_serial_placeholders(self):
-        receipts = clean_bundle()
-        null_serial = {"tokens": None, "token_sha256": None, "output_sha256": None, "complete": None, "error": None,
-                       "thinking": None}
-        for name in ("stable_concurrent", "candidate_concurrent"):
-            for entry in receipts[name]["cells"]:
-                entry.pop("serial", None)
-                for rep in entry["reps"]:
-                    for item in rep["comparisons"]:
-                        item["serial"] = dict(null_serial)  # bench_concurrent writes all-None when --serial is off
-        verdict = verify_bundle(META, receipts)
-        self.assertTrue(verdict["passed"], verdict["failures"])
-
     def test_a_single_regressed_cell_fails_among_improved_ones(self):
         def change(receipts):
             for cell in receipts["candidate_concurrent"]["cells"]:

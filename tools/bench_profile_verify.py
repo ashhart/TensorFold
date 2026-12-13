@@ -14,7 +14,7 @@ conformance receipt), bench_profile_speed.py (the concurrent, solo and warm-turn
 import sys
 
 from bench_profile_exactness import conformance_check, metadata_check, profile_family
-from bench_profile_guards import CHECKS, REQUIRED_LEVELS, Verdict, block_of, private_problem, publishable
+from bench_profile_guards import CHECKS, PUBLISHED, REQUIRED_LEVELS, Verdict, block_of, private_problem, publishable
 from bench_profile_speed import concurrent_check, resumed_check, solo_check
 
 if sys.version_info < (3, 11):
@@ -39,11 +39,12 @@ def extra_pairs(extra) -> list:
 
 
 def public_supplied(meta: dict) -> dict:
-    """The supplied metadata keys, dropping any string that failed the privacy check so it never reaches the JSON."""
+    """Only nonblank, bounded public scalar strings from the supplied identity may reach the verdict JSON."""
     out = {}
     for key in ("family", "backend", "checkpoint", "switch"):
         value = meta.get(key)
-        out[key] = None if isinstance(value, str) and private_problem([(key, value)]) else value
+        valid = isinstance(value, str) and bool(value.strip()) and not private_problem([(key, value)])
+        out[key] = value[:PUBLISHED] if valid else None
     return out
 
 
@@ -66,7 +67,7 @@ def verify_bundle(meta, receipts, extra=()) -> dict:
         else:
             measured.add(check)
             function = solo_check if check == "solo" else resumed_check
-            speeds += function(receipts[names[0]], receipts[names[1]], verdict)
+            speeds += function(receipts.get(names[0]), receipts.get(names[1]), verdict)
     unmeasured.append(HARDWARE)
     for check, message in extra_pairs(extra):  # what the caller already found wrong: a producer crash or a bad file
         verdict.fail(check, message)
