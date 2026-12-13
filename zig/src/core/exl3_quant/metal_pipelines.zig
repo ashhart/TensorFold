@@ -9,7 +9,14 @@ pub const Pipelines = struct {
     fwht_cols: mtl.Pipeline,
     viterbi_tiles: mtl.Pipeline,
     viterbi_tiles_f32: mtl.Pipeline,
-    viterbi_sram: [5]mtl.Pipeline,
+    viterbi_sram_k3_512: mtl.Pipeline,
+    viterbi_sram_k3_1024: mtl.Pipeline,
+    viterbi_sram_k4_256: mtl.Pipeline,
+    viterbi_sram_k4_512: mtl.Pipeline,
+    viterbi_sram_k4_1024: mtl.Pipeline,
+    viterbi_sram_k5_256: mtl.Pipeline,
+    viterbi_sram_k5_512: mtl.Pipeline,
+    viterbi_sram_ge6: [3]mtl.Pipeline,
     viterbi_fast: mtl.Pipeline,
     viterbi_beam: [7]mtl.Pipeline,
     viterbi_fast_ge4: mtl.Pipeline,
@@ -35,15 +42,28 @@ pub const Pipelines = struct {
         errdefer viterbi_tiles.deinit();
         const viterbi_tiles_f32 = try mtl.Pipeline.init(device, lib, "tf_exl3q_viterbi_tiles_f32", false);
         errdefer viterbi_tiles_f32.deinit();
-        const sram_names = [_][:0]const u8{
-            "tf_exl3q_viterbi_sram_k4", "tf_exl3q_viterbi_sram_k5", "tf_exl3q_viterbi_sram_k6",
-            "tf_exl3q_viterbi_sram_k7", "tf_exl3q_viterbi_sram_k8",
+        const viterbi_sram_k3_512 = try mtl.Pipeline.init(device, lib, "tf_exl3q_viterbi_sram_k3_512", false);
+        errdefer viterbi_sram_k3_512.deinit();
+        const viterbi_sram_k3_1024 = try mtl.Pipeline.init(device, lib, "tf_exl3q_viterbi_sram_k3_1024", false);
+        errdefer viterbi_sram_k3_1024.deinit();
+        const viterbi_sram_k4_256 = try mtl.Pipeline.init(device, lib, "tf_exl3q_viterbi_sram_k4_256", false);
+        errdefer viterbi_sram_k4_256.deinit();
+        const viterbi_sram_k4_512 = try mtl.Pipeline.init(device, lib, "tf_exl3q_viterbi_sram_k4_512", false);
+        errdefer viterbi_sram_k4_512.deinit();
+        const viterbi_sram_k4_1024 = try mtl.Pipeline.init(device, lib, "tf_exl3q_viterbi_sram_k4_1024", false);
+        errdefer viterbi_sram_k4_1024.deinit();
+        const viterbi_sram_k5_256 = try mtl.Pipeline.init(device, lib, "tf_exl3q_viterbi_sram_k5_256", false);
+        errdefer viterbi_sram_k5_256.deinit();
+        const viterbi_sram_k5_512 = try mtl.Pipeline.init(device, lib, "tf_exl3q_viterbi_sram_k5_512", false);
+        errdefer viterbi_sram_k5_512.deinit();
+        const sram_ge6_names = [_][:0]const u8{
+            "tf_exl3q_viterbi_sram_k6", "tf_exl3q_viterbi_sram_k7", "tf_exl3q_viterbi_sram_k8",
         };
-        var viterbi_sram: [5]mtl.Pipeline = undefined;
+        var viterbi_sram_ge6: [3]mtl.Pipeline = undefined;
         var built_sram: usize = 0;
-        errdefer for (viterbi_sram[0..built_sram]) |p| p.deinit();
-        for (sram_names, 0..) |nm, i| {
-            viterbi_sram[i] = try mtl.Pipeline.init(device, lib, nm, false);
+        errdefer for (viterbi_sram_ge6[0..built_sram]) |p| p.deinit();
+        for (sram_ge6_names, 0..) |nm, i| {
+            viterbi_sram_ge6[i] = try mtl.Pipeline.init(device, lib, nm, false);
             built_sram += 1;
         }
         const viterbi_fast = try mtl.Pipeline.init(device, lib, "tf_exl3q_viterbi_tiles_fast", false);
@@ -86,7 +106,14 @@ pub const Pipelines = struct {
             .fwht_cols = fwht_cols,
             .viterbi_tiles = viterbi_tiles,
             .viterbi_tiles_f32 = viterbi_tiles_f32,
-            .viterbi_sram = viterbi_sram,
+            .viterbi_sram_k3_512 = viterbi_sram_k3_512,
+            .viterbi_sram_k3_1024 = viterbi_sram_k3_1024,
+            .viterbi_sram_k4_256 = viterbi_sram_k4_256,
+            .viterbi_sram_k4_512 = viterbi_sram_k4_512,
+            .viterbi_sram_k4_1024 = viterbi_sram_k4_1024,
+            .viterbi_sram_k5_256 = viterbi_sram_k5_256,
+            .viterbi_sram_k5_512 = viterbi_sram_k5_512,
+            .viterbi_sram_ge6 = viterbi_sram_ge6,
             .viterbi_fast = viterbi_fast,
             .viterbi_beam = viterbi_beam,
             .viterbi_fast_ge4 = viterbi_fast_ge4,
@@ -115,7 +142,14 @@ pub const Pipelines = struct {
         self.viterbi_fast_ge4.deinit();
         for (self.viterbi_beam) |p| p.deinit();
         self.viterbi_fast.deinit();
-        for (self.viterbi_sram) |p| p.deinit();
+        for (self.viterbi_sram_ge6) |p| p.deinit();
+        self.viterbi_sram_k5_512.deinit();
+        self.viterbi_sram_k5_256.deinit();
+        self.viterbi_sram_k4_1024.deinit();
+        self.viterbi_sram_k4_512.deinit();
+        self.viterbi_sram_k4_256.deinit();
+        self.viterbi_sram_k3_1024.deinit();
+        self.viterbi_sram_k3_512.deinit();
         self.viterbi_tiles_f32.deinit();
         self.viterbi_tiles.deinit();
         self.fwht_cols.deinit();

@@ -7,6 +7,7 @@ inline void tf_exl3q_fast_dp_step_ge4(threadgroup half* tg_cost,
                                       device uchar* pred_row,
                                       const device half4* lut_cb,
                                       float target,
+                                      float sqrt_w,
                                       thread float& prev_min,
                                       uint k_dyn,
                                       uint pred_pack_shift,
@@ -16,10 +17,12 @@ inline void tf_exl3q_fast_dp_step_ge4(threadgroup half* tg_cost,
   constexpr uint GCount = 4096u / TgThreads;
   const uint k = (FixedK != 0u) ? FixedK : k_dyn;
   const float abs_t = fabs(target);
-  const float ob = (abs_t > 4.5f) ? ((abs_t - 4.5f) * (abs_t - 4.5f)) : 0.0f;
+  const float ob = (abs_t > 4.5f) ? ((abs_t - 4.5f) * (abs_t - 4.5f) * sqrt_w * sqrt_w) : 0.0f;
   const half h_prev = half(fmin(prev_min, 60000.0f));
   const half h_ob = half(fmin(ob, 60000.0f));
-  const half4 h_target4 = half4(half(clamp(target, -120.0f, 120.0f)));
+  const float ct = clamp(target, -120.0f, 120.0f);
+  const half4 h_neg_sw4 = half4(half(-sqrt_w));
+  const half4 h_sw_t4 = half4(half(ct * sqrt_w));
 
   half out_c[GCount];
   half local_min = half(INFINITY);
@@ -42,7 +45,7 @@ inline void tf_exl3q_fast_dp_step_ge4(threadgroup half* tg_cost,
                                   simd_shuffle_xor(my_pc, ushort(4u * j + 1u)),
                                   simd_shuffle_xor(my_pc, ushort(4u * j + 2u)),
                                   simd_shuffle_xor(my_pc, ushort(4u * j + 3u)));
-          const half4 diff4 = h_target4 - lut_blk[j << 8];
+          const half4 diff4 = fma(lut_blk[j << 8], h_neg_sw4, h_sw_t4);
           best4 = fmin(best4, fma(diff4, diff4, pc4));
         }
         const half2 m2 = fmin(best4.xy, best4.zw);
@@ -55,7 +58,7 @@ inline void tf_exl3q_fast_dp_step_ge4(threadgroup half* tg_cost,
                                   simd_shuffle_xor(my_pc, ushort(4u * j + 1u)),
                                   simd_shuffle_xor(my_pc, ushort(4u * j + 2u)),
                                   simd_shuffle_xor(my_pc, ushort(4u * j + 3u)));
-          const half4 diff4 = h_target4 - lut_blk[j << 8];
+          const half4 diff4 = fma(lut_blk[j << 8], h_neg_sw4, h_sw_t4);
           const ushort4 u4 = as_type<ushort4>(fma(diff4, diff4, pc4));
           b0 = min(b0, (uint(u4.x) << 4) | (4u * j + 0u));
           b1 = min(b1, (uint(u4.y) << 4) | (4u * j + 1u));
@@ -118,7 +121,7 @@ inline void tf_exl3q_fast_dp_step_ge4(threadgroup half* tg_cost,
                                   simd_shuffle(my_ph, ushort(4u * j + 1u)),
                                   simd_shuffle(my_ph, ushort(4u * j + 2u)),
                                   simd_shuffle(my_ph, ushort(4u * j + 3u)));
-          const half4 diff4 = h_target4 - lut_blk[j << 8];
+          const half4 diff4 = fma(lut_blk[j << 8], h_neg_sw4, h_sw_t4);
           best4 = fmin(best4, fma(diff4, diff4, pc4));
         }
         const half2 m2 = fmin(best4.xy, best4.zw);
@@ -131,7 +134,7 @@ inline void tf_exl3q_fast_dp_step_ge4(threadgroup half* tg_cost,
                                   simd_shuffle(my_ph, ushort(4u * j + 1u)),
                                   simd_shuffle(my_ph, ushort(4u * j + 2u)),
                                   simd_shuffle(my_ph, ushort(4u * j + 3u)));
-          const half4 diff4 = h_target4 - lut_blk[j << 8];
+          const half4 diff4 = fma(lut_blk[j << 8], h_neg_sw4, h_sw_t4);
           const ushort4 u4 = as_type<ushort4>(fma(diff4, diff4, pc4));
           b0 = min(b0, (uint(u4.x) << 4) | (4u * j + 0u));
           b1 = min(b1, (uint(u4.y) << 4) | (4u * j + 1u));
@@ -174,13 +177,14 @@ inline void tf_exl3q_fast_dp_step_ge4(threadgroup half* tg_cost,
 struct TfExl3qFastGe4Shared {
   half tg_cost[4112];
   float tg_target[256];
+  float tg_sqrt_w[256];
   float tg_sg_min[32];
   uint tg_sg_arg[32];
   ushort tg_emitted[256];
   uint tg_words32[64];
 };
 
-// Templated 12-bit SRAM DDFSE Viterbi for k >= 4 (10.1 KiB SRAM, 2 barriers/step, 32-step Pass 1 warmup).
+// Templated 12-bit SRAM DDFSE Viterbi for k >= 4 (11.1 KiB SRAM, 2 barriers/step, 32-step Pass 1 warmup).
 template <uint TgThreads, uint FixedK>
 inline void tf_exl3q_viterbi_ge4_impl(
     const device float* w_in,
@@ -189,6 +193,7 @@ inline void tf_exl3q_viterbi_ge4_impl(
     device uchar* pred_buf,
     constant TfExl3qFastViterbiArgs& a,
     const device half4* lut_fast,
+    const device float* row_weights,
     threadgroup TfExl3qFastGe4Shared& sh,
     uint tid,
     uint lane,
@@ -199,6 +204,7 @@ inline void tf_exl3q_viterbi_ge4_impl(
 
   threadgroup half* tg_cost = sh.tg_cost;
   threadgroup float* tg_target = sh.tg_target;
+  threadgroup float* tg_sqrt_w = sh.tg_sqrt_w;
   threadgroup float* tg_sg_min = sh.tg_sg_min;
   threadgroup uint* tg_sg_arg = sh.tg_sg_arg;
   threadgroup ushort* tg_emitted = sh.tg_emitted;
@@ -229,6 +235,7 @@ inline void tf_exl3q_viterbi_ge4_impl(
     p_row = 2u * (pl & 3u) + (pj & 1u) + 8u * ((pj >> 1) & 1u);
     p_col = (pl >> 2) + 8u * (pj >> 2);
     tg_target[tid] = w_in[ulong(row_base + p_row) * ulong(a.n) + ulong(col_base + p_col)];
+    tg_sqrt_w[tid] = (a.flags & 1u) ? sqrt(clamp(row_weights[row_base + p_row], 0.25f, 4.0f)) : 1.0f;
   }
 
   const uint k = (FixedK != 0u) ? FixedK : (a.halves >> 1);
@@ -246,7 +253,7 @@ inline void tf_exl3q_viterbi_ge4_impl(
   float prev_min = 0.0f;
   for (uint p = 224u; p < 256u; ++p) {
     tf_exl3q_fast_dp_step_ge4<TgThreads, false, FixedK>(
-        tg_cost, tg_sg_min, pred_tile, lut_cb, tg_target[p], prev_min, k, pshift, sg, lane);
+        tg_cost, tg_sg_min, pred_tile, lut_cb, tg_target[p], tg_sqrt_w[p], prev_min, k, pshift, sg, lane);
   }
 
   half t_best = half(INFINITY);
@@ -280,7 +287,7 @@ inline void tf_exl3q_viterbi_ge4_impl(
   for (uint p = 0u; p < 255u; ++p) {
     device uchar* pred_row = pred_tile + ulong(p) * ulong(q_stride_bytes);
     tf_exl3q_fast_dp_step_ge4<TgThreads, true, FixedK>(
-        tg_cost, tg_sg_min, pred_row, lut_cb, tg_target[p], prev_min, k, pshift, sg, lane);
+        tg_cost, tg_sg_min, pred_row, lut_cb, tg_target[p], tg_sqrt_w[p], prev_min, k, pshift, sg, lane);
   }
 
   threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
@@ -299,7 +306,7 @@ inline void tf_exl3q_viterbi_ge4_impl(
         if (pc >= INFINITY) continue;
         const uint nh4 = u & 0xFu;
         const uint s16 = (nh4 << 12) | s12;
-        const float diff = tg_target[255] - float(tf_exl3q_fast_value(ushort(s16), cb));
+        const float diff = (tg_target[255] - float(tf_exl3q_fast_value(ushort(s16), cb))) * tg_sqrt_w[255];
         const float total = fma(diff, diff, pc - prev_min);
         if (total < best_any_c) {
           best_any_c = total;
@@ -408,12 +415,13 @@ inline void tf_exl3q_viterbi_ge4_impl(
     device uchar* pred_buf [[buffer(3)]],
     constant TfExl3qFastViterbiArgs& a [[buffer(4)]],
     const device half4* lut_fast [[buffer(5)]],
+    const device float* row_weights [[buffer(6)]],
     uint tid [[thread_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint tg [[threadgroup_position_in_grid]]) {
   threadgroup TfExl3qFastGe4Shared sh;
-  tf_exl3q_viterbi_ge4_impl<256u, 0u>(w_in, w_hat, trellis_out, pred_buf, a, lut_fast, sh, tid, lane, sg, tg);
+  tf_exl3q_viterbi_ge4_impl<256u, 0u>(w_in, w_hat, trellis_out, pred_buf, a, lut_fast, row_weights, sh, tid, lane, sg, tg);
 }
 
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_exl3q_viterbi_tiles_fast_k4_256(
@@ -423,12 +431,13 @@ inline void tf_exl3q_viterbi_ge4_impl(
     device uchar* pred_buf [[buffer(3)]],
     constant TfExl3qFastViterbiArgs& a [[buffer(4)]],
     const device half4* lut_fast [[buffer(5)]],
+    const device float* row_weights [[buffer(6)]],
     uint tid [[thread_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint tg [[threadgroup_position_in_grid]]) {
   threadgroup TfExl3qFastGe4Shared sh;
-  tf_exl3q_viterbi_ge4_impl<256u, 4u>(w_in, w_hat, trellis_out, pred_buf, a, lut_fast, sh, tid, lane, sg, tg);
+  tf_exl3q_viterbi_ge4_impl<256u, 4u>(w_in, w_hat, trellis_out, pred_buf, a, lut_fast, row_weights, sh, tid, lane, sg, tg);
 }
 
 [[kernel, max_total_threads_per_threadgroup(512)]] void tf_exl3q_viterbi_tiles_fast_k4_512(
@@ -438,12 +447,13 @@ inline void tf_exl3q_viterbi_ge4_impl(
     device uchar* pred_buf [[buffer(3)]],
     constant TfExl3qFastViterbiArgs& a [[buffer(4)]],
     const device half4* lut_fast [[buffer(5)]],
+    const device float* row_weights [[buffer(6)]],
     uint tid [[thread_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint tg [[threadgroup_position_in_grid]]) {
   threadgroup TfExl3qFastGe4Shared sh;
-  tf_exl3q_viterbi_ge4_impl<512u, 4u>(w_in, w_hat, trellis_out, pred_buf, a, lut_fast, sh, tid, lane, sg, tg);
+  tf_exl3q_viterbi_ge4_impl<512u, 4u>(w_in, w_hat, trellis_out, pred_buf, a, lut_fast, row_weights, sh, tid, lane, sg, tg);
 }
 
 [[kernel, max_total_threads_per_threadgroup(1024)]] void tf_exl3q_viterbi_tiles_fast_k4_1024(
@@ -453,12 +463,13 @@ inline void tf_exl3q_viterbi_ge4_impl(
     device uchar* pred_buf [[buffer(3)]],
     constant TfExl3qFastViterbiArgs& a [[buffer(4)]],
     const device half4* lut_fast [[buffer(5)]],
+    const device float* row_weights [[buffer(6)]],
     uint tid [[thread_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint tg [[threadgroup_position_in_grid]]) {
   threadgroup TfExl3qFastGe4Shared sh;
-  tf_exl3q_viterbi_ge4_impl<1024u, 4u>(w_in, w_hat, trellis_out, pred_buf, a, lut_fast, sh, tid, lane, sg, tg);
+  tf_exl3q_viterbi_ge4_impl<1024u, 4u>(w_in, w_hat, trellis_out, pred_buf, a, lut_fast, row_weights, sh, tid, lane, sg, tg);
 }
 
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_exl3q_viterbi_tiles_fast_k5_256(
@@ -468,12 +479,13 @@ inline void tf_exl3q_viterbi_ge4_impl(
     device uchar* pred_buf [[buffer(3)]],
     constant TfExl3qFastViterbiArgs& a [[buffer(4)]],
     const device half4* lut_fast [[buffer(5)]],
+    const device float* row_weights [[buffer(6)]],
     uint tid [[thread_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint tg [[threadgroup_position_in_grid]]) {
   threadgroup TfExl3qFastGe4Shared sh;
-  tf_exl3q_viterbi_ge4_impl<256u, 5u>(w_in, w_hat, trellis_out, pred_buf, a, lut_fast, sh, tid, lane, sg, tg);
+  tf_exl3q_viterbi_ge4_impl<256u, 5u>(w_in, w_hat, trellis_out, pred_buf, a, lut_fast, row_weights, sh, tid, lane, sg, tg);
 }
 
 [[kernel, max_total_threads_per_threadgroup(512)]] void tf_exl3q_viterbi_tiles_fast_k5_512(
@@ -483,10 +495,11 @@ inline void tf_exl3q_viterbi_ge4_impl(
     device uchar* pred_buf [[buffer(3)]],
     constant TfExl3qFastViterbiArgs& a [[buffer(4)]],
     const device half4* lut_fast [[buffer(5)]],
+    const device float* row_weights [[buffer(6)]],
     uint tid [[thread_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint tg [[threadgroup_position_in_grid]]) {
   threadgroup TfExl3qFastGe4Shared sh;
-  tf_exl3q_viterbi_ge4_impl<512u, 5u>(w_in, w_hat, trellis_out, pred_buf, a, lut_fast, sh, tid, lane, sg, tg);
+  tf_exl3q_viterbi_ge4_impl<512u, 5u>(w_in, w_hat, trellis_out, pred_buf, a, lut_fast, row_weights, sh, tid, lane, sg, tg);
 }
