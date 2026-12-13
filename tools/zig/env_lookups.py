@@ -132,6 +132,8 @@ NAMED: dict[tuple[str, str], tuple[str, ...] | str] = {
     ("zig/src/families/liquid/cuda_native.zig", "@import(\"profile\").lookup(F.pages_env)"):
         ("TENSORFOLD_LFM2_KV_PAGES", "TENSORFOLD_LFM3_KV_PAGES"),
     ("zig/src/native/cuda_host_store.zig", ".environment.read(bool,F.raw_tail_switch,false)"): ("TF_QWEN35_CUDA_TAIL",),
+    ("zig/src/families/qwen3_5/cuda_inline_anchor.zig", ".profile.lookup(key)"):
+        ("TF_QWEN35_CUDA_INLINE", "TF_QWEN35_CUDA_ANCHOR", "TF_QWEN_REQUEST_STARTS", "TF_QWEN35_CUDA_TAIL"),
     ("zig/src/native/snap_rules.zig", ".profile.lookup(F.snap_tail)"): ("TF_GLM_PROMPT_TAIL",),
     ("zig/src/native/snap_rules.zig", "@import(\"profile\").lookup(F.request_starts_switch)"):
         ("TF_GLM_REQUEST_STARTS", "TF_QWEN_REQUEST_STARTS"),
