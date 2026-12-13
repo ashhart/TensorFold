@@ -1,10 +1,11 @@
-"""Native Metal EXL3 quantization Python bridge, calibration runner, budget planner, and converter."""
+"""Native Metal/CUDA EXL3 quantization Python bridge, calibration runner, budget planner, and converter."""
 from __future__ import annotations
 
 from .bridge import (
     CODEBOOKS,
     CODEBOOK_MARKERS,
     Exl3MetalQuantizer,
+    Exl3Quantizer,
     PreparedHessianHandle,
     QuantStats,
     QuantizedTensor,
@@ -62,6 +63,7 @@ __all__ = [
     "CalibrationConfig",
     "CalibrationRunner",
     "Exl3MetalQuantizer",
+    "Exl3Quantizer",
     "FinetuneReport",
     "HessianAccumulator",
     "HessianCache",
