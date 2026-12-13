@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+server: uncharge a deleted video clip before DELETE replies (fixes loaded-CI accounting race)
+
 lanes: add opt-in Path B shared-throughput and proposer controls (default off)
 
 vulkan_tf: honor verified non-thinking GGUF tokenizer.chat_template for Qwen models (#7913). Thanks to @Gavinbombay.
