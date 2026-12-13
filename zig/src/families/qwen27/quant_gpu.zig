@@ -53,6 +53,8 @@ pub const Kernels = struct {
     sum_twins: std.AutoHashMapUnmanaged([2]usize, bool) = .empty,
     /// Per [n, k]: whether chunk pairs through half operands give simd_qmm's tiles' bits (checked once on this chip).
     pair_half_twins: std.AutoHashMapUnmanaged([2]usize, bool) = .empty,
+    /// Per [n, k]: whether tf_sq_glu's fused silu·mul staging keeps `mlp` + the scalar twin's bits.
+    glu_twins: std.AutoHashMapUnmanaged([2]usize, bool) = .empty,
     /// The last norm's output, its tf_sq_fits words and tf_sq_prep_h output, while no later norm writes over it.
     fits: ?Fits = null,
     fits_words: ?mtl.Buffer = null,
@@ -109,6 +111,7 @@ pub const Kernels = struct {
         k.half_twins.deinit(k.allocator);
         k.sum_twins.deinit(k.allocator);
         k.pair_half_twins.deinit(k.allocator);
+        k.glu_twins.deinit(k.allocator);
         if (k.fits_words) |b| b.deinit();
         if (k.prep_words) |b| b.deinit();
         if (k.sum_words) |b| b.deinit();
@@ -500,6 +503,24 @@ pub const Kernels = struct {
             k.sn_xs128 = if (xs_group == 128) .{ .x = out, .sums = .{ .ref = .{ .buf = xs.buffer, .off = xs.offset }, .stride = padded(rows) } } else null;
         }
         try span.end();
+    }
+    /// The MLP's silu·mul staged inside the down projection's scalar GEMV: one dispatch, `mlp` + `quant`'s bits.
+    /// gate/up point into the fused gate|up row (row stride 2k); false where the shape or chip can't take it.
+    pub fn gluDown(k: *Kernels, input_encoder: mtl.ComputeEncoder, p: projection.Linear, gate: Ref, up: Ref, y: Ref, width: u32, rows: u32) !bool {
+        const raw = p.raw orelse return false;
+        if (raw.bits != 4 or raw.group != 64 or raw.sum != .f32 or raw.n % 8 != 0 or raw.k != width or p.tile != 32) return false;
+        if (rows == 0 or rows > row.simd.max_scalar_rows) return false;
+        const m = row.simd.Matrix{ .w = raw.w, .w_off = raw.w_off, .scales = raw.scales, .s_off = raw.s_off, .biases = raw.biases, .b_off = raw.b_off, .n = raw.n, .k = raw.k };
+        if (!try quant_simd.twin(k, m)) return false; // the fused kernel keeps the scalar twin's shape
+        if (!try quant_simd.gluTwin(k, m, width)) return false;
+        const gn = if (p.gn != 0) p.gn else p.n;
+        const c = row.simd.callGlu(&k.simd.?, raw.n, raw.k, rows, gn) catch return false;
+        var span = profile.begin(k.profiler, input_encoder, .dense);
+        span.shape = .{ .n = @intCast(raw.n), .k = @intCast(raw.k), .sk = 1, .bits = raw.bits };
+        errdefer span.cancel();
+        row.simd.encodeGlu(span.encoder, c, m, gate.buffer, gate.offset, up.buffer, up.offset, y.buffer, y.offset);
+        try span.end();
+        return true;
     }
 };
 /// A norm's output of this many rows or more gets tf_sq_fits's words: prompt chunks, not decode or verify rows.

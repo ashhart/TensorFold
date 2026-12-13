@@ -53,6 +53,8 @@ pub const Pipelines = struct {
     /// tf_sq_prep_s and tf_sq_prep_h: X's group sums, and with them its halves, for the tiles that read them.
     prep: [2]mtl.Pipeline,
     scalar: [s_values.len][2][max_scalar_rows]mtl.Pipeline,
+    /// tf_sq_glu: the scalar twin's shapes with silu(gate) * up staged in place of X.
+    glu: [s_values.len][2][max_scalar_rows]mtl.Pipeline,
     paired: mtl.Pipeline, // tf_sq_mmp_16_4_2_2: the shapes `pairs` takes
     paired_sums: mtl.Pipeline, // tf_sq_mmx_16_4_2_2: the same with tf_sq_prep_s's sums
     paired_half: mtl.Pipeline, // tf_sq_mmxh_16_4_2_2: chunk pairs through half operands where tf_sq_fits allows
@@ -69,6 +71,7 @@ pub const Pipelines = struct {
             };
             inline for (.{ 1, 2 }, 0..) |nr, ni| inline for (.{ 1, 2 }, 0..) |rs, ri| {
                 p.scalar[si][ni][ri] = try mtl.Pipeline.init(device, lib, std.fmt.comptimePrint("tf_sq_scalar_{d}_{d}_{d}", .{ s, nr, rs }), false);
+                p.glu[si][ni][ri] = try mtl.Pipeline.init(device, lib, std.fmt.comptimePrint("tf_sq_glu_{d}_{d}_{d}", .{ s, nr, rs }), false);
             };
         }
         inline for (nt_values, 0..) |nt, ti| inline for (.{ 1, 2 }, 0..) |rt, ri| {
@@ -86,6 +89,7 @@ pub const Pipelines = struct {
         for (p.half) |a| for (a) |x| x.deinit();
         for (p.prep) |x| x.deinit();
         for (p.scalar) |a| for (a) |b| for (b) |x| x.deinit();
+        for (p.glu) |a| for (a) |b| for (b) |x| x.deinit();
         p.paired.deinit();
         p.paired_sums.deinit();
         p.paired_half.deinit();
@@ -118,6 +122,22 @@ pub fn call(p: *const Pipelines, n: usize, k: usize, rows: usize, scalar: bool, 
     const sgs: usize = @min(s, 16, pipeline.maxThreads() / 32);
     if (sgs == 0) return error.SimdThreads;
     return .{ .pipeline = pipeline, .args = args, .groups = .{ .width = (n + 8 * nt - 1) / (8 * nt), .height = (rows + 8 * rt - 1) / (8 * rt) }, .threads = sgs * 32 };
+}
+
+/// `call`'s scalar shape at 1-2 rows with silu(gate) * up as X: gate at 0, up at 6, row stride 2k elements.
+pub fn callGlu(p: *const Pipelines, n: usize, k: usize, rows: usize, whole: usize) !Call {
+    if (n == 0 or n % 8 != 0 or n > std.math.maxInt(i32) or k == 0 or k % 64 != 0 or k > std.math.maxInt(i32)) return error.UnsupportedSimdShape;
+    const s = chunks(n, whole);
+    const xb = scalarBlock(rows, s);
+    if (xb == 0) return error.UnsupportedSimdShape;
+    const args = Args{ .k = @intCast(k), .n = @intCast(n), .r = @intCast(rows) };
+    const si = std.mem.indexOfScalar(u32, &s_values, s).?;
+    const nr: usize = if (n > 2048) 2 else 1;
+    const sgs: usize = if (n > 2048) @max(1, 16 / ((32 / s) * nr)) else 8;
+    const per = sgs * (32 / s) * nr;
+    const pipeline = p.glu[si][nr - 1][rows - 1];
+    if (pipeline.maxThreads() < sgs * 32) return error.SimdThreads;
+    return .{ .pipeline = pipeline, .args = args, .groups = .{ .width = (n + per - 1) / per }, .threads = sgs * 32 };
 }
 
 /// `call`'s tiles through half operands, or null where that call takes another kernel; bind tf_sq_fits's words at 6.
@@ -210,6 +230,12 @@ pub fn encode(e: mtl.ComputeEncoder, c: Call, m: Matrix, x: mtl.Buffer, x_off: u
     e.setValue(c.args, 4);
     e.setBuffer(y, y_off, 5);
     e.dispatchGroups(c.groups, .{ .width = c.threads });
+}
+
+/// `encode` with the gate|up row bound for a `callGlu` call: gate at 0 (as X), up at 6.
+pub fn encodeGlu(e: mtl.ComputeEncoder, c: Call, m: Matrix, gate: mtl.Buffer, gate_off: usize, up: mtl.Buffer, up_off: usize, y: mtl.Buffer, y_off: usize) void {
+    e.setBuffer(up, up_off, 6);
+    encode(e, c, m, gate, gate_off, y, y_off);
 }
 
 /// `encode` with tf_sq_fits's words and tf_sq_prep_h's output (sums and halves) bound, for a `callHalf` call.
