@@ -159,8 +159,9 @@ fn cudaProduct(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     }
     const rt = @import("cuda_runtime.zig").runtimeWithTargets(b, target, optimize, &images, std.fmt.parseInt(u32, sm, 10) catch unreachable, "");
     if (dspark16 != null) {
-        build_options.addOption(bool, "dspark16", true);
-        rt.addOptions("build_options", build_options);
+        const flags = b.addOptions();
+        flags.addOption(bool, "dspark16", true);
+        rt.addOptions("dspark_options", flags);
     }
     if (dspark16) |src| @import("dspark16.zig").attach(b, rt, target, nvcc.?, src);
     const ids_files = b.addWriteFiles();
