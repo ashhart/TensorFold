@@ -74,3 +74,19 @@ pub fn solid(a: Allocator, w: u32, h: u32) Allocator.Error![]u8 {
     try writeChunk(a, &out, "IEND", "");
     return out.toOwnedSlice(a);
 }
+
+/// Returns a complete valid PNG of `w` x `h` padded by an ancillary chunk of `extra_bytes` zero bytes.
+pub fn padded(a: Allocator, w: u32, h: u32, extra_bytes: usize) Allocator.Error![]u8 {
+    const base = try solid(a, w, h);
+    defer a.free(base);
+    const iend = base.len - 12;
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    try out.appendSlice(a, base[0..iend]);
+    const pad = try a.alloc(u8, extra_bytes);
+    defer a.free(pad);
+    @memset(pad, 0);
+    try writeChunk(a, &out, "pAdD", pad);
+    try out.appendSlice(a, base[iend..]);
+    return out.toOwnedSlice(a);
+}

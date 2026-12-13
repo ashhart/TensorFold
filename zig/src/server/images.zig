@@ -38,8 +38,10 @@ pub const ImageLimits = struct {
     request_pixels: u64 = max_request_pixels,
 
     pub fn scopedLimits(l: ImageLimits) @import("sys").picture_limits.Limits {
-        const pic = @import("core").picture;
-        return .{ .side = l.picture.side, .pixels = l.picture.pixels, .side_set = l.side_set or l.picture.side != pic.max_side, .pixels_set = l.pixels_set or l.picture.pixels != pic.max_pixels };
+        return @import("vision_limits_cli.zig").scopedImageLimits(l);
+    }
+    pub fn resolvedFor(l: ImageLimits, defaults: api.PictureLimits) ImageLimits {
+        return @import("vision_limits_cli.zig").resolveImageLimits(l, defaults);
     }
 };
 pub const dataUrlByteLen = @import("vision_limits_cli.zig").dataUrlByteLen;
@@ -155,9 +157,7 @@ pub fn dataBytesOf(cx: *Cx, url: []const u8, max: usize, comptime noun: []const 
         d.decode(out, payload) catch return cx.refuse("invalid " ++ noun ++ " data URL encoding");
         return out;
     }
-    if (!@import("resource_limits").enabled() and payload.len > max * 3) {
-        return cx.refuse(noun ++ " data URL exceeds the encoded byte limit");
-    }
+    if (!@import("resource_limits").enabled() and payload.len > max * 3) return cx.refuse(noun ++ " data URL exceeds the encoded byte limit");
     var decoded: usize = 0;
     var i: usize = 0;
     while (i < payload.len) : (i += 1) {
@@ -254,6 +254,7 @@ pub fn expandWithLimits(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Tex
     const prepared = try cx.a.alloc(api.PreparedImage, n_images);
     const frames = try cx.a.alloc(?api.Size, n_images);
     const clips = try cx.a.alloc(api.PreparedVideo, n_videos);
+    const effective = limits.resolvedFor(v.default_picture_limits);
     var bytes_total: usize = 0;
     var pixels_total: u64 = 0;
     // every URL's download inside one request's seconds (images.py total_timeout_seconds, videos.py's)
@@ -279,14 +280,14 @@ pub fn expandWithLimits(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Tex
         if (@import("resource_limits").enabled()) {
             if (@import("ocr/size.zig").of(bytes)) |wh| {
                 const pixels = @as(u64, wh[0]) * wh[1];
-                if (pixels > limits.request_pixels - pixels_total) return cx.refuse(try std.fmt.allocPrint(cx.a, "the request's images exceed {s} decoded", .{try @import("vision_limits_cli.zig").formatRequestPixels(cx.a, limits.request_pixels)}));
+                if (pixels > effective.request_pixels - pixels_total) return cx.refuse(try std.fmt.allocPrint(cx.a, "the request's images exceed {s} decoded", .{try @import("vision_limits_cli.zig").formatRequestPixels(cx.a, effective.request_pixels)}));
                 pixels_total += pixels;
             }
         }
         const cap = if (p.low) @min(budget, low_detail_tokens) else budget;
-        const limit_scope = @import("sys").picture_limits.enter(limits.scopedLimits());
+        const limit_scope = @import("sys").picture_limits.enter(@import("vision_limits_cli.zig").scopeOf(effective));
         defer limit_scope.deinit();
-        prepared[i] = @import("image_cache.zig").prepare(cache, v, cx.a, bytes, cap) catch |e| return refusalForLimits(cx, v.explain, i, limits, e);
+        prepared[i] = @import("image_cache.zig").prepare(cache, v, cx.a, bytes, cap) catch |e| return refusalForLimits(cx, v.explain, i, effective, e);
         if (prepared[i].tokens == 0 or prepared[i].tokens > cap) return cx.refuse("the image processor exceeded the per-image visual-token budget");
         frames[i] = prepared[i].frame;
     }

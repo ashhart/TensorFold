@@ -297,6 +297,96 @@ test "prepared-image cache: entries cached under looser limits never bypass tigh
     try t.expectEqual(@as(u32, 2), checker.calls);
 }
 
+test "prepared-image cache: unscoped, implicit default and explicit default with identical numbers stay distinct" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cache = try image_cache.Cache.create(t.allocator, t.io, 1 << 20);
+    defer cache.destroy();
+    const pl = @import("sys").picture_limits;
+    var checker: FitsCounter = .{};
+    const bytes = pngHeader(64, 64);
+
+    try t.expectEqual(@as(?pl.Limits, null), pl.current());
+    _ = try cache.prepare(checker.vision(), a, "/m/glm", &bytes, 64);
+    try t.expectEqual(@as(u32, 1), checker.calls);
+    _ = try cache.prepare(checker.vision(), a, "/m/glm", &bytes, 64);
+    try t.expectEqual(@as(u32, 1), checker.calls);
+
+    {
+        const imp = pl.enter(.{ .side = 8192, .pixels = 16 << 20, .side_set = false, .pixels_set = false });
+        defer imp.deinit();
+        _ = try cache.prepare(checker.vision(), a, "/m/glm", &bytes, 64);
+        try t.expectEqual(@as(u32, 2), checker.calls);
+        _ = try cache.prepare(checker.vision(), a, "/m/glm", &bytes, 64);
+        try t.expectEqual(@as(u32, 2), checker.calls);
+    }
+    {
+        const exp_px = pl.enter(.{ .side = 8192, .pixels = 16 << 20, .side_set = false, .pixels_set = true });
+        defer exp_px.deinit();
+        _ = try cache.prepare(checker.vision(), a, "/m/glm", &bytes, 64);
+        try t.expectEqual(@as(u32, 3), checker.calls);
+    }
+    {
+        const exp_both = pl.enter(.{ .side = 8192, .pixels = 16 << 20, .side_set = true, .pixels_set = true });
+        defer exp_both.deinit();
+        _ = try cache.prepare(checker.vision(), a, "/m/glm", &bytes, 64);
+        try t.expectEqual(@as(u32, 4), checker.calls);
+    }
+    try t.expectEqual(@as(usize, 4), cache.entries.items.len);
+}
+
+test "vision image limits: GLM-OCR chat resolves family 32 MiP default across unset, side-only, explicit and raised" {
+    const GlmOffer = struct {
+        calls: u32 = 0,
+        fn prepare(ctx: *anyopaque, a: std.mem.Allocator, bytes: []const u8, _: u32) anyerror!api.PreparedImage {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.calls += 1;
+            const lim = picture.effectiveLimitsWithDefaults(.{ .pixels = 32 << 20 });
+            if (@import("ocr/size.zig").of(bytes)) |wh| try lim.fits(wh[0], wh[1]);
+            return .{ .pixels = try a.alloc(f32, 0), .gh = 1, .gw = 1, .tokens = 1, .hash = self.calls };
+        }
+        fn vision(self: *@This()) api.Vision {
+            return .{ .ctx = self, .prepare = prepare, .image_token = 9, .image_tokens = 64, .max_images = 4, .default_picture_limits = .{ .pixels = 32 << 20 } };
+        }
+    };
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cache = try image_cache.Cache.create(t.allocator, t.io, 1 << 20);
+    defer cache.destroy();
+    const use: image_cache.Use = .{ .cache = cache, .model = "/m/glm" };
+    var glm: GlmOffer = .{};
+    var cx: Cx = .{ .a = a };
+    const ids = [_]u32{ 1, 9, 2 };
+
+    const m_scan = try imageMessages(a, &.{try pngDataUrl(a, 4576, 3900)});
+    const m_a4 = try imageMessages(a, &.{try pngDataUrl(a, 4960, 7016)});
+    const m_huge = try imageMessages(a, &.{try pngDataUrl(a, 7000, 7000)});
+
+    // Unset: 4576x3900 fits 32 MiP and caches; 4960x7016 refuses reporting 32 megapixels
+    _ = (try images.expandWithLimits(glm.vision(), null, images.MarkText.text(), &cx, m_scan, &ids, 0, .{}, use)).?;
+    try t.expectEqual(@as(u32, 1), glm.calls);
+    try t.expectError(error.Refused, images.expandWithLimits(glm.vision(), null, images.MarkText.text(), &cx, m_a4, &ids, 0, .{}, use));
+    try t.expectEqualStrings("image 1 exceeds the limits: 10 MB encoded, 8192 pixels a side, 32 megapixels", cx.message);
+
+    // Side-only --vision-max-side 4096: refusal reports 4096 pixels a side, 32 megapixels
+    const side_only = (vision_limits_cli.Limits{ .max_side = 4096, .side_set = true }).imageLimits(null);
+    try t.expectError(error.Refused, images.expandWithLimits(glm.vision(), null, images.MarkText.text(), &cx, m_scan, &ids, 0, side_only, use));
+    try t.expectEqualStrings("image 1 exceeds the limits: 10 MB encoded, 4096 pixels a side, 32 megapixels", cx.message);
+
+    // Explicit --vision-max-pixels 16777216: misses unset 32 MiP cache entry and refuses reporting 16 megapixels
+    const exp_16m = (vision_limits_cli.Limits{ .max_pixels = 16 << 20, .pixels_set = true }).imageLimits(null);
+    try t.expectError(error.Refused, images.expandWithLimits(glm.vision(), null, images.MarkText.text(), &cx, m_scan, &ids, 0, exp_16m, use));
+    try t.expectEqualStrings("image 1 exceeds the limits: 10 MB encoded, 8192 pixels a side, 16 megapixels", cx.message);
+
+    // Raised --vision-max-pixels 40000000: admits 4960x7016 and refuses 7000x7000 reporting 40000000 pixels
+    const hi_40m = (vision_limits_cli.Limits{ .max_pixels = 40_000_000, .pixels_set = true }).imageLimits(null);
+    _ = (try images.expandWithLimits(glm.vision(), null, images.MarkText.text(), &cx, m_a4, &ids, 0, hi_40m, use)).?;
+    try t.expectError(error.Refused, images.expandWithLimits(glm.vision(), null, images.MarkText.text(), &cx, m_huge, &ids, 0, hi_40m, use));
+    try t.expectEqualStrings("image 1 exceeds the limits: 10 MB encoded, 8192 pixels a side, 40000000 pixels", cx.message);
+}
+
 test "vision image limits: OCR byte override stays intact while server decoded limits apply" {
     var text: TestText = .{};
     var eng: DummyEngine = .{};
@@ -444,5 +534,8 @@ test "vision image limits: non-integral bytes format exact, scope restores on fa
     var eng_pic: DummyEngine = .{ .pictures = true };
     const srv_pic = try Server.init(t.allocator, t.io, eng_pic.engine(), media_text, .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false, .vision_limits = .{ .max_image_bytes = 25 << 20 } }, null);
     defer srv_pic.deinit();
-    try t.expect(srv_pic.requestBodyLimit(http_body.limit) > http_body.limit);
+    try t.expectEqual(http_body.limit, srv_pic.requestBodyLimit(http_body.limit));
+    try t.expect(srv_pic.picturesBodyLimit(http_body.limit) > http_body.limit);
+    try t.expectEqual(http_body.limit, srv_mix.picturesBodyLimit(http_body.limit));
+    try t.expectEqual(http_body.limit, srv_aud.picturesBodyLimit(http_body.limit));
 }
