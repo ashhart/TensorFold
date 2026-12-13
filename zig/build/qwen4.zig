@@ -258,6 +258,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const actual_projection = b.createModule(.{ .root_source_file = b.path("zig/src/core/weight_only_metal.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "metal", .module = actual_metal } } });
     const bodies = b.createModule(.{ .root_source_file = b.path("zig/qwen4_projection_bodies.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "metal", .module = actual_metal }, .{ .name = "cuda_projection", .module = cproj }, .{ .name = "metal_projection", .module = actual_projection } } });
     bodies.addImport("qwen4", family);
+    bodies.addOptions("dspark_options", b.addOptions());
     const lanes = core.import_table.get("lanes").?;
     bodies.addImport("lanes", lanes);
     bodies.addImport("engine_api", core.import_table.get("engine_api").?);
@@ -292,6 +293,7 @@ pub fn crossBodies(b: *std.Build, parent: *std.Build.Step) void {
         const cu = @import("cuda_runtime.zig").runtime(b, target, .Debug, &.{});
         const root = b.createModule(.{ .root_source_file = b.path("zig/qwen4_cuda_bodies.zig"), .target = target, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "qwen4", .module = family } } });
         root.addImport("lanes", core.import_table.get("lanes").?);
+        root.addOptions("dspark_options", b.addOptions());
         root.addImport("engine_api", core.import_table.get("engine_api").?);
         const object = b.addObject(.{ .name = b.fmt("qwen4-cuda-{t}", .{arch}), .root_module = root });
         _ = object.getEmittedBin();
