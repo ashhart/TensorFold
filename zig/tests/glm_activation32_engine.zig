@@ -27,7 +27,7 @@ pub const Stats = struct {
     tokens_reused: usize = 0,
     bf16_src_hash: u64 = 0,
     f32_src_hash: u64 = 0,
-    bf16_digest: u64 = 0,
+    bf16_digest_v2: u64 = 0,
     f32_digest: u64 = 0,
     controls_green: usize = 0,
     controls_red: usize = 0,
@@ -237,16 +237,34 @@ fn testBf16Digests(rc: *RunCtx) !void {
     defer rc.a.free(dump);
     const log_bytes = prompt.len * @as(usize, c_bf.vocab) * 2;
     const picks = eng_mod.Engine.u32s(se.e.sc.picks, prompt.len);
+    const log_u16 = std.mem.bytesAsSlice(u16, dump[dump.len - log_bytes ..]);
+    for (0..prompt.len) |r| {
+        var best: f32 = -std.math.inf(f32);
+        var at: u32 = std.math.maxInt(u32);
+        for (0..c_bf.vocab) |i| {
+            const v: f32 = @bitCast(@as(u32, log_u16[r * c_bf.vocab + i]) << 16);
+            if (v > best) {
+                best = v;
+                at = @intCast(i);
+            }
+        }
+        try check(picks[r] == at, "bf16 argmax pick[{d}] mismatch: got={d} want={d}", .{ r, picks[r], at });
+    }
+    se.e.s.pos = @intCast(prompt.len);
     const sh = glm_run.stateHash(&se.e);
+    const key_last = se.e.s.mla[0].keys.addr() + prompt.len * c_bf.kv_lora * 2 - 1;
+    key_last[0] ^= 0x5a;
+    const sh_flip = glm_run.stateHash(&se.e);
+    key_last[0] ^= 0x5a;
+    try check(sh_flip[2] != sh[2], "bf16 stateHash must cover last live MLA key byte", .{});
     var h = std.hash.Wyhash.init(0xbf16);
     h.update(std.mem.asBytes(&rc.k_bf16.source_hash));
     h.update(dump);
-    h.update(se.e.sc.logits.addr()[0..log_bytes]);
     h.update(std.mem.sliceAsBytes(picks));
     h.update(std.mem.asBytes(&sh));
     rc.stats.bf16_src_hash = rc.k_bf16.source_hash;
     rc.stats.f32_src_hash = rc.k_f32.source_hash;
-    rc.stats.bf16_digest = h.final();
+    rc.stats.bf16_digest_v2 = h.final();
     rc.stats.cases += 1;
 }
 
@@ -351,5 +369,5 @@ pub fn run(rc: *RunCtx) !void {
     try testDraftVocabAndMetadata(rc);
     try testBf16Digests(rc);
     try testDiagnosticsAndGenerate(rc);
-    std.debug.print("PASS engine/diagnostics (bf16_digest={x:0>16}, f32_digest={x:0>16})\n", .{ rc.stats.bf16_digest, rc.stats.f32_digest });
+    std.debug.print("PASS engine/diagnostics (bf16_digest_v2={x:0>16}, f32_digest={x:0>16})\n", .{ rc.stats.bf16_digest_v2, rc.stats.f32_digest });
 }

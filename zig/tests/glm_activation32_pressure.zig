@@ -36,13 +36,12 @@ fn testStateLayoutAndArena(rc: *eng_h.RunCtx) !void {
                 defer a_live.deinit();
                 const s0 = try st.initState(&a_live, &c, cap, null);
                 const expected_unshared = st.stateBytes(&c, cap, false);
-                const min_adjust = @max(expected_unshared, 16);
-                try check(a_live.bytes >= expected_unshared and a_live.bytes <= min_adjust + 16 * 16, "unshared arena delta mismatch act={t} cap={d}: got={d} want={d}", .{ act, cap, a_live.bytes, expected_unshared });
+                try check(a_live.bytes == expected_unshared, "unshared arena delta mismatch act={t} cap={d}: got={d} want={d}", .{ act, cap, a_live.bytes, expected_unshared });
                 const before_sh = a_live.bytes;
                 const s1 = try st.initState(&a_live, &c, cap, &s0);
                 const delta_sh = a_live.bytes - before_sh;
                 const expected_sh = st.stateBytes(&c, cap, true);
-                try check(delta_sh >= expected_sh and delta_sh <= expected_sh + 16 * 16, "shared arena delta mismatch", .{});
+                try check(delta_sh == expected_sh, "shared arena delta mismatch act={t} cap={d}: got={d} want={d}", .{ act, cap, delta_sh, expected_sh });
                 var spans: std.ArrayList(Span) = .empty;
                 defer spans.deinit(rc.a);
                 const st_b = @as(usize, c.kda_heads) * c.kda_dim * c.kda_dim * 4;
@@ -147,8 +146,8 @@ fn testPlanFitAndHostAdmission(rc: *eng_h.RunCtx) !void {
     var sl = try slots_mod.Slots.init(rc.a, &se.e, 3);
     defer sl.deinit(rc.a);
     const live_delta = se.e.arena.bytes - arena_before;
-    const expected_min = 2 * st.stateBytes(&c_base, if (pooled) 0 else se.e.s.cap, true) + 3 * (st.max_rows * 4 + D * 4) + 2 * st.max_rows * D * 4 + 2 * st.max_rows * 4 + 64 * 4;
-    try check(live_delta >= expected_min and live_delta <= expected_min + 4096, "Slots.init live arena delta mismatch: got={d} min={d}", .{ live_delta, expected_min });
+    const expected_live = 2 * st.stateBytes(&c_base, if (pooled) 0 else se.e.s.cap, true) + 3 * (st.max_rows * 4 + D * 4) + 2 * st.max_rows * D * 4 + 2 * st.max_rows * 4 + 64 * 4;
+    try check(live_delta == expected_live, "Slots.init live arena delta mismatch: got={d} want={d}", .{ live_delta, expected_live });
     const post_used = se.e.w.bytes + se.e.arena.bytes;
     se.e.limit = .{ .bytes = post_used + 12345, .default = post_used + 12345 };
     try check(glm_host.cacheBudget(&se.e, 16.0) == 12345, "cacheBudget must cap at remaining live room", .{});

@@ -1,6 +1,6 @@
 # GLM-5.3-Flash
 
-This recipe describes the Python 0.6.6 engine, available at the
+Except for the native Metal note below, this recipe describes the Python 0.6.6 engine, available at the
 [`v0.6.6` tag](https://github.com/ashhart/TensorFold/tree/v0.6.6).
 Its CUDA EXL3 reader, two-rank flags and DFlash2 policies do not apply to the native Zig binary.
 Nor do its Mac settings. The native binary refuses `--ssd-experts` and reads `GLM_LOAD_LIMIT_GB` (in GB) where this
@@ -215,6 +215,14 @@ windows keep one-row bits. On grant-ai's abliterated conversion, on a 256 GB M3 
 46.3 tok/s drafted, equal to `"draft": false`.
 
 ### Float32 activations
+
+**Native Zig/Metal experiment (single Mac, text only).** To opt in, set `"tensorfold_activation_dtype": "float32"` in the checkpoint's `config.json` at the root or inside `text_config`. Both must agree if present. Omitting the key or using `"bfloat16"` keeps the default. Other spellings and non-string values are refused. This setting can change tokens.
+
+The native path uses supported MLX affine weights and can use the built-in MTP head when loaded. It processes prompts in windows of up to 16 rows. Residuals, logits, MLA and indexer caches, and KDA convolution tails use four bytes per element instead of two. KDA recurrent matrices already use float32. Allow more cache and scratch memory. Learned states use a separate identity and v2 file header, incompatible with bf16 v1.
+
+EP/TP, vision, external DFlash2, EXL3, TFQ and FP8 are excluded. CUDA does not accept this opt-in. The bf16-only profile and GLM_LOGITS / GLM_LOGITS_VS diagnostics are unavailable. Synthetic Apple M6 Metal checks exercised row equality, drafting and cache restoration. Real-checkpoint fidelity, perplexity, speed and memory fit remain unmeasured.
+
+**Python 0.6.6 history and measurements.**
 
 @feni6 added this mode in [#118](https://github.com/ashhart/TensorFold/pull/118).
 Set `"tensorfold_activation_dtype": "float32"` in a checkpoint's `config.json` to run the residual stream, the MLA

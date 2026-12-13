@@ -134,16 +134,21 @@ const RuleCase = struct {
             .grammar_mask => "glm32_grammar_mask_f32",
             .argmax => "glm32_argmax_f32",
         };
-        const text = if (ctrl == null)
-            try s.a.dupe(u8, raw)
-        else
-            try bits.edited(s.a, raw, "glm32_argmax_f32", "const float v = x[i];", "const float v = float(bfloat(x[i]));");
+        const text = if (ctrl == null) try s.a.dupe(u8, raw) else switch (op) {
+            .route_select => try bits.edited(s.a, raw, "glm32_route_select_f32", "* a.routed_scale;", ";"),
+            .grammar_mask => try bits.edited(s.a, raw, "glm32_grammar_mask_f32", "row[t] = -INFINITY;", "row[t] = 0.0f;"),
+            .argmax => try bits.edited(s.a, raw, "glm32_argmax_f32", "const float v = x[i];", "const float v = float(bfloat(x[i]));"),
+        };
         defer s.a.free(text);
         return .{ .op = op, .pipe = try m32.pipePrecise(s.device, text, fn_name), .ctrl = ctrl, .label = nameOf(op, ctrl) };
     }
 
     fn nameOf(op: RuleOp, ctrl: ?g.Gate) []const u8 {
-        if (ctrl != null) return "control: glm launch act32 draw glm32_argmax_f32 bf16 truncation";
+        if (ctrl != null) return switch (op) {
+            .route_select => "control: glm launch act32 draw glm32_route_select_f32 drops routed_scale",
+            .grammar_mask => "control: glm launch act32 draw glm32_grammar_mask_f32 masks to zero",
+            .argmax => "control: glm launch act32 draw glm32_argmax_f32 bf16 truncation",
+        };
         return switch (op) {
             .route_select => "glm launch act32 draw glm32_route_select_f32",
             .grammar_mask => "glm launch act32 draw glm32_grammar_mask_f32",
@@ -343,5 +348,7 @@ pub fn collect(s: *bits.Suite, only: ?[]const u8) !void {
     for ([_]RuleOp{ .route_select, .grammar_mask, .argmax }) |op| {
         if (s.wanted(only, RuleCase.nameOf(op, null))) try m32.addCase(s, RuleCase, try RuleCase.init(s, op, null));
     }
-    if (s.wanted(only, RuleCase.nameOf(.argmax, .shapes))) try m32.addCase(s, RuleCase, try RuleCase.init(s, .argmax, .shapes));
+    for ([_]RuleOp{ .route_select, .grammar_mask, .argmax }) |op| {
+        if (s.wanted(only, RuleCase.nameOf(op, .shapes))) try m32.addCase(s, RuleCase, try RuleCase.init(s, op, .shapes));
+    }
 }

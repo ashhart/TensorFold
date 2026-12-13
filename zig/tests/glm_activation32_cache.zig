@@ -116,15 +116,14 @@ fn testSaveRestoreAndCopyOut(rc: *eng_h.RunCtx) !void {
     sl.grow = .{ .ctx = &g_no, .f = GrowCtx.cb };
     out_ids.clearRetainingCapacity();
     try sl.copyOut(0, 8, &out_ids, rc.a);
-    try check(out_ids.items.len == 0 and deny_snap.home.? == 0, "denied grow must keep snap resident", .{});
+    try check(g_no.asked > 0 and out_ids.items.len == 0 and deny_snap.home.? == 0 and sl.usable(deny_snap), "denied grow must keep snap resident and usable", .{});
     sl.grow = null;
-    try sl.chunk(0, 16, 8, null);
-    sl.release(0);
-    try sl.begin(0, base[0..24], true);
+    try sl.chunk(0, 16, 4, null);
+    try check(sl.usable(deny_snap), "writing at the mark must preserve the snapshot", .{});
+    try se.e.sync();
+    sl.slots[0].s.reset();
     try sl.chunk(0, 0, 8, null);
-    if (sl.pool == null) {
-        try check(deny_snap.stale and !sl.usable(deny_snap), "overwrite below mark without copyOut must mark resident snap stale", .{});
-    }
+    try check(deny_snap.stale and !sl.usable(deny_snap), "overwrite must stale the resident snapshot", .{});
     sl.release(0);
     sl.drop(deny_snap.id);
     rc.stats.cases += 4;

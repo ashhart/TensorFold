@@ -33,16 +33,27 @@ const MlaCase = struct {
             .mla_scores => "glm32_mla_scores_f32",
             .mla_softmax_values => "glm32_mla_softmax_values_f32",
         };
-        const text = if (ctrl == null)
-            try s.a.dupe(u8, raw)
-        else
-            try bits.edited(s.a, raw, "glm32_mla_scores_f32", "dot += qr[d] * kr[d];", "dot = float(bfloat(dot + qr[d] * kr[d]));");
+        const text = if (ctrl == null) try s.a.dupe(u8, raw) else switch (op) {
+            .absorb_kvb => try bits.edited(s.a, raw, "glm32_absorb_kvb_f32", "acc += qr[kk] * wv;", "acc = float(bfloat(acc + qr[kk] * wv));"),
+            .unabsorb_kvb => try bits.edited(s.a, raw, "glm32_unabsorb_kvb_f32", "acc += ar[kk] * (glm32_mla_code(wr, kk, a.bits) * float(sr[g]) + float(br[g]));", "acc = float(bfloat(acc + ar[kk] * (glm32_mla_code(wr, kk, a.bits) * float(sr[g]) + float(br[g]))));"),
+            .per_head_affine => try bits.edited(s.a, raw, "glm32_per_head_affine_f32", "acc += xr[kk] * (glm32_mla_code(wr, kk, a.bits) * float(sr[g]) + float(br[g]));", "acc = float(bfloat(acc + xr[kk] * (glm32_mla_code(wr, kk, a.bits) * float(sr[g]) + float(br[g]))));"),
+            .index_scores => try bits.edited(s.a, raw, "glm32_index_scores_f32", "isnan(dot) ? dot : metal::max(dot, 0.0f);", "metal::max(dot, 0.0f);"),
+            .mla_scores => try bits.edited(s.a, raw, "glm32_mla_scores_f32", "dot += qr[d] * kr[d];", "dot = float(bfloat(dot + qr[d] * kr[d]));"),
+            .mla_softmax_values => try bits.edited(s.a, raw, "glm32_mla_softmax_values_f32", "(!isnan(gm) && gdenom == 0.0f) ? 0.0f : acc / gdenom;", "acc / gdenom;"),
+        };
         defer s.a.free(text);
         return .{ .op = op, .pipe = try m32.pipePrecise(s.device, text, fn_name), .ctrl = ctrl, .label = nameOf(op, ctrl) };
     }
 
     fn nameOf(op: Op, ctrl: ?g.Gate) []const u8 {
-        if (ctrl != null) return "control: glm launch act32 mla glm32_mla_scores_f32 bf16 accumulator";
+        if (ctrl != null) return switch (op) {
+            .absorb_kvb => "control: glm launch act32 mla glm32_absorb_kvb_f32 bf16 accumulator",
+            .unabsorb_kvb => "control: glm launch act32 mla glm32_unabsorb_kvb_f32 bf16 accumulator",
+            .per_head_affine => "control: glm launch act32 mla glm32_per_head_affine_f32 bf16 accumulator",
+            .index_scores => "control: glm launch act32 mla glm32_index_scores_f32 drops NaN",
+            .mla_scores => "control: glm launch act32 mla glm32_mla_scores_f32 bf16 accumulator",
+            .mla_softmax_values => "control: glm launch act32 mla glm32_mla_softmax_values_f32 all-masked NaN",
+        };
         return switch (op) {
             .absorb_kvb => "glm launch act32 mla glm32_absorb_kvb_f32",
             .unabsorb_kvb => "glm launch act32 mla glm32_unabsorb_kvb_f32",
@@ -462,7 +473,15 @@ pub fn collect(s: *bits.Suite, only: ?[]const u8) !void {
     for (ops) |op| {
         if (s.wanted(only, MlaCase.nameOf(op, null))) try m32.addCase(s, MlaCase, try MlaCase.init(s, op, null));
     }
-    if (s.wanted(only, MlaCase.nameOf(.mla_scores, .sums))) {
-        try m32.addCase(s, MlaCase, try MlaCase.init(s, .mla_scores, .sums));
+    const ctrls = [_]struct { op: Op, gate: g.Gate }{
+        .{ .op = .absorb_kvb, .gate = .sums },
+        .{ .op = .unabsorb_kvb, .gate = .sums },
+        .{ .op = .per_head_affine, .gate = .sums },
+        .{ .op = .index_scores, .gate = .nonfinite },
+        .{ .op = .mla_scores, .gate = .sums },
+        .{ .op = .mla_softmax_values, .gate = .shapes },
+    };
+    for (ctrls) |ct| {
+        if (s.wanted(only, MlaCase.nameOf(ct.op, ct.gate))) try m32.addCase(s, MlaCase, try MlaCase.init(s, ct.op, ct.gate));
     }
 }

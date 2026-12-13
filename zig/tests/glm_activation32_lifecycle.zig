@@ -69,7 +69,7 @@ pub fn main() !void {
     try eng_h.check(stats.drafted > 0 and stats.accepted > 0 and stats.rejected > 0, "required MTP branch counts must be nonzero (drafted={d} accepted={d} rejected={d})", .{ stats.drafted, stats.accepted, stats.rejected });
     try eng_h.check(stats.cache_hits > 0 and stats.tokens_reused > 0, "required cache reuse counts must be nonzero (hits={d} reused={d})", .{ stats.cache_hits, stats.tokens_reused });
     try eng_h.check(stats.controls_green >= 3 and stats.controls_red >= 6, "required control counts not met (green={d} red={d})", .{ stats.controls_green, stats.controls_red });
-    std.debug.print("SUMMARY lifecycle seed=0x{x} pool={d} cases={d} max_f32_err={e:.3} max_select_err={e:.3} max_pack_err={e:.3} drafted={d} accepted={d} rejected={d} cache_hits={d} tokens_reused={d} bf16_src={x:0>16} f32_src={x:0>16} bf16_digest={x:0>16} f32_digest={x:0>16} controls_green={d} controls_red={d}\n", .{
+    std.debug.print("SUMMARY lifecycle seed=0x{x} pool={d} cases={d} max_f32_err={e:.3} max_select_err={e:.3} max_pack_err={e:.3} drafted={d} accepted={d} rejected={d} cache_hits={d} tokens_reused={d} bf16_src={x:0>16} f32_src={x:0>16} bf16_digest_v2={x:0>16} f32_digest={x:0>16} controls_green={d} controls_red={d}\n", .{
         seed,
         @intFromBool(pool_env),
         stats.cases,
@@ -83,7 +83,7 @@ pub fn main() !void {
         stats.tokens_reused,
         stats.bf16_src_hash,
         stats.f32_src_hash,
-        stats.bf16_digest,
+        stats.bf16_digest_v2,
         stats.f32_digest,
         stats.controls_green,
         stats.controls_red,

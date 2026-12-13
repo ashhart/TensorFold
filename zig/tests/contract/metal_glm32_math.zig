@@ -37,9 +37,15 @@ const MathCase = struct {
             .moe_combine => "glm32_moe_combine_f32",
         };
         const text = if (ctrl == null) try s.a.dupe(u8, raw) else switch (op) {
-            .affine_dense => try bits.edited(s.a, raw, "glm32_affine_dense_f32", "acc += xr[kk] * wv;", "acc = float(bfloat(acc + xr[kk] * wv));"),
+            .embed => try bits.edited(s.a, raw, "glm32_embed_f32", "code * float(s[g]) + float(b[g]);", "float(bfloat(code * float(s[g]) + float(b[g])));"),
+            .rms => try bits.edited(s.a, raw, "glm32_rms_f32", "(xr[j] * inv) * float(w[j]);", "float(bfloat((xr[j] * inv) * float(w[j])));"),
+            .add => try bits.edited(s.a, raw, "glm32_add_f32", "out[i] = a[i] + b[i];", "out[i] = float(bfloat(a[i] + b[i]));"),
             .swiglu => try bits.edited(s.a, raw, "glm32_swiglu_f32", "isnan(g) ? g : metal::min(g, a.eps)", "metal::min(g, a.eps)"),
-            else => unreachable,
+            .affine_dense => try bits.edited(s.a, raw, "glm32_affine_dense_f32", "acc += xr[kk] * wv;", "acc = float(bfloat(acc + xr[kk] * wv));"),
+            .bf16_dense => try bits.edited(s.a, raw, "glm32_bf16_dense_f32", "acc += xr[kk] * float(wr[kk]);", "acc = float(bfloat(acc + xr[kk] * float(wr[kk])));"),
+            .moe_gateup => try bits.edited(s.a, raw, "glm32_moe_gateup_f32", "isnan(ga) ? ga : metal::min(ga, a.limit)", "metal::min(ga, a.limit)"),
+            .moe_down => try bits.edited(s.a, raw, "glm32_moe_down_f32", "acc += xr[kk] * (glm32_code(wr, kk, a.bits) * float(sr[g]) + float(br[g]));", "acc = float(bfloat(acc + xr[kk] * (glm32_code(wr, kk, a.bits) * float(sr[g]) + float(br[g]))));"),
+            .moe_combine => try bits.edited(s.a, raw, "glm32_moe_combine_f32", "acc + ys[size_t(r) * a.hidden + d];", "float(bfloat(acc + ys[size_t(r) * a.hidden + d]));"),
         };
         defer s.a.free(text);
         return .{ .op = op, .pipe = try m32.pipePrecise(s.device, text, fn_name), .ctrl = ctrl, .label = nameOf(op, ctrl) };
@@ -47,9 +53,15 @@ const MathCase = struct {
 
     fn nameOf(op: Op, ctrl: ?g.Gate) []const u8 {
         if (ctrl != null) return switch (op) {
-            .affine_dense => "control: glm launch act32 linear glm32_affine_dense_f32 bf16 accumulator",
+            .embed => "control: glm launch act32 linear glm32_embed_f32 bf16 truncation",
+            .rms => "control: glm launch act32 linear glm32_rms_f32 bf16 truncation",
+            .add => "control: glm launch act32 linear glm32_add_f32 bf16 truncation",
             .swiglu => "control: glm launch act32 linear glm32_swiglu_f32 drops NaN",
-            else => unreachable,
+            .affine_dense => "control: glm launch act32 linear glm32_affine_dense_f32 bf16 accumulator",
+            .bf16_dense => "control: glm launch act32 linear glm32_bf16_dense_f32 bf16 accumulator",
+            .moe_gateup => "control: glm launch act32 linear glm32_moe_gateup_f32 drops NaN",
+            .moe_down => "control: glm launch act32 linear glm32_moe_down_f32 bf16 accumulator",
+            .moe_combine => "control: glm launch act32 linear glm32_moe_combine_f32 bf16 truncation",
         };
         return switch (op) {
             .embed => "glm launch act32 linear glm32_embed_f32",
@@ -496,8 +508,15 @@ pub fn collect(s: *bits.Suite, only: ?[]const u8) !void {
         if (s.wanted(only, MathCase.nameOf(op, null))) try m32.addCase(s, MathCase, try MathCase.init(s, op, null));
     }
     const ctrls = [_]struct { op: Op, gate: g.Gate }{
-        .{ .op = .affine_dense, .gate = .sums },
+        .{ .op = .embed, .gate = .shapes },
+        .{ .op = .rms, .gate = .shapes },
+        .{ .op = .add, .gate = .shapes },
         .{ .op = .swiglu, .gate = .nonfinite },
+        .{ .op = .affine_dense, .gate = .sums },
+        .{ .op = .bf16_dense, .gate = .sums },
+        .{ .op = .moe_gateup, .gate = .nonfinite },
+        .{ .op = .moe_down, .gate = .sums },
+        .{ .op = .moe_combine, .gate = .shapes },
     };
     for (ctrls) |ct| {
         if (s.wanted(only, MathCase.nameOf(ct.op, ct.gate))) try m32.addCase(s, MathCase, try MathCase.init(s, ct.op, ct.gate));

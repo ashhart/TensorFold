@@ -33,9 +33,10 @@ const StateCase = struct {
             .pool => "glm32_pool_f32",
         };
         const text = if (ctrl == null) try s.a.dupe(u8, raw) else switch (op) {
-            .pool => try bits.edited(s.a, raw, "glm32_pool_f32", "e[j] = metal::precise::exp(logit[j] - top);", "e[j] = (isnan(top) || isnan(logit[j])) ? 1.0f : metal::precise::exp(logit[j] - top);"),
             .kda_step => try bits.edited(s.a, raw, "glm32_kda_step_f32", "* gv;", ";"),
-            else => unreachable,
+            .mla_norms => try bits.edited(s.a, raw, "glm32_mla_norms_f32", "((src[j] - mean) * inv)", "(src[j] * inv)"),
+            .scale => try bits.edited(s.a, raw, "glm32_scale_f32", "x[size_t(tg.y) * a.x_stride + d] * a.factor;", "float(bfloat(x[size_t(tg.y) * a.x_stride + d] * a.factor));"),
+            .pool => try bits.edited(s.a, raw, "glm32_pool_f32", "e[j] = metal::precise::exp(logit[j] - top);", "e[j] = (isnan(top) || isnan(logit[j])) ? 1.0f : metal::precise::exp(logit[j] - top);"),
         };
         defer s.a.free(text);
         return .{ .op = op, .pipe = try m32.pipePrecise(s.device, text, fn_name), .ctrl = ctrl, .label = nameOf(op, ctrl) };
@@ -43,9 +44,10 @@ const StateCase = struct {
 
     fn nameOf(op: Op, ctrl: ?g.Gate) []const u8 {
         if (ctrl != null) return switch (op) {
-            .pool => "control: glm launch act32 mla glm32_pool_f32 drops NaN",
             .kda_step => "control: glm launch act32 kda glm32_kda_step_f32 drops gate",
-            else => unreachable,
+            .mla_norms => "control: glm launch act32 mla glm32_mla_norms_f32 drops LayerNorm mean",
+            .scale => "control: glm launch act32 mla glm32_scale_f32 bf16 truncation",
+            .pool => "control: glm launch act32 mla glm32_pool_f32 drops NaN",
         };
         return switch (op) {
             .kda_step => "glm launch act32 kda glm32_kda_step_f32",
@@ -389,8 +391,10 @@ pub fn collect(s: *bits.Suite, only: ?[]const u8) !void {
         if (s.wanted(only, StateCase.nameOf(op, null))) try m32.addCase(s, StateCase, try StateCase.init(s, op, null));
     }
     const ctrls = [_]struct { op: Op, gate: g.Gate }{
-        .{ .op = .pool, .gate = .nonfinite },
         .{ .op = .kda_step, .gate = .shapes },
+        .{ .op = .mla_norms, .gate = .shapes },
+        .{ .op = .scale, .gate = .shapes },
+        .{ .op = .pool, .gate = .nonfinite },
     };
     for (ctrls) |ct| {
         if (s.wanted(only, StateCase.nameOf(ct.op, ct.gate))) try m32.addCase(s, StateCase, try StateCase.init(s, ct.op, ct.gate));

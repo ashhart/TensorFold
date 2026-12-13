@@ -30,16 +30,25 @@ const HcCase = struct {
             .hc_mix => "glm32_hc_mix_f32",
             .hc_split => "glm32_hc_split_f32",
         };
-        const text = if (ctrl == null)
-            try s.a.dupe(u8, raw)
-        else
-            try bits.edited(s.a, raw, "glm32_hc_expand_f32", "xnew[(size_t(r) * 4u + s) * D + d] = y + mm;", "xnew[(size_t(r) * 4u + s) * D + d] = float(bfloat(y + mm));");
+        const text = if (ctrl == null) try s.a.dupe(u8, raw) else switch (op) {
+            .streams => try bits.edited(s.a, raw, "glm32_streams_f32", "x[(size_t(r) * 4u + s) * dims.x + d] = v;", "x[(size_t(r) * 4u + s) * dims.x + d] = float(bfloat(v));"),
+            .stream_mean => try bits.edited(s.a, raw, "glm32_stream_mean_f32", "y[size_t(r) * dims.x + d] = raw * 0.25f;", "y[size_t(r) * dims.x + d] = float(bfloat(raw * 0.25f));"),
+            .hc_expand => try bits.edited(s.a, raw, "glm32_hc_expand_f32", "xnew[(size_t(r) * 4u + s) * D + d] = y + mm;", "xnew[(size_t(r) * 4u + s) * D + d] = float(bfloat(y + mm));"),
+            .hc_mix => try bits.edited(s.a, raw, "glm32_hc_mix_f32", "part[(size_t(r) * a.slices + j) * HC_PARTS + tid] = s;", "part[(size_t(r) * a.slices + j) * HC_PARTS + tid] = float(bfloat(s));"),
+            .hc_split => try bits.edited(s.a, raw, "glm32_hc_split_f32", "normed[size_t(r) * a.hidden + d] = (xc * inv) * float(normw[d]);", "normed[size_t(r) * a.hidden + d] = float(bfloat((xc * inv) * float(normw[d])));"),
+        };
         defer s.a.free(text);
         return .{ .op = op, .pipe = try m32.pipePrecise(s.device, text, fn_name), .ctrl = ctrl, .label = nameOf(op, ctrl) };
     }
 
     fn nameOf(op: Op, ctrl: ?g.Gate) []const u8 {
-        if (ctrl != null) return "control: glm launch act32 hc glm32_hc_expand_f32 bf16 truncation";
+        if (ctrl != null) return switch (op) {
+            .streams => "control: glm launch act32 hc glm32_streams_f32 bf16 truncation",
+            .stream_mean => "control: glm launch act32 hc glm32_stream_mean_f32 bf16 truncation",
+            .hc_expand => "control: glm launch act32 hc glm32_hc_expand_f32 bf16 truncation",
+            .hc_mix => "control: glm launch act32 hc glm32_hc_mix_f32 bf16 truncation",
+            .hc_split => "control: glm launch act32 hc glm32_hc_split_f32 bf16 truncation",
+        };
         return switch (op) {
             .streams => "glm launch act32 hc glm32_streams_f32",
             .stream_mean => "glm launch act32 hc glm32_stream_mean_f32",
@@ -326,7 +335,7 @@ pub fn collect(s: *bits.Suite, only: ?[]const u8) !void {
     for (ops) |op| {
         if (s.wanted(only, HcCase.nameOf(op, null))) try m32.addCase(s, HcCase, try HcCase.init(s, op, null));
     }
-    if (s.wanted(only, HcCase.nameOf(.hc_expand, .shapes))) {
-        try m32.addCase(s, HcCase, try HcCase.init(s, .hc_expand, .shapes));
+    for (ops) |op| {
+        if (s.wanted(only, HcCase.nameOf(op, .shapes))) try m32.addCase(s, HcCase, try HcCase.init(s, op, .shapes));
     }
 }
