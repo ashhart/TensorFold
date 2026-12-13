@@ -27,3 +27,15 @@ Seven hand-written records included one invoice, five support requests and one d
 | Longest request, 1,690 tokens | 25.02 seconds |
 
 Timings are single loopback HTTP observations including prefill and the head. No throughput claim or cross-engine benchmark is implied. The engine selected 8,192 tokens by default. There is no full-window or multimodal result. The largest drift occurred on an ambiguous urgency question, where the highest score level moved from 0.5195 to 0.4876. A threshold of 0.5 would change the action even though the ranking held. Broader calibration tests are needed before using this build for threshold-based automation.
+
+## Wide prefill validation
+
+On GB10, compare the same BF16 snapshot and launch command above with `TF_QWEN4_FAST_PROJ=1` on both builds. Run this branch’s client against each server in turn.
+
+```sh
+python3 tools/clef2_smoke.py --prefill
+```
+
+The 2,048-, 2,049-, 2,050-, 2,051- and 8,192-token requests cover a full chunk, convolution tails shorter than or equal to the history, and four complete chunks. The SHA-256 of canonical responses, including the raw option probabilities, was `1cd893febce6e502dcbdc4cce0f4d2633c0af09278a512130a436a4bd1ec259b` on both fdfaab38 (debug) and 64fa9fcb (release). This checks response parity across builds. For a speed comparison use matching release builds. The service produces zero generated tokens.
+
+The release also matched all seven original BF16 responses and eleven additional synthetic records through 8,192 input tokens. Only the original seven have a Transformers comparison. The threshold caveat above still applies.
