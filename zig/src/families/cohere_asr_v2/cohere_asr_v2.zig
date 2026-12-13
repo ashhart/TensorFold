@@ -11,6 +11,7 @@ pub const Config = config.Config;
 pub const Weights = weights.Weights;
 
 test {
+    _ = @import("weights_bind_test.zig");
     _ = config;
     _ = layout;
     _ = weights;
