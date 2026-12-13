@@ -331,8 +331,8 @@ fn pocketBody(comptime text: []const u8) []const u8 {
 
 /// SenseNova-Loop AWQ W4A16 g128 lossless FP32-metadata M5 and M3 kernels.
 pub const qwen27_awq_w4a16 = @embedFile("qwen27/awq_w4a16.metal") ++ "\n" ++ @embedFile("qwen27/awq_m5_fast.metal");
-/// 4-bit projections on simdgroup-matrix tiles before the M5 (core/simd_qmm.zig).
-pub const core_simd_qmm = @embedFile("core/simd_qmm.metal");
+/// 4-bit projections on simdgroup-matrix tiles before the M5, plus their fused-input variants (core/simd_qmm.zig).
+pub const core_simd_qmm = @embedFile("core/simd_qmm.metal") ++ "\n" ++ @embedFile("core/simd_qmm_fused.metal");
 /// 2- to 8-bit projections on the same tiles, rows written at a stride (core/simd_qmm_bits.zig).
 pub const core_simd_qmm_bits = @embedFile("core/simd_qmm_bits.metal");
 /// The affine-quantized embedding gather's macro (core/affine_embed.metal), ahead of the glue that instantiates it.

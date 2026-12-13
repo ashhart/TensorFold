@@ -509,7 +509,6 @@ pub const Kernels = struct {
         try span.end();
     }
     /// The MLP's silu·mul staged inside the down projection's scalar GEMV: one dispatch, `mlp` + `quant`'s bits.
-    /// gate/up point into the fused gate|up row (row stride 2k); false where the shape or chip can't take it.
     pub fn gluDown(k: *Kernels, input_encoder: mtl.ComputeEncoder, p: projection.Linear, gate: Ref, up: Ref, y: Ref, width: u32, rows: u32) !bool {
         const enabled = struct {
             var env: ?bool = null;
@@ -531,9 +530,7 @@ pub const Kernels = struct {
         try span.end();
         return true;
     }
-    /// A normShift's XO folded into the following projection's scalar GEMV: tf_sq_nrm computes the row's
-    /// norm_xs reduction once a threadgroup and stages bf16(w * (bf16(H + R) * inv)) where the GEMV reads
-    /// X; threadgroup 0 writes the combined residual. false where the shape or chip can't take it.
+    /// A normShift's XO folded into the following projection's tf_sq_nrm staging; threadgroup 0 writes HO.
     pub fn nrmQuant(k: *Kernels, input_encoder: mtl.ComputeEncoder, p: projection.Linear, h: Ref, r: ?Ref, wt: Ref, eps: Ref, ho: Ref, y: Ref, width: u32, rows: u32, shift: bool) !bool {
         const enabled = struct {
             var env: ?bool = null;
