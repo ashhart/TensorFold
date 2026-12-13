@@ -182,6 +182,15 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&ergo_ref.step);
     b.step("test-ergo-ref-host", "Ergo's bf16 roundings in its reference math, without Metal").dependOn(&ergo_ref.step);
 
+    const exact_accel = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/exact_accel_host_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    }) }));
+    test_step.dependOn(&exact_accel.step);
+    const exact_accel_step = b.step("test-exact-accel-host", "Encoder cache, Ergo RoPE, overlap exactness, no Metal");
+    exact_accel_step.dependOn(&exact_accel.step);
+
     const st_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/safetensors.zig"),
         .target = b.graph.host,
@@ -222,6 +231,16 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
     }) });
     b.step("check-weights-loader", "Compile the actual Metal loader without linking frameworks").dependOn(&loader_check.step);
+
+    const model_check = b.addObject(.{ .name = "model-forward-check", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/model_compile_check.zig"),
+        .target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos }),
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    }) });
+    const model_check_step = b.step("check-model-macos", "Compile Metal 4 encoder, model forwards for macOS arm64");
+    model_check_step.dependOn(&model_check.step);
 
     const host_config = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/ergo_config_test.zig"),

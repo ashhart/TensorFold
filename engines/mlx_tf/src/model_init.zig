@@ -281,6 +281,9 @@ pub const Methods = struct {
             const exp_arg = (2.0 * @as(f64, @floatFromInt(i))) / ldims;
             inv_f_loc[i] = @floatCast(1.0 / std.math.pow(f64, c.rope_local_theta, exp_arg));
         }
+        if (is_ergo) {
+            owner_mod.ergo_mod.fillInvFreq(m.ergo_inv_freq[0 .. c.head_dim / 2], c.head_dim, c.rope_theta);
+        }
 
         ctx.commitResidency();
         m.reset();
