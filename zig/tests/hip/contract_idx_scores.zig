@@ -139,6 +139,7 @@ pub const IdxScores = struct {
     base_b: usize = 0,
     dev: [5]u64 = @splat(0),
     out: u64 = 0,
+    base_q: u64 = 0,
     base_out: u64 = 0,
     baseline: ?hip.Function = null,
 
@@ -179,7 +180,7 @@ pub const IdxScores = struct {
         const s = self.shape;
         const d = self.dev;
         var args: hip.launch.Args = .{};
-        try args.add(d[0]);
+        try args.add(self.base_q);
         try args.add(d[1]);
         if (self.mode.tree()) {
             try args.add(d[3]);
@@ -255,6 +256,7 @@ pub const IdxScores = struct {
             row_pooled_dev,
             pos0_dev,
         };
+        self.base_q = if (is_wmma) 0 else try self.rig.input(std.mem.sliceAsBytes(self.q));
         self.out = try self.rig.output(shape.rows * shape.n * 4);
         self.base_out = try self.rig.scratch(shape.rows * shape.n * 4);
         return true;
