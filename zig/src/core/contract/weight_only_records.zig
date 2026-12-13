@@ -35,14 +35,20 @@ pub const cuda = blk: {
     break :blk records;
 };
 pub const metal = blk: {
-    var records: [2 * suffixes.len + 2]limits.MetalLaunch = undefined;
+    var records: [2 * suffixes.len + 8]limits.MetalLaunch = undefined;
     for (suffixes, 0..) |suffix, i| {
         records[i] = .{ .name = "weight-only tf_weight_only_projection" ++ suffix, .threads = 128, .tg_memory = 0, .reserved = 128 };
         records[suffixes.len + i] = .{ .name = "weight-only-wide tf_weight_only_wide" ++ suffix, .threads = 128, .tg_memory = 0, .reserved = 128 };
     }
-    // TF_WO_SPLIT's kernel: up to 256 threads and its declared part[4096] floats.
-    records[2 * suffixes.len] = .{ .name = "weight-only tf_weight_only_split", .threads = 256, .tg_memory = 4096 * 4, .reserved = 256 };
-    records[2 * suffixes.len + 1] = .{ .name = "weight-only tf_weight_only_split_bad_groups", .threads = 256, .tg_memory = 4096 * 4, .reserved = 256 };
+    // TF_WO_SPLIT's kernels and controls: 256 threads; split's part[4096], the tiles' xs and ws, the parts sum none.
+    const tiles = 1024 * 16 + 1024 * 8;
+    for ([_][]const u8{ "", "_bad_groups" }, 0..) |suffix, i| {
+        const at = 2 * suffixes.len + 4 * i;
+        records[at] = .{ .name = "weight-only tf_weight_only_split" ++ suffix, .threads = 256, .tg_memory = 4096 * 4, .reserved = 256 };
+        records[at + 1] = .{ .name = "weight-only tf_weight_only_tile" ++ suffix, .threads = 256, .tg_memory = tiles, .reserved = 256 };
+        records[at + 2] = .{ .name = "weight-only tf_weight_only_tile_parts" ++ suffix, .threads = 256, .tg_memory = tiles, .reserved = 256 };
+        records[at + 3] = .{ .name = "weight-only tf_weight_only_parts_sum" ++ suffix, .threads = 256, .tg_memory = 0, .reserved = 256 };
+    }
     break :blk records;
 };
 test "weight-only limits: unmeasured CUDA compiles never count as a pass" {

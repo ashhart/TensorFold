@@ -364,6 +364,10 @@ pub fn Ops(comptime G: type) type {
             const mark = o.scratch.used;
             var col: usize = 0;
             for (matrices) |m| {
+                if (comptime @hasDecl(G, "projectColumns")) if (try o.gpu.projectColumns(m, x, out, col)) {
+                    col += @intCast(m.params.n);
+                    continue;
+                };
                 const y = try o.project(m, x);
                 const placed = if (comptime @hasDecl(G, "packColumns")) try o.gpu.packColumns(y, out, col) else false;
                 if (!placed) if (@hasDecl(G, "copyPacked") and pitched and o.trace == null) try o.gpu.copyPacked(out, col, y) else if (comptime @hasDecl(G, "copyCols")) try o.gpu.copyCols(out, col, y) else for (0..x.rows) |r| try o.scratch.backend.copy(out.buffer, out.offset + (r * width + col) * 2, y.buffer, y.offset + r * y.width * 2, y.width * 2);

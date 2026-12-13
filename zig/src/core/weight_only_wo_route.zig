@@ -39,7 +39,7 @@ pub fn read(environment: anytype) !Policy {
     return p;
 }
 
-/// Each opt-in kernel; its Metal symbol is "tf_wo_" followed by the tag, "tf_weight_only_" for `split`.
+/// Each opt-in kernel; its Metal symbol is "tf_wo_" followed by the tag, "tf_weight_only_" for the split kernels.
 pub const Kind = enum {
     bf16_gemv_wide,
     bf16_gemv_deepk,
@@ -59,14 +59,17 @@ pub const Kind = enum {
     mlx4_gemm_sg,
     mlx4_gemm_sg32,
     mlx4_gemm_sg64,
-    /// Launched by the adapter's encodeSplit from weight_only_split.zig's plan, ahead of `pick`.
+    /// TF_WO_SPLIT's kernels, launched by the adapter's encodeSplit from weight_only_split.zig's plans, ahead of `pick`.
     split,
+    tile,
+    tile_parts,
+    parts_sum,
 };
 pub const count = @typeInfo(Kind).@"enum".field_names.len;
 
 pub fn symbol(kind: Kind) [:0]const u8 {
     return switch (kind) {
-        .split => "tf_weight_only_split",
+        inline .split, .tile, .tile_parts, .parts_sum => |k| "tf_weight_only_" ++ @tagName(k),
         inline else => |k| "tf_wo_" ++ @tagName(k),
     };
 }
@@ -74,7 +77,7 @@ pub fn symbol(kind: Kind) [:0]const u8 {
 /// The threadgroup size the kernel is dispatched with, which its pipeline must allow.
 pub fn threads(kind: Kind) usize {
     return switch (kind) {
-        .bf16_gemv_deepk, .bf16_gemm_deepk_4r, .mlx8_gemv_deepk, .mlx4_gemv_deepk, .mlx8_gemm_sg64, .mlx4_gemm_sg64, .split => 256,
+        .bf16_gemv_deepk, .bf16_gemm_deepk_4r, .mlx8_gemv_deepk, .mlx4_gemv_deepk, .mlx8_gemm_sg64, .mlx4_gemm_sg64, .split, .tile, .tile_parts, .parts_sum => 256,
         else => 128,
     };
 }
@@ -91,7 +94,7 @@ pub fn wanted(policy: Policy, kind: Kind) bool {
         .mlx8_gemm_wide_4r, .mlx4_gemm_wide_4r => affine and policy.affine_tiled,
         .mlx8_gemm_sg, .mlx8_gemm_sg32, .mlx4_gemm_sg, .mlx4_gemm_sg32 => affine and policy.affine_sg,
         .mlx8_gemm_sg64, .mlx4_gemm_sg64 => affine and policy.affine_sg and policy.affine_sg64,
-        .split => policy.split,
+        .split, .tile, .tile_parts, .parts_sum => policy.split,
     };
 }
 
