@@ -7,8 +7,18 @@ const Tokenizer = core.tokenizer.Tokenizer;
 const picture = core.picture;
 const resample = picture.resample;
 
-// tensorfold's ImageLimits for one picture's encoded bytes
-const max_bytes = 10 << 20;
+// tensorfold's ImageLimits for one picture's and one request's encoded bytes
+pub const max_bytes = 10 << 20;
+pub const max_request_bytes = 20 << 20;
+
+pub const ByteLimits = struct {
+    each: usize = max_bytes,
+    total: usize = max_request_bytes,
+
+    pub fn isDefault(l: ByteLimits) bool {
+        return l.each == max_bytes and l.total == max_request_bytes;
+    }
+};
 
 // d1-3B's processor_config.json (Lfm2VlImageProcessor), and the d1 recipe's bound on a picture's pixels
 const patch = 16; // encoder_patch_size
@@ -30,17 +40,50 @@ pub const Rgb = picture.Rgb;
 
 /// A data URL's PNG, JPEG or WebP as 0.6.6 loaded it (core's picture decoder), or null with tensorfold's refusal.
 pub fn load(io: std.Io, a: Allocator, url: []const u8, problem: *[]const u8) Allocator.Error!?Rgb {
-    const bytes = (try dataBytes(a, url, problem)) orelse return null;
+    var used: usize = 0;
+    return loadWithLimits(io, a, url, .{}, &used, problem);
+}
+
+/// `load` under `limits` and `used` bytes already taken by earlier pictures in the same request.
+pub fn loadWithLimits(io: std.Io, a: Allocator, url: []const u8, limits: ByteLimits, used: *usize, problem: *[]const u8) Allocator.Error!?Rgb {
+    const bytes = (try dataBytesWithLimits(a, url, limits, used.*, problem)) orelse return null;
     defer a.free(bytes);
-    return picture.decode(io, a, bytes) catch |err| {
+    const rgb = picture.decode(io, a, bytes) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
+        if (err == error.Oversized) {
+            const eff = picture.effectiveLimits();
+            if (!limits.isDefault() or eff.side != picture.max_side or eff.pixels != picture.max_pixels) {
+                problem.* = try std.fmt.allocPrint(a, "image dimensions exceed the decoded pixel limit ({d} pixels a side, {s})", .{ eff.side, try formatPixels(a, eff.pixels) });
+                return null;
+            }
+        }
         problem.* = picture.problem(err);
         return null;
     };
+    used.* +|= bytes.len;
+    return rgb;
+}
+
+fn formatBytes(a: Allocator, bytes: usize) Allocator.Error![]const u8 {
+    const mb = 1 << 20;
+    if (bytes % mb == 0) return std.fmt.allocPrint(a, "{d} MB", .{bytes / mb});
+    return std.fmt.allocPrint(a, "{d} bytes", .{bytes});
+}
+
+fn formatPixels(a: Allocator, pixels: u64) Allocator.Error![]const u8 {
+    const mp: u64 = 1 << 20;
+    if (pixels % mp == 0) return std.fmt.allocPrint(a, "{d} megapixels", .{pixels / mp});
+    return std.fmt.allocPrint(a, "{d} pixels", .{pixels});
+}
+
+pub fn formatRequestPixels(a: Allocator, pixels: u64) Allocator.Error![]const u8 {
+    const mp: u64 = 1 << 20;
+    if (pixels % mp == 0) return std.fmt.allocPrint(a, "{d} MiPixels", .{pixels / mp});
+    return std.fmt.allocPrint(a, "{d} pixels", .{pixels});
 }
 
 /// tensorfold's `_data_bytes`: an optional `;base64` and nothing else in the header; the payload's bytes.
-fn dataBytes(a: Allocator, url: []const u8, problem: *[]const u8) Allocator.Error!?[]u8 {
+fn dataBytesWithLimits(a: Allocator, url: []const u8, limits: ByteLimits, used: usize, problem: *[]const u8) Allocator.Error!?[]u8 {
     if (!std.mem.startsWith(u8, url, "data:")) {
         problem.* = if (std.mem.startsWith(u8, url, "https://"))
             "image URLs are off on this server; send the image as a data URL, or start the server with --vision-urls"
@@ -48,7 +91,10 @@ fn dataBytes(a: Allocator, url: []const u8, problem: *[]const u8) Allocator.Erro
             "images require data URLs or public HTTPS URLs";
         return null;
     }
-    if (url.len > max_bytes * 3 + 256) return refuse(problem, "image data URL exceeds the encoded byte limit");
+    const rem = limits.total -| used;
+    const cap_bytes = if (limits.isDefault()) limits.each else @min(limits.each, rem);
+    const over_url = if (limits.isDefault()) "image data URL exceeds the encoded byte limit" else try std.fmt.allocPrint(a, "image data URL exceeds the encoded byte limit of {s}", .{try formatBytes(a, cap_bytes)});
+    if (url.len > cap_bytes *| 3 +| 256) return refuse(problem, over_url);
     const comma = std.mem.indexOfScalar(u8, url, ',') orelse return refuse(problem, "invalid image data URL");
     if (comma > 256) return refuse(problem, "invalid image data URL");
     const media, const payload = .{ url[5..comma], url[comma + 1 ..] };
@@ -56,8 +102,8 @@ fn dataBytes(a: Allocator, url: []const u8, problem: *[]const u8) Allocator.Erro
         if (!std.ascii.eqlIgnoreCase(media[semi + 1 ..], "base64")) return refuse(problem, "image data URL supports only optional base64 encoding");
         break :blk true;
     } else false;
-    const most: usize = if (base64) 4 * ((max_bytes + 2) / 3) else max_bytes * 3;
-    if (payload.len > most) return refuse(problem, "image data URL exceeds the encoded byte limit");
+    const most: usize = if (base64) 4 * ((cap_bytes +| 2) / 3) else cap_bytes *| 3;
+    if (payload.len > most) return refuse(problem, over_url);
     for (payload) |c| if (!std.ascii.isAscii(c)) return refuse(problem, "invalid image data URL encoding");
     const data = if (base64) blk: {
         const decoder = std.base64.standard.Decoder;
@@ -68,9 +114,14 @@ fn dataBytes(a: Allocator, url: []const u8, problem: *[]const u8) Allocator.Erro
         };
         break :blk out;
     } else try unquote(a, payload);
-    if (data.len == 0 or data.len > max_bytes) {
+    if (data.len == 0 or data.len > cap_bytes) {
         a.free(data);
-        return refuse(problem, "image is empty or exceeds the encoded byte limit");
+        const over_data = if (limits.isDefault()) "image is empty or exceeds the encoded byte limit" else try std.fmt.allocPrint(a, "image is empty or exceeds the encoded byte limit of {s}", .{try formatBytes(a, cap_bytes)});
+        return refuse(problem, over_data);
+    }
+    if (limits.isDefault() and data.len > rem) {
+        a.free(data);
+        return refuse(problem, "the request's images exceed 20 MB encoded");
     }
     return data;
 }

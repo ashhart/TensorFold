@@ -74,6 +74,8 @@ pub const Input = struct {
     format: ?[]const u8 = null,
     /// Route-specific encoded image byte override (OCR); null uses the server's configured vision limits.
     image_bytes: ?images.ByteLimits = null,
+    /// Route-specific decoded image limit override (OCR); null uses the server's configured vision limits.
+    image_picture: ?@import("core").picture.Limits = null,
     /// With a known window, the reply may fill all the room the prompt leaves; max_tokens otherwise.
     fill_room: bool = false,
     /// ``"execution_witness": true``: the reply binds the witness, its prompt, resolved request and tokens.

@@ -449,3 +449,33 @@ test "sys.picture_limits scopes nest, restore defaults, reach picture.decode and
     defer past_bomb.deinit();
     try std.testing.expectError(error.Invalid, picture.effectiveLimits().fits(9000, 10000));
 }
+
+test "picture.effectiveLimitsWithDefaults preserves family defaults unless fields are explicitly set" {
+    const pl = @import("sys").picture_limits;
+    const family: picture.Limits = .{ .side = 8192, .pixels = 32 << 20 };
+    try std.testing.expectEqual(family, picture.effectiveLimitsWithDefaults(family));
+    {
+        const unset = pl.enter(.{ .side = 8192, .pixels = 16 << 20, .side_set = false, .pixels_set = false });
+        defer unset.deinit();
+        try std.testing.expectEqual(family, picture.effectiveLimitsWithDefaults(family));
+    }
+    {
+        const only_side = pl.enter(.{ .side = 256, .pixels = 16 << 20, .side_set = true, .pixels_set = false });
+        defer only_side.deinit();
+        try std.testing.expectEqual(picture.Limits{ .side = 256, .pixels = 32 << 20 }, picture.effectiveLimitsWithDefaults(family));
+    }
+    {
+        const only_px = pl.enter(.{ .side = 8192, .pixels = 40_000_000, .side_set = false, .pixels_set = true });
+        defer only_px.deinit();
+        try std.testing.expectEqual(picture.Limits{ .side = 8192, .pixels = 40_000_000 }, picture.effectiveLimitsWithDefaults(family));
+    }
+    const png = try picture.test_png.solid(std.testing.allocator, 4576, 3900);
+    defer std.testing.allocator.free(png);
+    try std.testing.expectError(error.Oversized, picture.decode(std.testing.io, std.testing.allocator, png));
+    const raised = pl.enter(.{ .side = 8192, .pixels = 20_000_000, .pixels_set = true });
+    defer raised.deinit();
+    var rgb = try picture.decode(std.testing.io, std.testing.allocator, png);
+    defer rgb.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 4576), rgb.width);
+    try std.testing.expectEqual(@as(usize, 3900), rgb.height);
+}

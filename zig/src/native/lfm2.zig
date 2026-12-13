@@ -66,10 +66,23 @@ const Engine = struct {
             const marks = e.marks orelse return refuse(d, "this checkpoint has no vision tower");
             var ids: std.ArrayList(u32) = .empty;
             ids.appendSlice(a, d.trunk[0..d.at]) catch return error.Failed;
+            var used_bytes: usize = 0;
+            var used_pixels: u64 = 0;
+            const strict = std.mem.eql(u8, @import("sys").getenv("TENSORFOLD_HTTP_STRICT_INPUT_LIMITS") orelse "", "1");
+            const byte_limits: lfm2.image.ByteLimits = .{ .each = d.max_image_bytes, .total = d.max_request_bytes };
             for (d.pictures, pictures) |url, *pic| {
                 var problem: []const u8 = "";
-                const rgb = lfm2.image.load(e.io, a, url, &problem) catch return error.Failed;
-                pic.* = lfm2.image.prepare(a, rgb orelse return refuse(d, problem)) catch return error.Failed;
+                const rgb = lfm2.image.loadWithLimits(e.io, a, url, byte_limits, &used_bytes, &problem) catch return error.Failed;
+                const decoded = rgb orelse return refuse(d, problem);
+                if (strict and d.max_request_pixels > 0) {
+                    const px = @as(u64, decoded.width) * decoded.height;
+                    if (px > d.max_request_pixels -| used_pixels) {
+                        const fmt_px = lfm2.image.formatRequestPixels(a, d.max_request_pixels) catch return error.Failed;
+                        return refuse(d, std.fmt.allocPrint(a, "the request's images exceed {s} decoded", .{fmt_px}) catch return error.Failed);
+                    }
+                    used_pixels +|= px;
+                }
+                pic.* = lfm2.image.prepare(a, decoded) catch return error.Failed;
                 pic.appendIds(a, &ids, &marks) catch return error.Failed;
             }
             ids.appendSlice(a, d.trunk[d.at..]) catch return error.Failed;

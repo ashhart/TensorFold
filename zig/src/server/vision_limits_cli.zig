@@ -32,8 +32,23 @@ pub const Limits = struct {
     pixels_set: bool = false,
     image_bytes_set: bool = false,
 
+    pub fn sideExplicit(l: Limits) bool {
+        return l.side_set or l.max_side != default_side;
+    }
+
+    pub fn pixelsExplicit(l: Limits) bool {
+        return l.pixels_set or l.max_pixels != default_pixels;
+    }
+
     pub fn pictureLimits(l: Limits) picture.Limits {
         return .{ .side = l.max_side, .pixels = l.max_pixels };
+    }
+
+    pub fn resolvePictureLimits(l: Limits, defaults: picture.Limits) picture.Limits {
+        return .{
+            .side = if (l.sideExplicit()) l.max_side else defaults.side,
+            .pixels = if (l.pixelsExplicit()) l.max_pixels else defaults.pixels,
+        };
     }
 
     pub fn byteLimits(l: Limits) images.ByteLimits {
@@ -48,6 +63,8 @@ pub const Limits = struct {
         return .{
             .bytes = byte_override orelse l.byteLimits(),
             .picture = l.pictureLimits(),
+            .side_set = l.sideExplicit(),
+            .pixels_set = l.pixelsExplicit(),
             .request_pixels = l.requestPixels(),
         };
     }
@@ -109,6 +126,36 @@ pub fn formatRequestPixels(a: Allocator, pixels: u64) error{OutOfMemory}![]const
     const mp: u64 = 1 << 20;
     if (pixels % mp == 0) return std.fmt.allocPrint(a, "{d} MiPixels", .{pixels / mp});
     return std.fmt.allocPrint(a, "{d} pixels", .{pixels});
+}
+
+/// Returns a data URL's decoded byte count within `max` without allocating or decoding base64 payloads.
+pub fn dataUrlByteLen(url: []const u8, max: usize) ?usize {
+    if (!std.ascii.startsWithIgnoreCase(url, "data:")) return null;
+    const comma = std.mem.indexOfScalar(u8, url, ',') orelse return null;
+    const header = url[5..comma];
+    const payload = url[comma + 1 ..];
+    if (header.len > 256) return null;
+    var it = std.mem.splitScalar(u8, header, ';');
+    _ = it.next();
+    const enc = it.next();
+    if (it.next() != null or (enc != null and !std.ascii.eqlIgnoreCase(enc.?, "base64"))) return null;
+    if (enc != null) {
+        if (payload.len > 4 * ((max +| 2) / 3)) return null;
+        const n = std.base64.standard.Decoder.calcSizeForSlice(payload) catch return null;
+        return if (n == 0 or n > max) null else n;
+    }
+    if (payload.len > max *| 3) return null;
+    var decoded: usize = 0;
+    var i: usize = 0;
+    while (i < payload.len) : (i += 1) {
+        if (payload[i] == '%' and i + 2 < payload.len) {
+            _ = std.fmt.parseInt(u8, payload[i + 1 .. i + 3], 16) catch return null;
+            i += 2;
+        }
+        if (decoded >= max) return null;
+        decoded += 1;
+    }
+    return if (decoded == 0) null else decoded;
 }
 
 test "vision image limits CLI: limit pins: defaults, bounds, invalid inputs, capabilities and help" {

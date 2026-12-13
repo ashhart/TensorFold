@@ -176,6 +176,39 @@ test "GLM-OCR refuses invalid geometry, pixel buffers and budgets before allocat
     try std.testing.expectError(error.ImageBudget, processor.prepareRgb(a, .{ .height = 84, .width = 112, .pixels = &.{} }, 1));
 }
 
+test "GLM-OCR honors explicit lower and raised limits while keeping its 32 MiP default when unset" {
+    const pl = @import("sys").picture_limits;
+    const pic = @import("core").picture;
+    {
+        const unset = pl.enter(.{ .side = 8192, .pixels = 16 << 20, .side_set = false, .pixels_set = false });
+        defer unset.deinit();
+        _ = try processor.geometry(3900, 4576);
+        try std.testing.expectError(error.Oversized, processor.geometry(7016, 4960));
+    }
+    const sq = try pic.test_png.solid(a, 512, 512);
+    defer a.free(sq);
+    {
+        const low_px = pl.enter(.{ .side = 8192, .pixels = 100_000, .pixels_set = true });
+        defer low_px.deinit();
+        try std.testing.expectError(error.Oversized, processor.geometry(512, 512));
+        try std.testing.expectError(error.Oversized, processor.prepare(std.testing.io, a, sq, 6144));
+    }
+    {
+        const low_side = pl.enter(.{ .side = 256, .pixels = 16 << 20, .side_set = true });
+        defer low_side.deinit();
+        try std.testing.expectError(error.Oversized, processor.geometry(512, 512));
+        try std.testing.expectError(error.Oversized, processor.prepare(std.testing.io, a, sq, 6144));
+    }
+    const a4 = try pic.test_png.solid(a, 4960, 7016);
+    defer a.free(a4);
+    try std.testing.expectError(error.Oversized, processor.prepare(std.testing.io, a, a4, 6144));
+    const raised = pl.enter(.{ .side = 8192, .pixels = 40_000_000, .pixels_set = true });
+    defer raised.deinit();
+    var prep = try processor.prepare(std.testing.io, a, a4, 6144);
+    defer prep.deinit(a);
+    try std.testing.expect(prep.geometry.tokens() > 0 and prep.geometry.tokens() <= 6144);
+}
+
 test {
     _ = @import("ocr_test.zig");
 }

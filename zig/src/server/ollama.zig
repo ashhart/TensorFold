@@ -391,7 +391,7 @@ pub fn generate(srv: *Server, conn: *Conn, a: Allocator) void {
 
 fn serve(srv: *Server, conn: *Conn, a: Allocator, is_generate: bool) void {
     var cx: Cx = .{ .a = a };
-    const raw = http_body.readJson(conn, &cx) catch {
+    const raw = http_body.readJsonMax(conn, &cx, if (is_generate) http_body.limit else srv.requestBodyLimit(http_body.limit)) catch {
         const err = openai.errorBody(a, &cx, "messages") catch return;
         return routes.sendValue(conn, a, cx.status(), openai.wrapError(a, err) catch return);
     };

@@ -164,12 +164,22 @@ pub const Server = struct {
     }
     /// Effective image byte and decoded pixel limits; `override` keeps a route's own byte caps (OCR).
     pub fn imageLimits(srv: *const Server, override: ?@import("images.zig").ByteLimits) @import("images.zig").ImageLimits {
-        return srv.config.vision_limits.imageLimits(override);
+        return srv.imageLimitsFor(override, null);
     }
-    /// HTTP request body limit for chat/media routes: scales above 32 MiB only when --vision-max-image-bytes rises.
-    pub fn requestBodyLimit(srv: *const Server) usize {
-        const base = @import("audio.zig").bodyLimit(srv.info);
-        return if (srv.info.vision != null) srv.config.vision_limits.bodyLimit(base) else base;
+    /// Effective image limits with optional route byte and decoded-picture overrides (OCR).
+    pub fn imageLimitsFor(srv: *const Server, bytes: ?@import("images.zig").ByteLimits, pic: ?@import("core").picture.Limits) @import("images.zig").ImageLimits {
+        var out = srv.config.vision_limits.imageLimits(bytes);
+        if (pic) |p| {
+            out.picture = p;
+            out.side_set = true;
+            out.pixels_set = true;
+            out.request_pixels = @max(out.request_pixels, p.pixels);
+        }
+        return out;
+    }
+    /// HTTP request body limit for image/media routes: scales above `base` only when images are enabled and bytes rise.
+    pub fn requestBodyLimit(srv: *const Server, base: usize) usize {
+        return if (srv.info.vision != null or srv.info.pictures) srv.config.vision_limits.bodyLimit(base) else base;
     }
     pub fn init(gpa: Allocator, io: std.Io, engine: api.Engine, text: model_text.Text, config: Config, keys: ?*auth.Store) !*Server {
         if (config.handover) try @import("handover.zig").platform(); // before anything is made: Windows refuses it

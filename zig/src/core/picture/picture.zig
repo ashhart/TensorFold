@@ -11,6 +11,7 @@ pub const tags = @import("tags.zig");
 pub const identity = @import("identity.zig");
 pub const patches = @import("patches.zig");
 pub const normalize = @import("normalize.zig");
+pub const test_png = @import("test_png.zig");
 
 pub const Error = error{ Invalid, Oversized, Animated, CmykJpeg, NoJpegLibrary, JpegLibraryVersion, NoWebpLibrary, WebpLibraryVersion, OutOfMemory };
 
@@ -74,6 +75,15 @@ pub fn sniff(bytes: []const u8) Format {
 pub fn effectiveLimits() Limits {
     if (@import("sys").picture_limits.current()) |l| return .{ .side = l.side, .pixels = l.pixels };
     return .{};
+}
+
+/// Active explicit server limits on this thread, keeping `defaults` for any field not explicitly configured.
+pub fn effectiveLimitsWithDefaults(defaults: Limits) Limits {
+    if (@import("sys").picture_limits.current()) |l| return .{
+        .side = l.resolveSide(defaults.side),
+        .pixels = l.resolvePixels(defaults.pixels),
+    };
+    return defaults;
 }
 
 /// PNG, JPEG or WebP bytes as 0.6.6 loaded them: decoded, ImageOps.exif_transpose, then any alpha pasted over white.
