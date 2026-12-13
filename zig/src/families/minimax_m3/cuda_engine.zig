@@ -50,6 +50,8 @@ pub const Options = struct {
     drafts: bool = true,
     drafter: bool = false, // the release's DSpark head (dspark/) drafts each stream's next block
     vision: ?vision.Limits = null, // --vision: the last rank's tower, every rank's image rows
+    /// --moe-top-k: served routed experts a token (0: the checkpoint's); selection and normalization stay topk-wide.
+    moe_top_k: u32 = 0,
 };
 
 pub const Engine = struct {
@@ -87,6 +89,8 @@ pub const Engine = struct {
         const e = try gpa.create(Engine);
         errdefer gpa.destroy(e);
         var c = try cfg.Config.read(gpa, io, dir);
+        c.moe_topk = o.moe_top_k;
+        try cfg.validate(&c);
         const total_layers = c.layers;
         if (o.layers > 0) {
             if (o.layers > c.layers) return error.BadLayers;

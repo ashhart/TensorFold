@@ -250,10 +250,10 @@ pub fn router(k: *const Kernels, s: Stream, x: u64, w: u64, logits: u64, rows: u
 }
 
 /// Each row's top-k picks (ascending expert id) and their normalized sigmoid weights.
-pub fn route(k: *const Kernels, s: Stream, logits: u64, bias: u64, pick: u64, wts: u64, rows: usize, experts: usize, topk: usize) !void {
+pub fn route(k: *const Kernels, s: Stream, logits: u64, bias: u64, pick: u64, wts: u64, rows: usize, experts: usize, topk: usize, emit: usize) !void {
     var a: cuda.Args = .{};
     for ([_]u64{ logits, bias, pick, wts }) |v| a.add(v);
-    for ([_]usize{ rows, experts, topk }) |v| a.add(int(v));
+    for ([_]usize{ rows, experts, topk, emit }) |v| a.add(int(v));
     try go(k.route, s, .{ .x = ceil(rows, 8) }, .{ .x = 256 }, 0, &a);
 }
 

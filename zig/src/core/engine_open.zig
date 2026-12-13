@@ -58,6 +58,8 @@ pub const Open = struct {
     prompt_cache_over_cap: bool = false,
     confidential_keep_seconds: u32 = 0, // --confidential-keep-seconds: the most a request's keep_seconds may ask
     ssd_experts_gib: ?f64 = null,
+    /// --moe-top-k: served routed experts a token (Eq.4; null: the checkpoint's num_experts_per_tok).
+    moe_top_k: ?i64 = null,
     ple_on_ssd: bool = false,
     fsr_trace: ?[]const u8 = null,
     remote_prefill: @import("lane_remote.zig").Flags = .{}, // --prefill-from and --mcdma-link (#1594 step 2b)
