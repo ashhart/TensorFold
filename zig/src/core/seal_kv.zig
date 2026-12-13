@@ -1,4 +1,4 @@
-//! SealKV block-mean KV compression (arXiv:2612.02036, Phase 1): a completed block stores one per-channel mean before residual coding.
+//! SealKV block-mean KV compression (arXiv:2612.02036, Phase 1): a completed block stores one per-channel mean.
 const std = @import("std");
 const bf16_round = @import("bf16_round.zig");
 
@@ -11,7 +11,7 @@ pub const Config = struct {
     mean_bits: u5 = 8,
 };
 
-/// A frame's regions for `pos` committed positions: sink and the open tail stay bf16; only completed middle blocks seal.
+/// A frame's regions for `pos` positions: sink and the open tail stay bf16; only completed middle blocks seal.
 pub const Plan = struct {
     sink: u32,
     sealed: u32,
@@ -42,7 +42,7 @@ fn putHeader(rec: []u8, scale: u16, dim: u32) Header {
     return .{ .scale = scale, .codes = @as(usize, dim) };
 }
 
-/// Per-channel means of `rows` ([b][dim] bf16) into `mu` (fp32), then the sealed record into `out` ([block][dim] coded).
+/// Per-channel means of `rows` ([b][dim] bf16), then the sealed record into `out` ([block][dim] coded).
 pub fn sealBlock(cfg: Config, rows: []const u16, out: []u8) usize {
     std.debug.assert(rows.len == cfg.block * cfg.dim);
     std.debug.assert(out.len >= blockBytes(cfg));
