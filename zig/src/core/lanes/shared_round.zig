@@ -113,6 +113,7 @@ pub fn close(e: *Engine, round: *const Open, comptime independent: bool, comptim
     else
         try e.rule.budgetsForAt(whos, win.probe(e), sampled, budgets, whos.len, next_ctx);
     if (!calibration) try @import("shared_reprobe.zig").apply(e, plans, heads.items, budgets);
+    if (!calibration) @import("shared_drafts.zig").pairCap(e.cfg.pair_drafts, budgets);
     const ids = try a.alloc(ev.Value, heads.items.len);
     for (ids, heads.items) |*id, i| id.* = str(plans[i].stream.id);
     try trail.event(e, &.{ f("ev", str("budgets")), f("streams", .{ .list = ids }), f("depths", .{ .i64s = budgets }) });
