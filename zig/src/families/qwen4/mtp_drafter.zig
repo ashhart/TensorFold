@@ -430,7 +430,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
                 const low = try hybrid.downAct(&m, 0, .attention, norm, c.streams);
                 const mixed = try hybrid.upMix(&m, 0, .attention, low, norm, c.streams);
                 const w = d.head.layer.mixer.indexed;
-                const kv = try o.pack(mixed, &.{ w.k, w.v, w.index });
+                const kv = try o.packColumns(mixed, &.{ w.k, w.v, w.index }, true);
                 try d.e.gpu.cacheIndexed(sc, w, &lane.state, kv);
                 try lane.state.captured(0);
                 try lane.state.advanced(tokens);
