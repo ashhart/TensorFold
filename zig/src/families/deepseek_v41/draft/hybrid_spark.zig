@@ -54,7 +54,7 @@ pub const Settings = struct {
 
     pub fn validateBoot(s: Settings, max_graph_rows: usize, graphs_on: bool, tree_branches: usize) !void {
         if (s.enabled and graphs_on and max_graph_rows < s.max_rows) return error.GraphRowsTooSmall;
-        if (s.contains and tree_branches > 0) return error.ContainsIncompatibleWithTree;
+        if (s.enabled and s.contains and tree_branches > 0) return error.ContainsIncompatibleWithTree; // extend skips a disabled parent
     }
 };
 
