@@ -65,6 +65,7 @@ pub const Metal = struct {
     external: bool = false, // a core drafter in front (lanes.drafted) reads each pass's taps (qwen27_features.zig)
     chunk: usize = 128, // prompt rows a pass
     window: u32 = 16, // the device per-stream verification width
+    bound_topk: bool = false, // TF_Q27_PATH_BOUND: a lone unmasked row skips spans that cannot enter its top-k
     copies: bool = false, // lone context copies leave room past a 15-node tree
     nodes: u32 = 15, // a tree's drafts at most
     owners: [max_streams]?*lanes.Stream = @splat(null), // the stream each runner slot holds
@@ -306,6 +307,18 @@ pub const Metal = struct {
             const metric = mtl.pass_metrics.phase(.sampling);
             defer metric.end();
             const words: [*]const u16 = @ptrCast(@alignCast(logits.buffer.contents() + logits.offset));
+            if (b.bound_topk and rows == 1 and masks.len == 0 and !pens and s.sampling != null) {
+                const row = words[first * vocab ..][0..vocab];
+                const bounded = lanes.sampling_row.drawBounded(row, s.sampling.?, positions[0]) catch |err| return switch (err) {
+                    error.NonfiniteLogits => error.NonfiniteQwenLogits,
+                    error.NoAllowedToken => error.NoAllowedQwenToken,
+                    else => err,
+                };
+                if (bounded) |token| {
+                    out[0] = token;
+                    return;
+                }
+            }
             // each row's whole-row draw at its own position, the window's rows on threads
             return @import("qwen27_draws.zig").each(Rows{ .gpa = b.gpa, .words = words + first * vocab, .vocab = vocab, .width = width, .sampling = s.sampling, .positions = positions, .out = out, .masks = masks, .pens = if (pens) .{ .ctx = &b.pens, .apply = lowerRow } else null, .row0 = first }, rows);
         }
