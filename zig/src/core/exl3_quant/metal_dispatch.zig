@@ -50,41 +50,52 @@ pub fn sramExactIndex(halves: u16) ?usize {
     return if (halves >= 6 and halves <= 16 and (halves & 1) == 0) (halves - 6) / 2 else null;
 }
 
-pub fn encodeFwhtRows(pipes: *const metal_pipelines.Pipelines, enc: mtl.ComputeEncoder, src: mtl.Buffer, dst: mtl.Buffer, scale_buf: mtl.Buffer, k: usize, n: usize, mode: u32) void {
+/// Buffer handle plus byte offset (256-byte aligned for Metal compute dispatches).
+pub const BufSlice = struct { buf: mtl.Buffer, off: usize = 0 };
+
+pub fn encodeFwhtRowsAt(pipes: *const metal_pipelines.Pipelines, enc: mtl.ComputeEncoder, src: BufSlice, dst: BufSlice, scale: BufSlice, k: usize, n: usize, mode: u32) void {
     enc.setPipeline(pipes.fwht_rows);
-    enc.setBuffer(src, 0, 0);
-    enc.setBuffer(dst, 0, 1);
-    enc.setBuffer(scale_buf, 0, 2);
+    enc.setBuffer(src.buf, src.off, 0);
+    enc.setBuffer(dst.buf, dst.off, 1);
+    enc.setBuffer(scale.buf, scale.off, 2);
     enc.setValue(FwhtArgs{ .k = @intCast(k), .n = @intCast(n), .scale_mode = mode }, 3);
     enc.dispatchGroups(.{ .width = n / 128, .height = k }, .{ .width = 32 });
 }
 
-pub fn encodeFwhtCols(pipes: *const metal_pipelines.Pipelines, enc: mtl.ComputeEncoder, src: mtl.Buffer, dst: mtl.Buffer, scale_buf: mtl.Buffer, k: usize, n: usize, mode: u32) void {
+pub fn encodeFwhtRows(pipes: *const metal_pipelines.Pipelines, enc: mtl.ComputeEncoder, src: mtl.Buffer, dst: mtl.Buffer, scale_buf: mtl.Buffer, k: usize, n: usize, mode: u32) void {
+    encodeFwhtRowsAt(pipes, enc, .{ .buf = src }, .{ .buf = dst }, .{ .buf = scale_buf }, k, n, mode);
+}
+
+pub fn encodeFwhtColsAt(pipes: *const metal_pipelines.Pipelines, enc: mtl.ComputeEncoder, src: BufSlice, dst: BufSlice, scale: BufSlice, k: usize, n: usize, mode: u32) void {
     enc.setPipeline(pipes.fwht_cols);
-    enc.setBuffer(src, 0, 0);
-    enc.setBuffer(dst, 0, 1);
-    enc.setBuffer(scale_buf, 0, 2);
+    enc.setBuffer(src.buf, src.off, 0);
+    enc.setBuffer(dst.buf, dst.off, 1);
+    enc.setBuffer(scale.buf, scale.off, 2);
     enc.setValue(FwhtArgs{ .k = @intCast(k), .n = @intCast(n), .scale_mode = mode }, 3);
     enc.dispatchGroups(.{ .width = (n + 31) / 32, .height = k / 128 }, .{ .width = 256 });
 }
 
-pub fn dispatchViterbi(
+pub fn encodeFwhtCols(pipes: *const metal_pipelines.Pipelines, enc: mtl.ComputeEncoder, src: mtl.Buffer, dst: mtl.Buffer, scale_buf: mtl.Buffer, k: usize, n: usize, mode: u32) void {
+    encodeFwhtColsAt(pipes, enc, .{ .buf = src }, .{ .buf = dst }, .{ .buf = scale_buf }, k, n, mode);
+}
+
+pub fn dispatchViterbiAt(
     pipes: *const metal_pipelines.Pipelines,
     lut_buf: mtl.Buffer,
-    cost_a_buf: ?mtl.Buffer,
-    cost_b_buf: ?mtl.Buffer,
-    pred_buf: mtl.Buffer,
-    row_weights_buf: ?mtl.Buffer,
+    cost_a: ?BufSlice,
+    cost_b: ?BufSlice,
+    pred: BufSlice,
+    row_weights: ?BufSlice,
     enc: mtl.ComputeEncoder,
-    w_in: mtl.Buffer,
-    w_hat: mtl.Buffer,
-    trellis: mtl.Buffer,
+    w_in: BufSlice,
+    w_hat: BufSlice,
+    trellis: BufSlice,
     args_in: ViterbiArgs,
     fast_sram: bool,
 ) void {
     var args = args_in;
-    const rw_buf = row_weights_buf orelse w_in;
-    if (row_weights_buf != null) args.flags |= 1 else args.flags &= ~@as(u32, 1);
+    const rw = row_weights orelse w_in;
+    if (row_weights != null) args.flags |= 1 else args.flags &= ~@as(u32, 1);
     if (fast_sram) {
         var tg_w: usize = 256;
         const pipe = if (args.halves >= 4 and args.halves <= 7)
@@ -109,16 +120,16 @@ pub fn dispatchViterbi(
         else
             pipes.viterbi_fast;
         enc.setPipeline(pipe);
-        enc.setBuffer(w_in, 0, 0);
-        enc.setBuffer(w_hat, 0, 1);
-        enc.setBuffer(trellis, 0, 2);
-        enc.setBuffer(pred_buf, 0, 3);
+        enc.setBuffer(w_in.buf, w_in.off, 0);
+        enc.setBuffer(w_hat.buf, w_hat.off, 1);
+        enc.setBuffer(trellis.buf, trellis.off, 2);
+        enc.setBuffer(pred.buf, pred.off, 3);
         enc.setValue(args, 4);
         if (args.halves >= 4) {
             enc.setBuffer(lut_buf, 0, 5);
-            enc.setBuffer(rw_buf, 0, 6);
+            enc.setBuffer(rw.buf, rw.off, 6);
         } else {
-            enc.setBuffer(rw_buf, 0, 5);
+            enc.setBuffer(rw.buf, rw.off, 5);
         }
         enc.dispatchGroups(.{ .width = args.batch_tiles }, .{ .width = tg_w });
         return;
@@ -154,27 +165,57 @@ pub fn dispatchViterbi(
             else => pipes.viterbi_sram_ge6[idx - 3],
         };
         enc.setPipeline(pipe);
-        enc.setBuffer(w_in, 0, 0);
-        enc.setBuffer(w_hat, 0, 1);
-        enc.setBuffer(trellis, 0, 2);
-        enc.setBuffer(pred_buf, 0, 3);
+        enc.setBuffer(w_in.buf, w_in.off, 0);
+        enc.setBuffer(w_hat.buf, w_hat.off, 1);
+        enc.setBuffer(trellis.buf, trellis.off, 2);
+        enc.setBuffer(pred.buf, pred.off, 3);
         enc.setValue(args, 4);
         enc.setBuffer(lut_buf, 0, 5);
-        enc.setBuffer(rw_buf, 0, 6);
+        enc.setBuffer(rw.buf, rw.off, 6);
         enc.dispatchGroups(.{ .width = args.batch_tiles }, .{ .width = tg_w });
         return;
     }
     enc.setPipeline(if (args.halves > 8) pipes.viterbi_tiles_f32 else pipes.viterbi_tiles);
-    enc.setBuffer(w_in, 0, 0);
-    enc.setBuffer(w_hat, 0, 1);
-    enc.setBuffer(trellis, 0, 2);
+    enc.setBuffer(w_in.buf, w_in.off, 0);
+    enc.setBuffer(w_hat.buf, w_hat.off, 1);
+    enc.setBuffer(trellis.buf, trellis.off, 2);
     enc.setBuffer(lut_buf, 0, 3);
-    enc.setBuffer(cost_a_buf.?, 0, 4);
-    enc.setBuffer(cost_b_buf.?, 0, 5);
-    enc.setBuffer(pred_buf, 0, 6);
+    enc.setBuffer(cost_a.?.buf, cost_a.?.off, 4);
+    enc.setBuffer(cost_b.?.buf, cost_b.?.off, 5);
+    enc.setBuffer(pred.buf, pred.off, 6);
     enc.setValue(args, 7);
-    enc.setBuffer(rw_buf, 0, 8);
+    enc.setBuffer(rw.buf, rw.off, 8);
     enc.dispatchGroups(.{ .width = args.batch_tiles }, .{ .width = 256 });
+}
+
+pub fn dispatchViterbi(
+    pipes: *const metal_pipelines.Pipelines,
+    lut_buf: mtl.Buffer,
+    cost_a_buf: ?mtl.Buffer,
+    cost_b_buf: ?mtl.Buffer,
+    pred_buf: mtl.Buffer,
+    row_weights_buf: ?mtl.Buffer,
+    enc: mtl.ComputeEncoder,
+    w_in: mtl.Buffer,
+    w_hat: mtl.Buffer,
+    trellis: mtl.Buffer,
+    args_in: ViterbiArgs,
+    fast_sram: bool,
+) void {
+    dispatchViterbiAt(
+        pipes,
+        lut_buf,
+        if (cost_a_buf) |b| .{ .buf = b } else null,
+        if (cost_b_buf) |b| .{ .buf = b } else null,
+        .{ .buf = pred_buf },
+        if (row_weights_buf) |b| .{ .buf = b } else null,
+        enc,
+        .{ .buf = w_in },
+        .{ .buf = w_hat },
+        .{ .buf = trellis },
+        args_in,
+        fast_sram,
+    );
 }
 
 pub fn encodeViterbiStrip(
@@ -272,6 +313,28 @@ pub fn encodeLdlqSuperblock(
     }
 }
 
+/// Encodes fused GPU sgemm computing H @ W_hat and H @ W_orig at arbitrary buffer offsets.
+pub fn encodeSgemmPairAt(
+    pipes: *const metal_pipelines.Pipelines,
+    enc: mtl.ComputeEncoder,
+    h_f32: BufSlice,
+    w_hat: BufSlice,
+    w_orig: BufSlice,
+    hw_hat: BufSlice,
+    hw: BufSlice,
+    k_pad: usize,
+    n_pad: usize,
+) void {
+    enc.setPipeline(pipes.sgemm_nn_pair);
+    enc.setBuffer(h_f32.buf, h_f32.off, 0);
+    enc.setBuffer(w_hat.buf, w_hat.off, 1);
+    enc.setBuffer(w_orig.buf, w_orig.off, 2);
+    enc.setBuffer(hw_hat.buf, hw_hat.off, 3);
+    enc.setBuffer(hw.buf, hw.off, 4);
+    enc.setValue(LdlqArgs{ .k = @intCast(k_pad), .n = @intCast(n_pad), .block_k = 0, .hat_row = 0 }, 5);
+    enc.dispatchGroups(.{ .width = n_pad / 32, .height = k_pad / 64 }, .{ .width = 256 });
+}
+
 /// Encodes fused GPU sgemm computing H @ W_hat and H @ W_orig in one kernel dispatch.
 pub fn encodeSgemmPair(
     pipes: *const metal_pipelines.Pipelines,
@@ -284,14 +347,30 @@ pub fn encodeSgemmPair(
     k_pad: usize,
     n_pad: usize,
 ) void {
-    enc.setPipeline(pipes.sgemm_nn_pair);
-    enc.setBuffer(h_f32_buf, 0, 0);
-    enc.setBuffer(w_hat_buf, 0, 1);
-    enc.setBuffer(w_orig_buf, 0, 2);
-    enc.setBuffer(hw_hat_buf, 0, 3);
-    enc.setBuffer(hw_buf, 0, 4);
-    enc.setValue(LdlqArgs{ .k = @intCast(k_pad), .n = @intCast(n_pad), .block_k = 0, .hat_row = 0 }, 5);
-    enc.dispatchGroups(.{ .width = n_pad / 32, .height = k_pad / 64 }, .{ .width = 256 });
+    encodeSgemmPairAt(pipes, enc, .{ .buf = h_f32_buf }, .{ .buf = w_hat_buf }, .{ .buf = w_orig_buf }, .{ .buf = hw_hat_buf }, .{ .buf = hw_buf }, k_pad, n_pad);
+}
+
+/// Encodes rank-16 intra-superblock LDLQ update at arbitrary buffer offsets.
+pub fn encodeLdlqUpdateAt(pipes: *const metal_pipelines.Pipelines, enc: mtl.ComputeEncoder, t_s: BufSlice, u_s: BufSlice, wr_s: BufSlice, wh_s: BufSlice, k_pad: usize, n_pad: usize, strip_row: u32, sb_start: u32) void {
+    const span = strip_row - sb_start;
+    enc.setPipeline(pipes.ldlq_update);
+    enc.setBuffer(t_s.buf, t_s.off, 0);
+    enc.setBuffer(u_s.buf, u_s.off, 1);
+    enc.setBuffer(wr_s.buf, wr_s.off, 2);
+    enc.setBuffer(wh_s.buf, wh_s.off, 3);
+    enc.setValue(LdlqArgs{ .k = @intCast(k_pad), .n = @intCast(n_pad), .block_k = strip_row, .hat_row = strip_row, .row_start = sb_start }, 4);
+    enc.dispatchGroups(.{ .width = (n_pad + 31) / 32, .height = (span + 31) / 32 }, .{ .width = 256 });
+}
+
+/// Encodes rank-128 cross-superblock LDLQ update at arbitrary buffer offsets.
+pub fn encodeLdlqUpdate128At(pipes: *const metal_pipelines.Pipelines, enc: mtl.ComputeEncoder, t_s: BufSlice, u_s: BufSlice, wr_s: BufSlice, wh_s: BufSlice, k_pad: usize, n_pad: usize, sb_start: u32) void {
+    enc.setPipeline(pipes.ldlq_update_128);
+    enc.setBuffer(t_s.buf, t_s.off, 0);
+    enc.setBuffer(u_s.buf, u_s.off, 1);
+    enc.setBuffer(wr_s.buf, wr_s.off, 2);
+    enc.setBuffer(wh_s.buf, wh_s.off, 3);
+    enc.setValue(LdlqArgs{ .k = @intCast(k_pad), .n = @intCast(n_pad), .block_k = sb_start, .hat_row = sb_start }, 4);
+    enc.dispatchGroups(.{ .width = n_pad / 64, .height = sb_start / 64 }, .{ .width = 256 });
 }
 
 /// Encodes one wave of data-free Viterbi dispatches across [t0 .. total_tiles) up to waves_per_cb batches.
@@ -333,132 +412,4 @@ pub fn encodeDataFreeWaves(
         }, opts.fast_sram);
         t0.* += cnt;
     }
-}
-
-fn ldlqDrift(w: params.Width) f32 {
-    return switch (w.halves) {
-        2 => 1.08,
-        3 => 1.035,
-        4 => 1.018,
-        5 => 1.009,
-        6 => 1.004,
-        else => 1.0,
-    };
-}
-
-/// Fast GPU global trellis scale search (coarse 7-pt + fine 5-pt on <=96 sampled tiles, 2 command buffers).
-pub fn searchOptimalGScale(
-    device: mtl.Device,
-    queue: mtl.Queue,
-    pipes: *const metal_pipelines.Pipelines,
-    lut_buf: mtl.Buffer,
-    cost_a_buf: ?mtl.Buffer,
-    cost_b_buf: ?mtl.Buffer,
-    pred_buf: mtl.Buffer,
-    w_rot: []const f32,
-    k_pad: usize,
-    n_pad: usize,
-    batch_max: usize,
-    q_stride: usize,
-    opts: params.Options,
-    ldlq_active: bool,
-) !f32 {
-    const tiles_k = k_pad / params.tile_dim;
-    const tiles_n = n_pad / params.tile_dim;
-    const m = @min(@min(tiles_k * tiles_n, 96), @max(batch_max, 1));
-    if (m == 0) return 1.0;
-    const n_samp = m * params.tile_dim;
-    const strip_elems = params.tile_dim * n_samp;
-
-    const pool = mtl.objc.Pool.push();
-    defer pool.pop();
-    const max_cands: usize = 7;
-    const in_buf = try device.buffer(max_cands * strip_elems * @sizeOf(f32), mtl.ResourceOptions.shared);
-    defer in_buf.deinit();
-    const out_buf = try device.buffer(max_cands * strip_elems * @sizeOf(f32), mtl.ResourceOptions.shared);
-    defer out_buf.deinit();
-    const trel_buf = try device.buffer(max_cands * m * opts.width.tileWords() * @sizeOf(i16), mtl.ResourceOptions.private);
-    defer trel_buf.deinit();
-
-    // Pack m wrapped-diagonal 16x16 tiles into one [16, n_samp] sample strip in out_buf[0..strip_elems].
-    const drift: f32 = if (ldlq_active) ldlqDrift(opts.width) else 1.0;
-    const base_strip = in_buf.slice(f32, max_cands * strip_elems);
-    // Build canonical base strip in out_buf first, then replicate scaled into in_buf per candidate.
-    const base_tmp = out_buf.slice(f32, strip_elems);
-    const k_step = @max(@as(usize, 1), tiles_k / m);
-    const n_step = @max(@as(usize, 1), tiles_n / m);
-    for (0..m) |ti| {
-        const tk = (ti * k_step + ti) % tiles_k;
-        const tn = (ti * n_step + ti * 3) % tiles_n;
-        const r0 = tk * params.tile_dim;
-        const c0 = tn * params.tile_dim;
-        for (0..params.tile_dim) |dr| {
-            const src = w_rot[(r0 + dr) * n_pad + c0 ..][0..params.tile_dim];
-            const dst = base_tmp[dr * n_samp + ti * params.tile_dim ..][0..params.tile_dim];
-            for (dst, src) |*d, s| d.* = s * drift;
-        }
-    }
-    var orig_copy: [16 * 96 * 16]f32 = undefined;
-    @memcpy(orig_copy[0..strip_elems], base_tmp);
-
-    const evalGrid = struct {
-        fn run(
-            q_ref: mtl.Queue,
-            p_ref: *const metal_pipelines.Pipelines,
-            lut: mtl.Buffer,
-            ca: ?mtl.Buffer,
-            cb: ?mtl.Buffer,
-            pr: mtl.Buffer,
-            in_b: mtl.Buffer,
-            out_b: mtl.Buffer,
-            tr_b: mtl.Buffer,
-            orig: []const f32,
-            n_s: usize,
-            m_t: usize,
-            qs: usize,
-            o: params.Options,
-            scales: []const f32,
-        ) !f32 {
-            const se = params.tile_dim * n_s;
-            const in_s = in_b.slice(f32, scales.len * se);
-            for (scales, 0..) |g, idx| {
-                const dst = in_s[idx * se ..][0..se];
-                for (dst, orig) |*d, v| d.* = v * g;
-            }
-            const cmd = q_ref.commandBuffer();
-            const enc = cmd.compute(.serial);
-            for (0..scales.len) |idx| {
-                const row_off: u32 = @intCast(idx * params.tile_dim);
-                encodeViterbiStrip(p_ref, lut, ca, cb, pr, null, enc, in_b, out_b, tr_b, n_s, row_off, row_off, idx * m_t, m_t, o.width, o.codebook, qs, true, o.fast_sram);
-            }
-            enc.end();
-            cmd.commit();
-            cmd.wait();
-            if (cmd.failure() != null) return 1.0;
-
-            const out_s = out_b.slice(f32, scales.len * se);
-            var best_g: f32 = scales[0];
-            var best_mse: f64 = std.math.inf(f64);
-            for (scales, 0..) |g, idx| {
-                const inv_g: f64 = 1.0 / @as(f64, g);
-                const q_s = out_s[idx * se ..][0..se];
-                var mse: f64 = 0.0;
-                for (orig, q_s) |ov, qv| {
-                    const diff = @as(f64, ov) - @as(f64, qv) * inv_g;
-                    mse += diff * diff;
-                }
-                if (mse < best_mse) {
-                    best_mse = mse;
-                    best_g = g;
-                }
-            }
-            return best_g;
-        }
-    }.run;
-
-    _ = base_strip;
-    const coarse = [_]f32{ 0.72, 0.84, 0.96, 1.08, 1.20, 1.32, 1.44 };
-    const g1 = try evalGrid(queue, pipes, lut_buf, cost_a_buf, cost_b_buf, pred_buf, in_buf, out_buf, trel_buf, orig_copy[0..strip_elems], n_samp, m, q_stride, opts, &coarse);
-    const fine = [_]f32{ @max(0.55, g1 - 0.06), @max(0.55, g1 - 0.03), g1, g1 + 0.03, g1 + 0.06 };
-    return evalGrid(queue, pipes, lut_buf, cost_a_buf, cost_b_buf, pred_buf, in_buf, out_buf, trel_buf, orig_copy[0..strip_elems], n_samp, m, q_stride, opts, &fine);
 }

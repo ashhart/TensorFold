@@ -310,6 +310,156 @@ pub fn applyGlobalScale(w_rot: []f32, svh: []f16, svh_f32: []f32, g_best: f32) v
     }
 }
 
+/// Scales rotated weights per 128-column Hadamard group by g_scales[g] and divides svh group by g_scales[g].
+pub fn applyGroupScales(w_rot: []f32, svh: []f16, svh_f32: []f32, k: usize, n: usize, g_scales: []const f32) void {
+    const n_groups = n / hadamard_dim;
+    std.debug.assert(g_scales.len == n_groups and svh.len == n and svh_f32.len == n and w_rot.len == k * n);
+    var any = false;
+    for (g_scales, 0..) |gb, g| {
+        if (!std.math.isFinite(gb) or @abs(gb - 1.0) <= 0.005) continue;
+        any = true;
+        const c0 = g * hadamard_dim;
+        const inv_g: f64 = 1.0 / @as(f64, gb);
+        for (0..hadamard_dim) |dc| {
+            const c = c0 + dc;
+            const cur: f64 = @floatCast(svh[c]);
+            const mag = std.math.clamp(@abs(cur) * inv_g, min_f16_scale, max_f16_scale);
+            svh[c] = @floatCast(if (cur < 0.0) -mag else mag);
+            svh_f32[c] = @floatCast(svh[c]);
+        }
+    }
+    if (!any) return;
+    const Ctx = struct { w: []f32, gs: []const f32, k: usize, n: usize, ng: usize };
+    runParallel(if (k * n >= 262144) workerCount(k / 64) else 1, Ctx{ .w = w_rot, .gs = g_scales, .k = k, .n = n, .ng = n_groups }, struct {
+        fn run(c: Ctx, tid: usize, n_t: usize) void {
+            const r0 = (tid * c.k) / n_t;
+            const r1 = ((tid + 1) * c.k) / n_t;
+            for (r0..r1) |r| {
+                const row = c.w[r * c.n ..][0..c.n];
+                for (0..c.ng) |g| {
+                    const gb = c.gs[g];
+                    if (!std.math.isFinite(gb) or @abs(gb - 1.0) <= 0.005) continue;
+                    for (row[g * hadamard_dim ..][0..hadamard_dim]) |*v| v.* *= gb;
+                }
+            }
+        }
+    }.run);
+}
+
+/// Computes per-column svh for a matrix given an already-fixed shared suh (for PreparedHessian reuse).
+pub fn computeSvhForFixedSuh(
+    gpa: std.mem.Allocator,
+    w_kn: []const f32,
+    suh: []const f16,
+    k: usize,
+    n: usize,
+    n_orig: usize,
+    codebook: params.Codebook,
+    out_scales: bool,
+    out_sens: ?[]const f32,
+    svh_gamma: f32,
+    seed: u64,
+) ![]f16 {
+    const scales = @import("scales.zig");
+    if (k == 0 or n == 0 or k % hadamard_dim != 0 or n % hadamard_dim != 0) return error.InvalidShape;
+    if (w_kn.len != try std.math.mul(usize, k, n) or suh.len != k) return error.InvalidShape;
+
+    const svh = try gpa.alloc(f16, n);
+    errdefer gpa.free(svh);
+    const sv_sign = try gpa.alloc(f32, n);
+    defer gpa.free(sv_sign);
+    scales.rademacherSigns(seed, 2, sv_sign);
+
+    const inv_su_sq = try gpa.alloc(f64, k);
+    defer gpa.free(inv_su_sq);
+    for (0..k) |r| {
+        const s: f64 = @floatCast(suh[r]);
+        inv_su_sq[r] = if (@abs(s) > 1.0e-12) (1.0 / (s * s)) else 0.0;
+    }
+
+    const col_sq = try gpa.alloc(f64, n);
+    defer gpa.free(col_sq);
+    var bad = std.atomic.Value(bool).init(false);
+    const ColCtx = struct { w: []const f32, isu: []const f64, col_sq: []f64, k: usize, n: usize, bad: *std.atomic.Value(bool) };
+    runParallel(if (k * n >= 262144) workerCount(n / 64) else 1, ColCtx{ .w = w_kn, .isu = inv_su_sq, .col_sq = col_sq, .k = k, .n = n, .bad = &bad }, struct {
+        fn run(c: ColCtx, tid: usize, n_t: usize) void {
+            const c0 = (tid * c.n) / n_t;
+            const c1 = ((tid + 1) * c.n) / n_t;
+            @memset(c.col_sq[c0..c1], 0.0);
+            for (0..c.k) |r| {
+                if (c.bad.load(.monotonic)) return;
+                const isu = c.isu[r];
+                for (c.w[r * c.n + c0 .. r * c.n + c1], c.col_sq[c0..c1]) |v, *acc| {
+                    if (!std.math.isFinite(v)) {
+                        c.bad.store(true, .monotonic);
+                        return;
+                    }
+                    const d: f64 = v;
+                    acc.* += d * d * isu;
+                }
+            }
+        }
+    }.run);
+    if (bad.load(.monotonic)) return error.NonFiniteWeight;
+
+    const target_scale = if (codebook == .inst3) params.codebookRms(codebook) else exl3_codebook_scale;
+    const inv_k = 1.0 / @as(f64, @floatFromInt(k));
+    var sum_rms: f64 = 0.0;
+    var active: usize = 0;
+    const c_rms = try gpa.alloc(f64, n);
+    defer gpa.free(c_rms);
+    for (0..n) |c| {
+        c_rms[c] = @sqrt(col_sq[c] * inv_k);
+        if (c_rms[c] > 1.0e-12) {
+            sum_rms += c_rms[c];
+            active += 1;
+        }
+    }
+    const mean_rms = if (active > 0) sum_rms / @as(f64, @floatFromInt(active)) else 0.0;
+    if (!std.math.isFinite(mean_rms) or mean_rms <= 1.0e-15) {
+        for (svh, sv_sign) |*d, s| d.* = @floatCast(s);
+        return svh;
+    }
+    const global_sv = mean_rms / target_scale;
+    for (0..n) |c| {
+        if (!out_scales) {
+            svh[c] = clampScaleF16(sv_sign[c], global_sv);
+        } else if (c_rms[c] > 1.0e-12) {
+            svh[c] = clampScaleF16(sv_sign[c], c_rms[c] / target_scale);
+        } else {
+            svh[c] = clampScaleF16(sv_sign[c], 0.1 * global_sv);
+        }
+    }
+    if (out_scales and svh_gamma > 0.0) if (out_sens) |sens| {
+        if (sens.len != n_orig) return error.InvalidShape;
+        const s_f64 = try gpa.alloc(f64, n_orig);
+        defer gpa.free(s_f64);
+        for (s_f64, sens) |*d, v| {
+            if (!std.math.isFinite(v) or v < 0.0) return error.InvalidDamping;
+            d.* = v;
+        }
+        const med_s = try positiveMedian(gpa, s_f64);
+        if (med_s > 1.0e-30) {
+            const g_f64: f64 = svh_gamma;
+            const tilt = try gpa.alloc(f64, n_orig);
+            defer gpa.free(tilt);
+            var log_sum: f64 = 0.0;
+            for (0..n_orig) |c| {
+                const tv = std.math.clamp(std.math.pow(f64, @max(s_f64[c], 1.0e-30) / med_s, -g_f64), 0.5, 2.0);
+                tilt[c] = tv;
+                log_sum += @log(tv);
+            }
+            const geo_mean = @exp(log_sum / @as(f64, @floatFromInt(n_orig)));
+            for (0..n_orig) |c| {
+                if (c_rms[c] <= 1.0e-12) continue;
+                const cur: f64 = @floatCast(svh[c]);
+                svh[c] = clampScaleF16(sv_sign[c], @abs(cur) * (tilt[c] / geo_mean));
+            }
+        }
+    };
+    return svh;
+}
+
 /// Extracts diagonal entries H[i, i] from an FP64 or FP32 square Hessian [k_orig, k_orig].
 pub fn extractDiagF64(gpa: std.mem.Allocator, h_f64: ?[]const f64, h_f32: ?[]const f32, k_orig: usize) ![]f64 {
     const need = try std.math.mul(usize, k_orig, k_orig);
