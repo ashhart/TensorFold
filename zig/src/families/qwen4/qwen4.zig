@@ -161,6 +161,7 @@ test {
     _ = @import("arena_test.zig");
     _ = @import("snapshot_test.zig");
     _ = @import("source_test.zig");
+    _ = cuda_gpu;
     _ = @import("rounding_bound.zig");
     _ = attention_plan;
     _ = native_admission;
