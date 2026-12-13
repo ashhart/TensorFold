@@ -116,6 +116,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var kept = pass(&d, sc, round(&d, &conv, &state, ls[0..2], 9, &keep), &layers, 0x400000);
             try expectOnce(&kept, &lw, true, 4);
             try t.expectEqual(@as(u64, 1), kept.gdn_lanes_keeps);
+            var logged: parts.Keep = .{};
+            logged.layers[0] = .{ .proj = 0x600000, .hist = 0x700000, .log = 0x900000, .log_ctl = 0x900100 };
+            var kept_logged = pass(&d, sc, round(&d, &conv, &state, ls[0..2], 8, &logged), &layers, 0x400000);
+            try expectOnce(&kept_logged, &lw, true, 3); // ReplaySSM: front folds keep, chain skips state_out
+            try t.expectEqual(@as(u64, 0), kept_logged.gdn_lanes_keeps);
 
             // fallbacks & negative controls: false and 0 launches
             var one = pass(&d, sc, round(&d, &conv, &state, ls[0..1], 9, null), &layers, 0x400000);
@@ -132,11 +137,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             odd_keep.layers[0].hist = 0x700004;
             var odd_hist = pass(&d, sc, round(&d, &conv, &state, ls[0..2], 9, &odd_keep), &layers, 0x400000);
             try expectOnce(&odd_hist, &lw, false, 0);
-            var bad_log = keep;
-            bad_log.layers[0].log = 0x900000;
-            bad_log.layers[0].state_out = 0;
-            var bad_log_p = pass(&d, sc, round(&d, &conv, &state, ls[0..2], 4, &bad_log), &layers, 0x400000);
-            try t.expectError(error.UnexpectedTensor, lanes.stage(&bad_log_p));
             const collective: Collective = .{};
             var tp = pass(&d, sc, round(&d, &conv, &state, ls[0..2], 9, null), &layers, 0x400000);
             tp.m.collective = &collective;

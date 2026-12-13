@@ -369,6 +369,8 @@ pub const Lanes = struct {
                         a.add(l.log);
                         a.add(l.ctl);
                         a.add(cint(lr));
+                        a.add(l.keep_proj);
+                        a.add(l.keep_hist);
                     } else for ([_]u64{ o + m * k_row + r0 * k_row, o + 2 * m * k_row + r0 * v_row, o + m * (2 * k_row + v_row) + r0 * g_row }) |v| a.add(v);
                     try cuda.launch.launch(if (l.log != 0) self.f.front_log else self.f.front, .{ .grid = .{ .x = @intCast(x.rows), .y = nk + nv }, .block = .{ .x = 256 } }, self.rig.s, &a);
                 },

@@ -10,7 +10,7 @@ const c = contract.spec;
 const g = contract.gates;
 const parts = flash.batch_state;
 
-pub const Kind = enum { front, chain };
+pub const Kind = enum { front, chain, chain2 };
 
 const nk = 16;
 const nv = 48;
@@ -41,10 +41,11 @@ pub fn spec(kind: Kind) c.Spec {
     return switch (kind) {
         .front => .{ .name = "cuda flashnext DeltaNet window rows into the pending log fn_gdn_front_log", .accum = .none, .depth = noSums, .out = .raw, .nan = .{ .stated = "q, and k, v and the gates in the log's slots after the pending rows, bit-equal to fn_gdn_front's; other slots untouched" }, .replaces = "fn_gdn_front", .served = &served },
         .chain => .{ .name = "cuda flashnext DeltaNet chain after pending rows fn_gdn_rows_late", .accum = .none, .depth = noSums, .out = .raw, .nan = .{ .stated = "ys, the end state and the stored state bit-equal to fn_gdn_rows_to over the pending rows, then over the window's" }, .replaces = "fn_gdn_rows_to", .in_place = true, .served = &served },
+        .chain2 => .{ .name = "cuda flashnext 2-row/warp ReplaySSM chain fn_gdn_rows_late_2", .accum = .none, .depth = noSums, .out = .raw, .nan = .{ .stated = "ys, the end state and the stored state bit-equal to fn_gdn_rows_to over the pending rows, then over the window's" }, .replaces = "fn_gdn_rows_to", .in_place = true, .served = &served },
     };
 }
 
-pub const Fns = struct { front: cuda.Function, front_log: cuda.Function, rows_to: cuda.Function, rows_late: cuda.Function };
+pub const Fns = struct { front: cuda.Function, front_log: cuda.Function, rows_to: cuda.Function, rows_late: cuda.Function, rows_late_2: cuda.Function };
 
 pub const Late = struct {
     rig: rig_.Rig,
@@ -139,7 +140,7 @@ pub const Late = struct {
                 _ = try self.out(m * k_row); // q, as fn_gdn_front's
                 _ = try self.out(lr * (k_row + v_row + g_row)); // the log: only the window's slots are written
             },
-            .chain => {
+            .chain, .chain2 => {
                 const qn = try self.f32s(m * nk * dk, r, -0.1, 0.1);
                 defer a.free(qn);
                 const ks = try self.f32s(lr * nk * dk, r, -0.1, 0.1);
@@ -174,7 +175,11 @@ pub const Late = struct {
         var a: cuda.Args = .{};
         for ([_]u64{ self.ins[0], self.ins[1], self.ins[2], self.ins[3], self.ins[4], q }) |v| a.add(v);
         for (tail) |v| a.add(v);
-        if (log) a.add(@as(c_int, @intCast(lr)));
+        if (log) {
+            a.add(@as(c_int, @intCast(lr)));
+            a.add(@as(u64, 0));
+            a.add(@as(u64, 0));
+        }
         try cuda.launch.launch(fun, .{ .grid = .{ .x = @intCast(self.shape.rows), .y = nk + nv }, .block = .{ .x = 256 } }, self.rig.s, &a);
     }
 
@@ -206,7 +211,7 @@ pub const Late = struct {
     fn ours(self: *Late, o: []const u64) !void {
         switch (self.kind) {
             .front => try self.launchFront(self.f.front_log, o[0], &.{ o[1], self.ins[5] }, true),
-            .chain => {
+            .chain, .chain2 => {
                 var a: cuda.Args = .{};
                 for ([_]u64{ self.ins[0], self.ins[1], self.ins[2] }) |v| a.add(v);
                 a.add(@as(c_int, @intCast(lr)));
@@ -215,7 +220,9 @@ pub const Late = struct {
                 a.add(o[2]);
                 a.add(@as(c_int, @intCast(self.shape.rows)));
                 a.add(o[0]);
-                try cuda.launch.launch(self.f.rows_late, .{ .grid = .{ .x = nv, .y = dv / 16 }, .block = .{ .x = 128 } }, self.rig.s, &a);
+                const f = if (self.kind == .chain2) self.f.rows_late_2 else self.f.rows_late;
+                const gy: u32 = if (self.kind == .chain2) dv / 8 else dv / 16;
+                try cuda.launch.launch(f, .{ .grid = .{ .x = nv, .y = gy }, .block = .{ .x = 128 } }, self.rig.s, &a);
             },
         }
     }
@@ -230,7 +237,7 @@ pub const Late = struct {
                 try self.launchFront(self.f.front, o[0], &flat, false);
                 try self.slots(o[1], flat, after, m, true);
             },
-            .chain => {
+            .chain, .chain2 => {
                 const mid = try self.rig.scratch(state_len);
                 if (self.pending > 0) {
                     const np = self.pending;

@@ -268,8 +268,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     const cd = h.convDim();
                     _ = try self.lane(s.mixed, s.xsm, lw.proj, s.proj, s.dummy, n, 1);
                     if (self.lora) |at| try loop_pass.gdnProj(self, at, pw);
-                    // a lone pass keeps its projection and conv window; a shared pass keeps each lane's own
-                    if (self.lanes.len == 0) {
+                    // a lone pass keeps its projection and conv window (logged windows fold them into front_log)
+                    if (self.lanes.len == 0 and keep.log == 0) {
                         try self.copy(keep.proj, s.proj, n * pw * 2);
                         try self.copy(keep.hist, self.seq.conv[li].ptr, (gdn.taps - 1) * cd * 2);
                     }
@@ -302,8 +302,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                             const qk = row0 * h.nk * gdn.dk * 4;
                             const v = row0 * h.valueDim() * 4;
                             const gb = row0 * h.nv * 2 * 4;
-                            try self.copy(lk.proj, proj, l.rows * pw * 2);
-                            try self.copy(lk.hist, l.seq.conv[li].ptr, (gdn.taps - 1) * cd * 2);
+                            if (lk.log == 0) {
+                                try self.copy(lk.proj, proj, l.rows * pw * 2);
+                                try self.copy(lk.hist, l.seq.conv[li].ptr, (gdn.taps - 1) * cd * 2);
+                            }
                             if (lk.log != 0) {
                                 try late.front(self.k, self.stream, lw, proj, l.seq.conv[li].ptr, l.rows, s.gq + qk, lk);
                                 try late.chain(self.k, self.stream, s.gq + qk, lk, l.seq.state[li].ptr, l.rows, s.ys + v);
@@ -345,6 +347,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     try self.copyCols(pa, pn, keep.pq, qw2, qw2, n);
                     try self.copyCols(pa + qw2 * 2, pn, keep.pk, kw, kw, n);
                     try self.copyCols(pa + (qw2 + kw) * 2, pn, keep.pv, kw, kw, n);
+                    const gated = if (keep.gated != 0) keep.gated else s.gated;
+                    const union_gate = @import("cuda_attn_union.zig").NS(S).eligible(n, h, ratio) and self.lanes.len == 0 and !self.lanes_attn and n > att_rows and self.tri.fusedAttentionOwned() and @hasDecl(Tri, "attnFusedG8Union4");
                     if (self.lanes_attn) {
                         try batch_lanes.attn(self, lw, ai, pa);
                     } else if (self.lanes.len > 0) {
@@ -362,9 +366,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                             try self.attnRows(lw, ai, pa + row0 * pn * 2, l.rows, .{ .pos = s.pos + i * 16, .q = s.q + row0 * h.q * head_dim * 2, .iq = s.iq + row0 * index_heads * index_dim * 2, .ao = s.ao + row0 * h.q * head_dim * 2 });
                             row0 += l.rows;
                         }
+                    } else if (union_gate) {
+                        try @import("cuda_attn_union.zig").NS(S).runRows(self, lw, ai, pa, n, .{ .pos = s.pos, .q = s.q, .iq = s.iq, .ao = gated }, s.gxs_attn);
                     } else try self.attnRows(lw, ai, pa, n, .{ .pos = s.pos, .q = s.q, .iq = s.iq, .ao = s.ao });
-                    const gated = if (keep.gated != 0) keep.gated else s.gated;
-                    try self.tri.attnGate(s.ao, pa, gated, s.gxs_attn, n, pn, h.q, head_dim);
+                    if (!union_gate) try self.tri.attnGate(s.ao, pa, gated, s.gxs_attn, n, pn, h.q, head_dim);
                     self.out_slices = try split_lane.out(self, gated, s.gxs_attn, lw);
                     if (self.lora) |at| try loop_pass.outProj(self, at, gated, false);
                 }
