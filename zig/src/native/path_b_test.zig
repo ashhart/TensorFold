@@ -60,6 +60,36 @@ fn runOn(h: *Host, o: Options, copies_set: bool, paired: bool, mtp_on: bool) !bo
     return setup.prepare(h, paired, mtp_on, o, copies_set);
 }
 
+test "path b setup: standalone SHARE validates before the disabled path returns" {
+    const a = std.testing.allocator;
+    var saved: [names.len]?[:0]u8 = @splat(null);
+    defer for (names, saved) |name, s| if (s) |raw| {
+        _ = sys.env.setenv(name.ptr, raw.ptr, 1);
+        a.free(raw);
+    } else {
+        _ = sys.env.unsetenv(name.ptr);
+    };
+    for (names, &saved) |name, *s| s.* = if (sys.environment.rawText(name)) |raw| try a.dupeSentinel(u8, raw, 0) else null;
+    const off = [_]?[:0]const u8{ null, "0" };
+    for (off) |mode| for (off) |audit| {
+        for ([_][:0]const u8{ "", "invalid", "65", "-1", " 1", "1 " }) |raw| {
+            set(.{ mode, audit, raw, null, null });
+            var h = Host{};
+            try std.testing.expectError(error.InvalidEnvironment, run(&h, .{}, false));
+            try std.testing.expect(std.meta.eql(h, Host{}));
+        }
+        set(.{ mode, audit, "8", null, null });
+        var h = Host{};
+        try std.testing.expectError(error.BadPathBShare, run(&h, .{}, false));
+        try std.testing.expect(std.meta.eql(h, Host{}));
+        for (off) |share| {
+            set(.{ mode, audit, share, null, null });
+            try std.testing.expect(!try run(&h, .{}, false));
+            try std.testing.expect(std.meta.eql(h, Host{}));
+        }
+    };
+}
+
 test "path b setup: unset or 0 touches nothing; each setting is refused off its target and lands on it" {
     const a = std.testing.allocator;
     var saved: [names.len]?[:0]u8 = @splat(null);
