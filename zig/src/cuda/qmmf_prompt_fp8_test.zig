@@ -83,15 +83,13 @@ fn cosineSimilarity(a: []const f64, b: []const f64) f64 {
 // Mirrors qmmf.cu / fp8.zig per-16-element permutation: [0,1,8,9 | 2,3,10,11 | 4,5,12,13 | 6,7,14,15].
 const pi16 = [16]usize{ 0, 1, 8, 9, 2, 3, 10, 11, 4, 5, 12, 13, 6, 7, 14, 15 };
 
-test "env defaults: TF_QMMF_PROMPT_FP8_TC is off unless set to 1" {
+test "qmmf prompt fp8: TF_QMMF_PROMPT_FP8_TC defaults off and refuses blank or malformed text" {
     const name = "TF_QMMF_PROMPT_FP8_TC";
     try std.testing.expect(!try env.value(bool, name, null, false));
     try std.testing.expectEqual(@as(?u64, null), try env.parse(name, null));
-    for ([_][]const u8{ "", " ", "\t\r\n" }) |blank|
-        try std.testing.expectEqual(@as(?u64, null), try env.parse(name, blank));
     try std.testing.expectEqual(@as(?u64, 0), try env.parse(name, "0"));
     try std.testing.expectEqual(@as(?u64, 1), try env.parse(name, "1"));
-    for ([_][]const u8{ "2", "true", "on", "yes", " 1", "1 " }) |bad|
+    for ([_][]const u8{ "", " ", "\t\r\n", "2", "true", "on", "yes", " 1", "1 " }) |bad|
         try std.testing.expectError(error.InvalidEnvironment, env.parse(name, bad));
 }
 

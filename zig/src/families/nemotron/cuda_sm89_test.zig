@@ -78,6 +78,7 @@ const Fake = struct {
         l.bf16_narrow48_wk4 = null;
         l.bf16_narrow48_wk2 = null;
         l.bf16_prompt_k64 = null;
+        l.prompt_fp8 = null;
         return l;
     }
     fn kernels(d: *const cuda.Driver, cluster: bool) kern.Kernels {
