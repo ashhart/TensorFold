@@ -142,6 +142,14 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
     } }));
     focused.has_side_effects = true;
     b.step("test-roce-relay-controls-host", "Relay custody, fault and round-once controls without devices").dependOn(&focused.step);
+    const bulk_plan = b.createModule(.{ .root_source_file = b.path("zig/src/fabric/tp/roce_bulk_plan.zig"), .target = host, .optimize = .debug });
+    const bulk_plan_run = b.addRunArtifact(b.addTest(.{ .root_module = bulk_plan }));
+    const bulk_cuda_run = b.addRunArtifact(b.addTest(.{ .root_module = runtime(b, host, .debug), .filters = &.{ "BulkChannel", "BulkLayout", "rank_fold" } }));
+    const bulk_step = b.step("test-roce-bulk-host", "Bulk RoCE dual-HCA planner, simulator, and BulkChannel host API/ABI tests without devices");
+    bulk_step.dependOn(&bulk_plan_run.step);
+    bulk_step.dependOn(&bulk_cuda_run.step);
+    tp_step.dependOn(&bulk_plan_run.step);
+    tp_step.dependOn(&bulk_cuda_run.step);
     if (host.result.os.tag != .windows) test_step.dependOn(&multi.step);
     // the bootstrap and failure tests run over POSIX sockets: Windows checks only the Linux compile below
     if (host.result.os.tag != .windows) test_step.dependOn(&tests.step);
