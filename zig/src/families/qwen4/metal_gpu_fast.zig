@@ -207,7 +207,7 @@ pub fn routedFused(
     if (ex.canRouteBucket(g, layer, x.rows)) {
         ex.encodeRouteBucket(enc, g, x.rows, logits, picks, weights, false);
         fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
-        ex.encodeRotGuIn(enc, g, layer, x, picks, true);
+        if (!ex.canGuFused(layer, x.rows)) ex.encodeRotGuIn(enc, g, layer, x, picks, true);
         ex.encodeGu(enc, g, layer, x, picks, true);
     } else {
         ex.encodeRoute(enc, g, x.rows, logits, picks, weights, false);

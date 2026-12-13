@@ -65,6 +65,7 @@ pub const metal_hc = @import("metal_hc.zig");
 pub const cuda_attention = @import("cuda_attention.zig");
 pub const attention_plan = @import("attention_plan.zig");
 pub const metal_attention = @import("metal_attention.zig");
+pub const metal_attention_batch = @import("metal_attention_batch.zig");
 pub const cuda_gdn = @import("cuda_gdn.zig");
 pub const gdn_reference = @import("gdn_reference.zig");
 pub const gdn_contract = @import("gdn_contract.zig");
