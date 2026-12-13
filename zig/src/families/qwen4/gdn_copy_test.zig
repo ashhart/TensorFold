@@ -46,3 +46,48 @@ test "Qwen4 GDN: actual CUDA owner copies every raw prefix tail with strided gua
         try std.testing.expectError(error.PlantedCopy, gdn.saveConv(&b, p, View{ .buffer = dest, .len = dest.len - 32 }, View{ .buffer = x, .len = z.projection }, View{ .buffer = prior, .len = z.conv_state }));
     }
 }
+test "Qwen4 GDN: last-only prefill keeps one snapshot and matches the final prefix tail" {
+    var random = std.Random.DefaultPrng.init(0x4d3);
+    for ([_]usize{ 1, 2, 3, 4, 16, 129, 512 }) |rows| {
+        const full: gdn.Params = .{ .rows = rows, .keys = 1, .values = 2, .eps = 1e-6 };
+        const z = try gdn.sizes(full);
+        try std.testing.expectEqual(rows * z.state, z.snapshots);
+        var prompt = full;
+        prompt.row_stride = z.state + 16;
+        try std.testing.expectEqual((rows - 1) * prompt.row_stride + z.state, (try gdn.sizes(prompt)).snapshots);
+        prompt.last_only = true;
+        var expected = z;
+        expected.snapshots = z.state;
+        try std.testing.expectEqualDeep(expected, try gdn.sizes(prompt));
+
+        const x = try a.alloc(u8, z.projection + 16);
+        defer a.free(x);
+        const prior = try a.alloc(u8, z.conv_state + 32);
+        defer a.free(prior);
+        const tails = try a.alloc(u8, rows * z.conv_state);
+        defer a.free(tails);
+        const dest = try a.alloc(u8, z.conv_state + 32);
+        defer a.free(dest);
+        random.random().bytes(x);
+        random.random().bytes(prior);
+        @memset(dest, 0xa5);
+        const projection: View = .{ .buffer = x, .offset = 16, .len = z.projection };
+        const history: View = .{ .buffer = prior, .offset = 32, .len = z.conv_state };
+        const last: View = .{ .buffer = dest, .offset = 16, .len = z.conv_state };
+        var b: Backend = .{};
+        try gdn.saveConv(&b, full, View{ .buffer = tails, .len = tails.len }, projection, history);
+        b.calls = 0;
+        try gdn.saveConvLast(&b, prompt, last, projection, history);
+        try std.testing.expectEqual(@as(usize, 3), b.calls);
+        try std.testing.expectEqualSlices(u8, tails[tails.len - z.conv_state ..], dest[16..][0..z.conv_state]);
+        const guard: [16]u8 = @splat(0xa5);
+        try std.testing.expectEqualSlices(u8, &guard, dest[0..16]);
+        try std.testing.expectEqualSlices(u8, &guard, dest[dest.len - 16 ..]);
+        var short = last;
+        short.len -= 1;
+        try std.testing.expectError(error.Qwen4GdnBuffer, gdn.saveConvLast(&b, prompt, short, projection, history));
+        try std.testing.expectEqual(@as(usize, 3), b.calls);
+        b.fail_at = b.calls + 2;
+        try std.testing.expectError(error.PlantedCopy, gdn.saveConvLast(&b, prompt, last, projection, history));
+    }
+}
