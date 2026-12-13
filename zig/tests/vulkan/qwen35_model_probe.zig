@@ -12,17 +12,11 @@ const Receipt = receipt.Receipt;
 const writeResult = receipt.writeResult;
 const free_running_mode = receipt.free_running_mode;
 const teacher_forced_mode = receipt.teacher_forced_mode;
-const decode_bench = @import("qwen35_decode_bench.zig");
 
 const Engine = engine_mod.Engine;
 
 const usage = "usage: tf-qwen35-model [--vendor ID] [--timeout-ms MS] [--context N] [--teacher-forced] [--sequential-prefill] MODEL_DIR INPUT_IDS.npy ORACLE_DIR OUTPUT_DIR\n" ++
-    "  --help            show this text and exit without opening a loader or device\n" ++
-    "  --vendor ID       refuse a device whose Vulkan vendorID differs (decimal or 0x hex; no default)\n" ++
-    "  --timeout-ms MS   bound on every fence wait, 1 to 300000 (default 10000); a timeout ends the process\n" ++
-    "  --context N       KV context capacity to request, 1 to 8192 (default 256)\n" ++
-    "  --teacher-forced  feed each scored step's oracle id as the next input (labelled per-step mode; default off)\n" ++
-    "  --sequential-prefill  prefill one prompt token per Engine.prefill call (test-only; default is the canonical whole-prompt 64-row chunking)\n";
+    "  --help            show this text and exit without opening a loader or device\n" ++ "  --vendor ID       refuse a device whose Vulkan vendorID differs (decimal or 0x hex; no default)\n" ++ "  --timeout-ms MS   bound on every fence wait, 1 to 300000 (default 10000); a timeout ends the process\n" ++ "  --context N       KV context capacity to request, 1 to 8192 (default 256)\n" ++ "  --teacher-forced  feed each scored step's oracle id as the next input (labelled per-step mode; default off)\n" ++ "  --sequential-prefill  prefill one prompt token per Engine.prefill call (test-only; default is the canonical whole-prompt 64-row chunking)\n";
 
 const Elapsed = struct {
     io: std.Io,
@@ -383,7 +377,7 @@ pub fn main(init: std.process.Init) !u8 {
         std.debug.print("FAIL device: vendor 0x{x:0>4} is not the requested 0x{x:0>4}\n", .{ engine.vendorId(), want });
         return 1;
     };
-    if (std.c.getenv("TF_VK_DECODE_BENCH")) |env| return decode_bench.run(init.io, engine, prompt, std.mem.span(env));
+    if (std.c.getenv("TF_VK_DECODE_BENCH")) |env| return @import("qwen35_decode_bench.zig").run(init.io, engine, prompt, std.mem.span(env));
 
     const row_len: usize = @intCast(engine.logitsLen());
     const rows_a = try a.alloc(u8, expected.len * row_len);
