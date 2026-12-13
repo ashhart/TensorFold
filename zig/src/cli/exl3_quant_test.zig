@@ -18,6 +18,18 @@ test "parseArgs validates exl3 quant, expert-bits, and inspect subcommands" {
     try std.testing.expectEqual(eq.Mode.inspect, ins.mode);
 }
 
+test "parseArgs supports v3 algorithmic and batch flags" {
+    const q = eq.parseArgs(&.{
+        "quant",         "m",                    "--out",            "/tmp/o",          "--bits", "4", "--suh-alpha", "0.125", "--refine-pass",
+        "--per-group-g", "--intra-tile-weights", "--block-actorder", "--batch-experts", "16",
+    }) orelse return error.TestUnexpectedResult;
+    try std.testing.expectApproxEqAbs(@as(f32, 0.125), q.suh_alpha, 1e-6);
+    try std.testing.expect(q.refine_pass and q.per_group_g and q.intra_tile_weights and q.block_actorder);
+    try std.testing.expectEqual(@as(usize, 16), q.batch_experts);
+    try std.testing.expect(eq.parseArgs(&.{ "quant", "m", "--out", "/tmp/o", "--suh-alpha", "0.9" }) == null);
+    try std.testing.expect(eq.parseArgs(&.{ "quant", "m", "--out", "/tmp/o", "--batch-experts", "0" }) == null);
+}
+
 test "Qwen4 skip filters, min_dim=64, and stacked 3D MoE expert detection" {
     const t2d: st.Tensor = .{ .dtype = .bf16, .rank = 2, .shape = .{ 128, 128, 1, 1, 1 }, .bytes = &.{} };
     const t_small: st.Tensor = .{ .dtype = .bf16, .rank = 2, .shape = .{ 32, 128, 1, 1, 1 }, .bytes = &.{} };
