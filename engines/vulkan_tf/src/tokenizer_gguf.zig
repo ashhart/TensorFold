@@ -7,6 +7,13 @@ const packPair = owner.packPair;
 const isExplicitInkling2Special = owner.isExplicitInkling2Special;
 const Tokenizer = owner.Tokenizer;
 
+/// Returns true when a Qwen GGUF chat_template enables or emits `<think>` in the generation prompt.
+pub fn templateUsesThinking(tmpl: []const u8) bool {
+    if (std.mem.indexOf(u8, tmpl, "enable_thinking") != null) return true;
+    const gen_tail = if (std.mem.indexOf(u8, tmpl, "add_generation_prompt")) |idx| tmpl[idx..] else tmpl;
+    return std.mem.indexOf(u8, gen_tail, "<think>") != null;
+}
+
 pub const Methods = struct {
     pub fn loadFromGguf(a: std.mem.Allocator, gf: *gguf.GgufFile) !Tokenizer {
         var td = try gf.readTokenizer(a);
@@ -77,6 +84,11 @@ pub const Methods = struct {
         }
 
         if (has_inkling2) tok.chat_style = .inkling2;
+        if (tok.chat_style == .qwen and tok.has_think_token) {
+            if (gf.getString("tokenizer.chat_template")) |tmpl| {
+                if (!templateUsesThinking(tmpl)) tok.has_think_token = false;
+            }
+        }
 
         tok.add_prefix_space = if (td.add_space_prefix) |asp|
             asp
