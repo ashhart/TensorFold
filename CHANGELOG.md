@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Qwen4: capture normalized readout streams alongside draft taps with explicit Metal refusal
+
 Tests: hold the first background Responses turn while replaying a queued turn to eliminate a parallel CI timing flake.
 
 Flash Next HIP: transpose exact index-score reductions with isolated four-head replacement controls.
