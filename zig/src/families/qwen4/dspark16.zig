@@ -115,7 +115,8 @@ pub fn Serve(comptime Api: type, comptime E: type, comptime A: type, comptime L:
             return @ptrCast(@alignCast(p));
         }
         fn facts(_: Ptr) dr.Facts {
-            return .{ .fixed_block = true, .depth = depth, .step_ms = 0, .plain_guard = false, .prompt_reach = reach };
+            // There is no shared cost table. Shared rounds verify copies instead of granting every lane a full block.
+            return .{ .fixed_block = true, .shared_heads = false, .depth = depth, .step_ms = 0, .plain_guard = false, .prompt_reach = reach };
         }
         fn taps(_: Ptr) []const u32 {
             return &layers;
@@ -217,6 +218,9 @@ test "Qwen4 DSpark-16: independent lanes, release and fresh position on reuse" {
     var ls = [_]S.Lane{ .{ .handle = &s[0] }, .{ .handle = &s[1] } };
     var d: S = .{ .a = t.allocator, .e = undefined, .adapter = undefined, .buf = {}, .lanes = &ls };
     try t.expectEqual((56 << 20) + 32 * (mixed + hc), S.reserve(2, 32) - S.reserve(1, 32));
+    const policy = S.facts(&d);
+    try t.expect(policy.fixed_block and !policy.shared_heads and !policy.one_stream);
+    try t.expectEqual(15, policy.depth);
     try S.open(&d, &s[0]);
     try S.open(&d, &s[1]);
     try t.expectError(error.DSparkBusy, S.open(&d, &s[0]));
