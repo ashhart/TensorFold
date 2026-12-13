@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+fit: wire runtime hardware probes, Qwen4 planning, and native Metal low-memory planner export for tensorfold fit and serve --auto-fit.
+
 cuda: group native Qwen4 TFQ5 prefill rows by expert with budgeted scratch
 
 cuda: add sm_121a fused MoE router top-k kernel and host contract coverage
