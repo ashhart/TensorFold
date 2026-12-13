@@ -133,6 +133,10 @@ pub const Tri = struct {
         return t.own;
     }
 
+    pub fn pleConvLanesFn(t: Tri) ?cuda.Function {
+        return if (t.glue("_ple_conv")) |g| g.f.ple_conv_lanes else null;
+    }
+
     /// Fusing chunks and merge requires both operations to belong to our glue.
     pub fn fusedAttentionOwned(t: Tri) bool {
         return t.glue("_chunks") != null and t.glue("_merge") != null;
@@ -535,11 +539,12 @@ test "rmsnorm block is the next power of two at or above the group" {
 }
 
 pub const fn_back = @import("cuda_fn_back.zig");
-
 pub const gradient_gate = @import("cuda_gradient_gate.zig");
 test {
     _ = gradient_gate;
     _ = @import("rope_yarn_core_test.zig");
+    _ = @import("cuda_score.zig").NS(served).CapabilityCases(native.Cuda);
+    _ = @import("cuda_routed_plan_test.zig");
 }
 
 test "prompt tiles retain per-operation ownership" {
@@ -592,9 +597,4 @@ test "a captured entry takes the whole layer's heads only" {
     try std.testing.expectError(error.RowShape, t.attnPrep(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1e-6, 1, 0, .half, .{}));
     try std.testing.expectError(error.RowShape, t.attnChunks(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, .half, 1, true, .{}));
     try std.testing.expectError(error.RowShape, t.attnMerge(0, 0, 0, 0, 0, 0, 0, 1, .half, true));
-}
-
-test {
-    _ = @import("cuda_score.zig").NS(served).CapabilityCases(native.Cuda);
-    _ = @import("cuda_routed_plan_test.zig");
 }

@@ -410,5 +410,114 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const paged_lanes = [_]parts.Lane{ laneOf(&d, &paged_q, &c0), laneOf(&d, &q1, &c1) };
             try t.expect(!std.meta.eql(wg.slotOf(base), wg.slotOf(sharedKey(&paged_lanes))));
         }
+
+        test "SharedKey.initStaged is slot-agnostic across lane pointers and <=8-row shapes, and separates distinct grids/taps/keeps" {
+            const windows = @import("cuda_prompt_windows.zig").NS(S);
+            // canGraphShared: non-pocket rounds graph even with taught streams (reads == .all); pockets/TP/media refuse
+            try t.expect(windows.canGraphShared(true, false, false, false, false, false));
+            try t.expect(!windows.canGraphShared(false, false, false, false, false, false));
+            try t.expect(!windows.canGraphShared(true, true, false, false, false, false));
+            try t.expect(!windows.canGraphShared(true, false, true, false, false, false));
+            try t.expect(!windows.canGraphShared(true, false, false, true, false, false));
+            try t.expect(!windows.canGraphShared(true, false, false, false, true, false));
+            try t.expect(windows.canGraphShared(true, false, false, false, true, true));
+
+            var d: cuda.Driver = undefined;
+            const q0: Seq = .at(1, 0x1000_0000);
+            const q1: Seq = .at(2, 0x2000_0000);
+            const q2: Seq = .at(9, 0x9000_0000);
+            var b0: [2 * linear_n + 4 * attn_n]cuda.DeviceBuffer = undefined;
+            var b1: [2 * linear_n + 4 * attn_n]cuda.DeviceBuffer = undefined;
+            var b2: [2 * linear_n + 4 * attn_n]cuda.DeviceBuffer = undefined;
+            var l_a = [_]parts.Lane{ laneOf(&d, &q0, &b0), laneOf(&d, &q1, &b1) };
+            l_a[0].rows = 4;
+            l_a[1].rows = 4;
+            l_a[0].taps = 0xAAAA_0000;
+            l_a[1].taps = 0xBBBB_0000;
+            var l_b = [_]parts.Lane{ laneOf(&d, &q2, &b2), laneOf(&d, &q0, &b0) };
+            l_b[0].rows = 2;
+            l_b[1].rows = 6;
+            l_b[0].taps = 0xCCCC_0000;
+            l_b[1].taps = 0xDDDD_0000;
+            var s: parts.Scratch = undefined;
+            s.h = 0x3000;
+            s.cap = 64;
+            const taps: parts.Taps = .{ .count = 2, .layers = .{ 1, 5, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff } };
+            const ka = wg.SharedKey.initStaged(&l_a, &s, 0x5000, 0x4000, 0x6000, taps, 0);
+            const kb = wg.SharedKey.initStaged(&l_b, &s, 0x5000, 0x4000, 0x6000, taps, 0);
+            // different gens, buffer addresses, and <=8 lane row splits (4+4 vs 2+6) produce the exact same key
+            try t.expectEqual(ka, kb);
+            // distinct from per-lane SharedKey.initTaps
+            try t.expect(!std.meta.eql(ka, wg.SharedKey.initTaps(&l_a, &s, 0x5000, 0x4000, 0x6000, true, taps)));
+            // negative controls: keeps_mask, taps, grid_rows > 8, or out pointer must change key
+            try t.expect(!std.meta.eql(ka, wg.SharedKey.initStaged(&l_a, &s, 0x5000, 0x4000, 0x6000, taps, 1)));
+            try t.expect(!std.meta.eql(ka, wg.SharedKey.initStaged(&l_a, &s, 0x5000, 0x4000, 0x6000, .{}, 0)));
+            try t.expect(!std.meta.eql(ka, wg.SharedKey.initStaged(&l_a, &s, 0x5000, 0x4000, 0x7000, taps, 0)));
+            l_b[1].rows = 9;
+            l_b[0].rows = 1;
+            const k_wide = wg.SharedKey.initStaged(&l_b, &s, 0x5000, 0x4000, 0x6000, taps, 0);
+            try t.expect(!std.meta.eql(ka, k_wide));
+            try t.expect(!std.meta.eql(wg.slotOf(ka), wg.slotOf(k_wide)));
+        }
+
+        test "canStageAll and gdnKeepsMask: positive and negative eligibility controls" {
+            const windows = @import("cuda_prompt_windows.zig").NS(S);
+            const Layer = @import("cuda_prompt_load.zig").NS(S).Layer;
+            const env = @import("sys").env;
+            _ = env.unsetenv("TF_FLASHNEXT_GDN_LANES");
+            var d: cuda.Driver = undefined;
+            const f: cuda.Function = .{ .d = &d, .handle = @ptrFromInt(1) };
+            var lw: Layer = undefined;
+            @memset(std.mem.asBytes(&lw), 0);
+            lw.linear = true;
+            lw.heads = .full;
+            const layers = [_]Layer{lw};
+            var conv = [_]cuda.DeviceBuffer{ .{ .d = &d, .ptr = 0x10000, .len = 0 }, .{ .d = &d, .ptr = 0x20000, .len = 0 } };
+            var st = [_]cuda.DeviceBuffer{ .{ .d = &d, .ptr = 0x30000, .len = 0 }, .{ .d = &d, .ptr = 0x40000, .len = 0 } };
+            var ls = [_]parts.Lane{
+                .{ .seq = .{ .conv = conv[0..1], .state = st[0..1], .kc = &.{}, .vc = &.{}, .ikc = &.{}, .pooled = &.{}, .tail = .{ .d = &d, .ptr = 0x50000, .len = 0 }, .history = &history, .cap = 4096, .scores = 0 }, .pos = 0, .rows = 4 },
+                .{ .seq = .{ .conv = conv[1..2], .state = st[1..2], .kc = &.{}, .vc = &.{}, .ikc = &.{}, .pooled = &.{}, .tail = .{ .d = &d, .ptr = 0x60000, .len = 0 }, .history = &history, .cap = 4096, .scores = 0 }, .pos = 0, .rows = 4 },
+            };
+            const FakeTri = struct {
+                fn_opt: ?cuda.Function,
+                pub fn pleConvLanesFn(tr: @This()) ?cuda.Function {
+                    return tr.fn_opt;
+                }
+            };
+            var sc: parts.Scratch = undefined;
+            sc.proj = 0x100000;
+            const FakePass = struct {
+                tri: FakeTri,
+                s: *parts.Scratch,
+                m: struct { collective: ?*const u8 = null, loop: ?*const u8 = null, layers: []const Layer },
+            };
+            var p: FakePass = .{ .tri = .{ .fn_opt = f }, .s = &sc, .m = .{ .layers = &layers } };
+            try t.expect(windows.canStageAll(&p, &ls));
+            try t.expectEqual(@as(u64, 0), windows.gdnKeepsMask(&p, &ls));
+            var keep: parts.Keep = .{};
+            keep.layers[0] = .{ .proj = 0x80000, .hist = 0x90000, .state_out = 0xA0000 };
+            ls[1].keep = &keep;
+            try t.expect(windows.canStageAll(&p, &ls));
+            try t.expectEqual(@as(u64, 1), windows.gdnKeepsMask(&p, &ls));
+            // negative controls
+            ls[0].streams = 0x1000;
+            try t.expect(!windows.canStageAll(&p, &ls));
+            ls[0].streams = 0;
+            ls[0].logits = 0x1000;
+            try t.expect(!windows.canStageAll(&p, &ls));
+            ls[0].logits = 0;
+            ls[0].rows = 64;
+            try t.expect(!windows.canStageAll(&p, &ls));
+            ls[0].rows = 4;
+            p.tri.fn_opt = null;
+            try t.expect(!windows.canStageAll(&p, &ls));
+            p.tri.fn_opt = f;
+            const dummy: u8 = 0;
+            p.m.loop = &dummy;
+            try t.expect(!windows.canStageAll(&p, &ls));
+            p.m.loop = null;
+            p.m.collective = &dummy;
+            try t.expect(!windows.canStageAll(&p, &ls));
+        }
     };
 }

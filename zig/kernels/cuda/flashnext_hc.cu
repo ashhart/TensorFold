@@ -592,3 +592,5 @@ extern "C" __global__ void __launch_bounds__(256) fn_hc_upmix_up(const __nv_bflo
         XSM[static_cast<long long>(m0 + threadIdx.x) * (D / 32) + j] = sum;
     }
 }
+
+#include "flashnext_ple_lanes.cuh"
