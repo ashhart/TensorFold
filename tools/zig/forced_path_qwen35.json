@@ -1817,6 +1817,53 @@
       "requires": {
         "scenario": "raw-tail"
       }
+    },
+    {
+      "name": "TF_QWEN35_CUDA_ANCHOR",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host suffix_cut aligned plan, chunk_plan default-plan equality and cuda_snaps planned in-memory tail gate",
+      "selector": "zig/src/native/cuda_snaps.zig:49",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "requires": {
+        "scenario": "raw-tail",
+        "env": {
+          "TF_QWEN_REQUEST_STARTS": "1",
+          "TF_QWEN35_CUDA_TAIL": "1"
+        }
+      }
+    },
+    {
+      "name": "TF_QWEN35_CUDA_INLINE",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host cuda_inline_anchor cut and workspace bounds plus cuda_spares_test borrowed checkpoint view",
+      "selector": "zig/src/families/qwen3_5/cuda_inline_anchor.zig:7",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "requires": {
+        "scenario": "raw-tail",
+        "env": {
+          "TF_QWEN_REQUEST_STARTS": "1",
+          "TF_QWEN35_CUDA_TAIL": "1",
+          "TF_QWEN35_CUDA_ANCHOR": "1"
+        }
+      }
     }
   ],
   "non_selectors": [
