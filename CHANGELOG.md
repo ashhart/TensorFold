@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+vulkan: use subgroup-shuffle orderedSum in qwen4_ple gate
+
 hip: split GDN anchor-flush and replay launches past 65535 grid-z limit
 
 metal(qwen27): add opt-in bounded top-k and one-row qk path (default off)
