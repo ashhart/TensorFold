@@ -9,6 +9,8 @@ pub const memory = @import("memory.zig");
 pub const DeviceBuffer = memory.DeviceBuffer;
 pub const HostBuffer = memory.HostBuffer;
 pub const usage = memory.usage;
+/// Reserved address ranges whose pages map physical allocations (paged caches).
+pub const vmm = @import("vmm.zig");
 pub const Usage = memory.Usage;
 pub const Stream = @import("stream.zig").Stream;
 pub const Event = @import("stream.zig").Event;
@@ -74,6 +76,7 @@ test {
     _ = dense_text;
     _ = joint_schema;
     _ = policy;
+    _ = vmm;
     _ = admission;
     _ = Device;
     _ = collective;

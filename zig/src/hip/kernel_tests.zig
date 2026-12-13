@@ -7,6 +7,7 @@ pub fn flashnext() type {
 }
 const flashnext_mod = @import("flashnext_kernel");
 pub const cache = flashnext_mod.cache;
+pub const kv_pages = flashnext_mod.kv_pages;
 pub const gdn_replay = flashnext_mod.gdn_replay;
 pub const forward = flashnext_mod.forward;
 pub const mixers = flashnext_mod.mixers;
@@ -26,6 +27,7 @@ pub const moe = hipmod.moe;
 pub const collective = hipmod.collective;
 pub const abi = hipmod.abi;
 pub const runtime = hipmod.runtime;
+pub const vmm = hipmod.vmm;
 pub const Stream = hipmod.Stream;
 pub const DeviceBuffer = hipmod.DeviceBuffer;
 pub const HostBuffer = hipmod.HostBuffer;
@@ -90,6 +92,7 @@ test {
     _ = @import("kernel_tests/moe_gate.zig");
     _ = @import("kernel_tests/moe_live.zig");
     _ = @import("kernel_tests/flashnext_sparse.zig");
+    _ = @import("kernel_tests/flashnext_kv_pages.zig");
     _ = @import("kernel_tests/nemotron/moe.zig");
     _ = @import("kernel_tests/nemotron/pick.zig");
     _ = @import("kernel_tests/nemotron/attention.zig");
