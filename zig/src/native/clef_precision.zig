@@ -1,6 +1,4 @@
-//! Opt-in, single-lane Clef-2 BF16 CUDA precision mode.
-//! TensorFold owns the checkpoint mappings, packed experts and joint head.
-//! The CUDA module owns one record's output until the last joint-head piece drains.
+//! The CUDA module owns a single record's BF16 rows until the joint head drains.
 const std = @import("std");
 const Handle = *anyopaque;
 const Create = *const fn () callconv(.c) ?Handle;
@@ -17,8 +15,7 @@ pub const Precision = struct {
     clear: Drop,
     rows: u64 = 0,
 
-    // Bound the same allocations checked by the CUDA module. The PLE table
-    // stays mapped. Dense matrices and routed experts borrow resident storage.
+    // Keep the scratch and auxiliary bounds in sync with the CUDA module.
     const max_aux_bytes: u64 = 256 << 20;
     pub fn bytes(cap: usize) !u64 {
         if (cap == 0 or cap > 8192) return error.UnsupportedClefCapacity;
@@ -54,8 +51,7 @@ pub const Precision = struct {
                 .i32 => 3,
                 else => return error.UnsupportedClefDtype,
             };
-            // Small, transformed parameters need the original checkpoint values.
-            // Reuse resident BF16 projections and experts without a second model.
+            // Only transformed parameters need a separate copy of the original values.
             var location: c_int = 3;
             var ptr: u64 = @intFromPtr(t.bytes.ptr);
             if (std.mem.eql(u8, key, "embed_tokens.weight") or std.mem.indexOf(u8, key, "ngram_embedding.shard_") != null) {
