@@ -30,6 +30,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         key: [32]u8,
         mtp: ?MtpHooks = null,
         tap_reach: usize = 0,
+        tap_readout: bool = false,
         vision: ?VisionHook = null,
         pens: L.penalty_rows.Entries = .{},
         coupled_pens: coupled.StagedPenalties = .{},
@@ -64,6 +65,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         /// The final tap, or a drafter's layers (each one's output, the mix entering the next); one set per engine.
         fn prepareFeatures(p: *anyopaque, taps: []const u32) !void {
             const l = self(p);
+            if (@hasDecl(E, "keepFeatureSet") and l.tap_readout) return l.e.keepFeatureSet(taps, true);
             try l.e.keepFeatures(if (taps.len == 1 and taps[0] == l.finalTap()) &.{} else taps);
         }
         fn kept(l: *const Self, taps: []const u32) bool {
