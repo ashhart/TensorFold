@@ -21,6 +21,9 @@ pub const LayerWidths = struct {
 };
 
 pub const Manifest = struct {
+    pub const format = "exlr8-v2-manifest";
+    pub const max_bytes = 64 << 20;
+
     arena: std.heap.ArenaAllocator,
     name: []const u8,
     version: []const u8,
@@ -28,7 +31,7 @@ pub const Manifest = struct {
     layers: [layers]?*LayerWidths,
 
     pub fn load(gpa: std.mem.Allocator, io: Io, path: []const u8) !Manifest {
-        const text = try Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
+        const text = try Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(max_bytes));
         defer gpa.free(text);
         return parse(gpa, text);
     }
@@ -39,10 +42,11 @@ pub const Manifest = struct {
         const a = m.arena.allocator();
         const root = try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{});
         const o = if (root == .object) root.object else return error.BadExlr8Manifest;
-        if (!std.mem.eql(u8, str(o.get("format")) orelse "", "exlr8-v2-manifest")) return error.BadExlr8Manifest;
-        m.name = str(o.get("name")) orelse return error.BadExlr8Manifest;
-        m.version = str(o.get("version")) orelse "";
-        m.set_id = str(o.get("set_id")) orelse "";
+        const declared = str(o.get("format")) orelse return error.BadExlr8Manifest;
+        if (!std.mem.eql(u8, declared, format)) return error.UnsupportedExlr8ManifestFormat;
+        m.name = try a.dupe(u8, str(o.get("name")) orelse return error.BadExlr8Manifest);
+        m.version = try a.dupe(u8, str(o.get("version")) orelse "");
+        m.set_id = try a.dupe(u8, str(o.get("set_id")) orelse "");
         const ls = o.get("layers") orelse return error.BadExlr8Manifest;
         if (ls != .object) return error.BadExlr8Manifest;
         var it = ls.object.iterator();
