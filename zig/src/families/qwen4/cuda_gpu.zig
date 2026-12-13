@@ -24,6 +24,8 @@ pub fn Gpu(comptime C: type) type {
         pub const Storage = B;
         pub const kind: @import("native_admission.zig").Backend = .cuda;
         pub const projection_rows = core.weight_only.max_rows; // Ops.project slices longer calls
+        // The HC and pointwise kernels accept at most 128 independent rows per launch.
+        const hc_rows = projection_rows;
         /// The ANE prompt share exists only on the Metal backend.
         pub const has_ane = false;
         pub const Images = struct { projection: []const u8, hc_scalar: []const u8, hc: []const u8, gdn: []const u8, attention: []const u8, batch: []const u8, ple: []const u8 };
@@ -243,12 +245,14 @@ pub fn Gpu(comptime C: type) type {
             const d = g.backend.driver;
             try d.check(d.api.cuMemcpy2DAsync_v2(&copy, g.backend.stream.handle), "Qwen4 projection pack");
         }
+        // Both fused kernels index the row by blockIdx.y, independent of the projection adapter's slice limit.
+        const hcn_rows: usize = 8192;
         fn hcnWeight(w: Model.Matrix) bool {
             const p = w.params;
             return w.exl3_halves == 0 and p.group == 64 and (p.format == .bf16 or (p.format == .mlx8 and p.scale_kind == .bf16));
         }
         pub fn canHcnDownAct(g: *const Self, w: Model.Matrix, normed: Tensor, streams: usize) bool {
-            return g.hcn_downact != null and streams == 4 and normed.rows > 0 and normed.rows <= projection_rows and
+            return g.hcn_downact != null and streams == 4 and normed.rows > 0 and normed.rows <= hcn_rows and
                 normed.kind == .bf16 and normed.width == 8192 and w.params.n == 256 and w.params.k == 8192 and hcnWeight(w);
         }
         pub fn hcnDownAct(g: *Self, w: Model.Matrix, normed: Tensor, low: Tensor) !void {
@@ -260,7 +264,7 @@ pub fn Gpu(comptime C: type) type {
             try C.launch.launch(g.hcn_downact.?, .{ .grid = .{ .x = 256, .y = @intCast(low.rows) }, .block = .{ .x = 256 } }, g.backend.stream, &args);
         }
         pub fn canHcnUpMix(g: *const Self, w: Model.Matrix, low: Tensor, normed: Tensor, streams: usize) bool {
-            return g.hcn_k256 != null and streams == 4 and low.rows > 0 and low.rows <= projection_rows and
+            return g.hcn_k256 != null and streams == 4 and low.rows > 0 and low.rows <= hcn_rows and
                 low.kind == .bf16 and low.width == 256 and normed.kind == .bf16 and normed.rows == low.rows and normed.width == 8192 and
                 w.params.k == 256 and w.params.n == 8192 and hcnWeight(w);
         }
@@ -296,21 +300,62 @@ pub fn Gpu(comptime C: type) type {
         }
         pub fn hcNorm(g: *Self, n: Model.Norm, x: Tensor, sums: Tensor, y: Tensor, eps: f32) !void {
             if (!n.prepared) return error.Qwen4NormNotPrepared;
-            const p: @import("hc_layout.zig").Call = .{ .rows = x.rows, .eps = eps };
-            try g.hc.?.encode(g.backend.stream, .sum, p, &.{ try view(Hc.View, &x), try view(Hc.View, &sums) });
-            try g.hc.?.encode(g.backend.stream, .norm, p, &.{ try view(Hc.View, &x), try view(Hc.View, &sums), raw(Hc.View, &n.buffer), try view(Hc.View, &y) });
+            var from: usize = 0;
+            while (true) {
+                const xs = try x.subRows(from, @min(hc_rows, x.rows - from));
+                const ss = try sums.subRows(from, xs.rows);
+                const ys = try y.subRows(from, xs.rows);
+                const p: @import("hc_layout.zig").Call = .{ .rows = xs.rows, .eps = eps };
+                try g.hc.?.encode(g.backend.stream, .sum, p, &.{ try view(Hc.View, &xs), try view(Hc.View, &ss) });
+                try g.hc.?.encode(g.backend.stream, .norm, p, &.{ try view(Hc.View, &xs), try view(Hc.View, &ss), raw(Hc.View, &n.buffer), try view(Hc.View, &ys) });
+                from += xs.rows;
+                if (from >= x.rows) return;
+            }
         }
         pub fn hcActivation(g: *Self, x: Tensor, y: Tensor, streams: usize, injection: bool) !void {
-            try g.activation.?.encode(g.backend.stream, .{ .rows = @intCast(x.rows), .cols = @intCast(x.width), .streams = @intCast(streams), .injection = @intFromBool(injection) }, try view(Activation.View, &x), try view(Activation.View, &y));
+            var from: usize = 0;
+            while (true) {
+                const xs = try x.subRows(from, @min(hc_rows, x.rows - from));
+                const ys = try y.subRows(from, xs.rows);
+                try g.activation.?.encode(g.backend.stream, .{ .rows = @intCast(xs.rows), .cols = @intCast(x.width), .streams = @intCast(streams), .injection = @intFromBool(injection) }, try view(Activation.View, &xs), try view(Activation.View, &ys));
+                from += xs.rows;
+                if (from >= x.rows) return;
+            }
         }
         pub fn hcMix(g: *Self, up: Tensor, x: Tensor, y: Tensor, sums: Tensor) !void {
-            try g.hc.?.encode(g.backend.stream, .mix, .{ .rows = x.rows }, &.{ try view(Hc.View, &up), try view(Hc.View, &x), try view(Hc.View, &y), try view(Hc.View, &sums) });
+            var from: usize = 0;
+            while (true) {
+                const xs = try x.subRows(from, @min(hc_rows, x.rows - from));
+                const us = try up.subRows(from, xs.rows);
+                const ys = try y.subRows(from, xs.rows);
+                const ss = try sums.subRows(from, xs.rows);
+                try g.hc.?.encode(g.backend.stream, .mix, .{ .rows = xs.rows }, &.{ try view(Hc.View, &us), try view(Hc.View, &xs), try view(Hc.View, &ys), try view(Hc.View, &ss) });
+                from += xs.rows;
+                if (from >= x.rows) return;
+            }
         }
         pub fn writeback(g: *Self, x: Tensor, branch: Tensor, injection: Tensor, y: Tensor) !void {
-            try g.pointwise.?.encode(g.backend.stream, .{ .rows = @intCast(x.rows), .hidden = @intCast(g.c.hidden), .streams = @intCast(g.c.streams), .op = .branch, .round_mid = g.rounding }, .{ try view(Pointwise.View, &x), try view(Pointwise.View, &branch), try view(Pointwise.View, &injection), try view(Pointwise.View, &y) });
+            var from: usize = 0;
+            while (true) {
+                const xs = try x.subRows(from, @min(hc_rows, x.rows - from));
+                const bs = try branch.subRows(from, xs.rows);
+                const is = try injection.subRows(from, xs.rows);
+                const ys = try y.subRows(from, xs.rows);
+                try g.pointwise.?.encode(g.backend.stream, .{ .rows = @intCast(xs.rows), .hidden = @intCast(g.c.hidden), .streams = @intCast(g.c.streams), .op = .branch, .round_mid = g.rounding }, .{ try view(Pointwise.View, &xs), try view(Pointwise.View, &bs), try view(Pointwise.View, &is), try view(Pointwise.View, &ys) });
+                from += xs.rows;
+                if (from >= x.rows) return;
+            }
         }
         pub fn swiglu(g: *Self, gate: Tensor, up: Tensor, y: Tensor) !void {
-            try g.hc.?.encode(g.backend.stream, .act, .{ .rows = gate.rows, .width = gate.width }, &.{ try view(Hc.View, &gate), try view(Hc.View, &up), try view(Hc.View, &y) });
+            var from: usize = 0;
+            while (true) {
+                const gs = try gate.subRows(from, @min(hc_rows, gate.rows - from));
+                const us = try up.subRows(from, gs.rows);
+                const ys = try y.subRows(from, gs.rows);
+                try g.hc.?.encode(g.backend.stream, .act, .{ .rows = gs.rows, .width = gate.width }, &.{ try view(Hc.View, &gs), try view(Hc.View, &us), try view(Hc.View, &ys) });
+                from += gs.rows;
+                if (from >= gate.rows) return;
+            }
         }
         fn range(g: *Self, b: C.DeviceBuffer, offset: usize, len: usize) !core.weight_only.Range {
             if (b.d != g.backend.driver) return error.Qwen4DeviceContext;
@@ -403,7 +448,15 @@ pub fn Gpu(comptime C: type) type {
                 try g.note(layer, "self_attn", "parts_denominator", views[19], x.rows, g.c.heads * z.chunks, .f32, 0);
                 try g.note(layer, "self_attn", "attention", views[20], x.rows, y.width, .bf16, 0);
             }
-            try g.pointwise.?.encode(g.backend.stream, .{ .rows = @intCast(x.rows), .hidden = @intCast(y.width), .streams = 1, .op = .output_gate, .round_mid = g.rounding, .gate_stride = @intCast(x.width), .gate_dim = 256 }, .{ .{ .buffer = views[20].buffer, .offset = views[20].offset, .len = views[20].len }, try view(Pointwise.View, &x), raw(Pointwise.View, &w.qn.buffer), try view(Pointwise.View, &y) });
+            const attended = try std.math.mul(usize, y.width, 2); // a row of views[20]
+            var from: usize = 0;
+            while (true) {
+                const xs = try x.subRows(from, @min(hc_rows, x.rows - from));
+                const ys = try y.subRows(from, xs.rows);
+                try g.pointwise.?.encode(g.backend.stream, .{ .rows = @intCast(xs.rows), .hidden = @intCast(y.width), .streams = 1, .op = .output_gate, .round_mid = g.rounding, .gate_stride = @intCast(x.width), .gate_dim = 256 }, .{ .{ .buffer = views[20].buffer, .offset = views[20].offset + from * attended, .len = xs.rows * attended }, try view(Pointwise.View, &xs), raw(Pointwise.View, &w.qn.buffer), try view(Pointwise.View, &ys) });
+                from += xs.rows;
+                if (from >= x.rows) break;
+            }
         }
         pub fn ple(g: *Self, scratch: *Scratch, w: Model.Ple, state: anytype, layer: usize, projections: Tensor, h: Tensor, gated: Tensor, normed: Tensor, cin: Tensor) !void {
             const l = state.layout.layers[layer];
