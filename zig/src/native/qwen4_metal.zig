@@ -60,12 +60,18 @@ const P = struct {
     }
     const Loader = struct {
         pub fn load(_: @This(), a: std.mem.Allocator, b: *B, c: *const F.Config, problem: *F.Problem) !G {
-            const want_q8 = try @import("sys").environment.read(bool, "TF_QWEN4_Q8_BACKBONE", false);
+            const env = @import("sys").environment;
+            const want_q8 = try env.read(bool, "TF_QWEN4_Q8_BACKBONE", false);
+            const want_hc_i8 = try env.read(bool, "TF_QWEN4_HC_INT8", false);
+            const want_hc_cache = try env.read(bool, "TF_QWEN4_HC_CACHE", true);
+            const want_i8_dense = try env.read(bool, "TF_QWEN4_INT8_DENSE", false);
+            const want_i8_moe = try env.read(bool, "TF_QWEN4_INT8_MOE", false);
             var g = try G.load(a, b, c, problem, .hf);
             if (profileEvery()) |every| g.profile = .{ .every = every };
             g.ple_readahead = pleReadahead();
             if (want_q8) g.enableQ8(a);
-            if (try @import("sys").environment.read(?u32, "TF_QWEN4_METAL_PROJECTION", null) != null) g.projection_body = .scalar;
+            if (want_hc_i8 or want_i8_dense or want_i8_moe) g.enableInt8Prefill(a, want_hc_i8, want_hc_cache, want_i8_dense, want_i8_moe);
+            if (try env.read(?u32, "TF_QWEN4_METAL_PROJECTION", null) != null) g.projection_body = .scalar;
             return g;
         }
     };
