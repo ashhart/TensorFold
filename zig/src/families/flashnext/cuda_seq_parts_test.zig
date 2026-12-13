@@ -157,7 +157,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const source = @embedFile("cuda_lanes_load.zig");
             const entry = std.mem.indexOf(u8, source, "pub fn open(") orelse return error.TestUnexpectedResult;
             const opened = std.mem.indexOfPos(u8, source, entry, "carve.open(gpa, ctx, o.tp)") orelse return error.TestUnexpectedResult;
-            const later = [_][]const u8{ "Glue.load(", "F.comparison(", "ranks.Session.init(", "Engine.initRank(", "dropPageCache(", "load_cache.finish" };
+            const later = [_][]const u8{ "Glue.load(", "F.comparison(", "ranks.Session.initWorld(", "Engine.initRank(", "dropPageCache(", "load_cache.finish" };
             for (later) |call| {
                 const at = std.mem.indexOfPos(u8, source, entry, call) orelse return error.TestUnexpectedResult;
                 try std.testing.expect(opened < at);
