@@ -251,7 +251,29 @@ const lm_head_argmax_p2 = [_]M{
     .{ .name = "qwen4-native lm-head-argmax-p2 qwen4_lm_head_argmax_p2_join", .threads = 32, .reserved = 32, .tg_memory = 0 },
 };
 
-pub const metal = bf16_proj ++ bf16_nax ++ gdn_fast ++ ple_batch ++ qsa_batch ++ gdn_nax ++ qsa_nax ++ exl3_base ++ exl3_nax ++ exl3_nax_fused ++ exl3_nax_r1_fused ++ draw_argmax ++ q8_proj ++ dflash2_nax ++ mtp_chain ++ qsa_splitk ++ sf_moe ++ exl3_router_fused ++ lm_head_argmax_p2;
+const hc_i8 = [_]M{
+    .{ .name = "qwen4-native nax hc-i8 q4n_hpre_rinv_i8", .threads = 256, .reserved = 256, .tg_memory = 288, .offline = false },
+    .{ .name = "qwen4-native nax hc-i8 q4n_wscale_i8", .threads = 256, .reserved = 256, .tg_memory = 64, .offline = false },
+    .{ .name = "qwen4-native nax hc-i8 q4n_hdown_i8", .threads = 256, .reserved = 256, .tg_memory = 0, .offline = false },
+    .{ .name = "qwen4-native nax hc-i8 q4n_hdown_i8_inj", .threads = 128, .reserved = 128, .tg_memory = 0, .offline = false },
+    .{ .name = "qwen4-native nax hc-i8 q4n_upscale_i8", .threads = 128, .reserved = 128, .tg_memory = 0, .offline = false },
+    .{ .name = "qwen4-native nax hc-i8 q4n_act_q8", .threads = 128, .reserved = 128, .tg_memory = 0, .offline = false },
+    .{ .name = "qwen4-native nax hc-i8 q4n_hmix_i8", .threads = 128, .reserved = 128, .tg_memory = 3328, .offline = false },
+};
+
+const exl3_i8 = [_]M{
+    .{ .name = "qwen4-native nax exl3-i8 q4i_decode_w8", .threads = 256, .reserved = 256, .tg_memory = 0, .offline = false },
+    .{ .name = "qwen4-native nax exl3-i8 q4i_rot_quant", .threads = 256, .reserved = 256, .tg_memory = 64, .offline = false },
+    .{ .name = "qwen4-native nax exl3-i8 q4i_mm64", .threads = 128, .reserved = 128, .tg_memory = 16384, .offline = false },
+    .{ .name = "qwen4-native nax exl3-i8 q4im_rot_gu_i8", .threads = 128, .reserved = 128, .tg_memory = 64, .offline = false },
+    .{ .name = "qwen4-native nax exl3-i8 q4im_gu_i8_mul1", .threads = 128, .reserved = 128, .tg_memory = 8192, .offline = false },
+    .{ .name = "qwen4-native nax exl3-i8 q4im_gu_i8_mul1_8bpw", .threads = 128, .reserved = 128, .tg_memory = 8192, .offline = false },
+    .{ .name = "qwen4-native nax exl3-i8 q4im_swiglu_i8", .threads = 128, .reserved = 128, .tg_memory = 32, .offline = false },
+    .{ .name = "qwen4-native nax exl3-i8 q4im_down_i8_mul1", .threads = 128, .reserved = 128, .tg_memory = 8192, .offline = false },
+    .{ .name = "qwen4-native nax exl3-i8 q4im_down_i8_mul1_8bpw", .threads = 128, .reserved = 128, .tg_memory = 8192, .offline = false },
+};
+
+pub const metal = bf16_proj ++ bf16_nax ++ gdn_fast ++ ple_batch ++ qsa_batch ++ gdn_nax ++ qsa_nax ++ exl3_base ++ exl3_nax ++ exl3_nax_fused ++ exl3_nax_r1_fused ++ draw_argmax ++ q8_proj ++ dflash2_nax ++ mtp_chain ++ qsa_splitk ++ sf_moe ++ exl3_router_fused ++ lm_head_argmax_p2 ++ hc_i8 ++ exl3_i8;
 
 test "Qwen4 Metal 4 fast/NAX records: each record is registered once and fits M1-M5 declarations" {
     for (metal) |record| {
