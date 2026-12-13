@@ -1,0 +1,4 @@
+qg1 gather solo unset timed: serve lines naming it 1+1+1+1, link inits 0+0+0+0, prof startup lines 0
+qb1 links solo unset timed: serve lines naming it 1+1+1+1, link inits 2+2+2+2, prof startup lines 0
+qb2 links solo unset timed: serve lines naming it 1+1+1+1, link inits 2+2+2+2, prof startup lines 0
+qg2 gather solo unset timed: serve lines naming it 1+1+1+1, link inits 0+0+0+0, prof startup lines 0

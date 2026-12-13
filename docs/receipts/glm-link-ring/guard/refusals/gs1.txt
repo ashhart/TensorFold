@@ -1,0 +1,18 @@
+== rank 0 (the full log: 3367 lines, most of them NCCL INFO)
+info: rank 0 startup: entering peer warm-up
+error: TF_GLM_LINK_GRAPHS="link-next.xml,link-prev.xml": the previous link's file (the first) needs rank="1" on its gpu entries
+error: rank 0: rank 1 stopped (LinkGraphsUnfit); this rank stops too
+info: rank 0 startup: NCCL init done in 476 ms
+== rank 1 (the full log: 387 lines, most of them NCCL INFO)
+info: rank 1 startup: entering peer warm-up
+error: TF_GLM_LINK_GRAPHS="link-next.xml,link-prev.xml": the previous link's file (the first) needs rank="1" on its gpu entries
+info: rank 1 startup: NCCL init done in 433 ms
+== rank 2 (the full log: 1944 lines, most of them NCCL INFO)
+info: rank 2 startup: entering peer warm-up
+error: rank 2: another rank's process ended (its line closed); this rank stops instead of waiting on it
+error: TF_GLM_LINK_GRAPHS="link-next.xml,link-prev.xml": the previous link's file (the first) needs rank="1" on its gpu entries
+== rank 3 (the full log: 606 lines, most of them NCCL INFO)
+info: rank 3 startup: entering peer warm-up
+error: rank 3: another rank's process ended (its line closed); this rank stops instead of waiting on it
+info: rank 3 startup: NCCL init done in 429 ms
+error: TF_GLM_LINK_GRAPHS="link-next.xml,link-prev.xml": the previous link's file (the first) needs rank="1" on its gpu entries

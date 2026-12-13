@@ -1,0 +1,18 @@
+pg1 gather: link inits 0+0+0+0
+pg1 streams: '8 streams at once' 1; parallel 8
+pg1 engine threads (ranks 0 1 2 3): 18+13+13+13
+pb1 links: link inits 2+2+2+2
+pb1 streams: '8 streams at once' 1; parallel 8
+pb1 engine threads (ranks 0 1 2 3): 24+19+19+19
+ps1 links: link inits 2+2+2+2
+ps1 streams: '8 streams at once' 1; parallel 8
+ps1 engine threads (ranks 0 1 2 3): 18+13+13+13
+pg2 gather: link inits 0+0+0+0
+pg2 streams: '8 streams at once' 1; parallel 8
+pg2 engine threads (ranks 0 1 2 3): 18+13+13+13
+pb2 links: link inits 2+2+2+2
+pb2 streams: '8 streams at once' 1; parallel 8
+pb2 engine threads (ranks 0 1 2 3): 24+19+19+19
+ps2 links: link inits 2+2+2+2
+ps2 streams: '8 streams at once' 1; parallel 8
+ps2 engine threads (ranks 0 1 2 3): 18+13+13+13

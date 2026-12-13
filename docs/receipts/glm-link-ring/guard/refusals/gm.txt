@@ -1,0 +1,17 @@
+== rank 0 (the full log: 3245 lines, most of them NCCL INFO)
+info: rank 0 startup: entering peer warm-up
+error: TF_GLM_LINK_GRAPHS="link-prev.xml,link-next.xml": another rank's link file is unreadable or names the other end of its link
+error: rank 0: rank 3 stopped (LinkGraphsUnfit); this rank stops too
+info: rank 0 startup: NCCL init done in 349 ms
+== rank 1 (the full log: 1742 lines, most of them NCCL INFO)
+info: rank 1 startup: entering peer warm-up
+error: rank 1: another rank's process ended (its line closed); this rank stops instead of waiting on it
+info: rank 1 startup: NCCL init done in 295 ms
+error: TF_GLM_LINK_GRAPHS="link-prev.xml,link-gone.xml": a link file is missing, empty or over 64 KiB
+== rank 2 (the full log: 5747 lines, most of them NCCL INFO)
+info: rank 2 startup: entering peer warm-up
+error: rank 2: another rank's process ended (its line closed); this rank stops instead of waiting on it
+error: TF_GLM_LINK_GRAPHS="link-prev.xml,link-next.xml": another rank's link file is unreadable or names the other end of its link
+== rank 3 (the full log: 692 lines, most of them NCCL INFO)
+info: rank 3 startup: entering peer warm-up
+error: TF_GLM_LINK_GRAPHS="link-prev.xml,link-next.xml": another rank's link file is unreadable or names the other end of its link

@@ -1,0 +1,6 @@
+pg1 loaded 57.8s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+pb1 loaded 59.4s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+ps1 loaded 58.5s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+pg2 loaded 58.0s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+pb2 loaded 59.2s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+ps2 loaded 58.1s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0

@@ -1,0 +1,20 @@
+== rank 0 (the full log: 7786126 lines, most of them NCCL INFO)
+info: rank 0 startup: entering peer warm-up
+warning: rank 0 startup: still in peer warm-up after 60 s; transport unknown; waiting without changing the transfer; NCCL log not captured
+info: rank 0 startup: NCCL init done in 368 ms
+error: rank 0: rank 3 stopped (ncclGroupEnd); this rank stops too
+== rank 1 (the full log: 4235 lines, most of them NCCL INFO)
+info: rank 1 startup: entering peer warm-up
+error: rank 1: another rank's process ended (its line closed); this rank stops instead of waiting on it
+info: rank 1 startup: NCCL init done in 316 ms
+warning: rank 1 startup: still in peer warm-up after 60 s; transport unknown; waiting without changing the transfer; NCCL log not captured
+== rank 2 (the full log: 8036859 lines, most of them NCCL INFO)
+info: rank 2 startup: entering peer warm-up
+warning: rank 2 startup: still in peer warm-up after 60 s; transport unknown; waiting without changing the transfer; NCCL log not captured
+error: rank 2: another rank's process ended (its line closed); this rank stops instead of waiting on it
+== rank 3 (the full log: 699 lines, most of them NCCL INFO)
+info: rank 3 startup: entering peer warm-up
+info: rank 3 startup: NCCL init done in 324 ms
+warning: rank 3 startup: still in peer warm-up after 60 s; transport unknown; waiting without changing the transfer; NCCL log not captured
+error: ncclGroupEnd: unhandled system error (run with NCCL_DEBUG=INFO for details) (2)
+ibv_modify_qp timeouts on ranks 0+1+2+3 (the chain's count over the full logs): 0+23+0+35

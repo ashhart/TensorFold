@@ -1,0 +1,18 @@
+== rank 0 (the full log: 152 lines, most of them NCCL INFO)
+info: rank 0 startup: entering peer warm-up
+error: TF_GLM_LINK_GRAPHS="link-prev.xml,link-next.xml": set on some ranks only; every rank or none
+error: rank 0: rank 2 stopped (LinkGraphsDiffer); this rank stops too
+info: rank 0 startup: NCCL init done in 482 ms
+== rank 1 (the full log: 3783 lines, most of them NCCL INFO)
+info: rank 1 startup: entering peer warm-up
+error: rank 1: another rank's process ended (its line closed); this rank stops instead of waiting on it
+info: rank 1 startup: NCCL init done in 431 ms
+error: TF_GLM_LINK_GRAPHS="link-prev.xml,link-next.xml": set on some ranks only; every rank or none
+== rank 2 (the full log: 375 lines, most of them NCCL INFO)
+info: rank 2 startup: entering peer warm-up
+error: TF_GLM_LINK_GRAPHS="": set on some ranks only; every rank or none
+== rank 3 (the full log: 153 lines, most of them NCCL INFO)
+info: rank 3 startup: entering peer warm-up
+error: TF_GLM_LINK_GRAPHS="": set on some ranks only; every rank or none
+error: rank 3: another rank's process ended (its line closed); this rank stops instead of waiting on it
+info: rank 3 startup: NCCL init done in 430 ms

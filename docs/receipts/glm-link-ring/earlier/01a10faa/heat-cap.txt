@@ -1,0 +1,16 @@
+qg1 rank 0: 0 lines, 0 switches
+qg1 rank 1: 0 lines, 0 switches
+qg1 rank 2: 0 lines, 0 switches
+qg1 rank 3: 0 lines, 0 switches
+qb1 rank 0: 0 lines, 0 switches
+qb1 rank 1: 0 lines, 0 switches
+qb1 rank 2: 0 lines, 0 switches
+qb1 rank 3: 0 lines, 0 switches
+qb2 rank 0: 0 lines, 0 switches
+qb2 rank 1: 0 lines, 0 switches
+qb2 rank 2: 0 lines, 0 switches
+qb2 rank 3: 0 lines, 0 switches
+qg2 rank 0: 0 lines, 0 switches
+qg2 rank 1: 0 lines, 0 switches
+qg2 rank 2: 0 lines, 0 switches
+qg2 rank 3: 0 lines, 0 switches

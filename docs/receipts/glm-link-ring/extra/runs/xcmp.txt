@@ -1,0 +1,8 @@
+xh1 (fresh) against xm1: 4 of 4 cases equal
+xr1 (fresh) against xm1: 4 of 4 cases equal
+xb1 (fresh) against xm1: 4 of 4 cases equal
+xm2 (resume) against xm1: 4 of 4 cases equal
+xh2 (resume) against xm1: 4 of 4 cases equal
+xr2 (resume) against xm1: 4 of 4 cases equal
+xb2 (resume) against xm1: 4 of 4 cases equal
+XCMP SAME_OK: 4 fresh and 4 resumed arms, 4 cases each, against xm1
