@@ -70,7 +70,15 @@ pub fn ceiling(total: u64, most: u64, text: ?[]const u8) error{BadLoadLimit}!Cei
 pub const ram = mtl.ResidencySet.totalRam;
 
 /// The shared process-footprint reader used by load accounting and prompt-cache sizing.
-pub const footprint = @import("sys").memory_policy.footprint;
+pub fn footprint() ?u64 {
+    if (comptime builtin.os.tag == .linux) {
+        if (mtl.Device.init()) |dev| {
+            defer dev.deinit();
+            return dev.allocated();
+        } else |_| {}
+    }
+    return @import("sys").memory_policy.footprint();
+}
 
 /// The Mac hosts' session peak: the footprint's high-water mark since the last `reset_peak`.
 var host_peak: std.atomic.Value(u64) = .init(0);

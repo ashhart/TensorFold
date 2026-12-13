@@ -523,7 +523,7 @@ pub fn draft(b: *host.Backend, r_: *Rounds, requests: []const be.DraftRequest) a
 }
 
 fn now() u64 {
-    return @import("sys").c.mach_absolute_time();
+    return @import("sys").machAbsoluteTime();
 }
 
 /// Observe shared-window yield per stream and pick `.dflash` or `.mtp` for multi-stream rounds.

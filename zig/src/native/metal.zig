@@ -491,7 +491,7 @@ fn openGlmDsa(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[
     }
     var ram: u64 = 0;
     var len: usize = 8;
-    if (platform.c.sysctlbyname("hw.memsize", &ram, &len, null, 0) != 0) return error.NoRamSize;
+    if (platform.sysctlByName("hw.memsize", &ram, &len, null, 0) != 0) return error.NoRamSize;
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const limit = if (o.speed_up) |_| ram / 100 * 66 else blk: {
