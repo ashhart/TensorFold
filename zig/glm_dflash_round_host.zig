@@ -191,6 +191,7 @@ fn recordRound(one_sync: bool) !Round {
     e.m.packs = null;
     e.m.q4.group = .{ .d = &d, .handle = @ptrFromInt(102) };
     e.m.q4.gb10 = false;
+    e.m.q4.clusters = true;
     e.m.tfq3 = null;
 
     var dr: glm.dflash.Drafter = .{

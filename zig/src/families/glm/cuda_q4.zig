@@ -24,14 +24,18 @@ pub const Kernels = struct {
     pack_dense: cuda.Function,
     transpose: cuda.Function,
     gb10: bool, // qmm_group_cuda's programmatic dependent launch: on for GB10 (sm_121)
+    clusters: bool = true, // distributed-smem split-K clusters in qmm_group.cu need sm_90+
 
     /// From the qmm_group and affine4_pack modules.
     pub fn load(group: cuda.Module, ops: cuda.Module, ctx: *const cuda.Context) !Kernels {
+        const major = try ctx.attribute(.compute_capability_major);
+        const minor = try ctx.attribute(.compute_capability_minor);
         const k: Kernels = .{
             .group = try group.function(group_symbol),
             .pack_dense = try ops.function("tf_pack_dense"),
             .transpose = try ops.function("tf_transpose_pad16"),
-            .gb10 = try ctx.attribute(.compute_capability_major) == 12 and try ctx.attribute(.compute_capability_minor) == 1,
+            .gb10 = major == 12 and minor == 1,
+            .clusters = major >= 9,
         };
         try k.group.allowDynamicShared(group_smem);
         return k;
@@ -57,6 +61,11 @@ pub fn splitK(n: usize, k: usize) usize {
     return sk;
 }
 
+/// qmm.split_k gated on cluster support (sm_90+): qmm_group's sk > 1 path traps below sm_90.
+pub fn splitKFor(n: usize, k: usize, clusters: bool) usize {
+    return if (clusters) splitK(n, k) else 1;
+}
+
 /// shared.pack: MLX words i32 [n][k/8] and bf16 scales and biases [n][k/64] -> `q` (caller's buffers, `bytes` long).
 pub fn pack(ks: *const Kernels, stream: cuda.Stream, words: u64, scales: u64, biases: u64, q: Q4) !void {
     const kg = q.k / 64;
@@ -80,7 +89,7 @@ pub fn pack(ks: *const Kernels, stream: cuda.Stream, words: u64, scales: u64, bi
 /// qmm.matmul of a Q4 (tile 2, up to 16 rows): x bf16 (`ldx` apart), group sums xs fp32 [rows][k/64] -> out bf16.
 pub fn matmul(ks: *const Kernels, stream: cuda.Stream, x: u64, ldx: usize, xs: u64, q: Q4, out: u64, rows: usize) !void {
     if (rows == 0 or rows > 16) return error.WindowTooWide;
-    const sk = splitK(q.n, q.k);
+    const sk = splitKFor(q.n, q.k, ks.clusters);
     const tiles = (q.n + 63) / 64;
     var parts: Parts = std.mem.zeroes(Parts);
     parts.count = 1;
@@ -106,4 +115,136 @@ test "the draft head's shape takes one K slice; npad rounds to 128s" {
     try std.testing.expectEqual(@as(usize, 1), splitK(77440, 4096));
     try std.testing.expectEqual(@as(usize, 77440), npadOf(77440));
     try std.testing.expectEqual(@as(usize, 51712), npadOf(51627));
+}
+
+test "pre-sm_90 GPUs disable cluster split-K on DFlash2 shapes while sm_90+ keeps splitK" {
+    try std.testing.expectEqual(@as(usize, 8), splitKFor(1024, 4096, true));
+    try std.testing.expectEqual(@as(usize, 8), splitKFor(2048, 4096, true));
+    try std.testing.expectEqual(@as(usize, 4), splitKFor(4096, 4096, true));
+    try std.testing.expectEqual(@as(usize, 4), splitKFor(4096, 20480, true));
+    try std.testing.expectEqual(@as(usize, 2), splitKFor(6144, 4096, true));
+    try std.testing.expectEqual(@as(usize, 1), splitKFor(77440, 4096, true));
+    try std.testing.expectEqual(@as(usize, 1), splitKFor(1024, 4096, false));
+    try std.testing.expectEqual(@as(usize, 1), splitKFor(2048, 4096, false));
+    try std.testing.expectEqual(@as(usize, 1), splitKFor(4096, 4096, false));
+    try std.testing.expectEqual(@as(usize, 1), splitKFor(4096, 20480, false));
+    try std.testing.expectEqual(@as(usize, 1), splitKFor(6144, 4096, false));
+    try std.testing.expectEqual(@as(usize, 1), splitKFor(77440, 4096, false));
+}
+
+test "Kernels.load gates cluster split-K on compute capability major >= 9" {
+    const Fake = struct {
+        var major: c_int = 0;
+        var minor: c_int = 0;
+
+        fn getAttr(out: *c_int, attr: cuda.abi.DeviceAttribute, _: cuda.abi.Device) callconv(.c) cuda.abi.Result {
+            out.* = switch (attr) {
+                .compute_capability_major => major,
+                .compute_capability_minor => minor,
+                else => 0,
+            };
+            return cuda.abi.success;
+        }
+
+        fn getFunc(out: *cuda.abi.Function, _: cuda.abi.Module, _: [*:0]const u8) callconv(.c) cuda.abi.Result {
+            out.* = @ptrFromInt(1);
+            return cuda.abi.success;
+        }
+
+        fn setAttr(_: cuda.abi.Function, _: cuda.abi.FunctionAttribute, _: c_int) callconv(.c) cuda.abi.Result {
+            return cuda.abi.success;
+        }
+    };
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuDeviceGetAttribute = Fake.getAttr;
+    d.api.cuModuleGetFunction = Fake.getFunc;
+    d.api.cuFuncSetAttribute = Fake.setAttr;
+    const mod: cuda.Module = .{ .d = &d, .handle = @ptrFromInt(1) };
+    const ctx: cuda.Context = .{ .d = &d, .device = 0, .handle = @ptrFromInt(1) };
+
+    for ([_]struct { maj: c_int, min: c_int, clusters: bool, gb10: bool }{
+        .{ .maj = 8, .min = 0, .clusters = false, .gb10 = false },
+        .{ .maj = 8, .min = 9, .clusters = false, .gb10 = false },
+        .{ .maj = 9, .min = 0, .clusters = true, .gb10 = false },
+        .{ .maj = 12, .min = 1, .clusters = true, .gb10 = true },
+    }) |tc| {
+        Fake.major = tc.maj;
+        Fake.minor = tc.min;
+        const ks = try Kernels.load(mod, mod, &ctx);
+        try std.testing.expectEqual(tc.clusters, ks.clusters);
+        try std.testing.expectEqual(tc.gb10, ks.gb10);
+    }
+}
+
+test "q4.matmul uses plain sk=1 launch without clusters and clustered split-K with clusters" {
+    const Seen = struct {
+        var plain: usize = 0;
+        var extended: usize = 0;
+        var grid_x: c_uint = 0;
+        var cluster_x: c_uint = 0;
+        var part_sk: c_int = 0;
+        var arg_c: c_int = 0;
+
+        fn reset() void {
+            plain = 0;
+            extended = 0;
+            grid_x = 0;
+            cluster_x = 0;
+            part_sk = 0;
+            arg_c = 0;
+        }
+
+        fn recordArgs(params: ?[*]?*anyopaque) void {
+            const p = params orelse return;
+            const parts: *const Parts = @ptrCast(@alignCast(p[2].?));
+            const c_val: *const c_int = @ptrCast(@alignCast(p[7].?));
+            part_sk = parts.p[0].sk;
+            arg_c = c_val.*;
+        }
+
+        fn run(_: cuda.abi.Function, gx: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: cuda.abi.Stream, params: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
+            plain += 1;
+            grid_x = gx;
+            cluster_x = 0;
+            recordArgs(params);
+            return cuda.abi.success;
+        }
+
+        fn ex(c: *const cuda.abi.LaunchConfig, _: cuda.abi.Function, params: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
+            extended += 1;
+            grid_x = c.grid_x;
+            cluster_x = 0;
+            if (c.attrs) |attrs| for (attrs[0..c.num_attrs]) |at| if (at.id == .cluster_dimension) {
+                cluster_x = at.value.cluster_dim.x;
+            };
+            recordArgs(params);
+            return cuda.abi.success;
+        }
+    };
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined, .func_name = null };
+    d.api.cuLaunchKernel = Seen.run;
+    d.api.cuLaunchKernelEx = Seen.ex;
+    const f: cuda.Function = .{ .d = &d, .handle = @ptrFromInt(10) };
+    const stream: cuda.Stream = .{ .d = &d, .handle = null };
+    const weight: Q4 = .{ .w = 0x1000, .s = 0x2000, .b = 0x3000, .n = 1024, .k = 4096, .npad = 1024 };
+
+    Seen.reset();
+    const no_cluster: Kernels = .{ .group = f, .pack_dense = f, .transpose = f, .gb10 = false, .clusters = false };
+    try matmul(&no_cluster, stream, 0x4000, 4096, 0x5000, weight, 0x6000, 1);
+    try std.testing.expectEqual(@as(usize, 1), Seen.plain);
+    try std.testing.expectEqual(@as(usize, 0), Seen.extended);
+    try std.testing.expectEqual(@as(c_uint, 16), Seen.grid_x);
+    try std.testing.expectEqual(@as(c_uint, 0), Seen.cluster_x);
+    try std.testing.expectEqual(@as(c_int, 1), Seen.part_sk);
+    try std.testing.expectEqual(@as(c_int, 1), Seen.arg_c);
+
+    Seen.reset();
+    const with_cluster: Kernels = .{ .group = f, .pack_dense = f, .transpose = f, .gb10 = false, .clusters = true };
+    try matmul(&with_cluster, stream, 0x4000, 4096, 0x5000, weight, 0x6000, 1);
+    try std.testing.expectEqual(@as(usize, 0), Seen.plain);
+    try std.testing.expectEqual(@as(usize, 1), Seen.extended);
+    try std.testing.expectEqual(@as(c_uint, 128), Seen.grid_x);
+    try std.testing.expectEqual(@as(c_uint, 8), Seen.cluster_x);
+    try std.testing.expectEqual(@as(c_int, 8), Seen.part_sk);
+    try std.testing.expectEqual(@as(c_int, 8), Seen.arg_c);
 }
