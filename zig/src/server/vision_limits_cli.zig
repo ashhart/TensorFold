@@ -69,6 +69,17 @@ pub const Limits = struct {
         };
     }
 
+    pub fn imageLimitsFor(l: Limits, byte_override: ?images.ByteLimits, pic_override: ?picture.Limits) images.ImageLimits {
+        var out = l.imageLimits(byte_override);
+        if (pic_override) |p| {
+            out.picture = p;
+            out.side_set = true;
+            out.pixels_set = true;
+            out.request_pixels = @max(out.request_pixels, p.pixels);
+        }
+        return out;
+    }
+
     pub fn bodyLimit(l: Limits, base: usize) usize {
         if (l.max_image_bytes <= default_image_bytes) return base;
         const total = l.byteLimits().total;

@@ -168,14 +168,7 @@ pub const Server = struct {
     }
     /// Effective image limits with optional route byte and decoded-picture overrides (OCR).
     pub fn imageLimitsFor(srv: *const Server, bytes: ?@import("images.zig").ByteLimits, pic: ?@import("core").picture.Limits) @import("images.zig").ImageLimits {
-        var out = srv.config.vision_limits.imageLimits(bytes);
-        if (pic) |p| {
-            out.picture = p;
-            out.side_set = true;
-            out.pixels_set = true;
-            out.request_pixels = @max(out.request_pixels, p.pixels);
-        }
-        return out;
+        return srv.config.vision_limits.imageLimitsFor(bytes, pic);
     }
     /// HTTP request body limit for vision routes: scales above `base` only when `vision` is enabled and bytes rise.
     pub fn requestBodyLimit(srv: *const Server, base: usize) usize {
