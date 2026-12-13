@@ -89,3 +89,12 @@ test "Qwen4 MR: admission and actual five-buffer allocation share an exact check
     }
     try reset();
 }
+
+test "Qwen4 MR: workspace totals retain independently frozen buffer extents" {
+    const one = (try mr.workspace(1, 2048, 512, true)).?;
+    const sixteen = (try mr.workspace(16, 2048, 512, true)).?;
+    try t.expectEqual(@as(usize, 636160), one.bytes);
+    try t.expectEqual(@as(usize, 9617664), sixteen.bytes);
+    try t.expectEqual(@as(usize, 32768), one.sizes.act_q_sxs);
+    try t.expectEqual(@as(usize, 9437184), sixteen.sizes.dot);
+}
