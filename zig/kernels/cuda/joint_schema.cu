@@ -121,7 +121,7 @@ extern "C" __global__ void tf_js_span_sums(const uint16_t* rows, int first, int 
     *out = acc;
 }
 
-// sums[s][d] += packed or row-major lm_head rows of span s's prompt tokens ids[p], in prompt order: FP32 (dim % 64 == 0).
+// Add packed or row-major lm_head rows for each span in prompt order, accumulating in FP32 (dim % 64 == 0).
 extern "C" __global__ void tf_js_lex_sums(const uint16_t* lane, const int* ids, int dim, const int* spans,
                                           float* sums, int row_major) {
     const int d = blockIdx.x * kThreads + threadIdx.x;
