@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+HIP (CDNA3): update `hip_gfx942_records_host.zig` record count to 474 after #7903.
+
 DFlash2: add opt-in shared two-reader proposal execution (TF_DFLASH2_SHARED_2READER=1) while keeping independent attention, sampling, and default-off exactness.
 
 - DeepSeek-V4.1 Metal: support `scored_prompt` and window logprobs from host `f32` logits (@EugeneClaw).
