@@ -41,10 +41,21 @@ pub const Hook = struct {
         }
         const projected = try hook.pool.projected(layer);
         if (hook.entry == null or !hook.entry.?.hit) {
-            try hook.quant.quant(e, weight.qkv, frame.get(.input), sums, frame.get(.dims), projected, rows);
-            try hook.quant.quant(e, weight.zba, frame.get(.input), sums, frame.get(.dims), frame.get(.mixed), rows);
+            var qkv_fused = false;
+            var zba_fused = false;
+            if (frame.nrm_ctx) |nc| {
+                frame.nrm_ctx = null;
+                qkv_fused = try hook.quant.nrmQuant(e, weight.qkv, nc.h, nc.r, nc.wt, nc.eps, nc.ho, projected, nc.width, rows, nc.shift);
+                zba_fused = try hook.quant.nrmQuant(e, weight.zba, nc.h, nc.r, nc.wt, nc.eps, nc.ho, frame.get(.mixed), nc.width, rows, nc.shift);
+                if (!qkv_fused or !zba_fused) {
+                    try hook.quant.normShift(e, nc.h, nc.r, nc.wt, nc.eps, frame.get(.dims), nc.ho, frame.get(.input), frame.get(.sums), nc.width, nc.rows, nc.shift);
+                    e.barrier();
+                }
+            }
+            if (!qkv_fused) try hook.quant.quant(e, weight.qkv, frame.get(.input), sums, frame.get(.dims), projected, rows);
+            if (!zba_fused) try hook.quant.quant(e, weight.zba, frame.get(.input), sums, frame.get(.dims), frame.get(.mixed), rows);
             e.barrier();
-        }
+        } else frame.nrm_ctx = null;
         if (hook.entry) |entry| try entry.transfer(hook.glue, e, projected, frame.get(.mixed));
         var operands = try refs(weight, frame);
         operands.out_sums = hook.out_sums;
