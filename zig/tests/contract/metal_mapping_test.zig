@@ -274,6 +274,8 @@ test "Metal launch map: both EXL3 one-pass walk kernels are mapped on M3 and M5"
         try std.testing.expect(launches.supported(.{ .units = true }, d));
     }
     try std.testing.expectEqual(@as(usize, 2), count);
+}
+
 test "Metal launch map: TFQ6 fallback and tensor launches follow the production capability gate" {
     var count: usize = 0;
     for (registry.all_metal) |d| {
