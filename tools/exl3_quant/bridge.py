@@ -15,6 +15,19 @@ try:
 except ImportError:
     _np = None
 
+if __package__ in (None, ""):
+    from bridge_v3 import (  # type: ignore
+        PreparedHessianHandle, TfExl3OptionsV3, alloc_w_hat, bind_v3_symbols, extract_sens_ptr,
+        is_f32_hessian, make_options_v3, prepare_hessian_v3, probe_distortion_v3,
+        quantize_batch_v3, quantize_layer_v2_fallback, quantize_prepared_v3, unpack_result_obj,
+    )
+else:
+    from .bridge_v3 import (
+        PreparedHessianHandle, TfExl3OptionsV3, alloc_w_hat, bind_v3_symbols, extract_sens_ptr,
+        is_f32_hessian, make_options_v3, prepare_hessian_v3, probe_distortion_v3,
+        quantize_batch_v3, quantize_layer_v2_fallback, quantize_prepared_v3, unpack_result_obj,
+    )
+
 CODEBOOKS: Dict[str, int] = {"inst3": 0, "mcg": 1, "mul1": 2}
 CODEBOOK_NAMES: Dict[int, str] = {v: k for k, v in CODEBOOKS.items()}
 CODEBOOK_MARKERS: Dict[str, Optional[Tuple[str, int]]] = {
@@ -316,6 +329,7 @@ def _configure_library(lib: ctypes.CDLL) -> ctypes.CDLL:
         lib.tf_exl3_dequantize_f32.restype = ctypes.c_int32
     lib.tf_exl3_last_error.argtypes = [ctypes.c_void_p]
     lib.tf_exl3_last_error.restype = ctypes.c_char_p
+    bind_v3_symbols(lib, TfExl3Result)
     return lib
 
 
@@ -439,150 +453,140 @@ class Exl3MetalQuantizer:
         self.close()
 
     def quantize_layer(
-        self,
-        weight: Any,
-        hessian: Any = None,
-        bits: float = 4.0,
-        codebook: str = "mul1",
-        transpose_nk: bool = True,
-        out_scales: bool = True,
-        refit_svh: bool = True,
-        damp: float = 0.01,
-        seed: int = 0,
-        tile_batch: int = 0,
-        workspace_mib: int = 0,
-        shape: Optional[Tuple[int, int]] = None,
-        fast_sram: bool = False,
-        return_weight_q: bool = False,
-        refine_pass: bool = False,
-        suh_alpha: float = 0.0,
-        out_sens: Optional[Any] = None,
-        svh_gamma: float = 0.0,
+        self, weight: Any, hessian: Any = None, bits: float = 4.0, codebook: str = "mul1",
+        transpose_nk: bool = True, out_scales: bool = True, refit_svh: bool = True, damp: float = 0.01,
+        seed: int = 0, tile_batch: int = 0, workspace_mib: int = 0, shape: Optional[Tuple[int, int]] = None,
+        fast_sram: bool = False, return_weight_q: bool = False, refine_pass: bool = False,
+        suh_alpha: float = 0.0, out_sens: Optional[Any] = None, svh_gamma: float = 0.0,
+        per_group_g: bool = False, intra_tile_weights: bool = False, block_actorder: bool = False,
     ) -> QuantizedTensor:
-        """Quantize a single linear weight matrix on Metal and return owned EXL3 buffers."""
+        """Quantize a single linear weight matrix on Metal/CUDA and return owned EXL3 buffers."""
         if not self._ctx:
             raise RuntimeError("Exl3MetalQuantizer context is closed")
         cb = codebook.lower()
         halves = bits_to_halves(bits, cb)
         w_ptr, w_shape, _w_keep = _extract_array_2d(weight, "f", shape)
-        if transpose_nk:
-            n_orig, k_orig = w_shape
-        else:
-            k_orig, n_orig = w_shape
-        use_f32_h = False
-        if hessian is not None and hasattr(self._lib, "tf_exl3_quantize_layer_f32"):
-            if _np is not None and isinstance(hessian, _np.ndarray) and hessian.dtype == _np.float32:
-                use_f32_h = True
-            elif type(hessian).__module__.startswith("torch") and str(getattr(hessian, "dtype", "")).endswith("float32"):
-                use_f32_h = True
+        n_orig, k_orig = (w_shape[0], w_shape[1]) if transpose_nk else (w_shape[1], w_shape[0])
+        if not (0.0 <= float(suh_alpha) <= 0.5) or not (0.0 <= float(svh_gamma) <= 0.5):
+            raise ValueError(f"suh_alpha ({suh_alpha}) and svh_gamma ({svh_gamma}) must be in [0.0, 0.5]")
+        has_v3 = hasattr(self._lib, "tf_exl3_quantize_layer_v3")
+        use_f32_h = is_f32_hessian(hessian) and (has_v3 or hasattr(self._lib, "tf_exl3_quantize_layer_f32"))
         h_ptr: Any = ctypes.POINTER(ctypes.c_float)() if use_f32_h else ctypes.POINTER(ctypes.c_double)()
         _h_keep: Any = None
         if hessian is not None:
             h_ptr, h_shape, _h_keep = _extract_array_2d(hessian, "f" if use_f32_h else "d", (k_orig, k_orig))
             if h_shape != (k_orig, k_orig):
                 raise ValueError(f"Hessian shape {h_shape} does not match ({k_orig}, {k_orig})")
-        if not (0.0 <= float(suh_alpha) <= 0.5) or not (0.0 <= float(svh_gamma) <= 0.5):
-            raise ValueError(f"suh_alpha ({suh_alpha}) and svh_gamma ({svh_gamma}) must be in [0.0, 0.5]")
-        alpha_step = max(0, min(7, int(round(float(suh_alpha) / 0.05))))
-        gamma_step = max(0, min(7, int(round(float(svh_gamma) / 0.05)))) if out_sens is not None else 0
-        flags = (1 if fast_sram else 0) | (2 if refine_pass else 0) | (alpha_step << 2) | (gamma_step << 5)
-        opts = TfExl3Options(
-            halves=halves, codebook=CODEBOOKS[cb], transpose_nk=1 if transpose_nk else 0,
-            out_scales=1 if out_scales else 0, refit_svh=1 if refit_svh else 0, reserved=flags,
-            tile_batch=int(tile_batch), workspace_mib=int(workspace_mib), seed=int(seed), damp=float(damp),
-        )
         res = TfExl3Result()
-        weight_q_out: Any = None
-        w_hat_ptr: Any = ctypes.POINTER(ctypes.c_float)()
-        if return_weight_q and (use_f32_h or hasattr(self._lib, "tf_exl3_quantize_layer_ex")):
-            out_shape = (n_orig, k_orig) if transpose_nk else (k_orig, n_orig)
-            if _np is not None:
-                weight_q_out = _np.empty(out_shape, dtype=_np.float32)
-                w_hat_ptr = weight_q_out.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
-            else:
-                weight_q_out = array.array("f", [0.0]) * (k_orig * n_orig)
-                addr, _ = weight_q_out.buffer_info()
-                w_hat_ptr = ctypes.cast(addr, ctypes.POINTER(ctypes.c_float))
-        if out_sens is not None and gamma_step > 0:
-            if not hasattr(self._lib, "tf_exl3_quantize_layer_sens"):
-                raise RuntimeError(
-                    "Loaded libtf_exl3_quant lacks tf_exl3_quantize_layer_sens; rebuild with `zig build exl3-quant-lib`"
-                )
-            s_arr = _np.ascontiguousarray(out_sens, dtype=_np.float32) if _np is not None else array.array("f", out_sens)
-            if len(s_arr) != n_orig:
-                raise ValueError(f"out_sens length {len(s_arr)} != n_orig {n_orig}")
-            s_ptr = s_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_float)) if _np is not None else ctypes.cast(s_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+        weight_q_out, w_hat_ptr = (
+            alloc_w_hat(k_orig, n_orig, transpose_nk)
+            if return_weight_q and (has_v3 or use_f32_h or hasattr(self._lib, "tf_exl3_quantize_layer_ex"))
+            else (None, ctypes.POINTER(ctypes.c_float)())
+        )
+        if has_v3:
+            s_ptr, _s_keep = extract_sens_ptr(out_sens, n_orig)
             h64_p = ctypes.POINTER(ctypes.c_double)() if use_f32_h else h_ptr
             h32_p = h_ptr if use_f32_h else ctypes.POINTER(ctypes.c_float)()
-            rc = self._lib.tf_exl3_quantize_layer_sens(
+            opts_v3 = make_options_v3(
+                halves=halves, codebook_id=CODEBOOKS[cb], transpose_nk=transpose_nk, out_scales=out_scales,
+                refit_svh=refit_svh, fast_sram=fast_sram, refine_pass=refine_pass,
+                per_group_g=per_group_g, intra_tile_weights=intra_tile_weights, block_actorder=block_actorder,
+                tile_batch=tile_batch, workspace_mib=workspace_mib, suh_alpha=suh_alpha,
+                svh_gamma=svh_gamma if out_sens is not None else 0.0, seed=seed, damp=damp,
+            )
+            rc = self._lib.tf_exl3_quantize_layer_v3(
                 ctypes.c_void_p(self._ctx), w_ptr, ctypes.c_uint64(k_orig), ctypes.c_uint64(n_orig),
-                h64_p, h32_p, s_ptr, ctypes.byref(opts), ctypes.byref(res), w_hat_ptr,
+                h64_p, h32_p, s_ptr, ctypes.byref(opts_v3), ctypes.byref(res), w_hat_ptr,
             )
         else:
-            base_args = (
-                ctypes.c_void_p(self._ctx), w_ptr, ctypes.c_uint64(k_orig), ctypes.c_uint64(n_orig),
-                h_ptr, ctypes.byref(opts), ctypes.byref(res),
+            if per_group_g or intra_tile_weights or block_actorder:
+                raise RuntimeError("Loaded libtf_exl3_quant lacks v3 C-ABI; rebuild with `zig build exl3-quant-lib`")
+            rc = quantize_layer_v2_fallback(
+                self, w_ptr, k_orig, n_orig, h_ptr, use_f32_h, out_sens, suh_alpha, svh_gamma, fast_sram,
+                refine_pass, halves, CODEBOOKS[cb], transpose_nk, out_scales, refit_svh, tile_batch,
+                workspace_mib, seed, damp, return_weight_q, w_hat_ptr, TfExl3Options, res,
             )
-            if use_f32_h:
-                rc = self._lib.tf_exl3_quantize_layer_f32(*base_args, w_hat_ptr)
-            elif return_weight_q and hasattr(self._lib, "tf_exl3_quantize_layer_ex"):
-                rc = self._lib.tf_exl3_quantize_layer_ex(*base_args, w_hat_ptr)
-            else:
-                rc = self._lib.tf_exl3_quantize_layer(*base_args)
         if rc != 0:
             raise RuntimeError(f"tf_exl3_quantize_layer failed (code {rc}): {self._last_error(self._ctx)}")
-        try:
-            k_pad = int(res.k_pad)
-            n_pad = int(res.n_pad)
-            trellis_nbytes = int(res.trellis_len) * 2
-            suh_nbytes = k_pad * 2
-            svh_nbytes = n_pad * 2
-            trellis_bytes = ctypes.string_at(res.trellis, trellis_nbytes)
-            suh_bytes = ctypes.string_at(res.suh, suh_nbytes)
-            svh_bytes = ctypes.string_at(res.svh, svh_nbytes)
-            res_halves = int(res.halves)
-            res_cb = CODEBOOK_NAMES.get(int(res.codebook), cb)
-            stats = QuantStats(
-                k_orig=int(res.k_orig),
-                n_orig=int(res.n_orig),
-                k_pad=k_pad,
-                n_pad=n_pad,
-                rel_err=float(res.rel_err),
-                proxy_err=float(res.proxy_err),
-                snr_db=float(res.snr_db),
-                damp_used=float(res.damp_used),
-                data_free=bool(res.data_free),
-            )
-        finally:
-            self._lib.tf_exl3_free_result(ctypes.byref(res))
-        if _np is not None:
-            trellis_obj: Any = _np.frombuffer(trellis_bytes, dtype=_np.int16).reshape(
-                (k_pad // 16, n_pad // 16, res_halves * 8)
-            ).copy()
-            suh_obj: Any = _np.frombuffer(suh_bytes, dtype=_np.float16).copy()
-            svh_obj: Any = _np.frombuffer(svh_bytes, dtype=_np.float16).copy()
-        else:
-            trellis_obj = array.array("h")
-            trellis_obj.frombytes(trellis_bytes)
-            suh_obj = array.array("H")
-            suh_obj.frombytes(suh_bytes)
-            svh_obj = array.array("H")
-            svh_obj.frombytes(svh_bytes)
-        qt = QuantizedTensor(
-            trellis=trellis_obj,
-            suh=suh_obj,
-            svh=svh_obj,
-            k=k_pad,
-            n=n_pad,
-            codebook=res_cb,
-            stats=stats,
-            halves=res_halves,
-            trellis_bytes=trellis_bytes,
-            suh_bytes=suh_bytes,
-            svh_bytes=svh_bytes,
-        )
+        qt = unpack_result_obj(self._lib, res, cb, CODEBOOK_NAMES, QuantStats, QuantizedTensor)
         if return_weight_q:
             qt.weight_q = weight_q_out if weight_q_out is not None else qt.dequantize(
                 transpose_nk=transpose_nk, crop=True, lib_path=self.lib_path
             )
         return qt
+
+    def prepare_hessian(
+        self, hessian: Any, k_orig: int, ref_weight: Any = None, bits: float = 4.0, codebook: str = "mul1",
+        transpose_nk: bool = True, out_scales: bool = True, damp: float = 0.01, seed: int = 0,
+        suh_alpha: float = 0.0, intra_tile_weights: bool = False, block_actorder: bool = False, workspace_mib: int = 0,
+    ) -> PreparedHessianHandle:
+        """Pre-rotate and factor a Hessian once for reuse across projections sharing the same input space."""
+        if not self._ctx:
+            raise RuntimeError("Exl3MetalQuantizer context is closed")
+        return prepare_hessian_v3(
+            self, hessian, k_orig, ref_weight, bits, codebook, transpose_nk, out_scales, damp, seed,
+            suh_alpha, intra_tile_weights, block_actorder, workspace_mib, _extract_array_2d, bits_to_halves, CODEBOOKS,
+        )
+
+    def quantize_prepared(
+        self, prep: PreparedHessianHandle, weight: Any, bits: float = 4.0, codebook: str = "mul1",
+        transpose_nk: bool = True, out_scales: bool = True, refit_svh: bool = True, damp: float = 0.01,
+        seed: int = 0, tile_batch: int = 0, workspace_mib: int = 0, shape: Optional[Tuple[int, int]] = None,
+        fast_sram: bool = False, return_weight_q: bool = False, refine_pass: bool = False,
+        out_sens: Optional[Any] = None, svh_gamma: float = 0.0, per_group_g: bool = False,
+        intra_tile_weights: bool = False, block_actorder: bool = False,
+    ) -> QuantizedTensor:
+        """Quantize one linear weight matrix reusing a PreparedHessianHandle."""
+        if not self._ctx:
+            raise RuntimeError("Exl3MetalQuantizer context is closed")
+        return quantize_prepared_v3(
+            self, prep, weight, bits, codebook, transpose_nk, out_scales, refit_svh, damp, seed, tile_batch,
+            workspace_mib, shape, fast_sram, return_weight_q, refine_pass, out_sens, svh_gamma, per_group_g,
+            intra_tile_weights, block_actorder, _extract_array_2d, bits_to_halves, CODEBOOKS, CODEBOOK_NAMES,
+            TfExl3Result, QuantStats, QuantizedTensor,
+        )
+
+    def quantize_batch(
+        self, weights: Sequence[Any], hessians: Optional[Sequence[Any]] = None, bits: float = 4.0,
+        codebook: str = "mul1", transpose_nk: bool = True, out_scales: bool = True, refit_svh: bool = True,
+        damp: float = 0.01, seed: int = 0, workspace_mib: int = 0, fast_sram: bool = False,
+        return_weight_q: bool = False, refine_pass: bool = False, suh_alpha: float = 0.0,
+        per_group_g: bool = False, intra_tile_weights: bool = False, block_actorder: bool = False,
+    ) -> list[QuantizedTensor]:
+        """Quantize a homogeneous batch of matrices concurrently with optional per-expert Hessians."""
+        if not self._ctx:
+            raise RuntimeError("Exl3MetalQuantizer context is closed")
+        return quantize_batch_v3(
+            self, weights, hessians, None, bits, codebook, transpose_nk, out_scales, refit_svh, damp, seed,
+            workspace_mib, fast_sram, return_weight_q, refine_pass, suh_alpha, per_group_g, intra_tile_weights,
+            block_actorder, _extract_array_2d, bits_to_halves, CODEBOOKS, CODEBOOK_NAMES, TfExl3Result, QuantStats, QuantizedTensor,
+        )
+
+    def quantize_batch_prepared(
+        self, prep: PreparedHessianHandle, weights: Sequence[Any], bits: float = 4.0, codebook: str = "mul1",
+        transpose_nk: bool = True, out_scales: bool = True, refit_svh: bool = True, damp: float = 0.01,
+        seed: int = 0, workspace_mib: int = 0, fast_sram: bool = False, return_weight_q: bool = False,
+        refine_pass: bool = False, per_group_g: bool = False, intra_tile_weights: bool = False,
+        block_actorder: bool = False,
+    ) -> list[QuantizedTensor]:
+        """Quantize a homogeneous batch of matrices concurrently sharing one PreparedHessianHandle."""
+        if not self._ctx:
+            raise RuntimeError("Exl3MetalQuantizer context is closed")
+        return quantize_batch_v3(
+            self, weights, None, prep, bits, codebook, transpose_nk, out_scales, refit_svh, damp, seed,
+            workspace_mib, fast_sram, return_weight_q, refine_pass, 0.0, per_group_g, intra_tile_weights,
+            block_actorder, _extract_array_2d, bits_to_halves, CODEBOOKS, CODEBOOK_NAMES, TfExl3Result, QuantStats, QuantizedTensor,
+        )
+
+    def probe_distortion(
+        self, weight: Any, hessian: Any = None, widths: Sequence[float] = (2.0, 3.0, 3.5, 4.0, 5.0),
+        codebook: str = "mul1", transpose_nk: bool = True, out_scales: bool = True, fast_sram: bool = True,
+        suh_alpha: float = 0.0, seed: int = 0, shape: Optional[Tuple[int, int]] = None,
+    ) -> Tuple[Dict[float, float], Dict[float, float]]:
+        """Measure sampled-tile (proxy_err, snr_db) maps across candidate bit widths in milliseconds."""
+        if not self._ctx:
+            raise RuntimeError("Exl3MetalQuantizer context is closed")
+        return probe_distortion_v3(
+            self, weight, hessian, widths, codebook, transpose_nk, out_scales, fast_sram, suh_alpha, seed,
+            shape, _extract_array_2d, bits_to_halves, CODEBOOKS,
+        )

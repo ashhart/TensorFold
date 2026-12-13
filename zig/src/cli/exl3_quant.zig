@@ -4,13 +4,16 @@ const Allocator = std.mem.Allocator;
 const Environ = std.process.Environ.Map;
 const core = @import("core");
 const hub = @import("hub.zig");
+const exec = @import("exl3_quant_exec.zig");
 const st = core.safetensors;
 const format = core.exl3_format;
 
 pub const usage =
     \\usage: tensorfold exl3 quant MODEL --out DIR [--bits 4|3.5|...] [--expert-bits BITS]
     \\                             [--codebook mul1|mcg|inst3] [--hessians DIR] [--max-experts N]
-    \\                             [--fast] [--no-out-scales] [--no-refit] [--damp F] [--seed N] [--workspace-mib N]
+    \\                             [--fast] [--refine-pass] [--suh-alpha F] [--per-group-g]
+    \\                             [--intra-tile-weights] [--block-actorder] [--batch-experts N]
+    \\                             [--no-out-scales] [--no-refit] [--damp F] [--seed N] [--workspace-mib N]
     \\       tensorfold exl3 inspect DIR
     \\
 ;
@@ -32,6 +35,12 @@ pub const Options = struct {
     seed: u64 = 0x5446_4558_4C33_0001,
     workspace_mib: u32 = 512,
     fast_sram: bool = false,
+    refine_pass: bool = false,
+    suh_alpha: f32 = 0.0,
+    per_group_g: bool = false,
+    intra_tile_weights: bool = false,
+    block_actorder: bool = false,
+    batch_experts: usize = 1,
 };
 
 pub const StackedExpertInfo = struct {
@@ -115,6 +124,26 @@ pub fn parseArgs(args: []const []const u8) ?Options {
             o.refit_svh = false;
         } else if (std.mem.eql(u8, arg, "--fast")) {
             o.fast_sram = true;
+        } else if (std.mem.eql(u8, arg, "--refine-pass")) {
+            o.refine_pass = true;
+        } else if (std.mem.eql(u8, arg, "--per-group-g")) {
+            o.per_group_g = true;
+        } else if (std.mem.eql(u8, arg, "--intra-tile-weights")) {
+            o.intra_tile_weights = true;
+        } else if (std.mem.eql(u8, arg, "--block-actorder")) {
+            o.block_actorder = true;
+        } else if (std.mem.eql(u8, arg, "--suh-alpha")) {
+            if (i + 1 >= args.len) return null;
+            i += 1;
+            const v = std.fmt.parseFloat(f32, args[i]) catch return null;
+            if (!std.math.isFinite(v) or v < 0.0 or v > 0.5) return null;
+            o.suh_alpha = v;
+        } else if (std.mem.eql(u8, arg, "--batch-experts")) {
+            if (i + 1 >= args.len) return null;
+            i += 1;
+            const b = std.fmt.parseInt(usize, args[i], 10) catch return null;
+            if (b == 0) return null;
+            o.batch_experts = b;
         } else if (std.mem.eql(u8, arg, "--damp")) {
             if (i + 1 >= args.len) return null;
             i += 1;
@@ -282,13 +311,13 @@ fn decodeElementF32(dt: st.DType, bytes: []const u8, idx: usize) f32 {
     };
 }
 
-fn loadSliceDirectF32(a: Allocator, dt: st.DType, bytes: []const u8, elem_offset: usize, count: usize) ![]f32 {
+pub fn loadSliceDirectF32(a: Allocator, dt: st.DType, bytes: []const u8, elem_offset: usize, count: usize) ![]f32 {
     const out = try a.alloc(f32, count);
     for (0..count) |i| out[i] = decodeElementF32(dt, bytes, elem_offset + i);
     return out;
 }
 
-fn loadSliceTransposedF32(a: Allocator, dt: st.DType, bytes: []const u8, elem_offset: usize, n_orig: usize, k_orig: usize) ![]f32 {
+pub fn loadSliceTransposedF32(a: Allocator, dt: st.DType, bytes: []const u8, elem_offset: usize, n_orig: usize, k_orig: usize) ![]f32 {
     const out = try a.alloc(f32, k_orig * n_orig);
     for (0..n_orig) |row| {
         for (0..k_orig) |col| {
@@ -305,7 +334,7 @@ fn loadBiasF16(a: Allocator, t: st.Tensor) ![]f16 {
     return out;
 }
 
-fn loadHessianOptional(a: Allocator, io: std.Io, dir: []const u8, prefix: []const u8, k: usize) !?[]f64 {
+pub fn loadHessianOptional(a: Allocator, io: std.Io, dir: []const u8, prefix: []const u8, k: usize) !?[]f64 {
     for ([_][]const u8{ ".npy", ".h.npy" }) |sfx| {
         const filename = try std.fmt.allocPrint(a, "{s}{s}", .{ prefix, sfx });
         defer a.free(filename);
@@ -377,46 +406,6 @@ fn copyAuxDir(a: Allocator, io: std.Io, src_dir: []const u8, out_dir: []const u8
 pub fn copyAuxFiles(a: Allocator, io: std.Io, src_dir: []const u8, out_dir: []const u8) void {
     copyAuxDir(a, io, src_dir, out_dir, null);
     copyAuxDir(a, io, src_dir, out_dir, "tokenizer-compat");
-}
-
-fn emitOneLinear(
-    a: Allocator,
-    io: std.Io,
-    out: *std.Io.Writer,
-    quantizer: anytype,
-    writer: anytype,
-    prefix: []const u8,
-    w_kn: []const f32,
-    k_orig: usize,
-    n_orig: usize,
-    halves: u16,
-    bias_f16: ?[]const f16,
-    hess_dir: ?[]const u8,
-    o: Options,
-    q_count: *usize,
-    snr_sum: *f64,
-) !void {
-    const h_opt: ?[]f64 = if (hess_dir) |hd| try loadHessianOptional(a, io, hd, prefix, k_orig) else null;
-    defer if (h_opt) |h| a.free(h);
-
-    var layer = try quantizer.quantizeLayer(a, w_kn, k_orig, n_orig, h_opt, .{
-        .width = .{ .halves = halves },
-        .codebook = o.codebook,
-        .seed = o.seed ^ @as(u64, q_count.*),
-        .out_scales = o.out_scales,
-        .refit_svh = o.refit_svh,
-        .damp = o.damp,
-        .workspace_mib = o.workspace_mib,
-        .fast_sram = o.fast_sram,
-    });
-    defer layer.deinit(a);
-    try writer.addQuantizedLayer(prefix, &layer, bias_f16);
-    q_count.* += 1;
-    snr_sum.* += layer.stats.snr_db;
-    const mode_tag: []const u8 = if (layer.stats.data_free) "data-free" else "ldlq";
-    const bpw: f64 = @as(f64, @floatFromInt(halves)) * 0.5;
-    try out.print("  [{d}] {s} ({d}x{d}, {d:.1}bpw) snr={d:.2} dB ({s})\n", .{ q_count.*, prefix, k_orig, n_orig, bpw, layer.stats.snr_db, mode_tag });
-    try out.flush();
 }
 
 fn runQuant(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, env: ?*const Environ, o: Options) !u8 {
@@ -504,36 +493,7 @@ fn runQuant(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, 
             if (paired_biases.contains(name)) continue;
             const t = try ck.get(name);
             if (parseStackedExpert(name, t)) |info| {
-                const num_experts = if (o.max_experts) |m| @min(t.shape[0], m) else t.shape[0];
-                for (0..num_experts) |e| {
-                    if (!info.transpose_nk) {
-                        const k_orig = t.shape[1];
-                        const n_orig = t.shape[2];
-                        const pfx = try std.fmt.allocPrint(a, "{s}.{d}", .{ info.base, e });
-                        defer a.free(pfx);
-                        const w_kn = try loadSliceDirectF32(a, t.dtype, t.bytes, e * k_orig * n_orig, k_orig * n_orig);
-                        defer a.free(w_kn);
-                        try emitOneLinear(a, io, out, &quantizer, &writer, pfx, w_kn, k_orig, n_orig, exp_halves, null, hess_dir, o, &q_count, &snr_sum);
-                    } else if (info.split_gate_up) {
-                        const k_orig = t.shape[2];
-                        const inter = t.shape[1] / 2;
-                        for ([_][]const u8{ "gate_proj", "up_proj" }, 0..) |sub, part| {
-                            const pfx = try std.fmt.allocPrint(a, "{s}.{d}.{s}", .{ info.base, e, sub });
-                            defer a.free(pfx);
-                            const w_kn = try loadSliceTransposedF32(a, t.dtype, t.bytes, (e * t.shape[1] + part * inter) * k_orig, inter, k_orig);
-                            defer a.free(w_kn);
-                            try emitOneLinear(a, io, out, &quantizer, &writer, pfx, w_kn, k_orig, inter, exp_halves, null, hess_dir, o, &q_count, &snr_sum);
-                        }
-                    } else {
-                        const k_orig = t.shape[2];
-                        const n_orig = t.shape[1];
-                        const pfx = try std.fmt.allocPrint(a, "{s}.{d}.{s}", .{ info.base, e, info.proj });
-                        defer a.free(pfx);
-                        const w_kn = try loadSliceTransposedF32(a, t.dtype, t.bytes, e * n_orig * k_orig, n_orig, k_orig);
-                        defer a.free(w_kn);
-                        try emitOneLinear(a, io, out, &quantizer, &writer, pfx, w_kn, k_orig, n_orig, exp_halves, null, hess_dir, o, &q_count, &snr_sum);
-                    }
-                }
+                try exec.quantizeStackedExperts(eq, a, io, out, &quantizer, &writer, info, t, exp_halves, hess_dir, o, &q_count, &snr_sum);
                 continue;
             }
             if (!shouldQuantize(name, t)) {
@@ -549,7 +509,7 @@ fn runQuant(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, 
             defer if (bias_owned) |b| a.free(b);
             if (ck.has(bname)) bias_owned = try loadBiasF16(a, try ck.get(bname));
             const halves = if (std.mem.indexOf(u8, prefix, ".experts.") != null) exp_halves else o.halves;
-            try emitOneLinear(a, io, out, &quantizer, &writer, prefix, w_kn, t.shape[1], t.shape[0], halves, bias_owned, hess_dir, o, &q_count, &snr_sum);
+            try exec.emitOneLinear(eq, a, io, out, &quantizer, &writer, prefix, w_kn, t.shape[1], t.shape[0], halves, bias_owned, hess_dir, o, &q_count, &snr_sum);
         }
         core.checkpoint_file_cache.release(f.file.handle);
     }
