@@ -78,22 +78,53 @@ pub fn f32Row(l: []const f32, pick: u32, count: u8) Row {
     for (l) |w| most = @max(most, @as(f64, w));
     var sum: f64 = 0;
     for (l) |w| sum += @exp(@as(f64, w) - most);
-    const lse: f32 = @floatCast(most + @log(sum));
-    var r: Row = .{ .token = pick, .logprob = l[pick] - lse, .count = max_top };
+    const lse: f64 = most + @log(sum);
+    var r: Row = .{ .token = pick, .logprob = @floatCast(@as(f64, l[pick]) - lse), .count = max_top };
     var filled: usize = 0;
+    // rank the raw logits: shifting by lse first rounds ties apart and can reorder 1-ulp neighbours
     for (l, 0..) |x, id| {
-        if (filled == max_top and x <= r.logprobs[max_top - 1] + lse) continue;
+        if (filled == max_top and x <= l[r.ids[max_top - 1]]) continue;
         var at = @min(filled, max_top - 1);
-        while (at > 0 and x > r.logprobs[at - 1] + lse) : (at -= 1) {
-            r.ids[at] = r.ids[at - 1];
-            r.logprobs[at] = r.logprobs[at - 1];
-        }
+        while (at > 0 and x > l[r.ids[at - 1]]) : (at -= 1) r.ids[at] = r.ids[at - 1];
         r.ids[at] = @intCast(id);
-        r.logprobs[at] = x - lse;
         filled = @min(filled + 1, max_top);
     }
+    for (0..filled) |i| r.logprobs[i] = @floatCast(@as(f64, l[r.ids[i]]) - lse);
     r.count = @min(count, max_top);
     return r;
+}
+
+test "an f32 row breaks equal-logit ties to the lowest ids, at any magnitude" {
+    for ([_]f32{ 1e-6, 34.0 }) |v| {
+        var l: [24]f32 = @splat(v);
+        const r = f32Row(&l, 0, 20);
+        for (0..20) |i| try std.testing.expectEqual(@as(u32, @intCast(i)), r.ids[i]);
+    }
+}
+
+test "an f32 row prefers a one-ulp larger logit over a lower id, and still ties to the lower id" {
+    var l: [26]f32 = undefined;
+    for (l[0..20]) |*w| w.* = 34.0;
+    const hi = std.math.nextAfter(f32, 34.0, std.math.inf(f32));
+    for (l[20..]) |*w| w.* = hi;
+    const r = f32Row(&l, 0, 20);
+    // the six 1-ulp leaders take the top slots in ascending id, then the equal bases in ascending id
+    for (0..6) |i| try std.testing.expectEqual(@as(u32, @intCast(20 + i)), r.ids[i]);
+    for (0..14) |i| try std.testing.expectEqual(@as(u32, @intCast(i)), r.ids[6 + i]);
+}
+
+test "an f32 row's listed probabilities never sum past one, even on a large peak" {
+    var l: [512]f32 = undefined;
+    // a peak near +34 with twenty near-equal leaders and a wide tail below it
+    for (l[0..20], 0..) |*w, i| w.* = 34.0 + @as(f32, @floatFromInt(i)) * 0.05;
+    for (l[20..]) |*w| w.* = -20.0;
+    const r = f32Row(&l, 0, 20);
+    var total: f64 = 0;
+    for (0..20) |i| {
+        try std.testing.expect(r.logprobs[i] <= 0.0);
+        total += @exp(@as(f64, r.logprobs[i]));
+    }
+    try std.testing.expect(total <= 1.0 + 1e-6);
 }
 
 test "an f32 row equals a bf16 row on bf16-representable logits, field for field" {
@@ -107,9 +138,10 @@ test "an f32 row equals a bf16 row on bf16-representable logits, field for field
         try std.testing.expectEqual(want.token, got.token);
         try std.testing.expectEqual(want.count, got.count);
         try std.testing.expectEqual(want.rank, got.rank);
-        try std.testing.expectEqual(want.logprob, got.logprob);
+        try std.testing.expectApproxEqAbs(want.logprob, got.logprob, 1e-6);
         try std.testing.expectEqualSlices(u32, want.ids[0..want.count], got.ids[0..got.count]);
-        try std.testing.expectEqualSlices(f32, want.logprobs[0..want.count], got.logprobs[0..got.count]);
+        for (want.logprobs[0..want.count], got.logprobs[0..got.count]) |a, bv|
+            try std.testing.expectApproxEqAbs(a, bv, 1e-6);
     };
 }
 
