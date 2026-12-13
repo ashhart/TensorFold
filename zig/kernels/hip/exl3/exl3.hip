@@ -1,6 +1,7 @@
 // EXL3 projections for decode rows (CUDA's exl3_block/linear.cu): the input rotation, then the trellis linear (mul1).
 
 #include "ops/common.hpp"
+#include "head_screen.hpp"
 
 namespace {
 
@@ -238,15 +239,15 @@ __device__ __forceinline__ void strip_rows(const uint32_t* tiles, long long step
 
 // y = (xh @ W_q) H / sqrt(128) * svh for a 128-column block: wave w sums k tiles w K/16/WK on; rows in passes of 16.
 template <int K2, int WK>
-__device__ __forceinline__ void linear_body(const __half* xh_, const uint32_t* T, long long stride_k,
-                                            long long stride_nb, const __half* svh, void* y, int y_kind, int M, int K,
-                                            int N) {
+__device__ __forceinline__ void linear_body_nb(const __half* xh_, const uint32_t* T, long long stride_k,
+                                               long long stride_nb, const __half* svh, void* y, int y_kind, int M,
+                                               int K, int N, int nb) {
     constexpr int TW = 4 * K2;
     extern __shared__ __attribute__((aligned(16))) float red[];  // WK * min(M, 8) * 128 floats
     __shared__ __attribute__((aligned(16))) uint32_t stage[WK][8 * TW];
     const _Float16* xh = reinterpret_cast<const _Float16*>(xh_);
     const int RH = M < 8 ? M : 8;
-    const int nb = blockIdx.x, wave = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int wave = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int per_wave = (K >> 4) / WK, kt0 = wave * per_wave;
     const uint32_t* tiles = T + nb * stride_nb;
     const int col = nb * 128 + 4 * lane;
@@ -355,8 +356,8 @@ __device__ __forceinline__ void linear_routed_body(const __half* xh, const uint3
         for (int c = threadIdx.x; c < 128; c += blockDim.x) store(row, y_kind, blockIdx.x * 128 + c, 0.f);
         return;
     }
-    linear_body<K2, 4>(xh + (long long)p * K, T + e * expert_words, stride_k, stride_nb, svh + (long long)e * N, row,
-                       y_kind, 1, K, N);
+    linear_body_nb<K2, 4>(xh + (long long)p * K, T + e * expert_words, stride_k, stride_nb, svh + (long long)e * N, row,
+                          y_kind, 1, K, N, blockIdx.x);
 }
 
 #define TF_EXL3_LINEAR_ROUTED(K2_)                                                                                     \
@@ -392,7 +393,7 @@ tf_exl3_plain(const void* x, int x_kind, const __half* w, void* y, int y_kind, i
     extern "C" __global__ void __launch_bounds__(WK_ * 32)                                                             \
     tf_exl3_linear_k##K2_##_w##WK_(const __half* xh, const uint32_t* T, long long stride_k, long long stride_nb,       \
                                    const __half* svh, void* y, int y_kind, int M, int K, int N) {                      \
-        linear_body<K2_, WK_>(xh, T, stride_k, stride_nb, svh, y, y_kind, M, K, N);                                    \
+        linear_body_nb<K2_, WK_>(xh, T, stride_k, stride_nb, svh, y, y_kind, M, K, N, blockIdx.x);                     \
     }
 TF_EXL3_LINEAR(4, 4)
 TF_EXL3_LINEAR(4, 8)
@@ -407,3 +408,27 @@ TF_EXL3_LINEAR(12, 8)
 TF_EXL3_LINEAR(16, 4)
 TF_EXL3_LINEAR(16, 8)
 #undef TF_EXL3_LINEAR
+
+// Exact EXL3 linear restricted to 128-column blocks listed in `list` (entries < 0 or >= N/128 skipped).
+#define TF_EXL3_LINEAR_LIST(K2_, WK_)                                                                                  \
+    extern "C" __global__ void __launch_bounds__(WK_ * 32)                                                             \
+    tf_exl3_linear_list_k##K2_##_w##WK_(const __half* xh, const uint32_t* T, long long stride_k, long long stride_nb,  \
+                                        const __half* svh, void* y, int y_kind, int M, int K, int N,                   \
+                                        const int* __restrict__ list) {                                                \
+        const int nb = list[blockIdx.x];                                                                               \
+        if (nb < 0 || nb >= (N >> 7)) return;                                                                          \
+        linear_body_nb<K2_, WK_>(xh, T, stride_k, stride_nb, svh, y, y_kind, M, K, N, nb);                             \
+    }
+TF_EXL3_LINEAR_LIST(4, 4)
+TF_EXL3_LINEAR_LIST(4, 8)
+TF_EXL3_LINEAR_LIST(6, 4)
+TF_EXL3_LINEAR_LIST(6, 8)
+TF_EXL3_LINEAR_LIST(8, 4)
+TF_EXL3_LINEAR_LIST(8, 8)
+TF_EXL3_LINEAR_LIST(10, 4)
+TF_EXL3_LINEAR_LIST(10, 8)
+TF_EXL3_LINEAR_LIST(12, 4)
+TF_EXL3_LINEAR_LIST(12, 8)
+TF_EXL3_LINEAR_LIST(16, 4)
+TF_EXL3_LINEAR_LIST(16, 8)
+#undef TF_EXL3_LINEAR_LIST

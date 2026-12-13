@@ -18,6 +18,7 @@ test {
     _ = @import("launches/planes_test.zig");
     _ = @import("launches/tfq6.zig");
     _ = @import("launches/flashnext_wmma.zig");
+    _ = @import("launches/exl3_head_screen.zig");
     _ = @import("ops/ops.zig");
     _ = @import("context.zig").Context.init;
     _ = @import("stream.zig").Stream.init;

@@ -11,6 +11,7 @@ const Error = util.Error;
 const dim = util.dim;
 const cdiv = util.cdiv;
 const invalid = util.invalid;
+pub const screen = @import("exl3_head_screen.zig");
 
 /// The trellis widths with a linear (half-bits a weight, 2 to 8 bits), and the waves a block splits K over.
 pub const widths = [_]u32{ 4, 6, 8, 10, 12, 16 };
@@ -19,22 +20,28 @@ pub const wave_counts = [_]u32{ 4, 8 };
 pub const Fns = struct {
     rot_in: Function,
     linear: [widths.len][wave_counts.len]Function,
+    linear_list: [widths.len][wave_counts.len]Function,
     /// The routed forms (a pair a grid row, its expert's tiles), at 4 waves, and the fp16 linears' product.
     rot_routed: Function,
     linear_routed: [widths.len]Function,
     plain: Function,
+    /// Certified-lossless LM-head screen kernels (exl3/head_screen.hpp).
+    screen: screen.Fns,
 
     pub fn load(m: Module) Error!Fns {
         var f: Fns = .{
             .rot_in = try m.function("tf_exl3_rot_in"),
             .linear = undefined,
+            .linear_list = undefined,
             .rot_routed = try m.function("tf_exl3_rot_in_routed"),
             .linear_routed = undefined,
             .plain = try m.function("tf_exl3_plain"),
+            .screen = try screen.Fns.load(m),
         };
         inline for (widths, 0..) |k2, i| {
             inline for (wave_counts, 0..) |wk, j| {
                 f.linear[i][j] = try m.function(std.fmt.comptimePrint("tf_exl3_linear_k{d}_w{d}", .{ k2, wk }));
+                f.linear_list[i][j] = try m.function(std.fmt.comptimePrint("tf_exl3_linear_list_k{d}_w{d}", .{ k2, wk }));
             }
             f.linear_routed[i] = try m.function(std.fmt.comptimePrint("tf_exl3_linear_routed_k{d}", .{k2}));
         }
@@ -110,6 +117,42 @@ pub fn linear(
     try a.add(@as(c_int, @intCast(n)));
     const f = l.exl3.linear[wi][@intFromBool(wk == 8)];
     try l.go(f, dim(n / 128, 1, 1), dim(wk * 32, 1, 1), sharedBytes(wk, rows), s, &a);
+}
+
+/// `linear` restricted to the `blocks` 128-column block indices at `list` (entries < 0 or >= n/128 skipped).
+pub fn linearList(
+    l: *const Launcher,
+    xh: u64,
+    t: Trellis,
+    svh: u64,
+    y: u64,
+    y_kind: c_int,
+    rows: usize,
+    k: usize,
+    n: usize,
+    list: u64,
+    blocks: usize,
+    s: S,
+) Error!void {
+    const wi = widthIndex(t.halves) orelse return invalid("exl3 linear list width");
+    if (blocks == 0 or !fits(rows, k, n) or (y_kind != 0 and y_kind != 2)) return invalid("exl3 linear list");
+    const most: u64 = std.math.maxInt(c_longlong);
+    if (t.stride_k > most or t.stride_nb > most) return invalid("exl3 linear list strides");
+    const wk = waves(k, n);
+    var a: Args = .{};
+    try a.add(xh);
+    try a.add(t.words);
+    try a.add(@as(c_longlong, @intCast(t.stride_k)));
+    try a.add(@as(c_longlong, @intCast(t.stride_nb)));
+    try a.add(svh);
+    try a.add(y);
+    try a.add(y_kind);
+    try a.add(@as(c_int, @intCast(rows)));
+    try a.add(@as(c_int, @intCast(k)));
+    try a.add(@as(c_int, @intCast(n)));
+    try a.add(list);
+    const f = l.exl3.linear_list[wi][@intFromBool(wk == 8)];
+    try l.go(f, dim(blocks, 1, 1), dim(wk * 32, 1, 1), sharedBytes(wk, rows), s, &a);
 }
 
 /// A checkpoint's trellis as stored, [K/16, N/16, tile words]: its strides in 32-bit words.
@@ -239,4 +282,8 @@ test "exl3 launches: routed counts, byte spans and the plain domain stay within 
     try std.testing.expect(!routedSpans(1, int_most, 16, 128 * 1024, 128 * 1024, 0, 128 * 1024));
     try std.testing.expect(plainFits(5, 128, 2048) and plainFits(1, int_most - 32, int_most - 32));
     try std.testing.expect(!plainFits(0, 128, 2048) and !plainFits(1, 128, int_most - 31) and !plainFits(1, int_most - 31, 64));
+}
+
+test {
+    _ = screen;
 }
