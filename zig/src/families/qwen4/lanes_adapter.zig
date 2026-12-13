@@ -25,6 +25,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         pub const Joint = struct {
             ptr: *anyopaque,
             info: L.readout.Info,
+            reference: ?*const fn (*anyopaque, *anyopaque, usize, usize) anyerror!void = null,
             open: *const fn (*anyopaque, *const L.readout.Spec, []const u32) anyerror!*anyopaque,
             consume: *const fn (*anyopaque, *anyopaque, E.Tensor, usize, usize) anyerror!void,
             finish: *const fn (*anyopaque, *anyopaque, []u16) anyerror!void,
@@ -218,6 +219,12 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             if (s.readout) |spec| {
                 const j = l.joint orelse return error.ReadoutsUnsupported;
                 if (lane.decision == null) lane.decision = try j.open(j.ptr, spec, s.prompt());
+                if (j.reference) |consume| {
+                    try consume(j.ptr, lane.decision.?, lane.filled, end - lane.filled);
+                    lane.filled = end;
+                    s.fill_at.store(@intCast(end), .release);
+                    return end == s.prompt_len;
+                }
             }
             const head_rows: @import("arena.zig").HeadRows = if (s.readout != null) .none else if ((E.Gpu.kind == .cuda or E.Gpu.kind == .metal) and l.e.trace == null) (if (end < s.prompt_len) .none else .last) else .all;
             const apply_bridges = if (@hasDecl(E, "loopPromptSplit")) !l.e.loopPromptSplit() else true;
