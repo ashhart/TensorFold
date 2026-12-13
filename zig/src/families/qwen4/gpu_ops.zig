@@ -19,7 +19,6 @@ pub fn Ops(comptime G: type) type {
         scratch: *Scratch,
         host: std.mem.Allocator,
         problem: *cfg.Problem,
-        /// A decode round's rows stay on the GPU: the ANE share must not make tokens depend on co-batched rows.
         share_min_rows: usize = 1,
         ane: ?AnePending = null,
         hidden: ?Tensor = null,
@@ -36,7 +35,7 @@ pub fn Ops(comptime G: type) type {
         finished: usize = 0,
         pre_normed: bool = false,
         fused_argmax: ?FusedArgmax = null,
-        pub const Taps = struct { ptr: *anyopaque, layers: []const u32, keep: *const fn (*anyopaque, usize, Tensor) anyerror!void };
+        pub const Taps = struct { readout: bool = false, ptr: *anyopaque, layers: []const u32, keep: *const fn (*anyopaque, usize, Tensor) anyerror!void };
         fn note(o: *Self, layer: ?usize, scope: []const u8, node: []const u8, x: Tensor) !void {
             const sink = o.trace orelse return;
             var buffer: [192]u8 = undefined;
@@ -77,7 +76,6 @@ pub fn Ops(comptime G: type) type {
             }
             return .{ try o.project(a, x), try o.project(b, x) };
         }
-        /// Past `G.projection_rows` rows, row slices: each row has its own kernel blocks (grid y), so slices are exact.
         pub fn project(o: *Self, matrix: Model.Matrix, x: Tensor) !Tensor {
             if (x.rows == 0 or x.width != matrix.params.k or x.kind != .bf16) return o.refuse(matrix, x);
             const y = try o.take(x.rows, @intCast(matrix.params.n));
@@ -180,6 +178,9 @@ pub fn Ops(comptime G: type) type {
             o.trace_scope = hcScope(b);
             try o.note(o.trace_layer, o.trace_scope, "sums", sums);
             try o.note(o.trace_layer, o.trace_scope, "norm", out);
+            if (b == .readout) if (o.taps) |taps| {
+                if (taps.readout) try taps.keep(taps.ptr, taps.layers.len, out);
+            };
             return out;
         }
         pub fn hcProject(o: *Self, layer: usize, b: graph.Boundary, p: graph.Projection, x: Tensor) !Tensor {
