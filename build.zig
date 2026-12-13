@@ -363,6 +363,14 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(cuda_admit_step);
     }
     poolChecks(b, b.graph.host, test_step);
+    { // the Allotrope slab's own tests: one byte arena, page table and codecs, no device
+        const slab_mod = b.createModule(.{ .root_source_file = b.path("zig/src/core/allotrope.zig"), .target = b.graph.host, .optimize = .Debug });
+        const slab_step = b.step("test-allotrope-host", "Allotrope unified mixed-precision KV slab: arena, page table, affine codecs and reference parity");
+        slab_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = slab_mod })).step);
+        test_step.dependOn(slab_step);
+        const abba = b.addExecutable(.{ .name = "tf-allotrope-abba", .root_module = b.createModule(.{ .root_source_file = b.path("zig/tests/allotrope_abba.zig"), .target = b.graph.host, .optimize = .ReleaseFast, .link_libc = true, .imports = &.{.{ .name = "allotrope", .module = slab_mod }} }) });
+        b.step("tf-allotrope-abba", "Matched ABBA: fp16/Q8/Q4 KV pages — slab bytes, fill and readout times, bit-exact parity").dependOn(&b.addRunArtifact(abba).step);
+    }
     core_checks.tuneHostTests(b, b.graph.host, test_step);
     core_checks.verifyHostTests(b, b.graph.host, test_step);
     const with_hip = b.option(bool, "hip", "Enable the opt-in HIP backend and its host/device targets") orelse false;
