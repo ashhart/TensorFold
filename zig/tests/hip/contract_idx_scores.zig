@@ -81,6 +81,7 @@ pub fn spec(k: kit.Kind, mode: Mode) c.Spec {
                 .{ .rows = 16, .n = 2051, .k = dims },
                 .{ .rows = 8, .n = 32768, .k = dims },
             },
+            .replaces = if (mode.wmma()) null else "frozen generic tf_fn_idx_scores_tree",
             .sums = .{ .f16 = 0, .bf16 = 0, .why = if (mode.wmma()) why_wmma else why, .exact = false },
         };
     }
@@ -98,6 +99,7 @@ pub fn spec(k: kit.Kind, mode: Mode) c.Spec {
             .{ .rows = 13, .n = 2051, .k = dims },
             .{ .rows = 8, .n = 32768, .k = dims },
         },
+        .replaces = "frozen generic tf_fn_idx_scores",
         .sums = .{ .f16 = 0, .bf16 = 0, .why = why, .exact = false },
     };
 }
@@ -106,10 +108,12 @@ pub fn spec(k: kit.Kind, mode: Mode) c.Spec {
 pub const Fault = enum {
     none,
     one_head_short,
+    baseline_mismatch,
 
     fn name(f: Fault, mode: Mode) ?[]const u8 {
         return switch (f) {
             .none => null,
+            .baseline_mismatch => "control: index scores baseline differs by one output bit",
             .one_head_short => switch (mode) {
                 .wmma_bf16 => "control: tf_fn_idx_scores_wmma_bf16 leaves out each row's last head",
                 .wmma_bf16_tree => "control: tf_fn_idx_scores_small_wmma_bf16 tree leaves out each row's last head",
@@ -135,6 +139,8 @@ pub const IdxScores = struct {
     base_b: usize = 0,
     dev: [5]u64 = @splat(0),
     out: u64 = 0,
+    base_out: u64 = 0,
+    baseline: ?hip.Function = null,
 
     pub fn init(a: std.mem.Allocator, rt: *const hip.Runtime, s: hip.Stream, l: *const hip.Launcher, f: Fault) IdxScores {
         return initMode(a, rt, s, l, .fp32, f);
@@ -155,10 +161,42 @@ pub const IdxScores = struct {
         var s = spec(self.k, self.mode);
         const control = self.fault.name(self.mode);
         if (control) |name| s.name = name;
-        return .{ .spec = s, .ctx = self, .vt = &vt, .control = if (control != null) .shapes else null };
+        return .{ .spec = s, .ctx = self, .vt = if (self.mode.wmma()) &wmma_vt else &vt, .control = if (control != null) .shapes else null };
     }
 
     const vt = g.hooks(IdxScores);
+    const wmma_vt = blk: {
+        var table = vt;
+        table.replaced = null;
+        break :blk table;
+    };
+
+    pub fn bindBaseline(self: *IdxScores, ctl: hip.Module) !void {
+        self.baseline = try ctl.function(if (self.mode.tree()) "tf_ctl_idx_scores_tree" else "tf_ctl_idx_scores");
+    }
+
+    pub fn replaced(self: *IdxScores) ![]const u8 {
+        const s = self.shape;
+        const d = self.dev;
+        var args: hip.launch.Args = .{};
+        try args.add(d[0]);
+        try args.add(d[1]);
+        if (self.mode.tree()) {
+            try args.add(d[3]);
+            try args.add(d[4]);
+        }
+        try args.add(d[2]);
+        try args.add(self.base_out);
+        inline for (.{ @as(c_int, @backingInt(self.k)), @as(c_int, @intCast(s.rows)), @as(c_int, heads), @as(c_int, dims), @as(c_int, @intCast(s.n)), @as(i64, @intCast(s.n)), @as(c_int, top) }) |v| try args.add(v);
+        if (self.mode.tree()) {
+            try args.add(@as(c_int, tree_ratio));
+            try args.add(@as(c_int, tree_extra));
+        }
+        try self.l.go(self.baseline orelse return error.MissingIndexBaseline, .{ .x = @intCast((s.n + 7) / 8), .y = @intCast((s.rows + 7) / 8), .z = 1 }, .{ .x = 256, .y = 1, .z = 1 }, 0, self.rig.s.handle, &args);
+        const bytes = try self.rig.bytes(self.base_out, self.count() * 4);
+        if (self.fault == .baseline_mismatch) bytes[0] ^= 1;
+        return bytes;
+    }
 
     /// Random: values in [-1, 1) exact in the kind. Stress: small integers, so every sum is exact.
     pub fn prepare(self: *IdxScores, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
@@ -218,6 +256,7 @@ pub const IdxScores = struct {
             pos0_dev,
         };
         self.out = try self.rig.output(shape.rows * shape.n * 4);
+        self.base_out = try self.rig.scratch(shape.rows * shape.n * 4);
         return true;
     }
 
