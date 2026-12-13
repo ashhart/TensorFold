@@ -3,6 +3,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const params = @import("params.zig");
 const scales = @import("scales.zig");
+const block_order = @import("block_order.zig");
 
 const block_size: usize = params.tile_dim;
 const max_damp_retries: usize = 10;
@@ -93,6 +94,19 @@ pub fn solveBlockLdlWithWork(
     init_damp: f64,
     u_out_opt: ?[]f32,
 ) !LdlResult {
+    return solveBlockLdlWithWorkAndWeights(gpa, h_rot_in, work, k, init_damp, u_out_opt, null);
+}
+
+/// Adaptive damped FP64 Cholesky + block-LDL^T optionally extracting normalized intra-tile row weights.
+pub fn solveBlockLdlWithWorkAndWeights(
+    gpa: std.mem.Allocator,
+    h_rot_in: []const f64,
+    work: []f64,
+    k: usize,
+    init_damp: f64,
+    u_out_opt: ?[]f32,
+    row_weights_opt: ?[]f32,
+) !LdlResult {
     if (k == 0 or k % params.hadamard_dim != 0) return error.InvalidShape;
     const total = try std.math.mul(usize, k, k);
     if (h_rot_in.len != total or work.len < total) return error.InvalidShape;
@@ -126,6 +140,7 @@ pub fn solveBlockLdlWithWork(
         if (choleskyUpper(w_slice, k) and checkCholeskyDiag(w_slice, k, mean_diag)) {
             const limit: f64 = if (attempt < max_damp_retries) max_u_abs else std.math.inf(f64);
             if (try buildFeedbackUInto(gpa, w_slice, u_target, k, limit)) {
+                if (row_weights_opt) |rw| block_order.extractIntraTileWeights(f64, w_slice, rw, k);
                 ok = true;
                 break;
             }

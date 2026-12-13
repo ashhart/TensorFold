@@ -2,6 +2,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const params = @import("params.zig");
+const block_order = @import("block_order.zig");
 
 const block_size: usize = params.tile_dim;
 
@@ -18,6 +19,18 @@ pub fn trySolveBlockLdlF32Direct(
     h_rot_in: []const f32,
     work_f32: []f32,
     u_out: []f32,
+    k: usize,
+    init_damp: f64,
+) bool {
+    return trySolveBlockLdlF32DirectWithWeights(h_rot_in, work_f32, u_out, null, k, init_damp);
+}
+
+/// Fast FP32 Accelerate NEWLAPACK Cholesky + block-LDL^T U optionally extracting intra-tile row weights.
+pub fn trySolveBlockLdlF32DirectWithWeights(
+    h_rot_in: []const f32,
+    work_f32: []f32,
+    u_out: []f32,
+    row_weights_opt: ?[]f32,
     k: usize,
     init_damp: f64,
 ) bool {
@@ -42,7 +55,9 @@ pub fn trySolveBlockLdlF32Direct(
         const d = wf[i * k + i];
         if (!std.math.isFinite(d) or d <= min_piv) return false;
     }
-    return buildFeedbackUF32Into(wf, u_out[0..total], k);
+    if (!buildFeedbackUF32Into(wf, u_out[0..total], k)) return false;
+    if (row_weights_opt) |rw| block_order.extractIntraTileWeights(f32, wf, rw, k);
+    return true;
 }
 
 fn symmetrizeF32(src: []const f32, dst: []f32, k: usize) ?f64 {
@@ -138,6 +153,18 @@ pub fn trySolveBlockLdlF32Fast(
     k: usize,
     init_damp: f64,
 ) bool {
+    return trySolveBlockLdlF32FastWithWeights(h_rot_in, work_f32, u_out, null, k, init_damp);
+}
+
+/// Fast FP32 Accelerate NEWLAPACK Cholesky + block-LDL^T U optionally extracting intra-tile row weights.
+pub fn trySolveBlockLdlF32FastWithWeights(
+    h_rot_in: []const f64,
+    work_f32: []f32,
+    u_out: []f32,
+    row_weights_opt: ?[]f32,
+    k: usize,
+    init_damp: f64,
+) bool {
     if (builtin.os.tag != .macos or k < 512 or k > std.math.maxInt(c_int)) return false;
     const total = k * k;
     if (h_rot_in.len != total or work_f32.len < total or u_out.len < total) return false;
@@ -159,7 +186,9 @@ pub fn trySolveBlockLdlF32Fast(
         const d = wf[i * k + i];
         if (!std.math.isFinite(d) or d <= min_piv) return false;
     }
-    return buildFeedbackUF32Into(wf, u_out[0..total], k);
+    if (!buildFeedbackUF32Into(wf, u_out[0..total], k)) return false;
+    if (row_weights_opt) |rw| block_order.extractIntraTileWeights(f32, wf, rw, k);
+    return true;
 }
 
 fn symmetrizeToF32(src: []const f64, dst: []f32, k: usize) ?f64 {
