@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+qwen3_5(cuda): load and serve dense FITQ checkpoints
+
 server: uncharge a deleted video clip before DELETE replies (fixes loaded-CI accounting race)
 
 lanes: add opt-in Path B shared-throughput and proposer controls (default off)
