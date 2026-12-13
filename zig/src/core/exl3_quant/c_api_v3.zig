@@ -1,9 +1,7 @@
 //! Versioned v3 C-ABI entry points: continuous options, PreparedHessian reuse, batched MoE, and distortion probe.
 const std = @import("std");
 const params = @import("params.zig");
-const metal_engine = @import("metal_engine.zig");
-const metal_prepared = @import("metal_prepared.zig");
-const metal_batch = @import("metal_batch.zig");
+const eng = @import("engine.zig");
 const c_api = @import("c_api.zig");
 
 const gpa = std.heap.c_allocator;
@@ -35,7 +33,7 @@ pub const TfExl3OptionsV3 = extern struct {
 
 /// Opaque C-ABI handle owning a pre-rotated, pre-factored Hessian reusable across projections.
 pub const TfExl3Prepared = struct {
-    inner: metal_prepared.PreparedHessian,
+    inner: eng.PreparedHessian,
 };
 
 comptime {
@@ -215,7 +213,7 @@ pub export fn tf_exl3_prepare_hessian(
     } else null;
 
     const kk = std.math.mul(usize, k_orig, k_orig) catch return -3;
-    const prep = metal_prepared.prepareHessian(
+    const prep = eng.prepared.prepareHessian(
         &ctx.quantizer,
         gpa,
         if (h_f64_opt) |p| p[0..kk] else null,
@@ -287,7 +285,7 @@ pub export fn tf_exl3_quantize_prepared_v3(
         break :blk tmp;
     } else null;
 
-    var layer = metal_prepared.quantizeWithPrepared(&ctx.quantizer, gpa, &prep.inner, w_kn, n_orig, opts, hat_kn) catch |err| {
+    var layer = eng.prepared.quantizeWithPrepared(&ctx.quantizer, gpa, &prep.inner, w_kn, n_orig, opts, hat_kn) catch |err| {
         ctx.setError("quantizeWithPrepared failed: {s}", .{@errorName(err)});
         return errCode(err);
     };
@@ -376,7 +374,7 @@ pub export fn tf_exl3_quantize_batch_v3(
         }
     }
 
-    const layers = metal_batch.quantizeBatchWithHessians(&ctx.quantizer, gpa, w_slices, h_slices_owned, k_orig, n_orig, opts, wh_slices_owned) catch |err| {
+    const layers = eng.batch_ops.quantizeBatchWithHessians(&ctx.quantizer, gpa, w_slices, h_slices_owned, k_orig, n_orig, opts, wh_slices_owned) catch |err| {
         ctx.setError("quantizeBatchWithHessians failed: {s}", .{@errorName(err)});
         return errCode(err);
     };
@@ -462,7 +460,7 @@ pub export fn tf_exl3_quantize_batch_prepared_v3(
         }
     }
 
-    const layers = metal_batch.quantizeBatchWithPrepared(&ctx.quantizer, gpa, &prep.inner, w_slices, n_orig, opts, wh_slices_owned) catch |err| {
+    const layers = eng.batch_ops.quantizeBatchWithPrepared(&ctx.quantizer, gpa, &prep.inner, w_slices, n_orig, opts, wh_slices_owned) catch |err| {
         ctx.setError("quantizeBatchWithPrepared failed: {s}", .{@errorName(err)});
         return errCode(err);
     };
@@ -515,7 +513,7 @@ pub export fn tf_exl3_probe_distortion(
     } else w_ptr[0..w_elems];
 
     const kk = if (h_f64_opt != null or h_f32_opt != null) (std.math.mul(usize, k_orig, k_orig) catch return -3) else 0;
-    metal_prepared.probeDistortion(
+    eng.prepared.probeDistortion(
         &ctx.quantizer,
         gpa,
         w_kn,
