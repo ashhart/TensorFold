@@ -1,5 +1,15 @@
 # Third-party notices
 
+## Optional Qwen4 DSpark-16 CUDA backend
+
+Copyright 2026 Aldridge Research in Intelligent Systems Engineering (ALDRISE).
+The forward scheduler and CUDA comparison harness in `zig/kernels/cuda/dspark16`
+and `zig/tests/cuda/dspark16` adapt [ALDRISE Engine](https://github.com/Aldrise/aldrise-qwen4-spark/tree/42ec68eb1f2b355607295fce34aa164dd73631bd)
+under the [Apache License, Version 2.0](LICENSES/Apache-2.0.txt).
+The optional build compiles selected upstream sources supplied by the builder.
+It changes startup errors to exceptions and limits attention to the contiguous
+rows held after a reset. The target, sampling and acceptance stay in TensorFold.
+
 ## ByteHinge Qwen embedding codec
 
 Copyright 2026 Maharajahu. The CUDA row codec is adapted from

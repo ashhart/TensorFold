@@ -305,6 +305,11 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     // ReleaseSafe keeps every runtime check and takes seconds, not minutes (#2242).
     const cuda = runtime(b, host, .ReleaseSafe, &.{});
     @import("cuda_decode_feedback.zig").steps(b, step, cuda);
+    const ds_module = b.createModule(.{ .root_source_file = b.path("zig/src/native/qwen4_dspark16.zig"), .target = host });
+    ds_module.addOptions("build_options", build_options);
+    const dspark = b.addRunArtifact(b.addTest(.{ .root_module = ds_module }));
+    b.step("test-dspark16-host", "DSpark-16 file and digest validation without CUDA").dependOn(&dspark.step);
+    step.dependOn(&dspark.step);
     b.step("test-nccl-version-host", "Shared NCCL minimum without a communicator or GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"NCCL minimum:"} })).step);
     b.step("test-cuda-myelin-host", "CUDA Myelin's NVRTC options, launch specs and byte gate, with mocks: no GPU or NVRTC").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{ "nvrtc ", "cuda launch spec", "cuda myelin sandbox" } })).step);
     // H3's library opens its checkpoint with mmap: not Windows
