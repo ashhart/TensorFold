@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+GLM CUDA adds TFQ3 MoE prompt tiles with contract and host test coverage. Thanks @jschmied and @aakaash9.
+
 Qwen4: capture normalized readout streams alongside draft taps with explicit Metal refusal
 
 Tests: hold the first background Responses turn while replaying a queued turn to eliminate a parallel CI timing flake.
