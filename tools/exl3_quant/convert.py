@@ -1,16 +1,13 @@
 """Model-agnostic CLI and sharded safetensors converter for native Metal EXL3 quantization."""
 from __future__ import annotations
 
-import argparse
 import array
 from dataclasses import dataclass
-import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import struct
-import subprocess
 import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
@@ -25,16 +22,30 @@ if __package__ in (None, ""):
     from bridge import CODEBOOK_MARKERS, Exl3MetalQuantizer, QuantStats, QuantizedTensor  # type: ignore
     from budget import (  # type: ignore
         BitBudgetPlanner, LayerSpec, effective_bpw, format_plan_summary,
-        is_quantizable_tensor, is_stacked_expert_tensor, parse_rule_spec, unpack_stacked_expert_specs,
+        is_quantizable_tensor, is_stacked_expert_tensor, parse_rule_spec,
+        plan_weighted_mixed_bpw, unpack_stacked_expert_specs,
     )
     from calibrate import CalibrationConfig, CalibrationRunner, HessianCache  # type: ignore
+    from convert_cli import (  # type: ignore
+        build_arg_parser, build_quantization_config, find_tensorfold_bin as _find_tensorfold_bin,
+        load_channel_fisher_map, load_resume_entry as _load_resume_entry, probe_and_plan_empirical,
+        run_post_check, save_resume_entry as _save_resume_entry, write_updated_config,
+    )
+    from quant_helpers import load_fisher_sensitivities, quantize_best  # type: ignore
 else:
     from .bridge import CODEBOOK_MARKERS, Exl3MetalQuantizer, QuantStats, QuantizedTensor
     from .budget import (
         BitBudgetPlanner, LayerSpec, effective_bpw, format_plan_summary,
-        is_quantizable_tensor, is_stacked_expert_tensor, parse_rule_spec, unpack_stacked_expert_specs,
+        is_quantizable_tensor, is_stacked_expert_tensor, parse_rule_spec,
+        plan_weighted_mixed_bpw, unpack_stacked_expert_specs,
     )
     from .calibrate import CalibrationConfig, CalibrationRunner, HessianCache
+    from .convert_cli import (
+        build_arg_parser, build_quantization_config, find_tensorfold_bin as _find_tensorfold_bin,
+        load_channel_fisher_map, load_resume_entry as _load_resume_entry, probe_and_plan_empirical,
+        run_post_check, save_resume_entry as _save_resume_entry, write_updated_config,
+    )
+    from .quant_helpers import load_fisher_sensitivities, quantize_best
 
 _AUXILIARY_FILES = (
     "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "generation_config.json",
@@ -309,118 +320,6 @@ def emit_exl3_layer(
         writer.add_tensor(f"{prefix}.{suffix}", "I32", (1,), payload)
 
 
-def build_quantization_config(
-    bits: float,
-    codebook: str,
-    out_scales: bool = True,
-    head_bits: Optional[float] = None,
-) -> Dict[str, Any]:
-    """Build Hugging Face config.json quantization_config block for EXL3 checkpoints."""
-    cfg: Dict[str, Any] = {
-        "quant_method": "exl3",
-        "bits": round(float(bits), 4),
-        "out_scales": bool(out_scales),
-        "codebook": codebook.lower(),
-    }
-    if head_bits is not None:
-        cfg["head_bits"] = round(float(head_bits), 4)
-    return cfg
-
-
-def write_updated_config(
-    model_dir: Path,
-    out_dir: Path,
-    quant_cfg: Dict[str, Any],
-) -> Path:
-    """Copy or initialize config.json with quantization_config attached atomically."""
-    src = model_dir / "config.json"
-    cfg: Dict[str, Any] = json.loads(src.read_text(encoding="utf-8")) if src.is_file() else {}
-    cfg["quantization_config"] = quant_cfg
-    dst = out_dir / "config.json"
-    tmp = dst.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(cfg, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, dst)
-    return dst
-
-
-def _resume_key(prefix: str) -> str:
-    return hashlib.sha256(prefix.encode("utf-8")).hexdigest()[:24]
-
-
-def _save_resume_entry(resume_dir: Path, prefix: str, qt: QuantizedTensor) -> None:
-    resume_dir.mkdir(parents=True, exist_ok=True)
-    key = _resume_key(prefix)
-    meta = {
-        "prefix": prefix,
-        "k": qt.k,
-        "n": qt.n,
-        "halves": qt.halves,
-        "codebook": qt.codebook,
-        "trellis_len": len(qt.trellis_bytes),
-        "suh_len": len(qt.suh_bytes),
-        "svh_len": len(qt.svh_bytes),
-    }
-    header = json.dumps(meta, separators=(",", ":")).encode("utf-8")
-    dst = resume_dir / f"{key}.exl3tmp"
-    tmp = dst.with_suffix(".tmp")
-    with open(tmp, "wb") as f:
-        f.write(struct.pack("<I", len(header)))
-        f.write(header)
-        f.write(qt.trellis_bytes)
-        f.write(qt.suh_bytes)
-        f.write(qt.svh_bytes)
-    os.replace(tmp, dst)
-
-
-def _load_resume_entry(resume_dir: Path, prefix: str, expected_halves: int, codebook: str) -> Optional[QuantizedTensor]:
-    path = resume_dir / f"{_resume_key(prefix)}.exl3tmp"
-    if not path.is_file():
-        return None
-    data = path.read_bytes()
-    if len(data) < 4:
-        return None
-    hlen = struct.unpack_from("<I", data, 0)[0]
-    meta = json.loads(data[4 : 4 + hlen].decode("utf-8"))
-    if meta.get("prefix") != prefix or meta.get("halves") != expected_halves or meta.get("codebook") != codebook:
-        return None
-    at = 4 + hlen
-    t_bytes = data[at : at + meta["trellis_len"]]
-    at += meta["trellis_len"]
-    su_bytes = data[at : at + meta["suh_len"]]
-    at += meta["suh_len"]
-    sv_bytes = data[at : at + meta["svh_len"]]
-    stats = QuantStats(int(meta["k"]), int(meta["n"]), int(meta["k"]), int(meta["n"]), 0.0, 0.0, 0.0, 0.0, True)
-    return QuantizedTensor(
-        trellis=t_bytes, suh=su_bytes, svh=sv_bytes, k=int(meta["k"]), n=int(meta["n"]),
-        codebook=str(meta["codebook"]), stats=stats, halves=int(meta["halves"]),
-        trellis_bytes=t_bytes, suh_bytes=su_bytes, svh_bytes=sv_bytes,
-    )
-
-
-def _find_tensorfold_bin() -> Optional[Path]:
-    repo_bin = Path(__file__).resolve().parents[2] / "zig-out/bin/tensorfold"
-    if repo_bin.is_file():
-        return repo_bin
-    found = shutil.which("tensorfold")
-    return Path(found) if found else None
-
-
-def run_post_check(out_dir: Path) -> Dict[str, Any]:
-    """Run `tensorfold exl3 inspect` and `tensorfold info` when the tensorfold binary is available."""
-    tf_bin = _find_tensorfold_bin()
-    if tf_bin is None:
-        return {"ran": False, "reason": "tensorfold binary not found"}
-    results: Dict[str, Any] = {"ran": True, "binary": str(tf_bin), "commands": {}}
-    for sub in (["exl3", "inspect", str(out_dir)], ["info", str(out_dir)]):
-        proc = subprocess.run([str(tf_bin), *sub], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        results["commands"][" ".join(sub[:2])] = {
-            "returncode": proc.returncode,
-            "stdout": proc.stdout.strip(),
-            "stderr": proc.stderr.strip(),
-        }
-    return results
-
-
 def convert_model(
     model_dir: Union[str, Path], out_dir: Union[str, Path], bpw: float = 4.0, codebook: str = "mul1",
     backend: str = "auto", calib_file: Optional[str] = None, hessian_cache: Optional[str] = None,
@@ -429,10 +328,13 @@ def convert_model(
     rules: Sequence[Tuple[str, float]] = (), target_bpw: Optional[float] = None, out_scales: bool = True,
     refit_svh: bool = True, damp: float = 0.01, seed: int = 0, workspace_mib: int = 512,
     shard_gib: float = 4.0, resume: bool = False, quantize_head: bool = True, max_experts: Optional[int] = None,
-    fast_sram: bool = False, suh_alpha: float = 0.0, refine_pass: bool = False,
+    fast_sram: bool = False, suh_alpha: float = 0.0, svh_gamma: float = 0.0, refine_pass: bool = False,
+    per_group_g: bool = False, intra_tile_weights: bool = False, block_actorder: bool = False,
+    auto_codebook: bool = False, fisher_json: Optional[str] = None, fisher_safetensors: Optional[str] = None,
+    empirical_bpw: bool = False, homogeneous_moe: bool = False, batch_experts: int = 1,
     lib_path: Optional[Union[str, Path]] = None, post_check: bool = False, verbose: bool = True,
 ) -> Dict[str, Any]:
-    """Convert a Hugging Face safetensors checkpoint into a sharded EXL3 checkpoint on Metal."""
+    """Convert a Hugging Face safetensors checkpoint into a sharded EXL3 checkpoint on Metal/CUDA."""
     src_dir, dst_dir = Path(model_dir), Path(out_dir)
     dst_dir.mkdir(parents=True, exist_ok=True)
     reader = SafetensorsReader(src_dir)
@@ -441,44 +343,42 @@ def convert_model(
     for name in reader.order:
         meta = reader.tensors[name]
         if is_quantizable_tensor(name, meta.shape, include_head=quantize_head):
-            # HF Linear weights are stored as [out_features (N), in_features (K)].
             layers.append(LayerSpec(name=name, k=meta.shape[1], n=meta.shape[0]))
         elif is_stacked_expert_tensor(name, meta.shape):
             specs = unpack_stacked_expert_specs(name, meta.shape, max_experts=max_experts)
             stacked_specs[name] = specs
             layers.extend(specs)
-    planner = BitBudgetPlanner(
-        default_bpw=bpw, codebook=codebook, head_bits=head_bits, attn_bits=attn_bits,
-        mlp_bits=mlp_bits, expert_bits=expert_bits, rules=rules, target_bpw=target_bpw,
-    )
-    plan = planner.plan(layers)
-    if verbose:
-        print(f"[exl3] plan: {format_plan_summary(layers, plan)} (codebook={codebook})")
     calib_cfg = CalibrationConfig(
         backend=backend, calib_file=calib_file, hessian_cache=hessian_cache,
         num_samples=calib_samples, seq_len=calib_seq_len,
     )
     runner = CalibrationRunner(calib_cfg)
     cache: Optional[HessianCache] = runner.run(src_dir, cache_dir=hessian_cache, target_layers=[l.prefix for l in layers])
+    fisher_sens = load_fisher_sensitivities(fisher_json) if fisher_json else None
+    chan_sens = load_channel_fisher_map(fisher_safetensors)
+    planner = BitBudgetPlanner(
+        default_bpw=bpw, codebook=codebook, head_bits=head_bits, attn_bits=attn_bits,
+        mlp_bits=mlp_bits, expert_bits=expert_bits, rules=rules, target_bpw=target_bpw,
+        group_homogeneous_moe=homogeneous_moe,
+    )
+    plan: Dict[str, float] = {}
+    if target_bpw is not None and not empirical_bpw and fisher_sens is not None:
+        fixed = {l.name: fb for l in layers if (fb := planner.fixed_bits_for(l)) is not None}
+        plan = plan_weighted_mixed_bpw(
+            layers, target_bpw=target_bpw, sensitivities=fisher_sens, codebook=codebook,
+            min_bpw=2.0, max_bpw=6.0, fixed_overrides=fixed, group_homogeneous_moe=homogeneous_moe,
+        )
+    elif not (target_bpw is not None and empirical_bpw):
+        plan = planner.plan(layers)
     consumed_biases = {f"{l.prefix}.bias" for l in layers if f"{l.prefix}.bias" in reader.tensors}
     resume_dir = dst_dir / ".exl3_resume"
     writer = ShardedSafetensorsWriter(dst_dir, shard_gib=shard_gib)
     layer_reports: List[Dict[str, Any]] = []
+    cbs = ("mul1", "mcg") if auto_codebook else (codebook,)
     t0 = time.monotonic()
 
-    def _quant_and_emit(
-        quantizer: Exl3MetalQuantizer, prefix: str, bits: float, shape_2d: Tuple[int, int], w_loader: Any,
-        transpose_nk: bool = True,
-    ) -> None:
-        halves = int(round(bits * 2.0))
-        qt = _load_resume_entry(resume_dir, prefix, halves, codebook.lower()) if resume else None
-        if qt is None:
-            loaded = cache.load(prefix) if cache is not None else None
-            qt = quantizer.quantize_layer(
-                w_loader(), hessian=(loaded[0] if loaded is not None else None), bits=bits,
-                codebook=codebook, transpose_nk=transpose_nk, out_scales=out_scales, refit_svh=refit_svh,
-                damp=damp, seed=seed, shape=shape_2d, fast_sram=fast_sram, suh_alpha=suh_alpha, refine_pass=refine_pass,
-            )
+    def _record_and_emit(prefix: str, bits: float, qt: QuantizedTensor, from_resume: bool = False) -> None:
+        if not from_resume:
             if resume:
                 _save_resume_entry(resume_dir, prefix, qt)
             layer_reports.append({
@@ -495,13 +395,65 @@ def convert_model(
         )
         emit_exl3_layer(writer, prefix, qt, bias_f16=bias_f16)
 
+    def _quant_and_emit(
+        quantizer: Exl3MetalQuantizer, prefix: str, bits: float, shape_2d: Tuple[int, int], w_loader: Any,
+        transpose_nk: bool = True,
+    ) -> None:
+        halves = int(round(bits * 2.0))
+        qt = _load_resume_entry(resume_dir, prefix, halves, codebook.lower()) if (resume and not auto_codebook) else None
+        if qt is not None:
+            _record_and_emit(prefix, bits, qt, from_resume=True)
+            return
+        loaded = cache.load(prefix) if cache is not None else None
+        out_sens = chan_sens.get(prefix)
+        qt = quantize_best(
+            quantizer, w_loader(), hessian=(loaded[0] if loaded is not None else None), bits=bits,
+            codebooks=cbs, seeds=(seed,), transpose_nk=transpose_nk, out_scales=out_scales, refit_svh=refit_svh,
+            damp=damp, shape=shape_2d, fast_sram=fast_sram, suh_alpha=suh_alpha,
+            out_sens=out_sens, svh_gamma=svh_gamma if out_sens is not None else 0.0,
+            refine_pass=refine_pass, per_group_g=per_group_g, intra_tile_weights=intra_tile_weights,
+            block_actorder=block_actorder,
+        )
+        _record_and_emit(prefix, bits, qt)
+
     with Exl3MetalQuantizer(lib_path=lib_path, workspace_mib=workspace_mib) as quantizer:
+        if not plan and target_bpw is not None and empirical_bpw:
+            fixed = {l.name: fb for l in layers if (fb := planner.fixed_bits_for(l)) is not None}
+            plan = probe_and_plan_empirical(
+                quantizer, reader, layers, stacked_specs, cache, target_bpw, codebook, fisher_json,
+                out_scales, fast_sram, suh_alpha, seed, homogeneous_moe, fixed,
+            )
+        if verbose:
+            print(f"[exl3] plan: {format_plan_summary(layers, plan)} (codebook={codebook})")
         for name in reader.order:
             if name in consumed_biases:
                 continue
             meta = reader.tensors[name]
             if name in stacked_specs:
-                for idx, spec in enumerate(stacked_specs[name]):
+                specs = stacked_specs[name]
+                can_batch = (
+                    batch_experts > 1 and not auto_codebook and not resume and _np is not None
+                    and len(specs) > 1 and len({(s.k, s.n, s.transpose_nk, plan[s.name]) for s in specs}) == 1
+                )
+                if can_batch:
+                    s0 = specs[0]
+                    cnt = s0.n * s0.k
+                    shp = (s0.n, s0.k) if s0.transpose_nk else (s0.k, s0.n)
+                    for b0 in range(0, len(specs), batch_experts):
+                        chunk = specs[b0 : b0 + batch_experts]
+                        ws = [_np.frombuffer(reader.read_slice_f32_bytes(name, (b0 + i) * cnt, cnt), dtype="<f4").reshape(shp) for i in range(len(chunk))]
+                        hs_loaded = [cache.load(sp.prefix) if cache is not None else None for sp in chunk]
+                        hs = [_np.ascontiguousarray(h[0], dtype=_np.float32) for h in hs_loaded] if all(h is not None for h in hs_loaded) else None
+                        qts = quantizer.quantize_batch(
+                            ws, hessians=hs, bits=plan[s0.name], codebook=codebook, transpose_nk=s0.transpose_nk,
+                            out_scales=out_scales, refit_svh=refit_svh, damp=damp, seed=seed + b0,
+                            fast_sram=fast_sram, refine_pass=refine_pass, suh_alpha=suh_alpha,
+                            per_group_g=per_group_g, intra_tile_weights=intra_tile_weights, block_actorder=block_actorder,
+                        )
+                        for sp, qt in zip(chunk, qts):
+                            _record_and_emit(sp.prefix, plan[sp.name], qt)
+                    continue
+                for idx, spec in enumerate(specs):
                     count = spec.n * spec.k
                     shp = (spec.n, spec.k) if spec.transpose_nk else (spec.k, spec.n)
                     _quant_and_emit(
@@ -545,42 +497,6 @@ def convert_model(
     return summary
 
 
-def build_arg_parser() -> argparse.ArgumentParser:
-    """Create the CLI argument parser for tools/exl3_quant/convert.py."""
-    p = argparse.ArgumentParser(description="Convert a Hugging Face checkpoint to EXL3 using native Metal.")
-    p.add_argument("model", help="Path to source Hugging Face checkpoint directory.")
-    p.add_argument("--out", required=True, help="Destination directory for the EXL3 checkpoint.")
-    p.add_argument("--bpw", type=float, default=4.0, help="Default bits per weight (default: 4.0).")
-    p.add_argument("--target-bpw", type=float, default=None, help="Optimize mixed bit widths to hit target bpw.")
-    p.add_argument("--codebook", choices=tuple(CODEBOOK_MARKERS.keys()), default="mul1", help="EXL3 codebook.")
-    p.add_argument("--backend", choices=("auto", "mlx", "torch", "none"), default="auto", help="Calibration backend.")
-    p.add_argument("--calib-file", default=None, help="Local calibration file (.txt, .jsonl, .json, .bin).")
-    p.add_argument("--calib-samples", type=int, default=32, help="Number of calibration sequences.")
-    p.add_argument("--calib-seq-len", type=int, default=512, help="Calibration sequence length.")
-    p.add_argument("--hessian-cache", default=None, help="Directory for resumable on-disk Hessian cache.")
-    p.add_argument("--head-bits", type=float, default=None, help="Bit width override for lm_head/output.")
-    p.add_argument("--attn-bits", type=float, default=None, help="Bit width override for attention projections.")
-    p.add_argument("--mlp-bits", type=float, default=None, help="Bit width override for dense MLP projections.")
-    p.add_argument("--expert-bits", type=float, default=None, help="Bit width override for MoE expert projections.")
-    p.add_argument("--rule", action="append", default=[], help="Regex width override REGEX=BITS (repeatable).")
-    p.add_argument("--no-out-scales", action="store_true", help="Disable per-column RMS folding into svh.")
-    p.add_argument("--no-refit", action="store_true", help="Disable post-quantization svh least-squares refit.")
-    p.add_argument("--no-quantize-head", action="store_true", help="Leave lm_head unquantized.")
-    p.add_argument("--max-experts", type=int, default=None, help="Limit unpacked experts per stacked 3D MoE tensor.")
-    p.add_argument("--fast", action="store_true", help="Use 12-bit threadgroup-SRAM DDFSE Viterbi mode.")
-    p.add_argument("--suh-alpha", type=float, default=0.0, help="Hessian-salience suh exponent (0.0-0.35).")
-    p.add_argument("--refine-pass", action="store_true", help="Monotonic 2-pass svh refit + re-LDLQ.")
-    p.add_argument("--damp", type=float, default=0.01, help="Initial Hessian Cholesky relative damping.")
-    p.add_argument("--seed", type=int, default=0, help="Deterministic sign-flip RNG seed (0 = engine default).")
-    p.add_argument("--workspace-mib", type=int, default=512, help="Soft Metal workspace budget in MiB.")
-    p.add_argument("--shard-gib", type=float, default=4.0, help="Maximum output safetensors shard size in GiB.")
-    p.add_argument("--resume", action="store_true", help="Resume interrupted conversion using staging cache.")
-    p.add_argument("--lib", default=None, help="Explicit path to libtf_exl3_quant.dylib.")
-    p.add_argument("--post-check", action="store_true", help="Run tensorfold exl3 inspect/info after writing.")
-    p.add_argument("--quiet", action="store_true", help="Suppress progress output.")
-    return p
-
-
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """CLI entrypoint for model conversion."""
     args = build_arg_parser().parse_args(argv)
@@ -592,9 +508,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         target_bpw=args.target_bpw, out_scales=not args.no_out_scales, refit_svh=not args.no_refit,
         damp=args.damp, seed=args.seed, workspace_mib=args.workspace_mib, shard_gib=args.shard_gib,
         resume=args.resume, quantize_head=not args.no_quantize_head, max_experts=args.max_experts,
-        fast_sram=args.fast, suh_alpha=args.suh_alpha, refine_pass=args.refine_pass, lib_path=args.lib,
-        post_check=args.post_check, verbose=not args.quiet,
+        fast_sram=args.fast, suh_alpha=args.suh_alpha, svh_gamma=args.svh_gamma, refine_pass=args.refine_pass,
+        per_group_g=args.per_group_g, intra_tile_weights=args.intra_tile_weights, block_actorder=args.block_actorder,
+        auto_codebook=args.auto_codebook, fisher_json=args.fisher_json, fisher_safetensors=args.fisher_safetensors,
+        empirical_bpw=args.empirical_bpw, homogeneous_moe=args.homogeneous_moe, batch_experts=args.batch_experts,
+        lib_path=args.lib, post_check=args.post_check, verbose=not args.quiet,
     )
     return 0
+
+
 if __name__ == "__main__":
     sys.exit(main())

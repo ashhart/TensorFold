@@ -34,6 +34,19 @@ _HEAD_RE = re.compile(r"(?:^|\.)(?:lm_head|embed_out|output)(?:\.weight)?$")
 _EXPERT_RE = re.compile(
     r"(?:\.experts\.|\.switch_mlp\.|block_sparse_moe\.experts|feed_forward\.(?:up_proj|down_proj)\.\d+)"
 )
+_MOE_GROUP_EXPERTS_RE = re.compile(r"^(?P<head>.*\.experts)\.\d+\.(?P<proj>[^.]+)(?:\.weight)?$")
+_MOE_GROUP_ERGO_RE = re.compile(r"^(?P<head>.*feed_forward\.(?:up_proj|down_proj))\.\d+(?:\.weight)?$")
+
+
+def moe_group_key(name: str) -> Optional[str]:
+    """Return a shared MoE projection group key so homogeneous experts get identical widths (uniform_k2)."""
+    m = _MOE_GROUP_EXPERTS_RE.match(name)
+    if m is not None:
+        return f"{m.group('head')}.{m.group('proj')}"
+    m2 = _MOE_GROUP_ERGO_RE.match(name)
+    if m2 is not None:
+        return m2.group("head")
+    return None
 _ATTN_RE = re.compile(
     r"(?:self_attn|attn\.|attention\.(?:wqkv|wo)|(?:^|\.)(?:q|k|v|o|qkv|wq|wk|wv|wo|q_a|q_b|kv_a|kv_b)_proj)"
 )
@@ -226,6 +239,7 @@ class BitBudgetPlanner:
         expert_bits: Optional[float] = None,
         rules: Sequence[Tuple[str, float]] = (),
         target_bpw: Optional[float] = None,
+        group_homogeneous_moe: bool = False,
     ) -> None:
         self.codebook = codebook.lower()
         self.allowed = valid_bpw_for_codebook(self.codebook)
@@ -243,6 +257,7 @@ class BitBudgetPlanner:
             (re.compile(pat), snap_bpw(bits, self.codebook)) for pat, bits in rules
         ]
         self.target_bpw = target_bpw
+        self.group_homogeneous_moe = bool(group_homogeneous_moe)
 
     def fixed_bits_for(self, layer: LayerSpec) -> Optional[float]:
         """Return an explicit rule or role-override width for a layer, or None if free."""
@@ -289,40 +304,57 @@ class BitBudgetPlanner:
                 free_idx.append(i)
         if not free_idx or used_bits >= target_total_bits:
             return assignment
-        # Greedily upgrade the free layer with largest marginal distortion drop per extra bit.
-        step_index = {i: 0 for i in free_idx}
+        # Group free MoE experts sharing (layer, proj) into atomic units when hardware uniformity is enabled.
+        units: List[List[int]] = []
+        if self.group_homogeneous_moe:
+            grp_map: Dict[str, List[int]] = {}
+            for i in free_idx:
+                gk = moe_group_key(layers[i].name)
+                if gk is None:
+                    units.append([i])
+                else:
+                    if gk not in grp_map:
+                        grp_map[gk] = []
+                        units.append(grp_map[gk])
+                    grp_map[gk].append(i)
+        else:
+            units = [[i] for i in free_idx]
+        # Greedily upgrade the free unit with largest marginal distortion drop per extra bit.
+        step_index = [0] * len(units)
         num_widths = len(self.allowed)
         bit_tol = 1e-9 * max(1.0, target_total_bits)
         while True:
-            best_i = -1
+            best_u = -1
             best_next_idx = -1
             best_score = -1.0
             best_delta_bits = 0.0
             remaining = target_total_bits - used_bits
-            for i in free_idx:
-                cur_idx = step_index[i]
+            for u, members in enumerate(units):
+                cur_idx = step_index[u]
                 if cur_idx + 1 >= num_widths:
                     continue
-                layer = layers[i]
                 cur_w = self.allowed[cur_idx]
-                cur_d = _layer_distortion(layer, cur_w)
-                # Evaluate all higher candidate widths (handles non-convex curves cleanly).
+                unit_params = sum(layers[i].padded_numel for i in members)
+                cur_cost = sum(_layer_distortion(layers[i], cur_w) * layers[i].padded_numel for i in members)
                 for nxt_idx in range(cur_idx + 1, num_widths):
                     nxt_w = self.allowed[nxt_idx]
-                    delta_bits = (nxt_w - cur_w) * layer.padded_numel
+                    delta_bits = (nxt_w - cur_w) * unit_params
                     if delta_bits > remaining + bit_tol:
                         continue
-                    gain = max(cur_d - _layer_distortion(layer, nxt_w), 0.0) * layer.padded_numel
+                    nxt_cost = sum(_layer_distortion(layers[i], nxt_w) * layers[i].padded_numel for i in members)
+                    gain = max(cur_cost - nxt_cost, 0.0)
                     score = gain / delta_bits
                     if score > best_score:
                         best_score = score
-                        best_i = i
+                        best_u = u
                         best_next_idx = nxt_idx
                         best_delta_bits = delta_bits
-            if best_i < 0:
+            if best_u < 0:
                 break
-            step_index[best_i] = best_next_idx
-            assignment[layers[best_i].name] = self.allowed[best_next_idx]
+            step_index[best_u] = best_next_idx
+            new_w = self.allowed[best_next_idx]
+            for i in units[best_u]:
+                assignment[layers[i].name] = new_w
             used_bits += best_delta_bits
         return assignment
 
@@ -384,6 +416,7 @@ def plan_weighted_mixed_bpw(
     max_bpw: float = 6.0,
     num_layers: int = 0,
     fixed_overrides: Optional[Dict[str, float]] = None,
+    group_homogeneous_moe: bool = False,
 ) -> Dict[str, float]:
     """Allocate mixed bit widths within [min_bpw, max_bpw] using measured or structural sensitivities."""
     allowed = tuple(w for w in valid_bpw_for_codebook(codebook) if min_bpw - 1e-6 <= w <= max_bpw + 1e-6)
@@ -391,14 +424,49 @@ def plan_weighted_mixed_bpw(
         raise ValueError(f"No valid bit widths in [{min_bpw}, {max_bpw}] for codebook {codebook!r}")
     weighted: List[LayerSpec] = []
     for spec in layers:
+        w_sens = float(sensitivities[spec.name]) if (sensitivities and spec.name in sensitivities) else (
+            float(sensitivities[spec.prefix]) if (sensitivities and spec.prefix in sensitivities) else None
+        )
         if spec.proxy_errors:
-            weighted.append(spec)
+            if w_sens is not None:
+                mult = max(w_sens, 1e-12) ** 0.5
+                errs = {b: float(e) * mult for b, e in spec.proxy_errors.items()}
+                weighted.append(LayerSpec(name=spec.name, k=spec.k, n=spec.n, role=spec.role, proxy_errors=errs, transpose_nk=spec.transpose_nk))
+            else:
+                weighted.append(spec)
             continue
-        w_sens = float(sensitivities[spec.name]) if (sensitivities and spec.name in sensitivities) else layer_sensitivity_weight(spec.name, num_layers)
-        # Map scalar sensitivity into a synthetic proxy_error curve matching D(b) ~ w_sens * 2^(-1.95*b).
-        errs = {b: (max(w_sens, 1e-12) ** 0.5) * (2.0 ** (-0.975 * b)) for b in allowed}
+        sens_val = w_sens if w_sens is not None else layer_sensitivity_weight(spec.name, num_layers)
+        # Map scalar sensitivity into a synthetic proxy_error curve matching D(b) ~ sens_val * 2^(-1.95*b).
+        errs = {b: (max(sens_val, 1e-12) ** 0.5) * (2.0 ** (-0.975 * b)) for b in allowed}
         weighted.append(LayerSpec(name=spec.name, k=spec.k, n=spec.n, role=spec.role, proxy_errors=errs, transpose_nk=spec.transpose_nk))
     rules = [(f"^{re.escape(k)}$", v) for k, v in (fixed_overrides or {}).items()]
-    planner = BitBudgetPlanner(default_bpw=allowed[0], codebook=codebook, rules=rules, target_bpw=target_bpw)
+    planner = BitBudgetPlanner(
+        default_bpw=allowed[0], codebook=codebook, rules=rules, target_bpw=target_bpw,
+        group_homogeneous_moe=group_homogeneous_moe,
+    )
     planner.allowed = allowed
     return planner.optimize_target_bpw(weighted, target_bpw)
+
+
+def plan_empirical_mixed_bpw(
+    layers: Sequence[LayerSpec],
+    measured_curves: Dict[str, Dict[float, float]],
+    target_bpw: float,
+    fisher_sensitivities: Optional[Dict[str, float]] = None,
+    codebook: str = "mul1",
+    min_bpw: float = 2.0,
+    max_bpw: float = 6.0,
+    num_layers: int = 0,
+    fixed_overrides: Optional[Dict[str, float]] = None,
+    group_homogeneous_moe: bool = True,
+) -> Dict[str, float]:
+    """Allocate mixed bit widths combining GPU-probed empirical proxy curves with Fisher weights."""
+    enriched: List[LayerSpec] = []
+    for spec in layers:
+        curve = measured_curves.get(spec.name) or measured_curves.get(spec.prefix) or spec.proxy_errors
+        enriched.append(LayerSpec(name=spec.name, k=spec.k, n=spec.n, role=spec.role, proxy_errors=curve, transpose_nk=spec.transpose_nk))
+    return plan_weighted_mixed_bpw(
+        enriched, target_bpw=target_bpw, sensitivities=fisher_sensitivities, codebook=codebook,
+        min_bpw=min_bpw, max_bpw=max_bpw, num_layers=num_layers, fixed_overrides=fixed_overrides,
+        group_homogeneous_moe=group_homogeneous_moe,
+    )
