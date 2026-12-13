@@ -1,5 +1,7 @@
-//! Build targets for the native Metal EXL3 quantizer: host tests, GPU tests, C-ABI dylib, and engine module.
+//! Build targets for the native EXL3 quantizer (Metal & CUDA): host tests, GPU tests, C-ABI lib, engine module.
 const std = @import("std");
+const cuda_catalog = @import("cuda_kernels.zig");
+const cuda_fatbin = @import("cuda_fatbin.zig");
 
 /// Builds a tiny shim module exporting exl3_format symbols from an existing `core` module.
 pub fn exl3FormatShim(
@@ -152,4 +154,126 @@ pub fn engineModule(
             .{ .name = "exl3_format", .module = exl3_fmt },
         },
     });
+}
+
+fn attachQuantFatbins(mod: *std.Build.Module, ops: std.Build.LazyPath, vit: std.Build.LazyPath, beam: std.Build.LazyPath) void {
+    mod.addAnonymousImport("fatbin_exl3_quant_ops", .{ .root_source_file = ops });
+    mod.addAnonymousImport("fatbin_exl3_quant_viterbi", .{ .root_source_file = vit });
+    mod.addAnonymousImport("fatbin_exl3_quant_beam", .{ .root_source_file = beam });
+}
+
+/// Registers CUDA EXL3 quantizer C-ABI shared library (`exl3-quant-lib`) and live GPU test (`test-exl3-quant-cuda`).
+pub fn cudaTargets(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    nvcc: ?[]const u8,
+    version: ?std.Build.LazyPath,
+    sms: []const u8,
+) void {
+    const lib_step = b.step("exl3-quant-lib", "Build libtf_exl3_quant dynamic library for Python/C EXL3 quantization (CUDA)");
+    const test_step = b.step("test-exl3-quant-cuda", "Run native CUDA EXL3 quantizer GPU tests (requires -Dnvcc and NVIDIA GPU)");
+    const bin_step = b.step("build-exl3-quant-cuda-test", "Install tf-exl3-quant-cuda-test binary (for compute-sanitizer)");
+    const tool = nvcc orelse {
+        lib_step.dependOn(&b.addFail("exl3-quant-lib on CUDA needs -Dnvcc").step);
+        test_step.dependOn(&b.addFail("test-exl3-quant-cuda needs -Dnvcc").step);
+        bin_step.dependOn(&b.addFail("build-exl3-quant-cuda-test needs -Dnvcc").step);
+        return;
+    };
+    const ver = version orelse blk: {
+        const run = b.addSystemCommand(&.{ tool, "--version" });
+        run.has_side_effects = true;
+        break :blk run.captureStdOut(.{});
+    };
+    const ops_fb = cuda_fatbin.fatbin(b, tool, ver, cuda_catalog.standalone[3], sms);
+    const vit_fb = cuda_fatbin.fatbin(b, tool, ver, cuda_catalog.standalone[4], sms);
+    const beam_fb = cuda_fatbin.fatbin(b, tool, ver, cuda_catalog.standalone[5], sms);
+    const cuda_rt = @import("cuda_runtime.zig").runtime(b, target, optimize, &.{});
+
+    const exl3_core = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/exl3_core_exports.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    const exl3_fmt = exl3FormatShim(b, target, optimize, exl3_core);
+
+    const lib_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/exl3_quant/c_api.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "cuda", .module = cuda_rt },
+            .{ .name = "exl3_format", .module = exl3_fmt },
+        },
+    });
+    attachQuantFatbins(lib_mod, ops_fb, vit_fb, beam_fb);
+    const lib = b.addLibrary(.{ .name = "tf_exl3_quant", .linkage = .dynamic, .root_module = lib_mod });
+    lib_step.dependOn(&b.addInstallArtifact(lib, .{}).step);
+
+    const gpu_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/exl3_quant/cuda_gpu_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "cuda", .module = cuda_rt },
+            .{ .name = "exl3_format", .module = exl3_fmt },
+        },
+    });
+    attachQuantFatbins(gpu_mod, ops_fb, vit_fb, beam_fb);
+    const gpu_test = b.addTest(.{ .name = "tf-exl3-quant-cuda-test", .root_module = gpu_mod });
+    const gpu_run = b.addRunArtifact(gpu_test);
+    gpu_run.setCwd(b.path("."));
+    test_step.dependOn(&gpu_run.step);
+    bin_step.dependOn(&b.addInstallArtifact(gpu_test, .{}).step);
+}
+
+/// Cross-compiles the CUDA EXL3 quantizer C-ABI library and GPU tests on any host without NVCC or GPU execution.
+pub fn cudaHostCompile(
+    b: *std.Build,
+    cuda_target: std.Build.ResolvedTarget,
+    check_cuda: *std.Build.Module,
+) void {
+    const wf = b.addWriteFiles();
+    const ops_stub = wf.add("exl3_quant_ops_stub.fatbin", "");
+    const vit_stub = wf.add("exl3_quant_viterbi_stub.fatbin", "");
+    const beam_stub = wf.add("exl3_quant_beam_stub.fatbin", "");
+    const exl3_core = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/exl3_core_exports.zig"),
+        .target = cuda_target,
+        .optimize = .debug,
+        .link_libc = true,
+    });
+    const exl3_fmt = exl3FormatShim(b, cuda_target, .debug, exl3_core);
+    const lib_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/exl3_quant/c_api.zig"),
+        .target = cuda_target,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "cuda", .module = check_cuda },
+            .{ .name = "exl3_format", .module = exl3_fmt },
+        },
+    });
+    attachQuantFatbins(lib_mod, ops_stub, vit_stub, beam_stub);
+    const lib = b.addLibrary(.{ .name = "tf_exl3_quant_cuda_compile_only", .linkage = .dynamic, .root_module = lib_mod });
+
+    const test_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/exl3_quant/cuda_gpu_test.zig"),
+        .target = cuda_target,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "cuda", .module = check_cuda },
+            .{ .name = "exl3_format", .module = exl3_fmt },
+        },
+    });
+    attachQuantFatbins(test_mod, ops_stub, vit_stub, beam_stub);
+    const gpu_test = b.addTest(.{ .name = "tf-exl3-quant-cuda-compile-only", .root_module = test_mod });
+
+    const step = b.step("compile-exl3-quant-cuda", "Cross-compile CUDA EXL3 quantizer library and tests without NVCC");
+    step.dependOn(&lib.step);
+    step.dependOn(&gpu_test.step);
 }
