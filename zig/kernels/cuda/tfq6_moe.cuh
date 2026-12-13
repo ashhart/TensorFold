@@ -223,6 +223,19 @@ __device__ __forceinline__ void tfq6m_exact_proj(
     }
 }
 
+// The A8 helpers' sums into y's rows (m16n8k32's two n8 halves of this warp's 16 columns).
+__device__ __forceinline__ void tfq6m_put_a8(const float (&acc)[8], float (*y)[128], uint32_t nb, uint32_t warp, uint32_t lane) {
+    uint32_t g = lane >> 2, c0 = warp * 16u + ((lane & 3u) << 1);
+    if (g < nb) {
+        y[g][c0] = acc[0]; y[g][c0 + 1u] = acc[1];
+        y[g][c0 + 8u] = acc[4]; y[g][c0 + 9u] = acc[5];
+    }
+    if (g + 8u < nb) {
+        y[g + 8u][c0] = acc[2]; y[g + 8u][c0 + 1u] = acc[3];
+        y[g + 8u][c0 + 8u] = acc[6]; y[g + 8u][c0 + 9u] = acc[7];
+    }
+}
+
 // Normative A8 mma.sync.aligned.m16n8k32.s8 single-projection MoE helper (TILE_BM=16, 18.5 KiB SMEM).
 template <bool IS_INPUT_ROW>
 __device__ __forceinline__ void tfq6m_proj_a8_mma(
@@ -234,7 +247,7 @@ __device__ __forceinline__ void tfq6m_proj_a8_mma(
 ) {
     if (rate_x2 < 3u || rate_x2 > 12u) return;
     Tfq6LaneDesc d = tfq6_make_lane_desc(rate_x2, lane);
-    uint32_t g = lane >> 2, t = lane & 3u, t2 = t << 1;
+    uint32_t g = lane >> 2, t = lane & 3u;
     float acc[8] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
 
     for (uint32_t bc = 0u; bc < nbc; ++bc) {
@@ -285,15 +298,7 @@ __device__ __forceinline__ void tfq6m_proj_a8_mma(
         acc[6] = fmaf(static_cast<float>(d1[2]), sc1, acc[6]); acc[7] = fmaf(static_cast<float>(d1[3]), sc1, acc[7]);
         if (bc + 1u < nbc) __syncthreads();
     }
-    uint32_t c0 = warp * 16u + t2;
-    if (g < nb) {
-        y_out_sm[g][c0] = acc[0]; y_out_sm[g][c0 + 1u] = acc[1];
-        y_out_sm[g][c0 + 8u] = acc[4]; y_out_sm[g][c0 + 9u] = acc[5];
-    }
-    if (g + 8u < nb) {
-        y_out_sm[g + 8u][c0] = acc[2]; y_out_sm[g + 8u][c0 + 1u] = acc[3];
-        y_out_sm[g + 8u][c0 + 8u] = acc[6]; y_out_sm[g + 8u][c0 + 9u] = acc[7];
-    }
+    tfq6m_put_a8(acc, y_out_sm, nb, warp, lane);
 }
 
 // Solo M=1 fused gate+up+SwiGLU (2 KiB SMEM, 0 LUT, ping-pong 8-block parallel rotation, 0 bit diffs vs batched).
