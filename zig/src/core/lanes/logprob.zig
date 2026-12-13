@@ -72,6 +72,57 @@ pub fn bf16Row(l: []const u16, pick: u32, count: u8) Row {
     return r;
 }
 
+/// The row of f32 logits `l` for `pick`: the same fp64 normalizer, `count` best ids and lower-id ties as `bf16Row`.
+pub fn f32Row(l: []const f32, pick: u32, count: u8) Row {
+    var most: f64 = -std.math.inf(f64);
+    for (l) |w| most = @max(most, @as(f64, w));
+    var sum: f64 = 0;
+    for (l) |w| sum += @exp(@as(f64, w) - most);
+    const lse: f32 = @floatCast(most + @log(sum));
+    var r: Row = .{ .token = pick, .logprob = l[pick] - lse, .count = max_top };
+    var filled: usize = 0;
+    for (l, 0..) |x, id| {
+        if (filled == max_top and x <= r.logprobs[max_top - 1] + lse) continue;
+        var at = @min(filled, max_top - 1);
+        while (at > 0 and x > r.logprobs[at - 1] + lse) : (at -= 1) {
+            r.ids[at] = r.ids[at - 1];
+            r.logprobs[at] = r.logprobs[at - 1];
+        }
+        r.ids[at] = @intCast(id);
+        r.logprobs[at] = x - lse;
+        filled = @min(filled + 1, max_top);
+    }
+    r.count = @min(count, max_top);
+    return r;
+}
+
+test "an f32 row equals a bf16 row on bf16-representable logits, field for field" {
+    var b: [64]u16 = undefined;
+    for (&b, 0..) |*w, i| w.* = @intCast(@as(u32, @bitCast(@as(f32, @floatFromInt((i * 5) % 11)))) >> 16);
+    var f: [64]f32 = undefined;
+    for (&f, b) |*w, v| w.* = bf16(v);
+    for ([_]u8{ 1, 5, 20 }) |count| for ([_]u32{ 0, 7, 63 }) |pick| {
+        const want = bf16Row(&b, pick, count);
+        const got = f32Row(&f, pick, count);
+        try std.testing.expectEqual(want.token, got.token);
+        try std.testing.expectEqual(want.count, got.count);
+        try std.testing.expectEqual(want.rank, got.rank);
+        try std.testing.expectEqual(want.logprob, got.logprob);
+        try std.testing.expectEqualSlices(u32, want.ids[0..want.count], got.ids[0..got.count]);
+        try std.testing.expectEqualSlices(f32, want.logprobs[0..want.count], got.logprobs[0..got.count]);
+    };
+}
+
+test "an f32 row: the normalizer, twenty best ids, ties to the lower id" {
+    var l: [40]f32 = undefined;
+    for (&l, 0..) |*w, i| w.* = @floatFromInt(i % 7);
+    const r = f32Row(&l, 6, 20);
+    try std.testing.expectEqual(@as(u32, 6), r.ids[0]);
+    try std.testing.expectEqual(@as(u32, 13), r.ids[1]);
+    try std.testing.expectEqual(@as(u8, 20), r.count);
+    try std.testing.expect(r.logprobs[0] == r.logprob and r.logprobs[19] <= r.logprobs[18]);
+}
+
 test "a row reads the normalizer, the pick and the best ids from the backend's words" {
     var w: [words]u32 = @splat(0);
     w[0] = @bitCast(@as(f32, 2.5));

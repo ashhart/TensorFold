@@ -5,6 +5,10 @@ pub const attn_shape = @import("attn_shape.zig"); // prompt attention runs compl
 pub const csa2_attn = @import("metal/csa2_attn.zig"); // the CSA2 prompt encoder that launches them
 pub const csa2_sgmm = @import("metal/csa2_sgmm.zig");
 
+test {
+    _ = @import("metal/target_logprob.zig");
+}
+
 pub const host = impl.host;
 pub const pipelines = impl.pipelines;
 pub const glue = impl.glue;
