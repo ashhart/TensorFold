@@ -58,7 +58,7 @@ pub const specs = [_]PipeSpec{
 };
 
 pub fn compileOptions() mtl.CompileOptions {
-    var opts = mtl.CompileOptions.mlx();
+    var opts = if (@hasDecl(mtl, "mlx")) mtl.mlx() else mtl.CompileOptions.mlx();
     opts.math_functions = .precise;
     return opts;
 }
