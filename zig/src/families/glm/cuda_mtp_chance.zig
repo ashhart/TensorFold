@@ -1,4 +1,4 @@
-//! An MTP draft's chance under --mtp-confidence: the ranks' top-1 words with their softmax sums, read on rank 0.
+//! GLM MTP confidence from greedy rank sums or the sampled draw's full-row share and observed agreement.
 const std = @import("std");
 
 pub const Pick = struct { token: u32, chance: f64 = 1 };
@@ -44,3 +44,54 @@ test "mtp chance: the ranks' pick keeps greedy's order, and its chance is the so
     // one rank: its slice's sum alone
     try t.expectApproxEqRel(1.0 / 1.5, pick(&.{word(4, 7, 1.5)}, true).chance, 1e-12);
 }
+
+/// Score the existing picks on the gathered logits, reusing the idle prompt logprob buffer on the leader.
+pub fn score(e: anytype, rows: usize) !void {
+    const s = &e.smp;
+    try s.draws.logprobRows(e.stream, s.full.ptr, s.vocab, s.tok.ptr, 0, false, e.prompt_out.address, rows);
+}
+
+pub fn scoreOne(e: anytype) !f64 {
+    try score(e, 1);
+    try e.stream.synchronize();
+    return share(e.prompt_out.slice(u32), 0);
+}
+
+pub fn share(words: []const u32, row: usize) f64 {
+    const at = row * @import("lanes").logprob.words;
+    const z: f32 = @bitCast(words[at]);
+    const x: f32 = @bitCast(words[at + 1]);
+    if (!std.math.isFinite(z) or !std.math.isFinite(x)) return 0;
+    return @exp(@min(0, @as(f64, x) - z));
+}
+
+pub fn prior(s: *const @import("lanes").Stream) []const f64 {
+    return if (s.depth) |*d| d.p else &@import("lanes").config.default_prior;
+}
+
+/// Per stream and depth, separate a pick outweighing the rest of the vocabulary from all other picks.
+pub const Calibration = struct {
+    const depth = @import("lanes").depth;
+    const limit = @import("cuda_mtp_loop.zig").max_depth;
+    bins: [limit][2]?f64 = @splat(.{ null, null }),
+
+    fn group(q: f64) usize {
+        return @intFromBool(q > 1 - q);
+    }
+
+    pub fn estimate(c: *const Calibration, j: usize, q: f64, rates: []const f64) f64 {
+        return c.bins[j][group(q)] orelse rates[@min(j, rates.len - 1)];
+    }
+
+    /// Only a verified edge whose parents all matched has a label, including the first miss.
+    pub fn observe(c: *Calibration, scores: []const f64, drafts: []const u32, target: []const u32, rates: []const f64) void {
+        for (drafts, 0..) |tok, j| {
+            const q = scores[j];
+            const hit = tok == target[j];
+            const prev = c.estimate(j, q, rates);
+            const y: f64 = @floatFromInt(@intFromBool(hit));
+            c.bins[j][group(q)] = prev + (depth.Constants{}).depth_rate * (y - prev);
+            if (!hit) break;
+        }
+    }
+};

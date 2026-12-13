@@ -11,6 +11,7 @@ const engine = @import("cuda_engine.zig");
 const types = @import("cuda_engine_types.zig");
 const pick = @import("cuda_engine_pick.zig");
 const sampler = @import("cuda_sampler.zig");
+const chance = @import("cuda_mtp_chance.zig");
 const prompt_hold = @import("cuda_prompt_hold.zig");
 const Engine = engine.Engine;
 
@@ -218,7 +219,9 @@ fn drawLevel(e: *Engine, logits: u64, order: []const usize, parts: []const Draft
             const p = parts[idx];
             try e.bind(p.slot);
             try e.drawWhole(logits + row * e.share.vocab.len() * 2, 1, seqs[idx].st.pos + 1 + level, 0, p.out[level..][0..1]);
-            if (p.chances) |c| c[level] = 1;
+            if (p.chances) |c| {
+                c[level] = if (seqs[idx].sampling != null and e.share.rank == 0) try chance.scoreOne(e) else 1;
+            }
         }
         return;
     }
@@ -231,9 +234,11 @@ fn drawLevel(e: *Engine, logits: u64, order: []const usize, parts: []const Draft
     var s_firsts: [engine.max_shared]u64 = undefined;
     var ng: usize = 0;
     var ns: usize = 0;
+    var score = false;
     for (order, 0..) |idx, row| {
         const p = parts[idx];
         if (seqs[idx].sampling) |s| {
+            score = score or (p.chances != null and e.share.rank == 0);
             s_rows[ns] = row;
             s_idx[ns] = idx;
             s_rules[ns] = sampler.rule(s);
@@ -250,6 +255,7 @@ fn drawLevel(e: *Engine, logits: u64, order: []const usize, parts: []const Draft
     if (ns > 0) {
         try e.smp.gatherIndexed(e.stream, e.exchange(), e.spans, e.share.rank, logits, s_rows[0..ns], e.smp.full.ptr);
         try e.smp.launchMany(e.stream, s_rules[0..ns], s_firsts[0..ns]);
+        if (score) try chance.score(e, ns);
     }
     try e.stream.synchronize();
     try e.checkGathers();
@@ -265,9 +271,9 @@ fn drawLevel(e: *Engine, logits: u64, order: []const usize, parts: []const Draft
     if (ns > 0) {
         var s_toks: [engine.max_shared]u32 = undefined;
         try e.smp.tok.download(0, std.mem.sliceAsBytes(s_toks[0..ns]));
-        for (s_idx[0..ns], s_toks[0..ns]) |idx, tok| {
+        for (s_idx[0..ns], s_toks[0..ns], 0..) |idx, tok, row| {
             parts[idx].out[level] = tok;
-            if (parts[idx].chances) |c| c[level] = 1;
+            if (parts[idx].chances) |c| c[level] = if (score) chance.share(e.prompt_out.slice(u32), row) else 1;
         }
     }
 }
