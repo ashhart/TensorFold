@@ -10,6 +10,7 @@ const vk = owner_mod.vk;
 const beginCommandBuffer = owner_mod.Context.beginCommandBuffer;
 const default_buffer_usage = owner_mod.Context.default_buffer_usage;
 const waitIdle = owner_mod.Context.waitIdle;
+const dma = @import("gpu_dma_lifetime.zig");
 
 pub const Methods = struct {
     pub fn findMemoryType(self: *const Context, type_bits: u32, required: u32, preferred: u32, forbidden: u32) ?u32 {
@@ -165,6 +166,7 @@ pub const Methods = struct {
 
     pub fn upload(self: *Context, dst: Buffer, dst_offset: usize, data: []const u8) Error!void {
         if (data.len == 0) return;
+        try self.waitIdle();
         if (dst_offset + data.len > dst.len) return error.AllocFailed;
 
         if (dst.ptr) |p| {
@@ -183,7 +185,6 @@ pub const Methods = struct {
 
         const half = (staging.len / 2) & ~@as(usize, 4095);
         if (data.len > staging.len and half >= 4096) {
-            errdefer self.waitIdle() catch {};
             var slot_tick = [2]u64{ 0, 0 };
             var slot: usize = 0;
             var off: usize = 0;
@@ -204,11 +205,7 @@ pub const Methods = struct {
         while (off < data.len) {
             const chunk = @min(data.len - off, staging.len);
             @memcpy(staging.ptr.?[0..chunk], data[off..][0..chunk]);
-            self.flushMapped(staging, 0, chunk);
-            const cb = self.beginCommandBuffer();
-            cb.copyBuffer(dst, dst_offset + off, staging, 0, chunk);
-            try cb.commit();
-            try self.waitIdle();
+            try self.copyFromHostStaging(dst, dst_offset + off, staging, chunk);
             off += chunk;
         }
     }
@@ -223,10 +220,15 @@ pub const Methods = struct {
     ) Error!u64 {
         if (len == 0) return self.tick;
         if (dst_offset + len > dst.len or staging_offset + len > staging.len) return error.AllocFailed;
+        try dma.reserve(self, &.{ dst, staging });
         self.flushMapped(staging, staging_offset, len);
         const cb = self.beginCommandBuffer();
         cb.copyBuffer(dst, dst_offset, staging, staging_offset, len);
-        try cb.commit();
+        cb.commit() catch |err| {
+            if (self.uncertain_submission) dma.submitted(self, &.{ dst, staging });
+            return err;
+        };
+        dma.submitted(self, &.{ dst, staging });
         return self.tick;
     }
 
@@ -238,6 +240,7 @@ pub const Methods = struct {
 
     pub fn download(self: *Context, src: Buffer, src_offset: usize, out: []u8) Error!void {
         if (out.len == 0) return;
+        try self.waitIdle();
         if (src_offset + out.len > src.len) return error.AllocFailed;
 
         if (src.ptr) |p| {
@@ -258,7 +261,6 @@ pub const Methods = struct {
 
         const half = (staging.len / 2) & ~@as(usize, 4095);
         if (out.len > staging.len and half >= 4096) {
-            errdefer self.waitIdle() catch {};
             var pend_tick = [2]u64{ 0, 0 };
             var pend_off = [2]usize{ 0, 0 };
             var pend_len = [2]usize{ 0, 0 };
@@ -274,9 +276,14 @@ pub const Methods = struct {
                 }
                 const chunk = @min(out.len - off, half);
                 const stg_off = slot * half;
+                try dma.reserve(self, &.{ src, staging });
                 const cb = self.beginCommandBuffer();
                 cb.copyBuffer(staging, stg_off, src, src_offset + off, chunk);
-                try cb.commit();
+                cb.commit() catch |err| {
+                    if (self.uncertain_submission) dma.submitted(self, &.{ src, staging });
+                    return err;
+                };
+                dma.submitted(self, &.{ src, staging });
                 pend_tick[slot] = self.tick;
                 pend_off[slot] = off;
                 pend_len[slot] = chunk;
@@ -299,9 +306,14 @@ pub const Methods = struct {
         var off: usize = 0;
         while (off < out.len) {
             const chunk = @min(out.len - off, staging.len);
+            try dma.reserve(self, &.{ src, staging });
             const cb = self.beginCommandBuffer();
             cb.copyBuffer(staging, 0, src, src_offset + off, chunk);
-            try cb.commit();
+            cb.commit() catch |err| {
+                if (self.uncertain_submission) dma.submitted(self, &.{ src, staging });
+                return err;
+            };
+            dma.submitted(self, &.{ src, staging });
             try self.waitIdle();
             self.invalidateMapped(staging, 0, chunk);
             @memcpy(out[off..][0..chunk], staging.ptr.?[0..chunk]);
@@ -310,6 +322,7 @@ pub const Methods = struct {
     }
 
     pub fn freeBuffer(self: *Context, buf: Buffer) void {
+        if (buf.handle != vk.VK_NULL_HANDLE and dma.deferFree(self, buf)) return;
         if (buf.handle != vk.VK_NULL_HANDLE) {
             self.dev.destroyBuffer(self.device, buf.handle, null);
         }
