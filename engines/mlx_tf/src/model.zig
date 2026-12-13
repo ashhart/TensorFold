@@ -187,6 +187,7 @@ pub const Model = struct {
     p: Pipelines,
     fence: mtl.Fence,
     max_rows: u32,
+    verify_rows: u32,
     max_context: u32,
     sums_stride: u32,
     gu_parts: u32,
@@ -226,6 +227,9 @@ pub const Model = struct {
     // Per-linear-layer verify cache (holds q, k, v, decay, mix, raw qkv for fast commitKeep)
     gdn_verify_buf: Buffer,
     gdn_vl: GdnVerifyLayout,
+    // Single-layer prefill GDN scratch sized for full max_rows (512/1024) without bloating verify cache
+    gdn_prefill_buf: Buffer,
+    gdn_pf_vl: GdnVerifyLayout,
 
     // Optional 5-layer hidden taps for DFlash2 drafter ([5][max_rows][hidden] bf16)
     taps_buf: ?Buffer = null,
@@ -295,6 +299,8 @@ pub const Model = struct {
     pub var use_qmv_1: bool = true;
     pub var use_fused_1: bool = true;
     pub var use_split_k: bool = true;
+    pub var use_nosplit: bool = false;
+    pub var use_batched_moe: bool = false;
 
     pub const init = @import("model_init.zig").Methods.init;
 
@@ -314,6 +320,10 @@ pub const Model = struct {
     pub fn freeScratch(self: *Model) void {
         for (self.scratch_bufs.items) |b| b.deinit();
         self.scratch_bufs.deinit(self.a);
+    }
+
+    pub fn prefillChunkSize(self: *const Model) u32 {
+        return self.max_rows;
     }
 
     pub const reset = @import("model_io.zig").Methods.reset;

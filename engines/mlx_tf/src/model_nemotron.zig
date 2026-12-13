@@ -225,7 +225,7 @@ pub const Methods = struct {
                         enc.dispatchGroups(.{ .width = 1, .height = 1, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
                         enc.barrier();
 
-                        if (self.p.moe_expert_qk16_batched) |qk16_pso| {
+                        if ((if (Model.use_batched_moe) self.p.moe_expert_qk64_batched else null) orelse self.p.moe_expert_qk16_batched) |qk_moe_pso| {
                             const total_slots: u32 = rows * @as(u32, @intCast(c.num_experts_per_tok));
                             const moe_sums_stride: u32 = ((total_slots + 15) / 16) * 16;
 
@@ -246,7 +246,7 @@ pub const Methods = struct {
                             enc.barrier();
 
                             // M5 hardware tensor-unit fc1 + ReLU^2 -> moe_act_buf (contiguous bucketed order!)
-                            enc.setPipeline(qk16_pso);
+                            enc.setPipeline(qk_moe_pso);
                             enc.setBuffer(self.moe_x_buf, 0, 0);
                             enc.setRef(lw.moe.fc1_experts, 1);
                             enc.setBuffer(self.moe_sums_buf, 0, 2);
@@ -285,7 +285,7 @@ pub const Methods = struct {
                             enc.barrier();
 
                             // M5 hardware tensor-unit fc2 -> scatter directly to moe_out_buf[slot]!
-                            enc.setPipeline(qk16_pso);
+                            enc.setPipeline(qk_moe_pso);
                             enc.setBuffer(self.moe_act_buf, 0, 0);
                             enc.setRef(lw.moe.fc2_experts, 1);
                             enc.setBuffer(self.moe_sums_buf, 0, 2);
