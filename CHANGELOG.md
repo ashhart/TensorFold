@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+metal core: export artifact_resolution and drafter_release so Mac CLI tests compile (thanks @karthikodes)
+
 Qwen4 CUDA: opt-in EXL3 routed-expert and grouped shared-projection overlap with strict startup flag validation and fail-closed side-stream completion checks (off by default). Thanks to @aakaash9.
 
 Qwen27 Metal: expose reply gpu_seconds without TF_Q27_PROFILE
