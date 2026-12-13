@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+hip(exl3): add routed expert-stack rot_in/linear and fp16 plain linear kernels
+
 cuda: group native Qwen4 TFQ5 prefill rows by expert with budgeted scratch
 
 cuda: add sm_121a fused MoE router top-k kernel and host contract coverage
