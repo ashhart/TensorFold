@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../common/arch.hpp"
 #include "streams.hpp"
 
 // The sparse attention's indexer: pooled block keys, each row's block scores, and the blocks a row attends.
@@ -42,14 +43,104 @@ tf_fn_idx_pool(const void* raw, void* pooled, const float* scale, int kind, int 
     store(pooled, kind, slot * dims + d, rounded(y, kind));
 }
 
-// Wave w of block (x, y) scores block 8 x + w for rows 8 y ..: the sum over heads of relu(q . key) / sqrt(dims).
+#if defined(__gfx1151__) && TF_WAVE == 32
+// Match the generic lane's four unfused products and its xor butterfly, including the cross-row step.
+template <int Mask>
+__device__ __forceinline__ float fn_idx_xor(float x) {
+    return __int_as_float(__builtin_amdgcn_mov_dpp(__float_as_int(x), 0x160 + Mask, 0xf, 0xf, false));
+}
+
+__device__ __forceinline__ float fn_idx_dot(float4 q, float4 k) {
+    float x = 0.f;
+    x += q.x * k.x;
+    x += q.y * k.y;
+    x += q.z * k.z;
+    x += q.w * k.w;
+    const int bits = __float_as_int(x);
+    x += __int_as_float(__builtin_amdgcn_permlanex16(bits, bits, 0x76543210u, 0xfedcba98u, false, false));
+    x += fn_idx_xor<8>(x);
+    x += fn_idx_xor<4>(x);
+    x += fn_idx_xor<2>(x);
+    x += fn_idx_xor<1>(x);
+    return fmaxf(x, 0.f);
+}
+
+__device__ __forceinline__ float4 fn_idx_key(const void* keys, int kind, long long block, int lane) {
+    const long long i = block * 128 + lane;
+    return make_float4(load(keys, kind, i), load(keys, kind, i + 32),
+                       load(keys, kind, i + 64), load(keys, kind, i + 96));
+}
+
+// Transpose ownership on fully live tiles: each wave supplies one key, then scores all eight keys for one row.
+__device__ __forceinline__ void fn_idx_scores128(const float* q, const void* pooled, const int* complete, float* scores,
+                                                int kind, int r0, int r1, int b0, int blocks, long long stride, int top,
+                                                float4* shared, const void* row_pooled = nullptr,
+                                                const int* pos0 = nullptr, int ratio = 1, int extra = 0) {
+    int lo = min(blocks, complete[r0]);
+#pragma unroll
+    for (int i = 1; i < 8; ++i) {
+        if (r0 + i >= r1) break;
+        const int n = complete[r0 + i];
+        lo = min(lo, n);
+    }
+    const int lane = threadIdx.x & 31, wave = tf::subwave_id(threadIdx.x);
+    const int base = pos0 ? pos0[0] / ratio : blocks;
+    const int b = b0 + wave, last = b0 + kFnWaves - 1;
+    // Keep one key per wave for single queries, partial tiles and the tree's per-row suffix.
+    if (r1 == r0 + 1 || lo <= top || last >= lo || last >= base) {
+        if (b >= blocks || (b >= base && b - base >= extra)) return;
+        for (int r = r0; r < r1; ++r) {
+            if (complete[r] <= top || b >= complete[r]) continue;
+            const long long slot = static_cast<long long>(r) * extra + (b - base);
+            const float4 key = b < base ? fn_idx_key(pooled, kind, b, lane)
+                                        : fn_idx_key(row_pooled, kind, slot, lane);
+            float total = 0.f;
+#pragma unroll
+            for (int h = 0; h < 4; ++h) {
+                const float* p = q + static_cast<long long>(r) * 512 + h * 128 + lane;
+                total += fn_idx_dot(make_float4(p[0], p[32], p[64], p[96]), key);
+            }
+            if (lane == 0) scores[r * stride + b] = total / sqrtf(128.f);
+        }
+        return;
+    }
+
+    shared[threadIdx.x] = fn_idx_key(pooled, kind, b, lane);
+    __syncthreads();
+    const int r = r0 + wave;
+    if (r >= r1) return;
+    float4 keys[kFnWaves];
+    float query[4][4];
+#pragma unroll
+    for (int h = 0; h < 4; ++h) {
+        const float* p = q + static_cast<long long>(r) * 512 + h * 128 + lane;
+#pragma unroll
+        for (int d = 0; d < 4; ++d) query[h][d] = p[d * 32];
+    }
+#pragma unroll
+    for (int j = 0; j < kFnWaves; ++j) keys[j] = shared[j * 32 + lane];
+    float totals[kFnWaves] = {};
+#pragma unroll 1
+    for (int h = 0; h < 4; ++h) {
+        const float4 v = make_float4(query[h][0], query[h][1], query[h][2], query[h][3]);
+#pragma unroll
+        for (int j = 0; j < kFnWaves; ++j) totals[j] += fn_idx_dot(v, keys[j]);
+    }
+    if (lane == 0) {
+#pragma unroll
+        for (int j = 0; j < kFnWaves; ++j) scores[r * stride + b0 + j] = totals[j] / sqrtf(128.f);
+    }
+}
+#endif
+
+// Generic wave w scores block 8 x + w for rows 8 y ..: the sum over heads of relu(q . key) / sqrt(dims).
 extern "C" __global__ void __launch_bounds__(kFnThreads)
 tf_fn_idx_scores(const float* q, const void* pooled, const int* complete, float* scores, int kind, int rows, int heads,
                  int dims, int blocks, long long stride, int top) {
     constexpr int kMost = 8;
     // the block's rows of q, staged once for its eight waves when they fit
     constexpr int kStage = 512;
-    __shared__ float qs[8 * kStage];
+    __shared__ __align__(16) float qs[8 * kStage];
     const int lane = threadIdx.x & 31;
     const int b0 = blockIdx.x * kFnWaves, b = b0 + (threadIdx.x >> 5);
     const int r0 = blockIdx.y * 8, r1 = min(rows, r0 + 8);
@@ -57,6 +148,13 @@ tf_fn_idx_scores(const float* q, const void* pooled, const int* complete, float*
     if (b0 < blocks)
         for (int r = r0; r < r1; ++r) tile = tile || (complete[r] > top && b0 < complete[r]);
     if (!tile) return;
+#if defined(__gfx1151__) && TF_WAVE == 32
+    if (heads == 4 && dims == 128 && (kind == 2 || kind == 1)) {
+        fn_idx_scores128(q, pooled, complete, scores, kind, r0, r1, b0, blocks, stride, top,
+                         reinterpret_cast<float4*>(qs));
+        return;
+    }
+#endif
     const int width = heads * dims;
     const bool staged = width <= kStage;
     if (staged)

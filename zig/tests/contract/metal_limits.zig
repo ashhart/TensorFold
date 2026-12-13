@@ -460,6 +460,10 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     } else if (std.mem.startsWith(u8, d.name, "qwen27 ")) {
         if (!assemble) return undefined;
         text = if (std.mem.eql(u8, d.name, "qwen27 copy q27_stack")) tf.qwen27.quant_stack.stack_source else if (has(d.name, " copy ")) tf.qwen27.runtime_sources.copy else if (has(d.name, " norm steer ")) try @import("metal_q27_limits.zig").specialize(a, tf.qwen27.runtime_sources.norm_steer, "constexpr int K=5120;") else if (has(d.name, " moe rows ")) tf.qwen27.moe_gpu.rows_source else if (has(d.name, " moe ")) tf.qwen27.runtime_sources.moe else tf.qwen27.runtime_sources.glue;
+    } else if (std.mem.startsWith(u8, d.name, "metal mlx_tf tfq5 ")) {
+        if (!assemble) return undefined;
+        const text_tfq5 = @import("mlx_tf_kernels").tfq5;
+        return .{ .decl = d, .function = fun, .here = text_tfq5, .pre_m5 = text_tfq5, .language = .{ 3, 1 } };
     } else if (std.mem.startsWith(u8, d.name, "metal pair ")) {
         if (!assemble) return undefined;
         text = sources.core_pair_rows;

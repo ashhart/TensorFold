@@ -78,7 +78,7 @@ pub fn loadConfigured(gpa: Allocator, io: std.Io, model_dir: []const u8, dump_di
     const existing = device.allocated();
     var base_extra = try std.math.add(u64, requested, existing);
     var plain = try memory.budgetLiveForShape(admitted.shape, admitted.has_mtp, weights, selected.capacity, inventory, base_extra, existing, selected.sibling(paired));
-    const ram = std.process.totalSystemMemory() catch null;
+    const ram = mtl.ResidencySet.totalRam();
     const limit_text: ?[]const u8 = if (platform.c.getenv("FLASHNEXT_LOAD_LIMIT_GB")) |v| std.mem.span(v) else null;
     const cache = @import("rotary_cache.zig");
     var pool_fitted = false;

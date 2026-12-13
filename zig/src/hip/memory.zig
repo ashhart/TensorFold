@@ -19,6 +19,11 @@ pub fn usage(reset_peak: bool) Usage {
     return .{ .device = device_bytes, .host = host_bytes, .peak = peak_bytes };
 }
 
+/// Device bytes held or freed outside DeviceBuffer (virtual memory's physical pages), in the same counts.
+pub fn account(held: usize, freed: usize) void {
+    count(true, held, freed);
+}
+
 fn count(device: bool, held: usize, freed: usize) void {
     lock();
     defer counts_lock.unlock();
@@ -59,6 +64,14 @@ pub const DeviceBuffer = struct {
         if (self.ptr != null) _ = self.r.api.hipFree(self.ptr);
         count(true, 0, self.len);
         self.* = undefined;
+    }
+
+    /// Keep the buffer and accounting intact when the driver cannot confirm its release.
+    pub fn freeChecked(self: *DeviceBuffer) runtime.Error!void {
+        if (self.ptr != null) try runtime.check(self.r.api.hipFree(self.ptr));
+        count(true, 0, self.len);
+        self.ptr = null;
+        self.len = 0;
     }
 
     /// The device address of the first byte, as kernel arguments take it.

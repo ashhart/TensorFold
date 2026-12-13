@@ -86,8 +86,9 @@ pub fn run(r: *Runner, round: *const Round, head: forward.Head, accepted: bool) 
         r.failed = true;
         return err;
     };
+    r.gpu_seconds += r.last_gpu_seconds + (if (r.model.ane) |share| share.gpu_seconds - handed else 0);
     if (r.trace) |t| {
-        r.gpu_seconds += r.last_gpu_seconds + (t.spanned - spanned) + (if (r.model.ane) |share| share.gpu_seconds - handed else 0);
+        r.gpu_seconds += t.spanned - spanned;
         t.round();
     }
     if (r.capture_taps) {

@@ -114,7 +114,7 @@ fn image(a: std.mem.Allocator, io: std.Io, group_name: []const u8, profile_name:
     defer ctx.deinit();
     var arch_buffer: [256]u8 = undefined;
     const arch = try hip.Device.archName(&r, 0, &arch_buffer);
-    if (!std.mem.eql(u8, arch, hip.kernels.arch)) {
+    if (!select.runsOn(hip.kernels.arch, arch)) {
         const say = "FAIL image {s}: this GPU is {s}, the kernels are built for {s}\n";
         std.debug.print(say, .{ group_name, arch, hip.kernels.arch });
         return 1;
@@ -148,7 +148,7 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     defer ctx.deinit();
     var arch_buffer: [256]u8 = undefined;
     const arch = try hip.Device.archName(&r, 0, &arch_buffer);
-    if (!std.mem.eql(u8, arch, hip.kernels.arch)) {
+    if (!select.runsOn(hip.kernels.arch, arch)) {
         const say = "FAIL kernel-contract: this GPU is {s}, the kernels are built for {s}\n";
         std.debug.print(say, .{ arch, hip.kernels.arch });
         return 1;
@@ -432,10 +432,20 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     };
     defer for (&sparse) |*x| x.deinit();
     for (&sparse) |*x| try kernels.append(a, x.kernel());
-    var idx_scores: [2]idx_k.IdxScores = undefined;
+    var idx_scores: [std.enums.values(idx_k.Fault).len]idx_k.IdxScores = undefined;
     for (&idx_scores, std.enums.values(idx_k.Fault)) |*x, fault| x.* = .init(a, &r, s, &l, fault);
     defer for (&idx_scores) |*x| x.deinit();
-    for (&idx_scores) |*x| try kernels.append(a, x.kernel());
+    for (&idx_scores) |*x| {
+        try x.bindBaseline(ctl);
+        try kernels.append(a, x.kernel());
+    }
+    var idx_tree: [std.enums.values(idx_k.Fault).len]idx_k.IdxScores = undefined;
+    for (&idx_tree, std.enums.values(idx_k.Fault)) |*x, fault| x.* = .initMode(a, &r, s, &l, .fp32_tree, fault);
+    defer for (&idx_tree) |*x| x.deinit();
+    for (&idx_tree) |*x| {
+        try x.bindBaseline(ctl);
+        try kernels.append(a, x.kernel());
+    }
     var idx_scores_wmma: [4]idx_k.IdxScores = undefined;
     idx_scores_wmma[0] = .initMode(a, &r, s, &l, .wmma_bf16, .none);
     idx_scores_wmma[1] = .initMode(a, &r, s, &l, .wmma_bf16, .one_head_short);

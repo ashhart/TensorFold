@@ -14,7 +14,7 @@ const Pending = struct { cb: mtl.CommandBuffer, t_enc: u64, committed: u64 };
 
 /// Token from `from` (null: the ids as set), pick into `to`; after a round it waits on the fence, not the event.
 fn plainRound(e: *Engine, x: *fwd.Ctx, from: ?Ref, to: Ref, pos: u32) Pending {
-    const t_enc = platform.c.mach_absolute_time();
+    const t_enc = platform.machAbsoluteTime();
     const fence = e.round_fence.?;
     const cb = e.queue.commandBuffer();
     if (from == null and e.ev > 0) cb.waitFor(e.event, e.ev);
@@ -37,7 +37,7 @@ fn plainRound(e: *Engine, x: *fwd.Ctx, from: ?Ref, to: Ref, pos: u32) Pending {
     e.ev += 1;
     b.cb.signal(e.event, e.ev);
     b.cb.commit();
-    e.committed = platform.c.mach_absolute_time();
+    e.committed = platform.machAbsoluteTime();
     return .{ .cb = b.cb, .t_enc = t_enc, .committed = e.committed };
 }
 

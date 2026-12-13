@@ -84,6 +84,13 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const dtype_core = coreModule(b, b.graph.host);
     dtype.addImport("core", dtype_core);
     dtype.addImport("hip", hostRuntime(b, b.graph.host, .Debug, dtype_core));
+    const compiler_binding = b.addSystemCommand(&.{ "python3", "-m", "unittest", "discover", "-s", "tools/tests", "-p", "test_gfx942_compiler.py", "-v" });
+    compiler_binding.setEnvironmentVariable("PYTHONDONTWRITEBYTECODE", "1");
+    b.step("test-hip-gfx942-compiler-host", "Exact compiler tuple and changed-version refusal controls").dependOn(&compiler_binding.step);
+    const metadata = b.createModule(.{ .root_source_file = b.path("zig/src/core/contract/hsaco.zig"), .target = b.graph.host, .link_libc = true });
+    b.step("test-hip-gfx942-code-object-host", "AMDGPU ELF metadata and independent AGPR/VGPR round trip").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = metadata })).step);
+    const resources = b.createModule(.{ .root_source_file = b.path("zig/hip_gfx942_records_host.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "core", .module = dtype_core }, .{ .name = "hip", .module = dtype.import_table.get("hip").? }, .{ .name = "hip_controls", .module = b.createModule(.{ .root_source_file = b.path("zig/hip_gfx942_controls_host.zig") }) } } });
+    b.step("test-hip-gfx942-resource-host", "Measured gfx942 resources joined against actual serving launch symbols").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = resources, .filters = &.{"gfx942 resources:"} })).step);
     const dtype_run = b.addRunArtifact(b.addTest(.{ .root_module = dtype }));
     hip_host.dependOn(&dtype_run.step);
     b.step("test-hip-audit-scope-host", "Measured RDNA audit scope, RED controls and explicit gfx942 refusal").dependOn(&dtype_run.step);
@@ -159,6 +166,9 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     b.step("hip-dense-tune", "Time the dot2 and WMMA BF16 dense tiles at Qwen3-8B's shapes (-Dhip-arch)").dependOn(&dense_tune_run.step);
     const stub_kernels = b.createModule(.{ .root_source_file = b.addWriteFiles().add("kernels.zig", stub) });
     const host = engineModules(b, b.graph.host, .Debug, stub_kernels, null);
+    const exl3_exact = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/hip/kernel_tests/exl3_exact.zig"), .target = b.graph.host }) }));
+    b.step("test-hip-exl3-exact-host", "The actual serial byte gate rejects one-ULP and length corruption").dependOn(&exl3_exact.step);
+    hip_host.dependOn(&exl3_exact.step);
     const body_images = b.createModule(.{ .root_source_file = b.addWriteFiles().add("gfx942-compile-kernels.zig", b.fmt("pub const arch = \"gfx942\";\npub const images: [{d}][]align(8) const u8 = @splat(&.{{}});\n", .{groups.len})) });
     const body_tests = b.createModule(.{ .root_source_file = b.path("zig/src/hip/kernel_tests.zig"), .target = b.graph.host, .link_libc = true });
     body_tests.addCSourceFile(.{ .file = b.path("zig/src/hip/device_arch_stub.c"), .flags = &.{} });
@@ -204,10 +214,13 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     test_step.dependOn(&family_host.step);
     b.step("test-qwen35-hip-host", "Qwen HIP family CPU tests with inert kernels").dependOn(&family_host.step);
     b.step("test-qwen35-hip-faults-host", "Qwen HIP page-reference rollback without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.family, .filters = &.{"Qwen HIP page faults:"} })).step);
+    b.step("test-flashnext-qsa-default-host", "Receiving main QSA fallback before scratch or candidate dispatch").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext, .filters = &.{"QSA default:"} })).step);
     const flashnext_host = b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext }));
     test_step.dependOn(&flashnext_host.step);
     b.step("test-flashnext-admission-hip-host", "Flash Next format and capacity admission without devices or loopback").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext, .filters = &.{"admission:"} })).step);
     b.step("test-flashnext-hip-host", "Flash Next HIP family CPU tests with inert kernels").dependOn(&flashnext_host.step);
+    b.step("test-flashnext-kv-retirement-hip-host", "Real VMM and flush wrapper failure propagation without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext, .filters = &.{"HIP KV retirement:"} })).step);
+    b.step("test-flashnext-kv-pages-hip-host", "KV page growth, pressure, clear rollback and flush retry without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext, .filters = &.{ "a slot maps its fixed runs", "a stream waits (LaneMemory)", "a page whose clear fails", "after a failed flush no page", "the served layout: 10 sparse layers" } })).step);
     b.step("test-flashnext-proposal-hip-host", "Original Flash Next HIP IDs and head-row spans without device runtime").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext, .filters = &.{"Flash Next proposal:"} })).step);
     b.step("test-flashnext-staging-hip-host", "Flash Next prompt staging holds the MTP head's uploads after a chunk, or falls back below").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext, .filters = &.{"Flash Next staging:"} })).step);
     b.step("test-flashnext-prefix-hip-host", "Flash Next HIP prompt-store offer to LaneHost without GPU execution").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext, .filters = &.{"Flash Next HIP offers its real prompt store"} })).step);

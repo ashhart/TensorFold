@@ -99,7 +99,9 @@ pub const Fx = struct {
             .drafts = if (e.weights.model.taps.n > 0) 0 else facts_mod.capDrafts(e.o.policy.mtp.drafts),
         };
         errdefer f.ones.free();
-        if (e.weights.model.mtp != null and e.weights.model.taps.n == 0) f.draft_ids = try load.draftIds(gpa);
+        if (e.weights.model.mtp) |h| if (e.weights.model.taps.n == 0) {
+            f.draft_ids = try @import("draft_head.zig").headIds(gpa, h.draft.n, h.dims.vocab);
+        };
         return f;
     }
 
@@ -162,6 +164,7 @@ pub const Fx = struct {
             .queue = queueFn,
             .read = readFn,
             .verify = verifyFn,
+            .grow = @import("kv_pages.zig").grow,
             .keep = keepFn,
             .draft = draftFn,
             .tree = heldFn,
@@ -255,6 +258,7 @@ pub const Fx = struct {
         while (f.slotBusy(slot, gop.key_ptr.*)) slot += 1;
         const caches = try e.lease(slot);
         errdefer e.unlease(caches);
+        if (caches.paged) |pg| try pg.admit(total, prompt.len); // LaneMemory: the request waits for pages
         var head: ?cache.Caches = if (m.taps.n == 0) if (m.mtp) |*h| try head_mod.caches(
             f.gpa,
             &e.driver,
@@ -520,6 +524,9 @@ pub const Fx = struct {
     fn keepFn(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32) anyerror!void {
         const f = of(ptr);
         states.settle(f);
+        var items: [forward.max_segs]@import("anchor.zig").KeepItem = undefined;
+        var kept_lanes: [forward.max_segs]*Lane = undefined;
+        var n: usize = 0;
         for (windows, paths) |w, path| {
             const lane = f.lanes.get(w.stream) orelse return error.UnknownStream;
             const p = lane.pending orelse continue;
@@ -527,12 +534,18 @@ pub const Fx = struct {
             if (p.is_tree or !is_prefix) {
                 if (f.link != null) return error.TreesNotBuilt;
                 if (f.e.tail) |*t| t.clear();
+                try f.e.flushPending(&lane.caches);
                 try tree.keepTree(f.e, &lane.caches, p.tokens[0..p.rows], path, is_prefix);
                 lane.pending = null;
             } else {
-                try f.mark(lane, path.len);
+                if (f.link != null) try f.send(&.{ @backingInt(worker.Op.keep), lane.id, @intCast(path.len), @intCast(p.rows) });
+                items[n] = .{ .caches = &lane.caches, .tokens = p.tokens[0..p.rows], .kept = path.len };
+                kept_lanes[n] = lane;
+                n += 1;
             }
         }
+        if (n > 0) try f.e.keepWindows(items[0..n]);
+        for (kept_lanes[0..n]) |lane| lane.pending = null;
     }
 
     /// The head absorbs each stream's kept rows (residual streams and the token after each), then chains its drafts.

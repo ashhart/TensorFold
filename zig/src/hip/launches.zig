@@ -46,6 +46,8 @@ const draw = @import("launches/draw.zig");
 const tp = @import("launches/tp.zig");
 const flashnext = @import("launches/flashnext.zig");
 pub const flashnext_tree = @import("launches/flashnext_tree.zig");
+pub const flashnext_decode = @import("launches/flashnext_decode.zig");
+pub const anchor = @import("launches/anchor.zig");
 const mamba = @import("launches/mamba.zig");
 const nemotron_moe = @import("launches/nemotron_moe.zig");
 const columns = @import("launches/columns.zig");
@@ -64,6 +66,11 @@ pub const score_rows = plan.score_rows;
 /// Rows of one slot a block of the shared-row values kernels takes.
 pub const apply_rows = plan.apply_rows;
 pub const PlanKeep = plan.Keep;
+pub const GdnConvPlan1Args = plan.GdnConvPlan1Args;
+pub const AnchorSlot = anchor.AnchorSlot;
+pub const AnchorRound = anchor.AnchorRound;
+pub const ConvRingArgs = anchor.ConvRingArgs;
+pub const GdnConvAnchorArgs = anchor.GdnConvAnchorArgs;
 /// The stream tile's columns a lane, for launches that copy its geometry.
 pub const stream_pick = @import("launches/stream_pick.zig");
 
@@ -122,6 +129,8 @@ pub const Launcher = struct {
     fnx: flashnext.Fns,
     /// Flash Next's tree-speculative kernels (in the flashnext code object).
     fnx_tree: flashnext_tree.Fns,
+    /// Flash Next decode/batch QSA, fast indexer, and PLE batch/shift kernels + arrival flags.
+    fnx_dec: flashnext_decode.Fns,
     /// Nemotron's Mamba-2 mixer kernels.
     mamba: mamba.Fns,
     /// Nemotron-H's MoE pick and relu^2 (nemotron_moe.hpp).
@@ -159,7 +168,14 @@ pub const Launcher = struct {
         keep: Function,
         gather: Function,
         gdn: [2]Function, // dk 128, 16
+        gdn1: Function,
+        gdn_conv1: Function,
+        gdn_conv1_b1: Function,
         gdn_replay: [2]Function, // dk 128, 16
+        gdn_anchor: Function,
+        gdn_anchor_flush: Function,
+        gdn_conv_anchor: Function,
+        gdn_conv_anchor_m8: Function,
         page_write: Function,
         page_gather: Function,
     };
@@ -173,6 +189,9 @@ pub const Launcher = struct {
         rms2: Function,
         gnorm_out: Function,
         select: Function,
+        select_route: Function,
+        conv_split_ring: Function,
+        conv_flush_ring: Function,
     };
 
     const Ops = struct {
@@ -237,7 +256,7 @@ pub const Launcher = struct {
         l.fuse = choices.fuse;
         l.wide = choices.wide;
         l.edge = edge_pass;
-        l.dec = .{ .router = .{ try dec.function("tf_router_decode_f16"), try dec.function("tf_router_decode_bf16") }, .router_bf16 = .{ try dec.function("tf_router_bf16_f16"), try dec.function("tf_router_bf16") }, .tail = try dec.function("tf_tail"), .conv_split = try dec.function("tf_conv_split"), .rms2 = try dec.function("tf_rms2"), .gnorm_out = try dec.function("tf_gnorm_out"), .select = try dec.function("tf_select_decode") };
+        l.dec = .{ .router = .{ try dec.function("tf_router_decode_f16"), try dec.function("tf_router_decode_bf16") }, .router_bf16 = .{ try dec.function("tf_router_bf16_f16"), try dec.function("tf_router_bf16") }, .tail = try dec.function("tf_tail"), .conv_split = try dec.function("tf_conv_split"), .rms2 = try dec.function("tf_rms2"), .gnorm_out = try dec.function("tf_gnorm_out"), .select = try dec.function("tf_select_decode"), .select_route = try dec.function("tf_moe_select_route"), .conv_split_ring = try dec.function("tf_conv_split_ring"), .conv_flush_ring = try dec.function("tf_conv_flush_ring") };
         l.plan = .{
             .kv_write = try pl.function("tf_plan_kv_write"),
             .kv_write_act = try pl.function("tf_plan_kv_write_act"),
@@ -259,7 +278,14 @@ pub const Launcher = struct {
             .keep = try pl.function("tf_plan_keep"),
             .gather = try pl.function("tf_plan_gather"),
             .gdn = .{ try gd.function("tf_gdn_plan_128"), try gd.function("tf_gdn_plan_16") },
+            .gdn1 = try gd.function("tf_gdn_plan1_128"),
+            .gdn_conv1 = try gd.function("tf_gdn_conv_plan1_128"),
+            .gdn_conv1_b1 = try gd.function("tf_gdn_conv_plan1_128_b1"),
             .gdn_replay = .{ try gd.function("tf_gdn_replay_128"), try gd.function("tf_gdn_replay_16") },
+            .gdn_anchor = try gd.function("tf_gdn_anchor_128"),
+            .gdn_anchor_flush = try gd.function("tf_gdn_anchor_flush_128"),
+            .gdn_conv_anchor = try gd.function("tf_gdn_conv_anchor_128"),
+            .gdn_conv_anchor_m8 = try gd.function("tf_gdn_conv_anchor_128_m8"),
             .page_write = try pl.function("tf_page_write"),
             .page_gather = try pl.function("tf_page_gather"),
         };
@@ -385,10 +411,13 @@ pub const Launcher = struct {
         l.fnx = try flashnext.Fns.load(fnx_mod);
         l.fnx_tree = try flashnext_tree.Fns.load(fnx_mod);
         l.fnx_tree.has_wmma = @import("launches/flashnext_wmma.zig").enabled(choices.idx_wmma, chip.matrix, choices.products.matrix);
+        l.fnx_dec = try flashnext_decode.Fns.load(fnx_mod);
+        try l.fnx_dec.initFlags(r);
         return l;
     }
 
     pub fn unload(l: *Launcher) void {
+        l.fnx_dec.deinitFlags(l.r);
         for (&l.mods) |*m| m.unload();
     }
 
@@ -411,6 +440,7 @@ pub const Launcher = struct {
     pub const routerWindow = moe.routerWindow;
     pub const tf_moe_router = moe.tf_moe_router;
     pub const tf_moe_select = moe.tf_moe_select;
+    pub const tf_moe_select_route = moe.tf_moe_select_route;
     pub const tf_moe_act = moe.tf_moe_act;
     pub const tf_moe_combine = moe.tf_moe_combine;
     pub const tf_moe_combine_gate = moe.tf_moe_combine_gate;
@@ -444,6 +474,13 @@ pub const Launcher = struct {
     pub const planGatedDelta = plan.planGatedDelta;
     pub const planKeep = plan.planKeep;
     pub const planGdnReplay = plan.planGdnReplay;
+    pub const planGdnSingle = plan.planGdnSingle;
+    pub const planGdnConvSingle = plan.planGdnConvSingle;
+    pub const convSplitRing = anchor.convSplitRing;
+    pub const convFlushRing = anchor.convFlushRing;
+    pub const planGdnAnchor = anchor.planGdnAnchor;
+    pub const planGdnAnchorFlush = anchor.planGdnAnchorFlush;
+    pub const planGdnConvAnchor = anchor.planGdnConvAnchor;
     pub const pagesWrite = plan.pagesWrite;
     pub const pagesGather = plan.pagesGather;
     pub const planGather = plan.planGather;
@@ -471,6 +508,8 @@ pub const Launcher = struct {
     pub const fn_idx_scores = flashnext.idxScores;
     pub const fn_idx_scores_bf16 = flashnext_tree.idxScoresBf16;
     pub const fn_idx_select = flashnext.idxSelect;
+    pub const fn_idx_select_work = flashnext_decode.idxSelectWork;
+    pub const fn_ple_shift = flashnext_decode.pleShift;
     pub const fn_sparse_attention = flashnext.sparseAttention;
     pub const fn_sparse_attention_scalar = flashnext.sparseAttentionScalar;
     pub const fn_qk_rope_slot = flashnext_tree.qkRopeSlot;

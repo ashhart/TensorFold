@@ -10,6 +10,11 @@ const Error = t.Error;
 pub const Args = launches.PlanArgs;
 pub const Plan = launches.PlanRef;
 pub const Keep = launches.PlanKeep;
+pub const GdnConvPlan1Args = launches.GdnConvPlan1Args;
+pub const AnchorSlot = launches.AnchorSlot;
+pub const AnchorRound = launches.AnchorRound;
+pub const ConvRingArgs = launches.ConvRingArgs;
+pub const GdnConvAnchorArgs = launches.GdnConvAnchorArgs;
 
 fn launcher(o: Ops) Error!*const launches.Launcher {
     return o.l;
@@ -165,4 +170,34 @@ pub fn tap(o: Ops, x: Tensor, p: Plan, hidden: usize, index: usize, taps: usize,
 pub fn tapRows(o: Ops, x: Tensor, ring: u64, rows: usize, hidden: usize, index: usize, taps: usize, tap_rows: usize, pos0: usize) Error!void {
     if (x.kind.size() != 2) return error.BadShape;
     try (try launcher(o)).tapRows(x.ptr, ring, rows, hidden, index, taps, tap_rows, pos0, o.stream);
+}
+
+/// Single-token (length == 1) multi-slot exact FP32 DeltaNet step (DK = 128).
+pub fn gatedDeltaSingle(o: Ops, q: u64, k: u64, v: u64, gate: u64, beta: u64, y: u64, p: Plan, layer: usize, key_heads: usize, value_heads: usize, dv: usize) Error!void {
+    try (try launcher(o)).planGdnSingle(q, k, v, gate, beta, y, p, layer, key_heads, value_heads, dv, o.stream);
+}
+
+/// Fused single-token conv + Q/K norm + a/b dot + gate/beta + exact FP32 GDN (+ optional gnorm_out).
+pub fn gdnConvSingle(o: Ops, arg: GdnConvPlan1Args, slots: usize) Error!void {
+    try (try launcher(o)).planGdnConvSingle(arg, slots, o.stream);
+}
+
+pub fn convSplitRing(o: Ops, c: ConvRingArgs) Error!void {
+    try (try launcher(o)).convSplitRing(c, o.stream);
+}
+
+pub fn convFlushRing(o: Ops, r: AnchorRound, slots: usize, linear_layers: usize, channels: usize, kept: usize, max_window: usize) Error!void {
+    try (try launcher(o)).convFlushRing(r, slots, linear_layers, channels, kept, max_window, o.stream);
+}
+
+pub fn gdnAnchor(o: Ops, q: u64, y: u64, r: AnchorRound, li: usize, slots: usize, key_heads: usize, value_heads: usize, dv: usize, max_window: usize) Error!void {
+    try (try launcher(o)).planGdnAnchor(q, y, r, li, slots, key_heads, value_heads, dv, max_window, o.stream);
+}
+
+pub fn gdnAnchorFlush(o: Ops, r: AnchorRound, slots: usize, linear_layers: usize, key_heads: usize, value_heads: usize, dv: usize, max_window: usize) Error!void {
+    try (try launcher(o)).planGdnAnchorFlush(r, slots, linear_layers, key_heads, value_heads, dv, max_window, o.stream);
+}
+
+pub fn gdnConvAnchor(o: Ops, arg: GdnConvAnchorArgs, max_steps: usize) Error!void {
+    try (try launcher(o)).planGdnConvAnchor(arg, max_steps, o.stream);
 }

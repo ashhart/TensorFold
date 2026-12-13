@@ -154,6 +154,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/dsv41_metal.zig").hostSteps(b);
     @import("zig/build/exl3_prompt_host.zig").add(b);
     @import("zig/build/exl3_walk_host.zig").add(b);
+    @import("zig/build/exl3_small_m_host.zig").add(b);
     const compile_kernels = b.step("compile-kernels-all", "Compile all registered CUDA fatbins and Metal runtime libraries without a GPU");
     @import("zig/build/step.zig").steps(b, test_step);
     if (b.graph.host.result.os.tag == .macos) {
@@ -293,9 +294,11 @@ pub fn build(b: *std.Build) void {
         @import("zig/build/h3_image_prompt_cuda.zig").steps(b, target, optimize, cuda_options, test_step);
     }
     const tp_options = @import("zig/build/options.zig").tp(b);
+    const metal_lib = b.option([]const u8, "metal-lib", "Library (.a or .so) exporting the ObjC/Metal C ABI for Linux arm64 Metal builds");
     switch (target.result.os.tag) {
-        .macos => metalTargets(b, target, optimize, draft_ids, build_options, test_step),
-        .linux, .windows => cuda_build.targets(b, target, optimize, draft_ids, build_options, cuda_options),
+        .macos => metalTargets(b, target, optimize, draft_ids, build_options, test_step, null),
+        .linux => if (metal_lib != null) metalTargets(b, target, optimize, draft_ids, build_options, test_step, metal_lib) else cuda_build.targets(b, target, optimize, draft_ids, build_options, cuda_options),
+        .windows => cuda_build.targets(b, target, optimize, draft_ids, build_options, cuda_options),
         else => {},
     }
     @import("zig/build/gemma4_backward.zig").tests(b, test_step);
@@ -328,7 +331,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/gradient_host.zig").add(b);
     @import("zig/build/glm_pdl_scan.zig").add(b);
     @import("zig/build/living_tools_host.zig").steps(b);
-    cuda_build.hostTests(b, draft_ids, build_options, test_step, target.result.os.tag != .macos);
+    cuda_build.hostTests(b, draft_ids, build_options, test_step, target.result.os.tag != .macos and metal_lib == null);
     @import("zig/build/flashnext_loop_host.zig").group(b);
     const loop_order = b.step("test-cuda-loop-order-host", "Legacy visit and cache-slot parity for the published CUDA loop configs");
     for ([_][]const u8{
@@ -371,7 +374,7 @@ pub fn build(b: *std.Build) void {
         vulkan_build.steps(b, target, optimize, test_step, vulkan_options);
         @import("zig/build/vulkan_model.zig").steps(b, target, optimize, test_step, vulkan_options, build_options);
     }
-    exlr8_build.hostTests(b, target, test_step);
+    if (metal_lib == null) exlr8_build.hostTests(b, target, test_step);
     @import("zig/build/exl3_quant.zig").hostTargets(b, target, optimize, test_step);
     @import("zig/build/gemma4_exlr8.zig").hostTests(b, test_step);
     xpu_build.steps(b, target, optimize, build_options);

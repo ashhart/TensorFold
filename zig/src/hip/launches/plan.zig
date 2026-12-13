@@ -336,6 +336,85 @@ pub fn planGatedDelta(l: *const Launcher, q: u64, k: u64, v: u64, gate: u64, bet
     try l.go(l.plan.gdn[wide], dim(@divExact(dv, 8), value_heads, p.slots), dim(32, 8, 1), 0, s, &a);
 }
 
+/// Single-token (length == 1) multi-slot DeltaNet step for DK = 128 (0 LDS, non-temporal FP32 state).
+pub fn planGdnSingle(
+    l: *const Launcher,
+    q: u64,
+    k: u64,
+    v: u64,
+    gate: u64,
+    beta: u64,
+    y: u64,
+    p: PlanRef,
+    layer: usize,
+    key_heads: usize,
+    value_heads: usize,
+    dv: usize,
+    s: S,
+) Error!void {
+    if (@rem(dv, 8) != 0 or key_heads < 1 or @rem(value_heads, key_heads) != 0) return invalid("planned gdn single");
+    var a: Args = .{};
+    try a.add(q);
+    try a.add(k);
+    try a.add(v);
+    try a.add(gate);
+    try a.add(beta);
+    try a.add(y);
+    try a.add(@as(c_int, @intCast(key_heads)));
+    try a.add(@as(c_int, @intCast(value_heads)));
+    try a.add(@as(c_int, @intCast(dv)));
+    try a.add(p.args);
+    try a.add(@as(c_int, @intCast(layer)));
+    try l.go(l.plan.gdn1, dim(@divExact(dv, 8), value_heads, p.slots), dim(32, 8, 1), 0, s, &a);
+}
+
+/// Matches GdnConvPlan1Args in recurrence/gdn_conv_plan1.hpp (exact FP32 GDN state).
+pub const GdnConvPlan1Args = extern struct {
+    x: u64 = 0,
+    kind: c_int = 0,
+    weight: u64 = 0,
+    qw: u64 = 0,
+    kw_w: u64 = 0,
+    eps: f32 = 0,
+    x_in: u64 = 0,
+    ga: u64 = 0,
+    gb: u64 = 0,
+    a_log: u64 = 0,
+    dt_bias: u64 = 0,
+    y: u64 = 0,
+    flags: u64 = 0,
+    plan: PlanArgs = .{},
+    layer: c_int = 0,
+    channels: c_int = 0,
+    kernel: c_int = 0,
+    key_heads: c_int = 0,
+    value_heads: c_int = 0,
+    dv: c_int = 0,
+    x_k: c_int = 0,
+    norm_w: u64 = 0,
+    z_gate: u64 = 0,
+    out: u64 = 0,
+    norm_eps: f32 = 0,
+    sigmoid_gate: c_int = 0,
+};
+
+/// Single-launch fused depthwise conv + Q/K RMSNorm + optional a/b dot + gate/beta + FP32 GDN (+ gnorm_out).
+pub fn planGdnConvSingle(l: *const Launcher, arg: GdnConvPlan1Args, slots: usize, s: S) Error!void {
+    if (arg.dv <= 0 or @rem(arg.dv, 32) != 0 or arg.key_heads < 1 or @rem(arg.value_heads, arg.key_heads) != 0)
+        return invalid("planned gdn conv single");
+    if (slots == 0 or arg.flags == 0 or (arg.kind != 1 and arg.kind != 2) or arg.kernel < 1 or arg.kernel > 8)
+        return invalid("planned gdn conv single");
+    if (arg.out != 0 and (arg.dv != 128 or arg.z_gate == 0))
+        return invalid("planned gdn conv single fused gnorm");
+    var a: Args = .{};
+    try a.add(arg);
+    if (arg.dv == 128 and ((slots >= 4 and slots <= 8) or arg.out != 0)) {
+        try l.go(l.plan.gdn_conv1_b1, dim(1, @as(usize, @intCast(arg.value_heads)), slots), dim(256, 1, 1), 0, s, &a);
+        return;
+    }
+    try l.go(l.plan.gdn_conv1, dim(@as(usize, @intCast(@divExact(arg.dv, 32))), @as(usize, @intCast(arg.value_heads)), slots), dim(256, 1, 1), 0, s, &a);
+}
+
 /// Row r of `dst` (`words` words each) from the address in `srcs[r]` (device u64s), for `rows` rows.
 pub fn planGather(l: *const Launcher, srcs: u64, dst: u64, words: usize, rows: usize, s: S) Error!void {
     if (words % 4 != 0 or rows == 0) return invalid("planned gather");

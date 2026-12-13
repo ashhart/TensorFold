@@ -4,6 +4,7 @@ const json = @import("json");
 const reply_text = @import("reply_text.zig");
 const tool_specs = @import("tool_specs.zig");
 const tool_kinds = @import("tool_kinds.zig");
+const normalize = @import("tool_schema_normalize.zig");
 const Value = json.Value;
 const Allocator = std.mem.Allocator;
 
@@ -20,6 +21,7 @@ pub fn parseObject(a: Allocator, text: []const u8) Allocator.Error!?Value {
 pub const Tool = struct {
     properties: *const json.Object,
     root: Value,
+    normalize_arguments: bool = false,
 };
 
 /// Each offered tool's parameter schemas by lowercase name.
@@ -47,7 +49,7 @@ pub fn schemas(a: Allocator, tools: []const Value) Allocator.Error!Schemas {
             if (v == .object) try kept.put(a, k, v);
         };
         const name = try tool_specs.toolName(a, tool);
-        try out.put(a, try std.ascii.allocLowerString(a, name), .{ .properties = kept, .root = parameters });
+        try out.put(a, try std.ascii.allocLowerString(a, name), .{ .properties = kept, .root = parameters, .normalize_arguments = normalize.enabled(function) });
     }
     return out;
 }
@@ -56,13 +58,14 @@ pub fn schemas(a: Allocator, tools: []const Value) Allocator.Error!Schemas {
 pub const Schema = struct {
     value: Value,
     root: Value,
+    normalize_arguments: bool = false,
 };
 
 /// The schema of ``key`` in tool ``name``, or an empty one.
 pub fn schemaOf(s: *const Schemas, name: []const u8, key: []const u8, a: Allocator) Allocator.Error!Schema {
     const lower = try std.ascii.allocLowerString(a, name);
     const tool = s.get(lower) orelse return try emptySchema(a);
-    return .{ .value = tool.properties.get(key) orelse .{ .object = try json.newObject(a) }, .root = tool.root };
+    return .{ .value = tool.properties.get(key) orelse .{ .object = try json.newObject(a) }, .root = tool.root, .normalize_arguments = tool.normalize_arguments };
 }
 
 /// The schema of a parameter no tool declares.
@@ -162,6 +165,7 @@ pub fn closedJson(a: Allocator, text: []const u8) Allocator.Error!?[]const u8 {
 
 /// ``decode_parameter``: the schema's type if the text spells one, else the text; ``python`` reads Python's spellings.
 pub fn decode(a: Allocator, value: []const u8, schema: Schema, python: bool) Allocator.Error!Value {
+    if (schema.normalize_arguments) return normalize.member(a, .{ .string = value }, schema.root, schema.value);
     const kinds = (try tool_kinds.schemaKinds(a, schema.value, schema.root)) orelse return .{ .string = value };
     if (!tool_kinds.takesJson(kinds)) return .{ .string = value };
     const closed: ?[]const u8 = if (kinds.contains(.array) or kinds.contains(.object)) try closedJson(a, value) else null;
@@ -444,4 +448,10 @@ test "decode parameters" {
     const py = try decode(a, "['a', None, True]", arr, true);
     try std.testing.expectEqualStrings("[\"a\", null, true]", try json.stringify(a, py, .{}));
     try std.testing.expectEqual(Value.null, (try decode(a, " None ", try parseSchema(a, "{\"type\": \"null\"}"), true)));
+}
+
+pub fn normalizeArguments(a: Allocator, s: *const Schemas, name: []const u8, args: Value) Allocator.Error!Value {
+    if (args != .object) return args;
+    const tool = s.get(try std.ascii.allocLowerString(a, name)) orelse return args;
+    return if (tool.normalize_arguments) normalize.normalize(a, args, tool.root) else args;
 }

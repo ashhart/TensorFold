@@ -88,6 +88,7 @@ pub const Server = struct {
     recipients: bool = false,
     close_id: ?u32 = null, // the close marker's own token, when the marker is one token
     chunks: chunk_plan.Plan = .{},
+    suffix_gate: @import("suffix_gate.zig").Gate = .{},
     effort_levels: []const []const u8 = &.{},
     /// The effort a template with no thinking switch hears with thinking off: its lowest level, not its default.
     off_effort: ?[]const u8 = null,
@@ -238,6 +239,7 @@ pub const Server = struct {
         if (srv.info.prefill_step > 0) {
             srv.chunks = try chunk_plan.markers(srv, a, srv.info.prefill_step);
             srv.chunks.min_chunk = srv.info.prefill_min_chunk;
+            srv.chunks.anchor = srv.info.prefill_anchor;
             var step: [32]u8 = undefined;
             log.line("prompt chunks of up to {s} tokens, cut at replies {d}+ tokens apart", .{ live.commas(&step, srv.info.prefill_step), srv.chunks.min_chunk });
         }

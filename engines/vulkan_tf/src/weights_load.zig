@@ -35,6 +35,15 @@ const loadShortConvLayer = weights.loadShortConvLayer;
 const loadSwigluMoeLayer = weights.loadSwigluMoeLayer;
 const tiedLmHeadFromEmbed = weights.tiedLmHeadFromEmbed;
 
+pub const intel_vendor_id: u32 = 0x8086;
+
+/// Guard zero-copy host-pointer safetensors imports on Intel UMA (Linux i915 SubmitFailed) unless opted in.
+pub fn shouldImportZeroCopyShards(force_zero_copy: bool, caps: gpu.DeviceCaps) bool {
+    if (!caps.is_uma or !caps.has_ext_host_mem) return false;
+    if (force_zero_copy) return true;
+    return caps.vendor_id != intel_vendor_id;
+}
+
 pub fn loadEx(a: std.mem.Allocator, ctx: *gpu.Context, c: ModelConfig, model_dir: []const u8, opts: LoadOptions) !ModelWeights {
     var tfq3_opt = try tfq3.Store.open(a, ctx, model_dir, opts.force_zero_copy);
     errdefer if (tfq3_opt) |*ts| ts.deinit();
@@ -65,7 +74,7 @@ pub fn loadEx(a: std.mem.Allocator, ctx: *gpu.Context, c: ModelConfig, model_dir
     errdefer arena.deinit();
 
     var used_ext_host = false;
-    if (ctx.caps.is_uma and ctx.caps.has_ext_host_mem) {
+    if (shouldImportZeroCopyShards(opts.force_zero_copy, ctx.caps)) {
         used_ext_host = arena.tryImportShards(ckpt.maps.items, opts.force_zero_copy);
     }
     arena.setRemainingHint(ckpt_total_bytes -| arena.zero_copy_bytes, used_ext_host);

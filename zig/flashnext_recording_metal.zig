@@ -43,6 +43,7 @@ pub const Buffer = struct {
         return @as([*]T, @ptrCast(@alignCast(b.data.ptr)))[0..n];
     }
     pub fn deinit(_: Buffer) void {}
+    pub fn didModifyAll(_: Buffer) void {}
 };
 pub const Device = struct {
     id: usize = 0,

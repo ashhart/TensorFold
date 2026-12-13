@@ -44,7 +44,7 @@ fn read(a: Allocator, io: std.Io, path: []const u8) ?[]const u8 {
 }
 fn sysctl(comptime key: [:0]const u8, out: []u8) ?[]const u8 {
     var n = out.len;
-    if (std.c.sysctlbyname(key, out.ptr, &n, null, 0) != 0 or n == 0 or n > out.len) return null;
+    if (@import("sys").sysctlByName(key, out.ptr, &n, null, 0) != 0 or n == 0 or n > out.len) return null;
     return std.mem.trimEnd(u8, out[0..n], "\x00");
 }
 

@@ -69,6 +69,7 @@ Every alternative uses the default or its declared matched reference. `different
 | qwen35 | `TF_CUDA_TEST_ATTN_MT2` | unset | cuda | host sm120_test_override.enabled plus cuda_mt2.shape; SM120 kernel on CUDA | `0` (equal); `1` (equal) | `zig/src/cuda/sm120_test_override.zig:26` |
 | qwen35 | `TF_CUDA_TEST_MLP128` | unset | cuda | host sm120_test_override.enabled plus mlp128_rows; SM120 recording and device tile | `0` (equal); `1` (equal) | `zig/src/cuda/affine4_kernels.zig:64` |
 | qwen35 | `TF_CUDA_VOLTA_FP16` | `0` | cuda | device-only: Volta sm_70 FP16 target math opt-in (refused on sm_70 when 0, ignored on newer SMs) | `1` (different: Volta sm_70 rounds activations and attention probabilities to FP16) | `zig/src/families/qwen3_5/cuda_sm70_modes.zig:24` |
+| qwen35 | `TF_DFLASH2_PRUNED_VOCAB` | `0` | metal | host: test-dflash-pruned-vocab-host; real head copy/map, acquisition failure and target-only acceptance oracle | `65536` (equal); `98304` (equal); `131072` (equal) | `zig/src/families/qwen27/dflash/runtime_backend.zig:85` |
 | qwen35 | `TF_DFLASH_GRAPH` | `0` | cuda | host strict value and existing CUDA graph recording harness; traced/learning/pocket ineligibility preserved | `1` (equal) | `zig/src/families/qwen3_5/cuda_draft_graphs.zig:8` |
 | qwen35 | `TF_DFLASH_QL_SPAN` | `0` | cuda | host enabled plus production span views; ModelOpt device execution | `1` (equal) | `zig/src/families/qwen3_5/cuda_draft_ql_span.zig:8` |
 | qwen35 | `TF_DRAFT_NODES` | `15` | cuda | host raw nodes reader clipped by the real window and tree walker | `0` (equal); `63` (equal) | `zig/src/core/lanes/draft_tree.zig:83` |
@@ -116,8 +117,13 @@ Every alternative uses the default or its declared matched reference. `different
 | qwen35 | `TF_QWEN35_ATTN_ALL_ROWS` | `0` | cuda | host parseAllRows plus rowsOnly; kernel execution on CUDA | `1` (equal) | `zig/src/families/qwen3_5/cuda_attention.zig:5` |
 | qwen35 | `TF_QWEN35_CHUNK` | `128` | metal | host strict chunk value, served-context bound and chunk planning | `1` (equal); `256` (equal) | `zig/src/native/qwen35.zig:59` |
 | qwen35 | `TF_QWEN35_CHUNK_SOLO` | unset | cuda | host rowsOf exact 4096/8192 selector plus scratchRows/passRows planning | `4096` (equal); `8192` (equal) | `zig/src/families/qwen3_5/cuda_solo.zig:16` |
+| qwen35 | `TF_QWEN35_CUDA_ANCHOR` | `0` | cuda | host suffix_cut aligned plan, chunk_plan default-plan equality and cuda_snaps planned in-memory tail gate | `1` (equal) | `zig/src/native/cuda_snaps.zig:49` |
+| qwen35 | `TF_QWEN35_CUDA_INLINE` | `0` | cuda | host cuda_inline_anchor cut and workspace bounds plus cuda_spares_test borrowed checkpoint view | `1` (equal) | `zig/src/families/qwen3_5/cuda_inline_anchor.zig:7` |
+| qwen35 | `TF_QWEN35_CUDA_NVFP4_PREFILL_V2` | `0` | cuda | test-nvfp4-prefill-host: strict flag, optional loader and recording-driver ABI; device replacement and FP64 gates remain pending | `1` (equal) | `zig/src/cuda/nvfp4_prefill.zig:matmul/swiglu` |
+| qwen35 | `TF_QWEN35_CUDA_TAIL` | `0` | cuda | host prompt_cache_tail_test natural-cut marks; cuda_host_store keeps it to one device without slide, drafters or confidential keep | `1` (equal) | `zig/src/native/cuda_host_store.zig:20` |
 | qwen35 | `TF_QWEN35_FORK_PREFILL` | `0` | metal | host strict flag plus planned-store raw tail marks on the Qwen chunk grid and salted suffix lookups; Metal snapshots on device | `1` (equal) | `zig/src/native/qwen35.zig:197` |
 | qwen35 | `TF_QWEN35_GPU_ACCEPT` | `0` | cuda | device-only: accepts Qwen drafted verify windows on the CUDA GPU tree round | `1` (equal) | `zig/src/families/qwen3_5/cuda_gpu_accept.zig:4` |
+| qwen35 | `TF_QWEN35_HEAD_PAIR` | `0` | metal | host strict flag plus recorded production forward: paired dispatch only for long contiguous prompt passes; Metal kernel bytes on device | `1` (equal) | `zig/src/families/qwen3_5/model.zig:52` |
 | qwen35 | `TF_QWEN35_METAL_KV_PAGES` | `0` | metal | host strict flag and KV-page configuration reader; Metal model execution | `1` (equal) | `zig/src/native/qwen35.zig:51` |
 | qwen35 | `TF_QWEN_BYTEHINGE_EMBED` | `0` | cuda | device-only: the packed BF16 input embedding is built and row-verified on the GPU at load; dense Qwen3.8-27B ModelOpt NVFP4 only | `1` (equal) | `zig/src/families/qwen3_5/cuda_host_embed.zig:65` |
 | qwen35 | `TF_QWEN_DECODE_W2` | `0` | cuda | attention-shape | `1` (equal) | `zig/src/families/qwen3_5/cuda_shapes.zig:51; zig/src/families/qwen3_5/cuda_mt2.zig:17` |
@@ -158,7 +164,7 @@ zig build -Dhip=true device-inkling2-hip -- /models/Inkling2
 zig build -Dvulkan=true device-qwen35-vulkan -- /models/Qwen3.5
 ```
 
-Each matched receipt compares token ids, SHA-256 and any checked operation-output digest. A mismatch prints `DIFFERENT` and the first differing token index and values; a documented difference must actually differ. Sampling arms use the same rule and seed in their host reference; cache-policy arms require admitted six-turn histories and observed eviction. Compile without execution with the corresponding `compile-FAMILY-forced-path-BACKEND` step.
+Each matched receipt compares token ids, SHA-256 and any checked operation-output digest. A mismatch prints `DIFFERENT` and the first differing token index and values; a documented difference must actually differ. Sampling arms use the same rule and seed in their host reference; cache-policy arms require admitted six-turn histories and observed eviction. Raw-tail arms send fresh, repeated, suffix-edited and prefix-edited raw prompts across one natural 4096-token cut and compare all four replies; a `tail-retained` alternative must resume the suffix edit from that cut. Compile without execution with the corresponding `compile-FAMILY-forced-path-BACKEND` step.
 
 Standalone Metal semantic compilation without an Apple SDK link: `zig build -Dtarget=aarch64-macos compile-forced-path-metal-host`. The separate `compile-exl3-host` step compiles the actual EXL3 test roots and needs the Apple SDK.
 

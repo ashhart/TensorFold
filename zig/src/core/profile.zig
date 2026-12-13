@@ -121,6 +121,8 @@ pub const Switch = enum {
     TF_DSV41_ROWS_CAP,
     TF_DSV41_TOOL_GRAMMAR,
     TF_DSV41_COPY_DRAFTER,
+    TF_QWEN35_CUDA_ANCHOR,
+    TF_QWEN35_CUDA_INLINE,
 };
 pub const Syntax = enum { count, one, auto, present, not_zero };
 pub const Scope = struct { backend: []const u8, families: []const []const u8 };
@@ -326,6 +328,8 @@ pub const entries = [_]Entry{
     .{ .id = .TF_DSV41_ROWS_CAP, .families = &.{"deepseek_v41"}, .class = .arithmetic, .syntax = .present, .effect = "Rows in each forward bucket", .evidence = "#2370" },
     .{ .id = .TF_DSV41_TOOL_GRAMMAR, .families = &.{"deepseek_v41"}, .class = .experimental, .syntax = .present, .effect = "Legacy alias of the server-wide auto-tool grammar policy", .evidence = "#2370" },
     .{ .id = .TF_DSV41_COPY_DRAFTER, .families = &.{"deepseek_v41"}, .class = .experimental, .syntax = .present, .effect = "Adaptive suffix copy drafting in the lookup planner", .evidence = "#2638" },
+    .{ .id = .TF_QWEN35_CUDA_ANCHOR, .families = qwen, .class = .arithmetic, .syntax = .one, .effect = "One aligned suffix checkpoint on eligible in-memory CUDA prompts", .evidence = "Experimental; disabled by default; requires request starts and tail retention" },
+    .{ .id = .TF_QWEN35_CUDA_INLINE, .families = qwen, .class = .arithmetic, .syntax = .one, .effect = "Keep a CUDA suffix checkpoint within a single ModelOpt prefill", .evidence = "Experimental and disabled by default. Requires aligned suffix checkpoints" },
 };
 
 comptime {

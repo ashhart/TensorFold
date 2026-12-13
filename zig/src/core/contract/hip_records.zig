@@ -3,7 +3,7 @@ const std = @import("std");
 const limits = @import("limits.zig");
 
 const U = limits.HipUsage;
-
+pub const gfx942 = @import("hip_gfx942_records.zig");
 /// A HIP launch and what hipcc made of it for gfx1030, gfx1100, gfx1151 and gfx1201 (limits.rdna's order).
 pub const Record = struct { launch: limits.HipLaunch, usage: [limits.rdna.len]U };
 
@@ -499,7 +499,7 @@ pub const base_records = own_records ++ @import("hip_records_pair.zig").records 
     @import("hip_records_stream.zig").records ++ @import("hip_records_router.zig").records ++
     @import("hip_records_item.zig").records ++ @import("hip_records_qwen3.zig").records ++ @import("hip_records_columns.zig").records ++
     @import("hip_records_vision.zig").records ++ @import("hip_records_dense_text.zig").records ++ @import("hip_records_families.zig").all ++ @import("hip_records_skew.zig").records ++ @import("hip_records_gdn.zig").records ++ @import("hip_records_nvfp4.zig").records ++ @import("hip_records_flashnext_index.zig").records;
-pub const records = base_records ++ @import("hip_records_exl3.zig").routed_records;
+pub const records = base_records ++ @import("hip_records_exl3.zig").routed_records ++ @import("hip_records_flashnext_decode.zig").records;
 /// Gate 5's planted HIP controls: a launch past its __launch_bounds__, and 72 KiB of LDS where a workgroup has 64.
 pub const controls = [_]Record{
     .{

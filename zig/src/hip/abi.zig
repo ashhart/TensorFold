@@ -32,6 +32,7 @@ pub const DeviceAttribute = enum(c_int) {
     max_shared_memory_per_block = 74,
     shared_mem_per_block_optin = 75,
     warp_size = 87,
+    virtual_memory = 89,
     max_shared_memory_per_multiprocessor = 10002,
 };
 

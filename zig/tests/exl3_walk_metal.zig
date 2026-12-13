@@ -9,6 +9,8 @@ pub const State = struct {
     live_buffers: usize = 0,
     poison_walk: bool = false,
     fail_walk: bool = false,
+    fail_small_library: bool = false,
+    fail_small_pipeline: bool = false,
     fail_pipe: bool = false,
     fail_buffer: bool = false,
     walk_threads: usize = 1024,
@@ -35,6 +37,9 @@ pub const CompileOptions = struct {
 };
 pub const Size = struct { width: usize, height: usize = 1, depth: usize = 1 };
 pub const Device = struct {
+    pub fn tensorUnits(_: @This()) bool {
+        return false;
+    }
     pub fn buffer(_: @This(), bytes: usize, _: usize) !Buffer {
         const at = state.buffer_attempts;
         state.buffer_attempts += 1;
@@ -74,6 +79,7 @@ pub const Library = struct {
     walk: bool,
     pub fn fromSource(_: Device, text: []const u8, _: CompileOptions) !@This() {
         const walk = std.mem.indexOf(u8, text, "tf_exl3_matmul_row_walk") != null;
+        if (state.fail_small_library and std.mem.indexOf(u8, text, "TF_EXL3_ROWS(4, 8)") != null) return error.InjectedSmallLibraryFailure;
         std.crypto.hash.sha2.Sha256.hash(text, &state.hashes[state.libraries], .{});
         state.libraries += 1;
         if (walk) {
@@ -96,6 +102,7 @@ pub const Pipeline = struct {
     threads: usize = 1024,
     pub fn init(_: Device, lib: Library, name: []const u8, _: bool) !@This() {
         const walk = std.mem.indexOf(u8, name, "row_walk") != null;
+        if (state.fail_small_pipeline and std.mem.eql(u8, name, "tf_exl3_matmul_rows4x8")) return error.InjectedSmallPipelineFailure;
         if (walk) {
             state.walk_pipes += 1;
             if (!lib.walk or state.fail_pipe) return error.InjectedWalkPipelineFailure;

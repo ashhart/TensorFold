@@ -94,3 +94,41 @@ test "Metal family contract: Qwen27 suite frees allocated precision fixtures onc
     try std.testing.expectEqual(@as(usize, 0), mtl.libraries);
     try std.testing.expectEqual(@as(usize, 0), mtl.pipes);
 }
+
+test "Metal family contract: dsv41 tensorops moe gate takes the fast routed kernels' bytes, not a tolerance" {
+    const moe = @import("tests/contract/metal_dsv41_exl3_tensorops_moe.zig");
+    try std.testing.expect(moe.spec("probe").replaces != null);
+    try std.testing.expect(@hasDecl(moe.Proj, "replaced") and !@hasDecl(moe.Proj, "bounds"));
+    var want: [8]u8 = undefined;
+    for ([_]u16{ 0x3f80, 0xc000, 0x7fc0, 0x7f80 }, 0..) |v, i| std.mem.writeInt(u16, want[2 * i ..][0..2], v, .little);
+    try std.testing.expectEqual(@as(?[]const u8, null), moe.inexact(moe.diffBytes(&want, &want, 4)));
+    var got = want;
+    std.mem.writeInt(u16, got[4..6], 0x7fc1, .little);
+    try std.testing.expectEqual(@as(?[]const u8, null), moe.inexact(moe.diffBytes(&got, &want, 4)));
+    for ([_][2]u16{ .{ 0, 0x3f81 }, .{ 1, 0xc001 }, .{ 0, 0xbf80 }, .{ 3, 0xff80 }, .{ 1, 0x7fc0 } }) |change| {
+        got = want;
+        std.mem.writeInt(u16, got[2 * change[0] ..][0..2], change[1], .little);
+        try std.testing.expect(moe.inexact(moe.diffBytes(&got, &want, 4)) != null);
+    }
+}
+
+test "Metal family contract: dsv41 tensorops dense and shared outputs take their predecessors' complete bytes" {
+    const exact = @import("tests/contract/exl3_exact_bytes.zig");
+    const dense = @import("tests/contract/metal_dsv41_exl3_tensorops.zig");
+    const a = std.testing.allocator;
+    for ([_]c.Elem{ .bf16, .f32 }) |out| try std.testing.expect(dense.specOut(out, "probe").replaces != null);
+    try std.testing.expect(@hasDecl(dense.Proj, "replaced") and !@hasDecl(dense.Proj, "bounds"));
+    var want: [12]u8 = undefined;
+    for ([_]u16{ 0x3f80, 0xc000, 0x7fc0, 0x0001, 0x8000, 0x4049 }, 0..) |v, i| std.mem.writeInt(u16, want[2 * i ..][0..2], v, .little);
+    try std.testing.expectEqual(@as(usize, 0), try exact.differing(&want, &want));
+    try exact.require(a, &want, &want);
+    for (0..6) |w| for ([_]u16{ 1, 0x8000, 0x0040 }) |bit| {
+        var got = want;
+        std.mem.writeInt(u16, got[2 * w ..][0..2], std.mem.readInt(u16, want[2 * w ..][0..2], .little) ^ bit, .little);
+        try std.testing.expectEqual(@as(usize, 1), try exact.differing(&got, &want));
+        try std.testing.expectError(error.PredecessorBytesDiffer, exact.require(a, &got, &want));
+    };
+    try std.testing.expectError(error.PredecessorBytesUnmatched, exact.differing(want[0..10], &want));
+    try std.testing.expectError(error.PredecessorBytesUnmatched, exact.differing(want[0..0], want[0..0]));
+    try std.testing.expectError(error.PredecessorBytesUnmatched, exact.differing(want[0..3], want[0..3]));
+}
