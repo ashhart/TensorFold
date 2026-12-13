@@ -130,6 +130,10 @@ pub const LaneHost = struct {
     }
 
     pub fn start(h: *LaneHost) !void {
+        h.core.cfg.checkSharedPrices() catch {
+            std.log.err("shared rounds would draft unpriced: no shared-round cost table (time the target's windows, or set shared_heads = false)", .{});
+            return error.UnpricedSharedDrafts;
+        };
         if (h.cache) |cache| cache.rules.edit_cache = cache.rules.edit_cache orelse h.core.cfg.edit_cache;
         if (h.rounds != null and ledger.priced(h)) return error.LedgerWithRounds; // a planner admits past takeJob
         // opened here, not at init: an owner failing before start leaks no file; a failed start closes it below

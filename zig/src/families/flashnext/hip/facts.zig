@@ -71,6 +71,10 @@ test "untimed shared rounds keep head drafts out: only lone rounds draft" {
     const facts = factsFor(cache.max_window, 2, true, 3);
     try std.testing.expect(facts.draft_streams);
     try std.testing.expect(!facts.shared_heads);
+    const a = std.testing.allocator;
+    var cfg = try lanes.Config.init(a, facts, cache.max_window, cache.max_window - 1);
+    defer cfg.deinit(a);
+    try cfg.checkSharedPrices();
 }
 
 test "the facts cap shared chains at three, and the default policy asks the lane core for three drafts" {
