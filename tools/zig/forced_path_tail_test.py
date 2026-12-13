@@ -85,7 +85,8 @@ class TailScenarioTest(unittest.TestCase):
         self.assertEqual([{"value": "1", "expect": "equal", "witness": "tail-retained"}], switch["alternatives"])
 
     def test_server_sends_raw_tail_prompts_to_completions_with_the_case_witness(self):
-        args = sweep.arguments(["--family", "qwen35", "--backend", "cuda", "--checkpoint", "ckpt", "--port", "18081"])
+        with patch.object(sweep, "free_port", return_value=18081):
+            args = sweep.arguments(["--family", "qwen35", "--backend", "cuda", "--checkpoint", "ckpt", "--port", "18081"])
         urls, cached = [], iter([0, 4096, 4096, 0])
 
         class Response(io.BytesIO):
@@ -120,6 +121,61 @@ class TailScenarioTest(unittest.TestCase):
         self.assertEqual(4, len(urls))
         self.assertTrue(all(url == "http://127.0.0.1:18081/v1/completions" for url, _ in urls))
         self.assertTrue(all("prompt" in body and "messages" not in body for _, body in urls))
+
+
+class TailBoundariesTest(unittest.TestCase):
+    body = {"model": "m", "max_tokens": 8, "temperature": 0}
+    switch = {"family": "qwen35", "backend": "cuda", "name": "TF_QWEN35_CUDA_TAIL", "requires": {"scenario": "raw-tail"}}
+
+    def receipt(self, ids, enabled=False):
+        counts = [0, 4096, 4096, 0] if enabled else [0, 0, 0, 0]
+        send, _ = server(counts, ids=ids)
+        return sweep.parse_reply(tail.run(send, self.body, 480, 4096, sweep.parse_reply, "tail-retained" if enabled else None))
+
+    def compare(self, a, b):
+        return sweep.result_line(self.switch, {"value": "1"}, a, b)
+
+    def test_equal_flat_different_partitions_fail_at_the_fresh_local_token(self):
+        a = self.receipt([[4], [4], [4, 4, 4], [5]])
+        b = self.receipt([[4, 4], [4, 4], [4], [5]], True)
+        self.assertEqual(a["ids"], b["ids"])
+        self.assertEqual(a["sha256"], b["sha256"])
+        self.assertEqual([1, 1, 3, 1], a["tail_lengths"])
+        self.assertEqual([2, 2, 1, 1], b["tail_lengths"])
+        line, held = self.compare(a, b)
+        self.assertFalse(held)
+        self.assertIn("leg=fresh local=1 default=end alternative=4", line)
+
+    def test_equal_partitions_pass_and_each_changed_leg_names_its_local_index(self):
+        ids = [[4, 5], [4, 5], [6, 7], [8]]
+        a, b = self.receipt(ids), self.receipt(ids, True)
+        self.assertTrue(self.compare(a, b)[1])
+        for leg, start in zip(tail.LEGS, [0, 2, 4, 6]):
+            changed = {**b, "ids": list(b["ids"])}
+            changed["ids"][start] = 99
+            line, held = self.compare(a, changed)
+            self.assertFalse(held)
+            self.assertIn(f"leg={leg} local=0", line)
+
+    def test_missing_and_corrupt_boundaries_are_refused(self):
+        for lengths in [None, [], [1, 2, 4], [1, 1, 1, 1], [1, 1, -1, 6], [True, 2, 2, 2], [1.0, 2, 2, 2], "2,2,2,1"]:
+            result = answer([1, 2, 1, 2, 3, 4, 5], 5000, 0)
+            result["tensorfold"]["tail_scenario"] = {"reply_lengths": lengths}
+            with self.subTest(lengths=lengths), self.assertRaisesRegex(RuntimeError, "reply lengths"):
+                sweep.parse_reply(result)
+        result["tensorfold"]["tail_scenario"] = []
+        with self.assertRaisesRegex(RuntimeError, "tail_scenario"):
+            sweep.parse_reply(result)
+        a = sweep.parse_reply(answer([1, 2], 5000, 0))
+        self.assertFalse(self.compare(a, a)[1])
+        self.assertIn("invalid boundaries", self.compare(a, a)[0])
+
+    def test_one_missing_boundary_receipt_never_counts_as_an_expected_difference(self):
+        a = self.receipt([[4], [4], [4, 4, 4], [5]])
+        b = {key: value for key, value in a.items() if key != "tail_lengths"}
+        line, held = sweep.result_line(self.switch, {"value": "1", "expect": "different", "reason": "control"}, a, b)
+        self.assertFalse(held)
+        self.assertIn("invalid boundaries", line)
 
 
 if __name__ == "__main__":
