@@ -176,6 +176,55 @@ test "GLM-OCR refuses invalid geometry, pixel buffers and budgets before allocat
     try std.testing.expectError(error.ImageBudget, processor.prepareRgb(a, .{ .height = 84, .width = 112, .pixels = &.{} }, 1));
 }
 
+test "GLM-OCR honors explicit lower and raised limits while keeping its 32 MiP default when unset" {
+    const pl = @import("sys").picture_limits;
+    const pic = @import("core").picture;
+    {
+        const unset = pl.enter(.{ .side = 8192, .pixels = 16 << 20, .side_set = false, .pixels_set = false });
+        defer unset.deinit();
+        _ = try processor.geometry(3900, 4576);
+        try std.testing.expectError(error.Oversized, processor.geometry(7016, 4960));
+    }
+    const sq = try pic.test_png.solid(a, 512, 512);
+    defer a.free(sq);
+    {
+        const low_px = pl.enter(.{ .side = 8192, .pixels = 100_000, .pixels_set = true });
+        defer low_px.deinit();
+        try std.testing.expectError(error.Oversized, processor.geometry(512, 512));
+        try std.testing.expectError(error.Oversized, processor.prepare(std.testing.io, a, sq, 6144));
+    }
+    {
+        const low_side = pl.enter(.{ .side = 256, .pixels = 16 << 20, .side_set = true });
+        defer low_side.deinit();
+        try std.testing.expectError(error.Oversized, processor.geometry(512, 512));
+        try std.testing.expectError(error.Oversized, processor.prepare(std.testing.io, a, sq, 6144));
+    }
+    const a4 = try pic.test_png.solid(a, 4960, 7016);
+    defer a.free(a4);
+    try std.testing.expectError(error.Oversized, processor.prepare(std.testing.io, a, a4, 6144));
+    const raised = pl.enter(.{ .side = 8192, .pixels = 40_000_000, .pixels_set = true });
+    defer raised.deinit();
+    var prep = try processor.prepare(std.testing.io, a, a4, 6144);
+    defer prep.deinit(a);
+    try std.testing.expect(prep.geometry.tokens() > 0 and prep.geometry.tokens() <= 6144);
+}
+
+test "GLM-OCR reports a distinct OutputOversized error when output exceeds 16384 px under raised side limit" {
+    const pl = @import("sys").picture_limits;
+    const pic = @import("core").picture;
+    const wide = pl.enter(.{ .side = 20000, .pixels = pic.max_pixels, .side_set = true, .pixels_set = false });
+    defer wide.deinit();
+    try std.testing.expectError(error.OutputOversized, processor.geometry(112, 17920));
+    try std.testing.expectError(error.OutputOversized, processor.geometry(17920, 112));
+    try std.testing.expectError(error.Oversized, processor.geometry(112, 20001));
+    const png = try pic.test_png.solid(a, 17920, 112);
+    defer a.free(png);
+    try std.testing.expectError(error.OutputOversized, processor.prepare(std.testing.io, a, png, 6144));
+    try std.testing.expectEqualStrings("image exceeds GLM-OCR's 16384-pixel model output limit", processor.explain(error.OutputOversized).?);
+    try std.testing.expectEqual(@import("sys").optional_libraries.explain(error.JpegLibraryUnavailable), processor.explain(error.JpegLibraryUnavailable));
+    try std.testing.expectEqual(@as(?[]const u8, null), processor.explain(error.Oversized));
+}
+
 test {
     _ = @import("ocr_test.zig");
 }

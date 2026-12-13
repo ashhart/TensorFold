@@ -42,7 +42,7 @@ pub fn messageIds(srv: *Server, cx: *Cx, body: Value) errors.Refused![]const u32
         else => |x| return x,
     };
     // media expanded as the chat route expands them: each image's tokens, each video's frame groups
-    if (try images.expand(srv.info.vision, if (srv.config.vision_urls) images.Fetch.network(srv.io) else null, srv.text, cx, msgs, ids, 0)) |x| return x.ids;
+    if (try images.expandWithLimits(srv.info.vision, if (srv.config.vision_urls) images.Fetch.network(srv.io) else null, srv.text, cx, msgs, ids, 0, srv.imageLimits(null), srv.imageCache())) |x| return x.ids;
     if (try @import("audio.zig").expand(srv.info.audio, cx, msgs, ids, 0)) |x| return x.ids;
     return ids;
 }
@@ -115,8 +115,9 @@ fn applyTemplate(srv: *Server, cx: *Cx, body: Value) errors.Refused!Value {
 pub fn post(srv: *Server, conn: *Conn, a: Allocator, route: []const u8) void {
     var cx: Cx = .{ .a = a };
     const reply = blk: {
-        const body = http_body.readJson(conn, &cx) catch break :blk null;
-        const run = if (std.mem.endsWith(u8, route, "/apply-template")) applyTemplate(srv, &cx, body) else if (std.mem.endsWith(u8, route, "/detokenize")) detokenize(srv, &cx, body) else tokenize(srv, &cx, body);
+        const is_detokenize = std.mem.endsWith(u8, route, "/detokenize");
+        const body = http_body.readJsonMax(conn, &cx, if (is_detokenize) http_body.limit else srv.requestBodyLimit(http_body.limit)) catch break :blk null;
+        const run = if (std.mem.endsWith(u8, route, "/apply-template")) applyTemplate(srv, &cx, body) else if (is_detokenize) detokenize(srv, &cx, body) else tokenize(srv, &cx, body);
         break :blk run catch null;
     };
     if (reply) |r| return routes.sendValue(conn, a, 200, r);
