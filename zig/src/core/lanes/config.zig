@@ -248,6 +248,13 @@ pub const Config = struct {
         c.shared_costs.deinit(gpa);
         c.lane_costs.deinit(gpa);
     }
+
+    /// n = 2: the smallest shared round. When a head drafts shared rounds and no
+    pub fn checkSharedPrices(c: *const Config) error{UnpricedSharedDrafts}!void {
+        if (!c.family_mtp or !c.shared_heads or !c.family_streams or c.most_drafts == 0) return;
+        if (!c.shared_costs.empty()) return;
+        return error.UnpricedSharedDrafts;
+    }
 };
 
 test "setup derives widths like Python" {
@@ -262,6 +269,33 @@ test "setup derives widths like Python" {
     var steady = try Config.init(gpa, .{ .exact_width = 16, .mtp = true, .speculate = true, .drafts = 4, .depth_rate = 0.08 }, 16, 15);
     defer steady.deinit(gpa);
     try std.testing.expectEqual(@as(f64, 0.08), steady.k.depth_rate);
+}
+
+test "checkSharedPrices: an unpriced shared-drafting setup is refused, every other shape passes" {
+    const a = std.testing.allocator;
+    const shared = [_]Cost{ .{ .width = 1, .ms = 2 }, .{ .width = 32, .ms = 4 } };
+    const drafting: Model = .{ .exact_width = 32, .mtp = true, .speculate = true, .drafts = 4, .hidden_rows = true, .batch_rows = 128 };
+    var unpriced = try Config.init(a, drafting, 32, 15);
+    defer unpriced.deinit(a);
+    try std.testing.expectError(error.UnpricedSharedDrafts, unpriced.checkSharedPrices());
+    var priced = try Config.init(a, .{ .exact_width = 32, .mtp = true, .speculate = true, .drafts = 4, .hidden_rows = true, .batch_rows = 128, .shared_costs = &shared }, 32, 15);
+    defer priced.deinit(a);
+    try priced.checkSharedPrices();
+    var timed_windows = try Config.init(a, .{ .exact_width = 32, .mtp = true, .speculate = true, .drafts = 4, .hidden_rows = true, .batch_rows = 128, .window_costs = &shared }, 32, 15);
+    defer timed_windows.deinit(a);
+    try timed_windows.checkSharedPrices();
+    var lone_only = try Config.init(a, .{ .exact_width = 32, .mtp = true, .speculate = true, .drafts = 4, .hidden_rows = true, .batch_rows = 128, .shared_heads = false }, 32, 15);
+    defer lone_only.deinit(a);
+    try lone_only.checkSharedPrices();
+    var copies_only = try Config.init(a, .{ .exact_width = 32, .hidden_rows = true, .batch_rows = 128 }, 32, 15);
+    defer copies_only.deinit(a);
+    try copies_only.checkSharedPrices();
+    var no_sharing = try Config.init(a, .{ .exact_width = 32, .mtp = true, .speculate = true, .drafts = 4 }, 32, 15);
+    defer no_sharing.deinit(a);
+    try no_sharing.checkSharedPrices();
+    var no_drafts = try Config.init(a, .{ .exact_width = 32, .mtp = true, .speculate = true, .drafts = 0, .hidden_rows = true, .batch_rows = 128 }, 32, 15);
+    defer no_drafts.deinit(a);
+    try no_drafts.checkSharedPrices();
 }
 
 test "shared cost consumer: lone measured windows stay out of shared MTP prices" {
