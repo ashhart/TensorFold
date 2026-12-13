@@ -165,8 +165,23 @@ text-only without it. `--vision` on a checkpoint without a tower is refused at s
 The CLI accepts explicit image budgets from 16 to 262,144 tokens; each engine still applies its own limits and memory admission.
 `--vision-image-cache-mib N` (it needs `--vision`; off by default) keeps up to N MiB of prepared images, so an image a
 later request repeats is not decoded, resized and cut into patches again. The served model's folder, the image bytes'
-SHA-256 and the image's token cap (lower for `detail: low`) key each one; every request gets its own copy, and the least
-recently used images leave first.
+SHA-256, the image's token cap (lower for `detail: low`) and the active decoded image limits key each one; every request
+gets its own copy, and the least recently used images leave first.
+Three flags (all require `--vision`, and have matching `--config` TOML keys with hyphens or underscores) raise or lower
+the per-image decode and byte limits from their defaults:
+
+- `--vision-max-side PX` (`vision-max-side` / `vision_max_side`): maximum decoded image width or height in pixels
+  (default `8192`, allowed `1` to `65536`).
+- `--vision-max-pixels PX` (`vision-max-pixels` / `vision_max_pixels`): maximum decoded pixels per image (default
+  `16777216` / 16 MiP, allowed `1` to `89478485`, the absolute decompression-bomb ceiling).
+- `--vision-max-image-bytes N` (`vision-max-image-bytes` / `vision_max_image_bytes`): maximum encoded bytes per image
+  (default `10485760` / 10 MiB, allowed `1` to `67108864` / 64 MiB).
+
+Per-request ceilings scale automatically when these flags rise above their defaults: total encoded image bytes per
+request is `max(20 MiB, 2 × --vision-max-image-bytes)`, strict per-request decoded pixels
+(`TENSORFOLD_HTTP_STRICT_INPUT_LIMITS=1`) is `max(32 MiP, 2 × --vision-max-pixels)`, and when
+`--vision-max-image-bytes` exceeds 10 MiB the HTTP request body limit on vision routes scales above 32 MiB to cover
+base64 inflation (`4/3` of the per-request encoded byte total plus 4 MiB). Refusals report the active limits.
 
 - Images arrive as `image_url` data URLs in user messages and tool results. With `--vision-urls` (it needs
   `--vision`), a part may name a public HTTPS URL instead, fetched as 0.6.6 fetched it: port 443 without credentials

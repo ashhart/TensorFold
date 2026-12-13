@@ -19,7 +19,7 @@ pub const max_side = 8192;
 pub const max_pixels = 16 << 20;
 
 /// Pillow's MAX_IMAGE_PIXELS: its open warned past it, and 0.6.6 raised that warning as invalid bytes.
-const bomb_pixels = 89478485;
+pub const bomb_pixels = 89478485;
 
 /// A header's size as 0.6.6 judged it: Pillow's open (no pixels, or past its bomb bound: invalid), then its limits.
 pub fn fits(width: u64, height: u64) error{ Invalid, Oversized }!void {
@@ -70,9 +70,15 @@ pub fn sniff(bytes: []const u8) Format {
     return .unknown;
 }
 
+/// Active server-configured limits on this thread, or the built-in defaults (8192 px/side, 16 MiP).
+pub fn effectiveLimits() Limits {
+    if (@import("sys").picture_limits.current()) |l| return .{ .side = l.side, .pixels = l.pixels };
+    return .{};
+}
+
 /// PNG, JPEG or WebP bytes as 0.6.6 loaded them: decoded, ImageOps.exif_transpose, then any alpha pasted over white.
 pub fn decode(io: std.Io, a: Allocator, bytes: []const u8) Error!Rgb {
-    return decodeWithLimits(io, a, bytes, .{});
+    return decodeWithLimits(io, a, bytes, effectiveLimits());
 }
 
 pub fn decodeWithLimits(io: std.Io, a: Allocator, bytes: []const u8, limits: Limits) Error!Rgb {

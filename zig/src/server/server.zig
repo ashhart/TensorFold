@@ -162,6 +162,15 @@ pub const Server = struct {
         const cache = srv.image_cache orelse return null;
         return .{ .cache = cache, .model = srv.config.model_dir };
     }
+    /// Effective image byte and decoded pixel limits; `override` keeps a route's own byte caps (OCR).
+    pub fn imageLimits(srv: *const Server, override: ?@import("images.zig").ByteLimits) @import("images.zig").ImageLimits {
+        return srv.config.vision_limits.imageLimits(override);
+    }
+    /// HTTP request body limit for chat/media routes: scales above 32 MiB only when --vision-max-image-bytes rises.
+    pub fn requestBodyLimit(srv: *const Server) usize {
+        const base = @import("audio.zig").bodyLimit(srv.info);
+        return if (srv.info.vision != null) srv.config.vision_limits.bodyLimit(base) else base;
+    }
     pub fn init(gpa: Allocator, io: std.Io, engine: api.Engine, text: model_text.Text, config: Config, keys: ?*auth.Store) !*Server {
         if (config.handover) try @import("handover.zig").platform(); // before anything is made: Windows refuses it
         try @import("video_jobs.zig").validateLimits(config); // before a key is taken or a server is allocated

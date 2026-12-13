@@ -52,6 +52,8 @@ test {
     _ = @import("responses_count_test.zig");
     _ = @import("admission_cli.zig");
     _ = @import("connection_cli.zig");
+    _ = @import("vision_limits_cli.zig");
+    _ = @import("images_limits_test.zig");
     _ = @import("request_admission_test.zig");
     _ = @import("request_admission_http_test.zig");
     _ = @import("vision_markers_test.zig");

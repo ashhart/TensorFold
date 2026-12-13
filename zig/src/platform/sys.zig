@@ -33,6 +33,7 @@ pub const memory_policy = @import("memory_policy.zig");
 pub const machine = @import("machine.zig");
 pub const working_set = @import("working_set.zig");
 pub const optional_libraries = @import("optional_libraries.zig");
+pub const picture_limits = @import("picture_limits.zig");
 
 /// An environment variable's value, through libc (std.process.Environ.getPosix does not build on Windows).
 pub fn getenv(name: [*:0]const u8) ?[:0]const u8 {
