@@ -25,6 +25,8 @@ const tap_k = @import("contract_tap.zig");
 const draft_k = @import("contract_draft.zig");
 const exl3_k = @import("contract_exl3.zig");
 const exl3_routed_k = @import("contract_exl3_routed.zig");
+const exl3_hc_k = @import("contract_exl3_hc.zig");
+const exl3_mul24_k = @import("contract_exl3_mul24.zig");
 const topk512_k = @import("contract_dsv41_topk512.zig");
 const dsv41_route_k = @import("contract_dsv41_route.zig");
 const argmax_k = @import("contract_argmax.zig");
@@ -297,6 +299,10 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     for (&exl3_routed, exl3_routed_k.registrations) |*m, reg| m.* = .init(a, &r, s, &l, reg);
     defer for (&exl3_routed) |*m| m.deinit();
     for (&exl3_routed) |*m| try kernels.append(a, m.kernel());
+    var exl3_hc_cases: [exl3_hc_k.registrations.len]exl3_hc_k.Case = undefined;
+    for (&exl3_hc_cases, exl3_hc_k.registrations) |*m, reg| m.* = .init(a, &r, s, &l, reg);
+    defer for (&exl3_hc_cases) |*m| m.deinit();
+    for (&exl3_hc_cases) |*m| try kernels.append(a, m.kernel());
     var topk512s: [topk512_k.registrations.len]topk512_k.TopK = undefined;
     for (&topk512s, topk512_k.registrations) |*m, reg| m.* = .init(a, &r, s, &l, reg.fault);
     defer for (&topk512s) |*m| m.deinit();
@@ -387,6 +393,16 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
         }
         for (&affine12) |*x| try kernels.append(a, x.kernel());
     } else std.debug.print("N/A  hip affine_wmma12_gemm: not served off gfx12\n", .{});
+    var exl3_hc_g12: [exl3_hc_k.gfx12_registrations.len]exl3_hc_k.Case = undefined;
+    for (&exl3_hc_g12, exl3_hc_k.gfx12_registrations) |*m, reg| m.* = .init(a, &r, s, &l, reg);
+    defer for (&exl3_hc_g12) |*m| m.deinit();
+    var exl3_m24: [exl3_mul24_k.registrations.len]exl3_mul24_k.Case = undefined;
+    for (&exl3_m24, exl3_mul24_k.registrations) |*m, reg| m.* = .init(a, &r, s, &l, reg);
+    defer for (&exl3_m24) |*m| m.deinit();
+    if (wmma12) {
+        for (&exl3_hc_g12) |*m| try kernels.append(a, m.kernel());
+        for (&exl3_m24) |*m| try kernels.append(a, m.kernel());
+    } else std.debug.print("N/A  hip exl3_hc gfx12 / exl3_mul24: not served off gfx12\n", .{});
     var embeds: [4]embed_k.Embed = undefined;
     var nembeds: usize = 0;
     defer for (embeds[0..nembeds]) |*x| x.deinit();

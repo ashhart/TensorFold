@@ -517,6 +517,8 @@ const groups = [_]Source{
     .{ .path = "inkling2/norms.hip", .strict = true },
     .{ .path = "deepseek_v41/route.hip", .strict = true },
     .{ .path = "tiles/affine_pair.hip" },
+    .{ .path = "exl3/exl3_hc_fused.hip" },
+    .{ .path = "exl3/exl3_mul24.hip" },
 };
 /// What the group sources include, so an edit to one rebuilds them: every .hpp under the kernels root.
 const headers = @import("hip_headers.zig");

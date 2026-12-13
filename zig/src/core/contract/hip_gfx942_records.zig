@@ -4,13 +4,13 @@ const limits = @import("limits.zig");
 pub const compiler = @embedFile("measurements/gfx942-compiler.txt");
 pub const measured = @embedFile("measurements/gfx942-clang24.tsv");
 pub const compiler_sha256 = "c8afd5470294b9ad1146739d9f9773e390a56dc32a0ef86cf7b5cc689b9f612f";
-pub const source_sha256 = "62c0d9f4a0c3d2a130d99557838fa10966c1a37c85be33475117a6164a61b2c4";
+pub const source_sha256 = "1222884e241142d7bb59e9a28598f5715fb5dab43c8ca957e94445663447b767";
 pub const Row = struct { symbol: []const u8, usage: limits.HipUsage, agprs: u32 };
 pub const rows = parse();
 
-fn parse() [884]Row {
+fn parse() [1009]Row {
     @setEvalBranchQuota(2_000_000);
-    var result: [884]Row = undefined;
+    var result: [1009]Row = undefined;
     var count: usize = 0;
     var lines = std.mem.splitScalar(u8, measured, '\n');
     while (lines.next()) |line| {
@@ -50,7 +50,7 @@ pub fn find(symbol: []const u8) ?*const Row {
 
 pub fn validate() !void {
     const t = std.testing;
-    try t.expectEqual(@as(usize, 884), rows.len);
+    try t.expectEqual(@as(usize, 1009), rows.len);
     try t.expect(std.mem.indexOf(u8, compiler, "bdc35841c97ff51400273b91d7bc05c96e19c2d9") != null);
     var hash: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(measured, &hash, .{});
@@ -92,6 +92,112 @@ pub const unserved = [_][]const u8{
     "tf_fn_sparse_vreg1_gate_bf16",
     "tf_fn_sparse_vreg1_gate_batch_f16",
     "tf_fn_sparse_vreg1_gate_batch_bf16",
+    "tf_exl3_hc_up_mix_rot_fp8_f16",
+    "tf_exl3_hc_up_mix_rot_fp8_bf16",
+    "tf_exl3_hc_up_mix_rot_w12_fp8_f16",
+    "tf_exl3_hc_up_mix_rot_w12_fp8_bf16",
+    "tf_exl3_router_select",
+    "tf_exl3_router_select_bf16",
+    "tf_exl3_plain_w12_128",
+    "tf_exl3_plain_w12_64",
+    "tf_exl3_gnorm_rot_in_fp8",
+    "tf_exl3_attn_gate_rot_in_fp8",
+    "tf_exl3_hc_down_gates_w12f_f16",
+    "tf_exl3_hc_down_gates_w12f_bf16",
+    "tf_exl3_hc_down_gates_w12p_f16",
+    "tf_exl3_hc_up_mix_rot_w12p_f16",
+    "tf_exl3_hc_up_mix_rot_w12p_fp8_f16",
+    "tf_exl3_m24_dense_f16_k8",
+    "tf_exl3_m24_dense_f16_k12",
+    "tf_exl3_m24_moe_gu_f16_k8",
+    "tf_exl3_m24_moe_gu_f16_k12",
+    "tf_exl3_m24_moe_dn_f16_k8",
+    "tf_exl3_m24_moe_dn_f16_k12",
+    "tf_exl3_m24_dense_i8_k8",
+    "tf_exl3_m24_dense_i8_k12",
+    "tf_exl3_m24_moe_gu_i8_k8",
+    "tf_exl3_m24_moe_gu_i8_k12",
+    "tf_exl3_m24_moe_dn_i8_k8",
+    "tf_exl3_m24_moe_dn_i8_k12",
+    "tf_exl3_m24_mm16_f16_k8",
+    "tf_exl3_m24_mm16_f16_k12",
+    "tf_exl3_m24_mm16_f16_m32_k8",
+    "tf_exl3_m24_mm16_f16_m32_k12",
+    "tf_exl3_m24_mm16_f16_group",
+    "tf_exl3_m24_mm16_f16_group_m32",
+    "tf_exl3_m24_mm16_list_k8",
+    "tf_exl3_m24_mm16_list_k12",
+    "tf_exl3_m24_dec_i8_k8",
+    "tf_exl3_m24_dec_i8_k12",
+    "tf_exl3_m24_dec_i8_m32_k8",
+    "tf_exl3_m24_dec_i8_m32_k12",
+    "tf_exl3_m24_dec_i8_group_k8",
+    "tf_exl3_m24_dec_i8_group_k12",
+    "tf_exl3_m24_dec_i8_group_m32_k8",
+    "tf_exl3_m24_dec_i8_group_m32_k12",
+    "tf_exl3_m24_dec_i8_gnorm_k8",
+    "tf_exl3_m24_dec_i8_gnorm_k12",
+    "tf_exl3_m24_dec_i8_gnorm_m32_k8",
+    "tf_exl3_m24_dec_i8_gnorm_m32_k12",
+    "tf_exl3_m24_rot_q128_group",
+    "tf_exl3_m24_gnorm_rot_q128",
+    "tf_exl3_m24_dec_i8_pr_m32_k8",
+    "tf_exl3_m24_dec_i8_pr_m32_k12",
+    "tf_exl3_m24_dec_i8_pr_m64_k8",
+    "tf_exl3_m24_dec_i8_pr_m64_k12",
+    "tf_exl3_m24_dec_i8_pr_group_m32_k8",
+    "tf_exl3_m24_dec_i8_pr_group_m32_k12",
+    "tf_exl3_m24_dec_i8_pr_group_m64_k8",
+    "tf_exl3_m24_dec_i8_pr_group_m64_k12",
+    "tf_exl3_m24_rot_f16_group",
+    "tf_exl3_m24_mm16_f16_pr_m32_k8",
+    "tf_exl3_m24_mm16_f16_pr_m32_k12",
+    "tf_exl3_m24_mm16_f16_pr_m64_k8",
+    "tf_exl3_m24_mm16_f16_pr_m64_k12",
+    "tf_exl3_m24_mm16_f16_pr_group_m32",
+    "tf_exl3_m24_mm16_f16_pr_group_m64",
+    "tf_exl3_m24_dec_i8_gdn_k8",
+    "tf_exl3_m24_dec_i8_gdn_k8_f16",
+    "tf_exl3_m24_dec_i8_gdn_k12",
+    "tf_exl3_m24_dec_i8_gdn_k12_f16",
+    "tf_exl3_m24_moe_dec_gu_i8_k8",
+    "tf_exl3_m24_moe_dec_gu_i8_k12",
+    "tf_exl3_m24_moe_dec_gu_i8_mix",
+    "tf_exl3_m24_moe_dec_dn_i8_k8",
+    "tf_exl3_m24_moe_dec_dn_i8_k12",
+    "tf_exl3_m24_moe_dec_dn_i8_mix",
+    "tf_exl3_m24_moe_dec_gudn_i8_k8",
+    "tf_exl3_m24_moe_dec_gudn_i8_k12",
+    "tf_exl3_m24_moe_dec_gudn_i8_mix",
+    "tf_exl3_m24_prepack_nb_group_k8",
+    "tf_exl3_m24_prepack_nb_group_k12",
+    "tf_exl3_m24_prepack_f16_nb_group_k8",
+    "tf_exl3_m24_prepack_f16_nb_group_k12",
+    "tf_exl3_m24_dense_i8_wide",
+    "tf_exl3_m24_dense_i8_group_wide",
+    "tf_exl3_m24_dense_hc_i8_wide",
+    "tf_exl3_m24_dense_i8_nb128",
+    "tf_exl3_m24_dense_i8_group_nb128",
+    "tf_exl3_m24_moe_gu_split_i8_k8",
+    "tf_exl3_m24_moe_gu_split_i8_k12",
+    "tf_exl3_m24_moe_dn_i8_q_k8",
+    "tf_exl3_m24_moe_dn_i8_q_k12",
+    "tf_exl3_m24_moe_dn_acc_i8_k8",
+    "tf_exl3_m24_moe_dn_acc_i8_k12",
+    "tf_exl3_m24_moe_silu_rot_in_bf16",
+    "tf_exl3_m24_moe_gu_fused_i8_k8",
+    "tf_exl3_hc_down_i8_n128_bf16",
+    "tf_exl3_hc_down_i8_n128_f16",
+    "tf_exl3_hc_down_i8_n128_diag",
+    "tf_exl3_hc_down_i8_n256_bf16",
+    "tf_exl3_hc_down_i8_n256_f16",
+    "tf_exl3_hc_down_i8_n256_diag",
+    "tf_exl3_hc_down_i8_m64_bf16",
+    "tf_exl3_hc_down_i8_m64_f16",
+    "tf_exl3_hc_down_i8_m64_diag",
+    "tf_exl3_hc_up_i8_qact_bf16",
+    "tf_exl3_hc_up_i8_qact_f16",
+    "tf_exl3_hc_up_i8_qact_diag",
 };
 
 pub const Architecture = struct { name: []const u8, wave: u32, vector_total: u32, lds: u32, threads: u32 };
