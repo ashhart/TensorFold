@@ -3,7 +3,7 @@ const std = @import("std");
 const limits = @import("limits.zig");
 
 const U = limits.HipUsage;
-
+pub const gfx942 = @import("hip_gfx942_records.zig");
 /// A HIP launch and what hipcc made of it for gfx1030, gfx1100, gfx1151 and gfx1201 (limits.rdna's order).
 pub const Record = struct { launch: limits.HipLaunch, usage: [limits.rdna.len]U };
 
