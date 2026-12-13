@@ -13,10 +13,7 @@ pub fn Ops(comptime G: type) type {
         const Self = @This();
         pub const Tensor = Scratch.Tensor;
         pub const EmbedPatch = struct { dst_row: usize, src: B.Buffer, src_row: usize, count: usize };
-        pub const FusedArgmax = struct {
-            out_buffer: B.Buffer,
-            out_offset: usize,
-        };
+        pub const FusedArgmax = struct { out_buffer: B.Buffer, out_offset: usize };
         gpu: *G,
         model: *Model,
         scratch: *Scratch,
