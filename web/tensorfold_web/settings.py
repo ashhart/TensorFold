@@ -62,6 +62,7 @@ class Settings:
     energy_price: float | None = None    # electricity, per kWh, for the Bench's energy cost
     currency: str = "EUR"
     setup_hidden: bool = False           # the first-run checklist put away; Settings keeps the same checks
+    release_notice: bool = False         # with `--release-notice`: show when GitHub lists a newer engine release
 
     def to_dict(self, *, mask: bool = False) -> dict:
         d = asdict(self)
@@ -92,7 +93,8 @@ def validate(patch: dict) -> dict:
                                       len(value) > API_KEY_CHARS or any(not 32 <= ord(c) <= 126 for c in value)):
                 raise ValueError(f"api_key must be 1 to {API_KEY_CHARS} printable ASCII characters, or null to forget it")
             out[key] = value.strip() if value else None
-        elif key in ("remote", "share", "setup_hidden", "cortheon", "myelin", "myelin_hive", "myelin_synth_external"):
+        elif key in ("remote", "share", "setup_hidden", "cortheon", "myelin", "myelin_hive", "myelin_synth_external",
+                     "release_notice"):
             if not isinstance(value, bool):
                 raise ValueError(f"{key} must be true or false")
             out[key] = value

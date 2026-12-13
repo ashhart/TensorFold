@@ -15,6 +15,7 @@ import Fleet from './screens/Fleet'
 import Monitor from './screens/Monitor'
 import Myelin from './screens/Myelin'
 import SettingsScreen from './screens/Settings'
+import { keepDismissed, readDismissed, showRelease } from './releaseNotice'
 
 export { ROUTES, type Route } from './navigation'
 const readRoute = () => routeOf(location.hash)
@@ -76,6 +77,13 @@ export default function App() {
   const [, setBrandsRead] = useState(0)
   const refreshBrands = useCallback(() => api.brands().then((r) => { setCustomBrands(r.brands); setBrandsRead((n) => n + 1) }).catch(() => {}), [])
   useEffect(() => { loadMachine(); loadSettings(); refreshBrands() }, [loadMachine, loadSettings, refreshBrands])
+  // the server checks GitHub in the background: read its answer shortly after the switch turns on, then now and then
+  useEffect(() => {
+    if (!settings?.release_notice) return
+    const first = setTimeout(loadMachine, 3000), every = setInterval(loadMachine, 30 * 60 * 1000)
+    return () => { clearTimeout(first); clearInterval(every) }
+  }, [settings?.release_notice, loadMachine])
+  const [dismissed, setDismissed] = useState(readDismissed)
   const machineRef = useRef<Machine | null>(null)
   const settingsRef = useRef<Settings | null>(null)
   useEffect(() => { machineRef.current = machine }, [machine])
@@ -163,6 +171,7 @@ export default function App() {
       {route !== 'settings' && !folded && <Sidebar engine={engine} conversations={conversations} toast={toast} />}
       {route !== 'settings' && <header className="workspace-header"><button className="btn quiet sidebar-toggle" aria-label={folded ? 'Show sidebar' : 'Hide sidebar'} aria-expanded={!folded} onClick={fold}><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></svg></button><span>{route === 'chat' ? conversations.convs.find((c) => c.id === conversations.convId)?.title ?? 'New chat' : TITLES[route]}</span>{route === 'chat' && loopbackEngine(engine?.engine_url ?? settings?.engine_url) && <span className="connection-place">Local</span>}</header>}
       <main id="main" ref={mainRef} tabIndex={-1} className={stale ? 'stale' : undefined}>
+        {machine?.release && showRelease(machine.release, dismissed) && <div className="notice info release-bar" role="status">TensorFold {machine.release.latest} is available (running {machine.release.running}) · <a href={machine.release.url} target="_blank" rel="noreferrer noopener">Release notes</a> · <button className="btn quiet sm" onClick={() => { keepDismissed(machine.release!.latest); setDismissed(machine.release!.latest) }}>Hide</button></div>}
         {needsToken && <div className="notice bad">This TensorFold Web needs its access token. <button className="btn sm" onClick={() => askTokenAgain().then((t) => { if (t) refreshEngine() })}>Enter the token</button></div>}
         {error && <div className="notice bad">{error}</div>}
         {stale && <div className="notice stale-banner" role="status">TensorFold Web server is not answering{lastSeen ? <> since {lastSeen.toLocaleTimeString()}; the figures below are {age != null && age < 120 ? `${age} s` : `${Math.round((age ?? 0) / 60)} min`} old</> : null}. Engine actions wait until it answers again.</div>}
