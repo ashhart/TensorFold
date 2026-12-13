@@ -101,7 +101,6 @@ pub const dense_rows = @import("dense_rows.zig");
 pub const eagle3 = @import("eagle3.zig");
 pub const exl3 = @import("exl3.zig");
 pub const exl3_experts = @import("exl3_experts.zig");
-pub const exl3_group = @import("exl3_group.zig");
 pub const exl3_upload = @import("exl3_upload.zig");
 pub const exl3_candidate = @import("exl3_candidate.zig");
 pub const exl3_grouped = @import("exl3_grouped.zig");
@@ -187,7 +186,6 @@ test {
     _ = @import("experts_tile.zig");
     _ = exl3;
     _ = exl3_experts;
-    _ = exl3_group;
     _ = exl3_upload;
     _ = tfq3_format;
     _ = tfq3;
