@@ -1,38 +1,58 @@
-//! QTIP bitshift-trellis coding (arXiv:2406.11235) at 3.25 bits/value with a compute-based Gaussian codebook.
+//! Host-only bitshift trellis: checked streams, scaled f32 emissions and a bounded f64 Viterbi objective.
 const std = @import("std");
 
+pub const Limits = struct {
+    scratch_bytes: usize = 64 * 1024 * 1024,
+    work: usize = 16 * 1024 * 1024,
+};
 pub const Config = struct {
     l: u5 = 16,
     kv: u6 = 13,
     v: u5 = 4,
     scale: f32 = 1,
+    limits: Limits = .{},
 };
+pub const Error = error{ InvalidConfig, SizeOverflow, BadStreamLength, BadTargetLength, BadOutputLength, NonFiniteTarget, ReferenceBudget };
 
-/// The .q325 preset: 13 input bits per 4 emitted values.
+/// The preset uses 13 bits per four values asymptotically; every nonempty stream has three extra bits.
 pub const q325: Config = .{};
 
-/// Stream bits for `n` emitted blocks: the first node's L bits plus one kV-bit group per following node.
-pub fn bitsFor(cfg: Config, n: u32) usize {
-    return cfg.l + (n - 1) * cfg.kv;
+fn valid(cfg: Config) Error!void {
+    // The Gaussian magnitude is below nine; this scale bound keeps every f32 emission finite.
+    if (cfg.l == 0 or cfg.l > 16 or cfg.kv == 0 or cfg.kv > cfg.l or cfg.v == 0 or cfg.v > 16 or
+        !std.math.isFinite(cfg.scale) or cfg.scale <= 0 or cfg.scale > std.math.floatMax(f32) / 16)
+        return error.InvalidConfig;
+}
+fn mul(a: usize, b: usize) Error!usize {
+    return std.math.mul(usize, a, b) catch error.SizeOverflow;
+}
+fn add(a: usize, b: usize) Error!usize {
+    return std.math.add(usize, a, b) catch error.SizeOverflow;
 }
 
-pub fn bytesFor(cfg: Config, n: u32) usize {
-    return (bitsFor(cfg, n) + 7) / 8;
+/// Zero blocks need zero bits; other streams need L+(n-1)*kV, with checked usize arithmetic.
+pub fn bitsFor(cfg: Config, n: usize) Error!usize {
+    try valid(cfg);
+    return if (n == 0) 0 else try add(cfg.l, try mul(n - 1, cfg.kv));
+}
+pub fn bytesFor(cfg: Config, n: usize) Error!usize {
+    const bits = try bitsFor(cfg, n);
+    return bits / 8 + @intFromBool(bits % 8 != 0);
 }
 
-/// The node emitting block `t`: the L-bit window at offset t*kV, so node_t's low L-kV bits are node_{t-1}'s high bits.
-pub fn node(cfg: Config, stream: []const u8, t: u32) u32 {
-    const off: usize = t * cfg.kv;
-    var w: u32 = 0;
-    var i: usize = 0;
-    while (i < cfg.l) : (i += 1) {
+/// Read one L-bit little-endian window at t*kV, bounded by the supplied byte slice.
+pub fn node(cfg: Config, stream: []const u8, t: usize) Error!u32 {
+    try valid(cfg);
+    const off = try mul(t, cfg.kv);
+    if (try add(off, cfg.l) > try mul(stream.len, 8)) return error.BadStreamLength;
+    var value: u32 = 0;
+    for (0..cfg.l) |i| {
         const bit = off + i;
-        w |= @as(u32, stream[bit / 8] >> @intCast(bit % 8) & 1) << @intCast(i);
+        value |= @as(u32, stream[bit / 8] >> @intCast(bit % 8) & 1) << @intCast(i);
     }
-    return w;
+    return value;
 }
 
-/// Node `j`'s codebook component `d`: a fixed Gaussian draw, generated not stored.
 fn cb(j: u32, d: u32) f32 {
     var g = std.Random.SplitMix64.init(@as(u64, j) *% 6364136223846793005 +% @as(u64, d) *% 1442695040888963407);
     const a = g.next();
@@ -42,42 +62,53 @@ fn cb(j: u32, d: u32) f32 {
     return @floatCast(@sqrt(-2 * @log(ua)) * @cos(2 * std.math.pi * ub));
 }
 
-/// Blocks `t` 0..n of the stream to `out` ([n*v] f32): pure window reads, any order.
-pub fn decode(cfg: Config, stream: []const u8, n: u32, out: []f32) void {
-    var t: u32 = 0;
-    while (t < n) : (t += 1) {
-        const j = node(cfg, stream, t);
+/// Decode n blocks in order; oversized output and stream tails remain unused, and zero blocks write nothing.
+pub fn decode(cfg: Config, stream: []const u8, n: usize, out: []f32) Error!void {
+    const used = try bytesFor(cfg, n);
+    const values = try mul(n, cfg.v);
+    if (stream.len < used) return error.BadStreamLength;
+    if (out.len < values) return error.BadOutputLength;
+    for (0..n) |t| {
+        const j = try node(cfg, stream, t);
         for (0..cfg.v) |d| out[t * cfg.v + d] = cb(j, @intCast(d)) * cfg.scale;
     }
 }
 
-/// Nearest-walk encoding of `target` ([n*v] f32, ~unit variance) by Viterbi over the trellis; kv <= l.
-pub fn encode(cfg: Config, target: []const f32, n: u32, stream: []u8, alloc: std.mem.Allocator) !void {
-    std.debug.assert(target.len == n * cfg.v and cfg.kv <= cfg.l and n > 0);
-    std.debug.assert(stream.len >= bytesFor(cfg, n));
-    @memset(stream[0..bytesFor(cfg, n)], 0);
+/// Minimize blockwise f64 squared error over the decoded scaled f32 values; strict ties keep the first index.
+pub fn encode(cfg: Config, target: []const f32, n: usize, stream: []u8, alloc: std.mem.Allocator) !void {
+    const used = try bytesFor(cfg, n);
+    if (target.len != try mul(n, cfg.v)) return error.BadTargetLength;
+    if (stream.len < used) return error.BadStreamLength;
+    for (target) |value| if (!std.math.isFinite(value)) return error.NonFiniteTarget;
+    if (n == 0) return;
     const states = @as(usize, 1) << cfg.l;
-    const span = @as(usize, 1) << @intCast(cfg.l - cfg.kv);
-    var cost = try alloc.alloc(f32, states);
-    var parent = try alloc.alloc(u16, states * (n - 1));
-    var back = try alloc.alloc(u32, n);
+    const parents = try mul(states, n - 1);
+    const scratch = try add(try mul(states, 2 * @sizeOf(f64)), try add(try mul(parents, @sizeOf(u16)), try mul(n, @sizeOf(u32))));
+    const work = try add(try mul(try mul(n, states), cfg.v), try mul(parents, @as(usize, 1) << @intCast(cfg.kv)));
+    if (scratch > cfg.limits.scratch_bytes or work > cfg.limits.work) return error.ReferenceBudget;
+    const cost = try alloc.alloc(f64, states);
     defer alloc.free(cost);
+    const parent = try alloc.alloc(u16, parents);
     defer alloc.free(parent);
+    const back = try alloc.alloc(u32, n);
     defer alloc.free(back);
-    for (0..states) |j| cost[j] = dist(target[0..cfg.v], @intCast(j), cfg.v);
-    var t: u32 = 0;
+    const next = try alloc.alloc(f64, states);
+    defer alloc.free(next);
+    for (0..states) |j| cost[j] = dist(cfg, target[0..cfg.v], @intCast(j));
+    const overlap: u6 = @as(u6, cfg.l) - cfg.kv;
+    const span = @as(usize, 1) << @intCast(overlap);
+    var t: usize = 0;
     while (t + 1 < n) : (t += 1) {
-        var next = try alloc.alloc(f32, states);
-        defer alloc.free(next);
         for (0..states) |j| {
-            var best = std.math.inf(f32);
+            const emission = dist(cfg, target[(t + 1) * cfg.v ..][0..cfg.v], @intCast(j));
+            var best = std.math.inf(f64);
             var arg: u16 = 0;
             const low = j & (span - 1);
-            for (0..(@as(usize, 1) << cfg.kv)) |h| {
-                const i = (low << cfg.kv) + h;
-                const c = cost[i] + dist(target[(t + 1) * cfg.v ..][0..cfg.v], @intCast(j), cfg.v);
-                if (c < best) {
-                    best = c;
+            for (0..(@as(usize, 1) << @intCast(cfg.kv))) |h| {
+                const i = (low << @intCast(cfg.kv)) + h;
+                const candidate = cost[i] + emission;
+                if (candidate < best) {
+                    best = candidate;
                     arg = @intCast(i);
                 }
             }
@@ -91,23 +122,25 @@ pub fn encode(cfg: Config, target: []const f32, n: u32, stream: []u8, alloc: std
         best = @intCast(j);
     };
     var j = best;
-    var tt: u32 = n;
+    var tt = n;
     while (tt > 0) {
         tt -= 1;
         back[tt] = j;
         if (tt > 0) j = parent[(tt - 1) * states + j];
     }
+    @memset(stream[0..used], 0);
     putBits(stream, 0, cfg.l, back[0]);
-    for (1..n) |t5| putBits(stream, t5 * cfg.kv + (cfg.l - cfg.kv), cfg.kv, back[t5] >> @intCast(cfg.l - cfg.kv));
+    for (1..n) |at| putBits(stream, at * cfg.kv + overlap, cfg.kv, back[at] >> @intCast(overlap));
 }
 
-fn dist(seg: []const f32, j: u32, v: u5) f32 {
-    var d: f32 = 0;
-    for (0..v) |i| {
-        const e = seg[i] - cb(j, @intCast(i));
-        d += e * e;
+fn dist(cfg: Config, seg: []const f32, j: u32) f64 {
+    var sum: f64 = 0;
+    for (seg, 0..) |value, d| {
+        const emission: f32 = cb(j, @intCast(d)) * cfg.scale;
+        const delta = @as(f64, value) - @as(f64, emission);
+        sum += delta * delta;
     }
-    return d;
+    return sum;
 }
 
 fn putBits(stream: []u8, off: usize, count: u6, val: u32) void {
@@ -128,7 +161,7 @@ test "qtip: decode reads back the encoded walk" {
     var stream: [64]u8 = undefined;
     try encode(small, &target, n, &stream, std.testing.allocator);
     var got: [n * 2]f32 = undefined;
-    decode(small, &stream, n, &got);
+    try decode(small, &stream, n, &got);
     var num: f64 = 0;
     var den: f64 = 0;
     for (target, got) |w, g| {
@@ -140,7 +173,7 @@ test "qtip: decode reads back the encoded walk" {
 }
 
 test "qtip: rate, determinism, window reads at the real preset" {
-    try std.testing.expectEqual(@as(usize, 16 + 7 * 13), bitsFor(q325, 8));
+    try std.testing.expectEqual(@as(usize, 16 + 7 * 13), try bitsFor(q325, 8));
     var rng = std.Random.DefaultPrng.init(7);
     const r = rng.random();
     var target: [4]f32 = undefined;
@@ -150,10 +183,14 @@ test "qtip: rate, determinism, window reads at the real preset" {
     var b: [8]u8 = undefined;
     try encode(small, &target, 2, &a, std.testing.allocator);
     try encode(small, &target, 2, &b, std.testing.allocator);
-    try std.testing.expectEqualSlices(u8, a[0..bytesFor(small, 2)], b[0..bytesFor(small, 2)]);
+    try std.testing.expectEqualSlices(u8, a[0..try bytesFor(small, 2)], b[0..try bytesFor(small, 2)]);
     var stream = [_]u8{ 0b10110101, 0 };
     var one: [4]f32 = undefined;
-    decode(q325, &stream, 1, &one);
-    try std.testing.expect(node(q325, &stream, 0) == @as(u32, 0b10110101));
+    try decode(q325, &stream, 1, &one);
+    try std.testing.expect(try node(q325, &stream, 0) == @as(u32, 0b10110101));
     try std.testing.expect(one[0] == cb(0b10110101, 0) * q325.scale);
+}
+
+test {
+    _ = @import("qtip325_test.zig");
 }
