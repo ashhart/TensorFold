@@ -7,19 +7,23 @@ const Engine = @import("engine.zig").Engine;
 const config = @import("../config.zig");
 
 const none = std.math.maxInt(u32);
+/// The buffer whose free makes the device forget unmapped translations, held from the pool's creation.
+const flush_bytes: usize = 2 << 20;
 
 /// What places pages: the device's virtual memory, or a test's record of it.
 pub const Mapper = struct {
     ctx: *anyopaque,
     reserve: *const fn (ctx: *anyopaque, bytes: usize) anyerror!u64,
     free: *const fn (ctx: *anyopaque, base: u64, bytes: usize) void,
-    /// Page `id` at `at`, zeroed as a fresh allocation is: a stream never reads another's stale rows.
+    /// Page `id` at `at`; on an error nothing stays mapped there.
     map: *const fn (ctx: *anyopaque, at: u64, id: u32) anyerror!void,
+    /// The page at `at` zeroed as a fresh allocation is: a stream never reads another's stale rows.
+    clear: *const fn (ctx: *anyopaque, at: u64) anyerror!void,
     unmap: *const fn (ctx: *anyopaque, at: u64) void,
     /// Before unmapping (launches reading the pages done) and after mapping (the pages' clears done).
     quiesce: *const fn (ctx: *anyopaque) void,
-    /// After unmapping: the device forgets the old translations before any page maps again.
-    flush: *const fn (ctx: *anyopaque) void,
+    /// After unmapping: the device forgets the old translations (false: not done, so no page maps again yet).
+    flush: *const fn (ctx: *anyopaque) bool,
 };
 
 /// A run of a slot's bytes: `row` bytes a position (a pooled block `ratio` positions); fixed runs never grow.
@@ -81,6 +85,10 @@ pub const Shared = struct {
     handles: []hip.vmm.Handle = &.{},
     /// The runtime whose device-wide wait comes before an unmap (null: a test's mapper).
     runtime: ?*const hip.Runtime = null,
+    /// Pages were unmapped and the device may still hold their translations: nothing maps until a flush succeeds.
+    pending: bool = false,
+    /// The next flush's buffer, so a flush needs no allocation when memory is short.
+    spare: ?hip.DeviceBuffer = null,
 
     pub fn init(gpa: std.mem.Allocator, count: usize, page: usize, mapper: Mapper) !*Shared {
         const s = try gpa.create(Shared);
@@ -95,15 +103,19 @@ pub const Shared = struct {
         errdefer gpa.free(handles);
         try v.create(handles);
         errdefer v.release(handles);
+        var spare = try spareOf(r);
+        errdefer spare.free();
         const s = try init(gpa, count, v.page, undefined);
         s.vmm = v;
         s.runtime = r;
         s.handles = handles;
-        s.mapper = .{ .ctx = s, .reserve = devReserve, .free = devFree, .map = devMap, .unmap = devUnmap, .quiesce = devQuiesce, .flush = devFlush };
+        s.spare = spare;
+        s.mapper = .{ .ctx = s, .reserve = devReserve, .free = devFree, .map = devMap, .clear = devClear, .unmap = devUnmap, .quiesce = devQuiesce, .flush = devFlush };
         return s;
     }
 
     pub fn deinit(s: *Shared) void {
+        if (s.spare) |*b| b.free();
         if (s.vmm) |v| v.release(s.handles);
         s.gpa.free(s.handles);
         s.pool.deinit();
@@ -122,6 +134,9 @@ pub const Shared = struct {
     fn devMap(ctx: *anyopaque, at: u64, id: u32) anyerror!void {
         const s = dev(ctx);
         try s.vmm.?.map(at, s.handles[id]);
+    }
+    fn devClear(ctx: *anyopaque, at: u64) anyerror!void {
+        const s = dev(ctx);
         try hip.runtime.check(s.runtime.?.api.hipMemsetD32Async(@ptrFromInt(at), 0, s.page / 4, null));
     }
     fn devUnmap(ctx: *anyopaque, at: u64) void {
@@ -131,12 +146,28 @@ pub const Shared = struct {
         if (dev(ctx).runtime) |r| _ = r.api.hipDeviceSynchronize();
     }
     /// gfx12 amdgpu skips a VMM unmap's TLB flush (fixed upstream, 566ed98e48be); a plain free flushes them all.
-    fn devFlush(ctx: *anyopaque) void {
-        const r = dev(ctx).runtime orelse return;
-        var b = hip.DeviceBuffer.alloc(r, 2 << 20) catch return;
-        b.fill32(0) catch {};
+    fn devFlush(ctx: *anyopaque) bool {
+        const s = dev(ctx);
+        const r = s.runtime orelse return true;
+        var b = if (s.spare) |held| held else spareOf(r) catch return false;
+        s.spare = null;
         b.free();
         _ = r.api.hipDeviceSynchronize();
+        s.spare = spareOf(r) catch null;
+        return true;
+    }
+    fn spareOf(r: *const hip.Runtime) !hip.DeviceBuffer {
+        var b = try hip.DeviceBuffer.alloc(r, flush_bytes);
+        errdefer b.free();
+        try b.fill32(0);
+        return b;
+    }
+
+    /// Every unmapped page's translation gone from the device before any page maps again.
+    fn settle(s: *Shared) error{KvFlush}!void {
+        if (!s.pending) return;
+        if (!s.mapper.flush(s.mapper.ctx)) return error.KvFlush;
+        s.pending = false;
     }
 };
 
@@ -184,7 +215,8 @@ pub const Slot = struct {
         s.release();
         const m = s.shared.mapper;
         for (s.ids, 0..) |id, p| if (id != none) m.unmap(m.ctx, s.base + p * s.shared.page);
-        m.flush(m.ctx);
+        s.shared.pending = true;
+        s.shared.settle() catch {};
         @memset(s.ids, none);
         s.shared.pool.finish(&s.fixed);
         m.free(m.ctx, s.base, s.bytes);
@@ -233,8 +265,18 @@ pub const Slot = struct {
                 for (r.start / page..last + 1) |p| if (s.ids[p] == none) {
                     if (growing) try s.grown.ensureUnusedCapacity(s.shared.gpa, 1);
                     if (lease.promised == 0) try s.shared.pool.promise(lease, 1);
+                    try s.shared.settle();
                     const id = try s.shared.pool.take(lease);
-                    try m.map(m.ctx, s.base + p * page, id);
+                    const at = s.base + p * page;
+                    m.map(m.ctx, at, id) catch |err| {
+                        s.shared.pending = true;
+                        return err;
+                    };
+                    m.clear(m.ctx, at) catch |err| {
+                        m.unmap(m.ctx, at);
+                        s.shared.pending = true;
+                        return err;
+                    };
                     s.ids[p] = id;
                     made = true;
                     if (growing) s.grown.appendAssumeCapacity(@intCast(p));
@@ -261,7 +303,10 @@ pub const Slot = struct {
             m.unmap(m.ctx, s.base + p * s.shared.page);
             s.ids[p] = none;
         }
-        if (s.grown.items.len > 0) m.flush(m.ctx);
+        if (s.grown.items.len > 0) {
+            s.shared.pending = true;
+            s.shared.settle() catch {};
+        }
         s.grown.clearRetainingCapacity();
         s.shared.pool.finish(&s.grow);
         s.covered = 0;
@@ -295,7 +340,7 @@ pub fn open(e: *Engine, streams: usize, per: usize, credited: u64) !void {
     if (e.o.policy.kv_pages != .on) return;
     const v = hip.vmm.Vmm.open(&e.driver, e.ctx.device) orelse return error.NoVirtualMemory;
     const l = try layoutOf(e);
-    const room = (try hip.admission.budget(e.gpa, e.io, e.ctx)).room(hip.usage(false).device) +| credited;
+    const room = ((try hip.admission.budget(e.gpa, e.io, e.ctx)).room(hip.usage(false).device) +| credited) -| flush_bytes;
     const count = (room -| streams * (per -| slotBytes(e, l))) / v.page;
     const fixed = pagesFor(l, 0, v.page);
     if (count < streams * pagesFor(l, 1, v.page)) return error.KvPoolTooSmall;
@@ -325,6 +370,9 @@ const Record = struct {
     next: u64 = 1 << 40,
     quiesced: usize = 0,
     flushed: usize = 0,
+    /// The next clear fails once; the next `flush_fails` flushes report the device not yet flushed.
+    fail_clear: bool = false,
+    flush_fails: usize = 0,
 
     fn of(ctx: *anyopaque) *Record {
         return @ptrCast(@alignCast(ctx));
@@ -340,17 +388,27 @@ const Record = struct {
         if (r.mapped.contains(at)) return error.MappedTwice;
         try r.mapped.put(std.testing.allocator, at, id);
     }
+    fn clear(ctx: *anyopaque, _: u64) anyerror!void {
+        const r = of(ctx);
+        if (!r.fail_clear) return;
+        r.fail_clear = false;
+        return error.ClearFailed;
+    }
     fn unmap(ctx: *anyopaque, at: u64) void {
         if (!of(ctx).mapped.remove(at)) @panic("unmapped a page never mapped");
     }
     fn quiesce(ctx: *anyopaque) void {
         of(ctx).quiesced += 1;
     }
-    fn flush(ctx: *anyopaque) void {
-        of(ctx).flushed += 1;
+    fn flush(ctx: *anyopaque) bool {
+        const r = of(ctx);
+        r.flushed += 1;
+        if (r.flush_fails == 0) return true;
+        r.flush_fails -= 1;
+        return false;
     }
     fn mapper(r: *Record) Mapper {
-        return .{ .ctx = r, .reserve = reserve, .free = free, .map = map, .unmap = unmap, .quiesce = quiesce, .flush = flush };
+        return .{ .ctx = r, .reserve = reserve, .free = free, .map = map, .clear = clear, .unmap = unmap, .quiesce = quiesce, .flush = flush };
     }
 };
 
@@ -429,6 +487,64 @@ test "a stream waits (LaneMemory) for the pages its reply needs until another st
     try std.testing.expectEqual(2 * fixed + growPages(l, 200), rec.mapped.count());
     b.release();
     try std.testing.expectEqual(s.pool.total() - 2 * fixed, s.pool.available());
+}
+
+/// Every live mapping is one of the slot's pages at the id it took, and every page it holds is mapped.
+fn owned(slot: *const Slot, rec: *const Record) !void {
+    var n: usize = 0;
+    for (slot.ids, 0..) |id, p| if (id != none) {
+        try std.testing.expectEqual(@as(?u32, id), rec.mapped.get(slot.base + p * slot.shared.page));
+        n += 1;
+    };
+    try std.testing.expectEqual(n, rec.mapped.count());
+}
+
+test "a page whose clear fails is unmapped before the error and maps again only after a flush" {
+    const l = testLayout();
+    var rec: Record = .{};
+    defer rec.mapped.deinit(std.testing.allocator);
+    const s = try Shared.init(std.testing.allocator, 128, 64, rec.mapper());
+    defer s.deinit();
+    const slot = try Slot.init(s, l);
+    try slot.admit(l.cap, 16);
+    rec.fail_clear = true;
+    try std.testing.expectError(error.ClearFailed, slot.cover(100));
+    try owned(slot, &rec);
+    try std.testing.expect(s.pending and slot.covered < 100);
+    const flushed = rec.flushed;
+    try slot.cover(100);
+    try std.testing.expectEqual(flushed + 1, rec.flushed);
+    try owned(slot, &rec);
+    try std.testing.expect(!s.pending and slot.covered >= 100);
+    slot.release();
+    try std.testing.expectEqual(s.pool.total() - pagesFor(l, 0, 64), s.pool.available());
+    slot.deinit();
+    try std.testing.expectEqual(@as(usize, 0), rec.mapped.count());
+    try std.testing.expect(s.pool.idle());
+}
+
+test "after a failed flush no page maps anywhere until a flush succeeds" {
+    const l = testLayout();
+    var rec: Record = .{};
+    defer rec.mapped.deinit(std.testing.allocator);
+    const s = try Shared.init(std.testing.allocator, 128, 64, rec.mapper());
+    defer s.deinit();
+    const slot = try Slot.init(s, l);
+    try slot.admit(l.cap, 100);
+    rec.flush_fails = 2;
+    slot.release();
+    try std.testing.expect(s.pending);
+    try std.testing.expectEqual(pagesFor(l, 0, 64), rec.mapped.count());
+    try std.testing.expectError(error.KvFlush, slot.admit(l.cap, 100));
+    try std.testing.expectEqual(pagesFor(l, 0, 64), rec.mapped.count());
+    try owned(slot, &rec);
+    try slot.admit(l.cap, 100);
+    try std.testing.expect(!s.pending and slot.covered >= 100);
+    try owned(slot, &rec);
+    slot.release();
+    slot.deinit();
+    try std.testing.expectEqual(@as(usize, 0), rec.mapped.count());
+    try std.testing.expect(s.pool.idle());
 }
 
 fn growPages(l: cache.Layout, len: usize) usize {
