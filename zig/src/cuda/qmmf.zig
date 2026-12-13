@@ -283,7 +283,7 @@ pub const Lane = struct {
         }
         try @import("qmmf_half.zig").apply(&l, d);
         try @import("qmmf_wide.zig").apply(&l, d);
-        if (capability_major >= 8 and @import("qmmf_skinny.zig").on()) {
+        if (capability_major >= 8 and try @import("qmmf_skinny.zig").enabled()) {
             l.skinny = try @import("qmmf_skinny.zig").Set.load(d, capability_major, l.pdl);
         }
         return l;
@@ -300,7 +300,11 @@ pub const Lane = struct {
     /// Slice partials a call needs (fp32 [sk][m][n]) when it reduces them, else 0.
     pub fn partBytes(l: Lane, m: usize, w: Weight) usize {
         const p = planFor(m, w, l.clusters);
-        return @import("qmmf_part_bytes.zig").required(m, w.n, p.sk, p.reduce);
+        const base = @import("qmmf_part_bytes.zig").required(m, w.n, p.sk, p.reduce);
+        if (l.skinny) |sk| if (sk.enable_na128 and @import("qmmf_skinny.zig").eligible(m, w, w.k)) {
+            return @max(base, sk.partBytes(m, w));
+        };
+        return base;
     }
 
     /// y [m, n] bf16 = x [m, k] bf16 (rows `ldx` apart) times the weight, fp32 sums; `part` holds partBytes.

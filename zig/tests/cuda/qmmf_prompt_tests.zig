@@ -387,6 +387,7 @@ test "qmmf prompt scratch fixture uses usize before multiplication and covers ev
     try std.testing.expectEqual(@as(usize, 67_238_400), fixturePartBytes(4218, 8240));
     var lane: q.Lane = undefined;
     lane.clusters = false;
+    lane.skinny = null;
     for (normal) |shape| {
         const n = shape.n;
         const w = try q.pinned(cuda.modelopt.bf16Weight(0, n, shape.k), q.splitK(n, shape.k));
@@ -406,6 +407,7 @@ test "qmmf prompt scratch keeps the current normal weights and bounds all-logit 
     try std.testing.expect(q.promptEligible(512, final));
     var lane: q.Lane = undefined;
     lane.clusters = false;
+    lane.skinny = null;
     for (all_logits) |projection| {
         const w = cuda.modelopt.bf16Weight(0, projection.n, projection.k);
         if (projection.n >= 124160) try std.testing.expectEqual(q.Out.bf16, projection.out);
@@ -499,6 +501,7 @@ test "qmmf prompt scratch production envelope covers TP1 and TP2 through the chu
     };
     var lane: q.Lane = undefined;
     lane.clusters = false;
+    lane.skinny = null;
     for (weights) |shape| {
         const w: q.Weight = .{ .mode = .bf16, .codes = 0, .scales = 0, .n = shape[0], .k = shape[1], .npad = (shape[0] + 127) / 128 * 128, .sk = shape[2] };
         for (1..chunk_cap + 1) |m| {
