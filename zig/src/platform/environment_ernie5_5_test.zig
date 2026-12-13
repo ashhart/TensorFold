@@ -20,7 +20,7 @@ test "environment: TF_ERNIE55_CONFIDENCE is off when unset or 0, on only at 1, a
     // blank never falls back to a default, and no word, padded or multi-digit form turns the head on
     for ([_][]const u8{ "", " ", "\t", "\r\n", "2", "true", "on", "yes", "false", "off", "01", "00", " 1", "1 ", "0\n", "\t0" }) |raw|
         try t.expectError(error.InvalidEnvironment, e.value(bool, name, raw, false));
-    for ([_][]const u8{ "", "on", " 1" }) |raw| {
+    for ([_][]const u8{ "", " ", "\t", "\r\n", "on", " 1", "1 ", "2" }) |raw| {
         const why = (try e.refusal(t.allocator, One{ .raw = raw }, .{ .cuda = true })).?;
         defer t.allocator.free(why);
         try t.expect(std.mem.indexOf(u8, why, name) != null);
@@ -29,4 +29,13 @@ test "environment: TF_ERNIE55_CONFIDENCE is off when unset or 0, on only at 1, a
     try t.expect(try e.refusal(t.allocator, One{ .raw = "1" }, .{ .cuda = true }) == null);
     // a CUDA setting: a Metal start does not check it
     try t.expect(try e.refusal(t.allocator, One{ .raw = "on" }, .{ .metal = true }) == null);
+}
+
+test "environment: ERNIE confidence blank rejection reaches the actual reader and named startup" {
+    for ([_][]const u8{ "", " ", "\t", " \t\r\n", "junk" }) |raw| {
+        try t.expectError(error.InvalidEnvironment, e.value(bool, name, raw, false));
+        const why = (try e.refusal(t.allocator, One{ .raw = raw }, .{ .cuda = true })) orelse return error.MissingRefusal;
+        defer t.allocator.free(why);
+        try t.expect(std.mem.startsWith(u8, why, name));
+    }
 }
