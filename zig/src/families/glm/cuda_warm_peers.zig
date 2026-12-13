@@ -28,23 +28,40 @@ pub fn start(io: std.Io, d: *const cuda.Driver, g: *cuda.tp_group.Group, peers: 
     try warm(io, d, g, peers, diag);
 }
 
+const malformed = "expected two NCCL graph files, the previous link's then the next one's (prev.xml,next.xml)";
+
 /// TF_GLM_LINK_GRAPHS (`value`), each link's NCCL graph, on a ring of four: its links (ring_links), every rank or none.
 pub fn openLinks(io: std.Io, d: *const cuda.Driver, g: *cuda.tp_group.Group, peers: Peers, value: ?[]const u8, problem: *[]const u8) !void {
-    const named = graphs(value) catch |err| {
-        problem.* = "expected two NCCL graph files, the previous link's then the next one's (prev.xml,next.xml)";
-        return err;
-    };
+    const parsed = graphs(value);
+    const named = parsed catch null;
     if (peers != .neighbours or g.world != 4) {
+        _ = parsed catch |err| {
+            problem.* = malformed;
+            return err;
+        };
         if (named == null) return;
         problem.* = "links carry TF_GLM_PREFILL_REDUCE=ring or bi on four ranks";
         return error.LinkGraphsUnused;
     }
-    const fit = if (named) |n| fits(io, n, problem) else true;
-    g.links = cuda.ring_links.open(&g.lib, d, g.comm, g.rank, g.world, named, fit) catch |err| {
+    // a rank that can't use its own text or files still votes (unfit), so every rank refuses before any split
+    const local = localOf(io, parsed, problem);
+    g.links = cuda.ring_links.open(&g.lib, d, g.comm, g.rank, g.world, named, local) catch |err| {
+        _ = parsed catch |own| return own;
         if (err == error.LinkGraphsDiffer) problem.* = "set on some ranks only; every rank or none";
-        if (err == error.LinkGraphsUnfit and fit) problem.* = "another rank's link file is unreadable or names the other end of its link";
+        if (err == error.GraphPathTooLong) problem.* = "a link file's path or NCCL_GRAPH_FILE is 512 bytes or longer";
+        if (err == error.LinkGraphsUnfit and local == .fit) problem.* = "another rank can't use its TF_GLM_LINK_GRAPHS or link files";
         return err;
     };
+}
+
+/// This rank's vote from its TF_GLM_LINK_GRAPHS (`parsed`): none, files that fit, or a text or files it can't use.
+pub fn localOf(io: std.Io, parsed: error{LinkGraphs}!?[2][]const u8, problem: *[]const u8) cuda.ring_links.Local {
+    const named = parsed catch {
+        problem.* = malformed;
+        return .unfit;
+    };
+    const n = named orelse return .none;
+    return if (fits(io, n, problem)) .fit else .unfit;
 }
 
 /// Whether this rank's files read and give its end of each link (prev `rank="1"`, next `"0"`); NCCL doesn't check it.
@@ -69,21 +86,40 @@ pub fn fits(io: std.Io, named: [2][]const u8, problem: *[]const u8) bool {
     return true;
 }
 
-/// Every `gpu` entry of a graph file has `rank` `want` or no rank (NCCL then finds this rank's GPU by `dev`).
+/// Every `gpu` element's `rank` attribute is `want`, or it has none (NCCL then finds this rank's GPU by `dev`).
 pub fn names(text: []const u8, want: u8) bool {
     var at: usize = 0;
     while (std.mem.indexOfPos(u8, text, at, "<gpu")) |from| {
-        const end = std.mem.indexOfScalarPos(u8, text, from, '>') orelse return false;
-        at = end;
-        const entry = text[from..end];
-        const key = std.mem.indexOf(u8, entry, " rank=") orelse continue;
-        const rest = entry[key + " rank=".len ..];
-        if (rest.len < 2 or (rest[0] != '"' and rest[0] != '\'')) return false;
-        const close = std.mem.indexOfScalarPos(u8, rest, 1, rest[0]) orelse return false;
-        const rank = std.fmt.parseInt(u32, rest[1..close], 0) catch return false;
-        if (rank != want) return false;
+        var i = from + "<gpu".len;
+        at = i;
+        if (i < text.len and !space(text[i]) and text[i] != '/' and text[i] != '>') continue; // another element's name
+        // the attributes as XML allows them: whitespace between and around `=`, either quote
+        while (true) {
+            while (i < text.len and space(text[i])) i += 1;
+            if (i >= text.len) return false;
+            if (text[i] == '/' or text[i] == '>') break;
+            const key = i;
+            while (i < text.len and !space(text[i]) and text[i] != '=' and text[i] != '/' and text[i] != '>') i += 1;
+            const name = text[key..i];
+            while (i < text.len and space(text[i])) i += 1;
+            if (i >= text.len or text[i] != '=') return false;
+            i += 1;
+            while (i < text.len and space(text[i])) i += 1;
+            if (i >= text.len or (text[i] != '"' and text[i] != '\'')) return false;
+            const close = std.mem.indexOfScalarPos(u8, text, i + 1, text[i]) orelse return false;
+            const value = text[i + 1 .. close];
+            i = close + 1;
+            if (!std.mem.eql(u8, name, "rank")) continue;
+            const rank = std.fmt.parseInt(u32, value, 0) catch return false;
+            if (rank != want) return false;
+        }
+        at = i;
     }
     return true;
+}
+
+fn space(c: u8) bool {
+    return c == ' ' or c == '\t' or c == '\r' or c == '\n';
 }
 
 /// TF_GLM_LINK_GRAPHS's two files, the previous link's then the next one's; null when it is unset, empty or blank.

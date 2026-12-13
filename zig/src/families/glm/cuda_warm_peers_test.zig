@@ -290,6 +290,66 @@ test "GLM warm peers: a link file's gpu entries name its end of the link, or no 
         try t.expect(!warm.names(bad, 0));
 }
 
+test "GLM warm peers: a gpu entry's rank reads as XML writes it, any whitespace and either quote, and only its own attribute" {
+    for ([_][]const u8{ "<gpu dev=\"0\"\trank=\"1\"/>", "<gpu\n  rank = '1'\r\n  dev=\"0\"/>", "<gpu rank\t=\t\"1\"></gpu>", "<gpu rank='0x1'/>" }) |ok| {
+        try t.expect(warm.names(ok, 1));
+        try t.expect(!warm.names(ok, 0)); // the wrong end of the link
+    }
+    try t.expect(warm.names("<gpu nrank=\"0\" dev=\"0\"/>", 1)); // not a rank attribute
+    try t.expect(warm.names("<gpu dev=\"0\" note=\" rank='0'\"/>", 1)); // inside another attribute's value
+    try t.expect(warm.names("<gpus rank=\"0\"/>", 1)); // another element
+    try t.expect(!warm.names("<gpu nrank=\"1\" rank=\"0\"/>", 1));
+    for ([_][]const u8{ "<gpu rank\"1\"/>", "<gpu rank= 1/>", "<gpu rank=\"1'/>", "<gpu rank=\"1\"" }) |bad| try t.expect(!warm.names(bad, 1));
+}
+
+/// Four ranks' sides through one vote: each rank's verdict, an error's name or "open" or "none".
+fn verdicts(sides: *[4]cuda.ring_links.Side) [4][]const u8 {
+    var votes: [4]u8 = undefined;
+    for (sides, &votes) |*s, *v| v.* = s.mine;
+    var out: [4][]const u8 = undefined;
+    for (sides, &out) |*s, *o| o.* = if (s.verdict(&votes)) |all| (if (all) "open" else "none") else |err| @errorName(err);
+    return out;
+}
+
+test "GLM warm peers: every rank's bad text, path or files reaches the one vote, so all four refuse together before a split" {
+    const Local = cuda.ring_links.Local;
+    const pair = [2][]const u8{ "/g/prev.xml", "/g/next.xml" };
+    const long_path: [600]u8 = @splat('x');
+    const long: []const u8 = &long_path;
+    var sides: [4]cuda.ring_links.Side = undefined;
+    for (&sides) |*s| s.init(pair, .fit, null);
+    for (verdicts(&sides)) |v| try t.expectEqualStrings("open", v);
+    try t.expectEqualStrings("/g/next.xml", sides[3].named[1]);
+    // links unnamed everywhere: a long NCCL_GRAPH_FILE is not copied, so nothing refuses
+    for (&sides) |*s| s.init(null, .none, long);
+    for (verdicts(&sides)) |v| try t.expectEqualStrings("none", v);
+    // one rank's malformed text or unfit files (Local.unfit), its long path, or its long NCCL_GRAPH_FILE
+    for (0..3) |how| {
+        for (&sides, 0..) |*s, r| {
+            if (r != 2) s.init(pair, .fit, "/g/world.xml") else switch (how) {
+                0 => s.init(null, Local.unfit, null),
+                1 => s.init(.{ pair[0], long }, .fit, null),
+                else => s.init(pair, .fit, long),
+            }
+        }
+        const got = verdicts(&sides);
+        for (got, 0..) |v, r| try t.expectEqualStrings(if (r == 2 and how > 0) "GraphPathTooLong" else "LinkGraphsUnfit", v);
+        try t.expectEqual(@as(u8, 2), sides[2].mine);
+    }
+    var one: cuda.ring_links.Side = undefined;
+    one.init(pair, .fit, "/g/world.xml");
+    try t.expectEqualStrings("/g/world.xml", one.was.?);
+}
+
+test "GLM warm peers: a rank's own vote is unfit for malformed text, none when unset" {
+    var why: []const u8 = "";
+    try t.expectEqual(cuda.ring_links.Local.unfit, warm.localOf(t.io, warm.graphs("p.xml"), &why));
+    try t.expect(std.mem.indexOf(u8, why, "prev.xml,next.xml") != null);
+    why = "";
+    try t.expectEqual(cuda.ring_links.Local.none, warm.localOf(t.io, warm.graphs(" "), &why));
+    try t.expectEqualStrings("", why);
+}
+
 test "GLM warm peers: each rank reads its two link files before the vote; swapped, missing or empty doesn't fit" {
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();

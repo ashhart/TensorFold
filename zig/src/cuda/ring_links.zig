@@ -19,25 +19,61 @@ pub fn plan(rank: usize, call: usize) struct { color: c_int, key: c_int, next: b
     return .{ .color = @intCast(color), .key = if (next) 0 else 1, .next = next };
 }
 
-/// Every rank of four calls it: null when none names graphs, a refusal when some do or a rank's files don't `fit`.
-pub fn open(lib: *const nccl.Library, d: *const driver.Driver, comm: nccl.Comm, rank: usize, world: usize, graphs: ?[2][]const u8, fit: bool) !?Links {
+/// A rank's links before the vote: none named, named files that fit, or a text or files this rank can't use.
+pub const Local = enum(u8) { none = 0, fit = 1, unfit = 2 };
+
+/// One rank's side of the vote; it copies its paths and NCCL_GRAPH_FILE only when it names fitting graphs.
+pub const Side = struct {
+    paths: [2][512]u8 = undefined,
+    named: [2][:0]const u8 = undefined,
+    saved: [512]u8 = undefined,
+    was: ?[:0]const u8 = null,
+    mine: u8 = 0,
+    too_long: bool = false,
+
+    /// `env` is NCCL_GRAPH_FILE as this rank has it; a copy that doesn't fit 512 bytes is this rank's vote of 2.
+    pub fn init(s: *Side, graphs: ?[2][]const u8, local: Local, env: ?[]const u8) void {
+        s.* = .{ .mine = @backingInt(local) };
+        if (local != .fit) return;
+        const g = graphs orelse {
+            s.mine = @backingInt(Local.unfit);
+            return;
+        };
+        for (g, &s.paths, &s.named) |path, *buf, *z| {
+            z.* = std.fmt.bufPrintSentinel(buf, "{s}", .{path}, 0) catch {
+                s.too_long = true;
+                continue;
+            };
+        }
+        if (env) |v| s.was = std.fmt.bufPrintSentinel(&s.saved, "{s}", .{v}, 0) catch blk: {
+            s.too_long = true;
+            break :blk null;
+        };
+        if (s.too_long) s.mine = @backingInt(Local.unfit);
+    }
+
+    /// The vote's outcome on this rank: every rank refuses together, this one naming its own too-long path.
+    pub fn verdict(s: *const Side, votes: []const u8) !bool {
+        const all = tally(votes);
+        if (s.too_long) return error.GraphPathTooLong;
+        return all;
+    }
+};
+
+/// Every rank of four calls it, after one vote: null when none names graphs, a refusal on every rank when any refuses.
+pub fn open(lib: *const nccl.Library, d: *const driver.Driver, comm: nccl.Comm, rank: usize, world: usize, graphs: ?[2][]const u8, local: Local) !?Links {
     if (world != 4 or rank >= world) return error.BadWorld;
-    var paths: [2][512]u8 = undefined;
-    var named: [2][:0]const u8 = undefined;
-    if (graphs) |g| for (g, &paths, &named) |path, *buf, *z| {
-        z.* = std.fmt.bufPrintSentinel(buf, "{s}", .{path}, 0) catch return error.GraphPathTooLong;
-    };
-    var saved: [512]u8 = undefined;
-    const was = if (sys.getenv("NCCL_GRAPH_FILE")) |v| std.fmt.bufPrintSentinel(&saved, "{s}", .{v}, 0) catch return error.GraphPathTooLong else null;
-    const votes = try vote(lib, d, comm, rank, if (graphs == null) 0 else if (fit) 1 else 2);
-    if (!try tally(&votes)) return null;
+    var side: Side = .{};
+    side.init(graphs, local, sys.getenv("NCCL_GRAPH_FILE"));
+    const votes = try vote(lib, d, comm, rank, side.mine);
+    if (!try side.verdict(&votes)) return null;
     var out: Links = .{ .prev = null, .next = null };
     errdefer close(lib, &out);
-    defer _ = if (was) |v| sys.env.setenv("NCCL_GRAPH_FILE", v, 1) else sys.env.unsetenv("NCCL_GRAPH_FILE");
+    defer _ = if (side.was) |v| sys.env.setenv("NCCL_GRAPH_FILE", v, 1) else sys.env.unsetenv("NCCL_GRAPH_FILE");
     for (0..2) |call| {
         const p = plan(rank, call);
         // the split's own topology search reads it: this link's two NICs, not the world's ring
-        _ = sys.env.setenv("NCCL_GRAPH_FILE", named[@intFromBool(p.next)], 1);
+        _ = sys.env.setenv("NCCL_GRAPH_FILE", side.named[@intFromBool(p.next)], 1);
         var child: nccl.Comm = null;
         try lib.check(lib.api.ncclCommSplit(comm, p.color, p.key, &child, null), "ncclCommSplit");
         if (p.next) out.next = child else out.prev = child;
@@ -45,7 +81,7 @@ pub fn open(lib: *const nccl.Library, d: *const driver.Driver, comm: nccl.Comm, 
     return out;
 }
 
-/// Each rank's byte over `comm` (0 no graphs, 1 graphs that fit, 2 graphs that don't), the same four on every rank.
+/// Each rank's byte over `comm` (Local: 0 none, 1 fit, 2 unfit), the same four on every rank.
 fn vote(lib: *const nccl.Library, d: *const driver.Driver, comm: nccl.Comm, rank: usize, mine: u8) ![4]u8 {
     var s = try stream_.Stream.init(d, false);
     defer s.deinit();
