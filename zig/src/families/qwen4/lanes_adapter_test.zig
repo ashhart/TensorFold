@@ -367,11 +367,14 @@ const DecisionProbe = struct {
         return @ptrCast(&p.seen);
     }
     fn consume(ptr: *anyopaque, state: *anyopaque, rows: Tensor, start: usize, count: usize) !void {
+        try t.expectEqual(count, rows.rows);
+        try t.expect(rows.kind == .bf16 and rows.width == 256);
+        try consumePiece(ptr, state, start, count);
+    }
+    fn consumePiece(ptr: *anyopaque, state: *anyopaque, start: usize, count: usize) !void {
         const p = from(ptr);
         try t.expect(state == @as(*anyopaque, &p.seen));
         try t.expectEqual(p.seen, start);
-        try t.expectEqual(count, rows.rows);
-        try t.expect(rows.kind == .bf16 and rows.width == 256);
         if (p.fail_second and p.pieces == 1) return error.PlantedConsume;
         p.widths[p.pieces] = count;
         p.pieces += 1;
@@ -444,10 +447,19 @@ test "Qwen4 decisions: a saved generation prefix cannot skip hidden rows across 
 }
 
 test "Qwen4 decisions: cancellation and consume failure release the readout once before lane reuse" {
+    try exerciseReadoutRetry(false);
+}
+
+test "Qwen4 decisions: optional reference rows retain ordered pieces, cancellation and release" {
+    try exerciseReadoutRetry(true);
+}
+
+fn exerciseReadoutRetry(reference: bool) !void {
     var probe: DecisionProbe = .{};
     var f = try Fixture.open();
     defer f.close();
     f.adapter.joint = probe.joint();
+    if (reference) f.adapter.joint.?.reference = DecisionProbe.consumePiece;
     const b = f.adapter.backend();
     for (0..3) |i| {
         var out = [_]u16{ 0, 0 };
@@ -476,4 +488,5 @@ test "Qwen4 decisions: cancellation and consume failure release the readout once
     }
     try t.expectEqual(@as(usize, 3), probe.opens);
     try t.expectEqual(@as(usize, 1), probe.finishes);
+    if (reference) try t.expectEqual(@as(usize, 0), f.e.gpu.submits);
 }
