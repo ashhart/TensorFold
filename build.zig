@@ -212,6 +212,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/molmo3_host.zig").steps(b, test_step);
     @import("zig/build/qwen3_asr_host.zig").steps(b, test_step);
     @import("zig/build/parakeet_tdt_host.zig").steps(b, test_step);
+    @import("zig/build/cohere_asr_v2_host.zig").steps(b, test_step);
     if (b.graph.host.result.os.tag == .macos) {
         const budget_mods = metalEngineModules(b, b.graph.host, .Debug, draft_ids);
         const budget_empty = b.addWriteFiles().add("budget-compile-only.metallib", "");
