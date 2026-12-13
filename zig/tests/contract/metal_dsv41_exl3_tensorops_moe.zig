@@ -28,7 +28,7 @@ fn sh(rows: usize, n: usize, k: usize) c.Shape {
 }
 
 const served = [_]c.Shape{sh(16, 256, 512)};
-const why = "fp32 tensor sums of fp16 terms through the fused MoE epilogues, checked against the fast routed kernels";
+const why = "fp32 tensor sums of fp16 terms through the fused MoE epilogues, which must give the fast routed kernels' bytes";
 
 fn depth(s: c.Shape) usize {
     return s.k + 32;
@@ -42,6 +42,7 @@ pub fn spec(name: []const u8) c.Spec {
         .ops = 4,
         .out = .bf16,
         .nan = .{ .stated = "the routed and shared outputs match the fast kernels, NaN for NaN" },
+        .replaces = "the fast routed EXL3 MoE kernels on the same inputs",
         .tiles = .{ .{}, .{}, .{} },
         .served = &served,
         .sums = .{ .f16 = 0, .bf16 = 0, .exact = false, .why = why },
@@ -52,7 +53,14 @@ fn view(r: rig_.Ref) ex.View {
     return .{ .buffer = r.buf, .offset = r.off };
 }
 
-fn diffBytes(got: []const u8, want: []const u8, n: usize) Diff {
+/// Why `d` is not the fast kernels' result: a non-finite class or any finite output's bytes differ.
+pub fn inexact(d: Diff) ?[]const u8 {
+    if (d.bad != 0) return "non-finite classes differ from the fast kernels";
+    if (d.moved != 0) return "finite outputs differ from the fast kernels' bytes";
+    return null;
+}
+
+pub fn diffBytes(got: []const u8, want: []const u8, n: usize) Diff {
     var d: Diff = .{ .max_abs = 0, .rel = 0, .nonfinite = 0, .bad = 0, .exact = 0 };
     var max_ref: f64 = 0;
     for (0..n) |i| {
@@ -69,7 +77,7 @@ fn diffBytes(got: []const u8, want: []const u8, n: usize) Diff {
             continue;
         }
         const delta = @abs(gv - wv);
-        if (delta == 0) d.exact += 1;
+        if (std.mem.eql(u8, got[2 * i ..][0..2], want[2 * i ..][0..2])) d.exact += 1 else d.moved += 1;
         d.max_abs = @max(d.max_abs, delta);
         max_ref = @max(max_ref, @abs(wv));
     }
@@ -109,7 +117,7 @@ fn bookFor(mode: Mode, kind: Kind, e: usize) fmt.Codebook {
     };
 }
 
-const Diff = struct { max_abs: f64, rel: f64, nonfinite: usize, bad: usize, exact: usize };
+const Diff = struct { max_abs: f64, rel: f64, nonfinite: usize, bad: usize, exact: usize, moved: usize = 0 };
 
 const Uploaded = struct {
     descs: rig_.Ref,
@@ -382,8 +390,7 @@ pub const Proj = struct {
 
     pub fn check(p: *Proj, gate: g.Gate) !?[]const u8 {
         const d = try p.compare();
-        if (d.bad != 0) return try std.fmt.bufPrint(&p.msg, "{d} non-finite classes differ from the fast kernels", .{d.bad});
-        if (d.rel > 0.05) return try std.fmt.bufPrint(&p.msg, "worst rel {e:.3} max_abs {e:.3} vs the fast kernels", .{ d.rel, d.max_abs });
+        if (inexact(d)) |reason| return try std.fmt.bufPrint(&p.msg, "{s}: {d} differ, worst max_abs {e:.3}", .{ reason, d.moved, d.max_abs });
         if (gate == .nonfinite and d.nonfinite == 0) return "no output is non-finite: the planted values prove nothing";
         return null;
     }
@@ -402,8 +409,8 @@ pub const Proj = struct {
         return p.reference(out, mag);
     }
 
-    pub fn bounds(_: *Proj, want: []const f64, _: []const f64, allow: []f64) !void {
-        for (allow, want) |*a, w| a.* = @max(1.0, @abs(w)) * 0.05;
+    pub fn replaced(p: *Proj) ![]const u8 {
+        return p.rrig.outputBytes();
     }
 };
 
@@ -462,11 +469,12 @@ test "dsv41 exl3 suite: tensorops moe matches the fast routed lane at 17, 33 and
         worst.nonfinite += d.nonfinite;
         worst.bad += d.bad;
         worst.exact += d.exact;
+        worst.moved += d.moved;
     }
     std.debug.print("tensorops moe vs fast routed: worst max_abs {e:.3} rel {e:.3}, {d} nonfinite, {d} class mismatches, {d} bit-equal\n", .{ worst.max_abs, worst.rel, worst.nonfinite, worst.bad, worst.exact });
     try std.testing.expectEqual(@as(usize, 0), worst.nonfinite);
     try std.testing.expectEqual(@as(usize, 0), worst.bad);
-    try std.testing.expect(worst.rel < 0.05);
+    try std.testing.expectEqual(@as(usize, 0), worst.moved);
 }
 
 test "dsv41 exl3 suite: tensorops moe counters advance on a call and fall back below 16 rows" {
