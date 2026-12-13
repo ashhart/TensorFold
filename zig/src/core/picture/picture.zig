@@ -16,11 +16,11 @@ pub const test_png = @import("test_png.zig");
 pub const Error = error{ Invalid, Oversized, Animated, CmykJpeg, NoJpegLibrary, JpegLibraryVersion, NoWebpLibrary, WebpLibraryVersion, OutOfMemory };
 
 /// 0.6.6's ImageLimits for one picture.
-pub const max_side = 8192;
-pub const max_pixels = 16 << 20;
+pub const max_side = @import("sys").picture_limits.default_side;
+pub const max_pixels = @import("sys").picture_limits.default_pixels;
 
 /// Pillow's MAX_IMAGE_PIXELS: its open warned past it, and 0.6.6 raised that warning as invalid bytes.
-pub const bomb_pixels = 89478485;
+pub const bomb_pixels = @import("sys").picture_limits.bomb_pixels;
 
 /// A header's size as 0.6.6 judged it: Pillow's open (no pixels, or past its bomb bound: invalid), then its limits.
 pub fn fits(width: u64, height: u64) error{ Invalid, Oversized }!void {
