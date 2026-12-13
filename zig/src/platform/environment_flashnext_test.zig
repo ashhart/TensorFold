@@ -325,3 +325,12 @@ test "Flash Next strict env: head screen refuses blank and whitespace before dev
         for (why) |byte| try t.expect(byte >= 0x20 and byte <= 0x7e);
     }
 }
+
+test "Flash Next strict env: dense quant accepts off/mxfp8/nvfp4/mxfp8_attn_nvfp4_ffn, keeps blank as off, refuses whitespace-wrapped or unknown text" {
+    const name = "TF_FLASHNEXT_DENSE_QUANT";
+    try t.expectEqual(@as(?u64, null), try e.parse(name, null));
+    try e.checkScope(.flashnext, Fixture{ .name = name });
+    for ([_][]const u8{ "", " ", "\t", " \t\r\n", "off", "mxfp8", "nvfp4", "mxfp8_attn_nvfp4_ffn" }) |raw| try check(name, raw, true);
+    for ([_][]const u8{ " nvfp4", "mxfp8 ", "MXFP8", "fp8", "1", "bf16", "mxfp8 nvfp4", "nvfp4_ffn" }) |raw| try check(name, raw, false);
+    try checkPath(name, " nvfp4\n", false);
+}
