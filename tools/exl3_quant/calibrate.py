@@ -18,6 +18,11 @@ try:
 except ImportError:
     _np = None
 
+if __package__ in (None, ""):
+    from calibrate_qep import gpu_gram_f64  # type: ignore
+else:
+    from .calibrate_qep import gpu_gram_f64
+
 _HESSIAN_MAGIC = b"TFEXL3H1"
 _HESSIAN_HEADER = struct.Struct("<8sIQ")
 
@@ -52,13 +57,13 @@ class HessianAccumulator:
             self._sum_py = array.array("d", [0.0]) * (self.k * self.k)
 
     def update(self, activations: Any) -> None:
-        """Add one activation batch shaped [..., K] to the FP64 outer-product sum."""
+        """Add one activation batch shaped [..., K] to the FP64 outer-product sum (GPU-accelerated when available)."""
         if _np is not None:
-            arr = _to_numpy_2d_f64(activations, self.k)
-            if arr.shape[0] == 0:
+            gram, n_rows = gpu_gram_f64(activations, self.k)
+            if n_rows == 0:
                 return
-            self._sum_np += arr.T @ arr
-            self.n_samples += int(arr.shape[0])
+            self._sum_np += gram
+            self.n_samples += n_rows
             return
         rows = _to_python_rows(activations, self.k)
         if not rows:
@@ -100,24 +105,6 @@ class HessianAccumulator:
         if _np is not None:
             return _np.ascontiguousarray(h, dtype="<f8").tobytes()
         return h.tobytes()
-
-
-def _to_numpy_2d_f64(obj: Any, k: int) -> Any:
-    """Convert torch/mlx/numpy/sequence activations shaped [..., K] into [N, K] FP64 ndarray."""
-    mod = type(obj).__module__
-    if mod.startswith("torch"):
-        arr = obj.detach().to(device="cpu").float().numpy()
-    elif mod.startswith("mlx"):
-        import mlx.core as mx  # type: ignore
-
-        casted = obj.astype(mx.float32)
-        mx.eval(casted)
-        arr = _np.asarray(casted)
-    else:
-        arr = _np.asarray(obj)
-    if arr.ndim < 1 or arr.shape[-1] != k:
-        raise ValueError(f"Expected activations with last dim {k}, got shape {arr.shape}")
-    return _np.ascontiguousarray(arr.reshape(-1, k), dtype=_np.float64)
 
 
 def _to_python_rows(obj: Any, k: int) -> List[List[float]]:
@@ -420,8 +407,13 @@ class TorchCalibrationBackend(CalibrationBackend):
 
         device = config.device
         if device == "auto":
-            device = "mps" if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available() else "cpu"
-        dtype = torch.float16 if device == "mps" else torch.float32
+            if torch.cuda.is_available():
+                device = "cuda"
+            elif getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+                device = "mps"
+            else:
+                device = "cpu"
+        dtype = torch.bfloat16 if device == "cuda" else (torch.float16 if device == "mps" else torch.float32)
         tokenizer = None
         try:
             tokenizer = AutoTokenizer.from_pretrained(str(model_dir), local_files_only=True)
