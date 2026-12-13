@@ -19,48 +19,10 @@ fn alignUp(n: usize, a: usize) usize {
     return (n + a - 1) & ~(a - 1);
 }
 
-fn recordCode(r: *const Record) !fq.Code {
-    return switch (r.kind) {
-        .@"packed" => switch (r.code orelse return error.UnsupportedFitqCode) {
-            .t2 => .t2,
-            .t2p5 => .t2p5,
-            .t3 => .t3,
-            .t3p5 => .t3p5,
-            .t4 => .t4,
-            .t5 => .t5,
-            .t6 => .t6,
-        },
-        .plain8 => .plain8,
-        else => error.UnsupportedFitqKind,
-    };
-}
-
-fn rawBytes(r: *const Record) ![]const u8 {
-    return switch (r.kind) {
-        .@"packed" => if (r.parts.streams.len > 0) r.parts.streams else error.FitqMissingPart,
-        .plain8 => if (r.parts.u8.len > 0) r.parts.u8 else error.FitqMissingPart,
-        else => error.UnsupportedFitqKind,
-    };
-}
-
-/// A projection the engine runs (the drafting block and the vision tower are not this loader's).
-fn served(r: *const Record) bool {
-    if (r.kind != .@"packed" and r.kind != .plain8) return false;
-    if (r.rank != 2) return false;
-    return !std.mem.startsWith(u8, r.name, "mtp.") and std.mem.indexOf(u8, r.name, "visual.") == null;
-}
-
-/// The device bytes of one repacked matrix, its row scales, output signs and (u4v codes) row sums.
-fn deviceBytes(r: *const Record) !usize {
-    const code = try recordCode(r);
-    const n: u32 = @intCast(r.shape[0]);
-    const k: u32 = @intCast(r.shape[1]);
-    var total = alignUp(try fq.layout(code, n, k), 256);
-    total += alignUp(r.parts.s_row.len, 16) + 16;
-    if (r.rot_out > 1) total += alignUp(r.parts.out_signs.len, 16) + 16;
-    if (code.hasVsum()) total += alignUp(@as(usize, fq.host.rows128(n)) * 4, 16) + 16;
-    return total;
-}
+const storage = @import("cuda_fitq_storage.zig");
+const recordCode = storage.recordCode;
+const rawBytes = storage.rawBytes;
+const served = storage.served;
 
 /// The FITQ kernels, the repacked matrices in one buffer, their planned calls, and BF16 row kernels for residuals.
 pub const Kit = struct {
@@ -77,33 +39,21 @@ pub const Kit = struct {
         const index = ck.fitq orelse return error.MissingFitq;
         const k = try gpa.create(Kit);
         errdefer gpa.destroy(k);
-        k.* = .{ .kernels = undefined, .dense = undefined, .buf = undefined, .b16 = undefined, .cap = @intCast(@min(@max(rows, 1), 2048)) };
+        k.* = .{ .kernels = undefined, .dense = undefined, .buf = undefined, .b16 = undefined, .cap = storage.cap(rows) };
         k.kernels = try fq.Kernels.load(d);
         errdefer k.kernels.unload();
         k.b16 = try b16.Kernels.load(d);
         errdefer k.b16.unload();
 
-        var total: usize = 256;
-        var raw_most: usize = 0;
-        var k_most: u32 = 0;
-        var count: usize = 0;
-        var sign_bytes: usize = 0;
-        for (index.records) |*r| {
-            if (r.kind == .signs) sign_bytes += alignUp(r.parts.bits.len, 16) + 16;
-            if (!served(r)) continue;
-            total += try deviceBytes(r);
-            raw_most = @max(raw_most, (try rawBytes(r)).len);
-            k_most = @max(k_most, @as(u32, @intCast(r.shape[1])));
-            count += 1;
-        }
-        if (count == 0) return error.MissingFitq;
-        total += sign_bytes;
-        k.buf = try cuda.DeviceBuffer.alloc(d, alignUp(total, 256));
+        // the same plan startup admission charged (cuda_host_embed.measureFitq)
+        const plan = try storage.Plan.of(index, rows, k.kernels.sms);
+        const count = plan.count;
+        k.buf = try cuda.DeviceBuffer.alloc(d, plan.buf);
         errdefer k.buf.free();
 
-        var staging = try cuda.DeviceBuffer.alloc(d, alignUp(raw_most, 256));
+        var staging = try cuda.DeviceBuffer.alloc(d, plan.staging);
         defer staging.free();
-        var ones = try cuda.DeviceBuffer.alloc(d, @max(fq.rowPitch(k_most), 256));
+        var ones = try cuda.DeviceBuffer.alloc(d, plan.ones);
         defer ones.free();
         try ones.fill8(1, s.handle);
 
@@ -148,7 +98,13 @@ pub const Kit = struct {
             try s.synchronize(); // the staging buffer is reused by the next matrix
         }
         k.dense = try fdense.Kit.init(gpa, d, &k.kernels, k.cap, calls);
+        errdefer k.dense.deinit();
+        if (workBytes(&k.dense) > plan.work) return error.FitqStoragePlanShort;
         return k;
+    }
+
+    fn workBytes(dense: *const fdense.Kit) usize {
+        return (if (dense.work) |w| w.len else 0) + (if (dense.once) |w| w.len else 0);
     }
 
     pub fn deinit(k: *Kit, gpa: std.mem.Allocator) void {
@@ -210,7 +166,7 @@ fn pack(k: *const fq.Kernels, s: cuda.Stream, r: *const Record, dst: *cuda.Devic
     };
 }
 
-/// The planned FITQ projection `name` ("layers.{i}.mlp.gate_proj" under prefix `m`, or "lm_head"), shape checked.
+/// Planned FITQ projection `name` (prefix `m`, or "lm_head"), shape checked; dry runs charge it via cuda_fitq_storage.
 pub fn proj(s: *t5.Sink, m: []const u8, name: []const u8, n: usize, k: usize) !Proj {
     const zero: Weight = .{ .t = undefined, .n = n, .k = k };
     if (s.measure) return .{ .fq = zero };

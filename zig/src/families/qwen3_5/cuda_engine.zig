@@ -331,6 +331,7 @@ pub const Engine = struct {
             ex_owned = true;
             try @import("cuda_exlr8_weights.zig").load(e, r);
         } else try @import("cuda_engine_tail.zig").loadWeights(e, io, dir, &ck, @intCast(10 * major + minor));
+        errdefer @import("cuda_engine_tail.zig").releaseFitq(e); // a looped adapter load or late startup failure
         if (e.lp != null) try looped.load(e, io, adapter.?);
         if (e.mo) |*m| try m.reserveParts(e);
         try @import("cuda_engine_tail.zig").finishBound(e, io, started, bound);
