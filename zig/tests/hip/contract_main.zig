@@ -114,7 +114,7 @@ fn image(a: std.mem.Allocator, io: std.Io, group_name: []const u8, profile_name:
     defer ctx.deinit();
     var arch_buffer: [256]u8 = undefined;
     const arch = try hip.Device.archName(&r, 0, &arch_buffer);
-    if (!std.mem.eql(u8, arch, hip.kernels.arch)) {
+    if (!select.runsOn(hip.kernels.arch, arch)) {
         const say = "FAIL image {s}: this GPU is {s}, the kernels are built for {s}\n";
         std.debug.print(say, .{ group_name, arch, hip.kernels.arch });
         return 1;
@@ -148,7 +148,7 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     defer ctx.deinit();
     var arch_buffer: [256]u8 = undefined;
     const arch = try hip.Device.archName(&r, 0, &arch_buffer);
-    if (!std.mem.eql(u8, arch, hip.kernels.arch)) {
+    if (!select.runsOn(hip.kernels.arch, arch)) {
         const say = "FAIL kernel-contract: this GPU is {s}, the kernels are built for {s}\n";
         std.debug.print(say, .{ arch, hip.kernels.arch });
         return 1;
