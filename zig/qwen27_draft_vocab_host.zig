@@ -46,6 +46,12 @@ fn exercise(cap: u32, raw: bool, fail: ?usize) !void {
     try std.testing.expectEqual(plan.width, selected.linear.n);
     try std.testing.expect(std.meta.eql(before, source));
     const ids = selected.ids.?.slice(u32, plan.width);
+    if (cap == 0) {
+        try std.testing.expectEqual(@as(u32, 98592), selected.linear.n);
+        const columns = [_]usize{ 0, 98303, 98304, 98591 };
+        const tokens = [_]u32{ 0, 98303, 248032, 248319 };
+        for (columns, tokens) |column, token| try std.testing.expectEqual(token, ids[column]);
+    }
     try lattice(&r, &selected, plan);
     for (ids, 0..) |id, col| {
         try std.testing.expectEqual(try plan.token(@intCast(col)), id);
