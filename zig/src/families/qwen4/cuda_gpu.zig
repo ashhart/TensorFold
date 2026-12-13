@@ -253,6 +253,14 @@ pub fn Gpu(comptime C: type) type {
         fn raw(comptime V: type, b: *const C.DeviceBuffer) V {
             return .{ .buffer = b, .len = b.len };
         }
+        /// Place a contiguous projection in a strided column range with one device copy.
+        pub fn copyPacked(g: *Self, out: Tensor, col: usize, y: Tensor) !void {
+            const b = g.backend;
+            try b.enter();
+            if (out.buffer.d != b.driver or y.buffer.d != b.driver) return error.Qwen4DeviceContext;
+            const copy = try packedCopy(C.abi.Memcpy2D, out, col, y);
+            try b.driver.check(b.driver.api.cuMemcpy2DAsync_v2(&copy, b.stream.handle), "qwen4 projection pack");
+        }
         /// Group two compatible EXL3 projections. A refusal queues no work.
         pub fn pairedExperts(g: *Self, arena: *Scratch, layer: usize, l: *const Model.Layer, x: Tensor, logits: Tensor) !?Tensor {
             try g.backend.checkHealthy();
@@ -579,4 +587,38 @@ pub fn Gpu(comptime C: type) type {
             try g.lexical.?.encodeLastOnly(g.backend, h.rows, views, if (last_only) 0 else state.layout.state_bytes, last_only);
         }
     };
+}
+
+fn packedCopy(comptime Copy: type, out: anytype, col: usize, y: @TypeOf(out)) !Copy {
+    if (out.kind != .bf16 or y.kind != .bf16 or out.rows != y.rows or col > out.width or y.width > out.width - col) return error.Qwen4ProjectionShape;
+    if (out.offset > out.buffer.len or try out.bytes() > out.buffer.len - out.offset) return error.Qwen4StateRange;
+    if (y.offset > y.buffer.len or try y.bytes() > y.buffer.len - y.offset) return error.Qwen4StateRange;
+    return .{
+        .src = try y.buffer.at(y.offset),
+        .src_pitch = y.width * 2,
+        .dst = try out.buffer.at(out.offset + col * 2),
+        .dst_pitch = out.width * 2,
+        .width = y.width * 2,
+        .height = y.rows,
+    };
+}
+
+test "Qwen4 EXL3 pack: one pitched copy lands each BF16 row in the original column slice" {
+    const B = struct {
+        pub const Buffer = struct {
+            len: usize,
+            pub fn at(_: @This(), off: usize) !usize {
+                return off;
+            }
+        };
+    };
+    const Copy = struct { src: usize, src_pitch: usize, dst: usize, dst_pitch: usize, width: usize, height: usize };
+    const T = @import("arena.zig").Arena(B).Tensor;
+    const x: T = .{ .buffer = .{ .len = 56 }, .offset = 8, .rows = 3, .width = 8, .kind = .bf16 };
+    var y: T = .{ .buffer = .{ .len = 22 }, .offset = 4, .rows = 3, .width = 3, .kind = .bf16 };
+    const p = try packedCopy(Copy, x, 5, y);
+    try std.testing.expectEqual(Copy{ .src = 4, .src_pitch = 6, .dst = 18, .dst_pitch = 16, .width = 6, .height = 3 }, p);
+    try std.testing.expectError(error.Qwen4ProjectionShape, packedCopy(Copy, x, 6, y));
+    y.buffer.len -= 1;
+    try std.testing.expectError(error.Qwen4StateRange, packedCopy(Copy, x, 5, y));
 }
