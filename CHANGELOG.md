@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Metal TFQ5: use precise reciprocal square root in the fused expert down/RMSNorm operator and add replacement-byte contracts. Thanks @davesecops.
+
 Drama 3 shares TTS burst scheduling and WAV encoding across CUDA and Metal while preserving each backend's audio flush order. Thanks @lxman.
 
 HIP: remove gfx942 minimum-occupancy preferences from sparse tree, sparse-lane and Inkling expert declarations while retaining thread limits and other targets.
@@ -25,8 +27,6 @@ inkling2/metal: stream image-prefill feature chunks to the DFlash2 drafter witho
 - tests: mark Windows XPU checkpoint-fixture shards sparse before writes and extension; preserve unsupported-filesystem fallback.
 
 hip(exl3): add routed expert-stack rot_in/linear and fp16 plain linear kernels
-
-
 
 fit: wire runtime hardware probes, Qwen4 planning, and native Metal low-memory planner export for tensorfold fit and serve --auto-fit.
 
@@ -86,13 +86,9 @@ lanes: guard markTrimmed when a grant starts past the stream length
 
 Prompt cache: add a disabled-by-default, backend-agnostic interface for delete-only copy-on-write KV splices.
 
-
-
 CLI: list the pinned Inkling 2 Mini NVFP4 checkpoint with a plain Metal recipe and context-aware memory caveats.
 
 HIP (Flash Next): add BF16 WMMA indexer scores and 256K held-key selection.
-
-
 
 cuda: size Qwen3.5 disk-reuse startup probe window to lane capacity so 4K context windows start cleanly
 
@@ -101,8 +97,6 @@ cuda: add opt-in fouroversix_mae adaptive NVFP4 block scaling helpers and C++17 
 cuda: add sm_121a fused MoE router top-k kernel and host contract coverage
 
 Nanbeige4.3-3B CUDA: serve INT4 release on GB10 through shared pack-quantized reader (#7736)
-
-
 
 Nanbeige4.3-3B CUDA: serve INT4 release on GB10 through shared pack-quantized reader (#7736)
 
@@ -314,8 +308,6 @@ hip: enable CDNA3 (`gfx942`) BF16 activation storage with ordered FP32 pair help
 - qwen4: segmented MTP absorption, rollback and an independent oracle (inactive) (#7553).
 
 - tools/quality_receipt: collect an arm along the reference continuation (part 2 of 3): launches the server on a private socket, stops it on any interrupt, and records hashed model IDs.
-
-- mlx_tf: `tfq5_moe_down_rmsnorm_sum_bf16` takes its RMSNorm reciprocal square root with `precise::rsqrt`, so it gives the bytes of the two kernels serving runs whatever math flags its library is compiled with. The kernel joins the Metal kernel contract: bit-equal to those kernels without a residual and with a zero one, bit-equal with a nonzero residual to a test-only copy of the second kernel that stores onto the residual, seven planted controls, M1/M2 launch limits, and one known finding (a NaN activation comes out finite) whose exact signature is checked. Serving does not call this kernel, so output is unchanged (#7440, #7782).
 
 - server: the Ollama GET /api/show test looks for a 501 status line, not the digits anywhere in the reply, so a random id can no longer fail it.
 
