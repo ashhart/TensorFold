@@ -65,6 +65,10 @@ pub fn transferToComputeBarrier(ctx: *gpu.Context, cmd: vk.VkCommandBuffer) void
 }
 
 pub fn zeroBuffers(a: std.mem.Allocator, ctx: *gpu.Context, bufs: []const Buffer) !void {
+    for (bufs) |buf| if (buf.len > 0) {
+        try ctx.waitIdle();
+        break;
+    };
     var need_gpu_fill = false;
     var need_fallback = false;
     for (bufs) |buf| {
@@ -84,15 +88,15 @@ pub fn zeroBuffers(a: std.mem.Allocator, ctx: *gpu.Context, bufs: []const Buffer
 
     if (need_gpu_fill) {
         const cb = ctx.beginCommandBuffer();
+        if (cb.failed) return error.SubmitFailed;
         var recorded = false;
         for (bufs) |buf| {
             if (buf.len == 0) continue;
             if (buf.ptr != null and buf.coherent) continue;
-            if ((buf.len & 3) == 0 and cb.fillBuffer(buf, 0, buf.len, 0)) {
+            if ((buf.len & 3) == 0) {
+                if (!cb.fillBuffer(buf, 0, buf.len, 0)) return error.SubmitFailed;
                 recorded = true;
-            } else {
-                need_fallback = true;
-            }
+            } else need_fallback = true;
         }
         if (recorded) {
             try cb.commit();
