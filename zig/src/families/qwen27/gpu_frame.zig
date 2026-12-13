@@ -54,12 +54,19 @@ pub fn decodeSizes(config: Config, capacity: u32) [scratch_fields.len]usize {
     return result;
 }
 
+/// A norm deferred into the mixer's entry quants (tf_sq_nrm stages it in place of X): the pre-norm rows,
+/// the optional residual (input_norm has none — no add, no combined write), the norm weight, eps and the
+/// combined-residual target. `block()` sets it for one layer; the mixer's first fused quant writes `ho`.
+pub const NrmCtx = struct { h: Ref, r: ?Ref, wt: Ref, eps: Ref, ho: Ref, width: u32, rows: u32, shift: bool };
+
 pub const Frame = struct {
     buffers: [std.enums.values(Field).len]mtl.Buffer,
     capacity: u32,
     config: Config,
     standby: ?[scratch_fields.len]mtl.Buffer = null,
     small: bool = false,
+    /// The current layer's deferred input norm, where its mixer entry quants take tf_sq_nrm.
+    nrm_ctx: ?NrmCtx = null,
 
     pub fn init(device: mtl.Device, config: Config, capacity: u32) !Frame {
         if (capacity == 0 or capacity > max_rows) return error.BadFrameRows;

@@ -171,6 +171,7 @@ pub const Stages = struct {
         const e = lane.enc;
         const layer = layerAt(m, index);
         const h: u32 = @intCast(m.config.hidden);
+        f.nrm_ctx = null; // every layer clears it: a deferred norm is consumed by its own mixer or dropped
         if (m.config.mhc_roles[index] != .none) {
             const tap: ?@import("loop.zig").TapHook = if (s.hooks.tap) |cb| .{ .ptr = s.hooks.ptr, .cb = cb } else null;
             try @import("loop.zig").preMhc(&m.mhc.?, &m.kernels, m.config, index, layer, m.weights.mhc[m.config.exec_phys[index]], &s.hidden, &s.residual, &s.pending, f, s.rows, e, tap);
@@ -181,7 +182,18 @@ pub const Stages = struct {
         if (dir) |d| {
             try norm_steer.encode(&m.kernels, d.plan, e, s.hidden, s.pending.?, wts.ref(layer.norm), f.get(.eps), f.get(.dims), s.residual, f.get(.input), f.get(.sums), d.buffer, h, s.rows);
         } else {
-            try m.kernels.normShift(e, s.hidden, s.pending, wts.ref(layer.norm), f.get(.eps), f.get(.dims), s.residual, f.get(.input), f.get(.sums), h, s.rows, m.config.shift_norms);
+            // Where the mixer's entry quants take tf_sq_nrm, this norm defers into them: each stages the
+            // same norm_xs row in place of X, and the first one writes the combined residual. A tap or
+            // stage_planes read of the residual between here and the mixer would race its HO write, and
+            // a folded/SN projection path has no scalar kernel to stage it in.
+            const mixer_scalar = switch (layer.mixer) {
+                .attention => |a| a.kv.n != 0,
+                .linear => |g| g.zba.n != 0,
+            };
+            if (s.reduce == null and s.hooks.tap == null and !stage_planes.on and mixer_scalar and s.rows <= 2) {
+                f.nrm_ctx = .{ .h = s.hidden, .r = s.pending, .wt = wts.ref(layer.norm), .eps = f.get(.eps), .ho = s.residual, .width = h, .rows = s.rows, .shift = m.config.shift_norms };
+            }
+            if (f.nrm_ctx == null) try m.kernels.normShift(e, s.hidden, s.pending, wts.ref(layer.norm), f.get(.eps), f.get(.dims), s.residual, f.get(.input), f.get(.sums), h, s.rows, m.config.shift_norms);
         }
         e.barrier();
         if (s.pending != null) {
