@@ -33,7 +33,7 @@ fn isIfAddGenPrompt(tag: []const u8) bool {
     return std.mem.eql(u8, std.mem.trim(u8, tag[2..], " \t\r\n"), "add_generation_prompt");
 }
 
-/// Returns true only for a verified Qwen non-thinking template whose sole generation block emits `<|im_start|>assistant\n`.
+/// True only for a verified Qwen non-thinking template with one `<|im_start|>assistant\n` generation block.
 pub fn isVerifiedQwenNonThinkingTemplate(tmpl: []const u8) bool {
     var i: usize = 0;
     var found_block = false;
