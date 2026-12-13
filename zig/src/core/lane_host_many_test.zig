@@ -195,7 +195,7 @@ const OpenFailure = struct {
 
 test "a successful prompt batch followed by one first-token or draft error leaves the other replies intact" {
     for ([_]bool{ false, true }) |draft| {
-        var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true, .mtp = true, .speculate = true, .speculate_early = false, .drafts = 3 }, 8, 7);
+        var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true, .mtp = true, .shared_costs = &.{ .{ .width = 1, .ms = 1 }, .{ .width = 32, .ms = 32 } }, .speculate = true, .speculate_early = false, .drafts = 3 }, 8, 7);
         defer cfg.deinit(gpa);
         var target: lanes.fake.Fake = .{ .gpa = gpa, .memory_lanes = 3 };
         defer target.deinit();
