@@ -315,6 +315,8 @@ pub const Context = struct {
 
     pub const copyFromHostStaging = @import("gpu_memory.zig").Methods.copyFromHostStaging;
 
+    pub const copyFromHostStagingAsync = @import("gpu_memory.zig").Methods.copyFromHostStagingAsync;
+
     pub const download = @import("gpu_memory.zig").Methods.download;
 
     pub const freeBuffer = @import("gpu_memory.zig").Methods.freeBuffer;
@@ -336,6 +338,8 @@ pub const Context = struct {
     pub const primeCommandPool = @import("gpu_context_commands.zig").Methods.primeCommandPool;
 
     pub const waitIdle = @import("gpu_context_commands.zig").Methods.waitIdle;
+
+    pub const waitTick = @import("gpu_context_commands.zig").Methods.waitTick;
 
     pub const recordTimestamp = @import("gpu_context_commands.zig").Methods.recordTimestamp;
 
