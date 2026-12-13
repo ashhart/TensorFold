@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Qwen4: capture normalized readout streams alongside draft taps with explicit Metal refusal
+
 qwen3_5(cuda): add opt-in TAIL, ANCHOR, and INLINE prompt checkpoint edges (default off)
 
 lanes: refuse unpriced shared-MTP startup unconditionally with isolated host coverage
