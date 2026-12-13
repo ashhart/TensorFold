@@ -92,8 +92,8 @@ pub const Fns = struct {
         try go(f.k.span_sums, s, .{ .x = @intCast((dim + threads - 1) / threads), .y = @intCast(n) }, &a);
     }
 
-    /// FP32 sums[span][dim] plus the packed lm_head rows (`lane`, qmmf's BF16 layout) of each span's tokens `ids`.
-    pub fn lexSums(f: *const Fns, s: Stream, lane: u64, ids: u64, dim: usize, spans: u64, n: usize, sums: u64) !void {
+    /// FP32 sums[span][dim] plus packed or row-major BF16 lm_head rows of each span's tokens `ids`.
+    pub fn lexSums(f: *const Fns, s: Stream, lane: u64, ids: u64, dim: usize, spans: u64, n: usize, sums: u64, row_major: bool) !void {
         if (n == 0) return;
         if (dim % 64 != 0) return error.Invalid;
         var a: launch.Args = .{};
@@ -102,6 +102,7 @@ pub const Fns = struct {
         a.add(@as(i32, @intCast(dim)));
         a.add(spans);
         a.add(sums);
+        a.add(@as(i32, @intFromBool(row_major)));
         try go(f.k.lex_sums, s, .{ .x = @intCast((dim + threads - 1) / threads), .y = @intCast(n) }, &a);
     }
 
