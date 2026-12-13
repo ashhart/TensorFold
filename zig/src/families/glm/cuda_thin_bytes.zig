@@ -6,7 +6,7 @@ const core = @import("core");
 const prefixes = [_][]const u8{ "model.language_model.", "lm_head." };
 const layer = "model.language_model.layers.";
 
-/// The bytes `weightShare` divides: the files' `total` (less MTP safetensors when `!mtp`), or under TF_GLM_LAYERS (`setting`) the tensors `bytes` counts.
+/// Bytes `weightShare` divides: `total` (less MTP safetensors when `!mtp`), or `bytes` under TF_GLM_LAYERS.
 pub fn count(a: std.mem.Allocator, io: std.Io, dir: []const u8, total: u64, setting: ?[]const u8, layers: u32, mtp: bool) u64 {
     const v = setting orelse return if (mtp) total else total -| (mtpBytes(a, io, dir, layers) catch 0);
     const keep = std.fmt.parseInt(u32, v, 10) catch return total; // the open refuses it by name
