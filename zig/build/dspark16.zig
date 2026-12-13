@@ -20,7 +20,7 @@ pub fn attach(b: *std.Build, rt: *std.Build.Module, target: std.Build.ResolvedTa
     const abi = b.createModule(.{ .root_source_file = b.path("zig/src/native/qwen4_dspark16.zig"), .target = target, .link_libc = true });
     const options = b.addOptions();
     options.addOption(bool, "dspark16", true);
-    abi.addOptions("build_options", options);
+    abi.addOptions("dspark_options", options);
     link(b, abi, archive, lib);
     const probe = b.addTest(.{ .root_module = abi });
     b.step("test-dspark16-abi", "Link DSpark-16 and check its ABI and loader without weights").dependOn(&b.addRunArtifact(probe).step);
@@ -37,7 +37,7 @@ fn link(b: *std.Build, mod: *std.Build.Module, archive: std.Build.LazyPath, lib:
 
 pub fn hostTests(b: *std.Build, build_options: *std.Build.Step.Options, step: *std.Build.Step) void {
     const ds_module = b.createModule(.{ .root_source_file = b.path("zig/src/native/qwen4_dspark16.zig"), .target = b.graph.host });
-    ds_module.addOptions("build_options", build_options);
+    ds_module.addOptions("dspark_options", build_options);
     const dspark = b.addRunArtifact(b.addTest(.{ .root_module = ds_module }));
     b.step("test-dspark16-host", "DSpark-16 file and digest validation without CUDA").dependOn(&dspark.step);
     step.dependOn(&dspark.step);

@@ -1,5 +1,5 @@
 //! Single-stream Qwen4 DSpark-16 ABI. Only an explicitly configured GB10 product links these symbols.
-const options = @import("build_options");
+const options = @import("dspark_options");
 pub const enabled = @hasDecl(options, "dspark16") and options.dspark16;
 
 /// The caller retains the current CUDA context and stream until close. A null handle means load failed.
