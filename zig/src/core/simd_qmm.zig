@@ -55,6 +55,8 @@ pub const Pipelines = struct {
     scalar: [s_values.len][2][max_scalar_rows]mtl.Pipeline,
     /// tf_sq_glu: the scalar twin's shapes with silu(gate) * up staged in place of X.
     glu: [s_values.len][2][max_scalar_rows]mtl.Pipeline,
+    /// tf_sq_nrm: the scalar twin's shapes with a norm_xs RMSNorm staged in place of X.
+    nrm: [s_values.len][2][max_scalar_rows]mtl.Pipeline,
     paired: mtl.Pipeline, // tf_sq_mmp_16_4_2_2: the shapes `pairs` takes
     paired_sums: mtl.Pipeline, // tf_sq_mmx_16_4_2_2: the same with tf_sq_prep_s's sums
     paired_half: mtl.Pipeline, // tf_sq_mmxh_16_4_2_2: chunk pairs through half operands where tf_sq_fits allows
@@ -72,6 +74,7 @@ pub const Pipelines = struct {
             inline for (.{ 1, 2 }, 0..) |nr, ni| inline for (.{ 1, 2 }, 0..) |rs, ri| {
                 p.scalar[si][ni][ri] = try mtl.Pipeline.init(device, lib, std.fmt.comptimePrint("tf_sq_scalar_{d}_{d}_{d}", .{ s, nr, rs }), false);
                 p.glu[si][ni][ri] = try mtl.Pipeline.init(device, lib, std.fmt.comptimePrint("tf_sq_glu_{d}_{d}_{d}", .{ s, nr, rs }), false);
+                p.nrm[si][ni][ri] = try mtl.Pipeline.init(device, lib, std.fmt.comptimePrint("tf_sq_nrm_{d}_{d}_{d}", .{ s, nr, rs }), false);
             };
         }
         inline for (nt_values, 0..) |nt, ti| inline for (.{ 1, 2 }, 0..) |rt, ri| {
@@ -90,6 +93,7 @@ pub const Pipelines = struct {
         for (p.prep) |x| x.deinit();
         for (p.scalar) |a| for (a) |b| for (b) |x| x.deinit();
         for (p.glu) |a| for (a) |b| for (b) |x| x.deinit();
+        for (p.nrm) |a| for (a) |b| for (b) |x| x.deinit();
         p.paired.deinit();
         p.paired_sums.deinit();
         p.paired_half.deinit();
@@ -136,6 +140,28 @@ pub fn callGlu(p: *const Pipelines, n: usize, k: usize, rows: usize, whole: usiz
     const sgs: usize = if (n > 2048) @max(1, 16 / ((32 / s) * nr)) else 8;
     const per = sgs * (32 / s) * nr;
     const pipeline = p.glu[si][nr - 1][rows - 1];
+    if (pipeline.maxThreads() < sgs * 32) return error.SimdThreads;
+    return .{ .pipeline = pipeline, .args = args, .groups = .{ .width = (n + per - 1) / per }, .threads = sgs * 32 };
+}
+
+/// norm_xs's extra argument word: norm weight's +1 convention.
+pub const NrmArgs = extern struct { k: i32, n: i32, r: i32, one: f32 = 1.0, shift: u32 };
+/// `call`'s scalar shape at 1-2 rows with norm_xs's RMSNorm staged in place of X.
+pub const NrmCall = struct { pipeline: mtl.Pipeline, args: NrmArgs, groups: mtl.Size, threads: usize };
+
+/// `callGlu`'s shape with norm_xs staged: H at 0, R at 6, norm weight at 7, eps at 8, combined HO at 9.
+/// The in-kernel reduction needs K % 512 == 0 (whole virtual simdgroups) and K <= 16384 (the partials array).
+pub fn callNrm(p: *const Pipelines, n: usize, k: usize, rows: usize, whole: usize, shift: bool) !NrmCall {
+    if (n == 0 or n % 8 != 0 or n > std.math.maxInt(i32) or k == 0 or k % 512 != 0 or k > 16384) return error.UnsupportedSimdShape;
+    const s = chunks(n, whole);
+    const xb = scalarBlock(rows, s);
+    if (xb == 0) return error.UnsupportedSimdShape;
+    const args = NrmArgs{ .k = @intCast(k), .n = @intCast(n), .r = @intCast(rows), .shift = @intFromBool(shift) };
+    const si = std.mem.indexOfScalar(u32, &s_values, s).?;
+    const nr: usize = if (n > 2048) 2 else 1;
+    const sgs: usize = if (n > 2048) @max(1, 16 / ((32 / s) * nr)) else 8;
+    const per = sgs * (32 / s) * nr;
+    const pipeline = p.nrm[si][nr - 1][rows - 1];
     if (pipeline.maxThreads() < sgs * 32) return error.SimdThreads;
     return .{ .pipeline = pipeline, .args = args, .groups = .{ .width = (n + per - 1) / per }, .threads = sgs * 32 };
 }
@@ -236,6 +262,22 @@ pub fn encode(e: mtl.ComputeEncoder, c: Call, m: Matrix, x: mtl.Buffer, x_off: u
 pub fn encodeGlu(e: mtl.ComputeEncoder, c: Call, m: Matrix, gate: mtl.Buffer, gate_off: usize, up: mtl.Buffer, up_off: usize, y: mtl.Buffer, y_off: usize) void {
     e.setBuffer(up, up_off, 6);
     encode(e, c, m, gate, gate_off, y, y_off);
+}
+
+/// `encode`'s layout for a `callNrm` call: H at 0 (as X), R at 6, norm weight at 7, eps at 8, combined HO at 9.
+pub fn encodeNrm(e: mtl.ComputeEncoder, c: NrmCall, m: Matrix, h: mtl.Buffer, h_off: usize, y: mtl.Buffer, y_off: usize, r: mtl.Buffer, r_off: usize, wt: mtl.Buffer, wt_off: usize, eps: mtl.Buffer, eps_off: usize, ho: mtl.Buffer, ho_off: usize) void {
+    e.setPipeline(c.pipeline);
+    e.setBuffer(h, h_off, 0);
+    e.setBuffer(m.w, m.w_off, 1);
+    e.setBuffer(m.scales, m.s_off, 2);
+    e.setBuffer(m.biases, m.b_off, 3);
+    e.setValue(c.args, 4);
+    e.setBuffer(y, y_off, 5);
+    e.setBuffer(r, r_off, 6);
+    e.setBuffer(wt, wt_off, 7);
+    e.setBuffer(eps, eps_off, 8);
+    e.setBuffer(ho, ho_off, 9);
+    e.dispatchGroups(c.groups, .{ .width = c.threads });
 }
 
 /// `encode` with tf_sq_fits's words and tf_sq_prep_h's output (sums and halves) bound, for a `callHalf` call.
