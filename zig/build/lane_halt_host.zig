@@ -43,6 +43,7 @@ pub fn steps(b: *std.Build) void {
     const halt = b.addTest(.{ .root_module = api, .filters = &.{ "halt (", "halt fails" } });
     b.step("test-lane-halt-host", "Halt ordering with a fake backend and no GPU dependencies").dependOn(&b.addRunArtifact(halt).step);
     b.step("test-lane-lone-host", "Existing lone-driver handoff and reclaim with a fake backend").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{"lone driver"} })).step);
+    b.step("test-priced-shared-startup-host", "Priced recording targets and actual unpriced startup refusal").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{ "lane_root_copy_test", "lane_host_first_test", "lane_host_many_test", "unpriced" } })).step);
     const lane_api = b.step("test-lane-api-host", "Shared lane host and engine API CPU regressions");
     _ = @import("shard_helper.zig").attach(b, lane_api, b.addTest(.{ .root_module = api }), 4);
     b.step("test-drafter-shared-prices-host", "Legacy drafter prices and explicitly measured shared rounds through the real configuration").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"drafter shared prices:"} })).step);
