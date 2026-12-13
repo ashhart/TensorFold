@@ -11,6 +11,10 @@ pub const gpu_profile = @import("src/core/gpu_profile.zig");
 const a = std.testing.allocator;
 const t = std.testing;
 
+test {
+    _ = @import("qwen27_qk_quant_test.zig");
+}
+
 test "qwen27 quant: mixed-stack default retains per-row dispatch and batching requires explicit opt-in" {
     for ([_]?bool{ null, false, true }) |setting| {
         var r: mtl.Record = .{};

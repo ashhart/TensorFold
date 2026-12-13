@@ -96,6 +96,8 @@ Every alternative uses the default or its declared matched reference. `different
 | qwen35 | `TF_Q27_KV_GROW` | `0` | metal | host kv_grow.parse, rows Held and pages capacity arithmetic | `16` (equal); `256` (equal) | `zig/src/families/qwen27/kv_grow.zig:6` |
 | qwen35 | `TF_Q27_METAL4` | `0` | metal | host flag; real verify queue on Metal when set | `1` (equal) | `zig/src/families/qwen27/model.zig:288` |
 | qwen35 | `TF_Q27_MTP_GPU_PICK` | `0` | metal | host strict flag plus production mtp_pick.fused recording and chance decision | `1` (equal) | `zig/src/families/qwen27/mtp_pick.zig:1` |
+| qwen35 | `TF_Q27_PATH_BOUND` | `0` | metal | host sampling_row_topk drawBounded equals draw (token, null and error) and bf16_bound skip tests | `1` (equal) | `zig/src/native/path_b_setup.zig:10` |
+| qwen35 | `TF_Q27_PATH_ROWS` | `0` | metal | device-only: compact and constant-group tf_qk pipelines compile and run on Metal; host checks only their source and cache | `1` (equal); `2` (equal); `3` (equal) | `zig/src/native/path_b_setup.zig:7` |
 | qwen35 | `TF_Q27_QK` | unset | metal | device-only: runtime Metal shader compilation chooses qk versus tf_lane_reg; no portable compiler/recording entrypoint | `0` (equal); `1` (equal) | `zig/src/families/qwen27/gpu_weights.zig:450` |
 | qwen35 | `TF_Q27_STACK_ROWS` | `0` | metal | device-only: batches mixed-stack prompt rows on Metal | `1` (equal) | `zig/src/families/qwen27/model.zig:207` |
 | qwen35 | `TF_Q35_ACTIVE_TABLES` | `0` | cuda | device-only: uploads only active recorded-verify table spans on CUDA | `1` (equal) | `zig/src/families/qwen3_5/cuda_lever7.zig:13` |
