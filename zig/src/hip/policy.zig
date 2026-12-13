@@ -254,10 +254,10 @@ pub const Policy = struct {
             notes.add("TF_HIP_IDX_WMMA={s}; ", .{text});
             p.idx_wmma = if (std.mem.eql(u8, text, "1")) true else if (std.mem.eql(u8, text, "0")) false else return error.BadValue;
         };
-        if (env.get("TF_HIP_HEAD_SCREEN")) |text| if (text.len != 0) {
+        if (env.get("TF_HIP_HEAD_SCREEN")) |text| {
             notes.add("TF_HIP_HEAD_SCREEN={s}; ", .{text});
             p.head_screen = if (std.mem.eql(u8, text, "1")) true else if (std.mem.eql(u8, text, "0")) false else return error.BadValue;
-        };
+        }
         return p;
     }
 };
@@ -380,7 +380,7 @@ test "kv parses device and host, keeping default device formatting unchanged" {
 test "TF_HIP_HEAD_SCREEN and head_screen=on opt into exact LM-head screening, off by default" {
     var notes: Policy.Notes = .{};
     try std.testing.expect(!(try Policy.resolve("", .none, &notes)).head_screen);
-    try std.testing.expect(!(try Policy.resolve("", .{ .vars = &.{.{ "TF_HIP_HEAD_SCREEN", "" }} }, &notes)).head_screen);
+    try std.testing.expectError(error.BadValue, Policy.resolve("", .{ .vars = &.{.{ "TF_HIP_HEAD_SCREEN", "" }} }, &notes));
     try std.testing.expect(!(try Policy.resolve("", .{ .vars = &.{.{ "TF_HIP_HEAD_SCREEN", "0" }} }, &notes)).head_screen);
     const env_on = try Policy.resolve("", .{ .vars = &.{.{ "TF_HIP_HEAD_SCREEN", "1" }} }, &notes);
     try std.testing.expect(env_on.head_screen);
