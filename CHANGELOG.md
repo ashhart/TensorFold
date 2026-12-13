@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+dflash2: add opt-in compact draft vocabulary head (TF_DFLASH2_PRUNED_VOCAB, default off)
+
 vulkan_tf: skip host-ptr zero-copy safetensors import on Intel UMA by default
 
 hip(contract): add compiler-bound gfx942 CDNA3 wave64 resource records and live limits gate
