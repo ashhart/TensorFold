@@ -476,7 +476,9 @@ below; these are estimates for planning a port, not results.
 
     Qwen4 CUDA shares Inkling 2's EXL3 group launcher for the shared expert's gate and up projections.
     At 1–16 rows, compatible 4-, 5- and 6-bit pairs use two launches instead of four. Other widths and
-    tracing keep the separate projections. This leaves the routed experts unchanged.
+    tracing keep the separate projections. With TF_QWEN4_CUDA_EXL3_OVERLAP=1, eligible pairs can
+    run alongside routed experts on a second CUDA stream. The mix waits for both streams, with
+    the same per-expert kernels and accumulation order.
 
     The paired-expert prompt path adds an opt-in GLM CUDA experiment: two paired prompt chunks share one grouped route and 128-pair
     block-16 NVFP4 items, with separate per-chunk activations and slot rows (`TF_GLM_PAIR_EXPERTS=1`). Each pair

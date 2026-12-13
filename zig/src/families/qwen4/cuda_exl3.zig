@@ -16,6 +16,7 @@ pub fn Weights(comptime C: type) type {
         upload: U.Uploader,
         dense: C.exl3.Dense,
         pair: C.exl3.proj_group.Group,
+        lane: ?@import("cuda_exl3_lane.zig").Lane(C) = null,
         experts: E.Experts,
         layers: []E.Layer,
         storage: C.DeviceBuffer,
@@ -192,10 +193,14 @@ pub fn Weights(comptime C: type) type {
                 var copy = it;
                 copy.unload();
             };
-            return .{ .items = items, .a = a, .upload = u, .dense = dense, .pair = pair, .experts = experts, .layers = layers, .storage = storage, .scratch = try E.scratch(storage.ptr, m, rows, c.top_k), .route = try g.activation.?.module.function("q4_route"), .mix = try g.activation.?.module.function("q4_mix_exl3") };
+            const trial = try @import("sys").environment.read(bool, "TF_QWEN4_CUDA_EXL3_OVERLAP", false);
+            var lane = if (trial) try @import("cuda_exl3_lane.zig").Lane(C).init(driver) else null;
+            errdefer if (lane) |*v| v.deinit();
+            return .{ .lane = lane, .items = items, .a = a, .upload = u, .dense = dense, .pair = pair, .experts = experts, .layers = layers, .storage = storage, .scratch = try E.scratch(storage.ptr, m, rows, c.top_k), .route = try g.activation.?.module.function("q4_route"), .mix = try g.activation.?.module.function("q4_mix_exl3") };
         }
 
         pub fn deinit(s: *Self) void {
+            if (s.lane) |*v| v.deinit();
             if (s.items) |*it| it.unload();
             s.storage.free();
             s.a.free(s.layers);
@@ -228,6 +233,11 @@ pub fn Weights(comptime C: type) type {
         }
 
         pub fn forward(s: *Self, stream: C.Stream, layer: usize, x: anytype, logits: anytype, shared_gate: anytype, shared: anytype, picks: anytype, weights: anytype, y: anytype) !void {
+            const w = try s.routeSlots(stream, layer, x, logits, picks, weights);
+            try s.combine(stream, layer, w, shared_gate, shared, y);
+        }
+
+        fn routeSlots(s: *Self, stream: C.Stream, layer: usize, x: anytype, logits: anytype, picks: anytype, weights: anytype) !routing.Binding {
             const l = s.layers[layer];
             const rows = x.rows;
             const in = try routing.bind(x, rows, l.dims, .bf16);
@@ -236,7 +246,60 @@ pub fn Weights(comptime C: type) type {
             try routing.dispatchRoute(C, s.route, stream, try routing.bind(logits, rows, l.experts, .bf16), ids, w, rows);
             const plan: ?E.Items = if (s.items) |*it| (if (rows >= serving_rows) .{ .router = &it.router, .plan = it.plan, .tile = it.tile } else null) else null;
             try s.experts.runWith(stream, l, in.addr, l.dims, .bf16, ids.addr, 0, rows, 0, s.scratch, 0, plan);
+            return w;
+        }
+
+        fn combine(s: *Self, stream: C.Stream, layer: usize, w: routing.Binding, shared_gate: anytype, shared: anytype, y: anytype) !void {
+            const l = s.layers[layer];
+            const rows = y.rows;
             try routing.dispatchMix(C, s.mix, stream, .{ .addr = s.scratch.y, .elements = 0 }, w, try routing.bind(shared, rows, l.dims, .bf16), try routing.bind(shared_gate, rows, 1, .bf16), try routing.bind(y, rows, l.dims, .bf16), rows, l.dims);
+        }
+
+        /// Only the routed slots move. The caller's stream owns every projection, the activation and the final mix.
+        pub fn parallel(s: *Self, g: anytype, arena: anytype, layer: usize, d: anytype, sr: anytype, x: anytype, logits: anytype) !?@TypeOf(x) {
+            const rows = x.rows;
+            if (s.items != null and rows >= serving_rows) return null;
+            const width = g.c.intermediate;
+            if (s.dense.implementation != .reference or x.width != 2048 or width != 512) return null;
+            if (d.gate.exl3_halves == 0 or d.up.exl3_halves == 0 or d.down.exl3_halves == 0) return null;
+            if (d.gate.params.k != x.width or d.up.params.k != x.width or d.down.params.k != width) return null;
+            if (d.gate.params.n != width or d.up.params.n != width or d.down.params.n != x.width) return null;
+            if (sr.params.k != x.width or sr.params.n != 1) return null;
+            const moe = @import("moe_quant.zig");
+            try moe.geometry(g.c);
+            try moe.shape(x, rows, g.c.hidden, .bf16);
+            try moe.shape(logits, rows, moe.experts, .bf16);
+            const mark = arena.used;
+            const gate = try arena.take(rows, width, .bf16);
+            const up = try arena.take(rows, width, .bf16);
+            const input = try x.buffer.at(x.offset);
+            const ms = [_]C.exl3.proj_group.Member{
+                .{ .w = weight(d.gate), .x = input, .y = try gate.buffer.at(gate.offset), .dt = .bf16 },
+                .{ .w = weight(d.up), .x = input, .y = try up.buffer.at(up.offset), .dt = .bf16 },
+            };
+            if (!C.exl3.proj_group.Group.fits(&ms, rows)) {
+                try arena.rewind(mark);
+                return null;
+            }
+            const gate_score = try arena.take(rows, 1, .bf16);
+            const act = try arena.take(rows, width, .bf16);
+            const shared = try arena.take(rows, x.width, .bf16);
+            const y = try arena.take(rows, x.width, .bf16);
+            const picks = try arena.take(rows, g.c.top_k, .i32);
+            const weights = try arena.take(rows, g.c.top_k, .bf16);
+            const stream = g.backend.stream;
+            const side = s.lane.?;
+            try side.fork(stream);
+            errdefer side.drain();
+            const w = try s.routeSlots(side.stream, layer, x, logits, picks, weights);
+            try side.signal();
+            try g.project(sr, x, gate_score);
+            try s.pair.run(stream, &ms, rows);
+            try g.swiglu(gate, up, act);
+            try g.project(d.down, act, shared);
+            try side.join(stream);
+            try s.combine(stream, layer, w, gate_score, shared, y);
+            return y;
         }
     };
 }
