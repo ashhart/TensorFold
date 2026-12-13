@@ -151,7 +151,7 @@ __device__ __forceinline__ void screen_2b_body(const HeadScreen2bArgs& a) {
 }
 
 
-// The same screen on gfx12's matrix cores for 9 to 32 rows: one pass over the codes for every row. A block owns 128
+// gfx12 matrix cores score 9–32 rows in 128-column blocks using FP16-biased 2-bit codes.
 template <int MT>
 __device__ __forceinline__ void screen_2b_w12_body(const HeadScreen2bArgs& a) {
     typedef _Float16 f16x8 __attribute__((ext_vector_type(8)));

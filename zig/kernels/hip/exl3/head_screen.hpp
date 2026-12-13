@@ -1,6 +1,6 @@
 #pragma once
 
-// Certified-lossless LM-head screen: load-built 4-bit + 4-bit residual planes score every column with provable
+// Bound screened columns with residual planes, then rescore surviving blocks through exact EXL3 linear.
 
 #include "common/arch.hpp"
 #include "ops/common.hpp"
@@ -353,7 +353,7 @@ __device__ __forceinline__ void screen_pick_body(const float* bmax, int* list, i
 
 }  // namespace tf_exl3
 
-// The exact head screen (head_screen.hpp + head_screen_exact.hpp): load-time pack, Stage 1 4-bit screen, pick,
+// Pack the 4-bit screen, select candidates and refine surviving blocks with the residual plane.
 extern "C" __global__ void __launch_bounds__(128) tf_exl3_head_screen_pack(const tf_exl3::HeadScreenPackArgs a) {
 #if TF_DEVICE_WMMA_GFX12
     tf_exl3::screen_pack_body(a);
