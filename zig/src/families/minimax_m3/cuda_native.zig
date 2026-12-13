@@ -36,6 +36,8 @@ pub const Options = struct {
     master: ?[]const u8 = null,
     master_port: u16 = 29551,
     launch_from: []const u8 = "",
+    /// --moe-top-k: served routed experts a token (0: the checkpoint's num_experts_per_tok).
+    moe_top_k: u32 = 0,
 };
 /// An image takes at most 576 tokens; a request's images 4096 in all unless --vision-image-tokens says otherwise.
 pub const default_image_tokens: u32 = 4096;
@@ -203,7 +205,7 @@ fn openRank(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
         std.Io.Dir.cwd().access(io, path, .{}) catch break :blk false;
         break :blk true;
     };
-    own.e = try engine.Engine.init(gpa, io, ctx.d, ctx, dir, p.rank, p.world, .{ .capacity = cap, .drafts = o.drafts, .drafter = o.drafts and has, .vision = o.vision });
+    own.e = try engine.Engine.init(gpa, io, ctx.d, ctx, dir, p.rank, p.world, .{ .capacity = cap, .drafts = o.drafts, .drafter = o.drafts and has, .vision = o.vision, .moe_top_k = o.moe_top_k });
     errdefer own.e.deinit();
     if (p.world > 1) {
         own.link = try follow.Link.init(gpa, ctx.d, &own.lib.?, own.comm, own.e.stream, @max(cap, engine.prompt_rows));
