@@ -25,7 +25,6 @@ pub fn Ops(comptime G: type) type {
         problem: *cfg.Problem,
         /// A decode round's rows stay on the GPU: the ANE share must not make tokens depend on co-batched rows.
         share_min_rows: usize = 1,
-        /// The running layer's share handoff, when gate's denseProject started one.
         ane: ?AnePending = null,
         hidden: ?Tensor = null,
         layer_mark: usize = 0,
@@ -41,7 +40,6 @@ pub fn Ops(comptime G: type) type {
         finished: usize = 0,
         pre_normed: bool = false,
         fused_argmax: ?FusedArgmax = null,
-        /// A drafter's tapped layers: tap L is layer L's output, the mix entering layer L + 1, kept as it is made.
         pub const Taps = struct { ptr: *anyopaque, layers: []const u32, keep: *const fn (*anyopaque, usize, Tensor) anyerror!void };
         fn note(o: *Self, layer: ?usize, scope: []const u8, node: []const u8, x: Tensor) !void {
             const sink = o.trace orelse return;
@@ -55,7 +53,6 @@ pub fn Ops(comptime G: type) type {
                 .mlp => "mlp_hyper_connection",
             };
         }
-        /// TF_QWEN4_PROFILE's part boundary; off, it does nothing.
         pub fn at(o: *Self, group: Group) !void {
             if (comptime !@hasDecl(G, "profileCut")) return;
             if (o.profile) |p| try p.enter(o.gpu, group);
@@ -63,16 +60,13 @@ pub fn Ops(comptime G: type) type {
         fn take(o: *Self, rows: usize, width: usize) !Tensor {
             return o.scratch.take(rows, width, .bf16);
         }
-        /// The layer's share handoff: the event pair and the columns the GPU tail skips.
         const AnePending = struct { pair: [2]u64, columns: usize, layer: usize };
-        /// Rows [skip, n) of a projection: the share's GPU tail, packed to width n - skip.
         fn projectTail(o: *Self, matrix: Model.Matrix, skip: usize, x: Tensor) !Tensor {
             if (x.width != matrix.params.k or x.kind != .bf16) return error.Qwen4ProjectionShape;
             const y = try o.take(x.rows, @as(usize, @intCast(matrix.params.n)) - skip);
             try o.gpu.projectTail(matrix, skip, x, y);
             return y;
         }
-        /// project() of two matrices over one input: one launch pair where the backend groups them, the same bits.
         fn projectTwo(o: *Self, a: Model.Matrix, b: Model.Matrix, x: Tensor) ![2]Tensor {
             if (comptime @hasDecl(G, "projectPair")) {
                 const most: usize = if (@hasDecl(G, "projection_rows")) G.projection_rows else x.rows;
@@ -103,7 +97,6 @@ pub fn Ops(comptime G: type) type {
             }
             return y;
         }
-        /// A shape no projection takes, named in the problem and the log instead of a bare kernel error.
         fn refuse(o: *Self, matrix: Model.Matrix, x: Tensor) error{Qwen4ProjectionShape} {
             var w: std.Io.Writer = .fixed(&o.problem.bytes);
             w.print("projection of {d} rows x {d} ({s}) into weight {d}x{d}", .{ x.rows, x.width, @tagName(x.kind), matrix.params.n, matrix.params.k }) catch {};
@@ -247,7 +240,6 @@ pub fn Ops(comptime G: type) type {
             };
             return out;
         }
-        /// The layer this boundary's mix enters: an attention's own, the readout's one past the last (an MLP's: none).
         fn entered(o: *const Self) ?usize {
             return switch (o.boundary) {
                 .attention => o.trace_layer,
@@ -388,11 +380,15 @@ pub fn Ops(comptime G: type) type {
             const out = try o.take(x.rows, o.model.c.valueWidth());
             const sums = try o.scratch.take(x.rows, o.model.c.valueWidth() / 32, .f32);
             if (@hasDecl(@TypeOf(state.*), "segments")) {
-                var off: usize = 0;
-                for (state.segments()) |seg| {
-                    const n = seg.tokens.len;
-                    try o.gpu.delta(w, seg.state, state_slot, try input.subRows(off, n), try out.subRows(off, n), try sums.subRows(off, n));
-                    off += n;
+                const segs = state.segments();
+                const batched = if (comptime @hasDecl(G, "batch_ops")) try G.batch_ops.deltaBatch(o.gpu, w, segs, state_slot, input, out) else false;
+                if (!batched) {
+                    var off: usize = 0;
+                    for (segs) |seg| {
+                        const n = seg.tokens.len;
+                        try o.gpu.delta(w, seg.state, state_slot, try input.subRows(off, n), try out.subRows(off, n), try sums.subRows(off, n));
+                        off += n;
+                    }
                 }
             } else try o.gpu.delta(w, state, state_slot, input, out, sums);
             try state.captured(state_slot);
@@ -414,11 +410,15 @@ pub fn Ops(comptime G: type) type {
             try o.note(phys_layer, "self_attn", "projections", input);
             const out = try o.take(x.rows, o.model.c.heads * o.model.c.head_dim);
             if (@hasDecl(@TypeOf(state.*), "segments")) {
-                var off: usize = 0;
-                for (state.segments()) |seg| {
-                    const n = seg.tokens.len;
-                    try o.gpu.indexed(o.scratch, w, seg.state, state_slot, try input.subRows(off, n), try out.subRows(off, n));
-                    off += n;
+                const segs = state.segments();
+                const batched = if (comptime @hasDecl(G, "batch_ops")) try G.batch_ops.indexedBatch(o.gpu, o.scratch, w, segs, state_slot, input, out) else false;
+                if (!batched) {
+                    var off: usize = 0;
+                    for (segs) |seg| {
+                        const n = seg.tokens.len;
+                        try o.gpu.indexed(o.scratch, w, seg.state, state_slot, try input.subRows(off, n), try out.subRows(off, n));
+                        off += n;
+                    }
                 }
             } else try o.gpu.indexed(o.scratch, w, state, state_slot, input, out);
             try state.captured(state_slot);
@@ -449,12 +449,16 @@ pub fn Ops(comptime G: type) type {
             const normed = try o.take(h.rows, h.width);
             const tail_rows = (c.ple_conv - 1) * c.ngram;
             if (@hasDecl(@TypeOf(state.*), "segments")) {
-                var off: usize = 0;
-                for (state.segments()) |seg| {
-                    const n = seg.tokens.len;
-                    const cin = try o.take(tail_rows + n, h.width);
-                    try o.gpu.ple(o.scratch, w, seg.state, state_slot, try projections.subRows(off, n), try h.subRows(off, n), try gated.subRows(off, n), try normed.subRows(off, n), cin);
-                    off += n;
+                const segs = state.segments();
+                const batched = if (comptime @hasDecl(G, "batch_ops")) try G.batch_ops.pleBatch(o.gpu, w, segs, state_slot, projections, h, gated, normed) else false;
+                if (!batched) {
+                    var off: usize = 0;
+                    for (segs) |seg| {
+                        const n = seg.tokens.len;
+                        const cin = try o.take(tail_rows + n, h.width);
+                        try o.gpu.ple(o.scratch, w, seg.state, state_slot, try projections.subRows(off, n), try h.subRows(off, n), try gated.subRows(off, n), try normed.subRows(off, n), cin);
+                        off += n;
+                    }
                 }
             } else {
                 const cin = try o.take(tail_rows + h.rows, h.width);
@@ -465,7 +469,6 @@ pub fn Ops(comptime G: type) type {
             try o.note(phys_layer, "ple", "residual", h);
             return h;
         }
-        /// One window's rows into `embedding`, written once; TF_PLE_READAHEAD advises their pages first.
         fn lexicalRows(o: *Self, w: Model.Ple, history: []const u32, tokens: []const u32, embedding: Tensor, offset: usize) !void {
             const c = o.model.c;
             const heads = (c.ngram - 1) * c.ngram_heads;
@@ -491,7 +494,6 @@ pub fn Ops(comptime G: type) type {
             try @import("ple_rows.zig").stage(o.host, o.model.weights, w.table, w.policy, @intCast(c.ple_eos), history, tokens, width, o.problem, sink, if (ahead) .{} else null);
             try o.scratch.backend.write(embedding.buffer, embedding.offset + offset * c.ple_dim * 2, std.mem.sliceAsBytes(segment));
         }
-        /// Copies each (token, head) row into the window's host segment; lexicalRows writes the segment once.
         const Staged = struct {
             segment: []u16,
             dim: usize,
@@ -586,14 +588,12 @@ pub fn Ops(comptime G: type) type {
             try o.gpu.expertsRoutedOnly(layer, x, picks, weights, acts, expert_out, y);
             return y;
         }
-        /// Every boundary writes the persistent residual in place before temporary ranges can be reused.
         pub fn finishLayer(o: *Self, h: Tensor) !void {
             const live = o.hidden orelse return error.Qwen4ResidualMissing;
             if (h.offset != live.offset or h.width != live.width or h.rows != live.rows) return error.Qwen4ResidualMoved;
             o.ane = null;
             try o.scratch.rewind(o.layer_mark);
             o.finished += 1;
-            // A commit every few layers starts the device while later layers encode; the profile makes its own splits.
             if (comptime @hasDecl(G, "flush_every")) if (o.profile == null and o.finished % G.flush_every == 0) try o.gpu.flush();
         }
     };

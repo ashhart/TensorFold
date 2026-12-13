@@ -2,6 +2,7 @@
 const std = @import("std");
 const qsa = @import("cuda_attention.zig");
 const generation = @import("metal_attention_source.zig");
+const batch_qsa = @import("metal_attention_batch.zig");
 const Plan = @import("attention_plan.zig").Plan;
 const wo = @import("core").weight_only;
 pub const source = generation.source;
@@ -33,6 +34,9 @@ pub fn Kernels(comptime metal: type) type {
         flash_nax: ?metal.Pipeline = null,
         sparse_nax: ?metal.Pipeline = null,
         idx_scores_nax: ?metal.Pipeline = null,
+        prep_cache_batch: ?metal.Pipeline = null,
+        batch_p16: ?metal.Pipeline = null,
+        batch_h1: ?metal.Pipeline = null,
         count: usize = 0,
         mrope_count: usize = 0,
         pub fn load(a: std.mem.Allocator, device: metal.Device, g: qsa.Geometry) !Self {
@@ -60,6 +64,23 @@ pub fn Kernels(comptime metal: type) type {
                 out.mrope_count += 1;
                 if (out.mrope_pipes[i].maxThreads() < n or out.mrope_pipes[i].simdWidth() != 32) return error.Qwen4AttentionThreads;
             }
+            if (comptime @hasDecl(metal.ComputeEncoder, "useResources") and @hasField(metal.Buffer, "id")) {
+                if (batch_qsa.source(a, g)) |bsrc| {
+                    defer a.free(bsrc);
+                    if (metal.Library.fromSource(device, bsrc, metal.CompileOptions.mlx())) |blib| {
+                        defer blib.deinit();
+                        if (metal.Pipeline.init(device, blib, batch_qsa.prep_batch_name, false)) |p| {
+                            if (p.maxThreads() >= 256 and p.simdWidth() == 32) out.prep_cache_batch = p else p.deinit();
+                        } else |_| {}
+                        if (metal.Pipeline.init(device, blib, batch_qsa.attn_p16_name, false)) |p| {
+                            if (p.maxThreads() >= 256 and p.simdWidth() == 32) out.batch_p16 = p else p.deinit();
+                        } else |_| {}
+                        if (metal.Pipeline.init(device, blib, batch_qsa.attn_h1_name, false)) |p| {
+                            if (p.maxThreads() >= 256 and p.simdWidth() == 32) out.batch_h1 = p else p.deinit();
+                        } else |_| {}
+                    } else |_| {}
+                } else |_| {}
+            }
             if (metal4) if (comptime @hasDecl(metal.Device, "tensorUnits") and @hasDecl(metal.Library, "fromSourceNoLog") and @hasDecl(metal.Pipeline, "initOptional")) {
                 if (device.tensorUnits()) {
                     if (metal.Library.fromSourceNoLog(device, flash_nax_source, metal.CompileOptions.mlx())) |flib| {
@@ -80,6 +101,9 @@ pub fn Kernels(comptime metal: type) type {
         }
         /// The owner drains its inference session before releasing pipelines referenced by earlier encoders.
         pub fn deinit(k: *Self) void {
+            if (k.batch_h1) |p| p.deinit();
+            if (k.batch_p16) |p| p.deinit();
+            if (k.prep_cache_batch) |p| p.deinit();
             if (k.idx_scores_nax) |ip| ip.deinit();
             if (k.sparse_nax) |sp| sp.deinit();
             if (k.flash_nax) |fp| fp.deinit();

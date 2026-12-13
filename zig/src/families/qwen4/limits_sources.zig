@@ -12,6 +12,17 @@ pub fn source(a: std.mem.Allocator, label: []const u8) ![]u8 {
     if (std.mem.startsWith(u8, label, "qwen4-native dflash2 q8 ")) return a.dupe(u8, @import("metal_dflash2_nax.zig").q8_source);
     if (std.mem.startsWith(u8, label, "qwen4-native dflash2 q6 ") or std.mem.startsWith(u8, label, "qwen4-native dflash2 nax ")) return a.dupe(u8, @import("metal_dflash2_nax.zig").q6_nax_source);
     if (std.mem.startsWith(u8, label, "qwen4-native gdn-fast ")) return a.dupe(u8, @import("metal_gdn.zig").fast_source);
+    if (std.mem.startsWith(u8, label, "qwen4-native ple-batch ")) {
+        var p: @import("config.zig").Problem = .{};
+        var c = try @import("config.zig").parse(a, @embedFile("fixtures/native-dense.json"), &p);
+        defer c.deinit();
+        c.hidden = 5120;
+        c.streams = 8;
+        return @import("metal_ple.zig").batchSource(a, &c);
+    }
+    if (std.mem.startsWith(u8, label, "qwen4-native qsa-batch ")) {
+        return @import("metal_attention_batch.zig").source(a, .{ .heads = 24, .kv = 2, .rotary = 64, .index_heads = 4, .index_dim = 128, .ratio = 4, .top = 512 });
+    }
     if (std.mem.startsWith(u8, label, "qwen4-native nax gdn ")) return a.dupe(u8, @import("metal_gdn.zig").chunk_nax_source);
     if (std.mem.startsWith(u8, label, "qwen4-native nax qsa ")) return a.dupe(u8, @import("metal_attention.zig").flash_nax_source);
     if (std.mem.startsWith(u8, label, "qwen4-native exl3 ")) return a.dupe(u8, @import("metal_exl3_nax.zig").source);
