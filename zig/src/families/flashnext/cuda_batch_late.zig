@@ -62,5 +62,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
             try cuda.launch.launch(k.chain_late, .{ .pdl = k.pdl, .grid = .{ .x = gdn.nv, .y = gdn.dv / 16 }, .block = .{ .x = 128 } }, stream, &a);
         }
+
+        test {
+            _ = @import("cuda_replayssm_test.zig").NS(S);
+        }
     };
 }

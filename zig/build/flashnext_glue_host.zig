@@ -70,4 +70,11 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, fa
     const vs_contract_run = b.addRunArtifact(b.addTest(.{ .root_module = vs_contract }));
     b.step("test-flashnext-gdn-vsplit-contract-host", "Real parallel-V launch packing, complete adapter compile and independent FP32 witness without devices").dependOn(&vs_contract_run.step);
     all.dependOn(&vs_contract_run.step);
+    const union4_contract = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_flashnext_attn_union_host.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "flashnext", .module = family } } });
+    const union4_run = b.addRunArtifact(b.addTest(.{ .root_module = union4_contract }));
+    b.step("test-flashnext-attn-union-host", "Opt-in union4 whole-op attention+gate+XS contract, negative controls, and ReplaySSM late-kind specs without a GPU").dependOn(&union4_run.step);
+    all.dependOn(&union4_run.step);
+    const replayssm_run = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "ReplaySSM", "union4 sparse attention", "lanes' DeltaNet steps" } }));
+    b.step("test-flashnext-replayssm-host", "ReplaySSM null-state, folded keeps, thresholds/wrap, partial accept, loop adapters, pointer stability, and opt-in union4 dispatch").dependOn(&replayssm_run.step);
+    all.dependOn(&replayssm_run.step);
 }

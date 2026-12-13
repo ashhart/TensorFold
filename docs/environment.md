@@ -508,6 +508,7 @@ stops the start with the variable, the supplied text and the accepted forms.
 | `TF_FLASHNEXT_SHARD_HEAD` | Exactly `0` or `1`; default off: each rank keeps its half of the output head |
 | `TF_FLASHNEXT_FUSED_SPLIT` | Exactly `0` or `1`; default `1` on CUDA (0 disables). Runs CUDA split-K lane calls of 2,048 columns or more on the fused form, with the same bits; Metal and HIP refuse explicit `1` |
 | `TF_FLASHNEXT_ATTN_LANES` | Exactly `0` or `1`; default off |
+| `TF_FLASHNEXT_ATTN_UNION4` | Exactly `0` or `1`; default off. On CUDA single-stream fused prompt passes (`rows > att_rows`, `G <= 8`, `ratio == 4`), `1` selects experimental approximate UQ=4 union sparse prompt attention `fn_attn_fused_g8_union4[_paged]` with fused `fn_attn_gate` epilogue. Uses `ex2.approx.f32` and unchunked online softmax, so attention and `XS` values are not bit-exact with `fn_attn_fused` + `fn_attn_gate`; unset or `0` keeps the exact default attention path |
 | `TF_FLASHNEXT_WARM_AHEAD` | Exactly `0` or `1`; default off |
 | `TF_FLASHNEXT_WARM_ASYNC` | Exactly `0` or `1`; default `1` (on). When `TF_FLASHNEXT_WARM_AHEAD=1`, runs file hints on a scoped helper thread joined before each prompt chunk returns; set `0` to run hints synchronously |
 | `TF_FLASHNEXT_TABLE_WARM` | Exactly `0` or `1`; default off |

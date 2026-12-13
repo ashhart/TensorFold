@@ -67,6 +67,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_EXPERIMENTAL` | release, tool, test | other |
 | `TF_EXPLAIN` | release, tool, test | logs |
 | `TF_FLASHNEXT_ATTN_LANES` | release, tool, test | other |
+| `TF_FLASHNEXT_ATTN_UNION4` | release, tool, test | other |
 | `TF_FLASHNEXT_BATCH_DRAWS` | release, tool, test | other |
 | `TF_FLASHNEXT_BATCH_GDN_WIDE` | release, tool, test | other |
 | `TF_FLASHNEXT_BATCH_HEADS` | release, tool, test | other |

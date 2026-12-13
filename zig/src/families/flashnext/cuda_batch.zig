@@ -349,7 +349,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     try self.copyCols(pa + qw2 * 2, pn, keep.pk, kw, kw, n);
                     try self.copyCols(pa + (qw2 + kw) * 2, pn, keep.pv, kw, kw, n);
                     const gated = if (keep.gated != 0) keep.gated else s.gated;
-                    const union_gate = @import("cuda_attn_union.zig").NS(S).eligible(n, h, ratio) and self.lanes.len == 0 and !self.lanes_attn and n > att_rows and self.tri.fusedAttentionOwned() and @hasDecl(Tri, "attnFusedG8Union4");
+                    const union_gate = @import("cuda_attn_union.zig").NS(S).dispatch(self.k.forms.attn_union4, n, att_rows, h, ratio, self.lanes.len, self.lanes_attn, self.tri.fusedAttentionOwned()) and @hasDecl(Tri, "attnFusedG8Union4");
                     if (self.lanes_attn) {
                         try batch_lanes.attn(self, lw, ai, pa);
                     } else if (self.lanes.len > 0) {
