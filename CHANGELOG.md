@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+lanes: add opt-in Path B shared-throughput and proposer controls (default off)
+
 metal(qwen27): add opt-in bounded top-k and one-row qk path (default off)
 
 HIP (gfx1151): vectorize TFQ6 WMMA activation staging with zero-scale tail padding and early weight scale fetches, cutting 16K/128K TTFT while preserving bit-exact output.
