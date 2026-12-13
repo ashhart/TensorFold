@@ -284,3 +284,35 @@ test "Hybrid Spark boot: explicit wide caps share parsed settings and loaded gra
         if (n == 32) try std.testing.expectError(error.DraftDepthExceedsRows, calib_env.depthSettings(&BootEnv.get)) else try std.testing.expectError(error.InvalidEnvironment, calib_env.depthSettings(&BootEnv.get));
     }
 }
+
+test "Hybrid Spark settings: blank text is refused at boot whether the parent is on or off" {
+    const hybrid = @import("hybrid_spark.zig");
+    defer Env.pairs = &.{};
+    const names = [_][]const u8{ "TF_DSV41_HYBRID_SPARK", "TF_DSV41_HYBRID_MAX_ROWS", "TF_DSV41_C1_CONCAVE_COPY", "TF_DSV41_COPY_LOGISTIC", "TF_DSV41_HYBRID_CONTAINS" };
+    for (names) |name| for ([_][]const u8{ "", " ", "\t", " \t\r\n" }) |raw| for ([_][]const u8{ "0", "1" }) |parent| {
+        const pairs = [_][2][]const u8{ .{ name, raw }, .{ "TF_DSV41_HYBRID_SPARK", parent } };
+        Env.pairs = &pairs;
+        try std.testing.expectError(error.InvalidEnvironment, hybrid.Settings.parse(&Env.get));
+        try std.testing.expectError(error.InvalidEnvironment, calib_env.bootDepthSettings(&Env.get, 64, 64, true, 0));
+    };
+    Env.pairs = &.{};
+    const unset = try hybrid.Settings.parse(&Env.get);
+    try std.testing.expect(!unset.enabled and unset.max_rows == hybrid.default_max_rows);
+    for (names[2..]) |name| for ([_][2][]const u8{ .{ "0", "" }, .{ "off", "" }, .{ "FALSE", "" }, .{ "1", "1" }, .{ "on", "1" }, .{ "True", "1" } }) |form| {
+        const pairs = [_][2][]const u8{ .{ name, form[0] }, .{ "TF_DSV41_HYBRID_SPARK", "1" } };
+        Env.pairs = &pairs;
+        const s = try hybrid.Settings.parse(&Env.get);
+        const got = if (std.mem.eql(u8, name, "TF_DSV41_C1_CONCAVE_COPY")) s.concave_copy else if (std.mem.eql(u8, name, "TF_DSV41_COPY_LOGISTIC")) s.copy_logistic else s.contains;
+        try std.testing.expectEqual(form[1].len != 0, got);
+    };
+    for ([_][2][]const u8{ .{ "32", "32" }, .{ "64", "64" }, .{ " 48 ", "48" } }) |form| {
+        const pairs = [_][2][]const u8{ .{ "TF_DSV41_HYBRID_MAX_ROWS", form[0] }, .{ "TF_DSV41_HYBRID_SPARK", "1" } };
+        Env.pairs = &pairs;
+        try std.testing.expectEqual(try std.fmt.parseInt(usize, form[1], 10), (try hybrid.Settings.parse(&Env.get)).max_rows);
+    }
+    for ([_][]const u8{ "15", "65", "x" }) |raw| {
+        const pairs = [_][2][]const u8{ .{ "TF_DSV41_HYBRID_MAX_ROWS", raw }, .{ "TF_DSV41_HYBRID_SPARK", "1" } };
+        Env.pairs = &pairs;
+        try std.testing.expectError(error.InvalidEnvironment, hybrid.Settings.parse(&Env.get));
+    }
+}
