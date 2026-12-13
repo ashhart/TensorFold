@@ -94,3 +94,20 @@ test "Metal family contract: Qwen27 suite frees allocated precision fixtures onc
     try std.testing.expectEqual(@as(usize, 0), mtl.libraries);
     try std.testing.expectEqual(@as(usize, 0), mtl.pipes);
 }
+
+test "Metal family contract: dsv41 tensorops moe gate takes the fast routed kernels' bytes, not a tolerance" {
+    const moe = @import("tests/contract/metal_dsv41_exl3_tensorops_moe.zig");
+    try std.testing.expect(moe.spec("probe").replaces != null);
+    try std.testing.expect(@hasDecl(moe.Proj, "replaced") and !@hasDecl(moe.Proj, "bounds"));
+    var want: [8]u8 = undefined;
+    for ([_]u16{ 0x3f80, 0xc000, 0x7fc0, 0x7f80 }, 0..) |v, i| std.mem.writeInt(u16, want[2 * i ..][0..2], v, .little);
+    try std.testing.expectEqual(@as(?[]const u8, null), moe.inexact(moe.diffBytes(&want, &want, 4)));
+    var got = want;
+    std.mem.writeInt(u16, got[4..6], 0x7fc1, .little);
+    try std.testing.expectEqual(@as(?[]const u8, null), moe.inexact(moe.diffBytes(&got, &want, 4)));
+    for ([_][2]u16{ .{ 0, 0x3f81 }, .{ 1, 0xc001 }, .{ 0, 0xbf80 }, .{ 3, 0xff80 }, .{ 1, 0x7fc0 } }) |change| {
+        got = want;
+        std.mem.writeInt(u16, got[2 * change[0] ..][0..2], change[1], .little);
+        try std.testing.expect(moe.inexact(moe.diffBytes(&got, &want, 4)) != null);
+    }
+}
