@@ -402,6 +402,8 @@ pub const Launcher = struct {
         const tiles = l.mods[@backingInt(kernels.Group.affine_tiles)];
         const dot2 = l.mods[@backingInt(kernels.Group.affine_dot2)];
         l.affine = try affine.Kernels.load(tiles, dot2, chip, choices.products);
+        if (std.mem.eql(u8, kernels.arch, "gfx1151"))
+            try l.affine.loadPaired(l.mods[@backingInt(kernels.Group.affine_pair)]);
         l.dense = try dense.Kernels.load(tiles, chip.act == .bf16, chip.matrix == .wmma12, choices.products.matrix);
         l.dense.dot2_shapes = tuning.denseDot2Shapes(kernels.arch);
         l.nvfp4 = try nvfp4.Kernels.load(tiles);
