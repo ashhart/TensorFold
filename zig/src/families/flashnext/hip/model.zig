@@ -145,6 +145,8 @@ pub const Model = struct {
     mix: Hc,
     /// The output head: this rank's rows of the vocabulary.
     head: Projection,
+    /// Certified-lossless EXL3 head screen (`head_screen=on` / `TF_HIP_HEAD_SCREEN=1`), null when off.
+    head_screen: ?@import("head_screen.zig").Screen = null,
     ple: Ple,
     mtp: ?Head = null,
     /// The cache slots' DeltaNet plans (null: the per-row snapshot path, which keeps the state a row).

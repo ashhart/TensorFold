@@ -38,6 +38,7 @@ test "HIP record counts stay pinned in their owning files" {
         @import("hip_records_exl3.zig").records.len,
         @import("hip_records_exl3.zig").routed_records.len,
         @import("hip_records_flashnext_decode.zig").records.len,
+        @import("hip_records_head_screen.zig").records.len,
         @import("hip_records_gdn.zig").records.len,
         @import("hip_records_glm_ocr.zig").records.len,
         @import("hip_records_inkling2.zig").records.len,

@@ -16,6 +16,7 @@ pub const forward = @import("hip/forward.zig");
 pub const mixers = @import("hip/mixers.zig");
 pub const engine = @import("hip/engine.zig");
 pub const head = @import("hip/head.zig");
+pub const head_screen = @import("hip/head_screen.zig");
 pub const lanes = @import("hip/lanes.zig");
 pub const worker = @import("hip/worker.zig");
 pub const snapshot = @import("hip/snapshot.zig");
@@ -49,6 +50,7 @@ test {
     _ = @import("hip/tensors.zig");
     @import("std").testing.refAllDecls(lanes.Fx);
     @import("std").testing.refAllDecls(head);
+    _ = head_screen;
     @import("std").testing.refAllDecls(worker);
     @import("std").testing.refAllDecls(snapshot);
     _ = native;
