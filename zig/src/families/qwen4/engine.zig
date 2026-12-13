@@ -49,6 +49,8 @@ pub fn Engine(comptime G: type) type {
         mapped_selection: ?@import("mapped_admission.zig").Selection = null,
         slots: []Slot = undefined,
         created: usize = 0,
+        // With .none the graph returns the final mixed BF16 rows before the vocabulary projection.
+        decision_rows: ?Tensor = null,
         features: bool = false,
         taps: [8]u32 = undefined, // a drafter's tapped layers, ascending; none: the ring keeps the final streams
         tap_count: usize = 0,
@@ -417,6 +419,7 @@ pub fn Engine(comptime G: type) type {
                 try cascade_fwd.dispatch(&ops, e, rt, geometry, &batch, tokens, items, is_prefill)
             else
                 try graph.forward(&ops, geometry, &batch, tokens);
+            e.decision_rows = if (selection == .none) logits else null;
             if (e.features and !skip_taps) {
                 if (e.tap_count == 0) try keeper.keepPlane(ops.hidden orelse return error.Qwen4ResidualMissing, 0, e.c.wide() * 2);
                 for (items) |item| (try e.own(item.state)).rows_end = item.state.base_pos + item.tokens.len;
