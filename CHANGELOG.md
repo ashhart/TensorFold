@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+vulkan_tf: skip host-ptr zero-copy safetensors import on Intel UMA by default
+
 hip(contract): add compiler-bound gfx942 CDNA3 wave64 resource records and live limits gate
 
 flashnext(hip): load and serve EXL3 checkpoints behind strict opt-in TF_FLASHNEXT_HIP_EXL3 (thanks @jayleaton)
