@@ -46,6 +46,7 @@ test "head screen graph: repeated ready shapes stay eager and never scan poisone
     var e: engine.Engine = undefined;
     e.graphed = true;
     e.chosen = null;
+    e.anchor = null;
     e.weights.model.head_screen = @as(@TypeOf(e.weights.model.head_screen.?), undefined);
     e.weights.model.tp = null;
     e.weights.model.act = .bf16;
