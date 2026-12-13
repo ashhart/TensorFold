@@ -3108,7 +3108,7 @@ __device__ __forceinline__ void fwd_impl_pcv_fp8(const __nv_bfloat16* __restrict
 // When FAST_PV=true (`TF_THOR_V15_DSA_FAST_PV=1`), loader warps normalize V_SC per 32-key half (`bar.sync 13, 128`)
 // into uniform UE8M0 `e_sf` + `v_norm <= 32.0`, eliminating `bar_sync_pair2`, `s_amax`, Pass 2, and `s_ep` transpose
 // with LAZY_M_THRESH_FAST=3.5 (max p*v_norm = 362 <= 448, ZERO overflow/underflow).
-template <bool SPLIT_OUT, bool EPIQ_MXF8 = false, bool FAST_PV = false>
+template <bool SPLIT_OUT, bool EPIQ_MXF8 = false, bool FAST_PV = false, bool NOBAR_V16 = false>
 __device__ __forceinline__ void fwd_impl_mxf8_hv(const __nv_bfloat16* __restrict__ Q,
                                                  const unsigned char* __restrict__ Q_FP8,
                                                  const float* __restrict__ Q_SC,
@@ -3533,48 +3533,86 @@ __device__ __forceinline__ void fwd_impl_mxf8_hv(const __nv_bfloat16* __restrict
           }
         }
       }
+      if constexpr (NOBAR_V16) {
+        cp_commit();
+      }
       if (load_sc) {
-        const int is_vsc = lane >> 4;
-        const int in16 = lane & 15;
-        const int b_idx = in16 >> 2;
-        const int j = in16 & 3;
-        const int my_blk = (b_idx == 0) ? b4.x : (b_idx == 1) ? b4.y : (b_idx == 2) ? b4.z : b4.w;
-        const int n = lw * 16 + in16;
-        const int kid = my_blk * 4 + j;
-        const bool ok = tile_full || ((tile_idx * BT + n < seqk) && (kid < cap));
-        const float* const sc_src = is_vsc ? vs_base : ks_base;
-        const float raw_sc = ok ? __ldg(sc_src + kid) : 0.0f;
-        if constexpr (FAST_PV) {
-          if (!is_vsc) {
-            reinterpret_cast<float*>(sm_f + S_KS_M3)[sc_off + n] = __fmul_rn(raw_sc, scale_log2e);
-          }
-          float vm = is_vsc ? raw_sc : 0.0f;
-          vm = fmaxf(vm, __shfl_xor_sync(FULL, vm, 8));
-          vm = fmaxf(vm, __shfl_xor_sync(FULL, vm, 4));
-          vm = fmaxf(vm, __shfl_xor_sync(FULL, vm, 2));
-          vm = fmaxf(vm, __shfl_xor_sync(FULL, vm, 1));
-          const int sc_slot = step_idx & (SC_RING - 1);
-          if (lane == 16) s_vmax4_fast[sc_slot * 4 + lw] = vm;
-          asm volatile("bar.sync 13, 128;\n" ::: "memory");
-          const int blk = lw >> 1;
-          const float vmax_blk = fmaxf(s_vmax4_fast[sc_slot * 4 + blk * 2 + 0], s_vmax4_fast[sc_slot * 4 + blk * 2 + 1]);
-          uint32_t e_sf = 127u;
-          float inv_v = 0.0f;
-          if (vmax_blk > 0.0f) {
-            const int e_ceil = static_cast<int>((__float_as_uint(vmax_blk) + 0x007FFFFFu) >> 23);
-            e_sf = static_cast<uint32_t>(min(max(e_ceil - 5, 1), 253));
-            inv_v = __uint_as_float((254u - e_sf) << 23);
-          }
-          if (is_vsc) {
-            reinterpret_cast<float*>(sm_f + S_VS_M3)[sc_off + n] = __fmul_rn(raw_sc, inv_v);
-            if (lane == 16 && (lw & 1) == 0) s_ev_fast[sc_slot * 2 + blk] = static_cast<uint8_t>(e_sf);
+        if constexpr (NOBAR_V16 && FAST_PV) {
+          // V16-P3b: Zero-barrier 4-warp scale ownership (KILLS bar.sync 13, 128 on every KV tile!).
+          // lw = 0,2 own K_SC for 32-key blocks blk=0,1; lw = 1,3 own V_SC + 5-step warp-shuffle vmax_blk for blk=0,1.
+          // 100% bit-identical S_KS_M3, S_VS_M3, and s_ev_fast; all 4 loader warps still synchronize via b_kf(count=4).
+          const int blk_half = lw >> 1;
+          const bool is_v_warp = (lw & 1) != 0;
+          const int my_blk = __ldg(pt + tile_idx * 16 + blk_half * 8 + (lane >> 2));
+          const int n = blk_half * 32 + lane;
+          const int kid = my_blk * 4 + (lane & 3);
+          const bool ok = (tile_idx * BT + n < seqk) && (kid < cap);
+          if (!is_v_warp) {
+            const float raw_k = ok ? __ldg(ks_base + kid) : 0.0f;
+            reinterpret_cast<float*>(sm_f + S_KS_M3)[sc_off + n] = __fmul_rn(raw_k, scale_log2e);
+          } else {
+            const float raw_v = ok ? __ldg(vs_base + kid) : 0.0f;
+            float vmax_blk = raw_v;
+            vmax_blk = fmaxf(vmax_blk, __shfl_xor_sync(FULL, vmax_blk, 16));
+            vmax_blk = fmaxf(vmax_blk, __shfl_xor_sync(FULL, vmax_blk, 8));
+            vmax_blk = fmaxf(vmax_blk, __shfl_xor_sync(FULL, vmax_blk, 4));
+            vmax_blk = fmaxf(vmax_blk, __shfl_xor_sync(FULL, vmax_blk, 2));
+            vmax_blk = fmaxf(vmax_blk, __shfl_xor_sync(FULL, vmax_blk, 1));
+            uint32_t e_sf = 127u;
+            float inv_v = 0.0f;
+            if (vmax_blk > 0.0f) {
+              const int e_ceil = static_cast<int>((__float_as_uint(vmax_blk) + 0x007FFFFFu) >> 23);
+              e_sf = static_cast<uint32_t>(min(max(e_ceil - 5, 1), 253));
+              inv_v = __uint_as_float((254u - e_sf) << 23);
+            }
+            reinterpret_cast<float*>(sm_f + S_VS_M3)[sc_off + n] = __fmul_rn(raw_v, inv_v);
+            if (lane == 0) s_ev_fast[(step_idx & (SC_RING - 1)) * 2 + blk_half] = static_cast<uint8_t>(e_sf);
           }
         } else {
-          const uint32_t sc_smem = is_vsc ? S_VS_M3 : S_KS_M3;
-          reinterpret_cast<float*>(sm_f + sc_smem)[sc_off + n] = is_vsc ? raw_sc : __fmul_rn(raw_sc, scale_log2e);
+          const int is_vsc = lane >> 4;
+          const int in16 = lane & 15;
+          const int b_idx = in16 >> 2;
+          const int j = in16 & 3;
+          const int my_blk = (b_idx == 0) ? b4.x : (b_idx == 1) ? b4.y : (b_idx == 2) ? b4.z : b4.w;
+          const int n = lw * 16 + in16;
+          const int kid = my_blk * 4 + j;
+          const bool ok = tile_full || ((tile_idx * BT + n < seqk) && (kid < cap));
+          const float* const sc_src = is_vsc ? vs_base : ks_base;
+          const float raw_sc = ok ? __ldg(sc_src + kid) : 0.0f;
+          if constexpr (FAST_PV) {
+            if (!is_vsc) {
+              reinterpret_cast<float*>(sm_f + S_KS_M3)[sc_off + n] = __fmul_rn(raw_sc, scale_log2e);
+            }
+            float vm = is_vsc ? raw_sc : 0.0f;
+            vm = fmaxf(vm, __shfl_xor_sync(FULL, vm, 8));
+            vm = fmaxf(vm, __shfl_xor_sync(FULL, vm, 4));
+            vm = fmaxf(vm, __shfl_xor_sync(FULL, vm, 2));
+            vm = fmaxf(vm, __shfl_xor_sync(FULL, vm, 1));
+            const int sc_slot = step_idx & (SC_RING - 1);
+            if (lane == 16) s_vmax4_fast[sc_slot * 4 + lw] = vm;
+            asm volatile("bar.sync 13, 128;\n" ::: "memory");
+            const int blk = lw >> 1;
+            const float vmax_blk = fmaxf(s_vmax4_fast[sc_slot * 4 + blk * 2 + 0], s_vmax4_fast[sc_slot * 4 + blk * 2 + 1]);
+            uint32_t e_sf = 127u;
+            float inv_v = 0.0f;
+            if (vmax_blk > 0.0f) {
+              const int e_ceil = static_cast<int>((__float_as_uint(vmax_blk) + 0x007FFFFFu) >> 23);
+              e_sf = static_cast<uint32_t>(min(max(e_ceil - 5, 1), 253));
+              inv_v = __uint_as_float((254u - e_sf) << 23);
+            }
+            if (is_vsc) {
+              reinterpret_cast<float*>(sm_f + S_VS_M3)[sc_off + n] = __fmul_rn(raw_sc, inv_v);
+              if (lane == 16 && (lw & 1) == 0) s_ev_fast[sc_slot * 2 + blk] = static_cast<uint8_t>(e_sf);
+            }
+          } else {
+            const uint32_t sc_smem = is_vsc ? S_VS_M3 : S_KS_M3;
+            reinterpret_cast<float*>(sm_f + sc_smem)[sc_off + n] = is_vsc ? raw_sc : __fmul_rn(raw_sc, scale_log2e);
+          }
         }
       }
-      cp_commit();
+      if constexpr (!NOBAR_V16) {
+        cp_commit();
+      }
     };
 
     const int4 b_cur = load_blk4(t_beg);
@@ -4891,6 +4929,67 @@ extern "C" __global__ void __launch_bounds__(thor_attn_d8::FWD_GR8_THREADS, 2)
   thor_attn_d8::fwd_impl_mxf8_hv_gr8<true, true>(Q, Q_FP8, Q_SC, K_FP8, V_FP8, K_SC, V_SC, PT, SEQK, BITS, nullptr,
                                                  rows, H, HK, SCALE, cap, hk_stride_toks, sp, GATE_P, gate_pw, X_Q,
                                                  X_SF, row_off);
+}
+
+// V16-P3b: Zero-barrier GR=16 HV-FP8 forward variants (`TF_THOR_V16_DSA_NOBAR=1`: kills bar.sync 13, 128!).
+extern "C" __global__ void __launch_bounds__(thor_attn_d8::FWD_M3_THREADS, 1)
+    tf_thor_attn_tc_d8_mxf8_hv_v16_nobar(const __nv_bfloat16* __restrict__ Q, const unsigned char* __restrict__ Q_FP8,
+                                         const float* __restrict__ Q_SC, const unsigned char* __restrict__ K_FP8,
+                                         const unsigned char* __restrict__ V_FP8, const float* __restrict__ K_SC,
+                                         const float* __restrict__ V_SC, const int* __restrict__ PT,
+                                         const int* __restrict__ SEQK, const uint32_t* __restrict__ BITS,
+                                         __nv_bfloat16* __restrict__ OUT, int rows, int H, int HK, float SCALE, int cap,
+                                         int hk_stride_toks, const __nv_bfloat16* __restrict__ GATE_P, int gate_pw) {
+  thor_attn_d8::fwd_impl_mxf8_hv<false, false, true, true>(Q, Q_FP8, Q_SC, K_FP8, V_FP8, K_SC, V_SC, PT, SEQK, BITS,
+                                                           OUT, rows, H, HK, SCALE, cap, hk_stride_toks, {}, GATE_P,
+                                                           gate_pw);
+}
+
+extern "C" __global__ void __launch_bounds__(thor_attn_d8::FWD_M3_THREADS, 1)
+    tf_thor_attn_tc_d8_mxf8_hv_v16_nobar_split(const __nv_bfloat16* __restrict__ Q,
+                                               const unsigned char* __restrict__ Q_FP8, const float* __restrict__ Q_SC,
+                                               const unsigned char* __restrict__ K_FP8,
+                                               const unsigned char* __restrict__ V_FP8, const float* __restrict__ K_SC,
+                                               const float* __restrict__ V_SC, const int* __restrict__ PT,
+                                               const int* __restrict__ SEQK, const uint32_t* __restrict__ BITS,
+                                               __nv_bfloat16* __restrict__ OUT, int rows, int H, int HK, float SCALE,
+                                               int cap, int hk_stride_toks, thor_attn_d8::SplitSpec sp,
+                                               const __nv_bfloat16* __restrict__ GATE_P, int gate_pw) {
+  thor_attn_d8::fwd_impl_mxf8_hv<true, false, true, true>(Q, Q_FP8, Q_SC, K_FP8, V_FP8, K_SC, V_SC, PT, SEQK, BITS, OUT,
+                                                          rows, H, HK, SCALE, cap, hk_stride_toks, sp, GATE_P, gate_pw);
+}
+
+extern "C" __global__ void __launch_bounds__(thor_attn_d8::FWD_M3_THREADS, 1)
+    tf_thor_attn_tc_d8_mxf8_hv_v16_nobar_epiq(const __nv_bfloat16* __restrict__ Q,
+                                              const unsigned char* __restrict__ Q_FP8, const float* __restrict__ Q_SC,
+                                              const unsigned char* __restrict__ K_FP8,
+                                              const unsigned char* __restrict__ V_FP8, const float* __restrict__ K_SC,
+                                              const float* __restrict__ V_SC, const int* __restrict__ PT,
+                                              const int* __restrict__ SEQK, const uint32_t* __restrict__ BITS,
+                                              uint8_t* __restrict__ X_Q, uint8_t* __restrict__ X_SF, int row_off,
+                                              int rows, int H, int HK, float SCALE, int cap, int hk_stride_toks,
+                                              const __nv_bfloat16* __restrict__ GATE_P, int gate_pw) {
+  thor_attn_d8::fwd_impl_mxf8_hv<false, true, true, true>(Q, Q_FP8, Q_SC, K_FP8, V_FP8, K_SC, V_SC, PT, SEQK, BITS,
+                                                          nullptr, rows, H, HK, SCALE, cap, hk_stride_toks, {}, GATE_P,
+                                                          gate_pw, X_Q, X_SF, row_off);
+}
+
+extern "C" __global__ void __launch_bounds__(thor_attn_d8::FWD_M3_THREADS, 1)
+    tf_thor_attn_tc_d8_mxf8_hv_v16_nobar_epiq_split(const __nv_bfloat16* __restrict__ Q,
+                                                    const unsigned char* __restrict__ Q_FP8,
+                                                    const float* __restrict__ Q_SC,
+                                                    const unsigned char* __restrict__ K_FP8,
+                                                    const unsigned char* __restrict__ V_FP8,
+                                                    const float* __restrict__ K_SC, const float* __restrict__ V_SC,
+                                                    const int* __restrict__ PT, const int* __restrict__ SEQK,
+                                                    const uint32_t* __restrict__ BITS, uint8_t* __restrict__ X_Q,
+                                                    uint8_t* __restrict__ X_SF, int row_off, int rows, int H, int HK,
+                                                    float SCALE, int cap, int hk_stride_toks,
+                                                    thor_attn_d8::SplitSpec sp,
+                                                    const __nv_bfloat16* __restrict__ GATE_P, int gate_pw) {
+  thor_attn_d8::fwd_impl_mxf8_hv<true, true, true, true>(Q, Q_FP8, Q_SC, K_FP8, V_FP8, K_SC, V_SC, PT, SEQK, BITS,
+                                                         nullptr, rows, H, HK, SCALE, cap, hk_stride_toks, sp, GATE_P,
+                                                         gate_pw, X_Q, X_SF, row_off);
 }
 
 extern "C" __global__ void __launch_bounds__(256)

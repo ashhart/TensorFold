@@ -770,6 +770,344 @@ __device__ __forceinline__ void inplace_chain_body_qw_v15(
     store_u4_cs(state_u4 + 8 + qlane, raw1);
 }
 
+// ==============================================================================================================
+// V16-C2: Barrier-Free Warp-Shuffle Pipelined Quarter-Warp RecoverSSM (`TF_THOR_V16_RECOVER_OPT=1`)
+//   - Eliminates ALL CTA `__syncthreads()` barriers (7-10/CTA -> 0) and ALL shared memory (`2.19 KiB -> 0 B`)
+//     by having each 32-thread warp cooperatively load 128 floats of `k`/`q` via 1 coalesced `LDG.128`/thread
+//     and broadcast quarter-warp chunks via warp-local `__shfl_sync` (exact same IEEE FMA & qwarp_sum_rn order).
+//   - Keeps peak live registers <= 60 (0 B spills) by staging k0/k1 and k2/k3 sequentially from the 4-reg `k_cur`.
+//   - Preserves 100% bit-exact per-step `pack_f8_to_u4<FMT>` + `unpack_u4_to_f8<FMT>` rounding (15/15 Plain===Spec).
+// ==============================================================================================================
+__device__ __forceinline__ float4 shfl_f4_v16(float4 v, int src_lane) {
+    float4 r;
+    r.x = __shfl_sync(0xffffffffu, v.x, src_lane);
+    r.y = __shfl_sync(0xffffffffu, v.y, src_lane);
+    r.z = __shfl_sync(0xffffffffu, v.z, src_lane);
+    r.w = __shfl_sync(0xffffffffu, v.w, src_lane);
+    return r;
+}
+
+__device__ __forceinline__ void gdn_step_qw_shfl_v16(float (&s)[16], float4 k_cur, int qlane,
+                                                     float v_val, float g, float beta) {
+    const int src0 = qlane * 2;
+    const int src1 = src0 + 1;
+    const int src2 = 16 + src0;
+    const int src3 = 16 + src1;
+
+    float a0 = 0.0f, a1 = 0.0f;
+    {
+        const float4 k0 = shfl_f4_v16(k_cur, src0);
+        const float4 k1 = shfl_f4_v16(k_cur, src1);
+#pragma unroll
+        for (int i = 0; i < 8; ++i) s[i] *= g;
+        a0 = fmaf(s[0], k0.x, a0); a1 = fmaf(s[1], k0.y, a1);
+        a0 = fmaf(s[2], k0.z, a0); a1 = fmaf(s[3], k0.w, a1);
+        a0 = fmaf(s[4], k1.x, a0); a1 = fmaf(s[5], k1.y, a1);
+        a0 = fmaf(s[6], k1.z, a0); a1 = fmaf(s[7], k1.w, a1);
+    }
+
+    const float4 k2 = shfl_f4_v16(k_cur, src2);
+    const float4 k3 = shfl_f4_v16(k_cur, src3);
+#pragma unroll
+    for (int i = 8; i < 16; ++i) s[i] *= g;
+    a0 = fmaf(s[8],  k2.x, a0); a1 = fmaf(s[9],  k2.y, a1);
+    a0 = fmaf(s[10], k2.z, a0); a1 = fmaf(s[11], k2.w, a1);
+    a0 = fmaf(s[12], k3.x, a0); a1 = fmaf(s[13], k3.y, a1);
+    a0 = fmaf(s[14], k3.z, a0); a1 = fmaf(s[15], k3.w, a1);
+
+    const float kv = qwarp_sum_rn(a0 + a1);
+    const float delta = (v_val - kv) * beta;
+
+    // Update high half while k2/k3 are live, then release them before re-shuffling k0/k1 (keeps regs <= 56, 0 B spills).
+    s[8]  = fmaf(k2.x, delta, s[8]);  s[9]  = fmaf(k2.y, delta, s[9]);
+    s[10] = fmaf(k2.z, delta, s[10]); s[11] = fmaf(k2.w, delta, s[11]);
+    s[12] = fmaf(k3.x, delta, s[12]); s[13] = fmaf(k3.y, delta, s[13]);
+    s[14] = fmaf(k3.z, delta, s[14]); s[15] = fmaf(k3.w, delta, s[15]);
+
+    {
+        const float4 k0 = shfl_f4_v16(k_cur, src0);
+        const float4 k1 = shfl_f4_v16(k_cur, src1);
+        s[0] = fmaf(k0.x, delta, s[0]); s[1] = fmaf(k0.y, delta, s[1]);
+        s[2] = fmaf(k0.z, delta, s[2]); s[3] = fmaf(k0.w, delta, s[3]);
+        s[4] = fmaf(k1.x, delta, s[4]); s[5] = fmaf(k1.y, delta, s[5]);
+        s[6] = fmaf(k1.z, delta, s[6]); s[7] = fmaf(k1.w, delta, s[7]);
+    }
+}
+
+__device__ __forceinline__ float gdn_step_readout_qw_shfl_v16(float (&s)[16], float4 k_cur, float4 q_cur,
+                                                              int qlane, float v_val, float g, float beta) {
+    const int src0 = qlane * 2;
+    const int src1 = src0 + 1;
+    const int src2 = 16 + src0;
+    const int src3 = 16 + src1;
+
+    float a0 = 0.0f, a1 = 0.0f;
+    {
+        const float4 k0 = shfl_f4_v16(k_cur, src0);
+        const float4 k1 = shfl_f4_v16(k_cur, src1);
+#pragma unroll
+        for (int i = 0; i < 8; ++i) s[i] *= g;
+        a0 = fmaf(s[0], k0.x, a0); a1 = fmaf(s[1], k0.y, a1);
+        a0 = fmaf(s[2], k0.z, a0); a1 = fmaf(s[3], k0.w, a1);
+        a0 = fmaf(s[4], k1.x, a0); a1 = fmaf(s[5], k1.y, a1);
+        a0 = fmaf(s[6], k1.z, a0); a1 = fmaf(s[7], k1.w, a1);
+    }
+
+    const float4 k2 = shfl_f4_v16(k_cur, src2);
+    const float4 k3 = shfl_f4_v16(k_cur, src3);
+#pragma unroll
+    for (int i = 8; i < 16; ++i) s[i] *= g;
+    a0 = fmaf(s[8],  k2.x, a0); a1 = fmaf(s[9],  k2.y, a1);
+    a0 = fmaf(s[10], k2.z, a0); a1 = fmaf(s[11], k2.w, a1);
+    a0 = fmaf(s[12], k3.x, a0); a1 = fmaf(s[13], k3.y, a1);
+    a0 = fmaf(s[14], k3.z, a0); a1 = fmaf(s[15], k3.w, a1);
+
+    const float kv = qwarp_sum_rn(a0 + a1);
+    const float delta = (v_val - kv) * beta;
+
+    s[8]  = fmaf(k2.x, delta, s[8]);  s[9]  = fmaf(k2.y, delta, s[9]);
+    s[10] = fmaf(k2.z, delta, s[10]); s[11] = fmaf(k2.w, delta, s[11]);
+    s[12] = fmaf(k3.x, delta, s[12]); s[13] = fmaf(k3.y, delta, s[13]);
+    s[14] = fmaf(k3.z, delta, s[14]); s[15] = fmaf(k3.w, delta, s[15]);
+
+    {
+        const float4 k0 = shfl_f4_v16(k_cur, src0);
+        const float4 k1 = shfl_f4_v16(k_cur, src1);
+        s[0] = fmaf(k0.x, delta, s[0]); s[1] = fmaf(k0.y, delta, s[1]);
+        s[2] = fmaf(k0.z, delta, s[2]); s[3] = fmaf(k0.w, delta, s[3]);
+        s[4] = fmaf(k1.x, delta, s[4]); s[5] = fmaf(k1.y, delta, s[5]);
+        s[6] = fmaf(k1.z, delta, s[6]); s[7] = fmaf(k1.w, delta, s[7]);
+    }
+
+    // Exact readout FMA order matching v14/v15 (`s[0..7]` then `s[8..15]`).
+    float o0 = 0.0f, o1 = 0.0f;
+    {
+        const float4 q0 = shfl_f4_v16(q_cur, src0);
+        const float4 q1 = shfl_f4_v16(q_cur, src1);
+        o0 = fmaf(s[0], q0.x, o0); o1 = fmaf(s[1], q0.y, o1);
+        o0 = fmaf(s[2], q0.z, o0); o1 = fmaf(s[3], q0.w, o1);
+        o0 = fmaf(s[4], q1.x, o0); o1 = fmaf(s[5], q1.y, o1);
+        o0 = fmaf(s[6], q1.z, o0); o1 = fmaf(s[7], q1.w, o1);
+    }
+    {
+        const float4 q2 = shfl_f4_v16(q_cur, src2);
+        const float4 q3 = shfl_f4_v16(q_cur, src3);
+        o0 = fmaf(s[8],  q2.x, o0); o1 = fmaf(s[9],  q2.y, o1);
+        o0 = fmaf(s[10], q2.z, o0); o1 = fmaf(s[11], q2.w, o1);
+        o0 = fmaf(s[12], q3.x, o0); o1 = fmaf(s[13], q3.y, o1);
+        o0 = fmaf(s[14], q3.z, o0); o1 = fmaf(s[15], q3.w, o1);
+    }
+    return bf_rn(qwarp_sum_rn(o0 + o1));
+}
+
+template <StateFmt FMT>
+__device__ __forceinline__ void recover_chain_body_qw_v16(
+        const float* __restrict__ qn, const float* __restrict__ log, const unsigned* __restrict__ ctl,
+        int log_rows, int store_above, void* __restrict__ state, int rows, float* __restrict__ ys_out) {
+    const unsigned cword = __shfl_sync(0xffffffffu, __ldg(ctl), 0);
+    const unsigned first = cword & 0xffffu;
+    const unsigned np = cword >> 16;
+    if (np == 0u && rows <= 0) return;
+
+    const int hv = static_cast<int>(blockIdx.x);
+    const int hk = hv / (NV / NK);
+    const int tid = static_cast<int>(threadIdx.x);
+    const int wlane = tid & 31;
+    const int qwarp = tid >> 3;
+    const int qlane = tid & 7;
+    const int row = static_cast<int>(blockIdx.y) * 16 + qwarp;
+
+    const size_t row_u4_off = (static_cast<size_t>(hv) * DV + static_cast<size_t>(row)) * (DK / 8);
+    uint4* const state_u4 = reinterpret_cast<uint4*>(state) + row_u4_off;
+
+    // Issue streaming .cs state loads immediately so DRAM latency overlaps step-0 journal loads.
+    const uint4 init_raw0 = load_u4_cs(state_u4 + qlane);
+    const uint4 init_raw1 = load_u4_cs(state_u4 + 8 + qlane);
+
+    const float* const vl = log + static_cast<size_t>(log_rows) * NK * DK;
+    const float* const gl = vl + static_cast<size_t>(log_rows) * NV * DV;
+    const unsigned u_log_rows = static_cast<unsigned>(log_rows);
+    unsigned lr = (first < u_log_rows) ? first : (first % u_log_rows);
+
+    // Step-0 warp-cooperative 128-bit loads (ZERO SMEM, ZERO __syncthreads()).
+    float4 k_cur, q_cur = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    float v_cur;
+    float2 gb_cur;
+    {
+        const size_t lrs = static_cast<size_t>(lr);
+        k_cur = __ldg(reinterpret_cast<const float4*>(log + (lrs * NK + hk) * DK) + wlane);
+        v_cur = __ldg(vl + lrs * NV * DV + hv * DV + row);
+        gb_cur = __ldg(reinterpret_cast<const float2*>(gl + (lrs * NV + hv) * 2));
+        if (np == 0u) {
+            q_cur = __ldg(reinterpret_cast<const float4*>(qn + static_cast<size_t>(hk) * DK) + wlane);
+        }
+    }
+    ++lr;
+    if (lr == u_log_rows) lr = 0u;
+
+    float s[16];
+    unpack_u4_to_f8<FMT>(init_raw0, &s[0]);
+    unpack_u4_to_f8<FMT>(init_raw1, &s[8]);
+
+    // Phase 1: pending journal replay with exact per-step FMT state rounding (100% bit-exact Plain===Spec).
+    if (np > 0u) {
+        uint4 raw0 = make_uint4(0u, 0u, 0u, 0u), raw1 = make_uint4(0u, 0u, 0u, 0u);
+        for (unsigned p = 0u; p < np; ++p) {
+            const bool has_next = (p + 1u < np) || (rows > 0);
+            const bool next_is_verify = (p + 1u == np) && (rows > 0);
+            float4 k_nxt = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            float4 q_nxt = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            float v_nxt = 0.0f;
+            float2 gb_nxt = make_float2(0.0f, 0.0f);
+            if (has_next) {
+                const size_t lrs = static_cast<size_t>(lr);
+                k_nxt = __ldg(reinterpret_cast<const float4*>(log + (lrs * NK + hk) * DK) + wlane);
+                v_nxt = __ldg(vl + lrs * NV * DV + hv * DV + row);
+                gb_nxt = __ldg(reinterpret_cast<const float2*>(gl + (lrs * NV + hv) * 2));
+                if (next_is_verify) {
+                    q_nxt = __ldg(reinterpret_cast<const float4*>(qn + static_cast<size_t>(hk) * DK) + wlane);
+                }
+                ++lr;
+                if (lr == u_log_rows) lr = 0u;
+            }
+
+            gdn_step_qw_shfl_v16(s, k_cur, qlane, v_cur, gb_cur.x, gb_cur.y);
+
+            raw0 = pack_f8_to_u4<FMT>(&s[0]);
+            raw1 = pack_f8_to_u4<FMT>(&s[8]);
+            if (has_next) {
+                unpack_u4_to_f8<FMT>(raw0, &s[0]);
+                unpack_u4_to_f8<FMT>(raw1, &s[8]);
+                k_cur = k_nxt;
+                v_cur = v_nxt;
+                gb_cur = gb_nxt;
+                if (next_is_verify) q_cur = q_nxt;
+            }
+        }
+        if (static_cast<int>(np) > store_above || rows == 0) {
+            store_u4_cs(state_u4 + qlane, raw0);
+            store_u4_cs(state_u4 + 8 + qlane, raw1);
+        }
+        if (rows <= 0) return;
+    }
+
+    // Phase 2: speculative verify with exact per-step FMT state rounding, read-only on committed state.
+    for (int r = 0; r < rows; ++r) {
+        const bool has_next = (r + 1 < rows);
+        float4 k_nxt = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        float4 q_nxt = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        float v_nxt = 0.0f;
+        float2 gb_nxt = make_float2(0.0f, 0.0f);
+        if (has_next) {
+            const size_t lrs = static_cast<size_t>(lr);
+            k_nxt = __ldg(reinterpret_cast<const float4*>(log + (lrs * NK + hk) * DK) + wlane);
+            v_nxt = __ldg(vl + lrs * NV * DV + hv * DV + row);
+            gb_nxt = __ldg(reinterpret_cast<const float2*>(gl + (lrs * NV + hv) * 2));
+            q_nxt = __ldg(reinterpret_cast<const float4*>(qn + (static_cast<size_t>(r + 1) * NK + hk) * DK) + wlane);
+            ++lr;
+            if (lr == u_log_rows) lr = 0u;
+        }
+
+        const float o = gdn_step_readout_qw_shfl_v16(s, k_cur, q_cur, qlane, v_cur, gb_cur.x, gb_cur.y);
+        if (qlane == 0) {
+            ys_out[(static_cast<size_t>(r) * NV + hv) * DV + row] = o;
+        }
+
+        if (has_next) {
+            const uint4 raw0 = pack_f8_to_u4<FMT>(&s[0]);
+            const uint4 raw1 = pack_f8_to_u4<FMT>(&s[8]);
+            unpack_u4_to_f8<FMT>(raw0, &s[0]);
+            unpack_u4_to_f8<FMT>(raw1, &s[8]);
+            k_cur = k_nxt;
+            q_cur = q_nxt;
+            v_cur = v_nxt;
+            gb_cur = gb_nxt;
+        }
+    }
+}
+
+template <StateFmt FMT>
+__device__ __forceinline__ void inplace_chain_body_qw_v16(
+        const float* __restrict__ qn, const float* __restrict__ kn, const float* __restrict__ v,
+        const float* __restrict__ gb, void* __restrict__ state, int rows, float* __restrict__ ys_out) {
+    if (rows <= 0) return;
+    const int hv = static_cast<int>(blockIdx.x);
+    const int hk = hv / (NV / NK);
+    const int tid = static_cast<int>(threadIdx.x);
+    const int wlane = tid & 31;
+    const int qwarp = tid >> 3;
+    const int qlane = tid & 7;
+    const int row = static_cast<int>(blockIdx.y) * 16 + qwarp;
+
+    const size_t row_u4_off = (static_cast<size_t>(hv) * DV + static_cast<size_t>(row)) * (DK / 8);
+    uint4* const state_u4 = reinterpret_cast<uint4*>(state) + row_u4_off;
+
+    const uint4 init_raw0 = load_u4_cs(state_u4 + qlane);
+    const uint4 init_raw1 = load_u4_cs(state_u4 + 8 + qlane);
+
+    float4 k_cur = __ldg(reinterpret_cast<const float4*>(kn + static_cast<size_t>(hk) * DK) + wlane);
+    float4 q_cur = __ldg(reinterpret_cast<const float4*>(qn + static_cast<size_t>(hk) * DK) + wlane);
+    float v_cur = __ldg(v + hv * DV + row);
+    float2 gb_cur = __ldg(reinterpret_cast<const float2*>(gb + hv * 2));
+
+    float s[16];
+    unpack_u4_to_f8<FMT>(init_raw0, &s[0]);
+    unpack_u4_to_f8<FMT>(init_raw1, &s[8]);
+
+    for (int r = 0; r < rows; ++r) {
+        const bool has_next = (r + 1 < rows);
+        float4 k_nxt = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        float4 q_nxt = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        float v_nxt = 0.0f;
+        float2 gb_nxt = make_float2(0.0f, 0.0f);
+        if (has_next) {
+            const size_t rn = static_cast<size_t>(r + 1);
+            k_nxt = __ldg(reinterpret_cast<const float4*>(kn + (rn * NK + hk) * DK) + wlane);
+            q_nxt = __ldg(reinterpret_cast<const float4*>(qn + (rn * NK + hk) * DK) + wlane);
+            v_nxt = __ldg(v + rn * NV * DV + hv * DV + row);
+            gb_nxt = __ldg(reinterpret_cast<const float2*>(gb + (rn * NV + hv) * 2));
+        }
+
+        const float o = gdn_step_readout_qw_shfl_v16(s, k_cur, q_cur, qlane, v_cur, gb_cur.x, gb_cur.y);
+        if (qlane == 0) {
+            ys_out[(static_cast<size_t>(r) * NV + hv) * DV + row] = o;
+        }
+
+        if (has_next) {
+            k_cur = k_nxt;
+            q_cur = q_nxt;
+            v_cur = v_nxt;
+            gb_cur = gb_nxt;
+        }
+    }
+
+    const uint4 raw0 = pack_f8_to_u4<FMT>(&s[0]);
+    const uint4 raw1 = pack_f8_to_u4<FMT>(&s[8]);
+    store_u4_cs(state_u4 + qlane, raw0);
+    store_u4_cs(state_u4 + 8 + qlane, raw1);
+}
+
+__device__ __forceinline__ float conv_act_reg_rn(__nv_bfloat16 h0, __nv_bfloat16 h1, __nv_bfloat16 h2,
+                                                 __nv_bfloat16 p, float w0, float w1, float w2, float w3) {
+    float acc = 0.0f;
+    acc = __fadd_rn(acc, __fmul_rn(w0, __bfloat162float(h0)));
+    acc = __fadd_rn(acc, __fmul_rn(w1, __bfloat162float(h1)));
+    acc = __fadd_rn(acc, __fmul_rn(w2, __bfloat162float(h2)));
+    acc = __fadd_rn(acc, __fmul_rn(w3, __bfloat162float(p)));
+    return bf_rn(__fdiv_rn(acc, __fadd_rn(1.0f, expf(-acc))));
+}
+
+__device__ __forceinline__ void load_cw4(const __nv_bfloat16* __restrict__ cw, int c,
+                                         float& w0, float& w1, float& w2, float& w3) {
+    const uint2 raw = __ldg(reinterpret_cast<const uint2*>(cw + static_cast<size_t>(c) * TAPS));
+    const float2 f0 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&raw.x));
+    const float2 f1 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&raw.y));
+    w0 = f0.x;
+    w1 = f0.y;
+    w2 = f1.x;
+    w3 = f1.y;
+}
+
 // Read-only verify + periodic in-place commit (ZERO state_out write!).
 // When rows == 0 (flushLate), commits all np pending journal entries in-place to state.
 // FMT == SF_F16 / SF_BF16 uses the quarter-warp streaming path; SF_F32 preserves 4x4 bit-exactness to fn_gdn_chain.
@@ -1463,5 +1801,308 @@ extern "C" __global__ void __launch_bounds__(256)
         float tmp[4];
         thor_gdn_rec::load_state4<thor_gdn_rec::SF_BF16>(src, static_cast<size_t>(i) * 4u, tmp);
         reinterpret_cast<float4*>(dst)[i] = make_float4(tmp[0], tmp[1], tmp[2], tmp[3]);
+    }
+}
+
+// ==============================================================================================================
+// V16-C2 runtime-gated RecoverSSM + Fused Front/KeepShift + Barrier-Free Norm (`TF_THOR_V16_RECOVER_OPT=1`):
+//   Original `*_v32_*` and `*_v15` kernels above remain 100% untouched for default-OFF V15.1 parity.
+// ==============================================================================================================
+extern "C" __global__ void __launch_bounds__(128)
+    tf_thor_gdn_recover_chain_v32_f16_v16(const float* __restrict__ qn, const float* __restrict__ log,
+                                          const unsigned* __restrict__ ctl, int log_rows, int store_above,
+                                          void* __restrict__ state, int rows, float* __restrict__ ys_out) {
+    thor_gdn_rec::recover_chain_body_qw_v16<thor_gdn_rec::SF_F16>(qn, log, ctl, log_rows, store_above, state, rows,
+                                                                  ys_out);
+}
+
+extern "C" __global__ void __launch_bounds__(128)
+    tf_thor_gdn_recover_lanes_chain_v32_f16_v16(const float* __restrict__ qn, const float* __restrict__ kn,
+                                                const float* __restrict__ v, const float* __restrict__ gb,
+                                                float* __restrict__ ys, int log_rows, int store_above,
+                                                const thor_gdn_rec::RecoverLanes t) {
+    using namespace thor_gdn_rec;
+    const RecoverLane& l = t.l[blockIdx.z];
+    const float* q = qn + static_cast<size_t>(l.row0) * NK * DK;
+    float* y = ys + static_cast<size_t>(l.row0) * NV * DV;
+    if (l.log != nullptr) {
+        recover_chain_body_qw_v16<SF_F16>(q, l.log, l.ctl, log_rows, store_above, l.state, l.rows, y);
+    } else {
+        inplace_chain_body_qw_v16<SF_F16>(q, kn + static_cast<size_t>(l.row0) * NK * DK,
+                                          v + static_cast<size_t>(l.row0) * NV * DV,
+                                          gb + static_cast<size_t>(l.row0) * NV * 2, l.state, l.rows, y);
+    }
+}
+
+extern "C" __global__ void __launch_bounds__(128)
+    tf_thor_gdn_recover_lanes_chain_dev_v32_f16_v16(const float* __restrict__ qn, const float* __restrict__ kn,
+                                                    const float* __restrict__ v, const float* __restrict__ gb,
+                                                    float* __restrict__ ys, int log_rows, int store_above,
+                                                    const thor_gdn_rec::RecoverLanes* __restrict__ t) {
+    using namespace thor_gdn_rec;
+    const RecoverLane& l = t->l[blockIdx.z];
+    const float* q = qn + static_cast<size_t>(l.row0) * NK * DK;
+    float* y = ys + static_cast<size_t>(l.row0) * NV * DV;
+    if (l.log != nullptr) {
+        recover_chain_body_qw_v16<SF_F16>(q, l.log, l.ctl, log_rows, store_above, l.state, l.rows, y);
+    } else {
+        inplace_chain_body_qw_v16<SF_F16>(q, kn + static_cast<size_t>(l.row0) * NK * DK,
+                                          v + static_cast<size_t>(l.row0) * NV * DV,
+                                          gb + static_cast<size_t>(l.row0) * NV * 2, l.state, l.rows, y);
+    }
+}
+
+extern "C" __global__ void __launch_bounds__(128)
+    tf_thor_gdn_recover_chain_v32_bf16_v16(const float* __restrict__ qn, const float* __restrict__ log,
+                                           const unsigned* __restrict__ ctl, int log_rows, int store_above,
+                                           void* __restrict__ state, int rows, float* __restrict__ ys_out) {
+    thor_gdn_rec::recover_chain_body_qw_v16<thor_gdn_rec::SF_BF16>(qn, log, ctl, log_rows, store_above, state, rows,
+                                                                   ys_out);
+}
+
+extern "C" __global__ void __launch_bounds__(128)
+    tf_thor_gdn_recover_lanes_chain_v32_bf16_v16(const float* __restrict__ qn, const float* __restrict__ kn,
+                                                 const float* __restrict__ v, const float* __restrict__ gb,
+                                                 float* __restrict__ ys, int log_rows, int store_above,
+                                                 const thor_gdn_rec::RecoverLanes t) {
+    using namespace thor_gdn_rec;
+    const RecoverLane& l = t.l[blockIdx.z];
+    const float* q = qn + static_cast<size_t>(l.row0) * NK * DK;
+    float* y = ys + static_cast<size_t>(l.row0) * NV * DV;
+    if (l.log != nullptr) {
+        recover_chain_body_qw_v16<SF_BF16>(q, l.log, l.ctl, log_rows, store_above, l.state, l.rows, y);
+    } else {
+        inplace_chain_body_qw_v16<SF_BF16>(q, kn + static_cast<size_t>(l.row0) * NK * DK,
+                                           v + static_cast<size_t>(l.row0) * NV * DV,
+                                           gb + static_cast<size_t>(l.row0) * NV * 2, l.state, l.rows, y);
+    }
+}
+
+extern "C" __global__ void __launch_bounds__(128)
+    tf_thor_gdn_recover_lanes_chain_dev_v32_bf16_v16(const float* __restrict__ qn, const float* __restrict__ kn,
+                                                     const float* __restrict__ v, const float* __restrict__ gb,
+                                                     float* __restrict__ ys, int log_rows, int store_above,
+                                                     const thor_gdn_rec::RecoverLanes* __restrict__ t) {
+    using namespace thor_gdn_rec;
+    const RecoverLane& l = t->l[blockIdx.z];
+    const float* q = qn + static_cast<size_t>(l.row0) * NK * DK;
+    float* y = ys + static_cast<size_t>(l.row0) * NV * DV;
+    if (l.log != nullptr) {
+        recover_chain_body_qw_v16<SF_BF16>(q, l.log, l.ctl, log_rows, store_above, l.state, l.rows, y);
+    } else {
+        inplace_chain_body_qw_v16<SF_BF16>(q, kn + static_cast<size_t>(l.row0) * NK * DK,
+                                           v + static_cast<size_t>(l.row0) * NV * DV,
+                                           gb + static_cast<size_t>(l.row0) * NV * 2, l.state, l.rows, y);
+    }
+}
+
+// V16-C2 Fused `gdn_lanes_front` + `gdn_lanes_keep_shift` (Grid: (NK+NV=48, n_lanes, 1), Block: 128).
+// Each CTA partitions C_DIM=8192 1-to-1 (16*256 + 32*128 = 8192), reads conv[0..2] + cw[0..3] ONCE,
+// reads proj[r] ONCE per row across all `l.rows`, writes keep_hist/keep_proj/shifted conv in registers,
+// eliminating 30 `lanes_keep_shift_dev` launches/round and cutting conv/proj/cw DRAM reads by 4-5x.
+extern "C" __global__ void __launch_bounds__(128)
+    tf_thor_gdn_lanes_front_keep_shift_dev_v32_v16(
+        const __nv_bfloat16* __restrict__ cw, const float* __restrict__ a_log, const float* __restrict__ dt_bias,
+        float* __restrict__ qn, float* __restrict__ kn, float* __restrict__ v, float* __restrict__ gb,
+        int log_rows, const thor_gdn_rec::FrontLanes* __restrict__ ft,
+        const thor_gdn_rec::KeepShiftLanes* __restrict__ kt) {
+    using namespace thor_gdn_rec;
+    const int u = static_cast<int>(blockIdx.x);
+    const int lane_i = static_cast<int>(blockIdx.y);
+    const int t = static_cast<int>(threadIdx.x);
+    const int warp = t >> 5;
+    const int lane = t & 31;
+
+    const FrontLane& fl = ft->l[lane_i];
+    const KeepShiftLane& kl = kt->l[lane_i];
+    const int rows = fl.rows;
+    if (rows <= 0) return;
+
+    const __nv_bfloat16* const P = fl.proj;
+    __nv_bfloat16* const cs = const_cast<__nv_bfloat16*>(kl.conv);
+    __nv_bfloat16* const keep_hist = kl.keep_hist;
+    __nv_bfloat16* const keep_proj = kl.keep_proj;
+    const bool is_log = (fl.log != nullptr);
+    const unsigned u_log_rows = static_cast<unsigned>(log_rows);
+    unsigned kr = 0u;
+    if (is_log) {
+        const unsigned cword = __shfl_sync(0xffffffffu, __ldg(fl.ctl), 0);
+        kr = ((cword & 0xffffu) + (cword >> 16)) % u_log_rows;
+    }
+
+    if (u < NK) {
+        __shared__ float x[2][DK];
+        const int hk = u;
+        const int c0 = hk * DK + t;
+        const int c1 = NK * DK + hk * DK + t;
+
+        __nv_bfloat16 h0_0 = cs[0 * C_DIM + c0];
+        __nv_bfloat16 h1_0 = cs[1 * C_DIM + c0];
+        __nv_bfloat16 h2_0 = cs[2 * C_DIM + c0];
+        __nv_bfloat16 h0_1 = cs[0 * C_DIM + c1];
+        __nv_bfloat16 h1_1 = cs[1 * C_DIM + c1];
+        __nv_bfloat16 h2_1 = cs[2 * C_DIM + c1];
+        if (keep_hist != nullptr) {
+            keep_hist[0 * C_DIM + c0] = h0_0;
+            keep_hist[1 * C_DIM + c0] = h1_0;
+            keep_hist[2 * C_DIM + c0] = h2_0;
+            keep_hist[0 * C_DIM + c1] = h0_1;
+            keep_hist[1 * C_DIM + c1] = h1_1;
+            keep_hist[2 * C_DIM + c1] = h2_1;
+        }
+        float w0_0, w1_0, w2_0, w3_0;
+        float w0_1, w1_1, w2_1, w3_1;
+        load_cw4(cw, c0, w0_0, w1_0, w2_0, w3_0);
+        load_cw4(cw, c1, w0_1, w1_1, w2_1, w3_1);
+
+        float* const q_base = qn + static_cast<size_t>(fl.row0) * NK * DK;
+        float* const k_base = is_log ? fl.log : (kn + static_cast<size_t>(fl.row0) * NK * DK);
+        const float q_scale = __fdiv_rn(1.0f, __fsqrt_rn(static_cast<float>(DK)));
+
+        for (int r = 0; r < rows; ++r) {
+            const __nv_bfloat16 p0 = P[static_cast<size_t>(r) * PW_DIM + c0];
+            const __nv_bfloat16 p1 = P[static_cast<size_t>(r) * PW_DIM + c1];
+            if (keep_proj != nullptr) {
+                keep_proj[static_cast<size_t>(r) * C_DIM + c0] = p0;
+                keep_proj[static_cast<size_t>(r) * C_DIM + c1] = p1;
+            }
+            x[0][t] = conv_act_reg_rn(h0_0, h1_0, h2_0, p0, w0_0, w1_0, w2_0, w3_0);
+            x[1][t] = conv_act_reg_rn(h0_1, h1_1, h2_1, p1, w0_1, w1_1, w2_1, w3_1);
+            h0_0 = h1_0; h1_0 = h2_0; h2_0 = p0;
+            h0_1 = h1_1; h1_1 = h2_1; h2_1 = p1;
+            __syncthreads();
+            if (warp < 2) {
+                float v4[4], ss = 0.0f;
+#pragma unroll
+                for (int i = 0; i < 4; ++i) {
+                    v4[i] = x[warp][lane * 4 + i];
+                    ss = __fadd_rn(ss, __fmul_rn(v4[i], v4[i]));
+                }
+                ss = warp_sum_rn(ss);
+                float inv = __fdiv_rn(1.0f, __fsqrt_rn(__fadd_rn(ss, 1e-6f)));
+                if (warp == 0) inv = __fmul_rn(inv, q_scale);
+                const size_t k_row = is_log ? static_cast<size_t>(kr) : static_cast<size_t>(r);
+                float* const dst = (warp == 0) ? (q_base + (static_cast<size_t>(r) * NK + hk) * DK)
+                                               : (k_base + (k_row * NK + hk) * DK);
+#pragma unroll
+                for (int i = 0; i < 4; ++i) dst[lane * 4 + i] = __fmul_rn(v4[i], inv);
+            }
+            if (is_log) {
+                ++kr;
+                if (kr == u_log_rows) kr = 0u;
+            }
+            if (r + 1 < rows) __syncthreads();
+        }
+        cs[0 * C_DIM + c0] = h0_0;
+        cs[1 * C_DIM + c0] = h1_0;
+        cs[2 * C_DIM + c0] = h2_0;
+        cs[0 * C_DIM + c1] = h0_1;
+        cs[1 * C_DIM + c1] = h1_1;
+        cs[2 * C_DIM + c1] = h2_1;
+    } else {
+        // 67% of CTAs (u = 16..47): ZERO SMEM, ZERO __syncthreads() across all rows!
+        const int hv = u - NK;
+        const int c = 2 * NK * DK + hv * DV + t;
+        __nv_bfloat16 h0 = cs[0 * C_DIM + c];
+        __nv_bfloat16 h1 = cs[1 * C_DIM + c];
+        __nv_bfloat16 h2 = cs[2 * C_DIM + c];
+        if (keep_hist != nullptr) {
+            keep_hist[0 * C_DIM + c] = h0;
+            keep_hist[1 * C_DIM + c] = h1;
+            keep_hist[2 * C_DIM + c] = h2;
+        }
+        float w0, w1, w2, w3;
+        load_cw4(cw, c, w0, w1, w2, w3);
+
+        float* const v_base = is_log ? (fl.log + static_cast<size_t>(log_rows) * NK * DK)
+                                     : (v + static_cast<size_t>(fl.row0) * NV * DV);
+        float* const gb_base = is_log ? (fl.log + static_cast<size_t>(log_rows) * (NK * DK + NV * DV))
+                                      : (gb + static_cast<size_t>(fl.row0) * NV * 2);
+        const float neg_exp_a = (t == 0) ? -expf(a_log[hv]) : 0.0f;
+        const float dtb = (t == 0) ? dt_bias[hv] : 0.0f;
+
+        for (int r = 0; r < rows; ++r) {
+            const __nv_bfloat16 p = P[static_cast<size_t>(r) * PW_DIM + c];
+            if (keep_proj != nullptr) keep_proj[static_cast<size_t>(r) * C_DIM + c] = p;
+            const size_t k_row = is_log ? static_cast<size_t>(kr) : static_cast<size_t>(r);
+            v_base[k_row * NV * DV + hv * DV + t] = conv_act_reg_rn(h0, h1, h2, p, w0, w1, w2, w3);
+            h0 = h1; h1 = h2; h2 = p;
+            if (t == 0) {
+                const float b = __bfloat162float(P[static_cast<size_t>(r) * PW_DIM + C_DIM + NV * DV + hv]);
+                const float a = __bfloat162float(P[static_cast<size_t>(r) * PW_DIM + C_DIM + NV * DV + NV + hv]);
+                const float sp = __fadd_rn(a, dtb);
+                const float softp = sp > 20.0f ? sp : log1pf(expf(sp));
+                gb_base[(k_row * NV + hv) * 2] = expf(__fmul_rn(neg_exp_a, softp));
+                gb_base[(k_row * NV + hv) * 2 + 1] = bf_rn(__fdiv_rn(1.0f, __fadd_rn(1.0f, expf(-b))));
+            }
+            if (is_log) {
+                ++kr;
+                if (kr == u_log_rows) kr = 0u;
+            }
+        }
+        cs[0 * C_DIM + c] = h0;
+        cs[1 * C_DIM + c] = h1;
+        cs[2 * C_DIM + c] = h2;
+    }
+}
+
+// V16-C2 Barrier-Free Warp-Only `gdn_norm` (`16K/32V`, Grid: ((rows*32+3)/4), Block: 128).
+// 1 warp per `(r, hv)`, 0 B SMEM, 0 `__syncthreads()`, 128-bit `ys` + 64-bit `norm_w`/`P`/`out`,
+// exact 5-level butterfly reduction matching `fn_gdn_norm` bit-for-bit on both `out` and `xs`.
+extern "C" __global__ void __launch_bounds__(128)
+    tf_thor_gdn_norm_v32_v16(const float* __restrict__ ys_in, const __nv_bfloat16* __restrict__ P,
+                             const __nv_bfloat16* __restrict__ norm_w, float eps,
+                             __nv_bfloat16* __restrict__ out, float* __restrict__ xs, int rows) {
+    using namespace thor_gdn_rec;
+    const int wid = static_cast<int>(blockIdx.x * 4u + (threadIdx.x >> 5));
+    if (wid >= rows * NV) return;
+    const int lane = static_cast<int>(threadIdx.x & 31);
+    const int r = wid >> 5;
+    const int hv = wid & 31;
+
+    const float4 y4 = __ldg(reinterpret_cast<const float4*>(ys_in + static_cast<size_t>(wid) * DV) + lane);
+    float ss = 0.0f;
+    ss = __fadd_rn(ss, __fmul_rn(y4.x, y4.x));
+    ss = __fadd_rn(ss, __fmul_rn(y4.y, y4.y));
+    ss = __fadd_rn(ss, __fmul_rn(y4.z, y4.z));
+    ss = __fadd_rn(ss, __fmul_rn(y4.w, y4.w));
+    ss = warp_sum_rn(ss);
+    const float rinv = __fdiv_rn(1.0f, __fsqrt_rn(__fadd_rn(__fdiv_rn(ss, static_cast<float>(DV)), eps)));
+
+    const uint2 nw_raw = __ldg(reinterpret_cast<const uint2*>(norm_w + lane * 4));
+    const float2 nw0 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&nw_raw.x));
+    const float2 nw1 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&nw_raw.y));
+    const uint2 z_raw = __ldg(reinterpret_cast<const uint2*>(P + static_cast<size_t>(r) * PW_DIM + C_DIM + hv * DV + lane * 4));
+    const float2 z0 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&z_raw.x));
+    const float2 z1 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&z_raw.y));
+
+    const float o0 = bf_rn(__fmul_rn(bf_rn(__fmul_rn(bf_rn(__fmul_rn(y4.x, rinv)), nw0.x)), __fdiv_rn(1.0f, __fadd_rn(1.0f, expf(-z0.x)))));
+    const float o1 = bf_rn(__fmul_rn(bf_rn(__fmul_rn(bf_rn(__fmul_rn(y4.y, rinv)), nw0.y)), __fdiv_rn(1.0f, __fadd_rn(1.0f, expf(-z0.y)))));
+    const float o2 = bf_rn(__fmul_rn(bf_rn(__fmul_rn(bf_rn(__fmul_rn(y4.z, rinv)), nw1.x)), __fdiv_rn(1.0f, __fadd_rn(1.0f, expf(-z1.x)))));
+    const float o3 = bf_rn(__fmul_rn(bf_rn(__fmul_rn(bf_rn(__fmul_rn(y4.w, rinv)), nw1.y)), __fdiv_rn(1.0f, __fadd_rn(1.0f, expf(-z1.y)))));
+
+    const __nv_bfloat162 ob0 = __floats2bfloat162_rn(o0, o1);
+    const __nv_bfloat162 ob1 = __floats2bfloat162_rn(o2, o3);
+    uint2 out_raw;
+    out_raw.x = *reinterpret_cast<const uint32_t*>(&ob0);
+    out_raw.y = *reinterpret_cast<const uint32_t*>(&ob1);
+    *reinterpret_cast<uint2*>(out + static_cast<size_t>(wid) * DV + lane * 4) = out_raw;
+
+    // Exact 5-level shfl_xor(16,8,4,2,1) IEEE reduction order matching 32-lane `warp_sum(o)` in `fn_gdn_norm`.
+    float s0 = __fadd_rn(o0, __shfl_xor_sync(0xffffffffu, o0, 4));
+    float s1 = __fadd_rn(o1, __shfl_xor_sync(0xffffffffu, o1, 4));
+    float s2 = __fadd_rn(o2, __shfl_xor_sync(0xffffffffu, o2, 4));
+    float s3 = __fadd_rn(o3, __shfl_xor_sync(0xffffffffu, o3, 4));
+    s0 = __fadd_rn(s0, __shfl_xor_sync(0xffffffffu, s0, 2));
+    s1 = __fadd_rn(s1, __shfl_xor_sync(0xffffffffu, s1, 2));
+    s2 = __fadd_rn(s2, __shfl_xor_sync(0xffffffffu, s2, 2));
+    s3 = __fadd_rn(s3, __shfl_xor_sync(0xffffffffu, s3, 2));
+    s0 = __fadd_rn(s0, __shfl_xor_sync(0xffffffffu, s0, 1));
+    s1 = __fadd_rn(s1, __shfl_xor_sync(0xffffffffu, s1, 1));
+    s2 = __fadd_rn(s2, __shfl_xor_sync(0xffffffffu, s2, 1));
+    s3 = __fadd_rn(s3, __shfl_xor_sync(0xffffffffu, s3, 1));
+    const float gs = __fadd_rn(__fadd_rn(s0, s2), __fadd_rn(s1, s3));
+    if ((lane & 7) == 0) {
+        xs[static_cast<size_t>(wid) * (DV / 32) + (lane >> 3)] = gs;
     }
 }

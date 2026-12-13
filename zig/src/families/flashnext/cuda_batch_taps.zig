@@ -42,6 +42,26 @@ const Ring = struct { gen: u64, ptr: u64 };
 var rings: [128]Ring = undefined;
 var held: usize = 0;
 
+pub const v16_cold_tap_clamp_env = "TF_THOR_V16_COLD_TAP_CLAMP";
+/// DSpark-16 SWA KV ring capacity (2,048 tokens); cold-prefill tokens strictly before `n - 2048` are never read.
+pub const v16_cold_tap_tail_rows: usize = 2048;
+
+pub fn v16ColdTapClampFrom(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
+}
+
+pub fn v16ColdTapClampEnabled() bool {
+    return v16ColdTapClampFrom(if (std.c.getenv(v16_cold_tap_clamp_env)) |v| std.mem.span(v) else null);
+}
+
+/// First `att_rows`-aligned row offset in `[0, n)` that preserves at least the final `keep_tail` rows.
+/// Rounding down to a multiple of `att_rows` preserves exact `s.pos + (r0 / att_rows) * 16` addressing.
+pub fn coldTapStartRow(n: usize, keep_tail: usize, att_rows: usize) usize {
+    if (att_rows == 0 or keep_tail == 0 or n <= keep_tail) return 0;
+    return ((n - keep_tail) / att_rows) * att_rows;
+}
+
 /// Optional device-table multi-lane tap kernel (`tf_dspark16_tap_rows_lanes`) registered by Q4-DSpark-16.
 /// When staged into `s.lanes_dev + parts.dev_roll_off`, unlocks `dev_ok = true` pooled CUDA graphs even with taps active.
 var dev_tap_fn: ?cuda.Function = null;
@@ -189,7 +209,18 @@ pub fn capture(pass: anytype, layer: usize, n: usize) !void {
         return;
     }
     const ring = ringOf(pass.seq.gen) orelse return;
-    var r0: usize = 0;
+    const is_cold_prompt = blk: {
+        const P = switch (@typeInfo(@TypeOf(pass))) {
+            .pointer => |ptr| ptr.child,
+            else => @TypeOf(pass),
+        };
+        if (comptime !@hasField(P, "hooks")) break :blk false;
+        break :blk pass.hooks.prompt and pass.hooks.keep == null;
+    };
+    var r0: usize = if (is_cold_prompt and v16ColdTapClampEnabled())
+        coldTapStartRow(n, v16_cold_tap_tail_rows, parts.att_rows)
+    else
+        0;
     while (r0 < n) : (r0 += parts.att_rows) {
         try pass.tri.tapRows(src + r0 * row, s.pos + (r0 / parts.att_rows) * 16, ring, plan.ring_rows, width, slot * wt.dims, @min(parts.att_rows, n - r0), wt.dims, ss, mode);
     }
@@ -244,4 +275,28 @@ test "V14-P1 device-table taps: DevTapJob layout, hybrid skip threshold, and dev
     // devReady tracks registered device-table tap kernel
     registerDevTap(null);
     try t.expect(!devReady());
+}
+
+test "V16 cold-prefill tap clamp preserves exact final 2048 SWA rows and att_rows pos alignment" {
+    const t = std.testing;
+    try t.expect(!v16ColdTapClampFrom(null));
+    try t.expect(!v16ColdTapClampFrom("0"));
+    try t.expect(!v16ColdTapClampFrom("off"));
+    try t.expect(v16ColdTapClampFrom("1"));
+    try t.expect(v16ColdTapClampFrom("true"));
+    try t.expect(v16ColdTapClampFrom("ON"));
+
+    // Short prompts <= 2048 keep full range [0, n).
+    try t.expectEqual(@as(usize, 0), coldTapStartRow(512, v16_cold_tap_tail_rows, parts.att_rows));
+    try t.expectEqual(@as(usize, 0), coldTapStartRow(2048, v16_cold_tap_tail_rows, parts.att_rows));
+
+    // 32,576-row cold prefill: start at 30,208 (59 * 512) -> 5 launches covering [30208, 32576) >= [30528, 32576).
+    const s32576 = coldTapStartRow(32576, v16_cold_tap_tail_rows, parts.att_rows);
+    try t.expectEqual(@as(usize, 30208), s32576);
+    try t.expectEqual(@as(usize, 0), s32576 % parts.att_rows);
+    try t.expect(s32576 <= 32576 - v16_cold_tap_tail_rows);
+    try t.expect(s32576 + parts.att_rows > 32576 - v16_cold_tap_tail_rows);
+
+    // Exact 32,768-row cold prefill: start at 30,720 (60 * 512) -> 4 launches covering exact final 2,048 rows.
+    try t.expectEqual(@as(usize, 30720), coldTapStartRow(32768, v16_cold_tap_tail_rows, parts.att_rows));
 }

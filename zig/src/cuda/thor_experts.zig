@@ -78,6 +78,10 @@ pub const Thor = struct {
     v151_dn_sum_b1_on: bool = false,
     /// V15.1 single-band (B=1, 1.0x W_down) native Blackwell BF16x2 REDG DN_SUM toggle (`TF_THOR_V151_MOE_DN_SUM_BF16=1`, default OFF).
     v151_dn_sum_bf16_on: bool = false,
+    /// V16-P3c-MoE lossless SMEM bank-fix + balanced L2-pinned UP-v16 toggle (`TF_THOR_V16_MOE_UP_BANKFIX=1` / `TF_THOR_V16_UP_BANKFIX=1`, default OFF).
+    v16_up_bankfix_on: bool = false,
+    /// V16-P3c-MoE X_q persisting L2 window cap during UP-v16 (`TF_THOR_V16_UP_L2_PIN_MB`, default 16 MiB so 11.25 MiB W_up + 4 MiB XSF fit in 16 MiB normal L2!).
+    v16_up_l2_pin_bytes: usize = v16_default_up_l2_pin_bytes,
 
     pub const Exp = struct { up: Function, down: Function, down16: Function };
     pub const B36 = struct { up: Function, down: Function, down16: Function };
@@ -104,6 +108,7 @@ pub const Thor = struct {
         down_y16_v13: Function,
         down_sum_v15: ?Function = null,
         down_sum_bf16_v151: ?Function = null,
+        up_v16: ?Function = null,
     };
     pub const NativeDecode = struct {
         up16: Function,
@@ -201,6 +206,9 @@ pub const Thor = struct {
     pub const v15_moe_dn_sum_env = "TF_THOR_V15_MOE_DN_SUM";
     pub const v151_moe_dn_sum_b1_env = "TF_THOR_V151_MOE_DN_SUM_B1";
     pub const v151_moe_dn_sum_bf16_env = "TF_THOR_V151_MOE_DN_SUM_BF16";
+    pub const v16_moe_up_bankfix_env = "TF_THOR_V16_MOE_UP_BANKFIX";
+    pub const v16_up_bankfix_env = "TF_THOR_V16_UP_BANKFIX";
+    pub const v16_up_l2_pin_mb_env = "TF_THOR_V16_UP_L2_PIN_MB";
     pub const v13_native_decode_env = "TF_THOR_V13_NATIVE_DECODE";
     pub const v13_l2_pin_env = "TF_THOR_V13_MOE_L2_PIN";
     pub const dn_bands_env = "TF_THOR_DN_BANDS";
@@ -244,8 +252,10 @@ pub const Thor = struct {
     pub const w4_up13_threads: u32 = 640; // 2-CTA cluster (__cluster_dims__(2,1,1))
     pub const w4_dn13_threads: u32 = 608; // 2-CTA cluster (__cluster_dims__(2,1,1))
     pub const w4_up13_smem: u32 = 217088; // 212 KiB exact
+    pub const w4_up16_smem: u32 = 217216; // +128 B over UP13 for bank-staggered epi_q_sm (4,160 B) & epi_sf_sm (4,160 B)
     pub const w4_dn13_smem: u32 = 184320; // 180 KiB exact
     pub const v13_l2_pin_bytes: usize = 24 << 20; // 24 MiB persisting L2 window for X_q during UP-v13
+    pub const v16_default_up_l2_pin_bytes: usize = 16 << 20; // 16 MiB X_q pin leaving 16 MiB normal L2 for 11.25 MiB W_up + 4 MiB XSF
     pub const band_buf_bytes: usize = 256 * 1024;
     pub const max_band_items: usize = (band_buf_bytes - 256) / 16;
 
@@ -506,11 +516,34 @@ pub const Thor = struct {
         return t.w4_v13 != null and t.w4_v13.?.down_sum_bf16_v151 != null;
     }
 
+    /// Pure helper for opt-in V16 MoE flags with optional alias (default OFF when both unset; primary overrides alias).
+    pub fn moeV16OptInFor(primary: ?[]const u8, alias: ?[]const u8) bool {
+        if (primary) |s| return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true");
+        if (alias) |s| return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true");
+        return false;
+    }
+
+    /// Opt-in V16-P3c-MoE lossless SMEM bank-fix + L2-balanced UP-v16 toggle (`TF_THOR_V16_MOE_UP_BANKFIX=1` or `TF_THOR_V16_UP_BANKFIX=1`, default OFF).
+    pub fn moeV16UpBankfixWanted() bool {
+        const primary = if (std.c.getenv(v16_moe_up_bankfix_env)) |v| std.mem.span(v) else null;
+        const alias = if (std.c.getenv(v16_up_bankfix_env)) |v| std.mem.span(v) else null;
+        return moeV16OptInFor(primary, alias);
+    }
+
+    /// Pure parser for `TF_THOR_V16_UP_L2_PIN_MB` (default 16 MiB, clamped to [0, 24] MiB).
+    pub fn v16UpL2PinBytesFrom(v: ?[]const u8) usize {
+        const s = v orelse return v16_default_up_l2_pin_bytes;
+        const mb = std.fmt.parseInt(usize, s, 10) catch return v16_default_up_l2_pin_bytes;
+        const clamped: usize = @min(mb, 24);
+        return clamped << 20;
+    }
+
     pub fn moeV13Wanted() bool {
         const spec = if (std.c.getenv(v13_moe2cta_env)) |v| std.mem.span(v) else null;
         if (spec != null) return moeV13WantedFor(spec, null);
         const mast = if (std.c.getenv("TF_THOR_V13")) |v| std.mem.span(v) else null;
-        return moeV13WantedFor(null, mast) or moeV15DnSumWanted() or moeV151DnSumB1Wanted() or moeV151DnSumBf16Wanted();
+        return moeV13WantedFor(null, mast) or moeV15DnSumWanted() or moeV151DnSumB1Wanted() or
+            moeV151DnSumBf16Wanted() or moeV16UpBankfixWanted();
     }
 
     /// Native pre-packed decode toggle (`TF_THOR_V13_NATIVE_DECODE=0` disables unified native decode).
@@ -712,6 +745,8 @@ pub const Thor = struct {
                                         t.v15_dn_sum_on = moeV15DnSumWanted();
                                         t.v151_dn_sum_b1_on = moeV151DnSumB1Wanted();
                                         t.v151_dn_sum_bf16_on = moeV151DnSumBf16Wanted();
+                                        t.v16_up_bankfix_on = moeV16UpBankfixWanted();
+                                        t.v16_up_l2_pin_bytes = v16UpL2PinBytesFrom(if (std.c.getenv(v16_up_l2_pin_mb_env)) |lx| std.mem.span(lx) else null);
                                         if (moeV13Wanted()) {
                                             if (t.mod.function("tf_thor_up_w4a4_v13")) |up13| {
                                                 if (t.mod.function("tf_thor_down_w4a4_y16_v13")) |dy16_13| {
@@ -727,7 +762,18 @@ pub const Thor = struct {
                                                         try ds151.allowDynamicShared(w4_dn13_smem);
                                                         dsum_bf16_151 = ds151;
                                                     } else |_| {}
-                                                    t.w4_v13 = .{ .up_v13 = up13, .down_y16_v13 = dy16_13, .down_sum_v15 = dsum15, .down_sum_bf16_v151 = dsum_bf16_151 };
+                                                    var up16: ?Function = null;
+                                                    if (t.mod.function("tf_thor_up_w4a4_v16")) |fu16| {
+                                                        try fu16.allowDynamicShared(w4_up16_smem);
+                                                        up16 = fu16;
+                                                    } else |_| {}
+                                                    t.w4_v13 = .{
+                                                        .up_v13 = up13,
+                                                        .down_y16_v13 = dy16_13,
+                                                        .down_sum_v15 = dsum15,
+                                                        .down_sum_bf16_v151 = dsum_bf16_151,
+                                                        .up_v16 = up16,
+                                                    };
                                                     var lib = d.lib;
                                                     t.stream_set_attr = lib.lookup(StreamSetAttr, "cuStreamSetAttribute");
                                                     const ctx_set_limit = lib.lookup(CtxSetLimit, "cuCtxSetLimit");
@@ -874,6 +920,11 @@ pub const Thor = struct {
     /// True when v13 2-CTA Cluster TMA Multicast MoE (`TF_THOR_V13_F4_MOE2CTA=1`) is loaded and ready.
     pub fn hasW4A4V13(t: *const Thor) bool {
         return t.w4_v13 != null and t.hasW4A4V12();
+    }
+
+    /// True when V16-P3c-MoE lossless SMEM bank-fix + L2-balanced UP-v16 (`tf_thor_up_w4a4_v16`) is loaded and opted in.
+    pub fn hasW4A4UpV16(t: *const Thor) bool {
+        return t.hasW4A4V13() and t.v16_up_bankfix_on and t.w4_v13.?.up_v16 != null;
     }
 
     /// True when unified native pre-packed decode kernels are loaded (safe to free legacy 17.3 GiB BLK=576 buffers!).
@@ -1311,7 +1362,7 @@ pub const Thor = struct {
             try launch_.launch(w4.quant, .{ .grid = .{ .x = qgrid, .y = 1, .z = 1 }, .block = .{ .x = 128, .y = 1, .z = 1 } }, s, &qa);
         }
 
-        // 2. 2-CTA Cluster TMA Multicast UP-v13 + 24 MiB L2-pinned X_q window!
+        // 2. 2-CTA Cluster TMA Multicast UP: opt-in V16-P3c-MoE UP-v16 (0-conflict + balanced 16 MiB X_q pin) or V15.1 UP-v13.
         {
             const nb = l.width / 32;
             const kg = l.dims / 32;
@@ -1319,8 +1370,13 @@ pub const Thor = struct {
             const tu = (tiles_up + 7) / 8;
             const units = items * tu;
             if (units > 0) {
-                t.setL2Window(s, sc.x_q, @min(n * (l.dims / 2), v13_l2_pin_bytes));
-                defer t.setL2Window(s, 0, 0);
+                const use_up16 = t.v16_up_bankfix_on and v13.up_v16 != null;
+                const up_fn = if (use_up16) v13.up_v16.? else v13.up_v13;
+                const up_smem: u32 = if (use_up16) w4_up16_smem else w4_up13_smem;
+                const l2_cap: usize = if (use_up16) t.v16_up_l2_pin_bytes else v13_l2_pin_bytes;
+                const l2_bytes = @min(n * (l.dims / 2), l2_cap);
+                if (l2_bytes > 0) t.setL2Window(s, sc.x_q, l2_bytes);
+                defer if (l2_bytes > 0) t.setL2Window(s, 0, 0);
                 var ua: launch_.Args = .{};
                 ua.add(sc.x_sf);
                 ua.add(sc.x_invgs);
@@ -1343,10 +1399,10 @@ pub const Thor = struct {
                 ua.add(nat.tmx_w_up);
                 ua.add(ctr.ptr);
                 const ugrid = clusterGridX(units, t.sms);
-                try launch_.launch(v13.up_v13, .{
+                try launch_.launch(up_fn, .{
                     .grid = .{ .x = ugrid, .y = 1, .z = 1 },
                     .block = .{ .x = w4_up13_threads, .y = 1, .z = 1 },
-                    .shared = w4_up13_smem,
+                    .shared = up_smem,
                     .cluster = .{ .x = 2, .y = 1, .z = 1 },
                 }, s, &ua);
             }
@@ -1912,4 +1968,24 @@ test "v13-f4 2-CTA cluster MoE, native decode SMEM & scale-keyed zero-dup cache"
     try std.testing.expect(Thor.moeV151OptInFor("1"));
     try std.testing.expect(Thor.moeV151OptInFor("true"));
     try std.testing.expect(Thor.moeV151OptInFor("TRUE"));
+}
+
+test "v16-p3c UP bankfix SMEM & opt-in gates" {
+    try std.testing.expectEqual(@as(u32, 217216), Thor.w4_up16_smem);
+    try std.testing.expect(Thor.w4_up16_smem % 16 == 0 and Thor.w4_up16_smem + 6144 <= 232448);
+    // Opt-in flags strictly default OFF when unset; primary overrides alias.
+    try std.testing.expect(!Thor.moeV16OptInFor(null, null));
+    try std.testing.expect(!Thor.moeV16OptInFor("0", "1"));
+    try std.testing.expect(Thor.moeV16OptInFor("1", null));
+    try std.testing.expect(Thor.moeV16OptInFor(null, "1"));
+    try std.testing.expect(Thor.moeV16OptInFor("true", "0"));
+    try std.testing.expect(!Thor.moeV16OptInFor("false", "1"));
+    // Balanced X_q persisting window defaults to 16 MiB, clamped to [0, 24] MiB.
+    try std.testing.expectEqual(@as(usize, 16 << 20), Thor.v16UpL2PinBytesFrom(null));
+    try std.testing.expectEqual(@as(usize, 0), Thor.v16UpL2PinBytesFrom("0"));
+    try std.testing.expectEqual(@as(usize, 12 << 20), Thor.v16UpL2PinBytesFrom("12"));
+    try std.testing.expectEqual(@as(usize, 24 << 20), Thor.v16UpL2PinBytesFrom("32"));
+    comptime {
+        _ = &Thor.hasW4A4UpV16;
+    }
 }

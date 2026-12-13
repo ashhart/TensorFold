@@ -16,6 +16,7 @@ const f32ToE4m3 = @import("cuda_bf16_mtp_experts.zig").f32ToE4m3;
 
 pub const strip_env = "TF_THOR_V13_SHARED_STRIP";
 pub const stitch_env = "TF_THOR_V15_SHARED_STITCH";
+pub const v16_unchunk_env = "TF_THOR_V16_SHARED_UNCHUNK";
 pub const default_strip_rows: usize = 4096;
 pub const min_strip_rows: usize = 1024;
 pub const max_fp4_scale_ratio: f32 = 4.0;
@@ -51,6 +52,27 @@ pub fn sharedStripRowsFrom(v: ?[]const u8, f1_epiq: bool) usize {
     const raw = std.fmt.parseInt(usize, s, 10) catch return default_strip_rows;
     if (raw == 0) return 0;
     return @max(min_strip_rows, raw & ~@as(usize, 127));
+}
+
+/// V16 opt-in shared-expert un-chunking (`TF_THOR_V16_SHARED_UNCHUNK=1` or explicit chunk size like `16384`).
+/// Explicit enabled `TF_THOR_V16_SHARED_UNCHUNK` takes precedence over legacy `TF_THOR_V13_SHARED_STRIP` so operators
+/// inheriting V15.1 env configs never hit a silent override trap. Default OFF (`null`/`0`/`off`/`false`) falls back
+/// cleanly to `sharedStripRowsFrom(strip_v, f1_epiq)` (exact V15.1 4096-row stripping).
+/// When `=1`/`true`/`on`/`full`, runs Path A in one full-`n` shot (cutting 32K from 1,280 -> 160 launches) while
+/// reusing upstream `PrequantPool` `s.mixed` and `runFusedSharedSwiGLU`.
+pub fn v16SharedStripRowsFrom(unchunk_v: ?[]const u8, strip_v: ?[]const u8, f1_epiq: bool, n: usize) usize {
+    if (!f1_epiq) return 0;
+    if (unchunk_v) |u| {
+        if (std.mem.eql(u8, u, "1") or std.ascii.eqlIgnoreCase(u, "true") or std.ascii.eqlIgnoreCase(u, "on") or std.ascii.eqlIgnoreCase(u, "full")) {
+            return @max(min_strip_rows, n);
+        }
+        if (!(std.mem.eql(u8, u, "0") or std.ascii.eqlIgnoreCase(u, "off") or std.ascii.eqlIgnoreCase(u, "false"))) {
+            if (std.fmt.parseInt(usize, u, 10)) |raw| {
+                if (raw > 0) return @max(min_strip_rows, raw & ~@as(usize, 127));
+            } else |_| {}
+        }
+    }
+    return sharedStripRowsFrom(strip_v, f1_epiq);
 }
 
 /// Height of the next strip from `rem` remaining rows; absorbs a small trailing tail (< min_rows) into the current strip
@@ -436,7 +458,7 @@ pub fn run(self: anytype, native: *const mixed.Owned, n: usize) !void {
                 const sh_bf16 = direct and thor_pass.wantsSharedBf16(self, self.stream, native.world, n);
                 const out_kind: cuda.qmmf.Out = if (sh_bf16) .bf16 else .f32;
                 const out_stride: usize = dims * (if (sh_bf16) @as(usize, 2) else 4);
-                const strip = sharedStripRowsFrom(envSlice(strip_env), tl.f1_epiq_on);
+                const strip = v16SharedStripRowsFrom(envSlice(v16_unchunk_env), envSlice(strip_env), tl.f1_epiq_on, n);
                 // Path A: L2-hot strip-tiled shared expert (gate -> up [PrequantSlot slice or ActCache] -> fused SwiGLU+quant -> down [disjoint bank]).
                 // Uses `tl.runStrip` so cuBLASLt selects strip-height autotuned tiles (`M in {1024, 2048, 4096}`) instead of `bucket=0` (`M=16384`).
                 // Works seamlessly BOTH standalone AND when F3 HC `upmix_256_dual_*` pre-quantized full-n `s.mixed`
@@ -636,4 +658,32 @@ test "V15-P5 stitched shared gate_up policy, byte sizes, and max strip height" {
         }
         try std.testing.expectEqual(iter_max, maxStripHeight(c.n, c.strip, c.min_r));
     }
+}
+
+test "V16 shared-expert un-chunking policy preserves default V15.1 and un-chunks 32K to 1 pass" {
+    const t = std.testing;
+    // Default OFF / falsy -> byte-identical V15.1 4096-row strips (or legacy TF_THOR_V13_SHARED_STRIP when set).
+    try t.expectEqual(@as(usize, 4096), v16SharedStripRowsFrom(null, null, true, 32576));
+    try t.expectEqual(@as(usize, 4096), v16SharedStripRowsFrom("0", null, true, 32576));
+    try t.expectEqual(@as(usize, 4096), v16SharedStripRowsFrom("off", null, true, 32576));
+    try t.expectEqual(@as(usize, 4096), v16SharedStripRowsFrom("false", null, true, 32576));
+    try t.expectEqual(@as(usize, 2048), v16SharedStripRowsFrom(null, "2048", true, 32576));
+    try t.expectEqual(@as(usize, 2048), v16SharedStripRowsFrom("0", "2048", true, 32576));
+    try t.expectEqual(@as(usize, 0), v16SharedStripRowsFrom("0", "0", true, 32576));
+    try t.expectEqual(@as(usize, 0), v16SharedStripRowsFrom("1", null, false, 32576));
+    // Enabled TF_THOR_V16_SHARED_UNCHUNK cleanly takes precedence over legacy TF_THOR_V13_SHARED_STRIP!
+    try t.expectEqual(@as(usize, 32576), v16SharedStripRowsFrom("1", "4096", true, 32576));
+    try t.expectEqual(@as(usize, 32576), v16SharedStripRowsFrom("1", "2048", true, 32576));
+    try t.expectEqual(@as(usize, 32576), v16SharedStripRowsFrom("1", "0", true, 32576));
+    try t.expectEqual(@as(usize, 16384), v16SharedStripRowsFrom("16384", "4096", true, 32576));
+    // V16 opt-in =1/true/full -> single-pass full n (32576 -> 1 strip, 40L -> 160 launches vs 1,280).
+    const s32k = v16SharedStripRowsFrom("1", null, true, 32576);
+    try t.expectEqual(@as(usize, 32576), s32k);
+    try t.expectEqual(@as(usize, 32576), stripHeightFor(32576, s32k, 512));
+    try t.expectEqual(@as(usize, 32576), v16SharedStripRowsFrom("full", null, true, 32576));
+    // Numeric chunk override (e.g. 16384 -> 2 chunks on 32K).
+    const s16k = v16SharedStripRowsFrom("16384", null, true, 32576);
+    try t.expectEqual(@as(usize, 16384), s16k);
+    try t.expectEqual(@as(usize, 16384), stripHeightFor(32576, s16k, 512));
+    try t.expectEqual(@as(usize, 16192), stripHeightFor(32576 - 16384, s16k, 512));
 }

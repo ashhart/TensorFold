@@ -410,12 +410,64 @@ pub fn Pass(comptime Tri: type) type {
                 } else {
                     try self.gdnChain(g, h, s.gq, s.gk, s.gv, s.ggb, self.seq.state[li].ptr, keep.state_out, n, s.ys);
                 }
+            } else if (try self.tryV16GdnLanes(lw, li)) {
+                // V16-C2: fused lanes_front_keep_shift + barrier-free warp-shuffle RecoverSSM v16
             } else if (!try gdn_lanes.once(self, lw, layer, li)) {
                 try late.sharedFallback(self, g, lw, layer, li);
             }
-            if (!fused) try gdn_fused.norm(g.norm, self.stream, s.ys, s.proj, lw.norm.ptr, s.gout, s.gxs, n, h);
+            if (!fused) {
+                if (self.k.gdn_recover) |rec_n| {
+                    if (rec_n.v16_opt and rec_n.gdn_norm_v16 != null and h.eql(.full)) {
+                        try rec_n.gdnNormV16(self.stream, s.ys, s.proj, lw.norm.ptr, eps, s.gout, s.gxs, n);
+                    } else {
+                        try gdn_fused.norm(g.norm, self.stream, s.ys, s.proj, lw.norm.ptr, s.gout, s.gxs, n, h);
+                    }
+                } else {
+                    try gdn_fused.norm(g.norm, self.stream, s.ys, s.proj, lw.norm.ptr, s.gout, s.gxs, n, h);
+                }
+            }
             if (self.lanes.len == 0 and !rec) try self.shiftWindow(self.seq.conv[li].ptr, s.proj, pw, n, gdn.taps - 1, cd);
             self.out_slices = try split_lane.out(self, s.gout, s.gxs, lw);
+        }
+
+        /// V16-C2: Fused `gdn_lanes_front_keep_shift_dev_v32_v16` + barrier-free `lanesChainDevFmt` (`*_v16`).
+        /// Strictly opt-in (`rec.v16_opt == true` via `TF_THOR_V16_RECOVER_OPT=1`); 100% bit-exact.
+        fn tryV16GdnLanes(self: *Self, lw: *const Layer, li: usize) !bool {
+            if (self.lanes.len < 2 or self.lanes.len > parts.dev_max_lanes or self.m.collective != null or !lw.heads.eql(.full)) return false;
+            const s = self.s;
+            if (!s.lanes_dev_gdn_ok or s.lanes_dev == 0) return false;
+            const rec = self.k.gdn_recover orelse return false;
+            if (!rec.v16_opt or rec.lanes_front_keep_shift_dev_v16 == null) return false;
+            const sfmt = self.lanes[0].seq.gdn_state_fmt;
+            for (self.lanes[1..]) |l| if (l.seq.gdn_state_fmt != sfmt) return error.UnexpectedTensor;
+            if (sfmt == .f32 and rec.lanes_chain_dev == null) return false;
+            if (!rec.supportsFmt(sfmt)) return false;
+            const dev_base = s.lanes_dev;
+            try rec.lanesFrontKeepShiftDevV16(
+                self.stream,
+                lw.cw.ptr,
+                lw.a_log.ptr,
+                lw.dt.ptr,
+                s.gq,
+                s.gk,
+                s.gv,
+                s.ggb,
+                self.lanes.len,
+                dev_base + parts.dev_front_off + li * parts.dev_front_stride,
+                dev_base + parts.dev_keep_off + li * parts.dev_keep_stride,
+            );
+            try rec.lanesChainDevFmt(
+                self.stream,
+                s.gq,
+                s.gk,
+                s.gv,
+                s.ggb,
+                s.ys,
+                self.lanes.len,
+                dev_base + parts.dev_recover_off + li * parts.dev_recover_stride,
+                sfmt,
+            );
+            return true;
         }
 
         /// fn_gdn_front over `rows` projection rows after the conv window `conv`.

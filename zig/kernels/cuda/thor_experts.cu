@@ -273,6 +273,21 @@ tf_thor_down_w4a4_y16_v13(const uint8_t* __restrict__ XSF, int sf_stride, const 
 }
 
 // ==============================================================================================================
+// V16-P3c-MoE UP-v16 (100% lossless SMEM bank-fix + L2-pinned X_q/XSF/XINVGS)
+// ==============================================================================================================
+extern "C" __global__ __cluster_dims__(2, 1, 1) void __launch_bounds__(tf_thor_w4a4::W4_UP13_THREADS, 1)
+tf_thor_up_w4a4_v16(const uint8_t* __restrict__ XSF, const float* __restrict__ XINVGS, int sf_stride, int slots,
+                    const uint8_t* __restrict__ W_sfa, const float* __restrict__ scale, int KG, int NB,
+                    const int* __restrict__ items, const int* __restrict__ counts, const int* __restrict__ members,
+                    uint8_t* __restrict__ out_q, uint8_t* __restrict__ out_sf, int N, float limit, int skip,
+                    int n_items, const __grid_constant__ CUtensorMap tmx_fp4,
+                    const __grid_constant__ CUtensorMap tmx_w_fp4, int* __restrict__ dyn_ctr) {
+  tf_thor_w4a4::body_up_w4a4_v13_impl<true, true>(XSF, XINVGS, sf_stride, slots, W_sfa, scale, KG, NB, items, counts,
+                                                  members, out_q, out_sf, N, limit, skip, n_items, &tmx_fp4, &tmx_w_fp4,
+                                                  dyn_ctr);
+}
+
+// ==============================================================================================================
 // v13 Track V13-F4: Unified Native Pre-Packed W4A16 Decode & Medium-Batch Experts (-17.3 GiB duplicate BLK=576!)
 // ==============================================================================================================
 #define TF_THOR_NAT_CP16(NAME, GATED, NMAX, SW, SB, NDU, EW_, Y16) \

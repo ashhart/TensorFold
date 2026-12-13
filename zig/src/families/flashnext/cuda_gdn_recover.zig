@@ -16,9 +16,13 @@ pub const commit_env = "TF_THOR_GDN_RECOVER_COMMIT";
 pub const v15_opt_env = "TF_THOR_V15_GDN_RECOVER_OPT";
 pub const v15_store_above_env = "TF_THOR_V15_GDN_STORE_ABOVE";
 pub const v15_master_env = "TF_THOR_V15";
+pub const v16_opt_env = "TF_THOR_V16_RECOVER_OPT";
 pub const capability: usize = 110;
 /// Optimal Thor commit cadence (4): balances GDN DRAM writes vs replay compute across C1..C64 while 100% bit-exact.
 pub const default_commit: u32 = 4;
+/// V16-C2 default commit cadence (2): preserves proven C64 STORE_ABOVE=2 optimum when TF_THOR_V15_GDN_STORE_ABOVE is omitted
+/// (never silently regressing -40.3 tok/s; safe with zero flushes for all verify depths 1..15: 2 + 2*16 = 34 <= 48).
+pub const v16_default_commit: u32 = 2;
 pub const max_lanes: usize = 64;
 
 pub const FrontLane = extern struct {
@@ -125,6 +129,25 @@ pub fn v15OptWanted(specific: ?[]const u8, master: ?[]const u8) bool {
     return isTrue(master);
 }
 
+/// V16-C2 barrier-free warp-shuffle RecoverSSM + fused front/keep_shift + warp-only norm (`TF_THOR_V16_RECOVER_OPT=1`).
+/// Strictly opt-in (default OFF -> 100% byte-identical V15.1 behavior).
+pub fn v16OptWanted(specific: ?[]const u8) bool {
+    return isTrue(specific);
+}
+
+/// Exact worst-case journal ring occupancy `np + n` across consecutive rounds of width <= `max_window_rows`
+/// before commit: `pending` after `keptLate` is at most `store_above + max_window_rows`, so the next round
+/// accesses at most `store_above + 2 * max_window_rows` slots in the `parts.late_rows` (48) ring.
+pub fn journalMaxOccupancy(store_above: u32, max_window_rows: u32) u32 {
+    return store_above + 2 * max_window_rows;
+}
+
+/// True iff `store_above` never triggers an out-of-band `flushLate` and never wraps/overflows the `parts.late_rows` ring
+/// under verify windows up to `max_window_rows` (for `store_above=2`: depth=6 -> 16 <= 48, depth=15 -> 34 <= 48).
+pub fn journalWindowFitsNoFlush(store_above: u32, max_window_rows: u32) bool {
+    return journalMaxOccupancy(store_above, max_window_rows) <= @as(u32, @intCast(parts.late_rows));
+}
+
 pub fn commitFrom(raw: ?[]const u8) u32 {
     const s = raw orelse return default_commit;
     const v = std.fmt.parseInt(u32, s, 10) catch return default_commit;
@@ -139,6 +162,15 @@ pub fn commitFromEnv(v15_override: ?[]const u8, legacy: ?[]const u8) u32 {
         } else |_| {}
     }
     return commitFrom(legacy);
+}
+
+/// V16-C2 store_above resolver: when `v16_opt=true` and neither override env is set, uses `v16_default_commit` (2);
+/// when `v16_opt=false`, identical to `commitFromEnv` (4 default). Explicit `TF_THOR_V15_GDN_STORE_ABOVE` always wins.
+pub fn commitFromEnvV16(v15_override: ?[]const u8, legacy: ?[]const u8, v16_opt: bool) u32 {
+    if (v15_override != null or legacy != null or !v16_opt) {
+        return commitFromEnv(v15_override, legacy);
+    }
+    return v16_default_commit;
 }
 
 fn cint(v: usize) c_int {
@@ -173,6 +205,9 @@ pub const RecoverSsm = struct {
     f16_to_f32: ?cuda.Function = null,
     f32_to_bf16: ?cuda.Function = null,
     bf16_to_f32: ?cuda.Function = null,
+    v16_opt: bool = false,
+    lanes_front_keep_shift_dev_v16: ?cuda.Function = null,
+    gdn_norm_v16: ?cuda.Function = null,
     store_above: u32,
 
     pub fn load(d: *const cuda.Driver) !?RecoverSsm {
@@ -183,8 +218,12 @@ pub const RecoverSsm = struct {
         var mod = try cuda.Module.load(d, cuda.kernels.thor_lane);
         errdefer mod.unload();
         const v15_opt = v15OptWanted(envSlice(v15_opt_env), envSlice(v15_master_env));
+        const v16_opt = v16OptWanted(envSlice(v16_opt_env));
         const loadOpt = struct {
-            fn get(m: cuda.Module, use_v15: bool, v15_sym: [:0]const u8, base_sym: [:0]const u8) ?cuda.Function {
+            fn get(m: cuda.Module, use_v16: bool, use_v15: bool, v16_sym: [:0]const u8, v15_sym: [:0]const u8, base_sym: [:0]const u8) ?cuda.Function {
+                if (use_v16) {
+                    if (m.function(v16_sym)) |f| return f else |_| {}
+                }
                 if (use_v15) {
                     if (m.function(v15_sym)) |f| return f else |_| {}
                 }
@@ -205,17 +244,20 @@ pub const RecoverSsm = struct {
             .batch_u32_set_dev = mod.function("tf_thor_batch_u32_set_dev") catch null,
             .batch_copy_u4_dev = mod.function("tf_thor_batch_copy_u4_dev") catch null,
             .batch_copy_bytes_dev = mod.function("tf_thor_batch_copy_bytes_dev") catch null,
-            .chain_f16 = loadOpt(mod, v15_opt, "tf_thor_gdn_recover_chain_v32_f16_v15", "tf_thor_gdn_recover_chain_v32_f16"),
-            .lanes_chain_f16 = loadOpt(mod, v15_opt, "tf_thor_gdn_recover_lanes_chain_v32_f16_v15", "tf_thor_gdn_recover_lanes_chain_v32_f16"),
-            .lanes_chain_dev_f16 = loadOpt(mod, v15_opt, "tf_thor_gdn_recover_lanes_chain_dev_v32_f16_v15", "tf_thor_gdn_recover_lanes_chain_dev_v32_f16"),
-            .chain_bf16 = loadOpt(mod, v15_opt, "tf_thor_gdn_recover_chain_v32_bf16_v15", "tf_thor_gdn_recover_chain_v32_bf16"),
-            .lanes_chain_bf16 = loadOpt(mod, v15_opt, "tf_thor_gdn_recover_lanes_chain_v32_bf16_v15", "tf_thor_gdn_recover_lanes_chain_v32_bf16"),
-            .lanes_chain_dev_bf16 = loadOpt(mod, v15_opt, "tf_thor_gdn_recover_lanes_chain_dev_v32_bf16_v15", "tf_thor_gdn_recover_lanes_chain_dev_v32_bf16"),
+            .chain_f16 = loadOpt(mod, v16_opt, v15_opt, "tf_thor_gdn_recover_chain_v32_f16_v16", "tf_thor_gdn_recover_chain_v32_f16_v15", "tf_thor_gdn_recover_chain_v32_f16"),
+            .lanes_chain_f16 = loadOpt(mod, v16_opt, v15_opt, "tf_thor_gdn_recover_lanes_chain_v32_f16_v16", "tf_thor_gdn_recover_lanes_chain_v32_f16_v15", "tf_thor_gdn_recover_lanes_chain_v32_f16"),
+            .lanes_chain_dev_f16 = loadOpt(mod, v16_opt, v15_opt, "tf_thor_gdn_recover_lanes_chain_dev_v32_f16_v16", "tf_thor_gdn_recover_lanes_chain_dev_v32_f16_v15", "tf_thor_gdn_recover_lanes_chain_dev_v32_f16"),
+            .chain_bf16 = loadOpt(mod, v16_opt, v15_opt, "tf_thor_gdn_recover_chain_v32_bf16_v16", "tf_thor_gdn_recover_chain_v32_bf16_v15", "tf_thor_gdn_recover_chain_v32_bf16"),
+            .lanes_chain_bf16 = loadOpt(mod, v16_opt, v15_opt, "tf_thor_gdn_recover_lanes_chain_v32_bf16_v16", "tf_thor_gdn_recover_lanes_chain_v32_bf16_v15", "tf_thor_gdn_recover_lanes_chain_v32_bf16"),
+            .lanes_chain_dev_bf16 = loadOpt(mod, v16_opt, v15_opt, "tf_thor_gdn_recover_lanes_chain_dev_v32_bf16_v16", "tf_thor_gdn_recover_lanes_chain_dev_v32_bf16_v15", "tf_thor_gdn_recover_lanes_chain_dev_v32_bf16"),
             .f32_to_f16 = mod.function("tf_thor_gdn_state_f32_to_f16") catch null,
             .f16_to_f32 = mod.function("tf_thor_gdn_state_f16_to_f32") catch null,
             .f32_to_bf16 = mod.function("tf_thor_gdn_state_f32_to_bf16") catch null,
             .bf16_to_f32 = mod.function("tf_thor_gdn_state_bf16_to_f32") catch null,
-            .store_above = commitFromEnv(envSlice(v15_store_above_env), envSlice(commit_env)),
+            .v16_opt = v16_opt,
+            .lanes_front_keep_shift_dev_v16 = if (v16_opt) (mod.function("tf_thor_gdn_lanes_front_keep_shift_dev_v32_v16") catch null) else null,
+            .gdn_norm_v16 = if (v16_opt) (mod.function("tf_thor_gdn_norm_v32_v16") catch null) else null,
+            .store_above = commitFromEnvV16(envSlice(v15_store_above_env), envSlice(commit_env), v16_opt),
         };
     }
 
@@ -437,6 +479,61 @@ pub const RecoverSsm = struct {
         a.add(dev_ptr);
         try cuda.launch.launch(r.batch_copy_bytes_dev.?, .{ .grid = .{ .x = @intCast(bx), .y = @intCast(n_lanes) }, .block = .{ .x = 256 } }, stream, &a);
     }
+
+    /// V16-C2 fused `gdn_lanes_front` + `gdn_lanes_keep_shift` (1 launch, reads conv/proj/cw once per channel).
+    pub fn lanesFrontKeepShiftDevV16(
+        r: RecoverSsm,
+        stream: cuda.Stream,
+        cw: u64,
+        a_log: u64,
+        dt: u64,
+        gq: u64,
+        gk: u64,
+        gv: u64,
+        ggb: u64,
+        n_lanes: usize,
+        front_dev_ptr: u64,
+        keep_dev_ptr: u64,
+    ) !void {
+        const f = r.lanes_front_keep_shift_dev_v16 orelse return error.OptionNotBuilt;
+        var a: cuda.Args = .{};
+        a.add(cw);
+        a.add(a_log);
+        a.add(dt);
+        a.add(gq);
+        a.add(gk);
+        a.add(gv);
+        a.add(ggb);
+        a.add(cint(parts.late_rows));
+        a.add(front_dev_ptr);
+        a.add(keep_dev_ptr);
+        try cuda.launch.launch(f, .{ .grid = .{ .x = gdn.nk + gdn.nv, .y = @intCast(n_lanes), .z = 1 }, .block = .{ .x = 128 } }, stream, &a);
+    }
+
+    /// V16-C2 barrier-free warp-only `gdn_norm` (0 B SMEM, 0 __syncthreads(), 4x fewer CTAs, bit-exact `out` & `xs`).
+    pub fn gdnNormV16(
+        r: RecoverSsm,
+        stream: cuda.Stream,
+        ys: u64,
+        proj: u64,
+        norm_w: u64,
+        eps_val: f32,
+        out: u64,
+        xs: u64,
+        rows: usize,
+    ) !void {
+        if (rows == 0) return;
+        const f = r.gdn_norm_v16 orelse return error.OptionNotBuilt;
+        var a: cuda.Args = .{};
+        a.add(ys);
+        a.add(proj);
+        a.add(norm_w);
+        a.add(eps_val);
+        a.add(out);
+        a.add(xs);
+        a.add(cint(rows));
+        try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(cdiv(rows * gdn.nv, 4)), .y = 1, .z = 1 }, .block = .{ .x = 128 } }, stream, &a);
+    }
 };
 
 /// Batched pre-window setup for verifyMany: settle, flush if full, then emit ctl words & tail saves in <= 2 launches.
@@ -573,4 +670,58 @@ test "RecoverSSM ring journal accounting matches exact token count across mixed 
     committed += pending;
     pending = 0;
     try std.testing.expectEqual(total_tokens, committed);
+}
+
+test "V16-C2 RecoverSSM opt-in policy and STORE_ABOVE=2 default journal ring bounds across depth=3..6 and depth=15" {
+    const t = std.testing;
+    // Default OFF preserves exact V15.1 commit=4; V16-C2 ON defaults cleanly to STORE_ABOVE=2 (no silent regression!).
+    try t.expect(!v16OptWanted(null));
+    try t.expect(!v16OptWanted("0"));
+    try t.expect(!v16OptWanted("false"));
+    try t.expect(v16OptWanted("1"));
+    try t.expect(v16OptWanted("true"));
+    try t.expectEqual(@as(u32, 4), commitFromEnvV16(null, null, false));
+    try t.expectEqual(@as(u32, 2), commitFromEnvV16(null, null, true));
+    try t.expectEqual(@as(u32, 8), commitFromEnvV16("8", null, true));
+    try t.expectEqual(@as(u32, 2), commitFromEnvV16("2", "4", false));
+    try t.expectEqual(@as(u32, 10), commitFromEnvV16(null, "10", true));
+
+    // Exact ring bounds proof for STORE_ABOVE=2 across depth=3..6 (window n=4..7) and solo depth=15 (n=16):
+    // late_rows = 48 => np + n <= store_above + 2*n <= 48 holds with ZERO flushes and ZERO ring overlap!
+    const late_rows: u32 = @intCast(parts.late_rows);
+    try t.expectEqual(@as(u32, 48), late_rows);
+    for ([_]u32{ 4, 5, 6, 7, 16 }) |win_n| {
+        try t.expect(journalWindowFitsNoFlush(2, win_n));
+        var committed: u32 = 0;
+        var log_first: u32 = 0;
+        var pending: u32 = 0;
+        var total_tokens: u32 = 0;
+        var flushes: u32 = 0;
+        var max_occ: u32 = 0;
+        for (0..64) |step| {
+            const keep: u32 = @intCast((step % win_n) + 1);
+            if (pending + win_n > late_rows) {
+                committed += pending;
+                log_first = 0;
+                pending = 0;
+                flushes += 1;
+            }
+            const occ = pending + win_n;
+            max_occ = @max(max_occ, occ);
+            // Prove every slot accessed in Phase 1 [first .. first+pending) and Phase 2 [first+pending .. first+pending+win_n)
+            // is strictly distinct modulo late_rows (no write-over-unread-read hazard).
+            try t.expect(occ <= late_rows);
+            if (pending > 2) {
+                committed += pending;
+                log_first = (log_first + pending) % late_rows;
+                pending = keep;
+            } else {
+                pending += keep;
+            }
+            total_tokens += keep;
+            try t.expectEqual(total_tokens, committed + pending);
+        }
+        try t.expectEqual(@as(u32, 0), flushes);
+        try t.expect(max_occ <= journalMaxOccupancy(2, win_n));
+    }
 }

@@ -43,6 +43,36 @@ pub fn zeroBubbleOn() bool {
 /// Standard multi-row verify window widths (M = 1, 4, 8, 12, 16) captured cleanly by window graphs.
 pub const verify_window_buckets = [_]usize{ 1, 4, 8, 12, 16 };
 
+/// V16-C3: Bucketed drain-tail graph gating (`{256, 192, 128, 64, 32}`) & in-place `max_chunks`/`sg_bucket` updates
+/// eliminating 11.7-14.1 ms `cuGraphInstantiateWithFlags` drain capture stalls (`TF_THOR_V16_DRAIN_BUCKETS=1`, default OFF).
+pub const v16_drain_buckets_env = "TF_THOR_V16_DRAIN_BUCKETS";
+pub const v16_drain_row_buckets = [_]u32{ 32, 64, 128, 192, 256 };
+pub const v16_transient_capture_after: u8 = 8;
+
+pub fn v16DrainBucketsEnabledFor(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
+}
+
+pub fn v16DrainBucketsEnabled() bool {
+    const v = if (std.c.getenv(v16_drain_buckets_env)) |p| std.mem.span(p) else null;
+    return v16DrainBucketsEnabledFor(v);
+}
+
+/// True iff `(rows, lanes)` is a canonical steady-state bucket (`rows in {32, 64, 128, 192, 256}`
+/// or `lanes in {2, 4, 8, 16, 24, 32, 48, 64}`) that merits eager CUDA graph capture after 2 hits.
+/// Transient drain-tail shapes (`lanes = 63, 61, 57, ...`) live 1-4 rounds and wait for `v16_transient_capture_after` (8)
+/// hits so they never trigger 11.7-14.1 ms `cuGraphInstantiateWithFlags` stalls.
+pub fn isDrainCanonicalBucket(rows: u32, lanes: u32) bool {
+    for (v16_drain_row_buckets) |b| if (rows == b) return true;
+    return lanes == 2 or lanes == 4 or lanes == 8 or lanes == 16 or lanes == 24 or lanes == 32 or lanes == 48 or lanes == 64;
+}
+
+pub fn sharedCaptureAfter(rows: u32, lanes: u32, v16_drain_on: bool) u8 {
+    if (!v16_drain_on) return 2;
+    return if (isDrainCanonicalBucket(rows, lanes)) 2 else v16_transient_capture_after;
+}
+
 /// True when `ngram` holds a GPU-resident PLE table (Track A2 `hasGpuPle4` compatibility via comptime introspection).
 pub fn hasGpuPle(ngram: anytype) bool {
     const T = switch (@typeInfo(@TypeOf(ngram))) {
@@ -231,6 +261,10 @@ pub const SharedKey = struct {
     }
 
     pub fn initPooledTaps(lanes: []const parts.Lane, s: *const parts.Scratch, scores: u64, model: u64, out: u64, attn: bool, dev_ok: bool, head_k: u8, head2_best: u64, taps_tag: u8) SharedKey {
+        return initPooledTapsEx(lanes, s, scores, model, out, attn, dev_ok, head_k, head2_best, taps_tag, v16DrainBucketsEnabled());
+    }
+
+    pub fn initPooledTapsEx(lanes: []const parts.Lane, s: *const parts.Scratch, scores: u64, model: u64, out: u64, attn: bool, dev_ok: bool, head_k: u8, head2_best: u64, taps_tag: u8, v16_drain_on: bool) SharedKey {
         if (!dev_ok) {
             if (taps_tag == 0) return initEx(lanes, s, scores, model, out, attn, head_k, head2_best);
             var key = initEx(lanes, s, scores, model, out, attn, head_k, head2_best);
@@ -266,8 +300,15 @@ pub const SharedKey = struct {
         const sg_bucket: usize = if (max_blocks > 0) (max_blocks + 63) / 64 else 0;
         const nb_max: usize = parts.scoreStride(max_cap);
         h.fixed(widest);
-        h.fixed(sg_bucket);
-        h.fixed(max_chunks);
+        if (v16_drain_on) {
+            // V16-C3: `sg_bucket != 0` toggles whether `scores` launches (topology), while `max_chunks` and
+            // nonzero `sg_bucket` only change grid dimensions -> <0.3 ms in-place cuGraphExecUpdate instead of 14 ms capture!
+            h.fixed(@intFromBool(sg_bucket != 0));
+            h.values(&[_]u64{ sg_bucket, max_chunks });
+        } else {
+            h.fixed(sg_bucket);
+            h.fixed(max_chunks);
+        }
         h.fixed(nb_max);
         h.fixed(@intFromBool(any_logits));
         h.fixed(s.h);
@@ -452,7 +493,12 @@ pub fn Cache(comptime K: type) type {
             }
             const limit: usize = if (K == HeadManyKey or K == SharedKey) 512 else max_graphs;
             if (c.map.count() >= limit) c.clear(gpa) else if (c.seen.count() >= 4 * limit) c.seen.clearRetainingCapacity();
-            const capture_after: u8 = if (K == SharedKey) 2 else if (K == LateRollKey or K == FlushLateKey) 0 else 1;
+            const capture_after: u8 = if (K == SharedKey)
+                sharedCaptureAfter(key.rows, key.lanes, v16DrainBucketsEnabled())
+            else if (K == LateRollKey or K == FlushLateKey)
+                0
+            else
+                1;
             if (capture_after > 0) {
                 const entry = try c.seen.getOrPut(gpa, slot);
                 if (!entry.found_existing) {
@@ -949,6 +995,39 @@ test "V14-P1 SharedKey.initPooledTaps stays shape-invariant across stream rotati
 
     // taps_tag = 0 (Phase 1A MTP no-taps graph) and taps_tag = 1 (Phase 1B dev-taps graph) never collide!
     try t.expect(!std.meta.eql(slotOf(k1_mtp), slotOf(k1_taps)));
+
+    // V16-C3 drain bucket gating & in-place max_chunks/sg_bucket updates:
+    try t.expect(!v16DrainBucketsEnabledFor(null));
+    try t.expect(!v16DrainBucketsEnabledFor("0"));
+    try t.expect(v16DrainBucketsEnabledFor("1"));
+    try t.expect(v16DrainBucketsEnabledFor("true"));
+
+    // Default OFF preserves capture_after=2 for every shape.
+    try t.expectEqual(@as(u8, 2), sharedCaptureAfter(252, 63, false));
+    // ON: canonical buckets {32, 64, 128, 192, 256} and power-of-2 lanes stay eager (2); transient drain shapes wait (8).
+    for (v16_drain_row_buckets) |b| try t.expectEqual(@as(u8, 2), sharedCaptureAfter(b, 53, true));
+    try t.expectEqual(@as(u8, 2), sharedCaptureAfter(256, 64, true));
+    try t.expectEqual(@as(u8, 2), sharedCaptureAfter(192, 48, true));
+    try t.expectEqual(@as(u8, 8), sharedCaptureAfter(252, 63, true));
+    try t.expectEqual(@as(u8, 8), sharedCaptureAfter(228, 57, true));
+    try t.expectEqual(@as(u8, 8), sharedCaptureAfter(164, 41, true));
+
+    // Under V16-C3 ON, crossing pos=512 (max_chunks 1 -> 2) shares slotOf for <0.3 ms cuGraphExecUpdate!
+    const round_pos480 = [_]parts.Lane{
+        mkLane(301, &bufs_a, 4, 480, 0x4000_0000, &hist, &d),
+        mkLane(302, &bufs_b, 4, 480, 0x4001_0000, &hist, &d),
+    };
+    const round_pos520 = [_]parts.Lane{
+        mkLane(301, &bufs_a, 4, 520, 0x4000_0000, &hist, &d),
+        mkLane(302, &bufs_b, 4, 520, 0x4001_0000, &hist, &d),
+    };
+    const k_v15_480 = SharedKey.initPooledTapsEx(&round_pos480, &s, 0x5000, 0x4000, 0x6000, true, true, 1, 0x7000, 1, false);
+    const k_v15_520 = SharedKey.initPooledTapsEx(&round_pos520, &s, 0x5000, 0x4000, 0x6000, true, true, 1, 0x7000, 1, false);
+    try t.expect(!std.meta.eql(slotOf(k_v15_480), slotOf(k_v15_520)));
+    const k_v16_480 = SharedKey.initPooledTapsEx(&round_pos480, &s, 0x5000, 0x4000, 0x6000, true, true, 1, 0x7000, 1, true);
+    const k_v16_520 = SharedKey.initPooledTapsEx(&round_pos520, &s, 0x5000, 0x4000, 0x6000, true, true, 1, 0x7000, 1, true);
+    try t.expectEqual(slotOf(k_v16_480), slotOf(k_v16_520));
+    try t.expect(!std.meta.eql(k_v16_480, k_v16_520));
 }
 
 test "V14-D1 packPleLanesMeta packs multi-lane GPU PLE4 metadata disjoint from DevTapJob and stageWindow dispatches gatherGpuLanes" {
