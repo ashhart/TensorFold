@@ -560,5 +560,3 @@ def quantize_layer_v2_fallback(
     if return_weight_q and hasattr(q._lib, "tf_exl3_quantize_layer_ex"):
         return int(q._lib.tf_exl3_quantize_layer_ex(*base, w_hat_ptr))
     return int(q._lib.tf_exl3_quantize_layer(*base))
-
-
