@@ -52,26 +52,26 @@ pub const TfExl3Ctx = struct {
     default_workspace_mib: u32,
     err_buf: [512]u8 = @splat(0),
 
-    fn setError(self: *TfExl3Ctx, comptime fmt: []const u8, args: anytype) void {
+    pub fn setError(self: *TfExl3Ctx, comptime fmt: []const u8, args: anytype) void {
         const msg = std.fmt.bufPrint(&self.err_buf, fmt, args) catch self.err_buf[0 .. self.err_buf.len - 1];
         const term = @min(msg.len, self.err_buf.len - 1);
         self.err_buf[term] = 0;
     }
 
-    fn clearError(self: *TfExl3Ctx) void {
+    pub fn clearError(self: *TfExl3Ctx) void {
         self.err_buf[0] = 0;
     }
 };
 
 threadlocal var global_err_buf: [512]u8 = @splat(0);
 
-fn setGlobalError(comptime fmt: []const u8, args: anytype) void {
+pub fn setGlobalError(comptime fmt: []const u8, args: anytype) void {
     const msg = std.fmt.bufPrint(&global_err_buf, fmt, args) catch global_err_buf[0 .. global_err_buf.len - 1];
     const term = @min(msg.len, global_err_buf.len - 1);
     global_err_buf[term] = 0;
 }
 
-fn parseCodebook(code: u8) ?params.Codebook {
+pub fn parseCodebook(code: u8) ?params.Codebook {
     return switch (code) {
         0 => .inst3,
         1 => .mcg,
@@ -80,7 +80,7 @@ fn parseCodebook(code: u8) ?params.Codebook {
     };
 }
 
-fn codebookCode(cb: params.Codebook) u8 {
+pub fn codebookCode(cb: params.Codebook) u8 {
     return switch (cb) {
         .inst3 => 0,
         .mcg => 1,
@@ -88,7 +88,7 @@ fn codebookCode(cb: params.Codebook) u8 {
     };
 }
 
-fn transposeNkToKn(src_nk: []const f32, dst_kn: []f32, k: usize, n: usize) void {
+pub fn transposeNkToKn(src_nk: []const f32, dst_kn: []f32, k: usize, n: usize) void {
     const tile: usize = 32;
     const n_tiles = (n + tile - 1) / tile;
     const cpus = if (k * n < 262_144) 1 else (std.Thread.getCpuCount() catch 1);
@@ -460,4 +460,9 @@ pub export fn tf_exl3_dequantize_f32(
 pub export fn tf_exl3_last_error(ctx_opt: ?*const TfExl3Ctx) callconv(.c) [*:0]const u8 {
     if (ctx_opt) |ctx| return @ptrCast(&ctx.err_buf);
     return @ptrCast(&global_err_buf);
+}
+
+pub const v3 = @import("c_api_v3.zig");
+comptime {
+    _ = v3;
 }
