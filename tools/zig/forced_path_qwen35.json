@@ -1773,6 +1773,30 @@
           "expect": "equal"
         }
       ]
+    },
+    {
+      "name": "TF_DFLASH2_PRUNED_VOCAB",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host: test-dflash-pruned-vocab-host; real head copy/map, acquisition failure and target-only acceptance oracle",
+      "selector": "zig/src/families/qwen27/dflash/runtime_backend.zig:85",
+      "alternatives": [
+        {
+          "value": "65536",
+          "expect": "equal"
+        },
+        {
+          "value": "98304",
+          "expect": "equal"
+        },
+        {
+          "value": "131072",
+          "expect": "equal"
+        }
+      ]
     }
   ],
   "non_selectors": [
