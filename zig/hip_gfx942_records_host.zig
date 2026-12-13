@@ -5,7 +5,7 @@ const records = core.contract.hip_records;
 const cdna = records.gfx942;
 const t = std.testing;
 test "gfx942 resources: every receiving main launch is measured and supported resources fit" {
-    try t.expectEqual(@as(usize, 477), records.records.len);
+    try t.expectEqual(@as(usize, 479), records.records.len);
     try t.expectEqual(@as(usize, 884), cdna.rows.len);
     try t.expectEqual(@as(usize, 0), try cdna.check(t.allocator, &records.records, false));
     var unavailable: usize = 0;
@@ -13,7 +13,7 @@ test "gfx942 resources: every receiving main launch is measured and supported re
         const row = cdna.find(cdna.launchSymbol(r.launch)) orelse return error.MissingMeasurement;
         if (cdna.isUnserved(row.symbol)) unavailable += 1;
     }
-    try t.expectEqual(@as(usize, 16), unavailable);
+    try t.expectEqual(@as(usize, 18), unavailable);
     var unmeasured = records.records[0];
     unmeasured.launch.symbol = "tf_gfx942_unmeasured";
     unmeasured.launch.symbols = null;

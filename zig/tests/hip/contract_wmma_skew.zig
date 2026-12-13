@@ -13,11 +13,12 @@ const Kind = @typeInfo(@TypeOf(Kernels.blockGo)).@"fn".param_types[5].?;
 const Entry = @typeInfo(@FieldType(@FieldType(Kernels, "reg"), "entries")).pointer.child;
 const Call = @typeInfo(@typeInfo(@FieldType(Entry, "launch")).pointer.child).@"fn".param_types[1].?;
 
-const Case = struct { group: usize, name: []const u8 };
+const Case = struct { bits: u8 = 4, group: usize, name: []const u8 };
 
 pub const cases = [_]Case{
     .{ .group = 32, .name = "hip affine_wmma_skew (4-bit, group 32, fp32 out)" },
     .{ .group = 64, .name = "hip affine_wmma_skew (4-bit, group 64, fp32 out)" },
+    .{ .bits = 8, .group = 64, .name = "hip affine_wmma_skew (8-bit, group 64, fp32 out)" },
 };
 
 /// The 128-row tile's chain: a group's products by k, its scale and bias, then the groups' sum.
@@ -25,7 +26,7 @@ fn depth(s: c.Shape) usize {
     return s.k / 2 + s.k / 32 + 8;
 }
 
-/// x [rows][k] bf16 times the MLX 4-bit matrix [n][k], fp32 [rows][n], 128 rows a block.
+/// x [rows][k] bf16 times the MLX matrix [n][k], fp32 [rows][n], 128 rows a block.
 pub const Skew = struct {
     rig: rig_.Rig,
     l: *const hip.Launcher,
@@ -71,10 +72,10 @@ pub const Skew = struct {
         self.rig.reset();
         _ = self.arena.reset(.retain_capacity);
         const a = self.arena.allocator();
-        const f = try contract.affine.Affine.init(a, shape, 4, cfg.group);
+        const f = try contract.affine.Affine.init(a, shape, cfg.bits, cfg.group);
         try f.fill(fill, seed);
         self.f = f;
-        const words = try a.alloc(u32, shape.n * shape.k / 8);
+        const words = try a.alloc(u32, shape.n * shape.k * cfg.bits / 32);
         f.words(words);
         self.base = try self.rig.scratch(f.outputs() * 4);
         self.arg = .{
@@ -86,7 +87,7 @@ pub const Skew = struct {
             .m = @intCast(shape.rows),
             .n = @intCast(shape.n),
             .k = @intCast(shape.k),
-            .bits = 4,
+            .bits = cfg.bits,
             .group = @intCast(cfg.group),
             .fp16 = 0,
         };

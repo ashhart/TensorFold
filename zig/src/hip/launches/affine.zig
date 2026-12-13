@@ -134,6 +134,7 @@ pub const Kernels = struct {
     gemm: [bit_widths.len]Function,
     wmma_gemm: [bit_widths.len]Function,
     wmma_skew: [bit_widths.len]Function,
+    wmma_pair: [bit_widths.len]?Function,
     item: @import("matrix_item.zig").Functions,
     /// gfx12 only: the matrix tile on blocks of 64 and 32 rows.
     rows12: @import("matrix_rows.zig").Functions,
@@ -155,6 +156,7 @@ pub const Kernels = struct {
         // gfx12's tiles sum a group in another order than dot2, so a prompt's bytes change: only when asked
         k.matrix = wmma and (caps.matrix == .wmma11 or (caps.matrix == .wmma12 and choices.gfx12));
         k.matrix_item = wmma and caps.matrix == .wmma11;
+        k.wmma_pair = @splat(null);
         k.mode = choices.matrix;
         k.tile = if (choices.gemm) .gemm else .block;
         k.stream_on = choices.stream;
@@ -176,6 +178,13 @@ pub const Kernels = struct {
     }
 
     const resolve = @import("affine_symbols.zig").resolve;
+
+    pub fn loadPaired(k: *Kernels, m: Module) Error!void {
+        inline for (.{ 4, 8 }) |bits| {
+            const name = std.fmt.comptimePrint("_ZN2tf4rocm16affine_wmma_pairILi{d}EEEvNS0_6AffineE", .{bits});
+            k.wmma_pair[bitIndex(bits).?] = try m.function(name);
+        }
+    }
 
     /// fp16(bf16(code)) for every byte into the module's constant table: the RDNA2 fp16 tiles read it. Once a device.
     pub fn fillByteLut(k: *const Kernels, r: *const runtime.Runtime, dot2_obj: Module) Error!void {
@@ -398,11 +407,17 @@ pub const Kernels = struct {
         const b = bitIndex(a.bits) orelse return refuse("bits");
         const f = switch (kind) {
             .matrix => k.wmma_gemm[b],
-            .skew => k.wmma_skew[b],
+            .skew => if (pairedRows(a)) k.wmma_pair[b] orelse k.wmma_skew[b] else k.wmma_skew[b],
             .gemm => k.gemm[b],
             .block => k.block[b],
         };
         try blockLaunch(r, f, a, s, items);
+    }
+
+    // Keep four rows of weight reuse for deep, wide panels. Routed 8-bit benefits only on short-K down products.
+    fn pairedRows(a: Arg) bool {
+        return a.group == 64 and a.m >= 64 and (a.k <= 2048 or a.n <= 2048) and
+            (a.route.items == 0 or a.bits == 4 or a.k <= 512);
     }
 
     /// A contract control in place of the matrix tile, on the served tile's own grid and block.
