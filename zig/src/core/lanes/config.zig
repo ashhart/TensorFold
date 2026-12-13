@@ -249,7 +249,7 @@ pub const Config = struct {
         c.lane_costs.deinit(gpa);
     }
 
-    /// n = 2: the smallest shared round. When a head drafts shared rounds and no
+    /// Shared head drafts require a measured shared-round price table.
     pub fn checkSharedPrices(c: *const Config) error{UnpricedSharedDrafts}!void {
         if (!c.family_mtp or !c.shared_heads or !c.family_streams or c.most_drafts == 0) return;
         if (!c.shared_costs.empty()) return;
