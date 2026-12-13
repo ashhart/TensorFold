@@ -464,6 +464,10 @@ pub const Generation = struct {
         try runtime.put(a, "token_sha", .{ .string = try a.dupe(u8, &sha) });
         const sha256 = @import("tokens.zig").tokenSha256(g.collected.items);
         try runtime.put(a, "token_sha256", .{ .string = try a.dupe(u8, &sha256) });
+        // only rows covering every generated token in order are digested; a partial set reports nothing
+        const lp_rows: []const api.LogprobRow = if (g.lp) |l| l.rows.items else &.{};
+        if (g.lp != null) if (@import("logprob_rows_digest.zig").digest(g.collected.items, lp_rows)) |d|
+            try runtime.put(a, "logprob_rows_sha256", .{ .string = try a.dupe(u8, &d) });
         // "return_token_ids": the reply's tokens, the same slice the shas above hash, so ids and sha cannot disagree
         if (g.token_ids) {
             const reply_ids = try a.alloc(Value, g.collected.items.len);

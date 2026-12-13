@@ -4,6 +4,7 @@ const std = @import("std");
 const sys = @import("sys");
 const tune_catalog = sys.tune_catalog;
 const tune_profile = @import("core").tune_profile;
+const tune_recipe = @import("core").tune_recipe;
 const Allocator = std.mem.Allocator;
 
 pub const usage =
@@ -11,11 +12,13 @@ pub const usage =
     \\       tensorfold tune --show --device FP --checkpoint ID [--json]
     \\       tensorfold tune --reset [--device FP] [--checkpoint ID]
     \\       tensorfold tune --verify-profile PATH [--json]
+    \\       tensorfold tune --verify-recipe PATH [--json]
+    \\       tensorfold tune --run MODEL [--min-gain PCT] [--budget S] [--recipe-dir DIR] [--dry-run] [--json] (serving builds)
     \\       tensorfold tune --help
     \\
 ;
 
-pub const Action = enum { help, catalog, show, reset, verify_profile };
+pub const Action = enum { help, catalog, show, reset, verify_profile, verify_recipe };
 
 pub const Options = struct {
     action: Action,
@@ -49,6 +52,11 @@ pub fn parseArgs(args: []const []const u8) ?Options {
         } else if (std.mem.eql(u8, arg, "--verify-profile")) {
             if (action != null or i + 1 >= args.len) return null;
             action = .verify_profile;
+            i += 1;
+            opts.verify_path = args[i];
+        } else if (std.mem.eql(u8, arg, "--verify-recipe")) {
+            if (action != null or i + 1 >= args.len) return null;
+            action = .verify_recipe;
             i += 1;
             opts.verify_path = args[i];
         } else if (std.mem.eql(u8, arg, "--device")) {
@@ -89,6 +97,7 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, e
         .show => runShow(a, io, out, err, env, opts),
         .reset => runReset(a, io, out, err, env, opts),
         .verify_profile => runVerify(a, io, out, err, opts),
+        .verify_recipe => runVerifyRecipe(a, io, out, err, opts),
     };
 }
 
@@ -204,6 +213,15 @@ fn runVerify(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer,
     return reportVerifyResult(a, out, err, opts.json, true, "ok", path);
 }
 
+/// A recipe's seal, schema, fingerprint shape, receipt and settings; the device match is serve's own check.
+fn runVerifyRecipe(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, opts: Options) !u8 {
+    const path = opts.verify_path orelse return 2;
+    var decoded = tune_recipe.load(a, io, path) catch |e| return reportVerifyResult(a, out, err, opts.json, false, @errorName(e), path);
+    defer decoded.deinit();
+    tune_recipe.verify(decoded.body(), null, null) catch |e| return reportVerifyResult(a, out, err, opts.json, false, @errorName(e), path);
+    return reportVerifyResult(a, out, err, opts.json, true, "ok", path);
+}
+
 fn reportVerifyResult(a: Allocator, out: *std.Io.Writer, err: *std.Io.Writer, as_json: bool, valid: bool, detail: []const u8, path: []const u8) !u8 {
     if (as_json) {
         const encoded = try std.json.Stringify.valueAlloc(a, .{ .valid = valid, .detail = detail, .path = path }, .{});
@@ -212,7 +230,7 @@ fn reportVerifyResult(a: Allocator, out: *std.Io.Writer, err: *std.Io.Writer, as
     } else if (valid) {
         try out.print("verified: {s}\n", .{path});
     } else {
-        try err.print("tensorfold tune --verify-profile: invalid profile {s} ({s})\n", .{ path, detail });
+        try err.print("tensorfold tune: invalid file {s} ({s})\n", .{ path, detail });
     }
     return if (valid) 0 else 1;
 }

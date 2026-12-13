@@ -524,3 +524,11 @@ test {
     _ = @import("responses_strict_test.zig");
     _ = @import("clamp_max_tokens_test.zig");
 }
+
+test {
+    _ = @import("tune_recipe_cli.zig");
+    _ = @import("tune_serve_reply.zig");
+    _ = @import("tune_startup.zig");
+    // `tune --run` spawns serve children under POSIX process control, as the benchmark does
+    if (comptime @import("builtin").os.tag != .windows) _ = @import("tune_run.zig");
+}
