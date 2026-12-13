@@ -99,7 +99,9 @@ pub const Fx = struct {
             .drafts = if (e.weights.model.taps.n > 0) 0 else facts_mod.capDrafts(e.o.policy.mtp.drafts),
         };
         errdefer f.ones.free();
-        if (e.weights.model.mtp != null and e.weights.model.taps.n == 0) f.draft_ids = try load.draftIds(gpa);
+        if (e.weights.model.mtp) |h| if (e.weights.model.taps.n == 0) {
+            f.draft_ids = try @import("draft_head.zig").headIds(gpa, h.draft.n, h.dims.vocab);
+        };
         return f;
     }
 

@@ -37,6 +37,10 @@ test {
     @import("std").testing.refAllDecls(tables.Tables);
     _ = tables;
     _ = @import("hip/tables_fp8.zig");
+    _ = @import("hip/tables_bf16.zig");
+    _ = @import("hip/exl3_admit.zig");
+    _ = @import("hip/exl3_load.zig");
+    _ = @import("hip/draft_head.zig");
     _ = @import("hip/tfq6_pack.zig");
     _ = @import("hip/load_nvfp4.zig");
     _ = @import("hip/tensors.zig");
