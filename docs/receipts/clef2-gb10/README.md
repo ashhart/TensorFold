@@ -31,6 +31,28 @@ The original 32 records included five invoices of 2,048 through 2,051 and 8,192 
 
 The chargeback question changed from Today to Can wait. The largest shift was on a delivery confirmation, where the probability of true rose from 0.206946 to 0.466846. The ordinary smoke test and six repeats passed. The explicit reference check failed with one changed ranking and six crossings. Threshold-sensitive use remains unqualified.
 
+## Opt-in BF16 precision experiment on GB10
+
+The first input mixer on the maintenance record already differed in 122 of 616,448 BF16 elements. Replaying reference rows rounded to BF16 through the CUDA joint head preserved the threshold decisions. The experiment therefore keeps the same joint head and computes complete records in a separate CUDA module. It uses FP32 residuals after the first block, 64-token gated delta solves, ordered expert mixing and BF16 products for sparse selection. Restoring the sparse selection arithmetic removed an intermediate difference on the 8,192-token record.
+
+To reproduce on SM121, use a trusted module built with the server from the same checkout. Set the module path in the server's environment before the launch above. Unset it to exercise the original path.
+
+```sh
+bash tools/clef2_cuda/build.sh "$PWD/libclef_cuda.so"
+export TF_CLEF2_CUDA_PRECISE="$PWD/libclef_cuda.so"
+```
+
+From a second shell, run `python3 tools/clef2_smoke.py --check-reference`. The seven selected questions went from one ranking change and six crossings to zero of each. Both GB10 servers independently produced the following results on the larger comparison. All six repeat requests per server matched exactly.
+
+| Set | Top matches | Raw options crossing 0.5 | Mean KL, nats | Max absolute probability shift |
+|---|---:|---:|---:|---:|
+| Original | 89/89 | 0/210 | 0.000002896 | 0.002254 |
+| Independent | 96/96 | 0/240 | 0.000004605 | 0.003652 |
+
+The release at `5df3efe2` used the SM121 server with SHA-256 `59e70dd95716d752a8f4183b6087715f6432791b4cad1551d4b8d74f79d76f59` and module `697edc415f74a64fd6363960c8589852545fe1a4e2a147bc7fa6d996cba47a2a`. Both processes mapped cuBLAS without LibTorch. A separate probe using unpacked reference weights matched 202 intermediate results per original record and all 32 BF16 handoffs. The server comparison used resident packed experts and the TensorFold joint head.
+
+This experiment covers BF16 text decisions with a single lane, no drafts and at most 8,192 tokens. The API probabilities still differ from the reference. The threshold diagnostic does not define a general accuracy tolerance. The module is outside the existing joint kernel contract results. Its GPU kernels need their own contract coverage before landing.
+
 ## Original local comparison
 
 Seven hand-written records included one invoice, five support requests and one delayed shipment update. The reference used Transformers 5.27.0 and PyTorch 2.14.1+cu130 with the release tokenizer, record encoder, ClefModel and joint head. A custom loader read the BF16 n-gram table by shard, leaving unused MTP weights out. Each score question was evaluated by its most probable level. These checks describe agreement with the reference, not task accuracy.
