@@ -1,8 +1,8 @@
-//! C-ABI shared library entry points for the Metal EXL3 quantizer (`libtf_exl3_quant.dylib`).
+//! C-ABI shared library entry points for the EXL3 quantizer (`libtf_exl3_quant`).
 const std = @import("std");
 const params = @import("params.zig");
 const pack = @import("pack.zig");
-const metal_engine = @import("metal_engine.zig");
+const eng = @import("engine.zig");
 
 const gpa = std.heap.c_allocator;
 
@@ -46,9 +46,9 @@ comptime {
     if (@sizeOf(TfExl3Result) != 104) @compileError("TfExl3Result ABI size mismatch");
 }
 
-/// Opaque C-ABI context holding the Metal quantizer pipelines, device, and last error text.
+/// Opaque C-ABI context holding the GPU quantizer pipelines, device, and last error text.
 pub const TfExl3Ctx = struct {
-    quantizer: metal_engine.Quantizer,
+    quantizer: eng.Quantizer,
     default_workspace_mib: u32,
     err_buf: [512]u8 = @splat(0),
 
@@ -133,7 +133,7 @@ pub fn transposeNkToKn(src_nk: []const f32, dst_kn: []f32, k: usize, n: usize) v
     for (threads[0..spawned]) |t| t.join();
 }
 
-/// Creates a Metal EXL3 quantizer context; pass 0 for default 512 MiB workspace budget.
+/// Creates a GPU EXL3 quantizer context; pass 0 for default 512 MiB workspace budget.
 pub export fn tf_exl3_ctx_create(workspace_mib: u32) callconv(.c) ?*TfExl3Ctx {
     global_err_buf[0] = 0;
     const default_mib: u32 = if (workspace_mib == 0) 512 else workspace_mib;
@@ -142,9 +142,9 @@ pub export fn tf_exl3_ctx_create(workspace_mib: u32) callconv(.c) ?*TfExl3Ctx {
         return null;
     };
     ctx.* = .{
-        .quantizer = metal_engine.Quantizer.init(gpa, default_mib) catch |err| {
+        .quantizer = eng.Quantizer.init(gpa, default_mib) catch |err| {
             gpa.destroy(ctx);
-            setGlobalError("Metal quantizer init failed: {s}", .{@errorName(err)});
+            setGlobalError("EXL3 quantizer init failed: {s}", .{@errorName(err)});
             return null;
         },
         .default_workspace_mib = default_mib,

@@ -1,4 +1,4 @@
-"""Zero-dependency ctypes bridge to the native Metal EXL3 quantizer library (libtf_exl3_quant)."""
+"""Zero-dependency ctypes bridge to the native Metal/CUDA EXL3 quantizer library (libtf_exl3_quant)."""
 from __future__ import annotations
 
 import array
@@ -190,8 +190,8 @@ def find_library(lib_path: Optional[Union[str, Path]] = None) -> Path:
                 if cand.is_file():
                     return cand
     raise FileNotFoundError(
-        "Could not locate libtf_exl3_quant.dylib; build it with `zig build exl3-quant-lib` "
-        "or set TF_EXL3_QUANT_LIB"
+        "Could not locate libtf_exl3_quant (.dylib/.so); build it with `zig build exl3-quant-lib` "
+        "(pass `-Dnvcc=...` on CUDA) or set TF_EXL3_QUANT_LIB"
     )
 
 
@@ -590,3 +590,6 @@ class Exl3MetalQuantizer:
             self, weight, hessian, widths, codebook, transpose_nk, out_scales, fast_sram, suh_alpha, seed,
             shape, _extract_array_2d, bits_to_halves, CODEBOOKS,
         )
+
+
+Exl3Quantizer = Exl3MetalQuantizer
