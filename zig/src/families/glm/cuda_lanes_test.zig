@@ -222,6 +222,7 @@ const FakeBackend = struct {
     x: FakeLeader,
     alone: bool = false,
     mtp_confidence: ?f64 = 0.5,
+    copy_confidence: bool = false,
     shared_verifies: usize = 0,
     lanes: std.AutoHashMapUnmanaged(*const lanes.Stream, FakeLane) = .empty,
     drawn: [64]u32 = undefined,
