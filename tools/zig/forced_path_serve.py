@@ -15,6 +15,8 @@ import time
 import urllib.error
 import urllib.request
 
+import forced_path_tail as tail
+
 KNOBS = ("TF_", "TENSORFOLD_")
 
 
@@ -66,30 +68,54 @@ def key_value(text: str) -> tuple[str, str]:
 
 
 
+def receipt_difference(base: dict, other: dict, required: bool):
+    """Compare corresponding raw replies before considering their concatenation equal."""
+    if not required and "tail_lengths" not in base and "tail_lengths" not in other:
+        index = first_difference(base["ids"], other["ids"])
+        return None if index is None else (index, "", index, base["ids"], other["ids"])
+    a_lengths = tail.validate_lengths(base.get("tail_lengths"), len(base["ids"]))
+    b_lengths = tail.validate_lengths(other.get("tail_lengths"), len(other["ids"]))
+    a_start = b_start = 0
+    for leg, a_len, b_len in zip(tail.LEGS, a_lengths, b_lengths):
+        a = base["ids"][a_start:a_start + a_len]
+        b = other["ids"][b_start:b_start + b_len]
+        index = first_difference(a, b)
+        if index is not None:
+            return a_start + index, leg, index, a, b
+        a_start += a_len
+        b_start += b_len
+    return None
+
+
 def result_line(switch: dict, case: dict, base: dict | None, other: dict | None, error: str | None = None) -> tuple[str, bool]:
     """One line per alternative; the boolean says whether its declared outcome held."""
     label = f"{switch['family']}:{switch['backend']} {switch['name']}={case_value(case)}"
     if error is not None:
         return f"{label} DIFFERENT first=unavailable error={error}", False
     assert base is not None and other is not None
+    required = switch.get("requires", {}).get("scenario") == "raw-tail" or case.get("scenario") == "raw-tail"
+    try:
+        difference = receipt_difference(base, other, required)
+    except ValueError as failure:
+        return f"{label} DIFFERENT leg=unavailable local=unavailable invalid boundaries: {failure}", False
     if base.get("witness") != other.get("witness"):
         expected = case.get("expect", "equal") == "different"
         witnessed = base.get("witness") is not None and other.get("witness") is not None
         if not expected or witnessed:
             suffix = " expected=" + case.get("reason", "") if expected else " UNEXPECTED"
             return f"{label} DIFFERENT kernel output default={base.get('witness')} alternative={other.get('witness')}{suffix}", expected and witnessed
-    difference = first_difference(base["ids"], other["ids"])
     expected = case.get("expect", "equal")
     reason = case.get("reason", "")
     if difference is None:
         if expected == "different":
             return f"{label} equal UNEXPECTED: documented difference absent: {reason}", False
         return f"{label} equal token_sha256={other['sha256']} tokens={len(other['ids'])}", True
-    index = difference
-    a = str(base["ids"][index]) if index < len(base["ids"]) else "end"
-    b = str(other["ids"][index]) if index < len(other["ids"]) else "end"
+    index, leg, local, a_ids, b_ids = difference
+    a = str(a_ids[local]) if local < len(a_ids) else "end"
+    b = str(b_ids[local]) if local < len(b_ids) else "end"
+    location = f" leg={leg} local={local}" if leg else ""
     suffix = f" expected={reason}" if expected == "different" else " UNEXPECTED"
-    return f"{label} DIFFERENT first={index} default={a} alternative={b}{suffix}", expected == "different"
+    return f"{label} DIFFERENT first={index}{location} default={a} alternative={b}{suffix}", expected == "different"
 
 
 def run_switches(switches: list[dict], visit) -> int:
@@ -181,7 +207,13 @@ def parse_reply(reply: dict) -> dict:
         witness = runtime.get("kernel_sha256")
         if witness is not None and (not isinstance(witness, str) or len(witness) != 64 or any(c not in "0123456789abcdef" for c in witness)):
             raise ValueError("invalid kernel_sha256")
-        return {"ids": ids, "sha256": sha, "witness": witness}
+        result = {"ids": ids, "sha256": sha, "witness": witness}
+        if "tail_scenario" in runtime:
+            scenario = runtime["tail_scenario"]
+            if not isinstance(scenario, dict):
+                raise ValueError("invalid tail_scenario")
+            result["tail_lengths"] = tail.validate_lengths(scenario.get("reply_lengths"), len(ids))
+        return result
     except (KeyError, TypeError, ValueError) as error:
         raise RuntimeError(f"invalid native token reply: {error}") from error
 
