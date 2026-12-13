@@ -432,14 +432,20 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     };
     defer for (&sparse) |*x| x.deinit();
     for (&sparse) |*x| try kernels.append(a, x.kernel());
-    var idx_scores: [2]idx_k.IdxScores = undefined;
+    var idx_scores: [std.enums.values(idx_k.Fault).len]idx_k.IdxScores = undefined;
     for (&idx_scores, std.enums.values(idx_k.Fault)) |*x, fault| x.* = .init(a, &r, s, &l, fault);
     defer for (&idx_scores) |*x| x.deinit();
-    for (&idx_scores) |*x| try kernels.append(a, x.kernel());
-    var idx_tree: [2]idx_k.IdxScores = undefined;
+    for (&idx_scores) |*x| {
+        try x.bindBaseline(ctl);
+        try kernels.append(a, x.kernel());
+    }
+    var idx_tree: [std.enums.values(idx_k.Fault).len]idx_k.IdxScores = undefined;
     for (&idx_tree, std.enums.values(idx_k.Fault)) |*x, fault| x.* = .initMode(a, &r, s, &l, .fp32_tree, fault);
     defer for (&idx_tree) |*x| x.deinit();
-    for (&idx_tree) |*x| try kernels.append(a, x.kernel());
+    for (&idx_tree) |*x| {
+        try x.bindBaseline(ctl);
+        try kernels.append(a, x.kernel());
+    }
     var idx_scores_wmma: [4]idx_k.IdxScores = undefined;
     idx_scores_wmma[0] = .initMode(a, &r, s, &l, .wmma_bf16, .none);
     idx_scores_wmma[1] = .initMode(a, &r, s, &l, .wmma_bf16, .one_head_short);
