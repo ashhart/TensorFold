@@ -137,6 +137,7 @@ pub fn bind(a: std.mem.Allocator, c: Config, s: *const Store) !Weights {
     }
     w.sub.linear = try b.linear("model.encoder.subsampler.linear", true);
     w.encoder = try a.alloc(EncoderLayer, e.layers);
+    errdefer a.free(w.encoder);
     for (w.encoder, 0..) |*l, i| {
         var buf: [64]u8 = undefined;
         const p = try std.fmt.bufPrint(&buf, "model.encoder.layers.{d}", .{i});
@@ -169,6 +170,7 @@ pub fn bind(a: std.mem.Allocator, c: Config, s: *const Store) !Weights {
     const d = c.decoder;
     w.embed = try b.get("model.decoder.embed_tokens.weight", .{});
     w.decoder = try a.alloc(DecoderLayer, d.layers);
+    errdefer a.free(w.decoder);
     for (w.decoder, 0..) |*l, i| {
         var buf: [64]u8 = undefined;
         const p = try std.fmt.bufPrint(&buf, "model.decoder.layers.{d}", .{i});
