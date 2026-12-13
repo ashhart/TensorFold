@@ -263,6 +263,7 @@ pub const Stages = struct {
         var up = f.get(.mixed);
         up.offset += @as(usize, m.config.intermediate) * 2;
         const width: u32 = @intCast(m.config.intermediate);
+        var glu_done = false;
         // No ANE share on a pair (a rank's MLP columns are the GPU's); the assert keeps the branches from disagreeing.
         std.debug.assert(s.reduce == null or m.ane == null);
         const shared = if (m.ane) |sh| m.kernels.prompt and s.rows <= sh.capacity() else false;
@@ -296,33 +297,38 @@ pub const Stages = struct {
             const in_sums: @import("quant_gpu.zig").Sums = .{ .ref = t.sums(f.get(.sums)), .stride = sums(f, .sums, s.rows).stride };
             try m.kernels.quant(e, layer.gu, t.at(f.get(.input), h), in_sums, t.dims, t.at(f.get(.mixed), layer.gu.n), t.n);
             e.barrier();
-            const act = t.at(f.get(.activated), width);
-            try m.kernels.mlp(e, t.at(f.get(.mixed), layer.gu.n), t.at(up, layer.gu.n), t.dims, act, t.sums(f.get(.act_sums)), width, t.n);
+            glu_done = s.reduce == null and try m.kernels.gluDown(e, layer.down, t.at(f.get(.mixed), layer.gu.n), t.at(up, layer.gu.n), t.at(f.get(.output), h), width, t.n);
+            if (!glu_done) {
+                const act = t.at(f.get(.activated), width);
+                try m.kernels.mlp(e, t.at(f.get(.mixed), layer.gu.n), t.at(up, layer.gu.n), t.dims, act, t.sums(f.get(.act_sums)), width, t.n);
+            }
         }
         lane.enc.barrier();
-        // Seam B: gate|up gives each rank its columns, so down_proj's full K needs the peer's; `.mlp` keeps it whole.
-        var down_in = t.at(f.get(.activated), width);
-        const acts = if (s.reduce) |r| r.next() else null;
-        if (acts) |sm| {
-            s.reduce.?.rowsIn(&e, sm, down_in, s.rows, width, width, f.get(.mixed), layer.down.k);
-            lane.enc = e;
-            if (s.reduce.?.broken()) return error.PairFailed;
-            e.barrier();
-            down_in = f.get(.mixed);
-        }
-        // The MLP is column-split on every pair (`.mlp` mode splits it too), so its seam is unconditional there.
-        const split_down = layer.down.n != h;
-        const seam_b = if (s.reduce != null and split_down) s.reduce.?.next() else null;
-        // A gathered frame's group sums are the peer's to write, so the kernel derives them where there is no peer.
-        const act_sums: @import("quant_gpu.zig").Sums = .{ .ref = t.sums(f.get(.act_sums)), .stride = sums(f, .act_sums, s.rows).stride };
-        const down_sums: ?@import("quant_gpu.zig").Sums = if (s.reduce == null) act_sums else null;
-        if (seam_b) |sm| try m.kernels.quant(lane.enc, layer.down, down_in, down_sums, f.get(.dims), sm.ref, s.rows) else try m.kernels.quant(lane.enc, layer.down, down_in, down_sums, t.dims, t.at(f.get(.output), h), t.n);
-        lane.enc.barrier();
-        if (seam_b) |sm| {
-            s.reduce.?.rowsOut(&e, sm, f.get(.output), s.rows, layer.down.n, h);
-            lane.enc = e;
-            if (s.reduce.?.broken()) return error.PairFailed;
-            e.barrier();
+        if (!glu_done) {
+            // Seam B: gate|up gives each rank its columns, so down_proj's full K needs the peer's; `.mlp` keeps it whole.
+            var down_in = t.at(f.get(.activated), width);
+            const acts = if (s.reduce) |r| r.next() else null;
+            if (acts) |sm| {
+                s.reduce.?.rowsIn(&e, sm, down_in, s.rows, width, width, f.get(.mixed), layer.down.k);
+                lane.enc = e;
+                if (s.reduce.?.broken()) return error.PairFailed;
+                e.barrier();
+                down_in = f.get(.mixed);
+            }
+            // The MLP is column-split on every pair (`.mlp` mode splits it too), so its seam is unconditional there.
+            const split_down = layer.down.n != h;
+            const seam_b = if (s.reduce != null and split_down) s.reduce.?.next() else null;
+            // A gathered frame's group sums are the peer's to write, so the kernel derives them where there is no peer.
+            const act_sums: @import("quant_gpu.zig").Sums = .{ .ref = t.sums(f.get(.act_sums)), .stride = sums(f, .act_sums, s.rows).stride };
+            const down_sums: ?@import("quant_gpu.zig").Sums = if (s.reduce == null) act_sums else null;
+            if (seam_b) |sm| try m.kernels.quant(lane.enc, layer.down, down_in, down_sums, f.get(.dims), sm.ref, s.rows) else try m.kernels.quant(lane.enc, layer.down, down_in, down_sums, t.dims, t.at(f.get(.output), h), t.n);
+            lane.enc.barrier();
+            if (seam_b) |sm| {
+                s.reduce.?.rowsOut(&e, sm, f.get(.output), s.rows, layer.down.n, h);
+                lane.enc = e;
+                if (s.reduce.?.broken()) return error.PairFailed;
+                e.barrier();
+            }
         }
         if (layer.moe) |*mo| {
             // the shared expert's rows in f.output take the routed experts' weighted rows and the shared gate
