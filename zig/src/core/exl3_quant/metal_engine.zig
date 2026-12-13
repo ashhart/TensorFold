@@ -126,11 +126,11 @@ pub const Quantizer = struct {
     }
 
     fn dispatchViterbi(self: *const Quantizer, enc: mtl.ComputeEncoder, w_in: mtl.Buffer, w_hat: mtl.Buffer, trellis: mtl.Buffer, args: md.ViterbiArgs, fast_sram: bool) void {
-        md.dispatchViterbi(&self.pipes, self.lut_buf, self.cost_a_buf, self.cost_b_buf, self.pred_buf.?, enc, w_in, w_hat, trellis, args, fast_sram);
+        md.dispatchViterbi(&self.pipes, self.lut_buf, self.cost_a_buf, self.cost_b_buf, self.pred_buf.?, null, enc, w_in, w_hat, trellis, args, fast_sram);
     }
 
     fn encodeViterbiStrip(self: *const Quantizer, enc: mtl.ComputeEncoder, w_in: mtl.Buffer, w_hat: mtl.Buffer, trellis: mtl.Buffer, n: usize, strip_row: u32, hat_row: u32, tile_row_base: usize, batch: usize, width: params.Width, codebook: params.Codebook, q_stride: usize, write_deq: bool, fast_sram: bool) void {
-        md.encodeViterbiStrip(&self.pipes, self.lut_buf, self.cost_a_buf, self.cost_b_buf, self.pred_buf.?, enc, w_in, w_hat, trellis, n, strip_row, hat_row, tile_row_base, batch, width, codebook, q_stride, write_deq, fast_sram);
+        md.encodeViterbiStrip(&self.pipes, self.lut_buf, self.cost_a_buf, self.cost_b_buf, self.pred_buf.?, null, enc, w_in, w_hat, trellis, n, strip_row, hat_row, tile_row_base, batch, width, codebook, q_stride, write_deq, fast_sram);
     }
 
     /// Runs GPU 2D 128-point normalized FWHT on a host [k, n] fp32 buffer (rows then cols).
@@ -549,7 +549,7 @@ pub const Quantizer = struct {
                 var chunk: usize = 0;
                 while (sb > 0 and chunk < 16) : (chunk += 1) {
                     sb -= 1;
-                    md.encodeLdlqSuperblock(&self.pipes, self.lut_buf, self.cost_a_buf, self.cost_b_buf, self.pred_buf.?, enc, t_buf_opt.?, p.u_buf_opt.?, p.w_rot_buf, p.w_hat_buf, p.trellis_buf, p.k_pad, p.n_pad, sb, p.batch, p.opts.width, p.opts.codebook, p.q_stride, p.opts.fast_sram);
+                    md.encodeLdlqSuperblock(&self.pipes, self.lut_buf, self.cost_a_buf, self.cost_b_buf, self.pred_buf.?, null, enc, t_buf_opt.?, p.u_buf_opt.?, p.w_rot_buf, p.w_hat_buf, p.trellis_buf, p.k_pad, p.n_pad, sb, p.batch, p.opts.width, p.opts.codebook, p.q_stride, p.opts.fast_sram);
                 }
                 enc.end();
                 cmd.commit();

@@ -14,7 +14,7 @@ struct TfExl3qViterbiArgs {
   uint write_deq;       // Non-zero to scatter dequantized FP32 values into w_hat.
   uint codebook;        // 0 = inst3, 1 = mcg, 2 = mul1.
   uint pred_pack_shift; // 2 = 2-bit (max_k <= 2), 1 = 4-bit (max_k <= 4), 0 = 8-bit (max_k > 4).
-  uint _pad2;           // Reserved (0), pads struct to 48 bytes.
+  uint flags;           // Bit 0 = use row_weights[row_base + p_row], pads struct to 48 bytes.
 };
 
 // Exact EXL3 codebook arithmetic with a single FP16 round per state, bit-identical to exl3_format.zig.
@@ -75,6 +75,7 @@ inline float tf_exl3q_dp_step_cb(const device CostT* cur,
                                  device CostT* nxt,
                                  device uchar* pred_row,
                                  float target,
+                                 float sqrt_w,
                                  float prev_min,
                                  uint k,
                                  uint pred_pack_shift,
@@ -83,7 +84,9 @@ inline float tf_exl3q_dp_step_cb(const device CostT* cur,
   const uint q_count = 1u << (16u - k);
   const uint branch = 1u << k;
   const float abs_t = fabs(target);
-  const float ob = (sizeof(CostT) == 2 && abs_t > 4.5f) ? ((abs_t - 4.5f) * (abs_t - 4.5f)) : 0.0f;
+  const float ob = (sizeof(CostT) == 2 && abs_t > 4.5f) ? ((abs_t - 4.5f) * (abs_t - 4.5f) * sqrt_w * sqrt_w) : 0.0f;
+  const float neg_sw = -sqrt_w;
+  const float sw_t = target * sqrt_w;
   float local_min = INFINITY;
 
   for (uint q_group = 0u; q_group < q_count; q_group += 256u) {
@@ -116,7 +119,7 @@ inline float tf_exl3q_dp_step_cb(const device CostT* cur,
       const uint s = s_base + offset;
       const uint src_lane = offset >> k;
       const float bc = simd_shuffle(best_cost, ushort(src_lane));
-      const float diff = target - float(tf_exl3q_value_cb<Cb>(ushort(s)));
+      const float diff = fma(float(tf_exl3q_value_cb<Cb>(ushort(s))), neg_sw, sw_t);
       const float total = fma(diff, diff, bc) - ob;
       if (sizeof(CostT) == 2) {
         const half h_stored = (total < INFINITY) ? half(fmin(total, 60000.0f)) : half(INFINITY);
@@ -136,6 +139,7 @@ inline float tf_exl3q_dp_step(const device CostT* cur,
                               device CostT* nxt,
                               device uchar* pred_row,
                               float target,
+                              float sqrt_w,
                               float prev_min,
                               uint k,
                               uint codebook,
@@ -144,14 +148,14 @@ inline float tf_exl3q_dp_step(const device CostT* cur,
                               uint lane) {
   if (codebook == 2u) {
     return tf_exl3q_dp_step_cb<CostT, RecordPred, 2u>(
-        cur, nxt, pred_row, target, prev_min, k, pred_pack_shift, sg, lane);
+        cur, nxt, pred_row, target, sqrt_w, prev_min, k, pred_pack_shift, sg, lane);
   }
   if (codebook == 1u) {
     return tf_exl3q_dp_step_cb<CostT, RecordPred, 1u>(
-        cur, nxt, pred_row, target, prev_min, k, pred_pack_shift, sg, lane);
+        cur, nxt, pred_row, target, sqrt_w, prev_min, k, pred_pack_shift, sg, lane);
   }
   return tf_exl3q_dp_step_cb<CostT, RecordPred, 0u>(
-      cur, nxt, pred_row, target, prev_min, k, pred_pack_shift, sg, lane);
+      cur, nxt, pred_row, target, sqrt_w, prev_min, k, pred_pack_shift, sg, lane);
 }
 
 // Shared 2-pass tail-biting 65,536-state Viterbi implementation parameterized by DP cost type (half or float).
@@ -163,11 +167,13 @@ inline void tf_exl3q_viterbi_impl(const device float* w_in,
                                   device CostT* cost_b_buf,
                                   device uchar* pred_buf,
                                   constant TfExl3qViterbiArgs& a,
+                                  const device float* row_weights,
                                   uint tid,
                                   uint lane,
                                   uint sg,
                                   uint tg,
                                   threadgroup float* tg_target,
+                                  threadgroup float* tg_row_sw,
                                   threadgroup float* tg_sg_min,
                                   threadgroup float* tg_val,
                                   threadgroup uint* tg_idx,
@@ -199,6 +205,9 @@ inline void tf_exl3q_viterbi_impl(const device float* w_in,
   const uint p_row = 2u * (pl & 3u) + (pj & 1u) + 8u * ((pj >> 1) & 1u);
   const uint p_col = (pl >> 2) + 8u * (pj >> 2);
   tg_target[tid] = w_in[ulong(row_base + p_row) * ulong(a.n) + ulong(col_base + p_col)];
+  if (tid < 16u) {
+    tg_row_sw[tid] = (a.flags & 1u) ? sqrt(clamp(row_weights[row_base + tid], 0.25f, 4.0f)) : 1.0f;
+  }
 
   const uint q_stride_bytes = a.q_stride >> a.pred_pack_shift;
   device CostT* cost_a = cost_a_buf + ulong(tg) * 65536ul;
@@ -217,8 +226,9 @@ inline void tf_exl3q_viterbi_impl(const device float* w_in,
   const uint p_start = (sizeof(CostT) == 2) ? 128u : 192u;
   for (uint p = p_start; p < 256u; ++p) {
     const uint k = tf_exl3q_step_bits(a.halves, p);
+    const uint pr = 2u * ((p >> 3) & 3u) + (p & 1u) + 8u * ((p >> 1) & 1u);
     const float lmin = tf_exl3q_dp_step<CostT, false>(
-        cur, nxt, pred_tile, tg_target[p], prev_min, k, a.codebook, a.pred_pack_shift, sg, lane);
+        cur, nxt, pred_tile, tg_target[p], tg_row_sw[pr], prev_min, k, a.codebook, a.pred_pack_shift, sg, lane);
     const float smin = simd_min(lmin);
     const uint slot = (p & 1u) * 8u;
     if (lane == 0u) tg_sg_min[slot + sg] = smin;
@@ -269,8 +279,9 @@ inline void tf_exl3q_viterbi_impl(const device float* w_in,
   for (uint p = 0u; p < 256u; ++p) {
     const uint k = tf_exl3q_step_bits(a.halves, p);
     device uchar* pred_row = pred_tile + ulong(p) * ulong(q_stride_bytes);
+    const uint pr = 2u * ((p >> 3) & 3u) + (p & 1u) + 8u * ((p >> 1) & 1u);
     const float lmin = tf_exl3q_dp_step<CostT, true>(
-        cur, nxt, pred_row, tg_target[p], prev_min, k, a.codebook, a.pred_pack_shift, sg, lane);
+        cur, nxt, pred_row, tg_target[p], tg_row_sw[pr], prev_min, k, a.codebook, a.pred_pack_shift, sg, lane);
     const float smin = simd_min(lmin);
     const uint slot = (p & 1u) * 8u;
     if (lane == 0u) tg_sg_min[slot + sg] = smin;
@@ -343,20 +354,22 @@ inline void tf_exl3q_viterbi_impl(const device float* w_in,
     device half* cost_b_buf [[buffer(5)]],
     device uchar* pred_buf [[buffer(6)]],
     constant TfExl3qViterbiArgs& a [[buffer(7)]],
+    const device float* row_weights [[buffer(8)]],
     uint tid [[thread_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint tg [[threadgroup_position_in_grid]]) {
   (void)lut;
   threadgroup float tg_target[256];
+  threadgroup float tg_row_sw[16];
   threadgroup float tg_sg_min[16];
   threadgroup float tg_val[256];
   threadgroup uint tg_idx[256];
   threadgroup ushort tg_emitted[256];
   threadgroup uint tg_words32[64];
   tf_exl3q_viterbi_impl<half>(
-      w_in, w_hat, trellis_out, cost_a_buf, cost_b_buf, pred_buf, a, tid, lane, sg, tg,
-      tg_target, tg_sg_min, tg_val, tg_idx, tg_emitted, tg_words32);
+      w_in, w_hat, trellis_out, cost_a_buf, cost_b_buf, pred_buf, a, row_weights, tid, lane, sg, tg,
+      tg_target, tg_row_sw, tg_sg_min, tg_val, tg_idx, tg_emitted, tg_words32);
 }
 
 // Exact FP32 DP cost entry point (> 4 bpw; 256 KiB/tile per cost buffer). Grid: (batch_tiles, 1, 1), TG: (256, 1, 1).
@@ -369,18 +382,20 @@ inline void tf_exl3q_viterbi_impl(const device float* w_in,
     device float* cost_b_buf [[buffer(5)]],
     device uchar* pred_buf [[buffer(6)]],
     constant TfExl3qViterbiArgs& a [[buffer(7)]],
+    const device float* row_weights [[buffer(8)]],
     uint tid [[thread_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint tg [[threadgroup_position_in_grid]]) {
   (void)lut;
   threadgroup float tg_target[256];
+  threadgroup float tg_row_sw[16];
   threadgroup float tg_sg_min[16];
   threadgroup float tg_val[256];
   threadgroup uint tg_idx[256];
   threadgroup ushort tg_emitted[256];
   threadgroup uint tg_words32[64];
   tf_exl3q_viterbi_impl<float>(
-      w_in, w_hat, trellis_out, cost_a_buf, cost_b_buf, pred_buf, a, tid, lane, sg, tg,
-      tg_target, tg_sg_min, tg_val, tg_idx, tg_emitted, tg_words32);
+      w_in, w_hat, trellis_out, cost_a_buf, cost_b_buf, pred_buf, a, row_weights, tid, lane, sg, tg,
+      tg_target, tg_row_sw, tg_sg_min, tg_val, tg_idx, tg_emitted, tg_words32);
 }
