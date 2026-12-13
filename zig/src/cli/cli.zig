@@ -44,7 +44,7 @@ const usage =
     \\       tensorfold exl3 inspect DIR
     \\       tensorfold log [list|show ID|follow] [PATH] [--json]   (the request journal, read-only)
     \\       tensorfold setup <claude-code|cursor|codex|opencode|aider|cline> [--url URL] [--model MODEL] [--json]
-    \\       tensorfold tune --catalog|--show|--reset|--verify-profile PATH [--json]
+    \\       tensorfold tune --catalog|--show|--reset|--verify-profile PATH|--verify-recipe PATH [--json]
     \\       tensorfold verify --model MODEL [--url URL] [--checks LIST] [--out PATH] [--json]
     \\       tensorfold verify --check-seal FILE.json [--json]
     \\

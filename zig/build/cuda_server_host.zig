@@ -26,6 +26,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     _ = @import("server.zig").addTo(b, pair_server, host, .debug);
     b.step("test-pair-health-host", "Pair failure status, public health and follower owner shutdown without sockets").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pair_server, .filters = &.{"pair failure:"} })).step);
     const server_json = @import("server.zig").addTo(b, server_tests, host, .debug);
+    b.step("test-tune-serve-host", "tensorfold tune's serve recipe step, reply reading and --run arguments without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "tune startup:", "tune serve:", "tune run:" } })).step);
     b.step("test-cache-why-host", "Cache miss metadata, metrics and unchanged replies with diagnostics off").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"cache why:"} })).step);
     // the server tests compile the real server's module, build_options included, so a route's release analyzes too
     server_tests.addOptions("build_options", build_options);

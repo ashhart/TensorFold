@@ -143,6 +143,8 @@ NAMED: dict[tuple[str, str], tuple[str, ...] | str] = {
     ("zig/src/platform/environment.zig", "environment.get(r.name)"): "registry",
     ("zig/src/platform/environment.zig", "environment.get(canonical)"): "registry",
     ("zig/src/platform/tune_catalog.zig", "environment.parse(k.name,value)"): "registry",
+    # a recipe's settings: catalog names only, each a validated registry rule (tune_registry.checkOverride)
+    ("zig/src/server/tune_startup.zig", "started.get(name)"): "registry",
     ("zig/src/platform/optional_libraries.zig", "Sys.getenv(name)"): ("TENSORFOLD_LIBTURBOJPEG", "TENSORFOLD_LIBWEBP",
                                                                     "TENSORFOLD_LIBPDFIUM", "TENSORFOLD_AOTRITON",
                                                                     "MCDMA_RPC_LIBRARY", "TENSORFOLD_LIBMP3LAME",
