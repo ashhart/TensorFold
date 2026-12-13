@@ -403,3 +403,49 @@ test "an unwarped RGB picture's bytes are the output, and every u8, size and alp
     defer want.deinit(a);
     try std.testing.expect(std.mem.eql(u8, want.pixels, got.pixels));
 }
+
+test "issue #7873 dimensions and A4 600 dpi scans fit raised limits while defaults refuse them" {
+    try std.testing.expectError(error.Oversized, picture.fits(4576, 3900));
+    try (picture.Limits{ .pixels = 20_000_000 }).fits(4576, 3900);
+    try (picture.Limits{ .pixels = 32 << 20 }).fits(4576, 3900);
+    try std.testing.expectError(error.Oversized, picture.fits(4960, 7016));
+    try (picture.Limits{ .pixels = 40_000_000 }).fits(4960, 7016);
+}
+
+test "sys.picture_limits scopes nest, restore defaults, reach picture.decode and keep bomb_pixels" {
+    const pl = @import("sys").picture_limits;
+    try std.testing.expectEqual(picture.Limits{}, picture.effectiveLimits());
+    {
+        const outer = pl.enter(.{ .side = 16384, .pixels = 40_000_000 });
+        defer outer.deinit();
+        try std.testing.expectEqual(picture.Limits{ .side = 16384, .pixels = 40_000_000 }, picture.effectiveLimits());
+        {
+            const inner = pl.enter(.{ .side = 2048, .pixels = 2_000_000 });
+            defer inner.deinit();
+            try std.testing.expectEqual(picture.Limits{ .side = 2048, .pixels = 2_000_000 }, picture.effectiveLimits());
+        }
+        try std.testing.expectEqual(picture.Limits{ .side = 16384, .pixels = 40_000_000 }, picture.effectiveLimits());
+    }
+    try std.testing.expectEqual(picture.Limits{}, picture.effectiveLimits());
+
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const golden = try goldens(arena);
+    const png_bytes = for (golden.cases) |case| {
+        if (case.problem != null or case.width * case.height <= 1) continue;
+        const bytes = (try payload(arena, case.url)) orelse continue;
+        if (picture.sniff(bytes) == .png) break bytes;
+    } else return error.TestUnexpectedResult;
+    {
+        const tight = pl.enter(.{ .side = 1, .pixels = 1 });
+        defer tight.deinit();
+        try std.testing.expectError(error.Oversized, picture.decode(std.testing.io, std.testing.allocator, png_bytes));
+    }
+    var decoded = try picture.decode(std.testing.io, std.testing.allocator, png_bytes);
+    decoded.deinit(std.testing.allocator);
+
+    const past_bomb = pl.enter(.{ .side = 100_000, .pixels = 100_000_000 });
+    defer past_bomb.deinit();
+    try std.testing.expectError(error.Invalid, picture.effectiveLimits().fits(9000, 10000));
+}
