@@ -41,3 +41,20 @@ test "dense3 K2=16: geometry equals the K2=12 sibling declared for the same WK a
         try std.testing.expectEqual(@as(usize, 1), found);
     }
 }
+
+test "dense3 K2=16: the current registry retains both sides of the pending-record carry" {
+    const all = @import("registry_joins.zig").all_cuda;
+    const current = @import("gdn_vsplit_records.zig").records;
+    for (records ++ current) |wanted| {
+        var found: usize = 0;
+        for (all) |entry| {
+            if (!std.mem.eql(u8, entry.launch.image, wanted.launch.image) or !std.mem.eql(u8, entry.launch.symbol, wanted.launch.symbol)) continue;
+            found += 1;
+            try std.testing.expectEqualDeep(wanted.launch, entry.launch);
+        }
+        try std.testing.expectEqual(@as(usize, 1), found);
+    }
+    for (records) |entry| inline for (.{ limits.Nvcc{ .major = 13, .minor = 4 }, limits.Nvcc{ .major = 13, .minor = 5 } }) |compiler| {
+        try std.testing.expectEqualDeep(registry.none, registry.usageFor(entry, compiler));
+    };
+}
