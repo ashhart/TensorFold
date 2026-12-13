@@ -5,6 +5,18 @@ import copy
 import hashlib
 
 
+LEGS = ("fresh", "repeat", "suffix", "prefix")
+
+
+def validate_lengths(raw, total: int) -> list[int]:
+    """A receipt preserves four nonempty ordered replies and exactly all its flat token IDs."""
+    if not isinstance(raw, list) or len(raw) != len(LEGS):
+        raise ValueError("raw tail receipt requires four reply lengths")
+    if any(type(length) is not int or length < 1 for length in raw) or sum(raw) != total:
+        raise ValueError("raw tail reply lengths do not partition token_ids")
+    return list(raw)
+
+
 def usage(reply: dict) -> tuple[int, int]:
     """The prompt and cached token counts a raw completion reports."""
     counts = reply["usage"]
@@ -61,6 +73,7 @@ def run(send, body: dict, sentences: int, grid: int, check, witness: str | None 
         raise ValueError("raw tail replies disagree on carrying a kernel output receipt")
     result["usage"]["completion_tokens"] = len(ids)
     runtime["tail_scenario"] = {
+        "reply_lengths": [len(step["receipt"]["ids"]) for step in (fresh, repeat, suffix, prefix)],
         "grid": grid, "prompt_tokens": length, "repeat_cached": repeat["usage"][1],
         "suffix_cached": suffix["usage"][1], "prefix_cached": prefix["usage"][1], "witness": witness,
     }
