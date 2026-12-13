@@ -102,18 +102,19 @@ pub fn gluTwin(k: anytype, m: row.simd.Matrix, width: u32) !bool {
     return ok;
 }
 
-/// Checks tf_sq_nrm's staged norm_xs row against `normShift` + the scalar twin once per [n, k, shift].
-pub fn nrmTwin(k: anytype, m: row.simd.Matrix, width: u32, shift: bool) !bool {
-    const key = .{ m.n, m.k, @intFromBool(shift) };
+/// Checks tf_sq_nrm's staged norm_xs row against `normShift` + the scalar twin once per [n, k, shift, has_r].
+pub fn nrmTwin(k: anytype, m: row.simd.Matrix, width: u32, shift: bool, has_r: bool) !bool {
+    const key = .{ m.n, m.k, @intFromBool(shift), @intFromBool(has_r) };
     if (k.nrm_twins.get(key)) |ok| return ok;
-    const ok = try nrmExact(k, m, width, shift);
+    const ok = try nrmExact(k, m, width, shift, has_r);
     if (!ok) std.log.info("qwen27: {d}x{d} keeps the norm dispatch (the fused nrm scalar's bits differ on this chip)", .{ m.n, m.k });
     try k.nrm_twins.put(k.allocator, key, ok);
     return ok;
 }
 
 /// normShift + tf_sq_scalar vs tf_sq_nrm on one H + R pair, at 1 and 2 rows: OUT and HO must match exactly.
-fn nrmExact(k: anytype, m: row.simd.Matrix, width: u32, shift: bool) !bool {
+/// `has_r` picks the input_norm kernel kind for the reference side (no residual, no combined write).
+fn nrmExact(k: anytype, m: row.simd.Matrix, width: u32, shift: bool, has_r: bool) !bool {
     if (k.simd == null) k.simd = try row.simd.Pipelines.load(k.device);
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
@@ -150,11 +151,11 @@ fn nrmExact(k: anytype, m: row.simd.Matrix, width: u32, shift: bool) !bool {
         dims.slice(i32, 2)[1] = @intCast(gpu.padded(@intCast(rows)));
         const cb = queue.commandBuffer();
         const e = cb.compute(.serial);
-        try k.normShift(e, .{ .buffer = hbuf, .offset = 0 }, .{ .buffer = rbuf, .offset = 0 }, .{ .buffer = wt, .offset = 0 }, .{ .buffer = eps, .offset = 0 }, .{ .buffer = dims, .offset = 0 }, .{ .buffer = hos[0], .offset = 0 }, .{ .buffer = xos[0], .offset = 0 }, .{ .buffer = xs, .offset = 0 }, width, @intCast(rows), shift);
+        try k.normShift(e, .{ .buffer = hbuf, .offset = 0 }, if (has_r) .{ .buffer = rbuf, .offset = 0 } else null, .{ .buffer = wt, .offset = 0 }, .{ .buffer = eps, .offset = 0 }, .{ .buffer = dims, .offset = 0 }, .{ .buffer = hos[0], .offset = 0 }, .{ .buffer = xos[0], .offset = 0 }, .{ .buffer = xs, .offset = 0 }, width, @intCast(rows), shift);
         e.barrier();
         row.simd.encode(e, try row.simd.call(&k.simd.?, m.n, m.k, rows, true, false, 0), m, xos[0], 0, outs[0], 0);
         e.barrier();
-        row.simd.encodeNrm(e, try row.simd.callNrm(&k.simd.?, m.n, m.k, rows, 0, shift), m, hbuf, 0, outs[1], 0, rbuf, 0, wt, 0, eps, 0, hos[1], 0);
+        row.simd.encodeNrm(e, try row.simd.callNrm(&k.simd.?, m.n, m.k, rows, 0, shift, has_r), m, hbuf, 0, outs[1], 0, rbuf, 0, wt, 0, eps, 0, hos[1], 0);
         e.end();
         cb.commit();
         cb.wait();
@@ -163,7 +164,7 @@ fn nrmExact(k: anytype, m: row.simd.Matrix, width: u32, shift: bool) !bool {
             return error.SimdCheckFailed;
         }
         if (!std.mem.eql(u16, outs[0].slice(u16, rows * m.n), outs[1].slice(u16, rows * m.n))) return false;
-        if (!std.mem.eql(u16, hos[0].slice(u16, rows * width), hos[1].slice(u16, rows * width))) return false;
+        if (has_r and !std.mem.eql(u16, hos[0].slice(u16, rows * width), hos[1].slice(u16, rows * width))) return false;
     }
     return true;
 }
