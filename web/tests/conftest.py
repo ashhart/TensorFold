@@ -33,8 +33,9 @@ else:
 
     @pytest.fixture(autouse=True)
     def _no_discrete_card(monkeypatch):
-        """The memory panel's card row reads the real card; tests see a machine without one unless they set it."""
+        """The memory panel's card row and AMD detection read the real machine; tests see neither unless they set it."""
 
         from tensorfold_web import machine
 
         monkeypatch.setattr(machine, "card_memory", lambda _m: None)
+        monkeypatch.setattr(machine, "SYSFS", machine.Path("/nonexistent-sysfs"))
