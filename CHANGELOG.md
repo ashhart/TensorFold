@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Tests: hold the first background Responses turn while replaying a queued turn to eliminate a parallel CI timing flake.
+
 Flash Next HIP: transpose exact index-score reductions with isolated four-head replacement controls.
 
 qwen3_5(cuda): add opt-in TAIL, ANCHOR, and INLINE prompt checkpoint edges (default off)
