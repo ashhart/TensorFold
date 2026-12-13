@@ -537,8 +537,9 @@ pub fn readoutHc(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize, keep: parts.H
 
 /// Whether routed NVFP4 down projection writes fused weighted-sum s.moe_f32 [n, 2048] directly.
 /// Empirically verified on Thor sm_110a: V15 `SHIP_c2a0` defaults to DN_Y16_v13 + wb_moe16; opt-in V15-P1
-/// (`TF_THOR_V15_MOE_DN_SUM=1`) or V15.1 single-band (`TF_THOR_V151_MOE_DN_SUM_B1=1` FP32 /
-/// `TF_THOR_V151_MOE_DN_SUM_BF16=1` native BF16x2 REDG) activates fused DN_SUM across all n >= 512 (incl. 32K).
+/// (`TF_THOR_V15_MOE_DN_SUM=1`), V15.1 single-band (`TF_THOR_V151_MOE_DN_SUM_B1=1` FP32 /
+/// `TF_THOR_V151_MOE_DN_SUM_BF16=1` native BF16x2 REDG), or V16.1 L2-resident 16 MiB FP32->BF16 scratch tile
+/// (`TF_THOR_V161_MOE_DN_L2SUM=1`, `n >= 2048`) activates fused DN_SUM across prompt prefills (incl. 32K).
 /// Explicit `TF_THOR_MOE_FUSED_SUM=0` still acts as a hard kill switch.
 pub fn wantsMoeFusedSum(pass: anytype, world: usize, n: usize, pt: usize, l: cuda.experts.Layer) bool {
     if (!thor_hc.is_d8 or !isPrompt(pass)) return false;
@@ -550,10 +551,15 @@ pub fn wantsMoeFusedSum(pass: anytype, world: usize, n: usize, pt: usize, l: cud
     const th = pass.k.thor_hc orelse return false;
     const t = pass.k.thor orelse return false;
     const v151_b1_on = if (@hasField(@TypeOf(t), "v151_dn_sum_b1_on")) t.v151_dn_sum_b1_on else false;
-    const v151_bf16_on = wantsMoeFusedSumBf16(pass);
+    const v161_l2sum_on = wantsMoeFusedSumL2(pass) and n >= cuda.thor_experts.Thor.v161_l2sum_min_rows;
+    const v151_bf16_on = if (@hasField(@TypeOf(t), "v151_dn_sum_bf16_on"))
+        (t.v151_dn_sum_bf16_on and t.hasW4A4SumBf16V151() and th.hasWbMoeSumBf16())
+    else
+        false;
+    const moe_bf16_on = v161_l2sum_on or v151_bf16_on;
     const v15_env = if (std.c.getenv("TF_THOR_V15_MOE_DN_SUM")) |v| std.mem.span(v) else null;
     const v15_master = if (std.c.getenv("TF_THOR_V15")) |v| std.mem.span(v) else null;
-    const v15_on = thor_hc.v13MasterFlag(v15_env, v15_master) or v151_b1_on or v151_bf16_on;
+    const v15_on = thor_hc.v13MasterFlag(v15_env, v15_master) or v151_b1_on or moe_bf16_on;
     const raw_env = if (std.c.getenv("TF_THOR_MOE_FUSED_SUM")) |v| std.mem.span(v) else null;
     if (v15_on) {
         if (raw_env) |v| {
@@ -564,9 +570,10 @@ pub fn wantsMoeFusedSum(pass: anytype, world: usize, n: usize, pt: usize, l: cud
     } else {
         if (n > 16384) return false;
     }
-    if (if (v151_bf16_on) !th.hasWbMoeSumBf16() else th.wb_moe_sum == null) return false;
+    if (if (moe_bf16_on) !th.hasWbMoeSumBf16() else th.wb_moe_sum == null) return false;
     // Window #10 silicon proof: v12 native pre-packed DN_Y16 + GRAPH2 S=640 moe16 beats un-synchronized BandedSUM.
-    // Under V15.1 (`TF_THOR_V151_MOE_DN_SUM_B1=1` / `_BF16=1`), single-band B=1 2-CTA DN_SUM eliminates 85.4 GB y16 bounce!
+    // Under V16.1 (`TF_THOR_V161_MOE_DN_L2SUM=1`), a single <= 16 MiB L2-resident FP32 tile eliminates 85.9 GB y16
+    // bounce with strictly lossless exact FP32 accumulation + L2-hot BF16 flush into wb_moe_sum_bf16!
     if (comptime @hasDecl(@TypeOf(t), "hasW4A4Y16V12")) if (!v15_on and raw_env == null and t.hasW4A4Y16V12()) return false;
     if (@hasField(@TypeOf(t), "down_w4_sum") and t.down_w4_sum == null) return false;
     if (pass.hooks.keep != null or pass.hooks.moe_add != null) return false;
@@ -574,9 +581,21 @@ pub fn wantsMoeFusedSum(pass: anytype, world: usize, n: usize, pt: usize, l: cud
     return world == 1 and n >= 512 and pass.s.slots == wt.slots and pt >= 64 and cuda.thor_experts.Thor.takes(l, .down_f32);
 }
 
-/// True when V15.1 single-band native BF16x2 REDG DN_SUM (`TF_THOR_V151_MOE_DN_SUM_BF16=1`) is requested and
-/// both `tf_thor_down_w4a4_sum_bf16_v151` and `tf_thor_hc_wb_moe_sum_bf16*_d8` are loaded in the fatbins.
+/// True when V16.1 L2-resident <= 16 MiB FP32 scratch tile -> BF16 flush+zero DN_SUM (`TF_THOR_V161_MOE_DN_L2SUM=1`)
+/// is opted in and both its V16.1 kernels and `tf_thor_hc_wb_moe_sum_bf16*_d8` are loaded in the fatbins.
+pub fn wantsMoeFusedSumL2(pass: anytype) bool {
+    if (!thor_hc.is_d8 or !isPrompt(pass)) return false;
+    if (!@hasField(@TypeOf(pass.k.*), "thor_hc") or !@hasField(@TypeOf(pass.k.*), "thor")) return false;
+    const th = pass.k.thor_hc orelse return false;
+    const t = pass.k.thor orelse return false;
+    if (!@hasField(@TypeOf(t), "v161_dn_l2sum_on")) return false;
+    return t.v161_dn_l2sum_on and t.hasW4A4SumL2V161() and th.hasWbMoeSumBf16();
+}
+
+/// True when V16.1 L2-resident FP32->BF16 DN_SUM (`TF_THOR_V161_MOE_DN_L2SUM=1`) or V15.1 single-band native
+/// BF16x2 REDG DN_SUM (`TF_THOR_V151_MOE_DN_SUM_BF16=1`) is requested and loaded alongside `wb_moe_sum_bf16`.
 pub fn wantsMoeFusedSumBf16(pass: anytype) bool {
+    if (wantsMoeFusedSumL2(pass)) return true;
     if (!thor_hc.is_d8 or !isPrompt(pass)) return false;
     if (!@hasField(@TypeOf(pass.k.*), "thor_hc") or !@hasField(@TypeOf(pass.k.*), "thor")) return false;
     const th = pass.k.thor_hc orelse return false;

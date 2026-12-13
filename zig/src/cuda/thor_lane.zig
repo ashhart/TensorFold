@@ -51,8 +51,15 @@ pub const l2_pin_env = "TF_THOR_LANE_L2_PIN";
 pub const v15_c64_tcgen05_env = "TF_THOR_V15_C64_TCGEN05";
 /// V15-C2b: explicit row-count floor override (`>= 64`) for `thor_lane` C64 tcgen05 dense projections (unset -> 128 when `TF_THOR_V15_C64_TCGEN05=1`).
 pub const v15_min_rows_env = "TF_THOR_V15_LANE_MIN_ROWS";
+/// V16.1-L4: kill all 4 legacy C64 `qmmf`/`qmmf_rht4` bypasses (`hc_down` padded-N, `shared_gate/up`, `shared_down`, MXFP8 `hc_up` K=256) at `M >= TF_THOR_V161_TCGEN05_MIN_M` (default 128; default OFF -> 100% Step-0 invariant).
+pub const v161_c64_tcgen05_env = "TF_THOR_V161_C64_TCGEN05";
+/// V16.1-L4: configurable row-count floor (`>= 64`, default 128) when `TF_THOR_V161_C64_TCGEN05=1`, keeping C1/C4/C8 (`M < 128`) on fast small-M `qmmf_rht4`.
+pub const v161_min_m_env = "TF_THOR_V161_TCGEN05_MIN_M";
 pub const default_min_rows: usize = 513;
 pub const v15_default_min_rows: usize = 128;
+pub const v161_default_min_rows: usize = 128;
+pub const v161_default_mx8_min_k: usize = 256;
+pub const v161_padded_min_n: usize = 256;
 /// Load-time pre-warmed small-M cuBLASLt autotune buckets covering C32/C64 verify (`M=128, 192, 256, 384, 512`).
 pub const c64_buckets = [_]u64{ 128, 192, 256, 384, 512 };
 /// Lower row floor used exclusively by explicit strip-bucket calls (`takesStrip`/`runStrip`) so `S=512` and aligned tail strips stay on cuBLASLt NVFP4/MXFP8 while decode/verify stay gated by `default_min_rows=513`.
@@ -195,6 +202,12 @@ pub const MinRowsConfig = struct {
     c64_on: bool,
 };
 
+pub const V161MinRowsConfig = struct {
+    min_rows: usize,
+    c64_on: bool,
+    v161_on: bool,
+};
+
 /// Resolve V15-C2b `TF_THOR_V15_LANE_MIN_ROWS` / `TF_THOR_V15_C64_TCGEN05` alongside legacy `TF_THOR_LANE_MIN_ROWS`.
 pub fn resolveMinRows(v15_rows: ?[]const u8, v15_flag: ?[]const u8, legacy_rows: ?[]const u8) !MinRowsConfig {
     if (v15_rows) |s| {
@@ -209,6 +222,33 @@ pub fn resolveMinRows(v15_rows: ?[]const u8, v15_flag: ?[]const u8, legacy_rows:
     return .{ .min_rows = try minRowsFrom(legacy_rows), .c64_on = false };
 }
 
+/// Resolve V16.1-L4 `TF_THOR_V161_C64_TCGEN05` + `TF_THOR_V161_TCGEN05_MIN_M` on top of V15/legacy settings.
+/// Strictly invariant when `v161_flag` is unset/0 (`v161_on = false`, identical to `resolveMinRows`).
+pub fn resolveMinRowsV161(
+    v161_flag: ?[]const u8,
+    v161_min_m: ?[]const u8,
+    v15_rows: ?[]const u8,
+    v15_flag: ?[]const u8,
+    legacy_rows: ?[]const u8,
+) !V161MinRowsConfig {
+    if (optIn(v161_flag)) {
+        if (v161_min_m) |s| {
+            const n = std.fmt.parseInt(usize, s, 10) catch return error.BadThorLaneRows;
+            if (n < 64) return error.BadThorLaneRows;
+            return .{ .min_rows = n, .c64_on = true, .v161_on = true };
+        }
+        if (v15_rows) |s| {
+            const n = std.fmt.parseInt(usize, s, 10) catch return error.BadThorLaneRows;
+            if (n < 64) return error.BadThorLaneRows;
+            return .{ .min_rows = n, .c64_on = true, .v161_on = true };
+        }
+        const n = if (legacy_rows != null) try minRowsFrom(legacy_rows) else v161_default_min_rows;
+        return .{ .min_rows = n, .c64_on = true, .v161_on = true };
+    }
+    const base = try resolveMinRows(v15_rows, v15_flag, legacy_rows);
+    return .{ .min_rows = base.min_rows, .c64_on = base.c64_on, .v161_on = false };
+}
+
 pub fn mx8MinNFrom(v: ?[]const u8) usize {
     const s = v orelse return default_mx8_min_n;
     return std.fmt.parseInt(usize, s, 10) catch default_mx8_min_n;
@@ -217,6 +257,14 @@ pub fn mx8MinNFrom(v: ?[]const u8) usize {
 pub fn mx8MinKFrom(v: ?[]const u8) usize {
     const s = v orelse return default_mx8_min_k;
     return std.fmt.parseInt(usize, s, 10) catch default_mx8_min_k;
+}
+
+/// V16.1-L4 MXFP8 min-K resolver: lowers default `512 -> 256` when `TF_THOR_V161_C64_TCGEN05=1` (unlocking 80x MXFP8 `hc_up`
+/// `8192x256` on tcgen05), while respecting explicit `TF_THOR_LANE_MXFP8_MIN_K` overrides and staying `512` when OFF.
+pub fn mx8MinKFromV161(v: ?[]const u8, v161_on: bool) usize {
+    const dflt: usize = if (v161_on) v161_default_mx8_min_k else default_mx8_min_k;
+    const s = v orelse return dflt;
+    return std.fmt.parseInt(usize, s, 10) catch dflt;
 }
 
 pub fn nvfp4MinNFrom(v: ?[]const u8) usize {
@@ -494,20 +542,23 @@ inline fn streamHandle(s: Stream) u64 {
 const CachedMx8 = struct {
     buf: DeviceBuffer,
     sf_off: usize,
+    n_eff: usize = 0,
 };
 
 const CachedNvfp4 = struct {
     buf: DeviceBuffer,
     sf_off: usize,
     w_inv_gs: f32,
+    n_eff: usize = 0,
 };
 
 /// Single-reuse activation quantization cache for back-to-back sibling projections reading the same input buffer
-/// (e.g. shared_gate -> shared_up on s.mixed, ple_key -> ple_val on s.ple_emb). Guarded by 9 exact invariants
-/// including y != last_y, w.codes != last_w_codes, w.n == last_n, distinct plain vs RHT4 activation basis,
+/// (e.g. shared_gate -> shared_up on s.mixed, ple_key -> ple_val on s.ple_emb). Guarded by 10 exact invariants
+/// including stream match, y != last_y, w.codes != last_w_codes, w.n == last_n, distinct plain vs RHT4 activation basis,
 /// and invalidated immediately after 1 reuse or any non-matching call so mutated buffers never reuse stale state.
 const ActCache = struct {
     valid: bool = false,
+    stream: u64 = 0,
     x: u64 = 0,
     y: u64 = 0,
     w_codes: u64 = 0,
@@ -519,8 +570,8 @@ const ActCache = struct {
     x_sf: u64 = 0,
     kind: ActKind = .bf16,
 
-    fn matches(c: ActCache, x: u64, y: u64, w_codes: u64, ldx: usize, m: usize, n: usize, k: usize, x_q: u64, x_sf: u64, kind: ActKind) bool {
-        return c.valid and c.kind == kind and c.x == x and c.y != y and c.w_codes != w_codes and
+    fn matches(c: ActCache, stream_h: u64, x: u64, y: u64, w_codes: u64, ldx: usize, m: usize, n: usize, k: usize, x_q: u64, x_sf: u64, kind: ActKind) bool {
+        return c.valid and c.stream == stream_h and c.kind == kind and c.x == x and c.y != y and c.w_codes != w_codes and
             c.ldx == ldx and c.m == m and c.n == n and c.k == k and c.x_q == x_q and c.x_sf == x_sf;
     }
 };
@@ -574,6 +625,7 @@ pub const Thor = struct {
     autotune_on: bool = true,
     strip_autotune_on: bool = true,
     c64_tcgen05_on: bool = false,
+    v161_c64_tcgen05_on: bool = false,
     l2_pin_on: bool = true,
     stream_set_attr: ?StreamSetAttr = null,
     stream_is_capturing: ?StreamIsCapturing = null,
@@ -591,6 +643,8 @@ pub const Thor = struct {
     sms: usize,
     /// The one stream calls may come from: the unpacked weight lives in one scratch buffer.
     stream: ?u64 = null,
+    /// Scoped auxiliary stream (e.g. `cuda_batch_side.Side.stream`) strictly event-serialized with `stream` via fork/join.
+    aux_stream: ?u64 = null,
     algos: std.AutoHashMapUnmanaged(Key, lt_.Algo) = .empty,
     plans: std.AutoHashMapUnmanaged(Key, Plan) = .empty,
     /// Pre-swizzled MXFP8 weights cached once at load (keyed by w.codes), eliminating per-chunk repackMx8 DRAM bounce.
@@ -611,16 +665,19 @@ pub const Thor = struct {
     pub fn open(d: *const Driver) !?*Thor {
         if (!kernels.available) return null;
         if ((try d.capability(0)) != capability) return null;
-        const rows_cfg = try resolveMinRows(
+        const rows_cfg = try resolveMinRowsV161(
+            if (std.c.getenv(v161_c64_tcgen05_env)) |v| std.mem.span(v) else null,
+            if (std.c.getenv(v161_min_m_env)) |v| std.mem.span(v) else null,
             if (std.c.getenv(v15_min_rows_env)) |v| std.mem.span(v) else null,
             if (std.c.getenv(v15_c64_tcgen05_env)) |v| std.mem.span(v) else null,
             if (std.c.getenv(rows_env)) |v| std.mem.span(v) else null,
         );
         const min_rows = rows_cfg.min_rows;
         const c64_tcgen05_on = rows_cfg.c64_on;
+        const v161_c64_tcgen05_on = rows_cfg.v161_on;
         const mx8_wanted = enabled(if (std.c.getenv(mx8_gemm_env)) |v| std.mem.span(v) else null);
         const mx8_min_n = mx8MinNFrom(if (std.c.getenv(mx8_min_n_env)) |v| std.mem.span(v) else null);
-        const mx8_min_k = mx8MinKFrom(if (std.c.getenv(mx8_min_k_env)) |v| std.mem.span(v) else null);
+        const mx8_min_k = mx8MinKFromV161(if (std.c.getenv(mx8_min_k_env)) |v| std.mem.span(v) else null, v161_c64_tcgen05_on);
         const nvfp4_min_n = nvfp4MinNFrom(if (std.c.getenv(nvfp4_min_n_env)) |v| std.mem.span(v) else null);
         const nvfp4_min_k = nvfp4MinKFrom(if (std.c.getenv(nvfp4_min_k_env)) |v| std.mem.span(v) else null);
         const max_cache_bytes = cacheBytesFrom(
@@ -734,6 +791,7 @@ pub const Thor = struct {
             .autotune_on = autotune_on,
             .strip_autotune_on = strip_autotune_on,
             .c64_tcgen05_on = c64_tcgen05_on,
+            .v161_c64_tcgen05_on = v161_c64_tcgen05_on,
             .l2_pin_on = l2_pin_on,
             .stream_set_attr = if (l2_max_win > 0) set_attr else null,
             .stream_is_capturing = stream_is_capturing,
@@ -746,7 +804,7 @@ pub const Thor = struct {
         };
         active_thor.store(t, .release);
         if (mx8_on or fp4_nvfp4_on or rht4_nvfp4_on) {
-            std.log.info("thor lane: prompt rows (>= {d}) on cuBLASLt (MXFP8 N>={d} K>={d}, NVFP4 N>={d} K>={d}, cache={d} MiB, fp4_nvfp4={}, rht4_nvfp4={}, mx8_nvfp4={}, f1_epiq={}, v15_c64={})", .{
+            std.log.info("thor lane: prompt rows (>= {d}) on cuBLASLt (MXFP8 N>={d} K>={d}, NVFP4 N>={d} K>={d}, cache={d} MiB, fp4_nvfp4={}, rht4_nvfp4={}, mx8_nvfp4={}, f1_epiq={}, v15_c64={}, v161_c64={})", .{
                 min_rows,
                 mx8_min_n,
                 mx8_min_k,
@@ -758,6 +816,7 @@ pub const Thor = struct {
                 mx8_nvfp4_on,
                 f1_epiq_on,
                 c64_tcgen05_on,
+                v161_c64_tcgen05_on,
             });
         } else {
             std.log.info("thor lane: prompt rows (>= {d}) of MXFP8/BF16 lane weights on cuBLASLt ({s}=0 keeps qmmf.cu)", .{ min_rows, env });
@@ -793,11 +852,20 @@ pub const Thor = struct {
     pub fn prepare(t: *Thor, s: Stream, w: qmmf.Weight, scales: ?[]const u8, x: u64, y: u64) !bool {
         if (w.mode != .fp4 and w.mode != .mxfp8 and w.mode != .bf16 and w.mode != .rht4) return false;
         if (w.mode == .rht4 and (t.unpack_rht4 == null or w.row_scales == 0)) return false;
-        if (w.mode == .fp4 and !t.useNvfp4(t.min_rows, w)) return false;
+        const fp4_padded = w.mode == .fp4 and t.v161_c64_tcgen05_on and t.useNvfp4Padded(t.min_rows, w);
+        if (w.mode == .fp4 and !t.useNvfp4(t.min_rows, w) and !fp4_padded) return false;
         const k: usize = w.k;
         if (k % qmmf.group != 0 or w.n % 4 != 0) return false;
         if (w.mode != .fp4 and @as(usize, w.npad) * k * 2 > scratch_bytes) return false;
         if (w.mode == .mxfp8 and !exactScales(scales orelse return false, w.n, w.k)) return false;
+        if (fp4_padded) {
+            t.preparePaddedF32(s, w, x) catch return false;
+            t.act_cache.valid = false;
+            t.prequant.clearAll();
+            if (!t.hasPaddedLowPrecCached(t.min_rows, w)) return false;
+            try t.marked.put(t.gpa, w.codes, {});
+            return true;
+        }
         if (w.mode == .fp4) {
             // Plain .fp4 runs exclusively on native NVFP4 cuBLASLt (no BF16 unpack fallback); verify plan + cache first.
             if (w.n % 8 == 0) _ = t.planNvfp4(s, t.min_rows, w.n, k, .bf16) catch return false;
@@ -844,6 +912,10 @@ pub const Thor = struct {
                         if (t.planMx8Bucket(s, bm, w.n, k, .f32, b)) |_| {} else |_| {}
                     }
                 }
+            } else if (t.v161_c64_tcgen05_on and t.paddedWeightEligible(w)) {
+                // V16.1-L4: cache & pre-warm narrow/unaligned-N dense weights (`hc_down` 260->272, 80B 324->336,
+                // `mixer.down` 256->256) once at load so C64 decode/verify runs tcgen05 with zero capture allocs/syncs.
+                t.preparePaddedF32(s, w, x) catch {};
             }
             t.act_cache.valid = false;
             t.prequant.clearAll();
@@ -874,8 +946,96 @@ pub const Thor = struct {
 
     /// Whether `w` already has a pre-swizzled NVFP4 or MXFP8 weight buffer cached on device (zero graph-capture alloc/unpack).
     pub fn hasLowPrecCached(t: *const Thor, m: usize, w: qmmf.Weight) bool {
-        if (t.useNvfp4(m, w) and t.cached_nvfp4.contains(w.codes)) return true;
-        if (w.mode != .fp4 and t.useMx8(m, w) and t.cached_mx8.contains(w.codes)) return true;
+        if (t.useNvfp4(m, w)) {
+            if (t.cached_nvfp4.get(w.codes)) |c| if (c.n_eff == w.n) return true;
+        }
+        if (w.mode != .fp4 and t.useMx8(m, w)) {
+            if (t.cached_mx8.get(w.codes)) |c| if (c.n_eff == w.n) return true;
+        }
+        return false;
+    }
+
+    /// 16-aligned padded output width (`260 -> 272`, `324 -> 336`, `256 -> 256`) for cuBLASLt tcgen05 narrow-N FP32 GEMMs.
+    pub fn paddedN(w: qmmf.Weight) usize {
+        return (@as(usize, w.n) + 15) & ~@as(usize, 15);
+    }
+
+    /// True iff `w` is a narrow/unaligned-N dense projection (`hc_down` 260x8192 -> 272, 80B 324x10240 -> 336,
+    /// `mixer.down` 256x8192 -> 256) eligible for zero-padded-N cuBLASLt tcgen05 FP32 readout under `TF_THOR_V161_C64_TCGEN05=1`.
+    pub fn paddedWeightEligible(t: *const Thor, w: qmmf.Weight) bool {
+        if (!t.v161_c64_tcgen05_on) return false;
+        if (w.n < v161_padded_min_n or w.n % 4 != 0 or w.k < 2048 or w.k % 128 != 0) return false;
+        if (paddedN(w) > w.npad) return false;
+        if (t.useNvfp4(t.min_rows, w) or t.useMx8(t.min_rows, w)) return false;
+        return t.useNvfp4Padded(t.min_rows, w) or t.useMx8Padded(t.min_rows, w);
+    }
+
+    pub fn useNvfp4Padded(t: *const Thor, m: usize, w: qmmf.Weight) bool {
+        if (!t.v161_c64_tcgen05_on) return false;
+        const ok_fp4 = w.mode == .fp4 and t.fp4_nvfp4;
+        const ok_rht4 = w.mode == .rht4 and t.rht4_nvfp4 and w.row_scales != 0;
+        const ok_mx8 = w.mode == .mxfp8 and t.mx8_nvfp4;
+        if (!ok_fp4 and !ok_rht4 and !ok_mx8) return false;
+        const n_eff = paddedN(w);
+        if (w.n < v161_padded_min_n or w.n % 4 != 0 or n_eff > w.npad) return false;
+        if (w.k < 2048 or w.k < t.nvfp4_min_k or w.k % 128 != 0) return false;
+        return Nvfp4Layout.actOnly(m, w.k).total <= scratch_bytes;
+    }
+
+    pub fn useMx8Padded(t: *const Thor, m: usize, w: qmmf.Weight) bool {
+        if (!t.v161_c64_tcgen05_on) return false;
+        const ok_mode = w.mode == .mxfp8 or (w.mode == .rht4 and t.repack_rht4 != null and w.row_scales != 0);
+        if (!t.mx8_gemm or !ok_mode) return false;
+        const n_eff = paddedN(w);
+        if (w.n < v161_padded_min_n or w.n % 4 != 0 or n_eff > w.npad) return false;
+        if (w.k < 2048 or w.k < t.mx8_min_k or w.k % 128 != 0) return false;
+        return Mx8Layout.actOnly(m, w.k).total <= scratch_bytes;
+    }
+
+    pub fn hasPaddedLowPrecCached(t: *const Thor, m: usize, w: qmmf.Weight) bool {
+        const n_eff = paddedN(w);
+        if (t.useNvfp4Padded(m, w)) {
+            if (t.cached_nvfp4.get(w.codes)) |c| if (c.n_eff == n_eff) return true;
+        }
+        if (w.mode != .fp4 and t.useMx8Padded(m, w)) {
+            if (t.cached_mx8.get(w.codes)) |c| if (c.n_eff == n_eff) return true;
+        }
+        return false;
+    }
+
+    /// Scoped opt-in for an auxiliary stream (`cuda_batch_side.Side.stream`) strictly event-serialized with `t.stream`
+    /// via `fork.record -> aux.wait(fork)` and `join.record(aux) -> main.wait(join)`. Clears `act_cache` at boundaries
+    /// and evicts any unconsumed `prequant` slots belonging to the departing auxiliary stream.
+    pub fn setAuxStream(t: *Thor, s: ?Stream) void {
+        const prev = t.aux_stream;
+        const next: ?u64 = if (s) |st| streamHandle(st) else null;
+        t.act_cache.valid = false;
+        if (prev) |ph| {
+            if (next == null or next.? != ph) {
+                for (&t.prequant.slots) |*slot| {
+                    if (slot.valid and slot.stream == ph) slot.clear();
+                }
+            }
+        }
+        t.aux_stream = next;
+    }
+
+    /// Eligibility for zero-padded-N FP32 cuBLASLt tcgen05 readout (`hc_down` 260->272 at `m >= min_rows`).
+    /// Strictly requires pre-cached weight so CUDA Graph capture performs zero allocs/repacks/syncs.
+    pub fn takesPaddedF32(t: *Thor, s: Stream, m: usize, w: qmmf.Weight, ldx: usize) bool {
+        if (!t.v161_c64_tcgen05_on or m < t.min_rows or !t.marked.contains(w.codes)) return false;
+        if (!t.hasPaddedLowPrecCached(m, w)) return false;
+        if (ldx < w.k or ldx % 8 != 0) return false;
+        return t.allowsStream(s);
+    }
+
+    fn allowsStream(t: *Thor, s: Stream) bool {
+        const h = streamHandle(s);
+        if (t.aux_stream) |ah| if (ah == h) return true;
+        if (t.stream == null) t.stream = h;
+        if (t.stream.? == h) return true;
+        if (!t.warned) std.log.warn("thor lane: a second stream; its prompt rows stay on qmmf.cu", .{});
+        t.warned = true;
         return false;
     }
 
@@ -893,8 +1053,8 @@ pub const Thor = struct {
 
     /// The calls this lane takes: enough rows on a prepared weight, aligned rows, and the one stream the scratch
     /// belongs to (another stream's calls stay on qmmf.cu, said once).
-    /// Below `default_min_rows` (V15-C2b C64 tcgen05), only cached NVFP4/MXFP8 weights are taken so small-M decode/verify
-    /// never falls back to BF16 unpack or allocates during CUDA Graph capture.
+    /// Below `default_min_rows` (V15-C2b / V16.1 C64 tcgen05), only cached NVFP4/MXFP8 weights are taken so small-M
+    /// decode/verify never falls back to BF16 unpack or allocates during CUDA Graph capture.
     pub fn takes(t: *Thor, s: Stream, m: usize, w: qmmf.Weight, ldx: usize) bool {
         if (m < t.min_rows or !t.marked.contains(w.codes)) return false;
         if (t.c64_tcgen05_on and m < default_min_rows and !t.hasLowPrecCached(m, w)) return false;
@@ -912,12 +1072,7 @@ pub const Thor = struct {
     fn takesCommon(t: *Thor, s: Stream, m: usize, w: qmmf.Weight, ldx: usize) bool {
         if (w.mode == .fp4 and (!t.useNvfp4(m, w) or !t.cached_nvfp4.contains(w.codes))) return false;
         if (ldx < w.k or ldx % 8 != 0) return false;
-        const h: u64 = if (s.handle) |p| @intFromPtr(p) else 0;
-        if (t.stream == null) t.stream = h;
-        if (t.stream.? == h) return true;
-        if (!t.warned) std.log.warn("thor lane: a second stream; its prompt rows stay on qmmf.cu", .{});
-        t.warned = true;
-        return false;
+        return t.allowsStream(s);
     }
 
     /// Pre-warm and cache the strip-height cuBLASLt algorithm & plan for `(strip_m, w.n, w.k, out)` ahead of a strip loop.
@@ -1007,11 +1162,20 @@ pub const Thor = struct {
     }
 
     fn getOrCacheNvfp4(t: *Thor, s: Stream, w: qmmf.Weight) !?CachedNvfp4 {
-        if (t.cached_nvfp4.get(w.codes)) |c| return c;
-        const wb = Nvfp4Layout.weightBytes(w.n, w.k);
+        return t.getOrCacheNvfp4WithN(s, w, w.n);
+    }
+
+    fn getOrCacheNvfp4WithN(t: *Thor, s: Stream, w: qmmf.Weight, n_eff: usize) !?CachedNvfp4 {
+        if (t.cached_nvfp4.get(w.codes)) |c| {
+            return if (c.n_eff == n_eff) c else null;
+        }
+        const wb = Nvfp4Layout.weightBytes(n_eff, w.k);
         if (t.max_cache_bytes == 0 or wb.total > t.max_cache_bytes -| t.cache_bytes) return null;
         var buf = DeviceBuffer.alloc(t.d, wb.total) catch return null;
         errdefer buf.free();
+        if (n_eff != w.n) {
+            try t.d.check(t.d.api.cuMemsetD8Async(buf.ptr, 0, wb.total, s.handle), "cuMemsetD8Async(nvfp4 pad)");
+        }
         const w_q = buf.ptr;
         const w_sf = buf.ptr + wb.sf_off;
         var w_inv_gs: f32 = 1.0;
@@ -1042,23 +1206,138 @@ pub const Thor = struct {
             w_inv_gs = nvfp4_mxfp8_w_inv_gs;
             try t.quantRht4Nvfp4(s, t.scratch.ptr, w.k, w.n, w.k, w_q, w_sf, nvfp4_mxfp8_w_gs);
         }
-        const entry: CachedNvfp4 = .{ .buf = buf, .sf_off = wb.sf_off, .w_inv_gs = w_inv_gs };
+        const entry: CachedNvfp4 = .{ .buf = buf, .sf_off = wb.sf_off, .w_inv_gs = w_inv_gs, .n_eff = n_eff };
         try t.cached_nvfp4.put(t.gpa, w.codes, entry);
         t.cache_bytes += wb.total;
         return entry;
     }
 
     fn getOrCacheMx8(t: *Thor, s: Stream, w: qmmf.Weight) !?CachedMx8 {
-        if (t.cached_mx8.get(w.codes)) |c| return c;
-        const wb = Mx8Layout.weightBytes(w.n, w.k);
+        return t.getOrCacheMx8WithN(s, w, w.n);
+    }
+
+    fn getOrCacheMx8WithN(t: *Thor, s: Stream, w: qmmf.Weight, n_eff: usize) !?CachedMx8 {
+        if (t.cached_mx8.get(w.codes)) |c| {
+            return if (c.n_eff == n_eff) c else null;
+        }
+        const wb = Mx8Layout.weightBytes(n_eff, w.k);
         if (t.max_cache_bytes == 0 or wb.total > t.max_cache_bytes -| t.cache_bytes) return null;
         var buf = DeviceBuffer.alloc(t.d, wb.total) catch return null;
         errdefer buf.free();
+        if (n_eff != w.n) {
+            try t.d.check(t.d.api.cuMemsetD8Async(buf.ptr, 0, wb.total, s.handle), "cuMemsetD8Async(mx8 pad)");
+        }
         try t.repackMx8(s, w, buf.ptr, buf.ptr + wb.sf_off);
-        const entry: CachedMx8 = .{ .buf = buf, .sf_off = wb.sf_off };
+        const entry: CachedMx8 = .{ .buf = buf, .sf_off = wb.sf_off, .n_eff = n_eff };
         try t.cached_mx8.put(t.gpa, w.codes, entry);
         t.cache_bytes += wb.total;
         return entry;
+    }
+
+    /// Cache & pre-warm bucket 0 + all C64 small-M buckets (`128..512`) for a padded-N FP32 weight (`hc_down` 260->272).
+    fn preparePaddedF32(t: *Thor, s: Stream, w: qmmf.Weight, x: u64) !void {
+        const n_eff = paddedN(w);
+        if (t.useNvfp4Padded(t.min_rows, w)) {
+            if ((try t.getOrCacheNvfp4WithN(s, w, n_eff)) == null) return;
+            _ = t.planNvfp4Bucket(s, default_min_rows, n_eff, w.k, .f32, 0) catch {};
+            for (c64_buckets) |b| {
+                if (b < t.min_rows) continue;
+                _ = t.planNvfp4Bucket(s, @intCast(b), n_eff, w.k, .f32, b) catch {};
+            }
+        } else if (w.mode != .fp4 and t.useMx8Padded(t.min_rows, w)) {
+            if ((try t.getOrCacheMx8WithN(s, w, n_eff)) == null) return;
+            _ = t.planMx8Bucket(s, default_min_rows, n_eff, w.k, .f32, 0) catch {};
+            for (c64_buckets) |b| {
+                if (b < t.min_rows) continue;
+                _ = t.planMx8Bucket(s, @intCast(b), n_eff, w.k, .f32, b) catch {};
+            }
+        } else return;
+        // When autotune is disabled, execute one warmup launch into a tiny temp buffer so cuBLASLt loads the cubin before capture.
+        if (!t.autotune_on) {
+            var tmp_y = DeviceBuffer.alloc(t.d, t.min_rows * n_eff * 4) catch return;
+            defer tmp_y.free();
+            t.runPaddedF32(s, x, w.k, t.min_rows, w, tmp_y.ptr) catch {};
+        }
+    }
+
+    /// Graph-capture-safe padded-N FP32 cuBLASLt tcgen05 matmul (`y [m, paddedN(w)]` f32, rows `0..w.n-1` exact,
+    /// rows `w.n..paddedN(w)-1` zero). Requires `takesPaddedF32` (pre-cached weight, zero allocs/repacks/syncs).
+    pub fn runPaddedF32(t: *Thor, s: Stream, x: u64, ldx: usize, m: usize, w: qmmf.Weight, y: u64) !void {
+        const capturing = t.isCapturing(s);
+        if (capturing != t.last_capturing) {
+            t.act_cache.valid = false;
+            t.last_capturing = capturing;
+        }
+        const stream_h = streamHandle(s);
+        const n_eff = paddedN(w);
+        const bucket: u64 = if (m < default_min_rows) c64AutotuneBucket(m) else 0;
+        if (t.useNvfp4Padded(m, w)) {
+            if (t.cached_nvfp4.get(w.codes)) |cw| {
+                if (cw.n_eff == n_eff) {
+                    const p = try t.planNvfp4Bucket(s, m, n_eff, w.k, .f32, bucket);
+                    const lay = Nvfp4Layout.actOnly(m, w.k);
+                    const w_q = cw.buf.ptr;
+                    const w_sf = cw.buf.ptr + cw.sf_off;
+                    const act_kind: ActKind = if (w.mode == .fp4) .nvfp4_plain else .nvfp4_rht4;
+                    var x_q: u64 = 0;
+                    var x_sf: u64 = 0;
+                    if (t.prequant.consumeSlice(stream_h, x, ldx, m, w.k, act_kind)) |hit| {
+                        x_q = hit.x_q;
+                        x_sf = hit.x_sf;
+                    } else {
+                        const off = t.prequant.findDisjointOffset(lay.total, scratch_bytes) orelse blk: {
+                            t.prequant.clearOverlapping(0, lay.total);
+                            break :blk @as(usize, 0);
+                        };
+                        x_q = t.scratch.ptr + off + lay.x_q;
+                        x_sf = t.scratch.ptr + off + lay.x_sf;
+                        if (w.mode == .fp4) {
+                            try t.quantFp4Nvfp4(s, x, ldx, m, w.k, x_q, x_sf, nvfp4_act_gs);
+                        } else {
+                            try t.quantRht4Nvfp4(s, x, ldx, m, w.k, x_q, x_sf, nvfp4_act_gs);
+                        }
+                    }
+                    t.act_cache.valid = false;
+                    try t.lt.check(t.lt.api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_a_scale_pointer, &w_sf, @sizeOf(u64)), "set a scale ptr(nvfp4 pad)");
+                    try t.lt.check(t.lt.api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_b_scale_pointer, &x_sf, @sizeOf(u64)), "set b scale ptr(nvfp4 pad)");
+                    const alpha: f32 = w.scale * cw.w_inv_gs * nvfp4_act_inv_gs;
+                    const zero: f32 = 0;
+                    try t.lt.check(t.lt.api.cublasLtMatmul(t.handle, p.desc, &alpha, w_q, p.a, x_q, p.b, &zero, y, p.c, y, p.c, &p.algo, t.workspace.ptr, workspace_bytes, s.handle), "cublasLtMatmul(nvfp4 pad)");
+                    return;
+                }
+            }
+        }
+        if (w.mode != .fp4 and t.useMx8Padded(m, w)) {
+            if (t.cached_mx8.get(w.codes)) |cw| {
+                if (cw.n_eff == n_eff) {
+                    const p = try t.planMx8Bucket(s, m, n_eff, w.k, .f32, bucket);
+                    const lay = Mx8Layout.actOnly(m, w.k);
+                    const w_q = cw.buf.ptr;
+                    const w_sf = cw.buf.ptr + cw.sf_off;
+                    var x_q: u64 = 0;
+                    var x_sf: u64 = 0;
+                    if (t.prequant.consumeSlice(stream_h, x, ldx, m, w.k, .mx8)) |hit| {
+                        x_q = hit.x_q;
+                        x_sf = hit.x_sf;
+                    } else {
+                        const off = t.prequant.findDisjointOffset(lay.total, scratch_bytes) orelse blk: {
+                            t.prequant.clearOverlapping(0, lay.total);
+                            break :blk @as(usize, 0);
+                        };
+                        x_q = t.scratch.ptr + off + lay.x_q;
+                        x_sf = t.scratch.ptr + off + lay.x_sf;
+                        try t.quantMx8(s, x, ldx, m, w.k, x_q, x_sf);
+                    }
+                    t.act_cache.valid = false;
+                    try t.lt.check(t.lt.api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_a_scale_pointer, &w_sf, @sizeOf(u64)), "set a scale ptr(mx8 pad)");
+                    try t.lt.check(t.lt.api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_b_scale_pointer, &x_sf, @sizeOf(u64)), "set b scale ptr(mx8 pad)");
+                    const zero: f32 = 0;
+                    try t.lt.check(t.lt.api.cublasLtMatmul(t.handle, p.desc, &w.scale, w_q, p.a, x_q, p.b, &zero, y, p.c, y, p.c, &p.algo, t.workspace.ptr, workspace_bytes, s.handle), "cublasLtMatmul(mx8 pad)");
+                    return;
+                }
+            }
+        }
+        return error.NoAlgorithm;
     }
 
     /// y [m, n] (bf16 or fp32) = x [m, k] (rows `ldx` apart) times w, fp32 sums times w.scale, one rounding.
@@ -1104,7 +1383,7 @@ pub const Thor = struct {
                         };
                         x_q = t.scratch.ptr + off + lay.x_q;
                         x_sf = t.scratch.ptr + off + lay.x_sf;
-                        if (t.act_cache_on and t.act_cache.matches(x, y, w.codes, ldx, m, w.n, w.k, x_q, x_sf, act_kind)) {
+                        if (t.act_cache_on and t.act_cache.matches(stream_h, x, y, w.codes, ldx, m, w.n, w.k, x_q, x_sf, act_kind)) {
                             t.act_cache.valid = false;
                         } else {
                             if (w.mode == .fp4) {
@@ -1112,7 +1391,7 @@ pub const Thor = struct {
                             } else {
                                 try t.quantRht4Nvfp4(s, x, ldx, m, w.k, x_q, x_sf, nvfp4_act_gs);
                             }
-                            t.act_cache = .{ .valid = t.act_cache_on, .x = x, .y = y, .w_codes = w.codes, .ldx = ldx, .m = m, .n = w.n, .k = w.k, .x_q = x_q, .x_sf = x_sf, .kind = act_kind };
+                            t.act_cache = .{ .valid = t.act_cache_on, .stream = stream_h, .x = x, .y = y, .w_codes = w.codes, .ldx = ldx, .m = m, .n = w.n, .k = w.k, .x_q = x_q, .x_sf = x_sf, .kind = act_kind };
                         }
                     }
                     try t.lt.check(t.lt.api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_a_scale_pointer, &w_sf, @sizeOf(u64)), "set a scale ptr(nvfp4)");
@@ -1170,11 +1449,11 @@ pub const Thor = struct {
                 if (ok_layout) {
                     if (prequant_hit) {
                         t.act_cache.valid = false;
-                    } else if (!weight_in_scratch and t.act_cache_on and t.act_cache.matches(x, y, w.codes, ldx, m, w.n, w.k, x_q, x_sf, .mx8)) {
+                    } else if (!weight_in_scratch and t.act_cache_on and t.act_cache.matches(stream_h, x, y, w.codes, ldx, m, w.n, w.k, x_q, x_sf, .mx8)) {
                         t.act_cache.valid = false;
                     } else {
                         try t.quantMx8(s, x, ldx, m, w.k, x_q, x_sf);
-                        t.act_cache = .{ .valid = t.act_cache_on and !weight_in_scratch, .x = x, .y = y, .w_codes = w.codes, .ldx = ldx, .m = m, .n = w.n, .k = w.k, .x_q = x_q, .x_sf = x_sf, .kind = .mx8 };
+                        t.act_cache = .{ .valid = t.act_cache_on and !weight_in_scratch, .stream = stream_h, .x = x, .y = y, .w_codes = w.codes, .ldx = ldx, .m = m, .n = w.n, .k = w.k, .x_q = x_q, .x_sf = x_sf, .kind = .mx8 };
                     }
                     try t.lt.check(t.lt.api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_a_scale_pointer, &w_sf, @sizeOf(u64)), "set a scale ptr(mx8)");
                     try t.lt.check(t.lt.api.cublasLtMatmulDescSetAttribute(p.desc, lt_.desc_b_scale_pointer, &x_sf, @sizeOf(u64)), "set b scale ptr(mx8)");
@@ -1196,8 +1475,11 @@ pub const Thor = struct {
     pub fn tryAcquireScratch(t: *Thor, s: Stream, m: usize, k: usize, kind: ActKind) ?ScratchSlice {
         if (m < t.min_rows or k % 64 != 0) return null;
         const h = streamHandle(s);
-        if (t.stream != null and t.stream.? != h) return null;
-        if (t.stream == null) t.stream = h;
+        const on_aux = if (t.aux_stream) |ah| ah == h else false;
+        if (!on_aux) {
+            if (t.stream != null and t.stream.? != h) return null;
+            if (t.stream == null) t.stream = h;
+        }
         const rp_m = (m + 127) & ~@as(usize, 127);
         switch (kind) {
             .mx8 => {
@@ -2043,15 +2325,16 @@ test "TF_THOR_LANE: 1 on, 0 off, unset the default; and the row floor keeps deco
     try std.testing.expect(Nvfp4Layout.of(autotune_rows, 12352, 2048).total <= scratch_bytes);
     try std.testing.expect(Nvfp4Layout.of(autotune_rows, 2048, 4096).total <= scratch_bytes);
     try std.testing.expect(Nvfp4Layout.of(autotune_rows, 8192, 256).total <= scratch_bytes);
-    // Sibling activation cache matches shared_gate -> shared_up, refuses same-y / different-n / plain-vs-rht4 reuse.
-    const ac: ActCache = .{ .valid = true, .x = 0x1000, .y = 0x2000, .w_codes = 0x3000, .ldx = 2048, .m = 16384, .n = 512, .k = 2048, .x_q = 0x4000, .x_sf = 0x5000, .kind = .mx8 };
-    try std.testing.expect(ac.matches(0x1000, 0x2800, 0x3800, 2048, 16384, 512, 2048, 0x4000, 0x5000, .mx8));
-    try std.testing.expect(!ac.matches(0x1000, 0x2000, 0x3800, 2048, 16384, 512, 2048, 0x4000, 0x5000, .mx8));
-    try std.testing.expect(!ac.matches(0x1000, 0x2800, 0x3800, 2048, 16384, 12352, 2048, 0x4000, 0x5000, .mx8));
-    try std.testing.expect(!ac.matches(0x1000, 0x2800, 0x3000, 2048, 16384, 512, 2048, 0x4000, 0x5000, .mx8));
-    const ac_fp4: ActCache = .{ .valid = true, .x = 0x1000, .y = 0x2000, .w_codes = 0x3000, .ldx = 2048, .m = 32768, .n = 512, .k = 2048, .x_q = 0x4000, .x_sf = 0x5000, .kind = .nvfp4_plain };
-    try std.testing.expect(ac_fp4.matches(0x1000, 0x2800, 0x3800, 2048, 32768, 512, 2048, 0x4000, 0x5000, .nvfp4_plain));
-    try std.testing.expect(!ac_fp4.matches(0x1000, 0x2800, 0x3800, 2048, 32768, 512, 2048, 0x4000, 0x5000, .nvfp4_rht4));
+    // Sibling activation cache matches shared_gate -> shared_up, refuses same-y / different-n / different-stream / plain-vs-rht4 reuse.
+    const ac: ActCache = .{ .valid = true, .stream = 0xAA, .x = 0x1000, .y = 0x2000, .w_codes = 0x3000, .ldx = 2048, .m = 16384, .n = 512, .k = 2048, .x_q = 0x4000, .x_sf = 0x5000, .kind = .mx8 };
+    try std.testing.expect(ac.matches(0xAA, 0x1000, 0x2800, 0x3800, 2048, 16384, 512, 2048, 0x4000, 0x5000, .mx8));
+    try std.testing.expect(!ac.matches(0xBB, 0x1000, 0x2800, 0x3800, 2048, 16384, 512, 2048, 0x4000, 0x5000, .mx8));
+    try std.testing.expect(!ac.matches(0xAA, 0x1000, 0x2000, 0x3800, 2048, 16384, 512, 2048, 0x4000, 0x5000, .mx8));
+    try std.testing.expect(!ac.matches(0xAA, 0x1000, 0x2800, 0x3800, 2048, 16384, 12352, 2048, 0x4000, 0x5000, .mx8));
+    try std.testing.expect(!ac.matches(0xAA, 0x1000, 0x2800, 0x3000, 2048, 16384, 512, 2048, 0x4000, 0x5000, .mx8));
+    const ac_fp4: ActCache = .{ .valid = true, .stream = 0xAA, .x = 0x1000, .y = 0x2000, .w_codes = 0x3000, .ldx = 2048, .m = 32768, .n = 512, .k = 2048, .x_q = 0x4000, .x_sf = 0x5000, .kind = .nvfp4_plain };
+    try std.testing.expect(ac_fp4.matches(0xAA, 0x1000, 0x2800, 0x3800, 2048, 32768, 512, 2048, 0x4000, 0x5000, .nvfp4_plain));
+    try std.testing.expect(!ac_fp4.matches(0xAA, 0x1000, 0x2800, 0x3800, 2048, 32768, 512, 2048, 0x4000, 0x5000, .nvfp4_rht4));
 }
 
 test "V13-F1 PrequantSlot handoff supports 1-use epilogue (o_proj/shared_down) and 2-use shared_gate+up reuse" {
@@ -2367,4 +2650,122 @@ test "V15-C2b C64 tcgen05 env gating, small-M buckets, min_check_m, and scratch 
         try std.testing.expect(Nvfp4Layout.of(bm, 9856, 2048).total <= scratch_bytes);
         try std.testing.expect(Mx8Layout.of(bm, 2048, 4096).total <= scratch_bytes);
     }
+}
+
+test "V16.1-L4 C64 tcgen05 env gating, mx8_min_k=256 (35B & 80B), padded-N hc_down, M<128 C1 guard, and aux_stream" {
+    const t = std.testing;
+    // 1. Strict OFF invariance: unset or "0" keeps Step 0 defaults (min_rows=513, mx8_min_k=512, v161_on=false).
+    const off_dflt = try resolveMinRowsV161(null, null, null, null, null);
+    try t.expectEqual(@as(usize, 513), off_dflt.min_rows);
+    try t.expect(!off_dflt.c64_on and !off_dflt.v161_on);
+    try t.expectEqual(@as(usize, 512), mx8MinKFromV161(null, off_dflt.v161_on));
+    const off_zero = try resolveMinRowsV161("0", "192", null, null, null);
+    try t.expectEqual(@as(usize, 513), off_zero.min_rows);
+    try t.expect(!off_zero.c64_on and !off_zero.v161_on);
+    try t.expectEqual(@as(usize, 512), mx8MinKFromV161(null, off_zero.v161_on));
+
+    // 2. TF_THOR_V161_C64_TCGEN05=1 defaults to min_rows=128, c64_on=true, mx8_min_k=256; TF_THOR_V161_TCGEN05_MIN_M overrides.
+    const on_dflt = try resolveMinRowsV161("1", null, null, null, null);
+    try t.expectEqual(@as(usize, 128), on_dflt.min_rows);
+    try t.expect(on_dflt.c64_on and on_dflt.v161_on);
+    try t.expectEqual(@as(usize, 256), mx8MinKFromV161(null, on_dflt.v161_on));
+    try t.expectEqual(@as(usize, 512), mx8MinKFromV161("512", on_dflt.v161_on));
+    const on_ovr = try resolveMinRowsV161("1", "192", null, null, null);
+    try t.expectEqual(@as(usize, 192), on_ovr.min_rows);
+    try t.expect(on_ovr.c64_on and on_ovr.v161_on);
+    try t.expectError(error.BadThorLaneRows, resolveMinRowsV161("1", "32", null, null, null));
+
+    // 3. MXFP8 K=256 unlocks 35B hc_up (8192x256) and cleanly declines 80B hc_up (10240x320, 320 % 128 != 0).
+    var mock: Thor = undefined;
+    mock.gpa = t.allocator;
+    mock.mx8_gemm = true;
+    mock.mx8_min_n = default_mx8_min_n;
+    mock.mx8_min_k = mx8MinKFromV161(null, true);
+    mock.nvfp4_min_n = default_nvfp4_min_n;
+    mock.nvfp4_min_k = default_nvfp4_min_k;
+    mock.fp4_nvfp4 = true;
+    mock.rht4_nvfp4 = true;
+    mock.mx8_nvfp4 = false;
+    mock.c64_tcgen05_on = true;
+    mock.v161_c64_tcgen05_on = true;
+    mock.min_rows = 128;
+    mock.max_cache_bytes = default_cache_mb << 20;
+    mock.repack_rht4 = null;
+    mock.stream = null;
+    mock.aux_stream = null;
+    mock.warned = true;
+    mock.act_cache = .{};
+    mock.prequant = .{};
+    mock.marked = .empty;
+    defer mock.marked.deinit(t.allocator);
+    mock.cached_nvfp4 = .empty;
+    defer mock.cached_nvfp4.deinit(t.allocator);
+    mock.cached_mx8 = .empty;
+    defer mock.cached_mx8.deinit(t.allocator);
+
+    const w_hc_up_35b: qmmf.Weight = .{ .mode = .mxfp8, .codes = 0x101, .scales = 2, .scale = 1.0, .n = 8192, .k = 256, .npad = 8192 };
+    const w_hc_up_80b: qmmf.Weight = .{ .mode = .mxfp8, .codes = 0x102, .scales = 2, .scale = 1.0, .n = 10240, .k = 320, .npad = 10240 };
+    try t.expect(mock.useMx8(256, w_hc_up_35b));
+    try t.expect(!mock.useMx8(256, w_hc_up_80b));
+
+    // 4. Padded-N eligibility: 35B hc_down (260x8192 -> 272 <= 384), 80B hc_down (324x10240 -> 336 <= 384), mixer.down (256x8192 -> 256).
+    const w_hc_dn_35b_rht4: qmmf.Weight = .{ .mode = .rht4, .codes = 0x201, .scales = 2, .row_scales = 3, .scale = 1.0, .n = 260, .k = 8192, .npad = 384 };
+    const w_hc_dn_35b_mx8: qmmf.Weight = .{ .mode = .mxfp8, .codes = 0x202, .scales = 2, .scale = 1.0, .n = 260, .k = 8192, .npad = 384 };
+    const w_hc_dn_80b_rht4: qmmf.Weight = .{ .mode = .rht4, .codes = 0x203, .scales = 2, .row_scales = 3, .scale = 1.0, .n = 324, .k = 10240, .npad = 384 };
+    const w_mixer_dn_35b: qmmf.Weight = .{ .mode = .rht4, .codes = 0x204, .scales = 2, .row_scales = 3, .scale = 1.0, .n = 256, .k = 8192, .npad = 256 };
+    try t.expectEqual(@as(usize, 272), Thor.paddedN(w_hc_dn_35b_rht4));
+    try t.expectEqual(@as(usize, 336), Thor.paddedN(w_hc_dn_80b_rht4));
+    try t.expectEqual(@as(usize, 256), Thor.paddedN(w_mixer_dn_35b));
+    try t.expect(mock.paddedWeightEligible(w_hc_dn_35b_rht4));
+    try t.expect(mock.paddedWeightEligible(w_hc_dn_35b_mx8));
+    try t.expect(mock.paddedWeightEligible(w_hc_dn_80b_rht4));
+    try t.expect(mock.paddedWeightEligible(w_mixer_dn_35b));
+    // Regular dense weights (>= 512) are NOT padded-eligible (handled directly by unpadded useNvfp4/useMx8).
+    const w_shared_gate: qmmf.Weight = .{ .mode = .rht4, .codes = 0x301, .scales = 2, .row_scales = 3, .scale = 1.0, .n = 512, .k = 2048, .npad = 512 };
+    try t.expect(!mock.paddedWeightEligible(w_shared_gate));
+
+    // 5. M=1..64 stays strictly OFF tcgen05 (C1/C4/C8 zero regression); M=128..512 takes tcgen05 once cached.
+    try mock.marked.put(t.allocator, w_hc_dn_35b_rht4.codes, {});
+    try mock.marked.put(t.allocator, w_shared_gate.codes, {});
+    try mock.cached_nvfp4.put(t.allocator, w_hc_dn_35b_rht4.codes, .{ .buf = .{ .d = undefined, .ptr = 0x1000, .len = 1 }, .sf_off = 0, .w_inv_gs = 1.0, .n_eff = 272 });
+    try mock.cached_nvfp4.put(t.allocator, w_shared_gate.codes, .{ .buf = .{ .d = undefined, .ptr = 0x2000, .len = 1 }, .sf_off = 0, .w_inv_gs = 1.0, .n_eff = 512 });
+
+    const s_main: Stream = .{ .d = undefined, .handle = @ptrFromInt(0x1000) };
+    const s_side: Stream = .{ .d = undefined, .handle = @ptrFromInt(0x2000) };
+    for ([_]usize{ 1, 4, 8, 16, 32, 64, 127 }) |m| {
+        try t.expect(!mock.takesPaddedF32(s_main, m, w_hc_dn_35b_rht4, 8192));
+        try t.expect(!mock.takesOut(s_main, m, w_shared_gate, 2048, .bf16));
+    }
+    for ([_]usize{ 128, 192, 256, 384, 512 }) |m| {
+        try t.expect(mock.takesPaddedF32(s_main, m, w_hc_dn_35b_rht4, 8192));
+        try t.expect(mock.takesOut(s_main, m, w_shared_gate, 2048, .bf16));
+    }
+    // Padded cached entry (n_eff=272) never aliases normal unpadded takes() (n=260).
+    try t.expect(!mock.hasLowPrecCached(256, w_hc_dn_35b_rht4));
+    try t.expect(!mock.takes(s_main, 256, w_hc_dn_35b_rht4, 8192));
+
+    // 6. Scoped aux_stream allows event-serialized side stream (shared expert) without clobbering primary stream or leaking slots.
+    try t.expect(!mock.takesOut(s_side, 256, w_shared_gate, 2048, .bf16));
+    mock.act_cache = .{ .valid = true, .stream = streamHandle(s_main), .x = 1, .y = 2, .w_codes = 3, .ldx = 2048, .m = 256, .n = 512, .k = 2048, .x_q = 4, .x_sf = 5, .kind = .nvfp4_rht4 };
+    mock.setAuxStream(s_side);
+    try t.expect(!mock.act_cache.valid);
+    try t.expect(mock.takesOut(s_side, 256, w_shared_gate, 2048, .bf16));
+    try t.expectEqual(@as(?u64, streamHandle(s_main)), mock.stream);
+    mock.prequant.publish(.{ .valid = true, .stream = streamHandle(s_side), .x = 0x10, .ldx = 512, .m = 256, .k = 512, .x_q = 0x20, .x_sf = 0x30, .kind = .nvfp4_rht4, .uses_remaining = 1, .rows_budget = 256, .scratch_lo = 0, .scratch_hi = 1024 });
+    mock.setAuxStream(null);
+    try t.expect(!mock.prequant.hasFor(streamHandle(s_side), 0x10, 512, 256, 512));
+    try t.expect(!mock.takesOut(s_side, 256, w_shared_gate, 2048, .bf16));
+
+    // 7. Every C64 bucket autotune probe fits scratch_bytes for padded hc_down (35B 272x8192, 80B 336x10240) and hc_up (8192x256).
+    for (c64_buckets) |b| {
+        const bm: usize = @intCast(b);
+        try t.expect(Nvfp4Layout.of(bm, 272, 8192).total <= scratch_bytes);
+        try t.expect(Mx8Layout.of(bm, 272, 8192).total <= scratch_bytes);
+        try t.expect(Nvfp4Layout.of(bm, 336, 10240).total <= scratch_bytes);
+        try t.expect(Mx8Layout.of(bm, 336, 10240).total <= scratch_bytes);
+        try t.expect(Mx8Layout.of(bm, 8192, 256).total <= scratch_bytes);
+    }
+    try t.expect(Nvfp4Layout.of(autotune_rows, 272, 8192).total <= scratch_bytes);
+    try t.expect(Mx8Layout.of(autotune_rows, 272, 8192).total <= scratch_bytes);
+    try t.expect(Mx8Layout.of(autotune_rows, 336, 10240).total <= scratch_bytes);
 }

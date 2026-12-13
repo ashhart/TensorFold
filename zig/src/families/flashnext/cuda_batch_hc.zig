@@ -73,6 +73,36 @@ pub fn writebackNormSlices(pass: anytype, hc_w: wt.HcW, stride: usize, n: usize,
     try pass.tri.hcWritebackNorm(s.h, s.h, s.pss, s.part, s.inj, s.dummy, s.dummy, hc_w.scale.ptr, s.norm, eps, stride, n, dims, streams, 4, 1, 1, count);
 }
 
+/// Whether V16.1-L4 zero-padded-N cuBLASLt tcgen05 owns `hc_down` at `n` rows (`TF_THOR_V161_C64_TCGEN05=1`,
+/// `n >= min_rows`, native glue owns `_hc_reduce_act`, `s.hc_part` fits padded rows, and `down` is pre-cached).
+pub fn shouldUseThorPaddedDown(
+    thor: ?*@import("cuda").thor_lane.Thor,
+    st: @import("cuda").Stream,
+    n: usize,
+    down: @import("cuda").qmmf.Weight,
+    n_down: usize,
+    hc_part_bytes: usize,
+    native_reduce_owned: bool,
+) bool {
+    const tl = thor orelse return false;
+    if (!tl.v161_c64_tcgen05_on or !native_reduce_owned or down.n != n_down) return false;
+    const padded_ndn = @import("cuda").thor_lane.Thor.paddedN(down);
+    if (n * padded_ndn * 4 > hc_part_bytes) return false;
+    return tl.takesPaddedF32(st, n, down, wide);
+}
+
+/// Whether V16.1-L4 unpadded `thor_lane` owns `hc_down` directly (suppressing legacy `uncluster_rht4` / `uncluster_mx`).
+pub fn shouldUseThorDown(
+    thor: ?*@import("cuda").thor_lane.Thor,
+    st: @import("cuda").Stream,
+    n: usize,
+    down: @import("cuda").qmmf.Weight,
+) bool {
+    const tl = thor orelse return false;
+    if (!tl.v161_c64_tcgen05_on) return false;
+    return tl.takesOut(st, n, down, wide, .f32);
+}
+
 /// A native read-out over rows [r0, r0 + n) whose normed rows are in: down, act and gates, up, the mix.
 pub fn readoutNative(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize) !void {
     const s = pass.s;
@@ -84,12 +114,26 @@ pub fn readoutNative(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize) !void {
     const up = hc_w.up.native orelse return error.UnexpectedTensor;
     if (n * hc_w.n_down * 4 > s.hc_part_bytes) return error.UnexpectedTensor; // one slice within hc_part (hcPartRows)
     const cuda = @import("cuda");
+    const thor_padded_down = shouldUseThorPaddedDown(
+        pass.k.native_lane.thor,
+        pass.stream,
+        n,
+        down,
+        hc_w.n_down,
+        s.hc_part_bytes,
+        pass.tri.set == null and pass.tri.own != null,
+    );
+    const thor_down = !thor_padded_down and shouldUseThorDown(pass.k.native_lane.thor, pass.stream, n, down);
     const sk_down = if (down.mode == .rht4) cuda.qmmf_rht4.slices(down) else cuda.qmmf.slices(down);
-    const uncluster_rht4 = n <= 512 and sk_down > 1 and down.mode == .rht4 and
+    const uncluster_rht4 = !thor_padded_down and !thor_down and n <= 512 and sk_down > 1 and down.mode == .rht4 and
         sk_down * n * hc_w.n_down * 4 <= s.hc_part_bytes;
-    const uncluster_mx = n <= 512 and sk_down > 1 and down.scale == 1.0 and (down.mode == .mxfp8 or down.mode == .bf16) and
+    const uncluster_mx = !thor_padded_down and !thor_down and n <= 512 and sk_down > 1 and down.scale == 1.0 and (down.mode == .mxfp8 or down.mode == .bf16) and
         sk_down * n * hc_w.n_down * 4 <= s.hc_part_bytes and cuda.qmmf_bm48.hcUncluster(pass.k.native_lane.bm48);
-    const red_sk: usize = if (uncluster_rht4)
+    const part_ndn: usize = if (thor_padded_down) cuda.thor_lane.Thor.paddedN(down) else hc_w.n_down;
+    const red_sk: usize = if (thor_padded_down) blk: {
+        try pass.k.native_lane.thor.?.runPaddedF32(pass.stream, norm, wide, n, down, s.hc_part);
+        break :blk 1;
+    } else if (uncluster_rht4)
         try cuda.qmmf_rht4.matmulF32Slices(pass.k.native_lane, pass.stream, norm, wide, n, down, s.hc_part)
     else if (uncluster_mx)
         try cuda.qmmf_bm48.matmulF32Slices(pass.k.native_lane, pass.stream, norm, wide, n, down, s.hc_part)
@@ -98,7 +142,7 @@ pub fn readoutNative(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize) !void {
         break :blk 1;
     };
     const inj_ptr = if (hc_w.has_inj == 1) inj else act;
-    try pass.tri.hcReduceAct(s.hc_part, act, xs_act, inj_ptr, red_sk, n, streams, low, hc_w.n_down, hc_w.has_inj);
+    try pass.tri.hcReduceAct(s.hc_part, act, xs_act, inj_ptr, red_sk, n, streams, low, part_ndn, hc_w.has_inj);
     try pass.k.nativeMatmul(pass.stream, act, low, n, up, s.hc_up, s.native_part, .bf16);
     try pass.tri.hcDenseMix(s.hc_up, norm, s.mixed + r0 * dims * 2, s.xsm + r0 * (dims / 32) * 4, n, dims, streams);
 }
@@ -125,4 +169,61 @@ test "fused read-out: on takes the tiles from 768 rows and 0 keeps the five laun
     try std.testing.expect(!promptFused(disabled, hc_w, 3072));
     try std.testing.expect(!promptFused(enabled, hc_w, tiles.fused_rows - 1));
     try std.testing.expect(!promptFused(decode, hc_w, 3072));
+}
+
+test "V16.1-L4 hc_down routes M=128..512 to padded-N tcgen05 while M=1..64 and OFF stay on qmmf_rht4" {
+    const t = std.testing;
+    const cuda = @import("cuda");
+    var tl: cuda.thor_lane.Thor = undefined;
+    tl.gpa = t.allocator;
+    tl.mx8_gemm = true;
+    tl.mx8_min_n = cuda.thor_lane.default_mx8_min_n;
+    tl.mx8_min_k = cuda.thor_lane.v161_default_mx8_min_k;
+    tl.nvfp4_min_n = cuda.thor_lane.default_nvfp4_min_n;
+    tl.nvfp4_min_k = cuda.thor_lane.default_nvfp4_min_k;
+    tl.fp4_nvfp4 = true;
+    tl.rht4_nvfp4 = true;
+    tl.mx8_nvfp4 = false;
+    tl.c64_tcgen05_on = true;
+    tl.v161_c64_tcgen05_on = true;
+    tl.min_rows = 128;
+    tl.max_cache_bytes = cuda.thor_lane.default_cache_mb << 20;
+    tl.repack_rht4 = null;
+    tl.stream = null;
+    tl.aux_stream = null;
+    tl.warned = false;
+    tl.act_cache = .{};
+    tl.prequant = .{};
+    tl.marked = .empty;
+    defer tl.marked.deinit(t.allocator);
+    tl.cached_nvfp4 = .empty;
+    defer tl.cached_nvfp4.deinit(t.allocator);
+    tl.cached_mx8 = .empty;
+    defer tl.cached_mx8.deinit(t.allocator);
+
+    const n_down: u32 = low + streams; // 260 (35B) or 324 (80B)
+    const npad: u32 = (n_down + 127) & ~@as(u32, 127); // 384 on both 35B & 80B
+    const down_rht4: cuda.qmmf.Weight = .{ .mode = .rht4, .codes = 0x4100, .scales = 2, .row_scales = 3, .scale = 1.0, .n = n_down, .k = wide, .npad = npad };
+    const padded_ndn = cuda.thor_lane.Thor.paddedN(down_rht4);
+    try tl.marked.put(t.allocator, down_rht4.codes, {});
+    try tl.cached_nvfp4.put(t.allocator, down_rht4.codes, .{ .buf = .{ .d = undefined, .ptr = 0x9000, .len = 1 }, .sf_off = 0, .w_inv_gs = 1.0, .n_eff = padded_ndn });
+
+    const st: cuda.Stream = .{ .d = undefined, .handle = @ptrFromInt(0x1000) };
+    const hc_part_bytes: usize = 8 * 512 * n_down * 4;
+
+    // C1/C4/C8 (M=1..64) stay strictly on qmmf_rht4 (zero C1 regression).
+    for ([_]usize{ 1, 4, 8, 16, 32, 64, 127 }) |m| {
+        try t.expect(!shouldUseThorPaddedDown(&tl, st, m, down_rht4, n_down, hc_part_bytes, true));
+    }
+    // C32/C64 (M=128..512) route hc_down to padded-N tcgen05 (272 on 35B, 336 on 80B).
+    for ([_]usize{ 128, 192, 256, 384, 512 }) |m| {
+        try t.expect(shouldUseThorPaddedDown(&tl, st, m, down_rht4, n_down, hc_part_bytes, true));
+    }
+    // Declines if hc_part_bytes cannot fit padded stride or if native glue does not own _hc_reduce_act.
+    try t.expect(!shouldUseThorPaddedDown(&tl, st, 256, down_rht4, n_down, 256 * n_down * 4, true));
+    try t.expect(!shouldUseThorPaddedDown(&tl, st, 256, down_rht4, n_down, hc_part_bytes, false));
+    // Strict OFF invariance when v161_c64_tcgen05_on == false.
+    tl.v161_c64_tcgen05_on = false;
+    try t.expect(!shouldUseThorPaddedDown(&tl, st, 256, down_rht4, n_down, hc_part_bytes, true));
+    try t.expect(!shouldUseThorPaddedDown(null, st, 256, down_rht4, n_down, hc_part_bytes, true));
 }

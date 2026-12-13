@@ -142,6 +142,7 @@ pub fn many(h: *LaneHost) bool {
         began[n] = at;
         n += 1;
     }
+    if (n == 0) return took;
     if (n == 1) return h.launch(jobs[0], began[0]);
     var streams: [lanes.Engine.max_together_v15]*lanes.Stream = undefined;
     for (jobs[0..n], 0..) |job, i| streams[i] = &job.stream;
@@ -149,8 +150,41 @@ pub fn many(h: *LaneHost) bool {
     var done: [lanes.Engine.max_together_v15]bool = undefined;
     const load = @import("lane_host_load.zig");
     const t0 = load.clock(h);
-    h.core.addStreams(streams[0..n], errs[0..n], done[0..n]);
-    load.creditBatch(h, jobs[0..n], done[0..n], t0); // one return, one credit: before any job reports alone
+    const BatchHook = struct {
+        host: *LaneHost,
+        jobs: []*Job,
+        began: []i96,
+        errs: []?anyerror,
+        done: []bool,
+        t0: i96,
+        fired: bool = false,
+
+        fn onCommitted(ptr: *anyopaque) void {
+            const c: *@This() = @ptrCast(@alignCast(ptr));
+            if (c.fired) return;
+            c.fired = true;
+            // Credit the shared prefill pass once before any per-job `prefilled` runs so `busy_ns` stays exact.
+            load.creditBatch(c.host, c.jobs, c.done, c.t0);
+            for (c.jobs, c.began, c.errs) |job, at, err| {
+                if (err != null) continue;
+                c.host.prefilled(job, at);
+                c.host.send(job);
+            }
+        }
+    };
+    var hook_ctx: BatchHook = .{
+        .host = h,
+        .jobs = jobs[0..n],
+        .began = began[0..n],
+        .errs = errs[0..n],
+        .done = done[0..n],
+        .t0 = t0,
+    };
+    h.core.addStreams(streams[0..n], errs[0..n], .{
+        .done = done[0..n],
+        .committed = lanes.backend.Committed{ .ptr = &hook_ctx, .call = BatchHook.onCommitted },
+    });
+    if (!hook_ctx.fired) load.creditBatch(h, jobs[0..n], done[0..n], t0); // legacy / addEach fallback: credit once here
     for (jobs[0..n], began[0..n], errs[0..n]) |job, at, err| {
         if (err) |e| {
             _ = h.failedPass(job, e);
@@ -252,4 +286,99 @@ test "priority aging: a foreground head behind a steady stream of aged backgroun
     } else 0;
     // the two that came before it, then the head itself: never any of those that came after
     try std.testing.expectEqual(@as(usize, 3), admitted);
+}
+
+test "V16.1 admit.many delivers all first tokens BEFORE batched draftIn runs and credits load once" {
+    const a = std.testing.allocator;
+    const api = @import("engine_api.zig");
+    const env = @import("sys").env;
+    const ends = @import("lane_host_end.zig");
+
+    _ = env.setenv("TF_THOR_V161_PREFILL_MANY", "1", 1);
+    defer _ = env.unsetenv("TF_THOR_V161_PREFILL_MANY");
+
+    const SinkRec = struct {
+        prefilled_events: usize = 0,
+        token_events: usize = 0,
+        finished_events: usize = 0,
+        prefilled_seen_in_draft: usize = 0,
+        tokens_seen_in_draft: usize = 0,
+        draft_calls: usize = 0,
+        draft_batch_len: usize = 0,
+        target: lanes.fake.Fake = .{ .gpa = a },
+        table: lanes.backend.Backend.VTable = undefined,
+
+        fn onEvent(ctx: *anyopaque, _: api.Id, ev: *const api.Event) void {
+            const r: *@This() = @ptrCast(@alignCast(ctx));
+            switch (ev.*) {
+                .prefilled => r.prefilled_events += 1,
+                .tokens => |toks| r.token_events += toks.len,
+                .finished => r.finished_events += 1,
+                else => {},
+            }
+        }
+        fn backend(r: *@This()) lanes.backend.Backend {
+            r.table = r.target.batched().vtable.*;
+            r.table.draft = draft;
+            return .{ .ptr = &r.target, .vtable = &r.table, .first_before_draft = true };
+        }
+        fn draft(ptr: *anyopaque, reqs: []const lanes.backend.DraftRequest) anyerror!void {
+            const t: *lanes.fake.Fake = @ptrCast(@alignCast(ptr));
+            const r: *@This() = @fieldParentPtr("target", t);
+            r.draft_calls += 1;
+            r.draft_batch_len = @max(r.draft_batch_len, reqs.len);
+            r.prefilled_seen_in_draft = r.prefilled_events;
+            r.tokens_seen_in_draft = r.token_events;
+            try r.target.backend().draft(reqs);
+        }
+    };
+
+    var rec: SinkRec = .{};
+    defer rec.target.deinit();
+    var cfg = try lanes.Config.init(a, .{
+        .exact_width = 16,
+        .hidden_rows = true,
+        .mtp = true,
+        .speculate = true,
+        .drafts = 7,
+        .shared_depth_ladder = .{ 7, 5, 3, 3, 3, 3 },
+    }, 16, 7);
+    defer cfg.deinit(a);
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(a, &cfg, rec.backend(), clock.clock());
+    defer core.deinit();
+    var h = LaneHost.init(a, std.testing.io, &core, .{ .lanes = 8 });
+    defer {
+        ends.closeAll(&h);
+        h.stop();
+    }
+
+    const req_cont: api.Request = .{ .prompt = &.{ 3, 1, 4 }, .max_tokens = 8 };
+    const req_one: api.Request = .{ .prompt = &.{ 2, 7, 1, 8 }, .max_tokens = 1 };
+    const reqs = [_]*const api.Request{ &req_cont, &req_cont, &req_cont, &req_one };
+    for (reqs, 0..) |rq, i| {
+        const job = try a.create(Job);
+        job.* = .{
+            .host = &h,
+            .id = @intCast(i + 1),
+            .request = rq,
+            .sink = .{ .ctx = &rec, .event = SinkRec.onEvent },
+            .submitted = 1,
+        };
+        try h.queued.append(a, job);
+    }
+
+    try std.testing.expect(many(&h));
+    // All 4 first tokens + prefilled events were delivered BEFORE the single batched draftIn(len=3) ran!
+    try std.testing.expectEqual(@as(usize, 1), rec.draft_calls);
+    try std.testing.expectEqual(@as(usize, 3), rec.draft_batch_len); // 3 continuing + 1 terminal (max_tokens=1)
+    try std.testing.expectEqual(@as(usize, 4), rec.prefilled_seen_in_draft);
+    try std.testing.expectEqual(@as(usize, 4), rec.tokens_seen_in_draft);
+    // No duplicate token or prefilled events after addStreams returned; terminal job finished cleanly!
+    try std.testing.expectEqual(@as(usize, 4), rec.prefilled_events);
+    try std.testing.expectEqual(@as(usize, 4), rec.token_events);
+    try std.testing.expectEqual(@as(usize, 1), rec.finished_events);
+    try std.testing.expectEqual(@as(usize, 3), h.admitted.items.len);
+    // Credit counted every prompt token exactly once (3 + 3 + 3 + 4 = 13).
+    try std.testing.expectEqual(@as(u64, 13), h.load.prefill_compute);
 }

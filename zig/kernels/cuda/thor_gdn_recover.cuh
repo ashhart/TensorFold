@@ -1087,6 +1087,296 @@ __device__ __forceinline__ void inplace_chain_body_qw_v16(
     store_u4_cs(state_u4 + 8 + qlane, raw1);
 }
 
+// ==============================================================================================================
+// V16.1-L4: 64-Register / 50%-Occupancy Single-Shuffle Quarter-Warp RecoverSSM (`TF_THOR_V161_RECOVER_64REG=1`)
+//   - Fixes `_v16`'s 72-reg occupancy cliff (`33%` -> `50%` SM occupancy: 8 CTAs/SM = 32 warps/SM on sm_110a via
+//     `__launch_bounds__(128, 8)` -> hard 64 reg/thread budget, 0 B spills, 0 B SMEM, 0 `__syncthreads()`).
+//   - Eliminates `_v16`'s redundant `k0/k1` double-shuffle (`24 -> 16` SHFL.IDX/step in Phase 1, `40 -> 32` in
+//     Phase 2): broadcasts `k0..k3` ONCE per step from coalesced warp-cooperative `LDG.128`, immediately killing
+//     `k_raw` before `s[i] *= g` / FMA dot / update, then freeing `k0/k1` before prefetching `q_raw` during `s[8..15]`
+//     update.
+//   - Eliminates `_v16`'s 22-reg `cur/nxt` register pipeline + 8-reg loop-live `raw0/raw1` via 2-reg in-place
+//     pair rounding (`round_state_16_inplace<FMT>`) and sequential 4-reg commit pack/store at Phase 1 exit.
+//   - Preserves 100% bit-exact IEEE FMA order, `qwarp_sum_rn`, `bf_rn`, and per-step FP16/BF16 state rounding
+//     (`Plain === Spec` 15/15 SHA exact, `DeltaNLL = 0.000000`).
+// ==============================================================================================================
+template <StateFmt FMT>
+__device__ __forceinline__ void round_state_16_inplace(float (&s)[16]) {
+    if constexpr (FMT == SF_F16) {
+        const __half2 h_lo = __float2half2_rn(-65504.0f);
+        const __half2 h_hi = __float2half2_rn(65504.0f);
+#pragma unroll
+        for (int i = 0; i < 16; i += 2) {
+            const __half2 h = __hmin2(__hmax2(__floats2half2_rn(s[i], s[i + 1]), h_lo), h_hi);
+            const float2 f = __half22float2(h);
+            s[i] = f.x;
+            s[i + 1] = f.y;
+        }
+    } else {
+#pragma unroll
+        for (int i = 0; i < 16; i += 2) {
+            const __nv_bfloat162 h = __floats2bfloat162_rn(s[i], s[i + 1]);
+            const float2 f = __bfloat1622float2(h);
+            s[i] = f.x;
+            s[i + 1] = f.y;
+        }
+    }
+}
+
+__device__ __forceinline__ void gdn_step_qw_v161(float (&s)[16], float4 k_raw, int qlane,
+                                                 float v_val, float g, float beta) {
+    // Decay s[0..15] first while k_raw load retires; kills `g` before k0..k3 materialize (-1 peak reg).
+#pragma unroll
+    for (int i = 0; i < 16; ++i) s[i] *= g;
+
+    const int src0 = qlane << 1;
+    const float4 k0 = shfl_f4_v16(k_raw, src0);
+    const float4 k1 = shfl_f4_v16(k_raw, src0 | 1);
+    const float4 k2 = shfl_f4_v16(k_raw, src0 | 16);
+    const float4 k3 = shfl_f4_v16(k_raw, src0 | 17);
+    // k_raw is dead here (4 regs immediately freed); k0..k3 live ONCE through dot + update (zero double-shuffle!).
+
+    float a0 = 0.0f, a1 = 0.0f;
+    a0 = fmaf(s[0],  k0.x, a0); a1 = fmaf(s[1],  k0.y, a1);
+    a0 = fmaf(s[2],  k0.z, a0); a1 = fmaf(s[3],  k0.w, a1);
+    a0 = fmaf(s[4],  k1.x, a0); a1 = fmaf(s[5],  k1.y, a1);
+    a0 = fmaf(s[6],  k1.z, a0); a1 = fmaf(s[7],  k1.w, a1);
+    a0 = fmaf(s[8],  k2.x, a0); a1 = fmaf(s[9],  k2.y, a1);
+    a0 = fmaf(s[10], k2.z, a0); a1 = fmaf(s[11], k2.w, a1);
+    a0 = fmaf(s[12], k3.x, a0); a1 = fmaf(s[13], k3.y, a1);
+    a0 = fmaf(s[14], k3.z, a0); a1 = fmaf(s[15], k3.w, a1);
+
+    const float kv = qwarp_sum_rn(a0 + a1);
+    const float delta = (v_val - kv) * beta;
+
+    s[0]  = fmaf(k0.x, delta, s[0]);  s[1]  = fmaf(k0.y, delta, s[1]);
+    s[2]  = fmaf(k0.z, delta, s[2]);  s[3]  = fmaf(k0.w, delta, s[3]);
+    s[4]  = fmaf(k1.x, delta, s[4]);  s[5]  = fmaf(k1.y, delta, s[5]);
+    s[6]  = fmaf(k1.z, delta, s[6]);  s[7]  = fmaf(k1.w, delta, s[7]);
+    s[8]  = fmaf(k2.x, delta, s[8]);  s[9]  = fmaf(k2.y, delta, s[9]);
+    s[10] = fmaf(k2.z, delta, s[10]); s[11] = fmaf(k2.w, delta, s[11]);
+    s[12] = fmaf(k3.x, delta, s[12]); s[13] = fmaf(k3.y, delta, s[13]);
+    s[14] = fmaf(k3.z, delta, s[14]); s[15] = fmaf(k3.w, delta, s[15]);
+}
+
+__device__ __forceinline__ float gdn_step_readout_qw_v161(float (&s)[16], float4 k_raw,
+                                                          const float4* __restrict__ q4_wlane, int qlane,
+                                                          float v_val, float g, float beta) {
+#pragma unroll
+    for (int i = 0; i < 16; ++i) s[i] *= g;
+
+    const int src0 = qlane << 1;
+    const float4 k0 = shfl_f4_v16(k_raw, src0);
+    const float4 k1 = shfl_f4_v16(k_raw, src0 | 1);
+    const float4 k2 = shfl_f4_v16(k_raw, src0 | 16);
+    const float4 k3 = shfl_f4_v16(k_raw, src0 | 17);
+
+    float a0 = 0.0f, a1 = 0.0f;
+    a0 = fmaf(s[0],  k0.x, a0); a1 = fmaf(s[1],  k0.y, a1);
+    a0 = fmaf(s[2],  k0.z, a0); a1 = fmaf(s[3],  k0.w, a1);
+    a0 = fmaf(s[4],  k1.x, a0); a1 = fmaf(s[5],  k1.y, a1);
+    a0 = fmaf(s[6],  k1.z, a0); a1 = fmaf(s[7],  k1.w, a1);
+    a0 = fmaf(s[8],  k2.x, a0); a1 = fmaf(s[9],  k2.y, a1);
+    a0 = fmaf(s[10], k2.z, a0); a1 = fmaf(s[11], k2.w, a1);
+    a0 = fmaf(s[12], k3.x, a0); a1 = fmaf(s[13], k3.y, a1);
+    a0 = fmaf(s[14], k3.z, a0); a1 = fmaf(s[15], k3.w, a1);
+
+    const float kv = qwarp_sum_rn(a0 + a1);
+    const float delta = (v_val - kv) * beta;
+
+    // Update low half and immediately release k0/k1 (8 regs freed) before issuing q_raw LDG.128 (4 regs).
+    s[0]  = fmaf(k0.x, delta, s[0]);  s[1]  = fmaf(k0.y, delta, s[1]);
+    s[2]  = fmaf(k0.z, delta, s[2]);  s[3]  = fmaf(k0.w, delta, s[3]);
+    s[4]  = fmaf(k1.x, delta, s[4]);  s[5]  = fmaf(k1.y, delta, s[5]);
+    s[6]  = fmaf(k1.z, delta, s[6]);  s[7]  = fmaf(k1.w, delta, s[7]);
+
+    // Overlap q_raw load latency with s[8..15] updates while staying well under peak register watermark.
+    const float4 q_raw = __ldg(q4_wlane);
+
+    s[8]  = fmaf(k2.x, delta, s[8]);  s[9]  = fmaf(k2.y, delta, s[9]);
+    s[10] = fmaf(k2.z, delta, s[10]); s[11] = fmaf(k2.w, delta, s[11]);
+    s[12] = fmaf(k3.x, delta, s[12]); s[13] = fmaf(k3.y, delta, s[13]);
+    s[14] = fmaf(k3.z, delta, s[14]); s[15] = fmaf(k3.w, delta, s[15]);
+
+    // Exact readout FMA order matching v14/v15/v16 (`s[0..7]` then `s[8..15]`).
+    float o0 = 0.0f, o1 = 0.0f;
+    {
+        const float4 q0 = shfl_f4_v16(q_raw, src0);
+        const float4 q1 = shfl_f4_v16(q_raw, src0 | 1);
+        o0 = fmaf(s[0], q0.x, o0); o1 = fmaf(s[1], q0.y, o1);
+        o0 = fmaf(s[2], q0.z, o0); o1 = fmaf(s[3], q0.w, o1);
+        o0 = fmaf(s[4], q1.x, o0); o1 = fmaf(s[5], q1.y, o1);
+        o0 = fmaf(s[6], q1.z, o0); o1 = fmaf(s[7], q1.w, o1);
+    }
+    {
+        const float4 q2 = shfl_f4_v16(q_raw, src0 | 16);
+        const float4 q3 = shfl_f4_v16(q_raw, src0 | 17);
+        o0 = fmaf(s[8],  q2.x, o0); o1 = fmaf(s[9],  q2.y, o1);
+        o0 = fmaf(s[10], q2.z, o0); o1 = fmaf(s[11], q2.w, o1);
+        o0 = fmaf(s[12], q3.x, o0); o1 = fmaf(s[13], q3.y, o1);
+        o0 = fmaf(s[14], q3.z, o0); o1 = fmaf(s[15], q3.w, o1);
+    }
+    return bf_rn(qwarp_sum_rn(o0 + o1));
+}
+
+template <StateFmt FMT>
+__device__ __forceinline__ void recover_chain_body_qw_v161(
+        const float* __restrict__ qn, const float* __restrict__ log, const unsigned* __restrict__ ctl,
+        int log_rows, int store_above, void* __restrict__ state, int row0, int rows, float* __restrict__ ys_out) {
+    static_assert(NK * DK == (1 << 11) && NV * DV == (1 << 12) && NV * 2 == (1 << 6) && (NV / NK) == 2,
+                  "v161 shift strides require 16K/32V/128D geometry");
+    const unsigned cword = __shfl_sync(0xffffffffu, __ldg(ctl), 0);
+    const unsigned first = cword & 0xffffu;
+    const unsigned np = cword >> 16;
+    if (np == 0u && rows <= 0) return;
+
+    const int hv = static_cast<int>(blockIdx.x);
+    const int hk = hv >> 1;
+    const int tid = static_cast<int>(threadIdx.x);
+    const int wlane = tid & 31;
+    const int qlane = tid & 7;
+    const int row = (static_cast<int>(blockIdx.y) << 4) + (tid >> 3);
+
+    const size_t row_u4_off = (static_cast<size_t>(hv) * DV + static_cast<size_t>(row)) * (DK / 8);
+    uint4* const state_u4_lo = reinterpret_cast<uint4*>(state) + row_u4_off + qlane;
+
+    // Issue streaming .cs state loads immediately so DRAM latency overlaps pointer/ring setup.
+    const uint4 init_raw0 = load_u4_cs(state_u4_lo);
+    const uint4 init_raw1 = load_u4_cs(state_u4_lo + 8);
+
+    // Pre-offset all journal base pointers so hv/hk/row/wlane die before Phase 1 (saves 4 regs).
+    const float* const vl = log + (static_cast<size_t>(log_rows) << 11);
+    const float* const gl = vl + (static_cast<size_t>(log_rows) << 12);
+    const float* const k_base = log + static_cast<size_t>(hk) * DK + (wlane << 2);
+    const float* const v_base = vl + static_cast<size_t>(hv) * DV + row;
+    const float* const g_base = gl + (static_cast<size_t>(hv) << 1);
+    const unsigned u_log_rows = static_cast<unsigned>(log_rows);
+    unsigned lr = (first < u_log_rows) ? first : (first % u_log_rows);
+    const bool do_commit = (static_cast<int>(np) > store_above) || (rows == 0);
+
+    float s[16];
+    unpack_u4_to_f8<FMT>(init_raw0, &s[0]);
+    unpack_u4_to_f8<FMT>(init_raw1, &s[8]);
+
+    // Phase 1: pending journal replay — zero SMEM, zero barriers, zero k0/k1 double-shuffle, zero loop-live raw0/raw1.
+    if (np > 0u) {
+        for (unsigned rem = np; rem > 0u; --rem) {
+            const size_t lrs = static_cast<size_t>(lr);
+            const float2 gb = __ldg(reinterpret_cast<const float2*>(g_base + (lrs << 6)));
+            const float4 k_raw = __ldg(reinterpret_cast<const float4*>(k_base + (lrs << 11)));
+            const float v_val = __ldg(v_base + (lrs << 12));
+            ++lr;
+            if (lr == u_log_rows) lr = 0u;
+
+            gdn_step_qw_v161(s, k_raw, qlane, v_val, gb.x, gb.y);
+
+            if (rem > 1u) {
+                round_state_16_inplace<FMT>(s);
+            }
+        }
+        if (do_commit) {
+            const uint4 raw0 = pack_f8_to_u4<FMT>(&s[0]);
+            store_u4_cs(state_u4_lo, raw0);
+            if (rows > 0) unpack_u4_to_f8<FMT>(raw0, &s[0]);
+            const uint4 raw1 = pack_f8_to_u4<FMT>(&s[8]);
+            store_u4_cs(state_u4_lo + 8, raw1);
+            if (rows > 0) unpack_u4_to_f8<FMT>(raw1, &s[8]);
+        } else if (rows > 0) {
+            round_state_16_inplace<FMT>(s);
+        }
+        if (rows <= 0) return;
+    }
+
+    // Phase 2: speculative verify (read-only on committed state). Form q_base/y_base only here so qn/ys_out stay
+    // in constant memory throughout Phase 1 (0 regs during Phase 1, zero null-ptr arithmetic when rows == 0).
+    const int hv2 = static_cast<int>(blockIdx.x);
+    const int hk2 = hv2 >> 1;
+    const int tid2 = static_cast<int>(threadIdx.x);
+    const int row2 = (static_cast<int>(blockIdx.y) << 4) + (tid2 >> 3);
+    const float* q_ptr = qn + (static_cast<size_t>(row0) << 11) + static_cast<size_t>(hk2) * DK + ((tid2 & 31) << 2);
+    float* y_ptr = ys_out + (static_cast<size_t>(row0) << 12) + static_cast<size_t>(hv2) * DV + row2;
+
+    for (int rem = rows; rem > 0; --rem) {
+        const size_t lrs = static_cast<size_t>(lr);
+        const float2 gb = __ldg(reinterpret_cast<const float2*>(g_base + (lrs << 6)));
+        const float4 k_raw = __ldg(reinterpret_cast<const float4*>(k_base + (lrs << 11)));
+        const float v_val = __ldg(v_base + (lrs << 12));
+        ++lr;
+        if (lr == u_log_rows) lr = 0u;
+
+        const float o = gdn_step_readout_qw_v161(s, k_raw, reinterpret_cast<const float4*>(q_ptr), qlane, v_val, gb.x, gb.y);
+        if (qlane == 0) {
+            *y_ptr = o;
+        }
+        q_ptr += (NK * DK);
+        y_ptr += (NV * DV);
+
+        if (rem > 1) {
+            round_state_16_inplace<FMT>(s);
+        }
+    }
+}
+
+template <StateFmt FMT>
+__device__ __forceinline__ void inplace_chain_body_qw_v161(
+        const float* __restrict__ qn, const float* __restrict__ kn, const float* __restrict__ v,
+        const float* __restrict__ gb, void* __restrict__ state, int row0, int rows, float* __restrict__ ys_out) {
+    static_assert(NK * DK == (1 << 11) && NV * DV == (1 << 12) && NV * 2 == (1 << 6) && (NV / NK) == 2,
+                  "v161 shift strides require 16K/32V/128D geometry");
+    if (rows <= 0) return;
+    const int hv = static_cast<int>(blockIdx.x);
+    const int hk = hv >> 1;
+    const int tid = static_cast<int>(threadIdx.x);
+    const int wlane = tid & 31;
+    const int qlane = tid & 7;
+    const int row = (static_cast<int>(blockIdx.y) << 4) + (tid >> 3);
+
+    float s[16];
+    {
+        const size_t row_u4_off = (static_cast<size_t>(hv) * DV + static_cast<size_t>(row)) * (DK / 8);
+        const uint4* const state_u4_lo = reinterpret_cast<const uint4*>(state) + row_u4_off + qlane;
+        const uint4 init_raw0 = load_u4_cs(state_u4_lo);
+        const uint4 init_raw1 = load_u4_cs(state_u4_lo + 8);
+        unpack_u4_to_f8<FMT>(init_raw0, &s[0]);
+        unpack_u4_to_f8<FMT>(init_raw1, &s[8]);
+    }
+
+    const size_t r0s = static_cast<size_t>(row0);
+    const float* k_ptr = kn + (r0s << 11) + static_cast<size_t>(hk) * DK + (wlane << 2);
+    const float* q_ptr = qn + (r0s << 11) + static_cast<size_t>(hk) * DK + (wlane << 2);
+    const float* v_ptr = v + (r0s << 12) + static_cast<size_t>(hv) * DV + row;
+    const float* g_ptr = gb + (r0s << 6) + (static_cast<size_t>(hv) << 1);
+    float* y_ptr = ys_out + (r0s << 12) + static_cast<size_t>(hv) * DV + row;
+
+    for (int rem = rows; rem > 0; --rem) {
+        const float2 gb2 = __ldg(reinterpret_cast<const float2*>(g_ptr));
+        const float4 k_raw = __ldg(reinterpret_cast<const float4*>(k_ptr));
+        const float v_val = __ldg(v_ptr);
+
+        const float o = gdn_step_readout_qw_v161(s, k_raw, reinterpret_cast<const float4*>(q_ptr), qlane, v_val, gb2.x, gb2.y);
+        if (qlane == 0) {
+            *y_ptr = o;
+        }
+        k_ptr += (NK * DK);
+        q_ptr += (NK * DK);
+        v_ptr += (NV * DV);
+        g_ptr += (NV * 2);
+        y_ptr += (NV * DV);
+    }
+
+    // Recompute state pointer post-loop so it holds 0 regs inside the inner recurrence loop.
+    const int hv_e = static_cast<int>(blockIdx.x);
+    const int tid_e = static_cast<int>(threadIdx.x);
+    const int row_e = (static_cast<int>(blockIdx.y) << 4) + (tid_e >> 3);
+    const int qlane_e = tid_e & 7;
+    uint4* const state_u4_lo =
+        reinterpret_cast<uint4*>(state) + (static_cast<size_t>(hv_e) * DV + static_cast<size_t>(row_e)) * (DK / 8) + qlane_e;
+    const uint4 raw0 = pack_f8_to_u4<FMT>(&s[0]);
+    store_u4_cs(state_u4_lo, raw0);
+    const uint4 raw1 = pack_f8_to_u4<FMT>(&s[8]);
+    store_u4_cs(state_u4_lo + 8, raw1);
+}
+
 __device__ __forceinline__ float conv_act_reg_rn(__nv_bfloat16 h0, __nv_bfloat16 h1, __nv_bfloat16 h2,
                                                  __nv_bfloat16 p, float w0, float w1, float w2, float w3) {
     float acc = 0.0f;
@@ -2104,5 +2394,82 @@ extern "C" __global__ void __launch_bounds__(128)
     const float gs = __fadd_rn(__fadd_rn(s0, s2), __fadd_rn(s1, s3));
     if ((lane & 7) == 0) {
         xs[static_cast<size_t>(wid) * (DV / 32) + (lane >> 3)] = gs;
+    }
+}
+
+// ==============================================================================================================
+// V16.1-L4 runtime-gated 64-reg / 50%-occupancy single-shuffle RecoverSSM (`TF_THOR_V161_RECOVER_64REG=1`):
+//   `__launch_bounds__(128, 8)` enforces <= 64 regs/thread (8 CTAs/SM = 32 warps/SM = 50% SM occupancy on sm_110a)
+//   with 0 B register spills. All base, `_v15`, and `_v16` kernels above stay 100% untouched for clean A/B.
+// ==============================================================================================================
+extern "C" __global__ void __launch_bounds__(128, 8)
+    tf_thor_gdn_recover_chain_v32_f16_v161(const float* __restrict__ qn, const float* __restrict__ log,
+                                           const unsigned* __restrict__ ctl, int log_rows, int store_above,
+                                           void* __restrict__ state, int rows, float* __restrict__ ys_out) {
+    thor_gdn_rec::recover_chain_body_qw_v161<thor_gdn_rec::SF_F16>(qn, log, ctl, log_rows, store_above, state, 0, rows,
+                                                                   ys_out);
+}
+
+extern "C" __global__ void __launch_bounds__(128, 8)
+    tf_thor_gdn_recover_lanes_chain_v32_f16_v161(const float* __restrict__ qn, const float* __restrict__ kn,
+                                                 const float* __restrict__ v, const float* __restrict__ gb,
+                                                 float* __restrict__ ys, int log_rows, int store_above,
+                                                 const thor_gdn_rec::RecoverLanes t) {
+    using namespace thor_gdn_rec;
+    const RecoverLane& l = t.l[blockIdx.z];
+    if (l.log != nullptr) {
+        recover_chain_body_qw_v161<SF_F16>(qn, l.log, l.ctl, log_rows, store_above, l.state, l.row0, l.rows, ys);
+    } else {
+        inplace_chain_body_qw_v161<SF_F16>(qn, kn, v, gb, l.state, l.row0, l.rows, ys);
+    }
+}
+
+extern "C" __global__ void __launch_bounds__(128, 8)
+    tf_thor_gdn_recover_lanes_chain_dev_v32_f16_v161(const float* __restrict__ qn, const float* __restrict__ kn,
+                                                     const float* __restrict__ v, const float* __restrict__ gb,
+                                                     float* __restrict__ ys, int log_rows, int store_above,
+                                                     const thor_gdn_rec::RecoverLanes* __restrict__ t) {
+    using namespace thor_gdn_rec;
+    const RecoverLane& l = t->l[blockIdx.z];
+    if (l.log != nullptr) {
+        recover_chain_body_qw_v161<SF_F16>(qn, l.log, l.ctl, log_rows, store_above, l.state, l.row0, l.rows, ys);
+    } else {
+        inplace_chain_body_qw_v161<SF_F16>(qn, kn, v, gb, l.state, l.row0, l.rows, ys);
+    }
+}
+
+extern "C" __global__ void __launch_bounds__(128, 8)
+    tf_thor_gdn_recover_chain_v32_bf16_v161(const float* __restrict__ qn, const float* __restrict__ log,
+                                            const unsigned* __restrict__ ctl, int log_rows, int store_above,
+                                            void* __restrict__ state, int rows, float* __restrict__ ys_out) {
+    thor_gdn_rec::recover_chain_body_qw_v161<thor_gdn_rec::SF_BF16>(qn, log, ctl, log_rows, store_above, state, 0, rows,
+                                                                    ys_out);
+}
+
+extern "C" __global__ void __launch_bounds__(128, 8)
+    tf_thor_gdn_recover_lanes_chain_v32_bf16_v161(const float* __restrict__ qn, const float* __restrict__ kn,
+                                                  const float* __restrict__ v, const float* __restrict__ gb,
+                                                  float* __restrict__ ys, int log_rows, int store_above,
+                                                  const thor_gdn_rec::RecoverLanes t) {
+    using namespace thor_gdn_rec;
+    const RecoverLane& l = t.l[blockIdx.z];
+    if (l.log != nullptr) {
+        recover_chain_body_qw_v161<SF_BF16>(qn, l.log, l.ctl, log_rows, store_above, l.state, l.row0, l.rows, ys);
+    } else {
+        inplace_chain_body_qw_v161<SF_BF16>(qn, kn, v, gb, l.state, l.row0, l.rows, ys);
+    }
+}
+
+extern "C" __global__ void __launch_bounds__(128, 8)
+    tf_thor_gdn_recover_lanes_chain_dev_v32_bf16_v161(const float* __restrict__ qn, const float* __restrict__ kn,
+                                                      const float* __restrict__ v, const float* __restrict__ gb,
+                                                      float* __restrict__ ys, int log_rows, int store_above,
+                                                      const thor_gdn_rec::RecoverLanes* __restrict__ t) {
+    using namespace thor_gdn_rec;
+    const RecoverLane& l = t->l[blockIdx.z];
+    if (l.log != nullptr) {
+        recover_chain_body_qw_v161<SF_BF16>(qn, l.log, l.ctl, log_rows, store_above, l.state, l.row0, l.rows, ys);
+    } else {
+        inplace_chain_body_qw_v161<SF_BF16>(qn, kn, v, gb, l.state, l.row0, l.rows, ys);
     }
 }

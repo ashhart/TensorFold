@@ -288,6 +288,36 @@ tf_thor_up_w4a4_v16(const uint8_t* __restrict__ XSF, const float* __restrict__ X
 }
 
 // ==============================================================================================================
+// V16.1 L2-Resident <= 16 MiB FP32 MoE Down Scratch (`TF_THOR_V161_MOE_DN_L2SUM=1`)
+//   - Eliminates 85.9 GB Y16 DRAM bounce with exact FP32 accumulation in a single <= 16 MiB L2-pinned tile +
+//     L2-hot flush-to-BF16 & simultaneous zero (< 24 regs, 0 spills).
+// ==============================================================================================================
+extern "C" __global__ __cluster_dims__(2, 1, 1) void __launch_bounds__(tf_thor_w4a4::W4_DN13_THREADS, 1)
+tf_thor_down_w4a4_sum_l2tile_v161(const uint8_t* __restrict__ XSF, int sf_stride, const uint8_t* __restrict__ W_sfa,
+                                  const float* __restrict__ scale, int KG, int NB, const int* __restrict__ band_items,
+                                  const int* __restrict__ band_offs, const int* __restrict__ members,
+                                  const float* __restrict__ wts, int slots, float* __restrict__ scratch_f32, int M,
+                                  int N, int num_bands, const __grid_constant__ CUtensorMap tmx_fp4,
+                                  const __grid_constant__ CUtensorMap tmx_w_fp4, int* __restrict__ dyn_ctr,
+                                  int tpu_override, int cg_only, int band_only) {
+  tf_thor_w4a4::body_down_w4a4_sum_v15_impl<true, false, true>(
+      XSF, sf_stride, W_sfa, scale, KG, NB, band_items, band_offs, members, wts, slots, scratch_f32, M, N, num_bands,
+      &tmx_fp4, &tmx_w_fp4, dyn_ctr, tpu_override, cg_only, band_only);
+}
+
+extern "C" __global__ void __launch_bounds__(256, 4)
+tf_thor_f32_tile_zero_v161(float* __restrict__ scratch_f32, uint64_t n_float4) {
+  tf_thor_w4a4::f32_tile_zero_v161_impl(scratch_f32, n_float4);
+}
+
+extern "C" __global__ void __launch_bounds__(256, 4)
+tf_thor_f32_tile_to_bf16_zero_v161(float* __restrict__ scratch_f32, __nv_bfloat16* __restrict__ out_bf16, int row_lo,
+                                   int band_rows, int col_lo, int tile_cols, int N, int do_zero) {
+  tf_thor_w4a4::f32_tile_to_bf16_zero_v161_impl(scratch_f32, out_bf16, row_lo, band_rows, col_lo, tile_cols, N,
+                                                do_zero);
+}
+
+// ==============================================================================================================
 // v13 Track V13-F4: Unified Native Pre-Packed W4A16 Decode & Medium-Batch Experts (-17.3 GiB duplicate BLK=576!)
 // ==============================================================================================================
 #define TF_THOR_NAT_CP16(NAME, GATED, NMAX, SW, SB, NDU, EW_, Y16) \

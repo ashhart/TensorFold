@@ -93,6 +93,88 @@ pub fn route20CtaGridX(rows: usize, sms: usize) usize {
     return @min(rows, waves * s);
 }
 
+/// V16.1: Standalone batched multi-lane prompt intake (`TF_THOR_V161_PREFILL_MANY=1`, default OFF).
+/// Enables grouped 64-lane NVFP4 attention (`n > att_rows` or `l.rows > 64`) inside `prefill_last` passes.
+pub const v161_prefill_many_env = "TF_THOR_V161_PREFILL_MANY";
+
+pub fn v161PrefillManyEnabledFor(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
+}
+
+fn v161PrefillManyEnabled() bool {
+    const v = if (std.c.getenv(v161_prefill_many_env)) |p| std.mem.span(p) else null;
+    return v161PrefillManyEnabledFor(v);
+}
+
+pub const Attn64Group = struct {
+    lane0: u16 = 0,
+    lane_n: u16 = 0,
+    row0: u32 = 0,
+    rows: u32 = 0,
+};
+
+pub const Attn64GroupPlan = struct {
+    groups: [parts.dev_max_lanes]Attn64Group = @splat(.{}),
+    count: usize = 0,
+    total_rows: usize = 0,
+};
+
+/// Partition contiguous lanes into the minimum number of groups whose summed rows each fit `max_rows` (`att_rows = 512`).
+/// Returns null if `lane_rows.len < 2`, `> 64`, or any single lane has `rows == 0` or `rows > max_rows`.
+pub fn planAttn64Groups(lane_rows: []const usize, max_rows: usize) ?Attn64GroupPlan {
+    if (lane_rows.len < 2 or lane_rows.len > parts.dev_max_lanes or max_rows == 0) return null;
+    var out: Attn64GroupPlan = .{};
+    var g_lane0: usize = 0;
+    var g_lane_n: usize = 0;
+    var g_row0: usize = 0;
+    var g_rows: usize = 0;
+    var row_cur: usize = 0;
+    for (lane_rows, 0..) |r, i| {
+        if (r == 0 or r > max_rows) return null;
+        if (g_lane_n > 0 and g_rows + r > max_rows) {
+            out.groups[out.count] = .{
+                .lane0 = @intCast(g_lane0),
+                .lane_n = @intCast(g_lane_n),
+                .row0 = @intCast(g_row0),
+                .rows = @intCast(g_rows),
+            };
+            out.count += 1;
+            g_lane0 = i;
+            g_lane_n = 0;
+            g_row0 = row_cur;
+            g_rows = 0;
+        }
+        g_lane_n += 1;
+        g_rows += r;
+        row_cur += r;
+    }
+    if (g_lane_n > 0) {
+        out.groups[out.count] = .{
+            .lane0 = @intCast(g_lane0),
+            .lane_n = @intCast(g_lane_n),
+            .row0 = @intCast(g_row0),
+            .rows = @intCast(g_rows),
+        };
+        out.count += 1;
+    }
+    out.total_rows = row_cur;
+    return out;
+}
+
+/// Tail byte offset inside `s.lanes_dev` for grouped `attn64` `RLANE[0..n_rows]` (`i32` per row),
+/// strictly disjoint from `[0..dev_roll_off)`, `DevTapJob[0..64]`, and `PleLanesMetaLayout(n_rows, n_lanes)`.
+pub fn attn64GroupedRlaneOff(n_rows: usize, n_lanes: usize) ?usize {
+    if (n_rows == 0 or n_lanes < 2 or n_lanes > parts.dev_max_lanes) return null;
+    const wg = @import("cuda_window_graph.zig");
+    const min_off = if (wg.PleLanesMetaLayout.compute(n_rows, n_lanes)) |lay| lay.end_off else return null;
+    const rlane_bytes = std.mem.alignForward(usize, n_rows * @sizeOf(i32), 16);
+    if (rlane_bytes > parts.lanes_dev_bytes) return null;
+    const off = parts.lanes_dev_bytes - rlane_bytes;
+    if (off < min_off) return null;
+    return off;
+}
+
 const StreamIsCapturing = *const fn (cuda.abi.Stream, *c_int) callconv(.c) cuda.abi.Result;
 
 fn streamIsCapturing(s: cuda.Stream) bool {
@@ -185,6 +267,9 @@ pub fn Pass(comptime Tri: type) type {
         zero_slices: bool = false,
         staged: bool = false,
         lanes_attn: bool = false,
+        lanes_attn_grouped: bool = false,
+        attn_groups: Attn64GroupPlan = .{},
+        attn_rlane_off: usize = 0,
         shared_direct: bool = false,
         y16: bool = false,
         split: enum { full, pre_ple, post_ple } = .full,
@@ -533,6 +618,8 @@ pub fn Pass(comptime Tri: type) type {
             var gate_done = false;
             if (self.lanes_attn) {
                 try batch_lanes.attn(self, lw, ai, pa);
+            } else if (self.lanes_attn_grouped) {
+                try self.attn64Grouped(lw, ai, pa);
             } else if (self.lanes.len > 0) {
                 // shared rounds: each lane's rope, cache writes, selection and attention on its own stream's caches
                 const own_seq = self.seq;
@@ -796,6 +883,172 @@ pub fn Pass(comptime Tri: type) type {
             try self.k.moe.run(self.stream, false, s.moe_act, moe_w, 0, lw.experts_down.ptr, moe_w / 32, dims / 32, plan, s.y, dims, items);
         }
 
+        /// Stage grouped 64-lane NVFP4 attention metadata (`LP` + group-local `META` in `lanes_tab`,
+        /// group-local `RLANE[0..n]` in the disjoint tail of `lanes_dev`) for `prefill_last` passes where
+        /// `n > att_rows` or any lane has `l.rows > 64` (up to `att_rows = 512`).
+        fn tryStageAttn64Grouped(self: *Self, n: usize) !void {
+            const thor_attn64 = @import("cuda_thor_attn_lanes.zig");
+            const K = switch (@typeInfo(@TypeOf(self.k))) {
+                .pointer => |p| p.child,
+                else => @TypeOf(self.k),
+            };
+            if (comptime !@hasField(K, "thor_attn_lanes")) return;
+            if (self.k.thor_attn_lanes == null) return;
+            if (self.lanes.len < 2 or self.lanes.len > thor_attn64.max_lanes or n == 0) return;
+            if (self.s.lanes_dev == 0 or self.s.lanes_tab == 0) return;
+            if (wt.index_heads != 4 or !self.m.layers[0].heads.eql(.full)) return;
+
+            var lrows: [parts.dev_max_lanes]usize = undefined;
+            for (self.lanes, 0..) |l, i| {
+                if (l.seq.media != null or !l.seq.kv_nvfp4 or l.rows == 0 or l.rows > att_rows) return;
+                if (l.seq.kc.len > wt.layers_n / 4 or l.seq.scores != self.lanes[0].seq.scores or l.pos + l.rows > l.seq.cap) return;
+                lrows[i] = l.rows;
+            }
+            const plan = planAttn64Groups(lrows[0..self.lanes.len], att_rows) orelse return;
+            if (plan.total_rows != n) return;
+            const rlane_off = attn64GroupedRlaneOff(n, self.lanes.len) orelse return;
+
+            const tab = self.s.hostLanes()[0..thor_attn64.rlane_off];
+            @memset(tab, 0);
+            const ptrs: []u64 = @alignCast(std.mem.bytesAsSlice(u64, tab[0..thor_attn64.ptrs_bytes]));
+            const metas: []thor_attn64.LaneMeta = @alignCast(std.mem.bytesAsSlice(
+                thor_attn64.LaneMeta,
+                tab[thor_attn64.meta_off .. thor_attn64.meta_off + thor_attn64.meta_bytes],
+            ));
+
+            const dev = self.s.hostLanesDev();
+            const rlane_slice = dev[rlane_off .. rlane_off + n * @sizeOf(i32)];
+            const rlane: []i32 = @alignCast(std.mem.bytesAsSlice(i32, rlane_slice));
+
+            for (plan.groups[0..plan.count]) |g| {
+                var local_row0: usize = 0;
+                for (0..g.lane_n) |li| {
+                    const i = @as(usize, g.lane0) + li;
+                    const l = self.lanes[i];
+                    for (0..l.seq.kc.len) |ai| {
+                        ptrs[(ai * thor_attn64.max_lanes + i) * 4 ..][0..4].* = .{
+                            l.seq.kc[ai].ptr,
+                            l.seq.vc[ai].ptr,
+                            l.seq.ikc[ai].ptr,
+                            l.seq.pooled[ai].ptr,
+                        };
+                    }
+                    metas[i] = .{
+                        .pg_pt = l.seq.pg.pt,
+                        .pg_ps = l.seq.pg.ps,
+                        .pg_ptok = l.seq.pg.ptok,
+                        .shift = @as(c_int, @intCast(l.pos)) - @as(c_int, @intCast(local_row0)),
+                        .pos = @intCast(l.pos),
+                        .rows = @intCast(l.rows),
+                        .row0 = @intCast(local_row0),
+                    };
+                    const global_row0 = @as(usize, g.row0) + local_row0;
+                    for (0..l.rows) |r| rlane[global_row0 + r] = @intCast(li);
+                    local_row0 += l.rows;
+                }
+            }
+            try self.upload(self.s.lanes_tab, tab);
+            try self.upload(self.s.lanes_dev + rlane_off, rlane_slice);
+            self.attn_groups = plan;
+            self.attn_rlane_off = rlane_off;
+            self.lanes_attn_grouped = true;
+        }
+
+        /// Runs grouped 64-lane NVFP4 prep/QSA/chunks/merge across contiguous lane groups (each `<= att_rows = 512`),
+        /// replacing up to 64 serial `attnRows` passes per attention layer with `G <= ceil(n / 512)` batched launches.
+        fn attn64Grouped(self: *Self, lw: *const Layer, ai: usize, pa: u64) !void {
+            const thor_attn64 = @import("cuda_thor_attn_lanes.zig");
+            const k64 = self.k.thor_attn_lanes orelse return error.NativeGlueRequired;
+            const s = self.s;
+            const h = lw.heads;
+            const pn = h.projN();
+            const q_row_bytes = h.q * head_dim * 2;
+            const iq_row_bytes = index_heads * index_dim * 2;
+            const scores = self.lanes[0].seq.scores;
+
+            for (self.attn_groups.groups[0..self.attn_groups.count]) |g| {
+                const g_lane0: usize = g.lane0;
+                const g_lane_n: usize = g.lane_n;
+                const g_row0: usize = g.row0;
+                const g_rows: usize = g.rows;
+                const lp = s.lanes_tab + ai * thor_attn64.max_lanes * 4 * 8 + g_lane0 * 4 * 8;
+                const meta = s.lanes_tab + thor_attn64.meta_off + g_lane0 * @sizeOf(thor_attn64.LaneMeta);
+                const rlane = s.lanes_dev + self.attn_rlane_off + g_row0 * @sizeOf(i32);
+                const g_pa = pa + g_row0 * pn * 2;
+                const g_q = s.q + g_row0 * q_row_bytes;
+                const g_iq = s.iq + g_row0 * iq_row_bytes;
+                const g_ao = s.ao + g_row0 * q_row_bytes;
+
+                var max_rows: usize = 0;
+                var max_blocks: usize = 0;
+                var chunks: usize = 0;
+                var cap: usize = 0;
+                for (self.lanes[g_lane0 .. g_lane0 + g_lane_n]) |l| {
+                    const ends = l.pos + l.rows;
+                    max_rows = @max(max_rows, l.rows);
+                    if (ends / ratio > top) max_blocks = @max(max_blocks, @min(scoreStride(l.seq.cap), cdiv(ends, ratio)));
+                    chunks = @max(chunks, cdiv(@min(ends, wt.dense_keys), 512));
+                    cap = @max(cap, l.seq.cap);
+                }
+                const nb = scoreStride(cap);
+
+                // 1. NVFP4 prep (Q/IQ/IKC BF16 + K/V 144B NVFP4, mixed contiguous & paged)
+                {
+                    var a: cuda.Args = .{};
+                    for ([_]u64{ g_pa, lp, meta, rlane, lw.q_scale.ptr, lw.k_scale.ptr, lw.i_scale.ptr, s.inv, g_q, g_iq }) |p| a.add(p);
+                    a.add(eps);
+                    for ([_]usize{ g_rows, pn, h.q, h.kv, index_heads, index_dim, half }) |v| a.add(cint(v));
+                    try cuda.launch.launch(k64.prep, .{ .grid = .{ .x = @intCast(cdiv(g_rows, 4)), .y = @intCast(h.q + h.kv + index_heads + 1), .z = 1 }, .block = .{ .x = 128 } }, self.stream, &a);
+                }
+                // 2. QSA pool
+                {
+                    var a: cuda.Args = .{};
+                    for ([_]u64{ lp, meta, lw.ik_scale.ptr, s.inv }) |p| a.add(p);
+                    a.add(eps);
+                    for ([_]usize{ index_dim, half, ratio }) |v| a.add(cint(v));
+                    try cuda.launch.launch(k64.pool, .{ .grid = .{ .x = @intCast(max_rows / ratio + 2), .y = @intCast(g_lane_n), .z = 1 }, .block = .{ .x = 128 } }, self.stream, &a);
+                }
+                // 3. QSA scores
+                if (max_blocks > 0) {
+                    const grid_x = cdiv(max_blocks, 64) * 2;
+                    var a: cuda.Args = .{};
+                    for ([_]u64{ g_iq, lp, meta, scores }) |p| a.add(p);
+                    for ([_]usize{ nb, ratio, top }) |v| a.add(cint(v));
+                    try cuda.launch.launch(k64.scores, .{ .grid = .{ .x = @intCast(grid_x), .y = 1, .z = @intCast(g_lane_n) }, .block = .{ .x = 128 } }, self.stream, &a);
+                }
+                // 4. QSA radix select
+                {
+                    var a: cuda.Args = .{};
+                    for ([_]u64{ scores, meta, rlane, s.qids, s.qnk, s.qspr }) |p| a.add(p);
+                    for ([_]usize{ nb, idw, top, ratio }) |v| a.add(cint(v));
+                    try cuda.launch.launch(k64.select, .{ .grid = .{ .x = @intCast(g_rows), .y = 1, .z = 1 }, .block = .{ .x = 128 } }, self.stream, &a);
+                }
+                // 5. NVFP4 split-KV attention chunks
+                {
+                    var a: cuda.Args = .{};
+                    for ([_]u64{ g_q, lp, meta, rlane, s.po, s.pm, s.pl, s.qids, s.qnk, s.qspr }) |p| a.add(p);
+                    for ([_]usize{ h.q, h.kv, h.q / h.kv, 512, nch }) |v| a.add(cint(v));
+                    a.add(@as(f32, 0.0625));
+                    a.add(cint(idw));
+                    a.add(@as(c_int, 1));
+                    const use_g8 = (h.q / h.kv <= 8) and (k64.chunks_g8 != null);
+                    const chunks_fn = if (use_g8) k64.chunks_g8.? else k64.chunks;
+                    const grid: cuda.launch.Dim3 = if (use_g8)
+                        .{ .x = @intCast(chunks), .y = @intCast(h.kv), .z = @intCast(g_rows) }
+                    else
+                        .{ .x = @intCast(g_rows), .y = @intCast(h.kv), .z = @intCast(chunks) };
+                    try cuda.launch.launch(chunks_fn, .{ .grid = grid, .block = .{ .x = 128 } }, self.stream, &a);
+                }
+                // 6. Attention merge
+                {
+                    var a: cuda.Args = .{};
+                    for ([_]u64{ s.po, s.pm, s.pl, meta, rlane, g_ao, s.qnk, s.qspr }) |p| a.add(p);
+                    for ([_]usize{ h.q, h.kv, h.q / h.kv, 512, nch, 1 }) |v| a.add(cint(v));
+                    try cuda.launch.launch(k64.merge, .{ .grid = .{ .x = @intCast(g_rows), .y = @intCast(h.q), .z = 1 }, .block = .{ .x = 64 } }, self.stream, &a);
+                }
+            }
+        }
+
         // ---- the pass ------------------------------------------------------------------------------------------
 
         /// Token ids and positions onto the device from the scratch's pinned copies, which stay put until they land.
@@ -813,7 +1066,14 @@ pub fn Pass(comptime Tri: type) type {
             for (0..blocks) |b| pos[4 * b] = @intCast(if (self.lanes.len > 0) self.lanes[b].pos else self.pos0 + b * att_rows);
             try self.upload(s.pos, std.mem.sliceAsBytes(pos));
             self.lanes_attn = batch_lanes.useAttn(self, n);
-            if (self.lanes_attn) try batch_lanes.stageAttn(self);
+            self.lanes_attn_grouped = false;
+            self.attn_groups = .{};
+            self.attn_rlane_off = 0;
+            if (self.lanes_attn) {
+                try batch_lanes.stageAttn(self);
+            } else if (self.prefill_last and v161PrefillManyEnabled()) {
+                try self.tryStageAttn64Grouped(n);
+            }
             s.lanes_dev_gdn_ok = false;
             s.lanes_dev_streams_ok = false;
             if (self.lanes.len >= 2 and self.lanes.len <= parts.dev_max_lanes and self.m.layers.len > 1) {
@@ -1088,4 +1348,68 @@ test "V15-C2a 20-CTA router env gating and balanced grid partition across M = 16
         }
         try t.expectEqual(m, covered);
     }
+}
+
+test "V16.1 grouped attn64 planner and disjoint lanes_dev RLANE layout across C64 heterogeneous rows" {
+    const t = std.testing;
+    try t.expect(!v161PrefillManyEnabledFor(null));
+    try t.expect(!v161PrefillManyEnabledFor("0"));
+    try t.expect(!v161PrefillManyEnabledFor("false"));
+    try t.expect(v161PrefillManyEnabledFor("1"));
+    try t.expect(v161PrefillManyEnabledFor("true"));
+    try t.expect(v161PrefillManyEnabledFor("ON"));
+
+    // C64 heterogeneous burst (64 lanes x 25..35 rows = 1,920 rows): fits in 4 groups <= 512 (4 vs 64 serial!).
+    var c64_rows: [64]usize = undefined;
+    var sum64: usize = 0;
+    for (&c64_rows, 0..) |*r, i| {
+        r.* = 25 + (i % 11);
+        sum64 += r.*;
+    }
+    const plan64 = planAttn64Groups(&c64_rows, att_rows).?;
+    try t.expectEqual(sum64, plan64.total_rows);
+    try t.expect(plan64.count >= 2 and plan64.count <= 5);
+    var covered_lanes: usize = 0;
+    var covered_rows: usize = 0;
+    for (plan64.groups[0..plan64.count]) |g| {
+        try t.expectEqual(covered_lanes, @as(usize, g.lane0));
+        try t.expectEqual(covered_rows, @as(usize, g.row0));
+        try t.expect(g.lane_n >= 1);
+        try t.expect(g.rows >= 1 and g.rows <= att_rows);
+        var check_rows: usize = 0;
+        for (c64_rows[g.lane0 .. g.lane0 + g.lane_n]) |r| check_rows += r;
+        try t.expectEqual(@as(usize, g.rows), check_rows);
+        covered_lanes += g.lane_n;
+        covered_rows += g.rows;
+    }
+    try t.expectEqual(@as(usize, 64), covered_lanes);
+    try t.expectEqual(sum64, covered_rows);
+
+    // Multi-lane > 64 rows per lane (2 lanes x 200 rows = 400 <= 512): 1 single batched group!
+    const wide_rows = [_]usize{ 200, 200 };
+    const plan_wide = planAttn64Groups(&wide_rows, att_rows).?;
+    try t.expectEqual(@as(usize, 1), plan_wide.count);
+    try t.expectEqual(@as(u32, 400), plan_wide.groups[0].rows);
+
+    // Invalid cases return null cleanly.
+    const solo = [_]usize{32};
+    try t.expect(planAttn64Groups(&solo, att_rows) == null);
+    const has_zero = [_]usize{ 16, 0 };
+    try t.expect(planAttn64Groups(&has_zero, att_rows) == null);
+    const too_tall = [_]usize{ 16, att_rows + 1 };
+    try t.expect(planAttn64Groups(&too_tall, att_rows) == null);
+
+    // Verify strictly disjoint lanes_dev layout: [0..dev_roll_off) | DevTapJob[64] | PleLanesMeta | RLANE[n] <= lanes_dev_bytes.
+    const wg = @import("cuda_window_graph.zig");
+    const tap_end = parts.dev_roll_off + parts.dev_max_lanes * @sizeOf(@import("cuda_batch_taps.zig").DevTapJob);
+    try t.expectEqual(tap_end, wg.ple_lanes_meta_off);
+    for ([_]usize{ 64, 512, sum64, 4096, 8064 }) |n_rows| {
+        const ple_lay = wg.PleLanesMetaLayout.compute(n_rows, 64).?;
+        const rlane_off = attn64GroupedRlaneOff(n_rows, 64).?;
+        try t.expectEqual(@as(usize, 0), rlane_off % 16);
+        try t.expect(rlane_off >= ple_lay.end_off);
+        try t.expect(rlane_off + n_rows * @sizeOf(i32) <= parts.lanes_dev_bytes);
+    }
+    // Past lanes_dev headroom (~8,064 rows at B=64) returns null cleanly -> safe serial fallback, 0 overflow.
+    try t.expect(attn64GroupedRlaneOff(10000, 64) == null);
 }

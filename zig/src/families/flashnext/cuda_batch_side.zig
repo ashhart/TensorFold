@@ -32,11 +32,47 @@ pub const Side = struct {
     }
 };
 
+/// Whether V16.1-L4 unlocks event-serialized `thor_lane` tcgen05 on the shared-expert side stream at `n` rows.
+pub fn shouldAllowAuxStream(thor: ?*cuda.thor_lane.Thor, n: usize) bool {
+    const tl = thor orelse return false;
+    return tl.v161_c64_tcgen05_on and n >= tl.min_rows;
+}
+
+/// Whether V16.1-L4 routes `shared_gate` + `shared_up` onto `thor_lane` tcgen05 instead of legacy `qmmf_rht4.matmulPair`.
+/// Returns false when `TF_THOR_V161_C64_TCGEN05` is OFF or `n < min_rows` (preserving C1/C4/C8 fast small-M path).
+pub fn shouldUseThorPair(
+    thor: ?*cuda.thor_lane.Thor,
+    st: cuda.Stream,
+    n: usize,
+    w0: cuda.qmmf.Weight,
+    w1: cuda.qmmf.Weight,
+) bool {
+    const tl = thor orelse return false;
+    if (!tl.v161_c64_tcgen05_on) return false;
+    return tl.takesOut(st, n, w0, dims, .bf16) and tl.takesOut(st, n, w1, dims, .bf16);
+}
+
+/// Whether V16.1-L4 routes `shared_down` onto `thor_lane` tcgen05 instead of legacy `qmmf_shared.eligible`.
+/// Returns false when `TF_THOR_V161_C64_TCGEN05` is OFF or `n < min_rows` (preserving C1/C4/C8 fast small-M path).
+pub fn shouldUseThorDown(
+    thor: ?*cuda.thor_lane.Thor,
+    st: cuda.Stream,
+    n: usize,
+    w: cuda.qmmf.Weight,
+    shared_width: usize,
+    out: cuda.qmmf.Out,
+) bool {
+    const tl = thor orelse return false;
+    if (!tl.v161_c64_tcgen05_on) return false;
+    return tl.takesOut(st, n, w, shared_width, out);
+}
+
 /// The shared expert over the pass's `n` rows on `st`: gate and up from the MoE input, SwiGLU, down, into y's slot.
 pub fn run(pass: anytype, st: cuda.Stream, native: anytype, n: usize) !void {
     const s = pass.s;
     const glue = pass.tri.own orelse return error.NativeGlueRequired;
     const tiles = @import("cuda_tiles.zig");
+    const thor = pass.k.native_lane.thor;
     if (native.shared[0].exl3 != null or native.shared[1].exl3 != null) {
         const ex_s = if (st.handle != pass.stream.handle) tiles.Exl3Scratch.fromShared(s) else tiles.Exl3Scratch.from(s);
         if (native.shared[0].exl3 != null) {
@@ -52,14 +88,26 @@ pub fn run(pass: anytype, st: cuda.Stream, native: anytype, n: usize) !void {
     } else {
         const w0 = native.shared[0].native.?;
         const w1 = native.shared[1].native.?;
-        if (cuda.qmmf_rht4.pairEligible(pass.k.native_lane, n, w0, w1)) {
+        if (!shouldUseThorPair(thor, st, n, w0, w1) and cuda.qmmf_rht4.pairEligible(pass.k.native_lane, n, w0, w1)) {
             try cuda.qmmf_rht4.matmulPair(pass.k.native_lane, st, s.mixed, dims, n, w0, s.shared_gate, w1, s.shared_up);
         } else {
             try pass.k.nativeMatmul(st, s.mixed, dims, n, w0, s.shared_gate, s.native_part, .bf16);
             try pass.k.nativeMatmul(st, s.mixed, dims, n, w1, s.shared_up, s.native_part, .bf16);
         }
     }
-    try glue.sharedSwiGLU(st, s.shared_gate, s.shared_up, s.shared_act, n, native.shared_width);
+    var fused_swiglu = false;
+    if (native.shared[2].exl3 == null) {
+        const w2 = native.shared[2].native.?;
+        const thor_pass = @import("cuda_thor_pass.zig");
+        const out_kind: cuda.qmmf.Out = if (thor_pass.wantsSharedDirect(pass, st, native.world, n) and
+            thor_pass.wantsSharedBf16(pass, st, native.world, n)) .bf16 else .f32;
+        if (shouldUseThorDown(thor, st, n, w2, native.shared_width, out_kind)) {
+            fused_swiglu = try thor.?.runFusedSharedSwiGLU(st, s.shared_gate, s.shared_up, s.shared_act, n, native.shared_width, w2, out_kind);
+        }
+    }
+    if (!fused_swiglu) {
+        try glue.sharedSwiGLU(st, s.shared_gate, s.shared_up, s.shared_act, n, native.shared_width);
+    }
     try down(pass, st, s.shared_act, native, n);
 }
 
@@ -91,7 +139,8 @@ pub fn down(pass: anytype, st: cuda.Stream, input: u64, native: anytype, n: usiz
         thor_pass.setSharedBf16(pass, sh_bf16);
         return;
     }
-    if (w.n == dims and cuda.qmmf_shared.eligible(pass.k.native_lane, n, w, native.shared_width, s.slots * dims))
+    const thor_down = shouldUseThorDown(pass.k.native_lane.thor, st, n, w, native.shared_width, .f32);
+    if (!thor_down and w.n == dims and cuda.qmmf_shared.eligible(pass.k.native_lane, n, w, native.shared_width, s.slots * dims))
         return pass.k.native_lane.matmulF32Strided(st, input, native.shared_width, n, w, s.y + (s.slots - 1) * dims * 4, s.slots * dims);
     const glue = pass.tri.own orelse return error.NativeGlueRequired;
     try pass.k.nativeMatmul(st, input, native.shared_width, n, w, s.shared_out, s.native_part, .f32);
@@ -107,6 +156,9 @@ pub fn fork(pass: anytype, native: anytype, n: usize) !?Side {
     if (has_exl3 and (pass.s.exl3_sh_xh == 0 or pass.s.exl3_sh_z == 0 or pass.s.exl3_sh_cnt == 0 or n > 128)) return null;
     try x.fork.record(pass.stream);
     try x.stream.wait(x.fork);
+    const aux_thor = if (!has_exl3 and shouldAllowAuxStream(pass.k.native_lane.thor, n)) pass.k.native_lane.thor else null;
+    if (aux_thor) |tl| tl.setAuxStream(x.stream);
+    defer if (aux_thor) |tl| tl.setAuxStream(null);
     try run(pass, x.stream, native, n);
     try x.join.record(x.stream);
     return x;
@@ -116,4 +168,73 @@ pub fn fork(pass: anytype, native: anytype, n: usize) !?Side {
 pub fn join(pass: anytype, side: ?Side, native: anytype, n: usize) !void {
     if (side) |x| return pass.stream.wait(x.join);
     if (native.rank == 0) try run(pass, pass.stream, native, n);
+}
+
+test "V16.1-L4 shared_gate/up & shared_down route M=128..512 to tcgen05 on side stream while M=1..64 and OFF keep qmmf_rht4" {
+    const t = std.testing;
+    var tl: cuda.thor_lane.Thor = undefined;
+    tl.gpa = t.allocator;
+    tl.mx8_gemm = true;
+    tl.mx8_min_n = cuda.thor_lane.default_mx8_min_n;
+    tl.mx8_min_k = cuda.thor_lane.v161_default_mx8_min_k;
+    tl.nvfp4_min_n = cuda.thor_lane.default_nvfp4_min_n;
+    tl.nvfp4_min_k = cuda.thor_lane.default_nvfp4_min_k;
+    tl.fp4_nvfp4 = true;
+    tl.rht4_nvfp4 = true;
+    tl.mx8_nvfp4 = false;
+    tl.c64_tcgen05_on = true;
+    tl.v161_c64_tcgen05_on = true;
+    tl.min_rows = 128;
+    tl.max_cache_bytes = cuda.thor_lane.default_cache_mb << 20;
+    tl.repack_rht4 = null;
+    tl.stream = null;
+    tl.aux_stream = null;
+    tl.warned = true;
+    tl.act_cache = .{};
+    tl.prequant = .{};
+    tl.marked = .empty;
+    defer tl.marked.deinit(t.allocator);
+    tl.cached_nvfp4 = .empty;
+    defer tl.cached_nvfp4.deinit(t.allocator);
+    tl.cached_mx8 = .empty;
+    defer tl.cached_mx8.deinit(t.allocator);
+
+    const sh_w: u32 = 512;
+    const w_gate: cuda.qmmf.Weight = .{ .mode = .rht4, .codes = 0x5100, .scales = 2, .row_scales = 3, .scale = 1.0, .n = sh_w, .k = dims, .npad = sh_w };
+    const w_up: cuda.qmmf.Weight = .{ .mode = .rht4, .codes = 0x5200, .scales = 2, .row_scales = 3, .scale = 1.0, .n = sh_w, .k = dims, .npad = sh_w };
+    const w_down: cuda.qmmf.Weight = .{ .mode = .rht4, .codes = 0x5300, .scales = 2, .row_scales = 3, .scale = 1.0, .n = dims, .k = sh_w, .npad = dims };
+    for ([_]cuda.qmmf.Weight{ w_gate, w_up, w_down }) |w| {
+        try tl.marked.put(t.allocator, w.codes, {});
+        try tl.cached_nvfp4.put(t.allocator, w.codes, .{ .buf = .{ .d = undefined, .ptr = w.codes, .len = 1 }, .sf_off = 0, .w_inv_gs = 1.0, .n_eff = w.n });
+    }
+
+    const s_main: cuda.Stream = .{ .d = undefined, .handle = @ptrFromInt(0x1000) };
+    const s_side: cuda.Stream = .{ .d = undefined, .handle = @ptrFromInt(0x2000) };
+    // Bind primary stream first (as in live inference).
+    try t.expect(shouldUseThorPair(&tl, s_main, 256, w_gate, w_up));
+
+    // C1/C4/C8 (M=1..64) never enable aux_stream or bypass qmmf_rht4 pair/shared (zero C1 regression).
+    for ([_]usize{ 1, 4, 8, 16, 32, 64, 127 }) |m| {
+        try t.expect(!shouldAllowAuxStream(&tl, m));
+        try t.expect(!shouldUseThorPair(&tl, s_main, m, w_gate, w_up));
+        try t.expect(!shouldUseThorDown(&tl, s_main, m, w_down, sh_w, .f32));
+    }
+    // Without scoped setAuxStream, side stream is cleanly declined; with setAuxStream, M=128..512 routes to tcgen05!
+    try t.expect(!shouldUseThorPair(&tl, s_side, 256, w_gate, w_up));
+    try t.expect(!shouldUseThorDown(&tl, s_side, 256, w_down, sh_w, .f32));
+    tl.setAuxStream(s_side);
+    for ([_]usize{ 128, 192, 256, 384, 512 }) |m| {
+        try t.expect(shouldAllowAuxStream(&tl, m));
+        try t.expect(shouldUseThorPair(&tl, s_side, m, w_gate, w_up));
+        try t.expect(shouldUseThorDown(&tl, s_side, m, w_down, sh_w, .f32));
+    }
+    tl.setAuxStream(null);
+    try t.expect(!shouldUseThorPair(&tl, s_side, 256, w_gate, w_up));
+
+    // Strict OFF invariance when v161_c64_tcgen05_on == false.
+    tl.v161_c64_tcgen05_on = false;
+    try t.expect(!shouldAllowAuxStream(&tl, 256));
+    try t.expect(!shouldUseThorPair(&tl, s_main, 256, w_gate, w_up));
+    try t.expect(!shouldUseThorDown(&tl, s_main, 256, w_down, sh_w, .f32));
+    try t.expect(!shouldAllowAuxStream(null, 256));
 }

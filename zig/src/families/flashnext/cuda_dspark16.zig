@@ -661,6 +661,49 @@ pub fn useUniformDepth(mode: lanes_draft.HybridMode, uniform_min_b: usize, b_cnt
     return mode == .batched_dspark and uniform_min_b > 0 and b_cnt >= uniform_min_b;
 }
 
+// ---- V16.1 Batched Prefill Absorb Policy (TF_THOR_V161_PREFILL_MANY=1) -------------------------
+
+pub const v161_prefill_many_env = "TF_THOR_V161_PREFILL_MANY";
+
+pub fn parseV161PrefillMany(raw: ?[]const u8) bool {
+    const s = raw orelse return false;
+    const t = std.mem.trim(u8, s, " \t\r\n");
+    return std.mem.eql(u8, t, "1") or std.ascii.eqlIgnoreCase(t, "true") or std.ascii.eqlIgnoreCase(t, "on");
+}
+
+fn v161PrefillManyEnabled() bool {
+    const raw = if (std.c.getenv(v161_prefill_many_env)) |v| std.mem.span(v) else null;
+    return parseV161PrefillMany(raw);
+}
+
+pub const AbsorbDispatch = enum(u8) {
+    serial,
+    batched_dspark,
+    skip_dspark_mtp_only,
+};
+
+/// Pure prefill-absorb dispatch planner for `DSpark16.absorbFn` (host-testable without GPU):
+/// - Default OFF (`v161_many == false`) or solo (`items_len < 2`): exact legacy `.serial`.
+/// - V16.1 ON + `hybrid_mtp` when `prefillMany` skipped unused DSpark taps (`items_len >= skip_min_lanes`):
+///   `.skip_dspark_mtp_only` (avoids reading unpopulated tap rings; batches MTP warm-up via `forwardHeadMany`).
+/// - V16.1 ON + batch kernels present (`batched_dspark` or narrow `hybrid_mtp`): `.batched_dspark` (1 batched `absorbBatch`).
+pub fn planAbsorbDispatch(
+    v161_many: bool,
+    mode: lanes_draft.HybridMode,
+    has_bk: bool,
+    has_mtp: bool,
+    skip_min_lanes: usize,
+    items_len: usize,
+    all_prompt: bool,
+) AbsorbDispatch {
+    if (!v161_many or items_len < 2) return .serial;
+    if (all_prompt and mode == .hybrid_mtp and has_mtp and skip_min_lanes > 0 and items_len >= skip_min_lanes) {
+        return .skip_dspark_mtp_only;
+    }
+    if (has_bk) return .batched_dspark;
+    return .serial;
+}
+
 // ---- V15-C3 DSpark-16 MXFP8 tcgen05 Batch Config, Layout & Pure Helpers ------------------------
 
 pub const default_v15_mx8_min_m: usize = 64;
@@ -3554,39 +3597,107 @@ pub const DSpark16 = struct {
 
     fn absorbFn(p: *anyopaque, items: []const lanes.drafter.Absorb) anyerror!void {
         const self = of(p);
+        var all_prompt = items.len > 0;
         for (items) |it| {
-            if (!it.prompt) if (self.stats.last.fetchRemove(it.stream)) |asked| {
-                const depth = @min(asked.value, 15);
-                self.stats.asked[depth] += 1;
-                self.stats.kept[depth] += (if (it.rows) |r| r.len else it.features.rows) -| 1;
-            };
-            try self.absorbOne(it);
-            if (it.prompt and self.mtp_head != null and self.mtp_glue != null) {
-                if (self.streams.getPtr(it.stream)) |st| {
-                    if (it.features.normalized) |norm| {
-                        if (norm.buffer != 0 and norm.row_bytes == wt.wide * 2 and norm.rows > 0) {
-                            // Keep final prompt HC4 row (16 KiB) for Turn-0 warmed_first Batched MTP.
-                            if (st.mtp_last_h) |last_buf| {
-                                const src_last = norm.buffer + norm.byte_offset + (norm.rows - 1) * norm.row_bytes;
-                                try self.d.check(self.d.api.cuMemcpyDtoDAsync_v2(last_buf.ptr, src_last, wt.wide * 2, self.stream.handle), "cuMemcpyDtoDAsync");
-                                st.mtp_last_valid = true;
-                            }
-                            // Warm MTP KV cache during prefill only when >= 2 streams are active and prompt <= mtp_prefill_max
-                            // (0.0 ms & 0 B overhead on solo B=1 and long 32K prefill!).
-                            var mtp_warmed = false;
-                            if (it.follow.len > 0 and self.streams.count() >= 2 and it.start + it.follow.len <= self.mtp_prefill_max) {
-                                const d = try self.ensureMtpDraft(st);
-                                if (d.len == it.start and d.len + it.follow.len <= d.cap) {
-                                    try self.mtpOps().forwardHead(d, it.follow, norm.buffer + norm.byte_offset, false);
-                                    mtp_warmed = true;
+            if (!it.prompt) {
+                all_prompt = false;
+                if (self.stats.last.fetchRemove(it.stream)) |asked| {
+                    const depth = @min(asked.value, 15);
+                    self.stats.asked[depth] += 1;
+                    self.stats.kept[depth] += (if (it.rows) |r| r.len else it.features.rows) -| 1;
+                }
+            }
+        }
+        const dispatch = planAbsorbDispatch(
+            v161PrefillManyEnabled(),
+            self.mode,
+            self.bk != null,
+            self.mtp_head != null and self.mtp_glue != null,
+            taps.skipMinLanes(),
+            items.len,
+            all_prompt,
+        );
+        switch (dispatch) {
+            .serial => {
+                for (items) |it| {
+                    try self.absorbOne(it);
+                    if (it.prompt and self.mtp_head != null and self.mtp_glue != null) {
+                        if (self.streams.getPtr(it.stream)) |st| {
+                            if (it.features.normalized) |norm| {
+                                if (norm.buffer != 0 and norm.row_bytes == wt.wide * 2 and norm.rows > 0) {
+                                    // Keep final prompt HC4 row (16 KiB) for Turn-0 warmed_first Batched MTP.
+                                    if (st.mtp_last_h) |last_buf| {
+                                        const src_last = norm.buffer + norm.byte_offset + (norm.rows - 1) * norm.row_bytes;
+                                        try self.d.check(self.d.api.cuMemcpyDtoDAsync_v2(last_buf.ptr, src_last, wt.wide * 2, self.stream.handle), "cuMemcpyDtoDAsync");
+                                        st.mtp_last_valid = true;
+                                    }
+                                    // Warm MTP KV cache during prefill only when >= 2 streams are active and prompt <= mtp_prefill_max
+                                    // (0.0 ms & 0 B overhead on solo B=1 and long 32K prefill!).
+                                    var mtp_warmed = false;
+                                    if (it.follow.len > 0 and self.streams.count() >= 2 and it.start + it.follow.len <= self.mtp_prefill_max) {
+                                        const d = try self.ensureMtpDraft(st);
+                                        if (d.len == it.start and d.len + it.follow.len <= d.cap) {
+                                            try self.mtpOps().forwardHead(d, it.follow, norm.buffer + norm.byte_offset, false);
+                                            mtp_warmed = true;
+                                        }
+                                    }
+                                    const first_pos: i64 = @intCast(it.start);
+                                    st.sync.onPrefill(first_pos, mtp_warmed);
                                 }
                             }
-                            const first_pos: i64 = @intCast(it.start);
-                            st.sync.onPrefill(first_pos, mtp_warmed);
                         }
                     }
                 }
+                return;
+            },
+            .batched_dspark => {
+                try self.absorbBatch(self.bk.?, items);
+            },
+            .skip_dspark_mtp_only => {},
+        }
+        if (self.mtp_head != null and self.mtp_glue != null) {
+            var m_ds: [mtp_ops.max_lanes]*mtp.Draft = undefined;
+            var m_nexts: [mtp_ops.max_lanes][]const u32 = undefined;
+            var m_rows: [mtp_ops.max_lanes]u64 = undefined;
+            var nm: usize = 0;
+            for (items) |it| {
+                if (!it.prompt) continue;
+                const st = self.streams.getPtr(it.stream) orelse continue;
+                const norm = it.features.normalized orelse continue;
+                if (norm.buffer == 0 or norm.row_bytes != wt.wide * 2 or norm.rows == 0) continue;
+                if (st.mtp_last_h) |last_buf| {
+                    const src_last = norm.buffer + norm.byte_offset + (norm.rows - 1) * norm.row_bytes;
+                    try self.d.check(self.d.api.cuMemcpyDtoDAsync_v2(last_buf.ptr, src_last, wt.wide * 2, self.stream.handle), "cuMemcpyDtoDAsync");
+                    st.mtp_last_valid = true;
+                }
+                var mtp_warmed = false;
+                if (it.follow.len > 0 and self.streams.count() >= 2 and it.start + it.follow.len <= self.mtp_prefill_max) {
+                    const d = try self.ensureMtpDraft(st);
+                    if (d.len == it.start and d.len + it.follow.len <= d.cap) {
+                        if (it.follow.len <= mtp.piece_rows) {
+                            m_ds[nm] = d;
+                            m_nexts[nm] = it.follow;
+                            m_rows[nm] = norm.buffer + norm.byte_offset;
+                            nm += 1;
+                            if (nm == mtp_ops.max_lanes) {
+                                try self.mtpOps().forwardHeadMany(m_ds[0..nm], m_nexts[0..nm], m_rows[0..nm], false);
+                                nm = 0;
+                            }
+                        } else {
+                            try self.mtpOps().forwardHead(d, it.follow, norm.buffer + norm.byte_offset, false);
+                        }
+                        mtp_warmed = true;
+                    }
+                }
+                const first_pos: i64 = @intCast(it.start);
+                if (dispatch == .skip_dspark_mtp_only) {
+                    st.sync.mtp_synced = mtp_warmed;
+                    st.sync.dspark_synced = false;
+                } else {
+                    st.sync.onPrefill(first_pos, mtp_warmed);
+                }
             }
+            if (nm > 0) try self.mtpOps().forwardHeadMany(m_ds[0..nm], m_nexts[0..nm], m_rows[0..nm], false);
         }
     }
 
@@ -4674,4 +4785,61 @@ test "V15-C5 DSpark16.factsFn aligns uniform_shared_min_b with AdaptiveDepthPoli
     // Explicit kill-switch TF_THOR_V14_BATCHED_UNIFORM_B=0 still disables uniform mode even with adaptive ON
     fake_ds.uniform_min_b = 0;
     try t.expectEqual(@as(u32, 0), DSpark16.factsFn(&fake_ds).uniform_shared_min_b);
+}
+
+test "V16.1 DSpark16 batched prefill absorb dispatch and holdBatch chunking > max_batch" {
+    const t = std.testing;
+    try t.expect(!parseV161PrefillMany(null));
+    try t.expect(!parseV161PrefillMany("0"));
+    try t.expect(!parseV161PrefillMany("false"));
+    try t.expect(parseV161PrefillMany("1"));
+    try t.expect(parseV161PrefillMany("true"));
+    try t.expect(parseV161PrefillMany("ON"));
+
+    // Default OFF preserves exact legacy serial absorbFn across all modes.
+    try t.expectEqual(AbsorbDispatch.serial, planAbsorbDispatch(false, .batched_dspark, true, false, 0, 64, true));
+    try t.expectEqual(AbsorbDispatch.serial, planAbsorbDispatch(false, .hybrid_mtp, true, true, 4, 64, true));
+
+    // Solo (items_len == 1) always uses serial absorbOne.
+    try t.expectEqual(AbsorbDispatch.serial, planAbsorbDispatch(true, .batched_dspark, true, false, 0, 1, true));
+
+    // V16.1 ON + batched_dspark (63 streams): routes to 1 batched absorbBatch instead of 63 serial absorbOne calls.
+    try t.expectEqual(AbsorbDispatch.batched_dspark, planAbsorbDispatch(true, .batched_dspark, true, false, 0, 63, true));
+    try t.expectEqual(AbsorbDispatch.batched_dspark, planAbsorbDispatch(true, .batched_dspark, true, false, 0, 2, true));
+    try t.expectEqual(AbsorbDispatch.serial, planAbsorbDispatch(true, .batched_dspark, false, false, 0, 63, true));
+
+    // V16.1 ON + hybrid_mtp with skip_min_lanes=4: B>=4 skips unpopulated DSpark taps; B=2..3 batches DSpark absorb.
+    try t.expectEqual(AbsorbDispatch.skip_dspark_mtp_only, planAbsorbDispatch(true, .hybrid_mtp, true, true, 4, 63, true));
+    try t.expectEqual(AbsorbDispatch.skip_dspark_mtp_only, planAbsorbDispatch(true, .hybrid_mtp, true, true, 4, 4, true));
+    try t.expectEqual(AbsorbDispatch.batched_dspark, planAbsorbDispatch(true, .hybrid_mtp, true, true, 4, 3, true));
+
+    // Verify dispatchHolds safely chunks N > batch_max_lanes (64) without scratch overflow (e.g. 64 + 10 or 64 + 1).
+    const ChunkProbe = struct {
+        batch_calls: usize = 0,
+        single_calls: usize = 0,
+        max_slice: usize = 0,
+        total: usize = 0,
+        fn holdBatchSlice(r: *@This(), a: usize, b: usize) !void {
+            r.batch_calls += 1;
+            r.max_slice = @max(r.max_slice, b - a);
+            r.total += b - a;
+        }
+        fn holdSingle(r: *@This(), _: usize) !void {
+            r.single_calls += 1;
+            r.total += 1;
+        }
+    };
+    var p74: ChunkProbe = .{};
+    try dispatchHolds(ChunkProbe, &p74, .batched_dspark, true, 74);
+    try t.expectEqual(@as(usize, 2), p74.batch_calls);
+    try t.expectEqual(@as(usize, 0), p74.single_calls);
+    try t.expectEqual(@as(usize, 64), p74.max_slice);
+    try t.expectEqual(@as(usize, 74), p74.total);
+
+    var p65: ChunkProbe = .{};
+    try dispatchHolds(ChunkProbe, &p65, .batched_dspark, true, 65);
+    try t.expectEqual(@as(usize, 1), p65.batch_calls);
+    try t.expectEqual(@as(usize, 1), p65.single_calls);
+    try t.expectEqual(@as(usize, 64), p65.max_slice);
+    try t.expectEqual(@as(usize, 65), p65.total);
 }

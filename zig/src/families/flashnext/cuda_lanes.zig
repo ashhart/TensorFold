@@ -19,8 +19,9 @@ const be = lanes.backend;
 const ring = 1024;
 const round_streams = 64; // Streams a round takes at most (a round with more live streams takes them in turns).
 
-/// V15-C1: Batched multi-lane prompt intake (`prefill_many`, gated by `TF_THOR_V15_PREFILL_MANY=1`, default OFF).
+/// V15-C1 / V16.1: Batched multi-lane prompt intake (`prefill_many`, gated by `TF_THOR_V15_PREFILL_MANY=1` or `TF_THOR_V161_PREFILL_MANY=1`, default OFF).
 pub const prefill_many_env = "TF_THOR_V15_PREFILL_MANY";
+pub const v161_prefill_many_env = "TF_THOR_V161_PREFILL_MANY";
 pub const prefill_many_rows: u32 = @intCast(prompt.batch.att_rows);
 /// V15.1: Zero-gap C64 lane lifecycle (`TF_THOR_V151_C64_ZERO_GAP=1`, default OFF, 100% bit-exact).
 pub const v151_c64_zero_gap_env = kvl.v151_c64_zero_gap_env;
@@ -31,9 +32,24 @@ pub fn prefillManyEnabledFor(v: ?[]const u8) bool {
     return std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "true");
 }
 
+pub fn v161PrefillManyEnabledFor(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
+}
+
+pub fn prefillManyActiveFor(v15_v: ?[]const u8, v161_v: ?[]const u8) bool {
+    return v161PrefillManyEnabledFor(v161_v) or prefillManyEnabledFor(v15_v);
+}
+
+fn v161PrefillManyEnabled() bool {
+    const v = if (std.c.getenv(v161_prefill_many_env)) |p| std.mem.span(p) else null;
+    return v161PrefillManyEnabledFor(v);
+}
+
 fn prefillManyEnabled() bool {
-    const v = if (std.c.getenv(prefill_many_env)) |p| std.mem.span(p) else null;
-    return prefillManyEnabledFor(v);
+    const v15 = if (std.c.getenv(prefill_many_env)) |p| std.mem.span(p) else null;
+    const v161 = if (std.c.getenv(v161_prefill_many_env)) |p| std.mem.span(p) else null;
+    return prefillManyActiveFor(v15, v161);
 }
 
 pub const PrefillManySpec = struct {
@@ -664,6 +680,10 @@ pub fn Namespace(comptime Tri: type) type {
                 .prefill_last = true,
                 .hooks = .{ .logits = .last, .logits_out = self.logits.ptr, .prompt = true },
             };
+            if (v161PrefillManyEnabled()) {
+                // V16.1: stage GPU-resident multi-lane PLE4, device-table taps, and grouped attn64 metadata in one fence.
+                try @import("cuda_window_graph.zig").stageWindow(&p, ids_packed, 0);
+            }
             try p.chunk(ids_packed, 0, null);
 
             // Populate MTP head caches for drafting lanes (batched forwardHeadMany for nx <= piece_rows, exact parity with prefillChunk).
@@ -912,6 +932,7 @@ pub fn Namespace(comptime Tri: type) type {
             self.head = null;
             self.ranks = null;
             _ = env.unsetenv(prefill_many_env);
+            _ = env.unsetenv(v161_prefill_many_env);
             const off_b = self.backend();
             try std.testing.expect(off_b.vtable.prefill_many == null);
             try std.testing.expectEqual(@as(u32, 0), off_b.vtable.many_rows);
@@ -926,6 +947,19 @@ pub fn Namespace(comptime Tri: type) type {
             const rank_b = self.backend();
             try std.testing.expect(rank_b.vtable.prefill_many == null);
             try std.testing.expectEqual(@as(u32, 0), rank_b.vtable.many_rows);
+
+            // Standalone TF_THOR_V161_PREFILL_MANY=1 activates prefill_many without requiring V15 flag.
+            self.ranks = null;
+            _ = env.unsetenv(prefill_many_env);
+            _ = env.setenv(v161_prefill_many_env, "1", 1);
+            defer _ = env.unsetenv(v161_prefill_many_env);
+            const v161_b = self.backend();
+            try std.testing.expect(v161_b.vtable.prefill_many != null);
+            try std.testing.expectEqual(prefill_many_rows, v161_b.vtable.many_rows);
+            self.ranks = @ptrFromInt(0x1000);
+            const v161_rank_b = self.backend();
+            try std.testing.expect(v161_rank_b.vtable.prefill_many == null);
+            try std.testing.expectEqual(@as(u32, 0), v161_rank_b.vtable.many_rows);
         }
 
         test "a bad TF_FLASHNEXT_CHUNK, _CHUNK_SOLO or TF_FLASHNEXT_LOAD_THREADS is refused at load before the loader takes a stream, a module or a buffer" {

@@ -37,14 +37,20 @@ fn addNoted(e: *Engine, s: *Stream, hook: ?be.Committed, done: ?*bool) !void {
 /// How a stream's first drafts are sized: the depth rule, or the head's whole reach under node probabilities.
 pub const Reach = enum { rule, head };
 
-/// Streams a backend prefills in one pass at most (default OFF preserves 16; TF_THOR_V15_PREFILL_MANY=1 unlocks 64).
+/// Streams a backend prefills in one pass at most (default OFF preserves 16; TF_THOR_V15_PREFILL_MANY=1 or TF_THOR_V161_PREFILL_MANY=1 unlocks 64).
 pub const max_together = 16;
 pub const max_together_v15 = 64;
 pub const v15_prefill_many_env = "TF_THOR_V15_PREFILL_MANY";
+pub const v161_prefill_many_env = "TF_THOR_V161_PREFILL_MANY";
 
 pub fn v15PrefillManyEnabledFor(v: ?[]const u8) bool {
     const s = v orelse return false;
     return std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "true");
+}
+
+pub fn v161PrefillManyEnabledFor(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
 }
 
 pub fn v15PrefillManyEnabled() bool {
@@ -52,20 +58,43 @@ pub fn v15PrefillManyEnabled() bool {
     return v15PrefillManyEnabledFor(v);
 }
 
-pub fn maxTogetherFor(v15_many: bool) usize {
-    return if (v15_many) max_together_v15 else max_together;
+pub fn v161PrefillManyEnabled() bool {
+    const v = if (std.c.getenv(v161_prefill_many_env)) |p| std.mem.span(p) else null;
+    return v161PrefillManyEnabledFor(v);
+}
+
+pub fn prefillManyPolicyEnabledFor(v15_v: ?[]const u8, v161_v: ?[]const u8) bool {
+    return v161PrefillManyEnabledFor(v161_v) or v15PrefillManyEnabledFor(v15_v);
+}
+
+pub fn maxTogetherFor(many_enabled: bool) usize {
+    return if (many_enabled) max_together_v15 else max_together;
 }
 
 pub fn maxTogether() usize {
-    return maxTogetherFor(v15PrefillManyEnabled());
+    return maxTogetherFor(v161PrefillManyEnabled() or v15PrefillManyEnabled());
 }
 
 /// `add` for several streams, in one pass when the backend takes them; `errs[i]`: its error; `done[i]`: its prompt ran.
-pub fn addStreams(e: *Engine, ss: []const *Stream, errs: []?anyerror, done: []bool) void {
+/// `done_or_opts` accepts either `[]bool` (legacy callers) or `.{ .done = []bool, .committed = ?be.Committed }` so hosts
+/// can deliver committed first tokens immediately before batched initial drafting runs under `TF_THOR_V161_PREFILL_MANY=1`.
+pub fn addStreams(e: *Engine, ss: []const *Stream, errs: []?anyerror, done_or_opts: anytype) void {
+    const T = @TypeOf(done_or_opts);
+    switch (@typeInfo(T)) {
+        .@"struct" => addStreamsCommitted(e, ss, errs, done_or_opts.done, done_or_opts.committed),
+        else => addStreamsCommitted(e, ss, errs, done_or_opts, null),
+    }
+}
+
+pub fn addStreamsCommitted(e: *Engine, ss: []const *Stream, errs: []?anyerror, done: []bool, hook: ?be.Committed) void {
+    addStreamsWith(e, ss, errs, done, hook, v161PrefillManyEnabled());
+}
+
+pub fn addStreamsWith(e: *Engine, ss: []const *Stream, errs: []?anyerror, done: []bool, hook: ?be.Committed, v161_many: bool) void {
     for (errs) |*x| x.* = null;
     for (done) |*d| d.* = false;
     const many = e.backend.vtable.prefill_many orelse return addEach(e, ss, errs, done);
-    if (ss.len < 2 or ss.len > maxTogether()) return addEach(e, ss, errs, done);
+    if (ss.len < 2 or ss.len > maxTogetherFor(v161_many or v15PrefillManyEnabled())) return addEach(e, ss, errs, done);
     _ = e.arena.reset(.retain_capacity);
     for (ss) |s| trail.event(e, &.{ f("ev", str("add")), f("stream", str(s.id)) }) catch {};
     const together = many(e.backend.ptr, ss) catch |err| blk: { // one stream's refusal is its own: each goes alone
@@ -74,15 +103,19 @@ pub fn addStreams(e: *Engine, ss: []const *Stream, errs: []?anyerror, done: []bo
     };
     if (!together) return addEach(e, ss, errs, done);
     for (done) |*d| d.* = true;
-    for (ss, errs) |s, *x| opened(e, s) catch |err| { // a stream cancelled in the pass gets no first token
-        x.* = err;
-    };
+    if (!v161_many) {
+        for (ss, errs) |s, *x| opened(e, s) catch |err| { // a stream cancelled in the pass gets no first token
+            x.* = err;
+        };
+        return;
+    }
+    openedMany(e, ss, errs, hook);
 }
 
-/// Pure helper for `batchable` (host-testable across default OFF and V15-C1 ON).
-pub fn batchableFor(many_rows: u32, s: *const Stream, v15_many: bool) bool {
+/// Pure helper for `batchable` (host-testable across default OFF and V15/V16.1 ON).
+pub fn batchableFor(many_rows: u32, s: *const Stream, many_enabled: bool) bool {
     if (many_rows == 0 or s.images.len != 0) return false;
-    if (!v15_many) return s.prompt_len <= many_rows and s.reuse.saved == null;
+    if (!many_enabled) return s.prompt_len <= many_rows and s.reuse.saved == null;
     if (s.reuse.marks.len != 0) return false;
     if (s.reuse.saved != null) {
         return s.prompt_len > s.reuse.at and s.prompt_len - s.reuse.at <= many_rows;
@@ -91,15 +124,178 @@ pub fn batchableFor(many_rows: u32, s: *const Stream, v15_many: bool) bool {
 }
 
 /// Whether `s` may join a batched prompt pass beside chunked fills: short, text only, nothing kept to resume from
-/// (or under TF_THOR_V15_PREFILL_MANY=1, a resumed suffix of <= many_rows tokens with no marks).
+/// (or under TF_THOR_V15_PREFILL_MANY=1 / TF_THOR_V161_PREFILL_MANY=1, a resumed suffix of <= many_rows tokens with no marks).
 pub fn batchable(e: *const Engine, s: *const Stream) bool {
-    return batchableFor(e.backend.vtable.many_rows, s, v15PrefillManyEnabled());
+    return batchableFor(e.backend.vtable.many_rows, s, v161PrefillManyEnabled() or v15PrefillManyEnabled());
 }
 
 fn addEach(e: *Engine, ss: []const *Stream, errs: []?anyerror, done: []bool) void {
     for (ss, errs, done) |s, *x, *d| addNoted(e, s, null, d) catch |err| {
         x.* = err;
     };
+}
+
+/// V16.1 batched post-prefill open: commit every first token, immediately invoke the delivery hook,
+/// then draft all continuing drafting streams in ONE batched `draftIn` call sized for `total_live`.
+fn openedMany(e: *Engine, ss: []const *Stream, errs: []?anyerror, hook: ?be.Committed) void {
+    std.debug.assert(ss.len <= max_together_v15);
+    var values: [max_together_v15]u32 = undefined;
+    var active: [max_together_v15]bool = @splat(false);
+    var live_adding: usize = 0;
+
+    // Phase 1: Draw and commit the first token for every stream in the batch.
+    for (ss, errs, 0..) |s, *x, i| {
+        commitOpenedOne(e, s, &values[i], &active[i]) catch |err| {
+            x.* = err;
+            continue;
+        };
+        if (active[i]) live_adding += 1;
+    }
+
+    // Phase 2: Deliver all committed first tokens to clients BEFORE any initial drafting runs.
+    if (hook) |h| h.call(h.ptr);
+
+    // Phase 3: Re-check cancels, size uniform initial drafts for full concurrency, and draft in ONE batched call.
+    const total_live = e.live.items.len + live_adding;
+    var draft_idx: [max_together_v15]usize = undefined;
+    var draft_reqs: [max_together_v15]be.DraftRequest = undefined;
+    var n_draft: usize = 0;
+    var live_idx: [max_together_v15]usize = undefined;
+    var n_live_ready: usize = 0;
+
+    for (ss, errs, 0..) |s, *x, i| {
+        if (!active[i]) continue;
+        if (s.isCancelled()) {
+            e.release(s);
+            x.* = error.Cancelled;
+            active[i] = false;
+            continue;
+        }
+        if (e.cfg.family_mtp and s.drafts) {
+            const wanted = firstDepthFor(e, s, .rule, total_live) catch |err| {
+                x.* = err;
+                active[i] = false;
+                continue;
+            };
+            const position: u64 = s.prompt_len;
+            draft_idx[n_draft] = i;
+            draft_reqs[n_draft] = .{
+                .stream = s,
+                .follow = &.{},
+                .first = .{ .value = values[i] },
+                .rows = null,
+                .start = s.prompt_len,
+                .position = position + 1,
+                .depth = wanted,
+            };
+            n_draft += 1;
+        } else if (e.cfg.pipelined and s.logprobs == null and s.grammar == null) {
+            e.queueNext(s, .{ .value = values[i] }) catch |err| {
+                x.* = err;
+                active[i] = false;
+                continue;
+            };
+            live_idx[n_live_ready] = i;
+            n_live_ready += 1;
+        } else {
+            live_idx[n_live_ready] = i;
+            n_live_ready += 1;
+        }
+    }
+
+    if (e.live.ensureUnusedCapacity(e.gpa, n_live_ready + n_draft)) |_| {
+        for (live_idx[0..n_live_ready]) |i| e.live.appendAssumeCapacity(ss[i]);
+    } else |err| {
+        for (live_idx[0..n_live_ready]) |i| errs[i] = err;
+        for (draft_idx[0..n_draft]) |i| errs[i] = err;
+        return;
+    }
+
+    if (n_draft == 0) return;
+
+    const prepared = @import("root_copy.zig").prepare(e, draft_reqs[0..n_draft]) catch |err| {
+        for (draft_idx[0..n_draft]) |i| errs[i] = err;
+        return;
+    };
+    if (e.backend.draftIn(e.arena.allocator(), prepared)) |_| {
+        for (draft_idx[0..n_draft], prepared) |i, req| {
+            const s = ss[i];
+            const position: u64 = s.prompt_len;
+            const held_depth = req.heldDepth(e.backend);
+            s.dropHeld(e.gpa);
+            s.next = .{ .count = held_depth };
+            if (held_depth > 0) if (e.backend.vtable.tree) |tree| {
+                if (tree(e.backend.ptr, s, e.gpa)) |held_opt| {
+                    if (held_opt) |held| s.next = held;
+                } else |err| {
+                    errs[i] = err;
+                    continue;
+                }
+            };
+            trail.event(e, &.{
+                f("ev", str("draft")),
+                f("stream", str(s.id)),
+                f("depth", int(req.depth)),
+                f("position", int(position + 1)),
+                f("follow", .{ .u32s = &.{values[i]} }),
+                f("rows", .null),
+            }) catch |err| {
+                errs[i] = err;
+                continue;
+            };
+            e.live.appendAssumeCapacity(s);
+        }
+    } else |err| {
+        for (draft_idx[0..n_draft]) |i| {
+            const s = ss[i];
+            if (err == error.Cancelled) e.release(s);
+            errs[i] = err;
+        }
+    }
+}
+
+fn commitOpenedOne(e: *Engine, s: *Stream, out_value: *u32, out_active: *bool) !void {
+    out_active.* = false;
+    if (s.promptOnly()) {
+        if (s.isCancelled()) {
+            e.backend.release(s);
+            return error.Cancelled;
+        }
+        s.cache_len = s.prompt_len;
+        s.pending = null;
+        return;
+    }
+    if (s.isCancelled()) {
+        e.backend.release(s);
+        return error.Cancelled;
+    }
+    s.context.shrinkRetainingCapacity(s.prompt_len);
+    s.rows.clearRetainingCapacity();
+    s.pending = null;
+    s.cache_len = s.prompt_len;
+    const position: u64 = s.prompt_len;
+    const drawn = try e.drawFirst(s, position);
+    var feed: Feed = .{ .handle = drawn };
+    if (try e.forcedNext(s)) |t| feed = .{ .value = t };
+    const value = try e.readFeed(feed);
+    if (e.log != null) {
+        const actual = if (feed == .handle) value else try e.backend.read(drawn);
+        try trail.event(e, &.{ f("ev", str("first")), f("stream", str(s.id)), f("position", int(position)), f("drawn", int(actual)), f("token", int(value)) });
+    }
+    var row: [1]LogRow = undefined;
+    if (s.logprobs != null) row[0] = (try e.backend.firstRow(s)).forToken(value);
+    _ = try s.commit(e.gpa, &.{value}, if (s.logprobs != null) &row else &.{});
+    s.pending = value;
+    if (s.finished) {
+        // The host will not discard a finished stream if tracing fails.
+        defer e.release(s);
+        try trail.resolve(e);
+        try trail.finish(e, s);
+        return;
+    }
+    try trail.resolve(e);
+    out_value.* = value;
+    out_active.* = true;
 }
 
 /// After the prompt pass: the first token drawn and committed, the first drafts asked; rounds from the next.
@@ -173,11 +369,16 @@ fn openedCommitted(e: *Engine, s: *Stream, reach: Reach, hook: ?be.Committed) !v
     try e.live.append(e.gpa, s);
 }
 
-/// The first drafts' depth for `reach`.
+/// The first drafts' depth for `reach`, sized for `e.live.items.len + 1` streams.
 pub fn firstDepth(e: *Engine, s: *Stream, reach: Reach) !u32 {
+    return firstDepthFor(e, s, reach, e.live.items.len + 1);
+}
+
+/// The first drafts' depth for `reach` when joining a concurrent batch of `total_live` streams.
+pub fn firstDepthFor(e: *Engine, s: *Stream, reach: Reach, total_live: usize) !u32 {
     var who = win.who(s);
     const d = if (reach == .head and e.cfg.node_probabilities) try e.rule.headDepth(&who, null, win.probe(e)) else try e.rule.depth(who);
-    const cap = if (e.live.items.len > 0) e.cfg.sharedCapFor(e.live.items.len + 1) else 0;
+    const cap = if (total_live > 1) e.cfg.sharedCapFor(total_live) else 0;
     return @intCast(if (cap > 0) @min(d, cap) else d); // joins a shared round
 }
 
@@ -239,4 +440,246 @@ test "V15-C1 prefill_many intake policy: default OFF keeps 16/no-reuse, ON unloc
     try std.testing.expect(batchableFor(512, &s, true));
     s.prompt_len = 513;
     try std.testing.expect(!batchableFor(512, &s, true));
+}
+
+test "V16.1 TF_THOR_V161_PREFILL_MANY standalone gating preserves V15 OFF/ON invariance" {
+    try std.testing.expect(!v161PrefillManyEnabledFor(null));
+    try std.testing.expect(!v161PrefillManyEnabledFor("0"));
+    try std.testing.expect(!v161PrefillManyEnabledFor("false"));
+    try std.testing.expect(v161PrefillManyEnabledFor("1"));
+    try std.testing.expect(v161PrefillManyEnabledFor("true"));
+    try std.testing.expect(v161PrefillManyEnabledFor("TRUE"));
+    try std.testing.expect(v161PrefillManyEnabledFor("on"));
+    try std.testing.expect(v161PrefillManyEnabledFor("ON"));
+
+    try std.testing.expect(!prefillManyPolicyEnabledFor(null, null));
+    try std.testing.expect(!prefillManyPolicyEnabledFor("0", "0"));
+    try std.testing.expect(prefillManyPolicyEnabledFor("1", null));
+    try std.testing.expect(prefillManyPolicyEnabledFor(null, "1"));
+    try std.testing.expect(prefillManyPolicyEnabledFor("0", "on"));
+}
+
+test "V16.1 addStreams batches draftIn into 1 call, delivers first tokens before drafting, and keeps Plain === Spec parity" {
+    const a = std.testing.allocator;
+    const Config = @import("config.zig").Config;
+    const fake = @import("fake.zig");
+
+    const Probe = struct {
+        target: fake.Fake = .{ .gpa = a },
+        table: be.Backend.VTable = undefined,
+        hooks: usize = 0,
+        draft_calls: usize = 0,
+        draft_batch_len: usize = 0,
+        depths: [8]u32 = @splat(0),
+        hooks_seen_in_draft: usize = 0,
+        committed_seen_in_draft: usize = 0,
+        releases: usize = 0,
+        fail_draft: bool = false,
+        cancel_after_hook_stream: ?*Stream = null,
+
+        fn backend(p: *@This()) be.Backend {
+            p.table = p.target.batched().vtable.*;
+            p.table.draft = draft;
+            p.table.release = release;
+            return .{ .ptr = &p.target, .vtable = &p.table, .first_before_draft = true };
+        }
+        fn self(ptr: *anyopaque) *@This() {
+            const t: *fake.Fake = @ptrCast(@alignCast(ptr));
+            return @fieldParentPtr("target", t);
+        }
+        fn draft(ptr: *anyopaque, reqs: []const be.DraftRequest) anyerror!void {
+            const p = self(ptr);
+            p.draft_calls += 1;
+            p.draft_batch_len = @max(p.draft_batch_len, reqs.len);
+            p.hooks_seen_in_draft = p.hooks;
+            var committed: usize = 0;
+            for (reqs, 0..) |r, i| {
+                if (i < p.depths.len) p.depths[i] = r.depth;
+                if (r.stream.emitted().len == 1) committed += 1;
+            }
+            p.committed_seen_in_draft = committed;
+            if (p.fail_draft) return error.InitialDraftFailed;
+            try p.target.backend().draft(reqs);
+        }
+        fn release(ptr: *anyopaque, s: *Stream) void {
+            const p = self(ptr);
+            p.releases += 1;
+            p.target.backend().release(s);
+        }
+        fn onHook(ptr: *anyopaque) void {
+            const p: *@This() = @ptrCast(@alignCast(ptr));
+            p.hooks += 1;
+        }
+        fn isCancelled(ptr: *anyopaque) bool {
+            const p: *@This() = @ptrCast(@alignCast(ptr));
+            return p.hooks > 0 and p.cancel_after_hook_stream != null;
+        }
+    };
+
+    const p0 = [_]u32{ 3, 1, 4 };
+    const p1 = [_]u32{ 2, 7, 1, 8 };
+    const p2 = [_]u32{ 5, 9, 2, 6, 5 };
+    const p3 = [_]u32{ 8, 9, 7 };
+    const prompts = [_][]const u32{ &p0, &p1, &p2, &p3 };
+
+    // 1. V16.1 ON: 4 drafting streams -> 1 batched draftIn(len=4), uniform sharedCapFor(4)=3, hook fires BEFORE draftIn!
+    const high_prior = [_]f64{ 0.99, 0.99, 0.99, 0.99, 0.99 };
+    {
+        var probe: Probe = .{};
+        defer probe.target.deinit();
+        var cfg = try Config.init(a, .{
+            .exact_width = 16,
+            .hidden_rows = true,
+            .mtp = true,
+            .speculate = true,
+            .drafts = 15,
+            .draft_prior = &high_prior,
+            .shared_depth_ladder = .{ 15, 3, 2, 2, 2, 2 },
+        }, 16, 15);
+        defer cfg.deinit(a);
+        var clock: fake.FixedClock = .{};
+        var e = Engine.init(a, &cfg, probe.backend(), clock.clock());
+        defer e.deinit();
+
+        var streams: [4]Stream = undefined;
+        var ptrs: [4]*Stream = undefined;
+        for (&streams, &ptrs, prompts) |*s, *sp, pr| {
+            s.* = try Stream.init(a, .{ .id = "s", .prompt = pr, .max_new = 8, .drafts = true });
+            sp.* = s;
+        }
+        defer for (&streams) |*s| s.deinit(a);
+
+        var errs: [4]?anyerror = undefined;
+        var done: [4]bool = undefined;
+        addStreamsWith(&e, &ptrs, &errs, &done, .{ .ptr = &probe, .call = Probe.onHook }, true);
+
+        try std.testing.expectEqual(@as(usize, 1), probe.target.many_passes);
+        try std.testing.expectEqual(@as(usize, 1), probe.hooks);
+        try std.testing.expectEqual(@as(usize, 1), probe.draft_calls);
+        try std.testing.expectEqual(@as(usize, 4), probe.draft_batch_len);
+        try std.testing.expectEqual(@as(usize, 1), probe.hooks_seen_in_draft);
+        try std.testing.expectEqual(@as(usize, 4), probe.committed_seen_in_draft);
+        try std.testing.expectEqual(@as(usize, 4), e.activeCount());
+        for (errs, done, &streams, prompts, 0..) |err, d, *s, pr, i| {
+            try std.testing.expect(err == null);
+            try std.testing.expect(d);
+            try std.testing.expectEqual(@as(u32, 3), probe.depths[i]); // uniform sharedCapFor(4) = ladder[1] = 3, NOT 5/15!
+            try std.testing.expectEqual(@as(usize, 1), s.emitted().len);
+            try std.testing.expectEqual(fake.next(pr, null, pr.len), s.emitted()[0]);
+        }
+        for (&streams) |*s| e.discard(s);
+        try std.testing.expectEqual(@as(usize, 4), probe.releases);
+    }
+
+    // 2. Legacy OFF (v161_many = false): preserves exact serial opened(e, s) behavior (4 serial draftIn calls, hook unused).
+    {
+        var probe: Probe = .{};
+        defer probe.target.deinit();
+        var cfg = try Config.init(a, .{
+            .exact_width = 16,
+            .hidden_rows = true,
+            .mtp = true,
+            .speculate = true,
+            .drafts = 15,
+            .draft_prior = &high_prior,
+            .shared_depth_ladder = .{ 15, 3, 2, 2, 2, 2 },
+        }, 16, 15);
+        defer cfg.deinit(a);
+        var clock: fake.FixedClock = .{};
+        var e = Engine.init(a, &cfg, probe.backend(), clock.clock());
+        defer e.deinit();
+
+        var streams: [4]Stream = undefined;
+        var ptrs: [4]*Stream = undefined;
+        for (&streams, &ptrs, prompts) |*s, *sp, pr| {
+            s.* = try Stream.init(a, .{ .id = "s", .prompt = pr, .max_new = 8, .drafts = true });
+            sp.* = s;
+        }
+        defer for (&streams) |*s| s.deinit(a);
+
+        var errs: [4]?anyerror = undefined;
+        var done: [4]bool = undefined;
+        addStreamsWith(&e, &ptrs, &errs, &done, .{ .ptr = &probe, .call = Probe.onHook }, false);
+
+        try std.testing.expectEqual(@as(usize, 0), probe.hooks);
+        try std.testing.expectEqual(@as(usize, 4), probe.draft_calls);
+        try std.testing.expectEqual(@as(usize, 1), probe.draft_batch_len);
+        for (&streams) |*s| e.discard(s);
+        try std.testing.expectEqual(@as(usize, 4), probe.releases);
+    }
+
+    // 3. Plain mode + terminal (max_new=1 & EOS) + post-delivery cancel: 0 drafts for Plain/terminal/cancelled, exact Plain === Spec!
+    {
+        var probe: Probe = .{};
+        defer probe.target.deinit();
+        var cfg = try Config.init(a, .{
+            .exact_width = 16,
+            .hidden_rows = true,
+            .mtp = true,
+            .speculate = true,
+            .drafts = 7,
+        }, 16, 7);
+        defer cfg.deinit(a);
+        var clock: fake.FixedClock = .{};
+        var e = Engine.init(a, &cfg, probe.backend(), clock.clock());
+        defer e.deinit();
+
+        const eos_tok = fake.next(&p2, null, p2.len);
+        var s_plain = try Stream.init(a, .{ .id = "plain", .prompt = &p0, .max_new = 8, .drafts = false });
+        defer s_plain.deinit(a);
+        var s_max1 = try Stream.init(a, .{ .id = "max1", .prompt = &p1, .max_new = 1, .drafts = true });
+        defer s_max1.deinit(a);
+        var s_eos = try Stream.init(a, .{ .id = "eos", .prompt = &p2, .max_new = 8, .eos = &.{eos_tok}, .drafts = true });
+        defer s_eos.deinit(a);
+        var s_canc = try Stream.init(a, .{
+            .id = "canc",
+            .prompt = &p3,
+            .max_new = 8,
+            .drafts = true,
+            .cancel_check = .{ .ptr = &probe, .check = Probe.isCancelled },
+        });
+        defer s_canc.deinit(a);
+        probe.cancel_after_hook_stream = &s_canc;
+
+        const ptrs = [_]*Stream{ &s_plain, &s_max1, &s_eos, &s_canc };
+        var errs: [4]?anyerror = undefined;
+        var done: [4]bool = undefined;
+        addStreamsWith(&e, &ptrs, &errs, &done, .{ .ptr = &probe, .call = Probe.onHook }, true);
+
+        try std.testing.expect(errs[0] == null);
+        try std.testing.expect(errs[1] == null);
+        try std.testing.expect(errs[2] == null);
+        try std.testing.expectEqual(@as(?anyerror, error.Cancelled), errs[3]);
+        try std.testing.expectEqual(@as(usize, 0), probe.draft_calls);
+        try std.testing.expect(s_max1.finished);
+        try std.testing.expect(s_eos.finished);
+        try std.testing.expectEqual(@as(usize, 1), e.activeCount()); // only s_plain stays live
+        try std.testing.expectEqual(@as(usize, 3), probe.releases); // s_max1, s_eos, s_canc released once each
+        try std.testing.expectEqual(fake.next(&p0, null, p0.len), s_plain.emitted()[0]);
+        e.discard(&s_plain);
+        try std.testing.expectEqual(@as(usize, 4), probe.releases);
+    }
+
+    // 4. Backward-compatible `addStreams(ss, errs, done)` ([]bool) compiles and runs cleanly.
+    {
+        var probe: Probe = .{};
+        defer probe.target.deinit();
+        var cfg = try Config.init(a, .{ .exact_width = 8, .hidden_rows = true }, 8, 0);
+        defer cfg.deinit(a);
+        var clock: fake.FixedClock = .{};
+        var e = Engine.init(a, &cfg, probe.backend(), clock.clock());
+        defer e.deinit();
+        var s0 = try Stream.init(a, .{ .id = "a", .prompt = &p0, .max_new = 2, .drafts = false });
+        defer s0.deinit(a);
+        var s1 = try Stream.init(a, .{ .id = "b", .prompt = &p1, .max_new = 2, .drafts = false });
+        defer s1.deinit(a);
+        const ptrs = [_]*Stream{ &s0, &s1 };
+        var errs: [2]?anyerror = undefined;
+        var done: [2]bool = undefined;
+        e.addStreams(&ptrs, &errs, &done);
+        try std.testing.expect(errs[0] == null and errs[1] == null);
+        try std.testing.expect(done[0] and done[1]);
+        e.discard(&s0);
+        e.discard(&s1);
+    }
 }
