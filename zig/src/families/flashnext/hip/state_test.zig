@@ -358,6 +358,7 @@ test "a round's graph is chosen for the pool's caches only: caches made elsewher
     e.anchor = null;
     e.o.capacity = cap;
     e.graphed = true;
+    e.weights.model.head_screen = null;
     e.chosen = null;
     e.graphs = engine.Graphs.init(std.testing.allocator);
     defer e.graphs.deinit();
