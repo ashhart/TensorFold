@@ -301,13 +301,18 @@ inline void tf_exl3_nax_wide_impl(const device half* X, const device uchar* trel
     tf_exl3_nax_decode<HALVES, IS_MCG>(st, W32, s0, s1, s2, s3, s4, rs, right);
     mma_all(0u);
   }
-  auto flush8 = [&](bool live, uint row_off, uint n_rows, const thread decltype(acc0)& ac, short base_e, bool pre_bar) {
+  auto flush8 = [&](bool live, uint row_off, uint n_rows, uint bank, short base_e, bool pre_bar) {
     if (pre_bar) threadgroup_barrier(mem_flags::mem_threadgroup);
     if (live) {
       const uint b = (uint(sg) * 8u + hy) * 32u + hx;
       for (short e = 0; e < 4; ++e) {
-        part[b + uint(e)] = ac[base_e + e];
-        part[b + 16u + uint(e)] = ac[base_e + 8 + e];
+        float v0 = 0.0f, v1 = 0.0f;
+        if (bank == 0u) { v0 = acc0[base_e + e]; v1 = acc0[base_e + 8 + e]; }
+        else if (bank == 1u) { v0 = acc1[base_e + e]; v1 = acc1[base_e + 8 + e]; }
+        else if (M_BANKS > 2u && bank == 2u) { v0 = acc2[base_e + e]; v1 = acc2[base_e + 8 + e]; }
+        else if (M_BANKS > 2u) { v0 = acc3[base_e + e]; v1 = acc3[base_e + 8 + e]; }
+        part[b + uint(e)] = v0;
+        part[b + 16u + uint(e)] = v1;
       }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -317,15 +322,15 @@ inline void tf_exl3_nax_wide_impl(const device half* X, const device uchar* trel
       sums[ulong(row_off + r) * a.n + w0 + lane] = v;
     }
   };
-  flush8(l0, 0u, min(8u, count), acc0, 0, false);
-  if (count > 8u) flush8(l1, 8u, min(8u, count - 8u), acc0, 4, true);
-  if (count > 16u) flush8(l2, 16u, min(8u, count - 16u), acc1, 0, true);
-  if (count > 24u) flush8(l3, 24u, min(8u, count - 24u), acc1, 4, true);
+  flush8(l0, 0u, min(8u, count), 0u, 0, false);
+  if (count > 8u) flush8(l1, 8u, min(8u, count - 8u), 0u, 4, true);
+  if (count > 16u) flush8(l2, 16u, min(8u, count - 16u), 1u, 0, true);
+  if (count > 24u) flush8(l3, 24u, min(8u, count - 24u), 1u, 4, true);
   if constexpr (M_BANKS > 2u) {
-    if (count > 32u) flush8(l4, 32u, min(8u, count - 32u), acc2, 0, true);
-    if (count > 40u) flush8(l5, 40u, min(8u, count - 40u), acc2, 4, true);
-    if (count > 48u) flush8(l6, 48u, min(8u, count - 48u), acc3, 0, true);
-    if (count > 56u) flush8(l7, 56u, count - 56u, acc3, 4, true);
+    if (count > 32u) flush8(l4, 32u, min(8u, count - 32u), 2u, 0, true);
+    if (count > 40u) flush8(l5, 40u, min(8u, count - 40u), 2u, 4, true);
+    if (count > 48u) flush8(l6, 48u, min(8u, count - 48u), 3u, 0, true);
+    if (count > 56u) flush8(l7, 56u, count - 56u, 3u, 4, true);
   }
 }
 
