@@ -514,6 +514,7 @@ pub const Kernels = struct {
         };
         if (enabled.env == null) enabled.env = @import("sys").environment.read(bool, "TF_Q27_GLU", true) catch true;
         if (!enabled.env.?) return false;
+        if (p.runs.len > 0) return false; // a composite down projection would need the fused row stride
         const raw = p.raw orelse return false;
         if (raw.bits != 4 or raw.group != 64 or raw.sum != .f32 or raw.n % 8 != 0 or raw.k != width or p.tile != 32) return false;
         if (rows == 0 or rows > row.simd.max_scalar_rows) return false;
@@ -536,19 +537,29 @@ pub const Kernels = struct {
         };
         if (enabled.env == null) enabled.env = @import("sys").environment.read(bool, "TF_Q27_NRM", true) catch true;
         if (!enabled.env.?) return false;
-        const raw = p.raw orelse return false;
-        if (raw.bits != 4 or raw.group != 64 or raw.sum != .f32 or raw.n % 8 != 0 or raw.k != width or p.tile != 32) return false;
         if (rows == 0 or rows > row.simd.max_scalar_rows) return false;
-        const m = row.simd.Matrix{ .w = raw.w, .w_off = raw.w_off, .scales = raw.scales, .s_off = raw.s_off, .biases = raw.biases, .b_off = raw.b_off, .n = raw.n, .k = raw.k };
-        if (!try quant_simd.twin(k, m)) return false; // the fused kernel keeps the scalar twin's shape
-        if (!try quant_simd.nrmTwin(k, m, width, shift, r != null)) return false;
-        const gn = if (p.gn != 0) p.gn else p.n;
-        const c = row.simd.callNrm(&k.simd.?, raw.n, raw.k, rows, gn, shift, r != null) catch return false;
+        // A composite (runs) projection: one tf_sq_nrm per member at fused stride p.n; only the first writes HO.
+        const single = [1]projection.Run{.{ .linear = p, .first = 0 }};
+        const members: []const projection.Run = if (p.runs.len > 0) p.runs else &single;
+        for (members) |run| {
+            const raw = run.linear.raw orelse return false;
+            if (raw.bits != 4 or raw.group != 64 or raw.sum != .f32 or raw.n % 8 != 0 or raw.k != width or run.linear.tile != 32) return false;
+            const m = row.simd.Matrix{ .w = raw.w, .w_off = raw.w_off, .scales = raw.scales, .s_off = raw.s_off, .biases = raw.biases, .b_off = raw.b_off, .n = raw.n, .k = raw.k };
+            if (!try quant_simd.twin(k, m)) return false; // the fused kernel keeps the scalar twin's shape
+            if (!try quant_simd.nrmTwin(k, m, width, shift, r != null)) return false;
+        }
         var span = profile.begin(k.profiler, input_encoder, .dense);
-        span.shape = .{ .n = @intCast(raw.n), .k = @intCast(raw.k), .sk = 1, .bits = raw.bits };
+        span.shape = .{ .n = @intCast(p.n), .k = @intCast(width), .sk = 1, .bits = 4 };
         errdefer span.cancel();
         const rb = if (r) |rr| rr else h; // buffer 6 stays bound for the kernel's signature; has_r gates its reads
-        row.simd.encodeNrm(span.encoder, c, m, h.buffer, h.offset, y.buffer, y.offset, rb.buffer, rb.offset, wt.buffer, wt.offset, eps.buffer, eps.offset, ho.buffer, ho.offset);
+        for (members, 0..) |run, ri| {
+            const raw = run.linear.raw.?;
+            const m = row.simd.Matrix{ .w = raw.w, .w_off = raw.w_off, .scales = raw.scales, .s_off = raw.s_off, .biases = raw.biases, .b_off = raw.b_off, .n = raw.n, .k = raw.k };
+            const gn = if (run.linear.gn != 0) run.linear.gn else p.n;
+            const yn = if (p.runs.len > 0) p.n else raw.n;
+            const c = row.simd.callNrm(&k.simd.?, raw.n, raw.k, rows, gn, shift, r != null, yn, ri == 0 and r != null) catch return false;
+            row.simd.encodeNrm(span.encoder, c, m, h.buffer, h.offset, y.buffer, y.offset + @as(usize, run.first) * 2, rb.buffer, rb.offset, wt.buffer, wt.offset, eps.buffer, eps.offset, ho.buffer, ho.offset);
+        }
         try span.end();
         k.fits = null; // the staged row replaces the norm's output, so no prompt half words stand
         return true;

@@ -166,7 +166,7 @@ fn nrmExact(k: anytype, m: row.simd.Matrix, width: u32, shift: bool, has_r: bool
         e.barrier();
         row.simd.encode(e, try row.simd.call(&k.simd.?, m.n, m.k, rows, true, false, 0), m, xos[0], 0, outs[0], 0);
         e.barrier();
-        row.simd.encodeNrm(e, try row.simd.callNrm(&k.simd.?, m.n, m.k, rows, 0, shift, has_r), m, hbuf, 0, outs[1], 0, rbuf, 0, wt, 0, eps, 0, hos[1], 0);
+        row.simd.encodeNrm(e, try row.simd.callNrm(&k.simd.?, m.n, m.k, rows, 0, shift, has_r, m.n, has_r), m, hbuf, 0, outs[1], 0, rbuf, 0, wt, 0, eps, 0, hos[1], 0);
         e.end();
         cb.commit();
         cb.wait();
