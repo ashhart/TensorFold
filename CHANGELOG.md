@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+qwen4(metal): add batched QSA, PLE, GDN, C=32/64 route+bucket, and 1x-W dense EXL3 decode
+
 build: add -Dmetal-lib option for Linux arm64 Metal builds
 
 pull: reject unsupported EXLR8 node profiles before bulk downloads
