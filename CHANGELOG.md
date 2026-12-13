@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+metal(qwen27): add opt-in bounded top-k and one-row qk path (default off)
+
 Server: make vision image decode and byte limits configurable (@Haki0x).
 
 HIP (CDNA3): update `hip_gfx942_records_host.zig` record count to 474 after #7903.
