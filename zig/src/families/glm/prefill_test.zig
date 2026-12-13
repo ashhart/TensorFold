@@ -65,7 +65,7 @@ const Box = harness.Box;
 fn run(drafts: bool, concurrent: bool) !Box {
     var fake: Fake = .{ .barrier = concurrent };
     defer fake.deinit();
-    var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .mtp = true, .speculate = true, .drafts = 4, .hidden_rows = true, .streams_exact = true, .batch_rows = 8, .max_streams = 2, .draft_streams = true }, 8, 7);
+    var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .mtp = true, .speculate = true, .drafts = 4, .hidden_rows = true, .streams_exact = true, .batch_rows = 8, .max_streams = 2, .draft_streams = true, .shared_costs = &.{ .{ .width = 1, .ms = 1 }, .{ .width = 32, .ms = 32 } } }, 8, 7);
     defer cfg.deinit(a);
     var clock: lanes.fake.FixedClock = .{};
     var core = lanes.Engine.init(a, &cfg, fake.backend(), clock.clock());
