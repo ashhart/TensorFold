@@ -1,5 +1,51 @@
 # Qwen4 EXL3 split MTP head on CUDA
 
+## Current GB10 checks
+
+The [decode receipt](perf-receipt.json) compares `4c86d83a8e597c783bd0d5505dab4b428e2acdbf` with `4adba6818d3d3b6df86051d09ba933abd8005e76` on one GB10 using EXL3 5.05 bpw, stock projections, automatic drafts and one stream. Both builds used Zig 0.17.0 and CUDA 13.0.88. Context capacity was 1,048,576 with prompt caching disabled.
+
+| Revision | First run | Second run | Mean tok/s |
+|---|---:|---:|---:|
+| Base | 24.955 | 25.239 | 25.097 |
+| Head | 37.539 | 38.527 | 38.033 |
+
+The mirrored ABBA run measured **+51.54%** with 1.14% variation between base runs. Token and output hashes matched for the three greedy prompts and the seeded prompt. Changing the seed changed the reply. Serial and drafted tokens matched. Both arms declined logprobs.
+
+A [cold prompt check](cold.json) used the first N IDs of repeated `[8029, 13053, 20956, 9197, 198]`, seed 1234, temperature zero and 16 output tokens. Both arms reported zero cached tokens and matching token and text hashes. Each timing below is one observation.
+
+| Input tokens | Base TTFT (s) | Head TTFT (s) |
+|---:|---:|---:|
+| 2,048 | 10.788 | 10.160 |
+| 8,192 | 43.042 | 41.379 |
+
+Run `python3 tools/perf_receipt.py verify docs/receipts/qwen4-exl3-mtp-gb10/perf-receipt.json` to check the receipt. To reproduce the decode run, build the two revisions above with `zig build -Dgpu=spark -Dnvcc="$(command -v nvcc)"`. Use the public checkpoint in the receipt and the native binaries as `BASE_BIN` and `HEAD_BIN`.
+
+```sh
+export TF_QWEN4_CUDA_EXL3=1 HF_HUB_OFFLINE=1
+base=4c86d83a8e597c783bd0d5505dab4b428e2acdbf
+head=4adba6818d3d3b6df86051d09ba933abd8005e76
+PYTHONPATH=tools python3 -c '
+import socket, sys, perf_receipt
+with socket.socket() as probe:
+    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    probe.bind(("127.0.0.1", 8888))
+perf_receipt._free_port = lambda: 8888
+sys.exit(perf_receipt.main())' run \
+  --base-bin "$BASE_BIN" --head-bin "$HEAD_BIN" --model "$MODEL" \
+  --base-sha "$base" --head-sha "$head" --chip gb10 \
+  --checkpoint-id aakaashj/Qwen4-35B-A3B-EXL3-5.05bpw@ebf26df2c810d6ab4152787e0c1fdad787894739 \
+  --claim 'Accepting split EXL3 MTP projections with shared CUDA packing improves Qwen4 decode without changing greedy or seeded outputs.' \
+  --draft --check-draft --serve-arg=--backend --serve-arg=cuda \
+  --serve-arg=--context --serve-arg=1048576 --serve-arg=--parallel --serve-arg=1 \
+  --serve-arg=--name --serve-arg=local-model --serve-arg=--no-update-check \
+  --out measured.json
+python3 tools/perf_receipt.py verify measured.json --expect-base "$base" --expect-head "$head"
+```
+
+## Earlier qualification
+
+The remaining panels and comparison script describe the earlier revisions below.
+
 The base expects a fused expert stack and falls back to copied drafts. The branch also accepts separate FP16 gate, up and down projections. On CUDA, prompt-only passes keep the MTP cache and skip unused outputs. Untraced multirow EXL3 packs and MTP cache writes use pitched device copies. Both builds use the same 5.05 bpw checkpoint and default draft depth.
 
 | Setting | Value |
@@ -10,9 +56,9 @@ The base expects a fused expert stack and falls back to copied drafts. The branc
 | Platform | GB10, 128 GB, Ubuntu 24.04 aarch64, Zig 0.17.0, CUDA 13.0 |
 | Server | One stream, 1,048,576 context, prompt cache disabled for the speed receipt |
 
-## Results
+## Original results
 
-The [fixed ABBA run](perf-receipt.json) measured **25.355 → 38.790 tok/s** (+52.99%, 0.21% baseline variation). Individual rates were 25.328, 38.763, 38.817 and 25.382. All three greedy prompts and one seeded prompt matched token and output hashes. The plain-vs-drafted check and changed-seed control passed. Both builds declined logprobs.
+The [original ABBA run](https://github.com/aakaash9/TensorFold/blob/ab76ed15956c59be713630468d88c9055749a954/docs/receipts/qwen4-exl3-mtp-gb10/perf-receipt.json) measured **25.355 → 38.790 tok/s** (+52.99%, 0.21% baseline variation). Individual rates were 25.328, 38.763, 38.817 and 25.382. All three greedy prompts and one seeded prompt matched token and output hashes. The plain-vs-drafted check and changed-seed control passed. Both builds declined logprobs.
 
 Cold time to first token decreased at every tested length. One request per cell, zero cached tokens and 16 greedy output tokens, with identical token and output hashes.
 
@@ -29,7 +75,7 @@ At `--parallel 2`, all 12 requests per build matched their solo and serial refer
 
 Both builds reused 32 of 42 chat tokens on all three warm requests and matched the cold reply. Both failed `--require-reuse` for the raw 2,571-token completion. Its four replies per build had zero cached tokens and identical hashes. These checks establish same-checkpoint equality. Independent fidelity and a million-token prompt were outside this run.
 
-## Reproduction
+## Reproducing the original measurements
 
 The measured head reused the native build's generated CUDA inputs and Zig compiler arguments. To reproduce from scratch, build each revision with `zig build -Dgpu=spark -Dnvcc="$NVCC"`. Set `BASE_BIN` and `HEAD_BIN` to the resulting `zig-out/native/bin/tensorfold-native` executables and `MODEL` to the cached checkpoint snapshot. Run from the repository root with loopback port 8888 free. The wrapper selects only the port. The prompt pack, sampling, negative control, ABBA ordering and verification are the repository defaults.
 
