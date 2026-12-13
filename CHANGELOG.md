@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+lanes: add opt-in Path B shared-throughput and proposer controls (default off)
+
 vulkan_tf: honor verified non-thinking GGUF tokenizer.chat_template for Qwen models (#7913). Thanks to @Gavinbombay.
 
 vulkan: use subgroup-shuffle orderedSum in qwen4_ple gate
