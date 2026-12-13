@@ -185,6 +185,13 @@ pub fn steps(b: *std.Build, o: Options) void {
     // main's TFQ6 scalar A8 kernels, strict as quant/tfq6_moe.hip builds: gate 3 holds the group's to their bytes
     const old = hip.compileStrict(b, o.hipcc, o.arch, b.path("zig/kernels/hip/contract_tfq6_old.hip"), "tfq6_old.hsaco");
     const exe = runner(b, o.target, o.optimize, o.gpu, o.lighton_gpu, controls(b, o.arch, own, old));
+    const compiler = b.addSystemCommand(&.{ o.hipcc.name, "--version" });
+    const version_file = compiler.captureStdOut(.{});
+    const binding = b.addSystemCommand(&.{ "python3", "tools/zig/check_gfx942_compiler.py" });
+    binding.addFileArg(version_file);
+    binding.addFileArg(b.path("zig/src/core/contract/measurements/gfx942-compiler.txt"));
+    if (std.mem.eql(u8, o.arch, "gfx942") or std.mem.startsWith(u8, o.arch, "gfx942:")) exe.step.dependOn(&binding.step);
+
     b.step("hip-kernel-contract-build", "Compile and install the HIP kernel contract without running a GPU").dependOn(&b.addInstallArtifact(exe, .{}).step);
     const install = b.addInstallArtifact(exe, .{});
     const build_only = "Build the kernel contract's HIP gates and controls (-Dhip-arch, no run)";
@@ -193,6 +200,7 @@ pub fn steps(b: *std.Build, o: Options) void {
     const gates = "Every registered HIP kernel through the contract's gates on this GPU, each control red";
     b.step("hip-kernel-contract", gates).dependOn(&run.step);
     const all = auditObjects(b, o.hipcc, .bringup);
+    _ = all.addCopyFile(version_file, "gfx942/compiler-version.txt");
     const measured = auditObjects(b, o.hipcc, .measured);
     const to: std.Build.Step.InstallDir.Options = .{
         .source_dir = all.getDirectory(),
@@ -200,7 +208,8 @@ pub fn steps(b: *std.Build, o: Options) void {
         .install_subdir = "hsaco",
     };
     const dir = b.addInstallDirectory(to);
-    const each = "Every target image and controls, including unqualified gfx942 bringup images (hsaco/)";
+    dir.step.dependOn(&binding.step);
+    const each = "Every target image and controls, including compiler-bound gfx942 images (hsaco/)";
     b.step("hip-kernel-contract-objects", each).dependOn(&dir.step);
     const audit = b.addRunArtifact(runner(b, b.graph.host, .Debug, o.host, o.lighton_host, controls(b, "", null, null)));
     audit.addArg("limits");

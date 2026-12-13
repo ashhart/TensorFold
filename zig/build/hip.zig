@@ -84,6 +84,13 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const dtype_core = coreModule(b, b.graph.host);
     dtype.addImport("core", dtype_core);
     dtype.addImport("hip", hostRuntime(b, b.graph.host, .Debug, dtype_core));
+    const compiler_binding = b.addSystemCommand(&.{ "python3", "-m", "unittest", "discover", "-s", "tools/tests", "-p", "test_gfx942_compiler.py", "-v" });
+    compiler_binding.setEnvironmentVariable("PYTHONDONTWRITEBYTECODE", "1");
+    b.step("test-hip-gfx942-compiler-host", "Exact compiler tuple and changed-version refusal controls").dependOn(&compiler_binding.step);
+    const metadata = b.createModule(.{ .root_source_file = b.path("zig/src/core/contract/hsaco.zig"), .target = b.graph.host, .link_libc = true });
+    b.step("test-hip-gfx942-code-object-host", "AMDGPU ELF metadata and independent AGPR/VGPR round trip").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = metadata })).step);
+    const resources = b.createModule(.{ .root_source_file = b.path("zig/hip_gfx942_records_host.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "core", .module = dtype_core }, .{ .name = "hip", .module = dtype.import_table.get("hip").? }, .{ .name = "hip_controls", .module = b.createModule(.{ .root_source_file = b.path("zig/hip_gfx942_controls_host.zig") }) } } });
+    b.step("test-hip-gfx942-resource-host", "Measured gfx942 resources joined against actual serving launch symbols").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = resources, .filters = &.{"gfx942 resources:"} })).step);
     const dtype_run = b.addRunArtifact(b.addTest(.{ .root_module = dtype }));
     hip_host.dependOn(&dtype_run.step);
     b.step("test-hip-audit-scope-host", "Measured RDNA audit scope, RED controls and explicit gfx942 refusal").dependOn(&dtype_run.step);
