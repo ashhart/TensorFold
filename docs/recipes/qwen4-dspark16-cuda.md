@@ -1,9 +1,8 @@
 # Qwen4 DSpark-16 CUDA proposal backend
 
 The optional GB10 build links an ALDRISE DSpark-16 proposal backend into TensorFold.
-It exposes a CUDA ABI for the Qwen4 serving adapter. This component alone does
-not select a drafter, serve a model, sample from the target or change the default
-build.
+Use the existing `--drafter` option to select it for a Qwen4-35B-A3B target.
+The default build does not include these kernels.
 
 ## Build on Linux GB10
 
@@ -26,6 +25,36 @@ zig build -Dgpu=spark -Dnvcc="$CUDA_HOME/bin/nvcc" -Ddspark16-src="$ALDRISE_SRC"
 The resulting binary still depends on CUDA runtime, cuBLAS, cuBLASLt, GNU
 libstdc++ and libgcc. No DSpark-specific shared library or runtime source tree is
 required. Omit `-Ddspark16-src` to keep the stock CUDA build.
+
+## Serve with a local drafter
+
+Set `TARGET` to a local Qwen4-35B-A3B snapshot and `DRAFT` to the
+`dspark16_v3_q3` directory described below. For a pack that needs a chat
+template, pass the same `--chat-template` file as on the baseline.
+
+```sh
+zig-out/native/bin/tensorfold-native serve "$TARGET" --backend cuda --name local-model \
+  --host 127.0.0.1 --port 8888 --parallel 1 --context 1048576 --drafter "$DRAFT"
+```
+
+The context flag sets the target capacity. The drafter reads a sliding window
+of up to 2,048 positions and proposes up to 15 tokens. TensorFold verifies the
+chain, samples from the target and commits the accepted prefix. Each live lane
+has its own history. Lanes submit proposals sequentially on the target stream.
+
+Omit `--drafter` for normal target behavior. An explicit `--mtp-drafts` selects
+a different drafter and cannot be combined with `--drafter`. With
+`--no-drafts`, the server skips drafter loading entirely. Other drafter
+configurations continue through the existing DFlash2 loader.
+
+Check that drafted and serial output token hashes agree and that the server
+actually accepted drafts. Repeat with `--parallel 2` and `--levels 1,2` if
+memory permits.
+
+```sh
+python3 tools/bench_concurrent.py http://127.0.0.1:8888 local-model \
+  --levels 1 --tokens 256 --reps 3 --temperatures 0,1 --alone --serial --output concurrent.json
+```
 
 ## Weight and lane ownership
 
