@@ -4,6 +4,10 @@ const std = @import("std");
 pub fn steps(b: *std.Build) void {
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
     b.step("test-shared-price-config-host", "Shared draft price predicate accepts every measured or nonshared shape").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"checkSharedPrices:"} })).step);
+    b.step("test-path-b-admit-host", "Path B shared admission and priced windows; main's plain-copy rule without majority proposers").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{ "path b:", "a shared minority yields" } })).step);
+    const path_b = b.createModule(.{ .root_source_file = b.path("zig/src/native/path_b_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
+    path_b.addImport("sys", b.createModule(.{ .root_source_file = b.path("zig/src/platform/sys.zig"), .target = b.graph.host, .link_libc = true }));
+    b.step("test-path-b-host", "Path B startup refusals on a fake host and its history proposer, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = path_b })).step);
     b.step("test-adaptive-flags-host", "Strict production adaptive-setting readers and named blank refusals").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"adaptive flags:"} })).step);
     const context_tests = b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"ctx "} }));
     b.step("test-context-depth-host", "Context price isolation and mixed-context draft budgets without devices").dependOn(&context_tests.step);

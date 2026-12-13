@@ -896,8 +896,11 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_Q27_PAIR_TRACE` | release, tool, test | logs |
 | `TF_Q27_PAIR_TRACE_EVERY` | release, tool, test | other |
 | `TF_Q27_PASS_PROFILE` | release, tool, test | logs |
+| `TF_Q27_PATH_AUDIT` | release, tool, test | logs-content |
+| `TF_Q27_PATH_B` | release, tool, test | other |
 | `TF_Q27_PATH_BOUND` | release, tool, test | other |
 | `TF_Q27_PATH_ROWS` | release, tool, test | other |
+| `TF_Q27_PATH_SHARE` | release, tool, test | other |
 | `TF_Q27_PHASE_TRACE` | release, tool, test | logs |
 | `TF_Q27_POCKET_OFF` | release, tool, test | other |
 | `TF_Q27_PROFILE` | release, tool, test | logs |
