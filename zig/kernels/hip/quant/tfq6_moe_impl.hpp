@@ -170,8 +170,7 @@ __device__ __forceinline__ void tfq6_a8_stage_slot(const void* __restrict__ x_in
     if (lane == 0u) xsc[slot] = sc;
 }
 
-// Coalesced vector-to-LDS pipelined A8 strip: pre-stages activations and scales once across all 8 warps when they fit
-// in `MAX_SLOTS` and `row_w` is 16-byte aligned, overlapping DRAM prefetch of block `bc + 1` with LDS decode of `bc`.
+// Coalesced vector-to-LDS pipelined A8 strip.
 template <bool SKIP_SU, uint32_t BM, uint32_t MAX_SLOTS, int UF>
 __device__ __forceinline__ void tfq6_proj_strip_a8(
     const uint32_t* __restrict__ row_w, const uint16_t* __restrict__ row_sc, const uint16_t* __restrict__ su_sv,
@@ -184,6 +183,7 @@ __device__ __forceinline__ void tfq6_proj_strip_a8(
     const uint32_t words_bc = 256u * rate_x2, n4 = 64u * rate_x2;
     const bool aligned16 = (reinterpret_cast<uintptr_t>(row_w) & 15u) == 0u;
 
+    // Fits `MAX_SLOTS`, 16-byte `row_w`: 8 warps stage once; DRAM prefetch of `bc + 1` overlaps LDS decode of `bc`.
     if (aligned16 && nbc <= MAX_SLOTS / nb) {
         Tfq6U4 r0, r1, r2;
         tfq6_load_bc_u4(row_w, n4, tid, r0, r1, r2);

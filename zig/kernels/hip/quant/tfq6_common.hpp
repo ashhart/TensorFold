@@ -200,12 +200,11 @@ __device__ __forceinline__ void tfq6_load_tile4(const uint32_t* __restrict__ til
 }
 
 // Decode a preloaded 16x16 TFQ6 tile into packed signed-int8 quarters (RATE_KIND: 0=<=8, 1=rate9, 2=>=10).
-// The A8 strip already has the full tile in LDS. Gather there instead of loading one
-// word per lane and shuffling it. The register path still reads the original two words.
 template <int RATE_KIND, bool LDS>
 __device__ __forceinline__ void tfq6_decode_i8(uint32_t w0, uint32_t w1, const uint32_t* tile,
                                               const Tfq6LaneDesc& d, uint32_t lane,
                                               uint32_t& pk_lo, uint32_t& pk_hi) {
+    // LDS: the A8 strip holds the whole tile, so gather there; registers: shuffle each lane's two loaded words.
     const auto lo = [&](uint32_t i) {
         if constexpr (LDS) return tile[i];
         else return __shfl(w0, static_cast<int>(i), 32);
@@ -222,8 +221,7 @@ __device__ __forceinline__ void tfq6_decode_i8(uint32_t w0, uint32_t w1, const u
     if (widx_lo == 0u) t0_lo = TFQ6_SEED;
     const uint32_t t1_lo = lo(widx_lo);
     const uint32_t t0_hi = lo(widx_hi - 1u);
-    // At rates 3 and 4 the last coarse window can end at the tile boundary.
-    // The second word contributes no bits when the shift is at most 14.
+    // Rates 3 and 4 can end the last coarse window at the tile boundary, where shifts <= 14 take no bits from word two.
     const uint32_t t1_hi = lo(LDS && RATE_KIND == 0 && widx_hi >= d.tw() ? 0u : widx_hi);
     const uint32_t x_lo = tfq6_fshl_hi(t0_lo, t1_lo, off) >> 14u;
     const uint32_t x_hi = tfq6_fshl_hi(t0_hi, t1_hi, off) >> 14u;
