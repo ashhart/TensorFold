@@ -28,8 +28,22 @@ pub const records = [_]Record{
         .usage = .{
             .{ .vgprs = 24, .sgprs = 39, .lds = 16384, .private = 0, .bound = 256, .wave = 32 },
             .{ .vgprs = 24, .sgprs = 39, .lds = 16384, .private = 0, .bound = 256, .wave = 32 },
-            .{ .vgprs = 24, .sgprs = 39, .lds = 16384, .private = 0, .bound = 256, .wave = 32 },
+            .{ .vgprs = 89, .sgprs = 56, .lds = 16384, .private = 0, .bound = 256, .wave = 32 },
             .{ .vgprs = 23, .sgprs = 40, .lds = 16384, .private = 0, .bound = 256, .wave = 32 },
+        },
+    },
+    .{
+        .launch = .{
+            .name = "flashnext tf_fn_idx_scores_tree",
+            .symbol = "tf_fn_idx_scores_tree",
+            .image = "flashnext",
+            .threads = 256,
+        },
+        .usage = .{
+            .{ .vgprs = 37, .sgprs = 40, .lds = 16384, .private = 0, .bound = 256, .wave = 32 },
+            .{ .vgprs = 37, .sgprs = 40, .lds = 16384, .private = 0, .bound = 256, .wave = 32 },
+            .{ .vgprs = 89, .sgprs = 56, .lds = 16384, .private = 0, .bound = 256, .wave = 32 },
+            .{ .vgprs = 36, .sgprs = 38, .lds = 16384, .private = 0, .bound = 256, .wave = 32 },
         },
     },
     .{
@@ -69,6 +83,7 @@ pub const records = [_]Record{
 test "tf_fn_idx_scores and tf_fn_sparse_lanes8 carry Gate 5 records fitting every served RDNA chip" {
     for ([_][]const u8{
         "tf_fn_idx_scores",
+        "tf_fn_idx_scores_tree",
         "tf_fn_idx_scores_wmma_bf16",
         "tf_fn_idx_scores_small_wmma_bf16",
         "tf_fn_sparse_lanes8_f16",

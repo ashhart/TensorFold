@@ -168,6 +168,24 @@ fn selectRef(scores: []const f32, nb: usize, end: usize, top: usize, ratio: usiz
     for (nb * ratio..end) |k| try out.append(gpa, @intCast(k));
 }
 
+// Four 128-wide heads: only lane zero's ancestors survive each xor step.
+fn indexScore(t: *const Rig, q: []const f32, key: []const u16) f32 {
+    var total: f32 = 0;
+    for (0..4) |h| {
+        var lanes: [32]f32 = @splat(0);
+        for (&lanes, 0..) |*x, l| for (0..4) |i| {
+            const d = l + 32 * i;
+            x.* += q[h * 128 + d] * value(t, key[d]);
+        };
+        var mask: usize = 16;
+        while (mask > 0) : (mask >>= 1) {
+            for (0..mask) |l| lanes[l] += lanes[l + mask];
+        }
+        total += @max(lanes[0], 0);
+    }
+    return total / @sqrt(@as(f32, 128));
+}
+
 test "block scores and selection: relu-summed heads, the best blocks with ties to the lower id, dense rows untouched" {
     const t = try Rig.open(1 << 22);
     defer t.close();
@@ -238,22 +256,7 @@ test "block scores and selection: relu-summed heads, the best blocks with ties t
     // the kernel's own fp32 order, bit for bit: a lane's dims 32 apart, the 32-lane xor tree, then the heads in order
     for (0..rows) |r| for (0..blocks) |b| {
         if (!(complete[r] > top and b < complete[r])) continue;
-        var total: f32 = 0;
-        for (0..heads) |h| {
-            var lanes: [32]f32 = @splat(0);
-            for (&lanes, 0..) |*x, l| for (0..dims / 32) |i| {
-                const d = l + 32 * i;
-                x.* += hq[(r * heads + h) * dims + d] * @as(f32, @floatCast(t.value(hp[b * dims + d])));
-            };
-            var mask: usize = 16;
-            while (mask > 0) : (mask >>= 1) {
-                var next: [32]f32 = undefined;
-                for (&next, 0..) |*x, l| x.* = lanes[l] + lanes[l ^ mask];
-                lanes = next;
-            }
-            total += @max(lanes[0], 0);
-        }
-        const want = total / @sqrt(@as(f32, dims));
+        const want = indexScore(t, hq[r * heads * dims ..], hp[b * dims ..]);
         const got = gs[r * blocks + b];
         try rig.expect(got == want, "score row {d} block {d}: {e} != {e}", .{ r, b, got, want });
     };
@@ -456,8 +459,8 @@ test "flashnext: default indexer dispatch stays bit-exact with fp32 on gfx11/gfx
     const dims = 128;
     const top = 8;
     const ratio = 4;
-    for ([_]usize{ 67, 9 }) |rows| {
-        const blocks: usize = 139;
+    for ([_]usize{ 67, 9, 1 }) |rows| {
+        const blocks: usize = 141;
         const hq = try gpa.alloc(f32, rows * heads * dims);
         defer gpa.free(hq);
         for (hq) |*x| x.* = rng.unit();
@@ -465,7 +468,7 @@ test "flashnext: default indexer dispatch stays bit-exact with fp32 on gfx11/gfx
         defer gpa.free(hp);
         const complete = try gpa.alloc(i32, rows);
         defer gpa.free(complete);
-        for (complete, 0..) |*c, r| c.* = if (r == 0) top else @intCast(blocks - (r % 5));
+        for (complete, 0..) |*c, r| c.* = if (rows > 1 and r + 1 == rows) top else @intCast(blocks - (r % 5));
         var dq = try t.upload(hq);
         defer dq.free();
         var dp = try t.upload(hp);
@@ -506,6 +509,15 @@ test "flashnext: default indexer dispatch stays bit-exact with fp32 on gfx11/gfx
             const tgot = try rig.download(u32, s_got);
             defer gpa.free(tgot);
             try std.testing.expectEqualSlices(u32, tref, tgot);
+            const base = blocks - extra_blocks;
+            for (0..rows) |r| for (0..blocks) |b| {
+                const live = complete[r] > top and b < complete[r];
+                const plain: f32 = if (live) indexScore(t, hq[r * heads * dims ..], hp[b * dims ..]) else 0;
+                try std.testing.expectEqual(@as(u32, @bitCast(plain)), got[r * blocks + b]);
+                const key = if (b < base) hp[b * dims ..] else hrp[(r * extra_blocks + b - base) * dims ..];
+                const want: f32 = if (live) indexScore(t, hq[r * heads * dims ..], key) else 0;
+                try std.testing.expectEqual(@as(u32, @bitCast(want)), tgot[r * blocks + b]);
+            };
         }
     }
 }
