@@ -34,6 +34,7 @@ const h3_image_prompt = struct {
 /// The named embedded image; only contract_controls may select the planted controls.
 pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "flashnext_gdn_vsplit")) return kk.flashnext_gdn_vsplit;
+    if (std.mem.eql(u8, name, "qmmf_prompt_fp8_sm120")) return kk.qmmf_prompt_fp8_sm120;
     if (@import("contract_deepseek_images.zig").image(name)) |bytes| return bytes;
     inline for (.{ "l2pf", "l2pace" }) |n|
         if (std.mem.eql(u8, name, n)) return @field(kk, n);

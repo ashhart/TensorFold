@@ -219,12 +219,122 @@ test "qmmf prompt fp8: dispatch launches quant_x then mxfp8/bf16 TC kernel with 
     try std.testing.expectEqual(@as(u32, 4 * 77), Trace.calls[1].gx);
     try std.testing.expectEqual(pf8.mxfp8_smem_bytes, Trace.calls[1].smem);
 
+    // 3b. Remaining two GEMMs: mxfp8_bf16 (id 60) and bf16_f32 (id 71).
+    Trace.reset();
+    try lane.matmulOut(s, 0x1000, 2048, 512, w_mx, 0x3000, .bf16, 0);
+    try std.testing.expectEqual(@as(usize, 2), Trace.count);
+    try std.testing.expectEqual(@as(usize, 50), Trace.calls[0].id);
+    try std.testing.expectEqual(@as(usize, 60), Trace.calls[1].id);
+    try std.testing.expectEqual(pf8.mxfp8_smem_bytes, Trace.calls[1].smem);
+
+    Trace.reset();
+    try lane.matmulOut(s, 0x1000, 2048, 512, w_qkvz_bf16, 0x3000, .f32, 0);
+    try std.testing.expectEqual(@as(usize, 2), Trace.count);
+    try std.testing.expectEqual(@as(usize, 50), Trace.calls[0].id);
+    try std.testing.expectEqual(@as(usize, 71), Trace.calls[1].id);
+    try std.testing.expectEqual(pf8.bf16_smem_bytes, Trace.calls[1].smem);
+
     // 4. Scratch overflow falls back cleanly to standard Lane.
     const w_huge: q.Weight = .{ .mode = .mxfp8, .codes = 0x2000, .scales = 0x2800, .n = 2048, .k = 16384, .npad = 2048 };
     Trace.reset();
     try lane.matmulOut(s, 0x1000, 16384, 4096, w_huge, 0x3000, .bf16, 0x4000);
     try std.testing.expectEqual(@as(usize, 1), Trace.count);
     try std.testing.expectEqual(@as(usize, 10), Trace.calls[0].id);
+}
+
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
+
+test "qmmf prompt fp8: actually eligible default-off shapes keep baseline lane without loading module or scratch" {
+    const t = std.testing;
+    const flag = "TF_QMMF_PROMPT_FP8_TC";
+    const saved_z = getenv(flag);
+    const saved: ?[:0]u8 = if (saved_z) |p| blk: {
+        const sp = std.mem.span(p);
+        const buf = try t.allocator.allocSentinel(u8, sp.len, 0);
+        @memcpy(buf, sp);
+        break :blk buf;
+    } else null;
+    defer {
+        if (saved) |s| {
+            _ = setenv(flag, s.ptr, 1);
+            t.allocator.free(s);
+        } else {
+            _ = unsetenv(flag);
+        }
+    }
+
+    const Mock = struct {
+        var launches: usize = 0;
+        var last_id: usize = 0;
+        var loads: usize = 0;
+        var allocs: usize = 0;
+        fn launch(f: abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            launches += 1;
+            last_id = @intFromPtr(f.?);
+            return abi.success;
+        }
+        fn loadData(_: *abi.Module, _: ?*const anyopaque) callconv(.c) abi.Result {
+            loads += 1;
+            return abi.success;
+        }
+        fn memAlloc(_: *u64, _: usize) callconv(.c) abi.Result {
+            allocs += 1;
+            return abi.success;
+        }
+        fn ctxDev(out: *abi.Device) callconv(.c) abi.Result {
+            out.* = 0;
+            return abi.success;
+        }
+        fn devAttr(out: *c_int, attr: abi.DeviceAttribute, _: abi.Device) callconv(.c) abi.Result {
+            out.* = if (attr == .compute_capability_major) 12 else 0;
+            return abi.success;
+        }
+    };
+    var d: Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuLaunchKernel = Mock.launch;
+    d.api.cuModuleLoadData = Mock.loadData;
+    d.api.cuMemAlloc_v2 = Mock.memAlloc;
+    d.api.cuCtxGetDevice = Mock.ctxDev;
+    d.api.cuDeviceGetAttribute = Mock.devAttr;
+
+    const base: Function = .{ .d = &d, .handle = @ptrFromInt(10) };
+    const s: Stream = .{ .d = &d, .handle = null };
+    const w_bf16: q.Weight = .{ .mode = .bf16, .codes = 0x2000, .scales = 0, .n = 12352, .k = 2048, .npad = 12416 };
+    const w_mx: q.Weight = .{ .mode = .mxfp8, .codes = 0x2000, .scales = 0x2800, .n = 9856, .k = 2048, .npad = 9856 };
+
+    for ([_]?[:0]const u8{ null, "0" }) |raw| {
+        if (raw) |v| _ = setenv(flag, v.ptr, 1) else _ = unsetenv(flag);
+        var lane: q.Lane = .{
+            .mod = undefined,
+            .fns = @splat(@splat(base)),
+            .f32_fns = @splat(@splat(base)),
+            .reduce = @splat(base),
+            .half = @splat(@splat(@splat(base))),
+            .half_below = 0,
+            .clusters = true,
+        };
+        Mock.loads = 0;
+        Mock.allocs = 0;
+        try pf8.apply(&lane, &d);
+        try t.expect(lane.prompt_fp8 == null);
+        try t.expectEqual(@as(usize, 0), Mock.loads);
+        try t.expectEqual(@as(usize, 0), Mock.allocs);
+
+        for ([_]q.Weight{ w_bf16, w_mx }) |w| {
+            for ([_]q.Out{ .bf16, .f32 }) |out| {
+                try t.expect(pf8.eligible(512, w, 2048, 0x1000, 0x3000, out));
+                try t.expect(pf8.scratchLayout(512, w.k).?.total_bytes <= pf8.default_scratch_bytes);
+                try t.expect(!try pf8.tryLaunch(lane, s, 0x1000, 2048, 512, w, 0x3000, out));
+                Mock.launches = 0;
+                Mock.last_id = 0;
+                try lane.matmulOut(s, 0x1000, 2048, 512, w, 0x3000, out, 0x4000);
+                try t.expectEqual(@as(usize, 1), Mock.launches);
+                try t.expectEqual(@as(usize, 10), Mock.last_id);
+            }
+        }
+    }
 }
 
 test "qmmf prompt fp8: CPU reference E4M3 quant/dequant, zero-shuffle permutation, MXFP8 and BF16 accumulation achieve cosine > 0.999" {
