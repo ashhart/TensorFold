@@ -119,6 +119,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pub fn drawsMany(self: *const Verify, gpa: std.mem.Allocator, stream: cuda.Stream, scores: u64, ds: []const *mtp.Draft, sms: []const ?mtp.Sampling, masks: []const []const u32, outs: []const []u32) !void {
                 return draw_batch.drawsMany(self, stream, gpa, scores, ds, sms, masks, outs);
             }
+
+            pub fn drawsManyReady(self: *const Verify, gpa: std.mem.Allocator, stream: cuda.Stream, scores: u64, ds: []const *mtp.Draft, sms: []const ?mtp.Sampling, masks: []const []const u32, outs: []const []u32, ready: bool) !void {
+                return draw_batch.drawsManyReady(self, stream, gpa, scores, ds, sms, masks, outs, ready);
+            }
         };
 
         /// Flush pending DeltaNet log rows into the sequence's states in place.
@@ -191,6 +195,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// Shared multi-stream target verify pass capturing per-lane rollback state + target taps.
         pub fn verifyMany(comptime Tri: type, tri: Tri, e: *prompt.Engine, stream: cuda.Stream, seqs: []const *prompt.Seq, ds: []const *mtp.Draft, taps_ptrs: []const u64, tap_spec: batch.Taps, idss: []const []const u32, out: u64) !void {
+            return verifyManyBest(Tri, tri, e, stream, seqs, ds, taps_ptrs, tap_spec, idss, out, null);
+        }
+
+        pub fn verifyManyBest(comptime Tri: type, tri: Tri, e: *prompt.Engine, stream: cuda.Stream, seqs: []const *prompt.Seq, ds: []const *mtp.Draft, taps_ptrs: []const u64, tap_spec: batch.Taps, idss: []const []const u32, out: u64, greedy_best: ?@import("cuda_head_screen.zig").NS(S).GreedyBestOut) !void {
             for (seqs, idss, ds) |seq, ids, d| {
                 if (!mtp.rowsOk(ids.len)) return error.WindowTooWide;
                 if (seq.fed + ids.len > seq.cap) return error.PromptTooLong;
@@ -210,7 +218,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (keeps) try copyAsync(stream, d.saved.ptr + d.layout.tail_at, seq.tail.ptr, wt.ple_tail_n * wt.wide * 2);
                 w.* = .{ .seq = seq, .ids = ids, .keep = if (keeps) &d.keep else null, .logits = d.logits.ptr, .taps = taps_ptr };
             }
-            try e.windowsWithTaps(Tri, tri, wins, out, tap_spec);
+            try e.windowsWithTapsBest(Tri, tri, wins, out, greedy_best, tap_spec);
             var row0: usize = 0;
             for (ds, idss, wins) |d, ids, w| {
                 const keeps = w.keep != null;
