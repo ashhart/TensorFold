@@ -35,7 +35,7 @@ pub const Mx8Op = union(enum) {
 };
 
 pub const Mx8Plan = struct {
-    ops: [12]Mx8Op = undefined,
+    ops: [16]Mx8Op = undefined,
     len: usize = 0,
     active: [2]fused.Cut = .{ .{}, .{} },
     nc: usize = 0,
@@ -150,6 +150,8 @@ pub const v13_env = "TF_THOR_V13";
 pub const v13_persist_env = "TF_THOR_V13_F2_GDN";
 pub const v13_fast_t_env = "TF_THOR_V13_GDN_FAST_T";
 pub const v13_fast_tu_env = "TF_THOR_V13_GDN_FAST_TU";
+pub const v15_env = "TF_THOR_V15";
+pub const v15_2cta_env = "TF_THOR_V15_GDN_2CTA";
 pub const fast_u_env = "TF_THOR_GDN_FAST_U";
 pub const strip_env = "TF_THOR_GDN_STRIP";
 pub const strip_chunks_env = "TF_THOR_GDN_STRIP_CHUNKS";
@@ -168,6 +170,11 @@ pub const persist_grid_x: u32 = gdn.nk;
 pub const persist_threads: u32 = 384;
 pub const persist_smem: u32 = 225280;
 pub const persist_tmem_cols: u32 = 448;
+/// V15-P4 32-CTA 2-CTA/SM persistent GDN (1 V-head/CTA, 2 CTAs/SM -> 160% SM occupancy, 106 KiB SMEM, 256 TMEM cols/CTA).
+pub const v15_2cta_grid_x: u32 = gdn.nv;
+pub const v15_2cta_threads: u32 = 256;
+pub const v15_2cta_smem: u32 = 108544;
+pub const v15_2cta_tmem_cols: u32 = 256;
 /// 2-stage L2-hot macro-strip constants (NV = 32, NK = 16):
 /// Stage 1 = 54.5 KiB (4 CTAs/SM = 80 CTAs/wave @ 228 KiB carveout), Stage 2 = 112.125 KiB (2 CTAs/SM = 1 wave, K=64).
 /// Serial single-buffer default = 5 chunks/strip (80 CTAs = 1.000 exact wave, 12.5 MiB << 32 MiB Thor L2; 0 tail!).
@@ -244,6 +251,28 @@ pub fn persistSymbol(fast_u: bool, fast_t: bool, mx8: bool) [:0]const u8 {
     if (fast_t) return "tf_thor_gdn_v13_persist_fasttu";
     if (fast_u) return "tf_thor_gdn_v13_persist_fastu";
     return "tf_thor_gdn_v13_persist";
+}
+
+/// V15-P4 32-CTA 2-CTA/SM persistent GDN toggle: TF_THOR_V15_GDN_2CTA=1 (or TF_THOR_V15=1 unless explicitly =0).
+pub fn v15TwoCtaWanted(specific: ?[]const u8, master: ?[]const u8) bool {
+    if (specific) |s| {
+        if (std.mem.eql(u8, s, "0") or std.ascii.eqlIgnoreCase(s, "false") or std.ascii.eqlIgnoreCase(s, "off")) return false;
+        return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
+    }
+    const m = master orelse return false;
+    return std.mem.eql(u8, m, "1") or std.ascii.eqlIgnoreCase(m, "true") or std.ascii.eqlIgnoreCase(m, "on");
+}
+
+/// Resolve the V15-P4 32-CTA 2-CTA/SM persistent kernel symbol for the selected (fast_u, fast_t, mx8) mode.
+pub fn v15TwoCtaSymbol(fast_u: bool, fast_t: bool, mx8: bool) [:0]const u8 {
+    if (mx8) {
+        if (fast_t) return "tf_thor_gdn_v15_2cta_mx8_fasttu";
+        if (fast_u) return "tf_thor_gdn_v15_2cta_mx8_fastu";
+        return "tf_thor_gdn_v15_2cta_mx8";
+    }
+    if (fast_t) return "tf_thor_gdn_v15_2cta_fasttu";
+    if (fast_u) return "tf_thor_gdn_v15_2cta_fastu";
+    return "tf_thor_gdn_v15_2cta";
 }
 
 /// Exact device buffer bytes for fused MXFP8 32-elem output emission matching thor_lane.Mx8Layout.actOnly(rows, 4096).
@@ -346,6 +375,9 @@ pub const ThorGdn = struct {
     shared_bytes: u32 = smem,
     persist: ?cuda.Function = null,
     persist_mx8: ?cuda.Function = null,
+    persist_grid: u32 = persist_grid_x,
+    persist_block: u32 = persist_threads,
+    persist_shared: u32 = persist_smem,
     strip_prep: ?cuda.Function = null,
     strip_scan: ?cuda.Function = null,
     strip_buf: ?cuda.DeviceBuffer = null,
@@ -379,19 +411,42 @@ pub const ThorGdn = struct {
 
         var persist: ?cuda.Function = null;
         var persist_mx8: ?cuda.Function = null;
+        var persist_grid: u32 = persist_grid_x;
+        var persist_block: u32 = persist_threads;
+        var persist_shared: u32 = persist_smem;
+        const v15_2cta_on = v15TwoCtaWanted(envSlice(v15_2cta_env), envSlice(v15_env));
         if (gdn.nv == 32 and v13_pol.persist) {
-            const sym_bf16 = persistSymbol(fast_u_flag, v13_pol.fast_t, false);
-            if (mod.function(sym_bf16)) |fp| {
-                try fp.allowDynamicShared(persist_smem);
-                try fp.setAttribute(.preferred_shared_memory_carveout, 100);
-                persist = fp;
-                const sym_mx8 = persistSymbol(fast_u_flag, v13_pol.fast_t, true);
-                if (mod.function(sym_mx8)) |fm| {
-                    try fm.allowDynamicShared(persist_smem);
-                    try fm.setAttribute(.preferred_shared_memory_carveout, 100);
-                    persist_mx8 = fm;
+            if (v15_2cta_on) {
+                const sym2_bf16 = v15TwoCtaSymbol(fast_u_flag, v13_pol.fast_t, false);
+                if (mod.function(sym2_bf16)) |fp2| {
+                    try fp2.allowDynamicShared(v15_2cta_smem);
+                    try fp2.setAttribute(.preferred_shared_memory_carveout, 100);
+                    persist = fp2;
+                    persist_grid = v15_2cta_grid_x;
+                    persist_block = v15_2cta_threads;
+                    persist_shared = v15_2cta_smem;
+                    const sym2_mx8 = v15TwoCtaSymbol(fast_u_flag, v13_pol.fast_t, true);
+                    if (mod.function(sym2_mx8)) |fm2| {
+                        try fm2.allowDynamicShared(v15_2cta_smem);
+                        try fm2.setAttribute(.preferred_shared_memory_carveout, 100);
+                        persist_mx8 = fm2;
+                    } else |_| {}
                 } else |_| {}
-            } else |_| {}
+            }
+            if (persist == null) {
+                const sym_bf16 = persistSymbol(fast_u_flag, v13_pol.fast_t, false);
+                if (mod.function(sym_bf16)) |fp| {
+                    try fp.allowDynamicShared(persist_smem);
+                    try fp.setAttribute(.preferred_shared_memory_carveout, 100);
+                    persist = fp;
+                    const sym_mx8 = persistSymbol(fast_u_flag, v13_pol.fast_t, true);
+                    if (mod.function(sym_mx8)) |fm| {
+                        try fm.allowDynamicShared(persist_smem);
+                        try fm.setAttribute(.preferred_shared_memory_carveout, 100);
+                        persist_mx8 = fm;
+                    } else |_| {}
+                } else |_| {}
+            }
         }
 
         var strip_prep: ?cuda.Function = null;
@@ -455,6 +510,9 @@ pub const ThorGdn = struct {
             .shared_bytes = shared_bytes,
             .persist = persist,
             .persist_mx8 = persist_mx8,
+            .persist_grid = persist_grid,
+            .persist_block = persist_block,
+            .persist_shared = persist_shared,
             .strip_prep = strip_prep,
             .strip_scan = strip_scan,
             .strip_buf = strip_buf,
@@ -476,15 +534,15 @@ pub const ThorGdn = struct {
         t.mod.unload();
     }
 
-    /// True when the V13-F2 fused 32-elem MXFP8 output epilogue kernel is loaded (zero BF16 gout round-trip).
+    /// True when a fused 32-elem MXFP8 output epilogue kernel is loaded (zero BF16 gout round-trip).
     pub fn supportsMx8(t: ThorGdn) bool {
         return t.persist_mx8 != null;
     }
 
-    /// Single-launch V13-F2 persistent GDN emitting out_proj's MXFP8 activation (E4M3 + 128x4 swizzled UE8M0) directly.
+    /// Fused MXFP8 GDN dispatch (V13-F2 persistent 16-CTA).
     pub fn launchMx8(t: ThorGdn, stream: cuda.Stream, in: fused.In, rows: usize, out_q: u64, out_sf: u64) !void {
-        const fm = t.persist_mx8 orelse return error.MissingThorGdnMx8;
         const r: c_int = @intCast(rows);
+        const fm = t.persist_mx8 orelse return error.MissingThorGdnMx8;
         var a: cuda.Args = .{};
         for ([_]u64{ in.proj, in.conv, in.cw, in.a_log, in.dt, in.state, in.state_out }) |v| a.add(v);
         a.add(r);
@@ -492,11 +550,11 @@ pub const ThorGdn = struct {
         a.add(eps);
         a.add(out_q);
         a.add(out_sf);
-        try cuda.launch.launch(fm, .{ .grid = .{ .x = persist_grid_x }, .block = .{ .x = persist_threads }, .shared = persist_smem }, stream, &a);
+        try cuda.launch.launch(fm, .{ .grid = .{ .x = t.persist_grid }, .block = .{ .x = t.persist_block }, .shared = t.persist_shared }, stream, &a);
     }
 
     /// fn_gdn_fused's launch (cuda_gdn_fused.launch) on tcgen05: out and xs, the state from in.state to in.state_out;
-    /// qk = qkBytes(rows) of device scratch for the legacy pre-pass (unused by V13-F2 persistent & v12 strip paths).
+    /// qk = qkBytes(rows) of device scratch for the legacy pre-pass (unused by V13 persistent & v12 strip paths).
     pub fn launch(t: ThorGdn, stream: cuda.Stream, in: fused.In, rows: usize, out: u64, xs: u64, qk: u64) !void {
         const r: c_int = @intCast(rows);
         if (t.persist) |fp| {
@@ -508,7 +566,7 @@ pub const ThorGdn = struct {
             a.add(eps);
             a.add(out);
             a.add(eff_xs);
-            try cuda.launch.launch(fp, .{ .grid = .{ .x = persist_grid_x }, .block = .{ .x = persist_threads }, .shared = persist_smem }, stream, &a);
+            try cuda.launch.launch(fp, .{ .grid = .{ .x = t.persist_grid }, .block = .{ .x = t.persist_block }, .shared = t.persist_shared }, stream, &a);
             return;
         }
         if (t.strip_prep) |sp| if (t.strip_scan) |sc| if (t.strip_buf) |sb| {
@@ -690,7 +748,7 @@ pub const ThorGdn = struct {
         quant_ctx: anytype,
         comptime quant_fn: fn (@TypeOf(quant_ctx), cuda.Stream, u64, usize, usize, usize, u64, u64) anyerror!void,
     ) !void {
-        if (t.persist == null or t.persist_mx8 == null) return error.MissingThorGdnMx8;
+        if (!t.supportsMx8() or t.persist == null) return error.MissingThorGdnMx8;
         const plan = try planMx8Segments(rows, in.cuts);
         const state_elems: usize = gdn.nv * gdn.dv * gdn.dk;
         const state_bytes: usize = state_elems * 4;
@@ -855,6 +913,24 @@ test "V13-F2 persistent 16-CTA flags, symbols, SMEM/TMEM budgets, and MXFP8 layo
     try std.testing.expectEqual(@as(usize, 32768 * (gdn.value_dim / 32)), l32k.sf_bytes);
 }
 
+test "V15-P4 32-CTA 2-CTA/SM persistent GDN flags, symbols, and SMEM/TMEM budgets" {
+    try std.testing.expect(!v15TwoCtaWanted(null, null));
+    try std.testing.expect(v15TwoCtaWanted("1", null));
+    try std.testing.expect(v15TwoCtaWanted(null, "1"));
+    try std.testing.expect(!v15TwoCtaWanted("0", "1"));
+    try std.testing.expectEqualStrings("tf_thor_gdn_v15_2cta", v15TwoCtaSymbol(false, false, false));
+    try std.testing.expectEqualStrings("tf_thor_gdn_v15_2cta_fastu", v15TwoCtaSymbol(true, false, false));
+    try std.testing.expectEqualStrings("tf_thor_gdn_v15_2cta_fasttu", v15TwoCtaSymbol(false, true, false));
+    try std.testing.expectEqualStrings("tf_thor_gdn_v15_2cta_mx8", v15TwoCtaSymbol(false, false, true));
+    try std.testing.expectEqualStrings("tf_thor_gdn_v15_2cta_mx8_fastu", v15TwoCtaSymbol(true, false, true));
+    try std.testing.expectEqualStrings("tf_thor_gdn_v15_2cta_mx8_fasttu", v15TwoCtaSymbol(true, true, true));
+    try std.testing.expectEqual(@as(u32, 32), v15_2cta_grid_x);
+    try std.testing.expectEqual(@as(u32, 256), v15_2cta_threads);
+    try std.testing.expectEqual(@as(u32, 108544), v15_2cta_smem);
+    try std.testing.expect(2 * (v15_2cta_smem + 1024) <= 227 * 1024);
+    try std.testing.expect(2 * v15_2cta_tmem_cols <= 512);
+}
+
 test "TF_THOR_GDN_STRIP flags, L2-hot footprint, and 4/2-CTA/SM occupancy limits" {
     try std.testing.expect(stripWanted(null));
     try std.testing.expect(stripWanted("1"));
@@ -982,6 +1058,22 @@ test "V13-F2 launchCutsMx8 planMx8Segments covers 0/1/2 aligned and unaligned cu
     try std.testing.expectEqual(@as(usize, 128), r_early.bf16_rows);
     try std.testing.expectEqual(@as(usize, 1), r_early.quant_calls);
     try std.testing.expectEqual(@as(usize, 1), r_early.conv_copies);
+
+    // 6. P0 regression (live v13.1.2 2-cut worst case): BOTH cuts fall mid-128-row tile -> 13 ops (must fit Mx8Plan.ops[16]!).
+    const r_worst = try verifyPlan(768, .{
+        .{ .row = 129, .state = 0x1000, .conv = 0x2000 },
+        .{ .row = 385, .state = 0x3000, .conv = 0x4000 },
+    });
+    const p_worst = try planMx8Segments(768, .{
+        .{ .row = 129, .state = 0x1000, .conv = 0x2000 },
+        .{ .row = 385, .state = 0x3000, .conv = 0x4000 },
+    });
+    try std.testing.expectEqual(@as(usize, 13), p_worst.len);
+    try std.testing.expectEqual(@as(usize, 512), r_worst.mx8_rows);
+    try std.testing.expectEqual(@as(usize, 256), r_worst.bf16_rows);
+    try std.testing.expectEqual(@as(usize, 2), r_worst.quant_calls);
+    try std.testing.expectEqual(@as(usize, 4), r_worst.conv_copies);
+    try std.testing.expectEqual(@as(usize, 2), r_worst.cut_hits);
 }
 
 test "V13-F4/F2 mock-driver launchCuts and launchCutsMx8 enforce FP16-S cut conversion ordering and zero OOB" {

@@ -37,15 +37,35 @@ fn addNoted(e: *Engine, s: *Stream, hook: ?be.Committed, done: ?*bool) !void {
 /// How a stream's first drafts are sized: the depth rule, or the head's whole reach under node probabilities.
 pub const Reach = enum { rule, head };
 
-/// Streams a backend prefills in one pass at most.
+/// Streams a backend prefills in one pass at most (default OFF preserves 16; TF_THOR_V15_PREFILL_MANY=1 unlocks 64).
 pub const max_together = 16;
+pub const max_together_v15 = 64;
+pub const v15_prefill_many_env = "TF_THOR_V15_PREFILL_MANY";
+
+pub fn v15PrefillManyEnabledFor(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    return std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "true");
+}
+
+pub fn v15PrefillManyEnabled() bool {
+    const v = if (std.c.getenv(v15_prefill_many_env)) |p| std.mem.span(p) else null;
+    return v15PrefillManyEnabledFor(v);
+}
+
+pub fn maxTogetherFor(v15_many: bool) usize {
+    return if (v15_many) max_together_v15 else max_together;
+}
+
+pub fn maxTogether() usize {
+    return maxTogetherFor(v15PrefillManyEnabled());
+}
 
 /// `add` for several streams, in one pass when the backend takes them; `errs[i]`: its error; `done[i]`: its prompt ran.
 pub fn addStreams(e: *Engine, ss: []const *Stream, errs: []?anyerror, done: []bool) void {
     for (errs) |*x| x.* = null;
     for (done) |*d| d.* = false;
     const many = e.backend.vtable.prefill_many orelse return addEach(e, ss, errs, done);
-    if (ss.len < 2 or ss.len > max_together) return addEach(e, ss, errs, done);
+    if (ss.len < 2 or ss.len > maxTogether()) return addEach(e, ss, errs, done);
     _ = e.arena.reset(.retain_capacity);
     for (ss) |s| trail.event(e, &.{ f("ev", str("add")), f("stream", str(s.id)) }) catch {};
     const together = many(e.backend.ptr, ss) catch |err| blk: { // one stream's refusal is its own: each goes alone
@@ -59,10 +79,21 @@ pub fn addStreams(e: *Engine, ss: []const *Stream, errs: []?anyerror, done: []bo
     };
 }
 
-/// Whether `s` may join a batched prompt pass beside chunked fills: short, text only, nothing kept to resume from.
+/// Pure helper for `batchable` (host-testable across default OFF and V15-C1 ON).
+pub fn batchableFor(many_rows: u32, s: *const Stream, v15_many: bool) bool {
+    if (many_rows == 0 or s.images.len != 0) return false;
+    if (!v15_many) return s.prompt_len <= many_rows and s.reuse.saved == null;
+    if (s.reuse.marks.len != 0) return false;
+    if (s.reuse.saved != null) {
+        return s.prompt_len > s.reuse.at and s.prompt_len - s.reuse.at <= many_rows;
+    }
+    return s.prompt_len <= many_rows;
+}
+
+/// Whether `s` may join a batched prompt pass beside chunked fills: short, text only, nothing kept to resume from
+/// (or under TF_THOR_V15_PREFILL_MANY=1, a resumed suffix of <= many_rows tokens with no marks).
 pub fn batchable(e: *const Engine, s: *const Stream) bool {
-    const n = e.backend.vtable.many_rows;
-    return n > 0 and s.prompt_len <= n and s.images.len == 0 and s.reuse.saved == null;
+    return batchableFor(e.backend.vtable.many_rows, s, v15PrefillManyEnabled());
 }
 
 fn addEach(e: *Engine, ss: []const *Stream, errs: []?anyerror, done: []bool) void {
@@ -172,4 +203,40 @@ pub fn fillStreamCommitted(e: *Engine, s: *Stream, first: bool, hook: ?be.Commit
     if (!done) return false;
     try openedCommitted(e, s, .rule, hook);
     return true;
+}
+
+test "V15-C1 prefill_many intake policy: default OFF keeps 16/no-reuse, ON unlocks 64 and resumed suffix <= many_rows" {
+    try std.testing.expect(!v15PrefillManyEnabledFor(null));
+    try std.testing.expect(!v15PrefillManyEnabledFor("0"));
+    try std.testing.expect(v15PrefillManyEnabledFor("1"));
+    try std.testing.expect(v15PrefillManyEnabledFor("true"));
+    try std.testing.expectEqual(@as(usize, 16), maxTogetherFor(false));
+    try std.testing.expectEqual(@as(usize, 64), maxTogetherFor(true));
+
+    var saved_token: u8 = 0;
+    const marks = [_]u32{64};
+    var s: Stream = undefined;
+    s.images = &.{};
+    s.prompt_len = 2500;
+    s.reuse = .{ .saved = &saved_token, .at = 2048, .marks = &.{} };
+
+    // Legacy OFF rejects any resumed stream.
+    try std.testing.expect(!batchableFor(512, &s, false));
+    // V15 ON allows resumed stream when prompt_len - at <= many_rows and marks is empty.
+    try std.testing.expect(batchableFor(512, &s, true));
+    // Rejects when marks are non-empty or suffix exceeds many_rows or at >= prompt_len.
+    s.reuse.marks = &marks;
+    try std.testing.expect(!batchableFor(512, &s, true));
+    s.reuse.marks = &.{};
+    s.prompt_len = 2048 + 513;
+    try std.testing.expect(!batchableFor(512, &s, true));
+    s.prompt_len = 2048;
+    try std.testing.expect(!batchableFor(512, &s, true));
+    // Fresh stream checks prompt_len <= many_rows.
+    s.reuse = .{};
+    s.prompt_len = 512;
+    try std.testing.expect(batchableFor(512, &s, false));
+    try std.testing.expect(batchableFor(512, &s, true));
+    s.prompt_len = 513;
+    try std.testing.expect(!batchableFor(512, &s, true));
 }

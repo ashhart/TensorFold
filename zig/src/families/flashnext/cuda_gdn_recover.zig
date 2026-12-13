@@ -13,6 +13,9 @@ pub const GdnStateFmt = @import("cuda_seq_bytes.zig").GdnStateFmt;
 
 pub const env = "TF_THOR_GDN_RECOVER_SSM";
 pub const commit_env = "TF_THOR_GDN_RECOVER_COMMIT";
+pub const v15_opt_env = "TF_THOR_V15_GDN_RECOVER_OPT";
+pub const v15_store_above_env = "TF_THOR_V15_GDN_STORE_ABOVE";
+pub const v15_master_env = "TF_THOR_V15";
 pub const capability: usize = 110;
 /// Optimal Thor commit cadence (4): balances GDN DRAM writes vs replay compute across C1..C64 while 100% bit-exact.
 pub const default_commit: u32 = 4;
@@ -95,6 +98,11 @@ fn isFalse(v: ?[]const u8) bool {
     return std.mem.eql(u8, s, "0") or std.mem.eql(u8, s, "false");
 }
 
+fn isTrue(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
+}
+
 fn envSlice(name: [*:0]const u8) ?[]const u8 {
     return if (std.c.getenv(name)) |v| std.mem.span(v) else null;
 }
@@ -108,10 +116,29 @@ pub fn wantedEnv() bool {
     return wanted(envSlice(env));
 }
 
+/// V15-C4 quarter-warp RecoverSSM toggle: TF_THOR_V15_GDN_RECOVER_OPT=1 (or TF_THOR_V15=1 unless explicitly =0).
+pub fn v15OptWanted(specific: ?[]const u8, master: ?[]const u8) bool {
+    if (specific) |s| {
+        if (isFalse(s)) return false;
+        return isTrue(s);
+    }
+    return isTrue(master);
+}
+
 pub fn commitFrom(raw: ?[]const u8) u32 {
     const s = raw orelse return default_commit;
     const v = std.fmt.parseInt(u32, s, 10) catch return default_commit;
     return @max(@as(u32, 1), @min(@as(u32, @intCast(parts.late_rows - 8)), v));
+}
+
+/// V15-C4 store_above resolver: TF_THOR_V15_GDN_STORE_ABOVE overrides TF_THOR_GDN_RECOVER_COMMIT so kernel & host/device ctl match.
+pub fn commitFromEnv(v15_override: ?[]const u8, legacy: ?[]const u8) u32 {
+    if (v15_override) |s| {
+        if (std.fmt.parseInt(u32, s, 10)) |v| {
+            return @max(@as(u32, 1), @min(@as(u32, @intCast(parts.late_rows - 8)), v));
+        } else |_| {}
+    }
+    return commitFrom(legacy);
 }
 
 fn cint(v: usize) c_int {
@@ -155,6 +182,15 @@ pub const RecoverSsm = struct {
         if (gdn.nk != 16 or gdn.nv != 32 or gdn.dk != 128 or gdn.dv != 128) return null;
         var mod = try cuda.Module.load(d, cuda.kernels.thor_lane);
         errdefer mod.unload();
+        const v15_opt = v15OptWanted(envSlice(v15_opt_env), envSlice(v15_master_env));
+        const loadOpt = struct {
+            fn get(m: cuda.Module, use_v15: bool, v15_sym: [:0]const u8, base_sym: [:0]const u8) ?cuda.Function {
+                if (use_v15) {
+                    if (m.function(v15_sym)) |f| return f else |_| {}
+                }
+                return m.function(base_sym) catch null;
+            }
+        }.get;
         return .{
             .mod = mod,
             .chain = mod.function("tf_thor_gdn_recover_chain_v32") catch return null,
@@ -169,17 +205,17 @@ pub const RecoverSsm = struct {
             .batch_u32_set_dev = mod.function("tf_thor_batch_u32_set_dev") catch null,
             .batch_copy_u4_dev = mod.function("tf_thor_batch_copy_u4_dev") catch null,
             .batch_copy_bytes_dev = mod.function("tf_thor_batch_copy_bytes_dev") catch null,
-            .chain_f16 = mod.function("tf_thor_gdn_recover_chain_v32_f16") catch null,
-            .lanes_chain_f16 = mod.function("tf_thor_gdn_recover_lanes_chain_v32_f16") catch null,
-            .lanes_chain_dev_f16 = mod.function("tf_thor_gdn_recover_lanes_chain_dev_v32_f16") catch null,
-            .chain_bf16 = mod.function("tf_thor_gdn_recover_chain_v32_bf16") catch null,
-            .lanes_chain_bf16 = mod.function("tf_thor_gdn_recover_lanes_chain_v32_bf16") catch null,
-            .lanes_chain_dev_bf16 = mod.function("tf_thor_gdn_recover_lanes_chain_dev_v32_bf16") catch null,
+            .chain_f16 = loadOpt(mod, v15_opt, "tf_thor_gdn_recover_chain_v32_f16_v15", "tf_thor_gdn_recover_chain_v32_f16"),
+            .lanes_chain_f16 = loadOpt(mod, v15_opt, "tf_thor_gdn_recover_lanes_chain_v32_f16_v15", "tf_thor_gdn_recover_lanes_chain_v32_f16"),
+            .lanes_chain_dev_f16 = loadOpt(mod, v15_opt, "tf_thor_gdn_recover_lanes_chain_dev_v32_f16_v15", "tf_thor_gdn_recover_lanes_chain_dev_v32_f16"),
+            .chain_bf16 = loadOpt(mod, v15_opt, "tf_thor_gdn_recover_chain_v32_bf16_v15", "tf_thor_gdn_recover_chain_v32_bf16"),
+            .lanes_chain_bf16 = loadOpt(mod, v15_opt, "tf_thor_gdn_recover_lanes_chain_v32_bf16_v15", "tf_thor_gdn_recover_lanes_chain_v32_bf16"),
+            .lanes_chain_dev_bf16 = loadOpt(mod, v15_opt, "tf_thor_gdn_recover_lanes_chain_dev_v32_bf16_v15", "tf_thor_gdn_recover_lanes_chain_dev_v32_bf16"),
             .f32_to_f16 = mod.function("tf_thor_gdn_state_f32_to_f16") catch null,
             .f16_to_f32 = mod.function("tf_thor_gdn_state_f16_to_f32") catch null,
             .f32_to_bf16 = mod.function("tf_thor_gdn_state_f32_to_bf16") catch null,
             .bf16_to_f32 = mod.function("tf_thor_gdn_state_bf16_to_f32") catch null,
-            .store_above = commitFrom(envSlice(commit_env)),
+            .store_above = commitFromEnv(envSlice(v15_store_above_env), envSlice(commit_env)),
         };
     }
 
@@ -494,6 +530,14 @@ test "TF_THOR_GDN_RECOVER_SSM policy and commit threshold clamping" {
     try std.testing.expectEqual(@as(u32, 20), commitFrom("20"));
     try std.testing.expectEqual(@as(u32, 40), commitFrom("999"));
     try std.testing.expectEqual(default_commit, commitFrom("bogus"));
+    // V15-C4 opt flag + store_above override
+    try std.testing.expect(!v15OptWanted(null, null));
+    try std.testing.expect(v15OptWanted("1", null));
+    try std.testing.expect(v15OptWanted(null, "1"));
+    try std.testing.expect(!v15OptWanted("0", "1"));
+    try std.testing.expectEqual(@as(u32, 16), commitFromEnv("16", "4"));
+    try std.testing.expectEqual(@as(u32, 8), commitFromEnv(null, "8"));
+    try std.testing.expectEqual(@as(u32, 40), commitFromEnv("999", "4"));
 }
 
 test "RecoverSSM ring journal accounting matches exact token count across mixed full and partial accepts" {

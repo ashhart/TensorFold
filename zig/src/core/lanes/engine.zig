@@ -104,6 +104,8 @@ pub const Engine = struct {
     pub const addStreams = open.addStreams;
     pub const batchable = open.batchable;
     pub const max_together = open.max_together;
+    pub const max_together_v15 = open.max_together_v15;
+    pub const maxTogether = open.maxTogether;
 
     /// Whether the backend prefills several prompts in one pass (addStreams batches them).
     pub fn batchesPrompts(e: *const Engine) bool {

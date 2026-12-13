@@ -30,6 +30,21 @@ pub fn pagedOnly() bool {
     return std.mem.eql(u8, v, "1");
 }
 
+/// V15.1 C64 zero-gap lane lifecycle (`TF_THOR_V151_C64_ZERO_GAP=1`, default OFF):
+/// pools drafter tap rings & draft host/pinned buffers, removes obsolete table/restore/close stream syncs,
+/// collapses 61 clearSeq memsets -> 0/1, and coalesces contiguous 60-layer snap D2D copies -> 2 (100% bit-exact).
+pub const v151_c64_zero_gap_env = "TF_THOR_V151_C64_ZERO_GAP";
+
+pub fn v151C64ZeroGapFor(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true");
+}
+
+pub fn v151C64ZeroGap() bool {
+    const v = if (std.c.getenv(v151_c64_zero_gap_env)) |p| std.mem.span(p) else null;
+    return v151C64ZeroGapFor(v);
+}
+
 /// Pages a stream maps at most: a full window and one more drafted window.
 fn mostPages(capacity: usize, tokens: usize) usize {
     return (capacity + windowRows() + tokens - 1) / tokens;
@@ -101,6 +116,16 @@ pub const State = struct {
         return false;
     }
 
+    /// As `close`, skipping `cuda.completion.drain` on a clean single-rank pooled lane (V15.1 FIFO reuse on `e.stream`).
+    pub fn closeNoDrain(s: *State, from: From, seq: *prompt.Seq) bool {
+        switch (from) {
+            .pool => return s.pool.?.closeNoDrain(seq),
+            .own => s.own_busy = false,
+            .none => {},
+        }
+        return false;
+    }
+
     /// Whether a new stream of `rows` rows waits for the arena's thread before its open (Pool.waits); own stream: no.
     pub fn waits(s: *const State, rows: usize, others: usize) bool {
         if (s.choose() != .pool) return false;
@@ -116,7 +141,14 @@ pub const State = struct {
 };
 
 /// One pool lane: its cache's views (its run's states, its stream's pages), that stream's lease and its run.
-const Lane = struct { seq: prompt.Seq, lease: kv.Lease = .{}, used: bool = false, run: u32 = 0 };
+const Lane = struct {
+    seq: prompt.Seq,
+    lease: kv.Lease = .{},
+    used: bool = false,
+    run: u32 = 0,
+    best_pin: ?cuda.HostBuffer = null,
+    draft_host: ?[]u16 = null,
+};
 
 pub const Pool = struct {
     gpa: std.mem.Allocator,
@@ -194,6 +226,8 @@ pub const Pool = struct {
                 p.pool.releaseRun(x.run, p.layout.runPages());
                 p.pool.finish(&x.lease);
             }
+            if (x.best_pin) |*bp| bp.free();
+            if (x.draft_host) |dh| p.gpa.free(dh);
             x.seq.deinit(p.gpa);
         }
         p.gpa.free(p.lanes);
@@ -237,6 +271,12 @@ pub const Pool = struct {
 
     /// A free lane's cleared cache (a copy) with `cap` rows' pages and its run; LaneMemory: not now.
     pub fn open(p: *Pool, cap: usize) !prompt.Seq {
+        return p.openMode(cap, false);
+    }
+
+    /// As `open`; under V15.1 (`v151C64ZeroGap()`), skips obsolete table-upload sync and collapses 61 clearSeq memsets
+    /// into 1 contiguous memset (or 0 when `skip_zero` promises a full snapshot restore immediately follows).
+    pub fn openMode(p: *Pool, cap: usize, skip_zero: bool) !prompt.Seq {
         if (cap > p.capacity + windowRows()) return error.PromptTooLong;
         const x = for (p.lanes) |*x| {
             if (!x.used) break x;
@@ -250,16 +290,36 @@ pub const Pool = struct {
         const run = p.pool.claimRun(&x.lease, k) orelse return error.LaneMemory;
         errdefer p.pool.releaseRun(run, k);
         errdefer cuda.completion.drain(p.e.driver, p.e.stream.*, "flashnext: a failed lane open did not drain");
-        var up: Upload = .{ .p = p, .table = x.seq.paged.?.table };
+        const zero_gap = v151C64ZeroGap();
+        var up: Upload = .{ .p = p, .table = x.seq.paged.?.table, .sync_upload = !zero_gap };
         try p.pool.cover(&x.lease, n, .{ .ctx = &up, .write = Upload.write });
         x.seq.paged.?.ids = x.lease.ids.items;
         x.run = run;
         try p.mapStates(&x.seq);
-        try p.e.clearSeq(&x.seq, cap);
+        if (zero_gap) {
+            p.e.round_graph.clear();
+            if (!skip_zero) {
+                const run_bytes = seqRunBytesFmt(p.e.gdn_state_fmt);
+                try p.e.driver.check(p.e.driver.api.cuMemsetD8Async(p.runBase(x), 0, run_bytes, p.e.stream.handle), "cuMemsetD8Async");
+            }
+            x.seq.history = .{ p.e.eos, p.e.eos };
+            x.seq.fed = 0;
+            x.seq.cap = cap;
+            x.seq.untaught = false;
+        } else {
+            try p.e.clearSeq(&x.seq, cap);
+        }
         // a new generation each open: every lane's caches share the arena's address, so the graph keys need it
         x.seq.gen = @import("cuda_window_graph.zig").nextGen();
         x.used = true;
         return x.seq;
+    }
+
+    /// Fallback single-call zero of a pooled lane's contiguous state run when a predicted snapshot restore fails.
+    pub fn zeroRun(p: *Pool, seq: *const prompt.Seq) !void {
+        const x = p.laneOf(seq) orelse return error.UnknownStream;
+        const run_bytes = seqRunBytesFmt(p.e.gdn_state_fmt);
+        try p.e.driver.check(p.e.driver.api.cuMemsetD8Async(p.runBase(x), 0, run_bytes, p.e.stream.handle), "cuMemsetD8Async");
     }
 
     fn runBase(p: *const Pool, x: *const Lane) u64 {
@@ -294,6 +354,17 @@ pub const Pool = struct {
         const run_len = p.layout.runPages() * p.layout.pageBytes();
         const run_need = seqRunBytesFmt(p.e.gdn_state_fmt);
         if (run_len < run_need) return error.FlashNextRunTooShort;
+        if (v151C64ZeroGap()) {
+            const need_host = @max(mtp.Draft.Layout.of(.full).rows * prompt.vocabulary, h.draft_n);
+            if (x.draft_host == null or x.draft_host.?.len != need_host) {
+                if (x.draft_host) |old| p.gpa.free(old);
+                x.draft_host = try p.gpa.alloc(u16, need_host);
+            }
+            if (x.best_pin == null) {
+                x.best_pin = cuda.HostBuffer.alloc(p.e.driver, mtp.max_rows * 16) catch null;
+            }
+            return mtp.Draft.initInPooled(p.gpa, p.e.driver, cap, h.draft_n, h.rows, &x.seq.paged.?, p.runBase(x) + run_need, run_len - run_need, x.draft_host, x.best_pin);
+        }
         return mtp.Draft.initIn(p.gpa, p.e.driver, cap, h.draft_n, h.rows, &x.seq.paged.?, p.runBase(x) + run_need, run_len - run_need);
     }
 
@@ -303,11 +374,7 @@ pub const Pool = struct {
         return null;
     }
 
-    /// A lane's stream ended: its pages and run go back once the forwards reading them are done. False: not a lane's.
-    pub fn close(p: *Pool, seq: *prompt.Seq) bool {
-        const x = p.laneOf(seq) orelse return false;
-        if (!x.used) return true;
-        cuda.completion.drain(p.e.driver, p.e.stream.*, "flashnext: a closed stream did not drain");
+    fn finishClose(p: *Pool, x: *Lane, seq: *prompt.Seq) void {
         p.pool.releaseRun(x.run, p.layout.runPages());
         p.pool.finish(&x.lease);
         p.mapAhead(false); // on the arena's thread: the reply's last token, sent after this, does not wait for it
@@ -316,6 +383,24 @@ pub const Pool = struct {
         x.seq.paged.?.ids = &.{};
         x.seq.cap = 0;
         x.used = false;
+    }
+
+    /// A lane's stream ended: its pages and run go back once the forwards reading them are done. False: not a lane's.
+    pub fn close(p: *Pool, seq: *prompt.Seq) bool {
+        const x = p.laneOf(seq) orelse return false;
+        if (!x.used) return true;
+        cuda.completion.drain(p.e.driver, p.e.stream.*, "flashnext: a closed stream did not drain");
+        p.finishClose(x, seq);
+        return true;
+    }
+
+    /// V15.1 FIFO lane close: releases pages/run back to the pool without `cuStreamSynchronize` (safe because all
+    /// subsequent kernels/copies reusing those pages/run execute strictly FIFO on `p.e.stream` and `seq.media == null`).
+    pub fn closeNoDrain(p: *Pool, seq: *prompt.Seq) bool {
+        const x = p.laneOf(seq) orelse return false;
+        if (!x.used) return true;
+        std.debug.assert(seq.media == null);
+        p.finishClose(x, seq);
         return true;
     }
 
@@ -339,14 +424,16 @@ pub const Pool = struct {
     const Upload = struct {
         p: *Pool,
         table: cuda.DeviceBuffer,
+        sync_upload: bool = true,
 
         fn write(ctx: *anyopaque, ids: []const u32, from: usize) anyerror!void {
             const u: *Upload = @ptrCast(@alignCast(ctx));
             errdefer cuda.completion.drain(u.p.e.driver, u.p.e.stream.*, "flashnext: a failed table upload did not drain");
             const pb = u.p.layout.pageBytes();
             for (ids[from..]) |id| try u.p.arena.ensure(@as(u64, id) * pb, pb, u.p.e.stream.handle); // before any read
+            // uploadAsync stages into an owned pinned copy_source buffer before returning; sync is skipped under V15.1.
             try u.table.uploadAsync(from * 4, std.mem.sliceAsBytes(ids[from..]), u.p.e.stream.handle);
-            try u.p.e.stream.synchronize(); // the ids slice may move as the lease grows
+            if (u.sync_upload) try u.p.e.stream.synchronize();
         }
     };
 };
@@ -452,6 +539,17 @@ test "TF_FLASHNEXT_KV_PAGES: the layout asks for no snapshot slots, so a named p
     const l16 = layoutModeFmt(32768, 512, null, 0, true, .f16);
     const saved_per_lane = l32.run_bytes - l16.run_bytes;
     try std.testing.expectEqual(@as(u64, wt.linear_n * (sizes.stateBytes(.full) / 2)), saved_per_lane);
+}
+
+test "V15.1 TF_THOR_V151_C64_ZERO_GAP opt-in parser defaults OFF and accepts 1/true" {
+    const t = std.testing;
+    try t.expect(!v151C64ZeroGapFor(null));
+    try t.expect(!v151C64ZeroGapFor(""));
+    try t.expect(!v151C64ZeroGapFor("0"));
+    try t.expect(!v151C64ZeroGapFor("false"));
+    try t.expect(v151C64ZeroGapFor("1"));
+    try t.expect(v151C64ZeroGapFor("true"));
+    try t.expect(v151C64ZeroGapFor("TRUE"));
 }
 
 test {

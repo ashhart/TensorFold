@@ -529,14 +529,14 @@ extern "C" __global__ void __launch_bounds__(256)
     }
 }
 
-// V13-F1 Fused Shared-Expert SwiGLU + Block-64 RHT + NVFP4 quantization (0 B SMEM, 0 spills, 100% bit-exact to
-// fn_shared_swiglu_vec + tf_thor_lane_quant_rht4_nvfp4). Eliminates BF16 shared_act write/read + standalone qFP4!
-// 1 warp processes 4 consecutive 64-element blocks (256 elems/warp, 100% coalesced ld.cs.v4 -> st uint32 + 4B SF).
-extern "C" __global__ void __launch_bounds__(256)
-    tf_thor_shared_swiglu_rht4_nvfp4(const __nv_bfloat16* __restrict__ gate, const __nv_bfloat16* __restrict__ up,
-                                     uint8_t* __restrict__ out_q, uint8_t* __restrict__ out_sf, float act_gs,
-                                     int m, int k) {
-    using namespace thor_lane;
+// V13-F1 / V15-P5 Fused Shared-Expert SwiGLU + Block-64 RHT + NVFP4 quantization (0 B SMEM, 0 spills).
+// INTERLEAVED=false: separate gate/up [m, k]; INTERLEAVED=true: stitched gate_up [m, 2*k] (gate in [0..k), up in [k..2*k)).
+namespace thor_lane {
+template <bool INTERLEAVED = false>
+__device__ __forceinline__ void shared_swiglu_rht4_nvfp4_impl(const __nv_bfloat16* __restrict__ gate,
+                                                              const __nv_bfloat16* __restrict__ up,
+                                                              uint8_t* __restrict__ out_q, uint8_t* __restrict__ out_sf,
+                                                              float act_gs, int m, int k) {
     const int kg = k >> 6;
     const bool p2 = (kg & (kg - 1)) == 0;
     const int ksh = __ffs(kg) - 1;
@@ -558,19 +558,24 @@ extern "C" __global__ void __launch_bounds__(256)
         const bool valid = row < m;
         uint4 act = make_uint4(0u, 0u, 0u, 0u);
         if (valid) {
-            const long long off = row * k + g * 64 + l8 * 8;
-            act = swiglu_bf16x8(ld_cs_v4(gate + off), ld_cs_v4(up + off));
+            const long long col_off = static_cast<long long>(g) * 64 + l8 * 8;
+            if constexpr (INTERLEAVED) {
+                const long long row_base = row * (static_cast<long long>(k) << 1) + col_off;
+                act = swiglu_bf16x8(ld_cs_v4(gate + row_base), ld_cs_v4(gate + row_base + k));
+            } else {
+                const long long off = row * k + col_off;
+                act = swiglu_bf16x8(ld_cs_v4(gate + off), ld_cs_v4(up + off));
+            }
         }
         rht4_epi::quant_block64_rht4_nvfp4_bf16x8_emit(act, row, g, l8, act_gs, out_q, out_sf, k, cp, valid, full);
     }
 }
 
-// V13-F1 Fused Shared-Expert SwiGLU + Plain NVFP4 quantization (for plain .fp4 shared_down, 0 B SMEM, 0 spills).
-extern "C" __global__ void __launch_bounds__(256)
-    tf_thor_shared_swiglu_fp4_nvfp4(const __nv_bfloat16* __restrict__ gate, const __nv_bfloat16* __restrict__ up,
-                                    uint8_t* __restrict__ out_q, uint8_t* __restrict__ out_sf, float act_gs,
-                                    int m, int k) {
-    using namespace thor_lane;
+template <bool INTERLEAVED = false>
+__device__ __forceinline__ void shared_swiglu_fp4_nvfp4_impl(const __nv_bfloat16* __restrict__ gate,
+                                                             const __nv_bfloat16* __restrict__ up,
+                                                             uint8_t* __restrict__ out_q, uint8_t* __restrict__ out_sf,
+                                                             float act_gs, int m, int k) {
     const int k64 = k >> 6;
     const bool p2 = (k64 & (k64 - 1)) == 0;
     const int ksh = __ffs(k64) - 1;
@@ -588,18 +593,24 @@ extern "C" __global__ void __launch_bounds__(256)
         const bool valid = row < m;
         uint4 act = make_uint4(0u, 0u, 0u, 0u);
         if (valid) {
-            const long long off = row * k + g * 64 + l8 * 8;
-            act = swiglu_bf16x8(ld_cs_v4(gate + off), ld_cs_v4(up + off));
+            const long long col_off = static_cast<long long>(g) * 64 + l8 * 8;
+            if constexpr (INTERLEAVED) {
+                const long long row_base = row * (static_cast<long long>(k) << 1) + col_off;
+                act = swiglu_bf16x8(ld_cs_v4(gate + row_base), ld_cs_v4(gate + row_base + k));
+            } else {
+                const long long off = row * k + col_off;
+                act = swiglu_bf16x8(ld_cs_v4(gate + off), ld_cs_v4(up + off));
+            }
         }
         rht4_epi::quant_block64_plain_nvfp4_bf16x8_emit(act, row, g, l8, act_gs, out_q, out_sf, k, cp, valid, full);
     }
 }
 
-// V13-F1 Fused Shared-Expert SwiGLU + Block-32 MXFP8 quantization (for EAQ-protected .mxfp8 shared_down, 0 B SMEM, 0 spills).
-extern "C" __global__ void __launch_bounds__(256)
-    tf_thor_shared_swiglu_mxfp8(const __nv_bfloat16* __restrict__ gate, const __nv_bfloat16* __restrict__ up,
-                                uint8_t* __restrict__ out_q, uint8_t* __restrict__ out_sf, int m, int k) {
-    using namespace thor_lane;
+template <bool INTERLEAVED = false>
+__device__ __forceinline__ void shared_swiglu_mxfp8_impl(const __nv_bfloat16* __restrict__ gate,
+                                                         const __nv_bfloat16* __restrict__ up,
+                                                         uint8_t* __restrict__ out_q, uint8_t* __restrict__ out_sf,
+                                                         int m, int k) {
     const int k32 = k >> 5;
     const bool p2 = (k32 & (k32 - 1)) == 0;
     const int ksh = __ffs(k32) - 1;
@@ -618,11 +629,56 @@ extern "C" __global__ void __launch_bounds__(256)
         const bool valid = row < m;
         uint4 act = make_uint4(0u, 0u, 0u, 0u);
         if (valid) {
-            const long long off = row * k + col * 32 + q * 8;
-            act = swiglu_bf16x8(ld_cs_v4(gate + off), ld_cs_v4(up + off));
+            const long long col_off = static_cast<long long>(col) * 32 + q * 8;
+            if constexpr (INTERLEAVED) {
+                const long long row_base = row * (static_cast<long long>(k) << 1) + col_off;
+                act = swiglu_bf16x8(ld_cs_v4(gate + row_base), ld_cs_v4(gate + row_base + k));
+            } else {
+                const long long off = row * k + col_off;
+                act = swiglu_bf16x8(ld_cs_v4(gate + off), ld_cs_v4(up + off));
+            }
         }
         rht4_epi::quant_block32_mxfp8_4lane_bf16x8_emit(act, row, col, q, out_q, out_sf, k, cp, valid, full);
     }
+}
+}  // namespace thor_lane
+
+extern "C" __global__ void __launch_bounds__(256)
+    tf_thor_shared_swiglu_rht4_nvfp4(const __nv_bfloat16* __restrict__ gate, const __nv_bfloat16* __restrict__ up,
+                                     uint8_t* __restrict__ out_q, uint8_t* __restrict__ out_sf, float act_gs,
+                                     int m, int k) {
+    thor_lane::shared_swiglu_rht4_nvfp4_impl<false>(gate, up, out_q, out_sf, act_gs, m, k);
+}
+
+extern "C" __global__ void __launch_bounds__(256)
+    tf_thor_shared_swiglu_rht4_nvfp4_gu(const __nv_bfloat16* __restrict__ gu, uint8_t* __restrict__ out_q,
+                                        uint8_t* __restrict__ out_sf, float act_gs, int m, int k) {
+    thor_lane::shared_swiglu_rht4_nvfp4_impl<true>(gu, nullptr, out_q, out_sf, act_gs, m, k);
+}
+
+extern "C" __global__ void __launch_bounds__(256)
+    tf_thor_shared_swiglu_fp4_nvfp4(const __nv_bfloat16* __restrict__ gate, const __nv_bfloat16* __restrict__ up,
+                                    uint8_t* __restrict__ out_q, uint8_t* __restrict__ out_sf, float act_gs,
+                                    int m, int k) {
+    thor_lane::shared_swiglu_fp4_nvfp4_impl<false>(gate, up, out_q, out_sf, act_gs, m, k);
+}
+
+extern "C" __global__ void __launch_bounds__(256)
+    tf_thor_shared_swiglu_fp4_nvfp4_gu(const __nv_bfloat16* __restrict__ gu, uint8_t* __restrict__ out_q,
+                                       uint8_t* __restrict__ out_sf, float act_gs, int m, int k) {
+    thor_lane::shared_swiglu_fp4_nvfp4_impl<true>(gu, nullptr, out_q, out_sf, act_gs, m, k);
+}
+
+extern "C" __global__ void __launch_bounds__(256)
+    tf_thor_shared_swiglu_mxfp8(const __nv_bfloat16* __restrict__ gate, const __nv_bfloat16* __restrict__ up,
+                                uint8_t* __restrict__ out_q, uint8_t* __restrict__ out_sf, int m, int k) {
+    thor_lane::shared_swiglu_mxfp8_impl<false>(gate, up, out_q, out_sf, m, k);
+}
+
+extern "C" __global__ void __launch_bounds__(256)
+    tf_thor_shared_swiglu_mxfp8_gu(const __nv_bfloat16* __restrict__ gu, uint8_t* __restrict__ out_q,
+                                   uint8_t* __restrict__ out_sf, int m, int k) {
+    thor_lane::shared_swiglu_mxfp8_impl<true>(gu, nullptr, out_q, out_sf, m, k);
 }
 
 #include "thor_draft_head2.cuh"

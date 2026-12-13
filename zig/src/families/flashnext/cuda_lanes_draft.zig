@@ -44,6 +44,64 @@ fn greedyRowBudget() ?usize {
 /// Default Thor MTP batch-scaled depth ladder [C2, C3-4, C5-8, C9+]; C1 stays untouched at engine defaults (8/6).
 pub const default_thor_mtp_ladder: [4]usize = .{ 7, 3, 2, 1 };
 
+/// V14-P1 concurrent decode draft routing policy when Q4-DSpark-16 is loaded:
+/// - `hybrid_mtp` (default, TF_THOR_V14_HYBRID_DRAFT=1): solo/narrow batches (`B < min_b`, default 4) use Q4-DSpark-16,
+///   while wide batches (`B >= min_b`, C4..C64) auto-route to built-in Batched MTP + dev_ok=true pooled CUDA graphs.
+/// - `batched_dspark` (opt-in, TF_THOR_V14_BATCHED_DSPARK=1): batched Q4-DSpark-16 across all active streams
+///   (1x weight read, 1 host sync, dev_ok=true pooled graphs via device-table taps).
+/// - `legacy_dspark` (kill-switch, TF_THOR_V14_HYBRID_DRAFT=0 and TF_THOR_V14_BATCHED_DSPARK=0): v13.1 serial Q4-DSpark-16.
+pub const HybridMode = enum(u8) {
+    legacy_dspark = 0,
+    hybrid_mtp = 1,
+    batched_dspark = 2,
+};
+
+pub const default_v14_mtp_min_b: usize = 4;
+
+fn parseBoolEnv(raw: ?[]const u8, default: bool) bool {
+    const s = raw orelse return default;
+    if (s.len == 0) return default;
+    if (std.mem.eql(u8, s, "0") or std.mem.eql(u8, s, "false") or std.mem.eql(u8, s, "off")) return false;
+    return true;
+}
+
+pub fn parseV14Mode(hybrid_raw: ?[]const u8, batched_raw: ?[]const u8) HybridMode {
+    if (parseBoolEnv(batched_raw, false)) return .batched_dspark;
+    if (parseBoolEnv(hybrid_raw, true)) return .hybrid_mtp;
+    return .legacy_dspark;
+}
+
+pub fn v14Mode() HybridMode {
+    const h = if (std.c.getenv("TF_THOR_V14_HYBRID_DRAFT")) |v| std.mem.span(v) else null;
+    const b = if (std.c.getenv("TF_THOR_V14_BATCHED_DSPARK")) |v| std.mem.span(v) else null;
+    return parseV14Mode(h, b);
+}
+
+pub fn parseMtpMinB(raw: ?[]const u8) usize {
+    const s = raw orelse return default_v14_mtp_min_b;
+    const v = std.fmt.parseInt(usize, std.mem.trim(u8, s, " \t"), 10) catch return default_v14_mtp_min_b;
+    return @max(@as(usize, 2), @min(@as(usize, 64), v));
+}
+
+pub fn v14MtpMinB() usize {
+    const raw = if (std.c.getenv("TF_THOR_V14_MTP_MIN_B")) |v| std.mem.span(v) else null;
+    return parseMtpMinB(raw);
+}
+
+/// True when a batch of `active_streams` routes to built-in Batched MTP (Phase 1A) rather than Q4-DSpark-16.
+pub fn routeToMtp(mode: HybridMode, active_streams: usize, min_b: usize) bool {
+    return mode == .hybrid_mtp and active_streams >= min_b;
+}
+
+/// Per-stream MTP depth cap for Phase 1A hybrid wide batches (defaults to C4->3, C5..8->2, C9..16->2, C17..64->3;
+/// honors explicit TF_THOR_MTP_DEPTH_LADDER override when set).
+pub fn hybridMtpDepthCap(width: usize, base: usize, ladder_raw: ?[]const u8) usize {
+    if (width <= 1) return base;
+    if (ladder_raw != null) return ladderCap(width, base, parseMtpLadder(ladder_raw));
+    const cap: usize = if (width <= 2) 7 else if (width <= 4) 3 else if (width <= 8) 2 else if (width <= 16) 2 else 3;
+    return @min(base, cap);
+}
+
 pub fn parseMtpLadder(raw: ?[]const u8) ?[4]usize {
     const s = raw orelse return default_thor_mtp_ladder;
     if (std.mem.eql(u8, s, "0") or std.mem.eql(u8, s, "false")) return null;
@@ -208,6 +266,43 @@ pub fn depthLog(self: anytype, requests: []const be.DraftRequest) void {
         for (row, 0..) |c, d| if (c > 0) std.debug.print(" {d}:{d}", .{ d, c });
         std.debug.print("\n", .{});
     }
+}
+
+test "V14-P1 hybrid mode parsing, batch-width routing threshold, and MTP depth caps" {
+    const t = std.testing;
+    // Default ON: hybrid_mtp
+    try t.expectEqual(HybridMode.hybrid_mtp, parseV14Mode(null, null));
+    try t.expectEqual(HybridMode.hybrid_mtp, parseV14Mode("1", null));
+    try t.expectEqual(HybridMode.hybrid_mtp, parseV14Mode("1", "0"));
+    // Kill-switch: legacy_dspark
+    try t.expectEqual(HybridMode.legacy_dspark, parseV14Mode("0", null));
+    try t.expectEqual(HybridMode.legacy_dspark, parseV14Mode("false", "0"));
+    // Opt-in Phase 1B: batched_dspark overrides hybrid_mtp
+    try t.expectEqual(HybridMode.batched_dspark, parseV14Mode(null, "1"));
+    try t.expectEqual(HybridMode.batched_dspark, parseV14Mode("1", "1"));
+    try t.expectEqual(HybridMode.batched_dspark, parseV14Mode("0", "true"));
+
+    // Min-B threshold parsing and clamping
+    try t.expectEqual(@as(usize, 4), parseMtpMinB(null));
+    try t.expectEqual(@as(usize, 8), parseMtpMinB("8"));
+    try t.expectEqual(@as(usize, 2), parseMtpMinB("1"));
+    try t.expectEqual(@as(usize, 64), parseMtpMinB("128"));
+    try t.expectEqual(@as(usize, 4), parseMtpMinB("bad"));
+
+    // Phase 1A routing: B=1,2,3 -> DSpark16; B=4,8,32,64 -> Batched MTP
+    for ([_]usize{ 1, 2, 3 }) |b| try t.expect(!routeToMtp(.hybrid_mtp, b, 4));
+    for ([_]usize{ 4, 8, 16, 32, 64 }) |b| try t.expect(routeToMtp(.hybrid_mtp, b, 4));
+    // Phase 1B and legacy never route to MTP
+    for ([_]usize{ 1, 4, 64 }) |b| {
+        try t.expect(!routeToMtp(.batched_dspark, b, 4));
+        try t.expect(!routeToMtp(.legacy_dspark, b, 4));
+    }
+
+    // Hybrid MTP depth cap
+    try t.expectEqual(@as(usize, 6), hybridMtpDepthCap(1, 6, null));
+    try t.expectEqual(@as(usize, 3), hybridMtpDepthCap(4, 6, null));
+    try t.expectEqual(@as(usize, 2), hybridMtpDepthCap(8, 6, null));
+    try t.expectEqual(@as(usize, 3), hybridMtpDepthCap(64, 6, null));
 }
 
 test {

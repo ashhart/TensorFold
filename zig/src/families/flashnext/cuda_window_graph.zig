@@ -224,10 +224,22 @@ pub const SharedKey = struct {
         return .{ .lanes = @intCast(lanes.len), .rows = @intCast(rows), .attn = attn, .shape = h.shape.final(), .moving = h.moving.final() };
     }
 
-    /// Shape-invariant SharedKey when device lane tables (PLE + GDN + attn64 + streams) hold all per-lane state:
-    /// replays identical CUDA graph across rounds regardless of per-lane row counts or buffer movements.
+    /// Shape-invariant SharedKey when device lane tables (PLE + GDN + attn64 + streams + optional device-table taps)
+    /// hold all per-lane state: replays identical CUDA graph across rounds regardless of per-lane row counts or buffer movements.
     pub fn initPooled(lanes: []const parts.Lane, s: *const parts.Scratch, scores: u64, model: u64, out: u64, attn: bool, dev_ok: bool, head_k: u8, head2_best: u64) SharedKey {
-        if (!dev_ok) return initEx(lanes, s, scores, model, out, attn, head_k, head2_best);
+        return initPooledTaps(lanes, s, scores, model, out, attn, dev_ok, head_k, head2_best, 0);
+    }
+
+    pub fn initPooledTaps(lanes: []const parts.Lane, s: *const parts.Scratch, scores: u64, model: u64, out: u64, attn: bool, dev_ok: bool, head_k: u8, head2_best: u64, taps_tag: u8) SharedKey {
+        if (!dev_ok) {
+            if (taps_tag == 0) return initEx(lanes, s, scores, model, out, attn, head_k, head2_best);
+            var key = initEx(lanes, s, scores, model, out, attn, head_k, head2_best);
+            var extra: std.hash.Wyhash = .init(key.shape);
+            const tag64: u64 = taps_tag;
+            extra.update(std.mem.asBytes(&tag64));
+            key.shape = extra.final();
+            return key;
+        }
         var h: Hash = .{};
         h.fixed(1); // pooled dev-table key namespace
         h.fixed(head_k);
@@ -265,6 +277,14 @@ pub const SharedKey = struct {
         h.fixed(model);
         h.fixed(out);
         h.fixed(head2_best);
+        if (taps_tag != 0) {
+            const taps = @import("cuda_batch_taps.zig");
+            h.fixed(taps_tag);
+            h.fixed(taps.plan.n);
+            h.fixed(taps.plan.ring_rows);
+            h.fixed(@intFromEnum(taps.plan.mode));
+            for (taps.plan.layers[0..taps.plan.n]) |ly| h.fixed(ly);
+        }
         if (any_logits) {
             for (lanes) |l| h.values(&[_]u64{ l.rows, l.logits });
         }
@@ -525,8 +545,106 @@ fn refresh(stream: cuda.Stream, pass: anytype, exec: *cuda.graph.Exec) !void {
     exec.* = fresh;
 }
 
+/// Staging layout for multi-lane GPU PLE4 metadata (`lane_of_row`, `row_in_lane`, `lane_prev`)
+/// inside `s.lanes_dev` immediately past the reserved `DevTapJob` region (`dev_roll_off + 1024`).
+/// Strictly disjoint from `dev_ple_off..dev_roll_off` and `DevTapJob[0..dev_max_lanes]`.
+pub const ple_lanes_meta_off: usize = parts.dev_roll_off + parts.dev_max_lanes * @sizeOf(@import("cuda_batch_taps.zig").DevTapJob);
+
+comptime {
+    if (ple_lanes_meta_off % 16 != 0) @compileError("ple_lanes_meta_off must be 16-byte aligned");
+    if (ple_lanes_meta_off >= parts.lanes_dev_bytes) @compileError("ple_lanes_meta_off exceeds lanes_dev_bytes");
+}
+
+pub const PleLanesMetaLayout = struct {
+    lane_of_row_off: usize,
+    row_in_lane_off: usize,
+    lane_prev_off: usize,
+    end_off: usize,
+
+    pub fn compute(n_rows: usize, n_lanes: usize) ?PleLanesMetaLayout {
+        if (n_rows == 0 or n_lanes == 0) return null;
+        const lor_off = ple_lanes_meta_off;
+        const lor_bytes = std.mem.alignForward(usize, n_rows * @sizeOf(i32), 16);
+        const ril_off = lor_off + lor_bytes;
+        const ril_bytes = std.mem.alignForward(usize, n_rows * @sizeOf(i32), 16);
+        const lp_off = ril_off + ril_bytes;
+        const lp_bytes = std.mem.alignForward(usize, n_lanes * 2 * @sizeOf(i32), 16);
+        const end_off = lp_off + lp_bytes;
+        if (end_off > parts.lanes_dev_bytes) return null;
+        return .{
+            .lane_of_row_off = lor_off,
+            .row_in_lane_off = ril_off,
+            .lane_prev_off = lp_off,
+            .end_off = end_off,
+        };
+    }
+};
+
+/// Pack `lane_of_row [n_rows]i32`, `row_in_lane [n_rows]i32`, and `lane_prev [n_lanes * 2]i32`
+/// into pinned `dev` buffer for `tf_thor_ple4_gather_lanes` / `tf_thor_ple4_exl3_gather_lanes`.
+pub fn packPleLanesMeta(dev: []u8, lanes: anytype, n_rows: usize) ?PleLanesMetaLayout {
+    const lay = PleLanesMetaLayout.compute(n_rows, lanes.len) orelse return null;
+    if (dev.len < lay.end_off) return null;
+    const lane_of_row: []i32 = @alignCast(std.mem.bytesAsSlice(i32, dev[lay.lane_of_row_off .. lay.lane_of_row_off + n_rows * @sizeOf(i32)]));
+    const row_in_lane: []i32 = @alignCast(std.mem.bytesAsSlice(i32, dev[lay.row_in_lane_off .. lay.row_in_lane_off + n_rows * @sizeOf(i32)]));
+    const lane_prev: []i32 = @alignCast(std.mem.bytesAsSlice(i32, dev[lay.lane_prev_off .. lay.lane_prev_off + lanes.len * 2 * @sizeOf(i32)]));
+    var row0: usize = 0;
+    for (lanes, 0..) |l, li| {
+        if (row0 + l.rows > n_rows) return null;
+        lane_prev[li * 2 + 0] = @intCast(l.seq.history[0]);
+        lane_prev[li * 2 + 1] = @intCast(l.seq.history[1]);
+        for (0..l.rows) |rl| {
+            lane_of_row[row0 + rl] = @intCast(li);
+            row_in_lane[row0 + rl] = @intCast(rl);
+        }
+        row0 += l.rows;
+    }
+    if (row0 != n_rows) return null;
+    return lay;
+}
+
+/// Stage multi-lane GPU PLE4 metadata into `s.lanes_dev + ple_lanes_meta_off`, fence pinned uploads,
+/// launch `gatherGpuLanes` on `p.stream`, and advance every lane's n-gram history. Returns true if handled on GPU.
+pub fn stageGpuPleLanes(p: anytype, ids: []const u32) !bool {
+    const s = p.s;
+    const n = ids.len;
+    const NgramT = @typeInfo(@TypeOf(p.m.ngram)).pointer.child;
+    const ScratchT = switch (@typeInfo(@TypeOf(s))) {
+        .pointer => |ptr| ptr.child,
+        else => @TypeOf(s),
+    };
+    if (!hasGpuPle(p.m.ngram)) return false;
+    if (comptime !(@hasDecl(NgramT, "gatherGpuLanes") and @TypeOf(s.ids) == u64 and @hasField(ScratchT, "lanes_dev") and @hasDecl(ScratchT, "hostLanesDev"))) {
+        return false;
+    }
+    if (p.lanes.len == 0 or s.lanes_dev == 0) return false;
+    const dev = s.hostLanesDev();
+    const lay = packPleLanesMeta(dev, p.lanes, n) orelse return false;
+    try p.upload(s.lanes_dev + lay.lane_of_row_off, dev[lay.lane_of_row_off..lay.end_off]);
+    try s.uploaded();
+    try p.m.ngram.gatherGpuLanes(
+        p.stream,
+        s.ids,
+        s.lanes_dev + lay.lane_of_row_off,
+        s.lanes_dev + lay.row_in_lane_off,
+        s.lanes_dev + lay.lane_prev_off,
+        s.ple_emb,
+        s.ple_xs,
+        n,
+    );
+    if (comptime @hasDecl(NgramT, "advanceHistory")) {
+        var row0: usize = 0;
+        for (p.lanes) |l| {
+            NgramT.advanceHistory(l.seq.history[0..], ids[row0..][0..l.rows]);
+            row0 += l.rows;
+        }
+    }
+    p.staged = true;
+    return true;
+}
+
 /// A window's uploads ahead of its pass: ids and positions, then its n-gram rows gathered and queued behind one fence.
-/// Compatible with both CPU PLE and A2's GPU-resident PLE (which avoids host gather/upload when present).
+/// Compatible with both CPU PLE and A2's GPU-resident PLE (solo `gatherGpuTokens` and multi-lane `gatherGpuLanes`).
 pub fn stageWindow(p: anytype, ids: []const u32, pos0: usize) !void {
     const s = p.s;
     const n = ids.len;
@@ -537,6 +655,7 @@ pub fn stageWindow(p: anytype, ids: []const u32, pos0: usize) !void {
     p.prepared = true;
     defer p.prepared = was;
     try p.stage(ids);
+    try @import("cuda_batch_taps.zig").stageDev(p);
     const NgramT = @typeInfo(@TypeOf(p.m.ngram)).pointer.child;
     if (hasGpuPle(p.m.ngram)) {
         if (comptime @hasDecl(NgramT, "gatherGpuTokens") and @TypeOf(s.ids) == u64) {
@@ -559,6 +678,7 @@ pub fn stageWindow(p: anytype, ids: []const u32, pos0: usize) !void {
                 return;
             }
         }
+        if (try stageGpuPleLanes(p, ids)) return;
         if (comptime @hasDecl(NgramT, "stageGpu")) {
             try p.m.ngram.stageGpu(p, ids);
             try s.uploaded();
@@ -621,6 +741,7 @@ pub fn stagePre(p: anytype, ids: []const u32, pos0: usize) !void {
     p.prepared = true;
     defer p.prepared = was;
     try p.stage(ids);
+    try @import("cuda_batch_taps.zig").stageDev(p);
     p.staged = true;
 }
 
@@ -696,6 +817,7 @@ pub fn runOverlap(e: anytype, key: anytype, p: anytype, ids: []const u32, pos0: 
     {
         defer p.prepared = was;
         try p.stage(ids);
+        try @import("cuda_batch_taps.zig").stageDev(p);
     }
     p.staged = true;
     var fenced = false;
@@ -761,9 +883,217 @@ test "hasGpuPle detects A2 GPU PLE interfaces without breaking CPU-only Ngram" {
     try std.testing.expect(hasGpuPle(&f_on));
 }
 
+test "V14-P1 SharedKey.initPooledTaps stays shape-invariant across stream rotation and isolates taps_tag" {
+    const t = std.testing;
+    const taps = @import("cuda_batch_taps.zig");
+    const saved_plan = taps.plan;
+    defer taps.plan = saved_plan;
+    taps.plan = .{ .layers = .{ 19, 23, 27, 31, 35, 0, 0, 0 }, .n = 5, .ring_rows = 2048, .mode = .mean };
+
+    var d: cuda.Driver = undefined;
+    var bufs_a: [2 * wt.linear_n + 4 * wt.attn_n]cuda.DeviceBuffer = undefined;
+    var bufs_b: [2 * wt.linear_n + 4 * wt.attn_n]cuda.DeviceBuffer = undefined;
+    for (&bufs_a, 0..) |*b, i| b.* = .{ .d = &d, .ptr = 0x1000_0000 + i * 0x1000, .len = 0, .borrowed = true };
+    for (&bufs_b, 0..) |*b, i| b.* = .{ .d = &d, .ptr = 0x2000_0000 + i * 0x1000, .len = 0, .borrowed = true };
+    var hist: [2]i64 = .{ 0, 0 };
+    const ln = wt.linear_n;
+    const an = wt.attn_n;
+    const mkLane = struct {
+        fn make(gen: u64, bufs: []cuda.DeviceBuffer, rows: usize, pos: usize, streams_ptr: u64, h: *[2]i64, drv: *const cuda.Driver) parts.Lane {
+            return .{
+                .seq = .{
+                    .gen = gen,
+                    .conv = bufs[0..ln],
+                    .state = bufs[ln .. 2 * ln],
+                    .kc = bufs[2 * ln .. 2 * ln + an],
+                    .vc = bufs[2 * ln + an .. 2 * ln + 2 * an],
+                    .ikc = bufs[2 * ln + 2 * an .. 2 * ln + 3 * an],
+                    .pooled = bufs[2 * ln + 3 * an .. 2 * ln + 4 * an],
+                    .tail = .{ .d = drv, .ptr = bufs[0].ptr + 0x90000, .len = 0, .borrowed = true },
+                    .history = h,
+                    .cap = 4096,
+                    .scores = 0,
+                    .pg = .{},
+                },
+                .pos = pos,
+                .rows = rows,
+                .streams = streams_ptr,
+            };
+        }
+    }.make;
+
+    var s: parts.Scratch = undefined;
+    s.h = 0x3000;
+    s.cap = 256;
+    s.lanes_dev = 0x9000_0000;
+    s.part_zero = true;
+
+    const round1 = [_]parts.Lane{
+        mkLane(101, &bufs_a, 4, 128, 0x4000_0000, &hist, &d),
+        mkLane(102, &bufs_b, 2, 256, 0x4001_0000, &hist, &d),
+    };
+    // Round 2: streams rotate gens, swap/move buffers, change per-lane row split (3+3 vs 4+2 -> same total=6, wait widest changed -> test same widest=4!)
+    const round2_same_shape = [_]parts.Lane{
+        mkLane(205, &bufs_b, 2, 180, 0x5000_0000, &hist, &d),
+        mkLane(206, &bufs_a, 4, 300, 0x5002_0000, &hist, &d),
+    };
+    const k1_mtp = SharedKey.initPooledTaps(&round1, &s, 0x5000, 0x4000, 0x6000, true, true, 1, 0x7000, 0);
+    const k2_mtp = SharedKey.initPooledTaps(&round2_same_shape, &s, 0x5000, 0x4000, 0x6000, true, true, 1, 0x7000, 0);
+    try t.expectEqual(k1_mtp, k2_mtp);
+    try t.expectEqual(k1_mtp, SharedKey.initPooled(&round1, &s, 0x5000, 0x4000, 0x6000, true, true, 1, 0x7000));
+
+    // Device-table taps active (taps_tag = 1): ALSO 100% invariant across rotating streams & per-lane buffer moves!
+    const k1_taps = SharedKey.initPooledTaps(&round1, &s, 0x5000, 0x4000, 0x6000, true, true, 1, 0x7000, 1);
+    const k2_taps = SharedKey.initPooledTaps(&round2_same_shape, &s, 0x5000, 0x4000, 0x6000, true, true, 1, 0x7000, 1);
+    try t.expectEqual(k1_taps, k2_taps);
+
+    // taps_tag = 0 (Phase 1A MTP no-taps graph) and taps_tag = 1 (Phase 1B dev-taps graph) never collide!
+    try t.expect(!std.meta.eql(slotOf(k1_mtp), slotOf(k1_taps)));
+}
+
+test "V14-D1 packPleLanesMeta packs multi-lane GPU PLE4 metadata disjoint from DevTapJob and stageWindow dispatches gatherGpuLanes" {
+    const t = std.testing;
+    const taps = @import("cuda_batch_taps.zig");
+    try t.expect(ple_lanes_meta_off >= parts.dev_roll_off + parts.dev_max_lanes * @sizeOf(taps.DevTapJob));
+    try t.expectEqual(@as(usize, 0), ple_lanes_meta_off % 16);
+
+    // Steady C64 d=2 (192 rows, 64 lanes) and wide C64 d=15 (1024 rows, 64 lanes) fit with massive headroom.
+    const c64_d2 = PleLanesMetaLayout.compute(192, 64) orelse return error.TestUnexpectedResult;
+    try t.expectEqual(@as(usize, 2048), c64_d2.end_off - c64_d2.lane_of_row_off);
+    try t.expect(c64_d2.end_off <= parts.lanes_dev_bytes);
+    const c64_d15 = PleLanesMetaLayout.compute(1024, 64) orelse return error.TestUnexpectedResult;
+    try t.expect(c64_d15.end_off <= parts.lanes_dev_bytes);
+    try t.expectEqual(@as(?PleLanesMetaLayout, null), PleLanesMetaLayout.compute(0, 64));
+    try t.expectEqual(@as(?PleLanesMetaLayout, null), PleLanesMetaLayout.compute(16, 0));
+    try t.expectEqual(@as(?PleLanesMetaLayout, null), PleLanesMetaLayout.compute(32768, 64));
+
+    const FakeSeq = struct { history: *[2]i64 };
+    const FakeLane = struct { seq: FakeSeq, rows: usize };
+    var h0: [2]i64 = .{ 10, 11 };
+    var h1: [2]i64 = .{ 20, 21 };
+    var h2: [2]i64 = .{ 30, 31 };
+    const lanes = [_]FakeLane{
+        .{ .seq = .{ .history = &h0 }, .rows = 3 },
+        .{ .seq = .{ .history = &h1 }, .rows = 2 },
+        .{ .seq = .{ .history = &h2 }, .rows = 1 },
+    };
+
+    const dev_buf = try t.allocator.alignedAlloc(u8, .@"16", parts.lanes_dev_bytes);
+    defer t.allocator.free(dev_buf);
+    @memset(dev_buf, 0xAA);
+
+    const lay = packPleLanesMeta(dev_buf, &lanes, 6) orelse return error.TestUnexpectedResult;
+    // DevTapJob region [dev_roll_off .. ple_lanes_meta_off) must remain untouched!
+    for (dev_buf[parts.dev_roll_off..ple_lanes_meta_off]) |b| try t.expectEqual(@as(u8, 0xAA), b);
+
+    const lor: []const i32 = @alignCast(std.mem.bytesAsSlice(i32, dev_buf[lay.lane_of_row_off .. lay.lane_of_row_off + 6 * 4]));
+    const ril: []const i32 = @alignCast(std.mem.bytesAsSlice(i32, dev_buf[lay.row_in_lane_off .. lay.row_in_lane_off + 6 * 4]));
+    const lp: []const i32 = @alignCast(std.mem.bytesAsSlice(i32, dev_buf[lay.lane_prev_off .. lay.lane_prev_off + 6 * 4]));
+    try t.expectEqualSlices(i32, &.{ 0, 0, 0, 1, 1, 2 }, lor);
+    try t.expectEqualSlices(i32, &.{ 0, 1, 2, 0, 1, 0 }, ril);
+    try t.expectEqualSlices(i32, &.{ 10, 11, 20, 21, 30, 31 }, lp);
+
+    // Mismatched row count safely declines packing.
+    try t.expectEqual(@as(?PleLanesMetaLayout, null), packPleLanesMeta(dev_buf, &lanes, 5));
+
+    // End-to-end stageGpuPleLanes mock: verifies gatherGpuLanes is called (not CPU gather), upload precedes fence, and every lane's history advances.
+    const MockNgram = struct {
+        called_lanes: bool = false,
+        got_m: usize = 0,
+        got_lor: u64 = 0,
+        got_ril: u64 = 0,
+        got_lp: u64 = 0,
+        fenced_before_launch: bool = false,
+        fence_flag: *bool,
+        pub fn hasGpuPle4(_: *const @This()) bool {
+            return true;
+        }
+        pub fn gatherGpuLanes(
+            self: *@This(),
+            _: u32,
+            _: u64,
+            d_lor: u64,
+            d_ril: u64,
+            d_lp: u64,
+            _: u64,
+            _: u64,
+            m: usize,
+        ) !void {
+            self.called_lanes = true;
+            self.got_m = m;
+            self.got_lor = d_lor;
+            self.got_ril = d_ril;
+            self.got_lp = d_lp;
+            self.fenced_before_launch = self.fence_flag.*;
+        }
+        pub fn advanceHistory(history: []i64, tokens: []const u32) void {
+            for (tokens) |tok| {
+                for (0..history.len - 1) |i| history[i] = history[i + 1];
+                history[history.len - 1] = @intCast(tok);
+            }
+        }
+    };
+    const MockScratch = struct {
+        ids: u64 = 0x1000,
+        ple_emb: u64 = 0x2000,
+        ple_xs: u64 = 0x3000,
+        lanes_dev: u64 = 0x4000_0000,
+        dev: []u8,
+        fenced: bool = false,
+        pub fn uploaded(self: *@This()) !void {
+            self.fenced = true;
+        }
+        pub fn hostLanesDev(self: *const @This()) []u8 {
+            return self.dev;
+        }
+    };
+    const MockModel = struct { ngram: *MockNgram };
+    const MockPass = struct {
+        s: *MockScratch,
+        m: MockModel,
+        stream: u32 = 0,
+        staged: bool = false,
+        lanes: []const FakeLane,
+        uploaded_dst: u64 = 0,
+        uploaded_len: usize = 0,
+        uploaded_before_fence: bool = false,
+        pub fn upload(self: *@This(), dst: u64, bytes: []const u8) !void {
+            self.uploaded_dst = dst;
+            self.uploaded_len = bytes.len;
+            self.uploaded_before_fence = !self.s.fenced;
+        }
+    };
+
+    var sc: MockScratch = .{ .dev = dev_buf };
+    var ng: MockNgram = .{ .fence_flag = &sc.fenced };
+    var pass: MockPass = .{ .s = &sc, .m = .{ .ngram = &ng }, .lanes = &lanes };
+    const ids = [_]u32{ 101, 102, 103, 201, 202, 301 };
+    const handled = try stageGpuPleLanes(&pass, &ids);
+
+    try t.expect(handled);
+    try t.expect(pass.staged);
+    try t.expect(sc.fenced);
+    try t.expect(pass.uploaded_before_fence);
+    try t.expect(ng.fenced_before_launch);
+    try t.expect(ng.called_lanes);
+    try t.expectEqual(@as(usize, 6), ng.got_m);
+    try t.expectEqual(sc.lanes_dev + lay.lane_of_row_off, pass.uploaded_dst);
+    try t.expectEqual(lay.end_off - lay.lane_of_row_off, pass.uploaded_len);
+    try t.expectEqual(sc.lanes_dev + lay.lane_of_row_off, ng.got_lor);
+    try t.expectEqual(sc.lanes_dev + lay.row_in_lane_off, ng.got_ril);
+    try t.expectEqual(sc.lanes_dev + lay.lane_prev_off, ng.got_lp);
+    // Every lane's history advanced identically to Ngram.rows:
+    try t.expectEqual([2]i64{ 102, 103 }, h0);
+    try t.expectEqual([2]i64{ 201, 202 }, h1);
+    try t.expectEqual([2]i64{ 31, 301 }, h2);
+}
+
 test {
     _ = @import("cuda_window_graph_test.zig");
     _ = @import("cuda_prompt_windows.zig");
+    _ = @import("cuda_batch_taps.zig");
+    _ = @import("cuda_lanes_draft.zig");
+    _ = @import("cuda_dspark16.zig");
     _ = @import("cuda_mtp_roll.zig");
     _ = @import("cuda_mtp_ops.zig");
     _ = @import("cuda_head2.zig");

@@ -45,6 +45,7 @@ pub const Model = struct {
     shared_drafts: u32 = 0, // allocate_shared_drafts: a shared round's most head drafts a stream (0: drafts)
     shared_mtp_cap: u32 = 0, // most head drafts a stream chains in a shared round; a lone one chains `drafts` (0: off)
     shared_depth_ladder: [6]u32 = .{ 0, 0, 0, 0, 0, 0 }, // batch-scaled shared caps for [C1-2, C3-4, C5-8, C9-16, C17-32, C33+] (0: off)
+    uniform_shared_min_b: u32 = 0, // >= this many live streams: hold & verify uniform per-stream depth (0: off)
     mtp_step_ms: f64 = 0.0, // one chained head step (timed at load)
     shared_step_ms: ?f64 = null, // a separate shared head step; null keeps mtp_step_ms
     draft_step_ms: f64 = 0.0, // a shared round's draft past a stream's first, as the backend's head runs it (0: priced free)
@@ -122,6 +123,7 @@ pub const Config = struct {
     shared_drafts: u32 = 0, // Model.shared_drafts
     shared_mtp_cap: u32 = 0, // Model.shared_mtp_cap
     shared_depth_ladder: [6]u32 = .{ 0, 0, 0, 0, 0, 0 }, // Model.shared_depth_ladder
+    uniform_shared_min_b: u32 = 0, // Model.uniform_shared_min_b
     lone_cost_tile: u32 = 0, // Model.lone_cost_tile
     context_copies: bool = false, // Model.context_copies, within the existing verification width
     enter_match: i64 = 8, // matching tokens a copy needs (rejects coincidental indentation)
@@ -215,6 +217,7 @@ pub const Config = struct {
             .shared_drafts = m.shared_drafts,
             .shared_mtp_cap = m.shared_mtp_cap,
             .shared_depth_ladder = m.shared_depth_ladder,
+            .uniform_shared_min_b = m.uniform_shared_min_b,
         };
     }
 

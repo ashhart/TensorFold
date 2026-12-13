@@ -9,6 +9,22 @@ const window_graph = @import("cuda_window_graph.zig");
 const Engine = prompt.Engine;
 const Seq = prompt.Seq;
 
+/// Whether a multi-lane shared pass (`Engine.windowsBest`) can use shape-invariant pooled CUDA graphs (`dev_ok = true`).
+/// Taps no longer disable pooling when either skipped (Phase 1A Batched MTP on wide batches) or device-table backed (`tf_dspark16_tap_rows_lanes`).
+pub fn canPoolSharedWindows(
+    taps_active: bool,
+    taps_dev_ready: bool,
+    streams_ok: bool,
+    n_lanes: usize,
+    dev_max_lanes: usize,
+    attn64: bool,
+    ple_ok: bool,
+    gdn_ok: bool,
+) bool {
+    const taps_ok = !taps_active or taps_dev_ready;
+    return taps_ok and streams_ok and n_lanes >= 2 and n_lanes <= dev_max_lanes and attn64 and ple_ok and gdn_ok;
+}
+
 /// Whether a solo verify window (including multi-row M = 1, 4, 8, 12, 16 up to mtp.max_rows) is eligible for CUDA graph capture.
 pub fn canGraphVerifyWindow(
     rows: usize,
@@ -100,25 +116,32 @@ pub fn windowsBest(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Windo
     const media = for (wins) |w| {
         if (w.seq.media != null) break true;
     } else false;
+    const taps = @import("cuda_batch_taps.zig");
+    defer taps.clearDevStaged();
     if (window_graph.enabled() and p.m.pocket == null and e.collective == null and !media) {
         // on one GPU: staged, then the pass as a graph (shape-invariant SharedKey when device lane tables active)
         const attn = @import("cuda_batch_lanes.zig").useAttn(&p, ids.len);
         const attn64 = @import("cuda_thor_attn_lanes.zig").useAttn64(&p, ids.len);
         const ple_ok = if (comptime @hasDecl(Tri, "hasPleLanes")) tri.hasPleLanes() else false;
         const gdn_ok = @import("cuda_batch_gdn_lanes.zig").devTablesReady(&p);
-        const taps_on = @import("cuda_batch_taps.zig").on();
+        const taps_active = taps.activeForLanes(wins.len);
+        const taps_dev_ready = taps.devReady();
         const streams_ok = for (lanes) |l| {
             if (l.streams != 0 and ((l.streams & 15) != 0)) break false;
         } else true;
-        const dev_ok = !taps_on and streams_ok and wins.len >= 2 and wins.len <= @import("cuda_batch_state.zig").dev_max_lanes and attn64 and ple_ok and gdn_ok;
-        const key = window_graph.SharedKey.initPooled(lanes, s, scores, @intFromPtr(p.m.layers.ptr), out, attn, dev_ok, head_k, head2_best);
+        const dev_ok = canPoolSharedWindows(taps_active, taps_dev_ready, streams_ok, wins.len, @import("cuda_batch_state.zig").dev_max_lanes, attn64, ple_ok, gdn_ok);
+        const taps_tag: u8 = if (!taps_active) 0 else if (taps_dev_ready) 1 else 2;
+        const key = window_graph.SharedKey.initPooledTaps(lanes, s, scores, @intFromPtr(p.m.layers.ptr), out, attn, dev_ok, head_k, head2_best, taps_tag);
         if (window_graph.pleOverlapOn(&p)) {
             try window_graph.runOverlap(e, key, &p, ids, 0, true);
         } else {
             try window_graph.stageWindow(&p, ids, 0);
             try e.graphs.shared.run(e.gpa, e.stream.*, key, window_graph.Chunk(batch.Pass(Tri)){ .p = &p, .ids = ids, .pos0 = 0 });
         }
-    } else try p.chunk(ids, 0, null);
+    } else {
+        if (window_graph.hasGpuPle(p.m.ngram)) try window_graph.stageWindow(&p, ids, 0);
+        try p.chunk(ids, 0, null);
+    }
     // each stream's last row in its host scores only when asked: the drafted windows' draws read `out` on stream
     const host = @import("cuda_batch_state.zig").verifyHostLogits();
     if (host) {
@@ -147,4 +170,22 @@ test "canGraphVerifyWindow captures standard multi-row verify buckets M = 1, 4, 
     try t.expect(!canGraphVerifyWindow(8, 64, .all, false, false, true, false, false));
     try t.expect(!canGraphVerifyWindow(8, 64, .all, false, false, false, true, false));
     try t.expect(!canGraphVerifyWindow(8, 64, .all, false, false, false, false, true));
+}
+
+test "V14-P1 canPoolSharedWindows enables dev_ok for Phase 1A MTP (taps skipped) and Phase 1B dev-table taps" {
+    const t = std.testing;
+    // Phase 1A (B=4..64 routed to MTP, taps skipped): dev_ok = true even without dev-tap kernel
+    try t.expect(canPoolSharedWindows(false, false, true, 64, 64, true, true, true));
+    // Phase 1B (B=2..64 batched DSpark16, taps active + tf_dspark16_tap_rows_lanes registered): dev_ok = true!
+    try t.expect(canPoolSharedWindows(true, true, true, 64, 64, true, true, true));
+    try t.expect(canPoolSharedWindows(true, true, true, 2, 64, true, true, true));
+    // Legacy external drafter without device-table taps: safely disables pooling
+    try t.expect(!canPoolSharedWindows(true, false, true, 64, 64, true, true, true));
+    // Respects lane bounds and table readiness
+    try t.expect(!canPoolSharedWindows(false, true, true, 1, 64, true, true, true));
+    try t.expect(!canPoolSharedWindows(false, true, true, 65, 64, true, true, true));
+    try t.expect(!canPoolSharedWindows(true, true, false, 8, 64, true, true, true));
+    try t.expect(!canPoolSharedWindows(true, true, true, 8, 64, false, true, true));
+    try t.expect(!canPoolSharedWindows(true, true, true, 8, 64, true, false, true));
+    try t.expect(!canPoolSharedWindows(true, true, true, 8, 64, true, true, false));
 }

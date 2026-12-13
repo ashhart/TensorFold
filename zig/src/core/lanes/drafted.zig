@@ -34,6 +34,8 @@ pub const Drafted = struct {
     /// The target reads held drafts from the drafter itself (Window.held), so windows without fillers pass as they are.
     held_on_target: bool = false,
     first_rows: bool = false,
+    /// Per-instance VTable populated by `backend()` so runtime target capabilities (`prefill_many`, `many_rows`) forward cleanly.
+    vtable: be.Backend.VTable = undefined,
 
     /// The wrapper, with the target told the drafter's taps before any forward.
     pub fn init(gpa: Allocator, target: be.Backend, drafter: dr.Drafter) !Drafted {
@@ -74,7 +76,14 @@ pub const Drafted = struct {
     };
     pub fn backend(x: *Drafted) be.Backend {
         const planned = if (x.drafter.proposal_head) |service| service.mode != .legacy and x.drafter.vtable.hold_planned != null and x.drafter.vtable.clear_proposals != null else false;
-        return .{ .proposal_head = x.drafter.proposal_head, .ptr = x, .round_observer = x.target.round_observer, .first_before_draft = x.target.first_before_draft, .keep_full_lone = x.target.keep_full_lone, .penalties = x.target.penalties, .chunk_invariant = x.target.chunk_invariant, .warm_images = x.target.warm_images, .vtable = vtableFor(planned, x.target.vtable.prefill_step != null and x.target.vtable.reports_fill and x.target.vtable.features != null, x.target.vtable.cancel_prefill != null, x.first_rows) };
+        const steps = x.target.vtable.prefill_step != null and x.target.vtable.reports_fill and x.target.vtable.features != null;
+        var vt = vtableFor(planned, steps, x.target.vtable.cancel_prefill != null, x.first_rows).*;
+        if (x.target.vtable.prefill_many != null and x.target.vtable.features != null) {
+            vt.prefill_many = prefillMany;
+            vt.many_rows = x.target.vtable.many_rows;
+        }
+        x.vtable = vt;
+        return .{ .proposal_head = x.drafter.proposal_head, .ptr = x, .round_observer = x.target.round_observer, .first_before_draft = x.target.first_before_draft, .keep_full_lone = x.target.keep_full_lone, .penalties = x.target.penalties, .chunk_invariant = x.target.chunk_invariant, .warm_images = x.target.warm_images, .vtable = &x.vtable };
     }
 
     const cancellable: [4]be.Backend.VTable = blk: {
@@ -139,6 +148,7 @@ pub const Drafted = struct {
         }
         if (d.shared_cap > 0) m.shared_mtp_cap = if (m.shared_mtp_cap > 0) @min(m.shared_mtp_cap, d.shared_cap) else d.shared_cap;
         if (d.shared_depth_ladder[0] > 0) m.shared_depth_ladder = d.shared_depth_ladder;
+        m.uniform_shared_min_b = d.uniform_shared_min_b;
         m.limit_shared_drafts = (target.limit_shared_drafts or d.limit_shared_drafts) and
             !m.draft_probabilities and m.draft_confidence == null;
         if (d.copy_match > 0) m.copy_match = d.copy_match;
@@ -188,6 +198,47 @@ pub const Drafted = struct {
         const n: u32 = @intCast(ids.len - 1 - from);
         const f = try x.target.features(s, x.drafter.taps(), from, n);
         try x.drafter.absorb(&.{.{ .stream = s, .features = f, .start = from, .follow = ids[from + 1 ..] }});
+    }
+
+    /// Several prompts in one target pass (`prefill_many`), then open & absorb every drafting stream's tapped features.
+    fn prefillMany(ptr: *anyopaque, ss: []const *Stream) anyerror!bool {
+        const x = self(ptr);
+        for (ss) |s| prop.syncStreamHints(s.proposer, s.prompt_len, s.think_open, s.think_end);
+        const many = x.target.vtable.prefill_many orelse return false;
+        if (!try many(x.target.ptr, ss)) return false;
+        errdefer for (ss) |s| x.dropStream(s);
+        // Open all drafting streams first so multi-stream drafters (e.g. Q4-DSpark-16) see full batch concurrency on absorb.
+        for (ss) |s| {
+            if (!s.drafts) continue;
+            try x.lanes.ensureUnusedCapacity(x.gpa, 1);
+            try x.drafter.open(s);
+            x.lanes.putAssumeCapacity(s, .{});
+        }
+        const warm_last = x.drafter.facts().prefill_warm_last_row;
+        x.absorbs.clearRetainingCapacity();
+        for (ss) |s| {
+            if (!s.drafts) continue;
+            const ids = s.prompt();
+            const from: usize = s.cached;
+            const limit: usize = if (warm_last) ids.len else ids.len -| 1;
+            if (from >= limit) continue;
+            const n: u32 = @intCast(limit - from);
+            const f = try x.target.features(s, x.drafter.taps(), from, n);
+            const follow_start: usize = @min(from + 1, ids.len);
+            const follow_len: usize = @min(@as(usize, n), ids.len - follow_start);
+            try x.absorbs.append(x.gpa, .{
+                .stream = s,
+                .features = f,
+                .start = from,
+                .follow = ids[follow_start..][0..follow_len],
+            });
+            if (warm_last and from + n == ids.len) if (x.lanes.getPtr(s)) |lane| {
+                lane.warmed_last = true;
+                lane.rows = true;
+            };
+        }
+        if (x.absorbs.items.len > 0) try x.drafter.absorb(x.absorbs.items);
+        return true;
     }
 
     /// A step of the target's prompt pass, then the drafter absorbs its rows (as `take`); it opens at the first step.
@@ -478,4 +529,132 @@ test "draft_round fuses absorb and hold" {
     try std.testing.expectEqual(@as(u32, 1), mock.rounds);
     try std.testing.expectEqual(@as(u32, 1), mock.absorbs);
     try std.testing.expectEqual(@as(u32, 0), mock.holds);
+}
+
+test "V15-C1 Drafted.backend forwards prefill_many + many_rows and absorbs tapped features cleanly" {
+    const gpa = std.testing.allocator;
+    const MockMany = struct {
+        warm_last: bool = true,
+        take_many: bool = true,
+        fail_absorb: bool = false,
+        many_calls: u32 = 0,
+        opened_drafter: u32 = 0,
+        released_drafter: u32 = 0,
+        released_target: u32 = 0,
+        absorb_calls: u32 = 0,
+        absorbed_streams: u32 = 0,
+        absorbed_rows_total: u32 = 0,
+        rows: [8]u32 = .{ 1, 2, 3, 4, 5, 6, 7, 8 },
+
+        fn cast(ptr: *anyopaque) *@This() {
+            return @ptrCast(@alignCast(ptr));
+        }
+        fn taps(_: *anyopaque) []const u32 {
+            return &.{0};
+        }
+        fn facts(ptr: *anyopaque) dr.Facts {
+            return .{ .depth = 2, .step_ms = 0.5, .prefill_warm_last_row = cast(ptr).warm_last };
+        }
+        fn openDrafter(ptr: *anyopaque, _: *Stream) anyerror!void {
+            cast(ptr).opened_drafter += 1;
+        }
+        fn absorb(ptr: *anyopaque, items: []const dr.Absorb) anyerror!void {
+            const m = cast(ptr);
+            if (m.fail_absorb) return error.OutOfMemory;
+            m.absorb_calls += 1;
+            m.absorbed_streams += @intCast(items.len);
+            for (items) |it| m.absorbed_rows_total += it.features.rows;
+        }
+        fn hold(_: *anyopaque, _: []const dr.Hold) anyerror!void {}
+        fn held(_: *anyopaque, _: []const *Stream, _: []const []u32) anyerror!void {}
+        fn releaseDrafter(ptr: *anyopaque, _: *Stream) void {
+            cast(ptr).released_drafter += 1;
+        }
+        fn releaseTarget(ptr: *anyopaque, _: *Stream) void {
+            cast(ptr).released_target += 1;
+        }
+        fn prefill(_: *anyopaque, _: *Stream) anyerror!void {}
+        fn prefillManyTarget(ptr: *anyopaque, _: []const *Stream) anyerror!bool {
+            const m = cast(ptr);
+            m.many_calls += 1;
+            return m.take_many;
+        }
+        fn features(ptr: *anyopaque, _: *Stream, _: []const u32, _: u64, n: u32) anyerror!be.Features {
+            return .{ .buffer = @intFromPtr(&cast(ptr).rows), .rows = n, .row_bytes = 4, .space = .host, .dtype = .u32 };
+        }
+        fn first(_: *anyopaque, _: *Stream, _: u64) anyerror!u64 {
+            return 0;
+        }
+        fn queue(_: *anyopaque, _: *Stream, _: be.Feed, _: u64) anyerror!u64 {
+            return 0;
+        }
+        fn read(_: *anyopaque, _: u64) anyerror!u32 {
+            return 7;
+        }
+        fn verify(_: *anyopaque, _: []const be.Window, _: []be.Verified) anyerror!void {}
+        fn keep(_: *anyopaque, _: []const be.Window, _: []const []const u32) anyerror!void {}
+        fn draftFn(_: *anyopaque, _: []const be.DraftRequest) anyerror!void {}
+    };
+
+    var m: MockMany = .{ .warm_last = true };
+    const target: be.Backend = .{ .ptr = &m, .vtable = &.{
+        .prefill = MockMany.prefill,
+        .prefill_many = MockMany.prefillManyTarget,
+        .many_rows = 512,
+        .features = MockMany.features,
+        .first = MockMany.first,
+        .queue = MockMany.queue,
+        .read = MockMany.read,
+        .verify = MockMany.verify,
+        .keep = MockMany.keep,
+        .draft = MockMany.draftFn,
+        .release = MockMany.releaseTarget,
+    } };
+    const drafter: dr.Drafter = .{ .ptr = &m, .vtable = &.{
+        .taps = MockMany.taps,
+        .facts = MockMany.facts,
+        .open = MockMany.openDrafter,
+        .absorb = MockMany.absorb,
+        .hold = MockMany.hold,
+        .held = MockMany.held,
+        .release = MockMany.releaseDrafter,
+    } };
+    var x = try Drafted.init(gpa, target, drafter);
+    defer x.deinit();
+    const b = x.backend();
+    try std.testing.expect(b.vtable.prefill_many != null);
+    try std.testing.expectEqual(@as(u32, 512), b.vtable.many_rows);
+
+    var s0 = try Stream.init(gpa, .{ .id = "s0", .prompt = &.{ 10, 20, 30, 40 }, .max_new = 4 });
+    defer s0.deinit(gpa);
+    var s1 = try Stream.init(gpa, .{ .id = "s1", .prompt = &.{ 11, 21, 31, 41, 51 }, .max_new = 4 });
+    defer s1.deinit(gpa);
+    s1.cached = 2; // resumed prefix: only rows [2..5) = 3 rows absorbed under warm_last
+    var s2 = try Stream.init(gpa, .{ .id = "s2", .prompt = &.{ 12, 22, 32 }, .max_new = 4, .drafts = false });
+    defer s2.deinit(gpa);
+
+    const ss = [_]*Stream{ &s0, &s1, &s2 };
+    try std.testing.expect(try b.vtable.prefill_many.?(b.ptr, &ss));
+    try std.testing.expectEqual(@as(u32, 1), m.many_calls);
+    try std.testing.expectEqual(@as(u32, 2), m.opened_drafter);
+    try std.testing.expectEqual(@as(u32, 1), m.absorb_calls);
+    try std.testing.expectEqual(@as(u32, 2), m.absorbed_streams);
+    try std.testing.expectEqual(@as(u32, 4 + 3), m.absorbed_rows_total);
+    try std.testing.expect(x.lanes.get(&s0).?.warmed_last);
+    try std.testing.expect(x.lanes.get(&s1).?.warmed_last);
+    try std.testing.expect(x.lanes.get(&s2) == null);
+    for (ss) |s| b.release(s);
+    try std.testing.expectEqual(@as(u32, 2), m.released_drafter);
+    try std.testing.expectEqual(@as(u32, 3), m.released_target);
+
+    // Refusal path leaves drafter untouched; absorb failure rolls back all streams atomically.
+    m.take_many = false;
+    try std.testing.expect(!(try b.vtable.prefill_many.?(b.ptr, &ss)));
+    try std.testing.expectEqual(@as(u32, 2), m.opened_drafter);
+
+    m.take_many = true;
+    m.fail_absorb = true;
+    try std.testing.expectError(error.OutOfMemory, b.vtable.prefill_many.?(b.ptr, &ss));
+    try std.testing.expectEqual(@as(u32, 4), m.released_drafter);
+    try std.testing.expectEqual(@as(u32, 6), m.released_target);
 }

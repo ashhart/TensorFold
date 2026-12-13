@@ -76,6 +76,7 @@ pub fn attach(gpa: std.mem.Allocator, io: std.Io, lane: *cuda.qmmf.Lane, d: *con
         }
         if (try t.prepare(stream, w, scales, x.ptr, y.ptr)) marked += 1;
     }
+    _ = try @import("cuda_shared_split.zig").prepareStitchedLayers(stream, t, layers);
     try stream.synchronize();
     const ms = @divTrunc(std.Io.Clock.awake.now(io).toNanoseconds() - began, 1_000_000);
     std.log.info("thor lane: {d} of {d} prompt GEMMs (production's thor_dense faces) on cuBLASLt from {d} rows, {d} kept on qmmf.cu; out_proj_2048x4096={d} (all_mx8={}); plans and kernels ready at load ({d} ms; {s}=0 keeps qmmf.cu)", .{ marked, list.items.len, rows, list.items.len - marked, t.out_proj_prepared, t.out_proj_all_mx8, ms, cuda.thor_lane.env });

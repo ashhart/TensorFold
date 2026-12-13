@@ -69,8 +69,15 @@ pub const Thor = struct {
     dn_bands: i32 = 0,
     /// Optional per-band sub-item split cap in band_bounds (default 1024; 0: 1 item per expert per band).
     dn_band_tile: i32 = 1024,
+    dn_band_tile_set: bool = false,
     /// DN_SUM v12/v13 launch schedule: 0 = single 20-CTA cg-outer/band-inner launch, 1 = cg launches, 2 = cg*B epoch launches.
     dn_v12_mode: u8 = 0,
+    /// V15-P1 2-CTA Cluster Epoch-Synchronized L2-Fit DN_SUM toggle (`TF_THOR_V15_MOE_DN_SUM=1` or `TF_THOR_V15=1`).
+    v15_dn_sum_on: bool = false,
+    /// V15.1 single-band (B=1, 1.0x W_down) FP32 DN_SUM toggle (`TF_THOR_V151_MOE_DN_SUM_B1=1`, default OFF).
+    v151_dn_sum_b1_on: bool = false,
+    /// V15.1 single-band (B=1, 1.0x W_down) native Blackwell BF16x2 REDG DN_SUM toggle (`TF_THOR_V151_MOE_DN_SUM_BF16=1`, default OFF).
+    v151_dn_sum_bf16_on: bool = false,
 
     pub const Exp = struct { up: Function, down: Function, down16: Function };
     pub const B36 = struct { up: Function, down: Function, down16: Function };
@@ -95,6 +102,8 @@ pub const Thor = struct {
     pub const W4V13 = struct {
         up_v13: Function,
         down_y16_v13: Function,
+        down_sum_v15: ?Function = null,
+        down_sum_bf16_v151: ?Function = null,
     };
     pub const NativeDecode = struct {
         up16: Function,
@@ -189,6 +198,9 @@ pub const Thor = struct {
     pub const v12_moe_env = "TF_THOR_V12_MOE";
     pub const moe_v12_env = "TF_THOR_MOE_V12";
     pub const v13_moe2cta_env = "TF_THOR_V13_F4_MOE2CTA";
+    pub const v15_moe_dn_sum_env = "TF_THOR_V15_MOE_DN_SUM";
+    pub const v151_moe_dn_sum_b1_env = "TF_THOR_V151_MOE_DN_SUM_B1";
+    pub const v151_moe_dn_sum_bf16_env = "TF_THOR_V151_MOE_DN_SUM_BF16";
     pub const v13_native_decode_env = "TF_THOR_V13_NATIVE_DECODE";
     pub const v13_l2_pin_env = "TF_THOR_V13_MOE_L2_PIN";
     pub const dn_bands_env = "TF_THOR_DN_BANDS";
@@ -461,10 +473,44 @@ pub const Thor = struct {
         return std.mem.eql(u8, m, "1") or std.ascii.eqlIgnoreCase(m, "true");
     }
 
+    /// Pure helper for V15-P1 2-CTA Cluster DN_SUM toggle (`TF_THOR_V15_MOE_DN_SUM` or `TF_THOR_V15=1`).
+    pub fn moeV15DnSumWantedFor(spec: ?[]const u8, master: ?[]const u8) bool {
+        if (spec) |v| return enabled(v) and !std.mem.eql(u8, v, "");
+        const m = master orelse return false;
+        return std.mem.eql(u8, m, "1") or std.ascii.eqlIgnoreCase(m, "true");
+    }
+
+    pub fn moeV15DnSumWanted() bool {
+        const spec = if (std.c.getenv(v15_moe_dn_sum_env)) |v| std.mem.span(v) else null;
+        const mast = if (std.c.getenv("TF_THOR_V15")) |v| std.mem.span(v) else null;
+        return moeV15DnSumWantedFor(spec, mast);
+    }
+
+    /// Pure helper for opt-in V15.1 MoE DN_SUM flags (default OFF when unset).
+    pub fn moeV151OptInFor(v: ?[]const u8) bool {
+        const s = v orelse return false;
+        return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true");
+    }
+
+    pub fn moeV151DnSumB1Wanted() bool {
+        const spec = if (std.c.getenv(v151_moe_dn_sum_b1_env)) |v| std.mem.span(v) else null;
+        return moeV151OptInFor(spec);
+    }
+
+    pub fn moeV151DnSumBf16Wanted() bool {
+        const spec = if (std.c.getenv(v151_moe_dn_sum_bf16_env)) |v| std.mem.span(v) else null;
+        return moeV151OptInFor(spec);
+    }
+
+    pub fn hasW4A4SumBf16V151(t: *const Thor) bool {
+        return t.w4_v13 != null and t.w4_v13.?.down_sum_bf16_v151 != null;
+    }
+
     pub fn moeV13Wanted() bool {
         const spec = if (std.c.getenv(v13_moe2cta_env)) |v| std.mem.span(v) else null;
+        if (spec != null) return moeV13WantedFor(spec, null);
         const mast = if (std.c.getenv("TF_THOR_V13")) |v| std.mem.span(v) else null;
-        return moeV13WantedFor(spec, mast);
+        return moeV13WantedFor(null, mast) or moeV15DnSumWanted() or moeV151DnSumB1Wanted() or moeV151DnSumBf16Wanted();
     }
 
     /// Native pre-packed decode toggle (`TF_THOR_V13_NATIVE_DECODE=0` disables unified native decode).
@@ -657,17 +703,31 @@ pub const Thor = struct {
                                         if (std.c.getenv(dn_band_tile_env)) |x| {
                                             const parsed = std.fmt.parseInt(i32, std.mem.span(x), 10) catch 1024;
                                             t.dn_band_tile = @max(@as(i32, 0), parsed);
+                                            t.dn_band_tile_set = true;
                                         }
                                         if (std.c.getenv(dn_v12_mode_env)) |x| {
                                             const parsed = std.fmt.parseInt(u8, std.mem.span(x), 10) catch 0;
                                             t.dn_v12_mode = @min(@as(u8, 2), parsed);
                                         }
+                                        t.v15_dn_sum_on = moeV15DnSumWanted();
+                                        t.v151_dn_sum_b1_on = moeV151DnSumB1Wanted();
+                                        t.v151_dn_sum_bf16_on = moeV151DnSumBf16Wanted();
                                         if (moeV13Wanted()) {
                                             if (t.mod.function("tf_thor_up_w4a4_v13")) |up13| {
                                                 if (t.mod.function("tf_thor_down_w4a4_y16_v13")) |dy16_13| {
                                                     try up13.allowDynamicShared(w4_up13_smem);
                                                     try dy16_13.allowDynamicShared(w4_dn13_smem);
-                                                    t.w4_v13 = .{ .up_v13 = up13, .down_y16_v13 = dy16_13 };
+                                                    var dsum15: ?Function = null;
+                                                    if (t.mod.function("tf_thor_down_w4a4_sum_v15")) |ds15| {
+                                                        try ds15.allowDynamicShared(w4_dn13_smem);
+                                                        dsum15 = ds15;
+                                                    } else |_| {}
+                                                    var dsum_bf16_151: ?Function = null;
+                                                    if (t.mod.function("tf_thor_down_w4a4_sum_bf16_v151")) |ds151| {
+                                                        try ds151.allowDynamicShared(w4_dn13_smem);
+                                                        dsum_bf16_151 = ds151;
+                                                    } else |_| {}
+                                                    t.w4_v13 = .{ .up_v13 = up13, .down_y16_v13 = dy16_13, .down_sum_v15 = dsum15, .down_sum_bf16_v151 = dsum_bf16_151 };
                                                     var lib = d.lib;
                                                     t.stream_set_attr = lib.lookup(StreamSetAttr, "cuStreamSetAttribute");
                                                     const ctx_set_limit = lib.lookup(CtxSetLimit, "cuCtxSetLimit");
@@ -1022,11 +1082,20 @@ pub const Thor = struct {
     /// v12 Track M2 native pre-packed MoE pass: optional quant (skipped when `prequantized` via fused Route+Quant)
     /// -> persistent B-resident TPU=8 UP-B8 -> <3us band_bounds -> token-banded L2-co-resident cg-outer DN_SUM.
     pub fn runW4A4SumV12(t: *const Thor, s: Stream, x_bf16: u64, l: experts.Layer, p: grouped.Plan, moe_act_scratch: u64, wts: u64, out_sum: u64, n: usize, slots: usize, items: usize, skip: i32, prequantized: bool) !void {
+        try t.runW4A4SumV12Mode(s, x_bf16, l, p, moe_act_scratch, wts, out_sum, n, slots, items, skip, prequantized, false);
+    }
+
+    /// As `runW4A4SumV12`, selecting V15.1 native Blackwell BF16x2 REDG (`out_bf16=true`) or FP32 (`out_bf16=false`).
+    pub fn runW4A4SumV12Mode(t: *const Thor, s: Stream, x_bf16: u64, l: experts.Layer, p: grouped.Plan, moe_act_scratch: u64, wts: u64, out_sum: u64, n: usize, slots: usize, items: usize, skip: i32, prequantized: bool, out_bf16: bool) !void {
         const nat = try t.getOrPackNative(s, l);
-        try t.runW4A4SumV12Packed(s, x_bf16, l, nat, p, moe_act_scratch, wts, out_sum, n, slots, items, skip, prequantized);
+        try t.runW4A4SumV12PackedMode(s, x_bf16, l, nat, p, moe_act_scratch, wts, out_sum, n, slots, items, skip, prequantized, out_bf16);
     }
 
     pub fn runW4A4SumV12Packed(t: *const Thor, s: Stream, x_bf16: u64, l: experts.Layer, nat: *const NativeLayer, p: grouped.Plan, moe_act_scratch: u64, wts: u64, out_sum: u64, n: usize, slots: usize, items: usize, skip: i32, prequantized: bool) !void {
+        try t.runW4A4SumV12PackedMode(s, x_bf16, l, nat, p, moe_act_scratch, wts, out_sum, n, slots, items, skip, prequantized, false);
+    }
+
+    pub fn runW4A4SumV12PackedMode(t: *const Thor, s: Stream, x_bf16: u64, l: experts.Layer, nat: *const NativeLayer, p: grouped.Plan, moe_act_scratch: u64, wts: u64, out_sum: u64, n: usize, slots: usize, items: usize, skip: i32, prequantized: bool, out_bf16: bool) !void {
         const v12 = t.w4_v12 orelse return error.OptionNotBuilt;
         const enc = t.rows_map orelse return error.OptionNotBuilt;
         const ctr = t.dyn_ctr orelse return error.OptionNotBuilt;
@@ -1049,7 +1118,10 @@ pub const Thor = struct {
             try launch_.launch(w4.quant, .{ .grid = .{ .x = qgrid, .y = 1, .z = 1 }, .block = .{ .x = 128, .y = 1, .z = 1 } }, s, &qa);
         }
 
-        // 2. Native pre-packed persistent B-resident TPU=8 UP-B8 (0 unpack warps, 32B-sector out_sf!)
+        // 2. Native pre-packed UP: 2-CTA cluster UP-v13 (+ 24 MiB L2 pin) when V15/V15.1 DN_SUM is active, else V12 UP-B8.
+        const use_v151_bf16 = out_bf16 and t.hasW4A4SumBf16V151();
+        const v151_b1_mode = use_v151_bf16 or t.v151_dn_sum_b1_on;
+        const use_v15_sum = use_v151_bf16 or ((t.v15_dn_sum_on or t.v151_dn_sum_b1_on) and t.hasW4A4V13() and t.w4_v13.?.down_sum_v15 != null);
         {
             const nb = l.width / 32;
             const kg = l.dims / 32;
@@ -1057,6 +1129,8 @@ pub const Thor = struct {
             const tu = (tiles_up + 7) / 8;
             const units = items * tu;
             if (units > 0) {
+                if (use_v15_sum) t.setL2Window(s, sc.x_q, @min(n * (l.dims / 2), v13_l2_pin_bytes));
+                defer if (use_v15_sum) t.setL2Window(s, 0, 0);
                 var ua: launch_.Args = .{};
                 ua.add(sc.x_sf);
                 ua.add(sc.x_invgs);
@@ -1078,16 +1152,31 @@ pub const Thor = struct {
                 ua.add(try rowsMapFp4(enc, sc.x_q, l.dims / 2));
                 ua.add(nat.tmx_w_up);
                 ua.add(ctr.ptr);
-                const ugrid: u32 = @intCast(@min(units, t.sms));
-                try launch_.launch(v12.up_v12, .{ .grid = .{ .x = ugrid, .y = 1, .z = 1 }, .block = .{ .x = w4_up12_threads, .y = 1, .z = 1 }, .shared = w4_up12_smem }, s, &ua);
+                if (use_v15_sum) {
+                    const ugrid = clusterGridX(units, t.sms);
+                    try launch_.launch(t.w4_v13.?.up_v13, .{
+                        .grid = .{ .x = ugrid, .y = 1, .z = 1 },
+                        .block = .{ .x = w4_up13_threads, .y = 1, .z = 1 },
+                        .shared = w4_up13_smem,
+                        .cluster = .{ .x = 2, .y = 1, .z = 1 },
+                    }, s, &ua);
+                } else {
+                    const ugrid: u32 = @intCast(@min(units, t.sms));
+                    try launch_.launch(v12.up_v12, .{ .grid = .{ .x = ugrid, .y = 1, .z = 1 }, .block = .{ .x = w4_up12_threads, .y = 1, .z = 1 }, .shared = w4_up12_smem }, s, &ua);
+                }
             }
         }
 
-        // 3. Token-band bounds builder (1 CTA, 512 threads, < 3 us): exact (expert, band) work items
+        // 3. Token-band bounds builder (1 CTA, 512 threads, < 3 us): exact (expert, band) work items.
+        // V15.1 single-band (B=1, band_tile=0) reads W_down 1.0x (fixing V15-P1's 4x W_down reload at 32K) and
+        // preserves full ~1,018 tok/expert chunks for 2-CTA cluster TMA multicast!
         const num_bands: usize = if (t.dn_bands > 0)
             @min(@as(usize, 16), @as(usize, @intCast(t.dn_bands)))
+        else if (v151_b1_mode)
+            1
         else
             @max(@as(usize, 1), @min(@as(usize, 16), (n + 8191) / 8192));
+        const band_tile: i32 = if (v151_b1_mode and !t.dn_band_tile_set) 0 else t.dn_band_tile;
         const band_offs_ptr = bbuf.ptr;
         const band_items_ptr = bbuf.ptr + 256;
         {
@@ -1101,29 +1190,32 @@ pub const Thor = struct {
             ba.add(@as(i32, @intCast(slots)));
             ba.add(skip);
             ba.add(@as(i32, @intCast(num_bands)));
-            ba.add(t.dn_band_tile);
+            ba.add(band_tile);
             ba.add(@as(i32, @intCast(max_band_items)));
             ba.add(band_items_ptr);
             ba.add(band_offs_ptr);
             try launch_.launch(v12.band_bounds, .{ .grid = .{ .x = 1, .y = 1, .z = 1 }, .block = .{ .x = 512, .y = 1, .z = 1 } }, s, &ba);
         }
 
-        // 4. Token-banded L2-co-resident cg-outer DN_SUM v12 (TPU=2 -> 18.0 MiB W_down[cg] + 8.0 MiB out_sum_band < 32 MiB L2!)
+        // 4. Token-banded L2-co-resident DN_SUM (V15.1 B=1 BF16x2/FP32 2-CTA cluster multicast when active, else V12 fallback)
         {
             const nb = l.dims / 32;
             const kg = l.width / 32;
             const tiles = nb / 4;
-            const tpu_arg: i32 = if (t.w4_sum_tpu > 0) t.w4_sum_tpu else 2;
-            const tpu_eff: usize = @min(tiles, @as(usize, @intCast(tpu_arg)));
+            const tpu_arg: i32 = if (t.w4_sum_tpu > 0) t.w4_sum_tpu else if (use_v151_bf16) 4 else 2;
+            const raw_tpu: usize = @intCast(if (tpu_arg >= 100) tpu_arg - 100 else tpu_arg);
+            const tpu_eff: usize = @max(@as(usize, 1), @min(tiles, raw_tpu));
             const num_cgs: usize = (tiles + tpu_eff - 1) / tpu_eff;
             const tmx_act = try rowsMapFp4Box128(enc, sc.act_q, l.width / 2, pairs);
-            const dgrid: u32 = @intCast(t.sms);
+            const dn_fn = if (use_v151_bf16) t.w4_v13.?.down_sum_bf16_v151.? else if (use_v15_sum) t.w4_v13.?.down_sum_v15.? else v12.down_sum_v12;
+            const dgrid: u32 = if (use_v15_sum) clusterGridX(items, t.sms) else @intCast(t.sms);
 
             const launchWave = struct {
                 fn go(
                     f: Function,
                     st: Stream,
                     grid_x: u32,
+                    cluster2: bool,
                     act_sf_p: u64,
                     sf_st: i32,
                     w_sfa_p: u64,
@@ -1168,20 +1260,25 @@ pub const Thor = struct {
                     da.add(tpu_i);
                     da.add(cg_only);
                     da.add(band_only);
-                    try launch_.launch(f, .{ .grid = .{ .x = grid_x, .y = 1, .z = 1 }, .block = .{ .x = w4_dn12_threads, .y = 1, .z = 1 }, .shared = w4_dn12_smem }, st, &da);
+                    try launch_.launch(f, .{
+                        .grid = .{ .x = grid_x, .y = 1, .z = 1 },
+                        .block = .{ .x = if (cluster2) w4_dn13_threads else w4_dn12_threads, .y = 1, .z = 1 },
+                        .shared = if (cluster2) w4_dn13_smem else w4_dn12_smem,
+                        .cluster = if (cluster2) .{ .x = 2, .y = 1, .z = 1 } else null,
+                    }, st, &da);
                 }
             }.go;
 
             if (t.dn_v12_mode == 0) {
-                try launchWave(v12.down_sum_v12, s, dgrid, sc.act_sf, @intCast(l.width / 16), nat.w_dn_sfa.ptr, l.down_scale, @intCast(kg), @intCast(nb), band_items_ptr, band_offs_ptr, p.members, wts, @intCast(slots), out_sum, @intCast(n), @intCast(l.dims), @intCast(num_bands), tmx_act, nat.tmx_w_dn, ctr.ptr, tpu_arg, -1, -1);
+                try launchWave(dn_fn, s, dgrid, use_v15_sum, sc.act_sf, @intCast(l.width / 16), nat.w_dn_sfa.ptr, l.down_scale, @intCast(kg), @intCast(nb), band_items_ptr, band_offs_ptr, p.members, wts, @intCast(slots), out_sum, @intCast(n), @intCast(l.dims), @intCast(num_bands), tmx_act, nat.tmx_w_dn, ctr.ptr, tpu_arg, -1, -1);
             } else if (t.dn_v12_mode == 1) {
                 for (0..num_cgs) |cg| {
-                    try launchWave(v12.down_sum_v12, s, dgrid, sc.act_sf, @intCast(l.width / 16), nat.w_dn_sfa.ptr, l.down_scale, @intCast(kg), @intCast(nb), band_items_ptr, band_offs_ptr, p.members, wts, @intCast(slots), out_sum, @intCast(n), @intCast(l.dims), @intCast(num_bands), tmx_act, nat.tmx_w_dn, ctr.ptr, tpu_arg, @intCast(cg), -1);
+                    try launchWave(dn_fn, s, dgrid, use_v15_sum, sc.act_sf, @intCast(l.width / 16), nat.w_dn_sfa.ptr, l.down_scale, @intCast(kg), @intCast(nb), band_items_ptr, band_offs_ptr, p.members, wts, @intCast(slots), out_sum, @intCast(n), @intCast(l.dims), @intCast(num_bands), tmx_act, nat.tmx_w_dn, ctr.ptr, tpu_arg, @intCast(cg), -1);
                 }
             } else {
                 for (0..num_cgs) |cg| {
                     for (0..num_bands) |b| {
-                        try launchWave(v12.down_sum_v12, s, dgrid, sc.act_sf, @intCast(l.width / 16), nat.w_dn_sfa.ptr, l.down_scale, @intCast(kg), @intCast(nb), band_items_ptr, band_offs_ptr, p.members, wts, @intCast(slots), out_sum, @intCast(n), @intCast(l.dims), @intCast(num_bands), tmx_act, nat.tmx_w_dn, ctr.ptr, tpu_arg, @intCast(cg), @intCast(b));
+                        try launchWave(dn_fn, s, dgrid, use_v15_sum, sc.act_sf, @intCast(l.width / 16), nat.w_dn_sfa.ptr, l.down_scale, @intCast(kg), @intCast(nb), band_items_ptr, band_offs_ptr, p.members, wts, @intCast(slots), out_sum, @intCast(n), @intCast(l.dims), @intCast(num_bands), tmx_act, nat.tmx_w_dn, ctr.ptr, tpu_arg, @intCast(cg), @intCast(b));
                     }
                 }
             }
@@ -1782,6 +1879,10 @@ test "v13-f4 2-CTA cluster MoE, native decode SMEM & scale-keyed zero-dup cache"
     try std.testing.expect(!Thor.moeV13WantedFor("0", "1"));
     try std.testing.expect(Thor.moeV13WantedFor("1", null));
     try std.testing.expect(Thor.moeV13WantedFor(null, "1"));
+    try std.testing.expect(!Thor.moeV15DnSumWantedFor(null, null));
+    try std.testing.expect(Thor.moeV15DnSumWantedFor("1", null));
+    try std.testing.expect(Thor.moeV15DnSumWantedFor(null, "1"));
+    try std.testing.expect(!Thor.moeV15DnSumWantedFor("0", "1"));
     // NativeCache.findLayer must still resolve a layer AFTER legacy BLK=576 up/down buffers are freed to 0!
     var cache: Thor.NativeCache = .{ .d = undefined, .len = 1 };
     cache.entries[0] = .{
@@ -1803,4 +1904,12 @@ test "v13-f4 2-CTA cluster MoE, native decode SMEM & scale-keyed zero-dup cache"
     const freed_layer: experts.Layer = .{ .format = .nvfp4, .up = 0, .down = 0, .up_scale = 0x3000, .down_scale = 0x4000, .width = 512, .dims = 2048, .experts = 256 };
     try std.testing.expect(cache.findLayer(legacy_layer) != null);
     try std.testing.expect(cache.findLayer(freed_layer) != null);
+    // V15.1 opt-in single-band FP32 & native BF16x2 REDG DN_SUM flags default OFF and accept 1/true.
+    try std.testing.expect(!Thor.moeV151OptInFor(null));
+    try std.testing.expect(!Thor.moeV151OptInFor(""));
+    try std.testing.expect(!Thor.moeV151OptInFor("0"));
+    try std.testing.expect(!Thor.moeV151OptInFor("false"));
+    try std.testing.expect(Thor.moeV151OptInFor("1"));
+    try std.testing.expect(Thor.moeV151OptInFor("true"));
+    try std.testing.expect(Thor.moeV151OptInFor("TRUE"));
 }

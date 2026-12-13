@@ -117,11 +117,12 @@ pub fn batches(h: *LaneHost) bool {
 
 /// Every queued request a lane is free for, prompts in one pass (lone and warm ones as before); false: none taken.
 pub fn many(h: *LaneHost) bool {
-    var jobs: [lanes.Engine.max_together]*Job = undefined;
-    var began: [lanes.Engine.max_together]i96 = undefined;
+    var jobs: [lanes.Engine.max_together_v15]*Job = undefined;
+    var began: [lanes.Engine.max_together_v15]i96 = undefined;
+    const limit = @min(jobs.len, lanes.Engine.maxTogether());
     var n: usize = 0;
     var took = false;
-    while (n < jobs.len) {
+    while (n < limit) {
         const job = switch (h.takeJob()) {
             .none => break,
             .failed => {
@@ -142,10 +143,10 @@ pub fn many(h: *LaneHost) bool {
         n += 1;
     }
     if (n == 1) return h.launch(jobs[0], began[0]);
-    var streams: [lanes.Engine.max_together]*lanes.Stream = undefined;
+    var streams: [lanes.Engine.max_together_v15]*lanes.Stream = undefined;
     for (jobs[0..n], 0..) |job, i| streams[i] = &job.stream;
-    var errs: [lanes.Engine.max_together]?anyerror = undefined;
-    var done: [lanes.Engine.max_together]bool = undefined;
+    var errs: [lanes.Engine.max_together_v15]?anyerror = undefined;
+    var done: [lanes.Engine.max_together_v15]bool = undefined;
     const load = @import("lane_host_load.zig");
     const t0 = load.clock(h);
     h.core.addStreams(streams[0..n], errs[0..n], done[0..n]);

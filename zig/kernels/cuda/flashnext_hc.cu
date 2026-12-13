@@ -600,6 +600,23 @@ __device__ __forceinline__ uint4 ld_cs_v4(const void* p) {
     return v;
 }
 
+__device__ __forceinline__ uint2 ld_cs_v2(const void* p) {
+    uint2 v;
+    asm volatile("ld.global.cs.v2.u32 {%0, %1}, [%2];\n"
+                 : "=r"(v.x), "=r"(v.y) : "l"(p));
+    return v;
+}
+
+__device__ __forceinline__ __nv_bfloat16 ld_cs_bf16(const __nv_bfloat16* p) {
+    unsigned short v;
+    asm volatile("ld.global.cs.u16 %0, [%1];\n" : "=h"(v) : "l"(p));
+    return __ushort_as_bfloat16(v);
+}
+
+__device__ __forceinline__ void st_cs_bf16(__nv_bfloat16* p, __nv_bfloat16 v) {
+    asm volatile("st.global.cs.u16 [%0], %1;\n" ::"l"(p), "h"(__bfloat16_as_ushort(v)) : "memory");
+}
+
 __device__ __forceinline__ float rbf_silu_fast(float x) {
     const float e = __expf(-x);
     const float s = __fdividef(x, __fadd_rn(1.0f, e));
@@ -635,6 +652,34 @@ __device__ __forceinline__ float ple_reduce_d2048(const float (&lo)[8], const fl
     return total;
 }
 
+// Exact bit-for-bit reproduction of fn_ple_gate's 512-thread block_sum_serial over D=2048 when each warp lane holds
+// 4 contiguous elements per 128-element chunk (`q = 0..3`, stride-512 across `p = 0..3`): 8 lanes x 4 elems = 1 orig warp.
+__device__ __forceinline__ float ple_warp_sub32_v4(const float (&a)[4]) {
+    constexpr unsigned FULL = 0xffffffffu;
+    float u[4];
+#pragma unroll
+    for (int e = 0; e < 4; ++e) {
+        float t = __fadd_rn(a[e], __shfl_xor_sync(FULL, a[e], 4));
+        t = __fadd_rn(t, __shfl_xor_sync(FULL, t, 2));
+        u[e] = __fadd_rn(t, __shfl_xor_sync(FULL, t, 1));
+    }
+    const float v0 = __fadd_rn(u[0], u[2]);
+    const float v1 = __fadd_rn(u[1], u[3]);
+    return __fadd_rn(v0, v1);
+}
+
+__device__ __forceinline__ float ple_reduce_d2048_v4(const float (&q)[4][4]) {
+    constexpr unsigned FULL = 0xffffffffu;
+    float total = 0.0f;
+#pragma unroll
+    for (int k = 0; k < 4; ++k) {
+        const float wk = ple_warp_sub32_v4(q[k]);
+#pragma unroll
+        for (int sub = 0; sub < 4; ++sub) total = __fadd_rn(total, __shfl_sync(FULL, wk, 8 * sub));
+    }
+    return total;
+}
+
 }  // namespace fn_hc
 
 // Vectorized uint4 (8 bf16/thread) bit-exact shared SwiGLU: streaming .cs reads, L2-warm ACT write.
@@ -666,9 +711,13 @@ extern "C" __global__ void __launch_bounds__(128, 4)
                          const __nv_bfloat16* __restrict__ H, const float* __restrict__ NK,
                          const float* __restrict__ NQ, float* __restrict__ SG, float* __restrict__ RINV,
                          float eps, int D, int S) {
+    static_assert(sizeof(uint4) == 16 && sizeof(uint2) == 8 && sizeof(float4) == 16,
+                  "tf_thor_ple_gate_vec requires 16B/8B vector alignment");
     __shared__ __align__(16) uint4 s_vals[256];     // 4 KiB for D == 2048
     __shared__ __align__(16) uint4 s_k[4][256];     // 16 KiB: single-pass KEYS cache
     __shared__ __align__(16) uint4 s_h[4][256];     // 16 KiB: single-pass H cache (36 KiB total -> 6 CTAs/SM)
+    static_assert(sizeof(s_vals) + sizeof(s_k) + sizeof(s_h) == 36 * 1024,
+                  "tf_thor_ple_gate_vec static SMEM must remain exactly 36 KiB");
     const int r = blockIdx.x;
     const int tid = threadIdx.x;
     const int s = tid >> 5;
@@ -726,45 +775,37 @@ extern "C" __global__ void __launch_bounds__(128, 4)
         const float krinv = tf_common::rms_scale(fn_hc::ple_reduce_d2048(kss_lo, kss_hi), 2048, eps);
         const float qrinv = tf_common::rms_scale(fn_hc::ple_reduce_d2048(qss_lo, qss_hi), 2048, eps);
 
-        // Pass 2: read KEYS/H from SMEM (0 DRAM reads) + NK/NQ -> exact fn_ple_gate dot product.
-        float dot_lo[8] = {}, dot_hi[8] = {};
-        for (int c = 0; c < 8; ++c) {
-            const int idx = c * 32 + lane;
-            const int d0 = c * 256 + lane * 8;
-            const uint4 kv = s_k[s][idx];
-            const uint4 hv = s_h[s][idx];
-            const float4 nk0 = __ldg(reinterpret_cast<const float4*>(nkp + d0));
-            const float4 nk1 = __ldg(reinterpret_cast<const float4*>(nkp + d0 + 4));
-            const float4 nq0 = __ldg(reinterpret_cast<const float4*>(nqp + d0));
-            const float4 nq1 = __ldg(reinterpret_cast<const float4*>(nqp + d0 + 4));
-            const float nka[8] = {nk0.x, nk0.y, nk0.z, nk0.w, nk1.x, nk1.y, nk1.z, nk1.w};
-            const float nqa[8] = {nq0.x, nq0.y, nq0.z, nq0.w, nq1.x, nq1.y, nq1.z, nq1.w};
-            const uint32_t kw[4] = {kv.x, kv.y, kv.z, kv.w};
-            const uint32_t hw[4] = {hv.x, hv.y, hv.z, hv.w};
-            if (c & 1) {
+        // Pass 2: read KEYS/H from SMEM as uint2 (0 bank conflicts) + 100%-coalesced 128-bit float4 NK/NQ loads
+        // (16 sectors/warp, eliminating 67.1M excessive strided-float4 sectors @ 32K) -> bit-exact fn_ple_gate dot!
+        const uint2* const sk2 = reinterpret_cast<const uint2*>(s_k[s]);
+        const uint2* const sh2 = reinterpret_cast<const uint2*>(s_h[s]);
+        float dot[4][4] = {};
+#pragma unroll 1
+        for (int p = 0; p < 4; ++p) {
 #pragma unroll
-                for (int j = 0; j < 4; ++j) {
-                    const float kn0 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(kw[j] << 16), krinv), nka[2 * j]));
-                    const float kn1 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(kw[j] & 0xFFFF0000u), krinv), nka[2 * j + 1]));
-                    const float qn0 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(hw[j] << 16), qrinv), nqa[2 * j]));
-                    const float qn1 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(hw[j] & 0xFFFF0000u), qrinv), nqa[2 * j + 1]));
-                    dot_hi[2 * j] = __fadd_rn(dot_hi[2 * j], rbf(__fmul_rn(kn0, qn0)));
-                    dot_hi[2 * j + 1] = __fadd_rn(dot_hi[2 * j + 1], rbf(__fmul_rn(kn1, qn1)));
-                }
-            } else {
-#pragma unroll
-                for (int j = 0; j < 4; ++j) {
-                    const float kn0 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(kw[j] << 16), krinv), nka[2 * j]));
-                    const float kn1 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(kw[j] & 0xFFFF0000u), krinv), nka[2 * j + 1]));
-                    const float qn0 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(hw[j] << 16), qrinv), nqa[2 * j]));
-                    const float qn1 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(hw[j] & 0xFFFF0000u), qrinv), nqa[2 * j + 1]));
-                    dot_lo[2 * j] = __fadd_rn(dot_lo[2 * j], rbf(__fmul_rn(kn0, qn0)));
-                    dot_lo[2 * j + 1] = __fadd_rn(dot_lo[2 * j + 1], rbf(__fmul_rn(kn1, qn1)));
-                }
+            for (int q = 0; q < 4; ++q) {
+                const int chunk = p * 4 + q;
+                const int d0 = chunk * 128 + lane * 4;
+                const uint2 kv = sk2[chunk * 32 + lane];
+                const uint2 hv = sh2[chunk * 32 + lane];
+                const float4 nk = __ldg(reinterpret_cast<const float4*>(nkp + d0));
+                const float4 nq = __ldg(reinterpret_cast<const float4*>(nqp + d0));
+                const float kn0 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(kv.x << 16), krinv), nk.x));
+                const float kn1 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(kv.x & 0xFFFF0000u), krinv), nk.y));
+                const float kn2 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(kv.y << 16), krinv), nk.z));
+                const float kn3 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(kv.y & 0xFFFF0000u), krinv), nk.w));
+                const float qn0 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(hv.x << 16), qrinv), nq.x));
+                const float qn1 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(hv.x & 0xFFFF0000u), qrinv), nq.y));
+                const float qn2 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(hv.y << 16), qrinv), nq.z));
+                const float qn3 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(hv.y & 0xFFFF0000u), qrinv), nq.w));
+                dot[q][0] = __fadd_rn(dot[q][0], rbf(__fmul_rn(kn0, qn0)));
+                dot[q][1] = __fadd_rn(dot[q][1], rbf(__fmul_rn(kn1, qn1)));
+                dot[q][2] = __fadd_rn(dot[q][2], rbf(__fmul_rn(kn2, qn2)));
+                dot[q][3] = __fadd_rn(dot[q][3], rbf(__fmul_rn(kn3, qn3)));
             }
         }
-        const float dot = fn_hc::ple_reduce_d2048(dot_lo, dot_hi);
-        float gate = rbf(__fdiv_rn(dot, __fsqrt_rn(fd)));
+        const float dot_sum = fn_hc::ple_reduce_d2048_v4(dot);
+        float gate = rbf(__fdiv_rn(dot_sum, __fsqrt_rn(fd)));
         const float mag = __fsqrt_rn(fmaxf(fabsf(gate), 1e-6f));
         gate = rbf(gate > 0.0f ? mag : (gate < 0.0f ? -mag : 0.0f));
         const float sg = bsig(gate);
@@ -794,9 +835,19 @@ extern "C" __global__ void __launch_bounds__(128, 4)
         }
         const float gss = fn_hc::ple_reduce_d2048(gss_lo, gss_hi);
         const float rinv = tf_common::rms_scale(gss, 2048, eps);
+        // Stage 4-stream (sg, rinv) into dead s_vals[0..1] and emit two coalesced 128-bit float4 stores (4x fewer STGs).
+        __syncthreads();
+        float* const s_out = reinterpret_cast<float*>(s_vals);
         if (lane == 0) {
-            SG[static_cast<long long>(r) * 4 + s] = sg;
-            RINV[static_cast<long long>(r) * 4 + s] = rinv;
+            s_out[s] = sg;
+            s_out[4 + s] = rinv;
+        }
+        __syncthreads();
+        if (tid == 0) {
+            *reinterpret_cast<float4*>(SG + static_cast<long long>(r) * 4) =
+                make_float4(s_out[0], s_out[1], s_out[2], s_out[3]);
+            *reinterpret_cast<float4*>(RINV + static_cast<long long>(r) * 4) =
+                make_float4(s_out[4], s_out[5], s_out[6], s_out[7]);
         }
         return;
     }
@@ -824,28 +875,28 @@ extern "C" __global__ void __launch_bounds__(128, 4)
     }
     const float krinv = tf_common::rms_scale(warp_sum(kss), D, eps);
     const float qrinv = tf_common::rms_scale(warp_sum(qss), D, eps);
+    const uint2* const kp2 = reinterpret_cast<const uint2*>(KEYS + row);
+    const uint2* const hp2 = reinterpret_cast<const uint2*>(H + row);
+    const int nvec4 = D >> 2;
     float dot = 0.0f;
-    for (int idx = lane; idx < nvec; idx += 32) {
-        const int d0 = idx * 8;
-        const uint4 kv = fn_hc::ld_cs_v4(kp + idx);
-        const uint4 hv = fn_hc::ld_cs_v4(hp + idx);
-        const float4 nk0 = __ldg(reinterpret_cast<const float4*>(NK + s * D + d0));
-        const float4 nk1 = __ldg(reinterpret_cast<const float4*>(NK + s * D + d0 + 4));
-        const float4 nq0 = __ldg(reinterpret_cast<const float4*>(NQ + s * D + d0));
-        const float4 nq1 = __ldg(reinterpret_cast<const float4*>(NQ + s * D + d0 + 4));
-        const float nka[8] = {nk0.x, nk0.y, nk0.z, nk0.w, nk1.x, nk1.y, nk1.z, nk1.w};
-        const float nqa[8] = {nq0.x, nq0.y, nq0.z, nq0.w, nq1.x, nq1.y, nq1.z, nq1.w};
-        const uint32_t kw[4] = {kv.x, kv.y, kv.z, kv.w};
-        const uint32_t hw[4] = {hv.x, hv.y, hv.z, hv.w};
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            const float kn0 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(kw[j] << 16), krinv), nka[2 * j]));
-            const float kn1 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(kw[j] & 0xFFFF0000u), krinv), nka[2 * j + 1]));
-            const float qn0 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(hw[j] << 16), qrinv), nqa[2 * j]));
-            const float qn1 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(hw[j] & 0xFFFF0000u), qrinv), nqa[2 * j + 1]));
-            dot = __fadd_rn(dot, rbf(__fmul_rn(kn0, qn0)));
-            dot = __fadd_rn(dot, rbf(__fmul_rn(kn1, qn1)));
-        }
+    for (int idx = lane; idx < nvec4; idx += 32) {
+        const int d0 = idx * 4;
+        const uint2 kv = fn_hc::ld_cs_v2(kp2 + idx);
+        const uint2 hv = fn_hc::ld_cs_v2(hp2 + idx);
+        const float4 nk = __ldg(reinterpret_cast<const float4*>(NK + s * D + d0));
+        const float4 nq = __ldg(reinterpret_cast<const float4*>(NQ + s * D + d0));
+        const float kn0 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(kv.x << 16), krinv), nk.x));
+        const float kn1 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(kv.x & 0xFFFF0000u), krinv), nk.y));
+        const float kn2 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(kv.y << 16), krinv), nk.z));
+        const float kn3 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(kv.y & 0xFFFF0000u), krinv), nk.w));
+        const float qn0 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(hv.x << 16), qrinv), nq.x));
+        const float qn1 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(hv.x & 0xFFFF0000u), qrinv), nq.y));
+        const float qn2 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(hv.y << 16), qrinv), nq.z));
+        const float qn3 = rbf(__fmul_rn(__fmul_rn(__uint_as_float(hv.y & 0xFFFF0000u), qrinv), nq.w));
+        dot = __fadd_rn(dot, rbf(__fmul_rn(kn0, qn0)));
+        dot = __fadd_rn(dot, rbf(__fmul_rn(kn1, qn1)));
+        dot = __fadd_rn(dot, rbf(__fmul_rn(kn2, qn2)));
+        dot = __fadd_rn(dot, rbf(__fmul_rn(kn3, qn3)));
     }
     float gate = rbf(__fdiv_rn(warp_sum(dot), __fsqrt_rn(fd)));
     const float mag = __fsqrt_rn(fmaxf(fabsf(gate), 1e-6f));
@@ -951,11 +1002,11 @@ extern "C" __global__ void __launch_bounds__(512)
         const float act = fn_hc::rbf_silu_fast(rbf(acc));
         const float ple = rbf(__fadd_rn(g, act));
         const long long at_idx = static_cast<long long>(r) * w + e;
-        HOUT[at_idx] = __float2bfloat16_rn(__fadd_rn(bf(H[at_idx]), ple));
+        fn_hc::st_cs_bf16(HOUT + at_idx, __float2bfloat16_rn(__fadd_rn(bf(fn_hc::ld_cs_bf16(H + at_idx)), ple)));
         const bool need_nrow = (r >= R - NT) ||
                                (cut0 > 0 && r < cut0 && r >= cut0 - NT) ||
                                (cut1 > 0 && r < cut1 && r >= cut1 - NT);
-        if (need_nrow) NROW[at_idx] = __float2bfloat16_rn(xv_new);
+        if (need_nrow) fn_hc::st_cs_bf16(NROW + at_idx, __float2bfloat16_rn(xv_new));
         v0 = v1; v1 = v2; v2 = v3; v3 = v4; v4 = v5; v5 = v6; v6 = v7; v7 = v8; v8 = xv_new;
     }
 }

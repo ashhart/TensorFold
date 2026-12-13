@@ -267,6 +267,7 @@ pub fn nameOf(image: []const u8) ?[]const u8 {
         .{ .name = "thor_attn", .blob = thor_attn },
         .{ .name = "thor_union", .blob = thor_union },
         .{ .name = "thor_scores", .blob = thor_scores },
+        .{ .name = "route_rows", .blob = route_rows },
         .{ .name = "flashnext_batch", .blob = flashnext_batch },
         .{ .name = "flashnext_hc", .blob = flashnext_hc },
         .{ .name = "flashnext_mtp", .blob = flashnext_mtp },

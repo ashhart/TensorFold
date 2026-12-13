@@ -18,6 +18,94 @@ const kvl = @import("cuda_kv_lanes.zig");
 const be = lanes.backend;
 const ring = 1024;
 const round_streams = 64; // Streams a round takes at most (a round with more live streams takes them in turns).
+
+/// V15-C1: Batched multi-lane prompt intake (`prefill_many`, gated by `TF_THOR_V15_PREFILL_MANY=1`, default OFF).
+pub const prefill_many_env = "TF_THOR_V15_PREFILL_MANY";
+pub const prefill_many_rows: u32 = @intCast(prompt.batch.att_rows);
+/// V15.1: Zero-gap C64 lane lifecycle (`TF_THOR_V151_C64_ZERO_GAP=1`, default OFF, 100% bit-exact).
+pub const v151_c64_zero_gap_env = kvl.v151_c64_zero_gap_env;
+pub const v151C64ZeroGapFor = kvl.v151C64ZeroGapFor;
+
+pub fn prefillManyEnabledFor(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    return std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "true");
+}
+
+fn prefillManyEnabled() bool {
+    const v = if (std.c.getenv(prefill_many_env)) |p| std.mem.span(p) else null;
+    return prefillManyEnabledFor(v);
+}
+
+pub const PrefillManySpec = struct {
+    prompt_len: usize,
+    filled: ?usize,
+    seq_fed: usize,
+    seq_cap: usize,
+    draft: bool = false,
+    draft_len: usize = 0,
+    draft_cap: usize = 0,
+    draft_rows_cap: usize = 0,
+    draft_drafted: usize = 0,
+    draft_pending: usize = 0,
+};
+
+pub const PrefillManyLane = struct {
+    at: usize = 0,
+    rows: usize = 0,
+    row0: usize = 0,
+    use_shared_streams: bool = false,
+    shared_row0: usize = 0,
+};
+
+pub const PrefillManyPlan = struct {
+    count: usize = 0,
+    total_rows: usize = 0,
+    max_cap: usize = 0,
+    shared_stream_rows: usize = 0,
+    items: [round_streams]PrefillManyLane = @splat(.{}),
+};
+
+/// Pure admission & packing planner for `prefill_many` (host-testable without GPU).
+/// Returns null if any lane violates per-lane `max_per_lane`, total `max_total_rows`, capacity, or drafter invariants.
+pub fn planPrefillMany(
+    specs: []const PrefillManySpec,
+    max_per_lane: usize,
+    max_total_rows: usize,
+    logits_cap_rows: usize,
+    require_inline_hc4: bool,
+) ?PrefillManyPlan {
+    if (specs.len < 2 or specs.len > round_streams or specs.len > logits_cap_rows) return null;
+    var out: PrefillManyPlan = .{ .count = specs.len };
+    for (specs, 0..) |sp, i| {
+        const at = sp.filled orelse return null;
+        if (sp.prompt_len == 0 or at >= sp.prompt_len) return null;
+        const rows_i = sp.prompt_len - at;
+        if (rows_i == 0 or rows_i > max_per_lane) return null;
+        if (sp.seq_fed != at or sp.seq_fed + rows_i > sp.seq_cap) return null;
+        var use_shared = false;
+        var shared_r0: usize = 0;
+        if (sp.draft) {
+            if (sp.draft_len != at or sp.draft_drafted != 0 or sp.draft_pending != 0 or sp.prompt_len > sp.draft_cap) return null;
+            if (rows_i > sp.draft_rows_cap) {
+                if (require_inline_hc4) return null;
+                use_shared = true;
+                shared_r0 = out.shared_stream_rows;
+                out.shared_stream_rows += rows_i;
+            }
+        }
+        if (out.total_rows + rows_i > max_total_rows) return null;
+        out.items[i] = .{
+            .at = at,
+            .rows = rows_i,
+            .row0 = out.total_rows,
+            .use_shared_streams = use_shared,
+            .shared_row0 = shared_r0,
+        };
+        out.total_rows += rows_i;
+        out.max_cap = @max(out.max_cap, sp.seq_cap);
+    }
+    return out;
+}
 /// The Triton entry points the pass launches and the head's two more: a captured set replaces our glue with all.
 pub const captured_entries = [_][]const u8{ "_embed", "_hc_writeback", "_qmm_hcdown", "_hc_reduce_act", "_qmm_upmix", "_ple_gate", "_ple_conv", "_attn_prep", "_attn_gate", "_pool", "_scores", "_chunks", "_merge", "_router", "_topk_rows" };
 pub const captured_head_entries = [_][]const u8{ "_rmsnorm", "_add_streams" };
@@ -172,6 +260,8 @@ pub fn Namespace(comptime Tri: type) type {
             stream: cuda.Stream,
             lanes: std.AutoHashMapUnmanaged(*lanes.Stream, Lane) = .empty,
             parts: Parts = .{},
+            /// V15.1: pooled drafter tap rings (freed on `release()` after stream drain; avoids 338 MiB alloc/free storms).
+            taps_pool: std.ArrayList(cuda.DeviceBuffer) = .empty,
             /// A round's scores, every row [round_streams, vocab] bf16.
             logits: cuda.DeviceBuffer,
             drawn: [ring]u32 = undefined,
@@ -229,8 +319,15 @@ pub fn Namespace(comptime Tri: type) type {
                     .features = lane_taps.features,
                     .prefill_features = lane_taps.prefill,
                 };
+                const scoring_many_table = comptime blk: {
+                    var t = scoring_table;
+                    t.prefill_many = prefillManyFn;
+                    t.many_rows = prefill_many_rows;
+                    break :blk t;
+                };
                 const ranked_table = comptime @import("cuda_score.zig").withoutScore(scoring_table);
-                return .{ .ptr = self, .warm_images = false, .proposal_head = if (self.head) |h| &h.service else null, .first_before_draft = mtp.firstEarly(), .vtable = if (self.ranks == null) &scoring_table else &ranked_table };
+                const vt = if (self.ranks != null) &ranked_table else if (prefillManyEnabled()) &scoring_many_table else &scoring_table;
+                return .{ .ptr = self, .warm_images = false, .proposal_head = if (self.head) |h| &h.service else null, .first_before_draft = mtp.firstEarly(), .vtable = vt };
             }
 
             /// With the head: chains of up to 16 rows cut by its confidence, copies of up to the served window.
@@ -300,7 +397,15 @@ pub fn Namespace(comptime Tri: type) type {
                 // a contiguous lane's fixed-size buffers from the parts kept from an earlier stream
                 var part_seq: ?cuda.DeviceBuffer = null;
                 if (self.parts.on and self.ranks == null and from != .pool) part_seq = Parts.take(&self.parts.seqs, self.engine.driver, seq_parts.seqPartsBytesFmt(self.engine.heads, self.engine.gdn_state_fmt)) catch null;
-                gop.value_ptr.* = .{ .seq = (if (self.ranks) |r| r.create(cap) else if (from == .pool) self.kv.pool.?.open(cap) else if (part_seq) |b| seq_parts.newSeqIn(self.engine, cap, b) else self.engine.newSeq(cap)) catch |err| {
+                const zero_gap = kvl.v151C64ZeroGap();
+                const will_restore = zero_gap and self.ranks == null and from == .pool and if (s.reuse.saved) |raw| blk: {
+                    const kept: *const snap.Snap = @ptrCast(@alignCast(raw));
+                    break :blk kept.at == s.reuse.at and kept.at > 0 and kept.at < ids.len and
+                        kept.at <= cap and kept.heads.eql(self.engine.heads) and
+                        kept.kv_nvfp4 == self.engine.kv_nvfp4 and kept.gdn_state_fmt == self.engine.gdn_state_fmt and
+                        (!drafting or kept.head);
+                } else false;
+                gop.value_ptr.* = .{ .seq = (if (self.ranks) |r| r.create(cap) else if (from == .pool) self.kv.pool.?.openMode(cap, will_restore) else if (part_seq) |b| seq_parts.newSeqIn(self.engine, cap, b) else self.engine.newSeq(cap)) catch |err| {
                     if (part_seq) |b| Parts.give(&self.parts.seqs, self.gpa, b);
                     self.lanes.removeByPtr(gop.key_ptr);
                     return err;
@@ -320,7 +425,10 @@ pub fn Namespace(comptime Tri: type) type {
                 if (l.draft) |*d| d.label = s.id;
                 s.cached = 0;
                 // one rank restores first so a kept state's images skip the tower; ranks send every image's rows unfed
-                if (self.ranks == null) try snaps.resumeKept(self, s, l, ids.len);
+                if (self.ranks == null) {
+                    try snaps.resumeKept(self, s, l, ids.len);
+                    if (will_restore and (l.filled orelse 0) == 0) try self.kv.pool.?.zeroRun(&l.seq);
+                }
                 if (s.images.len != 0) {
                     const v = self.vision orelse return error.VisionNotEnabled;
                     l.seq.media = try v.state(ids, s.images, if (self.ranks == null) l.filled.? else 0);
@@ -377,6 +485,8 @@ pub fn Namespace(comptime Tri: type) type {
             var it = own.lanes.valueIterator();
             while (it.next()) |l| dropLane(own, l);
             own.lanes.deinit(own.gpa);
+            for (own.taps_pool.items) |*b| b.free();
+            own.taps_pool.deinit(own.gpa);
             own.parts.deinit(own.gpa);
             own.engine.round_graph.clear();
             own.logits.free();
@@ -391,12 +501,22 @@ pub fn Namespace(comptime Tri: type) type {
             own.gpa.destroy(own);
         }
 
+        fn canFastPoolDrop(self: *const Cuda, l: *const Lane) bool {
+            if (!kvl.v151C64ZeroGap() or l.from != .pool or self.ranks != null or l.seq.media != null or l.part_draft != null or l.part_seq != null) return false;
+            for (l.prepared) |p| if (p != null) return false;
+            return true;
+        }
+
         fn dropLane(self: *Cuda, l: *Lane) void {
-            cuda.completion.drain(self.engine.driver, self.stream, "flashnext: a failed or closed lane did not drain");
+            const zero_gap = kvl.v151C64ZeroGap();
+            const fast_drop = canFastPoolDrop(self, l);
+            if (!fast_drop) cuda.completion.drain(self.engine.driver, self.stream, "flashnext: a failed or closed lane did not drain");
             snaps.dropPrepared(self, l);
-            lane_taps.detach(l);
+            if (zero_gap) lane_taps.detachPooled(self, l) else lane_taps.detach(l);
             if (l.draft) |*d| d.deinit();
-            if (self.ranks) |r| r.drop(&l.seq) else if (!self.kv.close(l.from, &l.seq)) l.seq.deinit(self.gpa);
+            if (self.ranks) |r| r.drop(&l.seq) else if (fast_drop) {
+                _ = self.kv.closeNoDrain(l.from, &l.seq);
+            } else if (!self.kv.close(l.from, &l.seq)) l.seq.deinit(self.gpa);
             // the blocks after both: a state / spare swap may have left views of each in the other
             if (l.part_draft) |b| Parts.give(&self.parts.drafts, self.gpa, b);
             if (l.part_seq) |b| Parts.give(&self.parts.seqs, self.gpa, b);
@@ -414,6 +534,190 @@ pub fn Namespace(comptime Tri: type) type {
             while (!s.yields()) if (try self.step(s, l, 0)) return; // a warm pass steps aside between chunks
             s.keepInterruptedPrefill(@intCast(l.filled.?)); // the cache keeps what it filled
             return error.Yielded;
+        }
+
+        /// V15-C1: Batched multi-lane prompt intake (`TF_THOR_V15_PREFILL_MANY=1`).
+        /// Prefills `ss` in ONE multi-lane forward pass (plus batched MTP head prefill when drafting),
+        /// rolling back every opened lane cleanly and returning `false` on any ineligible/unsupported case.
+        fn prefillManyFn(ptr: *anyopaque, ss: []const *lanes.Stream) anyerror!bool {
+            const self = of(ptr);
+            if (self.ranks != null or ss.len < 2 or ss.len > round_streams) return false;
+            const n = ss.len;
+            const logits_cap_rows = self.logits.len / (weights.vocab * 2);
+            if (n > logits_cap_rows) return false;
+
+            // Pre-open gate: reject ineligible streams before opening any lane (zero state mutation on fallback).
+            const existing = self.lanes.count();
+            for (ss, 0..) |s, i| {
+                if (s.isCancelled() or s.yields()) return false;
+                if (s.images.len != 0 or s.reuse.marks.len != 0) return false;
+                const ids = s.prompt();
+                if (ids.len == 0 or ids.len + s.max_new > self.context) return false;
+                if (self.lanes.contains(s)) return false;
+                for (ss[0..i]) |prev| if (prev == s) return false;
+                if (self.kv.waits(ids.len + s.max_new, existing + i)) return false;
+            }
+
+            // Open all lanes atomically; any error rolls back only the lanes opened in this call.
+            var opened: usize = 0;
+            errdefer for (ss[0..opened]) |rs| releaseFn(ptr, rs);
+            for (ss) |s| {
+                _ = try self.open(s);
+                opened += 1;
+            }
+
+            // Look up *Lane pointers AFTER all HashMap insertions complete so rehashing cannot invalidate them.
+            var lane_ptrs: [round_streams]*Lane = undefined;
+            var specs: [round_streams]PrefillManySpec = undefined;
+            for (ss, 0..) |s, i| {
+                const l = self.lanes.getPtr(s) orelse {
+                    for (ss[0..opened]) |rs| releaseFn(ptr, rs);
+                    return false;
+                };
+                lane_ptrs[i] = l;
+                const dr = if (l.draft) |*d| d else null;
+                specs[i] = .{
+                    .prompt_len = s.prompt().len,
+                    .filled = l.filled,
+                    .seq_fed = l.seq.fed,
+                    .seq_cap = l.seq.cap,
+                    .draft = dr != null,
+                    .draft_len = if (dr) |d| d.len else 0,
+                    .draft_cap = if (dr) |d| d.cap else 0,
+                    .draft_rows_cap = if (dr) |d| d.rows_cap else 0,
+                    .draft_drafted = if (dr) |d| d.drafted else 0,
+                    .draft_pending = if (dr) |d| d.pending else 0,
+                };
+            }
+
+            const taps_mod = @import("cuda_batch_taps.zig");
+            const taps_on = taps_mod.on();
+            const lanes_taps_mod = @import("cuda_lanes_taps.zig");
+            const max_per_lane = @min(prompt.batch.att_rows, if (taps_on) lanes_taps_mod.maxPrefillRows() else prompt.batch.att_rows);
+            const plan = planPrefillMany(
+                specs[0..n],
+                max_per_lane,
+                self.engine.chunk,
+                logits_cap_rows,
+                taps_on and lanes_taps_mod.wants_hc4,
+            ) orelse {
+                for (ss[0..opened]) |rs| releaseFn(ptr, rs);
+                return false;
+            };
+
+            const e = self.engine;
+            const ps_base: u64 = if (plan.shared_stream_rows > 0)
+                try @import("cuda_mtp_load.zig").ensurePrefillStreams(self.head.?, e.driver, @max(e.chunk, plan.shared_stream_rows))
+            else
+                0;
+
+            const ids_packed = try self.gpa.alloc(u32, plan.total_rows);
+            defer self.gpa.free(ids_packed);
+            const untaught = try self.gpa.alloc(bool, plan.total_rows);
+            defer self.gpa.free(untaught);
+            const scales = try self.gpa.alloc(f32, plan.total_rows);
+            defer self.gpa.free(scales);
+
+            e.round_graph.clear();
+            const s_buf = try e.reserve(plan.total_rows);
+            const scores = try e.reserveScores(plan.max_cap, s_buf.cap);
+
+            var lane_buf: [round_streams]prompt.batch.Lane = undefined;
+            var lane_streams: [round_streams]u64 = @splat(0);
+            for (0..n) |i| {
+                const l = lane_ptrs[i];
+                const it = plan.items[i];
+                const ids = ss[i].prompt();
+                if (l.draft) |*d| {
+                    d.media = null;
+                    lane_streams[i] = if (it.use_shared_streams)
+                        ps_base + it.shared_row0 * weights.wide * 2
+                    else
+                        d.streams.ptr;
+                }
+                lane_buf[i] = .{
+                    .seq = l.seq.view(scores),
+                    .pos = it.at,
+                    .rows = it.rows,
+                    .streams = lane_streams[i],
+                };
+                @memcpy(ids_packed[it.row0..][0..it.rows], ids[it.at..ids.len]);
+                @memset(untaught[it.row0..][0..it.rows], l.seq.untaught);
+            }
+
+            const pocket = @import("cuda_pocket.zig");
+            const reads = pocket.reads(untaught, scales);
+            defer e.taught_rows = 0;
+            if (reads == .some and e.pockets.mask() != 0) e.taught_rows = try e.pockets.rowScales(e.driver, e.stream, scales);
+            defer taps_mod.clearDevStaged();
+
+            var p: prompt.batch.Pass(Tri) = .{
+                .gpa = e.gpa,
+                .io = e.io,
+                .stream = e.stream.*,
+                .tri = self.tri(),
+                .k = &e.batch_k,
+                .s = s_buf,
+                .m = if (reads == .none) e.shipped() else e.model(),
+                .seq = lane_buf[0].seq,
+                .lanes = lane_buf[0..n],
+                .prefill_last = true,
+                .hooks = .{ .logits = .last, .logits_out = self.logits.ptr, .prompt = true },
+            };
+            try p.chunk(ids_packed, 0, null);
+
+            // Populate MTP head caches for drafting lanes (batched forwardHeadMany for nx <= piece_rows, exact parity with prefillChunk).
+            var m_ds: [round_streams]*mtp.Draft = undefined;
+            var m_nexts: [round_streams][]const u32 = undefined;
+            var m_rows: [round_streams]u64 = undefined;
+            var nm: usize = 0;
+            for (0..n) |i| {
+                const l = lane_ptrs[i];
+                const it = plan.items[i];
+                const ids = ss[i].prompt();
+                if (l.draft) |*d| {
+                    const head_to = ids.len - 1;
+                    const nx_len = head_to -| it.at;
+                    if (nx_len > 0) {
+                        if (taps_on) {
+                            d.len = head_to;
+                        } else if (nx_len <= mtp.piece_rows) {
+                            m_ds[nm] = d;
+                            m_nexts[nm] = ids[it.at + 1 .. head_to + 1];
+                            m_rows[nm] = lane_streams[i];
+                            nm += 1;
+                        } else {
+                            try self.ops().forwardHead(d, ids[it.at + 1 .. head_to + 1], lane_streams[i], false);
+                        }
+                    }
+                }
+            }
+            if (nm > 0) try self.ops().forwardHeadMany(m_ds[0..nm], m_nexts[0..nm], m_rows[0..nm], false);
+
+            for (0..n) |i| {
+                const l = lane_ptrs[i];
+                const it = plan.items[i];
+                if (l.draft) |*d| {
+                    if (it.use_shared_streams) {
+                        const src = lane_streams[i] + (it.rows - 1) * weights.wide * 2;
+                        try e.driver.check(e.driver.api.cuMemcpyDtoDAsync_v2(d.streams.ptr, src, weights.wide * 2, e.stream.handle), "cuMemcpyDtoDAsync");
+                        d.prompt_last = d.streams.ptr;
+                    } else {
+                        d.fed0 = it.at;
+                        d.rows = it.rows;
+                        d.prompt_last = d.streams.ptr + (it.rows - 1) * weights.wide * 2;
+                    }
+                }
+            }
+
+            try e.complete();
+            for (0..n) |i| {
+                const l = lane_ptrs[i];
+                try cuda.memory.download(e.driver, self.logits.ptr + i * weights.vocab * 2, std.mem.sliceAsBytes(l.seq.logits)[0 .. weights.vocab * 2]);
+                l.seq.fed = ss[i].prompt().len;
+                l.filled = null;
+            }
+            return true;
         }
 
         /// One chunk of the stream's prompt between the other streams' rounds; the first call opens its caches.
@@ -585,8 +889,10 @@ pub fn Namespace(comptime Tri: type) type {
             const self = of(ptr);
             if (self.lanes.fetchRemove(s)) |kv| {
                 var l = kv.value;
-                // its rounds drain first, or the process ends: a failed wait never frees what the GPU may still use
-                @import("qwen_vision").completion.drain(self.engine.driver, self.stream);
+                // its rounds drain first, or the process ends: a failed wait never frees what the GPU may still use.
+                // Under V15.1 (`TF_THOR_V151_C64_ZERO_GAP=1`), clean single-rank pooled lanes stay on FIFO `self.stream`
+                // and recycle pooled buffers without freeing them, eliminating the 11.2 ms lane-close GPU stall.
+                if (!canFastPoolDrop(self, &l)) @import("qwen_vision").completion.drain(self.engine.driver, self.stream);
                 dropLane(self, &l);
             }
         }
@@ -598,6 +904,28 @@ pub fn Namespace(comptime Tri: type) type {
             _ = @import("cuda_score.zig").CapabilityCases(Cuda);
             _ = @import("cuda_lanes_vision_test.zig").Cases(@This());
             _ = @import("cuda_plain_round.zig");
+        }
+
+        test "V15-C1 prefill_many vtable gating preserves default OFF and static lifetime when ON" {
+            const env = @import("sys").env;
+            var self: Cuda = undefined;
+            self.head = null;
+            self.ranks = null;
+            _ = env.unsetenv(prefill_many_env);
+            const off_b = self.backend();
+            try std.testing.expect(off_b.vtable.prefill_many == null);
+            try std.testing.expectEqual(@as(u32, 0), off_b.vtable.many_rows);
+
+            _ = env.setenv(prefill_many_env, "1", 1);
+            defer _ = env.unsetenv(prefill_many_env);
+            const on_b = self.backend();
+            try std.testing.expect(on_b.vtable.prefill_many != null);
+            try std.testing.expectEqual(prefill_many_rows, on_b.vtable.many_rows);
+            // TP=2 ranks always keep prefill_many disabled.
+            self.ranks = @ptrFromInt(0x1000);
+            const rank_b = self.backend();
+            try std.testing.expect(rank_b.vtable.prefill_many == null);
+            try std.testing.expectEqual(@as(u32, 0), rank_b.vtable.many_rows);
         }
 
         test "a bad TF_FLASHNEXT_CHUNK, _CHUNK_SOLO or TF_FLASHNEXT_LOAD_THREADS is refused at load before the loader takes a stream, a module or a buffer" {
@@ -613,4 +941,70 @@ pub fn Namespace(comptime Tri: type) type {
             }
         }
     };
+}
+
+test "V15-C1 planPrefillMany packs heterogeneous uncached suffixes, cached prefix offsets, and rejects unsafe cases" {
+    const t = std.testing;
+    try t.expect(!prefillManyEnabledFor(null));
+    try t.expect(!prefillManyEnabledFor("0"));
+    try t.expect(prefillManyEnabledFor("1"));
+    try t.expect(prefillManyEnabledFor("true"));
+
+    // Heterogeneous C64-style burst: cached prefixes + varying uncached tails (1, 14, 30, 64 rows), mix of inline and shared streams.
+    const specs = [_]PrefillManySpec{
+        .{ .prompt_len = 128, .filled = 127, .seq_fed = 127, .seq_cap = 512, .draft = true, .draft_len = 127, .draft_cap = 512, .draft_rows_cap = 17 },
+        .{ .prompt_len = 140, .filled = 126, .seq_fed = 126, .seq_cap = 512, .draft = true, .draft_len = 126, .draft_cap = 512, .draft_rows_cap = 17 },
+        .{ .prompt_len = 30, .filled = 0, .seq_fed = 0, .seq_cap = 256, .draft = true, .draft_len = 0, .draft_cap = 256, .draft_rows_cap = 17 },
+        .{ .prompt_len = 64, .filled = 0, .seq_fed = 0, .seq_cap = 1024, .draft = false },
+    };
+    const plan = planPrefillMany(&specs, 512, 16384, 64, false).?;
+    try t.expectEqual(@as(usize, 4), plan.count);
+    try t.expectEqual(@as(usize, 1 + 14 + 30 + 64), plan.total_rows);
+    try t.expectEqual(@as(usize, 1024), plan.max_cap);
+    try t.expectEqual(@as(usize, 30), plan.shared_stream_rows);
+    // Lane 0: 1 uncached row at pos 127, inline d.streams
+    try t.expectEqual(@as(usize, 127), plan.items[0].at);
+    try t.expectEqual(@as(usize, 1), plan.items[0].rows);
+    try t.expectEqual(@as(usize, 0), plan.items[0].row0);
+    try t.expect(!plan.items[0].use_shared_streams);
+    // Lane 1: 14 uncached rows at pos 126, inline d.streams
+    try t.expectEqual(@as(usize, 126), plan.items[1].at);
+    try t.expectEqual(@as(usize, 14), plan.items[1].rows);
+    try t.expectEqual(@as(usize, 1), plan.items[1].row0);
+    try t.expect(!plan.items[1].use_shared_streams);
+    // Lane 2: 30 uncached rows (> 17 rows_cap) carved from shared prefill_streams at offset 0
+    try t.expectEqual(@as(usize, 0), plan.items[2].at);
+    try t.expectEqual(@as(usize, 30), plan.items[2].rows);
+    try t.expectEqual(@as(usize, 15), plan.items[2].row0);
+    try t.expect(plan.items[2].use_shared_streams);
+    try t.expectEqual(@as(usize, 0), plan.items[2].shared_row0);
+    // Lane 3: 64 plain rows
+    try t.expectEqual(@as(usize, 45), plan.items[3].row0);
+    try t.expectEqual(@as(usize, 64), plan.items[3].rows);
+    try t.expect(!plan.items[3].use_shared_streams);
+
+    // Inline HC4 requirement (external drafter wants_hc4) cleanly rejects lane 2 (30 > 17) so serial path handles it.
+    try t.expect(planPrefillMany(&specs, 512, 16384, 64, true) == null);
+
+    // Total chunk budget exceeded -> null (clean fallback).
+    try t.expect(planPrefillMany(&specs, 512, 100, 64, false) == null);
+
+    // Per-lane att_rows exceeded -> null.
+    try t.expect(planPrefillMany(&specs, 32, 16384, 64, false) == null);
+
+    // Single stream -> null (batched path requires >= 2 streams).
+    try t.expect(planPrefillMany(specs[0..1], 512, 16384, 64, false) == null);
+
+    // Full C64 burst (64 streams x 30 uncached tokens = 1,920 rows) packs in one pass with contiguous shared_stream_rows.
+    var c64: [64]PrefillManySpec = undefined;
+    for (&c64, 0..) |*sp, i| {
+        const tail: usize = 25 + (i % 11); // 25..35 heterogeneous uncached rows
+        sp.* = .{ .prompt_len = 100 + tail, .filled = 100, .seq_fed = 100, .seq_cap = 512, .draft = true, .draft_len = 100, .draft_cap = 512, .draft_rows_cap = 17 };
+    }
+    const c64_plan = planPrefillMany(&c64, 512, 16384, 64, false).?;
+    try t.expectEqual(@as(usize, 64), c64_plan.count);
+    try t.expectEqual(c64_plan.total_rows, c64_plan.shared_stream_rows);
+    try t.expect(c64_plan.total_rows >= 64 * 25 and c64_plan.total_rows <= 64 * 35);
+    try t.expectEqual(c64_plan.total_rows - c64_plan.items[63].rows, c64_plan.items[63].row0);
+    try t.expectEqual(c64_plan.items[63].row0, c64_plan.items[63].shared_row0);
 }

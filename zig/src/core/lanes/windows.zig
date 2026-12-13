@@ -260,11 +260,106 @@ pub fn anySampled(plans: []const Plan) bool {
     return false;
 }
 
+/// V15-C5 dynamic drain-tail depth escalation policy (`TF_THOR_V15_ADAPTIVE_DEPTH`).
+/// Default disabled (`0`/unset) preserves exact V14 W15D `uniform_shared_min_b` + `sharedCapFor` behavior.
+/// When enabled (`1` or `d8,d16,d32[,d64]`), escalates uniform per-stream depth as active streams drain
+/// (`B > 32 -> c64_d`, `16 < B <= 32 -> d32`, `8 < B <= 16 -> d16`, `2 <= B <= 8 -> d8`, `B == 1` solo)
+/// while keeping every active lane at 1 deterministic uniform shape per `B` (zero CUDA Graph thrash).
+pub const AdaptiveDepthPolicy = struct {
+    enabled: bool = false,
+    /// Uniform depth for `2 <= B <= 8` (default 6).
+    d8: u32 = 6,
+    /// Uniform depth for `8 < B <= 16` (default 4).
+    d16: u32 = 4,
+    /// Optional override for `16 < B <= 32` (`0` = auto `clamp(c64_d + 1, 3, 4)` -> `3` for `c64_d=2`, `4` for `c64_d=3`).
+    d32: u32 = 0,
+    /// Optional override for `B > 32` (`0` = inherit `cfg.sharedCapFor(64)` / `TF_THOR_V14_DSPARK_C64_DEPTH`).
+    d64: u32 = 0,
+    /// Minimum batch width kept in uniform-B graph mode when adaptive depth is active (`B=1` remains dynamic solo).
+    min_uniform_b: u32 = 2,
+
+    pub fn parse(raw: ?[]const u8) AdaptiveDepthPolicy {
+        const s = raw orelse return .{};
+        const t = std.mem.trim(u8, s, " \t\r\n");
+        if (t.len == 0 or std.mem.eql(u8, t, "0") or std.mem.eql(u8, t, "false") or std.mem.eql(u8, t, "off")) {
+            return .{};
+        }
+        if (std.mem.eql(u8, t, "1") or std.mem.eql(u8, t, "true") or std.mem.eql(u8, t, "on")) {
+            return .{ .enabled = true };
+        }
+        var it = std.mem.splitScalar(u8, t, ',');
+        var vals: [4]u32 = .{ 0, 0, 0, 0 };
+        var n: usize = 0;
+        while (it.next()) |part| {
+            if (n >= 4) return .{};
+            const p = std.mem.trim(u8, part, " \t");
+            const v = std.fmt.parseInt(u32, p, 10) catch return .{};
+            if (v == 0 or v > 15) return .{};
+            vals[n] = v;
+            n += 1;
+        }
+        if (n == 3) {
+            return .{ .enabled = true, .d8 = vals[0], .d16 = vals[1], .d32 = vals[2], .d64 = 0 };
+        }
+        if (n == 4) {
+            return .{ .enabled = true, .d8 = vals[0], .d16 = vals[1], .d32 = vals[2], .d64 = vals[3] };
+        }
+        return .{};
+    }
+
+    pub fn fromEnv() AdaptiveDepthPolicy {
+        const raw = std.c.getenv("TF_THOR_V15_ADAPTIVE_DEPTH") orelse return .{};
+        return parse(std.mem.span(raw));
+    }
+
+    pub fn effectiveUniformMinB(self: AdaptiveDepthPolicy, cfg_uniform_min_b: u32) u32 {
+        if (cfg_uniform_min_b == 0) return 0;
+        if (!self.enabled) return cfg_uniform_min_b;
+        return @max(@as(u32, 2), @min(cfg_uniform_min_b, self.min_uniform_b));
+    }
+
+    pub fn isUniform(self: AdaptiveDepthPolicy, cfg_uniform_min_b: u32, live: usize) bool {
+        const min_b = self.effectiveUniformMinB(cfg_uniform_min_b);
+        return min_b > 0 and live >= min_b;
+    }
+
+    pub fn depthCapFor(self: AdaptiveDepthPolicy, cfg: *const @import("config.zig").Config, live: usize) u32 {
+        if (!self.enabled or live <= 1) {
+            const ladder_cap = cfg.sharedCapFor(live);
+            return if (ladder_cap > 0) @min(ladder_cap, cfg.most_drafts) else cfg.most_drafts;
+        }
+        const base_c64_raw = cfg.sharedCapFor(64);
+        const c64_d: u32 = if (self.d64 > 0)
+            self.d64
+        else if (base_c64_raw > 0)
+            base_c64_raw
+        else
+            2;
+        const target_d: u32 = if (live > 32)
+            c64_d
+        else if (live > 16)
+            (if (self.d32 > 0) self.d32 else @max(@as(u32, 3), @min(@as(u32, 4), c64_d + 1)))
+        else if (live > 8)
+            self.d16
+        else
+            self.d8;
+        return @min(target_d, cfg.most_drafts);
+    }
+};
+
 /// Trim draft prefixes by landing probability to the shared width with the most expected tokens a ms.
 pub fn allocate(e: *Engine, plans: []Plan) !void {
+    return allocateWithPolicy(e, plans, AdaptiveDepthPolicy.fromEnv());
+}
+
+pub fn allocateWithPolicy(e: *Engine, plans: []Plan, policy: AdaptiveDepthPolicy) !void {
     plainCopies(e, plans);
     if (e.trim) |t| return trimmed(e, plans, t);
     const a = e.arena.allocator();
+    const explicit = e.cfg.draft_confidence != null;
+    if (policy.isUniform(e.cfg.uniform_shared_min_b, plans.len) and !explicit) {
+        return allocateUniformWithPolicy(e, plans, policy);
+    }
     const fixed = try a.alloc(u32, plans.len);
     const probs = try a.alloc([]const f64, plans.len);
     const cuts = try a.alloc(?usize, plans.len); // the cut each plan's chances hook marked, committed with its cache
@@ -301,7 +396,6 @@ pub fn allocate(e: *Engine, plans: []Plan) !void {
         p.stream.draft_chances_cut = if (mark) |first| @min(first, chances.len) else null;
     };
     const untimed: @import("table.zig").Table = .{};
-    const explicit = e.cfg.draft_confidence != null;
     const live = plans.len == 1 and lone_costs.enabled(e, plans[0]);
     if (live and !plans[0].stream.prices_seeded) {
         const s = plans[0].stream;
@@ -352,8 +446,58 @@ pub fn allocate(e: *Engine, plans: []Plan) !void {
         if (before > 0) try @import("context_copy.zig").extend(e, p, copy);
         if (p.context_copy) {
             p.copy_trusted = trustedCopy(p.stream);
-            return allocate(e, plans);
+            return allocateWithPolicy(e, plans, policy);
         }
+    }
+    const rows = try a.alloc(Value, plans.len);
+    for (rows, plans) |*r, p| {
+        const pair = try a.alloc(Value, 2);
+        pair[0] = trail.str(@tagName(p.kind));
+        pair[1] = trail.int(p.count());
+        r.* = .{ .list = pair };
+    }
+    try trail.event(e, &.{ f("ev", trail.str("alloc")), f("plans", .{ .list = rows }) });
+}
+
+/// Uniform per-stream verify depth for wide batched drafters (V14-W15B + V15-C5 adaptive drain-tail):
+/// keeps every active lane at 1 deterministic uniform depth per `B` (honoring forced rows, batch_rows,
+/// and per-stream held/copy lengths) so SharedKey graph cache sees 1 steady verify shape per `B` without thrash.
+fn allocateUniformWithPolicy(e: *Engine, plans: []Plan, policy: AdaptiveDepthPolicy) !void {
+    const a = e.arena.allocator();
+    const cap_d: u32 = policy.depthCapFor(e.cfg, plans.len);
+    var fixed_rows: u64 = 0;
+    var n_drafted: u64 = 0;
+    for (plans) |p| {
+        const n = p.count();
+        if (p.kind == .forced) {
+            fixed_rows += 1 + @as(u64, n);
+        } else {
+            fixed_rows += 1;
+            if (n > 0) n_drafted += 1;
+        }
+    }
+    const max_rows: u64 = @max(@as(u64, plans.len), @as(u64, e.cfg.batch_rows));
+    const budget_cap: u32 = if (n_drafted > 0)
+        @intCast(@min(@as(u64, cap_d), (max_rows -| fixed_rows) / n_drafted))
+    else
+        0;
+    for (plans) |*p| {
+        if (e.cfg.allocate_shared_drafts) {
+            // Clear cached per-stream chances so a later transition below uniform_shared_min_b
+            // prices cleanly from empirical rates rather than stale uniform placeholders.
+            p.stream.draft_chances.clearRetainingCapacity();
+            p.stream.draft_chances_cut = null;
+        }
+        if (p.kind == .forced or p.count() == 0) continue;
+        const c: u32 = @min(@as(u32, @intCast(p.count())), budget_cap);
+        if (p.kind == .head) {
+            p.stream.granted = c;
+            if (e.cfg.granted_depth) {
+                p.stream.grant_short = c < p.count();
+                p.stream.grant_gain = @as(f64, @floatFromInt(c));
+            }
+        }
+        if (c != p.count()) try cut.prefix(a, p, c);
     }
     const rows = try a.alloc(Value, plans.len);
     for (rows, plans) |*r, p| {
@@ -532,6 +676,76 @@ test "a copy is trusted after a long match, or out of the prompt early in the re
     try std.testing.expect(trustedCopy(&s)); // out of the prompt, the reply not begun
     for (0..early_reply) |_| try s.context.append(a, 7);
     try std.testing.expect(!trustedCopy(&s)); // out of the prompt, past the reply's first tokens
+}
+
+test "V15-C5 adaptive depth policy: deterministic schedule across B=1..64, V14 fallback, and custom tuples" {
+    const a = std.testing.allocator;
+    const Cfg = @import("config.zig");
+
+    // 1. Default / "0" / invalid -> disabled (100% V14 W15D fallback)
+    try std.testing.expect(!AdaptiveDepthPolicy.parse(null).enabled);
+    try std.testing.expect(!AdaptiveDepthPolicy.parse("0").enabled);
+    try std.testing.expect(!AdaptiveDepthPolicy.parse("false").enabled);
+    try std.testing.expect(!AdaptiveDepthPolicy.parse("off").enabled);
+    try std.testing.expect(!AdaptiveDepthPolicy.parse("bogus").enabled);
+    try std.testing.expect(!AdaptiveDepthPolicy.parse("6,4").enabled);
+    try std.testing.expect(!AdaptiveDepthPolicy.parse("6,4,3,2,1").enabled);
+    try std.testing.expect(!AdaptiveDepthPolicy.parse("0,4,3,2").enabled);
+    try std.testing.expect(!AdaptiveDepthPolicy.parse("16,4,3,2").enabled);
+
+    // 2. Enabled ("1") + explicit tuple parsing
+    const p_on = AdaptiveDepthPolicy.parse("1");
+    try std.testing.expect(p_on.enabled);
+    try std.testing.expectEqual(@as(u32, 6), p_on.d8);
+    try std.testing.expectEqual(@as(u32, 4), p_on.d16);
+    try std.testing.expectEqual(@as(u32, 0), p_on.d32);
+    try std.testing.expectEqual(@as(u32, 0), p_on.d64);
+
+    const p_custom = AdaptiveDepthPolicy.parse("7, 5, 4, 3");
+    try std.testing.expect(p_custom.enabled);
+    try std.testing.expectEqual(@as(u32, 7), p_custom.d8);
+    try std.testing.expectEqual(@as(u32, 5), p_custom.d16);
+    try std.testing.expectEqual(@as(u32, 4), p_custom.d32);
+    try std.testing.expectEqual(@as(u32, 3), p_custom.d64);
+
+    // 3. Sweep B = 1..64 with c64_d = 2 (V14 W15D default) and c64_d = 3
+    for ([_]u32{ 2, 3 }) |c64_d| {
+        var cfg = try Cfg.Config.init(a, .{
+            .exact_width = 16,
+            .drafts = 15,
+            .shared_depth_ladder = .{ 15, 7, 5, 4, 4, c64_d },
+            .uniform_shared_min_b = 8,
+            .batch_rows = 512,
+            .max_streams = 64,
+        }, 16, 15);
+        defer cfg.deinit(a);
+
+        const p_off: AdaptiveDepthPolicy = .{};
+        for (1..65) |b| {
+            // Disabled matches cfg.sharedCapFor(b) identically
+            try std.testing.expectEqual(cfg.sharedCapFor(b), p_off.depthCapFor(&cfg, b));
+            try std.testing.expectEqual(b >= 8, p_off.isUniform(cfg.uniform_shared_min_b, b));
+
+            // Enabled keeps B=2..64 uniform (zero conf_m graph churn in drain tail) and B=1 solo dynamic
+            try std.testing.expectEqual(b >= 2, p_on.isUniform(cfg.uniform_shared_min_b, b));
+            const got = p_on.depthCapFor(&cfg, b);
+            const exp: u32 = if (b == 1)
+                15
+            else if (b <= 8)
+                6
+            else if (b <= 16)
+                4
+            else if (b <= 32)
+                (if (c64_d == 2) @as(u32, 3) else @as(u32, 4))
+            else
+                c64_d;
+            try std.testing.expectEqual(exp, got);
+        }
+    }
+
+    // 4. Disabled uniform_shared_min_b=0 stays non-uniform even when adaptive flag is set
+    try std.testing.expect(!p_on.isUniform(0, 64));
+    try std.testing.expect(!p_on.isUniform(0, 8));
 }
 
 /// The head's chance for each held draft, else chain chances from the stream's per-depth acceptance.

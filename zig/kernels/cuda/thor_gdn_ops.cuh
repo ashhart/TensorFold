@@ -108,6 +108,12 @@ __device__ __forceinline__ float sqrt_(float x) {
   asm("mul.ftz.f32 %0, %1, 0f3F000000;" : "=f"(h) : "f"(r));
   return fma_(fma_(-s, s, x), h, s);
 }
+// <=0.5 ULP 1/sqrt(x) via MUFU.RSQ + 1 Newton-Raphson step (1 MUFU vs 2 MUFU for rcp_(sqrt_(x))).
+__device__ __forceinline__ float rsqrt_(float x) {
+  float r;
+  asm("rsqrt.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(x));
+  return fma_(fma_(-x, __fmul_rn(r, r), 1.0f), __fmul_rn(0.5f, r), r);
+}
 __device__ __forceinline__ float sigmoid_(float x) { return rcp_(1.0f + expf(-x)); }
 __device__ __forceinline__ float softplusf_(float x) { return x > 20.0f ? x : log1pf(expf(x)); }
 __device__ __forceinline__ uint32_t h2(float a, float b) {
@@ -190,6 +196,16 @@ __device__ __forceinline__ void ld32(uint32_t t, uint32_t (&v)[32]) {
         "=r"(v[9]), "=r"(v[10]), "=r"(v[11]), "=r"(v[12]), "=r"(v[13]), "=r"(v[14]), "=r"(v[15]), "=r"(v[16]),
         "=r"(v[17]), "=r"(v[18]), "=r"(v[19]), "=r"(v[20]), "=r"(v[21]), "=r"(v[22]), "=r"(v[23]), "=r"(v[24]),
         "=r"(v[25]), "=r"(v[26]), "=r"(v[27]), "=r"(v[28]), "=r"(v[29]), "=r"(v[30]), "=r"(v[31])
+      : "r"(t)
+      : "memory");
+  asm volatile("tcgen05.wait::ld.sync.aligned;\n" ::: "memory");
+}
+__device__ __forceinline__ void ld16(uint32_t t, uint32_t (&v)[16]) {
+  asm volatile(
+      "tcgen05.ld.sync.aligned.32x32b.x16.b32 {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, "
+      "[%16];\n"
+      : "=r"(v[0]), "=r"(v[1]), "=r"(v[2]), "=r"(v[3]), "=r"(v[4]), "=r"(v[5]), "=r"(v[6]), "=r"(v[7]), "=r"(v[8]),
+        "=r"(v[9]), "=r"(v[10]), "=r"(v[11]), "=r"(v[12]), "=r"(v[13]), "=r"(v[14]), "=r"(v[15])
       : "r"(t)
       : "memory");
   asm volatile("tcgen05.wait::ld.sync.aligned;\n" ::: "memory");
@@ -483,7 +499,7 @@ __device__ __forceinline__ uint32_t bf2_pack(float a, float b) {
   return d;
 }
 
-// Fast fused 4-tap causal conv + SiLU (unrounded f32; caller packs pairs with hardware bf2_pack -> 2x fewer insts!).
+// Fast fused 4-tap causal conv + SiLU (unrounded f32; avoids tanh.approx negative-tail catastrophic cancellation).
 __device__ __forceinline__ float conv4_silu_f32(float x0, float x1, float x2, float x3, float w0, float w1, float w2,
                                                 float w3, bool valid) {
   float acc = __fmul_rn(w0, x0);
@@ -548,18 +564,60 @@ __device__ __forceinline__ size_t sf_swizzle_128x4(long long row, int col, int c
   return ((((size_t)(row >> 7) * (size_t)(cp >> 2) + (size_t)(col >> 2)) << 9) +
           ((size_t)(row & 31) << 4) + ((size_t)((row >> 5) & 3) << 2) + (size_t)(col & 3));
 }
-// Hardware FP32x2 -> E4M3FNx2 (satfinite) & BF16x8 absmax matching thor_lane.cu:tf_thor_lane_quant_mxfp8 bit-for-bit.
-__device__ __forceinline__ uint16_t f2_to_e4m3x2(float a, float b) {
-  uint16_t h;
-  asm("cvt.rn.satfinite.e4m3x2.f32 %0, %2, %1;\n" : "=h"(h) : "f"(a), "f"(b));
-  return h;
+// Hardware FP32x4 -> E4M3FNx4 (satfinite) packed directly into one u32 via mov.b32 (zero shift+OR packing).
+__device__ __forceinline__ uint32_t f4_to_e4m3x4(float a, float b, float c, float d) {
+  uint32_t out;
+  asm("{\n\t.reg .b16 lo, hi;\n\t"
+      "cvt.rn.satfinite.e4m3x2.f32 lo, %2, %1;\n\t"
+      "cvt.rn.satfinite.e4m3x2.f32 hi, %4, %3;\n\t"
+      "mov.b32 %0, {lo, hi};\n\t}\n"
+      : "=r"(out)
+      : "f"(a), "f"(b), "f"(c), "f"(d));
+  return out;
 }
-__device__ __forceinline__ float blk8_bf16_absmax(uint32_t u0, uint32_t u1, uint32_t u2, uint32_t u3) {
-  uint32_t m0, m1, m;
-  asm("max.bf16x2 %0, %1, %2;\n" : "=r"(m0) : "r"(u0 & 0x7FFF7FFFu), "r"(u1 & 0x7FFF7FFFu));
-  asm("max.bf16x2 %0, %1, %2;\n" : "=r"(m1) : "r"(u2 & 0x7FFF7FFFu), "r"(u3 & 0x7FFF7FFFu));
-  asm("max.bf16x2 %0, %1, %2;\n" : "=r"(m) : "r"(m0), "r"(m1));
-  return fmaxf(__uint_as_float(m << 16), __uint_as_float(m & 0xFFFF0000u));
+// Direct FP32 register -> OCP MXFP8 32-elem block quantizer & streaming emitter (4 consecutive lanes per 32-elem block).
+// Takes pre-ri values t[8] and positive row RMS scale ri > 0, factoring ri out of the 8 per-element multiplies:
+//   amax(ri * t) = ri * amax(t),  (t[k] * ri) * inv_scale = t[k] * (ri * inv_scale)
+// Eliminates all 3x BF16 pack/unpack round-trips, blk8_bf16_absmax, ldexpf, and 8 FP32 FMULs/row.
+template <int K_OUT>
+__device__ __forceinline__ void mxfp8_quant_emit_row_4lane(const float (&t)[8], float ri, bool emit, long long row,
+                                                           int hv, int g16, uint8_t* __restrict__ out_mx8_q,
+                                                           uint8_t* __restrict__ out_mx8_sf) {
+  constexpr int CP_MX8 = K_OUT >> 5;
+  const float m01 = fmaxf(fabsf(t[0]), fabsf(t[1]));
+  const float m23 = fmaxf(fabsf(t[2]), fabsf(t[3]));
+  const float m45 = fmaxf(fabsf(t[4]), fabsf(t[5]));
+  const float m67 = fmaxf(fabsf(t[6]), fabsf(t[7]));
+  float amax = fmaxf(fmaxf(m01, m23), fmaxf(m45, m67));
+  const float ri_div_448 = __fmul_rn(ri, 1.0f / 448.0f);
+  amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, 1));
+  amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, 2));
+  uint32_t e = 127u;
+  float inv_scale = 1.0f;
+  if (amax > 0.0f) {
+    const float ratio = __fmul_rn(amax, ri_div_448);
+    const uint32_t bits = __float_as_uint(ratio);
+    e = ((bits + 0x007FFFFFu) >> 23) & 0xFFu;
+    // Lower bound 21 prevents ri * 2^(127-e) overflow (0 * Inf = NaN) on ultra-subnormal <2.7e-30 noise for ri <= 2^20.
+    e = min(max(e, 21u), 254u);
+    // 0x00400000u == exact IEEE-754 subnormal 2^-127 (bit-identical to ldexpf(1.0f, -127), zero branch/lib call).
+    inv_scale = (e <= 253u) ? __uint_as_float((254u - e) << 23) : __uint_as_float(0x00400000u);
+  }
+  const float q_scale = __fmul_rn(ri, inv_scale);
+  const uint32_t w0 = f4_to_e4m3x4(__fmul_rn(t[0], q_scale), __fmul_rn(t[1], q_scale),
+                                   __fmul_rn(t[2], q_scale), __fmul_rn(t[3], q_scale));
+  const uint32_t w1 = f4_to_e4m3x4(__fmul_rn(t[4], q_scale), __fmul_rn(t[5], q_scale),
+                                   __fmul_rn(t[6], q_scale), __fmul_rn(t[7], q_scale));
+  const uint32_t e_1 = __shfl_xor_sync(0xffffffffu, e, 4);
+  const uint32_t e_01 = e | (e_1 << 8);
+  const uint32_t e_23 = __shfl_xor_sync(0xffffffffu, e_01, 8);
+  const uint32_t sf4 = e_01 | (e_23 << 16);
+  if (emit) {
+    st_cs_u2(out_mx8_q + (size_t)row * K_OUT + hv * DV + 8 * g16, make_uint2(w0, w1));
+    if (g16 == 0) {
+      st_cs_u32(out_mx8_sf + sf_swizzle_128x4(row, hv * 4, CP_MX8), sf4);
+    }
+  }
 }
 __device__ __forceinline__ uint4 ld_cs_u4(const void* src) {
   uint4 v;

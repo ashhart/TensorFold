@@ -2,6 +2,7 @@
 const std = @import("std");
 const lanes = @import("lanes");
 const snap = @import("cuda_snap.zig");
+const kvl = @import("cuda_kv_lanes.zig");
 const parts = @import("cuda_batch_state.zig");
 
 /// Marks inside a chunk kept without cutting the pass (TF_FLASHNEXT_KEEP_INPASS=0: cut there), read once at load.
@@ -86,9 +87,10 @@ pub fn Snaps(comptime Cuda: type) type {
         pub fn resumeKept(self: *Cuda, s: *lanes.Stream, l: anytype, len: usize) !void {
             const saved = s.reuse.saved orelse return;
             const kept: *snap.Snap = @ptrCast(@alignCast(saved));
+            const zero_gap = kvl.v151C64ZeroGap();
             if (kept.at != s.reuse.at or kept.at == 0 or kept.at >= len) {
                 s.reuse_failed = true;
-            } else if (if (self.ranks) |r| r.restore(&l.seq, if (l.draft) |*d| d else null, kept) else snap.restore(self.stream, &l.seq, if (l.draft) |*d| d else null, kept)) |_| {
+            } else if (if (self.ranks) |r| r.restore(&l.seq, if (l.draft) |*d| d else null, kept) else snap.restoreMode(self.stream, &l.seq, if (l.draft) |*d| d else null, kept, !zero_gap, zero_gap)) |_| {
                 l.filled = kept.at;
                 s.cached = @intCast(kept.at);
             } else |err| switch (err) {
@@ -102,7 +104,8 @@ pub fn Snaps(comptime Cuda: type) type {
             const s: *lanes.Stream = @ptrCast(@alignCast(owner orelse return error.NoStream));
             const l = try self.lane(s);
             if (self.ranks) |r| return r.restore(&l.seq, if (l.draft) |*d| d else null, @ptrCast(@alignCast(saved)));
-            try snap.restore(self.stream, &l.seq, if (l.draft) |*d| d else null, @ptrCast(@alignCast(saved)));
+            const zero_gap = kvl.v151C64ZeroGap();
+            try snap.restoreMode(self.stream, &l.seq, if (l.draft) |*d| d else null, @ptrCast(@alignCast(saved)), !zero_gap, zero_gap);
         }
 
         pub fn drop(ptr: *anyopaque, saved: *anyopaque) void {

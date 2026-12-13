@@ -6,17 +6,25 @@ const Engine = @import("engine.zig").Engine;
 const depth = @import("depth.zig");
 
 pub fn budgets(e: *Engine, plans: []const win.Plan, heads: []const usize, out: []i64) !void {
+    return budgetsWithPolicy(e, plans, heads, out, win.AdaptiveDepthPolicy.fromEnv());
+}
+
+pub fn budgetsWithPolicy(e: *Engine, plans: []const win.Plan, heads: []const usize, out: []i64, policy: win.AdaptiveDepthPolicy) !void {
     const a = e.arena.allocator();
     const fixed = try a.alloc(u32, plans.len);
     const probs = try a.alloc([]const f64, plans.len);
     const neural = try a.alloc(bool, plans.len);
     const sampled = win.anySampled(plans);
-    const limits = try costLimits(e, plans, heads, sampled, out);
     var live: usize = 0;
     for (plans) |p| if (!p.stream.finished and !p.stream.paused) {
         live += 1;
     };
-    const ladder_cap = e.cfg.sharedCapFor(live);
+    const uniform = policy.isUniform(e.cfg.uniform_shared_min_b, live);
+    const limits = if (uniform) null else try costLimits(e, plans, heads, sampled, out);
+    const ladder_cap = if (uniform) policy.depthCapFor(e.cfg, live) else e.cfg.sharedCapFor(live);
+    const caps = try a.alloc(u32, if (uniform) plans.len else 0);
+    if (uniform) @memset(caps, 0);
+    var n_copy: u64 = 0;
     for (plans, fixed, probs, neural, 0..) |p, *fx, *pr, *head, i| {
         const s = p.stream;
         fx.* = @intFromBool(!s.finished and !s.paused);
@@ -29,8 +37,11 @@ pub fn budgets(e: *Engine, plans: []const win.Plan, heads: []const usize, out: [
         }
         const copy = try win.copyProposal(e, s);
         if (copy.tokens.len > 0) {
-            const rate = if (e.cfg.own_copy_rates) win.copiedRate(e, s, copy.recalled) else e.cfg.copy_rate;
-            pr.* = try alloc.chainProbabilities(a, &.{rate}, copy.tokens.len);
+            n_copy += 1;
+            if (!uniform) {
+                const rate = if (e.cfg.own_copy_rates) win.copiedRate(e, s, copy.recalled) else e.cfg.copy_rate;
+                pr.* = try alloc.chainProbabilities(a, &.{rate}, copy.tokens.len);
+            }
             continue;
         }
         if (!s.drafts) continue;
@@ -40,6 +51,10 @@ pub fn budgets(e: *Engine, plans: []const win.Plan, heads: []const usize, out: [
         const most = @min(cap, shared, chain, e.cfg.most_drafts, if (limits) |l| l.depths[i] else e.cfg.most_drafts, @as(u32, @intCast(@max(0, s.draftRoom() - 1))));
         if (most == 0) continue;
         head.* = true;
+        if (uniform) {
+            caps[i] = most;
+            continue;
+        }
         const cached = s.draft_chances.items;
         // a legacy cap prices by the rule's rates; a cut never starts the tail, so the measured prefix prices the rest
         const known = @min(s.draft_chances_cut orelse cached.len, cached.len, most);
@@ -59,6 +74,24 @@ pub fn budgets(e: *Engine, plans: []const win.Plan, heads: []const usize, out: [
     }
     if (live == 0) {
         @memset(out, 0);
+        return;
+    }
+    if (uniform) {
+        var fixed_rows: u64 = 0;
+        var n_neural: u64 = 0;
+        for (fixed, neural) |fx, is_head| {
+            fixed_rows += fx;
+            n_neural += @intFromBool(is_head);
+        }
+        const n_slots = n_neural + n_copy;
+        const max_rows: u64 = @max(@as(u64, live), @as(u64, e.cfg.batch_rows));
+        const per_lane: u32 = if (n_slots > 0)
+            @intCast(@min(@as(u64, e.cfg.most_drafts), (max_rows -| fixed_rows) / n_slots))
+        else
+            0;
+        for (heads, out) |i, *budget| {
+            budget.* = if (neural[i]) @min(caps[i], per_lane) else 0;
+        }
         return;
     }
     const paired = e.rule.sharedPrice(live, sampled);
@@ -96,6 +129,27 @@ fn costLimits(e: *Engine, plans: []const win.Plan, heads: []const usize, sampled
     } else try e.rule.budgets(who, probe, sampled, out);
     const limits = try a.alloc(u32, plans.len);
     @memset(limits, e.cfg.most_drafts);
+    // Batched drafters (`draft_streams == true`, no separate `hold_costs` table) read drafter weights 1x across all
+    // active streams in the round. When at least one peer is drafting, never lock live peers into serial zero-grant
+    // plain backoff (`probePlain` 8..64 rounds): lift their cap to slack so `allocateDrafts` prices every stream
+    // fairly on its acceptance curve (`0` starved streams at C=64).
+    if (e.cfg.draft_streams and e.cfg.granted_depth and e.cfg.plain_guard and heads.len >= 2 and e.rule.k.hold_costs.len == 0) {
+        var any_positive = false;
+        for (out) |d| if (d > 0) {
+            any_positive = true;
+            break;
+        };
+        if (any_positive) {
+            const lift: i64 = @intCast(@min(e.cfg.most_drafts, @max(@as(u32, 1), e.cfg.k.draft_slack)));
+            for (heads, who, out) |i, w, *d| {
+                if (d.* != 0) continue;
+                const s = plans[i].stream;
+                if (s.finished or s.paused or !s.drafts or s.force.items.len > 0) continue;
+                if (s.draftRoom() <= 1) continue;
+                if ((w.granted orelse 1) == 0) d.* = lift;
+            }
+        }
+    }
     for (heads, out) |i, d| limits[i] = @intCast(@max(0, d));
     return .{ .depths = limits, .who = who };
 }
@@ -264,5 +318,255 @@ test "shared draft prices: batch-scaled depth ladder caps C1-2->7, C3-4->3, C5-8
     for ([_][2]usize{ .{ 2, 7 }, .{ 4, 3 }, .{ 8, 2 }, .{ 16, 1 } }) |case| {
         try budgets(&e, plans[0..case[0]], heads[0..case[0]], out[0..case[0]]);
         for (out[0..case[0]]) |got| try std.testing.expectEqual(@as(i64, @intCast(case[1])), got);
+    }
+}
+
+test "V14-P1 shared draft prices: batched=true eliminates C=64 starvation cliff vs batched=false" {
+    const a = std.testing.allocator;
+    const Cfg = @import("config.zig");
+    const S = @import("stream.zig").Stream;
+    const n_streams: usize = 64;
+    const shared_costs = [_]Cfg.Cost{
+        .{ .width = 1, .ms = 12.0 },
+        .{ .width = 64, .ms = 68.0 },
+        .{ .width = 128, .ms = 80.0 },
+        .{ .width = 256, .ms = 104.0 },
+        .{ .width = 320, .ms = 116.0 },
+    };
+
+    var starved_serial: usize = 0;
+    var starved_batched: usize = 0;
+    for ([_]bool{ false, true }) |is_batched| {
+        var cfg = try Cfg.Config.init(a, .{
+            .exact_width = 16,
+            .drafts = 15,
+            .draft_probabilities = true,
+            .granted_depth = true,
+            .plain_guard = true,
+            .draft_streams = is_batched,
+            .fixed_draft_block = true,
+            .draft_slack = 4,
+            .shared_costs = &shared_costs,
+            .shared_depth_ladder = .{ 15, 7, 5, 4, 4, 4 },
+            .batch_rows = 320,
+            .max_streams = 64,
+        }, 16, 15);
+        defer cfg.deinit(a);
+        var fake: @import("fake.zig").Fake = .{ .gpa = a };
+        defer fake.deinit();
+        var clock: @import("fake.zig").FixedClock = .{};
+        var e = Engine.init(a, &cfg, fake.backend(), clock.clock());
+        defer e.deinit();
+
+        var ss: [n_streams]S = undefined;
+        var plans: [n_streams]win.Plan = undefined;
+        var heads: [n_streams]usize = undefined;
+        var out: [n_streams]i64 = undefined;
+        for (0..n_streams) |i| {
+            ss[i] = try S.init(a, .{ .id = "c64", .prompt = &.{ 7, 13, 29 }, .max_new = 128 });
+            try ss[i].draft_chances.appendSlice(a, &.{ 0.88, 0.72, 0.58, 0.45 });
+            // Simulate half the cohort hitting an early zero-grant round (triggers probePlain backoff on serial drafter)
+            ss[i].granted = if (i % 2 == 0) 3 else 0;
+            plans[i] = .{ .stream = &ss[i], .position = 0, .kind = .none };
+            heads[i] = i;
+        }
+        defer for (&ss) |*s| s.deinit(a);
+
+        // Two rounds: round 1 puts zero-grant streams into probePlain backoff on serial; round 2 shows starvation vs batched fairness
+        try budgets(&e, &plans, &heads, &out);
+        try budgets(&e, &plans, &heads, &out);
+
+        var zeros: usize = 0;
+        for (out) |b| if (b == 0) {
+            zeros += 1;
+        };
+        if (is_batched) starved_batched = zeros else starved_serial = zeros;
+    }
+    try std.testing.expect(starved_serial > 0);
+    try std.testing.expectEqual(@as(usize, 0), starved_batched);
+}
+
+test "V14-P1B uniform shared depth produces 1 constant total_verify_rows across heterogeneous C=64 streams while honoring draftRoom and batch_rows" {
+    const a = std.testing.allocator;
+    const Cfg = @import("config.zig");
+    const S = @import("stream.zig").Stream;
+    const n_streams: usize = 64;
+    const shared_costs = [_]Cfg.Cost{
+        .{ .width = 1, .ms = 12.0 },
+        .{ .width = 64, .ms = 68.0 },
+        .{ .width = 128, .ms = 80.0 },
+        .{ .width = 192, .ms = 92.0 },
+        .{ .width = 256, .ms = 104.0 },
+        .{ .width = 320, .ms = 116.0 },
+    };
+
+    var cfg = try Cfg.Config.init(a, .{
+        .exact_width = 16,
+        .drafts = 15,
+        .allocate_shared_drafts = true,
+        .draft_probabilities = true,
+        .granted_depth = true,
+        .plain_guard = true,
+        .draft_streams = true,
+        .fixed_draft_block = true,
+        .draft_slack = 15,
+        .shared_costs = &shared_costs,
+        .shared_depth_ladder = .{ 15, 7, 5, 4, 4, 3 },
+        .uniform_shared_min_b = 8,
+        .batch_rows = 512,
+        .max_streams = 64,
+    }, 16, 15);
+    defer cfg.deinit(a);
+    var fake: @import("fake.zig").Fake = .{ .gpa = a };
+    defer fake.deinit();
+    var clock: @import("fake.zig").FixedClock = .{};
+    var e = Engine.init(a, &cfg, fake.backend(), clock.clock());
+    defer e.deinit();
+
+    var ss: [n_streams]S = undefined;
+    var plans: [n_streams]win.Plan = undefined;
+    var heads: [n_streams]usize = undefined;
+    var out: [n_streams]i64 = undefined;
+    for (0..n_streams) |i| {
+        ss[i] = try S.init(a, .{ .id = "u64", .prompt = &.{ 7, 13, 29 }, .max_new = 128 });
+        // Wildly heterogeneous cached confidences & initial held depths (simulating Round 0 open.zig + conf_m variance)
+        const base_p: f64 = 0.25 + 0.01 * @as(f64, @floatFromInt(i % 64));
+        try ss[i].draft_chances.appendSlice(a, &.{ base_p, base_p * 0.6, base_p * 0.3, base_p * 0.1 });
+        ss[i].granted = @as(u32, @intCast(i % 4));
+        plans[i] = .{ .stream = &ss[i], .position = 0, .kind = .head, .held = @intCast(3 + (i % 5)) };
+        heads[i] = i;
+    }
+    defer for (&ss) |*s| s.deinit(a);
+
+    // 1. win.allocate snaps all heterogeneous plans cleanly to uniform ladder depth 3 -> total_verify_rows = 64 * 4 = 256!
+    try win.allocate(&e, &plans);
+    var total_rows: usize = 0;
+    for (plans) |p| {
+        try std.testing.expectEqual(@as(usize, 3), p.count());
+        total_rows += 1 + p.count();
+    }
+    try std.testing.expectEqual(@as(usize, 256), total_rows);
+
+    // 2. shared_drafts.budgets assigns exact uniform depth 3 to every active lane (zero variance across streams)
+    try budgets(&e, &plans, &heads, &out);
+    for (out) |d| try std.testing.expectEqual(@as(i64, 3), d);
+
+    // 3. Per-slot draftRoom cap honored cleanly for a finishing stream (max_new=2 -> draftRoom=2 -> depth=1)
+    ss[63].max_new = 2;
+    try budgets(&e, &plans, &heads, &out);
+    for (out[0..63]) |d| try std.testing.expectEqual(@as(i64, 3), d);
+    try std.testing.expectEqual(@as(i64, 1), out[63]);
+
+    // 4. Tight batch_rows budget (192 -> 64 fixed + 64 * 2 drafts) caps all lanes uniformly at 2
+    cfg.batch_rows = 192;
+    ss[63].max_new = 128;
+    try budgets(&e, &plans, &heads, &out);
+    for (out) |d| try std.testing.expectEqual(@as(i64, 2), d);
+}
+
+test "V15-C5 dynamic drain-tail depth escalation: deterministic B=64..1 alignment and zero graph bucket explosion" {
+    const a = std.testing.allocator;
+    const Cfg = @import("config.zig");
+    const S = @import("stream.zig").Stream;
+    const n_streams: usize = 64;
+    const shared_costs = [_]Cfg.Cost{
+        .{ .width = 1, .ms = 12.0 },
+        .{ .width = 64, .ms = 68.0 },
+        .{ .width = 128, .ms = 80.0 },
+        .{ .width = 192, .ms = 92.0 },
+        .{ .width = 256, .ms = 104.0 },
+        .{ .width = 320, .ms = 116.0 },
+    };
+
+    const GraphShape = struct { lanes: usize, total_rows: usize, widest: usize };
+    const policy = win.AdaptiveDepthPolicy.parse("1");
+
+    for ([_]u32{ 2, 3 }) |c64_d| {
+        var cfg = try Cfg.Config.init(a, .{
+            .exact_width = 16,
+            .drafts = 15,
+            .allocate_shared_drafts = true,
+            .draft_probabilities = true,
+            .granted_depth = true,
+            .plain_guard = true,
+            .draft_streams = true,
+            .fixed_draft_block = true,
+            .draft_slack = 15,
+            .shared_costs = &shared_costs,
+            .shared_depth_ladder = .{ 15, 7, 5, 4, 4, c64_d },
+            .uniform_shared_min_b = 8,
+            .batch_rows = 512,
+            .max_streams = 64,
+        }, 16, 15);
+        defer cfg.deinit(a);
+        var fake: @import("fake.zig").Fake = .{ .gpa = a };
+        defer fake.deinit();
+        var clock: @import("fake.zig").FixedClock = .{};
+        var e = Engine.init(a, &cfg, fake.backend(), clock.clock());
+        defer e.deinit();
+
+        var ss: [n_streams]S = undefined;
+        var plans: [n_streams]win.Plan = undefined;
+        var heads: [n_streams]usize = undefined;
+        var out: [n_streams]i64 = undefined;
+        for (0..n_streams) |i| {
+            ss[i] = try S.init(a, .{ .id = "drain", .prompt = &.{ 7, 13, 29 }, .max_new = 256 });
+            const base_p: f64 = 0.25 + 0.01 * @as(f64, @floatFromInt(i % 64));
+            try ss[i].draft_chances.appendSlice(a, &.{ base_p, base_p * 0.7, base_p * 0.4, base_p * 0.2 });
+            ss[i].granted = @as(u32, @intCast(i % 5));
+            heads[i] = i;
+        }
+        defer for (&ss) |*s| s.deinit(a);
+
+        // Drain sweep across all bucket boundaries and inside each bucket:
+        const drain_bs = [_]usize{ 64, 48, 33, 32, 24, 17, 16, 12, 9, 8, 6, 4, 2 };
+        var unique_shapes = std.AutoHashMap(GraphShape, void).init(a);
+        defer unique_shapes.deinit();
+
+        for (drain_bs) |b| {
+            const exp_d: u32 = if (b > 32)
+                c64_d
+            else if (b > 16)
+                (if (c64_d == 2) @as(u32, 3) else @as(u32, 4))
+            else if (b > 8)
+                4
+            else
+                6;
+
+            // Simulate 8 consecutive rounds at fixed `b` with varying held depths & per-stream confidences:
+            // must produce 1 IDENTICAL uniform shape every single round (zero graph bucket thrash!).
+            for (0..8) |round_idx| {
+                for (0..b) |i| {
+                    ss[i].finished = false;
+                    ss[i].paused = false;
+                    plans[i] = .{
+                        .stream = &ss[i],
+                        .position = round_idx,
+                        .kind = .head,
+                        .held = @intCast(exp_d + ((i + round_idx) % 4)),
+                    };
+                }
+                try budgetsWithPolicy(&e, plans[0..b], heads[0..b], out[0..b], policy);
+                for (out[0..b]) |d| try std.testing.expectEqual(@as(i64, exp_d), d);
+
+                try win.allocateWithPolicy(&e, plans[0..b], policy);
+                var total_rows: usize = 0;
+                var widest: usize = 0;
+                for (plans[0..b]) |p| {
+                    try std.testing.expectEqual(@as(usize, exp_d), p.count());
+                    const rows = 1 + p.count();
+                    total_rows += rows;
+                    widest = @max(widest, rows);
+                }
+                try std.testing.expectEqual(b * (exp_d + 1), total_rows);
+                try std.testing.expectEqual(@as(usize, exp_d + 1), widest);
+                try unique_shapes.put(.{ .lanes = b, .total_rows = total_rows, .widest = widest }, {});
+            }
+        }
+        // Exactly 1 graph shape per distinct `B` tested (13 shapes across 13*8 = 104 rounds -> zero graph explosion!).
+        try std.testing.expectEqual(drain_bs.len, unique_shapes.count());
+
+        // B = 1 remains dynamic solo (non-uniform), keeping full up-to-15 depth capability.
+        try std.testing.expect(!policy.isUniform(cfg.uniform_shared_min_b, 1));
     }
 }

@@ -253,7 +253,9 @@ pub const Kernels = struct {
         }
         k.thor_gdn = try thor_gdn.ThorGdn.load(d);
         errdefer if (k.thor_gdn) |*t| t.unload();
-        if (k.thor_gdn != null) std.log.info("prompt DeltaNet: thor tcgen05 chunked delta rule (cc 11.0 default; {s}=0 keeps fn_gdn_fused)", .{thor_gdn.env});
+        if (k.thor_gdn != null) {
+            std.log.info("prompt DeltaNet: thor tcgen05 chunked delta rule (cc 11.0 default; {s}=0 keeps fn_gdn_fused)", .{thor_gdn.env});
+        }
         k.thor_hc = try thor_hc.ThorHc.load(d);
         errdefer if (k.thor_hc) |*t| t.unload();
         k.thor_hc_lean = cur_cap == 110 and thor_hc.wanted(if (std.c.getenv(thor_hc.lean_env)) |v| std.mem.span(v) else null);
@@ -300,6 +302,7 @@ pub const Kernels = struct {
         errdefer if (k.gdn_recover) |*t| t.unload();
         if (k.gdn_recover) |r| std.log.info("speculative DeltaNet: Thor bit-exact Rank-1 RecoverSSM (zero spare state, commit>{d}; {s}=0 disables)", .{ r.store_above, gdn_recover.env });
         k.thor_attn_lanes = try thor_attn_lanes.AttnLanes64.load(d);
+        errdefer if (k.thor_attn_lanes) |*t| t.unload();
         if (k.thor_attn_lanes != null) std.log.info("shared attention: Thor 64-lane mixed contiguous+paged NVFP4 ({s}=0 disables)", .{thor_attn_lanes.env});
         return k;
     }

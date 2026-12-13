@@ -7,6 +7,7 @@ const wt = @import("cuda_prompt_wt.zig");
 const prompt = @import("cuda_prompt.zig");
 const taps = @import("cuda_batch_taps.zig");
 const dspark16 = @import("cuda_dspark16.zig");
+const kvl = @import("cuda_kv_lanes.zig");
 const be = lanes.backend;
 
 /// Enabled only when the loaded external drafter consumes post-L39 4-stream HC4 states (e.g. Q4-DSpark-16).
@@ -61,10 +62,20 @@ pub fn Taps(comptime Cuda: type) type {
             std.log.info("flashnext: a drafter taps {d} layers ({s} of the streams), {d} ring rows a stream", .{ plan.n, @tagName(plan.mode), plan.ring_rows });
         }
 
-        /// A new lane's ring, when a drafter taps.
+        /// A new lane's ring, when a drafter taps (V15.1 pools rings to avoid 338 MiB cuMemAlloc/cuMemFree stalls).
         pub fn attach(self: *Cuda, l: anytype) !void {
             if (!taps.on()) return;
-            var ring = try cuda.DeviceBuffer.alloc(self.engine.driver, taps.plan.ring_rows * taps.plan.rowBytes());
+            const need = taps.plan.ring_rows * taps.plan.rowBytes();
+            var ring: cuda.DeviceBuffer = blk: {
+                if (kvl.v151C64ZeroGap()) {
+                    while (self.taps_pool.pop()) |b| {
+                        if (b.len == need) break :blk b;
+                        var drop_b = b;
+                        drop_b.free();
+                    }
+                }
+                break :blk try cuda.DeviceBuffer.alloc(self.engine.driver, need);
+            };
             errdefer ring.free();
             try taps.bind(l.seq.gen, ring.ptr);
             l.taps = ring;
@@ -74,6 +85,15 @@ pub fn Taps(comptime Cuda: type) type {
             if (l.taps) |*ring| {
                 taps.unbind(l.seq.gen);
                 ring.free();
+            }
+            l.taps = null;
+        }
+
+        /// V15.1: returns the lane's tap ring to `self.taps_pool` for FIFO reuse on `self.stream` (0 `cuMemFree_v2`).
+        pub fn detachPooled(self: *Cuda, l: anytype) void {
+            if (l.taps) |*ring| {
+                taps.unbind(l.seq.gen);
+                self.taps_pool.append(self.gpa, ring.*) catch ring.free();
             }
             l.taps = null;
         }

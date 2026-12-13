@@ -104,7 +104,8 @@ fn blend(to: *?Point, v: Point) void {
 /// Explicit confidence, custom family trim and forced tokens retain their own policies.
 pub fn calibrate(e: anytype, plans: anytype) !bool {
     if (!e.cfg.timed or !e.cfg.plain_guard or e.cfg.draft_confidence != null or
-        e.trim != null or plans.len < 2 or e.cfg.shared_costs.empty()) return false;
+        e.trim != null or plans.len < 2 or e.cfg.shared_costs.empty() or
+        (e.cfg.uniform_shared_min_b > 0 and plans.len >= e.cfg.uniform_shared_min_b)) return false;
     for (plans) |p| if (p.kind == .forced or p.stream.rounds == 0) return false;
     const sampled = @import("windows.zig").anySampled(plans);
     if (!try e.rule.shared_price.due(e.gpa, plans.len, sampled)) return false;

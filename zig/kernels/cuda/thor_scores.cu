@@ -37,8 +37,8 @@ static_assert(RATIO == 4 && DI == 128 && HI == 4, "the checkpoint's indexer shap
 static_assert(Q_HALF % 1024 == 0 && K_HALF % 1024 == 0, "swizzled boxes at 1,024-byte boundaries");
 static_assert(SMEM + 1024 <= 227 * 1024, "one CTA a multiprocessor");
 
-template <bool USE_DIV>
-__device__ __forceinline__ void scores_impl(const int* __restrict__ POS0, float* __restrict__ SC, int NB, int rows,
+template <bool USE_DIV, bool OUT_BF16 = false>
+__device__ __forceinline__ void scores_impl(const int* __restrict__ POS0, void* __restrict__ SC_raw, int NB, int rows,
                                             int chunk, const CUtensorMap& tmq, const CUtensorMap& tmk) {
 #if TF_THOR_TC
   extern __shared__ __align__(1024) unsigned char sm[];
@@ -101,7 +101,8 @@ __device__ __forceinline__ void scores_impl(const int* __restrict__ POS0, float*
       bar_wait(af + 8 * b, (s >> 1) & 1);
       tc_after();
       const uint32_t tl = tm + b * N + ((uint32_t)(32 * q) << 16) + 128 * half;
-      float* out = SC + static_cast<long long>(r0 + 32 * half) * NB + blk;
+      float* out_f32 = OUT_BF16 ? nullptr : (reinterpret_cast<float*>(SC_raw) + static_cast<long long>(r0 + 32 * half) * NB + blk);
+      uint16_t* out_bf16 = OUT_BF16 ? (reinterpret_cast<uint16_t*>(SC_raw) + static_cast<long long>(r0 + 32 * half) * NB + blk) : nullptr;
 #pragma unroll 1
       for (int c = 0; c < 4; ++c) {
         uint32_t v[32];
@@ -114,7 +115,12 @@ __device__ __forceinline__ void scores_impl(const int* __restrict__ POS0, float*
 #pragma unroll
           for (int h = 0; h < HI; ++h) total = __fadd_rn(total, fmaxf(__uint_as_float(v[HI * i + h]), 0.0f));
           if (r < rows && complete > TOP && blk < complete) {
-            out[static_cast<long long>(rl) * NB] = USE_DIV ? __fdiv_rn(total, scale) : __fmul_rn(total, scale);
+            const float score = USE_DIV ? __fdiv_rn(total, scale) : __fmul_rn(total, scale);
+            if constexpr (OUT_BF16) {
+              out_bf16[static_cast<long long>(rl) * NB] = __bfloat16_as_ushort(__float2bfloat16_rn(score));
+            } else {
+              out_f32[static_cast<long long>(rl) * NB] = score;
+            }
           }
         }
       }
@@ -145,5 +151,12 @@ extern "C" __global__ void __launch_bounds__(thor_scores::THREADS, 1)
 extern "C" __global__ void __launch_bounds__(thor_scores::THREADS, 1)
     tf_thor_scores_div(const int* __restrict__ POS0, float* __restrict__ SC, int NB, int rows, int chunk,
                        const __grid_constant__ CUtensorMap tmq, const __grid_constant__ CUtensorMap tmk) {
-  thor_scores::scores_impl<true>(POS0, SC, NB, rows, chunk, tmq, tmk);
+  thor_scores::scores_impl<true, false>(POS0, SC, NB, rows, chunk, tmq, tmk);
+}
+
+// V15-P3c BF16 packed score writer (2x lower DRAM score traffic paired with tf_thor_select_bf16_*; gated by TF_THOR_V15_SELECT_BF16=1).
+extern "C" __global__ void __launch_bounds__(thor_scores::THREADS, 1)
+    tf_thor_scores_bf16(const int* __restrict__ POS0, uint16_t* __restrict__ SC, int NB, int rows, int chunk,
+                        const __grid_constant__ CUtensorMap tmq, const __grid_constant__ CUtensorMap tmk) {
+  thor_scores::scores_impl<false, true>(POS0, SC, NB, rows, chunk, tmq, tmk);
 }

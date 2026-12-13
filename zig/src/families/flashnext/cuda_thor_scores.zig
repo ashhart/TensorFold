@@ -14,9 +14,12 @@ const wt = @import("cuda_prompt_wt.zig");
 pub const env = "TF_THOR_SCORES";
 pub const div_env = "TF_THOR_SCORES_DIV";
 pub const wave_env = "TF_THOR_SCORES_WAVE";
+pub const v15_select_bf16_env = "TF_THOR_V15_SELECT_BF16";
+pub const v15_master_env = "TF_THOR_V15";
 pub const capability = 110;
 pub const symbol = "tf_thor_scores";
 pub const div_symbol = "tf_thor_scores_div";
+pub const bf16_symbol = "tf_thor_scores_bf16";
 pub const threads: u32 = 320;
 /// attnRows calls from this many rows: a prompt pass (shared decode rounds keep qsa_tile::scores).
 pub const min_rows = 256;
@@ -65,6 +68,16 @@ pub fn divWanted(v: ?[]const u8) bool {
     return if (v) |s| std.mem.eql(u8, s, "1") else false;
 }
 
+/// V15-P3c BF16 score+select toggle: TF_THOR_V15_SELECT_BF16=1 (or TF_THOR_V15=1 unless explicitly =0).
+pub fn bf16Wanted(specific: ?[]const u8, master: ?[]const u8) bool {
+    if (specific) |s| {
+        if (std.mem.eql(u8, s, "0") or std.ascii.eqlIgnoreCase(s, "false") or std.ascii.eqlIgnoreCase(s, "off")) return false;
+        return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
+    }
+    const m = master orelse return false;
+    return std.mem.eql(u8, m, "1") or std.ascii.eqlIgnoreCase(m, "true") or std.ascii.eqlIgnoreCase(m, "on");
+}
+
 const Encode = cuda.thor_experts.Thor.Encode;
 const TensorMap = cuda.thor_experts.Thor.TensorMap;
 
@@ -85,6 +98,7 @@ pub const ThorScores = struct {
     enc: Encode,
     mod: cuda.Module,
     f: cuda.Function,
+    f_bf16: ?cuda.Function = null,
     sms: usize,
     wave_balance: bool = true,
 
@@ -101,21 +115,32 @@ pub const ThorScores = struct {
         const use_div = divWanted(if (std.c.getenv(div_env)) |v| std.mem.span(v) else null);
         const f = if (use_div) (mod.function(div_symbol) catch try mod.function(symbol)) else try mod.function(symbol);
         try f.allowDynamicShared(smem);
+        var f_bf16: ?cuda.Function = null;
+        const spec_bf16 = if (std.c.getenv(v15_select_bf16_env)) |v| std.mem.span(v) else null;
+        const mast_v15 = if (std.c.getenv(v15_master_env)) |v| std.mem.span(v) else null;
+        if (!use_div and bf16Wanted(spec_bf16, mast_v15)) {
+            if (mod.function(bf16_symbol)) |fb| {
+                try fb.allowDynamicShared(smem);
+                f_bf16 = fb;
+            } else |_| {}
+        }
         const wave_balance = wanted(if (std.c.getenv(wave_env)) |v| std.mem.span(v) else null);
         var device: c_int = 0;
         var sms: c_int = 0;
         try d.check(d.api.cuDeviceGet(&device, 0), "cuDeviceGet");
         try d.check(d.api.cuDeviceGetAttribute(&sms, .multiprocessor_count, device), "cuDeviceGetAttribute");
-        return .{ .enc = enc, .mod = mod, .f = f, .sms = @intCast(@max(1, sms)), .wave_balance = wave_balance };
+        return .{ .enc = enc, .mod = mod, .f = f, .f_bf16 = f_bf16, .sms = @intCast(@max(1, sms)), .wave_balance = wave_balance };
     }
 
     pub fn unload(t: *ThorScores) void {
         t.mod.unload();
     }
 
-    /// qsaScores' launch (unpaged): `rows` rows' queries iq [rows][4][128] bf16 against pooled [blocks][128] bf16 (the
-    /// blocks the last row may score), the first row's position at pos; SC [rows][nb] fp32.
-    pub fn run(t: ThorScores, stream: cuda.Stream, iq: u64, pooled: u64, pos: u64, sc: u64, nb: usize, rows: usize, blocks: usize) !void {
+    pub fn hasBf16(t: ThorScores) bool {
+        return t.f_bf16 != null;
+    }
+
+    fn runFn(t: ThorScores, f: cuda.Function, stream: cuda.Stream, iq: u64, pooled: u64, pos: u64, sc: u64, nb: usize, rows: usize, blocks: usize) !void {
         if (rows == 0 or blocks == 0) return;
         const mq = try rowsMap(t.enc, iq, rows * wt.index_heads, rows_cta * 4);
         const mk = try rowsMap(t.enc, pooled, blocks, 128);
@@ -127,7 +152,19 @@ pub const ThorScores = struct {
         a.add(mq);
         a.add(mk);
         const cfg: cuda.Config = .{ .grid = .{ .x = @intCast((rows + rows_cta - 1) / rows_cta), .y = @intCast((blocks + c - 1) / c), .z = 1 }, .block = .{ .x = threads }, .shared = smem };
-        try cuda.launch.launch(t.f, cfg, stream, &a);
+        try cuda.launch.launch(f, cfg, stream, &a);
+    }
+
+    /// qsaScores' launch (unpaged): `rows` rows' queries iq [rows][4][128] bf16 against pooled [blocks][128] bf16 (the
+    /// blocks the last row may score), the first row's position at pos; SC [rows][nb] fp32.
+    pub fn run(t: ThorScores, stream: cuda.Stream, iq: u64, pooled: u64, pos: u64, sc: u64, nb: usize, rows: usize, blocks: usize) !void {
+        return t.runFn(t.f, stream, iq, pooled, pos, sc, nb, rows, blocks);
+    }
+
+    /// V15-P3c BF16 packed score launch (unpaged): SC [rows][nb] uint16_t BF16 (paired strictly with ThorSelect.runBf16).
+    pub fn runBf16(t: ThorScores, stream: cuda.Stream, iq: u64, pooled: u64, pos: u64, sc: u64, nb: usize, rows: usize, blocks: usize) !void {
+        const fb = t.f_bf16 orelse return error.MissingThorScoresBf16;
+        return t.runFn(fb, stream, iq, pooled, pos, sc, nb, rows, blocks);
     }
 };
 
@@ -137,6 +174,10 @@ test "TF_THOR_SCORES: on by default, only 0 turns it off" {
     try std.testing.expect(!wanted("0"));
     try std.testing.expect(!divWanted(null));
     try std.testing.expect(divWanted("1"));
+    try std.testing.expect(!bf16Wanted(null, null));
+    try std.testing.expect(bf16Wanted("1", null));
+    try std.testing.expect(bf16Wanted(null, "1"));
+    try std.testing.expect(!bf16Wanted("0", "1"));
 }
 
 test "the shared bytes fit one CTA on an sm_110 multiprocessor (227 KiB a block, 1 KiB reserved)" {

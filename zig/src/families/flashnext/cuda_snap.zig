@@ -120,8 +120,19 @@ fn attnOrder(layers: usize, at: usize, h: Heads, nvfp4: bool) [4]Piece {
     };
 }
 
+/// True when `layers` (>= 2) occupy one exact contiguous device address run of stride `n` bytes (0 gaps).
+pub fn contiguousRun(layers: []const cuda.DeviceBuffer, n: usize) bool {
+    if (layers.len <= 1 or n == 0) return false;
+    const base = layers[0].ptr;
+    if (base == 0) return false;
+    for (layers[1..], 1..) |b, i| {
+        if (b.ptr != base + i * n) return false;
+    }
+    return true;
+}
+
 /// Each piece of the sequence (and the head's cache) to or from the buffer at `base`; .rows: the attention rows only.
-fn move(stream: cuda.Stream, seq: *prompt.Seq, d: ?*Draft, base: u64, at: usize, way: Way) !void {
+fn move(stream: cuda.Stream, seq: *prompt.Seq, d: ?*Draft, base: u64, at: usize, way: Way, coalesce: bool) !void {
     const dr = stream.d;
     var off: u64 = 0;
     const nv4 = seq.kv_nvfp4;
@@ -132,6 +143,14 @@ fn move(stream: cuda.Stream, seq: *prompt.Seq, d: ?*Draft, base: u64, at: usize,
     if (d) |h| bufs[7..11].* = .{ (&h.kc)[0..1], (&h.vc)[0..1], (&h.ikc)[0..1], (&h.pooled)[0..1] };
     for (o.p[0..o.len], bufs[0..o.len], 0..) |p, layers, pi| {
         if (layers.len != p.layers) return error.SnapShape;
+        // V15.1: collapse contiguous 30-layer conv and 30-layer state runs (60 cuMemcpyDtoDAsync -> 2, bit-exact).
+        if (coalesce and pi < 2 and p.n > 0 and way != .rows and contiguousRun(layers, p.n)) {
+            const total = layers.len * p.n;
+            const dst, const src = if (way != .restore) .{ base + off, layers[0].ptr } else .{ layers[0].ptr, base + off };
+            try dr.check(dr.api.cuMemcpyDtoDAsync_v2(dst, src, total, stream.handle), "cuMemcpyDtoDAsync");
+            off += total;
+            continue;
+        }
         for (layers, 0..) |b, layer| {
             if (p.n == 0) continue;
             if (way == .rows and (pi < 2 or pi == 6)) {
@@ -176,7 +195,7 @@ pub fn save(gpa: std.mem.Allocator, driver: *const cuda.Driver, stream: cuda.Str
     snap.* = .{ .buf = try cuda.DeviceBuffer.alloc(driver, bytesModeFmt(at, d != null, seq.heads, seq.kv_nvfp4, seq.gdn_state_fmt)), .at = at, .history = seq.history, .head = d != null, .heads = seq.heads, .kv_nvfp4 = seq.kv_nvfp4, .gdn_state_fmt = seq.gdn_state_fmt };
     errdefer snap.buf.free();
     errdefer cuda.completion.drain(driver, stream, "a failed snapshot save did not drain");
-    try move(stream, seq, d, snap.buf.ptr, at, .save);
+    try move(stream, seq, d, snap.buf.ptr, at, .save, false);
     try stream.synchronize();
     return snap;
 }
@@ -202,17 +221,23 @@ pub fn finish(stream: cuda.Stream, seq: *prompt.Seq, d: ?*Draft, snap: *Snap) !v
     if (seq.fed < snap.at) return error.NotAtMark;
     if (snap.kv_nvfp4 != seq.kv_nvfp4 or snap.gdn_state_fmt != seq.gdn_state_fmt) return error.SnapShape;
     if (d) |h| if (!snap.head or h.len < snap.at) return error.NotAtMark;
-    try move(stream, seq, d, snap.buf.ptr, snap.at, .rows);
+    try move(stream, seq, d, snap.buf.ptr, snap.at, .rows, false);
 }
 
 /// `seq` (and the head's cache, with `d`) becomes `snap`'s state; refused before any copy when it cannot hold it.
 pub fn restore(stream: cuda.Stream, seq: *prompt.Seq, d: ?*Draft, snap: *const Snap) !void {
+    return restoreMode(stream, seq, d, snap, true, false);
+}
+
+/// As `restore`, with explicit control over `sync_stream` and contiguous multi-layer D2D coalescing (V15.1).
+/// Skipping `sync_stream` is safe on a single-rank FIFO `stream` because `snap.drop` always drains before freeing `snap.buf`.
+pub fn restoreMode(stream: cuda.Stream, seq: *prompt.Seq, d: ?*Draft, snap: *const Snap, sync_stream: bool, coalesce: bool) !void {
     if (snap.at > seq.cap) return error.SequenceTooShort;
     if (!snap.heads.eql(seq.heads) or snap.kv_nvfp4 != seq.kv_nvfp4 or snap.gdn_state_fmt != seq.gdn_state_fmt) return error.SnapShape;
     if (d) |h| if (!snap.head or snap.at > h.cap) return error.NoHeadState;
     // a state with the head's rows serves a stream without drafts too: those rows stay in the buffer
-    try move(stream, seq, d, snap.buf.ptr, snap.at, .restore);
-    try stream.synchronize();
+    try move(stream, seq, d, snap.buf.ptr, snap.at, .restore, coalesce);
+    if (sync_stream) try stream.synchronize();
     seq.history = snap.history;
     seq.fed = snap.at;
     if (d) |h| {
@@ -297,6 +322,29 @@ test "snapshot layout stateFmt and tailModeFmt align exactly with bytesModeFmt a
             }
         }
     }
+}
+
+test "V15.1 contiguousRun detects exact multi-layer pool layout and rejects gaps or swapped spares" {
+    const t = std.testing;
+    var d: cuda.Driver = undefined;
+    const ok = [_]cuda.DeviceBuffer{
+        .{ .d = &d, .ptr = 0x10000, .len = 4096, .borrowed = true },
+        .{ .d = &d, .ptr = 0x11000, .len = 4096, .borrowed = true },
+        .{ .d = &d, .ptr = 0x12000, .len = 4096, .borrowed = true },
+    };
+    try t.expect(contiguousRun(&ok, 4096));
+    try t.expect(!contiguousRun(ok[0..1], 4096));
+    try t.expect(!contiguousRun(&ok, 0));
+    const gapped = [_]cuda.DeviceBuffer{
+        .{ .d = &d, .ptr = 0x10000, .len = 4096, .borrowed = true },
+        .{ .d = &d, .ptr = 0x12000, .len = 4096, .borrowed = true },
+    };
+    try t.expect(!contiguousRun(&gapped, 4096));
+    const null_base = [_]cuda.DeviceBuffer{
+        .{ .d = &d, .ptr = 0, .len = 4096, .borrowed = true },
+        .{ .d = &d, .ptr = 4096, .len = 4096, .borrowed = true },
+    };
+    try t.expect(!contiguousRun(&null_base, 4096));
 }
 
 test {

@@ -68,6 +68,69 @@ pub fn cint(v: usize) c_int {
 fn cdiv(a: usize, b: usize) usize {
     return (a + b - 1) / b;
 }
+
+/// V15-C2a: 20-CTA fused router GEMM + Top-K softmax (`tf_thor_route_topk_20cta`, gated by `TF_THOR_V15_ROUTE_20CTA=1`).
+pub const route_20cta_env = "TF_THOR_V15_ROUTE_20CTA";
+pub const route_20cta_shared: u32 = 107_520;
+
+pub fn route20CtaEnabledFor(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    return std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "true");
+}
+
+fn route20CtaEnabled() bool {
+    const v = if (std.c.getenv(route_20cta_env)) |p| std.mem.span(p) else null;
+    return route20CtaEnabledFor(v);
+}
+
+/// Balanced grid width for `tf_thor_route_topk_20cta`: guarantees `1 <= rows/CTA <= 16` and fills full SM waves
+/// (`sms = 20` -> 20 CTAs across `M = 20..320`, 40 CTAs across `M = 321..640`).
+pub fn route20CtaGridX(rows: usize, sms: usize) usize {
+    const s = @max(sms, 1);
+    if (rows <= s) return @max(rows, 1);
+    const min_tiles = cdiv(rows, 16);
+    const waves = cdiv(min_tiles, s);
+    return @min(rows, waves * s);
+}
+
+const StreamIsCapturing = *const fn (cuda.abi.Stream, *c_int) callconv(.c) cuda.abi.Result;
+
+fn streamIsCapturing(s: cuda.Stream) bool {
+    var lib = s.d.lib;
+    const f = lib.lookup(StreamIsCapturing, "cuStreamIsCapturing") orelse return false;
+    var status: c_int = 0;
+    return f(s.handle, &status) == 0 and status != 0;
+}
+
+const Route20CtaCache = struct {
+    mod_handle: u64 = 0,
+    func: ?cuda.Function = null,
+};
+var route_20cta_cache: Route20CtaCache = .{};
+
+fn resolveRoute20Cta(mod: cuda.Module, s: cuda.Stream) ?cuda.Function {
+    const h: u64 = if (mod.handle) |p| @intFromPtr(p) else 0;
+    if (h == 0) return null;
+    if (route_20cta_cache.mod_handle == h) return route_20cta_cache.func;
+    // Dynamic shared memory configuration must happen outside CUDA Graph capture.
+    if (streamIsCapturing(s)) return null;
+    const f = mod.function("tf_thor_route_topk_20cta") catch {
+        route_20cta_cache = .{ .mod_handle = h, .func = null };
+        return null;
+    };
+    f.allowDynamicShared(route_20cta_shared) catch {
+        route_20cta_cache = .{ .mod_handle = h, .func = null };
+        return null;
+    };
+    route_20cta_cache = .{ .mod_handle = h, .func = f };
+    return f;
+}
+
+fn thorTakesF32Out(k: *const Kernels, stream: cuda.Stream, m: usize, w: Q4) bool {
+    const native = w.native orelse return false;
+    const t = k.native_lane.thor orelse return false;
+    return t.takesOut(stream, m, native, w.k, .f32);
+}
 pub const Logits = parts.Logits;
 pub const HcKeep = parts.HcKeep;
 pub const LayerKeep = parts.LayerKeep;
@@ -106,6 +169,8 @@ pub fn Pass(comptime Tri: type) type {
         hooks: Hooks,
         /// A decode round: row r is lanes[r]'s token at its own position and state; empty, the rows continue `seq`.
         lanes: []const Lane = &.{},
+        /// V15-C1: batched multi-lane prompt intake mode — projects only each lane's last row (`B` logits, not `total_n`).
+        prefill_last: bool = false,
         rows: usize = 0,
         pos0: usize = 0,
         /// The MoE write-back the next layer (or the head) applies first, and the layer it came from.
@@ -115,6 +180,7 @@ pub fn Pass(comptime Tri: type) type {
         prepared: bool = false,
         /// The pending write-back's branch sits in fp32 in moe_f32 (something added to it, or it is kept).
         pending_f32: bool = false,
+        pending_moe_bf16: bool = false,
         /// This layer's out projection leaves part's other slices alone; its writeback adds the zero slice once.
         zero_slices: bool = false,
         staged: bool = false,
@@ -124,6 +190,13 @@ pub fn Pass(comptime Tri: type) type {
         split: enum { full, pre_ple, post_ple } = .full,
         /// qmm.cu's arithmetic over m rows into out (bf16) or part (fp32 K slices); returns the slices (1 when folded).
         pub fn lane(self: *Self, x: u64, xs: u64, w: Q4, out: u64, part: u64, m: usize, sk: usize) !usize {
+            // V15-C2b: when thor_lane owns an RHT4 out_proj at M >= 128, route directly to cuBLASLt NVFP4/MXFP8
+            // instead of letting zs.lane fall into qmmf_rht4.matmulF32Slices (which bypasses thor_lane at m <= 512).
+            if (part == self.s.part and sk > 1 and self.zero_slices and w.exl3 == null and thorTakesF32Out(self.k, self.stream, m, w)) {
+                if (zs.spends(true, sk, m, w.n, self.s.cap)) self.s.part_zero = false;
+                try self.k.nativeMatmul(self.stream, x, w.k, m, w.native.?, part, self.s.native_part, .f32);
+                return 1;
+            }
             if (try zs.lane(self.k, self.stream, self.s, self.zero_slices, x, w, part, m, sk)) |one| return one;
             return tiles.matmul(self.k, self.stream, x, xs, w, out, part, self.s.native_part, tiles.Exl3Scratch.from(self.s), m, sk);
         }
@@ -177,9 +250,11 @@ pub fn Pass(comptime Tri: type) type {
             }
             self.pending = null;
             if (self.pending_f32) {
-                if (try thor_pass.writebackMoeSum(self, r0, n, h, pss, inj, s.moe_f32 + r0 * dims * 4, s.wts + r0 * s.slots * 4)) return;
+                const moe_stride: usize = if (self.pending_moe_bf16) dims * 2 else dims * 4;
+                if (try thor_pass.writebackMoeSum(self, r0, n, h, pss, inj, s.moe_f32 + r0 * moe_stride, s.wts + r0 * s.slots * 4)) return;
                 // the fp32 branch rounded once, as MODE 2 rounds its sum (a slice of one)
                 self.pending_f32 = false;
+                self.pending_moe_bf16 = false;
                 try self.tri.hcWriteback(h, h, pss, s.moe_f32 + r0 * dims * 4, "*fp32", inj, dummy, "*bf16", dummy, "*bf16", rs, n, dims, streams, 4, 1, 1, 1);
                 return;
             }
@@ -232,18 +307,18 @@ pub fn Pass(comptime Tri: type) type {
             const vsk = try self.lane(s.ple_emb, s.ple_xs, lw.val, s.dummy, s.ple_part, n, 4);
             try self.sumSlices(s.ple_part, s.ple_vals, true, n * dims, vsk);
             if (self.lanes.len == 0 and self.hooks.tail == null and self.hooks.prompt and dims % 128 == 0 and streams == 4) {
+                var cuts_arr: [2]usize = .{ 0, 0 };
+                var ci: usize = 0;
+                for (self.hooks.marks) |mk| {
+                    if (mk.base != 0 and mk.at > self.pos0 and mk.at <= self.pos0 + n) {
+                        if (ci < 2) {
+                            cuts_arr[ci] = mk.at - self.pos0;
+                            ci += 1;
+                        }
+                    }
+                }
                 if (self.ownGlue("_ple_gate")) |g| {
                     if (self.ownGlue("_ple_conv") != null and g.hasPleVec()) {
-                        var cuts_arr: [2]usize = .{ 0, 0 };
-                        var ci: usize = 0;
-                        for (self.hooks.marks) |mk| {
-                            if (mk.base != 0 and mk.at > self.pos0 and mk.at <= self.pos0 + n) {
-                                if (ci < 2) {
-                                    cuts_arr[ci] = mk.at - self.pos0;
-                                    ci += 1;
-                                }
-                            }
-                        }
                         try g.pleGateVec(self.stream, s.ple_keys, s.ple_vals, s.h, lw.nk.ptr, lw.nq.ptr, s.ple_gated, s.ple_pss, eps, n, dims, streams);
                         try g.pleConvVec(self.stream, s.ple_vals, s.ple_gated, s.ple_pss, lw.nc.ptr, self.seq.tail.ptr, lw.ple_cw.ptr, s.h, s.h, s.ple_nrow, n, dims, cuts_arr[0], cuts_arr[1]);
                         try marks.tails(self);
@@ -524,9 +599,15 @@ pub fn Pass(comptime Tri: type) type {
                     const pos = at.pos + (r0 / att_rows) * 16;
                     const iq = at.iq + r0 * index_heads * index_dim * 2;
                     const sel = r0 - g0; // this block's rows in the selection buffers
+                    var scores_bf16 = false;
                     if (ends / ratio > top) {
                         const blocks = @min(nb, cdiv(ends, ratio));
-                        if (!try thor_pass.scores(self, iq, pooled, pos, self.seq.scores, nb, m, blocks, n, h, pg)) try self.tri.qsaScores(iq, pooled, pos, self.seq.scores, nb, m, blocks, pg);
+                        const sc_res = try thor_pass.scores(self, iq, pooled, pos, self.seq.scores, nb, m, blocks, n, h, pg);
+                        if (sc_res == .unhandled) {
+                            try self.tri.qsaScores(iq, pooled, pos, self.seq.scores, nb, m, blocks, pg);
+                        } else {
+                            scores_bf16 = (sc_res == .bf16);
+                        }
                     }
                     var a: cuda.Args = .{};
                     a.add(self.seq.scores);
@@ -538,7 +619,7 @@ pub fn Pass(comptime Tri: type) type {
                     a.add(sel_idw_arg);
                     a.add(cint(top));
                     a.add(cint(ratio));
-                    try thor_pass.select(self, &a, n, m, @min(nb, ends / ratio));
+                    try thor_pass.select(self, &a, n, m, @min(nb, ends / ratio), scores_bf16);
                     if (!fused) {
                         const chunks = cdiv(@min(ends, wt.dense_keys), 512);
                         try thor_pass.attnChunks(self, at.q + r0 * qr, kc, vc, pos, s.po, s.pm, s.pl, s.qids, s.qnk, s.qspr, m, h, chunks, true, pg);
@@ -556,8 +637,8 @@ pub fn Pass(comptime Tri: type) type {
                         const layer_lim = self.pos0 + n;
                         const g_gate_p: u64 = if (want_gate) pa + g0 * pn * 2 else 0;
                         const g_gated: u64 = if (want_gate) gated_out + g0 * qr else 0;
-                        const allow_epiq = want_gate and gated_out == s.gated and self.m.collective == null and lw.dense_cut == null and lw.out.exl3 == null and lw.out.native != null;
-                        const res = try ta.runKv4Opt(self.stream, q0, kc, vc, p0, o0, g_gated, base_ids, base_nk, base_spr, gm, h.kv, keys, self.seq.cap, pg, sel_idw_arg, g_gate_p, pn, g0, layer_lim, allow_epiq);
+                        const epiq_out_w: ?cuda.qmmf.Weight = if (want_gate and gated_out == s.gated and self.m.collective == null and lw.dense_cut == null and lw.out.exl3 == null) lw.out.native else null;
+                        const res = try ta.runKv4Opt(self.stream, q0, kc, vc, p0, o0, g_gated, base_ids, base_nk, base_spr, gm, h.kv, keys, self.seq.cap, pg, sel_idw_arg, g_gate_p, pn, g0, layer_lim, epiq_out_w);
                         var path: []const u8 = "thor_kv4";
                         if (res == .not_handled) {
                             try self.k.kv_nvfp4.?.attnFused(self.stream, q0, kc, vc, p0, o0, base_ids, base_nk, base_spr, gm, h, pg);
@@ -613,6 +694,28 @@ pub fn Pass(comptime Tri: type) type {
                     } else if (want_route_quant and g.route.hasRouteQuantV12()) {
                         const sc = cuda.thor_experts.Thor.w4ScratchLayout(s.moe_act, n, pairs, dims, lw.native_experts.?.experts.width);
                         prequantized_moe = try g.routerTopkQuantMany(self.stream, s.mixed, lw.router.ptr, s.router_l, s.picks, s.wts, sc.x_q, sc.x_sf, sc.x_invgs, dims, n, s.slots);
+                    } else if (route20CtaEnabled() and n >= 16 and n <= 1024 and dims % 16 == 0 and experts_n <= 256 and s.slots >= 2 and s.slots - 1 <= 32) {
+                        if (resolveRoute20Cta(g.route.mod, self.stream)) |f20| {
+                            var a20: cuda.Args = .{};
+                            a20.add(s.mixed);
+                            a20.add(cint(dims));
+                            a20.add(lw.router.ptr);
+                            a20.add(s.picks);
+                            a20.add(s.wts);
+                            a20.add(cint(n));
+                            a20.add(cint(dims));
+                            a20.add(cint(experts_n));
+                            a20.add(cint(s.slots - 1));
+                            a20.add(cint(s.slots));
+                            a20.add(@as(c_int, 1));
+                            try cuda.launch.launch(f20, .{
+                                .grid = .{ .x = @intCast(route20CtaGridX(n, g.route.sms)) },
+                                .block = .{ .x = 256 },
+                                .shared = route_20cta_shared,
+                            }, self.stream, &a20);
+                        } else {
+                            try g.routerTopkMany(self.stream, s.mixed, lw.router.ptr, s.router_l, s.picks, s.wts, dims, n, s.slots);
+                        }
                     } else {
                         try g.routerTopkMany(self.stream, s.mixed, lw.router.ptr, s.router_l, s.picks, s.wts, dims, n, s.slots);
                     }
@@ -717,14 +820,19 @@ pub fn Pass(comptime Tri: type) type {
             };
             if (n == 0 or n > s.cap) return error.UnexpectedTensor;
             if (self.lanes.len > 0) {
-                // shared rounds read every row's scores; a lane keeps its own rollback and hidden rows, nothing else
-                if (self.hooks.logits != .all or self.hooks.keep != null or self.hooks.streams != 0 or self.hooks.moe_add != null) return error.UnexpectedTensor;
+                // shared rounds read every row's scores; V15-C1 prefill_last reads only each lane's final row
+                const ok_logits = if (self.prefill_last)
+                    (self.hooks.logits == .last and self.hooks.logits_out != 0)
+                else
+                    (self.hooks.logits == .all);
+                if (!ok_logits or self.hooks.keep != null or self.hooks.streams != 0 or self.hooks.moe_add != null) return error.UnexpectedTensor;
                 try batch_lanes.checkLanes(self.lanes, n);
             } else if (pos0 + n > self.seq.cap) return error.UnexpectedTensor;
             self.rows = n;
             self.pos0 = pos0;
             self.pending = null;
             self.pending_f32 = false;
+            self.pending_moe_bf16 = false;
             self.shared_direct = false;
             self.y16 = false;
             if (!self.prepared and !self.staged) try s.ready();
@@ -787,7 +895,7 @@ pub fn Pass(comptime Tri: type) type {
                     try self.readoutKeep(lw.attn_hc, 0, n, keep.attn_hc);
                 }
                 try @import("cuda_batch_taps.zig").capture(self, layer, n);
-                self.zero_slices = zs.usable(self.s.part_zero, keep.mix_branch, self.m.collective != null, lw.out.native != null or lw.out.exl3 != null) and !zs.usesRht4Slices(lw.out.native, n, s.cap);
+                self.zero_slices = zs.usable(self.s.part_zero, keep.mix_branch, self.m.collective != null, lw.out.native != null or lw.out.exl3 != null) and (!zs.usesRht4Slices(lw.out.native, n, s.cap) or thorTakesF32Out(self.k, self.stream, n, lw.out));
                 if (lw.linear) {
                     try self.gdnBlock(lw, layer, wt.linearIndex(layer), keep);
                 } else {
@@ -811,11 +919,57 @@ pub fn Pass(comptime Tri: type) type {
                 try self.moeAdds(layer, keep);
                 self.pending = layer;
             }
-            try self.head(logits_host);
+            if (self.prefill_last) {
+                try self.headPrefillMany();
+            } else {
+                try self.head(logits_host);
+            }
+        }
+
+        /// V15-C1: Batched multi-lane prefill head — writes back all `n` rows, copies each lane's post-L39 HC4
+        /// streams (`l.streams`) before compacting only the `B` last rows to `[0..B)`, and projects `B` logits.
+        fn headPrefillMany(self: *Self) !void {
+            const s = self.s;
+            const n = self.rows;
+            const b = self.lanes.len;
+            const out = if (self.hooks.logits_out != 0) self.hooks.logits_out else return error.UnexpectedTensor;
+            try self.writeback(0, n);
+            const gdn_rec = @import("cuda_gdn_recover.zig");
+            var copied_streams = false;
+            if (b >= 2 and b <= gdn_rec.max_lanes and s.lanes_dev_streams_ok) {
+                if (self.k.gdn_recover) |rec| {
+                    if (rec.batch_copy_u4_dev != null) {
+                        var widest: usize = 0;
+                        for (self.lanes) |l| widest = @max(widest, l.rows);
+                        try rec.batchCopyU4Dev(self.stream, s.lanes_dev + parts.dev_streams_off, widest * (wide * 2 / 16), b);
+                        copied_streams = true;
+                    }
+                }
+            }
+            if (!copied_streams) {
+                var r0: usize = 0;
+                for (self.lanes) |l| {
+                    if (l.streams != 0) try self.copy(l.streams, s.h + r0 * wide * 2, l.rows * wide * 2);
+                    r0 += l.rows;
+                }
+            }
+            // Ascending compaction: since every lane has l.rows >= 1, last_r >= i ALWAYS holds -> strictly non-overlapping.
+            var row0: usize = 0;
+            for (self.lanes, 0..) |l, i| {
+                const last_r = row0 + l.rows - 1;
+                if (last_r != i) {
+                    try self.copy(s.h + i * wide * 2, s.h + last_r * wide * 2, wide * 2);
+                    try self.copy(s.pss + i * pss_n * 4, s.pss + last_r * pss_n * 4, pss_n * 4);
+                }
+                row0 += l.rows;
+            }
+            try self.readout(self.m.mixer, 0, b);
+            try self.projectHead(out, b);
         }
 
         /// A non-final prompt chunk on one rank that nothing taps: its last layer's MLP stream and experts go unread.
         fn unreadTail(self: *const Self) bool {
+            if (self.prefill_last) return false;
             const h = self.hooks;
             return self.m.collective == null and h.logits == .none and h.streams == 0 and h.keep == null and h.moe_add == null;
         }
@@ -843,4 +997,43 @@ pub fn Pass(comptime Tri: type) type {
 
 test {
     _ = @import("cuda_paging_batch_test.zig");
+    _ = @import("cuda_batch_head.zig");
+}
+
+test "V15-C2a 20-CTA router env gating and balanced grid partition across M = 16..1024" {
+    const t = std.testing;
+    try t.expect(!route20CtaEnabledFor(null));
+    try t.expect(!route20CtaEnabledFor("0"));
+    try t.expect(route20CtaEnabledFor("1"));
+    try t.expect(route20CtaEnabledFor("true"));
+
+    // Thor 20-SM saturation: 1 full 20-CTA wave across M=20..320 (C64 d=0/1/2/3/4!), 40 CTAs (2 CTAs/SM) across 321..640.
+    try t.expectEqual(@as(usize, 16), route20CtaGridX(16, 20));
+    try t.expectEqual(@as(usize, 20), route20CtaGridX(20, 20));
+    try t.expectEqual(@as(usize, 20), route20CtaGridX(64, 20));
+    try t.expectEqual(@as(usize, 20), route20CtaGridX(128, 20));
+    try t.expectEqual(@as(usize, 20), route20CtaGridX(192, 20));
+    try t.expectEqual(@as(usize, 20), route20CtaGridX(256, 20));
+    try t.expectEqual(@as(usize, 20), route20CtaGridX(320, 20));
+    try t.expectEqual(@as(usize, 40), route20CtaGridX(321, 20));
+    try t.expectEqual(@as(usize, 40), route20CtaGridX(512, 20));
+    try t.expectEqual(@as(usize, 40), route20CtaGridX(640, 20));
+    try t.expectEqual(@as(usize, 80), route20CtaGridX(1024, 20));
+
+    // Verify balanced CTA row assignment covers [0, M) exactly with 1 <= xr <= 16 for every M in 16..1024.
+    var m: usize = 16;
+    while (m <= 1024) : (m += 1) {
+        const nb = route20CtaGridX(m, 20);
+        try t.expect(nb >= 1 and nb <= m);
+        var covered: usize = 0;
+        for (0..nb) |b| {
+            const r0 = (b * m) / nb;
+            const r1 = ((b + 1) * m) / nb;
+            const xr = r1 - r0;
+            try t.expectEqual(covered, r0);
+            try t.expect(xr >= 1 and xr <= 16);
+            covered = r1;
+        }
+        try t.expectEqual(m, covered);
+    }
 }

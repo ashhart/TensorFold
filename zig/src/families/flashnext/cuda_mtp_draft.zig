@@ -108,8 +108,10 @@ pub const Draft = struct {
     ids: [max_rows]u32 = undefined,
     /// The scores a sampled draw reads on the host (a window's rows, or the draft head's row).
     host: []u16,
+    host_borrowed: bool = false,
     best_host: [max_rows * 4]f32 = undefined,
     best_pin: ?cuda.HostBuffer = null,
+    best_pin_borrowed: bool = false,
     /// TF_FLASHNEXT_GRAPH_TAIL: set before verify when the next draws reduce the window's rows to their best.
     best_ahead: bool = false,
     /// TF_FLASHNEXT_GRAPH_TAIL: the verify queued that reduction after its pass, so draws skips its own.
@@ -324,6 +326,12 @@ pub const Draft = struct {
 
     /// A pool lane's head: its cache on `paged`'s pages after the model's layers, its buffers from `base`'s run.
     pub fn initIn(gpa: std.mem.Allocator, driver: *cuda.Driver, cap: usize, draft_n: usize, rows: usize, paged: *const pages.Paged, base: u64, len: usize) !Draft {
+        return initInPooled(gpa, driver, cap, draft_n, rows, paged, base, len, null, null);
+    }
+
+    /// As `initIn`, optionally borrowing pooled `host_pool` and pinned `best_pin_pool` (V15.1 zero-gap lane reuse:
+    /// avoids per-open/close `cuMemHostAlloc`/`cuMemFreeHost` driver lock stalls and host `mmap/munmap` churn).
+    pub fn initInPooled(gpa: std.mem.Allocator, driver: *cuda.Driver, cap: usize, draft_n: usize, rows: usize, paged: *const pages.Paged, base: u64, len: usize, host_pool: ?[]u16, best_pin_pool: ?cuda.HostBuffer) !Draft {
         if (len < runBytes(draft_n, rows)) return error.FlashNextRunTooShort;
         var at = base;
         const Carve = struct {
@@ -350,8 +358,21 @@ pub const Draft = struct {
         d.recover_ssm = rec;
         for (&d.spare) |*b| b.* = if (rec) .{ .d = driver, .ptr = 0, .len = 0, .borrowed = true } else Carve.take(driver, &at, d.layout.state);
         std.debug.assert(at - base <= len);
-        d.host = try gpa.alloc(u16, @max(l.rows * vocab, draft_n));
-        d.best_pin = cuda.HostBuffer.alloc(driver, max_rows * 16) catch null;
+        const need_host = @max(l.rows * vocab, draft_n);
+        if (host_pool) |hp| if (hp.len == need_host) {
+            d.host = hp;
+            d.host_borrowed = true;
+        } else {
+            d.host = try gpa.alloc(u16, need_host);
+        } else {
+            d.host = try gpa.alloc(u16, need_host);
+        }
+        if (best_pin_pool) |bp| {
+            d.best_pin = bp;
+            d.best_pin_borrowed = true;
+        } else {
+            d.best_pin = cuda.HostBuffer.alloc(driver, max_rows * 16) catch null;
+        }
         d.point();
         return d;
     }
@@ -383,8 +404,8 @@ pub const Draft = struct {
 
     pub fn deinit(d: *Draft) void {
         if (d.stream) |stream| cuda.completion.drain(stream.d, stream, "Flash Next draft work did not drain before release");
-        if (d.best_pin) |*p| p.free();
-        d.gpa.free(d.host);
+        if (d.best_pin) |*p| if (!d.best_pin_borrowed) p.free();
+        if (!d.host_borrowed) d.gpa.free(d.host);
         for (&d.spare) |*b| b.free();
         if (d.log) |*b| b.free();
         d.saved.free();
@@ -500,4 +521,38 @@ test "RecoverSSM layout drops spare states and shrinks saved projections to conv
     try std.testing.expectEqual(Heads.full.convDim() * 2, rec.proj);
     try std.testing.expect(rec.saved < legacy.saved);
     try std.testing.expect(rec_parts + linear_n * legacy.state <= legacy_parts);
+}
+
+test "V15.1 Draft.deinit skips freeing borrowed host and pinned best_pin buffers" {
+    const t = std.testing;
+    var driver: cuda.Driver = undefined;
+    const borrowed_host = try t.allocator.alloc(u16, 16);
+    defer t.allocator.free(borrowed_host);
+    var fake_pin_mem: [64]u8 align(16) = @splat(0);
+    const none: cuda.DeviceBuffer = .{ .d = &driver, .ptr = 0, .len = 0, .borrowed = true };
+    var d: Draft = .{
+        .gen = 1,
+        .gpa = t.allocator,
+        .cap = 16,
+        .rows_cap = 16,
+        .kc = none,
+        .vc = none,
+        .ikc = none,
+        .pooled = none,
+        .streams = none,
+        .out = none,
+        .logits = none,
+        .dlogits = none,
+        .best = none,
+        .saved = none,
+        .layout = Draft.Layout.of(.full),
+        .host = borrowed_host,
+        .host_borrowed = true,
+        .best_pin = .{ .d = &driver, .bytes = &fake_pin_mem },
+        .best_pin_borrowed = true,
+    };
+    for (&d.spare) |*b| b.* = none;
+    // Must not call driver.api.cuMemFreeHost (undefined) and must not double-free borrowed_host.
+    d.deinit();
+    try t.expectEqual(@as(usize, 16), borrowed_host.len);
 }

@@ -1382,3 +1382,212 @@ extern "C" __global__ void __launch_bounds__(256)
         members[__ldg(hist + static_cast<size_t>(t) * E + e) + __ldg(rank + p)] = p;
     }
 }
+
+namespace tf_route_20cta {
+
+constexpr int BM_MAX = 16;
+constexpr int BN = 256;
+constexpr int B_ROWS = BN + 8;                 // 256 routed + row 256 shared gate + 7 zero pad rows for ldmatrix2
+constexpr int KC = 64;                         // 64 bf16 = 128 B/row (SW128: c8 ^ (row & 7))
+constexpr int STAGES = 3;
+constexpr int A_STG = BM_MAX * KC * 2;         // 2,048 B
+constexpr int B_STG = B_ROWS * KC * 2;         // 33,792 B
+constexpr int STAGE = A_STG + B_STG;           // 35,840 B (1024B aligned)
+constexpr int SMEM = STAGES * STAGE;           // 107,520 B (105 KiB -> 2 CTAs/SM on Thor 227 KiB SMEM)
+constexpr int NL_SM = 264;                     // padded epilogue stride (NE <= 256, shared at col NE, 8-byte aligned)
+
+static_assert((STAGE & 1023) == 0, "stage stride must stay 1024B aligned");
+static_assert(2 * (SMEM + 1024) <= 227 * 1024, "two 20-CTA router blocks must fit per SM on Thor");
+static_assert(SMEM >= BM_MAX * NL_SM * static_cast<int>(sizeof(float)), "epilogue logits must fit in reused SMEM");
+
+}  // namespace tf_route_20cta
+
+// V15-C2a: 20-CTA fused router GEMM + Top-K softmax (M >= 16, NE <= 256, D % 16 == 0, TOPK <= 32).
+// Balanced row split across gridDim.x (1..16 rows/CTA) saturates all 20 SMs on Thor (100% SM util vs 2 CTAs in tc).
+// Uses ascending-K mma.sync.aligned.m16n8k16 for both routed experts and shared gate -> bit-exact to tf_route_logits_few + tf_route_topk.
+extern "C" __global__ void __launch_bounds__(256, 2)
+    tf_thor_route_topk_20cta(const __nv_bfloat16* __restrict__ X, int x_ld, const __nv_bfloat16* __restrict__ W,
+                             int* __restrict__ PICK, float* __restrict__ WTS, int M, int D, int NE, int TOPK,
+                             int SLOTS, int shared) {
+    using namespace tf_route_20cta;
+    const int b = static_cast<int>(blockIdx.x);
+    const int nb = static_cast<int>(gridDim.x);
+    const int r0 = static_cast<int>((static_cast<long long>(b) * M) / nb);
+    const int r1 = static_cast<int>((static_cast<long long>(b + 1) * M) / nb);
+    const int xr = r1 - r0;
+    if (xr <= 0) return;
+
+    extern __shared__ __align__(1024) unsigned char sm[];
+    const uint32_t sm_base = qmm_frag::smem(sm);
+    const int tid = static_cast<int>(threadIdx.x);
+    const int warp = tid >> 5;
+    const int lane = tid & 31;
+    const int c8 = tid & 7;
+    const int rb0 = tid >> 3;  // 0..31 (4 consecutive rows/warp -> 128B coalesced global loads)
+
+    const int stages = (D + KC - 1) / KC;
+
+    auto stage = [&](int st) {
+        const int k0 = st * KC;
+        const int k_col = k0 + (c8 << 3);
+        const bool k_ok = k_col < D;
+        const uint32_t stg_base = sm_base + static_cast<uint32_t>((st % STAGES) * STAGE);
+        const uint32_t a_stg = stg_base;
+        const uint32_t b_stg = stg_base + A_STG;
+
+        // 256 routed expert rows (8 chunks/thread, 100% coalesced, SW128 bank-conflict-free)
+#pragma unroll
+        for (int it = 0; it < 8; ++it) {
+            const int r_b = rb0 + it * 32;
+            const bool ok = k_ok && (r_b < NE);
+            const __nv_bfloat16* src = W + static_cast<long long>(ok ? r_b : 0) * D + (ok ? k_col : 0);
+            const uint32_t dst = b_stg + static_cast<uint32_t>(r_b * 128 + ((c8 ^ (r_b & 7)) << 4));
+            qmm_frag::cp16z(dst, src, ok);
+        }
+
+        // Up to 16 input rows (tid 0..127) and shared gate row + 7 zero pad rows (tid 128..191)
+        if (tid < 128) {
+            const int r_a = rb0;  // 0..15
+            const bool ok = k_ok && (r_a < xr);
+            const __nv_bfloat16* src = X + static_cast<long long>(r0 + (ok ? r_a : 0)) * x_ld + (ok ? k_col : 0);
+            const uint32_t dst = a_stg + static_cast<uint32_t>(r_a * 128 + ((c8 ^ (r_a & 7)) << 4));
+            qmm_frag::cp16z(dst, src, ok);
+        } else if (shared && tid < 192) {
+            const int r_sh = rb0 - 16;  // 0..7
+            const bool ok = k_ok && (r_sh == 0);
+            const __nv_bfloat16* src = W + static_cast<long long>(ok ? NE : 0) * D + (ok ? k_col : 0);
+            const uint32_t dst = b_stg + static_cast<uint32_t>((BN + r_sh) * 128 + ((c8 ^ r_sh) << 4));
+            qmm_frag::cp16z(dst, src, ok);
+        }
+    };
+
+    float acc[4][4] = {};
+    float acc_sh[4] = {};
+
+    for (int st = 0; st < STAGES - 1; ++st) {
+        if (st < stages) stage(st);
+        qmm_frag::commit();
+    }
+
+    const int a_row = lane & 15;
+    const int a_row_sw = a_row & 7;
+    const int a_half = lane >> 4;
+    const int b_lane7 = lane & 7;
+    const int b_half = (lane >> 3) & 1;
+
+    for (int st = 0; st < stages; ++st) {
+        if (st + STAGES - 1 < stages) stage(st + STAGES - 1);
+        qmm_frag::commit();
+        qmm_frag::wait<STAGES - 1>();
+        __syncthreads();
+
+        const uint32_t stg_base = sm_base + static_cast<uint32_t>((st % STAGES) * STAGE);
+        const uint32_t a_base = stg_base + static_cast<uint32_t>(a_row * 128);
+        const uint32_t b_base = stg_base + A_STG;
+        const int steps = min(KC, D - st * KC) >> 4;
+
+#pragma unroll
+        for (int kk = 0; kk < 4; ++kk) {
+            if (kk >= steps) break;
+            uint32_t a[4];
+            const int ca = kk * 2 + a_half;
+            qmm_frag::ldmatrix4(a, a_base + static_cast<uint32_t>((ca ^ a_row_sw) << 4));
+
+            const int cb = kk * 2 + b_half;
+            const uint32_t b_col_off = static_cast<uint32_t>((cb ^ b_lane7) << 4);
+#pragma unroll
+            for (int ej = 0; ej < 4; ++ej) {
+                uint32_t bv[2];
+                const int er = (warp * 4 + ej) * 8 + b_lane7;
+                qmm_frag::ldmatrix2(bv, b_base + static_cast<uint32_t>(er * 128) + b_col_off);
+                qmm_frag::mma(acc[ej], a, bv[0], bv[1]);
+            }
+            if (shared && warp == 0) {
+                uint32_t bsh[2];
+                const int er = BN + b_lane7;
+                qmm_frag::ldmatrix2(bsh, b_base + static_cast<uint32_t>(er * 128) + b_col_off);
+                qmm_frag::mma(acc_sh, a, bsh[0], bsh[1]);
+            }
+        }
+        __syncthreads();
+    }
+    qmm_frag::wait<0>();
+
+    // Epilogue: scatter FP32 logits into reused SMEM [xr, NL_SM] (shared gate at column NE)
+    float* const logits_sm = reinterpret_cast<float*>(sm);
+    const int g = lane >> 2;
+    const int t = lane & 3;
+#pragma unroll
+    for (int ej = 0; ej < 4; ++ej) {
+        const int e = (warp * 4 + ej) * 8 + 2 * t;
+        if (e < NE) {
+            if (g < xr) logits_sm[g * NL_SM + e] = acc[ej][0];
+            if (g + 8 < xr) logits_sm[(g + 8) * NL_SM + e] = acc[ej][2];
+        }
+        if (e + 1 < NE) {
+            if (g < xr) logits_sm[g * NL_SM + e + 1] = acc[ej][1];
+            if (g + 8 < xr) logits_sm[(g + 8) * NL_SM + e + 1] = acc[ej][3];
+        }
+    }
+    if (shared && warp == 0 && t == 0) {
+        if (g < xr) logits_sm[g * NL_SM + NE] = acc_sh[0];
+        if (g + 8 < xr) logits_sm[(g + 8) * NL_SM + NE] = acc_sh[2];
+    }
+    __syncthreads();
+
+    // Warp-shuffle Top-K softmax (1 warp per row, up to 2 passes for xr in 9..16) -> bit-exact to tf_route_topk_w32
+    for (int ri = warp; ri < xr; ri += 8) {
+        const int r = r0 + ri;
+        const float* const row = logits_sm + ri * NL_SM;
+        float v[8];
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            const int i = lane + j * 32;
+            v[j] = i < NE ? row[i] : -INFINITY;
+        }
+        float top = 0.0f, total = 0.0f, mine = 0.0f;
+        int pick = 0;
+        for (int k = 0; k < TOPK; ++k) {
+            float bv = -INFINITY;
+            int bi = 0x7fffffff;
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                const int i = lane + j * 32;
+                if (v[j] > bv || (v[j] == bv && i < bi)) {
+                    bv = v[j];
+                    bi = i;
+                }
+            }
+#pragma unroll
+            for (int off = 16; off > 0; off >>= 1) {
+                const float ov = __shfl_xor_sync(0xffffffffu, bv, off);
+                const int oi = __shfl_xor_sync(0xffffffffu, bi, off);
+                if (ov > bv || (ov == bv && oi < bi)) {
+                    bv = ov;
+                    bi = oi;
+                }
+            }
+            if (k == 0) top = bv;
+            if ((bi & 31) == lane) {
+                const int j = bi >> 5;
+#pragma unroll
+                for (int q = 0; q < 8; ++q)
+                    if (q == j) v[q] = -INFINITY;
+            }
+            const float ex = tf_exp(__fsub_rn(bv, top));
+            total = __fadd_rn(total, ex);
+            if (lane == k) {
+                mine = ex;
+                pick = bi;
+            }
+        }
+        if (lane < TOPK) {
+            PICK[static_cast<long long>(r) * SLOTS + lane] = pick;
+            WTS[static_cast<long long>(r) * SLOTS + lane] = rbf(__fdiv_rn(mine, total));
+        }
+        if (shared && lane == 0) {
+            PICK[static_cast<long long>(r) * SLOTS + TOPK] = NE;
+            WTS[static_cast<long long>(r) * SLOTS + TOPK] = rbf(tf_sigmoid(rbf(row[NE])));
+        }
+    }
+}

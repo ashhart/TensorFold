@@ -34,20 +34,25 @@ pub fn hcActive(pass: anytype, n: usize) bool {
 /// Pending MoE fused-sum output writeback via thor_hc (handles any n >= 1, including n = 1 at head() and PLE layers).
 pub fn writebackMoeSum(pass: anytype, r0: usize, n: usize, h: u64, pss: u64, inj: u64, moe_f32: u64, wts: u64) !bool {
     const th = pass.k.thor_hc orelse return false;
-    if (!thor_hc.is_d8 or !isPrompt(pass) or n == 0 or pass.s.slots != wt.slots or th.wb_moe_sum == null) return false;
+    const moe_bf16 = if (@hasField(@TypeOf(pass.*), "pending_moe_bf16")) pass.pending_moe_bf16 else false;
+    const has_fn = if (moe_bf16) th.wb_moe_sum_bf16 != null else th.wb_moe_sum != null;
+    if (!thor_hc.is_d8 or !isPrompt(pass) or n == 0 or pass.s.slots != wt.slots or !has_fn) return false;
     const sh_bf16 = th.takeSharedBf16();
     const shared: u64 = if (pass.shared_direct) pass.s.shared_out + r0 * dims * (if (sh_bf16) @as(usize, 2) else 4) else 0;
     pass.pending_f32 = false;
+    if (@hasField(@TypeOf(pass.*), "pending_moe_bf16")) pass.pending_moe_bf16 = false;
     pass.shared_direct = false;
     pass.y16 = false;
-    try th.writebackMoeSum(pass.stream, h, pss, inj, moe_f32, wts, shared, n, sh_bf16 and shared != 0);
+    try th.writebackMoeSumMode(pass.stream, h, pss, inj, moe_f32, wts, shared, n, sh_bf16 and shared != 0, moe_bf16);
     return true;
 }
 
 /// Pending MoE output writeback via thor_hc when active; returns true if handled.
 pub fn writebackMoe(pass: anytype, r0: usize, n: usize, h: u64, pss: u64, inj: u64, y: u64, wts: u64) !bool {
     if (pass.pending_f32) {
-        return writebackMoeSum(pass, r0, n, h, pss, inj, pass.s.moe_f32 + r0 * dims * 4, wts);
+        const moe_bf16 = if (@hasField(@TypeOf(pass.*), "pending_moe_bf16")) pass.pending_moe_bf16 else false;
+        const moe_stride: usize = if (moe_bf16) dims * 2 else dims * 4;
+        return writebackMoeSum(pass, r0, n, h, pss, inj, pass.s.moe_f32 + r0 * moe_stride, wts);
     }
     const th = pass.k.thor_hc orelse return false;
     if (!isPrompt(pass) or n < thor_hc.min_rows or pass.s.slots != wt.slots) return false;
@@ -275,6 +280,48 @@ fn acquireUpmixForShared(stream: cuda.Stream, th: thor_hc.ThorHc, lw: anytype, n
     };
 }
 
+/// V15-P2a: check whether this layer's `taps.capture(pass, layer, n)` actually consumes BF16 `s.mixed`.
+/// Eliminates dead `dual_rht4`/`dual_mx8` BF16 writes on the 35/40 non-tapped layers (-4.99 GB writes, ~-20 ms @ 32K).
+/// Gate: `TF_THOR_V15_NEED_BF16_FIX=1` (or master `TF_THOR_V15=1`, with `TF_THOR_V15_NEED_BF16_FIX=0` override).
+fn v15NeedBf16FixOn() bool {
+    const spec = if (std.c.getenv("TF_THOR_V15_NEED_BF16_FIX")) |v| std.mem.span(v) else null;
+    const master = if (std.c.getenv("TF_THOR_V15")) |v| std.mem.span(v) else null;
+    return thor_hc.v13MasterFlag(spec, master);
+}
+
+/// Exact layer-aware check matching `cuda_batch_taps.zig::capture(pass, layer, n)`.
+/// Only returns true when `taps.plan.mode == .mixed`, taps are active for `pass.lanes.len`,
+/// and `layer - 1` is in `taps.plan.layers[0..taps.plan.n]`.
+fn layerNeedsMixedTap(pass: anytype, hc_w: wt.HcW) bool {
+    if (!taps.on() or taps.plan.mode != .mixed) return false;
+    const PassT = switch (@typeInfo(@TypeOf(pass))) {
+        .pointer => |p| p.child,
+        else => @TypeOf(pass),
+    };
+    if (comptime @hasField(PassT, "lanes")) {
+        if (pass.lanes.len > 0 and !taps.activeForLanes(pass.lanes.len)) return false;
+    }
+    // In `cuda_batch.zig`, `pass.pending` holds `layer - 1` on every layer except `layer == 0`
+    // (where `taps.capture` is a no-op) and `layer == wt.ple_layer` (where PLE cleared `pending` right before).
+    const prev_layer: usize = if (pass.pending) |p| p else blk: {
+        if (wt.ple_layer == 0) return false;
+        if (comptime @hasField(PassT, "m")) {
+            const ModelT = switch (@typeInfo(@FieldType(PassT, "m"))) {
+                .pointer => |p| p.child,
+                else => @FieldType(PassT, "m"),
+            };
+            if (comptime @hasField(ModelT, "layers")) {
+                if (wt.ple_layer < pass.m.layers.len and pass.m.layers[wt.ple_layer].attn_hc.scale.ptr == hc_w.scale.ptr) {
+                    break :blk wt.ple_layer - 1;
+                }
+                return false;
+            }
+        }
+        break :blk wt.ple_layer - 1;
+    };
+    return std.mem.indexOfScalar(u32, taps.plan.layers[0..taps.plan.n], @intCast(prev_layer)) != null;
+}
+
 /// L2-hot 3-kernel strip pipeline (wb_{mode0,moe_sum,moe16} -> attn_hc.down_mx8 -> attn_hc.upmix_256[_quant])
 /// keeping H_strip (<=20 MiB) hot in L2 and optionally publishing pre-quantized `s.mixed` straight to `thor_lane`.
 pub fn wbAndReadoutMoe(pass: anytype, hc_w: wt.HcW, next_proj: wt.Q4, n: usize, keep: parts.HcKeep) !bool {
@@ -282,7 +329,10 @@ pub fn wbAndReadoutMoe(pass: anytype, hc_w: wt.HcW, next_proj: wt.Q4, n: usize, 
     const s = pass.s;
     const pss_row_bytes: usize = @import("cuda_batch.zig").pss_n * 4;
     const inj_out = if (hc_w.has_inj == 1) s.inj else s.dummy;
-    const need_bf16 = taps.on() and taps.plan.mode == .mixed;
+    const need_bf16 = if (v15NeedBf16FixOn())
+        layerNeedsMixedTap(pass, hc_w)
+    else
+        (taps.on() and taps.plan.mode == .mixed);
     if (pass.pending == null) {
         if (ok.th.canPingPong(ok.down)) {
             pass.shared_direct = false;
@@ -326,29 +376,33 @@ pub fn wbAndReadoutMoe(pass: anytype, hc_w: wt.HcW, next_proj: wt.Q4, n: usize, 
         return true;
     }
     if (pass.pending_f32) {
-        if (ok.th.canPingPong(ok.down)) {
+        const moe_bf16 = if (@hasField(@TypeOf(pass.*), "pending_moe_bf16")) pass.pending_moe_bf16 else false;
+        if (ok.th.canPingPong(ok.down) and (!moe_bf16 or ok.th.hasWbMoeSumBf16())) {
             const sh_direct = pass.shared_direct;
             const sh_bf16 = ok.th.takeSharedBf16();
             pass.pending = null;
             pass.pending_f32 = false;
+            if (@hasField(@TypeOf(pass.*), "pending_moe_bf16")) pass.pending_moe_bf16 = false;
             pass.shared_direct = false;
             pass.y16 = false;
             const sh_ptr: u64 = if (sh_direct) s.shared_out else 0;
             const qa = acquireUpmixForProj(pass.stream, ok.th, next_proj, n, need_bf16);
-            try ok.th.runPingPongQuant(pass.stream, .{ .moe_sum = .{ .inj_in = s.inj, .moe_f32 = s.moe_f32, .wts = s.wts, .sh = sh_ptr, .sh_bf16 = sh_bf16 and sh_direct } }, s.h, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed, s.xsm, qa.qout, n, s.hc_up);
+            try ok.th.runPingPongQuant(pass.stream, .{ .moe_sum = .{ .inj_in = s.inj, .moe_f32 = s.moe_f32, .wts = s.wts, .sh = sh_ptr, .sh_bf16 = sh_bf16 and sh_direct, .moe_bf16 = moe_bf16 } }, s.h, hc_w.scale.ptr, ok.down, ok.up, hc_w.n_down, inj_out, s.mixed, s.xsm, qa.qout, n, s.hc_up);
             if (qa.uses > 0) cuda.thor_lane.publishPrequantGlobal(pass.stream, s.mixed, dims, n, dims, qa.qout.out_q, qa.qout.out_sf, qa.kind, qa.uses);
             return true;
         }
-        if (ok.th.wb_moe_sum == null) return false;
+        if (if (moe_bf16) ok.th.wb_moe_sum_bf16 == null else ok.th.wb_moe_sum == null) return false;
         const sh_direct = pass.shared_direct;
         const sh_bf16 = ok.th.takeSharedBf16();
         pass.pending = null;
         pass.pending_f32 = false;
+        if (@hasField(@TypeOf(pass.*), "pending_moe_bf16")) pass.pending_moe_bf16 = false;
         pass.shared_direct = false;
         pass.y16 = false;
         const strip = wbStripRows();
         const step = if (strip > 0) strip else n;
         const prep = try ok.th.prepare(pass.stream, ok.down, ok.up, hc_w.n_down, s.hc_up);
+        const moe_stride: usize = if (moe_bf16) dims * 2 else dims * 4;
         var pinned = false;
         var r0: usize = 0;
         while (r0 < n) {
@@ -356,7 +410,7 @@ pub fn wbAndReadoutMoe(pass: anytype, hc_w: wt.HcW, next_proj: wt.Q4, n: usize, 
             const h_s = s.h + r0 * wide * 2;
             const pss_s = s.pss + r0 * pss_row_bytes;
             const inj_s = s.inj + r0 * streams * 2;
-            const moe_s = s.moe_f32 + r0 * dims * 4;
+            const moe_s = s.moe_f32 + r0 * moe_stride;
             const wts_s = s.wts + r0 * s.slots * 4;
             const sh_s: u64 = if (sh_direct) s.shared_out + r0 * dims * (if (sh_bf16) @as(usize, 2) else 4) else 0;
             const inj_out_s = if (hc_w.has_inj == 1) inj_s else s.dummy;
@@ -364,7 +418,7 @@ pub fn wbAndReadoutMoe(pass: anytype, hc_w: wt.HcW, next_proj: wt.Q4, n: usize, 
                 ok.th.setL2Window(pass.stream, h_s, m * wide * 2);
                 pinned = true;
             }
-            try ok.th.writebackMoeSum(pass.stream, h_s, pss_s, inj_s, moe_s, wts_s, sh_s, m, sh_bf16 and sh_direct);
+            try ok.th.writebackMoeSumMode(pass.stream, h_s, pss_s, inj_s, moe_s, wts_s, sh_s, m, sh_bf16 and sh_direct, moe_bf16);
             try ok.th.runPrepared(pass.stream, prep, h_s, pss_s, hc_w.scale.ptr, hc_w.n_down, inj_out_s, s.mixed + r0 * dims * 2, s.xsm + r0 * (dims / 32) * 4, m);
             r0 += m;
         }
@@ -482,30 +536,53 @@ pub fn readoutHc(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize, keep: parts.H
 }
 
 /// Whether routed NVFP4 down projection writes fused weighted-sum s.moe_f32 [n, 2048] directly.
-/// Empirically verified on Thor sm_110a: tpu=1 REDG wins net for n <= 16384 (8 MiB slice fits L2), while streaming y16
-/// wins by ~2.5 ms/layer at n=32768 (16 MiB+ REDG evicts L2). Explicit TF_THOR_MOE_FUSED_SUM=1/0 overrides.
+/// Empirically verified on Thor sm_110a: V15 `SHIP_c2a0` defaults to DN_Y16_v13 + wb_moe16; opt-in V15-P1
+/// (`TF_THOR_V15_MOE_DN_SUM=1`) or V15.1 single-band (`TF_THOR_V151_MOE_DN_SUM_B1=1` FP32 /
+/// `TF_THOR_V151_MOE_DN_SUM_BF16=1` native BF16x2 REDG) activates fused DN_SUM across all n >= 512 (incl. 32K).
+/// Explicit `TF_THOR_MOE_FUSED_SUM=0` still acts as a hard kill switch.
 pub fn wantsMoeFusedSum(pass: anytype, world: usize, n: usize, pt: usize, l: cuda.experts.Layer) bool {
     if (!thor_hc.is_d8 or !isPrompt(pass)) return false;
-    const raw_env = if (std.c.getenv("TF_THOR_MOE_FUSED_SUM")) |v| std.mem.span(v) else null;
-    if (raw_env) |v| {
-        if (!thor_hc.wanted(v)) return false;
-    } else {
-        if (n > 16384) return false;
-    }
     const T = switch (@typeInfo(@TypeOf(pass))) {
         .pointer => |p| p.child,
         else => @TypeOf(pass),
     };
     if (!@hasField(T, "hooks") or !@hasField(@TypeOf(pass.k.*), "thor_hc")) return false;
     const th = pass.k.thor_hc orelse return false;
-    if (th.wb_moe_sum == null) return false;
     const t = pass.k.thor orelse return false;
-    // Window #10 silicon proof: v12 native pre-packed DN_Y16 + GRAPH2 S=640 moe16 beats BandedSUM net at BOTH 16K and 32K.
-    if (comptime @hasDecl(@TypeOf(t), "hasW4A4Y16V12")) if (raw_env == null and t.hasW4A4Y16V12()) return false;
+    const v151_b1_on = if (@hasField(@TypeOf(t), "v151_dn_sum_b1_on")) t.v151_dn_sum_b1_on else false;
+    const v151_bf16_on = wantsMoeFusedSumBf16(pass);
+    const v15_env = if (std.c.getenv("TF_THOR_V15_MOE_DN_SUM")) |v| std.mem.span(v) else null;
+    const v15_master = if (std.c.getenv("TF_THOR_V15")) |v| std.mem.span(v) else null;
+    const v15_on = thor_hc.v13MasterFlag(v15_env, v15_master) or v151_b1_on or v151_bf16_on;
+    const raw_env = if (std.c.getenv("TF_THOR_MOE_FUSED_SUM")) |v| std.mem.span(v) else null;
+    if (v15_on) {
+        if (raw_env) |v| {
+            if (!thor_hc.wanted(v)) return false;
+        }
+    } else if (raw_env) |v| {
+        if (!thor_hc.wanted(v)) return false;
+    } else {
+        if (n > 16384) return false;
+    }
+    if (if (v151_bf16_on) !th.hasWbMoeSumBf16() else th.wb_moe_sum == null) return false;
+    // Window #10 silicon proof: v12 native pre-packed DN_Y16 + GRAPH2 S=640 moe16 beats un-synchronized BandedSUM.
+    // Under V15.1 (`TF_THOR_V151_MOE_DN_SUM_B1=1` / `_BF16=1`), single-band B=1 2-CTA DN_SUM eliminates 85.4 GB y16 bounce!
+    if (comptime @hasDecl(@TypeOf(t), "hasW4A4Y16V12")) if (!v15_on and raw_env == null and t.hasW4A4Y16V12()) return false;
     if (@hasField(@TypeOf(t), "down_w4_sum") and t.down_w4_sum == null) return false;
     if (pass.hooks.keep != null or pass.hooks.moe_add != null) return false;
     if (@hasField(T, "m") and @hasField(@TypeOf(pass.m), "pocket") and pass.m.pocket != null) return false;
     return world == 1 and n >= 512 and pass.s.slots == wt.slots and pt >= 64 and cuda.thor_experts.Thor.takes(l, .down_f32);
+}
+
+/// True when V15.1 single-band native BF16x2 REDG DN_SUM (`TF_THOR_V151_MOE_DN_SUM_BF16=1`) is requested and
+/// both `tf_thor_down_w4a4_sum_bf16_v151` and `tf_thor_hc_wb_moe_sum_bf16*_d8` are loaded in the fatbins.
+pub fn wantsMoeFusedSumBf16(pass: anytype) bool {
+    if (!thor_hc.is_d8 or !isPrompt(pass)) return false;
+    if (!@hasField(@TypeOf(pass.k.*), "thor_hc") or !@hasField(@TypeOf(pass.k.*), "thor")) return false;
+    const th = pass.k.thor_hc orelse return false;
+    const t = pass.k.thor orelse return false;
+    if (!@hasField(@TypeOf(t), "v151_dn_sum_bf16_on")) return false;
+    return t.v151_dn_sum_bf16_on and t.hasW4A4SumBf16V151() and th.hasWbMoeSumBf16();
 }
 
 /// Whether routed NVFP4 down projection writes V_Y16 bf16 slots directly for writeback (prompt passes only).
@@ -530,24 +607,38 @@ pub fn wantsSharedDirect(pass: anytype, st: cuda.Stream, world: usize, n: usize)
     return ok_lean and st.handle == pass.stream.handle and world == 1 and n >= thor_hc.min_rows and pass.s.slots == wt.slots;
 }
 
-/// Prompt/decode indexer block scores: tcgen05 for prompts, coalesced bit-exact warp-sum for NVFP4 decode; returns true if handled.
-pub fn scores(pass: anytype, iq: u64, pooled: u64, pos: u64, sc: u64, nb: usize, m: usize, blocks: usize, n: usize, h: Heads, pg: anytype) !bool {
+pub const ScoresOutcome = enum { unhandled, fp32, bf16 };
+
+/// Prompt/decode indexer block scores: tcgen05 (BF16 when paired with thor_select_bf16 on unpaged caches, else FP32)
+/// for prompts, coalesced bit-exact warp-sum for NVFP4 decode.
+pub fn scores(pass: anytype, iq: u64, pooled: u64, pos: u64, sc: u64, nb: usize, m: usize, blocks: usize, n: usize, h: Heads, pg: anytype) !ScoresOutcome {
     if (pass.k.thor_scores) |ts| if (n >= thor_scores.min_rows and pg.pt == 0 and h.eql(.full)) {
+        const use_bf16 = ts.hasBf16() and
+            n >= thor_select.min_rows and
+            if (pass.k.thor_select) |sel| sel.hasBf16() else false;
+        if (use_bf16) {
+            try ts.runBf16(pass.stream, iq, pooled, pos, sc, nb, m, blocks);
+            return .bf16;
+        }
         try ts.run(pass.stream, iq, pooled, pos, sc, nb, m, blocks);
-        return true;
+        return .fp32;
     };
     if (pass.seq.kv_nvfp4 and m <= 4 and h.eql(.full)) if (pass.k.kv_nvfp4) |kv4| {
         try kv4.qsaScoresDec(pass.stream, iq, pooled, pos, sc, nb, m, blocks, pg);
-        return true;
+        return .fp32;
     };
-    return false;
+    return .unhandled;
 }
 
-/// QSA block selection: bit-exact thor radix select for prompts and long-context NVFP4 decode, else fn_qsa_select.
-pub fn select(pass: anytype, a: *cuda.Args, n: usize, m: usize, blocks: usize) !void {
-    if (pass.k.thor_select) |ts| if (n >= thor_select.min_rows or (pass.seq.kv_nvfp4 and blocks >= kv_nvfp4.decode_select_min_blocks)) {
-        return ts.run(pass.stream, a, m, blocks);
-    };
+/// QSA block selection: BF16 radix select ONLY when `scores_bf16 == true` (unpaged `tf_thor_scores_bf16` ran),
+/// else bit-exact FP32 thor radix select for prompts and long-context NVFP4 decode, else fn_qsa_select.
+pub fn select(pass: anytype, a: *cuda.Args, n: usize, m: usize, blocks: usize, scores_bf16: bool) !void {
+    if (pass.k.thor_select) |ts| {
+        if (scores_bf16 and ts.hasBf16()) return ts.runBf16(pass.stream, a, m, blocks);
+        if (n >= thor_select.min_rows or (pass.seq.kv_nvfp4 and blocks >= kv_nvfp4.decode_select_min_blocks)) {
+            return ts.run(pass.stream, a, m, blocks);
+        }
+    }
     try cuda.launch.launch(pass.k.select, .{ .grid = .{ .x = @intCast(m) }, .block = .{ .x = 1024 } }, pass.stream, a);
 }
 
