@@ -119,7 +119,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
             pub fn initRank(gpa: std.mem.Allocator, io: std.Io, driver: *cuda.Driver, stream: *cuda.Stream, model_dir: []const u8, world: usize, rank: usize, allow_scale_index: bool) !*Engine {
                 if (!cuda.kernels.available) return error.BuiltWithoutKernels;
-                if ((world != 1 and world != 2) or rank >= world) return error.BadRank;
+                if (!@import("cuda_tp_plan.zig").NS(S).isSupportedWorld(world) or rank >= world) return error.BadRank;
                 // refused before anything loads: a bad TF_FLASHNEXT_CHUNK leaves no module or buffer behind
                 const busy = try chunkRows();
                 const chunk = try chunks.soloRows(busy, false);
@@ -387,7 +387,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
                 // head_local: the draft head's lanes on one GPU, a pass's rows split
                 const parts = @import("cuda_batch_state.zig").NS(S);
-                const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows, .exl3 = e.batch_k.exl3 != null };
+                const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows, .exl3 = e.batch_k.exl3 != null, .tp = if (e.collective) |c| c.world else 1 };
                 e.batch_s = try batch.Scratch.alloc(e.gpa, e.driver, e.stream.*, cap, z);
                 return &e.batch_s.?;
             }
