@@ -220,7 +220,7 @@ pub const Engine = struct {
             e.settings.pages = false;
             e.settings.kv_split = false;
         }
-        if (e.settings.pages) try pages_mod.ownSequence(e) else try e.bind(0); // on pages: no window, its pool places it
+        if (e.settings.pages) try pages_mod.ownSequence(e) else try e.bind(0); // pages place the unwindowed pool
         errdefer {
             e.free(0);
             e.seqs.deinit(gpa);
