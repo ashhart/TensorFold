@@ -130,7 +130,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, e: anytype, dir: []const u8, ran
     if (e.c.vocab != df.VOCAB) return error.DrafterConfigUnexpected; // MASK and drafts embed via the target's table
     const checkpoint_digest = try core.checkpoint_identity.fullIdentity(gpa, io, dir);
     const d = e.d;
-    const head = (e.w.mtp orelse return error.DrafterNeedsDraftHead).draft;
+    const head = e.w.draftHead() orelse return error.DrafterNeedsDraftHead;
     const path = try std.fs.path.join(gpa, &.{ dir, "model.safetensors" });
     defer gpa.free(path);
     const file = try std.Io.Dir.cwd().openFile(io, path, .{});

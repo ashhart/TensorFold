@@ -101,7 +101,7 @@ pub const Shape = struct {
         const dead = if (form == .live_half) try std.math.mul(u64, st.kda_layers, st.rec_layer) else 0;
         if (dead > 0 and (st.rec < base or st.rec > st.proj or dead > (st.proj - st.rec) / 2))
             return error.SnapshotShape;
-        const fp8 = st.mtp_caches.ls != 0;
+        const fp8 = st.kv8;
         var keyless: std.StaticBitSet(config.max_layers) = .empty;
         for (st.caches, 0..) |x, j| if (x.pk_rows == 0) keyless.set(j);
         return .{

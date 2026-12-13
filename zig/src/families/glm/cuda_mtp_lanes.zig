@@ -16,7 +16,8 @@ pub const DraftPart = struct {
 
 /// Lanes MTP dispatch: one-stream rounds keep `Leader.draft`; shared rounds batch into one `Leader.draftShared` step.
 pub fn draftLanes(self: anytype, requests: []const lanes.backend.DraftRequest) !void {
-    if (!self.x.e.mtp) return error.NoDraftHead;
+    const head = if (@hasField(@TypeOf(self.x.e.*), "has_drafter")) self.x.e.mtpHead() else self.x.e.mtp;
+    if (!head) return error.NoDraftHead;
     if (requests.len <= 1 or self.alone) {
         for (requests) |r| {
             const l = try self.bind(r.stream, if (r.rows) |rows| rows.len else null);

@@ -88,6 +88,7 @@ test "GLM budget fallback: actual full-shape CUDA sizes and greatest 300K cold c
         e.local = &.{};
         e.c = w.config;
         e.mtp = true;
+        e.has_drafter = false;
         e.capacity = seq.st.capacity;
         e.share_pages = false;
         const raw0 = try glm.snapshots.layout.Plan.size(&seq.st, &e.c, e.capacity, 65536, 65600, 0);

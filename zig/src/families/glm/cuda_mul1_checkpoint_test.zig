@@ -166,7 +166,7 @@ fn run(use_mul1: bool) ![32]u8 {
     var runtime: @import("cuda_mul1.zig").Runtime = .{ .dense = .{ .d = &d, .lin = undefined }, .owns_module = false };
     defer runtime.deinit();
     const tools: weights.Tools = .{ .pack_dense = undefined, .lane = undefined, .mul1 = if (use_mul1) &runtime else null };
-    var w = try weights.load(t.allocator, t.io, &d, .{ .d = &d, .handle = null }, tools, dir, c, try Share.of(&c, 0, 1), &.{ 0, 1 }, false);
+    var w = try weights.load(t.allocator, t.io, &d, .{ .d = &d, .handle = null }, tools, dir, c, try Share.of(&c, 0, 1), &.{ 0, 1 }, .none);
     defer w.deinit();
     try t.expectEqualStrings(if (use_mul1) "exl3_split" else "bf16", @tagName(w.layers[0].mixer.kda.proj));
     try t.expectEqualStrings(if (use_mul1) "exl3" else "bf16", @tagName(w.layers[0].mixer.kda.o));

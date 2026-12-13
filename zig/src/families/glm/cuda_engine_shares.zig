@@ -78,8 +78,9 @@ pub fn states(e: anytype) ![]fw.State {
         for (out[0..made]) |*s| s.deinit();
         e.gpa.free(out);
     }
+    const head = if (@hasField(@TypeOf(e.*), "has_drafter")) (e.mtp and !e.has_drafter) else e.mtp;
     for (out, e.local) |*s, *l| {
-        s.* = try fw.State.initFormat(e.gpa, e.d, &l.w, e.capacity, e.settings.kv8);
+        s.* = try fw.State.make(e.gpa, e.d, &l.w, e.capacity, e.settings.kv8, null, head);
         made += 1;
     }
     return out;
@@ -94,7 +95,8 @@ pub fn fill(e: anytype) !void {
 
 /// A new sequence: its state on the engine's own share, and at TP=1 each other share's.
 pub fn seq(e: anytype) !Seq {
-    var st = try fw.State.initFormat(e.gpa, e.d, &e.w, e.capacity, e.settings.kv8);
+    const head = if (@hasField(@TypeOf(e.*), "has_drafter")) (e.mtp and !e.has_drafter) else e.mtp;
+    var st = try fw.State.make(e.gpa, e.d, &e.w, e.capacity, e.settings.kv8, null, head);
     errdefer st.deinit();
     return .{ .st = st, .more = if (e.local.len > 0) try states(e) else &.{} };
 }
@@ -183,4 +185,47 @@ test "full GLM-5.3's three shares: all on one rank, one each on three; two ranks
     try std.testing.expectEqual(Held{ .first = 2, .count = 1, .total = 3 }, try held(&dsa, 2, 3));
     try std.testing.expectError(error.SharesNotOnRanks, held(&dsa, 0, 2));
     try std.testing.expectEqual(Held{ .first = 1, .count = 1, .total = 2 }, try held(&config.Config{}, 1, 2));
+}
+
+test "held_shares.seq omits the MTP head cache when has_drafter is true" {
+    const Fake = struct {
+        var next: u64 = 1 << 30;
+        fn alloc(out: *u64, n: usize) callconv(.c) cuda.abi.Result {
+            out.* = next;
+            next += std.mem.alignForward(u64, n + 1, 1 << 20);
+            return 0;
+        }
+        fn free(_: u64) callconv(.c) cuda.abi.Result {
+            return 0;
+        }
+        fn clear(_: u64, _: u8, _: usize) callconv(.c) cuda.abi.Result {
+            return 0;
+        }
+    };
+    var d: cuda.Driver = undefined;
+    d.api.cuMemAlloc_v2 = Fake.alloc;
+    d.api.cuMemFree_v2 = Fake.free;
+    d.api.cuMemsetD8_v2 = Fake.clear;
+    var layers: [3]weights.Layer = undefined;
+    for (&layers, [_]bool{ false, true, false }) |*l, mla| l.mixer = if (mla) .{ .mla = undefined } else .{ .kda = undefined };
+    const c: config.Config = .{};
+    var e: @import("cuda_engine.zig").Engine = undefined;
+    e.gpa = std.testing.allocator;
+    e.d = &d;
+    e.capacity = 4096;
+    e.local = &.{};
+    e.settings = .{ .kv8 = true };
+    e.w = .{ .gpa = std.testing.allocator, .config = c, .share = try shard.Share.of(&c, 0, 2), .layers = &layers };
+    e.mtp = true;
+    e.has_drafter = false;
+    var with_mtp = try seq(&e);
+    defer with_mtp.st.deinit();
+    e.has_drafter = true;
+    var with_drafter = try seq(&e);
+    defer with_drafter.st.deinit();
+    try std.testing.expect(with_mtp.st.head and with_mtp.st.mtp_caches.pk_rows > 0 and with_mtp.st.mtp_caches.ls != 0);
+    try std.testing.expect(!with_drafter.st.head);
+    try std.testing.expectEqual(@as(usize, 0), with_drafter.st.mtp_caches.pk_rows);
+    try std.testing.expectEqual(@as(u64, 0), with_drafter.st.mtp_caches.ls);
+    try std.testing.expect(with_drafter.st.arena.buf.len < with_mtp.st.arena.buf.len);
 }

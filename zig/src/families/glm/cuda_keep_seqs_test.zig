@@ -83,6 +83,8 @@ const Fake = struct {
         f.e.pages = null;
         f.e.images = null;
         f.e.drafter = null;
+        f.e.mtp = true;
+        f.e.has_drafter = false;
         f.e.settings = .{ .kv8 = kv8 };
         f.e.snap_store = null;
         f.e.resident_snaps = false; // this suite isolates TF_GLM_KEEP_SEQS

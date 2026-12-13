@@ -172,6 +172,7 @@ fn recordRound(one_sync: bool) !Round {
         e.settings.dflash2_one_sync = one_sync;
     }
     e.w.embed = 0;
+    e.w.draft_head = null;
     e.w.mtp = .{
         .enorm = 0,
         .hnorm = 0,

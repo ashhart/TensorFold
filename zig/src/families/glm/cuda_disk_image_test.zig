@@ -500,3 +500,16 @@ test "GLM disk image: resident snapshot segments equal materialized image bytes 
         }
     }
 }
+
+test "GLM disk image: FP8 state without MTP head preserves scales and latent row width" {
+    var m: Model = undefined;
+    try m.init();
+    var d = H.driver();
+    var st = try State.make(std.testing.allocator, &d, &m.w, capacity, true, null, false);
+    defer st.deinit();
+    const sh = try image.Shape.of(&st, &m.w.config, capacity, false);
+    try expect(sh.scales);
+    try expectEqual(@as(u32, m.w.config.latentRow()), sh.latent);
+    const plan = try Plan.init(&st, &m.w.config, 2048, null, 0);
+    try expectEqual(@as(u64, plan.len), image.leaseBytes(sh, 2048, 0));
+}

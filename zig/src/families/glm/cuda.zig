@@ -146,6 +146,7 @@ test {
     _ = sampler;
     _ = prompt_logprobs;
     _ = engine;
+    _ = pages;
     _ = follow;
     _ = lanes;
     _ = lane_costs;

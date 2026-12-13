@@ -175,7 +175,7 @@ fn expectLoad(target: Target, expected: anyerror, allocation_limit: ?usize) !voi
     Recording.reset();
     var d = Recording.driver();
     const tools: weights.Tools = .{ .pack_dense = .{ .d = &d, .handle = null }, .lane = undefined };
-    const result = weights.load(gpa, io, &d, .{ .d = &d, .handle = null }, tools, dir, c, share, &.{3}, false);
+    const result = weights.load(gpa, io, &d, .{ .d = &d, .handle = null }, tools, dir, c, share, &.{3}, .none);
     try std.testing.expectError(expected, result);
     try std.testing.expectEqual(@as(usize, 0), Recording.live);
     if (allocation_limit) |want| {

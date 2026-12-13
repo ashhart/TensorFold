@@ -21,11 +21,20 @@ pub const Tiler = struct {
     pub fn apply(t: Tiler, w: *Weights) !void {
         try padKdaInputs(w, t.d, t.s); // an uneven stack to 16-byte rows, tiled below or not
         if (t.enabled) t.packs.* = try tileLinears(t.gpa, w, t.mk, t.s, t.d, t.dense, t.head);
-        if (w.mtp) |*mtp| {
-            if (mtp.draft == .bf16 and w.head == .bf16) mtp.draft.bf16.w = w.head.bf16;
-        }
+        syncDraftHead(w);
     }
 };
+
+/// Re-point any BF16 draft head alias at `w.head.bf16` after tiling replaces its device buffer.
+fn syncDraftHead(w: *Weights) void {
+    if (w.head != .bf16) return;
+    if (w.mtp) |*mtp| {
+        if (mtp.draft == .bf16) mtp.draft.bf16.w = w.head.bf16;
+    }
+    if (w.draft_head) |*dh| {
+        if (dh.* == .bf16) dh.bf16.w = w.head.bf16;
+    }
+}
 
 /// A linear b16.matmul reads: the field holding its tiles' pointer, and its shape [n][k].
 const Lin = struct { field: *u64, n: usize, k: usize };
@@ -256,4 +265,19 @@ test "GLM TP3: the tiler keeps unsupported KDA input and view weights in row-maj
             }
         }
     };
+}
+
+test "syncDraftHead updates standalone BF16 draft_head when MTP weights are omitted" {
+    const c = @import("config.zig").Config{};
+    var w: Weights = .{ .gpa = std.testing.allocator, .config = c, .share = try @import("cuda_shard.zig").Share.of(&c, 0, 1) };
+    w.head = .{ .bf16 = 0x2000 };
+    w.draft_head = .{ .bf16 = .{ .w = 0x1000, .n = 77440, .k = 4096 } };
+    syncDraftHead(&w);
+    try std.testing.expectEqual(@as(u64, 0x2000), w.draftHead().?.bf16.w);
+    w.draft_head = null;
+    w.mtp = .{ .enorm = 0, .hnorm = 0, .eh = 0, .norm = 0, .layer = undefined, .draft = .{ .bf16 = .{ .w = 0x1000, .n = 77440, .k = 4096 } } };
+    w.head = .{ .bf16 = 0x3000 };
+    syncDraftHead(&w);
+    try std.testing.expectEqual(@as(u64, 0x3000), w.mtp.?.draft.bf16.w);
+    try std.testing.expectEqual(@as(u64, 0x3000), w.draftHead().?.bf16.w);
 }
