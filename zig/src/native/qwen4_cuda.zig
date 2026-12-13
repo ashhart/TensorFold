@@ -10,6 +10,7 @@ const P = struct {
     const Self = @This();
     pub const Engine = F.engine.Engine(G);
     pub const Drawer = F.cuda_draw.Drawer(C, L, B);
+    pub const DSpark = @import("qwen4_dspark16.zig");
     pub const DraftKernels = F.cuda_dflash2_kernels.Kernels(C);
     pub fn draftKernelBytes() usize {
         return F.cuda_dflash2_kernels.device_bytes;
