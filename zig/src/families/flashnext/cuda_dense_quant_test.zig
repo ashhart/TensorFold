@@ -65,9 +65,9 @@ test "dense quant: TF_FLASHNEXT_DENSE_QUANT words, blank and unset are off, anyt
     try testing.expectEqual(dq.Mode.off, try dq.parseMode(null));
     for ([_][]const u8{ "", " ", "\t\n", "off" }) |raw| try testing.expectEqual(dq.Mode.off, try dq.parseMode(raw));
     try testing.expectEqual(dq.Mode.mxfp8, try dq.parseMode("mxfp8"));
-    try testing.expectEqual(dq.Mode.nvfp4, try dq.parseMode(" nvfp4\n"));
+    try testing.expectEqual(dq.Mode.nvfp4, try dq.parseMode("nvfp4"));
     try testing.expectEqual(dq.Mode.mxfp8_attn_nvfp4_ffn, try dq.parseMode("mxfp8_attn_nvfp4_ffn"));
-    for ([_][]const u8{ "MXFP8", "fp8", "1", "bf16", "mxfp8 nvfp4", "nvfp4_ffn" }) |raw| try testing.expectError(error.InvalidEnvironment, dq.parseMode(raw));
+    for ([_][]const u8{ " nvfp4\n", "mxfp8 ", "MXFP8", "fp8", "1", "bf16", "mxfp8 nvfp4", "nvfp4_ffn" }) |raw| try testing.expectError(error.InvalidEnvironment, dq.parseMode(raw));
 }
 
 test "dense quant: only the target's GDN, attention and shared expert linears are in scope" {
@@ -331,4 +331,193 @@ test "wave split-K: the launch model matches tile(): 32-column and 16-column til
     // above the half threshold every mode runs 64-column tiles
     try testing.expectEqual(@as(usize, 386), w.blocks(.bf16, 24704, 1));
     try testing.expectEqual(@as(usize, 386), w.blocks(.mxfp8, 24704, 1));
+}
+
+test "dense quant: forced off-mode predecessor regression keeps BF16 and wave split-K untouched" {
+    const gpa = testing.allocator;
+    dq.reset();
+    const FailUpload = struct {
+        pub fn mxfp8(_: @This(), _: std.mem.Allocator, _: core.safetensors.Tensor, _: core.safetensors.Tensor) !projection.Projection {
+            return error.TestUnexpectedResult;
+        }
+        pub fn nvfp4(_: @This(), _: std.mem.Allocator, _: core.safetensors.Tensor, _: core.safetensors.Tensor, _: f32) !projection.Projection {
+            return error.TestUnexpectedResult;
+        }
+    };
+    const n: usize = 64;
+    const k: usize = 64;
+    const raw = try gpa.alloc(u8, n * k * 2);
+    defer gpa.free(raw);
+    @memset(raw, 0x3f);
+    const t: core.safetensors.Tensor = .{ .dtype = .bf16, .rank = 2, .shape = .{ n, k, 1, 1, 1 }, .bytes = raw };
+    for ([_][]const u8{
+        "language_model.model.layers.0.linear_attn",
+        "language_model.model.layers.3.self_attn.o_proj",
+        "language_model.model.layers.5.mlp.shared_expert.down_proj",
+    }) |prefix| {
+        try testing.expectEqual(@as(?projection.Projection, null), try dq.recodeWith(.off, gpa, prefix, t, FailUpload{}));
+    }
+    const after = dq.tally();
+    try testing.expectEqual(@as(u64, 0), after.tensors);
+    try testing.expectEqual(@as(u64, 0), after.from_bytes);
+    try testing.expectEqual(@as(u64, 0), after.to_bytes);
+    try testing.expectEqual(@as(u64, 0), after.kept_tensors);
+    try testing.expectEqual(@as(u64, 0), after.kept_bytes);
+
+    // Forced off-mode wave split-K leaves unpinned BF16/MXFP8/FP4 weights untouched without dereferencing driver.
+    for ([_]qmmf.Mode{ .bf16, .mxfp8, .fp4 }) |mode| {
+        const w: qmmf.Weight = .{ .mode = mode, .codes = 0x100, .scales = 0x200, .n = 24704, .k = 2048, .npad = 24704, .sk = 0 };
+        const got = try qmmf.waveWeightFor(false, @ptrFromInt(0x1000), w);
+        try testing.expectEqual(w, got);
+    }
+}
+
+test "dense quant: independent format and resource boundary controls" {
+    const gpa = testing.allocator;
+    const n: usize = 64;
+    const k: usize = 64;
+    // Independent MXFP8 witness: group 0 zero -> scale 127; group 1 (+896, -448) -> e=1, scale 128.
+    const mx_vals = try gpa.alloc(f32, n * k);
+    defer gpa.free(mx_vals);
+    @memset(mx_vals, 0.0);
+    mx_vals[32] = 896.0;
+    mx_vals[33] = -448.0;
+    const mx_raw = try bf16Bytes(gpa, mx_vals);
+    defer gpa.free(mx_raw);
+    var mx = try dq.encodeMxfp8(gpa, mx_raw, n, k, 2);
+    defer mx.deinit(gpa);
+    try testing.expectEqual(@as(u8, 127), mx.scales[0]);
+    for (mx.codes[0..32]) |c| try testing.expectEqual(@as(u8, 0), c);
+    try testing.expectEqual(@as(u8, 128), mx.scales[1]);
+    try testing.expectEqual(core.exlr8.codec.e4m3FromF32(448.0), mx.codes[32]);
+    try testing.expectEqual(core.exlr8.codec.e4m3FromF32(-224.0), mx.codes[33]);
+
+    // Independent NVFP4 witness: all-zero yields global_scale=1; non-finite entries sanitize to 0.
+    const nv_raw = try gpa.alloc(u8, n * k * 2);
+    defer gpa.free(nv_raw);
+    @memset(nv_raw, 0);
+    var nv_zero = try dq.encodeNvfp4(gpa, nv_raw, n, k, 2);
+    defer nv_zero.deinit(gpa);
+    try testing.expectEqual(@as(f32, 1.0), nv_zero.global_scale);
+    for (nv_zero.codes) |c| try testing.expectEqual(@as(u8, 0), c);
+    for (nv_zero.scales) |s| try testing.expectEqual(@as(u8, 0), s);
+
+    // Plant +inf (0x7f80) and NaN (0x7fc0) plus a known finite pair (+6.0, -3.0) in group 0.
+    std.mem.writeInt(u16, nv_raw[0..2], core.quant.convert.bf16(6.0), .little);
+    std.mem.writeInt(u16, nv_raw[2..4], core.quant.convert.bf16(-3.0), .little);
+    std.mem.writeInt(u16, nv_raw[4..6], 0x7f80, .little);
+    std.mem.writeInt(u16, nv_raw[6..8], 0x7fc0, .little);
+    var nv_fin = try dq.encodeNvfp4(gpa, nv_raw, n, k, 2);
+    defer nv_fin.deinit(gpa);
+    try testing.expect(std.math.isFinite(nv_fin.global_scale) and nv_fin.global_scale > 0.0);
+    // Low nibble = +6.0 (code 7), high nibble = -3.0 (code 13 -> 0xd7); pair (inf, nan) -> 0x00.
+    try testing.expectEqual(@as(u8, 0xd7), nv_fin.codes[0]);
+    try testing.expectEqual(@as(u8, 0x00), nv_fin.codes[1]);
+
+    // Resource and shape boundaries: zero dims, padding, SM threshold, and zero-row weights.
+    try testing.expectError(error.UnexpectedTensor, dq.encodeMxfp8(gpa, &.{}, 0, 64, 1));
+    try testing.expectError(error.UnexpectedTensor, dq.encodeNvfp4(gpa, &.{}, 64, 0, 1));
+    try testing.expectEqual(@as(usize, 128 * 64 * 2), dq.bf16Bytes(65, 64));
+    try testing.expectEqual(@as(usize, 128 * 64 + 128 * 2), dq.residentBytes(.mxfp8, 65, 64));
+    try testing.expectEqual(@as(usize, 128 * 32 + 128 * 4), dq.residentBytes(.nvfp4, 65, 64));
+    const small_sm = try qmmf.Wave.forDevice(48);
+    try testing.expectEqual(@as(usize, 0), small_sm.quarter_below);
+    const zero_w: qmmf.Weight = .{ .mode = .bf16, .codes = 1, .scales = 2, .n = 0, .k = 2048, .npad = 0, .sk = 0 };
+    try testing.expectEqual(zero_w, try qmmf.waveWeight(@ptrFromInt(0x1000), zero_w));
+}
+
+test "dense quant: successful-load accounting tracks recoded and kept tensors and rolls back failed uploads" {
+    const gpa = testing.allocator;
+    dq.reset();
+    const MockUpload = struct {
+        fail: bool = false,
+        mxfp8_calls: usize = 0,
+        nvfp4_calls: usize = 0,
+        last_n: usize = 0,
+        last_k: usize = 0,
+
+        pub fn mxfp8(self: *@This(), _: std.mem.Allocator, codes: core.safetensors.Tensor, scales: core.safetensors.Tensor) !projection.Projection {
+            self.mxfp8_calls += 1;
+            self.last_n = codes.dim(0);
+            self.last_k = codes.dim(1);
+            if (self.fail) return error.OutOfMemory;
+            const npad = cuda.nvfp4.padded(codes.dim(0));
+            const dummy_d: *const cuda.Driver = @ptrFromInt(0x1000);
+            return .{
+                .w = .{ .d = dummy_d, .ptr = 0, .len = npad * codes.dim(1) },
+                .s = .{ .d = dummy_d, .ptr = 0, .len = npad * scales.dim(1) },
+                .b = .{ .d = dummy_d, .ptr = 0, .len = 0 },
+                .n = codes.dim(0),
+                .k = codes.dim(1),
+            };
+        }
+
+        pub fn nvfp4(self: *@This(), _: std.mem.Allocator, codes: core.safetensors.Tensor, scales: core.safetensors.Tensor, global_scale: f32) !projection.Projection {
+            self.nvfp4_calls += 1;
+            self.last_n = codes.dim(0);
+            self.last_k = codes.dim(1) * 2;
+            if (!std.math.isFinite(global_scale)) return error.TestUnexpectedResult;
+            if (self.fail) return error.OutOfMemory;
+            const npad = cuda.nvfp4.padded(codes.dim(0));
+            const dummy_d: *const cuda.Driver = @ptrFromInt(0x1000);
+            return .{
+                .w = .{ .d = dummy_d, .ptr = 0, .len = npad * codes.dim(1) },
+                .s = .{ .d = dummy_d, .ptr = 0, .len = npad * scales.dim(1) },
+                .b = .{ .d = dummy_d, .ptr = 0, .len = 0 },
+                .n = codes.dim(0),
+                .k = codes.dim(1) * 2,
+            };
+        }
+    };
+
+    const n: usize = 64;
+    const k: usize = 128;
+    const raw = try gpa.alloc(u8, n * k * 2);
+    defer gpa.free(raw);
+    @memset(raw, 0x3f);
+    const t: core.safetensors.Tensor = .{ .dtype = .bf16, .rank = 2, .shape = .{ n, k, 1, 1, 1 }, .bytes = raw };
+
+    var up: MockUpload = .{};
+    // 1. Successful MXFP8 GDN upload updates tensors/from_bytes/to_bytes.
+    const p1 = (try dq.recodeWith(.mxfp8_attn_nvfp4_ffn, gpa, "language_model.model.layers.0.linear_attn", t, &up)).?;
+    try testing.expectEqual(@as(usize, 1), up.mxfp8_calls);
+    try testing.expectEqual(dq.residentBytes(.mxfp8, n, k), p1.w.len + p1.s.len);
+    const t1 = dq.tally();
+    try testing.expectEqual(@as(u64, 1), t1.tensors);
+    try testing.expectEqual(@as(u64, dq.bf16Bytes(n, k)), t1.from_bytes);
+    try testing.expectEqual(@as(u64, dq.residentBytes(.mxfp8, n, k)), t1.to_bytes);
+
+    // 2. Successful NVFP4 shared-expert upload accumulates onto tally.
+    const p2 = (try dq.recodeWith(.mxfp8_attn_nvfp4_ffn, gpa, "language_model.model.layers.0.mlp.shared_expert.gate_proj", t, &up)).?;
+    try testing.expectEqual(@as(usize, 1), up.nvfp4_calls);
+    try testing.expectEqual(dq.residentBytes(.nvfp4, n, k), p2.w.len + p2.s.len);
+    const t2 = dq.tally();
+    try testing.expectEqual(@as(u64, 2), t2.tensors);
+    try testing.expectEqual(@as(u64, 2 * dq.bf16Bytes(n, k)), t2.from_bytes);
+    try testing.expectEqual(@as(u64, dq.residentBytes(.mxfp8, n, k) + dq.residentBytes(.nvfp4, n, k)), t2.to_bytes);
+
+    // 3. Ineligible target dense shape is kept as BF16 and recorded in kept_tensors/kept_bytes without upload.
+    const small_raw = try gpa.alloc(u8, 32 * k * 2);
+    defer gpa.free(small_raw);
+    @memset(small_raw, 0);
+    const t_small: core.safetensors.Tensor = .{ .dtype = .bf16, .rank = 2, .shape = .{ 32, k, 1, 1, 1 }, .bytes = small_raw };
+    try testing.expectEqual(@as(?projection.Projection, null), try dq.recodeWith(.mxfp8_attn_nvfp4_ffn, gpa, "language_model.model.layers.0.self_attn.o_proj", t_small, &up));
+    try testing.expectEqual(@as(usize, 1), up.mxfp8_calls);
+    const t3 = dq.tally();
+    try testing.expectEqual(@as(u64, 2), t3.tensors);
+    try testing.expectEqual(@as(u64, 1), t3.kept_tensors);
+    try testing.expectEqual(@as(u64, dq.bf16Bytes(32, k)), t3.kept_bytes);
+
+    // 4. Non-target prefixes and non-BF16/non-2D tensors return null with zero tally change.
+    const t_f16: core.safetensors.Tensor = .{ .dtype = .f16, .rank = 2, .shape = .{ n, k, 1, 1, 1 }, .bytes = raw };
+    try testing.expectEqual(@as(?projection.Projection, null), try dq.recodeWith(.mxfp8, gpa, "language_model.model.layers.0.linear_attn", t_f16, &up));
+    try testing.expectEqual(@as(?projection.Projection, null), try dq.recodeWith(.mxfp8, gpa, "language_model.lm_head", t, &up));
+    try testing.expectEqual(t3, dq.tally());
+
+    // 5. Failed upload returns error, frees temporary encoded buffers, and does not advance any tally counter.
+    up.fail = true;
+    try testing.expectError(error.OutOfMemory, dq.recodeWith(.mxfp8_attn_nvfp4_ffn, gpa, "language_model.model.layers.1.linear_attn", t, &up));
+    try testing.expectError(error.OutOfMemory, dq.recodeWith(.mxfp8_attn_nvfp4_ffn, gpa, "language_model.model.layers.1.mlp.shared_expert.up_proj", t, &up));
+    try testing.expectEqual(t3, dq.tally());
+    dq.reset();
 }

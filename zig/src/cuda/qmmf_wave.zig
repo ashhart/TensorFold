@@ -63,10 +63,9 @@ pub fn waveSplitEnabled() !bool {
     return @import("sys").environment.read(bool, "TF_QMMF_WAVE_SPLITK", false);
 }
 
-/// Pin `w` to wave-balanced K slices on sm_12x when TF_QMMF_WAVE_SPLITK=1; leaves pinned or other modes untouched.
-pub fn waveWeight(d: *const Driver, w: q.Weight) !q.Weight {
-    if (w.sk != 0 or w.n == 0 or !(w.mode == .bf16 or w.mode == .mxfp8 or w.mode == .fp4)) return w;
-    if (!try waveSplitEnabled()) return w;
+/// Pin `w` to wave-balanced K slices on sm_12x when `enabled` is true; off/pinned/other modes skip CUDA.
+pub fn waveWeightFor(enabled: bool, d: *const Driver, w: q.Weight) !q.Weight {
+    if (!enabled or w.sk != 0 or w.n == 0 or !(w.mode == .bf16 or w.mode == .mxfp8 or w.mode == .fp4)) return w;
     var dev: abi.Device = 0;
     try d.check(d.api.cuCtxGetDevice(&dev), "cuCtxGetDevice");
     var major: c_int = 0;
@@ -78,4 +77,10 @@ pub fn waveWeight(d: *const Driver, w: q.Weight) !q.Weight {
     const sk = waveSplitK(w.mode, w.n, w.k, try Wave.forDevice(@intCast(@max(sms, 1))), base);
     if (sk == base) return w;
     return q.pinned(w, sk) catch w;
+}
+
+/// Pin `w` to wave-balanced K slices on sm_12x when TF_QMMF_WAVE_SPLITK=1; leaves pinned or other modes untouched.
+pub fn waveWeight(d: *const Driver, w: q.Weight) !q.Weight {
+    if (w.sk != 0 or w.n == 0 or !(w.mode == .bf16 or w.mode == .mxfp8 or w.mode == .fp4)) return w;
+    return waveWeightFor(try waveSplitEnabled(), d, w);
 }

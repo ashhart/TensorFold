@@ -74,6 +74,7 @@ pub const Wave = wave_mod.Wave;
 pub const validSlices = wave_mod.validSlices;
 pub const waveSplitK = wave_mod.waveSplitK;
 pub const waveSplitEnabled = wave_mod.waveSplitEnabled;
+pub const waveWeightFor = wave_mod.waveWeightFor;
 pub const waveWeight = wave_mod.waveWeight;
 
 /// The base tile and slice meeting from shapes alone; Lane may enlarge a BF16 prompt tile on sm_12x.

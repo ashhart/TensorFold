@@ -17,14 +17,13 @@ pub const Format = enum { mxfp8, nvfp4 };
 pub const Class = enum { gdn, qsa, shared_expert };
 
 pub fn parseMode(raw: ?[]const u8) error{InvalidEnvironment}!Mode {
-    const s = raw orelse return .off;
-    const t = std.mem.trim(u8, s, " \t\r\n");
-    if (t.len == 0) return .off;
-    return std.meta.stringToEnum(Mode, t) orelse error.InvalidEnvironment;
+    const idx = try @import("sys").environment.value(u2, env_flag, raw, @backingInt(Mode.off));
+    return @fromBackingInt(idx);
 }
 
 pub fn modeEnv() error{InvalidEnvironment}!Mode {
-    return parseMode(@import("sys").environment.rawText("TF_FLASHNEXT_DENSE_QUANT"));
+    const idx = try @import("sys").environment.read(u2, env_flag, @backingInt(Mode.off));
+    return @fromBackingInt(idx);
 }
 
 /// The target's layer root; drafters and lm_head never match it.
@@ -223,9 +222,20 @@ pub fn logOnce() void {
     std.log.info("flashnext: TF_FLASHNEXT_DENSE_QUANT={s} re-coded {d} dense projections: {d} MiB BF16 -> {d} MiB, saved {d} MiB of VRAM; {d} projections ({d} MiB) left BF16 (n < 64 or k not a multiple of 64)", .{ @tagName(mode), t.tensors, t.from_bytes >> 20, t.to_bytes >> 20, saved >> 20, t.kept_tensors, t.kept_bytes >> 20 });
 }
 
-/// Re-code and upload BF16 `[n, k]` projection `t` per TF_FLASHNEXT_DENSE_QUANT, or null to keep as stored.
-pub fn recode(gpa: std.mem.Allocator, driver: *const cuda.Driver, prefix: []const u8, t: core.safetensors.Tensor) !?projection.Projection {
-    const mode = try modeEnv();
+const DriverUpload = struct {
+    driver: *const cuda.Driver,
+
+    pub fn mxfp8(self: DriverUpload, gpa: std.mem.Allocator, codes: core.safetensors.Tensor, scales: core.safetensors.Tensor) !projection.Projection {
+        return projection.mxfp8(gpa, self.driver, codes, scales);
+    }
+
+    pub fn nvfp4(self: DriverUpload, gpa: std.mem.Allocator, codes: core.safetensors.Tensor, scales: core.safetensors.Tensor, global_scale: f32) !projection.Projection {
+        return projection.nvfp4(gpa, self.driver, codes, scales, global_scale);
+    }
+};
+
+/// Re-code and upload BF16 `[n, k]` projection `t` under `mode` and `upload`, tallying only after upload.
+pub fn recodeWith(mode: Mode, gpa: std.mem.Allocator, prefix: []const u8, t: core.safetensors.Tensor, upload: anytype) !?projection.Projection {
     if (mode == .off or t.rank != 2 or t.dtype != .bf16) return null;
     const class = classify(prefix) orelse return null;
     const format = formatFor(mode, class) orelse return null;
@@ -242,9 +252,8 @@ pub fn recode(gpa: std.mem.Allocator, driver: *const cuda.Driver, prefix: []cons
         .mxfp8 => blk: {
             var enc = try encodeMxfp8(gpa, t.bytes, n, k, workers);
             defer enc.deinit(gpa);
-            break :blk try projection.mxfp8(
+            break :blk try upload.mxfp8(
                 gpa,
-                driver,
                 .{ .dtype = .f8_e4m3, .rank = 2, .shape = .{ n, k, 1, 1, 1 }, .bytes = enc.codes },
                 .{ .dtype = .u8, .rank = 2, .shape = .{ n, k / 32, 1, 1, 1 }, .bytes = enc.scales },
             );
@@ -252,9 +261,8 @@ pub fn recode(gpa: std.mem.Allocator, driver: *const cuda.Driver, prefix: []cons
         .nvfp4 => blk: {
             var enc = try encodeNvfp4(gpa, t.bytes, n, k, workers);
             defer enc.deinit(gpa);
-            break :blk try projection.nvfp4(
+            break :blk try upload.nvfp4(
                 gpa,
-                driver,
                 .{ .dtype = .u8, .rank = 2, .shape = .{ n, k / 2, 1, 1, 1 }, .bytes = enc.codes },
                 .{ .dtype = .f8_e4m3, .rank = 2, .shape = .{ n, k / 16, 1, 1, 1 }, .bytes = enc.scales },
                 enc.global_scale,
@@ -266,6 +274,11 @@ pub fn recode(gpa: std.mem.Allocator, driver: *const cuda.Driver, prefix: []cons
     _ = from_n.fetchAdd(bf16Bytes(n, k), .monotonic);
     _ = to_n.fetchAdd(p.w.len + p.s.len, .monotonic);
     return p;
+}
+
+/// Re-code and upload BF16 `[n, k]` projection `t` per TF_FLASHNEXT_DENSE_QUANT, or null to keep as stored.
+pub fn recode(gpa: std.mem.Allocator, driver: *const cuda.Driver, prefix: []const u8, t: core.safetensors.Tensor) !?projection.Projection {
+    return recodeWith(try modeEnv(), gpa, prefix, t, DriverUpload{ .driver = driver });
 }
 
 test {
