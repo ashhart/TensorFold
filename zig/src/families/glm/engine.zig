@@ -21,6 +21,7 @@ const pool_size = @import("pool_size.zig");
 const plain_rounds = @import("plain_rounds.zig");
 const ranks = @import("ranks.zig");
 const frags = @import("../../core/frags.zig");
+const act32 = @import("activation32.zig");
 const residency = @import("residency.zig");
 const Ref = wts.Ref;
 const lanes = @import("lanes");
@@ -131,8 +132,9 @@ pub const Engine = struct {
         defer gpa.free(path);
         const f = try mtl.MappedFile.open(path);
         defer f.deinit();
-        e.c = try cfg.parse(gpa, f.bytes[0..f.size]);
+        e.c = try cfg.parseMetal(gpa, f.bytes[0..f.size]);
         if (!cfg.whole(e.c)) return error.NotGlm53Flash; // its kernels take the whole model's counts
+        try act32.admitConfig(&e.c, ep_path != null, vision != null, external_drafter);
         if (e.draft_vocab == 0 or e.draft_vocab > e.c.vocab) e.draft_vocab = e.c.vocab;
         e.draft_vocab -= e.draft_vocab % 4; // the head's kernel takes four rows a simdgroup
         const model = try load_plan.modelHash(gpa, dir, f.bytes[0..f.size]);
@@ -160,8 +162,9 @@ pub const Engine = struct {
             e.k.deinit();
             gpa.destroy(e.k);
         }
+        if (e.c.isF32()) try e.k.enableF32(e.device);
         try frags.check(e.device, e.queue, gpa); // the fragment layout nax.h gives GLM's prompt and attention kernels
-        const chunked = if (platform.c.getenv("GLM_PROMPT")) |v| v[0] != '0' else true;
+        const chunked = !e.c.isF32() and (if (platform.c.getenv("GLM_PROMPT")) |v| v[0] != '0' else true);
         e.limit = try load_plan.loadLimit(e.device);
         const limit = e.limit.bytes;
         // --vision: the image tower and its rows count against the limit beside the weights and caches
@@ -214,9 +217,10 @@ pub const Engine = struct {
             e.w.deinit();
             gpa.destroy(e.w);
         }
-        if (!wts.native(e.w, &e.c)) try e.k.widen(gpa, e.device); // a width, split stack or layout past the 4/64 kernels
-        if (e.w.has_tfq3) try e.k.enableTfq3(gpa, e.device);
+        if (!e.c.isF32() and !wts.native(e.w, &e.c)) try e.k.widen(gpa, e.device); // a width, split stack or layout past the 4/64 kernels
+        if (!e.c.isF32() and e.w.has_tfq3) try e.k.enableTfq3(gpa, e.device);
         try @import("draft_head_q4.zig").maybeMakeFromEnv(gpa, e.device, e.w, &e.c, external_drafter, e.w.bytes + e.arena.bytes + tower, limit);
+        try act32.admitWeights(e.w, &e.c);
         try e.prepare();
         if (link) |s| {
             const rows = e.c.byRows();
@@ -342,13 +346,14 @@ pub const Engine = struct {
         return error.GlmGpuTimeout;
     }
 
-    /// One bf16 row of `D` values from `src` to `dst`.
+    /// One activation row of `D` values from `src` to `dst` (bf16 or f32).
     pub fn copyRow(x: *const fwd.Ctx, enc: mtl.ComputeEncoder, src: Ref, dst: Ref, D: u32) void {
+        const n = x.c.actWords(D);
         enc.setPipeline(x.k.copy_u32);
         enc.setBuffer(src.buf, src.off, 0);
         enc.setBuffer(dst.buf, dst.off, 1);
-        enc.setValue(D / 2, 2);
-        enc.dispatchThreads(mtl.Size.of(D / 2, 1, 1), mtl.Size.of(256, 1, 1));
+        enc.setValue(n, 2);
+        enc.dispatchThreads(mtl.Size.of(n, 1, 1), mtl.Size.of(256, 1, 1));
     }
 
     pub fn u32s(r: Ref, n: usize) []u32 {
@@ -409,7 +414,7 @@ pub const Engine = struct {
                 fwd.flipKda(&x);
                 const hidden = pr.streams.hidden;
                 if (last) { // the last row into the decode scratch: the head's first token, the MTP head's first row
-                    copyRow(&x, b.enc, hidden.at(@as(usize, n - 1) * D * 2), e.sc.hidden, D);
+                    copyRow(&x, b.enc, hidden.at(@as(usize, n - 1) * D * c.actBytes()), e.sc.hidden, D);
                     fwd.head(&x, &b, e.sc.hidden, e.sc.logits, e.sc.picks, 1);
                 }
                 if (d > 0 and absorb > 0) prompt_mod.mtp(pr, &px, b.enc, hidden, e.prompt_ids.at(@as(usize, at + 1) * 4), absorb, at);
@@ -417,7 +422,7 @@ pub const Engine = struct {
             } else {
                 fwd.backbone(&x, &b, e.prompt_ids.at(@as(usize, at) * 4), n, at);
                 fwd.flipKda(&x);
-                if (last) fwd.head(&x, &b, e.sc.hidden.at(@as(usize, n - 1) * D * 2), e.sc.logits, e.sc.picks, 1);
+                if (last) fwd.head(&x, &b, e.sc.hidden.at(@as(usize, n - 1) * D * c.actBytes()), e.sc.logits, e.sc.picks, 1);
                 if (d > 0 and absorb > 0) mtp.run(&x, &b, e.sc.hidden, e.prompt_ids.at(@as(usize, at + 1) * 4), absorb, at, e.sc.m_picks);
                 last_n = n;
             }
@@ -503,10 +508,10 @@ pub const Engine = struct {
                 if (keyed) x.draft_draws = &dd;
                 defer x.draft_draws = null;
                 if (keyed) dd = keyedDraft(e.sampling.?, e.s.pos + 1, e.draft_vocab);
-                mtp.run(&x, &b, e.sc.hidden.at(@as(usize, h0) * D * 2), next, keep, e.s.mtp_pos, if (copied > 0) null else e.sc.ids.at(4));
+                mtp.run(&x, &b, e.sc.hidden.at(@as(usize, h0) * D * c.actBytes()), next, keep, e.s.mtp_pos, if (copied > 0) null else e.sc.ids.at(4));
                 const base = e.s.mtp_pos + keep;
                 if (copied == 0) for (1..d) |j| {
-                    const h = if (j == 1) e.sc.m_x.at(@as(usize, keep - 1) * D * 2) else e.sc.m_x;
+                    const h = if (j == 1) e.sc.m_x.at(@as(usize, keep - 1) * D * c.actBytes()) else e.sc.m_x;
                     if (e.rank_log) x.m_row = @intCast(j);
                     if (keyed) dd = keyedDraft(e.sampling.?, e.s.pos + 1 + @as(u32, @intCast(j)), e.draft_vocab);
                     mtp.chain(&x, &b, h, e.sc.ids.at(j * 4), base + @as(u32, @intCast(j)) - 1, e.sc.ids.at((j + 1) * 4));

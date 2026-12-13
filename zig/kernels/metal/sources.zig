@@ -215,6 +215,12 @@ pub const glm = @import("glm/kernels.zig");
 pub const glm_glue = core_copy_u32 ++ @embedFile("glm_glue.metal");
 /// Fused MTP embedding+enorm+hnorm prep and fused 4-bit/64 greedy LM head+top1 kernels.
 pub const glm_mtp_opt = @embedFile("glm_mtp_opt.metal");
+/// GLM-5.3-Flash opt-in float32 activation kernels: linear, hyper-connections, KDA, MLA and draw.
+pub const glm32_linear = @embedFile("glm32_linear.metal");
+pub const glm32_hc = @embedFile("glm32_hc.metal");
+pub const glm32_kda = @embedFile("glm32_kda.metal");
+pub const glm32_mla = @embedFile("glm32_mla.metal");
+pub const glm32_draw = @embedFile("glm32_draw.metal");
 /// Its products at the widths the generated kernels do not read, after core_row_projection (glm/wide.zig).
 pub const glm_rows = @embedFile("glm_rows.metal");
 pub const glm_gather = @embedFile("glm_gather.metal");

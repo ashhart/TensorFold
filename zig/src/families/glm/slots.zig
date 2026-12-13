@@ -92,14 +92,15 @@ pub const Slots = struct {
     pub fn init(gpa: std.mem.Allocator, e: *Engine, n: u32) !Slots {
         const slots = try gpa.alloc(Slot, @max(n, 1));
         errdefer gpa.free(slots);
+        const A = e.c.actBytes();
         for (slots, 0..) |*slot, i| slot.* = .{
             .s = if (i == 0) e.s else try st.initState(&e.arena, &e.c, if (pool_mod.on(e)) 0 else e.s.cap, &e.s),
             .held = try e.arena.buffer(st.max_rows * 4),
-            .last = try e.arena.buffer(@as(usize, e.c.hidden) * 2),
+            .last = try e.arena.buffer(@as(usize, e.c.hidden) * A),
         };
         const prof = try rp.fromEnvironment(gpa);
         errdefer rp.destroy(prof, gpa);
-        const plane = @as(usize, st.max_rows) * e.c.hidden * 2;
+        const plane = @as(usize, st.max_rows) * e.c.hidden * A;
         var sl: Slots = .{ .gpa = gpa, .e = e, .slots = slots, .prof = prof, .log = platform.c.getenv("GLM_WINDOWS") != null, .rows = try e.arena.buffer(plane), .ids = try e.arena.buffer(st.max_rows * 4), .lasts = try e.arena.buffer(plane), .picks = try e.arena.buffer(st.max_rows * 4), .ring = try e.arena.buffer(ring_len * 4) };
         if (pool_mod.on(e)) pool_mod.setUp(&sl);
         return sl;
@@ -276,12 +277,12 @@ pub const Slots = struct {
             px.sc = &pr.streams;
             prompt_mod.backbone(pr, &px, &b, ids, n, at);
             fwd.flipKda(&x);
-            if (last) Engine.copyRow(&x, b.enc, pr.streams.hidden.at(@as(usize, n - 1) * D * 2), slot.last, D);
+            if (last) Engine.copyRow(&x, b.enc, pr.streams.hidden.at(@as(usize, n - 1) * D * e.c.actBytes()), slot.last, D);
             if (slot.mtp and absorb > 0) prompt_mod.mtp(pr, &px, b.enc, pr.streams.hidden, next, absorb, at);
         } else {
             fwd.backbone(&x, &b, ids, n, at);
             fwd.flipKda(&x);
-            if (last) Engine.copyRow(&x, b.enc, e.sc.hidden.at(@as(usize, n - 1) * D * 2), slot.last, D);
+            if (last) Engine.copyRow(&x, b.enc, e.sc.hidden.at(@as(usize, n - 1) * D * e.c.actBytes()), slot.last, D);
             if (slot.mtp and absorb > 0) mtp.absorb(&x, b.enc, e.sc.hidden, next, absorb, at);
         }
         if (slot.mtp and absorb > 0) slot.s.mtp_pos = at + absorb;
@@ -502,12 +503,13 @@ pub const Slots = struct {
         const pass = sl.encoder();
         var input = sl.rows;
         var row: u32 = 0;
+        const A = e.c.actBytes();
         for (order[0..reqs.len], segs[0..reqs.len]) |k, *g| {
             const r = reqs[k];
             const slot = &sl.slots[r.slot];
             const n: u32 = @intCast(r.follow.len);
-            const h = if (r.prompt) slot.last else e.sc.hidden.at(@as(usize, slot.row0) * D * 2);
-            if (direct) input = h else copyWords(&x, pass.enc, h, sl.rows.at(row * D * 2), @intCast(n * D / 2));
+            const h = if (r.prompt) slot.last else e.sc.hidden.at(@as(usize, slot.row0) * D * A);
+            if (direct) input = h else copyWords(&x, pass.enc, h, sl.rows.at(row * D * A), e.c.actWords(n * D));
             @memcpy(ids[row..][0..n], r.follow);
             g.* = .{ .s = &slot.s, .row0 = row, .rows = n, .pos = slot.s.mtp_pos };
             row += n;
@@ -525,10 +527,10 @@ pub const Slots = struct {
             if (reqs[k].depth == 0) continue;
             const at_r = g.row0 + g.rows - 1;
             if (drafting == 0) solo_row = at_r;
-            const at = at_r * D * 2;
+            const at = at_r * D * A;
             if (!direct or !x.q_normed) {
-                copyWords(&x, pass.enc, e.sc.m_x.at(at), sl.lasts.at(i * D * 2), @intCast(D / 2));
-                copyWords(&x, pass.enc, e.sc.m_xn.at(at), sl.rows.at(i * D * 2), @intCast(D / 2));
+                copyWords(&x, pass.enc, e.sc.m_x.at(at), sl.lasts.at(i * D * A), e.c.actWords(D));
+                copyWords(&x, pass.enc, e.sc.m_xn.at(at), sl.rows.at(i * D * A), e.c.actWords(D));
             }
             lasts[i] = .{ .s = &slot.s, .row0 = @intCast(i), .rows = 1, .pos = slot.s.mtp_pos - 1 };
             drafting += 1;

@@ -112,18 +112,9 @@ pub const Class = struct {
     pub const names = [_][]const u8{ "hc", "kda", "mla", "dense", "route", "routed", "shared", "exchange", "combine", "head", "mtp", "ends" };
 };
 
-/// Append `bytes` of `src` to the capture (a u32 copy).
+/// Append `plane` (or one row when `dump_row` is set) of `src` to the capture (forward_trace.zig).
 pub fn snap(x: *Ctx, e: mtl.ComputeEncoder, src: Ref, plane: usize) void {
-    const d = x.dump orelse return;
-    const row_bytes = @as(usize, x.c.hidden) * 2; // every capture point is a [rows, hidden] bf16 plane
-    const from = if (x.dump_row) |r| src.at(r * row_bytes) else src;
-    const bytes = if (x.dump_row != null) row_bytes else plane;
-    const n: u32 = @intCast(bytes / 4);
-    e.setPipeline(x.k.copy_u32);
-    bind(e, 0, .{ from, d.at(x.dump_at) });
-    e.setValue(n, 2);
-    e.dispatchThreads(size(n, 1, 1), size(256, 1, 1));
-    x.dump_at += bytes;
+    @import("forward_trace.zig").snap(x, e, src, plane);
 }
 pub const Rows = extern struct { rows: i32, width: i32, x_stride: i32, y_stride: i32, eps: f32 };
 /// glm_mla_norms' arguments: an x_proj row's offsets and widths of the three parts, their eps and the weights' scale.
@@ -497,6 +488,7 @@ fn denseMlp(x: *const Ctx, pass: *Pass, w: *const wts.Dense, x_in: Ref, rows: u3
 
 /// The backbone over the window (its tokens in `ids`) at positions pos..: final-normed rows into `hidden`.
 pub fn backbone(x: *Ctx, pass: *Pass, ids: Ref, rows: u32, pos: u32) void {
+    if (x.c.isF32()) return @import("activation32.zig").backbone(x, pass, ids, rows, pos);
     const c = x.c;
     const sc = x.sc;
     const k = x.skip;
@@ -557,6 +549,7 @@ pub fn headOver(x: *const Ctx, pass: *Pass, in: Ref, logits: Ref, picks: Ref, ro
 pub fn headWith(x: *const Ctx, pass: *Pass, hw: wts.Affine, in: Ref, logits: Ref, picks: Ref, rows: u32, vocab: u32, greedy: bool) void {
     const e = pass.enc;
     if (x.skip & Class.head != 0) return;
+    if (x.c.isF32()) return @import("activation32.zig").headWith(x, e, hw, in, logits, picks, rows, vocab, greedy);
     const part = x.c.vocabPart(); // TP2: this Mac's half, its picks merged with the peer's
     const n: u32 = if (vocab > part[0]) @min(vocab, part[1]) - part[0] else 0;
     if (n > 0) {
@@ -577,6 +570,7 @@ pub fn keepKda(x: *Ctx, e: mtl.ComputeEncoder, rows: u32, keep: u32) void {
 
 /// keepKda for the stream of `x.s` whose rows began at row `row0` of the shared window.
 pub fn keepKdaAt(x: *Ctx, e: mtl.ComputeEncoder, row0: u32, rows: u32, keep: u32) void {
+    if (x.c.isF32()) return @import("activation32.zig").keepKdaAt(x, e, row0, rows, keep);
     if (keep >= rows) return;
     var ki: usize = 0;
     for (0..x.c.run) |li| {

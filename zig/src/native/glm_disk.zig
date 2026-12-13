@@ -126,10 +126,11 @@ test "GLM disk: resident and pooled snapshots stage before expiry; whole owned i
     try std.testing.expect(!must_stage(&dummy, &snap));
 }
 
-/// Extend a probe identity with the resolved execution policy; another chunk height (pr.rows) starts cold.
+/// Extend a probe identity with the resolved execution policy; another chunk height (pr.rows) or dtype starts cold.
 pub fn withPolicy(legacy: u64, eng: anytype) u64 {
     const c = eng.c;
-    const policy = @import("persistence_policy.zig").extend(legacy, "glm-metal-policy-v1", &.{
+    const tag = if (c.isF32()) "glm-metal-policy-f32-v1" else "glm-metal-policy-v1";
+    const policy = @import("persistence_policy.zig").extend(legacy, tag, &.{
         c.run,
         c.tp,
         c.tp_rank,

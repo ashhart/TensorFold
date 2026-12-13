@@ -55,8 +55,17 @@ fn startupWarmRequested() !bool {
 /// Streams fitting beside the weights under the load limit, at most `want` (`fixed`: all or none); pooled: KDA only.
 fn fit(eng: *const ge.Engine, want: u32, fixed: bool, pool_tokens: ?u32) !u32 {
     const per = glm.state.stateBytes(&eng.c, if (glm.pool.on(eng)) 0 else eng.s.cap, true) + 64 * 1024 + glm.metal_dflash_load.streamBytes(eng);
-    const used = eng.w.bytes + eng.arena.bytes + glm.vision.heldBytes(eng.vision) + glm.metal_dflash_load.heldBytes(eng);
+    const f32_fixed: usize = if (eng.c.isF32())
+        2 * @as(usize, glm.state.max_rows) * eng.c.hidden * 4 + @as(usize, eng.c.hidden) * 4 + 3 * glm.state.max_rows * 4 + 64 * 4
+    else
+        0;
+    const used = eng.w.bytes + eng.arena.bytes + glm.vision.heldBytes(eng.vision) + glm.metal_dflash_load.heldBytes(eng) + f32_fixed;
     const limit = eng.limit.bytes;
+    if (eng.c.isF32() and used > limit) {
+        var buf: [320]u8 = undefined;
+        std.log.err("glm: {s}", .{glm.pool_size.fitProblem(&buf, @max(want, 1), eng.s.cap, limit, eng.limit.source(), 0, pool_tokens)});
+        return error.OverMemoryLimit;
+    }
     const room: u64 = if (limit > used) (limit - used) / per else 0;
     const n: u32 = @intCast(@min(@as(u64, @max(want, 1)), 1 + room));
     if (n < want and fixed) {
@@ -153,7 +162,7 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, window: u32, speed_up: 
     const draft_kv: ?api.DraftKv = if (eng.dflash) |d| blk: {
         const c = d.model.backend.config;
         break :blk .{ .bytes = @as(usize, c.layers) * (c.window + 16) * c.kvWidth() * 4, .dtype = .bf16 };
-    } else if (eng.hasMtp()) .{ .bytes = @as(usize, eng.s.cap) * eng.c.kv_lora * 2, .dtype = .bf16, .scope = .stream_limit } else null;
+    } else if (eng.hasMtp()) .{ .bytes = @as(usize, eng.s.cap) * eng.c.kv_lora * eng.c.actBytes(), .dtype = .bf16, .scope = .stream_limit } else null;
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .benchmark_ranks = if (eng.ep != null) 2 else 1, .benchmark_group = if (eng.ep) |p| p.benchmark_group else null, .name = "glm-zig", .draft_kv = draft_kv, .lanes = n, .context_window = serves, .prefill_step = eng.chunk_rows, .decode_share = decode_share, .greedy_only = eng.ep != null, .structures = glm.slot_masks.supported(eng.ep != null), .draft_sources = .{ .drafter = if (drafter) |d| .{ .kind = "DFlash2", .name = drafter_name orelse d } else null }, .admit = if (h.slots.pool != null) .{ .ctx = &h.back, .fits = glm.backend.Backend.fits } else null, .vision = offer });
     h.host.memory = .{ .ctx = h, .read = readMemory };
     // a reply that ends soon goes first beside a long prompt; the pair and a share someone set keep main's order

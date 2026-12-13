@@ -77,16 +77,20 @@ pub const State = struct {
     cap: u32,
     pos: u32 = 0, // backbone tokens in the caches
     mtp_pos: u32 = 0, // the MTP head's rows in its cache
+    kda_n: u32 = max_kda,
+    kda_st_bytes: usize = 64 * 128 * 128 * 4,
+    kda_cs_bytes: usize = 3 * 3 * 8192 * 2,
+    activation: cfg.Activation = .bf16,
     kda: [max_kda]Kda = undefined,
     mla: [max_mla]Mla = undefined,
 
     pub fn reset(s: *State) void {
         s.pos = 0;
         s.mtp_pos = 0;
-        for (&s.kda) |*k| {
+        for (s.kda[0..s.kda_n]) |*k| {
             k.cur = 0;
-            @memset(k.st[0].addr()[0 .. 64 * 128 * 128 * 4], 0);
-            @memset(k.cs[0].addr()[0 .. 3 * 3 * 8192 * 2], 0);
+            @memset(k.st[0].addr()[0..s.kda_st_bytes], 0);
+            @memset(k.cs[0].addr()[0..s.kda_cs_bytes], 0);
         }
     }
 };
@@ -153,37 +157,49 @@ pub fn selectWords(cap: u32, kpool: u32) u32 {
     return (cap / kpool + 1 + 31) / 32;
 }
 
+const Layout = struct { n_kda: u32, n_mla: u32, st_bytes: usize, cs_bytes: usize, proj_bytes: usize, kda_total: usize, mla_bytes: usize };
+
+fn stateLayout(c: *const cfg.Config, cap: u32, shared: bool) !Layout {
+    const A = c.actBytes();
+    const n_kda = c.countKind(.kda);
+    const n_mla = c.countKind(.mla) + @as(u32, if (c.mtp > 0) 1 else 0);
+    if (n_kda > max_kda or n_mla > max_mla) return error.BadLayerCount;
+    const st_bytes = try std.math.mul(usize, try std.math.mul(usize, c.kda_heads, c.kda_dim), try std.math.mul(usize, c.kda_dim, 4));
+    const cs_bytes = try std.math.mul(usize, try std.math.mul(usize, c.conv - 1, 3), try std.math.mul(usize, c.kdaWidth(), A));
+    const proj_bytes = if (shared) 0 else try std.math.mul(usize, max_rows, try std.math.mul(usize, c.kdaProj(), A));
+    const kda_one = try std.math.add(usize, try std.math.add(usize, try std.math.mul(usize, 2, st_bytes), try std.math.mul(usize, 2, cs_bytes)), try std.math.add(usize, proj_bytes, 5 * 256));
+    const kda_total = try std.math.mul(usize, n_kda, kda_one);
+    const tok_bytes = try std.math.mul(usize, cap, try std.math.mul(usize, c.kv_lora + 2 * c.i_dim, A));
+    const pool_bytes = try std.math.mul(usize, cap / c.kpool + 1, try std.math.mul(usize, c.i_dim, A));
+    const mla_bytes = try std.math.add(usize, try std.math.add(usize, tok_bytes, pool_bytes), 4 * 256);
+    return .{ .n_kda = n_kda, .n_mla = n_mla, .st_bytes = st_bytes, .cs_bytes = cs_bytes, .proj_bytes = proj_bytes, .kda_total = kda_total, .mla_bytes = mla_bytes };
+}
+
 /// The bytes `initState` takes for `cap` tokens (`shared`: with another state's projections).
 pub fn stateBytes(c: *const cfg.Config, cap: u32, shared: bool) usize {
-    const st_bytes: usize = @as(usize, c.kda_heads) * c.kda_dim * c.kda_dim * 4;
-    const cs_bytes: usize = @as(usize, c.conv - 1) * 3 * c.kdaWidth() * 2;
-    const proj_bytes: usize = if (shared) 0 else max_rows * c.kdaProj() * 2;
-    const n_mla = c.countKind(.mla) + @as(u32, if (c.mtp > 0) 1 else 0);
-    const mla: usize = @as(usize, cap) * (c.kv_lora + 2 * c.i_dim) * 2 + @as(usize, cap / c.kpool + 1) * c.i_dim * 2 + 4 * 256;
-    return c.countKind(.kda) * (2 * st_bytes + 2 * cs_bytes + proj_bytes + 5 * 256) + n_mla * mla;
+    const l = stateLayout(c, cap, shared) catch unreachable;
+    return l.kda_total + l.n_mla * l.mla_bytes;
 }
 
 /// One sequence's caches for `cap` tokens; with `share`, its KDA projections are `share`'s (any stream's window rows).
 pub fn initState(arena: *Arena, c: *const cfg.Config, cap: u32, share: ?*const State) !State {
-    var s: State = .{ .cap = cap };
-    const n_kda = c.countKind(.kda);
-    const st_bytes: usize = @as(usize, c.kda_heads) * c.kda_dim * c.kda_dim * 4;
-    const cs_bytes: usize = @as(usize, c.conv - 1) * 3 * c.kdaWidth() * 2;
-    const proj_bytes: usize = if (share == null) max_rows * c.kdaProj() * 2 else 0;
-    var kc: Carve = .{ .base = try arena.buffer(n_kda * (2 * st_bytes + 2 * cs_bytes + proj_bytes + 5 * 256)) };
-    for (0..n_kda) |i| s.kda[i] = .{
-        .st = .{ kc.take(st_bytes), kc.take(st_bytes) },
-        .cs = .{ kc.take(cs_bytes), kc.take(cs_bytes) },
-        .proj = if (share) |o| o.kda[i].proj else kc.take(proj_bytes),
+    const l = try stateLayout(c, cap, share != null);
+    if (share) |o| if (o.activation != c.activation or o.kda_n != l.n_kda) return error.IncompatibleStateShare;
+    var s: State = .{ .cap = cap, .kda_n = l.n_kda, .kda_st_bytes = l.st_bytes, .kda_cs_bytes = l.cs_bytes, .activation = c.activation };
+    var kc: Carve = .{ .base = try arena.buffer(l.kda_total) };
+    for (0..l.n_kda) |i| s.kda[i] = .{
+        .st = .{ kc.take(l.st_bytes), kc.take(l.st_bytes) },
+        .cs = .{ kc.take(l.cs_bytes), kc.take(l.cs_bytes) },
+        .proj = if (share) |o| o.kda[i].proj else kc.take(l.proj_bytes),
     };
-    const n_mla = c.countKind(.mla) + @as(u32, if (c.mtp > 0) 1 else 0);
-    for (0..n_mla) |i| {
-        var m: Carve = .{ .base = try arena.buffer(@as(usize, cap) * (c.kv_lora + 2 * c.i_dim) * 2 + @as(usize, cap / c.kpool + 1) * c.i_dim * 2 + 4 * 256) };
+    const A = c.actBytes();
+    for (0..l.n_mla) |i| {
+        var m: Carve = .{ .base = try arena.buffer(l.mla_bytes) };
         s.mla[i] = .{
-            .keys = m.take(@as(usize, cap) * c.kv_lora * 2),
-            .ik = m.take(@as(usize, cap) * c.i_dim * 2),
-            .ig = m.take(@as(usize, cap) * c.i_dim * 2),
-            .pool = m.take(@as(usize, cap / c.kpool + 1) * c.i_dim * 2),
+            .keys = m.take(@as(usize, cap) * c.kv_lora * A),
+            .ik = m.take(@as(usize, cap) * c.i_dim * A),
+            .ig = m.take(@as(usize, cap) * c.i_dim * A),
+            .pool = m.take(@as(usize, cap / c.kpool + 1) * c.i_dim * A),
         };
     }
     return s;
@@ -193,21 +209,23 @@ pub fn initState(arena: *Arena, c: *const cfg.Config, cap: u32, share: ?*const S
 pub fn init(arena: *Arena, c: *const cfg.Config, cap: u32) !struct { state: State, scratch: Scratch } {
     const R: usize = max_rows;
     const D: usize = c.hidden;
+    const A: usize = c.actBytes();
     if (c.kdaWidth() > c.dense_inter) return error.ScratchTooSmall; // kdaStep puts f_b and g_b products made apart in gu
     const s = try initState(arena, c, cap, null);
     const H: usize = c.mla_heads;
     const V: usize = c.vocab;
+    const sw: usize = if (c.isF32()) c.keyWidth() else c.i_topk;
     const sizes = [_]usize{
-        R * 4,                                                                   R * 4,                    R * 4 * D * 2,               R * 4 * D * 2,                                R * D * 2,
-        R * D * 2,                                                               R * D * 2,                R * 4 * 4,                   R * 16 * 4,                                   R * 4,
-        R * hc.partBytes(.{ .width = @intCast(D), .sinkhorn = 0, .eps_e9 = 0 }), 64,                       R * c.kdaWidth() * 2,        R * c.xProj() * 2,                            R * c.q_lora * 2,
-        R * c.qrProj() * 2,                                                      R * H * c.kv_lora * 2,    R * H * c.i_topk * 2,        R * H * c.i_topk * 2,                         R * H * c.kv_lora * 2,
-        R * H * c.v_dim * 2,                                                     R * c.i_heads * 2,        R * (cap / c.kpool + 1) * 4, R * c.keyWidth() * 4,                         R * selectWords(cap, c.kpool) * 4,
+        R * 4,                                                                   R * 4,                    R * 4 * D * A,               R * 4 * D * A,                                R * D * A,
+        R * D * A,                                                               R * D * A,                R * 4 * 4,                   R * 16 * 4,                                   R * 4,
+        R * hc.partBytes(.{ .width = @intCast(D), .sinkhorn = 0, .eps_e9 = 0 }), 64,                       R * c.kdaWidth() * A,        R * c.xProj() * A,                            R * c.q_lora * A,
+        R * c.qrProj() * A,                                                      R * H * c.kv_lora * A,    R * H * sw * A,              R * H * sw * A,                               R * H * c.kv_lora * A,
+        R * H * c.v_dim * A,                                                     R * c.i_heads * A,        R * (cap / c.kpool + 1) * 4, R * c.keyWidth() * 4,                         R * selectWords(cap, c.kpool) * 4,
         R * D * 4,                                                               R * c.experts * 4,        R * c.topk * 4,              R * c.topk * 4,                               R * c.topk * 4 + 64,
-        R * c.topk * R * 4,                                                      64,                       64,                          R * c.moe_inter * 2,                          R * D * 2,
-        R * (c.topk + 1) * c.moe_inter * 2,                                      R * (c.topk + 1) * D * 2, R * 2 * c.dense_inter * 2,   R * c.dense_inter * 2,                        R * D * 2,
-        R * D * 2,                                                               R * V * 2,                R * 4,                       R * D * 2,                                    R * 2 * D * 2,
-        R * D * 2,                                                               R * D * 2,                R * D * 2,                   R * D * 2,                                    R * V * 2,
+        R * c.topk * R * 4,                                                      64,                       64,                          R * c.moe_inter * A,                          R * D * A,
+        R * (c.topk + 1) * c.moe_inter * A,                                      R * (c.topk + 1) * D * A, R * 2 * c.dense_inter * A,   R * c.dense_inter * A,                        R * D * A,
+        R * D * A,                                                               R * V * A,                R * 4,                       R * D * A,                                    R * 2 * D * A,
+        R * D * A,                                                               R * D * A,                R * D * A,                   R * D * A,                                    R * V * A,
         R * 4,                                                                   R * c.topk * 4 * 2 + 256, R * c.topk * D * 4,          R * c.attnBlocks() * H * (c.kv_lora + 2) * 4,
     };
     var total: usize = 0;
