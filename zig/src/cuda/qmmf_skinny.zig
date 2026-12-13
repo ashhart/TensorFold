@@ -1,4 +1,4 @@
-//! WP4-D2: Custom SM120 skinny BF16 LDG.E.NA.128 warp-GEMV and fused shared-expert SwiGLU.
+//! Custom sm_80+/sm_120a skinny BF16 LDG.E.NA.128 warp-GEMV and fused shared-expert SwiGLU.
 const std = @import("std");
 const abi = @import("abi.zig");
 const driver = @import("driver.zig");
