@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Server: make vision image decode and byte limits configurable (@Haki0x).
+
 HIP (CDNA3): update `hip_gfx942_records_host.zig` record count to 474 after #7903.
 
 DFlash2: add opt-in shared two-reader proposal execution (TF_DFLASH2_SHARED_2READER=1) while keeping independent attention, sampling, and default-off exactness.
