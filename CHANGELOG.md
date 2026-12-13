@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+HIP: `tf-hip-kernel-contract` runs on GPUs that report target-feature suffixes, such as MI300X's `gfx942:sramecc+:xnack-`, with kernels built for `gfx942`; a different base or a feature the build requires still fails.
+
 cuda(qwen3.5): add default-off NVFP4 prompt projection tiles and refresh forced-path coverage.
 
 XPU refuses disk prompt caching by name for LFM3 and Nemotron and serves LFM3 replies that exactly fill the context window. Thanks @jschmied.
