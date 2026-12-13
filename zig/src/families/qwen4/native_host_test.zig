@@ -378,6 +378,9 @@ test "Qwen4 native host: --drafter is bound at startup and refused by name, not 
     try tmp.dir.writeFile(t.io, .{ .sub_path = "draft/config.json", .data = "{\"model_type\":\"qwen3\"}" });
     try t.expectError(error.UnsupportedQwen4, H.open(a, t.io, o, &p));
     try t.expect(std.mem.startsWith(u8, p.name(), "DFlash2 config.json ("));
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "draft/config.json", .data = "{\"model_type\":\"aldrise_q4_dspark16\"}" });
+    try t.expectError(error.UnsupportedQwen4, H.open(a, t.io, o, &p));
+    try t.expectEqualStrings("Qwen4: DSpark-16 requires a CUDA build with -Ddspark16-src", p.name());
 }
 
 test "Qwen4 native host: --no-drafts never binds or refuses --drafter, missing or incompatible, nor its option conflict" {
