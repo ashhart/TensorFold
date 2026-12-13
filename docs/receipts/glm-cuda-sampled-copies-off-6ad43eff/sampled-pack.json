@@ -1,0 +1,118 @@
+{
+ "schema": 1,
+ "pack_id": "tf-glm-sampled-lone-v1",
+ "prompts": [
+  {
+   "id": "rust_reverse_words",
+   "sampling": "seeded",
+   "max_tokens": 256,
+   "temperature": 1.0,
+   "seed": 4201,
+   "control_seed": 9801,
+   "messages": [
+    {
+     "role": "user",
+     "content": "Write a Rust function that reverses the words of a sentence, with a unit test."
+    }
+   ]
+  },
+  {
+   "id": "multiply_17_23",
+   "sampling": "seeded",
+   "max_tokens": 256,
+   "temperature": 1.0,
+   "seed": 4202,
+   "control_seed": 9802,
+   "messages": [
+    {
+     "role": "user",
+     "content": "What is 17 times 23? Show the steps."
+    }
+   ]
+  },
+  {
+   "id": "sleep_tips",
+   "sampling": "seeded",
+   "max_tokens": 256,
+   "temperature": 1.0,
+   "seed": 4203,
+   "control_seed": 9803,
+   "messages": [
+    {
+     "role": "user",
+     "content": "Give me three tips for sleeping better."
+    }
+   ]
+  },
+  {
+   "id": "linear_equation",
+   "sampling": "seeded",
+   "max_tokens": 256,
+   "temperature": 1.0,
+   "seed": 4204,
+   "control_seed": 9804,
+   "messages": [
+    {
+     "role": "user",
+     "content": "Solve for x: 3x + 7 = 31, then check the answer by substitution, and explain each step to a student who is new to algebra."
+    }
+   ]
+  },
+  {
+   "id": "fishing_village",
+   "sampling": "seeded",
+   "max_tokens": 256,
+   "temperature": 1.0,
+   "seed": 4205,
+   "control_seed": 9805,
+   "messages": [
+    {
+     "role": "user",
+     "content": "Describe a quiet morning in a small fishing village."
+    }
+   ]
+  },
+  {
+   "id": "sql_left_join",
+   "sampling": "seeded",
+   "max_tokens": 256,
+   "temperature": 1.0,
+   "seed": 4206,
+   "control_seed": 9806,
+   "messages": [
+    {
+     "role": "user",
+     "content": "Explain what a SQL LEFT JOIN returns compared with an INNER JOIN, with a tiny example table."
+    }
+   ]
+  },
+  {
+   "id": "rectangle",
+   "sampling": "seeded",
+   "max_tokens": 256,
+   "temperature": 1.0,
+   "seed": 4207,
+   "control_seed": 9807,
+   "messages": [
+    {
+     "role": "user",
+     "content": "A rectangle is 12 cm by 7 cm. Find its area, its perimeter and the length of its diagonal."
+    }
+   ]
+  },
+  {
+   "id": "dinner_idea",
+   "sampling": "seeded",
+   "max_tokens": 256,
+   "temperature": 1.0,
+   "seed": 4208,
+   "control_seed": 9808,
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hi! What should I cook tonight with rice, eggs and spinach?"
+    }
+   ]
+  }
+ ]
+}
