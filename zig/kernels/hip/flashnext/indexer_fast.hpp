@@ -32,8 +32,12 @@ __device__ __forceinline__ float fn_row_xor(float x) {
 
 // Exact wave xor-tree sum (16, 8, 4, 2, 1) without LDS, matching __shfl_xor(16..1) bit for bit.
 __device__ __forceinline__ float fn_wave_sum_dpp(float x) {
+#if TF_WAVE == 32
     const int w = __builtin_bit_cast(int, x);
     x += __builtin_bit_cast(float, __builtin_amdgcn_permlanex16(w, w, 0x76543210u, 0xfedcba98u, false, false));
+#else
+    x += __shfl_xor(x, 16, 32);
+#endif
     x += fn_row_xor<8>(x);
     x += fn_row_xor<4>(x);
     x += fn_row_xor<2>(x);
