@@ -345,6 +345,10 @@ pub const Tri = struct {
         const g = t.glue("_chunks") orelse return error.NoGlue;
         return g.attnFused(t.s, q, kc, vc, pos, out, ids, nk, sparse, rows, h, pg);
     }
+    /// Multi-row union4 sparse attention for G<=8 (optional fused gate), ours only.
+    pub fn attnFusedG8Union4(t: Tri, q: u64, kc: u64, vc: u64, pos: u64, out: u64, ids: u64, nk: u64, sparse: u64, gate: glue_.attn_union.Gate, rows: usize, h: Heads, pg: Pg) !void {
+        return (t.glue("_chunks") orelse return error.NoGlue).attnFusedG8Union4(t.s, q, kc, vc, pos, out, ids, nk, sparse, gate, rows, h, pg);
+    }
 
     /// Whether every launch that reads or writes the caches is ours, so a stream's caches may be paged.
     pub fn pagesOwned(t: Tri) bool {

@@ -199,6 +199,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var total: usize = 0;
             for (widths, bad) |w, *b| {
                 d.settle(seq); // the last window's spares back to the sequence before its reset
+                d.reset();
                 seq.fed = 0;
                 seq.history = .{ o.e.eos, o.e.eos };
                 try resetSeq(seq, o.e.stream.*);
@@ -214,6 +215,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
                 b.* = differ;
             }
+            d.settle(seq);
+            d.reset();
             return total;
         }
 

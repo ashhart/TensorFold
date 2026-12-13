@@ -216,10 +216,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const lk = x.keepOf(j);
                 try std.testing.expectEqual(base + j * Extra.logBytes(), lk.log);
                 try std.testing.expectEqual(ctl, lk.log_ctl);
-                try std.testing.expect(lk.state_out != 0 and lk.hist != 0 and lk.proj != 0);
+                try std.testing.expect(lk.state_out == 0 and lk.hist != 0 and lk.proj != 0);
             }
             try std.testing.expect(Extra.logBytes() >= parts.late_rows * parts.late_row_bytes and Extra.logBytes() % 256 == 0);
-            try std.testing.expectEqual(x.slots.len * Extra.logBytes(), Extra.bytes(&l, layout, true) - Extra.bytes(&l, layout, false));
+            try std.testing.expectEqual(Extra.bytes(&l, layout, false) - x.slots.len * layout.state + x.slots.len * Extra.logBytes(), Extra.bytes(&l, layout, true));
             try std.testing.expectEqual(@as(usize, 0), Extra.bytes(null, layout, true));
         }
 

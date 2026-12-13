@@ -149,9 +149,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// The DeltaNet kernels for the whole layer's heads and for a rank's half under the head split (gdnSet).
             gdn: Gdn,
             gdn_h8: Gdn,
-            /// TF_FLASHNEXT_KEEP_LATE (whole heads only): the front into a pending-row log.
+            /// TF_FLASHNEXT_KEEP_LATE (whole heads only): the front into a pending-row log and ReplaySSM chains.
             front_log: cuda.Function,
             chain_late: cuda.Function,
+            chain_late_2: cuda.Function,
             /// A shared pass's lanes in one launch a DeltaNet step (TF_FLASHNEXT_GDN_LANES).
             lanes_keep: cuda.Function,
             lanes_front: cuda.Function,
@@ -238,6 +239,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 k.gdn_h8 = try Gdn.load(k.batch, "_h8");
                 k.front_log = try k.batch.function("fn_gdn_front_log");
                 k.chain_late = try k.batch.function("fn_gdn_rows_late");
+                k.chain_late_2 = try k.batch.function("fn_gdn_rows_late_2");
                 k.lanes_keep = try k.batch.function("fn_gdn_lanes_keep");
                 k.lanes_front = try k.batch.function("fn_gdn_lanes_front");
                 k.lanes_chain = try k.batch.function("fn_gdn_lanes_chain");

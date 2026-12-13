@@ -89,8 +89,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             best: cuda.DeviceBuffer,
             /// Before a window: each DeltaNet layer's conv window and (from the pass) projection rows; the n-gram tail.
             saved: cuda.DeviceBuffer,
-            /// A window's DeltaNet end states: swapped in when every row is kept.
-            spare: [linear_n]cuda.DeviceBuffer = undefined,
+            /// A window's DeltaNet end states when the pending-row log is off (swapped in when kept whole).
+            spare: ?[linear_n]cuda.DeviceBuffer = null,
             /// Where `saved` holds each piece and how large the spares are, at the model's heads (its sequence's).
             layout: Layout,
             /// A window ran with the states written to `spare` and is not yet kept or rolled back.
@@ -148,8 +148,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pub fn bytes(cap: usize, draft_n: usize, rows: usize, h: Heads) usize {
                 const l = Layout.of(h);
                 const head = 2 * sizes.kvBytes(cap, head_heads) + sizes.indexBytes(cap) + sizes.pooledBytes(cap);
-                const log = if (late()) logBytes() else 0;
-                return head + @max(rows, l.rows) * wide * 2 + wide * 2 + l.rows * vocab * 2 + draft_n * 2 + bestBytes(l.rows) + l.saved + linear_n * l.state + log;
+                const state_buf = if (late()) logBytes() else linear_n * l.state;
+                return head + @max(rows, l.rows) * wide * 2 + wide * 2 + l.rows * vocab * 2 + draft_n * 2 + bestBytes(l.rows) + l.saved + state_buf;
             }
 
             /// Drafting streams keep a partly kept window's DeltaNet rows pending.
@@ -205,11 +205,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 errdefer d.best.free();
                 d.saved = try cuda.DeviceBuffer.alloc(driver, d.layout.saved);
                 errdefer d.saved.free();
-                if (late()) d.log = try cuda.DeviceBuffer.alloc(driver, logBytes());
+                if (late()) d.log = try cuda.DeviceBuffer.alloc(driver, logBytes()) else {
+                    var sp: [linear_n]cuda.DeviceBuffer = undefined;
+                    var made: usize = 0;
+                    errdefer for (sp[0..made]) |*b| b.free();
+                    while (made < linear_n) : (made += 1) sp[made] = try cuda.DeviceBuffer.alloc(driver, d.layout.state);
+                    d.spare = sp;
+                }
                 errdefer if (d.log) |*b| b.free();
-                var made: usize = 0;
-                errdefer for (d.spare[0..made]) |*b| b.free();
-                while (made < linear_n) : (made += 1) d.spare[made] = try cuda.DeviceBuffer.alloc(driver, d.layout.state);
+                errdefer if (d.spare) |*sp| for (sp) |*b| b.free();
                 d.host = try gpa.alloc(u16, @max(l.rows * vocab, draft_n));
                 errdefer gpa.free(d.host);
                 d.point();
@@ -219,8 +223,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// Device bytes `initVerifyOnly` allocates for an external drafter (verify/rollback buffers only).
             pub fn verifyOnlyBytes(h: Heads) usize {
                 const l = Layout.of(h);
-                const log = if (late()) logBytes() else 0;
-                return l.rows * vocab * 2 + bestBytes(l.rows) + l.saved + linear_n * l.state + log;
+                const state_buf = if (late()) logBytes() else linear_n * l.state;
+                return l.rows * vocab * 2 + bestBytes(l.rows) + l.saved + state_buf;
             }
 
             /// Verify + GDN/QSA rollback state for an external drafter (no embedded MTP KV cache or streams).
@@ -252,11 +256,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 errdefer d.best.free();
                 d.saved = try cuda.DeviceBuffer.alloc(driver, d.layout.saved);
                 errdefer d.saved.free();
-                if (late()) d.log = try cuda.DeviceBuffer.alloc(driver, logBytes());
+                if (late()) d.log = try cuda.DeviceBuffer.alloc(driver, logBytes()) else {
+                    var sp: [linear_n]cuda.DeviceBuffer = undefined;
+                    var made: usize = 0;
+                    errdefer for (sp[0..made]) |*b| b.free();
+                    while (made < linear_n) : (made += 1) sp[made] = try cuda.DeviceBuffer.alloc(driver, d.layout.state);
+                    d.spare = sp;
+                }
                 errdefer if (d.log) |*b| b.free();
-                var made: usize = 0;
-                errdefer for (d.spare[0..made]) |*b| b.free();
-                while (made < linear_n) : (made += 1) d.spare[made] = try cuda.DeviceBuffer.alloc(driver, d.layout.state);
+                errdefer if (d.spare) |*sp| for (sp) |*b| b.free();
                 d.host = try gpa.alloc(u16, l.rows * vocab);
                 errdefer gpa.free(d.host);
                 d.point();
@@ -270,7 +278,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const rows_cap = @max(rows, l.rows);
                 var n: usize = 0;
                 for ([_]usize{ rows_cap * wide * 2, wide * 2, l.rows * vocab * 2, draft_n * 2, bestBytes(l.rows), l.saved, if (late()) logBytes() else 0 }) |x| n += a(usize, x, 256);
-                return n + linear_n * a(usize, l.state, 256);
+                return n + if (late()) 0 else linear_n * a(usize, l.state, 256);
             }
 
             /// init's draft whose fixed-size buffers are zeroed views of `block`.
@@ -278,7 +286,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const bytes_in = partsBytes(draft_n, rows, h);
                 if (block.len < bytes_in) return error.FlashNextRunTooShort;
                 const l: Layout = .of(h);
-                var d: Draft = .{ .gen = @import("cuda_window_graph.zig").NS(S).nextGen(), .stream = stream, .gpa = gpa, .cap = cap, .rows_cap = @max(rows, l.rows), .kc = undefined, .vc = undefined, .ikc = undefined, .pooled = undefined, .streams = undefined, .out = undefined, .logits = undefined, .dlogits = undefined, .best = undefined, .saved = undefined, .spare = undefined, .host = undefined, .layout = l };
+                var d: Draft = .{ .gen = @import("cuda_window_graph.zig").NS(S).nextGen(), .stream = stream, .gpa = gpa, .cap = cap, .rows_cap = @max(rows, l.rows), .kc = undefined, .vc = undefined, .ikc = undefined, .pooled = undefined, .streams = undefined, .out = undefined, .logits = undefined, .dlogits = undefined, .best = undefined, .saved = undefined, .host = undefined, .layout = l };
                 d.kc = try cuda.DeviceBuffer.alloc(driver, sizes.kvBytes(cap, head_heads));
                 errdefer d.kc.free();
                 d.vc = try cuda.DeviceBuffer.alloc(driver, sizes.kvBytes(cap, head_heads));
@@ -301,8 +309,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 d.dlogits = Carve.take(driver, &at, draft_n * 2);
                 d.best = Carve.take(driver, &at, bestBytes(l.rows));
                 d.saved = Carve.take(driver, &at, d.layout.saved);
-                if (late()) d.log = Carve.take(driver, &at, logBytes());
-                for (&d.spare) |*b| b.* = Carve.take(driver, &at, d.layout.state);
+                if (late()) d.log = Carve.take(driver, &at, logBytes()) else {
+                    var sp: [linear_n]cuda.DeviceBuffer = undefined;
+                    for (&sp) |*b| b.* = Carve.take(driver, &at, d.layout.state);
+                    d.spare = sp;
+                }
                 std.debug.assert(at - block.ptr == bytes_in);
                 d.host = try gpa.alloc(u16, @max(l.rows * vocab, draft_n));
                 errdefer gpa.free(d.host);
@@ -330,7 +341,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
             /// Device bytes `initIn` takes from a run: every buffer but the head's cache, each on a 256-byte boundary.
             pub fn runBytes(draft_n: usize, rows: usize) usize {
-                return bytes(0, draft_n, rows, pool_heads) + (7 + linear_n) * 256;
+                return bytes(0, draft_n, rows, pool_heads) + (7 + if (late()) @as(usize, 0) else linear_n) * 256;
             }
 
             /// A pool lane's model heads: the pages hold the whole layer.
@@ -359,28 +370,40 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 d.dlogits = Carve.take(driver, &at, draft_n * 2);
                 d.best = Carve.take(driver, &at, bestBytes(l.rows));
                 d.saved = Carve.take(driver, &at, d.layout.saved);
-                if (late()) d.log = Carve.take(driver, &at, logBytes());
-                for (&d.spare) |*b| b.* = Carve.take(driver, &at, d.layout.state);
+                if (late()) d.log = Carve.take(driver, &at, logBytes()) else {
+                    var sp: [linear_n]cuda.DeviceBuffer = undefined;
+                    for (&sp) |*b| b.* = Carve.take(driver, &at, d.layout.state);
+                    d.spare = sp;
+                }
                 std.debug.assert(at - base <= len);
                 d.host = try gpa.alloc(u16, @max(l.rows * vocab, draft_n));
                 d.point();
                 return d;
             }
 
-            /// Each DeltaNet layer's window end state into its spare buffer.
+            /// Each DeltaNet layer's window end state: 0 with a log (ReplaySSM skips state_out), else its spare buffer.
             fn aim(d: *Draft) void {
                 var li: usize = 0;
                 for (&d.keep.layers, 0..) |*lk, layer| {
                     if (!wt.linearLayer(layer)) continue;
-                    lk.state_out = d.spare[li].ptr;
+                    lk.state_out = if (d.log != null) 0 else d.spare.?[li].ptr;
                     li += 1;
                 }
             }
 
-            /// An open window kept whole: its end states become the sequence's (buffers swapped), no rows left pending.
+            /// Open window kept whole: logged streams stay pending (ReplaySSM); else swap spares.
             pub fn settle(d: *Draft, seq: *prompt.Seq) void {
                 if (!d.open) return;
-                for (seq.state[0..linear_n], &d.spare) |*a, *b| std.mem.swap(cuda.DeviceBuffer, a, b);
+                if (d.log != null) {
+                    if (d.rows == 1) {
+                        d.log_first = 0;
+                        d.pending = 0;
+                    } else d.keptLate(d.rows);
+                    if (d.loop) |*x| x.settle(seq);
+                    d.open = false;
+                    return;
+                }
+                for (seq.state[0..linear_n], &d.spare.?) |*a, *b| std.mem.swap(cuda.DeviceBuffer, a, b);
                 d.aim();
                 if (d.loop) |*x| x.settle(seq);
                 d.open = false;
@@ -399,7 +422,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (d.stream) |stream| cuda.completion.drain(stream.d, stream, "Flash Next draft work did not drain before release");
                 d.gpa.free(d.host);
                 if (d.loop) |*x| x.deinit(d.gpa);
-                for (&d.spare) |*b| b.free();
+                if (d.spare) |*sp| for (sp) |*b| b.free();
                 if (d.log) |*b| b.free();
                 d.saved.free();
                 d.best.free();
@@ -418,6 +441,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 d.len = 0;
                 d.drafted = 0;
                 d.rows = 0;
+                d.open = false;
                 d.log_first = 0;
                 d.pending = 0;
             }
@@ -494,6 +518,42 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try std.testing.expectEqual(saved[0], Draft.Layout.of(.full).saved);
                 try std.testing.expectEqual(saved[1], Draft.Layout.of(.half).saved);
             }
+        }
+
+        test "ReplaySSM (late_on): skips spare state allocations and settle keeps sequence state pointers stable" {
+            const prev = Draft.late_on;
+            defer Draft.late_on = prev;
+            Draft.late_on = false;
+            const off_bytes = Draft.bytes(0, 1, 8, .full);
+            const off_parts = Draft.partsBytes(1, 8, .full);
+            const off_verify = Draft.verifyOnlyBytes(.full);
+            Draft.late_on = true;
+            const on_bytes = Draft.bytes(0, 1, 8, .full);
+            const on_parts = Draft.partsBytes(1, 8, .full);
+            const on_verify = Draft.verifyOnlyBytes(.full);
+            const l: Draft.Layout = .of(.full);
+            try std.testing.expectEqual(off_bytes - linear_n * l.state + Draft.logBytes(), on_bytes);
+            try std.testing.expectEqual(off_verify - linear_n * l.state + Draft.logBytes(), on_verify);
+            try std.testing.expect(on_parts < off_parts);
+            var drv: cuda.Driver = undefined;
+            var states: [linear_n]cuda.DeviceBuffer = undefined;
+            for (&states, 0..) |*s, i| s.* = .{ .d = &drv, .ptr = 0x1000_0000 + i * 0x10000, .len = l.state, .borrowed = true };
+            var seq: prompt.Seq = undefined;
+            seq.state = &states;
+            var d: Draft = .{ .gen = 1, .gpa = std.testing.allocator, .cap = 0, .rows_cap = 8, .kc = undefined, .vc = undefined, .ikc = undefined, .pooled = undefined, .streams = undefined, .out = undefined, .logits = undefined, .dlogits = undefined, .best = undefined, .saved = .{ .d = &drv, .ptr = 0x2000_0000, .len = l.saved, .borrowed = true }, .log = .{ .d = &drv, .ptr = 0x3000_0000, .len = Draft.logBytes(), .borrowed = true }, .host = &.{}, .layout = l, .open = true, .rows = 8 };
+            d.point();
+            for (&d.keep.layers, 0..) |lk, layer| if (wt.linearLayer(layer)) try std.testing.expectEqual(@as(u64, 0), lk.state_out);
+            d.settle(&seq);
+            try std.testing.expect(!d.open);
+            try std.testing.expectEqual(@as(u32, 8), d.pending);
+            try std.testing.expectEqual(@as(u64, 0x1000_0000), seq.state[0].ptr);
+            d.settle(&seq); // idempotent
+            try std.testing.expectEqual(@as(u32, 8), d.pending);
+            d.open = true;
+            d.rows = 1;
+            d.settle(&seq); // 1-row window drains pending rows in place
+            try std.testing.expectEqual(@as(u32, 0), d.pending);
+            try std.testing.expectEqual(@as(u32, 0), d.log_first);
         }
     };
 }

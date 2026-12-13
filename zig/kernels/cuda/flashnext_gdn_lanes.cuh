@@ -5,7 +5,7 @@ struct Lane {
     const __nv_bfloat16* proj;  // the lane's projection rows in the pass
     __nv_bfloat16* conv;        // its conv window
     float* state;               // its DeltaNet state (the chain's start)
-    float* state_out;           // the window's end state (a spare); null: in place
+    float* state_out;           // the window's end state (a spare); null: in place (plain) or skip write (log)
     float* log;                 // its pending-row log (fn_late); null: none
     const unsigned* ctl;
     __nv_bfloat16* keep_proj;   // where its rollback keeps the rows and the conv window before them; null: none
@@ -14,11 +14,12 @@ struct Lane {
 };
 }  // namespace fn_lanes
 
-// Each lane's rows and conv window into its keep (the lone pass's two copies), 16 bytes a thread.
+// Each non-log lane's rows and conv window into its keep (logged lanes fold this into front), 16 bytes a thread.
 extern "C" __global__ void fn_gdn_lanes_keep(const fn_lanes::Lane* lanes) { flashnext_pdl::enter();
     using namespace fn_gdn;
     constexpr int C = G<NK, NV>::C, PW = G<NK, NV>::PW;
     const fn_lanes::Lane l = lanes[blockIdx.y];
+    if (l.log) return;
     const long long nproj = (long long)l.rows * PW * 2 / 16, nhist = (long long)(TAPS - 1) * C * 2 / 16;
     for (long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; i < nproj + nhist; i += (long long)gridDim.x * blockDim.x) {
         if (i < nproj) {
@@ -38,7 +39,7 @@ extern "C" __global__ void __launch_bounds__(256) fn_gdn_lanes_front(
     float* q = qn + (size_t)l.row0 * NK * DK;
     if (l.log) {
         float* vl = l.log + (size_t)log_rows * NK * DK;
-        gdn_front<NK, NV, true>(l.proj, l.conv, cw, a_log, dt_bias, q, l.log, vl, vl + (size_t)log_rows * NV * DV, l.ctl, log_rows);
+        gdn_front<NK, NV, true>(l.proj, l.conv, cw, a_log, dt_bias, q, l.log, vl, vl + (size_t)log_rows * NV * DV, l.ctl, log_rows, l.keep_proj, l.keep_hist);
     } else {
         gdn_front<NK, NV, false>(l.proj, l.conv, cw, a_log, dt_bias, q, kn + (size_t)l.row0 * NK * DK, v + (size_t)l.row0 * NV * DV,
                          gb + (size_t)l.row0 * NV * 2, nullptr, 1);
