@@ -41,13 +41,6 @@ pub fn Ops(comptime G: type) type {
             var buffer: [192]u8 = undefined;
             try sink.tensor(try @import("node_trace.zig").label(&buffer, layer, scope, node), x);
         }
-        fn hcScope(b: graph.Boundary) []const u8 {
-            return switch (b) {
-                .readout => "model.hyper_connection_mixer",
-                .attention => "attn_hyper_connection",
-                .mlp => "mlp_hyper_connection",
-            };
-        }
         pub fn at(o: *Self, group: Group) !void {
             if (comptime !@hasDecl(G, "profileCut")) return;
             if (o.profile) |p| try p.enter(o.gpu, group);
@@ -162,8 +155,7 @@ pub fn Ops(comptime G: type) type {
                 .mlp => o.model.layers[layer].mlp,
             };
         }
-        pub fn hcNorm(o: *Self, layer: usize, b: graph.Boundary, h: Tensor, hidden: usize, eps: f32) !Tensor {
-            if (hidden != o.model.c.hidden or h.width != o.model.c.wide()) return error.Qwen4HcGeometry;
+        fn beginHc(o: *Self, b: graph.Boundary) !void {
             o.part = switch (b) {
                 .attention => .hc_attention,
                 .mlp => .hc_mlp,
@@ -171,11 +163,15 @@ pub fn Ops(comptime G: type) type {
             };
             try o.at(o.part);
             o.boundary = b;
+        }
+        pub fn hcNorm(o: *Self, layer: usize, b: graph.Boundary, h: Tensor, hidden: usize, eps: f32) !Tensor {
+            if (hidden != o.model.c.hidden or h.width != o.model.c.wide()) return error.Qwen4HcGeometry;
+            try o.beginHc(b);
             const sums = try o.scratch.take(h.rows, h.width / 256, .f32);
             const out = try o.take(h.rows, h.width);
             try o.gpu.hcNorm(o.hc(layer, b).norm, h, sums, out, eps);
             o.trace_layer = if (b == .readout) null else layer;
-            o.trace_scope = hcScope(b);
+            o.trace_scope = @import("node_trace.zig").hcScope(b);
             try o.note(o.trace_layer, o.trace_scope, "sums", sums);
             try o.note(o.trace_layer, o.trace_scope, "norm", out);
             if (b == .readout) if (o.taps) |taps| {
@@ -191,7 +187,7 @@ pub fn Ops(comptime G: type) type {
                 .inject => h.inject orelse return error.Qwen4InjectionMissing,
                 else => return error.Qwen4ProjectionRole,
             }, x);
-            try o.note(if (b == .readout) null else layer, hcScope(b), if (p == .inject) "raw_inject" else @tagName(p), out);
+            try o.note(if (b == .readout) null else layer, @import("node_trace.zig").hcScope(b), if (p == .inject) "raw_inject" else @tagName(p), out);
             return out;
         }
         pub fn hcActivate(o: *Self, x: Tensor, streams: usize) !Tensor {
@@ -248,15 +244,9 @@ pub fn Ops(comptime G: type) type {
             if (comptime !@hasDecl(G, "hcFused")) return null;
             if (o.trace != null) return null;
             if (o.model.c.hidden == 0 or h.width != o.model.c.wide()) return error.Qwen4HcGeometry;
-            o.part = switch (b) {
-                .attention => .hc_attention,
-                .mlp => .hc_mlp,
-                .readout => .readout,
-            };
-            try o.at(o.part);
-            o.boundary = b;
+            try o.beginHc(b);
             o.trace_layer = if (b == .readout) null else layer;
-            o.trace_scope = hcScope(b);
+            o.trace_scope = @import("node_trace.zig").hcScope(b);
             const mark = o.scratch.used;
             const low = try o.take(h.rows, o.model.c.lowrank);
             const mixed = try o.take(h.rows, o.model.c.hidden);
