@@ -508,6 +508,11 @@ pub const Kernels = struct {
     /// The MLP's silu·mul staged inside the down projection's scalar GEMV: one dispatch, `mlp` + `quant`'s bits.
     /// gate/up point into the fused gate|up row (row stride 2k); false where the shape or chip can't take it.
     pub fn gluDown(k: *Kernels, input_encoder: mtl.ComputeEncoder, p: projection.Linear, gate: Ref, up: Ref, y: Ref, width: u32, rows: u32) !bool {
+        const enabled = struct {
+            var env: ?bool = null;
+        };
+        if (enabled.env == null) enabled.env = @import("sys").environment.read(bool, "TF_Q27_GLU", true) catch true;
+        if (!enabled.env.?) return false;
         const raw = p.raw orelse return false;
         if (raw.bits != 4 or raw.group != 64 or raw.sum != .f32 or raw.n % 8 != 0 or raw.k != width or p.tile != 32) return false;
         if (rows == 0 or rows > row.simd.max_scalar_rows) return false;
