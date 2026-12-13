@@ -71,6 +71,53 @@ pub fn sniff(bytes: []const u8) Format {
     return .unknown;
 }
 
+/// The width and height named by a PNG, JPEG or WebP header without decoding pixels, or null if unrecognized.
+pub fn headerSize(bytes: []const u8) ?[2]u32 {
+    const wh = pngHeaderSize(bytes) orelse jpegHeaderSize(bytes) orelse webpHeaderSize(bytes) orelse return null;
+    return if (wh[0] > 0 and wh[1] > 0) wh else null;
+}
+
+fn pngHeaderSize(b: []const u8) ?[2]u32 {
+    if (b.len < 24 or !std.mem.startsWith(u8, b, png.signature) or !std.mem.eql(u8, b[12..16], "IHDR")) return null;
+    return .{ std.mem.readInt(u32, b[16..20], .big), std.mem.readInt(u32, b[20..24], .big) };
+}
+
+fn jpegHeaderSize(b: []const u8) ?[2]u32 {
+    if (b.len < 4 or b[0] != 0xFF or b[1] != 0xD8) return null;
+    var i: usize = 2;
+    while (i + 4 <= b.len) {
+        if (b[i] != 0xFF) return null;
+        while (i < b.len and b[i] == 0xFF) i += 1;
+        if (i >= b.len) return null;
+        const m = b[i];
+        i += 1;
+        if (m == 0xD8 or m == 0xD9 or (m >= 0xD0 and m <= 0xD7) or m == 0x01) continue;
+        if (i + 2 > b.len) return null;
+        const n: usize = std.mem.readInt(u16, b[i..][0..2], .big);
+        if (n < 2 or i + n > b.len) return null;
+        if (m == 0xC0 or m == 0xC1 or m == 0xC2) {
+            if (n < 7) return null;
+            return .{ std.mem.readInt(u16, b[i + 5 ..][0..2], .big), std.mem.readInt(u16, b[i + 3 ..][0..2], .big) };
+        }
+        i += n;
+    }
+    return null;
+}
+
+fn webpHeaderSize(b: []const u8) ?[2]u32 {
+    if (b.len < 30 or !std.mem.eql(u8, b[0..4], "RIFF") or !std.mem.eql(u8, b[8..12], "WEBP")) return null;
+    const chunk = b[12..16];
+    if (std.mem.eql(u8, chunk, "VP8X"))
+        return .{ 1 + @as(u32, std.mem.readInt(u24, b[24..27], .little)), 1 + @as(u32, std.mem.readInt(u24, b[27..30], .little)) };
+    if (std.mem.eql(u8, chunk, "VP8 ") and std.mem.eql(u8, b[23..26], "\x9d\x01\x2a"))
+        return .{ std.mem.readInt(u16, b[26..28], .little) & 0x3fff, std.mem.readInt(u16, b[28..30], .little) & 0x3fff };
+    if (std.mem.eql(u8, chunk, "VP8L") and b[20] == 0x2f) {
+        const bits = std.mem.readInt(u32, b[21..25], .little);
+        return .{ (bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1 };
+    }
+    return null;
+}
+
 /// Active server-configured limits on this thread, or the built-in defaults (8192 px/side, 16 MiP).
 pub fn effectiveLimits() Limits {
     if (@import("sys").picture_limits.current()) |l| return .{ .side = l.side, .pixels = l.pixels };

@@ -66,9 +66,6 @@ fn countTokens(srv: *Server, cx: *Cx, chat: Value, client_thinking: bool) errors
         error.Refused => return cx.other(cx.message),
         else => |x| return x,
     };
-    const images_mod = @import("images.zig");
-    const fetch: ?images_mod.Fetch = if (srv.config.vision_urls) images_mod.Fetch.network(srv.io) else null;
-    if (try images_mod.expandWithLimits(srv.info.vision, fetch, srv.text, cx, msgs, ids_, 0, srv.imageLimits(null), srv.imageCache())) |x| return x.ids.len;
     return ids_.len;
 }
 

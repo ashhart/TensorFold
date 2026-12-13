@@ -213,3 +213,44 @@ test "LFM2 loadWithLimits enforces lowered, default and raised byte and decoded 
     try std.testing.expectEqual(@as(?image.Rgb, null), try image.loadWithLimits(std.testing.io, a, pad_url, big_used_limit, &used_big, &problem));
     try std.testing.expectEqualStrings("image data URL exceeds the encoded byte limit of 2 MB", problem);
 }
+
+test "LFM2 loadWithBudget enforces 3x7 MiB aggregate boundary and preflights strict headers before decode" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const b64 = std.base64.standard.Encoder;
+
+    const png_7m = try core.picture.test_png.padded(a, 16, 16, 7 << 20);
+    const enc_7m = try a.alloc(u8, b64.calcSize(png_7m.len));
+    _ = b64.encode(enc_7m, png_7m);
+    const url_7m = try std.fmt.allocPrint(a, "data:image/png;base64,{s}", .{enc_7m});
+
+    // Default 20 MiB aggregate refuses the third 7 MiB picture; raised 24 MiB aggregate admits all three
+    var problem: []const u8 = "";
+    var def_b: image.RequestBudget = .{};
+    for (0..2) |_| try std.testing.expect((try image.loadWithBudget(std.testing.io, a, url_7m, &def_b, &problem)) != null);
+    try std.testing.expectEqual(@as(?image.Rgb, null), try image.loadWithBudget(std.testing.io, a, url_7m, &def_b, &problem));
+    try std.testing.expectEqualStrings("the request's images exceed 20 MB encoded", problem);
+
+    var hi_b: image.RequestBudget = .{ .bytes = .{ .each = 12 << 20, .total = 24 << 20 } };
+    for (0..3) |_| try std.testing.expect((try image.loadWithBudget(std.testing.io, a, url_7m, &hi_b, &problem)) != null);
+    try std.testing.expectEqual(3 * png_7m.len, hi_b.used_bytes);
+
+    // Header-only 4000x4000 PNG (no IDAT, undecodable) must fail strict preflight before picture.decode
+    var hdr = [_]u8{
+        0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n',
+        0,    0,   0,   13,  'I',  'H',  'D',  'R',
+        0,    0,   0,   0,   0,    0,    0,    0,
+        8,    2,   0,   0,   0,    0,    0,    0,
+        0,
+    };
+    std.mem.writeInt(u32, hdr[16..20], 4000, .big);
+    std.mem.writeInt(u32, hdr[20..24], 4000, .big);
+    std.mem.writeInt(u32, hdr[29..33], std.hash.Crc32.hash(hdr[12..29]), .big);
+    var hdr_b64: [b64.calcSize(33)]u8 = undefined;
+    _ = b64.encode(&hdr_b64, &hdr);
+    const hdr_url = try std.fmt.allocPrint(a, "data:image/png;base64,{s}", .{hdr_b64});
+    var strict_b: image.RequestBudget = .{ .max_pixels = 32 << 20, .used_pixels = 20 << 20 };
+    try std.testing.expectEqual(@as(?image.Rgb, null), try image.loadWithBudget(std.testing.io, a, hdr_url, &strict_b, &problem));
+    try std.testing.expectEqualStrings("the request's images exceed 32 MiPixels decoded", problem);
+}

@@ -10,6 +10,7 @@ const http = @import("http_conn.zig");
 const images = @import("images.zig");
 const messages = @import("messages.zig");
 const model_text = @import("model_text.zig");
+const ollama = @import("ollama.zig");
 const openai = @import("openai.zig");
 const pdf = @import("pdf.zig");
 const Server = @import("server.zig").Server;
@@ -190,46 +191,72 @@ test "vision image limits: warm background prefill honors raised server limits a
     try t.expectEqual(@as(usize, 1), eng.images_seen);
 }
 
-test "vision image limits: Anthropic count_tokens expands images and enforces configured limits" {
+test "vision image limits: Anthropic count_tokens stays placeholder-only while /v1/messages enforces limits" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const scan = try picture.test_png.solid(a, 4576, 3900);
     const b64 = try a.alloc(u8, std.base64.standard.Encoder.calcSize(scan.len));
     _ = std.base64.standard.Encoder.encode(b64, scan);
-    const body = try std.fmt.allocPrint(a, "{{\"model\":\"m\",\"messages\":[{{\"role\":\"user\",\"content\":[{{\"type\":\"image\",\"source\":{{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"{s}\"}}}}]}}]}}", .{b64});
+    const body_b64 = try std.fmt.allocPrint(a, "{{\"model\":\"m\",\"max_tokens\":8,\"messages\":[{{\"role\":\"user\",\"content\":[{{\"type\":\"image\",\"source\":{{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"{s}\"}}}}]}}]}}", .{b64});
+    const body_url = "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"url\",\"url\":\"https://example.com/a.png\"}}]}]}";
 
     const CountEngine = struct {
+        prepare_calls: u32 = 0,
         fn engine(s: *@This()) api.Engine {
-            return .{ .ctx = s, .vtable = &.{ .info = info, .submit = undefined, .cancel = undefined, .status = undefined, .memory = undefined } };
+            return .{ .ctx = s, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory } };
         }
         fn info(ctx: *anyopaque) api.Info {
             const s: *@This() = @ptrCast(@alignCast(ctx));
             return .{ .context_window = 4096, .vision = .{ .ctx = s, .prepare = prepare, .image_token = '#', .image_tokens = 64, .max_images = 4 } };
         }
-        fn prepare(_: *anyopaque, al: std.mem.Allocator, bytes: []const u8, _: u32) anyerror!api.PreparedImage {
+        fn prepare(ctx: *anyopaque, al: std.mem.Allocator, bytes: []const u8, _: u32) anyerror!api.PreparedImage {
+            const s: *@This() = @ptrCast(@alignCast(ctx));
+            s.prepare_calls += 1;
             var rgb = try picture.decode(t.io, al, bytes);
             defer rgb.deinit(al);
             return .{ .pixels = try al.alloc(f32, 0), .gh = 1, .gw = 1, .tokens = 5, .hash = 3 };
         }
+        fn submit(_: *anyopaque, id: api.Id, _: *const api.Request, sink: api.Sink) api.SubmitError!void {
+            sink.event(sink.ctx, id, &.{ .prefilled = 0 });
+            sink.event(sink.ctx, id, &.{ .tokens = &.{ 'O', 'K' } });
+            sink.event(sink.ctx, id, &.{ .finished = .{ .reason = .stop } });
+        }
+        fn cancel(_: *anyopaque, _: api.Id) void {}
+        fn status(_: *anyopaque, out: *api.Status, _: []u32) void {
+            out.* = .{};
+        }
+        fn memory(_: *anyopaque, _: bool) ?api.Memory {
+            return null;
+        }
     };
     var eng: CountEngine = .{};
 
+    // count_tokens preserves placeholder-only counting (3 tokens for "a#b") with zero decode or fetch work
     const srv_def = try Server.init(t.allocator, t.io, eng.engine(), harness.text(), .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false }, null);
     defer srv_def.deinit();
+    var w_cnt: harness.Wire = .{ .a = a };
+    anthropic.post(srv_def, try harness.request(a, &w_cnt, "/v1/messages/count_tokens", "application/json", body_b64), a);
+    try t.expectEqual(@as(u16, 200), w_cnt.status());
+    try t.expectEqual(@as(?i64, 3), (try w_cnt.parsed()).get("input_tokens").?.int64());
+    var w_url: harness.Wire = .{ .a = a };
+    anthropic.post(srv_def, try harness.request(a, &w_url, "/v1/messages/count_tokens", "application/json", body_url), a);
+    try t.expectEqual(@as(u16, 200), w_url.status());
+    try t.expectEqual(@as(?i64, 3), (try w_url.parsed()).get("input_tokens").?.int64());
+    try t.expectEqual(@as(u32, 0), eng.prepare_calls);
+
+    // /v1/messages generation enforces default and raised image limits through prepare
     var w1: harness.Wire = .{ .a = a };
-    const c1 = try harness.request(a, &w1, "/v1/messages/count_tokens", "application/json", body);
-    anthropic.post(srv_def, c1, a);
+    anthropic.post(srv_def, try harness.request(a, &w1, "/v1/messages", "application/json", body_b64), a);
     try t.expectEqual(@as(u16, 400), w1.status());
+    try t.expectEqual(@as(u32, 1), eng.prepare_calls);
 
     const srv_hi = try Server.init(t.allocator, t.io, eng.engine(), harness.text(), .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false, .vision_limits = .{ .max_pixels = 20_000_000, .pixels_set = true } }, null);
     defer srv_hi.deinit();
     var w2: harness.Wire = .{ .a = a };
-    const c2 = try harness.request(a, &w2, "/v1/messages/count_tokens", "application/json", body);
-    anthropic.post(srv_hi, c2, a);
+    anthropic.post(srv_hi, try harness.request(a, &w2, "/v1/messages", "application/json", body_b64), a);
     try t.expectEqual(@as(u16, 200), w2.status());
-    const parsed = try w2.parsed();
-    try t.expectEqual(@as(?i64, 7), parsed.get("input_tokens").?.int64());
+    try t.expectEqual(@as(u32, 2), eng.prepare_calls);
 }
 
 test "vision image limits: mixed PDF and direct-image accounting handles both orders and zero-alloc sizing" {
@@ -286,6 +313,24 @@ test "vision image limits: mixed PDF and direct-image accounting handles both or
     try t.expectEqualStrings("rendered PDF page exceeds the 10 MB image byte limit", cx.message);
     try t.expectError(error.Refused, pdf.checkPage(&cx, pdf.chatCaps(4), &b_pre, 400 * 400, 1));
     try t.expectEqualStrings("the request's images exceed 20 MB encoded", cx.message);
+
+    // Malformed base64 direct images are skipped by noteImagePart in both orders so images.zig reports invalid encoding
+    for ([_][]const u8{ "data:image/png;base64,!!!!", "data:image/png;base64,    ", "data:image/png;base64,==AA", "data:image/png;base64,A=AA", "data:image/png;base64,====" }) |bad_url| {
+        const bi = try json.newObject(a);
+        try bi.put(a, "url", .{ .string = bad_url });
+        const bp = try json.newObject(a);
+        try bp.put(a, "type", .{ .string = "image_url" });
+        try bp.put(a, "image_url", .{ .object = bi });
+        var b_after: pdf.Budget = .{};
+        b_after.add(400 * 400, images.max_request_bytes - 2);
+        try pdf.noteImagePart(&cx, .{ .object = bp }, 4, .{}, &b_after);
+        try t.expectEqual(images.max_request_bytes - 2, b_after.encoded_bytes);
+        var b_before: pdf.Budget = .{};
+        try pdf.noteImagePart(&cx, .{ .object = bp }, 4, .{}, &b_before);
+        try t.expectEqual(@as(usize, 0), b_before.encoded_bytes);
+        try t.expectError(error.Refused, images.dataBytes(&cx, bad_url));
+        try t.expectEqualStrings("invalid image data URL encoding", cx.message);
+    }
     _ = messages;
 }
 
@@ -343,4 +388,127 @@ test "vision image limits: real compressed 4576x3900 PNG end-to-end through patc
     try t.expectEqual(@as(u16, 200), w2.status());
     try t.expect(eng.seen_tokens > 0 and eng.seen_tokens <= 256);
     _ = http;
+}
+
+test "vision image limits: /api/generate and /v1/completions admit over-32 MiB image messages and keep audio-only defaults" {
+    const strict_name = "TENSORFOLD_HTTP_STRICT_INPUT_LIMITS";
+    const saved = if (std.c.getenv(strict_name)) |v| try t.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer {
+        _ = if (saved) |v| @import("sys").env.setenv(strict_name, v, 1) else @import("sys").env.unsetenv(strict_name);
+        if (saved) |v| t.allocator.free(v);
+    }
+    _ = @import("sys").env.unsetenv(strict_name);
+
+    const StreamBody = struct {
+        data: []const u8,
+        pos: usize = 0,
+        fn now(_: *anyopaque) i64 {
+            return 0;
+        }
+        fn read(ctx: *anyopaque, dst: []u8, _: i32) http.IoError!usize {
+            const s: *@This() = @ptrCast(@alignCast(ctx));
+            const n = @min(dst.len, s.data.len - s.pos);
+            @memcpy(dst[0..n], s.data[s.pos..][0..n]);
+            s.pos += n;
+            return n;
+        }
+        fn makeConn(a: std.mem.Allocator, wire: *harness.Wire, src: *@This(), path: []const u8, cl: usize) !*http.Conn {
+            const conn = try harness.request(a, wire, path, "application/json", "");
+            conn.read_hooks = .{ .ctx = src, .now = now, .read = read };
+            conn.headers[0].value = try std.fmt.allocPrint(a, "{d}", .{cl});
+            return conn;
+        }
+    };
+    const BigEngine = struct {
+        audio: ?api.AudioOffer = null,
+        vision_on: bool = true,
+        prepared: u32 = 0,
+        submitted: u32 = 0,
+        fn engine(s: *@This()) api.Engine {
+            return .{ .ctx = s, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory } };
+        }
+        fn info(ctx: *anyopaque) api.Info {
+            const s: *@This() = @ptrCast(@alignCast(ctx));
+            const vis: api.Vision = .{ .ctx = s, .prepare = prepare, .image_token = '#', .image_tokens = 64, .max_images = 4 };
+            return .{ .context_window = 4096, .vision = if (s.vision_on) vis else null, .audio = s.audio };
+        }
+        fn prepare(ctx: *anyopaque, al: std.mem.Allocator, _: []const u8, _: u32) anyerror!api.PreparedImage {
+            const s: *@This() = @ptrCast(@alignCast(ctx));
+            s.prepared += 1;
+            return .{ .pixels = try al.alloc(f32, 0), .gh = 1, .gw = 1, .tokens = 1, .hash = s.prepared };
+        }
+        fn submit(ctx: *anyopaque, id: api.Id, _: *const api.Request, sink: api.Sink) api.SubmitError!void {
+            const s: *@This() = @ptrCast(@alignCast(ctx));
+            s.submitted += 1;
+            sink.event(sink.ctx, id, &.{ .prefilled = 0 });
+            sink.event(sink.ctx, id, &.{ .tokens = &.{ 'O', 'K' } });
+            sink.event(sink.ctx, id, &.{ .finished = .{ .reason = .stop } });
+        }
+        fn cancel(_: *anyopaque, _: api.Id) void {}
+        fn status(_: *anyopaque, out: *api.Status, _: []u32) void {
+            out.* = .{};
+        }
+        fn memory(_: *anyopaque, _: bool) ?api.Memory {
+            return null;
+        }
+    };
+
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const raw = try a.alloc(u8, 25 << 20);
+    @memset(raw, 'a');
+    @memcpy(raw[0..3], "\xff\xd8\xff");
+    const url = try dataUrl(a, "image/jpeg", raw);
+    const body = try std.fmt.allocPrint(a, "{{\"model\":\"m\",\"stream\":false,\"messages\":[{{\"role\":\"user\",\"content\":[{{\"type\":\"image_url\",\"image_url\":{{\"url\":\"{s}\"}}}}]}}]}}", .{url});
+    try t.expect(body.len > @import("http_body.zig").limit);
+
+    var eng: BigEngine = .{};
+    const srv_def = try Server.init(t.allocator, t.io, eng.engine(), harness.text(), .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false }, null);
+    defer srv_def.deinit();
+    var s_def1: StreamBody = .{ .data = body };
+    var w_def1: harness.Wire = .{ .a = a };
+    ollama.generate(srv_def, try StreamBody.makeConn(a, &w_def1, &s_def1, "/api/generate", body.len), a);
+    try t.expectEqual(@as(u16, 400), w_def1.status());
+    var s_def2: StreamBody = .{ .data = body };
+    var w_def2: harness.Wire = .{ .a = a };
+    openai.post(srv_def, try StreamBody.makeConn(a, &w_def2, &s_def2, "/v1/completions", body.len), a, false);
+    try t.expectEqual(@as(u16, 400), w_def2.status());
+
+    const srv_hi = try Server.init(t.allocator, t.io, eng.engine(), harness.text(), .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false, .vision_limits = .{ .max_image_bytes = 25 << 20, .image_bytes_set = true } }, null);
+    defer srv_hi.deinit();
+    var s_hi1: StreamBody = .{ .data = body };
+    var w_hi1: harness.Wire = .{ .a = a };
+    ollama.generate(srv_hi, try StreamBody.makeConn(a, &w_hi1, &s_hi1, "/api/generate", body.len), a);
+    try t.expectEqual(@as(u16, 200), w_hi1.status());
+    try t.expect(std.mem.indexOf(u8, w_hi1.bytes.items, "\"done\":true") != null);
+    var s_hi2: StreamBody = .{ .data = body };
+    var w_hi2: harness.Wire = .{ .a = a };
+    openai.post(srv_hi, try StreamBody.makeConn(a, &w_hi2, &s_hi2, "/v1/completions", body.len), a, false);
+    try t.expectEqual(@as(u16, 200), w_hi2.status());
+    try t.expectEqual(@as(u32, 2), eng.prepared);
+    try t.expectEqual(@as(u32, 2), eng.submitted);
+
+    // Audio-only engine keeps 32 MiB on /api/generate and 160 MiB on /v1/completions even if vision_limits is raised
+    var aud_vt = harness.text().vtable.*;
+    aud_vt.token_id = struct {
+        fn f(_: *anyopaque, s: []const u8) ?u32 {
+            return if (std.mem.eql(u8, s, "<|audio|>")) 10 else null;
+        }
+    }.f;
+    const aud_text: model_text.Text = .{ .ctx = undefined, .vtable = &aud_vt };
+    var dummy: u8 = 0;
+    var aud_eng: BigEngine = .{ .vision_on = false, .audio = .{ .ctx = &dummy, .prepare = undefined, .locator = "<|audio|>", .audio_tokens = 1024, .max_audios = 2 } };
+    const srv_aud = try Server.init(t.allocator, t.io, aud_eng.engine(), aud_text, .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false, .vision_limits = .{ .max_image_bytes = 64 << 20, .image_bytes_set = true } }, null);
+    defer srv_aud.deinit();
+    var s_aud1: StreamBody = .{ .data = "" };
+    var w_aud1: harness.Wire = .{ .a = a };
+    ollama.generate(srv_aud, try StreamBody.makeConn(a, &w_aud1, &s_aud1, "/api/generate", @import("http_body.zig").limit + 1), a);
+    try t.expectEqual(@as(u16, 400), w_aud1.status());
+    try t.expect(std.mem.indexOf(u8, w_aud1.bytes.items, "32 MiB") != null);
+    var s_aud2: StreamBody = .{ .data = "" };
+    var w_aud2: harness.Wire = .{ .a = a };
+    openai.post(srv_aud, try StreamBody.makeConn(a, &w_aud2, &s_aud2, "/v1/completions", @import("audio.zig").body_limit + 1), a, false);
+    try t.expectEqual(@as(u16, 400), w_aud2.status());
+    try t.expect(std.mem.indexOf(u8, w_aud2.bytes.items, "160 MiB") != null);
 }

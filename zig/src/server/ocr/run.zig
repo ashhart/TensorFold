@@ -135,17 +135,21 @@ fn imagePixels(srv: *const Server, a: Allocator, bytes: []const u8, fault: *Faul
     const limits = pageLimits(srv, srv.info.ocr.?);
     // An over-limit header fails here, before page rendering or generation.
     if (size.of(bytes)) |wh| {
-        limits.fits(wh[0], wh[1]) catch |e| return decodeFault(a, fault, e);
+        limits.fits(wh[0], wh[1]) catch |e| return decodeFault(srv, a, fault, limits, e);
         return @as(u64, wh[0]) * wh[1];
     }
-    var rgb = picture.decodeWithLimits(srv.io, srv.gpa, bytes, limits) catch |e| return decodeFault(a, fault, e);
+    var rgb = picture.decodeWithLimits(srv.io, srv.gpa, bytes, limits) catch |e| return decodeFault(srv, a, fault, limits, e);
     defer rgb.deinit(srv.gpa);
     return @as(u64, rgb.width) * rgb.height;
 }
 
-fn decodeFault(a: Allocator, fault: *Fault, e: picture.Error) Step {
+fn decodeFault(srv: *const Server, a: Allocator, fault: *Fault, limits: picture.Limits, e: picture.Error) Step {
     return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
+        error.Oversized => if (srv.config.vision_limits.sideExplicit() or srv.config.vision_limits.pixelsExplicit())
+            fault.fail(a, .bad_input, "image exceeds the limits: {d} pixels a side, {s}", .{ limits.side, try @import("../vision_limits_cli.zig").formatPixels(a, limits.pixels) })
+        else
+            fault.fail(a, .bad_input, "{s}", .{picture.problem(e)}),
         else => fault.fail(a, .bad_input, "{s}", .{picture.problem(e)}),
     };
 }
@@ -186,7 +190,7 @@ fn onePage(srv: *Server, a: Allocator, reader: api.ocr.Ocr, id: []const u8, p: P
         .pdf => |doc| try renderOne(a, pa, doc.bytes, p.index, doc.width, doc.height, fault, gone),
     };
     const limits = pageLimits(srv, reader);
-    const rgb = picture.decodeWithLimits(srv.io, pa, bytes, limits) catch |e| return decodeFault(a, fault, e);
+    const rgb = picture.decodeWithLimits(srv.io, pa, bytes, limits) catch |e| return decodeFault(srv, a, fault, limits, e);
     const w: u32 = @intCast(rgb.width);
     const h: u32 = @intCast(rgb.height);
     // the budget was planned from the header; pixels that disagree (an EXIF turn keeps the product) fail the request

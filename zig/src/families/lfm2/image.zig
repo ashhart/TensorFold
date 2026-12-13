@@ -44,15 +44,38 @@ pub fn load(io: std.Io, a: Allocator, url: []const u8, problem: *[]const u8) All
     return loadWithLimits(io, a, url, .{}, &used, problem);
 }
 
+/// Running per-request encoded byte and optional strict decoded pixel ceilings for LFM2 picture loading.
+pub const RequestBudget = struct {
+    bytes: ByteLimits = .{},
+    used_bytes: usize = 0,
+    max_pixels: u64 = 0,
+    used_pixels: u64 = 0,
+};
+
 /// `load` under `limits` and `used` bytes already taken by earlier pictures in the same request.
 pub fn loadWithLimits(io: std.Io, a: Allocator, url: []const u8, limits: ByteLimits, used: *usize, problem: *[]const u8) Allocator.Error!?Rgb {
-    const bytes = (try dataBytesWithLimits(a, url, limits, used.*, problem)) orelse return null;
+    var budget: RequestBudget = .{ .bytes = limits, .used_bytes = used.* };
+    const rgb = (try loadWithBudget(io, a, url, &budget, problem)) orelse return null;
+    used.* = budget.used_bytes;
+    return rgb;
+}
+
+/// Loads one picture under `budget`, preflighting recognized headers before decoding when `max_pixels` is set.
+pub fn loadWithBudget(io: std.Io, a: Allocator, url: []const u8, budget: *RequestBudget, problem: *[]const u8) Allocator.Error!?Rgb {
+    const bytes = (try dataBytesWithLimits(a, url, budget.bytes, budget.used_bytes, problem)) orelse return null;
     defer a.free(bytes);
-    const rgb = picture.decode(io, a, bytes) catch |err| {
+    if (budget.max_pixels > 0) if (picture.headerSize(bytes)) |wh| {
+        const px = @as(u64, wh[0]) * wh[1];
+        if (px > budget.max_pixels -| budget.used_pixels) {
+            problem.* = try std.fmt.allocPrint(a, "the request's images exceed {s} decoded", .{try formatRequestPixels(a, budget.max_pixels)});
+            return null;
+        }
+    };
+    var rgb = picture.decode(io, a, bytes) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
         if (err == error.Oversized) {
             const eff = picture.effectiveLimits();
-            if (!limits.isDefault() or eff.side != picture.max_side or eff.pixels != picture.max_pixels) {
+            if (!budget.bytes.isDefault() or eff.side != picture.max_side or eff.pixels != picture.max_pixels) {
                 problem.* = try std.fmt.allocPrint(a, "image dimensions exceed the decoded pixel limit ({d} pixels a side, {s})", .{ eff.side, try formatPixels(a, eff.pixels) });
                 return null;
             }
@@ -60,7 +83,16 @@ pub fn loadWithLimits(io: std.Io, a: Allocator, url: []const u8, limits: ByteLim
         problem.* = picture.problem(err);
         return null;
     };
-    used.* +|= bytes.len;
+    if (budget.max_pixels > 0) {
+        const px = @as(u64, rgb.width) * rgb.height;
+        if (px > budget.max_pixels -| budget.used_pixels) {
+            rgb.deinit(a);
+            problem.* = try std.fmt.allocPrint(a, "the request's images exceed {s} decoded", .{try formatRequestPixels(a, budget.max_pixels)});
+            return null;
+        }
+        budget.used_pixels +|= px;
+    }
+    budget.used_bytes +|= bytes.len;
     return rgb;
 }
 

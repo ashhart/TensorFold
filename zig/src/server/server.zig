@@ -177,9 +177,13 @@ pub const Server = struct {
         }
         return out;
     }
-    /// HTTP request body limit for image/media routes: scales above `base` only when images are enabled and bytes rise.
+    /// HTTP request body limit for vision routes: scales above `base` only when `vision` is enabled and bytes rise.
     pub fn requestBodyLimit(srv: *const Server, base: usize) usize {
-        return if (srv.info.vision != null or srv.info.pictures) srv.config.vision_limits.bodyLimit(base) else base;
+        return if (srv.info.vision != null) srv.config.vision_limits.bodyLimit(base) else base;
+    }
+    /// HTTP request body limit for System One: scales above `base` only when `pictures` is enabled and bytes rise.
+    pub fn picturesBodyLimit(srv: *const Server, base: usize) usize {
+        return if (srv.info.pictures) srv.config.vision_limits.bodyLimit(base) else base;
     }
     pub fn init(gpa: Allocator, io: std.Io, engine: api.Engine, text: model_text.Text, config: Config, keys: ?*auth.Store) !*Server {
         if (config.handover) try @import("handover.zig").platform(); // before anything is made: Windows refuses it

@@ -128,7 +128,29 @@ pub fn formatRequestPixels(a: Allocator, pixels: u64) error{OutOfMemory}![]const
     return std.fmt.allocPrint(a, "{d} pixels", .{pixels});
 }
 
-/// Returns a data URL's decoded byte count within `max` without allocating or decoding base64 payloads.
+/// Thread-scoped limits derived from `l`, inferring explicitness when values differ from the generic defaults.
+pub fn scopedImageLimits(l: images.ImageLimits) @import("sys").picture_limits.Limits {
+    return .{ .side = l.picture.side, .pixels = l.picture.pixels, .side_set = l.side_set or l.picture.side != picture.max_side, .pixels_set = l.pixels_set or l.picture.pixels != picture.max_pixels };
+}
+
+/// Resolves `l` against a family's default decoded ceilings once for both preparation and refusal formatting.
+pub fn resolveImageLimits(l: images.ImageLimits, defaults: @import("engine_api").PictureLimits) images.ImageLimits {
+    const sc = scopedImageLimits(l);
+    const side = sc.resolveSide(defaults.side);
+    const pixels = sc.resolvePixels(defaults.pixels);
+    return .{ .bytes = l.bytes, .picture = .{ .side = side, .pixels = pixels }, .side_set = sc.side_set, .pixels_set = sc.pixels_set, .request_pixels = @max(l.request_pixels, pixels *| 2) };
+}
+
+/// Exact thread-scoped view of already-resolved `l`, preserving its explicitness bits verbatim.
+pub fn scopeOf(l: images.ImageLimits) @import("sys").picture_limits.Limits {
+    return .{ .side = l.picture.side, .pixels = l.picture.pixels, .side_set = l.side_set, .pixels_set = l.pixels_set };
+}
+
+fn isBase64Digit(c: u8) bool {
+    return (c >= 'A' and c <= 'Z') or (c >= 'a' and c <= 'z') or (c >= '0' and c <= '9') or c == '+' or c == '/';
+}
+
+/// Returns a data URL's decoded byte count within `max` without allocating, rejecting malformed base64 payloads.
 pub fn dataUrlByteLen(url: []const u8, max: usize) ?usize {
     if (!std.ascii.startsWithIgnoreCase(url, "data:")) return null;
     const comma = std.mem.indexOfScalar(u8, url, ',') orelse return null;
@@ -140,9 +162,12 @@ pub fn dataUrlByteLen(url: []const u8, max: usize) ?usize {
     const enc = it.next();
     if (it.next() != null or (enc != null and !std.ascii.eqlIgnoreCase(enc.?, "base64"))) return null;
     if (enc != null) {
-        if (payload.len > 4 * ((max +| 2) / 3)) return null;
-        const n = std.base64.standard.Decoder.calcSizeForSlice(payload) catch return null;
-        return if (n == 0 or n > max) null else n;
+        if (payload.len == 0 or payload.len % 4 != 0) return null;
+        const pad: usize = if (payload[payload.len - 1] == '=') (if (payload[payload.len - 2] == '=') 2 else 1) else 0;
+        const decoded = (payload.len / 4) * 3 - pad;
+        if (decoded > max) return null;
+        for (payload[0 .. payload.len - pad]) |c| if (!isBase64Digit(c)) return null;
+        return decoded;
     }
     if (payload.len > max *| 3) return null;
     var decoded: usize = 0;
@@ -278,4 +303,24 @@ test "serve --config: vision image limits accept hyphen and underscore TOML keys
     ;
     try std.testing.expectError(error.Usage, cli_config.merge(a, &.{}, found, bad, &u));
     try std.testing.expect(std.mem.indexOf(u8, u.message, "line 3") != null);
+}
+
+test "vision image limits CLI: dataUrlByteLen validates base64 alphabet, padding and maxInt bounds" {
+    try std.testing.expectEqual(@as(?usize, 3), dataUrlByteLen("data:image/png;base64,TWFu", 16));
+    try std.testing.expectEqual(@as(?usize, 2), dataUrlByteLen("data:image/png;base64,TWE=", 16));
+    try std.testing.expectEqual(@as(?usize, 1), dataUrlByteLen("data:image/png;base64,TQ==", 16));
+    try std.testing.expectEqual(@as(?usize, 3), dataUrlByteLen("data:image/png;base64,TWFu", std.math.maxInt(usize)));
+    try std.testing.expectEqual(@as(?usize, 2), dataUrlByteLen("data:text/plain,a%20", std.math.maxInt(usize)));
+    try std.testing.expectEqual(@as(?usize, null), dataUrlByteLen("data:image/png;base64,TWFu", 2));
+    for ([_][]const u8{
+        "data:image/png;base64,",
+        "data:image/png;base64,abc",
+        "data:image/png;base64,!!!!",
+        "data:image/png;base64,    ",
+        "data:image/png;base64,==AA",
+        "data:image/png;base64,A=AA",
+        "data:image/png;base64,====",
+        "data:image/png;base64,A===",
+        "data:image/png;base64,A=A=",
+    }) |malformed| try std.testing.expectEqual(@as(?usize, null), dataUrlByteLen(malformed, 1024));
 }

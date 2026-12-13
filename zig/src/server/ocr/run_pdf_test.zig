@@ -154,7 +154,7 @@ test "ocr run: decoded image limits honor lowered, reader default and raised set
     try t.expectError(error.Faulted, run.run(h_none.srv, a, &.{a4_src}, s1.sink(), &f1, Gone{}));
     try t.expectEqualStrings(picture.problem(error.Oversized), f1.message);
 
-    // lowered --vision-max-pixels 100000 refuses 512x512 before generation on .none reader
+    // lowered --vision-max-pixels 100000 refuses 512x512 before generation and reports resolved ceilings
     var h_low: harness.Harness = .{ .replies = &.{.{ .text = "page\nok" }} };
     h_low.reader.?.geometry = .none;
     try h_low.start(.{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false, .vision_limits = .{ .max_pixels = 100_000, .pixels_set = true } });
@@ -163,6 +163,25 @@ test "ocr run: decoded image limits honor lowered, reader default and raised set
     var f2: types.Fault = undefined;
     try t.expectError(error.Faulted, run.run(h_low.srv, a, &.{sq_src}, s2.sink(), &f2, Gone{}));
     try t.expectEqual(@as(usize, 0), h_low.next);
+    try t.expectEqualStrings("image exceeds the limits: 8192 pixels a side, 100000 pixels", f2.message);
+
+    // side-only --vision-max-side 256 on .none reader keeps 32 megapixels default in the refusal text
+    var h_side: harness.Harness = .{ .replies = &.{.{ .text = "page\nok" }} };
+    h_side.reader.?.geometry = .none;
+    try h_side.start(.{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false, .vision_limits = .{ .max_side = 256, .side_set = true } });
+    defer h_side.stop();
+    var f_side: types.Fault = undefined;
+    try t.expectError(error.Faulted, run.run(h_side.srv, a, &.{sq_src}, s2.sink(), &f_side, Gone{}));
+    try t.expectEqualStrings("image exceeds the limits: 256 pixels a side, 32 megapixels", f_side.message);
+
+    // explicit default --vision-max-pixels 16777216 on .none reader overrides 32 MiP and names 16 megapixels
+    var h_exp: harness.Harness = .{ .replies = &.{.{ .text = "page\nok" }} };
+    h_exp.reader.?.geometry = .none;
+    try h_exp.start(.{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false, .vision_limits = .{ .max_pixels = 16 << 20, .pixels_set = true } });
+    defer h_exp.stop();
+    var f_exp: types.Fault = undefined;
+    try t.expectError(error.Faulted, run.run(h_exp.srv, a, &.{scan_src}, s2.sink(), &f_exp, Gone{}));
+    try t.expectEqualStrings("image exceeds the limits: 8192 pixels a side, 16 megapixels", f_exp.message);
 
     // raised --vision-max-pixels 40000000 admits A4 4960x7016 (34.8 MP) through header, decode and chat
     var h_a4: harness.Harness = .{ .replies = &.{.{ .text = "page\na4" }} };
@@ -175,13 +194,14 @@ test "ocr run: decoded image limits honor lowered, reader default and raised set
     try t.expectEqualSlices(u32, &.{4960}, s3.widths.items);
     try t.expectEqualSlices(u32, &.{7016}, s3.heights.items);
 
-    // geometry == .block (16 MiP reader): default refuses 4576x3900, raised 20M admits it
+    // geometry == .block (16 MiP reader): default refuses 4576x3900 with legacy text, raised 20M admits it
     var h_blk: harness.Harness = .{ .replies = &.{.{ .text = "text 0 0 10 10\nok" }} };
     try h_blk.start(.{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false });
     defer h_blk.stop();
     var s4: Sink = .{};
     var f4: types.Fault = undefined;
     try t.expectError(error.Faulted, run.run(h_blk.srv, a, &.{scan_src}, s4.sink(), &f4, Gone{}));
+    try t.expectEqualStrings(picture.problem(error.Oversized), f4.message);
     var h_blk_hi: harness.Harness = .{ .replies = &.{.{ .text = "text 0 0 10 10\nok" }} };
     try h_blk_hi.start(.{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false, .vision_limits = .{ .max_pixels = 20_000_000, .pixels_set = true } });
     defer h_blk_hi.stop();

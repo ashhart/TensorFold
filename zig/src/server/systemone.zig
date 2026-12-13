@@ -43,7 +43,7 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     }
     var cx: Cx = .{ .a = a };
     const payload = blk: {
-        const raw = http_body.readJsonMax(conn, &cx, srv.requestBodyLimit(http_body.limit)) catch break :blk null;
+        const raw = http_body.readJsonMax(conn, &cx, srv.picturesBodyLimit(http_body.limit)) catch break :blk null;
         if (raw != .object) {
             _ = cx.refuse("request body must be an object") catch {};
             break :blk null;
