@@ -115,48 +115,47 @@ inline bool q4_nax_route_better(float v, int id, float best_v, int best_id) {
     return v > best_v || (v == best_v && id < best_id);
 }
 
-// Fused 1-TG 256-thread router + NAX expert bucketer for rows<=16, num_experts<=256, top_k<=8 (0-ULP softmax parity).
+// Fused 1-TG 256-thread router + NAX bucketer for rows<=64, experts<=256, pairs<=512 (0-ULP parity).
 [[kernel, max_total_threads_per_threadgroup(256)]] void qwen4_moe_exl3_route_bucket(
-    const device bfloat* logits [[buffer(0)]],
-    device int* picks [[buffer(1)]],
-    device bfloat* weights [[buffer(2)]],
-    device Qwen4Exl3Bucket* buckets [[buffer(3)]],
-    device uint* bucket_pairs [[buffer(4)]],
-    device uint* bucket_count [[buffer(5)]],
-    constant Qwen4Exl3NaxArgs& a [[buffer(6)]],
-    uint tid [[thread_index_in_threadgroup]],
-    uint sg [[simdgroup_index_in_threadgroup]],
+    const device bfloat* logits [[buffer(0)]], device int* picks [[buffer(1)]], device bfloat* weights [[buffer(2)]],
+    device Qwen4Exl3Bucket* buckets [[buffer(3)]], device uint* bucket_pairs [[buffer(4)]],
+    device uint* bucket_count [[buffer(5)]], device uint* pair_to_slot [[buffer(6)]],
+    constant Qwen4Exl3NaxArgs& a [[buffer(7)]],
+    uint tid [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]
 ) {
-    threadgroup atomic_uint counts[256];
-    threadgroup atomic_uint cursors[256];
-    threadgroup int tg_picks[128];
+    threadgroup atomic_uint counts[256], cursors[256];
+    threadgroup int tg_picks[512];
     threadgroup uint sg_cnt[8], sg_bkt[8];
     const uint ne = min(a.num_experts, 256u);
     if (tid < ne) atomic_store_explicit(&counts[tid], 0u, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (a.top_k > 0u && a.top_k <= 8u && ne >= a.top_k) {
+    if (a.top_k > 0u && a.top_k <= 8u && a.rows * a.top_k <= 512u && ne >= a.top_k) {
+        constexpr ushort net[19][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {1, 2}, {5, 6},
+                                       {0, 4}, {1, 5}, {2, 6}, {3, 7}, {2, 4}, {3, 5}, {1, 2}, {3, 4}, {5, 6}};
         for (uint row = sg; row < a.rows; row += 8u) {
             const device bfloat* row_logits = logits + ulong(row) * a.num_experts;
             float lv[8];
-            bool alive[8];
+            int lid[8];
             #pragma unroll
             for (uint j = 0u; j < 8u; ++j) {
                 const uint idx = lane + j * 32u;
-                alive[j] = idx < ne;
-                lv[j] = alive[j] ? float(row_logits[idx]) : -INFINITY;
+                lid[j] = idx < ne ? int(idx) : -1;
+                lv[j] = idx < ne ? float(row_logits[idx]) : -INFINITY;
+            }
+            #pragma unroll
+            for (ushort c = 0u; c < 19u; ++c) {
+                const ushort x = net[c][0], y = net[c][1];
+                if (q4_nax_route_better(lv[y], lid[y], lv[x], lid[x])) {
+                    const float tv = lv[x]; const int ti = lid[x];
+                    lv[x] = lv[y]; lid[x] = lid[y]; lv[y] = tv; lid[y] = ti;
+                }
             }
             int out_ids[8];
             float out_vals[8];
             for (uint k = 0u; k < a.top_k; ++k) {
-                float best_v = -INFINITY;
-                int best_id = -1;
-                #pragma unroll
-                for (uint j = 0u; j < 8u; ++j) {
-                    if (!alive[j]) continue;
-                    const int id = int(lane + j * 32u);
-                    if (q4_nax_route_better(lv[j], id, best_v, best_id)) { best_v = lv[j]; best_id = id; }
-                }
+                float best_v = lv[0];
+                int best_id = lid[0];
                 #pragma unroll
                 for (ushort off = 16u; off > 0u; off >>= 1) {
                     const float ov = simd_shuffle_xor(best_v, off);
@@ -165,7 +164,11 @@ inline bool q4_nax_route_better(float v, int id, float best_v, int best_id) {
                 }
                 out_ids[k] = best_id;
                 out_vals[k] = best_v;
-                if (best_id >= 0 && (uint(best_id) & 31u) == lane) alive[uint(best_id) >> 5] = false;
+                if (lid[0] == best_id) {
+                    #pragma unroll
+                    for (uint j = 0u; j < 7u; ++j) { lv[j] = lv[j + 1u]; lid[j] = lid[j + 1u]; }
+                    lv[7] = -INFINITY; lid[7] = -1;
+                }
             }
             if (lane == 0u) {
                 const float hi = out_vals[0];
@@ -207,11 +210,12 @@ inline bool q4_nax_route_better(float v, int id, float best_v, int best_id) {
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const uint pairs = a.rows * a.top_k;
-    if (tid < pairs) {
-        const int e = tg_picks[tid];
+    for (uint p = tid; p < pairs; p += 256u) {
+        const int e = tg_picks[p];
         if (e >= 0 && uint(e) < ne) {
             const uint slot = atomic_fetch_add_explicit(&cursors[uint(e)], 1u, memory_order_relaxed);
-            bucket_pairs[slot] = tid;
+            bucket_pairs[slot] = p;
+            pair_to_slot[p] = slot;
         }
     }
 }
