@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+XPU refuses disk prompt caching by name for LFM3 and Nemotron and serves LFM3 replies that exactly fill the context window. Thanks @jschmied.
+
 Drama 3 shares TTS burst scheduling and WAV encoding across CUDA and Metal while preserving each backend's audio flush order. Thanks @lxman.
 
 HIP: remove gfx942 minimum-occupancy preferences from sparse tree, sparse-lane and Inkling expert declarations while retaining thread limits and other targets.
