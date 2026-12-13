@@ -32,6 +32,7 @@ const fixed = [_]Entry{
     .{ .name = "qwen4_hc tf_qwen4_hcn_downact_k256 (mlx8)", .kind = .downact, .format = .mlx8 },
     .{ .name = "qwen4_projection tf_qwen4_hcn_upmix_k256 (bf16)", .kind = .upmix, .format = .bf16 },
     .{ .name = "qwen4_projection tf_qwen4_hcn_upmix_k256 (mlx8)", .kind = .upmix, .format = .mlx8 },
+    .{ .name = "control: tf_qwen4_hcn_downact_k256_bad_sums rounding BF16 weight partials", .kind = .downact, .format = .bf16, .control = true },
     .{ .name = "control: tf_qwen4_hcn_downact_k256_bad_sums rounding group partials to bf16", .kind = .downact, .format = .mlx8, .control = true },
     .{ .name = "control: tf_qwen4_hcn_upmix_k256_raw gating up rows before bf16 rounding", .kind = .upmix, .format = .mlx8, .control = true },
 };
@@ -151,7 +152,15 @@ pub const Case = struct {
                 v.* = if (self.entry.format == .bf16) c.toBf16(f) else @bitCast(@as(f16, @floatCast(f)));
             }
             self.w_len = wt.len * 2;
-            self.w_ptr = try self.rig.input(std.mem.sliceAsBytes(wt));
+            if (self.entry.symbol == null and self.entry.kind == .downact and (m == 15 or m == 17)) {
+                // Weight bytes can start at an odd address. Also test a halfword that is not vector aligned.
+                const offset: usize = if (m == 15) 1 else 2;
+                const bytes = try a.alloc(u8, self.w_len + offset);
+                defer a.free(bytes);
+                @memset(bytes[0..offset], 0);
+                @memcpy(bytes[offset..], std.mem.sliceAsBytes(wt));
+                self.w_ptr = (try self.rig.input(bytes)) + offset;
+            } else self.w_ptr = try self.rig.input(std.mem.sliceAsBytes(wt));
         } else {
             const wt = try a.alloc(u8, n_out * k_in);
             defer a.free(wt);
