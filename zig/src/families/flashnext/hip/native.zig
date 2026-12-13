@@ -167,6 +167,9 @@ fn check(
 
 /// An EXL3 checkpoint's admission (exl3_admit.zig): one rank, its names, its bytes and one stream in `room`.
 fn checkExl3(a: std.mem.Allocator, c: *const config.Config, text: []const u8, o: anytype, room: u64, problem: *[]const u8) Refused!void {
+    const enabled = @import("sys").environment.read(bool, "TF_FLASHNEXT_HIP_EXL3", false) catch
+        return refuse(a, problem, "TF_FLASHNEXT_HIP_EXL3 must be 0 or 1", .{});
+    if (!enabled) return refuse(a, problem, "Flash Next EXL3 on HIP is unqualified; explicit TF_FLASHNEXT_HIP_EXL3=1 is required for checkpoint validation of FP16 expert activation arithmetic", .{});
     var missing: []const u8 = "";
     const v = @import("exl3_admit.zig").admit(a, c, text, o.world, o.window, room, scratch_bytes, &missing) catch |err| return switch (err) {
         error.Exl3OneRank => refuse(a, problem, "Flash Next EXL3 on HIP serves on one GPU; serve without --tp", .{}),

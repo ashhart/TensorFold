@@ -159,6 +159,9 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     b.step("hip-dense-tune", "Time the dot2 and WMMA BF16 dense tiles at Qwen3-8B's shapes (-Dhip-arch)").dependOn(&dense_tune_run.step);
     const stub_kernels = b.createModule(.{ .root_source_file = b.addWriteFiles().add("kernels.zig", stub) });
     const host = engineModules(b, b.graph.host, .Debug, stub_kernels, null);
+    const exl3_exact = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/hip/kernel_tests/exl3_exact.zig"), .target = b.graph.host }) }));
+    b.step("test-hip-exl3-exact-host", "The actual serial byte gate rejects one-ULP and length corruption").dependOn(&exl3_exact.step);
+    hip_host.dependOn(&exl3_exact.step);
     const body_images = b.createModule(.{ .root_source_file = b.addWriteFiles().add("gfx942-compile-kernels.zig", b.fmt("pub const arch = \"gfx942\";\npub const images: [{d}][]align(8) const u8 = @splat(&.{{}});\n", .{groups.len})) });
     const body_tests = b.createModule(.{ .root_source_file = b.path("zig/src/hip/kernel_tests.zig"), .target = b.graph.host, .link_libc = true });
     body_tests.addCSourceFile(.{ .file = b.path("zig/src/hip/device_arch_stub.c"), .flags = &.{} });

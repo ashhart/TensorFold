@@ -16,13 +16,13 @@ const Rig = rig.Rig;
 const gpa = rig.gpa;
 const at = rig.at;
 
-const TrellisBuf = struct {
+pub const TrellisBuf = struct {
     t: DeviceBuffer,
     suh: DeviceBuffer,
     svh: DeviceBuffer,
     proj: quant.Projection,
 
-    fn upload(r: *Rig, rng: *rig.Rng, halves: u8, experts: u32, k: usize, n: usize) !TrellisBuf {
+    pub fn upload(r: *Rig, rng: *rig.Rng, halves: u8, experts: u32, k: usize, n: usize) !TrellisBuf {
         const w = fmt.Width{ .halves = halves };
         const stack = try base.randomTrellis(rng, w, k * experts, n);
         defer gpa.free(stack);
@@ -50,7 +50,7 @@ const TrellisBuf = struct {
         };
     }
 
-    fn free(b: *TrellisBuf) void {
+    pub fn free(b: *TrellisBuf) void {
         b.svh.free();
         b.suh.free();
         b.t.free();
@@ -131,7 +131,7 @@ test "ops.project dispatches EXL3 trellis and fp16 plain linears identically to 
     try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(want_p), std.mem.sliceAsBytes(got_p));
 }
 
-test "moe.run routes EXL3 stacks plus shared expert bit-for-bit against single-expert launches and refuses remap" {
+test "moe.run EXL3 independent formula accuracy and explicit remap refusal" {
     const t = try Rig.open(16 << 20);
     defer t.close();
     var rng: rig.Rng = .{ .state = 0xE3A402 };
@@ -285,4 +285,8 @@ test "moe.run routes EXL3 stacks plus shared expert bit-for-bit against single-e
         std.debug.print("moe_exl3: bad_ulps={d} max_abs={e:.3} max_rel={e:.3} peak={e:.3}\n", .{ bad_ulps, max_abs, max_rel, peak });
         return error.TestUnexpectedResult;
     }
+}
+
+test {
+    _ = @import("exl3_serial.zig");
 }
