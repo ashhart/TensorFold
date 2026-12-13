@@ -59,6 +59,9 @@ pub fn validate() !void {
 
 /// These compiler-emitted trap bodies are unreachable through gfx942’s no-WMMA capability row.
 pub const unserved = [_][]const u8{
+    "tf_tfq6_moe_prep_gu_a8",
+    "tf_tfq6_moe_gu_a8_wmma_fused",
+    "tf_tfq6_moe_down_a8_wmma_fused",
     "tf_fn_idx_scores_wmma_bf16",
     "tf_fn_idx_scores_small_wmma_bf16",
     "_ZN2tf4rocm17dense_wmma12_gemmINS0_7DotBF16ENS0_6W12GeoILi16ELi64ELi64ELi1ELi4EEEEEvNS0_6AffineE",
