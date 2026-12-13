@@ -28,8 +28,23 @@ fn parse() [884]Row {
     return result;
 }
 
+// Group 28 postdates the pinned TSV. TheRock 10.1 and 7.13 both emit these wave64 trap bodies on gfx942.
+const affine_traps = [_]Row{
+    affineTrap("_ZN2tf4rocm16affine_wmma_pairILi4EEEvNS0_6AffineE", 256),
+    affineTrap("_ZN2tf4rocm16affine_wmma_pairILi8EEEvNS0_6AffineE", 256),
+};
+
+fn affineTrap(symbol: []const u8, bound: u32) Row {
+    return .{
+        .symbol = symbol,
+        .usage = .{ .vgprs = 0, .sgprs = 6, .wave = 64, .bound = bound, .served = false },
+        .agprs = 0,
+    };
+}
+
 pub fn find(symbol: []const u8) ?*const Row {
     for (&rows) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
+    for (&affine_traps) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     return null;
 }
 
@@ -59,6 +74,8 @@ pub fn validate() !void {
 
 /// These compiler-emitted trap bodies are unreachable through gfx942’s no-WMMA capability row.
 pub const unserved = [_][]const u8{
+    affine_traps[0].symbol,
+    affine_traps[1].symbol,
     "tf_tfq6_moe_prep_gu_a8",
     "tf_tfq6_moe_gu_a8_wmma_fused",
     "tf_tfq6_moe_down_a8_wmma_fused",
