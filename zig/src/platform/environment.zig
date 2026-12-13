@@ -264,7 +264,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_QWEN_LAZY_SAVE", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_QWEN_LAZY_SAVE_VERIFY", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_QWEN_STARTS_MERGE", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0)" },
-    .{ .name = "TF_QWEN4_FAST_PROJ", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0; 1 enables exact-order vectorized Qwen4 weight-only projection kernels on Metal and CUDA)" },
+    .{ .name = "TF_QWEN4_FAST_PROJ", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 enables exact-order vectorized Qwen4 weight-only projection kernels on Metal and CUDA)" },
     .{ .name = "TF_QWEN4_FUSED_ARGMAX", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0; 1 enables exact fused BF16 LM-head greedy argmax on Metal and CUDA)" },
     .{ .name = "TF_GLM_PROMPT_STEPS", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_GLM_SHARED", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
@@ -595,6 +595,6 @@ pub const Process = struct {
     }
 };
 test {
-    _ = .{ @import("environment_test.zig"), @import("environment_qwen4_dflash_shared_test.zig"), @import("environment_deepseek_test.zig"), @import("environment_flashnext_test.zig"), @import("environment_kv_test.zig"), @import("environment_kolibri_test.zig"), @import("environment_prefill_test.zig"), @import("environment_inkling2_test.zig"), @import("environment_load_direct.zig"), @import("environment_pair_test.zig"), @import("environment_qwen4_exl3_strict_test.zig"), @import("environment_exl3_small_m_test.zig"), @import("environment_hip_exl3_test.zig") };
-    _ = .{ @import("environment_test.zig"), @import("environment_deepseek_test.zig"), @import("environment_flashnext_test.zig"), @import("environment_kv_test.zig"), @import("environment_kolibri_test.zig"), @import("environment_prefill_test.zig"), @import("environment_inkling2_test.zig"), @import("environment_load_direct.zig"), @import("environment_pair_test.zig"), @import("environment_draft_vocab_test.zig"), @import("environment_qwen4_exl3_strict_test.zig"), @import("environment_exl3_small_m_test.zig") };
+    _ = .{ @import("environment_test.zig"), @import("environment_qwen4_dflash_shared_test.zig"), @import("environment_deepseek_test.zig"), @import("environment_flashnext_test.zig"), @import("environment_kv_test.zig"), @import("environment_kolibri_test.zig"), @import("environment_prefill_test.zig"), @import("environment_inkling2_test.zig") };
+    _ = .{ @import("environment_load_direct.zig"), @import("environment_pair_test.zig"), @import("environment_exl3_small_m_test.zig"), @import("environment_qwen4_fast_test.zig"), @import("environment_qwen4_exl3_strict_test.zig"), @import("environment_hip_exl3_test.zig"), @import("environment_draft_vocab_test.zig") };
 }
