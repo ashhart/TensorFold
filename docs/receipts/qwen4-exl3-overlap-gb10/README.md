@@ -1,10 +1,14 @@
 # Qwen4 CUDA EXL3 shared and routed experts
 
+## Carry status
+
+The supplied receipt is historical author evidence for the original main and measured commits named below. It does not measure this carry on a newer main. The unchanged payload is kept as `author-perf-receipt.json`; a current performance gate requires a new canonical receipt for the exact receiving base and measured code head. The reproduction commands below describe the original experiment and must use freshly recorded identities for a new measurement.
+
 ## What the receipt measures
 
 On GB10 the shared gate and up projections have few blocks. Pairing them saves launches but showed no reliable end-to-end win on its own. With `TF_QWEN4_CUDA_EXL3_OVERLAP=1`, a second stream can also work on the routed slots while the first stream computes the shared expert. The stream rejoins before the mix. The flag defaults off.
 
-The [ABBA receipt](perf-receipt.json) measures **both changes together** on one GB10 with 128 GB, Ubuntu 24.04 aarch64, CUDA 13.0 and Zig 0.17.0. Both arms use stock projections, automatic copied drafts, one lane at 1,048,576 context and zero prompt cache. The public checkpoint revision matches the runtime files in the measured cache by blob ID and size for the large weights and by file hash for the small assets. The weight bytes were not independently rehashed.
+The [historical ABBA receipt](author-perf-receipt.json) measures **both changes together** on one GB10 with 128 GB, Ubuntu 24.04 aarch64, CUDA 13.0 and Zig 0.17.0. Both arms use stock projections, automatic copied drafts, one lane at 1,048,576 context and zero prompt cache. The public checkpoint revision matches the runtime files in the measured cache by blob ID and size for the large weights and by file hash for the small assets. The weight bytes were not independently rehashed.
 
 | Build | First | Second | Mean tok/s |
 |---|---:|---:|---:|
