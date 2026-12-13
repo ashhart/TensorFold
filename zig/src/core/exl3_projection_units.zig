@@ -12,8 +12,6 @@ const Pipelines = root.Pipelines;
 const Args = root.Args;
 const UnitsArgs = root.UnitsArgs;
 const UnitsLaunch = root.UnitsLaunch;
-const row_groups = root.row_groups;
-const rowsGroup = root.rowsGroup;
 const shape = root.shape;
 const rotatedBytes = root.rotatedBytes;
 const scratchBytes = root.scratchBytes;
@@ -216,7 +214,7 @@ pub fn sums(p: *const Pipelines, e: mtl.ComputeEncoder, a: Args, trellis: View, 
     const arm = splitArm(p, a, one);
     const walk_pipe = if (one) walkPipeline(p, a, trellis) else null;
     const walk = walk_pipe != null;
-    e.setPipeline(if (walk) walk_pipe.? else if (arm.split) arm.pipe.? else if (one) p.row.? else if (many) p.rows.?[rowsGroup(a.rows)] else if (shared) p.prefill.? else p.matmul);
+    e.setPipeline(if (walk) walk_pipe.? else if (arm.split) arm.pipe.? else if (one) p.row.? else if (many) p.rowsPipeline(a.rows) else if (shared) p.prefill.? else p.matmul);
     bind(e, scratch, 0);
     bind(e, trellis, 1);
     if (walk) {
@@ -233,7 +231,7 @@ pub fn sums(p: *const Pipelines, e: mtl.ComputeEncoder, a: Args, trellis: View, 
     } else if (arm.split or one) {
         splitDispatch(p, e, a, arm.split, sumsView(scratch, a));
     } else if (many) {
-        e.dispatchGroups(row_groups[rowsGroup(a.rows)].groups(a.n, a.rows), .{ .width = 32 });
+        e.dispatchGroups(root.groups.group(a.rows).groups(a.n, a.rows), .{ .width = 32 });
     } else e.dispatchGroups(.{ .width = a.n / 16, .height = if (a.indexed == 1) a.rows else (@as(usize, a.rows) + group_rows - 1) / group_rows }, .{ .width = if (shared) @as(usize, 128) else 32 });
 }
 
@@ -298,7 +296,7 @@ fn stagesImpl(p: *const Pipelines, e: anytype, a: Args, trellis: View, su: View,
                 const arm = splitArm(p, a, one);
                 const walk_pipe = if (one) walkPipeline(p, a, trellis) else null;
                 const walk = walk_pipe != null;
-                e.setPipeline(if (walk) walk_pipe.? else if (arm.split) arm.pipe.? else if (one) p.row.? else if (many) p.rows.?[rowsGroup(a.rows)] else if (shared) p.prefill.? else if (wide) p.route32.? else p.matmul);
+                e.setPipeline(if (walk) walk_pipe.? else if (arm.split) arm.pipe.? else if (one) p.row.? else if (many) p.rowsPipeline(a.rows) else if (shared) p.prefill.? else if (wide) p.route32.? else p.matmul);
                 bind(e, scratch, 0);
                 bind(e, trellis, 1);
                 if (walk) {
@@ -316,7 +314,7 @@ fn stagesImpl(p: *const Pipelines, e: anytype, a: Args, trellis: View, su: View,
                 } else if (arm.split or one) {
                     splitDispatch(p, e, a, arm.split, sums_view);
                 } else if (many) {
-                    e.dispatchGroups(row_groups[rowsGroup(a.rows)].groups(a.n, a.rows), .{ .width = 32 });
+                    e.dispatchGroups(root.groups.group(a.rows).groups(a.n, a.rows), .{ .width = 32 });
                 } else e.dispatchGroups(.{ .width = if (wide) a.n / 32 else a.n / 16, .height = if (a.indexed == 1) a.rows else (@as(usize, a.rows) + group_rows - 1) / group_rows }, .{ .width = if (shared) @as(usize, 128) else 32 });
             }
         },

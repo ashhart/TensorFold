@@ -235,9 +235,9 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TENSORFOLD_DEVICE_CHECK` | release, tool | other |
 | `TENSORFOLD_DORY_GRAPHS` | release, tool, test | other |
 | `TENSORFOLD_DORY_KV_PAGES` | release, tool, test | other |
-| `TENSORFOLD_GEMMA_CACHE_POOL` | release, tool, test | loads |
 | `TENSORFOLD_GEMMA4_GRAPHS` | release, tool, test | other |
 | `TENSORFOLD_GEMMA4_KV_PAGES` | release, tool, test | other |
+| `TENSORFOLD_GEMMA_CACHE_POOL` | release, tool, test | loads |
 | `TENSORFOLD_HIP` | tool, test | loads |
 | `TENSORFOLD_HIP_MEMORY_LIMIT_GB` | tool, test | other |
 | `TENSORFOLD_HTTP_STRICT_INPUT_LIMITS` | release, tool, test | other |
@@ -598,6 +598,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_EXL3_DISP` | release, tool, test | logs |
 | `TF_EXL3_FAST` | tool, test | other |
 | `TF_EXL3_FAST_MOE128` | tool, test | other |
+| `TF_EXL3_METAL_SMALL_M` | release, tool, test | other |
 | `TF_EXL3_PDL` | release, tool, test | other |
 | `TF_EXL3_ROW_SPLIT_K` | tool, test | other |
 | `TF_EXPERIMENTAL` | tool, test | other |
