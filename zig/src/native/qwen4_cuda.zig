@@ -66,7 +66,12 @@ const P = struct {
         fn consume(ctx: *anyopaque, st: *anyopaque, t: Engine.Tensor, start: usize, n: usize) anyerror!void {
             const j = from(ctx);
             if (t.rows != n or t.width != j.head.cfg.hidden_size or t.kind != .bf16) return error.InvalidDecisionRows;
-            try JS.consume(j.head, @ptrCast(@alignCast(st)), t.buffer.ptr + t.offset, start, n, j.stream);
+            var off: usize = 0;
+            while (off < n) {
+                const piece = try t.subRows(off, @min(n - off, F.native_admission.serving_window));
+                try JS.consume(j.head, @ptrCast(@alignCast(st)), piece.buffer.ptr + piece.offset, start + off, piece.rows, j.stream);
+                off += piece.rows;
+            }
         }
         fn finish(ctx: *anyopaque, st: *anyopaque, out: []u16) anyerror!void {
             const j = from(ctx);
