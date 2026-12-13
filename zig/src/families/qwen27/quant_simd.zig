@@ -92,3 +92,54 @@ pub fn halfCall(k: anytype, m: row.simd.Matrix, x: Ref, rows: u32, gn: usize) !?
     };
     return if (ok) c else null;
 }
+
+/// Checks tf_sq_glu's fused silu·mul staging against `mlp` + the scalar twin once per [n, k] shape.
+pub fn gluTwin(k: anytype, m: row.simd.Matrix, width: u32) !bool {
+    if (k.glu_twins.get(.{ m.n, m.k })) |ok| return ok;
+    const ok = try gluExact(k, m, width);
+    if (!ok) std.log.info("qwen27: {d}x{d} keeps the mlp dispatch (the fused glu scalar's bits differ on this chip)", .{ m.n, m.k });
+    try k.glu_twins.put(k.allocator, .{ m.n, m.k }, ok);
+    return ok;
+}
+
+/// mlp + tf_sq_scalar vs tf_sq_glu on one gate|up row pair, at 1 and 2 rows.
+fn gluExact(k: anytype, m: row.simd.Matrix, width: u32) !bool {
+    if (k.simd == null) k.simd = try row.simd.Pipelines.load(k.device);
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    const fused = try k.device.buffer(4 * 2 * width * 2, mtl.ResourceOptions.shared);
+    defer fused.deinit();
+    var prng = std.Random.DefaultPrng.init(0x51d_0005);
+    for (fused.slice(u16, 4 * 2 * width)) |*v| v.* = @truncate(@as(u32, @bitCast(prng.random().float(f32) * 2 - 1)) >> 16);
+    const dims = try k.device.buffer(8, mtl.ResourceOptions.shared);
+    defer dims.deinit();
+    const act = try k.device.buffer(4 * width * 2, mtl.ResourceOptions.shared);
+    defer act.deinit();
+    const xs = try k.device.buffer(@max(64, 2 * gpu.padded(2) * (width / 64) * 4), mtl.ResourceOptions.shared);
+    defer xs.deinit();
+    var outs: [2]mtl.Buffer = undefined;
+    for (&outs) |*o| o.* = try k.device.buffer(4 * m.n * 2, mtl.ResourceOptions.shared);
+    defer for (outs) |o| o.deinit();
+    const queue = try k.device.queue();
+    defer queue.deinit();
+    for ([_]usize{ 1, 2 }) |rows| {
+        dims.slice(i32, 2)[0] = @intCast(rows);
+        dims.slice(i32, 2)[1] = @intCast(gpu.padded(@intCast(rows)));
+        const cb = queue.commandBuffer();
+        const e = cb.compute(.serial);
+        try k.mlp(e, .{ .buffer = fused, .offset = 0 }, .{ .buffer = fused, .offset = width * 2 }, .{ .buffer = dims, .offset = 0 }, .{ .buffer = act, .offset = 0 }, .{ .buffer = xs, .offset = 0 }, width, @intCast(rows));
+        e.barrier();
+        row.simd.encode(e, try row.simd.call(&k.simd.?, m.n, m.k, rows, true, false, 0), m, act, 0, outs[0], 0);
+        e.barrier();
+        row.simd.encodeGlu(e, try row.simd.callGlu(&k.simd.?, m.n, m.k, rows, 0), m, fused, 0, fused, width * 2, outs[1], 0);
+        e.end();
+        cb.commit();
+        cb.wait();
+        if (cb.failure()) |why| {
+            std.log.err("simd_qmm glu check: {s}", .{why});
+            return error.SimdCheckFailed;
+        }
+        if (!std.mem.eql(u16, outs[0].slice(u16, rows * m.n), outs[1].slice(u16, rows * m.n))) return false;
+    }
+    return true;
+}
