@@ -524,6 +524,9 @@ pub const Fx = struct {
     fn keepFn(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32) anyerror!void {
         const f = of(ptr);
         states.settle(f);
+        var items: [forward.max_segs]@import("anchor.zig").KeepItem = undefined;
+        var kept_lanes: [forward.max_segs]*Lane = undefined;
+        var n: usize = 0;
         for (windows, paths) |w, path| {
             const lane = f.lanes.get(w.stream) orelse return error.UnknownStream;
             const p = lane.pending orelse continue;
@@ -531,12 +534,18 @@ pub const Fx = struct {
             if (p.is_tree or !is_prefix) {
                 if (f.link != null) return error.TreesNotBuilt;
                 if (f.e.tail) |*t| t.clear();
+                try f.e.flushPending(&lane.caches);
                 try tree.keepTree(f.e, &lane.caches, p.tokens[0..p.rows], path, is_prefix);
                 lane.pending = null;
             } else {
-                try f.mark(lane, path.len);
+                if (f.link != null) try f.send(&.{ @backingInt(worker.Op.keep), lane.id, @intCast(path.len), @intCast(p.rows) });
+                items[n] = .{ .caches = &lane.caches, .tokens = p.tokens[0..p.rows], .kept = path.len };
+                kept_lanes[n] = lane;
+                n += 1;
             }
         }
+        if (n > 0) try f.e.keepWindows(items[0..n]);
+        for (kept_lanes[0..n]) |lane| lane.pending = null;
     }
 
     /// The head absorbs each stream's kept rows (residual streams and the token after each), then chains its drafts.

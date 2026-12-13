@@ -328,4 +328,59 @@ extern "C" __global__ void tf_fn_ple_conv(const void* cin, const float* weight, 
     store(out, kind, i, load(h, kind, i) + rounded(load(gated, kind, i) + act, kind));
 }
 
+
+// Batched single-token multi-stream BF16 PLE conv + in-place 1-row tail shift (bit-exact to copy + tf_fn_ple_conv).
+using PleU32x4 = uint32_t __attribute__((ext_vector_type(4), aligned(16)));
+
+extern "C" __global__ void __launch_bounds__(256)
+tf_fn_ple_conv_batch_bf16(uint16_t* const* __restrict__ tails, const uint16_t* __restrict__ cur,
+                          const float* __restrict__ weight, const uint16_t* __restrict__ gated,
+                          const uint16_t* __restrict__ h, uint16_t* __restrict__ out, int rows, int width, int taps,
+                          int dilation) {
+    const int r = blockIdx.y;
+    const int c8 = blockIdx.x * 256 + threadIdx.x;
+    const int w8 = width >> 3;
+    if (r >= rows || c8 >= w8) return;
+    const int c0 = c8 << 3;
+    uint16_t* const tail = tails[r];
+    const long long row_off = static_cast<long long>(r) * width;
+    const PleU32x4 cur_v = reinterpret_cast<const PleU32x4*>(cur + row_off)[c8];
+    float y[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+    for (int j = 0; j < taps; ++j) {
+        const PleU32x4 cv =
+            (j + 1 < taps) ? reinterpret_cast<const PleU32x4*>(tail + static_cast<long long>(dilation * j) * width)[c8]
+                           : cur_v;
+#pragma unroll
+        for (int e = 0; e < 4; ++e) {
+            y[2 * e] = fmaf(weight[(c0 + 2 * e) * taps + j], bf16_to_float(static_cast<uint16_t>(cv[e] & 0xffffu)), y[2 * e]);
+            y[2 * e + 1] =
+                fmaf(weight[(c0 + 2 * e + 1) * taps + j], bf16_to_float(static_cast<uint16_t>(cv[e] >> 16)), y[2 * e + 1]);
+        }
+    }
+    const PleU32x4 gv = reinterpret_cast<const PleU32x4*>(gated + row_off)[c8];
+    const PleU32x4 hv = reinterpret_cast<const PleU32x4*>(h + row_off)[c8];
+    PleU32x4 ov;
+#pragma unroll
+    for (int e = 0; e < 4; ++e) {
+        const float yb0 = rounded(y[2 * e], 2);
+        const float a0 = rounded(yb0 * rounded(sigmoid(yb0), 2), 2);
+        const float o0 = bf16_to_float(static_cast<uint16_t>(hv[e] & 0xffffu)) +
+                         rounded(bf16_to_float(static_cast<uint16_t>(gv[e] & 0xffffu)) + a0, 2);
+        const float yb1 = rounded(y[2 * e + 1], 2);
+        const float a1 = rounded(yb1 * rounded(sigmoid(yb1), 2), 2);
+        const float o1 = bf16_to_float(static_cast<uint16_t>(hv[e] >> 16)) +
+                         rounded(bf16_to_float(static_cast<uint16_t>(gv[e] >> 16)) + a1, 2);
+        ov[e] = static_cast<unsigned>(float_to_bf16(o0)) | (static_cast<unsigned>(float_to_bf16(o1)) << 16);
+    }
+    reinterpret_cast<PleU32x4*>(out + row_off)[c8] = ov;
+    const int tail_rows = dilation * (taps - 1);
+    if (tail_rows > 0) {
+        for (int t = 0; t < tail_rows - 1; ++t) {
+            reinterpret_cast<PleU32x4*>(tail + static_cast<long long>(t) * width)[c8] =
+                reinterpret_cast<const PleU32x4*>(tail + static_cast<long long>(t + 1) * width)[c8];
+        }
+        reinterpret_cast<PleU32x4*>(tail + static_cast<long long>(tail_rows - 1) * width)[c8] = cur_v;
+    }
+}
+
 }  // namespace

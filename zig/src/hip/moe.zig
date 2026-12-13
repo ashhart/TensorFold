@@ -241,13 +241,32 @@ fn expertParts(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize, logits: u6
         tile = 1;
         count = slots;
     } else {
-        try o.moeSelect(logits, pick, wts, null, 0, rows, r.count(), r.top_k);
-        if (o.route_tap) |tap| try tap.record(tap.ctx, pick, rows, slots, r.top_k);
         tile = tileFor(o, rows);
         cut = tile;
         // the stacked shared expert is the last id; beside the stack its items are zeroed below, so it keeps the tile
         const shared: ?usize = if (ex.shared == null) r.count() else null;
-        try o.moeRoute(pick, pairs, r.rows, tile, shared, sharedTileFor(o, rows), members, items, cap);
+        const sh_tile = sharedTileFor(o, rows);
+        if (o.l.fuse and o.route_tap == null and rows <= 64 and r.count() <= 256 and r.top_k <= 8) {
+            try o.l.tf_moe_select_route(
+                @ptrFromInt(logits),
+                @ptrFromInt(pick),
+                @ptrFromInt(wts),
+                @ptrFromInt(members),
+                @ptrFromInt(items),
+                @intCast(cap),
+                @intCast(rows),
+                @intCast(r.count()),
+                @intCast(r.top_k),
+                @intCast(tile),
+                if (shared) |sh| @intCast(sh) else -1,
+                @intCast(sh_tile),
+                o.stream,
+            );
+        } else {
+            try o.moeSelect(logits, pick, wts, null, 0, rows, r.count(), r.top_k);
+            if (o.route_tap) |tap| try tap.record(tap.ctx, pick, rows, slots, r.top_k);
+            try o.moeRoute(pick, pairs, r.rows, tile, shared, sh_tile, members, items, cap);
+        }
         // the launches' m: the most rows an item holds, the shared expert's whole item in a prompt pass
         tile = itemRowsFor(o, rows, shared != null);
     }
