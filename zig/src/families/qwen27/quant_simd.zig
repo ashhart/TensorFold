@@ -97,7 +97,11 @@ pub fn halfCall(k: anytype, m: row.simd.Matrix, x: Ref, rows: u32, gn: usize) !?
 pub fn gluTwin(k: anytype, m: row.simd.Matrix, width: u32) !bool {
     if (k.glu_twins.get(.{ m.n, m.k })) |ok| return ok;
     const ok = try gluExact(k, m, width);
-    if (!ok) std.log.info("qwen27: {d}x{d} keeps the mlp dispatch (the fused glu scalar's bits differ on this chip)", .{ m.n, m.k });
+    if (ok) {
+        std.log.info("qwen27: {d}x{d} tf_sq_glu twin: bits match, fused", .{ m.n, m.k });
+    } else {
+        std.log.info("qwen27: {d}x{d} keeps the mlp dispatch (the fused glu scalar's bits differ on this chip)", .{ m.n, m.k });
+    }
     try k.glu_twins.put(k.allocator, .{ m.n, m.k }, ok);
     return ok;
 }
@@ -107,7 +111,11 @@ pub fn nrmTwin(k: anytype, m: row.simd.Matrix, width: u32, shift: bool, has_r: b
     const key = .{ m.n, m.k, @intFromBool(shift), @intFromBool(has_r) };
     if (k.nrm_twins.get(key)) |ok| return ok;
     const ok = try nrmExact(k, m, width, shift, has_r);
-    if (!ok) std.log.info("qwen27: {d}x{d} keeps the norm dispatch (the fused nrm scalar's bits differ on this chip)", .{ m.n, m.k });
+    if (ok) {
+        std.log.info("qwen27: {d}x{d} tf_sq_nrm twin: bits match, fused", .{ m.n, m.k });
+    } else {
+        std.log.info("qwen27: {d}x{d} keeps the norm dispatch (the fused nrm scalar's bits differ on this chip)", .{ m.n, m.k });
+    }
     try k.nrm_twins.put(k.allocator, key, ok);
     return ok;
 }
