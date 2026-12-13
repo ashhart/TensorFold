@@ -1,6 +1,6 @@
 #pragma once
 
-// gfx12 WMMA 1-launch gated sparse attention: 8-wave cooperative Q load + dynamic eff_parts +
+// Gate sparse attention within one workgroup for short rows; otherwise merge the active splits after arrival.
 
 struct FnSparseVreg1GateArgs {
     const float* q;

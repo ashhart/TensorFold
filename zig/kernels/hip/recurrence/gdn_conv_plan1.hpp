@@ -1,6 +1,6 @@
 #pragma once
 
-// Fused single-token (length == 1, DK == 128, DV == 128) depthwise conv + SiLU + Q/K RMS norm +
+// Fuse one-token convolution, SiLU, Q/K normalization, FP16 a/b products and FP32 Gated DeltaNet updates.
 
 #include "decode/plan.hpp"
 
@@ -148,6 +148,7 @@ __device__ __forceinline__ void gdn_conv_plan1_128_body(const GdnConvPlan1Args a
         }
         __syncthreads();
 
+        // Only the last value workgroup updates q/k convolution state after every workgroup has read it.
         if (kept > 0) {
             __shared__ int is_qk_last;
             const int fidx = slot * a.key_heads + hk;
@@ -186,7 +187,7 @@ __device__ __forceinline__ void gdn_conv_plan1_128_body(const GdnConvPlan1Args a
         else k_sh[d] = yv * inv_k * a.kw_w[d];
     }
 
-    // 3. Fused gdn.a+b dot product (exact 128T conv_split_ab_body order; scalar extract avoids Clang bit_cast bug)
+    // Preserve the 128-thread a/b product order and prefetch the FP32 state after loading a/b inputs.
     float f32_s_cur[4] = {0.f, 0.f, 0.f, 0.f};
     auto prefetch_state = [&]() {
         const int row_p0 = bx * ROWS_PER_WG + wave;

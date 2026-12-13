@@ -1,3 +1,4 @@
+//! Flash Next on one HIP device: the kernels, a stream, the rank's weights, the host n-gram tables and the scratch.
 const std = @import("std");
 const hip = @import("hip");
 const core = @import("core");
@@ -21,16 +22,23 @@ pub const Options = struct {
     rank: usize = 0,
     world: usize = 1,
     group: ?hip.collective.Group = null,
+    /// The startup steps the ranks take together over the group's link (null: the engine's own).
     startup: ?*hip.Startup = null,
     policy: hip.Policy = .{},
+    /// Positions a stream holds at most (its prompt, reply and a window's rows).
     capacity: usize = 4096,
+    /// Prompt rows a forward takes at most: a multiple of 64, so a prompt's bits do not depend on where it is cut.
     chunk: usize = 512,
+    /// A smaller chunk to take when `chunk`'s scratch would admit fewer of the `want` streams (null: keep `chunk`).
     fallback: ?usize = null,
+    /// The streams the server asks for.
     want: usize = 1,
 };
 
+/// The fallback rule every HIP family shares: whether the smaller chunk admits more of the streams asked for.
 pub const narrows = hip.policy.narrows;
 
+/// Bytes of the pinned staging a forward's uploads and n-gram rows go through.
 const staging_bytes = 64 << 20;
 
 /// A round's shape: each stream's cache slot, rows, and tree mode; one graph serves every later round of it.
@@ -577,24 +585,16 @@ fn weightMapOf(a: std.mem.Allocator, io: std.Io, dir: []const u8) !std.json.Obje
 
 test "a chunk narrows only when its scratch costs a stream the server asked for" {
     const gib: u64 = 1 << 30;
-    // one stream asked, room for many either way: the larger chunk stays
     try std.testing.expect(!narrows(40 * gib, 0, 7 * gib, 2 * gib, 3 * gib, 1));
-    // one stream fits only beside the smaller chunk's scratch
     try std.testing.expect(narrows(9 * gib, 0, 7 * gib, 2 * gib, 4 * gib, 1));
-    // four asked: the larger chunk leaves three, the smaller four
     try std.testing.expect(narrows(20 * gib, 0, 7 * gib, 2 * gib, 4 * gib, 4));
-    // four asked and four fit beside either
     try std.testing.expect(!narrows(30 * gib, 0, 7 * gib, 2 * gib, 4 * gib, 4));
-    // neither fits one: nothing to gain
     try std.testing.expect(!narrows(3 * gib, 0, 7 * gib, 2 * gib, 4 * gib, 1));
 }
 
 test "the chunk fallback leaves the window plan slots' bytes off the room" {
     const gib: u64 = 1 << 30;
-    // one stream fits beside either chunk's scratch: the larger stays
     try std.testing.expect(!narrows(13 * gib, 0, 7 * gib, 2 * gib, 4 * gib, 1));
-    // the same room with the slots' bytes off it: one stream fits only beside the smaller chunk's scratch
     try std.testing.expect(narrows(13 * gib, 4 * gib, 7 * gib, 2 * gib, 4 * gib, 1));
-    // the room was already tight for four with no slots: the subtraction stays a narrowing
     try std.testing.expect(narrows(20 * gib, 4 * gib, 7 * gib, 2 * gib, 4 * gib, 4));
 }

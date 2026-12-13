@@ -214,6 +214,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     test_step.dependOn(&family_host.step);
     b.step("test-qwen35-hip-host", "Qwen HIP family CPU tests with inert kernels").dependOn(&family_host.step);
     b.step("test-qwen35-hip-faults-host", "Qwen HIP page-reference rollback without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.family, .filters = &.{"Qwen HIP page faults:"} })).step);
+    b.step("test-flashnext-qsa-default-host", "Receiving main QSA fallback before scratch or candidate dispatch").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext, .filters = &.{"QSA default:"} })).step);
     const flashnext_host = b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext }));
     test_step.dependOn(&flashnext_host.step);
     b.step("test-flashnext-admission-hip-host", "Flash Next format and capacity admission without devices or loopback").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext, .filters = &.{"admission:"} })).step);

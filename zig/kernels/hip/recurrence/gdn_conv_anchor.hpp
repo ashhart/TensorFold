@@ -1,6 +1,6 @@
 #pragma once
 
-// One-launch GDN verify step (DK = 128, rows <= 16): fuses depthwise conv + SiLU + Q/K RMS norm +
+// Fuse convolution, normalization, gate/beta, accepted-anchor replay and verification for DK=128 windows.
 
 #include "decode/anchor.hpp"
 #include "recurrence/gdn_wave_sum.hpp"
