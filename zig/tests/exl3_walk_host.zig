@@ -168,3 +168,28 @@ test "EXL3 walk isolation: standalone provider keeps old concatenation and all w
     try t.expect(std.mem.indexOf(u8, text, "core_exl3_rows = core_exl3_projection ++ @embedFile(\\\"exl3_rows.metal\\\");") != null);
     try t.expectEqual(@as(usize, 3), std.mem.count(u8, sources.core_exl3_walk, "sums[nb + lane] = high + low;"));
 }
+
+test "EXL3 walk isolation: small-M false keeps literal default library, true owns one extra pipeline" {
+    for ([_]bool{ false, true }) |on| {
+        m.state = .{};
+        {
+            var p = try ex.Pipelines.loadWith(.{}, .{ .small_m = on });
+            defer p.deinit();
+            try legacy(m.state.hashes[0]);
+            try t.expectEqual(@as(usize, if (on) 2 else 1), m.state.libraries);
+            try t.expectEqual(on, p.small_rows != null);
+            try t.expectEqual(on, p.takesRows(8192, 32));
+            try t.expect(p.split_partials == null);
+        }
+        try clean();
+    }
+    m.state = .{ .fail_buffer = true };
+    try t.expectError(error.InjectedBufferFailure, ex.Pipelines.loadWith(.{}, .{ .small_m = true }));
+    try clean();
+    m.state = .{ .fail_small_library = true };
+    try t.expectError(error.InjectedSmallLibraryFailure, ex.Pipelines.loadWith(.{}, .{ .small_m = true }));
+    try clean();
+    m.state = .{ .fail_small_pipeline = true };
+    try t.expectError(error.InjectedSmallPipelineFailure, ex.Pipelines.loadWith(.{}, .{ .small_m = true }));
+    try clean();
+}
