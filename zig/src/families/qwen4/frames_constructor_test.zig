@@ -4,6 +4,7 @@ const t = std.testing;
 const cfg = @import("config.zig");
 const fixture = @import("engine_test.zig");
 const E = @import("engine.zig").Engine(fixture.G);
+const fitq_index_bytes = @sizeOf(@FieldType(@import("core").checkpoint.Checkpoint, "fitq"));
 // Main e2a3e09dda: Windows mapped-file descriptors differ; State and Slot have the same 64-bit shape on all three OSes.
 const main_record = if (@import("builtin").os.tag == .windows)
     "7ff49b1d1ae8a079f1a73ee80f636eb9d7e4f8de29ae71ec1e0f0399d73a9408"
@@ -14,21 +15,26 @@ const Host = struct {
     live: usize = 0,
     calls: usize = 0,
     fail_at: usize = 0,
+    owner: ?[*]u8 = null,
     fn note(h: *Host, values: []const usize) void {
         for (values) |v| h.sha.update(std.mem.asBytes(&std.mem.nativeToLittle(u64, v)));
     }
     fn alloc(ctx: *anyopaque, n: usize, alignment: std.mem.Alignment, ra: usize) ?[*]u8 {
         const h: *Host = @ptrCast(@alignCast(ctx));
         h.calls += 1;
-        h.note(&.{ 1, n, alignment.toByteUnits() });
+        // The first allocation owns the checkpoint's FITQ index; compare the rest with the frozen constructor.
+        const owner = h.calls == 1;
+        if (owner) std.debug.assert(n == @sizeOf(E));
+        h.note(&.{ 1, if (owner) n - fitq_index_bytes else n, alignment.toByteUnits() });
         if (h.calls == h.fail_at) return null;
         const out = t.allocator.rawAlloc(n, alignment, ra) orelse return null;
+        if (owner) h.owner = out;
         h.live += n;
         return out;
     }
     fn free(ctx: *anyopaque, bytes: []u8, alignment: std.mem.Alignment, ra: usize) void {
         const h: *Host = @ptrCast(@alignCast(ctx));
-        h.note(&.{ 2, bytes.len, alignment.toByteUnits() });
+        h.note(&.{ 2, if (h.owner == bytes.ptr) bytes.len - fitq_index_bytes else bytes.len, alignment.toByteUnits() });
         h.live -= bytes.len;
         t.allocator.rawFree(bytes, alignment, ra);
     }
