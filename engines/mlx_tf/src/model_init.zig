@@ -27,7 +27,8 @@ pub const Methods = struct {
         const fence = try ctx.createFence();
         errdefer fence.deinit();
 
-        const max_rows = opts.max_rows;
+        const max_rows: u32 = if (opts.max_rows != 0) opts.max_rows else if (c.arch == .nemotron_h or c.moe_style == .swiglu_softmax) 1024 else if (c.hidden_size >= 4096) 256 else 512;
+        const verify_rows = @min(max_rows, 128);
         const sums_stride = ((max_rows + 15) / 16) * 16;
         const gdn_all_n = c.gdnQkvDim() + c.gdnValDim() + 2 * c.gdn_v_heads;
         const attn_qkv_n = c.maxAttnQkvOut();
@@ -39,32 +40,8 @@ pub const Methods = struct {
         const max_groups = @max(@as(usize, 1), @max(@max(c.hidden_size, max_act_dim), @max(c.q_lora_rank, c.kv_lora_rank)) / 64);
         const chunks: usize = (c.vocab_size + 1023) / 1024;
 
-        // Per-linear-layer verify cache layout
-        var vl_off: usize = 0;
-        const q_off = vl_off;
-        vl_off += align256(@as(usize, max_rows) * c.gdnKeyDim() * 2);
-        const k_off = vl_off;
-        vl_off += align256(@as(usize, max_rows) * c.gdnKeyDim() * 2);
-        const v_off = vl_off;
-        vl_off += align256(@as(usize, max_rows) * c.gdnValDim() * 2);
-        const decay_off = vl_off;
-        vl_off += align256(@as(usize, max_rows) * c.gdn_v_heads * 4);
-        const mix_off = vl_off;
-        vl_off += align256(@as(usize, max_rows) * c.gdn_v_heads * 2);
-        const qkv_off = vl_off;
-        vl_off += align256(@as(usize, max_rows) * c.gdnQkvDim() * 2);
-        const corr_off = vl_off;
-        vl_off += align256(@as(usize, max_rows) * c.gdnValDim() * 4);
-        const gdn_vl = GdnVerifyLayout{
-            .q_off = q_off,
-            .k_off = k_off,
-            .v_off = v_off,
-            .decay_off = decay_off,
-            .mix_off = mix_off,
-            .qkv_off = qkv_off,
-            .corr_off = corr_off,
-            .layer_stride = vl_off,
-        };
+        const gdn_vl = @import("model_prefill_layout.zig").gdn(c, verify_rows);
+        const gdn_pf_vl = @import("model_prefill_layout.zig").gdn(c, max_rows);
 
         var m = Model{
             .a = a,
@@ -74,6 +51,7 @@ pub const Methods = struct {
             .p = p,
             .fence = fence,
             .max_rows = max_rows,
+            .verify_rows = verify_rows,
             .max_context = opts.max_context,
             .sums_stride = sums_stride,
             .gu_parts = if (opts.gu_parts != 0) opts.gu_parts else if (c.hidden_size >= 4096) 4 else 1,
@@ -108,6 +86,8 @@ pub const Methods = struct {
             .out_val_buf = undefined,
             .gdn_verify_buf = undefined,
             .gdn_vl = gdn_vl,
+            .gdn_prefill_buf = undefined,
+            .gdn_pf_vl = gdn_pf_vl,
             .gdn_state_buf = undefined,
             .gdn_hist_buf = undefined,
             .gdn_hist_alt_buf = undefined,
@@ -174,15 +154,15 @@ pub const Methods = struct {
         m.positions_buf = try m.allocScratch(@as(usize, max_rows) * 4);
         m.kv_slots_buf = try m.allocScratch(@as(usize, max_rows) * 4);
         m.seq_lens_buf = try m.allocScratch(@as(usize, max_rows) * 4);
-        m.tree_masks_buf = try m.allocScratch(@as(usize, max_rows) * 16);
+        m.tree_masks_buf = try m.allocScratch(@as(usize, verify_rows) * 16);
         m.partial_acc_buf = try m.allocScratch(@as(usize, max_splits) * c.maxAttnOutDim() * 4);
         m.partial_ml_buf = try m.allocScratch(@as(usize, max_splits) * c.num_heads * 8);
-        m.kv_tmp_k_buf = try m.allocScratch(@as(usize, max_rows) * c.maxKvWidth() * 2);
-        m.kv_tmp_v_buf = try m.allocScratch(@as(usize, max_rows) * c.maxKvWidth() * 2);
+        m.kv_tmp_k_buf = try m.allocScratch(@as(usize, verify_rows) * c.maxKvWidth() * 2);
+        m.kv_tmp_v_buf = try m.allocScratch(@as(usize, verify_rows) * c.maxKvWidth() * 2);
 
-        // Batched logits & argmax buffers (large enough for fused qmv_1_argmax vocab tiles too)
-        const argmax_slots = @max(@as(usize, max_rows) * chunks, w.lm_head.tiles32());
-        m.logits_buf = try m.allocScratch(@as(usize, max_rows) * c.vocab_size * 2);
+        // Batched logits & argmax buffers (sized for verify_rows <= 128; prefill writes only 1 row!)
+        const argmax_slots = @max(@as(usize, verify_rows) * chunks, w.lm_head.tiles32());
+        m.logits_buf = try m.allocScratch(@as(usize, verify_rows) * c.vocab_size * 2);
         m.argmax_val_buf = try m.allocScratch(argmax_slots * 4);
         m.argmax_idx_buf = try m.allocScratch(argmax_slots * 4);
         m.out_tok_buf = try m.allocScratch(@as(usize, max_rows) * 4);
@@ -191,6 +171,7 @@ pub const Methods = struct {
         const n_lin = c.numLinearLayers();
         const n_full = if (c.arch == .ergo) c.numErgoGlobalLayers() else c.numFullLayers();
         m.gdn_verify_buf = try m.allocScratch(@max(@as(usize, 256), n_lin * gdn_vl.layer_stride));
+        m.gdn_prefill_buf = try m.allocScratch(@max(@as(usize, 256), if (n_lin > 0) gdn_pf_vl.layer_stride else 0));
         m.gdn_state_buf = try m.allocScratch(@max(@as(usize, 256), n_lin * m.gdn_state_stride));
         m.gdn_hist_buf = try m.allocScratch(@max(@as(usize, 256), n_lin * m.gdn_hist_stride));
         m.gdn_hist_alt_buf = try m.allocScratch(@max(@as(usize, 256), n_lin * m.gdn_hist_stride));
@@ -200,27 +181,24 @@ pub const Methods = struct {
         const n_mamba = c.numMambaLayers();
         const is_nem = (c.arch == .nemotron_h);
         const is_ergo = (c.arch == .ergo);
-        const has_moe_any = is_nem or is_ergo or (c.moe_style == .swiglu_softmax);
+        const moe_sb = @import("model_prefill_layout.zig").moeScratch(c, max_rows);
         m.mamba_state_buf = try m.allocScratch(@max(@as(usize, 256), n_mamba * m.mamba_state_stride));
         m.mamba_hist_buf = try m.allocScratch(@max(@as(usize, 256), n_mamba * m.mamba_hist_stride));
         m.mamba_hist_alt_buf = try m.allocScratch(@max(@as(usize, 256), n_mamba * m.mamba_hist_stride));
         m.mamba_conv_out_buf = try m.allocScratch(@max(@as(usize, 256), if (is_nem) @as(usize, max_rows) * c.mambaConvDim() * 2 else 0));
         m.mamba_ssm_out_buf = try m.allocScratch(@max(@as(usize, 256), if (is_nem) @as(usize, max_rows) * c.mambaInterDim() * 2 else 0));
-        m.moe_logits_buf = try m.allocScratch(@max(@as(usize, 256), if (has_moe_any) @as(usize, max_rows) * c.n_routed_experts * 4 else 0));
-        m.moe_inds_buf = try m.allocScratch(@max(@as(usize, 256), if (has_moe_any) @as(usize, max_rows) * c.num_experts_per_tok * 4 else 0));
-        m.moe_weights_buf = try m.allocScratch(@max(@as(usize, 256), if (has_moe_any) @as(usize, max_rows) * c.num_experts_per_tok * 4 else 0));
-        m.moe_act_buf = try m.allocScratch(@max(@as(usize, 256), if (has_moe_any) @as(usize, max_rows) * c.num_experts_per_tok * c.moe_intermediate_size * 2 else 0));
-        m.moe_out_buf = try m.allocScratch(@max(@as(usize, 256), if (has_moe_any) @as(usize, max_rows) * c.num_experts_per_tok * c.hidden_size * 2 else 0));
-        m.moe_offsets_buf = try m.allocScratch(@max(@as(usize, 256), if (is_nem) c.n_routed_experts * 4 else 0));
-        m.moe_counts_buf = try m.allocScratch(@max(@as(usize, 256), if (is_nem) c.n_routed_experts * 4 else 0));
-        m.moe_buckets_buf = try m.allocScratch(@max(@as(usize, 256), if (is_nem or is_ergo) @as(usize, max_rows) * c.num_experts_per_tok * 4 else 0));
-        const max_moe_slots: usize = if (is_nem) @as(usize, max_rows) * c.num_experts_per_tok else 0;
-        const max_moe_sums_stride: usize = ((max_moe_slots + 15) / 16) * 16;
-        const max_moe_g: usize = @max(c.hidden_size, c.moe_intermediate_size) / 64;
-        m.moe_x_buf = try m.allocScratch(@max(@as(usize, 256), max_moe_slots * c.hidden_size * 2));
-        m.moe_sums_buf = try m.allocScratch(@max(@as(usize, 256), max_moe_g * max_moe_sums_stride * 4));
-        m.moe_shared_gate_buf = try m.allocScratch(@max(@as(usize, 256), @as(usize, max_rows) * 4));
-        m.moe_shared_out_buf = try m.allocScratch(@max(@as(usize, 256), if ((c.moe_style == .swiglu_softmax or is_ergo) and c.has_shared_expert) @as(usize, max_rows) * c.hidden_size * 2 else 0));
+        m.moe_logits_buf = try m.allocScratch(moe_sb.logits);
+        m.moe_inds_buf = try m.allocScratch(moe_sb.inds);
+        m.moe_weights_buf = try m.allocScratch(moe_sb.weights);
+        m.moe_act_buf = try m.allocScratch(moe_sb.act);
+        m.moe_out_buf = try m.allocScratch(moe_sb.out);
+        m.moe_offsets_buf = try m.allocScratch(moe_sb.offsets);
+        m.moe_counts_buf = try m.allocScratch(moe_sb.counts);
+        m.moe_buckets_buf = try m.allocScratch(moe_sb.buckets);
+        m.moe_x_buf = try m.allocScratch(moe_sb.x);
+        m.moe_sums_buf = try m.allocScratch(moe_sb.sums);
+        m.moe_shared_gate_buf = try m.allocScratch(moe_sb.shared_gate);
+        m.moe_shared_out_buf = try m.allocScratch(moe_sb.shared_out);
         m.mla_q_raw_buf = try m.allocScratch(@max(@as(usize, 256), if (c.use_mla and c.q_lora_rank > 0) @as(usize, max_rows) * c.q_lora_rank * 2 else 0));
         m.mla_q_norm_buf = try m.allocScratch(@max(@as(usize, 256), if (c.use_mla and c.q_lora_rank > 0) @as(usize, max_rows) * c.q_lora_rank * 2 else 0));
         m.mla_kv_a_buf = try m.allocScratch(@max(@as(usize, 256), if (c.use_mla) @as(usize, max_rows) * c.mlaKvAOut() * 2 else 0));
