@@ -40,7 +40,8 @@ zig-out/native/bin/tensorfold-native serve "$TARGET" --backend cuda --name local
 The context flag sets the target capacity. The drafter reads a sliding window
 of up to 2,048 positions and proposes up to 15 tokens. TensorFold verifies the
 chain, samples from the target and commits the accepted prefix. Each live lane
-has its own history. Lanes submit proposals sequentially on the target stream.
+has its own history. Only lone rounds ask for DSpark proposals. Shared rounds
+keep the target's normal copy verification until shared costs are available.
 
 Omit `--drafter` for normal target behavior. An explicit `--mtp-drafts` selects
 a different drafter and cannot be combined with `--drafter`. With
