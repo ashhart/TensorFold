@@ -342,9 +342,7 @@ pub fn Ops(comptime G: type) type {
             var width: usize = 0;
             for (matrices) |m| width = try std.math.add(usize, width, @intCast(m.params.n));
             const out = try o.take(x.rows, width);
-            if (comptime @hasDecl(G, "projectPacked")) {
-                if (try o.gpu.projectPacked(matrices, x, out)) return out;
-            }
+            if (comptime @hasDecl(G, "projectPacked")) if (try o.gpu.projectPacked(matrices, x, out)) return out;
             // One row's columns are contiguous, so on Metal and CUDA each product is written into its own slice.
             if (x.rows == 1 and G.kind != .vulkan) {
                 var col: usize = 0;
@@ -360,11 +358,9 @@ pub fn Ops(comptime G: type) type {
             var col: usize = 0;
             for (matrices) |m| {
                 const y = try o.project(m, x);
-                if (comptime @hasDecl(G, "packColumns")) {
-                    try o.gpu.packColumns(y, out, col);
-                } else {
-                    for (0..x.rows) |r| try o.scratch.backend.copy(out.buffer, out.offset + (r * width + col) * 2, y.buffer, y.offset + r * y.width * 2, y.width * 2);
-                }
+                if (@hasDecl(G, "packColumns") and x.rows > @import("native_admission.zig").serving_window)
+                    try o.gpu.packColumns(y, out, col)
+                else for (0..x.rows) |r| try o.scratch.backend.copy(out.buffer, out.offset + (r * width + col) * 2, y.buffer, y.offset + r * y.width * 2, y.width * 2);
                 col += y.width;
                 try o.scratch.rewind(mark);
             }
