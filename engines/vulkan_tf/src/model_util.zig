@@ -64,22 +64,70 @@ pub fn transferToComputeBarrier(ctx: *gpu.Context, cmd: vk.VkCommandBuffer) void
     }
 }
 
-pub fn zeroBuffer(a: std.mem.Allocator, ctx: *gpu.Context, buf: Buffer) !void {
-    if (buf.len == 0) return;
-    if (buf.ptr) |p| {
-        if (buf.coherent) {
-            @memset(p[0..buf.len], 0);
-            return;
+pub fn zeroBuffers(a: std.mem.Allocator, ctx: *gpu.Context, bufs: []const Buffer) !void {
+    var need_gpu_fill = false;
+    var need_fallback = false;
+    for (bufs) |buf| {
+        if (buf.len == 0) continue;
+        if (buf.ptr) |p| {
+            if (buf.coherent) {
+                @memset(p[0..buf.len], 0);
+                continue;
+            }
+        }
+        if (ctx.dev.cmdFillBuffer != null and (buf.len & 3) == 0) {
+            need_gpu_fill = true;
+        } else {
+            need_fallback = true;
         }
     }
-    const chunk_len = @min(buf.len, 1024 * 1024);
-    const zeros = try a.alloc(u8, chunk_len);
-    defer a.free(zeros);
-    @memset(zeros, 0);
-    var off: usize = 0;
-    while (off < buf.len) {
-        const n = @min(buf.len - off, chunk_len);
-        try ctx.upload(buf, off, zeros[0..n]);
-        off += n;
+
+    if (need_gpu_fill) {
+        const cb = ctx.beginCommandBuffer();
+        var recorded = false;
+        for (bufs) |buf| {
+            if (buf.len == 0) continue;
+            if (buf.ptr != null and buf.coherent) continue;
+            if ((buf.len & 3) == 0 and cb.fillBuffer(buf, 0, buf.len, 0)) {
+                recorded = true;
+            } else {
+                need_fallback = true;
+            }
+        }
+        if (recorded) {
+            try cb.commit();
+            try ctx.waitIdle();
+        }
     }
+
+    if (need_fallback) {
+        var max_len: usize = 0;
+        for (bufs) |buf| {
+            if (buf.len == 0) continue;
+            if (buf.ptr != null and buf.coherent) continue;
+            if (ctx.dev.cmdFillBuffer != null and (buf.len & 3) == 0) continue;
+            max_len = @max(max_len, buf.len);
+        }
+        if (max_len > 0) {
+            const chunk_len = @min(max_len, 1024 * 1024);
+            const zeros = try a.alloc(u8, chunk_len);
+            defer a.free(zeros);
+            @memset(zeros, 0);
+            for (bufs) |buf| {
+                if (buf.len == 0) continue;
+                if (buf.ptr != null and buf.coherent) continue;
+                if (ctx.dev.cmdFillBuffer != null and (buf.len & 3) == 0) continue;
+                var off: usize = 0;
+                while (off < buf.len) {
+                    const n = @min(buf.len - off, chunk_len);
+                    try ctx.upload(buf, off, zeros[0..n]);
+                    off += n;
+                }
+            }
+        }
+    }
+}
+
+pub fn zeroBuffer(a: std.mem.Allocator, ctx: *gpu.Context, buf: Buffer) !void {
+    return zeroBuffers(a, ctx, &.{buf});
 }

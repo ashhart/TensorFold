@@ -73,10 +73,10 @@ pub const Methods = struct {
         self.constants_bump = 0;
     }
 
-    pub fn waitIdle(self: *Context) Error!void {
-        if (self.waited_tick == self.tick) return;
+    pub fn waitTick(self: *Context, target_tick: u64) Error!void {
+        if (self.waited_tick >= target_tick) return;
         const sems = [1]vk.VkSemaphore{self.timeline_sem};
-        const vals = [1]u64{self.tick};
+        const vals = [1]u64{target_tick};
         const wait_info = vk.VkSemaphoreWaitInfo{
             .semaphoreCount = 1,
             .pSemaphores = &sems,
@@ -85,7 +85,11 @@ pub const Methods = struct {
         const res = self.dev.waitSemaphores(self.device, &wait_info, 30_000_000_000);
         if (res == vk.VK_TIMEOUT) return error.GpuTimeout;
         if (res != vk.VK_SUCCESS) return error.SubmitFailed;
-        self.waited_tick = self.tick;
+        if (target_tick > self.waited_tick) self.waited_tick = target_tick;
+    }
+
+    pub fn waitIdle(self: *Context) Error!void {
+        return self.waitTick(self.tick);
     }
 
     pub fn recordTimestamp(self: *Context, cmd: vk.VkCommandBuffer, query_index: u32) void {
