@@ -487,18 +487,6 @@ test "tokenizer.json malformed shapes refuse instead of panicking" {
     }
 }
 
-test "templateUsesThinking distinguishes Qwen3-Instruct-2507 from Qwen3-Thinking templates" {
-    const tgguf = @import("tokenizer_gguf.zig");
-    const instruct_2507 =
-        "{%- for message in messages %}{%- if \"</think>\" in message.content %}{%- endif %}{%- endfor %}" ++
-        "{%- if add_generation_prompt %}{{- \"<|im_start|>assistant\\n\" }}{%- endif %}";
-    const qwen3_thinking =
-        "{%- if add_generation_prompt %}{{- \"<|im_start|>assistant\\n\" }}" ++
-        "{%- if enable_thinking is defined and enable_thinking is false %}{{- \"<think>\\n\\n</think>\\n\\n\" }}{%- endif %}{%- endif %}";
-    const direct_think_gen =
-        "{%- if add_generation_prompt %}{{- \"<|im_start|>assistant\\n<think>\\n\" }}{%- endif %}";
-
-    try std.testing.expect(!tgguf.templateUsesThinking(instruct_2507));
-    try std.testing.expect(tgguf.templateUsesThinking(qwen3_thinking));
-    try std.testing.expect(tgguf.templateUsesThinking(direct_think_gen));
+test {
+    _ = @import("tokenizer_gguf_test.zig");
 }
