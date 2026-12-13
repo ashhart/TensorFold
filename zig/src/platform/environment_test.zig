@@ -539,3 +539,19 @@ test "environment: Gemma cache pool is strictly default-off and paths retain nam
     try std.testing.expectEqualStrings("/tmp/tf-cache", (try e.path(name, " \t/tmp/tf-cache \r\n")).?);
     try std.testing.expectError(error.InvalidEnvironment, e.path(name, "/tmp/a\nb"));
 }
+
+test "environment: the Qwen CUDA anchor and inline switches are exactly 0 or 1 and refuse blank text at startup" {
+    for ([_][:0]const u8{ "TF_QWEN35_CUDA_ANCHOR", "TF_QWEN35_CUDA_INLINE" }) |name| {
+        try t.expectEqual(@as(?u64, 0), try e.parse(name, "0"));
+        try t.expectEqual(@as(?u64, 1), try e.parse(name, "1"));
+        try t.expect(!try e.value(bool, name, null, false));
+        for ([_][]const u8{ "", " ", "\t", " \t\r\n", "2", "on" }) |raw| {
+            try t.expectError(error.InvalidEnvironment, e.parse(name, raw));
+            try t.expectError(error.InvalidEnvironment, e.value(bool, name, raw, false));
+            try t.expectError(error.InvalidEnvironment, e.checkScope(.cuda, Env{ .name = name, .raw = raw }));
+            const why = (try e.refusal(a, Env{ .name = name, .raw = raw }, all)).?;
+            defer a.free(why);
+            try t.expect(std.mem.startsWith(u8, why, name));
+        }
+    }
+}
