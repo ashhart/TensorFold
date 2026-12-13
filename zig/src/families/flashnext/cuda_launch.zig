@@ -39,6 +39,7 @@ pub const tiles = @import("cuda_tiles.zig").NS(served);
 pub const readout_fused = @import("readout_fused.zig");
 pub const gdn = @import("cuda_gdn.zig").NS(served);
 pub const gdn_vsplit_contract = @import("cuda_gdn_vsplit_contract.zig");
+pub const gdn_wy_contract = @import("cuda_gdn_wy_contract.zig");
 pub const mlp = @import("cuda_mlp.zig");
 pub const moe = @import("cuda_moe.zig");
 pub const attn = @import("cuda_attn.zig");

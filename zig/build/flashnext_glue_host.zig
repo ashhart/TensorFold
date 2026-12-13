@@ -74,4 +74,9 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, fa
     const gdn_wy_run = b.addRunArtifact(b.addTest(.{ .root_module = gdn_wy }));
     b.step("test-flashnext-gdn-wy-host", "Chunked-WY TF32 Tensor-Core GDN prefill math and contract, without a GPU").dependOn(&gdn_wy_run.step);
     all.dependOn(&gdn_wy_run.step);
+    const wy_contract = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_gdn_wy_host.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "flashnext", .module = family } } });
+    wy_contract.addAnonymousImport("fatbin_contract_controls", .{ .root_source_file = b.addWriteFiles().add("empty-gdn-wy-controls.fatbin", "") });
+    const wy_contract_run = b.addRunArtifact(b.addTest(.{ .root_module = wy_contract }));
+    b.step("test-flashnext-gdn-wy-contract-host", "Real chunked-WY launch packing, startup/reader env, adapter compile and FP32 witnesses without devices").dependOn(&wy_contract_run.step);
+    all.dependOn(&wy_contract_run.step);
 }

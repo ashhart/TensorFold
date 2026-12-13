@@ -13,11 +13,12 @@ pub const dv_tile: usize = 16; // Kernel 2 value-dim slice; grid y = dv / dv_til
 pub const prep_symbol: [:0]const u8 = "fn_gdn_wy_prep";
 pub const recur_symbol: [:0]const u8 = "fn_gdn_wy_recur";
 pub const fatbin_symbol: [:0]const u8 = "flashnext_gdn_wy";
+pub const env_flag: [:0]const u8 = "TF_FLASHNEXT_GDN_WY";
 
-/// True when `raw` enables TF_FLASHNEXT_GDN_WY ("1"); default false.
+/// True only for exact "1"; unset is false and blank or malformed strings are refused at startup.
 pub fn enabled(raw: ?[]const u8) bool {
     const s = raw orelse return false;
-    return std.mem.eql(u8, std.mem.trim(u8, s, " \t\r\n"), "1");
+    return std.mem.eql(u8, s, "1");
 }
 
 pub fn nChunks(rows: usize) u32 {
@@ -274,4 +275,159 @@ pub fn wyChain(comptime T: type, comptime tf32round: bool, qn: []const T, kn: []
 /// One chunk A entry: beta_s * exp(G_s - G_j) * dot(k_s, k_j).
 pub fn wyAEntry(T: type, beta_s: T, G_s_minus_G_j: T, dot: T) T {
     return beta_s * expc(T, G_s_minus_G_j) * dot;
+}
+
+/// Reference of `fn_gdn_wy_prep`: writes W, U, M, G, and G_end in exact kernel scratch layout.
+pub fn prepRef(
+    comptime T: type,
+    qn: []const T,
+    kn: []const T,
+    v: []const T,
+    gb: []const T,
+    rows: usize,
+    w_out: []T,
+    u_out: []T,
+    m_out: []T,
+    g_out: []T,
+    gend_out: []T,
+) void {
+    const C = chunk;
+    const nc = nChunks(rows);
+    for (0..nc) |ci| {
+        const r0 = ci * C;
+        const L = @min(C, rows - r0);
+        for (0..nv) |hv| {
+            const hk = hv / (nv / nk);
+            const chv = ci * nv + hv;
+            var beta: [C]T = @splat(0);
+            var G: [C]T = @splat(0);
+            var acc: T = 0;
+            for (0..C) |t| {
+                if (t < L) {
+                    beta[t] = gb[((r0 + t) * nv + hv) * 2 + 1];
+                    acc += logg(T, gb[((r0 + t) * nv + hv) * 2]);
+                }
+                G[t] = acc;
+            }
+            gend_out[chv] = acc;
+            for (0..C) |t| g_out[chv * C + t] = G[t];
+            var Tm: [C][C]T = undefined;
+            for (0..C) |s| {
+                for (0..C) |j| {
+                    if (s == j) {
+                        Tm[s][j] = 1;
+                    } else if (j < s and s < L) {
+                        var dot: T = 0;
+                        for (0..dk) |cc| dot += kn[((r0 + s) * nk + hk) * dk + cc] * kn[((r0 + j) * nk + hk) * dk + cc];
+                        Tm[s][j] = beta[s] * expc(T, G[s] - G[j]) * dot;
+                    } else {
+                        Tm[s][j] = 0;
+                    }
+                }
+            }
+            for (1..C) |s| {
+                var row_acc: [C]T = @splat(0);
+                for (0..s) |j| {
+                    var sum: T = 0;
+                    for (j..s) |m| sum += Tm[s][m] * Tm[m][j];
+                    row_acc[j] = -sum;
+                }
+                for (0..s) |j| Tm[s][j] = row_acc[j];
+            }
+            const m_sl = m_out[chv * C * C ..][0 .. C * C];
+            for (0..C) |t| {
+                for (0..C) |s| {
+                    var mm: T = 0;
+                    if (s <= t and t < L) {
+                        var dot: T = 0;
+                        for (0..dk) |cc| dot += qn[((r0 + t) * nk + hk) * dk + cc] * kn[((r0 + s) * nk + hk) * dk + cc];
+                        mm = expc(T, G[t] - G[s]) * dot;
+                    }
+                    m_sl[t * C + s] = mm;
+                }
+            }
+            const w_sl = w_out[chv * C * dk ..][0 .. C * dk];
+            const u_sl = u_out[chv * C * dv ..][0 .. C * dv];
+            for (0..C) |s| {
+                for (0..dk) |cc| {
+                    var wsum: T = 0;
+                    var usum: T = 0;
+                    if (s < L) {
+                        for (0..s + 1) |j| {
+                            const tj = Tm[s][j];
+                            wsum += tj * expc(T, G[j]) * beta[j] * kn[((r0 + j) * nk + hk) * dk + cc];
+                            usum += tj * beta[j] * v[((r0 + j) * nv + hv) * dv + cc];
+                        }
+                    }
+                    w_sl[s * dk + cc] = wsum;
+                    u_sl[s * dv + cc] = usum;
+                }
+            }
+        }
+    }
+}
+
+/// Reference of `fn_gdn_wy_recur`: consumes prepped W, U, M, G, and G_end into ys and state_out.
+pub fn recurRef(
+    comptime T: type,
+    comptime tf32round: bool,
+    qn: []const T,
+    kn: []const T,
+    w_in: []const T,
+    u_in: []const T,
+    m_in: []const T,
+    g_in: []const T,
+    gend_in: []const T,
+    state_in: []const T,
+    rows: usize,
+    state_out: []T,
+    ys: []T,
+) void {
+    const C = chunk;
+    const nc = nChunks(rows);
+    for (0..nv) |hv| {
+        const hk = hv / (nv / nk);
+        var St: [dv][dk]T = undefined;
+        for (0..dv * dk) |i| St[i / dk][i % dk] = state_in[hv * dv * dk + i];
+        for (0..nc) |ci| {
+            const r0 = ci * C;
+            const L = @min(C, rows - r0);
+            const chv = ci * nv + hv;
+            const Wm = w_in[chv * C * dk ..][0 .. C * dk];
+            const U = u_in[chv * C * dv ..][0 .. C * dv];
+            const M = m_in[chv * C * C ..][0 .. C * C];
+            const G = g_in[chv * C ..][0..C];
+            const Gend = gend_in[chv];
+            var Uc: [C][dv]T = undefined;
+            for (0..C) |s| {
+                for (0..dv) |rr| {
+                    var dot: T = 0;
+                    for (0..dk) |cc| dot += mulT(T, tf32round, Wm[s * dk + cc], St[rr][cc]);
+                    Uc[s][rr] = U[s * dv + rr] - dot;
+                }
+            }
+            for (0..L) |t| {
+                const row = r0 + t;
+                const scale_q = expc(T, G[t]);
+                for (0..dv) |rr| {
+                    var o: T = 0;
+                    for (0..dk) |cc| o += mulT(T, tf32round, scale_q * qn[(row * nk + hk) * dk + cc], St[rr][cc]);
+                    for (0..C) |s| o += mulT(T, tf32round, M[t * C + s], Uc[s][rr]);
+                    ys[(row * nv + hv) * dv + rr] = bfOut(T, o);
+                }
+            }
+            const g_end_exp = expc(T, Gend);
+            for (0..dv) |rr| {
+                for (0..dk) |cc| {
+                    var sum: T = g_end_exp * St[rr][cc];
+                    for (0..L) |s| {
+                        const fac = expc(T, Gend - G[s]);
+                        sum += mulT(T, tf32round, Uc[s][rr], fac * kn[((r0 + s) * nk + hk) * dk + cc]);
+                    }
+                    St[rr][cc] = sum;
+                }
+            }
+        }
+        for (0..dv * dk) |i| state_out[hv * dv * dk + i] = St[i / dk][i % dk];
+    }
 }

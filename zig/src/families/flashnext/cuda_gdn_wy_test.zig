@@ -125,8 +125,65 @@ test "A/M helper formula" {
 test "default env gate is off" {
     try std.testing.expect(!d.enabled(null));
     try std.testing.expect(!d.enabled(""));
+    try std.testing.expect(!d.enabled(" "));
+    try std.testing.expect(!d.enabled("\t"));
     try std.testing.expect(!d.enabled("0"));
+    try std.testing.expect(!d.enabled(" 1"));
+    try std.testing.expect(!d.enabled("1 "));
+    try std.testing.expect(!d.enabled(" 1\n"));
+    try std.testing.expect(!d.enabled("2"));
+    try std.testing.expect(!d.enabled("true"));
     try std.testing.expect(d.enabled("1"));
+}
+
+test "prepRef and recurRef match wyChain bit-for-bit including tail-chunk zero padding" {
+    const gpa = std.testing.allocator;
+    for ([_]usize{ 17, 33, 65 }) |rows| {
+        var rng = Rng{ .s = rows * 31337 + 99 };
+        const inp = buildInputs(&rng, rows, true);
+        defer std.heap.page_allocator.free(inp.qn);
+        defer std.heap.page_allocator.free(inp.kn);
+        defer std.heap.page_allocator.free(inp.v);
+        defer std.heap.page_allocator.free(inp.gb);
+        defer std.heap.page_allocator.free(inp.st);
+        const hdr = @as(usize, d.nChunks(rows)) * d.nv;
+        const w_buf = try gpa.alloc(f32, hdr * d.chunk * d.dk);
+        defer gpa.free(w_buf);
+        const u_buf = try gpa.alloc(f32, hdr * d.chunk * d.dv);
+        defer gpa.free(u_buf);
+        const m_buf = try gpa.alloc(f32, hdr * d.chunk * d.chunk);
+        defer gpa.free(m_buf);
+        const g_buf = try gpa.alloc(f32, hdr * d.chunk);
+        defer gpa.free(g_buf);
+        const gend_buf = try gpa.alloc(f32, hdr);
+        defer gpa.free(gend_buf);
+        const ys_split = try gpa.alloc(f32, rows * d.nv * d.dv);
+        defer gpa.free(ys_split);
+        const st_split = try gpa.alloc(f32, d.nv * d.dv * d.dk);
+        defer gpa.free(st_split);
+        const ys_whole = try gpa.alloc(f32, rows * d.nv * d.dv);
+        defer gpa.free(ys_whole);
+        const st_whole = try gpa.alloc(f32, d.nv * d.dv * d.dk);
+        defer gpa.free(st_whole);
+        d.prepRef(f32, inp.qn, inp.kn, inp.v, inp.gb, rows, w_buf, u_buf, m_buf, g_buf, gend_buf);
+        d.recurRef(f32, true, inp.qn, inp.kn, w_buf, u_buf, m_buf, g_buf, gend_buf, inp.st, rows, st_split, ys_split);
+        d.wyChain(f32, true, inp.qn, inp.kn, inp.v, inp.gb, inp.st, rows, st_whole, ys_whole);
+        for (ys_split, ys_whole) |a, b| try std.testing.expectEqual(@as(u32, @bitCast(a)), @as(u32, @bitCast(b)));
+        for (st_split, st_whole) |a, b| try std.testing.expectEqual(@as(u32, @bitCast(a)), @as(u32, @bitCast(b)));
+        const last_c = d.nChunks(rows) - 1;
+        const tail_l = rows - last_c * d.chunk;
+        for (0..d.nv) |hv| {
+            const chv = last_c * d.nv + hv;
+            for (tail_l..d.chunk) |s| {
+                try std.testing.expectEqual(gend_buf[chv], g_buf[chv * d.chunk + s]);
+                for (0..d.dk) |cc| {
+                    try std.testing.expectEqual(@as(f32, 0), w_buf[(chv * d.chunk + s) * d.dk + cc]);
+                    try std.testing.expectEqual(@as(f32, 0), u_buf[(chv * d.chunk + s) * d.dv + cc]);
+                }
+                for (0..d.chunk) |col| try std.testing.expectEqual(@as(f32, 0), m_buf[(chv * d.chunk + s) * d.chunk + col]);
+            }
+        }
+    }
 }
 
 test "wyChain tf32 matches serial reference within 2e-3 on strong decay" {
