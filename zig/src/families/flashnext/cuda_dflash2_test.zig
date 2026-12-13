@@ -114,7 +114,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         test "Flash Next DFlash2 drainWarmCleanup requires stream or context completion before freeing" {
             const Fake = struct {
-                const Ev = enum { sync, ctx_sync, graphs, round, lane, draft, seq };
+                const Ev = enum { sync, ctx_sync, absorb, graphs, round, lane, draft, seq };
                 var sync_fails = false;
                 var ctx_fails = false;
                 var events: [12]Ev = undefined;
@@ -133,6 +133,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     push(.ctx_sync);
                     return if (ctx_fails) cuda.abi.error_not_ready else 0;
                 }
+                const Absorb = struct {
+                    pub fn clear(_: *@This(), _: std.mem.Allocator) void {
+                        push(.absorb);
+                    }
+                };
                 const Graphs = struct {
                     pub fn clear(_: *@This(), _: std.mem.Allocator) void {
                         push(.graphs);
@@ -166,6 +171,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             d.api.cuStreamSynchronize = Fake.streamSync;
             d.api.cuCtxSynchronize = Fake.ctxSync;
             const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x12) };
+            var absorb: Fake.Absorb = .{};
             var graphs: Fake.Graphs = .{};
             var round: Fake.Round = .{};
             var lane: Fake.LaneStub = .{};
@@ -176,7 +182,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             Fake.sync_fails = true;
             Fake.ctx_fails = true;
             Fake.len = 0;
-            const both = dflash2.Drafter.drainWarmCleanup(stream, &graphs, &round, std.testing.allocator, std.testing.allocator, &lane, &draft, &seq);
+            const both = dflash2.Drafter.drainWarmCleanup(stream, &absorb, &graphs, &round, std.testing.allocator, std.testing.allocator, &lane, &draft, &seq);
             try std.testing.expect(!both.drained);
             try std.testing.expectEqual(@as(?anyerror, error.NotReady), both.err);
             try std.testing.expectEqualSlices(Fake.Ev, &.{ .sync, .ctx_sync }, Fake.events[0..Fake.len]);
@@ -184,17 +190,89 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             // Context fallback succeeds: graphs clear before buffer teardown and stream error surfaces.
             Fake.ctx_fails = false;
             Fake.len = 0;
-            const fallback = dflash2.Drafter.drainWarmCleanup(stream, &graphs, &round, std.testing.allocator, std.testing.allocator, &lane, &draft, &seq);
+            const fallback = dflash2.Drafter.drainWarmCleanup(stream, &absorb, &graphs, &round, std.testing.allocator, std.testing.allocator, &lane, &draft, &seq);
             try std.testing.expect(fallback.drained);
             try std.testing.expectEqual(@as(?anyerror, error.NotReady), fallback.err);
-            try std.testing.expectEqualSlices(Fake.Ev, &.{ .sync, .ctx_sync, .graphs, .round, .lane, .draft, .seq }, Fake.events[0..Fake.len]);
+            try std.testing.expectEqualSlices(Fake.Ev, &.{ .sync, .ctx_sync, .absorb, .graphs, .round, .lane, .draft, .seq }, Fake.events[0..Fake.len]);
 
             // Stream sync succeeds: cleans up directly without context sync and returns no error.
             Fake.sync_fails = false;
             Fake.len = 0;
-            const ok = dflash2.Drafter.drainWarmCleanup(stream, &graphs, &round, std.testing.allocator, std.testing.allocator, &lane, &draft, &seq);
+            const ok = dflash2.Drafter.drainWarmCleanup(stream, &absorb, &graphs, &round, std.testing.allocator, std.testing.allocator, &lane, &draft, &seq);
             try std.testing.expect(ok.drained and ok.err == null);
-            try std.testing.expectEqualSlices(Fake.Ev, &.{ .sync, .graphs, .round, .lane, .draft, .seq }, Fake.events[0..Fake.len]);
+            try std.testing.expectEqualSlices(Fake.Ev, &.{ .sync, .absorb, .graphs, .round, .lane, .draft, .seq }, Fake.events[0..Fake.len]);
+        }
+
+        test "Flash Next DFlash2 GPU SampleParam, AbsorbRow/AbsorbKey ABI, and negative controls" {
+            const ops = @import("cuda_dflash2_ops.zig");
+            const lanes = @import("lanes");
+            try std.testing.expectEqual(@as(usize, 24), @sizeOf(ops.SampleParam));
+            try std.testing.expectEqual(@as(usize, 16), @sizeOf(ops.AbsorbRow));
+            try std.testing.expectEqual(@as(usize, 80), @sizeOf(ops.AbsorbRings));
+
+            // Greedy and temperature<=0 disable GPU Gumbel sampling (active == 0)
+            const g0 = ops.sampleParam(null, 42);
+            try std.testing.expectEqual(@as(u32, 0), g0.active);
+            const g1 = ops.sampleParam(.{ .temperature = 0, .seed = 99 }, 42);
+            try std.testing.expectEqual(@as(u32, 0), g1.active);
+
+            // Sampled requests populate seed, position, and floored inv_temp matching draft_tree.drawn
+            const s1 = ops.sampleParam(.{ .temperature = 0.8, .seed = 12345 }, 100);
+            try std.testing.expectEqual(@as(u32, 1), s1.active);
+            try std.testing.expectEqual(@as(u64, 12345), s1.seed);
+            try std.testing.expectEqual(@as(u64, 100), s1.position);
+            try std.testing.expectEqual(@as(f32, @floatCast(1.0 / 0.8)), s1.inv_temp);
+            const s_tiny = ops.sampleParam(.{ .temperature = 1e-9, .seed = 7 }, 5);
+            try std.testing.expectEqual(@as(u32, 1), s_tiny.active);
+            try std.testing.expectEqual(@as(f32, @floatCast(1.0 / 1e-6)), s_tiny.inv_temp);
+
+            // SplitMix64 uniform24 parity between flashnext_dflash2.cu formula and core/lanes/gpu_rule.uniform24
+            const sm64 = struct {
+                fn mix(x0: u64) u64 {
+                    var x = x0;
+                    x ^= x >> 30;
+                    x *%= 0xBF58476D1CE4E5B9;
+                    x ^= x >> 27;
+                    x *%= 0x94D049BB133111EB;
+                    return x ^ (x >> 31);
+                }
+                fn uniform24(seed: u64, pos: u32, id: u32) f32 {
+                    const base = mix(mix(seed +% 0x9E3779B97F4A7C15) ^ (@as(u64, pos) *% 0xD1B54A32D192ED03));
+                    const bits = mix(base ^ @as(u64, id));
+                    const top: u32 = @intCast(bits >> 40);
+                    return @min((@as(f32, @floatFromInt(top)) + 0.5) * (1.0 / 16777216.0), @as(f32, @bitCast(@as(u32, 0x3F7FFFFF))));
+                }
+            };
+            for ([_]u64{ 0, 1, 0xDEADBEEF_CAFEBABE }) |seed| {
+                for ([_]u32{ 0, 17, 4096 }) |pos| {
+                    for ([_]u32{ 0, 42, 248319 }) |tok| {
+                        const ref = @min(lanes.gpu_rule.uniform24(seed, pos, tok), @as(f32, @bitCast(@as(u32, 0x3F7FFFFF))));
+                        try std.testing.expectEqual(ref, sm64.uniform24(seed, pos, tok));
+                    }
+                }
+            }
+
+            // AbsorbKey separates single-stream vs batched graphs and keeps moving=0 for batched
+            const k_single: dflash2.AbsorbKey = .{ .rows = 8, .batch = false, .moving = 123 };
+            const k_batch: dflash2.AbsorbKey = .{ .rows = 8, .batch = true };
+            try std.testing.expect(!std.meta.eql(k_single, k_batch));
+            try std.testing.expectEqual(@as(u64, 0), k_batch.moving);
+
+            // Negative controls on absorbBatch / gatherTaps / ctxKvBatch bounds
+            var df: dflash2.Drafter = undefined;
+            var e: @import("cuda_prompt.zig").NS(S).Engine = undefined;
+            var driver = fixtures.fakeDriver();
+            const stream: cuda.Stream = .{ .d = &driver, .handle = null };
+            const one_row = [_]ops.AbsorbRow{.{}};
+            try std.testing.expectError(error.DFlash2Shape, df.absorbBatch(&e, stream, &one_row, &.{}));
+            var too_many_rings: [ops.max_absorb_lanes + 1]ops.AbsorbRings = @splat(.{});
+            try std.testing.expectError(error.DFlash2Shape, df.absorbBatch(&e, stream, &one_row, &too_many_rings));
+            var fake_k: ops.Kernels = undefined;
+            try std.testing.expectError(error.DFlash2Shape, ops.gatherTaps(&fake_k, stream, 0, 0, 0));
+            try std.testing.expectError(error.DFlash2Shape, ops.gatherTaps(&fake_k, stream, 0, 257, 0));
+            const c: cfg.Config = .{};
+            try std.testing.expectError(error.DFlash2Shape, ops.ctxKvBatch(&fake_k, stream, 0, 0, 0, 0, 0, 0, 0, &c));
+            try std.testing.expectError(error.DFlash2Shape, ops.ctxKvBatch(&fake_k, stream, 0, 0, 0, 0, 0, 4, cfg.layers_n, &c));
         }
 
         test "Flash Next DFlash2 drainClearGraph drains before destroying a held block graph" {
