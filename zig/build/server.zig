@@ -267,6 +267,8 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     const run = b.addRunArtifact(b.addTest(.{ .root_module = parser }));
     all.dependOn(&run.step);
     b.step("test-tool-parse-host", "Tool parser visibility, schemas and single-call limits without devices").dependOn(&run.step);
+    const normalized = b.addRunArtifact(b.addTest(.{ .root_module = parser, .filters = &.{"schema normalization:"} }));
+    b.step("test-tool-schema-normalize-host", "Opt-in lossless schema conversion, refusal budgets and streaming/family parity").dependOn(&normalized.step);
     const http = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"tool visibility HTTP:"} }));
     http.has_side_effects = true;
     b.step("test-tool-visibility-http-host", "Rejected tool envelopes survive actual chat JSON and SSE replies").dependOn(&http.step);
