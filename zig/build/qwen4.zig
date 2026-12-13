@@ -25,6 +25,8 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     // ReleaseSafe keeps every runtime check and runs this host gate in minutes less than Debug (#2242).
     const core = b.createModule(.{ .root_source_file = b.path("zig/qwen4_core_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     qualification.addImport("core", core);
+    const off = b.createModule(.{ .root_source_file = b.path("zig/weight_only_metal_off_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{.{ .name = "core", .module = core }} });
+    b.step("test-weight-only-metal-off-host", "Production default constructors and dispatch traces against frozen main without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = off })).step);
     core.addImport("lanes", b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host }));
     core.addImport("engine_api", b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .imports = &.{.{ .name = "lanes", .module = core.import_table.get("lanes").? }} }));
     const family = module(b, b.graph.host, .ReleaseSafe, core);
