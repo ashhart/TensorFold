@@ -1,8 +1,6 @@
 //! Grids whose z extent is a product of items and planes an item: launches of whole items within HIP's z limit.
 
-// A launch of `items * per` planes past the limit runs as consecutive launches of whole items on the same stream.
-// Their blocks see the coordinates and data they had in the one launch: the kernels these split run blocks that
-// never read each other's writes, so splitting them changes no bits.
+// Splits items * per planes into whole-item launches on one stream; independent blocks stay bit-exact.
 
 const std = @import("std");
 const launch = @import("../launch.zig");

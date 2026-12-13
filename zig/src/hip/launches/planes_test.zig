@@ -1,8 +1,6 @@
 //! The split GDN launches on a recording HIP runtime: each block's (slot, layer) as the kernel derives it.
 
-// tf_gdn_anchor_flush_128 reads slot = z % slots, li = z / slots and AnchorSlot layer_slots[li * slots + slot];
-// tf_gdn_replay_* reads slot = z % slots, layer = z / slots, then first, count, desc and keep at slot.
-// Every (slot, layer) item of the whole grid must be reached by exactly one block plane, with the data it had.
+// Verifies every (slot, layer) plane runs once with matching shifted base addresses across splits.
 
 const std = @import("std");
 const abi = @import("../abi.zig");

@@ -476,8 +476,7 @@ pub fn planKeep(l: *const Launcher, p: PlanRef, k: Keep, s: S) Error!void {
 pub fn planGdnReplay(l: *const Launcher, keep: u64, p: PlanRef, key_heads: usize, value_heads: usize, dk: usize, dv: usize, layers: usize, s: S) Error!void {
     if ((dk != 16 and dk != 128) or @rem(dv, 8) != 0 or key_heads < 1 or @rem(value_heads, key_heads) != 0) return invalid("planned replay");
     const wide: usize = if (dk == 128) 0 else 1;
-    // plane layer * slots + slot also reads its slot's descriptor at the layer: past the z limit, every layer of a
-    // run of slots a launch, the per-slot arrays from the run's first slot on
+    // Past the z limit, launch all layers per slot run with per-slot arrays shifted by first slot.
     const slots = planes.runs(p.slots, layers) orelse return invalid("planned replay: layers past grid z");
     for (0..slots.count()) |i| {
         const run = slots.at(i);
