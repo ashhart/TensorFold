@@ -292,3 +292,21 @@ test "Flash Next strict env: parallel-V GDN refuses blank before device or check
         for (why) |byte| try t.expect(byte >= 0x20 and byte <= 0x7e);
     }
 }
+
+test "Flash Next strict env: W4A4 prefill switches refuse blank before device or checkpoint access" {
+    for ([_][]const u8{ "TF_FLASHNEXT_W4A4_PREFILL", "TF_FLASHNEXT_W4A4_UP_ONLY" }) |name| {
+        try t.expectEqual(@as(?u64, null), try e.parse(name, null));
+        try e.checkScope(.flashnext, Fixture{ .name = name });
+        for ([_][]const u8{ "0", "1" }) |raw| try check(name, raw, true);
+        for ([_][]const u8{ "", " ", "\t", " \t\r\n", " 1", "1 ", "2", "true" }) |raw| {
+            const fixture: Fixture = .{ .name = name, .raw = raw };
+            try t.expectError(error.InvalidEnvironment, e.checkScope(.flashnext, fixture));
+            try t.expectError(error.InvalidEnvironment, e.parse(name, raw));
+            const why = (try e.refusal(t.allocator, fixture, .{ .flashnext = true })).?;
+            defer t.allocator.free(why);
+            try t.expect(std.mem.startsWith(u8, why, name));
+            try t.expect(std.mem.endsWith(u8, why, e.rule(name).forms));
+            for (why) |byte| try t.expect(byte >= 0x20 and byte <= 0x7e);
+        }
+    }
+}
