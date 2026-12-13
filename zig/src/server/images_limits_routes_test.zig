@@ -314,20 +314,22 @@ test "vision image limits: mixed PDF and direct-image accounting handles both or
     try t.expectError(error.Refused, pdf.checkPage(&cx, pdf.chatCaps(4), &b_pre, 400 * 400, 1));
     try t.expectEqualStrings("the request's images exceed 20 MB encoded", cx.message);
 
-    // Malformed base64 direct images are skipped by noteImagePart in both orders so images.zig reports invalid encoding
-    for ([_][]const u8{ "data:image/png;base64,!!!!", "data:image/png;base64,    ", "data:image/png;base64,==AA", "data:image/png;base64,A=AA", "data:image/png;base64,====" }) |bad_url| {
+    // Malformed and non-canonical base64 images are skipped in both orders so images.zig reports invalid encoding
+    for ([_][]const u8{ "data:image/png;base64,!!!!", "data:image/png;base64,    ", "data:image/png;base64,==AA", "data:image/png;base64,A=AA", "data:image/png;base64,====", "data:image/png;base64,TR==", "data:image/png;base64,TWF=" }) |bad_url| {
         const bi = try json.newObject(a);
         try bi.put(a, "url", .{ .string = bad_url });
         const bp = try json.newObject(a);
         try bp.put(a, "type", .{ .string = "image_url" });
         try bp.put(a, "image_url", .{ .object = bi });
         var b_after: pdf.Budget = .{};
-        b_after.add(400 * 400, images.max_request_bytes - 2);
+        b_after.add(400 * 400, images.max_request_bytes - 1);
         try pdf.noteImagePart(&cx, .{ .object = bp }, 4, .{}, &b_after);
-        try t.expectEqual(images.max_request_bytes - 2, b_after.encoded_bytes);
+        try t.expectEqual(images.max_request_bytes - 1, b_after.encoded_bytes);
         var b_before: pdf.Budget = .{};
         try pdf.noteImagePart(&cx, .{ .object = bp }, 4, .{}, &b_before);
         try t.expectEqual(@as(usize, 0), b_before.encoded_bytes);
+        b_before.add(400 * 400, images.max_request_bytes - 1);
+        try pdf.checkPage(&cx, pdf.chatCaps(4), &b_before, 400 * 400, 1);
         try t.expectError(error.Refused, images.dataBytes(&cx, bad_url));
         try t.expectEqualStrings("invalid image data URL encoding", cx.message);
     }
@@ -511,4 +513,45 @@ test "vision image limits: /api/generate and /v1/completions admit over-32 MiB i
     openai.post(srv_aud, try StreamBody.makeConn(a, &w_aud2, &s_aud2, "/v1/completions", @import("audio.zig").body_limit + 1), a, false);
     try t.expectEqual(@as(u16, 400), w_aud2.status());
     try t.expect(std.mem.indexOf(u8, w_aud2.bytes.items, "160 MiB") != null);
+}
+
+test "vision image limits: GLM-OCR chat explains model 16384-px output bound distinctly under raised side limit" {
+    const glm_proc = @import("glm_ocr_processor");
+    const RealGlm = struct {
+        fn prepare(_: *anyopaque, a: std.mem.Allocator, bytes: []const u8, max_tokens: u32) anyerror!api.PreparedImage {
+            var p = try glm_proc.prepare(t.io, a, bytes, @min(max_tokens, 6144));
+            defer p.deinit(a);
+            return .{ .pixels = try a.alloc(f32, 0), .gh = @intCast(p.geometry.h / 14), .gw = @intCast(p.geometry.w / 14), .tokens = @intCast(p.geometry.tokens()), .hash = p.hash };
+        }
+        fn vision(self: *@This()) api.Vision {
+            return .{
+                .ctx = self,
+                .prepare = prepare,
+                .image_token = 9,
+                .image_tokens = 6144,
+                .max_images = 4,
+                .explain = glm_proc.explain,
+                .default_picture_limits = .{ .side = glm_proc.input_limits.side, .pixels = glm_proc.input_limits.pixels },
+            };
+        }
+    };
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var glm: RealGlm = .{};
+    var cx: Cx = .{ .a = a };
+    const ids = [_]u32{ 1, 9, 2 };
+    const raised_side = (vision_limits_cli.Limits{ .max_side = 20000, .side_set = true }).imageLimits(null);
+
+    const wide_png = try picture.test_png.solid(a, 17920, 112);
+    const wide_url = try dataUrl(a, "image/png", wide_png);
+    const wide_msgs = (try json.parseText(a, try std.fmt.allocPrint(a, "[{{\"role\":\"user\",\"content\":[{{\"type\":\"image_url\",\"image_url\":{{\"url\":\"{s}\"}}}}]}}]", .{wide_url}))).ok;
+    try t.expectError(error.Refused, images.expandWithLimits(glm.vision(), null, images.MarkText.text(), &cx, wide_msgs, &ids, 0, raised_side, null));
+    try t.expectEqualStrings("image 1: image exceeds GLM-OCR's 16384-pixel model output limit", cx.message);
+
+    const over_png = try picture.test_png.solid(a, 20001, 112);
+    const over_url = try dataUrl(a, "image/png", over_png);
+    const over_msgs = (try json.parseText(a, try std.fmt.allocPrint(a, "[{{\"role\":\"user\",\"content\":[{{\"type\":\"image_url\",\"image_url\":{{\"url\":\"{s}\"}}}}]}}]", .{over_url}))).ok;
+    try t.expectError(error.Refused, images.expandWithLimits(glm.vision(), null, images.MarkText.text(), &cx, over_msgs, &ids, 0, raised_side, null));
+    try t.expectEqualStrings("image 1 exceeds the limits: 10 MB encoded, 20000 pixels a side, 32 megapixels", cx.message);
 }

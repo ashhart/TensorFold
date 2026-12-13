@@ -126,7 +126,13 @@ test "truncated and corrupted pictures are refused or prepared, never trapped" {
                 continue;
             };
             defer rgb.deinit(a);
-            var pic = try image.prepare(a, rgb);
+            var pic = image.prepare(a, rgb) catch |err| switch (err) {
+                error.TileTooLarge => {
+                    outcomes[0] += 1;
+                    continue;
+                },
+                else => return err,
+            };
             pic.deinit(a);
             outcomes[1] += 1;
         }
@@ -253,4 +259,23 @@ test "LFM2 loadWithBudget enforces 3x7 MiB aggregate boundary and preflights str
     var strict_b: image.RequestBudget = .{ .max_pixels = 32 << 20, .used_pixels = 20 << 20 };
     try std.testing.expectEqual(@as(?image.Rgb, null), try image.loadWithBudget(std.testing.io, a, hdr_url, &strict_b, &problem));
     try std.testing.expectEqualStrings("the request's images exceed 32 MiPixels decoded", problem);
+}
+
+test "LFM2 prepare enforces the 1024-patch per-tile bound on thin pictures in both orientations" {
+    const a = std.testing.allocator;
+    const px_8k = try a.alloc(u8, 8192 * 16 * 3);
+    defer a.free(px_8k);
+    @memset(px_8k, 128);
+    for ([_][2]usize{ .{ 8192, 16 }, .{ 16, 8192 } }) |wh| {
+        var pic = try image.prepare(a, .{ .width = wh[0], .height = wh[1], .pixels = px_8k });
+        defer pic.deinit(a);
+        try std.testing.expectEqual(@as(usize, 1), pic.tiles.len);
+        try std.testing.expectEqual(image.max_patches, pic.tiles[0].h * pic.tiles[0].w);
+    }
+    const px_9k = try a.alloc(u8, 9216 * 16 * 3);
+    defer a.free(px_9k);
+    @memset(px_9k, 128);
+    for ([_][2]usize{ .{ 9216, 16 }, .{ 16, 9216 } }) |wh| {
+        try std.testing.expectError(error.TileTooLarge, image.prepare(std.testing.failing_allocator, .{ .width = wh[0], .height = wh[1], .pixels = px_9k }));
+    }
 }
