@@ -78,3 +78,22 @@ test "LFM2 masked builder preserves one existing reservation on either side of t
     try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, masked.build(with_after), count));
     try check(masked.source, masked.source);
 }
+
+test "packed Nemotron templates and AOT translation unit instantiate all 36 host_names" {
+    const nemotron = @import("nemotron/kernels.zig");
+    const packed_aot = @embedFile("nemotron/coop_packed.metal");
+    var packed_count: usize = 0;
+    for (nemotron.all) |kernel| {
+        const is_packed = std.mem.startsWith(u8, kernel.key, "coop_") or std.mem.startsWith(u8, kernel.key, "up_relu2_");
+        const has_uint4b = std.mem.indexOf(u8, kernel.source, "uint4b_format") != null;
+        try std.testing.expectEqual(is_packed, has_uint4b);
+        if (!is_packed) continue;
+        packed_count += 1;
+        var needle_buf: [256]u8 = undefined;
+        const needle = try std.fmt.bufPrint(&needle_buf, "[[host_name(\"{s}\")]]", .{kernel.function});
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, kernel.source, needle));
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, packed_aot, needle));
+    }
+    try std.testing.expectEqual(@as(usize, 36), packed_count);
+    try std.testing.expectEqual(packed_count, std.mem.count(u8, packed_aot, "[[host_name(\""));
+}
