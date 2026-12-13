@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Auto-fit: price Llama and Qwen3.8-27B Metal startup from native admission, including selected Qwen prompt-stage scratch and named unpriced-component refusals.
+
 CUDA Inkling 2 Mini: combine decode MoE outputs two columns per lane with one warp per 64 columns, preserving ascending expert-order rounding. Thanks @lotar.
 
 - tests: mark Windows XPU checkpoint-fixture shards sparse before writes and extension; preserve unsupported-filesystem fallback.
