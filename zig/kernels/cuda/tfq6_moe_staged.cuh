@@ -13,7 +13,7 @@ struct Tfq6MoeA8StageSm {
 
 static_assert(sizeof(Tfq6MoeA8StageSm) <= 49152, "Tfq6MoeA8StageSm exceeds 48 KiB");
 
-// tfq6_decode_steps_i8_dyn on words already read (its copy: reading through it changed seven A16 kernels' SASS).
+// tfq6_decode_steps_i8_dyn on words already read: a copy, so the shared helper and its other callers stay as they are.
 template <bool HIGH_RATE>
 __device__ __forceinline__ void tfq6_decode_words_i8(
     uint32_t w0, uint32_t w1, const Tfq6LaneDesc& d, uint32_t lane, uint32_t& pk_lo, uint32_t& pk_hi
