@@ -33,6 +33,7 @@ from . import (
     living_checks,
     living_versions,
     quality,
+    release,
     replay,
     series,
     server_bench,
@@ -85,7 +86,8 @@ from .server_http import (
 
 def create_app(*, settings: settings_mod.Settings | None = None, engine: Engine | None = None,
                catalog: Catalog | None = None, token: str | None = None, bench_store: bench.Store | None = None,
-               bind_host: str = "127.0.0.1", allowed_hosts: list[str] | None = None) -> FastAPI:
+               bind_host: str = "127.0.0.1", allowed_hosts: list[str] | None = None,
+               release_notice: bool = False) -> FastAPI:
     s = settings or settings_mod.load()
 
     settings_mod.secure_config_dir()                 # conversations and the engine's log are this user's alone
@@ -531,7 +533,8 @@ def create_app(*, settings: settings_mod.Settings | None = None, engine: Engine 
         return name
 
     server_security.install(_engine_key_given, allowed_hosts, app, logs_cookie, token, view_cookie, LOOPBACK_NAMES)
-    machine = server_system.install(app, cat, kept, s, used, eng)
+    app.state.release = release.Notice(lambda: release_notice and s.release_notice)
+    machine = server_system.install(app, cat, kept, s, used, eng, app.state.release)
     engine_info = server_engine.install(_start_held, app, bind_host, cat, checker, dl, eng, friendly_name, gate, held_in_thread, links, logs_cookie, s, signals, start_lock, token, used, LOOPBACK_NAMES)
     server_bench.install(_two, app, bench_go, comparisons, concurrency, engine_named, quality_info, runner, s, served_name)
     server_settings.install(app, eng, gate, s, save_settings, user_settings)
