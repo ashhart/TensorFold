@@ -4,6 +4,7 @@ const lanes = @import("lanes");
 const st = @import("core").safetensors;
 const df = @import("dflash");
 const backend = @import("backend.zig");
+const Chain = @import("pass.zig").Chain;
 const draft_ops = @import("dflash2_ops.zig");
 const tap_rows = @import("tap_rows.zig");
 
@@ -27,6 +28,7 @@ pub fn Drafter(comptime R: type) type {
         graph: dw.Graph,
         ops: *draft_ops.Ops,
         inner: Inner,
+        prices: Prices = .{},
 
         /// The draft at `dir`, bound to the open target `b` and refused by name before any stream runs.
         pub fn init(gpa: std.mem.Allocator, io: std.Io, b: *Dense, dir: []const u8) !*Self {
@@ -65,6 +67,70 @@ pub fn Drafter(comptime R: type) type {
             return x.inner.drafter();
         }
 
+        /// The host has attached the target pool and prepared the taps. No request owns any pages yet.
+        pub fn reserve(x: *Self, streams: u32) !void {
+            x.inner.lone_only = streams < 2;
+            if (x.inner.lone_only) return;
+            const pool = if (x.b.pool) |*p| p else return error.NoPages;
+            const m = x.b.m;
+            if (streams > m.slots or streams > m.pages or !pool.idle() or pool.census().kept != 0)
+                return error.DFlash2TimingSlots;
+            var ids: [backend.round_rows]u32 = undefined;
+            for (&ids, 0..) |*id, i| id.* = @intCast((i * 7919 + 13) % m.g.vocab);
+            const block_ms = try x.holdMs(&ids);
+            // Each chain fits one fresh page. The next lease rewrites its table before a forward can use it.
+            defer for (0..streams) |slot| m.unmapPages(slot);
+            for (0..streams) |slot| try m.mapPages(x.b.e.s, slot, &.{@intCast(slot)}, 0);
+            try x.b.e.s.synchronize();
+            const timer: Timer = .{ .x = x, .streams = streams, .ids = &ids };
+            try x.prices.measure(&x.inner, timer, streams, block_ms);
+            const costs = x.inner.shared_costs;
+            const last = costs[costs.len - 1];
+            std.log.info("dense CUDA DFlash2 over {d} slots: 1 row {d:.2} ms, {d} rows {d:.2} ms, serial hold {d:.2} ms", .{ streams, costs[0].ms, last.width, last.ms, block_ms });
+        }
+
+        const Timer = struct {
+            x: *Self,
+            streams: usize,
+            ids: []const u32,
+
+            pub fn time(t: Timer, i: usize) !f64 {
+                const rows = widths[i];
+                var chains: [backend.round_rows]Chain = undefined;
+                const batch = spread(&chains, t.streams, t.ids[0..rows]);
+                const start = std.Io.Clock.awake.now(t.x.io);
+                try t.x.b.runForward(batch, false, 0, rows);
+                try t.x.b.e.s.synchronize();
+                return elapsed(t.x.io, start);
+            }
+        };
+
+        /// Holds run serially. Time the real block, lattice readback and selection over a committed prefix.
+        fn holdMs(x: *Self, ids: []const u32) !f64 {
+            const n = @min(ids.len - 1, x.b.m.context -| 1);
+            if (n == 0) return error.PastContext;
+            var stream = try lanes.Stream.init(x.gpa, .{ .id = "hold", .prompt = ids[0..n], .max_new = 1 });
+            defer stream.deinit(x.gpa);
+            const target = x.b.backend();
+            defer x.b.tap_chunk_stream = null;
+            try target.prefill(&stream);
+            defer target.release(&stream);
+            const dr = x.drafter();
+            try dr.open(&stream);
+            defer dr.release(&stream);
+            const features = try target.features(&stream, dr.taps(), 0, @intCast(n));
+            try dr.absorb(&.{.{ .stream = &stream, .features = features, .start = 0, .follow = ids[1..][0..n] }});
+            try x.b.e.s.synchronize();
+            const item: lanes.drafter.Hold = .{ .stream = &stream, .pending = ids[n], .position = n + 1, .depth = x.inner.depth };
+            var best = std.math.inf(f64);
+            for (0..4) |run| {
+                const start = std.Io.Clock.awake.now(x.io);
+                try dr.hold(&.{item});
+                if (run != 0) best = @min(best, elapsed(x.io, start));
+            }
+            return best;
+        }
+
         fn tensor(p: *anyopaque, name: []const u8) anyerror!@import("core").dflash_checkpoint.Tensor {
             const f: *const st.File = @ptrCast(@alignCast(p));
             return f.get(name) orelse error.MissingTensor;
@@ -95,6 +161,44 @@ pub fn Drafter(comptime R: type) type {
         }
     };
 }
+
+fn elapsed(io: std.Io, start: std.Io.Timestamp) f64 {
+    return @as(f64, @floatFromInt(start.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds())) / 1e6;
+}
+
+const widths = [_]u32{ 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128 };
+
+fn spread(chains: []Chain, streams: usize, ids: []const u32) []const Chain {
+    const n = @min(streams, ids.len);
+    var at: usize = 0;
+    for (chains[0..n], 0..) |*ch, i| {
+        const rows = ids.len / n + @intFromBool(i < ids.len % n);
+        ch.* = .{ .slot = i, .p0 = 0, .tokens = ids[at..][0..rows] };
+        at += rows;
+    }
+    return chains[0..n];
+}
+
+/// The drafter owns both tables for the lifetime of the lane rule.
+const Prices = struct {
+    shared: [widths.len]lanes.config.Cost = undefined,
+    hold: [1]lanes.hold_price.HoldCost = undefined,
+
+    fn measure(p: *Prices, inner: *df.drafter.Drafter(lanes), timer: anytype, streams: usize, block_ms: f64) !void {
+        if (!(block_ms > 0) or !std.math.isFinite(block_ms)) return error.InvalidHoldCost;
+        const limit = @min(streams * (inner.depth + 1), backend.round_rows);
+        var n: usize = 0;
+        while (n < widths.len and widths[n] <= limit) n += 1;
+        var ms: [widths.len]f64 = undefined;
+        try lanes.cost_rule.measureWindows(timer, ms[0..n], false);
+        try lanes.cost_rule.smoothWidths(timer, ms[0..n], widths[0..n]);
+        for (p.shared[0..n], widths[0..n], ms[0..n]) |*c, w, m| c.* = .{ .width = w, .ms = m };
+        p.hold = .{.{ .streams = 1, .depth = inner.depth, .ms = block_ms }};
+        inner.step_ms = block_ms / @as(f64, @floatFromInt(inner.depth));
+        inner.shared_costs = p.shared[0..n];
+        inner.hold_costs = &p.hold;
+    }
+};
 
 /// The draft's config at `dir`, bound to a target of `hidden`, `vocab` and `layers` steps served at `context`.
 pub fn readConfig(a: std.mem.Allocator, io: std.Io, dir: []const u8, hidden: usize, vocab: usize, layers: usize, context: usize) !dcfg.Config {
@@ -209,4 +313,88 @@ test "a dense recipe with a --drafter starts: only a lone stream drafts, since n
     try std.testing.expect(!cfg.shared_heads);
     cfg.shared_heads = true; // and the start check still refuses a recipe that would draft shared rounds unpriced
     try std.testing.expectError(error.UnpricedSharedDrafts, cfg.checkSharedPrices());
+}
+
+test "Nanbeige shared DFlash2 needs priced forward rows and pays serial holds at c4 and c8" {
+    const t = std.testing;
+    const a = t.allocator;
+    const c = try dcfg.parse(a, dcfg.nanbeige_fixture);
+    for ([_]usize{ 4, 8 }) |n| for ([_]f64{ 0.7, 1000 }) |block_ms| {
+        var inner = priced(.{ .gpa = a, .ops = undefined, .graph = undefined, .source = undefined, .depth = c.depth(), .step_ms = step_ms, .entries = &.{} }, c);
+        var fake: lanes.fake.Fake = .{ .gpa = a };
+        defer fake.deinit();
+        const wrapped: lanes.drafted.Drafted = .{ .gpa = a, .target = fake.backend(), .drafter = inner.drafter() };
+        const target: lanes.Model = .{ .exact_width = backend.max_window, .hidden_rows = true, .batch_rows = backend.round_rows };
+        const Windows = struct {
+            pub fn time(_: @This(), i: usize) !f64 {
+                return 20 + @as(f64, @floatFromInt(widths[i])) * 0.02;
+            }
+        };
+        var prices: Prices = .{};
+        try prices.measure(&inner, Windows{}, n, block_ms);
+        const model = wrapped.facts(target);
+        var cfg = try lanes.Config.init(a, model, model.exact_width, model.drafts);
+        defer cfg.deinit(a);
+        try t.expect(cfg.shared_heads);
+        try t.expect(!cfg.shared_costs.empty());
+        const widest = model.shared_costs[model.shared_costs.len - 1];
+        try t.expectEqual(n * 8, widest.width);
+        try t.expectEqual(widest.ms, cfg.shared_costs.get(widest.width).?);
+        try t.expect(cfg.limit_shared_drafts and model.fixed_draft_block and !model.draft_streams);
+        try t.expectEqual(1, model.hold_costs.len);
+        try t.expectEqual(block_ms, model.hold_costs[0].ms);
+        try t.expectEqual(block_ms / 7, model.mtp_step_ms);
+        var clock: lanes.fake.FixedClock = .{};
+        var e = lanes.Engine.init(a, &cfg, fake.backend(), clock.clock());
+        defer e.deinit();
+        var streams: [8]lanes.Stream = undefined;
+        var opened: usize = 0;
+        defer for (streams[0..opened]) |*s| s.deinit(a);
+        for (streams[0..n], 0..) |*s, j| {
+            s.* = try lanes.Stream.init(a, .{ .id = "abcdefgh"[j..][0..1], .prompt = &.{ 1, @intCast(j + 2) }, .max_new = 64 });
+            opened += 1;
+            try e.addStream(s);
+        }
+        try e.step();
+        try t.expectEqual(1, e.shared_rounds);
+        var grants: usize = 0;
+        for (streams[0..n]) |s| grants += s.next.?.count;
+        if (block_ms < 1) try t.expect(grants >= n) else try t.expectEqual(0, grants);
+    };
+}
+
+test "the timing sweep prices whole rows across available slots and never crosses a block" {
+    const t = std.testing;
+    var ids: [backend.round_rows]u32 = undefined;
+    for (&ids, 0..) |*id, i| id.* = @intCast(i);
+    var chains: [backend.round_rows]Chain = undefined;
+    for ([_]usize{ 2, 3, 4, 8, 16, 128 }) |streams| for (widths) |w| {
+        if (w > streams * 8) break;
+        const batch = spread(&chains, streams, ids[0..w]);
+        try t.expectEqual(@min(w, streams), batch.len);
+        var at: usize = 0;
+        for (batch, 0..) |ch, slot| {
+            try t.expectEqual(slot, ch.slot);
+            try t.expect(ch.p0 == 0 and ch.tokens.len > 0 and ch.tokens.len <= 8);
+            try t.expectEqualSlices(u32, ids[at..][0..ch.tokens.len], ch.tokens);
+            at += ch.tokens.len;
+        }
+        try t.expectEqual(w, at);
+    };
+}
+
+test "a missing hold or verify price fails before the drafter publishes either table" {
+    const t = std.testing;
+    const Broken = struct {
+        pub fn time(_: @This(), i: usize) !f64 {
+            return if (widths[i] == 8) 0 else 10;
+        }
+    };
+    var inner: df.drafter.Drafter(lanes) = .{ .gpa = t.allocator, .ops = undefined, .graph = undefined, .source = undefined, .depth = 7, .step_ms = step_ms, .entries = &.{} };
+    var prices: Prices = .{};
+    try t.expectError(error.InvalidHoldCost, prices.measure(&inner, Broken{}, 4, std.math.nan(f64)));
+    try t.expectError(error.InvalidWindowCost, prices.measure(&inner, Broken{}, 4, 1));
+    const facts = inner.drafter().facts();
+    try t.expect(facts.shared_costs.len == 0 and facts.hold_costs.len == 0);
+    try t.expectEqual(step_ms, facts.step_ms);
 }
