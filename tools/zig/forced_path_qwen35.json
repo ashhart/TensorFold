@@ -18,7 +18,8 @@
     "zig/src/cuda/affine4_kernels.zig",
     "zig/src/cuda/experts.zig",
     "zig/src/cuda/qmmf_half.zig",
-    "zig/src/cuda/sm120_test_override.zig"
+    "zig/src/cuda/sm120_test_override.zig",
+    "zig/src/cuda/nvfp4_prefill.zig"
   ],
   "switches": [
     {
@@ -1733,6 +1734,22 @@
       "default": "0",
       "host": "device-only: paired DFlash drafter matmul twins on Metal",
       "selector": "zig/src/families/qwen27/dflash/runtime_backend.zig:128",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_QWEN35_CUDA_NVFP4_PREFILL_V2",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "test-nvfp4-prefill-host: strict flag, optional loader and recording-driver ABI; device replacement and FP64 gates remain pending",
+      "selector": "zig/src/cuda/nvfp4_prefill.zig:matmul/swiglu",
       "alternatives": [
         {
           "value": "1",

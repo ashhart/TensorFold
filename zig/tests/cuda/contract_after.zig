@@ -55,6 +55,7 @@ const served = [_]back.Suite{
     back.entry("qwen-pending", @import("contract_qwen_pending.zig").run),
     back.entry("qwen-learning", @import("contract_qwen_learning.zig").numerical),
     back.entry("fn-lanes", @import("contract_fn_lanes.zig").run),
+    back.entry("nvfp4-prefill", @import("contract_nvfp4_prefill.zig").suite),
     back.entry("prompt-swiglu", @import("contract_prompt_swiglu.zig").run),
     back.entry("int4-skipped", @import("contract_int4_run.zig").skippedAlone),
     back.entry("qwen4-fast-projection", @import("contract_weight_only_fast.zig").run),
