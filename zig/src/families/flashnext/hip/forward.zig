@@ -8,6 +8,7 @@ const mixers = @import("mixers.zig");
 const ngram = @import("ngram.zig");
 const tree = @import("tree.zig");
 const ple_layer = @import("ple_layer.zig");
+const ple_pipe = @import("ple_pipe.zig");
 
 const Ops = hip.ops.Ops;
 const Tensor = hip.ops.Tensor;
@@ -31,6 +32,7 @@ pub const Host = struct {
     /// The end `stage` may write to: below the span a forward still in flight uploads from (Engine.prompt).
     limit: usize = std.math.maxInt(usize),
     tables: *tables.Tables,
+    ple_pipe: ?*ple_pipe.Pipe = null,
     /// Rows whose MTP-head uploads (`head.run`'s ids, then positions) follow this stage: a stage reserves them too.
     head_rows: usize = 0,
 
@@ -346,6 +348,7 @@ pub fn stageWith(m: *const model.Model, host: *Host, segs: []const Seg, window: 
     };
     host.used = s.from + used;
     if (later and !window and m.ple.layer > 0) {
+        if (host.ple_pipe != null and segs.len == 1) return s;
         s.later = hashed;
         kept = true;
         return s;
@@ -435,6 +438,8 @@ pub fn run(ops: Ops, m: *const model.Model, host: *Host, segs: []const Seg, wind
     for (segs) |g| rows += g.tokens.len;
     defer if (staged.later) |ids| host.gpa.free(ids);
     const in = try send(o, host, staged);
+    const async_ple = !window and o.stream != hip.counting and host.ple_pipe != null and segs.len == 1 and staged.later == null and m.ple.layer > 0;
+    if (async_ple) try host.ple_pipe.?.prefetch(segs[0].c.id, segs[0].pos, segs[0].c.history, segs[0].tokens);
     const dev_ids = in.ids;
     const dev_pos = in.pos;
     const h = try take(o, m.act, rows * d.wide());
@@ -465,16 +470,27 @@ pub fn run(ops: Ops, m: *const model.Model, host: *Host, segs: []const Seg, wind
             break :blk p;
         } else 0;
         if (i == m.ple.layer) {
-            if (staged.later) |ids| try gatherLater(o, host, staged, in, ids);
+            var ple_in = in;
+            var ple_slot: ?usize = null;
+            if (async_ple) {
+                const cs: hip.Stream = .{ .r = host.d, .handle = o.stream };
+                const v = try host.ple_pipe.?.acquire(segs[0].c.id, segs[0].pos, segs[0].c.history, segs[0].tokens, cs);
+                ple_in.local = v.local;
+                ple_in.words = v.words;
+                ple_in.scales = v.scales;
+                ple_in.biases = v.biases;
+                ple_slot = v.slot;
+            } else if (staged.later) |ids| try gatherLater(o, host, staged, in, ids);
             if (in.ple_tails != 0) {
-                try ple_layer.pleBatch(o, m, host, h, in, rows);
+                try ple_layer.pleBatch(o, m, host, h, ple_in, rows);
             } else {
                 var off: usize = 0;
                 for (segs, cins[0..segs.len], 0..) |g, cin, si| {
-                    try ple_layer.ple(o, m, host, g.c, at(h, off * d.wide()), .{ .tokens = g.tokens, .pos = g.pos, .window = window, .marks = g.marks }, cin, in, off, si);
+                    try ple_layer.ple(o, m, host, g.c, at(h, off * d.wide()), .{ .tokens = g.tokens, .pos = g.pos, .window = window, .marks = g.marks }, cin, ple_in, off, si);
                     off += g.tokens.len;
                 }
             }
+            if (ple_slot) |slot| try host.ple_pipe.?.markConsumed(slot, .{ .r = host.d, .handle = o.stream });
         }
         if (i == 0 or i == m.ple.layer) try hcNorm(o, m, h, null, null, x, layer.ahc.scale, rows);
         const inject = try take(o, m.act, rows * d.streams);

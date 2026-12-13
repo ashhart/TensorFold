@@ -8,6 +8,7 @@ const model = @import("model.zig");
 const loader = @import("load.zig");
 const tables = @import("tables.zig");
 const tables_bf16 = @import("tables_bf16.zig");
+const ple_pipe = @import("ple_pipe.zig");
 const cache = @import("cache.zig");
 const forward = @import("forward.zig");
 const head_mod = @import("head.zig");
@@ -73,6 +74,7 @@ pub const Engine = struct {
     keep: std.heap.ArenaAllocator,
     weights: loader.Weights,
     tables: tables.Tables,
+    ple_pipe: ?*ple_pipe.Pipe = null,
     host: forward.Host,
     /// Where the last forward's staged span starts (its end is `host.used`): the next prompt stages past it.
     stage_from: usize = 0,
@@ -175,12 +177,9 @@ pub const Engine = struct {
         e.qk = w;
         errdefer for (&e.qk) |*b| b.free();
         e.weights.model.qk = .{ .q = e.qk[0].base(), .k = e.qk[1].base(), .eps = c.eps };
-        e.host = .{
-            .gpa = gpa,
-            .d = &e.driver,
-            .staging = try hip.HostBuffer.alloc(&e.driver, try forward.hostStagingBytes(&e.weights.model, &e.tables, @max(e.o.chunk, forward.max_segs * cache.max_window), staging_bytes)),
-            .tables = &e.tables,
-        };
+        e.ple_pipe = if (e.lib.prefill_wmma) try ple_pipe.Pipe.init(gpa, io, &e.driver, &e.tables, e.o.chunk) else null;
+        errdefer if (e.ple_pipe) |pp| pp.deinit();
+        e.host = .{ .gpa = gpa, .d = &e.driver, .staging = try hip.HostBuffer.alloc(&e.driver, try forward.hostStagingBytes(&e.weights.model, &e.tables, @max(e.o.chunk, forward.max_segs * cache.max_window), staging_bytes)), .tables = &e.tables, .ple_pipe = e.ple_pipe };
         errdefer e.host.staging.free();
         e.eos = e.tables.hasher.ref.eos;
         e.narrowed = null;
@@ -193,13 +192,7 @@ pub const Engine = struct {
         if (exl3) if (e.weights.model.mtp) |*h| {
             h.draft = try @import("draft_head.zig").build(gpa, &e.driver, e.ops(&e.arena), e.stream, h.draft, e.act, &e.weights.buffers);
         };
-        e.drawer = try serve.draw.Drawer.init(
-            gpa,
-            &e.driver,
-            if (e.act == .f16) .f16 else .bf16,
-            e.cfg.vocab,
-            cache.max_window * forward.max_segs,
-        );
+        e.drawer = try serve.draw.Drawer.init(gpa, &e.driver, if (e.act == .f16) .f16 else .bf16, e.cfg.vocab, cache.max_window * forward.max_segs);
         errdefer e.drawer.deinit();
         e.votes = if (o.world > 1) try hip.Votes.init(&e.driver, o.world) else null;
         errdefer if (e.votes) |*v| v.deinit();
@@ -238,6 +231,7 @@ pub const Engine = struct {
         if (e.votes) |*v| v.deinit();
         e.drawer.deinit();
         e.arena.deinit();
+        if (e.ple_pipe) |pp| pp.deinit();
         e.host.staging.free();
         e.tables.deinit(e.keep.allocator());
         for (&e.qk) |*b| b.free();

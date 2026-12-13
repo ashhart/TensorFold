@@ -518,6 +518,13 @@ const groups = [_]Source{
     .{ .path = "inkling2/norms.hip", .strict = true },
     .{ .path = "deepseek_v41/route.hip", .strict = true },
     .{ .path = "tiles/affine_pair.hip" },
+    .{ .path = "recurrence/gdn_wy.hip" },
+    .{ .path = "exl3/exl3_moe.hip" },
+    .{ .path = "exl3/exl3_dense.hip" },
+    .{ .path = "exl3/exl3_dense_fused.hip" },
+    .{ .path = "exl3/exl3_w4a8.hip" },
+    .{ .path = "exl3/exl3_w4a8_ptw1.hip" },
+    .{ .path = "exl3/exl3_dense_fp8.hip" },
 };
 /// What the group sources include, so an edit to one rebuilds them: every .hpp under the kernels root.
 const headers = @import("hip_headers.zig");
@@ -578,7 +585,6 @@ fn compileSource(b: *std.Build, cc: Hipcc, arch: []const u8, source: LazyPath, o
     run.addFileArg(source);
     return object;
 }
-
 /// GPU-free HIP runtime over the existing empty host images; selector tests never execute these images.
 pub fn hostRuntime(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, core: *std.Build.Module) *std.Build.Module {
     const kernels = b.createModule(.{ .root_source_file = b.addWriteFiles().add("kernels.zig", stub) });

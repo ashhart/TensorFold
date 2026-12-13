@@ -66,6 +66,17 @@ test {
     _ = @import("kernel_tests/exl3.zig");
     _ = @import("kernel_tests/exl3_routed.zig");
     _ = @import("kernel_tests/exl3_serving.zig");
+    _ = @import("kernel_tests/gdn_wy.zig");
+    _ = @import("kernel_tests/flashnext_qsa_index.zig");
+    _ = @import("kernel_tests/flashnext_qsa_prefill.zig");
+    _ = @import("kernel_tests/flashnext_qsa_rope.zig");
+    _ = @import("kernel_tests/flashnext_qsa_pair_rope.zig");
+    _ = @import("kernel_tests/exl3_prefill.zig");
+    _ = @import("kernel_tests/exl3_fp8.zig");
+    _ = @import("kernel_tests/exl3_w4a8_test.zig");
+    _ = @import("kernel_tests/exl3_w4a8_exact_test.zig");
+    _ = @import("kernel_tests/exl3_w4a8_hc_wide_test.zig");
+    _ = @import("kernel_tests/exl3_w4a8_ptw1_test.zig");
     _ = @import("kernel_tests/tfq6_wmma.zig");
     _ = @import("kernel_tests/dsv41.zig");
     _ = @import("kernel_tests/dsv41_route.zig");

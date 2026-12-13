@@ -8,6 +8,8 @@ const gdn = @import("gdn_replay.zig");
 const anchor = @import("anchor.zig");
 const gdn_batch = @import("gdn_batch.zig");
 const qsa_batch = @import("qsa_batch.zig");
+const gdn_wy = @import("gdn_wy.zig");
+const qsa_prefill = @import("qsa_prefill.zig");
 
 const Ops = hip.ops.Ops;
 const Tensor = hip.ops.Tensor;
@@ -48,6 +50,7 @@ pub fn linear(
     const qkv, const z, const a, const b = outs;
     if (window) if (m.anchor) |st| return anchor.linear(o, m, l, segs, index, qkv, z, a, b, rows, st, false);
     if (window) if (m.gdn) |s| return gdn.linear(o, m, l, segs, index, qkv, z, a, b, rows, s);
+    if (gdn_wy.eligible(o, m, rows, window)) return gdn_wy.linear(o, m, l, segs, index, qkv, z, a, b, rows);
     const q = try o.arena.of(f32, rows * kw);
     const k = try o.arena.of(f32, rows * kw);
     const v = try o.arena.of(f32, rows * vw);
@@ -131,12 +134,7 @@ pub fn linear(
             state = side;
         }
         try o.convPrefill(forward.at(qkv, (off + from) * ch), l.conv, state, out + from * ch * 4, next, n - from, ch, d.conv, null);
-        if (o.stream != hip.counting) try hip.runtime.check(o.l.r.api.hipMemcpyDtoDAsync(
-            @ptrFromInt(st.conv),
-            @ptrFromInt(next),
-            conv_bytes,
-            o.stream,
-        ));
+        if (o.stream != hip.counting) try hip.runtime.check(o.l.r.api.hipMemcpyDtoDAsync(@ptrFromInt(st.conv), @ptrFromInt(next), conv_bytes, o.stream));
         off += n;
     }
     const mixed_t: Tensor = .{ .ptr = mixed, .kind = .f32 };
@@ -373,6 +371,7 @@ pub fn sparse(
     }
     const qg, const keys, const values, const idx = outs;
     if (try qsa_batch.trySparse(o, m, d, s, segs, layer, qg, keys, values, idx, rows, dev_pos, staged)) |res| return res;
+    if (qsa_prefill.eligible(o, m, d, rows, staged)) return qsa_prefill.run(o, m, d, s, segs, layer, qg, keys, values, idx, rows, dev_pos, staged.?);
     const q32 = try o.arena.of(f32, rows * d.heads * hd);
     try o.qkRope(
         qg,

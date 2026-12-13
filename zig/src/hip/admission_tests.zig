@@ -18,6 +18,15 @@ test {
     _ = @import("launches/planes_test.zig");
     _ = @import("launches/tfq6.zig");
     _ = @import("launches/flashnext_wmma.zig");
+    _ = @import("launches/gdn_wy.zig");
+    _ = @import("launches/flashnext_qsa.zig");
+    _ = @import("launches/exl3_prefill.zig");
+    _ = @import("launches/exl3_dense_fused.zig");
+    _ = @import("launches/exl3_w4a8.zig");
+    _ = @import("launches/exl3_w4a8_rot.zig");
+    _ = @import("launches/exl3_w4a8_ptw1.zig");
+    _ = @import("launches/exl3_fp8.zig");
+    _ = @import("policy.zig");
     _ = @import("ops/ops.zig");
     _ = @import("context.zig").Context.init;
     _ = @import("stream.zig").Stream.init;
