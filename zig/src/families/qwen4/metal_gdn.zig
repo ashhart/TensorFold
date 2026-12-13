@@ -98,15 +98,16 @@ pub fn Kernels(comptime metal: type) type {
         gate: gdn.Gate,
         control: Control = .production,
         pub fn load(device: metal.Device, text: []const u8, keys: usize, values: usize, gate: gdn.Gate) !Self {
-            return loadInner(std.heap.page_allocator, device, text, keys, values, gate, .production, false);
+            return loadInner(std.heap.page_allocator, device, text, keys, values, gate, .production, false, false);
         }
-        pub fn loadMetal4(device: metal.Device, text: []const u8, keys: usize, values: usize, gate: gdn.Gate, metal4: bool) !Self {
-            return loadInner(std.heap.page_allocator, device, text, keys, values, gate, .production, metal4);
+        /// `steps` loads the step kernels without Metal 4 (TF_QWEN4_WIDE_PROMPT); the chunked kernel stays Metal 4's.
+        pub fn loadMetal4(device: metal.Device, text: []const u8, keys: usize, values: usize, gate: gdn.Gate, metal4: bool, steps: bool) !Self {
+            return loadInner(std.heap.page_allocator, device, text, keys, values, gate, .production, metal4, steps);
         }
         pub fn loadControl(a: std.mem.Allocator, device: metal.Device, text: []const u8, keys: usize, values: usize, gate: gdn.Gate, control: Control) !Self {
-            return loadInner(a, device, text, keys, values, gate, control, false);
+            return loadInner(a, device, text, keys, values, gate, control, false, false);
         }
-        fn loadInner(a: std.mem.Allocator, device: metal.Device, text: []const u8, keys: usize, values: usize, gate: gdn.Gate, control: Control, metal4: bool) !Self {
+        fn loadInner(a: std.mem.Allocator, device: metal.Device, text: []const u8, keys: usize, values: usize, gate: gdn.Gate, control: Control, metal4: bool, steps: bool) !Self {
             _ = try gdn.sizes(.{ .rows = 1, .keys = keys, .values = values, .eps = 1e-6 });
             if (values > std.math.maxInt(i32) / (16 * 514)) return error.Qwen4GdnShape;
             const controlled = try @import("gdn_control_source.zig").metal(a, text, control);
@@ -130,7 +131,7 @@ pub fn Kernels(comptime metal: type) type {
                 if (fast_step) |p| p.deinit();
                 if (fast_r1) |p| p.deinit();
             }
-            if (control == .production and metal4) if (comptime @hasDecl(metal.Device, "tensorUnits")) if (device.tensorUnits()) {
+            if (control == .production and (metal4 or steps)) if (comptime @hasDecl(metal.Device, "tensorUnits")) if (device.tensorUnits()) {
                 if (metal.Library.fromSource(device, fast_source, metal.CompileOptions.mlx())) |flib| {
                     defer flib.deinit();
                     if (metal.Pipeline.init(device, flib, "qwen4_gdn_step_r1_split", false)) |fr1| {

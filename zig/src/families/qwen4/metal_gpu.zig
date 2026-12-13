@@ -59,6 +59,7 @@ pub fn Gpu(comptime M: type) type {
         pre_normed: ?M.Buffer = null,
         pre_normed_rows: usize = 0,
         last_state_only: bool = false,
+        wide_prompt: bool = false,
         activation: ?Activation.Kernels = null,
         pointwise: ?Pointwise.Kernels = null,
         hc: ?Hc = null,
@@ -77,7 +78,7 @@ pub fn Gpu(comptime M: type) type {
             return if (has_m4) b.queue.isMetal4() and b.device.tensorUnits() else false;
         }
         pub fn supportsLastStateOnly(g: *const Self) bool {
-            if (!isMetal4(g.backend)) return false;
+            if (!isMetal4(g.backend) and !g.wide_prompt) return false;
             if (g.gdn) |*k| return k.supportsLastOnly();
             return true;
         }
@@ -115,10 +116,11 @@ pub fn Gpu(comptime M: type) type {
                 linear = linear or layer_kind == .linear_attention;
                 has_indexed = has_indexed or layer_kind == .indexed_attention;
             }
+            out.wide_prompt = try @import("native_admission.zig").widePrompt();
             if (linear) {
                 const text = try @import("../flashnext/hybrid_sources.zig").Gdn.metal(a, @embedFile("../../../kernels/metal/decode/fn_gdn.metal"), @embedFile("../../../kernels/metal/flashnext/q4_gdn_step_af87f500308a9afb.metal"), c.key_heads, c.value_heads, c.gate == .sigmoid);
                 defer a.free(text);
-                out.gdn = try Gdn.loadMetal4(b.device, text, c.key_heads, c.value_heads, if (c.gate == .silu) .silu else .sigmoid, metal4);
+                out.gdn = try Gdn.loadMetal4(b.device, text, c.key_heads, c.value_heads, if (c.gate == .silu) .silu else .sigmoid, metal4, out.wide_prompt);
             }
             if (has_indexed) {
                 out.attention = try Attention.loadMetal4(a, b.device, g, metal4);
@@ -284,6 +286,9 @@ pub fn Gpu(comptime M: type) type {
                 sp.rows = @intCast(n);
                 try g.projection.?.encode(try g.encoder(), core.weight_only_wide.forRows(g.projection_body, x.rows), sp, try view(Projection.View, try x.subRows(from, n)), raw(Projection.View, w.weight), raw(Projection.View, w.scales), raw(Projection.View, w.biases), try view(Projection.View, try y.subRows(from, n)));
             }
+        }
+        pub fn projectColumns(g: *Self, w: Model.Matrix, x: Tensor, out: Tensor, col: usize) !bool {
+            return @import("metal_gpu_columns.zig").project(Bf16, Q8, Exl3, Projection.View, g, w, x, out, col);
         }
         pub fn projectPair(g: *Self, w0: Model.Matrix, w1: Model.Matrix, x: Tensor, y0: Tensor, y1: Tensor) !bool {
             return if (comptime Bf16 != void) fast_ops.projectPair(g, w0, w1, x, y0, y1) else false;

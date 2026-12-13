@@ -367,7 +367,7 @@ pub const Suite = struct {
             if (only == null or std.mem.indexOf(u8, label, only.?) != null) {
                 const text = try family.metal_gdn.source(a, 1, 2, .silu);
                 defer a.free(text);
-                var k = try family.metal_gdn.Kernels(mtl).loadMetal4(device, text, 1, 2, .silu, true);
+                var k = try family.metal_gdn.Kernels(mtl).loadMetal4(device, text, 1, 2, .silu, true, false);
                 errdefer k.deinit();
                 var bad_r1: ?mtl.Pipeline = null;
                 var bad_step: ?mtl.Pipeline = null;

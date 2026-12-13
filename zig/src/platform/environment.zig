@@ -266,7 +266,6 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_QWEN_STARTS_MERGE", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_QWEN4_FAST_PROJ", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0; 1 enables exact-order vectorized Qwen4 weight-only projection kernels on Metal and CUDA)" },
     .{ .name = "TF_QWEN4_FUSED_ARGMAX", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0; 1 enables exact fused BF16 LM-head greedy argmax on Metal and CUDA)" },
-    .{ .name = "TF_WO_SPLIT", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 routes 1-8 row group-64 weight-only projections through the byte-identical split kernel on Metal)" },
     .{ .name = "TF_GLM_PROMPT_STEPS", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_GLM_SHARED", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_GLM_WIDE_EXPERT_TILE", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 0)" },
@@ -353,7 +352,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_FLASHNEXT_TOP_K", .scope = .flashnext, .kind = .u32, .forms = "a whole top-k count from 0 to 4294967295 (default 20)" },
     .{ .name = "TF_FLASHNEXT_REPEAT", .scope = .flashnext, .kind = .size, .forms = "a whole decode repeat count (default 1)" },
     .{ .name = "TF_FLASHNEXT_SEED", .scope = .flashnext, .kind = .u64, .blank_default = false, .forms = "a whole unsigned 64-bit sampling seed (unset keeps sampling off)" },
-} ++ @import("environment_deepseek.zig").rules(Rule) ++ @import("environment_nemotron_rules.zig").rules ++ @import("environment_remote.zig").rules(Rule) ++ @import("environment_qwen4_lazy.zig").rules(Rule);
+} ++ @import("environment_deepseek.zig").rules(Rule) ++ @import("environment_nemotron_rules.zig").rules ++ @import("environment_remote.zig").rules(Rule) ++ @import("environment_qwen4_lazy.zig").rules(Rule) ++ @import("environment_qwen4_speed.zig").rules(Rule);
 pub const rules = stock_rules ++ @import("environment_load_direct.zig").rules(Rule) ++ @import("environment_safe_rules.zig").rules ++ @import("environment_dsv41_rules.zig").rules ++ @import("environment_inkling2_rules.zig").rules(Rule) ++ @import("environment_stage_rules.zig").rules ++ @import("environment_flashnext_rules.zig").rules ++ @import("environment_loop_rules.zig").rules ++ @import("environment_ernie5_5_rules.zig").rules ++ @import("environment_adaptive.zig").rules ++ @import("environment_qwen4_exl3_rules.zig").rules ++ @import("environment_path_b_rules.zig").rules ++ @import("environment_vulkan_rules.zig").rules;
 /// An alias the server refuses at `version` (semantic versions; a pre-release is before its release), else null.
 pub fn retired(name: []const u8, version: []const u8) ?Rule {

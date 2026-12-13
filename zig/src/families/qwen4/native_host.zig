@@ -174,7 +174,8 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const metal_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, 0 };
                 const pw_memory: usize = if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
                 const pw_start = if (wide_prefill) @max(pw_memory, try @import("prefill_invariant.zig").windowStart(a, io, &metal_pw)) else pw_memory;
-                const prefill_candidates: []const usize = if (wide_prefill) metal_pw[pw_start..] else &.{0};
+                const tfp6_pw = [_]usize{ 128, 0 };
+                const prefill_candidates: []const usize = if (wide_prefill) metal_pw[pw_start..] else if ((comptime E.Gpu.kind == .metal) and uses_tfp6 and try @import("native_admission.zig").widePrompt()) &tfp6_pw else &.{0};
                 var opened = false;
                 for (prefill_candidates) |pw| {
                     const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = @import("native_admission.zig").serving_window, .prefill_window = pw, .streams = streams, .budget = room - cache - draw, .config_digest = digest, .embedding_residency = mode, .pinned_budget = pinned, .shared_pool = shared_pool, .loops = o.loops, .hc_cascade = if (@hasField(Api.Open, "hc_cascade")) o.hc_cascade else null, .hc_cascade_phase_gated = if (@hasField(Api.Open, "hc_cascade_phase_gated")) o.hc_cascade_phase_gated else null, .variant = if (@hasField(Api.Open, "variant")) o.variant else null, .mapped = mapped };

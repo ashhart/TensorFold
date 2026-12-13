@@ -1164,3 +1164,4 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `http_proxy` | release, tool, test | other |
 | `https_proxy` | release, tool, test | other |
 | `no_proxy` | release, tool, test | other |
+| `TF_QWEN4_WIDE_PROMPT` | release, tool, test | other |
