@@ -46,8 +46,18 @@ pub const Buffer = struct {
     pub fn length(b: Buffer) usize {
         return b.bytes.len;
     }
+    pub fn deinit(_: Buffer) void {}
 };
-pub const Device = struct { id: usize = 1 };
+pub const ResourceOptions = struct {
+    pub const private: ResourceOptions = .{};
+};
+pub const Device = struct {
+    id: usize = 1,
+    /// Recording devices own no memory: the split kernels' scratch is refused.
+    pub fn buffer(_: Device, _: usize, _: ResourceOptions) !Buffer {
+        return error.RecordingBuffer;
+    }
+};
 pub const CompileOptions = struct {
     pub fn mlx() @This() {
         return .{};

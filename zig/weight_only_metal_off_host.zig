@@ -53,10 +53,18 @@ const M = struct {
         events[used] = .{ .kind = kind, .a = a, .b = b, .c = c };
         used += 1;
     }
+    pub const ResourceOptions = struct {
+        pub const private: ResourceOptions = .{};
+    };
     pub const Device = struct {
         id: usize = 1,
         pub fn tensorUnits(_: Device) bool {
             return tensor;
+        }
+        pub fn buffer(_: Device, len: usize, _: ResourceOptions) !Buffer {
+            event(11, len, 0, 0);
+            live += 1;
+            return .{ .id = 99 };
         }
     };
     pub const CompileOptions = struct {
@@ -105,6 +113,10 @@ const M = struct {
         }
         pub fn gpuAddress(b: Buffer) usize {
             return b.id << 32;
+        }
+        pub fn deinit(b: Buffer) void {
+            live -= 1;
+            event(12, b.id, 0, 0);
         }
     };
     pub const Size = struct {
@@ -213,36 +225,45 @@ test "small-row production readers: malformed and blank flags refuse before any 
     }
 }
 
-test "small-row split: production constructor launches split and loads its own fault only for contracts" {
+fn viewsFor(p: wo.Params) ![5]Current.View {
+    const sizes = try wo.validate(p);
+    var views: [5]Current.View = undefined;
+    for (&views, [_]usize{ sizes.x, sizes.weight, sizes.scales, sizes.biases, sizes.out }, 1..) |*view, len, id|
+        view.* = .{ .buffer = .{ .id = id }, .len = len };
+    return views;
+}
+
+test "small-row split: production launches each split kernel its plan names and loads faults only for contracts" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const saved = try Saved.take();
     defer saved.restore();
     try setting("TF_QWEN4_FAST_PROJ", "0");
     try setting("TF_QWEN4_FUSED_ARGMAX", "0");
     try setting("TF_WO_SPLIT", "1");
+    const cases = .{
+        .{ 2, 7, 192, "tf_weight_only_split" },      .{ 9, 7, 192, "tf_weight_only_split" },
+        .{ 9, 256, 192, "tf_weight_only_tile" },     .{ 9, 256, 2048, "tf_weight_only_parts_sum" },
+        .{ 9, 7, 160, "tf_weight_only_projection" },
+    };
     M.used = 0;
     var current = try Current.Kernels.load(.{}, "current source", false);
-    try t.expect(current.woPipe(.split) != null and current.split_bad_groups == null);
-    const p: wo.Params = .{ .rows = 2, .n = 7, .k = 192, .format = .bf16, .group = 64, .scale_kind = .bf16 };
-    const sizes = try wo.validate(p);
-    var views: [5]Current.View = undefined;
-    for (&views, [_]usize{ sizes.x, sizes.weight, sizes.scales, sizes.biases, sizes.out }, 1..) |*view, len, id|
-        view.* = .{ .buffer = .{ .id = id }, .len = len };
-    try current.encode(.{}, p, views[0], views[1], views[2], views[3], views[4]);
-    try t.expectEqual(std.hash.Wyhash.hash(0, "tf_weight_only_split"), M.selected);
-    var wider = p;
-    wider.rows = 9;
-    const wide_sizes = try wo.validate(wider);
-    views[0].len = wide_sizes.x;
-    views[4].len = wide_sizes.out;
-    try current.encode(.{}, wider, views[0], views[1], views[2], views[3], views[4]);
-    try t.expectEqual(std.hash.Wyhash.hash(0, "tf_weight_only_projection"), M.selected);
+    try t.expect(current.splitSet() != null and current.split_bad_groups == null and current.scratch != null);
+    inline for (cases) |c| {
+        const p: wo.Params = .{ .rows = c[0], .n = c[1], .k = c[2], .format = .bf16, .group = 64, .scale_kind = .bf16 };
+        const v = try viewsFor(p);
+        try current.encode(.{}, p, v[0], v[1], v[2], v[3], v[4]);
+        try t.expectEqual(std.hash.Wyhash.hash(0, c[3]), M.selected);
+    }
     current.deinit();
     M.used = 0;
     var controls = try Current.Kernels.loadWithOptions(.{}, "contract source", true, .{ .wo = .{ .split = true } });
-    try t.expect(controls.woPipe(.split) != null and controls.split_bad_groups != null);
-    try t.expect(try controls.encodeSplit(controls.split_bad_groups.?, .{}, p, views[0], views[1], views[2], views[3], views[4]));
-    try t.expectEqual(std.hash.Wyhash.hash(0, "tf_weight_only_split_bad_groups"), M.selected);
+    try t.expect(controls.splitSet() != null and controls.split_bad_groups != null);
+    inline for (cases, 0..) |c, i| if (i < 4) {
+        const p: wo.Params = .{ .rows = c[0], .n = c[1], .k = c[2], .format = .bf16, .group = 64, .scale_kind = .bf16 };
+        const v = try viewsFor(p);
+        try t.expect(try controls.encodeSplit(controls.split_bad_groups.?, .{}, p, v[0], v[1], v[2], v[3], v[4], 0));
+        try t.expectEqual(std.hash.Wyhash.hash(0, c[3] ++ "_bad_groups"), M.selected);
+    };
     controls.deinit();
     try t.expectEqual(@as(usize, 0), M.live);
 }

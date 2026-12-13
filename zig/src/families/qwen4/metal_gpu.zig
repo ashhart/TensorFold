@@ -346,6 +346,9 @@ pub fn Gpu(comptime M: type) type {
                 try g.projection.?.encode(try g.encoder(), core.weight_only_wide.forRows(g.projection_body, x.rows), sp, try view(Projection.View, try x.subRows(from, n)), raw(Projection.View, w.weight), raw(Projection.View, w.scales), raw(Projection.View, w.biases), try view(Projection.View, try y.subRows(from, n)));
             }
         }
+        pub fn projectColumns(g: *Self, w: Model.Matrix, x: Tensor, out: Tensor, col: usize) !bool {
+            return @import("metal_gpu_columns.zig").project(Bf16, Q8, Exl3, Projection.View, g, w, x, out, col);
+        }
         pub fn projectPair(g: *Self, w0: Model.Matrix, w1: Model.Matrix, x: Tensor, y0: Tensor, y1: Tensor) !bool {
             return if (comptime Bf16 != void) fast_ops.projectPair(g, w0, w1, x, y0, y1) else false;
         }

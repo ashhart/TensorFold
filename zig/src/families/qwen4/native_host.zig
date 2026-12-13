@@ -244,7 +244,9 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const pw_memory: usize = if (tile != 0) metal_pw.len - 1 else if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
                 const pw_start = if (wide_prefill) @max(pw_memory, try @import("prefill_invariant.zig").windowStart(a, io, &metal_pw)) else pw_memory;
                 const wide_slice: ?[]const usize = if (wide_prefill) metal_pw[pw_start..] else if (cuda_window > 0) &.{cuda_window} else if (cuda_wide) (if (c.quant.mode == .utq) &@import("prompt_rows.zig").utq_cuda_wide_windows else &@import("prompt_rows.zig").cuda_wide_windows) else null;
-                const prefill_candidates = @import("tfp6_prefill_rows.zig").candidates(wide_slice, if (is_metal4) tfp6_rows else 0);
+                // Without Metal 4's kernels only TF_QWEN4_WIDE_PROMPT widens a TFP6 prompt pass.
+                const wide_prompt = (comptime E.Gpu.kind == .metal) and uses_tfp6 and try @import("native_admission.zig").widePrompt();
+                const prefill_candidates = @import("tfp6_prefill_rows.zig").candidates(wide_slice, if (is_metal4) tfp6_rows else if (wide_prompt) 128 else 0);
                 var opened = false;
                 for (prefill_candidates) |pw| {
                     const draw = base_draw + drafterBytes(h, streams, o.drafts, @min(pw, cap));
