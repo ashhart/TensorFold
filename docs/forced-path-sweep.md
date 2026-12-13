@@ -116,6 +116,7 @@ Every alternative uses the default or its declared matched reference. `different
 | qwen35 | `TF_QWEN35_ATTN_ALL_ROWS` | `0` | cuda | host parseAllRows plus rowsOnly; kernel execution on CUDA | `1` (equal) | `zig/src/families/qwen3_5/cuda_attention.zig:5` |
 | qwen35 | `TF_QWEN35_CHUNK` | `128` | metal | host strict chunk value, served-context bound and chunk planning | `1` (equal); `256` (equal) | `zig/src/native/qwen35.zig:59` |
 | qwen35 | `TF_QWEN35_CHUNK_SOLO` | unset | cuda | host rowsOf exact 4096/8192 selector plus scratchRows/passRows planning | `4096` (equal); `8192` (equal) | `zig/src/families/qwen3_5/cuda_solo.zig:16` |
+| qwen35 | `TF_QWEN35_CUDA_NVFP4_PREFILL_V2` | `0` | cuda | test-nvfp4-prefill-host: strict flag, optional loader and recording-driver ABI; device replacement and FP64 gates remain pending | `1` (equal) | `zig/src/cuda/nvfp4_prefill.zig:matmul/swiglu` |
 | qwen35 | `TF_QWEN35_FORK_PREFILL` | `0` | metal | host strict flag plus planned-store raw tail marks on the Qwen chunk grid and salted suffix lookups; Metal snapshots on device | `1` (equal) | `zig/src/native/qwen35.zig:197` |
 | qwen35 | `TF_QWEN35_GPU_ACCEPT` | `0` | cuda | device-only: accepts Qwen drafted verify windows on the CUDA GPU tree round | `1` (equal) | `zig/src/families/qwen3_5/cuda_gpu_accept.zig:4` |
 | qwen35 | `TF_QWEN35_METAL_KV_PAGES` | `0` | metal | host strict flag and KV-page configuration reader; Metal model execution | `1` (equal) | `zig/src/native/qwen35.zig:51` |

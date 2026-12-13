@@ -109,11 +109,14 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer lane_reduce.unload();
     var sk1 = try @import("contract_qmmf_sk1.zig").Registrations.init(gpu, s, lane, &prompt);
     defer sk1.deinit();
+    var prefill_v2 = try @import("contract_nvfp4_prefill.zig").Registrations.init(gpu, s, &prompt);
+    defer prefill_v2.deinit();
     var rank_sum = try cuda.rank_scatter.RankScatter.load(gpu.d);
     defer rank_sum.unload();
     var kernels: std.ArrayList(g.Kernel) = .empty;
     defer kernels.deinit(a);
     try sk1.append(a, &kernels);
+    try prefill_v2.append(a, &kernels);
     const exact_tiles = try @import("contract_qmmf_exact.zig").Registrations.create(a, gpu, s, lane, cap, &kernels);
     defer exact_tiles.destroy(a);
     var vit = try cuda.vit.Kernels.load(gpu.d);
