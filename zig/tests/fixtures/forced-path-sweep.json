@@ -111,6 +111,8 @@
     "TF_Q27_METAL4",
     "TF_Q27_MTP_GPU_PICK",
     "TF_Q27_PASS_PROFILE",
+    "TF_Q27_PATH_BOUND",
+    "TF_Q27_PATH_ROWS",
     "TF_Q27_PHASE_TRACE",
     "TF_Q27_POCKET_DECOUPLE",
     "TF_Q27_POCKET_OFF",
@@ -1941,6 +1943,48 @@
       "alternatives": [
         {
           "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_PATH_BOUND",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host sampling_row_topk drawBounded equals draw (token, null and error) and bf16_bound skip tests",
+      "selector": "zig/src/native/path_b_setup.zig:10",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_PATH_ROWS",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "device-only: compact and constant-group tf_qk pipelines compile and run on Metal; host checks only their source and cache",
+      "selector": "zig/src/native/path_b_setup.zig:7",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        },
+        {
+          "value": "2",
+          "expect": "equal"
+        },
+        {
+          "value": "3",
           "expect": "equal"
         }
       ],
