@@ -29,15 +29,16 @@ pub fn prepare(h: anytype, paired: bool, mtp_on: bool, o: anytype, copies_set: b
     if (mode > 3) return error.BadPathBMode;
     comptime platform.environment.registered("TF_Q27_PATH_AUDIT");
     const audit = try platform.environment.read(bool, "TF_Q27_PATH_AUDIT", false);
+    comptime platform.environment.registered("TF_Q27_PATH_SHARE");
+    const requested_share = try platform.environment.read(u32, "TF_Q27_PATH_SHARE", 0);
+    if (requested_share > 64 or requested_share != 0 and mode & 2 == 0) return error.BadPathBShare;
     if (mode == 0 and !audit) return false;
     try target(h, paired, mtp_on);
     // --myelin may swap a projection's kernel mid-run: a reused projection would keep the old kernel's bits
     if (mode & 1 != 0 and o.myelin.on) return error.UnsupportedPathBTarget;
     // history drafts ride the copy rows: refused rather than ignored when drafts or copies are off
     if (mode & 2 != 0 and (!o.drafts or copies_set and !h.back.copies)) return error.PathBNeedsCopies;
-    comptime platform.environment.registered("TF_Q27_PATH_SHARE");
-    share = try platform.environment.read(u32, "TF_Q27_PATH_SHARE", 0);
-    if (share > 64 or share != 0 and mode & 2 == 0) return error.BadPathBShare;
+    share = requested_share;
     try h.runner.enablePath(mode & 1 != 0, audit);
     if (mode & 2 != 0) h.back.copies = true;
     return mode & 2 != 0;
