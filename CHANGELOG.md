@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+qwen3_5(cuda): load and serve dense FITQ checkpoints
+
 hip: split GDN anchor-flush and replay launches past 65535 grid-z limit
 
 metal(qwen27): add opt-in bounded top-k and one-row qk path (default off)
