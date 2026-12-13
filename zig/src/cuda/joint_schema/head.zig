@@ -22,6 +22,7 @@ pub const Head = struct {
     scratch: DeviceBuffer,
     /// The backbone's lm_head as the qmmf BF16 lane packs it (vocab x hidden): the options' lexical rows.
     table: u64,
+    row_major: bool = false,
     vocab: usize,
 
     /// The head over uploaded weights (it owns them now), with its scratch: `plan.bytes(cfg, bounds, 0)` bytes.
