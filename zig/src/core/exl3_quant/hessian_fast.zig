@@ -1,4 +1,4 @@
-//! Fast macOS Accelerate FP32 NEWLAPACK Cholesky + SIMD block-LDL^T feedback solver with strict health checks.
+//! Fast FP32 Cholesky (Accelerate on macOS, SIMD blocked on Linux/Windows) + block-LDL^T feedback solver.
 const std = @import("std");
 const builtin = @import("builtin");
 const params = @import("params.zig");
@@ -13,6 +13,133 @@ extern "c" fn @"spotrf$NEWLAPACK"(
     lda: *const c_int,
     info: *c_int,
 ) void;
+
+fn choleskyUpperF32(wf: []f32, k: usize) bool {
+    if (builtin.os.tag == .macos) {
+        if (k > std.math.maxInt(c_int)) return false;
+        const uplo: u8 = 'L';
+        const n: c_int = @intCast(k);
+        const lda: c_int = n;
+        var info: c_int = 0;
+        @"spotrf$NEWLAPACK"(&uplo, &n, wf.ptr, &lda, &info);
+        return info == 0;
+    }
+    return choleskyUpperF32Portable(wf, k);
+}
+
+fn choleskyUpperF32Portable(wf: []f32, k: usize) bool {
+    const Vec = @Vector(8, f32);
+    const panel: usize = 64;
+    const cpus = if (builtin.single_threaded) 1 else (std.Thread.getCpuCount() catch 1);
+    const max_t = @min(cpus, 16);
+    var p: usize = 0;
+    while (p < k) : (p += panel) {
+        const bs = @min(panel, k - p);
+        const p_end = p + bs;
+        // 1. Factor diagonal block [p..p_end, p..p_end] in-place.
+        for (p..p_end) |i| {
+            const d = wf[i * k + i];
+            if (!std.math.isFinite(d) or d <= 0.0) return false;
+            const r_ii = @sqrt(d);
+            wf[i * k + i] = r_ii;
+            const inv: f32 = 1.0 / r_ii;
+            for (i + 1..p_end) |j| wf[i * k + j] *= inv;
+            for (i + 1..p_end) |r| {
+                const s = wf[i * k + r];
+                for (r..p_end) |j| wf[r * k + j] -= s * wf[i * k + j];
+            }
+        }
+        if (p_end >= k) break;
+        // 2. Solve top-right strip R_pp^T * R_p2 = A_p2 with SIMD vectorization.
+        for (p..p_end) |i| {
+            const inv_v: Vec = @splat(1.0 / wf[i * k + i]);
+            const row_i = wf[i * k ..];
+            var j = p_end;
+            while (j + 8 <= k) : (j += 8) {
+                const v: Vec = row_i[j..][0..8].*;
+                row_i[j..][0..8].* = v * inv_v;
+            }
+            while (j < k) : (j += 1) row_i[j] *= 1.0 / wf[i * k + i];
+            for (i + 1..p_end) |r| {
+                const s = row_i[r];
+                const sv: Vec = @splat(s);
+                const row_r = wf[r * k ..];
+                j = p_end;
+                while (j + 8 <= k) : (j += 8) {
+                    const vr: Vec = row_r[j..][0..8].*;
+                    const vi: Vec = row_i[j..][0..8].*;
+                    row_r[j..][0..8].* = vr - sv * vi;
+                }
+                while (j < k) : (j += 1) row_r[j] -= s * row_i[j];
+            }
+        }
+        // 3. Parallel SIMD trailing SYRK: A_22 -= R_p2^T * R_p2 over upper triangle.
+        const rem = k - p_end;
+        const nt = if (rem >= 128) @min(max_t, rem / 16) else 1;
+        const SyrkCtx = struct { wf: []f32, k: usize, p: usize, p_end: usize };
+        const sctx = SyrkCtx{ .wf = wf, .k = k, .p = p, .p_end = p_end };
+        const syrkWorker = struct {
+            fn run(c: SyrkCtx, tid: usize, n_t: usize) void {
+                const V = @Vector(8, f32);
+                var r = c.p_end + tid;
+                while (r < c.k) : (r += n_t) {
+                    const row_r = c.wf[r * c.k ..];
+                    var t = c.p;
+                    while (t + 4 <= c.p_end) : (t += 4) {
+                        const r0 = c.wf[(t + 0) * c.k ..];
+                        const r1 = c.wf[(t + 1) * c.k ..];
+                        const r2 = c.wf[(t + 2) * c.k ..];
+                        const r3 = c.wf[(t + 3) * c.k ..];
+                        const s0: V = @splat(r0[r]);
+                        const s1: V = @splat(r1[r]);
+                        const s2: V = @splat(r2[r]);
+                        const s3: V = @splat(r3[r]);
+                        var j = r;
+                        while (j + 8 <= c.k) : (j += 8) {
+                            var acc: V = row_r[j..][0..8].*;
+                            acc -= s0 * @as(V, r0[j..][0..8].*);
+                            acc -= s1 * @as(V, r1[j..][0..8].*);
+                            acc -= s2 * @as(V, r2[j..][0..8].*);
+                            acc -= s3 * @as(V, r3[j..][0..8].*);
+                            row_r[j..][0..8].* = acc;
+                        }
+                        while (j < c.k) : (j += 1) {
+                            row_r[j] -= r0[r] * r0[j] + r1[r] * r1[j] + r2[r] * r2[j] + r3[r] * r3[j];
+                        }
+                    }
+                    while (t < c.p_end) : (t += 1) {
+                        const rt = c.wf[t * c.k ..];
+                        const st = rt[r];
+                        const sv: V = @splat(st);
+                        var j = r;
+                        while (j + 8 <= c.k) : (j += 8) {
+                            const vr: V = row_r[j..][0..8].*;
+                            const vt: V = rt[j..][0..8].*;
+                            row_r[j..][0..8].* = vr - sv * vt;
+                        }
+                        while (j < c.k) : (j += 1) row_r[j] -= st * rt[j];
+                    }
+                }
+            }
+        }.run;
+        if (nt <= 1) {
+            syrkWorker(sctx, 0, 1);
+        } else {
+            var threads: [16]std.Thread = undefined;
+            var spawned: usize = 0;
+            for (1..nt) |tid| {
+                threads[spawned] = std.Thread.spawn(.{}, syrkWorker, .{ sctx, tid, nt }) catch {
+                    syrkWorker(sctx, tid, nt);
+                    continue;
+                };
+                spawned += 1;
+            }
+            syrkWorker(sctx, 0, nt);
+            for (threads[0..spawned]) |th| th.join();
+        }
+    }
+    return true;
+}
 
 /// Fast FP32 Accelerate NEWLAPACK Cholesky + block-LDL^T U directly from GPU-rotated FP32 H_rot.
 pub fn trySolveBlockLdlF32Direct(
@@ -34,7 +161,7 @@ pub fn trySolveBlockLdlF32DirectWithWeights(
     k: usize,
     init_damp: f64,
 ) bool {
-    if (builtin.os.tag != .macos or k < 512 or k > std.math.maxInt(c_int)) return false;
+    if (k < 512 or (k % 32) != 0) return false;
     const total = k * k;
     if (h_rot_in.len != total or work_f32.len < total or u_out.len < total) return false;
     const wf = work_f32[0..total];
@@ -43,12 +170,7 @@ pub fn trySolveBlockLdlF32DirectWithWeights(
     const diag_add: f32 = @floatCast(init_damp * mean_diag);
     for (0..k) |i| wf[i * k + i] += diag_add;
 
-    const uplo: u8 = 'L';
-    const n: c_int = @intCast(k);
-    const lda: c_int = n;
-    var info: c_int = 0;
-    @"spotrf$NEWLAPACK"(&uplo, &n, wf.ptr, &lda, &info);
-    if (info != 0) return false;
+    if (!choleskyUpperF32(wf, k)) return false;
 
     const min_piv: f32 = @floatCast(1.0e-4 * @sqrt(mean_diag));
     for (0..k) |i| {
@@ -165,7 +287,7 @@ pub fn trySolveBlockLdlF32FastWithWeights(
     k: usize,
     init_damp: f64,
 ) bool {
-    if (builtin.os.tag != .macos or k < 512 or k > std.math.maxInt(c_int)) return false;
+    if (k < 512 or (k % 32) != 0) return false;
     const total = k * k;
     if (h_rot_in.len != total or work_f32.len < total or u_out.len < total) return false;
     const wf = work_f32[0..total];
@@ -174,12 +296,7 @@ pub fn trySolveBlockLdlF32FastWithWeights(
     const diag_add: f32 = @floatCast(init_damp * mean_diag);
     for (0..k) |i| wf[i * k + i] += diag_add;
 
-    const uplo: u8 = 'L';
-    const n: c_int = @intCast(k);
-    const lda: c_int = n;
-    var info: c_int = 0;
-    @"spotrf$NEWLAPACK"(&uplo, &n, wf.ptr, &lda, &info);
-    if (info != 0) return false;
+    if (!choleskyUpperF32(wf, k)) return false;
 
     const min_piv: f32 = @floatCast(1.0e-4 * @sqrt(mean_diag));
     for (0..k) |i| {
