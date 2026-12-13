@@ -225,6 +225,24 @@ pub fn Gpu(comptime C: type) type {
             }
             try g.projection.?.encode(g.backend.stream, p, try view(Projection.View, &x), raw(Projection.View, &w.weight), raw(Projection.View, &w.scales), raw(Projection.View, &w.biases), try view(Projection.View, &y));
         }
+        /// Place one BF16 product in the packed columns with a single stream-ordered copy.
+        pub fn packColumns(g: *Self, y: Tensor, out: Tensor, col: usize) !void {
+            if (y.kind != .bf16 or out.kind != .bf16 or y.rows != out.rows or col > out.width or y.width > out.width - col) return error.Qwen4ProjectionShape;
+            try g.backend.enter();
+            const src = try g.range(y.buffer, y.offset, try y.bytes());
+            const dst = try g.range(out.buffer, out.offset, try out.bytes());
+            const copy: C.abi.Memcpy2D = .{
+                .src = src.address,
+                .src_pitch = y.width * 2,
+                .dst = dst.address,
+                .dst_x = col * 2,
+                .dst_pitch = out.width * 2,
+                .width = y.width * 2,
+                .height = y.rows,
+            };
+            const d = g.backend.driver;
+            try d.check(d.api.cuMemcpy2DAsync_v2(&copy, g.backend.stream.handle), "Qwen4 projection pack");
+        }
         fn hcnWeight(w: Model.Matrix) bool {
             const p = w.params;
             return w.exl3_halves == 0 and p.group == 64 and (p.format == .bf16 or (p.format == .mlx8 and p.scale_kind == .bf16));
