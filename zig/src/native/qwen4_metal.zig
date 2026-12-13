@@ -89,6 +89,7 @@ const P = struct {
     }
     pub fn close(p: *Self) !void {
         try p.commands.deinit();
+        p.storage.deinit();
         p.storage.queue.deinit();
         p.storage.device.deinit();
         const a = p.a;
