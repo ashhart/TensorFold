@@ -76,6 +76,7 @@ pub const Sets = struct {
     qsa_cl: *@import("contract_qsa_select_cl.zig").Set,
     fitq: *@import("contract_fitq_run.zig").Set,
     qmmf_quarter: *@import("contract_qmmf_quarter.zig").Set,
+    nvfp4_w4a4: *@import("contract_nvfp4_w4a4.zig").Set,
     exl3_mul1_k8: *@import("contract_exl3_mul1_k8.zig").Set,
     exl3_mul1_rot: *@import("contract_exl3_mul1_rot.zig").Set,
     exl3_mul1_prompt: *@import("contract_exl3_mul1_prompt.zig").Set,
@@ -251,6 +252,8 @@ pub const Sets = struct {
         errdefer exl3_mul1_rot.deinit();
         errdefer exl3_mul1_k8.deinit();
         const exl3_mul1_prompt = try @import("contract_exl3_mul1_prompt.zig").Set.init(gpu, s, a, list);
+        errdefer exl3_mul1_prompt.deinit();
+        const nvfp4_w4a4 = try @import("contract_nvfp4_w4a4.zig").Set.init(gpu, s, a, list);
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
@@ -317,6 +320,7 @@ pub const Sets = struct {
             .qsa_cl = qsa_cl,
             .fitq = fitq,
             .qmmf_quarter = qmmf_quarter,
+            .nvfp4_w4a4 = nvfp4_w4a4,
             .exl3_mul1_k8 = exl3_mul1_k8,
             .exl3_mul1_rot = exl3_mul1_rot,
             .exl3_mul1_prompt = exl3_mul1_prompt,
@@ -325,6 +329,7 @@ pub const Sets = struct {
     }
 
     pub fn deinit(sets: Sets) void {
+        sets.nvfp4_w4a4.deinit();
         sets.exl3_mul1_prompt.deinit();
         sets.exl3_mul1_rot.deinit();
         sets.exl3_mul1_k8.deinit();

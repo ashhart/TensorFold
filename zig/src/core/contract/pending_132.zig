@@ -14,7 +14,9 @@ pub fn lookup(name: []const u8, release: limits.Nvcc) ?[limits.sms.len]limits.Us
     }
     if (release.major == 13 and release.minor == 3) {
         const measured = @import("measurements/qwen_lanes_133.zig").records ++
-            @import("measurements/pending_133.zig").records ++ @import("measurements/uocr_133.zig").records;
+            @import("measurements/pending_133.zig").records ++
+            @import("measurements/uocr_133.zig").records ++
+            @import("nvfp4_w4a4_records.zig").cuda_133;
         for (measured) |r|
             if (std.mem.eql(u8, r.name, name)) return r.usage;
     }

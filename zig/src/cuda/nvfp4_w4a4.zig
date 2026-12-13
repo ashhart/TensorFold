@@ -25,6 +25,19 @@ pub const symbols = struct {
     pub const down_f32: [:0]const u8 = "tf_nvfp4_w4a4_down_f32_sm120";
 };
 
+pub const env_prefill: [:0]const u8 = "TF_FLASHNEXT_W4A4_PREFILL";
+pub const env_up_only: [:0]const u8 = "TF_FLASHNEXT_W4A4_UP_ONLY";
+
+/// Strict reader for TF_FLASHNEXT_W4A4_PREFILL (default off, refuses blank and invalid text).
+pub fn prefillEnabled() !bool {
+    return @import("sys").environment.read(bool, "TF_FLASHNEXT_W4A4_PREFILL", false);
+}
+
+/// Strict reader for TF_FLASHNEXT_W4A4_UP_ONLY (default off, refuses blank and invalid text).
+pub fn upOnlyEnabled() !bool {
+    return @import("sys").environment.read(bool, "TF_FLASHNEXT_W4A4_UP_ONLY", false);
+}
+
 /// The first SM number with the instruction (sm_120a and sm_121a).
 pub const min_capability = 120;
 /// Active rows from which the tiles beat the FACT tiles' weight reads.

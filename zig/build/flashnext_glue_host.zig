@@ -63,4 +63,8 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, fa
     const w4a4_run = b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"w4a4:"} }));
     b.step("test-nvfp4-w4a4-host", "NVFP4 W4A4 expert tiles: quantizer, fragment and scale layout against the real packer, launch ABI, without a GPU").dependOn(&w4a4_run.step);
     all.dependOn(&w4a4_run.step);
+    const w4a4_contract = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_nvfp4_w4a4_host.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core } } });
+    const w4a4_contract_run = b.addRunArtifact(b.addTest(.{ .root_module = w4a4_contract }));
+    b.step("test-nvfp4-w4a4-contract-host", "W4A4 CUDA contract compile, compiler-bound nvcc 13.3 records and Gate 4 stress witness without a GPU").dependOn(&w4a4_contract_run.step);
+    all.dependOn(&w4a4_contract_run.step);
 }

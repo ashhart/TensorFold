@@ -120,7 +120,8 @@ pub const cuda_pending = @import("nvfp4_prefill_records.zig").records ++
     @import("h3_image_cuda_records.zig").records ++
     @import("dense_rows_cuda_pending.zig").records ++
     @import("dots_mocr_cuda_records.zig").pending ++
-    @import("gdn_vsplit_records.zig").records;
+    @import("gdn_vsplit_records.zig").records ++
+    @import("nvfp4_w4a4_records.zig").records;
 pub const metal_before = @import("fsr_records.zig").metal ++
     @import("tfq3_records.zig").metal ++
     @import("scale_index_records.zig").metal ++
@@ -245,7 +246,6 @@ pub const all_cuda = @import("qmmf_prompt_records.zig").records ++
     @import("gb10_many_records.zig").records ++
     @import("nvfp4_tile_pending.zig").records ++
     @import("nvfp4_fact128_pending.zig").records ++
-    @import("nvfp4_w4a4_records.zig").records ++
     landed_cuda ++
     dsv41_pending ++
     @import("dsv41_release_records.zig").cuda ++
