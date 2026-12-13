@@ -13,23 +13,44 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         const Mock = struct {
             var calls: usize = 0;
-            fn launch(_: cuda.abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: cuda.abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
+            var front_grid_x: c_uint = 0;
+            fn launch(_: cuda.abi.Function, gx: c_uint, _: c_uint, gz: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: cuda.abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
                 calls += 1;
+                if (gz > 1 and front_grid_x == 0) front_grid_x = gx;
                 return 0;
             }
         };
 
-        const Scratch = struct { proj: u64, gq: u64 = 0x10000, gk: u64 = 0x20000, gv: u64 = 0x30000, ggb: u64 = 0x40000, ys: u64 = 0x50000 };
+        const Scratch = struct {
+            proj: u64,
+            gdn_lanes: u64 = 0x90000,
+            gq: u64 = 0x10000,
+            gk: u64 = 0x20000,
+            gv: u64 = 0x30000,
+            ggb: u64 = 0x40000,
+            ys: u64 = 0x50000,
+            host_buf: [parts.gdn_lanes_bytes]u8 align(8) = @splat(0),
+            pub fn hostGdnLanes(s: *Scratch) []u8 {
+                return &s.host_buf;
+            }
+        };
         const Kernels = struct { pdl: bool = false, lanes_keep: cuda.Function, lanes_front: cuda.Function, lanes_chain: cuda.Function, lanes_shift: cuda.Function };
         const Collective = struct { id: u32 = 0 };
 
-        /// What once() reads of a batch.Pass: lanes, projection rows, kernels, stream, model.
+        /// What stage() and once() read of a batch.Pass: lanes, scratch, kernels, stream, model.
         const Pass = struct {
             lanes: []const parts.Lane,
-            s: Scratch,
+            s: *Scratch,
             k: Kernels,
             stream: cuda.Stream,
-            m: struct { collective: ?*const Collective = null } = .{},
+            m: struct { collective: ?*const Collective = null, layers: []const Layer },
+            gdn_lanes_staged: bool = false,
+            gdn_lanes_widest: usize = 0,
+            gdn_lanes_keeps: u64 = 0,
+            uploads: usize = 0,
+            pub fn upload(self: *Pass, _: u64, _: []const u8) !void {
+                self.uploads += 1;
+            }
         };
 
         var history: [2]i64 = .{ 0, 0 };
@@ -48,67 +69,88 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return out;
         }
 
-        fn pass(d: *const cuda.Driver, ls: []const parts.Lane, proj: u64) Pass {
+        fn pass(d: *const cuda.Driver, sc: *Scratch, ls: []const parts.Lane, layers: []const Layer, proj: u64) Pass {
+            sc.proj = proj;
             const f: cuda.Function = .{ .d = d, .handle = @ptrFromInt(1) };
-            return .{ .lanes = ls, .s = .{ .proj = proj }, .k = .{ .lanes_keep = f, .lanes_front = f, .lanes_chain = f, .lanes_shift = f }, .stream = .{ .d = d, .handle = null } };
+            return .{ .lanes = ls, .s = sc, .k = .{ .lanes_keep = f, .lanes_front = f, .lanes_chain = f, .lanes_shift = f }, .stream = .{ .d = d, .handle = null }, .m = .{ .layers = layers } };
         }
 
-        /// once() on `p` answers `took` and launches `launches` kernels.
-        fn expectOnce(p: *const Pass, lw: *const Layer, took: bool, launches: usize) !void {
+        /// stage() + once() on `p` answers `took` and launches `launches` kernels.
+        fn expectOnce(p: *Pass, lw: *const Layer, took: bool, launches: usize) !void {
             Mock.calls = 0;
+            Mock.front_grid_x = 0;
+            p.gdn_lanes_staged = try lanes.stage(p);
+            try t.expectEqual(took, p.gdn_lanes_staged);
+            try t.expectEqual(@as(usize, if (took) 1 else 0), p.uploads);
             try t.expectEqual(took, try lanes.once(p, lw, 0, 0));
             try t.expectEqual(launches, Mock.calls);
         }
 
-        test "lanes' DeltaNet steps: one launch a step when the round fits, nothing launched when it falls back" {
+        test "lanes' DeltaNet steps: device-staged descriptors, <=8-row grid bucketing, and negative controls" {
             var d: cuda.Driver = undefined;
             d.api.cuLaunchKernel = Mock.launch;
             var lw: Layer = undefined;
             @memset(std.mem.asBytes(&lw), 0);
+            lw.linear = true;
             lw.heads = .full;
+            const layers = [_]Layer{lw};
+            const sc = try t.allocator.create(Scratch);
+            defer t.allocator.destroy(sc);
+            sc.* = .{ .proj = 0x400000 };
             var conv: [lanes.gdn_lanes_max + 1]cuda.DeviceBuffer = undefined;
             var state: [lanes.gdn_lanes_max + 1]cuda.DeviceBuffer = undefined;
             var ls: [lanes.gdn_lanes_max + 1]parts.Lane = undefined;
             _ = env.unsetenv("TF_FLASHNEXT_GDN_LANES");
 
-            // controls: the counter sees the launches, from two lanes up to the most the lane table holds
+            // controls: 2 lanes up to gdn_lanes_max (32), <=8 rows bucketed to 8, >8 rows exact
             for ([_]usize{ 2, 3, lanes.gdn_lanes_max }) |n| {
-                const p = pass(&d, round(&d, &conv, &state, ls[0..n], 9, null), 0x400000);
-                try expectOnce(&p, &lw, true, 3); // front, chain, shift: nothing to keep
+                var p = pass(&d, sc, round(&d, &conv, &state, ls[0..n], 5, null), &layers, 0x400000);
+                try expectOnce(&p, &lw, true, 3);
+                try t.expectEqual(@as(c_uint, 8), Mock.front_grid_x);
             }
+            var p9 = pass(&d, sc, round(&d, &conv, &state, ls[0..2], 9, null), &layers, 0x400000);
+            try expectOnce(&p9, &lw, true, 3);
+            try t.expectEqual(@as(c_uint, 9), Mock.front_grid_x);
             var keep: parts.Keep = .{};
             keep.layers[0] = .{ .proj = 0x600000, .hist = 0x700000, .state_out = 0x800000 };
-            const kept = pass(&d, round(&d, &conv, &state, ls[0..2], 9, &keep), 0x400000);
-            try expectOnce(&kept, &lw, true, 4); // and the rollback copies
+            var kept = pass(&d, sc, round(&d, &conv, &state, ls[0..2], 9, &keep), &layers, 0x400000);
+            try expectOnce(&kept, &lw, true, 4);
+            try t.expectEqual(@as(u64, 1), kept.gdn_lanes_keeps);
 
-            // fallbacks: false and no launch, so the caller's lane loop runs the round as before
-            const one = pass(&d, round(&d, &conv, &state, ls[0..1], 9, null), 0x400000);
-            try expectOnce(&one, &lw, false, 0); // one lane (a single stream's round) keeps the per-lane launches
-            const one_kept = pass(&d, round(&d, &conv, &state, ls[0..1], 9, &keep), 0x400000);
-            try expectOnce(&one_kept, &lw, false, 0); // with its rollback copies too
-            const many = pass(&d, round(&d, &conv, &state, ls[0 .. lanes.gdn_lanes_max + 1], 9, null), 0x400000);
-            try expectOnce(&many, &lw, false, 0); // 17 lanes
-            const wide = pass(&d, round(&d, &conv, &state, ls[0..2], 64, null), 0x400000);
-            try expectOnce(&wide, &lw, false, 0); // a lane of 64 rows (its chain takes fn_gdn_chain_tpr)
-            const odd = pass(&d, round(&d, &conv, &state, ls[0..2], 9, null), 0x400008);
-            try expectOnce(&odd, &lw, false, 0); // projection rows not 16-byte aligned
+            // fallbacks & negative controls: false and 0 launches
+            var one = pass(&d, sc, round(&d, &conv, &state, ls[0..1], 9, null), &layers, 0x400000);
+            try expectOnce(&one, &lw, false, 0);
+            var one_kept = pass(&d, sc, round(&d, &conv, &state, ls[0..1], 9, &keep), &layers, 0x400000);
+            try expectOnce(&one_kept, &lw, false, 0);
+            var many = pass(&d, sc, round(&d, &conv, &state, ls[0 .. lanes.gdn_lanes_max + 1], 9, null), &layers, 0x400000);
+            try expectOnce(&many, &lw, false, 0);
+            var wide = pass(&d, sc, round(&d, &conv, &state, ls[0..2], 64, null), &layers, 0x400000);
+            try expectOnce(&wide, &lw, false, 0);
+            var odd = pass(&d, sc, round(&d, &conv, &state, ls[0..2], 9, null), &layers, 0x400008);
+            try expectOnce(&odd, &lw, false, 0);
             var odd_keep = keep;
             odd_keep.layers[0].hist = 0x700004;
-            const odd_hist = pass(&d, round(&d, &conv, &state, ls[0..2], 9, &odd_keep), 0x400000);
-            try expectOnce(&odd_hist, &lw, false, 0); // a keep buffer not 16-byte aligned
+            var odd_hist = pass(&d, sc, round(&d, &conv, &state, ls[0..2], 9, &odd_keep), &layers, 0x400000);
+            try expectOnce(&odd_hist, &lw, false, 0);
+            var bad_log = keep;
+            bad_log.layers[0].log = 0x900000;
+            bad_log.layers[0].state_out = 0;
+            var bad_log_p = pass(&d, sc, round(&d, &conv, &state, ls[0..2], 4, &bad_log), &layers, 0x400000);
+            try t.expectError(error.UnexpectedTensor, lanes.stage(&bad_log_p));
             const collective: Collective = .{};
-            var tp = pass(&d, round(&d, &conv, &state, ls[0..2], 9, null), 0x400000);
+            var tp = pass(&d, sc, round(&d, &conv, &state, ls[0..2], 9, null), &layers, 0x400000);
             tp.m.collective = &collective;
-            try expectOnce(&tp, &lw, false, 0); // tensor parallel keeps the lane loop
+            try expectOnce(&tp, &lw, false, 0);
             var half = lw;
             half.heads = .half;
-            const halved = pass(&d, round(&d, &conv, &state, ls[0..2], 9, null), 0x400000);
-            try expectOnce(&halved, &half, false, 0); // a rank's half of the heads: these kernels have no twin
+            const half_layers = [_]Layer{half};
+            var halved = pass(&d, sc, round(&d, &conv, &state, ls[0..2], 9, null), &half_layers, 0x400000);
+            try expectOnce(&halved, &half, false, 0);
 
             _ = env.setenv("TF_FLASHNEXT_GDN_LANES", "0", 1);
             defer _ = env.unsetenv("TF_FLASHNEXT_GDN_LANES");
-            const off = pass(&d, round(&d, &conv, &state, ls[0..2], 9, null), 0x400000);
-            try expectOnce(&off, &lw, false, 0); // switched off
+            var off = pass(&d, sc, round(&d, &conv, &state, ls[0..2], 9, null), &layers, 0x400000);
+            try expectOnce(&off, &lw, false, 0);
         }
     };
 }

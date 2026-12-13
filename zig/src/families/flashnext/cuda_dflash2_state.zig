@@ -9,6 +9,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const mtp_bytes = @import("cuda_mtp_bytes.zig").NS(S);
         const draw_batch = @import("cuda_draw_batch.zig").NS(S);
         const cfg = @import("cuda_dflash2_config.zig");
+        const ops = @import("cuda_dflash2_ops.zig");
         const weights_mod = @import("cuda_dflash2_weights.zig");
 
         pub const absorb_rows: usize = 256;
@@ -17,9 +18,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const layer_ring_bytes: usize = cfg.ring_size * cfg.kv_width * 2;
 
         const scratch_fields = [_][]const u8{
-            "ids",  "meta", "resid", "x",    "xc", "dyn", "q_raw",  "k_raw", "v_raw", "q",   "kb",  "vb",  "part",
-            "attn", "y",    "yc",    "gate", "up", "act", "logits", "hid",   "tval",  "tid", "seq", "fcx", "hctx",
-            "ck",   "cv",
+            "ids",  "meta",    "sample",          "resid",            "x",  "xc",  "dyn",    "q_raw", "k_raw", "v_raw", "q",   "kb",  "vb",   "part",
+            "attn", "y",       "yc",              "gate",             "up", "act", "logits", "hid",   "tval",  "tid",   "seq", "fcx", "hctx", "ck",
+            "cv",   "taps_in", "absorb_rows_dev", "absorb_rings_dev",
         };
 
         pub fn scratchSizes() [scratch_fields.len]usize {
@@ -30,6 +31,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return .{
                 n * 4,
                 32,
+                @sizeOf(ops.SampleParam),
                 n * cfg.hidden * 4,
                 n * cfg.hidden * bf,
                 n * cfg.hidden * bf,
@@ -56,6 +58,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 a * cfg.hidden * bf,
                 a * cfg.kv_width * bf,
                 a * cfg.kv_width * bf,
+                a * tap_row_bytes,
+                a * @sizeOf(ops.AbsorbRow),
+                ops.max_absorb_lanes * @sizeOf(ops.AbsorbRings),
             };
         }
 
@@ -93,6 +98,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const Scratch = struct {
             ids: cuda.DeviceBuffer,
             meta: cuda.DeviceBuffer,
+            sample: cuda.DeviceBuffer,
             resid: cuda.DeviceBuffer,
             x: cuda.DeviceBuffer,
             xc: cuda.DeviceBuffer,
@@ -119,6 +125,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             hctx: cuda.DeviceBuffer,
             ck: cuda.DeviceBuffer,
             cv: cuda.DeviceBuffer,
+            taps_in: cuda.DeviceBuffer,
+            absorb_rows_dev: cuda.DeviceBuffer,
+            absorb_rings_dev: cuda.DeviceBuffer,
             qmm_part: cuda.DeviceBuffer,
 
             pub fn init(d: *const cuda.Driver, need_qmm_part: bool) !Scratch {
