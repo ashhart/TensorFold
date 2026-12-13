@@ -98,6 +98,7 @@ pub const Config = config.Config;
 pub const Problem = config.Problem;
 test {
     _ = @import("frames_constructor_test.zig");
+    _ = @import("cuda_exl3_lane.zig");
     _ = @import("moe_quant.zig");
     _ = @import("metal_tfq6_plan.zig");
     _ = limits_sources;
