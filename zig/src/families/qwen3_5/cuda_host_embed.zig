@@ -176,7 +176,7 @@ fn measureTfq5(e: anytype, io: std.Io, ctx: *const cuda.Context, ck: anytype, fi
     return tfq5w.measure(e, ck);
 }
 
-/// FITQ's arena bytes; its bf16 embedding goes to mapped host memory by the same rule as TFQ5's.
+/// FITQ's arena bytes; the bf16 embedding is host-mapped when arena, kit plan and startup work overflow the card.
 fn measureFitq(e: anytype, io: std.Io, ctx: *const cuda.Context, ck: anytype, fit: ?Fit) !usize {
     const tfq5w = @import("cuda_tfq5_weights.zig");
     const bytes = try tfq5w.measure(e, ck);
@@ -187,7 +187,9 @@ fn measureFitq(e: anytype, io: std.Io, ctx: *const cuda.Context, ck: anytype, fi
         const stream = e.streamBytes(f.context);
         const beside = if (f.drafter) |dir| try drafter(e, io, dir) else 0;
         const pending = try startupPending(e, f);
-        const required = @as(u64, @intCast(bytes)) +| @as(u64, @intCast(pending)) +| generic_overhead +| @as(u64, @intCast(stream)) +| beside;
+        const sms: u32 = @intCast(@max(try ctx.attribute(.multiprocessor_count), 1)); // FITQ loader SM count
+        const kit = try @import("cuda_fitq_storage.zig").Plan.of(ck.fitq orelse return error.MissingFitq, @import("cuda_solo.zig").passRows(e), sms);
+        const required = kit.required(bytes, generic_overhead, @as(u64, @intCast(pending)) +| @as(u64, @intCast(stream)) +| beside);
         if (f.residency == .auto and !shouldMap(unified, .auto, f.room, required)) return bytes;
         if (!(try allocateHost(e, f, e.g.vocab * e.g.hidden * 2, "FITQ"))) return bytes;
         return tfq5w.measure(e, ck);
@@ -401,5 +403,5 @@ test "automatic offload follows startup and speculative peaks even when offload 
     const mtp_peak = requiredBytes(100, 10, 20, 0, 25, 0, 80, 60);
     try std.testing.expect(mtp_peak > 100 + 10 + 20 + 25 + generic_overhead);
     try std.testing.expect(shouldMap(false, .auto, 200, mtp_peak));
-    try std.testing.expect(shouldMap(false, .auto, 1, 1000)); // host copy is useful even if this context still cannot fit
+    try std.testing.expect(shouldMap(false, .auto, 1, 1000)); // host copy helps even if context cannot fit
 }
