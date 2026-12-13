@@ -19,6 +19,30 @@ pub fn normalize(a: Allocator, value: Value, schema: Value) Allocator.Error!Valu
     };
 }
 
+/// Property `value` under its `schema`, normalized only where `normalize` would reach it from the tool's `root`.
+pub fn member(a: Allocator, value: Value, root: Value, schema: Value) Allocator.Error!Value {
+    const kind = admits(root) orelse return value;
+    const properties = root.get("properties") orelse return value;
+    if (!std.mem.eql(u8, kind, "object") or properties != .object) return value;
+    var pass = Pass{ .a = a, .nodes = 1 };
+    return pass.walk(value, schema, 1) catch |e| switch (e) {
+        error.Limit => value,
+        error.OutOfMemory => error.OutOfMemory,
+    };
+}
+
+/// The one direct type ("object" if absent); null for refs, combinators, enums, type lists and tuples.
+fn admits(schema: Value) ?[]const u8 {
+    if (schema != .object) return null;
+    for ([_][]const u8{ "$ref", "oneOf", "anyOf", "allOf", "not", "if", "then", "else", "enum", "const", "prefixItems", "additionalItems" }) |key|
+        if (schema.has(key)) return null;
+    if (schema.get("items")) |items| {
+        if (items == .array) return null;
+    }
+    const kind = schema.get("type") orelse return "object";
+    return if (kind == .string) kind.string else null;
+}
+
 const Pass = struct {
     a: Allocator,
     nodes: usize = 0,
@@ -31,12 +55,8 @@ const Pass = struct {
 
     fn walk(p: *Pass, original: Value, schema: Value, depth: usize) Error!Value {
         try p.tick(depth);
-        if (schema != .object) return original;
-        for ([_][]const u8{ "$ref", "oneOf", "anyOf", "allOf", "not", "if", "then", "else", "enum", "const" }) |key|
-            if (schema.has(key)) return original;
+        const type_name = admits(schema) orelse return original;
         const kind = schema.get("type");
-        if (kind != null and kind.? != .string) return original;
-        const type_name = if (kind) |k| k.string else "object";
         var value = original;
         if (value == .string and !std.mem.eql(u8, type_name, "string")) {
             value = (try p.quoted(value.string, depth)) orelse return original;
