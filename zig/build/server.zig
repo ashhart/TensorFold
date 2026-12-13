@@ -177,6 +177,9 @@ pub fn testImports(b: *std.Build, m: *std.Build.Module, target: std.Build.Resolv
 
 /// Tool parsing and actual chat visibility checks share the aggregate's real modules.
 pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Build.Module, all: *std.Build.Step) void {
+    const media = b.step("test-media-prefix-host", "Full media cache identities and literal template markers without devices");
+    media.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "media prefix:", "image_key.", "images_video_marker_test.", "audio." } })).step);
+    media.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server.import_table.get("engine_api").?, .filters = &.{ "media prefix:", "queued cache:" } })).step);
     b.step("test-qwen4-release-assets-host", "Pinned Qwen4 release tokenizer assets and named refusals").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"Qwen4 release assets:"} })).step);
     const pool_after_warmup = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "CUDA pool after warmup:", "profile line:", "stable profile:", "capability audit: environment" } }));
     pool_after_warmup.has_side_effects = true;
