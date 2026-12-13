@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+qwen4(metal): add batched QSA, PLE, GDN, C=32/64 route+bucket, and 1x-W dense EXL3 decode
+
 hip(contract): add compiler-bound gfx942 CDNA3 wave64 resource records and live limits gate
 
 flashnext(hip): load and serve EXL3 checkpoints behind strict opt-in TF_FLASHNEXT_HIP_EXL3 (thanks @jayleaton)
