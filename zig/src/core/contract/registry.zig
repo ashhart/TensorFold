@@ -263,6 +263,8 @@ pub fn usageFor(r: CudaRecord, release: ?limits.Nvcc) [limits.sms.len]U {
 }
 /// Restored Qwen launches, and Ripple's unmeasured ones, retain a pending entry wherever a compiler receipt is absent.
 pub const cuda_pending = joins.cuda_pending ++ @import("qwen_prompt_stages2_records.zig").cuda;
+/// Optional SM121 archive, separate from the default fatbins. test-dspark16-contract reads its cubin.
+pub const dspark16 = @import("dspark16_records.zig");
 /// Gate 5's planted CUDA controls: a launch past its __launch_bounds__, one needing more registers than a block has.
 pub const cuda_controls = [_]CudaRecord{
     .{ .launch = .{ .name = "control: past its bounds", .symbol = "tf_ctl_bounded", .image = "contract_controls", .threads = 512 }, .usage = .{ .{ .regs = 10, .static = 0, .bound = 256 }, .{ .regs = 10, .static = 0, .bound = 256 }, .{ .regs = 10, .static = 0, .bound = 256 }, .{ .regs = 10, .static = 0, .bound = 256 }, .{ .regs = 10, .static = 0, .bound = 256 } } },
@@ -486,6 +488,8 @@ test "the registered launches fit every Apple family and every SM, and each plan
     try std.testing.expectEqual(@as(usize, 0), try checkMetal(a, &metal, false));
     for (metal_controls) |l| try std.testing.expect(try checkMetal(a, &.{l}, true) > 0);
     try std.testing.expectEqual(@as(usize, 0), try checkCuda(a, &cuda, false));
+    try std.testing.expectEqual(@as(usize, 0), try checkCuda(a, &dspark16.cuda, false));
+    try std.testing.expectEqual(@as(usize, 1), try checkCuda(a, &.{dspark16.control}, true));
     for (cuda_controls) |r| try std.testing.expect(try checkCuda(a, &.{r}, true) > 0);
 }
 const paging = @import("paging_pending.zig");

@@ -47,7 +47,7 @@ int main(int argc,char** argv) try {
           int hist[5]={198,892+pos,100,210+block,112};
           int out[16]={};
           p.propose(pos,block,hist,emb,emb+W,out);
-          set_pos<<<1,1,0,s>>>(r->pos,pos,0);
+          tf_ds16_set_pos<<<1,1,0,s>>>(r->pos,pos,0);
           ck(cudaMemcpyAsync(r->initial,hist,sizeof hist,cudaMemcpyHostToDevice,s));
           ref.enqueue_drafter_step(block,0,0,0,0,0,nullptr,nullptr,nullptr,false,1,1,0);
           ck(cudaStreamSynchronize(s));

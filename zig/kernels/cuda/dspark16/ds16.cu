@@ -29,11 +29,15 @@ void size_check(const std::string& path, const char* name, off_t bytes) {
     struct stat st{};
     require(!stat((path+"/"+name).c_str(),&st) && S_ISREG(st.st_mode) && st.st_size==bytes, name);
 }
-__global__ void fill_embeddings(const B* a, const B* m, B* out) {
+}
+
+extern "C" __global__ void tf_ds16_fill_embeddings(const B* a, const B* m, B* out) {
     int i=threadIdx.x;
     reinterpret_cast<uint4*>(out+blockIdx.x*W)[i]=reinterpret_cast<const uint4*>(blockIdx.x ? m : a)[i];
 }
-__global__ void set_pos(int* to,int p,int first) { to[0]=p; to[1]=first; }
+extern "C" __global__ void tf_ds16_set_pos(int* to,int p,int first) { to[0]=p; to[1]=first; }
+
+namespace {
 struct Work {
     B k[5][R*256],v[5][R*256];
     B fc[768*W],hc[768*W],qkv[768*512];
@@ -106,7 +110,7 @@ struct DS {
     void absorb(int base,int n,const B* taps,const B* hc4){
         require(n>0&&n<=768&&base>=0&&base<=Context-n&&taps&&hc4,"invalid absorb geometry");
         if(base!=end) lo=base;
-        set_pos<<<1,1,0,stream>>>(d->pos,base,lo);
+        tf_ds16_set_pos<<<1,1,0,stream>>>(d->pos,base,lo);
         if(n<=24) {
             launch_had32_prerot(taps,d->prerot,n,10240,stream);
             launch_dense_3bit_had32_bf16(d->prerot,w.fc_w_q3,w.fc_w_s3,d->fc,n,W,10240,W,W,
@@ -142,7 +146,7 @@ struct DS {
         dflash2_conv_finish_res_norm_k<<<n,256,0,stream>>>(d->out,d->sk3,kernel,d->dyn,d->x,norm,d->norm,n,1.e-6f);
     }
     void forward(int n,const B* anchor,const B* mask) {
-        fill_embeddings<<<n,256,0,stream>>>(anchor,mask,d->x);
+        tf_ds16_fill_embeddings<<<n,256,0,stream>>>(anchor,mask,d->x);
         rmsnorm_h2048_k<<<n,256,0,stream>>>(d->x,w.layers[0].input_ln_w,d->norm,nullptr,n,1.e-6f,0.f,1.f);
         for(int i=0;i<5;i++){
             auto& l=w.layers[i];
@@ -190,7 +194,7 @@ struct DS {
         require(n>=2&&n<=16&&base>=0&&base<=Context-n&&hist&&a&&m&&out,"invalid proposal parameters");
         for(int i=0;i<5;i++)require(hist[i]>=0&&hist[i]<248320,"invalid history ID");
         if(base!=end) lo=end=base;
-        set_pos<<<1,1,0,stream>>>(d->pos,base,lo);
+        tf_ds16_set_pos<<<1,1,0,stream>>>(d->pos,base,lo);
         check(cudaMemcpyAsync(d->initial,hist,5*sizeof(int),cudaMemcpyHostToDevice,stream));
         forward(n,a,m);
         score(n-1);
