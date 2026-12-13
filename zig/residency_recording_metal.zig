@@ -165,6 +165,7 @@ pub const Record = struct {
 };
 
 pub const Buffer = struct {
+    pub fn didModifyAll(_: Buffer) void {}
     id: *Allocation,
     pub fn length(b: Buffer) usize {
         return b.id.bytes;
