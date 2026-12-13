@@ -77,7 +77,7 @@ fn check(lane_memory: bool) !void {
     var other: Box = .{};
     var t: Target = .{ .lane_memory = lane_memory, .observed = &other };
     defer t.fake.deinit();
-    var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .hidden_rows = true, .mtp = true, .speculate = true, .drafts = 7 }, 8, 7);
+    var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .hidden_rows = true, .mtp = true, .shared_costs = &.{ .{ .width = 1, .ms = 1 }, .{ .width = 32, .ms = 32 } }, .speculate = true, .drafts = 7 }, 8, 7);
     defer cfg.deinit(a);
     var clock: lanes.fake.FixedClock = .{};
     var core = lanes.Engine.init(a, &cfg, t.backend(), clock.clock());
@@ -185,7 +185,7 @@ test "the host's sink can cancel on its first delivered token before drafting" {
     vt.release = Cancel.release;
     be.vtable = &vt;
     be.first_before_draft = true;
-    var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .hidden_rows = true, .mtp = true, .speculate = true, .drafts = 7 }, 8, 7);
+    var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .hidden_rows = true, .mtp = true, .shared_costs = &.{ .{ .width = 1, .ms = 1 }, .{ .width = 32, .ms = 32 } }, .speculate = true, .drafts = 7 }, 8, 7);
     defer cfg.deinit(a);
     var clock: lanes.fake.FixedClock = .{};
     var core = lanes.Engine.init(a, &cfg, be, clock.clock());

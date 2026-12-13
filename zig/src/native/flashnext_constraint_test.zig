@@ -53,7 +53,7 @@ const Box = struct {
     }
 };
 
-const facts: lanes.Model = .{ .exact_width = 16, .gpu_tokens = true, .hidden_rows = true, .mtp = true, .speculate = true, .drafts = 8 };
+const facts: lanes.Model = .{ .exact_width = 16, .gpu_tokens = true, .hidden_rows = true, .mtp = true, .shared_costs = &.{ .{ .width = 1, .ms = 1 }, .{ .width = 32, .ms = 32 } }, .speculate = true, .drafts = 8 };
 
 fn two(target: *lanes.fake.Fake, request: *const api.Request, box: *Box) !void {
     var cfg = try lanes.Config.init(a, facts, 16, 15);
