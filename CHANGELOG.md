@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+HIP (gfx1151): vectorize TFQ6 WMMA activation staging with zero-scale tail padding and early weight scale fetches, cutting 16K/128K TTFT while preserving bit-exact output.
+
 tests: add restart regression coverage for st_dev digest-cache persistence
 
 Server: make vision image decode and byte limits configurable (@Haki0x).
