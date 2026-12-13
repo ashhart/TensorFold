@@ -42,6 +42,8 @@ pub const Options = struct {
     metal4: bool = false,
     /// TF_QWEN4_TFP6_PREFILL_ROWS: 0, or any value without Metal 4, keeps TFP6 prompt passes at 16 rows.
     tfp6_prefill_rows: usize = 0,
+    /// TF_QWEN4_WIDE_PROMPT: where Metal 4's kernels are off, TFP6 packs read prompts 128 tokens a pass.
+    wide_prompt: bool = false,
 };
 pub const Fit = struct { plan: admission.Plan, context: usize, streams: usize, cache: u64, draw: u64 };
 
@@ -101,9 +103,8 @@ pub fn fit(c: *const cfg.Config, i: Inventory, o: Options, available: u64, p: *c
         const cap_floor: usize = if (capacity > 262144) 2 else 0;
         const room_floor: usize = if (available >= @as(u64, 64) << 30) 0 else if (available >= @as(u64, 32) << 30) 1 else if (available >= @as(u64, 16) << 30) 2 else 6;
         const pw_start: usize = if (!wide_prefill) 6 else @max(cap_floor, room_floor);
-        const tfp6_pw = [_]usize{ o.tfp6_prefill_rows, 16 };
-        // pre-M5 Metal keeps every prompt pass at the 16-row state window (975-M1)
-        const tfp6_wide = tfp6_override;
+        const tfp6_pw = [_]usize{ if (tfp6_override) o.tfp6_prefill_rows else 128, 16 };
+        const tfp6_wide = tfp6_override or (o.wide_prompt and i.tfp6 and !o.metal4);
         for (if (tfp6_wide) tfp6_pw[0..] else all_pw[pw_start..]) |pw| {
             const o_pw: admission.Options = .{ .capacity = capacity, .window = 16, .prefill_window = pw, .streams = streams, .budget = available - cache - draw, .embedding = i.embedding };
             const plan = admission.Plan.make(c, .metal, try i.at(c, try admission.maxBatchRows(o_pw)), o_pw, p) catch |err| {
@@ -156,6 +157,6 @@ pub fn fitHint(a: std.mem.Allocator, io: std.Io, o: anytype, c: *const cfg.Confi
     var ignored: cfg.Problem = .{};
     const i = inventory(a, io, o.dir, c, &ignored) catch return;
     const tfp6_rows: usize = if (i.tfp6) @import("tfp6_prefill_rows.zig").read() catch 0 else 0;
-    const text = hint(&problem.fit_hint, c, i, .{ .context = o.context, .lanes = o.lanes, .lanes_fixed = o.lanes_fixed, .prompt_cache_gib = o.prompt_cache_gib, .metal4 = admission.requiresMetal4Exl3(c), .tfp6_prefill_rows = tfp6_rows }, available) catch return;
+    const text = hint(&problem.fit_hint, c, i, .{ .context = o.context, .lanes = o.lanes, .lanes_fixed = o.lanes_fixed, .prompt_cache_gib = o.prompt_cache_gib, .metal4 = admission.requiresMetal4Exl3(c), .tfp6_prefill_rows = tfp6_rows, .wide_prompt = admission.widePrompt() catch false }, available) catch return;
     problem.fit_hint_len = text.len;
 }
