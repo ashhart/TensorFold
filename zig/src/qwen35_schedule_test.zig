@@ -259,3 +259,45 @@ test "Qwen Metal twin: every output allocation failure releases earlier buffers"
     try std.testing.expectEqual(@as(usize, 0), allocations.live);
     try std.testing.expectEqual(@as(usize, 0), allocations.bytes);
 }
+
+test "Qwen Metal head pair: only a long contiguous prompt pass dispatches it; decode, verify, extraction and short keep attn_partial" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    var s = try f.scratch(16);
+    defer s.deinit();
+    var caches: [2]st.Cache = undefined;
+    for (&caches) |*cache| cache.* = try st.Cache.init(a, f.model.device, fwd.pair_context + 16);
+    defer for (&caches) |*cache| cache.deinit();
+    const tap = try f.model.device.buffer(16 * c.hidden * 2, 0);
+    defer tap.deinit();
+    const ids: [16]u32 = @splat(3);
+    const layers = c.layers / 4; // full-attention layers
+    const Pass = enum { prompt, verify, decode, partial };
+    const Case = struct { on: bool, pass: Pass, len: usize, rows: usize, paired: bool };
+    for ([_]Case{
+        .{ .on = true, .pass = .prompt, .len = fwd.pair_context - 8, .rows = 8, .paired = true },
+        .{ .on = false, .pass = .prompt, .len = fwd.pair_context - 8, .rows = 8, .paired = false }, // unset or 0
+        .{ .on = true, .pass = .prompt, .len = fwd.pair_context - 9, .rows = 8, .paired = false }, // short context
+        .{ .on = true, .pass = .prompt, .len = fwd.pair_context, .rows = 7, .paired = false }, // short segment
+        .{ .on = true, .pass = .verify, .len = fwd.pair_context, .rows = 16, .paired = false },
+        .{ .on = true, .pass = .decode, .len = fwd.pair_context, .rows = 1, .paired = false },
+        .{ .on = true, .pass = .partial, .len = fwd.pair_context, .rows = 16, .paired = false },
+    }) |case| {
+        f.model.head_pair = if (case.on) try mtl.Pipeline.init(f.model.device, try mtl.Library.fromSource(f.model.device, "", family.kernels.options()), "qwen35_head_pair", false) else null;
+        reset(&f, &caches, null);
+        caches[0].len = case.len;
+        const seg = [_]fwd.Segment{.{ .cache = &caches[0], .rows = case.rows }};
+        switch (case.pass) {
+            .prompt => try fwd.run(&f.model, &s, &seg, ids[0..case.rows], false, .last, true, &.{}),
+            .verify => try fwd.run(&f.model, &s, &seg, ids[0..case.rows], true, .all, true, &.{}),
+            .decode => try fwd.run(&f.model, &s, &seg, ids[0..case.rows], false, .all, true, &.{}),
+            .partial => try fwd.runPartial(&f.model, &s, &caches[0], ids[0..case.rows], 2, 7, tap, true),
+        }
+        try std.testing.expectEqual(@as(usize, 0), f.recorder.unsafe);
+        try std.testing.expectEqual(@as(usize, if (case.paired) layers else 0), count(&f, "qwen35_head_pair"));
+        try std.testing.expectEqual(@as(usize, if (case.paired) 0 else if (case.pass == .partial) 2 else layers), count(&f, "custom_kernel_qwen35_attn_partial_bfloat16_t_bfloat16_t_bfloat16_t_floatc_int32_t_float_float_float"));
+    }
+    try std.testing.expect(!fwd.pairs(true, true, fwd.pair_context, 16)); // a paged cache keeps the paged kernel
+    try std.testing.expect(fwd.pairs(true, false, fwd.pair_context, 16));
+}

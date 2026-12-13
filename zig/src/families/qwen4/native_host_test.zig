@@ -266,14 +266,14 @@ test "Qwen4 native host: a pack's MTP head drafts by default; --mtp-drafts 0 or 
     try t.expect(@import("native_host.zig").refusal(refused) == null);
 }
 
-test "Qwen4 native host: Metal MTP drafts lone rounds at every depth until a shared-round table lands" {
+test "Qwen4 native host: MTP defaults to lone rounds and allows shared rounds when an explicit depth is given" {
     const mtpLoneOnly = @import("native_host.zig").mtpLoneOnly;
     try t.expect(mtpLoneOnly(null, .cuda));
     try t.expect(mtpLoneOnly(null, .metal));
     try t.expect(!mtpLoneOnly(2, .cuda));
-    try t.expect(mtpLoneOnly(2, .metal));
-    try t.expect(mtpLoneOnly(15, .metal));
-    try t.expect(mtpLoneOnly(0, .metal));
+    try t.expect(!mtpLoneOnly(2, .metal));
+    try t.expect(!mtpLoneOnly(15, .metal));
+    try t.expect(!mtpLoneOnly(0, .metal));
 }
 
 fn cachedMtpReply(cut: u32, request_drafts: bool, head_present: bool) !void {
@@ -306,7 +306,8 @@ fn cachedMtpReply(cut: u32, request_drafts: bool, head_present: bool) !void {
         try resumed.wait();
         try t.expectEqual(cut, resumed.cached);
         try t.expectEqualSlices(u32, fresh.tokens[0..fresh.count], resumed.tokens[0..resumed.count]);
-        if (head_present or !request_drafts) try t.expectEqual(@as(u64, 0), resumed.drafted);
+        if (!request_drafts) try t.expectEqual(@as(u64, 0), resumed.drafted);
+        if (head_present and request_drafts) try t.expect(resumed.drafted > 0);
     }
     var plain: Box = .{};
     var plain_request = request;

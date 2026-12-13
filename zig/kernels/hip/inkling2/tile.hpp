@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/arch.hpp"
 // Inkling 2's attention tile on HIP: a wave a (row, head) pair, shared K/V tiles, the same steps on every path.
 
 #include "inkling2/zmath.hpp"
@@ -152,7 +153,7 @@ __device__ __forceinline__ void tileStep(const uint32_t* ks, const uint32_t* vs,
     const uint32_t* vcol = vs + 2 * lane;
     for (int j = live_lo - kt; j <= live_hi - kt; ++j) {
         const int from = __float_as_int(j < 32 ? pa : pb);
-        const float p = __int_as_float(__builtin_amdgcn_readlane(from, j & 31));
+        const float p = __int_as_float(__shfl(from, j & 31, 32));
         const uint32_t v0 = vcol[j * kVRow], v1 = vcol[j * kVRow + 1];
         acc[0] += p * lo16(v0);
         acc[1] += p * hi16(v0);
@@ -180,7 +181,7 @@ __device__ __forceinline__ void attnTile(Ptrs p, const Seg s, int m0, int kvh, i
     const int b_lo = c * g.chunk + sub * kSub, b_hi = b_lo + (g.split ? kSub : g.chunk) - 1;
     if (b_lo > tile_hi || b_hi < tile_lo) return;
     // a wave's pair: uniform values, so the P.V loop's bounds and readlane's lane sit in scalar registers
-    const int w = __builtin_amdgcn_readfirstlane(static_cast<int>(threadIdx.x) >> 5);
+    const int w = tf::subwave_id(static_cast<int>(threadIdx.x));
     const int lane = static_cast<int>(threadIdx.x) & 31;
     const int mr = m0 + w;
     const bool ok = mr < total;

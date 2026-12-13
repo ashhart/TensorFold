@@ -7,6 +7,7 @@
     "zig/src/families/qwen27/*.zig",
     "zig/src/families/qwen27/dflash/*.zig",
     "zig/src/native/qwen35.zig",
+    "zig/src/families/qwen3_5/model.zig",
     "zig/src/native/qwen27*.zig",
     "zig/src/native/cuda.zig",
     "zig/src/native/cuda_snaps.zig",
@@ -18,7 +19,8 @@
     "zig/src/cuda/affine4_kernels.zig",
     "zig/src/cuda/experts.zig",
     "zig/src/cuda/qmmf_half.zig",
-    "zig/src/cuda/sm120_test_override.zig"
+    "zig/src/cuda/sm120_test_override.zig",
+    "zig/src/cuda/nvfp4_prefill.zig"
   ],
   "switches": [
     {
@@ -791,6 +793,38 @@
         },
         {
           "value": "256",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_QWEN35_FORK_PREFILL",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host strict flag plus planned-store raw tail marks on the Qwen chunk grid and salted suffix lookups; Metal snapshots on device",
+      "selector": "zig/src/native/qwen35.zig:197",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_QWEN35_HEAD_PAIR",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host strict flag plus recorded production forward: paired dispatch only for long contiguous prompt passes; Metal kernel bytes on device",
+      "selector": "zig/src/families/qwen3_5/model.zig:52",
+      "alternatives": [
+        {
+          "value": "1",
           "expect": "equal"
         }
       ]
@@ -1717,6 +1751,22 @@
       "default": "0",
       "host": "device-only: paired DFlash drafter matmul twins on Metal",
       "selector": "zig/src/families/qwen27/dflash/runtime_backend.zig:128",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_QWEN35_CUDA_NVFP4_PREFILL_V2",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "test-nvfp4-prefill-host: strict flag, optional loader and recording-driver ABI; device replacement and FP64 gates remain pending",
+      "selector": "zig/src/cuda/nvfp4_prefill.zig:matmul/swiglu",
       "alternatives": [
         {
           "value": "1",

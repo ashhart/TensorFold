@@ -12,7 +12,7 @@ pub const inverse_bytes = 128 * 16 * 4;
 pub const result_bytes = 16 * 136;
 pub const topk_bytes = 16 * 16 * 136;
 pub const score_bytes = 8 * 16 * (2047 + 8) * 4;
-pub const device_bytes = inverse_bytes + result_bytes + topk_bytes + score_bytes;
+pub const device_bytes = inverse_bytes + result_bytes + topk_bytes + score_bytes + @import("dflash2_rope.zig").max_bytes;
 test "Qwen4 DFlash2 Metal source uses explicit 16/2/128 geometry and bounded argument words" {
     try std.testing.expectEqual(@as(usize, 40), @sizeOf(Attention));
     try std.testing.expectEqual(@as(usize, 24), @offsetOf(Attention, "begin"));

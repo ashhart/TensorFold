@@ -1,9 +1,13 @@
-//! A visit's narrow projections (q, gate, r, k, v) as one rotation launch and one linear launch, each member's bits.
+//! Two to five narrow EXL3 projections as one rotation launch and one linear launch.
 const std = @import("std");
-const cuda = @import("cuda");
+const Driver = @import("driver.zig").Driver;
+const Function = @import("module.zig").Function;
+const Stream = @import("stream.zig").Stream;
+const abi = @import("abi.zig");
+const launch = @import("launch.zig");
 
-const exl3 = cuda.exl3;
-const Buf = cuda.DeviceBuffer;
+const exl3 = @import("exl3.zig");
+const Buf = @import("memory.zig").DeviceBuffer;
 
 /// The most members and rows a group launch takes (linear_body's one-pass rows).
 pub const max_members = 5;
@@ -19,15 +23,15 @@ const RotC = extern struct { x: [max_members]u64, suh: [max_members]u64, xh: [ma
 pub const Member = struct { w: exl3.Weight, x: u64, y: u64, dt: exl3.DType };
 
 pub const Group = struct {
-    d: *const cuda.Driver,
-    rot: cuda.Function,
-    fns: [widths.len][2]cuda.Function, // by width, then 4 or 8 warps
+    d: *const Driver,
+    rot: Function,
+    fns: [widths.len][2]Function, // by width, then 4 or 8 warps
     pdl: bool,
     xh: ?Buf = null,
     z: ?Buf = null,
     counters: ?Buf = null,
 
-    pub fn init(d: *const cuda.Driver, lin: *const exl3.Linear) !Group {
+    pub fn init(d: *const Driver, lin: *const exl3.Linear) !Group {
         var g: Group = .{ .d = d, .rot = try lin.mod.function("tf_exl3_rot_group5"), .fns = undefined, .pdl = lin.pdl };
         inline for (widths, 0..) |hv, i| inline for (.{ 4, 8 }, 0..) |wk, j| {
             g.fns[i][j] = try lin.mod.function(std.fmt.comptimePrint("tf_exl3_group5_{d}_2_{d}", .{ hv, wk }));
@@ -57,7 +61,7 @@ pub const Group = struct {
         return true;
     }
 
-    fn grown(g: *Group, slot: *?Buf, bytes: usize, zero: ?cuda.Stream) !u64 {
+    fn grown(g: *Group, slot: *?Buf, bytes: usize, zero: ?Stream) !u64 {
         if (slot.*) |b| if (b.len >= bytes) return b.ptr;
         var nb = try Buf.alloc(g.d, bytes);
         errdefer nb.free();
@@ -69,7 +73,7 @@ pub const Group = struct {
     }
 
     /// Scratch for a group of `ws` at max_rows, grown before any graph capture (a call inside one allocates nothing).
-    pub fn reserve(g: *Group, s: cuda.Stream, ws: []const exl3.Weight) !void {
+    pub fn reserve(g: *Group, s: Stream, ws: []const exl3.Weight) !void {
         var zb: usize = 0;
         var cb: usize = 0;
         for (ws) |w| {
@@ -82,7 +86,7 @@ pub const Group = struct {
     }
 
     /// Every member's y from its x on `s`: the rotations in one launch, then the linears in one.
-    pub fn run(g: *Group, s: cuda.Stream, ms: []const Member, rows: usize) !void {
+    pub fn run(g: *Group, s: Stream, ms: []const Member, rows: usize) !void {
         if (!fits(ms, rows)) return error.Exl3Group;
         var ws: [max_members]exl3.Weight = undefined;
         for (ms, 0..) |m, i| ws[i] = m.w;
@@ -109,14 +113,14 @@ pub const Group = struct {
             ga.l[i] = ga.l[0];
             ga.ends[i] = end;
         }
-        var ra: cuda.Args = .{};
+        var ra: launch.Args = .{};
         ra.add(rot);
-        try cuda.launch.launch(g.rot, .{ .grid = .{ .x = @intCast((k / 128 + 3) / 4), .y = @intCast(rows), .z = @intCast(ms.len) }, .block = .{ .x = 128 }, .pdl = g.pdl }, s, &ra);
-        var la: cuda.Args = .{};
+        try launch.launch(g.rot, .{ .grid = .{ .x = @intCast((k / 128 + 3) / 4), .y = @intCast(rows), .z = @intCast(ms.len) }, .block = .{ .x = 128 }, .pdl = g.pdl }, s, &ra);
+        var la: launch.Args = .{};
         la.add(ga);
         const wk = exl3.planOf(ms[0].w).wk;
         const wi = std.mem.indexOfScalar(u32, &widths, ms[0].w.halves).?;
-        try cuda.launch.launch(g.fns[wi][if (wk == 4) 0 else 1], .{ .grid = .{ .x = @intCast(end) }, .block = .{ .x = wk * 32 }, .shared = exl3.Linear.sharedBytes(ms[0].w, rows), .pdl = g.pdl }, s, &la);
+        try launch.launch(g.fns[wi][if (wk == 4) 0 else 1], .{ .grid = .{ .x = @intCast(end) }, .block = .{ .x = wk * 32 }, .shared = exl3.Linear.sharedBytes(ms[0].w, rows), .pdl = g.pdl }, s, &la);
     }
 };
 
@@ -135,26 +139,40 @@ test "proj_group: members of one width, K and warps fit; others do not" {
     try std.testing.expectEqual(@as(usize, 504), @sizeOf(GroupC));
 }
 
+test "Qwen4 shared expert: same-input BF16 pairs, with separate launches at seven bits" {
+    const w: exl3.Weight = .{ .trellis = 1, .suh = 2, .svh = 3, .k = 2048, .n = 512, .halves = 12, .codebook = .mul1, .stride_k = 0, .stride_nb = 0 };
+    const gate: Member = .{ .w = w, .x = 4, .y = 5, .dt = .bf16 };
+    var up = gate;
+    up.y = 6;
+    var pair = [_]Member{ gate, up };
+    for ([_]u32{ 8, 10, 12, 14 }) |bits| {
+        for (&pair) |*m| m.w.halves = bits;
+        try std.testing.expectEqual(bits != 14, Group.fits(&pair, 1));
+        try std.testing.expectEqual(bits != 14, Group.fits(&pair, max_rows));
+        try std.testing.expect(!Group.fits(&pair, max_rows + 1));
+    }
+}
+
 /// A host-only driver whose first `fail` stream fills are refused before they queue, as a bad stream's would be.
 const FillFault = struct {
     var next: u64 = 0x1000;
     var live: usize = 0;
     var fail: usize = 0;
     var filled: u64 = 0; // the last address a queued fill wrote
-    fn alloc(p: *cuda.abi.DevicePtr, _: usize) callconv(.c) cuda.abi.Result {
+    fn alloc(p: *abi.DevicePtr, _: usize) callconv(.c) abi.Result {
         p.* = next;
         next += 0x1000;
         live += 1;
         return 0;
     }
-    fn free(_: cuda.abi.DevicePtr) callconv(.c) cuda.abi.Result {
+    fn free(_: abi.DevicePtr) callconv(.c) abi.Result {
         live -= 1;
         return 0;
     }
-    fn fill(p: cuda.abi.DevicePtr, _: u8, _: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+    fn fill(p: abi.DevicePtr, _: u8, _: usize, _: abi.Stream) callconv(.c) abi.Result {
         if (fail > 0) {
             fail -= 1;
-            return cuda.abi.error_not_ready;
+            return abi.error_not_ready;
         }
         filled = p;
         return 0;
@@ -162,13 +180,13 @@ const FillFault = struct {
 };
 
 test "proj_group: a refused counter fill keeps the old buffer, and the retry zeroes the new one before use" {
-    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    var d: Driver = .{ .lib = undefined, .api = undefined };
     d.api.cuMemAlloc_v2 = FillFault.alloc;
     d.api.cuMemFree_v2 = FillFault.free;
     d.api.cuMemsetD8Async = FillFault.fill;
     var g: Group = .{ .d = &d, .rot = undefined, .fns = undefined, .pdl = false };
     defer g.deinit();
-    const s: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x10) };
+    const s: Stream = .{ .d = &d, .handle = @ptrFromInt(0x10) };
     const old = try g.grown(&g.counters, 256, s);
     FillFault.fail = 1;
     try std.testing.expectError(error.NotReady, g.grown(&g.counters, 1024, s));

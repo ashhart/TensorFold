@@ -474,6 +474,12 @@ below; these are estimates for planning a port, not results.
     Flash Next on Metal before tensor units groups a decode window's 4-bit experts from five rows up, each
     (row, expert) pair keeping the per-row kernels' sums ([#2784], plan in [#2764]); its shared rounds do not yet.
 
+    Qwen4 CUDA shares Inkling 2's EXL3 group launcher for the shared expert's gate and up projections.
+    At 1–16 rows, compatible 4-, 5- and 6-bit pairs use two launches instead of four. Other widths and
+    tracing keep the separate projections. With TF_QWEN4_CUDA_EXL3_OVERLAP=1, eligible pairs can
+    run alongside routed experts on a second CUDA stream. The mix waits for both streams, with
+    the same per-expert kernels and accumulation order.
+
     The paired-expert prompt path adds an opt-in GLM CUDA experiment: two paired prompt chunks share one grouped route and 128-pair
     block-16 NVFP4 items, with separate per-chunk activations and slot rows (`TF_GLM_PAIR_EXPERTS=1`). Each pair
     keeps its own K loop and epilogue; shared prefixes and slot combines retain the original piece and slot order.
@@ -514,12 +520,14 @@ below; these are estimates for planning a port, not results.
 
     Those 12 Nov measurements predate the 13 Nov rebase onto main (`223da7659b2f1ec7a6fe666cb064d839382d6fce`); rerun the cold-prompt gate on the rebased candidate before treating them as current qualification evidence.
 
-    Flash Next CUDA has an opt-in `TF_FLASHNEXT_PREFILL_MTP_LEAN=1` prompt-head path. It retains the KV and indexer
+    Flash Next CUDA has a `TF_FLASHNEXT_PREFILL_MTP_LEAN` cache-only prompt-head path. It retains the KV and indexer
     caches, skips proposal attention, experts, last-row outputs, scores and graph capture, and bounds pieces by 3,072
     rows and one quarter of the admitted scratch capacity. #5332 uses that bound to keep the native `fc_h` lane's two
     four-stream `part` slices in the existing allocation while retaining pieces wider than 256 when capacity permits.
-    The default is off and its `cap / 2`, 256-row plan is unchanged. Host checks cover cache bytes, poisoned outputs and
-    scratch plans at one- and five-stream capacities; device byte-equality, memory and timing qualification remain required.
+    The default is off on both shapes, so the full-head `cap / 2`, 256-row plan is unchanged; `1` selects the cache-only
+    quarter-capacity pieces on either shape. A Qwen4-35B-A3B default (#7534, carrying #7382) waits for device
+    byte-equality, memory and timing qualification. Host checks cover cache bytes, poisoned outputs, scratch plans at
+    one- and five-stream capacities and each shape's default and overrides.
 
 16. **DFlash and DFlash2 drafters.** An external block drafter reads the target's hidden taps and drafts a block (or a
     tree) a step. It needs a trained drafter for each target; see [training a drafter](recipes/training-a-drafter.md).

@@ -32,6 +32,34 @@ pub const records = [_]Record{
             .{ .vgprs = 23, .sgprs = 40, .lds = 16384, .private = 0, .bound = 256, .wave = 32 },
         },
     },
+    .{
+        .launch = .{
+            .name = "flashnext tf_fn_idx_scores_wmma_bf16",
+            .symbol = "tf_fn_idx_scores_wmma_bf16",
+            .image = "flashnext",
+            .threads = 256,
+        },
+        .usage = .{
+            .{ .vgprs = 0, .served = false },
+            .{ .vgprs = 94, .sgprs = 29, .lds = 22528, .private = 0, .bound = 256, .wave = 32 },
+            .{ .vgprs = 94, .sgprs = 29, .lds = 22528, .private = 0, .bound = 256, .wave = 32 },
+            .{ .vgprs = 70, .sgprs = 24, .lds = 22528, .private = 0, .bound = 256, .wave = 32 },
+        },
+    },
+    .{
+        .launch = .{
+            .name = "flashnext tf_fn_idx_scores_small_wmma_bf16",
+            .symbol = "tf_fn_idx_scores_small_wmma_bf16",
+            .image = "flashnext",
+            .threads = 128,
+        },
+        .usage = .{
+            .{ .vgprs = 0, .served = false },
+            .{ .vgprs = 131, .sgprs = 29, .lds = 16384, .private = 0, .bound = 128, .wave = 32 },
+            .{ .vgprs = 131, .sgprs = 29, .lds = 16384, .private = 0, .bound = 128, .wave = 32 },
+            .{ .vgprs = 81, .sgprs = 29, .lds = 16384, .private = 0, .bound = 128, .wave = 32 },
+        },
+    },
     sparseLanes("8", "f16", 64, 152, 152, .{ 60, 60, 59, 60 }, 5728),
     sparseLanes("8", "bf16", 64, 152, 152, .{ 60, 60, 59, 60 }, 5728),
     sparseLanes("12", "f16", 128, 114, 114, .{ 51, 51, 51, 56 }, 6288),
@@ -39,7 +67,13 @@ pub const records = [_]Record{
 };
 
 test "tf_fn_idx_scores and tf_fn_sparse_lanes8 carry Gate 5 records fitting every served RDNA chip" {
-    for ([_][]const u8{ "tf_fn_idx_scores", "tf_fn_sparse_lanes8_f16", "tf_fn_sparse_lanes8_bf16" }) |sym| {
+    for ([_][]const u8{
+        "tf_fn_idx_scores",
+        "tf_fn_idx_scores_wmma_bf16",
+        "tf_fn_idx_scores_small_wmma_bf16",
+        "tf_fn_sparse_lanes8_f16",
+        "tf_fn_sparse_lanes8_bf16",
+    }) |sym| {
         var found: ?Record = null;
         for (hip_records.records) |r| if (std.mem.eql(u8, r.launch.symbol, sym)) {
             found = r;

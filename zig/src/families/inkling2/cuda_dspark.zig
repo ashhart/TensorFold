@@ -114,6 +114,8 @@ pub const Drafter = struct {
             .plain_guard = false,
             .fixed_block = true,
             .batched = true,
+            .copy_first = true,
+            .copy_match = 12,
             .stream_bytes = streamBytes(out.context),
         };
     }

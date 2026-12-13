@@ -1,6 +1,7 @@
 //! Llama's projection storage from config.json's tables: bf16, compressed-tensors' int4 g32, or one MLX affine width.
 const std = @import("std");
 const cfg = @import("config.zig");
+const pq = @import("../../core/quant/pack_quantized.zig");
 
 /// The projections' storage: bf16, compressed-tensors' int4 g32 (weights.zig's Int4), or one MLX affine width.
 pub const Weights = enum {
@@ -34,7 +35,7 @@ const bad = error.UnsupportedLlamaPrecision;
 
 /// The storage the root names: no table bf16, quantization an MLX width (any copy the same), quantization_config int4.
 pub fn of(root: std.json.ObjectMap) cfg.Error!Weights {
-    const table = root.get("quantization") orelse return if (root.get("quantization_config")) |q| packQuantized(q) else .bf16;
+    const table = root.get("quantization") orelse return if (root.get("quantization_config") != null) packQuantized(root) else .bf16;
     const w = try mlxWidth(table);
     if (root.get("quantization_config")) |q| if (!std.meta.eql(try mlxWidth(q), w)) return bad;
     return w;
@@ -58,33 +59,17 @@ fn mlxWidth(v: std.json.Value) cfg.Error!Weights {
 }
 
 /// quantization_config: compressed-tensors' static asymmetric int4 g32 on every Linear but the head and embedding.
-fn packQuantized(v: std.json.Value) cfg.Error!Weights {
-    const q = cfg.object(v) catch return bad;
-    if (!cfg.isString(q.get("quant_method"), "compressed-tensors") or !cfg.isString(q.get("format"), "pack-quantized")) return bad;
-    if (!cfg.isNull(q, "kv_cache_scheme")) return bad;
-    if (q.get("quantization_status")) |s| if (!cfg.isString(s, "compressed")) return bad;
-    const ignore = q.get("ignore") orelse return bad;
-    if (ignore != .array or ignore.array.items.len != 2) return bad;
-    var head = false;
-    var embed = false;
-    for (ignore.array.items) |x| {
-        if (cfg.isString(x, "lm_head")) head = true else if (cfg.isString(x, "model.embed_tokens")) embed = true else return bad;
-    }
-    if (!head or !embed) return bad;
-    const groups = cfg.object(q.get("config_groups") orelse return bad) catch return bad;
-    if (groups.count() != 1) return bad;
-    const g = cfg.object(groups.values()[0]) catch return bad;
-    const targets = g.get("targets") orelse return bad;
-    if (targets != .array or targets.array.items.len != 1 or !cfg.isString(targets.array.items[0], "Linear")) return bad;
-    if (!cfg.isNull(g, "input_activations") or !cfg.isNull(g, "output_activations")) return bad;
-    const w = cfg.object(g.get("weights") orelse return bad) catch return bad;
-    const bits = cfg.integer(w, "num_bits") catch return bad;
-    const group = cfg.integer(w, "group_size") catch return bad;
-    if (bits != 4 or group != int4_group or !cfg.isString(w.get("type"), "int") or !cfg.isString(w.get("strategy"), "group")) return bad;
-    const symmetric = w.get("symmetric") orelse return bad;
-    if (symmetric != .bool or symmetric.bool or cfg.isTrue(w, "dynamic")) return bad;
-    if (!cfg.isNull(w, "actorder") or !cfg.isNull(w, "block_structure")) return bad;
-    if (w.get("zp_dtype")) |z| if (!cfg.isString(z, "torch.int8")) return bad;
+fn packQuantized(root: std.json.ObjectMap) cfg.Error!Weights {
+    // the shared reader admits the format; this release is its one group of int4 g32 in input order
+    var mem: [16 << 10]u8 = undefined;
+    var fixed: std.heap.FixedBufferAllocator = .init(&mem);
+    var why: pq.Why = .{};
+    var c = (pq.config(fixed.allocator(), root, &why) catch return bad) orelse return bad;
+    defer c.deinit();
+    if (c.groups.len != 1 or c.ignore.len != 2) return bad;
+    const g = c.groups[0];
+    if (!g.linear or g.names.len != 0 or g.ordered or !g.scheme.eql(pq.int4_g32_asym)) return bad;
+    if (!c.ignored("lm_head") or !c.ignored("model.embed_tokens")) return bad;
     return .int4_g32;
 }
 

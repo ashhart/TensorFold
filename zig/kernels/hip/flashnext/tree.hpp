@@ -210,8 +210,14 @@ TF_FN_SPARSE_PARTS_TREE(tf_fn_sparse_parts8_tree, 8)
 TF_FN_SPARSE_PARTS_TREE(tf_fn_sparse_parts12_tree, 12)
 #undef TF_FN_SPARSE_PARTS_TREE
 
+#if defined(__gfx942__)
+#define TF_FN_TREE_LANES_BOUND(G) __launch_bounds__((G) <= 8 ? 64 : 128)
+#else
+#define TF_FN_TREE_LANES_BOUND(G) __launch_bounds__((G) <= 8 ? 64 : 128, 4)
+#endif
+
 #define TF_FN_SPARSE_LANES_TREE(Name, G, K)                                                                        \
-    extern "C" __global__ void __launch_bounds__((G) <= 8 ? 64 : 128, 4) Name(                                     \
+    extern "C" __global__ void TF_FN_TREE_LANES_BOUND(G) Name(                                     \
         const float* q, const void* k, const void* v, const int* ids, long long id_stride, const int* count,       \
         const int* sparse, float* parts_o, float* parts_ms, int heads, int kv_heads, int dims, long long cap,      \
         float scale, int parts, const int* tree_tab, const int* t_base_ptr) {                                      \
@@ -225,6 +231,7 @@ TF_FN_SPARSE_LANES_TREE(tf_fn_sparse_lanes8_bf16_tree, 8, 2)
 TF_FN_SPARSE_LANES_TREE(tf_fn_sparse_lanes12_f16_tree, 12, 1)
 TF_FN_SPARSE_LANES_TREE(tf_fn_sparse_lanes12_bf16_tree, 12, 2)
 #undef TF_FN_SPARSE_LANES_TREE
+#undef TF_FN_TREE_LANES_BOUND
 
 // Compacts sparse KV and raw indexer keys across all sparse layers along ascending `path` (path.rows[i] >= i).
 extern "C" __global__ void __launch_bounds__(256)

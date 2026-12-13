@@ -397,6 +397,7 @@ pub const Genome = struct {
 
 /// Serialized record saved to disk in the persistent evolved kernel cache.
 pub const CacheEntry = struct {
+    suggestion: bool = false,
     key: ShapeKey,
     genome: Genome,
     baseline_us: f64,

@@ -6,6 +6,7 @@ pub const loop_affine = @import("loop_affine.zig");
 pub const dspine = @import("dspine/root.zig");
 pub const gguf = @import("gguf.zig");
 pub const config = @import("config.zig");
+pub const start_charge = @import("start_charge.zig");
 pub const tied_head = @import("tied_head.zig");
 pub const affine = @import("affine.zig");
 pub const widths = @import("widths.zig");

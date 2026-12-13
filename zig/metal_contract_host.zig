@@ -7,6 +7,19 @@ pub const qwen27 = @import("src/families/qwen27/qwen27.zig");
 pub const row_projection = @import("src/core/row_projection.zig");
 pub const affine_mm = @import("src/core/affine_mm.zig");
 pub const lane_projection = @import("src/core/lane_projection.zig");
+// the core pieces native/fit_llama.zig reads from `tensorfold`, so its tests run against the live Llama budget
+pub const kv_pool = @import("src/core/kv_pool.zig");
+pub const low_memory_plan = @import("src/core/low_memory_plan.zig");
+pub const fit_request = @import("src/core/fit_request.zig");
+pub const fit_domains = @import("src/core/fit_domains.zig");
+pub const fit_receipt = @import("src/core/fit_receipt.zig");
+pub const fit_contract = @import("src/core/fit_contract.zig");
+pub const checkpoint_host = @import("src/core/checkpoint.zig");
+pub const safetensors = @import("src/core/safetensors.zig");
+
+test {
+    _ = @import("src/native/fit_llama_test.zig");
+}
 
 test "Metal family contract: llama registrations cover the loader including QKV bias" {
     try @import("tests/contract/metal_llama_all.zig").requireComplete();

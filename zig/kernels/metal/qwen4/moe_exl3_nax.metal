@@ -227,16 +227,15 @@ inline half q4_nax_mcg_half(uint s) {
     return p.x + p.y;
 }
 
-inline half2 q4_nax_mul1_h2(uint s0, uint s1) {
-    const uint x0 = s0 * 0x83DCD12Du, x1 = s1 * 0x83DCD12Du;
-    const uint t0 = (x0 & 0x00FF00FFu) + ((x0 >> 8) & 0x00FF00FFu);
-    const uint t1 = (x1 & 0x00FF00FFu) + ((x1 >> 8) & 0x00FF00FFu);
-    const uint h0 = (t0 + (t0 << 16)) >> 16, h1 = (t1 + (t1 << 16)) & 0xFFFF0000u;
-    return fma(as_type<half2>(0x64006400u | h0 | h1),
-               half2(as_type<half>(ushort(0x1EEE))), half2(as_type<half>(ushort(0xC931))));
+inline half2 q4_nax_mul1_h2(ushort s0, ushort s1) {
+    const uint x0 = uint(s0) * 0x83DCD12Du, x1 = uint(s1) * 0x83DCD12Du;
+    const ushort2 t0 = as_type<ushort2>((x0 & 0x00FF00FFu) + ((x0 >> 8) & 0x00FF00FFu));
+    const ushort2 t1 = as_type<ushort2>((x1 & 0x00FF00FFu) + ((x1 >> 8) & 0x00FF00FFu));
+    const ushort2 h = ushort2(ushort(t0.x + t0.y + 0x6400u), ushort(t1.x + t1.y + 0x6400u));
+    return fma(as_type<half2>(h), half2(as_type<half>(ushort(0x1EEE))), half2(as_type<half>(ushort(0xC931))));
 }
 
-// Direct-L1 32-bit 4.0 bpw NAX fragment decode (zero ulong shifts, zero TG-SRAM, zero inner barriers).
+// Direct-L1 4.0 bpw NAX fragment decode (64-bit funnel shift + ushort2 half2 FMA, 0-ULP bit-exact).
 template <bool IS_MCG, typename R>
 inline void q4_nax_decode_4bpw_dev(
     const device uint* t0,
@@ -251,24 +250,24 @@ inline void q4_nax_decode_4bpw_dev(
     const uint2 b12 = *(const device uint2*)(t1 + s1);
     const uint b1 = b12.x, b2 = b12.y;
     (void)s2;
-    const uint sh_a = sl + 4u, sh_b = 28u - sl, sh_c = sl + 8u, sh_d = 24u - sl;
-    const uint sh_e = 12u - sl, sh_f = 8u - sl;
-    auto pair = [&](uint sa, uint sb) -> half2 {
+    const uint sh_b = 28u - sl, sh_d = 24u - sl, sh_e = 12u - sl, sh_f = 8u - sl;
+    auto pair = [&](ushort sa, ushort sb) -> half2 {
         if constexpr (IS_MCG) return half2(q4_nax_mcg_half(sa), q4_nax_mcg_half(sb));
         else return q4_nax_mul1_h2(sa, sb);
     };
+    auto ext = [](uint hi, uint lo, uint sh) -> ushort { return ushort(uint(as_type<ulong>(uint2(lo, hi)) >> sh)); };
     half2 h;
-    h = pair(uint(ushort((a0 << sh_a) | (a1 >> sh_b))), uint(ushort((a0 << sh_c) | (a1 >> sh_d)))); right[0] = h.x; right[1] = h.y;
-    h = pair(uint(ushort(a1 >> sh_e)), uint(ushort(a1 >> sh_f)));                                   right[4] = h.x; right[5] = h.y;
-    h = pair(uint(ushort((a1 << sh_a) | (a2 >> sh_b))), uint(ushort((a1 << sh_c) | (a2 >> sh_d)))); right[2] = h.x; right[3] = h.y;
-    h = pair(uint(ushort(a2 >> sh_e)), uint(ushort(a2 >> sh_f)));                                   right[6] = h.x; right[7] = h.y;
-    h = pair(uint(ushort((b0 << sh_a) | (b1 >> sh_b))), uint(ushort((b0 << sh_c) | (b1 >> sh_d)))); right[8] = h.x; right[9] = h.y;
-    h = pair(uint(ushort(b1 >> sh_e)), uint(ushort(b1 >> sh_f)));                                   right[12] = h.x; right[13] = h.y;
-    h = pair(uint(ushort((b1 << sh_a) | (b2 >> sh_b))), uint(ushort((b1 << sh_c) | (b2 >> sh_d)))); right[10] = h.x; right[11] = h.y;
-    h = pair(uint(ushort(b2 >> sh_e)), uint(ushort(b2 >> sh_f)));                                   right[14] = h.x; right[15] = h.y;
+    h = pair(ext(a0, a1, sh_b), ext(a0, a1, sh_d)); right[0] = h.x; right[1] = h.y;
+    h = pair(ushort(a1 >> sh_e), ushort(a1 >> sh_f)); right[4] = h.x; right[5] = h.y;
+    h = pair(ext(a1, a2, sh_b), ext(a1, a2, sh_d)); right[2] = h.x; right[3] = h.y;
+    h = pair(ushort(a2 >> sh_e), ushort(a2 >> sh_f)); right[6] = h.x; right[7] = h.y;
+    h = pair(ext(b0, b1, sh_b), ext(b0, b1, sh_d)); right[8] = h.x; right[9] = h.y;
+    h = pair(ushort(b1 >> sh_e), ushort(b1 >> sh_f)); right[12] = h.x; right[13] = h.y;
+    h = pair(ext(b1, b2, sh_b), ext(b1, b2, sh_d)); right[10] = h.x; right[11] = h.y;
+    h = pair(ushort(b2 >> sh_e), ushort(b2 >> sh_f)); right[14] = h.x; right[15] = h.y;
 }
 
-// Direct-L1 branchless byte-aligned 8.0 bpw NAX fragment decode (simd_shuffle prev word, zero divergence).
+// Direct-L1 branchless byte-aligned 8.0 bpw NAX fragment decode (simd_shuffle prev word, 64-bit funnel shift).
 template <bool IS_MCG, typename R>
 inline void q4_nax_decode_8bpw_dev(
     const device uint* t0,
@@ -279,22 +278,22 @@ inline void q4_nax_decode_8bpw_dev(
 ) {
     const device uint* t1 = t0 + 64u;
     const uint sh = hi ? 0u : 16u;
-    auto pair = [&](uint sa, uint sb) -> half2 {
+    auto pair = [&](ushort sa, ushort sb) -> half2 {
         if constexpr (IS_MCG) return half2(q4_nax_mcg_half(sa), q4_nax_mcg_half(sb));
         else return q4_nax_mul1_h2(sa, sb);
     };
     auto decode_one = [&](const device uint* tile, uint base) {
         const uint4 v = *(const device uint4*)(tile + w0);
         const uint wm = simd_shuffle(v.w, wm_src);
-        const uint a0 = hi ? (v.x >> 8) : ((wm << 8) | (v.x >> 24));
-        const uint a1 = hi ? (v.y >> 8) : ((v.x << 8) | (v.y >> 24));
-        const uint a2 = hi ? (v.z >> 8) : ((v.y << 8) | (v.z >> 24));
-        const uint a3 = hi ? (v.w >> 8) : ((v.z << 8) | (v.w >> 24));
+        const uint a0 = hi ? (v.x >> 8) : uint(as_type<ulong>(uint2(v.x, wm)) >> 24u);
+        const uint a1 = hi ? (v.y >> 8) : uint(as_type<ulong>(uint2(v.y, v.x)) >> 24u);
+        const uint a2 = hi ? (v.z >> 8) : uint(as_type<ulong>(uint2(v.z, v.y)) >> 24u);
+        const uint a3 = hi ? (v.w >> 8) : uint(as_type<ulong>(uint2(v.w, v.z)) >> 24u);
         half2 h;
-        h = pair(uint(ushort(a0)), uint(ushort(v.x >> sh))); right[base + 0u] = h.x; right[base + 1u] = h.y;
-        h = pair(uint(ushort(a1)), uint(ushort(v.y >> sh))); right[base + 4u] = h.x; right[base + 5u] = h.y;
-        h = pair(uint(ushort(a2)), uint(ushort(v.z >> sh))); right[base + 2u] = h.x; right[base + 3u] = h.y;
-        h = pair(uint(ushort(a3)), uint(ushort(v.w >> sh))); right[base + 6u] = h.x; right[base + 7u] = h.y;
+        h = pair(ushort(a0), ushort(v.x >> sh)); right[base + 0u] = h.x; right[base + 1u] = h.y;
+        h = pair(ushort(a1), ushort(v.y >> sh)); right[base + 4u] = h.x; right[base + 5u] = h.y;
+        h = pair(ushort(a2), ushort(v.z >> sh)); right[base + 2u] = h.x; right[base + 3u] = h.y;
+        h = pair(ushort(a3), ushort(v.w >> sh)); right[base + 6u] = h.x; right[base + 7u] = h.y;
     };
     decode_one(t0, 0u);
     decode_one(t1, 8u);

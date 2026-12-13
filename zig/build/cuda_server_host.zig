@@ -97,6 +97,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     b.step("test-connection-admission-host", "Connection limit, per-address share, trusted proxies and idle shedding").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "security: ", "connection CLI:" } })).step);
     b.step("test-managed-log-host", "A managed child's log without keys in the file, its readiness and its startup tail").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "benchmark log:", "benchmark_server_test.", "benchmark_server_log_test." } })).step);
     b.step("test-admission-http-host", "Admission places over HTTP: n choices, refusals and walk-aways return every place").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"admission HTTP:"} })).step);
+    b.step("test-adaptive-wire-host", "Adaptive lane evidence in whole and streamed native replies").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"spark_wire_test."} })).step);
     const flush = b.step("test-prompt-cache-flush-host", "The prompt cache flush: its hold, a cold next turn, withdrawal and who may call it");
     flush.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native_modules.api, .filters = &.{"prompt cache flush:"} })).step);
     flush.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"prompt cache flush"} })).step);
@@ -108,7 +109,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     eos_policy.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"EOS policy:"} })).step);
     eos_policy.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mods.tokenizer, .filters = &.{"EOS policy:"} })).step);
     eos_policy.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = kolibri1Module(b, host, .debug, cuda, mods.core, mods.lanes), .filters = &.{"EOS policy:"} })).step);
-    b.step("test-serve-flags-host", "Serve flag parsing, the flat TOML reader and --config expansion, without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "--compact-at:", "--clamp-max-tokens:", "--handover:", "flat TOML:", "serve --config:", "serve --variant" } })).step);
+    b.step("test-serve-flags-host", "Serve flag parsing, the flat TOML reader and --config expansion, without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "auto fit:", "--compact-at:", "--clamp-max-tokens:", "--handover:", "flat TOML:", "serve --config:", "serve --variant" } })).step);
     b.step("test-vision-image-cache-host", "Prepared images kept by model, bytes and cap within --vision-image-cache-mib").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"prepared-image cache:"} })).step);
     b.step("test-request-deadline-host", "deadline_s: the server ends a reply at its deadline with usage and ids").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"request deadline:"} })).step);
     const router = b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"serve --router:"} }));
@@ -175,11 +176,23 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     stall_state.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"lane sentinel"} })).step);
     b.step("test-open-health-host", "Open health identity and spawned-child nonce serialization without sockets").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"the open health"} })).step);
     const server_bin = b.addTest(.{ .root_module = server_tests });
+    // Keep compile-only ownership separate so the executable shard runs can receive the shared runtime runner.
+    b.step("check-server-cpu-host", "Compile the complete HTTP server test root without executing socket fixtures").dependOn(&b.addTest(.{ .root_module = server_tests }).step);
     var server_runs: [8]*std.Build.Step.Run = undefined;
     inline for (0..server_runs.len) |shard_i| {
         const run = b.addRunArtifact(server_bin);
         run.addArg(std.fmt.comptimePrint("--tf-shard={d}/{d}", .{ shard_i, server_runs.len }));
         server_runs[shard_i] = run;
+    }
+    const runner_args = b.step("test-server-runner-args-host", "Actual shared server binary accepts runtime auto-fit filters and shard1/2/6 of8");
+    const all_fit = b.addRunArtifact(server_bin);
+    all_fit.addArg("--tf-filter=auto fit:");
+    runner_args.dependOn(&all_fit.step);
+    inline for ([_]usize{ 1, 2, 6 }) |shard_i| {
+        const probe = b.addRunArtifact(server_bin);
+        probe.addArg(std.fmt.comptimePrint("--tf-shard={d}/8", .{shard_i}));
+        probe.addArg("--tf-filter=auto fit:");
+        runner_args.dependOn(&probe.step);
     }
     // the 512 KiB grammar limit: a sent grammar by its text, tools by the grammar for one call (#3038)
     b.step("test-grammar-size-host", "Grammar and tool size limits before compiling, with the fake grammar library").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "a grammar over the size limit", "tools count once" } })).step);

@@ -50,6 +50,7 @@ pub const mxfp8 = @import("mxfp8.zig");
 pub const exlr8 = @import("exlr8.zig");
 pub const experts_tile = @import("experts_tile.zig");
 pub const nvfp4 = @import("nvfp4.zig");
+pub const nvfp4_prefill = @import("nvfp4_prefill.zig");
 pub const segments = @import("segments.zig");
 pub const grouped = @import("grouped.zig");
 pub const qlinear = @import("qlinear.zig");

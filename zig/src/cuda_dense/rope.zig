@@ -18,15 +18,8 @@ pub fn inverse(theta: f64, dim: usize, out: []f32) void {
     }
 }
 
-/// Parse the publisher reference's frozen FP32 rotary frequencies.
-pub fn referenceWords(comptime n: usize, comptime words: []const u8) [n]f32 {
-    @setEvalBranchQuota(20_000);
-    var out: [n]f32 = undefined;
-    var it = std.mem.tokenizeAny(u8, words, ", \n");
-    for (&out) |*v| v.* = @bitCast(std.fmt.parseInt(u32, it.next().?, 0) catch unreachable);
-    if (it.next() != null) @compileError("too many rotary frequencies");
-    return out;
-}
+/// Parse the publisher reference's frozen FP32 rotary frequencies (core's, shared with the Metal path).
+pub const referenceWords = @import("core").rope_words.referenceWords;
 
 /// Shared launch ABI for the biased and biasless instantiations of the rounded head-128 rotary.
 pub fn qkv128(kernel: cuda.Function, s: cuda.Stream, acc: u64, bias: ?u64, inv: u64, pos: u64, q: u64, kv: u64, rows: usize, h: usize, hk: usize) !void {

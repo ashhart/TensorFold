@@ -23,7 +23,7 @@ pub fn wire(e: *Engine, io: std.Io) void {
     if (e.residency) |*r| {
         e.arena.follow = r.follow();
         r.held.trace = e.boundary_trace;
-        e.keepalive_target = r.target();
+        e.keepalive_target = policy.publish(e.residency_attach, r);
         if (e.boundary_trace) |t| e.keepalive_target.observer = .{ .ctx = t, .before = idleTrace };
     }
 }

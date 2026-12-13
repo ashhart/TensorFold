@@ -197,17 +197,36 @@ pub const DsaBufs = struct {
     parts: cuda.mla.Partials,
 };
 
-/// What every rank of a DSA block runs alike: q_a and its norm, the latent rows, the indexer's keys and lists.
-pub fn dsaShared(k: Kernels, x: DsaKernels, s: cuda.Stream, c: *const Config, w: *const weights.Dsa, positions: u64, b: DsaBufs, h: u64, p0: u64, n: usize) !void {
+/// The rows [first, first + count) of a call whose indexer scores and picks a rank makes: all, or its share at world 2.
+pub const Rows = struct { first: usize, count: usize };
+
+/// The rows `rank` picks: a prompt chunk's ceil(n / 2), rank 0's first; alone or a verify window (n <= verify), all.
+pub fn indexRows(n: usize, rank: ?usize, verify: usize) Rows {
+    const r = rank orelse return .{ .first = 0, .count = n };
+    if (n <= verify) return .{ .first = 0, .count = n };
+    const half = (n + 1) / 2;
+    return if (r == 0) .{ .first = 0, .count = half } else .{ .first = half, .count = n - half };
+}
+
+test "indexRows: a prompt chunk's rows in halves at world 2, rank 0's first; alone or a verify window, all of them" {
+    const eq = std.testing.expectEqual;
+    try eq(Rows{ .first = 0, .count = 1024 }, indexRows(1024, null, 8));
+    try eq(Rows{ .first = 0, .count = 8 }, indexRows(8, 1, 8));
+    try eq(Rows{ .first = 0, .count = 5 }, indexRows(9, 0, 8));
+    try eq(Rows{ .first = 5, .count = 4 }, indexRows(9, 1, 8));
+    try eq(Rows{ .first = 512, .count = 512 }, indexRows(1024, 1, 8));
+}
+
+/// What every rank of a DSA block runs alike: q_a and its norm, the latent rows, the indexer's keys, `own` rows' picks.
+pub fn dsaShared(k: Kernels, x: DsaKernels, s: cuda.Stream, c: *const Config, w: *const weights.Dsa, positions: u64, b: DsaBufs, h: u64, p0: u64, n: usize, own: Rows) !void {
     const m = c.mla;
     const ix = c.index;
     const hidden: usize = c.hidden;
     const ql: usize = m.q_lora;
     const kl: usize = m.kv_lora;
     const row: usize = kl + m.rope;
-    const list = window.topk + window.window;
     const eps: f32 = @floatCast(c.eps);
-    if (p0 + n > positions or ix.dim != key.head_dim) return error.DsaShape;
+    if (p0 + n > positions or ix.dim != key.head_dim or own.first + own.count > n) return error.DsaShape;
     try k.mm(s, h, hidden, n, w.q_a, b.qr, .bf16);
     try k.mm(s, h, hidden, n, w.kv_a, b.kv, .bf16);
     try k.norms.rms(s, b.qr, .bf16, w.q_norm, b.qrn, .bf16, n, ql, eps);
@@ -236,9 +255,10 @@ pub fn dsaShared(k: Kernels, x: DsaKernels, s: cuda.Stream, c: *const Config, w:
     const ix_scale: f32 = @floatCast(1 / @sqrt(@as(f64, @floatFromInt(@as(usize, ix.dim) * ix.heads))));
     // score_rows rows a turn, each over the keys its rows count (a row's scores and picks do not depend on the others)
     const step = if (b.score_rows == 0) n else b.score_rows;
-    var r0: usize = 0;
-    while (r0 < n) : (r0 += step) {
-        const nr = @min(step, n - r0);
+    const end = own.first + own.count;
+    var r0: usize = own.first;
+    while (r0 < end) : (r0 += step) {
+        const nr = @min(step, end - r0);
         const ln = p0 + r0 + nr;
         const sh: cuda.sparse_index.Scores = .{ .rows = nr, .n = ln, .h = ix.heads, .hk = 1, .ks = ix.dim, .ld = ln, .scale = ix_scale };
         const q = b.qi + r0 * ix.heads * ix.dim * 2;
@@ -252,6 +272,11 @@ pub fn dsaShared(k: Kernels, x: DsaKernels, s: cuda.Stream, c: *const Config, w:
         }
         try x.topk.run(s, b.scores, cnt, b.picks + r0 * window.topk * 4, b.picked + r0 * 4, .{ .rows = nr, .ld = ln, .k = window.topk });
     }
+}
+
+/// The n rows' key lists from every row's picks (dsaShared's, gathered at world 2) and the window before each row.
+pub fn dsaLists(x: DsaKernels, s: cuda.Stream, b: DsaBufs, n: usize) !void {
+    const list = window.topk + window.window;
     try x.index.merge(s, b.picks, b.picked, b.pos, b.tok, b.cnt, .{ .rows = n, .k = window.topk, .w = list }, b.pages, b.pool_pages);
 }
 
@@ -272,7 +297,8 @@ pub fn dsaAttention(k: Kernels, x: DsaKernels, s: cuda.Stream, c: *const Config,
     const vd: usize = m.value;
     const heads: usize = m.heads;
     const nch = dsaChunks();
-    try dsaShared(k, x, s, c, w, positions, b, h, p0, n);
+    try dsaShared(k, x, s, c, w, positions, b, h, p0, n, .{ .first = 0, .count = n });
+    try dsaLists(x, s, b, n);
     // q absorbed into the latent, its rope dims turned after it
     try k.mm(s, b.qrn, ql, n, w.q_b, b.q, .bf16);
     try k.mla.absorbQ(s, b.q, qh, w.wk, b.qa, row, n, heads, nope, kl);

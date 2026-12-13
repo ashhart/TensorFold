@@ -3,7 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const dense = @import("cuda_dense");
 const loop = @import("core").loop_order;
-const c = @import("config.zig");
+const c = @import("core").nanbeige43;
 const weights = @import("weights.zig");
 
 const R = @This();
@@ -43,10 +43,12 @@ pub const native = struct {
     pub const snap_drop = States.dropOpaque;
     pub const kept_view = States.View;
 };
+/// config.json's admission and storage, for the device checks that read the release as the loader does.
+pub const admission = c;
 pub const keeps_copied_prefixes = true;
 pub const name = "Nanbeige4.3-3B";
 pub const model_type = "nanbeige";
-pub const formats: []const []const u8 = &.{"bf16"};
+pub const formats: []const []const u8 = &.{ "bf16", "compressed-tensors-int4-g32" };
 pub const default_context: i64 = c.context_limit;
 pub const reasoning = true;
 /// The template opens `<think>` in the prompt, so a reply is reasoning until `</think>`.
@@ -83,11 +85,12 @@ pub const Kernels = struct {
     }
 };
 
-// The author's eager CPU rotary frequencies at the pinned revision, stored as IEEE FP32 words.
-const inv_freq = dense.rope.referenceWords(c.head_dim / 2, @embedFile("rope_inv_freq.txt"));
+// The author's eager CPU rotary frequencies at the pinned revision (core's, shared with the Metal path).
+const inv_freq = c.inv_freq;
 
 pub fn geometry(a: std.mem.Allocator, io: std.Io, dir: []const u8) !dense.Geometry {
-    try c.read(a, io, dir);
+    var storage = try c.readStorage(a, io, dir);
+    storage.deinit();
     return .{
         .hidden = c.hidden,
         .layers = order.len,
@@ -160,14 +163,17 @@ pub fn explain(err: anyerror) ?[]const u8 {
     return switch (err) {
         error.NanbeigeRequiresGB10 => "Nanbeige4.3-3B on CUDA requires a GB10 (sm_121)",
         error.NanbeigeContext => "Nanbeige4.3-3B on CUDA supports --context up to 8192",
-        error.NanbeigeRequiresBf16 => "Nanbeige4.3-3B on CUDA requires the publisher's BF16 text checkpoint",
+        error.NanbeigeRequiresBf16 => "Nanbeige4.3-3B on CUDA requires the publisher's BF16 text checkpoint or its INT4 release",
+        error.NanbeigeQuantization, error.UnsupportedQuantization => "Nanbeige4.3-3B on CUDA reads its INT4 release's " ++
+            "compressed-tensors pack-quantized int4 g32 asymmetric and int8 g128 symmetric weights only; the reason is logged",
         error.BadNanbeigeConfig, error.UnsupportedNanbeigeConfig => "expected the official Nanbeige4.3-3B two-pass config",
-        error.NanbeigeExtraTensors, error.UnexpectedTensor, error.MissingTensor => "expected the 201 tensors of the official Nanbeige4.3-3B BF16 text checkpoint",
+        error.NanbeigeExtraTensors, error.UnexpectedTensor, error.MissingTensor => "expected the tensors of the official " ++
+            "Nanbeige4.3-3B BF16 text checkpoint or INT4 release; the tensor is logged",
         else => null,
     };
 }
 
-test "Nanbeige opens the 48/8 GQA-6 shape with 44 logical slots and a BF16-only native manifest" {
+test "Nanbeige opens the 48/8 GQA-6 shape with 44 logical slots and a BF16 and INT4 native manifest" {
     const a = std.testing.allocator;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
@@ -187,6 +193,7 @@ test "Nanbeige opens the 48/8 GQA-6 shape with 44 logical slots and a BF16-only 
     try std.testing.expectError(error.NoSafetensors, weightBytes(a, io, dir));
     try std.testing.expect(native.reasoning and !native.reasoning_optional);
     try std.testing.expectEqualStrings("bf16", native.formats[0]);
+    try std.testing.expectEqualStrings("compressed-tensors-int4-g32", native.formats[1]);
 }
 
 test "Nanbeige refuses other formats, geometry and loop fields by name from config.json, before any weight is read" {
@@ -197,7 +204,6 @@ test "Nanbeige refuses other formats, geometry and loop fields by name from conf
     const config = "expected the official Nanbeige4.3-3B two-pass config";
     const cases = [_]Case{
         .{ .from = "\"bfloat16\"", .to = "\"float16\"", .err = error.NanbeigeRequiresBf16, .says = "requires the publisher's BF16" },
-        .{ .from = "\"rope_scaling\": null", .to = "\"quantization_config\": {\"quant_method\": \"fp8\"}, \"rope_scaling\": null", .err = error.NanbeigeRequiresBf16, .says = "requires the publisher's BF16" },
         .{ .from = "\"num_attention_heads\": 48", .to = "\"num_attention_heads\": 32", .err = error.UnsupportedNanbeigeConfig, .says = config },
         .{ .from = "\"num_loops\": 2", .to = "\"num_loops\": 1", .err = error.UnsupportedNanbeigeConfig, .says = config },
         .{ .from = "\"num_loops\": 2", .to = "\"num_loops\": 3", .err = error.UnsupportedNanbeigeConfig, .says = config },
@@ -220,6 +226,87 @@ test "Nanbeige refuses other formats, geometry and loop fields by name from conf
     }
     try std.testing.expectEqualStrings("Nanbeige4.3-3B on CUDA requires a GB10 (sm_121)", explain(error.NanbeigeRequiresGB10).?);
     try std.testing.expectEqualStrings("Nanbeige4.3-3B on CUDA supports --context up to 8192", explain(error.NanbeigeContext).?);
+}
+
+test "Nanbeige admits the INT4 release's config, which declares an int8 g128 module set inside int4 g32 Linear" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = @embedFile("config_int4_fixture.json") });
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer a.free(dir);
+    _ = try geometry(a, io, dir);
+    try std.testing.expectError(error.NoSafetensors, weightBytes(a, io, dir));
+    var storage = try c.readStorage(a, io, dir);
+    defer storage.deinit();
+    const pq = @import("core").quant.pack_quantized;
+    try std.testing.expect(storage.schemeOf("model.layers.0.self_attn.q_proj").?.eql(pq.int8_g128_sym));
+    try std.testing.expect(storage.schemeOf("model.layers.0.mlp.gate_proj").?.eql(pq.int4_g32_asym));
+    try std.testing.expectEqual(@as(?pq.Scheme, null), storage.schemeOf("lm_head"));
+}
+
+test "Nanbeige refuses an int8 group that names all 154 projections: the release's split is 121 int4 and 33 int8" {
+    const a = std.testing.allocator;
+    const int4 = @embedFile("config_int4_fixture.json");
+    const open = "\"group_1\": {\n        \"targets\": [";
+    const from = std.mem.indexOf(u8, int4, open).? + open.len;
+    const to = std.mem.indexOfScalarPos(u8, int4, from, ']').?;
+    var json: std.ArrayList(u8) = .empty;
+    defer json.deinit(a);
+    try json.appendSlice(a, int4[0..from]);
+    for (0..c.physical_layers) |i| for (c.projections, 0..) |part, k| {
+        const sep = if (i == 0 and k == 0) "" else ",";
+        try json.print(a, "{s}\"model.layers.{d}.{s}\"", .{ sep, i, part });
+    };
+    try json.appendSlice(a, int4[to..]);
+    var why: @import("core").quant.pack_quantized.Why = .{};
+    try std.testing.expectError(error.NanbeigeQuantization, c.admitStorage(a, json.items, &why));
+    const says = "0 int4 g32 and 154 int8 g128 projections, the release has 121 and 33";
+    try std.testing.expect(std.mem.indexOf(u8, why.text(), says) != null);
+    var storage = try c.admitStorage(a, int4, &why);
+    storage.deinit();
+}
+
+test "Nanbeige refuses other int4 schemes, the FP8 and INT8 releases and a quantized KV cache by name from config.json" {
+    const a = std.testing.allocator;
+    const int4 = @embedFile("config_int4_fixture.json");
+    const plain = @embedFile("config_fixture.json");
+    const Case = struct { text: []const u8, from: []const u8, to: []const u8, err: anyerror, says: []const u8 };
+    const fp8 = "\"quantization_config\": {\"quant_method\": \"fp8\", \"activation_scheme\": \"dynamic\", \"fmt\": \"e4m3\"," ++
+        " \"weight_block_size\": [128, 128], \"ignored_layers\": [\"lm_head\", \"model.embed_tokens\"]}, \"rope_scaling\": null";
+    const int8 = "\"quantization_config\": {\"quant_method\": \"w8a8_int8\", \"is_dynamic\": true, \"ignore\": [\"lm_head\"]}," ++
+        " \"rope_scaling\": null";
+    const q = error.NanbeigeQuantization;
+    const u = error.UnsupportedQuantization;
+    const cases = [_]Case{
+        .{ .text = int4, .from = "\"group_size\": 32", .to = "\"group_size\": 64", .err = q, .says = "int4 g64 asymmetric" },
+        .{ .text = int4, .from = "\"group_size\": 128", .to = "\"group_size\": 64", .err = q, .says = "int8 g64 symmetric" },
+        .{ .text = int4, .from = "\"symmetric\": false", .to = "\"symmetric\": true", .err = q, .says = "int4 g32 symmetric" },
+        .{ .text = int4, .from = "\"symmetric\": true", .to = "\"symmetric\": false", .err = q, .says = "int8 g128 asymmetric" },
+        .{ .text = int4, .from = "\"num_bits\": 4", .to = "\"num_bits\": 8", .err = q, .says = "int8 g32 asymmetric" },
+        .{ .text = int4, .from = "\"actorder\": \"static\"", .to = "\"actorder\": \"group\"", .err = u, .says = "actorder: group" },
+        .{ .text = int4, .from = "\"dynamic\": false", .to = "\"dynamic\": true", .err = u, .says = "dynamic: true" },
+        .{ .text = int4, .from = "\"input_activations\": null", .to = "\"input_activations\": {\"num_bits\": 8}", .err = u, .says = "input_activations: set" },
+        .{ .text = int4, .from = "\"format\": \"pack-quantized\",", .to = "\"format\": \"int-quantized\",", .err = u, .says = "format: int-quantized" },
+        .{ .text = int4, .from = "\"kv_cache_scheme\": null", .to = "\"kv_cache_scheme\": {\"num_bits\": 8, \"type\": \"float\"}", .err = u, .says = "kv_cache_scheme" },
+        .{ .text = int4, .from = "\"lm_head\",\n", .to = "", .err = q, .says = "ignore: 1 names" },
+        .{ .text = int4, .from = "\"Linear\"", .to = "\"model.layers.0.mlp.up_proj\"", .err = q, .says = "a group of int4 g32 asymmetric" },
+        .{ .text = plain, .from = "\"rope_scaling\": null", .to = fp8, .err = q, .says = "quant_method: fp8" },
+        .{ .text = plain, .from = "\"rope_scaling\": null", .to = int8, .err = q, .says = "quant_method: w8a8_int8" },
+    };
+    for (cases) |k| {
+        const json = try std.mem.replaceOwned(u8, a, k.text, k.from, k.to);
+        defer a.free(json);
+        try std.testing.expect(!std.mem.eql(u8, json, k.text));
+        var why: @import("core").quant.pack_quantized.Why = .{};
+        try std.testing.expectError(k.err, c.admitStorage(a, json, &why));
+        if (std.mem.indexOf(u8, why.text(), k.says) == null) {
+            std.debug.print("refusal \"{s}\" does not name \"{s}\"\n", .{ why.text(), k.says });
+            return error.RefusalUnnamed;
+        }
+        try std.testing.expect(std.mem.indexOf(u8, explain(k.err).?, "int4 g32 asymmetric") != null);
+    }
 }
 
 test "Nanbeige4.3-3B: all published BF16 visits match the old physical/pass indexing and the first reuse is checked" {

@@ -33,9 +33,10 @@ pub fn refusalFor(o: anytype, backend: @import("native_admission.zig").Backend) 
 }
 /// The MTP head's draft cap per round when --mtp-drafts is not given.
 pub const default_mtp_depth: u32 = 4;
-/// An MTP head drafts shared rounds only where a table timed them; the default and every Metal depth draft lone rounds.
+/// An MTP head drafts shared rounds when an explicit depth is given; the default drafts lone rounds.
 pub fn mtpLoneOnly(mtp_drafts: ?u32, kind: @import("native_admission.zig").Backend) bool {
-    return mtp_drafts == null or kind == .metal;
+    _ = kind;
+    return mtp_drafts == null;
 }
 
 pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
@@ -207,13 +208,15 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             var facts = h.adapter.facts();
             facts.copy_drafts = o.drafts;
             var backend = h.adapter.backend();
-            // DFlash2 drafts lone rounds at the block's full depth; shared Qwen4 MoE rounds stay plain, as default MTP
+            // DFlash2 drafts lone and batched shared rounds; cap Metal MoE shared drafts at 2 for expert bandwidth.
             if (has_draft and o.drafts) if (h.bound) |*b| {
                 h.dflash = try Dflash.open(a, platform, e, &h.adapter, &b.graph, b.config.block - 1, 2);
-                h.dflash.?.drafter.lone_only = true;
                 h.wrap = try L.drafted.Drafted.init(a, backend, h.dflash.?.drafter.drafter());
                 h.wrap_ready = true;
                 facts = h.wrap.facts(facts);
+                if (comptime E.Gpu.kind == .metal) {
+                    if (e.c.experts > 0) facts.shared_drafts = @min(facts.drafts, 2);
+                }
                 backend = h.wrap.backend();
             };
             // A pack's own MTP head drafts by default; without one (or refused by name) copied drafts remain.

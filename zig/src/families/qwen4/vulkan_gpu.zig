@@ -30,6 +30,7 @@ pub const Gpu = struct {
     pub const kind: admission.Backend = .vulkan;
     pub const Engine = @import("engine.zig").Engine(Gpu);
 
+    verifier_plan: @import("verifier_plan.zig").Plan = .{},
     storage: *B,
     images: Images,
     dense: Projector,

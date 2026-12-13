@@ -1,0 +1,60 @@
+const std = @import("std");
+const fg = @import("genome.zig");
+const st = @import("state.zig");
+const transfer = @import("transfer.zig");
+const scheduler = @import("scheduler.zig");
+const t = std.testing;
+
+test "an imported candidate enters ordinary compilation even beyond the active shape limit" {
+    const a = t.allocator;
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(root);
+    const path = try std.fs.path.join(a, &.{ root, "local.myelin" });
+    const state = try a.create(st.State);
+    defer a.destroy(state);
+    state.* = st.State.init(a, io, "host", "test", false, path);
+    defer state.deinit();
+    var buf: std.Io.Writer.Allocating = .init(a);
+    defer buf.deinit();
+    var winner = fg.CacheEntry{ .key = .{ .n = 4096, .k = 4096 }, .genome = .{ .pf = 0 }, .baseline_us = 90, .evolved_us = 60, .gain_pct = 33, .bit_exact = true };
+    for (0..transfer.cap) |i| {
+        winner.key.n = @intCast(4096 + 64 * i);
+        try fg.writeCacheLine(&buf.writer, winner);
+    }
+    const bytes = try transfer.pack(a, buf.written());
+    defer a.free(bytes);
+    try tmp.dir.writeFile(io, .{ .sub_path = "local.myelin.suggestions", .data = bytes });
+    var entries: [st.cache_capacity]fg.CacheEntry = undefined;
+    var tried: [st.cache_capacity]bool = @splat(false);
+    var policy: ?fg.PolicyCache = null;
+    const n = state.loadCache(&entries, &policy);
+    try t.expectEqual(transfer.cap, n);
+    try t.expect(policy == null);
+    state.shape_count = 1;
+    state.shapes[0].key = winner.key;
+    var last: i64 = 0;
+    const job = scheduler.pickNextCandidate(state, entries[0..n], tried[0..n], false, true, 1, 0, &last) orelse return error.NoCandidate;
+    try t.expectEqual(.transfer, job.origin);
+    try t.expectEqualDeep(winner.genome, job.genome);
+    try t.expectEqual(.compiling, state.shapes[0].state);
+    try t.expect(tried[n - 1]);
+    try t.expectEqual(0, state.shapes[0].promotions);
+    try t.expectEqual(0, state.policy.cache_hits);
+    try t.expectEqual(0, state.shapes[0].checked_rows);
+    var local: std.Io.Writer.Allocating = .init(a);
+    defer local.deinit();
+    winner.genome.pf = 1;
+    try fg.writeCacheLine(&local.writer, winner);
+    try tmp.dir.writeFile(io, .{ .sub_path = "local.myelin", .data = local.written() });
+    try t.expectEqual(n, state.loadCache(&entries, &policy));
+    try t.expect(!entries[0].suggestion);
+    try t.expectEqualDeep(winner.genome, entries[0].genome);
+    state.shapes[0] = .{ .key = winner.key };
+    @memset(&tried, false);
+    const cached = scheduler.pickNextCandidate(state, entries[0..n], tried[0..n], false, true, 1, 0, &last) orelse return error.NoCandidate;
+    try t.expectEqual(.cache, cached.origin);
+    try t.expectEqualDeep(winner.genome, cached.genome);
+}

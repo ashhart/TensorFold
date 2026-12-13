@@ -32,8 +32,16 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
         .target = b.graph.host,
         .optimize = .debug,
     }) }));
-    b.step("test-qwen4-dflash2-contract-host", "DFlash2 norm NaN convention and strict finite, copy and repeat bits").dependOn(&draft_bits.step);
+    b.step("test-qwen4-dflash2-contract-host", "DFlash2 arithmetic NaN convention and strict finite, copy and repeat bits").dependOn(&draft_bits.step);
     step.dependOn(&draft_bits.step);
+    const draft_compare = b.createModule(.{
+        .root_source_file = b.path("zig/qwen4_dflash2_compare_host.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+    });
+    draft_compare.addImport("qwen4", draft_compare);
+    const compare_run = b.addRunArtifact(b.addTest(.{ .root_module = draft_compare }));
+    draft_bits.step.dependOn(&compare_run.step);
     const q27_pages = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/q27_paged_cases.zig"),
         .target = b.graph.host,
@@ -119,6 +127,7 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
     family_host.addImport("tensorfold", family_host);
     const family_run = b.addRunArtifact(b.addTest(.{ .root_module = family_host, .filters = &.{"Metal family contract:"} }));
     b.step("test-metal-family-contract-host", "Production llama catalogue and Qwen27 fixture lifetime without devices").dependOn(&family_run.step);
+    b.step("test-llama-fit-host", "Llama's Metal fit against its live load budget, stream plan and shard bytes, no device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family_host, .filters = &.{"llama fit:"} })).step);
     const ling_mla_controls = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/metal_ling_mla_controls.zig"),
         .target = b.graph.host,
@@ -145,6 +154,8 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
             .{ .name = "metal", .module = mapping_stub },
             .{ .name = "tensorfold", .module = mapping_tf },
             .{ .name = "kernel_sources", .module = mapping_stub },
+            .{ .name = "mlx_tf_kernels", .module = b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/kernels/embed.zig") }) },
+            .{ .name = "mlx_tf_tfq5_tables", .module = b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/src/tfq5_tables.zig") }) },
         },
     });
     const mapping = b.addRunArtifact(b.addTest(.{ .root_module = mapping_root }));
@@ -252,6 +263,8 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
 pub fn metalRootImports(b: *std.Build, engine: *std.Build.Module, root: *std.Build.Module) void {
     inline for (.{ "inkling2_metal", "inkling2_exl3_metal", "inkling2_glue_plan", "inkling2_loop_plan", "inkling2_small_ops_plan" }) |name| root.addImport(name, engine.import_table.get(name).?);
     root.addImport("inkling2_runtime_plan", runtimePlan(b, engine.import_table.get("inkling2_glue_plan").?));
+    root.addImport("mlx_tf_kernels", b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/kernels/embed.zig") }));
+    root.addImport("mlx_tf_tfq5_tables", b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/src/tfq5_tables.zig") }));
     for (@import("h3_image_contract.zig").sources(b)) |image| root.addImport(image.name, image.module);
 }
 
@@ -290,6 +303,8 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
             .{ .name = "inkling2_tree_plan", .module = inkling2_tree_plan },
             .{ .name = "inkling2_runtime_plan", .module = runtimePlan(b, inkling2_glue_plan) },
             .{ .name = "inkling2_small_ops_plan", .module = inkling2_small_ops_plan },
+            .{ .name = "mlx_tf_kernels", .module = b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/kernels/embed.zig") }) },
+            .{ .name = "mlx_tf_tfq5_tables", .module = b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/src/tfq5_tables.zig") }) },
         },
     }) });
     const mixed_check = b.addExecutable(.{ .name = "tf-q27-mixed", .root_module = b.createModule(.{

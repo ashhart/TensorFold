@@ -153,7 +153,7 @@ pub const Metal = struct {
     }
 
     pub fn backend(self: *Metal) be.Backend {
-        return .{ .keep_full_lone = true, .chunk_invariant = self.model.experts.units != null, .ptr = self, .vtable = &.{ .prefill = prefillFn, .prefill_step = prefillStepFn, .reports_fill = true, .prepare_features = prepareFn, .features = featuresFn, .prefill_features = prefillFeaturesFn, .first = firstFn, .first_masked = firstMaskedFn, .queue = queueFn, .read = readFn, .verify = verifyFn, .keep = keepFn, .draft = draftFn, .release = releaseFn, .first_row = firstRowFn, .held = heldFn } };
+        return .{ .keep_full_lone = true, .chunk_invariant = self.model.experts.units != null, .ptr = self, .vtable = &.{ .prefill = prefillFn, .prefill_step = prefillStepFn, .prefill_whole_images = true, .reports_fill = true, .prepare_features = prepareFn, .features = featuresFn, .prefill_features = prefillFeaturesFn, .first = firstFn, .first_masked = firstMaskedFn, .queue = queueFn, .read = readFn, .verify = verifyFn, .keep = keepFn, .draft = draftFn, .release = releaseFn, .first_row = firstRowFn, .held = heldFn } };
     }
 
     fn cast(ptr: *anyopaque) *Metal {
@@ -332,8 +332,11 @@ pub const Metal = struct {
     fn keepFn(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32) !void {
         const self = cast(ptr);
         try self.ring.drain();
-        if (windows.len != paths.len) return error.InvalidInklingWindows;
-        for (windows, paths) |w, path| {
+        if (windows.len != paths.len or windows.len > st.batch_rows) return error.InvalidInklingWindows;
+        var caches: [st.batch_rows]*st.Cache = undefined;
+        var plans: [st.batch_rows]st.Cache.CommitPlan = undefined;
+        var gpu_count: usize = 0;
+        for (windows, paths, 0..) |w, path, i| {
             const cache = try self.cacheOf(w.stream);
             const rows = w.rows();
             if (cache.pending == null or cache.pending.? != rows) return error.UnsupportedInklingWindow;
@@ -343,11 +346,50 @@ pub const Metal = struct {
                     if (!std.mem.eql(i32, ps, cache.pending_parents[0..rows])) return error.UnsupportedInklingWindow;
                 } else if (!st.isChain(ps)) return error.UnsupportedInklingWindow;
             }
-            try cache.commitPath(self.model.queue, path, &self.model.tree);
-            const last = path[path.len - 1];
-            if (cache.logits_gen == self.verify_gen) {
-                const all = self.scratch.logits_all.slice(f32, st.batch_rows * self.vocab());
-                @memcpy(cache.logits.slice(f32, self.vocab()), all[(cache.logits_base + last) * self.vocab() ..][0..self.vocab()]);
+            const plan_ = try cache.planCommitPath(path);
+            caches[i] = cache;
+            plans[i] = plan_;
+            if (!plan_.needs_rollback and !plan_.full_prefix) gpu_count += 1;
+        }
+        if (gpu_count > 0) {
+            const pool = mtl.objc.Pool.push();
+            defer pool.pop();
+            const cb = self.model.queue.commandBuffer();
+            const e = cb.compute(.serial);
+            for (caches[0..windows.len], plans[0..windows.len], paths) |cache, plan_, path| {
+                if (!plan_.needs_rollback and !plan_.full_prefix) {
+                    cache.encodeCommitPath(e, path, plan_.is_prefix, &self.model.tree);
+                }
+            }
+            e.end();
+            cb.commit();
+            // Overlap host logits snapshot copies while the single batched keep command buffer executes.
+            const all = self.scratch.logits_all.slice(f32, st.batch_rows * self.vocab());
+            for (caches[0..windows.len], plans[0..windows.len], paths) |cache, plan_, path| {
+                if (!plan_.needs_rollback and cache.logits_gen == self.verify_gen) {
+                    const last = path[path.len - 1];
+                    @memcpy(cache.logits.slice(f32, self.vocab()), all[(cache.logits_base + last) * self.vocab() ..][0..self.vocab()]);
+                }
+            }
+            cb.wait();
+            if (cb.failure()) |msg| {
+                std.log.err("inkling2_loop cache keep batch: {s}", .{msg});
+                return error.GpuFailed;
+            }
+        } else {
+            const all = self.scratch.logits_all.slice(f32, st.batch_rows * self.vocab());
+            for (caches[0..windows.len], plans[0..windows.len], paths) |cache, plan_, path| {
+                if (!plan_.needs_rollback and cache.logits_gen == self.verify_gen) {
+                    const last = path[path.len - 1];
+                    @memcpy(cache.logits.slice(f32, self.vocab()), all[(cache.logits_base + last) * self.vocab() ..][0..self.vocab()]);
+                }
+            }
+        }
+        for (caches[0..windows.len], plans[0..windows.len], paths) |cache, plan_, path| {
+            if (plan_.needs_rollback) {
+                try cache.rollback(self.model.queue);
+            } else {
+                cache.finishCommitPath(path);
             }
         }
     }
@@ -406,7 +448,12 @@ pub const Metal = struct {
         snap.* = .{ .target = try snapshot.save(self.model.device, self.model.queue, cache) };
         errdefer snap.target.free();
         if (self.drafter) |d| {
-            snap.drafter = try d.saveSnap(stream, at, cache.tap, self.tap_gen);
+            const fill_fresh = cache.fill_tap.buf != null and
+                (cache.fill_tap.gen == null or cache.fill_tap.gen.? == self.tap_gen) and
+                cache.fill_tap.start <= at and
+                at <= cache.fill_tap.start + cache.fill_tap.rows;
+            const tap_for_snap = if (fill_fresh) cache.fill_tap else cache.tap;
+            snap.drafter = try d.saveSnap(stream, at, tap_for_snap, self.tap_gen);
         }
         return snap;
     }

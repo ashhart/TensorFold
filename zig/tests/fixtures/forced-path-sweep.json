@@ -56,6 +56,7 @@
     "TF_INKLING2_METAL_DIR",
     "TF_INKLING2_METAL_SERIAL",
     "TF_INKLING2_PREFILL_CHUNKS",
+    "TF_INKLING2_PROMPT_ROWS",
     "TF_INKLING2_REAL",
     "TF_INKLING2_RELBIAS",
     "TF_INKLING2_TINY",
@@ -143,7 +144,10 @@
     "TF_QWEN35_ATTN_ALL_ROWS",
     "TF_QWEN35_CHUNK",
     "TF_QWEN35_CHUNK_SOLO",
+    "TF_QWEN35_CUDA_NVFP4_PREFILL_V2",
+    "TF_QWEN35_FORK_PREFILL",
     "TF_QWEN35_GPU_ACCEPT",
+    "TF_QWEN35_HEAD_PAIR",
     "TF_QWEN35_METAL_KV_PAGES",
     "TF_QWEN_BYTEHINGE_EMBED",
     "TF_QWEN_DECODE_W2",
@@ -2315,6 +2319,40 @@
       "family": "qwen35"
     },
     {
+      "name": "TF_QWEN35_CUDA_NVFP4_PREFILL_V2",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "test-nvfp4-prefill-host: strict flag, optional loader and recording-driver ABI; device replacement and FP64 gates remain pending",
+      "selector": "zig/src/cuda/nvfp4_prefill.zig:matmul/swiglu",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN35_FORK_PREFILL",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host strict flag plus planned-store raw tail marks on the Qwen chunk grid and salted suffix lookups; Metal snapshots on device",
+      "selector": "zig/src/native/qwen35.zig:197",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
       "name": "TF_QWEN35_GPU_ACCEPT",
       "kind": "environment",
       "backends": [
@@ -2323,6 +2361,23 @@
       "default": "0",
       "host": "device-only: accepts Qwen drafted verify windows on the CUDA GPU tree round",
       "selector": "zig/src/families/qwen3_5/cuda_gpu_accept.zig:4",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN35_HEAD_PAIR",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host strict flag plus recorded production forward: paired dispatch only for long contiguous prompt passes; Metal kernel bytes on device",
+      "selector": "zig/src/families/qwen3_5/model.zig:52",
       "alternatives": [
         {
           "value": "1",
@@ -2933,6 +2988,12 @@
       "name": "TF_INKLING2_METAL_DIR",
       "kind": "lenient",
       "reason": "Metal checkpoint/test fixture directory; it locates model data rather than forcing kernel arithmetic",
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INKLING2_PROMPT_ROWS",
+      "reason": "caps CUDA Inkling-2-Mini prefill pass rows for 32 GB VRAM budgets without selecting an alternate kernel path",
+      "kind": "environment",
       "family": "inkling2"
     },
     {

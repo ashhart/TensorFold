@@ -13,6 +13,7 @@ const lfm2 = @import("lfm2.zig");
 const qwen35 = @import("qwen35");
 const Allocator = std.mem.Allocator;
 pub const budget = @import("cuda_memory.zig");
+pub const fit = @import("fit_cuda.zig");
 /// The #4816 non-loading plan and the process-owned ledger a switch and an idle park are gated by.
 const cuda_plan = @import("cuda_plan.zig");
 pub const plan = cuda_plan.plan;
@@ -563,6 +564,7 @@ test "qwen3 on CUDA refuses the flags it does not serve by name, before any chec
 }
 test {
     _ = @import("copy_drafts_cuda_test.zig");
+    _ = @import("glm_mtp_depth_cuda_test.zig");
     _ = cuda_families;
     _ = @import("cuda_slide_audit_test.zig"); // every model type learns or refuses --slide by name
     _ = @import("cuda_lifecycle_test.zig");

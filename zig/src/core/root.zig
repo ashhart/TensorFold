@@ -21,6 +21,12 @@ pub const disk_checkpoint_identity = @import("disk_checkpoint_identity.zig");
 pub const artifact_resolution = @import("artifact_resolution.zig");
 pub const deployment_fit = @import("deployment_fit.zig");
 pub const low_memory_plan = @import("low_memory_plan.zig");
+pub const low_memory_plan_bridge = @import("low_memory_plan_bridge.zig");
+pub const fit_request = @import("fit_request.zig");
+pub const fit_domains = @import("fit_domains.zig");
+pub const fit_receipt = @import("fit_receipt.zig");
+pub const fit_contract = @import("fit_contract.zig");
+pub const fit_checkpoint = @import("fit_checkpoint.zig");
 pub const expert_strip = @import("expert_strip.zig");
 pub const workspace_manifest = @import("workspace_manifest.zig");
 pub const checkpoint_read_ahead = @import("checkpoint_read_ahead.zig");
@@ -110,12 +116,16 @@ pub const audio = @import("audio.zig");
 pub const mel = @import("mel.zig");
 pub const kv_pool = @import("kv_pool.zig");
 pub const loop_order = @import("loop_order.zig");
+pub const nanbeige43 = @import("nanbeige43.zig");
+pub const rope_words = @import("rope_words.zig");
 pub const kv_prompts = @import("kv_prompts.zig");
 pub const state_walk = @import("state_walk.zig");
 pub const resource_limits = @import("resource_limits");
 pub const scale_pairs = @import("scale_pairs.zig");
 
 test {
+    _ = rope_words;
+    _ = nanbeige43;
     _ = sparse_index;
     _ = phase_arena;
     _ = scale_pairs;
@@ -147,6 +157,7 @@ test {
     _ = diffusion;
     _ = runtime_lora;
     _ = quant.gptq;
+    _ = quant.pack_quantized;
     _ = nvfp4_rows;
     _ = route_ref;
     _ = nvfp4_csf;
@@ -183,6 +194,7 @@ test {
     _ = artifact_resolution;
     _ = deployment_fit;
     _ = low_memory_plan;
+    _ = fit_contract;
     _ = @import("expert_strip_test.zig");
     _ = @import("workspace_manifest_test.zig");
     _ = direct_io;

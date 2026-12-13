@@ -20,7 +20,11 @@ constexpr int kStreamRows = 16;  // the most rows a launch takes
 
 // The pair (half `parity` of a, half `parity` of b).
 __device__ inline uint32_t stream_pick(uint32_t a, uint32_t b, int parity) {
+    #if defined(__gfx942__)
+    return parity ? ((a >> 16) | (b & 0xffff0000u)) : ((a & 0xffffu) | (b << 16));
+#else
     return __builtin_amdgcn_perm(b, a, parity ? 0x07060302u : 0x05040100u);
+#endif
 }
 
 // x of one row in the order of the code pairs: pair I takes the halves of the codes it is multiplied with.

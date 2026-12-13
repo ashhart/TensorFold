@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/arch.hpp"
 // TensorFold TFQ v6 (1.5..6.0 bpw zero-LUT pure-ALU IH-4 SWAR) wave32 HIP device primitives and exact activation math.
 
 #include <hip/hip_fp16.h>
@@ -286,7 +287,7 @@ __device__ __forceinline__ void tfq6_fwht128_simd4(float4& v, uint32_t lane) {
 // Per-128-element symmetric INT8 quantization (IEEE RNE, propagates any non-finite via NaN scale).
 __device__ __forceinline__ void tfq6_quant_a8_wave(float4 v, uint32_t& out_pk, float& out_sc) {
     const bool lane_bad = !isfinite(v.x) || !isfinite(v.y) || !isfinite(v.z) || !isfinite(v.w);
-    if (__ballot(lane_bad) != 0u) {
+    if (tf::subwave_ballot(lane_bad) != 0u) {
         out_sc = __uint_as_float(TFQ6_NAN_F32);
         out_pk = 0u;
         return;

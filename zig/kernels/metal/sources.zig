@@ -30,6 +30,7 @@ pub const qwen27_paged = @import("qwen27/paged.zig");
 pub const qwen27_dspine = @embedFile("qwen27/dspine.metal");
 
 pub const qwen35 = @import("qwen3_5/kernels.zig");
+pub const qwen35_head_pair = @embedFile("qwen3_5/head_pair.metal");
 pub const qwen35_layout = @embedFile("qwen3_5/layout.metal");
 pub const qwen35_fused = @embedFile("qwen3_5/fused.metal");
 /// The core KV pool's page address (core/metal_kv_pages.zig checks its page size).
@@ -91,6 +92,7 @@ pub const core_exl3_tensorops_dense = @embedFile("core/exl3_tensorops_dense.meta
 pub const core_exl3_tensorops_moe = @embedFile("core/exl3_tensorops_moe.metal");
 /// The EXL3 projection with its 2-16 row bodies and the gate/up pair's SwiGLU (`core/exl3_rows.metal`).
 pub const core_exl3_rows = core_exl3_projection ++ @embedFile("core/exl3_rows.metal");
+pub const core_exl3_small_m = core_exl3_rows ++ @embedFile("core/exl3_small_m.metal");
 /// Optional split-K walk library; never compiled by the default row or gate/up loader.
 pub const core_exl3_walk = core_exl3_projection ++ @embedFile("core/exl3_row_walk.metal");
 /// Pure Metal 3.2 EXL3 fast dense, indirect-bucketed MoE (16-col W=8 and 128-col), SGMM, and fused MoE epilogues.

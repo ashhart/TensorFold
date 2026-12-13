@@ -2,11 +2,18 @@
 const Rule = @import("environment.zig").Rule;
 
 pub const rules = [_]Rule{
+    .{ .name = "TF_EXL3_METAL_SMALL_M", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (share EXL3 row-tile weights for 2 to 32 unrouted rows, default 0)" },
+    .{ .name = "TF_GEMMA4_FORK_PREFILL", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (share one matched in-flight prompt checkpoint on Gemma Metal, default 0)" },
+    .{ .name = "TF_GEMMA4_GRAMMAR_HISTORY", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (propose a stream's prior output inside shared Gemma grammar windows, default 0)" },
+    .{ .name = "TF_GEMMA4_SHARED_GRAMMAR", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (use spare shared verification rows for Gemma Metal grammar drafts, default 0)" },
+    .{ .name = "TF_QWEN35_FORK_PREFILL", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (retain a raw Qwen 3.5 prompt's last chunk start on Metal, default 0)" },
+    .{ .name = "TF_QWEN35_HEAD_PAIR", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (pair Qwen 3.5 Metal attention heads during long contiguous prefill, default 0)" },
+    .{ .name = "TENSORFOLD_GEMMA_CACHE_POOL", .scope = .metal, .kind = .path, .trim = " \t\r\n", .forms = "absolute directory of a shared Gemma conversation cache budget (unset or empty disables)" },
     .{ .name = "TF_LOAD_PREFETCH", .scope = .common, .kind = .size, .max = 16, .blank_default = false, .forms = "a whole reader-thread count from 0 to 16 (unset: the caller's default)" },
     .{ .name = "TENSORFOLD_PREFILL_SHARE", .scope = .common, .kind = .positive_real, .max = 1, .forms = "a finite share from 0.01 to 1 (unset or exactly empty uses the caller default; startup enforces the lower bound)" },
     .{ .name = "TENSORFOLD_PREFILL_BUDGET", .scope = .common, .kind = .u32, .trim = " \t", .first_digit = true, .forms = "a whole row budget from 0 to 4294967295 (0 disables the budget)" },
     .{ .name = "TENSORFOLD_PREFILL_BETWEEN", .scope = .common, .kind = .u32, .trim = " \t", .first_digit = true, .forms = "a whole row bound from 0 to 4294967295 for a long prompt's own chunks a visit beside decoders (0: one chunk)" },
-    .{ .name = "TENSORFOLD_PREFILL_POLICY", .scope = .common, .kind = .word, .trim = " \t", .words = &.{"fcfs"}, .forms = "fcfs (unset, blank, or whitespace: the stock order)" },
+    .{ .name = "TENSORFOLD_PREFILL_POLICY", .scope = .common, .kind = .word, .trim = " \t", .words = &.{ "fcfs", "adaptive", "interactive" }, .forms = "fcfs, adaptive or interactive (unset, blank, or whitespace: the stock order)" },
     .{ .name = "TENSORFOLD_PREFILL_TOKENS", .scope = .common, .kind = .u32, .trim = " \t", .first_digit = true, .forms = "a whole u32 row count (0: 2048; nonzero values clamped by the reader to 64..16384)" },
     .{ .name = "TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S", .scope = .model_switch, .kind = .u64, .trim = " \t", .first_digit = true, .min = 1, .max = 600, .forms = "whole seconds from 1 to 600 (a model switch's drain deadline; default 120; checked only with --allow-switch)" },
     .{ .name = "TF_CUDA_TEST_MLP128", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (experimental SM120 MLP128 override; unset: automatic selection)" },
@@ -111,4 +118,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_Q27_PAIR_TRACE", .scope = .metal, .kind = .toggle, .forms = "0, 1, true, false, on or off (any case); set prints the pair trace counters" },
     .{ .name = "TF_Q27_PAIR_TRACE_EVERY", .scope = .metal, .kind = .u64, .trim = " \t", .first_digit = true, .min = 1, .max = 4294967295, .forms = "a whole number of rounds from 1 to 4294967295 between trace flushes" },
     .{ .name = "TF_QWEN4_METAL_PROJECTION", .scope = .metal, .kind = .word, .words = &.{"scalar"}, .forms = "scalar (default: aligned wide loads at 1-4 rows; main's tiled body otherwise)" },
+    .{ .name = "TF_LING_AVX2", .scope = .cpu, .kind = .flag, .blank_default = false, .forms = "0 or 1 (1: approximate Ling CPU F32 GGUF dots on x86_64 Linux with AVX2/FMA and OS YMM state; selected at setup)" },
+    .{ .name = "TF_VULKAN_FINITE_LOGITS_SG", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0 keeps the finite_logits tree scan; 1 lets a device with compute-stage subgroup basic and arithmetic ops run the subgroup fold)" },
+    .{ .name = "TF_FLASHNEXT_HIP_EXL3", .scope = .hip, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0 refuses unqualified EXL3 HIP serving)" },
 };

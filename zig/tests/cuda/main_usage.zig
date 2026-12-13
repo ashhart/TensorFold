@@ -2,10 +2,12 @@
 
 pub const usage =
     \\usage: tf-cuda-test <command>
+    \\  qwen4-dflash2-rope       exact DFlash2 RoPE words against host tables, repeats and guards
     \\  qwen4                     synthetic native Qwen4: binary64 logits/tokens, state seams, lanes and copied drafts
     \\  qwen4-exl3-contract       Verify the FP16 projection, FP32 expert combine and their CUDA launch records
     \\  qwen4-exl3-logits MODEL DIR   Capture CUDA logits on fixed reference prefixes for the EXL3 fidelity comparison
     \\  inkling2-serving MODEL IDS_FILE  Mini CUDA host-reference, resume, admission and copy-rollback serving equivalence
+    \\  inkling2-dflash2-absorb DRAFTER  Mini DFlash2 absorb: one call a round == one call a stream, K/V bytes and planted control
     \\  qwen-draft-frames MODEL DRAFTER IDS OUT  native 27B DFlash frames: raw bytes equal across partitions, controls red
     \\  qwen-loop-mtp             Loop greedy parity (TF_LOOP9B_DIR, optional TF_LOOP9B_MTP)
     \\  experts-rows              experts_rows.cu's windows and chunks against the decode kernel's one-row launches
@@ -107,7 +109,7 @@ pub const usage =
     \\  fp8-experts <dir>         grouped block-FP8 experts against recorded fixture bytes
     \\  nvfp4-experts <dir>       grouped NVFP4 experts against recorded fixture bytes
     \\  bf16-experts [contract]   grouped bf16 experts against float64 (repack, up, downs, rows, forms); contract: gates 1-4, controls red
-    \\  mxfp4-experts [contract]  grouped MXFP4 experts' downs: bf16 experts' bytes on the decoded weights; contract: SiTU's up and the downs, gates 1-4, controls red
+    \\  mxfp4-experts [contract]  grouped MXFP4 experts: the downs give bf16 experts' bytes on the decoded weights, the prompt up its decode bytes; contract: SiTU's up and the downs, gates 1-4, controls red
     \\  gigachat4-norm            GigaChat 4's GatedNorm (RMSNorm, the 16-wide sigmoid gate): contract gates 1-4, controls red
     \\  gigachat4-norm-ckpt DIR   GigaChat 4's GatedNorm at every site of a checkpoint, its own weights, inside float64's range
     \\  ernie5_5-head             ERNIE 5.5's MultiMax on the head's fp32 logits: contract gates 1-4, controls red

@@ -99,7 +99,9 @@ pub const Fx = struct {
             .drafts = if (e.weights.model.taps.n > 0) 0 else facts_mod.capDrafts(e.o.policy.mtp.drafts),
         };
         errdefer f.ones.free();
-        if (e.weights.model.mtp != null and e.weights.model.taps.n == 0) f.draft_ids = try load.draftIds(gpa);
+        if (e.weights.model.mtp) |h| if (e.weights.model.taps.n == 0) {
+            f.draft_ids = try @import("draft_head.zig").headIds(gpa, h.draft.n, h.dims.vocab);
+        };
         return f;
     }
 
@@ -162,6 +164,7 @@ pub const Fx = struct {
             .queue = queueFn,
             .read = readFn,
             .verify = verifyFn,
+            .grow = @import("kv_pages.zig").grow,
             .keep = keepFn,
             .draft = draftFn,
             .tree = heldFn,
@@ -255,6 +258,7 @@ pub const Fx = struct {
         while (f.slotBusy(slot, gop.key_ptr.*)) slot += 1;
         const caches = try e.lease(slot);
         errdefer e.unlease(caches);
+        if (caches.paged) |pg| try pg.admit(total, prompt.len); // LaneMemory: the request waits for pages
         var head: ?cache.Caches = if (m.taps.n == 0) if (m.mtp) |*h| try head_mod.caches(
             f.gpa,
             &e.driver,

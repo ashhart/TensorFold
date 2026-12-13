@@ -32,15 +32,15 @@ extern "C" __global__ void tf_q4d2_conv(const uint16_t* __restrict__ x, const ui
   y[(size_t)r * a.width + ch] = q4d2_b(a.residual ? q4d2_f(res[(size_t)r * a.width + ch]) + total : total);
 }
 
-// Each head's halves turned by pos * inv[i] (inv: the host's float64 theta^(-2i/dim), as f32).
+// Each head reads the host's per-call table: inverse[dim/2], then interleaved cosine/sine per row and pair.
 extern "C" __global__ void tf_q4d2_rope(const uint16_t* __restrict__ x, const int32_t* __restrict__ pos,
-                                        const float* __restrict__ inv, Q4d2Rope a, uint16_t* __restrict__ y) {
+                                        const float* __restrict__ table, Q4d2Rope a, uint16_t* __restrict__ y) {
   const uint32_t r = blockIdx.x, h = blockIdx.y, half = a.dim / 2;
   if (r >= a.rows || h >= a.heads) return;
   const size_t at = ((size_t)r * a.heads + h) * a.dim;
   for (uint32_t i = threadIdx.x; i < half; i += blockDim.x) {
-    const float angle = (float)pos[r] * inv[i];
-    const float c = cosf(angle), s = sinf(angle);
+    const size_t trig = half + 2 * ((size_t)r * half + i);
+    const float c = table[trig], s = table[trig + 1];
     const float lo = q4d2_f(x[at + i]), hi = q4d2_f(x[at + half + i]);
     y[at + i] = q4d2_b(lo * c - hi * s);
     y[at + half + i] = q4d2_b(hi * c + lo * s);

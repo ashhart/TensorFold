@@ -416,8 +416,8 @@ inline float q4_gdn_softplus(float x) {
     }
 }
 
-// 4-TG/head rows=1 GDN recurrence (128 TGs x 256 threads = 8 SGs x 4 rows): saturates all 80 M5 Ultra cores.
-[[kernel, max_total_threads_per_threadgroup(256)]] void qwen4_gdn_step_r1_split(
+// 4-TG/head rows=1 GDN recurrence (128 TGs x 512 threads = 16 SGs x 2 rows): parallel Q/K/V conv, 0-ULP exact.
+[[kernel, max_total_threads_per_threadgroup(512)]] void qwen4_gdn_step_r1_split(
     const device bfloat* P [[buffer(0)]],
     const device bfloat* CS [[buffer(1)]],
     const device float* S [[buffer(2)]],
@@ -433,7 +433,7 @@ inline float q4_gdn_softplus(float x) {
     uint lane [[thread_index_in_simdgroup]],
     uint tid [[thread_index_in_threadgroup]]
 ) {
-    constexpr uint DK = 128u, DV = 128u, TAPS = 4u, RPS = 4u, RPT = 32u;
+    constexpr uint DK = 128u, DV = 128u, TAPS = 4u, RPS = 2u, RPT = 32u;
     const uint hv = tg.x, sub = tg.y;
     if (hv >= a.nv || sub >= 4u) return;
     const uint NK = a.nk, NV = a.nv;
@@ -455,14 +455,16 @@ inline float q4_gdn_softplus(float x) {
     threadgroup bfloat xq[DK], xk[DK], xv[RPT];
     threadgroup float sc[4];
 
-    if (tid == 32u) {
+    if (tid == 512u - 16u) {
         const float b = float(P[C + NV * DV + hv]);
         const float av = float(P[C + NV * DV + NV + hv]);
         sc[0] = metal::exp(-metal::exp(ALOG[hv]) * q4_gdn_softplus(av + DT[hv]));
         sc[1] = q4_gdn_bsig(b);
     }
-    {
-        const uint c = (tid < DK) ? (hk * DK + tid) : (NK * DK + hk * DK + (tid - DK));
+    if (tid < 2u * DK + RPT) {
+        const uint c = (tid < DK) ? (hk * DK + tid)
+                     : (tid < 2u * DK) ? (NK * DK + hk * DK + (tid - DK))
+                     : (2u * NK * DK + hv * DV + v0 + (tid - 2u * DK));
         const float4 cw = *(const device float4*)(CW + ulong(c) * TAPS);
         float conv = fma(cw.x, float(CS[0u * C + c]), 0.0f);
         conv = fma(cw.y, float(CS[1u * C + c]), conv);
@@ -470,24 +472,13 @@ inline float q4_gdn_softplus(float x) {
         conv = fma(cw.w, float(P[c]), conv);
         const bfloat act = bfloat(q4_gdn_bsilu(a.conv_round != 0u ? float(bfloat(conv)) : conv));
         if (tid < DK) xq[tid] = act;
-        else xk[tid - DK] = act;
-        if (writes_qk) {
+        else if (tid < 2u * DK) xk[tid - DK] = act;
+        else xv[tid - 2u * DK] = act;
+        if (tid >= 2u * DK || writes_qk) {
             CSO[0u * C + c] = CS[1u * C + c];
             CSO[1u * C + c] = CS[2u * C + c];
             CSO[2u * C + c] = P[c];
         }
-    }
-    if (tid < RPT) {
-        const uint c = 2u * NK * DK + hv * DV + v0 + tid;
-        const float4 cw = *(const device float4*)(CW + ulong(c) * TAPS);
-        float conv = fma(cw.x, float(CS[0u * C + c]), 0.0f);
-        conv = fma(cw.y, float(CS[1u * C + c]), conv);
-        conv = fma(cw.z, float(CS[2u * C + c]), conv);
-        conv = fma(cw.w, float(P[c]), conv);
-        xv[tid] = bfloat(q4_gdn_bsilu(a.conv_round != 0u ? float(bfloat(conv)) : conv));
-        CSO[0u * C + c] = CS[1u * C + c];
-        CSO[1u * C + c] = CS[2u * C + c];
-        CSO[2u * C + c] = P[c];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 

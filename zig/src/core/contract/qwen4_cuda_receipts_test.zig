@@ -24,6 +24,12 @@ test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying 
             try t.expectEqual(@as(u32, 32), record.launch.threads);
             continue;
         }
+        if (std.mem.eql(u8, record.launch.image, "qwen4_paged_attn")) {
+            // The opt-in paged score twin is unmeasured until its first device receipt; no compiler qualifies it.
+            for ([_]?limits.Nvcc{ null, .{ .major = 13, .minor = 0 }, .{ .major = 13, .minor = 2 } }) |version|
+                try t.expectEqualDeep(registry.none, registry.usageFor(record, version));
+            continue;
+        }
         if (fiveSm(record.launch.name)) {
             // The fast projection launches carry a five-SM 13.0 receipt; later compilers stay pending.
             five += 1;

@@ -60,6 +60,7 @@ pub const Model = struct {
     granted_depth: bool = false, // with draft_probabilities: every stream drafts its last grant plus a slack
     draft_slack: u32 = 0, // drafts past a stream's last grant, short or not (0: the Constants' own)
     draft_streams: bool = false, // the head drafts every stream of a shared round in one batch
+    zero_streams: bool = false, // draft() takes a shared round's heads granted no drafts in one call
     plain_streams: u32 = 0, // a shared round with this many streams or more drafts none (0: off)
     copy_first: bool = false, // a copy ahead takes the round: the head holds no drafts for it (a drafter's own pass)
     hold_costs: []const @import("hold_price.zig").HoldCost = &.{}, // a drafter's own hold pass, timed at load
@@ -86,6 +87,8 @@ pub const Config = struct {
     edit_cache: bool = false,
     suffix_vote: bool = false,
     copy_cap: ?usize = null, // TF_X3_COPY_CAP: unset keeps the complete copied continuation
+    shared_grammar: bool = false,
+    grammar_history: bool = false,
     family_width: u32,
     max_copy: u32,
     own_copy_rates: bool = false, // Model.own_copy_rates
@@ -109,6 +112,7 @@ pub const Config = struct {
     fill_match: u32 = 8, // context tokens a suffix-match branch must match (shorter ones are coincidental phrases)
     fill_floor: f64 = 0.35, // the share of grafted rows a stream must keep to go on reading its chain back every round
     draft_streams: bool,
+    zero_streams: bool,
     head_trees: bool,
     /// a prompt in pieces leaves its last token as the pending row of its first shared round's window
     join_tail: bool = false,
@@ -139,6 +143,7 @@ pub const Config = struct {
 
     pub fn init(gpa: Allocator, m: Model, max_rows: u32, max_draft: u32) !Config {
         if (max_rows < 1) return error.BadMaxRows;
+        const adaptive_depth = try @import("sys").environment.read(bool, "TF_ADAPTIVE_DEPTH", false);
         const edit_cache = try @import("sys").environment.read(bool, "TF_EDIT_CACHE", false);
         const suffix_vote = try @import("sys").environment.read(bool, "TF_SUFFIX_VOTE", false);
         const copy_cap = try @import("sys").environment.read(?usize, "TF_X3_COPY_CAP", null);
@@ -206,6 +211,7 @@ pub const Config = struct {
             .granted_depth = m.granted_depth and m.draft_probabilities,
             .plain_streams = m.plain_streams,
             .draft_streams = m.draft_streams,
+            .zero_streams = m.zero_streams,
             .head_trees = m.head_trees,
             .join_tail = m.join_tail,
             .piece_runs = m.piece_runs,
@@ -219,6 +225,7 @@ pub const Config = struct {
             .k = .{
                 .fixed_draft_block = m.fixed_draft_block,
                 .shared_step_ms = m.shared_step_ms,
+                .adaptive_depth = adaptive_depth,
                 .depth_rate = if (m.depth_rate > 0) m.depth_rate else (Constants{}).depth_rate,
                 .learn_rows = m.learn_row_costs,
                 .draft_slack = if (m.draft_slack > 0) m.draft_slack else (Constants{}).draft_slack,

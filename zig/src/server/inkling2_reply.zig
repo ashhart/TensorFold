@@ -2,6 +2,7 @@
 const std = @import("std");
 const json = @import("json");
 const model_text = @import("model_text.zig");
+const normalize = @import("tool_schema_normalize.zig");
 const native_reply = @import("native_reply.zig");
 const tool_specs = @import("tool_specs.zig");
 const Allocator = std.mem.Allocator;
@@ -130,7 +131,7 @@ fn finishTool(a: Allocator, payload: []const u8, tools: []const Value, calls: *s
         rejected.* += 1;
         return;
     };
-    const arguments = document.get("args") orelse {
+    var arguments = document.get("args") orelse {
         rejected.* += 1;
         return;
     };
@@ -143,6 +144,10 @@ fn finishTool(a: Allocator, payload: []const u8, tools: []const Value, calls: *s
     for (tools) |tool| {
         if (std.mem.eql(u8, name, try tool_specs.toolName(a, tool))) {
             offered = true;
+            const definition = tool.get("function") orelse tool;
+            if (normalize.enabled(definition)) if (definition.get("parameters")) |schema| {
+                arguments = try normalize.normalize(a, arguments, schema);
+            };
             break;
         }
     }

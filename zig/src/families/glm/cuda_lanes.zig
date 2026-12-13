@@ -560,6 +560,7 @@ pub const Lanes = struct {
     fn chancesFn(ptr: *anyopaque, s: *lanes.Stream, out: []f64) anyerror!bool {
         const self = of(ptr);
         if (self.x.e.drafter == null and self.mtp_confidence == null) return false;
+        if (self.x.e.drafter == null and s.sampling != null) return false; // a sampled draw's chance is a placeholder 1
         const l = self.lanes.getPtr(s) orelse return false;
         if (l.held_n == 0) return false;
         const n = @min(out.len, l.held_n);

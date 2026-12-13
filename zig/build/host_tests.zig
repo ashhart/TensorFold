@@ -48,6 +48,13 @@ const heavy_b = [_][]const u8{
     "test-glm-rev25-host",
 };
 
+pub fn sharedReads(b: *std.Build) void {
+    const reads = b.createModule(.{ .root_source_file = b.path("zig/src/core/shared_kv.zig"), .target = b.graph.host, .optimize = .Debug });
+    const reads_step = b.step("test-kv-reads-host", "Shared KV layout and bit-exact sparse reads without a GPU");
+    reads_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = reads })).step);
+    if (b.top_level_steps.get("test")) |tests| tests.step.dependOn(reads_step);
+}
+
 pub fn wire(b: *std.Build, target: std.Build.ResolvedTarget) void {
     const host = b.graph.host.result;
     if (host.os.tag != .linux or target.result.os.tag != host.os.tag or

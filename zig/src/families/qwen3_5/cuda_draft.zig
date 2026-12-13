@@ -381,8 +381,8 @@ pub const Draft = struct {
         return d.candidates(rows);
     }
 
-    pub fn select(d: *Draft, ctx: *Ctx, pending: u32, rows: usize) void {
-        tree.chain(d.candidates(rows), pending, ctx.held[0..rows]);
+    pub fn select(d: *Draft, ctx: *Ctx, pending: u32, rows: usize) !void {
+        try tree.chain(d.candidates(rows), pending, ctx.held[0..rows]);
     }
 
     pub fn selectLanes(d: *Draft, ctx: *Ctx, pending: u32, rows: usize, shape: *const lanes.shape.Shape) !void {

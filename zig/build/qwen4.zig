@@ -43,6 +43,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     @import("qwen4_ple_cuda_host.zig").wire(b, m);
     @import("qwen4_qsa_norm_host.zig").wire(b, m);
     @import("qwen4_qsa_scores_host.zig").wire(b, m);
+    @import("qwen4_qsa_paged_host.zig").wire(b, m);
     @import("qwen4_qsa_select_host.zig").wire(b, m);
     @import("qwen4_qsa_attn_host.zig").wire(b, m);
     @import("qwen4_node_attention_host.zig").wire(b, m);
@@ -65,11 +66,13 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
         .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "DFlash2 Metal gather:", "DFlash2 gather:" } })).step);
     const metal_draft = b.step("test-qwen4-dflash2-metal-host", "Actual scalar Metal bodies against the serial host kernels");
     metal_draft.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"DFlash2 Metal"} })).step);
+    b.step("test-qwen4-dflash2-rope-host", "Exact DFlash2 host trig tables and translated Metal/CUDA RoPE").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"DFlash2 RoPE"} })).step);
     const draft = b.step("test-qwen4-dflash2-host", "DFlash2 binding, kernels and exact synthetic lanes without a GPU");
     _ = @import("shard_helper.zig").attach(b, draft, b.addTest(.{ .root_module = m, .filters = &.{"DFlash2"} }), 4);
     // the shared qwen27 DFlash files' own tests, which ran inside the family module before it imported them by name
     const shared = b.addRunArtifact(b.addTest(.{ .root_module = m.import_table.get("qwen27_dflash").? }));
     b.step("test-dflash-schedule-host", "Shared DFlash2 contracts without a Metal module").dependOn(&shared.step);
+    b.step("test-qwen4-verifier-reuse-host", "Persistent Qwen4 verifier layout and lane lifetimes").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 graph:", "Qwen4 drafted lanes:", "Qwen4 frames:", "Qwen4 lanes:" } })).step);
     const step = b.step("test-qwen4-host", "Qwen4 explicit config admission and synthetic graph contracts");
     const policy = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/shared_mtp_policy_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     const policy_step = b.step("test-qwen4-shared-mtp-policy-host", "Default-off shared MTP policy snapshots without devices or tables on disk");
@@ -139,6 +142,10 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const gdn_step = b.step("test-qwen4-gdn-host", "Real recurrence launch wrappers under owned recording drivers");
     gdn_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = gdn_host })).step);
     parent.dependOn(gdn_step);
+    const nax_r1 = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/metal_exl3_nax_r1.zig"), .target = b.graph.host });
+    const nax_r1_step = b.step("test-qwen4-nax-r1-host", "Fused one-row EXL3 MoE pipelines load all or none under a counting fake");
+    nax_r1_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = nax_r1 })).step);
+    parent.dependOn(nax_r1_step);
     const actual_metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host });
     const trace_source = std.mem.replaceOwned(u8, b.allocator, @embedFile("../residency_recording_metal.zig"), "@import(\"src/metal/metal.zig\")", "@import(\"metal\")") catch @panic("out of memory");
     const trace = b.createModule(.{ .root_source_file = b.addWriteFiles().add("tfp6_recording.zig", trace_source), .target = b.graph.host, .imports = &.{.{ .name = "metal", .module = actual_metal }} });

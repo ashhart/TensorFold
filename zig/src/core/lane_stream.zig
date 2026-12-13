@@ -87,7 +87,7 @@ pub fn open(h: *LaneHost, job: *Job) bool {
     const handoff = !memory_active and @import("lane_export.zig").exporting(h, job, &reuse);
     if (h.proposers) |ps| {
         job.custom = ps.make(ps.ctx, h.gpa, r.prompt, r.eos) catch return !h.drop(job, "the drafter could not start");
-    } else job.proposer = lanes.SuffixLookup.init(h.gpa, .{ .min_match = h.min_match, .vote_below = if (h.core.cfg.suffix_vote) h.core.cfg.enter_match else 0, .codec = r.copy_codec, .prompt_len = effective_prompt.len }) catch return !h.drop(job, "the drafter could not start");
+    } else job.proposer = lanes.SuffixLookup.init(h.gpa, .{ .min_match = h.min_match, .vote_below = if (h.core.cfg.suffix_vote) h.core.cfg.enter_match else 0, .prior_reply = if (r.drafts) r.draft_token_ids else &.{}, .codec = r.copy_codec, .prompt_len = effective_prompt.len }) catch return !h.drop(job, "the drafter could not start");
     const recall = if (memory_active) null else recalls.reader(h, job);
     // Ours until Stream.init succeeds: the stream only borrows it, and a stream that never starts never frees it.
     const reply_grammar = if (r.structure) |st| h.constraint(st) catch |e| {
@@ -148,6 +148,9 @@ pub fn open(h: *LaneHost, job: *Job) bool {
 fn kept(h: *LaneHost, job: *Job) lanes.stream.Reuse {
     const store = job.promptStore().?;
     if (store.confidential_keep and job.request.keep_s == 0) return .{}; // opt-in only: it asked no keep
+    if (h.elastic) |pool| {
+        if (job.request.scope == 0 and !job.request.salted and job.request.images.len == 0) pool.prepare(h, job.cacheKey().len);
+    }
     job.kept0 = store.counts.kept; // before the lookup: a failed one reports no keep it did not make
     const lookup_log = @import("prompt_cache_lookup_log.zig");
     const l = (if (job.request.scope != 0) scopedLookup(h, job, store) else @import("lane_cache_queue.zig").lookup(h, job)) catch |e| {
@@ -158,7 +161,7 @@ fn kept(h: *LaneHost, job: *Job) lanes.stream.Reuse {
     job.entry = l.entry;
     job.why = l.why;
     job.marks = l.marks;
-    return .{ .saved = if (l.entry) |e| e.saved else null, .at = if (l.entry) |e| e.at else 0, .marks = l.marks, .hook = .{ .ptr = job, .at = Job.kept, .interrupted = Job.interrupted }, .remote = if (l.entry) |e| e.remote else false, .generation = job.request_gen };
+    return .{ .saved = if (l.entry) |e| e.saved else null, .at = if (l.entry) |e| e.at else 0, .marks = l.marks, .hook = .{ .ptr = job, .at = Job.kept, .interrupted = Job.interrupted }, .remote = if (l.entry) |e| e.remote else false, .spliced = if (l.entry) |e| e.spliced else false, .generation = job.request_gen };
 }
 
 /// #2349: a scoped job's lookup in its scope's own store, keyed as the shared lookup is; never the shared store.

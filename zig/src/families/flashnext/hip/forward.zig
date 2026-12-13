@@ -380,21 +380,33 @@ fn ple(
         break :blk .{ .ptr = in.words + first * t.wordBytes(), .kind = .bf16 };
     } else blk: {
         const out = try take(o, m.act, rows * d.ple_dim);
-        const scale_kind = try tableKind(t.rows.table_dtype);
-        try o.l.tf_embed_rows(
+        // BF16 rows as the source stores them (tables_bf16.zig): the staged rows are the table, read by their order
+        if (t.rows.raw) try o.l.tf_embed_dense(
             @ptrFromInt(in.words + first * t.wordBytes()),
-            @ptrFromInt(in.scales + first * t.tableBytes()),
-            @ptrFromInt(in.biases + first * t.tableBytes()),
-            @backingInt(scale_kind),
+            @backingInt(Kind.bf16),
             @ptrFromInt(in.local),
             @intCast(rows * ngram.heads),
-            t.rows.bits,
-            @intCast(t.rows.group),
             @intCast(t.rows.dims),
             @ptrFromInt(out.ptr),
             @backingInt(m.act),
             o.stream,
-        );
+        ) else {
+            const scale_kind = try tableKind(t.rows.table_dtype);
+            try o.l.tf_embed_rows(
+                @ptrFromInt(in.words + first * t.wordBytes()),
+                @ptrFromInt(in.scales + first * t.tableBytes()),
+                @ptrFromInt(in.biases + first * t.tableBytes()),
+                @backingInt(scale_kind),
+                @ptrFromInt(in.local),
+                @intCast(rows * ngram.heads),
+                t.rows.bits,
+                @intCast(t.rows.group),
+                @intCast(t.rows.dims),
+                @ptrFromInt(out.ptr),
+                @backingInt(m.act),
+                o.stream,
+            );
+        }
         break :blk out;
     };
     const kv = try o.project(emb, m.ple.kv, rows, false);

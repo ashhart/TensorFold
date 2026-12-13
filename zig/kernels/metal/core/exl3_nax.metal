@@ -47,14 +47,13 @@ inline half tf_exl3_nax_mcg_half(uint s) {
   return p.x + p.y;
 }
 
-// 0-ULP exact paired mul1 codebook via FP16 exponent bit-trick (1024+sum -> 0x6400|sum).
+// 0-ULP exact paired mul1 codebook via ushort2 byte-sum and FP16 exponent bit-trick (0x6400 + sum).
 inline half2 tf_exl3_nax_mul1_h2(uint s0, uint s1) {
   const uint x0 = s0 * 0x83DCD12Du, x1 = s1 * 0x83DCD12Du;
-  const uint t0 = (x0 & 0x00FF00FFu) + ((x0 >> 8) & 0x00FF00FFu);
-  const uint t1 = (x1 & 0x00FF00FFu) + ((x1 >> 8) & 0x00FF00FFu);
-  const uint h0 = (t0 + (t0 >> 16)) & 0xFFFFu, h1 = (t1 + (t1 >> 16)) & 0xFFFFu;
-  return fma(as_type<half2>(0x64006400u | h0 | (h1 << 16)),
-             half2(as_type<half>(ushort(0x1EEE))), half2(as_type<half>(ushort(0xC931))));
+  const ushort2 t0 = as_type<ushort2>((x0 & 0x00FF00FFu) + ((x0 >> 8) & 0x00FF00FFu));
+  const ushort2 t1 = as_type<ushort2>((x1 & 0x00FF00FFu) + ((x1 >> 8) & 0x00FF00FFu));
+  const ushort2 h = ushort2(ushort(t0.x + t0.y + 0x6400u), ushort(t1.x + t1.y + 0x6400u));
+  return fma(as_type<half2>(h), half2(as_type<half>(ushort(0x1EEE))), half2(as_type<half>(ushort(0xC931))));
 }
 
 template <uint B>
@@ -62,26 +61,26 @@ inline uint tf_exl3_nax_ext16(uint w0, uint w1, uint w2, uint w3) {
   constexpr uint wi = B >> 5, bo = B & 31u;
   const uint hi = (wi == 0u) ? w0 : (wi == 1u ? w1 : (wi == 2u ? w2 : w3));
   const uint lo = (wi == 0u) ? w1 : (wi == 1u ? w2 : w3);
-  if constexpr (bo <= 16u) return (hi >> (16u - bo)) & 0xFFFFu;
-  else return ((hi << (bo - 16u)) | (lo >> (48u - bo))) & 0xFFFFu;
+  if constexpr (bo <= 16u) return uint(ushort(hi >> (16u - bo)));
+  else return uint(ushort(uint(as_type<ulong>(uint2(lo, hi)) >> (48u - bo))));
 }
 
 template <uint HALVES, bool IS_MCG, typename R>
 inline void tf_exl3_nax_decode(const threadgroup uint* st, uint w32, uint s0, uint s1, uint s2, uint s3, uint s4,
-                               uint sl, uint sr, uint cmask, thread R& right) {
+                               uint rs, thread R& right) {
   const uint a0 = st[s0], a1 = st[s1], a2 = st[s2], a3 = st[s3];
   const uint b0 = st[w32 + s0], b1 = st[w32 + s1], b2 = st[w32 + s2], b3 = st[w32 + s3];
-  const uint w0a = (a0 << sl) | ((a1 >> sr) & cmask);
-  const uint w1a = (a1 << sl) | ((a2 >> sr) & cmask);
-  const uint w2a = (a2 << sl) | ((a3 >> sr) & cmask);
-  const uint w0b = (b0 << sl) | ((b1 >> sr) & cmask);
-  const uint w1b = (b1 << sl) | ((b2 >> sr) & cmask);
-  const uint w2b = (b2 << sl) | ((b3 >> sr) & cmask);
+  const uint w0a = uint(as_type<ulong>(uint2(a1, a0)) >> rs);
+  const uint w1a = uint(as_type<ulong>(uint2(a2, a1)) >> rs);
+  const uint w2a = uint(as_type<ulong>(uint2(a3, a2)) >> rs);
+  const uint w0b = uint(as_type<ulong>(uint2(b1, b0)) >> rs);
+  const uint w1b = uint(as_type<ulong>(uint2(b2, b1)) >> rs);
+  const uint w2b = uint(as_type<ulong>(uint2(b3, b2)) >> rs);
   uint w3a = 0u, w3b = 0u;
   if constexpr (HALVES > 12u) {
     const uint a4 = st[s4], b4 = st[w32 + s4];
-    w3a = (a3 << sl) | ((a4 >> sr) & cmask);
-    w3b = (b3 << sl) | ((b4 >> sr) & cmask);
+    w3a = uint(as_type<ulong>(uint2(a4, a3)) >> rs);
+    w3b = uint(as_type<ulong>(uint2(b4, b3)) >> rs);
   }
   constexpr uint H = HALVES, O1 = (H + 1u) >> 1;
   auto pair = [&](uint sa, uint sb) -> half2 {
@@ -120,7 +119,7 @@ inline void tf_exl3_nax_small_impl(const device half* X, const device uchar* tre
   const uint hx = uint(home.x), hy = uint(home.y);
   const uint p0 = (4u * hy + ((hx & 4u) >> 1)) * 8u + 2u * (hx >> 3);
   const uint start0 = ((p0 >> 1) * HALVES + E0 + RING - 16u) % RING;
-  const uint s0 = start0 >> 5, sl = start0 & 31u, sr = (32u - sl) & 31u, cmask = 0u - uint(sl != 0u);
+  const uint s0 = start0 >> 5, rs = 32u - (start0 & 31u);
   const uint s1 = (s0 + 1u == W32) ? 0u : (s0 + 1u);
   const uint s2 = (s1 + 1u == W32) ? 0u : (s1 + 1u);
   const uint s3 = (s2 + 1u == W32) ? 0u : (s2 + 1u);
@@ -162,11 +161,11 @@ inline void tf_exl3_nax_small_impl(const device half* X, const device uchar* tre
       half4 lx2 = half4(half(0.0)), lx3 = half4(half(0.0));
       if (MAX_M > 8u && live1) { lx2 = *(const device half4*)x1; lx3 = *(const device half4*)(x1 + 16u); x1 += 32u; }
       simdgroup_barrier(mem_flags::mem_threadgroup);
-      tf_exl3_nax_decode<HALVES, IS_MCG>(st, W32, s0, s1, s2, s3, s4, sl, sr, cmask, right);
+      tf_exl3_nax_decode<HALVES, IS_MCG>(st, W32, s0, s1, s2, s3, s4, rs, right);
       left[0] = lx0[0]; left[1] = lx0[1]; left[2] = lx0[2]; left[3] = lx0[3];
       if (MAX_M > 8u) { left[4] = lx2[0]; left[5] = lx2[1]; left[6] = lx2[2]; left[7] = lx2[3]; }
       op.run(left, right, acc);
-      tf_exl3_nax_decode<HALVES, IS_MCG>(st + 2u * W32, W32, s0, s1, s2, s3, s4, sl, sr, cmask, right);
+      tf_exl3_nax_decode<HALVES, IS_MCG>(st + 2u * W32, W32, s0, s1, s2, s3, s4, rs, right);
       left[0] = lx1[0]; left[1] = lx1[1]; left[2] = lx1[2]; left[3] = lx1[3];
       if (MAX_M > 8u) { left[4] = lx3[0]; left[5] = lx3[1]; left[6] = lx3[2]; left[7] = lx3[3]; }
       op.run(left, right, acc);
@@ -178,7 +177,7 @@ inline void tf_exl3_nax_small_impl(const device half* X, const device uchar* tre
     threadgroup uint4* sp = reinterpret_cast<threadgroup uint4*>(st);
     if (U4S >= 32u || lane < U4S) sp[lane] = rp[lane];
     simdgroup_barrier(mem_flags::mem_threadgroup);
-    tf_exl3_nax_decode<HALVES, IS_MCG>(st, W32, s0, s1, s2, s3, s4, sl, sr, cmask, right);
+    tf_exl3_nax_decode<HALVES, IS_MCG>(st, W32, s0, s1, s2, s3, s4, rs, right);
     const half4 lx0 = live0 ? *(const device half4*)x0 : half4(half(0.0));
     left[0] = lx0[0]; left[1] = lx0[1]; left[2] = lx0[2]; left[3] = lx0[3];
     if (MAX_M > 8u) {
@@ -220,7 +219,7 @@ inline void tf_exl3_nax_prefill_impl(const device half* X, const device uchar* t
   const uint hx = uint(home.x), hy = uint(home.y);
   const uint p0 = (4u * hy + ((hx & 4u) >> 1)) * 8u + 2u * (hx >> 3);
   const uint start0 = ((p0 >> 1) * HALVES + E0 + RING - 16u) % RING;
-  const uint s0 = start0 >> 5, sl = start0 & 31u, sr = (32u - sl) & 31u, cmask = 0u - uint(sl != 0u);
+  const uint s0 = start0 >> 5, rs = 32u - (start0 & 31u);
   const uint s1 = (s0 + 1u == W32) ? 0u : (s0 + 1u);
   const uint s2 = (s1 + 1u == W32) ? 0u : (s1 + 1u);
   const uint s3 = (s2 + 1u == W32) ? 0u : (s2 + 1u);
@@ -272,9 +271,9 @@ inline void tf_exl3_nax_prefill_impl(const device half* X, const device uchar* t
       r0 += 2u * TILE_B;
     }
     simdgroup_barrier(mem_flags::mem_threadgroup);
-    tf_exl3_nax_decode<HALVES, IS_MCG>(st, W32, s0, s1, s2, s3, s4, sl, sr, cmask, right);
+    tf_exl3_nax_decode<HALVES, IS_MCG>(st, W32, s0, s1, s2, s3, s4, rs, right);
     mma2(0u);
-    tf_exl3_nax_decode<HALVES, IS_MCG>(st + 2u * W32, W32, s0, s1, s2, s3, s4, sl, sr, cmask, right);
+    tf_exl3_nax_decode<HALVES, IS_MCG>(st + 2u * W32, W32, s0, s1, s2, s3, s4, rs, right);
     mma2(16u);
     simdgroup_barrier(mem_flags::mem_threadgroup);
     x0 += 32u; x1 += 32u; x2 += 32u; x3 += 32u;

@@ -74,6 +74,7 @@ pub const moe_contract = @import("moe_contract.zig");
 pub const ple_contract = @import("ple_contract.zig");
 pub const qsa_norm_contract = @import("qsa_norm_contract.zig");
 pub const qsa_scores_contract = @import("qsa_scores_contract.zig");
+pub const qsa_paged_layout = @import("qsa_paged_layout.zig");
 pub const qsa_select_contract = @import("qsa_select_contract.zig");
 pub const qsa_attn_contract = @import("qsa_attn_contract.zig");
 pub const qsa_backward = @import("qsa_backward.zig");
@@ -97,6 +98,7 @@ pub const Config = config.Config;
 pub const Problem = config.Problem;
 test {
     _ = @import("frames_constructor_test.zig");
+    _ = @import("cuda_exl3_lane.zig");
     _ = @import("moe_quant.zig");
     _ = @import("metal_tfq6_plan.zig");
     _ = limits_sources;
@@ -128,6 +130,7 @@ test {
     _ = @import("dflash2_cuda_host_test.zig");
     _ = @import("dflash2_metal_host_test.zig");
     _ = @import("dflash2_gather_test.zig");
+    _ = @import("dflash2_rope_test.zig");
     _ = @import("dflash2_nax_host_test.zig");
     _ = @import("metal_dflash2_source.zig");
     _ = @import("metal_dflash2_nax.zig");
@@ -179,10 +182,12 @@ test {
     _ = @import("../../../tests/qwen4/gdn_native_contract_test.zig");
     _ = @import("gdn_copy_test.zig");
     _ = @import("qsa_scores_contract.zig");
+    _ = @import("qsa_paged_layout.zig");
     _ = @import("qsa_select_contract.zig");
     _ = @import("../../../tests/qwen4/qsa_select_contract_test.zig");
     _ = @import("../../../tests/qwen4/qsa_attn_contract_test.zig");
     _ = @import("../../../tests/qwen4/qsa_scores_contract_test.zig");
+    _ = @import("../../../tests/qwen4/qsa_scores_paged_test.zig");
     _ = @import("../../../tests/qwen4/qsa_norm_contract_test.zig");
     _ = @import("../../../tests/qwen4/ple_native_contract_test.zig");
     _ = @import("../../../tests/qwen4/projection_contract_test.zig");

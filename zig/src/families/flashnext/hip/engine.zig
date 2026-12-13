@@ -7,6 +7,7 @@ const config = @import("../config.zig");
 const model = @import("model.zig");
 const loader = @import("load.zig");
 const tables = @import("tables.zig");
+const tables_bf16 = @import("tables_bf16.zig");
 const cache = @import("cache.zig");
 const forward = @import("forward.zig");
 const head_mod = @import("head.zig");
@@ -143,11 +144,17 @@ pub const Engine = struct {
         const rank: ?core.quant.Rank = if (o.world > 1) .{ .rank = o.rank, .world = o.world } else null;
         // the index drives MTP presence/root and the n-gram table spelling and layout
         const map = try weightMapOf(e.keep.allocator(), io, dir);
-        const tfq6 = try @import("tfq6_pack.zig").openCheck(io, dir, o.world, e.act, e.cfg.mtp.layers, e.cfg.quant_format, map);
-        e.weights = try loader.loadWith(gpa, &e.driver, &e.ck, &e.cfg, rank, e.act, tfq6.mtp_root, if (tfq6.has_tfq6) .{ .io = io, .dir = dir } else null);
+        const exl3 = e.cfg.quant_format == .exl3;
+        if (exl3 and o.world > 1) return error.Exl3OneRank;
+        const tfq6 = if (exl3) null else try @import("tfq6_pack.zig").openCheck(io, dir, o.world, e.act, e.cfg.mtp.layers, e.cfg.quant_format, map);
+        if (exl3) try e.ck.add(dir, tables_bf16.file);
+        e.weights = if (exl3) try @import("exl3_load.zig").load(gpa, &e.driver, &e.ck, &e.cfg, e.act, index.optionalMtpRoot(map, e.cfg.mtp.layers, .exl3)) else try loader.loadWith(gpa, &e.driver, &e.ck, &e.cfg, rank, e.act, tfq6.?.mtp_root, if (tfq6.?.has_tfq6) .{ .io = io, .dir = dir } else null);
         errdefer e.weights.deinit();
         e.weights.model.tp = e.comm;
-        e.tables = try tables.Tables.init(e.keep.allocator(), &e.ck, io, &e.cfg, e.weights.model.ple.layer, index.ngramSpelling(map), try index.ngramLayout(map, &e.cfg), e.act, tfq6.has_tfq6);
+        e.tables = if (exl3)
+            try tables_bf16.init(e.keep.allocator(), &e.ck, io, &e.cfg, e.weights.model.ple.layer, @import("tensors.zig").transformers)
+        else
+            try tables.Tables.init(e.keep.allocator(), &e.ck, io, &e.cfg, e.weights.model.ple.layer, index.ngramSpelling(map), try index.ngramLayout(map, &e.cfg), e.act, tfq6.?.has_tfq6);
         // 1: the gather's threads must be gone before anything they read is freed (deinit runs last to first)
         errdefer e.tables.deinit(e.keep.allocator());
         const c = mixers.qkConstants(e.cfg.key_dim);
@@ -170,11 +177,15 @@ pub const Engine = struct {
         errdefer e.host.staging.free();
         e.eos = e.tables.hasher.ref.eos;
         e.narrowed = null;
+        e.pool = .{}; // before the scratch's dry run makes caches (unpaged: no pages yet)
         // every weight is on the device now: only the n-gram rows a gather reads stay resident
         const live = try e.tables.spans(e.keep.allocator());
         e.ck.releaseExcept(live);
         e.arena = try hip.Arena.init(&e.driver, try e.fittedScratch());
         errdefer e.arena.deinit();
+        if (exl3) if (e.weights.model.mtp) |*h| {
+            h.draft = try @import("draft_head.zig").build(gpa, &e.driver, e.ops(&e.arena), e.stream, h.draft, e.act, &e.weights.buffers);
+        };
         e.drawer = try serve.draw.Drawer.init(
             gpa,
             &e.driver,
@@ -190,7 +201,6 @@ pub const Engine = struct {
         if (@import("tail.zig").Tail.enabled(tail_on, e.graphed, o.world, o.want, o.policy.failsCapture(o.rank))) e.tail = try @import("tail.zig").Tail.init(gpa, &e.driver);
         errdefer if (e.tail) |*t| t.deinit();
         e.chosen = null;
-        e.pool = .{};
         // a window runs from the plan where its shapes are the plan kernels': else a snapshot a row stays
         e.gdn = null;
         if (gdn.supported(e.weights.model.dims, e.cfg.layers)) {
@@ -264,7 +274,7 @@ pub const Engine = struct {
     pub fn caches(e: *Engine, cap: usize) !cache.Caches {
         var buf: [config.max_layers]bool = undefined;
         const m = &e.weights.model;
-        return cache.Caches.initWithTap(e.gpa, &e.driver, m.dims, try e.kinds(&buf), cap, e.act, e.eos, m.taps.ringBytes(m.dims.hidden));
+        return cache.Caches.initWith(e.gpa, &e.driver, m.dims, try e.kinds(&buf), cap, e.act, e.eos, m.taps.ringBytes(m.dims.hidden), e.pool.pages);
     }
 
     /// Device bytes a stream takes at `cap` positions: its caches, window snapshots, the head's caches and its rows.
@@ -277,12 +287,13 @@ pub const Engine = struct {
             const hl = cache.Layout.of(h.dims, &.{false}, cap, e.act);
             break :blk hl.bytes() + hl.cinBytes() + 4;
         } else 0;
-        return l.bytes() + l.windowBytes() + l.cinBytes() + extra + cache.max_window * m.dims.wide() * e.act.size();
+        return @import("kv_pages.zig").slotBytes(e, l) + l.windowBytes() + l.cinBytes() + extra + cache.max_window * m.dims.wide() * e.act.size();
     }
 
     /// The scratch for `o.chunk` rows, or the fallback's when the larger chunk admits fewer of the streams asked for.
     fn fittedScratch(e: *Engine) !usize {
         const larger = try e.scratchBytes();
+        e.o.policy.kv_pages = try @import("kv_pages.zig").resolve(e, larger); // before any stream's bytes are counted
         const small = e.o.fallback orelse return larger;
         if (small >= e.o.chunk) return larger;
         const pool = try hip.admission.budget(e.gpa, e.io, e.ctx);
@@ -431,6 +442,7 @@ pub const Engine = struct {
             e.host.used = 0;
             held.stage = try forward.stageWith(&e.weights.model, &e.host, &segs, false, true);
         }
+        try c.prepareWrite(c.len, tokens.len);
         e.stage_from = held.stage.?.from;
         const out = try forward.run(e.ops(&e.arena), &e.weights.model, &e.host, &segs, false, held.take());
         c.len += tokens.len;
@@ -461,6 +473,7 @@ pub const Engine = struct {
             g.c.pooled = (g.pos + g.tokens.len) / e.cfg.index_ratio;
         };
         try @import("tail.zig").beforeRound(e);
+        for (segs) |g| try g.c.prepareWrite(g.pos, g.tokens.len);
         e.host.used = 0;
         e.host.limit = e.host.staging.bytes.len;
         e.stage_from = 0;

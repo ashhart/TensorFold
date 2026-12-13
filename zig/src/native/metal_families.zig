@@ -112,6 +112,8 @@ pub const entries = [_]Entry{
     .{ .model_type = "llama", .formats = &.{ "bf16", "compressed-tensors-int4-g32", "tfq5", "mlx-q4g32", "mlx-q4g64", "mlx-q8g32", "mlx-q8g64" }, .name = "Llama", .one_mac = true, .refuses_learn = true, .drafter = true },
     .{ .model_type = "mistral", .formats = &.{ "bf16", "compressed-tensors-int4-g32", "mlx-q4g32", "mlx-q4g64", "mlx-q8g32", "mlx-q8g64" }, .name = "Llama", .one_mac = true, .refuses_learn = true, .drafter = true },
     .{ .model_type = "qwen2", .formats = &.{"tfq5"}, .name = "Qwen2", .one_mac = true, .refuses_learn = true },
+    // the Llama forward with two passes and row prompts (any Apple GPU): llama.zig's host
+    .{ .model_type = "nanbeige", .formats = &.{"bf16"}, .name = "Nanbeige4.3-3B", .one_mac = true, .refuses_learn = true },
     .{ .model_type = "flint", .formats = &.{"mlx-q4g64"}, .name = "Flint", .one_mac = true, .refuses_learn = true, .drafter = true },
     .{ .model_type = "unlimited-ocr", .formats = &.{"bf16"}, .name = "Unlimited-OCR-2", .one_mac = true, .refuses_learn = true, .vision = true },
     .{ .model_type = "ricursive", .formats = &.{ "bf16", "modelopt-nvfp4-mlp" }, .name = "Ripple", .one_mac = true, .refuses_learn = true, .drafter = true },
@@ -217,7 +219,7 @@ test "Metal capabilities: family table matches one-Mac, learn, drafter, vision, 
     for ([_][]const u8{
         "sensenova_loop", "lfm2_moe",    "gemma4", "gemma4_unified", "step5_vl", "spark2_5",
         "minimax_m3_vl",  "qwen3_5_moe", "llama",  "qwen2",          "flint",    "unlimited-ocr",
-        "ricursive",
+        "ricursive",      "nanbeige",
     }) |t| {
         try std.testing.expect(oneMacName(t, false) != null);
         try std.testing.expectEqualStrings(oneMacName(t, false).?, learnRefusalName(t, false).?);
@@ -229,7 +231,7 @@ test "Metal capabilities: family table matches one-Mac, learn, drafter, vision, 
     for ([_][]const u8{ "gemma4", "gemma4_unified", "llama", "qwen3_5_moe", "flint", "glm5_next", "inkling2_loop", "inkling2", "ricursive" }) |t| {
         try std.testing.expect(supportsDrafter(t, false));
     }
-    try std.testing.expect(!supportsDrafter("nemotron_h", false));
+    try std.testing.expect(!supportsDrafter("nemotron_h", false) and !supportsDrafter("nanbeige", false));
 
     for ([_][]const u8{ "qwen4_exp", "glm5_next", "lfm3", "lfm3_vl", "gemma4", "gemma4_unified", "step5_vl", "minimax_m3_vl", "inkling2_loop", "unlimited-ocr" }) |t| {
         try std.testing.expect(supportsVision(t));

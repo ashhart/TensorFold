@@ -28,6 +28,7 @@ fn Rules(comptime Rule: type) type {
             .{ .name = "TF_INK_STAGE_MS", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 splits pass stages into separate command buffers for stagems logging; default 0)" },
             .{ .name = "TF_INK_STAGE_MS_PREFILL", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 extends TF_INK_STAGE_MS per-stage GPU timing to prefill chunks past 16 rows; default 0)" },
             .{ .name = "TF_INK_TAIL_HASH", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 logs prefill tail hidden hash; default 0)" },
+            .{ .name = "TF_INKLING2_PROMPT_ROWS", .scope = .cuda, .kind = .u32, .min = 2048, .max = 8192, .forms = "integer 2048..8192 (CUDA Inkling 2 Mini prompt pass-row cap for 32 GB GPUs, 64-aligned; default 8192)" },
             .{ .name = "TF_INKLING2_UNIT_SUMS", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 takes Inkling 2 Mini's prompt projections, sliding-layer prompt attention, routed experts, depth mix and logits on the M5 opt-in kernels; default 0 keeps main's kernels)" },
         };
     };

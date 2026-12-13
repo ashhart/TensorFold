@@ -1,5 +1,6 @@
 //! The draft kernels in plain host arithmetic on any Qwen4 storage: the device kernels' reference.
 const std = @import("std");
+pub const rope_table = @import("dflash2_rope.zig");
 const topk_ = @import("core").bf16_topk;
 
 pub fn f(x: u16) f32 {
@@ -15,9 +16,7 @@ pub fn round(x: f32) f32 {
     return f(bf(x));
 }
 /// RoPE's inverse frequency of pair i: theta^(-2i / dim) in float64, then f32 (the device kernels take this table).
-pub fn inverse(theta: f64, dim: u32, i: usize) f32 {
-    return @floatCast(1.0 / std.math.pow(f64, theta, @as(f64, @floatFromInt(2 * i)) / @as(f64, @floatFromInt(dim))));
-}
+pub const inverse = rope_table.inverse;
 
 /// Kernels.Attend: query rows against a ring of kept rows [begin, end) and the block's own keys.
 pub fn Attend(comptime T: type, comptime Buffer: type) type {
@@ -65,17 +64,20 @@ pub fn Kernels(comptime B: type) type {
         /// Rotate-half RoPE over each head's full `dim` at its row's position: angle = pos * theta^(-2i / dim).
         pub fn rope(k: *Self, x: T, positions: []const u64, heads: u32, dim: u32, theta: f64, y: T) !void {
             if (x.width != @as(usize, heads) * dim or positions.len != x.rows or dim % 2 != 0) return error.DraftOperatorShape;
+            @setFloatMode(.strict);
+            const table = try rope_table.build(k.a, positions, dim, theta);
+            defer k.a.free(table);
             const in = try k.load(x);
             defer k.a.free(in);
             const out = try k.a.alloc(u16, in.len);
             defer k.a.free(out);
             const half = dim / 2;
-            for (positions, 0..) |pos, r| for (0..heads) |h| {
+            for (0..positions.len) |r| for (0..heads) |h| {
                 const base = (r * heads + h) * dim;
                 for (0..half) |i| {
-                    const angle = @as(f32, @floatFromInt(@as(i32, @intCast(pos)))) * inverse(theta, dim, i);
-                    const c = @cos(angle);
-                    const s = @sin(angle);
+                    const at = half + 2 * (r * half + i);
+                    const c = table[at];
+                    const s = table[at + 1];
                     const lo = f(in[base + i]);
                     const hi = f(in[base + half + i]);
                     out[base + i] = bf(lo * c - hi * s);

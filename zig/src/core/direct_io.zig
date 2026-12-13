@@ -1,11 +1,12 @@
-//! Positional reads that skip the page cache (O_DIRECT on Linux): 4 KiB-aligned spans into aligned buffers.
+//! Positional reads that skip the page cache: O_DIRECT on Linux/Windows, F_NOCACHE on macOS.
 
 const std = @import("std");
 const platform = @import("sys");
 const builtin = @import("builtin");
+const file_cache = @import("checkpoint_file_cache.zig");
 
-/// Offset, length and buffer alignment a direct read needs (the logical block size of every NVMe we run on).
-pub const alignment = 4096;
+/// Direct-read alignment: block size on Linux/Windows, VM page size on macOS (F_NOCACHE needs it).
+pub const alignment = if (builtin.os.tag == .macos) 16384 else 4096;
 
 /// Maximum staging bytes per direct loader reader.
 pub const chunk = 8 << 20;
@@ -31,16 +32,23 @@ pub fn fits(bytes: usize) usize {
 pub const File = struct {
     fd: platform.c.fd_t,
     direct: bool,
+    /// macOS F_NOCACHE: aligned reads bypass the file cache; a failed fcntl leaves this false.
+    nocache: bool,
 
-    /// `path` read-only, direct when its file system allows it, else through the page cache.
+    /// `path` read-only, O_DIRECT where allowed; macOS hints F_NOCACHE only for TF_LOAD_DIRECT=1, read before opening.
     pub fn open(path: [:0]const u8) !File {
+        return openWith(path, builtin.os.tag == .macos and try platform.environment.loadDirectMetal());
+    }
+
+    /// As `open`, with the macOS cache hint chosen by the caller (`hint` false: no fcntl, main's plain descriptor).
+    pub fn openWith(path: [:0]const u8, hint: bool) !File {
         if (builtin.os.tag == .linux or builtin.os.tag == .windows) {
             const fd = platform.c.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true, .DIRECT = true });
-            if (fd >= 0) return .{ .fd = fd, .direct = true };
+            if (fd >= 0) return .{ .fd = fd, .direct = true, .nocache = false };
         }
         const fd = platform.c.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true });
         if (fd < 0) return error.FileNotFound;
-        return .{ .fd = fd, .direct = false };
+        return .{ .fd = fd, .direct = false, .nocache = hint and file_cache.bypass(fd) };
     }
 
     pub fn close(f: *File) void {
@@ -64,10 +72,11 @@ fn readAt(f: File, buf: Buffer, offset: u64, len: usize, ctx: *anyopaque, pread:
     const want: usize = @intCast(offset + len - lo);
     const whole = span(offset, len);
     if (whole > buf.len) return error.BufferTooSmall;
+    // F_NOCACHE takes any offset: a short read there goes on from where it stopped, and only a zero read is the end
     var aligned = f.direct;
     var got: usize = 0;
     while (got < want) {
-        // A short O_DIRECT read is retried from the last 4 KiB boundary so the next pread stays aligned.
+        // A short O_DIRECT read is retried from the last aligned boundary so the next pread stays aligned.
         const at: usize = if (aligned) std.mem.alignBackward(usize, got, alignment) else got;
         const ask = whole - at;
         const n = pread(ctx, f.fd, buf.ptr + at, ask, lo + @as(u64, @intCast(at)));
@@ -101,11 +110,11 @@ fn buffered(fd: std.c.fd_t) !void {
 }
 
 test "span and fits" {
-    try std.testing.expectEqual(@as(usize, 4096), span(0, 1));
-    try std.testing.expectEqual(@as(usize, 8192), span(4095, 2));
-    try std.testing.expectEqual(@as(usize, 4096), span(4096, 4096));
-    try std.testing.expectEqual(@as(usize, 3 * 4096), span(100, 2 * 4096));
-    try std.testing.expect(span(4095, fits(1 << 20)) <= 1 << 20);
+    try std.testing.expectEqual(@as(usize, alignment), span(0, 1));
+    try std.testing.expect(span(alignment - 1, 2) <= 2 * alignment);
+    try std.testing.expectEqual(@as(usize, alignment), span(alignment, alignment));
+    try std.testing.expectEqual(@as(usize, 3 * alignment), span(100, 2 * alignment));
+    try std.testing.expect(span(alignment - 1, fits(1 << 20)) <= 1 << 20);
 }
 
 test "direct reads return the same bytes as buffered reads" {
@@ -114,7 +123,7 @@ test "direct reads return the same bytes as buffered reads" {
     var f = try File.open("/proc/self/exe");
     defer f.close();
     // The reference uses the page cache, so its unaligned reads do not inherit O_DIRECT.
-    var plain: File = .{ .fd = platform.c.open("/proc/self/exe", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }), .direct = false };
+    var plain: File = .{ .fd = platform.c.open("/proc/self/exe", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }), .direct = false, .nocache = false };
     try std.testing.expect(plain.fd >= 0);
     defer plain.close();
     const buf = try gpa.alignedAlloc(u8, .fromByteUnits(alignment), 1 << 20);
@@ -127,6 +136,34 @@ test "direct reads return the same bytes as buffered reads" {
         try std.testing.expectEqualSlices(u8, want[0..c[1]], try f.read(buf, c[0], c[1]));
     }
     try std.testing.expectError(error.BufferTooSmall, f.read(buf, 1, 1 << 20));
+}
+
+test "F_NOCACHE reads return the same bytes as cached reads" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data = try a.alloc(u8, (4 << 20) + 17);
+    defer a.free(data);
+    for (data, 0..) |*v, i| v.* = @truncate(i *% 1772 +% 1039);
+    try tmp.dir.writeFile(io, .{ .sub_path = "shard.bin", .data = data });
+    const path = try tmp.dir.realPathFileAlloc(io, "shard.bin", a);
+    defer a.free(path);
+    const z = try a.dupeSentinel(u8, path, 0);
+    defer a.free(z);
+    var f = try File.openWith(z, true); // the enabled policy asked for, not inherited from the process
+    defer f.close();
+    try std.testing.expect(f.nocache);
+    const buf = try a.alignedAlloc(u8, .fromByteUnits(alignment), data.len + 2 * alignment);
+    defer a.free(buf);
+    const want = try a.alloc(u8, data.len);
+    defer a.free(want);
+    const plain = platform.c.open(z, .{ .ACCMODE = .RDONLY });
+    try std.testing.expect(plain >= 0);
+    defer _ = platform.c.close(plain);
+    try std.testing.expectEqual(@as(isize, @intCast(data.len)), platform.c.pread(plain, want.ptr, want.len, 0));
+    try std.testing.expectEqualSlices(u8, want, try f.read(buf, 0, data.len));
 }
 
 /// Refuses its first read with EINVAL, as a file system that accepts an O_DIRECT open but not the read does.
@@ -150,7 +187,7 @@ test "a direct read the file system refuses is read again through the page cache
     var f = try File.open("/proc/self/exe");
     defer f.close();
     if (!f.direct) return error.SkipZigTest;
-    var plain: File = .{ .fd = std.c.open("/proc/self/exe", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }), .direct = false };
+    var plain: File = .{ .fd = std.c.open("/proc/self/exe", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }), .direct = false, .nocache = false };
     try std.testing.expect(plain.fd >= 0);
     defer plain.close();
     const buf = try gpa.alignedAlloc(u8, .fromByteUnits(alignment), 1 << 20);
@@ -173,11 +210,17 @@ const Script = struct {
     i: usize = 0,
     calls: usize = 0,
     bad: bool = false,
+    /// The call (from 0) that fails with EINTR instead of reading, if any.
+    intr: ?usize = null,
 
     fn pread(ctx: *anyopaque, _: platform.c.fd_t, buf: [*]u8, len: usize, offset: u64) isize {
         const s: *Script = @ptrCast(@alignCast(ctx));
         if (s.calls < s.offs.len) s.offs[s.calls] = offset;
         s.calls += 1;
+        if (s.intr == s.calls - 1) {
+            std.c._errno().* = @backingInt(std.c.E.INTR);
+            return -1;
+        }
         if (offset % alignment != 0 or len % alignment != 0 or @intFromPtr(buf) % alignment != 0) s.bad = true;
         const step = if (s.i < s.plan.len) s.plan[s.i] else len;
         if (s.i < s.plan.len) s.i += 1;
@@ -189,28 +232,28 @@ const Script = struct {
 };
 
 fn direct(script: *Script, out: []u8, offset: u64) !void {
-    var storage: [8192]u8 align(alignment) = undefined;
-    const f: File = .{ .fd = -1, .direct = true };
+    var storage: [4 * alignment]u8 align(alignment) = undefined;
+    const f: File = .{ .fd = -1, .direct = true, .nocache = false };
     const got = try readAt(f, &storage, offset, out.len, script, Script.pread);
     @memcpy(out, got);
 }
 
 test "a short direct read is retried from the aligned boundary" {
-    var script: Script = .{ .plan = &.{ 100, 4096 } };
-    var got: [4096]u8 = undefined;
+    var script: Script = .{ .plan = &.{ 100, 2 * alignment } };
+    var got: [alignment]u8 = undefined;
     try direct(&script, &got, 0);
     try std.testing.expect(!script.bad);
     try std.testing.expectEqual(@as(usize, 2), script.calls);
     try std.testing.expectEqual(@as(u64, 0), script.offs[0]);
     try std.testing.expectEqual(@as(u64, 0), script.offs[1]);
     for (got, 0..) |b, i| try std.testing.expectEqual(@as(u8, @intCast(i % 251)), b);
-    var boundary: Script = .{ .plan = &.{ 4096, 4096 } };
-    var wide: [8192]u8 = undefined;
+    var boundary: Script = .{ .plan = &.{ alignment, alignment } };
+    var wide: [2 * alignment]u8 = undefined;
     try direct(&boundary, &wide, 0);
     try std.testing.expect(!boundary.bad);
     try std.testing.expectEqual(@as(u64, 0), boundary.offs[0]);
-    try std.testing.expectEqual(@as(u64, 4096), boundary.offs[1]);
-    try std.testing.expectEqual(@as(u8, @intCast(4096 % 251)), wide[4096]);
+    try std.testing.expectEqual(@as(u64, alignment), boundary.offs[1]);
+    try std.testing.expectEqual(@as(u8, @intCast(alignment % 251)), wide[alignment]);
 }
 
 test "a direct read past the end of the file is a short file, not a failed read" {
@@ -220,4 +263,53 @@ test "a direct read past the end of the file is a short file, not a failed read"
     try std.testing.expectError(error.EndOfFile, direct(&tail, &got, 0));
     try std.testing.expect(!tail.bad);
     try std.testing.expectEqual(@as(usize, 2), tail.calls);
+}
+
+fn uncached(script: *Script, out: []u8, offset: u64, hinted: bool) !void {
+    var storage: [4 * alignment]u8 align(alignment) = undefined;
+    const f: File = .{ .fd = -1, .direct = false, .nocache = hinted };
+    const got = try readAt(f, &storage, offset, out.len, script, Script.pread);
+    @memcpy(out, got);
+}
+
+test "an F_NOCACHE read cut short twice goes on from where each stopped and completes" {
+    for ([_]bool{ true, false }) |hinted| { // a failed hint reads the same way as a plain descriptor
+        var script: Script = .{ .plan = &.{ 100, 100 } };
+        var got: [alignment]u8 = undefined;
+        try uncached(&script, &got, 0, hinted);
+        try std.testing.expectEqual(@as(usize, 3), script.calls);
+        try std.testing.expectEqualSlices(u64, &.{ 0, 100, 200 }, script.offs[0..3]);
+        for (got, 0..) |b, i| try std.testing.expectEqual(@as(u8, @intCast(i % 251)), b);
+        // a short read past an aligned boundary, then a tail and an unaligned start
+        var past: Script = .{ .plan = &.{ alignment + 5, 3 } };
+        var wide: [2 * alignment + 7]u8 = undefined;
+        try uncached(&past, &wide, 9, hinted);
+        try std.testing.expectEqualSlices(u64, &.{ 0, alignment + 5, alignment + 8 }, past.offs[0..3]);
+        for (wide, 9..) |b, i| try std.testing.expectEqual(@as(u8, @intCast(i % 251)), b);
+    }
+}
+
+test "an F_NOCACHE read ends only at a zero read, and an interrupted one is read again" {
+    var truncated: Script = .{ .plan = &.{ 100, 0 } };
+    var got: [alignment]u8 = undefined;
+    try std.testing.expectError(error.EndOfFile, uncached(&truncated, &got, 0, true));
+    try std.testing.expectEqual(@as(usize, 2), truncated.calls);
+    var interrupted: Script = .{ .plan = &.{ 100, 0 }, .intr = 1 };
+    try std.testing.expectError(error.EndOfFile, uncached(&interrupted, &got, 0, true));
+    try std.testing.expectEqualSlices(u64, &.{ 0, 100, 100 }, interrupted.offs[0..3]);
+    var resumed: Script = .{ .plan = &.{100}, .intr = 0 };
+    try uncached(&resumed, &got, 0, true);
+    try std.testing.expectEqualSlices(u64, &.{ 0, 0, 100 }, resumed.offs[0..3]);
+    for (got, 0..) |b, i| try std.testing.expectEqual(@as(u8, @intCast(i % 251)), b);
+}
+
+test "macOS opens without F_NOCACHE unless the caller asks for it, and closes either descriptor once" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    for ([_]bool{ false, true }) |hint| {
+        var f = try File.openWith("/bin/sh", hint);
+        try std.testing.expectEqual(hint, f.nocache);
+        const fd = f.fd;
+        f.close();
+        try std.testing.expect(platform.c.fcntl(fd, std.c.F.GETFD) < 0);
+    }
 }

@@ -180,6 +180,124 @@ test "residency owner GLM: zero and a failed bound never publish a set or keepal
     }
 }
 
+/// `n` buffers of 32 GiB each: an eighth of the recording's 256 GiB, so one part apiece.
+fn eighths(record: *mtl.Record, n: usize) ![]mtl.Buffer {
+    const out = try a.alloc(mtl.Buffer, n);
+    for (out) |*b| b.* = try record.device().buffer(32 * mtl.ResidencySet.GiB, mtl.ResourceOptions.shared);
+    return out;
+}
+
+test "residency owner parts: requested-only probes do not re-enroll the model on submissions" {
+    var record: mtl.Record = .{ .gpa = a, .hollow = true, .max_live = 6 };
+    defer record.deinit();
+    const weights = try eighths(&record, 5);
+    defer a.free(weights);
+    {
+        var owner = (try mtl.resident.Resident.hold(a, std.testing.io, record.device(), record.queue(), weights, "parts")).?;
+        defer owner.deinit();
+        owner.detachFromSubmissions();
+        owner.detachFromSubmissions();
+        owner.rebindQueue(record.queue());
+        var target = owner.target();
+        mtl.keepalive.Target.tick(&target);
+        for (record.sets.items) |s| {
+            try std.testing.expect(s.live and s.requested and !s.attached);
+            try std.testing.expectEqual(@as(usize, 0), s.uses);
+        }
+        try std.testing.expectEqual(@as(usize, 1), record.copies);
+        try record.check();
+    }
+    for (weights) |b| b.deinit();
+    try record.allFreed();
+}
+
+test "residency owner parts: every part is requested, attached and probed, and deinit removes and releases each" {
+    var record: mtl.Record = .{ .gpa = a, .hollow = true, .max_live = 6 };
+    defer record.deinit();
+    const weights = try eighths(&record, 5);
+    defer a.free(weights);
+    var owner = (try mtl.resident.Resident.hold(a, std.testing.io, record.device(), record.queue(), weights, "parts")).?;
+    try std.testing.expectEqual(@as(usize, 5), owner.sets().len);
+    try std.testing.expectEqual(@as(usize, 5), record.sets.items.len);
+    for (record.sets.items) |s| try std.testing.expect(s.live and s.requested and s.attached);
+    for (weights, 0..) |b, i| for (weights[i + 1 ..]) |c| try std.testing.expect(b.id.set != c.id.set); // one apiece
+    try std.testing.expect(owner.scratch.id.enrolled); // the keepalive's scratch sits in a part
+    try record.check();
+    var t = owner.target();
+    mtl.keepalive.Target.tick(&t);
+    for (record.sets.items) |s| try std.testing.expectEqual(@as(usize, 1), s.uses);
+    owner.deinit();
+    for (weights) |b| b.deinit();
+    try record.allFreed();
+}
+
+/// GLM's wiring for one GLM_RESIDENCY_REQUEST_ONLY text on a five-part model: strict parse, publish, one tick.
+fn published(text: ?[]const u8, attached: bool, serial: bool) !void {
+    const attach = try mtl.residency_policy.requestOnly(text);
+    var record: mtl.Record = .{ .gpa = a, .hollow = true, .max_live = 6 };
+    defer record.deinit();
+    const weights = try eighths(&record, 5);
+    defer a.free(weights);
+    {
+        var owner = (try mtl.resident.Resident.hold(a, std.testing.io, record.device(), record.queue(), weights, "glm")).?;
+        defer owner.deinit();
+        var target = mtl.residency_policy.publish(attach, &owner);
+        try std.testing.expectEqual(@as(usize, if (attached) 5 else 0), target.sets.len);
+        try std.testing.expectEqual(@as(usize, if (serial) 5 else 0), target.serial_sets.len);
+        for (record.sets.items) |s| try std.testing.expect(s.live and s.requested and s.attached == attached);
+        mtl.keepalive.Target.tick(&target);
+        const uses: usize = if (attached or serial) 1 else 0;
+        for (record.sets.items) |s| try std.testing.expectEqual(uses, s.uses);
+        try std.testing.expectEqual(@as(usize, if (serial) 5 else 1), record.copies);
+        try record.check();
+    }
+    for (weights) |b| b.deinit();
+    try record.allFreed();
+}
+
+test "residency owner request-only: unset and 0 keep every part attached and probed together" {
+    try published(null, true, false);
+    try published("0", true, false);
+}
+
+test "residency owner request-only: 1 detaches every requested part and 2 also probes each part in turn" {
+    try published("1", false, false);
+    try published("2", false, true);
+}
+
+test "residency owner request-only: blank, padded and malformed text refuse before any set is made" {
+    for ([_][]const u8{ "", " ", "01", "2 ", " 1", "3", "true", "1\n" }) |text|
+        try std.testing.expectError(error.BadResidencyRequest, published(text, true, false));
+    // GLM_RESIDENCY=0 holds no owner, so no mode applies; a malformed mode is still refused by its own parse.
+    try std.testing.expect(!try mtl.residency_policy.flag("0"));
+    try std.testing.expectEqual(mtl.residency_policy.Attach.serial, try mtl.residency_policy.requestOnly("2"));
+    try std.testing.expectError(error.BadResidencyRequest, mtl.residency_policy.requestOnly("on"));
+}
+
+test "residency owner parts: a refused hold releases every part it made" {
+    { // past the 70% limit: all six parts made, then refused
+        var record: mtl.Record = .{ .gpa = a, .hollow = true, .max_live = 6 };
+        defer record.deinit();
+        const weights = try eighths(&record, 6);
+        defer a.free(weights);
+        try std.testing.expect(try mtl.resident.Resident.hold(a, std.testing.io, record.device(), record.queue(), weights, "parts") == null);
+        try std.testing.expectEqual(@as(usize, 6), record.sets.items.len);
+        try std.testing.expectEqual(@as(usize, 7), record.allocations.items.len); // the scratch was made, then freed
+        for (weights) |b| b.deinit();
+        try record.allFreed();
+    }
+    { // the third part cannot be made: the two before it are released
+        var record: mtl.Record = .{ .gpa = a, .hollow = true, .max_live = 6, .refuse_set_at = 2 };
+        defer record.deinit();
+        const weights = try eighths(&record, 5);
+        defer a.free(weights);
+        try std.testing.expectError(error.InjectedSetUnavailable, mtl.resident.Resident.hold(a, std.testing.io, record.device(), record.queue(), weights, "parts"));
+        try std.testing.expectEqual(@as(usize, 2), record.sets.items.len);
+        for (weights) |b| b.deinit();
+        try record.allFreed();
+    }
+}
+
 test {
     _ = @import("residency_gemma_tests.zig");
     _ = @import("residency_step5_tests.zig");

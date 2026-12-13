@@ -9,6 +9,7 @@ const Function = @import("module.zig").Function;
 const Stream = @import("stream.zig").Stream;
 const caps = @import("caps.zig");
 const affine = @import("launches/affine.zig");
+const tuning = @import("tuning/tuning.zig");
 const nvfp4 = @import("launches/nvfp4.zig");
 const fp8 = @import("launches/fp8.zig");
 pub const dense = @import("launches/dense.zig");
@@ -212,8 +213,8 @@ pub const Launcher = struct {
     /// The prompt tile keeps main's sums and needs the edge pass after it: dot2 here ignores a zero's sign.
     pub const edge_pass = if (caps.Caps.of(kernels.arch)) |c| !c.dot2_signed_zero else true;
 
-    /// Which kernels a run takes where two give the same bits; every one defaults on.
-    pub const Choices = struct { fuse: bool = true, wide: bool = true, products: affine.Choices = .{} };
+    /// Which kernels a run takes where two give the same bits, plus opt-in non-exact paths (default off).
+    pub const Choices = struct { fuse: bool = true, wide: bool = true, idx_wmma: bool = false, products: affine.Choices = .{} };
 
     /// Loads the code objects on the current device and resolves every kernel the launchers use.
     pub fn load(r: *const runtime.Runtime, choices: Choices, images: [kernels.group_count][]align(8) const u8) Error!Launcher {
@@ -371,17 +372,19 @@ pub const Launcher = struct {
         l.dsv41 = try dsv41.Fns.load(l.mods[@backingInt(kernels.Group.dsv41)], l.mods[@backingInt(kernels.Group.dsv41_route)]);
         const chip = caps.Caps.of(kernels.arch) orelse return error.Invalid;
         l.tfq6 = try tfq6.Fns.load(l.mods[@backingInt(kernels.Group.tfq6)]);
-        l.tfq6.has_wmma = chip.matrix != .none and choices.products.matrix != .off;
+        l.tfq6.configureWmma(chip, choices.products.matrix != .off);
         const tiles = l.mods[@backingInt(kernels.Group.affine_tiles)];
         const dot2 = l.mods[@backingInt(kernels.Group.affine_dot2)];
         l.affine = try affine.Kernels.load(tiles, dot2, chip, choices.products);
         l.dense = try dense.Kernels.load(tiles, chip.act == .bf16, chip.matrix == .wmma12, choices.products.matrix);
+        l.dense.dot2_shapes = tuning.denseDot2Shapes(kernels.arch);
         l.nvfp4 = try nvfp4.Kernels.load(tiles);
         l.fp8 = try fp8.Kernels.load(tiles);
         try l.affine.fillByteLut(r, dot2);
         const fnx_mod = l.mods[@backingInt(kernels.Group.flashnext)];
         l.fnx = try flashnext.Fns.load(fnx_mod);
         l.fnx_tree = try flashnext_tree.Fns.load(fnx_mod);
+        l.fnx_tree.has_wmma = @import("launches/flashnext_wmma.zig").enabled(choices.idx_wmma, chip.matrix, choices.products.matrix);
         return l;
     }
 
@@ -466,6 +469,7 @@ pub const Launcher = struct {
     pub const fn_idx_pool = flashnext.idxPool;
     pub const fn_idx_pool_at = flashnext.idxPoolAt;
     pub const fn_idx_scores = flashnext.idxScores;
+    pub const fn_idx_scores_bf16 = flashnext_tree.idxScoresBf16;
     pub const fn_idx_select = flashnext.idxSelect;
     pub const fn_sparse_attention = flashnext.sparseAttention;
     pub const fn_sparse_attention_scalar = flashnext.sparseAttentionScalar;
@@ -473,6 +477,7 @@ pub const Launcher = struct {
     pub const fn_ple_conv_tree = flashnext_tree.pleConvTree;
     pub const fn_idx_pool_tree = flashnext_tree.idxPoolTree;
     pub const fn_idx_scores_tree = flashnext_tree.idxScoresTree;
+    pub const fn_idx_scores_tree_bf16 = flashnext_tree.idxScoresTreeBf16;
     pub const fn_sparse_attention_tree = flashnext_tree.sparseAttentionTree;
     pub const fn_conv_split_tree = flashnext_tree.convSplitTree;
     pub const fn_gdn_tree = flashnext_tree.gdnTree;

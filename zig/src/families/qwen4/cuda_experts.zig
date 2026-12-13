@@ -33,7 +33,58 @@ pub fn Experts(comptime C: type) type {
         route: C.Function,
         mix: C.Function,
         layers: std.ArrayList(T.OwnedMoeLayer) = .empty,
-        pub fn load(a: std.mem.Allocator, io: std.Io, dir: []const u8, g: anytype, _: usize, problem: *@import("config.zig").Problem) !Self {
+        prompt: ?Prompt = null,
+
+        const layout = @import("cuda_safetensors_experts.zig").planLayout;
+        const Prompt = struct {
+            kernels: C.tfq5_prompt.Grouped,
+            module: C.Module,
+            router: C.grouped.Router,
+            buffer: C.DeviceBuffer,
+            plan: C.grouped.Plan,
+            scratch: u64,
+            bytes: usize,
+            rows: usize,
+        };
+
+        fn grouped(rows: usize) bool {
+            return rows >= 32;
+        }
+
+        pub fn scratchBytes(c: *const @import("config.zig").Config, rows: usize) !usize {
+            if (!grouped(rows)) return 0;
+            const plan = try layout(rows, c.experts, C.grouped.small);
+            const pairs = try std.math.mul(usize, rows, c.top_k);
+            const bytes = try std.math.mul(usize, pairs, C.tfq5_prompt.pairFloats(@intCast(c.intermediate)) * 4);
+            return std.math.add(usize, plan.total, bytes);
+        }
+
+        fn loadPrompt(s: *Self, d: anytype, c: anytype, rows: usize) !Prompt {
+            const pl = try layout(rows, c.experts, C.grouped.small);
+            const total = try scratchBytes(c, rows);
+            var module = try C.Module.load(d, C.kernels.experts);
+            errdefer module.unload();
+            var buffer = try C.DeviceBuffer.alloc(d, total);
+            errdefer buffer.free();
+            return .{
+                .kernels = try C.tfq5_prompt.Grouped.init(s.kernels.mod),
+                .module = module,
+                .router = try C.grouped.Router.resolve(module),
+                .buffer = buffer,
+                .plan = .{
+                    .members = try buffer.at(pl.members),
+                    .items = try buffer.at(pl.items),
+                    .counts = try buffer.at(pl.counts),
+                    .rank = if (pl.wide) try buffer.at(pl.rank) else 0,
+                    .hist = if (pl.wide) try buffer.at(pl.hist) else 0,
+                },
+                .scratch = try buffer.at(pl.total),
+                .bytes = total - pl.total,
+                .rows = rows,
+            };
+        }
+
+        pub fn load(a: std.mem.Allocator, io: std.Io, dir: []const u8, g: anytype, rows: usize, problem: *@import("config.zig").Problem) !Self {
             try moe_quant.geometry(g.c);
             const d = g.backend.driver;
             var tables = T.uploadTables(a, io, d, dir) catch |err| return moe_quant.fileError(problem, "pw_v5_tables.bin", err);
@@ -48,6 +99,7 @@ pub fn Experts(comptime C: type) type {
                 const name = try moe_quant.shardName(&buf, i);
                 out.layers.appendAssumeCapacity(T.uploadMoeLayerSlice(a, io, d, tables, dir, i, @intCast(g.c.experts), @intCast(g.c.hidden), @intCast(g.c.intermediate), 1, 0) catch |err| return moe_quant.fileError(problem, name, err));
             }
+            if (grouped(rows)) out.prompt = try out.loadPrompt(d, g.c, rows);
             return out;
         }
         fn dropLayers(s: *Self) void {
@@ -55,6 +107,10 @@ pub fn Experts(comptime C: type) type {
             s.layers.deinit(s.a);
         }
         pub fn deinit(s: *Self) void {
+            if (s.prompt) |*prompt| {
+                prompt.buffer.free();
+                prompt.module.unload();
+            }
             s.dropLayers();
             s.kernels.unload();
             s.tables.deinit();
@@ -75,7 +131,25 @@ pub fn Experts(comptime C: type) type {
             const out = try bind(y, rows, width, .bf16);
             const stream = g.backend.stream;
             try dispatchRoute(C, s.route, stream, scores, ids, w, rows);
-            // The shared TFQ5 launcher chunks work to the validated BF16 activation allocation.
+            if (s.prompt) |prompt| if (grouped(rows)) {
+                if (rows > prompt.rows) return error.Qwen4RouterShape;
+                const pass: C.tfq5_prompt.Pass = .{
+                    .x = in.addr,
+                    .x_stride = width,
+                    .picks = ids.addr,
+                    .pick_stride = top,
+                    .ey = experts.addr,
+                    .out_slot_stride = top,
+                    .rows = rows,
+                    .top_k = top,
+                    .mode = .swiglu_plain,
+                    .in_f32 = false,
+                    .out_f32 = false,
+                    .act_f32 = false,
+                };
+                try C.tfq5_prompt.launch(prompt.kernels, prompt.router, prompt.plan, stream, s.layers.items[layer].layer, pass, prompt.scratch, prompt.bytes);
+                return dispatchMix(C, s.mix, stream, experts, w, residual, gate, out, rows, width);
+            };
             try T.moe_rt.launchMoeWithScratch(&s.kernels, stream, s.layers.items[layer].layer, in.addr, width, ids.addr, top, experts.addr, top, rows, top, .swiglu_plain, 0, 0, false, false, .{ .ptr = scratch.addr, .elements = scratch.elements, .fp32 = false });
             try dispatchMix(C, s.mix, stream, experts, w, residual, gate, out, rows, width);
         }

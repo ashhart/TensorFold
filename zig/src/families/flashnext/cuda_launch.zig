@@ -29,11 +29,13 @@ pub const qmm = @import("cuda_qmm.zig");
 pub const batch_state = @import("cuda_batch_state.zig").NS(served);
 pub const batch_gdn_lanes = @import("cuda_batch_gdn_lanes.zig").NS(served);
 pub const tile_kernels = @import("cuda_tile_kernels.zig");
+pub const pdl = @import("cuda_pdl.zig"); // TF_FLASHNEXT_PDL and the sm_90 rule its launches take
 pub const cuda_scale_index = @import("cuda_scale_index.zig");
 /// The prompt tiles' launches, the fused BF16 read-out's among them, which flashnext-readout-fused compares.
 pub const tiles = @import("cuda_tiles.zig").NS(served);
 pub const readout_fused = @import("readout_fused.zig");
 pub const gdn = @import("cuda_gdn.zig").NS(served);
+pub const gdn_vsplit_contract = @import("cuda_gdn_vsplit_contract.zig");
 pub const mlp = @import("cuda_mlp.zig");
 pub const moe = @import("cuda_moe.zig");
 pub const attn = @import("cuda_attn.zig");

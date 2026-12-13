@@ -104,6 +104,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "flashnext_hc", .flags = glue, .min_sm = 80 }, // ours: Flash Next's hyper-connection and n-gram glue
     .{ .name = "flashnext_hc_qwen4", .flags = &.{ "-O3", "--fmad=false", "--ftz=false", "--prec-div=true", "--prec-sqrt=true", "-DFLASHNEXT_DIMS=2048" }, .src = "flashnext_hc", .min_sm = 80 }, // the same glue at 2048 columns (8 slices)
     .{ .name = "flashnext_attn", .flags = glue, .min_sm = 80 }, // ours: Flash Next's attention glue and its indexer's pooling and scores
+    .{ .name = "qwen4_paged_attn", .flags = glue, .min_sm = 80 }, // ours: Qwen4's opt-in paged KV, fn_qsa_scores' exact paged twin
     .{ .name = "experts3", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: 3-bit experts on experts.cu's steps, nibble words from planes
     .{ .name = "experts3_prefill", .flags = &.{"-O3"}, .min_sm = 80 },
     .{ .name = "moe", .flags = &.{"-O3"}, .min_sm = 80 }, // cuda/moe.py: softmax top-k routing with a sigmoid-gated shared expert
@@ -240,6 +241,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "inkling2_dspark", .src = "inkling2/dspark", .flags = glue },
     .{ .name = "inkling2_dflash2", .src = "inkling2/dflash2", .flags = glue }, // Mini's external DFlash2 block, attention and selector
     .{ .name = "flashnext_dflash2", .flags = glue }, // Flash Next (Qwen4-35B-A3B) external DFlash2 block, attention and selector
+    .{ .name = "flashnext_gdn_vsplit", .flags = glue, .min_sm = 80 }, // parallel-V bit-exact GDN prefill chain (fn_gdn_chain_v8)
     .{ .name = "ricursive_dflash2_attn", .flags = glue, .min_sm = 80 }, // ours: Ripple's DFlash2 draft attention (split over keys, merged) and top-32
     .{ .name = "ricursive", .flags = glue }, // ours: Ripple's glue (embed, add-norms, output gate, FFN activation), glue.metal step for step
     .{ .name = "ricursive_prep", .flags = glue }, // ours: Ripple's attention prep (q/k head norms, RoPE, K and V into rings or pages)

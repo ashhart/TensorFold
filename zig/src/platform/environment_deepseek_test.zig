@@ -125,6 +125,7 @@ test "DeepSeek runtime: every new declaration has a valid value and a named star
         .{ "TF_DSV41_CALIB_DEEP_REPS", "1" },
         .{ "TF_DSV41_CODE_ACCEPT", "1" },
         .{ "TF_DSV41_DRAFT_SKIP", "1" },
+        .{ "TF_DSV41_FORESPARK", "1" },
         .{ "TF_DSV41_SAMPLED_CAL", "1" },
         .{ "TF_DSV41_DRAFT_TEMP_SCALE", "0.7" },
         .{ "TF_DSV41_DRAFT_TEMP_ADAPT", "1" },
@@ -198,11 +199,12 @@ test "DeepSeek runtime: legacy aliases, sets, case and pair grammar retain accep
 }
 
 test "DeepSeek runtime: bounds and tool controls never leak into common startup" {
+    for ([_][]const u8{ "15", "31", "63" }) |v| try t.expect((try e.parse("TF_DSV41_DRAFT_DEPTH", v)) != null);
     for ([_][2][]const u8{
         .{ "TF_DSV41_MHC_SITE_ROWS", "257" },     .{ "TF_DSV41_PF_TBO_GM_SMS", "7" },
         .{ "TF_DSV41_GRAPH_BUCKET_GROW", "0.5" }, .{ "TF_DSV41_GRAPH_BUCKET_GROW", "17" },
         .{ "TF_DSV41_MAX_ROWS", "17" },           .{ "TF_DSV41_TREE", "1" },
-        .{ "TF_DSV41_DRAFT_DEPTH", "16" },        .{ "TF_DSV41_STALL_EXIT_S", "18446744074" },
+        .{ "TF_DSV41_DRAFT_DEPTH", "64" },        .{ "TF_DSV41_STALL_EXIT_S", "18446744074" },
         .{ "TF_DSV41_DRAFT_TEMP_SCALE", "-0.1" }, .{ "TF_DSV41_DRAFT_TEMP_SCALE", "nan" },
     }) |c| try t.expectError(error.InvalidEnvironment, e.parse(c[0], c[1]));
     for ([_][]const u8{ "COUNT", "FN_LAYERS", "TF_TP_WORLD", "TF_TP_RANK", "HOME", "TF_DSV41_SESSION_SLOTS_TURNS" }) |name|
@@ -211,4 +213,15 @@ test "DeepSeek runtime: bounds and tool controls never leak into common startup"
     try t.expectEqual(@as(?u64, 0), try e.parse("TF_DSV41_PF_TBO_GM_SMS", "0"));
     try t.expectEqual(@as(?u64, 0), try e.parse("TF_DSV41_L2PF_ROWS", "0"));
     try t.expectEqual(@as(?u64, 18446744073709551615), try e.parse("TF_DSV41_GRAPH_ROWS_MAX", "18446744073709551615"));
+}
+
+test "DeepSeek runtime: Hybrid Spark settings refuse blank text at startup by name" {
+    for ([_][:0]const u8{ "TF_DSV41_HYBRID_SPARK", "TF_DSV41_HYBRID_MAX_ROWS", "TF_DSV41_C1_CONCAVE_COPY", "TF_DSV41_COPY_LOGISTIC", "TF_DSV41_HYBRID_CONTAINS" }) |name| for ([_][]const u8{ "", " ", " \t\r\n" }) |raw| {
+        try t.expectError(error.InvalidEnvironment, e.parse(name, raw));
+        const fx: Fixture = .{ .name = name, .raw = raw };
+        try t.expectError(error.InvalidEnvironment, e.checkScope(.dsv41, fx));
+        const why = (try e.refusal(t.allocator, fx, .{ .dsv41 = true })).?;
+        defer t.allocator.free(why);
+        try t.expect(std.mem.startsWith(u8, why, name));
+    };
 }

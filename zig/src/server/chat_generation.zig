@@ -435,7 +435,7 @@ pub const Generation = struct {
         try runtime.put(a, "tokens_per_second", .{ .float = if (decode_s > 0) @as(f64, @floatFromInt(decode_tokens)) / decode_s else 0 });
         try runtime.put(a, "seconds", .{ .float = @max(0, decode_s) }); // the reply's decode seconds, as tokens_per_second divides them
         try @import("grammar_metrics.zig").put(a, runtime, m.stats.grammar);
-        if (m.stats.gpu_seconds) |gpu| try runtime.put(a, "gpu_seconds", .{ .float = gpu }); // TF_Q27_PROFILE only
+        if (m.stats.gpu_seconds) |gpu| try runtime.put(a, "gpu_seconds", .{ .float = gpu }); // timed backends only
         if (m.stats.memory_version) |v| try runtime.put(a, "memory_version", try json.intValue(a, v)); // --slide only
         // Inkling 2's refused calls are dropped, never shown: say how many, as kept calls are counted
         if (inkling) if (native) |n| if (n.rejected_calls > 0) {
@@ -493,6 +493,17 @@ pub const Generation = struct {
         try spec.put(a, "accepted", try json.intValue(a, s.accepted));
         try spec.put(a, "acceptance_rate", .{ .float = if (s.drafted > 0) @as(f64, @floatFromInt(s.accepted)) / @as(f64, @floatFromInt(s.drafted)) else 0 });
         try spec.put(a, "tokens_per_round", .{ .float = if (s.rounds > 0) @as(f64, @floatFromInt(g.collected.items.len)) / @as(f64, @floatFromInt(s.rounds)) else 0 });
+        try @import("replay_tokens.zig").counters(a, spec, s);
+        if (s.adaptive) |counts| {
+            const adaptive = try json.newObject(a);
+            try adaptive.put(a, "edit_cache", .{ .bool = counts.edit_cache });
+            try adaptive.put(a, "suffix_vote", .{ .bool = counts.suffix_vote });
+            try adaptive.put(a, "adaptive_depth", .{ .bool = counts.adaptive_depth });
+            try adaptive.put(a, "voted_tokens", try json.intValue(a, counts.voted_tokens));
+            try adaptive.put(a, "voted_accepted", try json.intValue(a, counts.voted_accepted));
+            try adaptive.put(a, "adjusted_estimates", try json.intValue(a, counts.adjusted_estimates));
+            try spec.put(a, "adaptive", .{ .object = adaptive });
+        }
         const counters = try a.dupe(u8, m.telemetry); // parsed strings point into it: it outlives the box
         if (counters.len > 0) switch (try json.parse(a, counters)) {
             .ok => |v| try spec.put(a, "proposer", v),

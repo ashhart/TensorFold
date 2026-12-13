@@ -71,7 +71,7 @@ __device__ __forceinline__ float serialSquares(const uint16_t* row, int lane) {
             const float v = bf(row[e]);
             s = s + v * v;
         }
-    return __shfl(s, 0);
+    return __shfl(s, 0, 32);
 }
 
 // Two logits' softmax: the max from -inf, exp of each difference, the sum from +0, each share.
@@ -175,7 +175,7 @@ __device__ __forceinline__ float rowSquares(const float* row, int lane) {
         float s = 0.0f;
         if (lane == 0)
             for (int e = 0; e < W; ++e) s = s + row[e] * row[e];
-        return __shfl(s, 0);
+        return __shfl(s, 0, 32);
     }
     float s = 0.0f;
 #pragma unroll

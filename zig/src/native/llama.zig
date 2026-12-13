@@ -85,7 +85,8 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     if (std.c.sysctlbyname("hw.memsize", &ram, &len, null, 0) != 0) ram = 0;
     const text: ?[]const u8 = if (std.c.getenv("LLAMA_LOAD_LIMIT_GB")) |v| std.mem.span(v) else null;
     // the decode window's and the prompt chunk's buffers
-    var scratch: u64 = fl.state.scratchBytes(&model.config, fl.state.batch_rows) + fl.state.scratchBytes(&model.config, fl.state.prompt_rows);
+    const chunk = fl.state.promptRows(&model.config); // a row-prompt model's chunks are decode windows
+    var scratch: u64 = fl.state.scratchBytes(&model.config, fl.state.batch_rows) + fl.state.scratchBytes(&model.config, chunk);
     var most: usize = @min(model.config.context, fl.state.max_capacity);
     if (drafter_model) |dm| {
         scratch += dm.checkpoint.residentBytes() + fl.drafter.Drafter.fixedBytes(&dm.config);
@@ -99,6 +100,11 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     };
     const fits = if (drafter_model) |dm| longestWindow(&model.config, &dm.config, budget, most, o) else fl.budget.longest(&model.config, budget, most);
     const window: i64 = o.context orelse @intCast(fits);
+    if (o.context != null and window > model.config.context and model.config.loops > 1) {
+        problem.* = try std.fmt.allocPrint(a, "--context {d}: {s} on Metal supports --context up to {d}", .{ window, q.name, model.config.context });
+        model.deinit();
+        return null;
+    }
     if (window < 1 or window > fits) {
         problem.* = try std.fmt.allocPrint(a, "--context {d}: this Mac's Llama caches fit {d} tokens under its load limit (75% of RAM, or LLAMA_LOAD_LIMIT_GB){s}", .{ window, fits, if (drafter_model != null) ", the drafter's caches and trained window counted" else "" });
         if (drafter_model) |dm| dm.deinit();
@@ -137,13 +143,13 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.clock = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.config, h.metal.backend(), h.clock.clock());
     errdefer h.core.deinit();
-    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = streams, .context_window = @intCast(window), .prefill_step = fl.state.prompt_rows, .structures = true, .logprobs = true });
+    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = streams, .context_window = @intCast(window), .prefill_step = @intCast(chunk), .structures = true, .logprobs = true });
     h.cache = null;
     h.cache_cap = if (o.prompt_cache_gib) |g| @intFromFloat(g * (1 << 30)) else budget;
     if (h.cache_cap > 0) {
         const M = fl.backend.Metal;
-        // prompt chunks change arithmetic with their rows
-        const rules: api.prompt_cache.Rules = .{ .lookahead = 0, .planned = true, .grid = fl.state.prompt_rows, .min_prompt = 0 };
+        // prompt chunks change arithmetic with their rows; row prompts do not (one-row bits), so they keep at any row
+        const rules: api.prompt_cache.Rules = if (model.config.row_prompts) rowRules(@intCast(chunk)) else .{ .lookahead = 0, .planned = true, .grid = @intCast(chunk), .min_prompt = 0 };
         h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h.metal, .vtable = &.{ .bytes = M.snapBytes, .save = M.snapSave, .restore = M.snapRestore, .drop = M.snapDrop } }, rules, @min(h.cache_cap, budget));
         h.host.cache = &h.cache.?;
         h.host.info_.prompt_cache = true;
@@ -177,6 +183,11 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
 }
 
+/// Row prompts' kept states: any row (one-row bits), message starts, a fork, and a history-less prompt's tail.
+fn rowRules(chunk: u32) api.prompt_cache.Rules {
+    return .{ .lookahead = 0, .min_prompt = 0, .chunk = chunk, .message_starts = 4, .fork = true, .tail = true };
+}
+
 /// Why the served model did not load, by name: the GPU, an unqualified geometry, or a layout the family does not run.
 fn loadRefusal(a: std.mem.Allocator, err: anyerror) ![]const u8 {
     return switch (err) {
@@ -185,6 +196,8 @@ fn loadRefusal(a: std.mem.Allocator, err: anyerror) ![]const u8 {
         error.UnsupportedLlamaSlidingWindow => "this Mistral checkpoint attends through a sliding window (config.json's sliding_window): the native Llama engine attends to every key, so it serves Mistral checkpoints whose sliding_window is null",
         error.UnsupportedLlamaTables => "this MLX conversion stores float16 scales and biases: the native Llama engine reads MLX affine weights with bf16 tables as stored, and float16 ones do not narrow to bf16 without loss; serve the bf16 release, or an MLX conversion made in bfloat16",
         error.LlamaHeadNotTied => "config.json ties the head to the embedding table (tie_word_embeddings), but the checkpoint also stores lm_head.weight: one of them is wrong",
+        error.NanbeigeRequiresBf16 => "Nanbeige4.3-3B on Metal requires the publisher's BF16 text checkpoint",
+        error.BadNanbeigeConfig, error.UnsupportedNanbeigeConfig => "expected the official Nanbeige4.3-3B two-pass config",
         else => try std.fmt.allocPrint(a, "the native Llama engine cannot load this checkpoint ({s})", .{@errorName(err)}),
     };
 }
@@ -269,6 +282,8 @@ test "llama host: a sliding window, float16 MLX tables and a stored head beside 
         .{ error.UnsupportedLlamaTables, "float16 scales and biases" },
         .{ error.LlamaHeadNotTied, "also stores lm_head.weight" },
         .{ error.LlamaNeedsTensorUnits, "Metal 4 tensor units" },
+        .{ error.NanbeigeRequiresBf16, "Nanbeige4.3-3B on Metal requires the publisher's BF16" },
+        .{ error.UnsupportedNanbeigeConfig, "official Nanbeige4.3-3B two-pass config" },
     };
     inline for (cases) |c| try std.testing.expect(std.mem.indexOf(u8, try loadRefusal(a, c[0]), c[1]) != null);
     const unqualified = try loadRefusal(a, error.UnqualifiedLlamaCheckpoint);
@@ -277,6 +292,12 @@ test "llama host: a sliding window, float16 MLX tables and a stored head beside 
     const other = try loadRefusal(a, error.UnsupportedLlamaRotary);
     defer a.free(other);
     try std.testing.expectEqualStrings("the native Llama engine cannot load this checkpoint (UnsupportedLlamaRotary)", other);
+}
+
+test "llama host: a row-prompt model keeps states at any row, the tensor-unit path only at its planned chunks" {
+    const r = rowRules(16);
+    try std.testing.expect(!r.planned and r.grid == 0 and r.chunk == 16 and r.min_prompt == 0 and r.fork and r.tail);
+    try std.testing.expectEqual(@as(u8, 4), r.message_starts);
 }
 
 test "llama host: cache callback updates the owned store rather than a temporary value" {

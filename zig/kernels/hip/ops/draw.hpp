@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/arch.hpp"
 #include "common.hpp"
 
 // Argmax and top-k of logits rows.
@@ -164,7 +165,7 @@ extern "C" __global__ void tf_topk(const uint16_t* logits, int n, const int* ks,
         uint16_t bits = i < n ? row[i] : 0;
         uint32_t key = order_key(bits);
         bool gt = i < n && key > kth, eq = i < n && key == kth;
-        unsigned long long mg = __ballot(gt), me = __ballot(eq);
+        unsigned long long mg = tf::subwave_ballot(gt), me = tf::subwave_ballot(eq);
         unsigned long long below = (1ull << lane) - 1;
         if (lane == 0) {
             wave_gt[wave] = __popcll(mg);

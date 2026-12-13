@@ -157,7 +157,7 @@ pub fn Engine(comptime G: type) type {
             } else if (use_bf16_moe) blk: {
                 if (!@hasDecl(G, "bf16MoeBytes")) return error.Qwen4RoutedLayer;
                 break :blk try G.bf16MoeBytes(&e.reader, &e.c, p);
-            } else try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
+            } else try @import("moe_quant.zig").residentBytes(G, a, io, dir, &e.c, o, p);
             const total = try std.math.add(usize, bytes, expert_bytes);
             var placed_options = e.o;
             placed_options.embedding = placement.embedding;
@@ -335,12 +335,12 @@ pub fn Engine(comptime G: type) type {
             return e.forwardRowsMode(items, selection, true, after, p);
         }
         pub fn forwardRowsMode(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, after: anytype, p: *cfg.Problem) !void {
-            return e.forwardRowsFull(items, selection, apply_bridges, false, after, p);
+            return e.forwardRowsFull(items, selection, apply_bridges, false, false, after, p);
         }
-        pub fn forwardRowsPrefill(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, after: anytype, p: *cfg.Problem) !void {
-            return e.forwardRowsFull(items, selection, apply_bridges, true, after, p);
+        pub fn forwardRowsPrefill(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, skip_taps: bool, after: anytype, p: *cfg.Problem) !void {
+            return e.forwardRowsFull(items, selection, apply_bridges, true, skip_taps, after, p);
         }
-        fn forwardRowsFull(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, is_prefill: bool, after: anytype, p: *cfg.Problem) !void {
+        fn forwardRowsFull(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, is_prefill: bool, skip_taps: bool, after: anytype, p: *cfg.Problem) !void {
             if (!e.healthy()) return error.Qwen4EngineFailed;
             const can_last_only = if (comptime @hasDecl(G, "supportsLastStateOnly")) e.gpu.supportsLastStateOnly() else false;
             const last_only = (selection == .none or selection == .last) and e.trace == null and items.len == 1 and G.kind == .metal and e.loop4hc == null and (e.hc_cascade == null or (is_prefill and e.hc_cascade.?.phase_gated)) and can_last_only;
@@ -354,15 +354,11 @@ pub fn Engine(comptime G: type) type {
                 try item.state.canBeginMode(item.tokens.len, last_only);
                 for (item.tokens) |token| if (token >= e.c.vocab) return error.TokenOutOfRange;
             }
-            const tokens = try e.a.alloc(u32, count);
-            defer e.a.free(tokens);
-            var off: usize = 0;
-            for (items) |item| {
-                @memcpy(tokens[off..][0..item.tokens.len], item.tokens);
-                off += item.tokens.len;
-            }
-            var ls: [cfg.max_layers]graph.Layer = undefined;
-            const geometry = try graph.geometry(&e.c, try graph.layers(&e.c, &ls));
+            var local: @import("verifier_plan.zig").Plan = .{};
+            const verifier = if (@hasField(G, "verifier_plan")) &e.gpu.verifier_plan else &local;
+            const tokens = try verifier.gather(e.a, items, count);
+            defer verifier.release(e.a, tokens);
+            const geometry = try verifier.geometry(&e.c);
             const profile = e.profiled(count);
             e.gpu.begin() catch |err| {
                 e.fail();
@@ -403,7 +399,7 @@ pub fn Engine(comptime G: type) type {
                 e.gpu.last_state_only = false;
             };
             var keeper: Keeper = .{ .e = e, .items = items };
-            if (e.features and e.tap_count > 0) ops.taps = .{ .ptr = &keeper, .layers = e.tapLayers(), .keep = Keeper.keep };
+            if (e.features and e.tap_count > 0 and !skip_taps) ops.taps = .{ .ptr = &keeper, .layers = e.tapLayers(), .keep = Keeper.keep };
             const logits = if (e.loop4hc) |*rt| blk: {
                 if (comptime !@hasDecl(G, "loop4hcWorkspaceEntry")) unreachable;
                 break :blk try @import("loop4hc_forward.zig").forward(&ops, rt, &batch, tokens, apply_bridges);
@@ -411,12 +407,12 @@ pub fn Engine(comptime G: type) type {
                 try cascade_fwd.dispatch(&ops, e, rt, geometry, &batch, tokens, items, is_prefill)
             else
                 try graph.forward(&ops, geometry, &batch, tokens);
-            if (e.features) {
+            if (e.features and !skip_taps) {
                 if (e.tap_count == 0) try e.keepPlane(items, ops.hidden orelse return error.Qwen4ResidualMissing, 0, e.c.wide() * 2);
                 for (items) |item| (try e.own(item.state)).rows_end = item.state.base_pos + item.tokens.len;
             }
             try ops.at(.draw);
-            off = 0;
+            var off: usize = 0;
             for (items) |item| {
                 const slot = try e.own(item.state);
                 const row = off + item.tokens.len - 1;
@@ -533,16 +529,12 @@ pub fn Engine(comptime G: type) type {
                 try item.state.canBegin(item.tokens.len);
                 for (item.tokens) |token| if (token >= e.c.vocab) return error.TokenOutOfRange;
             }
-            const tokens = try e.a.alloc(u32, count);
-            defer e.a.free(tokens);
-            var off: usize = 0;
-            for (items) |item| {
-                @memcpy(tokens[off..][0..item.tokens.len], item.tokens);
-                off += item.tokens.len;
-            }
+            var local: @import("verifier_plan.zig").Plan = .{};
+            const verifier = if (@hasField(G, "verifier_plan")) &e.gpu.verifier_plan else &local;
+            const tokens = try verifier.gather(e.a, items, count);
+            defer verifier.release(e.a, tokens);
             if (e.hc_cascade) |*rt| try cascade_fwd.admitGreedy(e, rt, items, count);
-            var ls: [cfg.max_layers]graph.Layer = undefined;
-            const geometry = try graph.geometry(&e.c, try graph.layers(&e.c, &ls));
+            const geometry = try verifier.geometry(&e.c);
             e.gpu.begin() catch |err| {
                 e.fail();
                 return err;
