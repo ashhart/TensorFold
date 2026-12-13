@@ -7,6 +7,7 @@ pub fn Lane(comptime C: type) type {
         stream: C.Stream,
         ready: C.Event,
         done: C.Event,
+        poisoned: bool = false,
 
         pub fn init(driver: *const C.Driver) !Self {
             var stream = try C.Stream.init(driver, true);
@@ -17,28 +18,39 @@ pub fn Lane(comptime C: type) type {
         }
 
         pub fn deinit(l: *Self) void {
+            if (l.poisoned) @panic("EXL3 completion unproved; owner retained");
             l.stream.deinit();
             l.done.deinit();
             l.ready.deinit();
         }
 
         pub fn fork(l: Self, main: C.Stream) !void {
+            if (l.poisoned) return error.Qwen4UnprovedCompletion;
             if (l.stream.d != main.d or l.stream.handle == main.handle or main.handle == null) return error.Qwen4DeviceContext;
             try l.ready.record(main);
             try l.stream.wait(l.ready);
         }
 
         pub fn signal(l: Self) !void {
+            if (l.poisoned) return error.Qwen4UnprovedCompletion;
             try l.done.record(l.stream);
         }
 
         pub fn join(l: Self, main: C.Stream) !void {
+            if (l.poisoned) return error.Qwen4UnprovedCompletion;
             try main.wait(l.done);
         }
 
         /// On a failed enqueue there may be no final wait on the caller's stream.
-        pub fn drain(l: Self) void {
-            l.stream.synchronize() catch |err| std.log.err("EXL3 side stream failed to drain: {s}", .{@errorName(err)});
+        pub fn drain(l: *Self, owner: anytype) !void {
+            if (l.poisoned) return error.Qwen4UnprovedCompletion;
+            l.stream.synchronize() catch {
+                owner.drainContext() catch {
+                    l.poisoned = true;
+                    owner.poison();
+                    return error.Qwen4UnprovedCompletion;
+                };
+            };
         }
     };
 }
@@ -115,7 +127,11 @@ test "Qwen4 EXL3 overlap: partial setup unwinds and event edges survive reuse an
         try lane.join(main);
     }
     try lane.fork(main);
-    lane.drain();
+    var owner = struct {
+        fn drainContext(_: *@This()) !void {}
+        fn poison(_: *@This()) void {}
+    }{};
+    try lane.drain(&owner);
     try T.expectEqualStrings("rwsjrwsjrwd", Record.calls[0..Record.n]);
     lane.deinit();
     try T.expectEqual(0, Record.events + Record.streams);

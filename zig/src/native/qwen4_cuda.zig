@@ -78,7 +78,7 @@ const P = struct {
         return DraftKernels.load(a, &p.storage, .{ .draft = C.kernels.qwen4_dflash2, .topk = C.kernels.inkling2_dflash2, .rows = C.kernels.inkling2_rows });
     }
     pub fn healthy(p: *const Self) bool {
-        return p.context.healthy();
+        return p.storage.healthy() and p.context.healthy();
     }
     pub fn close(p: *Self) !void {
         try p.storage.drain();
