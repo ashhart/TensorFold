@@ -409,3 +409,9 @@ test "Qwen4 native host: --no-drafts never binds or refuses --drafter, missing o
     try t.expectError(error.UnsupportedQwen4, H.open(a, t.io, o, &p));
     try t.expect(std.mem.startsWith(u8, p.name(), "DFlash2 config.json ("));
 }
+
+test "Qwen4 native host: CUDA decision chunks respect the TFP6 expert batch limit" {
+    const host = @import("native_host.zig");
+    try std.testing.expectEqualSlices(usize, &.{ 128, 0 }, host.decisionWindows(true));
+    try std.testing.expectEqualSlices(usize, &.{ 2048, 1024, 512, 256, 128, 0 }, host.decisionWindows(false));
+}
