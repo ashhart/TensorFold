@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+tests: add restart regression coverage for st_dev digest-cache persistence
+
 Server: make vision image decode and byte limits configurable (@Haki0x).
 
 HIP (CDNA3): update `hip_gfx942_records_host.zig` record count to 474 after #7903.
