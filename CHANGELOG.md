@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal: add opt-in paired query heads for long contiguous Qwen3.5 prefill with TF_QWEN35_HEAD_PAIR=1; keep the default attention path unchanged.
+
 - tests: mark Windows XPU checkpoint-fixture shards sparse before writes and extension; preserve unsupported-filesystem fallback.
 
 hip(exl3): add routed expert-stack rot_in/linear and fp16 plain linear kernels
