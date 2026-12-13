@@ -34,6 +34,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         row0 += l.rows;
                     }
                     try self.readoutKeep(self.m.mixer, 0, n, mixer_keep);
+                    if (self.hooks.greedy_best) |best| {
+                        if (logits_host != null) return error.UnexpectedTensor;
+                        const sc = self.m.screen orelse return error.UnexpectedTensor;
+                        if (self.m.head.n != vocab) return error.UnexpectedTensor;
+                        try sc.projectGreedyBest(self, self.m.head, best, n);
+                        return;
+                    }
                     const out = if (self.hooks.logits_out != 0) self.hooks.logits_out else return error.UnexpectedTensor;
                     try self.projectHead(out, n);
                     row0 = 0;

@@ -56,8 +56,19 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         pub fn drawsMany(h: anytype, st: cuda.Stream, a: std.mem.Allocator, scores: u64, ds: []const *mtp.Draft, sms: []const ?mtp.Sampling, masks: []const []const u32, outs: []const []u32) !void {
+            return drawsManyReady(h, st, a, scores, ds, sms, masks, outs, false);
+        }
+
+        pub fn drawsManyReady(h: anytype, st: cuda.Stream, a: std.mem.Allocator, scores: u64, ds: []const *mtp.Draft, sms: []const ?mtp.Sampling, masks: []const []const u32, outs: []const []u32, best_ready: bool) !void {
             if (ds.len != sms.len or ds.len != masks.len or ds.len != outs.len) return error.ProposalScoreShape;
             const b = h.draw_batch;
+            // Precomputed greedy argmax is only valid for shared, unmasked, un-sampled batches.
+            if (best_ready) {
+                if (!b.on or ds.len <= 1) return error.ProposalScoreShape;
+                for (sms, masks) |sm, mask| {
+                    if (mtp.isSampled(sm) or mask.len != 0) return error.ProposalScoreShape;
+                }
+            }
             var rows: usize = 0;
             var k: usize = 0;
             var greedy = false;
@@ -70,7 +81,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             // a lone stream has nothing to share: its own draw skips the group's whole-buffer download
             const group = b.on and ds.len > 1;
             if (group and (greedy or k != 0)) {
-                if (greedy) try h.best(st, scores, vocab, vocab, rows, b.device.ptr);
+                if (greedy and !best_ready) try h.best(st, scores, vocab, vocab, rows, b.device.ptr);
                 if (k != 0) try h.topk(st, scores, vocab, vocab, rows, k, b.device.ptr + vals_at, b.device.ptr + cols_at);
                 try st.synchronize();
                 try cuda.memory.download(st.d, b.device.ptr, b.host);

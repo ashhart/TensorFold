@@ -8,4 +8,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, la
     const scoring = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "decision capability:", "the logsumexp" } }));
     b.step("test-flashnext-score-host", "Actual one-rank scoring capability and label reference without devices").dependOn(&scoring.step);
     parent.dependOn(&scoring.step);
+    const screen = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "head screen:", "shared verify dispatch:" } }));
+    b.step("test-flashnext-head-screen-host", "Head screen operator, consumer, cleanup, FP32 enclosure and negative controls without devices").dependOn(&screen.step);
+    parent.dependOn(&screen.step);
 }

@@ -218,12 +218,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 pub fn pick(o: Self, d: *Draft, position: u64, sm: ?Sampling) !Pick {
                     return @import("cuda_draft_draw.zig").NS(S).single(o.h, o.stream(), o.e.gpa, d, position, sm, o.h.draw_batch.on and o.main == null);
                 }
-
                 /// One shared verify group completes its reductions before drawing in stream order.
                 pub fn drawsMany(o: Self, scores: u64, ds: []const *Draft, sms: []const ?Sampling, masks: []const []const u32, outs: []const []u32) !void {
-                    return @import("cuda_draw_batch.zig").NS(S).drawsMany(o.h, o.stream(), o.e.gpa, scores, ds, sms, masks, outs);
+                    return o.drawsManyReady(scores, ds, sms, masks, outs, false);
                 }
-
+                pub fn drawsManyReady(o: Self, scores: u64, ds: []const *Draft, sms: []const ?Sampling, masks: []const []const u32, outs: []const []u32, ready: bool) !void {
+                    return @import("cuda_draw_batch.zig").NS(S).drawsManyReady(o.h, o.stream(), o.e.gpa, scores, ds, sms, masks, outs, ready);
+                }
                 /// Python decode.draft: absorb the kept rows, then chain up to `count` drafts.
                 pub fn draft(o: Self, d: *Draft, next: []const u32, rows: u64, position: u64, count: usize, sm: ?Sampling, confidence: f64, out: *Chain) !void {
                     out.n = 0;
@@ -319,7 +320,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 pub fn draftMany(o: Self, ds: []const *Draft, nexts: []const []const u32, rows: []const u64, counts: []const usize, positions: []const u64, sms: []const ?Sampling, confidences: []const f64, outs: []const *Chain) !void {
                     return module.draftMany(o, ds, nexts, rows, counts, positions, sms, confidences, outs);
                 }
-
                 /// One forward over the window `ids` from seq.fed: scores and streams.
                 pub fn verify(o: Self, seq: *prompt.Seq, d: *Draft, ids: []const u32) !void {
                     if (o.main) |m| return m.verify(m.ptr, seq, d, ids);
@@ -338,9 +338,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     try verifyTail(o, seq, d, ids, hooks, keeps);
                     d.open = keeps;
                 }
-
-                /// Several streams' windows in one forward; `out` takes all scores.
+                /// Several streams' windows in one forward; `out` takes scores or `greedy_best` takes fp32 argmax.
                 pub fn verifyMany(o: Self, seqs: []const *prompt.Seq, ds: []const *Draft, idss: []const []const u32, out: u64) !void {
+                    return o.verifyManyBest(seqs, ds, idss, out, null);
+                }
+                pub fn verifyManyBest(o: Self, seqs: []const *prompt.Seq, ds: []const *Draft, idss: []const []const u32, out: u64, greedy_best: ?@import("cuda_head_screen.zig").NS(S).GreedyBestOut) !void {
                     if (o.main != null) return error.UnsupportedRankOperation;
                     // every window refused before any stream's state moves
                     for (seqs, idss, ds) |seq, ids, d| {
@@ -362,7 +364,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         if (keeps) try copyAsync(o.stream(), d.saved.ptr + d.layout.tail_at, seq.tail.ptr, ple_tail_n * wide * 2);
                         w.* = .{ .seq = seq, .ids = ids, .keep = if (keeps) &d.keep else null, .streams = d.streams.ptr, .logits = d.logits.ptr };
                     }
-                    try o.e.windows(Tri, o.tri, wins, out);
+                    try o.e.windowsBest(Tri, o.tri, wins, out, greedy_best);
                     var row0: usize = 0;
                     for (ds, idss, wins) |d, ids, w| {
                         const keeps = w.keep != null;
@@ -380,7 +382,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     try o.lateCtl(d);
                     return true;
                 }
-
                 /// The log's first pending row | its pending rows << 16 on the device (fn_late's ctl), in stream order.
                 fn lateCtl(o: Self, d: *const Draft) !void {
                     const st = o.stream();

@@ -324,7 +324,38 @@ __device__ __forceinline__ void split(const __nv_bfloat16* __restrict__ x, const
     if (tid == 0) tickets[slot] = 0;
 }
 
+#include "affine8_wide.cuh"
+
 }  // namespace tf_affine8
+
+static_assert(tf_affine8::WideTile<64, 16, 64, 4, 4>::SMEM == 18432, "screen4_16 smem");
+static_assert(tf_affine8::WideTile<64, 32, 64, 4, 4>::SMEM == 27136, "screen4_32 smem");
+static_assert(tf_affine8::WideTile<64, 64, 64, 3, 4>::SMEM == 34304, "screen4_64 smem");
+static_assert(tf_affine8::WideTile<64, 128, 64, 3, 4, 2>::SMEM == 61696, "screen4_128 smem");
+
+extern "C" __global__ void __launch_bounds__(128) tf_affine4_screen16(
+    const __nv_bfloat16* x, const float* xs, const __grid_constant__ tf_affine8::Part P, int M, int K, int ldx,
+    const float* __restrict__ err_norm, const float* xnorm, float* __restrict__ bmax, float* __restrict__ ubmax) {
+    tf_affine8::gemv_wide<64, 16, 64, 4, 4>(x, xs, P, M, K, ldx, err_norm, xnorm, bmax, ubmax);
+}
+
+extern "C" __global__ void __launch_bounds__(128) tf_affine4_screen32(
+    const __nv_bfloat16* x, const float* xs, const __grid_constant__ tf_affine8::Part P, int M, int K, int ldx,
+    const float* __restrict__ err_norm, const float* xnorm, float* __restrict__ bmax, float* __restrict__ ubmax) {
+    tf_affine8::gemv_wide<64, 32, 64, 4, 4>(x, xs, P, M, K, ldx, err_norm, xnorm, bmax, ubmax);
+}
+
+extern "C" __global__ void __launch_bounds__(128) tf_affine4_screen64(
+    const __nv_bfloat16* x, const float* xs, const __grid_constant__ tf_affine8::Part P, int M, int K, int ldx,
+    const float* __restrict__ err_norm, const float* xnorm, float* __restrict__ bmax, float* __restrict__ ubmax) {
+    tf_affine8::gemv_wide<64, 64, 64, 3, 4>(x, xs, P, M, K, ldx, err_norm, xnorm, bmax, ubmax);
+}
+
+extern "C" __global__ void __launch_bounds__(256) tf_affine4_screen128(
+    const __nv_bfloat16* x, const float* xs, const __grid_constant__ tf_affine8::Part P, int M, int K, int ldx,
+    const float* __restrict__ err_norm, const float* xnorm, float* __restrict__ bmax, float* __restrict__ ubmax) {
+    tf_affine8::gemv_wide<64, 128, 64, 3, 4, 2>(x, xs, P, M, K, ldx, err_norm, xnorm, bmax, ubmax);
+}
 
 // Shared bytes: 6 stages for gemv, 4 for split (cuda/qlinear.zig's affine8 constants).
 static_assert(tf_affine8::Tile<64, 64, 6>::SMEM == 38784, "gemv8 smem");

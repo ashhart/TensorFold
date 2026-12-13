@@ -7,6 +7,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const lanes = @import("lanes");
         const prompt = @import("cuda_prompt.zig").NS(S);
         const mtp = @import("cuda_mtp.zig").NS(S);
+        const head_screen = @import("cuda_head_screen.zig").NS(S);
         const verify = @import("cuda_lanes_verify.zig").NS(S);
         const be = lanes.backend;
         const t = std.testing;
@@ -15,7 +16,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const Log = struct {
             calls: [16]usize = undefined,
             n: usize = 0,
+            best_calls: usize = 0,
+            best_ptr: u64 = 0,
             draw_groups: usize = 0,
+            draw_ready_groups: usize = 0,
             /// Each penalize call: its windows, then 1000 if shared (the order against passes and draws in `order`).
             pens: [8]usize = undefined,
             pens_n: usize = 0,
@@ -34,6 +38,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         const Owner = struct {
             const Lane = struct { seq: prompt.Seq = undefined, draft: ?mtp.Draft = @as(mtp.Draft, undefined), chain: mtp.Chain = .{} };
+            const Head = struct {
+                draw_batch: struct { on: bool = true, device: struct { ptr: u64 = 0x4000 } = .{} } = .{},
+            };
             const Ranks = struct {
                 log: *Log,
                 keep_calls: usize = 0,
@@ -68,8 +75,20 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 pub fn verifyMany(o: Ops, seqs: []const *prompt.Seq, _: []const *mtp.Draft, _: []const []const u32, _: u64) !void {
                     o.log.add(seqs.len);
                 }
+                pub fn verifyManyBest(o: Ops, seqs: []const *prompt.Seq, _: []const *mtp.Draft, _: []const []const u32, _: u64, greedy_best: ?head_screen.GreedyBestOut) !void {
+                    o.log.add(seqs.len);
+                    if (greedy_best) |gb| {
+                        o.log.best_calls += 1;
+                        o.log.best_ptr = gb.ptr;
+                    }
+                }
                 pub fn drawsMany(o: Ops, _: u64, _: []const *mtp.Draft, _: []const ?mtp.Sampling, _: []const []const u32, _: []const []u32) !void {
                     o.log.draw_groups += 1;
+                    o.log.mark('d');
+                }
+                pub fn drawsManyReady(o: Ops, _: u64, _: []const *mtp.Draft, _: []const ?mtp.Sampling, _: []const []const u32, _: []const []u32, ready: bool) !void {
+                    o.log.draw_groups += 1;
+                    if (ready) o.log.draw_ready_groups += 1;
                     o.log.mark('d');
                 }
                 pub fn draws(o: Ops, _: *mtp.Draft, _: anytype, _: []const u32, _: []u32) !void {
@@ -100,6 +119,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             streams: [4]lanes.Stream = undefined,
             ranks: ?*Ranks = null,
             logits: struct { ptr: u64 = 0x1000 } = .{},
+            engine: struct { head_screen: ?*const u8 = null } = .{},
+            head: ?*const Head = null,
 
             pub fn lane(o: *Owner, s: *lanes.Stream) !*Lane {
                 for (&o.streams, 0..) |*x, i| if (x == s) return &o.lanes_[i];
@@ -122,22 +143,40 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         };
 
+        const Opts = struct {
+            penalized: []const usize = &.{},
+            sampled: []const usize = &.{},
+            masked: []const usize = &.{},
+        };
+
         fn run(o: *Owner, rows: []const usize, cap: usize) !void {
-            return runPenalized(o, rows, cap, &.{});
+            return runWith(o, rows, cap, .{});
         }
 
-        /// `penalized`: the windows whose streams have presence or frequency penalties.
         fn runPenalized(o: *Owner, rows: []const usize, cap: usize, penalized: []const usize) !void {
+            return runWith(o, rows, cap, .{ .penalized = penalized });
+        }
+
+        fn runWith(o: *Owner, rows: []const usize, cap: usize, opts: Opts) !void {
             var wins: [4]be.Window = undefined;
             var out: [4]be.Verified = undefined;
-            var sampled: [4][mtp.max_rows]u32 = undefined;
+            var sampled_buf: [4][mtp.max_rows]u32 = undefined;
             var drafted: [4]usize = undefined;
             var row_ids: [4][mtp.max_rows]u32 = undefined;
+            const mask_tokens = [_]u32{ 10, 20 };
             for (rows, 0..) |r, i| {
-                o.streams[i].sampling = null;
-                o.streams[i].penalties = if (std.mem.indexOfScalar(usize, penalized, i) != null) .{ .presence = 1.5 } else .{};
-                wins[i] = .{ .stream = &o.streams[i], .pending = 0, .held = @intCast(r - 1), .tokens = &.{}, .parents = null, .positions = &.{} };
-                out[i] = .{ .sampled = &sampled[i], .drafts = &.{} };
+                o.streams[i].sampling = if (std.mem.indexOfScalar(usize, opts.sampled, i) != null) .{ .seed = 1, .temperature = 0.8, .top_k = 40 } else null;
+                o.streams[i].penalties = if (std.mem.indexOfScalar(usize, opts.penalized, i) != null) .{ .presence = 1.5 } else .{};
+                wins[i] = .{
+                    .stream = &o.streams[i],
+                    .pending = 0,
+                    .held = @intCast(r - 1),
+                    .tokens = &.{},
+                    .parents = null,
+                    .positions = &.{},
+                    .masks = if (std.mem.indexOfScalar(usize, opts.masked, i) != null) &mask_tokens else &.{},
+                };
+                out[i] = .{ .sampled = &sampled_buf[i], .drafts = &.{} };
                 drafted[i] = i;
                 row_ids[i] = @splat(1);
             }
@@ -319,6 +358,48 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try t.expectError(error.PositionMismatch, draft.batched(&o, &reqs, &done));
             try t.expectEqual(@as(usize, 0), o.draft_many);
             try t.expectEqualSlices(bool, &.{ false, false, false }, &done);
+        }
+
+        test "shared verify dispatch: head screen dispatches only on unmasked, unpenalized greedy >16-row batches" {
+            const screen_marker: u8 = 1;
+            const head_on: Owner.Head = .{ .draw_batch = .{ .on = true, .device = .{ .ptr = 0x4000 } } };
+            const head_off: Owner.Head = .{ .draw_batch = .{ .on = false, .device = .{ .ptr = 0x4000 } } };
+            var o: Owner = .{};
+            o.engine.head_screen = &screen_marker;
+            o.head = &head_on;
+
+            // (a) Eligible unmasked, unpenalized greedy shared batch (20 rows > 16) uses screen + drawsManyReady(true).
+            try runWith(&o, &.{ 10, 10 }, 64, .{});
+            try t.expectEqual(@as(usize, 1), o.log.best_calls);
+            try t.expectEqual(@as(u64, 0x4000), o.log.best_ptr);
+            try t.expectEqual(@as(usize, 1), o.log.draw_ready_groups);
+
+            // (b) Any sampled / top-k consumer bypasses the screen and keeps exact BF16 verifyMany + drawsMany.
+            try runWith(&o, &.{ 10, 10 }, 64, .{ .sampled = &.{1} });
+            try t.expectEqual(@as(usize, 0), o.log.best_calls);
+            try t.expectEqual(@as(usize, 0), o.log.draw_ready_groups);
+            try t.expectEqual(@as(usize, 1), o.log.draw_groups);
+
+            // (c) Any masked consumer bypasses the screen.
+            try runWith(&o, &.{ 10, 10 }, 64, .{ .masked = &.{0} });
+            try t.expectEqual(@as(usize, 0), o.log.best_calls);
+            try t.expectEqual(@as(usize, 0), o.log.draw_ready_groups);
+
+            // (d) Any penalized consumer bypasses the screen.
+            try runWith(&o, &.{ 10, 10 }, 64, .{ .penalized = &.{1} });
+            try t.expectEqual(@as(usize, 0), o.log.best_calls);
+            try t.expectEqual(@as(usize, 0), o.log.draw_ready_groups);
+
+            // (e) <= 16 rows, draw_batch off, or screen off all bypass the screen.
+            try runWith(&o, &.{ 8, 8 }, 64, .{});
+            try t.expectEqual(@as(usize, 0), o.log.best_calls);
+            o.head = &head_off;
+            try runWith(&o, &.{ 10, 10 }, 64, .{});
+            try t.expectEqual(@as(usize, 0), o.log.best_calls);
+            o.head = &head_on;
+            o.engine.head_screen = null;
+            try runWith(&o, &.{ 10, 10 }, 64, .{});
+            try t.expectEqual(@as(usize, 0), o.log.best_calls);
         }
     };
 }
