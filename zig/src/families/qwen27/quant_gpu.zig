@@ -512,7 +512,8 @@ pub const Kernels = struct {
         const enabled = struct {
             var env: ?bool = null;
         };
-        if (enabled.env == null) enabled.env = @import("sys").environment.read(bool, "TF_Q27_GLU", true) catch true;
+        comptime @import("sys").environment.registered("TF_Q27_GLU");
+        if (enabled.env == null) enabled.env = try @import("sys").environment.read(bool, "TF_Q27_GLU", true);
         if (!enabled.env.?) return false;
         if (p.runs.len > 0) return false; // a composite down projection would need the fused row stride
         const raw = p.raw orelse return false;
@@ -535,7 +536,8 @@ pub const Kernels = struct {
         const enabled = struct {
             var env: ?bool = null;
         };
-        if (enabled.env == null) enabled.env = @import("sys").environment.read(bool, "TF_Q27_NRM", true) catch true;
+        comptime @import("sys").environment.registered("TF_Q27_NRM");
+        if (enabled.env == null) enabled.env = try @import("sys").environment.read(bool, "TF_Q27_NRM", true);
         if (!enabled.env.?) return false;
         if (rows == 0 or rows > row.simd.max_scalar_rows) return false;
         // A composite (runs) projection: one tf_sq_nrm per member at fused stride p.n; only the first writes HO.
@@ -544,6 +546,9 @@ pub const Kernels = struct {
         for (members) |run| {
             const raw = run.linear.raw orelse return false;
             if (raw.bits != 4 or raw.group != 64 or raw.sum != .f32 or raw.n % 8 != 0 or raw.k != width or run.linear.tile != 32) return false;
+        }
+        for (members) |run| {
+            const raw = run.linear.raw.?;
             const m = row.simd.Matrix{ .w = raw.w, .w_off = raw.w_off, .scales = raw.scales, .s_off = raw.s_off, .biases = raw.biases, .b_off = raw.b_off, .n = raw.n, .k = raw.k };
             if (!try quant_simd.twin(k, m)) return false; // the fused kernel keeps the scalar twin's shape
             if (!try quant_simd.nrmTwin(k, m, width, shift, r != null)) return false;

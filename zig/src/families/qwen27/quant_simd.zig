@@ -145,16 +145,21 @@ fn nrmExact(k: anytype, m: row.simd.Matrix, width: u32, shift: bool, has_r: bool
     var hos: [2]mtl.Buffer = undefined;
     var xos: [2]mtl.Buffer = undefined;
     var outs: [2]mtl.Buffer = undefined;
-    for (&hos, &xos, &outs) |*ho, *xo, *o| {
-        ho.* = try k.device.buffer(4 * width * 2, mtl.ResourceOptions.shared);
-        xo.* = try k.device.buffer(4 * width * 2, mtl.ResourceOptions.shared);
-        o.* = try k.device.buffer(4 * m.n * 2, mtl.ResourceOptions.shared);
-    }
-    defer for (hos, xos, outs) |ho, xo, o| {
+    var got: usize = 0;
+    defer for (hos[0..got], xos[0..got], outs[0..got]) |ho, xo, o| {
         ho.deinit();
         xo.deinit();
         o.deinit();
     };
+    for (&hos, &xos, &outs) |*ho, *xo, *o| {
+        ho.* = try k.device.buffer(4 * width * 2, mtl.ResourceOptions.shared);
+        errdefer ho.deinit();
+        xo.* = try k.device.buffer(4 * width * 2, mtl.ResourceOptions.shared);
+        errdefer xo.deinit();
+        o.* = try k.device.buffer(4 * m.n * 2, mtl.ResourceOptions.shared);
+        errdefer o.deinit();
+        got += 1;
+    }
     const queue = try k.device.queue();
     defer queue.deinit();
     for ([_]usize{ 1, 2 }) |rows| {
@@ -196,8 +201,12 @@ fn gluExact(k: anytype, m: row.simd.Matrix, width: u32) !bool {
     const xs = try k.device.buffer(@max(64, 2 * gpu.padded(2) * (width / 64) * 4), mtl.ResourceOptions.shared);
     defer xs.deinit();
     var outs: [2]mtl.Buffer = undefined;
-    for (&outs) |*o| o.* = try k.device.buffer(4 * m.n * 2, mtl.ResourceOptions.shared);
-    defer for (outs) |o| o.deinit();
+    var got: usize = 0;
+    defer for (outs[0..got]) |o| o.deinit();
+    for (&outs) |*o| {
+        o.* = try k.device.buffer(4 * m.n * 2, mtl.ResourceOptions.shared);
+        got += 1;
+    }
     const queue = try k.device.queue();
     defer queue.deinit();
     for ([_]usize{ 1, 2 }) |rows| {
