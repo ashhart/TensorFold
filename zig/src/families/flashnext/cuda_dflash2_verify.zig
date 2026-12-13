@@ -216,7 +216,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 d.history = seq.history;
                 @memcpy(d.ids[0..n], ids);
                 if (keeps) try copyAsync(stream, d.saved.ptr + d.layout.tail_at, seq.tail.ptr, wt.ple_tail_n * wt.wide * 2);
-                w.* = .{ .seq = seq, .ids = ids, .keep = if (keeps) &d.keep else null, .logits = d.logits.ptr, .taps = taps_ptr };
+                w.* = .{ .seq = seq, .ids = ids, .keep = if (keeps) &d.keep else null, .logits = 0, .taps = taps_ptr };
             }
             try e.windowsWithTapsBest(Tri, tri, wins, out, greedy_best, tap_spec);
             var row0: usize = 0;

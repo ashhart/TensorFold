@@ -92,6 +92,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             e.round_graph = .{};
             var drafter: df.Drafter = undefined;
             drafter.gpa = a;
+            drafter.absorb_graphs = .{};
             drafter.warm_state = .{
                 .engine = e,
                 .stream = stream.*,

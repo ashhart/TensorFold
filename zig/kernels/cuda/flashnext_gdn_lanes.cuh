@@ -1,6 +1,6 @@
-// A shared pass's lanes, one launch a DeltaNet step (blockIdx.z the lane, each its lone launch's program).
+// A shared pass's lanes, one launch a DeltaNet step (device-staged lane table, up to 32 lanes).
 namespace fn_lanes {
-constexpr int MAXL = 16;
+constexpr int MAXL = 32;
 struct Lane {
     const __nv_bfloat16* proj;  // the lane's projection rows in the pass
     __nv_bfloat16* conv;        // its conv window
@@ -12,17 +12,13 @@ struct Lane {
     __nv_bfloat16* keep_hist;
     int row0, rows;             // its first row in the pass, its rows
 };
-struct Lanes {
-    Lane l[MAXL];
-    int n;
-};
 }  // namespace fn_lanes
 
 // Each lane's rows and conv window into its keep (the lone pass's two copies), 16 bytes a thread.
-extern "C" __global__ void fn_gdn_lanes_keep(const fn_lanes::Lanes t) { flashnext_pdl::enter();
+extern "C" __global__ void fn_gdn_lanes_keep(const fn_lanes::Lane* lanes) { flashnext_pdl::enter();
     using namespace fn_gdn;
     constexpr int C = G<NK, NV>::C, PW = G<NK, NV>::PW;
-    const fn_lanes::Lane& l = t.l[blockIdx.y];
+    const fn_lanes::Lane l = lanes[blockIdx.y];
     const long long nproj = (long long)l.rows * PW * 2 / 16, nhist = (long long)(TAPS - 1) * C * 2 / 16;
     for (long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; i < nproj + nhist; i += (long long)gridDim.x * blockDim.x) {
         if (i < nproj) {
@@ -35,9 +31,9 @@ extern "C" __global__ void fn_gdn_lanes_keep(const fn_lanes::Lanes t) { flashnex
 extern "C" __global__ void __launch_bounds__(256) fn_gdn_lanes_front(
         const __nv_bfloat16* cw, const float* a_log, const float* dt_bias,
         float* qn, float* kn, float* v, float* gb, int log_rows,
-        const fn_lanes::Lanes t) { flashnext_pdl::enter();
+        const fn_lanes::Lane* lanes) { flashnext_pdl::enter();
     using namespace fn_gdn;
-    const fn_lanes::Lane& l = t.l[blockIdx.z];
+    const fn_lanes::Lane l = lanes[blockIdx.z];
     if ((int)blockIdx.x >= l.rows) return;
     float* q = qn + (size_t)l.row0 * NK * DK;
     if (l.log) {
@@ -52,9 +48,9 @@ extern "C" __global__ void __launch_bounds__(256) fn_gdn_lanes_front(
 // Every lane's chain (with a log fn_gdn_rows_late, else fn_gdn_rows_to or in place): grid (NV, DV / 16, lanes).
 extern "C" __global__ void __launch_bounds__(128) fn_gdn_lanes_chain(
         const float* qn, const float* kn, const float* v, const float* gb,
-        float* ys, int log_rows, int store_above, const fn_lanes::Lanes t) { flashnext_pdl::enter();
+        float* ys, int log_rows, int store_above, const fn_lanes::Lane* lanes) { flashnext_pdl::enter();
     using namespace fn_gdn;
-    const fn_lanes::Lane& l = t.l[blockIdx.z];
+    const fn_lanes::Lane l = lanes[blockIdx.z];
     const float* q = qn + (size_t)l.row0 * NK * DK;
     float* y = ys + (size_t)l.row0 * NV * DV;
     if (l.log) gdn_rows_late(q, l.log, l.ctl, log_rows, store_above, l.state, l.state_out, l.rows, y);
@@ -63,9 +59,35 @@ extern "C" __global__ void __launch_bounds__(128) fn_gdn_lanes_chain(
 }
 
 // Every lane's conv window moved on past its rows: grid (C / 256 rounded up, lanes).
-extern "C" __global__ void fn_gdn_lanes_shift(const fn_lanes::Lanes t) { flashnext_pdl::enter();
+extern "C" __global__ void fn_gdn_lanes_shift(const fn_lanes::Lane* lanes) { flashnext_pdl::enter();
     using namespace fn_gdn;
     constexpr int C = G<NK, NV>::C, PW = G<NK, NV>::PW;
-    const fn_lanes::Lane& l = t.l[blockIdx.y];
+    const fn_lanes::Lane l = lanes[blockIdx.y];
     shift_window(l.conv, l.proj, PW, l.rows, TAPS - 1, C);
+}
+
+namespace fn_ple {
+struct Lane {
+    __nv_bfloat16* tail;
+    int row0, rows;
+};
+}  // namespace fn_ple
+
+// Batched multi-lane PLE tail shift: grid ((c + 255) / 256, lanes); bit-exact with per-lane fn_shift_window.
+extern "C" __global__ void __launch_bounds__(256) fn_ple_shift_lanes(
+        const __nv_bfloat16* rows, long long stride, int taps, int c, const fn_ple::Lane* lanes) { flashnext_pdl::enter();
+    const fn_ple::Lane ln = lanes[blockIdx.y];
+    shift_window(ln.tail, rows + static_cast<long long>(ln.row0) * stride, stride, ln.rows, taps, c);
+}
+
+// Batched multi-lane tap copy: grid ((width + 255) / 256, grid_rows, lanes); bit-exact with per-lane fn_copy_cols.
+extern "C" __global__ void __launch_bounds__(256) fn_copy_taps_lanes(
+        const uint16_t* src, long long dst_off, long long dst_pitch, int width,
+        const fn_ple::Lane* lanes) { flashnext_pdl::enter();
+    const fn_ple::Lane ln = lanes[blockIdx.z];
+    const int r = blockIdx.y;
+    const int col = blockIdx.x * blockDim.x + threadIdx.x;
+    if (ln.tail == nullptr || r >= ln.rows || col >= width) return;
+    uint16_t* dst = reinterpret_cast<uint16_t*>(ln.tail) + dst_off;
+    dst[static_cast<long long>(r) * dst_pitch + col] = src[static_cast<long long>(ln.row0 + r) * width + col];
 }

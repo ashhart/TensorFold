@@ -362,7 +362,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         d.history = seq.history;
                         @memcpy(d.ids[0..n], ids);
                         if (keeps) try copyAsync(o.stream(), d.saved.ptr + d.layout.tail_at, seq.tail.ptr, ple_tail_n * wide * 2);
-                        w.* = .{ .seq = seq, .ids = ids, .keep = if (keeps) &d.keep else null, .streams = d.streams.ptr, .logits = d.logits.ptr };
+                        w.* = .{ .seq = seq, .ids = ids, .keep = if (keeps) &d.keep else null, .streams = d.streams.ptr, .logits = if (o.e.collective != null) d.logits.ptr else 0 };
                     }
                     try o.e.windowsBest(Tri, o.tri, wins, out, greedy_best);
                     var row0: usize = 0;

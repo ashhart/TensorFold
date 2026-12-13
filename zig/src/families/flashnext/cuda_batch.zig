@@ -15,6 +15,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const late = @import("cuda_batch_late.zig").NS(S);
         const hc = @import("cuda_batch_hc.zig").NS(S);
         const gdn_lanes = @import("cuda_batch_gdn_lanes.zig").NS(S);
+        const ple_lanes = @import("cuda_batch_ple_lanes.zig").NS(S);
         const batch_lanes = @import("cuda_batch_lanes.zig").NS(S);
         const tiles = @import("cuda_tiles.zig").NS(S);
         const tk = @import("cuda_tile_kernels.zig");
@@ -126,6 +127,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 lanes_attn: bool = false,
                 /// A lone prompt pass's rows gathered a pass ahead; null: each pass gathers its own.
                 ahead: ?*@import("cuda_ple_next.zig").NS(S).Next = null,
+                gdn_lanes_staged: bool = false,
+                gdn_lanes_widest: usize = 0,
+                gdn_lanes_keeps: u64 = 0,
+                ple_lanes_staged: bool = false,
+                ple_lanes_widest: usize = 0,
+                tap_lanes_staged: bool = false,
+                tap_lanes_widest: usize = 0,
                 /// The engine's part profiler (TF_FLASHNEXT_ROUND_PROFILE): null unless the switch is on.
                 prof: ?*round_prof.Prof = null,
                 /// Looped overlay LoRAs for this step (cuda_loop_pass.zig); null uses stock blocks.
@@ -241,6 +249,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         return;
                     }
                     // shared rounds: each lane's rows convolved over its own stream's tail
+                    if (try ple_lanes.once(self, lw)) return;
                     var row0: usize = 0;
                     for (self.lanes) |l| {
                         const g = row0 * wide * 2;
@@ -457,6 +466,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     try self.upload(s.pos, std.mem.sliceAsBytes(pos));
                     self.lanes_attn = batch_lanes.useAttn(self, n);
                     if (self.lanes_attn) try batch_lanes.stageAttn(self);
+                    self.gdn_lanes_staged = try gdn_lanes.stage(self);
+                    self.ple_lanes_staged = try ple_lanes.stage(self);
+                    self.tap_lanes_staged = try ple_lanes.stageTaps(self);
                     if (!self.prepared) try s.uploaded();
                 }
 
@@ -522,10 +534,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                             for (0..tc) |ti| {
                                 if (self.hooks.taps.layers[ti] == layer) {
                                     if (self.lanes.len > 0) {
-                                        var row0: usize = 0;
-                                        for (self.lanes) |l| {
-                                            if (l.taps != 0) try self.copyCols(s.mixed + row0 * dims * 2, dims, l.taps + ti * dims * 2, pitch, dims, l.rows);
-                                            row0 += l.rows;
+                                        if (!try ple_lanes.copyTaps(self, ti, pitch)) {
+                                            var row0: usize = 0;
+                                            for (self.lanes) |l| {
+                                                if (l.taps != 0) try self.copyCols(s.mixed + row0 * dims * 2, dims, l.taps + ti * dims * 2, pitch, dims, l.rows);
+                                                row0 += l.rows;
+                                            }
                                         }
                                     } else if (self.hooks.taps.dst != 0) {
                                         try self.copyCols(s.mixed, dims, self.hooks.taps.dst + ti * dims * 2, pitch, dims, n);
