@@ -66,6 +66,14 @@ pub const DeviceBuffer = struct {
         self.* = undefined;
     }
 
+    /// Keep the buffer and accounting intact when the driver cannot confirm its release.
+    pub fn freeChecked(self: *DeviceBuffer) runtime.Error!void {
+        if (self.ptr != null) try runtime.check(self.r.api.hipFree(self.ptr));
+        count(true, 0, self.len);
+        self.ptr = null;
+        self.len = 0;
+    }
+
     /// The device address of the first byte, as kernel arguments take it.
     pub fn base(self: DeviceBuffer) u64 {
         return @intFromPtr(self.ptr);

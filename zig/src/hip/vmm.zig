@@ -57,19 +57,23 @@ pub const Vmm = struct {
     /// `out.len` physical pages of `page` bytes, counted as the process's device bytes; a failure frees those made.
     pub fn create(v: Vmm, out: []Handle) runtime.Error!void {
         const prop: Prop = .{ .id = v.device };
+        @memset(out, null);
         for (out, 0..) |*h, i| {
-            h.* = null;
             runtime.check(v.api.hipMemCreate(h, v.page, &prop, 0)) catch |err| {
-                for (out[0..i]) |made| _ = v.api.hipMemRelease(made);
+                h.* = null;
+                v.release(out[0..i]) catch @panic("HIP physical page cleanup failed");
                 return err;
             };
+            memory.account(v.page, 0);
         }
-        memory.account(out.len * v.page, 0);
     }
 
-    pub fn release(v: Vmm, hs: []const Handle) void {
-        for (hs) |h| _ = v.api.hipMemRelease(h);
-        memory.account(0, hs.len * v.page);
+    pub fn release(v: Vmm, hs: []Handle) runtime.Error!void {
+        for (hs) |*h| if (h.* != null) {
+            try runtime.check(v.api.hipMemRelease(h.*));
+            h.* = null;
+            memory.account(0, v.page);
+        };
     }
 
     /// `len` bytes of address space (a multiple of the page), no memory behind them yet.
@@ -79,23 +83,23 @@ pub const Vmm = struct {
         return @intFromPtr(ptr orelse return error.Invalid);
     }
 
-    pub fn free(v: Vmm, base: u64, len: usize) void {
-        _ = v.api.hipMemAddressFree(@ptrFromInt(base), len);
+    pub fn free(v: Vmm, base: u64, len: usize) runtime.Error!void {
+        try runtime.check(v.api.hipMemAddressFree(@ptrFromInt(base), len));
     }
 
     /// Page `h` behind the page at `at`, read-write for the device.
-    pub fn map(v: Vmm, at: u64, h: Handle) runtime.Error!void {
+    pub fn map(v: Vmm, at: u64, h: Handle) (runtime.Error || error{MapRetained})!void {
         try runtime.check(v.api.hipMemMap(@ptrFromInt(at), v.page, 0, h, 0));
         const access: Access = .{ .id = v.device };
         runtime.check(v.api.hipMemSetAccess(@ptrFromInt(at), v.page, &access, 1)) catch |err| {
-            _ = v.api.hipMemUnmap(@ptrFromInt(at), v.page);
+            v.unmap(at) catch return error.MapRetained;
             return err;
         };
     }
 
     /// The page at `at` unmapped; the device must be done with it.
-    pub fn unmap(v: Vmm, at: u64) void {
-        _ = v.api.hipMemUnmap(@ptrFromInt(at), v.page);
+    pub fn unmap(v: Vmm, at: u64) runtime.Error!void {
+        try runtime.check(v.api.hipMemUnmap(@ptrFromInt(at), v.page));
     }
 };
 
