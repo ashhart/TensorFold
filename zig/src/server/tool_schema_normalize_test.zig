@@ -117,3 +117,55 @@ test "schema normalization: JSON and typed XML streaming agrees at every byte bo
     const prose = try tools_.parse(a, "ordinary answer 10 true", tools, null);
     try std.testing.expectEqualStrings("ordinary answer 10 true", prose.content);
 }
+
+fn lookup(a: A, parameters: []const u8, on: bool) ![]Value {
+    const text = try std.fmt.allocPrint(a, "[{{\"type\":\"function\",\"function\":{{\"name\":\"lookup\",\"x-tensorfold-normalize-arguments\":{s},\"parameters\":{s}}}}}]", .{ if (on) "true" else "false", parameters });
+    return (try parsed(a, text)).array;
+}
+
+test "schema normalization: a refused root keeps XML and JSON parameters as sent, final and streamed" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const count = "\"properties\":{\"count\":{\"type\":\"integer\"}}";
+    const xml = "<tool_call><function=lookup><parameter=count>10</parameter></function></tool_call>";
+    const whole = "<tool_call>{\"name\":\"lookup\",\"arguments\":{\"count\":\"10\"}}</tool_call>";
+    for ([_][]const u8{
+        "{\"type\":[\"object\",\"null\"]," ++ count ++ "}",
+        "{\"anyOf\":[{\"type\":\"object\"}]," ++ count ++ "}",
+        "{\"oneOf\":[{\"type\":\"object\"}]," ++ count ++ "}",
+        "{\"allOf\":[{\"type\":\"object\"}]," ++ count ++ "}",
+        "{\"$ref\":\"#/$defs/args\",\"$defs\":{\"args\":{\"type\":\"object\"}}," ++ count ++ "}",
+    }) |root| {
+        const on = try lookup(a, root, true);
+        try parity(a, on, xml, "{\"count\":\"10\"}");
+        try parity(a, on, whole, "{\"count\":\"10\"}");
+    }
+    const eligible = try lookup(a, "{\"type\":\"object\"," ++ count ++ "}", true);
+    try parity(a, eligible, xml, "{\"count\":10}");
+    try parity(a, eligible, whole, "{\"count\":10}");
+    const legacy = try lookup(a, "{\"type\":[\"object\",\"null\"]," ++ count ++ "}", false);
+    try parity(a, legacy, xml, "{\"count\":10}");
+    try parity(a, legacy, whole, "{\"count\":\"10\"}");
+}
+
+test "schema normalization: tuple arrays stay as sent and are never coerced through items" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tuple = "{\"type\":\"array\",\"prefixItems\":[{\"type\":\"string\"}],\"items\":{\"type\":\"integer\"}}";
+    const sent = try parsed(a, "[\"10\",\"20\"]");
+    const quoted: Value = .{ .string = "[\"10\",\"20\"]" };
+    for ([_][]const u8{ tuple, "{\"type\":\"array\",\"items\":[{\"type\":\"string\"}],\"additionalItems\":{\"type\":\"integer\"}}", "{\"type\":\"array\",\"items\":[{\"type\":\"string\"},{\"type\":\"string\"}]}" }) |s| {
+        const schema = try parsed(a, s);
+        try std.testing.expectEqualStrings("[\"10\",\"20\"]", try canonical(a, try normalize.normalize(a, sent, schema)));
+        try std.testing.expectEqualStrings("\"[\\\"10\\\",\\\"20\\\"]\"", try canonical(a, try normalize.normalize(a, quoted, schema)));
+    }
+    const on = try lookup(a, "{\"type\":\"object\",\"properties\":{\"xs\":" ++ tuple ++ "}}", true);
+    const xml = "<tool_call><function=lookup><parameter=xs>[\"10\",\"20\"]</parameter></function></tool_call>";
+    try parity(a, on, "<tool_call>{\"name\":\"lookup\",\"arguments\":{\"xs\":[\"10\",\"20\"]}}</tool_call>", "{\"xs\":[\"10\",\"20\"]}");
+    try parity(a, on, "<tool_call>{\"name\":\"lookup\",\"arguments\":{\"xs\":\"[\\\"10\\\",\\\"20\\\"]\"}}</tool_call>", "{\"xs\":\"[\\\"10\\\",\\\"20\\\"]\"}");
+    try parity(a, on, xml, "{\"xs\":\"[\\\"10\\\",\\\"20\\\"]\"}");
+    const plain = try lookup(a, "{\"type\":\"object\",\"properties\":{\"xs\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"}}}}", true);
+    try parity(a, plain, xml, "{\"xs\":[10,20]}");
+}

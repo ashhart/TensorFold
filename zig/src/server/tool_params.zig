@@ -165,7 +165,7 @@ pub fn closedJson(a: Allocator, text: []const u8) Allocator.Error!?[]const u8 {
 
 /// ``decode_parameter``: the schema's type if the text spells one, else the text; ``python`` reads Python's spellings.
 pub fn decode(a: Allocator, value: []const u8, schema: Schema, python: bool) Allocator.Error!Value {
-    if (schema.normalize_arguments) return normalize.normalize(a, .{ .string = value }, schema.value);
+    if (schema.normalize_arguments) return normalize.member(a, .{ .string = value }, schema.root, schema.value);
     const kinds = (try tool_kinds.schemaKinds(a, schema.value, schema.root)) orelse return .{ .string = value };
     if (!tool_kinds.takesJson(kinds)) return .{ .string = value };
     const closed: ?[]const u8 = if (kinds.contains(.array) or kinds.contains(.object)) try closedJson(a, value) else null;
