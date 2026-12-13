@@ -6,6 +6,14 @@ const Engine = @import("engine.zig").Engine;
 const depth = @import("depth.zig");
 const ctx = @import("ctx_bucket.zig");
 
+/// Model.pair_drafts: a round whose head drafts go to exactly two readers caps each reader at `most` (0: off).
+pub fn pairCap(most: u32, depths: []i64) void {
+    var readers: usize = 0;
+    for (depths) |d| readers += @intFromBool(d > 0);
+    if (most == 0 or readers != 2) return;
+    for (depths) |*d| d.* = @min(d.*, most);
+}
+
 pub fn budgets(e: *Engine, plans: []const win.Plan, heads: []const usize, out: []i64) !void {
     const a = e.arena.allocator();
     const fixed = try a.alloc(u32, plans.len);
@@ -388,4 +396,24 @@ test "markTrimmed: a grant past the stream's seen table marks nothing" {
     const before = st.?.seen[0..2].*;
     markTrimmed(w, 3, 7);
     try std.testing.expectEqualSlices(u64, &before, st.?.seen);
+}
+
+test "shared draft prices: the pair cap takes rounds of exactly two drafting readers only" {
+    const Case = struct { most: u32, in: []const i64, want: []const i64 };
+    const cases = [_]Case{
+        .{ .most = 3, .in = &.{ 7, 7 }, .want = &.{ 3, 3 } },
+        .{ .most = 3, .in = &.{ 2, 7 }, .want = &.{ 2, 3 } },
+        .{ .most = 3, .in = &.{ 7, 0, 5 }, .want = &.{ 3, 0, 3 } },
+        .{ .most = 3, .in = &.{7}, .want = &.{7} },
+        .{ .most = 3, .in = &.{ 7, 0 }, .want = &.{ 7, 0 } },
+        .{ .most = 3, .in = &.{ 7, 7, 7 }, .want = &.{ 7, 7, 7 } },
+        .{ .most = 3, .in = &.{ 7, 7, 7, 7 }, .want = &.{ 7, 7, 7, 7 } },
+        .{ .most = 0, .in = &.{ 7, 7 }, .want = &.{ 7, 7 } },
+    };
+    for (cases) |c| {
+        var depths: [4]i64 = undefined;
+        @memcpy(depths[0..c.in.len], c.in);
+        pairCap(c.most, depths[0..c.in.len]);
+        try std.testing.expectEqualSlices(i64, c.want, depths[0..c.in.len]);
+    }
 }
