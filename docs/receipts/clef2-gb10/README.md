@@ -18,6 +18,19 @@ Run `python3 tools/clef2_smoke.py --check-reference` against the local server. T
 
 The comparison uses the checkpoint revision above, the published record encoder and joint head, Transformers 5.27.0 with SDPA, and PyTorch 2.14.1+cu130 with CUDA BF16 autocast. Each record is evaluated separately without padding or cached state. The reference probabilities in the test are rounded to nine decimal places. The threshold is a diagnostic for raw options. It does not apply to the aggregate score, and it does not define an accepted error tolerance.
 
+## Native regression on main at 9183e762
+
+The local integration at `963cc168` combines the CUDA decision branch and the host build fix with `9183e762`. The GB10 server was built with `zig build -Dgpu=spark -Dnvcc=/usr/local/cuda/bin/nvcc -j6`. Its SHA-256 was `3a6a41a9fb33cfbbed0eb7f05b4dec42954a84d84689451c08ab946f62da1d67`. The API used the same BF16 checkpoint, one lane, no drafting, 8,192 tokens and `TF_QWEN4_FAST_PROJ=1`. The process owning the loopback socket was checked at the beginning and end.
+
+The original 32 records included five invoices of 2,048 through 2,051 and 8,192 tokens. An independent set added 16 support and 16 delivery records, including Hindi and Chinese. The reference was computed separately. All 64 native replies matched the previous native build at `87630999`, including the following discrepancies against the reference.
+
+| Set | Top matches | Raw options crossing 0.5 | Mean KL, nats | Max absolute probability shift |
+|---|---:|---:|---:|---:|
+| Original | 89/89 | 2/210 | 0.003686 | 0.208158 |
+| Independent | 95/96 | 4/240 | 0.004371 | 0.259899 |
+
+The chargeback question changed from Today to Can wait. The largest shift was on a delivery confirmation, where the probability of true rose from 0.206946 to 0.466846. The ordinary smoke test and six repeats passed. The explicit reference check failed with one changed ranking and six crossings. Threshold-sensitive use remains unqualified.
+
 ## Original local comparison
 
 Seven hand-written records included one invoice, five support requests and one delayed shipment update. The reference used Transformers 5.27.0 and PyTorch 2.14.1+cu130 with the release tokenizer, record encoder, ClefModel and joint head. A custom loader read the BF16 n-gram table by shard, leaving unused MTP weights out. Each score question was evaluated by its most probable level. These checks describe agreement with the reference, not task accuracy.
