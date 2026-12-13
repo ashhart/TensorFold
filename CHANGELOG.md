@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+lanes: refuse unpriced shared-MTP startup unconditionally with isolated host coverage
+
 EXL3 Metal: add opt-in Metal 4 TensorOps prefill for dense and grouped MoE projections (carries #7626)
 
 Flash Next HIP: add batched decode/verify QSA, GDN, and MoE fusions with wave64 portability guards.
