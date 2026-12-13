@@ -6,6 +6,7 @@ const sources = @import("kernel_sources");
 const contract = @import("contract");
 const rig_ = @import("rig.zig");
 const row = @import("metal_dsv41_exl3_row.zig");
+const exact_bytes = @import("exl3_exact_bytes.zig");
 
 const c = contract.spec;
 const g = contract.gates;
@@ -33,12 +34,18 @@ const why = "a plain fp32 tensor accumulation of fp16 terms: within any order's 
 pub const Variant = struct { halves: u16, book: fmt.Codebook = .mul1, out: ex.Output = .bf16, ctl: bool = false };
 
 pub fn spec(v: Variant, name: []const u8) c.Spec {
+    return specOut(if (v.out == .f32) .f32 else .bf16, name);
+}
+
+/// A registration by its output type alone: a variant's width and codebook change no part of it.
+pub fn specOut(out: c.Elem, name: []const u8) c.Spec {
     return .{
         .name = name,
         .accum = .f32,
         .depth = depth,
         .ops = 4,
-        .out = if (v.out == .f32) .f32 else .bf16,
+        .out = out,
+        .replaces = "tf_exl3_matmul_hoisted (the default path on the same rows)",
         .tiles = .{ .{ .size = 32, .step = 16, .min = 16 }, .{ .size = 256, .step = 128, .min = 128 }, .{ .size = 256, .step = 128, .min = 128 } },
         .served = &served,
         .sums = .{ .f16 = 4, .bf16 = 0, .exact = false, .why = why },
@@ -98,6 +105,10 @@ pub const Proj = struct {
 
     pub fn count(p: *Proj) usize {
         return p.inner.count();
+    }
+
+    pub fn replaced(p: *Proj) ![]const u8 {
+        return p.inner.replaced();
     }
 
     pub fn reference(p: *Proj, want: []f64, mag: []f64) !void {
@@ -254,6 +265,16 @@ const Case = struct {
         try p.rig.finish(tensor);
     }
 
+    /// Every word of the tensor path's output against the hoisted kernel's, with the planted one-word control.
+    fn requireExact(p: *Case) !void {
+        const bytes = p.shape.rows * p.shape.n * es(p.out);
+        exact_bytes.require(p.a, p.rig.bytes(p.y, bytes), p.rig.bytes(p.yb, bytes)) catch |err| {
+            const d = try p.measure();
+            std.debug.print("tensorops {d}x{d}x{d} {t} vs hoisted: max_abs {e:.3} rel {e:.3}, {d} element ulps\n", .{ p.shape.rows, p.shape.n, p.shape.k, p.out, d.max_abs, d.rel, d.ulp });
+            return err;
+        };
+    }
+
     /// The worst |tensor - hoisted| by the largest exact output; for bf16, also its share of the row's largest ulp.
     fn measure(p: *Case) !Diff {
         const s = p.shape;
@@ -288,7 +309,7 @@ const Case = struct {
     }
 };
 
-test "dsv41 exl3 suite: tensorops matches the exact hoisted projection across widths, scales, bias and outputs" {
+test "dsv41 exl3 suite: tensorops gives the hoisted projection's bytes across widths, scales, bias and outputs" {
     const device = try mtl.Device.init();
     defer device.deinit();
     if (!device.tensorUnits()) return error.SkipZigTest;
@@ -297,12 +318,7 @@ test "dsv41 exl3 suite: tensorops matches the exact hoisted projection across wi
     var p = try Case.init(std.testing.allocator, device, queue);
     defer p.deinit();
     var seed: u64 = 0x70;
-    var abs32: f64 = 0;
-    var rel32: f64 = 0;
-    var abs16: f64 = 0;
-    var rel16: f64 = 0;
-    var ulp: u32 = 0;
-    var scaled: f64 = 0;
+    var cases: usize = 0;
     for ([_]u16{ 4, 6, 8, 10, 12 }) |halves| {
         for ([_]fmt.Codebook{ .mul1, .mcg }) |book| {
             for ([_]bool{ false, true }) |signs| {
@@ -311,16 +327,8 @@ test "dsv41 exl3 suite: tensorops matches the exact hoisted projection across wi
                         seed += 1;
                         try p.prepare(sh(17, 128, 256), halves, book, signs, bias, out, seed);
                         try p.run();
-                        const d = try p.measure();
-                        if (out == .f32) {
-                            abs32 = @max(abs32, d.max_abs);
-                            rel32 = @max(rel32, d.rel);
-                        } else {
-                            abs16 = @max(abs16, d.max_abs);
-                            rel16 = @max(rel16, d.rel);
-                            ulp = @max(ulp, d.ulp);
-                            scaled = @max(scaled, d.scaled);
-                        }
+                        try p.requireExact();
+                        cases += 1;
                     }
                 }
             }
@@ -333,17 +341,11 @@ test "dsv41 exl3 suite: tensorops matches the exact hoisted projection across wi
             try p.prepare(shape, 6, book, true, true, .bf16, seed);
             try std.testing.expectEqual(bm, to.chooseBm(shape.n, shape.rows));
             try p.run();
-            const d = try p.measure();
-            abs16 = @max(abs16, d.max_abs);
-            rel16 = @max(rel16, d.rel);
-            ulp = @max(ulp, d.ulp);
-            scaled = @max(scaled, d.scaled);
+            try p.requireExact();
+            cases += 1;
         }
     }
-    std.debug.print("tensorops against tf_exl3_matmul_hoisted: fp32 worst max_abs {e:.3} rel {e:.3}; bf16 worst max_abs {e:.3} rel {e:.3}, {d} row ulps ({d} element ulps)\n", .{ abs32, rel32, abs16, rel16, scaled, ulp });
-    try std.testing.expect(rel32 < 1e-3);
-    try std.testing.expect(rel16 < 1e-2);
-    try std.testing.expect(scaled <= 1.0);
+    try std.testing.expectEqual(@as(usize, 88), cases);
 }
 
 test "dsv41 exl3 suite: tensorops counts its launches and the calls that stay on the exact kernels" {
