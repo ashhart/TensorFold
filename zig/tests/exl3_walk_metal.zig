@@ -37,6 +37,9 @@ pub const CompileOptions = struct {
 };
 pub const Size = struct { width: usize, height: usize = 1, depth: usize = 1 };
 pub const Device = struct {
+    pub fn tensorUnits(_: @This()) bool {
+        return false;
+    }
     pub fn buffer(_: @This(), bytes: usize, _: usize) !Buffer {
         const at = state.buffer_attempts;
         state.buffer_attempts += 1;
