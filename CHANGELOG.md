@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Flash Next HIP: add batched decode/verify QSA, GDN, and MoE fusions with wave64 portability guards.
+
 qwen4(metal): add batched QSA, PLE, GDN, C=32/64 route+bucket, and 1x-W dense EXL3 decode
 
 build: add -Dmetal-lib option for Linux arm64 Metal builds
