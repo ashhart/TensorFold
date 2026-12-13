@@ -715,7 +715,7 @@ TF_SQ_GLU(32, 1, 32, 1) TF_SQ_GLU(32, 2, 32, 1) TF_SQ_GLU(32, 1, 32, 2) TF_SQ_GL
 // virtual simdgroup, sequential partials. Real simdgroup g covers virtual sgs {g, g + SGS, g + 2*SGS, ...}
 // since virtual thread (g + SGS*j)*32 + lane sits in lane `lane` of virtual sg g + SGS*j. Group 0 also
 // writes the combined residual HO; K % 512 == 0 keeps every virtual simdgroup whole.
-struct TfSqNrmArgs { int K, N, R; float one; uint shift; };
+struct TfSqNrmArgs { int K, N, R; float one; uint shift; uint has_r; };
 
 template <int S, int NR, int XB, int RS>
 [[kernel]] void tf_sq_nrm(const device uint4* H [[buffer(0)]],
@@ -750,17 +750,19 @@ template <int S, int NR, int XB, int RS>
     for (int j = 0; int(sgi) + SGS * j < VSG; j++) {
       const int vt = (int(sgi) + SGS * j) * 32 + int(lane);
       const size_t w0 = size_t(r) * (K / 8) + size_t(vt) * 2;
-      const uint4 vh0 = H[w0], vh1 = H[w0 + 1], vr0 = R_[w0], vr1 = R_[w0 + 1];
+      const uint4 vh0 = H[w0], vh1 = H[w0 + 1];
+      const uint4 vr0 = a.has_r ? R_[w0] : uint4(0), vr1 = a.has_r ? R_[w0 + 1] : uint4(0);
+      const bool write_ho = a.has_r && tg.x == 0;
       float ss = 0.0f;
       for (int e = 0; e < 8; e++) {
-        const bfloat h = bfloat(tf_sq_bf8(vh0, e) + tf_sq_bf8(vr0, e));
-        if (tg.x == 0) HO[r * K + vt * 16 + e] = h;
+        const bfloat h = a.has_r ? bfloat(tf_sq_bf8(vh0, e) + tf_sq_bf8(vr0, e)) : bfloat(tf_sq_bf8(vh0, e));
+        if (write_ho) HO[r * K + vt * 16 + e] = h;
         const float hv = float(h);
         ss = fma(hv, hv, ss);
       }
       for (int e = 0; e < 8; e++) {
-        const bfloat h = bfloat(tf_sq_bf8(vh1, e) + tf_sq_bf8(vr1, e));
-        if (tg.x == 0) HO[r * K + vt * 16 + 8 + e] = h;
+        const bfloat h = a.has_r ? bfloat(tf_sq_bf8(vh1, e) + tf_sq_bf8(vr1, e)) : bfloat(tf_sq_bf8(vh1, e));
+        if (write_ho) HO[r * K + vt * 16 + 8 + e] = h;
         const float hv = float(h);
         ss = fma(hv, hv, ss);
       }
@@ -793,11 +795,11 @@ template <int S, int NR, int XB, int RS>
       const int r = RS == 1 ? 0 : idx / (nbk * 8);
       const int gl = (RS == 1 ? idx : idx - r * (nbk * 8)) / 8, j = idx % 8;
       const size_t w = size_t(r) * (K / 8) + 8 * (b0 + gl) + j;
-      const uint4 vh = H[w], vr = R_[w], vw = ((const device uint4*)Wt)[8 * (b0 + gl) + j];
+      const uint4 vh = H[w], vr = a.has_r ? R_[w] : uint4(0), vw = ((const device uint4*)Wt)[8 * (b0 + gl) + j];
       threadgroup float* xr = xs + r * (XB * XP) + gl * XP;
       float xv[8];
       for (int e = 0; e < 8; e++) {
-        const float hv = float(bfloat(tf_sq_bf8(vh, e) + tf_sq_bf8(vr, e)));
+        const float hv = a.has_r ? float(bfloat(tf_sq_bf8(vh, e) + tf_sq_bf8(vr, e))) : tf_sq_bf8(vh, e);
         const float gw = a.shift ? (1.0f + tf_sq_bf8(vw, e)) : tf_sq_bf8(vw, e);
         xv[e] = float(bfloat(gw * (hv * inv[r])));
         xr[8 * e + j] = xv[e] * tf_sq_pre(e);

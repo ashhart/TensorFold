@@ -135,8 +135,19 @@ pub fn encodeAttnProj(kernels: anytype, glue: anytype, e: mtl.ComputeEncoder, we
         return;
     }
     const sums = @import("forward.zig").sums(f, .sums, rows);
-    try kernels.quant(e, weights.q, f.get(.input), sums, f.get(.dims), f.get(.q_gate), rows);
-    try kernels.quant(e, weights.kv, f.get(.input), sums, f.get(.dims), f.get(.mixed), rows);
+    var q_fused = false;
+    var kv_fused = false;
+    if (f.nrm_ctx) |nc| {
+        f.nrm_ctx = null;
+        q_fused = try kernels.nrmQuant(e, weights.q, nc.h, nc.r, nc.wt, nc.eps, nc.ho, f.get(.q_gate), nc.width, rows, nc.shift);
+        kv_fused = try kernels.nrmQuant(e, weights.kv, nc.h, nc.r, nc.wt, nc.eps, nc.ho, f.get(.mixed), nc.width, rows, nc.shift);
+        if (!q_fused or !kv_fused) {
+            try kernels.normShift(e, nc.h, nc.r, nc.wt, nc.eps, f.get(.dims), nc.ho, f.get(.input), f.get(.sums), nc.width, nc.rows, nc.shift);
+            e.barrier();
+        }
+    }
+    if (!q_fused) try kernels.quant(e, weights.q, f.get(.input), sums, f.get(.dims), f.get(.q_gate), rows);
+    if (!kv_fused) try kernels.quant(e, weights.kv, f.get(.input), sums, f.get(.dims), f.get(.mixed), rows);
     e.barrier();
     try glue.unstack(e, f.get(.mixed), f.get(.key), .{ .rows = rows, .width = kv_dim, .stride = 2 * kv_dim, .offset = 0 });
     try glue.unstack(e, f.get(.mixed), f.get(.value), .{ .rows = rows, .width = kv_dim, .stride = 2 * kv_dim, .offset = kv_dim });
