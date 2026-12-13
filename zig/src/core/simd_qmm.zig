@@ -144,18 +144,18 @@ pub fn callGlu(p: *const Pipelines, n: usize, k: usize, rows: usize, whole: usiz
     return .{ .pipeline = pipeline, .args = args, .groups = .{ .width = (n + per - 1) / per }, .threads = sgs * 32 };
 }
 
-/// norm_xs's extra argument words: norm weight's +1 convention; has_r=false skips the R add and HO write.
-pub const NrmArgs = extern struct { k: i32, n: i32, r: i32, one: f32 = 1.0, shift: u32, has_r: u32 };
+/// norm_xs's extra words: norm weight's +1 convention; has_r gates the R add, w_ho the HO write, yn the out stride.
+pub const NrmArgs = extern struct { k: i32, n: i32, r: i32, one: f32 = 1.0, shift: u32, has_r: u32, yn: u32, w_ho: u32 };
 /// `call`'s scalar shape at 1-2 rows with norm_xs's RMSNorm staged in place of X.
 pub const NrmCall = struct { pipeline: mtl.Pipeline, args: NrmArgs, groups: mtl.Size, threads: usize };
 
 /// `callGlu`'s shape: H at 0, R at 6, norm weight at 7, eps at 8, HO at 9; needs K % 512 == 0, K <= 16384.
-pub fn callNrm(p: *const Pipelines, n: usize, k: usize, rows: usize, whole: usize, shift: bool, has_r: bool) !NrmCall {
+pub fn callNrm(p: *const Pipelines, n: usize, k: usize, rows: usize, whole: usize, shift: bool, has_r: bool, yn: usize, w_ho: bool) !NrmCall {
     if (n == 0 or n % 8 != 0 or n > std.math.maxInt(i32) or k == 0 or k % 512 != 0 or k > 16384) return error.UnsupportedSimdShape;
     const s = chunks(n, whole);
     const xb = scalarBlock(rows, s);
     if (xb == 0) return error.UnsupportedSimdShape;
-    const args = NrmArgs{ .k = @intCast(k), .n = @intCast(n), .r = @intCast(rows), .shift = @intFromBool(shift), .has_r = @intFromBool(has_r) };
+    const args = NrmArgs{ .k = @intCast(k), .n = @intCast(n), .r = @intCast(rows), .shift = @intFromBool(shift), .has_r = @intFromBool(has_r), .yn = @intCast(yn), .w_ho = @intFromBool(w_ho) };
     const si = std.mem.indexOfScalar(u32, &s_values, s).?;
     const nr: usize = if (n > 2048) 2 else 1;
     const sgs: usize = if (n > 2048) @max(1, 16 / ((32 / s) * nr)) else 8;
