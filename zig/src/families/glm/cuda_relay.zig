@@ -217,7 +217,7 @@ const Fake = struct {
         return note(.{ .kind = .recv, .peer = peer });
     }
     fn bcast(src: cuda.abi.DevicePtr, dst: cuda.abi.DevicePtr, count: usize, _: cuda.nccl.DataType, root: c_int, comm: cuda.nccl.Comm, _: cuda.abi.Stream) callconv(.c) cuda.nccl.Result {
-        if (src != dst) return 1;
+        if (src != dst) return 1; // in place: the root's rows stay, the other end's land where a receive put them
         return note(.{ .kind = .bcast, .peer = root, .count = count, .comm = @intFromPtr(comm) });
     }
     const links: Links = .{ .prev = @ptrFromInt(0x10), .next = @ptrFromInt(0x20) };
@@ -378,7 +378,7 @@ test "bi on links: each link's two ends post one list of broadcasts (root, count
                     if (last != 0 and last != c.comm) try std.testing.expectEqual(if (r % 2 == 0) next else prev, last);
                     last = c.comm;
                     const l = @intFromBool(c.comm == prev);
-                    try std.testing.expect(c.peer >= root_on[l] and c.peer <= 1);
+                    try std.testing.expect(c.peer >= root_on[l] and c.peer <= 1); // root 0 posts first, then root 1
                     root_on[l] = c.peer;
                     posts[r][l][lens[r][l]] = @as(usize, @intCast(c.peer)) << 32 | c.count;
                     lens[r][l] += 1;

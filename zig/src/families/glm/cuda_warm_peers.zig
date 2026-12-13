@@ -97,7 +97,7 @@ pub fn graphs(value: ?[]const u8) error{LinkGraphs}!?[2][]const u8 {
     return .{ prev, next };
 }
 
-/// TF_GLM_LINK_GRAPHS's links share the world communicator's proxy: with their own, batched decode ran 2% slower.
+/// When TF_GLM_LINK_GRAPHS names links and NCCL_COMM_SPLIT_SHARE_RESOURCES is unset, sets it to 1 before NCCL's init.
 pub fn shareLinks() void {
     const named = (graphs(@import("sys").environment.rawText("TF_GLM_LINK_GRAPHS")) catch null) != null;
     if (named and std.c.getenv("NCCL_COMM_SPLIT_SHARE_RESOURCES") == null) _ = @import("sys").env.setenv("NCCL_COMM_SPLIT_SHARE_RESOURCES", "1", 0);
