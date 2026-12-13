@@ -26,6 +26,8 @@ pub const Experts = struct {
     shared: ?Shared = null,
     /// Present when routed and stacked shared experts live in a TFQ v6 layer (A16 or A8 Hadamard).
     tfq6: ?tfq6.Layer = null,
+    /// EXL3 stacks in place of `fused` and `down` (moe_exl3.zig), with the shared expert as a stack of one.
+    exl3: ?@import("moe_exl3.zig").Stacks = null,
 };
 
 /// The router's rows in fp32 (E + 1, D), the shared expert's gate last, and the experts.
@@ -127,6 +129,7 @@ pub fn expertRows(rows: usize, top_k: usize, experts: usize) u32 {
 pub fn run(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize, prefill: bool) ops.Error!Tensor {
     _ = prefill; // the affine experts' arithmetic does not depend on it (the plan's tiles come from `o`)
     const ex = r.experts;
+    if (ex.exl3) |stacks| return @import("moe_exl3.zig").run(o, kind, r, stacks, x, rows);
     const slots = r.top_k + 1;
     const size = planRows(o, r.exact, rows);
     const pairs = rows * slots;
@@ -194,6 +197,7 @@ pub const Parts = struct { y: u64, wts: u64, slots: usize };
 
 pub fn parts(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize) ops.Error!Parts {
     std.debug.assert(r.experts.shared == null);
+    if (r.experts.exl3 != null) return error.BadShape; // EXL3 stacks combine in moe_exl3.run alone
     const slots = r.top_k + 1;
     const size = planRows(o, r.exact, rows);
     const cap = capacity(size * slots, r.rows);

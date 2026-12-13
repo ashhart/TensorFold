@@ -7,6 +7,7 @@ const config = @import("../config.zig");
 const model = @import("model.zig");
 const loader = @import("load.zig");
 const tables = @import("tables.zig");
+const tables_bf16 = @import("tables_bf16.zig");
 const cache = @import("cache.zig");
 const forward = @import("forward.zig");
 const head_mod = @import("head.zig");
@@ -143,11 +144,17 @@ pub const Engine = struct {
         const rank: ?core.quant.Rank = if (o.world > 1) .{ .rank = o.rank, .world = o.world } else null;
         // the index drives MTP presence/root and the n-gram table spelling and layout
         const map = try weightMapOf(e.keep.allocator(), io, dir);
-        const tfq6 = try @import("tfq6_pack.zig").openCheck(io, dir, o.world, e.act, e.cfg.mtp.layers, e.cfg.quant_format, map);
-        e.weights = try loader.loadWith(gpa, &e.driver, &e.ck, &e.cfg, rank, e.act, tfq6.mtp_root, if (tfq6.has_tfq6) .{ .io = io, .dir = dir } else null);
+        const exl3 = e.cfg.quant_format == .exl3;
+        if (exl3 and o.world > 1) return error.Exl3OneRank;
+        const tfq6 = if (exl3) null else try @import("tfq6_pack.zig").openCheck(io, dir, o.world, e.act, e.cfg.mtp.layers, e.cfg.quant_format, map);
+        if (exl3) try e.ck.add(dir, tables_bf16.file);
+        e.weights = if (exl3) try @import("exl3_load.zig").load(gpa, &e.driver, &e.ck, &e.cfg, e.act, index.optionalMtpRoot(map, e.cfg.mtp.layers, .exl3)) else try loader.loadWith(gpa, &e.driver, &e.ck, &e.cfg, rank, e.act, tfq6.?.mtp_root, if (tfq6.?.has_tfq6) .{ .io = io, .dir = dir } else null);
         errdefer e.weights.deinit();
         e.weights.model.tp = e.comm;
-        e.tables = try tables.Tables.init(e.keep.allocator(), &e.ck, io, &e.cfg, e.weights.model.ple.layer, index.ngramSpelling(map), try index.ngramLayout(map, &e.cfg), e.act, tfq6.has_tfq6);
+        e.tables = if (exl3)
+            try tables_bf16.init(e.keep.allocator(), &e.ck, io, &e.cfg, e.weights.model.ple.layer, @import("tensors.zig").transformers)
+        else
+            try tables.Tables.init(e.keep.allocator(), &e.ck, io, &e.cfg, e.weights.model.ple.layer, index.ngramSpelling(map), try index.ngramLayout(map, &e.cfg), e.act, tfq6.?.has_tfq6);
         // 1: the gather's threads must be gone before anything they read is freed (deinit runs last to first)
         errdefer e.tables.deinit(e.keep.allocator());
         const c = mixers.qkConstants(e.cfg.key_dim);
@@ -176,6 +183,9 @@ pub const Engine = struct {
         e.ck.releaseExcept(live);
         e.arena = try hip.Arena.init(&e.driver, try e.fittedScratch());
         errdefer e.arena.deinit();
+        if (exl3) if (e.weights.model.mtp) |*h| {
+            h.draft = try @import("draft_head.zig").build(gpa, &e.driver, e.ops(&e.arena), e.stream, h.draft, e.act, &e.weights.buffers);
+        };
         e.drawer = try serve.draw.Drawer.init(
             gpa,
             &e.driver,

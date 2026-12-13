@@ -24,6 +24,7 @@ pub const ops = hipmod.ops;
 pub const plan_ops = hipmod.plan_ops;
 pub const counting = hipmod.counting;
 pub const moe = hipmod.moe;
+pub const moe_exl3 = hipmod.moe_exl3;
 pub const collective = hipmod.collective;
 pub const abi = hipmod.abi;
 pub const runtime = hipmod.runtime;
@@ -63,6 +64,7 @@ test {
     _ = @import("kernel_tests/draft.zig");
     _ = @import("kernel_tests/exl3.zig");
     _ = @import("kernel_tests/exl3_routed.zig");
+    _ = @import("kernel_tests/exl3_serving.zig");
     _ = @import("kernel_tests/tfq6_wmma.zig");
     _ = @import("kernel_tests/dsv41.zig");
     _ = @import("kernel_tests/dsv41_route.zig");
