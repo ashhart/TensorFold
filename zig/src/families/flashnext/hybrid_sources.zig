@@ -66,7 +66,8 @@ pub const Gdn = struct {
             \\}
             \\
         ,
-            \\        if (state_out != nullptr) {
+            \\        // A zero stride publishes only the final recurrent state of a fully accepted prompt piece.
+            \\        if (state_out != nullptr && (STATE_STRIDE != 0 || r == rows - 1)) {
             \\#pragma unroll
             \\            for (int j = 0; j < 4; ++j)
             \\#pragma unroll
