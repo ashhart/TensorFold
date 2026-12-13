@@ -5,6 +5,7 @@ const tf = @import("tensorfold");
 const sources = @import("kernel_sources");
 const contract = @import("contract");
 const rig_ = @import("rig.zig");
+const exact_bytes = @import("exl3_exact_bytes.zig");
 
 const c = contract.spec;
 const g = contract.gates;
@@ -464,6 +465,7 @@ test "dsv41 exl3 suite: tensorops moe matches the fast routed lane at 17, 33 and
         try std.testing.expect(try p.prepare(sh(rows, 256, 512), .random, 0x9000 + rows));
         try p.run();
         const d = try p.compare();
+        try exact_bytes.require(a, try p.rig.outputBytes(), try p.rrig.outputBytes());
         worst.max_abs = @max(worst.max_abs, d.max_abs);
         worst.rel = @max(worst.rel, d.rel);
         worst.nonfinite += d.nonfinite;
@@ -533,7 +535,7 @@ test "dsv41 exl3 suite: the switch off loads no MoE pipelines and takes the byte
     try std.testing.expect(device.allocated() - base_bytes >= took + moe.x_rot_bytes + moe.plan_bytes);
 }
 
-test "dsv41 exl3 suite: shared gateUp matches the exact SwiGLU and act_quant in place" {
+test "dsv41 exl3 suite: shared gateUp gives the exact SwiGLU and act_quant bytes in place" {
     const device = try mtl.Device.init();
     defer device.deinit();
     if (!device.tensorUnits()) return error.SkipZigTest;
@@ -562,7 +564,8 @@ test "dsv41 exl3 suite: shared gateUp matches the exact SwiGLU and act_quant in 
     const a2 = diffBytes(p.rig.bytes(yq, n * 2), p.rig.bytes(ryq, n * 2), n);
     std.debug.print("shared gateUp vs exact: y max_abs {e:.3} rel {e:.3}, yq max_abs {e:.3} rel {e:.3}, nonfinite {d}/{d}\n", .{ a1.max_abs, a1.rel, a2.max_abs, a2.rel, a1.nonfinite, a2.nonfinite });
     try std.testing.expectEqual(@as(usize, 0), a1.nonfinite + a2.nonfinite);
-    try std.testing.expect(a1.rel < 0.05 and a2.rel < 0.05);
+    try exact_bytes.require(a, p.rig.bytes(y, n * 2), p.rig.bytes(ry, n * 2));
+    try exact_bytes.require(a, p.rig.bytes(yq, n * 2), p.rig.bytes(ryq, n * 2));
 }
 
 test "dsv41 exl3 suite: tensorops moe chunks 2049 rows into two launches without a fallback on the tail" {
