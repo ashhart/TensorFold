@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+cuda(qwen3.5): add default-off NVFP4 prompt projection tiles and refresh forced-path coverage.
+
 HIP: remove gfx942 minimum-occupancy preferences from sparse tree, sparse-lane and Inkling expert declarations while retaining thread limits and other targets.
 
 Gemma4 Metal: add opt-in elastic shared prompt-cache pool and conversation snapshot recovery.
