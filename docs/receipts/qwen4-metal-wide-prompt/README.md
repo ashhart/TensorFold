@@ -14,7 +14,7 @@ Three opt-in switches on Metal, all set on the head arm: `TF_WO_SPLIT=1`, `TF_QW
 
 ## Performance receipts
 
-`perf-receipt.json` (plain) and `perf-receipt-draft.json` (MTP drafts, with the drafted-equals-plain check) are
+`author-perf-receipt.json` (plain) and `author-perf-receipt-draft.json` (MTP drafts, with the drafted-equals-plain check) are
 `tools/perf_receipt.py run --pairs 2 --serve-arg=--parallel --serve-arg=4` with the three switches in the environment of
 both arms; both pass `verify`. Their decode gain includes #7617's kernels, which this branch is stacked on. Each
 prompt's tokens are equal on both arms.
@@ -70,3 +70,5 @@ Only the M5 Max ran this. M1 to M4 are not run.
     | Family | Gain (measured) | Where |
     | --- | --- | --- |
     | qwen4 (TFP6 Ultra) | against main 98efb52: cold TTFT 16.6 → 3.5 s at 2k, 69.3 → 17.7 s at 8k, 282.7 → 73.4 s at 32k, 568.3 → 148.4 s at 64k; tokens equal | M5 Max |
+
+The `author-` filenames retain historical payloads outside the canonical current-PR receipt names. The unchanged gate rejects their old base for the receiving tree; fresh owner measurements must supply new canonical receipts before a speed claim for that tree. No measured commit ID, token hash or payload is rewritten.
