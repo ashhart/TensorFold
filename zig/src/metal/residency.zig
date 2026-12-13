@@ -19,7 +19,7 @@ pub const ResidencySet = struct {
     }
 
     pub fn totalRam() ?u64 {
-        if (comptime @import("builtin").os.tag == .linux) {
+        if (comptime @import("builtin").os.tag == .linux and !@import("builtin").is_test) {
             const cached = cached_linux_ram.load(.acquire);
             if (cached != 0) return cached;
             if (@import("device.zig").Device.init()) |dev| {
@@ -134,4 +134,9 @@ test "ramFromWorkingSet rejects zero and scales working set to host RAM" {
     try std.testing.expectEqual(@as(?u64, null), ResidencySet.ramFromWorkingSet(0));
     const est = ResidencySet.ramFromWorkingSet(107_520_000_000).?;
     try std.testing.expect(est >= 127_000_000_000 and est <= 129_000_000_000);
+}
+
+test "residency: Linux host RAM query needs no Metal device ABI" {
+    if (comptime @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    try std.testing.expectEqual(try std.process.totalSystemMemory(), ResidencySet.totalRam().?);
 }
