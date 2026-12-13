@@ -294,7 +294,11 @@ tf_fn_sparse_merge_vec(const float* __restrict__ parts_o, const float* __restric
             const bool active = (lane < parts) && (ml.x > -3.0e38f);
             const float wp = active ? (base2 ? vreg_ex2(ml.x - top) : expf(ml.x - top)) : 0.f;
             const float lp = active ? ml.y * wp : 0.f;
+#if TF_WAVE == 32
             uint32_t amask = __builtin_amdgcn_ballot_w32(active);
+#else
+            uint32_t amask = tf::subwave_ballot(active);
+#endif
             while (amask != 0u) {
                 const int p = __ffs(amask) - 1;
                 amask &= amask - 1u;
@@ -352,7 +356,11 @@ tf_fn_sparse_merge_vec(const float* __restrict__ parts_o, const float* __restric
             const bool active = (lane < parts) && (ml.x > -3.0e38f);
             const float wp = active ? (base2 ? vreg_ex2(ml.x - top) : expf(ml.x - top)) : 0.f;
             const float lp = active ? ml.y * wp : 0.f;
+#if TF_WAVE == 32
             uint32_t amask = __builtin_amdgcn_ballot_w32(active);
+#else
+            uint32_t amask = tf::subwave_ballot(active);
+#endif
             while (amask != 0u) {
                 const int p = __ffs(amask) - 1;
                 amask &= amask - 1u;
