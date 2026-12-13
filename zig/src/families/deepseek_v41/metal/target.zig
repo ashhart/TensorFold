@@ -13,6 +13,8 @@ const snapshots = @import("snapshots.zig");
 const tree_ = @import("tree.zig");
 const steps = @import("prompt_steps.zig");
 const picks = @import("picks.zig");
+const logprob = @import("target_logprob.zig");
+const Row = lanes.logprob.Row;
 const vision = @import("vision.zig");
 const vw = @import("vision_weights.zig");
 const vt = @import("vision_tower.zig");
@@ -97,6 +99,9 @@ pub const Target = struct {
     pool: ?pool_.Pool = null, // shared runs and buffers (null: each slot owns its rows)
     pbufs: ?pool_bufs.Bufs = null,
     max_new: []?u64 = &.{}, // each slot's next reply limit (admit), sizing its run
+    /// the row a scored prompt writes once its choice is taken (null: no row asked for)
+    prompt_row: ?*Row = null,
+    prompt_k: u8 = 0,
     pub fn init(a: Allocator, env: Env, opt: Options) !*Target {
         const c = env.c;
         if (opt.slots == 0 or opt.limit == 0 or opt.limit > env.tables.positions) return error.BadOptions;
@@ -197,13 +202,11 @@ pub const Target = struct {
         return c.dspark_targets.len * c.hidden;
     }
 
-    const full_vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .resumed = resumedFn, .history = history, .begin = steps.begin, .piece = steps.piece, .finish = steps.finish, .images = imagesFn, .admit = pooled.admit };
-    const tail_vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .resumed = resumedFn, .history = history, .images = imagesFn };
-
+    const full_vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .resumed = resumedFn, .history = history, .begin = steps.begin, .piece = steps.piece, .finish = steps.finish, .images = imagesFn, .admit = pooled.admit, .scored_prompt = scoredPrompt };
+    const tail_vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .resumed = resumedFn, .history = history, .images = imagesFn, .scored_prompt = scoredPrompt };
     pub fn target(t: *Target) iface.Target {
         return .{ .ptr = t, .vtable = if (t.front != null) &tail_vtable else &full_vtable };
     }
-
     pub fn self(ptr: *anyopaque) *Target {
         return @ptrCast(@alignCast(ptr));
     }
@@ -236,11 +239,9 @@ pub const Target = struct {
         t.a.free(s.images);
         s.images = copy;
     }
-
     fn imagesFn(ptr: *anyopaque, slot: u32, images: []const vrows.Image) anyerror!void {
         return self(ptr).setImages(slot, images);
     }
-
     fn resumedFn(ptr: *anyopaque, slot: u32) u64 {
         const t = self(ptr);
         return if (slot < t.slots.len) t.slots[slot].resumed else 0;
@@ -256,7 +257,13 @@ pub const Target = struct {
         }
         return out;
     }
-
+    fn scoredPrompt(p: *anyopaque, slot: u32, ids: []const u32, smp: ?lanes.Sampling, draw: u64, k: u8, r: *Row, finish_: bool) anyerror!u32 {
+        const t = self(p);
+        t.prompt_row = r;
+        t.prompt_k = k;
+        defer t.prompt_row = null;
+        return if (finish_) steps.finish(p, slot, ids, smp, draw) else prefill(p, slot, ids, smp, draw);
+    }
     fn prefill(ptr: *anyopaque, slot: u32, ids: []const u32, smp: ?lanes.Sampling, draw: u64) anyerror!u32 {
         const t = self(ptr);
         if (t.front) |fs| return tail_target.prefill(t, fs, slot, ids, smp, draw);
@@ -358,6 +365,7 @@ pub const Target = struct {
         }
         t.fillPromptTaps(s, n);
         const choice = try pick.choose(t, logits, draw, smp);
+        try logprob.promptRow(t.prompt_row, t.prompt_k, logits, choice);
         s.base = n;
         s.live = true;
         s.whole = true;
@@ -380,12 +388,10 @@ pub const Target = struct {
         if (n >= 2 and ids[n - 1] == c.think_open and ids[n - 2] == c.assistant and n - 1 > @max(at, out[0])) out[1] = @intCast(n - 1);
         return out;
     }
-
     pub fn promptEnv(t: *const Target) prompt.Env {
         const e = t.env;
         return .{ .c = e.c, .p = e.p, .tables = e.tables, .model = e.model, .lookup = e.lookup, .queue = e.queue };
     }
-
     fn ringPut(t: *const Target, s: *Slot, pos: u64, row: []const u16) void {
         const w = tapWidth(t.env.c);
         if (w == 0) return;
@@ -487,6 +493,7 @@ pub const Target = struct {
             s.whole = true;
             t.stats.windows += 1;
             t.stats.rows += n;
+            try logprob.windowRows(lg, r0, V, g, out[0..n]);
             r0 += n;
         }
         t.stats.launches += 1;
