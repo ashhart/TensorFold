@@ -182,7 +182,7 @@ pub const Spans = struct {
         } else {
             try (cuda.DeviceBuffer{ .d = self.rig.gpu.d, .ptr = self.out, .len = self.start.len * 4 }).upload(0, std.mem.sliceAsBytes(self.start));
             if (self.which == .table_sums) {
-                try self.fns.lexSums(self.rig.s, self.d_rows, self.d_ids, s.k, self.d_spans, s.n, self.out);
+                try self.fns.lexSums(self.rig.s, self.d_rows, self.d_ids, s.k, self.d_spans, s.n, self.out, false);
             } else try self.fns.spanSums(self.rig.s, self.d_rows, first, s.rows, s.k, self.d_spans, s.n, self.out);
         }
         try self.rig.s.synchronize();
