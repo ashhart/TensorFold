@@ -203,3 +203,7 @@ test {
     _ = @import("hybrid_ngram");
 }
 pub const moe_quant = @import("moe_quant.zig");
+
+test {
+    _ = @import("dflash2_fast_policy_test.zig");
+}

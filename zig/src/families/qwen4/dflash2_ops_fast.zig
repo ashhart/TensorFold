@@ -3,6 +3,10 @@ const std = @import("std");
 const op = @import("qwen27_dflash").operators;
 const dw = @import("qwen27_dflash").weights;
 
+pub fn extraBytes(graph: anytype) usize {
+    return @import("dflash2_fast_budget.zig").bytes(graph);
+}
+
 pub fn hasMega(comptime _: type, comptime K: type) bool {
     return @hasDecl(K, "NaxEngine") and (K.NaxEngine != void) and @hasDecl(K, "hasMegaFused");
 }
@@ -53,46 +57,49 @@ pub fn Mega(comptime E: type, comptime K: type) type {
         };
 
         pub fn init(o: anytype, g: *const dw.Graph) ?Weights {
+            return initChecked(o, g) catch null;
+        }
+        fn initChecked(o: anytype, g: *const dw.Graph) !?Weights {
             if (!o.k.hasMegaFused()) return null;
             if (o.k.naxEngine() == null) return null;
             const c = g.config;
             if (c.layers != 5 or c.heads != 16 or c.kv_heads != 2 or c.head_dim != 128 or c.hidden != 2048 or c.intermediate != 6144) return null;
             if ((c.dynamicWidth() & 31) != 0 or (c.rank & 31) != 0) return null;
             const dev = o.e.backend.device;
-            const fusion = NaxEng.packBf16ConcatToQ8(dev, &.{.{ .bytes = g.fusion.bytes, .n = @intCast(g.fusion.shape[0]) }}, @intCast(g.fusion.shape[1])) catch return null;
+            const fusion = try NaxEng.packBf16ConcatToQ8(dev, &.{.{ .bytes = g.fusion.bytes, .n = @intCast(g.fusion.shape[0]) }}, @intCast(g.fusion.shape[1]));
             errdefer fusion.deinit();
             var kv_srcs: [10]NaxEng.Bf16Src = undefined;
             for (0..5) |i| {
                 kv_srcs[i * 2] = .{ .bytes = g.layers[i].attention.k.bytes, .n = @intCast(g.layers[i].attention.k.shape[0]) };
                 kv_srcs[i * 2 + 1] = .{ .bytes = g.layers[i].attention.v.bytes, .n = @intCast(g.layers[i].attention.v.shape[0]) };
             }
-            const kv_all5 = NaxEng.packBf16ConcatToQ8(dev, &kv_srcs, c.hidden) catch return null;
+            const kv_all5 = try NaxEng.packBf16ConcatToQ8(dev, &kv_srcs, c.hidden);
             errdefer kv_all5.deinit();
-            const hidden_proj = NaxEng.packBf16ConcatToQ8(dev, &.{.{ .bytes = g.hidden_projection.bytes, .n = @intCast(g.hidden_projection.shape[0]) }}, c.hidden) catch return null;
+            const hidden_proj = try NaxEng.packBf16ConcatToQ8(dev, &.{.{ .bytes = g.hidden_projection.bytes, .n = @intCast(g.hidden_projection.shape[0]) }}, c.hidden);
             errdefer hidden_proj.deinit();
             var layers: [5]Layer = undefined;
             var made: usize = 0;
             errdefer for (layers[0..made]) |ml| ml.deinit();
             for (0..5) |i| {
                 const l = g.layers[i];
-                const aconv = NaxEng.packBf16ConcatToQ8(dev, &.{.{ .bytes = l.attention_conv.projection.bytes, .n = @intCast(l.attention_conv.projection.shape[0]) }}, c.hidden) catch return null;
+                const aconv = try NaxEng.packBf16ConcatToQ8(dev, &.{.{ .bytes = l.attention_conv.projection.bytes, .n = @intCast(l.attention_conv.projection.shape[0]) }}, c.hidden);
                 errdefer aconv.deinit();
-                const qkv = NaxEng.packBf16ConcatToQ8(dev, &.{
+                const qkv = try NaxEng.packBf16ConcatToQ8(dev, &.{
                     .{ .bytes = l.attention.q.bytes, .n = @intCast(l.attention.q.shape[0]) },
                     .{ .bytes = l.attention.k.bytes, .n = @intCast(l.attention.k.shape[0]) },
                     .{ .bytes = l.attention.v.bytes, .n = @intCast(l.attention.v.shape[0]) },
-                }, c.hidden) catch return null;
+                }, c.hidden);
                 errdefer qkv.deinit();
-                const o_w = NaxEng.packBf16ConcatToQ8(dev, &.{.{ .bytes = l.attention.o.bytes, .n = @intCast(l.attention.o.shape[0]) }}, @intCast(l.attention.o.shape[1])) catch return null;
+                const o_w = try NaxEng.packBf16ConcatToQ8(dev, &.{.{ .bytes = l.attention.o.bytes, .n = @intCast(l.attention.o.shape[0]) }}, @intCast(l.attention.o.shape[1]));
                 errdefer o_w.deinit();
-                const mconv = NaxEng.packBf16ConcatToQ8(dev, &.{.{ .bytes = l.mlp_conv.projection.bytes, .n = @intCast(l.mlp_conv.projection.shape[0]) }}, c.hidden) catch return null;
+                const mconv = try NaxEng.packBf16ConcatToQ8(dev, &.{.{ .bytes = l.mlp_conv.projection.bytes, .n = @intCast(l.mlp_conv.projection.shape[0]) }}, c.hidden);
                 errdefer mconv.deinit();
-                const gu = NaxEng.packBf16ConcatToQ8(dev, &.{
+                const gu = try NaxEng.packBf16ConcatToQ8(dev, &.{
                     .{ .bytes = l.mlp.gate.bytes, .n = @intCast(l.mlp.gate.shape[0]) },
                     .{ .bytes = l.mlp.up.bytes, .n = @intCast(l.mlp.up.shape[0]) },
-                }, c.hidden) catch return null;
+                }, c.hidden);
                 errdefer gu.deinit();
-                const dn = NaxEng.packBf16ConcatToQ8(dev, &.{.{ .bytes = l.mlp.down.bytes, .n = @intCast(l.mlp.down.shape[0]) }}, @intCast(l.mlp.down.shape[1])) catch return null;
+                const dn = try NaxEng.packBf16ConcatToQ8(dev, &.{.{ .bytes = l.mlp.down.bytes, .n = @intCast(l.mlp.down.shape[0]) }}, @intCast(l.mlp.down.shape[1]));
                 layers[i] = .{ .aconv = aconv, .qkv = qkv, .o = o_w, .mconv = mconv, .gu = gu, .down = dn };
                 made += 1;
             }

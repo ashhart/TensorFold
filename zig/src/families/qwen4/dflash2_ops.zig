@@ -7,7 +7,6 @@ const ck = @import("qwen27_dflash").checkpoint;
 const cfg = @import("config.zig");
 const gather = @import("dflash2_tap_gather.zig");
 const batch_ops = @import("dflash2_ops_batch.zig");
-
 /// Rows one absorb pass takes; the drafter appends longer spans in pieces of this size.
 pub const absorb_rows = 128;
 
@@ -499,10 +498,14 @@ pub fn Ops(comptime E: type, comptime K: type) type {
                 try o.submit();
                 try o.k.readHeadTopk(rows, c.topk, out.candidates, out.unary);
             } else if (comptime @hasDecl(K, "encodeTopkInFrame") and @hasDecl(K, "readTopkResult")) {
-                try o.k.encodeTopkInFrame(logits.?, c.topk);
-                try o.submit();
-                try o.e.backend.drain();
-                try o.k.readTopkResult(rows, logits.?.width, c.topk, out.candidates, out.unary);
+                if (o.submitted) {
+                    try o.k.topk(logits.?, c.topk, out.candidates, out.unary);
+                } else {
+                    try o.k.encodeTopkInFrame(logits.?, c.topk);
+                    try o.submit();
+                    try o.e.backend.drain();
+                    try o.k.readTopkResult(rows, logits.?.width, c.topk, out.candidates, out.unary);
+                }
             } else {
                 try o.submit();
                 try o.k.topk(logits.?, c.topk, out.candidates, out.unary);

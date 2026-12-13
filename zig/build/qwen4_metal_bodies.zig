@@ -1,6 +1,7 @@
 //! Cross-compile the real Qwen4 Metal library adapters and native owner without an Apple SDK link or execution.
 const std = @import("std");
 pub fn steps(b: *std.Build) void {
+    @import("qwen4_dflash2_fast_metal_bodies.zig").steps(b);
     const target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos });
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target });
     const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .imports = &.{.{ .name = "lanes", .module = lanes }} });

@@ -57,6 +57,9 @@ const K = struct {
     enabled: bool = true,
     fail: bool = false,
     calls: usize = 0,
+    selected: ?@import("arena.zig").Arena(n.B).Tensor = null,
+    in_frame: usize = 0,
+    standalone: usize = 0,
     pub fn hasGatherTaps(k: *const K) bool {
         return k.enabled;
     }
@@ -79,10 +82,61 @@ const K = struct {
         return k.base.attend(s, scratch, y);
     }
     pub fn topk(k: *K, x: anytype, kk: u32, ids: []u32, values: []f32) !void {
+        try t.expect(k.e.gpu.arena == null);
+        k.standalone += 1;
+        return k.base.topk(x, kk, ids, values);
+    }
+    pub fn encodeTopkInFrame(k: *K, x: anytype, _: u32) !void {
+        try t.expect(k.e.gpu.arena != null);
+        k.in_frame += 1;
+        k.selected = x;
+    }
+    pub fn readTopkResult(k: *K, rows: usize, vocab: usize, kk: u32, ids: []u32, values: []f32) !void {
+        try t.expect(k.e.gpu.arena == null);
+        const x = k.selected orelse return error.MissingSelection;
+        try t.expectEqual(rows, x.rows);
+        try t.expectEqual(vocab, x.width);
+        k.selected = null;
         return k.base.topk(x, kk, ids, values);
     }
 };
 const O = @import("dflash2_ops.zig").Ops(E, K);
+
+test "Qwen4 DFlash2 gather: open and submitted frames retain the same real lattice" {
+    var f = try lt.Fx.open(1);
+    defer f.deinit();
+    var store = try fixtures.Store.initConfig(a, lt.draftConfig());
+    defer store.deinit();
+    var graph = try store.graph(a);
+    defer graph.deinit();
+    var k: K = .{ .base = .{ .a = a, .b = f.b }, .e = f.e };
+    const o = try O.init(a, f.e, &k, &graph, 1);
+    defer o.deinit();
+    var first: ?op.Lattice = null;
+    defer if (first) |*l| l.deinit();
+    for ([_]bool{ false, true }) |submitted| {
+        const frame = try o.openFrame();
+        defer o.closeFrame(frame);
+        const logits = try o.takeBuf(2, graph.config.vocab);
+        const hidden = try o.takeBuf(2, graph.config.rank);
+        const raw = std.mem.bytesAsSlice(u16, logits.buffer[logits.offset..][0 .. 2 * logits.rows * logits.width]);
+        for (raw, 0..) |*value, i| value.* = @import("dflash2_host_kernels.zig").bf(@floatFromInt(i % logits.width));
+        @memset(hidden.buffer[hidden.offset..][0 .. 2 * hidden.rows * hidden.width], 0);
+        const head: op.Head = .{ .logits = try o.makeView(logits) };
+        const projected = try o.makeView(hidden);
+        if (submitted) try o.submit();
+        var lattice = try o.readLattice(frame, head, projected, graph.config);
+        try t.expectEqual(graph.config.vocab - 1, lattice.candidates[0]);
+        if (first) |want| {
+            defer lattice.deinit();
+            try t.expectEqualSlices(u32, want.candidates, lattice.candidates);
+            try t.expectEqualSlices(u8, std.mem.sliceAsBytes(want.unary), std.mem.sliceAsBytes(lattice.unary));
+            try t.expectEqualSlices(u8, std.mem.sliceAsBytes(want.projected), std.mem.sliceAsBytes(lattice.projected));
+        } else first = lattice;
+    }
+    try t.expectEqual(@as(usize, 1), k.in_frame);
+    try t.expectEqual(@as(usize, 1), k.standalone);
+}
 
 test "Qwen4 DFlash2 gather: deferred gather preserves proposal lattice and owns failure cleanup" {
     var f = try lt.Fx.open(1);
