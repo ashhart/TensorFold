@@ -181,6 +181,25 @@ pub const Methods = struct {
             break :blk tb;
         };
 
+        const half = (staging.len / 2) & ~@as(usize, 4095);
+        if (data.len > staging.len and half >= 4096) {
+            errdefer self.waitIdle() catch {};
+            var slot_tick = [2]u64{ 0, 0 };
+            var slot: usize = 0;
+            var off: usize = 0;
+            while (off < data.len) {
+                if (slot_tick[slot] != 0) try self.waitTick(slot_tick[slot]);
+                const chunk = @min(data.len - off, half);
+                const stg_off = slot * half;
+                @memcpy(staging.ptr.?[stg_off..][0..chunk], data[off..][0..chunk]);
+                slot_tick[slot] = try self.copyFromHostStagingAsync(dst, dst_offset + off, staging, stg_off, chunk);
+                slot ^= 1;
+                off += chunk;
+            }
+            try self.waitIdle();
+            return;
+        }
+
         var off: usize = 0;
         while (off < data.len) {
             const chunk = @min(data.len - off, staging.len);
@@ -194,13 +213,26 @@ pub const Methods = struct {
         }
     }
 
+    pub fn copyFromHostStagingAsync(
+        self: *Context,
+        dst: Buffer,
+        dst_offset: usize,
+        staging: Buffer,
+        staging_offset: usize,
+        len: usize,
+    ) Error!u64 {
+        if (len == 0) return self.tick;
+        if (dst_offset + len > dst.len or staging_offset + len > staging.len) return error.AllocFailed;
+        self.flushMapped(staging, staging_offset, len);
+        const cb = self.beginCommandBuffer();
+        cb.copyBuffer(dst, dst_offset, staging, staging_offset, len);
+        try cb.commit();
+        return self.tick;
+    }
+
     pub fn copyFromHostStaging(self: *Context, dst: Buffer, dst_offset: usize, staging: Buffer, len: usize) Error!void {
         if (len == 0) return;
-        if (dst_offset + len > dst.len or len > staging.len) return error.AllocFailed;
-        self.flushMapped(staging, 0, len);
-        const cb = self.beginCommandBuffer();
-        cb.copyBuffer(dst, dst_offset, staging, 0, len);
-        try cb.commit();
+        _ = try self.copyFromHostStagingAsync(dst, dst_offset, staging, 0, len);
         try self.waitIdle();
     }
 
@@ -223,6 +255,46 @@ pub const Methods = struct {
             temp_staging = tb;
             break :blk tb;
         };
+
+        const half = (staging.len / 2) & ~@as(usize, 4095);
+        if (out.len > staging.len and half >= 4096) {
+            errdefer self.waitIdle() catch {};
+            var pend_tick = [2]u64{ 0, 0 };
+            var pend_off = [2]usize{ 0, 0 };
+            var pend_len = [2]usize{ 0, 0 };
+            var slot: usize = 0;
+            var off: usize = 0;
+            while (off < out.len) {
+                if (pend_len[slot] > 0) {
+                    try self.waitTick(pend_tick[slot]);
+                    const stg_off = slot * half;
+                    self.invalidateMapped(staging, stg_off, pend_len[slot]);
+                    @memcpy(out[pend_off[slot]..][0..pend_len[slot]], staging.ptr.?[stg_off..][0..pend_len[slot]]);
+                    pend_len[slot] = 0;
+                }
+                const chunk = @min(out.len - off, half);
+                const stg_off = slot * half;
+                const cb = self.beginCommandBuffer();
+                cb.copyBuffer(staging, stg_off, src, src_offset + off, chunk);
+                try cb.commit();
+                pend_tick[slot] = self.tick;
+                pend_off[slot] = off;
+                pend_len[slot] = chunk;
+                slot ^= 1;
+                off += chunk;
+            }
+            for (0..2) |_| {
+                if (pend_len[slot] > 0) {
+                    try self.waitTick(pend_tick[slot]);
+                    const stg_off = slot * half;
+                    self.invalidateMapped(staging, stg_off, pend_len[slot]);
+                    @memcpy(out[pend_off[slot]..][0..pend_len[slot]], staging.ptr.?[stg_off..][0..pend_len[slot]]);
+                    pend_len[slot] = 0;
+                }
+                slot ^= 1;
+            }
+            return;
+        }
 
         var off: usize = 0;
         while (off < out.len) {
