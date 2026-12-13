@@ -110,7 +110,7 @@ pub const Head = struct {
         h.table = try h.alloc(max_streams * @sizeOf(dsp.Stream));
         h.at = try h.alloc(batch * @sizeOf([2]i32));
         h.part = try h.alloc(partial);
-        try h.reservePartials(1);
+        try @import("cuda_pack.zig").callPaused(Head.reservePartials, .{ &h, 1 });
         return h;
     }
 
