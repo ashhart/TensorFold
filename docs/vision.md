@@ -180,8 +180,24 @@ the per-image decode and byte limits from their defaults:
 Per-request ceilings scale automatically when these flags rise above their defaults: total encoded image bytes per
 request is `max(20 MiB, 2 × --vision-max-image-bytes)`, strict per-request decoded pixels
 (`TENSORFOLD_HTTP_STRICT_INPUT_LIMITS=1`) is `max(32 MiP, 2 × --vision-max-pixels)`, and when
-`--vision-max-image-bytes` exceeds 10 MiB the HTTP request body limit on vision routes scales above 32 MiB to cover
-base64 inflation (`4/3` of the per-request encoded byte total plus 4 MiB). Refusals report the active limits.
+`--vision-max-image-bytes` exceeds 10 MiB the HTTP request body limit on image-accepting routes scales as
+`max(route base, 4 × ceil(total / 3) + 4 MiB)` (the 32 MiB floor — or 160 MiB on audio-enabled OpenAI chat — still
+applies when the scaled value is smaller, such as 10 MiB + 1 byte). Refusals report the active limits (whole MiB/MiP
+when exact, exact bytes/pixels otherwise), and `/v1/messages/count_tokens` shares image expansion and limit checks with
+generation.
+
+Route and transport bounds that stay independent of these flags:
+
+- **Strict JSON strings (`TENSORFOLD_HTTP_STRICT_INPUT_LIMITS=1`):** strict mode still caps any single JSON string at
+  1 MiB (`server/json_parse.zig`), including inline base64 image data URLs; use `--vision-urls` over public HTTPS when
+  sending images larger than 1 MiB encoded in strict mode.
+- **Dedicated OCR (`/v1/ocr`, `/ocr`):** keeps its 32 MiB HTTP body and encoded-byte override; `--vision-max-side` and
+  `--vision-max-pixels` override the reader's decoded page default (32 MiP for GLM-OCR, 16 MiP for block readers;
+  8,192 px/side) across header checks, first decode and chat handoff.
+- **Other transports and routes:** `/v1/embeddings` is a separate feature boundary that refuses `--vision`; Responses
+  WebSocket frames and queues keep their 32 MiB cap, the `--router` proxy keeps its 32 MiB cap, and `--check-request`
+  keeps its 64 MiB cap.
+- **PDF-only rendering:** inline PDF files keep independent rendering limits (see [PDF inputs](#pdf-inputs) below).
 
 - Images arrive as `image_url` data URLs in user messages and tool results. With `--vision-urls` (it needs
   `--vision`), a part may name a public HTTPS URL instead, fetched as 0.6.6 fetched it: port 443 without credentials
@@ -361,13 +377,16 @@ With `--vision --vision-pdf`, user messages and tool results also accept inline 
   `--vision-pdf`, the server logs the loaded PDFium file path and its SHA-256 digest; missing libraries are reported in
   `capabilities --json`, logged at startup, and return HTTP `501` at request time.
 - **Request-wide limits before rendering:** across the entire request, PDF pages and regular images share one running
-  count and byte/pixel budget: at most `min(16, --vision-max-images)` PDF pages (`TENSORFOLD_MAX_PDF_PAGES` can lower
-  or raise the 16-page cap up to `--vision-max-images`), `--vision-max-images` total images, 20 MiB encoded image
-  bytes, and 32 megapixels. A request that would cross any of those limits is refused before rendering the page that
-  would exceed them, and a page that fails to load or render is refused explicitly rather than skipped.
+  count and encoded-byte budget: at most `min(16, --vision-max-images)` PDF pages (`TENSORFOLD_MAX_PDF_PAGES` can lower
+  or raise the 16-page cap up to `--vision-max-images`), `--vision-max-images` total images, and the active request-wide
+  encoded image byte limit (`max(20 MiB, 2 × --vision-max-image-bytes)`). PDF rendering itself keeps independent caps:
+  32 MiB per inline PDF input, 32 megapixels across rendered PDF pages, 2,048 pixels a side and 3.6 megapixels per
+  rendered page at 144 DPI, and 10 MiB per rendered page JPEG. A request that would cross any of those limits is refused
+  before rendering the page that would exceed them, and a page that fails to load or render is refused explicitly rather
+  than skipped.
 - **Images only, no text layer:** each page is rendered at 144 DPI (bounded to 2,048 pixels a side and 3.6 megapixels)
-  and passed to the vision tower as a JPEG image (bounded by the 10 MiB per-image and 20 MiB per-request encoded byte
-  limits). No PDF text layer is extracted.
+  and passed to the vision tower as a JPEG image (bounded by the 10 MiB rendered-page limit and the request-wide encoded
+  byte limit). No PDF text layer is extracted.
 - **Resource and crash isolation:** on POSIX (`Linux` and `macOS`), each PDF renders in a fresh worker process, the
   server's own executable started again (`posix_spawn` on macOS) to run only the renderer, so no framework state is
   inherited from the multithreaded server. The worker reads the PDF on its standard input and replies on its standard

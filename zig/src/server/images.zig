@@ -33,8 +33,16 @@ pub const ByteLimits = struct {
 pub const ImageLimits = struct {
     bytes: ByteLimits = .{},
     picture: @import("core").picture.Limits = .{},
+    side_set: bool = false,
+    pixels_set: bool = false,
     request_pixels: u64 = max_request_pixels,
+
+    pub fn scopedLimits(l: ImageLimits) @import("sys").picture_limits.Limits {
+        const pic = @import("core").picture;
+        return .{ .side = l.picture.side, .pixels = l.picture.pixels, .side_set = l.side_set or l.picture.side != pic.max_side, .pixels_set = l.pixels_set or l.picture.pixels != pic.max_pixels };
+    }
 };
+pub const dataUrlByteLen = @import("vision_limits_cli.zig").dataUrlByteLen;
 
 pub const Expanded = struct {
     ids: []const u32,
@@ -44,12 +52,11 @@ pub const Expanded = struct {
     frames: []const ?api.Size = &.{}, // one per image part, in part order: the size its tower input was resized to
 };
 
-/// `bytes` as the refusals name it: "10 MB", "10.5 MB" for a part of one, or "2 bytes" below a tenth of one.
-fn megabytes(a: std.mem.Allocator, bytes: usize) error{OutOfMemory}![]const u8 {
+/// `bytes` as refusals name it: whole MiB as "{d} MB", otherwise exact "{d} bytes".
+pub fn formatBytes(a: std.mem.Allocator, bytes: usize) error{OutOfMemory}![]const u8 {
     const mb = 1 << 20;
     if (bytes % mb == 0) return std.fmt.allocPrint(a, "{d} MB", .{bytes / mb});
-    if (bytes < mb / 10) return std.fmt.allocPrint(a, "{d} bytes", .{bytes});
-    return std.fmt.allocPrint(a, "{d:.1} MB", .{@as(f64, @floatFromInt(bytes)) / mb});
+    return std.fmt.allocPrint(a, "{d} bytes", .{bytes});
 }
 
 const Part = struct { video: bool = false, url: []const u8, low: bool = false };
@@ -104,7 +111,7 @@ pub fn sourceBytes(cx: *Cx, fetch: ?Fetch, url: []const u8, limits: ByteLimits, 
         return dataBytesOf(cx, url, limit, "image") catch |e| {
             // a size refusal names the limit in use
             if (e != error.Refused or !std.mem.endsWith(u8, cx.message, "the encoded byte limit")) return e;
-            return cx.refuse(try std.fmt.allocPrint(cx.a, "{s} of {s}", .{ cx.message, try megabytes(cx.a, limit) }));
+            return cx.refuse(try std.fmt.allocPrint(cx.a, "{s} of {s}", .{ cx.message, try formatBytes(cx.a, limit) }));
         };
     }
     if (!std.mem.startsWith(u8, url, "https://")) return cx.refuse("images require data URLs or public HTTPS URLs");
@@ -113,7 +120,11 @@ pub fn sourceBytes(cx: *Cx, fetch: ?Fetch, url: []const u8, limits: ByteLimits, 
     var failure: media_fetch.Failure = .{};
     const bytes = f.get(f.ctx, cx.a, f.io, url, limit, media_fetch.within(f.io, deadline, media_fetch.timeout_s), &media_fetch.image_media, &failure) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.Media => return cx.refuse(failure.text),
+        error.Media => {
+            if (!limits.isChat() and std.mem.eql(u8, failure.text, "image response exceeds the encoded byte limit"))
+                return cx.refuse(try std.fmt.allocPrint(cx.a, "{s} of {s}", .{ failure.text, try formatBytes(cx.a, limit) }));
+            return cx.refuse(failure.text);
+        },
     };
     if (bytes.len == 0) return cx.refuse("image is empty or exceeds the encoded byte limit");
     return bytes;
@@ -192,7 +203,7 @@ pub fn refusalForLimits(cx: *Cx, explain: ?*const fn (anyerror) ?[]const u8, i: 
     if (explain) |words| if (words(err)) |w| return cx.refuse(try std.fmt.allocPrint(cx.a, "image {d}: {s}", .{ i + 1, w }));
     return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        error.Oversized => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} exceeds the limits: {s} encoded, {d} pixels a side, {s}", .{ i + 1, try megabytes(cx.a, limits.bytes.each), limits.picture.side, try @import("vision_limits_cli.zig").formatPixels(cx.a, limits.picture.pixels) })),
+        error.Oversized => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} exceeds the limits: {s} encoded, {d} pixels a side, {s}", .{ i + 1, try formatBytes(cx.a, limits.bytes.each), limits.picture.side, try @import("vision_limits_cli.zig").formatPixels(cx.a, limits.picture.pixels) })),
         error.Animated => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d}: animated and multipage images are unsupported; send a single frame", .{i + 1})),
         error.ImageTooSmall => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d}: the visual-token budget is too small for an image", .{i + 1})),
         else => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} could not be decoded; send PNG, JPEG or WebP", .{i + 1})),
@@ -273,7 +284,7 @@ pub fn expandWithLimits(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Tex
             }
         }
         const cap = if (p.low) @min(budget, low_detail_tokens) else budget;
-        const limit_scope = @import("sys").picture_limits.enter(.{ .side = limits.picture.side, .pixels = limits.picture.pixels });
+        const limit_scope = @import("sys").picture_limits.enter(limits.scopedLimits());
         defer limit_scope.deinit();
         prepared[i] = @import("image_cache.zig").prepare(cache, v, cx.a, bytes, cap) catch |e| return refusalForLimits(cx, v.explain, i, limits, e);
         if (prepared[i].tokens == 0 or prepared[i].tokens > cap) return cx.refuse("the image processor exceeded the per-image visual-token budget");

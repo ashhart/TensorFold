@@ -103,7 +103,7 @@ pub fn fromRgb(gpa: std.mem.Allocator, rgb: picture.Rgb, bytes_hash: u64, max_to
 /// Image bytes (PNG, JPEG, WebP) to tower input on the HTTP thread, at most `max_tokens` tokens.
 pub fn prepare(io: std.Io, gpa: std.mem.Allocator, bytes: []const u8, max_tokens: u32) !Prepared {
     if (max_tokens == 0) return error.NoImageBudget;
-    var rgb = try base.decode(io, gpa, bytes, .{});
+    var rgb = try base.decode(io, gpa, bytes, picture.effectiveLimits());
     defer rgb.deinit(gpa);
     return fromRgb(gpa, rgb, identity.ofBytes(0x1c2d, bytes), max_tokens);
 }

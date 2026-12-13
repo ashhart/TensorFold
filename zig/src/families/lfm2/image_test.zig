@@ -162,3 +162,54 @@ fn marksFromTokenizer(arena: std.mem.Allocator, golden: Golden) !image.Marks {
     try std.testing.expectEqual(m.thumbnail, marks.thumbnail);
     return marks;
 }
+
+test "LFM2 loadWithLimits enforces lowered, default and raised byte and decoded pixel limits" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const pl = @import("sys").picture_limits;
+    const pic = core.picture;
+    const b64 = std.base64.standard.Encoder;
+
+    const sq = try pic.test_png.solid(a, 512, 512);
+    const sq_b64 = try a.alloc(u8, b64.calcSize(sq.len));
+    _ = b64.encode(sq_b64, sq);
+    const sq_url = try std.fmt.allocPrint(a, "data:image/png;base64,{s}", .{sq_b64});
+
+    var problem: []const u8 = "";
+    var used: usize = 0;
+    try std.testing.expectEqual(@as(?image.Rgb, null), try image.loadWithLimits(std.testing.io, a, sq_url, .{ .each = 16, .total = 20 << 20 }, &used, &problem));
+    try std.testing.expectEqualStrings("image data URL exceeds the encoded byte limit of 16 bytes", problem);
+
+    {
+        const low_side = pl.enter(.{ .side = 256, .pixels = pic.max_pixels, .side_set = true });
+        defer low_side.deinit();
+        try std.testing.expectEqual(@as(?image.Rgb, null), try image.loadWithLimits(std.testing.io, a, sq_url, .{}, &used, &problem));
+        try std.testing.expect(std.mem.indexOf(u8, problem, "256 pixels a side") != null);
+    }
+
+    const scan = try pic.test_png.solid(a, 4576, 3900);
+    const scan_b64 = try a.alloc(u8, b64.calcSize(scan.len));
+    _ = b64.encode(scan_b64, scan);
+    const scan_url = try std.fmt.allocPrint(a, "data:image/png;base64,{s}", .{scan_b64});
+    try std.testing.expectEqual(@as(?image.Rgb, null), try image.loadWithLimits(std.testing.io, a, scan_url, .{}, &used, &problem));
+    try std.testing.expectEqualStrings(pic.problem(error.Oversized), problem);
+    {
+        const raised = pl.enter(.{ .side = 8192, .pixels = 20_000_000, .pixels_set = true });
+        defer raised.deinit();
+        const rgb = (try image.loadWithLimits(std.testing.io, a, scan_url, .{}, &used, &problem)).?;
+        try std.testing.expectEqual(@as(usize, 4576), rgb.width);
+        try std.testing.expectEqual(@as(usize, 3900), rgb.height);
+        try std.testing.expectEqual(scan.len, used);
+    }
+
+    const big_used_limit: image.ByteLimits = .{ .each = 12 << 20, .total = 24 << 20 };
+    var used_big: usize = 22 << 20;
+    const pad_raw = try a.alloc(u8, 3 << 20);
+    @memset(pad_raw, 0);
+    const pad_b64 = try a.alloc(u8, b64.calcSize(pad_raw.len));
+    _ = b64.encode(pad_b64, pad_raw);
+    const pad_url = try std.fmt.allocPrint(a, "data:image/png;base64,{s}", .{pad_b64});
+    try std.testing.expectEqual(@as(?image.Rgb, null), try image.loadWithLimits(std.testing.io, a, pad_url, big_used_limit, &used_big, &problem));
+    try std.testing.expectEqualStrings("image data URL exceeds the encoded byte limit of 2 MB", problem);
+}

@@ -267,3 +267,24 @@ test "Parse native tokenizer matches HF task IDs and full serialized OCR output"
     try std.testing.expectEqualStrings(doc.value.text, decoded);
     try std.testing.expect(tokenizer.isAdded(1)); // the visual prefix uses the checkpoint's added <pad> marker
 }
+
+test "Parse full decode-to-geometry prepare honors raised 20M pixel budget and lowered side caps" {
+    const pl = @import("sys").picture_limits;
+    const pic = core.picture;
+    const sq = try pic.test_png.solid(a, 512, 512);
+    defer a.free(sq);
+    {
+        const low = pl.enter(.{ .side = 256, .pixels = pic.max_pixels, .side_set = true });
+        defer low.deinit();
+        try std.testing.expectError(error.Oversized, processor.geometry(512, 512));
+        try std.testing.expectError(error.Oversized, processor.prepare(io, a, sq));
+    }
+    const scan = try pic.test_png.solid(a, 4576, 3900);
+    defer a.free(scan);
+    try std.testing.expectError(error.Oversized, processor.prepare(io, a, scan));
+    const raised = pl.enter(.{ .side = 8192, .pixels = 20_000_000, .pixels_set = true });
+    defer raised.deinit();
+    var got = try processor.prepare(io, a, scan);
+    defer got.deinit(a);
+    try std.testing.expectEqual(@as(usize, 1664), got.geometry.content.w);
+}

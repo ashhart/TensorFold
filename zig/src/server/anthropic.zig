@@ -66,6 +66,9 @@ fn countTokens(srv: *Server, cx: *Cx, chat: Value, client_thinking: bool) errors
         error.Refused => return cx.other(cx.message),
         else => |x| return x,
     };
+    const images_mod = @import("images.zig");
+    const fetch: ?images_mod.Fetch = if (srv.config.vision_urls) images_mod.Fetch.network(srv.io) else null;
+    if (try images_mod.expandWithLimits(srv.info.vision, fetch, srv.text, cx, msgs, ids_, 0, srv.imageLimits(null), srv.imageCache())) |x| return x.ids.len;
     return ids_.len;
 }
 
@@ -73,7 +76,7 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     const count = std.mem.endsWith(u8, auth.routePath(conn.path), "/count_tokens");
     var cx: Cx = .{ .a = a };
     const prepared = blk: {
-        const raw = switch (http_body.read(conn, a, srv.requestBodyLimit()) catch return) {
+        const raw = switch (http_body.read(conn, a, srv.requestBodyLimit(http_body.limit)) catch return) {
             .ok => |b| b,
             .refused => |m| return sendError(conn, a, m, 400),
         };

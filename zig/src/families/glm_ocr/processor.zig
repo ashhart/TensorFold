@@ -7,6 +7,11 @@ pub const input_limits: picture.Limits = .{ .pixels = 32 << 20 };
 const output_limits: picture.Limits = .{ .side = 16384, .pixels = c.max_pixels / c.temporal };
 pub const Error = picture.Error || error{ BadPixels, AspectRatio, ImageBudget, ContextExceeded };
 
+/// Active input limits: explicit server settings when set, otherwise GLM-OCR's 8192 px/side and 32 MiP default.
+pub fn effectiveInputLimits() picture.Limits {
+    return picture.effectiveLimitsWithDefaults(input_limits);
+}
+
 pub const Geometry = struct {
     h: usize,
     w: usize,
@@ -26,8 +31,9 @@ pub const Geometry = struct {
 /// Pixel limits include both duplicated frames, as in the checkpoint's smart_resize.
 pub fn geometry(height: usize, width: usize) Error!Geometry {
     if (height == 0 or width == 0) return error.Invalid;
-    if (height > picture.max_side or width > picture.max_side) return error.Oversized;
-    try input_limits.fits(width, height);
+    const limits = effectiveInputLimits();
+    if (height > limits.side or width > limits.side) return error.Oversized;
+    try limits.fits(width, height);
     var h: f64 = @floatFromInt(height);
     var w: f64 = @floatFromInt(width);
     const factor = c.patch * c.merge;
@@ -72,7 +78,7 @@ pub const Prepared = struct {
 };
 
 pub fn prepare(io: std.Io, a: Allocator, bytes: []const u8, max_tokens: usize) Error!Prepared {
-    var rgb = try picture.decodeWithLimits(io, a, bytes, input_limits);
+    var rgb = try picture.decodeWithLimits(io, a, bytes, effectiveInputLimits());
     defer rgb.deinit(a);
     return prepareRgb(a, rgb, max_tokens);
 }

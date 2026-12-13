@@ -75,6 +75,8 @@ const FitsCounter = struct {
 
 const DummyEngine = struct {
     vision: ?api.Vision = null,
+    audio: ?api.AudioOffer = null,
+    pictures: bool = false,
 
     fn engine(s: *@This()) api.Engine {
         return .{ .ctx = s, .vtable = &.{ .info = info, .submit = undefined, .cancel = undefined, .status = undefined, .memory = undefined } };
@@ -82,7 +84,7 @@ const DummyEngine = struct {
 
     fn info(ctx: *anyopaque) api.Info {
         const s: *@This() = @ptrCast(@alignCast(ctx));
-        return .{ .context_window = 4096, .vision = s.vision };
+        return .{ .context_window = 4096, .vision = s.vision, .audio = s.audio, .pictures = s.pictures };
     }
 };
 
@@ -173,6 +175,14 @@ test "vision image limits: dynamic refusal messages report the effective side, p
 }
 
 test "vision image limits: raised encoded bytes auto-scale request total and HTTP body limit" {
+    const strict_name = "TENSORFOLD_HTTP_STRICT_INPUT_LIMITS";
+    const saved_strict = if (std.c.getenv(strict_name)) |v| try t.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer {
+        _ = if (saved_strict) |v| @import("sys").env.setenv(strict_name, v, 1) else @import("sys").env.unsetenv(strict_name);
+        if (saved_strict) |v| t.allocator.free(v);
+    }
+    _ = @import("sys").env.unsetenv(strict_name);
+
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -206,7 +216,7 @@ test "vision image limits: raised encoded bytes auto-scale request total and HTT
     var eng_plain: DummyEngine = .{};
     const srv_plain = try Server.init(t.allocator, t.io, eng_plain.engine(), text.text(), .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false, .vision_limits = .{ .max_image_bytes = 25 << 20 } }, null);
     defer srv_plain.deinit();
-    try t.expectEqual(http_body.limit, srv_plain.requestBodyLimit());
+    try t.expectEqual(http_body.limit, srv_plain.requestBodyLimit(http_body.limit));
 
     var vis_vtable = text.text().vtable.*;
     vis_vtable.added = struct {
@@ -219,11 +229,11 @@ test "vision image limits: raised encoded bytes auto-scale request total and HTT
     var eng_vis: DummyEngine = .{ .vision = checker.vision() };
     const srv_def = try Server.init(t.allocator, t.io, eng_vis.engine(), vis_text, .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false }, null);
     defer srv_def.deinit();
-    try t.expectEqual(http_body.limit, srv_def.requestBodyLimit());
+    try t.expectEqual(http_body.limit, srv_def.requestBodyLimit(http_body.limit));
 
     const srv_big = try Server.init(t.allocator, t.io, eng_vis.engine(), vis_text, .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false, .vision_limits = .{ .max_image_bytes = 25 << 20 } }, null);
     defer srv_big.deinit();
-    try t.expect(srv_big.requestBodyLimit() > http_body.limit);
+    try t.expect(srv_big.requestBodyLimit(http_body.limit) > http_body.limit);
 }
 
 test "HTTP limits: strict per-request pixel ceiling keeps 32 MiPixels default and scales when raised" {
@@ -312,4 +322,127 @@ test "vision image limits: OCR byte override stays intact while server decoded l
     try t.expectEqual(@as(u64, 16384), ocr_lim.picture.side);
     try t.expectEqual(@as(u64, 40_000_000), ocr_lim.picture.pixels);
     try t.expectEqual(@as(u64, 80_000_000), ocr_lim.request_pixels);
+}
+
+test "HTTP limits: strict JSON rejects over-1 MiB inline strings while strict URL fetch admits raised images" {
+    const name = "TENSORFOLD_HTTP_STRICT_INPUT_LIMITS";
+    const saved = if (std.c.getenv(name)) |v| try t.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer {
+        _ = if (saved) |v| @import("sys").env.setenv(name, v, 1) else @import("sys").env.unsetenv(name);
+        if (saved) |v| t.allocator.free(v);
+    }
+    try t.expectEqual(@as(c_int, 0), @import("sys").env.setenv(name, "1", 1));
+
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const big_str = try a.alloc(u8, (1 << 20) + 16);
+    @memset(big_str, 'a');
+    const json_doc = try std.fmt.allocPrint(a, "{{\"s\":\"{s}\"}}", .{big_str});
+    try t.expect((try json.parseText(a, json_doc)) == .err);
+
+    const media_fetch = @import("media_fetch.zig");
+    const Stub = struct {
+        size: usize,
+        fn get(ctx: ?*anyopaque, al: std.mem.Allocator, _: std.Io, _: []const u8, max_bytes: usize, _: std.Io.Timestamp, _: []const []const u8, f: *media_fetch.Failure) media_fetch.Error![]const u8 {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            if (self.size > max_bytes) {
+                f.text = "image response exceeds the encoded byte limit";
+                return error.Media;
+            }
+            const out = try al.alloc(u8, self.size);
+            @memset(out, 'x');
+            @memcpy(out[0..3], "\xff\xd8\xff");
+            return out;
+        }
+    };
+    var stub: Stub = .{ .size = 11 << 20 };
+    const fetch: images.Fetch = .{ .ctx = &stub, .io = t.io, .get = Stub.get };
+    const msgs = try imageMessages(a, &.{"https://example.com/big.jpg"});
+    var cx: Cx = .{ .a = a };
+    var checker: FitsCounter = .{};
+
+    // default strict URL fetch keeps legacy refusal wording
+    try t.expectError(error.Refused, images.expandWithLimits(checker.vision(), fetch, images.MarkText.text(), &cx, msgs, &[_]u32{9}, 0, .{}, null));
+    try t.expectEqualStrings("image response exceeds the encoded byte limit", cx.message);
+
+    // custom tighter URL fetch reports exact non-integral byte allowance
+    const odd_lim = (vision_limits_cli.Limits{ .max_image_bytes = (1 << 20) + 1 }).imageLimits(null);
+    try t.expectError(error.Refused, images.expandWithLimits(checker.vision(), fetch, images.MarkText.text(), &cx, msgs, &[_]u32{9}, 0, odd_lim, null));
+    try t.expectEqualStrings("image response exceeds the encoded byte limit of 1048577 bytes", cx.message);
+
+    // raised byte limit allows 11 MiB image over HTTPS under strict mode
+    const raised = (vision_limits_cli.Limits{ .max_image_bytes = 12 << 20 }).imageLimits(null);
+    const expanded = (try images.expandWithLimits(checker.vision(), fetch, images.MarkText.text(), &cx, msgs, &[_]u32{9}, 0, raised, null)).?;
+    try t.expectEqual(@as(usize, 1), expanded.images.len);
+}
+
+test "vision image limits: non-integral bytes format exact, scope restores on failure, and audio/pictures ceilings hold" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try t.expectEqualStrings("10 MB", try images.formatBytes(a, 10 << 20));
+    try t.expectEqualStrings("1048577 bytes", try images.formatBytes(a, (1 << 20) + 1));
+
+    var conn = try @import("http_conn.zig").Conn.init(t.allocator, 0, "fixture");
+    defer conn.deinit();
+    var hdrs = [_]@import("http_conn.zig").Header{.{ .name = "Content-Length", .value = "2000000" }};
+    conn.headers = &hdrs;
+    const odd_body = try http_body.read(&conn, a, (1 << 20) + 1);
+    try t.expectEqualStrings("request body exceeds the 1048577 bytes limit", odd_body.refused);
+
+    // scope restoration after failing prepare callback (both unscoped and nested outer scope)
+    const pl = @import("sys").picture_limits;
+    try t.expectEqual(@as(?pl.Limits, null), pl.current());
+    const msgs = try imageMessages(a, &.{try pngDataUrl(a, 5000, 5000)});
+    var cx: Cx = .{ .a = a };
+    var checker: FitsCounter = .{};
+    try t.expectError(error.Refused, images.expandWithLimits(checker.vision(), null, images.MarkText.text(), &cx, msgs, &[_]u32{9}, 0, .{}, null));
+    try t.expectEqual(@as(?pl.Limits, null), pl.current());
+    {
+        const outer = pl.enter(.{ .side = 4096, .pixels = 1_000_000, .side_set = true, .pixels_set = true });
+        defer outer.deinit();
+        try t.expectError(error.Refused, images.expandWithLimits(checker.vision(), null, images.MarkText.text(), &cx, msgs, &[_]u32{9}, 0, .{}, null));
+        try t.expectEqual(pl.Limits{ .side = 4096, .pixels = 1_000_000, .side_set = true, .pixels_set = true }, pl.current().?);
+    }
+    try t.expectEqual(@as(?pl.Limits, null), pl.current());
+
+    // audio-only, mixed audio+vision, and .pictures (LFM2) body ceilings
+    const audio = @import("audio.zig");
+    var text: TestText = .{};
+    var vt = text.text().vtable.*;
+    vt.added = struct {
+        fn f(_: *anyopaque, id: u32) bool {
+            return id == 9;
+        }
+    }.f;
+    vt.token_id = struct {
+        fn f(_: *anyopaque, s: []const u8) ?u32 {
+            return if (std.mem.eql(u8, s, "<|audio|>")) 10 else null;
+        }
+    }.f;
+    const media_text: model_text.Text = .{ .ctx = text.text().ctx, .vtable = &vt };
+    var dummy: u8 = 0;
+    const audio_offer: api.AudioOffer = .{ .ctx = &dummy, .prepare = undefined, .locator = "<|audio|>", .audio_tokens = 1024, .max_audios = 2 };
+
+    var eng_aud: DummyEngine = .{ .audio = audio_offer };
+    const srv_aud = try Server.init(t.allocator, t.io, eng_aud.engine(), media_text, .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false, .vision_limits = .{ .max_image_bytes = 64 << 20 } }, null);
+    defer srv_aud.deinit();
+    try t.expectEqual(http_body.limit, srv_aud.requestBodyLimit(http_body.limit));
+    try t.expectEqual(audio.body_limit, srv_aud.requestBodyLimit(audio.bodyLimit(srv_aud.info)));
+
+    var eng_mix: DummyEngine = .{ .vision = checker.vision(), .audio = audio_offer };
+    const srv_mix = try Server.init(t.allocator, t.io, eng_mix.engine(), media_text, .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false, .vision_limits = .{ .max_image_bytes = 25 << 20 } }, null);
+    defer srv_mix.deinit();
+    try t.expect(srv_mix.requestBodyLimit(http_body.limit) > http_body.limit and srv_mix.requestBodyLimit(http_body.limit) < audio.body_limit);
+    try t.expectEqual(audio.body_limit, srv_mix.requestBodyLimit(audio.bodyLimit(srv_mix.info)));
+
+    const srv_mix_max = try Server.init(t.allocator, t.io, eng_mix.engine(), media_text, .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false, .vision_limits = .{ .max_image_bytes = 64 << 20 } }, null);
+    defer srv_mix_max.deinit();
+    try t.expect(srv_mix_max.requestBodyLimit(audio.bodyLimit(srv_mix_max.info)) > audio.body_limit);
+
+    var eng_pic: DummyEngine = .{ .pictures = true };
+    const srv_pic = try Server.init(t.allocator, t.io, eng_pic.engine(), media_text, .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false, .vision_limits = .{ .max_image_bytes = 25 << 20 } }, null);
+    defer srv_pic.deinit();
+    try t.expect(srv_pic.requestBodyLimit(http_body.limit) > http_body.limit);
 }
