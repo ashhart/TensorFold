@@ -53,6 +53,11 @@ pub fn Gpu(comptime C: type) type {
         trace: ?@import("node_trace.zig").Sink(B) = null,
         profile: ?@import("profile.zig").Profile = null,
         marks: ?[2]C.Event = null, // TF_QWEN4_PROFILE's part start and end on the inference stream
+        // Set only for a single segment whose entire state update will be kept.
+        last_state_only: bool = false,
+        pub fn supportsLastStateOnly(_: *const Self) bool {
+            return true;
+        }
         pub fn load(a: std.mem.Allocator, b: *B, c: *const cfg.Config, p: *cfg.Problem, images: Images, rounding: core.hc_pointwise.Rounding) !Self {
             try b.enter();
             if (b.stream.d != b.driver) return error.Qwen4DeviceContext;
@@ -373,13 +378,15 @@ pub fn Gpu(comptime C: type) type {
             const cs = try state.current(l.conv);
             const input = try state.current(l.recurrent);
             const out = try state.rowSpan(l.recurrent);
-            const p: @import("cuda_gdn.zig").Params = .{ .rows = x.rows, .keys = g.c.key_heads, .values = g.c.value_heads, .eps = g.c.eps, .gate = if (g.c.gate == .silu) .silu else .sigmoid, .row_stride = state.layout.state_bytes, .weight_flags = @import("cuda_gdn.zig").weightFlags(w.conv_bf16, w.norm.mid_bf16) };
+            const last_only = g.last_state_only and x.rows > 1;
+            const p: @import("cuda_gdn.zig").Params = .{ .rows = x.rows, .keys = g.c.key_heads, .values = g.c.value_heads, .eps = g.c.eps, .gate = if (g.c.gate == .silu) .silu else .sigmoid, .row_stride = state.layout.state_bytes, .weight_flags = @import("cuda_gdn.zig").weightFlags(w.conv_bf16, w.norm.mid_bf16), .last_only = last_only };
             try g.gdn.?.encode(g.backend.stream, p, .{
                 try g.range(x.buffer, x.offset, try x.bytes()),          try g.range(cs.buffer, cs.offset, cs.len),    try g.range(w.conv, 0, w.conv.len),               try g.range(input.buffer, input.offset, input.len),
                 try g.range(w.alog, 0, w.alog.len),                      try g.range(w.dt, 0, w.dt.len),               try g.range(w.norm.buffer, 0, w.norm.buffer.len), try g.range(y.buffer, y.offset, try y.bytes()),
                 try g.range(sums.buffer, sums.offset, try sums.bytes()), try g.range(out.buffer, out.offset, out.len),
             });
-            try @import("cuda_gdn.zig").saveConv(g.backend, p, try state.rowSpan(l.conv), .{ .buffer = x.buffer, .offset = x.offset, .len = try x.bytes() }, cs);
+            const projection = .{ .buffer = x.buffer, .offset = x.offset, .len = try x.bytes() };
+            if (last_only) try @import("cuda_gdn.zig").saveConvLast(g.backend, p, try state.rowSpan(l.conv), projection, cs) else try @import("cuda_gdn.zig").saveConv(g.backend, p, try state.rowSpan(l.conv), projection, cs);
             if (g.trace != null) for (0..x.rows) |r| {
                 const conv = try state.row(r, l.conv);
                 const recurrent = try state.row(r, l.recurrent);
@@ -474,7 +481,7 @@ pub fn Gpu(comptime C: type) type {
             views[10] = try view(Ple.View, &cin);
             views[9] = .{ .buffer = &buffers[9], .offset = tail.offset, .len = tail.len };
             views[11] = .{ .buffer = &buffers[11], .offset = kept.offset, .len = kept.len };
-            try g.lexical.?.encode(g.backend, h.rows, views, state.layout.state_bytes);
+            try g.lexical.?.encodeLastOnly(g.backend, h.rows, views, state.layout.state_bytes, g.last_state_only and h.rows > 1);
         }
     };
 }
