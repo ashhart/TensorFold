@@ -75,3 +75,28 @@ cuBLASLt plan with its reference to isolate scheduling differences.
 
 Target acceptance, generated text, latency and full server memory use require
 separate tests on each actual target checkpoint.
+
+### CUDA kernel checks on GB10
+
+```sh
+zig build -Dgpu=spark -Dnvcc="$CUDA_HOME/bin/nvcc" -Ddspark16-src="$ALDRISE_SRC" test-dspark16-contract
+```
+
+Run this on a GB10 with CUDA 13.0 and `cuobjdump` beside `nvcc`. It extracts
+the production cubin from the static archive. No checkpoint is required.
+The runner checks the 30 reachable launch variants against their recorded
+registers, shared memory and thread bounds, including the external dispatchers.
+Release fatbins do not include this optional archive.
+
+The two local copy kernels and the modified ring attention run through
+TensorFold's numerical gates. The reference uses pristine ALDRISE attention
+on the same pre-rotated rows laid out from slot zero. The 150 comparisons cover
+all proposal widths, partial histories, wrapping and positions near 1M. A
+separate reduction test sets Q and K to zero so the live probabilities before
+normalization are exactly one. It compares every FP32 numerator, maximum
+and denominator with the host result. Controls corrupt position, embedding,
+nonfinite data, guard bytes, history bounds, accumulation and launch size.
+
+The unmodified ALDRISE kernels have resource checks and are exercised through
+the checkpoint comparison. The runner does not independently test each of
+their numerical contracts or cuBLASLt internals.
