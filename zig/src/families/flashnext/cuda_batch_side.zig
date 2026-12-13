@@ -43,7 +43,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (pass.k.forms.shared_fuse) {
                 if (native.shared[0].native) |gate_w| if (native.shared[1].native) |up_w| {
                     if (pass.k.native_lane.skinny) |sk_const| {
-                        if (cuda.qmmf_skinny.sharedSwigluEligible(n, gate_w, up_w, dims) and s.mixed % 16 == 0) {
+                        const need = sk_const.sharedSwigluPartBytes(n, gate_w, up_w, dims);
+                        const fits = need == 0 or s.native_part == 0 or need <= 8 * n * dims * @sizeOf(f32);
+                        if (cuda.qmmf_skinny.sharedSwigluEligible(n, gate_w, up_w, dims) and s.mixed % 16 == 0 and fits) {
                             var sk = sk_const;
                             sk.pdl = pass.k.pdl;
                             try sk.sharedSwiGLU(st, s.mixed, dims, n, gate_w, up_w, s.shared_act, s.native_part);

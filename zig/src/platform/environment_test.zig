@@ -574,3 +574,18 @@ test "environment: the Qwen CUDA anchor and inline switches are exactly 0 or 1 a
         }
     }
 }
+
+test "environment: TF_QMMF_SKINNY_NA128 is strictly 0 or 1 and refuses blank text at startup" {
+    const name = "TF_QMMF_SKINNY_NA128";
+    try t.expectEqual(@as(?u64, 0), try e.parse(name, "0"));
+    try t.expectEqual(@as(?u64, 1), try e.parse(name, "1"));
+    try t.expect(!try e.value(bool, name, null, false));
+    for ([_][]const u8{ "", " ", "\t", " \t\r\n", " 1", "1 ", "2", "true" }) |raw| {
+        try t.expectError(error.InvalidEnvironment, e.parse(name, raw));
+        try t.expectError(error.InvalidEnvironment, e.value(bool, name, raw, false));
+        try t.expectError(error.InvalidEnvironment, e.checkScope(.cuda, Env{ .name = name, .raw = raw }));
+        const why = (try e.refusal(a, Env{ .name = name, .raw = raw }, all)).?;
+        defer a.free(why);
+        try t.expect(std.mem.startsWith(u8, why, name));
+    }
+}

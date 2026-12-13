@@ -89,6 +89,12 @@ test "qmmf skinny: eligibility bounds and bucket selection" {
 
     var up = w;
     try std.testing.expect(skinny.sharedSwigluEligible(4, w, up, 2048));
+    // Explicitly pinned weights (w.sk != 0) must keep the baseline qmmf slice order.
+    var pinned = w;
+    pinned.sk = 2;
+    try std.testing.expect(!skinny.eligible(1, pinned, 2048));
+    try std.testing.expect(!skinny.sharedSwigluEligible(4, pinned, up, 2048));
+    try std.testing.expect(!skinny.sharedSwigluEligible(4, w, pinned, 2048));
     up.n = 640;
     up.npad = 640;
     try std.testing.expect(!skinny.sharedSwigluEligible(4, w, up, 2048));
@@ -307,4 +313,103 @@ test "qmmf skinny: packBf16 uint4 addressing and FP32/BF16 GEMV + SwiGLU math ma
             try std.testing.expectEqual(ref_act, got_act);
         };
     }
+}
+
+test "qmmf skinny: Lane predecessor controls, explicit pins, and non-cluster plan/scratch bounds" {
+    const Seen = struct {
+        var ids: [8]usize = undefined;
+        var gz: [8]u32 = undefined;
+        var count: usize = 0;
+        fn launch(f: abi.Function, _: c_uint, _: c_uint, z: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            ids[count] = @intFromPtr(f.?);
+            gz[count] = z;
+            count += 1;
+            return 0;
+        }
+        fn launchEx(cfg: ?*const abi.LaunchConfig, f: abi.Function, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            ids[count] = @intFromPtr(f.?);
+            gz[count] = cfg.?.grid_z;
+            count += 1;
+            return 0;
+        }
+    };
+
+    var drv: Driver = undefined;
+    drv.api.cuLaunchKernel = Seen.launch;
+    drv.api.cuLaunchKernelEx = Seen.launchEx;
+    const st: Stream = .{ .d = &drv, .handle = null };
+    const mk = struct {
+        fn f(d: *const Driver, id: usize) Function {
+            return .{ .d = d, .handle = @ptrFromInt(id) };
+        }
+    }.f;
+
+    var lane: qmmf.Lane = undefined;
+    lane.clusters = false;
+    lane.pdl = false;
+    lane.fuse_split_n = 0;
+    lane.half_below = 0;
+    lane.quarter_below = 0;
+    lane.reduce_cols = null;
+    lane.bf16_narrow8 = null;
+    lane.bf16_narrow48_wk4 = null;
+    lane.bf16_narrow48_wk2 = null;
+    lane.bf16_prompt_k64 = null;
+    lane.prompt_sms = 0;
+    lane.skinny = null;
+    for (&lane.fns) |*set| set.* = @splat(mk(&drv, 10));
+    for (&lane.f32_fns) |*set| set.* = @splat(mk(&drv, 11));
+    for (&lane.reduce) |*f| f.* = mk(&drv, 12);
+    for (&lane.many) |*f| f.* = mk(&drv, 13);
+    lane.half = @splat(@splat(@splat(mk(&drv, 14))));
+    lane.quarter = @splat(@splat(mk(&drv, 15)));
+
+    const w: qmmf.Weight = .{ .mode = .bf16, .codes = 0x1000, .scales = 0, .n = 512, .k = 512, .npad = 512 };
+    const base_part = lane.partBytes(4, w);
+    try std.testing.expectEqual(@as(usize, 0), base_part);
+
+    // 1. Default-off (skinny == null) dispatches exclusively to predecessor lane.fns and lane.many.
+    Seen.count = 0;
+    try lane.matmulOut(st, 0x2000, 512, 4, w, 0x3000, .bf16, 0x4000);
+    try std.testing.expectEqualSlices(usize, &.{10}, Seen.ids[0..Seen.count]);
+
+    // 2. Loaded skinny with enable_na128=false (shared_fuse alone) preserves predecessor matmulOut/partBytes.
+    var sk: skinny.Set = .{
+        .mod = undefined,
+        .gemv_bf16 = @splat(@splat(mk(&drv, 200))),
+        .gemv_f32 = @splat(@splat(mk(&drv, 201))),
+        .reduce_bf16 = mk(&drv, 202),
+        .reduce_f32 = mk(&drv, 203),
+        .shared_swiglu = @splat(@splat(mk(&drv, 204))),
+        .shared_reduce = mk(&drv, 205),
+        .sm_count = 170,
+        .clusters = false,
+        .pdl = false,
+        .enable_na128 = false,
+    };
+    lane.skinny = sk;
+    try std.testing.expectEqual(base_part, lane.partBytes(4, w));
+    Seen.count = 0;
+    try lane.matmulOut(st, 0x2000, 512, 4, w, 0x3000, .bf16, 0x4000);
+    try std.testing.expectEqualSlices(usize, &.{10}, Seen.ids[0..Seen.count]);
+
+    // 3. Enabled skinny on !clusters enlarges Lane.partBytes to cover chooseSplitK (k=512 -> sk=4).
+    sk.enable_na128 = true;
+    lane.skinny = sk;
+    const want_skinny_part = sk.partBytes(4, w);
+    try std.testing.expectEqual(@as(usize, 4 * 4 * 512 * @sizeOf(f32)), want_skinny_part);
+    try std.testing.expect(lane.partBytes(4, w) >= want_skinny_part);
+    try std.testing.expectEqual(@as(usize, 2 * want_skinny_part), sk.sharedSwigluPartBytes(4, w, w, 512));
+
+    // 4. Explicitly pinned weight (w.sk != 0) bypasses enabled skinny and uses predecessor lane.fns with w.sk.
+    const w_pin = try qmmf.pinned(.{ .mode = .bf16, .codes = 0x1000, .scales = 0, .n = 512, .k = 2048, .npad = 512 }, 2);
+    Seen.count = 0;
+    try lane.matmulOut(st, 0x2000, 2048, 4, w_pin, 0x3000, .bf16, 0x4000);
+    try std.testing.expectEqualSlices(usize, &.{ 10, 12 }, Seen.ids[0..Seen.count]);
+    try std.testing.expectEqual(@as(u32, 2), Seen.gz[0]);
+
+    // 5. Cluster device reports 0 global partial bytes for both matmul and sharedSwiGLU.
+    sk.clusters = true;
+    try std.testing.expectEqual(@as(usize, 0), sk.partBytes(4, w));
+    try std.testing.expectEqual(@as(usize, 0), sk.sharedSwigluPartBytes(4, w, w, 512));
 }

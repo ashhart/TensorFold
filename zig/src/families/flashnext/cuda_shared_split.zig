@@ -19,7 +19,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const gate_w = native.shared[0].native orelse break :blk false;
                 const up_w = native.shared[1].native orelse break :blk false;
                 const sk_const = self.k.native_lane.skinny orelse break :blk false;
-                if (!cuda.qmmf_skinny.sharedSwigluEligible(n, gate_w, up_w, dims) or s.mixed % 16 != 0) break :blk false;
+                const need = sk_const.sharedSwigluPartBytes(n, gate_w, up_w, dims);
+                const fits = need == 0 or s.native_part == 0 or need <= 8 * n * dims * @sizeOf(f32);
+                if (!cuda.qmmf_skinny.sharedSwigluEligible(n, gate_w, up_w, dims) or s.mixed % 16 != 0 or !fits) break :blk false;
                 var sk = sk_const;
                 sk.pdl = self.k.pdl;
                 try sk.sharedSwiGLU(self.stream, s.mixed, dims, n, gate_w, up_w, s.shared_act, s.native_part);

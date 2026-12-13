@@ -49,13 +49,23 @@ pub const shared_swiglu_symbols = [_][2][:0]const u8{
 pub const shared_reduce_symbol: [:0]const u8 = "tf_qmmf_shared_swiglu_reduce";
 
 /// Default-off switch for skinny BF16 LDG.E.NA.128 warp-GEMV dispatch (`TF_QMMF_SKINNY_NA128=1`).
+pub fn enabled() !bool {
+    return @import("sys").environment.read(bool, env_skinny, false);
+}
+
+/// Convenience reader for callers that already validated the environment at startup.
 pub fn on() bool {
-    return @import("sys").environment.read(bool, "TF_QMMF_SKINNY_NA128", false) catch false;
+    return enabled() catch false;
 }
 
 /// Default-off switch for fused shared-expert gate+up+SwiGLU dispatch (`TF_FLASHNEXT_SHARED_FUSE=1`).
+pub fn sharedFuseEnabled() !bool {
+    return @import("sys").environment.read(bool, env_shared_fuse, false);
+}
+
+/// Convenience reader for Forms.resolve() after startup flashnext env validation.
 pub fn sharedFuseOn() bool {
-    return @import("sys").environment.read(bool, "TF_FLASHNEXT_SHARED_FUSE", false) catch false;
+    return sharedFuseEnabled() catch false;
 }
 
 pub fn bucketIndex(m: usize) usize {
@@ -81,7 +91,7 @@ pub fn chooseSplitK(n: usize, k: usize, sm_count: usize, clusters: bool, has_par
 
 pub fn eligible(m: usize, w: qmmf.Weight, ldx: usize) bool {
     if (m == 0 or m > max_m) return false;
-    if (w.mode != .bf16 or w.n == 0 or w.n > max_n) return false;
+    if (w.mode != .bf16 or w.sk != 0 or w.n == 0 or w.n > max_n) return false;
     if (w.k == 0 or w.k % qmmf.group != 0) return false;
     if (w.npad < w.n or w.npad % 128 != 0 or w.codes == 0) return false;
     if (m > 1 and (ldx < w.k or ldx % 8 != 0)) return false;
@@ -122,7 +132,7 @@ pub const Set = struct {
             .sm_count = 170,
             .clusters = capability_major >= 9,
             .pdl = pdl,
-            .enable_na128 = on(),
+            .enable_na128 = try enabled(),
         };
         inline for (0..4) |bi| inline for (0..2) |ci| {
             s.gemv_bf16[bi][ci] = try mod.function(gemv_bf16_symbols[bi][ci]);
@@ -140,6 +150,20 @@ pub const Set = struct {
 
     pub fn unload(s: *Set) void {
         s.mod.unload();
+    }
+
+    /// Partial scratch bytes needed by `matmul` on non-cluster devices, or 0 under DSMEM cluster reduction.
+    pub fn partBytes(s: *const Set, m: usize, w: qmmf.Weight) usize {
+        if (!eligible(m, w, w.k) or s.clusters) return 0;
+        const sk = chooseSplitK(w.n, w.k, s.sm_count, false, true);
+        return if (sk > 1) @as(usize, sk) * m * w.n * @sizeOf(f32) else 0;
+    }
+
+    /// Partial scratch bytes needed by `sharedSwiGLU` on non-cluster devices (2x for gate and up), or 0.
+    pub fn sharedSwigluPartBytes(s: *const Set, m: usize, gate: qmmf.Weight, up: qmmf.Weight, ldx: usize) usize {
+        if (!sharedSwigluEligible(m, gate, up, ldx) or s.clusters) return 0;
+        const sk = chooseSplitK(gate.n, gate.k, s.sm_count, false, true);
+        return if (sk > 1) @as(usize, sk) * 2 * m * gate.n * @sizeOf(f32) else 0;
     }
 
     pub fn matmul(s: *const Set, stream: Stream, x: u64, ldx: usize, m: usize, w: qmmf.Weight, y: u64, out: qmmf.Out, part: u64) !void {
