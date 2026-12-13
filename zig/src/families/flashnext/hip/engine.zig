@@ -1,4 +1,3 @@
-//! Flash Next on one HIP device: the kernels, a stream, the rank's weights, the host n-gram tables and the scratch.
 const std = @import("std");
 const hip = @import("hip");
 const core = @import("core");
@@ -22,10 +21,8 @@ pub const Options = struct {
     rank: usize = 0,
     world: usize = 1,
     group: ?hip.collective.Group = null,
-    /// The startup steps the ranks take together over the group's link (null: the engine's own).
     startup: ?*hip.Startup = null,
     policy: hip.Policy = .{},
-    /// Positions a stream holds at most (its prompt, reply and a window's rows).
     capacity: usize = 4096,
     /// Prompt rows a forward takes at most: a multiple of 64, so a prompt's bits do not depend on where it is cut.
     chunk: usize = 512,
@@ -181,6 +178,9 @@ pub const Engine = struct {
         // every weight is on the device now: only the n-gram rows a gather reads stay resident
         const live = try e.tables.spans(e.keep.allocator());
         e.ck.releaseExcept(live);
+        if (o.policy.head_screen and o.policy.kernels != .reference) {
+            e.weights.model.head_screen = try @import("head_screen.zig").build(gpa, &e.driver, &e.lib, e.stream, e.weights.model.head, &e.weights.buffers);
+        }
         e.arena = try hip.Arena.init(&e.driver, try e.fittedScratch());
         errdefer e.arena.deinit();
         if (exl3) if (e.weights.model.mtp) |*h| {
@@ -333,6 +333,7 @@ pub const Engine = struct {
             _ = try head_mod.run(o, true, &e.weights.model, &e.host, &hsegs, out.streams, ones);
         }
         _ = try e.logits(o, out.mixed, verify_rows);
+        try @import("head_screen.zig").reserveArena(o, &e.weights.model, verify_rows);
         // the peak, not what is left at the end: each layer hands its scratch back when it is done
         return counting.peak + (16 << 20);
     }
@@ -545,7 +546,7 @@ fn body(ctx: Body) anyerror!Done {
     const out = try forward.run(o, &e.weights.model, &e.host, ctx.segs, true, ctx.staged);
     var rows: usize = 0;
     for (ctx.segs) |g| rows += g.tokens.len;
-    const logits = try e.logits(o, out.mixed, rows);
+    const logits = try @import("head_screen.zig").roundLogits(e, o, out.mixed, rows);
     return .{ .out = out, .logits = logits, .used = e.arena.used };
 }
 
