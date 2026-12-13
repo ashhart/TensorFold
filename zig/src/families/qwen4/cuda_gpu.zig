@@ -198,6 +198,14 @@ pub fn Gpu(comptime C: type) type {
             return .{ .buffer = b, .len = b.len };
         }
         /// Group two compatible EXL3 projections. A refusal queues no work.
+        pub fn pairedExperts(g: *Self, arena: *Scratch, layer: usize, l: *const Model.Layer, x: Tensor, logits: Tensor) !?Tensor {
+            if (Exl3 == void or g.trace != null or g.profile != null) return null;
+            const e = if (g.exl3) |*v| v else return null;
+            if (e.lane == null or x.rows == 0 or x.rows > 16) return null;
+            const dense = l.dense orelse return null;
+            const router = l.shared_router orelse return null;
+            return e.parallel(g, arena, layer, dense, router, x, logits);
+        }
         pub fn projectPair(g: *Self, a: Model.Matrix, b: Model.Matrix, x: Tensor, ya: Tensor, yb: Tensor) !bool {
             if (Exl3 == void) return false;
             if (a.exl3_halves == 0 or b.exl3_halves == 0 or x.rows > 16) return false;

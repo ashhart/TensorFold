@@ -1,6 +1,7 @@
 //! One dense forward adapter owns tensor layout on both native backends; no host arithmetic substitutes a layer.
 const std = @import("std");
 const graph = @import("hybrid_graph");
+const moe = @import("moe_quant.zig");
 const cfg = @import("config.zig");
 const arena_ = @import("arena.zig");
 const Profile = @import("profile.zig").Profile;
@@ -542,6 +543,7 @@ pub fn Ops(comptime G: type) type {
         pub fn routedWithLogits(o: *Self, layer: usize, x: Tensor, logits: Tensor) !Tensor {
             if (!@hasDecl(G, "expertsForward")) return error.Qwen4RoutedLayer;
             const l = o.model.layers[layer];
+            if (@hasDecl(G, "pairedExperts") and o.trace == null) if (try o.gpu.pairedExperts(o.scratch, layer, &l, x, logits)) |y| return y;
             const shared_gate = try o.project(l.shared_router orelse return error.Qwen4RoutedLayer, x);
             try o.at(.shared_expert);
             const shared = if (l.dense) |dense| blk: {
@@ -561,7 +563,6 @@ pub fn Ops(comptime G: type) type {
             const weights = try o.take(x.rows, top);
             const expert_out = try o.take(x.rows, top * x.width);
             const acts = try o.take(x.rows, top * o.model.c.intermediate);
-            const moe = @import("moe_quant.zig");
             try moe.geometry(o.model.c);
             try moe.shape(x, x.rows, o.model.c.hidden, .bf16);
             try moe.shape(logits, x.rows, moe.experts, .bf16);
@@ -577,7 +578,6 @@ pub fn Ops(comptime G: type) type {
             const top = o.model.c.top_k;
             const expert_out = try o.take(x.rows, top * x.width);
             const acts = try o.take(x.rows, top * o.model.c.intermediate);
-            const moe = @import("moe_quant.zig");
             try moe.geometry(o.model.c);
             try moe.shape(x, x.rows, o.model.c.hidden, .bf16);
             try moe.shape(picks, x.rows, top, .i32);
