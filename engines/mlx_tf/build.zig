@@ -88,6 +88,16 @@ pub fn build(b: *std.Build) void {
     mla_tests.root_module.addImport("mla_published_fixture", mla_fixture);
     b.step("test-mla-host", "Check split-MLA assembly before device upload").dependOn(&b.addRunArtifact(mla_tests).step);
 
+    const hint8pc_fixture = b.createModule(.{ .root_source_file = b.path("../../zig/hint8pc_golden_fixture.zig") });
+    const hint8pc_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/tfh8pc_parity_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    }), .filters = if (test_filter) |filter| &.{filter} else &.{} });
+    hint8pc_tests.root_module.addImport("hint8pc_golden_fixture", hint8pc_fixture);
+    b.step("test-hint8pc-host", "Check HINT8-PC codec bit-parity with refract golden vectors without Metal").dependOn(&b.addRunArtifact(hint8pc_tests).step);
+
     const config_parse_test = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/config_json_test.zig"),
         .target = b.graph.host,
