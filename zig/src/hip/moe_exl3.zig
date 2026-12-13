@@ -36,16 +36,22 @@ pub fn run(o: Ops, kind: Kind, r: Routed, s: Stacks, x: Tensor, rows: usize) ops
 
 /// down(silu(gate) * up) for each pair (input row p / x_div, expert ids[p]): (pairs, D) fp32.
 fn set(o: Ops, e: Set, x: Tensor, ids: u64, pairs: usize, x_div: usize) ops.Error!u64 {
+    return (try stages(o, e, x, ids, pairs, x_div)).down;
+}
+
+pub const Stages = struct { gate_up: u64, activation: Tensor, down: u64 };
+/// Borrowed boundaries for the exact same-backend serial contract; valid until the arena is reused.
+pub fn stages(o: Ops, e: Set, x: Tensor, ids: u64, pairs: usize, x_div: usize) ops.Error!Stages {
     const w: usize = e.gate.n;
     if (e.up.n != w or e.down.k != w) return error.BadShape;
     // gate and up side by side in a pair's row, as tf_moe_act reads them
     const both = try o.arena.of(f32, pairs * 2 * w);
     try exl3.routed(o, x, x_div, e.gate, ids, pairs, both, 2 * w);
     try exl3.routed(o, x, x_div, e.up, ids, pairs, both + w * 4, 2 * w);
-    // the activation in fp16, the dtype EXL3's reference holds it in
+    // The candidate uses FP16 here; checkpoint qualification must establish this activation boundary.
     const act: Tensor = .{ .ptr = try o.arena.take(pairs * w * 2), .kind = .f16 };
     try o.moeAct(both, act, pairs, w, 0);
     const y = try o.arena.of(f32, pairs * e.down.n);
     try exl3.routed(o, act, 1, e.down, ids, pairs, y, e.down.n);
-    return y;
+    return .{ .gate_up = both, .activation = act, .down = y };
 }
