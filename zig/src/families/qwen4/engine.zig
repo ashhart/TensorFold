@@ -466,6 +466,7 @@ pub fn Engine(comptime G: type) type {
         pub fn keepFeatureSet(e: *Self, taps: []const u32, readout: bool) !void {
             if (taps.len > e.taps.len or (readout and taps.len == 0)) return error.Qwen4FeatureTaps;
             for (taps, 0..) |layer, i| if (layer >= e.c.layers or (i > 0 and layer <= taps[i - 1])) return error.Qwen4FeatureTaps;
+            if (comptime G.kind == .metal) if (readout) return error.Qwen4MetalReadoutUnsupported;
             // A partially allocated set can resume only with its original plane strides.
             if (e.features or (e.slots.len > 0 and e.slots[0].rows != null)) {
                 if (readout != e.tap_readout or !std.mem.eql(u32, e.tapLayers(), taps)) return error.Qwen4FeatureTaps;
