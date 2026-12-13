@@ -245,10 +245,18 @@ pub const Stages = struct {
             if (s.reduce.?.broken()) return error.PairFailed;
             e.barrier();
         }
+        // ANE slices run the shared columns; the GPU adds its remaining columns. Hoisted so the norm's
+        // fused branch can tell whether the post-norm row also feeds the ANE share below.
+        const shared = if (m.ane) |sh| m.kernels.prompt and s.rows <= sh.capacity() else false;
+        var fused_nrm = false;
         if (m.config.mhc_roles[index] != .none) {
             try @import("loop.zig").postMhcMid(&m.mhc.?, &m.kernels, m.config, layer, m.weights.mhc[m.config.exec_phys[index]], f, s.rows, e);
         } else {
-            try m.kernels.normShift(e, t.at(s.hidden, h), t.at(f.get(.output), h), wts.ref(layer.post_norm), f.get(.eps), t.dims, t.at(s.residual, h), t.at(f.get(.input), h), t.sums(f.get(.sums)), h, t.n, m.config.shift_norms);
+            // post_norm's only dense-path reader is gate_up: tf_sq_nrm stages the norm inside its scalar
+            // GEMV (and writes the combined residual), deleting the norm dispatch and its barrier edge.
+            fused_nrm = !shared and layer.moe == null and s.reduce == null and
+                try m.kernels.nrmQuant(e, layer.gu, t.at(s.hidden, h), t.at(f.get(.output), h), wts.ref(layer.post_norm), f.get(.eps), t.at(s.residual, h), t.at(f.get(.mixed), layer.gu.n), h, t.n, m.config.shift_norms);
+            if (!fused_nrm) try m.kernels.normShift(e, t.at(s.hidden, h), t.at(f.get(.output), h), wts.ref(layer.post_norm), f.get(.eps), t.dims, t.at(s.residual, h), t.at(f.get(.input), h), t.sums(f.get(.sums)), h, t.n, m.config.shift_norms);
             e.barrier();
             std.mem.swap(Ref, &s.hidden, &s.residual);
             if (stage_planes.on) try stage_planes.record(s.model.glue, e, .{ .mixer = index }, s.hidden, s.rows);
@@ -266,7 +274,6 @@ pub const Stages = struct {
         var glu_done = false;
         // No ANE share on a pair (a rank's MLP columns are the GPU's); the assert keeps the branches from disagreeing.
         std.debug.assert(s.reduce == null or m.ane == null);
-        const shared = if (m.ane) |sh| m.kernels.prompt and s.rows <= sh.capacity() else false;
         if (if (shared) m.ane else null) |share| {
             // ANE slices run the shared columns; the GPU adds its remaining columns.
             const used: u32 = (s.rows + ane_mlp.width - 1) / ane_mlp.width;
@@ -295,7 +302,7 @@ pub const Stages = struct {
             return;
         } else {
             const in_sums: @import("quant_gpu.zig").Sums = .{ .ref = t.sums(f.get(.sums)), .stride = sums(f, .sums, s.rows).stride };
-            try m.kernels.quant(e, layer.gu, t.at(f.get(.input), h), in_sums, t.dims, t.at(f.get(.mixed), layer.gu.n), t.n);
+            if (!fused_nrm) try m.kernels.quant(e, layer.gu, t.at(f.get(.input), h), in_sums, t.dims, t.at(f.get(.mixed), layer.gu.n), t.n);
             e.barrier();
             glu_done = s.reduce == null and try m.kernels.gluDown(e, layer.down, t.at(f.get(.mixed), layer.gu.n), t.at(up, layer.gu.n), t.at(f.get(.output), h), width, t.n);
             if (!glu_done) {

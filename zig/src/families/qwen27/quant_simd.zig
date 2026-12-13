@@ -102,6 +102,73 @@ pub fn gluTwin(k: anytype, m: row.simd.Matrix, width: u32) !bool {
     return ok;
 }
 
+/// Checks tf_sq_nrm's staged norm_xs row against `normShift` + the scalar twin once per [n, k, shift].
+pub fn nrmTwin(k: anytype, m: row.simd.Matrix, width: u32, shift: bool) !bool {
+    const key = .{ m.n, m.k, @intFromBool(shift) };
+    if (k.nrm_twins.get(key)) |ok| return ok;
+    const ok = try nrmExact(k, m, width, shift);
+    if (!ok) std.log.info("qwen27: {d}x{d} keeps the norm dispatch (the fused nrm scalar's bits differ on this chip)", .{ m.n, m.k });
+    try k.nrm_twins.put(k.allocator, key, ok);
+    return ok;
+}
+
+/// normShift + tf_sq_scalar vs tf_sq_nrm on one H + R pair, at 1 and 2 rows: OUT and HO must match exactly.
+fn nrmExact(k: anytype, m: row.simd.Matrix, width: u32, shift: bool) !bool {
+    if (k.simd == null) k.simd = try row.simd.Pipelines.load(k.device);
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    const hbuf = try k.device.buffer(4 * width * 2, mtl.ResourceOptions.shared);
+    defer hbuf.deinit();
+    const rbuf = try k.device.buffer(4 * width * 2, mtl.ResourceOptions.shared);
+    defer rbuf.deinit();
+    const wt = try k.device.buffer(width * 2, mtl.ResourceOptions.shared);
+    defer wt.deinit();
+    var prng = std.Random.DefaultPrng.init(0x51d_0006);
+    for (hbuf.slice(u16, 4 * width)) |*v| v.* = @truncate(@as(u32, @bitCast(prng.random().float(f32) * 2 - 1)) >> 16);
+    for (rbuf.slice(u16, 4 * width)) |*v| v.* = @truncate(@as(u32, @bitCast(prng.random().float(f32) * 0.5)) >> 16);
+    for (wt.slice(u16, width)) |*v| v.* = @truncate(@as(u32, @bitCast(prng.random().float(f32))) >> 16);
+    const eps = try k.device.buffer(4, mtl.ResourceOptions.shared);
+    defer eps.deinit();
+    eps.slice(f32, 1)[0] = 1e-6;
+    const dims = try k.device.buffer(8, mtl.ResourceOptions.shared);
+    defer dims.deinit();
+    const xs = try k.device.buffer(@max(64, 2 * gpu.padded(2) * (width / 64) * 4), mtl.ResourceOptions.shared);
+    defer xs.deinit();
+    var hos: [2]mtl.Buffer = undefined;
+    var xos: [2]mtl.Buffer = undefined;
+    var outs: [2]mtl.Buffer = undefined;
+    for (&hos, &xos, &outs) |*ho, *xo, *o| {
+        ho.* = try k.device.buffer(4 * width * 2, mtl.ResourceOptions.shared);
+        xo.* = try k.device.buffer(4 * width * 2, mtl.ResourceOptions.shared);
+        o.* = try k.device.buffer(4 * m.n * 2, mtl.ResourceOptions.shared);
+    }
+    defer for (hos, xos, outs) |ho, xo, o| { ho.deinit(); xo.deinit(); o.deinit(); };
+    const queue = try k.device.queue();
+    defer queue.deinit();
+    for ([_]usize{ 1, 2 }) |rows| {
+        dims.slice(i32, 2)[0] = @intCast(rows);
+        dims.slice(i32, 2)[1] = @intCast(gpu.padded(@intCast(rows)));
+        const cb = queue.commandBuffer();
+        const e = cb.compute(.serial);
+        try k.normShift(e, .{ .buffer = hbuf, .offset = 0 }, .{ .buffer = rbuf, .offset = 0 }, .{ .buffer = wt, .offset = 0 }, .{ .buffer = eps, .offset = 0 }, .{ .buffer = dims, .offset = 0 }, .{ .buffer = hos[0], .offset = 0 }, .{ .buffer = xos[0], .offset = 0 }, .{ .buffer = xs, .offset = 0 }, width, @intCast(rows), shift);
+        e.barrier();
+        row.simd.encode(e, try row.simd.call(&k.simd.?, m.n, m.k, rows, true, false, 0), m, xos[0], 0, outs[0], 0);
+        e.barrier();
+        row.simd.encodeNrm(e, try row.simd.callNrm(&k.simd.?, m.n, m.k, rows, 0, shift), m, hbuf, 0, outs[1], 0, rbuf, 0, wt, 0, eps, 0, hos[1], 0);
+        e.end();
+        cb.commit();
+        cb.wait();
+        if (cb.failure()) |why| {
+            std.log.err("simd_qmm nrm check: {s}", .{why});
+            return error.SimdCheckFailed;
+        }
+        if (!std.mem.eql(u16, outs[0].slice(u16, rows * m.n), outs[1].slice(u16, rows * m.n))) return false;
+        if (!std.mem.eql(u16, hos[0].slice(u16, rows * width), hos[1].slice(u16, rows * width))) return false;
+    }
+    return true;
+}
+
+
 /// mlp + tf_sq_scalar vs tf_sq_glu on one gate|up row pair, at 1 and 2 rows.
 fn gluExact(k: anytype, m: row.simd.Matrix, width: u32) !bool {
     if (k.simd == null) k.simd = try row.simd.Pipelines.load(k.device);
