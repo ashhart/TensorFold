@@ -1,5 +1,6 @@
 //! CUDA dispatch and failure cleanup on a mock driver.
-test "Qwen4 EXL3 production path: fallback, rollback, and side launch refusal" {
+const Failure = enum { none, stream, persistent };
+fn cleanupCase(mode: Failure) !void {
     const t = @import("std").testing;
     const family = @import("qwen4").family;
     const C = @import("cuda");
@@ -8,6 +9,9 @@ test "Qwen4 EXL3 production path: fallback, rollback, and side launch refusal" {
     const M = family.model.Model(G.Storage);
     const probe = struct {
         var step: usize = 0;
+        var failure: Failure = .none;
+        var contexts: usize = 0;
+        var freed: usize = 0;
         fn record(_: C.abi.Event, st: C.abi.Stream) callconv(.c) C.abi.Result {
             @import("std").debug.assert(@intFromPtr(st) == 1 and step == 0);
             step += 1;
@@ -24,8 +28,20 @@ test "Qwen4 EXL3 production path: fallback, rollback, and side launch refusal" {
             return C.abi.error_not_ready;
         }
         fn sync(st: C.abi.Stream) callconv(.c) C.abi.Result {
+            if (@intFromPtr(st) == 1) return 0;
             @import("std").debug.assert(@intFromPtr(st) == 2 and step == 3);
             step += 1;
+            return if (failure == .none) 0 else C.abi.error_not_ready;
+        }
+        fn contextSync() callconv(.c) C.abi.Result {
+            contexts += 1;
+            return if (failure == .persistent) C.abi.error_not_ready else 0;
+        }
+        fn bind(_: C.abi.Context) callconv(.c) C.abi.Result {
+            return 0;
+        }
+        fn free(_: C.abi.DevicePtr) callconv(.c) C.abi.Result {
+            freed += 1;
             return 0;
         }
     };
@@ -34,7 +50,21 @@ test "Qwen4 EXL3 production path: fallback, rollback, and side launch refusal" {
     drv.api.cuStreamWaitEvent = probe.wait;
     drv.api.cuLaunchKernel = probe.launch;
     drv.api.cuStreamSynchronize = probe.sync;
-    var backend: G.Storage = .{ .driver = &drv, .stream = .{ .d = &drv, .handle = @ptrFromInt(1) } };
+    drv.api.cuCtxSynchronize = probe.contextSync;
+    drv.api.cuCtxSetCurrent = probe.bind;
+    drv.api.cuMemFree_v2 = probe.free;
+    probe.step = 0;
+    probe.contexts = 0;
+    probe.freed = 0;
+    probe.failure = mode;
+    const old_source = C.copy_source.current();
+    const old_launch = C.launch.currentContext();
+    defer {
+        C.copy_source.setCurrent(old_source);
+        C.launch.setCurrentContext(old_launch);
+    }
+    var context: C.Context = .{ .d = &drv, .device = 0, .handle = @ptrFromInt(0xd00) };
+    var backend: G.Storage = .{ .driver = &drv, .context = &context, .stream = .{ .d = &drv, .handle = @ptrFromInt(1) } };
     const buffer: C.DeviceBuffer = .{ .d = &drv, .len = 1 << 20, .ptr = 0x1000 };
     var scratch: S = .{ .backend = &backend, .buffer = buffer, .capacity = buffer.len };
     var cfg: family.Config = undefined;
@@ -77,6 +107,29 @@ test "Qwen4 EXL3 production path: fallback, rollback, and side launch refusal" {
     l.dense.?.up.exl3_halves = 12;
     try t.expectError(error.NotReady, g.pairedExperts(&scratch, 0, &l, x, scores));
     try t.expectEqual(4, probe.step);
+    if (mode == .stream) try t.expectEqual(@as(usize, 1), probe.contexts);
+    if (mode == .persistent) {
+        const retained = scratch.used;
+        try t.expectError(error.Qwen4UnprovedCompletion, backend.drain());
+        try t.expectError(error.Qwen4UnprovedCompletion, scratch.rewind(at));
+        try t.expectError(error.Qwen4UnprovedCompletion, scratch.take(1, 1, .bf16));
+        try t.expectError(error.Qwen4UnprovedCompletion, scratch.close());
+        try t.expectError(error.Qwen4UnprovedCompletion, g.pairedExperts(&scratch, 0, &l, x, scores));
+        try t.expectError(error.Qwen4UnprovedCompletion, g.close());
+        try t.expectEqual(retained, scratch.used);
+        try t.expectEqual(@as(usize, 0), probe.freed);
+        try t.expectEqual(@as(usize, 1), probe.contexts);
+        try t.expectEqual(4, probe.step);
+    }
+}
+test "Qwen4 EXL3 production path: fallback, rollback, and side launch refusal" {
+    try cleanupCase(.none);
+}
+test "Qwen4 EXL3 production path: failed stream completion uses checked owning-context fallback" {
+    try cleanupCase(.stream);
+}
+test "Qwen4 EXL3 production path: persistent cleanup failure retains scratch and weights" {
+    try cleanupCase(.persistent);
 }
 
 test "Qwen4 EXL3 compile actual load and close" {
