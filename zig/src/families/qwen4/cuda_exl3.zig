@@ -257,6 +257,7 @@ pub fn Weights(comptime C: type) type {
 
         /// Only the routed slots move. The caller's stream owns every projection, the activation and the final mix.
         pub fn parallel(s: *Self, g: anytype, arena: anytype, layer: usize, d: anytype, sr: anytype, x: anytype, logits: anytype) !?@TypeOf(x) {
+            try g.backend.checkHealthy();
             const rows = x.rows;
             if (s.items != null and rows >= serving_rows) return null;
             const width = g.c.intermediate;
@@ -288,9 +289,11 @@ pub fn Weights(comptime C: type) type {
             const picks = try arena.take(rows, g.c.top_k, .i32);
             const weights = try arena.take(rows, g.c.top_k, .bf16);
             const stream = g.backend.stream;
-            const side = s.lane.?;
+            const side = &s.lane.?;
+            errdefer side.drain(g.backend) catch {
+                g.backend.poison();
+            };
             try side.fork(stream);
-            errdefer side.drain();
             const w = try s.routeSlots(side.stream, layer, x, logits, picks, weights);
             try side.signal();
             try g.project(sr, x, gate_score);

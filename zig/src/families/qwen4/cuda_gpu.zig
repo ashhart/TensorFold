@@ -143,6 +143,7 @@ pub fn Gpu(comptime C: type) type {
             try g.experts.?.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
         }
         fn drop(g: *Self) void {
+            g.backend.checkHealthy() catch @panic("CUDA completion unproved; owner retained");
             if (Exlr8 != void) if (g.exlr8) |*e| e.deinit();
             if (Routed != void) if (g.experts) |*e| e.deinit();
             if (Tfp6 != void) if (g.tfp6) |*e| e.deinit();
@@ -199,6 +200,7 @@ pub fn Gpu(comptime C: type) type {
         }
         /// Group two compatible EXL3 projections. A refusal queues no work.
         pub fn pairedExperts(g: *Self, arena: *Scratch, layer: usize, l: *const Model.Layer, x: Tensor, logits: Tensor) !?Tensor {
+            try g.backend.checkHealthy();
             if (Exl3 == void or g.trace != null or g.profile != null) return null;
             const e = if (g.exl3) |*v| v else return null;
             if (e.lane == null or x.rows == 0 or x.rows > 16) return null;
