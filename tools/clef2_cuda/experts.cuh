@@ -1,0 +1,249 @@
+#pragma once
+#include "common.cuh"
+
+namespace clef {
+namespace expert_detail {
+__device__ inline float f(B x) { return __bfloat162float(x); }
+__device__ inline float round_bf(float x) { return f(__float2bfloat16_rn(x)); }
+__device__ inline float sigmoid(float x) { return round_bf(1.0f / (1.0f + expf(-x))); }
+__device__ inline float silu(float x) { return round_bf(x / (1.0f + expf(-x))); }
+
+// The RMS reduction uses four independent accumulators per thread, then a descending tree.
+__global__ void normalize(const float* h, const B* scale, float* norm, B* projected, bool first) {
+    const int base = blockIdx.x * 2048;
+    const int t = threadIdx.x;
+    float acc[4] = {};
+    for (int j = t * 4; j < 2048; j += blockDim.x * 4) {
+        const auto x = *reinterpret_cast<const float4*>(h + base + j);
+        acc[0] += __fmul_rn(x.x, x.x);
+        acc[1] += __fmul_rn(x.y, x.y);
+        acc[2] += __fmul_rn(x.z, x.z);
+        acc[3] += __fmul_rn(x.w, x.w);
+    }
+    float ss = acc[0] + acc[1] + acc[2] + acc[3];
+    __shared__ float sums[128];
+    sums[t] = ss;
+    for (int d = blockDim.x / 2; d; d /= 2) {
+        __syncthreads();
+        if (t < d) sums[t] += sums[t + d];
+    }
+    __syncthreads();
+    const float inv = rsqrtf(sums[0] / 2048.0f + 1e-6f);
+    for (int j = t; j < 2048; j += blockDim.x) {
+        const int i = base + j;
+        const float a = __fmul_rn(h[i], inv) * (1.0f + f(scale[i % 8192]));
+        norm[i] = first ? round_bf(a) : a;
+        projected[i] = __float2bfloat16_rn(a);
+    }
+}
+
+__global__ void activate(B* low, B* inject, int n) {
+    const int i = blockIdx.x * 256 + threadIdx.x;
+    low[i] = silu(f(low[i]) * 0.25f);
+    if (inject && i < n * 4) inject[i] = 2 * sigmoid(f(inject[i]) * 0.25f);
+}
+
+template<class Out>
+__global__ void combine(const B* high, const float* norm, Out* out, bool first) {
+    const int i = blockIdx.x * 256 + threadIdx.x;
+    const int base = (i / 2048) * 8192 + i % 2048;
+    float sum = 0;
+    #pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const int k = base + j * 2048;
+        const float product = __fmul_rn(sigmoid(f(high[k])), norm[k]);
+        sum += first ? round_bf(product) : product;
+    }
+    out[i] = first ? round_bf(sum * 0.25f) : sum * 0.25f;
+}
+
+__global__ void gated(const B* gate, const B* up, B* out, int stride) {
+    const int j = blockIdx.x * 512 + threadIdx.x;
+    const int i = blockIdx.x * stride + threadIdx.x;
+    out[j] = silu(f(gate[i])) * f(up[i]);
+}
+
+// One warp per row. Keep the lower index when equal logits meet the top-eight cutoff.
+__global__ void route(const B* logits, int* ids, B* weights, int* counts) {
+    const int row = blockIdx.x, lane = threadIdx.x;
+    float p[8], hi = -INFINITY;
+    #pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        p[i] = f(logits[row * 256 + lane + i * 32]);
+        hi = fmaxf(hi, p[i]);
+    }
+    for (int d=16; d; d/=2) hi = fmaxf(hi, __shfl_xor_sync(0xffffffff, hi, d));
+    float total = 0;
+    #pragma unroll
+    for (int i=0; i<8; ++i) {
+        p[i] = expf(p[i] - hi);
+        total += p[i];
+    }
+    for (int d=16; d; d/=2) total += __shfl_xor_sync(0xffffffff, total, d);
+    float selected = 0;
+    int expert = -1;
+    for (int k=0; k<8; ++k) {
+        float best = -1;
+        int id = -1;
+        #pragma unroll
+        for (int i=0; i<8; ++i) {
+            if (p[i] > best) { best=p[i]; id=lane + i*32; }
+        }
+        for (int d=16; d; d/=2) {
+            float v=__shfl_xor_sync(0xffffffff, best, d);
+            int idx=__shfl_xor_sync(0xffffffff, id, d);
+            if (v>best || (v==best && idx<id)) { best=v; id=idx; }
+        }
+        if (lane==k) {
+            selected = best / total;
+            expert = id;
+            atomicAdd(counts + id, 1);
+        }
+        if (lane==(id&31)) p[id>>5] = -1;
+    }
+    // CUDA topk gathers strictly larger values in input order, then cutoff ties,
+    // then sorts a padded warp. The padding determines the order of three-way ties.
+    const float cutoff = __shfl_sync(0xffffffff, selected, 7);
+    const int key = expert + (selected == cutoff ? 256 : 0);
+    int rank = 0;
+    #pragma unroll
+    for (int i=0; i<8; ++i) rank += __shfl_sync(0xffffffff, key, i) < key;
+    __shared__ float values[8];
+    __shared__ int experts[8];
+    if (lane<8) {
+        values[rank] = selected;
+        experts[rank] = expert;
+    }
+    __syncwarp();
+    selected = lane<8 ? values[lane] : -1;
+    expert = lane<8 ? experts[lane] : -1;
+    for (int size=2; size<=32; size*=2) {
+        for (int gap=size/2; gap; gap/=2) {
+            const float other = __shfl_xor_sync(0xffffffff, selected, gap);
+            const int id = __shfl_xor_sync(0xffffffff, expert, gap);
+            const bool swap = (lane & gap) ? other <= selected : selected <= other;
+            if (swap != bool(lane & size)) { selected=other; expert=id; }
+        }
+    }
+    if (lane >= 8) return;
+    float norm=selected;
+    for (int d=4; d; d/=2) norm += __shfl_down_sync(255, norm, d, 8);
+    norm=__shfl_sync(255, norm, 0);
+    ids[row*8+lane] = expert;
+    weights[row*8+lane] = selected / norm;
+}
+
+// Match the stable expert sort. The position in an expert's matrix can affect
+// the rounding of rows that fall into the GEMM's partial tiles.
+__global__ void positions(const int* ids, const int* offsets, int* position, int pairs) {
+    const int expert=blockIdx.x, lane=threadIdx.x;
+    int next=offsets[expert];
+    for(int base=0; base<pairs; base+=32) {
+        int i=base+lane;
+        bool hit=i<pairs && ids[i]==expert;
+        unsigned mask=__ballot_sync(0xffffffff,hit);
+        if(hit) position[i]=next+__popc(mask & ((1u<<lane)-1));
+        next+=__popc(mask);
+    }
+}
+
+__global__ void gather(const B* x, const int* position, B* rows) {
+    const int pair = blockIdx.x, dst=position[pair];
+    for (int i = threadIdx.x; i < 2048; i += blockDim.x)
+        rows[dst*2048+i] = x[(pair/8)*2048+i];
+}
+
+// Decode one 32x32 packed tile per block into the reusable per-expert matrix.
+__global__ void unpack(const B* src, B* dst, int k) {
+    const int r=blockIdx.x/(k/32)*32+threadIdx.x/8;
+    const int c=blockIdx.x%(k/32)*32+4*(threadIdx.x%8);
+    const int idx=blockIdx.x*1024 + ((r%32)*4+c%16/4)*8 + (c%32/16)*4;
+    *reinterpret_cast<uint2*>(dst+r*k+c) = *reinterpret_cast<const uint2*>(src+idx);
+}
+
+template<class Out>
+__global__ void reduce(const B* routed, const B* weights, const int* position,
+                       const B* shared, const B* gate, Out* out) {
+    const int i=blockIdx.x*256+threadIdx.x;
+    const int row=i/2048;
+    float acc[4]={};
+    #pragma unroll
+    for(int j=0; j<8; ++j) {
+        const int pair = row*8+j;
+        acc[j%4] += round_bf(f(routed[position[pair]*2048+i%2048]) * f(weights[pair]));
+    }
+    const float sum = round_bf(acc[0]+acc[1]+acc[2]+acc[3]);
+    out[i] = sum + round_bf(sigmoid(f(gate[row])) * f(shared[i]));
+}
+} // namespace expert_detail
+
+template<class Out>
+inline void mix(Ctx& c,const Weights& w,const float* h,Out* out,B* inject,int n,
+                const std::string& prefix,bool first) {
+    namespace ex=expert_detail;
+    auto* norm=c.alloc<float>(n*8192);
+    auto* projections=c.alloc<B>(n*8192);
+    auto* low=c.alloc<B>(n*256);
+    auto* high=c.alloc<B>(n*8192);
+    ex::normalize<<<n*4,n==1?128:n<4?64:32>>>(h,w(prefix+"hc_norm.weight"),norm,projections,first);
+    c.linear(projections,w(prefix+"input_mix_weight_down.weight"),low,n,256,8192);
+    if(inject) c.linear(projections,w(prefix+"block_inject_weight.weight"),inject,n,4,8192);
+    ex::activate<<<n,256>>>(low,inject,n);
+    c.linear(low,w(prefix+"input_mix_weight_up.weight"),high,n,8192,256);
+    ex::combine<<<n*8,256>>>(high,norm,out,first);
+    CUDA_TRY(cudaGetLastError());
+}
+
+template<class Out>
+inline void moe(Ctx& c,const Weights& w,const B* x,Out* out,int n) {
+    namespace ex=expert_detail;
+    auto* shared=c.alloc<B>(n*2048);
+    auto* gate=c.alloc<B>(n);
+    auto* logits=c.alloc<B>(n*256);
+    auto* weights=c.alloc<B>(n*8);
+    auto* ids=c.alloc<int>(n*8);
+    auto* position=c.alloc<int>(n*8);
+    auto* offsets=c.alloc<int>(256);
+    CUDA_TRY(cudaMemsetAsync(offsets,0,256*sizeof(int)));
+    c.linear(x,w("mlp.gate.weight"),logits,n,256,2048);
+    ex::route<<<n,32>>>(logits,ids,weights,offsets);
+    int counts[256];
+    CUDA_TRY(cudaMemcpy(counts,offsets,sizeof(counts),cudaMemcpyDeviceToHost));
+    int starts[256], width=0, total=0;
+    for(int i=0;i<256;++i) {
+        starts[i]=total;
+        total+=counts[i];
+        width=std::max(width,counts[i]);
+    }
+    CUDA_TRY(cudaMemcpy(offsets,starts,sizeof(starts),cudaMemcpyHostToDevice));
+    auto* rows=c.alloc<B>(n*8*2048);
+    ex::positions<<<256,32>>>(ids,offsets,position,n*8);
+    ex::gather<<<n*8,256>>>(x,position,rows);
+    c.linear(x,w("mlp.shared_expert_gate.weight"),gate,n,1,2048);
+    auto* a=c.alloc<B>(n*512);
+    auto* b=c.alloc<B>(n*512);
+    c.linear(x,w("mlp.shared_expert.gate_proj.weight"),a,n,512,2048);
+    c.linear(x,w("mlp.shared_expert.up_proj.weight"),b,n,512,2048);
+    ex::gated<<<n,512>>>(a,b,a,512);
+    c.linear(a,w("mlp.shared_expert.down_proj.weight"),shared,n,2048,512);
+    const std::string u="mlp.experts.gate_up_proj", d="mlp.experts.down_proj";
+    const B* up=w(u), *down=w(d);
+    const bool pu=w.packed(u), pd=w.packed(d);
+    B* decoded=(pu||pd)?c.alloc<B>(1024*2048):nullptr;
+    auto* product=c.alloc<B>(width*1024);
+    auto* act=c.alloc<B>(width*512);
+    for(int i=0;i<256;++i) {
+        if(!counts[i]) continue;
+        B* input=rows+starts[i]*2048;
+        const B* ug=up+i*1024*2048;
+        const B* dn=down+i*512*2048;
+        if(pu) ex::unpack<<<2048,256>>>(ug,decoded,2048);
+        c.linear(input,pu?decoded:ug,product,counts[i],1024,2048);
+        ex::gated<<<counts[i],512>>>(product,product+512,act,1024);
+        if(pd) ex::unpack<<<1024,256>>>(dn,decoded,512);
+        c.linear(act,pd?decoded:dn,input,counts[i],2048,512);
+    }
+    ex::reduce<<<n*8,256>>>(rows,weights,position,shared,gate,out);
+    CUDA_TRY(cudaGetLastError());
+}
+} // namespace clef
