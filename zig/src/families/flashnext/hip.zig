@@ -59,4 +59,8 @@ test {
     _ = @import("hip/tree.zig");
     _ = @import("hip/facts.zig");
     _ = @import("hip/costs.zig");
+    _ = @import("hip/anchor.zig");
+    _ = @import("hip/gdn_batch.zig");
+    _ = @import("hip/qsa_batch.zig");
+    _ = @import("hip/ple_layer.zig");
 }

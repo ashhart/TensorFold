@@ -14,6 +14,7 @@ pub const mixers = flashnext_mod.mixers;
 pub const model = flashnext_mod.model;
 
 const hipmod = @import("root.zig");
+pub const launches = hipmod.launches;
 pub const Launcher = hipmod.Launcher;
 pub const Runtime = hipmod.Runtime;
 pub const Context = hipmod.Context;
@@ -95,6 +96,8 @@ test {
     _ = @import("kernel_tests/moe_live.zig");
     _ = @import("kernel_tests/flashnext_sparse.zig");
     _ = @import("kernel_tests/flashnext_kv_pages.zig");
+    _ = @import("kernel_tests/flashnext_decode_gdn.zig");
+    _ = @import("kernel_tests/flashnext_decode_batch.zig");
     _ = @import("kernel_tests/nemotron/moe.zig");
     _ = @import("kernel_tests/nemotron/pick.zig");
     _ = @import("kernel_tests/nemotron/attention.zig");
