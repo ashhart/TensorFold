@@ -423,9 +423,22 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             var m: Head = .{ .o = &o, .d = d, .input = input, .finish = finish };
             var ls: [1]graph.Layer = undefined;
             const geometry = try graph.geometry(c, try graph.layers(c, &ls));
-            _ = try graph.forward(&m, geometry, &lane.state, tokens);
-            const h = o.hidden orelse return error.Qwen4ResidualMissing;
-            if (finish) try d.e.backend.copy(lane.last, 0, h.buffer, h.offset + (n - 1) * width, width);
+            if (@hasDecl(G, "cacheIndexed") and !finish and d.e.trace == null) {
+                // A later draft reads the cache, never these rows' attention outputs or final streams.
+                try lane.state.admit(n);
+                const norm = try m.hcNorm(0, .attention, input, c.hidden, c.eps);
+                const low = try hybrid.downAct(&m, 0, .attention, norm, c.streams);
+                const mixed = try hybrid.upMix(&m, 0, .attention, low, norm, c.streams);
+                const w = d.head.layer.mixer.indexed;
+                const kv = try o.pack(mixed, &.{ w.k, w.v, w.index });
+                try d.e.gpu.cacheIndexed(sc, w, &lane.state, kv);
+                try lane.state.captured(0);
+                try lane.state.advanced(tokens);
+            } else {
+                _ = try graph.forward(&m, geometry, &lane.state, tokens);
+                const h = o.hidden orelse return error.Qwen4ResidualMissing;
+                if (finish) try d.e.backend.copy(lane.last, 0, h.buffer, h.offset + (n - 1) * width, width);
+            }
             try d.e.gpu.submit();
             try lane.state.keep(n);
             lane.absorbed = finish; // a hold drafts only from a finished row

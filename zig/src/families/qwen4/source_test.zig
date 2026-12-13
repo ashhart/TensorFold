@@ -308,3 +308,16 @@ test "Qwen4 native resource sources: expert blocks and grouped router resolve Ex
     try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, tfq6.block_source[tfq6.source.len..], "threadgroup "));
     try std.testing.expectError(error.UnknownQwen4Launch, limits.source(a, "qwen4-native blocks bad_nan tfq6_block_dot"));
 }
+
+test "Qwen4 MTP cache writes retain the key, value, index and pooled buffers with zero query heads" {
+    const q = @import("cuda_attention.zig");
+    const g: q.Geometry = .{ .heads = 16, .kv = 2, .index_heads = 4, .index_dim = 128, .rotary = 64, .ratio = 8, .top = 128 };
+    var p: q.Call = .{ .rows = 128, .start = 4094, .capacity = 8192, .eps = 1e-6, .gate = false };
+    const full = try q.sizes(g, p);
+    p.cache_only = true;
+    const compact = try q.sizes(g, p);
+    try std.testing.expectEqual(128 * (2 * 2 * 256 + 5 * 128) * 2, compact.bytes[0]);
+    inline for (.{ 8, 9, 11, 12 }) |i| try std.testing.expectEqual(full.bytes[i], compact.bytes[i]);
+    p.start = p.capacity - p.rows + 1;
+    try std.testing.expectError(error.Qwen4AttentionShape, q.sizes(g, p));
+}
