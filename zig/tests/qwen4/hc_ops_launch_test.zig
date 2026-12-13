@@ -267,3 +267,47 @@ test "Qwen4 HC ops: real Metal bindings and exact grid dimensions with prefix cl
     }
     Recording.fail_at = null;
 }
+
+test "Qwen4 HC ops: CUDA row pairs select both stages together and refuse incompatible boundaries" {
+    const G = family.cuda_gpu.Gpu(cuda);
+    const Model = family.model.Model(G.Storage);
+    const Arena = family.arena.Arena(G.Storage);
+    var d = driver();
+    var g: G = undefined;
+    g.hcn_rows = null;
+    try T.expect(!g.hasHcnRows());
+    var table: [2][5][2]cuda.Function = undefined;
+    for (&table, 0..) |*tiles, f| for (tiles, 0..) |*pair, r| {
+        for (pair, 0..) |*fn_, side| fn_.* = .{ .d = &d, .handle = @ptrFromInt(1 + f * 10 + r * 2 + side) };
+    };
+    g.hcn_rows = table;
+    const buf: cuda.DeviceBuffer = .{ .d = &d, .ptr = 0x1000, .len = 1 << 24 };
+    var scratch: Arena = .{ .backend = undefined, .buffer = buf, .capacity = buf.len };
+    var x: Arena.Tensor = .{ .buffer = buf, .offset = 0, .rows = 3, .width = 8192, .kind = .bf16 };
+    var hc: Model.Hc = undefined;
+    hc.down = .{
+        .weight = buf,
+        .scales = buf,
+        .biases = buf,
+        .params = .{ .rows = 1, .k = 8192, .n = 256, .group = 64, .format = .bf16, .scale_kind = .bf16 },
+    };
+    hc.inject = hc.down;
+    hc.inject.?.params.n = 4;
+    hc.up = hc.down;
+    hc.up.params.format = .f16;
+    hc.up.params.k = 256;
+    hc.up.params.n = 8192;
+    const chosen = g.hcnPair(&hc, x, &scratch, true).?;
+    try T.expectEqual(table[0][2][0].handle, chosen.down.handle);
+    try T.expectEqual(table[1][2][1].handle, chosen.up.handle);
+    hc.inject.?.params.format = .f16;
+    try T.expect(g.hcnPair(&hc, x, &scratch, true) == null);
+    hc.inject = null;
+    try T.expect(g.hcnPair(&hc, x, &scratch, true) == null);
+    try T.expect(g.hcnPair(&hc, x, &scratch, false) != null);
+    x.rows = 17;
+    try T.expect(g.hcnPair(&hc, x, &scratch, false) == null);
+    x.rows = 16;
+    hc.up.weight.ptr += 2;
+    try T.expect(g.hcnPair(&hc, x, &scratch, false) == null);
+}
