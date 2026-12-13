@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+DFlash2: add opt-in shared two-reader proposal execution (TF_DFLASH2_SHARED_2READER=1) while keeping independent attention, sampling, and default-off exactness.
+
 Flash Next HIP: transpose exact index-score reductions with isolated four-head replacement controls.
 
 qwen3_5(cuda): add opt-in TAIL, ANCHOR, and INLINE prompt checkpoint edges (default off)
