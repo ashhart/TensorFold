@@ -1,6 +1,6 @@
 #pragma once
 
-// Fused 512T MoE top-k selection + bf16 softmax + shared gate + stable expert grouping + tile item plan.
+// Fuse MoE top-k, BF16 softmax, shared gating and stable routing for up to 64 rows and 256 experts.
 
 namespace {
 

@@ -9,6 +9,7 @@ const fnx_dec = hip.launches.flashnext_decode;
 const Ops = hip.ops.Ops;
 const Tensor = hip.ops.Tensor;
 const take = forward.take;
+const receiving_main_qualified = false;
 
 /// Adaptive split-K parts across concurrent rows and KV heads (keeps ~64 WGs across R9700 CUs).
 pub fn adaptiveParts(rows: usize, kv_heads: usize) usize {
@@ -361,6 +362,7 @@ pub fn trySparse(
     dev_pos: u64,
     staged: ?mixers.Rows,
 ) !?Tensor {
+    if (!receiving_main_qualified) return null;
     if (canBatch(o, m, d, segs, rows, staged)) {
         const gated = try runBatch(o, m, d, s, qg, keys, values, idx, rows, dev_pos, staged.?);
         return try o.project(gated, s.o, rows, s.o.partial);

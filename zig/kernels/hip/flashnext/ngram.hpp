@@ -38,6 +38,7 @@ extern "C" __global__ void tf_fn_ngram_ids(const int* tokens, const long long* m
 }
 
 
+// Shift the PLE tail by accepted rows, or reload tail_buf when prev_n is zero.
 extern "C" __global__ void __launch_bounds__(256)
 tf_fn_ple_shift(unsigned int* cin, unsigned int* tail_buf, const int* dev_prev_n, const int* dev_prev_idx, int slot,
                 int max_window, int tail_rows, int row_u32s, int flush_to_tail) {

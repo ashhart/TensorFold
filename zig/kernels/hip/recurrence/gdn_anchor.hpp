@@ -5,7 +5,7 @@
 namespace tf {
 namespace rocm {
 
-// Deferred anchor GDN step for DK = 128: replays prev_n accepted rows on S_anchor, stores S_committed once,
+// Replay accepted rows into committed anchor state before verifying the current DK=128 window.
 __device__ __forceinline__ void gdn_anchor_128_body(const float* __restrict__ q, float* __restrict__ y, AnchorRound r,
                                                     int li, int slot, int slots, int key_heads, int value_heads,
                                                     int dv, int max_window, bool flush_only) {

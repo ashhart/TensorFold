@@ -1,6 +1,6 @@
 #pragma once
 
-// Fused 5-to-1 QSA verify/decode prep + bf16 indexer scores + 11-bit top-512 select (0-ULP bit-exact).
+// Run sparse preparation beside index stripes; the last arriving stripe selects and sorts the top-512 keys.
 
 #include "indexer_fast.hpp"
 #include "sparse_prep.hpp"
@@ -192,7 +192,7 @@ __device__ __forceinline__ void sp_pool_tail_bf16(const uint16_t* raw16, const u
     kv[3] = rounded(nv[3], 2);
 }
 
-// Grid: (nwg + (do_qkv ? q_wgs + kv_wgs : 1), rows, 1), block: (256, 1, 1).
+// Launch (nwg + preparation workgroups, rows, 1) blocks of 256 threads for BF16 hd=256, di=128, top=512.
 extern "C" __global__ void __launch_bounds__(256)
 tf_fn_sparse_prep_idx_sel_bf16(const FnSparsePrepIdxArgs a) {
     constexpr int kHd = 256, kDi = 128, kTop = 512, kRatio = 4, kIHeads = 4;

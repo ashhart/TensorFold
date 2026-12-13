@@ -2,7 +2,7 @@
 
 #include "../ops/common.hpp"
 
-// Fast RDNA Flash Next indexer kernels: DRAM-roof bf16 scores and 1-WG / multi-WG 11-bit top-512 select.
+// Score BF16 index rows and select top-512 through one or multiple workgroups using 11-bit histograms.
 
 namespace {
 

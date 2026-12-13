@@ -522,7 +522,7 @@ pub fn linear(
 }
 
 /// Initialize deferred anchor (preferred) or legacy `gdn.Slots` on `m`, returning both handles.
-pub fn initIdxWork(driver: *hip.Driver, m: *model.Model) !hip.DeviceBuffer {
+pub fn initIdxWork(driver: *const hip.Runtime, m: *model.Model) !hip.DeviceBuffer {
     var b = try hip.DeviceBuffer.alloc(driver, forward.max_segs * hip.launches.flashnext_decode.sel_work_bytes);
     errdefer b.free();
     try b.fill8(0);

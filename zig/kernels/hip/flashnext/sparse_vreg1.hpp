@@ -1,6 +1,6 @@
 #pragma once
 
-// RDNA4 (gfx12) VREG1 WMMA sparse attention for Qwen4 shape (gqa=8, head_dim=256):
+// gfx12 VREG1 WMMA reads K/V directly into wave32 fragments; each row, KV head and split is independent.
 
 #include "../ops/common.hpp"
 
@@ -274,7 +274,7 @@ tf_fn_sparse_vreg1_bf16(const float* q, const void* k, const void* v, const int*
 #endif
 }
 
-// Block (h, r), 1 wave (32 threads) when dims==256: combines parts in exact part order (base-e or base-2),
+// Combine splits in their declared order and optionally apply the sigmoid gate before storing each output.
 extern "C" __global__ void __launch_bounds__(32)
 tf_fn_sparse_merge_vec(const float* __restrict__ parts_o, const float* __restrict__ parts_ms,
                        const void* __restrict__ qg, void* __restrict__ out, int kind, int heads, int dims, int parts,

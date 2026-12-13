@@ -1,6 +1,6 @@
 #pragma once
 
-// Fused QSA decode prep kernel: replaces 5 serial launches per sparse layer
+// Fuse Q/K/IQ normalization and RoPE with V writes and IK index updates for rotary=64, hd=256, di=128.
 
 #include "indexer.hpp"
 

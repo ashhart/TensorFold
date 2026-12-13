@@ -1,6 +1,6 @@
 #pragma once
 
-// Multi-stream batched QSA decode kernels (1 launch across the rows of M streams per step; the rows of a stream
+// Batch ordered stream rows through sparse QSA preparation, index scoring and gated gfx12 attention.
 
 namespace {
 
@@ -48,7 +48,7 @@ __device__ void sp_prep_batch_impl(const void* __restrict__ qg, const void* __re
         sp_norm_rope<kKind, 4>(idx, at, iq_norm, eps, p, theta, out, nullptr, 0);
         return;
     }
-    // Every row updates its own raw ring row and, at a block's end, its pooled block in parallel: the block's rows
+    // Each row updates its raw ring entry and pools complete blocks directly from this launch’s idx rows.
     const uint16_t* idx16 = static_cast<const uint16_t*>(idx);
     uint16_t* raw16 = static_cast<uint16_t*>(sl.raw);
     const long long src_row = static_cast<long long>(r) * idx_stride + static_cast<long long>(iheads) * kDi;

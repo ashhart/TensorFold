@@ -27,8 +27,7 @@ __device__ float fn_block_sum(float v, float* scratch) {
     return total;
 }
 
-// 32-wave xor-tree sum over 256 threads holding 4 contiguous lanes each: reproduces 1024-thread fn_block_sum bits.
-// Single-call per block (no leading barrier before writing scratch).
+// Reproduce the 1024-thread block sum using a wave32 XOR tree across 256 threads with four values each.
 __device__ __forceinline__ float fn_norm_sum32(float s0, float s1, float s2, float s3, float* scratch) {
 #pragma unroll
     for (int mask = 4; mask > 0; mask >>= 1) {
@@ -111,10 +110,7 @@ tf_fn_hc_norm_bf16_4k(const uint16_t* h, const uint16_t* branch, const uint16_t*
     hc_norm_bf16_body<4>(h, branch, inject, h_out, x_out, scale, streams, dims, eps);
 }
 
-// Block (x, r): for streams s = x, x + gridDim.x, ...: h_s += round(branch * inject[s]) (tp: `world` fp32 shares,
-// summed in order), then x = h rinv scale. A block takes all of a row's streams on a grid one wide, so the branch's
-// shares are read once a row; each stream keeps its own thread-to-value map and sum tree, so its bits do not depend
-// on the grid.
+// Read branch shares once per row; each stream retains its own value mapping and ordered reduction tree.
 extern "C" __global__ void __launch_bounds__(kNormThreads)
 tf_fn_hc_norm(const void* h, const void* branch, const void* inject, void* h_out, void* x_out, const float* scale,
               int kind, int streams, int dims, float eps, int world, long long stride) {
@@ -210,8 +206,7 @@ extern "C" __global__ void __launch_bounds__(32) tf_fn_rms_wide_waves(const uint
     if (threadIdx.x == 0) waves[blockIdx.y * kFnWaves + blockIdx.x] = sum;
 }
 
-// y = (x rinv) scale as tf_fn_rms_wide stores it (rinv from the row's waves in order, `width` is kWideWidth), a value a
-// thread over rows * kWideWidth / kWideApply groups.
+// Store (x * rinv) * scale with the wide RMS kernel’s ordered wave reduction and thread grouping.
 extern "C" __global__ void __launch_bounds__(kWideApply)
 tf_fn_rms_wide_apply(const uint16_t* x, const float* waves, const float* scale, uint16_t* y, int width, float eps) {
     const long long i = static_cast<long long>(blockIdx.x) * kWideApply + threadIdx.x;

@@ -440,3 +440,39 @@ test "anchor keepWindows records pending chain/tree paths, toggles ping-pong, an
     try std.testing.expectEqual(@as(usize, 0), slots_buf[0].pending_kept);
     try std.testing.expectError(error.BadKeep, st.keepWindows(&.{.{ .caches = &c, .tokens = &toks1, .kept = 2 }}, 4));
 }
+
+test "QSA default: eligible batched shapes retain the receiving main fallback without taking scratch" {
+    const qsa = @import("qsa_batch.zig");
+    const fw = @import("forward.zig");
+    const d = blk: {
+        var value = dims();
+        value.heads = 8;
+        value.kv_heads = 1;
+        value.head_dim = 256;
+        value.index_heads = 4;
+        value.index_dim = 128;
+        value.rotary = 64;
+        value.index_ratio = 4;
+        value.index_top = 512;
+        break :blk value;
+    };
+    var launcher: hip.launches.Launcher = undefined;
+    launcher.fuse = true;
+    launcher.dense.wmma12 = true;
+    launcher.fnx_dec.flags = 1;
+    var arena: hip.Arena = .{ .buf = null, .base = 4096, .len = 0 };
+    const ops: hip.ops.Ops = .{ .l = &launcher, .bf16 = true, .stream = null, .arena = &arena, .window = true };
+    var m: model.Model = undefined;
+    m.act = .bf16;
+    var states: [2]cache.Caches = undefined;
+    for (&states) |*c| c.layout.cap = 64;
+    const token = [_]u32{7};
+    const segs = [_]fw.Seg{ .{ .c = &states[0], .tokens = &token, .pos = 0 }, .{ .c = &states[1], .tokens = &token, .pos = 0 } };
+    const staged: @import("mixers.zig").Rows = .{ .ends = 0, .complete = 0, .bound = 1024, .sparse_slots = 1 };
+    try std.testing.expect(qsa.canBatch(ops, &m, d, &segs, 2, staged));
+    const x: hip.ops.Tensor = .{ .ptr = 4096, .kind = .bf16 };
+    const got = try qsa.trySparse(ops, &m, d, undefined, &segs, 0, x, x, x, x, 2, 0, staged);
+    try std.testing.expect(got == null);
+    try std.testing.expectEqual(@as(usize, 0), arena.used);
+    try std.testing.expectEqual(@as(usize, 0), arena.peak);
+}
