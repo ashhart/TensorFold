@@ -206,6 +206,7 @@ pub fn initEx(a: std.mem.Allocator, ctx: *gpu.Context, gguf_path: []const u8, ma
     const global_ring: u32 = @min(eff_ctx, INITIAL_GLOBAL_RING);
     const has_wmma = use_wmma and (p.gemm_wmma_qk4 != null or p.gemm_wmma_qk4_m16 != null or p.gemm_wmma_qk4_m16_v4 != null or p.gemm_wmma_64x64_qk4_256 != null or p.gemm_wmma_128x64_qk4_256 != null or p.gemm_wmma_128x64_qk4_256_k64 != null or p.gemm_wmma_128x64_qk4_256_k64_v4 != null or p.gemm_wmma_qk3 != null or p.moe_bucket_build != null or p.gemm_wmma_f16_nt != null or p.attn_prefill_wmma != null or p.attn_prefill_wmma_v4 != null or p.attn_prefill_wmma_bn64 != null or p.attn_prefill_wmma_bm64 != null);
 
+    const dispatch_env = DispatchEnv.capture();
     var m = Inkling2Model{
         .a = a,
         .ctx = ctx,
@@ -217,7 +218,8 @@ pub fn initEx(a: std.mem.Allocator, ctx: *gpu.Context, gguf_path: []const u8, ma
         .global_ring = global_ring,
         .use_wmma = has_wmma,
         .use_tfq3 = use_tfq3,
-        .cur_cfg = DispatchConfig.resolve(DispatchEnv.capture(), p.flags(), 1, 0),
+        .cur_cfg = DispatchConfig.resolve(dispatch_env, p.flags(), 1, 0),
+        .dispatch_env = dispatch_env,
         .gguf_path = gguf_owned,
     };
     errdefer m.freeScratch();
