@@ -8,6 +8,7 @@ pub fn extraMoeRows(world: usize) usize {
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
         //! The prompt scratch's buffers sized by use: head_local, native_part, hc_part.
+        const std = @import("std");
         const cuda = @import("cuda");
         const wt = @import("cuda_prompt_wt.zig").NS(S);
         const mtp = @import("cuda_mtp.zig").NS(S);
@@ -16,6 +17,27 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const out_sk = wt.out_sk;
         const streams = wt.streams;
         const att_rows = @import("cuda_batch_state.zig").NS(S).att_rows;
+        const attn_lanes = @import("cuda_batch_state.zig").NS(S).attn_lanes;
+        const lanes_bytes = @import("cuda_batch_state.zig").NS(S).lanes_bytes;
+
+        /// Device-staged multi-lane descriptor table sizes (GDN, PLE, taps).
+        pub const gdn_lane_bytes: usize = 72;
+        pub const gdn_lanes_bytes: usize = wt.linear_n * attn_lanes * gdn_lane_bytes;
+        pub const ple_lane_bytes: usize = 16;
+        pub const ple_lanes_bytes: usize = attn_lanes * ple_lane_bytes;
+        pub const tap_lanes_bytes: usize = attn_lanes * ple_lane_bytes;
+
+        /// Byte offsets of staged ids, pos, emb, xs, lanes, gdn_lanes, ple_lanes, tap_lanes in pinned host staging.
+        pub fn hostAt(cap: usize) [9]usize {
+            const pos = std.mem.alignForward(usize, cap * 4, 16);
+            const emb = pos + (cap + 1) * 16;
+            const xs = emb + cap * wt.dims * 2;
+            const tab = std.mem.alignForward(usize, xs + cap * (wt.dims / 32) * 4, 16);
+            const gdn_tab = std.mem.alignForward(usize, tab + lanes_bytes, 16);
+            const ple_tab = std.mem.alignForward(usize, gdn_tab + gdn_lanes_bytes, 16);
+            const tap_tab = std.mem.alignForward(usize, ple_tab + ple_lanes_bytes, 16);
+            return .{ 0, pos, emb, xs, tab, gdn_tab, ple_tab, tap_tab, tap_tab + tap_lanes_bytes };
+        }
 
         /// head_local's rows on one GPU: the draft head's lanes times its ids.
         pub const head_rows_one: usize = 32;
@@ -86,6 +108,33 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// Bytes of block scores a pass over a cache of `cap` tokens needs for chunks of up to `rows` rows.
         pub fn scoreBytes(cap: usize, rows: usize) usize {
             return @min(rows, att_rows) * scoreStride(cap) * 4;
+        }
+
+        /// Bytes `Scratch.alloc(cap)` takes on the device.
+        pub fn scratchBytes(cap: usize, z: Sizes) usize {
+            const gdn = @import("cuda_gdn.zig").NS(S);
+            const state = @import("cuda_batch_state.zig").NS(S);
+            const pairs = cap * z.slots;
+            const nblk = (pairs + cuda.grouped.small - 1) / cuda.grouped.small;
+            const items = (pairs + wt.tile - 1) / wt.tile + wt.experts_n + 1;
+            var n: usize = 0;
+            n += cap * 4 + (cap + 1) * 16;
+            n += cap * streams * 4 + cap * wt.wide * 2 * 2 + cap * state.pss_n * 4 + cap * (wt.low + 4) * 2 + hcPartBytes(cap, z.keep_rows);
+            n += cap * wt.wide * 2 + (if (z.lane_reduce) 8 * cap * wt.dims * 4 else 0);
+            n += cap * wt.low * 2 + cap * (wt.low / 32) * 4 + cap * streams * 2 + cap * wt.dims * 2 + cap * (wt.dims / 32) * 4;
+            n += cap * state.proj_row * 2 + partRows(cap) * wt.dims * 4 + cap * gdn.value_dim * (2 + 4 + 4) + cap * (gdn.value_dim / 32) * 4;
+            n += cap * (2 * gdn.nk * gdn.dk + 2 * gdn.nv) * 4;
+            n += cap * wt.q_heads * wt.head_dim * 2 + cap * wt.index_heads * wt.index_dim * 2;
+            n += att_rows * wt.nch * wt.q_heads * (wt.head_dim + 2) * 4 + cap * wt.out_k * 2 * 2 + cap * (wt.out_k / 32) * 4;
+            n += state.fused_rows * (wt.index_idw + 2) * 4 + lanes_bytes + gdn_lanes_bytes + ple_lanes_bytes + tap_lanes_bytes;
+            n += cap * (wt.experts_n + 1) * 4 + pairs * 4 * 2 + pairs * 4 + items * 3 * 4 + 8 + pairs * 4 + nblk * (wt.experts_n + 1) * 4 + pairs * 4;
+            n += cap * z.shared * 6 + cap * wt.dims * 4;
+            n += moeActBytes(cap, z.slots) + (if (z.exl3) exl3Bytes(cap, z.slots) else 0) + (pairs + @This().extraMoeRows(z.tp) * z.slots) * wt.dims * 4 + cap * wt.dims * 2;
+            n += cap * wt.dims * 2 + cap * (wt.dims / 32) * 4 + cap * wt.wide * 2 + cap * wt.dims * 2 + 4 * cap * wt.dims * 4;
+            n += cap * wt.wide * 2 * 2 + cap * streams * 4 + wt.vocab * 2 + z.head_rows * wt.vocab + wt.half * 4 + 4096;
+            n += (cap + @This().extraMoeRows(z.tp)) * wt.dims * 4 + cap * state.pocket_stride * 4;
+            n += cap * wt.out_k * 4 + cap * wt.dims * 6;
+            return n;
         }
 
         test {

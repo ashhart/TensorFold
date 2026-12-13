@@ -90,13 +90,17 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             for (ds, sms, masks, outs) |d, sm, mask, out| {
                 defer row0 += d.rows;
                 if (!group or !matching(sm, mask, k)) {
+                    try st.d.check(st.d.api.cuMemcpyDtoDAsync_v2(d.logits.ptr, scores + row0 * vocab * 2, d.rows * vocab * 2, st.handle), "cuMemcpyDtoDAsync");
                     try draw.draws(h, st, a, d, sm, mask, out);
                     continue;
                 }
                 var pending: [mtp.max_rows]u32 = undefined;
                 if (mtp.isSampled(sm)) {
                     for (pending[0..d.rows], 0..) |*tok, r| tok.* = draw.drawTopk(a, b.vals(row0 + r, k), b.cols(row0 + r, k), null, d.fed0 + 1 + r, sm.?) catch |err| {
-                        if (err == error.ProposalNonfinite) try draw.badCandidates(h, st, d, r);
+                        if (err == error.ProposalNonfinite) {
+                            try st.d.check(st.d.api.cuMemcpyDtoDAsync_v2(d.logits.ptr, scores + row0 * vocab * 2, d.rows * vocab * 2, st.handle), "cuMemcpyDtoDAsync");
+                            try draw.badCandidates(h, st, d, r);
+                        }
                         return err;
                     };
                 } else {

@@ -11,7 +11,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         // A key holds every host value its kernels take; uploads stay outside.
 
         /// Graphs a cache holds at most; past it the cache starts over (finished sequences' graphs stay until then).
-        const max_graphs = 128;
+        pub const max_graphs = 256;
 
         var gens = std.atomic.Value(u64).init(1);
 
@@ -234,6 +234,41 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
                 h.values(&[_]u64{ s.h, s.cap, scores, model, out, best_out });
                 return .{ .lanes = @intCast(lanes.len), .rows = @intCast(rows), .attn = attn, .shape = h.shape.final(), .moving = h.moving.final() };
+            }
+
+            /// Slot-agnostic key when attn, GDN, PLE and taps are device-staged with no per-lane stream/logit copies.
+            pub fn initStaged(lanes: []const parts.Lane, s: *const parts.Scratch, scores: u64, model: u64, out: u64, taps: parts.Taps, keeps_mask: u64) SharedKey {
+                return initStagedBest(lanes, s, scores, model, out, 0, taps, keeps_mask);
+            }
+
+            pub fn initStagedBest(lanes: []const parts.Lane, s: *const parts.Scratch, scores: u64, model: u64, out: u64, best_out: u64, taps: parts.Taps, keeps_mask: u64) SharedKey {
+                var h: Hash = .{};
+                h.fixed(0x57A6_ED01); // distinct namespace from per-lane SharedKey.initTaps
+                var rows: usize = 0;
+                var max_rows: usize = 0;
+                var max_blocks: usize = 0;
+                var chunks: usize = 0;
+                var cap: usize = 0;
+                for (lanes) |l| {
+                    const ends = l.pos + l.rows;
+                    rows += l.rows;
+                    max_rows = @max(max_rows, l.rows);
+                    if (ends / wt.index_ratio > wt.index_top) {
+                        const nb_l = parts.scoreStride(l.seq.cap);
+                        max_blocks = @max(max_blocks, @min(nb_l, (ends + wt.index_ratio - 1) / wt.index_ratio));
+                    }
+                    chunks = @max(chunks, (@min(ends, wt.dense_keys) + 511) / 512);
+                    cap = @max(cap, l.seq.cap);
+                }
+                const grid_rows: u64 = if (max_rows <= 8) 8 else max_rows;
+                const nb: u64 = parts.scoreStride(cap);
+                const score_grid_y: u64 = if (max_blocks > 0) (max_blocks + 255) / 256 else 0;
+                h.fixed(grid_rows);
+                h.fixed(taps.count);
+                for (taps.layers[0..taps.count]) |layer| h.fixed(layer);
+                h.fixed(keeps_mask);
+                h.values(&[_]u64{ chunks, score_grid_y, nb, s.h, s.cap, scores, model, out, best_out });
+                return .{ .lanes = @intCast(lanes.len), .rows = @intCast(rows), .attn = true, .shape = h.shape.final(), .moving = h.moving.final() };
             }
         };
 

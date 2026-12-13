@@ -155,6 +155,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             lanes_front: cuda.Function,
             lanes_chain: cuda.Function,
             lanes_shift: cuda.Function,
+            ple_shift_lanes: cuda.Function,
+            copy_taps_lanes: cuda.Function,
             /// A rolled-back lane's conv windows and n-gram tail in one launch (pending rows).
             late_roll: cuda.Function,
             sum: cuda.Function,
@@ -237,6 +239,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 k.lanes_front = try k.batch.function("fn_gdn_lanes_front");
                 k.lanes_chain = try k.batch.function("fn_gdn_lanes_chain");
                 k.lanes_shift = try k.batch.function("fn_gdn_lanes_shift");
+                k.ple_shift_lanes = try k.batch.function("fn_ple_shift_lanes");
+                k.copy_taps_lanes = try k.batch.function("fn_copy_taps_lanes");
                 k.late_roll = try k.batch.function("fn_late_roll");
                 return k;
             }
