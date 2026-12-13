@@ -182,7 +182,7 @@ This is inference-time SSD read-ahead, separate from row 21's checkpoint load re
 | 14. CUDA graphs | yes | yes | yes | yes |
 | 15. MTP | no (no head) | no (no head) | no (no head) | yes |
 | 16. DFlash(2) | yes | yes | yes | yes |
-| 17. DSpark | open [#1394] | yes | yes | yes |
+| 17. DSpark | open [#1394] | yes | [GB10 opt-in](recipes/qwen4-dspark16-cuda.md) | yes |
 | 18. Copy drafts | done M¹ | done X[#1696] | done¹ | yes |
 | 19. Shared drafts | done [#1779] | no (no head) | no (no head) | yes |
 | 20. Solo chunks | yes | yes | yes | yes |
