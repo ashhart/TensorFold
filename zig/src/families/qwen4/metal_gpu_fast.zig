@@ -2,6 +2,39 @@
 const std = @import("std");
 const core = @import("core");
 const Bf16Mod = @import("metal_bf16.zig");
+const HcI8Mod = @import("metal_hc32_prefill.zig");
+const Exl3I8Mod = @import("metal_int8_prefill.zig");
+
+pub fn Int8Prefill(comptime M: type) type {
+    const HcI8 = if (@hasDecl(M, "Pipeline")) HcI8Mod.Kernels(M) else void;
+    const Exl3I8 = if (@hasDecl(M, "Pipeline")) Exl3I8Mod.Kernels(M) else void;
+    return struct {
+        hc: ?HcI8 = null,
+        exl3: ?Exl3I8 = null,
+        pub fn deinit(s: *@This()) void {
+            if (comptime HcI8 != void) if (s.hc) |*k| k.deinit();
+            if (comptime Exl3I8 != void) if (s.exl3) |*k| k.deinit();
+        }
+    };
+}
+
+pub fn enableInt8Prefill(g: anytype, a: std.mem.Allocator, hc: bool, hc_cache: bool, dense: bool, moe: bool) void {
+    const M = @TypeOf(g.*).Metal;
+    if (comptime !@hasDecl(M, "Pipeline")) return;
+    const m4 = enabled(g);
+    if (hc and g.int8_prefill.hc == null) g.int8_prefill.hc = HcI8Mod.Kernels(M).load(a, g.backend.device, m4, hc_cache);
+    if ((dense or moe) and g.int8_prefill.exl3 == null) g.int8_prefill.exl3 = Exl3I8Mod.Kernels(M).load(a, g.backend.device, m4, dense, moe);
+}
+
+pub fn projectExl3(g: anytype, w: anytype, x: anytype, y: anytype) !void {
+    const M = @TypeOf(g.*).Metal;
+    const enc = try g.encoder();
+    if (comptime @hasDecl(M, "Pipeline")) if (g.int8_prefill.exl3) |*ex_i8| {
+        if (ex_i8.encodeDense(enc, w.weight, w.scales, w.biases, x.buffer, x.offset, y.buffer, y.offset, x.rows, @intCast(w.params.k), @intCast(w.params.n), w.exl3_halves, w.exl3_codebook == .mul1)) return;
+    };
+    const exl3 = if (g.exl3) |*v| v else return error.Qwen4RoutedLayer;
+    return exl3.project(enc, w, x, y);
+}
 
 fn enabled(g: anytype) bool {
     const M = @TypeOf(g.*).Metal;
@@ -53,6 +86,30 @@ pub fn projectPacked(g: anytype, matrices: anytype, x: anytype, out: anytype) !b
 pub fn hcFused(g: anytype, hc: anytype, h: anytype, normed: anytype, low: anytype, mixed: anytype, inject_out: anytype, eps: f32) !bool {
     if (!enabled(g)) return false;
     const G = @TypeOf(g.*);
+    if (comptime @hasDecl(G.Metal, "Pipeline")) if (g.int8_prefill.hc) |*hc_i8| {
+        if (hc.norm.prepared and hc.down.exl3_halves == 0 and hc.up.exl3_halves == 0 and hc.down.params.format == .bf16 and hc.up.params.format == .bf16) {
+            const iw = if (inject_out != null) (hc.inject orelse return error.Qwen4InjectionMissing) else null;
+            const inj_ok = if (iw) |m| (m.exl3_halves == 0 and m.params.format == .bf16) else true;
+            if (inj_ok and hc_i8.encodeBoundary(
+                try g.encoder(),
+                h.rows,
+                g.c.hidden,
+                g.c.streams,
+                low.width,
+                eps,
+                .{ .buf = h.buffer, .off = h.offset },
+                hc.norm.buffer,
+                hc.down.weight,
+                hc.up.weight,
+                if (iw) |m| m.weight else null,
+                low.buffer,
+                low.offset,
+                mixed.buffer,
+                mixed.offset,
+                if (inject_out) |inj| .{ .buf = inj.buffer, .off = inj.offset } else null,
+            )) return true;
+        }
+    };
     const fast = if (g.bf16) |*f| f else return false;
     const Bf16 = Bf16Mod.Kernels(G.Metal);
     if (!hc.norm.prepared or h.rows == 0 or h.rows > G.projection_rows) return false;
@@ -92,6 +149,10 @@ pub fn embedBroadcast(g: anytype, src: anytype, dst: anytype, hidden: usize, str
 
 pub fn hcWritebackNorm(g: anytype, h: anytype, branch: anytype, injection: anytype, next_norm: anytype, eps: f32) !bool {
     if (!enabled(g)) return false;
+    const G = @TypeOf(g.*);
+    if (comptime @hasDecl(G.Metal, "Pipeline")) if (g.int8_prefill.hc) |*hc_i8| {
+        if (next_norm.prepared and hc_i8.encodeWritebackPre(try g.encoder(), h.rows, g.c.hidden, g.c.streams, @intFromBool(g.rounding == .hf), eps, h.buffer, h.offset, branch.buffer, branch.offset, injection.buffer, injection.offset)) return true;
+    };
     const fast = if (g.bf16) |*f| f else return false;
     const pn = g.pre_normed orelse return false;
     if (!next_norm.prepared or h.rows == 0 or h.rows > g.pre_normed_rows) return false;
@@ -118,6 +179,32 @@ pub fn hcWritebackNorm(g: anytype, h: anytype, branch: anytype, injection: anyty
 pub fn hcFusedPreNormed(g: anytype, hc: anytype, rows: usize, low: anytype, mixed: anytype, inject_out: anytype) !bool {
     if (!enabled(g)) return false;
     const G = @TypeOf(g.*);
+    if (comptime @hasDecl(G.Metal, "Pipeline")) if (g.int8_prefill.hc) |*hc_i8| if (hc_i8.pre_h != null) {
+        if (hc.norm.prepared and hc.down.exl3_halves == 0 and hc.up.exl3_halves == 0 and hc.down.params.format == .bf16 and hc.up.params.format == .bf16) {
+            const iw = if (inject_out != null) (hc.inject orelse return error.Qwen4InjectionMissing) else null;
+            const inj_ok = if (iw) |m| (m.exl3_halves == 0 and m.params.format == .bf16) else true;
+            if (inj_ok and hc_i8.encodeBoundary(
+                try g.encoder(),
+                rows,
+                g.c.hidden,
+                g.c.streams,
+                low.width,
+                g.c.eps,
+                null,
+                hc.norm.buffer,
+                hc.down.weight,
+                hc.up.weight,
+                if (iw) |m| m.weight else null,
+                low.buffer,
+                low.offset,
+                mixed.buffer,
+                mixed.offset,
+                if (inject_out) |inj| .{ .buf = inj.buffer, .off = inj.offset } else null,
+            )) return true;
+        }
+        hc_i8.pre_h = null;
+        return false;
+    };
     const fast = if (g.bf16) |*f| f else return false;
     const Bf16 = Bf16Mod.Kernels(G.Metal);
     const pn = g.pre_normed orelse return false;
@@ -225,7 +312,7 @@ pub fn routedFused(
     if (ex.canRouteBucket(g, layer, x.rows)) {
         ex.encodeRouteBucket(enc, g, x.rows, logits, picks, weights, false);
         fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
-        if (!ex.canGuFused(layer, x.rows)) ex.encodeRotGuIn(enc, g, layer, x, picks, true);
+        if (!ex.canGuFused(g, layer, x.rows)) ex.encodeRotGuIn(enc, g, layer, x, picks, true);
         ex.encodeGu(enc, g, layer, x, picks, true);
     } else {
         ex.encodeRoute(enc, g, x.rows, logits, picks, weights, false);
