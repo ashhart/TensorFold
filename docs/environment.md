@@ -460,6 +460,7 @@ stops the start with the variable, the supplied text and the accepted forms.
 | `TF_FLASHNEXT_BATCH_HEADS` | Exactly `0` or `1`; default on |
 | `TF_FLASHNEXT_SAMPLED_HEADS` | Exactly `0` or `1`; default on |
 | `TF_FLASHNEXT_SHARED_SIDE` | Exactly `0` or `1`; default on |
+| `TF_FLASHNEXT_HEAD_SCREEN` | Exactly `0` or `1`; default off (unset is off; set blank or whitespace is refused). `1` builds a group-64 affine 4-bit shadow copy of an unsplit BF16 output head at load alongside per-column conservative FP32 Cauchy-Schwarz residual/rounding bounds. Dispatches only on the typed unmasked, unpenalized greedy token-only shared verify path (`[rows, 4]` fp32 argmax via `GreedyBestOut`, never writing shadow logits to any logit buffer); all sampled, top-k, masked, penalized, single-stream, `.last`, draft-head and host-logit paths keep exact BF16 projection |
 | `TF_FLASHNEXT_ROUTED_PLAN` | Exactly `0` or `1`; default off. On one-rank CUDA, `1` leaves the shared-only item out of routed expert plans, preserving selection, accumulation order, rounding and output bytes |
 | `TF_FLASHNEXT_HC_FUSE` | Exactly `0` or `1`; default on |
 | `TF_FLASHNEXT_READOUT_FUSED` | Exactly `0` or `1`; default on. `0` restores the five-launch read-out; Metal, HIP and an MLX affine read-out refuse an explicit `1` |

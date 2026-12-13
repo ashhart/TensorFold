@@ -12,6 +12,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const window_graph = @import("cuda_window_graph.zig").NS(S);
         const loop_graphs = @import("cuda_loop_graphs.zig").NS(S);
         const loop_pass = @import("cuda_loop_pass.zig").NS(S);
+        const head_screen = @import("cuda_head_screen.zig").NS(S);
         const Engine = prompt.Engine;
         const Seq = prompt.Seq;
 
@@ -40,12 +41,23 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// Several streams' windows in one batched pass; `out` holds all scores.
         pub fn windows(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Window, out: u64) !void {
-            return windowsWithTaps(e, Tri, tri, wins, out, .{});
+            return windowsWithTapsBest(e, Tri, tri, wins, out, null, .{});
+        }
+
+        /// Shared verify pass; when `greedy_best` is set, writes certified unmasked greedy [rows, 4] fp32 argmax.
+        pub fn windowsBest(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Window, out: u64, greedy_best: ?head_screen.GreedyBestOut) !void {
+            return windowsWithTapsBest(e, Tri, tri, wins, out, greedy_best, .{});
         }
 
         /// Shared verify windows with optional target hidden-state taps for an external drafter (e.g. DFlash2).
         pub fn windowsWithTaps(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Window, out: u64, taps: batch.Taps) !void {
+            return windowsWithTapsBest(e, Tri, tri, wins, out, null, taps);
+        }
+
+        pub fn windowsWithTapsBest(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Window, out: u64, greedy_best: ?head_screen.GreedyBestOut, taps: batch.Taps) !void {
             if (wins.len == 0) return error.UnexpectedTensor;
+            const host_verify = @import("cuda_batch_state.zig").NS(S).verifyHostLogits();
+            if (greedy_best != null and host_verify) return error.UnexpectedTensor;
             var total: usize = 0;
             var cap: usize = 0;
             for (wins) |w| {
@@ -85,15 +97,16 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 .m = if (reads == .none) e.shipped() else e.model(),
                 .seq = lanes[0].seq,
                 .lanes = lanes,
-                .hooks = .{ .logits = .all, .logits_out = out, .taps = taps },
+                .hooks = .{ .logits = .all, .logits_out = out, .greedy_best = greedy_best, .taps = taps },
             };
+            const best_key: u64 = if (greedy_best) |gb| gb.ptr else 0;
             const media = for (wins) |w| {
                 if (w.seq.media != null) break true;
             } else false;
             if (window_graph.enabled() and reads == .none and p.m.pocket == null and e.collective == null and !media and (e.loop == null or loop_graphs.graphsOn())) {
                 // on one GPU: staged, then the pass as a graph keyed by every lane's buffers
                 const attn = @import("cuda_batch_lanes.zig").NS(S).useAttn(&p, ids.len);
-                var key = window_graph.SharedKey.initTaps(lanes, s, scores, @intFromPtr(p.m.layers.ptr), out, attn, taps);
+                var key = window_graph.SharedKey.initTapsBest(lanes, s, scores, @intFromPtr(p.m.layers.ptr), out, best_key, attn, taps);
                 if (e.loop) |lp| {
                     try loop_pass.ready(lp, s.cap);
                     var d: loop_graphs.Digest = .{};
@@ -107,7 +120,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try e.complete();
             // each stream's last row in its host scores only when asked: the drafted windows' draws read `out`
             const d = e.stream.d;
-            const host = @import("cuda_batch_state.zig").NS(S).verifyHostLogits();
+            const host = greedy_best == null and host_verify;
             at = 0;
             for (wins) |w| {
                 at += w.ids.len;
