@@ -91,6 +91,7 @@ pub const exl3_ngram = @import("core/exl3_ngram.zig");
 pub const exl3_load = @import("core/exl3_load.zig");
 pub const exl3_projection = @import("core/exl3_projection.zig");
 pub const exl3_fast = @import("core/exl3_fast.zig");
+pub const exl3_fast_decode = @import("core/exl3_fast_decode.zig");
 pub const exl3_nax = @import("core/exl3_nax.zig");
 pub const exl3_tensorops = @import("core/exl3_tensorops.zig");
 pub const exl3_tensorops_moe = @import("core/exl3_tensorops_moe.zig");

@@ -83,6 +83,8 @@ pub const Pipelines = struct {
         split_k: u32 = 0,
         /// TF_EXL3_PREFILL_TENSOROPS: eligible dense and routed-MoE EXL3 launches take the Metal 4 tensor-unit path.
         prefill_tensorops: bool = false,
+        /// TF_EXL3_FAST_DECODE: 1-8-row compensated TwoSum mul1 SWAR dense and shared decode; 0 keeps the exact path.
+        fast_decode: bool = false,
     };
 
     pub fn load(a: std.mem.Allocator, device: mtl.Device, c: *const Config) !Pipelines {
@@ -141,7 +143,7 @@ pub const Pipelines = struct {
         errdefer p.fold.deinit();
         p.gate_fast = try gate_fast.Pipelines.load(device);
         errdefer p.gate_fast.deinit();
-        p.x3 = if (c.format == .exl3) try exl3.Pipes.loadWith(device, .{ .fast_moe = opts.exl3_fast, .moe128 = opts.exl3_moe128, .split_k = opts.split_k, .prefill_tensorops = opts.prefill_tensorops }) else null;
+        p.x3 = if (c.format == .exl3) try exl3.Pipes.loadWith(device, .{ .fast_moe = opts.exl3_fast, .moe128 = opts.exl3_moe128, .split_k = opts.split_k, .prefill_tensorops = opts.prefill_tensorops, .fast_decode = opts.fast_decode }) else null;
         return p;
     }
 

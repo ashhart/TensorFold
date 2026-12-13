@@ -189,7 +189,7 @@ fn engram(x: *const Ctx, e: mtl.ComputeEncoder, b: *const Bufs, l: *const weight
     if (kn[0] != call.cols * eng.head or kn[1] != call.n) return error.BadEngramShape;
     try eng.encodeAq(p, e, cv(eng.Ref, b.rows[li]), cv(eng.Ref, b.emb), call);
     e.barrier();
-    if (x3) |v| try x.x3Proj(e, v, b.emb, b.ekv, false) else {
+    if (x3) |v| try x.x3ProjWave(e, v, b.emb, b.ekv, false) else {
         // the projection on the MMA tile at the rows it takes (the same bits), else on the row kernel
         const t = pipelines.fp8_tile;
         const tc: t.Call = .{ .k = w.wkv.k, .n = w.wkv.n, .rows = x.rows, .out = .bf16 };

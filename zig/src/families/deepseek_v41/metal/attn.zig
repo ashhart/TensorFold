@@ -39,9 +39,36 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
     // rows of several slots: each slot-bound stage is one dispatch over the layer's slot table
     const tab: ?Ref = if (segs_.many(x)) try segs_.table(x, l) else null;
     // every reader of hq and hn: wq_a, wkv, the compressor's linears, the index weights
-    try x.lin(e, s.hq, w, .wq_a, s.qa);
-    try x.lin(e, s.hq, w, .wkv, s.kv);
-    if (kv_src) try compressIn(x, e, w, ratio);
+    var batched = false;
+    if (batchable(x)) {
+        if (w.x3) |*xm| {
+            var wave: [4]ctx_.Ctx.Wave = undefined;
+            var wn: usize = 0;
+            wave[wn] = .{ .m = xm.m.wq_a, .in = s.hq, .out = s.qa };
+            wn += 1;
+            wave[wn] = .{ .m = xm.m.wkv, .in = s.hq, .out = s.kv };
+            wn += 1;
+            if (kv_src) {
+                const cw = xm.m.comp_wkv orelse return error.MissingProjection;
+                if (ratio == 1) {
+                    wave[wn] = .{ .m = cw, .in = s.hn, .out = s.lat };
+                    wn += 1;
+                } else {
+                    wave[wn] = .{ .m = cw, .in = s.hn, .out = s.cf, .f32_out = true };
+                    wn += 1;
+                    wave[wn] = .{ .m = xm.m.comp_wgate orelse return error.MissingProjection, .in = s.hn, .out = s.cg, .f32_out = true };
+                    wn += 1;
+                }
+            }
+            try x.x3ProjWaveBatch(e, wave[0..wn], false);
+            batched = true;
+        }
+    }
+    if (!batched) {
+        try x.linWave(e, s.hq, w, .wq_a, s.qa);
+        try x.linWave(e, s.hq, w, .wkv, s.kv);
+        if (kv_src) try compressIn(x, e, w, ratio);
+    }
     if (ix_src) try g.mv(gp, e, s.hn, w.ix_wp.?, s.ixw, R, c.hidden, c.index_heads, false);
     e.barrier();
     // q_norm; the window key (kv_norm, RoPE, act_quant) into both mirror slots of the ring; the ratio-2 pool
@@ -67,8 +94,8 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
     }
     e.barrier();
     // wq_b and the index queries' wq_b on the q latent; the compressed latent's norm
-    try x.lin(e, s.qrq, w, .wq_b, s.q);
-    if (ix_src) try x.lin(e, s.qrq, w, .ix_wq_b, s.ixq);
+    try x.linWave(e, s.qrq, w, .wq_b, s.q);
+    if (ix_src) try x.linWave(e, s.qrq, w, .ix_wq_b, s.ixq);
     if (kv_src) g.rmsnorm(gp, e, s.lat, w.comp_norm.?, s.latn, R, D, c.eps);
     e.barrier();
     // RoPE on each head's last 64 dims, the index queries' RoPE; the latent's index key and its RoPE
@@ -129,6 +156,11 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
     try output(x, e, w);
 }
 
+/// Whether the opt-in fast decode is loaded: only then may a wave be batched, else every item keeps its barrier.
+fn batchable(x: *const Ctx) bool {
+    return if (x.p.x3) |*q| q.fast_decode != null else false;
+}
+
 /// The KV source's compressor linears on hn (bf16 in the release): a bf16 latent at ratio 1, fp32 kv and gate above.
 fn compressIn(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, ratio: u32) !void {
     const c = x.c;
@@ -136,9 +168,9 @@ fn compressIn(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, rat
     const gp = &x.p.glue;
     if (w.x3) |*m| {
         const wkv = m.m.comp_wkv orelse return error.MissingProjection;
-        if (ratio == 1) return x.x3Proj(e, wkv, s.hn, s.lat, false);
-        try x.x3Proj(e, wkv, s.hn, s.cf, true);
-        return x.x3Proj(e, m.m.comp_wgate orelse return error.MissingProjection, s.hn, s.cg, true);
+        if (ratio == 1) return x.x3ProjWave(e, wkv, s.hn, s.lat, false);
+        try x.x3ProjWave(e, wkv, s.hn, s.cf, true);
+        return x.x3ProjWave(e, m.m.comp_wgate orelse return error.MissingProjection, s.hn, s.cg, true);
     }
     if (ratio == 1) return g.mv(gp, e, s.hn, w.comp_wkv.?, s.lat, x.rows, c.hidden, c.head_dim, false);
     try g.mv(gp, e, s.hn, w.comp_wkv.?, s.cf, x.rows, c.hidden, c.head_dim, true);
@@ -175,7 +207,11 @@ pub fn output(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
     e.barrier();
     if (w.x3) |*m| {
         // an EXL3 pack holds each group of wo_a as its own matrix: one launch a group, its input and output R rows on
-        for (m.m.wo_a[0..G], 0..) |o, gi| try x.x3Proj(e, o orelse return error.MissingProjection, plus(s.oq, gi * R * kg * 2), plus(s.oa, gi * R * ol * 2), false);
+        if (batchable(x) and G <= 8) {
+            var wave: [8]ctx_.Ctx.Wave = undefined;
+            for (m.m.wo_a[0..G], 0..) |o, gi| wave[gi] = .{ .m = o orelse return error.MissingProjection, .in = plus(s.oq, gi * R * kg * 2), .out = plus(s.oa, gi * R * ol * 2) };
+            try x.x3ProjWaveBatch(e, wave[0..G], false);
+        } else for (m.m.wo_a[0..G], 0..) |o, gi| try x.x3ProjWave(e, o orelse return error.MissingProjection, plus(s.oq, gi * R * kg * 2), plus(s.oa, gi * R * ol * 2), false);
     } else {
         // wo_a's groups in one dispatch: group gi's input, weight rows, scales and output a fixed stride on
         const wg: weights.Fp8 = .{ .w = w.wo_a.w, .s = w.wo_a.s, .k = kg, .n = ol };
@@ -184,5 +220,5 @@ pub fn output(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
     e.barrier();
     try f.actq(&x.p.fused, e, cv(f.Ref, s.oa), cv(f.Ref, s.ob), g.Strides{ .k = ol, .nb = R, .na = G, .sa = R * ol, .sb = ol, .ta = ol, .tb = G * ol });
     e.barrier();
-    try x.lin(e, s.ob, w, .wo_b, s.aout);
+    try x.linWave(e, s.ob, w, .wo_b, s.aout);
 }

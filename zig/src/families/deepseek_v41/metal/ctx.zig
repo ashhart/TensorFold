@@ -77,6 +77,27 @@ pub const Ctx = struct {
         try pipelines.exl3.proj(p, e, m, in, out, x.rows, f32_out, x.s.x3);
     }
 
+    /// `x3Proj` inside a wave the caller closes with a barrier: EXL3 launches overlap, FP8 projections keep their path.
+    pub fn x3ProjWave(x: *const Ctx, e: mtl.ComputeEncoder, m: weights.X3Matrix, in: Ref, out: Ref, f32_out: bool) !void {
+        const p = if (x.p.x3) |*q| q else return error.Exl3PipelinesMissing;
+        try pipelines.exl3.projWave(p, e, m, in, out, x.rows, f32_out, x.s.x3);
+    }
+
+    /// `lin` for a wave the caller closes with a barrier.
+    pub fn linWave(x: *const Ctx, e: mtl.ComputeEncoder, in: Ref, w: *const weights.Layer, comptime f: Lin, out: Ref) !void {
+        if (w.x3) |*m| return x.x3ProjWave(e, exl3Of(m, f) orelse return error.MissingProjection, in, out, false);
+        return x.proj(e, in, fp8Of(w, f) orelse return error.MissingProjection, out, false);
+    }
+
+    /// One projection of a wave the caller closes: its matrix, its input and the output it lands in.
+    pub const Wave = pipelines.exl3.Wave;
+
+    /// A wave of one to eight EXL3 projections: every sums launch back to back, one barrier, every rotate_out.
+    pub fn x3ProjWaveBatch(x: *const Ctx, e: mtl.ComputeEncoder, items: []const Wave, trail_barrier: bool) !void {
+        const p = if (x.p.x3) |*q| q else return error.Exl3PipelinesMissing;
+        try pipelines.exl3.projWaveBatch(p, e, items, x.rows, x.s.x3, trail_barrier);
+    }
+
     /// `proj` over a batch of same-shape launches in one dispatch; the kernel by row count, a row's bits the same.
     pub fn projBatch(x: *const Ctx, e: mtl.ComputeEncoder, in: Ref, w: weights.Fp8, out: Ref, f32_out: bool, b: fp8.Batch) !void {
         // an EXL3 layer's FP8 fields are empty: a launch that reaches one is refused, never run on them
