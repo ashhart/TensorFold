@@ -154,6 +154,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/dsv41_metal.zig").hostSteps(b);
     @import("zig/build/exl3_prompt_host.zig").add(b);
     @import("zig/build/exl3_walk_host.zig").add(b);
+    @import("zig/build/exl3_small_m_host.zig").add(b);
     const compile_kernels = b.step("compile-kernels-all", "Compile all registered CUDA fatbins and Metal runtime libraries without a GPU");
     @import("zig/build/step.zig").steps(b, test_step);
     if (b.graph.host.result.os.tag == .macos) {
