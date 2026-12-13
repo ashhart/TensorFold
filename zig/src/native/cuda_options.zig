@@ -23,6 +23,15 @@ pub fn set(comptime F: type, o: api.Open, opts: *F.Options, problem: *[]const u8
     if (@hasField(F.Options, "lanes_fixed")) opts.lanes_fixed = o.lanes_fixed;
     if (@hasField(F.Options, "one_stream")) opts.one_stream = o.lanes == 1;
     if (@hasField(F.Options, "prompt_cache_gib")) opts.prompt_cache_gib = o.prompt_cache_gib; // Flash Next: TF_KV_SHARE
+    if (@hasField(F.Options, "moe_top_k")) {
+        if (o.moe_top_k) |r| {
+            if (r < 1 or r > 256) {
+                problem.* = "--moe-top-k takes a routed-expert count from 1 to 256";
+                return false;
+            }
+            opts.moe_top_k = @intCast(r);
+        }
+    }
     if (@hasField(F.Options, "rank")) {
         opts.tp = @intCast(o.tp);
         opts.rank = @intCast(o.rank);

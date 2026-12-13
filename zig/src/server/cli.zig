@@ -76,6 +76,7 @@ pub const flags = [_]Flag{
     .{ .name = "--cache-salt-per-key", .kind = .store_true, .native = true },
     .{ .name = "--top-p", .native = true },
     .{ .name = "--top-k", .native = true },
+    .{ .name = "--moe-top-k", .native = true },
     .{ .name = "--min-p", .native = true },
     .{ .name = "--instruct-sampling", .native = true },
     .{ .name = "--thinking", .kind = .store_true, .native = true },
@@ -312,7 +313,7 @@ pub fn savedConversations(args: Args) bool {
     return (args.learn and args.learn_conversations) or spills(args);
 }
 
-fn spills(args: Args) bool {
+pub fn spills(args: Args) bool {
     return (args.spill_gib orelse 0) > 0;
 }
 pub fn int(u: *Usage, a: Allocator, name: []const u8, v: []const u8) error{ Usage, OutOfMemory }!i64 {
@@ -448,7 +449,7 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
     } else if (is(name, "--decode-share")) {
         out.decode_share = try float(u, a, name, v);
         if (!(out.decode_share.? >= 0 and out.decode_share.? < 1)) return fail(u, a, "argument --decode-share: expected a share from 0 to under 1: '{s}'", .{v});
-    } else if (is(name, "--variant")) out.variant = v else if (is(name, "--prompt-seed")) out.prompt_seed = true else if (is(name, "--cache-salt-per-key")) out.cache_salt_per_key = true else if (is(name, "--max-tokens")) out.max_tokens = try int(u, a, name, v) else if (is(name, "--clamp-max-tokens")) out.clamp_max_tokens = true else if (is(name, "--temperature")) out.temperature = try float(u, a, name, v) else if (is(name, "--top-p")) out.top_p = try float(u, a, name, v) else if (is(name, "--top-k")) out.top_k = try int(u, a, name, v) else if (is(name, "--min-p")) out.min_p = try float(u, a, name, v) else if (is(name, "--instruct-sampling")) out.instruct_sampling = if (try @import("family_sampling.zig").pairsProblem(a, v)) |why| return fail(u, a, "argument {s}: {s}: '{s}'", .{ name, why, v }) else v else if (is(name, "--thinking")) out.thinking = true else if (is(name, "--no-thinking")) out.thinking = false else if (is(name, "--reasoning-effort")) out.reasoning_effort = v else if (is(name, "--thinking-budget")) out.thinking_budget = try int(u, a, name, v) else if (is(name, "--thinking-reserve")) out.thinking_reserve = try int(u, a, name, v) else if (is(name, "--loop-guard")) out.loop_guard = true else if (is(name, "--loop-guard-stop")) out.loop_guard_stop = true else if (is(name, "--tool-think-close")) out.tool_think_close = true else if (is(name, "--responses-strict")) out.responses_strict = true else if (is(name, "--execution-witness")) out.execution_witness = true else if (is(name, "--confidential")) out.confidential = true else if (is(name, "--confidential-keep-seconds")) out.confidential_keep_seconds = try int(u, a, name, v) else if (is(name, "--drafter")) out.drafter = v else if (is(name, "--drafter-bits")) out.drafter_bits = @intCast(try int(u, a, name, v)) else if (is(name, "--record")) out.record = v else if (is(name, "--record-lens")) out.record_lens = v else if (is(name, "--kv-cache")) out.kv_cache = v else if (is(name, "--prompt-precision")) out.prompt_precision = v else if (is(name, "--no-drafts")) out.no_drafts = true else if (is(name, "--no-pull")) out.no_pull = true else if (is(name, "--keep-warm")) out.keep_warm = try int(u, a, name, v) else if (is(name, "--idle-unload")) out.idle_unload = try int(u, a, name, v) else if (is(name, "--allow-switch")) {
+    } else if (is(name, "--variant")) out.variant = v else if (is(name, "--prompt-seed")) out.prompt_seed = true else if (is(name, "--cache-salt-per-key")) out.cache_salt_per_key = true else if (is(name, "--max-tokens")) out.max_tokens = try int(u, a, name, v) else if (is(name, "--clamp-max-tokens")) out.clamp_max_tokens = true else if (is(name, "--temperature")) out.temperature = try float(u, a, name, v) else if (is(name, "--top-p")) out.top_p = try float(u, a, name, v) else if (is(name, "--top-k")) out.top_k = try int(u, a, name, v) else if (is(name, "--moe-top-k")) out.moe_top_k = try int(u, a, name, v) else if (is(name, "--min-p")) out.min_p = try float(u, a, name, v) else if (is(name, "--instruct-sampling")) out.instruct_sampling = if (try @import("family_sampling.zig").pairsProblem(a, v)) |why| return fail(u, a, "argument {s}: {s}: '{s}'", .{ name, why, v }) else v else if (is(name, "--thinking")) out.thinking = true else if (is(name, "--no-thinking")) out.thinking = false else if (is(name, "--reasoning-effort")) out.reasoning_effort = v else if (is(name, "--thinking-budget")) out.thinking_budget = try int(u, a, name, v) else if (is(name, "--thinking-reserve")) out.thinking_reserve = try int(u, a, name, v) else if (is(name, "--loop-guard")) out.loop_guard = true else if (is(name, "--loop-guard-stop")) out.loop_guard_stop = true else if (is(name, "--tool-think-close")) out.tool_think_close = true else if (is(name, "--responses-strict")) out.responses_strict = true else if (is(name, "--execution-witness")) out.execution_witness = true else if (is(name, "--confidential")) out.confidential = true else if (is(name, "--confidential-keep-seconds")) out.confidential_keep_seconds = try int(u, a, name, v) else if (is(name, "--drafter")) out.drafter = v else if (is(name, "--drafter-bits")) out.drafter_bits = @intCast(try int(u, a, name, v)) else if (is(name, "--record")) out.record = v else if (is(name, "--record-lens")) out.record_lens = v else if (is(name, "--kv-cache")) out.kv_cache = v else if (is(name, "--prompt-precision")) out.prompt_precision = v else if (is(name, "--no-drafts")) out.no_drafts = true else if (is(name, "--no-pull")) out.no_pull = true else if (is(name, "--keep-warm")) out.keep_warm = try int(u, a, name, v) else if (is(name, "--idle-unload")) out.idle_unload = try int(u, a, name, v) else if (is(name, "--allow-switch")) {
         const target = std.mem.trim(u8, v, " \t");
         if (target.len == 0) return fail(u, a, "argument --allow-switch: expected a model name or checkpoint folder, not a blank value", .{});
         try repeated.switches.append(a, target);
@@ -499,74 +500,7 @@ pub const parallel = @import("cli_parallel.zig").parallel;
 pub const parallelFixed = @import("cli_parallel.zig").parallelFixed;
 
 /// What a server asks of its engine, from its flags.
-pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args) !api.Open {
-    const reclaim = try @import("sys").environment.read(bool, "TENSORFOLD_LEARN_RECLAIM_OTHERS", false);
-    return @import("hc_cascade_cli.zig").withCascade(args, try @import("drama_cfg.zig").withGuidance(args.cfg, .{
-        .dir = dir,
-        .model_type = model_type,
-        .context = args.context,
-        .max_frames = args.max_frames,
-        .decoders = args.zonos.decoders,
-        .silence = args.silence,
-        .lanes = @import("cli_parallel.zig").parallel(args.parallel) orelse 8,
-        .lanes_fixed = @import("cli_parallel.zig").parallelFixed(args.parallel),
-        .drafts = !args.no_drafts,
-        .drafter = args.drafter,
-        .drafter_name = args.drafter_name orelse args.drafter,
-        .drafter_bits = args.drafter_bits,
-        .glp = try glp_startup.engine(a, dir, model_type, args.backend, args.glp),
-        .rope_yarn = args.rope_yarn,
-        .record = args.record,
-        .record_lens = args.record_lens,
-        .variant = args.variant,
-        .kv8 = std.mem.eql(u8, args.kv_cache, "fp8"),
-        .prompt_int8 = std.mem.eql(u8, args.prompt_precision, "int8"),
-        .speed_up = args.speed_up,
-        .prompt_cache_gib = if (args.confidential) (if (args.confidential_keep_seconds > 0) null else 0) else args.prompt_cache_gib,
-        .confidential_keep_seconds = @intCast(@max(args.confidential_keep_seconds, 0)),
-        .prompt_cache_over_cap = args.prompt_cache_over_cap,
-        .ssd_experts_gib = args.ssd_experts_gib,
-        .ple_on_ssd = args.ple_on_ssd,
-        .fsr_trace = args.fsr_trace,
-        .remote_prefill = args.remote_prefill,
-        .learn = if (args.learn) args.learn_dir orelse try api.prompt_imprint.defaultRoot(a) else if (spills(args)) try api.prompt_cache.rows.spillRoot(a) else null,
-        .learn_gib = if (spills(args)) @min(args.spill_gib.?, if (args.learn) args.learn_gib else std.math.inf(f64)) else args.learn_gib,
-        .learn_min_free_gib = args.learn_min_free_gib,
-        .learn_conversations = savedConversations(args),
-        .learn_daily_gib = args.learn_daily_gib,
-        .learn_reclaim_others = args.learn_reclaim_others or reclaim,
-        .learn_max_age_s = if (args.spill_max_age_days == 0) 0 else @max(1, @as(u64, @intFromFloat(@round(args.spill_max_age_days * 86400)))),
-        .spill = if (!spills(args)) .off else if (args.learn) .finish else .evicted,
-        .slide = args.slide,
-        .slide_forget = args.slide and args.slide_forget,
-        .recall = args.recall,
-        .device = args.device,
-        .segments = args.segments,
-        .loops = args.loops,
-        .loop_adapter = args.loop_adapter orelse try @import("sys").environment.path("TF_LOOP_ADAPTER", @import("sys").environment.rawText("TF_LOOP_ADAPTER")), // nothing in a model folder names it
-        .loop_passes = args.loop_passes,
-        .loop_cd_omega = args.loop_cd_omega,
-        .loop_cd_ref_first = args.loop_cd_ref_first,
-        .precision = args.precision,
-        .embedding_residency = args.embedding_residency,
-        .mtp_drafts = args.mtp_drafts,
-        .mtp_confidence = args.mtp_confidence,
-        .decode_share = args.decode_share,
-        .keep = if (args.confidential) null else args.checkpoint_slots,
-        .tp = args.tp,
-        .execution_witness = args.execution_witness,
-        .rank = args.rank,
-        .given = .{ .tp = args.tp_given, .rank = args.rank_given },
-        .master = args.master,
-        .master_port = args.master_port,
-        .policy = args.policy,
-        .vision = if (args.vision) .{ .image_tokens = args.vision_image_tokens, .image_tokens_set = args.vision_image_tokens_set, .max_images = args.vision_max_images, .max_videos = args.vision_max_videos, .video_tokens = args.vision_video_tokens, .image_share = args.vision_image_share } else null,
-        .myelin = args.myelin,
-        .myelin_cache_dir = args.myelin_cache_dir,
-        .myelin_no_cache = args.myelin_no_cache,
-        .myelin_day0 = args.myelin_day0,
-    }));
-}
+pub const request = @import("cli_request.zig").request;
 /// --vision-video-tokens' floor: the fewest visual tokens a request's videos may share.
 pub const video_floor: u32 = 64;
 

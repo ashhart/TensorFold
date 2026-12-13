@@ -43,6 +43,7 @@ pub const Args = struct {
     // Kept prompt states' budget: 0 disables them; null uses RAM left after loading.
     prompt_cache_gib: ?f64 = null,
     ssd_experts_gib: ?f64 = null,
+    moe_top_k: ?i64 = null,
     ple_on_ssd: bool = false,
     fsr_trace: ?[]const u8 = null,
     // Reply share x: prompt owes 1 - x; null uses environment time share only.

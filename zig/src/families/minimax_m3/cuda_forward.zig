@@ -61,7 +61,7 @@ pub const Modules = struct {
 
     /// The grouped experts' scratch for a window of `rows` (allocated before serving, never mid-forward).
     pub fn reserve(m: *const Modules, c: *const cfg.Config, share: anytype, rows: usize, prefill: bool) !void {
-        const pairs = rows * c.topk;
+        const pairs = rows * c.served();
         const tile: usize = if (prefill) 64 else 16;
         const ni = share.moe.len();
         const up = try cuda.exl3_grouped.Grouped.bytes(c.hidden, ni, pairs, tile, try cuda.exl3_experts.plan(c.hidden, ni, true), 2);
@@ -257,19 +257,20 @@ pub const Forward = struct {
         const co = f.c();
         const h: usize = co.hidden;
         const topk: usize = co.topk;
-        const pairs = R * topk;
+        const emit: usize = co.served();
+        const pairs = R * emit;
         try kern.router(&f.m.k, f.stream, b.x, m.router, b.logits32, R, h, co.experts);
-        try kern.route(&f.m.k, f.stream, b.logits32, m.bias, b.pick, b.wts, R, co.experts, topk);
+        try kern.route(&f.m.k, f.stream, b.logits32, m.bias, b.pick, b.wts, R, co.experts, topk, emit);
         const tile: usize = if (b.prefill) 64 else 16;
         try f.m.router.route(f.stream, b.pick, pairs, co.experts, tile, b.plan());
         const g = f.m.grouped();
-        const in_up: cuda.experts.Rows = .{ .x = b.x, .stride = h, .slots = topk };
+        const in_up: cuda.experts.Rows = .{ .x = b.x, .stride = h, .slots = emit };
         const in_down: cuda.experts.Rows = .{ .x = b.eact, .stride = m.routed.width };
         // one path for a prompt chunk and a window: every pick's down rows in fp32, so a row's bits never depend on it
         try g.decode(f.stream, .up, in_up, m.routed, b.plan(), b.eact, b.max_items, pairs, tile, -1);
         try g.decode(f.stream, .down_f32, in_down, m.routed, b.plan(), b.ey, b.max_items, pairs, tile, -1);
         try f.mlp(m.shared, f.w.share.shared.len(), R, b.sy, .f32);
-        try kern.moePartial(&f.m.k, f.stream, b.ey, b.wts, b.sy, f.slot(R, 2), R, topk, h);
+        try kern.moePartial(&f.m.k, f.stream, b.ey, b.wts, b.sy, f.slot(R, 2), R, emit, h);
     }
 
     /// Whether segment `g`'s attention scores and selects index blocks first (more blocks than it attends).
