@@ -254,7 +254,6 @@ pub const Methods = struct {
                     while (off < slab_len) {
                         if (slot_tick[slot] != 0) {
                             ctx.waitTick(slot_tick[slot]) catch |err| {
-                                ctx.waitIdle() catch {};
                                 ctx.freeBuffer(db);
                                 return cachePlacementError(ctx, err, slab_len);
                             };
@@ -262,13 +261,15 @@ pub const Methods = struct {
                         const chunk = @min(slab_len - off, half);
                         const stg_off = slot * half;
                         if (!rf.readExact(sb.ptr.?[stg_off..][0..chunk])) {
-                            ctx.waitIdle() catch {};
+                            ctx.waitIdle() catch |err| {
+                                ctx.freeBuffer(db);
+                                return err;
+                            };
                             ctx.freeBuffer(db);
                             cache.deinit();
                             return null;
                         }
                         slot_tick[slot] = ctx.copyFromHostStagingAsync(db, off, sb, stg_off, chunk) catch |err| {
-                            ctx.waitIdle() catch {};
                             ctx.freeBuffer(db);
                             return cachePlacementError(ctx, err, slab_len);
                         };

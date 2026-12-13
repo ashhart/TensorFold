@@ -185,6 +185,7 @@ pub const Context = struct {
     timeline_sem: vk.VkSemaphore = vk.VK_NULL_HANDLE,
     tick: u64 = 0,
     waited_tick: u64 = 0,
+    uncertain_submission: bool = false,
     sparse_tick: u64 = 0,
     query_pool: vk.VkQueryPool = vk.VK_NULL_HANDLE,
     transfer_query_pool: vk.VkQueryPool = vk.VK_NULL_HANDLE,
@@ -193,6 +194,7 @@ pub const Context = struct {
     constants_buf: Buffer = .{},
     constants_bump: usize = 0,
     staging_buf: ?Buffer = null,
+    dma_buffers: std.ArrayList(@import("gpu_dma_lifetime.zig").Retained) = .empty,
     mem_props: vk.VkPhysicalDeviceMemoryProperties = .{},
     device_bytes_allocated: u64 = 0,
     non_coherent_atom_size: u64 = 64,
@@ -214,7 +216,16 @@ pub const Context = struct {
     pub const initResources = @import("gpu_init_resources.zig").Methods.initResources;
 
     pub fn destroyOwnedResources(self: *Context) void {
-        _ = self.dev.deviceWaitIdle(self.device);
+        _ = self.releaseOwnedResources();
+    }
+
+    fn releaseOwnedResources(self: *Context) bool {
+        if (self.dev.deviceWaitIdle(self.device) != vk.VK_SUCCESS) return false;
+        self.waited_tick = self.tick;
+        self.uncertain_submission = false;
+        @import("gpu_dma_lifetime.zig").collect(self);
+        self.dma_buffers.deinit(self.a);
+        self.dma_buffers = .empty;
         if (self.staging_buf) |sb| {
             self.freeBuffer(sb);
             self.staging_buf = null;
@@ -256,10 +267,11 @@ pub const Context = struct {
             self.dev.destroyPipelineLayout(self.device, self.pipeline_layout, null);
             self.pipeline_layout = vk.VK_NULL_HANDLE;
         }
+        return true;
     }
 
     pub fn deinit(self: *Context) void {
-        self.destroyOwnedResources();
+        if (!self.releaseOwnedResources()) return;
         self.dev.destroyDevice(self.device, null);
         self.inst.destroyInstance(self.instance, null);
         // Skip FreeLibrary(vulkan-1.dll) on Windows to avoid AMDVLK process-exit teardown race.

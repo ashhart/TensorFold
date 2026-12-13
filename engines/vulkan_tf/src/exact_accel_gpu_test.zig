@@ -46,6 +46,10 @@ test "encoder skips redundant pushConstants and deduplicates uniform constants" 
     var dummy_cmd: u8 = 0;
 
     var ctx: Context = undefined;
+    ctx.a = std.testing.allocator;
+    ctx.dma_buffers = .empty;
+    ctx.uncertain_submission = false;
+    defer ctx.dma_buffers.deinit(std.testing.allocator);
     ctx.device = @ptrCast(&dummy_dev);
     ctx.pipeline_layout = 0x11;
     ctx.stats = .{};
@@ -197,6 +201,10 @@ test "zeroBuffers batches device-local clears into one vkCmdFillBuffer submissio
     var dummy_cbs: [Context.max_cmd_buffers]u8 = @splat(0);
 
     var ctx: Context = undefined;
+    ctx.a = std.testing.allocator;
+    ctx.dma_buffers = .empty;
+    ctx.uncertain_submission = false;
+    defer ctx.dma_buffers.deinit(std.testing.allocator);
     ctx.device = @ptrCast(&dummy_dev);
     ctx.compute_queue = @ptrCast(&dummy_q);
     ctx.cmd_pool = 0x10;
@@ -349,6 +357,10 @@ test "ping-pong staging upload and download are bit-exact and overlap two stagin
     var dummy_cbs: [Context.max_cmd_buffers]u8 = @splat(0);
 
     var ctx: Context = undefined;
+    ctx.a = std.testing.allocator;
+    ctx.dma_buffers = .empty;
+    ctx.uncertain_submission = false;
+    defer ctx.dma_buffers.deinit(std.testing.allocator);
     ctx.device = @ptrCast(&dummy_dev);
     ctx.compute_queue = @ptrCast(&dummy_q);
     ctx.cmd_pool = 0x10;
@@ -393,4 +405,59 @@ test "ping-pong staging upload and download are bit-exact and overlap two stagin
     try std.testing.expect(Mock.seen_half0 and Mock.seen_half1);
     try std.testing.expect(Mock.max_in_flight >= 2);
     try std.testing.expectEqualSlices(u8, src_data, dst_data);
+}
+
+test "reset fill: failed begin, pool reset and submit cannot report a successful Model.reset" {
+    const Mock = @import("exact_accel_faults.zig").Mock;
+    const Model = @import("model.zig").Model;
+    var bytes: [64]u8 = @splat(0xA5);
+    for (0..3) |mode| {
+        var ctx = Mock.init(std.testing.allocator, &bytes);
+        defer Mock.cleanup(&ctx) catch unreachable;
+        Mock.begin_fails = mode == 0;
+        Mock.reset_fails = mode == 1;
+        Mock.submit_fails = mode == 2;
+        if (mode == 1) ctx.cmd_used = 1;
+        var m: Model = undefined;
+        m.a = std.testing.allocator;
+        m.ctx = &ctx;
+        m.pos = 9;
+        m.gdn_conv_buf = .{ .handle = 1, .len = bytes.len };
+        m.gdn_state_buf = .{};
+        m.mamba_conv_state_buf = .{};
+        m.mamba_ssm_state_buf = .{};
+        m.short_conv_state_buf = .{};
+        try std.testing.expectError(error.SubmitFailed, m.reset());
+        try std.testing.expectEqual(@as(u32, 9), m.pos);
+        try std.testing.expectEqual(@as(usize, 0), Mock.submits);
+        for (bytes) |b| try std.testing.expectEqual(@as(u8, 0xA5), b);
+        if (mode == 1) try std.testing.expectError(error.SubmitFailed, m.reset());
+    }
+}
+
+test {
+    _ = @import("exact_accel_lifetime_test.zig");
+}
+
+test "reset fill: a failed pending drain cannot modify coherent state or advance position" {
+    const Mock = @import("exact_accel_faults.zig").Mock;
+    const Model = @import("model.zig").Model;
+    var bytes: [64]u8 = @splat(0xA5);
+    var ctx = Mock.init(std.testing.allocator, &bytes);
+    defer Mock.cleanup(&ctx) catch unreachable;
+    ctx.tick = 1;
+    Mock.wait_fails = true;
+    Mock.outstanding = true;
+    var m: Model = undefined;
+    m.a = std.testing.allocator;
+    m.ctx = &ctx;
+    m.pos = 9;
+    m.gdn_conv_buf = .{ .handle = 1, .len = bytes.len, .ptr = &bytes, .coherent = true };
+    m.gdn_state_buf = .{};
+    m.mamba_conv_state_buf = .{};
+    m.mamba_ssm_state_buf = .{};
+    m.short_conv_state_buf = .{};
+    try std.testing.expectError(error.GpuTimeout, m.reset());
+    try std.testing.expectEqual(@as(u32, 9), m.pos);
+    for (bytes) |b| try std.testing.expectEqual(@as(u8, 0xA5), b);
 }

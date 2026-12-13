@@ -114,6 +114,7 @@ pub const CommandBuffer = struct {
                 .pSignalSemaphoreInfos = @ptrCast(&sig_info),
             };
             if (self.ctx.dev.queueSubmit2.?(self.ctx.compute_queue, 1, @ptrCast(&submit), vk.VK_NULL_HANDLE) != vk.VK_SUCCESS) {
+                self.ctx.uncertain_submission = true;
                 return error.SubmitFailed;
             }
         } else {
@@ -139,6 +140,7 @@ pub const CommandBuffer = struct {
                 .pSignalSemaphores = &sig_sem,
             };
             if (self.ctx.dev.queueSubmit(self.ctx.compute_queue, 1, @ptrCast(&submit), vk.VK_NULL_HANDLE) != vk.VK_SUCCESS) {
+                self.ctx.uncertain_submission = true;
                 return error.SubmitFailed;
             }
         }
