@@ -100,10 +100,10 @@ fn source(path: []const u8) ![]u8 {
 test "GLM round fence: ringGet and plain rounds carry each round's own counter into the recovery" {
     _ = &@import("src/families/glm/slots.zig").Slots.ringGet;
     _ = &@import("src/families/glm/plain_rounds.zig").run;
-    const slots = try source("zig/src/families/glm/slots.zig");
+    const slots = try source("zig/src/families/glm/slots_ring.zig");
     defer t.allocator.free(slots);
     try t.expectEqual(@as(usize, 1), std.mem.count(u8, slots, "round_fence.release(sl.e.event, sl.ring_ev[h], &sl.ring_cb, &sl.ring_ev);"));
-    try t.expectEqual(@as(usize, 1), std.mem.count(u8, slots, "sl.ring_cb[to] = .{ .id = mtl.objc.retain(cb.id) };\n        sl.ring_ev[to] = e.ev;"));
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, slots, "sl.ring_cb[to] = .{ .id = mtl.objc.retain(cb.id) };\n    sl.ring_ev[to] = e.ev;"));
     try t.expect(std.mem.indexOf(u8, slots, "event.set(") == null);
     const plain = try source("zig/src/families/glm/plain_rounds.zig");
     defer t.allocator.free(plain);

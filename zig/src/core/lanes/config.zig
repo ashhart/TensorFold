@@ -9,7 +9,7 @@ pub const Cost = alloc.Cost;
 
 pub const DraftKv = struct {
     bytes: u64,
-    dtype: enum { bf16, f16, fp8, fp8_bf16 },
+    dtype: enum { bf16, f16, fp8, fp8_bf16, f32 },
     scope: enum { stream, stream_limit, rank } = .stream,
 };
 

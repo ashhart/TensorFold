@@ -44,23 +44,44 @@ pub fn admitConfig(c: *const cfg.Config, has_ep: bool, has_vision: bool, externa
     }
 }
 
+/// Normalize GLM_DRAFT_VOCAB: 0 or >vocab maps to full; positive f32 requests <4 are refused before rounding down.
+pub fn normalizeDraftVocab(c: *const cfg.Config, req: u32) !u32 {
+    if (req == 0 or req > c.vocab) return c.vocab - (c.vocab % 4);
+    if (c.isF32() and req < 4) return error.InvalidDraftVocabulary;
+    return req - (req % 4);
+}
+
+fn checkSingle(name: []const u8, q: wts.Affine) !void {
+    if (q.more != 0) {
+        std.log.err("glm: float32 activations do not support split stacks on {s}", .{name});
+        return error.UnsupportedFloat32Format;
+    }
+    try checkAffine(name, q);
+}
+
 fn checkAffine(name: []const u8, q: wts.Affine) !void {
     if (q.fp8) {
         std.log.err("glm: float32 activations do not support FP8 matrix {s}", .{name});
         return error.UnsupportedFloat32Format;
     }
-    if (q.n == 0 or q.k == 0) {
-        std.log.err("glm: float32 activations require populated affine matrix {s}", .{name});
+    if (q.n == 0 or q.k == 0 or q.more > q.runs.len) {
+        std.log.err("glm: float32 activations require valid affine matrix {s}", .{name});
         return error.UnsupportedFloat32Format;
     }
+    var end: u32 = 0;
     for (0..@as(usize, q.more) + 1) |ri| {
         const r = q.run(ri);
         const ok_bits = r.bits == 2 or r.bits == 3 or r.bits == 4 or r.bits == 5 or r.bits == 6 or r.bits == 8;
         const ok_group = r.group == 32 or r.group == 64 or r.group == 128;
-        if (!ok_bits or !ok_group or q.k % r.group != 0 or (q.k * r.bits) % 32 != 0) {
-            std.log.err("glm: float32 activations refuse {s} run {d} ({d}-bit/g{d}, K={d})", .{ name, ri, r.bits, r.group, q.k });
+        if (r.n == 0 or r.row != end or r.n > q.n - end or !ok_bits or !ok_group or q.k % r.group != 0 or (q.k * r.bits) % 32 != 0) {
+            std.log.err("glm: float32 activations refuse {s} run {d} (row={d}, n={d}, {d}-bit/g{d}, K={d})", .{ name, ri, r.row, r.n, r.bits, r.group, q.k });
             return error.UnsupportedFloat32Format;
         }
+        end += r.n;
+    }
+    if (end != q.n) {
+        std.log.err("glm: float32 activations require contiguous runs covering {s} (end={d}, n={d})", .{ name, end, q.n });
+        return error.UnsupportedFloat32Format;
     }
 }
 
@@ -77,9 +98,9 @@ fn checkLayer(l: wts.Layer) !void {
             try checkAffine("mla.qr_proj", m.qr_proj);
             try checkAffine("mla.o_proj", m.o_proj);
             if (m.absorbed) |pair| {
-                try checkAffine("mla.embed_q", pair[0]);
-                try checkAffine("mla.unembed_out", pair[1]);
-            } else try checkAffine("mla.kv_b", m.kv_b);
+                try checkSingle("mla.embed_q", pair[0]);
+                try checkSingle("mla.unembed_out", pair[1]);
+            } else try checkSingle("mla.kv_b", m.kv_b);
         },
     }
     switch (l.mlp) {
@@ -92,9 +113,9 @@ fn checkLayer(l: wts.Layer) !void {
                 std.log.err("glm: float32 activations do not support TFQ3 MoE layers", .{});
                 return error.UnsupportedFloat32Format;
             }
-            try checkAffine("moe.gate", m.gate);
-            try checkAffine("moe.up", m.up);
-            try checkAffine("moe.down", m.down);
+            try checkSingle("moe.gate", m.gate);
+            try checkSingle("moe.up", m.up);
+            try checkSingle("moe.down", m.down);
             try checkAffine("moe.sh_gate_up", m.sh_gate_up);
             try checkAffine("moe.sh_down", m.sh_down);
         },
@@ -108,7 +129,7 @@ pub fn admitWeights(w: *const wts.Weights, c: *const cfg.Config) !void {
         std.log.err("glm: float32 activations do not support TFQ3 checkpoints", .{});
         return error.UnsupportedFloat32Format;
     }
-    try checkAffine("embed", w.embed);
+    try checkSingle("embed", w.embed);
     try checkAffine("lm_head", w.head);
     if (w.draft_head) |dh| try checkAffine("draft_head", dh);
     for (0..c.run) |i| try checkLayer(w.layers[i]);
@@ -131,6 +152,7 @@ pub fn boundary(x: anytype, e: mtl.ComputeEncoder, rows: u32, pending: bool, hc:
         x.xi = 1 - x.xi;
     }
     const h = hc orelse return;
+    std.debug.assert(c.hidden >= 256 and c.hidden % 256 == 0);
     const slices: u32 = (4 * c.hidden) / 1024;
     const args = HcArgs{ .rows = rows, .hidden = c.hidden, .slices = slices, .sinkhorn = c.sinkhorn, .eps = c.eps, .hc_eps = c.hc_eps };
     e.setPipeline(p.hc_mix);

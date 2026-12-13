@@ -57,5 +57,6 @@ pub fn drafts(x: anytype, pass: anytype, out: Ref, rows: u32, picks: Ref) void {
     lin32.rms(p, e, out, x.w.mtp.?.norm, sc.m_hn, rows, D, D, D, c.eps);
     var y = x.*;
     y.draws = x.draft_draws;
+    y.masks = null;
     act32.headWith(&y, e, x.w.draft_head orelse x.w.head, sc.m_hn, sc.m_logits.at(@as(usize, x.m_row) * c.vocab * 4), picks, rows, x.draft_vocab, x.draft_draws == null);
 }

@@ -367,9 +367,10 @@ fn testKdaKeepAndRanksAndStress(a: std.mem.Allocator, device: mtl.Device, queue:
     const psnap = beginPass(queue);
     try snapshot.copy(&x, psnap.enc, &m.s, .{ .buf = snap_buf }, 2, true, null);
     try finishPass(psnap);
-    const snap_path: [:0]const u8 = "/tmp/tf-glm-act32-snap-test.bin";
+    var path_buf: [160]u8 = undefined;
+    const snap_path = try std.fmt.bufPrintSentinel(&path_buf, "/tmp/tf-glm-act32-snap-{d}-{d}.bin", .{ std.c.getpid(), @intFromPtr(&snap_f32) }, 0);
     try snapshot.writeFile(&snap_f32, snap_path);
-    defer std.Io.Dir.deleteFileAbsolute(std.Io.Threaded.global_single_threaded.io(), snap_path) catch {};
+    defer _ = std.c.unlink(snap_path);
     const rt_buf = try device.buffer(snap_n, mtl.ResourceOptions.shared);
     defer rt_buf.deinit();
     var snap_bf = snapshot.Snap{ .id = 2, .at = 2, .buf = rt_buf, .bytes = snap_n, .activation = .bf16 };

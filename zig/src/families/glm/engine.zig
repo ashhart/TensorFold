@@ -135,8 +135,7 @@ pub const Engine = struct {
         e.c = try cfg.parseMetal(gpa, f.bytes[0..f.size]);
         if (!cfg.whole(e.c)) return error.NotGlm53Flash; // its kernels take the whole model's counts
         try act32.admitConfig(&e.c, ep_path != null, vision != null, external_drafter);
-        if (e.draft_vocab == 0 or e.draft_vocab > e.c.vocab) e.draft_vocab = e.c.vocab;
-        e.draft_vocab -= e.draft_vocab % 4; // the head's kernel takes four rows a simdgroup
+        e.draft_vocab = try act32.normalizeDraftVocab(&e.c, e.draft_vocab);
         const model = try load_plan.modelHash(gpa, dir, f.bytes[0..f.size]);
         e.model_hash = model;
         if (platform.c.getenv("GLM_LAYERS")) |v| try cfg.subset(&e.c, std.fmt.parseInt(u32, std.mem.span(v), 10) catch return error.BadLayerCount);
@@ -165,6 +164,7 @@ pub const Engine = struct {
         if (e.c.isF32()) try e.k.enableF32(e.device);
         try frags.check(e.device, e.queue, gpa); // the fragment layout nax.h gives GLM's prompt and attention kernels
         const chunked = !e.c.isF32() and (if (platform.c.getenv("GLM_PROMPT")) |v| v[0] != '0' else true);
+        if (e.c.isF32()) e.chunk_rows = st.max_rows;
         e.limit = try load_plan.loadLimit(e.device);
         const limit = e.limit.bytes;
         // --vision: the image tower and its rows count against the limit beside the weights and caches
@@ -201,7 +201,7 @@ pub const Engine = struct {
             e.chunk_rows = @min(e.chunk_rows, rows);
         }
         errdefer if (e.pr) |*p| p.deinit();
-        if (plan_bytes + e.arena.bytes + tower > limit) { // refused before any weight is read: the floor's one-Mac limit
+        if (!load_plan.fitsLoadLimit(plan_bytes, e.arena.bytes, tower, limit)) { // refused before any weight is read: the floor's one-Mac limit
             if (tower > 0) std.log.err("glm: --vision's image tower and its rows add {d:.1} GB", .{@as(f64, @floatFromInt(tower)) / 1e9});
             std.log.err("glm: {d:.1} GB of weights and {d:.1} GB of caches pass this Mac's {d:.1} GB load limit ({s}); load a layer subset or the expert-parallel pair, or set GLM_LOAD_LIMIT_GB (past 70% of RAM a load risks a watchdog panic)", .{ @as(f64, @floatFromInt(plan_bytes)) / 1e9, @as(f64, @floatFromInt(e.arena.bytes)) / 1e9, @as(f64, @floatFromInt(limit)) / 1e9, e.limit.source() });
             return error.OverMemoryLimit;
@@ -360,6 +360,7 @@ pub const Engine = struct {
         return @as([*]u32, @ptrCast(@alignCast(r.addr())))[0..n];
     }
 
+    pub const captureBytes = checks.captureBytes;
     pub const capture = checks.capture;
     pub const trace = checks.trace;
     pub const forced = checks.forced;

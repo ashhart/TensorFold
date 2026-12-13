@@ -14,6 +14,7 @@ const act32 = tf.glm.activation32;
 
 const kda_shapes = [_]c.Shape{ .{ .rows = 4, .n = 64, .k = 2 }, .{ .rows = 1, .n = 64, .k = 2 }, .{ .rows = 6, .n = 64, .k = 4 } };
 const mla_shapes = [_]c.Shape{ .{ .rows = 4, .n = 64, .k = 64 }, .{ .rows = 1, .n = 64, .k = 64 }, .{ .rows = 8, .n = 64, .k = 64 } };
+const mla_norm_shapes = [_]c.Shape{ .{ .rows = 4, .n = 64, .k = 64 }, .{ .rows = 1, .n = 64, .k = 64 }, .{ .rows = 8, .n = 128, .k = 64 }, .{ .rows = 6, .n = 128, .k = 64 } };
 
 const Op = enum { kda_step, mla_norms, scale, pool };
 
@@ -65,7 +66,7 @@ const StateCase = struct {
     pub fn spec(x: *const StateCase) c.Spec {
         return switch (x.op) {
             .kda_step => .{ .name = x.label, .accum = .none, .depth = m32.depthFixed(512), .ops = 48, .out = .f32, .served = &kda_shapes, .sums = .{ .f16 = 0, .bf16 = 0, .why = "multi-step causal conv, norm, decay and delta recurrence" } },
-            .mla_norms => .{ .name = x.label, .accum = .none, .depth = m32.depthFixed(128), .ops = 16, .out = .f32, .served = &mla_shapes, .sums = .{ .f16 = 0, .bf16 = 0, .why = "RMSNorm, LayerNorm and scale" } },
+            .mla_norms => .{ .name = x.label, .accum = .none, .depth = m32.depthFixed(256), .ops = 16, .out = .f32, .served = &mla_norm_shapes, .sums = .{ .f16 = 0, .bf16 = 0, .why = "RMSNorm, LayerNorm and scale" } },
             .scale => .{ .name = x.label, .accum = .none, .depth = m32.depthOne, .ops = 1, .out = .f32, .served = &mla_shapes, .sums = .{ .f16 = 0, .bf16 = 0, .why = "pointwise power-of-two scale" } },
             .pool => .{ .name = x.label, .accum = .none, .depth = m32.depthFixed(8), .ops = 16, .out = .f32, .served = &mla_shapes, .sums = .{ .f16 = 0, .bf16 = 0, .why = "4-key softmax pool" } },
         };
@@ -94,17 +95,18 @@ const StateCase = struct {
                 p.out_count = s.rows * W + H * D * D + 3 * 3 * W;
             },
             .mla_norms => {
-                const stride = 64 + 64 + 64 + 8;
+                const ik_w = s.n;
+                const stride = 64 + 64 + ik_w + 8;
                 _ = p.add(.input, s.rows * stride * 4);
                 _ = p.add(.input, 64 * 2);
                 _ = p.add(.output, s.rows * 64 * 4);
-                _ = p.add(.input, 64 * 2);
-                _ = p.add(.input, 64 * 2);
-                _ = p.add(.output, s.rows * 64 * 4);
+                _ = p.add(.input, ik_w * 2);
+                _ = p.add(.input, ik_w * 2);
+                _ = p.add(.output, s.rows * ik_w * 4);
                 _ = p.add(.output, s.rows * 8 * 4);
                 _ = p.add(.input, 64 * 2);
                 _ = p.add(.output, s.rows * 64 * 4);
-                p.out_count = s.rows * (64 + 64 + 8 + 64);
+                p.out_count = s.rows * (64 + ik_w + 8 + 64);
             },
             .scale => {
                 _ = p.add(.input, s.rows * s.n * 4);
@@ -138,17 +140,22 @@ const StateCase = struct {
                 }
             },
             .mla_norms => {
+                const ik_w = s.n;
+                const stride = 128 + ik_w + 8;
                 const xp = std.mem.bytesAsSlice(f32, data[0]);
                 m32.fillRandF32(xp, seed, 2.0);
+                for (0..s.rows) |r| {
+                    const bias: f32 = @as(f32, @floatFromInt(r + 1)) * 3.5 - 6.25;
+                    for (0..ik_w) |d| xp[r * stride + 128 + d] += bias + @as(f32, @floatFromInt(d % 7)) * 0.4;
+                }
                 for ([_]usize{ 1, 3, 4, 7 }) |idx| for (std.mem.bytesAsSlice(u16, data[idx])) |*w| {
                     w.* = bits.bf(0.5 + rnd.float(f32));
                 };
                 if (f == .nonfinite) {
-                    const stride = 200;
                     xp[0] = std.math.nan(f32);
                     if (s.rows > 1) xp[stride + 64] = std.math.inf(f32);
                     if (s.rows > 2) xp[2 * stride + 128] = -std.math.inf(f32);
-                    if (s.rows > 3) xp[3 * stride + 192] = std.math.nan(f32);
+                    if (s.rows > 3) xp[3 * stride + 128 + ik_w] = std.math.nan(f32);
                 }
             },
             .scale => {
@@ -183,8 +190,9 @@ const StateCase = struct {
                 e.dispatchGroups(mtl.Size.of(k, 1, 1), mtl.Size.of(256, 1, 1));
             },
             .mla_norms => {
+                const ik_w: u32 = @intCast(s.n);
                 for (0..7) |i| e.setBuffer(r[i].buf, r[i].off, i);
-                e.setValue(mla32.MlaNormArgs{ .rows = rows, .x_stride = 200, .kv_at = 64, .ik_at = 128, .iw_at = 192, .kv_width = 64, .ik_width = 64, .iw_width = 8, .q_width = 64, .kv_eps = 1e-5, .ik_eps = 1e-6, .iw_scale = 1.0 / 64.0, .q_eps = 1e-5 }, 7);
+                e.setValue(mla32.MlaNormArgs{ .rows = rows, .x_stride = 128 + ik_w + 8, .kv_at = 64, .ik_at = 128, .iw_at = 128 + ik_w, .kv_width = 64, .ik_width = ik_w, .iw_width = 8, .q_width = 64, .kv_eps = 1e-5, .ik_eps = 1e-6, .iw_scale = 1.0 / 64.0, .q_eps = 1e-5 }, 7);
                 e.setBuffer(r[7].buf, r[7].off, 8);
                 e.setBuffer(r[8].buf, r[8].off, 9);
                 e.dispatchGroups(mtl.Size.of(rows, 4, 1), mtl.Size.of(256, 1, 1));
@@ -291,43 +299,48 @@ const StateCase = struct {
                 for (0..H * D * D) |i| mag[st_off + i] = @abs(want[st_off + i]) + 1.0;
             },
             .mla_norms => {
+                const ik_w = s.n;
+                const stride = 128 + ik_w + 8;
                 const xp = std.mem.bytesAsSlice(f32, data[0]);
                 const kvw = std.mem.bytesAsSlice(u16, data[1]);
                 const ikw = std.mem.bytesAsSlice(u16, data[3]);
                 const ikb = std.mem.bytesAsSlice(u16, data[4]);
                 const qw = std.mem.bytesAsSlice(u16, data[7]);
                 const off_ik = s.rows * 64;
-                const off_iw = off_ik + s.rows * 64;
+                const off_iw = off_ik + s.rows * ik_w;
                 const off_qr = off_iw + s.rows * 8;
+                const ik_wf: f64 = @floatFromInt(ik_w);
                 for (0..s.rows) |r| {
-                    const row = xp[r * 200 ..][0..200];
+                    const row = xp[r * stride ..][0..stride];
                     var sq_kv: f64 = 0;
                     var sq_q: f64 = 0;
-                    var mean: f64 = 0;
                     for (0..64) |d| {
                         sq_kv += @as(f64, row[64 + d]) * @as(f64, row[64 + d]);
                         sq_q += @as(f64, row[d]) * @as(f64, row[d]);
-                        mean += row[128 + d];
                     }
-                    mean /= 64.0;
+                    var mean: f64 = 0;
+                    for (0..ik_w) |d| mean += row[128 + d];
+                    mean /= ik_wf;
                     var var_ik: f64 = 0;
-                    for (0..64) |d| {
+                    for (0..ik_w) |d| {
                         const df = @as(f64, row[128 + d]) - mean;
                         var_ik += df * df;
                     }
                     const inv_kv = 1.0 / @sqrt(sq_kv / 64.0 + 1e-5);
                     const inv_q = 1.0 / @sqrt(sq_q / 64.0 + 1e-5);
-                    const inv_ik = 1.0 / @sqrt(var_ik / 64.0 + 1e-6);
+                    const inv_ik = 1.0 / @sqrt(var_ik / ik_wf + 1e-6);
                     for (0..64) |d| {
                         want[r * 64 + d] = (@as(f64, row[64 + d]) * inv_kv) * c.fromBf16(kvw[d]);
                         mag[r * 64 + d] = @abs(want[r * 64 + d]);
-                        want[off_ik + r * 64 + d] = ((@as(f64, row[128 + d]) - mean) * inv_ik) * c.fromBf16(ikw[d]) + c.fromBf16(ikb[d]);
-                        mag[off_ik + r * 64 + d] = @abs(want[off_ik + r * 64 + d]) + 1.0;
                         want[off_qr + r * 64 + d] = (@as(f64, row[d]) * inv_q) * c.fromBf16(qw[d]);
                         mag[off_qr + r * 64 + d] = @abs(want[off_qr + r * 64 + d]);
                     }
+                    for (0..ik_w) |d| {
+                        want[off_ik + r * ik_w + d] = ((@as(f64, row[128 + d]) - mean) * inv_ik) * c.fromBf16(ikw[d]) + c.fromBf16(ikb[d]);
+                        mag[off_ik + r * ik_w + d] = @abs(want[off_ik + r * ik_w + d]) + 1.0;
+                    }
                     for (0..8) |d| {
-                        want[off_iw + r * 8 + d] = @as(f64, row[192 + d]) * (1.0 / 64.0);
+                        want[off_iw + r * 8 + d] = @as(f64, row[128 + ik_w + d]) * (1.0 / 64.0);
                         mag[off_iw + r * 8 + d] = @abs(want[off_iw + r * 8 + d]);
                     }
                 }

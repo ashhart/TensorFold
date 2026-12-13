@@ -1,6 +1,7 @@
 //! GLM-5.3-Flash (model_type glm5_next) on Metal: the Python family's decode kernels, our engine around them.
 pub const config = @import("config.zig");
 pub const weights = @import("weights.zig");
+pub const weights_fix = @import("weights_fix.zig");
 pub const kernels = @import("kernels.zig");
 pub const hc = @import("../../core/hc.zig");
 pub const state = @import("state.zig");
@@ -22,7 +23,9 @@ pub const ep = @import("ep.zig");
 pub const slots = @import("slots.zig");
 pub const slot_masks = @import("slot_masks.zig");
 pub const snapshot = @import("snapshot.zig");
+pub const snapshot_file = @import("snapshot_file.zig");
 pub const pool = @import("pool.zig");
+pub const pool_move = @import("pool_move.zig");
 pub const pool_size = @import("pool_size.zig");
 pub const backend = @import("backend.zig");
 pub const mirror = @import("mirror.zig");

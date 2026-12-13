@@ -171,3 +171,22 @@ test "GLM disk: whole images at default and native context exceed the default st
         try std.testing.expectEqual(@as(u64, 4915200), rows.image.total(ranges.items));
     }
 }
+
+test "GLM disk: withPolicy separates f32 from bf16 and preserves bf16 policy stability" {
+    const MockEng = struct {
+        c: glm.config.Config,
+        fused_route: bool = true,
+        pr: ?glm.prompt.Prompt = null,
+        w: struct { mtp: ?glm.weights.Mtp = null } = .{},
+        k: struct { wide: ?struct { bf16_nax: ?u8 = null } = null, mixed_nax: bool = false } = .{},
+    };
+    const legacy: u64 = 0x1122_3344_5566_7788;
+    var bf_eng: MockEng = .{ .c = .{} };
+    var f32_eng: MockEng = .{ .c = .{} };
+    f32_eng.c.activation = .f32;
+    const h_bf0 = withPolicy(legacy, &bf_eng);
+    const h_bf1 = withPolicy(legacy, &bf_eng);
+    const h_f32 = withPolicy(legacy, &f32_eng);
+    try std.testing.expectEqual(h_bf0, h_bf1);
+    try std.testing.expect(h_bf0 != h_f32);
+}

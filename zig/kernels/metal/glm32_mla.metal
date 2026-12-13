@@ -51,6 +51,7 @@ kernel void glm32_mla_norms_f32(const device float* xp [[buffer(0)]], const devi
     if (lane == 0u) red[sg] = sum;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const float mean = simd_sum(lane < 8u ? red[lane] : 0.0f) / float(a.ik_width);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
     float sq = 0.0f;
     for (uint j = tid; j < a.ik_width; j += 256u) {
       const float d = src[j] - mean;
@@ -284,6 +285,7 @@ kernel void glm32_mla_softmax_values_f32(const device float* scores [[buffer(0)]
     gm = (isnan(gm) || isnan(om)) ? NAN : metal::max(gm, om);
   }
   gm = simd_shuffle(gm, 0u);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
   float denom = 0.0f;
   for (uint j = tid; j < nkeys; j += 256u) {
     const float s = sr[j];
@@ -293,7 +295,7 @@ kernel void glm32_mla_softmax_values_f32(const device float* scores [[buffer(0)]
   }
   denom = simd_sum(denom);
   if (lane == 0u) red[sg] = denom;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
+  threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
   const float gdenom = simd_sum(lane < 8u ? red[lane] : 0.0f);
   device float* ar = att + size_t(bh) * a.kv_lora;
   for (uint d = tid; d < a.kv_lora; d += 256u) {
@@ -302,6 +304,6 @@ kernel void glm32_mla_softmax_values_f32(const device float* scores [[buffer(0)]
       const int ki = (a.sparse != 0u) ? indices[size_t(r) * a.key_width + j] : int(j);
       if (ki >= 0 && uint(ki) < a.key_length) acc += pr[j] * keys[size_t(uint(ki)) * a.kv_lora + d];
     }
-    ar[d] = acc / gdenom;
+    ar[d] = (!isnan(gm) && gdenom == 0.0f) ? 0.0f : acc / gdenom;
   }
 }

@@ -13,6 +13,7 @@ const mla32 = tf.glm.mla32;
 
 const mla_shapes = [_]c.Shape{ .{ .rows = 4, .n = 64, .k = 64 }, .{ .rows = 1, .n = 64, .k = 64 }, .{ .rows = 8, .n = 64, .k = 64 } };
 const score_shapes = [_]c.Shape{ .{ .rows = 4, .n = 16, .k = 128 }, .{ .rows = 1, .n = 8, .k = 64 }, .{ .rows = 6, .n = 24, .k = 128 } };
+const softmax_shapes = [_]c.Shape{ .{ .rows = 4, .n = 16, .k = 128 }, .{ .rows = 1, .n = 8, .k = 64 }, .{ .rows = 6, .n = 24, .k = 128 }, .{ .rows = 8, .n = 32, .k = 64 } };
 
 const Op = enum { absorb_kvb, unabsorb_kvb, per_head_affine, index_scores, mla_scores, mla_softmax_values };
 
@@ -65,7 +66,7 @@ const MlaCase = struct {
             .absorb_kvb, .unabsorb_kvb, .per_head_affine => .{ .name = x.label, .accum = .f32, .depth = m32.depthK, .ops = 2, .out = .f32, .served = &mla_shapes },
             .mla_scores => .{ .name = x.label, .accum = .f32, .depth = m32.depthK, .ops = 2, .out = .f32, .served = &score_shapes },
             .index_scores => .{ .name = x.label, .accum = .none, .depth = m32.depthFixed(256), .ops = 8, .out = .f32, .served = &score_shapes, .sums = .{ .f16 = 0, .bf16 = 0, .why = "ReLU-clamped head-weighted score sum" } },
-            .mla_softmax_values => .{ .name = x.label, .accum = .none, .depth = m32.depthFixed(64), .ops = 24, .out = .f32, .served = &score_shapes, .sums = .{ .f16 = 0, .bf16 = 0, .why = "softmax exp + weighted sum" } },
+            .mla_softmax_values => .{ .name = x.label, .accum = .none, .depth = m32.depthFixed(64), .ops = 24, .out = .f32, .served = &softmax_shapes, .sums = .{ .f16 = 0, .bf16 = 0, .why = "softmax exp + weighted sum" } },
         };
     }
 
@@ -172,12 +173,46 @@ const MlaCase = struct {
                 const sc = std.mem.bytesAsSlice(f32, data[0]);
                 const ks = std.mem.bytesAsSlice(f32, data[1]);
                 const idx = std.mem.bytesAsSlice(i32, data[2]);
+                m32.fillRandF32(sc, seed, 2.0);
+                m32.fillRandF32(ks, seed + 1, 2.0);
                 for (0..s.rows) |r| for (0..s.n) |j| {
                     idx[r * s.n + j] = @intCast(j);
                 };
-                m32.fillRandF32(sc, seed, 2.0);
-                m32.fillRandF32(ks, seed + 1, 2.0);
-                if (f == .nonfinite) m32.plantF32(sc, s.rows * 2, s.n);
+                if (f == .nonfinite) {
+                    m32.plantF32(sc, s.rows * 2, s.n);
+                    for (@min(s.rows, 4)..s.rows) |r| for (0..s.n) |j| if ((j + r) % 3 == 0) {
+                        idx[r * s.n + j] = -1;
+                        sc[(r * 2) * s.n + j] = -std.math.inf(f32);
+                        sc[(r * 2 + 1) * s.n + j] = -std.math.inf(f32);
+                    };
+                } else {
+                    for (0..s.n) |j| {
+                        sc[j] = -120.0 - 2.25 * @as(f32, @floatFromInt(j));
+                        sc[s.n + j] = -145.0 + 0.75 * @as(f32, @floatFromInt(j));
+                    }
+                    if (s.rows > 1) for (0..s.n) |j| if (j % 3 == 1) {
+                        idx[s.n + j] = -1;
+                        sc[2 * s.n + j] = -std.math.inf(f32);
+                        sc[3 * s.n + j] = -std.math.inf(f32);
+                    } else {
+                        sc[2 * s.n + j] = -110.0 - 1.5 * @as(f32, @floatFromInt(j));
+                    };
+                    if (s.rows > 2) for (0..s.n) |j| {
+                        idx[2 * s.n + j] = -1;
+                        sc[4 * s.n + j] = -std.math.inf(f32);
+                        sc[5 * s.n + j] = -std.math.inf(f32);
+                    };
+                    for (@min(s.rows, 3)..s.rows) |r| {
+                        const cut = @max(@as(usize, 1), s.n / 2 + (r % 3));
+                        for (0..s.n) |j| if (j >= cut) {
+                            idx[r * s.n + j] = -1;
+                            sc[(r * 2) * s.n + j] = -std.math.inf(f32);
+                            sc[(r * 2 + 1) * s.n + j] = -std.math.inf(f32);
+                        } else {
+                            sc[(r * 2) * s.n + j] = -105.0 - @as(f32, @floatFromInt(r * 3 + j));
+                        };
+                    }
+                }
             },
         }
     }
@@ -325,7 +360,9 @@ const MlaCase = struct {
             .mla_softmax_values => {
                 const sc = std.mem.bytesAsSlice(f32, data[0]);
                 const ks = std.mem.bytesAsSlice(f32, data[1]);
+                const idx = std.mem.bytesAsSlice(i32, data[2]);
                 for (0..s.rows * 2) |bh| {
+                    const r = bh / 2;
                     var m: f64 = -std.math.inf(f64);
                     for (0..s.n) |j| {
                         const v: f64 = sc[bh * s.n + j];
@@ -334,16 +371,26 @@ const MlaCase = struct {
                     var pr: [32]f64 = undefined;
                     var denom: f64 = 0;
                     for (0..s.n) |j| {
-                        pr[j] = if (std.math.isNan(m)) std.math.nan(f64) else @exp(@as(f64, sc[bh * s.n + j]) - m);
+                        const v: f64 = sc[bh * s.n + j];
+                        pr[j] = if (std.math.isNan(m)) std.math.nan(f64) else if (v == -std.math.inf(f64)) 0.0 else @exp(v - m);
                         denom += pr[j];
                     }
+                    const zero_masked = !std.math.isNan(m) and denom == 0.0;
                     for (0..s.k) |d| {
+                        if (zero_masked) {
+                            want[bh * s.k + d] = 0.0;
+                            mag[bh * s.k + d] = 0.0;
+                            continue;
+                        }
                         var acc: f64 = 0;
                         var mg: f64 = 0;
                         for (0..s.n) |j| {
-                            const t = pr[j] * @as(f64, ks[j * s.k + d]);
-                            acc += t;
-                            mg += @abs(t);
+                            const ki = idx[r * s.n + j];
+                            if (ki >= 0 and @as(usize, @intCast(ki)) < s.n) {
+                                const t = pr[j] * @as(f64, ks[@as(usize, @intCast(ki)) * s.k + d]);
+                                acc += t;
+                                mg += @abs(t);
+                            }
                         }
                         want[bh * s.k + d] = acc / denom;
                         mag[bh * s.k + d] = mg / denom;
