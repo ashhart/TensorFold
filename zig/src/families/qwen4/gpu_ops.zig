@@ -148,11 +148,11 @@ pub fn Ops(comptime G: type) type {
             o.layer_mark = o.scratch.used;
             return h;
         }
-        fn hc(o: *Self, layer: usize, b: graph.Boundary) Model.Hc {
+        fn hc(o: *Self, layer: usize, b: graph.Boundary) *const Model.Hc {
             return switch (b) {
-                .readout => o.model.readout,
-                .attention => o.model.layers[layer].attention,
-                .mlp => o.model.layers[layer].mlp,
+                .readout => &o.model.readout,
+                .attention => &o.model.layers[layer].attention,
+                .mlp => &o.model.layers[layer].mlp,
             };
         }
         fn beginHc(o: *Self, b: graph.Boundary) !void {
@@ -206,23 +206,10 @@ pub fn Ops(comptime G: type) type {
         pub fn hcDownAct(o: *Self, layer: usize, b: graph.Boundary, normed: Tensor, streams: usize) !?Tensor {
             if (!@hasDecl(G, "hcnDownAct") or o.trace != null or o.model.c.hidden != 2048) return null;
             const down = o.hc(layer, b).down;
-            const fused = @hasDecl(G, "hcnDownInject") and o.gpu.canHcnDownInject(down, null, normed, streams);
-            if (!fused and !o.gpu.canHcnDownAct(down, normed, streams)) return null;
+            if (!o.gpu.canHcnDownAct(down, normed, streams)) return null;
             const low = try o.take(normed.rows, 256);
-            if (@hasDecl(G, "hcnDownInject") and fused) try o.gpu.hcnDownInject(down, null, normed, low, null) else try o.gpu.hcnDownAct(down, normed, low);
+            try o.gpu.hcnDownAct(down, normed, low);
             return low;
-        }
-        /// One launch for a boundary's low rows and injection gates; null leaves the forward its separate steps.
-        pub fn hcDownInject(o: *Self, layer: usize, b: graph.Boundary, normed: Tensor, streams: usize) !?struct { low: Tensor, injection: Tensor } {
-            if (comptime !@hasDecl(G, "hcnDownInject")) return null;
-            if (o.trace != null or o.model.c.hidden != 2048) return null;
-            const h = o.hc(layer, b);
-            const inject = h.inject orelse return null;
-            if (!o.gpu.canHcnDownInject(h.down, inject, normed, streams)) return null;
-            const low = try o.take(normed.rows, 256);
-            const gates = try o.take(normed.rows, streams);
-            try o.gpu.hcnDownInject(h.down, inject, normed, low, gates);
-            return .{ .low = low, .injection = gates };
         }
         pub fn hcUpMix(o: *Self, layer: usize, b: graph.Boundary, low: Tensor, normed: Tensor, streams: usize) !?Tensor {
             if (!@hasDecl(G, "hcnUpMix") or o.trace != null or o.model.c.hidden != 2048) return null;
@@ -254,6 +241,17 @@ pub fn Ops(comptime G: type) type {
             };
         }
         pub fn hyper(o: *Self, layer: usize, b: graph.Boundary, h: Tensor, inject: bool) !?struct { mixed: Tensor, injection: ?Tensor } {
+            if (comptime @hasDecl(G, "hcnPair")) {
+                if (!o.gpu.hasHcnRows() or o.trace != null) return null;
+                const w = o.hc(layer, b);
+                const pair = o.gpu.hcnPair(w, h, o.scratch, inject) orelse return null;
+                const normed = try o.hcNorm(layer, b, h, o.model.c.hidden, o.model.c.eps);
+                const low = try o.take(h.rows, o.model.c.lowrank);
+                const gates: ?Tensor = if (inject) try o.take(h.rows, o.model.c.streams) else null;
+                const mixed = try o.take(h.rows, o.model.c.hidden);
+                try o.gpu.hcnRows(pair, w, normed, low, gates, mixed);
+                return .{ .mixed = try o.finishMix(mixed), .injection = gates };
+            }
             if (comptime !@hasDecl(G, "hcFused")) return null;
             if (o.trace != null) return null;
             if (o.model.c.hidden == 0 or h.width != o.model.c.wide()) return error.Qwen4HcGeometry;
@@ -267,13 +265,13 @@ pub fn Ops(comptime G: type) type {
             if (o.pre_normed) {
                 o.pre_normed = false;
                 if (comptime @hasDecl(G, "hcFusedPreNormed")) {
-                    if (try o.gpu.hcFusedPreNormed(o.hc(layer, b), h.rows, low, mixed, inj)) {
+                    if (try o.gpu.hcFusedPreNormed(o.hc(layer, b).*, h.rows, low, mixed, inj)) {
                         return .{ .mixed = try o.finishMix(mixed), .injection = inj };
                     }
                 }
             }
             const normed = try o.take(h.rows, h.width);
-            if (!try o.gpu.hcFused(o.hc(layer, b), h, normed, low, mixed, inj, o.model.c.eps)) {
+            if (!try o.gpu.hcFused(o.hc(layer, b).*, h, normed, low, mixed, inj, o.model.c.eps)) {
                 try o.scratch.rewind(mark);
                 return null;
             }
