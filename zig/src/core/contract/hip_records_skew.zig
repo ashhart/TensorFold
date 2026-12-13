@@ -1,4 +1,5 @@
-//! Gate 5's records of the prompt's skewed-row matrix-core tile (affine_wmma_skew), 4-bit and 8-bit.
+//! Gate 5's records of the skewed-row matrix-core tile and its paired row bands, 4-bit and 8-bit.
+const std = @import("std");
 const limits = @import("limits.zig");
 const Record = @import("hip_records.zig").Record;
 
@@ -17,6 +18,25 @@ const skew_tile_8: limits.HipLaunch = .{
     .image = "affine_tiles",
     .threads = 256,
 };
+
+/// The paired row bands run only on gfx1151. Other targets carry a trap stub.
+fn paired(comptime bits: u8, vgprs: u32) Record {
+    const unused: limits.HipUsage = .{ .vgprs = 0, .served = false };
+    return .{
+        .launch = .{
+            .name = std.fmt.comptimePrint("wmma paired tile {d}-bit", .{bits}),
+            .symbol = std.fmt.comptimePrint("_ZN2tf4rocm16affine_wmma_pairILi{d}EEEvNS0_6AffineE", .{bits}),
+            .image = "affine_pair",
+            .threads = 256,
+        },
+        .usage = .{
+            unused,
+            unused,
+            .{ .vgprs = vgprs, .sgprs = 66, .lds = 39936, .private = 0, .bound = 256, .wave = 32 },
+            unused,
+        },
+    };
+}
 
 pub const records = [_]Record{
     .{
@@ -37,4 +57,6 @@ pub const records = [_]Record{
             .{ .vgprs = 0, .served = false },
         },
     },
+    paired(4, 227),
+    paired(8, 235),
 };
