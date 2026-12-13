@@ -82,6 +82,7 @@ pub const Backend = struct {
     }
     pub fn initBound(a: std.mem.Allocator, target: Target, checkpoint: *core.checkpoint_metal.Checkpoint, c: cfg.Config) !Backend {
         try c.check();
+        const cap = if (c.variant == .dflash2) try @import("sys").environment.read(u32, "TF_DFLASH2_PRUNED_VOCAB", 0) else 0;
         const primitives = try core.draft_ops.Ops.init(target.device);
         errdefer primitives.deinit();
         const attention = try core.shared_attention.Attention.init(a, target.device, .{ .query_heads = c.heads, .kv_heads = c.kv_heads, .head_dim = c.head_dim, .capacity = c.window + 16, .output = .bf16 });
@@ -106,7 +107,7 @@ pub const Backend = struct {
                 else => return err,
             };
         };
-        var head = try @import("dflash").runtime_head.Head.init(a, target.device, if (whole) |h| h.linear else target.weights.head);
+        var head = try @import("dflash").runtime_head.Head.initWithCap(a, target.device, if (whole) |h| h.linear else target.weights.head, if (cap >= c.topk) cap else 0);
         errdefer head.deinit();
         // the trimmed head's shape is the drafter's own: compile its pipeline here, not in the first draft round
         try target.kernels.prepareDecode(head.linear);
