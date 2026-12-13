@@ -214,6 +214,10 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 h.wrap = try L.drafted.Drafted.init(a, backend, h.dflash.?.drafter.drafter());
                 h.wrap_ready = true;
                 facts = h.wrap.facts(facts);
+                if (try @import("sys").environment.read(bool, "TF_QWEN4_DFLASH_SHARED_2", false)) {
+                    h.dflash.?.drafter.pair_block = @import("dflash2_drafter.zig").pair_rows;
+                    facts.pair_drafts = @import("dflash2_drafter.zig").pair_rows - 1;
+                }
                 if (comptime E.Gpu.kind == .metal) {
                     if (e.c.experts > 0) facts.shared_drafts = @min(facts.drafts, 2);
                 }
