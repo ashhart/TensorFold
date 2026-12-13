@@ -1,42 +1,97 @@
 # Qwen4 EXL3 split MTP head on CUDA
 
-The base expects a fused expert stack and falls back to copied drafts. The branch also accepts separate FP16 gate, up and down projections. Both runs use the same 5.05 bpw checkpoint and TensorFold's default draft depth.
+The base expects a fused expert stack and falls back to copied drafts. The branch also accepts separate FP16 gate, up and down projections. On CUDA, prompt-only passes keep the MTP cache and skip unused outputs. Untraced multirow EXL3 packs and MTP cache writes use pitched device copies. Both builds use the same 5.05 bpw checkpoint and default draft depth.
 
 | Setting | Value |
 | --- | --- |
 | Base | `97e033e66693fc62a100efebfe5e7dde9813bc5d` |
-| Tested head | `40771968aa5cec75d0314b62eb4f775318cfffc5` |
-| Checkpoint | `aakaashj/Qwen4-35B-A3B-EXL3-5.05bpw@b1c8344a05564718abe9651296f5f94c9dcec5fe` |
-| Platform | GB10, 128 GB, Linux aarch64, Zig 0.17.0, CUDA 13.0 |
+| Tested head | `f4eaf5e7c98aebaedc35bee93f1dbb54781a1a0c` |
+| Checkpoint | `aakaashj/Qwen4-35B-A3B-EXL3-5.05bpw@ebf26df2c810d6ab4152787e0c1fdad787894739` |
+| Platform | GB10, 128 GB, Ubuntu 24.04 aarch64, Zig 0.17.0, CUDA 13.0 |
 | Server | One stream, 1,048,576 context, prompt cache disabled for the speed receipt |
 
-## Result
+## Results
 
-The [mirrored run](perf-receipt.json) measured 24.701, 36.690, 37.772 and 25.496 tok/s for base, branch, branch and base. The means were 25.099 and 37.231 tok/s (+48.34% with 3.22% variation between base runs).
+The [fixed ABBA run](perf-receipt.json) measured **25.355 → 38.790 tok/s** (+52.99%, 0.21% baseline variation). Individual rates were 25.328, 38.763, 38.817 and 25.382. All three greedy prompts and one seeded prompt matched token and output hashes. The plain-vs-drafted check and changed-seed control passed. Both builds declined logprobs.
 
-The three greedy cases and one seeded case matched token for token. The draft check matched serial decoding on the first prompt. The negative control changed the token hash when the seed changed. Both arms refused the logprobs case, which the tool records as skipped. This comparison checks the same checkpoint on both builds. It does not measure independent model fidelity or million-token prompt performance.
+Cold time to first token decreased at every tested length. One request per cell, zero cached tokens and 16 greedy output tokens, with identical token and output hashes.
+
+| Prompt tokens | Base | Head |
+| ---: | ---: | ---: |
+| 2,048 | 10.601 s | 10.233 s |
+| 8,192 | 43.056 s | 41.695 s |
+| 32,768 | 177.390 s | 171.430 s |
+| 65,536 | 357.686 s | 346.238 s |
+
+A separate run on the decode machine measured 10.618 → 10.222 s at 2K and 43.175 → 41.601 s at 8K.
+
+At `--parallel 2`, all 12 requests per build matched their solo and serial references and the other build. Each two-stream pair overlapped. Median two-stream throughput was 41.83 → 42.08 tok/s at temperature 0 and 41.34 → 41.47 at 0.8. The base accepted no drafts in the greedy solo check. The head accepted 134 greedy and 136 sampled draft tokens across the two solo prompts.
+
+Both builds reused 32 of 42 chat tokens on all three warm requests and matched the cold reply. Both failed `--require-reuse` for the raw 2,571-token completion. Its four replies per build had zero cached tokens and identical hashes. These checks establish same-checkpoint equality. Independent fidelity and a million-token prompt were outside this run.
 
 ## Reproduction
 
-Build each revision with `zig build -Dgpu=spark -Dnvcc="$NVCC"`. Set `BASE_BIN` and `HEAD_BIN` to the resulting `zig-out/native/bin/tensorfold-native` executables and `MODEL` to the cached checkpoint snapshot. Run from the repository root with loopback port 8888 free. The wrapper selects only the port. The prompt pack, sampling, negative control, ABBA ordering and verification are the repository defaults.
+The measured head reused the native build's generated CUDA inputs and Zig compiler arguments. To reproduce from scratch, build each revision with `zig build -Dgpu=spark -Dnvcc="$NVCC"`. Set `BASE_BIN` and `HEAD_BIN` to the resulting `zig-out/native/bin/tensorfold-native` executables and `MODEL` to the cached checkpoint snapshot. Run from the repository root with loopback port 8888 free. The wrapper selects only the port. The prompt pack, sampling, negative control, ABBA ordering and verification are the repository defaults.
 
 ```sh
 export TF_QWEN4_CUDA_EXL3=1 HF_HUB_OFFLINE=1
 base=97e033e66693fc62a100efebfe5e7dde9813bc5d
-head=40771968aa5cec75d0314b62eb4f775318cfffc5
+head=f4eaf5e7c98aebaedc35bee93f1dbb54781a1a0c
 PYTHONPATH=tools python3 -c '
 import socket, sys, perf_receipt
 with socket.socket() as probe:
+    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     probe.bind(("127.0.0.1", 8888))
 perf_receipt._free_port = lambda: 8888
 sys.exit(perf_receipt.main())' run \
   --base-bin "$BASE_BIN" --head-bin "$HEAD_BIN" --model "$MODEL" \
   --base-sha "$base" --head-sha "$head" --chip gb10 \
-  --checkpoint-id aakaashj/Qwen4-35B-A3B-EXL3-5.05bpw@b1c8344a05564718abe9651296f5f94c9dcec5fe \
-  --claim 'Loading the split MTP head improves single-stream Qwen4 EXL3 CUDA decode versus copied drafts alone, preserving greedy and seeded outputs.' \
+  --checkpoint-id aakaashj/Qwen4-35B-A3B-EXL3-5.05bpw@ebf26df2c810d6ab4152787e0c1fdad787894739 \
+  --claim 'Accepting split EXL3 MTP projections with shared CUDA packing improves Qwen4 decode without changing greedy or seeded outputs.' \
   --draft --check-draft --serve-arg=--backend --serve-arg=cuda \
   --serve-arg=--context --serve-arg=1048576 --serve-arg=--parallel --serve-arg=1 \
   --serve-arg=--name --serve-arg=local-model --serve-arg=--no-update-check \
   --out measured.json
 python3 tools/perf_receipt.py verify measured.json --expect-base "$base" --expect-head "$head"
+```
+
+### Additional checks
+
+[Raw measurements](panels.jsonl) record unrounded first-token times, cached counts and SHA-256 digests. The concurrent arrays are `[tokens, token hash, output hash]`. Run `python3 docs/receipts/qwen4-exl3-mtp-gb10/compare.py` to check them.
+
+Use the same server arguments as above with `--host 127.0.0.1 --port 8888`. Start a fresh process per binary and panel. For cold prefill, add `--prompt-cache-gib 0`. The long panel used all four lengths on a second GB10. The short panel used the first two after warming with the first receipt prompt. Both compared base then head on their respective machines.
+
+The following expands the exact token arrays and sends each request through `bench_concurrent` to `/v1/completions`. The client sets `stream`, `stream_options.include_usage` and `ignore_eos` to true.
+
+```sh
+PYTHONPATH=tools python3 - <<'PY'
+import bench_cache, bench_concurrent
+for n in (2048, 8192, 32768, 65536):
+    prompt = ([8029, 13053, 20956, 9197, 198] * (n // 5 + 1))[:n]
+    item = {"name": "fixture", "kind": "completion", "prompt": prompt}
+    row, = bench_concurrent.together("http://127.0.0.1:8888", "local-model", [(item, 1234)], 16, 0)
+    print(bench_cache.receipt(row, "first"))
+PY
+```
+
+For cache and overlap, restart with `--parallel 2` and default retention. The raw completion reuse check runs first. Repeat the same request pattern with the built-in chat fixture, then run the two distinct prompts at both temperatures.
+
+```sh
+export PYTHONPATH=tools
+python3 tools/bench_cache.py http://127.0.0.1:8888 local-model \
+  --tokens 64 --repeats 1 --streams 2 --require-cold --require-reuse
+python3 - <<'PY'
+import bench_cache, bench_concurrent as b, json
+args = ("http://127.0.0.1:8888", "local-model")
+item = b.PROMPTS[1]
+first = b.stream(*args, item, 64, 0, 1234)
+print(bench_cache.receipt(first, "first"))
+print(bench_cache.receipt(b.stream(*args, item, 64, 0, 1234), "repeated", first))
+for r in b.together(*args, [(item, 1234)] * 2, 64, 0):
+    print(bench_cache.receipt(r, "concurrent", first))
+with open("prompts.json", "w") as f:
+    json.dump(b.PROMPTS, f)
+PY
+python3 tools/bench_concurrent.py http://127.0.0.1:8888 local-model \
+  --levels 1,2 --tokens 128 --reps 2 --temperatures 0,0.8 --prompts prompts.json --alone --serial
 ```
