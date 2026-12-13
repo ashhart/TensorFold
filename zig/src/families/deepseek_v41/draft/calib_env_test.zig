@@ -236,11 +236,13 @@ test "Hybrid Spark boot: explicit wide caps share parsed settings and loaded gra
         var on: ?[]const u8 = null;
         var rows: ?[]const u8 = null;
         var cap: ?[]const u8 = null;
+        var contains: ?[]const u8 = null;
         fn get(name: [*:0]const u8) ?[]const u8 {
             const n = std.mem.span(name);
             if (std.mem.eql(u8, n, "TF_DSV41_HYBRID_SPARK")) return on;
             if (std.mem.eql(u8, n, "TF_DSV41_HYBRID_MAX_ROWS")) return rows;
             if (std.mem.eql(u8, n, "TF_DSV41_DRAFT_DEPTH")) return cap;
+            if (std.mem.eql(u8, n, "TF_DSV41_HYBRID_CONTAINS")) return contains;
             if (std.mem.eql(u8, n, "TF_DSV41_DEPTH")) return "cost";
             return null;
         }
@@ -249,7 +251,18 @@ test "Hybrid Spark boot: explicit wide caps share parsed settings and loaded gra
         BootEnv.on = null;
         BootEnv.rows = null;
         BootEnv.cap = null;
+        BootEnv.contains = null;
     }
+    BootEnv.contains = "1";
+    for ([_]?[]const u8{ null, "0", "off" }) |parent| {
+        BootEnv.on = parent;
+        const off = try calib_env.bootDepthSettings(&BootEnv.get, 16, 16, true, 2);
+        try std.testing.expect(!off.hybrid.enabled and off.hybrid.contains);
+    }
+    BootEnv.on = "1";
+    try std.testing.expectError(error.ContainsIncompatibleWithTree, calib_env.bootDepthSettings(&BootEnv.get, 32, 32, true, 2));
+    BootEnv.on = null;
+    BootEnv.contains = null;
     BootEnv.cap = "15";
     try std.testing.expectEqual(@as(usize, 15), (try calib_env.bootDepthSettings(&BootEnv.get, 16, 16, true, 0)).cap);
     BootEnv.cap = "16";
