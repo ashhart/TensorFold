@@ -6,6 +6,7 @@ const Config = @import("dsv41").config.Config;
 pub const fp8 = @import("fp8_rows.zig");
 pub const fp8_mma = @import("fp8_mma.zig");
 pub const fp8_tile = @import("fp8_tile.zig");
+pub const fp8_nax = @import("fp8_nax.zig");
 pub const attn = @import("csa2_attn.zig");
 pub const index = @import("index.zig");
 pub const experts = @import("experts.zig");
@@ -22,8 +23,8 @@ pub const fold = @import("fold.zig");
 pub const exl3 = @import("exl3_lane.zig");
 pub const gate_fast = @import("gate_fast.zig");
 
-/// Rows a decode launch carries at most (FP8 kernels chunk at 16; EXL3 NAX runs up to 32 directly).
-pub const max_rows = 32;
+/// Rows a decode launch carries at most (FP8 kernels use fp8_mma above 16; EXL3 NAX runs up to 64 directly).
+pub const max_rows = 64;
 
 /// The shapes the kernels fix at compile time: a config that differs is refused before anything is built.
 pub fn check(c: *const Config) !void {
@@ -48,6 +49,8 @@ pub const Pipelines = struct {
     /// the decode rows' FP8 projections at 2-16 rows
     tile: fp8_tile.Pipelines,
     mma: fp8_mma.Pipelines,
+    /// Metal 4 NAX block-FP8 projections (1-64 rows, bit-invariant across row counts; null before Metal 4)
+    fp8_nax: ?fp8_nax.Pipelines = null,
     attn: attn.Pipelines,
     index: index.Pipelines,
     experts: experts.Pipelines,
@@ -57,12 +60,15 @@ pub const Pipelines = struct {
     compress: compress.Pipelines,
     engram: engram.Pipelines,
     route: mtl.Pipeline,
+    /// route_select + EXL3 gate/up fused_ids and fused_sources in one launch (for 7-wave overlapped EXL3 MoE)
+    route_exl3: ?mtl.Pipeline = null,
     /// the DSpark blocks' route at their own expert count and top-k (null without blocks)
     route_dspark: ?mtl.Pipeline,
     /// the backbone's gate matvec, route and experts' plan in one launch (moe.zig's decode MoE)
     gate_plan: mtl.Pipeline,
     /// the DSpark blocks' fused gate matvec, route and experts' plan (null without blocks)
     gate_plan_dspark: ?mtl.Pipeline = null,
+    gate_plan_dspark_256: ?mtl.Pipeline = null,
     gate_plan_256: ?mtl.Pipeline,
     topk512: mtl.Pipeline,
     cand: mtl.Pipeline,
@@ -98,6 +104,8 @@ pub const Pipelines = struct {
         errdefer p.tile.deinit();
         p.mma = try fp8_mma.Pipelines.load(device);
         errdefer p.mma.deinit();
+        p.fp8_nax = if (device.hasMetal4()) try fp8_nax.Pipelines.load(device) else null;
+        errdefer if (p.fp8_nax) |*n| n.deinit();
         p.attn = if (c.mtp_layers > 0) try attn.Pipelines.loadWithDspark(device) else try attn.Pipelines.load(device);
         errdefer p.attn.deinit();
         if (try @import("sys").environment.read(bool, "TF_DSV41_CSA2_SGMM", false)) try p.attn.enableSgmm(device);
@@ -115,12 +123,16 @@ pub const Pipelines = struct {
         errdefer p.engram.deinit();
         p.route = try routeAt(a, device, c.experts, c.topk, "tf_dsv41_route_select");
         errdefer p.route.deinit();
+        p.route_exl3 = if (c.format == .exl3) try routeAt(a, device, c.experts, c.topk, "tf_dsv41_route_select_exl3") else null;
+        errdefer if (p.route_exl3) |r| r.deinit();
         p.route_dspark = if (c.mtp_layers > 0 and c.dspark_experts > 0) try routeAt(a, device, c.dspark_experts, c.dspark_topk, "tf_dsv41_route_select") else null;
         errdefer if (p.route_dspark) |r| r.deinit();
         p.gate_plan = try routeAt(a, device, c.experts, c.topk, "tf_dsv41_route_gate_plan");
         errdefer p.gate_plan.deinit();
         p.gate_plan_dspark = if (c.mtp_layers > 0 and c.dspark_experts > 0) try routeAt(a, device, c.dspark_experts, c.dspark_topk, "tf_dsv41_route_gate_plan") else null;
         errdefer if (p.gate_plan_dspark) |gp| gp.deinit();
+        p.gate_plan_dspark_256 = if (c.mtp_layers > 0 and c.dspark_experts > 0 and c.dspark_experts <= 512) try routeAt(a, device, c.dspark_experts, c.dspark_topk, "tf_dsv41_route_gate_plan_256") else null;
+        errdefer if (p.gate_plan_dspark_256) |gp| gp.deinit();
         p.gate_plan_256 = if (c.experts <= 512) try routeAt(a, device, c.experts, c.topk, "tf_dsv41_route_gate_plan_256") else null;
         errdefer if (p.gate_plan_256) |r| r.deinit();
         p.topk512 = try one(device, sources.dsv41.topk512, "tf_topk512");
@@ -149,6 +161,7 @@ pub const Pipelines = struct {
         p.fp8.deinit();
         p.tile.deinit();
         p.mma.deinit();
+        if (p.fp8_nax) |*n| n.deinit();
         p.attn.deinit();
         p.index.deinit();
         p.experts.deinit();
@@ -157,9 +170,11 @@ pub const Pipelines = struct {
         p.compress.deinit();
         p.engram.deinit();
         p.route.deinit();
+        if (p.route_exl3) |r| r.deinit();
         if (p.route_dspark) |r| r.deinit();
         p.gate_plan.deinit();
         if (p.gate_plan_dspark) |gp| gp.deinit();
+        if (p.gate_plan_dspark_256) |gp| gp.deinit();
         if (p.gate_plan_256) |r| r.deinit();
         p.topk512.deinit();
         p.cand.deinit();

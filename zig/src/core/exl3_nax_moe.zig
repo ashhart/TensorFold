@@ -112,7 +112,7 @@ pub fn planBytes(slots: usize) usize {
 }
 
 pub fn modeFor(rows: u32) Mode {
-    if (rows > 32) return .p32;
+    if (rows > 64) return .p32;
     return if (rows <= 8) .m4 else .m8;
 }
 

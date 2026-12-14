@@ -254,9 +254,9 @@ pub fn scratchBytes(c: *const Config) !usize {
     };
     const fast_slots: usize = @as(usize, fastMaxRows(c.topk)) * c.topk;
     const fast_moe = try x3_fast.moeScratchBytes(c.hidden, c.expert_width, fast_slots);
-    const nax_slots: usize = @as(usize, 32) * c.topk;
+    const nax_slots: usize = @as(usize, 64) * c.topk;
     const nax_moe = std.mem.alignForward(usize, try naxMoeScratchBytes(c.hidden, c.expert_width, nax_slots), 256) +
-        @max(std.mem.alignForward(usize, try x3.scratchBytes(c.hidden, c.expert_width, 32), 256) * 2, std.mem.alignForward(usize, try x3.scratchBytes(c.expert_width, c.hidden, 32), 256));
+        @max(std.mem.alignForward(usize, try x3.scratchBytes(c.hidden, c.expert_width, 64), 256) * 2, std.mem.alignForward(usize, try x3.scratchBytes(c.expert_width, c.hidden, 64), 256));
     return @max(@max(most, gu), @max(@max(xe.scratchBytes(call), fast_moe), nax_moe));
 }
 
@@ -293,7 +293,7 @@ pub fn proj(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out: Ref
     const ob: usize = if (f32_out) 4 else 2;
     const avail = scratch.buf.length() -| scratch.off;
     const use_nax_wide = p.fast != null and lookupNax(p, m, rows) != null;
-    const step = (if (use_nax_wide) nax_lane.naxChunkRows(m.k, m.n, rows, max_rows, avail) else null) orelse try chunkRows(m.k, m.n, rows, avail);
+    const step = (if (use_nax_wide) nax_lane.naxProjChunkRows(m.k, m.n, rows, avail) else null) orelse try chunkRows(m.k, m.n, rows, avail);
     var r: u32 = 0;
     while (r < rows) : (r += step) {
         const n = @min(step, rows - r);
@@ -583,5 +583,7 @@ test "EXL3 scratch caps the vocab head and exact experts at 16 rows" {
     const one_row = try x3.scratchBytes(c.hidden, c.vocab, 1);
     try std.testing.expectEqual(@as(u32, 1), try chunkRows(c.hidden, c.vocab, 1, one_row));
     try std.testing.expectEqual(head_max_rows, try chunkRows(c.hidden, c.vocab, 32, try x3.scratchBytes(c.hidden, c.vocab, 16)));
+    try std.testing.expectEqual(@as(?u32, 64), nax_lane.naxProjChunkRows(c.hidden, c.vocab, 64, bytes));
+    try std.testing.expectEqual(@as(?u32, 64), nax_lane.naxProjChunkRows(c.hidden, c.vocab, 128, bytes));
     try std.testing.expectError(error.ScratchTooSmall, chunkRows(c.hidden, c.vocab, max_rows, 0));
 }

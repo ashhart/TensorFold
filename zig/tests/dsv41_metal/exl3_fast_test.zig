@@ -300,7 +300,7 @@ test "dsv41 metal exl3 fast: overlapped NAX + M=1 W=8 full layer matches exact T
 
     const p0: u32 = 1101;
     const H = r.c.hidden;
-    for ([_]u32{ 1, 2, 5, 16, 32 }) |rows| {
+    for ([_]u32{ 1, 2, 5, 16, 32, 64 }) |rows| {
         fixture.fillInput(r, rows, 41 + rows);
         const x_in = try a.dupe(u16, r.io[0].slice(u16, rows * 4 * H));
         defer a.free(x_in);

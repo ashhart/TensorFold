@@ -41,6 +41,7 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, m: 
                 .scratch = s.x3,
                 .rt = rt,
                 .route_pipe = sh.route,
+                .route_exl3_pipe = if (sh.experts == c.experts and sh.topk == c.topk) x.p.route_exl3 else null,
                 .fin = fin,
                 .hc = .{ .res = j.res, .post = j.post, .comb = j.comb, .out = j.out },
                 .rows = R,

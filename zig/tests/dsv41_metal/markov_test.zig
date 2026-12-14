@@ -18,7 +18,7 @@ fn score(mk: host.dspark.Markov, row: []const f32, prev: u32, id: u32, p: host.d
     return z / @max(p.temperature, 1e-6) - log(-log(host.lanes.sampling.uniform(p.seed, at, id)));
 }
 
-test "dsv41 metal markov: GPU chains (1 and 3 slots, greedy and keyed) equal the host's over the whole vocabulary" {
+test "dsv41 metal markov: GPU chains (1, 3 and 8 slots, greedy and keyed) equal the host's over the whole vocabulary" {
     // rank 32 reads a value a lane at a time, the release's 256 in word quads
     for ([_]u32{ 32, 256 }) |rank| try ranked(rank);
 }
@@ -27,7 +27,7 @@ fn ranked(rank: u32) !void {
     const a = testing.allocator;
     var c = fixture.dsparkConfig();
     c.dspark_markov_rank = rank;
-    const ds = try fds.Ds.initWith(a, testing.io, c, limit, 81, 3, .{ .gpu_chain = true });
+    const ds = try fds.Ds.initWith(a, testing.io, c, limit, 81, 8, .{ .gpu_chain = true });
     defer ds.deinit();
     try testing.expect(ds.pass.mk != null);
     const n: usize = c.dspark_block;
@@ -37,10 +37,10 @@ fn ranked(rank: u32) !void {
     var rows: usize = 0;
     var near: usize = 0;
     var bad: usize = 0;
-    for ([_]u32{ 1, 3 }) |slots| for (0..4) |round| {
-        var asks: [3]pkg.dspark.Ask = undefined;
-        var outs: [3]fds.Out = undefined;
-        var props: [3]pkg.dspark.Proposal = undefined;
+    for ([_]u32{ 1, 3, 8 }) |slots| for (0..4) |round| {
+        var asks: [8]pkg.dspark.Ask = undefined;
+        var outs: [8]fds.Out = undefined;
+        var props: [8]pkg.dspark.Proposal = undefined;
         for (0..slots) |s| {
             const at: u64 = 300 + 37 * round + 11 * s;
             ds.pass.reset(@intCast(s));

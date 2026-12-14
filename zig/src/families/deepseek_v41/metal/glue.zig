@@ -154,6 +154,18 @@ pub fn route(pipe: mtl.Pipeline, e: mtl.ComputeEncoder, r: Route, rows: u32, top
     e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(32, 1, 1));
 }
 
+/// Fused route_select + EXL3 gate/up route expansion (writes picks, weights, fused_ids, and fused_src in one launch).
+pub fn routeExl3(pipe: mtl.Pipeline, e: mtl.ComputeEncoder, r: Route, fused_ids: Ref, fused_src: Ref, rows: u32, topk: u32, scale: f32) void {
+    e.setPipeline(pipe);
+    bind(e, &.{ r.logits, r.bias, r.bias_vl, r.image });
+    e.setValue(extern struct { rows: i32, topk: i32, scale: f32, eps: f32 }{ .rows = @intCast(rows), .topk = @intCast(topk), .scale = scale, .eps = 1e-20 }, 4);
+    e.setBuffer(r.picks.buf, r.picks.off, 5);
+    e.setBuffer(r.weights.buf, r.weights.off, 6);
+    e.setBuffer(fused_ids.buf, fused_ids.off, 7);
+    e.setBuffer(fused_src.buf, fused_src.off, 8);
+    e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(32, 1, 1));
+}
+
 /// The gate's fp32 logits, `route` and the experts' plan in one launch; the last group plans (its count in `sync`).
 pub fn gatePlan(pipe: mtl.Pipeline, e: mtl.ComputeEncoder, r: Route, plan: [4]Ref, x: Ref, gate: Ref, sync: Ref, rows: u32, k: u32, experts: u32, topk: u32, scale: f32) void {
     e.setPipeline(pipe);

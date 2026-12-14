@@ -4,7 +4,7 @@ using namespace metal;
 
 #define TF_TG 1024u
 #define TF_NONE 0xffffffffu
-#define TF_MAX_ROWS 32u
+#define TF_MAX_ROWS 64u
 #define TF_SLOT_PLAN_INTS (4u * TF_MAX_ROWS + 4u)
 
 struct TfEarlyPickArgs {
@@ -380,7 +380,7 @@ struct TfEarlySlot {
 };
 
 struct TfEarlyAcceptMultiArgs {
-  uint slots;       // number of slots G (1..16)
+  uint slots;       // number of slots G (1..64)
   uint has_mk;      // 1 if mk_asks buffer is bound and pos0 should be written
   uint ask_stride;  // byte stride of TfMarkovAsk (40)
   uint pos_off;     // byte offset of pos0 inside TfMarkovAsk (8)

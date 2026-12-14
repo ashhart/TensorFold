@@ -326,3 +326,93 @@ test "dsv41 metal prompt: timing of a 2048-row chunk, row kernels vs grouped exp
         std.debug.print("TIME dsv41 metal prompt: 2048 rows, experts on {s}: {d:.0} us\n", .{ if (loop) "row kernels" else "grouped kernels", us[1] });
     }
 }
+
+test "dsv41 metal prompt: Metal 4 NAX FP4 indexer is 0-ULP bit-equal to score across dense, causal, masked, NaN, and edge shapes" {
+    const dev = try mtl.Device.init();
+    defer dev.deinit();
+    if (!dev.hasMetal4()) return;
+    const queue = try dev.queue();
+    defer queue.deinit();
+    var p_nax = try pkg.pipelines.index.Pipelines.load(dev);
+    defer p_nax.deinit();
+    try testing.expect(p_nax.score_nax != null);
+    var p_ref = p_nax;
+    p_ref.score_nax = null;
+
+    const max_r: usize = 129;
+    const max_k: usize = 1000;
+    const sh = mtl.ResourceOptions.shared;
+    const q = try dev.buffer(max_r * 2048, sh);
+    defer q.deinit();
+    const qs = try dev.buffer(max_r * 128, sh);
+    defer qs.deinit();
+    const w = try dev.buffer(max_r * 32 * 2, sh);
+    defer w.deinit();
+    const ik = try dev.buffer(max_k * 68, sh);
+    defer ik.deinit();
+    const cm = try dev.buffer(max_r * 128, sh);
+    defer cm.deinit();
+    const s_ref = try dev.buffer(max_r * max_k * 4, sh);
+    defer s_ref.deinit();
+    const s_nax = try dev.buffer(max_r * max_k * 4, sh);
+    defer s_nax.deinit();
+
+    var prng = std.Random.DefaultPrng.init(0xD541_1A4);
+    const rng = prng.random();
+    rng.bytes(q.contents()[0 .. max_r * 2048]);
+    for (qs.contents()[0 .. max_r * 128]) |*b| b.* = 120 + rng.uintLessThan(u8, 12);
+    qs.contents()[7] = 255; // NaN scale propagation check
+    qs.contents()[128 * 33 + 3] = 0; // subnormal scale check
+    for (w.slice(u16, max_r * 32)) |*v| v.* = @truncate(@as(u32, @bitCast((rng.float(f32) * 2 - 1) * 1.5)) >> 16);
+    rng.bytes(ik.contents()[0 .. max_k * 68]);
+    for (0..max_k) |k| for (64..68) |j| {
+        ik.contents()[k * 68 + j] = 122 + rng.uintLessThan(u8, 8);
+    };
+    ik.contents()[19 * 68 + 65] = 255; // NaN key scale check
+    for (cm.contents()[0 .. max_r * 128]) |*b| b.* = @intFromBool(rng.uintLessThan(u8, 5) == 0);
+
+    const Case = struct { rows: u32, keys: u32, start: u32, ratio: u32, chunk: u32, masked: bool };
+    const cases = [_]Case{
+        .{ .rows = 16, .keys = 17, .start = 17, .ratio = 1, .chunk = 0, .masked = false },
+        .{ .rows = 33, .keys = 129, .start = 1, .ratio = 1, .chunk = 7, .masked = false },
+        .{ .rows = 64, .keys = 1000, .start = 1001, .ratio = 2, .chunk = 0, .masked = false },
+        .{ .rows = 64, .keys = 1000, .start = 1001, .ratio = 2, .chunk = 255, .masked = true },
+        .{ .rows = 129, .keys = 513, .start = 400, .ratio = 1, .chunk = 1, .masked = true },
+    };
+    var bad: usize = 0;
+    for (cases) |cs| {
+        const bytes = @as(usize, cs.rows) * cs.keys * 4;
+        @memset(s_ref.contents()[0..bytes], 0xAA);
+        @memset(s_nax.contents()[0..bytes], 0x55);
+        const call: pkg.pipelines.index.Call = .{
+            .rows = cs.rows,
+            .keys = cs.keys,
+            .start = cs.start,
+            .ratio = cs.ratio,
+            .chunk = cs.chunk,
+            .mask_stride = if (cs.masked) 128 else 0,
+        };
+        const pool = mtl.objc.Pool.push();
+        defer pool.pop();
+        const cb = queue.commandBuffer();
+        const e = cb.compute(.serial);
+        try pkg.pipelines.index.encode(&p_ref, e, .{ .buf = q }, .{ .buf = qs }, .{ .buf = w }, .{ .buf = ik }, .{ .buf = s_ref }, .{ .buf = cm }, call);
+        try pkg.pipelines.index.encode(&p_nax, e, .{ .buf = q }, .{ .buf = qs }, .{ .buf = w }, .{ .buf = ik }, .{ .buf = s_nax }, .{ .buf = cm }, call);
+        e.end();
+        cb.commit();
+        cb.wait();
+        const a_u32 = s_ref.slice(u32, @as(usize, cs.rows) * cs.keys);
+        const b_u32 = s_nax.slice(u32, @as(usize, cs.rows) * cs.keys);
+        var diff: usize = 0;
+        for (a_u32, b_u32, 0..) |x, y, idx| {
+            const both_nan = ((x & 0x7FFFFFFF) > 0x7F800000) and ((y & 0x7FFFFFFF) > 0x7F800000);
+            if (x != y and !both_nan) {
+                if (diff < 3) std.debug.print("  DIFF case rows={d} keys={d} masked={} idx={d} (r={d} k={d}): ref=0x{x:0>8} ({d}) nax=0x{x:0>8} ({d})\n", .{ cs.rows, cs.keys, cs.masked, idx, idx / cs.keys, idx % cs.keys, x, @as(f32, @bitCast(x)), y, @as(f32, @bitCast(y)) });
+                diff += 1;
+            }
+        }
+        bad += diff;
+    }
+    say(bad == 0, "(nax) Metal 4 NAX FP4 indexer vs score over 5 cases (dense, causal, masked, NaN, chunks): {d} floats differ", .{bad});
+    try testing.expectEqual(@as(usize, 0), bad);
+}

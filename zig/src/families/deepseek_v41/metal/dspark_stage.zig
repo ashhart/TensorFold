@@ -210,12 +210,8 @@ pub fn ingest(x: *const Ctx, e: mtl.ComputeEncoder, d: *const dw.Weights, taps: 
     for (d.stages, rings) |*w, ring| try keys(x, e, w, x.s.hq, ring, pos, dest);
 }
 
-/// Dense FP8 projection for ingest: decode kernels up to 16 rows, bit-equal prompt MMA above 16 rows.
+/// Dense FP8 projection for ingest: Metal 4 NAX for all row counts when available, else decode/prompt FP8.
 fn projIngest(x: *const Ctx, e: mtl.ComputeEncoder, in: Ref, w: weights.Fp8, out: Ref) !void {
-    if (x.rows > pipelines.fp8.max_rows) {
-        const m = pipelines.fp8_mma;
-        return m.encode(&x.p.mma, e, ctx_.cv(m.Ref, in), ctx_.cv(m.Ref, w.w), ctx_.cv(m.Ref, w.s), ctx_.cv(m.Ref, out), .{ .k = w.k, .n = w.n, .rows = x.rows, .out = .bf16 });
-    }
     return x.proj(e, in, w, out, false);
 }
 
@@ -321,13 +317,14 @@ fn attention(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, ring
     try layer_attn.output(x, e, w);
 }
 
-/// The route's shape of a stage: the drafter's own experts, picks, and fused gate+route+plan kernel.
+/// The route's shape of a stage: the drafter's own experts, picks, and fused gate+route+plan kernels.
 pub fn shape(x: *const Ctx) !moe.Shape {
     return .{
         .experts = x.c.dspark_experts,
         .topk = x.c.dspark_topk,
         .route = x.p.route_dspark orelse return error.NoDspark,
         .plan = x.p.gate_plan_dspark,
+        .plan_256 = x.p.gate_plan_dspark_256,
     };
 }
 

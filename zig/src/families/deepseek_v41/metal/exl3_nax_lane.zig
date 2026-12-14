@@ -242,6 +242,25 @@ pub const finishNormqWqbNax = nax_fused.finishNormqWqbNax;
 pub const tryProjRopeNax = nax_fused.tryProjRopeNax;
 pub const tryFusedOutputNax = nax_fused.tryFusedOutputNax;
 
+/// Launch chunk for Metal 4 NAX dense projections (needs rotated + sums only, not TwoSum partials).
+pub fn naxProjChunkRows(k: usize, n: usize, rows: u32, scratch_bytes: usize) ?u32 {
+    if (rows == 0) return null;
+    if (x3_fast.partialsOffset(k, n, rows)) |need| {
+        if (need <= scratch_bytes) return rows;
+    } else |_| {}
+    const per_row = k * 2 + n * 4;
+    if (per_row == 0 or scratch_bytes <= 512) return null;
+    const raw = @min(@as(usize, rows), (scratch_bytes - 512) / per_row);
+    if (raw == 0) return null;
+    const step_align: usize = if (raw >= 128) 128 else if (raw >= 16) 16 else 1;
+    var cap: u32 = @intCast((raw / step_align) * step_align);
+    while (cap > 0) : (cap -|= @intCast(step_align)) {
+        const need = x3_fast.partialsOffset(k, n, cap) catch continue;
+        if (need <= scratch_bytes) return cap;
+    }
+    return null;
+}
+
 /// Larger launch chunk for Metal 4 NAX dense prefill (only needs rotated + sums, not TwoSum partials).
 pub fn naxChunkRows(k: usize, n: usize, rows: u32, max_base: u32, scratch_bytes: usize) ?u32 {
     if (rows <= max_base) return null;
@@ -272,6 +291,7 @@ pub const OverlappedMoe = struct {
     scratch: Ref,
     rt: glue.Route,
     route_pipe: mtl.Pipeline,
+    route_exl3_pipe: ?mtl.Pipeline = null,
     fin: ?fused.Mix,
     hc: ?HcPost = null,
     rows: u32,
@@ -295,7 +315,7 @@ pub fn tryOverlappedMoeNax(
     e: mtl.ComputeEncoder,
     o: OverlappedMoe,
 ) !bool {
-    if (o.rows == 0 or o.rows > 32) return false;
+    if (o.rows == 0 or o.rows > 64) return false;
     const ne1 = map.get(trellisKey(o.shared[0])) orelse return false;
     const ne2 = map.get(trellisKey(o.shared[1])) orelse return false;
     const ne3 = map.get(trellisKey(o.shared[2])) orelse return false;
@@ -334,6 +354,7 @@ pub fn tryOverlappedMoeNax(
     const dn_sums = at(o.scratch, dn_sums_off);
     const mode = x3_nax_moe.modeFor(o.rows);
     const use_m1_w8 = (o.rows == 1) and (o.kind == .mul1_5 or o.kind == .mul1_6 or o.kind == .mul1_8);
+    const use_7wave = (o.route_exl3_pipe != null) and (o.hidden > o.expert_width) and (o.experts.count == o.num_experts);
 
     // Wave 1: router gate_fast + shared w1/w3 rotate_in concurrently.
     gf.encodeNoBarrier(gf_pipes, e, .{ .buf = o.hn2.buf, .off = o.hn2.off }, .{ .buf = o.gate_w.buf, .off = o.gate_w.off }, .{ .buf = o.logits.buf, .off = o.logits.off }, .{
@@ -347,53 +368,112 @@ pub fn tryOverlappedMoeNax(
     try x3_fast.encode.encodeDenseRotateInNoBarrier(fp, e, o.shared[2], view(o.hq2), view(sh_u), rs_gu);
     e.barrier();
 
-    // Wave 2: route + mixFinish + shared w1/w3 NAX matmul concurrently.
-    glue.route(o.route_pipe, e, o.rt, o.rows, o.topk, o.routed_scale);
+    // Wave 2: route (+ fused EXL3 gateup_routes) + mixFinish + shared w1/w3 NAX matmul concurrently.
+    if (use_7wave) {
+        glue.routeExl3(o.route_exl3_pipe.?, e, o.rt, fused_ids, fused_sources, o.rows, o.topk, o.routed_scale);
+    } else {
+        glue.route(o.route_pipe, e, o.rt, o.rows, o.topk, o.routed_scale);
+    }
     if (o.fin) |mx| fused.mixFinish(f_pipes, e, mx, o.rows);
     np.encodeMatmulNoBarrier(e, o.shared[0], ne1.kind, ne1.buf, ne1.off, view(sh_g), x3.sumsView(view(sh_g), ag), o.rows);
     np.encodeMatmulNoBarrier(e, o.shared[2], ne3.kind, ne3.buf, ne3.off, view(sh_u), x3.sumsView(view(sh_u), au), o.rows);
     e.barrier();
 
-    // Wave 3: gateup_routes + optional NAX bucket + shared SwiGLU concurrently.
-    x3_fast.encode.encodeGateUpRoutesNoBarrier(fp, e, view(o.rt.picks), view(fused_ids), view(fused_sources), .{
-        .rows = o.rows,
-        .picks = o.topk,
-        .experts = o.experts.count,
-    });
-    if (!use_m1_w8) {
-        nm.encodeBucketNoBarrier(e, view(o.rt.picks), view(plan), @intCast(slots), o.experts.count, o.expert_width, o.hidden, mode);
-    }
-    e.setPipeline(gu_pipe);
-    const sw_views = [_]x3.View{
-        x3.sumsView(view(sh_g), ag),             x3.sumsView(view(sh_u), au),
-        o.shared[0].svh,                         o.shared[2].svh,
-        o.shared[0].bias orelse o.shared[0].svh, o.shared[2].bias orelse o.shared[2].svh,
-        view(o.sact),                            view(o.sactq),
-    };
-    for (sw_views, 0..) |v, i| e.setBuffer(v.buffer, v.offset, i);
-    e.setValue(ag, 8);
-    e.setValue(au, 9);
-    e.setValue(o.limit, 10);
-    e.dispatchGroups(.{ .width = o.expert_width / 128, .height = o.rows }, .{ .width = 32 });
-    e.barrier();
+    if (use_7wave) {
+        // Merged Wave 3: routed indexed_rotate_in + NAX bucket + shared SwiGLU+w2_rotate_in (7 waves total).
+        if (!use_m1_w8) {
+            nm.encodeBucketNoBarrier(e, view(o.rt.picks), view(plan), @intCast(slots), o.experts.count, o.expert_width, o.hidden, mode);
+        }
+        try x3_fast.encode.encodeIndexedRotateInNoBarrier(fp, e, .{
+            .descriptors = gate_desc,
+            .count = @as(usize, o.experts.count) * 2,
+            .k = o.hidden,
+            .n = o.expert_width,
+        }, view(o.hq2), view(o.scratch), .{
+            .count = gu_slots,
+            .x_stride = o.hidden,
+            .y_stride = o.expert_width,
+            .input_ids = view(fused_sources),
+            .input_rows = o.rows,
+            .output_rows = gu_slots,
+            .routes = .{ .ids = view(fused_ids), .repeat = 1 },
+        });
+        const SharedSwigluArgs = extern struct {
+            rows: u32,
+            n: u32,
+            g_sv_signs: u32,
+            u_sv_signs: u32,
+            g_has_bias: u32,
+            u_has_bias: u32,
+            w2_su_signs: u32,
+            pad0: u32 = 0,
+            limit: f32,
+            pad1: f32 = 0,
+        };
+        const sa: SharedSwigluArgs = .{
+            .rows = o.rows,
+            .n = o.expert_width,
+            .g_sv_signs = @intFromBool(o.shared[0].svh_format == .packed_signs),
+            .u_sv_signs = @intFromBool(o.shared[2].svh_format == .packed_signs),
+            .g_has_bias = @intFromBool(o.shared[0].bias != null),
+            .u_has_bias = @intFromBool(o.shared[2].bias != null),
+            .w2_su_signs = @intFromBool(o.shared[1].suh_format == .packed_signs),
+            .limit = o.limit,
+        };
+        e.setPipeline(fp.shared_swiglu_prerotate);
+        const sw_views = [_]x3.View{
+            x3.sumsView(view(sh_g), ag),             x3.sumsView(view(sh_u), au),
+            o.shared[0].svh,                         o.shared[2].svh,
+            o.shared[0].bias orelse o.shared[0].svh, o.shared[2].bias orelse o.shared[2].svh,
+            o.shared[1].suh,                         view(o.sact),
+            view(o.sactq),                           view(sh_g),
+        };
+        for (sw_views, 0..) |v, i| e.setBuffer(v.buffer, v.offset, i);
+        e.setValue(sa, 10);
+        e.dispatchGroups(.{ .width = o.expert_width / 128, .height = o.rows }, .{ .width = 32 });
+        e.barrier();
+    } else {
+        // Wave 3: gateup_routes + optional NAX bucket + shared SwiGLU concurrently.
+        x3_fast.encode.encodeGateUpRoutesNoBarrier(fp, e, view(o.rt.picks), view(fused_ids), view(fused_sources), .{
+            .rows = o.rows,
+            .picks = o.topk,
+            .experts = o.experts.count,
+        });
+        if (!use_m1_w8) {
+            nm.encodeBucketNoBarrier(e, view(o.rt.picks), view(plan), @intCast(slots), o.experts.count, o.expert_width, o.hidden, mode);
+        }
+        e.setPipeline(gu_pipe);
+        const sw_views = [_]x3.View{
+            x3.sumsView(view(sh_g), ag),             x3.sumsView(view(sh_u), au),
+            o.shared[0].svh,                         o.shared[2].svh,
+            o.shared[0].bias orelse o.shared[0].svh, o.shared[2].bias orelse o.shared[2].svh,
+            view(o.sact),                            view(o.sactq),
+        };
+        for (sw_views, 0..) |v, i| e.setBuffer(v.buffer, v.offset, i);
+        e.setValue(ag, 8);
+        e.setValue(au, 9);
+        e.setValue(o.limit, 10);
+        e.dispatchGroups(.{ .width = o.expert_width / 128, .height = o.rows }, .{ .width = 32 });
+        e.barrier();
 
-    // Wave 4: routed indexed rotate_in + shared w2 rotate_in concurrently.
-    try x3_fast.encode.encodeIndexedRotateInNoBarrier(fp, e, .{
-        .descriptors = gate_desc,
-        .count = @as(usize, o.experts.count) * 2,
-        .k = o.hidden,
-        .n = o.expert_width,
-    }, view(o.hq2), view(o.scratch), .{
-        .count = gu_slots,
-        .x_stride = o.hidden,
-        .y_stride = o.expert_width,
-        .input_ids = view(fused_sources),
-        .input_rows = o.rows,
-        .output_rows = gu_slots,
-        .routes = .{ .ids = view(fused_ids), .repeat = 1 },
-    });
-    try x3_fast.encode.encodeDenseRotateInNoBarrier(fp, e, o.shared[1], view(o.sactq), view(sh_g), rs_w2);
-    e.barrier();
+        // Wave 4: routed indexed rotate_in + shared w2 rotate_in concurrently.
+        try x3_fast.encode.encodeIndexedRotateInNoBarrier(fp, e, .{
+            .descriptors = gate_desc,
+            .count = @as(usize, o.experts.count) * 2,
+            .k = o.hidden,
+            .n = o.expert_width,
+        }, view(o.hq2), view(o.scratch), .{
+            .count = gu_slots,
+            .x_stride = o.hidden,
+            .y_stride = o.expert_width,
+            .input_ids = view(fused_sources),
+            .input_rows = o.rows,
+            .output_rows = gu_slots,
+            .routes = .{ .ids = view(fused_ids), .repeat = 1 },
+        });
+        try x3_fast.encode.encodeDenseRotateInNoBarrier(fp, e, o.shared[1], view(o.sactq), view(sh_g), rs_w2);
+        e.barrier();
+    }
 
     // Wave 5: routed gate+up matmul (W=8 at M=1, NAX at M>=2) + shared w2 NAX matmul concurrently.
     if (use_m1_w8) {

@@ -103,16 +103,22 @@ fn hc(c: *const Config) cl.Hc {
     return .{ .dim = c.hc_mult * c.hidden, .iters = c.hc_sinkhorn_iters, .eps = c.eps, .hc_eps = c.hc_eps, .alpha = c.hc_post_alpha };
 }
 
-/// The attention input of rows [from, b): the layer's mixes, hc pre and the norm into hn.
-fn attnInput(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, io: Io, from: u32) void {
+/// The attention input of rows [from, b): the layer's mixes, hc pre, norm, and (via fold.prenorm) act_quant into hq.
+fn attnInput(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, io: Io, from: u32) !bool {
     const c = x.c;
     const s = x.s;
     const H = c.hidden;
     const n = x.b - from;
     const mix = [3]Ref{ x.at(s.mix_a[0], from, 16), x.at(s.mix_a[1], from, 16), x.at(s.mix_a[2], from, 64) };
     cl.hcmix(x.p, e, x.at(io.x, from, 8 * H), w.hc_attn, mix, n, hc(c));
+    if (H >= 256 and H <= pipelines.fold.max_dim and H % 32 == 0) {
+        const fo = pipelines.fold;
+        try fo.prenorm(&x.p.fold, e, cv(fo.Ref, x.at(io.x, from, 8 * H)), cv(fo.Ref, x.at(io.pre, from, 16)), cv(fo.Ref, w.attn_norm), cv(fo.Ref, x.at(s.h, from, 2 * H)), cv(fo.Ref, x.at(s.hn, from, 2 * H)), cv(fo.Ref, x.at(s.hq, from, 2 * H)), n, H, c.eps);
+        return true;
+    }
     cl.hcpre(x.p, e, x.at(io.x, from, 8 * H), x.at(io.pre, from, 16), x.at(s.h, from, 2 * H), n, H);
     g.rmsnorm(&x.p.glue, e, x.at(s.h, from, 2 * H), w.attn_norm, x.at(s.hn, from, 2 * H), n, H, c.eps);
+    return false;
 }
 
 /// hc pre, attention, hc post, hc pre, MoE, hc post for rows [o, b); window keys for [k, b).
@@ -123,19 +129,30 @@ pub fn encode(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, io: 
     const H = c.hidden;
     if (rows.k > rows.o or rows.o > x.b or rows.k < x.a or rows.k >= x.b) return error.BadRows;
     if (x.b > x.slot.limit or x.b > x.tables.positions) return error.PastLimit;
-    attnInput(x, e, w, io, rows.k);
+    const hq_done = try attnInput(x, e, w, io, rows.k);
     try cut(x, .attn_in);
-    try attention(x, e, w, rows);
+    const post_done = try attention(x, e, w, rows, io, hq_done);
     const o = rows.o;
     const n = x.b - o;
     if (n == 0) return;
-    cl.hcpost(x.p, e, x.at(s.aout, o, 2 * H), x.at(io.x, o, 8 * H), x.at(s.mix_a[1], o, 16), x.at(s.mix_a[2], o, 64), x.at(s.x1, o, 8 * H), n, H);
     const mix = [3]Ref{ x.at(io.pre_out, o, 16), x.at(s.mix_f[1], o, 16), x.at(s.mix_f[2], o, 64) };
-    cl.hcmix(x.p, e, x.at(s.x1, o, 8 * H), w.hc_ffn, mix, n, hc(c));
-    cl.hcpre(x.p, e, x.at(s.x1, o, 8 * H), x.at(s.mix_a[0], o, 16), x.at(s.h2, o, 2 * H), n, H);
-    g.rmsnorm(gp, e, x.at(s.h2, o, 2 * H), w.ffn_norm, x.at(s.hn2, o, 2 * H), n, H, c.eps);
+    var hq2_done = post_done;
+    if (post_done) {
+        cl.hcmix(x.p, e, x.at(s.x1, o, 8 * H), w.hc_ffn, mix, n, hc(c));
+    } else if (H >= 256 and H <= pipelines.fold.max_dim and H % 32 == 0) {
+        const fo = pipelines.fold;
+        const post: fo.Post = .{ .branch = cv(fo.Ref, x.at(s.aout, o, 2 * H)), .post = cv(fo.Ref, x.at(s.mix_a[1], o, 16)), .comb = cv(fo.Ref, x.at(s.mix_a[2], o, 64)), .x1 = cv(fo.Ref, x.at(s.x1, o, 8 * H)) };
+        try fo.prenormPost(&x.p.fold, e, cv(fo.Ref, x.at(io.x, o, 8 * H)), cv(fo.Ref, x.at(s.mix_a[0], o, 16)), cv(fo.Ref, w.ffn_norm), cv(fo.Ref, x.at(s.h2, o, 2 * H)), cv(fo.Ref, x.at(s.hn2, o, 2 * H)), cv(fo.Ref, x.at(s.hq2, o, 2 * H)), post, n, H, c.eps);
+        cl.hcmix(x.p, e, x.at(s.x1, o, 8 * H), w.hc_ffn, mix, n, hc(c));
+        hq2_done = true;
+    } else {
+        cl.hcpost(x.p, e, x.at(s.aout, o, 2 * H), x.at(io.x, o, 8 * H), x.at(s.mix_a[1], o, 16), x.at(s.mix_a[2], o, 64), x.at(s.x1, o, 8 * H), n, H);
+        cl.hcmix(x.p, e, x.at(s.x1, o, 8 * H), w.hc_ffn, mix, n, hc(c));
+        cl.hcpre(x.p, e, x.at(s.x1, o, 8 * H), x.at(s.mix_a[0], o, 16), x.at(s.h2, o, 2 * H), n, H);
+        g.rmsnorm(gp, e, x.at(s.h2, o, 2 * H), w.ffn_norm, x.at(s.hn2, o, 2 * H), n, H, c.eps);
+    }
     try cut(x, .ffn_in);
-    try moe(x, e, w, o);
+    try moe(x, e, w, o, hq2_done);
     cl.hcpost(x.p, e, x.at(s.mout, o, 2 * H), x.at(s.x1, o, 8 * H), x.at(s.mix_f[1], o, 16), x.at(s.mix_f[2], o, 64), x.at(io.x_out, o, 8 * H), n, H);
 }
 
@@ -143,12 +160,12 @@ pub fn encode(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, io: 
 pub fn publish(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, io: Io) !void {
     const ratio = x.c.compressRatio(w.layer);
     if (!x.c.isKvSource(w.layer)) return error.NotKvSource;
-    attnInput(x, e, w, io, x.a);
+    _ = try attnInput(x, e, w, io, x.a);
     try compress(x, e, w, ratio, x.a);
 }
 
 /// q for rows [o, b), window keys for [k, b) through the linear window, compressor, indexer, attention, output.
-fn attention(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, rows: Rows) !void {
+fn attention(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, rows: Rows, io: Io, hq_done: bool) !bool {
     const c = x.c;
     const s = x.s;
     const gp = &x.p.glue;
@@ -161,7 +178,7 @@ fn attention(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, rows:
     const no = x.b - o;
     const table = x.table(l);
     const pos = x.s.rec.pos;
-    try cl.actqRows(x.p, e, x.at(s.hn, k, 2 * H), x.at(s.hq, k, 2 * H), nk, H);
+    if (!hq_done) try cl.actqRows(x.p, e, x.at(s.hn, k, 2 * H), x.at(s.hq, k, 2 * H), nk, H);
     // the window: the ring's positions before k, then the keys of [k, b), all at row back + t - a
     const region = &x.slot.regions[l];
     const nw = kv.windowSlots(c);
@@ -178,7 +195,7 @@ fn attention(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, rows:
     const ratio = c.compressRatio(l);
     if (ratio > 0 and c.isKvSource(l) and rows.compress) try compress(x, e, w, ratio, k);
     try cut(x, .kv);
-    if (no == 0) return;
+    if (no == 0) return false;
     // q: wq_a, q_norm, wq_b and RoPE on each head's last 64 dims
     try x.lin(e, x.at(s.hq, o, 2 * H), w, .wq_a, x.at(s.qa, o, 2 * c.q_lora), no);
     try cl.normq(x.p, e, x.at(s.qa, o, 2 * c.q_lora), w.q_norm, x.at(s.qr, o, 2 * c.q_lora), x.at(s.qrq, o, 2 * c.q_lora), no, c.q_lora, c.eps);
@@ -211,7 +228,7 @@ fn attention(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, rows:
         try attn.encodePrompt(&x.p.attn, e, b, call);
     }
     try cut(x, .core);
-    try output(x, e, w, o);
+    return output(x, e, w, o, io);
 }
 
 /// The release's bf16 linear `f` (comp_wkv, comp_wgate, ix_wk) of `rows` rows, or an EXL3 pack's trellis group of it.
@@ -298,8 +315,8 @@ fn indexer(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, ratio: 
     try cut(x, .ix_select);
 }
 
-/// o [rows][heads][512] of rows [o, b) to aout: act_quant per group, wo_a group by group, act_quant, then wo_b.
-fn output(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32) !void {
+/// o [rows][heads][512] of rows [o, b) to aout (optionally fusing postnorm into wo_b rotate_out on NAX).
+fn output(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32, io: Io) !bool {
     const c = x.c;
     const s = x.s;
     const R = x.b - o;
@@ -307,30 +324,46 @@ fn output(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32) 
     const kg = c.heads / G * c.head_dim;
     const ol = c.o_lora;
     const QH = c.heads * c.head_dim;
+    const H = c.hidden;
     if (w.x3) |*m| {
         if (x.p.x3) |*xp| {
             if (xp.fast != null and xp.nax != null) {
                 const avail = s.x3.buf.length() -| s.x3.off;
-                const per_row = @as(usize, G) * (@as(usize, kg) * 2 + @as(usize, ol) * 4) + (@as(usize, G) * ol * 2 + @as(usize, c.hidden) * 4);
+                const per_row = @as(usize, G) * (@as(usize, kg) * 2 + @as(usize, ol) * 4) + (@as(usize, G) * ol * 2 + @as(usize, H) * 4);
                 const raw = if (per_row > 0 and avail > 4096) @min(@as(usize, R), (avail - 4096) / per_row) else 0;
                 const step: u32 = @intCast(if (raw >= 32) (raw & ~@as(usize, 31)) else raw);
                 if (step >= 32) {
                     ex.use(e, w.backing());
+                    const want_post = x.stop != .out and H <= 5120 and H % 128 == 0;
                     var ok = true;
+                    var post_all = want_post;
                     var r: u32 = 0;
                     while (r < R) : (r += step) {
                         const n = @min(step, R - r);
                         const o_in = plus(x.at(s.o, o, 2 * QH), @as(usize, r) * QH * 2);
-                        const aout = plus(x.at(s.aout, o, 2 * c.hidden), @as(usize, r) * c.hidden * 2);
-                        const res = try pipelines.exl3.tryFusedOutputNax(&xp.fast.?, &xp.nax.?, &xp.nax_map, e, o_in, m.m.wo_a[0..G], m.m.wo_b, aout, null, n, s.x3);
+                        const aout = plus(x.at(s.aout, o, 2 * H), @as(usize, r) * H * 2);
+                        const pn: ?pipelines.exl3.PostNorm = if (want_post) .{
+                            .x = plus(x.at(io.x, o, 8 * H), @as(usize, r) * 8 * H),
+                            .pre = plus(x.at(s.mix_a[0], o, 16), @as(usize, r) * 16),
+                            .w_norm = w.ffn_norm,
+                            .h = plus(x.at(s.h2, o, 2 * H), @as(usize, r) * 2 * H),
+                            .hn = plus(x.at(s.hn2, o, 2 * H), @as(usize, r) * 2 * H),
+                            .hq = plus(x.at(s.hq2, o, 2 * H), @as(usize, r) * 2 * H),
+                            .post = plus(x.at(s.mix_a[1], o, 16), @as(usize, r) * 16),
+                            .comb = plus(x.at(s.mix_a[2], o, 64), @as(usize, r) * 64),
+                            .x1 = plus(x.at(s.x1, o, 8 * H), @as(usize, r) * 8 * H),
+                            .eps = c.eps,
+                        } else null;
+                        const res = try pipelines.exl3.tryFusedOutputNax(&xp.fast.?, &xp.nax.?, &xp.nax_map, e, o_in, m.m.wo_a[0..G], m.m.wo_b, aout, pn, n, s.x3);
                         if (!res.ran) {
                             ok = false;
                             break;
                         }
+                        post_all = post_all and res.post_done;
                     }
                     if (ok) {
                         try cut(x, .out);
-                        return;
+                        return post_all;
                     }
                 }
             }
@@ -349,12 +382,13 @@ fn output(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32) 
         try x.proj(e, in, wg, out, R);
     }
     try cl.actq(x.p, e, s.oa, s.ob, .{ .k = ol, .nb = R, .na = G, .sa = R * ol, .sb = ol, .ta = ol, .tb = G * ol });
-    try x.lin(e, s.ob, w, .wo_b, x.at(s.aout, o, 2 * c.hidden), R);
+    try x.lin(e, s.ob, w, .wo_b, x.at(s.aout, o, 2 * H), R);
     try cut(x, .out);
+    return false;
 }
 
 /// The MoE of rows [o, b): the route, the routed experts, the shared expert, the join.
-fn moe(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32) !void {
+fn moe(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32, hq2_done: bool) !void {
     const c = x.c;
     const s = x.s;
     const R = x.b - o;
@@ -366,11 +400,11 @@ fn moe(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32) !vo
     g.route(x.p.route, e, .{ .logits = x.at(s.logits, o, 4 * c.experts), .bias = w.gate_b, .bias_vl = w.gate_bvl orelse w.gate_b, .image = x.at(s.image, o, 1), .picks = x.at(s.picks, o, 4 * K), .weights = x.at(s.wts, o, 4 * K) }, R, K, c.routed_scale);
     try cut(x, .route);
     ex.use(e, w.backing());
-    if (w.x3) |*m| return moeExl3(x, e, m, o);
+    if (w.x3) |*m| return moeExl3(x, e, m, o, hq2_done);
     const table: ex.Ref = .{ .buf = w.table };
     if (x.expert_loop) try expertsLoop(x, e, o, table) else try expertsMma(x, e, o, table);
     try cut(x, .experts);
-    try cl.actqRows(x.p, e, hn2, x.at(s.hq2, o, 2 * H), R, H);
+    if (!hq2_done) try cl.actqRows(x.p, e, hn2, x.at(s.hq2, o, 2 * H), R, H);
     try x.proj(e, x.at(s.hq2, o, 2 * H), w.shared[0], x.at(s.sg, o, 2 * W), R);
     try x.proj(e, x.at(s.hq2, o, 2 * H), w.shared[2], x.at(s.su, o, 2 * W), R);
     cl.swiglu(x.p, e, x.at(s.sg, o, 2 * W), x.at(s.su, o, 2 * W), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R * W, c.swiglu_limit);
@@ -380,7 +414,7 @@ fn moe(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32) !vo
 }
 
 /// The routed and shared experts of rows [o, b) on an EXL3 pack, 16 rows a launch: each reads act_quant(hn2).
-fn moeExl3(x: *const Px, e: mtl.ComputeEncoder, m: *const weights.X3, o: u32) !void {
+fn moeExl3(x: *const Px, e: mtl.ComputeEncoder, m: *const weights.X3, o: u32, hq2_done: bool) !void {
     const c = x.c;
     const s = x.s;
     const R = x.b - o;
@@ -388,7 +422,7 @@ fn moeExl3(x: *const Px, e: mtl.ComputeEncoder, m: *const weights.X3, o: u32) !v
     const W = c.expert_width;
     const K = c.topk;
     const p = if (x.p.x3) |*q| q else return error.Exl3PipelinesMissing;
-    try cl.actqRows(x.p, e, x.at(s.hn2, o, 2 * H), x.at(s.hq2, o, 2 * H), R, H);
+    if (!hq2_done) try cl.actqRows(x.p, e, x.at(s.hn2, o, 2 * H), x.at(s.hq2, o, 2 * H), R, H);
     const sh = m.m.shared;
     if (p.tensorops_moe != null) {
         if (R >= 16 and pipelines.exl3.canTensorOpsMoE(p, m.experts, H, W, K, R)) {

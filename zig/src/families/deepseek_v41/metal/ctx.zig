@@ -27,6 +27,8 @@ pub const Ctx = struct {
     segs: []const Seg = &.{},
     /// first row of this context inside the launch's buffers (nonzero only in a segment's context of `parts`)
     r0: u32 = 0,
+    /// true for DSpark drafter passes (uses Metal 4 NAX FP8 kernels when available; target keeps exact FP8)
+    dspark: bool = false,
 
     /// Total rows of the launch.
     pub fn total(x: *const Ctx) u32 {
@@ -87,6 +89,10 @@ pub const Ctx = struct {
     pub fn projBatch(x: *const Ctx, e: mtl.ComputeEncoder, in: Ref, w: weights.Fp8, out: Ref, f32_out: bool, b: fp8.Batch) !void {
         // an EXL3 layer's FP8 fields are empty: a launch that reaches one is refused, never run on them
         if (w.n == 0 or w.k == 0) return error.UnwiredExl3Projection;
+        if (x.dspark) if (x.p.fp8_nax) |*nax| {
+            const nc: pipelines.fp8_nax.Call = .{ .k = w.k, .n = w.n, .rows = x.rows, .out = if (f32_out) .f32 else .bf16 };
+            if (pipelines.fp8_nax.takes(nc)) return pipelines.fp8_nax.encode(nax, e, cv(pipelines.fp8_nax.Ref, in), cv(pipelines.fp8_nax.Ref, w.w), cv(pipelines.fp8_nax.Ref, w.s), cv(pipelines.fp8_nax.Ref, out), nc, b);
+        };
         if (x.rows > fp8.max_rows) {
             const m = pipelines.fp8_mma;
             const call: m.Call = .{ .k = w.k, .n = w.n, .rows = x.rows, .out = if (f32_out) .f32 else .bf16 };

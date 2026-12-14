@@ -402,7 +402,10 @@ test "dsv41 metal dspark: 2 and 3 slots in one pass equal each alone (greedy and
     }
     // more asks than a launch holds: two launches, still each alone
     try testing.expectError(error.DuplicateSlot, ds.pass.prepare(&.{ greedy[0], greedy[0] }));
-    try testing.expectError(error.Slots, ds.pass.prepare(&.{ greedy[0], greedy[1], greedy[2], greedy[0] }));
+    const too_many = try a.alloc(pkg.dspark.Ask, ds.pass.group() + 1);
+    defer a.free(too_many);
+    for (too_many, 0..) |*slot, i| slot.* = greedy[i % greedy.len];
+    try testing.expectError(error.Slots, ds.pass.prepare(too_many));
     try testing.expectEqual(@as(usize, 0), bad);
 }
 

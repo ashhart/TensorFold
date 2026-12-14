@@ -267,9 +267,10 @@ fn fp8Scratch(c: *const Config) usize {
         .{ c.hidden, c.expert_width },        .{ c.expert_width, c.hidden },
     };
     var most: usize = 0;
-    for (kn) |p| most = @max(most, fp8.scratchBytes(.{ .k = p[0], .n = p[1], .rows = R }));
+    const fp8_r = @min(R, fp8.max_rows);
+    for (kn) |p| most = @max(most, fp8.scratchBytes(.{ .k = p[0], .n = p[1], .rows = fp8_r }));
     // the DSpark drafter's main_proj reads all the taps of a row
     const taps: u32 = @intCast(c.dspark_targets.len);
-    if (c.mtp_layers > 0 and taps > 0) most = @max(most, fp8.scratchBytes(.{ .k = taps * c.hidden, .n = c.hidden, .rows = R }));
+    if (c.mtp_layers > 0 and taps > 0) most = @max(most, fp8.scratchBytes(.{ .k = taps * c.hidden, .n = c.hidden, .rows = fp8_r }));
     return most;
 }

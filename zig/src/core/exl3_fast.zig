@@ -111,6 +111,7 @@ pub const Pipelines = struct {
     woa_out_actq_wob_in: mtl.Pipeline,
     normq_rot_in: mtl.Pipeline,
     wob_out_postnorm: mtl.Pipeline,
+    shared_swiglu_prerotate: mtl.Pipeline,
     codebook_table: mtl.Buffer,
     prefer_moe128: bool,
     narrow_n: u32,
@@ -151,12 +152,12 @@ pub const Pipelines = struct {
             "tf_exl3_fast_moe128_h8_r4", "tf_exl3_fast_moe128_h4_r4", "tf_exl3_fast_moe128_other",
         };
 
-        var loaded: [76]mtl.Pipeline = undefined;
+        var loaded: [77]mtl.Pipeline = undefined;
         var count: usize = 0;
         errdefer for (loaded[0..count]) |pipe| pipe.deinit();
 
         const one = struct {
-            fn f(dev: mtl.Device, l: mtl.Library, name: [:0]const u8, arr: *[76]mtl.Pipeline, n: *usize) !mtl.Pipeline {
+            fn f(dev: mtl.Device, l: mtl.Library, name: [:0]const u8, arr: *[77]mtl.Pipeline, n: *usize) !mtl.Pipeline {
                 const pipe = try mtl.Pipeline.init(dev, l, name, false);
                 arr[n.*] = pipe;
                 n.* += 1;
@@ -192,6 +193,7 @@ pub const Pipelines = struct {
         p.woa_out_actq_wob_in = try one(device, lib, "tf_exl3_woa_out_actq_wob_in", &loaded, &count);
         p.normq_rot_in = try one(device, lib, "tf_exl3_normq_rot_in", &loaded, &count);
         p.wob_out_postnorm = try one(device, lib, "tf_exl3_wob_out_postnorm", &loaded, &count);
+        p.shared_swiglu_prerotate = try one(device, lib, "tf_exl3_shared_swiglu_prerotate", &loaded, &count);
         p.codebook_table = try populateCodebookTable(device);
         const dev_name = std.mem.span(device.name());
         p.prefer_moe128 = dispatch.preferMoe128(dev_name, device.generation(), opts.moe128);
@@ -227,6 +229,7 @@ pub const Pipelines = struct {
         p.woa_out_actq_wob_in.deinit();
         p.normq_rot_in.deinit();
         p.wob_out_postnorm.deinit();
+        p.shared_swiglu_prerotate.deinit();
         p.codebook_table.deinit();
     }
 };

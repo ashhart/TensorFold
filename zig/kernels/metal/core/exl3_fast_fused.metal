@@ -156,6 +156,7 @@ static_assert(sizeof(TfExl3NormqRotArgs) == 32, "TfExl3NormqRotArgs ABI mismatch
     constant TfExl3NormqRotArgs& a [[buffer(8)]],
     uint r [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {
+  #pragma clang fp contract(off)
   if (r >= a.rows) return;
   threadgroup float part[8];
   threadgroup float hqs[2048];
@@ -229,6 +230,7 @@ static_assert(sizeof(TfExl3WobPostArgs) == 24, "TfExl3WobPostArgs ABI mismatch")
     device ushort* X1 [[buffer(12)]], constant TfExl3WobPostArgs& a [[buffer(13)]],
     uint r [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {
+  #pragma clang fp contract(off)
   if (r >= a.rows) return;
   threadgroup float hs[5120];
   threadgroup float part[8];
@@ -285,5 +287,57 @@ static_assert(sizeof(TfExl3WobPostArgs) == 24, "TfExl3WobPostArgs ABI mismatch")
       HN[ulong(r) * a.dim + i] = hn;
       HQ[ulong(r) * a.dim + i] = tf_fast_round_bf16(hq);
     }
+  }
+}
+
+struct TfExl3SharedSwigluArgs {
+  uint rows, n, g_sv_signs, u_sv_signs, g_has_bias, u_has_bias, w2_su_signs, pad0;
+  float limit, pad1;
+};
+static_assert(sizeof(TfExl3SharedSwigluArgs) == 40, "TfExl3SharedSwigluArgs ABI mismatch");
+
+// Fused shared-expert w1/w3 rotate_out + clamped SwiGLU + act_quant + w2 rotate_in (eliminates Wave 4 w2 rotate_in).
+[[kernel, max_total_threads_per_threadgroup(32)]] void tf_exl3_shared_swiglu_prerotate(
+    const device float* gs [[buffer(0)]], const device float* us [[buffer(1)]],
+    const device ushort* gsv [[buffer(2)]], const device ushort* usv [[buffer(3)]],
+    const device half* gb [[buffer(4)]], const device half* ub [[buffer(5)]],
+    const device ushort* w2_su [[buffer(6)]], device bfloat* y [[buffer(7)]],
+    device bfloat* yq [[buffer(8)]], device half* w2_rot [[buffer(9)]],
+    constant TfExl3SharedSwigluArgs& a [[buffer(10)]],
+    uint lane [[thread_index_in_simdgroup]], uint3 tg [[threadgroup_position_in_grid]]) {
+  #pragma clang fp contract(off)
+  const uint row = tg.y, base = tg.x * 128u;
+  if (row >= a.rows || base >= a.n) return;
+  float g[4], u[4];
+  TF_FAST_UNROLL
+  for (uint j = 0u; j < 4u; ++j) {
+    const ulong idx = ulong(row) * a.n + base + lane + 32u * j;
+    g[j] = gs[idx];
+    u[j] = us[idx];
+  }
+  tf_fast_hadamard(g, lane);
+  tf_fast_hadamard(u, lane);
+  float w[4];
+  TF_FAST_UNROLL
+  for (uint j = 0u; j < 4u; ++j) {
+    const uint col = base + lane + 32u * j;
+    float go = (g[j] * 0.08838834764831845f) * tf_fast_scale(gsv, col, a.g_sv_signs);
+    if (a.g_has_bias) go += float(gb[col]);
+    float uo = (u[j] * 0.08838834764831845f) * tf_fast_scale(usv, col, a.u_sv_signs);
+    if (a.u_has_bias) uo += float(ub[col]);
+    const float gc = tf_fast_clip(float(bfloat(go)), -INFINITY, a.limit);
+    const float uc = tf_fast_clip(float(bfloat(uo)), -a.limit, a.limit);
+    const bfloat v = bfloat(tf_fast_silu(gc) * uc);
+    const float qf = tf_fast_actq_val(float(v));
+    const bfloat q = bfloat(qf);
+    const ulong at = ulong(row) * a.n + col;
+    y[at] = v;
+    yq[at] = q;
+    w[j] = float(q) * tf_fast_scale(w2_su, col, a.w2_su_signs);
+  }
+  tf_fast_hadamard(w, lane);
+  TF_FAST_UNROLL
+  for (uint j = 0u; j < 4u; ++j) {
+    w2_rot[ulong(row) * a.n + base + lane + 32u * j] = half(w[j] * 0.08838834764831845f);
   }
 }
