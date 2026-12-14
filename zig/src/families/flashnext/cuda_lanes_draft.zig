@@ -45,8 +45,41 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return @import("sys").environment.read(usize, "TF_FLASHNEXT_GREEDY_WIDE", default_wide) catch default_wide;
         }
 
+        /// Whether `n` requests draft in one batched head pass: two or more, and no more than its lanes.
+        pub fn batchable(n: usize) bool {
+            return n > 1 and n <= mtp_ops.max_lanes;
+        }
+
+        /// Drafts a `cap`-row cache fed to `fed` holds past its next row: none once full, never a wrapped count.
+        pub fn roomAfter(cap: usize, fed: usize) usize {
+            return cap -| (fed +| 1);
+        }
+
+        /// The per-stream fallback, shared by the serving callback and host operation fixtures.
+        pub fn single(self: anytype, r: be.DraftRequest, rl: Rule) !void {
+            if (r.lanes != null) return error.TreesNotBuilt;
+            const l = try self.lane(r.stream);
+            const d = if (l.draft) |*x| x else return error.NoDraftHead;
+            // the window's kept rows: rollback is idempotent, so a later keep finds it done
+            if (r.rows) |path| try self.ops().rollback(&l.seq, d, path.len) else {
+                if (d.open) try self.ops().rollback(&l.seq, d, d.rows);
+            }
+            if (r.position != l.seq.fed + 1) return error.PositionMismatch;
+            // the window's rows past the cache's room cannot run: fewer drafts there
+            const count = @min(@min(r.depth, mtp.depthFor(r.stream.sampling, self.depth, rl.greedy)), roomAfter(l.seq.cap, l.seq.fed));
+            if (r.rows) |path| {
+                for (path, 0..) |row, i| if (row != i) return error.TreesNotBuilt;
+                if (r.follow.len < path.len) return error.PositionMismatch;
+                try self.ops().draft(d, r.follow[0..path.len], d.streams.ptr, r.position, count, r.stream.sampling, stopFor(self, rl, r.stream.sampling), &l.chain);
+            } else {
+                const first = self.value(r.first orelse return error.NoFirstToken);
+                try self.ops().draft(d, &.{first}, d.prompt_last, r.position, count, r.stream.sampling, stopFor(self, rl, r.stream.sampling), &l.chain);
+            }
+        }
+
         /// Requests without trees or media drafted together: draftFn's rollbacks.
         pub fn batched(self: anytype, requests: []const be.DraftRequest, done: []bool) !void {
+            if (!batchable(requests.len) or done.len < requests.len) return; // each drafts alone
             const rl = rule(self, requests.len);
             var ds: [mtp_ops.max_lanes]*mtp.Draft = undefined;
             var nexts: [mtp_ops.max_lanes][]const u32 = undefined;
@@ -73,7 +106,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     if (d.open) try self.ops().rollback(&l.seq, d, d.rows);
                 }
                 if (r.position != l.seq.fed + 1) return error.PositionMismatch;
-                const room = l.seq.cap - l.seq.fed - 1;
+                const room = roomAfter(l.seq.cap, l.seq.fed);
                 counts[n] = @min(@min(r.depth, mtp.depthFor(r.stream.sampling, self.depth, rl.greedy)), room);
                 if (r.rows) |path| {
                     nexts[n] = r.follow[0..path.len];
@@ -122,6 +155,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         test {
             _ = @import("cuda_lanes_draft_test.zig").NS(S);
+            _ = @import("cuda_draft_entry_test.zig").NS(S);
         }
     };
 }

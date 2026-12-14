@@ -11,7 +11,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const parts = @import("cuda_batch_state.zig").NS(S);
         const ple = @import("cuda_ple.zig").NS(S);
         const collective = @import("cuda_collective.zig").NS(S);
-        const dims = 2560;
+        const dims = S.dims;
 
         const Fake = struct {
             var capturing = false;
@@ -22,7 +22,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var copies: usize = 0;
             var token: i32 = 0;
             var position: i32 = 0;
-            var seen: [2]i32 = undefined;
+            var seen: [8]i32 = undefined;
             var order: [4]enum { graph_destroy, comm_abort } = undefined;
             var order_len: usize = 0;
             var allocations: [32]?[]align(16) u8 = @splat(null);
@@ -255,7 +255,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             p.staged = false;
             try cache.run(key, &p, &.{12});
             try t.expectEqual(handle, cache.exec.?.handle);
-            try t.expectEqualSlices(i32, &.{ 7, 12 }, &Fake.seen);
+            try t.expectEqualSlices(i32, &.{ 7, 12 }, Fake.seen[0..2]);
             try t.expectEqualSlices(i64, &.{ 7, 12 }, &history);
             try t.expectEqual(@as(i32, 6), Fake.position);
             try t.expectEqual(@as(usize, 1), Fake.captures);
@@ -265,6 +265,39 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try t.expectEqual(@as(usize, 2), scratch.waits);
             try t.expectEqual(@as(usize, 2), scratch.fences);
             try t.expect(!Fake.capturing);
+        }
+
+        test "Flash Next long context: actual round cache recaptures at each lane select seam" {
+            var d = Fake.driver();
+            defer cuda.copy_source.synchronizeContext(&d) catch unreachable;
+            var cache: round.Cache = .{};
+            defer cache.clear();
+            var scratch: Scratch = .{};
+            var buffers: [2][3][]u8 = @splat(@splat(&.{}));
+            defer for (buffers) |row| for (row) |b| t.allocator.free(b);
+            var gram: ple.Ngram = undefined;
+            try ngram(&gram, &buffers);
+            var history = [2]i64{ 99, 99 };
+            var seq: parts.SeqState = undefined;
+            seq.history = &history;
+            const lanes = [_]parts.Lane{.{ .seq = seq, .pos = 5 }};
+            var pass: Pass = .{ .s = &scratch, .stream = .{ .d = &d, .handle = null }, .m = .{ .ngram = &gram }, .seq = seq, .lanes = &lanes };
+            const Seq = struct { rank_id: u64, fed: usize };
+            const boundary = @import("cuda_qsa_select.zig").NS(S).cluster_blocks * S.index_ratio;
+            var q: Seq = .{ .rank_id = 7, .fed = boundary - 2 };
+            const before = try round.Key.init(@as([]const *Seq, &.{&q}), 1, 2, 3);
+            q.fed += 1;
+            const after = try round.Key.init(@as([]const *Seq, &.{&q}), 1, 2, 3);
+            try t.expectEqual(before.chunks, after.chunks);
+            try t.expectEqual(before.score_tiles, after.score_tiles);
+            try t.expect(!std.meta.eql(before, after));
+            for ([_]round.Key{ before, before, after, after }) |key| {
+                pass.prepared = false;
+                pass.staged = false;
+                try cache.run(key, &pass, &.{7});
+            }
+            try t.expectEqual(@as(usize, 2), Fake.captures);
+            try t.expectEqual(@as(usize, 4), Fake.launches);
         }
 
         test "rank graphs: collective abort releases the decode graph before ncclCommAbort" {
