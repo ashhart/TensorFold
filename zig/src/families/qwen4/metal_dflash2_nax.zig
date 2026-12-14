@@ -286,7 +286,7 @@ pub fn Quant(comptime M: type) type {
             const y = try scratch.take(x.rows, mat.n, .bf16);
             const enc = try (q.b.commands orelse return error.Qwen4CommandSessionMissing).encoder();
             const args: QArgs = .{ .rows = @intCast(x.rows), .n = mat.n, .k = mat.k, .ldy = mat.n, .col_off = 0, .pad0 = 0 };
-            const use_ks = mat.n <= 512;
+            const use_ks = mat.n <= 640;
             const p = if (use_ks)
                 (if (x.rows == 1) q.pipe(.q8_ks_r1) else if (x.rows <= 4) q.pipe(.q8_ks_r4) else q.pipe(.q8_ks_r8))
             else

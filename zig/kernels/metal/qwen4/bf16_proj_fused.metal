@@ -258,6 +258,28 @@ inline bfloat4 q4_hc_branch4(bfloat4 h, bfloat4 br, float g, uint round_mid) {
         *(device bfloat4*)(NORMED + base + i1) = bfloat4((f1 * rv) * *(const device float4*)(NW + wbase + i1));
         return;
     }
+    if (a.hidden == 2560u) {
+        const uint i0 = tid * 4u, i1 = i0 + 1024u, i2 = 2048u + tid * 4u;
+        const bool has2 = tid < 128u;
+        const bfloat4 h0 = q4_hc_branch4(*(const device bfloat4*)(H + base + i0), *(const device bfloat4*)(BR + br_base + i0), g, a.round_mid);
+        const bfloat4 h1 = q4_hc_branch4(*(const device bfloat4*)(H + base + i1), *(const device bfloat4*)(BR + br_base + i1), g, a.round_mid);
+        *(device bfloat4*)(H + base + i0) = h0; *(device bfloat4*)(H + base + i1) = h1;
+        float4 f2 = float4(0.0f);
+        if (has2) {
+            const bfloat4 h2 = q4_hc_branch4(*(const device bfloat4*)(H + base + i2), *(const device bfloat4*)(BR + br_base + i2), g, a.round_mid);
+            *(device bfloat4*)(H + base + i2) = h2;
+            f2 = float4(h2);
+        }
+        const float4 f0 = float4(h0), f1 = float4(h1);
+        const float ssum = simd_sum(dot(f0, f0) + dot(f1, f1) + dot(f2, f2));
+        if (lane == 0u) tg_sum[sg] = ssum;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        const float rv = metal::rsqrt((tg_sum[0] + tg_sum[1] + tg_sum[2] + tg_sum[3] + tg_sum[4] + tg_sum[5] + tg_sum[6] + tg_sum[7]) * (1.0f / 2560.0f) + a.eps);
+        *(device bfloat4*)(NORMED + base + i0) = bfloat4((f0 * rv) * *(const device float4*)(NW + wbase + i0));
+        *(device bfloat4*)(NORMED + base + i1) = bfloat4((f1 * rv) * *(const device float4*)(NW + wbase + i1));
+        if (has2) *(device bfloat4*)(NORMED + base + i2) = bfloat4((f2 * rv) * *(const device float4*)(NW + wbase + i2));
+        return;
+    }
     float acc = 0.0f;
     for (uint i = tid * 4u; i < a.hidden; i += 1024u) {
         const bfloat4 h4 = q4_hc_branch4(*(const device bfloat4*)(H + base + i), *(const device bfloat4*)(BR + br_base + i), g, a.round_mid);
