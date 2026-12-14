@@ -1,0 +1,4 @@
+glm: a prompt chunk's exchanges in 3 row pieces
+glm: a split piece's partials relayed along both ring directions (TF_GLM_PREFILL_REDUCE=bi; the fold is ring's)
+glm: rank 0 of 4 (--tp) sums through the group collective (RoCE gathers off)
+glm: windows (timed): 24.28 ms at 1 row, 37.17 at 4, 101.97 at 32, a draft 1.30 ms; experts factored (TF_GLM_EXPERT_FORM)

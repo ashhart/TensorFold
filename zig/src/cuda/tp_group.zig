@@ -7,6 +7,7 @@ const memory = @import("memory.zig");
 const roce = @import("roce.zig");
 const p2p_report = @import("p2p_report.zig");
 const abi = @import("abi.zig");
+const ring_links = @import("ring_links.zig");
 
 const Stream = stream_.Stream;
 
@@ -29,6 +30,7 @@ pub const Group = struct {
     aborted: std.atomic.Value(bool) = .init(false),
     fast: ?*roce.Gather = null, // the ranks' small all-gathers by RoCE writes (openRoce), when every rank brought it up
     multi: ?Multi = null, // a borrowed wire for small all-gathers (Multi), set once every rank's probe agreed
+    links: ?ring_links.Links = null, // a ring of four with no opposite links: the two neighbours' communicators
 
     /// Rank `rank` of `world` (NCCL opened at run time; NCCL_COMM_ID names rank 0's address, every rank the same).
     pub fn open(d: *const driver.Driver, rank: usize, world: usize) !Group {
@@ -62,14 +64,18 @@ pub const Group = struct {
         g.multi = null;
     }
 
-    /// Once only, and never after an abort: an owner's unwind and its abort share `aborted`.
+    /// Once only, and never after an abort (an owner's unwind and its abort share `aborted`); the links go first.
     pub fn destroyComm(g: *Group) void {
-        if (!g.aborted.swap(true, .acq_rel)) _ = g.lib.api.ncclCommDestroy(g.comm);
+        if (g.aborted.swap(true, .acq_rel)) return;
+        if (g.links) |*l| ring_links.close(&g.lib, l);
+        _ = g.lib.api.ncclCommDestroy(g.comm);
     }
 
     pub fn abort(g: *Group) void {
         if (g.multi) |m| m.abort(m.ctx);
-        if (!g.aborted.swap(true, .acq_rel)) _ = g.lib.api.ncclCommAbort(g.comm);
+        if (g.aborted.swap(true, .acq_rel)) return;
+        if (g.links) |*l| ring_links.abort(&g.lib, l);
+        _ = g.lib.api.ncclCommAbort(g.comm);
     }
 
     /// Gathers up to `max_bytes` a rank go by RoCE writes if every rank asks (roce.wanted) and reaches all; else NCCL.
@@ -217,6 +223,44 @@ test "an aborted two-rank communicator is not destroyed a second time" {
     group.destroyComm();
     try std.testing.expectEqual(@as(usize, 1), Fake.aborts);
     try std.testing.expectEqual(@as(usize, 0), Fake.destroys);
+}
+
+test "a group's links go with it: destroyed before the world's communicator, or aborted once with it and never destroyed" {
+    const Fake = struct {
+        var order: [8]usize = undefined;
+        var n: usize = 0;
+        var aborts: usize = 0;
+        fn note(c: nccl.Comm) void {
+            order[n] = @intFromPtr(c);
+            n += 1;
+        }
+        fn destroy(c: nccl.Comm) callconv(.c) nccl.Result {
+            note(c);
+            return 0;
+        }
+        fn abort(c: nccl.Comm) callconv(.c) nccl.Result {
+            note(c);
+            aborts += 1;
+            return 0;
+        }
+    };
+    const links: ring_links.Links = .{ .prev = @ptrFromInt(0x10), .next = @ptrFromInt(0x20) };
+    var g: Group = .{ .lib = undefined, .comm = @ptrFromInt(0x30), .rank = 1, .world = 4, .links = links };
+    g.lib.api.ncclCommDestroy = Fake.destroy;
+    g.lib.api.ncclCommAbort = Fake.abort;
+    const api = g.lib.api;
+    g.destroyComm();
+    g.destroyComm();
+    try std.testing.expectEqualSlices(usize, &.{ 0x20, 0x10, 0x30 }, Fake.order[0..Fake.n]);
+    try std.testing.expectEqual(@as(usize, 0), Fake.aborts);
+    Fake.n = 0;
+    g = .{ .lib = undefined, .comm = @ptrFromInt(0x30), .rank = 1, .world = 4, .links = links };
+    g.lib.api = api;
+    g.abort();
+    g.abort();
+    g.destroyComm();
+    try std.testing.expectEqualSlices(usize, &.{ 0x20, 0x10, 0x30 }, Fake.order[0..Fake.n]);
+    try std.testing.expectEqual(@as(usize, 3), Fake.aborts);
 }
 
 test "benchmark group: communicator count and rank refuse stored placement hints that disagree" {

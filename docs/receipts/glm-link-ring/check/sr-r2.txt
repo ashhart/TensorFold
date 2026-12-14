@@ -1,0 +1,5 @@
+info: checkpoint digest: 0.0 GiB read in 0.2 s, 39/39 cached files
+info: weights: 16 readers read 159.5 GiB ahead of the loader
+info: TF_GLM_L2PF: 310 rows, 1117 MiB a decode window, 2 CTAs a site, the gathers' sites at 150 GB/s (0: unpaced)
+PASS rank 2 followed rank 0's solo and single prompt steps to the end
+exit 0

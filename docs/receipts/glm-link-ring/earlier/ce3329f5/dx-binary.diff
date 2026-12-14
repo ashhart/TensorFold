@@ -1,0 +1,14 @@
+diff --git a/zig/src/families/glm/cuda_warm_peers.zig b/zig/src/families/glm/cuda_warm_peers.zig
+index 0d2eae841b..8878097d4f 100644
+--- a/zig/src/families/glm/cuda_warm_peers.zig
++++ b/zig/src/families/glm/cuda_warm_peers.zig
+@@ -34,7 +34,8 @@ pub fn openLinks(io: std.Io, d: *const cuda.Driver, g: *cuda.tp_group.Group, pee
+         problem.* = "expected two NCCL graph files, the previous link's then the next one's (prev.xml,next.xml)";
+         return err;
+     };
+-    if (peers != .neighbours or g.world != 4) {
++    _ = peers;
++    if (g.world != 4) { // diagnostic only (dx): gather opens the links too, and never uses them
+         if (named == null) return;
+         problem.* = "links carry TF_GLM_PREFILL_REDUCE=ring or bi on four ranks";
+         return error.LinkGraphsUnused;

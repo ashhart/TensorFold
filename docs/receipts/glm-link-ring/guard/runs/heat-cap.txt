@@ -1,0 +1,16 @@
+gb rank 0: 0 lines, 0 switches
+gb rank 1: 0 lines, 0 switches
+gb rank 2: 0 lines, 0 switches
+gb rank 3: 0 lines, 0 switches
+gs1 rank 0: 0 lines, 0 switches
+gs1 rank 1: 0 lines, 0 switches
+gs1 rank 2: 0 lines, 0 switches
+gs1 rank 3: 0 lines, 0 switches
+gs2 rank 0: 0 lines, 0 switches
+gs2 rank 1: 0 lines, 0 switches
+gs2 rank 2: 0 lines, 0 switches
+gs2 rank 3: 0 lines, 0 switches
+gm rank 0: 0 lines, 0 switches
+gm rank 1: 0 lines, 0 switches
+gm rank 2: 0 lines, 0 switches
+gm rank 3: 0 lines, 0 switches

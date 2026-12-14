@@ -1,0 +1,34 @@
+dg1 gather: link inits 0+0+0+0
+dg1 streams: '8 streams at once' 1; parallel 8
+db1 links: link inits 2+2+2+2
+db1 streams: '8 streams at once' 1; parallel 8
+ds1 links: link inits 2+2+2+2
+ds1 streams: '8 streams at once' 1; parallel 8
+dg3 gather: link inits 0+0+0+0
+dg3 streams: '8 streams at once' 1; parallel 8
+db3 links: link inits 2+2+2+2
+db3 streams: '8 streams at once' 1; parallel 8
+ds3 links: link inits 2+2+2+2
+ds3 streams: '8 streams at once' 1; parallel 8
+dl3 links: link inits 0+1+1+1
+dl3 streams: '8 streams at once' 1; parallel 8
+dg4 gather: link inits 0+0+0+0
+dg4 streams: '8 streams at once' 1; parallel 8
+db4 links: link inits 2+2+2+2
+db4 streams: '8 streams at once' 1; parallel 8
+ds4 links: link inits 2+2+2+2
+ds4 streams: '8 streams at once' 1; parallel 8
+dl4 links: link inits 1+1+0+1
+dl4 streams: '8 streams at once' 1; parallel 8
+dh4 gather: link inits 0+0+0+0
+dh4 streams: '8 streams at once' 1; parallel 8
+dg5 gather: link inits 0+0+0+0
+dg5 streams: '8 streams at once' 1; parallel 8
+db5 links: link inits 2+2+2+2
+db5 streams: '8 streams at once' 1; parallel 8
+ds5 links: link inits 2+2+2+2
+ds5 streams: '8 streams at once' 1; parallel 8
+dl5 links: link inits 1+1+1+1
+dl5 streams: '8 streams at once' 1; parallel 8
+dh5 gather: link inits 0+0+0+0
+dh5 streams: '8 streams at once' 1; parallel 8

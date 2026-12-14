@@ -1,0 +1,90 @@
+== rows 14
+  r0 wall: g 74.53 ms (n 20); b 94.03 ms (n 20); r 96.52 ms (n 20)
+  r1 wall: g 72.38 ms (n 20); b 92.53 ms (n 20); r 94.70 ms (n 20)
+  r2 wall: g 72.15 ms (n 20); b 91.50 ms (n 20); r 94.19 ms (n 20)
+  r3 wall: g 72.16 ms (n 20); b 91.39 ms (n 20); r 94.15 ms (n 20)
+  r0 stages (median ms a chunk, summed over layers and pieces): g | b | r
+    ffn/wait_filled/side                    0.000 |   42.327 |   42.311
+    ffn/ffn/main                           42.043 |   39.615 |   39.617
+    ffn/experts/main                       37.944 |   37.950 |   37.963
+    mixer/wait_filled/side                  0.000 |   15.728 |   15.868
+    mixer/projections/main                  9.399 |    9.357 |    9.442
+    ffn/wait_gathered/main                  0.000 |    6.567 |    8.385
+    mixer/wait_gathered/main                0.000 |    6.600 |    8.342
+    ffn/partials/side                       0.000 |    6.348 |    8.176
+    mixer/partials/side                     0.000 |    6.366 |    8.110
+    ffn/wait_shared/main                    0.000 |    7.673 |    7.719
+    mixer/wait_shared/main                  0.000 |    7.552 |    7.629
+    ffn/glued/side                          0.000 |    7.443 |    7.485
+    mixer/glued/side                        0.000 |    7.313 |    7.386
+    ffn/all_gather/main                     4.539 |    0.000 |    0.000
+    mixer/all_gather/main                   4.257 |    0.000 |    0.000
+    chunk/gate/main                         3.077 |    3.639 |    2.962
+    chunk/control_reduce/main               2.761 |    3.283 |    2.593
+    mixer/output_projection/main            0.000 |    2.644 |    2.675
+    ffn/output_projection/main              0.000 |    2.463 |    2.460
+    ffn/shared_expert/main                  2.235 |    2.185 |    2.183
+    mixer/kda/main                          2.120 |    2.099 |    2.106
+    ffn/glue/main                           1.618 |    0.890 |    0.887
+    ffn/router/main                         1.150 |    1.128 |    1.132
+    ffn/wait_glues/side                     0.000 |    1.130 |    1.118
+    mixer/glue/main                         1.113 |    0.809 |    0.791
+    mixer/wait_glues/side                   0.000 |    1.038 |    1.023
+    chunk/head/main                         0.712 |    0.708 |    0.713
+    mixer/replicated_qakva/main             0.674 |    0.673 |    0.678
+    mixer/mla/main                          0.471 |    0.471 |    0.472
+    chunk/mtp/main                          0.459 |    0.471 |    0.462
+    mixer/index_update/main                 0.110 |    0.111 |    0.111
+    chunk/draw/main                         0.078 |    0.072 |    0.068
+    mixer/cache_write/main                  0.062 |    0.063 |    0.063
+    chunk/token_gather/main                 0.048 |    0.042 |    0.035
+    chunk/glue/main                         0.000 |    0.034 |    0.034
+    chunk/embed/main                        0.018 |    0.019 |    0.018
+    chunk/commit/main                       0.002 |    0.001 |    0.001
+    chunk/drafter/main                      0.001 |    0.001 |    0.001
+    chunk/prompt_score/main                 0.001 |    0.001 |    0.001
+== rows 32
+  r0 wall: g 104.31 ms (n 20); b 121.10 ms (n 20); r 126.38 ms (n 20)
+  r1 wall: g 102.47 ms (n 20); b 119.24 ms (n 20); r 124.62 ms (n 20)
+  r2 wall: g 101.97 ms (n 20); b 118.73 ms (n 20); r 124.42 ms (n 20)
+  r3 wall: g 101.95 ms (n 20); b 118.67 ms (n 20); r 124.37 ms (n 20)
+  r0 stages (median ms a chunk, summed over layers and pieces): g | b | r
+    ffn/ffn/main                           63.729 |   60.165 |   60.347
+    ffn/wait_filled/side                    0.000 |   63.466 |   63.623
+    ffn/experts/main                       58.938 |   58.435 |   58.576
+    mixer/wait_filled/side                  0.000 |   19.443 |   19.469
+    mixer/wait_gathered/main                0.000 |    8.027 |   11.335
+    ffn/wait_gathered/main                  0.000 |    8.377 |   11.327
+    ffn/partials/side                       0.000 |    8.169 |   11.109
+    mixer/partials/side                     0.000 |    7.783 |   11.105
+    mixer/projections/main                 10.739 |   10.543 |   10.588
+    ffn/wait_shared/main                    0.000 |    7.098 |    7.151
+    mixer/wait_shared/main                  0.000 |    7.076 |    7.115
+    ffn/glued/side                          0.000 |    6.857 |    6.879
+    mixer/glued/side                        0.000 |    6.834 |    6.870
+    ffn/all_gather/main                     6.061 |    0.000 |    0.000
+    mixer/all_gather/main                   5.732 |    0.000 |    0.000
+    mixer/kda/main                          3.958 |    3.959 |    3.957
+    chunk/gate/main                         3.177 |    3.706 |    3.008
+    chunk/control_reduce/main               2.831 |    3.329 |    2.633
+    mixer/output_projection/main            0.000 |    3.075 |    3.081
+    ffn/output_projection/main              0.000 |    3.023 |    3.031
+    ffn/shared_expert/main                  2.703 |    2.717 |    2.721
+    ffn/glue/main                           2.519 |    1.040 |    1.026
+    mixer/glue/main                         1.808 |    0.950 |    0.922
+    ffn/wait_glues/side                     0.000 |    1.304 |    1.264
+    ffn/router/main                         1.195 |    1.171 |    1.161
+    mixer/wait_glues/side                   0.000 |    1.189 |    1.168
+    mixer/replicated_qakva/main             0.802 |    0.816 |    0.810
+    chunk/head/main                         0.729 |    0.720 |    0.724
+    chunk/mtp/main                          0.508 |    0.520 |    0.512
+    mixer/mla/main                          0.479 |    0.480 |    0.479
+    mixer/index_update/main                 0.111 |    0.111 |    0.111
+    chunk/draw/main                         0.075 |    0.077 |    0.077
+    mixer/cache_write/main                  0.063 |    0.062 |    0.064
+    chunk/glue/main                         0.000 |    0.045 |    0.044
+    chunk/token_gather/main                 0.043 |    0.045 |    0.044
+    chunk/embed/main                        0.022 |    0.022 |    0.022
+    chunk/commit/main                       0.001 |    0.001 |    0.001
+    chunk/drafter/main                      0.001 |    0.001 |    0.001
+    chunk/prompt_score/main                 0.001 |    0.001 |    0.001

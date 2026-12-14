@@ -1,0 +1,8 @@
+xm1 loaded 57.6s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+xh1 loaded 57.5s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+xr1 loaded 46.9s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+xb1 loaded 46.9s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+xm2 loaded 46.6s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+xh2 loaded 46.8s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+xr2 loaded 47.4s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+xb2 loaded 47.1s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0

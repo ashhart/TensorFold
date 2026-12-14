@@ -1,0 +1,71 @@
+== kcg1
+  r0 (unparsed lines 1, 1)
+    AllGather n4 f32         2048:    251 calls   2810183680 B | 4096:    557 calls   6232735744 B | 4096-2048:    306 calls   3422552064 B
+    AllGather n4 u8          2048:      0 calls            0 B | 4096:     13 calls     23068704 B | 4096-2048:     13 calls     23068704 B
+    AllReduce n4 f64         2048:      3 calls           24 B | 4096:      6 calls           48 B | 4096-2048:      3 calls           24 B
+    Broadcast n4 u8          2048:      5 calls         9280 B | 4096:      8 calls        18052 B | 4096-2048:      3 calls         8772 B
+  r1 (unparsed lines 0, 0)
+    AllGather n4 f32         2048:    255 calls   2852126720 B | 4096:    547 calls   6119489536 B | 4096-2048:    292 calls   3267362816 B
+    AllGather n4 u8          2048:      0 calls            0 B | 4096:     12 calls     23068688 B | 4096-2048:     12 calls     23068688 B
+    AllReduce n4 f64         2048:      3 calls           24 B | 4096:      6 calls           48 B | 4096-2048:      3 calls           24 B
+    Broadcast n4 u8          2048:      7 calls         9792 B | 4096:      7 calls        17796 B | 4096-2048:      0 calls         8004 B
+  r2 (unparsed lines 0, 0)
+    AllGather n4 f32         2048:    270 calls   3019898880 B | 4096:    527 calls   5897191424 B | 4096-2048:    257 calls   2877292544 B
+    AllGather n4 u8          2048:      7 calls       393280 B | 4096:     11 calls     20971536 B | 4096-2048:      4 calls     20578256 B
+    AllReduce n4 f64         2048:      3 calls           24 B | 4096:      6 calls           48 B | 4096-2048:      3 calls           24 B
+    Broadcast n4 u8          2048:      7 calls         9792 B | 4096:      7 calls        17796 B | 4096-2048:      0 calls         8004 B
+  r3 (unparsed lines 0, 0)
+    AllGather n4 f32         2048:    261 calls   2919235584 B | 4096:    548 calls   6132072448 B | 4096-2048:    287 calls   3212836864 B
+    AllGather n4 u8          2048:     16 calls       983104 B | 4096:     12 calls     23068688 B | 4096-2048:     -4 calls     22085584 B
+    AllReduce n4 f64         2048:      3 calls           24 B | 4096:      6 calls           48 B | 4096-2048:      3 calls           24 B
+    Broadcast n4 u8          2048:      7 calls         9792 B | 4096:      7 calls        17796 B | 4096-2048:      0 calls         8004 B
+== kcr1
+  r0 (unparsed lines 1, 1)
+    AllGather n4 u8          2048:      3 calls       131136 B | 4096:     13 calls     23068704 B | 4096-2048:     10 calls     22937568 B
+    AllReduce n4 f64         2048:      3 calls           24 B | 4096:      6 calls           48 B | 4096-2048:      3 calls           24 B
+    Broadcast n2 bf16        2048:   1605 calls   2244476928 B | 4096:   3254 calls   4548722688 B | 4096-2048:   1649 calls   2304245760 B
+    Broadcast n2 f32         2048:   3240 calls   9059696640 B | 4096:   6479 calls  18117296128 B | 4096-2048:   3239 calls   9057599488 B
+    Broadcast n4 u8          2048:      7 calls         9792 B | 4096:      8 calls        18052 B | 4096-2048:      1 calls         8260 B
+  r1 (unparsed lines 0, 0)
+    AllGather n4 u8          2048:     16 calls       983104 B | 4096:     12 calls     23068688 B | 4096-2048:     -4 calls     22085584 B
+    AllReduce n4 f64         2048:      3 calls           24 B | 4096:      6 calls           48 B | 4096-2048:      3 calls           24 B
+    Broadcast n2 bf16        2048:   1615 calls   2259681280 B | 4096:   3235 calls   4522508288 B | 4096-2048:   1620 calls   2262827008 B
+    Broadcast n2 f32         2048:   3240 calls   9059696640 B | 4096:   6480 calls  18119393280 B | 4096-2048:   3240 calls   9059696640 B
+    Broadcast n4 u8          2048:      7 calls         9792 B | 4096:      7 calls        17796 B | 4096-2048:      0 calls         8004 B
+  r2 (unparsed lines 0, 0)
+    AllGather n4 u8          2048:     14 calls       852032 B | 4096:     12 calls     23068688 B | 4096-2048:     -2 calls     22216656 B
+    AllReduce n4 f64         2048:      3 calls           24 B | 4096:      6 calls           48 B | 4096-2048:      3 calls           24 B
+    Broadcast n2 bf16        2048:   1612 calls   2255486976 B | 4096:   3247 calls   4538236928 B | 4096-2048:   1635 calls   2282749952 B
+    Broadcast n2 f32         2048:   3240 calls   9059696640 B | 4096:   6480 calls  18119393280 B | 4096-2048:   3240 calls   9059696640 B
+    Broadcast n4 u8          2048:      7 calls         9792 B | 4096:      7 calls        17796 B | 4096-2048:      0 calls         8004 B
+  r3 (unparsed lines 0, 0)
+    AllGather n4 u8          2048:      1 calls           64 B | 4096:     12 calls     23068688 B | 4096-2048:     11 calls     23068624 B
+    AllReduce n4 f64         2048:      3 calls           24 B | 4096:      6 calls           48 B | 4096-2048:      3 calls           24 B
+    Broadcast n2 bf16        2048:   1607 calls   2247622656 B | 4096:   3236 calls   4523556864 B | 4096-2048:   1629 calls   2275934208 B
+    Broadcast n2 f32         2048:   3240 calls   9059696640 B | 4096:   6480 calls  18119393280 B | 4096-2048:   3240 calls   9059696640 B
+    Broadcast n4 u8          2048:      7 calls         9792 B | 4096:      7 calls        17796 B | 4096-2048:      0 calls         8004 B
+== kcb1
+  r0 (unparsed lines 1, 1)
+    AllGather n4 u8          2048:     15 calls       917568 B | 4096:     12 calls     23068688 B | 4096-2048:     -3 calls     22151120 B
+    AllReduce n4 f64         2048:      3 calls           24 B | 4096:      6 calls           48 B | 4096-2048:      3 calls           24 B
+    Broadcast n2 bf16        2048:   1605 calls   2244476928 B | 4096:   3242 calls   4532994048 B | 4096-2048:   1637 calls   2288517120 B
+    Broadcast n2 f32         2048:   2160 calls   6039797760 B | 4096:   4320 calls  12079595520 B | 4096-2048:   2160 calls   6039797760 B
+    Broadcast n4 u8          2048:      7 calls         9792 B | 4096:      7 calls        17796 B | 4096-2048:      0 calls         8004 B
+  r1 (unparsed lines 0, 0)
+    AllGather n4 u8          2048:      6 calls       327744 B | 4096:     12 calls     23068688 B | 4096-2048:      6 calls     22740944 B
+    AllReduce n4 f64         2048:      3 calls           24 B | 4096:      6 calls           48 B | 4096-2048:      3 calls           24 B
+    Broadcast n2 bf16        2048:   1615 calls   2259681280 B | 4096:   3243 calls   4532994048 B | 4096-2048:   1628 calls   2273312768 B
+    Broadcast n2 f32         2048:   2160 calls   6039797760 B | 4096:   4320 calls  12079595520 B | 4096-2048:   2160 calls   6039797760 B
+    Broadcast n4 u8          2048:      7 calls         9792 B | 4096:      7 calls        17796 B | 4096-2048:      0 calls         8004 B
+  r2 (unparsed lines 0, 0)
+    AllGather n4 u8          2048:     10 calls       589888 B | 4096:     12 calls     23068688 B | 4096-2048:      2 calls     22478800 B
+    AllReduce n4 f64         2048:      3 calls           24 B | 4096:      6 calls           48 B | 4096-2048:      3 calls           24 B
+    Broadcast n2 bf16        2048:   1611 calls   2253914112 B | 4096:   3243 calls   4534566912 B | 4096-2048:   1632 calls   2280652800 B
+    Broadcast n2 f32         2048:   2160 calls   6039797760 B | 4096:   4320 calls  12079595520 B | 4096-2048:   2160 calls   6039797760 B
+    Broadcast n4 u8          2048:      7 calls         9792 B | 4096:      7 calls        17796 B | 4096-2048:      0 calls         8004 B
+  r3 (unparsed lines 0, 0)
+    AllGather n4 u8          2048:     11 calls       655424 B | 4096:     12 calls     23068688 B | 4096-2048:      1 calls     22413264 B
+    AllReduce n4 f64         2048:      3 calls           24 B | 4096:      6 calls           48 B | 4096-2048:      3 calls           24 B
+    Broadcast n2 bf16        2048:   1610 calls   2252341248 B | 4096:   3243 calls   4534566912 B | 4096-2048:   1633 calls   2282225664 B
+    Broadcast n2 f32         2048:   2160 calls   6039797760 B | 4096:   4320 calls  12079595520 B | 4096-2048:   2160 calls   6039797760 B
+    Broadcast n4 u8          2048:      7 calls         9792 B | 4096:      7 calls        17796 B | 4096-2048:      0 calls         8004 B

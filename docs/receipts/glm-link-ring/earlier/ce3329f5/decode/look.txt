@@ -1,0 +1,17 @@
+dg1 loaded 59.8s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+db1 loaded 58.3s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+ds1 loaded 58.7s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+dg3 loaded 58.4s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+db3 loaded 59.0s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+ds3 loaded 58.9s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+dl3 loaded 57.8s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+dg4 loaded 58.1s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+db4 loaded 58.0s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+ds4 loaded 57.8s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+dl4 loaded 58.1s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+dh4 loaded 57.6s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+dg5 loaded 58.1s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+db5 loaded 58.2s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+ds5 loaded 58.6s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+dl5 loaded 57.8s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0
+dh5 loaded 58.6s; compile failed 0+0+0+0; disabled or fallback (rank 0) 0

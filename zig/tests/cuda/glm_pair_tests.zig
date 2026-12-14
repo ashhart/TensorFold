@@ -24,10 +24,13 @@ pub fn pairCheck(gpu: Gpu, checkpoint: []const u8, dc_path: []const u8, rank: c_
     glm.ranks.toolPieces(&set, &glm.ranks.environment); // TF_GLM_WORLD's rule, as before
     try check.expect(set.pair, "glm-pair-check needs TF_GLM_PROMPT_PAIR on (unset or 1)", .{});
     try check.expect(world > 1, "glm-pair-check needs other ranks: at TP=1 an engine makes no twin", .{});
+    var group = try @import("glm_lanes_tests.zig").ringLinks(gpu, &lib, comm, rank, world, set); // TF_GLM_LINK_GRAPHS
+    defer if (group.links) |*l| cuda.ring_links.close(&lib, l);
     const C = glm.engine.prompt_rows;
     const capacity = @max(dc.capacity, 5 * C);
     const e = try glm.engine.Engine.init(gpu.gpa, gpu.io, gpu.d, gpu.ctx, checkpoint, &lib, comm, @intCast(rank), @intCast(world), .{ .capacity = capacity, .mtp = true, .settings = set });
     defer e.deinit();
+    if (group.links != null) e.group = &group; // the ring's exchanges on its links, as openRank's engine
     var link = try glm.follow.Link.init(gpu.gpa, gpu.d, &lib, comm, e.stream, capacity);
     defer link.deinit();
     if (rank != 0) {

@@ -1,0 +1,19 @@
+Main e699e2f508583cd2dd70819f13fcac201491a6bf
+  tensorfold-native: 3f6f6145944b6e3ce7045dcd066e5d60841ebbcd2ce2129226ca0226358340fe
+This change, the tree of a6efe48250 (ae411b02861990b937dbd1dc43839f4d7f49d5f2) on that main:
+  tensorfold-native: 83c4b9065cc3ea86934d01562efd75a26a39eb2bc9226cb379c754182bc6503e
+  tf-cuda-test: 9bb3867193ba94db36ac15416434a0d169cb87856a519795f49b50edb6570e70
+Built together, each tree with an empty Zig global cache under setarch -R: Zig 0.17.0, nvcc 13.3 (V13.3.73), -Dsm=121.
+Kernel images: main 210, this change 251 (its tests add more); every one of main's is among this change's, byte-equal
+but 2 whose SASS is the same.
+Host code: zig build's native target is the CPU of the core it runs on (a GB10 has Cortex-X925 and Cortex-A725
+cores). Both builds ran pinned to the X925 cores (docker --cpuset-cpus 5-9,15-19, the cpuset checked in each build's
+log). sha256 of .text:
+  main: 9b1c891326cbb515247b0b986d331582ec3c98e3e39b1102a0cfd535433a8a36
+  this change: 589cc82e9cf4fc0fd75eddfceea1f90252dd570bc8828aff4e0c97ce32547c57
+earlier/ce3329f5/ ran on ce3329f525's measured binary, built together with an empty Zig global cache under setarch -R,
+not pinned to a core, from its tree before the last commit's comment went to one line
+(3782e12e1687e2acf681122843f714ff993e55da) on main aef8bcb6b414225d9859a079ccb47596ec7c3677:
+  tensorfold-native: ccbc7f4cc286c8619116b0dfe3ad401c46205187cf103f9aaf21054da64a1b6e
+and, for dl and dh, on ce3329f525 with dx-binary.diff, built the same way:
+  tensorfold-native: 50a97ddf8585ce3e07eba76e11ae190f42de83162c6c787b8eeb66f7c79922ed

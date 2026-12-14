@@ -1,0 +1,3 @@
+glm: a prompt chunk's exchanges in 3 row pieces
+glm: rank 0 of 4 (--tp) sums through the group collective (RoCE gathers off)
+glm: windows (timed): 24.27 ms at 1 row, 37.09 at 4, 100.50 at 32, a draft 1.32 ms; experts factored (TF_GLM_EXPERT_FORM)

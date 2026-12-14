@@ -287,6 +287,22 @@ default, 4 to 1024); larger ones, reductions and exchanges stay on NCCL. On the 
 cold 64K prompts in 36.5 s and decode at 73.1 / 60.8 tok/s (code / chat, temperature 0) with the relay off, and
 36.7 s and 75.3 / 62.7 tok/s with it on (#2569).
 
+`TF_GLM_LINK_GRAPHS` (opt-in, four ranks only) lets `ring` and `bi` start on such a ring. Set to two NCCL graph files,
+the previous link's then the next one's, it makes each rank split a two-rank communicator per neighbour off the world's
+and post the modes' sends and receives as in-place `ncclBroadcast`s on that link's own communicator; the rows, the fold
+and every kernel are unchanged. A link's graph is a two-rank ring over that one cable: both `<net dev>` of a channel
+name the NIC whose cable reaches the neighbour, and the sender is the link's rank 0 (0 in a rank's next-link file, 1 in
+its previous-link file); the rest copies NCCL's own ring search (`NCCL_GRAPH_DUMP_FILE`). Beside another mode, at
+another world size, set on some ranks only, or with a file that is missing or gives a `gpu` entry the link's other
+rank, the start stops. A prompt piece under 512 rows takes the world's all-gather, as `gather` does: the links' relay
+lost below that and won above it, so a chunk of 1,152 rows or fewer runs as `gather` and a 2,048-row chunk's three
+pieces all take the links (with `TF_GLM_OVERLAP_PIECES` at 6 or more, none do). The links share the world
+communicator's NCCL resources (the engine sets `NCCL_COMM_SPLIT_SHARE_RESOURCES=1` when it's unset); with resources of
+their own, batched decode ran 1.6 to 2.1% slower. On the ring, against main with gather, `bi` on links took 0.91 and
+0.90 of the cold prefill time at 32K and 64K and `ring` on links 1.04 and 1.03, with tokens and prompt logprobs equal;
+`bi`'s decode at 1, 4 and 8 streams came within 1% of gather's or above it, and a short prompt's first token within
+1.2 ms of main's gather at 14, 32 and 1,024 tokens ([receipt](../receipts/glm-link-ring/README.md)).
+
 `--tp 3` places a third rank the same way. From 1.1.2 the uneven KDA input projections of TP=3 (22, 21 and
 21 heads) run instead of being refused; TP=3 device qualification is pending
 ([#1067](https://github.com/ashhart/TensorFold/issues/1067)). How a prompt's rows reach the other ranks

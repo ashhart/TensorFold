@@ -1,0 +1,12 @@
+rcm1 gather: link inits 0+0+0+0
+rch1 gather: link inits 0+0+0+0
+rcr1 links: link inits 2+2+2+2
+rcb1 links: link inits 2+2+2+2
+rcm2 gather: link inits 0+0+0+0
+rch2 gather: link inits 0+0+0+0
+rcr2 links: link inits 2+2+2+2
+rcb2 links: link inits 2+2+2+2
+rcr3 links: link inits 2+2+2+2
+rcb3 links: link inits 2+2+2+2
+rcr4 links: link inits 2+2+2+2
+rcb4 links: link inits 2+2+2+2

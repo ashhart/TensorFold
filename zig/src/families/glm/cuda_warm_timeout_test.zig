@@ -213,11 +213,14 @@ test "GLM warm peers: timeout names only selected ring peers and observed NCCL t
     if (!@hasDecl(warm, "timeoutLine")) return error.SkipZigTest;
     var buf: [512]u8 = undefined;
     var w = std.Io.Writer.fixed(&buf);
-    try warm.timeoutLine(&w, 1, 4, .neighbours, 5);
+    try warm.timeoutLine(&w, 1, 4, .neighbours, false, 5);
     try t.expectEqualStrings("rank 1: peer warm-up: 4 MiB send/recv with rank(s) 0,2 not finished after 300 s (NCCL transport P2P+NET); PeerWarmupTimedOut; stopping every rank", w.buffered());
     w = std.Io.Writer.fixed(&buf);
-    try warm.timeoutLine(&w, 1, 4, .every, 0);
+    try warm.timeoutLine(&w, 1, 4, .every, false, 0);
     try t.expect(std.mem.indexOf(u8, w.buffered(), "rank(s) 0,2,3") != null);
+    w = std.Io.Writer.fixed(&buf);
+    try warm.timeoutLine(&w, 1, 4, .neighbours, true, 0);
+    try t.expectEqualStrings("rank 1: peer warm-up: 4 MiB all-gather, then a broadcast on each link not finished after 300 s (NCCL transport unknown); PeerWarmupTimedOut; stopping every rank", w.buffered());
 }
 
 test "GLM warm peers: gather's all-gather that never completes stops every rank, named as the all-gather" {

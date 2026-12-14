@@ -5,20 +5,22 @@ const cuda = @import("cuda");
 
 /// The ring's plan, shared with every family's row-split exchange (cuda/relay_plan.zig).
 pub const Relay = cuda.relay_plan.Relay;
+/// A ring of four with no opposite links: each send and receive is a broadcast on that neighbour's own link.
+pub const Links = cuda.ring_links.Links;
 
 /// A piece's partials (`part`: this rank's fp32 rows) into `room`'s slots on `side`; NCCL keeps a pair's posting order.
-pub fn partials(lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, side: cuda.Stream, x: Relay, room: u64, part: u64, lo: usize, dims: usize) !void {
-    for (1..x.world) |s| try lib.group(Step{ .lib = lib, .comm = comm, .side = side, .x = x, .s = s, .base = room, .part = part, .lo = lo, .dims = dims }, Step.partials);
+pub fn partials(lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, links: ?Links, side: cuda.Stream, x: Relay, room: u64, part: u64, lo: usize, dims: usize) !void {
+    for (1..x.world) |s| try lib.group(Step{ .lib = lib, .comm = comm, .links = links, .side = side, .x = x, .s = s, .base = room, .part = part, .lo = lo, .dims = dims }, Step.partials);
 }
 
 /// A piece's glued rows (`rows_of`, bf16) to every rank, each step sending on what the last one brought in.
-pub fn glued(lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, side: cuda.Stream, x: Relay, rows_of: u64, lo: usize, dims: usize) !void {
-    for (1..x.world) |s| try lib.group(Step{ .lib = lib, .comm = comm, .side = side, .x = x, .s = s, .base = rows_of, .lo = lo, .dims = dims }, Step.glued);
+pub fn glued(lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, links: ?Links, side: cuda.Stream, x: Relay, rows_of: u64, lo: usize, dims: usize) !void {
+    for (1..x.world) |s| try lib.group(Step{ .lib = lib, .comm = comm, .links = links, .side = side, .x = x, .s = s, .base = rows_of, .lo = lo, .dims = dims }, Step.glued);
 }
 
 /// bi (four ranks): the partials along both ring directions in two steps, every slot left as the relay leaves it.
-pub fn biPartials(lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, side: cuda.Stream, x: Relay, room: u64, part: u64, lo: usize, dims: usize) !void {
-    for (1..3) |s| try lib.group(Step{ .lib = lib, .comm = comm, .side = side, .x = x, .s = s, .base = room, .part = part, .lo = lo, .dims = dims }, Step.bi);
+pub fn biPartials(lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, links: ?Links, side: cuda.Stream, x: Relay, room: u64, part: u64, lo: usize, dims: usize) !void {
+    for (1..3) |s| try lib.group(Step{ .lib = lib, .comm = comm, .links = links, .side = side, .x = x, .s = s, .base = room, .part = part, .lo = lo, .dims = dims }, Step.bi);
 }
 
 /// bi's posting `s` (1 or 2) in rows; `backward`: to or from the previous rank. One definition for code and test.
@@ -58,6 +60,7 @@ pub fn biOps(x: Relay, s: usize, out: *[6]BiOp) usize {
 const Step = struct {
     lib: *const cuda.nccl.Library,
     comm: cuda.nccl.Comm,
+    links: ?Links = null,
     side: cuda.Stream,
     x: Relay,
     s: usize,
@@ -67,9 +70,11 @@ const Step = struct {
     dims: usize,
 
     fn send(t: Step, src: u64, count: usize, ty: cuda.nccl.DataType) !void {
+        if (t.links) |l| return t.lib.check(t.lib.api.ncclBroadcast(src, src, count, ty, 0, l.next, t.side.handle), "ncclBroadcast");
         try t.lib.check(t.lib.api.ncclSend(src, count, ty, @intCast(t.x.next()), t.comm, t.side.handle), "ncclSend");
     }
     fn recv(t: Step, dst: u64, count: usize, ty: cuda.nccl.DataType) !void {
+        if (t.links) |l| return t.lib.check(t.lib.api.ncclBroadcast(dst, dst, count, ty, 0, l.prev, t.side.handle), "ncclBroadcast");
         try t.lib.check(t.lib.api.ncclRecv(dst, count, ty, @intCast(t.x.prev()), t.comm, t.side.handle), "ncclRecv");
     }
     fn sendBack(t: Step, src: u64, count: usize, ty: cuda.nccl.DataType) !void {
@@ -80,24 +85,51 @@ const Step = struct {
     }
     fn bi(t: Step) anyerror!void {
         var ops: [6]BiOp = undefined;
-        for (ops[0..biOps(t.x, t.s, &ops)]) |o| {
-            const ptr = (if (o.from_part) t.part + t.lo * t.dims * 4 else t.base) + o.row * t.dims * 4;
+        const all = ops[0..biOps(t.x, t.s, &ops)];
+        if (t.links) |l| { // per link its forward broadcasts (root 0, the sender), then its backward ones (root 1)
+            for ([2]bool{ t.receivesFirst(), !t.receivesFirst() }) |on_prev| for ([2]bool{ false, true }) |backward| for (all) |o| {
+                if (o.backward != backward or (o.send == o.backward) != on_prev) continue;
+                const ptr = t.biAt(o);
+                try t.lib.check(t.lib.api.ncclBroadcast(ptr, ptr, o.rows * t.dims, .f32, @intFromBool(backward), if (on_prev) l.prev else l.next, t.side.handle), "ncclBroadcast");
+            };
+            return;
+        }
+        for (all) |o| {
+            const ptr = t.biAt(o);
             if (o.send) {
                 if (o.backward) try t.sendBack(ptr, o.rows * t.dims, .f32) else try t.send(ptr, o.rows * t.dims, .f32);
             } else if (o.backward) try t.recvBack(ptr, o.rows * t.dims, .f32) else try t.recv(ptr, o.rows * t.dims, .f32);
         }
     }
+    fn biAt(t: Step, o: BiOp) u64 {
+        return (if (o.from_part) t.part + t.lo * t.dims * 4 else t.base) + o.row * t.dims * 4;
+    }
+    /// On links an odd rank posts its receives first: run one link after the other, no wait circles the ring.
+    fn receivesFirst(t: Step) bool {
+        return t.links != null and t.x.rank % 2 == 1;
+    }
     fn partials(t: Step) anyerror!void {
+        if (t.receivesFirst()) {
+            try t.partialsIn();
+            return t.partialsOut();
+        }
+        try t.partialsOut();
+        try t.partialsIn();
+    }
+    fn partialsOut(t: Step) !void {
         const x = t.x;
-        const mine = x.rows(x.rank);
-        const own = mine[1] - mine[0];
         const from = x.transit((t.s - 1) % 2); // what step s - 1 kept (step 1 sends from this rank's partial)
-        const into = x.transit(t.s % 2);
         for (0..x.world - t.s) |i| {
             const p = x.rows(x.owner(i));
             const src = if (t.s == 1) t.part + (t.lo + p[0]) * t.dims * 4 else t.base + (from + x.at(i)) * t.dims * 4;
             try t.send(src, (p[1] - p[0]) * t.dims, .f32);
         }
+    }
+    fn partialsIn(t: Step) !void {
+        const x = t.x;
+        const mine = x.rows(x.rank);
+        const own = mine[1] - mine[0];
+        const into = x.transit(t.s % 2);
         try t.recv(t.base + x.takenFrom(t.s) * own * t.dims * 4, own * t.dims, .f32);
         for (0..x.world - t.s - 1) |i| {
             const p = x.rows(x.owner(i));
@@ -107,8 +139,11 @@ const Step = struct {
     fn glued(t: Step) anyerror!void {
         const out = t.x.rows(t.x.sentFrom(t.s));
         const got = t.x.rows(t.x.takenFrom(t.s));
-        try t.send(t.base + (t.lo + out[0]) * t.dims * 2, (out[1] - out[0]) * t.dims, .bf16);
-        try t.recv(t.base + (t.lo + got[0]) * t.dims * 2, (got[1] - got[0]) * t.dims, .bf16);
+        const o = .{ t.base + (t.lo + out[0]) * t.dims * 2, (out[1] - out[0]) * t.dims };
+        const g = .{ t.base + (t.lo + got[0]) * t.dims * 2, (got[1] - got[0]) * t.dims };
+        if (t.receivesFirst()) try t.recv(g[0], g[1], .bf16);
+        try t.send(o[0], o[1], .bf16);
+        if (!t.receivesFirst()) try t.recv(g[0], g[1], .bf16);
     }
 };
 
@@ -158,8 +193,8 @@ const Direct = struct {
 
 /// NCCL for the relay's postings: each call in order, and the call numbered `fail` returns an error.
 const Fake = struct {
-    const Kind = enum { start, end, send, recv };
-    const Call = struct { kind: Kind, peer: c_int = -1 };
+    const Kind = enum { start, end, send, recv, bcast };
+    const Call = struct { kind: Kind, peer: c_int = -1, count: usize = 0, comm: usize = 0 };
     var calls: [64]Call = undefined;
     var n: usize = 0;
     var fail: ?usize = null;
@@ -181,23 +216,33 @@ const Fake = struct {
     fn recv(_: cuda.abi.DevicePtr, _: usize, _: cuda.nccl.DataType, peer: c_int, _: cuda.nccl.Comm, _: cuda.abi.Stream) callconv(.c) cuda.nccl.Result {
         return note(.{ .kind = .recv, .peer = peer });
     }
+    fn bcast(src: cuda.abi.DevicePtr, dst: cuda.abi.DevicePtr, count: usize, _: cuda.nccl.DataType, root: c_int, comm: cuda.nccl.Comm, _: cuda.abi.Stream) callconv(.c) cuda.nccl.Result {
+        if (src != dst) return 1; // in place: the root's rows stay, the other end's land where a receive put them
+        return note(.{ .kind = .bcast, .peer = root, .count = count, .comm = @intFromPtr(comm) });
+    }
+    const links: Links = .{ .prev = @ptrFromInt(0x10), .next = @ptrFromInt(0x20) };
     fn library() cuda.nccl.Library {
         var api: cuda.nccl.Api = undefined;
         api.ncclGroupStart = &start;
         api.ncclGroupEnd = &end;
         api.ncclSend = &send;
         api.ncclRecv = &recv;
+        api.ncclBroadcast = &bcast;
         return .{ .lib = undefined, .api = api };
     }
-    const Mode = enum { ring_partials, ring_glued, split_partials, split_glued };
+    const Mode = enum { ring_partials, ring_glued, split_partials, split_glued, bi_partials };
     /// One exchange's whole schedule on `lib`: a piece's partials or glued rows, along the ring or direct.
     fn run(lib: *const cuda.nccl.Library, x: Relay, mode: Mode) !void {
+        return runOn(lib, x, mode, null);
+    }
+    fn runOn(lib: *const cuda.nccl.Library, x: Relay, mode: Mode, on: ?Links) !void {
         const side: cuda.Stream = .{ .d = undefined, .handle = null };
         switch (mode) {
-            .ring_partials => try partials(lib, null, side, x, 0, 0, 0, 8),
-            .ring_glued => try glued(lib, null, side, x, 0, 0, 8),
+            .ring_partials => try partials(lib, null, on, side, x, 0, 0, 0, 8),
+            .ring_glued => try glued(lib, null, on, side, x, 0, 0, 8),
             .split_partials => try splitPartials(lib, null, side, x, 0, 0, 0, 8),
             .split_glued => try splitGlued(lib, null, side, x, 0, 0, 8),
+            .bi_partials => try biPartials(lib, null, on, side, x, 0, 0, 0, 8),
         }
     }
 };
@@ -238,4 +283,112 @@ test "a posting that fails, at each posting in turn, ends its group and posts no
             try std.testing.expectEqual(if (failed == .send or failed == .recv) k + 2 else k + 1, Fake.n);
         }
     };
+}
+
+test "on links every send is a broadcast from root 0 on the next link, every receive one on the previous; the ends agree" {
+    const lib = Fake.library();
+    for ([_]Fake.Mode{ .ring_partials, .ring_glued }) |mode| for ([_]usize{ 5, 8, 9, 13, 119, 375, 768, 1408 }) |n| {
+        var next_counts: [4][32]usize = undefined; // each rank's next-link counts in posting order
+        var prev_counts: [4][32]usize = undefined;
+        var nexts: [4]usize = @splat(0);
+        var prevs: [4]usize = @splat(0);
+        for (0..4) |r| {
+            const x: Relay = .{ .world = 4, .rank = r, .n = n };
+            Fake.n = 0;
+            Fake.fail = null;
+            try Fake.runOn(&lib, x, mode, Fake.links);
+            var last: usize = 0; // the link of the group's last broadcast: 0 none, else the comm
+            for (Fake.calls[0..Fake.n]) |c| switch (c.kind) {
+                .send, .recv => return error.PointToPointOnLinks,
+                .start => last = 0,
+                .bcast => {
+                    try std.testing.expectEqual(@as(c_int, 0), c.peer);
+                    const on_next = c.comm == @intFromPtr(Fake.links.next);
+                    try std.testing.expect(on_next or c.comm == @intFromPtr(Fake.links.prev));
+                    // within a group an even rank's next-link posts come first, an odd rank's previous-link posts
+                    const first = if (r % 2 == 0) @intFromPtr(Fake.links.next) else @intFromPtr(Fake.links.prev);
+                    if (last != 0 and last != c.comm) try std.testing.expect(last == first);
+                    last = c.comm;
+                    if (on_next) {
+                        next_counts[r][nexts[r]] = c.count;
+                        nexts[r] += 1;
+                    } else {
+                        prev_counts[r][prevs[r]] = c.count;
+                        prevs[r] += 1;
+                    }
+                },
+                else => {},
+            };
+        }
+        for (0..4) |r| { // rank r sends on its next link what rank r + 1 receives on its previous one, in order
+            const q = (r + 1) % 4;
+            try std.testing.expectEqualSlices(usize, next_counts[r][0..nexts[r]], prev_counts[q][0..prevs[q]]);
+        }
+    };
+}
+
+test "on links a broadcast that fails ends its group and posts nothing after it" {
+    const lib = Fake.library();
+    for (0..4) |r| for ([_]Fake.Mode{ .ring_partials, .ring_glued, .bi_partials }) |mode| {
+        const x: Relay = .{ .world = 4, .rank = r, .n = 9 };
+        Fake.n = 0;
+        Fake.fail = null;
+        try Fake.runOn(&lib, x, mode, Fake.links);
+        const total = Fake.n;
+        const clean = Fake.calls;
+        for (0..total) |k| {
+            Fake.n = 0;
+            Fake.fail = k;
+            try std.testing.expectError(error.NcclFailed, Fake.runOn(&lib, x, mode, Fake.links));
+            var opened: usize = 0;
+            var ended: usize = 0;
+            for (Fake.calls[0..Fake.n], 0..) |c, i| switch (c.kind) {
+                .start => opened += @intFromBool(i != k),
+                .end => ended += 1,
+                else => {},
+            };
+            try std.testing.expectEqual(opened, ended);
+            try std.testing.expectEqual(if (clean[k].kind == .bcast) k + 2 else k + 1, Fake.n);
+        }
+    };
+}
+
+test "bi on links: each link's two ends post one list of broadcasts (root, count), forward ones first in a step" {
+    const lib = Fake.library();
+    const next = @intFromPtr(Fake.links.next);
+    const prev = @intFromPtr(Fake.links.prev);
+    for ([_]usize{ 4, 5, 8, 9, 13, 119, 375, 768, 1408 }) |n| {
+        var posts: [4][2][16]usize = undefined; // rank, link (0 next, 1 previous): root << 32 | count, in order
+        var lens: [4][2]usize = @splat(.{ 0, 0 });
+        for (0..4) |r| {
+            const x: Relay = .{ .world = 4, .rank = r, .n = n };
+            Fake.n = 0;
+            Fake.fail = null;
+            try Fake.runOn(&lib, x, .bi_partials, Fake.links);
+            var last: usize = 0; // the group's last link, 0 at a group's start
+            var root_on: [2]c_int = .{ 0, 0 }; // the group's last root on each link
+            for (Fake.calls[0..Fake.n]) |c| switch (c.kind) {
+                .send, .recv => return error.PointToPointOnLinks,
+                .start => {
+                    last = 0;
+                    root_on = .{ 0, 0 };
+                },
+                .bcast => {
+                    try std.testing.expect(c.comm == next or c.comm == prev);
+                    if (last != 0 and last != c.comm) try std.testing.expectEqual(if (r % 2 == 0) next else prev, last);
+                    last = c.comm;
+                    const l = @intFromBool(c.comm == prev);
+                    try std.testing.expect(c.peer >= root_on[l] and c.peer <= 1); // root 0 posts first, then root 1
+                    root_on[l] = c.peer;
+                    posts[r][l][lens[r][l]] = @as(usize, @intCast(c.peer)) << 32 | c.count;
+                    lens[r][l] += 1;
+                },
+                else => {},
+            };
+        }
+        for (0..4) |r| { // rank r's next link is rank r + 1's previous one
+            const q = (r + 1) % 4;
+            try std.testing.expectEqualSlices(usize, posts[r][0][0..lens[r][0]], posts[q][1][0..lens[q][1]]);
+        }
+    }
 }
