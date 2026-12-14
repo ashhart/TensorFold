@@ -113,6 +113,16 @@ pub const Modules = struct {
 /// Decode rows up to this many take TFQ6's split-K partials (engine.shared_rows); more run unsplit.
 const tfq_rows = 64;
 
+/// Rows of TFQ6's widest input (16,384) its int8 activations hold at once: a prompt chunk's.
+const tfq_a8_rows = 1024;
+
+/// `t` on the bf16-activation kernels: an A8 pack keeps the same weight bytes, the flag only picks the kernel.
+fn a16(t: cuda.tfq6.DenseWeight) cuda.tfq6.DenseWeight {
+    var w = t;
+    w.flags &= ~cuda.tfq6_format.flag_a8_hadamard;
+    return w;
+}
+
 fn cdiv(a: usize, b: usize) u32 {
     return @intCast((a + b - 1) / b);
 }
@@ -148,15 +158,32 @@ pub const Ops = struct {
 
     /// A TFQ6 matrix: a window reads the weights once, and each of its rows equals plain decode's.
     fn tfq(o: Ops, t: cuda.tfq6.DenseWeight, x: u64, ldx: usize, rows: usize, out: u64) !void {
+        if (o.prompt and t.prefersA8()) return o.tfqA8(t, x, ldx, rows, out);
         const split = if (o.prompt or rows > tfq_rows) 1 else cuda.tfq6.pickSplitK(t.n, t.k, 1);
-        return o.m.tq.matvecDecodeA16(o.s, t, x, ldx, out, t.effN(), rows, split, false, false);
+        return o.m.tq.matvecDecodeA16(o.s, a16(t), x, ldx, out, t.effN(), rows, split, false, false);
+    }
+
+    /// An A8 pack's prompt rows rotated and rounded to int8, a scale per 128 columns, then the int8 tensor-core kernel.
+    fn tfqA8(o: Ops, t: cuda.tfq6.DenseWeight, x: u64, ldx: usize, rows: usize, out: u64) !void {
+        const q = o.m.tq;
+        const xi = (q.x_i8 orelse return error.Tfq6ScratchNotReserved).ptr;
+        const xs = (q.x_sc orelse return error.Tfq6ScratchNotReserved).ptr;
+        const cap = q.x_i8_elems / t.k;
+        if (cap == 0 or (cap < rows and ldx % 4 != 0)) return error.Tfq6ScratchNotReserved;
+        const n = t.effN();
+        var r: usize = 0;
+        while (r < rows) : (r += cap) {
+            const take = @min(cap, rows - r);
+            try q.launchFwhtA8(o.s, x + r * ldx * 2, t.su, xi, xs, t.k, t.effK(), ldx, take, false);
+            try q.prefillA8FromQuant(o.s, t, xi, xs, out + r * n * 2, n, take, false);
+        }
     }
 
     /// `w` on the decode lane whatever the pass, as absorbOf made kv_b's copies: TFQ6 unsplit.
     pub fn lane(o: Ops, w: Proj, x: u64, ldx: usize, rows: usize, out: u64) !void {
         switch (w) {
             .ql => |q| try o.m.linear().decode(o.s, q, .{ .x = x, .ldx = ldx, .part = o.part }, out, rows),
-            .tfq => |t| try o.m.tq.matvecDecodeA16(o.s, t, x, ldx, out, t.effN(), rows, 1, false, false),
+            .tfq => |t| try o.m.tq.matvecDecodeA16(o.s, a16(t), x, ldx, out, t.effN(), rows, 1, false, false),
         }
     }
 
@@ -231,7 +258,7 @@ pub const Graph = struct {
         @memset(zero, 0);
         g.zero_bias = try g.store.keep(zero, "ling.zero_bias");
         // n x split-K stays under 32,768 floats a row (tfq6.pickSplitK); experts' room for 512 rows, more chunked
-        if (w.tfq) try m.tq.reserve(0, tfq_rows * 32768);
+        if (w.tfq) try m.tq.reserve(tfq_a8_rows * 16384, tfq_rows * 32768);
         if (w.tfq) try m.tq.reserveMoe(512 * @as(usize, c.topk) * c.moe_inter);
         g.absorb = try gpa.alloc(Absorb, g.mla_layers);
         for (w.layers, g.slot) |l, x| if (l.mixer == .mla) {
@@ -289,7 +316,7 @@ fn absorbOf(gpa: std.mem.Allocator, store: *weights.Store, m: *const Modules, s:
     pending = true;
     switch (kv_b) {
         .ql => |w| try m.linear().decode(s, w, .{ .x = x.ptr, .ldx = lw, .part = part.ptr }, y.ptr, lw),
-        .tfq => |t| try m.tq.matvecDecodeA16(s, t, x.ptr, lw, y.ptr, n, lw, 1, false, false),
+        .tfq => |t| try m.tq.matvecDecodeA16(s, a16(t), x.ptr, lw, y.ptr, n, lw, 1, false, false),
     }
     try s.synchronize();
     pending = false;

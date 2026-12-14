@@ -48,7 +48,9 @@ pub fn moe(o: Ops, b: *const state.Buffers, e: weights.Moe, g: *const graph.Grap
 }
 
 /// TFQ6 experts on each row's top-k slots: a window's rows share one launch, and an A8 pack's prompt rows take int8.
-fn tfq(o: Ops, b: *const state.Buffers, l: cuda.tfq6.MoeLayer, rows: usize, slots: usize, top: usize, lim: f32) !void {
+fn tfq(o: Ops, b: *const state.Buffers, a8: cuda.tfq6.MoeLayer, rows: usize, slots: usize, top: usize, lim: f32) !void {
+    var l = a8;
+    l.prefers_a8 = a8.prefers_a8 and o.prompt;
     if (o.prompt or rows > 16) return tfqRows(o, l, b.normed, b.pick, b.ey, rows, slots, top, lim);
     const D: usize = l.dims;
     for (0..rows) |r| try tfqRows(o, l, b.normed + r * D * 2, b.pick + r * slots * 4, b.ey + r * slots * D * 2, 1, slots, top, lim);
