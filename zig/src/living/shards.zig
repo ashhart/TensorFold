@@ -94,23 +94,29 @@ pub fn Io(comptime core: type) type {
             map: ?std.json.Parsed(std.json.Value) = null,
 
             fn get(fs: *Files, name: []const u8) !st.Tensor {
-                const shard = if (fs.single) |x| x else try fs.shardOf(name);
+                if (try fs.find(name)) |t| return t;
+                if (!@import("builtin").is_test) std.log.warn("missing tensor {s}", .{name});
+                return error.MissingTensor;
+            }
+
+            /// The tensor `name`, or null when the index (or the one shard) does not hold it; says nothing either way.
+            fn find(fs: *Files, name: []const u8) !?st.Tensor {
+                const shard = (if (fs.single) |x| x else try fs.shardOf(name)) orelse return null;
                 const slot = try fs.open.getOrPut(fs.gpa, shard);
                 if (!slot.found_existing) slot.value_ptr.* = st.File.open(fs.gpa, fs.io, shard) catch |e| {
                     _ = fs.open.pop();
                     return e;
                 };
-                return slot.value_ptr.get(name) orelse error.MissingTensor;
+                return slot.value_ptr.get(name);
             }
 
             /// Whether the folder's index (or its one shard) holds `name`.
             fn indexed(fs: *Files, name: []const u8) !bool {
-                _ = fs.get(name) catch |e| return if (e == error.MissingTensor) false else e;
-                return true;
+                return (try fs.find(name)) != null;
             }
 
-            /// The path of the shard holding `name`, kept until the files close.
-            fn shardOf(fs: *Files, name: []const u8) ![]const u8 {
+            /// The path of the shard holding `name`, kept until the files close; null when the index does not list it.
+            fn shardOf(fs: *Files, name: []const u8) !?[]const u8 {
                 const a = fs.paths.allocator();
                 if (fs.map == null) {
                     const path = try std.fs.path.join(a, &.{ fs.dir, "model.safetensors.index.json" });
@@ -124,9 +130,9 @@ pub fn Io(comptime core: type) type {
                 if (root != .object) return error.BadIndex;
                 const weights = root.object.get("weight_map") orelse return error.BadIndex;
                 if (weights != .object) return error.BadIndex;
-                const file = weights.object.get(name) orelse return error.MissingTensor;
+                const file = weights.object.get(name) orelse return null;
                 if (file != .string) return error.BadIndex;
-                return std.fs.path.join(a, &.{ fs.dir, file.string });
+                return try std.fs.path.join(a, &.{ fs.dir, file.string });
             }
 
             fn close(fs: *Files) void {
