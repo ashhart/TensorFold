@@ -126,6 +126,7 @@ fn everyRow(gpa: std.mem.Allocator, io: std.Io, driver: *const cuda.Driver, stre
         try lib.?.check(lib.?.api.ncclGetUniqueId(&id), "ncclGetUniqueId");
         try lib.?.check(lib.?.api.ncclCommInitRank(&comm, @intCast(p.world), id, @intCast(p.rank)), "ncclCommInitRank");
     }
+    if (lib) |*l| _ = try cuda.peer_fabric_nccl.verify(driver, l, comm, p.rank, p.world);
     defer if (lib) |*l| {
         _ = l.api.ncclCommDestroy(comm);
         l.close();

@@ -84,7 +84,9 @@ pub const Mailbox = struct {
     }
 
     /// Every rank calls it with the same options, reaching the others through `peers`.
-    pub fn initWith(d: *const cuda.Driver, peers: Peers, image: []const u8, opts: Options) !Mailbox {
+    pub fn initWith(d: *const cuda.Driver, peers: Peers, image: []const u8, requested: Options) !Mailbox {
+        var opts = requested;
+        if (try cuda.peer_fabric_policy.forceHost()) opts.inbox = .host;
         if (image.len == 0) return error.NoKernel;
         var hr = try HostRegister.open();
         errdefer hr.lib.close();
@@ -118,6 +120,7 @@ pub const Mailbox = struct {
         if (opts.inbox != .host) {
             if (try m.openDirect(peers, opts)) {
                 errdefer m.closeDirect();
+                try @import("mailbox_peer_probe.zig").verify(&m, peers);
                 try peers.same("ready", "mailbox setup");
                 return m;
             }
@@ -126,6 +129,7 @@ pub const Mailbox = struct {
         m.region = try Region.map(d, &hr, peers, lay.len());
         errdefer m.region.unmap(&hr);
         m.places = Places.region(lay, m.region.dev);
+        try @import("mailbox_peer_probe.zig").verify(&m, peers);
         try peers.same("ready", "mailbox setup");
         return m;
     }
@@ -147,7 +151,7 @@ pub const Mailbox = struct {
         };
         m.places = x.places(m.region.dev, m.world, m.me);
         m.direct = x;
-        const ok = m.probe(opts) catch |e| blk: {
+        const ok = @import("mailbox_peer_probe.zig").legacy(m, opts, Mailbox.probe) catch |e| blk: {
             log.warn("tp mailbox: rank {d}: the direct-write probe could not run ({t})", .{ m.me, e });
             break :blk false;
         };

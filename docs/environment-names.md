@@ -314,6 +314,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_CUDA_DEVICE` | release, tool, test | other |
 | `TF_CUDA_HOST_WFE` | release, tool, test | other |
 | `TF_CUDA_MEMORY_RECEIPTS` | release, tool, test | logs |
+| `TF_CUDA_PEER_FORCE_HOST` | release, tool, test | other, logs |
+| `TF_CUDA_PEER_TIMEOUT_MS` | release, tool, test | other, logs |
 | `TF_CUDA_POOL_AFTER_WARMUP` | release, tool, test | other |
 | `TF_CUDA_PREFILL_TRACE` | release, tool, test | logs |
 | `TF_CUDA_QWEN_PROMPT_STAGES2` | release, tool, test | other |
@@ -1076,6 +1078,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_VULKAN_BF16_ADD_FIX` | tool, test | other |
 | `TF_VULKAN_PLE_SHUFFLE` | tool, test | other |
 | `TF_VULKAN_FINITE_LOGITS_SG` | tool, test | other |
+| `TF_VULKAN_PLE_SHUFFLE` | tool, test | other |
 | `TF_WORDS_DUMP` | release, tool, test | logs-content |
 | `TF_X3_COPY_CAP` | release, tool, test | other |
 | `TF_XPU_ASR_LAZY_LOAD` | tool, test | other |
