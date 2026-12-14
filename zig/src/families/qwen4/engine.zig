@@ -217,7 +217,7 @@ pub fn Engine(comptime G: type) type {
                     try e.gpu.loadExlr8(a, s);
                 } else if (use_safetensors_moe) {
                     if (!@hasDecl(G, "loadSafetensorsMoe")) return error.Qwen4RoutedLayer;
-                    try e.gpu.loadSafetensorsMoe(a, &e.reader, e.plan.rows, p);
+                    try e.gpu.loadSafetensorsMoe(a, &e.reader, e.plan.rows, o.decision_only, p);
                     if (G.kind == .cuda) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
                 } else if (use_bf16_moe) {
                     if (!@hasDecl(G, "loadBf16Moe")) return error.Qwen4RoutedLayer;
