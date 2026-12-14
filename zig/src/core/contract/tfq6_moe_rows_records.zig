@@ -7,6 +7,9 @@ const measured = [_]struct { []const u8, u32, U }{
     .{ "tf_tfq6_moe_gu_finish", 32, .{ .{ .regs = 30, .static = 0, .bound = 32 }, .{ .regs = 30, .static = 0, .bound = 32 }, .{ .regs = 30, .static = 0, .bound = 32 }, .{ .regs = 32, .static = 0, .bound = 32 }, .{ .regs = 32, .static = 0, .bound = 32 } } },
     .{ "tf_tfq6_moe_gu_group", 256, .{ .{ .regs = 126, .static = 18512, .bound = 256 }, .{ .regs = 110, .static = 18512, .bound = 256 }, .{ .regs = 110, .static = 18512, .bound = 256 }, .{ .regs = 128, .static = 18484, .bound = 256 }, .{ .regs = 128, .static = 18484, .bound = 256 } } },
     .{ "tf_tfq6_moe_down_group", 256, .{ .{ .regs = 119, .static = 18460, .bound = 256 }, .{ .regs = 106, .static = 18460, .bound = 256 }, .{ .regs = 106, .static = 18460, .bound = 256 }, .{ .regs = 128, .static = 18460, .bound = 256 }, .{ .regs = 128, .static = 18460, .bound = 256 } } },
+    .{ "tf_tfq6_moe_plan", 512, .{ .{ .regs = 29, .static = 4096, .bound = 512 }, .{ .regs = 27, .static = 4096, .bound = 512 }, .{ .regs = 27, .static = 4096, .bound = 512 }, .{ .regs = 27, .static = 4096, .bound = 512 }, .{ .regs = 27, .static = 4096, .bound = 512 } } },
+    .{ "tf_tfq6_moe_gu_plan", 256, .{ .{ .regs = 126, .static = 18512, .bound = 256 }, .{ .regs = 110, .static = 18512, .bound = 256 }, .{ .regs = 110, .static = 18512, .bound = 256 }, .{ .regs = 128, .static = 18484, .bound = 256 }, .{ .regs = 128, .static = 18484, .bound = 256 } } },
+    .{ "tf_tfq6_moe_down_plan", 256, .{ .{ .regs = 119, .static = 18460, .bound = 256 }, .{ .regs = 106, .static = 18460, .bound = 256 }, .{ .regs = 106, .static = 18460, .bound = 256 }, .{ .regs = 128, .static = 18460, .bound = 256 }, .{ .regs = 128, .static = 18460, .bound = 256 } } },
 };
 pub const cuda = blk: {
     var out: [measured.len]reg.CudaRecord = undefined;
