@@ -56,8 +56,7 @@ struct Ctx {
         if(used)throw std::runtime_error("Scratch in use");
         if(bytes<=capacity)return;
         if(base){CUDA_TRY(cudaFree(base));base=nullptr;capacity=0;}
-        // The reference sets a 32 MiB cuBLAS workspace on this GPU. Algorithm
-        // selection (and BF16 rounding) changes with the library default.
+        // Match the 32 MiB cuBLAS workspace because its size affects algorithm choice and BF16 rounding.
         constexpr size_t workspace=32ull<<20;
         CUDA_TRY(cudaMalloc(&base,bytes+workspace));
         BLAS_TRY(cublasSetWorkspace(blas,base+bytes,workspace));

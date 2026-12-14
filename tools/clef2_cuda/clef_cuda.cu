@@ -1,5 +1,4 @@
-// Single-lane CUDA precision mode for Clef-2 decisions. The server owns the
-// checkpoint and reads the final BF16 rows in order on its joint-head stream.
+// The server owns the checkpoint and consumes the final BF16 rows in order on its joint-head stream.
 #include "common.cuh"
 #include "ple.cuh"
 #include "experts.cuh"
@@ -218,8 +217,7 @@ extern "C" int clef_forward(Model* m,const uint32_t* ids,int64_t n,void** out,Tr
         try{
             *out=m->forward(ids,int(n),trace);
         }catch(...){
-            // The joint head drains a different stream. Prove completion here
-            // before Zig can rewind scratch or release the borrowed weights.
+            // Drain the default stream on failure before Zig releases scratch or borrowed weights.
             if(m->busy && cudaStreamSynchronize(nullptr)!=cudaSuccess){
                 const auto status=cudaDeviceSynchronize();
                 if(status!=cudaSuccess){
