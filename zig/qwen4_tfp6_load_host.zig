@@ -238,8 +238,13 @@ test "Qwen4 TFP6 load: real settings reach the owner and only empty projection g
                 try t.expectEqual(expected, ex.tight_tiles);
                 try t.expectEqual(@as(usize, 1), ex.layers.len);
                 try t.expectEqual(expert_blocks and !tensor_units, ex.blocks != null);
+                try t.expect(ex.route_group == null);
                 if (ex.blocks != null) continue;
                 const trace = try emit(&r, &ex, rows);
+                const route = trace.passes[3];
+                try t.expect(route.direct);
+                try t.expectEqual(@as(usize, 32), route.threads.width);
+                try t.expectEqual(rows * 32, route.grid.width);
                 const capacity = (rows * 8 + 15) / 16 + 256;
                 const groups = if (expected and rows <= 16) rows * 8 else capacity;
                 for ([_]usize{ 5, 6 }) |i| try t.expectEqual(groups, trace.passes[i].grid.width);
