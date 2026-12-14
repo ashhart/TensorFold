@@ -48,7 +48,8 @@ pub fn q4wide(b: *std.Build, consumer: *std.Build.Module, images_module: *std.Bu
 
 pub fn images(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Build.LazyPath, volta_controls: ?std.Build.LazyPath, h3: ?std.Build.LazyPath, h3_image: [2]?std.Build.LazyPath, kernels: anytype, files: []const ?std.Build.LazyPath) *std.Build.Step {
     const install = @import("kernel_contract.zig").cuda(b, runner, controls, volta_controls, h3, h3_image);
-    q4wide(b, runner.root_module, runner.root_module.import_table.get("cuda").?);
+    const family = runner.root_module.import_table.get("qwen4").?;
+    runner.root_module.addImport("q4wide_kernels", family.import_table.get("q4wide_kernels").?);
     for (kernels, files) |k, file| {
         if (std.mem.eql(u8, k.name, "moe") or std.mem.eql(u8, k.name, "experts") or std.mem.eql(u8, k.name, "qwen36_mtp") or std.mem.eql(u8, k.name, "sample") or std.mem.eql(u8, k.name, "glm_glue")) {
             if (file) |image| install.dependOn(&b.addInstallFile(image, b.fmt("fatbin/{s}.fatbin", .{k.name})).step);

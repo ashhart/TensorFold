@@ -536,13 +536,21 @@ pub fn Experts(comptime C: type) type {
             const out = try routing.bind(y, rows, width, .bf16);
             const stream = g.backend.stream;
             const view = self.layers[layer].view;
-            const items = C.grouped.maxItems(pairs, self.experts, tile);
+            const wide = @hasField(@TypeOf(g.*), "last_state_only") and g.last_state_only;
+            if (wide and view.format != .fp8g) return error.Qwen4PromptFormat;
+            const span: usize = if (wide) 64 else tile;
+            const items = C.grouped.maxItems(pairs, self.experts, span);
             const up_in: C.experts.Rows = .{ .x = in.addr, .stride = width, .slots = top };
             const dn_in: C.experts.Rows = .{ .x = scratch.addr, .stride = self.intermediate, .slots = 0 };
             try routing.dispatchRoute(C, self.route_fn, stream, scores, ids, w, rows);
-            try self.router.route(stream, ids.addr, pairs, self.experts, tile, self.plan);
-            try self.grouped().decode(stream, .up, up_in, view, self.plan, scratch.addr, items, pairs, tile, -1);
-            try self.grouped().decode(stream, .down_bf16, dn_in, view, self.plan, out_experts.addr, items, pairs, tile, -1);
+            try self.router.route(stream, ids.addr, pairs, self.experts, span, self.plan);
+            if (wide) {
+                try self.grouped().prompt(stream, .up, up_in, view, self.plan, scratch.addr, items, pairs, span, -1);
+                try self.grouped().prompt(stream, .down_bf16, dn_in, view, self.plan, out_experts.addr, items, pairs, span, -1);
+            } else {
+                try self.grouped().decode(stream, .up, up_in, view, self.plan, scratch.addr, items, pairs, tile, -1);
+                try self.grouped().decode(stream, .down_bf16, dn_in, view, self.plan, out_experts.addr, items, pairs, tile, -1);
+            }
             try routing.dispatchMix(C, self.mix_fn, stream, out_experts, w, residual, gate, out, rows, width);
         }
     };

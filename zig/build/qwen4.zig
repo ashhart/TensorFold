@@ -225,6 +225,7 @@ pub fn crossBodies(b: *std.Build, parent: *std.Build.Step) void {
         core.addImport("engine_api", b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .imports = &.{.{ .name = "lanes", .module = core.import_table.get("lanes").? }} }));
         const family = module(b, target, .Debug, core);
         const cu = @import("cuda_runtime.zig").runtime(b, target, .Debug, &.{});
+        @import("qwen_contract.zig").q4wide(b, family, cu);
         const root = b.createModule(.{ .root_source_file = b.path("zig/qwen4_cuda_bodies.zig"), .target = target, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "qwen4", .module = family } } });
         root.addImport("lanes", core.import_table.get("lanes").?);
         root.addImport("engine_api", core.import_table.get("engine_api").?);
