@@ -106,6 +106,8 @@ pub const records = [_]r.Override{
     .{ .name = "nvfp4_experts tf_nvfp4_fact128_down_f32", .usage = .{ .{ .regs = 182, .static = 0, .bound = 256 }, .{ .regs = 184, .static = 0, .bound = 256 }, .{ .regs = 186, .static = 0, .bound = 256 }, .{ .regs = 144, .static = 0, .bound = 256 }, .{ .regs = 146, .static = 0, .bound = 256 } } },
     .{ .name = "nvfp4_experts tf_nvfp4_fact_down_f32", .usage = .{ .{ .regs = 185, .static = 0, .bound = 256 }, .{ .regs = 186, .static = 0, .bound = 256 }, .{ .regs = 178, .static = 0, .bound = 256 }, .{ .regs = 141, .static = 0, .bound = 256 }, .{ .regs = 146, .static = 0, .bound = 256 } } },
     .{ .name = "ck tf_ck4_up_nvfp4_prompt", .usage = .{ .{ .regs = 80, .static = 46080, .bound = 256 }, .{ .regs = 88, .static = 46080, .bound = 256 }, .{ .regs = 94, .static = 46080, .bound = 256 }, .{ .regs = 114, .static = 46080, .bound = 256 }, .{ .regs = 118, .static = 46080, .bound = 256 } } },
+    // cc6a45ed1 specialized the row mix. Only sm_121 changed here, measured with nvcc 13.0.88.
+    .{ .name = "inkling2 ops tf_ink2_mix_rows", .usage = .{ .{ .regs = 32, .static = 656, .bound = 512 }, .{ .regs = 40, .static = 656, .bound = 512 }, .{ .regs = 40, .static = 656, .bound = 512 }, .{ .regs = 40, .static = 656, .bound = 512 }, .{ .regs = 54, .static = 656, .bound = 512 } } },
 };
 
 pub fn lookup(name: []const u8) ?[5]@import("../limits.zig").Usage {
