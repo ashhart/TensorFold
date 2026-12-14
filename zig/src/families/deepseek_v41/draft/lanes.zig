@@ -376,15 +376,15 @@ pub const Lanes = struct {
         const sp = &x.spec.?;
         var tree_round = false;
         var nucleus = false;
-        for (windows) |w| {
-            tree_round = tree_round or w.parents != null;
+        for (windows, segs) |w, g| {
+            tree_round = tree_round or @import("lanes_siblings.zig").nonChainParents(g.parents);
             nucleus = nucleus or spec_mod.isNucleus(w.stream.sampling);
         }
         if (!sp.roundAllowed(tree_round, nucleus)) return;
         if (x.plainRound(windows)) return; // the plain switch: no pass runs for a round this wide
         for (windows, segs) |w, g| {
             const st = x.get(w.stream) catch continue;
-            if (!dsparkRound(st, w) or !sp.wouldWant(st.slot)) continue;
+            if (!dsparkRound(st, w, g.parents) or !sp.wouldWant(st.slot)) continue;
             // keyed rows: the sampler's device choice (vsample.choose); a nucleus row's statistics stay on the host
             const sampled = if (w.stream.sampling) |smp| smp.temperature > 0 else false;
             if (sampled and spec_mod.isNucleus(w.stream.sampling) and !sp.settings.nucleus) continue;
@@ -398,10 +398,11 @@ pub const Lanes = struct {
     }
 
     /// A DSpark round: the window verifies the pass's drafts only (a prefix of the held chain counts too).
-    fn dsparkRound(st: *const St, w: be.Window) bool {
+    fn dsparkRound(st: *const St, w: be.Window, parents: ?[]const i32) bool {
         if (st.n == 0) return false;
-        if (w.tokens.len == 0) return true;
-        return w.held == 0 and w.parents == null and w.tokens.len <= st.n and std.mem.eql(u32, w.tokens, st.held[0..w.tokens.len]);
+        const branch = @import("lanes_siblings.zig").nonChainParents(parents);
+        if (w.tokens.len == 0) return !branch;
+        return w.held == 0 and !branch and w.tokens.len <= st.n and std.mem.eql(u32, w.tokens, st.held[0..w.tokens.len]);
     }
 
     /// Collects a speculative pass still running (before any other pass, target or ingest work).
@@ -409,26 +410,32 @@ pub const Lanes = struct {
         if (x.spec) |*sp| try sp.settle(x.pass);
     }
 
+    fn dsparkTreeRound(st: *const St, w: be.Window, parents: ?[]const i32) bool {
+        return st.n > 0 and w.held == 0 and @import("lanes_siblings.zig").nonChainParents(parents) and w.tokens.len <= st.nodes();
+    }
+
     /// After a window: the next round's pass for its DSpark windows (spec.zig), their kept rows ingested first.
     fn speculate(x: *Lanes, a: Allocator, windows: []const be.Window, segs: []const iface.Segment, choices: []const []u32) !void {
         const sp = &x.spec.?;
-        var tree_round = false;
         var nucleus = false;
-        for (windows) |w| {
-            tree_round = tree_round or w.parents != null;
-            nucleus = nucleus or spec_mod.isNucleus(w.stream.sampling);
-        }
-        if (!sp.roundAllowed(tree_round, nucleus)) return sp.clear();
+        for (windows) |w| nucleus = nucleus or spec_mod.isNucleus(w.stream.sampling);
+        if (!sp.speculateAllowed(nucleus)) return sp.clear();
         if (x.plainRound(windows)) return sp.clear(); // the plain switch: this round drafted none, the next will not want the drafts
         const cands = try a.alloc(spec_mod.Candidate, windows.len);
+        const path_pool = try a.alloc([spec_mod.max_path]u32, windows.len);
         var n: usize = 0;
         for (windows, segs, choices) |w, g, c| {
             const st = try x.get(w.stream);
-            // a DSpark round only (dsparkRound counts chain rounds read back as host tokens)
-            if (!dsparkRound(st, w)) continue;
-            var acc: u32 = 0;
-            while (acc + 1 < g.tokens.len and g.tokens[acc + 1] == c[acc]) acc += 1;
-            cands[n] = .{ .slot = st.slot, .start = g.start, .accepted = acc, .bonus = c[acc], .sampling = g.sampling, .temp_scale = dspark.adaptiveScale(x.draft_temp_scale, x.draft_temp_adapt, st.conf_ema) };
+            if (!dsparkRound(st, w, g.parents) and !dsparkTreeRound(st, w, g.parents)) continue;
+            const ts = dspark.adaptiveScale(x.draft_temp_scale, x.draft_temp_adapt, st.conf_ema);
+            if (g.parents) |ps| {
+                const wp = @import("lanes_siblings.zig").treeWinPath(g.tokens, ps, c, &path_pool[n]);
+                cands[n] = .{ .slot = st.slot, .start = g.start, .accepted = @intCast(wp.len - 1), .bonus = c[wp[wp.len - 1]], .sampling = g.sampling, .temp_scale = ts, .path = wp };
+            } else {
+                var acc: u32 = 0;
+                while (acc + 1 < g.tokens.len and g.tokens[acc + 1] == c[acc]) acc += 1;
+                cands[n] = .{ .slot = st.slot, .start = g.start, .accepted = acc, .bonus = c[acc], .sampling = g.sampling, .temp_scale = ts };
+            }
             n += 1;
         }
         const asks = sp.launch(cands[0..n]);
@@ -437,7 +444,7 @@ pub const Lanes = struct {
         for (rows, 0..) |*r, i| r.* = @intCast(i);
         for (asks) |ask| {
             const st = x.by_slot[ask.slot] orelse return error.UnknownStream;
-            try x.ingest(st, st.base, rows[0 .. ask.start - st.base]);
+            try x.ingest(st, st.base, sp.winPath(ask.slot) orelse rows[0 .. ask.start - st.base]);
         }
         try sp.run(x.pass, x.opts.siblings > 0);
     }
@@ -526,17 +533,6 @@ pub const Lanes = struct {
         };
         const took = if (x.spec) |*sp| sp.take(asks[0..n], props) else false;
         if (!took) try x.pass.propose(asks[0..n], props);
-        // draft-end warm: the pending row and every drafted one, before the depth cuts them
-        if (x.target.vtable.warm != null) {
-            const ws = try a.alloc(iface.Warm, n);
-            for (ws, props, asks[0..n]) |*w, p, ask| {
-                const ids = try a.alloc(u32, 1 + b);
-                ids[0] = ask.anchor;
-                @memcpy(ids[1..], p.drafts[0..b]);
-                w.* = .{ .slot = ask.slot, .start = ask.start, .ids = ids };
-            }
-            x.target.warm(ws);
-        }
         for (props, whose[0..n], req_s[0..n], depths[0..n], asks[0..n]) |p, st, stream, d, ask| {
             st.n = @min(d, b);
             st.mtp_n = st.n;
@@ -546,6 +542,7 @@ pub const Lanes = struct {
             st.hybrid.extend(x.policy.depth.set.hybrid, stream.context.items, ask.anchor, &st.held, &st.conf, &st.n, d, x.policy.depth.calForConst(if (stream.sampling) |sm| sm.temperature > 0.0 else false));
             if (markov) |m| if (!st.hybrid.last_from_ctx) try @import("lanes_siblings.zig").siblings(x.opts, a, st, m, p, ask);
         }
+        try @import("lanes_siblings.zig").warmDraftEnd(x.target, a, whose[0..n], asks[0..n]);
     }
 
     /// The held drafts as host tokens: the main chain, then each sibling's root and its chain (gpa-owned).

@@ -7,14 +7,18 @@ const batch = @import("batch.zig");
 const gg = @import("grammar_gpu.zig");
 const Batch = batch.Batch;
 const lp = @import("logprob_gpu.zig");
+const batch_tree = @import("batch_tree.zig");
 
 /// Target.window: the segments as one round (several forwards past the cap); each row's greedy or keyed choice.
 pub fn targetWindow(b: *Batch, segments: []const iface.Segment, choices: [][]u32, sampler: ?*samp.GpuSampler, grammar: ?*gg.Masks) !void {
     if (segments.len == 0 or segments.len > 16) return error.Slots;
+    try batch_tree.cleanupPendingShadows(b);
+    b.tree.clearTaps();
+    if (segments.len == 1 and segments[0].parents != null and !isLinearChain(segments[0].parents.?, segments[0].tokens.len)) return batch_tree.targetTreeWindow(b, segments[0], choices[0], sampler, grammar);
     var mix: [16]rowtab.Seg = undefined;
     var masked: [gg.max_rows]gg.Row = undefined;
     for (segments, mix[0..segments.len]) |sg, *m| {
-        if (sg.parents != null) return error.TreeWindow;
+        if (sg.parents) |ps| if (!isLinearChain(ps, sg.tokens.len)) return error.TreeWindow;
         // structured output: each segment's bits checked before the first forward goes out
         if ((try gg.segmentRows(&masked, &.{sg})).len > 0 and grammar == null) return error.StructuresUnsupported;
         if (sg.logrows.len != (if (sg.logprobs != null) sg.tokens.len else @as(usize, 0))) return error.LogprobRow;
@@ -74,6 +78,7 @@ pub fn targetWindow(b: *Batch, segments: []const iface.Segment, choices: [][]u32
 /// Target.keep: a chain's rows 0..k.
 pub fn keepPath(b: *Batch, slot: u32, path: []const u32) !void {
     if (slot >= b.ss.n or path.len == 0) return error.NotAChain;
+    if (b.tree.slot == slot and b.tree.tree_n > 0) return batch_tree.keepTreePath(b, slot, path);
     for (path, 0..) |row, i| if (row != i) return error.NotAChain;
     try b.f.engramCheck(); // a gated window whose rows failed: its picks are not committed
     return b.keep(slot, @intCast(path.len - 1));
@@ -82,6 +87,25 @@ pub fn keepPath(b: *Batch, slot: u32, path: []const u32) !void {
 /// Target.prefill's start: pending windows kept, the slot active for the one-slot prefill.
 pub fn beginPrefill(b: *Batch, slot: u32) !void {
     if (slot >= b.ss.n) return error.Slots;
+    try batch_tree.cleanupPendingShadows(b);
+    b.tree.clearTaps();
     try b.settle();
     try b.ss.activate(slot);
+}
+
+/// True when `ps` encodes a plain linear chain `[-1, 0, 1, ..., n-2]` of length `n`.
+pub fn isLinearChain(ps: []const i32, n: usize) bool {
+    if (ps.len != n or n == 0 or ps[0] != -1) return false;
+    for (ps[1..], 1..) |q, r| {
+        if (q != @as(i32, @intCast(r)) - 1) return false;
+    }
+    return true;
+}
+
+test "isLinearChain accepts plain chains and rejects branching trees" {
+    const std = @import("std");
+    try std.testing.expect(isLinearChain(&.{-1}, 1));
+    try std.testing.expect(isLinearChain(&.{ -1, 0, 1 }, 3));
+    try std.testing.expect(!isLinearChain(&.{ -1, 0, 0 }, 3));
+    try std.testing.expect(!isLinearChain(&.{ -1, 0 }, 3));
 }

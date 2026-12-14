@@ -13,6 +13,9 @@ pub const op_select: i64 = 16;
 pub const op_rows: i64 = 17;
 pub const op_rows_keep: i64 = 18;
 pub const op_rows_drop: i64 = 19;
+pub const op_rows_fork: i64 = 70;
+pub const op_rows_take: i64 = 71;
+pub const op_rows_unfork: i64 = 72;
 
 /// TF_DSV41_SLOTS: live slots (1: today's one-slot path, nothing stacked). Every rank must set the same.
 pub fn countFromEnv() !u32 {

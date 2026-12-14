@@ -23,6 +23,7 @@ const sessions_gpu = @import("sessions_gpu.zig");
 const batch_engram = @import("batch_engram.zig");
 const batch_graph = @import("batch_graph.zig");
 const batch_target = @import("batch_target.zig");
+const batch_tree = @import("batch_tree.zig");
 const batch_prof = @import("batch_prof.zig");
 
 pub const Error = error{ BadWindow, NotAChain, RowsCap, BadPlan, TreeWindow, Sampling, Slots };
@@ -84,6 +85,7 @@ pub const Batch = struct {
     prof: ?*WinProf = null, // TF_DSV41_WIN_PROF=1: host ns per runRows step, logged at deinit; null: no clock reads
     /// the session store (model.zig): each slot's kept rows are its committed ids
     sess: ?*sessions_gpu.Sessions = null,
+    tree: batch_tree.State = .{},
 
     /// After Runner.bind and SlotSet.bindBases (the stacked roles have addresses): the table, the Engram stages.
     pub fn init(gpa: std.mem.Allocator, f: *fwd.Forward, ss: *slots_mod.SlotSet, cap: u32) !*Batch {
@@ -153,6 +155,9 @@ pub const Batch = struct {
         for (b.stages.items) |*st| try st.drain();
     }
     pub fn deinit(b: *Batch) void {
+        if (b.tree.stats.parallel > 0 or b.tree.stats.fallbacks > 0) {
+            std.log.scoped(.dsv41).info("row tree: {d} parallel ({d} main wins, {d} sibling wins), {d} fallbacks", .{ b.tree.stats.parallel, b.tree.stats.main_wins, b.tree.stats.sib_wins, b.tree.stats.fallbacks });
+        }
         if (b.prof) |p| {
             p.log(b.f.comm.rank());
             b.gpa.destroy(p);
@@ -188,7 +193,11 @@ pub const Batch = struct {
     }
 
     /// The slot's rows of the last window's taps (draft/iface.zig Taps); a stashed window's from the taps stash.
-    pub fn tapsOf(b: *const Batch, slot: u32) ?struct { address: u64, rows: u32 } {
+    pub fn tapsOf(b: *const Batch, slot: u32) ?struct { address: u64, rows: u32, map: ?[]const u32 = null } {
+        if (b.tree.slot == slot and b.tree.tree_n > 0) {
+            const base = b.f.runner.addressOf("w.taps") orelse return null;
+            return .{ .address = base, .rows = b.tree.taps_rows, .map = b.tree.map[0..b.tree.tree_n] };
+        }
         const p = b.pend[slot] orelse return null;
         const row = tapsBytes(b.f);
         if (p.stashed) {
@@ -371,12 +380,13 @@ pub const Batch = struct {
     /// The slot's pending window dropped on every rank with no row committed (op_rows_drop): it stays put.
     pub fn drop(b: *Batch, slot: u32) !void {
         if (slot >= b.ss.n) return error.Slots;
+        if (b.tree.slot == slot) try batch_tree.cleanupPendingShadows(b);
         if (b.pend[slot] == null) return;
         if (b.ss.leads()) try b.f.link.?.send(&.{ slots_mod.op_rows_drop, slot });
         try b.dropPending(slot);
     }
 
-    fn dropPending(b: *Batch, slot: u32) !void {
+    pub fn dropPending(b: *Batch, slot: u32) !void {
         if (slot >= b.ss.n) return error.Slots;
         const tx = b.ss.transaction(slot);
         if (tx.state.pending != null) try tx.rollback();
@@ -411,6 +421,10 @@ pub const Batch = struct {
     /// A slot leaves (every rank, the leader's order): its pending window dropped, then Forward.release on it.
     pub fn release(b: *Batch, slot: u32) !void {
         if (slot >= b.ss.n) return error.Slots;
+        if (b.tree.slot == slot) {
+            try batch_tree.cleanupPendingShadows(b);
+            b.tree.clearTaps();
+        }
         if (b.ss.leads()) try b.f.link.?.send(&.{ slots_mod.op_rows_drop, slot });
         try b.dropPending(slot);
         try b.ss.activate(slot);
@@ -452,6 +466,9 @@ pub const Batch = struct {
             slots_mod.op_select => try b.ss.activate(@intCast(msg[1])),
             slots_mod.op_rows_keep => try b.keep(@intCast(msg[1]), @intCast(msg[2])),
             slots_mod.op_rows_drop => try b.dropPending(@intCast(msg[1])),
+            slots_mod.op_rows_fork => try batch_tree.forkShadowLocal(b, @intCast(msg[1]), @intCast(msg[2]), @intCast(msg[3])),
+            slots_mod.op_rows_take => try batch_tree.takeShadowLocal(b, @intCast(msg[1]), @intCast(msg[2]), @intCast(msg[3]), @intCast(msg[4])),
+            slots_mod.op_rows_unfork => try batch_tree.unforkShadowLocal(b, @intCast(msg[1])),
             op_engram_warm => {
                 var asks: [max_warm]iface.Warm = undefined;
                 var ids: [max_warm * max_warm_ids]u32 = undefined;
@@ -516,7 +533,7 @@ fn engramCols(f: *const fwd.Forward, h: *const eh.Host) usize {
 }
 
 /// Engram's tail after committing `ids`: (tail + ids)[-keep_n:].
-fn tailAfter(st: *fwd.Slot, keep_n: usize, ids: []const u32) void {
+pub fn tailAfter(st: *fwd.Slot, keep_n: usize, ids: []const u32) void {
     st.tail_len = eh.tailAfter(&st.tail, st.tail_len, keep_n, ids);
 }
 
