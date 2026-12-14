@@ -942,6 +942,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN35_CUDA_INLINE` | release, tool, test | other |
 | `TF_QWEN35_CUDA_NVFP4_PREFILL_V2` | release, tool, test | other |
 | `TF_QWEN35_CUDA_TAIL` | release, tool, test | other |
+| `TF_QWEN35_CUDA_THOR_W4A16` | release, tool, test | other |
 | `TF_QWEN35_FORK_PREFILL` | release, tool, test | other |
 | `TF_QWEN35_GPU_ACCEPT` | release, tool, test | other |
 | `TF_QWEN35_HEAD_PAIR` | release, tool, test | other |
