@@ -1,4 +1,4 @@
-//! Word-for-word regression tests for `tf_fn_idx_select` above the old 32-key (32,768-block) capacity.
+//! Word-for-word regression tests for held and global `tf_fn_idx_select`.
 const std = @import("std");
 const rig = @import("rig.zig");
 const fx = @import("flashnext.zig");
@@ -33,6 +33,7 @@ fn checkSelectBlocks(t: *Rig, comptime blocks: usize, seed: u64) !void {
         @intCast((blocks - 7) * ratio + 1),
         @intCast(top * ratio + 2), // dense row (complete == top)
         @intCast(33_000 * ratio + 2), // above old 32,768-block held-key limit
+        @intCast(2051 * ratio + 3), // three keys per thread, partial stripe
     };
     const rows = ends.len;
     var complete: [rows]i32 = undefined;
@@ -43,6 +44,10 @@ fn checkSelectBlocks(t: *Rig, comptime blocks: usize, seed: u64) !void {
         // Plant ties around the top-512 cutoff (score 0.75) alongside continuous scores and negative values.
         hscores[r * blocks + b] = if (b % 100 == 17) 0.75 else rng.unit();
     };
+    // Keep the last complete block and the first 511 of the tied blocks, in block order.
+    const tied = hscores[(rows - 1) * blocks ..];
+    @memset(tied, 0);
+    tied[2050] = 1;
     var d_scores = try t.upload(hscores);
     defer d_scores.free();
     var d_comp = try t.upload(&complete);
@@ -83,6 +88,7 @@ fn checkSelectBlocks(t: *Rig, comptime blocks: usize, seed: u64) !void {
         if (nb <= top) {
             try std.testing.expectEqual(@as(i32, 0), gsp[r]);
             try std.testing.expectEqual(ends[r], gc[r]);
+            for (gk[r * key_stride ..][0..key_stride]) |key| try std.testing.expectEqual(@as(i32, -1), key);
             continue;
         }
         var want: std.ArrayList(i32) = .empty;
@@ -91,6 +97,7 @@ fn checkSelectBlocks(t: *Rig, comptime blocks: usize, seed: u64) !void {
         try std.testing.expectEqual(@as(i32, 1), gsp[r]);
         try std.testing.expectEqual(@as(i32, @intCast(want.items.len)), gc[r]);
         try std.testing.expectEqualSlices(i32, want.items, gk[r * key_stride ..][0..want.items.len]);
+        for (gk[r * key_stride ..][want.items.len..key_stride]) |key| try std.testing.expectEqual(@as(i32, -1), key);
     }
 }
 

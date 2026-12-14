@@ -28,7 +28,7 @@ pub const records = [_]Record{
         .usage = .{
             .{ .vgprs = 24, .sgprs = 39, .lds = 16384, .private = 0, .bound = 256, .wave = 32 },
             .{ .vgprs = 24, .sgprs = 39, .lds = 16384, .private = 0, .bound = 256, .wave = 32 },
-            .{ .vgprs = 89, .sgprs = 56, .lds = 16384, .private = 0, .bound = 256, .wave = 32 },
+            .{ .vgprs = 143, .sgprs = 55, .lds = 16384, .private = 0, .bound = 256, .wave = 32 },
             .{ .vgprs = 23, .sgprs = 40, .lds = 16384, .private = 0, .bound = 256, .wave = 32 },
         },
     },
@@ -42,7 +42,7 @@ pub const records = [_]Record{
         .usage = .{
             .{ .vgprs = 37, .sgprs = 40, .lds = 16384, .private = 0, .bound = 256, .wave = 32 },
             .{ .vgprs = 37, .sgprs = 40, .lds = 16384, .private = 0, .bound = 256, .wave = 32 },
-            .{ .vgprs = 89, .sgprs = 56, .lds = 16384, .private = 0, .bound = 256, .wave = 32 },
+            .{ .vgprs = 143, .sgprs = 54, .lds = 16384, .private = 0, .bound = 256, .wave = 32 },
             .{ .vgprs = 36, .sgprs = 38, .lds = 16384, .private = 0, .bound = 256, .wave = 32 },
         },
     },

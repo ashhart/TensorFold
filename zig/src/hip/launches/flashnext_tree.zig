@@ -202,7 +202,8 @@ pub fn idxScoresTree(
     if (dims > threads) return util.invalid("idxScoresTree");
     var a: Args = .{};
     inline for (.{ ad(q), ad(pooled), ad(row_pooled), ad(pos0_ptr), ad(complete), ad(scores), kind, rows, heads, dims, blocks, stride, top, ratio, extra_blocks }) |v| try a.add(v);
-    try l.go(l.fnx_tree.idx_scores_tree, dim(cdiv(blocks, 8), cdiv(rows, 8), 1), dim(threads, 1, 1), 0, s, &a);
+    const tile = wmma.fp32Tile(@import("../kernels.zig").arch, kind, heads, dims, blocks);
+    try l.go(l.fnx_tree.idx_scores_tree, dim(cdiv(blocks, tile), cdiv(rows, 8), 1), dim(threads, 1, 1), 0, s, &a);
 }
 
 /// BF16-rounded `q` indexer block scores: dispatches WMMA on gfx11/gfx12 when eligible, else fp32 reference.
