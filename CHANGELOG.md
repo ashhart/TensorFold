@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+HIP TFQ6 A8 gathers use staged LDS loads while preserving the scalar reference and exact host contract records (#7884).
+
 qwen3_5(cuda): load and serve dense FITQ checkpoints
 
 server: uncharge a deleted video clip before DELETE replies (fixes loaded-CI accounting race)
