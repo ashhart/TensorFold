@@ -22,9 +22,10 @@ fn noSums(_: c.Shape) usize {
 
 /// The prompt decoder extends both E4M3 sign encodings through their final code.
 fn scale(byte: u8) f32 {
-    const exp: i32 = (byte >> 3) & 15;
-    const mant: f32 = @floatFromInt(byte & 7);
-    const magnitude = std.math.ldexp(if (exp == 0) mant / 8 else 1 + mant / 8, @max(1, exp) - 7);
+    const exp: u32 = (byte >> 3) & 15;
+    const mant: f32 = @floatFromInt((byte & 7) + @as(u8, if (exp == 0) 0 else 8));
+    const power: f32 = @bitCast((@max(1, exp) + 120) << 23);
+    const magnitude = mant * 0.125 * power;
     return if (byte & 128 != 0) -magnitude else magnitude;
 }
 
@@ -112,7 +113,11 @@ const Unpack = struct {
 
     pub fn check(self: *Unpack, _: g.Gate) !?[]const u8 {
         const got = try self.rig.outputBytes();
-        return if (std.mem.eql(u8, got, std.mem.sliceAsBytes(self.expected.items))) null else rule;
+        const diff = std.mem.indexOfDiff(u8, got, std.mem.sliceAsBytes(self.expected.items)) orelse return null;
+        std.debug.print("Thor unpack mismatch at BF16 index {d}: got 0x{x:0>4}, want 0x{x:0>4}\n", .{
+            diff / 2, std.mem.readInt(u16, got[diff & ~@as(usize, 1) ..][0..2], .little), self.expected.items[diff / 2],
+        });
+        return rule;
     }
 
     pub fn count(self: *Unpack) usize {
