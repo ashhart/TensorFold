@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add Day-0 host architecture, weight binding, and Myelin admission support for Cohere ASR v2 (`cohere_asr_v2`).
+
 server: uncharge a deleted video clip before DELETE replies (fixes loaded-CI accounting race)
 
 lanes: add opt-in Path B shared-throughput and proposer controls (default off)
