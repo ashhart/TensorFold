@@ -2,6 +2,7 @@
 #include <cuda_bf16.h>
 #include <stdint.h>
 
+#include "ling_kvb.cuh"
 #include "ling_pattn.cuh"
 
 namespace ling_glue {

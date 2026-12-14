@@ -25,6 +25,7 @@ pub const Modules = struct {
     add: cuda.Function,
     combine: cuda.Function,
     pattn: cuda.Function, // tf_ling_pattn: MLA prompt rows in the expanded form
+    kvb: cuda.Function, // tf_ling_kvb: the expanded form's keys and values on tensor cores
     x3: *Exl3,
     tq: *cuda.tfq6.Kernels, // TFQ6 projections and experts, heap-held like x3
 
@@ -54,6 +55,8 @@ pub const Modules = struct {
         m.combine = try m.mods[4].function("tf_ling_combine");
         m.pattn = try m.mods[4].function("tf_ling_pattn");
         try m.pattn.allowDynamicShared(@import("block_mla_prompt.zig").smem);
+        m.kvb = try m.mods[4].function("tf_ling_kvb");
+        try m.kvb.allowDynamicShared(1024); // sm_120 adds a 1 KiB reserve to the 48 KiB of static tiles
         m.ling = try ops.Kernels.load(d);
         errdefer m.ling.unload();
         m.lane = try cuda.qmmf.Lane.load(d, @intCast(try ctx.attribute(.compute_capability_major)));

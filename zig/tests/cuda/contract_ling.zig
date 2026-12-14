@@ -444,6 +444,8 @@ pub const Set = struct {
     glue: [entries.len]Glue = undefined,
     copies: [entries.len]Copy = undefined,
     pattn: @import("contract_ling_pattn.zig").Pattn = undefined,
+    k6: cuda.tfq6.Kernels = undefined,
+    kvb: [2]@import("contract_ling_kvb.zig").Kvb = undefined, // the kernel, then its control
 
     /// The set, its kernels appended to `list`.
     pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !*Set {
@@ -467,11 +469,16 @@ pub const Set = struct {
         for (&set.glue, &set.copies, entries) |*x, *y, e| try list.append(a, if (e.kind == .copy) y.kernel() else x.kernel());
         set.pattn = try @import("contract_ling_pattn.zig").init(gpu, s, lg);
         try list.append(a, set.pattn.kernel());
+        set.k6 = try cuda.tfq6.Kernels.load(gpu.d);
+        for (&set.kvb, [_]bool{ false, true }) |*k, ctl| k.* = try @import("contract_ling_kvb.zig").init(gpu, s, lg, &set.k6, ctl);
+        for (&set.kvb) |*k| try list.append(a, k.kernel());
         return set;
     }
 
     pub fn deinit(set: *Set) void {
         set.pattn.deinit();
+        for (&set.kvb) |*k| k.deinit();
+        set.k6.unload();
         for (&set.glue, &set.copies) |*x, *y| {
             x.deinit();
             y.glue.deinit();
@@ -492,6 +499,6 @@ pub fn run(gpu: check.Gpu) !void {
     defer set.deinit();
     var t: g.Tally = .{};
     try g.runAll(a, list.items, 0x6b63, &t);
-    std.debug.print("SUMMARY ling: {d} kernels, {d} pass gates 1-4, {d} fail, {d} known findings\n", .{ t.kernels, t.passed, t.failed, t.known });
+    std.debug.print("SUMMARY ling: {d} kernels, {d} pass gates 1-4, {d} fail, {d} of {d} controls caught, {d} known findings\n", .{ t.kernels, t.passed, t.failed, t.caught, t.controls, t.known });
     try check.expect(t.problems() == 0, "ling-contract: {d} gate failures", .{t.failed});
 }

@@ -93,15 +93,15 @@ pub fn attention(k: *const Kernels, set: glue.Set, stream: cuda.Stream, qa: u64,
 }
 
 /// Ling's MLA kernels: main's by default, or with TF_LING_MLA_FAST=1 faster ones whose sums run in another order.
-pub const Path = struct { decode: enum { tiles, k16w } };
+pub const Path = struct { decode: enum { tiles, k16w }, keys: enum { lane, kvb } };
 
 /// TF_LING_MLA_FAST through `get`: unset or 0 keeps main's kernels, 1 opts into the faster ones.
 pub fn pathFrom(get: *const fn ([*:0]const u8) ?[:0]const u8) !Path {
     const on = try @import("sys").environment.value(bool, "TF_LING_MLA_FAST", get("TF_LING_MLA_FAST"), false);
-    return if (on) .{ .decode = .k16w } else .{ .decode = .tiles };
+    return if (on) .{ .decode = .k16w, .keys = .kvb } else .{ .decode = .tiles, .keys = .lane };
 }
 
-test "TF_LING_MLA_FAST: unset and 0 keep main's kernels, 1 opts into the faster ones, other values are refused" {
+test "TF_LING_MLA_FAST: unset and 0 keep main's decode tiles and prompt keys, 1 opts into both faster kernels" {
     const Env = struct {
         var v: ?[:0]const u8 = null;
         fn get(_: [*:0]const u8) ?[:0]const u8 {
@@ -110,10 +110,10 @@ test "TF_LING_MLA_FAST: unset and 0 keep main's kernels, 1 opts into the faster 
     };
     for ([_]?[:0]const u8{ null, "0" }) |v| {
         Env.v = v;
-        try std.testing.expectEqual(Path{ .decode = .tiles }, try pathFrom(Env.get));
+        try std.testing.expectEqual(Path{ .decode = .tiles, .keys = .lane }, try pathFrom(Env.get));
     }
     Env.v = "1";
-    try std.testing.expectEqual(Path{ .decode = .k16w }, try pathFrom(Env.get));
+    try std.testing.expectEqual(Path{ .decode = .k16w, .keys = .kvb }, try pathFrom(Env.get));
     Env.v = "2";
     if (pathFrom(Env.get)) |_| return error.TestUnexpectedResult else |_| {}
 }

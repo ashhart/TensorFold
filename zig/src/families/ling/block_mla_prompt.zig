@@ -37,6 +37,15 @@ pub fn blockKeys(b: *const state.Buffers) usize {
     return 2 * b.rows;
 }
 
+/// Keys and values [n][heads][256] from latent rows through kv_b's bf16 copies (tf_ling_kvb), TF_LING_MLA_FAST=1.
+pub fn keys(o: Ops, rows_at: u64, n: usize, ab: graph.Absorb, heads: usize, out: u64) !void {
+    var x: cuda.Args = .{};
+    inline for (.{ rows_at, ab.wk, ab.wv, out }) |v| x.add(v);
+    inline for (.{ n, kw, heads }) |v| x.add(@as(c_int, @intCast(v)));
+    const grid: cuda.launch.Dim3 = .{ .x = @intCast((n + 127) / 128), .y = @intCast(2 * heads) };
+    try cuda.launch.launch(o.m.kvb, .{ .grid = grid, .block = .{ .x = 256 } }, o.s, &x);
+}
+
 /// Segment `sg`'s rows (q roped in b.q) over its cache through its own rows into b.vn.
 pub fn attend(o: Ops, b: *const state.Buffers, a: weights.Mla, g: *const graph.Graph, mi: usize, sg: block_kda.Seg, scale: f32) !void {
     const H: usize = g.w.config.mla_heads;
@@ -54,9 +63,11 @@ pub fn attend(o: Ops, b: *const state.Buffers, a: weights.Mla, g: *const graph.G
         const n = @min(kb, end - k0);
         const rows_at = cache + k0 * kw * 2;
         // b.qa holds this block's n keys and values; the kernel zero-fills keys past n and masks rows past sg.rows
-        var j: usize = 0; // kv_b on the decode lane, as the absorbed copies were made
-        while (j < n) : (j += b.rows) {
-            try o.lane(a.kv_b, rows_at + j * kw * 2, kw, @min(b.rows, n - j), b.qa + j * H * 256 * 2);
+        if (o.m.ling.path.keys == .kvb) try keys(o, rows_at, n, g.absorb[mi], H, b.qa) else {
+            var j: usize = 0; // kv_b on the decode lane, as the absorbed copies were made
+            while (j < n) : (j += b.rows) {
+                try o.lane(a.kv_b, rows_at + j * kw * 2, kw, @min(b.rows, n - j), b.qa + j * H * 256 * 2);
+            }
         }
         var x: cuda.Args = .{};
         inline for (.{ b.q + sg.row0 * H * 192 * 2, b.qa, rows_at, co, cm, cl, b.vn + sg.row0 * H * 128 * 2 }) |v| x.add(v);
