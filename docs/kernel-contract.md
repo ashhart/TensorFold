@@ -1525,5 +1525,8 @@ TFQ6's routed experts for a window: `tf_tfq6_moe_gu_half` and `tf_tfq6_moe_gu_fi
 up in their own blocks, and `tf_tfq6_moe_gu_group` and `tf_tfq6_moe_down_group` let a window's rows that pick one expert
 share its decode. Every row must equal its own one-row launch byte for byte: `tf-cuda-test tfq6-expert-rows` runs
 windows of 1 to 32 picks on a narrow and a wide layer, five times each, with NaN and infinities in the input, and a
-control that reads the next row's picks, red. `tfq6_moe_rows_records.zig` holds nvcc 13.0's usage on all five SMs;
-nvcc 13.3 compiles the same registers and shared bytes.
+control that reads the next row's picks, red. For several streams, `tf_tfq6_moe_plan` lists the same groups for up to
+512 slots (64 rows of 8 picks) and `tf_tfq6_moe_gu_plan` and `tf_tfq6_moe_down_plan` run them; the same test runs
+planned windows of 1 to 100 rows and 8 to 512 slots against the one-row launches, with a control that reads the next
+row's picks and a refusal past 512 slots. `tfq6_moe_rows_records.zig` holds nvcc 13.0's usage on all five SMs; nvcc
+13.3 compiles the same registers and shared bytes.
