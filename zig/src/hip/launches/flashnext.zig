@@ -379,7 +379,8 @@ pub fn idxScores(
         stride,
         top,
     }) |v| try a.add(v);
-    try l.go(l.fnx.idx_scores, dim(cdiv(blocks, 8), cdiv(rows, 8), 1), dim(threads, 1, 1), 0, s, &a);
+    const tile = @import("flashnext_wmma.zig").fp32Tile(kernels.arch, kind, heads, dims, blocks);
+    try l.go(l.fnx.idx_scores, dim(cdiv(blocks, tile), cdiv(rows, 8), 1), dim(threads, 1, 1), 0, s, &a);
 }
 
 /// Each row's keys: its `top` best blocks and its tail past `top` complete blocks, else its first ends[r] keys.
