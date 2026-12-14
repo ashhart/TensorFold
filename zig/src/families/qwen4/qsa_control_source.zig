@@ -3,22 +3,40 @@ const std = @import("std");
 const edit = @import("../flashnext/geometry_source.zig");
 pub const Control = enum { production, nan, repeat, tail, sums };
 pub fn frontend(a: std.mem.Allocator, production: []const u8, control: Control) ![]u8 {
+    const stores = [_][]const u8{ "Q[(r * NQ + head) * HD + d]", "IQ[(r * NI + head - NQ - NKV) * IHD + d]", "Kout[(r * NKV + head - NQ) * HD + d]", "OUT[j * DI + d]" };
+    return plant(a, production, control, &stores, &.{}, &.{ "qwen4_attn_prep(", "qwen4_idx_pool(" });
+}
+
+/// The staged prep's faults: its normed stores as the prep's, and the raw V and index-key copies its extra groups make.
+pub fn stage(a: std.mem.Allocator, production: []const u8, control: Control) ![]u8 {
+    const staged = @import("metal_attention_stage.zig");
+    const stores = [_][]const u8{ "Q[(r * NQ + head) * HD + d]", "IQ[(r * NI + head - NQ - NKV) * IHD + d]", "Kout[(r * NKV + head - NQ) * HD + d]" };
+    return plant(a, production, control, &stores, &staged.copies_stored, &.{staged.name ++ "("});
+}
+
+fn plant(a: std.mem.Allocator, production: []const u8, control: Control, stores: []const []const u8, copies: []const [2][]const u8, kernels: []const []const u8) ![]u8 {
     if (control == .production) return a.dupe(u8, production);
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();
     const mem = arena.allocator();
     var text = production;
     if (control == .sums) {
-        if (std.mem.count(u8, text, "simd_sum(x * x)") != 2) return error.HybridGeometrySourceChanged;
+        if (std.mem.count(u8, text, "simd_sum(x * x)") != kernels.len) return error.HybridGeometrySourceChanged;
         return std.mem.replaceOwned(u8, a, text, "simd_sum(x * x)", "float(half(simd_sum(x * x)))");
     }
-    for ([_][]const u8{ "Q[(r * NQ + head) * HD + d]", "IQ[(r * NI + head - NQ - NKV) * IHD + d]", "Kout[(r * NKV + head - NQ) * HD + d]", "OUT[j * DI + d]" }) |marker| {
+    const arg = if (control == .repeat) "TF_REPEAT" else "0";
+    for (stores) |marker| {
         const before = try std.mem.concat(mem, u8, &.{ marker, " = bfloat(out);" });
-        const after = if (control == .tail) try std.mem.concat(mem, u8, &.{ "{ if (false) ", before, " }" }) else try std.fmt.allocPrint(mem, "{s} = bfloat(qwen4_qsa_control(out, {s}));", .{ marker, if (control == .repeat) "TF_REPEAT" else "0" });
+        const after = if (control == .tail) try std.mem.concat(mem, u8, &.{ "{ if (false) ", before, " }" }) else try std.fmt.allocPrint(mem, "{s} = bfloat(qwen4_qsa_control(out, {s}));", .{ marker, arg });
+        text = try edit.once(mem, text, before, after);
+    }
+    for (copies) |copy| {
+        const before = try std.mem.concat(mem, u8, &.{ copy[0], " = ", copy[1], ";" });
+        const after = if (control == .tail) try std.mem.concat(mem, u8, &.{ "{ if (false) ", before, " }" }) else try std.fmt.allocPrint(mem, "{s} = bfloat(qwen4_qsa_control(float({s}), {s}));", .{ copy[0], copy[1], arg });
         text = try edit.once(mem, text, before, after);
     }
     if (control == .repeat) {
-        for ([_][]const u8{ "qwen4_attn_prep(", "qwen4_idx_pool(" }) |name| {
+        for (kernels) |name| {
             const original = try edit.function(text, name);
             const changed = try edit.once(mem, original, "uint simdgroup_index_in_threadgroup [[", "constant uint& TF_REPEAT [[buffer(31)]], uint simdgroup_index_in_threadgroup [[");
             text = try edit.once(mem, text, original, changed);
