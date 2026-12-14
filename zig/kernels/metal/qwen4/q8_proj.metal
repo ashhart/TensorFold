@@ -62,7 +62,8 @@ inline float q4_q8_scaled_dot8(float4 w0, float4 w1, float s, uint4 xv) {
     const device uint2* wq0 = Wq + ulong(j0) * kw, *wq1 = has1 ? (Wq + ulong(j1) * kw) : wq0;
     const device float* sc0 = S + ulong(j0) * kg, *sc1 = has1 ? (S + ulong(j1) * kg) : sc0;
     float acc0 = 0.0f, acc1 = 0.0f;
-    for (uint k0 = 0u; k0 < a.k; k0 += 512u) {
+    uint k0 = 0u;
+    for (; k0 + 512u <= a.k; k0 += 512u) {
         const uint ki = k0 + 8u * lane, wi = (k0 >> 3) + lane, si = (k0 >> 6) + (lane >> 3);
         const uint4 xa = *(const device uint4*)(X + ki);
         const uint4 xb = *(const device uint4*)(X + ki + 256u);
@@ -75,6 +76,19 @@ inline float q4_q8_scaled_dot8(float4 w0, float4 w1, float s, uint4 xv) {
             const float s1a = sc1[si], s1b = sc1[si + 4u];
             acc1 += q4_q8_scaled_dot8(float4(as_type<char4>(w1a.x)), float4(as_type<char4>(w1a.y)), s1a, xa);
             acc1 += q4_q8_scaled_dot8(float4(as_type<char4>(w1b.x)), float4(as_type<char4>(w1b.y)), s1b, xb);
+        }
+    }
+    for (; k0 < a.k; k0 += 256u) {
+        const uint ki = k0 + 8u * lane;
+        if (ki < a.k) {
+            const uint wi = (k0 >> 3) + lane, si = (k0 >> 6) + (lane >> 3);
+            const uint4 xa = *(const device uint4*)(X + ki);
+            const uint2 w0a = wq0[wi];
+            acc0 += q4_q8_scaled_dot8(float4(as_type<char4>(w0a.x)), float4(as_type<char4>(w0a.y)), sc0[si], xa);
+            if (has1) {
+                const uint2 w1a = wq1[wi];
+                acc1 += q4_q8_scaled_dot8(float4(as_type<char4>(w1a.x)), float4(as_type<char4>(w1a.y)), sc1[si], xa);
+            }
         }
     }
     const float s0 = simd_sum(acc0), s1 = simd_sum(acc1);
@@ -92,7 +106,8 @@ inline void q4_q8_gemv_chunk(
     float acc[ROWS];
     #pragma unroll
     for (uint r = 0u; r < ROWS; ++r) acc[r] = 0.0f;
-    for (uint k0 = 0u; k0 < a.k; k0 += 512u) {
+    uint k0 = 0u;
+    for (; k0 + 512u <= a.k; k0 += 512u) {
         const uint ki = k0 + 8u * lane, wi = (k0 >> 3) + lane, si = (k0 >> 6) + (lane >> 3);
         const uint2 wa = wq[wi], wb = wq[wi + 32u];
         const float sa = sc[si], sb = sc[si + 4u];
@@ -107,6 +122,19 @@ inline void q4_q8_gemv_chunk(
         for (uint r = 0u; r < ROWS; ++r) {
             const uint4 xv = *(const device uint4*)(X + ulong(base + (FULL ? r : min(r, active - 1u))) * a.k + ki + 256u);
             acc[r] += q4_q8_scaled_dot8(wb0, wb1, sb, xv);
+        }
+    }
+    for (; k0 < a.k; k0 += 256u) {
+        const uint ki = k0 + 8u * lane;
+        if (ki < a.k) {
+            const uint2 wa = wq[(k0 >> 3) + lane];
+            const float sa = sc[(k0 >> 6) + (lane >> 3)];
+            const float4 wa0 = float4(as_type<char4>(wa.x)), wa1 = float4(as_type<char4>(wa.y));
+            #pragma unroll
+            for (uint r = 0u; r < ROWS; ++r) {
+                const uint4 xv = *(const device uint4*)(X + ulong(base + (FULL ? r : min(r, active - 1u))) * a.k + ki);
+                acc[r] += q4_q8_scaled_dot8(wa0, wa1, sa, xv);
+            }
         }
     }
     #pragma unroll
@@ -151,13 +179,15 @@ inline void q4_q8_ksplit_chunk(
     for (uint r = 0u; r < ROWS; ++r) acc[r] = 0.0f;
     for (uint k0 = 0u; k0 < a.k; k0 += 1024u) {
         const uint ki = k0 + 8u * tid;
-        const uint2 wv = wq[(k0 >> 3) + tid];
-        const float s = sc[(k0 >> 6) + (tid >> 3)];
-        const float4 w0 = float4(as_type<char4>(wv.x)), w1 = float4(as_type<char4>(wv.y));
-        #pragma unroll
-        for (uint r = 0u; r < ROWS; ++r) {
-            const uint4 xv = *(const device uint4*)(X + ulong(base + (FULL ? r : min(r, active - 1u))) * a.k + ki);
-            acc[r] += q4_q8_scaled_dot8(w0, w1, s, xv);
+        if (ki < a.k) {
+            const uint2 wv = wq[(k0 >> 3) + tid];
+            const float s = sc[(k0 >> 6) + (tid >> 3)];
+            const float4 w0 = float4(as_type<char4>(wv.x)), w1 = float4(as_type<char4>(wv.y));
+            #pragma unroll
+            for (uint r = 0u; r < ROWS; ++r) {
+                const uint4 xv = *(const device uint4*)(X + ulong(base + (FULL ? r : min(r, active - 1u))) * a.k + ki);
+                acc[r] += q4_q8_scaled_dot8(w0, w1, s, xv);
+            }
         }
     }
     #pragma unroll
@@ -244,16 +274,19 @@ inline void q4_q8_gu_swiglu_chunk(
     #pragma unroll
     for (uint r = 0u; r < ROWS; ++r) { ag[r] = 0.0f; au[r] = 0.0f; }
     for (uint k0 = 0u; k0 < a.k; k0 += 1024u) {
-        const uint ki = k0 + 8u * tid, wi = (k0 >> 3) + tid, si = (k0 >> 6) + (tid >> 3);
-        const uint2 wgv = wg[wi], wuv = wu[wi];
-        const float s_g = sg_p[si], s_u = su_p[si];
-        const float4 g0 = float4(as_type<char4>(wgv.x)), g1 = float4(as_type<char4>(wgv.y));
-        const float4 u0 = float4(as_type<char4>(wuv.x)), u1 = float4(as_type<char4>(wuv.y));
-        #pragma unroll
-        for (uint r = 0u; r < ROWS; ++r) {
-            const uint4 xv = *(const device uint4*)(X + ulong(base + (FULL ? r : min(r, active - 1u))) * a.k + ki);
-            ag[r] += q4_q8_scaled_dot8(g0, g1, s_g, xv);
-            au[r] += q4_q8_scaled_dot8(u0, u1, s_u, xv);
+        const uint ki = k0 + 8u * tid;
+        if (ki < a.k) {
+            const uint wi = (k0 >> 3) + tid, si = (k0 >> 6) + (tid >> 3);
+            const uint2 wgv = wg[wi], wuv = wu[wi];
+            const float s_g = sg_p[si], s_u = su_p[si];
+            const float4 g0 = float4(as_type<char4>(wgv.x)), g1 = float4(as_type<char4>(wgv.y));
+            const float4 u0 = float4(as_type<char4>(wuv.x)), u1 = float4(as_type<char4>(wuv.y));
+            #pragma unroll
+            for (uint r = 0u; r < ROWS; ++r) {
+                const uint4 xv = *(const device uint4*)(X + ulong(base + (FULL ? r : min(r, active - 1u))) * a.k + ki);
+                ag[r] += q4_q8_scaled_dot8(g0, g1, s_g, xv);
+                au[r] += q4_q8_scaled_dot8(u0, u1, s_u, xv);
+            }
         }
     }
     #pragma unroll
@@ -299,7 +332,7 @@ Q4_Q8_GU_SWIGLU_KERNEL(qwen4_q8_gu_swiglu_r7, 7u)
 Q4_Q8_GU_SWIGLU_KERNEL(qwen4_q8_gu_swiglu_r8, 8u)
 Q4_Q8_GU_SWIGLU_KERNEL(qwen4_q8_gu_swiglu_r16, 16u)
 
-// Fused Q8 HC up-mix (k=256, streams=4, rows <= 16): 8 weights/lane (uint2 + 1 scale) per stream, zero K-loop.
+// Fused Q8 HC up-mix (k in [256, 512], k % 64 == 0, streams=4, rows <= 16): register-cached weights across rows.
 [[kernel, max_total_threads_per_threadgroup(128)]] void qwen4_q8_hc_up_r1(
     const device bfloat* LOW [[buffer(0)]], const device uint2* Wq [[buffer(1)]], const device float* S [[buffer(2)]],
     const device bfloat* NORMED [[buffer(3)]], device bfloat* MIXED [[buffer(4)]], constant Qwen4Q8HcUpArgs& a [[buffer(5)]],
@@ -308,19 +341,30 @@ Q4_Q8_GU_SWIGLU_KERNEL(qwen4_q8_gu_swiglu_r16, 16u)
     const uint d0 = tg * 8u + sg * 2u, d1 = d0 + 1u;
     if (a.rows == 0u || d0 >= a.hidden) return;
     const bool has1 = d1 < a.hidden;
+    const ulong kw = a.k >> 3, kg = a.k >> 6;
     const uint4 xv = *(const device uint4*)(LOW + 8u * lane);
+    const bool has_hi = (256u + 8u * lane) < a.k;
+    const uint4 xv_hi = has_hi ? *(const device uint4*)(LOW + 256u + 8u * lane) : uint4(0u);
     const uint sg_idx = lane >> 3;
     float a0[4], a1[4];
     #pragma unroll
     for (uint s = 0u; s < 4u; ++s) {
         const ulong r0 = ulong(s * a.hidden + d0), r1 = ulong(s * a.hidden + d1);
-        const uint2 w0 = Wq[r0 * 32ul + lane];
-        const float sc0 = S[r0 * 4ul + sg_idx];
+        const uint2 w0 = Wq[r0 * kw + lane];
+        const float sc0 = S[r0 * kg + sg_idx];
         a0[s] = q4_q8_scaled_dot8(float4(as_type<char4>(w0.x)), float4(as_type<char4>(w0.y)), sc0, xv);
+        if (has_hi) {
+            const uint2 w0h = Wq[r0 * kw + 32ul + lane];
+            a0[s] += q4_q8_scaled_dot8(float4(as_type<char4>(w0h.x)), float4(as_type<char4>(w0h.y)), S[r0 * kg + 4ul + sg_idx], xv_hi);
+        }
         if (has1) {
-            const uint2 w1 = Wq[r1 * 32ul + lane];
-            const float sc1 = S[r1 * 4ul + sg_idx];
+            const uint2 w1 = Wq[r1 * kw + lane];
+            const float sc1 = S[r1 * kg + sg_idx];
             a1[s] = q4_q8_scaled_dot8(float4(as_type<char4>(w1.x)), float4(as_type<char4>(w1.y)), sc1, xv);
+            if (has_hi) {
+                const uint2 w1h = Wq[r1 * kw + 32ul + lane];
+                a1[s] += q4_q8_scaled_dot8(float4(as_type<char4>(w1h.x)), float4(as_type<char4>(w1h.y)), S[r1 * kg + 4ul + sg_idx], xv_hi);
+            }
         } else a1[s] = 0.0f;
     }
     float t0 = 0.0f, t1 = 0.0f;
@@ -342,26 +386,43 @@ inline void q4_q8_hc_up_multi(
 ) {
     const uint d = tg * 2u + sg;
     if (a.rows == 0u || d >= a.hidden) return;
-    const ulong wide = 4ul * a.hidden;
+    const ulong wide = 4ul * a.hidden, kw = a.k >> 3, kg = a.k >> 6;
     const uint sg_idx = lane >> 3;
-    float4 wa[4], wb[4];
-    float sc_v[4];
+    const bool has_hi = (256u + 8u * lane) < a.k;
+    float4 wa[4], wb[4], wa_hi[4], wb_hi[4];
+    float sc_v[4], sc_hi[4];
     #pragma unroll
     for (uint s = 0u; s < 4u; ++s) {
         const ulong r0 = ulong(s * a.hidden + d);
-        const uint2 wv = Wq[r0 * 32ul + lane];
-        sc_v[s] = S[r0 * 4ul + sg_idx];
+        const uint2 wv = Wq[r0 * kw + lane];
+        sc_v[s] = S[r0 * kg + sg_idx];
         wa[s] = float4(as_type<char4>(wv.x));
         wb[s] = float4(as_type<char4>(wv.y));
+        if (has_hi) {
+            const uint2 wh = Wq[r0 * kw + 32ul + lane];
+            sc_hi[s] = S[r0 * kg + 4ul + sg_idx];
+            wa_hi[s] = float4(as_type<char4>(wh.x));
+            wb_hi[s] = float4(as_type<char4>(wh.y));
+        } else {
+            sc_hi[s] = 0.0f;
+            wa_hi[s] = float4(0.0f);
+            wb_hi[s] = float4(0.0f);
+        }
     }
     for (uint base = 0u; base < a.rows; base += ROWS) {
         const uint active = min(ROWS, a.rows - base);
         float4 my_u = float4(0.0f);
         for (uint r = 0u; r < active; ++r) {
-            const uint4 xv = *(const device uint4*)(LOW + ulong(base + r) * 256u + 8u * lane);
+            const ulong row_base = ulong(base + r) * a.k;
+            const uint4 xv = *(const device uint4*)(LOW + row_base + 8u * lane);
+            const uint4 xh = has_hi ? *(const device uint4*)(LOW + row_base + 256u + 8u * lane) : uint4(0u);
             float4 u4;
             #pragma unroll
-            for (uint s = 0u; s < 4u; ++s) u4[s] = simd_sum(q4_q8_scaled_dot8(wa[s], wb[s], sc_v[s], xv));
+            for (uint s = 0u; s < 4u; ++s) {
+                float acc = q4_q8_scaled_dot8(wa[s], wb[s], sc_v[s], xv);
+                if (has_hi) acc += q4_q8_scaled_dot8(wa_hi[s], wb_hi[s], sc_hi[s], xh);
+                u4[s] = simd_sum(acc);
+            }
             if (lane == r) my_u = u4;
         }
         if (lane < active) {

@@ -293,6 +293,20 @@ Q4_HC_DOWN_INJECT_KSPLIT_KERNEL(qwen4_hc_down_inject_ksplit_r8, 8u)
         *(device bfloat4*)(NORMED + base + i1) = bfloat4((v1 * rv) * *(const device float4*)(NW + wbase + i1));
         return;
     }
+    if (a.hidden == 2560u) {
+        const uint i0 = tid * 4u, i1 = i0 + 1024u, i2 = 2048u + tid * 4u;
+        const bool has2 = tid < 128u;
+        const float4 v0 = float4(*(const device bfloat4*)(H + base + i0)), v1 = float4(*(const device bfloat4*)(H + base + i1));
+        const float4 v2 = has2 ? float4(*(const device bfloat4*)(H + base + i2)) : float4(0.0f);
+        const float ssum = simd_sum(dot(v0, v0) + dot(v1, v1) + dot(v2, v2));
+        if (lane == 0u) tg_sum[sg] = ssum;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        const float rv = metal::rsqrt((tg_sum[0] + tg_sum[1] + tg_sum[2] + tg_sum[3] + tg_sum[4] + tg_sum[5] + tg_sum[6] + tg_sum[7]) * (1.0f / 2560.0f) + a.eps);
+        *(device bfloat4*)(NORMED + base + i0) = bfloat4((v0 * rv) * *(const device float4*)(NW + wbase + i0));
+        *(device bfloat4*)(NORMED + base + i1) = bfloat4((v1 * rv) * *(const device float4*)(NW + wbase + i1));
+        if (has2) *(device bfloat4*)(NORMED + base + i2) = bfloat4((v2 * rv) * *(const device float4*)(NW + wbase + i2));
+        return;
+    }
     float acc = 0.0f;
     for (uint i = tid * 4u; i < a.hidden; i += 1024u) { const float4 v = float4(*(const device bfloat4*)(H + base + i)); acc += dot(v, v); }
     const float ssum = simd_sum(acc); if (lane == 0u) tg_sum[sg] = ssum;
