@@ -272,7 +272,7 @@ fn openRank(a: StartArgs, set: ranks.Settings) !Loaded {
         try lib.check(lib.api.ncclGetUniqueId(&id), "ncclGetUniqueId"); // the root at NCCL_COMM_ID
         cuda.tp_watch.sendId(&id.internal);
     } else id.internal = try cuda.tp_watch.takeId(io); // rank 0's, over this rank's line
-    const comm = try cuda.startup_log.init(io, &lib, id, p.rank, p.world);
+    const comm = try cuda.startup_log.init(io, ctx.d, &lib, id, p.rank, p.world);
     own.group = .{ .lib = lib, .comm = comm, .rank = p.rank, .world = p.world };
     errdefer own.group.destroyComm(); // guarded: after an abort it destroys nothing
     cuda.p2p_report.beforePeers(&diag, .{ .lib = &own.group.lib, .comm = comm, .later = true });

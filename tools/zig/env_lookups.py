@@ -154,6 +154,8 @@ NAMED: dict[tuple[str, str], tuple[str, ...] | str] = {
 
 # Whole literals shaped like a variable name that no lookup reads, and why: env_names.py reports any other.
 NOT_READ: dict[str, str] = {
+    **{n: "set by CUDA's verified-host policy for NCCL to consume, not read by the engine" for n in (
+        "NCCL_NET", "NCCL_NVLS_ENABLE", "NCCL_COLLNET_ENABLE", "NCCL_MNNVL_ENABLE")},
     **{n: "a forced-path CLI selector label; no environment lookup reads it" for n in (
         "INKLING2_ATTENTION_PATH", "INKLING2_ATTENTION_SEGMENT_PATH", "INKLING2_CONVOLUTION_HISTORY",
         "INKLING2_CONVOLUTION_STATE", "INKLING2_CUDA_ATTENTION_PARTIALS", "INKLING2_DRAFTER_KIND",
