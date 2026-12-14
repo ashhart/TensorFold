@@ -15,6 +15,17 @@ pub const Precision = struct {
     clear: Drop,
     rows: u64 = 0,
 
+    // Admission and attachment share the engine's selected expert layout, even if files change during load.
+    pub fn admission(cap: usize, tfp6: bool, sm: ?u32, linux: bool) !u64 {
+        if (tfp6) return 0;
+        if (!linux or sm != 121) return error.ClefBf16RequiresSparkBuild;
+        return bytes(cap);
+    }
+
+    pub fn validateRoute(tfp6: bool, loaded_tfp6: bool, loaded_bf16: bool) !void {
+        if (tfp6 != loaded_tfp6 or tfp6 == loaded_bf16) return error.UnexpectedClefExpertLayout;
+    }
+
     // Keep the scratch and auxiliary bounds in sync with the CUDA module.
     const max_aux_bytes: u64 = 256 << 20;
     pub fn bytes(cap: usize) !u64 {
@@ -211,4 +222,19 @@ test "Clef-2 rejects incompatible geometry and same-shape changes to the computa
     c = valid;
     std.mem.swap(@TypeOf(c.kinds[0]), &c.kinds[38], &c.kinds[39]);
     try std.testing.expectError(error.UnexpectedClefModel, Precision.validateModel(&c));
+}
+
+test "Clef BF16 never falls back to chunked decisions on an unqualified build or a changed layout" {
+    const expect = std.testing;
+    try expect.expectEqual(try Precision.bytes(8192), try Precision.admission(8192, false, 121, true));
+    try expect.expectError(error.ClefBf16RequiresSparkBuild, Precision.admission(8192, false, null, true));
+    try expect.expectError(error.ClefBf16RequiresSparkBuild, Precision.admission(8192, false, 120, true));
+    try expect.expectError(error.ClefBf16RequiresSparkBuild, Precision.admission(8192, false, 121, false));
+    try expect.expectEqual(@as(u64, 0), try Precision.admission(8192, true, null, true));
+    try Precision.validateRoute(false, false, true);
+    try Precision.validateRoute(true, true, false);
+    try expect.expectError(error.UnexpectedClefExpertLayout, Precision.validateRoute(false, true, false));
+    try expect.expectError(error.UnexpectedClefExpertLayout, Precision.validateRoute(true, false, true));
+    try expect.expectError(error.UnexpectedClefExpertLayout, Precision.validateRoute(false, false, false));
+    try expect.expectError(error.UnexpectedClefExpertLayout, Precision.validateRoute(true, true, true));
 }
