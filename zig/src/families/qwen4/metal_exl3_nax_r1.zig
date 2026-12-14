@@ -8,14 +8,14 @@ fn align16(v: usize) usize {
     return std.mem.alignForward(usize, v, 16);
 }
 
-/// Byte offset of the down-combine atomic counters inside the zero-initialized counter buffer.
+/// Byte offset of the down-combine atomic counters inside the zero-initialized counter buffer (sized for rows <= 8).
 pub fn counterDownOffset(c: *const cfg.Config) usize {
-    return align16(c.top_k * (c.intermediate / 128) * 4);
+    return align16(8 * c.top_k * (c.intermediate / 128) * 4);
 }
 
-/// Total bytes required for the auto-resetting 1-row fused MoE atomic counter buffer.
+/// Total bytes required for the auto-resetting fused MoE atomic counter buffer (rows 1..8).
 pub fn counterBytes(c: *const cfg.Config) usize {
-    return @max(@as(usize, 16), counterDownOffset(c) + align16((c.hidden / 128) * 4));
+    return @max(@as(usize, 16), counterDownOffset(c) + align16(8 * (c.hidden / 128) * 4));
 }
 
 pub fn NaxPipes(comptime M: type) type {
@@ -24,11 +24,11 @@ pub fn NaxPipes(comptime M: type) type {
         pub const R1Pipes = struct {
             gu_swiglu: [3]M.Pipeline,
             down_comb: [3]M.Pipeline,
-            /// All six fused pipelines, or none: a missing one or a narrow thread limit releases those loaded.
-            fn load(device: M.Device, lib: M.Library) ?R1Pipes {
-                return loadAll(device, lib) catch null;
+            /// All six fused pipelines for `shape` ("m1" or "m8"), or none: a failure releases those loaded.
+            fn load(device: M.Device, lib: M.Library, comptime shape: []const u8) ?R1Pipes {
+                return loadAll(device, lib, shape) catch null;
             }
-            fn loadAll(device: M.Device, lib: M.Library) !R1Pipes {
+            fn loadAll(device: M.Device, lib: M.Library, comptime shape: []const u8) !R1Pipes {
                 const cbs = [_][]const u8{ "mcg", "mul1", "mul1_8bpw" };
                 var out: R1Pipes = undefined;
                 var loaded: usize = 0;
@@ -36,7 +36,7 @@ pub fn NaxPipes(comptime M: type) type {
                     if (i < 3) out.gu_swiglu[i].deinit() else out.down_comb[i - 3].deinit();
                 };
                 inline for (cbs, 0..) |cb, c| {
-                    const gp = try M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_nax_gu_swiglu_m1_" ++ cb, false);
+                    const gp = try M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_nax_gu_swiglu_" ++ shape ++ "_" ++ cb, false);
                     if (gp.maxThreads() < 256) {
                         gp.deinit();
                         return error.NaxR1Threads;
@@ -45,7 +45,7 @@ pub fn NaxPipes(comptime M: type) type {
                     loaded += 1;
                 }
                 inline for (cbs, 0..) |cb, c| {
-                    const dp = try M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_nax_down_comb_m1_" ++ cb, false);
+                    const dp = try M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_nax_down_comb_" ++ shape ++ "_" ++ cb, false);
                     if (dp.maxThreads() < 128) {
                         dp.deinit();
                         return error.NaxR1Threads;
@@ -68,6 +68,7 @@ pub fn NaxPipes(comptime M: type) type {
         down: [3][5]M.Pipeline,
         gu_fused: ?[3][2]M.Pipeline = null,
         r1_fused: ?R1Pipes = null,
+        m8_fused: ?R1Pipes = null,
 
         pub fn load(device: M.Device, nax_source: []const u8, metal4: bool) ?Self {
             return loadInner(device, nax_source, metal4) catch null;
@@ -81,6 +82,7 @@ pub fn NaxPipes(comptime M: type) type {
             var out: Self = undefined;
             out.gu_fused = null;
             out.r1_fused = null;
+            out.m8_fused = null;
             out.bucket = try M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_bucket", false);
             errdefer out.bucket.deinit();
             out.route_bucket = try M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_route_bucket", false);
@@ -117,10 +119,12 @@ pub fn NaxPipes(comptime M: type) type {
                 break :blk true;
             };
             if (fused_ok) out.gu_fused = gf else for (0..lgf) |i| gf[i / 2][i % 2].deinit();
-            out.r1_fused = R1Pipes.load(device, lib);
+            out.r1_fused = R1Pipes.load(device, lib, "m1");
+            out.m8_fused = R1Pipes.load(device, lib, "m8");
             return out;
         }
         pub fn deinit(n: *Self) void {
+            if (n.m8_fused) |*m8| m8.deinit();
             if (n.r1_fused) |*r1| r1.deinit();
             if (n.gu_fused) |*f| for (0..3) |c| for (0..2) |m| f[c][m].deinit();
             for (0..3) |c| for (0..5) |m| {
@@ -181,6 +185,57 @@ pub fn encodeDownComb(
     enc.barrier();
 }
 
+/// Dispatches fused 2..8-row bucketed gate/up NAX matmul + SwiGLU + down input rotation.
+pub fn encodeGuSwigluM8(
+    comptime M: type,
+    pipe: M.Pipeline,
+    enc: M.ComputeEncoder,
+    c: *const cfg.Config,
+    layer: anytype,
+    rows: usize,
+    scratch: M.Buffer,
+    off: anytype,
+    cnt: M.Buffer,
+    with_barrier: bool,
+) void {
+    const pairs = rows * c.top_k;
+    const nargs: Args = .{ .rows = @intCast(rows), .hidden = @intCast(c.hidden), .num_experts = @intCast(c.experts), .top_k = @intCast(c.top_k), .moe_inter = @intCast(c.intermediate), .use_buckets = 1 };
+    enc.useResource(layer.slab, M.ResourceUsage.read);
+    enc.setPipeline(pipe);
+    inline for (.{ .{ scratch, off.xrg }, .{ scratch, off.xru }, .{ layer.gate, 0 }, .{ layer.up, 0 }, .{ layer.down, 0 }, .{ scratch, off.buckets }, .{ scratch, off.bpairs }, .{ scratch, off.bcount }, .{ scratch, off.sg }, .{ scratch, off.su }, .{ scratch, off.act }, .{ cnt, 0 } }, 0..) |b, i| enc.setBuffer(b[0], b[1], i);
+    enc.setBytes(std.mem.asBytes(&nargs), 12);
+    enc.dispatchGroups(.{ .width = c.intermediate / 32, .height = pairs, .depth = 2 }, .{ .width = 256, .height = 1, .depth = 1 });
+    if (with_barrier) enc.barrier();
+}
+
+/// Dispatches fused 2..8-row bucketed down NAX matmul + H128 + weighted top-k combine + optional shared expert gate.
+pub fn encodeDownCombM8(
+    comptime M: type,
+    pipe: M.Pipeline,
+    enc: M.ComputeEncoder,
+    c: *const cfg.Config,
+    layer: anytype,
+    rows: usize,
+    scratch: M.Buffer,
+    off: anytype,
+    cnt: M.Buffer,
+    shared_gate: anytype,
+    shared: anytype,
+    picks: anytype,
+    weights: anytype,
+    y: anytype,
+    with_shared: bool,
+) void {
+    const pairs = rows * c.top_k;
+    const nargs: Args = .{ .rows = @intCast(rows), .hidden = @intCast(c.hidden), .num_experts = @intCast(c.experts), .top_k = @intCast(c.top_k), .moe_inter = @intCast(c.intermediate), .use_buckets = @intFromBool(with_shared) };
+    enc.useResource(layer.slab, M.ResourceUsage.read);
+    enc.setPipeline(pipe);
+    inline for (.{ .{ scratch, off.act }, .{ layer.down, 0 }, .{ picks.buffer, picks.offset }, .{ weights.buffer, weights.offset }, .{ shared.buffer, shared.offset }, .{ shared_gate.buffer, shared_gate.offset }, .{ scratch, off.buckets }, .{ scratch, off.bpairs }, .{ scratch, off.bcount }, .{ scratch, off.sd }, .{ y.buffer, y.offset }, .{ cnt, counterDownOffset(c) } }, 0..) |b, i| enc.setBuffer(b[0], b[1], i);
+    enc.setBytes(std.mem.asBytes(&nargs), 12);
+    enc.dispatchGroups(.{ .width = c.hidden / 32, .height = pairs, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+    enc.barrier();
+}
+
 /// Pipelines that count their live handles; one call may fail or report a narrow thread limit.
 const FakeMetal = struct {
     var live: usize = 0;
@@ -213,13 +268,13 @@ test "qwen4 nax r1 pipes: any missing or narrow pipeline releases those loaded a
         FakeMetal.calls = 0;
         FakeMetal.fail_at = if (narrow) null else k;
         FakeMetal.narrow_at = if (narrow) k else null;
-        try t.expect(R1.load(.{}, .{}) == null);
+        try t.expect(R1.load(.{}, .{}, "m1") == null);
         try t.expectEqual(@as(usize, 0), FakeMetal.live);
     };
     FakeMetal.calls = 0;
     FakeMetal.fail_at = null;
     FakeMetal.narrow_at = null;
-    var all = R1.load(.{}, .{}).?;
+    var all = R1.load(.{}, .{}, "m1").?;
     try t.expectEqual(@as(usize, 6), FakeMetal.live);
     all.deinit();
     try t.expectEqual(@as(usize, 0), FakeMetal.live);

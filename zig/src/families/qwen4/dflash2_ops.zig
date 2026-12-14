@@ -81,6 +81,7 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         pub fn init(a: std.mem.Allocator, e: *E, k: *K, g: *const dw.Graph, streams: usize) !*Self {
             const c = g.config;
             if (c.variant != .dflash2 or c.hidden != e.c.hidden or streams == 0) return error.DFlash2Target;
+            if (@hasField(E, "tap_hc_mean") and @hasDecl(E.Gpu, "hcStreamMean")) e.tap_hc_mean = !c.causal and c.target_layers == 48 and c.hidden == 2560;
             const o = try a.create(Self);
             errdefer a.destroy(o);
             const cap = @as(usize, c.span()) - 1 + absorb_rows;
@@ -116,6 +117,7 @@ pub fn Ops(comptime E: type, comptime K: type) type {
                 }
                 try k.finishQuant();
                 quant_open = false;
+                std.log.info("qwen4 dflash2: otf-q8=true head_quant={} nax={}", .{ o.head_quant, if (@hasDecl(K, "usesNax")) k.usesNax() else false });
             };
             const tap = try o.own(try e.backend.allocate(absorb_rows * @as(usize, c.tapWidth()) * 2));
             o.taps = .{ .buffer = tap, .offset = 0, .rows = absorb_rows, .width = c.tapWidth(), .kind = .bf16 };

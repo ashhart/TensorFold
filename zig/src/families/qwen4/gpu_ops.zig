@@ -35,7 +35,7 @@ pub fn Ops(comptime G: type) type {
         finished: usize = 0,
         pre_normed: bool = false,
         fused_argmax: ?FusedArgmax = null,
-        pub const Taps = struct { readout: bool = false, ptr: *anyopaque, layers: []const u32, keep: *const fn (*anyopaque, usize, Tensor) anyerror!void };
+        pub const Taps = struct { readout: bool = false, hc_mean: bool = false, ptr: *anyopaque, layers: []const u32, keep: *const fn (*anyopaque, usize, Tensor) anyerror!void, keep_mean: ?*const fn (*anyopaque, usize, Tensor) anyerror!void = null };
         fn note(o: *Self, layer: ?usize, scope: []const u8, node: []const u8, x: Tensor) !void {
             const sink = o.trace orelse return;
             var buffer: [192]u8 = undefined;
@@ -228,7 +228,7 @@ pub fn Ops(comptime G: type) type {
         }
         fn finishMix(o: *Self, out: Tensor) !Tensor {
             try o.note(o.trace_layer, o.trace_scope, "mix", out);
-            if (o.taps) |taps| if (o.entered()) |layer| {
+            if (o.taps) |taps| if (!taps.hc_mean) if (o.entered()) |layer| {
                 for (taps.layers, 0..) |tapped, k| if (tapped + 1 == layer) try taps.keep(taps.ptr, k, out);
             };
             return out;
@@ -587,6 +587,7 @@ pub fn Ops(comptime G: type) type {
             if (h.offset != live.offset or h.width != live.width or h.rows != live.rows) return error.Qwen4ResidualMoved;
             o.ane = null;
             try o.scratch.rewind(o.layer_mark);
+            if (o.taps) |taps| if (taps.keep_mean) |km| try km(taps.ptr, o.finished, h);
             o.finished += 1;
             if (comptime @hasDecl(G, "flush_every")) if (o.profile == null and o.finished % G.flush_every == 0) try o.gpu.flush();
         }

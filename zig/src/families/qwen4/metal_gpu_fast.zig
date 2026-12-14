@@ -90,6 +90,14 @@ pub fn embedBroadcast(g: anytype, src: anytype, dst: anytype, hidden: usize, str
     return true;
 }
 
+pub fn hcStreamMean(g: anytype, h: anytype, dst: anytype, hidden: usize, streams: usize) !bool {
+    if (!enabled(g)) return false;
+    const fast = if (g.bf16) |*f| f else return false;
+    if (h.rows == 0 or hidden == 0 or streams == 0) return false;
+    fast.hcStreamMean(try g.encoder(), h.buffer, h.offset, dst.buffer, dst.offset, h.rows, hidden, streams);
+    return true;
+}
+
 pub fn hcWritebackNorm(g: anytype, h: anytype, branch: anytype, injection: anytype, next_norm: anytype, eps: f32) !bool {
     if (!enabled(g)) return false;
     const fast = if (g.bf16) |*f| f else return false;
@@ -183,7 +191,7 @@ pub fn routedFused(
     dp.rows = @intCast(x.rows);
     if (!Bf16.canHandle(rp, x.offset) or !Bf16.canHandle(srp, x.offset) or !Bf16.canHandle(gp, x.offset) or !Bf16.canHandle(up, x.offset) or !Bf16.canHandle(dp, shared_act.offset) or gp.n != up.n or gp.k != up.k) return false;
     const enc = try g.encoder();
-    if (x.rows == 1 and g.c.experts <= 256) {
+    if (x.rows == 1 and g.c.experts <= 512) {
         fast.encode(enc, rp, x.buffer, x.offset, router_w.weight, logits.buffer, logits.offset, logits.width, 0, false);
         fast.encode(enc, srp, x.buffer, x.offset, shared_router_w.weight, shared_gate.buffer, shared_gate.offset, shared_gate.width, 0, true);
         ex.encodeRouteRotGuR1(enc, g, layer, x, logits, picks, weights, false);
@@ -208,13 +216,17 @@ pub fn routedFused(
         ex.encodeRouteBucket(enc, g, x.rows, logits, picks, weights, false);
         fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
         if (!ex.canGuFused(layer, x.rows)) ex.encodeRotGuIn(enc, g, layer, x, picks, true);
-        ex.encodeGu(enc, g, layer, x, picks, true);
     } else {
         ex.encodeRoute(enc, g, x.rows, logits, picks, weights, false);
         fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
         ex.encodePreMatmul(enc, g, layer, x, picks, true);
-        ex.encodeGu(enc, g, layer, x, picks, true);
     }
+    if (ex.canFusedM8(g, layer, x.rows)) {
+        ex.encodeGuSwigluM8(enc, g, layer, x.rows, true);
+        ex.encodeDownCombM8(enc, g, layer, x.rows, shared_gate, shared, picks, weights, y, true);
+        return true;
+    }
+    ex.encodeGu(enc, g, layer, x, picks, true);
     ex.encodeSwigluRot(enc, g, layer, x.rows, picks, true);
     ex.encodeDown(enc, g, layer, x.rows, picks, true);
     ex.encodeCombine(enc, g, layer, x.rows, shared_gate, shared, picks, weights, y);
@@ -229,4 +241,50 @@ pub fn enableQ8(comptime Bf16: type, comptime Q8: type, g: anytype, a: std.mem.A
     if (comptime Q8 != void) if (g.q8 == null) {
         g.q8 = Q8.load(a, g.backend.device);
     };
+}
+
+pub fn MtpGpu(comptime M: type) type {
+    return struct {
+        table: M.Buffer,
+        res_ids: []M.objc.Id,
+        pub fn deinit(s: *@This(), a: std.mem.Allocator) void {
+            s.table.deinit();
+            a.free(s.res_ids);
+        }
+    };
+}
+
+pub fn initMtpExperts(comptime M: type, g: anytype, a: std.mem.Allocator, experts: anytype) !?MtpGpu(M) {
+    if (!enabled(g) or g.bf16 == null or experts.len == 0) return null;
+    for (experts) |e| {
+        if (e.gate.exl3_halves != 0 or e.up.exl3_halves != 0 or e.down.exl3_halves != 0) return null;
+        if (e.gate.params.format != .bf16 or e.up.params.format != .bf16 or e.down.params.format != .bf16) return null;
+    }
+    const descs = try a.alloc(Bf16Mod.MtpExpertDesc, experts.len);
+    defer a.free(descs);
+    const ids = try a.alloc(M.objc.Id, experts.len * 3);
+    errdefer a.free(ids);
+    for (experts, 0..) |e, i| {
+        descs[i] = .{ .gate = e.gate.weight.gpuAddress(), .up = e.up.weight.gpuAddress(), .down = e.down.weight.gpuAddress() };
+        ids[i * 3 + 0] = e.gate.weight.id;
+        ids[i * 3 + 1] = e.up.weight.id;
+        ids[i * 3 + 2] = e.down.weight.id;
+    }
+    const tbl = try g.backend.upload(std.mem.sliceAsBytes(descs));
+    return .{ .table = tbl, .res_ids = ids };
+}
+
+pub fn bf16Argmax(g: anytype, logits: anytype, out: anytype, vocab: usize) !bool {
+    if (!enabled(g)) return false;
+    const fast = if (g.bf16) |*f| f else return false;
+    fast.bf16Argmax(try g.encoder(), logits.buffer, logits.offset, out.buffer, out.offset, vocab);
+    return true;
+}
+
+pub fn mtpMoe(g: anytype, tbl: anytype, x: anytype, logits: anytype, picks: anytype, weights: anytype, acts: anytype, shared: anytype, gate: anytype, out: anytype) !bool {
+    if (!enabled(g)) return false;
+    const fast = if (g.bf16) |*f| f else return false;
+    const args: Bf16Mod.MtpMoeArgs = .{ .hidden = @intCast(g.c.hidden), .inter = @intCast(g.c.intermediate), .num_experts = @intCast(g.c.experts), .top_k = @intCast(g.c.top_k) };
+    fast.mtpMoe(try g.encoder(), x.buffer, x.offset, logits.buffer, logits.offset, tbl.table, tbl.res_ids, picks.buffer, picks.offset, weights.buffer, weights.offset, acts.buffer, acts.offset, shared.buffer, shared.offset, gate.buffer, gate.offset, out.buffer, out.offset, args);
+    return true;
 }
