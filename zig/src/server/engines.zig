@@ -21,6 +21,7 @@ pub fn environment(a: Allocator, args: cli.Args) !?[]const u8 {
         if (std.mem.eql(u8, backend, "xpu")) flags.xpu = true;
         if (std.mem.eql(u8, backend, "cpu")) flags.cpu = true;
     }
+    if (@import("sys").gemma4_ple_gather.refusal(settings.rawText("TF_CUDA_GEMMA4_FUSED_PLE_GATHER"))) |why| return why;
     return settings.refusal(a, settings.Process{}, flags);
 }
 

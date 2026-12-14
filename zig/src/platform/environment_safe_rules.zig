@@ -12,6 +12,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_QWEN35_CUDA_TAIL", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (retain an existing Qwen CUDA prompt cut on a single device, default 0)" },
     .{ .name = "TF_QWEN35_CUDA_ANCHOR", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (one aligned suffix checkpoint for a raw Qwen CUDA prompt, default 0)" },
     .{ .name = "TF_QWEN35_CUDA_INLINE", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (take that checkpoint within one Qwen CUDA prompt pass, default 0)" },
+    .{ .name = "TF_CUDA_GEMMA4_FUSED_PLE_GATHER", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 is refused at startup: the fused Gemma 4 per-layer gather is a kernel contract only)" },
     .{ .name = "TF_LOAD_PREFETCH", .scope = .common, .kind = .size, .max = 16, .blank_default = false, .forms = "a whole reader-thread count from 0 to 16 (unset: the caller's default)" },
     .{ .name = "TENSORFOLD_PREFILL_SHARE", .scope = .common, .kind = .positive_real, .max = 1, .forms = "a finite share from 0.01 to 1 (unset or exactly empty uses the caller default; startup enforces the lower bound)" },
     .{ .name = "TENSORFOLD_PREFILL_BUDGET", .scope = .common, .kind = .u32, .trim = " \t", .first_digit = true, .forms = "a whole row budget from 0 to 4294967295 (0 disables the budget)" },

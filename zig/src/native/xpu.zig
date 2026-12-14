@@ -231,6 +231,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = why;
         return null;
     }
+    if (@import("sys").gemma4_ple_gather.refuse(problem)) return null;
     if (try o.slideRefusal(a, "XPU")) |why| {
         problem.* = why;
         return null;
@@ -306,4 +307,8 @@ fn openQwen27(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[
 
 test "slide admission: xpu refuses before checkpoint or device access" {
     try @import("slide_open_test.zig").check(open, "XPU", &.{ "qwen3_5", "nemotron_h", "gemma4" });
+}
+
+test "fused PLE gather: direct XPU opener refuses enabled and malformed values before device access" {
+    try @import("gemma4_ple_gather_open_test.zig").checkOpen(open, "qwen3_5");
 }

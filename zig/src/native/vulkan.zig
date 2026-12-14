@@ -164,6 +164,7 @@ const Host = struct {
 
 /// The engine for `o.dir`, or null with `problem` set when the checkpoint or the flags are not Vulkan's.
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
+    if (@import("sys").gemma4_ple_gather.refuse(problem)) return null;
     if (!std.mem.eql(u8, o.model_type, "qwen3_5")) {
         problem.* = try std.fmt.allocPrint(a, "the native Vulkan engine has no backend for {s} checkpoints yet; serve with --engine python", .{o.model_type});
         return null;
@@ -284,4 +285,8 @@ test "the core's production bounds helpers gate prompt and capacity" {
     try std.testing.expect(!fam.backend.validPrompt(&.{}));
     try fam.engine.planFor(11, 0, 4, 8); // four prompt rows and seven decodes
     try std.testing.expectError(error.ContextTooLong, fam.engine.planFor(11, 0, 4, 9)); // one past
+}
+
+test "fused PLE gather: direct Vulkan opener refuses enabled and malformed values before checkpoint or device access" {
+    try @import("gemma4_ple_gather_open_test.zig").checkOpen(open, "qwen3_5");
 }

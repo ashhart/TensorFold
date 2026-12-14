@@ -497,6 +497,10 @@ test "the CUDA server's startup check covers the Flash Next table only for a Fla
 /// Validate CUDA settings and residency support before checkpoint or driver work at direct entry points.
 pub fn startup(a: std.mem.Allocator, o: api.Open, problem: *[]const u8) !bool {
     const settings = @import("sys").environment;
+    if (@import("sys").gemma4_ple_gather.refusal(settings.rawText("TF_CUDA_GEMMA4_FUSED_PLE_GATHER"))) |why| {
+        problem.* = why;
+        return true;
+    }
     if (try settings.refusal(a, settings.Process{}, startupFlags(o))) |why| {
         problem.* = why;
         return true;

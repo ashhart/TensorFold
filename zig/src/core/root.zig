@@ -73,6 +73,7 @@ pub const norms_ref = @import("norms_ref.zig");
 pub const l2_ref = @import("l2_ref.zig");
 pub const act_ref = @import("act_ref.zig");
 pub const bf16_round = @import("bf16_round");
+pub const gemma4_ple_gather = @import("gemma4_ple_gather.zig");
 pub const joint_schema = @import("joint_schema/joint_schema.zig");
 pub const rope_yarn = @import("rope_yarn.zig");
 /// transformers' default and proportional RoPE inverse frequencies in fp32, word for word.
