@@ -88,16 +88,9 @@ pub fn fit(c: *const cfg.Config, i: Inventory, o: Options, available: u64, p: *c
         }
         const all_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, 16 };
         const wide_prefill = o.metal4 and i.exl3 and !i.tfp6;
-        const pw_start: usize = if (!wide_prefill)
-            6
-        else if (available >= @as(u64, 64) << 30)
-            0
-        else if (available >= @as(u64, 32) << 30)
-            1
-        else if (available >= @as(u64, 16) << 30)
-            2
-        else
-            6;
+        const cap_floor: usize = if (capacity > 262144) 2 else 0;
+        const room_floor: usize = if (available >= @as(u64, 64) << 30) 0 else if (available >= @as(u64, 32) << 30) 1 else if (available >= @as(u64, 16) << 30) 2 else 6;
+        const pw_start: usize = if (!wide_prefill) 6 else @max(cap_floor, room_floor);
         const tfp6_pw = [_]usize{ o.tfp6_prefill_rows, 16 };
         // pre-M5 Metal keeps every prompt pass at the 16-row state window (975-M1)
         const tfp6_wide = !wide_prefill and o.metal4 and i.tfp6 and o.tfp6_prefill_rows > 0;

@@ -191,6 +191,12 @@ test "plan: wide prefill_window requires Metal 4 EXL3 and never fires for TFP6 o
     // EXL3 with Metal 4 on selects wide prefill_window when memory permits.
     const exl3_m4_fit = try plan.fit(&c, .{ .weights = 20 << 30, .exl3 = true }, m4, available, &p);
     try t.expectEqual(@as(usize, 8192), exl3_m4_fit.plan.rows);
+    // Long contexts (> 262k) cap prefill_window to 2048 to keep scratch bounded.
+    c.context = 1 << 20;
+    var m4_1m = m4;
+    m4_1m.context = 1 << 20;
+    const exl3_1m_fit = try plan.fit(&c, .{ .weights = 20 << 30, .exl3 = true }, m4_1m, available, &p);
+    try t.expectEqual(@as(usize, 2048), exl3_1m_fit.plan.rows);
 }
 
 test {
