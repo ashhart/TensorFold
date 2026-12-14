@@ -52,6 +52,17 @@ pub fn Cache(comptime K: type, comptime max_graphs: usize) type {
             c.seen.clearAndFree(gpa);
         }
 
+        /// Synchronizes `stream` (or its context) before clearing; leaves executables intact if neither drains.
+        pub fn clearOn(c: *Self, gpa: std.mem.Allocator, stream: Stream) Drain {
+            if (c.map.count() == 0) {
+                c.clear(gpa);
+                return .{ .drained = true };
+            }
+            const d = drain(stream);
+            if (d.drained) c.clear(gpa);
+            return d;
+        }
+
         /// `pass.run()` (launches only: its uploads already queued) as `key`'s graph, captured first when new.
         pub fn run(c: *Self, gpa: std.mem.Allocator, stream: Stream, key: K, pass: anytype) !void {
             if (c.off) return pass.run();
@@ -80,20 +91,14 @@ pub fn Cache(comptime K: type, comptime max_graphs: usize) type {
                 }
             }
             if (c.map.count() >= max_graphs or c.seen.count() >= 4 * max_graphs) {
-                if (c.map.count() > 0) {
-                    const d = drain(stream);
-                    if (d.drained) c.clear(gpa);
-                    if (d.err) |err| return err;
-                } else {
-                    c.clear(gpa);
-                }
+                if (c.clearOn(gpa, stream).err) |err| return err;
             }
             if (!c.seen.contains(slot)) {
                 try c.seen.put(gpa, slot, {});
                 return pass.run();
             }
             try c.map.ensureUnusedCapacity(gpa, 1);
-            var exec = capture(stream, pass) catch |err| return c.fail(err, pass);
+            const exec = capture(stream, pass) catch |err| return c.fail(err, pass);
             c.map.putAssumeCapacityNoClobber(slot, .{ .key = key, .exec = exec });
             // The map owns exec: a failed first launch removes its entry only after completion is proved.
             c.captures += 1;
@@ -143,13 +148,13 @@ fn capture(stream: Stream, pass: anytype) !graph.Exec {
     return exec;
 }
 
-const Drain = struct {
+pub const Drain = struct {
     drained: bool,
     err: ?anyerror = null,
 };
 
 /// Synchronizes `stream`, falling back to context synchronization so executables are destroyed only after completion.
-fn drain(stream: Stream) Drain {
+pub fn drain(stream: Stream) Drain {
     stream.synchronize() catch |err| {
         stream.d.synchronize() catch |ctx_err| return .{
             .drained = false,
@@ -175,8 +180,10 @@ fn refresh(stream: Stream, pass: anytype, exec: *graph.Exec) Refresh {
     const d = drain(stream);
     if (d.err) |err| return .{ .sync_err = .{ .err = err, .drained = d.drained } };
     var fresh = g.instantiate() catch |err| return .{ .capture_err = err };
-    errdefer fresh.deinit();
-    fresh.upload(stream) catch |err| return .{ .capture_err = err };
+    fresh.upload(stream) catch |err| {
+        fresh.deinit();
+        return .{ .capture_err = err };
+    };
     exec.deinit();
     exec.* = fresh;
     return .ok;
