@@ -9,6 +9,8 @@ const served = if (cuda.kernels.flashnext_qwen4_moe) flashnext_geom.qwen4_moe el
 
 /// The served shape set, which the device tests size their rows by.
 pub const shape = served;
+pub const shapes = flashnext_geom;
+pub const head_screen = @import("cuda_head_screen.zig");
 /// The TF_FLASHNEXT_* startup check; the tool mains take it here, as a file belongs to one module
 pub const env_validate = @import("env_validate.zig");
 pub const embed = @import("cuda_embed.zig");

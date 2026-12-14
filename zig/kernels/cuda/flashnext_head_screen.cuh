@@ -249,7 +249,7 @@ __device__ __forceinline__ void fn_head_rescore_wide(const __nv_bfloat16* X,
                             bc = oc;
                         }
                     }
-                    if (active && (lane & 3) == 0) atomicMax(BEST_U64 + row, fn_head_pack_best(bv, bc, nf));
+                    if (active && (lane & 3) == 0 && col < V) atomicMax(BEST_U64 + row, fn_head_pack_best(bv, bc, nf));
                 }
             }
     }

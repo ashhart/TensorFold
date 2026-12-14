@@ -134,6 +134,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
             };
             const FakeCollective = struct {
+                world: usize = 2,
                 pub fn gather(_: @This(), _: cuda.Stream, _: u64, _: u64, _: usize) !void {}
             };
             const FakePass = struct {
