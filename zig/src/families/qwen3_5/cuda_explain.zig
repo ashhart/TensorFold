@@ -2,7 +2,7 @@
 const std = @import("std");
 const core = @import("core").explain;
 
-pub const StoredFormat = enum(u16) { modelopt, exl3, tfq3, tfq5, bf16, affine4, affine_n, exlr8 };
+pub const StoredFormat = enum(u16) { modelopt, exl3, tfq3, tfq5, bf16, affine4, affine_n, exlr8, fitq };
 pub const Projection = enum {
     modelopt_prompt,
     modelopt_decode,
@@ -11,6 +11,7 @@ pub const Projection = enum {
     tfq3_prompt,
     tfq3_decode,
     tfq5_dense,
+    fitq_dense,
     bf16_rows,
     int8_prompt,
     affine_prompt,
@@ -47,6 +48,7 @@ pub fn projection(
         .tfq3_prompt => "TFQ3 densePrompt",
         .tfq3_decode => "TFQ3 dense rows",
         .tfq5_dense => "TFQ5 dense rows",
+        .fitq_dense => "FITQ dense rows",
         .bf16_rows => "BF16 denseRows tiles of at most 128 rows",
         .int8_prompt => "cuda_prompt_int8.projectRows",
         .affine_prompt => "Affine4 prompt",
@@ -72,6 +74,7 @@ pub fn projection(
         .tfq3_decode => "TFQ3 densePrompt: decode or a short prompt is at most 16 rows and keeps row arithmetic",
         .tfq5_dense => "prompt/decode alternatives: the stored TFQ5 kernel owns both widths " ++
             "with its configured prefill kind",
+        .fitq_dense => "prompt/decode alternatives: cuda.fitq's dense kit plans both widths per matrix",
         .bf16_rows => "quantized/grouped kernels: stored weights are BF16; 128-row tiles are the kernel's row limit",
         .int8_prompt => "BF16 affine prompt/decode: the int8 prompt admitted these rows, so no BF16 fallback was taken",
         .affine_prompt => "promptHalf: its GB10 PDL/model/n/k/rows gate did not pass; " ++

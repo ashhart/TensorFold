@@ -120,6 +120,7 @@ pub const Engine = struct {
     exlr8: ?*@import("cuda_exlr8.zig").Kit = null,
     tfq3: ?*tfq3w.Kit = null, // TFQ3 checkpoint kernels and shards (g.tfq3)
     tfq5: ?*tfq5w.Kit = null, // TFQ5 checkpoint kernels and shards (g.tfq5)
+    fitq: ?*@import("cuda_fitq_weights.zig").Kit = null, // FITQ model kernels and repacked matrices (g.fitq)
     head: Proj,
     final_norm: u64,
     mhc: @import("cuda_mhc.zig").Runtime,
@@ -247,6 +248,7 @@ pub const Engine = struct {
         errdefer if (e.exlr8) |k| k.deinit(gpa);
         e.tfq3 = null;
         e.tfq5 = null;
+        e.fitq = null;
         e.d = d;
         e.g = g;
         e.mhc = .{};
@@ -288,7 +290,7 @@ pub const Engine = struct {
         errdefer e.stream.deinit();
         if (span != null) e.boundary = try cuda.HostBuffer.alloc(d, stage_fwd.bytes(g.hidden, grid_rows));
         errdefer if (e.boundary) |*b| b.free();
-        var ck = if (ex != null) core.Checkpoint{ .gpa = gpa, .io = io } else try core.Checkpoint.openModelMaybeBound(gpa, io, dir, bound);
+        var ck = if (ex != null) core.Checkpoint{ .gpa = gpa, .io = io } else if (g.fitq) try core.checkpoint.fitq_model.open(gpa, io, dir) else try core.Checkpoint.openModelMaybeBound(gpa, io, dir, bound);
         defer core.checkpoint.cache.close(&ck);
         e.arena = if (ex) |r| blk: {
             e.host_embed = null;
@@ -329,6 +331,7 @@ pub const Engine = struct {
             ex_owned = true;
             try @import("cuda_exlr8_weights.zig").load(e, r);
         } else try @import("cuda_engine_tail.zig").loadWeights(e, io, dir, &ck, @intCast(10 * major + minor));
+        errdefer @import("cuda_engine_tail.zig").releaseFitq(e); // a looped adapter load or late startup failure
         if (e.lp != null) try looped.load(e, io, adapter.?);
         if (e.mo) |*m| try m.reserveParts(e);
         try @import("cuda_engine_tail.zig").finishBound(e, io, started, bound);
@@ -366,6 +369,7 @@ pub const Engine = struct {
         if (e.kit) |k| k.deinit(e.gpa);
         if (e.g.tfq3) if (e.tfq3) |t| t.deinit(e.gpa);
         if (e.g.tfq5) if (e.tfq5) |t| t.deinit(e.gpa);
+        if (e.g.fitq) if (e.fitq) |t| t.deinit(e.gpa);
         e.pockets.deinit();
         var it = e.graphs.valueIterator();
         while (it.next()) |x| x.deinit();

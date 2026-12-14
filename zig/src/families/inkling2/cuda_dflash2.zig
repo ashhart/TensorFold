@@ -211,6 +211,8 @@ pub const Drafter = struct {
     shared: [round_costs.widths.len]lanes.config.Cost = undefined, // the target's verify forwards by total rows
     n_shared: usize = 0, // none timed: shared rounds decode plain
     hold: [1]lanes.hold_price.HoldCost = undefined, // one stream's block pass, sync and download: holds run serial
+    lone: [cfg.max_block_size]lanes.config.Cost = undefined, // a lone round's verify forward by rows (one slot)
+    n_lone: usize = 0,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, target: *const engine.Model, target_kernels: *const engine.Kernels, s: cuda.Stream, dir: []const u8) !*Drafter {
         const c = try cfg.readConfig(gpa, io, dir, &target.w.c);
@@ -230,6 +232,7 @@ pub const Drafter = struct {
         try d.reserve(1);
         errdefer for (&d.lanes) |*lane| if (lane.*) |*l| l.deinit();
         try d.warm();
+        try d.priceLone();
         std.log.info("inkling2 CUDA DFlash2: loaded {s} (layers={d}, block={d}, top_k={d}, block_ms={d:.2})", .{ dir, c.layers, c.block, c.top_k, d.step_ms * @as(f64, @floatFromInt(c.block - 1)) });
         return d;
     }
@@ -263,6 +266,13 @@ pub const Drafter = struct {
         d.hold = .{.{ .streams = 1, .depth = d.config.block - 1, .ms = full }};
         d.n_shared = n;
         std.log.info("inkling2 CUDA DFlash2: a held block {d:.2} ms at position 0, {d:.2} at a full window; two {d:.2}", .{ near, full, two });
+    }
+
+    /// A lone round's verify forward by rows 1 .. block on one slot: the depth rule prices lone depths from it.
+    fn priceLone(d: *Drafter) !void {
+        var timed: [round_costs.widths.len]lanes.config.Cost = undefined;
+        const n = try round_costs.time(@constCast(d.target), d.target_kernels, d.s, d.io, 1, d.config.block, &timed);
+        d.n_lone = round_costs.chainCosts(timed[0..n], round_costs.slotRows(d.config.block, d.target.context), &d.lone);
     }
 
     /// `k` serial held blocks at `anchor` as `holdFn` runs them (block, sync, download each), fastest of three.
@@ -316,7 +326,7 @@ pub const Drafter = struct {
         // shared rounds draft only where the target's timed rows and one serial block a held stream pay; untimed: plain
         const timed = d.n_shared > 0;
         const depth = d.config.block - 1;
-        return .{ .fixed_block = true, .zero_streams = true, .limit_shared_drafts = true, .depth = depth, .step_ms = d.step_ms, .prior = draft_prior[0..depth], .plain_guard = false, .shared_heads = timed, .copy_first = true, .stream_bytes = @intCast(streamBytesFor(d.config.layers)), .shared_costs = d.shared[0..d.n_shared], .hold_costs = if (timed) &d.hold else &.{} };
+        return .{ .fixed_block = true, .zero_streams = true, .limit_shared_drafts = true, .depth = depth, .step_ms = d.step_ms, .prior = draft_prior[0..depth], .plain_guard = false, .shared_heads = timed, .copy_first = true, .stream_bytes = @intCast(streamBytesFor(d.config.layers)), .window_costs = d.lone[0..d.n_lone], .shared_costs = d.shared[0..d.n_shared], .hold_costs = if (timed) &d.hold else &.{} };
     }
 
     fn openFn(ptr: *anyopaque, stream: *Stream) anyerror!void {

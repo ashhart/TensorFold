@@ -177,7 +177,8 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const is_metal4 = if (@hasDecl(P, "isMetal4")) platform.isMetal4() else false;
                 const wide_prefill = (comptime E.Gpu.kind == .metal) and is_metal4 and c.experts > 0 and c.quant.mode == .exl3 and !uses_tfp6;
                 const metal_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, 0 };
-                const pw_start: usize = if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
+                const pw_memory: usize = if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
+                const pw_start = if (wide_prefill) @max(pw_memory, try @import("prefill_invariant.zig").windowStart(a, io, &metal_pw)) else pw_memory;
                 const wide_decisions = decision_bytes > 0 and E.Gpu.kind == .cuda and c.quant.mode == .bf16 and (o.loops orelse 1) == 1;
                 const prefill_candidates: []const usize = if (wide_prefill) metal_pw[pw_start..] else if (wide_decisions) decisionWindows(uses_tfp6) else &.{0};
                 var opened = false;

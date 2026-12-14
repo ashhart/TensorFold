@@ -252,7 +252,7 @@ pub const DualRewindEngine = struct {
         m.tape_capture = true;
         defer m.tape_capture = prev_tc;
 
-        const cap = @min(chunk_size, m.max_rows);
+        const cap = @min(chunk_size, m.verify_rows);
         var offset: usize = 0;
         var next_tok: u32 = 0;
         while (offset < tokens.len) {
