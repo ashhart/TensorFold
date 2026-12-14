@@ -11,8 +11,9 @@ pub const Group = struct {
     tile: cuda.experts_tile.Tile,
     b32: cuda.experts32.Nvfp4b32Experts,
     b32nz: cuda.experts32.Nvfp4b32Experts, // NVFP4_NZ5's entries
-    entries: [kinds.len + 3]fact.Experts, // every kind, then the K32 tile's up, down and control
+    entries: [entry_kinds.len]fact.Experts,
     const kinds = std.enums.values(fact.Kind);
+    const entry_kinds = kinds ++ [_]fact.Kind{ .up, .down, .control };
     pub fn create(a: std.mem.Allocator, gpu: check.Gpu, stream: cuda.Stream, sms: usize, router: cuda.grouped.Router, kernels: *std.ArrayList(core.contract.gates.Kernel)) !*Group {
         const self = try a.create(Group);
         errdefer a.destroy(self);
@@ -27,10 +28,22 @@ pub const Group = struct {
         errdefer self.b32.unload();
         self.b32nz = try cuda.experts32.Nvfp4b32Experts.load(gpu.d, sms, .nz5);
         errdefer self.b32nz.unload();
-        for (&self.entries, 0..) |*x, i| x.* = .{ .rig = .{ .gpu = gpu, .s = stream }, .kind = if (i < kinds.len) kinds[i] else kinds[i - kinds.len], .k = &self.four, .k1 = &self.one, .k32 = &self.b32, .k32nz = &self.b32nz, .tile = if (i >= kinds.len) &self.tile else null, .router = router };
+        self.initEntries(gpu, stream, router);
         errdefer for (&self.entries) |*x| x.deinit();
         for (&self.entries) |*x| try kernels.append(a, try x.kernel());
         return self;
+    }
+    fn initEntries(self: *Group, gpu: check.Gpu, stream: cuda.Stream, router: cuda.grouped.Router) void {
+        for (&self.entries, entry_kinds, 0..) |*x, kind, i| x.* = .{
+            .rig = .{ .gpu = gpu, .s = stream },
+            .kind = kind,
+            .k = &self.four,
+            .k1 = &self.one,
+            .k32 = &self.b32,
+            .k32nz = &self.b32nz,
+            .tile = if (i >= kinds.len) &self.tile else null,
+            .router = router,
+        };
     }
     pub fn destroy(self: *Group) void {
         for (&self.entries) |*x| x.deinit();
@@ -42,3 +55,18 @@ pub const Group = struct {
         self.a.destroy(self);
     }
 };
+
+test "nvfp4 K32 registers gate-up, down and a shape control after all FACT kinds" {
+    var group: Group = undefined;
+    group.initEntries(undefined, undefined, undefined);
+    for (group.entries[0..Group.kinds.len], Group.kinds) |*entry, kind| {
+        try std.testing.expectEqual(kind, entry.kind);
+        try std.testing.expect(entry.tile == null);
+    }
+    for (group.entries[Group.kinds.len..], [_]fact.Kind{ .up, .down, .control }) |*entry, kind| {
+        try std.testing.expect(entry.tile == &group.tile);
+        try std.testing.expectEqual(kind, entry.kind);
+        const kernel = try entry.kernel();
+        try std.testing.expect(if (kind == .control) kernel.control == .shapes else kernel.control == null);
+    }
+}
