@@ -1,6 +1,7 @@
 //! Small model helpers: the vision-embedding splice kernel, a transfer barrier and buffer zeroing.
 const model = @import("model.zig");
 const gpu = @import("gpu.zig");
+const dma = @import("gpu_dma_lifetime.zig");
 const spv = @import("spv.zig");
 const std = @import("std");
 const vk = @import("vk.zig");
@@ -87,6 +88,7 @@ pub fn zeroBuffers(a: std.mem.Allocator, ctx: *gpu.Context, bufs: []const Buffer
     }
 
     if (need_gpu_fill) {
+        try dma.reserveWhere(ctx, bufs, gpuFilled);
         const cb = ctx.beginCommandBuffer();
         if (cb.failed) return error.SubmitFailed;
         var recorded = false;
@@ -99,7 +101,11 @@ pub fn zeroBuffers(a: std.mem.Allocator, ctx: *gpu.Context, bufs: []const Buffer
             } else need_fallback = true;
         }
         if (recorded) {
-            try cb.commit();
+            cb.commit() catch |err| {
+                if (ctx.uncertain_submission) dma.submittedWhere(ctx, bufs, gpuFilled);
+                return err;
+            };
+            dma.submittedWhere(ctx, bufs, gpuFilled);
             try ctx.waitIdle();
         }
     }
@@ -130,6 +136,11 @@ pub fn zeroBuffers(a: std.mem.Allocator, ctx: *gpu.Context, bufs: []const Buffer
             }
         }
     }
+}
+
+/// The reset buffers the batch fills on the device; these stay owned until their fill is confirmed complete.
+fn gpuFilled(buf: Buffer) bool {
+    return buf.len > 0 and !(buf.ptr != null and buf.coherent) and (buf.len & 3) == 0;
 }
 
 pub fn zeroBuffer(a: std.mem.Allocator, ctx: *gpu.Context, buf: Buffer) !void {
