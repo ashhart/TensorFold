@@ -258,4 +258,5 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | qwen35 | `TF_SLIDE_POCKET_KEY` | Learning/pocket identity key, not a serving execution selector. |
 | qwen35 | `TF_STAGE_RANK` | Starts this process as one rank of a stage ring (RFC #2005); the ring's tokens equal one engine's, and unset keeps one engine as before. |
 | qwen35 | `TF_TIMING` | Wall-clock timing and logging only; no execution-path or model semantics selector. |
+| qwen35 | `TF_TP_RECURRENT_PLE_DIGEST` | Opt-in TP recurrent-state and PLE digest verification switch (default 0; live serving refuses 1); no kernel or execution-path selector. |
 | qwen35 | `TF_X_DRAFT_CACHE_DIR` | Optional directory override for the CUDA drafter quant cache, not an execution-path selector. |

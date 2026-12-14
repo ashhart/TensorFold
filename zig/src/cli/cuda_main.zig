@@ -206,6 +206,10 @@ pub fn main(init: std.process.Init) !u8 {
         std.debug.print("{s}\n", .{why});
         return 2;
     }
+    if (@import("sys").tp_recurrent_ple_digest.liveRefusal(init.environ_map.get("TF_TP_RECURRENT_PLE_DIGEST"))) |why| {
+        std.debug.print("{s}\n", .{why});
+        return 2;
+    }
     const device = try deviceOrdinal(opts.device, init.environ_map.get("TF_CUDA_DEVICE"));
     var driver = try cuda.Driver.open();
     defer driver.close();

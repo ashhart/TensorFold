@@ -501,6 +501,7 @@ pub fn startup(a: std.mem.Allocator, o: api.Open, problem: *[]const u8) !bool {
         problem.* = why;
         return true;
     }
+    if (@import("fsr_options.zig").refuseTpDigest(problem)) return true;
     if (o.fsrRefusal("cuda")) |why| {
         problem.* = why;
         return true;

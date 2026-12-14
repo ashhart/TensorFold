@@ -1,5 +1,14 @@
-//! Native Flash Next residency options at the Metal admission boundary.
+//! Native Flash Next residency options and TP digest boundary guard at native openers.
+pub fn refuseTpDigest(problem: *[]const u8) bool {
+    if (@import("sys").tp_recurrent_ple_digest.liveRefusalProcess()) |why| {
+        problem.* = why;
+        return true;
+    }
+    return false;
+}
+
 pub fn refuse(o: anytype, problem: *[]const u8) bool {
+    if (refuseTpDigest(problem)) return true;
     if (o.fsrRefusal("metal")) |why| {
         problem.* = why;
         return true;
