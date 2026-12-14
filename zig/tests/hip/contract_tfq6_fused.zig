@@ -11,7 +11,7 @@ pub const Scratch = struct {
     down: hip.tfq6.FusedDownScratch = undefined,
 };
 
-// Shapes describe gate/up. Down reverses n and k. Keep each strip intact across the 64-row LDS tile edge.
+// Shapes describe gate/up. Down reverses n and k. Keep each strip intact across both LDS tile sizes.
 const shapes = [_]c.Shape{
     .{ .rows = 8, .n = 128, .k = 256 },
     .{ .rows = 65, .n = 256, .k = 128 },
@@ -23,8 +23,10 @@ const shapes = [_]c.Shape{
     .{ .rows = 33, .n = 256, .k = 128 },
     .{ .rows = 63, .n = 128, .k = 256 },
     .{ .rows = 64, .n = 128, .k = 512 },
+    .{ .rows = 97, .n = 256, .k = 128 },
     .{ .rows = 127, .n = 256, .k = 128 },
     .{ .rows = 128, .n = 512, .k = 2048 },
+    .{ .rows = 129, .n = 128, .k = 256 },
 };
 
 const vt: g.VTable = blk: {
