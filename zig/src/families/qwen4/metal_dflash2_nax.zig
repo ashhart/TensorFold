@@ -301,6 +301,8 @@ pub fn Quant(comptime M: type) type {
                 enc.dispatchGroups(M.Size.of(mat.n, 1, 1), M.Size.of(128, 1, 1));
             } else if (x.rows == 1) {
                 enc.dispatchGroups(M.Size.of((@as(usize, mat.n) + 7) / 8, 1, 1), M.Size.of(128, 1, 1));
+            } else if (mat.n >= 2560 and p.maxThreads() >= 128) {
+                enc.dispatchGroups(M.Size.of((@as(usize, mat.n) + 3) / 4, 1, 1), M.Size.of(128, 1, 1));
             } else {
                 enc.dispatchGroups(M.Size.of((@as(usize, mat.n) + 1) / 2, 1, 1), M.Size.of(64, 1, 1));
             }

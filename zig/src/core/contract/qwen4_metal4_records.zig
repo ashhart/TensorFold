@@ -197,7 +197,7 @@ const q8_proj = blk: {
     out[at] = .{ .name = "qwen4-native q8 qwen4_q8_hc_up_r1", .threads = 128, .reserved = 128, .tg_memory = 0 };
     at += 1;
     for (up_rows) |tag| {
-        out[at] = .{ .name = "qwen4-native q8 qwen4_q8_hc_up_r" ++ tag, .threads = 64, .reserved = 64, .tg_memory = 0 };
+        out[at] = .{ .name = "qwen4-native q8 qwen4_q8_hc_up_r" ++ tag, .threads = 128, .reserved = 128, .tg_memory = 0 };
         at += 1;
     }
     if (at != out.len) @compileError("q8_proj record count mismatch");
