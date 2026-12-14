@@ -76,6 +76,19 @@ pub const Forms = struct {
     }
 };
 
+pub const v165_late_roll_v4_env = "TF_THOR_V165_LATE_ROLL_V4";
+
+pub fn v165LateRollV4For(raw: ?[]const u8) bool {
+    const s = raw orelse return false;
+    const t = std.mem.trim(u8, s, " \t\r\n");
+    return std.mem.eql(u8, t, "1") or std.ascii.eqlIgnoreCase(t, "true") or std.ascii.eqlIgnoreCase(t, "on");
+}
+
+fn v165LateRollV4Enabled() bool {
+    const raw = if (std.c.getenv(v165_late_roll_v4_env)) |v| std.mem.span(v) else null;
+    return v165LateRollV4For(raw);
+}
+
 fn currentSmCount(d: *const cuda.Driver) !c_int {
     var device: cuda.abi.Device = 0;
     try d.check(d.api.cuCtxGetDevice(&device), "cuCtxGetDevice");
@@ -236,7 +249,14 @@ pub const Kernels = struct {
         k.lanes_chain = try k.batch.function("fn_gdn_lanes_chain" ++ gdn_sfx);
         k.lanes_shift = try k.batch.function("fn_gdn_lanes_shift" ++ gdn_sfx);
         k.late_roll = try k.batch.function("fn_late_roll");
-        k.late_roll_lanes = k.batch.function("fn_late_roll_lanes") catch null;
+        const use_late_roll_v4 = v165LateRollV4Enabled();
+        k.late_roll_lanes = if (use_late_roll_v4) blk: {
+            if (k.batch.function("fn_late_roll_lanes_v165")) |f| {
+                std.log.info("batched rollback: uint4 vectorized fn_late_roll_lanes_v165 ({s}=1)", .{v165_late_roll_v4_env});
+                break :blk f;
+            } else |_| {}
+            break :blk k.batch.function("fn_late_roll_lanes") catch null;
+        } else k.batch.function("fn_late_roll_lanes") catch null;
         k.thor_select = try thor_select.ThorSelect.load(d);
         errdefer if (k.thor_select) |*t| t.unload();
         if (k.thor_select != null) std.log.info("prompt QSA selection: thor radix select from {d} rows (cc 11.0 default; {s}=0 keeps fn_qsa_select)", .{ thor_select.min_rows, thor_select.env });
@@ -439,6 +459,20 @@ test "Flash Next expert caps: SM count follows the current context" {
     try std.testing.expectEqual(@as(c_int, 73), sms);
     try std.testing.expectEqual(@as(cuda.abi.Device, 7), caps_attribute_device.?);
     try std.testing.expectEqual(@as(usize, 0), caps_ordinal_zero_queries);
+}
+
+test "V16.5 TF_THOR_V165_LATE_ROLL_V4 env parsing defaults OFF and accepts 1/true/on" {
+    const t = std.testing;
+    try t.expect(!v165LateRollV4For(null));
+    try t.expect(!v165LateRollV4For(""));
+    try t.expect(!v165LateRollV4For("0"));
+    try t.expect(!v165LateRollV4For("false"));
+    try t.expect(!v165LateRollV4For("off"));
+    try t.expect(v165LateRollV4For("1"));
+    try t.expect(v165LateRollV4For("true"));
+    try t.expect(v165LateRollV4For("TRUE"));
+    try t.expect(v165LateRollV4For("on"));
+    try t.expect(v165LateRollV4For(" 1 \n"));
 }
 
 test {

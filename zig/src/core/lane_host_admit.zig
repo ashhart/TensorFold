@@ -105,14 +105,31 @@ pub fn ageFromEnv() i96 {
     return @as(i96, ms) * std.time.ns_per_ms;
 }
 
+/// Whether a queued job is a foreground decode request eligible for burst coalescing (`!background and max_tokens > 0`).
+/// Excludes background `warmNext` (`background = true, max_tokens = 0`) and prompt-only/warm (`max_tokens = 0`) jobs.
+pub fn isForegroundCoalesceJob(job: *const Job) bool {
+    return !job.request.background and job.request.max_tokens > 0;
+}
+
+/// Count foreground decode jobs (`!background and max_tokens > 0`) currently queued; the caller holds `h.mutex`.
+pub fn foregroundQueuedCount(h: *const LaneHost) usize {
+    var count: usize = 0;
+    for (h.queued.items) |job| {
+        if (isForegroundCoalesceJob(job)) count += 1;
+    }
+    return count;
+}
+
 /// Whether to admit several at once: prompts batch (beside chunked fills up to many_rows), two wait, two lanes free.
 pub fn batches(h: *LaneHost) bool {
     if (!h.core.batchesPrompts()) return false;
     if (h.core.fills() and h.core.backend.vtable.many_rows == 0) return false;
+    const fg_only = v165AdmitFgDebounceEnabled();
     h.lock();
     defer h.unlock();
     const lanes_now = @min(h.info_.lanes, h.memory_lanes orelse h.info_.lanes);
-    return h.queued.items.len >= 2 and lanes_now -| h.admitted.items.len >= 2;
+    const queued_n = if (fg_only) foregroundQueuedCount(h) else h.queued.items.len;
+    return queued_n >= 2 and lanes_now -| h.admitted.items.len >= 2;
 }
 
 /// V16.3 opt-in true batched `PREFILL_MANY` admission & immediate fallback delivery (`TF_THOR_V163_PREFILL_MANY=1`, default OFF).
@@ -168,6 +185,98 @@ pub fn coalesceBurst(h: *LaneHost, limit: usize, coalesce_ms: u32) void {
     }
 }
 
+/// V16.5: Foreground-only sliding idle-debounce burst coalescing (`TF_THOR_V165_ADMIT_FG_DEBOUNCE=1`, default OFF = exact V16.4).
+/// Fixes two V16.4 `batches()` / `coalesceBurst()` bugs:
+/// 1) Counts ONLY foreground decode jobs (`!background and max_tokens > 0`), so finishing-stream `warmNext` jobs
+///    (`background = true, max_tokens = 0`) never trigger batch coalescing or sleep.
+/// 2) NEVER sleeps when `h.core.activeCount() > 0` (coalesces only when GPU is idle at wave intake), and replaces
+///    fixed-window sleep with a sliding idle-debounce (`TF_THOR_V165_DEBOUNCE_IDLE_MS`, default 3 ms, clamped 1..20)
+///    capped at `TF_THOR_V165_DEBOUNCE_MAX_MS` (default 15 ms, clamped 1..50).
+/// HARD INVARIANT: `fg_queued <= 1` (including solo C1 & Voice Warm KV) ALWAYS returns in 0.000 ms with zero sleep.
+pub const v165_admit_fg_debounce_env = "TF_THOR_V165_ADMIT_FG_DEBOUNCE";
+pub const v165_debounce_idle_ms_env = "TF_THOR_V165_DEBOUNCE_IDLE_MS";
+pub const v165_debounce_max_ms_env = "TF_THOR_V165_DEBOUNCE_MAX_MS";
+pub const default_debounce_idle_ms: u32 = 3;
+pub const min_debounce_idle_ms: u32 = 1;
+pub const max_debounce_idle_ms: u32 = 20;
+pub const default_debounce_max_ms: u32 = 15;
+pub const min_debounce_max_ms: u32 = 1;
+pub const max_debounce_max_ms: u32 = 50;
+
+pub fn v165AdmitFgDebounceEnabledFor(raw: ?[]const u8) bool {
+    const s = raw orelse return false;
+    const t = std.mem.trim(u8, s, " \t\r\n");
+    return std.mem.eql(u8, t, "1") or std.ascii.eqlIgnoreCase(t, "true") or std.ascii.eqlIgnoreCase(t, "on");
+}
+
+pub fn v165AdmitFgDebounceEnabled() bool {
+    const raw = if (std.c.getenv(v165_admit_fg_debounce_env)) |p| std.mem.span(p) else null;
+    return v165AdmitFgDebounceEnabledFor(raw);
+}
+
+fn parseClampedDebounceMs(raw: ?[]const u8, default_ms: u32, min_ms: u32, max_ms: u32) u32 {
+    const s = raw orelse return default_ms;
+    const t = std.mem.trim(u8, s, " \t\r\n");
+    if (t.len == 0) return default_ms;
+    const v = std.fmt.parseInt(u32, t, 10) catch return default_ms;
+    return std.math.clamp(v, min_ms, max_ms);
+}
+
+pub fn v165DebounceIdleMsFor(raw: ?[]const u8) u32 {
+    return parseClampedDebounceMs(raw, default_debounce_idle_ms, min_debounce_idle_ms, max_debounce_idle_ms);
+}
+
+pub fn v165DebounceIdleMs() u32 {
+    const raw = if (std.c.getenv(v165_debounce_idle_ms_env)) |p| std.mem.span(p) else null;
+    return v165DebounceIdleMsFor(raw);
+}
+
+pub fn v165DebounceMaxMsFor(raw: ?[]const u8) u32 {
+    return parseClampedDebounceMs(raw, default_debounce_max_ms, min_debounce_max_ms, max_debounce_max_ms);
+}
+
+pub fn v165DebounceMaxMs() u32 {
+    const raw = if (std.c.getenv(v165_debounce_max_ms_env)) |p| std.mem.span(p) else null;
+    return v165DebounceMaxMsFor(raw);
+}
+
+/// Sliding idle-debounce condvar wait inside `many(h)` at wave intake (`activeCount() == 0` and `2 <= fg_queued < target`).
+/// Guaranteed 0.000 ms wait when `idle_ms == 0`, `max_ms == 0`, `activeCount() > 0`, `filling.len > 0`,
+/// `fg_queued <= 1`, `fg_queued >= target`, or `closing`.
+/// Background wakeups do NOT extend the idle window; returns immediately once `fg_queued >= target`.
+pub fn coalesceBurstDebounce(h: *LaneHost, limit: usize, idle_ms: u32, max_ms: u32) void {
+    if (idle_ms == 0 or max_ms == 0) return;
+    h.lock();
+    defer h.unlock();
+    if (h.closing.load(.acquire) or h.core.activeCount() > 0 or h.filling.items.len > 0) return;
+    const lanes_now = @min(h.info_.lanes, h.memory_lanes orelse h.info_.lanes);
+    const target = @min(limit, lanes_now -| h.admitted.items.len);
+    var last_fg = foregroundQueuedCount(h);
+    if (last_fg < 2 or last_fg >= target) return;
+    const idle_ns: i96 = @as(i96, idle_ms) * std.time.ns_per_ms;
+    const max_ns: i96 = @as(i96, max_ms) * std.time.ns_per_ms;
+    const start_ns: i96 = std.Io.Clock.awake.now(h.io).toNanoseconds();
+    const hard_deadline_ns: i96 = start_ns + max_ns;
+    var idle_deadline_ns: i96 = @min(hard_deadline_ns, start_ns + idle_ns);
+    while (true) {
+        if (h.closing.load(.acquire) or h.core.activeCount() > 0 or h.filling.items.len > 0) break;
+        const fg_now = foregroundQueuedCount(h);
+        if (fg_now < 2 or fg_now >= target) break;
+        const now_ns = std.Io.Clock.awake.now(h.io).toNanoseconds();
+        if (fg_now > last_fg) {
+            last_fg = fg_now;
+            idle_deadline_ns = @min(hard_deadline_ns, now_ns + idle_ns);
+        } else if (fg_now < last_fg) {
+            last_fg = fg_now;
+        }
+        const rem_ns = @min(idle_deadline_ns, hard_deadline_ns) - now_ns;
+        if (rem_ns <= 0) break;
+        h.wake.waitTimeout(h.io, &h.mutex, .{ .duration = .{ .raw = .{ .nanoseconds = rem_ns }, .clock = .awake } }) catch |err| {
+            if (err != error.Timeout) break;
+        };
+    }
+}
+
 /// Under default OFF, only filter via `batchable` when `fills()` is true (legacy).
 /// Under TF_THOR_V163_PREFILL_MANY=1, also filter via `batchable` when `!fills()` and `many_rows > 0`
 /// (e.g. FlashNext + external drafter where `Drafted.backend()` disables `prefill_step` while forwarding `many_rows`),
@@ -181,12 +290,25 @@ pub fn many(h: *LaneHost) bool {
     var jobs: [lanes.Engine.max_together_v15]*Job = undefined;
     var began: [lanes.Engine.max_together_v15]i96 = undefined;
     const limit = @min(jobs.len, lanes.Engine.maxTogether());
-    coalesceBurst(h, limit, burstCoalesceMs());
+    const v165_fg_debounce = v165AdmitFgDebounceEnabled();
+    if (v165_fg_debounce) {
+        coalesceBurstDebounce(h, limit, v165DebounceIdleMs(), v165DebounceMaxMs());
+    } else {
+        coalesceBurst(h, limit, burstCoalesceMs());
+    }
     const v163_many = v163PrefillManyEnabled();
     const check_batchable = shouldCheckBatchable(h.core.fills(), h.core.backend.vtable.many_rows, v163_many);
     var n: usize = 0;
     var took = false;
     while (n < limit) {
+        // Under V16.5, once foreground jobs are collected for `addStreams`, do not pull trailing background
+        // `warmNext` jobs before launching the foreground batch (avoids blocking on `warm_quiet` while activeCount == 0).
+        if (v165_fg_debounce and n > 0) {
+            h.lock();
+            const fg_left = foregroundQueuedCount(h);
+            h.unlock();
+            if (fg_left == 0) break;
+        }
         const job = switch (h.takeJob()) {
             .none => break,
             .failed => {
@@ -941,4 +1063,357 @@ test "V16.4-L3c TF_THOR_V164_BURST_COALESCE_MS keeps queued==1 at 0 ms wait and 
     try t.expectEqual(@as(usize, 1), rec.many_calls);
     try t.expectEqual(@as(usize, 4), rec.many_batch_len); // 2 initial + 2 arrived coalesced into ONE pass!
     try t.expect(burst_ms < 60); // woke early on target=4 instead of waiting full 80 ms!
+}
+
+test "V16.5 TF_THOR_V165_ADMIT_FG_DEBOUNCE ignores background/warm jobs, never sleeps when active or fg<=1, and debounces staggered bursts" {
+    const a = std.testing.allocator;
+    const t = std.testing;
+    const env = @import("sys").env;
+    const api = @import("engine_api.zig");
+    const ends = @import("lane_host_end.zig");
+
+    // 1. Parser invariance + defaults + clamping
+    for ([_]?[]const u8{ null, "", "   ", "0", "false", "off", "abc" }) |raw| {
+        try t.expect(!v165AdmitFgDebounceEnabledFor(raw));
+    }
+    for ([_]?[]const u8{ "1", " 1\n", "true", "TRUE", "on", "ON" }) |raw| {
+        try t.expect(v165AdmitFgDebounceEnabledFor(raw));
+    }
+    for ([_]?[]const u8{ null, "", "   ", "abc", "-1" }) |raw| {
+        try t.expectEqual(default_debounce_idle_ms, v165DebounceIdleMsFor(raw));
+        try t.expectEqual(default_debounce_max_ms, v165DebounceMaxMsFor(raw));
+    }
+    try t.expectEqual(min_debounce_idle_ms, v165DebounceIdleMsFor("0"));
+    try t.expectEqual(@as(u32, 1), v165DebounceIdleMsFor("1"));
+    try t.expectEqual(@as(u32, 7), v165DebounceIdleMsFor(" 7 \n"));
+    try t.expectEqual(max_debounce_idle_ms, v165DebounceIdleMsFor("20"));
+    try t.expectEqual(max_debounce_idle_ms, v165DebounceIdleMsFor("999"));
+    try t.expectEqual(min_debounce_max_ms, v165DebounceMaxMsFor("0"));
+    try t.expectEqual(@as(u32, 1), v165DebounceMaxMsFor("1"));
+    try t.expectEqual(@as(u32, 25), v165DebounceMaxMsFor(" 25 "));
+    try t.expectEqual(max_debounce_max_ms, v165DebounceMaxMsFor("50"));
+    try t.expectEqual(max_debounce_max_ms, v165DebounceMaxMsFor("500"));
+
+    // Save/restore all touched env vars so tests stay isolated.
+    const env_names = [_][*:0]const u8{
+        v165_admit_fg_debounce_env,
+        v165_debounce_idle_ms_env,
+        v165_debounce_max_ms_env,
+        v164_burst_coalesce_ms_env,
+    };
+    var saved_envs: [env_names.len]?[:0]u8 = @splat(null);
+    defer {
+        for (env_names, saved_envs) |name, old| {
+            if (old) |v| {
+                _ = env.setenv(name, v.ptr, 1);
+                a.free(v);
+            } else _ = env.unsetenv(name);
+        }
+    }
+    for (env_names, 0..) |name, i| {
+        if (std.c.getenv(name)) |v| saved_envs[i] = try a.dupeSentinel(u8, std.mem.span(v), 0);
+    }
+
+    const Rec = struct {
+        const Self = @This();
+        target: lanes.fake.Fake = .{ .gpa = std.testing.allocator },
+        table: lanes.backend.Backend.VTable = undefined,
+        many_calls: usize = 0,
+        many_batch_len: usize = 0,
+        solo_prefills: usize = 0,
+
+        fn backend(r: *Self) lanes.backend.Backend {
+            r.table = r.target.batched().vtable.*;
+            r.table.prefill = prefillOne;
+            r.table.prefill_many = prefillMany;
+            return .{ .ptr = &r.target, .vtable = &r.table };
+        }
+        fn of(ptr: *anyopaque) *Self {
+            const f: *lanes.fake.Fake = @ptrCast(@alignCast(ptr));
+            return @fieldParentPtr("target", f);
+        }
+        fn prefillOne(ptr: *anyopaque, s: *lanes.Stream) anyerror!void {
+            const r = of(ptr);
+            r.solo_prefills += 1;
+            return r.target.batched().vtable.prefill(ptr, s);
+        }
+        fn prefillMany(ptr: *anyopaque, ss: []const *lanes.Stream) anyerror!bool {
+            const r = of(ptr);
+            r.many_calls += 1;
+            r.many_batch_len = ss.len;
+            return r.target.batched().vtable.prefill_many.?(ptr, ss);
+        }
+    };
+
+    try t.expectEqual(@as(c_int, 0), env.setenv(v165_admit_fg_debounce_env, "1", 1));
+    // Deliberately keep V16.4 burst coalesce set high to prove V16.5 supersedes it cleanly.
+    try t.expectEqual(@as(c_int, 0), env.setenv(v164_burst_coalesce_ms_env, "80", 1));
+    try t.expectEqual(@as(c_int, 0), env.setenv(v165_debounce_idle_ms_env, "20", 1));
+    try t.expectEqual(@as(c_int, 0), env.setenv(v165_debounce_max_ms_env, "50", 1));
+
+    const p1 = [_]u32{ 1, 2, 3, 4 };
+    const req_fg: api.Request = .{ .prompt = &p1, .max_tokens = 4 };
+    const req_warm: api.Request = .{ .prompt = &p1, .max_tokens = 0, .background = true };
+    const req_zero: api.Request = .{ .prompt = &p1, .max_tokens = 0, .background = false };
+    const req_bg: api.Request = .{ .prompt = &p1, .max_tokens = 4, .background = true };
+
+    // 2. Background / max_tokens==0 jobs NEVER trigger batches() or sleep even when queued >= 2.
+    {
+        var rec: Rec = .{};
+        defer rec.target.deinit();
+        var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .hidden_rows = true }, 8, 0);
+        defer cfg.deinit(a);
+        var clock: lanes.fake.FixedClock = .{};
+        var core = lanes.Engine.init(a, &cfg, rec.backend(), clock.clock());
+        defer core.deinit();
+        var h = LaneHost.init(a, t.io, &core, .{ .lanes = 8 });
+        defer {
+            h.queued.clearRetainingCapacity();
+            ends.closeAll(&h);
+            h.stop();
+        }
+
+        var w0 = testJob(&h, &req_warm, 1);
+        var w1 = testJob(&h, &req_warm, 2);
+        var z0 = testJob(&h, &req_zero, 3);
+        var b0 = testJob(&h, &req_bg, 4);
+        try h.queued.appendSlice(a, &.{ &w0, &w1, &z0, &b0 });
+
+        try t.expectEqual(@as(usize, 0), foregroundQueuedCount(&h));
+        try t.expect(!batches(&h));
+        const t0 = std.Io.Clock.awake.now(t.io).toNanoseconds();
+        coalesceBurstDebounce(&h, 16, 80, 120);
+        const dt_ms = @divTrunc(std.Io.Clock.awake.now(t.io).toNanoseconds() - t0, std.time.ns_per_ms);
+        try t.expect(dt_ms < 25);
+
+        // 3. HARD INVARIANT: fg_queued == 1 (even alongside 4 warm/background jobs) NEVER sleeps!
+        var fg_solo = testJob(&h, &req_fg, 5);
+        try h.queued.insert(a, 0, &fg_solo);
+        try t.expectEqual(@as(usize, 1), foregroundQueuedCount(&h));
+        try t.expect(!batches(&h));
+        const t1 = std.Io.Clock.awake.now(t.io).toNanoseconds();
+        coalesceBurstDebounce(&h, 16, 80, 120);
+        const dt_solo_ms = @divTrunc(std.Io.Clock.awake.now(t.io).toNanoseconds() - t1, std.time.ns_per_ms);
+        try t.expect(dt_solo_ms < 25);
+    }
+
+    // 4. activeCount() > 0 NEVER sleeps even when fg_queued >= 2 (still batches wave-2 via prefill_many immediately!).
+    {
+        var rec: Rec = .{};
+        defer rec.target.deinit();
+        var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .hidden_rows = true }, 8, 0);
+        defer cfg.deinit(a);
+        var clock: lanes.fake.FixedClock = .{};
+        var core = lanes.Engine.init(a, &cfg, rec.backend(), clock.clock());
+        defer core.deinit();
+        var h = LaneHost.init(a, t.io, &core, .{ .lanes = 8 });
+        defer {
+            ends.closeAll(&h);
+            h.stop();
+        }
+
+        // Admit 1 solo foreground job so core.activeCount() == 1.
+        const j0 = try a.create(Job);
+        j0.* = .{ .host = &h, .id = 1, .request = &req_fg, .sink = .{ .ctx = &rec, .event = testEvent }, .submitted = 1 };
+        try h.queued.append(a, j0);
+        try t.expect(!batches(&h));
+        try t.expect(h.admitOne());
+        try t.expectEqual(@as(usize, 1), core.activeCount());
+        try t.expectEqual(@as(usize, 1), rec.solo_prefills);
+
+        // Queue 2 wave-2 foreground jobs while activeCount() == 1 (7 free lanes left):
+        // batches() is true so they still prefill_many together, but debounce MUST return in 0 ms (no 20-50 ms sleep)!
+        for (0..2) |i| {
+            const jw = try a.create(Job);
+            jw.* = .{ .host = &h, .id = @intCast(i + 2), .request = &req_fg, .sink = .{ .ctx = &rec, .event = testEvent }, .submitted = 2 };
+            try h.queued.append(a, jw);
+        }
+        try t.expect(batches(&h));
+        const t0 = std.Io.Clock.awake.now(t.io).toNanoseconds();
+        coalesceBurstDebounce(&h, 16, 80, 120);
+        try t.expect(h.admitOne());
+        const dt_ms = @divTrunc(std.Io.Clock.awake.now(t.io).toNanoseconds() - t0, std.time.ns_per_ms);
+        try t.expect(dt_ms < 15);
+        try t.expectEqual(@as(usize, 1), rec.many_calls);
+        try t.expectEqual(@as(usize, 2), rec.many_batch_len);
+    }
+
+    // 5. Sliding idle-debounce coalesces staggered arrivals (2 + 1 + 1 + 1 = 5) within idle_ms into ONE prefill_many,
+    // and ignores trailing warmNext jobs without stalling on warm_quiet.
+    {
+        try t.expectEqual(@as(c_int, 0), env.setenv(v165_debounce_idle_ms_env, "16", 1));
+        try t.expectEqual(@as(c_int, 0), env.setenv(v165_debounce_max_ms_env, "50", 1));
+
+        var rec: Rec = .{};
+        defer rec.target.deinit();
+        var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .hidden_rows = true }, 8, 0);
+        defer cfg.deinit(a);
+        var clock: lanes.fake.FixedClock = .{};
+        var core = lanes.Engine.init(a, &cfg, rec.backend(), clock.clock());
+        defer core.deinit();
+        var h = LaneHost.init(a, t.io, &core, .{ .lanes = 8 });
+        h.warm_quiet = 30 * std.time.ns_per_s; // proves trailing warmNext never blocks foreground batch
+        defer {
+            ends.closeAll(&h);
+            h.stop();
+        }
+
+        for (0..2) |i| {
+            const jf = try a.create(Job);
+            jf.* = .{ .host = &h, .id = @intCast(i + 1), .request = &req_fg, .sink = .{ .ctx = &rec, .event = testEvent }, .submitted = 1 };
+            try h.queued.append(a, jf);
+        }
+        const trailing_warm = try a.create(Job);
+        trailing_warm.* = .{ .host = &h, .id = 99, .request = &req_warm, .sink = .{ .ctx = &rec, .event = testEvent }, .submitted = 1 };
+        try h.queued.append(a, trailing_warm);
+
+        var staggered: [3]*Job = undefined;
+        for (&staggered, 0..) |*slot, i| {
+            const jf = try a.create(Job);
+            jf.* = .{ .host = &h, .id = @intCast(i + 3), .request = &req_fg, .sink = .{ .ctx = &rec, .event = testEvent }, .submitted = 2 };
+            slot.* = jf;
+        }
+
+        const StaggerProducer = struct {
+            host: *LaneHost,
+            a: std.mem.Allocator,
+            jobs: [3]*Job,
+            fn run(ctx: *@This()) void {
+                for (ctx.jobs) |jf| {
+                    std.Io.sleep(ctx.host.io, .fromMilliseconds(2), .awake) catch {};
+                    ctx.host.lock();
+                    // Insert ahead of background jobs just like LaneHost.submitFn.
+                    var at = ctx.host.queued.items.len;
+                    while (at > 0 and ctx.host.queued.items[at - 1].request.background) at -= 1;
+                    ctx.host.queued.insert(ctx.a, at, jf) catch {};
+                    ctx.host.wake.signal(ctx.host.io);
+                    ctx.host.unlock();
+                }
+            }
+        };
+        var prod: StaggerProducer = .{ .host = &h, .a = a, .jobs = staggered };
+        var th = try std.Thread.spawn(.{}, StaggerProducer.run, .{&prod});
+        defer th.join();
+
+        try t.expect(batches(&h));
+        try t.expect(h.admitOne());
+        try t.expectEqual(@as(usize, 1), rec.many_calls);
+        try t.expectEqual(@as(usize, 5), rec.many_batch_len); // 2 initial + 3 staggered coalesced in ONE pass!
+    }
+
+    // 6. Early exit as soon as fg_queued reaches target/limit (even with large idle_ms/max_ms).
+    {
+        var rec: Rec = .{};
+        defer rec.target.deinit();
+        var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .hidden_rows = true }, 8, 0);
+        defer cfg.deinit(a);
+        var clock: lanes.fake.FixedClock = .{};
+        var core = lanes.Engine.init(a, &cfg, rec.backend(), clock.clock());
+        defer core.deinit();
+        var h = LaneHost.init(a, t.io, &core, .{ .lanes = 4 });
+        defer {
+            h.queued.clearRetainingCapacity();
+            ends.closeAll(&h);
+            h.stop();
+        }
+
+        var j0 = testJob(&h, &req_fg, 1);
+        var j1 = testJob(&h, &req_fg, 2);
+        var j2 = testJob(&h, &req_fg, 3);
+        var j3 = testJob(&h, &req_fg, 4);
+        try h.queued.appendSlice(a, &.{ &j0, &j1 });
+
+        const FillProducer = struct {
+            host: *LaneHost,
+            a: std.mem.Allocator,
+            j2: *Job,
+            j3: *Job,
+            fn run(ctx: *@This()) void {
+                std.Io.sleep(ctx.host.io, .fromMilliseconds(2), .awake) catch {};
+                ctx.host.lock();
+                ctx.host.queued.append(ctx.a, ctx.j2) catch {};
+                ctx.host.queued.append(ctx.a, ctx.j3) catch {};
+                ctx.host.wake.signal(ctx.host.io);
+                ctx.host.unlock();
+            }
+        };
+        var prod: FillProducer = .{ .host = &h, .a = a, .j2 = &j2, .j3 = &j3 };
+        var th = try std.Thread.spawn(.{}, FillProducer.run, .{&prod});
+        defer th.join();
+
+        const t0 = std.Io.Clock.awake.now(t.io).toNanoseconds();
+        coalesceBurstDebounce(&h, 4, 80, 120);
+        const dt_ms = @divTrunc(std.Io.Clock.awake.now(t.io).toNanoseconds() - t0, std.time.ns_per_ms);
+        try t.expectEqual(@as(usize, 4), foregroundQueuedCount(&h));
+        try t.expect(dt_ms < 50); // exited early on target=4 instead of waiting 80-120 ms!
+    }
+
+    // 7. Hard max_ms cap stops waiting even under continuous staggered foreground arrivals, and background wakeups
+    // never extend idle_ms.
+    {
+        var rec: Rec = .{};
+        defer rec.target.deinit();
+        var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .hidden_rows = true }, 8, 0);
+        defer cfg.deinit(a);
+        var clock: lanes.fake.FixedClock = .{};
+        var core = lanes.Engine.init(a, &cfg, rec.backend(), clock.clock());
+        defer core.deinit();
+        var h = LaneHost.init(a, t.io, &core, .{ .lanes = 16 });
+        defer {
+            h.queued.clearRetainingCapacity();
+            ends.closeAll(&h);
+            h.stop();
+        }
+
+        // 7a: Background warmNext wakeups during idle wait do NOT extend idle_deadline_ns.
+        var f0 = testJob(&h, &req_fg, 1);
+        var f1 = testJob(&h, &req_fg, 2);
+        var bg_arrivals = [_]Job{
+            testJob(&h, &req_warm, 3),
+            testJob(&h, &req_warm, 4),
+            testJob(&h, &req_warm, 5),
+        };
+        try h.queued.appendSlice(a, &.{ &f0, &f1 });
+
+        const BgProducer = struct {
+            host: *LaneHost,
+            a: std.mem.Allocator,
+            items: []Job,
+            fn run(ctx: *@This()) void {
+                for (ctx.items) |*jb| {
+                    std.Io.sleep(ctx.host.io, .fromMilliseconds(3), .awake) catch {};
+                    ctx.host.lock();
+                    ctx.host.queued.append(ctx.a, jb) catch {};
+                    ctx.host.wake.signal(ctx.host.io);
+                    ctx.host.unlock();
+                }
+            }
+        };
+        {
+            var bg_prod: BgProducer = .{ .host = &h, .a = a, .items = &bg_arrivals };
+            var th = try std.Thread.spawn(.{}, BgProducer.run, .{&bg_prod});
+            defer th.join();
+            const t0 = std.Io.Clock.awake.now(t.io).toNanoseconds();
+            coalesceBurstDebounce(&h, 16, 8, 80);
+            const dt_ms = @divTrunc(std.Io.Clock.awake.now(t.io).toNanoseconds() - t0, std.time.ns_per_ms);
+            try t.expect(dt_ms < 40); // exited around idle_ms=8 instead of extending to max_ms=80!
+        }
+
+        // 7b: Continuous staggered foreground arrivals still hit hard max_ms cap.
+        h.queued.clearRetainingCapacity();
+        var c0 = testJob(&h, &req_fg, 1);
+        var c1 = testJob(&h, &req_fg, 2);
+        var fg_stream: [6]Job = undefined;
+        for (&fg_stream, 0..) |*jf, i| jf.* = testJob(&h, &req_fg, @intCast(i + 3));
+        try h.queued.appendSlice(a, &.{ &c0, &c1 });
+        {
+            var fg_prod: BgProducer = .{ .host = &h, .a = a, .items = &fg_stream };
+            var th = try std.Thread.spawn(.{}, BgProducer.run, .{&fg_prod});
+            defer th.join();
+            const t0 = std.Io.Clock.awake.now(t.io).toNanoseconds();
+            coalesceBurstDebounce(&h, 16, 40, 15);
+            const dt_ms = @divTrunc(std.Io.Clock.awake.now(t.io).toNanoseconds() - t0, std.time.ns_per_ms);
+            try t.expect(dt_ms < 45); // capped by max_ms=15 despite continuous arrivals and idle_ms=40
+        }
+    }
 }

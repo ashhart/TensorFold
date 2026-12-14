@@ -46,9 +46,18 @@ pub const bm128_variant_names = [3][:0]const u8{ "128", "128c", "128f" };
 pub const shared_bm128_symbol: [:0]const u8 = "tf_qmmf_shared_rht4_128";
 pub const pair_bm128_symbol: [:0]const u8 = "tf_qmmf_rht4_pair_128";
 
+pub const bm128x32_variant_names = [3][:0]const u8{ "128x32", "128x32c", "128x32f" };
+pub const shared_bm128x32_symbol: [:0]const u8 = "tf_qmmf_shared_rht4_128x32";
+pub const pair_bm128x32_symbol: [:0]const u8 = "tf_qmmf_rht4_pair_128x32";
+
 pub fn bm128EntrySymbol(comptime out: q.Out, comptime ci: usize) [:0]const u8 {
     const sfx = if (out == .f32) "f32" else "bf16";
     return "tf_qmmf_rht4_" ++ bm128_variant_names[ci] ++ "_" ++ sfx;
+}
+
+pub fn bm128x32EntrySymbol(comptime out: q.Out, comptime ci: usize) [:0]const u8 {
+    const sfx = if (out == .f32) "f32" else "bf16";
+    return "tf_qmmf_rht4_" ++ bm128x32_variant_names[ci] ++ "_" ++ sfx;
 }
 
 pub const Bm128 = struct {
@@ -63,6 +72,7 @@ pub const Set = struct {
     shared_down: [5]Function,
     pair: [4]Function,
     bm128: ?Bm128 = null,
+    bm128x32: ?Bm128 = null,
     x_rot: DeviceBuffer,
 
     pub fn deinit(self: *Set) void {
@@ -116,6 +126,24 @@ fn loadBm128(l: *const q.Lane) ?Bm128 {
     return .{ .fns = fns, .shared_down = shared_down, .pair = pair };
 }
 
+fn loadBm128x32(l: *const q.Lane) ?Bm128 {
+    if (!q.qmmf2CtaEnabled()) return null;
+    const sm = q.sharedBytes2Cta(.rht4);
+    var fns: [2][3]Function = undefined;
+    inline for (.{ q.Out.bf16, q.Out.f32 }, 0..) |out, oi| {
+        inline for (0..3) |ci| {
+            const f = l.mod.function(bm128x32EntrySymbol(out, ci)) catch return null;
+            f.allowDynamicShared(sm) catch return null;
+            fns[oi][ci] = f;
+        }
+    }
+    const shared_down = l.mod.function(shared_bm128x32_symbol) catch return null;
+    shared_down.allowDynamicShared(sm) catch return null;
+    const pair = l.mod.function(pair_bm128x32_symbol) catch return null;
+    pair.allowDynamicShared(sm) catch return null;
+    return .{ .fns = fns, .shared_down = shared_down, .pair = pair };
+}
+
 /// Load RHT-NVFP4 kernels and allocate L2-resident x_rot scratch only when opt-in RHT4 env flags are enabled.
 pub fn apply(l: *q.Lane, d: *const Driver) void {
     if (!requested()) return;
@@ -145,8 +173,9 @@ pub fn load(l: *const q.Lane, d: *const Driver) !Set {
         try dst.allowDynamicShared(sm);
     }
     const bm128 = loadBm128(l);
+    const bm128x32 = loadBm128x32(l);
     const x_rot = try DeviceBuffer.alloc(d, max_x_rot_bytes);
-    return .{ .xform = xform, .fns = fns, .shared_down = shared_down, .pair = pair, .bm128 = bm128, .x_rot = x_rot };
+    return .{ .xform = xform, .fns = fns, .shared_down = shared_down, .pair = pair, .bm128 = bm128, .bm128x32 = bm128x32, .x_rot = x_rot };
 }
 
 /// PDL-overlapped B=64 RHT on X [m, k] (stride ldx) -> contiguous L2-resident x_rot [m, k].
@@ -192,7 +221,7 @@ pub fn matmulOut(l: q.Lane, s: Stream, x: u64, ldx: usize, m: usize, w: q.Weight
     const row_bytes = @as(usize, w.k) * 2;
     const max_rows_raw = set.x_rot.len / row_bytes;
     if (max_rows_raw == 0) return error.FormatMismatch;
-    const align_rows: usize = if (set.bm128 != null and max_rows_raw >= 128) 128 else 64;
+    const align_rows: usize = if ((set.bm128x32 != null or set.bm128 != null) and max_rows_raw >= 128) 128 else 64;
     const chunk_rows = if (max_rows_raw >= align_rows) (max_rows_raw / align_rows) * align_rows else max_rows_raw;
     const stride_x = if (m == 1) @as(usize, w.k) else ldx;
     const out_elem: usize = if (out == .f32) 4 else 2;
@@ -208,14 +237,15 @@ pub fn matmulOut(l: q.Lane, s: Stream, x: u64, ldx: usize, m: usize, w: q.Weight
 fn matmulOutChunk(l: q.Lane, set: Set, s: Stream, x: u64, ldx: usize, m: usize, w: q.Weight, y: u64, out: q.Out, part: u64) !void {
     try xformX(set, s, x, ldx, m, w.k, false);
     const sk = slices(w);
-    const bm = bucketFor(m, set.bm128 != null);
+    const use_2cta = m > 64 and set.bm128x32 != null;
+    const bm = if (use_2cta) @as(u32, 128) else bucketFor(m, set.bm128 != null);
     const rows_t = (m + bm - 1) / bm;
     const use_reduce = sk > 1 and !l.clusters and part != 0;
     const use_fuse = sk > 1 and !use_reduce;
     const half = use_fuse and bm == 16 and w.n <= 2048;
-    const cols: usize = if (half) 32 else 64;
+    const cols: usize = if (use_2cta or half) 32 else 64;
     const vi = if (use_fuse) fusedVariant(bm, half) else plainVariant(bm);
-    const f = if (bm == 128) set.bm128.?.fns[@backingInt(out)][if (use_fuse) @as(usize, 2) else 0] else set.fns[@backingInt(out)][vi];
+    const f = if (use_2cta) set.bm128x32.?.fns[@backingInt(out)][if (use_fuse) @as(usize, 2) else 0] else if (bm == 128) set.bm128.?.fns[@backingInt(out)][if (use_fuse) @as(usize, 2) else 0] else set.fns[@backingInt(out)][vi];
     const band = @max(1, @min(rows_t, (12 << 20) / (@as(usize, bm) * w.k * 2)));
     var args: launch_.Args = .{};
     args.add(set.x_rot.ptr);
@@ -234,7 +264,7 @@ fn matmulOutChunk(l: q.Lane, set: Set, s: Stream, x: u64, ldx: usize, m: usize, 
     try launch_.launch(f, .{
         .grid = .{ .x = @intCast(rows_t * ((w.n + cols - 1) / cols)), .y = 1, .z = if (use_reduce) sk else 1 },
         .block = .{ .x = if (bm == 128) 256 else 128, .y = 1, .z = 1 },
-        .shared = if (bm == 128) q.sharedBytes(.rht4, 128) else variantSmem(vi),
+        .shared = if (use_2cta) q.sharedBytes2Cta(.rht4) else if (bm == 128) q.sharedBytes(.rht4, 128) else variantSmem(vi),
         .cluster = null,
         .pdl = false,
     }, s, &args);
@@ -261,10 +291,12 @@ pub fn matmulF32Slices(l: q.Lane, s: Stream, x: u64, ldx: usize, m: usize, w: q.
     if (w.mode != .rht4 or w.row_scales == 0 or m == 0 or m * @as(usize, w.k) * 2 > set.x_rot.len) return error.FormatMismatch;
     try xformX(set, s, x, ldx, m, w.k, false);
     const sk = slices(w);
-    const bm = bucketFor(m, set.bm128 != null);
+    const use_2cta = m > 64 and set.bm128x32 != null;
+    const bm = if (use_2cta) @as(u32, 128) else bucketFor(m, set.bm128 != null);
     const rows_t = (m + bm - 1) / bm;
+    const cols: usize = if (use_2cta) 32 else 64;
     const vi = plainVariant(bm);
-    const f = if (bm == 128) set.bm128.?.fns[@backingInt(q.Out.f32)][0] else set.fns[@backingInt(q.Out.f32)][vi];
+    const f = if (use_2cta) set.bm128x32.?.fns[@backingInt(q.Out.f32)][0] else if (bm == 128) set.bm128.?.fns[@backingInt(q.Out.f32)][0] else set.fns[@backingInt(q.Out.f32)][vi];
     const band = @max(1, @min(rows_t, (12 << 20) / (@as(usize, bm) * w.k * 2)));
     var args: launch_.Args = .{};
     args.add(set.x_rot.ptr);
@@ -281,9 +313,9 @@ pub fn matmulF32Slices(l: q.Lane, s: Stream, x: u64, ldx: usize, m: usize, w: q.
     args.add(@as(i32, @intCast(w.k)));
     args.add(@as(i32, @intCast(band)));
     try launch_.launch(f, .{
-        .grid = .{ .x = @intCast(rows_t * ((w.n + 63) / 64)), .y = 1, .z = sk },
+        .grid = .{ .x = @intCast(rows_t * ((w.n + cols - 1) / cols)), .y = 1, .z = sk },
         .block = .{ .x = if (bm == 128) 256 else 128, .y = 1, .z = 1 },
-        .shared = if (bm == 128) q.sharedBytes(.rht4, 128) else variantSmem(vi),
+        .shared = if (use_2cta) q.sharedBytes2Cta(.rht4) else if (bm == 128) q.sharedBytes(.rht4, 128) else variantSmem(vi),
         .cluster = null,
         .pdl = false,
     }, s, &args);
@@ -297,16 +329,18 @@ pub fn matmulF32Strided(l: q.Lane, s: Stream, x: u64, ldx: usize, m: usize, w: q
     const row_bytes = @as(usize, w.k) * 2;
     const max_rows_raw = set.x_rot.len / row_bytes;
     if (max_rows_raw == 0) return error.StridedLaneNotSupported;
-    const align_rows: usize = if (set.bm128 != null and max_rows_raw >= 128) 128 else 64;
+    const align_rows: usize = if ((set.bm128x32 != null or set.bm128 != null) and max_rows_raw >= 128) 128 else 64;
     const chunk_rows = if (max_rows_raw >= align_rows) (max_rows_raw / align_rows) * align_rows else max_rows_raw;
     const stride_x = if (m == 1) @as(usize, w.k) else ldx;
     var r0: usize = 0;
     while (r0 < m) : (r0 += chunk_rows) {
         const cm = @min(chunk_rows, m - r0);
         try xformX(set, s, x + r0 * stride_x * 2, stride_x, cm, w.k, false);
-        const bm = bucketFor(cm, set.bm128 != null);
+        const use_2cta = cm > 64 and set.bm128x32 != null;
+        const bm = if (use_2cta) @as(u32, 128) else bucketFor(cm, set.bm128 != null);
         const rows_t = (cm + bm - 1) / bm;
-        const f = if (bm == 128) set.bm128.?.shared_down else blk: {
+        const cols: usize = if (use_2cta) 32 else 64;
+        const f = if (use_2cta) set.bm128x32.?.shared_down else if (bm == 128) set.bm128.?.shared_down else blk: {
             const idx: usize = switch (bm) {
                 16 => 1, // BN=64 beats BN=32 on Thor for shared_down (5.6 us vs 7.0 us)
                 32 => 2,
@@ -324,9 +358,9 @@ pub fn matmulF32Strided(l: q.Lane, s: Stream, x: u64, ldx: usize, m: usize, w: q
         a.add(y + r0 * ldy * 4);
         for ([_]usize{ cm, w.n, w.k, w.npad, w.k, band, ldy }) |v| a.add(@as(i32, @intCast(v)));
         try launch_.launch(f, .{
-            .grid = .{ .x = @intCast(rows_t * ((w.n + 63) / 64)), .y = 1, .z = 1 },
+            .grid = .{ .x = @intCast(rows_t * ((w.n + cols - 1) / cols)), .y = 1, .z = 1 },
             .block = .{ .x = if (bm == 128) 256 else 128, .y = 1, .z = 1 },
-            .shared = q.sharedBytes(.rht4, bm),
+            .shared = if (use_2cta) q.sharedBytes2Cta(.rht4) else q.sharedBytes(.rht4, bm),
             .pdl = false,
         }, s, &a);
     }
@@ -346,9 +380,10 @@ pub fn matmulPair(l: q.Lane, s: Stream, x: u64, ldx: usize, m: usize, w0: q.Weig
     if (!pairEligible(l, m, w0, w1)) return error.FormatMismatch;
     const set = l.rht4.?;
     try xformX(set, s, x, ldx, m, w0.k, false);
-    const bm = bucketFor(m, set.bm128 != null);
+    const use_2cta = m > 64 and set.bm128x32 != null;
+    const bm = if (use_2cta) @as(u32, 128) else bucketFor(m, set.bm128 != null);
     const rows_t = (m + bm - 1) / bm;
-    const f = if (bm == 128) set.bm128.?.pair else blk: {
+    const f = if (use_2cta) set.bm128x32.?.pair else if (bm == 128) set.bm128.?.pair else blk: {
         const pi: usize = switch (bm) {
             16 => 0,
             32 => 1,
@@ -357,7 +392,7 @@ pub fn matmulPair(l: q.Lane, s: Stream, x: u64, ldx: usize, m: usize, w0: q.Weig
         };
         break :blk set.pair[pi];
     };
-    const cols: usize = if (bm == 16) 32 else 64;
+    const cols: usize = if (use_2cta or bm == 16) 32 else 64;
     const half_blocks = rows_t * ((w0.n + cols - 1) / cols);
     const band = @max(1, @min(rows_t, (12 << 20) / (@as(usize, bm) * w0.k * 2)));
     var a: launch_.Args = .{};
@@ -374,7 +409,7 @@ pub fn matmulPair(l: q.Lane, s: Stream, x: u64, ldx: usize, m: usize, w0: q.Weig
     try launch_.launch(f, .{
         .grid = .{ .x = @intCast(2 * half_blocks), .y = 1, .z = 1 },
         .block = .{ .x = if (bm == 128) 256 else 128, .y = 1, .z = 1 },
-        .shared = if (bm == 16) q.halfShared(.rht4) else q.sharedBytes(.rht4, bm),
+        .shared = if (use_2cta) q.sharedBytes2Cta(.rht4) else if (bm == 16) q.halfShared(.rht4) else q.sharedBytes(.rht4, bm),
         .pdl = false,
     }, s, &a);
 }
@@ -535,4 +570,52 @@ test "V16.4 RHT4 BM=128 symbols, default-OFF invariance, and all-4-path weight-r
     try t.expectEqual(@as(u32, 16), Trace.last_gx); // 2 * (1 * 8)
     try t.expectEqual(@as(u32, 256), Trace.last_bx);
     try t.expectEqual(@as(u32, 74752), Trace.last_smem);
+
+    // 5) V16.5 QMMF_2CTA (128x32, 2 CTAs/SM): exact symbols, 70144 B SMEM, 2x grid CTAs across all 4 paths!
+    try t.expectEqualStrings("tf_qmmf_rht4_128x32_bf16", bm128x32EntrySymbol(.bf16, 0));
+    try t.expectEqualStrings("tf_qmmf_rht4_128x32c_bf16", bm128x32EntrySymbol(.bf16, 1));
+    try t.expectEqualStrings("tf_qmmf_rht4_128x32f_bf16", bm128x32EntrySymbol(.bf16, 2));
+    try t.expectEqualStrings("tf_qmmf_rht4_128x32_f32", bm128x32EntrySymbol(.f32, 0));
+    try t.expectEqualStrings("tf_qmmf_rht4_128x32c_f32", bm128x32EntrySymbol(.f32, 1));
+    try t.expectEqualStrings("tf_qmmf_rht4_128x32f_f32", bm128x32EntrySymbol(.f32, 2));
+    try t.expectEqualStrings("tf_qmmf_shared_rht4_128x32", shared_bm128x32_symbol);
+    try t.expectEqualStrings("tf_qmmf_rht4_pair_128x32", pair_bm128x32_symbol);
+    try t.expectEqual(@as(u32, 70144), q.sharedBytes2Cta(.rht4));
+
+    const bm128x32: Bm128 = .{
+        .fns = .{
+            .{ .{ .d = &d, .handle = @ptrFromInt(800) }, .{ .d = &d, .handle = @ptrFromInt(801) }, .{ .d = &d, .handle = @ptrFromInt(802) } },
+            .{ .{ .d = &d, .handle = @ptrFromInt(810) }, .{ .d = &d, .handle = @ptrFromInt(811) }, .{ .d = &d, .handle = @ptrFromInt(812) } },
+        },
+        .shared_down = .{ .d = &d, .handle = @ptrFromInt(820) },
+        .pair = .{ .d = &d, .handle = @ptrFromInt(830) },
+    };
+    lane.rht4.?.bm128x32 = bm128x32;
+    // M <= 64 stays strictly off 128x32.
+    try matmulOut(lane, s, 0x1000, in_proj.k, 64, in_proj, 0x2000, .bf16, 0);
+    try t.expectEqual(@as(usize, 112), Trace.last_id);
+    try t.expectEqual(@as(u32, 128), Trace.last_bx);
+    // M=105 out_proj fused -> 64 CTAs (vs 32), 70144 B SMEM.
+    try matmulOut(lane, s, 0x1000, out_proj.k, 105, out_proj, 0x2000, .bf16, 0);
+    try t.expectEqual(@as(usize, 802), Trace.last_id);
+    try t.expectEqual(@as(u32, 64), Trace.last_gx);
+    try t.expectEqual(@as(u32, 1), Trace.last_gz);
+    try t.expectEqual(@as(u32, 256), Trace.last_bx);
+    try t.expectEqual(@as(u32, 70144), Trace.last_smem);
+    // M=105 matmulF32Slices -> 64 CTAs x 4 SK.
+    _ = try matmulF32Slices(lane, s, 0x1000, out_proj.k, 105, out_proj, 0x3000);
+    try t.expectEqual(@as(usize, 810), Trace.last_id);
+    try t.expectEqual(@as(u32, 64), Trace.last_gx);
+    try t.expectEqual(@as(u32, 4), Trace.last_gz);
+    try t.expectEqual(@as(u32, 70144), Trace.last_smem);
+    // M=105 matmulF32Strided -> 64 CTAs.
+    try matmulF32Strided(lane, s, 0x1000, sh_down.k, 105, sh_down, 0x3000, 18432);
+    try t.expectEqual(@as(usize, 820), Trace.last_id);
+    try t.expectEqual(@as(u32, 64), Trace.last_gx);
+    try t.expectEqual(@as(u32, 70144), Trace.last_smem);
+    // M=105 matmulPair -> 32 CTAs (2 * 16).
+    try matmulPair(lane, s, 0x1000, sh_gate.k, 105, sh_gate, 0x3000, sh_gate, 0x4000);
+    try t.expectEqual(@as(usize, 830), Trace.last_id);
+    try t.expectEqual(@as(u32, 32), Trace.last_gx);
+    try t.expectEqual(@as(u32, 70144), Trace.last_smem);
 }

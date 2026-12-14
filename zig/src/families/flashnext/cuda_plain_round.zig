@@ -150,7 +150,8 @@ fn runFast(self: anytype, comptime Tri: type, wins: []const be.Window, out: []be
         if (q.media != null) break true;
     } else false;
     const runner: PlainChunk(batch.Pass(Tri)) = .{ .p = &p, .ids = ids, .h2 = h2, .out = self.logits.ptr, .n = n, .head_k = head_k, .need_best = need_best, .need_topk = need_topk };
-    if (window_graph.enabled() and p.m.pocket == null and !has_media) {
+    defer @import("cuda_batch_taps.zig").clearDevStaged();
+    if (window_graph.enabled() and window_graph.sharedGraphAllowed(n) and p.m.pocket == null and !has_media) {
         const attn = @import("cuda_batch_lanes.zig").useAttn(&p, n);
         // encode need_best/need_topk in head_k high bits for graph slot isolation (head_k <= 64)
         const graph_hk: u8 = head_k | (@as(u8, @intFromBool(need_best)) << 7) | (@as(u8, @intFromBool(need_topk)) << 6);
@@ -158,6 +159,7 @@ fn runFast(self: anytype, comptime Tri: type, wins: []const be.Window, out: []be
         try window_graph.stageWindow(&p, ids, 0);
         try e.graphs.shared.run(e.gpa, e.stream.*, key, runner);
     } else {
+        if (window_graph.hasGpuPle(p.m.ngram)) try window_graph.stageWindow(&p, ids, 0);
         try runner.run();
     }
     try e.complete();

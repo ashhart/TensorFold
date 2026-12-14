@@ -3323,6 +3323,88 @@ extern "C" __global__ void __launch_bounds__(128)
     }
 }
 
+// V16.5 opt-in dual-emit barrier-free `gdn_norm` + MXFP8 PrequantPool (`TF_THOR_V165_DECODE_PREQUANT=1`):
+// Grid: ((rp_m * 32 + 3) / 4), Block: 128, 0 B SMEM, <= 40 regs (0 B spills).
+// Writes 100% bit-exact BF16 `out` + FP32 `xs` AND row-major E4M3 `out_q` + 128x4 swizzled UE8M0 `out_sf`
+// (eliminates standalone `tf_thor_lane_quant_mxfp8` across all 30 GDN layers/rnd). Padding rows `r >= rows` write only `0x7F` SF.
+extern "C" __global__ void __launch_bounds__(128)
+    tf_thor_gdn_norm_v32_v16_mx8(const float* __restrict__ ys_in, const __nv_bfloat16* __restrict__ P,
+                                 const __nv_bfloat16* __restrict__ norm_w, float eps,
+                                 __nv_bfloat16* __restrict__ out, float* __restrict__ xs,
+                                 uint8_t* __restrict__ out_q, uint8_t* __restrict__ out_sf, int rows) {
+    using namespace thor_gdn_rec;
+    const int rp = (rows + 127) & ~127;
+    const int wid = static_cast<int>(blockIdx.x * 4u + (threadIdx.x >> 5));
+    if (wid >= rp * NV) return;
+    const int lane = static_cast<int>(threadIdx.x & 31);
+    const int r = wid >> 5;
+    const int hv = wid & 31;
+    if (r >= rows) {
+        if (lane == 0) {
+            *reinterpret_cast<uint32_t*>(out_sf + rht4_epi::sf_swizzle_128x4(r, hv * 4, 128)) = 0x7F7F7F7Fu;
+        }
+        return;
+    }
+
+    const float4 y4 = __ldg(reinterpret_cast<const float4*>(ys_in + static_cast<size_t>(wid) * DV) + lane);
+    float ss = 0.0f;
+    ss = __fadd_rn(ss, __fmul_rn(y4.x, y4.x));
+    ss = __fadd_rn(ss, __fmul_rn(y4.y, y4.y));
+    ss = __fadd_rn(ss, __fmul_rn(y4.z, y4.z));
+    ss = __fadd_rn(ss, __fmul_rn(y4.w, y4.w));
+    ss = warp_sum_rn(ss);
+    const float rinv = __fdiv_rn(1.0f, __fsqrt_rn(__fadd_rn(__fdiv_rn(ss, static_cast<float>(DV)), eps)));
+
+    const uint2 nw_raw = __ldg(reinterpret_cast<const uint2*>(norm_w + lane * 4));
+    const float2 nw0 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&nw_raw.x));
+    const float2 nw1 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&nw_raw.y));
+    const uint2 z_raw = __ldg(reinterpret_cast<const uint2*>(P + static_cast<size_t>(r) * PW_DIM + C_DIM + hv * DV + lane * 4));
+    const float2 z0 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&z_raw.x));
+    const float2 z1 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&z_raw.y));
+
+    const float o0 = bf_rn(__fmul_rn(bf_rn(__fmul_rn(bf_rn(__fmul_rn(y4.x, rinv)), nw0.x)), __fdiv_rn(1.0f, __fadd_rn(1.0f, expf(-z0.x)))));
+    const float o1 = bf_rn(__fmul_rn(bf_rn(__fmul_rn(bf_rn(__fmul_rn(y4.y, rinv)), nw0.y)), __fdiv_rn(1.0f, __fadd_rn(1.0f, expf(-z0.y)))));
+    const float o2 = bf_rn(__fmul_rn(bf_rn(__fmul_rn(bf_rn(__fmul_rn(y4.z, rinv)), nw1.x)), __fdiv_rn(1.0f, __fadd_rn(1.0f, expf(-z1.x)))));
+    const float o3 = bf_rn(__fmul_rn(bf_rn(__fmul_rn(bf_rn(__fmul_rn(y4.w, rinv)), nw1.y)), __fdiv_rn(1.0f, __fadd_rn(1.0f, expf(-z1.y)))));
+
+    const __nv_bfloat162 ob0 = __floats2bfloat162_rn(o0, o1);
+    const __nv_bfloat162 ob1 = __floats2bfloat162_rn(o2, o3);
+    uint2 out_raw;
+    out_raw.x = *reinterpret_cast<const uint32_t*>(&ob0);
+    out_raw.y = *reinterpret_cast<const uint32_t*>(&ob1);
+    *reinterpret_cast<uint2*>(out + static_cast<size_t>(wid) * DV + lane * 4) = out_raw;
+
+    // Inline MXFP8 E4M3 + packed 4-byte 128x4 swizzled UE8M0 store (8 consecutive lanes x 4 elems = 32-elem group).
+    const uint32_t e_sf = rht4_epi::quant_block32_mxfp8_8lane_emit(
+        o0, o1, o2, o3, r, hv * 4 + (lane >> 3), lane & 7, out_q, out_sf, NV * DV, 128, true, false, 0xffffffffu);
+    const uint32_t e0 = __shfl_sync(0xffffffffu, e_sf, 0);
+    const uint32_t e1 = __shfl_sync(0xffffffffu, e_sf, 8);
+    const uint32_t e2 = __shfl_sync(0xffffffffu, e_sf, 16);
+    const uint32_t e3 = __shfl_sync(0xffffffffu, e_sf, 24);
+    if (lane == 0) {
+        *reinterpret_cast<uint32_t*>(out_sf + rht4_epi::sf_swizzle_128x4(r, hv * 4, 128)) =
+            (e0 & 0xFFu) | ((e1 & 0xFFu) << 8) | ((e2 & 0xFFu) << 16) | ((e3 & 0xFFu) << 24);
+    }
+
+    // Exact 5-level shfl_xor(16,8,4,2,1) IEEE reduction order matching 32-lane `warp_sum(o)` in `fn_gdn_norm`.
+    float s0 = __fadd_rn(o0, __shfl_xor_sync(0xffffffffu, o0, 4));
+    float s1 = __fadd_rn(o1, __shfl_xor_sync(0xffffffffu, o1, 4));
+    float s2 = __fadd_rn(o2, __shfl_xor_sync(0xffffffffu, o2, 4));
+    float s3 = __fadd_rn(o3, __shfl_xor_sync(0xffffffffu, o3, 4));
+    s0 = __fadd_rn(s0, __shfl_xor_sync(0xffffffffu, s0, 2));
+    s1 = __fadd_rn(s1, __shfl_xor_sync(0xffffffffu, s1, 2));
+    s2 = __fadd_rn(s2, __shfl_xor_sync(0xffffffffu, s2, 2));
+    s3 = __fadd_rn(s3, __shfl_xor_sync(0xffffffffu, s3, 2));
+    s0 = __fadd_rn(s0, __shfl_xor_sync(0xffffffffu, s0, 1));
+    s1 = __fadd_rn(s1, __shfl_xor_sync(0xffffffffu, s1, 1));
+    s2 = __fadd_rn(s2, __shfl_xor_sync(0xffffffffu, s2, 1));
+    s3 = __fadd_rn(s3, __shfl_xor_sync(0xffffffffu, s3, 1));
+    const float gs = __fadd_rn(__fadd_rn(s0, s2), __fadd_rn(s1, s3));
+    if ((lane & 7) == 0) {
+        xs[static_cast<size_t>(wid) * (DV / 32) + (lane >> 3)] = gs;
+    }
+}
+
 // ==============================================================================================================
 // V16.1-L4 runtime-gated 64-reg / 50%-occupancy single-shuffle RecoverSSM (`TF_THOR_V161_RECOVER_64REG=1`):
 //   `__launch_bounds__(128, 8)` enforces <= 64 regs/thread (8 CTAs/SM = 32 warps/SM = 50% SM occupancy on sm_110a)

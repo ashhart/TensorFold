@@ -714,6 +714,18 @@ pub fn planAbsorbDispatch(
     return .serial;
 }
 
+// ---- V16.5 DSpark-16 Opt-In Levers (Default OFF = Exact V16.4 Behavior) -----------------------
+
+pub const v165_mma_topk_env = "TF_THOR_V165_DSPARK_MMA_TOPK";
+pub const v165_kv_pool_env = "TF_THOR_V165_DSPARK_KV_POOL";
+pub const kv_ring_pool_cap: usize = batch_max_lanes;
+
+pub fn parseV165Flag(raw: ?[]const u8) bool {
+    const s = raw orelse return false;
+    const t = std.mem.trim(u8, s, " \t\r\n");
+    return std.mem.eql(u8, t, "1") or std.ascii.eqlIgnoreCase(t, "true") or std.ascii.eqlIgnoreCase(t, "on");
+}
+
 // ---- V15-C3 DSpark-16 MXFP8 tcgen05 Batch Config, Layout & Pure Helpers ------------------------
 
 pub const default_v15_mx8_min_m: usize = 64;
@@ -971,6 +983,8 @@ const BatchKernels = struct {
     unpack_q3_to_mxfp8: ?cuda.Function = null,
     quant_h2_mxfp8: ?cuda.Function = null,
     dp4a_score_topk_batch_t8: ?cuda.Function = null,
+    // V16.5 optional INT8 MMA Top-8 + LSE kernel (opt-in behind TF_THOR_V165_DSPARK_MMA_TOPK=1)
+    dp4a_score_topk_batch_v165: ?cuda.Function = null,
 
     fn resolveOptional(m: cuda.Module) ?BatchKernels {
         return .{
@@ -992,6 +1006,7 @@ const BatchKernels = struct {
             .unpack_q3_to_mxfp8 = m.function("tf_dspark16_unpack_q3_to_mxfp8") catch null,
             .quant_h2_mxfp8 = m.function("tf_dspark16_quant_h2_mxfp8") catch null,
             .dp4a_score_topk_batch_t8 = m.function("tf_dspark16_dp4a_score_topk_batch_t8") catch null,
+            .dp4a_score_topk_batch_v165 = m.function("tf_dspark16_dp4a_score_topk_batch_v165") catch null,
         };
     }
 };
@@ -1845,6 +1860,10 @@ pub const DSpark16 = struct {
     mx8_enabled: bool = false,
     mx8_min_m: usize = default_v15_mx8_min_m,
     mx8_autotune: bool = true,
+    // V16.5 opt-in INT8 MMA Top-8 + bounded FIFO kv_ring pool (default OFF = exact V16.4)
+    v165_mma_topk: bool = false,
+    kv_pool_enabled: bool = false,
+    kv_ring_pool: std.ArrayListUnmanaged(cuda.DeviceBuffer) = .empty,
     mtp_confidence: f64 = mtp.default_confidence,
     mtp_prefill_max: usize = 4096,
     mtp_head: ?*mtp.Head = null,
@@ -1961,7 +1980,26 @@ pub const DSpark16 = struct {
         return &st.mtp_draft.?;
     }
 
-    fn freeStreamState(gpa: std.mem.Allocator, st: *StreamState) void {
+    fn acquireKvRing(self: *DSpark16) !cuda.DeviceBuffer {
+        const want_bytes = self.streamKvBytes();
+        if (self.kv_pool_enabled) {
+            while (self.kv_ring_pool.items.len > 0) {
+                var buf = self.kv_ring_pool.orderedRemove(0);
+                if (buf.len == want_bytes and buf.ptr != 0 and !buf.borrowed) {
+                    return buf;
+                }
+                buf.free();
+            }
+        }
+        return try cuda.DeviceBuffer.alloc(self.d, want_bytes);
+    }
+
+    fn flushKvRingPool(self: *DSpark16) void {
+        for (self.kv_ring_pool.items) |*b| b.free();
+        self.kv_ring_pool.clearRetainingCapacity();
+    }
+
+    fn freeStreamState(self: *DSpark16, st: *StreamState, allow_pool: bool) void {
         if (st.mtp_draft) |*dr| {
             dr.dlogits.free();
             dr.out.free();
@@ -1970,12 +2008,21 @@ pub const DSpark16 = struct {
             dr.ikc.free();
             dr.vc.free();
             dr.kc.free();
-            gpa.free(dr.host);
+            self.gpa.free(dr.host);
             st.mtp_draft = null;
         }
         if (st.mtp_last_h) |*b| {
             b.free();
             st.mtp_last_h = null;
+        }
+        const want_bytes = self.streamKvBytes();
+        if (allow_pool and self.kv_pool_enabled and !st.kv_ring.borrowed and st.kv_ring.ptr != 0 and
+            st.kv_ring.len == want_bytes and self.kv_ring_pool.items.len < kv_ring_pool_cap)
+        {
+            if (self.kv_ring_pool.append(self.gpa, st.kv_ring)) |_| {
+                st.kv_ring = .{ .d = self.d, .ptr = 0, .len = 0, .borrowed = true };
+                return;
+            } else |_| {}
         }
         st.kv_ring.free();
     }
@@ -3304,9 +3351,20 @@ pub const DSpark16 = struct {
                 @as(c_int, @intCast(max_d)),
                 @as(c_int, @intCast(j)),
             });
-            const use_t8 = self.mx8_enabled and b_cnt >= 4 and bk.dp4a_score_topk_batch_t8 != null;
-            const dp4a_fn = if (use_t8) bk.dp4a_score_topk_batch_t8.? else bk.dp4a_score_topk_batch;
-            const dp4a_grid_x = if (use_t8) (b_cnt + 7) / 8 else b_cnt;
+            const use_v165 = self.v165_mma_topk and bk.dp4a_score_topk_batch_v165 != null;
+            const use_t8 = !use_v165 and self.mx8_enabled and b_cnt >= 4 and bk.dp4a_score_topk_batch_t8 != null;
+            const dp4a_fn = if (use_v165)
+                bk.dp4a_score_topk_batch_v165.?
+            else if (use_t8)
+                bk.dp4a_score_topk_batch_t8.?
+            else
+                bk.dp4a_score_topk_batch;
+            const dp4a_grid_x = if (use_v165)
+                (b_cnt + 15) / 16
+            else if (use_t8)
+                (b_cnt + 7) / 8
+            else
+                b_cnt;
             try self.run(dp4a_fn, .{ dp4a_grid_x, n_blks, 1 }, .{ 256, 1, 1 }, .{
                 bs.base_bf16.ptr,
                 self.sel_succ_i8.ptr,
@@ -3591,12 +3649,12 @@ pub const DSpark16 = struct {
     fn openStreamFn(p: *anyopaque, s: *lanes.Stream) anyerror!void {
         const self = of(p);
         const gop = try self.streams.getOrPut(self.gpa, s);
-        if (gop.found_existing) freeStreamState(self.gpa, gop.value_ptr);
+        if (gop.found_existing) self.freeStreamState(gop.value_ptr, true);
         gop.value_ptr.* = .{
-            .kv_ring = try cuda.DeviceBuffer.alloc(self.d, self.streamKvBytes()),
+            .kv_ring = try self.acquireKvRing(),
         };
         errdefer {
-            freeStreamState(self.gpa, gop.value_ptr);
+            self.freeStreamState(gop.value_ptr, false);
             _ = self.streams.remove(s);
         }
         try gop.value_ptr.kv_ring.fill8(0, self.stream.handle);
@@ -3745,7 +3803,7 @@ pub const DSpark16 = struct {
         _ = self.stats.last.remove(s);
         if (self.streams.fetchRemove(s)) |kv| {
             var st = kv.value;
-            freeStreamState(self.gpa, &st);
+            self.freeStreamState(&st, true);
         }
     }
 
@@ -3760,9 +3818,14 @@ pub const DSpark16 = struct {
                 depth, asked, @as(f64, @floatFromInt(kept)) / @as(f64, @floatFromInt(asked)),
             });
         }
+        if (self.kv_ring_pool.items.len > 0) {
+            cuda.completion.drain(self.d, self.stream, "flashnext(dspark16): kv_ring_pool close did not drain");
+        }
         var it = self.streams.valueIterator();
-        while (it.next()) |st| freeStreamState(self.gpa, st);
+        while (it.next()) |st| self.freeStreamState(st, false);
         self.streams.deinit(self.gpa);
+        self.flushKvRingPool();
+        self.kv_ring_pool.deinit(self.gpa);
         self.stats.last.deinit(self.gpa);
         if (self.batch_scratch) |*bs| bs.free();
         if (self.mx8) |*mx| mx.deinit();
@@ -3993,6 +4056,8 @@ pub fn open(
     const mx8_enabled = parseV15Mx8Enabled(if (std.c.getenv("TF_THOR_V15_DSPARK_MX8")) |v| std.mem.span(v) else null);
     const mx8_min_m = parseV15Mx8MinM(if (std.c.getenv("TF_THOR_V15_DSPARK_MX8_MIN_M")) |v| std.mem.span(v) else null);
     const mx8_autotune = parseV15Mx8Autotune(if (std.c.getenv("TF_THOR_V15_DSPARK_MX8_AUTOTUNE")) |v| std.mem.span(v) else null);
+    const v165_mma_topk = parseV165Flag(if (std.c.getenv(v165_mma_topk_env)) |v| std.mem.span(v) else null);
+    const kv_pool_enabled = parseV165Flag(if (std.c.getenv(v165_kv_pool_env)) |v| std.mem.span(v) else null);
     const c64_depth: u32 = if (mode == .batched_dspark)
         parseDsparkC64Depth(
             if (std.c.getenv("TF_THOR_V14_DSPARK_C64_DEPTH")) |v| std.mem.span(v) else null,
@@ -4050,6 +4115,8 @@ pub fn open(
         .mx8_enabled = mx8_enabled,
         .mx8_min_m = mx8_min_m,
         .mx8_autotune = mx8_autotune,
+        .v165_mma_topk = v165_mma_topk,
+        .kv_pool_enabled = kv_pool_enabled,
         .mtp_confidence = mtp_confidence,
         .mtp_prefill_max = mtp_prefill_max,
         .mtp_head = mtp_head,
@@ -4130,8 +4197,8 @@ pub fn open(
     };
 
     std.log.info(
-        "flashnext(thor): Q4-DSpark-16 loaded ({d}L 3-bit Had-32, fc_hc4={}, WideEngram-56={}, INT8 DP4A Markov {d}x{d}, block={d}, conf_m={d}, 2pass={d}, v14_mode={s}, mtp_min_b={d}, mtp_ready={}, batch_k={}, dev_taps={}, c64_d={d}, uniform_b={d}, v15_mx8={}, v15_adaptive_d={})",
-        .{ cfg.num_layers, fc_hc4 != null, has_engram56, mk8.header.vocab_size, mk8.header.rank, cfg.block_size, self.conf_m_mode, pass2_u, @tagName(mode), mtp_min_b, mtp_head != null, bk != null, taps.devReady(), c64_depth, uniform_min_b, self.mx8 != null, adaptive_depth.enabled },
+        "flashnext(thor): Q4-DSpark-16 loaded ({d}L 3-bit Had-32, fc_hc4={}, WideEngram-56={}, INT8 DP4A Markov {d}x{d}, block={d}, conf_m={d}, 2pass={d}, v14_mode={s}, mtp_min_b={d}, mtp_ready={}, batch_k={}, dev_taps={}, c64_d={d}, uniform_b={d}, v15_mx8={}, v15_adaptive_d={}, v165_mma_topk={}, v165_kv_pool={})",
+        .{ cfg.num_layers, fc_hc4 != null, has_engram56, mk8.header.vocab_size, mk8.header.rank, cfg.block_size, self.conf_m_mode, pass2_u, @tagName(mode), mtp_min_b, mtp_head != null, bk != null, taps.devReady(), c64_depth, uniform_min_b, self.mx8 != null, adaptive_depth.enabled, v165_mma_topk and (if (bk) |b| b.dp4a_score_topk_batch_v165 != null else false), kv_pool_enabled },
     );
 
     return .{
@@ -4874,4 +4941,120 @@ test "V16.2 DSpark16 prefill absorb env gating and C32/C64 batched absorb stagin
     // Pinned absorb metadata fits strictly below hold staging region for 512-row tiles (C32: 3 tiles, C64: 6 tiles).
     try t.expect(batch_absorb_tile * @sizeOf(DsparkAbsorbRow) <= batch_pin_hold_off);
     try t.expect(batch_absorb_tile <= mx8_max_act_m);
+}
+
+test "V16.5 DSpark16 env flags and bounded FIFO kv_ring_pool zero-free lifecycle" {
+    const t = std.testing;
+    try t.expect(!parseV165Flag(null));
+    try t.expect(!parseV165Flag(""));
+    try t.expect(!parseV165Flag("0"));
+    try t.expect(!parseV165Flag("false"));
+    try t.expect(!parseV165Flag("off"));
+    try t.expect(parseV165Flag("1"));
+    try t.expect(parseV165Flag("true"));
+    try t.expect(parseV165Flag("TRUE"));
+    try t.expect(parseV165Flag("on"));
+
+    const Mock = struct {
+        var next_ptr: u64 = 0x2000_0000;
+        var allocs: usize = 0;
+        var frees: usize = 0;
+        var memsets: usize = 0;
+        var last_memset_bytes: usize = 0;
+
+        fn reset() void {
+            next_ptr = 0x2000_0000;
+            allocs = 0;
+            frees = 0;
+            memsets = 0;
+            last_memset_bytes = 0;
+        }
+        fn allocFn(out: *cuda.abi.DevicePtr, len: usize) callconv(.c) cuda.abi.Result {
+            allocs += 1;
+            out.* = next_ptr;
+            next_ptr += ((len + 255) & ~@as(usize, 255));
+            return cuda.abi.success;
+        }
+        fn freeFn(_: cuda.abi.DevicePtr) callconv(.c) cuda.abi.Result {
+            frees += 1;
+            return cuda.abi.success;
+        }
+        fn memsetFn(_: cuda.abi.DevicePtr, _: u8, len: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            memsets += 1;
+            last_memset_bytes = len;
+            return cuda.abi.success;
+        }
+    };
+
+    var drv: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    drv.api.cuMemAlloc_v2 = Mock.allocFn;
+    drv.api.cuMemFree_v2 = Mock.freeFn;
+    drv.api.cuMemsetD8Async = Mock.memsetFn;
+
+    var fake_ds: DSpark16 = undefined;
+    fake_ds.gpa = t.allocator;
+    fake_ds.d = &drv;
+    fake_ds.stream = .{ .d = &drv, .handle = @ptrFromInt(0x1000) };
+    fake_ds.cfg = .{};
+    fake_ds.mtp_head = null;
+    fake_ds.streams = .empty;
+    fake_ds.stats = .{};
+    fake_ds.kv_ring_pool = .empty;
+    defer {
+        var it = fake_ds.streams.valueIterator();
+        while (it.next()) |st| fake_ds.freeStreamState(st, false);
+        fake_ds.streams.deinit(t.allocator);
+        fake_ds.stats.last.deinit(t.allocator);
+        fake_ds.flushKvRingPool();
+        fake_ds.kv_ring_pool.deinit(t.allocator);
+    }
+
+    var s1: lanes.Stream = undefined;
+    var s2: lanes.Stream = undefined;
+    var s3: lanes.Stream = undefined;
+
+    // 1. Default OFF (kv_pool_enabled = false): exact V16.4 alloc & free on every open/release.
+    Mock.reset();
+    fake_ds.kv_pool_enabled = false;
+    try DSpark16.openStreamFn(&fake_ds, &s1);
+    try t.expectEqual(@as(usize, 1), Mock.allocs);
+    try t.expectEqual(@as(usize, 0), Mock.frees);
+    try t.expectEqual(@as(usize, 1), Mock.memsets);
+    try t.expectEqual(fake_ds.streamKvBytes(), Mock.last_memset_bytes);
+    DSpark16.releaseFn(&fake_ds, &s1);
+    try t.expectEqual(@as(usize, 1), Mock.frees);
+    try t.expectEqual(@as(usize, 0), fake_ds.kv_ring_pool.items.len);
+
+    // 2. Opt-in ON (kv_pool_enabled = true): FIFO recycle with 0 frees, 0 extra allocs, async zero on reuse.
+    Mock.reset();
+    fake_ds.kv_pool_enabled = true;
+    try DSpark16.openStreamFn(&fake_ds, &s1);
+    try DSpark16.openStreamFn(&fake_ds, &s2);
+    const p1 = fake_ds.streams.get(&s1).?.kv_ring.ptr;
+    const p2 = fake_ds.streams.get(&s2).?.kv_ring.ptr;
+    try t.expectEqual(@as(usize, 2), Mock.allocs);
+    try t.expectEqual(@as(usize, 0), Mock.frees);
+
+    DSpark16.releaseFn(&fake_ds, &s1);
+    DSpark16.releaseFn(&fake_ds, &s2);
+    try t.expectEqual(@as(usize, 0), Mock.frees);
+    try t.expectEqual(@as(usize, 2), fake_ds.kv_ring_pool.items.len);
+
+    // FIFO reuse: s3 gets p1 first, then re-opening s1 gets p2 (0 new allocs, 2 new async memsets).
+    try DSpark16.openStreamFn(&fake_ds, &s3);
+    try t.expectEqual(p1, fake_ds.streams.get(&s3).?.kv_ring.ptr);
+    try DSpark16.openStreamFn(&fake_ds, &s1);
+    try t.expectEqual(p2, fake_ds.streams.get(&s1).?.kv_ring.ptr);
+    try t.expectEqual(@as(usize, 2), Mock.allocs);
+    try t.expectEqual(@as(usize, 0), Mock.frees);
+    try t.expectEqual(@as(usize, 4), Mock.memsets);
+    try t.expectEqual(@as(usize, 0), fake_ds.kv_ring_pool.items.len);
+
+    // 3. Release both back into pool, then flush -> every single buffer freed once (zero leak, zero double-free).
+    DSpark16.releaseFn(&fake_ds, &s3);
+    DSpark16.releaseFn(&fake_ds, &s1);
+    try t.expectEqual(@as(usize, 2), fake_ds.kv_ring_pool.items.len);
+    fake_ds.flushKvRingPool();
+    try t.expectEqual(@as(usize, 0), fake_ds.kv_ring_pool.items.len);
+    try t.expectEqual(@as(usize, 2), Mock.frees);
 }

@@ -9,6 +9,20 @@ const window_graph = @import("cuda_window_graph.zig");
 const Engine = prompt.Engine;
 const Seq = prompt.Seq;
 
+/// Whether a multi-lane shared pass (`Engine.windowsBest`) is eligible for `SharedKey` CUDA graph capture/replay.
+/// Honors `TF_THOR_V165_SHARED_GRAPH_MAX_M` (default `0` = unlimited / V16.4): when `max_m > 0` and `total_rows > max_m`,
+/// bypasses `SharedKey` graph capture/replay (and `shared_pre`/`shared_post` overlap graphs) to run the exact eager path.
+pub fn canUseSharedGraph(
+    window_graph_on: bool,
+    total_rows: usize,
+    max_m: u32,
+    has_pocket: bool,
+    has_collective: bool,
+    has_media: bool,
+) bool {
+    return window_graph_on and window_graph.sharedGraphAllowedFor(total_rows, max_m) and !has_pocket and !has_collective and !has_media;
+}
+
 /// Whether a multi-lane shared pass (`Engine.windowsBest`) can use shape-invariant pooled CUDA graphs (`dev_ok = true`).
 /// Taps no longer disable pooling when either skipped (Phase 1A Batched MTP on wide batches) or device-table backed (`tf_dspark16_tap_rows_lanes`).
 pub fn canPoolSharedWindows(
@@ -118,7 +132,7 @@ pub fn windowsBest(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Windo
     } else false;
     const taps = @import("cuda_batch_taps.zig");
     defer taps.clearDevStaged();
-    if (window_graph.enabled() and p.m.pocket == null and e.collective == null and !media) {
+    if (canUseSharedGraph(window_graph.enabled(), total, window_graph.sharedGraphMaxM(), p.m.pocket != null, e.collective != null, media)) {
         // on one GPU: staged, then the pass as a graph (shape-invariant SharedKey when device lane tables active)
         const attn = @import("cuda_batch_lanes.zig").useAttn(&p, ids.len);
         const attn64 = @import("cuda_thor_attn_lanes.zig").useAttn64(&p, ids.len);
@@ -188,4 +202,23 @@ test "V14-P1 canPoolSharedWindows enables dev_ok for Phase 1A MTP (taps skipped)
     try t.expect(!canPoolSharedWindows(true, true, true, 8, 64, false, true, true));
     try t.expect(!canPoolSharedWindows(true, true, true, 8, 64, true, false, true));
     try t.expect(!canPoolSharedWindows(true, true, true, 8, 64, true, true, false));
+}
+
+test "V16.5 canUseSharedGraph enforces TF_THOR_V165_SHARED_GRAPH_MAX_M while preserving default-0 V16.4 behavior" {
+    const t = std.testing;
+    // Default max_m=0 (exact V16.4): graphs allowed at any M when enabled and no blockers
+    try t.expect(canUseSharedGraph(true, 1, 0, false, false, false));
+    try t.expect(canUseSharedGraph(true, 192, 0, false, false, false));
+    try t.expect(canUseSharedGraph(true, 256, 0, false, false, false));
+    // max_m=127: M <= 127 stays graphed; M >= 128 takes eager path
+    try t.expect(canUseSharedGraph(true, 1, 127, false, false, false));
+    try t.expect(canUseSharedGraph(true, 64, 127, false, false, false));
+    try t.expect(canUseSharedGraph(true, 127, 127, false, false, false));
+    try t.expect(!canUseSharedGraph(true, 128, 127, false, false, false));
+    try t.expect(!canUseSharedGraph(true, 192, 127, false, false, false));
+    // Existing blockers still disable graphs even when M <= max_m
+    try t.expect(!canUseSharedGraph(false, 64, 127, false, false, false));
+    try t.expect(!canUseSharedGraph(true, 64, 127, true, false, false));
+    try t.expect(!canUseSharedGraph(true, 64, 127, false, true, false));
+    try t.expect(!canUseSharedGraph(true, 64, 127, false, false, true));
 }

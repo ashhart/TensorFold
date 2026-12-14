@@ -282,6 +282,7 @@ pub const RecoverSsm = struct {
     v164_recover_fast: bool = false,
     lanes_front_keep_shift_dev_v16: ?cuda.Function = null,
     gdn_norm_v16: ?cuda.Function = null,
+    gdn_norm_v16_mx8: ?cuda.Function = null,
     store_above: u32,
 
     pub fn load(d: *const cuda.Driver) !?RecoverSsm {
@@ -346,6 +347,7 @@ pub const RecoverSsm = struct {
             .v164_recover_fast = v164_fast,
             .lanes_front_keep_shift_dev_v16 = if (v16_opt) (mod.function("tf_thor_gdn_lanes_front_keep_shift_dev_v32_v16") catch null) else null,
             .gdn_norm_v16 = if (v16_opt) (mod.function("tf_thor_gdn_norm_v32_v16") catch null) else null,
+            .gdn_norm_v16_mx8 = if (v16_opt) (mod.function("tf_thor_gdn_norm_v32_v16_mx8") catch null) else null,
             .store_above = commitFromEnvV16(envSlice(v15_store_above_env), envSlice(commit_env), v16_opt or v161_64reg or v163_smem or v164_fast),
         };
     }
@@ -600,6 +602,7 @@ pub const RecoverSsm = struct {
     }
 
     /// V16-C2 barrier-free warp-only `gdn_norm` (0 B SMEM, 0 __syncthreads(), 4x fewer CTAs, bit-exact `out` & `xs`).
+    /// Under `TF_THOR_V165_DECODE_PREQUANT=1`, dual-emits MXFP8 `(out_q, out_sf)` into `thor_lane.PrequantPool` for `out_proj`.
     pub fn gdnNormV16(
         r: RecoverSsm,
         stream: cuda.Stream,
@@ -612,6 +615,25 @@ pub const RecoverSsm = struct {
         rows: usize,
     ) !void {
         if (rows == 0) return;
+        if (r.gdn_norm_v16_mx8) |f_mx8| {
+            if (cuda.thor_lane.v165DecodePrequantOn()) {
+                if (cuda.thor_lane.tryAcquireGdnOutProjMxfp8(stream, rows)) |sl| {
+                    var aq: cuda.Args = .{};
+                    aq.add(ys);
+                    aq.add(proj);
+                    aq.add(norm_w);
+                    aq.add(eps_val);
+                    aq.add(out);
+                    aq.add(xs);
+                    aq.add(sl.x_q);
+                    aq.add(sl.x_sf);
+                    aq.add(cint(rows));
+                    try cuda.launch.launch(f_mx8, .{ .grid = .{ .x = @intCast(cdiv(sl.rp_m * gdn.nv, 4)), .y = 1, .z = 1 }, .block = .{ .x = 128 } }, stream, &aq);
+                    cuda.thor_lane.publishPrequantGlobal(stream, out, gdn.value_dim, rows, gdn.value_dim, sl.x_q, sl.x_sf, .mx8, 1);
+                    return;
+                }
+            }
+        }
         const f = r.gdn_norm_v16 orelse return error.OptionNotBuilt;
         var a: cuda.Args = .{};
         a.add(ys);

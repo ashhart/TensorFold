@@ -120,6 +120,41 @@ __device__ __forceinline__ void ds_mma_m16n8k16_f32_f16(
         : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
 }
 
+__device__ __forceinline__ void ds_mma_m16n8k32_s32_s8(
+    int32_t& d0, int32_t& d1, int32_t& d2, int32_t& d3,
+    uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
+    uint32_t b0, uint32_t b1
+) {
+    asm volatile(
+        "mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 "
+        "{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
+        : "+r"(d0), "+r"(d1), "+r"(d2), "+r"(d3)
+        : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+}
+
+__device__ __forceinline__ uint32_t ds_warp_max_u32(uint32_t v) {
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1) {
+        uint32_t o = __shfl_xor_sync(0xffffffffu, v, off);
+        if (o > v) v = o;
+    }
+    return v;
+}
+
+__device__ __forceinline__ uint32_t ds_f32_to_ord(float val) {
+    uint32_t bits = __float_as_uint(val);
+    return (bits & 0x80000000u) ? ~bits : (bits | 0x80000000u);
+}
+
+__device__ __forceinline__ float ds_ord_to_f32(uint32_t ord) {
+    uint32_t bits = (ord & 0x80000000u) ? (ord & 0x7FFFFFFFu) : ~ord;
+    return __uint_as_float(bits);
+}
+
+__device__ __forceinline__ int ds_sw_c4(int c4) {
+    return c4 ^ ((c4 >> 3) & 1);
+}
+
 __device__ __forceinline__ float ds_dot16_h2_f32(const __half2 a[8], const __half2* __restrict__ b) {
     float s = 0.0f;
     #pragma unroll
@@ -3629,6 +3664,275 @@ tf_dspark16_dp4a_score_topk_batch_t8(
                 my_v = -1e30f;
             }
             __syncthreads();
+        }
+    }
+}
+
+// 40. V16.5 16-Stream INT8 Tensor-Core (m16n8k32) Markov Scoring + Barrier-Free Warp Top-8 & LSE.
+// Grid: ((B + 15) / 16, n_blks, 1), Block: 256 (8 warps, <=64 regs/thread, 0 B spills on sm_110a).
+// Computes exact bit-identical int32 dot products over K=256 via mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32
+// (2x fewer L2 reads of sel_succ_i8 than t8) and replaces t8's 160 __syncthreads() epilogue with 0-barrier
+// warp-per-stream LSE + tie-exact Top-8 matching ds_pack_max_val_id (2 total __syncthreads() per CTA).
+__global__ void __launch_bounds__(256, 4)
+tf_dspark16_dp4a_score_topk_batch_v165(
+    const __nv_bfloat16* __restrict__ base_bf16_all,
+    const int8_t* __restrict__ sel_succ_i8,
+    const float* __restrict__ sel_succ_sc,
+    const int8_t* __restrict__ d_ei8_all,
+    const float* __restrict__ d_esc_all,
+    int32_t* __restrict__ d_blk_ids_all,
+    float* __restrict__ d_blk_vals_all,
+    float* __restrict__ d_blk_max_all,
+    float* __restrict__ d_blk_sum_all,
+    const DsparkHeadLane* __restrict__ head_lanes,
+    int B, int max_depth, int j, int V_sub, int V_mk, int n_blks, float ext_bias
+) {
+    const int b0 = static_cast<int>(blockIdx.x) * 16;
+    const int blk = static_cast<int>(blockIdx.y);
+    if (b0 >= B || blk >= n_blks) return;
+
+    const int tid = static_cast<int>(threadIdx.x);
+    const int wid = tid >> 5;
+    const int lane = tid & 31;
+    const int gid = lane >> 2;
+    const int t4 = lane & 3;
+
+    // Total static SMEM: 4096 + 4096 + 16896 + 1024 + 148 = 26,260 B (~25.6 KiB, 0-way bank conflicts).
+    __shared__ __align__(128) uint4 s_A[16][16];      // [16 streams, 256 int8] XOR-swizzled c^(r&7)
+    __shared__ __align__(128) uint4 s_B[8][8][4];     // warp-private [8 rows, 64 int8] XOR-swizzled c^((r>>1)&3)
+    __shared__ __align__(128) int32_t s_acc[16][264]; // [16 streams, 256 int32 + 8-bank pad] sw_c4
+    __shared__ __align__(16)  float s_sc[256];        // sel_succ_sc[v_blk0..+255] sw_c4
+    __shared__ uint8_t s_active[16];
+    __shared__ float s_inv_temp[16];
+    __shared__ float s_e_sc[16];
+    __shared__ int s_any_active;
+
+    const int v_blk0 = blk * 256;
+    const int v_blk1 = min(V_sub, v_blk0 + 256);
+    const int n_loc = max(0, v_blk1 - v_blk0);
+    const int v_mk_end = min(v_blk1, V_mk);
+
+    // Stage 0: Load 16-stream metadata + s_sc + s_A before barrier #1.
+    if (wid == 0) {
+        uint8_t act = 0u;
+        if (lane < 16) {
+            const int b = b0 + lane;
+            if (b < B) {
+                const DsparkHeadLane hl = head_lanes[b];
+                if (j < hl.depth) {
+                    act = 1u;
+                    s_inv_temp[lane] = hl.inv_temp;
+                    s_e_sc[lane] = d_esc_all[b];
+                } else {
+                    s_inv_temp[lane] = 1.0f;
+                    s_e_sc[lane] = 0.0f;
+                }
+            } else {
+                s_inv_temp[lane] = 1.0f;
+                s_e_sc[lane] = 0.0f;
+            }
+            s_active[lane] = act;
+        }
+        const int any_act = __any_sync(0xffffffffu, act != 0u);
+        if (lane == 0) s_any_active = any_act;
+    }
+
+    // Coalesced load of sel_succ_sc into sw_c4-swizzled s_sc[256] (0-way bank conflict).
+    const float sc_load = (tid < n_loc && v_blk0 + tid < V_mk) ? sel_succ_sc[v_blk0 + tid] : 0.0f;
+    s_sc[(ds_sw_c4(tid >> 2) << 2) | (tid & 3)] = sc_load;
+
+    // Coalesced 128-bit load of d_ei8_all[b0..b0+15, 0..255] into XOR-swizzled s_A (pad out-of-range rows with 0).
+    if (v_blk0 < V_mk) {
+        const int ar = tid >> 4;
+        const int ac = tid & 15;
+        const int ab = b0 + ar;
+        const uint4 av = (ab < B)
+            ? reinterpret_cast<const uint4*>(d_ei8_all + static_cast<int64_t>(ab) * 256)[ac]
+            : make_uint4(0u, 0u, 0u, 0u);
+        s_A[ar][ac ^ (ar & 7)] = av;
+    }
+    __syncthreads();
+
+    if (!s_any_active) return;
+
+    // Stage 1: INT8 Tensor Core mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 (8 warps x 32 vocab = 256 vocab).
+    if (v_blk0 < V_mk) {
+        const int a_r = (lane & 7) + ((lane >> 3) & 1) * 8;
+        const int a_c_half = lane >> 4;
+        const int b_r = lane & 7;
+        const int b_c_half = (lane >> 3) & 1;
+        const int b_wr_col = t4 ^ ((gid >> 1) & 3);
+        const int b_rd_sw = (b_r >> 1) & 3;
+        const int a_rd_sw = a_r & 7;
+
+        #pragma unroll 1
+        for (int nt = 0; nt < 4; ++nt) {
+            const int v_base = v_blk0 + wid * 32 + nt * 8;
+            const int v_row = v_base + gid;
+            const bool v_ok = (v_row < v_mk_end);
+            const uint4* w_row = reinterpret_cast<const uint4*>(sel_succ_i8 + static_cast<int64_t>(v_row) * 256);
+
+            // Issue all 4 128-bit L2-hot reads (64B x 4 = full K=256) up front for full L2 MLP.
+            const uint4 w0 = v_ok ? ds_ld_ca_u4(w_row + 0  + t4) : make_uint4(0u, 0u, 0u, 0u);
+            const uint4 w1 = v_ok ? ds_ld_ca_u4(w_row + 4  + t4) : make_uint4(0u, 0u, 0u, 0u);
+            const uint4 w2 = v_ok ? ds_ld_ca_u4(w_row + 8  + t4) : make_uint4(0u, 0u, 0u, 0u);
+            const uint4 w3 = v_ok ? ds_ld_ca_u4(w_row + 12 + t4) : make_uint4(0u, 0u, 0u, 0u);
+
+            int32_t c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+
+            auto mma_k64 = [&](const uint4& w_kp, int ks0) {
+                s_B[wid][gid][b_wr_col] = w_kp;
+                __syncwarp();
+                #pragma unroll
+                for (int sub = 0; sub < 2; ++sub) {
+                    uint32_t a0, a1, a2, a3, b0_r, b1_r;
+                    const int a_c = (ks0 + sub) * 2 + a_c_half;
+                    ds_ldmatrix_x4(a0, a1, a2, a3, &s_A[a_r][a_c ^ a_rd_sw]);
+                    const int b_c = sub * 2 + b_c_half;
+                    ds_ldmatrix_x2(b0_r, b1_r, &s_B[wid][b_r][b_c ^ b_rd_sw]);
+                    ds_mma_m16n8k32_s32_s8(c0, c1, c2, c3, a0, a1, a2, a3, b0_r, b1_r);
+                }
+                __syncwarp();
+            };
+
+            mma_k64(w0, 0);
+            mma_k64(w1, 2);
+            mma_k64(w2, 4);
+            mma_k64(w3, 6);
+
+            const int lv0 = wid * 32 + nt * 8 + t4 * 2;
+            const int dst_lv0 = (ds_sw_c4(lv0 >> 2) << 2) | (lv0 & 2);
+            *reinterpret_cast<int2*>(&s_acc[gid    ][dst_lv0]) = make_int2(c0, c1);
+            *reinterpret_cast<int2*>(&s_acc[gid + 8][dst_lv0]) = make_int2(c2, c3);
+        }
+        __syncthreads();
+    }
+
+    // Stage 2: Barrier-free warp-per-stream epilogue (0 __syncthreads() across all 16 streams!).
+    // Each warp wid owns streams bi = wid and bi = wid + 8; lane owns 8 contiguous vocab entries [lane*8..lane*8+7].
+    const int lv_base = lane * 8;
+    const int sw0_off = ds_sw_c4(lane * 2) << 2;
+    const int sw1_off = ds_sw_c4(lane * 2 + 1) << 2;
+    const float4 sc_lo = *reinterpret_cast<const float4*>(&s_sc[sw0_off]);
+    const float4 sc_hi = *reinterpret_cast<const float4*>(&s_sc[sw1_off]);
+    const float sc8[8] = { sc_lo.x, sc_lo.y, sc_lo.z, sc_lo.w, sc_hi.x, sc_hi.y, sc_hi.z, sc_hi.w };
+    const bool full_blk = (n_loc == 256);
+
+    #pragma unroll 1
+    for (int slot = 0; slot < 2; ++slot) {
+        const int bi = wid + slot * 8;
+        if (!s_active[bi]) continue;
+
+        const int b = b0 + bi;
+        const int64_t slot_m = static_cast<int64_t>(b) * max_depth + j;
+        const __nv_bfloat16* brow = base_bf16_all + slot_m * V_sub;
+        const float e_sc = s_e_sc[bi];
+        const float inv_temp = s_inv_temp[bi];
+
+        // Load 8 bf16 base logits (1x coalesced 128-bit LDG on full 16B-aligned blocks, scalar fallback on tails).
+        float val[8];
+        if (full_blk && ((reinterpret_cast<uintptr_t>(brow + v_blk0) & 15u) == 0u)) {
+            const uint4 raw = reinterpret_cast<const uint4*>(brow + v_blk0)[lane];
+            const float2 f0 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&raw.x));
+            const float2 f1 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&raw.y));
+            const float2 f2 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&raw.z));
+            const float2 f3 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&raw.w));
+            val[0] = f0.x; val[1] = f0.y; val[2] = f1.x; val[3] = f1.y;
+            val[4] = f2.x; val[5] = f2.y; val[6] = f3.x; val[7] = f3.y;
+        } else {
+            #pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                val[i] = (lv_base + i < n_loc) ? __bfloat162float(brow[v_blk0 + lv_base + i]) : 0.0f;
+            }
+        }
+
+        int4 a_lo = { 0, 0, 0, 0 };
+        int4 a_hi = { 0, 0, 0, 0 };
+        if (v_blk0 < V_mk) {
+            a_lo = *reinterpret_cast<const int4*>(&s_acc[bi][sw0_off]);
+            a_hi = *reinterpret_cast<const int4*>(&s_acc[bi][sw1_off]);
+        }
+        const int32_t acc8[8] = { a_lo.x, a_lo.y, a_lo.z, a_lo.w, a_hi.x, a_hi.y, a_hi.z, a_hi.w };
+
+        float tmax = -1e30f;
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const int lv = lv_base + i;
+            if (lv < n_loc) {
+                const float raw = (v_blk0 + lv < V_mk)
+                    ? (val[i] + static_cast<float>(acc8[i]) * sc8[i] * e_sc)
+                    : (val[i] + ext_bias);
+                val[i] = raw * inv_temp;
+                tmax = fmaxf(tmax, val[i]);
+            } else {
+                val[i] = -1e30f;
+            }
+        }
+
+        // Exact warp-only max & LSE (0 barriers, 0 SMEM).
+        const float cmax = ds_warp_max(tmax);
+        float tsum = 0.0f;
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            if (lv_base + i < n_loc) tsum += __expf(val[i] - cmax);
+        }
+        const float csum = ds_warp_sum(tsum);
+        const int64_t blk_out = static_cast<int64_t>(b) * n_blks + blk;
+        if (lane == 0) {
+            d_blk_max_all[blk_out] = cmax;
+            d_blk_sum_all[blk_out] = csum;
+        }
+
+        // Exact tie-consistent warp Top-8 (matches ds_pack_max_val_id bit-for-bit, 0 barriers, 0 SMEM).
+        uint32_t o[8];
+        uint32_t t_ord = 0u;
+        int t_i = 0;
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const uint32_t oi = (lv_base + i < n_loc) ? ds_f32_to_ord(val[i]) : 0u;
+            o[i] = oi;
+            if (oi >= t_ord && oi != 0u) {
+                t_ord = oi;
+                t_i = i;
+            }
+        }
+
+        int32_t out_id = v_blk0;
+        float out_val = -1e30f;
+        #pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            const uint32_t wmax_ord = ds_warp_max_u32(t_ord);
+            const uint32_t tie_mask = __ballot_sync(0xffffffffu, t_ord == wmax_ord);
+            const int win_lane = 31 - __clz(tie_mask);
+            const int win_ti = __shfl_sync(0xffffffffu, t_i, win_lane);
+            if (lane == k) {
+                if (wmax_ord != 0u) {
+                    out_id = v_blk0 + win_lane * 8 + win_ti;
+                    out_val = ds_ord_to_f32(wmax_ord);
+                } else {
+                    out_id = v_blk0;
+                    out_val = -1e30f;
+                }
+            }
+            if (lane == win_lane && wmax_ord != 0u && k < 7) {
+                #pragma unroll
+                for (int i = 0; i < 8; ++i) {
+                    if (i == t_i) o[i] = 0u;
+                }
+                t_ord = 0u;
+                t_i = 0;
+                #pragma unroll
+                for (int i = 0; i < 8; ++i) {
+                    if (o[i] >= t_ord && o[i] != 0u) {
+                        t_ord = o[i];
+                        t_i = i;
+                    }
+                }
+            }
+        }
+        if (lane < 8) {
+            d_blk_ids_all[blk_out * 8 + lane] = out_id;
+            d_blk_vals_all[blk_out * 8 + lane] = out_val;
         }
     }
 }

@@ -30,8 +30,85 @@ pub fn promptFused(pass: anytype, hc_w: wt.HcW, n: usize) bool {
     return pass.k.forms.readout_fused and pass.hooks.prompt and n >= tiles.fused_rows and tiles.nativeFused(hc_w);
 }
 
+/// V16.5 Track 1: acquire PrequantPool scratch for `H_norm` (`s.norm`, K=8192) when `TF_THOR_V165_DECODE_PREQUANT=1`
+/// and `readoutNative` will immediately execute `hc_w.down` on `thor_lane` (padded-N or unpadded).
+fn tryAcquireDownPrequant(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize) ?@import("cuda").thor_lane.WeightQuantSlice {
+    if (r0 != 0 or dims != 2048 or streams != 4) return null;
+    const tl = pass.k.native_lane.thor orelse return null;
+    if (!tl.v165_decode_prequant_on) return null;
+    const down = hc_w.down.native orelse return null;
+    const s = pass.s;
+    if (n * hc_w.n_down * 4 > s.hc_part_bytes) return null;
+    if (shouldUseThorPaddedDown(tl, pass.stream, n, down, hc_w.n_down, s.hc_part_bytes, pass.tri.set == null and pass.tri.own != null)) {
+        return tl.tryAcquireForPaddedWeight(pass.stream, n, down);
+    }
+    if (shouldUseThorDown(tl, pass.stream, n, down)) {
+        return tl.tryAcquireForWeight(pass.stream, n, down);
+    }
+    return null;
+}
+
+const MixedPrequant = struct {
+    wq: @import("cuda").thor_lane.WeightQuantSlice,
+    uses: u8,
+};
+
+/// V16.5 Track 1: acquire PrequantPool scratch for `s.mixed` (K=2048) matching the exact downstream `thor_lane` consumer:
+///   - `attn_hc` -> `lw.proj` (`uses = 1` on `pass.stream`)
+///   - `mlp_hc`  -> `shared_gate` + `shared_up` (`uses = 2`, consumed on `side.stream` via aux-stream handoff or `pass.stream`)
+fn tryAcquireMixedPrequant(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize) ?MixedPrequant {
+    if (r0 != 0 or dims % 512 != 0 or streams != 4 or hc_w.scale.ptr == 0) return null;
+    const tl = pass.k.native_lane.thor orelse return null;
+    if (!tl.v165_decode_prequant_on or pass.tri.own == null) return null;
+    const PassT = switch (@typeInfo(@TypeOf(pass))) {
+        .pointer => |p| p.child,
+        else => @TypeOf(pass),
+    };
+    if (comptime !@hasField(PassT, "m")) return null;
+    const ModelT = switch (@typeInfo(@FieldType(PassT, "m"))) {
+        .pointer => |p| p.child,
+        else => @FieldType(PassT, "m"),
+    };
+    if (comptime @hasField(ModelT, "collective")) {
+        if (pass.m.collective != null) return null;
+    }
+    if (comptime !@hasField(ModelT, "layers")) return null;
+    const ScratchT = switch (@typeInfo(@FieldType(PassT, "s"))) {
+        .pointer => |p| p.child,
+        else => @FieldType(PassT, "s"),
+    };
+    for (pass.m.layers) |*lw| {
+        if (lw.attn_hc.scale.ptr == hc_w.scale.ptr) {
+            if (lw.proj.exl3 != null) return null;
+            const pw = lw.proj.native orelse return null;
+            if (pw.k != dims or !tl.takesOut(pass.stream, n, pw, dims, .bf16)) return null;
+            const wq = tl.tryAcquireForWeight(pass.stream, n, pw) orelse return null;
+            return .{ .wq = wq, .uses = 1 };
+        }
+        if (lw.mlp_hc.scale.ptr == hc_w.scale.ptr) {
+            const is_prompt = if (comptime @hasField(PassT, "hooks")) pass.hooks.prompt else false;
+            if (is_prompt) return null;
+            const ne = lw.native_experts orelse return null;
+            if (ne.split_shared or ne.world != 1) return null;
+            if (ne.shared[0].exl3 != null or ne.shared[1].exl3 != null or ne.shared[2].exl3 != null) return null;
+            const w0 = ne.shared[0].native orelse return null;
+            const w1 = ne.shared[1].native orelse return null;
+            if (w0.k != dims or w1.k != dims) return null;
+            if (!tl.v161_c64_tcgen05_on) return null;
+            // When decode forks shared expert onto `s.side.stream`, `cuda_batch_side.shouldAllowAuxStream` requires `n >= tl.min_rows`.
+            const has_side = if (comptime @hasField(ScratchT, "side")) pass.s.side != null else false;
+            if (has_side and n < tl.min_rows) return null;
+            if (!tl.takesOut(pass.stream, n, w0, dims, .bf16) or !tl.takesOut(pass.stream, n, w1, dims, .bf16)) return null;
+            const wq = tl.tryAcquireForWeightPair(pass.stream, n, w0, w1) orelse return null;
+            return .{ .wq = wq, .uses = 2 };
+        }
+    }
+    return null;
+}
+
 /// The pass's pending writeback with hc_w's normalize in the same launch: the normed rows readoutNative reads.
 pub fn writebackNorm(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize) !void {
+    const cuda = @import("cuda");
     const s = pass.s;
     const dummy = s.dummy;
     const h = s.h + r0 * wide * 2;
@@ -40,7 +117,17 @@ pub fn writebackNorm(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize) !void {
     const norm = s.norm + r0 * wide * 2;
     const rs = pass.rows * dims;
     const scale = hc_w.scale.ptr;
-    if (pass.pending == null) return pass.tri.hcWritebackNorm(h, h, pss, dummy, dummy, dummy, dummy, scale, norm, eps, rs, n, dims, streams, 0, 1, 1, 1);
+    if (pass.pending == null) {
+        if (dims == 2048 and pass.tri.own != null) {
+            if (tryAcquireDownPrequant(pass, hc_w, r0, n)) |wq| {
+                if (try pass.tri.own.?.hcWritebackNormMode0D8LeanQuant(pass.stream, h, pss, scale, norm, wq.slice.x_q, wq.slice.x_sf, cuda.thor_lane.nvfp4_act_gs, wq.kind, eps, n)) {
+                    pass.k.native_lane.thor.?.publishPrequant(pass.stream, norm, wide, n, wide, wq.slice.x_q, wq.slice.x_sf, wq.kind, 1);
+                    return;
+                }
+            }
+        }
+        return pass.tri.hcWritebackNorm(h, h, pss, dummy, dummy, dummy, dummy, scale, norm, eps, rs, n, dims, streams, 0, 1, 1, 1);
+    }
     pass.pending = null;
     if (pass.pending_f32) {
         pass.pending_f32 = false;
@@ -54,6 +141,12 @@ pub fn writebackNorm(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize) !void {
     pass.y16 = false;
     pass.shared_direct = false;
     if (dims == 2048 and pass.tri.own != null) {
+        if (tryAcquireDownPrequant(pass, hc_w, r0, n)) |wq| {
+            if (try pass.tri.own.?.hcWritebackNormMoeD8LeanQuant(pass.stream, h, pss, inj, y, wts, shared, scale, norm, wq.slice.x_q, wq.slice.x_sf, cuda.thor_lane.nvfp4_act_gs, wq.kind, eps, n, s.slots - 1, s.slots, y16)) {
+                pass.k.native_lane.thor.?.publishPrequant(pass.stream, norm, wide, n, wide, wq.slice.x_q, wq.slice.x_sf, wq.kind, 1);
+                return;
+            }
+        }
         return pass.tri.own.?.hcWritebackNormMoeD8Lean(pass.stream, h, pss, inj, y, wts, shared, scale, norm, eps, n, s.slots - 1, s.slots, y16);
     }
     if (y16) try @import("cuda_thor_pass.zig").settleY16(pass, r0, n);
@@ -66,8 +159,15 @@ pub fn writebackNorm(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize) !void {
 
 /// Fused slices writeback+normalize (skips zero slice reads on 35B when lean is enabled).
 pub fn writebackNormSlices(pass: anytype, hc_w: wt.HcW, stride: usize, n: usize, count: usize, zero: bool) !void {
+    const cuda = @import("cuda");
     const s = pass.s;
     if (dims == 2048 and pass.tri.own != null) {
+        if (tryAcquireDownPrequant(pass, hc_w, 0, n)) |wq| {
+            if (try pass.tri.own.?.hcWritebackNormSlicesD8LeanQuant(pass.stream, s.h, s.pss, s.part, s.inj, stride, hc_w.scale.ptr, s.norm, wq.slice.x_q, wq.slice.x_sf, cuda.thor_lane.nvfp4_act_gs, wq.kind, eps, n, count, zero and pass.k.thor_hc_lean)) {
+                pass.k.native_lane.thor.?.publishPrequant(pass.stream, s.norm, wide, n, wide, wq.slice.x_q, wq.slice.x_sf, wq.kind, 1);
+                return;
+            }
+        }
         return pass.tri.own.?.hcWritebackNormSlicesD8Lean(pass.stream, s.h, s.pss, s.part, s.inj, stride, hc_w.scale.ptr, s.norm, eps, n, count, zero and pass.k.thor_hc_lean);
     }
     try pass.tri.hcWritebackNorm(s.h, s.h, s.pss, s.part, s.inj, s.dummy, s.dummy, hc_w.scale.ptr, s.norm, eps, stride, n, dims, streams, 4, 1, 1, count);
@@ -144,7 +244,28 @@ pub fn readoutNative(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize) !void {
     const inj_ptr = if (hc_w.has_inj == 1) inj else act;
     try pass.tri.hcReduceAct(s.hc_part, act, xs_act, inj_ptr, red_sk, n, streams, low, part_ndn, hc_w.has_inj);
     try pass.k.nativeMatmul(pass.stream, act, low, n, up, s.hc_up, s.native_part, .bf16);
-    try pass.tri.hcDenseMix(s.hc_up, norm, s.mixed + r0 * dims * 2, s.xsm + r0 * (dims / 32) * 4, n, dims, streams);
+    const mixed = s.mixed + r0 * dims * 2;
+    const xsm = s.xsm + r0 * (dims / 32) * 4;
+    if (tryAcquireMixedPrequant(pass, hc_w, r0, n)) |mp| {
+        if (try pass.tri.own.?.hcDenseMixQuant(
+            pass.stream,
+            s.hc_up,
+            norm,
+            mixed,
+            xsm,
+            mp.wq.slice.x_q,
+            mp.wq.slice.x_sf,
+            cuda.thor_lane.nvfp4_act_gs,
+            mp.wq.kind,
+            n,
+            dims,
+            streams,
+        )) {
+            pass.k.native_lane.thor.?.publishPrequant(pass.stream, mixed, dims, n, dims, mp.wq.slice.x_q, mp.wq.slice.x_sf, mp.wq.kind, mp.uses);
+            return;
+        }
+    }
+    try pass.tri.hcDenseMix(s.hc_up, norm, mixed, xsm, n, dims, streams);
 }
 
 test "fused read-out: on takes the tiles from 768 rows and 0 keeps the five launches" {
@@ -186,7 +307,10 @@ test "V16.1-L4 hc_down routes M=128..512 to padded-N tcgen05 while M=1..64 and O
     tl.mx8_nvfp4 = false;
     tl.c64_tcgen05_on = true;
     tl.v161_c64_tcgen05_on = true;
+    tl.v165_decode_prequant_on = false;
+    tl.v165_ple0_tcgen05_on = false;
     tl.min_rows = 128;
+    tl.mx8_min_rows = 128;
     tl.max_cache_bytes = cuda.thor_lane.default_cache_mb << 20;
     tl.repack_rht4 = null;
     tl.stream = null;
@@ -200,6 +324,8 @@ test "V16.1-L4 hc_down routes M=128..512 to padded-N tcgen05 while M=1..64 and O
     defer tl.cached_nvfp4.deinit(t.allocator);
     tl.cached_mx8 = .empty;
     defer tl.cached_mx8.deinit(t.allocator);
+    tl.cached_bf16 = .empty;
+    defer tl.cached_bf16.deinit(t.allocator);
 
     const n_down: u32 = low + streams; // 260 (35B) or 324 (80B)
     const npad: u32 = (n_down + 127) & ~@as(u32, 127); // 384 on both 35B & 80B

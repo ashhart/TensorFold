@@ -43,6 +43,12 @@ const Fns = struct {
     wbn_moe_d8_lean: cuda.Function,
     wbn_moe16_d8: cuda.Function,
     wbn_slices_d8_lean: cuda.Function,
+    // V16.5 opt-in dual-emit HC writeback+norm & dense_mix PrequantPool kernels (indexed: 0=rht4, 1=fp4, 2=mx8).
+    wbn_mode0_d8_q: [3]?cuda.Function = @splat(null),
+    wbn_moe_d8_q: [3]?cuda.Function = @splat(null),
+    wbn_moe16_d8_q: [3]?cuda.Function = @splat(null),
+    wbn_slices_d8_q: [3]?cuda.Function = @splat(null),
+    dense_mix_vec_q: [3]?cuda.Function = @splat(null),
     y16_widen_d8: cuda.Function,
     normalize: cuda.Function,
     normalize_cols: cuda.Function, // fn_hc_normalize's bits over 256-column slices (dims a multiple of 256)
@@ -163,6 +169,31 @@ pub const Glue = struct {
             .wbn_moe_d8_lean = try g.hc.function("fn_hc_writeback_norm_moe_d8_lean"),
             .wbn_moe16_d8 = try g.hc.function("fn_hc_writeback_norm_moe16_d8"),
             .wbn_slices_d8_lean = try g.hc.function("fn_hc_writeback_norm_slices_d8_lean"),
+            .wbn_mode0_d8_q = .{
+                g.hc.function("fn_hc_writeback_norm_mode0_d8_lean_rht4") catch null,
+                g.hc.function("fn_hc_writeback_norm_mode0_d8_lean_fp4") catch null,
+                g.hc.function("fn_hc_writeback_norm_mode0_d8_lean_mx8") catch null,
+            },
+            .wbn_moe_d8_q = .{
+                g.hc.function("fn_hc_writeback_norm_moe_d8_lean_rht4") catch null,
+                g.hc.function("fn_hc_writeback_norm_moe_d8_lean_fp4") catch null,
+                g.hc.function("fn_hc_writeback_norm_moe_d8_lean_mx8") catch null,
+            },
+            .wbn_moe16_d8_q = .{
+                g.hc.function("fn_hc_writeback_norm_moe16_d8_rht4") catch null,
+                g.hc.function("fn_hc_writeback_norm_moe16_d8_fp4") catch null,
+                g.hc.function("fn_hc_writeback_norm_moe16_d8_mx8") catch null,
+            },
+            .wbn_slices_d8_q = .{
+                g.hc.function("fn_hc_writeback_norm_slices_d8_lean_rht4") catch null,
+                g.hc.function("fn_hc_writeback_norm_slices_d8_lean_fp4") catch null,
+                g.hc.function("fn_hc_writeback_norm_slices_d8_lean_mx8") catch null,
+            },
+            .dense_mix_vec_q = .{
+                g.hc.function("fn_hc_dense_mix_vec_rht4") catch null,
+                g.hc.function("fn_hc_dense_mix_vec_fp4") catch null,
+                g.hc.function("fn_hc_dense_mix_vec_mx8") catch null,
+            },
             .y16_widen_d8 = try g.hc.function("fn_hc_y16_widen_d8"),
             .normalize = try g.hc.function("fn_hc_normalize"),
             .normalize_cols = try g.hc.function("fn_hc_normalize_cols"),
@@ -444,6 +475,44 @@ pub const Glue = struct {
         try cuda.launch.launch(g.f.dense_mix8, .{ .grid = .{ .x = @intCast(rows), .y = @intCast((dims / 32 + 7) / 8) }, .block = .{ .x = 256 } }, s, &args);
     }
 
+    fn quantKindIndex(kind: cuda.thor_lane.ActKind) ?usize {
+        return switch (kind) {
+            .nvfp4_rht4 => 0,
+            .nvfp4_plain => 1,
+            .mx8 => 2,
+            .bf16 => null,
+        };
+    }
+
+    /// V16.5 dual-emit `fn_hc_dense_mix_vec_*`: writes bit-exact `mixed` + `sums` AND prequantizes into `(out_q, out_sf)`.
+    /// Returns `false` cleanly if the kernel is unavailable in the loaded fatbin or shape is unsupported.
+    pub fn hcDenseMixQuant(
+        g: *const Glue,
+        s: cuda.Stream,
+        up: u64,
+        norm: u64,
+        mixed: u64,
+        sums: u64,
+        out_q: u64,
+        out_sf: u64,
+        act_gs: f32,
+        kind: cuda.thor_lane.ActKind,
+        rows: usize,
+        dims: usize,
+        streams: usize,
+    ) !bool {
+        if (rows == 0 or dims % 512 != 0) return false;
+        const qi = quantKindIndex(kind) orelse return false;
+        const f = g.f.dense_mix_vec_q[qi] orelse return false;
+        const rp_m = (rows + 127) & ~@as(usize, 127);
+        var args: cuda.Args = .{};
+        ptrs(&args, &.{ up, norm, mixed, sums, out_q, out_sf });
+        args.add(act_gs);
+        ints(&args, &.{ rows, dims, streams });
+        try go(f, s, .{ rp_m, dims / 512, 1 }, 64, 0, &args);
+        return true;
+    }
+
     pub fn sharedSwiGLU(g: *const Glue, s: cuda.Stream, gate: u64, up: u64, act: u64, rows: usize, width: usize) !void {
         if (g.shared_swiglu_vec_on and width % 8 == 0) {
             if (g.f.shared_swiglu_vec) |fv| {
@@ -575,6 +644,106 @@ pub const Glue = struct {
         a.add(eps);
         ints(&a, &.{ world, @intFromBool(zero and world > 1) });
         try go(g.f.wbn_slices_d8_lean, s, .{ rows, 1, 1 }, 256, 0, &a);
+    }
+
+    /// V16.5 dual-emit mode-0 writeback+norm (`H_norm` [rows, 8192] + PrequantPool). Returns `false` if unavailable.
+    pub fn hcWritebackNormMode0D8LeanQuant(
+        g: *const Glue,
+        s: cuda.Stream,
+        h: u64,
+        pss: u64,
+        scale: u64,
+        norm: u64,
+        out_q: u64,
+        out_sf: u64,
+        act_gs: f32,
+        kind: cuda.thor_lane.ActKind,
+        eps: f32,
+        rows: usize,
+    ) !bool {
+        if (rows == 0) return false;
+        const qi = quantKindIndex(kind) orelse return false;
+        const f = g.f.wbn_mode0_d8_q[qi] orelse return false;
+        const rp_m = (rows + 127) & ~@as(usize, 127);
+        var a: cuda.Args = .{};
+        ptrs(&a, &.{ h, pss, scale, norm, out_q, out_sf });
+        a.add(act_gs);
+        a.add(int(rows));
+        a.add(eps);
+        try go(f, s, .{ rp_m, 1, 1 }, 256, 0, &a);
+        return true;
+    }
+
+    /// V16.5 dual-emit MoE writeback+norm (`H_norm` [rows, 8192] + PrequantPool). Returns `false` if unavailable.
+    pub fn hcWritebackNormMoeD8LeanQuant(
+        g: *const Glue,
+        s: cuda.Stream,
+        h: u64,
+        pss: u64,
+        inj: u64,
+        y: u64,
+        wts: u64,
+        shared: u64,
+        scale: u64,
+        norm: u64,
+        out_q: u64,
+        out_sf: u64,
+        act_gs: f32,
+        kind: cuda.thor_lane.ActKind,
+        eps: f32,
+        rows: usize,
+        topk: usize,
+        slots: usize,
+        y16: bool,
+    ) !bool {
+        if (rows == 0) return false;
+        const qi = quantKindIndex(kind) orelse return false;
+        const f = (if (y16) g.f.wbn_moe16_d8_q[qi] else g.f.wbn_moe_d8_q[qi]) orelse return false;
+        const rp_m = (rows + 127) & ~@as(usize, 127);
+        var a: cuda.Args = .{};
+        ptrs(&a, &.{ h, h, pss, inj, y, wts, shared, scale, norm, out_q, out_sf });
+        a.add(act_gs);
+        a.add(int(rows));
+        a.add(eps);
+        ints(&a, &.{ topk, slots });
+        try go(f, s, .{ rp_m, 1, 1 }, 256, 0, &a);
+        return true;
+    }
+
+    /// V16.5 dual-emit slices writeback+norm (`H_norm` [rows, 8192] + PrequantPool). Returns `false` if unavailable.
+    pub fn hcWritebackNormSlicesD8LeanQuant(
+        g: *const Glue,
+        s: cuda.Stream,
+        h: u64,
+        pss: u64,
+        branch: u64,
+        inj: u64,
+        rs: usize,
+        scale: u64,
+        norm: u64,
+        out_q: u64,
+        out_sf: u64,
+        act_gs: f32,
+        kind: cuda.thor_lane.ActKind,
+        eps: f32,
+        rows: usize,
+        world: usize,
+        zero: bool,
+    ) !bool {
+        if (rows == 0) return false;
+        const qi = quantKindIndex(kind) orelse return false;
+        const f = g.f.wbn_slices_d8_q[qi] orelse return false;
+        const rp_m = (rows + 127) & ~@as(usize, 127);
+        var a: cuda.Args = .{};
+        ptrs(&a, &.{ h, h, pss, branch, inj });
+        a.add(@as(i64, @intCast(rs)));
+        ptrs(&a, &.{ scale, norm, out_q, out_sf });
+        a.add(act_gs);
+        a.add(int(rows));
+        a.add(eps);
+        ints(&a, &.{ world, @intFromBool(zero and world > 1) });
+        try go(f, s, .{ rp_m, 1, 1 }, 256, 0, &a);
+        return true;
     }
     pub fn y16WidenD8(g: *const Glue, s: cuda.Stream, y: u64, rows: usize, slots: usize) !void {
         var a: cuda.Args = .{};

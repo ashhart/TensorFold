@@ -347,6 +347,97 @@ extern "C" __global__ void __launch_bounds__(256) fn_late_roll_lanes(const fn_ro
     }
 }
 
+// V16.5: uint4 (128-bit) vectorized multi-lane batched rollback (exact signature & bit-exact parity with fn_late_roll_lanes).
+extern "C" __global__ void __launch_bounds__(256) fn_late_roll_lanes_v165(const fn_roll::BatchJob* __restrict__ jobs, int n_jobs) {
+    const int ji = blockIdx.y;
+    if (ji >= n_jobs) return;
+    const fn_roll::BatchJob& j = jobs[ji];
+    const int g = blockIdx.x * blockDim.x + threadIdx.x;
+    const int c = j.c;
+    const int taps = j.taps;
+    if (c <= 0 || taps <= 0) return;
+
+    // Fast path: 16B-aligned bases and row/stride counts multiples of 8 bf16s (all DeltaNet conv & wide tail jobs).
+    const bool uniform_v4 =
+        (((reinterpret_cast<uintptr_t>(j.win) | reinterpret_cast<uintptr_t>(j.hist) | reinterpret_cast<uintptr_t>(j.rows)) & 15u) == 0u) &&
+        ((c & 7) == 0) && ((j.stride & 7) == 0);
+
+    if (uniform_v4) {
+        const int n_vec = c >> 3;
+        if (g >= n_vec) return;
+        if (taps <= 4) {
+            uint4 tmp[4];
+            #pragma unroll
+            for (int r = 0; r < 4; ++r) {
+                if (r < taps) {
+                    const int src = r + j.keep;
+                    const __nv_bfloat16* sptr = (src < taps)
+                        ? (j.hist + static_cast<long long>(src) * c)
+                        : (j.rows + static_cast<long long>(src - taps) * j.stride);
+                    tmp[r] = reinterpret_cast<const uint4*>(sptr)[g];
+                }
+            }
+            #pragma unroll
+            for (int r = 0; r < 4; ++r) {
+                if (r < taps) {
+                    reinterpret_cast<uint4*>(j.win + static_cast<long long>(r) * c)[g] = tmp[r];
+                }
+            }
+        } else {
+            for (int r = 0; r < taps; ++r) {
+                const int src = r + j.keep;
+                const __nv_bfloat16* sptr = (src < taps)
+                    ? (j.hist + static_cast<long long>(src) * c)
+                    : (j.rows + static_cast<long long>(src - taps) * j.stride);
+                reinterpret_cast<uint4*>(j.win + static_cast<long long>(r) * c)[g] =
+                    reinterpret_cast<const uint4*>(sptr)[g];
+            }
+        }
+        return;
+    }
+
+    // General alignment/tail path: per-row misaligned prefix + aligned uint4 interior + misaligned suffix (disjoint win/hist).
+    if (j.win != j.hist) {
+        for (int r = 0; r < taps; ++r) {
+            const int src = r + j.keep;
+            __nv_bfloat16* dptr = j.win + static_cast<long long>(r) * c;
+            const __nv_bfloat16* sptr = (src < taps)
+                ? (j.hist + static_cast<long long>(src) * c)
+                : (j.rows + static_cast<long long>(src - taps) * j.stride);
+            const uintptr_t da = reinterpret_cast<uintptr_t>(dptr);
+            const uintptr_t sa = reinterpret_cast<uintptr_t>(sptr);
+            const int pre = static_cast<int>(((16u - (da & 15u)) & 15u) >> 1);
+            if (((da & 15u) == (sa & 15u)) && ((da & 1u) == 0u) && (c >= pre + 8)) {
+                const int rem = c - pre;
+                const int n_vec = rem >> 3;
+                const int post_start = pre + (n_vec << 3);
+                const int post = c - post_start;
+                if (g < n_vec) {
+                    reinterpret_cast<uint4*>(dptr + pre)[g] = reinterpret_cast<const uint4*>(sptr + pre)[g];
+                } else if (g < n_vec + pre) {
+                    const int idx = g - n_vec;
+                    dptr[idx] = sptr[idx];
+                } else if (g < n_vec + pre + post) {
+                    const int idx = post_start + (g - n_vec - pre);
+                    dptr[idx] = sptr[idx];
+                }
+            } else if (g < c) {
+                dptr[g] = sptr[g];
+            }
+        }
+        return;
+    }
+
+    // In-place (win == hist) with non-uniform alignment: exact per-channel scalar fallback matching fn_late_roll_lanes.
+    if (g >= c) return;
+    for (int r = 0; r < taps; ++r) {
+        const int src = r + j.keep;
+        j.win[static_cast<long long>(r) * c + g] = (src < taps)
+            ? j.hist[static_cast<long long>(src) * c + g]
+            : j.rows[static_cast<long long>(src - taps) * j.stride + g];
+    }
+}
+
 // A shared pass's lanes, one launch a DeltaNet step: fn_gdn_lanes_keep / front / chain / shift.
 #include "flashnext_gdn_lanes.cuh"
 

@@ -73,6 +73,35 @@ pub fn sharedCaptureAfter(rows: u32, lanes: u32, v16_drain_on: bool) u8 {
     return if (isDrainCanonicalBucket(rows, lanes)) 2 else v16_transient_capture_after;
 }
 
+/// V16.5: Cap `SharedKey` CUDA graph capture/replay at total verify/decode rows `M <= max_m`
+/// (`TF_THOR_V165_SHARED_GRAPH_MAX_M=<u32>`, default `0` = unlimited / exact V16.4).
+/// When `> 0` and `rows > max_m` (e.g. `127` skips `SharedKey` graphs at `M >= 128` where `cuGraphLaunch`
+/// CPU overhead + capture stalls exceed eager launch cost), bypasses `SharedKey` graph capture/replay and
+/// runs the bit-exact eager path instead, while keeping `SharedKey` graphs active for `M <= max_m` (low-concurrency).
+pub const v165_shared_graph_max_m_env = "TF_THOR_V165_SHARED_GRAPH_MAX_M";
+
+pub fn sharedGraphMaxMFor(raw: ?[]const u8) u32 {
+    const s = raw orelse return 0;
+    const t = std.mem.trim(u8, s, " \t\r\n");
+    if (t.len == 0 or std.mem.eql(u8, t, "0") or std.ascii.eqlIgnoreCase(t, "false") or std.ascii.eqlIgnoreCase(t, "off")) {
+        return 0;
+    }
+    return std.fmt.parseInt(u32, t, 10) catch 0;
+}
+
+pub fn sharedGraphMaxM() u32 {
+    const raw = if (std.c.getenv(v165_shared_graph_max_m_env)) |p| std.mem.span(p) else null;
+    return sharedGraphMaxMFor(raw);
+}
+
+pub fn sharedGraphAllowedFor(rows: usize, max_m: u32) bool {
+    return max_m == 0 or rows <= @as(usize, max_m);
+}
+
+pub fn sharedGraphAllowed(rows: usize) bool {
+    return sharedGraphAllowedFor(rows, sharedGraphMaxM());
+}
+
 /// True when `ngram` holds a GPU-resident PLE table (Track A2 `hasGpuPle4` compatibility via comptime introspection).
 pub fn hasGpuPle(ngram: anytype) bool {
     const T = switch (@typeInfo(@TypeOf(ngram))) {
@@ -479,6 +508,9 @@ pub fn Cache(comptime K: type) type {
         pub fn run(c: *Self, gpa: std.mem.Allocator, stream: cuda.Stream, key: K, pass: anytype) !void {
             c.calls += 1;
             if (c.off) return pass.run();
+            if (comptime K == SharedKey) {
+                if (!sharedGraphAllowed(key.rows)) return pass.run();
+            }
             const slot = slotOf(key);
             if (c.map.getPtr(slot)) |h| {
                 if (std.meta.eql(h.key, key)) {
@@ -1165,6 +1197,166 @@ test "V14-D1 packPleLanesMeta packs multi-lane GPU PLE4 metadata disjoint from D
     try t.expectEqual([2]i64{ 102, 103 }, h0);
     try t.expectEqual([2]i64{ 201, 202 }, h1);
     try t.expectEqual([2]i64{ 31, 301 }, h2);
+}
+
+test "V16.5 TF_THOR_V165_SHARED_GRAPH_MAX_M bypasses SharedKey capture/replay for M > max_m while keeping M <= max_m and solo Key graphed" {
+    const t = std.testing;
+    const a = t.allocator;
+    const env = @import("sys").env;
+    const abi = cuda.abi;
+
+    // 1. Parser invariance + boundary policy checks
+    for ([_]?[]const u8{ null, "", "   ", "0", " 0 \n", "false", "FALSE", "off", "-1", "abc" }) |raw| {
+        try t.expectEqual(@as(u32, 0), sharedGraphMaxMFor(raw));
+    }
+    try t.expectEqual(@as(u32, 1), sharedGraphMaxMFor("1"));
+    try t.expectEqual(@as(u32, 64), sharedGraphMaxMFor(" 64 \n"));
+    try t.expectEqual(@as(u32, 127), sharedGraphMaxMFor("127"));
+
+    // Default 0 = unlimited (exact V16.4)
+    for ([_]usize{ 1, 64, 127, 128, 192, 256, 512 }) |m| {
+        try t.expect(sharedGraphAllowedFor(m, 0));
+    }
+    // Cap 127: M <= 127 graphed, M >= 128 eager
+    try t.expect(sharedGraphAllowedFor(1, 127));
+    try t.expect(sharedGraphAllowedFor(64, 127));
+    try t.expect(sharedGraphAllowedFor(127, 127));
+    try t.expect(!sharedGraphAllowedFor(128, 127));
+    try t.expect(!sharedGraphAllowedFor(192, 127));
+    try t.expect(!sharedGraphAllowedFor(256, 127));
+
+    // Save/restore env var cleanly
+    const old_env = if (std.c.getenv(v165_shared_graph_max_m_env)) |v| try a.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer {
+        if (old_env) |v| {
+            _ = env.setenv(v165_shared_graph_max_m_env, v.ptr, 1);
+            a.free(v);
+        } else _ = env.unsetenv(v165_shared_graph_max_m_env);
+    }
+
+    const Fake = struct {
+        var capturing = false;
+        var instantiates: usize = 0;
+        var launches: usize = 0;
+        var eager: usize = 0;
+        var destroyed: usize = 0;
+
+        fn reset() void {
+            capturing = false;
+            instantiates = 0;
+            launches = 0;
+            eager = 0;
+            destroyed = 0;
+        }
+        fn install(d: *cuda.Driver) void {
+            d.api.cuStreamBeginCapture_v2 = begin;
+            d.api.cuStreamEndCapture = end;
+            d.api.cuStreamIsCapturing = status;
+            d.api.cuGraphInstantiateWithFlags = instantiate;
+            d.api.cuGraphExecUpdate_v2 = update;
+            d.api.cuGraphDestroy = graphDestroy;
+            d.api.cuGraphUpload = upload;
+            d.api.cuGraphLaunch = launch;
+            d.api.cuGraphExecDestroy = execDestroy;
+        }
+        fn begin(_: abi.Stream, _: abi.CaptureMode) callconv(.c) abi.Result {
+            capturing = true;
+            return 0;
+        }
+        fn end(_: abi.Stream, out_graph: *abi.Graph) callconv(.c) abi.Result {
+            capturing = false;
+            out_graph.* = @ptrFromInt(1);
+            return 0;
+        }
+        fn status(_: abi.Stream, s: *abi.CaptureStatus) callconv(.c) abi.Result {
+            s.* = if (capturing) .active else .none;
+            return 0;
+        }
+        fn instantiate(e: *abi.GraphExec, _: abi.Graph, _: u64) callconv(.c) abi.Result {
+            instantiates += 1;
+            e.* = @ptrFromInt(instantiates);
+            return 0;
+        }
+        fn update(_: abi.GraphExec, _: abi.Graph, info: *abi.ExecUpdateResultInfo) callconv(.c) abi.Result {
+            info.result = .success;
+            return 0;
+        }
+        fn graphDestroy(_: abi.Graph) callconv(.c) abi.Result {
+            return 0;
+        }
+        fn upload(_: abi.GraphExec, _: abi.Stream) callconv(.c) abi.Result {
+            return 0;
+        }
+        fn launch(_: abi.GraphExec, _: abi.Stream) callconv(.c) abi.Result {
+            launches += 1;
+            return 0;
+        }
+        fn execDestroy(_: abi.GraphExec) callconv(.c) abi.Result {
+            destroyed += 1;
+            return 0;
+        }
+    };
+    const Pass = struct {
+        pub fn run(_: @This()) !void {
+            if (!Fake.capturing) Fake.eager += 1;
+        }
+    };
+
+    Fake.reset();
+    var d: cuda.Driver = undefined;
+    Fake.install(&d);
+    const previous = cuda.copy_source.current();
+    cuda.copy_source.setCurrent(@ptrFromInt(0x3254));
+    defer cuda.copy_source.setCurrent(previous);
+    const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
+
+    var g: Graphs = .{};
+    defer g.clear(a);
+
+    // 2. With TF_THOR_V165_SHARED_GRAPH_MAX_M=127:
+    //    - M = 128 and M = 192 bypass capture/replay across shared, shared_pre, and shared_post (0 allocations, 0 captures).
+    try t.expectEqual(@as(c_int, 0), env.setenv(v165_shared_graph_max_m_env, "127", 1));
+    const sk_128: SharedKey = .{ .lanes = 32, .rows = 128, .attn = true, .shape = 11, .moving = 1 };
+    const sk_192: SharedKey = .{ .lanes = 64, .rows = 192, .attn = true, .shape = 12, .moving = 1 };
+    for (0..4) |_| {
+        try g.shared.run(a, stream, sk_128, Pass{});
+        try g.shared_pre.run(a, stream, sk_192, Pass{});
+        try g.shared_post.run(a, stream, sk_192, Pass{});
+    }
+    try t.expectEqual(@as(usize, 0), Fake.instantiates);
+    try t.expectEqual(@as(usize, 0), Fake.launches);
+    try t.expectEqual(@as(usize, 12), Fake.eager);
+    try t.expectEqual(@as(usize, 0), g.shared.map.count());
+    try t.expectEqual(@as(usize, 0), g.shared.seen.count());
+    try t.expectEqual(@as(usize, 0), g.shared_pre.map.count());
+    try t.expectEqual(@as(usize, 0), g.shared_post.map.count());
+    try t.expect(!g.shared.off);
+
+    //    - M = 127 (at boundary) and M = 64 still capture and replay cleanly in shared!
+    const sk_127: SharedKey = .{ .lanes = 32, .rows = 127, .attn = true, .shape = 13, .moving = 1 };
+    for (0..4) |_| try g.shared.run(a, stream, sk_127, Pass{});
+    try t.expectEqual(@as(u64, 1), g.shared.captures);
+    try t.expectEqual(@as(u64, 1), g.shared.replays);
+    try t.expectEqual(@as(usize, 1), Fake.instantiates);
+    try t.expectEqual(@as(usize, 2), Fake.launches); // capture launch + replay launch
+
+    //    - Solo verify window Cache(Key) is NEVER affected even if SHARED_GRAPH_MAX_M=1!
+    try t.expectEqual(@as(c_int, 0), env.setenv(v165_shared_graph_max_m_env, "1", 1));
+    const wk_16: Key = .{ .rows = 16, .shape = 21, .moving = 1 };
+    for (0..3) |_| try g.window.run(a, stream, wk_16, Pass{});
+    try t.expectEqual(@as(u64, 1), g.window.captures);
+    try t.expectEqual(@as(u64, 1), g.window.replays);
+
+    // 3. Default OFF / "0" (exact V16.4): M = 192 captures and replays normally!
+    try t.expectEqual(@as(c_int, 0), env.setenv(v165_shared_graph_max_m_env, "0", 1));
+    for (0..4) |_| try g.shared.run(a, stream, sk_192, Pass{});
+    try t.expectEqual(@as(u64, 2), g.shared.captures);
+    try t.expectEqual(@as(u64, 2), g.shared.replays);
+
+    // Leak-free teardown check: every instantiated executable is destroyed by Graphs.clear().
+    const inst_before_clear = Fake.instantiates;
+    g.clear(a);
+    try t.expectEqual(inst_before_clear, Fake.destroyed);
 }
 
 test {
