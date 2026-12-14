@@ -112,6 +112,7 @@ pub const usage =
     \\  ernie5_5-vha              ERNIE 5.5's VHA (the attention output's 64 heads mixed at rank 16): contract gates 1-4, controls red
     \\  ernie5_5-inv-rope         ERNIE 5.5's inverse rope (the attention output's GPT-J pairs turned back): contract gates 1-4, controls red
     \\  ernie5_5-out-gate         ERNIE 5.5's output gate (z bf16(sigmoid(g)) as torch rounds it): contract gates 1-4, controls red
+    \\  tfq6-rows-contract        TFQ6 A16 dense decode: each row bit-equal to its single-row launch, gates 1-4, the row-split control red
     \\  ernie5_5-moe              ERNIE 5.5's router (two sigmoid scores, top k by score + bias, scaled weights): contract gates 1-4, controls red
     \\  projection-f32            FP32 projection outputs against FP64, rounding and row/reduction invariance
     \\  mxfp8                     MXFP8 strided projections against FP64 and row-count invariance
