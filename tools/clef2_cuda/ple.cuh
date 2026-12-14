@@ -5,8 +5,7 @@
 
 namespace clef {
 namespace ple_detail {
-// Each stream is normalized over its own 2048 features. Preserve BF16
-// rounding after the first two norms and before convolution.
+// Round each stream's first two normalization results to BF16 before convolution.
 __device__ inline float reduce(float v, float *shared){
     int t=threadIdx.x;
     for(int s=16;s;s>>=1)v+=__shfl_down_sync(~0u,v,s);
