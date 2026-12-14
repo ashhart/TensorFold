@@ -82,6 +82,7 @@ pub const LogprobRow = logprob.Row;
 pub const Trim = trim.Trim;
 
 test {
+    _ = @import("logprob.zig");
     _ = @import("suffix_inactive_test.zig");
     _ = @import("adaptive_flags_test.zig");
     _ = @import("copy_cap_test.zig");
@@ -114,6 +115,7 @@ test {
     _ = @import("adaptive_depth_test.zig");
     _ = @import("json_copy_test.zig");
     _ = @import("shared_copy_test.zig");
+    _ = @import("path_b_admit_test.zig");
     _ = @import("drafted_grammar_test.zig");
     _ = @import("drafted_mask_hook_test.zig");
     _ = @import("windows_grammar_test.zig");

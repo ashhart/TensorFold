@@ -487,4 +487,5 @@ test "tfq6 a8 fused wmma v2 matches scalar a8 bit-for-bit across rectangular sha
     if (!t.on.tfq6.has_wmma) return error.SkipZigTest;
     try runFusedParityShape(t, 256, 128, 0x51C0_F05E_D202_6BEE);
     try runFusedParityShape(t, 128, 256, 0x7A11_C0DE_9102_3344);
+    try runFusedParityShape(t, 2048, 512, 0xB480_4B73_6A9E_74A1);
 }

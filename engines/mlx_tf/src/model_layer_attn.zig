@@ -19,6 +19,16 @@ const Qwen35Decode1Params = model_params.Qwen35Decode1Params;
 const Std128Decode1Params = model_params.Std128Decode1Params;
 const Std128PrepParams = model_params.Std128PrepParams;
 
+fn usesTfq3Scratch(lw: w_mod.LinearWeight) bool {
+    return switch (lw) {
+        .tfq3 => true,
+        .concat => |cat| for (0..cat.count) |i| {
+            if (cat.parts[i] == .tfq3) break true;
+        } else false,
+        else => false,
+    };
+}
+
 /// An MLA attention layer.
 pub fn layerMla(self: *Model, f: *Fwd, enc: *mtl.Encoder, li: usize, lw: w_mod.LayerWeights) void {
     const c = f.c;
@@ -31,14 +41,12 @@ pub fn layerMla(self: *Model, f: *Fwd, enc: *mtl.Encoder, li: usize, lw: w_mod.L
     f.full_idx += 1;
     const ml = lw.mla;
 
-    // 1. Project x -> kv_a (and q_a or direct q_proj) while sums_buf still holds normed_buf sums
+    // 1. Overlap x -> kv_a and x -> q_a/q_proj while sums_buf holds normed_buf sums (disjoint outputs).
+    const q_first = if (ml.has_q_lora) ml.q_a_proj else ml.q_proj;
+    const q_dst = if (ml.has_q_lora) self.mla_q_raw_buf.view(0) else self.proj_big_buf.view(0);
     self.dispatchQk(enc, self.normed_buf.view(0), ml.kv_a_proj, self.sums_buf.view(0), self.mla_kv_a_buf.view(0), rows, 1);
-    enc.barrier();
-    if (ml.has_q_lora) {
-        self.dispatchQk(enc, self.normed_buf.view(0), ml.q_a_proj, self.sums_buf.view(0), self.mla_q_raw_buf.view(0), rows, 1);
-    } else {
-        self.dispatchQk(enc, self.normed_buf.view(0), ml.q_proj, self.sums_buf.view(0), self.proj_big_buf.view(0), rows, 1);
-    }
+    if (usesTfq3Scratch(ml.kv_a_proj) or usesTfq3Scratch(q_first)) enc.barrier();
+    self.dispatchQk(enc, self.normed_buf.view(0), q_first, self.sums_buf.view(0), q_dst, rows, 1);
     enc.barrier();
 
     // 2. Q path: optional q_a_layernorm -> q_b_proj -> RoPE on q_pe into attn_q_buf

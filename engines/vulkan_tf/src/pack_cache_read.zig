@@ -246,19 +246,55 @@ pub const Methods = struct {
                     staging = allocated;
                     break :blk allocated;
                 };
-                var off: usize = 0;
-                while (off < slab_len) {
-                    const chunk = @min(slab_len - off, sb.len);
-                    if (!rf.readExact(sb.ptr.?[0..chunk])) {
-                        ctx.freeBuffer(db);
-                        cache.deinit();
-                        return null;
+                const half = (sb.len / 2) & ~@as(usize, 4095);
+                if (slab_len > sb.len and half >= 4096) {
+                    var slot_tick = [2]u64{ 0, 0 };
+                    var slot: usize = 0;
+                    var off: usize = 0;
+                    while (off < slab_len) {
+                        if (slot_tick[slot] != 0) {
+                            ctx.waitTick(slot_tick[slot]) catch |err| {
+                                ctx.freeBuffer(db);
+                                return cachePlacementError(ctx, err, slab_len);
+                            };
+                        }
+                        const chunk = @min(slab_len - off, half);
+                        const stg_off = slot * half;
+                        if (!rf.readExact(sb.ptr.?[stg_off..][0..chunk])) {
+                            ctx.waitIdle() catch |err| {
+                                ctx.freeBuffer(db);
+                                return err;
+                            };
+                            ctx.freeBuffer(db);
+                            cache.deinit();
+                            return null;
+                        }
+                        slot_tick[slot] = ctx.copyFromHostStagingAsync(db, off, sb, stg_off, chunk) catch |err| {
+                            ctx.freeBuffer(db);
+                            return cachePlacementError(ctx, err, slab_len);
+                        };
+                        slot ^= 1;
+                        off += chunk;
                     }
-                    ctx.copyFromHostStaging(db, off, sb, chunk) catch |err| {
+                    ctx.waitIdle() catch |err| {
                         ctx.freeBuffer(db);
                         return cachePlacementError(ctx, err, slab_len);
                     };
-                    off += chunk;
+                } else {
+                    var off: usize = 0;
+                    while (off < slab_len) {
+                        const chunk = @min(slab_len - off, sb.len);
+                        if (!rf.readExact(sb.ptr.?[0..chunk])) {
+                            ctx.freeBuffer(db);
+                            cache.deinit();
+                            return null;
+                        }
+                        ctx.copyFromHostStaging(db, off, sb, chunk) catch |err| {
+                            ctx.freeBuffer(db);
+                            return cachePlacementError(ctx, err, slab_len);
+                        };
+                        off += chunk;
+                    }
                 }
             }
 

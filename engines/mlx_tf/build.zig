@@ -117,6 +117,49 @@ pub fn build(b: *std.Build) void {
     const config_malformed_step = b.step("test-config-malformed-host", "Check config.json malformed-input handling without Metal");
     config_malformed_step.dependOn(&b.addRunArtifact(config_malformed_test).step);
 
+    const prefill = b.step("test-prefill-exact-host", "Prefill defaults, workspace bounds and Metal-free macOS object emission");
+    const prefill_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/prefill_host_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    }) }));
+    prefill.dependOn(&prefill_test.step);
+    const prefill_object = b.addObject(.{ .name = "prefill_compile", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/c_api.zig"),
+        .target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos }),
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    }) });
+    _ = prefill_object.getEmittedBin();
+    prefill.dependOn(&prefill_object.step);
+
+    const prefill_gpu_source = b.path("src/prefill_exact_gpu.zig");
+    const prefill_gpu_object = b.addObject(.{ .name = "prefill_gpu_compile", .root_module = b.createModule(.{
+        .root_source_file = prefill_gpu_source,
+        .target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos }),
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    }) });
+    _ = prefill_gpu_object.getEmittedBin();
+    prefill.dependOn(&prefill_gpu_object.step);
+    const prefill_gpu_module = b.createModule(.{
+        .root_source_file = prefill_gpu_source,
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    });
+    prefill_gpu_module.linkSystemLibrary("objc", .{});
+    prefill_gpu_module.linkFramework("Metal", .{});
+    prefill_gpu_module.linkFramework("Foundation", .{});
+    const prefill_gpu = b.addRunArtifact(b.addExecutable(.{ .name = "prefill_exact_gpu", .root_module = prefill_gpu_module }));
+    if (b.option([]const u8, "prefill-model", "Local model directory for exact prefill GPU qualification")) |dir| prefill_gpu.addArg(dir);
+    b.step("prefill-exact-gpu", "Compare full logit/token traces against default prefill on an M5 with local model weights").dependOn(&prefill_gpu.step);
+
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(vision_step);
     test_step.dependOn(config_parse_step);
@@ -138,6 +181,15 @@ pub fn build(b: *std.Build) void {
     }) }));
     test_step.dependOn(&ergo_ref.step);
     b.step("test-ergo-ref-host", "Ergo's bf16 roundings in its reference math, without Metal").dependOn(&ergo_ref.step);
+
+    const exact_accel = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/exact_accel_host_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    }) }));
+    test_step.dependOn(&exact_accel.step);
+    const exact_accel_step = b.step("test-exact-accel-host", "Encoder cache, Ergo RoPE, overlap exactness, no Metal");
+    exact_accel_step.dependOn(&exact_accel.step);
 
     const st_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/safetensors.zig"),
@@ -179,6 +231,16 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
     }) });
     b.step("check-weights-loader", "Compile the actual Metal loader without linking frameworks").dependOn(&loader_check.step);
+
+    const model_check = b.addObject(.{ .name = "model-forward-check", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/model_compile_check.zig"),
+        .target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos }),
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    }) });
+    const model_check_step = b.step("check-model-macos", "Compile Metal 4 encoder, model forwards for macOS arm64");
+    model_check_step.dependOn(&model_check.step);
 
     const host_config = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/ergo_config_test.zig"),

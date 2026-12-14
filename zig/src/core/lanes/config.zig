@@ -47,6 +47,7 @@ pub const Model = struct {
     window_costs_lone: bool = false, // window_costs price a lone stream only; shared forwards use shared_costs
     shared_drafts: u32 = 0, // allocate_shared_drafts: a shared round's most head drafts a stream (0: drafts)
     shared_mtp_cap: u32 = 0, // most head drafts a stream chains in a shared round; a lone one chains `drafts` (0: off)
+    pair_drafts: u32 = 0, // most head drafts a reader in a shared round of exactly two drafting readers (0: off)
     mtp_step_ms: f64 = 0.0, // one chained head step (timed at load)
     shared_step_ms: ?f64 = null, // a separate shared head step; null keeps mtp_step_ms
     draft_step_ms: f64 = 0.0, // a shared round's draft past a stream's first, as the backend's head runs it (0: priced free)
@@ -134,6 +135,7 @@ pub const Config = struct {
     draft_step_ms: f64 = 0, // Model.draft_step_ms
     shared_drafts: u32 = 0, // Model.shared_drafts
     shared_mtp_cap: u32 = 0, // Model.shared_mtp_cap
+    pair_drafts: u32 = 0, // Model.pair_drafts
     lone_cost_tile: u32 = 0, // Model.lone_cost_tile
     context_copies: bool = false, // Model.context_copies, within the existing verification width
     enter_match: i64 = 8, // matching tokens a copy needs (rejects coincidental indentation)
@@ -239,6 +241,7 @@ pub const Config = struct {
             .draft_step_ms = m.draft_step_ms,
             .shared_drafts = m.shared_drafts,
             .shared_mtp_cap = m.shared_mtp_cap,
+            .pair_drafts = m.pair_drafts,
         };
     }
 

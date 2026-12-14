@@ -1,6 +1,7 @@
 //! Embedded Metal shader sources so TensorFold mlx_tf is a completely self-contained binary / dylib.
 const std = @import("std");
 pub const qk = @embedFile("qk.metal");
+pub const qk_prefill = qk ++ @embedFile("qk_nosplit.metal") ++ @embedFile("qk_moe_batched.metal");
 pub const qk_universal = @embedFile("qk_universal.metal");
 pub const norm_ops = @embedFile("norm_ops.metal");
 pub const gdn_ops = @embedFile("gdn_ops.metal") ++ @embedFile("gdn_step_rewind.metal");

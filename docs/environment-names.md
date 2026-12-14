@@ -44,6 +44,7 @@ archives), so every host sees the same three release servers. It configures a se
 | `TF_CUDA_HOST_WFE` | release, tool, test | other |
 | `TF_CUDA_PREFILL_TRACE` | release, tool, test | logs |
 | `TF_VULKAN_BF16_ADD_FIX` | test | other |
+| `TF_VULKAN_PLE_SHUFFLE` | tool, test | other |
 | `TF_XPU_FAST_Q4` | tool, test | other |
 | `TF_XPU_FAST_PREFILL` | tool, test | other |
 | `release` | A `tensorfold-native` server the `dist` archives ship: macOS arm64 and both Linux CUDA builds. |
@@ -896,6 +897,11 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_Q27_PAIR_TRACE` | release, tool, test | logs |
 | `TF_Q27_PAIR_TRACE_EVERY` | release, tool, test | other |
 | `TF_Q27_PASS_PROFILE` | release, tool, test | logs |
+| `TF_Q27_PATH_AUDIT` | release, tool, test | logs-content |
+| `TF_Q27_PATH_B` | release, tool, test | other |
+| `TF_Q27_PATH_BOUND` | release, tool, test | other |
+| `TF_Q27_PATH_ROWS` | release, tool, test | other |
+| `TF_Q27_PATH_SHARE` | release, tool, test | other |
 | `TF_Q27_PHASE_TRACE` | release, tool, test | logs |
 | `TF_Q27_POCKET_OFF` | release, tool, test | other |
 | `TF_Q27_PROFILE` | release, tool, test | logs |
@@ -944,12 +950,14 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN4_CUDA_EXL3` | release, tool, test | other |
 | `TF_QWEN4_CUDA_EXL3_ITEMS` | release, tool, test | other |
 | `TF_QWEN4_CUDA_EXL3_OVERLAP` | release, tool, test | other |
+| `TF_QWEN4_DFLASH_SHARED_2` | release, tool, test | other |
 | `TF_QWEN4_EXPERT_BLOCKS` | release, tool, test | other |
 | `TF_QWEN4_EXPERT_BLOCKS_CHECK` | release, tool, test | logs |
 | `TF_QWEN4_FAST_PROJ` | release, tool, test | other |
 | `TF_QWEN4_FUSED_ARGMAX` | release, tool, test | other |
 | `TF_QWEN4_LAZY_MAPS` | release, tool, test | other |
 | `TF_QWEN4_METAL_PROJECTION` | release, tool, test | other |
+| `TF_QWEN4_PREFILL_INVARIANT` | release, tool, test | other |
 | `TF_QWEN4_PROFILE` | release, tool, test | logs |
 | `TF_QWEN4_Q8_BACKBONE` | release, tool, test | other |
 | `TF_QWEN4_TFP6_TIGHT_TILES` | release, tool, test | other |

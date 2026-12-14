@@ -5,17 +5,15 @@ struct MoeBucketParams {
   uint n_experts;
 };
 
-// GPU-resident token bucketing by expert for fast batched MoE prefill (rows > 1).
-// Groups all (row, k_slot) assignments by expert id e in [0..n_experts-1] in < 2 us (zero CPU sync!).
-// Grid: threadgroups (1, 1, 1) of 128 threads (supports n_experts <= 256).
+// Buckets (row, k_slot) pairs by expert on the GPU for batched MoE prefill; one 128-thread group, n_experts <= 512.
 kernel void moe_bucket_tokens(const device uint* expert_inds [[buffer(0)]],
                               device uint* expert_offsets [[buffer(1)]],
                               device uint* expert_counts [[buffer(2)]],
                               device uint* bucket_slots [[buffer(3)]],
                               constant MoeBucketParams& p [[buffer(4)]],
                               ushort tid [[thread_index_in_threadgroup]]) {
-  threadgroup uint cnt[256];
-  threadgroup uint off[256];
+  threadgroup uint cnt[512];
+  threadgroup uint off[512];
 
   for (uint e = tid; e < p.n_experts; e += 128) cnt[e] = 0;
   threadgroup_barrier(mem_flags::mem_threadgroup);

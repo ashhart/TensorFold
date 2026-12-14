@@ -126,7 +126,13 @@ test "truncated and corrupted pictures are refused or prepared, never trapped" {
                 continue;
             };
             defer rgb.deinit(a);
-            var pic = try image.prepare(a, rgb);
+            var pic = image.prepare(a, rgb) catch |err| switch (err) {
+                error.TileTooLarge => {
+                    outcomes[0] += 1;
+                    continue;
+                },
+                else => return err,
+            };
             pic.deinit(a);
             outcomes[1] += 1;
         }
@@ -161,4 +167,115 @@ fn marksFromTokenizer(arena: std.mem.Allocator, golden: Golden) !image.Marks {
     try std.testing.expectEqual(m.tiles, marks.tiles);
     try std.testing.expectEqual(m.thumbnail, marks.thumbnail);
     return marks;
+}
+
+test "LFM2 loadWithLimits enforces lowered, default and raised byte and decoded pixel limits" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const pl = @import("sys").picture_limits;
+    const pic = core.picture;
+    const b64 = std.base64.standard.Encoder;
+
+    const sq = try pic.test_png.solid(a, 512, 512);
+    const sq_b64 = try a.alloc(u8, b64.calcSize(sq.len));
+    _ = b64.encode(sq_b64, sq);
+    const sq_url = try std.fmt.allocPrint(a, "data:image/png;base64,{s}", .{sq_b64});
+
+    var problem: []const u8 = "";
+    var used: usize = 0;
+    try std.testing.expectEqual(@as(?image.Rgb, null), try image.loadWithLimits(std.testing.io, a, sq_url, .{ .each = 16, .total = 20 << 20 }, &used, &problem));
+    try std.testing.expectEqualStrings("image data URL exceeds the encoded byte limit of 16 bytes", problem);
+
+    {
+        const low_side = pl.enter(.{ .side = 256, .pixels = pic.max_pixels, .side_set = true });
+        defer low_side.deinit();
+        try std.testing.expectEqual(@as(?image.Rgb, null), try image.loadWithLimits(std.testing.io, a, sq_url, .{}, &used, &problem));
+        try std.testing.expect(std.mem.indexOf(u8, problem, "256 pixels a side") != null);
+    }
+
+    const scan = try pic.test_png.solid(a, 4576, 3900);
+    const scan_b64 = try a.alloc(u8, b64.calcSize(scan.len));
+    _ = b64.encode(scan_b64, scan);
+    const scan_url = try std.fmt.allocPrint(a, "data:image/png;base64,{s}", .{scan_b64});
+    try std.testing.expectEqual(@as(?image.Rgb, null), try image.loadWithLimits(std.testing.io, a, scan_url, .{}, &used, &problem));
+    try std.testing.expectEqualStrings(pic.problem(error.Oversized), problem);
+    {
+        const raised = pl.enter(.{ .side = 8192, .pixels = 20_000_000, .pixels_set = true });
+        defer raised.deinit();
+        const rgb = (try image.loadWithLimits(std.testing.io, a, scan_url, .{}, &used, &problem)).?;
+        try std.testing.expectEqual(@as(usize, 4576), rgb.width);
+        try std.testing.expectEqual(@as(usize, 3900), rgb.height);
+        try std.testing.expectEqual(scan.len, used);
+    }
+
+    const big_used_limit: image.ByteLimits = .{ .each = 12 << 20, .total = 24 << 20 };
+    var used_big: usize = 22 << 20;
+    const pad_raw = try a.alloc(u8, 3 << 20);
+    @memset(pad_raw, 0);
+    const pad_b64 = try a.alloc(u8, b64.calcSize(pad_raw.len));
+    _ = b64.encode(pad_b64, pad_raw);
+    const pad_url = try std.fmt.allocPrint(a, "data:image/png;base64,{s}", .{pad_b64});
+    try std.testing.expectEqual(@as(?image.Rgb, null), try image.loadWithLimits(std.testing.io, a, pad_url, big_used_limit, &used_big, &problem));
+    try std.testing.expectEqualStrings("image data URL exceeds the encoded byte limit of 2 MB", problem);
+}
+
+test "LFM2 loadWithBudget enforces 3x7 MiB aggregate boundary and preflights strict headers before decode" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const b64 = std.base64.standard.Encoder;
+
+    const png_7m = try core.picture.test_png.padded(a, 16, 16, 7 << 20);
+    const enc_7m = try a.alloc(u8, b64.calcSize(png_7m.len));
+    _ = b64.encode(enc_7m, png_7m);
+    const url_7m = try std.fmt.allocPrint(a, "data:image/png;base64,{s}", .{enc_7m});
+
+    // Default 20 MiB aggregate refuses the third 7 MiB picture; raised 24 MiB aggregate admits all three
+    var problem: []const u8 = "";
+    var def_b: image.RequestBudget = .{};
+    for (0..2) |_| try std.testing.expect((try image.loadWithBudget(std.testing.io, a, url_7m, &def_b, &problem)) != null);
+    try std.testing.expectEqual(@as(?image.Rgb, null), try image.loadWithBudget(std.testing.io, a, url_7m, &def_b, &problem));
+    try std.testing.expectEqualStrings("the request's images exceed 20 MB encoded", problem);
+
+    var hi_b: image.RequestBudget = .{ .bytes = .{ .each = 12 << 20, .total = 24 << 20 } };
+    for (0..3) |_| try std.testing.expect((try image.loadWithBudget(std.testing.io, a, url_7m, &hi_b, &problem)) != null);
+    try std.testing.expectEqual(3 * png_7m.len, hi_b.used_bytes);
+
+    // Header-only 4000x4000 PNG (no IDAT, undecodable) must fail strict preflight before picture.decode
+    var hdr = [_]u8{
+        0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n',
+        0,    0,   0,   13,  'I',  'H',  'D',  'R',
+        0,    0,   0,   0,   0,    0,    0,    0,
+        8,    2,   0,   0,   0,    0,    0,    0,
+        0,
+    };
+    std.mem.writeInt(u32, hdr[16..20], 4000, .big);
+    std.mem.writeInt(u32, hdr[20..24], 4000, .big);
+    std.mem.writeInt(u32, hdr[29..33], std.hash.Crc32.hash(hdr[12..29]), .big);
+    var hdr_b64: [b64.calcSize(33)]u8 = undefined;
+    _ = b64.encode(&hdr_b64, &hdr);
+    const hdr_url = try std.fmt.allocPrint(a, "data:image/png;base64,{s}", .{hdr_b64});
+    var strict_b: image.RequestBudget = .{ .max_pixels = 32 << 20, .used_pixels = 20 << 20 };
+    try std.testing.expectEqual(@as(?image.Rgb, null), try image.loadWithBudget(std.testing.io, a, hdr_url, &strict_b, &problem));
+    try std.testing.expectEqualStrings("the request's images exceed 32 MiPixels decoded", problem);
+}
+
+test "LFM2 prepare enforces the 1024-patch per-tile bound on thin pictures in both orientations" {
+    const a = std.testing.allocator;
+    const px_8k = try a.alloc(u8, 8192 * 16 * 3);
+    defer a.free(px_8k);
+    @memset(px_8k, 128);
+    for ([_][2]usize{ .{ 8192, 16 }, .{ 16, 8192 } }) |wh| {
+        var pic = try image.prepare(a, .{ .width = wh[0], .height = wh[1], .pixels = px_8k });
+        defer pic.deinit(a);
+        try std.testing.expectEqual(@as(usize, 1), pic.tiles.len);
+        try std.testing.expectEqual(image.max_patches, pic.tiles[0].h * pic.tiles[0].w);
+    }
+    const px_9k = try a.alloc(u8, 9216 * 16 * 3);
+    defer a.free(px_9k);
+    @memset(px_9k, 128);
+    for ([_][2]usize{ .{ 9216, 16 }, .{ 16, 9216 } }) |wh| {
+        try std.testing.expectError(error.TileTooLarge, image.prepare(std.testing.failing_allocator, .{ .width = wh[0], .height = wh[1], .pixels = px_9k }));
+    }
 }

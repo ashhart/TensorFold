@@ -212,6 +212,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/molmo3_host.zig").steps(b, test_step);
     @import("zig/build/qwen3_asr_host.zig").steps(b, test_step);
     @import("zig/build/parakeet_tdt_host.zig").steps(b, test_step);
+    @import("zig/build/cohere_asr_v2_host.zig").steps(b, test_step);
     if (b.graph.host.result.os.tag == .macos) {
         const budget_mods = metalEngineModules(b, b.graph.host, .Debug, draft_ids);
         const budget_empty = b.addWriteFiles().add("budget-compile-only.metallib", "");
@@ -361,6 +362,7 @@ pub fn build(b: *std.Build) void {
     }
     poolChecks(b, b.graph.host, test_step);
     core_checks.tuneHostTests(b, b.graph.host, test_step);
+    core_checks.verifyHostTests(b, b.graph.host, test_step);
     const with_hip = b.option(bool, "hip", "Enable the opt-in HIP backend and its host/device targets") orelse false;
     const hip_options = hip_build.options(b); // declared on every target (#1165), used only with -Dhip=true
     hip_build.loaderTests(b, test_step);
