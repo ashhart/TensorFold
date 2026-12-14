@@ -21,7 +21,8 @@ pub fn environment(a: Allocator, args: cli.Args) !?[]const u8 {
         if (std.mem.eql(u8, backend, "xpu")) flags.xpu = true;
         if (std.mem.eql(u8, backend, "cpu")) flags.cpu = true;
     }
-    return settings.refusal(a, settings.Process{}, flags);
+    if (try settings.refusal(a, settings.Process{}, flags)) |why| return why;
+    return @import("sys").runtime_lora.refusal(a, settings.Process{});
 }
 
 /// The serve flags past the common ones the backend lists (tensor parallelism, MTP, kept entries, policy).

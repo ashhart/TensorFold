@@ -63,6 +63,7 @@ pub fn refusal(a: Allocator, o: api.Open) !?[]const u8 {
 }
 
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
+    if (try @import("sys").runtime_lora.refused(a, problem)) return null;
     if (try refusal(a, o)) |why| {
         problem.* = why;
         return null;
@@ -117,4 +118,8 @@ test "the CPU engine refuses device-only flags before reading a checkpoint" {
     var cascade_off = base;
     cascade_off.hc_cascade = " off ";
     try std.testing.expectEqual(@as(?[]const u8, null), try refusal(a, cascade_off));
+}
+
+test "runtime lora startup: the CPU open refuses TF_RUNTIME_LORA_UNMERGED before checkpoint work" {
+    try @import("runtime_lora_open_test.zig").check(open, .{ .dir = "", .model_type = "qwen3_5", .kv8 = true }, "--kv-cache");
 }

@@ -235,3 +235,7 @@ test "Metal capabilities: open refuses unsupported --variant, --drafter and --vi
     try std.testing.expect((try open(a, std.testing.allocator, io, .{ .dir = "missing", .model_type = "qwen4_exp", .recall = true }, &why)) == null);
     try std.testing.expectStringStartsWith(why, "--recall drafts from a record in the lane engine's rounds;");
 }
+
+test "runtime lora startup: the Metal open refuses TF_RUNTIME_LORA_UNMERGED before checkpoint or device work" {
+    try @import("runtime_lora_open_test.zig").check(open, .{ .dir = "missing-runtime-lora", .model_type = "lfm2_moe", .slide = true }, "--slide: lfm2_moe");
+}

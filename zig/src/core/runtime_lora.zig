@@ -20,6 +20,10 @@ pub const Target = rt.Target;
 pub const Storage = rt.Storage;
 pub const Affine = rt.Affine;
 pub const Overlay = ov.Overlay;
+pub const unmerged = @import("runtime_lora_unmerged.zig");
+pub const cache = @import("runtime_lora_cache.zig");
+pub const CacheIdentity = cache.CacheIdentity;
+pub const Registry = @import("runtime_lora_registry.zig").Registry;
 
 pub const NamedTensor = struct {
     name: []const u8,
@@ -158,4 +162,6 @@ pub fn load(gpa: Allocator, io: Io, base: BaseIdentity, adapter_dir: []const u8,
 
 test {
     _ = @import("runtime_lora_test.zig");
+    _ = @import("runtime_lora_unmerged_test.zig");
+    _ = @import("runtime_lora_unmerged_bound_test.zig");
 }

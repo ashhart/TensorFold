@@ -483,6 +483,7 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
         const fn_refusal = b.addRunArtifact(b.addTest(.{ .root_module = sources, .filters = &.{"flashnext drafter refusal:"} }));
         b.step("test-flashnext-xpu-drafter-refusal-host", "The XPU open refuses an external drafter for Flash Next before checkpoint or device access").dependOn(&fn_refusal.step);
         step.dependOn(&fn_refusal.step);
+        b.step("test-runtime-lora-xpu-host", "The XPU open refuses TF_RUNTIME_LORA_UNMERGED by name, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = sources, .filters = &.{"runtime lora startup:"} })).step);
         b.step("test-slide-xpu-host", "Unsupported XPU learning refuses before device or checkpoint access").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = sources, .filters = &.{"slide admission:"} })).step);
     }
     if (host.result.os.tag != .windows) nb.hostTests(b, step, sources, xpu);

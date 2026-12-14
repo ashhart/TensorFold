@@ -60,6 +60,8 @@ pub const Input = struct {
     prompt_logprobs: ?u8 = null,
     /// The prompt cache's salt (cache_salt.zig): a hash, 0 for none; states kept under one salt serve only that salt.
     cache_salt: u64 = 0,
+    /// The runtime adapter this request's prompt states are computed under (cache_salt.withAdapter); none: the base.
+    adapter: @import("core").runtime_lora.CacheIdentity = .none,
     /// ``keep_seconds`` under --confidential-keep-seconds: seconds this request's kept states live; 0: no keep.
     keep_seconds: u32 = 0,
     /// ``echo: true`` on ``/v1/completions``: the reply's text and legacy logprobs start with the prompt's own.
@@ -416,7 +418,7 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
             request.memory_strip = @intCast(srv.empty_system_prefix.len);
         }
     }
-    const salt = if (input.cache_salt != 0) input.cache_salt else cx.cache_salt;
+    const salt = @import("cache_salt.zig").withAdapter(&srv.tool_ids, if (input.cache_salt != 0) input.cache_salt else cx.cache_salt, input.adapter);
     if (salt != 0) request.cache_key = try @import("cache_salt.zig").key(srv, cx, request.cacheKey(), salt);
     request.salted = salt != 0;
     request.cache_salt = salt;

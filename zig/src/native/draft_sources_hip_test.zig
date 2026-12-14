@@ -86,3 +86,7 @@ test "draft sources: HIP Flash Next checkpoint head and explicit zero" {
     try check(b.facts(), null, true, false);
     try expectKv(null, b.facts().draft_kv);
 }
+
+test "runtime lora startup: the HIP open refuses TF_RUNTIME_LORA_UNMERGED before checkpoint or device work" {
+    try @import("runtime_lora_open_test.zig").check(@import("hip.zig").open, .{ .dir = "missing-runtime-lora", .model_type = "qwen3_5", .slide = true }, "--slide: qwen3_5");
+}

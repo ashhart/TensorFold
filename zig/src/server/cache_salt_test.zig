@@ -59,7 +59,7 @@ const Box = struct {
 };
 
 /// One request run to its end under `salt` (0: none): its tokens (the caller frees them) and where it resumed.
-fn run(e: api.Engine, id: api.Id, prompt: []const u32, history: u32, max: u32, salt: u64) !struct { tokens: std.ArrayList(u32), cached: ?u32 } {
+pub fn run(e: api.Engine, id: api.Id, prompt: []const u32, history: u32, max: u32, salt: u64) !struct { tokens: std.ArrayList(u32), cached: ?u32 } {
     const key: []const u32 = if (salt != 0) try cache_salt.salted(gpa, prompt, salt) else &.{};
     defer if (salt != 0) gpa.free(key);
     const r: api.Request = .{ .prompt = prompt, .max_tokens = max, .history_len = history, .cache_key = key, .salted = salt != 0, .cache_salt = salt };

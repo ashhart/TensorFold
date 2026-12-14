@@ -26,6 +26,9 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     });
     const runtime_tests = b.addRunArtifact(b.addTest(.{ .root_module = runtime_mod }));
     b.step("test-runtime-lora", "Runtime PEFT overlays: exact host arithmetic, identities and refusal without a model or GPU").dependOn(&runtime_tests.step);
+    const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .optimize = .debug, .link_libc = true });
+    const keys = b.createModule(.{ .root_source_file = b.path("zig/src/core/runtime_lora_cache_test.zig"), .target = target, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
+    b.step("test-runtime-lora-cache-host", "Runtime adapters: registry, cache identity and prompt-store isolation over 16 adapters").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = keys, .filters = &.{"runtime lora"} })).step);
     const merge_check = b.addExecutable(.{ .name = "tf-merge-check", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/merge_check.zig"),
         .target = target,
