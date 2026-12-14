@@ -325,8 +325,8 @@ pub const Reader = struct {
         return r.store.keep(host.items, tensor);
     }
 
-    /// The three short-conv weights [n, 1, taps] as one fp32 [3n][taps]: #804 KDA's q|k|v channels.
-    pub fn convs(r: *Reader, prefix: []const u8, n: usize, out_name: []const u8) !u64 {
+    /// The three short-conv weights [n, 1, taps] as one fp32 [3n][taps]: KDA's q|k|v channels (`s` of each).
+    pub fn convs(r: *Reader, prefix: []const u8, n: usize, out_name: []const u8, s: ?cuts.Span) !u64 {
         var host: std.ArrayList(u8) = .empty;
         defer host.deinit(r.gpa);
         inline for (.{ "q", "k", "v" }) |x| {
@@ -336,7 +336,13 @@ pub const Reader = struct {
                 std.log.err("{s}" ++ x ++ "_conv1d: {t} {any}, expected [{d}, 1, {d}]", .{ prefix, t.dtype, t.shape[0..t.rank], n, r.c.conv });
                 return error.UnexpectedTensor;
             }
-            try append(r.gpa, &host, t, .f32);
+            var u = t;
+            if (s) |sp| {
+                const row = t.bytes.len / n;
+                u.bytes = t.bytes[sp.lo * row .. sp.hi * row];
+                u.shape[0] = sp.len();
+            }
+            try append(r.gpa, &host, u, .f32);
         }
         return r.store.keep(host.items, out_name);
     }

@@ -140,6 +140,12 @@ const Loader = struct {
         return L.r.small(if (bare) m else try std.fmt.bufPrint(&b, "{s}.weight", .{m}), names.numel(L.c, role), to);
     }
 
+    /// A bare fp32 vector of layer i (A_log, dt_bias), cut to `s` at TP=2.
+    fn vec(L: *Loader, i: u32, role: Role, s: ?cuts.Span) !u64 {
+        const sp = s orelse return L.small(i, role, .f32);
+        return cuts.small(&L.r, try L.module(i, role), names.numel(L.c, role), .f32, sp);
+    }
+
     /// The MLP of gate, up and down `role`s under `prefix`, at names.dims' widths.
     fn mlp(L: *Loader, prefix: []const u8, gate: Role) !Mlp {
         const nk = names.dims(L.c, gate).linear;
@@ -158,17 +164,19 @@ const Loader = struct {
         var b: [64]u8 = undefined;
         var cb: [96]u8 = undefined;
         if (L.c.quant == .exl3) return L.kdaFused(i, n);
+        const heads = L.share(L.c.kda_heads);
+        const conv = try std.fmt.bufPrint(&cb, "model.layers.{d}.attention.conv", .{i});
         return .{
-            .q = try L.lin(i, .kda_q),
-            .k = try L.lin(i, .kda_k),
-            .v = try L.lin(i, .kda_v),
-            .b = try L.lin(i, .kda_b),
-            .f = try L.lin(i, .kda_f),
-            .g = try L.lin(i, .kda_g),
-            .o = try L.lin(i, .kda_o),
-            .conv = try L.r.convs(try std.fmt.bufPrint(&b, "model.layers.{d}.attention.", .{i}), n, try std.fmt.bufPrint(&cb, "model.layers.{d}.attention.conv", .{i})),
-            .a_log = try L.small(i, .kda_a_log, .f32),
-            .dt_bias = try L.small(i, .kda_dt_bias, .f32),
+            .q = try L.cutLin(i, .kda_q, true),
+            .k = try L.cutLin(i, .kda_k, true),
+            .v = try L.cutLin(i, .kda_v, true),
+            .b = try L.cutLin(i, .kda_b, true),
+            .f = try L.cutLin(i, .kda_f, true),
+            .g = try L.cutLin(i, .kda_g, true),
+            .o = try L.cutLin(i, .kda_o, false),
+            .conv = try L.r.convs(try std.fmt.bufPrint(&b, "model.layers.{d}.attention.", .{i}), n, conv, L.share(n)),
+            .a_log = try L.vec(i, .kda_a_log, heads),
+            .dt_bias = try L.vec(i, .kda_dt_bias, L.share(n)),
             .o_norm = try L.small(i, .kda_o_norm, .bf16),
         };
     }
