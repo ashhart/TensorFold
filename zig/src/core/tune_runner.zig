@@ -15,6 +15,8 @@ pub const ProbeResult = struct {
     logits_sha256: [32]u8,
     median_tok_s: f64,
     p95_ms: f64,
+    /// Mean time to first token over the measured prompts; 0 where a probe does not time it.
+    ttft_ms: f64 = 0,
 };
 
 pub const Probe = struct {

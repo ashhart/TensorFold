@@ -270,7 +270,12 @@ fn grammarStop(thinking: bool, streaming: bool, chunk: usize, rows: bool) !void 
         const got = value.get("tensorfold").?.get("token_ids").?.array;
         try std.testing.expectEqual(ids.len, got.len);
         for (got, ids) |id, expected| try std.testing.expectEqual(@as(i64, expected), id.int64().?);
-    }
+        // the shown entries skip tokens; serve's digest still covers every engine row, one per generated token
+        const engine_rows = try a.alloc(api.LogprobRow, ids.len);
+        for (ids, engine_rows, 1..) |t, *row, n| row.* = .{ .token = t, .logprob = -@as(f32, @floatFromInt(n)) / 4 };
+        const want = @import("logprob_rows_digest.zig").digest(ids, engine_rows).?;
+        try std.testing.expectEqualStrings(&want, json.strOr(value.get("tensorfold").?.get("logprob_rows_sha256")));
+    } else if (value.get("tensorfold")) |runtime| try std.testing.expect(runtime.get("logprob_rows_sha256") == null);
     try std.testing.expect(script.structured);
     try std.testing.expectEqual(@as(?u32, if (thinking) close else null), script.after);
     try std.testing.expectEqualSlices(u32, &.{}, script.seen_eos);

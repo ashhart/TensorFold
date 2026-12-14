@@ -1072,6 +1072,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_TP_STATS` | release, tool, test | logs |
 | `TF_TP_TRACE` | release, tool, test | logs |
 | `TF_TP_WORLD` | release, tool, test | other |
+| `TF_TUNE_RECIPE` | release, tool, test | logs, other |
+| `TF_TUNE_RECIPE_DIR` | release, tool, test | writes, loads |
 | `TF_UOCR_GROUPED_PROMPT` | release, tool, test | other |
 | `TF_VULKAN_BF16_ADD_FIX` | tool, test | other |
 | `TF_VULKAN_PLE_SHUFFLE` | tool, test | other |
