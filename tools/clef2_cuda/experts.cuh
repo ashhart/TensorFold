@@ -74,8 +74,7 @@ __global__ void route(const B* logits, int* ids, B* weights, int* counts) {
         invalid |= !isfinite(p[i]);
         hi = fmaxf(hi, p[i]);
     }
-    // Reject the whole row before selecting any IDs. The host checks the
-    // resulting short count before reading the uninitialized route slots.
+    // A short count rejects the row before the host can read uninitialized route slots.
     if (__any_sync(0xffffffffu, invalid)) return;
     for (int d=16; d; d/=2) hi = fmaxf(hi, __shfl_xor_sync(0xffffffff, hi, d));
     float total = 0;
@@ -106,8 +105,7 @@ __global__ void route(const B* logits, int* ids, B* weights, int* counts) {
         }
         if (lane==(id&31)) p[id>>5] = -1;
     }
-    // CUDA topk gathers strictly larger values in input order, then cutoff ties,
-    // then sorts a padded warp. The padding determines the order of three-way ties.
+    // Gather larger values before cutoff ties and preserve warp padding for three-way ties.
     const float cutoff = __shfl_sync(0xffffffff, selected, 7);
     const int key = expert + (selected == cutoff ? 256 : 0);
     int rank = 0;
@@ -138,8 +136,7 @@ __global__ void route(const B* logits, int* ids, B* weights, int* counts) {
     weights[row*8+lane] = selected / norm;
 }
 
-// Match the stable expert sort. The position in an expert's matrix can affect
-// the rounding of rows that fall into the GEMM's partial tiles.
+// Stable expert order preserves the rounding of rows in partial GEMM tiles.
 __global__ void positions(const int* ids, const int* offsets, int* position, int pairs) {
     const int expert=blockIdx.x, lane=threadIdx.x;
     int next=offsets[expert];
