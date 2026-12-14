@@ -20,6 +20,7 @@ pub const Sets = struct {
     ernie5_5_hca: *@import("contract_ernie5_5_hca.zig").Set,
     ernie5_5_hca_attn: *@import("contract_ernie5_5_hca_attn.zig").Set,
     ernie5_5_vha: *@import("contract_ernie5_5_vha.zig").Set,
+    ernie5_5_vha_gathered: *@import("contract_ernie5_5_vha_gathered.zig").Set,
     ernie5_5_inv_rope: *@import("contract_ernie5_5_inv_rope.zig").Set,
     ernie5_5_out_gate: *@import("contract_ernie5_5_out_gate.zig").Set,
     ernie5_5_moe: *@import("contract_ernie5_5_moe.zig").Set,
@@ -102,6 +103,8 @@ pub const Sets = struct {
         errdefer ernie5_5_hca_attn.deinit();
         const ernie5_5_vha = try @import("contract_ernie5_5_vha.zig").Set.init(gpu, s, a, list);
         errdefer ernie5_5_vha.deinit();
+        const ernie5_5_vha_gathered = try @import("contract_ernie5_5_vha_gathered.zig").Set.init(gpu, s, a, list, &ernie5_5_vha.hca);
+        errdefer ernie5_5_vha_gathered.deinit();
         const ernie5_5_inv_rope = try @import("contract_ernie5_5_inv_rope.zig").Set.init(gpu, s, a, list);
         errdefer ernie5_5_inv_rope.deinit();
         const ernie5_5_out_gate = try @import("contract_ernie5_5_out_gate.zig").Set.init(gpu, s, a, list);
@@ -265,6 +268,7 @@ pub const Sets = struct {
             .ernie5_5_hca = ernie5_5_hca,
             .ernie5_5_hca_attn = ernie5_5_hca_attn,
             .ernie5_5_vha = ernie5_5_vha,
+            .ernie5_5_vha_gathered = ernie5_5_vha_gathered,
             .ernie5_5_inv_rope = ernie5_5_inv_rope,
             .ernie5_5_out_gate = ernie5_5_out_gate,
             .ernie5_5_moe = ernie5_5_moe,
@@ -384,6 +388,7 @@ pub const Sets = struct {
         sets.ernie5_5_head.deinit();
         sets.ernie5_5_index.deinit();
         sets.ernie5_5_hca_attn.deinit();
+        sets.ernie5_5_vha_gathered.deinit();
         sets.ernie5_5_vha.deinit();
         sets.ernie5_5_inv_rope.deinit();
         sets.ernie5_5_out_gate.deinit();
