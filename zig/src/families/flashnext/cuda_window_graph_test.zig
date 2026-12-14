@@ -18,7 +18,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var launches: usize = 0;
             var eager: usize = 0;
             var destroyed: usize = 0;
+            var graph_destroyed: usize = 0;
             var verdict: abi.ExecUpdateResult = .success;
+            var launch_fails = false;
+            var instantiate_fails = false;
+            var upload_fails = false;
             var current: [2]u64 = .{ 0, 0 };
             var graphs: [16][2]u64 = @splat(.{ 0, 0 });
             var execs: [16][2]u64 = @splat(.{ 0, 0 });
@@ -33,7 +37,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 launches = 0;
                 eager = 0;
                 destroyed = 0;
+                graph_destroyed = 0;
                 verdict = .success;
+                launch_fails = false;
+                instantiate_fails = false;
+                upload_fails = false;
                 current = .{ 0, 0 };
                 graphs = @splat(.{ 0, 0 });
                 execs = @splat(.{ 0, 0 });
@@ -76,6 +84,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return 0;
             }
             fn instantiate(e: *abi.GraphExec, graph: abi.Graph, _: u64) callconv(.c) abi.Result {
+                if (instantiate_fails) return 800; // CUDA_ERROR_NOT_PERMITTED -> GraphNotPermitted
                 instantiates += 1;
                 e.* = @ptrFromInt(instantiates);
                 execs[@intFromPtr(e.*)] = graphs[@intFromPtr(graph)];
@@ -88,12 +97,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return if (verdict == .success) 0 else 910; // CUDA_ERROR_GRAPH_EXEC_UPDATE_FAILURE
             }
             fn graphDestroy(_: abi.Graph) callconv(.c) abi.Result {
+                graph_destroyed += 1;
                 return 0;
             }
             fn upload(_: abi.GraphExec, _: abi.Stream) callconv(.c) abi.Result {
+                if (upload_fails) return 600; // CUDA_ERROR_NOT_READY -> NotReady
                 return 0;
             }
             fn launch(exec: abi.GraphExec, _: abi.Stream) callconv(.c) abi.Result {
+                if (launch_fails) return 600;
                 launches += 1;
                 emit(execs[@intFromPtr(exec)]);
                 return 0;
@@ -518,6 +530,70 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             p.m.loop = null;
             p.m.collective = &dummy;
             try t.expect(!windows.canStageAll(&p, &ls));
+        }
+
+        test "shared graph cache: failed first launch, OOM insert, and capture/upload failures leave no stale or leaked handles" {
+            Fake.reset();
+            var d: cuda.Driver = undefined;
+            Fake.install(&d);
+            const previous = cuda.copy_source.current();
+            cuda.copy_source.setCurrent(@ptrFromInt(0x3254));
+            defer cuda.copy_source.setCurrent(previous);
+            const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
+            const k: wg.SharedKey = .{ .lanes = 2, .rows = 8, .attn = true, .shape = 0x57A6_ED01, .moving = 0x11 };
+
+            // 1. Failed first launch evicts the entry and destroys exec once; later capture/replay stay clean.
+            {
+                var c: wg.Cache(wg.SharedKey) = .{};
+                defer c.clear(t.allocator);
+                try c.run(t.allocator, stream, k, Pass{}); // eager warmup
+                Fake.launch_fails = true;
+                try t.expectError(error.NotReady, c.run(t.allocator, stream, k, Pass{}));
+                Fake.launch_fails = false;
+                try t.expectEqual(@as(usize, 1), Fake.destroyed);
+                try t.expectEqual(@as(u32, 0), c.map.count());
+                try t.expect(!c.off);
+                try c.run(t.allocator, stream, k, Pass{}); // recaptures and launches cleanly
+                try c.run(t.allocator, stream, k, Pass{}); // replays cleanly
+                try t.expectEqual(@as(usize, 2), Fake.launches);
+                c.clear(t.allocator);
+                try t.expectEqual(@as(usize, 2), Fake.destroyed); // first handle not destroyed twice
+                try t.expectEqual(Fake.records, Fake.graph_destroyed);
+            }
+
+            // 2. OOM during map reservation fails before capture and leaves map and pending empty.
+            {
+                Fake.reset();
+                var c: wg.Cache(wg.SharedKey) = .{};
+                defer c.clear(t.allocator);
+                try c.run(t.allocator, stream, k, Pass{}); // warm seen with real allocator
+                var fail_alloc = t.FailingAllocator.init(t.allocator, .{ .fail_index = 0 });
+                try t.expectError(error.OutOfMemory, c.run(fail_alloc.allocator(), stream, k, Pass{}));
+                try t.expectEqual(@as(usize, 0), Fake.records);
+                try t.expectEqual(@as(usize, 0), Fake.destroyed);
+                try t.expect(c.pending == null);
+                try t.expectEqual(@as(u32, 0), c.map.count());
+                try t.expectEqual(Fake.records, Fake.graph_destroyed);
+            }
+
+            // 3. Instantiate or upload failure frees temporary handles, flips off=true, and falls back eagerly.
+            inline for (.{ "instantiate", "upload" }) |where| {
+                Fake.reset();
+                var c: wg.Cache(wg.SharedKey) = .{};
+                defer c.clear(t.allocator);
+                try c.run(t.allocator, stream, k, Pass{}); // eager warmup
+                if (comptime std.mem.eql(u8, where, "instantiate")) Fake.instantiate_fails = true else Fake.upload_fails = true;
+                try c.run(t.allocator, stream, k, Pass{}); // fails capture, runs eagerly
+                Fake.instantiate_fails = false;
+                Fake.upload_fails = false;
+                try t.expect(c.off);
+                try t.expectEqual(@as(u32, 0), c.map.count());
+                try t.expectEqual(Fake.records, Fake.graph_destroyed);
+                try t.expectEqual(Fake.instantiates, Fake.destroyed);
+                try c.run(t.allocator, stream, k, Pass{}); // subsequent pass stays eager
+                try t.expectEqual(@as(usize, 3), Fake.eager);
+                try t.expectEqual(@as(usize, 0), Fake.launches);
+            }
         }
     };
 }
