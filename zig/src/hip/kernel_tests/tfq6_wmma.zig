@@ -314,9 +314,11 @@ fn runFusedParityShape(t: *Rig, dims: u32, inter: u32, seed: u64) !void {
         };
     }
 
-    // Cover BM=64 and 16-row flush boundaries plus invalid experts with nrows > 16 (multi-pass 16-wave zeroing).
+    // Cover both panel sizes, partial output bands and multi-pass zeroing of invalid experts.
     const specs = [_]struct { eid: i32, nrows: i32 }{
+        .{ .eid = 3, .nrows = 129 },
         .{ .eid = 1, .nrows = 128 },
+        .{ .eid = 4, .nrows = 97 },
         .{ .eid = 4, .nrows = 65 },
         .{ .eid = 0, .nrows = 64 },
         .{ .eid = 2, .nrows = 63 },
@@ -481,7 +483,7 @@ fn runFusedParityShape(t: *Rig, dims: u32, inter: u32, seed: u64) !void {
     }
 }
 
-test "tfq6 a8 fused wmma v2 matches scalar a8 bit-for-bit across rectangular shapes, nbc=1, BM=64 boundaries, and y aliasing" {
+test "tfq6 a8 fused wmma v2 matches scalar a8 bit-for-bit across rectangular shapes, nbc=1, panel boundaries, and y aliasing" {
     const t = try Rig.open(32 << 20);
     defer t.close();
     if (!t.on.tfq6.has_wmma) return error.SkipZigTest;
