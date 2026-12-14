@@ -169,8 +169,9 @@ pub fn Cache(comptime M: type) type {
             const entry = c.getOrQuant(enc, w_buf, n, k) orelse return false;
             const args: Args = .{ .rows = @intCast(rows), .n = @intCast(n), .k = @intCast(k), .ldy = @intCast(ldy), .col_off = @intCast(col_off), .act_mode = act_mode, .streams = streams };
             const pipe_idx: usize = (if (use_ksplit) @as(usize, 10) else 1) + rowSlot(rows);
-            const tg_t: usize = if (use_ksplit or rows == 1) 128 else 64;
-            const grid_x: usize = if (use_ksplit) n else if (rows == 1) (n + 7) / 8 else (n + 1) / 2;
+            const wide_tg = !use_ksplit and rows > 1 and n >= 2560 and c.pipes[pipe_idx].maxThreads() >= 128;
+            const tg_t: usize = if (use_ksplit or rows == 1 or wide_tg) 128 else 64;
+            const grid_x: usize = if (use_ksplit) n else if (rows == 1) (n + 7) / 8 else if (wide_tg) (n + 3) / 4 else (n + 1) / 2;
             enc.setPipeline(c.pipes[pipe_idx]);
             enc.setBuffer(x_buf, x_off, 0);
             enc.setBuffer(entry.wq, 0, 1);
@@ -275,8 +276,9 @@ pub fn Cache(comptime M: type) type {
             const entry = c.getOrQuant(enc, w_buf, streams * hidden, k) orelse return false;
             const args: HcUpArgs = .{ .rows = @intCast(rows), .hidden = @intCast(hidden), .k = @intCast(k), .streams = @intCast(streams) };
             const r_idx: usize = if (rows == 1) 0 else if (rows <= 4) 1 else if (rows <= 8) 2 else 3;
-            const tg_t: usize = if (rows == 1) 128 else 64;
-            const grid_x: usize = if (rows == 1) (hidden + 7) / 8 else (hidden + 1) / 2;
+            const wide_tg = rows > 1 and hidden >= 2048 and c.pipes[37 + r_idx].maxThreads() >= 128;
+            const tg_t: usize = if (rows == 1 or wide_tg) 128 else 64;
+            const grid_x: usize = if (rows == 1) (hidden + 7) / 8 else if (wide_tg) (hidden + 3) / 4 else (hidden + 1) / 2;
             enc.setPipeline(c.pipes[37 + r_idx]);
             enc.setBuffer(low_buf, low_off, 0);
             enc.setBuffer(entry.wq, 0, 1);

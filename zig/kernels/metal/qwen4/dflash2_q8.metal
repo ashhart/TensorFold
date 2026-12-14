@@ -34,6 +34,11 @@ struct Qwen4DfChar8 { char4 a, b; };
   if (lane == 0u) S[(size_t)row * groups + g] = sc;
 }
 
+inline float df_q8_dot8_fast(float4 w0, float4 w1, float s, bool inf_zero, float4 x0, float4 x1) {
+  const float d = dot(w0, x0) + dot(w1, x1);
+  return (inf_zero && d == 0.0f) ? 0.0f : (d * s);
+}
+
 inline float df_q8_scaled_dot8(float4 w0, float4 w1, float s, float4 x0, float4 x1) {
   const float d = dot(w0, x0) + dot(w1, x1);
   return (isinf(s) && d == 0.0f && !any(w0 != 0.0f) && !any(w1 != 0.0f)) ? 0.0f : (d * s);
@@ -53,27 +58,30 @@ inline void df_q8_gemv_chunk(
     const Qwen4DfChar8 c0 = wq[wi0], c1 = wq[wi0 + 32u];
     const float s0 = sc[si0], s1 = sc[si0 + 4u];
     const float4 w0a = float4(c0.a), w0b = float4(c0.b), w1a = float4(c1.a), w1b = float4(c1.b);
+    const bool iz0 = isinf(s0) && !any(w0a != 0.0f) && !any(w0b != 0.0f);
+    const bool iz1 = isinf(s1) && !any(w1a != 0.0f) && !any(w1b != 0.0f);
     const uint ki0 = k0 + 8u * lane;
     #pragma unroll
     for (uint r = 0u; r < ROWS; ++r) {
       const device bfloat* xr = X + ulong(base_r + (FULL ? r : min(r, active - 1u))) * a.k + ki0;
-      acc[r] += df_q8_scaled_dot8(w0a, w0b, s0, float4(*(const device bfloat4*)xr), float4(*(const device bfloat4*)(xr + 4u)));
+      acc[r] += df_q8_dot8_fast(w0a, w0b, s0, iz0, float4(*(const device bfloat4*)xr), float4(*(const device bfloat4*)(xr + 4u)));
     }
     #pragma unroll
     for (uint r = 0u; r < ROWS; ++r) {
       const device bfloat* xr = X + ulong(base_r + (FULL ? r : min(r, active - 1u))) * a.k + ki0 + 256u;
-      acc[r] += df_q8_scaled_dot8(w1a, w1b, s1, float4(*(const device bfloat4*)xr), float4(*(const device bfloat4*)(xr + 4u)));
+      acc[r] += df_q8_dot8_fast(w1a, w1b, s1, iz1, float4(*(const device bfloat4*)xr), float4(*(const device bfloat4*)(xr + 4u)));
     }
   }
   for (; k0 < a.k; k0 += 256u) {
     const Qwen4DfChar8 c = wq[(k0 >> 3) + lane];
     const float s = sc[(k0 >> 6) + (lane >> 3)];
     const float4 wa = float4(c.a), wb = float4(c.b);
+    const bool iz = isinf(s) && !any(wa != 0.0f) && !any(wb != 0.0f);
     const uint ki = k0 + 8u * lane;
     #pragma unroll
     for (uint r = 0u; r < ROWS; ++r) {
       const device bfloat* xr = X + ulong(base_r + (FULL ? r : min(r, active - 1u))) * a.k + ki;
-      acc[r] += df_q8_scaled_dot8(wa, wb, s, float4(*(const device bfloat4*)xr), float4(*(const device bfloat4*)(xr + 4u)));
+      acc[r] += df_q8_dot8_fast(wa, wb, s, iz, float4(*(const device bfloat4*)xr), float4(*(const device bfloat4*)(xr + 4u)));
     }
   }
   #pragma unroll
@@ -161,11 +169,12 @@ inline void df_q8_ksplit_chunk(
       const Qwen4DfChar8 c = wq[(k0 >> 3) + tid];
       const float s = sc[(k0 >> 6) + (tid >> 3)];
       const float4 w0 = float4(c.a), w1 = float4(c.b);
+      const bool iz = isinf(s) && !any(w0 != 0.0f) && !any(w1 != 0.0f);
       #pragma unroll
       for (uint r = 0u; r < ROWS; ++r) {
         const uint rr = FULL ? r : min(r, active - 1u);
         const device bfloat* xr = X + ulong(base_r + rr) * a.k + ki;
-        acc[r] += df_q8_scaled_dot8(w0, w1, s, float4(*(const device bfloat4*)xr), float4(*(const device bfloat4*)(xr + 4u)));
+        acc[r] += df_q8_dot8_fast(w0, w1, s, iz, float4(*(const device bfloat4*)xr), float4(*(const device bfloat4*)(xr + 4u)));
       }
     }
   }

@@ -212,17 +212,24 @@ pub fn routedFused(
     fast.encode(enc, rp, x.buffer, x.offset, router_w.weight, logits.buffer, logits.offset, logits.width, 0, false);
     fast.encode(enc, srp, x.buffer, x.offset, shared_router_w.weight, shared_gate.buffer, shared_gate.offset, shared_gate.width, 0, false);
     fast.encodeGuSwiglu(enc, gp, x.buffer, x.offset, dense.gate.weight, dense.up.weight, shared_act.buffer, shared_act.offset, true);
+    const fused_m8 = ex.canFusedM8(g, layer, x.rows);
     if (ex.canRouteBucket(g, layer, x.rows)) {
-        ex.encodeRouteBucket(enc, g, x.rows, logits, picks, weights, false);
-        fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
-        if (!ex.canGuFused(layer, x.rows)) ex.encodeRotGuIn(enc, g, layer, x, picks, true);
+        if (fused_m8) {
+            ex.encodeRouteBucket(enc, g, x.rows, logits, picks, weights, true);
+            if (!ex.canGuFused(layer, x.rows)) ex.encodeRotGuIn(enc, g, layer, x, picks, true);
+        } else {
+            ex.encodeRouteBucket(enc, g, x.rows, logits, picks, weights, false);
+            fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
+            if (!ex.canGuFused(layer, x.rows)) ex.encodeRotGuIn(enc, g, layer, x, picks, true);
+        }
     } else {
         ex.encodeRoute(enc, g, x.rows, logits, picks, weights, false);
         fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
         ex.encodePreMatmul(enc, g, layer, x, picks, true);
     }
-    if (ex.canFusedM8(g, layer, x.rows)) {
-        ex.encodeGuSwigluM8(enc, g, layer, x.rows, true);
+    if (fused_m8) {
+        ex.encodeGuSwigluM8(enc, g, layer, x.rows, false);
+        fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
         ex.encodeDownCombM8(enc, g, layer, x.rows, shared_gate, shared, picks, weights, y, true);
         return true;
     }
