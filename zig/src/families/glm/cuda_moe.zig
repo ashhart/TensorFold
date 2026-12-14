@@ -51,6 +51,7 @@ pub const Kernels = struct {
     exl3: *const exl3.Kernels,
     tfq3: ?*const cuda.tfq3.Kernels = null,
     tfq3_prompt: ?cuda.tfq3.Prompt.Kernels = null,
+    tfq3_grouped: bool = false, // TF_GLM_TFQ3_GROUPED_MOE=1 (opt-in): grouped TFQ3 MoE prefill
     tfq5: ?*const cuda.tfq5.Kernels = null,
     put_slot: cuda.Function,
     prof: ?*prof_mod.Prof = null,
@@ -111,6 +112,13 @@ pub fn body(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_str
             try stream.d.check(stream.d.api.cuMemsetD8Async(s.ey, 0, rows * slots * d * 4, stream.handle), "cuMemsetD8Async");
             try cuda.tfq3_tp.remapOwnPicks(tk, stream, s.pick, picks_ptr, pairs, tl.expert_first, tl.experts);
         }
+        if (k.tfq3_grouped and grouped != null) return tk.moeGrouped(stream, tl, x, x_stride, picks_ptr, @intCast(slots), s.ey, @intCast(slots), rows, @intCast(l.top_k), l.routed.limit, 0, true, .{
+            .router = &k.experts.router,
+            .plan = s.plan,
+            .act_rot = s.eact,
+            .act_rot_elems = rows * slots * l.routed.width,
+            .route_experts = @intCast(l.count + 1),
+        });
         if (grouped) |kernels| return kernels.run(tk.fwht_x, k.experts.router, stream, tl, s.plan, .{
             .xrot = (tk.xrot orelse return error.Tfq3ScratchNotReserved).ptr,
             .xrot_elems = tk.xrot_elems,
@@ -193,6 +201,17 @@ pub fn separate(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, rows: usi
         return glue.combineTail(k.set, stream, y, s.sy, s.wts, out, rows, d, l.top_k + 1);
     }
     try glue.combineShared(k.set, stream, s.ey, s.sy, s.wts, out, rows, d, l.top_k + 1);
+}
+
+test "CUDA TFQ3: GLM grouped MoE and fused dense SwiGLU remain opt-in (default off)" {
+    const k: Kernels = .{
+        .set = .{ .glue = undefined },
+        .experts = undefined,
+        .exl3 = undefined,
+        .put_slot = undefined,
+    };
+    try std.testing.expect(!k.tfq3_grouped);
+    try std.testing.expect(!k.set.tfq3_grouped);
 }
 
 test {

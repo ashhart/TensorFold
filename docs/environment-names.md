@@ -10,8 +10,7 @@ padded and word values are refused. Its joint-round scope is described in [Envir
 ## How the list stays complete
 
 `python3 tools/zig/env_names.py` rebuilds the list from the source and fails when this page disagrees with it. It finds
-reads by the lookup call, not by the name's spelling, in the non-test sources under `zig/src` (test files, `test`
-blocks and comments skipped):
+reads by the lookup call, not by the name's spelling, in the non-test sources under `zig/src` (test files, `test` blocks and comments skipped):
 
 - `getenv` under any receiver (the C library's, `sys.getenv`, a family's own), the test runner's `testing.environ`,
   and `get` on an environment map (a value typed `Environ.Map` or `environment.Process`, or one unwrapped from it);
@@ -760,6 +759,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_GLM_SHARED` | release, tool, test | other |
 | `TF_GLM_SHARED_EXPERT` | release, tool, test | other |
 | `TF_GLM_STARTUP_WARMUP` | release, tool, test | other |
+| `TF_GLM_TFQ3_GROUPED_MOE` | release, tool, test | other |
 | `TF_GLM_VISION_FUSED` | release, tool, test | other |
 | `TF_GLM_VISION_HOST` | release, tool, test | other |
 | `TF_GLM_WIDE_EXPERT_TILE` | release, tool, test | other |

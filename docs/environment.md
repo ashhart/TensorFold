@@ -229,6 +229,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TF_GLM_INDEX_SHARE` | Exactly `0` or `1`; default off (a GLM shared verify window's streams over one kept prefix score its index pools once a run); set on every rank; refused beside `TF_GLM_GRAPHS=1` |
 | `TF_GLM_DSCORES` | Exactly `0` or `1`; default on (a GLM decode window's DSA index scores run on glm_index_scores; 0 keeps tf_glm_scores) |
 | `TF_GLM_MOE_DIRECT` | Exactly `0` or `1`; default off. On, a GLM decode window's EXL3 experts read the top-k kernel's flat picks and leave their slot rows in place, summed with the shared expert's row by one kernel: no row copies and no slot write, the same bytes (#3570) |
+| `TF_GLM_TFQ3_GROUPED_MOE` | GLM and Flash Next on CUDA: exactly `0` or `1`; default off (blank keeps default; malformed text is refused at open). `1` loads the separate `tfq3_grouped` image: grouped TFQ3 MoE prefill (`tf_tfq3_moe_grouped_{gateup,down}_{3,4,5}b`), fused dense SwiGLU prefill (`tf_tfq3_wmma_prefill64_swiglu_{3,4,5}b`) and PDL/L2-policy copies of the TFQ3 prefill kernels it launches (`tf_tfq3_pdl_*`), for GLM's MoE, dense, KDA and split projections and Flash Next's wide single-rank routed experts; default `0` loads no new image, and the shipped `tfq3` and `tfq3_moe` kernels and every GLM and Flash Next TFQ3 call run as before |
 | `TF_GLM_DFLASH2_LOG` | Whole unsigned 64-bit count of DFlash2 rounds whose drafts are logged; default 0 |
 | `TF_GLM_DFLASH_MAX_CTX` | Whole prompt length past which a Metal stream drafts with the MTP head instead of DFlash2; `0` drafts with DFlash2 at every length; default 32768 |
 | `TF_GLM_DFLASH2_ONE_SYNC` | Exactly `0` or `1`; default off, with two waits. `1` makes rank 0 synchronize once before DFlash2 readback, then perform the same two downloads with identical read order and bytes |
@@ -758,8 +759,7 @@ memory pressure. The prompt-cache log counts restored cuts and misses from missi
 pages, key mismatch, budget, corrupt files and I/O errors. Host KV pages remain
 unsupported by this opt-in. The whole-state disk image path and other families'
 existing disk caches retain their own rules. Like the paged backend cache itself,
-this tier is outside the shared cache-flush endpoint; that endpoint returns 501.
-Stop serving before removing this tier's files.
+this tier is outside the shared cache-flush endpoint; that endpoint returns 501. Stop serving before removing this tier's files.
 
 ### GLM-Flash index nonfinite scores
 
