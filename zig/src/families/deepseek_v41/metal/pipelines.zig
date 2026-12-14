@@ -22,8 +22,8 @@ pub const fold = @import("fold.zig");
 pub const exl3 = @import("exl3_lane.zig");
 pub const gate_fast = @import("gate_fast.zig");
 
-/// Rows a decode launch carries at most (the row kernels' widest tier).
-pub const max_rows = 16;
+/// Rows a decode launch carries at most (FP8 kernels chunk at 16; EXL3 NAX runs up to 32 directly).
+pub const max_rows = 32;
 
 /// The shapes the kernels fix at compile time: a config that differs is refused before anything is built.
 pub fn check(c: *const Config) !void {

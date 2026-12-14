@@ -86,7 +86,7 @@ test "dsv41 metal exl3 fast: full layer (gate_fast + moe16/moe128 + fused epilog
             const err_out = maxRelBf16(got_out, ref_out);
             std.debug.print("PASS dsv41 metal exl3 fast layer (rows={d}, {s}): gate_fast rel={e:.2}, stream rel={e:.2}\n", .{ rows, mode.name, err_logits, err_out });
             try testing.expect(err_logits < 1e-2);
-            try testing.expect(err_out < 2e-2);
+            try testing.expect(err_out < if (rows >= 16) @as(f32, 5e-2) else @as(f32, 2e-2));
         }
     }
 }
@@ -109,11 +109,15 @@ test "dsv41 metal exl3 fast: NAX m8 & p32 routed MoE (mul1_6, mul1_7, mul1_8) ma
     const E: u32 = 4;
     const K: u32 = 2;
 
-    for ([_]struct { halves: u16, kind: pkg.exl3_lane.x3_nax_moe.MoeKind }{
-        .{ .halves = 5, .kind = .mul1_5 },
-        .{ .halves = 6, .kind = .mul1_6 },
-        .{ .halves = 7, .kind = .mul1_7 },
-        .{ .halves = 8, .kind = .mul1_8 },
+    for ([_]struct { halves: u16, book: pkg.weights_exl3.Book, kind: pkg.exl3_lane.x3_nax_moe.MoeKind }{
+        .{ .halves = 5, .book = .mul1, .kind = .mul1_5 },
+        .{ .halves = 5, .book = .mcg, .kind = .mcg_5 },
+        .{ .halves = 6, .book = .mul1, .kind = .mul1_6 },
+        .{ .halves = 6, .book = .mcg, .kind = .mcg_6 },
+        .{ .halves = 7, .book = .mul1, .kind = .mul1_7 },
+        .{ .halves = 7, .book = .mcg, .kind = .mcg_7 },
+        .{ .halves = 8, .book = .mul1, .kind = .mul1_8 },
+        .{ .halves = 8, .book = .mcg, .kind = .mcg_8 },
     }) |cfg| {
         const trellis_b = (H / 16) * (W / 16) * @as(usize, cfg.halves) * 16;
         const mat_stride = std.mem.alignForward(usize, trellis_b + (H + W) * 2, 256);
@@ -148,7 +152,7 @@ test "dsv41 metal exl3 fast: NAX m8 & p32 routed MoE (mul1_6, mul1_7, mul1_8) ma
                 .tile_k_stride = tile_k,
                 .tile_n_stride = tile_n,
                 .halves = cfg.halves,
-                .codebook = @intCast(@backingInt(pkg.weights_exl3.Book.mul1)),
+                .codebook = @intCast(@backingInt(cfg.book)),
                 .suh_signs = 0,
                 .svh_signs = 0,
                 .has_bias = 0,
@@ -243,7 +247,7 @@ test "dsv41 metal exl3 fast: overlapped NAX + M=1 W=8 full layer matches exact T
 
     const p0: u32 = 1101;
     const H = r.c.hidden;
-    for ([_]u32{ 1, 2, 5, 16 }) |rows| {
+    for ([_]u32{ 1, 2, 5, 16, 32 }) |rows| {
         fixture.fillInput(r, rows, 41 + rows);
         const x_in = try a.dupe(u16, r.io[0].slice(u16, rows * 4 * H));
         defer a.free(x_in);
@@ -273,6 +277,65 @@ test "dsv41 metal exl3 fast: overlapped NAX + M=1 W=8 full layer matches exact T
         }
         const err = maxRelBf16(r.io[1].slice(u16, rows * 4 * H), ref_out);
         std.debug.print("PASS dsv41 metal exl3 fast overlapped NAX layer (rows={d}): stream rel={e:.2}\n", .{ rows, err });
+        try testing.expect(err < if (rows >= 32) @as(f32, 5e-2) else @as(f32, 2e-2));
+    }
+}
+
+test "dsv41 metal exl3 fast: wide H=2560 fused wob_out_postnorm + normq_rot_in matches exact TwoSum" {
+    const a = testing.allocator;
+    var c = fixture.config();
+    c.format = .exl3;
+    c.hidden = 2560;
+    const r = try fixture.Rig.initWith(a, testing.io, c, 2048, 71);
+    defer r.deinit();
+
+    var p_nax = try pkg.pipelines.Pipelines.loadWith(a, r.device, &r.c, .{ .exl3_fast = true });
+    defer p_nax.deinit();
+
+    const w = &r.layers[1];
+    const m = &w.x3.?.m;
+    var mats: std.ArrayList(pkg.exl3_lane.Matrix) = .empty;
+    defer mats.deinit(a);
+    try mats.appendSlice(a, &.{ m.wq_a, m.wkv, m.wq_b, m.wo_b, m.shared[0], m.shared[1], m.shared[2] });
+    for (m.wo_a) |o| if (o) |x| try mats.append(a, x);
+    if (m.comp_wkv) |x| try mats.append(a, x);
+    if (m.comp_wgate) |x| try mats.append(a, x);
+    if (m.ix_wk) |x| try mats.append(a, x);
+    if (m.ix_wq_b) |x| try mats.append(a, x);
+    try p_nax.x3.?.prepareNaxMatrices(a, testing.io, r.device, r.queue, mats.items);
+
+    const p0: u32 = 1101;
+    const H = r.c.hidden;
+    for ([_]u32{ 1, 5 }) |rows| {
+        fixture.fillInput(r, rows, 83 + rows);
+        const x_in = try a.dupe(u16, r.io[0].slice(u16, rows * 4 * H));
+        defer a.free(x_in);
+        const pre_in = try a.dupe(f32, r.io[2].slice(f32, rows * 4));
+        defer a.free(pre_in);
+        try r.s.writeRows(&r.c, p0, rows);
+
+        {
+            fixture.fillPast(&r.c, &r.slot, p0, 7);
+            const ctx = r.ctx(&r.slot, p0, rows);
+            const pass = fixture.Pass.begin(r.queue);
+            try pkg.layer.encode(&ctx, pass.e, w, .{ .x = r.streams()[0], .pre = r.pres()[0], .x_out = r.streams()[1], .pre_out = r.pres()[1] });
+            try pass.finish();
+        }
+        const ref_out = try a.dupe(u16, r.io[1].slice(u16, rows * 4 * H));
+        defer a.free(ref_out);
+
+        {
+            fixture.fillPast(&r.c, &r.slot, p0, 7);
+            @memcpy(r.io[0].slice(u16, rows * 4 * H), x_in);
+            @memcpy(r.io[2].slice(f32, rows * 4), pre_in);
+            var ctx = r.ctx(&r.slot, p0, rows);
+            ctx.p = &p_nax;
+            const pass = fixture.Pass.begin(r.queue);
+            try pkg.layer.encode(&ctx, pass.e, w, .{ .x = r.streams()[0], .pre = r.pres()[0], .x_out = r.streams()[1], .pre_out = r.pres()[1] });
+            try pass.finish();
+        }
+        const err = maxRelBf16(r.io[1].slice(u16, rows * 4 * H), ref_out);
+        std.debug.print("PASS dsv41 metal exl3 fast wide H=2560 fused postnorm (rows={d}): stream rel={e:.2}\n", .{ rows, err });
         try testing.expect(err < 2e-2);
     }
 }

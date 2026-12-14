@@ -486,9 +486,11 @@ inline void tf_exl3_nax_moe_p32_impl(
   [[kernel, max_total_threads_per_threadgroup(128)]] void tf_exl3_nax_moe_##NAME##_p32(const device half* X [[buffer(0)]], const device TfExl3NaxMoeExpert* d [[buffer(1)]], const device TfExl3NaxMoeBucket* b [[buffer(2)]], const device uint* bp [[buffer(3)]], device float* s [[buffer(4)]], constant TfExl3NaxMoeArgs& a [[buffer(5)]], uint3 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]], ushort ln [[thread_index_in_simdgroup]]) { threadgroup float pt[4u*8u*32u]; threadgroup uint sm[4u*16u*(H)]; tf_exl3_nax_moe_p32_impl<(H),(MCG)>(X,d,b,bp,s,a,tg,sg,ln,pt,sm); }
 
 TF_EXL3_NAX_MOE_SET(mul1_5, 5u, false)
+TF_EXL3_NAX_MOE_SET(mcg_5,  5u, true)
 TF_EXL3_NAX_MOE_SET(mul1_6, 6u, false)
 TF_EXL3_NAX_MOE_SET(mcg_6,  6u, true)
 TF_EXL3_NAX_MOE_SET(mul1_7, 7u, false)
+TF_EXL3_NAX_MOE_SET(mcg_7,  7u, true)
 TF_EXL3_NAX_MOE_SET(mul1_8, 8u, false)
 TF_EXL3_NAX_MOE_SET(mcg_8,  8u, true)
 #undef TF_EXL3_NAX_MOE_SET

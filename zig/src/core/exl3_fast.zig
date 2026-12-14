@@ -108,6 +108,8 @@ pub const Pipelines = struct {
     rot_combine_hcpost: mtl.Pipeline,
     woa_actq_rot_in: mtl.Pipeline,
     woa_out_actq_wob_in: mtl.Pipeline,
+    normq_rot_in: mtl.Pipeline,
+    wob_out_postnorm: mtl.Pipeline,
     codebook_table: mtl.Buffer,
     prefer_moe128: bool,
     narrow_n: u32,
@@ -186,6 +188,8 @@ pub const Pipelines = struct {
         p.rot_combine_hcpost = try one(device, lib, "tf_exl3_rot_combine_hcpost", &loaded, &count);
         p.woa_actq_rot_in = try one(device, lib, "tf_exl3_woa_actq_rot_in", &loaded, &count);
         p.woa_out_actq_wob_in = try one(device, lib, "tf_exl3_woa_out_actq_wob_in", &loaded, &count);
+        p.normq_rot_in = try one(device, lib, "tf_exl3_normq_rot_in", &loaded, &count);
+        p.wob_out_postnorm = try one(device, lib, "tf_exl3_wob_out_postnorm", &loaded, &count);
         p.codebook_table = try populateCodebookTable(device);
         const dev_name = std.mem.span(device.name());
         p.prefer_moe128 = dispatch.preferMoe128(dev_name, device.generation(), opts.moe128);
@@ -218,6 +222,8 @@ pub const Pipelines = struct {
         p.rot_combine_hcpost.deinit();
         p.woa_actq_rot_in.deinit();
         p.woa_out_actq_wob_in.deinit();
+        p.normq_rot_in.deinit();
+        p.wob_out_postnorm.deinit();
         p.codebook_table.deinit();
     }
 };

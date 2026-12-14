@@ -433,7 +433,7 @@ test "EXL3 exact prompt caller: fast-disabled and rejected-layout segments use e
         pub fn emit(r: *@This(), at: u32, call: ex.Call) !void {
             try std.testing.expectEqual(r.next, at);
             try ex.check(call);
-            try std.testing.expect(call.rows >= 1 and call.rows <= 16);
+            try std.testing.expect(call.rows >= 1 and call.rows <= pipelines.exl3.xe_max_rows);
             r.next += call.rows;
             r.calls += 1;
         }
@@ -442,7 +442,8 @@ test "EXL3 exact prompt caller: fast-disabled and rejected-layout segments use e
         var r: Recorder = .{ .next = offset };
         try exactExpertCalls(&r, offset, offset + rows, .{ .rows = 0 });
         try std.testing.expectEqual(offset + rows, r.next);
-        try std.testing.expectEqual(@as(usize, (rows + 15) / 16), r.calls);
+        const cap = pipelines.exl3.xe_max_rows;
+        try std.testing.expectEqual(@as(usize, (rows + cap - 1) / cap), r.calls);
     };
 }
 

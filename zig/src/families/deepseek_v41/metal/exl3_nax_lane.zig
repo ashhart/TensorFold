@@ -233,125 +233,12 @@ pub const HcPost = struct {
     out: Ref,
 };
 
-const WoGroup = extern struct {
-    su: u64 = 0,
-    sv: u64 = 0,
-    bias: u64 = 0,
-    rot_off: u64 = 0,
-    sum_off: u64 = 0,
-    su_signs: u32 = 0,
-    sv_signs: u32 = 0,
-    has_bias: u32 = 0,
-    pad: u32 = 0,
-};
-
-const WoArgs = extern struct {
-    rows: u32,
-    kg: u32,
-    ol: u32,
-    groups: u32,
-    wob_su: u64,
-    wob_su_signs: u32,
-    pad0: u32 = 0,
-    g: [16]WoGroup = @splat(.{}),
-};
-
-comptime {
-    std.debug.assert(@sizeOf(WoGroup) == 56 and @sizeOf(WoArgs) == 928);
-}
-
-/// Fused attention output: actq+wo_a rotate_in -> G wo_a NAX -> wo_a rotate_out+actq+wo_b rotate_in -> wo_b NAX+out.
-pub fn tryFusedOutputNax(
-    fp: *const x3_fast.Pipelines,
-    np: *const x3_nax.Pipelines,
-    map: *const std.AutoHashMapUnmanaged(u64, NaxEntry),
-    e: mtl.ComputeEncoder,
-    o_in: Ref,
-    wo_a: []const ?Matrix,
-    wo_b: Matrix,
-    aout: Ref,
-    rows: u32,
-    scratch: Ref,
-) !bool {
-    const G = wo_a.len;
-    if (G == 0 or G > 16 or rows == 0 or rows > 256) return false;
-    const ne_b = map.get(trellisKey(wo_b)) orelse return false;
-    var mats: [16]Matrix = undefined;
-    var entries: [16]NaxEntry = undefined;
-    const kg = (wo_a[0] orelse return false).k;
-    const ol = (wo_a[0] orelse return false).n;
-    if (kg % 128 != 0 or ol % 128 != 0 or wo_b.k != G * ol) return false;
-
-    const avail = scratch.buf.length() -| scratch.off;
-    var cur: usize = 0;
-    var args: WoArgs = .{
-        .rows = rows,
-        .kg = @intCast(kg),
-        .ol = @intCast(ol),
-        .groups = @intCast(G),
-        .wob_su = wo_b.suh.buffer.gpuAddress() + wo_b.suh.offset,
-        .wob_su_signs = @intFromBool(wo_b.suh_format == .packed_signs),
-    };
-    var offs: [16]usize = undefined;
-    var sum_offs: [16]usize = undefined;
-    for (wo_a, 0..) |om, gi| {
-        const m = om orelse return false;
-        if (m.k != kg or m.n != ol) return false;
-        entries[gi] = map.get(trellisKey(m)) orelse return false;
-        mats[gi] = m;
-        offs[gi] = cur;
-        sum_offs[gi] = try x3_fast.sumsOffset(m.k, rows);
-        const need = std.mem.alignForward(usize, try x3_fast.partialsOffset(m.k, m.n, rows), 256);
-        args.g[gi] = .{
-            .su = m.suh.buffer.gpuAddress() + m.suh.offset,
-            .sv = m.svh.buffer.gpuAddress() + m.svh.offset,
-            .bias = if (m.bias) |b| b.buffer.gpuAddress() + b.offset else 0,
-            .rot_off = scratch.off + cur,
-            .sum_off = scratch.off + cur + sum_offs[gi],
-            .su_signs = @intFromBool(m.suh_format == .packed_signs),
-            .sv_signs = @intFromBool(m.svh_format == .packed_signs),
-            .has_bias = @intFromBool(m.bias != null),
-        };
-        cur += need;
-    }
-    const wob_rot_off = cur;
-    const wob_sum_rel = try x3_fast.sumsOffset(wo_b.k, rows);
-    const wob_need = std.mem.alignForward(usize, try x3_fast.partialsOffset(wo_b.k, wo_b.n, rows), 256);
-    if (wob_rot_off + wob_need > avail) return false;
-
-    // Stage 1: fused act_quant + transpose + all-group wo_a rotate_in.
-    e.setPipeline(fp.woa_actq_rot_in);
-    e.setBuffer(o_in.buf, o_in.off, 0);
-    e.setBuffer(scratch.buf, 0, 1);
-    e.setValue(args, 2);
-    e.dispatchGroups(.{ .width = (kg / 128 + 3) / 4, .height = rows, .depth = G }, .{ .width = 128 });
-    e.barrier();
-
-    // Stage 2: all G wo_a Metal 4 NAX matmuls concurrently.
-    for (0..G) |gi| {
-        const sv = view(at(scratch, offs[gi]));
-        const sums = view(at(scratch, offs[gi] + sum_offs[gi]));
-        np.encodeMatmulNoBarrier(e, mats[gi], entries[gi].kind, entries[gi].buf, entries[gi].off, sv, sums, rows);
-    }
-    e.barrier();
-
-    // Stage 3: fused all-group wo_a rotate_out + act_quant + transpose + wo_b rotate_in.
-    const wob_rot = at(scratch, wob_rot_off);
-    const wob_sums = at(wob_rot, wob_sum_rel);
-    e.setPipeline(fp.woa_out_actq_wob_in);
-    e.setBuffer(scratch.buf, 0, 0);
-    e.setBuffer(wob_rot.buf, wob_rot.off, 1);
-    e.setValue(args, 2);
-    e.dispatchGroups(.{ .width = (ol / 128 + 3) / 4, .height = rows, .depth = G }, .{ .width = 128 });
-    e.barrier();
-
-    // Stage 4: wo_b Metal 4 NAX matmul -> rotate_out -> aout.
-    np.encodeMatmul(e, wo_b, ne_b.kind, ne_b.buf, ne_b.off, view(wob_rot), view(wob_sums), rows);
-    const rs_b: x3.Rows = .{ .count = rows, .x_stride = wo_b.k, .y_stride = wo_b.n, .output = .bf16 };
-    try x3_fast.encode.encodeDenseRotateOutNoBarrier(fp, e, wo_b, view(wob_sums), view(aout), rs_b);
-    e.barrier();
-    return true;
-}
+pub const nax_fused = @import("exl3_nax_fused.zig");
+pub const PostNorm = nax_fused.PostNorm;
+pub const NormqPlan = nax_fused.NormqPlan;
+pub const tryNormqRotInNoBarrier = nax_fused.tryNormqRotInNoBarrier;
+pub const finishNormqWqbNax = nax_fused.finishNormqWqbNax;
+pub const tryFusedOutputNax = nax_fused.tryFusedOutputNax;
 
 /// Arguments for the 8-wave overlapped EXL3 MoE pass (shared expert + router + routed experts).
 pub const OverlappedMoe = struct {
@@ -392,7 +279,7 @@ pub fn tryOverlappedMoeNax(
     e: mtl.ComputeEncoder,
     o: OverlappedMoe,
 ) !bool {
-    if (o.rows == 0 or o.rows > 16) return false;
+    if (o.rows == 0 or o.rows > 32) return false;
     const ne1 = map.get(trellisKey(o.shared[0])) orelse return false;
     const ne2 = map.get(trellisKey(o.shared[1])) orelse return false;
     const ne3 = map.get(trellisKey(o.shared[2])) orelse return false;

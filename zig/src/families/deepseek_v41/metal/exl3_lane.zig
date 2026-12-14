@@ -22,7 +22,11 @@ pub const naxMoeScratchBytes = nax_lane.naxMoeScratchBytes;
 pub const canNaxExperts = nax_lane.canNaxExperts;
 pub const expertsNax = nax_lane.expertsNax;
 pub const OverlappedMoe = nax_lane.OverlappedMoe;
+pub const PostNorm = nax_lane.PostNorm;
+pub const NormqPlan = nax_lane.NormqPlan;
 pub const tryOverlappedMoeNax = nax_lane.tryOverlappedMoeNax;
+pub const tryNormqRotInNoBarrier = nax_lane.tryNormqRotInNoBarrier;
+pub const finishNormqWqbNax = nax_lane.finishNormqWqbNax;
 pub const tryFusedOutputNax = nax_lane.tryFusedOutputNax;
 const trellisKey = nax_lane.trellisKey;
 
@@ -30,7 +34,7 @@ const trellisKey = nax_lane.trellisKey;
 pub const max_rows = 256;
 /// The vocab head and exact experts keep their 16-row scratch, which already covers every served call.
 pub const head_max_rows = 16;
-pub const xe_max_rows = 16;
+pub const xe_max_rows = 32;
 /// Ungrouped row threshold on the fast EXL3 MoE lane (18 rows = 108 slots at topk=6).
 pub const fast_max_rows: u32 = x3_fast.dispatch.ungrouped_fast_max_rows;
 
@@ -244,7 +248,10 @@ pub fn scratchBytes(c: *const Config) !usize {
     };
     const fast_slots: usize = @as(usize, fastMaxRows(c.topk)) * c.topk;
     const fast_moe = try x3_fast.moeScratchBytes(c.hidden, c.expert_width, fast_slots);
-    return @max(@max(most, gu), @max(xe.scratchBytes(call), fast_moe));
+    const nax_slots: usize = @as(usize, 32) * c.topk;
+    const nax_moe = std.mem.alignForward(usize, try naxMoeScratchBytes(c.hidden, c.expert_width, nax_slots), 256) +
+        @max(std.mem.alignForward(usize, try x3.scratchBytes(c.hidden, c.expert_width, 32), 256) * 2, std.mem.alignForward(usize, try x3.scratchBytes(c.expert_width, c.hidden, 32), 256));
+    return @max(@max(most, gu), @max(@max(xe.scratchBytes(call), fast_moe), nax_moe));
 }
 
 pub fn view(r: Ref) x3.View {

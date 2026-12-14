@@ -23,6 +23,11 @@ const whole = ctx_.whole;
 
 /// hn and hq [rows][hidden] to aout [rows][hidden]: q, window key, compressor and indexer in barrier-separated waves.
 pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !void {
+    _ = try encodeWithPost(x, e, w, null);
+}
+
+/// Same as `encode`, optionally fusing `wo_b` rotate_out with the layer's post-attention `hc_post + prenorm`.
+pub fn encodeWithPost(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, post: ?pipelines.exl3.PostNorm) !bool {
     const c = x.c;
     const s = x.s;
     const gp = &x.p.glue;
@@ -68,8 +73,19 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
         if (ix_src) try g.mv(gp, e, s.hn, w.ix_wp.?, s.ixw, R, c.hidden, c.index_heads, false);
         e.barrier();
     }
-    // q_norm; the window key (kv_norm, RoPE, act_quant) into both mirror slots of the ring; the ratio-2 pool
-    try f.normq(&x.p.fused, e, cv(f.Ref, s.qa), cv(f.Ref, w.q_norm), cv(f.Ref, s.qr), cv(f.Ref, s.qrq), R, c.q_lora, c.eps);
+    // q_norm (optionally fused with wq_b/ix_wq_b rotate_in); the window key into the ring; the ratio-2 pool
+    var normq_plan: ?pipelines.exl3.NormqPlan = null;
+    if (w.x3) |*m| {
+        if (x.p.x3) |*xp| {
+            if (xp.fast != null and xp.nax != null) {
+                const ix_m = if (ix_src) (m.m.ix_wq_b orelse return error.MissingProjection) else null;
+                normq_plan = try pipelines.exl3.tryNormqRotInNoBarrier(&xp.fast.?, &xp.nax_map, e, s.qa, w.q_norm, s.qr, s.qrq, m.m.wq_b, ix_m, R, c.eps, s.x3);
+            }
+        }
+    }
+    if (normq_plan == null) {
+        try f.normq(&x.p.fused, e, cv(f.Ref, s.qa), cv(f.Ref, w.q_norm), cv(f.Ref, s.qr), cv(f.Ref, s.qrq), R, c.q_lora, c.eps);
+    }
     if (tab) |t| try each.kv(x, e, w, t) else for (segs) |*px| {
         const region = &px.slot.regions[l];
         const k: f.Kv = .{
@@ -91,7 +107,11 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
     }
     e.barrier();
     // wq_b and the index queries' wq_b on the q latent; the compressed latent's norm
-    if (w.x3 != null and ix_src) {
+    if (normq_plan) |np| {
+        if (kv_src) g.rmsnorm(gp, e, s.lat, w.comp_norm.?, s.latn, R, D, c.eps);
+        const xp = &x.p.x3.?;
+        try pipelines.exl3.finishNormqWqbNax(&xp.fast.?, &xp.nax.?, e, np, s.q, if (ix_src) s.ixq else null, R, s.x3);
+    } else if (w.x3 != null and ix_src) {
         // Overlap compressed latent norm with wq_b Wave 1 (x3Wave ends with a barrier).
         if (kv_src) g.rmsnorm(gp, e, s.lat, w.comp_norm.?, s.latn, R, D, c.eps);
         const m = &w.x3.?;
@@ -192,7 +212,7 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
         }
     }
     e.barrier();
-    try output(x, e, w);
+    return outputWithPost(x, e, w, post);
 }
 
 /// The KV source's compressor linears on hn (bf16 in the release): a bf16 latent at ratio 1, fp32 kv and gate above.
@@ -231,6 +251,11 @@ fn pool(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, segs: []c
 
 /// o [rows][heads][512]: act_quant per group, wo_a group by group (block-diagonal), act_quant, then wo_b.
 pub fn output(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !void {
+    _ = try outputWithPost(x, e, w, null);
+}
+
+/// Same as `output`, optionally fusing `wo_b` rotate_out with `post`; returns true when `post` was fused.
+pub fn outputWithPost(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, post: ?pipelines.exl3.PostNorm) !bool {
     const c = x.c;
     const s = x.s;
     const R = x.rows;
@@ -241,7 +266,8 @@ pub fn output(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
         if (x.p.x3) |*xp| {
             if (xp.fast != null and xp.nax != null) {
                 pipelines.experts.use(e, w.backing());
-                if (try pipelines.exl3.tryFusedOutputNax(&xp.fast.?, &xp.nax.?, &xp.nax_map, e, s.o, m.m.wo_a[0..G], m.m.wo_b, s.aout, R, s.x3)) return;
+                const res = try pipelines.exl3.tryFusedOutputNax(&xp.fast.?, &xp.nax.?, &xp.nax_map, e, s.o, m.m.wo_a[0..G], m.m.wo_b, s.aout, post, R, s.x3);
+                if (res.ran) return res.post_done;
             }
         }
     }
@@ -263,4 +289,5 @@ pub fn output(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
     try f.actq(&x.p.fused, e, cv(f.Ref, s.oa), cv(f.Ref, s.ob), g.Strides{ .k = ol, .nb = R, .na = G, .sa = R * ol, .sb = ol, .ta = ol, .tb = G * ol });
     e.barrier();
     try x.lin(e, s.ob, w, .wo_b, s.aout);
+    return false;
 }

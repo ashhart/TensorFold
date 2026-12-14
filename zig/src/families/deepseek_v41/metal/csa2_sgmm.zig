@@ -7,11 +7,12 @@ pub const head_dim: u32 = 512;
 pub const window: u32 = 128;
 pub const max_selected: u32 = 512;
 pub const heads_per_group: u32 = 8;
+pub const nax_heads_per_group: u32 = 16;
 pub const threads: u32 = 128;
 pub const merge_threads: u32 = 32;
 pub const part_stride: u32 = 514;
 pub const max_splits: u32 = 8;
-pub const max_row_splits: u32 = 32;
+pub const max_row_splits: u32 = 64;
 pub const tg_memory: u32 = 10192;
 
 pub const Ref = struct { buf: mtl.Buffer, off: usize = 0 };
@@ -22,7 +23,33 @@ pub const Bind = struct { q: Ref, w: Ref, c: Ref, i: Ref, m: Ref, sk: Ref, cs: R
 const Args = extern struct { rows: u32, heads: u32, scale: f32, splits: u32 = 1 };
 
 const single_names = [_][:0]const u8{ "tf_dsv41_attn_sgmm_f32", "tf_dsv41_attn_sgmm_bf16" };
+const nax_single_names = [_][:0]const u8{ "tf_dsv41_attn_nax_f32", "tf_dsv41_attn_nax_bf16" };
 const merge_names = [_][:0]const u8{ "tf_dsv41_attn_sgmm_merge_f32", "tf_dsv41_attn_sgmm_merge_bf16" };
+
+pub const NaxPipes = struct {
+    single: [2]mtl.Pipeline,
+    segs: mtl.Pipeline,
+    part: mtl.Pipeline,
+    part_segs: mtl.Pipeline,
+
+    pub fn load(device: mtl.Device) !NaxPipes {
+        const lib = try mtl.Library.fromSource(device, sources.dsv41.csa2_nax, mtl.CompileOptions.mlx());
+        defer lib.deinit();
+        var n: NaxPipes = undefined;
+        for (nax_single_names, 0..) |name, i| n.single[i] = try mtl.Pipeline.init(device, lib, name, false);
+        n.segs = try mtl.Pipeline.init(device, lib, "tf_dsv41_attn_nax_segs_bf16", false);
+        n.part = try mtl.Pipeline.init(device, lib, "tf_dsv41_attn_nax_part", false);
+        n.part_segs = try mtl.Pipeline.init(device, lib, "tf_dsv41_attn_nax_part_segs", false);
+        return n;
+    }
+
+    pub fn deinit(n: *NaxPipes) void {
+        for (n.single) |x| x.deinit();
+        n.segs.deinit();
+        n.part.deinit();
+        n.part_segs.deinit();
+    }
+};
 
 pub const Pipelines = struct {
     single: [2]mtl.Pipeline,
@@ -30,9 +57,13 @@ pub const Pipelines = struct {
     part: mtl.Pipeline,
     part_segs: mtl.Pipeline,
     merge: [2]mtl.Pipeline,
+    nax: ?NaxPipes = null,
 
     pub fn load(device: mtl.Device) !Pipelines {
-        return loadSource(device, sources.dsv41.csa2_sgmm);
+        var p = try loadSource(device, sources.dsv41.csa2_sgmm);
+        errdefer p.deinit();
+        if (device.hasMetal4()) p.nax = NaxPipes.load(device) catch null;
+        return p;
     }
 
     /// Compile the SGMM attention pipelines from `text` (used by contract controls).
@@ -40,6 +71,7 @@ pub const Pipelines = struct {
         const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
         defer lib.deinit();
         var p: Pipelines = undefined;
+        p.nax = null;
         for (single_names, 0..) |name, i| p.single[i] = try mtl.Pipeline.init(device, lib, name, false);
         p.segs = try mtl.Pipeline.init(device, lib, "tf_dsv41_attn_sgmm_segs_bf16", false);
         p.part = try mtl.Pipeline.init(device, lib, "tf_dsv41_attn_sgmm_part", false);
@@ -49,6 +81,7 @@ pub const Pipelines = struct {
     }
 
     pub fn deinit(p: *Pipelines) void {
+        if (p.nax) |*n| n.deinit();
         for (p.single) |x| x.deinit();
         p.segs.deinit();
         p.part.deinit();
@@ -69,8 +102,7 @@ pub fn scale() f32 {
 /// Split-K count chosen for decode launches: saturates wide Apple Silicon GPUs at small row counts, 1 otherwise.
 pub fn splitsOf(rows: u32, max_keys: u32) u32 {
     if (max_keys <= window or rows > 8) return 1;
-    if (rows <= 4) return 8;
-    return 4;
+    return 8;
 }
 
 /// Bytes needed in the Split-K partials buffer for `(rows, heads, splits)`.
@@ -83,8 +115,9 @@ pub fn scratchBytes(heads: u32) usize {
     return @as(usize, max_row_splits) * heads * part_stride * 4;
 }
 
-fn headGroups(heads: u32) u32 {
-    return (heads + heads_per_group - 1) / heads_per_group;
+fn headGroups(heads: u32, use_nax: bool) u32 {
+    const grp: u32 = if (use_nax) nax_heads_per_group else heads_per_group;
+    return (heads + grp - 1) / grp;
 }
 
 fn bindSingle(e: mtl.ComputeEncoder, b: Bind, c: Call) void {
@@ -93,49 +126,53 @@ fn bindSingle(e: mtl.ComputeEncoder, b: Bind, c: Call) void {
     e.setValue(Args{ .rows = c.rows, .heads = c.heads, .scale = scale(), .splits = 1 }, 8);
 }
 
-/// Single-pass SGMM attention (decode or prompt, ring or linear window, zero scratch buffer).
+/// Single-pass SGMM/NAX attention (decode or prompt, ring or linear window, zero scratch buffer).
 pub fn encodeSingle(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, c: Call) !void {
     try check(c);
-    e.setPipeline(p.single[@backingInt(c.out)]);
+    const use_nax = p.nax != null;
+    e.setPipeline(if (p.nax) |*n| n.single[@backingInt(c.out)] else p.single[@backingInt(c.out)]);
     bindSingle(e, b, c);
-    e.dispatchGroups(mtl.Size.of(c.rows, headGroups(c.heads), 1), mtl.Size.of(threads, 1, 1));
+    e.dispatchGroups(mtl.Size.of(c.rows, headGroups(c.heads, use_nax), 1), mtl.Size.of(threads, 1, 1));
 }
 
-/// Single-pass multi-slot SGMM decode (bf16 out, zero scratch buffer).
+/// Single-pass multi-slot SGMM/NAX decode (bf16 out, zero scratch buffer).
 pub fn encodeSingleSegs(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, segs: Ref, slots: Ref, c: Call) !void {
     try check(c);
     if (c.out != .bf16) return error.BadAttnShape;
-    e.setPipeline(p.segs);
+    const use_nax = p.nax != null;
+    e.setPipeline(if (p.nax) |*n| n.segs else p.segs);
     bindSingle(e, b, c);
     e.setBuffer(segs.buf, segs.off, 9);
     e.setBuffer(slots.buf, slots.off, 10);
-    e.dispatchGroups(mtl.Size.of(c.rows, headGroups(c.heads), 1), mtl.Size.of(threads, 1, 1));
+    e.dispatchGroups(mtl.Size.of(c.rows, headGroups(c.heads, use_nax), 1), mtl.Size.of(threads, 1, 1));
 }
 
-/// Two-stage Split-K SGMM attention (`splits >= 2`, caller provides `parts` sized for `partBytesFor`).
+/// Two-stage Split-K SGMM/NAX attention (`splits >= 2`, caller provides `parts` sized for `partBytesFor`).
 pub fn encodeSplit(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, parts: Ref, c: Call, splits: u32) !void {
     try check(c);
     if (splits < 2 or splits > max_splits) return error.BadAttnShape;
     const args = Args{ .rows = c.rows, .heads = c.heads, .scale = scale(), .splits = splits };
-    e.setPipeline(p.part);
+    const use_nax = p.nax != null;
+    e.setPipeline(if (p.nax) |*n| n.part else p.part);
     for ([_]Ref{ b.q, b.w, b.c, b.i, b.m, b.sk, b.cs, parts }, 0..) |r, n| e.setBuffer(r.buf, r.off, n);
     e.setValue(args, 8);
-    e.dispatchGroups(mtl.Size.of(c.rows, headGroups(c.heads), splits), mtl.Size.of(threads, 1, 1));
+    e.dispatchGroups(mtl.Size.of(c.rows, headGroups(c.heads, use_nax), splits), mtl.Size.of(threads, 1, 1));
     e.barrier();
     encodeMerge(p, e, parts, b.m, b.sk, b.cs, b.o, c, args);
 }
 
-/// Two-stage Split-K multi-slot SGMM decode (`splits >= 2`, bf16 out).
+/// Two-stage Split-K multi-slot SGMM/NAX decode (`splits >= 2`, bf16 out).
 pub fn encodeSplitSegs(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, parts: Ref, segs: Ref, slots: Ref, c: Call, splits: u32) !void {
     try check(c);
     if (c.out != .bf16 or splits < 2 or splits > max_splits) return error.BadAttnShape;
     const args = Args{ .rows = c.rows, .heads = c.heads, .scale = scale(), .splits = splits };
-    e.setPipeline(p.part_segs);
+    const use_nax = p.nax != null;
+    e.setPipeline(if (p.nax) |*n| n.part_segs else p.part_segs);
     for ([_]Ref{ b.q, b.w, b.c, b.i, b.m, b.sk, b.cs, parts }, 0..) |r, n| e.setBuffer(r.buf, r.off, n);
     e.setValue(args, 8);
     e.setBuffer(segs.buf, segs.off, 9);
     e.setBuffer(slots.buf, slots.off, 10);
-    e.dispatchGroups(mtl.Size.of(c.rows, headGroups(c.heads), splits), mtl.Size.of(threads, 1, 1));
+    e.dispatchGroups(mtl.Size.of(c.rows, headGroups(c.heads, use_nax), splits), mtl.Size.of(threads, 1, 1));
     e.barrier();
     encodeMerge(p, e, parts, b.m, b.sk, b.cs, b.o, c, args);
 }

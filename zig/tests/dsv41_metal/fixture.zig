@@ -282,7 +282,8 @@ pub const Rig = struct {
         r.tables = try pkg.rope.Tables.init(r.device, &r.c, limit);
         r.s = try pkg.scratch.Scratch.init(r.device, &r.c, limit);
         r.slot = try pkg.kv.Slot.init(a, r.device, &r.c, limit);
-        const sizes = [4]usize{ 16 * 4 * r.c.hidden * 2, 16 * 4 * r.c.hidden * 2, 16 * 16, 16 * 16 };
+        const mr = pkg.pipelines.max_rows;
+        const sizes = [4]usize{ mr * 4 * r.c.hidden * 2, mr * 4 * r.c.hidden * 2, mr * 16, mr * 16 };
         for (&r.io, sizes) |*b, n| b.* = try r.device.buffer(n, mtl.ResourceOptions.shared);
         return r;
     }

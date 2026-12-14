@@ -15,6 +15,8 @@ pub const csa2_attn = segs_h ++ @embedFile("csa2_attn.metal");
 pub const csa2_attn_dec = csa2_attn ++ @embedFile("csa2_attn_dec.metal");
 /// DeepSeek V4.1 CSA2 sparse attention on pure Metal 3.2 simdgroup_matrix (M1-M5, single-pass and Split-K).
 pub const csa2_sgmm = segs_h ++ @embedFile("csa2_sgmm.metal");
+/// DeepSeek V4.1 CSA2 sparse attention on Metal 4 NAX (16 heads x 32 keys, direct L1 KV, single-pass and Split-K).
+pub const csa2_nax = segs_h ++ @embedFile("csa2_nax.metal");
 /// DeepSeek V4.1 DSpark bidirectional block attention sharing KV loads across block rows.
 pub const dspark_attn = @embedFile("dspark_attn.metal");
 /// DeepSeek V4.1's copy of Kimi's expert plan, chains and combine: the E8M0 scale over its full range.

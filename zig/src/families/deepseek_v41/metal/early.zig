@@ -7,13 +7,16 @@ const plan_ = @import("dspark_plan.zig");
 const pipelines = @import("pipelines.zig");
 const picks_ = @import("early_picks.zig");
 const mkv = @import("markov.zig");
+const st = @import("dspark_stage.zig");
+const cl = @import("calls.zig");
+const ctx_ = @import("ctx.zig");
 const round_prof = @import("round_prof.zig");
 
 const iface = host.iface;
 const attn = pipelines.attn;
 const R = pipelines.max_rows;
 const Plan = plan_.Plan;
-const slot_plan_ints = 68;
+const slot_plan_ints = 4 * R + 4;
 pub const raced = picks_.raced;
 pub const supported = picks_.supported;
 
@@ -254,9 +257,26 @@ pub const Early = struct {
         if (ch.gpu) ce.setBuffer(x.mk.?.o.buf, mkv.Out.asks_at, 8) else ce.setBuffer(e.state, result_at, 8);
         ce.dispatchGroups(mtl.Size.of(G, 1, 1), mtl.Size.of(64, 1, 1));
         ce.barrier();
-        for (ch.slots[0..ch.n_slots], 0..) |cs, j| {
-            if (j > 0) ce.barrier();
+        if (ch.n_slots == 1) {
+            const cs = ch.slots[0];
             x.encodeIngestAt(ce, .{ .buf = cs.taps, .rows = cs.rows }, cs.r0, cs.rows) catch |err| {
+                ce.end();
+                return err;
+            };
+        } else {
+            // Batch all G slots into one act_quant wave + single main_proj/normq/wkv/keyStore pass.
+            const taps_k = x.w.main_proj.k;
+            for (ch.slots[0..ch.n_slots]) |cs| {
+                const dst = ctx_.plus(x.ib.quant, @as(usize, cs.r0) * taps_k * 2);
+                cl.actqRows(x.p, ce, .{ .buf = cs.taps }, dst, cs.rows, taps_k) catch |err| {
+                    ce.end();
+                    return err;
+                };
+            }
+            ce.barrier();
+            const cx_all = x.ctx(total_rows);
+            const refs = x.plan.ingestRefs();
+            st.ingestFromQuant(&cx_all, ce, x.w, &x.ib, x.rings, refs.pos, refs.dest) catch |err| {
                 ce.end();
                 return err;
             };

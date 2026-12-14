@@ -88,7 +88,7 @@ pub fn pad128(dim: usize) !usize {
 /// Validates width and codebook compatibility against the EXL3 format specification.
 pub fn validateWidth(w: Width, cb: Codebook) !void {
     if (w.halves < 2 or w.halves > 16) return error.UnsupportedExl3Width;
-    if (w.isHalf() and (cb != .mul1 or w.halves > 7)) return error.UnsupportedExl3Width;
+    if (w.isHalf() and ((cb != .mul1 and cb != .mcg) or w.halves > 7)) return error.UnsupportedExl3Width;
 }
 
 /// Validates all options before launching host or GPU work.
@@ -180,7 +180,10 @@ test "padding and step bit counts match exl3_format streamEnds" {
     try validateWidth(.{ .halves = 3 }, .mul1);
     try validateWidth(.{ .halves = 5 }, .mul1);
     try validateWidth(.{ .halves = 7 }, .mul1);
-    try std.testing.expectError(error.UnsupportedExl3Width, validateWidth(.{ .halves = 3 }, .mcg));
+    try validateWidth(.{ .halves = 3 }, .mcg);
+    try validateWidth(.{ .halves = 5 }, .mcg);
+    try validateWidth(.{ .halves = 7 }, .mcg);
+    try std.testing.expectError(error.UnsupportedExl3Width, validateWidth(.{ .halves = 3 }, .inst3));
     try std.testing.expectError(error.UnsupportedExl3Width, validateWidth(.{ .halves = 9 }, .mul1));
 
     const widths = [_]u16{ 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16 };

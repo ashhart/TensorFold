@@ -6,9 +6,11 @@ const exl3 = @import("exl3_projection.zig");
 
 pub const MoeKind = enum {
     mul1_5,
+    mcg_5,
     mul1_6,
     mcg_6,
     mul1_7,
+    mcg_7,
     mul1_8,
     mcg_8,
 
@@ -22,7 +24,9 @@ pub const MoeKind = enum {
                 else => null,
             },
             .mcg => switch (halves) {
+                5 => .mcg_5,
                 6 => .mcg_6,
+                7 => .mcg_7,
                 8 => .mcg_8,
                 else => null,
             },

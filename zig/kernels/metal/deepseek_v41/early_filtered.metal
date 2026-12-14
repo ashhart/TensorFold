@@ -4,8 +4,8 @@ using namespace metal;
 
 #define TF_TG 1024u
 #define TF_NONE 0xffffffffu
-#define TF_MAX_ROWS 16u
-#define TF_SLOT_PLAN_INTS 68u
+#define TF_MAX_ROWS 32u
+#define TF_SLOT_PLAN_INTS (4u * TF_MAX_ROWS + 4u)
 
 struct TfEarlyPickArgs {
   uint vocab; // logits a row (the row stride)

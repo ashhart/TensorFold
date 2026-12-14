@@ -563,7 +563,7 @@ test "the cone's rows by layer under the release config: kept 128, the ring's sp
     const c: Config = .{};
     const o: Opts = .{};
     try std.testing.expectEqual(@as(u32, 128), keptOf(&c, o));
-    try std.testing.expectEqual(@as(u32, 17), keptOf(&c, .{ .kept = 1 }));
+    try std.testing.expectEqual(@as(u32, 1 + pipelines.max_rows), keptOf(&c, .{ .kept = 1 }));
     try std.testing.expectEqual(@as(u32, 128 + 20 * 127), try tailRows(&c, o));
     try std.testing.expectEqual(@as(u32, 20), try check(&c));
 }

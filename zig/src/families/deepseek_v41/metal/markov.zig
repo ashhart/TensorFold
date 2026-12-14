@@ -15,8 +15,8 @@ pub const topk_slices = 16;
 /// Maximum top-K candidates per row supported by the GPU top-K extractor and single-TG chain.
 pub const max_topk = 256;
 const simdgroups = 8;
-/// Rows of a launch (the drafter's 16).
-const R = 16;
+/// Rows of a launch (the drafter's decode max_rows).
+const R = @import("pipelines.zig").max_rows;
 
 pub const Ref = struct { buf: mtl.Buffer, off: usize = 0 };
 const Args = extern struct { vocab: u32, rows: u32, step: u32, parts: u32, dim: u32, asks: u32, topk: u32 };

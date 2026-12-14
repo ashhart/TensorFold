@@ -83,10 +83,23 @@ pub const Ctx = struct {
         try pipelines.exl3.projWave(p, e, items, x.rows, x.s.x3);
     }
 
-    /// `proj` over a batch of same-shape launches in one dispatch; the kernel by row count, a row's bits the same.
+    /// `proj` over a batch of same-shape launches in one dispatch; uses single-pass `fp8_mma` above 16 rows.
     pub fn projBatch(x: *const Ctx, e: mtl.ComputeEncoder, in: Ref, w: weights.Fp8, out: Ref, f32_out: bool, b: fp8.Batch) !void {
         // an EXL3 layer's FP8 fields are empty: a launch that reaches one is refused, never run on them
         if (w.n == 0 or w.k == 0) return error.UnwiredExl3Projection;
+        if (x.rows > fp8.max_rows) {
+            const m = pipelines.fp8_mma;
+            const call: m.Call = .{ .k = w.k, .n = w.n, .rows = x.rows, .out = if (f32_out) .f32 else .bf16 };
+            for (0..b.n) |bi| {
+                const i: i64 = @intCast(bi);
+                const ir = Ref{ .buf = in.buf, .off = @intCast(@as(i64, @intCast(in.off)) + i * b.xs) };
+                const wr = Ref{ .buf = w.w.buf, .off = @intCast(@as(i64, @intCast(w.w.off)) + i * b.ws) };
+                const sr = Ref{ .buf = w.s.buf, .off = @intCast(@as(i64, @intCast(w.s.off)) + i * b.ss) };
+                const yr = Ref{ .buf = out.buf, .off = @intCast(@as(i64, @intCast(out.off)) + i * b.ys) };
+                try m.encode(&x.p.mma, e, cv(m.Ref, ir), cv(m.Ref, wr), cv(m.Ref, sr), cv(m.Ref, yr), call);
+            }
+            return;
+        }
         const t = pipelines.fp8_tile;
         const tc: t.Call = .{ .k = w.k, .n = w.n, .rows = x.rows, .out = if (f32_out) .f32 else .bf16 };
         if (t.takes(tc, b.n)) return t.encode(&x.p.tile, e, cv(t.Ref, in), cv(t.Ref, w.w), cv(t.Ref, w.s), cv(t.Ref, out), tc, .{ .n = b.n, .xs = b.xs, .ws = b.ws, .ss = b.ss, .ys = b.ys });

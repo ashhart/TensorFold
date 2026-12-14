@@ -152,8 +152,8 @@ test "EXL3 admission refusals: wrong format either way, shape, width, marker, tr
         // the group at another K x N than the config's
         try testing.expectError(error.BadProjectionShape, x3w.group(&l, g.name, 128, 256));
     }
-    // widths the kernels do not decode: 4.5 bits, and 2.5 bits on a codebook other than mul1
-    for ([_]struct { u16, fx.Book, anyerror }{ .{ 9, .mul1, error.UnsupportedExl3Width }, .{ 5, .mcg, error.BadMarker } }) |w| {
+    // widths the kernels do not decode: 4.5 bits, and 2.5 bits on inst3 (unmarked)
+    for ([_]struct { u16, fx.Book, anyerror }{ .{ 9, .mul1, error.UnsupportedExl3Width }, .{ 5, .inst3, error.BadMarker } }) |w| {
         var gw = g;
         gw.halves = w[0];
         gw.book = w[1];
