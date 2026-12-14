@@ -210,6 +210,7 @@ test {
     _ = @import("families/inkling2/metal/small_dspark_state.zig");
     _ = @import("families/inkling2/metal/small_dspark.zig");
     _ = @import("native/inkling2_small.zig");
+    _ = @import("native/inkling2_exl3_test.zig");
 }
 
 pub const lane_projection = @import("core/lane_projection.zig");
