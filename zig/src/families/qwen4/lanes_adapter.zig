@@ -73,7 +73,8 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             return (comptime @hasField(D, "coupled_verify")) and l.d.coupled_verify;
         }
         pub fn facts(l: *const Self) L.Model {
-            return .{ .exact_width = @intCast(l.e.o.window), .hidden_rows = true, .batch_rows = @intCast(l.e.plan.rows), .max_streams = @intCast(l.lanes.len), .streams_exact = l.lanes.len > 1, .copy_drafts = true };
+            const shared = if (E.Gpu.kind == .cuda) @import("native_admission.zig").verifyRows(l.e.o) catch unreachable else l.e.plan.rows;
+            return .{ .exact_width = @intCast(l.e.o.window), .hidden_rows = true, .batch_rows = @intCast(shared), .max_streams = @intCast(l.lanes.len), .streams_exact = l.lanes.len > 1, .copy_drafts = true };
         }
         pub fn backend(l: *Self) be.Backend {
             const plain: *const be.Backend.VTable = &.{ .prefill = prefill, .readout_finish = finishReadout, .prefill_step = step, .cancel_prefill = cancelPrefill, .first = first, .first_masked = firstMasked, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .release = release, .reports_fill = true, .prepare_features = prepareFeatures, .features = features };
