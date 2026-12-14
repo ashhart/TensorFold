@@ -218,6 +218,7 @@ fn prefillAll(d: Device, ids: []const u32, lens: []const usize) !void {
     for (lens, 0..) |l, i| {
         const slot: u32 = @intCast(i);
         if (d.pass) |p| p.reset(slot);
+        d.target.admit(slot, d.rows + 2);
         _ = try d.target.prefill(slot, ids[0 .. l - 1], null, l - 1);
         if (d.has_pending(d.ctx, slot)) try d.target.keep(slot, &.{0});
     }
