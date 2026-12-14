@@ -21,11 +21,14 @@ const Fake = struct {
     var verdict: abi.ExecUpdateResult = .success;
     /// cuGraphLaunch returns 600 (NotReady) without an error log; cleanup must not depend on which error failed.
     var launch_fails = false;
+    /// cuGraphUpload returns 600 (NotReady) without an error log to verify fresh executable cleanup on upload failure.
+    var upload_fails = false;
     /// cuStreamSynchronize returns 600 (NotReady) without an error log to test context fallback and fail-closed sync.
     var sync_fails = false;
     /// cuCtxSynchronize returns 600 (NotReady) without an error log to test failed context fallback.
     var ctx_sync_fails = false;
     var last_sync_stream: abi.Stream = null;
+    var last_destroyed: abi.GraphExec = null;
     var events: [16]Event = undefined;
     var event_len: usize = 0;
 
@@ -69,6 +72,7 @@ const Fake = struct {
         return 0;
     }
     fn upload(_: abi.GraphExec, _: abi.Stream) callconv(.c) abi.Result {
+        if (upload_fails) return abi.error_not_ready;
         return 0;
     }
     fn launch(_: abi.GraphExec, _: abi.Stream) callconv(.c) abi.Result {
@@ -87,8 +91,9 @@ const Fake = struct {
         recordEvent(.ctx_sync);
         return if (ctx_sync_fails) abi.error_not_ready else 0;
     }
-    fn execDestroy(_: abi.GraphExec) callconv(.c) abi.Result {
+    fn execDestroy(exec: abi.GraphExec) callconv(.c) abi.Result {
         destroyed += 1;
+        last_destroyed = exec;
         recordEvent(.destroy);
         return 0;
     }
@@ -126,8 +131,10 @@ fn fakeDriver() Driver {
     Fake.destroyed = 0;
     Fake.verdict = .success;
     Fake.launch_fails = false;
+    Fake.upload_fails = false;
     Fake.sync_fails = false;
     Fake.ctx_sync_fails = false;
+    Fake.last_destroyed = null;
     Fake.resetEvents();
     var d: Driver = undefined;
     d.api.cuStreamBeginCapture_v2 = Fake.begin;
@@ -354,4 +361,74 @@ test "keyed graphs: failed stream and context sync fail closed without destroyin
     try t.expectEqual(@as(usize, 0), Fake.destroyed);
     try t.expect(c2.off);
     try t.expectEqualSlices(Fake.Event, &.{ .sync, .ctx_sync }, Fake.events[0..Fake.event_len]);
+}
+
+test "keyed graphs: a failed upload during refresh destroys the fresh executable without leaking" {
+    var d = fakeDriver();
+    const previous = copy_source.current();
+    copy_source.setCurrent(@ptrFromInt(0x3254));
+    defer copy_source.setCurrent(previous);
+    const stream: Stream = .{ .d = &d, .handle = @ptrFromInt(0x45) };
+    const SmallCache = kg.Cache(Key, 2);
+    var c: SmallCache = .{};
+
+    try c.run(t.allocator, stream, key(1, 1, 7), Pass{});
+    try c.run(t.allocator, stream, key(1, 1, 7), Pass{});
+    try t.expectEqual(@as(usize, 1), Fake.instantiates);
+    try t.expectEqual(@as(usize, 0), Fake.destroyed);
+
+    // Refresh upload failure must destroy the fresh executable (#2), keep old (#1) held, and fall back eagerly.
+    Fake.verdict = .topology_changed;
+    Fake.upload_fails = true;
+    Fake.resetEvents();
+    try c.run(t.allocator, stream, key(2, 1, 7), Pass{});
+    Fake.verdict = .success;
+    Fake.upload_fails = false;
+    try t.expect(c.off);
+    try t.expectEqual(@as(u32, 1), c.map.count());
+    try t.expectEqual(@as(usize, 2), Fake.instantiates);
+    try t.expectEqual(@as(usize, 1), Fake.destroyed);
+    try t.expectEqual(@as(abi.GraphExec, @ptrFromInt(2)), Fake.last_destroyed);
+    try t.expectEqual(@as(usize, 2), Fake.eager);
+    try t.expectEqual(@as(usize, 1), Fake.launches);
+    try t.expectEqualSlices(Fake.Event, &.{ .sync, .destroy }, Fake.events[0..Fake.event_len]);
+
+    c.clear(t.allocator);
+    try t.expectEqual(@as(usize, 2), Fake.destroyed);
+    try t.expectEqual(@as(abi.GraphExec, @ptrFromInt(1)), Fake.last_destroyed);
+}
+
+test "keyed graphs: clearOn requires stream or context completion before destroying executables" {
+    var d = fakeDriver();
+    const previous = copy_source.current();
+    copy_source.setCurrent(@ptrFromInt(0x3254));
+    defer copy_source.setCurrent(previous);
+    const stream: Stream = .{ .d = &d, .handle = @ptrFromInt(0x46) };
+    const SmallCache = kg.Cache(Key, 2);
+    var c: SmallCache = .{};
+    defer c.clear(t.allocator);
+
+    try c.run(t.allocator, stream, key(1, 1, 7), Pass{});
+    try c.run(t.allocator, stream, key(1, 1, 7), Pass{});
+
+    // Both stream and context sync fail: clearOn leaves the held executable intact and surfaces the error.
+    Fake.sync_fails = true;
+    Fake.ctx_sync_fails = true;
+    Fake.resetEvents();
+    const both_failed = c.clearOn(t.allocator, stream);
+    try t.expect(!both_failed.drained);
+    try t.expectEqual(@as(?anyerror, error.NotReady), both_failed.err);
+    try t.expectEqual(@as(u32, 1), c.map.count());
+    try t.expectEqual(@as(usize, 0), Fake.destroyed);
+    try t.expectEqualSlices(Fake.Event, &.{ .sync, .ctx_sync }, Fake.events[0..Fake.event_len]);
+
+    // Context fallback succeeds: clearOn destroys the drained executable and still reports the stream sync error.
+    Fake.ctx_sync_fails = false;
+    Fake.resetEvents();
+    const ctx_ok = c.clearOn(t.allocator, stream);
+    try t.expect(ctx_ok.drained);
+    try t.expectEqual(@as(?anyerror, error.NotReady), ctx_ok.err);
+    try t.expectEqual(@as(u32, 0), c.map.count());
+    try t.expectEqual(@as(usize, 1), Fake.destroyed);
+    try t.expectEqualSlices(Fake.Event, &.{ .sync, .ctx_sync, .destroy }, Fake.events[0..Fake.event_len]);
 }
