@@ -955,6 +955,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN4_PREFILL_INVARIANT` | release, tool, test | other |
 | `TF_QWEN4_PROFILE` | release, tool, test | logs |
 | `TF_QWEN4_Q8_BACKBONE` | release, tool, test | other |
+| `TF_QWEN4_SSD_SPARSE_STATE` | release, tool, test | other |
 | `TF_QWEN4_TFP6_TIGHT_TILES` | release, tool, test | other |
 | `TF_QWEN_BYTEHINGE_EMBED` | release, tool, test | other |
 | `TF_QWEN_DECODE_W2` | release, tool, test | other |
