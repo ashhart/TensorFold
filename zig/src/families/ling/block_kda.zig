@@ -34,6 +34,10 @@ pub fn block(o: Ops, b: *const state.Buffers, a: weights.Kda, c: *const @import(
             try o.mm(w, b.normed, D, 1, place(b, segs[0], li).p + col0 * 2);
             continue;
         }
+        if (segs.len == 1 and segs[0].row0 == 0 and segs[0].rows == rows) { // one stream's window
+            try o.mmCols(w, b.normed, D, rows, b.tmp, place(b, segs[0], li).p, ps, col0);
+            continue;
+        }
         try o.mm(w, b.normed, D, rows, b.tmp);
         const w_n = w.outputs();
         for (segs) |sg| try o.copy(b.tmp + sg.row0 * w_n * 2, w_n * 2, place(b, sg, li).p + col0 * 2, ps * 2, sg.rows, w_n * 2);

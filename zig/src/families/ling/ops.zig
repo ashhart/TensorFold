@@ -59,8 +59,8 @@ pub fn swiglu(k: *const Kernels, stream: cuda.Stream, gu: u64, out: u64, xs: u64
 }
 
 /// Group-limited routing on moe_glue's score form; `logits` holds `slices` fp32 partials, added in slice order.
-pub fn select(k: *const Kernels, stream: cuda.Stream, logits: u64, bias: u64, pick: u64, wts: u64, rows: usize, top_k: usize, experts: usize, scale: f32, norm: bool, groups: Groups) !void {
-    const r: cuda.moe_glue.Route = .{ .experts = experts, .topk = top_k, .shared = true, .normalize = norm, .scale = scale, .score = true, .groups = groups.n, .keep = groups.keep };
+pub fn select(k: *const Kernels, stream: cuda.Stream, logits: u64, slices: usize, bias: u64, pick: u64, wts: u64, rows: usize, top_k: usize, experts: usize, scale: f32, norm: bool, groups: Groups) !void {
+    const r: cuda.moe_glue.Route = .{ .experts = experts, .topk = top_k, .shared = true, .normalize = norm, .scale = scale, .score = true, .slices = slices, .groups = groups.n, .keep = groups.keep };
     try k.moe.topk(stream, logits, bias, r, pick, wts, rows);
 }
 

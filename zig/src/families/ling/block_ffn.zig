@@ -33,8 +33,12 @@ pub fn moe(o: Ops, b: *const state.Buffers, e: weights.Moe, g: *const graph.Grap
     const top: usize = c.topk;
     const slots = top + 1;
     const lim = ling.limits(c, layer);
-    try glue.router(o.set(), o.s, b.normed, D, e.router, b.mlog, b.rpart, rows, D, E);
-    try graph.ops.select(&o.m.ling, o.s, b.mlog, if (e.bias != 0) e.bias else g.zero_bias, b.pick, b.wts, rows, top, E, c.routed_scale, c.norm_topk, c.groups());
+    // The top-k adds the router's K slices in slice order, as glue.sliceSum would, so no sum kernel runs between.
+    try glue.routerParts(o.set(), o.s, b.normed, D, e.router, b.rpart, rows, D, E);
+    const bias = if (e.bias != 0) e.bias else g.zero_bias;
+    const ks = glue.router_ks;
+    const sc = c.routed_scale;
+    try graph.ops.select(&o.m.ling, o.s, b.rpart, ks, bias, b.pick, b.wts, rows, top, E, sc, c.norm_topk, c.groups());
     if (picks) |p| try o.copy(b.pick, slots * 4, p, slots * 4, rows, slots * 4);
     switch (e.routed) {
         .grouped => |l| try grouped(o, b, l, rows, slots, E),

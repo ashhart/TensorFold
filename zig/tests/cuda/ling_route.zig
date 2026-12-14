@@ -150,7 +150,7 @@ fn runSelect(r: *Rig, lk: *const ops.Kernels, q: Route, logits: []const f32, bia
     const n = q.rows * (q.top_k + 1);
     const pick = try r.zeros(n * 4);
     const wts = try r.zeros(n * 4);
-    try ops.select(lk, r.s, try r.dev(std.mem.sliceAsBytes(logits)), try r.dev(std.mem.sliceAsBytes(bias)), pick, wts, q.rows, q.top_k, q.ne, q.scale, norm, .{ .n = @intCast(q.ng), .keep = @intCast(q.keep) });
+    try ops.select(lk, r.s, try r.dev(std.mem.sliceAsBytes(logits)), 1, try r.dev(std.mem.sliceAsBytes(bias)), pick, wts, q.rows, q.top_k, q.ne, q.scale, norm, .{ .n = @intCast(q.ng), .keep = @intCast(q.keep) });
     return .{ .pick = std.mem.bytesAsSlice(i32, @as([]align(4) u8, @alignCast(try r.back(pick, n * 4)))), .wts = std.mem.bytesAsSlice(f32, @as([]align(4) u8, @alignCast(try r.back(wts, n * 4)))) };
 }
 
