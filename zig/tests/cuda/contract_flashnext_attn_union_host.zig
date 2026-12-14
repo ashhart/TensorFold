@@ -440,7 +440,7 @@ test "union4 whole-op contract: gate 4 stress proves FP32 accumulation and rejec
     }
 }
 
-test "union4 CUDA contract registration registers 4 whole-op modes and 3 shape controls" {
+test "union4 CUDA contract separates default-off bit-exact regressions from opt-in approximate modes and controls" {
     const Fake = struct {
         fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
             return 0;
@@ -453,8 +453,10 @@ test "union4 CUDA contract registration registers 4 whole-op modes and 3 shape c
     defer kernels.deinit(t.allocator);
     const set = try un4.Set.init(.{ .d = &d, .gpa = t.allocator, .ctx = undefined, .io = undefined }, .{ .d = &d, .handle = null }, t.allocator, &glue, &kernels);
     defer set.deinit();
-    try t.expectEqual(@as(usize, 7), kernels.items.len);
+    try t.expectEqual(@as(usize, 10), kernels.items.len);
     var controls: usize = 0;
+    var default_off_exact: usize = 0;
+    var opt_in_approx: usize = 0;
     for (kernels.items, 0..) |k, i| {
         for (kernels.items[0..i]) |earlier| try t.expect(!std.mem.eql(u8, earlier.spec.name, k.spec.name));
         const list = try c.shapes(t.allocator, k.spec);
@@ -463,9 +465,19 @@ test "union4 CUDA contract registration registers 4 whole-op modes and 3 shape c
         if (k.control) |at| {
             try t.expectEqual(g.Gate.shapes, at);
             controls += 1;
+        } else if (k.spec.replaces != null) {
+            default_off_exact += 1;
+        } else {
+            opt_in_approx += 1;
         }
     }
-    try t.expectEqual(@as(usize, 3), controls);
+    try t.expectEqual(@as(usize, 4), controls);
+    try t.expectEqual(@as(usize, 2), default_off_exact);
+    try t.expectEqual(@as(usize, 4), opt_in_approx);
+    const default_forms: @FieldType(flash.batch_state.Kernels, "forms") = .{};
+    try t.expect(!default_forms.attn_union4);
+    try t.expect(!flash.Glue.union_ops.dispatch(default_forms.attn_union4, 17, 16, un4.heads_g8, 4, 0, false, true));
+    try t.expect(flash.Glue.union_ops.dispatch(true, 17, 16, un4.heads_g8, 4, 0, false, true));
 }
 
 export fn tf_compile_union4_contract(gpu: *const check_.Gpu, stream: *const cuda.Stream, glue: *const flash.Glue) c_int {

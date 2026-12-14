@@ -118,6 +118,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         pub const Glue = struct {
+            pub const union_ops = attn_union;
             /// Entries ours run even with a captured set loaded (TF_FLASHNEXT_OWNED, read once at load).
             mixed: u32 = 0,
             pdl: bool = false,

@@ -22,11 +22,14 @@ pub const heads_g8: Heads = .{ .nk = 16, .nv = 32, .q = qh, .kv = hk };
 pub const proj_w: usize = heads_g8.projN();
 pub const xs_groups: usize = hd / 32;
 
-pub const Mode = enum { plain, paged, plain_gated, paged_gated };
-pub const Fault = enum { none, drop_last_block, wrong_page, corrupt_gate };
+pub const Mode = enum { plain, paged, plain_gated, paged_gated, default_off_plain, default_off_paged };
+pub const Fault = enum { none, drop_last_block, wrong_page, corrupt_gate, force_union4 };
 
 pub const Entry = struct { mode: Mode, fault: Fault = .none };
 pub const entries = [_]Entry{
+    .{ .mode = .default_off_plain },
+    .{ .mode = .default_off_paged },
+    .{ .mode = .default_off_plain, .fault = .force_union4 },
     .{ .mode = .plain },
     .{ .mode = .paged },
     .{ .mode = .plain_gated },
@@ -48,24 +51,29 @@ fn keyChain(s: c.Shape) usize {
 }
 
 pub fn spec(entry: Entry) c.Spec {
-    const gated = entry.mode == .plain_gated or entry.mode == .paged_gated;
+    const def_off = entry.mode == .default_off_plain or entry.mode == .default_off_paged;
+    const gated = def_off or entry.mode == .plain_gated or entry.mode == .paged_gated;
     return .{
         .name = switch (entry.fault) {
             .none => switch (entry.mode) {
-                .plain => "cuda flashnext opt-in union4 attention fn_attn_fused_g8_union4 (ungated)",
-                .paged => "cuda flashnext opt-in union4 attention fn_attn_fused_g8_union4_paged (ungated)",
-                .plain_gated => "cuda flashnext opt-in union4 attention fn_attn_fused_g8_union4 (fused gate+XS)",
-                .paged_gated => "cuda flashnext opt-in union4 attention fn_attn_fused_g8_union4_paged (fused gate+XS)",
+                .default_off_plain => "cuda flashnext default-off whole-path bit-exact regression (plain, TF_FLASHNEXT_ATTN_UNION4=0)",
+                .default_off_paged => "cuda flashnext default-off whole-path bit-exact regression (paged, TF_FLASHNEXT_ATTN_UNION4=0)",
+                .plain => "cuda flashnext opt-in approximate union4 attention fn_attn_fused_g8_union4 (ungated)",
+                .paged => "cuda flashnext opt-in approximate union4 attention fn_attn_fused_g8_union4_paged (ungated)",
+                .plain_gated => "cuda flashnext opt-in approximate union4 attention fn_attn_fused_g8_union4 (fused gate+XS)",
+                .paged_gated => "cuda flashnext opt-in approximate union4 attention fn_attn_fused_g8_union4_paged (fused gate+XS)",
             },
             .drop_last_block => "control: fn_attn_fused_g8_union4 drops last selected sparse block",
             .wrong_page => "control: fn_attn_fused_g8_union4_paged swaps two KV page table entries",
             .corrupt_gate => "control: fn_attn_fused_g8_union4 corrupts fused gate projection",
+            .force_union4 => "control: default-off regression with union4 enabled breaks old-kernel byte equality",
         },
         .accum = if (gated) .none else .f32,
         .depth = keyChain,
         .ops = 1,
         .out = if (gated) .raw else .bf16,
-        .nan = if (gated) .{ .stated = "gated BF16 OUT and FP32 32-group XS match whole-operation float64 attention+gate+XS" } else .propagate,
+        .replaces = if (def_off) (if (entry.mode == .default_off_paged) "fn_attn_fused_paged + fn_attn_gate" else "fn_attn_fused + fn_attn_gate") else null,
+        .nan = if (def_off) .{ .stated = "default-off path is bit-exact with fn_attn_fused[_paged] + fn_attn_gate, including nonfinite inputs" } else if (gated) .{ .stated = "gated BF16 OUT and FP32 32-group XS match whole-operation float64 attention+gate+XS" } else .propagate,
         .tiles = .{ .{ .size = 4, .min = 1 }, .{}, .{ .size = 32 } },
         .served = &served,
         .sums = if (gated) .{} else .{ .why = attn.why },
@@ -153,6 +161,11 @@ pub const Union4 = struct {
     dev: [9]u64 = @splat(0),
     out_ptr: u64 = 0,
     xs_ptr: u64 = 0,
+    ao_scratch: u64 = 0,
+    base_ao: u64 = 0,
+    base_out: u64 = 0,
+    base_xs: u64 = 0,
+    base_buf: std.ArrayList(u8) = .empty,
     pg: flash.Pg = .{},
     msg: [240]u8 = undefined,
 
@@ -162,6 +175,7 @@ pub const Union4 = struct {
 
     pub fn deinit(self: *Union4) void {
         if (self.r) |*r| r.deinit();
+        self.base_buf.deinit(self.rig.gpu.gpa);
         self.arena.deinit();
         self.rig.deinit();
     }
@@ -177,12 +191,16 @@ pub const Union4 = struct {
 
     const vt = g.hooks(Union4);
 
+    fn isDefaultOff(self: *const Union4) bool {
+        return self.entry.mode == .default_off_plain or self.entry.mode == .default_off_paged;
+    }
+
     fn isPaged(self: *const Union4) bool {
-        return self.entry.mode == .paged or self.entry.mode == .paged_gated;
+        return self.entry.mode == .paged or self.entry.mode == .paged_gated or self.entry.mode == .default_off_paged;
     }
 
     fn isGated(self: *const Union4) bool {
-        return self.entry.mode == .plain_gated or self.entry.mode == .paged_gated;
+        return self.isDefaultOff() or self.entry.mode == .plain_gated or self.entry.mode == .paged_gated;
     }
 
     pub fn prepare(self: *Union4, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
@@ -320,10 +338,51 @@ pub const Union4 = struct {
 
         self.out_ptr = try self.rig.output(self.rows * qh * hd * 2);
         self.xs_ptr = if (self.isGated()) try self.rig.output(self.rows * qh * xs_groups * 4) else 0;
+        if (self.isDefaultOff()) {
+            self.ao_scratch = try self.rig.scratch(self.rows * qh * hd * 4);
+            self.base_ao = try self.rig.scratch(self.rows * qh * hd * 4);
+            self.base_out = try self.rig.scratch(self.rows * qh * hd * 2);
+            self.base_xs = try self.rig.scratch(self.rows * qh * xs_groups * 4);
+        }
         return true;
     }
 
     pub fn run(self: *Union4) !void {
+        if (self.isDefaultOff()) {
+            const forms: @FieldType(flash.batch_state.Kernels, "forms") = .{};
+            const use_union = flash.Glue.union_ops.dispatch(
+                forms.attn_union4 or self.entry.fault == .force_union4,
+                self.rows,
+                16,
+                heads_g8,
+                4,
+                0,
+                false,
+                true,
+            );
+            if (use_union) {
+                try self.glue.attnFusedG8Union4(
+                    self.rig.s,
+                    self.dev[0],
+                    self.dev[1],
+                    self.dev[2],
+                    self.dev[3],
+                    self.out_ptr,
+                    self.dev[4],
+                    self.dev[5],
+                    self.dev[6],
+                    .{ .proj = self.dev[7], .xs = self.xs_ptr, .pw = proj_w },
+                    self.rows,
+                    heads_g8,
+                    self.pg,
+                );
+            } else {
+                try self.glue.attnFused(self.rig.s, self.dev[0], self.dev[1], self.dev[2], self.dev[3], self.ao_scratch, self.dev[4], self.dev[5], self.dev[6], self.rows, heads_g8, self.pg);
+                try self.glue.attnGate(self.rig.s, self.ao_scratch, self.dev[7], self.out_ptr, self.xs_ptr, self.rows, proj_w, qh, hd);
+            }
+            try self.rig.s.synchronize();
+            return;
+        }
         try self.glue.attnFusedG8Union4(
             self.rig.s,
             self.dev[0],
@@ -363,8 +422,27 @@ pub const Union4 = struct {
         head.n = n;
     }
 
+    pub fn replaced(self: *Union4) ![]const u8 {
+        try self.glue.attnFused(self.rig.s, self.dev[0], self.dev[1], self.dev[2], self.dev[3], self.base_ao, self.dev[4], self.dev[5], self.dev[6], self.rows, heads_g8, self.pg);
+        try self.glue.attnGate(self.rig.s, self.base_ao, self.dev[7], self.base_out, self.base_xs, self.rows, proj_w, qh, hd);
+        const out_len = self.rows * qh * hd * 2;
+        const xs_len = self.rows * qh * xs_groups * 4;
+        const a = self.rig.gpu.gpa;
+        try self.base_buf.resize(a, out_len + xs_len);
+        @memcpy(self.base_buf.items[0..out_len], try self.rig.bytes(self.base_out, out_len));
+        @memcpy(self.base_buf.items[out_len..], try self.rig.bytes(self.base_xs, xs_len));
+        return self.base_buf.items;
+    }
+
     pub fn check(self: *Union4, at: g.Gate) !?[]const u8 {
         const raw = try self.rig.outputBytes();
+        if (self.isDefaultOff()) {
+            const want = try self.replaced();
+            if (!std.mem.eql(u8, raw, want)) {
+                return try std.fmt.bufPrint(&self.msg, "default-off bytes differ from ordinary fn_attn_fused+fn_attn_gate at byte {d}", .{std.mem.indexOfDiff(u8, raw, want).?});
+            }
+            return null;
+        }
         if (!self.isGated()) return self.r.?.check(self, self.rows * qh, scale, raw, at);
         return checkGated(self, raw, at);
     }

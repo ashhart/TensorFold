@@ -336,14 +336,12 @@ pub const Tri = struct {
 
     /// hcUpmix keeping the up rows `up` the mix read, on our glue only: a captured set's _qmm_upmix keeps none.
     pub fn hcUpmixUp(t: Tri, act: u64, xs: u64, weight: u64, scales: u64, biases: u64, normed: u64, mixed: u64, xs_mixed: u64, up: u64, rows: usize, n: usize, k: usize, dims: usize, streams: usize) !void {
-        const g = t.glue("_qmm_upmix") orelse return error.TrainingOnCapturedGlue;
-        return g.hcUpmixUp(t.s, act, xs, weight, scales, biases, normed, mixed, xs_mixed, up, rows, n, k, dims, streams);
+        return (t.glue("_qmm_upmix") orelse return error.TrainingOnCapturedGlue).hcUpmixUp(t.s, act, xs, weight, scales, biases, normed, mixed, xs_mixed, up, rows, n, k, dims, streams);
     }
 
     /// Prompt rows' attention, chunks merged in the program, ours only.
     pub fn attnFused(t: Tri, q: u64, kc: u64, vc: u64, pos: u64, out: u64, ids: u64, nk: u64, sparse: u64, rows: usize, h: Heads, pg: Pg) !void {
-        const g = t.glue("_chunks") orelse return error.NoGlue;
-        return g.attnFused(t.s, q, kc, vc, pos, out, ids, nk, sparse, rows, h, pg);
+        return (t.glue("_chunks") orelse return error.NoGlue).attnFused(t.s, q, kc, vc, pos, out, ids, nk, sparse, rows, h, pg);
     }
     /// Multi-row union4 sparse attention for G<=8 (optional fused gate), ours only.
     pub fn attnFusedG8Union4(t: Tri, q: u64, kc: u64, vc: u64, pos: u64, out: u64, ids: u64, nk: u64, sparse: u64, gate: glue_.attn_union.Gate, rows: usize, h: Heads, pg: Pg) !void {
