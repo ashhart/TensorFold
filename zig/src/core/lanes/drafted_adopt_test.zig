@@ -178,3 +178,29 @@ test "max_new == 1 reads the first token without absorbing prompt rows or readin
         b.vtable.release(b.ptr, &s);
     };
 }
+
+test "a restored stream's first round reads its last prompt row from rebuilt rows only when its restore rewrote the taps" {
+    var prompt: [16]u32 = undefined;
+    for (&prompt, 0..) |*t, i| t.* = @intCast(5 + i);
+    // rebuilt 0: the pass re-ran the kept rows, as another family's rebuild marks; cached 16: the whole prompt restored
+    for ([_]u32{ 0, 4 }) |lazy_rows| for ([_]bool{ false, true }) |rewrote| for ([_]u32{ 8, 16 }) |cached| {
+        var f: Fake = .{ .lazy_rows = lazy_rows };
+        const target: be.Backend = .{ .ptr = &f, .vtable = &.{ .prefill = Fake.unused, .features = Fake.features, .first = Fake.first, .queue = Fake.queue, .read = Fake.read, .verify = Fake.verify, .keep = Fake.keep, .draft = Fake.draft, .release = Fake.release } };
+        const drafter: dr.Drafter = .{ .ptr = &f, .vtable = &.{ .taps = Fake.none, .facts = Fake.facts, .open = Fake.open, .absorb = Fake.absorb, .hold = Fake.hold, .held = Fake.held, .release = Fake.release } };
+        var x = try Drafted.init(gpa, target, drafter);
+        defer x.deinit();
+        const b = x.backend();
+        var s = try Stream.init(gpa, .{ .id = "s", .prompt = &prompt, .max_new = 8 });
+        defer s.deinit(gpa);
+        s.cached = cached;
+        s.rebuilt = 0;
+        s.rebuilt_absorbs = rewrote;
+        try x.adopt(&s);
+        try b.vtable.draft(b.ptr, &.{.{ .stream = &s, .follow = &.{}, .first = .{ .value = 42 }, .rows = null, .start = prompt.len, .position = prompt.len + 1, .depth = 0 }});
+        const reads = cached < prompt.len or rewrote; // left off, the row is read exactly where `cached` had it read
+        const lane = x.lanes.get(&s).?;
+        try std.testing.expectEqual(@as(u32, if (reads and lazy_rows > 0) 1 else 0), lane.owed_n);
+        try std.testing.expectEqual(@as(u32, if (reads and lazy_rows == 0) 1 else 0), f.absorbs);
+        b.vtable.release(b.ptr, &s);
+    };
+}

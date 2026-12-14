@@ -128,6 +128,7 @@ test {
     _ = @import("dflash2_fixes_test.zig");
     _ = @import("dflash2_shared2_test.zig");
     _ = @import("dflash2_taps_test.zig");
+    _ = @import("dflash2_snapshot_test.zig");
     _ = @import("dflash2_host_kernels_test.zig");
     _ = @import("dflash2_cuda_host_test.zig");
     _ = @import("dflash2_metal_host_test.zig");

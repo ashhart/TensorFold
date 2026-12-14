@@ -8,12 +8,21 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         const Self = @This();
         pub const Stream = L.Stream;
         pub const Snap = @import("snapshot.zig").Snapshot(B);
+        pub const SnapRows = @import("snapshot_taps.zig").Rows(E);
         pub const VisionHook = struct {
             ctx: *anyopaque,
             encode: *const fn (ctx: *anyopaque, s: *L.Stream, slot_idx: usize) anyerror!E.State.Vision,
             release: *const fn (ctx: *anyopaque, slot_idx: usize) void,
         };
-        pub const Lane = struct { stream: ?*L.Stream = null, slot: ?*E.Slot = null, filled: usize = 0, handle: u64 = 0, value: ?u32 = null };
+        /// `taps_from`: the first position from which every forward kept its taps (a snapshot's drafter rows).
+        pub const Lane = struct {
+            stream: ?*L.Stream = null,
+            slot: ?*E.Slot = null,
+            filled: usize = 0,
+            handle: u64 = 0,
+            value: ?u32 = null,
+            taps_from: usize = 0,
+        };
         a: std.mem.Allocator,
         e: *E,
         d: *D,
@@ -22,6 +31,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         key: [32]u8,
         mtp_attached: bool = false,
         tap_reach: usize = 0,
+        snap_span: usize = 0, // TF_QWEN4_DFLASH_SNAPSHOT: drafter rows a prompt snapshot keeps (0: off)
         vision: ?VisionHook = null,
         pens: L.penalty_rows.Entries = .{},
         pub fn init(a: std.mem.Allocator, e: *E, d: *D) !Self {
@@ -94,6 +104,10 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                     };
                 }
                 lane.* = .{ .stream = s, .slot = slot };
+                if (l.snap_span > 0) {
+                    s.rebuilt = null;
+                    s.rebuilt_absorbs = false;
+                }
                 if (s.images.len == 0) if (s.reuse.saved) |ptr| {
                     const snap: *Snap = @ptrCast(@alignCast(ptr));
                     l.restore(lane, snap) catch |err| {
@@ -105,6 +119,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                     };
                 };
                 lane.filled = slot.state.pos;
+                lane.taps_from = if (l.snap_span > 0) s.rebuilt orelse lane.filled else lane.filled;
                 if (@hasField(E, "hc_cascade")) if (l.e.hc_cascade) |*rt| {
                     slot.phase.initFromPrefix(s.prompt()[0..lane.filled], rt.think, l.e.c.eos[0..l.e.c.eos_count]);
                 };
@@ -119,6 +134,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             const s = lane.stream.?;
             try snap.admitRestore(&slot.state, l.key);
             if ((snap.at == s.prompt_len and !snap.last_valid) or snap.at != s.reuse.at or snap.at > s.prompt_len or !std.mem.eql(u32, snap.tokens, s.prompt()[0..snap.at])) return error.Qwen4SnapshotPrefix;
+            const taps = if (l.snap_span > 0) try SnapRows.admit(l.e, slot, snap.taps, snap.at) else null;
             try l.e.gpu.begin();
             errdefer {
                 l.e.fail();
@@ -128,6 +144,11 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             if (snap.last_valid) try snap.restoreWithLogits(&slot.state, l.key, l.last(lane)) else try snap.restore(&slot.state, l.key);
             try l.e.gpu.submit();
             slot.has_logits = snap.last_valid;
+            if (taps) |x| {
+                try SnapRows.restore(l.e, slot, x, snap.at);
+                s.rebuilt = @as(u32, @intCast(x.first)); // the drafter re-reads its reach from the restored rows
+                s.rebuilt_absorbs = true;
+            }
         }
         fn prefill(p: *anyopaque, s: *L.Stream) !void {
             while (!try step(p, s, 0)) {}
@@ -156,13 +177,16 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 break;
             };
             var problem: cfg.Problem = .{};
-            const skip_taps = l.e.features and l.e.tap_count > 0 and l.tap_reach > 0 and s.images.len == 0 and end <= (s.prompt_len - 1) -| l.tap_reach;
+            const near = @import("snapshot_taps.zig").nearMark(s.reuse.marks, lane.filled, end, l.snap_span);
+            const past_reach = l.tap_reach > 0 and end <= (s.prompt_len - 1) -| l.tap_reach;
+            const skip_taps = !near and l.e.features and l.e.tap_count > 0 and past_reach and s.images.len == 0;
             const head_rows: @import("arena.zig").HeadRows = if ((E.Gpu.kind == .cuda or E.Gpu.kind == .metal) and l.e.trace == null) (if (end < s.prompt_len) .none else .last) else .all;
             const apply_bridges = if (@hasDecl(E, "loopPromptSplit")) !l.e.loopPromptSplit() else true;
             if (@hasDecl(E, "forwardRowsPrefill")) {
                 try l.e.forwardRowsPrefill(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, skip_taps, E.NoDraw{}, &problem);
             } else try l.e.forwardRowsMode(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, E.NoDraw{}, &problem);
             try l.e.keep(lane.slot.?, end - lane.filled);
+            if (skip_taps and @hasDecl(E, "forwardRowsPrefill")) lane.taps_from = end;
             l.e.backend.drain() catch |err| {
                 l.e.fail();
                 return err;

@@ -178,6 +178,11 @@ pub const Drafted = struct {
         return s.rebuilt orelse s.cached;
     }
 
+    /// Where the first round absorbs prompt rows from: `cached`, unless the restore rewrote the drafter's tapped rows.
+    fn absorbFrom(s: *const Stream) u32 {
+        return if (s.rebuilt_absorbs) passFrom(s) else s.cached;
+    }
+
     /// A fresh_only drafter's slot holds no restored row: unless the pass re-ran its reach, holds are fillers.
     fn restored(x: *const Drafted, s: *const Stream) bool {
         const from = passFrom(s);
@@ -439,12 +444,12 @@ pub const Drafted = struct {
                     lane.warmed_last = false;
                     lane.rows = true;
                     warmed_first = true;
-                } else if (r.stream.cached <= last and r.depth == 0 and lazy > 0) {
+                } else if (absorbFrom(r.stream) <= last and r.depth == 0 and lazy > 0) {
                     lane.owed_from = last;
                     lane.owed_follow[0] = tok.*;
                     lane.owed_n = 1;
                     lane.rows = true;
-                } else if (r.stream.cached <= last) {
+                } else if (absorbFrom(r.stream) <= last) {
                     const f = try x.target.features(r.stream, x.drafter.taps(), last, 1);
                     try x.absorbs.append(x.gpa, .{ .stream = r.stream, .features = f, .start = last, .follow = @as(*const [1]u32, tok), .propose = r.depth > 0 });
                     lane.rows = true;

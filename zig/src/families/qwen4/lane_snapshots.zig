@@ -29,7 +29,9 @@ pub fn Hooks(comptime A: type, comptime PC: type) type {
             if (at == 0 or at > l.e.o.capacity) return std.math.maxInt(u64);
             var state = l.e.slots[0].state;
             state.pos = at;
-            return Snap.charge(&state) catch std.math.maxInt(u64);
+            const base = Snap.charge(&state) catch return std.math.maxInt(u64);
+            const rows = A.SnapRows.bytes(l.e, at, l.snap_span) catch return std.math.maxInt(u64);
+            return std.math.add(u64, base, rows) catch std.math.maxInt(u64);
         }
         fn save(p: *anyopaque, owner: ?*anyopaque, at: u32) !*anyopaque {
             const l = self(p).adapter;
@@ -39,16 +41,25 @@ pub fn Hooks(comptime A: type, comptime PC: type) type {
             if (!l.e.healthy()) return error.Qwen4EngineFailed;
             if (slot.state.phase == .verified) try l.e.keep(slot, slot.state.rows);
             if (slot.state.pos != at) return error.Qwen4SnapshotPhase;
+            if (l.snap_span > 0) try A.SnapRows.check(l.e, slot, lane.taps_from, at, l.snap_span);
             const snap = try l.a.create(Snap);
             snap.* = Snap.open(l.a, &slot.state, l.key, bytes(p, at)) catch |err| {
                 l.a.destroy(snap);
                 return err;
             };
+            if (l.snap_span > 0) {
+                A.SnapRows.reserve(l.e, at, l.snap_span, snap) catch |err| {
+                    snap.deinitDrained();
+                    l.a.destroy(snap);
+                    return err;
+                };
+            }
             errdefer self(p).retain(snap);
             try l.e.gpu.begin();
             errdefer l.e.gpu.discard();
             if (slot.has_logits) try snap.captureWithLogits(&slot.state, l.key, l.last(lane)) else try snap.capture(&slot.state, l.key);
             try l.e.gpu.submit();
+            if (l.snap_span > 0) try A.SnapRows.fill(l.e, slot, snap);
             // The cache publishes only completed states; failures leave the destination with this owner.
             try l.e.backend.drain();
             return snap;
