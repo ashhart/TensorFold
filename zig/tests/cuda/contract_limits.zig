@@ -23,6 +23,10 @@ const h3_image = struct {
     pub const bytes align(16) = @embedFile("fatbin_h3").*;
 };
 
+const clef_image = struct {
+    pub const bytes align(16) = @embedFile("fatbin_clef_cuda").*;
+};
+
 const h3_image_decoder = struct {
     pub const bytes align(16) = @embedFile("fatbin_h3_image_decoder").*;
 };
@@ -53,6 +57,7 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "qwen35_loop")) return kk.qwen35_loop;
     if (std.mem.eql(u8, name, "window_rows")) return kk.window_rows;
     if (std.mem.eql(u8, name, "joint_schema")) return kk.joint_schema;
+    if (std.mem.eql(u8, name, "clef_cuda")) return &clef_image.bytes;
     if (std.mem.eql(u8, name, "fp8_experts")) return kk.fp8_experts;
     if (std.mem.eql(u8, name, "mla")) return kk.mla;
     if (std.mem.eql(u8, name, "ricursive_tp2")) return kk.ricursive_tp2;
