@@ -1,24 +1,36 @@
-# Clef-2 decisions on one GB10
+# Clef-2 decisions on GB10
 
-Local feasibility test using the native CUDA backend at TensorFold base `4c86d83a8e597c783bd0d5505dab4b428e2acdbf` with the Clef-2 changes before rebasing onto main. The model was [Cloudflare/clef-2, revision 0fe0dd34](https://huggingface.co/Cloudflare/clef-2/tree/0fe0dd34811ce7402715d7f37ea48ae3147394df). Text and JSON only. The binary used Zig 0.17.0, CUDA 13.0 and the Spark target.
+## Current BF16 validation
+
+Two DGX Sparks independently served [Cloudflare/clef-2 at 0fe0dd34](https://huggingface.co/Cloudflare/clef-2/tree/0fe0dd34811ce7402715d7f37ea48ae3147394df) on Linux SM121 with Zig 0.17.0 and CUDA 13.0. Each process used a single text lane, no drafts, an 8,192-token context and `TF_QWEN4_FAST_PROJ=1`. The default Spark build installs `libclef_cuda.so` next to the executable. Keep both files together. The BF16 decision path uses CUDA and cuBLAS without LibTorch or a precision flag. The module is specific to the supported BF16 configuration. These results do not cover TFQ weights, other GPU targets, generation or multimodal inputs.
 
 Use the bundled Qwen4 Ultra tokenizer assets with the published BF16 snapshot. The runtime checks ranks and metadata against known hashes. Both the CUDA kernel and the Zig launcher need to come from the same revision.
 
 ```sh
-tensorfold-native serve "$SNAPSHOT" --name Cloudflare/clef-2 --backend cuda \
+zig build -Dgpu=spark -Dnvcc=/usr/local/cuda/bin/nvcc -j6
+TF_QWEN4_FAST_PROJ=1 zig-out/native/bin/tensorfold-native serve "$SNAPSHOT" --name Cloudflare/clef-2 --backend cuda \
   --host 127.0.0.1 --port 8888 --no-drafts --parallel 1 --no-update-check
-python3 tools/clef2_smoke.py
+
+# In a second shell
+python3 tools/clef2_smoke.py --check-reference
 ```
 
-The smoke test checks two prompts, three question types, three rejected requests and a repeated prompt. The server returned HTTP 400 for images, empty questions and chat. The 258-token invoice produced 0.9977 for overdue and 0.9983 for the proposition that the total exceeded USD 1,000.
+The two servers matched all 185 reference decisions. None of 450 raw scores crossed 0.5. Six repeat requests per server and the ordered responses across machines matched exactly. Both passed five smoke decisions, three refusal checks and the seven selected regression questions. The two response hashes use `sha256(json.dumps(replies, sort_keys=True).encode())` over the raw answers in fixture order.
 
-## Reproduce the accuracy failures
+| Records | Top matches | Crossings | Mean KL, nats | Max absolute shift | Response SHA-256 |
+|---|---:|---:|---:|---:|---|
+| Original 32 | 89/89 | 0/210 | 0.000002896 | 0.002254 | `db8e63a8c940e2e2362a7056e95fe9e5b8c1fc4f793288fcaa708f74323e162f` |
+| Independent 32 | 96/96 | 0/240 | 0.000004605 | 0.003652 | `a48f1846bec7ba0bba21f21250c9a34faa0017b9bef04f40907bb0e690ccf986` |
+
+The tested server at `312bfdba` had SHA-256 `f756642591d8b359f3800f343a4a70d90fbc589a88490bf3783cf594024c06fa` and the library had SHA-256 `305ccf4e942c7a924714927bcd081e1727470e701b9baabf9bff7d4f9226647d`. Both processes mapped this library and cuBLAS. The server used packed experts. A separate comparison with unpacked weights matched 202 intermediate tensors and the BF16 handoff exactly for each of 64 records, including 8,192 tokens. The API still has small probability differences after the joint head. The full comparison used local fixtures. The seven focused cases below are included in the checkout.
+
+## Run the regression checks
 
 Run `python3 tools/clef2_smoke.py --check-reference` against the local server. The ordinary smoke test checks basic API behavior. This additional check exercises seven selected score questions where the native CUDA path differed from the pinned reference. It exits nonzero if the highest probability level changes or an individual level crosses 0.5. It checks every level before reporting the result. These cases were selected after observing failures. They cannot estimate an error rate.
 
 The comparison uses the checkpoint revision above, the published record encoder and joint head, Transformers 5.27.0 with SDPA, and PyTorch 2.14.1+cu130 with CUDA BF16 autocast. Each record is evaluated separately without padding or cached state. The reference probabilities in the test are rounded to nine decimal places. The threshold is a diagnostic for raw options. It does not apply to the aggregate score, and it does not define an accepted error tolerance.
 
-## Native regression on main at 9183e762
+## Earlier baseline at 9183e762
 
 The local integration at `963cc168` combines the CUDA decision branch and the host build fix with `9183e762`. The GB10 server was built with `zig build -Dgpu=spark -Dnvcc=/usr/local/cuda/bin/nvcc -j6`. Its SHA-256 was `3a6a41a9fb33cfbbed0eb7f05b4dec42954a84d84689451c08ab946f62da1d67`. The API used the same BF16 checkpoint, one lane, no drafting, 8,192 tokens and `TF_QWEN4_FAST_PROJ=1`. The process owning the loopback socket was checked at the beginning and end.
 
@@ -31,29 +43,11 @@ The original 32 records included five invoices of 2,048 through 2,051 and 8,192 
 
 The chargeback question changed from Today to Can wait. The largest shift was on a delivery confirmation, where the probability of true rose from 0.206946 to 0.466846. The ordinary smoke test and six repeats passed. The explicit reference check failed with one changed ranking and six crossings. Threshold-sensitive use remains unqualified.
 
-## Opt-in BF16 precision experiment on GB10
+## What changed in the backbone
 
-The first input mixer on the maintenance record already differed in 122 of 616,448 BF16 elements. Replaying reference rows rounded to BF16 through the CUDA joint head preserved the threshold decisions. The experiment therefore keeps the same joint head and computes complete records in a separate CUDA module. It uses FP32 residuals after the first block, 64-token gated delta solves, ordered expert mixing and BF16 products for sparse selection. Restoring the sparse selection arithmetic removed an intermediate difference on the 8,192-token record.
+The first input mixer on the maintenance record already differed in 122 of 616,448 BF16 elements. Replaying reference rows rounded to BF16 through the CUDA joint head preserved the threshold decisions. The BF16 implementation keeps the same joint head and computes complete records in a separate CUDA module. It uses FP32 residuals after the first block, 64-token gated delta solves, ordered expert mixing and BF16 products for sparse selection. Restoring the sparse selection arithmetic removed an intermediate difference on the 8,192-token record.
 
-To reproduce on SM121, use a trusted module built with the server from the same checkout. Set the module path in the server's environment before the launch above. Unset it to exercise the original path.
-
-```sh
-bash tools/clef2_cuda/build.sh "$PWD/libclef_cuda.so"
-export TF_CLEF2_CUDA_PRECISE="$PWD/libclef_cuda.so"
-```
-
-From a second shell, run `python3 tools/clef2_smoke.py --check-reference`. The seven selected questions went from one ranking change and six crossings to zero of each. Both GB10 servers independently produced the following results on the larger comparison. All six repeat requests per server matched exactly.
-
-| Set | Top matches | Raw options crossing 0.5 | Mean KL, nats | Max absolute probability shift |
-|---|---:|---:|---:|---:|
-| Original | 89/89 | 0/210 | 0.000002896 | 0.002254 |
-| Independent | 96/96 | 0/240 | 0.000004605 | 0.003652 |
-
-The release at `5df3efe2` used the SM121 server with SHA-256 `59e70dd95716d752a8f4183b6087715f6432791b4cad1551d4b8d74f79d76f59` and module `697edc415f74a64fd6363960c8589852545fe1a4e2a147bc7fa6d996cba47a2a`. Both processes mapped cuBLAS without LibTorch. A separate probe using unpacked reference weights matched 202 intermediate results per original record and all 32 BF16 handoffs. The server comparison used resident packed experts and the TensorFold joint head.
-
-This experiment covers BF16 text decisions with a single lane, no drafts and at most 8,192 tokens. The API probabilities still differ from the reference. The threshold diagnostic does not define a general accuracy tolerance. The module is outside the existing joint kernel contract results. Its GPU kernels need their own contract coverage before landing.
-
-## Original local comparison
+## Historical feasibility run at 4c86d83a
 
 Seven hand-written records included one invoice, five support requests and one delayed shipment update. The reference used Transformers 5.27.0 and PyTorch 2.14.1+cu130 with the release tokenizer, record encoder, ClefModel and joint head. A custom loader read the BF16 n-gram table by shard, leaving unused MTP weights out. Each score question was evaluated by its most probable level. These checks describe agreement with the reference, not task accuracy.
 
