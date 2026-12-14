@@ -39,12 +39,25 @@ pub fn moe(o: Ops, b: *const state.Buffers, e: weights.Moe, g: *const graph.Grap
     switch (e.routed) {
         .grouped => |l| try grouped(o, b, l, rows, slots, E),
         .lanes => |ls| for (ls, 0..) |x, j| try mlp(o, b, x, b.normed, D, rows, lim.routed, b.ey + j * rows * D * 2),
-        .tfq6 => return error.FormatNotBuilt,
+        .tfq6 => |l| try tfq(o, b, l, rows, slots, top, lim.routed),
     }
     if (e.shared) |s| try mlp(o, b, s, b.normed, D, rows, e.shared_limit, b.sh);
     var a: cuda.Args = .{};
     inline for (.{ b.ey, b.pick, b.wts, if (e.shared != null) b.sh else @as(u64, 0), b.y, @as(i64, @intCast(rows)), @as(i64, @intCast(D)), @as(c_int, @intCast(slots)), @as(c_int, @intCast(top)), @as(c_int, @intFromBool(e.routed == .lanes)) }) |v| a.add(v);
     try cuda.launch.launch(o.m.combine, .{ .grid = .{ .x = @intCast(rows), .y = @intCast((D + 255) / 256) }, .block = .{ .x = 256 } }, o.s, &a);
+}
+
+/// TFQ6 experts on each row's top-k slots: a window's rows share one launch, and an A8 pack's prompt rows take int8.
+fn tfq(o: Ops, b: *const state.Buffers, l: cuda.tfq6.MoeLayer, rows: usize, slots: usize, top: usize, lim: f32) !void {
+    if (o.prompt or rows > 16) return tfqRows(o, l, b.normed, b.pick, b.ey, rows, slots, top, lim);
+    const D: usize = l.dims;
+    for (0..rows) |r| try tfqRows(o, l, b.normed + r * D * 2, b.pick + r * slots * 4, b.ey + r * slots * D * 2, 1, slots, top, lim);
+}
+
+fn tfqRows(o: Ops, l: cuda.tfq6.MoeLayer, x: u64, pick: u64, ey: u64, rows: usize, slots: usize, top: usize, lim: f32) !void {
+    const mode: cuda.tfq6_format.MoeActMode = if (lim > 0) .swiglu_clamp else .swiglu_plain;
+    const s: u32 = @intCast(slots);
+    return cuda.tfq6.moe_rt.launchMoe(o.m.tq, o.s, l, x, l.dims, pick, s, ey, s, rows, @intCast(top), mode, lim, 0, false, false, null);
 }
 
 /// Grouped experts on every row's top-k slots (the shared slot skipped): gate-up SwiGLU, then down to bf16 slot rows.

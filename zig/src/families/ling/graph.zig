@@ -26,6 +26,7 @@ pub const Modules = struct {
     combine: cuda.Function,
     pattn: cuda.Function, // tf_ling_pattn: MLA prompt rows in the expanded form
     x3: *Exl3,
+    tq: *cuda.tfq6.Kernels, // TFQ6 projections and experts, heap-held like x3
 
     /// main's shared EXL3 kernels, heap-held (the grouped view points at its kernels): dense rows, grouped experts.
     pub const Exl3 = struct {
@@ -68,6 +69,9 @@ pub const Modules = struct {
         x3.grouped = .{ .d = d, .kernels = &x3.experts };
         x3.tiles = try cuda.exl3.Dense.load(d);
         x3.tiles.?.implementation = .tiles;
+        m.tq = try std.heap.page_allocator.create(cuda.tfq6.Kernels);
+        errdefer std.heap.page_allocator.destroy(m.tq);
+        m.tq.* = try cuda.tfq6.Kernels.load(d);
         m.x3 = x3;
         return m;
     }
@@ -82,6 +86,8 @@ pub const Modules = struct {
         if (m.x3.tiles) |*t| t.unload();
         m.x3.dense.unload();
         std.heap.page_allocator.destroy(m.x3);
+        m.tq.unload();
+        std.heap.page_allocator.destroy(m.tq);
         m.* = undefined;
     }
 
@@ -103,6 +109,9 @@ pub const Modules = struct {
         return .{ .exl3 = &m.x3.grouped };
     }
 };
+
+/// Decode rows up to this many take TFQ6's split-K partials (engine.shared_rows); more run unsplit.
+const tfq_rows = 64;
 
 fn cdiv(a: usize, b: usize) u32 {
     return @intCast((a + b - 1) / b);
@@ -126,7 +135,7 @@ pub const Ops = struct {
     pub fn mm(o: Ops, p: Proj, x: u64, ldx: usize, rows: usize, out: u64) !void {
         const w = switch (p) {
             .ql => |q| q,
-            .tfq => return error.FormatNotBuilt,
+            .tfq => |t| return o.tfq(t, x, ldx, rows, out),
         };
         const in: cuda.qlinear.Rows = .{ .x = x, .ldx = ldx, .part = o.part };
         if (o.prompt) return o.m.promptLinear().prompt(o.s, w, in, out, rows) catch |err| switch (err) {
@@ -137,11 +146,17 @@ pub const Ops = struct {
         return o.m.linear().decode(o.s, w, in, out, rows);
     }
 
-    /// `w` on the decode lane whatever the pass, as absorbOf made kv_b's copies.
+    /// A TFQ6 matrix: a window reads the weights once, and each of its rows equals plain decode's.
+    fn tfq(o: Ops, t: cuda.tfq6.DenseWeight, x: u64, ldx: usize, rows: usize, out: u64) !void {
+        const split = if (o.prompt or rows > tfq_rows) 1 else cuda.tfq6.pickSplitK(t.n, t.k, 1);
+        return o.m.tq.matvecDecodeA16(o.s, t, x, ldx, out, t.effN(), rows, split, false, false);
+    }
+
+    /// `w` on the decode lane whatever the pass, as absorbOf made kv_b's copies: TFQ6 unsplit.
     pub fn lane(o: Ops, w: Proj, x: u64, ldx: usize, rows: usize, out: u64) !void {
         switch (w) {
             .ql => |q| try o.m.linear().decode(o.s, q, .{ .x = x, .ldx = ldx, .part = o.part }, out, rows),
-            .tfq => return error.FormatNotBuilt,
+            .tfq => |t| try o.m.tq.matvecDecodeA16(o.s, t, x, ldx, out, t.effN(), rows, 1, false, false),
         }
     }
 
@@ -215,6 +230,9 @@ pub const Graph = struct {
         defer gpa.free(zero);
         @memset(zero, 0);
         g.zero_bias = try g.store.keep(zero, "ling.zero_bias");
+        // n x split-K stays under 32,768 floats a row (tfq6.pickSplitK); experts' room for 512 rows, more chunked
+        if (w.tfq) try m.tq.reserve(0, tfq_rows * 32768);
+        if (w.tfq) try m.tq.reserveMoe(512 * @as(usize, c.topk) * c.moe_inter);
         g.absorb = try gpa.alloc(Absorb, g.mla_layers);
         for (w.layers, g.slot) |l, x| if (l.mixer == .mla) {
             g.absorb[x] = try absorbOf(gpa, &g.store, m, s, c, l.mixer.mla.kv_b, l.index);
@@ -242,11 +260,7 @@ fn freeDrained(s: cuda.Stream, b: *cuda.DeviceBuffer, pending: bool) void {
 }
 
 /// kv_b in its loaded format through the lane on identity rows: W^T [lw][heads (nope + v)], regrouped by head.
-fn absorbOf(gpa: std.mem.Allocator, store: *weights.Store, m: *const Modules, s: cuda.Stream, c: *const Config, p: Proj, index: u32) !Absorb {
-    const kv_b = switch (p) {
-        .ql => |q| q,
-        .tfq => return error.FormatNotBuilt,
-    };
+fn absorbOf(gpa: std.mem.Allocator, store: *weights.Store, m: *const Modules, s: cuda.Stream, c: *const Config, kv_b: Proj, index: u32) !Absorb {
     const lw: usize = c.kv_lora;
     const h: usize = c.mla_heads;
     const nope: usize = c.nope;
@@ -263,13 +277,20 @@ fn absorbOf(gpa: std.mem.Allocator, store: *weights.Store, m: *const Modules, s:
     defer freeDrained(s, &x, pending);
     var y = try cuda.DeviceBuffer.alloc(store.d, lw * n * 2);
     defer freeDrained(s, &y, pending);
-    var part = try cuda.DeviceBuffer.alloc(store.d, @max(16, m.lane.partBytes(lw, switch (kv_b) {
-        .fp8g, .nvfp4, .fp8, .bf16 => |q| q,
-        else => return error.FormatNotBuilt,
-    })));
+    const lane = switch (kv_b) {
+        .ql => |w| switch (w) {
+            .fp8g, .nvfp4, .fp8, .bf16 => |q| q,
+            else => return error.FormatNotBuilt,
+        },
+        .tfq => null,
+    };
+    var part = try cuda.DeviceBuffer.alloc(store.d, if (lane) |q| @max(16, m.lane.partBytes(lw, q)) else 16);
     defer freeDrained(s, &part, pending);
     pending = true;
-    try m.linear().decode(s, kv_b, .{ .x = x.ptr, .ldx = lw, .part = part.ptr }, y.ptr, lw);
+    switch (kv_b) {
+        .ql => |w| try m.linear().decode(s, w, .{ .x = x.ptr, .ldx = lw, .part = part.ptr }, y.ptr, lw),
+        .tfq => |t| try m.tq.matvecDecodeA16(s, t, x.ptr, lw, y.ptr, n, lw, 1, false, false),
+    }
     try s.synchronize();
     pending = false;
     const t = try gpa.alloc(u16, lw * n);
