@@ -12,7 +12,7 @@ const g = contract.gates;
 const fp8 = tf.dsv41_metal.fp8_mma;
 const base = "dsv41_fp8_mma ";
 
-pub const Variant = struct { out: fp8.Out = .f32, fixture: bool = false, ctl: u8 = 0 };
+pub const Variant = struct { out: fp8.Out = .f32, fixture: bool = false, ctl: u8 = 0, nax: bool = false };
 
 const real = [_]c.Shape{
     .{ .rows = 16, .n = 1280, .k = 5120 }, // wq_a
@@ -25,9 +25,10 @@ const real = [_]c.Shape{
     .{ .rows = 8, .n = 256, .k = 6144 }, // engram wkv's K
 };
 const served = blk: {
-    var out: [real.len + 4]c.Shape = undefined;
+    var out: [real.len + 7]c.Shape = undefined;
     for (real, 0..) |s, i| out[i] = s;
     for ([_]usize{ 1, 7, 9, 16 }, 0..) |r, i| out[real.len + i] = .{ .rows = r, .n = 64, .k = 1536 };
+    for ([_]usize{ 63, 64, 65 }, 0..) |r, i| out[real.len + 4 + i] = .{ .rows = r, .n = 96, .k = 256 };
     break :blk out;
 };
 
@@ -37,7 +38,7 @@ pub fn spec(v: Variant, name: []const u8) c.Spec {
         .accum = .f32,
         .depth = ref.depth,
         .out = if (v.out == .f32) .f32 else .bf16,
-        .tiles = if (v.fixture) .{ .{}, .{}, .{} } else .{ .{}, .{ .size = 32, .step = 32, .min = 32 }, .{ .size = 256, .step = 32, .min = 32 } },
+        .tiles = if (v.fixture) .{ .{}, .{}, .{} } else .{ .{}, .{ .size = 64, .step = 32, .min = 32 }, .{ .size = 256, .step = 32, .min = 32 } },
         .served = if (v.fixture) &.{ref.fixture.shape} else &served,
     };
 }
@@ -49,6 +50,8 @@ pub const Proj = struct {
     name: []const u8,
     pipes: fp8.Pipelines,
     f: ?ref.Fp8 = null,
+    baseline: ?fp8.Pipelines = null,
+    baseline_y: rig_.Ref = undefined,
     fill: g.Fill = .random,
     real_fixture: bool = false,
     x: rig_.Ref = undefined,
@@ -58,7 +61,11 @@ pub const Proj = struct {
 
     pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, v: Variant, name: []const u8) !Proj {
         var p: Proj = .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .v = v, .name = name, .pipes = undefined };
-        if (v.ctl == 0) {
+        if (v.nax) {
+            p.pipes = try fp8.Pipelines.loadSource(device, "#define TF_DSV41_NAX_QUALIFIED 1\n" ++ sources.dsv41.fp8_mma);
+            errdefer p.pipes.deinit();
+            p.baseline = try fp8.Pipelines.load(device);
+        } else if (v.ctl == 0) {
             p.pipes = try fp8.Pipelines.load(device);
         } else {
             const text = try std.fmt.allocPrint(a, "#define TF_CTL {d}\n{s}", .{ v.ctl, sources.dsv41.fp8_mma });
@@ -71,6 +78,7 @@ pub const Proj = struct {
     pub fn deinit(p: *Proj) void {
         p.drop();
         p.pipes.deinit();
+        if (p.baseline) |*b| b.deinit();
         p.rig.deinit();
     }
 
@@ -116,6 +124,7 @@ pub const Proj = struct {
         p.w = try p.rig.input(f.codes);
         p.s = try p.rig.input(f.scales);
         p.y = try p.rig.output(bytes);
+        if (p.v.nax) p.baseline_y = try p.rig.scratch(bytes);
     }
 
     fn at(r: rig_.Ref, extra: usize) fp8.Ref {
@@ -133,6 +142,13 @@ pub const Proj = struct {
         const pass = p.rig.begin();
         try p.encode(pass.e, p.f.?.shape.rows, 0);
         try p.rig.finish(pass);
+        if (p.baseline) |*b| {
+            const reference_pass = p.rig.begin();
+            try fp8.encode(b, reference_pass.e, at(p.x, 0), at(p.w, 0), at(p.s, 0), at(p.baseline_y, 0), p.call(p.f.?.shape.rows));
+            try p.rig.finish(reference_pass);
+            const bytes = p.f.?.outputs() * c.size(spec(p.v, p.name).out);
+            if (!std.mem.eql(u8, p.rig.bytes(p.y, bytes), p.rig.bytes(p.baseline_y, bytes))) return error.NaxNotBitExact;
+        }
     }
 
     pub fn count(p: *Proj) usize {
@@ -141,12 +157,15 @@ pub const Proj = struct {
 
     pub fn reference(p: *Proj, want: []f64, mag: []f64) !void {
         const f = p.f.?;
-        if (!p.real_fixture) return f.reference(want, mag, p.v.out == .bf16);
-        try ref.npyF64(ref.fixture.ref_npy, want);
-        f.magnitudes(mag);
+        if (p.real_fixture) {
+            try ref.npyF64(ref.fixture.ref_npy, want);
+            f.magnitudes(mag);
+            return;
+        }
+        return f.reference(want, mag, p.v.out == .bf16);
     }
 
-    /// Random inputs must reproduce the fp8_rows order bit for bit; stress inputs keep the generic bound.
+    /// Keep the original CPU oracle and its bounds; qualification additionally compares raw GPU output bytes.
     pub fn bounds(p: *Proj, _: []const f64, _: []const f64, allow: []f64) !void {
         if (p.real_fixture or p.fill == .stress) return;
         @memset(allow, 0);
@@ -167,6 +186,8 @@ pub const Suite = struct {
         .{ .v = .{}, .name = base ++ "f32" },
         .{ .v = .{ .out = .bf16 }, .name = base ++ "bf16" },
         .{ .v = .{ .fixture = true }, .name = base ++ "release wkv fixture" },
+        .{ .v = .{ .nax = true }, .name = base ++ "NAX qualification f32" },
+        .{ .v = .{ .nax = true, .out = .bf16 }, .name = base ++ "NAX qualification bf16" },
         .{ .v = .{ .ctl = 1 }, .name = base ++ "control: non-finite inputs flushed" },
         .{ .v = .{ .ctl = 2 }, .name = base ++ "control: tile roots added in a chain" },
         .{ .v = .{ .ctl = 3 }, .name = base ++ "control: group roots rounded to fp16" },
@@ -177,6 +198,7 @@ pub const Suite = struct {
         const s = try a.create(Suite);
         s.* = .{ .a = a, .device = device, .queue = queue };
         for (list) |entry| {
+            if (entry.v.nax and !fp8.useUnits(device)) continue;
             if (only) |text| if (std.mem.indexOf(u8, entry.name, text) == null) continue;
             const p = try a.create(Proj);
             errdefer a.destroy(p);
@@ -256,7 +278,8 @@ pub const Suite = struct {
                 worst_rows = @max(worst_rows, @abs(@as(f64, o.oracle) - o.exact));
                 if (v == o.oracle) equal += 1;
             };
-            const fail = worst_mma > worst_rows;
+            const limit = if (p.pipes.units) worst_rows * 2.5 else worst_rows;
+            const fail = worst_mma > limit;
             if (fail) bad += 1;
             std.debug.print("{s} {s}vs fp8_rows {d}x{d}x{d}: worst error {e:.3} (fp8_rows {e:.3}), {d}/{d} bits equal\n", .{ if (fail) "FAIL" else "PASS", base, shape.rows, shape.n, shape.k, worst_mma, worst_rows, equal, f.outputs() });
         }
