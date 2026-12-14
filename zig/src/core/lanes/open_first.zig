@@ -22,12 +22,17 @@ pub fn opened(e: *Engine, s: *Stream, reach: open.Reach, hook: ?be.Committed) !v
     s.cache_len = s.prompt_len;
     const position: u64 = s.prompt_len;
     const drawn = try e.drawFirst(s, position);
+    var owner: @import("first_draw.zig").Draw = .{ .handle = drawn };
+    defer owner.discard(e.backend);
     var feed: be.Feed = .{ .handle = drawn };
-    if (try e.forcedNext(s)) |t| feed = .{ .value = t };
+    if (try e.forcedNext(s)) |t| {
+        _ = try owner.read(e.backend);
+        feed = .{ .value = t };
+    }
     const depth = try open.firstDepth(e, s, reach);
-    const value = try e.readFeed(feed);
+    const value = if (feed == .handle) try owner.read(e.backend) else feed.value;
     if (e.log != null) {
-        const actual = if (feed == .handle) value else try e.backend.read(drawn);
+        const actual = if (feed == .handle) value else try owner.read(e.backend);
         try trail.event(e, &.{ f("ev", str("first")), f("stream", str(s.id)), f("position", int(position)), f("drawn", int(actual)), f("token", int(value)) });
     }
     var row: [1]LogRow = undefined;

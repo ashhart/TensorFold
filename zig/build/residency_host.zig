@@ -2,6 +2,13 @@
 const std = @import("std");
 
 pub fn steps(b: *std.Build) void {
+    const finish_wait = b.createModule(.{ .root_source_file = b.path("zig/src/families/glm/finish_wait.zig"), .target = b.graph.host });
+    const finish_step = b.step("test-glm-finish-boundary-host", "Command completion fences CPU consumers in wait and spin modes");
+    finish_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = finish_wait })).step);
+    const arm = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos });
+    const arm_wait = b.createModule(.{ .root_source_file = b.path("zig/src/families/glm/finish_wait.zig"), .target = arm });
+    const arm_root = b.createModule(.{ .root_source_file = b.addWriteFiles().add("finish-fence-export.zig", "export fn completionFence() void { @import(\"wait\").fence(); }\n"), .target = arm, .imports = &.{.{ .name = "wait", .module = arm_wait }} });
+    finish_step.dependOn(&b.addObject(.{ .name = "glm-finish-fence-aarch64", .root_module = arm_root }).step);
     const metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host, .link_libc = true });
     if (b.graph.host.result.os.tag == .macos) metal.linkSystemLibrary("objc", .{});
     const run = b.addRunArtifact(b.addTest(.{ .root_module = metal, .filters = &.{ "residency", "a set is built", "buffers made later", "a join whose", "an operator load ceiling", "parts:" } }));

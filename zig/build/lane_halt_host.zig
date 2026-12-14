@@ -3,6 +3,7 @@ const std = @import("std");
 
 pub fn steps(b: *std.Build) void {
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
+    b.step("test-first-draw-ownership-host", "First-token handles drain on forced admission and failure unwind").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{ "first draw ownership:", "open_first_test" } })).step);
     b.step("test-shared-price-config-host", "Shared draft price predicate accepts every measured or nonshared shape").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"checkSharedPrices:"} })).step);
     b.step("test-path-b-admit-host", "Path B shared admission and priced windows; main's plain-copy rule without majority proposers").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{ "path b:", "a shared minority yields" } })).step);
     const path_b = b.createModule(.{ .root_source_file = b.path("zig/src/native/path_b_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
