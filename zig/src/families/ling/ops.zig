@@ -20,6 +20,7 @@ pub const Kernels = struct {
     moe: cuda.moe_glue.MoeGlue,
     act: cuda.Module,
     swiglu: [2]cuda.Function, // 512 and 64 blocks, min(silu(g), L) * clip(u, -L, L)
+    path: Path, // TF_LING_MLA_FAST: main's MLA kernels or the faster ones
 
     pub fn load(d: *const cuda.Driver) !Kernels {
         var k: Kernels = undefined;
@@ -30,6 +31,7 @@ pub const Kernels = struct {
         k.act = try cuda.Module.load(d, cuda.kernels.ling_act);
         errdefer k.act.unload();
         k.swiglu = .{ try k.act.function("tf_ling_swiglu_512"), try k.act.function("tf_ling_swiglu_64") };
+        k.path = try pathFrom(@import("sys").getenv);
         return k;
     }
 
@@ -79,11 +81,45 @@ pub fn rope(k: *const Kernels, stream: cuda.Stream, v: RopeRows, rows: usize, he
     try k.mla.rope(stream, v, rows, heads, pos, inv_freq, scale);
 }
 
-/// latent.attention with roped keys: the shared chunk tiles (16-head blocks), then GLM's merge; out lw wide.
+/// latent.attention with roped keys: main's chunk tiles and GLM's merge, or the 16-key stages (TF_LING_MLA_FAST=1).
 pub fn attention(k: *const Kernels, set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, pos: u64, p: latent.Partials, out: u64, dummy: u64, rows: usize, heads: usize, lw: usize, nch: usize, scale: f32) !void {
     if (lw != mla.latent_width) return error.LatentShape;
+    if (k.path.decode == .k16w) {
+        try k.mla.chunksK16w(stream, qa, cache, pos, parts(p), rows, heads, nch, scale, mla.wide_lg);
+        return k.mla.mergeK16w(stream, parts(p), out, rows, heads, pos, mla.wide_lg);
+    }
     try k.mla.chunks(stream, qa, cache, pos, parts(p), rows, heads, nch, scale);
     try latent.merge(set, stream, p, out, dummy, rows, heads, lw, nch, false);
+}
+
+/// Ling's MLA kernels: main's by default, or with TF_LING_MLA_FAST=1 faster ones whose sums run in another order.
+pub const Path = struct { decode: enum { tiles, k16w } };
+
+/// TF_LING_MLA_FAST through `get`: unset or 0 keeps main's kernels, 1 opts into the faster ones.
+pub fn pathFrom(get: *const fn ([*:0]const u8) ?[:0]const u8) !Path {
+    const on = try @import("sys").environment.value(bool, "TF_LING_MLA_FAST", get("TF_LING_MLA_FAST"), false);
+    return if (on) .{ .decode = .k16w } else .{ .decode = .tiles };
+}
+
+test "TF_LING_MLA_FAST: unset and 0 keep main's kernels, 1 opts into the faster ones, other values are refused" {
+    const Env = struct {
+        var v: ?[:0]const u8 = null;
+        fn get(_: [*:0]const u8) ?[:0]const u8 {
+            return v;
+        }
+    };
+    for ([_]?[:0]const u8{ null, "0" }) |v| {
+        Env.v = v;
+        try std.testing.expectEqual(Path{ .decode = .tiles }, try pathFrom(Env.get));
+    }
+    Env.v = "1";
+    try std.testing.expectEqual(Path{ .decode = .k16w }, try pathFrom(Env.get));
+    Env.v = "2";
+    if (pathFrom(Env.get)) |_| return error.TestUnexpectedResult else |_| {}
+}
+
+test "two blocks of the 16-key stages fit a GB10 SM's 100 KiB of shared memory" {
+    try std.testing.expect(2 * (mla.occSmem() + 1024) <= 100 * 1024);
 }
 
 test "the roped chunk tiles fit the 99 KiB a GB10 block may take, on GLM's row blocks and head tiles" {
