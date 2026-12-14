@@ -1,0 +1,16 @@
+balanced base 1 peak RSS GiB 4.627 max observed system consumption delta GiB 47.981
+balanced stock 1 peak RSS GiB 4.627 max observed system consumption delta GiB 48.506
+balanced lanes 1 peak RSS GiB 5.761 max observed system consumption delta GiB 47.149
+balanced 1 matched 7 accepted 216
+balanced base 2 peak RSS GiB 4.628 max observed system consumption delta GiB 75.564
+balanced stock 2 peak RSS GiB 4.627 max observed system consumption delta GiB 75.668
+balanced lanes 2 peak RSS GiB 5.768 max observed system consumption delta GiB 71.911
+balanced 2 matched 8 accepted 12
+exl3 base 1 peak RSS GiB 21.661 max observed system consumption delta GiB 48.591
+exl3 stock 1 peak RSS GiB 21.662 max observed system consumption delta GiB 48.696
+exl3 lanes 1 peak RSS GiB 21.812 max observed system consumption delta GiB 51.593
+exl3 1 matched 7 accepted 200
+ultra base 1 peak RSS GiB 4.627 max observed system consumption delta GiB 52.179
+ultra stock 1 peak RSS GiB 4.628 max observed system consumption delta GiB 52.38
+ultra lanes 1 peak RSS GiB 5.761 max observed system consumption delta GiB 50.851
+ultra 1 matched 7 accepted 221
