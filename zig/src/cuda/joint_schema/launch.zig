@@ -18,7 +18,7 @@ pub const Kernels = struct {
     widen: Function,
     round: Function,
     span_sums: Function,
-    lex_sums: Function,
+    lex_sums_v2: Function,
     span_means: Function,
     option_summary: Function,
     logits: Function,
@@ -103,7 +103,7 @@ pub const Fns = struct {
         a.add(spans);
         a.add(sums);
         a.add(@as(i32, @intFromBool(row_major)));
-        try go(f.k.lex_sums, s, .{ .x = @intCast((dim + threads - 1) / threads), .y = @intCast(n) }, &a);
+        try go(f.k.lex_sums_v2, s, .{ .x = @intCast((dim + threads - 1) / threads), .y = @intCast(n) }, &a);
     }
 
     /// BF16 means of `n` spans' FP32 sums.

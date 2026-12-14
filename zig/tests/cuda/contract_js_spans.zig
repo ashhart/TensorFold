@@ -51,8 +51,8 @@ pub fn spec(which: Which, control: bool) c.Spec {
         .sums, .table_sums, .row_major_sums => .{
             .name = switch (which) {
                 .sums => if (control) "control shapes: joint schema span sums drop last row" else "cuda joint schema tf_js_span_sums (piece rows)",
-                .table_sums => if (control) "control shapes: joint schema lex sums read row-major layout" else "cuda joint schema tf_js_lex_sums (packed table rows by id)",
-                .row_major_sums => if (control) "control shapes: joint schema row-major lex sums read packed layout" else "cuda joint schema tf_js_lex_sums (row-major table rows by id)",
+                .table_sums => if (control) "control shapes: joint schema lex sums read row-major layout" else "cuda joint schema tf_js_lex_sums_v2 (packed table rows by id)",
+                .row_major_sums => if (control) "control shapes: joint schema row-major lex sums read packed layout" else "cuda joint schema tf_js_lex_sums_v2 (row-major table rows by id)",
                 .means => unreachable,
             },
             .accum = .f32,
@@ -87,7 +87,7 @@ pub const Spans = struct {
         var f = fns;
         if (control) switch (which) {
             .sums => f.k.span_sums = try ctl.function("tf_ctl_js_span_short"),
-            .table_sums => f.k.lex_sums = try ctl.function("tf_ctl_js_lex_rowmajor"),
+            .table_sums => f.k.lex_sums_v2 = try ctl.function("tf_ctl_js_lex_rowmajor"),
             .row_major_sums => {}, // Feed the production launcher the wrong layout in run().
             .means => f.k.span_means = try ctl.function("tf_ctl_js_means_undivided"),
         };
