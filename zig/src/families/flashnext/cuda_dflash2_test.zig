@@ -405,5 +405,112 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try std.testing.expect(lane.graph_exec == null and Fake.destroyed);
             }
         }
+
+        test "Flash Next DFlash2 FP32 sampled walk matches lanes.draft_tree FP64 proposal reference near ties" {
+            const ops = @import("cuda_dflash2_ops.zig");
+            const lanes = @import("lanes");
+            const dt = lanes.draft_tree;
+            const topk = cfg.top_k;
+            const slots = cfg.draft_rows;
+            const cap_u: f32 = @bitCast(@as(u32, 0x3F7FFFFF));
+
+            const fp32Chain = struct {
+                fn run(ids_in: []const u32, logits_in: []const f32, sp: ops.SampleParam, out: []u32) void {
+                    for (0..out.len) |r| {
+                        var best: f32 = -std.math.inf(f32);
+                        var pick: u32 = 0xffffffff;
+                        for (0..topk) |j| {
+                            const id = ids_in[r * topk + j];
+                            var s = logits_in[r * topk + j];
+                            if (sp.active != 0) {
+                                const u = @min(lanes.gpu_rule.uniform24(sp.seed, @intCast(sp.position + r), id), cap_u);
+                                const gumbel: f32 = 0.7 * (-@log(-@log(u)));
+                                s = s * sp.inv_temp + gumbel;
+                            }
+                            if (std.math.isFinite(s) and s > best) {
+                                best = s;
+                                pick = id;
+                            }
+                        }
+                        out[r] = pick;
+                    }
+                }
+            }.run;
+
+            var ids_buf: [slots * topk]u32 = undefined;
+            var logits_buf: [slots * topk]f32 = undefined;
+            var ref_chain: [slots]u32 = undefined;
+            var gpu_chain: [slots]u32 = undefined;
+            const empty_books = [_]u16{};
+
+            // 1. Exact equal-score ties: both FP32 walk and FP64 draft_tree break ties to the earlier candidate index.
+            {
+                for (0..slots) |r| {
+                    for (0..topk) |j| {
+                        ids_buf[r * topk + j] = @intCast(100 + r * 20 + j);
+                        logits_buf[r * topk + j] = -12.0;
+                    }
+                    // Same token id at j=0 and j=1 with equal logit gives identical uniform24 and identical score.
+                    ids_buf[r * topk + 1] = ids_buf[r * topk + 0];
+                    logits_buf[r * topk + 0] = 3.5;
+                    logits_buf[r * topk + 1] = 3.5;
+                }
+                const sm: lanes.sampling.Sampling = .{ .temperature = 0.7, .seed = 77 };
+                const cand: dt.Candidates = .{ .topk = topk, .rank = 0, .predecessor = &empty_books, .successor = &empty_books, .sampling = sm, .position = 41, .apart = .{ .ids = &ids_buf, .logits = &logits_buf, .projected = &.{} } };
+                try dt.chain(cand, 2, &ref_chain);
+                fp32Chain(&ids_buf, &logits_buf, ops.sampleParam(sm, 41), &gpu_chain);
+                try std.testing.expectEqualSlices(u32, &ref_chain, &gpu_chain);
+            }
+
+            // 2. Margins >= 1e-5 match draft_tree.chain 100%; sub-ULP 1e-6 flips stay inside the FP32 band.
+            var sub_ulp_flips: usize = 0;
+            for ([_]f64{ 0.05, 0.7, 1.0, 2.0, 1e-6 }) |temp| {
+                const eff_t = @max(temp, 1e-6);
+                const deltas = if (temp == 1e-6) [_]f64{ 1e-3, 1e-4, 1e-5, 1e-6 } else [_]f64{ 1e-3, 1e-4, 1e-5, 1e-6 };
+                for (deltas) |delta| {
+                    for (0..24) |trial| {
+                        const seed: u64 = 0xCAFE + trial * 31;
+                        const pos: u64 = 17 + trial * 7;
+                        for (0..slots) |r| {
+                            for (0..topk) |j| {
+                                ids_buf[r * topk + j] = @intCast(10 + r * 32 + j);
+                                logits_buf[r * topk + j] = -15.0;
+                            }
+                            const id_a = ids_buf[r * topk + 0];
+                            const id_b = ids_buf[r * topk + 1];
+                            const u_a = @min(lanes.gpu_rule.uniform24(seed, @intCast(pos + r), id_a), cap_u);
+                            const u_b = @min(lanes.gpu_rule.uniform24(seed, @intCast(pos + r), id_b), cap_u);
+                            const g_a = dt.noise_weight * (-@log(-@log(@as(f64, u_a))));
+                            const g_b = dt.noise_weight * (-@log(-@log(@as(f64, u_b))));
+                            const logit_a: f32 = 2.5;
+                            const logit_b: f32 = @floatCast(@as(f64, logit_a) + eff_t * (g_a - g_b - delta));
+                            logits_buf[r * topk + 0] = logit_a;
+                            logits_buf[r * topk + 1] = logit_b;
+                        }
+                        const sm: lanes.sampling.Sampling = .{ .temperature = temp, .seed = seed };
+                        const cand: dt.Candidates = .{ .topk = topk, .rank = 0, .predecessor = &empty_books, .successor = &empty_books, .sampling = sm, .position = pos, .apart = .{ .ids = &ids_buf, .logits = &logits_buf, .projected = &.{} } };
+                        try dt.chain(cand, 2, &ref_chain);
+                        fp32Chain(&ids_buf, &logits_buf, ops.sampleParam(sm, pos), &gpu_chain);
+                        if (delta >= 1e-5 and temp >= 0.05) {
+                            try std.testing.expectEqualSlices(u32, &ref_chain, &gpu_chain);
+                        } else {
+                            for (0..slots) |r| {
+                                if (gpu_chain[r] == ref_chain[r]) continue;
+                                sub_ulp_flips += 1;
+                                const id_a = ids_buf[r * topk + 0];
+                                const id_b = ids_buf[r * topk + 1];
+                                const u_a = @min(lanes.gpu_rule.uniform24(seed, @intCast(pos + r), id_a), cap_u);
+                                const u_b = @min(lanes.gpu_rule.uniform24(seed, @intCast(pos + r), id_b), cap_u);
+                                const sa = @as(f64, logits_buf[r * topk + 0]) / eff_t + dt.noise_weight * (-@log(-@log(@as(f64, u_a))));
+                                const sb = @as(f64, logits_buf[r * topk + 1]) / eff_t + dt.noise_weight * (-@log(-@log(@as(f64, u_b))));
+                                try std.testing.expect(@abs(sa - sb) / @max(@abs(sa), 1.0) <= 5e-7 or @abs(sa - sb) <= 5e-6);
+                            }
+                        }
+                    }
+                }
+            }
+            // Confirm sub-ULP regime was non-vacuously exercised at low temperature.
+            try std.testing.expect(sub_ulp_flips > 0);
+        }
     };
 }
