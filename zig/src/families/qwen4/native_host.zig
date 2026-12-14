@@ -165,7 +165,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             };
             h.p = try P.open(a, io, o);
             const platform = h.p.?;
-            const decision_bytes = if (@hasDecl(P, "decisionBytes")) try P.decisionBytes(a, io, o, cap) else 0;
+            const decision_bytes = if (@hasDecl(P, "decisionBytes")) try P.decisionBytes(a, io, o, cap, uses_tfp6) else 0;
             const room = (try platform.room(a, io)) -| decision_bytes;
             var cache: u64 = if (o.prompt_cache_gib) |g| @intFromFloat(g * 0x1p30) else @min(@as(u64, 8) << 30, room / 10);
             if (cache > room) {
@@ -234,7 +234,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             h.adapter = try A.init(a, e, &h.d);
             h.adapter_ready = true;
             if (@hasDecl(P, "attachDecision")) {
-                if (decision_bytes > 0) try platform.attachDecision(a, io, o.dir, e, &h.adapter);
+                if (decision_bytes > 0) try platform.attachDecision(a, io, o.dir, e, &h.adapter, uses_tfp6);
             }
             const decisions = if (h.adapter.joint) |j| j.info else null;
             h.hooks = .{ .adapter = &h.adapter };
