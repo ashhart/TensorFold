@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add exact push/uniform caching, overlap barriers, and async DMA/reset lifetime safety to `engines/vulkan_tf` with unchanged shader arithmetic.
+
 qwen3_5(cuda): load and serve dense FITQ checkpoints
 
 server: uncharge a deleted video clip before DELETE replies (fixes loaded-CI accounting race)
