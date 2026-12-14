@@ -38,7 +38,7 @@ pub fn host(b: *std.Build, core: *std.Build.Module, all: *std.Build.Step) void {
 
 pub fn q4wide(b: *std.Build, consumer: *std.Build.Module, images_module: *std.Build.Module) void {
     const owner = b.createModule(.{ .root_source_file = b.path("zig/src/cuda/q4wide_kernels.zig") });
-    inline for (.{ "q4wide_fp8", "q4wide_dense" }) |image_name| {
+    inline for (.{ "q4wide_fp8", "q4wide_dense", "qwen4_prompt_state" }) |image_name| {
         const name = "fatbin_" ++ image_name;
         if (images_module.import_table.get(name)) |image|
             owner.addImport(name, image)

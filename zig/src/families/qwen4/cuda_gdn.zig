@@ -3,14 +3,14 @@ const std = @import("std");
 const wo = @import("core").weight_only;
 pub const Gate = enum(c_int) { silu, sigmoid };
 pub const Control = @import("gdn_control_source.zig").Control;
-pub const Params = struct { rows: usize, keys: usize, values: usize, eps: f32, gate: Gate = .silu, weight_flags: u4 = 3, row_stride: usize = 0 };
+pub const Params = struct { rows: usize, keys: usize, values: usize, eps: f32, gate: Gate = .silu, weight_flags: u4 = 3, row_stride: usize = 0, final_only: bool = false };
 /// Widened storage retains checkpoint dtypes at the convolution and norm rounding nodes.
 pub fn weightFlags(conv_bf16: bool, norm_bf16: bool) u4 {
     return @as(u4, if (norm_bf16) 3 else 7) | @as(u4, if (conv_bf16) 8 else 0);
 }
 pub const Sizes = struct { projection: usize, conv_state: usize, snapshots: usize, conv_weight: usize, state: usize, scalar: usize, norm: usize, output: usize, sums: usize };
 pub fn sizes(p: Params) !Sizes {
-    if (p.rows == 0 or p.rows > 8192 or p.keys == 0 or p.values == 0 or p.keys > p.values or p.values % p.keys != 0 or !std.math.isFinite(p.eps) or p.eps <= 0) return error.Qwen4GdnShape;
+    if (p.rows == 0 or p.rows > @import("cuda_prompt_state.zig").max_rows or p.keys == 0 or p.values == 0 or p.keys > p.values or p.values % p.keys != 0 or !std.math.isFinite(p.eps) or p.eps <= 0) return error.Qwen4GdnShape;
     if (p.weight_flags & 4 != 0 and p.weight_flags & 2 == 0) return error.Qwen4GdnShape;
     const channels = try std.math.add(usize, try std.math.mul(usize, p.keys, 256), try std.math.mul(usize, p.values, 128));
     const width = try std.math.add(usize, channels, try std.math.mul(usize, p.values, 130));
@@ -32,9 +32,10 @@ pub fn sizes(p: Params) !Sizes {
 }
 pub fn extent(p: Params, bytes: usize) !usize {
     if (p.rows == 0) return error.Qwen4GdnShape;
+    if (p.final_only) return bytes;
     return std.math.add(usize, try std.math.mul(usize, p.rows - 1, if (p.row_stride == 0) bytes else p.row_stride), bytes);
 }
-/// Save raw convolution inputs for every accepted prefix on the same inference queue.
+/// Copy the last three raw rows of [prior, projection] for each requested prefix.
 pub fn saveConv(backend: anytype, p: Params, dest: anytype, projection: anytype, prior: anytype) !void {
     return saveConvMode(backend, p, dest, projection, prior, false);
 }
@@ -54,8 +55,12 @@ pub fn saveConvMode(backend: anytype, p: Params, dest: anytype, projection: anyt
         return;
     }
     if (dest.len < try extent(p, z.conv_state) or projection.len < z.projection or prior.len < z.conv_state) return error.Qwen4GdnBuffer;
-    for (0..p.rows) |r| for (0..3) |tap| {
-        const at = r + tap + 1;
+    inline for (.{ dest, projection, prior }) |v| {
+        _ = std.math.add(usize, v.offset, v.len) catch return error.Qwen4GdnBuffer;
+    }
+    const kept = if (p.final_only) 1 else p.rows;
+    for (0..kept) |r| for (0..3) |tap| {
+        const at = p.rows - kept + r + tap + 1;
         if (at < 3) try backend.copy(dest.buffer, dest.offset + r * stride + tap * width, prior.buffer, prior.offset + at * width, width) else try backend.copy(dest.buffer, dest.offset + r * stride + tap * width, projection.buffer, projection.offset + (at - 3) * input_stride, width);
     };
 }
@@ -112,7 +117,7 @@ pub fn validateMode(p: Params, ranges: [10]wo.Range, last_only: bool) !void {
     }
     for (7..10) |i| for (0..i) |j| {
         // The recurrence may consume and publish exactly the same state allocation after all input cells are loaded.
-        if (p.rows == 1 and i == 9 and j == 3 and ranges[i].address == ranges[j].address and ranges[i].len == ranges[j].len) continue;
+        if (!p.final_only and p.rows == 1 and i == 9 and j == 3 and ranges[i].address == ranges[j].address and ranges[i].len == ranges[j].len) continue;
         if (overlaps(ranges[i], ranges[j])) return error.Qwen4GdnAlias;
     };
 }
@@ -121,27 +126,24 @@ pub fn Kernels(comptime cuda: type) type {
         const Self = @This();
         module: cuda.Module,
         function: cuda.Function,
-        m1: ?M1 = null,
+        final_only: bool = false,
         controls: ?[4]cuda.Function = null,
         const M1 = struct { step: cuda.Function, norm: cuda.Function };
         pub fn load(driver: *const cuda.Driver, image: []const u8) !Self {
             return loadControls(driver, image, false);
         }
         pub fn loadControls(driver: *const cuda.Driver, image: []const u8, controls: bool) !Self {
+            return open(driver, image, controls, false);
+        }
+        pub fn loadPrompt(driver: *const cuda.Driver, image: []const u8) !Self {
+            return open(driver, image, false, true);
+        }
+        fn open(driver: *const cuda.Driver, image: []const u8, controls: bool, final_only: bool) !Self {
             var module = try cuda.Module.load(driver, image);
             errdefer module.unload();
-            const function = try module.function("qwen4_gdn_chain");
+            const function = if (final_only) try module.function("qwen4_gdn_prompt") else try module.function("qwen4_gdn_chain");
             if (try function.attribute(.max_threads_per_block) < 1024) return error.Qwen4GdnThreads;
-            var out: Self = .{ .module = module, .function = function };
-            if (comptime @hasDecl(cuda.Function, "attribute")) {
-                const ms: ?cuda.Function = if (comptime @hasDecl(cuda.Module, "optionalFunction")) (module.optionalFunction("qwen4_gdn_m1_step") catch null) else (module.function("qwen4_gdn_m1_step") catch null);
-                const mn: ?cuda.Function = if (comptime @hasDecl(cuda.Module, "optionalFunction")) (module.optionalFunction("qwen4_gdn_m1_norm") catch null) else (module.function("qwen4_gdn_m1_norm") catch null);
-                if (ms != null and mn != null) {
-                    if ((ms.?.attribute(.max_threads_per_block) catch 0) >= 128 and (mn.?.attribute(.max_threads_per_block) catch 0) >= 128) {
-                        out.m1 = .{ .step = ms.?, .norm = mn.? };
-                    }
-                }
-            }
+            var out: Self = .{ .module = module, .function = function, .final_only = final_only };
             if (controls) {
                 var fns: [4]cuda.Function = undefined;
                 for (&fns, @import("gdn_control_source.zig").cuda_names) |*f, name| {
@@ -189,6 +191,7 @@ pub fn Kernels(comptime cuda: type) type {
         }
         fn testEncodeMode(self: *Self, stream: cuda.Stream, p: Params, ranges: [10]wo.Range, control: Control, repeat: u32, last_only: bool) !void {
             if (stream.d != self.module.d) return error.Qwen4GdnContext;
+            if (self.final_only != p.final_only) return error.Qwen4GdnMode;
             if (repeat > std.math.maxInt(c_int)) return error.Qwen4GdnShape;
             const function = if (control == .production) self.function else (self.controls orelse return error.Qwen4GdnControls)[@backingInt(control) - 1];
             try validateMode(p, ranges, last_only);
@@ -201,8 +204,7 @@ pub fn Kernels(comptime cuda: type) type {
             args.add(@as(c_int, @intCast(p.values)));
             args.add(@as(c_int, @backingInt(p.gate)));
             args.add(@as(c_int, p.weight_flags));
-            const stride_f32: u64 = if (last_only) 0 else @intCast((if (p.row_stride == 0) (try sizes(p)).state else p.row_stride) / 4);
-            args.add(stride_f32);
+            if (!p.final_only) args.add(@as(u64, @intCast((if (p.row_stride == 0) (try sizes(p)).state else p.row_stride) / 4)));
             if (control != .production) args.add(@as(c_int, @intCast(repeat)));
             try cuda.launch.launch(function, .{ .grid = .{ .x = @intCast(p.values) }, .block = .{ .x = 1024 } }, stream, &args);
         }

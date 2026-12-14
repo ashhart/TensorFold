@@ -1,7 +1,32 @@
-//! Native CUDA lexical gates and dilated convolution publish every row's tail on the owning inference stream.
+//! CUDA lexical gates and convolution publish verified prefixes or one final prompt tail.
 const std = @import("std");
 const cfg = @import("config.zig");
 const wo = @import("core").weight_only;
+const Control = @import("ple_control_source.zig").Control;
+
+pub fn sizes(c: *const cfg.Config, rows: usize, tail_stride: usize, final_only: bool) ![12]usize {
+    const limit: usize = if (final_only) @import("cuda_prompt_state.zig").max_rows else 128;
+    if (rows == 0 or rows > limit or c.hidden == 0 or c.streams == 0 or c.ple_conv < 2 or c.ngram < 2 or
+        !std.math.isFinite(c.eps) or c.eps <= 0) return error.Qwen4PleGeometry;
+    const wide = try std.math.mul(usize, c.hidden, c.streams);
+    const tail_rows = try std.math.mul(usize, c.ple_conv - 1, c.ngram);
+    const max = std.math.maxInt(c_int);
+    if (wide > 65535 * 512 or wide > max / rows or tail_rows > max - rows) return error.Qwen4PleGeometry;
+    const tail = try std.math.mul(usize, tail_rows, wide * 2);
+    if (tail_stride < tail or tail_stride % 16 != 0) return error.Qwen4PleGeometry;
+    const kept = if (final_only) tail else try std.math.add(usize, try std.math.mul(usize, rows - 1, tail_stride), tail);
+    const data = rows * wide * 2;
+    const scratch = if (final_only) 0 else try std.math.add(usize, tail, data);
+    return .{ rows * (wide + c.hidden) * 2, data, wide * 4, wide * 4, wide * 4, data, data, rows * c.streams * 4, try std.math.mul(usize, c.ple_conv, wide * 4), tail, scratch, kept };
+}
+
+fn savePrompt(b: anytype, v: anytype, tail: usize, data: usize) !void {
+    const fresh = @min(tail, data);
+    const old = tail - fresh;
+    if (old != 0) try b.copy(v[11].buffer.*, v[11].offset, v[9].buffer.*, v[9].offset + fresh, old);
+    try b.copy(v[11].buffer.*, v[11].offset + old, v[6].buffer.*, v[6].offset + data - fresh, fresh);
+}
+
 pub fn Kernels(comptime cuda: type) type {
     return struct {
         const Self = @This();
@@ -45,23 +70,23 @@ pub fn Kernels(comptime cuda: type) type {
         pub fn encodeLastOnly(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize, last_only: bool) !void {
             return k.testEncodeMode(b, rows, v, tail_stride, .production, 0, last_only);
         }
-        pub fn testEncode(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize, control: @import("ple_control_source.zig").Control, repeat: u32) !void {
-            return k.testEncodeMode(b, rows, v, tail_stride, control, repeat, false);
+        pub fn encodePrompt(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize) !void {
+            return k.encodeMode(b, rows, v, tail_stride, .production, 0, true);
         }
-        fn testEncodeMode(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize, control: @import("ple_control_source.zig").Control, repeat: u32, last_only: bool) !void {
+        pub fn testEncode(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize, control: Control, repeat: u32) !void {
+            return k.encodeMode(b, rows, v, tail_stride, control, repeat, false);
+        }
+        fn encodeMode(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize, control: Control, repeat: u32, final_only: bool) !void {
             const c = k.c;
+            const needs = try sizes(c, rows, tail_stride, final_only);
             const wide = c.wide();
             const functions = if (control == .production) k.f else (k.controls orelse return error.Qwen4PleControls)[(@backingInt(control) - 1) * 2 ..][0..2].*;
-            const tail_rows = (c.ple_conv - 1) * c.ngram;
-            const max_rows: usize = if (last_only) 8192 else 128;
-            if (rows == 0 or rows > max_rows or rows * wide > std.math.maxInt(c_int) or tail_stride % 16 != 0) return error.Qwen4PleGeometry;
-            const tail = try std.math.mul(usize, tail_rows, wide * 2);
-            const kept = if (last_only) tail else try std.math.add(usize, try std.math.mul(usize, rows - 1, tail_stride), tail);
-            const needs = [_]usize{ rows * (wide + c.hidden) * 2, rows * wide * 2, wide * 4, wide * 4, wide * 4, rows * wide * 2, rows * wide * 2, rows * c.streams * 4, wide * c.ple_conv * 4, tail, tail + rows * wide * 2, kept };
+            const tail = needs[9];
             if (b.stream.d != k.module.d) return error.Qwen4PleContext;
             var pointers: [12]u64 = undefined;
             var ranges: [12]wo.Range = undefined;
             for (v, needs, 0..) |view, n, i| {
+                if (n == 0) continue;
                 if (view.buffer.d != k.module.d) return error.Qwen4PleContext;
                 if (view.offset > view.buffer.len or view.len > view.buffer.len - view.offset or view.len < n) return error.Qwen4PleBuffer;
                 const address = try std.math.add(usize, @intCast(view.buffer.ptr), view.offset);
@@ -70,8 +95,8 @@ pub fn Kernels(comptime cuda: type) type {
                 pointers[i] = address;
                 ranges[i] = .{ .address = address, .len = view.len };
             }
-            for ([_]usize{ 5, 6, 7, 10, 11 }) |i| for (0..12) |j| {
-                if (i == j) continue;
+            for ([_]usize{ 1, 5, 6, 7, 10, 11 }) |i| for (0..12) |j| {
+                if (i == j or needs[i] == 0 or needs[j] == 0) continue;
                 const x = ranges[i];
                 const y = ranges[j];
                 if (if (x.address <= y.address) y.address - x.address < x.len else x.address - y.address < y.len) return error.Qwen4PleAlias;
@@ -89,6 +114,7 @@ pub fn Kernels(comptime cuda: type) type {
             for ([_]usize{ c.hidden, c.streams, c.ple_conv, c.ngram }) |n| a.add(@as(c_int, @intCast(n)));
             if (control != .production) a.add(repeat);
             try cuda.launch.launch(functions[1], .{ .grid = .{ .x = @intCast(rows), .y = @intCast((wide + 511) / 512) }, .block = .{ .x = 512 } }, b.stream, &a);
+            if (final_only) return savePrompt(b, v, tail, needs[6]);
             try b.copy(v[10].buffer.*, v[10].offset, v[9].buffer.*, v[9].offset, tail);
             try b.copy(v[10].buffer.*, v[10].offset + tail, v[6].buffer.*, v[6].offset, rows * wide * 2);
             if (last_only) {
