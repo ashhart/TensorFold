@@ -3242,6 +3242,8 @@ Tools: fail closed on incomplete filtered restart checks in exact_restarts. Than
 
 - Qwen4: capture normalized readout streams alongside draft taps with explicit Metal refusal. Thanks to @aakaash9.
 
+- Qwen4 CUDA supports Clef-2 BF16 text and JSON decisions on a single DGX Spark with the native joint head (#7944).
+
 - Tests: hold the first background Responses turn while replaying a queued turn to eliminate a parallel CI timing flake.
 
 - Flash Next HIP: transpose exact index-score reductions with isolated four-head replacement controls. Thanks to @AbrahamCete.
