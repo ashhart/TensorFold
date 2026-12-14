@@ -236,3 +236,101 @@ test "Metal session: a diagnostic cut commits and waits for the open buffer, the
     try T.expectEqual(@as(usize, 0), Fake.refs[1]);
     try T.expectEqual(@as(usize, 0), Fake.pools);
 }
+
+test "Metal session: per-encoder resource tracking dedups, upgrades usage, and resets on new encoder" {
+    const ResFake = struct {
+        pub const objc = struct {
+            pub const Id = *anyopaque;
+            pub const Pool = struct {
+                pub fn push() Pool {
+                    return .{};
+                }
+                pub fn pop(_: Pool) void {}
+            };
+        };
+        pub const Buffer = struct {};
+        pub const Queue = struct {
+            pub fn commandBuffer(_: Queue) CommandBuffer {
+                return .{};
+            }
+        };
+        pub const CommandBuffer = struct {
+            pub fn retain(c: CommandBuffer) CommandBuffer {
+                return c;
+            }
+            pub fn release(_: CommandBuffer) void {}
+            pub fn compute(_: CommandBuffer, _: enum { serial, concurrent }) ComputeEncoder {
+                return .{ .id = @ptrFromInt(0x1000) };
+            }
+            pub fn blit(_: CommandBuffer) Blit {
+                return .{};
+            }
+            pub fn commit(_: CommandBuffer) void {}
+            pub fn waitWithin(_: CommandBuffer, _: u64) error{MetalCommandTimeout}!void {}
+            pub fn status(_: CommandBuffer) enum { committed, completed, @"error" } {
+                return .completed;
+            }
+            pub fn failure(_: CommandBuffer) ?[*:0]const u8 {
+                return null;
+            }
+        };
+        pub const Blit = struct {
+            pub fn copy(_: Blit, _: Buffer, _: usize, _: Buffer, _: usize, _: usize) void {}
+            pub fn fill(_: Blit, _: Buffer, _: usize, _: usize, _: u8) void {}
+            pub fn end(_: Blit) void {}
+        };
+        var calls: usize = 0;
+        var declared_count: usize = 0;
+        var last_ids: [16]objc.Id = undefined;
+        var last_len: usize = 0;
+        var last_usage: usize = 0;
+        pub const ComputeEncoder = struct {
+            id: objc.Id,
+            pub fn end(_: ComputeEncoder) void {}
+            pub fn useResources(_: ComputeEncoder, ids: []const objc.Id, usage: usize) void {
+                calls += 1;
+                declared_count += ids.len;
+                last_len = @min(ids.len, last_ids.len);
+                @memcpy(last_ids[0..last_len], ids[0..last_len]);
+                last_usage = usage;
+            }
+        };
+        fn reset() void {
+            calls = 0;
+            declared_count = 0;
+            last_len = 0;
+            last_usage = 0;
+        }
+    };
+    const ResSession = @import("metal").CommandSessionFor(ResFake);
+    ResFake.reset();
+    var s = ResSession.init(a, .{});
+    defer s.deinit() catch unreachable;
+    const id_a: ResFake.objc.Id = @ptrFromInt(0x10000);
+    const id_b: ResFake.objc.Id = @ptrFromInt(0x10010);
+    const id_c: ResFake.objc.Id = @ptrFromInt(0x10020);
+    try s.begin();
+    const e1 = try s.encoder();
+    s.declareResources(e1, &[_]ResFake.objc.Id{ id_a, id_b, id_a }, 1);
+    try T.expectEqual(@as(usize, 1), ResFake.calls);
+    try T.expectEqual(@as(usize, 2), ResFake.declared_count);
+    s.declareResources(e1, &[_]ResFake.objc.Id{ id_a, id_b }, 1);
+    try T.expectEqual(@as(usize, 1), ResFake.calls);
+    s.declareResources(e1, &[_]ResFake.objc.Id{ id_a, id_c }, 1);
+    try T.expectEqual(@as(usize, 2), ResFake.calls);
+    try T.expectEqual(@as(usize, 1), ResFake.last_len);
+    try T.expectEqual(id_c, ResFake.last_ids[0]);
+    s.declareResources(e1, &[_]ResFake.objc.Id{id_a}, 3);
+    try T.expectEqual(@as(usize, 3), ResFake.calls);
+    try T.expectEqual(@as(usize, 3), ResFake.last_usage);
+    const external: ResFake.ComputeEncoder = .{ .id = @ptrFromInt(0x2000) };
+    s.declareResources(external, &[_]ResFake.objc.Id{id_a}, 3);
+    try T.expectEqual(@as(usize, 4), ResFake.calls);
+    try s.copy(.{}, 0, .{}, 0, 16);
+    const e2 = try s.encoder();
+    try T.expectEqual(e1.id, e2.id);
+    s.declareResources(e2, &[_]ResFake.objc.Id{ id_a, id_b }, 3);
+    try T.expectEqual(@as(usize, 5), ResFake.calls);
+    try T.expectEqual(@as(usize, 2), ResFake.last_len);
+    try s.submit();
+}

@@ -169,7 +169,13 @@ pub fn Kernels(comptime metal: type) type {
             e.setBuffer(v[6].buffer, v[6].offset, 7);
             e.dispatchGroups(metal.Size.of(c.streams, total_rows, 1), metal.Size.of(256, 1, 1));
             e.barrier();
-            e.useResources(res_ids, metal.ResourceUsage.read | metal.ResourceUsage.write);
+            if (res_ids.len != 0) {
+                if (comptime @hasDecl(@TypeOf(session.*), "declareResources")) {
+                    session.declareResources(e, res_ids, metal.ResourceUsage.read | metal.ResourceUsage.write);
+                } else {
+                    e.useResources(res_ids, metal.ResourceUsage.read | metal.ResourceUsage.write);
+                }
+            }
             e.setPipeline(cb_pipe);
             const n_s: u32 = @intCast(streams.len);
             e.setBytes(std.mem.sliceAsBytes(streams), 0);
