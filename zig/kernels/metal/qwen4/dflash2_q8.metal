@@ -6,6 +6,8 @@ struct Qwen4DfQuantArgs { uint n, k; };
 struct Qwen4DfQArgs { uint rows, n, k, ldy, col_off, pad0; };
 struct Qwen4DfHeadTopkArgs { uint rows, n, k, chunks, top, pad0; };
 struct Qwen4DfTopkP2Args { uint rows, n, k; };
+struct Qwen4DfRmsArgs { uint rows, heads, dim; float eps; };
+struct Qwen4DfAttendArgs { uint rows, cap, kept, window, causal; float scale; ulong begin, end; uint qh, kvh; };
 struct Qwen4DfChar8 { char4 a, b; };
 
 // Quantize BF16 [N, K] into Q8 group-64 symmetric int8 + float scale; grid=(K/64, N, 1), tg=(32, 1, 1).
@@ -373,5 +375,79 @@ inline void df_topk16_insert(
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (cnt > 0u && bi == sg_i[0] && sg_i[0] != 0xffffffffu) { lv[bp] = -INFINITY; li[bp] = 0xffffffffu; }
+  }
+}
+
+// Single-pass SIMD-parallel RMSNorm for DFlash2 (128 threads = 4 SGs per (row, head), vectorized bfloat4).
+[[kernel, max_total_threads_per_threadgroup(128)]] void qwen4_df_rms_fast(
+    const device bfloat* X [[buffer(0)]], const device float* W [[buffer(1)]],
+    device bfloat* Y [[buffer(2)]], constant Qwen4DfRmsArgs& a [[buffer(3)]],
+    uint tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]], uint tid [[thread_index_in_threadgroup]]) {
+  if (tg >= a.rows * a.heads) return;
+  const device bfloat* xr = X + size_t(tg) * a.dim;
+  device bfloat* yr = Y + size_t(tg) * a.dim;
+  float sum = 0.0f;
+  for (uint d = tid * 4u; d < a.dim; d += 512u) {
+    const float4 v = float4(*(const device bfloat4*)(xr + d));
+    sum += dot(v, v);
+  }
+  const float ssum = simd_sum(sum);
+  threadgroup float partial[4];
+  if (lane == 0u) partial[sg] = ssum;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const float inv = metal::rsqrt((partial[0] + partial[1] + partial[2] + partial[3]) / float(a.dim) + a.eps);
+  for (uint d = tid * 4u; d < a.dim; d += 512u) {
+    const float4 v = float4(*(const device bfloat4*)(xr + d));
+    const float4 w = *(const device float4*)(W + d);
+    *(device bfloat4*)(yr + d) = bfloat4(v * inv * w);
+  }
+}
+
+// Single-pass online-softmax SIMD attention for DFlash2 (dim == 128, 4 SGs/TG split keys, zero DRAM score buffer).
+[[kernel, max_total_threads_per_threadgroup(128)]] void qwen4_df_attend_fast(
+    const device bfloat* Q [[buffer(0)]], const device bfloat* K [[buffer(1)]], const device bfloat* V [[buffer(2)]],
+    const device bfloat* RK [[buffer(3)]], const device bfloat* RV [[buffer(4)]],
+    constant Qwen4DfAttendArgs& a [[buffer(5)]], device bfloat* Y [[buffer(6)]],
+    uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  const uint h = tg.x, row = tg.y;
+  if (h >= a.qh || row >= a.rows) return;
+  const uint kh = h / (a.qh / a.kvh), keys = a.kept + a.rows, d4 = lane * 4u;
+  const float4 q4 = float4(*(const device bfloat4*)(Q + (size_t(row) * a.qh + h) * 128u + d4));
+  float m = -INFINITY, l = 0.0f;
+  float4 o4 = float4(0.0f);
+  for (uint j = sg; j < keys; j += 4u) {
+    const bool visible = j < a.kept ? a.end + row - (a.begin + j) <= a.window : (!a.causal || j - a.kept <= row);
+    if (!visible) continue;
+    const size_t at = (j < a.kept ? (a.begin + j) % a.cap : j - a.kept) * size_t(a.kvh) * 128u + size_t(kh) * 128u + d4;
+    const float4 k4 = float4(*(const device bfloat4*)((j < a.kept ? RK : K) + at));
+    const float sc = simd_sum(dot(q4, k4)) * a.scale;
+    const float nm = max(m, sc);
+    const float alpha = (m == -INFINITY) ? 0.0f : metal::exp(m - nm);
+    const float p = metal::exp(sc - nm);
+    const float4 v4 = float4(*(const device bfloat4*)((j < a.kept ? RV : V) + at));
+    o4 = o4 * alpha + p * v4;
+    l = l * alpha + p;
+    m = nm;
+  }
+  threadgroup float sm[4], sl[4];
+  threadgroup float4 so[4][32];
+  if (lane == 0u) { sm[sg] = m; sl[sg] = l; }
+  so[sg][lane] = o4;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (sg == 0u) {
+    const float gm = max(max(sm[0], sm[1]), max(sm[2], sm[3]));
+    float tl = 0.0f;
+    float4 to = float4(0.0f);
+    #pragma unroll
+    for (uint s = 0u; s < 4u; ++s) {
+      if (sm[s] != -INFINITY) {
+        const float w = metal::exp(sm[s] - gm);
+        tl += sl[s] * w;
+        to += so[s][lane] * w;
+      }
+    }
+    *(device bfloat4*)(Y + (size_t(row) * a.qh + h) * 128u + d4) = bfloat4(to / tl);
   }
 }

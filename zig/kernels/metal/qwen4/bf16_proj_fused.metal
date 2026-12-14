@@ -37,18 +37,18 @@ inline bool q4_mtp_route_better(float v, int id, float best_v, int best_id) {
     constant Qwen4MtpMoeArgs& a [[buffer(3)]], uint lane [[thread_index_in_simdgroup]]
 ) {
     if (a.top_k == 0u || a.top_k > 16u || a.num_experts < a.top_k) return;
-    float lv[8]; bool alive[8];
-    const bool cached = a.num_experts <= 256u;
+    float lv[16]; ushort alive = 0u;
+    const bool cached = a.num_experts <= 512u;
     if (cached) {
         #pragma unroll
-        for (uint j = 0u; j < 8u; ++j) { const uint idx = lane + j * 32u; alive[j] = idx < a.num_experts; lv[j] = alive[j] ? float(logits[idx]) : -INFINITY; }
+        for (uint j = 0u; j < 16u; ++j) { const uint idx = lane + j * 32u; if (idx < a.num_experts) { lv[j] = float(logits[idx]); alive |= ushort(1u << j); } else { lv[j] = -INFINITY; } }
     }
     int out_ids[16]; float out_vals[16];
     for (uint k = 0u; k < a.top_k; ++k) {
         float best_v = -INFINITY; int best_id = -1;
         if (cached) {
             #pragma unroll
-            for (uint j = 0u; j < 8u; ++j) { if (!alive[j]) continue; const int id = int(lane + j * 32u); if (q4_mtp_route_better(lv[j], id, best_v, best_id)) { best_v = lv[j]; best_id = id; } }
+            for (uint j = 0u; j < 16u; ++j) { if ((alive & ushort(1u << j)) == 0u) continue; const int id = int(lane + j * 32u); if (q4_mtp_route_better(lv[j], id, best_v, best_id)) { best_v = lv[j]; best_id = id; } }
         } else {
             for (uint idx = lane; idx < a.num_experts; idx += 32u) {
                 bool taken = false; for (uint prev = 0u; prev < k; ++prev) if (out_ids[prev] == int(idx)) { taken = true; break; }
@@ -59,7 +59,7 @@ inline bool q4_mtp_route_better(float v, int id, float best_v, int best_id) {
         #pragma unroll
         for (ushort off = 16u; off > 0u; off >>= 1) { const float ov = simd_shuffle_xor(best_v, off); const int oid = simd_shuffle_xor(best_id, off); if (q4_mtp_route_better(ov, oid, best_v, best_id)) { best_v = ov; best_id = oid; } }
         out_ids[k] = best_id; out_vals[k] = best_v;
-        if (cached && best_id >= 0 && (uint(best_id) & 31u) == lane) alive[uint(best_id) >> 5] = false;
+        if (cached && best_id >= 0 && (uint(best_id) & 31u) == lane) alive &= ushort(~(1u << (uint(best_id) >> 5)));
     }
     if (lane == 0u) {
         const float hi = out_vals[0]; float sum = 0.0f;
@@ -282,4 +282,19 @@ inline bfloat4 q4_hc_branch4(bfloat4 h, bfloat4 br, float g, uint round_mid) {
     const uint4 v = SRC[ulong(r) * h8 + c];
     const ulong base = ulong(r) * streams * h8 + c;
     for (uint s = 0u; s < streams; ++s) DST[base + ulong(s) * h8] = v;
+}
+
+// Mean of S hyper-connection streams per row into [rows, hidden] BF16 for Flash-Next DFlash2 taps.
+[[kernel, max_total_threads_per_threadgroup(256)]] void qwen4_hc_stream_mean(
+    const device bfloat* H [[buffer(0)]], device bfloat* DST [[buffer(1)]],
+    constant uint4& a [[buffer(2)]], uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]
+) {
+    const uint r = tg.y, hidden = a.x, streams = a.y, rows = a.z;
+    if (r >= rows) return;
+    const uint c = tg.x * 256u + tid;
+    if (c >= hidden) return;
+    const ulong base = ulong(r) * streams * hidden + c;
+    float sum = 0.0f;
+    for (uint s = 0u; s < streams; ++s) sum += float(H[base + ulong(s) * hidden]);
+    DST[ulong(r) * hidden + c] = bfloat(sum * (1.0f / float(streams)));
 }

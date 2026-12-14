@@ -160,28 +160,7 @@ inline bool q4_nax_last_tg(device atomic_uint* c, uint expect, uint tid, threadg
     return last;
 }
 
-// TG-staged 4.0 bpw NAX fragment decode (64-bit funnel shift + ushort2 half2 FMA, 0-ULP bit-exact).
-template <bool IS_MCG, typename R>
-inline void q4_nax_decode_4bpw_tg(const threadgroup uint* t0, uint s0, uint s1, uint s2, uint sl, thread R& right) {
-    const threadgroup uint* t1 = t0 + 32u;
-    const uint a0 = t0[s0], a1 = t0[s1], a2 = t0[s2];
-    const uint b0 = t1[s0], b1 = t1[s1], b2 = t1[s2];
-    const uint sh_b = 28u - sl, sh_d = 24u - sl, sh_e = 12u - sl, sh_f = 8u - sl;
-    auto pair = [&](ushort sa, ushort sb) -> half2 {
-        if constexpr (IS_MCG) return half2(q4_nax_mcg_half(sa), q4_nax_mcg_half(sb));
-        else return q4_nax_mul1_h2(sa, sb);
-    };
-    auto ext = [](uint hi, uint lo, uint sh) -> ushort { return ushort(uint(as_type<ulong>(uint2(lo, hi)) >> sh)); };
-    half2 h;
-    h = pair(ext(a0, a1, sh_b), ext(a0, a1, sh_d)); right[0] = h.x; right[1] = h.y;
-    h = pair(ushort(a1 >> sh_e), ushort(a1 >> sh_f)); right[4] = h.x; right[5] = h.y;
-    h = pair(ext(a1, a2, sh_b), ext(a1, a2, sh_d)); right[2] = h.x; right[3] = h.y;
-    h = pair(ushort(a2 >> sh_e), ushort(a2 >> sh_f)); right[6] = h.x; right[7] = h.y;
-    h = pair(ext(b0, b1, sh_b), ext(b0, b1, sh_d)); right[8] = h.x; right[9] = h.y;
-    h = pair(ushort(b1 >> sh_e), ushort(b1 >> sh_f)); right[12] = h.x; right[13] = h.y;
-    h = pair(ext(b1, b2, sh_b), ext(b1, b2, sh_d)); right[10] = h.x; right[11] = h.y;
-    h = pair(ushort(b2 >> sh_e), ushort(b2 >> sh_f)); right[14] = h.x; right[15] = h.y;
-}
+// (q4_nax_decode_4bpw_tg lives in moe_exl3_nax.metal above.)
 
 // 1-row EXL3 NAX matmul into coherent(device) sums (4-bit coalesced uint4->TG staging, 0-ULP bit-exact).
 template <bool IS_MCG, bool IS_8BPW, uint SK>

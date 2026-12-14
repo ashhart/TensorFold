@@ -33,6 +33,7 @@ const bf16_proj = [_]M{
     .{ .name = "qwen4-native bf16 qwen4_qsa_merge_gated", .threads = 256, .reserved = 256, .tg_memory = 0 },
     .{ .name = "qwen4-native bf16 qwen4_hc_writeback_norm", .threads = 256, .reserved = 256, .tg_memory = 32 },
     .{ .name = "qwen4-native bf16 qwen4_embed_broadcast", .threads = 256, .reserved = 256, .tg_memory = 0 },
+    .{ .name = "qwen4-native bf16 qwen4_hc_stream_mean", .threads = 256, .reserved = 256, .tg_memory = 0 },
 };
 
 const bf16_nax = [_]M{
@@ -84,18 +85,18 @@ const exl3_base = [_]M{
     .{ .name = "qwen4-native exl3 qwen4_moe_exl3_down_matmul", .threads = 128, .reserved = 128, .tg_memory = 512 },
     .{ .name = "qwen4-native exl3 qwen4_moe_exl3_rot_out_combine", .threads = 256, .reserved = 256, .tg_memory = 4096 },
     .{ .name = "qwen4-native exl3-bucket qwen4_moe_exl3_bucket", .threads = 256, .reserved = 256, .tg_memory = 4160 },
-    .{ .name = "qwen4-native exl3-bucket qwen4_moe_exl3_route_bucket", .threads = 256, .reserved = 256, .tg_memory = 4160 },
+    .{ .name = "qwen4-native exl3-bucket qwen4_moe_exl3_route_bucket", .threads = 256, .reserved = 256, .tg_memory = 6208 },
 };
 
 const exl3_nax = blk: {
     const cbs = [_][]const u8{ "mcg", "mul1", "mul1_8bpw" };
     const specs = [_]struct { op: []const u8, shape: []const u8, threads: u32, tg: u32 }{
-        .{ .op = "gu", .shape = "m1", .threads = 256, .tg = 1024 },
+        .{ .op = "gu", .shape = "m1", .threads = 256, .tg = 4096 },
         .{ .op = "gu", .shape = "m8", .threads = 256, .tg = 8192 },
         .{ .op = "gu", .shape = "m16", .threads = 256, .tg = 16384 },
         .{ .op = "gu", .shape = "p32", .threads = 128, .tg = 1280 },
         .{ .op = "gu", .shape = "p64", .threads = 128, .tg = 9216 },
-        .{ .op = "down", .shape = "m1", .threads = 128, .tg = 512 },
+        .{ .op = "down", .shape = "m1", .threads = 128, .tg = 2048 },
         .{ .op = "down", .shape = "m8", .threads = 128, .tg = 4096 },
         .{ .op = "down", .shape = "m16", .threads = 128, .tg = 8192 },
         .{ .op = "down", .shape = "p32", .threads = 128, .tg = 1280 },
@@ -142,6 +143,8 @@ const exl3_nax_r1_fused = blk: {
     const specs = [_]struct { op: []const u8, threads: u32, tg: u32 }{
         .{ .op = "gu_swiglu_m1", .threads = 256, .tg = 4112 },
         .{ .op = "down_comb_m1", .threads = 128, .tg = 4112 },
+        .{ .op = "gu_swiglu_m8", .threads = 256, .tg = 8208 },
+        .{ .op = "down_comb_m8", .threads = 128, .tg = 4112 },
     };
     var out: [cbs.len * specs.len]M = undefined;
     var at: usize = 0;
@@ -211,6 +214,8 @@ const dflash2_nax = [_]M{
     .{ .name = "qwen4-native dflash2 q8 qwen4_df_q8_ksplit_r8", .threads = 128, .reserved = 128, .tg_memory = 128 },
     .{ .name = "qwen4-native dflash2 q8 qwen4_df_q8_head_topk", .threads = 256, .reserved = 256, .tg_memory = 7168 },
     .{ .name = "qwen4-native dflash2 q8 qwen4_df_topk_p2", .threads = 256, .reserved = 256, .tg_memory = 64 },
+    .{ .name = "qwen4-native dflash2 q8 qwen4_df_rms_fast", .threads = 128, .reserved = 128, .tg_memory = 16 },
+    .{ .name = "qwen4-native dflash2 q8 qwen4_df_attend_fast", .threads = 128, .reserved = 128, .tg_memory = 2080 },
     .{ .name = "qwen4-native dflash2 q6 qwen4_df_bf16_to_f16", .threads = 256, .reserved = 256, .tg_memory = 0 },
     .{ .name = "qwen4-native dflash2 q6 qwen4_df_quant_q6_nax", .threads = 32, .reserved = 32, .tg_memory = 192 },
     .{ .name = "qwen4-native dflash2 nax qwen4_df_q6_nax_head_topk", .threads = 128, .reserved = 128, .tg_memory = 3584, .offline = false },

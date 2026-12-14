@@ -53,6 +53,7 @@ pub fn Engine(comptime G: type) type {
         taps: [8]u32 = undefined, // a drafter's tapped layers, ascending; none: the ring keeps the final streams
         tap_count: usize = 0,
         tap_readout: bool = false,
+        tap_hc_mean: bool = false,
         absorb_rows: usize = 0, // a drafter's longest pass over kept rows (0: a window); the ring holds it and a window
         expert_identity: ?[32]u8 = null,
         failed: std.atomic.Value(bool) = .init(false),

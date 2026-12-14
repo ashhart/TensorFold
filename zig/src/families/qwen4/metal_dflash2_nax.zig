@@ -14,13 +14,16 @@ pub const QuantArgs = extern struct { n: u32, k: u32 };
 pub const QArgs = extern struct { rows: u32, n: u32, k: u32, ldy: u32, col_off: u32, pad0: u32 };
 pub const HeadTopkArgs = extern struct { rows: u32, n: u32, k: u32, chunks: u32, top: u32, pad0: u32 };
 pub const TopkP2Args = extern struct { rows: u32, n: u32, k: u32 };
+pub const RmsArgs = extern struct { rows: u32, heads: u32, dim: u32, eps: f32 };
+pub const AttendArgs = extern struct { rows: u32, cap: u32, kept: u32, window: u32, causal: u32, scale: f32, begin: u64, end: u64, qh: u32, kvh: u32 };
 
 const q_names = [_][:0]const u8{
     "qwen4_df_quant_q8",     "qwen4_df_q8_gemv_r1",   "qwen4_df_q8_gemv_r4",
     "qwen4_df_q8_gemv_r8",   "qwen4_df_q8_ksplit_r1", "qwen4_df_q8_ksplit_r4",
     "qwen4_df_q8_ksplit_r8", "qwen4_df_q8_head_topk", "qwen4_df_topk_p2",
+    "qwen4_df_rms_fast",     "qwen4_df_attend_fast",
 };
-const q_tg_threads = [_]usize{ 32, 128, 64, 64, 128, 128, 128, 256, 256 };
+const q_tg_threads = [_]usize{ 32, 128, 64, 64, 128, 128, 128, 256, 256, 128, 128 };
 comptime {
     if (q_tg_threads.len != q_names.len) @compileError("dflash2 q8 tg_threads length mismatch");
 }
@@ -34,6 +37,8 @@ const QKernel = enum {
     q8_ks_r8,
     q8_head_topk,
     topk_p2,
+    rms_fast,
+    attend_fast,
 };
 
 pub fn q8Bytes(n: usize, k: usize) usize {
@@ -364,6 +369,36 @@ pub fn Quant(comptime M: type) type {
                 dst_id.* = id;
                 dst_v.* = v;
             }
+        }
+
+        pub fn rmsFast(q: *Self, x: T, w: T, heads: u32, dim: u32, eps: f32, y: T) !bool {
+            if ((dim & 3) != 0 or (x.offset & 7) != 0 or (y.offset & 7) != 0 or (w.offset & 15) != 0) return false;
+            const enc = try (q.b.commands orelse return error.Qwen4CommandSessionMissing).encoder();
+            const args: RmsArgs = .{ .rows = @intCast(x.rows), .heads = heads, .dim = dim, .eps = eps };
+            enc.setPipeline(q.pipe(.rms_fast));
+            enc.setBuffer(x.buffer, x.offset, 0);
+            enc.setBuffer(w.buffer, w.offset, 1);
+            enc.setBuffer(y.buffer, y.offset, 2);
+            enc.setValue(args, 3);
+            enc.dispatchGroups(M.Size.of(x.rows * heads, 1, 1), M.Size.of(128, 1, 1));
+            enc.barrier();
+            return true;
+        }
+
+        pub fn attendFast(q: *Self, q_t: T, k_t: T, v_t: T, rk: B.Buffer, rv: B.Buffer, args: AttendArgs, y: T) !bool {
+            if ((q_t.offset & 7) != 0 or (k_t.offset & 7) != 0 or (v_t.offset & 7) != 0 or (y.offset & 7) != 0) return false;
+            const enc = try (q.b.commands orelse return error.Qwen4CommandSessionMissing).encoder();
+            enc.setPipeline(q.pipe(.attend_fast));
+            enc.setBuffer(q_t.buffer, q_t.offset, 0);
+            enc.setBuffer(k_t.buffer, k_t.offset, 1);
+            enc.setBuffer(v_t.buffer, v_t.offset, 2);
+            enc.setBuffer(rk, 0, 3);
+            enc.setBuffer(rv, 0, 4);
+            enc.setValue(args, 5);
+            enc.setBuffer(y.buffer, y.offset, 6);
+            enc.dispatchGroups(M.Size.of(args.qh, args.rows, 1), M.Size.of(128, 1, 1));
+            enc.barrier();
+            return true;
         }
     };
 }
