@@ -19,9 +19,10 @@ const be = lanes.backend;
 const ring = 1024;
 const round_streams = 64; // Streams a round takes at most (a round with more live streams takes them in turns).
 
-/// V15-C1 / V16.1: Batched multi-lane prompt intake (`prefill_many`, gated by `TF_THOR_V15_PREFILL_MANY=1` or `TF_THOR_V161_PREFILL_MANY=1`, default OFF).
+/// V15-C1 / V16.1 / V16.2: Batched multi-lane prompt intake (`prefill_many`, gated by `TF_THOR_V15_PREFILL_MANY=1`, `TF_THOR_V161_PREFILL_MANY=1`, or `TF_THOR_V162_PREFILL_MANY=1`, default OFF).
 pub const prefill_many_env = "TF_THOR_V15_PREFILL_MANY";
 pub const v161_prefill_many_env = "TF_THOR_V161_PREFILL_MANY";
+pub const v162_prefill_many_env = "TF_THOR_V162_PREFILL_MANY";
 pub const prefill_many_rows: u32 = @intCast(prompt.batch.att_rows);
 /// V15.1: Zero-gap C64 lane lifecycle (`TF_THOR_V151_C64_ZERO_GAP=1`, default OFF, 100% bit-exact).
 pub const v151_c64_zero_gap_env = kvl.v151_c64_zero_gap_env;
@@ -37,8 +38,45 @@ pub fn v161PrefillManyEnabledFor(v: ?[]const u8) bool {
     return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
 }
 
+pub fn v162PrefillManyEnabledFor(v: ?[]const u8) bool {
+    return v161PrefillManyEnabledFor(v);
+}
+
 pub fn prefillManyActiveFor(v15_v: ?[]const u8, v161_v: ?[]const u8) bool {
     return v161PrefillManyEnabledFor(v161_v) or prefillManyEnabledFor(v15_v);
+}
+
+pub fn prefillManyActiveAllFor(v15_v: ?[]const u8, v161_v: ?[]const u8, v162_v: ?[]const u8) bool {
+    return v162PrefillManyEnabledFor(v162_v) or prefillManyActiveFor(v15_v, v161_v);
+}
+
+/// V16.2 (`TF_THOR_V162_PREFILL_MANY=1`): serves post-L39 HC4 rows directly from `head.prefill_streams`
+/// via `featuresManyFn`, lifting V16.1's `rows_i <= d.rows_cap` (32) rejection under `--drafter` (`wants_hc4`).
+pub fn requireInlineHc4For(taps_on: bool, wants_hc4: bool, v162_many: bool) bool {
+    return taps_on and wants_hc4 and !v162_many;
+}
+
+/// Contiguous post-L39 HC4 slice carved from `head.prefill_streams` during `prefillManyFn` when `rows_i > d.rows_cap`.
+/// Strictly cleared on the next `prefillManyFn`, `step`, `verifyFn`, or `dropLane` so stale pointers are unreachable.
+pub const SharedHc4 = struct {
+    ptr: u64 = 0,
+    start: u64 = 0,
+    rows: u32 = 0,
+};
+
+/// Resolve `[start, start + count)` from `sh` into `be.Features.Normalized`, or null if absent/out of bounds.
+pub fn resolveSharedHc4(sh: SharedHc4, start: u64, count: u32, row_bytes: u32) ?be.Features.Normalized {
+    if (sh.ptr == 0 or sh.rows == 0 or count == 0 or row_bytes == 0) return null;
+    if (start < sh.start) return null;
+    const rel = start - sh.start;
+    if (rel + count > sh.rows) return null;
+    return .{
+        .buffer = sh.ptr,
+        .byte_offset = rel * @as(u64, row_bytes),
+        .start = start,
+        .rows = count,
+        .row_bytes = row_bytes,
+    };
 }
 
 fn v161PrefillManyEnabled() bool {
@@ -46,10 +84,16 @@ fn v161PrefillManyEnabled() bool {
     return v161PrefillManyEnabledFor(v);
 }
 
+fn v162PrefillManyEnabled() bool {
+    const v = if (std.c.getenv(v162_prefill_many_env)) |p| std.mem.span(p) else null;
+    return v162PrefillManyEnabledFor(v);
+}
+
 fn prefillManyEnabled() bool {
     const v15 = if (std.c.getenv(prefill_many_env)) |p| std.mem.span(p) else null;
     const v161 = if (std.c.getenv(v161_prefill_many_env)) |p| std.mem.span(p) else null;
-    return prefillManyActiveFor(v15, v161);
+    const v162 = if (std.c.getenv(v162_prefill_many_env)) |p| std.mem.span(p) else null;
+    return prefillManyActiveAllFor(v15, v161, v162);
 }
 
 pub const PrefillManySpec = struct {
@@ -249,6 +293,7 @@ pub fn Namespace(comptime Tri: type) type {
             part_draft: ?cuda.DeviceBuffer = null,
             prepared: [prompt.batch.max_marks]?*snap.Snap = .{ null, null }, // kept states filled on the way
             taps: ?cuda.DeviceBuffer = null, // an external drafter's tap ring (cuda_lanes_taps.zig)
+            shared_hc4: SharedHc4 = .{}, // V16.2: transient slice into head.prefill_streams for batched drafter absorb
         };
         const Parts = @import("cuda_lane_parts.zig").Parts;
         const seq_parts = @import("cuda_seq_parts.zig");
@@ -339,6 +384,7 @@ pub fn Namespace(comptime Tri: type) type {
                     var t = scoring_table;
                     t.prefill_many = prefillManyFn;
                     t.many_rows = prefill_many_rows;
+                    t.features = featuresManyFn;
                     break :blk t;
                 };
                 const ranked_table = comptime @import("cuda_score.zig").withoutScore(scoring_table);
@@ -454,8 +500,14 @@ pub fn Namespace(comptime Tri: type) type {
                 if (self.ranks != null) try snaps.resumeKept(self, s, l, ids.len);
                 return l;
             }
+            fn clearSharedHc4All(self: *Cuda) void {
+                var it = self.lanes.valueIterator();
+                while (it.next()) |l| l.shared_hc4 = .{};
+            }
+
             /// One prompt chunk, rows picked as it starts (busy for a warm pass), cut at an unkept mark; true at last.
             pub fn step(self: *Cuda, s: *lanes.Stream, l: *Lane, _: u32) !bool {
+                self.clearSharedHc4All();
                 const ids = s.prompt();
                 const at = l.filled orelse return true;
                 if (s.isCancelled()) {
@@ -524,6 +576,7 @@ pub fn Namespace(comptime Tri: type) type {
         }
 
         fn dropLane(self: *Cuda, l: *Lane) void {
+            l.shared_hc4 = .{};
             const zero_gap = kvl.v151C64ZeroGap();
             const fast_drop = canFastPoolDrop(self, l);
             if (!fast_drop) cuda.completion.drain(self.engine.driver, self.stream, "flashnext: a failed or closed lane did not drain");
@@ -542,6 +595,20 @@ pub fn Namespace(comptime Tri: type) type {
 
         fn of(ptr: *anyopaque) *Cuda {
             return @ptrCast(@alignCast(ptr));
+        }
+
+        /// V16.2: resolves post-L39 HC4 streams from `l.shared_hc4` (`head.prefill_streams`) when `prefillManyFn`
+        /// handled a suffix exceeding `d.rows_cap`, preserving exact `lane_taps.features` when OFF or cleared.
+        fn featuresManyFn(ptr: *anyopaque, s: *lanes.Stream, layers: []const u32, start: u64, count: u32) anyerror!be.Features {
+            var f = try lane_taps.features(ptr, s, layers, start, count);
+            if (v162PrefillManyEnabled() and @import("cuda_lanes_taps.zig").wants_hc4) {
+                const self = of(ptr);
+                const l = try self.lane(s);
+                if (resolveSharedHc4(l.shared_hc4, start, count, @intCast(weights.wide * 2))) |norm| {
+                    f.normalized = norm;
+                }
+            }
+            return f;
         }
 
         fn prefillFn(ptr: *anyopaque, s: *lanes.Stream) anyerror!void {
@@ -609,19 +676,21 @@ pub fn Namespace(comptime Tri: type) type {
             const taps_mod = @import("cuda_batch_taps.zig");
             const taps_on = taps_mod.on();
             const lanes_taps_mod = @import("cuda_lanes_taps.zig");
+            const v162_many = v162PrefillManyEnabled();
             const max_per_lane = @min(prompt.batch.att_rows, if (taps_on) lanes_taps_mod.maxPrefillRows() else prompt.batch.att_rows);
             const plan = planPrefillMany(
                 specs[0..n],
                 max_per_lane,
                 self.engine.chunk,
                 logits_cap_rows,
-                taps_on and lanes_taps_mod.wants_hc4,
+                requireInlineHc4For(taps_on, lanes_taps_mod.wants_hc4, v162_many),
             ) orelse {
                 for (ss[0..opened]) |rs| releaseFn(ptr, rs);
                 return false;
             };
 
             const e = self.engine;
+            if (plan.shared_stream_rows > 0) self.clearSharedHc4All();
             const ps_base: u64 = if (plan.shared_stream_rows > 0)
                 try @import("cuda_mtp_load.zig").ensurePrefillStreams(self.head.?, e.driver, @max(e.chunk, plan.shared_stream_rows))
             else
@@ -680,8 +749,8 @@ pub fn Namespace(comptime Tri: type) type {
                 .prefill_last = true,
                 .hooks = .{ .logits = .last, .logits_out = self.logits.ptr, .prompt = true },
             };
-            if (v161PrefillManyEnabled()) {
-                // V16.1: stage GPU-resident multi-lane PLE4, device-table taps, and grouped attn64 metadata in one fence.
+            if (v161PrefillManyEnabled() or v162_many) {
+                // V16.1 / V16.2: stage GPU-resident multi-lane PLE4, device-table taps, and grouped attn64 metadata in one fence.
                 try @import("cuda_window_graph.zig").stageWindow(&p, ids_packed, 0);
             }
             try p.chunk(ids_packed, 0, null);
@@ -717,11 +786,15 @@ pub fn Namespace(comptime Tri: type) type {
             for (0..n) |i| {
                 const l = lane_ptrs[i];
                 const it = plan.items[i];
+                l.shared_hc4 = .{};
                 if (l.draft) |*d| {
                     if (it.use_shared_streams) {
                         const src = lane_streams[i] + (it.rows - 1) * weights.wide * 2;
                         try e.driver.check(e.driver.api.cuMemcpyDtoDAsync_v2(d.streams.ptr, src, weights.wide * 2, e.stream.handle), "cuMemcpyDtoDAsync");
                         d.prompt_last = d.streams.ptr;
+                        if (v162_many and taps_on and lanes_taps_mod.wants_hc4) {
+                            l.shared_hc4 = .{ .ptr = lane_streams[i], .start = it.at, .rows = @intCast(it.rows) };
+                        }
                     } else {
                         d.fed0 = it.at;
                         d.rows = it.rows;
@@ -804,6 +877,7 @@ pub fn Namespace(comptime Tri: type) type {
             for (windows, out, 0..) |w, *o, wi| {
                 if (w.held != 0 or w.parents != null) return error.HeldDraftsNotBuilt;
                 const l = try self.lane(w.stream);
+                l.shared_hc4 = .{};
                 const rows = w.rows();
                 if (l.draft != null) {
                     try lane_taps.settle(self, l);
@@ -933,9 +1007,11 @@ pub fn Namespace(comptime Tri: type) type {
             self.ranks = null;
             _ = env.unsetenv(prefill_many_env);
             _ = env.unsetenv(v161_prefill_many_env);
+            _ = env.unsetenv(v162_prefill_many_env);
             const off_b = self.backend();
             try std.testing.expect(off_b.vtable.prefill_many == null);
             try std.testing.expectEqual(@as(u32, 0), off_b.vtable.many_rows);
+            try std.testing.expect(off_b.vtable.features == lane_taps.features);
 
             _ = env.setenv(prefill_many_env, "1", 1);
             defer _ = env.unsetenv(prefill_many_env);
@@ -960,6 +1036,20 @@ pub fn Namespace(comptime Tri: type) type {
             const v161_rank_b = self.backend();
             try std.testing.expect(v161_rank_b.vtable.prefill_many == null);
             try std.testing.expectEqual(@as(u32, 0), v161_rank_b.vtable.many_rows);
+
+            // Standalone TF_THOR_V162_PREFILL_MANY=1 activates prefill_many + featuresManyFn while keeping TP=2 OFF.
+            self.ranks = null;
+            _ = env.unsetenv(v161_prefill_many_env);
+            _ = env.setenv(v162_prefill_many_env, "1", 1);
+            defer _ = env.unsetenv(v162_prefill_many_env);
+            const v162_b = self.backend();
+            try std.testing.expect(v162_b.vtable.prefill_many != null);
+            try std.testing.expectEqual(prefill_many_rows, v162_b.vtable.many_rows);
+            try std.testing.expect(v162_b.vtable.features == featuresManyFn);
+            self.ranks = @ptrFromInt(0x1000);
+            const v162_rank_b = self.backend();
+            try std.testing.expect(v162_rank_b.vtable.prefill_many == null);
+            try std.testing.expectEqual(@as(u32, 0), v162_rank_b.vtable.many_rows);
         }
 
         test "a bad TF_FLASHNEXT_CHUNK, _CHUNK_SOLO or TF_FLASHNEXT_LOAD_THREADS is refused at load before the loader takes a stream, a module or a buffer" {
@@ -1041,4 +1131,99 @@ test "V15-C1 planPrefillMany packs heterogeneous uncached suffixes, cached prefi
     try t.expect(c64_plan.total_rows >= 64 * 25 and c64_plan.total_rows <= 64 * 35);
     try t.expectEqual(c64_plan.total_rows - c64_plan.items[63].rows, c64_plan.items[63].row0);
     try t.expectEqual(c64_plan.items[63].row0, c64_plan.items[63].shared_row0);
+}
+
+test "V16.2 PREFILL_MANY eliminates 4.05s wants_hc4 rejection on C32 (32x45=1440) and C64 (64x45=2880)" {
+    const t = std.testing;
+    // Strict OFF invariance & env parser
+    try t.expect(!v162PrefillManyEnabledFor(null));
+    try t.expect(!v162PrefillManyEnabledFor("0"));
+    try t.expect(!v162PrefillManyEnabledFor("false"));
+    try t.expect(v162PrefillManyEnabledFor("1"));
+    try t.expect(v162PrefillManyEnabledFor("true"));
+    try t.expect(v162PrefillManyEnabledFor("ON"));
+    try t.expect(!prefillManyActiveAllFor(null, null, null));
+    try t.expect(prefillManyActiveAllFor(null, null, "1"));
+
+    // V16.1 requires inline HC4 (rows_i <= d.rows_cap == 32); V16.2 lifts it via shared_hc4.
+    try t.expect(requireInlineHc4For(true, true, false));
+    try t.expect(!requireInlineHc4For(true, true, true));
+    try t.expect(!requireInlineHc4For(true, false, false));
+    try t.expect(!requireInlineHc4For(false, true, false));
+
+    const row_bytes: u32 = @intCast(weights.wide * 2);
+    const ps_base: u64 = 0x1000_0000;
+
+    // 1. C32 burst: 32 streams x 45 uncached tokens (prompt=60, cached=15, d.rows_cap=32) = 1,440 rows.
+    var c32: [32]PrefillManySpec = undefined;
+    for (&c32) |*sp| {
+        sp.* = .{ .prompt_len = 60, .filled = 15, .seq_fed = 15, .seq_cap = 1024, .draft = true, .draft_len = 15, .draft_cap = 1024, .draft_rows_cap = 32 };
+    }
+    // Reproduce V16.1 rejection (returns null -> 32 serial prefills).
+    try t.expect(planPrefillMany(&c32, 512, 16384, 64, requireInlineHc4For(true, true, false)) == null);
+    // V16.2 admits all 32 streams in ONE batched 1,440-row pass with contiguous shared_hc4 slices!
+    const p32 = planPrefillMany(&c32, 512, 16384, 64, requireInlineHc4For(true, true, true)).?;
+    try t.expectEqual(@as(usize, 32), p32.count);
+    try t.expectEqual(@as(usize, 1440), p32.total_rows);
+    try t.expectEqual(@as(usize, 1440), p32.shared_stream_rows);
+    for (p32.items[0..32], 0..) |it, i| {
+        try t.expect(it.use_shared_streams);
+        try t.expectEqual(@as(usize, 15), it.at);
+        try t.expectEqual(@as(usize, 45), it.rows);
+        try t.expectEqual(i * 45, it.row0);
+        try t.expectEqual(i * 45, it.shared_row0);
+        const sh: SharedHc4 = .{ .ptr = ps_base + it.shared_row0 * @as(u64, row_bytes), .start = it.at, .rows = @intCast(it.rows) };
+        const norm = resolveSharedHc4(sh, 15, 45, row_bytes).?;
+        try t.expectEqual(ps_base + i * 45 * @as(u64, row_bytes), norm.buffer);
+        try t.expectEqual(@as(u64, 0), norm.byte_offset);
+        try t.expectEqual(@as(u32, 45), norm.rows);
+        try t.expectEqual(row_bytes, norm.row_bytes);
+    }
+
+    // 2. C64 burst (exact C1_L3 shape: 64 streams, prompt=56..62, cached=15 -> 41..47 uncached rows, avg=45 -> 2,880 rows).
+    var c64: [64]PrefillManySpec = undefined;
+    var expected_total: usize = 0;
+    for (&c64, 0..) |*sp, i| {
+        const tail: usize = if (i == 63) 45 else (42 + (i % 7)); // heterogeneous 42..48 (> 32 d.rows_cap)
+        expected_total += tail;
+        sp.* = .{ .prompt_len = 15 + tail, .filled = 15, .seq_fed = 15, .seq_cap = 1024, .draft = true, .draft_len = 15, .draft_cap = 1024, .draft_rows_cap = 32 };
+    }
+    // Reproduce exact C1_L3 4.05 s wall under V16.1.
+    try t.expect(planPrefillMany(&c64, 512, 16384, 64, requireInlineHc4For(true, true, false)) == null);
+    // V16.2 packs all 64 streams in ONE forward pass with exact shared_hc4 slices!
+    const p64 = planPrefillMany(&c64, 512, 16384, 64, requireInlineHc4For(true, true, true)).?;
+    try t.expectEqual(@as(usize, 64), p64.count);
+    try t.expectEqual(expected_total, p64.total_rows);
+    try t.expectEqual(expected_total, p64.shared_stream_rows);
+    var cur: usize = 0;
+    for (p64.items[0..64]) |it| {
+        try t.expect(it.use_shared_streams);
+        try t.expectEqual(cur, it.row0);
+        try t.expectEqual(cur, it.shared_row0);
+        cur += it.rows;
+    }
+    try t.expectEqual(expected_total, cur);
+
+    // Exact uniform C64 64x45 = 2,880 rows check.
+    var c64_u: [64]PrefillManySpec = undefined;
+    for (&c64_u) |*sp| {
+        sp.* = .{ .prompt_len = 60, .filled = 15, .seq_fed = 15, .seq_cap = 1024, .draft = true, .draft_len = 15, .draft_cap = 1024, .draft_rows_cap = 32 };
+    }
+    const p64_u = planPrefillMany(&c64_u, 512, 16384, 64, requireInlineHc4For(true, true, true)).?;
+    try t.expectEqual(@as(usize, 2880), p64_u.total_rows);
+    try t.expectEqual(@as(usize, 2880), p64_u.shared_stream_rows);
+
+    // Sub-range, single-row, out-of-bounds, and cleared SharedHc4 safety checks.
+    const sh_last: SharedHc4 = .{ .ptr = ps_base + 2835 * @as(u64, row_bytes), .start = 15, .rows = 45 };
+    const sub = resolveSharedHc4(sh_last, 20, 10, row_bytes).?;
+    try t.expectEqual(sh_last.ptr, sub.buffer);
+    try t.expectEqual(@as(u64, 5) * row_bytes, sub.byte_offset);
+    try t.expectEqual(@as(u64, 20), sub.start);
+    try t.expectEqual(@as(u32, 10), sub.rows);
+    const single_mid = resolveSharedHc4(sh_last, 15, 1, row_bytes).?;
+    try t.expectEqual(@as(u64, 0), single_mid.byte_offset);
+    try t.expect(resolveSharedHc4(sh_last, 14, 1, row_bytes) == null);
+    try t.expect(resolveSharedHc4(sh_last, 15, 46, row_bytes) == null);
+    try t.expect(resolveSharedHc4(sh_last, 60, 1, row_bytes) == null);
+    try t.expect(resolveSharedHc4(.{}, 15, 45, row_bytes) == null);
 }

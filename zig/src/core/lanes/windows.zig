@@ -324,11 +324,18 @@ pub const AdaptiveDepthPolicy = struct {
     }
 
     pub fn depthCapFor(self: AdaptiveDepthPolicy, cfg: *const @import("config.zig").Config, live: usize) u32 {
+        return self.depthCapForWith(cfg, live, depth.c32DepthOverride(live));
+    }
+
+    pub fn depthCapForWith(self: AdaptiveDepthPolicy, cfg: *const @import("config.zig").Config, live: usize, c32_override: ?u32) u32 {
+        if (live >= depth.v162_c32_min_live and live <= depth.v162_c32_max_live) {
+            if (c32_override) |ov| if (ov > 0) return @min(ov, cfg.most_drafts);
+        }
         if (!self.enabled or live <= 1) {
-            const ladder_cap = cfg.sharedCapFor(live);
+            const ladder_cap = cfg.sharedCapForWith(live, null);
             return if (ladder_cap > 0) @min(ladder_cap, cfg.most_drafts) else cfg.most_drafts;
         }
-        const base_c64_raw = cfg.sharedCapFor(64);
+        const base_c64_raw = cfg.sharedCapForWith(64, null);
         const c64_d: u32 = if (self.d64 > 0)
             self.d64
         else if (base_c64_raw > 0)

@@ -661,9 +661,10 @@ pub fn useUniformDepth(mode: lanes_draft.HybridMode, uniform_min_b: usize, b_cnt
     return mode == .batched_dspark and uniform_min_b > 0 and b_cnt >= uniform_min_b;
 }
 
-// ---- V16.1 Batched Prefill Absorb Policy (TF_THOR_V161_PREFILL_MANY=1) -------------------------
+// ---- V16.1 / V16.2 Batched Prefill Absorb Policy (TF_THOR_V161_PREFILL_MANY=1 / TF_THOR_V162_PREFILL_MANY=1) ---
 
 pub const v161_prefill_many_env = "TF_THOR_V161_PREFILL_MANY";
+pub const v162_prefill_many_env = "TF_THOR_V162_PREFILL_MANY";
 
 pub fn parseV161PrefillMany(raw: ?[]const u8) bool {
     const s = raw orelse return false;
@@ -671,9 +672,18 @@ pub fn parseV161PrefillMany(raw: ?[]const u8) bool {
     return std.mem.eql(u8, t, "1") or std.ascii.eqlIgnoreCase(t, "true") or std.ascii.eqlIgnoreCase(t, "on");
 }
 
-fn v161PrefillManyEnabled() bool {
-    const raw = if (std.c.getenv(v161_prefill_many_env)) |v| std.mem.span(v) else null;
+pub fn parseV162PrefillMany(raw: ?[]const u8) bool {
     return parseV161PrefillMany(raw);
+}
+
+pub fn prefillManyActiveFor(v161_raw: ?[]const u8, v162_raw: ?[]const u8) bool {
+    return parseV161PrefillMany(v161_raw) or parseV162PrefillMany(v162_raw);
+}
+
+fn prefillManyEnabled() bool {
+    const v161 = if (std.c.getenv(v161_prefill_many_env)) |v| std.mem.span(v) else null;
+    const v162 = if (std.c.getenv(v162_prefill_many_env)) |v| std.mem.span(v) else null;
+    return prefillManyActiveFor(v161, v162);
 }
 
 pub const AbsorbDispatch = enum(u8) {
@@ -3609,7 +3619,7 @@ pub const DSpark16 = struct {
             }
         }
         const dispatch = planAbsorbDispatch(
-            v161PrefillManyEnabled(),
+            prefillManyEnabled(),
             self.mode,
             self.bk != null,
             self.mtp_head != null and self.mtp_glue != null,
@@ -4842,4 +4852,26 @@ test "V16.1 DSpark16 batched prefill absorb dispatch and holdBatch chunking > ma
     try t.expectEqual(@as(usize, 1), p65.single_calls);
     try t.expectEqual(@as(usize, 64), p65.max_slice);
     try t.expectEqual(@as(usize, 65), p65.total);
+}
+
+test "V16.2 DSpark16 prefill absorb env gating and C32/C64 batched absorb staging headroom" {
+    const t = std.testing;
+    try t.expect(!parseV162PrefillMany(null));
+    try t.expect(!parseV162PrefillMany("0"));
+    try t.expect(parseV162PrefillMany("1"));
+    try t.expect(parseV162PrefillMany("true"));
+    try t.expect(!prefillManyActiveFor(null, null));
+    try t.expect(prefillManyActiveFor("1", null));
+    try t.expect(prefillManyActiveFor(null, "1"));
+
+    // C32 (32 streams) and C64 (64 streams) route to batched_dspark / skip_dspark_mtp_only under V16.2.
+    try t.expectEqual(AbsorbDispatch.batched_dspark, planAbsorbDispatch(prefillManyActiveFor(null, "1"), .batched_dspark, true, false, 0, 32, true));
+    try t.expectEqual(AbsorbDispatch.batched_dspark, planAbsorbDispatch(prefillManyActiveFor(null, "1"), .batched_dspark, true, false, 0, 64, true));
+    try t.expectEqual(AbsorbDispatch.skip_dspark_mtp_only, planAbsorbDispatch(prefillManyActiveFor(null, "1"), .hybrid_mtp, true, true, 4, 32, true));
+    try t.expectEqual(AbsorbDispatch.skip_dspark_mtp_only, planAbsorbDispatch(prefillManyActiveFor(null, "1"), .hybrid_mtp, true, true, 4, 64, true));
+    try t.expectEqual(AbsorbDispatch.serial, planAbsorbDispatch(prefillManyActiveFor(null, null), .batched_dspark, true, false, 0, 64, true));
+
+    // Pinned absorb metadata fits strictly below hold staging region for 512-row tiles (C32: 3 tiles, C64: 6 tiles).
+    try t.expect(batch_absorb_tile * @sizeOf(DsparkAbsorbRow) <= batch_pin_hold_off);
+    try t.expect(batch_absorb_tile <= mx8_max_act_m);
 }

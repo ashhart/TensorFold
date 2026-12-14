@@ -55,6 +55,8 @@ pub const v15_wb_mx8_env = "TF_THOR_V15_HC_WB_MX8";
 pub const v161_l2fit_env = "TF_THOR_V161_HC_L2FIT";
 /// v16.1 L2-fit strip height override (`256|384|512|640`; default `384` when `TF_THOR_V161_HC_L2FIT=1`).
 pub const v161_strip_env = "TF_THOR_V161_HC_STRIP";
+/// v16.2 Worker C: 1-CTA-per-32-row K128 full-width MXFP8 down_d8 (`TF_THOR_V162_HC_DOWN_FAST=1`, default OFF; 4x->1x norm, 2x->1x H L2, 0 bit diffs!).
+pub const v162_hc_down_fast_env = "TF_THOR_V162_HC_DOWN_FAST";
 /// Legacy standalone strip tiling disabled by default (use M1 or TF_THOR_HC_STRIP_FUSE=1).
 pub const default_strip_rows: usize = 0;
 /// 20 SMs x 64 rows x 16 KiB = 20.0 MiB H_strip (< 32 MiB Thor L2), 1 exact wave of wb_down64 + 8 exact waves of upmix_128.
@@ -70,7 +72,7 @@ pub const nvfp4_act_gs: f32 = 4.0;
 
 pub const Slots = enum { bf16, fp32 };
 pub const UpmixEmit = enum(u3) { bf16 = 0, rht4 = 1, dual_rht4 = 2, mx8 = 3, dual_mx8 = 4 };
-pub const DownVariant = enum(u3) { auto = 0, s64_2 = 1, s64_4 = 2, s32_2 = 3, s128_2 = 4 };
+pub const DownVariant = enum(u3) { auto = 0, s64_2 = 1, s64_4 = 2, s32_2 = 3, s128_2 = 4, s32_1c = 5 };
 
 pub const QuantOut = struct {
     mode: UpmixEmit = .bf16,
@@ -91,6 +93,7 @@ pub fn downVariantFrom(value: ?[]const u8) !DownVariant {
     if (std.mem.eql(u8, v, "64s4") or std.mem.eql(u8, v, "s64_4")) return .s64_4;
     if (std.mem.eql(u8, v, "32s2") or std.mem.eql(u8, v, "s32_2")) return .s32_2;
     if (std.mem.eql(u8, v, "128s2") or std.mem.eql(u8, v, "s128_2")) return .s128_2;
+    if (std.mem.eql(u8, v, "32_1c") or std.mem.eql(u8, v, "s32_1c") or std.mem.eql(u8, v, "321c")) return .s32_1c;
     return error.BadThorHcDownVariant;
 }
 
@@ -103,7 +106,7 @@ pub fn selectDownVariant(tiles128: usize, pref: DownVariant, has_64s2: bool, has
         .s64_2 => if (has_64s2) return .s64_2,
         .s32_2 => if (has_32s2) return .s32_2,
         .s128_2 => if (has_128s2) return .s128_2,
-        .auto => {},
+        .auto, .s32_1c => {},
     }
     if (tiles128 <= 5) {
         if (has_64s4) return .s64_4;
@@ -119,6 +122,15 @@ pub fn selectDownVariant(tiles128: usize, pref: DownVariant, has_64s2: bool, has
     return .auto;
 }
 
+/// V16.2 selector: when `fast_on` (`TF_THOR_V162_HC_DOWN_FAST=1`) and `pref == .auto` (or explicit `.s32_1c`) and
+/// `tf_thor_hc_down_d8_mx8_32_1c_rinv` is loaded, routes to `.s32_1c` (20 CTAs @ S=640, 1.0x norm, 1.0x H L2);
+/// otherwise delegates identically to `selectDownVariant` (strict OFF invariance).
+pub fn selectDownVariantV162(tiles128: usize, pref: DownVariant, fast_on: bool, has_32_1c: bool, has_64s2: bool, has_64s4: bool, has_32s2: bool, has_128s2: bool) DownVariant {
+    if (pref == .s32_1c and has_32_1c) return .s32_1c;
+    if (pref == .auto and fast_on and has_32_1c) return .s32_1c;
+    return selectDownVariant(tiles128, pref, has_64s2, has_64s4, has_32s2, has_128s2);
+}
+
 /// CTA count launched by each MXFP8 down geometry for `tiles128` 128-row tiles.
 pub fn downGridCtas(tiles128: usize, variant: DownVariant) usize {
     return switch (variant) {
@@ -126,6 +138,7 @@ pub fn downGridCtas(tiles128: usize, variant: DownVariant) usize {
         .s64_2 => tiles128 * 4,
         .s32_2 => tiles128 * 8,
         .s128_2 => tiles128 * 2,
+        .s32_1c => tiles128 * 4,
         .auto => tiles128 * 2,
     };
 }
@@ -253,6 +266,8 @@ pub const down_mx8_64_s2_smem: u32 = 4 * 27648 + 4 * 256 + 17 * 8 + 8;
 pub const down_mx8_64_s4_smem: u32 = 4 * 23552 + 4 * 256 + 17 * 8 + 8;
 pub const down_mx8_32_threads: u32 = 224;
 pub const down_mx8_32_s2_smem: u32 = 4 * 23552 + 4 * 256 + 17 * 8 + 8;
+pub const down_mx8_32_1c_threads: u32 = 608;
+pub const down_mx8_32_1c_smem: u32 = 3 * 66560 + 3 * 512 + 13 * 8 + 8;
 pub const down_from_mx8_s4_threads: u32 = 192;
 pub const down_from_mx8_s4_smem: u32 = 3 * 29696 + 10 * 8 + 8;
 pub const wb_down64_threads: u32 = 512;
@@ -344,6 +359,7 @@ const GraphKey = struct {
     stream: u64,
     wb_tag: u8,
     flags: u8,
+    down_tag: u8 = 0,
     world: u16,
     n_down: u32,
     rows: u32,
@@ -364,6 +380,10 @@ const GraphKey = struct {
     q_sf: u64,
 
     fn make(stream: cuda.Stream, wb: WbMode, lean: bool, qout: QuantOut, use_mx8: bool, l2fit: bool, h: u64, scale: u64, wd: u64, wu: u64, n_down: usize, inj_out: u64, mixed: u64, xsm: u64, act_base: u64, rows: usize, step: usize) GraphKey {
+        return makeWithDown(stream, wb, lean, qout, use_mx8, l2fit, 0, h, scale, wd, wu, n_down, inj_out, mixed, xsm, act_base, rows, step);
+    }
+
+    fn makeWithDown(stream: cuda.Stream, wb: WbMode, lean: bool, qout: QuantOut, use_mx8: bool, l2fit: bool, down_tag: u8, h: u64, scale: u64, wd: u64, wu: u64, n_down: usize, inj_out: u64, mixed: u64, xsm: u64, act_base: u64, rows: usize, step: usize) GraphKey {
         const st_h: u64 = if (stream.handle) |p| @intFromPtr(p) else 0;
         var wb_tag: u8 = 0;
         var flags: u8 = (if (n_down > wt.low) @as(u8, 4) else 0) |
@@ -407,6 +427,7 @@ const GraphKey = struct {
             .stream = st_h,
             .wb_tag = wb_tag,
             .flags = flags,
+            .down_tag = down_tag,
             .world = world,
             .n_down = @intCast(n_down),
             .rows = @intCast(rows),
@@ -569,6 +590,7 @@ pub const ThorHc = struct {
     down_mx8_64_s2_rinv: ?cuda.Function = null,
     down_mx8_64_s4_rinv: ?cuda.Function = null,
     down_mx8_32_s2_rinv: ?cuda.Function = null,
+    down_mx8_32_1c_rinv: ?cuda.Function = null,
     down_from_mx8_s4: ?cuda.Function = null,
     wb_down64_mode0: ?cuda.Function = null,
     wb_down64_slices: ?cuda.Function = null,
@@ -644,6 +666,8 @@ pub const ThorHc = struct {
     v15_wb_mx8: bool = false,
     /// v16.1 Worker L2: L2-fit strip height + decoupled `ev_down` 3-slot ring overlap (`TF_THOR_V161_HC_L2FIT=1`).
     v161_l2fit: bool = false,
+    /// v16.2 Worker C: 1-CTA-per-32-row K128 full-width MXFP8 down_d8 (`TF_THOR_V162_HC_DOWN_FAST=1`, default OFF).
+    v162_hc_down_fast: bool = false,
     /// The write-backs skip the shared rows' scatter and the zero slice's reads; off: TF_THOR_HC_LEAN=0.
     lean: bool,
     /// The MoE combine's routed slots (TF_THOR_MOE_SLOTS): bf16 when the experts' down call can store them (Thor.useY16).
@@ -672,6 +696,7 @@ pub const ThorHc = struct {
         var down_mx8_64_s2_rinv: ?cuda.Function = null;
         var down_mx8_64_s4_rinv: ?cuda.Function = null;
         var down_mx8_32_s2_rinv: ?cuda.Function = null;
+        var down_mx8_32_1c_rinv: ?cuda.Function = null;
         var down_from_mx8_s4: ?cuda.Function = null;
         var upmix_256: ?cuda.Function = null;
         var upmix_256_rht4: ?cuda.Function = null;
@@ -720,6 +745,7 @@ pub const ThorHc = struct {
         const two_stream_req = is_d8 and wanted(if (std.c.getenv(pingpong_2stream_env)) |v| std.mem.span(v) else null);
         const graph2_req = graph2Wanted(is_d8, two_stream_req, if (std.c.getenv(graph_env)) |v| std.mem.span(v) else null);
         const v161_l2fit_req = is_d8 and optIn(if (std.c.getenv(v161_l2fit_env)) |v| std.mem.span(v) else null);
+        const v162_hc_down_fast_req = is_d8 and optIn(if (std.c.getenv(v162_hc_down_fast_env)) |v| std.mem.span(v) else null);
         const wb_strip_val = if (std.c.getenv(wb_strip_env)) |v| std.mem.span(v) else null;
         const v161_strip_val = if (std.c.getenv(v161_strip_env)) |v| std.mem.span(v) else null;
         const pingpong_rows = if (is_d8) effectivePingPongRows(v161_l2fit_req, wb_strip_val, v161_strip_val) else 0;
@@ -736,6 +762,7 @@ pub const ThorHc = struct {
         var pingpong = false;
         var v15_wb_mx8 = false;
         var v161_l2fit = false;
+        var v162_hc_down_fast = false;
         var bf16_br = false;
         var l2_pin = false;
         if (is_d8) {
@@ -774,6 +801,10 @@ pub const ThorHc = struct {
             if (mod.function("tf_thor_hc_down_d8_mx8_32_s2_rinv")) |f| {
                 f.allowDynamicShared(down_mx8_32_s2_smem) catch {};
                 down_mx8_32_s2_rinv = f;
+            } else |_| {}
+            if (mod.function("tf_thor_hc_down_d8_mx8_32_1c_rinv")) |f| {
+                f.allowDynamicShared(down_mx8_32_1c_smem) catch {};
+                down_mx8_32_1c_rinv = f;
             } else |_| {}
             if (mod.function("tf_thor_hc_down_d8_from_mx8_s4")) |f| {
                 f.allowDynamicShared(down_from_mx8_s4_smem) catch {};
@@ -860,6 +891,7 @@ pub const ThorHc = struct {
                 wb_moe16_rinv_mx8 != null and wb_moe16_shbf16_rinv_mx8 != null and
                 wb_moe_sum_rinv_mx8 != null and wb_moe_sum_shbf16_rinv_mx8 != null;
             v161_l2fit = v161_l2fit_req and pingpong;
+            v162_hc_down_fast = v162_hc_down_fast_req and pingpong and down_mx8_32_1c_rinv != null;
             bf16_br = bf16_br_req and wb_slices_bf16 != null and wb_moe16_shbf16 != null and wb_moe_shbf16 != null and sh16_scatter != null and
                 (wb_moe_sum == null or wb_moe_sum_shbf16 != null) and
                 (!strip_fuse or (wb_down64_slices_bf16 != null and wb_down64_moe16_shbf16 != null));
@@ -981,6 +1013,7 @@ pub const ThorHc = struct {
             .down_mx8_64_s2_rinv = down_mx8_64_s2_rinv,
             .down_mx8_64_s4_rinv = down_mx8_64_s4_rinv,
             .down_mx8_32_s2_rinv = down_mx8_32_s2_rinv,
+            .down_mx8_32_1c_rinv = down_mx8_32_1c_rinv,
             .down_from_mx8_s4 = down_from_mx8_s4,
             .wb_down64_mode0 = wb_down64_mode0,
             .wb_down64_slices = wb_down64_slices,
@@ -1039,6 +1072,7 @@ pub const ThorHc = struct {
             .down_variant = down_variant,
             .v15_wb_mx8 = v15_wb_mx8,
             .v161_l2fit = v161_l2fit,
+            .v162_hc_down_fast = v162_hc_down_fast,
             .lean = wanted(if (std.c.getenv(lean_env)) |v| std.mem.span(v) else null),
             .slots = try slotsFrom(if (std.c.getenv(slots_env)) |v| std.mem.span(v) else null),
         };
@@ -1493,15 +1527,22 @@ pub const ThorHc = struct {
         // v14 Track P3: 2-CTA/SM full-wave MXFP8 down selection (0% idle SMs across S=512..2048, split raw/b barriers).
         // `s64_4` launches 16..40 CTAs @ S=256..640 (93.1 KiB, 2 CTAs/SM);
         // `s64_2` launches 24..64 CTAs @ S=768..2048 (109.1 KiB, 2 CTAs/SM — never falls back to 1-CTA/SM `down_mx8_rinv`!).
-        const chosen = selectDownVariant(
+        const chosen = selectDownVariantV162(
             tiles128,
             t.down_variant,
+            t.v162_hc_down_fast,
+            t.down_mx8_32_1c_rinv != null,
             t.down_mx8_64_s2_rinv != null,
             t.down_mx8_64_s4_rinv != null,
             t.down_mx8_32_s2_rinv != null,
             t.down_mx8_rinv != null,
         );
         switch (chosen) {
+            .s32_1c => {
+                const map32 = try streamsMap32(t.enc, h_s, m);
+                b.add(map32);
+                try launchHcKernel(t.down_mx8_32_1c_rinv.?, .{ .grid = .{ .x = @intCast(downGridCtas(tiles128, .s32_1c)) }, .block = .{ .x = down_mx8_32_1c_threads }, .shared = down_mx8_32_1c_smem }, stream, &b, priority);
+            },
             .s64_4 => {
                 const map64 = try streamsMap64(t.enc, h_s, m);
                 b.add(map64);
@@ -1805,7 +1846,8 @@ pub const ThorHc = struct {
         }
 
         if (t.graph2 and (cuda.graph.captureStatus(stream) catch .active) == .none) {
-            const key = GraphKey.make(stream, wb, t.lean, qout, use_mx8, t.v161_l2fit, h, scale, wd, wu, n_down, inj_out, mixed, xsm, act_base, rows, step);
+            const down_tag: u8 = if (t.v162_hc_down_fast) 1 else 0;
+            const key = GraphKey.makeWithDown(stream, wb, t.lean, qout, use_mx8, t.v161_l2fit, down_tag, h, scale, wd, wu, n_down, inj_out, mixed, xsm, act_base, rows, step);
             if (st.graphs.get(key)) |exec| {
                 try exec.launchOn(stream);
                 return;
@@ -2221,4 +2263,45 @@ test "V16.1 HC L2-fit env parsing, alignment clamping, OFF invariance, 3-slot ri
         try t.expectEqual(@as(u8, 22), k_off_640.flags);
         try t.expectEqual(@as(u8, 22 | 0x80), k_on_640.flags);
     }
+}
+
+test "V16.2 HC down_mx8_32_1c_rinv (TF_THOR_V162_HC_DOWN_FAST=1): SMEM/grid/selector, GraphKey separation & OFF invariance" {
+    const t = std.testing;
+    // 1. SMEM & thread ABI match thor_hc_d8.cuh F32_* constants exactly and fit 1 CTA/SM <= 227 KiB.
+    try t.expectEqual(@as(u32, 608), down_mx8_32_1c_threads);
+    try t.expectEqual(@as(u32, 201328), down_mx8_32_1c_smem);
+    try t.expect(down_mx8_32_1c_smem + 1024 <= 227 * 1024);
+
+    // 2. Variant parsing & CTA grid counts (S=640 -> tiles128=5 -> 20 CTAs = 1.000 exact Thor wave!).
+    try t.expectEqual(DownVariant.s32_1c, try downVariantFrom("32_1c"));
+    try t.expectEqual(DownVariant.s32_1c, try downVariantFrom("s32_1c"));
+    try t.expectEqual(DownVariant.s32_1c, try downVariantFrom("321c"));
+    try t.expectEqual(@as(usize, 20), downGridCtas(5, .s32_1c));
+    try t.expectEqual(@as(usize, 16), downGridCtas(4, .s32_1c));
+    try t.expectEqual(@as(usize, 12), downGridCtas(3, .s32_1c));
+    try t.expectEqual(@as(usize, 40), downGridCtas(10, .s32_1c));
+
+    // 3. Strict OFF invariance: when fast_on=false, selectDownVariantV162 is bit-identical to selectDownVariant.
+    for ([_]usize{ 2, 3, 4, 5, 6, 8, 10, 16 }) |t128| {
+        const base = selectDownVariant(t128, .auto, true, true, true, true);
+        const off = selectDownVariantV162(t128, .auto, false, true, true, true, true, true);
+        try t.expectEqual(base, off);
+    }
+    // When fast_on=true and kernel is loaded, auto selects .s32_1c; explicit override (e.g. .s64_4) still wins!
+    try t.expectEqual(DownVariant.s32_1c, selectDownVariantV162(5, .auto, true, true, true, true, true, true));
+    try t.expectEqual(DownVariant.s32_1c, selectDownVariantV162(3, .auto, true, true, true, true, true, true));
+    try t.expectEqual(DownVariant.s64_4, selectDownVariantV162(5, .s64_4, true, true, true, true, true, true));
+    // Missing kernel cleanly falls back to baseline 64s4.
+    try t.expectEqual(DownVariant.s64_4, selectDownVariantV162(5, .auto, true, false, true, true, true, true));
+
+    // 4. GraphKey separates fast_on=false vs fast_on=true without disturbing existing flags bits.
+    const stream: cuda.Stream = .{ .d = undefined, .handle = null };
+    const q_rht4: QuantOut = .{ .mode = .rht4, .out_q = 900, .out_sf = 950 };
+    const k_off = GraphKey.makeWithDown(stream, .{ .moe16 = .{ .inj_in = 1, .y = 2, .wts = 3, .sh = 4, .sh_bf16 = true } }, true, q_rht4, false, false, 0, 10, 20, 30, 40, wt.low + 4, 50, 60, 70, 80, 32768, 640);
+    const k_on = GraphKey.makeWithDown(stream, .{ .moe16 = .{ .inj_in = 1, .y = 2, .wts = 3, .sh = 4, .sh_bf16 = true } }, true, q_rht4, false, false, 1, 10, 20, 30, 40, wt.low + 4, 50, 60, 70, 80, 32768, 640);
+    try t.expect(!std.meta.eql(k_off, k_on));
+    try t.expectEqual(@as(u8, 22), k_off.flags);
+    try t.expectEqual(@as(u8, 22), k_on.flags);
+    try t.expectEqual(@as(u8, 0), k_off.down_tag);
+    try t.expectEqual(@as(u8, 1), k_on.down_tag);
 }

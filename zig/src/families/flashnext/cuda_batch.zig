@@ -93,18 +93,28 @@ pub fn route20CtaGridX(rows: usize, sms: usize) usize {
     return @min(rows, waves * s);
 }
 
-/// V16.1: Standalone batched multi-lane prompt intake (`TF_THOR_V161_PREFILL_MANY=1`, default OFF).
+/// V16.1 / V16.2: Standalone batched multi-lane prompt intake (`TF_THOR_V161_PREFILL_MANY=1` or `TF_THOR_V162_PREFILL_MANY=1`, default OFF).
 /// Enables grouped 64-lane NVFP4 attention (`n > att_rows` or `l.rows > 64`) inside `prefill_last` passes.
 pub const v161_prefill_many_env = "TF_THOR_V161_PREFILL_MANY";
+pub const v162_prefill_many_env = "TF_THOR_V162_PREFILL_MANY";
 
 pub fn v161PrefillManyEnabledFor(v: ?[]const u8) bool {
     const s = v orelse return false;
     return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
 }
 
-fn v161PrefillManyEnabled() bool {
-    const v = if (std.c.getenv(v161_prefill_many_env)) |p| std.mem.span(p) else null;
+pub fn v162PrefillManyEnabledFor(v: ?[]const u8) bool {
     return v161PrefillManyEnabledFor(v);
+}
+
+pub fn prefillManyGroupedAttnEnabledFor(v161_v: ?[]const u8, v162_v: ?[]const u8) bool {
+    return v161PrefillManyEnabledFor(v161_v) or v162PrefillManyEnabledFor(v162_v);
+}
+
+fn prefillManyGroupedAttnEnabled() bool {
+    const v161 = if (std.c.getenv(v161_prefill_many_env)) |p| std.mem.span(p) else null;
+    const v162 = if (std.c.getenv(v162_prefill_many_env)) |p| std.mem.span(p) else null;
+    return prefillManyGroupedAttnEnabledFor(v161, v162);
 }
 
 pub const Attn64Group = struct {
@@ -1071,7 +1081,7 @@ pub fn Pass(comptime Tri: type) type {
             self.attn_rlane_off = 0;
             if (self.lanes_attn) {
                 try batch_lanes.stageAttn(self);
-            } else if (self.prefill_last and v161PrefillManyEnabled()) {
+            } else if (self.prefill_last and prefillManyGroupedAttnEnabled()) {
                 try self.tryStageAttn64Grouped(n);
             }
             s.lanes_dev_gdn_ok = false;
@@ -1412,4 +1422,53 @@ test "V16.1 grouped attn64 planner and disjoint lanes_dev RLANE layout across C6
     }
     // Past lanes_dev headroom (~8,064 rows at B=64) returns null cleanly -> safe serial fallback, 0 overflow.
     try t.expect(attn64GroupedRlaneOff(10000, 64) == null);
+}
+
+test "V16.2 grouped attn64 planning and lanes_dev layout for C32 (32x45=1440) and C64 (64x45=2880)" {
+    const t = std.testing;
+    try t.expect(!v162PrefillManyEnabledFor(null));
+    try t.expect(!v162PrefillManyEnabledFor("0"));
+    try t.expect(v162PrefillManyEnabledFor("1"));
+    try t.expect(v162PrefillManyEnabledFor("true"));
+    try t.expect(!prefillManyGroupedAttnEnabledFor(null, null));
+    try t.expect(prefillManyGroupedAttnEnabledFor("1", null));
+    try t.expect(prefillManyGroupedAttnEnabledFor(null, "1"));
+
+    const wg = @import("cuda_window_graph.zig");
+
+    // 1. C32 (32 x 45 = 1,440 rows): packs into exactly 3 batched groups (11*45=495, 11*45=495, 10*45=450 <= 512).
+    const c32_rows: [32]usize = @splat(45);
+    const p32 = planAttn64Groups(&c32_rows, att_rows).?;
+    try t.expectEqual(@as(usize, 1440), p32.total_rows);
+    try t.expectEqual(@as(usize, 3), p32.count);
+    try t.expectEqual(@as(u32, 495), p32.groups[0].rows);
+    try t.expectEqual(@as(u32, 495), p32.groups[1].rows);
+    try t.expectEqual(@as(u32, 450), p32.groups[2].rows);
+    const ple32 = wg.PleLanesMetaLayout.compute(1440, 32).?;
+    const rlane32 = attn64GroupedRlaneOff(1440, 32).?;
+    try t.expectEqual(@as(usize, 0), rlane32 % 16);
+    try t.expect(rlane32 >= ple32.end_off);
+    try t.expect(rlane32 + 1440 * @sizeOf(i32) <= parts.lanes_dev_bytes);
+
+    // 2. C64 (64 x 45 = 2,880 rows): packs into exactly 6 batched groups (5x495 + 1x405 <= 512, vs 64 serial!).
+    const c64_rows: [64]usize = @splat(45);
+    const p64 = planAttn64Groups(&c64_rows, att_rows).?;
+    try t.expectEqual(@as(usize, 2880), p64.total_rows);
+    try t.expectEqual(@as(usize, 6), p64.count);
+    var sum_l: usize = 0;
+    var sum_r: usize = 0;
+    for (p64.groups[0..p64.count]) |g| {
+        try t.expectEqual(sum_l, @as(usize, g.lane0));
+        try t.expectEqual(sum_r, @as(usize, g.row0));
+        try t.expect(g.rows >= 1 and g.rows <= att_rows);
+        sum_l += g.lane_n;
+        sum_r += g.rows;
+    }
+    try t.expectEqual(@as(usize, 64), sum_l);
+    try t.expectEqual(@as(usize, 2880), sum_r);
+    const ple64 = wg.PleLanesMetaLayout.compute(2880, 64).?;
+    const rlane64 = attn64GroupedRlaneOff(2880, 64).?;
+    try t.expectEqual(@as(usize, 0), rlane64 % 16);
+    try t.expect(rlane64 >= ple64.end_off);
+    try t.expect(rlane64 + 2880 * @sizeOf(i32) <= parts.lanes_dev_bytes);
 }

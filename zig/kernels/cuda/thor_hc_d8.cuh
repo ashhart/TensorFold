@@ -157,6 +157,33 @@ static_assert(NKB == S * PERS && (PERS % M64S2_STAGES) == 0 && (PERS % M64S4_STA
                   (PERS % M32S2_STAGES) == 0,
               "d8 stream block count must divide evenly by stage count");
 
+// V16.2 1-CTA-per-32-row K128 Full-Width MXFP8 down_d8 (BM32=32 rows, ALL 256+16 cols, K_STAGE=128, 3 stages, 19 warps).
+// Launches Grid=(tiles128 * 4, 1, 1): 20 CTAs @ S=640 (1.000 exact 1/SM wave, ZERO cluster sync overhead!).
+// Cuts redundant BF16->MXFP8 normalizer compute 4x -> 1x and H L2 TMA traffic 2x -> 1x vs 64s4 while holding 16 active
+// 0-bank-conflict normalizer warps/SM, HALF the barriers/fences (64 K128 stages), 1 contiguous 40,960 B WT bulk_g2s,
+// full N=128 tcgen05 MMA, 0 B spills, and 0 bit diffs vs down_mx8_64_s4_rinv!
+constexpr int F32_KST = 128;                                           // 128 inputs/stage = 2 x BK (4 K32-steps)
+constexpr int F32_NK128 = W / F32_KST;                                 // 64 K128 stages across W=8192
+constexpr int F32_PERS128 = D / F32_KST;                               // 16 K128 stages per stream (exact!)
+constexpr int F32_RAW_E = 0;                                           //  4,096 B (32 x 64 BF16 TMA box, kb_even, 1024B aligned)
+constexpr int F32_RAW_O = BM32 * BK * 2;                               //  4,096 B (32 x 64 BF16 TMA box, kb_odd,  1024B aligned)
+constexpr int F32_A_E = F32_RAW_O + BM32 * BK * 2;                     //  8,192 B (128 x 64 E4M3; rows 32..127 zeroed once!)
+constexpr int F32_A_O = F32_A_E + BM * BK;                             //  8,192 B (128 x 64 E4M3; rows 32..127 zeroed once!)
+constexpr int F32_SFA_E = F32_A_O + BM * BK;                           //    512 B (1 SfAtom; pre-filled 127u once!)
+constexpr int F32_SFA_O = F32_SFA_E + M8_SF_BYTES;                     //    512 B (1 SfAtom; pre-filled 127u once!)
+constexpr int F32_B = F32_SFA_O + M8_SF_BYTES;                         // 40,960 B (4 x M8_TILE: [kb_even,0|1][kb_odd,0|1])
+constexpr int F32_STG = (F32_B + 4 * M8_TILE + 1023) & ~1023;          // 66,560 B (65.0 KiB, 1024B aligned)
+constexpr int F32_STAGES = 3;
+constexpr int F32_SC = F32_STAGES * F32_STG;                           // 199,680 B
+constexpr int F32_SC_BLK = 2 * SC_BLK;                                 //    512 B (128 FP32 norm scales per K128 stage)
+constexpr int F32_BAR = F32_SC + F32_STAGES * F32_SC_BLK;              // 201,216 B (13 barriers + 8B TMEM slot)
+constexpr int F32_SMEM = F32_BAR + (4 * F32_STAGES + 1) * 8 + 8;       // 201,328 B (196.6 KiB <= 227 KiB)
+constexpr int F32_THREADS = 608;                                       // epilogue 0, 16-warp norm 1..16, TMA 17, MMA 18
+static_assert(F32_RAW_E % 1024 == 0 && F32_RAW_O % 1024 == 0 && F32_STG % 1024 == 0,
+              "d8 f32_1c raw boxes and stage must be 1024B aligned");
+static_assert(F32_SMEM == 201328 && F32_SMEM + 1024 <= 227 * 1024, "one d8 f32_1c down CTA per SM");
+static_assert(F32_NK128 == S * F32_PERS128, "d8 f32_1c K128 stages divide streams evenly");
+
 // V15-P2b: Direct-MXFP8 down_d8 (__cluster_dims__(2,1,1), BM=128 rows, N=64 cols/CTA, K_STAGE=128, 3 stages, 0 norm warps!).
 // Consumes L2-hot H_MX8 [M, 8192] (5.00 MiB/strip) + H_SF [tiles128, 64, 512 B] (160 KiB/strip) emitted directly inside
 // wb_*_rinv_mx8_d8, eliminating 100% of software BF16->MXFP8 norm+quant and reducing H reads 4x -> 1x!
@@ -2359,6 +2386,266 @@ __device__ __forceinline__ void down_from_mx8_s4_impl(const uint8_t* __restrict_
 #endif
 }
 
+// V16.2: 1-CTA-per-32-row K128 Full-Width (256+16 cols) MXFP8 down_d8 (0 bit diffs vs down_mx8_64_s4_rinv, 0 B spills!).
+// Launches Grid=(tiles128 * 4, 1, 1): 20 CTAs @ S=640 (1.000 exact 1/SM wave, 0 cluster sync), 1.0x normalizer compute
+// (4x less work than 64s4!), 1.0x H L2 TMA reads (2x less than 64s4!), 16 active 0-bank-conflict normalizer warps/SM,
+// 64 K128 stages (half the barriers/fences), single contiguous 40,960 B WT bulk_g2s, and full N=128 tcgen05 MMA!
+__device__ __forceinline__ void down_mx8_32_1c_impl(const __nv_bfloat16* __restrict__ H,
+                                                    const float4* __restrict__ RINV_IN,
+                                                    const float* __restrict__ SCALE, const uint8_t* __restrict__ WT,
+                                                    uint4* __restrict__ ACT, __nv_bfloat16* __restrict__ INJ, int M,
+                                                    int N, const CUtensorMap* tmh32) {
+#if TF_TH_TC
+  (void)H;
+  const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+  const int rt_32 = blockIdx.x, m0 = rt_32 * BM32;
+  if (m0 >= M) {
+    // Trailing 32-row quarter-tile (m0 >= M): cleanly zero all 256 ACT cols (1,024 uint4s) without touching TMEM/TMA/INJ!
+    const int rt_128 = rt_32 >> 2;
+    const int r_off = (rt_32 & 3) << 5;
+    for (int idx = tid; idx < UKB * 8 * BM32; idx += F32_THREADS) {
+      const int kb_up = idx >> 8;
+      const int kg = (idx >> 5) & 7;
+      const int r_128 = r_off + (idx & 31);
+      ACT[(long long)(rt_128 * UKB + kb_up) * (ACT_BLK / 16) + (long long)kg * BM + r_128] =
+          make_uint4(0u, 0u, 0u, 0u);
+    }
+    return;
+  }
+  extern __shared__ __align__(1024) unsigned char sm[];
+  const uint32_t base = su32(sm);
+  const uint32_t raw_ready = base + F32_BAR;
+  const uint32_t b_ready = raw_ready + 8 * F32_STAGES;
+  const uint32_t aready = b_ready + 8 * F32_STAGES;
+  const uint32_t empty = aready + 8 * F32_STAGES;
+  const uint32_t accf = empty + 8 * F32_STAGES;
+  uint32_t* slot = reinterpret_cast<uint32_t*>(sm + F32_BAR + (4 * F32_STAGES + 1) * 8);
+  if (tid == 0) {
+    for (int i = 0; i < F32_STAGES; ++i) {
+      bar_init(raw_ready + 8 * i, 1);
+      bar_init(b_ready + 8 * i, 1);
+      bar_init(aready + 8 * i, 16);
+      bar_init(empty + 8 * i, 1);
+    }
+    bar_init(accf, 1);
+    asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
+  }
+  // Zero rows 32..127 of both F32_A_E and F32_A_O (2,304 uint4s across 3 stages) and pre-fill SFA_E/SFA_O with 127u ONCE.
+  for (int idx = tid; idx < F32_STAGES * 2 * 4 * 96; idx += F32_THREADS) {
+    const int st = idx / (2 * 4 * 96);
+    const int rem0 = idx - st * (2 * 4 * 96);
+    const int half = rem0 / (4 * 96);
+    const int rem1 = rem0 - half * (4 * 96);
+    const int kg = rem1 / 96;
+    const int rr = 32 + (rem1 - kg * 96);
+    const int a_base = (half == 0) ? F32_A_E : F32_A_O;
+    *reinterpret_cast<uint4*>(sm + st * F32_STG + a_base + kg * (BM * 16) + rr * 16) = make_uint4(0u, 0u, 0u, 0u);
+  }
+  if (tid < F32_STAGES * 64) {
+    const int st = tid >> 6;
+    const int half = (tid >> 5) & 1;
+    const int rr = tid & 31;
+    const int sfa_base = (half == 0) ? F32_SFA_E : F32_SFA_O;
+    *reinterpret_cast<uint4*>(sm + st * F32_STG + sfa_base + rr * 16) =
+        make_uint4(0x7f7f7f7fu, 0x7f7f7f7fu, 0x7f7f7f7fu, 0x7f7f7f7fu);
+  }
+  if (warp == 18) tm_alloc(su32(slot), 512);
+  tc_before();
+  __syncthreads();
+  tc_after();
+  const uint32_t tm = *slot;
+  const bool do_inj = N > LOW;
+
+  if (warp == 17) {
+    if (lane == 0) {
+      const uint64_t pol_keep = evict_last();
+      constexpr uint32_t tx_raw = 2 * BM32 * BK * 2 + F32_SC_BLK;
+      constexpr uint32_t tx_b = 4 * M8_TILE;
+      for (int k128 = 0; k128 < F32_NK128; ++k128) {
+        const int st = k128 % F32_STAGES;
+        bar_wait(empty + 8 * st, (uint32_t)(((k128 / F32_STAGES) & 1) ^ 1));
+        const uint32_t stg = base + st * F32_STG;
+        const uint32_t rb = raw_ready + 8 * st;
+        // Issue RAW + SCALE first so all 16 normalizer warps start immediately while 40 KiB WT streams overlapped!
+        bar_expect(rb, tx_raw);
+        tma2d_hint(stg + F32_RAW_E, tmh32, (2 * k128) * BK, m0, rb, pol_keep);
+        tma2d_hint(stg + F32_RAW_O, tmh32, (2 * k128 + 1) * BK, m0, rb, pol_keep);
+        bulk_g2s(base + F32_SC + st * F32_SC_BLK, SCALE + k128 * F32_KST, F32_SC_BLK, rb);
+        bar_expect(b_ready + 8 * st, tx_b);
+        bulk_g2s_hint(stg + F32_B, WT + (long long)k128 * (4 * M8_TILE), tx_b, b_ready + 8 * st, pol_keep);
+      }
+    }
+  } else if (warp == 18) {
+    const uint32_t id128_0 = idesc_mxf8(S2_TN0, 0), id128_1 = idesc_mxf8(S2_TN0, 1);
+    const uint32_t id16_0 = idesc_mxf8(S2_TN1, 0), id16_1 = idesc_mxf8(S2_TN1, 1);
+    for (int k128 = 0; k128 < F32_NK128; ++k128) {
+      const int st = k128 % F32_STAGES;
+      const uint32_t ph = (uint32_t)((k128 / F32_STAGES) & 1);
+      const uint32_t stg = base + st * F32_STG;
+      const uint32_t b_e0 = stg + F32_B;
+      const uint32_t b_e1 = b_e0 + M8_TILE;
+      const uint32_t b_o0 = b_e1 + M8_TILE;
+      const uint32_t b_o1 = b_o0 + M8_TILE;
+      const uint32_t tsfa_e = tm + 272 + (uint32_t)(st * 4);
+      const uint32_t tsfa_o = tm + 288 + (uint32_t)(st * 4);
+      const uint32_t tsfb_e0 = tm + 304 + (uint32_t)(st * 4);
+      const uint32_t tsfb_e1 = tm + 320 + (uint32_t)(st * 4);
+      const uint32_t tsfb_ei = tm + 336 + (uint32_t)(st * 4);
+      const uint32_t tsfb_o0 = tm + 352 + (uint32_t)(st * 4);
+      const uint32_t tsfb_o1 = tm + 368 + (uint32_t)(st * 4);
+      const uint32_t tsfb_oi = tm + 384 + (uint32_t)(st * 4);
+      bar_wait(b_ready + 8 * st, ph);
+      tc_after();
+      cp_sf_e(tsfb_e0, sdesc_sf(b_e0 + M8_B0_BYTES + M8_B1_BYTES));
+      cp_sf_e(tsfb_e1, sdesc_sf(b_e1 + M8_B0_BYTES + M8_B1_BYTES));
+      if (do_inj) cp_sf_e(tsfb_ei, sdesc_sf(b_e1 + M8_B0_BYTES + M8_B1_BYTES + M8_SF_BYTES));
+      cp_sf_e(tsfb_o0, sdesc_sf(b_o0 + M8_B0_BYTES + M8_B1_BYTES));
+      cp_sf_e(tsfb_o1, sdesc_sf(b_o1 + M8_B0_BYTES + M8_B1_BYTES));
+      if (do_inj) cp_sf_e(tsfb_oi, sdesc_sf(b_o1 + M8_B0_BYTES + M8_B1_BYTES + M8_SF_BYTES));
+      bar_wait(aready + 8 * st, ph);
+      tc_after();
+      cp_sf_e(tsfa_e, sdesc_sf(stg + F32_SFA_E));
+      cp_sf_e(tsfa_o, sdesc_sf(stg + F32_SFA_O));
+      const uint32_t acc0 = k128 > 0 ? 1u : 0u;
+      const uint64_t ae0 = kdesc(stg + F32_A_E, BM, 0);
+      const uint64_t ae1 = kdesc(stg + F32_A_E, BM, 1);
+      mma_mxf8_e(tm, ae0, kdesc(b_e0, S2_TN0, 0), id128_0, tsfa_e, tsfb_e0, acc0);
+      mma_mxf8_e(tm + S2_TN0, ae0, kdesc(b_e1, S2_TN0, 0), id128_0, tsfa_e, tsfb_e1, acc0);
+      if (do_inj) mma_mxf8_e(tm + TN0, ae0, kdesc(b_e1 + M8_B0_BYTES, S2_TN1, 0), id16_0, tsfa_e, tsfb_ei, acc0);
+      mma_mxf8_e(tm, ae1, kdesc(b_e0, S2_TN0, 1), id128_1, tsfa_e, tsfb_e0, 1u);
+      mma_mxf8_e(tm + S2_TN0, ae1, kdesc(b_e1, S2_TN0, 1), id128_1, tsfa_e, tsfb_e1, 1u);
+      if (do_inj) mma_mxf8_e(tm + TN0, ae1, kdesc(b_e1 + M8_B0_BYTES, S2_TN1, 1), id16_1, tsfa_e, tsfb_ei, 1u);
+      const uint64_t ao0 = kdesc(stg + F32_A_O, BM, 0);
+      const uint64_t ao1 = kdesc(stg + F32_A_O, BM, 1);
+      mma_mxf8_e(tm, ao0, kdesc(b_o0, S2_TN0, 0), id128_0, tsfa_o, tsfb_o0, 1u);
+      mma_mxf8_e(tm + S2_TN0, ao0, kdesc(b_o1, S2_TN0, 0), id128_0, tsfa_o, tsfb_o1, 1u);
+      if (do_inj) mma_mxf8_e(tm + TN0, ao0, kdesc(b_o1 + M8_B0_BYTES, S2_TN1, 0), id16_0, tsfa_o, tsfb_oi, 1u);
+      mma_mxf8_e(tm, ao1, kdesc(b_o0, S2_TN0, 1), id128_1, tsfa_o, tsfb_o0, 1u);
+      mma_mxf8_e(tm + S2_TN0, ao1, kdesc(b_o1, S2_TN0, 1), id128_1, tsfa_o, tsfb_o1, 1u);
+      if (do_inj) mma_mxf8_e(tm + TN0, ao1, kdesc(b_o1 + M8_B0_BYTES, S2_TN1, 1), id16_1, tsfa_o, tsfb_oi, 1u);
+      commit_e(empty + 8 * st);
+    }
+    commit_e(accf);
+  } else if (warp >= 1) {
+    // 16 normalizer warps (warps 1..16, 512 threads = 4 warps/SMSP): ZERO-bank-conflict mapping over 32 x 128!
+    // k32 = nwarp & 3 (warp-uniform 32-elem MXFP8 block), row_grp = nwarp >> 2 (8 rows/warp),
+    // sub = nlane >> 3 (4 x 8-elem chunks per 32-elem block -> 2 shfl_xor ops: xor 8, xor 16), 8 live floats/lane!
+    const int p = tid - 32;
+    const int nwarp = p >> 5, nlane = p & 31;
+    const int k32 = nwarp & 3, is_odd = k32 >> 1, kh = k32 & 1;
+    const int row_grp = nwarp >> 2, sub = nlane >> 3;
+    const int r = (row_grp << 3) | (nlane & 7), row = m0 + r;
+    const bool ok = row < M;
+    const int raw_off = (is_odd ? F32_RAW_O : F32_RAW_E) + r * 128 + (((kh * 4 + sub) ^ (r & 7)) << 4);
+    const int a_off = (is_odd ? F32_A_O : F32_A_E) + (int)off_fp8(BM, r, kh * 32 + sub * 8);
+    const int sfa_off = (is_odd ? F32_SFA_O : F32_SFA_E) + r * 16 + kh;  // r < 32
+    const unsigned char* const sc_base = sm + F32_SC + (k32 * 32 + sub * 8) * 4;
+    const float4 ri4 = ok ? __ldg(RINV_IN + row) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const float ri[4] = {ri4.x, ri4.y, ri4.z, ri4.w};
+    int k128 = 0;
+    for (int sx = 0; sx < S; ++sx) {
+      const float rv = ri[sx];
+      for (int kp = 0; kp < F32_PERS128; ++kp, ++k128) {
+        const int st = k128 % F32_STAGES;
+        bar_wait(raw_ready + 8 * st, (uint32_t)((k128 / F32_STAGES) & 1));
+        unsigned char* const stg_p = sm + st * F32_STG;
+        const float4* const sc = reinterpret_cast<const float4*>(sc_base + st * F32_SC_BLK);
+        const uint4 v = ok ? *reinterpret_cast<const uint4*>(stg_p + raw_off) : make_uint4(0u, 0u, 0u, 0u);
+        const float4 s0 = sc[0], s1 = sc[1];
+        const float f0 = nrm(lo(v.x), rv, s0.x), f1 = nrm(hi(v.x), rv, s0.y);
+        const float f2 = nrm(lo(v.y), rv, s0.z), f3 = nrm(hi(v.y), rv, s0.w);
+        const float f4 = nrm(lo(v.z), rv, s1.x), f5 = nrm(hi(v.z), rv, s1.y);
+        const float f6 = nrm(lo(v.w), rv, s1.z), f7 = nrm(hi(v.w), rv, s1.w);
+        const float m0_ = fmaxf(fmaxf(fabsf(f0), fabsf(f1)), fmaxf(fabsf(f2), fabsf(f3)));
+        const float m1_ = fmaxf(fmaxf(fabsf(f4), fabsf(f5)), fmaxf(fabsf(f6), fabsf(f7)));
+        float amax = fmaxf(m0_, m1_);
+        amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, 8));
+        amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, 16));
+        uint32_t e = 127u;
+        float inv_s = 1.0f;
+        if (ok && amax > 0.0f) {
+          const uint32_t bits = __float_as_uint(amax * (1.0f / 448.0f));
+          e = ((bits + 0x007FFFFFu) >> 23) & 0xFFu;
+          e = min(max(e, 1u), 254u);
+          inv_s = (e <= 253u) ? __uint_as_float((254u - e) << 23) : __uint_as_float(0x00400000u);
+        }
+        *reinterpret_cast<uint2*>(stg_p + a_off) =
+            make_uint2(f4_to_e4m3x4_hc(f0 * inv_s, f1 * inv_s, f2 * inv_s, f3 * inv_s),
+                       f4_to_e4m3x4_hc(f4 * inv_s, f5 * inv_s, f6 * inv_s, f7 * inv_s));
+        if (sub == 0) stg_p[sfa_off] = static_cast<uint8_t>(e);
+        proxy_fence();
+        __syncwarp();
+        if (nlane == 0) bar_arrive(aready + 8 * st);
+      }
+    }
+  } else {
+    // Epilogue warp 0: TMEM lanes 0..31 (rows 0..31), all 256 ACT cols (8 x ld32) + INJ (1 x ld16), 0 bit diffs!
+    const int r = tid, row = m0 + r;
+    const int rt_128 = rt_32 >> 2;
+    const int r_128 = ((rt_32 & 3) << 5) + r;
+    const uint32_t tl = tm;
+    const uint64_t pol_keep = evict_last();
+    bar_wait(accf, 0);
+    tc_after();
+    for (int c = 0; c < 8; ++c) {
+      uint32_t u[32];
+      ld32(tl + 32 * c, u);
+#pragma unroll
+      for (int g = 0; g < 4; ++g) {
+        const int col0 = 32 * c + 8 * g;
+        const uint32_t u01 = f2bf2(__uint_as_float(u[8 * g + 0]), __uint_as_float(u[8 * g + 1]));
+        const uint32_t u23 = f2bf2(__uint_as_float(u[8 * g + 2]), __uint_as_float(u[8 * g + 3]));
+        const uint32_t u45 = f2bf2(__uint_as_float(u[8 * g + 4]), __uint_as_float(u[8 * g + 5]));
+        const uint32_t u67 = f2bf2(__uint_as_float(u[8 * g + 6]), __uint_as_float(u[8 * g + 7]));
+        const uint32_t v01 = f2bf2(__fmul_rn(lo(u01), 0.25f), __fmul_rn(hi(u01), 0.25f));
+        const uint32_t v23 = f2bf2(__fmul_rn(lo(u23), 0.25f), __fmul_rn(hi(u23), 0.25f));
+        const uint32_t v45 = f2bf2(__fmul_rn(lo(u45), 0.25f), __fmul_rn(hi(u45), 0.25f));
+        const uint32_t v67 = f2bf2(__fmul_rn(lo(u67), 0.25f), __fmul_rn(hi(u67), 0.25f));
+        uint4 o;
+        o.x = f2bf2(tf_silu(lo(v01)), tf_silu(hi(v01)));
+        o.y = f2bf2(tf_silu(lo(v23)), tf_silu(hi(v23)));
+        o.z = f2bf2(tf_silu(lo(v45)), tf_silu(hi(v45)));
+        o.w = f2bf2(tf_silu(lo(v67)), tf_silu(hi(v67)));
+        st_l2_hint_v4(ACT + ((long long)(rt_128 * UKB + col0 / BK) * ACT_BLK + off(BM, r_128, col0 % BK)) / 16, o,
+                      pol_keep);
+      }
+    }
+    if (do_inj) {
+      uint32_t v16[16];
+      ld16(tl + TN0, v16);
+      if (row < M) {
+        if (LOW + S <= N) {
+          float g[S];
+#pragma unroll
+          for (int i = 0; i < S; ++i) {
+            const float v = rbf(__fmul_rn(rbf(__uint_as_float(v16[i])), 0.25f));
+            g[i] = __fmul_rn(2.0f, rbf(tf_sigmoid(v)));
+          }
+          st_cs_u2(INJ + (long long)row * S, make_uint2(f2bf2(g[0], g[1]), f2bf2(g[2], g[3])));
+        } else {
+#pragma unroll
+          for (int i = 0; i < S; ++i) {
+            if (LOW + i < N) {
+              const float v = rbf(__fmul_rn(rbf(__uint_as_float(v16[i])), 0.25f));
+              INJ[(long long)row * S + i] = __float2bfloat16_rn(__fmul_rn(2.0f, rbf(tf_sigmoid(v))));
+            }
+          }
+        }
+      }
+    }
+  }
+  tc_before();
+  __syncthreads();
+  tc_after();
+  if (warp == 18) {
+    __syncwarp();
+    tm_dealloc(tm, 512);
+  }
+#else
+  (void)H; (void)RINV_IN; (void)SCALE; (void)WT; (void)ACT; (void)INJ; (void)M; (void)N; (void)tmh32;
+#endif
+}
+
 // 2-CTA N-split per 32-row MXFP8 down_d8 (__cluster_dims__(2, 1, 1), BM32=32 rows, N=128 cols/CTA, 2 CTAs/SM, 256 TMEM cols).
 // Launches Grid=(tiles128 * 8, 1, 1): cluster pair (ct=0, ct=1) multicasts H + SCALE once (2x->1x L2 reads), 0 bit diffs!
 __device__ __forceinline__ void down_mx8_32_s2_impl(const __nv_bfloat16* __restrict__ H,
@@ -4248,6 +4535,14 @@ extern "C" __global__ TF_TH_CLUSTER2 void __launch_bounds__(th_d8::M32_THREADS, 
                                       uint4* __restrict__ ACT, __nv_bfloat16* __restrict__ INJ, int M, int N,
                                       const __grid_constant__ CUtensorMap tmh32) {
   th_d8::down_mx8_32_s2_impl(H, RINV, SCALE, WT, ACT, INJ, M, N, &tmh32);
+}
+
+extern "C" __global__ void __launch_bounds__(th_d8::F32_THREADS, 1)
+    tf_thor_hc_down_d8_mx8_32_1c_rinv(const __nv_bfloat16* __restrict__ H, const float4* __restrict__ RINV,
+                                      const float* __restrict__ SCALE, const uint8_t* __restrict__ WT,
+                                      uint4* __restrict__ ACT, __nv_bfloat16* __restrict__ INJ, int M, int N,
+                                      const __grid_constant__ CUtensorMap tmh32) {
+  th_d8::down_mx8_32_1c_impl(H, RINV, SCALE, WT, ACT, INJ, M, N, &tmh32);
 }
 
 extern "C" __global__ void __launch_bounds__(th_d8::U_THREADS, 2)

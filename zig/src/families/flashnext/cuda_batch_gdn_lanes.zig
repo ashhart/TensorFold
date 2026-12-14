@@ -22,7 +22,27 @@ fn cint(v: usize) c_int {
 
 pub const gdn_s_fp16_env = "TF_THOR_V13_GDN_S_FP16";
 pub const v13_env = "TF_THOR_V13";
+pub const v162_prefill_many_env = "TF_THOR_V162_PREFILL_MANY";
 pub const GdnStateFmt = @import("cuda_seq_bytes.zig").GdnStateFmt;
+
+pub fn v162PrefillManyEnabledFor(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
+}
+
+pub fn v162PrefillManyEnabled() bool {
+    const v = if (std.c.getenv(v162_prefill_many_env)) |p| std.mem.span(p) else null;
+    return v162PrefillManyEnabledFor(v);
+}
+
+/// Per-lane row ceiling for batched GDN lanes:
+/// - Default OFF, legacy non-RecoverSsm path (`!has_rec`), or lanes keeping rollback logs (`has_log`): `63` (`< 64`).
+/// - V16.2 (`TF_THOR_V162_PREFILL_MANY=1`) on RecoverSsm with no rollback log (`has_rec and !has_log`): `att_rows` (`512`),
+///   preventing 64x30=1,920 serial GDN fallback launches on cold >= 64-token prompt bursts.
+pub fn maxLaneRowsFor(v162_many: bool, has_rec: bool, has_log: bool) usize {
+    if (v162_many and has_rec and !has_log) return parts.att_rows;
+    return 63;
+}
 
 /// Pure parser for `TF_THOR_V13_GDN_S_FP16` (`0`/unset -> f32, `1`/`f16`/`fp16`/`true` -> f16, `2`/`bf16` -> bf16).
 pub fn stateFormatFrom(val: ?[]const u8) GdnStateFmt {
@@ -107,9 +127,10 @@ pub fn once(self: anytype, lw: *const Layer, layer: usize, li: usize) !bool {
     var keeps = false;
     var any_recover = false;
     var any_state_out = false;
+    const v162_many = v162PrefillManyEnabled();
     for (self.lanes) |l| {
-        if (l.rows >= 64) return false;
         const lk: LayerKeep = if (l.keep) |kp| kp.layers[layer] else .{};
+        if (l.rows == 0 or l.rows > maxLaneRowsFor(v162_many, rec != null, lk.log != 0 or lk.state_out != 0)) return false;
         if (lk.log != 0 and lk.state_out == 0) {
             if (rec == null) return error.UnexpectedTensor;
             any_recover = true;
@@ -129,7 +150,7 @@ pub fn once(self: anytype, lw: *const Layer, layer: usize, li: usize) !bool {
         else => @TypeOf(s),
     };
     const has_dev = if (@hasField(S, "lanes_dev_gdn_ok")) s.lanes_dev_gdn_ok else false;
-    if (rec != null and !any_state_out and (sfmt != .f32 or any_recover or !keeps or self.lanes.len > gdn_lanes_max)) {
+    if (rec != null and !any_state_out and (sfmt != .f32 or any_recover or !keeps or self.lanes.len > gdn_lanes_max or widest >= 64)) {
         const r = rec.?;
         if (has_dev and r.lanes_front_dev != null and r.lanes_chain_dev != null and r.lanes_keep_shift_dev != null) {
             const dev_base = s.lanes_dev;
@@ -155,7 +176,7 @@ pub fn once(self: anytype, lw: *const Layer, layer: usize, li: usize) !bool {
         try r.lanesKeepShift(self.stream, kt);
         return true;
     }
-    if (sfmt != .f32 or self.lanes.len > gdn_lanes_max) return false;
+    if (sfmt != .f32 or self.lanes.len > gdn_lanes_max or widest >= 64) return false;
     var t: GdnLanes = .{ .n = @intCast(n) };
     row0 = 0;
     for (self.lanes, t.l[0..self.lanes.len]) |l, *x| {
@@ -203,12 +224,13 @@ pub fn devTablesReady(self: anytype) bool {
     if (!on() or self.lanes.len < 2 or self.lanes.len > gdn_recover.max_lanes or self.m.collective != null) return false;
     const s = self.s;
     for (self.m.layers) |*lw| if (lw.linear and !lw.heads.eql(.full)) return false;
+    const v162_many = v162PrefillManyEnabled();
     for (self.m.layers, 0..) |*lw, layer| {
         if (!lw.linear) continue;
         for (self.lanes) |l| {
-            if (l.rows >= 64) return false;
             const lk: LayerKeep = if (l.keep) |kp| kp.layers[layer] else .{};
             if (lk.state_out != 0) return false;
+            if (l.rows == 0 or l.rows > maxLaneRowsFor(v162_many, true, lk.log != 0)) return false;
         }
     }
     var row0_chk: usize = 0;
@@ -273,6 +295,34 @@ test "v13-f4 GDN FP16/BF16 state S toggle, byte halving (-4.03 GB/step at C64), 
         _ = &convertStateF32ToCompact;
         _ = &convertStateCompactToF32;
     }
+}
+
+test "V16.2 batched GDN lane row ceiling preserves OFF/rollback safety and lifts RecoverSsm prefill bursts to att_rows" {
+    const t = std.testing;
+    try t.expect(!v162PrefillManyEnabledFor(null));
+    try t.expect(!v162PrefillManyEnabledFor("0"));
+    try t.expect(!v162PrefillManyEnabledFor("false"));
+    try t.expect(v162PrefillManyEnabledFor("1"));
+    try t.expect(v162PrefillManyEnabledFor("true"));
+    try t.expect(v162PrefillManyEnabledFor("ON"));
+
+    // Strict OFF invariance: < 64 rows (C32/C64 45-row burst fits; 64-row cold burst keeps legacy gate).
+    try t.expectEqual(@as(usize, 63), maxLaneRowsFor(false, true, false));
+    try t.expectEqual(@as(usize, 63), maxLaneRowsFor(false, false, false));
+    try t.expect(45 <= maxLaneRowsFor(false, true, false));
+    try t.expect(64 > maxLaneRowsFor(false, true, false));
+
+    // V16.2 ON + RecoverSsm + no rollback log: accepts 45, 64, 128, and up to att_rows (512) per lane.
+    try t.expectEqual(parts.att_rows, maxLaneRowsFor(true, true, false));
+    for ([_]usize{ 1, 45, 64, 128, 256, 512 }) |r| {
+        try t.expect(r <= maxLaneRowsFor(true, true, false));
+    }
+    try t.expect(513 > maxLaneRowsFor(true, true, false));
+
+    // Rollback logs and non-RecoverSsm legacy kernels always preserve strict <= 63 safety cap.
+    try t.expectEqual(@as(usize, 63), maxLaneRowsFor(true, true, true));
+    try t.expectEqual(@as(usize, 63), maxLaneRowsFor(true, false, false));
+    try t.expectEqual(@as(usize, 63), maxLaneRowsFor(true, false, true));
 }
 
 test {

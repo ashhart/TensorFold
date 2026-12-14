@@ -129,9 +129,13 @@ pub fn run(self: anytype, native: *const mixed.Owned, n: usize, pairs: usize, pl
                 const fused_sum = use_w4 and self.k.thor.?.hasW4A4Sum() and
                     @import("cuda_thor_pass.zig").wantsMoeFusedSum(self, native.world, n, pt, view);
                 if (fused_sum) {
-                    const moe_bf16 = use_v12 and @import("cuda_thor_pass.zig").wantsMoeFusedSumBf16(self);
-                    const clear_bytes = n * dims * (if (moe_bf16) @as(usize, 2) else 4);
-                    try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(s.moe_f32, 0, clear_bytes, self.stream.handle), "cuMemsetD8Async");
+                    const thor_pass = @import("cuda_thor_pass.zig");
+                    const moe_bf16 = use_v12 and thor_pass.wantsMoeFusedSumBf16For(self, n);
+                    const skip_memset = use_v12 and thor_pass.skipsMoeFusedSumMemset(self, n);
+                    if (!skip_memset) {
+                        const clear_bytes = n * dims * (if (moe_bf16) @as(usize, 2) else 4);
+                        try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(s.moe_f32, 0, clear_bytes, self.stream.handle), "cuMemsetD8Async");
+                    }
                     if (use_v12) {
                         try self.k.thor.?.runW4A4SumV12Mode(self.stream, s.mixed, view, plan, s.moe_act, s.wts, s.moe_f32, n, s.slots, items, skip, prequantized, moe_bf16);
                     } else {

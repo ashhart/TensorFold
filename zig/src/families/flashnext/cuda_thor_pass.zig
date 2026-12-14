@@ -551,12 +551,13 @@ pub fn wantsMoeFusedSum(pass: anytype, world: usize, n: usize, pt: usize, l: cud
     const th = pass.k.thor_hc orelse return false;
     const t = pass.k.thor orelse return false;
     const v151_b1_on = if (@hasField(@TypeOf(t), "v151_dn_sum_b1_on")) t.v151_dn_sum_b1_on else false;
-    const v161_l2sum_on = wantsMoeFusedSumL2(pass) and n >= cuda.thor_experts.Thor.v161_l2sum_min_rows;
+    const v162_l2sum_det_on = wantsMoeFusedSumL2Det(pass) and n >= cuda.thor_experts.Thor.v161_l2sum_min_rows;
+    const v161_l2sum_on = !v162_l2sum_det_on and wantsMoeFusedSumL2(pass) and n >= cuda.thor_experts.Thor.v161_l2sum_min_rows;
     const v151_bf16_on = if (@hasField(@TypeOf(t), "v151_dn_sum_bf16_on"))
         (t.v151_dn_sum_bf16_on and t.hasW4A4SumBf16V151() and th.hasWbMoeSumBf16())
     else
         false;
-    const moe_bf16_on = v161_l2sum_on or v151_bf16_on;
+    const moe_bf16_on = v162_l2sum_det_on or v161_l2sum_on or v151_bf16_on;
     const v15_env = if (std.c.getenv("TF_THOR_V15_MOE_DN_SUM")) |v| std.mem.span(v) else null;
     const v15_master = if (std.c.getenv("TF_THOR_V15")) |v| std.mem.span(v) else null;
     const v15_on = thor_hc.v13MasterFlag(v15_env, v15_master) or v151_b1_on or moe_bf16_on;
@@ -581,6 +582,17 @@ pub fn wantsMoeFusedSum(pass: anytype, world: usize, n: usize, pt: usize, l: cud
     return world == 1 and n >= 512 and pass.s.slots == wt.slots and pt >= 64 and cuda.thor_experts.Thor.takes(l, .down_f32);
 }
 
+/// True when V16.2 strictly deterministic Q23.40 int64 L2-resident scratch tile -> BF16 flush+zero DN_SUM
+/// (`TF_THOR_V162_L2SUM_DET=1`) is opted in and both its V16.2 kernels and `tf_thor_hc_wb_moe_sum_bf16*_d8` are loaded.
+pub fn wantsMoeFusedSumL2Det(pass: anytype) bool {
+    if (!thor_hc.is_d8 or !isPrompt(pass)) return false;
+    if (!@hasField(@TypeOf(pass.k.*), "thor_hc") or !@hasField(@TypeOf(pass.k.*), "thor")) return false;
+    const th = pass.k.thor_hc orelse return false;
+    const t = pass.k.thor orelse return false;
+    if (!@hasField(@TypeOf(t), "v162_dn_l2sum_det_on")) return false;
+    return t.v162_dn_l2sum_det_on and t.hasW4A4SumL2DetV162() and th.hasWbMoeSumBf16();
+}
+
 /// True when V16.1 L2-resident <= 16 MiB FP32 scratch tile -> BF16 flush+zero DN_SUM (`TF_THOR_V161_MOE_DN_L2SUM=1`)
 /// is opted in and both its V16.1 kernels and `tf_thor_hc_wb_moe_sum_bf16*_d8` are loaded in the fatbins.
 pub fn wantsMoeFusedSumL2(pass: anytype) bool {
@@ -592,16 +604,27 @@ pub fn wantsMoeFusedSumL2(pass: anytype) bool {
     return t.v161_dn_l2sum_on and t.hasW4A4SumL2V161() and th.hasWbMoeSumBf16();
 }
 
-/// True when V16.1 L2-resident FP32->BF16 DN_SUM (`TF_THOR_V161_MOE_DN_L2SUM=1`) or V15.1 single-band native
-/// BF16x2 REDG DN_SUM (`TF_THOR_V151_MOE_DN_SUM_BF16=1`) is requested and loaded alongside `wb_moe_sum_bf16`.
-pub fn wantsMoeFusedSumBf16(pass: anytype) bool {
-    if (wantsMoeFusedSumL2(pass)) return true;
+/// Row-checked BF16 MoE-sum predicate: enforces `n >= Thor.v161_l2sum_min_rows` for both V16.2 L2SUM_DET and V16.1 L2SUM
+/// so smaller passes (`512 <= n < 2048`) never mismatch FP32 fused-sum vs BF16 L2-sum.
+pub fn wantsMoeFusedSumBf16For(pass: anytype, n: usize) bool {
+    if (n >= cuda.thor_experts.Thor.v161_l2sum_min_rows and (wantsMoeFusedSumL2Det(pass) or wantsMoeFusedSumL2(pass))) return true;
     if (!thor_hc.is_d8 or !isPrompt(pass)) return false;
     if (!@hasField(@TypeOf(pass.k.*), "thor_hc") or !@hasField(@TypeOf(pass.k.*), "thor")) return false;
     const th = pass.k.thor_hc orelse return false;
     const t = pass.k.thor orelse return false;
     if (!@hasField(@TypeOf(t), "v151_dn_sum_bf16_on")) return false;
     return t.v151_dn_sum_bf16_on and t.hasW4A4SumBf16V151() and th.hasWbMoeSumBf16();
+}
+
+/// True when V16.2/V16.1 L2-resident BF16 DN_SUM or V15.1 single-band native BF16x2 REDG DN_SUM is requested.
+pub fn wantsMoeFusedSumBf16(pass: anytype) bool {
+    return wantsMoeFusedSumBf16For(pass, cuda.thor_experts.Thor.v161_l2sum_min_rows);
+}
+
+/// True when `cuda_moe_native.zig` may skip `cuMemsetD8Async(s.moe_f32, 0, n*dims*2)` because V16.2 `L2SUM_DET`'s
+/// `i64_tile_to_bf16_zero_v162` deterministically overwrites 100% of every `[n, dims]` BF16 element (saves 5.4 GB/40L!).
+pub fn skipsMoeFusedSumMemset(pass: anytype, n: usize) bool {
+    return n >= cuda.thor_experts.Thor.v161_l2sum_min_rows and wantsMoeFusedSumL2Det(pass);
 }
 
 /// Whether routed NVFP4 down projection writes V_Y16 bf16 slots directly for writeback (prompt passes only).
@@ -699,4 +722,79 @@ pub fn attnFused(pass: anytype, ai: usize, q0: u64, kc: u64, vc: u64, p0: u64, o
         path = "thor";
     } else try pass.tri.attnFused(q0, kc, vc, p0, o0, s.qids, s.qnk, s.qspr, gm, h, pg);
     if (pass.k.attn_prof) |pf| try pf.end(pass.stream, ai, pass.pos0 + g0, gm, path);
+}
+
+test "V16.2 L2SUM_DET pass gating, row-checked BF16 predicate, zero-memset skip & strict OFF invariance" {
+    const FakeThorHc = struct {
+        wb_bf16: bool = true,
+        pub fn hasWbMoeSumBf16(self: @This()) bool {
+            return self.wb_bf16;
+        }
+    };
+    const FakeThor = struct {
+        v162_dn_l2sum_det_on: bool = false,
+        v161_dn_l2sum_on: bool = false,
+        v151_dn_sum_bf16_on: bool = false,
+        has_det: bool = true,
+        has_l2: bool = true,
+        has_bf16: bool = false,
+        pub fn hasW4A4SumL2DetV162(self: @This()) bool {
+            return self.has_det;
+        }
+        pub fn hasW4A4SumL2V161(self: @This()) bool {
+            return self.has_l2;
+        }
+        pub fn hasW4A4SumBf16V151(self: @This()) bool {
+            return self.has_bf16;
+        }
+    };
+    const FakeK = struct {
+        thor_hc: ?FakeThorHc = .{},
+        thor: ?FakeThor = .{},
+    };
+    const FakePass = struct {
+        hooks: struct { prompt: bool = true } = .{},
+        k: *FakeK,
+    };
+
+    var fk: FakeK = .{};
+    const pass: FakePass = .{ .k = &fk };
+    if (thor_hc.is_d8) {
+        // Strict OFF invariance: all predicates return false when flags are OFF.
+        try std.testing.expect(!wantsMoeFusedSumL2Det(pass));
+        try std.testing.expect(!wantsMoeFusedSumBf16For(pass, 32768));
+        try std.testing.expect(!skipsMoeFusedSumMemset(pass, 32768));
+
+        // V16.1 L2SUM alone: BF16 only for n >= 2048 (fixes n < 2048 mismatch!), does NOT skip memset.
+        fk.thor.?.v161_dn_l2sum_on = true;
+        try std.testing.expect(!wantsMoeFusedSumL2Det(pass));
+        try std.testing.expect(wantsMoeFusedSumBf16For(pass, 2048));
+        try std.testing.expect(!wantsMoeFusedSumBf16For(pass, 1024));
+        try std.testing.expect(!skipsMoeFusedSumMemset(pass, 32768));
+
+        // V16.2 L2SUM_DET ON: activates BF16 + zero-memset skip for n >= 2048, stays OFF for n < 2048 or decode!
+        fk.thor.?.v161_dn_l2sum_on = false;
+        fk.thor.?.v162_dn_l2sum_det_on = true;
+        try std.testing.expect(wantsMoeFusedSumL2Det(pass));
+        try std.testing.expect(wantsMoeFusedSumBf16For(pass, 2048));
+        try std.testing.expect(wantsMoeFusedSumBf16For(pass, 32768));
+        try std.testing.expect(!wantsMoeFusedSumBf16For(pass, 1024));
+        try std.testing.expect(skipsMoeFusedSumMemset(pass, 2048));
+        try std.testing.expect(skipsMoeFusedSumMemset(pass, 32768));
+        try std.testing.expect(!skipsMoeFusedSumMemset(pass, 1024));
+
+        // Decode pass (prompt=false) stays strictly OFF.
+        const dec_pass: FakePass = .{ .hooks = .{ .prompt = false }, .k = &fk };
+        try std.testing.expect(!wantsMoeFusedSumL2Det(dec_pass));
+        try std.testing.expect(!skipsMoeFusedSumMemset(dec_pass, 32768));
+
+        // Missing kernel or missing wb_moe_sum_bf16 fails closed.
+        fk.thor.?.has_det = false;
+        try std.testing.expect(!wantsMoeFusedSumL2Det(pass));
+        try std.testing.expect(!skipsMoeFusedSumMemset(pass, 32768));
+        fk.thor.?.has_det = true;
+        fk.thor_hc.?.wb_bf16 = false;
+        try std.testing.expect(!wantsMoeFusedSumL2Det(pass));
+        try std.testing.expect(!skipsMoeFusedSumMemset(pass, 32768));
+    }
 }

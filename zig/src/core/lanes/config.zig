@@ -3,7 +3,8 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Table = @import("table.zig").Table;
 const alloc = @import("allocate.zig");
-const Constants = @import("depth.zig").Constants;
+const depth = @import("depth.zig");
+const Constants = depth.Constants;
 
 pub const Cost = alloc.Cost;
 
@@ -223,14 +224,26 @@ pub const Config = struct {
 
     /// Resolve the shared-round per-stream draft cap for `live` active streams (0: uncapped).
     pub fn sharedCap(cap: u32, ladder: [6]u32, live: usize) u32 {
+        return sharedCapWith(cap, ladder, live, depth.c32DepthOverride(live));
+    }
+
+    pub fn sharedCapWith(cap: u32, ladder: [6]u32, live: usize, c32_override: ?u32) u32 {
+        if (live >= depth.v162_c32_min_live and live <= depth.v162_c32_max_live) {
+            if (c32_override) |ov| if (ov > 0) return ov;
+        }
         const rung: usize = if (live <= 2) 0 else if (live <= 4) 1 else if (live <= 8) 2 else if (live <= 16) 3 else if (live <= 32) 4 else 5;
         const from_ladder = ladder[rung];
         if (from_ladder > 0 and cap > 0) return @min(from_ladder, cap);
         return if (from_ladder > 0) from_ladder else cap;
     }
 
+    pub fn sharedCapForWith(c: *const Config, live: usize, c32_override: ?u32) u32 {
+        const raw = sharedCapWith(c.shared_mtp_cap, c.shared_depth_ladder, live, c32_override);
+        return if (raw > 0) @min(raw, c.most_drafts) else 0;
+    }
+
     pub fn sharedCapFor(c: *const Config, live: usize) u32 {
-        return sharedCap(c.shared_mtp_cap, c.shared_depth_ladder, live);
+        return c.sharedCapForWith(live, depth.c32DepthOverride(live));
     }
 
     pub fn deinit(c: *Config, gpa: Allocator) void {

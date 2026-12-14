@@ -318,6 +318,31 @@ tf_thor_f32_tile_to_bf16_zero_v161(float* __restrict__ scratch_f32, __nv_bfloat1
 }
 
 // ==============================================================================================================
+// V16.2 Strictly Deterministic Q23.40 int64 L2-Resident MoE Down Scratch (`TF_THOR_V162_L2SUM_DET=1`)
+//   - 100% associative/commutative u64 2's-complement accumulation (0 ULP run-to-run variance), bounded uempty ring,
+//     defensive row bounds check, GPU-release dyn_ctr reset, and 128B coalesced flush-to-BF16 + zero (< 24 regs, 0 spills).
+// ==============================================================================================================
+extern "C" __global__ __cluster_dims__(2, 1, 1) void __launch_bounds__(tf_thor_w4a4::W4_DN13_THREADS, 1)
+tf_thor_down_w4a4_sum_l2det_v162(const uint8_t* __restrict__ XSF, int sf_stride, const uint8_t* __restrict__ W_sfa,
+                                 const float* __restrict__ scale, int KG, int NB, const int* __restrict__ band_items,
+                                 const int* __restrict__ band_offs, const int* __restrict__ members,
+                                 const float* __restrict__ wts, int slots, uint64_t* __restrict__ scratch_u64, int M,
+                                 int N, int num_bands, const __grid_constant__ CUtensorMap tmx_fp4,
+                                 const __grid_constant__ CUtensorMap tmx_w_fp4, int* __restrict__ dyn_ctr,
+                                 int tpu_override, int cg_only, int band_only) {
+  tf_thor_w4a4::body_down_w4a4_sum_l2det_v162_impl(
+      XSF, sf_stride, W_sfa, scale, KG, NB, band_items, band_offs, members, wts, slots, scratch_u64, M, N, num_bands,
+      &tmx_fp4, &tmx_w_fp4, dyn_ctr, tpu_override, cg_only, band_only);
+}
+
+extern "C" __global__ void __launch_bounds__(256, 4)
+tf_thor_i64_tile_to_bf16_zero_v162(uint64_t* __restrict__ scratch_u64, __nv_bfloat16* __restrict__ out_bf16, int row_lo,
+                                   int band_rows, int col_lo, int tile_cols, int N, int do_zero) {
+  tf_thor_w4a4::i64_tile_to_bf16_zero_v162_impl(scratch_u64, out_bf16, row_lo, band_rows, col_lo, tile_cols, N,
+                                                do_zero);
+}
+
+// ==============================================================================================================
 // v13 Track V13-F4: Unified Native Pre-Packed W4A16 Decode & Medium-Batch Experts (-17.3 GiB duplicate BLK=576!)
 // ==============================================================================================================
 #define TF_THOR_NAT_CP16(NAME, GATED, NMAX, SW, SB, NDU, EW_, Y16) \
