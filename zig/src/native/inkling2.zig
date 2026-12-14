@@ -159,6 +159,15 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         problem.* = try sys.environment.describe(a, q4.env_name, sys.environment.rawText(q4.env_name) orelse "");
         return null;
     };
+    var admitted = @import("../families/inkling2/metal/admission.zig").admitDir(gpa, io, o.dir) catch |err| {
+        problem.* = try std.fmt.allocPrint(a, "the native Inkling 2 Mini engine cannot load this checkpoint ({s})", .{@errorName(err)});
+        return null;
+    };
+    defer admitted.deinit(gpa);
+    if (@import("../families/inkling2/base_eos.zig").visionAdmissionRefusal(&admitted.config, o.vision != null)) |text_only| {
+        problem.* = text_only;
+        return null;
+    }
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const model = Model.load(gpa, io, o.dir) catch |err| {
