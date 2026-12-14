@@ -258,6 +258,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return @as(f64, @floatFromInt(@max(0, nowNs(io) - start))) / 1e6;
         }
 
+        /// Drains `stream` (or its context) before clearing graphs; skips clearing when neither completes.
+        pub fn drainGraphs(stream: cuda.Stream, graphs: anytype, gpa: std.mem.Allocator) cuda.keyed_graph.Drain {
+            const d = cuda.keyed_graph.drain(stream);
+            if (d.drained) graphs.clear(gpa);
+            return d;
+        }
+
         /// One scratch stream pair the load times on: a prefix prompt, forward windows, and one chained draft's step.
         pub fn Scratch(comptime Tri: type) type {
             return struct {
@@ -274,6 +281,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 post: usize,
                 rows_cap: usize,
                 chain: mtp.Chain = .{},
+                drained: bool = false,
+                finish_err: ?anyerror = null,
 
                 const Self = @This();
                 /// Rows the scratch holds: the prefix, one window, a chain, and slack for the sweeps' positions.
@@ -290,22 +299,23 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     const o: mtp.Ops(Tri) = .{ .e = e, .tri = tri, .h = h };
                     const prefix = scratchPrefix(avail);
                     var first = try e.newSeq(cap_rows);
-                    errdefer first.deinit(gpa);
-                    var d0 = try mtp.Draft.init(gpa, driver, stream.*, cap_rows, h.ids.len, cap_rows, e.heads);
-                    errdefer d0.deinit();
+                    var d0 = mtp.Draft.init(gpa, driver, stream.*, cap_rows, h.ids.len, cap_rows, e.heads) catch |err| {
+                        first.deinit(gpa);
+                        return err;
+                    };
                     // head pending-row log serves rollbacks this scratch never makes; zeroing saves VRAM
                     if (d0.log) |*b| {
                         b.free();
                         d0.log = null;
                     }
                     var second: ?prompt.Seq = null;
-                    errdefer if (second) |*q| q.deinit(gpa);
                     var lane1: ?cuda.DeviceBuffer = null;
-                    errdefer if (lane1) |*b| b.free();
-                    errdefer {
-                        e.stream.synchronize() catch {};
-                        e.graphs.clear(gpa); // before any buffer it named is freed
-                    }
+                    errdefer if (drainGraphs(e.stream.*, &e.graphs, gpa).drained) {
+                        if (lane1) |*b| b.free();
+                        if (second) |*q| q.deinit(gpa);
+                        d0.deinit();
+                        first.deinit(gpa);
+                    };
                     try o.prefill(&first, &d0, ids[0..prefix]);
                     std.debug.assert(d0.len == headAfterPrefill(prefix));
                     if (shared_on) {
@@ -317,6 +327,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
 
                 pub fn deinit(s: *Self, gpa: std.mem.Allocator) void {
+                    if (!s.drained) return;
                     if (s.lane1) |*b| b.free();
                     if (s.second) |*q| q.deinit(gpa);
                     s.d0.deinit();
@@ -375,8 +386,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
                 /// Drains the scratch's work, then drops every graph exec that named its buffers.
                 pub fn finish(s: *Self) void {
-                    s.e.stream.synchronize() catch {};
-                    s.e.graphs.clear(s.gpa);
+                    const d = drainGraphs(s.e.stream.*, &s.e.graphs, s.gpa);
+                    s.drained = d.drained;
+                    s.finish_err = d.err;
                 }
             };
         }
@@ -439,6 +451,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             defer s.deinit(gpa);
             var out: Costs = .{};
             try measure(&s, &out);
+            if (s.finish_err) |err| return err;
             if (key) |k| cache.saveAt(Record, gpa, io, k, record(&out), null);
             return out;
         }
