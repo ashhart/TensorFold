@@ -11,8 +11,10 @@ const early_ = @import("early.zig");
 const pipelines = @import("pipelines.zig");
 const vision_prepare = @import("vision_prepare.zig");
 const pool = @import("pool.zig");
+const pool_bufs = @import("pool_bufs.zig");
 const calib = @import("calib.zig");
 const round_prof = @import("round_prof.zig");
+const environment = @import("sys").environment;
 
 const serve_lanes = host.serve_lanes;
 const iface = host.iface;
@@ -83,6 +85,8 @@ pub const Metal = struct {
     early: ?*early_.Early = null,
     rp: ?*round_prof.RoundProf = null,
     prep: Prep = undefined,
+    /// the highest device allocation seen by the memory hook
+    peak: u64 = 0,
 
     const Prep = struct { io: std.Io, cfg: @import("vision.zig").Config };
 
@@ -109,6 +113,7 @@ pub const Metal = struct {
             m.dp.?.prof = m.rp;
         };
         try m.holdWarm();
+        m.logBudget() catch |err| std.log.warn("dsv41 budget: {t}", .{err});
         return m;
     }
 
@@ -215,11 +220,49 @@ pub const Metal = struct {
         return calib.run(a, io, dir, k, want, .{ .t = m.t, .ad = if (m.dp != null) &m.ad else null, .slots = m.opt.slots, .limit = m.opt.limit, .vocab = m.parts.env.c.vocab, .shape = m.dsparkShape(), .report = report });
     }
 
-    /// The device's allocated bytes now (the weights, slots, prompt buffers and kept-state host copies aside).
+    /// The device's allocated bytes now, the wired weights and the 230 GiB budget beside them.
     fn memory(ctx: ?*anyopaque, _: bool) ?api.Memory {
         const m = self(ctx.?);
         const used = m.parts.env.device.allocated();
-        return .{ .active = used, .cache = m.t.cache.held, .peak = used };
+        m.peak = @max(m.peak, used);
+        const wired = if (m.parts.resident) |r| r.held.bytes else 0;
+        const limit = if (m.parts.resident) |r| r.held.limit else null;
+        return .{ .active = used, .cache = m.t.cache.held, .peak = m.peak, .pinned = wired, .limit = limit };
+    }
+
+    fn gib(x: u64) f64 {
+        return @as(f64, @floatFromInt(x)) / (1 << 30);
+    }
+
+    /// Weights, KV (2,730 B a position), Engram, cache, prompt scratch, slots and the 2 GiB margin against 230 GiB.
+    fn logBudget(m: *Metal) !void {
+        const c = m.parts.env.c;
+        const pool_bytes: u64 = if (m.opt.pool) |p| @as(u64, p.blocks) * pool_bufs.bytesPerBlock(c) else 0;
+        const engram_cap = @min(try environment.read(u32, "TF_DSV41_ENGRAM_CACHE", 4_194_304), 8_388_608);
+        const engram_bytes = @as(u64, engram_cap) * 280 * @as(u64, c.engram_layers.len);
+        const wired = if (m.parts.resident) |r| r.held.bytes else 0;
+        const scratch: u64 = if (m.t.pr) |p| @as(u64, p.s.buf.length()) + @as(u64, p.b.buf.length()) else 0;
+        const rope: u64 = @as(u64, m.parts.env.tables.window.length()) + @as(u64, m.parts.env.tables.compressed.length());
+        const decode: u64 = @as(u64, m.parts.env.s.buf.length());
+        var slots: u64 = 0;
+        for (m.t.slots) |*s| {
+            for (s.kv.regions) |r| {
+                slots += @as(u64, r.window.length());
+                if (r.owned) {
+                    if (r.pool) |b| slots += @as(u64, b.length());
+                    if (r.keys) |b| slots += @as(u64, b.length());
+                }
+                if (r.carry) |b| slots += @as(u64, b.length());
+                if (r.inputs) |b| slots += @as(u64, b.length());
+            }
+            if (s.kv.taps) |b| slots += @as(u64, b.length());
+        }
+        const target_bytes = pool_bytes +| scratch +| rope +| decode +| slots;
+        const counted = if (wired > 0) wired else target_bytes;
+        const total = counted +| engram_bytes +| m.opt.cache_bytes +| (2 << 30);
+        std.log.info("dsv41 budget: weights+target {d:.1} GiB wired (KV {d:.2} GiB, {d} B/pos inside), Engram {d:.2} GiB, cache cap {d:.2} GiB, margin 2.0 GiB: {d:.1} GiB of 230.0 GiB", .{ gib(counted), gib(pool_bytes), pool_bufs.bytesPerBlock(c) / pool.block, gib(engram_bytes), gib(m.opt.cache_bytes), gib(total) });
+        if (m.parts.resident == null) std.log.warn("dsv41 budget: weights are unwired; the total omits them and cannot be trusted", .{});
+        if (total > 230 << 30) std.log.warn("dsv41 budget: {d:.1} GiB exceeds the 230.0 GiB ceiling; lower the prompt cache or pool", .{gib(total)});
     }
 
     fn healthy(ctx: *anyopaque) bool {
