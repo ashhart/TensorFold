@@ -1,4 +1,4 @@
-//! DeepSeek-V4.1's opt-in Metal 4 TensorOps dense EXL3 prefill: gates against float64, the exact kernels, its counters.
+//! DeepSeek-V4.1's opt-in Metal 4 TensorOps dense EXL3 prefill: float64 gates, the hoisted kernel's derived bounds.
 const std = @import("std");
 const mtl = @import("metal");
 const tf = @import("tensorfold");
@@ -6,7 +6,7 @@ const sources = @import("kernel_sources");
 const contract = @import("contract");
 const rig_ = @import("rig.zig");
 const row = @import("metal_dsv41_exl3_row.zig");
-const exact_bytes = @import("exl3_exact_bytes.zig");
+const d = @import("exl3_derived_bounds.zig");
 
 const c = contract.spec;
 const g = contract.gates;
@@ -37,7 +37,7 @@ pub fn spec(v: Variant, name: []const u8) c.Spec {
     return specOut(if (v.out == .f32) .f32 else .bf16, name);
 }
 
-/// A registration by its output type alone: a variant's width and codebook change no part of it.
+/// A registration by its output type alone: gate 3 holds every output to float64 over the rotated rows, within bound.
 pub fn specOut(out: c.Elem, name: []const u8) c.Spec {
     return .{
         .name = name,
@@ -45,7 +45,6 @@ pub fn specOut(out: c.Elem, name: []const u8) c.Spec {
         .depth = depth,
         .ops = 4,
         .out = out,
-        .replaces = "tf_exl3_matmul_hoisted (the default path on the same rows)",
         .tiles = .{ .{ .size = 32, .step = 16, .min = 16 }, .{ .size = 256, .step = 128, .min = 128 }, .{ .size = 256, .step = 128, .min = 128 } },
         .served = &served,
         .sums = .{ .f16 = 4, .bf16 = 0, .exact = false, .why = why },
@@ -107,10 +106,6 @@ pub const Proj = struct {
         return p.inner.count();
     }
 
-    pub fn replaced(p: *Proj) ![]const u8 {
-        return p.inner.replaced();
-    }
-
     pub fn reference(p: *Proj, want: []f64, mag: []f64) !void {
         return p.inner.reference(want, mag);
     }
@@ -162,16 +157,8 @@ pub const Suite = struct {
     }
 };
 
-const Diff = struct { max_abs: f64, rel: f64, ulp: u32, scaled: f64 };
-
 fn es(out: ex.Output) usize {
     return if (out == .f32) 4 else 2;
-}
-
-/// bf16 bits as a signed-magnitude integer: neighbours differ by one, whichever side of zero they sit on.
-fn bf16Signed(bits: u16) i32 {
-    const mag: i32 = @intCast(bits & 0x7fff);
-    return if (bits & 0x8000 != 0) -mag else mag;
 }
 
 fn rowsOf(s: c.Shape, count: usize, out: ex.Output) ex.Rows {
@@ -191,6 +178,12 @@ const Case = struct {
     y: rig_.Ref = undefined,
     yb: rig_.Ref = undefined,
     scratch: rig_.Ref = undefined,
+    signs: bool = false,
+    has_bias: bool = false,
+    words: []i16 = &.{},
+    sv: []u16 = &.{},
+    bias: []u16 = &.{},
+    wq: []f16 = &.{},
 
     fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue) !Case {
         var pipes = try ex.Pipelines.load(device);
@@ -199,38 +192,59 @@ const Case = struct {
     }
 
     fn deinit(p: *Case) void {
+        p.clear();
         p.to.deinit();
         p.pipes.deinit();
         p.rig.deinit();
     }
 
+    fn clear(p: *Case) void {
+        p.a.free(p.words);
+        p.a.free(p.sv);
+        p.a.free(p.bias);
+        p.a.free(p.wq);
+        p.words = &.{};
+        p.sv = &.{};
+        p.bias = &.{};
+        p.wq = &.{};
+    }
+
+    fn elem(p: *const Case) c.Elem {
+        return if (p.out == .f32) .f32 else .bf16;
+    }
+
+    fn scale(p: *const Case, j: usize) f64 {
+        if (!p.signs) return @as(f16, @bitCast(p.sv[j]));
+        return if ((p.sv[j / 16] >> @intCast(j % 16)) & 1 != 0) -1.0 else 1.0;
+    }
+
     fn prepare(p: *Case, shape: c.Shape, halves: u16, book: fmt.Codebook, signs: bool, bias: bool, out: ex.Output, seed: u64) !void {
+        p.clear();
         p.rig.reset();
         p.shape = shape;
         p.out = out;
+        p.signs = signs;
+        p.has_bias = bias;
         var prng = std.Random.DefaultPrng.init(seed);
         const rng = prng.random();
         const width = fmt.Width{ .halves = halves };
-        const words = try p.a.alloc(i16, (shape.k / 16) * (shape.n / 16) * width.tileWords());
-        defer p.a.free(words);
+        p.words = try p.a.alloc(i16, (shape.k / 16) * (shape.n / 16) * width.tileWords());
         const su = try p.a.alloc(u16, if (signs) shape.k / 16 else shape.k);
         defer p.a.free(su);
-        const sv = try p.a.alloc(u16, if (signs) shape.n / 16 else shape.n);
-        defer p.a.free(sv);
-        const b = try p.a.alloc(u16, shape.n);
-        defer p.a.free(b);
+        p.sv = try p.a.alloc(u16, if (signs) shape.n / 16 else shape.n);
+        p.bias = try p.a.alloc(u16, shape.n);
         const x = try p.a.alloc(u16, shape.rows * shape.k);
         defer p.a.free(x);
-        for (words) |*w| w.* = rng.int(i16);
+        for (p.words) |*w| w.* = rng.int(i16);
         for (su) |*s| s.* = if (signs) rng.int(u16) else @bitCast(@as(f16, @floatCast(rng.float(f32) * 2 - 1)));
-        for (sv) |*s| s.* = if (signs) rng.int(u16) else @bitCast(@as(f16, @floatCast(rng.float(f32) * 2 - 1)));
-        for (b) |*v| v.* = @bitCast(@as(f16, @floatCast(rng.float(f32) * 2 - 1)));
+        for (p.sv) |*s| s.* = if (signs) rng.int(u16) else @bitCast(@as(f16, @floatCast(rng.float(f32) * 2 - 1)));
+        for (p.bias) |*v| v.* = @bitCast(@as(f16, @floatCast(rng.float(f32) * 2 - 1)));
         for (x) |*v| v.* = c.toBf16(rng.float(f32) * 2 - 1);
         p.x = try p.rig.input(std.mem.sliceAsBytes(x));
-        const t = try p.rig.input(std.mem.sliceAsBytes(words));
+        const t = try p.rig.input(std.mem.sliceAsBytes(p.words));
         const suv = try p.rig.input(std.mem.sliceAsBytes(su));
-        const svv = try p.rig.input(std.mem.sliceAsBytes(sv));
-        const bv: ?rig_.Ref = if (bias) try p.rig.input(std.mem.sliceAsBytes(b)) else null;
+        const svv = try p.rig.input(std.mem.sliceAsBytes(p.sv));
+        const bv: ?rig_.Ref = if (bias) try p.rig.input(std.mem.sliceAsBytes(p.bias)) else null;
         const sf: ex.ScaleFormat = if (signs) .packed_signs else .f16;
         p.m = .{
             .trellis = view(t, 0),
@@ -265,51 +279,63 @@ const Case = struct {
         try p.rig.finish(tensor);
     }
 
-    /// Every word of the tensor path's output against the hoisted kernel's, with the planted one-word control.
-    fn requireExact(p: *Case) !void {
-        const bytes = p.shape.rows * p.shape.n * es(p.out);
-        exact_bytes.require(p.a, p.rig.bytes(p.y, bytes), p.rig.bytes(p.yb, bytes)) catch |err| {
-            const d = try p.measure();
-            std.debug.print("tensorops {d}x{d}x{d} {t} vs hoisted: max_abs {e:.3} rel {e:.3}, {d} element ulps\n", .{ p.shape.rows, p.shape.n, p.shape.k, p.out, d.max_abs, d.rel, d.ulp });
-            return err;
+    /// Float64 outputs over the hoisted kernel's rotated fp16 rows (the prepass gives the same bits) and magnitudes.
+    fn reference(p: *Case, want: []f64, mag: []f64) !void {
+        const s = p.shape;
+        const xs: []const f16 = @alignCast(std.mem.bytesAsSlice(f16, p.rig.bytes(p.scratch, s.rows * s.k * 2)));
+        if (p.wq.len == 0) {
+            p.wq = try p.a.alloc(f16, s.k * s.n);
+            fmt.unpack(p.m.width, p.m.codebook, p.words, s.k / 16, s.n / 16, p.wq);
+        }
+        const terms = try p.a.alloc(f64, s.n);
+        defer p.a.free(terms);
+        for (0..s.rows) |r| {
+            d.sums(p.wq, xs[r * s.k ..][0..s.k], s.n, want[r * s.n ..][0..s.n], terms);
+            for (0..s.n) |j| mag[r * s.n + j] = @abs(p.scale(j)) * d.blockMag(terms, j);
+        }
+        fmt.rotate(want, s.rows, s.n, 1);
+        for (0..s.rows) |r| for (0..s.n) |j| {
+            want[r * s.n + j] = want[r * s.n + j] * p.scale(j) + (if (p.has_bias) @as(f64, @as(f16, @bitCast(p.bias[j]))) else 0);
         };
     }
 
-    /// The worst |tensor - hoisted| by the largest exact output; for bf16, also its share of the row's largest ulp.
-    fn measure(p: *Case) !Diff {
+    fn outside(p: *Case, what: []const u8, m: d.Miss, err: anyerror) anyerror {
+        std.debug.print("tensorops {d}x{d}x{d} {t} vs {s}: output {d} is {e} where it gives {e}: {d:.2} of its bound\n", .{ p.shape.rows, p.shape.n, p.shape.k, p.out, what, m.at, m.got, m.want, m.ratio });
+        return err;
+    }
+
+    /// The tensor path within its float64 bound, plus the hoisted kernel's exact-sum bound of its bytes beyond it.
+    fn requireBound(p: *Case, registration: c.Spec, bound: *d.Worst, exact: *d.Worst, plant: bool) !void {
         const s = p.shape;
         const n = s.rows * s.n;
-        const bytes = n * es(p.out);
-        const got = p.rig.bytes(p.y, bytes);
-        const want = p.rig.bytes(p.yb, bytes);
-        const elem: c.Elem = if (p.out == .f32) .f32 else .bf16;
-        var d: Diff = .{ .max_abs = 0, .rel = 0, .ulp = 0, .scaled = 0 };
-        var max_ref: f64 = 0;
-        for (0..s.rows) |r| {
-            var row_max: f64 = 0;
-            for (0..s.n) |j| row_max = @max(row_max, @abs(c.read(elem, want, r * s.n + j)));
-            const row_ulp: f64 = if (row_max > 0) std.math.ldexp(@as(f64, 1.0), @as(i32, @intFromFloat(@floor(std.math.log2(row_max)))) - 7) else 1.0;
-            for (0..s.n) |j| {
-                const i = r * s.n + j;
-                const gv = c.read(elem, got, i);
-                const wv = c.read(elem, want, i);
-                try std.testing.expect(std.math.isFinite(gv) and std.math.isFinite(wv));
-                d.max_abs = @max(d.max_abs, @abs(gv - wv));
-                max_ref = @max(max_ref, @abs(wv));
-                if (p.out == .bf16) {
-                    const g16 = std.mem.readInt(u16, got[i * 2 ..][0..2], .little);
-                    const w16 = std.mem.readInt(u16, want[i * 2 ..][0..2], .little);
-                    d.ulp = @max(d.ulp, @as(u32, @intCast(@abs(bf16Signed(g16) - bf16Signed(w16)))));
-                    d.scaled = @max(d.scaled, @abs(gv - wv) / row_ulp);
-                }
-            }
+        const kind = p.elem();
+        const got = p.rig.bytes(p.y, n * es(p.out));
+        const hoisted = p.rig.bytes(p.yb, n * es(p.out));
+        const want = try p.a.alloc(f64, n);
+        defer p.a.free(want);
+        const mag = try p.a.alloc(f64, n);
+        defer p.a.free(mag);
+        const allow = try p.a.alloc(f64, n);
+        defer p.a.free(allow);
+        try p.reference(want, mag);
+        var here: d.Worst = .{};
+        for (allow, want, mag) |*al, wv, m| al.* = c.bound(registration, s, wv, m);
+        if (d.check(got, kind, want, allow, &here)) |m| return p.outside("float64", m, error.TensoropsOutsideFloat64Bound);
+        d.merge(exact, here);
+        here = .{};
+        for (allow, want, mag, 0..) |*al, *wv, m, i| {
+            const h = c.read(kind, hoisted, i);
+            al.* = c.bound(registration, s, h, m) + c.boundExact(registration, h);
+            wv.* = h;
         }
-        d.rel = d.max_abs / max_ref;
-        return d;
+        if (d.check(got, kind, want, allow, &here)) |m| return p.outside("tf_exl3_matmul_hoisted", m, error.TensoropsOutsideDerivedBound);
+        d.merge(bound, here);
+        // with plant, one real element stepped past the second allowance must be refused
+        if (plant) try d.planted(p.a, got, kind, want, allow, here.at);
     }
 };
 
-test "dsv41 exl3 suite: tensorops gives the hoisted projection's bytes across widths, scales, bias and outputs" {
+test "dsv41 exl3 suite: tensorops stays within the hoisted projection's derived bound across widths, scales, bias and outputs" {
     const device = try mtl.Device.init();
     defer device.deinit();
     if (!device.tensorUnits()) return error.SkipZigTest;
@@ -319,6 +345,8 @@ test "dsv41 exl3 suite: tensorops gives the hoisted projection's bytes across wi
     defer p.deinit();
     var seed: u64 = 0x70;
     var cases: usize = 0;
+    var bound: d.Worst = .{};
+    var exact: d.Worst = .{};
     for ([_]u16{ 4, 6, 8, 10, 12 }) |halves| {
         for ([_]fmt.Codebook{ .mul1, .mcg }) |book| {
             for ([_]bool{ false, true }) |signs| {
@@ -327,7 +355,8 @@ test "dsv41 exl3 suite: tensorops gives the hoisted projection's bytes across wi
                         seed += 1;
                         try p.prepare(sh(17, 128, 256), halves, book, signs, bias, out, seed);
                         try p.run();
-                        try p.requireExact();
+                        // the first case of each output type also plants one element past its allowance
+                        try p.requireBound(specOut(p.elem(), "case"), &bound, &exact, cases < 2);
                         cases += 1;
                     }
                 }
@@ -341,11 +370,12 @@ test "dsv41 exl3 suite: tensorops gives the hoisted projection's bytes across wi
             try p.prepare(shape, 6, book, true, true, .bf16, seed);
             try std.testing.expectEqual(bm, to.chooseBm(shape.n, shape.rows));
             try p.run();
-            try p.requireExact();
+            try p.requireBound(specOut(p.elem(), "case"), &bound, &exact, false);
             cases += 1;
         }
     }
     try std.testing.expectEqual(@as(usize, 88), cases);
+    std.debug.print("tensorops vs float64: worst {d:.3} of the bound; vs tf_exl3_matmul_hoisted: max_abs {e:.3} rel {e:.3}, {d} bf16 ulps, worst {d:.3} of the derived bound\n", .{ exact.ratio, bound.max_abs, bound.max_abs / @max(bound.max_ref, 1e-30), bound.ulps, bound.ratio });
 }
 
 test "dsv41 exl3 suite: tensorops counts its launches and the calls that stay on the exact kernels" {

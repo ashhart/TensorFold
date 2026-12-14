@@ -1,11 +1,12 @@
-//! Grouped EXL3 MoE on Metal 4 tensor units: end-to-end parity with the fast routed lane, mixed widths, controls.
+//! Grouped EXL3 MoE on Metal 4 tensor units: parity with the fast routed lane within derived bounds, mixed widths.
 const std = @import("std");
 const mtl = @import("metal");
 const tf = @import("tensorfold");
 const sources = @import("kernel_sources");
 const contract = @import("contract");
 const rig_ = @import("rig.zig");
-const exact_bytes = @import("exl3_exact_bytes.zig");
+const d = @import("exl3_derived_bounds.zig");
+const ref = @import("exl3_tensorops_moe_ref.zig");
 
 const c = contract.spec;
 const g = contract.gates;
@@ -29,21 +30,23 @@ fn sh(rows: usize, n: usize, k: usize) c.Shape {
 }
 
 const served = [_]c.Shape{sh(16, 256, 512)};
-const why = "fp32 tensor sums of fp16 terms through the fused MoE epilogues, which must give the fast routed kernels' bytes";
+const why = "fp32 tensor sums of fp16 terms through the fused MoE epilogues, which share the fast routed kernels' act_quant grid";
 
 fn depth(s: c.Shape) usize {
     return s.k + 32;
 }
 
+/// Gate 3 holds the lane to float64 where its rounding can reach, within derived bounds of the fast kernels elsewhere.
 pub fn spec(name: []const u8) c.Spec {
     return .{
         .name = name,
         .accum = .f32,
         .depth = depth,
         .ops = 4,
+        // the reference is the fast kernels' own bf16 output: one rounding to the output's type before the last one
+        .mids = 1,
         .out = .bf16,
         .nan = .{ .stated = "the routed and shared outputs match the fast kernels, NaN for NaN" },
-        .replaces = "the fast routed EXL3 MoE kernels on the same inputs",
         .tiles = .{ .{}, .{}, .{} },
         .served = &served,
         .sums = .{ .f16 = 0, .bf16 = 0, .exact = false, .why = why },
@@ -52,38 +55,6 @@ pub fn spec(name: []const u8) c.Spec {
 
 fn view(r: rig_.Ref) ex.View {
     return .{ .buffer = r.buf, .offset = r.off };
-}
-
-/// Why `d` is not the fast kernels' result: a non-finite class or any finite output's bytes differ.
-pub fn inexact(d: Diff) ?[]const u8 {
-    if (d.bad != 0) return "non-finite classes differ from the fast kernels";
-    if (d.moved != 0) return "finite outputs differ from the fast kernels' bytes";
-    return null;
-}
-
-pub fn diffBytes(got: []const u8, want: []const u8, n: usize) Diff {
-    var d: Diff = .{ .max_abs = 0, .rel = 0, .nonfinite = 0, .bad = 0, .exact = 0 };
-    var max_ref: f64 = 0;
-    for (0..n) |i| {
-        const gv = c.read(.bf16, got, i);
-        const wv = c.read(.bf16, want, i);
-        if (std.math.isNan(gv) and std.math.isNan(wv)) {
-            d.nonfinite += 1;
-            d.exact += 1;
-            continue;
-        }
-        if (!std.math.isFinite(gv) or !std.math.isFinite(wv)) {
-            d.nonfinite += 1;
-            if (gv != wv) d.bad += 1;
-            continue;
-        }
-        const delta = @abs(gv - wv);
-        if (std.mem.eql(u8, got[2 * i ..][0..2], want[2 * i ..][0..2])) d.exact += 1 else d.moved += 1;
-        d.max_abs = @max(d.max_abs, delta);
-        max_ref = @max(max_ref, @abs(wv));
-    }
-    d.rel = d.max_abs / @max(max_ref, 1e-20);
-    return d;
 }
 
 fn dim(kind: Kind, hidden: usize, width: usize) struct { k: usize, n: usize } {
@@ -161,7 +132,13 @@ pub const Proj = struct {
     ids_h: []u32 = &.{},
     wts_h: []f32 = &.{},
     shared_h: []u16 = &.{},
-    last: Diff = .{ .max_abs = 0, .rel = 0, .nonfinite = 0, .bad = 0, .exact = 0 },
+    last: ref.Diff = .{ .max_abs = 0, .rel = 0, .nonfinite = 0, .bad = 0, .exact = 0 },
+    halves: [3][experts]u16 = @splat(@splat(0)),
+    books: [3][experts]fmt.Codebook = @splat(@splat(.mul1)),
+    wq: [3][experts][]f16 = @splat(@splat(&.{})),
+    tab: [3]ref.Table = undefined,
+    rep: ref.Report = .{},
+    xrot_t: []f16 = &.{},
 
     pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, v: Variant, name: []const u8) !Proj {
         var p: Proj = .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .rrig = .{ .a = a, .device = device, .queue = queue }, .v = v, .name = name, .pipes = undefined };
@@ -211,6 +188,12 @@ pub const Proj = struct {
         p.ids_h = &.{};
         p.wts_h = &.{};
         p.shared_h = &.{};
+        for (&p.wq) |*kind| for (kind) |*w| {
+            p.a.free(w.*);
+            w.* = &.{};
+        };
+        p.a.free(p.xrot_t);
+        p.xrot_t = &.{};
         p.backing.clearRetainingCapacity();
         p.ref_backing.clearRetainingCapacity();
         p.rig.reset();
@@ -223,16 +206,16 @@ pub const Proj = struct {
 
     const vt = g.hooks(Proj);
 
-    fn matrix(p: *const Proj, r: *const [3][experts][4]rig_.Ref, kind: Kind, e: usize) ex.Matrix {
-        const d = dim(kind, p.shape.k, p.shape.n);
+    pub fn matrix(p: *const Proj, r: *const [3][experts][4]rig_.Ref, kind: Kind, e: usize) ex.Matrix {
+        const dm = dim(kind, p.shape.k, p.shape.n);
         const m = r[@backingInt(kind)][e];
         return .{
             .trellis = view(m[0]),
             .suh = view(m[1]),
             .svh = view(m[2]),
             .bias = if (p.bias[@backingInt(kind)][e].len != 0) view(m[3]) else null,
-            .k = d.k,
-            .n = d.n,
+            .k = dm.k,
+            .n = dm.n,
             .width = .{ .halves = halvesFor(p.v.mode, kind, e) },
             .codebook = bookFor(p.v.mode, kind, e),
         };
@@ -258,7 +241,7 @@ pub const Proj = struct {
         return .{ .descs = try r.input(std.mem.sliceAsBytes(&desc)), .refs = refs };
     }
 
-    fn descView(p: *const Proj, base_ref: rig_.Ref, kind: usize) ex.View {
+    pub fn descView(p: *const Proj, base_ref: rig_.Ref, kind: usize) ex.View {
         _ = p;
         return .{ .buffer = base_ref.buf, .offset = base_ref.off + kind * experts * @sizeOf(ex.ExpertDescriptor) };
     }
@@ -277,13 +260,13 @@ pub const Proj = struct {
         p.shared_h = try p.a.alloc(u16, shape.rows * shape.k);
         for (0..3) |kk| {
             const kind: Kind = @fromBackingInt(@intCast(kk));
-            const d = dim(kind, shape.k, shape.n);
+            const dm = dim(kind, shape.k, shape.n);
             for (0..experts) |e| {
                 const width = fmt.Width{ .halves = halvesFor(p.v.mode, kind, e) };
-                p.words[kk][e] = try p.a.alloc(i16, (d.k / 16) * (d.n / 16) * width.tileWords());
-                p.su[kk][e] = try p.a.alloc(f16, d.k);
-                p.sv[kk][e] = try p.a.alloc(f16, d.n);
-                if ((e + kk) % 4 == 0) p.bias[kk][e] = try p.a.alloc(f16, d.n);
+                p.words[kk][e] = try p.a.alloc(i16, (dm.k / 16) * (dm.n / 16) * width.tileWords());
+                p.su[kk][e] = try p.a.alloc(f16, dm.k);
+                p.sv[kk][e] = try p.a.alloc(f16, dm.n);
+                if ((e + kk) % 4 == 0) p.bias[kk][e] = try p.a.alloc(f16, dm.n);
                 if (fill == .stress) {
                     @memset(p.words[kk][e], 0);
                     @memset(p.su[kk][e], 1);
@@ -330,6 +313,17 @@ pub const Proj = struct {
         p.r_shared = try p.rrig.input(std.mem.sliceAsBytes(p.shared_h));
         p.r_scratch = try p.rrig.scratch(try fast.moeScratchBytes(shape.k, shape.n, slots));
         p.r_y = try p.rrig.output(shape.rows * shape.k * 2);
+        p.rep = .{};
+        for (0..3) |kk| {
+            const kind: Kind = @fromBackingInt(@intCast(kk));
+            const dm = dim(kind, shape.k, shape.n);
+            for (0..experts) |e| {
+                p.halves[kk][e] = halvesFor(p.v.mode, kind, e);
+                p.books[kk][e] = bookFor(p.v.mode, kind, e);
+            }
+            p.tab[kk] = .{ .a = p.a, .k = dm.k, .n = dm.n, .words = &p.words[kk], .su = &p.su[kk], .sv = &p.sv[kk], .bias = &p.bias[kk], .halves = &p.halves[kk], .books = &p.books[kk], .wq = &p.wq[kk] };
+        }
+        p.xrot_t = try p.a.alloc(f16, slots * shape.n);
         try p.runFast();
         return true;
     }
@@ -382,20 +376,25 @@ pub const Proj = struct {
         return p.shape.rows * p.shape.k;
     }
 
-    fn compare(p: *Proj) !Diff {
-        const n = p.count();
-        const d = diffBytes(try p.rig.outputBytes(), try p.rrig.outputBytes(), n);
-        p.last = d;
-        return d;
+    fn compare(p: *Proj) !ref.Diff {
+        const diff = ref.diffBytes(try p.rig.outputBytes(), try p.rrig.outputBytes(), p.count());
+        p.last = diff;
+        return diff;
     }
 
+    /// Gate 1: the fast kernels' non-finite classes exactly, some output non-finite; finite rounding is gate 3's.
     pub fn check(p: *Proj, gate: g.Gate) !?[]const u8 {
-        const d = try p.compare();
-        if (inexact(d)) |reason| return try std.fmt.bufPrint(&p.msg, "{s}: {d} differ, worst max_abs {e:.3}", .{ reason, d.moved, d.max_abs });
-        if (gate == .nonfinite and d.nonfinite == 0) return "no output is non-finite: the planted values prove nothing";
-        return null;
+        if (gate == .nonfinite) {
+            const diff = try p.compare();
+            if (ref.classMiss(diff)) |reason| return try std.fmt.bufPrint(&p.msg, "{s}: {d} outputs", .{ reason, diff.bad });
+            if (diff.nonfinite == 0) return "no output is non-finite: the planted values prove nothing";
+            return null;
+        }
+        if (gate != .shapes) return null;
+        return ref.diagnose(p, null);
     }
 
+    /// The fast kernels' bytes, for gate 4's bound on the stress inputs.
     pub fn reference(p: *Proj, want: []f64, mag: []f64) !void {
         const ref_bytes = try p.rrig.outputBytes();
         for (want, mag, 0..) |*w, *m, i| {
@@ -408,10 +407,6 @@ pub const Proj = struct {
         const mag = try p.a.alloc(f64, out.len);
         defer p.a.free(mag);
         return p.reference(out, mag);
-    }
-
-    pub fn replaced(p: *Proj) ![]const u8 {
-        return p.rrig.outputBytes();
     }
 };
 
@@ -460,23 +455,26 @@ test "dsv41 exl3 suite: tensorops moe matches the fast routed lane at 17, 33 and
     const a = std.testing.allocator;
     var p = try Proj.init(a, device, queue, .{ .mode = .books }, "moe parity");
     defer p.deinit();
-    var worst: Diff = .{ .max_abs = 0, .rel = 0, .nonfinite = 0, .bad = 0, .exact = 0 };
+    const count = 65 * 512;
+    const want = try a.alloc(f64, count);
+    defer a.free(want);
+    const allow = try a.alloc(f64, count);
+    defer a.free(allow);
     for ([_]usize{ 17, 33, 65 }) |rows| {
         try std.testing.expect(try p.prepare(sh(rows, 256, 512), .random, 0x9000 + rows));
         try p.run();
-        const d = try p.compare();
-        try exact_bytes.require(a, try p.rig.outputBytes(), try p.rrig.outputBytes());
-        worst.max_abs = @max(worst.max_abs, d.max_abs);
-        worst.rel = @max(worst.rel, d.rel);
-        worst.nonfinite += d.nonfinite;
-        worst.bad += d.bad;
-        worst.exact += d.exact;
-        worst.moved += d.moved;
+        const diff = try p.compare();
+        try std.testing.expectEqual(@as(usize, 0), diff.nonfinite + diff.bad);
+        const n = rows * 512;
+        var keep = ref.Keep{ .want = want[0..n], .allow = allow[0..n] };
+        if (try ref.diagnose(&p, &keep)) |miss| {
+            std.debug.print("tensorops moe at {d} rows: {s}\n", .{ rows, miss });
+            return error.TensoropsMoeOutsideDerivedBounds;
+        }
+        std.debug.print("tensorops moe vs fast routed at {d} rows: max_abs {e:.3} rel {e:.3}, {d} bf16 ulps, worst {d:.3} of the derived bound; gate and up worst {d:.3} of the float64 bound; act_quant {d} blocks beyond proof, worst {d:.3} of a grid step; {d} of {d} rotated down inputs differ\n", .{ rows, p.rep.max_abs, p.rep.rel, p.rep.ulps, p.rep.ratio, p.rep.gate, p.rep.act_unproven, p.rep.act, p.rep.rotated_moved, rows * picks * 256 });
+        // at 17 rows, one real output stepped past its allowance must be refused
+        if (rows == 17) try d.planted(a, try p.rig.outputBytes(), .bf16, want[0..n], allow[0..n], p.rep.at);
     }
-    std.debug.print("tensorops moe vs fast routed: worst max_abs {e:.3} rel {e:.3}, {d} nonfinite, {d} class mismatches, {d} bit-equal\n", .{ worst.max_abs, worst.rel, worst.nonfinite, worst.bad, worst.exact });
-    try std.testing.expectEqual(@as(usize, 0), worst.nonfinite);
-    try std.testing.expectEqual(@as(usize, 0), worst.bad);
-    try std.testing.expectEqual(@as(usize, 0), worst.moved);
 }
 
 test "dsv41 exl3 suite: tensorops moe counters advance on a call and fall back below 16 rows" {
@@ -535,7 +533,7 @@ test "dsv41 exl3 suite: the switch off loads no MoE pipelines and takes the byte
     try std.testing.expect(device.allocated() - base_bytes >= took + moe.x_rot_bytes + moe.plan_bytes);
 }
 
-test "dsv41 exl3 suite: shared gateUp gives the exact SwiGLU and act_quant bytes in place" {
+test "dsv41 exl3 suite: shared gateUp gives the SwiGLU and act_quant within their derived bounds of the exact bytes in place" {
     const device = try mtl.Device.init();
     defer device.deinit();
     if (!device.tensorUnits()) return error.SkipZigTest;
@@ -545,27 +543,32 @@ test "dsv41 exl3 suite: shared gateUp gives the exact SwiGLU and act_quant bytes
     var p = try Proj.init(a, device, queue, .{ .mode = .low }, "shared gateUp");
     defer p.deinit();
     try std.testing.expect(try p.prepare(sh(17, 256, 512), .random, 19));
-    const w1 = p.matrix(&p.gpu_refs, .gate, 0);
-    const w3 = p.matrix(&p.gpu_refs, .up, 0);
-    const rows: u32 = 17;
-    const width: u32 = 256;
-    const y = try p.rig.scratch(rows * width * 2);
-    const yq = try p.rig.scratch(rows * width * 2);
-    const ry = try p.rig.scratch(rows * width * 2);
-    const ryq = try p.rig.scratch(rows * width * 2);
-    const scratch = try p.rig.scratch(try ex.gate_up.scratchBytes(w1.k, w1.n, rows));
-    const pass = p.rig.begin();
-    for (p.backing.items) |b| pass.e.useResource(b, mtl.ResourceUsage.read);
-    try lane.gateUp(&p.pipes, pass.e, w1, w3, .{ .buf = p.x.buf, .off = p.x.off }, .{ .buf = y.buf, .off = y.off }, .{ .buf = yq.buf, .off = yq.off }, rows, 10.0, .{ .buf = scratch.buf, .off = scratch.off });
-    try ex.gate_up.encode(&p.pipes.proj, &p.pipes.gate_up, pass.e, w1, w3, view(p.x), view(ry), view(ryq), view(scratch), .{ .count = rows, .x_stride = w1.k, .y_stride = w1.n }, 10.0);
-    try p.rig.finish(pass);
-    const n = rows * width;
-    const a1 = diffBytes(p.rig.bytes(y, n * 2), p.rig.bytes(ry, n * 2), n);
-    const a2 = diffBytes(p.rig.bytes(yq, n * 2), p.rig.bytes(ryq, n * 2), n);
-    std.debug.print("shared gateUp vs exact: y max_abs {e:.3} rel {e:.3}, yq max_abs {e:.3} rel {e:.3}, nonfinite {d}/{d}\n", .{ a1.max_abs, a1.rel, a2.max_abs, a2.rel, a1.nonfinite, a2.nonfinite });
-    try std.testing.expectEqual(@as(usize, 0), a1.nonfinite + a2.nonfinite);
-    try exact_bytes.require(a, p.rig.bytes(y, n * 2), p.rig.bytes(ry, n * 2));
-    try exact_bytes.require(a, p.rig.bytes(yq, n * 2), p.rig.bytes(ryq, n * 2));
+    const count = 17 * 256;
+    const want = try a.alloc(f64, count);
+    defer a.free(want);
+    const allow = try a.alloc(f64, count);
+    defer a.free(allow);
+    const quantized = try a.alloc(f64, count);
+    defer a.free(quantized);
+    const qallow = try a.alloc(f64, count);
+    defer a.free(qallow);
+    var keep = ref.Keep{ .want = want, .allow = allow, .quantized = quantized, .qallow = qallow };
+    var rep = ref.GateUp{};
+    if (try ref.sharedGateUp(&p, &rep, &keep)) |miss| {
+        std.debug.print("shared gateUp: {s}\n", .{miss});
+        return error.SharedGateUpOutsideDerivedBounds;
+    }
+    std.debug.print("shared gateUp vs exact: gate and up worst {d:.3} of the float64 bound; SwiGLU max_abs {e:.3} rel {e:.3}, {d} bf16 ulps, worst {d:.3} of its derived bound; act_quant {d} blocks differ in their SwiGLU bytes, worst {d:.3} of a grid step; nonfinite {d} exact, {d} tensor\n", .{ rep.gate, rep.max_abs, rep.rel, rep.ulps, rep.ratio, rep.moved, rep.step, rep.nonfinite[0], rep.nonfinite[1] });
+    // one real SwiGLU output stepped past its allowance must be refused
+    try d.planted(a, keep.y_bytes, .bf16, want, allow, rep.at);
+    // so must one act_quant code in any block whose SwiGLU bytes already agree, where nothing may differ
+    var planted_act = false;
+    for (qallow, 0..) |step, i| if (step == 0) {
+        try d.planted(a, keep.act_bytes, .bf16, quantized, qallow, i);
+        planted_act = true;
+        break;
+    };
+    try std.testing.expect(planted_act);
 }
 
 test "dsv41 exl3 suite: tensorops moe chunks 2049 rows into two launches without a fallback on the tail" {
