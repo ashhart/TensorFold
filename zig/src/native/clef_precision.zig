@@ -1,5 +1,6 @@
 //! The CUDA module owns a single record's BF16 rows until the joint head drains.
 const std = @import("std");
+const linux = @import("builtin").os.tag == .linux;
 const Handle = *anyopaque;
 const Create = *const fn () callconv(.c) ?Handle;
 const Drop = *const fn (Handle) callconv(.c) void;
@@ -16,9 +17,9 @@ pub const Precision = struct {
     rows: u64 = 0,
 
     // Admission and attachment share the engine's selected expert layout, even if files change during load.
-    pub fn admission(cap: usize, tfp6: bool, sm: ?u32, linux: bool) !u64 {
+    pub fn admission(cap: usize, tfp6: bool, sm: ?u32, is_linux: bool) !u64 {
         if (tfp6) return 0;
-        if (!linux or sm != 121) return error.ClefBf16RequiresSparkBuild;
+        if (!is_linux or sm != 121) return error.ClefBf16RequiresSparkBuild;
         return bytes(cap);
     }
 
@@ -58,6 +59,7 @@ pub const Precision = struct {
     }
 
     pub fn init(path: []const u8, e: anytype) !Precision {
+        if (!linux) return error.ClefBf16RequiresSparkBuild;
         if (!std.fs.path.isAbsolute(path)) return error.ExpectedAbsoluteClefPrecisionPath;
         const prefix = "model.language_model.";
         if (e.reader.lazy) return error.UnexpectedClefModel;
@@ -120,7 +122,7 @@ pub const Precision = struct {
 
     pub fn deinit(self: *Precision) void {
         self.drop(self.ctx);
-        self.lib.close();
+        if (linux) self.lib.close();
         self.* = undefined;
     }
     pub fn release(self: *Precision) void {
@@ -133,6 +135,10 @@ pub const Precision = struct {
         if (self.forward(self.ctx, ids.ptr, @intCast(ids.len), &self.rows, null) != 0 or self.rows == 0) return error.PrecisionForwardFailed;
     }
 };
+
+test "Clef-2 excludes the Spark library loader on other operating systems" {
+    if (!linux) try std.testing.expectError(error.ClefBf16RequiresSparkBuild, Precision.init("libclef_cuda.so", {}));
+}
 
 test "Clef-2 admission covers fixed costs and per-token scratch through the largest record" {
     try std.testing.expectError(error.UnsupportedClefCapacity, Precision.bytes(0));
