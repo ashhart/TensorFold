@@ -26,8 +26,7 @@ __device__ inline float squares(const float (&a)[4]) {
     return __shfl_sync(0xffffffff, sum, 0);
 }
 
-// Preserve the scan's rounding order. For multiple chunks per sequence
-// each head scans two halves with the previous total added to element 32.
+// Preserve the scan order by adding the first half's total at element 32.
 static __global__ void decay(const B* a, const B* bias, const B* log_rate,
                             float* cum, int start, int n) {
     __shared__ float g[rows];
@@ -63,8 +62,7 @@ __device__ inline float conv(const B* packed, const B* kernel, int t, int col) {
     return bf(u / (1.f + expf(-u)));
 }
 
-// One warp for each (value head, token). Adjacent value heads share Q and K.
-// The convolution indexes the whole sequence, including prior chunk history.
+// Adjacent value heads share Q and K, and convolution includes history across chunks.
 static __global__ void prepare(const B* packed, const B* kernel, const B* b, const float* cum,
                               B* q, B* k, B* kb, B* q_decay, B* k_decay,
                               float* vb, float* faded, int start, int n) {
@@ -149,8 +147,7 @@ static __global__ void finish(const B* past, const B* cur, B* z, const B* weight
     }
 }
 
-// Matmul boundaries are BF16 under autocast, including both products that
-// feed the FP32 triangular solve. The recurrent state itself stays FP32.
+// Round both products to BF16 before the FP32 triangular solve and keep recurrent state in FP32.
 inline void product(Ctx& c, const B* a, const B* b, B* out, int m, int n, int k,
                     bool ta = false, bool tb = false) {
     const float one = 1, zero = 0;
