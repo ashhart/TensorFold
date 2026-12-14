@@ -57,6 +57,7 @@ pub const metal_storage = @import("metal_storage.zig");
 pub const state_layout = @import("state_layout.zig");
 pub const state = @import("state.zig");
 pub const snapshot = @import("snapshot.zig");
+pub const ssd_sparse_state = @import("ssd_sparse_state.zig");
 pub const hc_layout = @import("hc_layout.zig");
 pub const hc_native_contract = @import("hc_native_contract.zig");
 pub const cuda_hc = @import("cuda_hc.zig");
