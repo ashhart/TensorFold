@@ -54,7 +54,7 @@ fn earlier(
         if (i + 1 < s.message_starts.len and s.message_starts[i + 1] == at) continue;
         if (!eligible(s.rules, prompt_len, history, from, at, required)) continue;
         if (!s.usable(at, starts)) continue;
-        if (std.mem.indexOfScalar(u32, required, at) != null or std.mem.indexOfScalar(u32, starts, at) != null) continue;
+        if (std.mem.indexOfScalar(u32, required, at) != null) continue;
         const bytes = s.family.vtable.bytes(s.family.ptr, at);
         if (bytes > 0 and bytes <= room) return at;
     }

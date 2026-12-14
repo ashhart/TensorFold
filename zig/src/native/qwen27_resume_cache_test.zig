@@ -409,3 +409,40 @@ test "qwen27 resume: an earlier affordable start is kept beside the history" {
     try t.expectEqualSlices(u32, &.{history}, qo.marks);
     try t.expectEqual(fresh(change_off), family_off.pass(&off, change_off, qo, point(qo.from, change_off, history, qo.marks)));
 }
+
+test "qwen27 resume: an earlier affordable start at a physical chunk boundary is kept" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const history: u32 = 32700;
+    const starts = [_]u32{ 1000, 5000, 9000, 13000, 17000, 21000, 25000, 29000 };
+    const chunks = [_]u32{
+        1000,  3048,  5000,  7048,  9096,  11144, 13000, 15048,
+        17096, 19144, 21000, 23048, 25096, 27144, 29000, 31048,
+    };
+    const prompt = try a.alloc(u32, 32768);
+    for (prompt, 0..) |*id, i| id.* = @intCast(i + 1);
+    const change = try a.dupe(u32, prompt);
+    change[13000] +%= 1;
+    const metal: pc.Rules = .{ .warm = .on, .chunk = 2048, .chunk_marks = false, .message_starts = rules.MESSAGE_STARTS };
+    var family: Family = .{};
+    var store = pc.Store.init(t.allocator, family.snapshots(), metal, 3552 << 20);
+    defer store.deinit();
+    store.most = 2;
+    store.message_starts = &starts;
+    store.reservation_guard = .{ .ctx = &family, .needed = unneeded };
+    defer store.reservation_guard = null;
+    const p = try store.beginUser(a, prompt, history, 0, 0, &.{}, &chunks, null, &.{});
+    const checkpoint = rules.cachePoint(true, 0, 2048, prompt.len, history, p.marks, &chunks, &.{});
+    try t.expectEqual(@as(u32, 0), checkpoint);
+    try t.expectEqualSlices(u32, &.{ 13000, history }, p.marks);
+    try t.expectEqual(fresh(prompt), family.pass(&store, prompt, p, checkpoint));
+    try t.expectEqual(@as(usize, 2), store.entries.items.len);
+    try t.expectEqual(@as(u64, 3552 << 20), store.held);
+    try t.expect(store.held + store.spare() <= store.budget);
+    const q = try store.beginUser(a, change, history, 0, 0, &.{}, &chunks, null, &.{});
+    try t.expectEqual(@as(u32, 13000), q.from);
+    try t.expectEqual(@as(u32, 13000), family.at);
+    try t.expectEqual(fresh(change[0..13000]), family.sum);
+    try t.expectEqual(fresh(change), family.pass(&store, change, q, point(q.from, change, history, q.marks)));
+}

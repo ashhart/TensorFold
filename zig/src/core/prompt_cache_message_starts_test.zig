@@ -242,6 +242,15 @@ fn noneNeeded(_: *anyopaque, _: *const pc.Entry) bool {
     return false;
 }
 
+fn fillOtherStates(a: std.mem.Allocator, f: *Fake, s: *pc.Store) !void {
+    for (0..3) |i| {
+        const other = try tokens(a, 4939, @intCast(1000 + i));
+        f.at = 4939;
+        f.sum = fresh(other);
+        try std.testing.expect(s.keep(other, 4939, null, &.{}, &.{}));
+    }
+}
+
 /// The client asked before: its rewind prefix is among the recent lookups'.
 fn askedBefore(s: *pc.Store, prompt: []const u32, at: u32) void {
     s.recent_rewinds[0] = pc.Store.sharedKey(prompt[0 .. at + s.rules.lookahead]);
@@ -264,12 +273,7 @@ test "a full guarded store makes room for the last user start beside the endpoin
         var s = pc.Store.init(gpa, f.snapshots(), rules, 3 * (100 + 4939) + 50);
         defer s.deinit();
         // Other conversations' one-off states fill the store.
-        for (0..3) |i| {
-            const other = try tokens(a, 4939, @intCast(1000 + i));
-            f.at = 4939;
-            f.sum = fresh(other);
-            try std.testing.expect(s.keep(other, 4939, null, &.{}, &.{}));
-        }
+        try fillOtherStates(a, &f, &s);
         try std.testing.expectEqual(@as(usize, 3), s.entries.items.len);
         s.message_starts = if (count > 0) &starts else &.{};
         askedBefore(&s, prompt, 4907);
@@ -298,12 +302,7 @@ test "the rewind state never evicts a state a queued job needs; it is trimmed in
     var f: Fake = .{ .gpa = gpa };
     var s = pc.Store.init(gpa, f.snapshots(), metal, 3 * (100 + 4939) + 50);
     defer s.deinit();
-    for (0..3) |i| {
-        const other = try tokens(a, 4939, @intCast(1000 + i));
-        f.at = 4939;
-        f.sum = fresh(other);
-        try std.testing.expect(s.keep(other, 4939, null, &.{}, &.{}));
-    }
+    try fillOtherStates(a, &f, &s);
     s.message_starts = &starts;
     askedBefore(&s, prompt, 4907);
     s.reservation_guard = .{ .ctx = &f, .needed = firstTwoNeeded };
@@ -327,12 +326,7 @@ test "the rewind state never evicts another conversation's rewind state, so clie
     var f: Fake = .{ .gpa = gpa };
     var s = pc.Store.init(gpa, f.snapshots(), metal, 3 * (100 + 4939) + 50);
     defer s.deinit();
-    for (0..3) |i| {
-        const other = try tokens(a, 4939, @intCast(1000 + i));
-        f.at = 4939;
-        f.sum = fresh(other);
-        try std.testing.expect(s.keep(other, 4939, null, &.{}, &.{}));
-    }
+    try fillOtherStates(a, &f, &s);
     // The two newer states are other clients' rewind states.
     for (s.entries.items) |e| if (e.tokens[0] != 1000) {
         e.rewind = true;
@@ -359,12 +353,7 @@ test "a first-time prompt's rewind state takes only free room, so one-off conver
     var f: Fake = .{ .gpa = gpa };
     var s = pc.Store.init(gpa, f.snapshots(), metal, 3 * (100 + 4939) + 50);
     defer s.deinit();
-    for (0..3) |i| {
-        const other = try tokens(a, 4939, @intCast(1000 + i));
-        f.at = 4939;
-        f.sum = fresh(other);
-        try std.testing.expect(s.keep(other, 4939, null, &.{}, &.{}));
-    }
+    try fillOtherStates(a, &f, &s);
     s.message_starts = &starts;
     s.reservation_guard = .{ .ctx = &f, .needed = noneNeeded };
     defer s.reservation_guard = null;
@@ -543,8 +532,8 @@ test "an earlier affordable start respects promised slots, bytes and spacing" {
     const Case = struct { most: usize = std.math.maxInt(usize), promised: @import("prompt_cache_reserve.zig").Room = .{}, shared: []const u32 = &.{}, room: u64 = budget, want: []const u32 };
     const cases = [_]Case{
         .{ .most = 2, .promised = .{ .slots = 1 }, .want = &.{history_32k} },
-        .{ .promised = .{ .bytes = 1 }, .want = &.{ 9000, history_32k } },
-        .{ .want = &.{ 13000, history_32k } },
+        .{ .most = 2, .promised = .{ .bytes = 1 }, .want = &.{ 9000, history_32k } },
+        .{ .most = 2, .want = &.{ 13000, history_32k } },
         .{ .shared = &.{13100}, .room = endpoint + (100 + 13100) + 13100, .want = &.{ 9000, 13100, history_32k } },
     };
     for (cases) |c| {
@@ -561,5 +550,42 @@ test "an earlier affordable start respects promised slots, bytes and spacing" {
         try std.testing.expectEqual(@as(u64, 0), s.counts.evicted);
         try std.testing.expectEqual(fresh(prompt), f.pass(&s, prompt, p));
         try std.testing.expect(s.held + s.spare() <= s.budget);
+        try std.testing.expectEqual(@as(u64, 0), s.counts.evicted);
+        try std.testing.expectEqual(history_32k, s.find(prompt, &.{}, &.{}).?.at);
+        try std.testing.expectEqual(c.want.len, s.entries.items.len);
     }
+}
+
+fn expectChunkedEarlier(messages: []const u32) !void {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prompt = try tokens(a, len_32k, 3);
+    const change = try edited(a, prompt, 13000);
+    const chunks = [_]u32{
+        2048,  4096,  6144,  8192,  10240, 12288, 13000, 15048,
+        17096, 19144, 21192, 23240, 25288, 27336, 29384, 31432,
+    };
+    var f: Fake = .{ .gpa = gpa };
+    var s = pc.Store.init(gpa, f.snapshots(), metal, 45900);
+    defer s.deinit();
+    s.message_starts = messages;
+    s.reservation_guard = .{ .ctx = &f, .needed = noneNeeded };
+    defer s.reservation_guard = null;
+    const p = try s.beginUser(a, prompt, history_32k, 0, 0, &.{}, &chunks, null, &.{});
+    try std.testing.expectEqualSlices(u32, &.{ 13000, history_32k }, p.marks);
+    try std.testing.expectEqual(fresh(prompt), f.pass(&s, prompt, p));
+    const q = try s.beginUser(a, change, history_32k, 0, 0, &.{}, &chunks, null, &.{});
+    try std.testing.expectEqual(@as(u32, 13000), q.from);
+    try std.testing.expectEqual(@as(u32, 13000), f.at);
+    try std.testing.expectEqual(fresh(change), f.pass(&s, change, q));
+}
+
+test "an earlier affordable start at a physical chunk boundary outranks a cheaper start" {
+    try expectChunkedEarlier(&starts_32k);
+}
+
+test "an earlier affordable start at a physical chunk boundary is the only affordable start" {
+    try expectChunkedEarlier(starts_32k[3..]);
 }
