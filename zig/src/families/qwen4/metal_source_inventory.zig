@@ -76,6 +76,7 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
         const qsa = try @import("metal_attention_source.zig").source(a, qsa_g);
         try add(a, &list, try std.fmt.allocPrint(a, "qsa-mrope-{d}", .{geometry}), try @import("metal_attention_source.zig").mropeSource(a, qsa_g));
         try add(a, &list, try std.fmt.allocPrint(a, "qsa-batch-{d}", .{geometry}), try @import("metal_attention_batch.zig").source(a, qsa_g));
+        try add(a, &list, try std.fmt.allocPrint(a, "qsa-stage-{d}", .{geometry}), try @import("metal_attention_stage.zig").source(a, qsa_g));
         const control = @import("qsa_control_source.zig");
         for (std.enums.values(control.Control)) |fault| {
             try add(a, &list, try std.fmt.allocPrint(a, "qsa-front-{d}-{t}", .{ geometry, fault }), try control.frontend(a, qsa, fault));

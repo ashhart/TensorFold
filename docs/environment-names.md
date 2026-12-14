@@ -950,6 +950,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN4_FAST_PROJ` | release, tool, test | other |
 | `TF_QWEN4_FUSED_ARGMAX` | release, tool, test | other |
 | `TF_QWEN4_LAZY_MAPS` | release, tool, test | other |
+| `TF_Q4_ROWPAR_QKN` | release, tool, test | other |
 | `TF_QWEN4_METAL_PROJECTION` | release, tool, test | other |
 | `TF_QWEN4_PREFILL_INVARIANT` | release, tool, test | other |
 | `TF_QWEN4_PROFILE` | release, tool, test | logs |

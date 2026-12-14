@@ -27,6 +27,7 @@ const production = [_]limits.MetalLaunch{
     .{ .name = "qwen4-native gdn-silu qwen4_gdn_chain", .threads = 1024, .reserved = 1024, .tg_memory = 4 * 16 * 128 * 2 + 2 * 16 * 2 * 4 + 16 * 4 },
     .{ .name = "qwen4-native gdn-sigmoid qwen4_gdn_chain", .threads = 1024, .reserved = 1024, .tg_memory = 4 * 16 * 128 * 2 + 2 * 16 * 2 * 4 + 16 * 4 },
     .{ .name = "qwen4-native qsa qwen4_attn_prep", .threads = 256, .reserved = 256, .tg_memory = (256 / 32 + 256) * 4 },
+    .{ .name = "qwen4-native qsa qwen4_attn_prep_stage", .threads = 256, .reserved = 256, .tg_memory = (256 / 32 + 256) * 4 },
     .{ .name = "qwen4-native qsa qwen4_idx_pool", .threads = 128, .reserved = 128, .tg_memory = (128 / 32 + 128) * 4 },
     .{ .name = "qwen4-native qsa qwen4_idx_scores", .threads = 256, .reserved = 256, .tg_memory = 0 },
     .{ .name = "qwen4-native qsa qwen4_idx_select", .threads = 1024, .reserved = 1024, .tg_memory = 17680 },
@@ -37,7 +38,7 @@ const production = [_]limits.MetalLaunch{
 };
 pub const metal = blk: {
     @setEvalBranchQuota(10000);
-    var out: [85]limits.MetalLaunch = undefined;
+    var out: [90]limits.MetalLaunch = undefined;
     var at = 0;
     for (production) |record| {
         for (.{ "", "bad_nan", "bad_repeat", "bad_tail", "bad_sums" }) |control| {

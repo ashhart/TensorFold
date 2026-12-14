@@ -43,10 +43,12 @@ const R = struct {
     pub var fail_at: ?usize = null;
     pub var selected: usize = 0;
     pub var p: qsa.Call = undefined;
-    pub var binds: [11]?u64 = @splat(null);
-    pub var inline_values: [11][128]i32 = undefined;
-    pub var inline_len: [11]usize = @splat(0);
-    pub var grids: [6]?Size = @splat(null);
+    pub var binds: [12]?u64 = @splat(null);
+    pub var inline_values: [12][128]i32 = undefined;
+    pub var inline_len: [12]usize = @splat(0);
+    pub var grids: [9]?Size = @splat(null);
+    pub var want_copies: ?usize = null;
+    pub var stage_binds: [12]?u64 = @splat(null);
     pub var copies: usize = 0;
     pub var saw_parts = false;
     pub const Library = struct {
@@ -64,6 +66,10 @@ const R = struct {
                 live += 1;
                 return .{ .index = i };
             };
+            if (std.mem.eql(u8, name, family.metal_attention_stage.name)) {
+                live += 1;
+                return .{ .index = 8 };
+            }
             for ([_][]const u8{ "qwen4_attn_prep_mrope", "qwen4_idx_pool_mrope" }, 0..) |n, i| if (std.mem.eql(u8, n, name)) {
                 live += 1;
                 return .{ .index = family.metal_attention.Kernels(R).names.len + i };
@@ -103,7 +109,8 @@ const R = struct {
             grids[selected] = grid;
             const plan = family.attention_plan.Plan.init(geometry(), p) catch unreachable;
             switch (selected) {
-                0 => {
+                0, 8 => {
+                    if (selected == 8) stage_binds = binds;
                     std.debug.assert(inline_len[1] == p.rows);
                     std.debug.assert(std.mem.eql(i32, inline_values[1][0..p.rows], plan.positions[0..p.rows]));
                 },
@@ -120,7 +127,7 @@ const R = struct {
                     std.debug.assert(std.mem.eql(i32, inline_values[3][0..p.rows], plan.ends[0..p.rows]));
                 },
                 4 => {
-                    std.debug.assert(copies == 1 + 2 * p.rows);
+                    std.debug.assert(copies == want_copies orelse 1 + 2 * p.rows);
                     std.debug.assert(inline_values[2][1] == 4 and inline_values[2][2] == 4096);
                     std.debug.assert(inline_values[5][1] == 2052);
                     std.debug.assert(std.mem.eql(i32, inline_values[6][0..p.rows], plan.keys[0..p.rows]));
@@ -214,4 +221,38 @@ test "Qwen4 Metal QSA: causal metadata, completed pools and token-major scatter 
         try t.expectEqual(@as(usize, 0), R.live);
     }
     R.fail_at = null;
+}
+test "Qwen4 rowpar QK-norm: the staged prep binds each cache at the call's first slot and issues no blits" {
+    const K = family.metal_attention.Kernels(R);
+    var k = try K.load(t.allocator, .{}, geometry());
+    defer k.deinit();
+    try t.expect(k.stage_pipe == null);
+    try k.loadStage(t.allocator, geometry());
+    for ([_]usize{ 1, 4, 8, 16, 32 }) |rows| for ([_]usize{ 0, 7, 2049 }) |start| {
+        R.p = .{ .rows = rows, .start = start, .capacity = 4096, .eps = 1e-6 };
+        const z = try family.metal_attention.sizes(geometry(), R.p);
+        var v: [18]K.View = undefined;
+        for (&v, z.bytes, 0..) |*view, n, i| view.* = .{ .buffer = .{ .address = (i + 1) * 0x1000000, .size = n }, .len = n };
+        var s: R.Session = .{};
+        R.copies = 0;
+        R.saw_parts = false;
+        R.grids = @splat(null);
+        R.want_copies = 0;
+        try k.encodeFast(&s, R.p, v, null, null, null, 0, false);
+        try t.expectEqual(@as(usize, 0), R.copies);
+        try t.expect(R.grids[0] == null and R.saw_parts);
+        try t.expectEqualDeep(R.Size.of(1, 32 + 5, rows), R.grids[8].?);
+        try t.expectEqual(@as(u64, 9 * 0x1000000 + start * 2048), R.stage_binds[8].?);
+        try t.expectEqual(@as(u64, 10 * 0x1000000 + start * 2048), R.stage_binds[10].?);
+        try t.expectEqual(@as(u64, 12 * 0x1000000 + start * 256), R.stage_binds[11].?);
+        try t.expectEqual(@as(u64, 0x1000000), R.stage_binds[0].?);
+        // A node trace reads the staged keys from scratch, so it keeps the prep and its blits.
+        R.copies = 0;
+        R.saw_parts = false;
+        R.grids = @splat(null);
+        R.want_copies = null;
+        try k.encodeFast(&s, R.p, v, null, null, null, 0, true);
+        try t.expectEqual(1 + 2 * rows, R.copies);
+        try t.expect(R.grids[8] == null and R.grids[0] != null);
+    };
 }

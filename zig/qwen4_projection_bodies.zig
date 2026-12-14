@@ -444,6 +444,14 @@ export fn qwen4NativeMetalQsaNormSuiteClose(s: *MetalQsaNormSuite) void {
     s.destroy();
 }
 
+const MetalQsaStageSuite = @import("tests/contract/metal_qwen4_qsa_stage.zig").Suite;
+export fn qwen4NativeMetalQsaStageSuiteOpen(device: *const metal.Device, queue: *const metal.Queue, kernels: *std.ArrayList(@import("contract").gates.Kernel)) ?*MetalQsaStageSuite {
+    return MetalQsaStageSuite.create(std.heap.page_allocator, device.*, queue.*, kernels, null) catch null;
+}
+export fn qwen4NativeMetalQsaStageSuiteClose(s: *MetalQsaStageSuite) void {
+    s.destroy();
+}
+
 const CudaQsaScoresSuite = @import("tests/cuda/contract_qwen4_qsa_scores.zig").Suite;
 export fn qwen4NativeCudaQsaScoresSuiteOpen(gpu: *const @import("tests/cuda/check.zig").Gpu, stream: *const cuda.Stream, image: [*]const u8, len: usize, kernels: *std.ArrayList(@import("core").contract.gates.Kernel)) ?*CudaQsaScoresSuite {
     return CudaQsaScoresSuite.createImage(std.heap.page_allocator, gpu.*, stream.*, image[0..len], kernels) catch null;
