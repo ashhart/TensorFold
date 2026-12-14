@@ -44,6 +44,7 @@ pub const draft_depth = @import("draft_depth.zig");
 pub const prompt_tail = @import("prompt_tail.zig");
 pub const CopyIndex = @import("copy_index.zig").CopyIndex;
 pub const recurrent_workspace = @import("recurrent_workspace.zig");
+pub const tp_recurrent_ple_digest = @import("tp_recurrent_ple_digest.zig");
 pub const phase_arena = @import("phase_arena.zig"); // phase-disjoint device buffers sharing one allocation
 pub const tokenizer = @import("tokenizer"); // a module of its own, so the native server shares it
 pub const proposal_rows = @import("proposal_rows.zig");

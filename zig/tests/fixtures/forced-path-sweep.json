@@ -188,6 +188,7 @@
     "TF_SLIDE_POCKET_KEY",
     "TF_STAGE_RANK",
     "TF_TIMING",
+    "TF_TP_RECURRENT_PLE_DIGEST",
     "TF_X_DECODE_FEEDBACK",
     "TF_X_DRAFT_ATTN_KV",
     "TF_X_DRAFT_CACHE",
@@ -3588,6 +3589,12 @@
       "name": "TF_TIMING",
       "kind": "environment",
       "reason": "Wall-clock timing and logging only; no execution-path or model semantics selector.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_TP_RECURRENT_PLE_DIGEST",
+      "kind": "environment",
+      "reason": "Opt-in TP recurrent-state and PLE digest verification switch (default 0; live serving refuses 1); no kernel or execution-path selector.",
       "family": "qwen35"
     },
     {
