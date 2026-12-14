@@ -44,6 +44,8 @@ pub fn steps(b: *std.Build) void {
     b.step("test-lane-invariance-host", "Batch-composition token, stop and RNG-position invariance with a fake target").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"lane invariance:"} })).step);
     const strand = b.createModule(.{ .root_source_file = b.path("zig/src/core/lane_host_strand_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
     b.step("test-lane-strand-host", "Refused, cancelled and failed requests give back every lane, page and slot without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = strand, .filters = &.{"lane strand:"} })).step);
+    const telemetry = b.step("test-adaptive-depth-telemetry-host", "#8034: TF_ADAPTIVE_DEPTH's adjusted estimates, counted and reported by the real lane worker");
+    for ([_]*std.Build.Module{ lanes, api }) |m| telemetry.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"adaptive depth telemetry:"} })).step);
     b.step("test-lane-condition-stress-host", "A held score asker's wake is not taken by the lane thread's timed idle waits, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{"lane condition stress:"} })).step);
     const halt = b.addTest(.{ .root_module = api, .filters = &.{ "halt (", "halt fails" } });
     b.step("test-lane-halt-host", "Halt ordering with a fake backend and no GPU dependencies").dependOn(&b.addRunArtifact(halt).step);

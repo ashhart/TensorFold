@@ -180,3 +180,59 @@ test "adaptive depth preserves restored shared and solo greedy and seeded output
         };
     }
 }
+
+/// A rule over `cfg`'s constants with three prior depths, as the tests above build it.
+fn telemetryRule(gpa: std.mem.Allocator, k: @FieldType(Config, "k"), family: *Table) depth.Rule {
+    const prior = &[_]f64{ 0.1, 0.9, 0.5 };
+    return .{ .gpa = gpa, .k = k, .prior = prior, .most_drafts = 3, .family_costs = family, .shared_costs = family, .mtp_step_ms = 0, .plain_guard = false, .node_probabilities = false, .batch_rows = 8 };
+}
+
+test "adaptive depth telemetry: each forecast moved is one adjusted estimate; none without TF_ADAPTIVE_DEPTH" {
+    var cfg = try Config.init(t.allocator, .{}, 8, 7);
+    defer cfg.deinit(t.allocator);
+    for ([_]bool{ false, true }) |on| {
+        var k = cfg.k;
+        k.adaptive_depth = on;
+        var family: Table = .{};
+        defer family.deinit(t.allocator);
+        var rule = telemetryRule(t.allocator, k, &family);
+        defer rule.deinit();
+        var state: ?depth.State = null;
+        defer if (state) |*s| s.deinit(t.allocator);
+        const who: depth.Who = .{ .state = &state, .draft_room = 3, .forced = false, .finished = false };
+        var want: u64 = 0;
+        for (0..96) |i| {
+            const proposed: i64 = @intCast(i % 5); // 4 drafts is past the three estimates: only three move
+            const accepted: i64 = @intCast(@min(i % 5, i * 7 % 5));
+            try rule.observeDepth(who, proposed, accepted);
+            const n = @min(proposed, 3);
+            if (on) want += @intCast(@min(n, accepted + 1)); // drafts 1 .. accepted + 1 were tried
+        }
+        try t.expectEqual(want, state.?.adjusted);
+        try t.expect(!on or want > 96);
+    }
+}
+
+test "adaptive depth telemetry: a stream's count keeps the round states it dropped and adds the live one" {
+    var cfg = try Config.init(t.allocator, .{}, 8, 7);
+    defer cfg.deinit(t.allocator);
+    var k = cfg.k;
+    k.adaptive_depth = true;
+    var family: Table = .{};
+    defer family.deinit(t.allocator);
+    var rule = telemetryRule(t.allocator, k, &family);
+    defer rule.deinit();
+    const prompt = [_]u32{ 1, 2, 3 };
+    var s = try @import("stream.zig").Stream.init(t.allocator, .{ .id = "s", .prompt = &prompt, .max_new = 4, .eos = &.{} });
+    defer s.deinit(t.allocator);
+    const who: depth.Who = .{ .state = &s.depth, .draft_room = 3, .forced = false, .finished = false };
+    try rule.observeDepth(who, 3, 1); // drafts 1 and 2 tried
+    try t.expectEqual(@as(u64, 2), s.adjustedEstimates());
+    s.dropRoundState(t.allocator); // a handover or release between rounds
+    try t.expect(s.depth == null);
+    try t.expectEqual(@as(u64, 2), s.adjustedEstimates());
+    try rule.observeDepth(who, 3, 3); // all three tried and kept
+    try t.expectEqual(@as(u64, 5), s.adjustedEstimates());
+    s.dropRoundState(t.allocator);
+    try t.expectEqual(@as(u64, 5), s.adjustedEstimates());
+}

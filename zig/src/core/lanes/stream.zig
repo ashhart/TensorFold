@@ -229,6 +229,7 @@ pub const Stream = struct {
     gpu_seconds: ?f64 = null, // a timed backend's passes this stream ran in; null: untimed
     paused: bool = false,
     depth: ?State = null,
+    adjusted_estimates: u64 = 0, // depth forecasts of round states already dropped (adjustedEstimates adds live)
     mode: ?Mode = null,
     next: ?Held = null,
     inflight: ?u64 = null,
@@ -305,8 +306,14 @@ pub const Stream = struct {
         s.dropRoundState(gpa);
     }
 
+    /// #8034: TF_ADAPTIVE_DEPTH's adjusted depth estimates over the stream's life, its dropped round states' too.
+    pub fn adjustedEstimates(s: *const Stream) u64 {
+        return s.adjusted_estimates + if (s.depth) |d| d.adjusted else 0;
+    }
+
     /// Forget the round loop's state (Python `_release_stream_state`).
     pub fn dropRoundState(s: *Stream, gpa: Allocator) void {
+        s.adjusted_estimates = s.adjustedEstimates();
         if (s.depth) |*d| d.deinit(gpa);
         s.dropHeld(gpa);
         s.depth = null;
