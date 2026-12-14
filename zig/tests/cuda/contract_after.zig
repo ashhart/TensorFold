@@ -45,6 +45,7 @@ const served = [_]back.Suite{
     back.entry("fp8-mma-exact", @import("fp8_mma_exact_tests.zig").run),
     back.entry("tfq3", @import("tfq3_tests.zig").run),
     back.entry("tfq5", @import("tfq5_tests.zig").run),
+    back.entry("mla-k16w", @import("contract_mla_k16w.zig").run),
     back.entry("qwen-served", @import("contract_qwen_served.zig").run),
     back.entry("qwen-pages", @import("contract_qwen_pages.zig").run),
     back.entry("qwen-mt2-paged", @import("contract_qwen_mt2_paged.zig").run),

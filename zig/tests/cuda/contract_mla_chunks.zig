@@ -1,4 +1,4 @@
-//! The mla image's chunk tiles under the contract: tf_mla_chunks_r16, its split form, and tf_mla_merge_sink.
+//! The mla image's chunk tiles under the contract: r16, its split form, the sink merge, and k16w (mla-k16w).
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -12,7 +12,7 @@ const g = contract.gates;
 const lw = 512; // the latent: the values
 const kw = 576; // q and key rows: the latent, then the 64 roped columns
 const chunk = 512;
-const att_scale: f32 = 0.07216878364870322; // 1 / sqrt(192), as fp32
+pub const att_scale: f32 = 0.07216878364870322; // 1 / sqrt(192), as fp32
 const soft_why = "online softmax over 512-key chunks, then the chunk merge: no input makes its sums exact in fp32";
 
 fn bf(h: u16) f64 {
@@ -35,15 +35,22 @@ pub const Fault = enum {
     no_stride, // tf_mla_chunks_split_r16: a rank's page z read as chunk z, not z * world + rank
     part_short, // tf_mla_merge_part: one chunk short of a rank's chunks
     no_sink, // tf_mla_merge_sink: every head's sink left out (-inf)
+    merge_lg, // tf_mla_merge_k16w: a row's chunks counted under lg - 1, so the merge drops some
 };
 
-fn name(split: bool, sink: bool, fault: Fault) []const u8 {
+fn name(split: bool, sink: bool, lg: ?c_int, fault: Fault) []const u8 {
+    if (lg) |v| return switch (fault) {
+        .none => if (v == 0) "cuda mla tf_mla_chunks_k16w and tf_mla_merge_k16w, rows from 1,024 keys on wider chunks (lg 0)" else "cuda mla tf_mla_chunks_k16w and tf_mla_merge_k16w (16-key stages, two blocks an SM, 512-key chunks)",
+        .next_head => "control: mla tf_mla_chunks_k16w reads each head's queries from the next head",
+        else => "control: mla tf_mla_merge_k16w counts a row's chunks under a smaller lg than tf_mla_chunks_k16w",
+    };
     return switch (fault) {
         .none => if (sink) "cuda mla tf_mla_chunks_r16 and tf_mla_merge_sink (each head's sink, a zero-value key, counted once)" else if (split) "cuda mla tf_mla_chunks_split_r16 and tf_mla_merge_part (a split cache's two halves), with tf_glm_merge" else "cuda mla tf_mla_chunks_r16 (576-wide q and keys, dense over a linear cache), with tf_glm_merge",
         .next_head => "control: mla tf_mla_chunks_r16 reads each head's queries from the next head",
         .no_stride => "control: mla tf_mla_chunks_split_r16 reads a rank's page z as chunk z",
         .part_short => "control: mla tf_mla_merge_part merges one chunk short of the rank's",
         .no_sink => "control: mla tf_mla_merge_sink leaves every head's sink out",
+        .merge_lg => unreachable,
     };
 }
 
@@ -70,6 +77,7 @@ pub const Chunks = struct {
     sinks_d: u64 = 0,
     halves: [2]u64 = @splat(0), // the split form's caches: each rank's chunks 2 j + rank as page j
     got: [3]u64 = @splat(0), // the split form's [2] merged partials: o, m, l
+    lg: ?c_int = null, // tf_mla_chunks_k16w and tf_mla_merge_k16w as `f` and `merge`, chunks widened under lg
 
     pub fn deinit(self: *Chunks) void {
         self.free();
@@ -90,7 +98,7 @@ pub const Chunks = struct {
 
     pub fn kernel(self: *Chunks) g.Kernel {
         const served: []const c.Shape = if (self.sink != null) &sink_shapes else &chunk_shapes;
-        const s: c.Spec = .{ .name = name(self.split != null, self.sink != null, self.fault), .accum = .f32, .depth = attnDepth, .ops = 8, .out = .bf16, .served = served, .sums = .{ .f16 = 0, .bf16 = 0, .exact = false, .why = soft_why } };
+        const s: c.Spec = .{ .name = name(self.split != null, self.sink != null, self.lg, self.fault), .accum = .f32, .depth = attnDepth, .ops = 8, .out = .bf16, .served = served, .sums = .{ .f16 = 0, .bf16 = 0, .exact = false, .why = soft_why } };
         return .{ .spec = s, .ctx = self, .vt = &vt, .control = if (self.fault != .none) .shapes else null };
     }
 
@@ -148,6 +156,7 @@ pub const Chunks = struct {
 
     pub fn run(self: *Chunks) !void {
         if (self.split) |f| return splitRun(self, f[0], f[1]);
+        if (self.lg) |lg| return wideRun(self, lg);
         const rows: i64 = @intCast(self.shape.rows);
         const heads: i64 = @intCast(self.heads);
         const smem = cuda.mla.chunksSmem(cuda.mla.heads_tile);
@@ -234,6 +243,20 @@ pub const Chunks = struct {
         };
     }
 };
+
+/// Chunks' 16-key form: tf_mla_chunks_k16w, then tf_mla_merge_k16w over each row's own chunks, as served.
+fn wideRun(self: *Chunks, lg: c_int) !void {
+    const rows: i64 = @intCast(self.shape.rows);
+    const heads: i64 = @intCast(self.heads);
+    var a: cuda.Args = .{};
+    inline for (.{ self.in[0], self.in[1], self.pos, self.parts[0], self.parts[1], self.parts[2], rows, heads, att_scale, lg }) |v| a.add(v);
+    try cuda.launch.launch(self.f, .{ .grid = .{ .x = @intCast(self.shape.rows), .y = @intCast((self.heads + 15) / 16), .z = @intCast(self.nch) }, .block = .{ .x = 256 }, .shared = cuda.mla.occSmem() }, self.rig.s, &a);
+    const mlg: c_int = if (self.fault == .merge_lg) lg - 1 else lg;
+    var m: cuda.Args = .{};
+    inline for (.{ self.parts[0], self.parts[1], self.parts[2], self.out, rows, heads, self.pos, mlg }) |v| m.add(v);
+    try cuda.launch.launch(self.merge, .{ .grid = .{ .x = @intCast(self.shape.rows), .y = @intCast(self.heads), .z = lw / 128 }, .block = .{ .x = 32 } }, self.rig.s, &m);
+    try self.rig.s.synchronize();
+}
 
 /// Chunks' split form: each half of a split cache by tf_mla_chunks_split_r16 and tf_mla_merge_part, as served.
 fn splitPrepare(self: *Chunks) !void {
