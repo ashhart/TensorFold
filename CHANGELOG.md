@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda(fitq): guard fused activation lookup for 8192-point rotations (#7962). Thanks to @rluisr.
+
 qwen4(metal): add opt-in chunk-invariant prefill mode (TF_QWEN4_PREFILL_INVARIANT, default off)
 
 - inkling2 cuda: DFlash2 prices lone depths from a timed one-slot verify; shared rounds charge a fixed block's real hold (#7866). Thanks to @jschmied.
