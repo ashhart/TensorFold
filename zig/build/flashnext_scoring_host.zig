@@ -11,7 +11,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, la
     const screen = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "head screen:", "shared verify dispatch:" } }));
     b.step("test-flashnext-head-screen-host", "Head screen operator, consumer, cleanup, FP32 enclosure and negative controls without devices").dependOn(&screen.step);
     parent.dependOn(&screen.step);
-    const shared_graphs = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "lanes' DeltaNet steps:", "PleLanes and TapLanes:", "SharedKey.initStaged", "canStageAll", "Flash Next DFlash2" } }));
+    const shared_graphs = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "lanes' DeltaNet steps:", "PleLanes and TapLanes:", "SharedKey.initStaged", "canStageAll", "shared graph cache:", "Flash Next DFlash2" } }));
     b.step("test-flashnext-shared-graphs-host", "Device-staged GDN/PLE/tap lanes, slot-agnostic SharedKey graphs, and GPU sampled DFlash2 host controls").dependOn(&shared_graphs.step);
     parent.dependOn(&shared_graphs.step);
 }
