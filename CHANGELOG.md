@@ -8,6 +8,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Add opt-in CUDA Blackwell SwiGLU/L2/PDL prefill controls, zero-sync W4A8 staging, and fail-closed bulk RoCE collectives.
 
+- metal(qwen3_5): collapse 7 qmm kernels into one shared Metal template (Refs #6895, #7979)
 qwen4(metal): add opt-in chunk-invariant prefill mode (TF_QWEN4_PREFILL_INVARIANT, default off)
 
 - inkling2 cuda: DFlash2 prices lone depths from a timed one-slot verify; shared rounds charge a fixed block's real hold (#7866). Thanks to @jschmied.
