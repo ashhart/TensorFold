@@ -84,7 +84,8 @@ pub fn Kernels(comptime cuda: type) type {
             try cuda.launch.launch(functions[1], .{ .grid = .{ .x = @intCast(rows), .y = @intCast((wide + 511) / 512) }, .block = .{ .x = 512 } }, b.stream, &a);
             try b.copy(v[10].buffer.*, v[10].offset, v[9].buffer.*, v[9].offset, tail);
             try b.copy(v[10].buffer.*, v[10].offset + tail, v[6].buffer.*, v[6].offset, rows * wide * 2);
-            for (0..rows) |r| try b.copy(v[11].buffer.*, v[11].offset + r * tail_stride, v[10].buffer.*, v[10].offset + (r + 1) * wide * 2, tail);
+            const first = if (tail_stride == 0) rows - 1 else 0; // stride 0 keeps one frame: the last row's tail
+            for (first..rows) |r| try b.copy(v[11].buffer.*, v[11].offset + (r - first) * tail_stride, v[10].buffer.*, v[10].offset + (r + 1) * wide * 2, tail);
         }
     };
 }

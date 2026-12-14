@@ -145,7 +145,9 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 return error.Yielded;
             }
             if (lane.filled == s.prompt_len) return true;
-            const step_win = if (s.images.len > 0) @min(@as(usize, 256), @import("native_admission.zig").prefillWindow(l.e.o)) else @import("native_admission.zig").prefillWindow(l.e.o);
+            const every_row = (comptime E.Gpu.kind == .cuda) and (l.e.loop4hc != null or l.e.hc_cascade != null or l.e.trace != null);
+            const prompt_win = @import("cuda_wide_prefill.zig").rows(@import("native_admission.zig").prefillWindow(l.e.o), l.e.o.window, every_row);
+            const step_win = if (s.images.len > 0) @min(@as(usize, 256), prompt_win) else prompt_win;
             var end = @min(s.prompt_len, lane.filled + step_win);
             for (s.chunks) |cut| if (cut > lane.filled) {
                 end = @min(end, cut);

@@ -111,6 +111,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_QWEN4_PREFILL_INVARIANT", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 runs Qwen4 Metal prompt chunks on the per-row kernels so any cut gives the same bits, and sizes wide prompt windows by chip tier)" },
     .{ .name = "TF_QWEN4_SSD_SPARSE_STATE", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 persists Qwen4 sparse-index state in exact SSD prompt cache images)" },
     .{ .name = "TF_Q4_ROWPAR_QKN", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 runs Qwen4 Metal 3 QK RMSNorm, RoPE and KV cache staging in one row-parallel dispatch, the same bits)" },
+    .{ .name = "TF_QWEN4_CUDA_WIDE_PREFILL", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 runs one Qwen4 CUDA stream's prompt in chunks of up to 128 rows that keep only the last row's state)" },
     .{ .name = "TF_QWEN4_Q8_BACKBONE", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 enables on-the-fly group-64 Q8 backbone and lm_head decode/verify projections on Metal; default 0)" },
     .{ .name = "TF_STEP5_VERIFY_SHARED", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 shares one Step-5 decode forward across windows totalling at most 16 rows, with a segment for each stream's cache; default 0)" },
     .{ .name = "TF_GLM_MTP_CHAIN", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 0; greedy TP=2 MTP IDs stay on device between drafts)" },
