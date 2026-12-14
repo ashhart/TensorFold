@@ -307,8 +307,15 @@ pub fn Engine(comptime G: type) type {
         }
         pub const slotOf = own;
         fn own(e: *Self, state: *State) !*Slot {
-            for (e.slots) |*slot| if (&slot.state == state and slot.leased) return slot;
-            return error.Qwen4ForeignStream;
+            if (e.slots.len == 0) return error.Qwen4ForeignStream;
+            const state_addr = @intFromPtr(state);
+            const base = @intFromPtr(e.slots.ptr) + @offsetOf(Slot, "state");
+            if (state_addr < base) return error.Qwen4ForeignStream;
+            const diff = state_addr - base;
+            if (diff % @sizeOf(Slot) != 0) return error.Qwen4ForeignStream;
+            const idx = diff / @sizeOf(Slot);
+            if (idx >= e.slots.len or !e.slots[idx].leased) return error.Qwen4ForeignStream;
+            return &e.slots[idx];
         }
         pub fn loopPromptSplit(e: *const Self) bool {
             return if (e.loop4hc) |rt| rt.adapter.prompt_split else false;
