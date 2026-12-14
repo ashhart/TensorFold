@@ -39,7 +39,7 @@ const P = struct {
     fn limits(cap: usize) JS.plan.Bounds {
         return .{ .rows = @min(cap, 16384), .questions = 64, .options = 1024, .piece = F.native_admission.serving_window };
     }
-    pub fn decisionBytes(a: std.mem.Allocator, io: std.Io, o: Api.Open, cap: usize) !u64 {
+    pub fn decisionBytes(a: std.mem.Allocator, io: std.Io, o: Api.Open, cap: usize, uses_tfp6: bool) !u64 {
         const path = try std.fs.path.join(a, &.{ o.dir, "joint_head_config.json" });
         defer a.free(path);
         std.Io.Dir.cwd().access(io, path, .{}) catch |err| return if (err == error.FileNotFound) 0 else err;
@@ -51,15 +51,11 @@ const P = struct {
         defer arena.deinit();
         const cfg = hd.weights.cfg;
         if (cfg.hidden_size != 2048 or cfg.width != 1024 or cfg.heads != 16 or cfg.layers != 4 or cfg.routing_layers != 2 or cfg.feedforward != 4096) return error.UnknownDecisionShape;
-        const extra: u64 = if (fullRecord(a, io, o.dir)) try Precision.bytes(cap) else 0;
+        const extra: u64 = try Precision.admission(cap, uses_tfp6, C.kernels.built_sm, @import("builtin").os.tag == .linux);
         return (try schema.device.bytes(arena.allocator(), &hd.weights)) + JS.plan.bytes(cfg, limits(cap), 1) + extra;
     }
 
     const Precision = @import("clef_precision.zig").Precision;
-    fn fullRecord(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
-        if (C.kernels.built_sm != 121 or @import("builtin").os.tag != .linux) return false;
-        return F.safetensors_moe.dirFormat(a, io, dir, "qwen4_moe") == .bf16;
-    }
     const Joint = struct {
         precision: ?Precision = null,
         record: Engine.Tensor = undefined,
@@ -111,13 +107,14 @@ const P = struct {
             a.destroy(j);
         }
     };
-    pub fn attachDecision(p: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, e: *Engine, adapter: anytype) !void {
+    pub fn attachDecision(p: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, e: *Engine, adapter: anytype, uses_tfp6: bool) !void {
         var why: schema.Problem = .{};
         var hd = try schema.load.open(a, io, dir, &why);
         defer hd.close(io);
         if (e.model.head.params.format != .bf16 or e.c.hidden != hd.weights.cfg.hidden_size or e.c.vocab != 248320) return error.Clef2IncompatibleBackbone;
         var precision: ?Precision = null;
-        if (fullRecord(a, io, dir)) {
+        try Precision.validateRoute(uses_tfp6, e.gpu.tfp6 != null, e.reader.stats.routed.isBf16());
+        if (!uses_tfp6) {
             const bin = try std.process.executableDirPathAlloc(io, a);
             defer a.free(bin);
             const path = try std.fs.path.join(a, &.{ bin, "libclef_cuda.so" });
