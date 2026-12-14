@@ -24,6 +24,7 @@ pub const cuda_after = @import("registry_media.zig").cuda ++
     @import("window_rows_records.zig").cuda ++
     @import("modelopt_lane_records.zig").cuda ++
     @import("nvfp4_fact_records.zig").cuda ++
+    @import("nvfp4_thor_records.zig").records ++
     @import("nvfp4_experts32_records.zig").cuda ++
     @import("experts_bf16_records.zig").cuda ++
     @import("experts_mxfp4_records.zig").cuda ++
@@ -82,7 +83,6 @@ pub const cuda_sets_after = [_]registry.CudaSet{
     .{ .release = .{ .major = 13, .minor = 5 }, .usage = &(@import("dense_rows_cuda_pending.zig").cuda_135 ++ @import("dsv41_release_records.zig").cuda_135) },
 };
 pub const cuda_pending = @import("nvfp4_prefill_records.zig").records ++
-    @import("nvfp4_thor_records.zig").records ++
     @import("qmmf_sk1_pending.zig").records ++
     @import("gemma_exlr8_records.zig").cuda ++ @import("draft_staged_records.zig").records ++ @import("draft_gather_records.zig").records ++ @import("qwen_exlr8_records.zig").cuda ++ @import("exlr8_records.zig").cuda ++ @import("mhc_cuda_records.zig").cuda ++ @import("loop_cuda_records.zig").cuda ++ @import("glm_decode_records.zig").records ++
     @import("roce_sum_records.zig").records ++

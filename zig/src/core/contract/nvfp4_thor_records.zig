@@ -1,4 +1,4 @@
-//! Thor's NVFP4 prompt weight expansion; broader compiler-resource qualification is pending.
+//! Thor NVFP4 unpack resources are read from the compiled sm_110 cubin by the limits runner.
 const reg = @import("registry.zig");
 
 pub const records = [_]reg.CudaRecord{.{
