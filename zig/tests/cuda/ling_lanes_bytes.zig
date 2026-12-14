@@ -87,7 +87,48 @@ pub fn engineChecks(c: *Cover, e: *Engine, prompt: []const u32, w: []const u32) 
     try sharedChecks(c, e, prompt, w);
     try capacityRefusal(c, e, prompt, w);
     try scratchRefusal(c, e, prompt, w);
+    try keptSlotChecks(c, e, prompt);
     for ([_]u32{ 10, 11, 12, 13, 14 }) |s| e.release(s);
+}
+
+/// States kept on slot 2 while other streams use the cache resume on another slot and their own as a fresh pass.
+fn keptSlotChecks(c: *Cover, e: *Engine, prompt: []const u32) !void {
+    const a = c.a;
+    const t0 = try pass(e, 3, prompt, 37, null, null);
+    const ref = try logitsRows(e, a, e.bp.logits, 1);
+    var mk: Marked = .{ .e = e };
+    const marks = [_]u32{ 101, 263 };
+    _ = try pass(e, 2, prompt, 37, null, .{ .at = &marks, .ctx = &mk, .call = Marked.at });
+    try c.expect(mk.n == marks.len, "slot rows: a pass on slot 2 kept {d} states at marks 101, 263", .{mk.n});
+    e.release(2);
+    // other streams: another prompt on two new slots, then four decode rows on one of them
+    const other = try a.dupe(u32, prompt);
+    std.mem.reverse(u32, other);
+    var g: [5]u32 = undefined;
+    g[0] = try pass(e, 4, other, 37, null, null);
+    _ = try pass(e, 5, other, 48, null, null);
+    try e.bind(4);
+    for (0..4) |r| {
+        try e.verify(g[r .. r + 1], g[r + 1 .. r + 2]);
+        try e.keep(1);
+    }
+    e.release(4);
+    e.release(5);
+    const tries = [_][2]u32{ .{ 6, 1 }, .{ 2, 1 }, .{ 2, 0 } }; // slot, mark
+    for (tries) |x| {
+        const at = marks[x[1]];
+        const id = mk.ids[x[1]];
+        const held = e.holds(id);
+        const t = pass(e, x[0], prompt, 37, .{ .id = id, .at = at }, null) catch |err| {
+            try c.expect(false, "slot rows: resumed at {d} on slot {d}: {s}", .{ at, x[0], @errorName(err) });
+            continue;
+        };
+        const same = std.mem.eql(u8, try logitsRows(e, a, e.bp.logits, 1), ref);
+        try c.expect(held and t == t0 and same, "slot rows: resumed at {d} on slot {d}: held {}, token {d} against {d}, same logits {}", .{ at, x[0], held, t, t0, same });
+        try rig.sameSeq(c, e, try std.fmt.allocPrint(a, "slot rows: resumed at {d} on slot {d} == fresh", .{ at, x[0] }), x[0], 3);
+    }
+    for (mk.ids[0..mk.n]) |id| e.dropState(id);
+    for ([_]u32{ 2, 3, 6 }) |s| e.release(s);
 }
 
 /// A sequence's arena as it stands: the layers' caches and states.

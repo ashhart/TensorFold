@@ -17,6 +17,8 @@ Settings: TFQ6 pack, bf16 latent cache, `--mtp-drafts 2`, `--mtp-window 8192`.
   1M fit in bf16.
 - `--mtp-window` sets how many of the newest keys the MTP layer reads; 0 reads them all.
 - `--mtp-drafts 0` turns drafting off.
+- With many agents, `--parallel 8 --decode-share 0.5` keeps replies moving while a long prompt fills. Each
+  conversation's cache stays in its slot between turns, so a returning agent reads no rows again.
 - For long prompts set `TF_LING_MLA_FAST=1`. A 128K prompt then reads at about 430 tokens a second, against
   about 175 with the default kernels. It changes the sums, so replies differ from the default's.
 - With the bf16 cache, two GB10s fit eight streams at `--parallel 8 --context 65536`, not at 131072.

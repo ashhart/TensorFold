@@ -88,18 +88,23 @@ pub fn run(gpu: check.Gpu, rest: []const [:0]const u8) !void {
         var keeper: rig.Keeper = .{ .e = e };
         defer keeper.drop();
         const marks = [_]u32{ 37, 101, 150, 263, 349 };
+        const other = try std.mem.concat(a, u32, &.{ copy_prompt[0..263], try walk(a, 60, V, 3) });
+        const other_fresh = try c.run(.{ .prompt = other, .max_new = 64, .drafts = false });
         const marked = try c.run(.{ .prompt = copy_prompt, .max_new = 64, .truth = g, .reuse = .{ .marks = &marks, .hook = keeper.hook() } });
         try c.same("a drafted pass cut at its marks, against the plain fresh pass", marked, g[0..64], .length);
         try c.expect(keeper.n == marks.len, "the pass kept {d} states at its marks ({d} asked)", .{ keeper.n, marks.len });
-        for (keeper.kept[0..keeper.n], keeper.at[0..keeper.n]) |kept, at| {
-            const got = try c.run(.{ .prompt = copy_prompt, .max_new = 64, .truth = g, .reuse = .{ .saved = kept, .at = at } });
+        // the states' rows stay in their slot, where a resumed pass writes past its mark: the latest resumes first
+        var left = keeper.n;
+        while (left > 0) {
+            left -= 1;
+            const at = keeper.at[left];
+            const got = try c.run(.{ .prompt = copy_prompt, .max_new = 64, .truth = g, .reuse = .{ .saved = keeper.kept[left], .at = at } });
             try c.expect(got.cached == at, "the pass resumed at {d} ({d} restored)", .{ at, got.cached });
             try c.same(try std.fmt.allocPrint(a, "resumed at {d}, drafted, against the plain fresh pass", .{at}), got, g[0..64], .length);
+            if (at != 263) continue;
+            const tail = try c.run(.{ .prompt = other, .max_new = 64, .drafts = false, .reuse = .{ .saved = keeper.kept[left], .at = at } });
+            try c.same("another tail after the kept 263, against its fresh pass", tail, other_fresh.ids, .length);
         }
-        const other = try std.mem.concat(a, u32, &.{ copy_prompt[0..263], try walk(a, 60, V, 3) });
-        const other_fresh = try c.run(.{ .prompt = other, .max_new = 64, .drafts = false });
-        const got = try c.run(.{ .prompt = other, .max_new = 64, .drafts = false, .reuse = .{ .saved = keeper.kept[3], .at = 263 } });
-        try c.same("another tail after the kept 263, against its fresh pass", got, other_fresh.ids, .length);
     }
 
     // cancels in the prompt pass, discards between rounds, eos, max_new at the window's edges

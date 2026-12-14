@@ -41,6 +41,27 @@ const Lane = struct {
 
 const Ms = struct { n: u32 = 0, ns: u64 = 0 };
 
+/// A free slot as `slotFor` weighs it: whether a kept state needs its rows, when a stream last took it.
+const Free = struct { slot: u32, needed: bool, claimed: u64 };
+
+/// The first free slot no kept state needs, else the one taken longest ago (`free` is in slot order, not empty).
+fn pick(free: []const Free) u32 {
+    var best = free[0];
+    for (free[1..]) |f| {
+        if (best.needed and !f.needed) best = f else if (best.needed == f.needed and f.claimed < best.claimed) best = f;
+    }
+    return best.slot;
+}
+
+test "a new stream takes a slot no kept state needs, else the one taken longest ago" {
+    const a = [_]Free{ .{ .slot = 0, .needed = true, .claimed = 5 }, .{ .slot = 3, .needed = false, .claimed = 9 } };
+    try std.testing.expectEqual(@as(u32, 3), pick(&a));
+    const b = [_]Free{ .{ .slot = 1, .needed = true, .claimed = 7 }, .{ .slot = 2, .needed = true, .claimed = 4 } };
+    try std.testing.expectEqual(@as(u32, 2), pick(&b));
+    const c = [_]Free{ .{ .slot = 4, .needed = false, .claimed = 0 }, .{ .slot = 6, .needed = false, .claimed = 0 } };
+    try std.testing.expectEqual(@as(u32, 4), pick(&c));
+}
+
 fn now() u64 {
     return @intCast(std.Io.Clock.awake.now(std.Options.debug_io).nanoseconds);
 }
@@ -50,6 +71,7 @@ pub const Lanes = struct {
     whole: bool = false, // prompt passes run whole: no other stream's round between chunks (checks compare)
     drafts: u32 = 0, // the MTP layer's chain a round at most (--mtp-drafts); 0: no draft head
     shared: u64 = 0, // forwards that held several streams' windows (checks read it)
+    slot_rows: bool = true, // a new stream's slot weighs kept rows (slotFor); the slot check turns it off
     lanes: std.AutoHashMapUnmanaged(*const lanes.Stream, Lane) = .empty,
     drawn: [ring]u32 = undefined,
     next: u64 = 0,
@@ -113,22 +135,43 @@ pub const Lanes = struct {
         return h;
     }
 
+    fn taken(self: *const Lanes, slot: u32) bool {
+        var it = self.lanes.valueIterator();
+        while (it.next()) |l| if (l.slot == slot) return true;
+        return false;
+    }
+
     /// The lowest slot no stream holds.
     fn freeSlot(self: *const Lanes) u32 {
         var slot: u32 = 0;
-        while (true) : (slot += 1) {
-            var it = self.lanes.valueIterator();
-            const taken = while (it.next()) |l| {
-                if (l.slot == slot) break true;
-            } else false;
-            if (!taken) return slot;
-        }
+        while (self.taken(slot)) slot += 1;
+        return slot;
     }
 
-    /// The stream's lane; a new one takes the lowest free slot, chosen before the map holds its (unset) entry.
+    /// A new stream's slot: its kept state's slot when free, else a free slot no kept state needs, else the oldest.
+    fn slotFor(self: *const Lanes, s: *const lanes.Stream) u32 {
+        const lowest = self.freeSlot();
+        if (!self.slot_rows) return lowest;
+        if (s.reuse.saved) |saved| {
+            const k: *const engine.Kept = @ptrCast(@alignCast(saved));
+            if (self.e.rowsSlot(k.id)) |want| if (!self.taken(want)) return want;
+        }
+        const made: u32 = @intCast(@max(self.e.seqs.items.len, lowest + 1));
+        var free: [64]Free = undefined; // more free slots than this: the rest are not weighed
+        var n: usize = 0;
+        for (0..made) |i| {
+            const slot: u32 = @intCast(i);
+            if (self.taken(slot) or n == free.len) continue;
+            free[n] = .{ .slot = slot, .needed = self.e.slotNeeded(slot), .claimed = self.e.claimedAt(slot) };
+            n += 1;
+        }
+        return if (n == 0) lowest else pick(free[0..n]);
+    }
+
+    /// The stream's lane; a new one takes `slotFor`'s slot, chosen before the map holds its (unset) entry.
     pub fn claim(self: *Lanes, gpa: std.mem.Allocator, s: *const lanes.Stream) !*Lane {
         if (self.lanes.getPtr(s)) |l| return l;
-        const slot = self.freeSlot();
+        const slot = self.slotFor(s);
         try self.lanes.put(gpa, s, .{ .slot = slot });
         return self.lanes.getPtr(s).?;
     }
@@ -141,6 +184,7 @@ pub const Lanes = struct {
             if (!known) _ = self.lanes.remove(s); // so the release after a failed admission names no unmade slot
             return err;
         };
+        if (!known) self.e.cur.claimed = self.next + 1; // draws so far: a clock that only moves on
         return l;
     }
 
@@ -364,7 +408,7 @@ fn key(i: usize) *const lanes.Stream {
 
 /// Slots claimed over map buckets still holding slot 0 from cleared entries (a release build leaves a new value as is).
 pub fn slotCheck(gpa: std.mem.Allocator) !void {
-    var ll: Lanes = .{ .e = undefined };
+    var ll: Lanes = .{ .e = undefined, .slot_rows = false };
     defer ll.lanes.deinit(gpa);
     for (1..9) |i| try ll.lanes.put(gpa, key(i), .{ .slot = 0 });
     ll.lanes.clearRetainingCapacity();

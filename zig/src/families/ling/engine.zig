@@ -60,6 +60,7 @@ pub const Seq = struct {
     lag: draft_lag.Lag = .{}, // rows the MTP layer has yet to read (draft_lag.zig)
     lag_rows: ?cuda.DeviceBuffer = null, // those rows
     rows: u64 = 0, // the final-norm rows the next draft reads: `hold`, or the last verify's
+    claimed: u64 = 0, // when a stream last took the slot (Lanes' draw count): the oldest free slot goes first
 };
 
 const kept = @import("kept.zig");
@@ -277,10 +278,10 @@ pub const Engine = struct {
         try e.send(.end, .{ .kind = 0 }, &.{});
     }
 
-    /// Frees slot `slot`'s sequence (slot 0 stays) and binds slot 0.
+    /// Frees slot `slot`'s sequence (slot 0 stays, and so does a slot whose rows a kept state needs) and binds slot 0.
     pub fn release(e: *Engine, slot: u32) void {
         e.sendOn(slot, .{ .kind = @backingInt(tp.Kind.release) }, &.{}) catch |err| std.log.err("release step to the other ranks: {s}", .{@errorName(err)});
-        if (slot != 0) e.free(slot);
+        if (slot != 0 and !e.slotNeeded(slot)) e.free(slot);
         e.cur = e.seqs.items[0].?;
         e.slot = 0;
     }
@@ -294,6 +295,7 @@ pub const Engine = struct {
     /// Slot `slot`'s sequence gone, its arena freed (the stream has drained).
     fn dropSeq(e: *Engine, slot: usize) void {
         const q = e.seqs.items[slot] orelse return;
+        kept.gone(e, @intCast(slot));
         q.st.deinit();
         if (q.lag_rows) |*b| b.free();
         if (q.hd) |*h| h.deinit();
@@ -371,6 +373,7 @@ pub const Engine = struct {
     /// prefillChunk's forward of rows at .. stop of a `len`-token prompt, `part` its ids from `at`.
     pub fn chunkRun(e: *Engine, part: []const u32, at: usize, stop: usize, len: usize) !Step {
         if (stop <= at or stop > len or part.len < stop - at or at != e.cur.st.pos) return error.BadChunk;
+        kept.written(e, at); // on every rank: the chunk writes rows from `at`, so states needing rows past it are gone
         const ids = part;
         const rows = stop - at;
         const f = e.forward(&e.bp);
@@ -509,7 +512,7 @@ pub const Engine = struct {
         for (out[0..rows], got[0..rows]) |*o, p| o.* = p[1];
     }
 
-    /// Bytes a state kept at `at` takes: the KDA part and the MLA rows below `at`.
+    /// Bytes a state kept at `at` takes: the KDA part and the held row (its rows stay in the slot).
     pub fn stateBytes(e: *const Engine, at: usize) u64 {
         return kept.bytes(e.cur, at);
     }
@@ -525,7 +528,27 @@ pub const Engine = struct {
     }
 
     pub fn holds(e: *const Engine, id: u64) bool {
-        return e.snaps.contains(id);
+        const s = e.snaps.get(id) orelse return false;
+        return !s.stale;
+    }
+
+    /// The slot whose cache rows kept state `id` needs (null: none, or the state is stale).
+    pub fn rowsSlot(e: *const Engine, id: u64) ?u32 {
+        const s = e.snaps.get(id) orelse return null;
+        return if (s.stale) null else s.slot;
+    }
+
+    /// Whether a kept state still needs slot `slot`'s cache rows.
+    pub fn slotNeeded(e: *const Engine, slot: u32) bool {
+        var it = e.snaps.valueIterator();
+        while (it.next()) |s| if (!s.stale and s.slot == slot) return true;
+        return false;
+    }
+
+    /// When a stream last took slot `slot` (0: never, or the slot is not made yet).
+    pub fn claimedAt(e: *const Engine, slot: u32) u64 {
+        if (slot >= e.seqs.items.len) return 0;
+        return if (e.seqs.items[slot]) |q| q.claimed else 0;
     }
 
     pub fn dropState(e: *Engine, id: u64) void {
