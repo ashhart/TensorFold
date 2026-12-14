@@ -109,13 +109,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     return Screen.init(b.gpa, b.driver, b.bytes);
                 }
             };
-            return initWithHeadCleanup(
+            const loaded = try initWithHeadCleanup(
                 wt.Q4,
                 *Screen,
                 Load{ .gpa = gpa, .driver = driver, .tensor = dense_tensor },
                 Build{ .gpa = gpa, .driver = driver, .bytes = full_bytes },
                 want_screen,
             );
+            return .{ .head = loaded.head, .screen = loaded.screen };
         }
 
         const GemvPart = extern struct {
