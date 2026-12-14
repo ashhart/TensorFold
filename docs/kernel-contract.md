@@ -1404,6 +1404,14 @@ page z as chunk z, the per-rank merge one chunk short, and the sink merge with e
 body is Hy4-flash's (`tf_hy4_attend_merge`, which now instantiates it from `common/mla.cuh` in its own image), and
 `tf-cuda-test mla-sink` checks the two give the same bytes at Hy4-flash's shapes.
 
+The mla image's 16-key stages (`common/mla_occ.cuh`, `tf_mla_chunks_k16w` and `tf_mla_merge_k16w`) give the chunk
+tiles' partials with two blocks an SM, and a deep row takes wider chunks, the widest that leave it 2^lg of them.
+`tf-cuda-test mla-k16w` runs gates 1-4 against the same float64 reference at lg 6 (512-key chunks) and at lg 0 (rows
+from 1,024 keys on 1,024-key chunks), with two controls: the chunks reading the next head's queries, and the merge
+counting a row's chunks under a smaller lg. It also checks that each row of two windows equals its own one-row launch
+byte for byte. Their stages add a key's four query quarters in another order than the tiles, so the two forms agree
+within the float64 bound, not bit for bit.
+
 ## CUDA records per nvcc release
 
 nvcc allocates registers differently from one release to the next, so the CUDA records are kept per release.
