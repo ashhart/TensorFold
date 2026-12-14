@@ -282,6 +282,8 @@ pub fn Kernels(comptime M: type) type {
             dw: M.Buffer,
             uw: M.Buffer,
             iw: ?M.Buffer,
+            down_f16: bool,
+            up_f16: bool,
             low_buf: M.Buffer,
             low_off: usize,
             mixed_buf: M.Buffer,
@@ -310,7 +312,9 @@ pub fn Kernels(comptime M: type) type {
                 .round_mid = 0,
                 .eps = eps,
             };
-            const wq_ws = k.ensureW(e, args, nw, dw, if (inj_out != null) iw else null) orelse return false;
+            var w_args = args;
+            w_args.round_mid = if (down_f16) 2 else 0;
+            const wq_ws = k.ensureW(e, w_args, nw, dw, if (inj_out != null) iw else null) orelse return false;
             if (!use_saved) {
                 e.setPipeline(k.pipes[0]);
                 e.setBuffer(h_buf, h_off, 0);
@@ -339,7 +343,9 @@ pub fn Kernels(comptime M: type) type {
                 e.setBuffer(wq_ws, 0, 4);
                 e.dispatchGroups(M.Size.of((rows + 63) / 64, 1, 1), M.Size.of(128, 1, 1));
             };
-            const uq_us = k.ensureU(e, args, uw) orelse return false;
+            var u_args = args;
+            u_args.round_mid = if (up_f16) 2 else 0;
+            const uq_us = k.ensureU(e, u_args, uw) orelse return false;
             e.barrier();
             e.setPipeline(k.pipes[5]);
             e.setBuffer(low_buf, low_off, 0);
@@ -465,14 +471,14 @@ test "Qwen4 HC INT8 prefill: weight cache hits, hc_cache=false, and pipeline fai
         const dw = Mock.Buffer{ .st = &st, .addr = 0x7000 };
         const uw = Mock.Buffer{ .st = &st, .addr = 0x8000 };
         const iw = Mock.Buffer{ .st = &st, .addr = 0x9000 };
-        try std.testing.expect(!k.encodeBoundary(enc, 32, 2048, 4, 256, 1e-6, .{ .buf = b, .off = 0 }, nw, dw, uw, iw, b, 0, b, 0, .{ .buf = b, .off = 0 }));
-        try std.testing.expect(k.encodeBoundary(enc, 64, 2048, 4, 256, 1e-6, .{ .buf = b, .off = 0 }, nw, dw, uw, iw, b, 0, b, 0, .{ .buf = b, .off = 0 }));
+        try std.testing.expect(!k.encodeBoundary(enc, 32, 2048, 4, 256, 1e-6, .{ .buf = b, .off = 0 }, nw, dw, uw, iw, false, false, b, 0, b, 0, .{ .buf = b, .off = 0 }));
+        try std.testing.expect(k.encodeBoundary(enc, 64, 2048, 4, 256, 1e-6, .{ .buf = b, .off = 0 }, nw, dw, uw, iw, false, false, b, 0, b, 0, .{ .buf = b, .off = 0 }));
         const first_dispatches = st.dispatches;
         try std.testing.expectEqual(@as(usize, 7), first_dispatches);
         try std.testing.expectEqual(@as(usize, 1), k.w_len);
         try std.testing.expectEqual(@as(usize, 1), k.u_len);
         // Second pass hits both caches: skips q4n_wscale_i8 and q4n_upscale_i8 (5 dispatches instead of 7).
-        try std.testing.expect(k.encodeBoundary(enc, 64, 2048, 4, 256, 1e-6, .{ .buf = b, .off = 0 }, nw, dw, uw, iw, b, 0, b, 0, .{ .buf = b, .off = 0 }));
+        try std.testing.expect(k.encodeBoundary(enc, 64, 2048, 4, 256, 1e-6, .{ .buf = b, .off = 0 }, nw, dw, uw, iw, false, false, b, 0, b, 0, .{ .buf = b, .off = 0 }));
         try std.testing.expectEqual(@as(usize, 5), st.dispatches - first_dispatches);
         k.deinit();
         try std.testing.expectEqual(@as(usize, 0), st.live_pipes);
@@ -486,7 +492,7 @@ test "Qwen4 HC INT8 prefill: weight cache hits, hc_cache=false, and pipeline fai
         const nw = Mock.Buffer{ .st = &st, .addr = 0x6000 };
         const dw = Mock.Buffer{ .st = &st, .addr = 0x7000 };
         const uw = Mock.Buffer{ .st = &st, .addr = 0x8000 };
-        try std.testing.expect(k.encodeBoundary(enc, 64, 2048, 4, 256, 1e-6, .{ .buf = b, .off = 0 }, nw, dw, uw, null, b, 0, b, 0, null));
+        try std.testing.expect(k.encodeBoundary(enc, 64, 2048, 4, 256, 1e-6, .{ .buf = b, .off = 0 }, nw, dw, uw, null, true, true, b, 0, b, 0, null));
         try std.testing.expectEqual(@as(usize, 0), k.w_len);
         try std.testing.expectEqual(@as(usize, 0), k.u_len);
         k.deinit();
