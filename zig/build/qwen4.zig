@@ -158,7 +158,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     stages.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 Metal stages:"} })).step);
     stages.dependOn(&b.addFmt(.{ .paths = &.{ b.path("zig/src/families/qwen4/metal_stages.zig"), b.path("zig/src/families/qwen4/metal_stages_test.zig") }, .check = true }).step);
     const ple_step = b.step("test-qwen4-ple-host", "Generated native lexical bodies against binary64 nodes");
-    ple_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 PLE native contract"} })).step);
+    ple_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 PLE native contract", "Qwen4 PLE BF16 rounding" } })).step);
     const qsa_step = b.step("test-qwen4-qsa-host", "Generated native QSA bodies against independent scalar references");
     qsa_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 QSA native contract", "Qwen4 QSA scores", "Qwen4 QSA selection" } })).step);
     const rowpar = b.step("test-qwen4-rowpar-qkn-host", "TF_Q4_ROWPAR_QKN staged prep from its MSL against the prep, its blits and one-row decode");
