@@ -6,6 +6,7 @@
 #include "delta.cuh"
 #include "attention.cuh"
 #include <cstdio>
+#include <cstdlib>
 #include <type_traits>
 #include <initializer_list>
 
@@ -212,8 +213,22 @@ extern "C" int clef_bind(Model* m,const char* key,int64_t length,void* ptr,
 }
 extern "C" int clef_forward(Model* m,const uint32_t* ids,int64_t n,void** out,Trace trace) noexcept{
     return protect([&]{
-        if(!m||!out||n<1||n>8192)throw std::runtime_error("Invalid record");
-        *out=m->forward(ids,int(n),trace);
+        if(!m||!out||!ids||n<1||n>8192||m->busy)throw std::runtime_error("Invalid record");
+        *out=nullptr;
+        try{
+            *out=m->forward(ids,int(n),trace);
+        }catch(...){
+            // The joint head drains a different stream. Prove completion here
+            // before Zig can rewind scratch or release the borrowed weights.
+            if(m->busy && cudaStreamSynchronize(nullptr)!=cudaSuccess){
+                const auto status=cudaDeviceSynchronize();
+                if(status!=cudaSuccess){
+                    std::fprintf(stderr,"Clef-2 CUDA drain failed: %s\n",cudaGetErrorString(status));
+                    std::_Exit(1);
+                }
+            }
+            throw;
+        }
     });
 }
 }
