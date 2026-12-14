@@ -233,13 +233,13 @@ pub const Scratch = struct {
         return .{ .buf = s.buf, .off = s.meta.off + 4 * at };
     }
 
-    /// Records of positions [a, a + rows) of one stream; `cap` is the tail ring's rows (its destinations).
-    pub fn writeRows(s: *const Scratch, c: *const Config, a: u32, rows: u32, cap: u32) !void {
+    /// Records of positions [a, a + rows) of one stream; `cap` is the tail ring's rows, `wmin` the window floor.
+    pub fn writeRows(s: *const Scratch, c: *const Config, a: u32, rows: u32, cap: u32, wmin: u32) !void {
         if (rows == 0 or rows > s.rows) return error.BadRows;
-        return s.fillRows(c, a, rows, cap, s.i32s(s.meta, s.rec.iota));
+        return s.fillRows(c, a, rows, cap, wmin, s.i32s(s.meta, s.rec.iota));
     }
 
-    fn fillRows(s: *const Scratch, c: *const Config, a: u32, rows: u32, cap: u32, m: []i32) !void {
+    fn fillRows(s: *const Scratch, c: *const Config, a: u32, rows: u32, cap: u32, wmin: u32, m: []i32) !void {
         @memset(m, -1);
         const R = s.rows;
         const k = s.rec;
@@ -256,7 +256,7 @@ pub const Scratch = struct {
             m[k.wdest + 2 * r] = @intCast(w[0]);
             m[k.wdest + 2 * r + 1] = @intCast(w[1]);
             m[k.tdest + r] = @intCast(pos % cap);
-            const meta = attn.Meta{ .pos = @intCast(pos), .wofs = back, .wbase = @intCast(a), .cofs = 0, .ncomp = 0 };
+            const meta = attn.Meta{ .pos = @intCast(pos), .wofs = back, .wbase = @intCast(a), .cofs = 0, .ncomp = 0, .wlo = @intCast(wmin) };
             var comp = meta;
             comp.ncomp = attn.max_selected;
             @memcpy(m[k.swa + 8 * r ..][0..8], @as(*const [8]i32, @ptrCast(&meta)));
@@ -304,7 +304,7 @@ test "EXL3 scratch caps preserve shared prompt metadata at 3072 rows and eight p
     const meta = std.mem.bytesAsSlice(i32, bytes[s.meta.off..][0 .. s.rec.ints * 4]);
     for ([_]u32{ 0, 3072 }) |start| {
         @memset(bytes, 0xa5);
-        try s.fillRows(&c, start, 3072, 4096, @alignCast(meta[0..s.rec.iota]));
+        try s.fillRows(&c, start, 3072, 4096, 0, @alignCast(meta[0..s.rec.iota]));
         for (meta[s.rec.iota..], 0..) |*v, i| v.* = @intCast(i);
         const saved = try std.testing.allocator.dupe(u8, bytes[s.eout.off + s.moe_scratch.eout_bytes ..]);
         defer std.testing.allocator.free(saved);
