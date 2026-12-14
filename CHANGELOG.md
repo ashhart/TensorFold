@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- drama3: share forward schedule across CUDA and Metal bindings (#4860 D1) (#5941). Thanks to @lxman.
+
 vulkan: use subgroup-shuffle orderedSum in qwen4_ple gate
 
 hip: split GDN anchor-flush and replay launches past 65535 grid-z limit
