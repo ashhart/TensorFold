@@ -168,6 +168,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     const report = platform.optional_libraries.atBoundary();
     defer report.deinit();
     if (try refusals.startup(a, o, problem)) return null;
+    if (try platform.runtime_lora.refused(a, problem)) return null;
     if (@import("save_admission.zig").refused(io, o.dir, problem)) return null;
     // a model_index.json decides before any family's flags: MOSS-Image serves, registered video classes refuse
     const targets: refusals.Targets = .{ .built_sm = cuda.kernels.built_sm, .sms = cuda.kernels.target_sms, .with_kernels = cuda.kernels.available };

@@ -424,3 +424,7 @@ test "lfm3 refusal: a prompt needs room for a reply and other engines keep their
     try checkLength(nem, 14, 1, 16);
     try t.expectError(error.PromptTooLong, checkLength(nem, 15, 1, 16));
 }
+
+test "runtime lora startup: the XPU open refuses TF_RUNTIME_LORA_UNMERGED before checkpoint or device work" {
+    try @import("runtime_lora_open_test.zig").check(@import("xpu.zig").open, .{ .dir = "missing-runtime-lora", .model_type = "nemotron_h", .slide = true }, "--slide: nemotron_h");
+}

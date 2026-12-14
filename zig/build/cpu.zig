@@ -41,6 +41,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const tests = b.step("test-cpu", "The CPU engine's tests: the rows against float64, window and chunk exactness, admission, refusals");
     for ([_]*std.Build.Module{ host.family, host.engines }) |mod| tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod })).step);
     test_step.dependOn(tests);
+    b.step("test-runtime-lora-cpu-host", "The CPU open refuses TF_RUNTIME_LORA_UNMERGED by name, before checkpoint work").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.engines, .filters = &.{"runtime lora startup:"} })).step);
     const forward = b.addExecutable(.{ .name = "tf-qwen35-cpu-forward", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/qwen35_cpu_forward.zig"),
         .target = target,

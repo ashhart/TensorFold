@@ -181,3 +181,7 @@ test "CUDA pool after warmup: startup explains both allocation phases and the se
     try t.expect(std.mem.indexOf(u8, line, "measured free 1.00 GiB with initial pool resident") != null);
     try t.expect(std.mem.indexOf(u8, line, "reserve 0.50 GiB, pages 2 -> 4") != null);
 }
+
+test "runtime lora startup: the CUDA open refuses TF_RUNTIME_LORA_UNMERGED before checkpoint or device work" {
+    try @import("runtime_lora_open_test.zig").check(@import("cuda.zig").open, .{ .dir = "missing-runtime-lora", .model_type = "qwen4", .slide = true }, "--slide: qwen4");
+}
