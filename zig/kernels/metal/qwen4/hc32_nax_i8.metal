@@ -195,8 +195,10 @@ inline char4 q4n_quant4(thread const float (&r)[4], float inv) {
     #pragma unroll
     for (uint s = 0u; s < 4u; ++s) {
         const device bfloat* src = row_src + s * 2048u;
-        const float4 p0 = (*(const device float4*)(W + s * 2048u + k0)) * float4(*(const device bfloat4*)(src + k0));
-        const float4 p1 = (*(const device float4*)(W + s * 2048u + k1)) * float4(*(const device bfloat4*)(src + k1));
+        const float4 d0 = (a.round_mid & 2u) != 0u ? float4(*(const device half4*)(src + k0)) : float4(*(const device bfloat4*)(src + k0));
+        const float4 d1 = (a.round_mid & 2u) != 0u ? float4(*(const device half4*)(src + k1)) : float4(*(const device bfloat4*)(src + k1));
+        const float4 p0 = (*(const device float4*)(W + s * 2048u + k0)) * d0;
+        const float4 p1 = (*(const device float4*)(W + s * 2048u + k1)) * d1;
         v0[s][0] = p0.x; v0[s][1] = p0.y; v0[s][2] = p0.z; v0[s][3] = p0.w;
         v1[s][0] = p1.x; v1[s][1] = p1.y; v1[s][2] = p1.z; v1[s][3] = p1.w;
         q4n_had128(v0[s], lane);
@@ -331,10 +333,10 @@ inline char4 q4n_quant4(thread const float (&r)[4], float inv) {
     const uint r = tg * 4u + sg;
     if (r >= a.streams * a.hidden) return;
     const ulong base = ulong(r) * 256ul;
-    const bfloat4 h0 = *(const device bfloat4*)(UP + base + lane * 4u);
-    const bfloat4 h1 = *(const device bfloat4*)(UP + base + 128u + lane * 4u);
-    float v0[4] = {float(h0[0]), float(h0[1]), float(h0[2]), float(h0[3])};
-    float v1[4] = {float(h1[0]), float(h1[1]), float(h1[2]), float(h1[3])};
+    const float4 h0 = (a.round_mid & 2u) != 0u ? float4(*(const device half4*)(UP + base + lane * 4u)) : float4(*(const device bfloat4*)(UP + base + lane * 4u));
+    const float4 h1 = (a.round_mid & 2u) != 0u ? float4(*(const device half4*)(UP + base + 128u + lane * 4u)) : float4(*(const device bfloat4*)(UP + base + 128u + lane * 4u));
+    float v0[4] = {h0[0], h0[1], h0[2], h0[3]};
+    float v1[4] = {h1[0], h1[1], h1[2], h1[3]};
     q4n_had128(v0, lane);
     q4n_had128(v1, lane);
     float lm = 0.0f;
