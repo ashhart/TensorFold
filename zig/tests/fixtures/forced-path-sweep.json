@@ -13,6 +13,7 @@
     "TF_ANE_COLUMNS",
     "TF_CACHE_EVICT",
     "TF_COST_KEY_TRACE",
+    "TF_CUDA_BATCH_INVARIANT_MOE",
     "TF_CUDA_DEVICE",
     "TF_CUDA_POOL_AFTER_WARMUP",
     "TF_CUDA_PREFILL_TRACE",
@@ -3312,6 +3313,12 @@
       "name": "TF_COST_KEY_TRACE",
       "kind": "environment",
       "reason": "Cost-key component logging only.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_CUDA_BATCH_INVARIANT_MOE",
+      "kind": "environment",
+      "reason": "Dormant host MoE planner/reference pending CUDA kernel integration; every CUDA inference path refuses 1 at startup, not a Qwen3.5 execution selector.",
       "family": "qwen35"
     },
     {
