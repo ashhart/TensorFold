@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add `tensorfold tune --run` bit-exact-gated search driver and sealed per-device recipe loader (`--no-recipe` / `TF_TUNE_RECIPE=0`, `TF_TUNE_RECIPE_DIR`).
+
 - Add Flash Next CUDA TP=4 world, collective, and per-rank follower MTP memory accounting support (TP=1/TP=2 defaults unchanged).
 
 - Cap Qwen4 Metal upload stages with a combined 64-stage free+waiting limit and pass init-cached node budgets into CUDA DFlash/DSpine staging.
