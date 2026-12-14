@@ -53,6 +53,38 @@ Per-chunk timings are trimmed; every rate and token hash is kept.
 
 Only the M5 Max ran this. M1 to M4 are not run.
 
+## Resolved head
+
+Measured again after the rebase onto main `7be3773004da85967fb13c3e8bf6e5014e7cf595`, head
+`59c8cd2677196e3797b77afe638a820d7d6432fd`, same machine, checkpoint and server flags. Three arms: main (default),
+off (this head, no switches) and on (this head with the three switches). Files are in `resolved/`.
+
+- `perf-receipt.json` and `perf-receipt-draft.json`: `tools/perf_receipt.py run --pairs 2 --serve-arg=--parallel
+  --serve-arg=4`, the three switches in the environment of both arms. Both pass `verify` against this base and head.
+- `contract.txt`: `tf-kernel-contract --only "weight-only"` (119 pass, 380 planted controls red), `--only "frozen"`
+  (the default kernels against frozen main, 22 pass) and `--only "qwen4 blocks"` (5 pass, 8 controls red). The M5 NAX
+  byte gate compared 307,584 gate/up and 410,112 down words; none differ.
+- `exact-*.json`, `exact-long-*.json`: as above, on all three arms. All 200 token hashes are equal across main, off
+  and on; every reply equals its run alone and `"draft": false`.
+- `turns-resumed-*.json`, `turns-fresh-*.json`: off and on, nine turns each. Every turn's token and output hashes
+  equal a run with the cache off.
+- `decode*.json`: runs main, off, on, on, off, main. `drafts-*.json`: on with and without `--no-drafts`, off, on, off,
+  on. `long4-*.json`: main, on, on, main. `prefill-*.json`: main, then on. Token hashes are equal across the arms.
+
+| Cell | Main | Off | On |
+| --- | --- | --- | --- |
+| Cold TTFT, 2,048 tokens (s) | 16.5 | | 3.6 |
+| Cold TTFT, 8,192 tokens (s) | 66.8 | | 14.2 |
+| Cold TTFT, 32,768 tokens (s) | 267.9 | | 58.0 |
+| Cold TTFT, 65,504 tokens (s) | 535.7 | | 119.8 |
+| 4 ~4,900-token prompts at once, slowest TTFT (s) | 95.9, 96.2 | | 21.0, 21.0 |
+| Decode, code, greedy, 1 stream (tok/s) | 28.3, 27.6 | 28.9, 26.7 | 65.9, 60.9 |
+| Decode, chat, greedy, 1 stream (tok/s) | 27.8, 27.6 | 27.8, 27.0 | 62.5, 60.6 |
+| Decode, code, sampled 0.7, 1 stream (tok/s) | 27.5, 28.4 | 27.5, 26.0 | 61.5, 59.2 |
+| Decode, chat, sampled 0.7, 1 stream (tok/s) | 27.3, 27.7 | 27.3, 26.8 | 60.5, 58.4 |
+| Drafts off / on, code greedy (tok/s) | | | 58.7, 58.8 / 73.4, 73.5 |
+| Drafts off / on, chat sampled 0.7 (tok/s) | | | 56.8, 57.0 / 68.8, 69.1 |
+
 ## Additional contributor measurement note
 
 | 45. Wide Metal prompt passes | ? | ? | ? | ? | ? |

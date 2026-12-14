@@ -1,0 +1,9 @@
+# tf-kernel-contract on the M5 Max, head 59c8cd2, --rotary-accuracy from tf-rotary-sweep
+## --only "weight-only"
+SUMMARY 119 kernels: 119 pass gates 1-4, 0 fail, 0 known findings; 380 controls: 380 red as planted, 0 missed; 0 limit problems; gates 1597873 ms, limits 500 ms
+## --only "frozen"
+SUMMARY 22 kernels: 22 pass gates 1-4, 0 fail, 0 known findings; 0 controls: 0 red as planted, 0 missed; 0 limit problems; gates 338 ms, limits 35 ms
+## --only "qwen4 blocks"
+SUMMARY 5 kernels: 5 pass gates 1-4, 0 fail, 0 known findings; 8 controls: 8 red as planted, 0 missed; 0 limit problems; gates 90 ms, limits 29 ms
+info: qwen4 blocks M5 NAX gate_up: 0 of 307584 words differ
+info: qwen4 blocks M5 NAX down: 0 of 410112 words differ
