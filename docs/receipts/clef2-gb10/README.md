@@ -1,8 +1,10 @@
 # Clef-2 decisions on GB10
 
-## Current BF16 validation
+## BF16 execution at `65f68acb7`
 
-Two DGX Sparks independently served [Cloudflare/clef-2 at 0fe0dd34](https://huggingface.co/Cloudflare/clef-2/tree/0fe0dd34811ce7402715d7f37ea48ae3147394df) on Linux SM121 with Zig 0.17.0 and CUDA 13.0. Each process used a single text lane, no drafts, an 8,192-token context and `TF_QWEN4_FAST_PROJ=1`. The default Spark build installs `libclef_cuda.so` next to the executable. Keep both files together. The BF16 decision path uses CUDA and cuBLAS without LibTorch or a precision flag. BF16 admission rejects other builds and a mismatch between the planned and loaded expert layout. The module requires the matching CUDA runtime and cuBLAS. These results do not cover TFQ weights, other GPU targets, generation or multimodal inputs.
+The CUDA decision build used `65f68acb7d980de07bb1dbe4d61de16478af0292` on top of lexical parent `73573fe158b606a42059c40de4e31343c5c21a83`. The server and Windows cross-build used these sources directly. The separate K32 prerequisite below applies only to the contract runner.
+
+A DGX Spark served [Cloudflare/clef-2 at 0fe0dd34](https://huggingface.co/Cloudflare/clef-2/tree/0fe0dd34811ce7402715d7f37ea48ae3147394df) on Linux SM121 with Zig 0.17.0 and CUDA 13.0. Each process used a single text lane, no drafts, an 8,192-token context and `TF_QWEN4_FAST_PROJ=1`. The default Spark build installs `libclef_cuda.so` next to the executable. Keep both files together. The BF16 decision path uses CUDA and cuBLAS without LibTorch or a precision flag. BF16 admission rejects other builds and a mismatch between the planned and loaded expert layout. The module requires the matching CUDA runtime and cuBLAS. These results do not cover TFQ weights, other GPU targets, generation or multimodal inputs.
 
 Use the bundled Qwen4 Ultra tokenizer assets with the published BF16 snapshot. The runtime checks ranks and metadata against known hashes. Both the CUDA kernel and the Zig launcher need to come from the same revision.
 
@@ -15,14 +17,35 @@ TF_QWEN4_FAST_PROJ=1 zig-out/native/bin/tensorfold-native serve "$SNAPSHOT" --na
 python3 tools/clef2_smoke.py --check-reference
 ```
 
-The two servers matched all 185 reference decisions. None of 450 raw scores crossed 0.5. Six repeat requests per server and the ordered responses across machines matched exactly. Both passed five smoke decisions, three refusal checks and the seven selected regression questions. The two response hashes use `sha256(json.dumps(replies, sort_keys=True).encode())` over the raw answers in fixture order.
+The full run used three local suites of 32 records each. Across 281 questions, every highest-probability option matched. None of the 722 raw options crossed 0.5. All three ordered response hashes matched earlier runs, including answers, probabilities and usage. Three requests per suite repeated exactly. The hashes use `sha256(json.dumps(replies, sort_keys=True).encode())` in fixture order.
+
+The proposed regression limits for these fixtures are zero top changes, zero crossings of the raw option threshold `p >= 0.5` and absolute probability error at most 0.005. The largest observed change was 0.004192 on a refund option, from 0.491203 to 0.495395. The limits are proposed for review. Other thresholds, inputs and aggregate scores need separate qualification.
 
 | Records | Top matches | Crossings | Mean KL, nats | Max absolute shift | Response SHA-256 |
 |---|---:|---:|---:|---:|---|
 | Original 32 | 89/89 | 0/210 | 0.000002896 | 0.002254 | `db8e63a8c940e2e2362a7056e95fe9e5b8c1fc4f793288fcaa708f74323e162f` |
 | Independent 32 | 96/96 | 0/240 | 0.000004605 | 0.003652 | `a48f1846bec7ba0bba21f21250c9a34faa0017b9bef04f40907bb0e690ccf986` |
+| Scheduling and returns 32 | 96/96 | 0/272 | 0.000004359 | 0.004192 | `73ddc024d90f8a90a0b54a6a64ee005f84921f0fca204f1598ab5be8c78bedfa` |
 
-The tested server at `411183c0` had SHA-256 `14724e8baea829c1d9babe5cc4218bad57ee9cb2c16c75ec6cd9ee4d5237d0b2` and the library had SHA-256 `ce423d06882baff0d899b661e58f5bef9363c3a7f0ba9a941ba2f138a4a69031`. Both processes mapped this library and cuBLAS. The server used packed experts. A separate comparison at `312bfdba` with unpacked weights matched 202 intermediate tensors and the BF16 handoff exactly for each of 64 records, including 8,192 tokens. After the loader and ABI changes, the compiled host code section and disassembled device instructions of the backbone matched the earlier library. Both final servers reproduced both previous response hashes. The API still has small probability differences after the joint head. The full comparison used local fixtures. The seven focused cases below are included in the checkout. The two original urgency levels now read 0.521152 for Today and 0.512514 for Can wait, against 0.519546 and 0.513817 in the reference.
+The API used packed experts. The reference probe used the same shared library before the Zig cleanup change. With unpacked reference weights the same library matched 202 intermediate tensors and the BF16 handoff exactly on each of the 96 records, including 8,192 tokens. The packed joint head returned identical logits for all 210 options in the original set when consuming 16 rows at a time or the entire record.
+
+### Artifacts
+
+| Artifact | SHA-256 |
+|---|---|
+| SM121 server | `cecefc492c36192dd5a8d48cd9f55e12bdde9401346fa6a1a54052a865f77f94` |
+| Mapped `libclef_cuda.so` | `4a7c866d7944ed1622582a7a8fb0d4c7067228be8f3a22e63bcc0e5f2fdc13e9` |
+| SM121 joint image in server and runner | `6c1b36f0619c56c046b2eaae15c8e522157cbf5070d2d9c83d90c07db1c6a63b` |
+| SM121 Clef contract image | `01790bc8990fefdb6f9718f37edaac619708414a1122fb859578384b957c0eb2` |
+| SM121 contract runner | `c4b7f71df4b64292d357dc1ad9d0d1daf6dea6f3719abde6b0b819d0f81b6a39` |
+| Windows x86-64 SM120 executable | `470fb1a0ba05c5adda4a6875fcd4458afe5e4c5adeda412f24be425b8b4b5bc4` |
+| SM120 joint image in both Windows executables | `1bd9c8d4dc514abad47d147b841fb8522c5d70c9838252cb631aca45f4bf69e1` |
+
+### Failure and lifetime checks
+
+An ABI 1 library in place of the required ABI 2 library caused a clean startup refusal with `IncompatibleClefPrecision` and exit code 1. The host test injects the attachment error twice and checks owner release each time. Before the hook initialization fix the same test crashed in `reclaimDrained`. The lane tests cover cancellation, failed consumption, ordered borrowed rows, release before reuse and rejection of incomplete readouts. The CUDA probe rejected an invalid expert shape, lengths 0 and 8,193, missing bindings and re-entry while rows were borrowed. Subsequent valid records matched after clearing the owner.
+
+The HTTP smoke passed five decisions, three invalid requests and exact replay. All seven selected score regressions passed. The checkout includes the focused smoke fixtures. The full local suites measure behavior on those records and cannot establish general calibration.
 
 ## Run the regression checks
 
@@ -49,11 +72,12 @@ The first input mixer on the maintenance record already differed in 122 of 616,4
 
 ## Kernel and host validation
 
-The SM121 runner loaded the same 35 compiled Clef kernels as the server library. All symbol names and register and shared-memory records matched. Two injection cases exercise separate rounding rules on one specialization. Each positive case has a deliberately broken control. The first filter covers the backbone, the complete joint head and the K32 registration prerequisite. The second selects the lexical launch by symbol as well, so the limits audit covers all 35 backbone kernels and the updated lexical kernel.
+The SM121 runner exercised all 35 Clef kernel specializations from the server library's translation unit. All symbol names and register and shared-memory records matched. Two injection cases exercise separate rounding rules on one specialization. Each positive case has a deliberately broken control. The first filter covers the backbone, the complete joint head and the K32 registration prerequisite. The second selects the lexical launch by symbol as well, so the limits audit covers all 35 backbone kernels and the updated lexical kernel.
 
-The debug CUDA runner included the independent NVFP4 K32 registration fix `1adab0de`. It selects up, down and the control by name during initialization. The same fix is needed even for filtered runs because the runner constructs every group before filtering. It changes no serving code. The runner was linked with the build’s Zig arguments and the matching versioned joint image. A stale image from before the layout change was rejected at symbol lookup.
+The debug CUDA runner used local execution revision `7bc4ac48a007ac020005af1f8119cdf41170020e`. Its only change from the tested server sources was the [K32 registration fix from #6337](https://github.com/ashhart/TensorFold/pull/6337/commits/3fa64a8114d7f8b020912b6394927c71981c6888). It selects up, down and the control by name during initialization. The same fix is needed even for filtered runs because the runner constructs every group before filtering. It changes no serving code. The final runner and executables were linked by replaying the build's Zig arguments with matching NVCC images. The library and images were reused across the host cleanup fix, which changed only the Zig host and its test. A stale image from before the layout change was rejected at symbol lookup.
 
 ```sh
+# Apply the independent K32 registration fix to the runner checkout first.
 zig build install-cuda-contract-runner -Dsm=121 -Dnvcc=/usr/local/cuda/bin/nvcc -Doptimize=debug -j6
 zig-out/bin/tf-cuda-test kernel-contract clef_cuda 'joint schema' 'K32 tile' --jobs 6
 zig-out/bin/tf-cuda-test kernel-contract clef_cuda tf_js_lex_sums_v2 \
@@ -61,10 +85,17 @@ zig-out/bin/tf-cuda-test kernel-contract clef_cuda tf_js_lex_sums_v2 \
 ```
 
 ```text
-(filtered) SUMMARY 53 kernels: 53 pass gates 1-4, 0 fail, 0 known findings; 52 controls: 52 red as planted, 0 missed; 0 limit problems; gates 173321 ms, limits 22 ms
-(filtered) SUMMARY 38 kernels: 38 pass gates 1-4, 0 fail, 0 known findings; 38 controls: 38 red as planted, 0 missed; 0 limit problems; gates 147613 ms, limits 15 ms
+(filtered) SUMMARY 53 kernels: 53 pass gates 1-4, 0 fail, 0 known findings; 52 controls: 52 red as planted, 0 missed; 0 limit problems; gates 170428 ms, limits 23 ms
+(filtered) SUMMARY 38 kernels: 38 pass gates 1-4, 0 fail, 0 known findings; 38 controls: 38 red as planted, 0 missed; 0 limit problems; gates 145771 ms, limits 15 ms
 ```
 
 The direct layout test matched both table formats at widths 2,048 and 4,096 and detected the wrong layout at each width. NVCC reported 34/42/42/36/36 registers for the lexical kernel on SM80/86/89/120/121, with no local or shared bytes. Only SM121 ran on hardware.
 
-The host suite covering contract gates, image lookup, Qwen4 and CUDA body checks passed 963/963. After hardening admission and versioning the lexical kernel, the focused host and cross-build run passed 416/416. The standalone admission, geometry, indexing and layout tests passed 4/4.
+The host and cross-compile suite passed 162/162 steps with 1,094 tests passing and one skipped. All five standalone precision tests passed on macOS. The Windows CUDA products for the parent and child both linked with the versioned lexical image. The Windows check covers compilation and linking only. The full-record BF16 module requires Linux SM121.
+
+```sh
+zig build -Dgpu=sm_120 -Dtarget=x86_64-windows-gnu -Dcpu=x86_64_v4 -Dnvcc=/usr/local/cuda/bin/nvcc -j5
+bash zig/tests/cuda/joint_lex_abi.sh
+```
+
+The ABI test also ran with a five-argument image built from `cbb2e25b9`. Symbol lookup refused it before launch. The current image produced 64 exact row-major sums. Across the two layout fixtures the packed outputs matched all 24,576 FP32 values from that earlier kernel byte for byte.
