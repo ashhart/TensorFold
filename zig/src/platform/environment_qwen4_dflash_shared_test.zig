@@ -35,3 +35,28 @@ test "environment: TF_QWEN4_DFLASH_SHARED_2 startup refusal names the flag on Me
         try std.testing.expect(std.mem.indexOf(u8, why, name) != null);
     };
 }
+
+test "environment: TF_QWEN4_DFLASH_SNAPSHOT is exact 0/1 on Metal, off when unset, and refuses blank by name" {
+    const a = std.testing.allocator;
+    const snapshot = "TF_QWEN4_DFLASH_SNAPSHOT";
+    const Snapshot = struct {
+        raw: ?[]const u8,
+        pub fn get(f: @This(), key: []const u8) ?[]const u8 {
+            return if (std.mem.eql(u8, key, snapshot)) f.raw else null;
+        }
+    };
+    try std.testing.expect(!e.rule(snapshot).blank_default);
+    try std.testing.expectEqual(false, try e.value(bool, snapshot, null, false));
+    try std.testing.expectEqual(false, try e.value(bool, snapshot, "0", false));
+    try std.testing.expectEqual(true, try e.value(bool, snapshot, "1", false));
+    for ([_]?[]const u8{ null, "0", "1" }) |raw| {
+        try std.testing.expect((try e.refusal(a, Snapshot{ .raw = raw }, .{ .metal = true })) == null);
+    }
+    for (refused) |raw| {
+        try std.testing.expectError(error.InvalidEnvironment, e.value(bool, snapshot, raw, false));
+        try std.testing.expectError(error.InvalidEnvironment, e.checkScope(.metal, Snapshot{ .raw = raw }));
+        const why = (try e.refusal(a, Snapshot{ .raw = raw }, .{ .metal = true })).?;
+        defer a.free(why);
+        try std.testing.expect(std.mem.indexOf(u8, why, snapshot) != null);
+    }
+}

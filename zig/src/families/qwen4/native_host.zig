@@ -226,6 +226,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 if (shared_two) {
                     facts.pair_drafts = @import("dflash2_drafter.zig").pair_rows - 1;
                 }
+                try @import("snapshot_taps.zig").configure(E.Gpu.kind, &h.adapter, &b.graph.config, b.file.map.memory);
                 if (comptime E.Gpu.kind == .metal) {
                     if (e.c.experts > 0) facts.shared_drafts = @min(facts.drafts, 2);
                 }

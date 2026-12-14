@@ -182,6 +182,7 @@ pub const Stream = struct {
     cache_salt: ?u64 = null,
     cached: u32 = 0, // prompt tokens the backend restored from `reuse` (its prompt pass started there)
     rebuilt: ?u32 = null, // a restored stream's pass re-ran the kept rows from here: a fresh_only drafter's taps
+    rebuilt_absorbs: bool = false, // the restore rewrote the drafter's tapped rows: first round absorbs from rebuilt
     cache_why: ?@import("why.zig").Why = null, // the backend's account of why it resumed no deeper (#3686)
     fill_at: std.atomic.Value(u32) = .init(0), // prompt tokens the pass has prefilled; the engine thread writes
     fed: u32 = 0, // the pass's replay frontier: rows its forward has computed (0: none reported; a drafter reads fill_at)

@@ -19,11 +19,16 @@ pub fn Snapshot(comptime B: type) type {
         ready: bool = false,
         last_valid: bool = false,
         retained_next: ?*Self = null,
+        /// Opt-in DFlash2 rows: tapped positions [first, first + rows) its drafter re-reads after a restore.
+        taps: ?Taps = null,
+        pub const Taps = struct { buffer: B.Buffer, first: usize, rows: usize };
+        /// The header every snapshot charges: all but the opt-in `taps`, whose metadata only drafter rows charge.
+        pub const header_bytes = @sizeOf(Self) - @sizeOf(?Taps);
         pub fn deviceBytes(s: *const State) !usize {
             return std.math.add(usize, (try s.layout.savedBytes(s.c, s.pos)) - s.layout.history_bytes, try std.math.mul(usize, s.c.vocab, 2));
         }
         pub fn charge(s: *const State) !u64 {
-            return std.math.add(u64, try B.allocationBytes(try deviceBytes(s)), try std.math.add(u64, @sizeOf(Self), try std.math.mul(u64, s.pos, 4)));
+            return std.math.add(u64, try B.allocationBytes(try deviceBytes(s)), try std.math.add(u64, header_bytes, try std.math.mul(u64, s.pos, 4)));
         }
         /// Open queues no work. A failed capture leaves this owner available for close or a successful drain retry.
         pub fn open(a: std.mem.Allocator, s: *const State, key: [32]u8, budget: u64) !Self {
@@ -41,6 +46,7 @@ pub fn Snapshot(comptime B: type) type {
         }
         pub fn deinitDrained(s: *Self) void {
             s.backend.release(s.buffer);
+            if (s.taps) |kept| s.backend.release(kept.buffer);
             s.a.free(s.tokens);
             s.* = undefined;
         }
