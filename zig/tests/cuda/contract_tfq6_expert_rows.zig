@@ -6,11 +6,13 @@ const check = @import("check.zig");
 const tfq6 = cuda.tfq6_format;
 const moe = cuda.tfq6.moe_rt;
 const group = cuda.tfq6.moe_group;
+const plan = cuda.tfq6.moe_plan;
 
 const dims = 1024;
 const experts = 16;
 const rate_x2 = 8;
 const max_slots = 32;
+const plan_slots = 512; // 64 rows of 8 picks, the most a plan lists
 
 /// A shard of gated experts in random codes, gate and up `inter` x `dims`, down `dims` x `inter`.
 fn shard(a: std.mem.Allocator, seed: u64, inter: u32) ![]u8 {
@@ -94,8 +96,8 @@ fn upload(a: std.mem.Allocator, d: *const cuda.Driver, bytes: []const u8, inter:
     };
 }
 
-/// How a window runs: grouped by expert, every row on the one-row kernels in one launch, or one row split.
-const Kind = enum { group, solo, split, shifted };
+/// How a window runs; `shifted` and `plan_shifted` are controls that read the next slot's picks.
+const Kind = enum { group, solo, split, shifted, plan, plan_shifted };
 
 const Fix = struct {
     a: std.mem.Allocator,
@@ -108,6 +110,15 @@ const Fix = struct {
     ey: cuda.DeviceBuffer,
     act: cuda.DeviceBuffer,
     t: struct { cases: usize = 0, passed: usize = 0, controls: usize = 0, red: usize = 0 } = .{},
+    planned: bool = false, // bf16 outputs and fp32 activations, as a plan runs them
+
+    fn size(f: *const Fix) usize {
+        return if (f.planned) 2 else 4;
+    }
+
+    fn planWs(f: *Fix) moe.ActivationWorkspace {
+        return .{ .ptr = f.act.ptr, .elements = f.act.len / 4, .fp32 = true };
+    }
 
     fn ws(f: *Fix, rows: usize, top_k: u32, wide: bool) moe.ActivationWorkspace {
         const n = if (wide) max_slots * f.l.inter * 6 else rows * top_k * f.l.inter;
@@ -118,8 +129,10 @@ const Fix = struct {
     fn one(f: *Fix, r: usize, top_k: u32, wide: bool) !void {
         const xo = f.x.ptr + r * dims * 2;
         const po = f.picks.ptr + r * top_k * 4;
-        const eo = f.ey.ptr + r * top_k * dims * 4;
-        try moe.launchMoe(f.k, f.s, f.l, xo, dims, po, top_k, eo, top_k, 1, top_k, .swiglu_plain, 0, 0, false, true, f.ws(1, top_k, wide));
+        const eo = f.ey.ptr + r * top_k * dims * f.size();
+        var w = f.ws(1, top_k, wide);
+        w.fp32 = f.planned;
+        try moe.launchMoe(f.k, f.s, f.l, xo, dims, po, top_k, eo, top_k, 1, top_k, .swiglu_plain, 0, 0, false, !f.planned, w);
     }
 
     fn window(f: *Fix, kind: Kind, rows: usize, top_k: u32) !void {
@@ -134,12 +147,16 @@ const Fix = struct {
                 try moe.launchMoe(f.k, f.s, l, f.x.ptr, dims, f.picks.ptr, top_k, f.ey.ptr, top_k, rows, top_k, .swiglu_plain, 0, 0, false, true, w);
             },
             .split => for (0..rows) |r| try f.one(r, top_k, true),
+            .plan, .plan_shifted => {
+                const picks = f.picks.ptr + @as(u64, @intFromBool(kind == .plan_shifted)) * 4;
+                try plan.launch(f.k, f.s, f.l, f.x.ptr, dims, picks, top_k, f.ey.ptr, top_k, rows, top_k, .swiglu_plain, 0, 0, f.planWs());
+            },
         }
     }
 
     fn outputs(f: *Fix, rows: usize, top_k: u32) ![]u8 {
         try f.s.synchronize();
-        const out = try f.a.alloc(u8, rows * top_k * dims * 4);
+        const out = try f.a.alloc(u8, rows * top_k * dims * f.size());
         try f.ey.download(0, out);
         return out;
     }
@@ -159,7 +176,9 @@ const Fix = struct {
             defer f.a.free(got);
             same = same and std.mem.eql(u8, got, want);
             odd = 0;
-            for (std.mem.bytesAsSlice(f32, got)) |v| odd += @intFromBool(!std.math.isFinite(v));
+            if (f.planned) {
+                for (std.mem.bytesAsSlice(u16, got)) |v| odd += @intFromBool(v & 0x7f80 == 0x7f80);
+            } else for (std.mem.bytesAsSlice(f32, got)) |v| odd += @intFromBool(!std.math.isFinite(v));
         }
         const what = .{ @tagName(kind), f.l.inter, rows, top_k };
         if (planted) {
@@ -177,7 +196,7 @@ const Fix = struct {
 fn fill(f: *Fix, seed: u64, nonfinite: bool) ![]u16 {
     var prng = std.Random.DefaultPrng.init(seed);
     const rng = prng.random();
-    const x = try f.a.alloc(u16, max_slots * dims);
+    const x = try f.a.alloc(u16, plan_slots * dims);
     for (x) |*v| v.* = @truncate(@as(u32, @bitCast(rng.float(f32) * 2 - 1)) >> 16);
     if (nonfinite) {
         x[dims + 3] = 0x7fc0;
@@ -185,7 +204,7 @@ fn fill(f: *Fix, seed: u64, nonfinite: bool) ![]u16 {
         x[2 * dims + 9] = 0xff80;
     }
     try f.x.upload(0, std.mem.sliceAsBytes(x));
-    var picks: [max_slots * 10]i32 = undefined;
+    var picks: [plan_slots * 2]i32 = undefined;
     for (&picks) |*p| p.* = rng.intRangeLessThan(i32, 0, experts);
     try f.picks.upload(0, std.mem.sliceAsBytes(&picks));
     return x;
@@ -206,30 +225,40 @@ fn layer(f: *Fix, inter: u32) !void {
         for (shapes[0..5]) |sh| try f.case(.solo, sh[0], sh[1], false);
         try f.case(.split, 1, 8, false);
         try f.case(.split, 3, 8, false);
+        f.planned = true;
+        const planned = [_]struct { usize, u32 }{ .{ 1, 8 }, .{ 4, 8 }, .{ 16, 8 }, .{ 64, 8 }, .{ 3, 10 }, .{ 100, 5 } };
+        for (planned) |sh| try f.case(.plan, sh[0], sh[1], false);
+        f.planned = false;
         const back = try f.a.alloc(u16, x.len);
         defer f.a.free(back);
         try f.x.download(0, std.mem.sliceAsBytes(back));
         try check.expect(std.mem.eql(u16, x, back), "tfq6-expert-rows: the inputs changed", .{});
     }
     try f.case(.shifted, 4, 8, true);
+    f.planned = true;
+    try f.case(.plan_shifted, 16, 8, true);
+    f.planned = false;
+    const too_many = plan.launch(f.k, f.s, f.l, f.x.ptr, dims, f.picks.ptr, 8, f.ey.ptr, 8, 65, 8, .swiglu_plain, 0, 0, f.planWs());
+    const said = if (too_many) |_| false else |e| e == error.InvalidTfq6Geometry;
+    try check.expect(said, "tfq6-expert-rows: a plan of 520 slots was not refused", .{});
     const refused = group.launch(f.k, f.s, f.l, f.x.ptr, dims, f.picks.ptr, 11, f.ey.ptr, 11, 3, 11, .swiglu_plain, 0, 0, false, true, f.ws(3, 11, true));
     const ok = if (refused) |_| false else |e| e == error.InvalidTfq6Geometry;
     try check.expect(ok, "tfq6-expert-rows: 33 slots were not refused", .{});
 }
 
-/// `tf-cuda-test tfq6-expert-rows`: grouped and one-launch windows, and the narrow split, against one-row launches.
+/// `tf-cuda-test tfq6-expert-rows`: grouped, planned and one-launch windows and the split, against one-row launches.
 pub fn run(gpu: check.Gpu) !void {
     var s = try cuda.Stream.init(gpu.d, false);
     defer s.deinit();
     var k = try cuda.tfq6.Kernels.load(gpu.d);
     defer k.unload();
-    var x = try cuda.DeviceBuffer.alloc(gpu.d, max_slots * dims * 2);
+    var x = try cuda.DeviceBuffer.alloc(gpu.d, plan_slots * dims * 2);
     defer x.free();
-    var picks = try cuda.DeviceBuffer.alloc(gpu.d, max_slots * 10 * 4);
+    var picks = try cuda.DeviceBuffer.alloc(gpu.d, plan_slots * 2 * 4);
     defer picks.free();
-    var ey = try cuda.DeviceBuffer.alloc(gpu.d, max_slots * dims * 4);
+    var ey = try cuda.DeviceBuffer.alloc(gpu.d, plan_slots * dims * 4);
     defer ey.free();
-    var act = try cuda.DeviceBuffer.alloc(gpu.d, max_slots * 1536 * 6 * 2);
+    var act = try cuda.DeviceBuffer.alloc(gpu.d, plan.floats(plan_slots, 1536) * 4);
     defer act.free();
     var f: Fix = .{ .a = gpu.gpa, .d = gpu.d, .k = &k, .s = s, .l = undefined, .x = x, .picks = picks, .ey = ey, .act = act };
     try layer(&f, 256);
