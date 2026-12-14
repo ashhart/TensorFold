@@ -484,6 +484,9 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
         b.step("test-flashnext-xpu-drafter-refusal-host", "The XPU open refuses an external drafter for Flash Next before checkpoint or device access").dependOn(&fn_refusal.step);
         step.dependOn(&fn_refusal.step);
         b.step("test-slide-xpu-host", "Unsupported XPU learning refuses before device or checkpoint access").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = sources, .filters = &.{"slide admission:"} })).step);
+        const sink_refusal = b.addRunArtifact(b.addTest(.{ .root_module = sources, .filters = &.{"verify sink startup:"} }));
+        b.step("test-verify-sink-xpu-refusal-host", "The direct XPU open refuses TF_VERIFY_SINK_AUDIT by name, malformed or unwired, without devices").dependOn(&sink_refusal.step);
+        step.dependOn(&sink_refusal.step);
     }
     if (host.result.os.tag != .windows) nb.hostTests(b, step, sources, xpu);
     if (host.result.os.tag != .windows) {
