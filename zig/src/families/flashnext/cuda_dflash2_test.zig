@@ -93,5 +93,90 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try std.testing.expectError(error.UnsupportedDFlash2Target, F.open(std.testing.allocator, std.testing.io, &ctx, "missing", null, .{ .context = 4096, .drafts = true, .drafter = "df2" }));
             }
         }
+
+        test "Flash Next DFlash2 drainWarmCleanup requires stream or context completion before freeing" {
+            const Fake = struct {
+                const Ev = enum { sync, ctx_sync, graphs, round, lane, draft, seq };
+                var sync_fails = false;
+                var ctx_fails = false;
+                var events: [12]Ev = undefined;
+                var len: usize = 0;
+                fn push(ev: Ev) void {
+                    if (len < events.len) {
+                        events[len] = ev;
+                        len += 1;
+                    }
+                }
+                fn streamSync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+                    push(.sync);
+                    return if (sync_fails) cuda.abi.error_not_ready else 0;
+                }
+                fn ctxSync() callconv(.c) cuda.abi.Result {
+                    push(.ctx_sync);
+                    return if (ctx_fails) cuda.abi.error_not_ready else 0;
+                }
+                const Graphs = struct {
+                    pub fn clear(_: *@This(), _: std.mem.Allocator) void {
+                        push(.graphs);
+                    }
+                };
+                const Round = struct {
+                    pub fn clear(_: *@This()) void {
+                        push(.round);
+                    }
+                };
+                const LaneStub = struct {
+                    pub fn deinit(_: *@This()) void {
+                        push(.lane);
+                    }
+                };
+                const DraftStub = struct {
+                    pub fn deinit(_: *@This()) void {
+                        push(.draft);
+                    }
+                };
+                const SeqStub = struct {
+                    pub fn deinit(_: *@This(), _: std.mem.Allocator) void {
+                        push(.seq);
+                    }
+                };
+            };
+            const prev = cuda.copy_source.current();
+            cuda.copy_source.setCurrent(@ptrFromInt(0x5111));
+            defer cuda.copy_source.setCurrent(prev);
+            var d: cuda.Driver = undefined;
+            d.api.cuStreamSynchronize = Fake.streamSync;
+            d.api.cuCtxSynchronize = Fake.ctxSync;
+            const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x12) };
+            var graphs: Fake.Graphs = .{};
+            var round: Fake.Round = .{};
+            var lane: Fake.LaneStub = .{};
+            var draft: Fake.DraftStub = .{};
+            var seq: Fake.SeqStub = .{};
+
+            // Both syncs fail: neither graphs nor pending warm-up buffers are freed.
+            Fake.sync_fails = true;
+            Fake.ctx_fails = true;
+            Fake.len = 0;
+            const both = dflash2.Drafter.drainWarmCleanup(stream, &graphs, &round, std.testing.allocator, std.testing.allocator, &lane, &draft, &seq);
+            try std.testing.expect(!both.drained);
+            try std.testing.expectEqual(@as(?anyerror, error.NotReady), both.err);
+            try std.testing.expectEqualSlices(Fake.Ev, &.{ .sync, .ctx_sync }, Fake.events[0..Fake.len]);
+
+            // Context fallback succeeds: graphs clear before buffer teardown and stream error surfaces.
+            Fake.ctx_fails = false;
+            Fake.len = 0;
+            const fallback = dflash2.Drafter.drainWarmCleanup(stream, &graphs, &round, std.testing.allocator, std.testing.allocator, &lane, &draft, &seq);
+            try std.testing.expect(fallback.drained);
+            try std.testing.expectEqual(@as(?anyerror, error.NotReady), fallback.err);
+            try std.testing.expectEqualSlices(Fake.Ev, &.{ .sync, .ctx_sync, .graphs, .round, .lane, .draft, .seq }, Fake.events[0..Fake.len]);
+
+            // Stream sync succeeds: cleans up directly without context sync and returns no error.
+            Fake.sync_fails = false;
+            Fake.len = 0;
+            const ok = dflash2.Drafter.drainWarmCleanup(stream, &graphs, &round, std.testing.allocator, std.testing.allocator, &lane, &draft, &seq);
+            try std.testing.expect(ok.drained and ok.err == null);
+            try std.testing.expectEqualSlices(Fake.Ev, &.{ .sync, .graphs, .round, .lane, .draft, .seq }, Fake.events[0..Fake.len]);
+        }
     };
 }
