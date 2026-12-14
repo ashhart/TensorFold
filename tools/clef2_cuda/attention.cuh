@@ -2,8 +2,7 @@
 #include "common.cuh"
 #include <cub/block/block_radix_sort.cuh>
 
-// One unpadded text sequence. The per-head widths, 4-token pooling and
-// 512-group budget are those of the Clef-2 checkpoint.
+// Clef-2 pools one unpadded sequence in groups of four with a 512-group budget.
 namespace clef {
 namespace full_attn {
 
@@ -23,9 +22,7 @@ static __global__ void rotary(B* cs, int n) {
     cs[2*i+1] = B(sinf(angle));
 }
 
-// CUDA mean over vectorized float4 inputs. For 256 elements a lane
-// accumulates two float4s before reducing the four components, except
-// when fewer than sixteen rows cause two warps to share a row.
+// Reduce two float4s per lane unless fewer than 16 rows require two warps per row.
 template<int D>
 __device__ __forceinline__ B normalize_rotate(const B* row, const B* weight, const B* cs, int row_count) {
     const int d = threadIdx.x, lane = d & 31;
@@ -58,8 +55,7 @@ __device__ __forceinline__ B normalize_rotate(const B* row, const B* weight, con
              float(B(other * float(cs[2*lane+1]))));
 }
 
-// Keep the two independent KV groups as the batch dimension of both
-// matrix products. Eight adjacent queries use the very same KV rows.
+// Batch by KV group so eight adjacent queries share the same KV rows.
 static __global__ void prepare(const B* qg, const B* k0, const B* v0, const B* qw, const B* kw,
                               const B* cs, B* q, B* k, B* v, int n) {
     const int pos = blockIdx.x / 18, head = blockIdx.x % 18, d = threadIdx.x;
@@ -92,8 +88,7 @@ static __global__ void index_vectors(const B* qk, const B* qw, const B* kw, cons
     }
 }
 
-// For each position, only fully completed groups compete. Equal scores
-// retain increasing group order. The unfinished tail stays visible.
+// Rank complete groups stably by score and always keep the unfinished tail visible.
 static __global__ void select_groups(const B* scores, uint8_t* selected, int groups) {
     const int r = blockIdx.x, t = threadIdx.x, complete = (r + 1) / 4;
     if (complete <= 512) return;
@@ -141,9 +136,7 @@ inline uint8_t* selection(Ctx& c, const Weights& w, const B* x, const B* cs, int
     return selected;
 }
 
-// A 16-thread group owns a row of one 128-key tile. Four lanes reduce
-// each 32-key section in pairs. Keep the denominator in FP32 even though
-// probabilities for the value product are rounded to BF16.
+// Keep the denominator in FP32 when rounding the probabilities for the value product to BF16.
 static __global__ void softmax(const float* scores, const uint8_t* selected, B* probs,
                                float4* state, int n, int start) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x, lane = i % 16, row = i / 16;
@@ -190,8 +183,7 @@ static __global__ void combine(const float* tile, const float4* state, float* ru
                                B* y, int n, int start) {
     int row = blockIdx.x, d = threadIdx.x, i = row * 256 + d;
     const float4 st = state[row];
-    // The last tile scales both terms by the inverse denominator. Preserve
-    // its separate source multiply and fused contribution from this tile.
+    // Apply the final inverse denominator with a separate source multiply and a fused tile contribution.
     if (start + 128 < n) {
         running[i] = start ? __fmaf_rn(st.w, running[i], tile[i]) : tile[i];
     } else {
@@ -203,10 +195,7 @@ static __global__ void combine(const float* tile, const float4* state, float* ru
 }
 
 
-// The reference accumulates eight products per tensor-core step. On GB10
-// the default cuBLAS BF16 product groups sixteen, which changes softmax
-// probabilities near a BF16 rounding boundary. Each warp computes sixteen
-// output columns for the eight queries sharing one KV head.
+// Accumulate eight products per step to match the reference rounding at softmax boundaries.
 template<bool score>
 static __global__ void tile_mma(const B* left, const B* right, float* out, int n, int start) {
     constexpr int N = score ? 128 : 256;
