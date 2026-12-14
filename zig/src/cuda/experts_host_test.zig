@@ -88,3 +88,32 @@ test "mxfp4 experts take SiTU's up and the two downs, on whole 32-value groups w
     try experts.Mxfp4Experts.checkScales(&.{ 2, 113, 122, 252 });
     for ([_]u8{ 0, 1, 253, 254, 255 }) |c| try std.testing.expectError(error.Mxfp4ScaleRange, experts.Mxfp4Experts.checkScales(&.{ 120, c }));
 }
+
+test "a packed fp8 expert puts each word where fp8/experts.py's pack does" {
+    const gpa = std.testing.allocator;
+    const n = 128;
+    const k = 128;
+    const w = try gpa.alloc(u8, n * k);
+    defer gpa.free(w);
+    for (w, 0..) |*b, i| b.* = @truncate(i * 31 + 7);
+    const out = try gpa.alloc(u32, n * k / 4);
+    defer gpa.free(out);
+    experts.Fp8Experts.packOne(out, w, n, k);
+    // (cb 1, g 2, gq 5, t 3, h 1, j 2): row 32 + 16 + 5 = 53, word 2 * 8 + 4 + 3 = 23
+    const idx = (((((1 * 4 + 2) * 8 + 5) * 4 + 3) * 2 + 1) * 4) + 2;
+    const words = std.mem.bytesAsSlice(u32, @as([]align(1) const u8, w));
+    try std.testing.expectEqual(words[53 * (k / 4) + 23], out[idx]);
+}
+
+test "nvfp4 experts selection owner picks VTC only on active sm_70 with payload" {
+    const vf = @import("volta_fp16.zig");
+    const base = "nvfp4_experts";
+    const vtc = "nvfp4_experts_vtc";
+    try std.testing.expectEqualStrings(base, experts.Nvfp4Experts.selectImage(vf.enabledFor(7, 0, false), base, vtc));
+    try std.testing.expectEqualStrings(vtc, experts.Nvfp4Experts.selectImage(vf.enabledFor(7, 0, true), base, vtc));
+    try std.testing.expectEqualStrings(base, experts.Nvfp4Experts.selectImage(vf.enabledFor(7, 0, true), base, &.{}));
+    for ([_][2]u32{ .{ 7, 5 }, .{ 8, 0 }, .{ 8, 6 }, .{ 8, 9 }, .{ 12, 0 }, .{ 12, 1 } }) |cc| {
+        try std.testing.expectEqualStrings(base, experts.Nvfp4Experts.selectImage(vf.enabledFor(cc[0], cc[1], true), base, vtc));
+        try std.testing.expect(!try vf.activeFor(cc[0], cc[1]));
+    }
+}

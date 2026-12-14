@@ -47,8 +47,11 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "ricursive_tp2_draft")) return kk.ricursive_tp2_draft;
     if (std.mem.eql(u8, name, "roce_gather")) return kk.roce_gather;
     if (std.mem.eql(u8, name, "p2p_collective")) return kk.p2p_collective;
+    inline for (.{ "qmmf_vtc", "nvfp4_experts_vtc", "flashnext_attn_vtc", "flashnext_hcn_vtc", "flashnext_hcn_qwen4_vtc" }) |n|
+        if (std.mem.eql(u8, name, n)) return @field(kk, n);
     if (std.mem.eql(u8, name, "h3")) return &h3_image.bytes;
     if (std.mem.eql(u8, name, "flashnext_hcn")) return kk.flashnext_hcn;
+    if (std.mem.eql(u8, name, "flashnext_hcn_qwen4")) return kk.flashnext_hcn_qwen4;
     if (std.mem.eql(u8, name, "h3_image_decoder")) return &h3_image_decoder.bytes;
     if (std.mem.eql(u8, name, "h3_image_prompt")) return &h3_image_prompt.bytes;
     inline for (.{ "exlr8", "exlr8_dense" }) |n|
