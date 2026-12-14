@@ -35,6 +35,7 @@ pub const Options = struct {
     capacity: usize,
     window: usize = serving_window,
     prefill_window: usize = 0,
+    decision_only: bool = false,
     streams: usize = 1,
     budget: u64,
     config_digest: ?[32]u8 = null,
