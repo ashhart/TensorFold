@@ -10,9 +10,10 @@ Main ignores `TF_QWEN4_EXPERT_BLOCKS` on M5 and does not read `TF_WO_SPLIT`, so 
 
 ## Performance receipts
 
-`perf-receipt.json` (plain) and `perf-receipt-draft.json` (MTP drafts, with the drafted-equals-plain check) are
-`tools/perf_receipt.py run --pairs 2` on this branch's code head; both pass `verify`. Each prompt's tokens are equal on
-both arms. The logprobs prompt is skipped on both arms because Qwen4 refuses logprobs.
+`perf-receipt.json` (plain) and `perf-receipt-draft.json` (MTP drafts, with the drafted-equals-plain check) were
+`tools/perf_receipt.py run --pairs 2` on code head `688317ced8f5`, against base main `77bd229`; both passed `verify`.
+They are not in this tree: they are in commit `e435020e22207d6339bac927b18dae31317d0cf1`, unchanged. Each prompt's
+tokens were equal on both arms. The logprobs prompt was skipped on both arms because Qwen4 refuses logprobs.
 
 ## Benches in `raw/`
 
