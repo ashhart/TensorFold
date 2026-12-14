@@ -103,7 +103,9 @@ pub const Engine = struct {
             var pack = try cuda.modelopt.Packer.load(d);
             defer pack.unload();
             const g = o.group;
-            e.w = try weights.load(gpa, d, e.stream, &pack, &opened.ck, c, layers, .{ .rank = if (g) |x| @intCast(x.rank) else 0, .world = if (g) |x| @intCast(x.world) else 1 });
+            var at: weights.Options = .{ .rank = if (g) |x| @intCast(x.rank) else 0, .world = if (g) |x| @intCast(x.world) else 1 };
+            at.pack = .{ .io = io, .dir = dir };
+            e.w = try weights.load(gpa, d, e.stream, &pack, &opened.ck, c, layers, at);
         }
         errdefer e.w.drop(weights.drains(e.stream)); // leaked on a failed drain: a queued launch may read them
         e.main = e.w;

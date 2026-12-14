@@ -57,6 +57,7 @@ pub fn weightShare(a: std.mem.Allocator, io: std.Io, dir: []const u8, total: u64
     _ = world;
     const p = tp.place(tp.env) catch return total;
     if (p.world == 1) return total;
+    if (weights.tfq.detect(io, dir)) return total / p.world; // every TFQ6 tensor but the embedding is cut in half
     return weights.size.rankBytesAt(a, io, dir, p.rank, p.world) catch total; // each buffer the loader keeps
 }
 

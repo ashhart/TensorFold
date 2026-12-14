@@ -123,7 +123,11 @@ pub const Ops = struct {
     }
 
     /// out [rows][n] bf16 = x rows (`ldx` apart) through `w` in whatever format it loaded.
-    pub fn mm(o: Ops, w: Proj, x: u64, ldx: usize, rows: usize, out: u64) !void {
+    pub fn mm(o: Ops, p: Proj, x: u64, ldx: usize, rows: usize, out: u64) !void {
+        const w = switch (p) {
+            .ql => |q| q,
+            .tfq => return error.FormatNotBuilt,
+        };
         const in: cuda.qlinear.Rows = .{ .x = x, .ldx = ldx, .part = o.part };
         if (o.prompt) return o.m.promptLinear().prompt(o.s, w, in, out, rows) catch |err| switch (err) {
             // a matrix the tiles refuse: 128-row blocks
@@ -131,6 +135,14 @@ pub const Ops = struct {
             else => err,
         };
         return o.m.linear().decode(o.s, w, in, out, rows);
+    }
+
+    /// `w` on the decode lane whatever the pass, as absorbOf made kv_b's copies.
+    pub fn lane(o: Ops, w: Proj, x: u64, ldx: usize, rows: usize, out: u64) !void {
+        switch (w) {
+            .ql => |q| try o.m.linear().decode(o.s, q, .{ .x = x, .ldx = ldx, .part = o.part }, out, rows),
+            .tfq => return error.FormatNotBuilt,
+        }
     }
 
     /// Bytes [rows][row_bytes] from rows `src_pitch` apart into rows `dst_pitch` apart, as they are.
@@ -230,7 +242,11 @@ fn freeDrained(s: cuda.Stream, b: *cuda.DeviceBuffer, pending: bool) void {
 }
 
 /// kv_b in its loaded format through the lane on identity rows: W^T [lw][heads (nope + v)], regrouped by head.
-fn absorbOf(gpa: std.mem.Allocator, store: *weights.Store, m: *const Modules, s: cuda.Stream, c: *const Config, kv_b: Proj, index: u32) !Absorb {
+fn absorbOf(gpa: std.mem.Allocator, store: *weights.Store, m: *const Modules, s: cuda.Stream, c: *const Config, p: Proj, index: u32) !Absorb {
+    const kv_b = switch (p) {
+        .ql => |q| q,
+        .tfq => return error.FormatNotBuilt,
+    };
     const lw: usize = c.kv_lora;
     const h: usize = c.mla_heads;
     const nope: usize = c.nope;
