@@ -174,6 +174,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "glm_glue", .flags = &.{"-O3"} }, // ours: the Python family's Triton glue by hand, its PTX op for op
     .{ .name = "ling_glue", .flags = glue }, // ours: Ling-3.1's bf16 glue at the HF model's rounding points
     .{ .name = "ling_act", .flags = &.{"-O3"} }, // ours: Ling-3.1's dense SwiGLU in its clamp order (glm_swiglu.cuh)
+    .{ .name = "ling_rope3", .flags = &.{"-O3"} }, // ours: Ling-3.2's MLA rope at per-row 3D positions (pictures)
     .{ .name = "glm_ops", .flags = &.{"-O3"} }, // ours: GLM's integer work the Python family did in torch (the DSA token lists)
     .{ .name = "glm_index", .flags = &.{"-O3"} }, // a prompt chunk's DSA scores and top-512 pools
     .{ .name = "hy4_indexpool", .src = "hy4_flash/indexpool", .flags = &.{ "-O3", "--fmad=false" } },

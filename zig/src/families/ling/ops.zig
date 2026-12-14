@@ -19,6 +19,8 @@ pub const Kernels = struct {
     mla: mla.Mla,
     moe: cuda.moe_glue.MoeGlue,
     act: cuda.Module,
+    mrope: cuda.Module, // ling_rope3: Ling-3.2's rope at per-row 3D positions
+    rope3_fn: cuda.Function,
     swiglu: [2]cuda.Function, // 512 and 64 blocks, min(silu(g), L) * clip(u, -L, L)
     path: Path, // TF_LING_MLA_FAST: main's MLA kernels or the faster ones
 
@@ -32,10 +34,14 @@ pub const Kernels = struct {
         errdefer k.act.unload();
         k.swiglu = .{ try k.act.function("tf_ling_swiglu_512"), try k.act.function("tf_ling_swiglu_64") };
         k.path = try pathFrom(@import("sys").getenv);
+        k.mrope = try cuda.Module.load(d, cuda.kernels.ling_rope3);
+        errdefer k.mrope.unload();
+        k.rope3_fn = try k.mrope.function("tf_ling_rope3");
         return k;
     }
 
     pub fn unload(k: *Kernels) void {
+        k.mrope.unload();
         k.act.unload();
         k.moe.unload();
         k.mla.unload();
@@ -79,6 +85,21 @@ pub fn expandV(k: *const Kernels, stream: cuda.Stream, ol: u64, wv: u64, out: u6
 /// The GPT-J rope at device i32 pos + r, fp32 inv_freq [32], cos and sin times `scale` (1: the plain rope's bits).
 pub fn rope(k: *const Kernels, stream: cuda.Stream, v: RopeRows, rows: usize, heads: usize, pos: u64, inv_freq: u64, scale: f32) !void {
     try k.mla.rope(stream, v, rows, heads, pos, inv_freq, scale);
+}
+
+/// The rope at each row's own time, height and width (`pos3`: i32 [3][n] from the first row): Ling-3.2's MRoPE.
+pub fn rope3(k: *const Kernels, s: cuda.Stream, v: RopeRows, rows: usize, heads: usize, pos3: u64, n: usize, inv_freq: u64, scale: f32) !void {
+    if (rows == 0 or heads == 0) return;
+    var a: cuda.Args = .{};
+    const hw = @import("vision_rope.zig").hw_pairs;
+    inline for (.{ v.x, w64(v.x_row), w64(v.x_head), v.out, w64(v.o_row), w64(v.o_head) }) |x| a.add(x);
+    inline for (.{ pos3, w64(n), hw, inv_freq, scale }) |x| a.add(x);
+    const grid: cuda.launch.Dim3 = .{ .x = @intCast(rows), .y = @intCast(heads) };
+    try cuda.launch.launch(k.rope3_fn, .{ .grid = grid, .block = .{ .x = rope_width / 2 } }, s, &a);
+}
+
+fn w64(v: usize) i64 {
+    return @intCast(v);
 }
 
 /// latent.attention with roped keys: main's chunk tiles and GLM's merge, or the 16-key stages (TF_LING_MLA_FAST=1).

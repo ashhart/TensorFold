@@ -120,9 +120,9 @@ const Reader = struct {
         }
         sink.merger_norm_w = try r.get(sink, "merger.norm.weight", &.{hidden});
         sink.merger_norm_b = try r.get(sink, "merger.norm.bias", &.{hidden});
-        sink.fc1_w = try r.linear(gpa, sink, "merger.linear_fc1.weight", .{ merged, merged });
-        sink.fc1_b = try r.get(sink, "merger.linear_fc1.bias", &.{merged});
-        sink.fc2_w = try r.linear(gpa, sink, "merger.linear_fc2.weight", .{ c.out_hidden, merged });
+        sink.fc1_w = try r.linear(gpa, sink, "merger.linear_fc1.weight", .{ c.merger_mid orelse merged, merged });
+        sink.fc1_b = try r.get(sink, "merger.linear_fc1.bias", &.{c.merger_mid orelse merged});
+        sink.fc2_w = try r.linear(gpa, sink, "merger.linear_fc2.weight", .{ c.out_hidden, c.merger_mid orelse merged });
         sink.fc2_b = try r.get(sink, "merger.linear_fc2.bias", &.{c.out_hidden});
         if (r.ck.unused() != 0) return error.UnusedVisionTensors;
     }

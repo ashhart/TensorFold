@@ -43,6 +43,7 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "roce_gather")) return kk.roce_gather;
     if (std.mem.eql(u8, name, "ling_glue")) return kk.ling_glue;
     if (std.mem.eql(u8, name, "ling_act")) return kk.ling_act;
+    if (std.mem.eql(u8, name, "ling_rope3")) return kk.ling_rope3;
     if (std.mem.eql(u8, name, "h3")) return &h3_image.bytes;
     if (std.mem.eql(u8, name, "flashnext_hcn")) return kk.flashnext_hcn;
     if (std.mem.eql(u8, name, "h3_image_decoder")) return &h3_image_decoder.bytes;

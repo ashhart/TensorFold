@@ -47,14 +47,17 @@ pub fn block(o: Ops, b: *const state.Buffers, a: weights.Mla, ab: graph.Absorb, 
     for (segs) |sg| {
         const st = sg.st;
         const r = sg.row0;
-        var rp = st.pos_dev; // the rope's first position: the cache's, or past it by a check's rope_base
+        var rp = st.pos_dev; // the rope's first position: the cache's, moved by a check's rope_base or a picture's delta
         if (st.rope_base != 0) {
             try o.addI32(st.pos_dev, st.rope_base, b.at + 4);
             rp = b.at + 4;
+        } else if (st.rope_shift != 0) {
+            try o.addI32By(st.pos_dev, st.rope_shift, b.at + 4);
+            rp = b.at + 4;
         }
         const qr: ops.RopeRows = if (wide) .{ .x = b.q + (r * H * qk + nope) * 2, .x_row = H * qk, .x_head = qk, .out = b.q + (r * H * qk + nope) * 2, .o_row = H * qk, .o_head = qk } else .{ .x = b.q + (r * H * qk + nope) * 2, .x_row = H * qk, .x_head = qk, .out = b.qa + (r * H * kw + lw) * 2, .o_row = H * kw, .o_head = kw };
-        try ops.rope(&o.m.ling, o.s, qr, sg.rows, H, rp, g.freq, g.rope_scale);
-        try ops.rope(&o.m.ling, o.s, .{ .x = b.kv + (r * kvs + lw) * 2, .x_row = kvs, .x_head = 0, .out = b.lat + (r * kw + lw) * 2, .o_row = kw, .o_head = 0 }, sg.rows, 1, rp, g.freq, g.rope_scale);
+        try turn(o, st, qr, sg.rows, H, rp, g);
+        try turn(o, st, .{ .x = b.kv + (r * kvs + lw) * 2, .x_row = kvs, .x_head = 0, .out = b.lat + (r * kw + lw) * 2, .o_row = kw, .o_head = 0 }, sg.rows, 1, rp, g);
         // a split cache is written by pages: this rank's chunks to theirs, other ranks' rows to the spare page
         const t: latent.Table = if (split != null) .{ .pt = g.table, .ps = latent.chunk * kw * 2 } else .{};
         try latent.latentWrite(o.set(), o.s, b.lat + r * kw * 2, kw, st.cacheAt(mi), t, st.pos_dev, sg.rows, kw);
@@ -126,4 +129,10 @@ fn splitAttention(o: Ops, b: *const state.Buffers, g: *const graph.Graph, mi: us
             try latent.merge(o.set(), o.s, got, b.ol + row * H * lw * 2, b.dummy, m, H, lw, s.world, false);
         }
     }
+}
+
+/// The rope on a segment's rows: at their own time, height and width while a picture prompt runs, else from `rp`.
+fn turn(o: Ops, st: *const state.State, v: ops.RopeRows, rows: usize, heads: usize, rp: u64, g: *const graph.Graph) !void {
+    if (st.rope3 != 0) return ops.rope3(&o.m.ling, o.s, v, rows, heads, st.rope3 + st.pos * 4, st.rope3_n, g.freq, g.rope_scale);
+    try ops.rope(&o.m.ling, o.s, v, rows, heads, rp, g.freq, g.rope_scale);
 }

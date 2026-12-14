@@ -135,7 +135,11 @@ pub const Prepared = struct { groups: []Pair, times: []f64 };
 
 /// `s` decoded, resized as it decodes, then normalized and cut into pairs (allocated in `a`).
 pub fn prepare(a: std.mem.Allocator, s: Source, c: Config, max_tokens: u32, most: u32) anyerror!Prepared {
-    const p = try plan(a, s, c, max_tokens, most);
+    return preparePlan(a, s, c, try plan(a, s, c, max_tokens, most));
+}
+
+/// `s` decoded at a family's own plan `p`, then normalized and cut into pairs (allocated in `a`).
+pub fn preparePlan(a: std.mem.Allocator, s: Source, c: Config, p: Plan) anyerror!Prepared {
     const frames = try a.alloc(u8, p.distinct.len * p.frameBytes());
     var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer arena.deinit();

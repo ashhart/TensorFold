@@ -7,6 +7,8 @@ pub const Config = struct {
     depth: usize = 2,
     out_hidden: usize = 5,
 
+    merger_mid: ?usize = null,
+
     pub fn merged(c: Config) usize {
         return c.hidden * 4;
     }

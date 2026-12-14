@@ -283,6 +283,9 @@ pub const State = struct {
     gpa: std.mem.Allocator,
     capacity: usize,
     rope_base: u32 = 0, // positions the rope adds past the cache's (a check's long-position probe; 0 when serving)
+    rope_shift: i32 = 0, // a picture prompt's rope delta: positions after its pictures move by it (0: text)
+    rope3: u64 = 0, // i32 [3][rope3_n]: each prompt position's time, height and width while a picture prompt runs
+    rope3_n: usize = 0,
     pos: usize = 0,
     pending: usize = 0, // rows of the last forward until its commit
     prompt: bool = false, // whether those rows were prompt rows (their KDA states already committed)

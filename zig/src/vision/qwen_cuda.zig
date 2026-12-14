@@ -33,6 +33,7 @@ pub const Config = struct {
     vision_start: u32,
     vision_end: u32,
     video_token: ?u32 = null, // a prompt holding it is refused where video is not served
+    merger_mid: ?usize = null, // the merger's first Linear's width when it is not the merged width (Ling's)
 
     pub fn headDim(c: Config) usize {
         return c.hidden / c.heads;
@@ -249,7 +250,7 @@ pub const Tower = struct {
         const out_hidden = c.out_hidden;
         var n: usize = a(hidden * patch_width * 2) + a(hidden * 2) + a(grid_side * grid_side * hidden * 2);
         n += c.depth * (4 * a(hidden * 2) + a(3 * hidden * hidden * 2) + a(3 * hidden * 2) + a(hidden * hidden * 2) + a(hidden * 2) + a(intermediate * hidden * 2) + a(intermediate * 2) + a(hidden * intermediate * 2) + a(hidden * 2));
-        n += 2 * a(hidden * 2) + a(merged * merged * 2) + a(merged * 2) + a(out_hidden * merged * 2) + a(out_hidden * 2);
+        n += 2 * a(hidden * 2) + a((c.merger_mid orelse merged) * merged * 2) + a((c.merger_mid orelse merged) * 2) + a(out_hidden * (c.merger_mid orelse merged) * 2) + a(out_hidden * 2);
         return n + a(c.headDim() / 4 * 4);
     }
 
@@ -379,9 +380,9 @@ pub const Tower = struct {
         }
         // merger: LayerNorm over 1152, four merge-ordered rows read as one of 4608
         try t.go(t.f.layernorm, n, 1, 256, .{ x, t.merger_norm_w, t.merger_norm_b, h, int(hidden), eps });
-        try mm.run(m4, merged, merged, h, t.fc1_w, acc, ws, ws_len, t.s);
-        try t.go(t.f.bias_gelu, m4, 1, 256, .{ acc, t.fc1_b, mid, int(merged), int(0) });
-        try mm.run(m4, out_hidden, merged, mid, t.fc2_w, acc, ws, ws_len, t.s);
+        try mm.run(m4, c.merger_mid orelse merged, merged, h, t.fc1_w, acc, ws, ws_len, t.s);
+        try t.go(t.f.bias_gelu, m4, 1, 256, .{ acc, t.fc1_b, mid, int(c.merger_mid orelse merged), int(0) });
+        try mm.run(m4, out_hidden, c.merger_mid orelse merged, mid, t.fc2_w, acc, ws, ws_len, t.s);
         try t.go(t.f.bias_cast, m4, 1, 256, .{ acc, t.fc2_b, out, int(out_hidden) });
         try t.s.synchronize(); // the host's patch rows and tables are freed on return
     }

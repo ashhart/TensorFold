@@ -115,6 +115,7 @@ pub const glm_glue: []const u8 = if (available) &Blob("fatbin_glm_glue").bytes e
 pub const glm_ops: []const u8 = if (available) &Blob("fatbin_glm_ops").bytes else &.{};
 pub const ling_glue: []const u8 = if (available) &Blob("fatbin_ling_glue").bytes else &.{};
 pub const ling_act: []const u8 = if (available) &Blob("fatbin_ling_act").bytes else &.{};
+pub const ling_rope3: []const u8 = if (available) &Blob("fatbin_ling_rope3").bytes else &.{};
 pub const glm_index: []const u8 = if (available) &Blob("fatbin_glm_index").bytes else &.{};
 pub const hy4_indexpool: []const u8 = if (available) &Blob("fatbin_hy4_indexpool").bytes else &.{};
 pub const affine_experts: []const u8 = if (available) &Blob("fatbin_affine_experts").bytes else &.{};
