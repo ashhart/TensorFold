@@ -265,3 +265,165 @@ test "Qwen4 GDN launch: Metal binding layout and cross-device refusal before bin
     Recording.max_threads = 1024;
     try T.expectEqual(@as(usize, 0), Recording.live);
 }
+fn MockMetal(comptime has_tensor_units: bool) type {
+    return struct {
+        pub var live: usize = 0;
+        pub var dispatched: [8][]const u8 = undefined;
+        pub var dispatch_count: usize = 0;
+        pub var current_pipe: []const u8 = "";
+        pub const Device = struct {
+            id: usize = 1,
+            pub fn tensorUnits(_: Device) bool {
+                return has_tensor_units;
+            }
+        };
+        pub const Buffer = struct {
+            bytes: []u8,
+            owner: usize = 1,
+            id: usize = 1,
+            pub fn deviceId(b: Buffer) usize {
+                return b.owner;
+            }
+            pub fn length(b: Buffer) usize {
+                return b.bytes.len;
+            }
+            pub fn gpuAddress(b: Buffer) u64 {
+                return @intFromPtr(b.bytes.ptr);
+            }
+        };
+        pub const Size = Recording.Size;
+        pub const CompileOptions = Recording.CompileOptions;
+        pub const ResourceUsage = struct {
+            pub const read: u32 = 1;
+            pub const write: u32 = 2;
+        };
+        pub const Library = struct {
+            pub fn fromSource(_: Device, _: []const u8, _: CompileOptions) !Library {
+                return .{};
+            }
+            pub fn deinit(_: Library) void {}
+        };
+        pub const Pipeline = struct {
+            name: []const u8,
+            pub fn init(_: Device, _: Library, name: []const u8, _: bool) !Pipeline {
+                live += 1;
+                return .{ .name = name };
+            }
+            pub fn maxThreads(_: Pipeline) usize {
+                return 1024;
+            }
+            pub fn simdWidth(_: Pipeline) usize {
+                return 32;
+            }
+            pub fn deinit(_: Pipeline) void {
+                live -= 1;
+            }
+        };
+        pub const ComputeEncoder = struct {
+            owner: usize = 1,
+            pub fn deviceId(e: ComputeEncoder) usize {
+                return e.owner;
+            }
+            pub fn useResources(_: ComputeEncoder, _: anytype, _: u32) void {}
+            pub fn setPipeline(_: ComputeEncoder, p: Pipeline) void {
+                current_pipe = p.name;
+            }
+            pub fn setBuffer(_: ComputeEncoder, _: Buffer, _: usize, _: usize) void {}
+            pub fn setBytes(_: ComputeEncoder, _: []const u8, _: usize) void {}
+            pub fn dispatchGroups(_: ComputeEncoder, _: Size, _: Size) void {
+                if (dispatch_count < dispatched.len) dispatched[dispatch_count] = current_pipe;
+                dispatch_count += 1;
+            }
+            pub fn barrier(_: ComputeEncoder) void {}
+        };
+        pub fn resetDispatch() void {
+            dispatch_count = 0;
+            current_pipe = "";
+        }
+    };
+}
+fn allocViews(comptime M: type, a: std.mem.Allocator, p: gdn.Params) ![10]M.View {
+    const s = try gdn.sizes(p);
+    const needs = [_]usize{ s.projection, s.conv_state, s.state, s.conv_weight, s.scalar, s.scalar, s.norm, s.output, p.rows * s.conv_state, p.rows * s.state };
+    var views: [10]M.View = undefined;
+    for (&views, needs) |*v, n| v.* = .{ .buffer = .{ .bytes = try a.alignedAlloc(u8, .@"16", n) }, .len = n };
+    return views;
+}
+test "Qwen4 GDN launch: Metal 3 without tensor units loads and dispatches only last-only and batched-r1 fast paths" {
+    const Mock = MockMetal(false);
+    const M = family.metal_gdn.Kernels(Mock);
+    var arena: std.heap.ArenaAllocator = .init(T.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var k = try M.loadMetal4(.{}, "recording", 1, 2, .silu, false);
+    try T.expect(k.fast_step != null and k.fast_norm != null and k.fast_norm_b4 != null and k.fast_batch_r1 != null);
+    try T.expect(k.fast_r1 == null and k.fast_batch_step == null and k.chunk_nax == null and !k.fast_small_rows);
+    try T.expect(k.supportsLastOnly());
+    const p1: gdn.Params = .{ .rows = 1, .keys = 1, .values = 2, .eps = 1e-6 };
+    const p3: gdn.Params = .{ .rows = 3, .keys = 1, .values = 2, .eps = 1e-6 };
+    const v1 = try allocViews(M, a, p1);
+    const v3 = try allocViews(M, a, p3);
+    Mock.resetDispatch();
+    try k.encode(.{}, p1, v1);
+    try T.expectEqual(@as(usize, 1), Mock.dispatch_count);
+    try T.expectEqualStrings("qwen4_gdn_chain", Mock.dispatched[0]);
+    Mock.resetDispatch();
+    try k.encode(.{}, p3, v3);
+    try T.expectEqual(@as(usize, 1), Mock.dispatch_count);
+    try T.expectEqualStrings("qwen4_gdn_chain", Mock.dispatched[0]);
+    Mock.resetDispatch();
+    try k.encodeLastOnly(.{}, p3, v3, true);
+    try T.expectEqual(@as(usize, 2), Mock.dispatch_count);
+    try T.expectEqualStrings("qwen4_gdn_step_split", Mock.dispatched[0]);
+    try T.expectEqualStrings("qwen4_gdn_norm_gate_b4", Mock.dispatched[1]);
+    const slots = [_]family.metal_gdn.BatchSlot{ .{ .cs = 0, .s = 0, .cso = 0, .so = 0, .row0 = 0, .rows = 1 }, .{ .cs = 0, .s = 0, .cso = 0, .so = 0, .row0 = 1, .rows = 1 } };
+    const ids = [_]usize{1};
+    const bv = [6]M.View{ v3[0], v3[3], v3[4], v3[5], v3[6], v3[7] };
+    Mock.resetDispatch();
+    try T.expect(try k.encodeBatch(.{}, p3, bv, &slots, &ids, true));
+    try T.expectEqual(@as(usize, 2), Mock.dispatch_count);
+    try T.expectEqualStrings("qwen4_gdn_batch_r1_split", Mock.dispatched[0]);
+    try T.expectEqualStrings("qwen4_gdn_norm_gate_b4", Mock.dispatched[1]);
+    try T.expect(!try k.encodeBatch(.{}, p3, bv, &slots, &ids, false));
+    k.deinit();
+    try T.expectEqual(@as(usize, 0), Mock.live);
+    const text = try family.metal_gdn.source(T.allocator, 1, 2, .silu);
+    defer T.allocator.free(text);
+    var ctl = try M.loadControl(T.allocator, .{}, text, 1, 2, .silu, .repeat);
+    try T.expect(ctl.fast_r1 == null and ctl.fast_step == null and ctl.fast_batch_r1 == null and !ctl.supportsLastOnly());
+    ctl.deinit();
+    try T.expectEqual(@as(usize, 0), Mock.live);
+}
+test "Qwen4 GDN launch: Metal 4 with tensor units keeps small-row fast_r1, fast_step and fast_batch_step dispatches" {
+    const Mock = MockMetal(true);
+    const M = family.metal_gdn.Kernels(Mock);
+    var arena: std.heap.ArenaAllocator = .init(T.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var k = try M.loadMetal4(.{}, "recording", 1, 2, .silu, true);
+    try T.expect(k.fast_small_rows and k.fast_r1 != null and k.fast_step != null and k.fast_batch_r1 != null and k.fast_batch_step != null);
+    const p1: gdn.Params = .{ .rows = 1, .keys = 1, .values = 2, .eps = 1e-6 };
+    const p3: gdn.Params = .{ .rows = 3, .keys = 1, .values = 2, .eps = 1e-6 };
+    const v1 = try allocViews(M, a, p1);
+    const v3 = try allocViews(M, a, p3);
+    Mock.resetDispatch();
+    try k.encode(.{}, p1, v1);
+    try T.expectEqual(@as(usize, 2), Mock.dispatch_count);
+    try T.expectEqualStrings("qwen4_gdn_step_r1_split", Mock.dispatched[0]);
+    try T.expectEqualStrings("qwen4_gdn_norm_gate", Mock.dispatched[1]);
+    Mock.resetDispatch();
+    try k.encode(.{}, p3, v3);
+    try T.expectEqual(@as(usize, 2), Mock.dispatch_count);
+    try T.expectEqualStrings("qwen4_gdn_step_split", Mock.dispatched[0]);
+    try T.expectEqualStrings("qwen4_gdn_norm_gate_b4", Mock.dispatched[1]);
+    const slots = [_]family.metal_gdn.BatchSlot{ .{ .cs = 0, .s = 0, .cso = 0, .so = 0, .row0 = 0, .rows = 2 }, .{ .cs = 0, .s = 0, .cso = 0, .so = 0, .row0 = 2, .rows = 1 } };
+    const ids = [_]usize{1};
+    const bv = [6]M.View{ v3[0], v3[3], v3[4], v3[5], v3[6], v3[7] };
+    Mock.resetDispatch();
+    try T.expect(try k.encodeBatch(.{}, p3, bv, &slots, &ids, false));
+    try T.expectEqual(@as(usize, 2), Mock.dispatch_count);
+    try T.expectEqualStrings("qwen4_gdn_step_batch", Mock.dispatched[0]);
+    try T.expectEqualStrings("qwen4_gdn_norm_gate_b4", Mock.dispatched[1]);
+    k.deinit();
+    try T.expectEqual(@as(usize, 0), Mock.live);
+}
