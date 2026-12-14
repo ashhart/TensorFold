@@ -37,3 +37,31 @@ test "an Inkling 2 checkpoint keeps its native reply blocks under --chat-templat
     defer other.deinit();
     try t.expect(!other.text().native_inkling2);
 }
+
+test "Inkling 2 reply: Base checkpoint without chat template keeps raw EOS and refuses chat coercion" {
+    const gpa = t.allocator;
+    const io = t.io;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "tokenizer.json", .data =
+        \\{"model":{"type":"BPE","vocab":{"H":0,"<|endoftext|>":1,"<|end_message|>":2},"merges":[]},"added_tokens":[{"id":1,"content":"<|endoftext|>","special":true},{"id":2,"content":"<|end_message|>","special":true}]}
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "tokenizer_config.json", .data = "{\"eos_token\":\"<|endoftext|>\"}" });
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const messages = (try json.parse(a, "[{\"role\":\"user\",\"content\":\"H\"}]")).ok;
+    var problem: []const u8 = "";
+    for ([_][]const u8{ "inkling2_loop", "inkling2_loop_text" }) |kind| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = try std.fmt.allocPrint(a, "{{\"model_type\":\"{s}\",\"eos_token_id\":1}}", .{kind}) });
+        const base = try HfText.load(gpa, io, dir, null, a, &problem);
+        defer base.deinit();
+        try t.expect(!base.text().native_inkling2);
+        try t.expectEqualSlices(u32, &.{1}, base.text().eosIds());
+        try t.expectError(error.Template, base.text().render(a, messages, .{}, &problem));
+        try t.expect(std.mem.indexOf(u8, problem, "no chat template") != null);
+        const ids = try base.text().encode(a, "H", false);
+        try t.expectEqualSlices(u32, &.{0}, ids);
+    }
+}
