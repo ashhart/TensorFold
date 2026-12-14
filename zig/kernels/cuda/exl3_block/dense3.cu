@@ -9,6 +9,7 @@
 
 #define DSV41_X3SEG_NO_TORCH          // x3seg.cu's device code only (its tables, helpers and statements)
 #include "x3seg.cu"
+#include "common/cp_async.cuh"
 #ifndef DSV41_DENSE3_NO_TORCH         // the kernels alone (nvcc without torch)
 #include <ATen/ATen.h>
 #include <ATen/cuda/CUDAContext.h>
@@ -69,16 +70,16 @@ template <int GW>
 __device__ __forceinline__ void load_group(const uint32_t* lane_base, uint32_t (&R)[GW]) {
 #pragma unroll
     for (int c = 0; c < GW / 4; ++c) {
-        const uint4 u = __ldg(reinterpret_cast<const uint4*>(lane_base + c * 128));
+        const uint4 u = tf_common::ld_nc_evict_first(reinterpret_cast<const uint4*>(lane_base + c * 128));
         R[4 * c] = u.x; R[4 * c + 1] = u.y; R[4 * c + 2] = u.z; R[4 * c + 3] = u.w;
     }
 }
 
 __device__ __forceinline__ void load_a(const half* x0, const half* x1, int kt, int t, uint32_t (&a)[4]) {
-    a[0] = __ldg(reinterpret_cast<const uint32_t*>(x0 + kt * 16 + 2 * t));
-    a[1] = __ldg(reinterpret_cast<const uint32_t*>(x1 + kt * 16 + 2 * t));
-    a[2] = __ldg(reinterpret_cast<const uint32_t*>(x0 + kt * 16 + 2 * t + 8));
-    a[3] = __ldg(reinterpret_cast<const uint32_t*>(x1 + kt * 16 + 2 * t + 8));
+    a[0] = tf_common::ld_nc_evict_last32(x0 + kt * 16 + 2 * t);
+    a[1] = tf_common::ld_nc_evict_last32(x1 + kt * 16 + 2 * t);
+    a[2] = tf_common::ld_nc_evict_last32(x0 + kt * 16 + 2 * t + 8);
+    a[3] = tf_common::ld_nc_evict_last32(x1 + kt * 16 + 2 * t + 8);
 }
 
 // x3seg's seg_linear_kernel with the lanes layout's loads, the rest verbatim; needs per_warp % group_steps(K2) == 0
