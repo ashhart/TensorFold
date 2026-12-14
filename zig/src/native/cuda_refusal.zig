@@ -81,10 +81,11 @@ pub fn backend(o: api.Open) ?[]const u8 {
         if (o.mtp_confidence != null and o.drafter != null) return "--mtp-confidence stops the MTP head's chains, and with --drafter DFlash2 drafts instead: serve without one of them";
     } else if (o.mtp_drafts != null or o.mtp_confidence != null) {
         if (qwen_mtp and o.mtp_confidence != null) return "--mtp-confidence is not supported by the Qwen CUDA MTP head";
-        if (!qwen_mtp and !std.mem.eql(u8, o.model_type, nemotron.native.model_type) and
+        if (!qwen_mtp and !@import("ling_refusal.zig").is(o) and !std.mem.eql(u8, o.model_type, nemotron.native.model_type) and
             !std.mem.eql(u8, o.model_type, nemotron.omni.model_type) and !std.mem.eql(u8, o.model_type, nemotron.transcribe.model_type))
             return "--mtp-drafts: this CUDA family's drafts are not tunable; serve it without --mtp-drafts or --mtp-confidence";
     }
+    if (@import("ling_refusal.zig").refusal(o)) |why| return why;
     if (o.policy.len > 0) return "--policy is not supported by this CUDA build";
     if (@import("disk_spill.zig").refusal(o, "")) |why| return why;
     if (o.rope_yarn != null and !std.mem.eql(u8, o.model_type, "qwen3_5") and !std.mem.eql(u8, o.model_type, "qwen3_5_moe") and !std.mem.eql(u8, o.model_type, "sensenova_loop"))

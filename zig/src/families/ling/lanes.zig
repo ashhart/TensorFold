@@ -40,7 +40,7 @@ fn now() u64 {
 pub const Lanes = struct {
     e: *Engine,
     whole: bool = false, // prompt passes run whole: no other stream's round between chunks (checks compare)
-    drafts: u32 = 0, // the MTP layer's chain a round at most (TF_LING_MTP_DRAFTS); 0: no draft head
+    drafts: u32 = 0, // the MTP layer's chain a round at most (--mtp-drafts); 0: no draft head
     shared: u64 = 0, // forwards that held several streams' windows (checks read it)
     lanes: std.AutoHashMapUnmanaged(*const lanes.Stream, Lane) = .empty,
     drawn: [ring]u32 = undefined,
@@ -326,12 +326,6 @@ pub const Lanes = struct {
     fn releaseFn(ptr: *anyopaque, s: *lanes.Stream) void {
         const self = of(ptr);
         const kv = self.lanes.fetchRemove(s) orelse return;
-        if (self.drafts > 0) for (kv.value.kept, 0..) |k, d| if (d > 0 and std.mem.max(u32, k[0 .. d + 1]) > 0) {
-            std.log.info("ling mtp: {d} drafts: windows by drafts kept 0..{d}: {any}", .{ d, d, k[0 .. d + 1] });
-        };
-        for (kv.value.ms, 0..) |row, kind| for (row, 0..) |m, n| if (m.n > 0) {
-            std.log.info("ling mtp timing: {s} {d}: {d} calls, {d:.3} ms", .{ if (kind == 0) "verify rows" else "draft depth", n, m.n, @as(f64, @floatFromInt(m.ns)) / @as(f64, @floatFromInt(m.n)) / 1e6 });
-        };
         self.e.release(kv.value.slot);
         if (self.lanes.count() == 0) self.e.idle() catch |err| std.log.err("the other ranks' idle step: {s}", .{@errorName(err)});
     }

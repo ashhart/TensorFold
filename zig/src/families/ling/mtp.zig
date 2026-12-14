@@ -7,7 +7,7 @@ const steps = @import("steps.zig");
 
 const glue = @import("graph.zig").glue;
 
-/// The longest chain one round drafts (TF_LING_MTP_DRAFTS).
+/// The longest chain one round drafts (--mtp-drafts).
 pub const max_drafts = 6;
 /// Drafts a round at most by default: deeper chains never priced ahead at TP=2 on the TFQ6 pack (results/s1-mtp.md).
 pub const default_drafts = 2;
