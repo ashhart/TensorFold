@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Enroll `TF_QWEN_MERGE_WIDE`, `TF_QWEN_MLP_SEG`, `TF_QWEN_STARTS_MERGE`, and `TF_QWEN4_FAST_PROJ` in `tune_catalog` with enrollment guard tests (defaults unchanged).
+
 server: uncharge a deleted video clip before DELETE replies (fixes loaded-CI accounting race)
 
 lanes: add opt-in Path B shared-throughput and proposer controls (default off)
