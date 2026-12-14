@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Drama 3: share engine orchestration across CUDA and Metal bindings with binding-contract checks (#6051, part of #4860). Thanks to @lxman.
+
 - cuda(fitq): guard fused activation lookup for 8192-point rotations (#7962). Thanks to @rluisr.
 
 - Add opt-in CUDA Blackwell SwiGLU/L2/PDL prefill controls, zero-sync W4A8 staging, and fail-closed bulk RoCE collectives.
