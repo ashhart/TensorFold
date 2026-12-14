@@ -67,11 +67,16 @@ __global__ void gated(const B* gate, const B* up, B* out, int stride) {
 __global__ void route(const B* logits, int* ids, B* weights, int* counts) {
     const int row = blockIdx.x, lane = threadIdx.x;
     float p[8], hi = -INFINITY;
+    bool invalid = false;
     #pragma unroll
     for (int i = 0; i < 8; ++i) {
         p[i] = f(logits[row * 256 + lane + i * 32]);
+        invalid |= !isfinite(p[i]);
         hi = fmaxf(hi, p[i]);
     }
+    // Reject the whole row before selecting any IDs. The host checks the
+    // resulting short count before reading the uninitialized route slots.
+    if (__any_sync(0xffffffffu, invalid)) return;
     for (int d=16; d; d/=2) hi = fmaxf(hi, __shfl_xor_sync(0xffffffff, hi, d));
     float total = 0;
     #pragma unroll
@@ -215,6 +220,7 @@ inline void moe(Ctx& c,const Weights& w,const B* x,Out* out,int n) {
         total+=counts[i];
         width=std::max(width,counts[i]);
     }
+    if(total!=n*8)throw std::runtime_error("Non-finite Clef-2 expert logits");
     CUDA_TRY(cudaMemcpy(offsets,starts,sizeof(starts),cudaMemcpyHostToDevice));
     auto* rows=c.alloc<B>(n*8*2048);
     ex::positions<<<256,32>>>(ids,offsets,position,n*8);
