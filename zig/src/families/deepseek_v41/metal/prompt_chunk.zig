@@ -22,7 +22,7 @@ pub const Chunk = struct {
 
     pub fn open(ch: *Chunk, q: mtl.Queue) void {
         ch.cbs[ch.n] = q.commandBuffer();
-        ch.e = ch.cbs[ch.n].compute(.serial);
+        ch.e = ch.cbs[ch.n].compute(.concurrent);
         ch.n += 1;
         ch.live = true;
         ch.last = 0;
