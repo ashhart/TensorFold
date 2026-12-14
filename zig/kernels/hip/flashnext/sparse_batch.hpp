@@ -207,3 +207,31 @@ tf_fn_sparse_vreg1_gate_batch_bf16(FnSparseVreg1GateArgs a, const FnSparseSlot* 
     __builtin_trap();
 #endif
 }
+
+#if defined(__gfx942__)
+#define TF_FN_LANES_BATCH_BOUND64 __launch_bounds__(64)
+#else
+#define TF_FN_LANES_BATCH_BOUND64 __launch_bounds__(64, 4)
+#endif
+
+__device__ __forceinline__ const void* fn_uniform_ptr(const void* p) {
+    const unsigned long long u = reinterpret_cast<unsigned long long>(p);
+    const unsigned lo = static_cast<unsigned>(__builtin_amdgcn_readfirstlane(static_cast<int>(u)));
+    const unsigned hi = static_cast<unsigned>(__builtin_amdgcn_readfirstlane(static_cast<int>(u >> 32)));
+    return reinterpret_cast<const void*>(static_cast<unsigned long long>(lo) | (static_cast<unsigned long long>(hi) << 32));
+}
+
+// Batched multi-stream group-8 BF16 sparse_lanes reading per-row KV descriptors from FnSparseSlot.
+extern "C" __global__ void TF_FN_LANES_BATCH_BOUND64
+tf_fn_sparse_lanes8_batch_bf16(const float* q, const FnSparseSlot* __restrict__ slots, const int* ids,
+                               long long id_stride, const int* count, const int* sparse, float* parts_o,
+                               float* parts_ms, int heads, int kv_heads, int dims, float scale, int parts) {
+    const FnSparseSlot sl = slots[blockIdx.y];
+    const void* k = fn_uniform_ptr(sl.kv_k);
+    const void* v = fn_uniform_ptr(sl.kv_v);
+    const long long cap = static_cast<long long>(__builtin_amdgcn_readfirstlane(sl.cap));
+    sparse_lanes<8, 2>(q, k, v, ids, id_stride, count, sparse, parts_o, parts_ms, heads, kv_heads, dims, cap, scale,
+                       parts);
+}
+
+#undef TF_FN_LANES_BATCH_BOUND64
