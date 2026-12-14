@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Enroll `TF_QWEN_MERGE_WIDE`, `TF_QWEN_MLP_SEG`, `TF_QWEN_STARTS_MERGE`, and `TF_QWEN4_FAST_PROJ` in `tune_catalog` with enrollment guard tests (defaults unchanged).
+
 HIP TFQ6 A8 gathers use staged LDS loads while preserving the scalar reference and exact host contract records (#7884).
 
 qwen3_5(cuda): load and serve dense FITQ checkpoints
