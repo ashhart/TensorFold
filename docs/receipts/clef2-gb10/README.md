@@ -1,5 +1,25 @@
 # Clef-2 decisions on GB10
 
+## Reproduce the 96-record BF16 check
+
+Run the server as shown below with the pinned BF16 checkpoint and the library from the same build. In another shell, run the following command from the repository root with Python 3.10 or later.
+
+```sh
+python3 -I -B docs/receipts/clef2-gb10/clef_replay.py
+```
+
+The standard-library client sends synthetic records only to the local decision endpoint on port 8888. The fixture contains the questions, compact states, token counts and reference distributions. The client checks fixture identity, request order, option mapping, answers, usage, stability and the three ordered response hashes below. It reports changes in top options, crossings of 0.5 and the proposed 0.005 maximum absolute shift separately. A mismatch exits nonzero.
+
+On Linux aarch64 GB10 at `d56a7e6b0`, a fresh offline reference run reproduced all 185 stored distributions from the first two sets exactly and recomputed the third set. The release server matched the three response hashes below, with 281/281 top choices and no crossings across 722 options. The largest shift was 0.004191935 on the refund option. The proposed bound still needs maintainer sign-off. The serve command, weights, software versions and numerical scope are unchanged from the receipt below.
+
+| Rebuilt artifact | SHA-256 |
+|---|---|
+| Server owning the socket before and after replay | `edfcbd1605c675b655e9be1e0e12836b61fe1e2ab8f4b619233e44fe98112424` |
+| Adjacent library verified in process maps | `102a78c87e86e7fdd9226d24b59568fe78d7e8802d11ddb17c09f27ed0de429c` |
+| Joint image embedded in server and test runner | `6c1b36f0619c56c046b2eaae15c8e522157cbf5070d2d9c83d90c07db1c6a63b` |
+
+For ordinary Qwen4-35B-A3B TFQ-Ultra generation, the lexical parent `73573fe15` and `d56a7e6b0` both ran with the projection override unset. Both produced identical greedy token IDs and text on 10- and 236-token prompts before and after a counted streaming disconnect. Neither loaded the Clef library. On the decision service, disconnecting an active 8,192-token request and then replaying 258 and 2,049 tokens reproduced both replies on the same process.
+
 ## BF16 execution at `65f68acb7`
 
 The CUDA decision build used `65f68acb7d980de07bb1dbe4d61de16478af0292` on top of lexical parent `73573fe158b606a42059c40de4e31343c5c21a83`. The server and Windows cross-build used these sources directly. The separate K32 prerequisite below applies only to the contract runner.
