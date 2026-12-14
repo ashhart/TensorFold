@@ -15,6 +15,16 @@ pub fn steps(b: *std.Build, family: *std.Build.Module, all: *std.Build.Step) voi
     dflash.addImport("flashnext", family);
     const dflash_step = b.step("test-flashnext-dflash2-contract-host", "Flash Next CUDA DFlash2 contract covers 11 launches and 13 planted controls");
     dflash_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dflash, .filters = &.{"Flash Next CUDA DFlash2 contract"} })).step);
+    const dflash_batch = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_flashnext_dflash2_batch.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
+    if (family.import_table.get("cuda")) |m| dflash_batch.addImport("cuda", m);
+    if (family.import_table.get("core")) |m| dflash_batch.addImport("core", m);
+    dflash_batch.addImport("flashnext", family);
+    dflash_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dflash_batch, .filters = &.{"Flash Next CUDA DFlash2 sampled-walk"} })).step);
+    const ple_lanes = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_flashnext_ple_lanes.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
+    if (family.import_table.get("cuda")) |m| ple_lanes.addImport("cuda", m);
+    if (family.import_table.get("core")) |m| ple_lanes.addImport("core", m);
+    ple_lanes.addImport("flashnext", family);
+    dflash_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ple_lanes, .filters = &.{"Flash Next CUDA PLE/tail/tap"} })).step);
     step.dependOn(dflash_step);
     all.dependOn(step);
     @import("flashnext_head_mxfp8_host.zig").steps(b, family, all);
