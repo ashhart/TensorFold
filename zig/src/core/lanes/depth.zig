@@ -29,6 +29,7 @@ pub const State = struct {
     predictors: []Predictor = &.{},
     seen: []u64 = &.{},
     depth_rounds: u64 = 0,
+    adjusted: u64 = 0, // TF_ADAPTIVE_DEPTH's forecasts in place of the fixed-rate step (#8034's adjusted_estimates)
     reprobe: @import("shared_reprobe.zig").Track = .{},
 
     pub fn deinit(st: *State, gpa: Allocator) void {
@@ -153,9 +154,8 @@ pub const Rule = struct {
             const at: usize = @intCast(j);
             if (at < st.predictors.len) {
                 p[at] = st.predictors[at].observe(hit, r.k.depth_rate);
-            } else {
-                p[at] += r.k.depth_rate * (hit - p[at]);
-            }
+                st.adjusted += 1;
+            } else p[at] += r.k.depth_rate * (hit - p[at]);
             if (at < st.seen.len) st.seen[at] = st.depth_rounds;
         }
     }
