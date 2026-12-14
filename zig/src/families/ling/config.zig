@@ -77,6 +77,7 @@ pub const Config = struct {
     eos_n: u32,
     bos: ?u32,
     quant: Quant,
+    tfq6: bool = false, // TFP6 shards beside the safetensors (weights.open); quant is still the source's
     codebook: ?Codebook = null, // an EXL3 pack's declared codebook, which each marker must match; null: markers decide
     plain_text: [8192]u8, // modules_to_not_convert (FP8) or ignore / exclude_modules (ModelOpt), packed
     plain_ends: [512]u16, // plain_ends[i] ends entry i

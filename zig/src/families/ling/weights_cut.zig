@@ -31,8 +31,8 @@ pub fn even(total: usize, rank: usize, world: usize) Span {
 /// A rank's config: heads and widths divided by the world, each share whole 128-wide blocks (EXL3's tiles).
 pub fn rankConfig(c: config.Config, world: u32, why: *config.Why) !config.Config {
     if (world == 1) return c;
-    if (c.quant != .exl3) {
-        why.set("TP over {d} ranks reads EXL3 packs only (their 128-wide blocks are the cuts)", .{world});
+    if (c.quant != .exl3 and !c.tfq6) {
+        why.set("TP over {d} ranks reads EXL3 and TFQ6 packs only (their 128-wide blocks are the cuts)", .{world});
         return error.TpFormat;
     }
     var r = c;
@@ -76,9 +76,14 @@ fn rowsOf(t: Tensor, s: Span) Tensor {
 /// Linear `module` [n, k], cut; whole when the cut is empty (the TP=1 path, as Reader.linear reads it).
 pub fn linear(r: *Reader, module: []const u8, n: usize, k: usize, cut: Cut) !Proj {
     if (cut.out.len == 0 and cut.in == null) return r.linear(module, n, k);
+    if (r.tfq) |p| {
+        if (try @import("weights_tfq.zig").linear(r, p, module, n, k, cut)) |w| return w;
+        try r.notFp8(module);
+        return plain(r, module, n, k, cut);
+    }
     var b: [256]u8 = undefined;
     const trellis = try std.fmt.bufPrint(&b, "{s}.trellis", .{module});
-    if (r.c.quant == .exl3 and r.ck.has(trellis)) return .{ .exl3 = try exl3(r, module, n, k, cut) };
+    if (r.c.quant == .exl3 and r.ck.has(trellis)) return .{ .ql = .{ .exl3 = try exl3(r, module, n, k, cut) } };
     if (r.c.format(module) != .bf16 and r.c.quant != .exl3) return error.TpFormat;
     return plain(r, module, n, k, cut);
 }

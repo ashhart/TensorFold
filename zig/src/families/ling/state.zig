@@ -89,8 +89,11 @@ fn partBytes(m: *const graph.Modules, w: *const weights.Weights, rows: usize) us
     const one = struct {
         fn of(mo: *const graph.Modules, p: weights.Proj, r: usize, best: *usize) void {
             const q = switch (p) {
-                .fp8g, .nvfp4, .fp8, .bf16 => |x| x,
-                else => return,
+                .ql => |ql| switch (ql) {
+                    .fp8g, .nvfp4, .fp8, .bf16 => |x| x,
+                    else => return,
+                },
+                .tfq => return, // TFQ6's partials belong to its kernels
             };
             for (1..r + 1) |k| best.* = @max(best.*, mo.lane.partBytes(k, q));
         }
