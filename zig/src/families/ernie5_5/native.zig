@@ -111,8 +111,8 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     if (own.link) |l| own.m.peer = l.peer();
     if (o.tp == 2) own.m.bf16_prompt = @import("qmmf_bf16.zig").serving(&own.k.lane, ctx.d);
     if (o.tp == 2) own.m.bulk = @import("qmmf_bulk.zig").Bulk.serving(&own.k.lane, ctx);
-    // at two ranks, the weights after each gather read into L2 while it waits (TF_ERNIE55_L2PF=0: none)
-    if (own.m.peer) |p| if (try @import("sys").environment.read(bool, "TF_ERNIE55_L2PF", true)) {
+    // at two ranks, the weights after each gather read into L2 while it waits, only at TF_ERNIE55_L2PF=1
+    if (own.m.peer) |p| if (try @import("sys").environment.read(bool, "TF_ERNIE55_L2PF", false)) {
         own.m.l2 = try l2pf.L2pf.init(gpa, ctx.d, &own.w, p.rank);
     };
     own.b = try backend.Ernie.init(gpa, &own.m, 1);
