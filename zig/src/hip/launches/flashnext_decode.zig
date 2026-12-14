@@ -20,7 +20,7 @@ const ad = util.ad;
 const dim = util.dim;
 const cdiv = util.cdiv;
 
-const gfx12_arch = std.mem.eql(u8, kernels.arch, "gfx1200") or std.mem.eql(u8, kernels.arch, "gfx1201");
+pub const gfx12_arch = std.mem.eql(u8, kernels.arch, "gfx1200") or std.mem.eql(u8, kernels.arch, "gfx1201");
 
 /// Device bytes per row of FnSelWork in flashnext/indexer_fast.hpp.
 pub const sel_work_bytes: usize = 43072;
