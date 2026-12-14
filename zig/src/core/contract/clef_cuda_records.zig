@@ -1,0 +1,75 @@
+//! Clef-2 SM121 product library, nvcc 13.0.88. Static bytes exclude Blackwell's reserved 1 KiB.
+const std = @import("std");
+const registry = @import("registry.zig");
+const limits = @import("limits.zig");
+
+const Entry = struct {
+    name: []const u8,
+    symbol: [:0]const u8,
+    threads: u32,
+    regs: u32,
+    static: u32 = 0,
+};
+
+// One entry per emitted specialization. normalize uses 32, 64 or 128 threads.
+const entries = [_]Entry{
+    .{ .name = "ple.gate", .symbol = "_ZN4clef10ple_detail4gateEPK13__nv_bfloat16S3_S3_Pf", .threads = 32, .regs = 44, .static = 128 },
+    .{ .name = "ple.conv", .symbol = "_ZN4clef10ple_detail4convEPK13__nv_bfloat16S3_Pf", .threads = 256, .regs = 18 },
+    .{ .name = "ple.norm_bf16", .symbol = "_ZN4clef10ple_detail4normI13__nv_bfloat16EEvPKT_PKS2_PS2_", .threads = 32, .regs = 39, .static = 128 },
+    .{ .name = "ple.norm_f32", .symbol = "_ZN4clef10ple_detail4normIfEEvPKT_PK13__nv_bfloat16PS5_", .threads = 32, .regs = 40, .static = 128 },
+    .{ .name = "expert.normalize", .symbol = "_ZN4clef13expert_detail9normalizeEPKfPK13__nv_bfloat16PfPS3_b", .threads = 128, .regs = 40, .static = 512 },
+    .{ .name = "expert.activate", .symbol = "_ZN4clef13expert_detail8activateEP13__nv_bfloat16S2_i", .threads = 256, .regs = 18 },
+    .{ .name = "expert.gated", .symbol = "_ZN4clef13expert_detail5gatedEPK13__nv_bfloat16S3_PS1_i", .threads = 512, .regs = 17 },
+    .{ .name = "expert.route", .symbol = "_ZN4clef13expert_detail5routeEPK13__nv_bfloat16PiPS1_S4_", .threads = 32, .regs = 38, .static = 64 },
+    .{ .name = "expert.positions", .symbol = "_ZN4clef13expert_detail9positionsEPKiS2_Pii", .threads = 32, .regs = 24 },
+    .{ .name = "expert.gather", .symbol = "_ZN4clef13expert_detail6gatherEPK13__nv_bfloat16PKiPS1_", .threads = 256, .regs = 40 },
+    .{ .name = "expert.unpack", .symbol = "_ZN4clef13expert_detail6unpackEPK13__nv_bfloat16PS1_i", .threads = 256, .regs = 11 },
+    .{ .name = "expert.combine_bf16", .symbol = "_ZN4clef13expert_detail7combineI13__nv_bfloat16EEvPKS2_PKfPT_b", .threads = 256, .regs = 17 },
+    .{ .name = "expert.combine_f32", .symbol = "_ZN4clef13expert_detail7combineIfEEvPK13__nv_bfloat16PKfPT_b", .threads = 256, .regs = 17 },
+    .{ .name = "expert.reduce_f32", .symbol = "_ZN4clef13expert_detail6reduceIfEEvPK13__nv_bfloat16S4_PKiS4_S4_PT_", .threads = 256, .regs = 36 },
+    .{ .name = "expert.reduce_bf16", .symbol = "_ZN4clef13expert_detail6reduceI13__nv_bfloat16EEvPKS2_S4_PKiS4_S4_PT_", .threads = 256, .regs = 36 },
+    .{ .name = "delta.decay", .symbol = "_ZN4clef12delta_detail5decayEPK13__nv_bfloat16S3_S3_Pfii", .threads = 64, .regs = 16, .static = 256 },
+    .{ .name = "delta.prepare", .symbol = "_ZN4clef12delta_detail7prepareEPK13__nv_bfloat16S3_S3_PKfPS1_S6_S6_S6_S6_PfS7_ii", .threads = 128, .regs = 51 },
+    .{ .name = "delta.triangular", .symbol = "_ZN4clef12delta_detail10triangularEPK13__nv_bfloat16PS1_PKfPfS7_S7_PS6_PS7_", .threads = 256, .regs = 18 },
+    .{ .name = "delta.cast_read", .symbol = "_ZN4clef12delta_detail9cast_readEPKfP13__nv_bfloat16", .threads = 256, .regs = 10 },
+    .{ .name = "delta.correct", .symbol = "_ZN4clef12delta_detail7correctEPKfP13__nv_bfloat16", .threads = 256, .regs = 10 },
+    .{ .name = "delta.accumulate", .symbol = "_ZN4clef12delta_detail10accumulateEPfP13__nv_bfloat16PKS2_PKf", .threads = 256, .regs = 16 },
+    .{ .name = "delta.finish", .symbol = "_ZN4clef12delta_detail6finishEPK13__nv_bfloat16S3_PS1_S3_ii", .threads = 128, .regs = 24 },
+    .{ .name = "full_attn.rotary", .symbol = "_ZN4clef9full_attn6rotaryEP13__nv_bfloat16i", .threads = 256, .regs = 25 },
+    .{ .name = "full_attn.prepare", .symbol = "_ZN4clef9full_attn7prepareEPK13__nv_bfloat16S3_S3_S3_S3_S3_PS1_S4_S4_i", .threads = 256, .regs = 24, .static = 1536 },
+    .{ .name = "full_attn.index_vectors", .symbol = "_ZN4clef9full_attn13index_vectorsEPK13__nv_bfloat16S3_S3_S3_PS1_S4_i", .threads = 128, .regs = 32, .static = 1024 },
+    .{ .name = "full_attn.select_groups", .symbol = "_ZN4clef9full_attn13select_groupsEPK13__nv_bfloat16Phi", .threads = 256, .regs = 64, .static = 9280 },
+    .{ .name = "full_attn.softmax", .symbol = "_ZN4clef9full_attn7softmaxEPKfPKhP13__nv_bfloat16P6float4ii", .threads = 256, .regs = 29 },
+    .{ .name = "full_attn.combine", .symbol = "_ZN4clef9full_attn7combineEPKfPK6float4PfPK13__nv_bfloat16PS7_ii", .threads = 256, .regs = 23 },
+    .{ .name = "full_attn.tile_mma_score", .symbol = "_ZN4clef9full_attn8tile_mmaILb1EEEvPK13__nv_bfloat16S4_Pfii", .threads = 128, .regs = 33 },
+    .{ .name = "full_attn.tile_mma_value", .symbol = "_ZN4clef9full_attn8tile_mmaILb0EEEvPK13__nv_bfloat16S4_Pfii", .threads = 128, .regs = 44 },
+    .{ .name = "residual.embed", .symbol = "_ZN4clef8residual5embedEPK13__nv_bfloat16Pf", .threads = 256, .regs = 10 },
+    .{ .name = "residual.add", .symbol = "_ZN4clef8residual3addEPfPKf", .threads = 256, .regs = 10 },
+    .{ .name = "residual.cast", .symbol = "_ZN4clef8residual4castEPKfP13__nv_bfloat16", .threads = 256, .regs = 10 },
+    .{ .name = "residual.inject_bf16", .symbol = "_ZN4clef8residual6injectI13__nv_bfloat16EEvPfPKT_PKS2_b", .threads = 256, .regs = 14 },
+    .{ .name = "residual.inject_f32", .symbol = "_ZN4clef8residual6injectIfEEvPfPKT_PK13__nv_bfloat16b", .threads = 256, .regs = 16 },
+};
+
+/// Resolve contract probes against the same mangled CUDA symbols as the limits audit.
+pub fn symbol(comptime name: []const u8) [:0]const u8 {
+    return comptime blk: {
+        for (entries) |e| if (std.mem.eql(u8, e.name, name)) break :blk e.symbol;
+        @compileError("unknown Clef-2 CUDA kernel: " ++ name);
+    };
+}
+
+pub const records = blk: {
+    var result: [entries.len]registry.CudaRecord = undefined;
+    for (entries, 0..) |e, i| {
+        var usage = registry.none;
+        for (limits.sms, 0..) |target, j| {
+            if (target.sm == 121) usage[j] = .{ .regs = e.regs, .static = e.static };
+        }
+        result[i] = .{
+            .launch = .{ .name = "clef_cuda " ++ e.name, .symbol = e.symbol, .image = "clef_cuda", .threads = e.threads, .min_sm = 121, .max_sm = 121 },
+            .usage = usage,
+            .later_pending = true,
+        };
+    }
+    break :blk result;
+};
