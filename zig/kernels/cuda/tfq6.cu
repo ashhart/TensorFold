@@ -1,6 +1,8 @@
 // TensorFold TFQ v6 (TFQ, 1.5..6.0 bpw zero-LUT pure-ALU IH-4 SWAR) CUDA kernel entry points.
 #include "tfq6_dense.cuh"
 #include "tfq6_moe.cuh"
+#include "tfq6_moe_half.cuh"
+#include "tfq6_moe_group.cuh"
 
 #define DEFINE_TFQ6_RATE_KERNELS(R) \
 extern "C" __global__ __launch_bounds__(256, 3) void tf_tfq6_decode_a16_r##R( \
