@@ -138,6 +138,9 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const stages = b.step("test-qwen4-metal-stages-host", "Metal upload stages reused only after their blit completed, under any completion order");
     stages.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 Metal stages:"} })).step);
     stages.dependOn(&b.addFmt(.{ .paths = &.{ b.path("zig/src/families/qwen4/metal_stages.zig"), b.path("zig/src/families/qwen4/metal_stages_test.zig") }, .check = true }).step);
+    const m4 = b.step("test-qwen4-metal4-exact-host", "TF_METAL4 alone keeps Metal 3 kernels; parallel --ple-on-ssd rows equal serial ones");
+    m4.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 Metal 4 kernels:", "Qwen4 PLE lazy rows:" } })).step);
+    m4.dependOn(&b.addFmt(.{ .paths = &.{ b.path("zig/src/families/qwen4/metal4_kernels.zig"), b.path("zig/src/families/qwen4/ple_lazy_rows.zig"), b.path("zig/src/families/qwen4/ple_lazy_rows_test.zig") }, .check = true }).step);
     const ple_step = b.step("test-qwen4-ple-host", "Generated native lexical bodies against binary64 nodes");
     ple_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 PLE native contract"} })).step);
     const qsa_step = b.step("test-qwen4-qsa-host", "Generated native QSA bodies against independent scalar references");
@@ -155,6 +158,11 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const plan_module = module(b, b.graph.host, .ReleaseSafe, core);
     plan_module.root_source_file = b.path("zig/qwen4_metal_plan_host.zig");
     b.step("test-qwen4-metal-plan-host", "Unloaded Metal planning agrees with actual recording-host admission").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = plan_module, .filters = &.{"plan:"} })).step);
+    const ssd_step = b.step("test-qwen4-ple-ssd-host", "Native Metal option through checkpoint-backed parallel PLE rows");
+    ssd_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = plan_module, .filters = &.{"Qwen4 PLE SSD:"} })).step);
+    step.dependOn(ssd_step);
+    const lazy_step = b.step("test-qwen4-lazy-maps-host", "Checkpoint-backed lazy placement and row equality with format refusals");
+    lazy_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 lazy maps:"} })).step);
     parent.dependOn(step);
     const cu = @import("cuda_runtime.zig").runtime(b, b.graph.host, .debug, &.{});
     const admission_host = b.createModule(.{ .root_source_file = b.path("zig/qwen4_cuda_admission_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "qwen4", .module = family } } });

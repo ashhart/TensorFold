@@ -19,12 +19,12 @@ const D = struct {
         return d.inner.read(off, out);
     }
 };
-const P = struct {
+pub const P = struct {
     pub const Engine = @import("engine.zig").Engine(MetalGpu);
     pub const Drawer = D;
     a: std.mem.Allocator,
     storage: support.B = .{},
-    var available: u64 = 0;
+    pub var available: u64 = 0;
     pub const fitHint = plan.fitHint;
     pub fn open(a: std.mem.Allocator, _: std.Io, _: core.api.Open) !*P {
         const p = try a.create(P);

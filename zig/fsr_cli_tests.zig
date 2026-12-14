@@ -46,3 +46,32 @@ test "FSR CLI forwards explicit budgets and refuses unsupported backends and fam
     try std.testing.expect(hip_bad.fsrRefusal("hip") != null);
     _ = api;
 }
+
+test "FSR CLI native Qwen4 PLE admission preserves Flash Next and explicit refusals" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var usage: cli.Usage = .{};
+    var args = try cli.parse(a, &.{"model"}, &usage);
+    try std.testing.expect(try @import("src/server/cli_fsr.zig").apply(&args, "--ple-on-ssd", ""));
+    if (@import("builtin").os.tag == .macos) args = try cli.parse(a, &.{ "model", "--ple-on-ssd" }, &usage);
+    for ([_][]const u8{ "qwen4", "qwen4_moe", "qwen4_exp" }) |family| {
+        const on = try cli.request(a, "unused", family, args);
+        try std.testing.expect(on.ple_on_ssd and on.fsrRefusal("metal") == null);
+        for ([_][]const u8{ "cuda", "hip", "vulkan", "xpu" }) |backend| try std.testing.expect(on.fsrRefusal(backend) != null);
+        var other = on;
+        other.model_type = "qwen3_5_moe";
+        try std.testing.expect(other.fsrRefusal("metal") != null);
+        other = on;
+        other.speed_up = "pair";
+        try std.testing.expect(other.fsrRefusal("metal") != null);
+        other = on;
+        other.ssd_experts_gib = 1;
+        try std.testing.expectEqual(std.mem.eql(u8, family, "qwen4_exp"), other.fsrRefusal("metal") == null);
+        other = on;
+        other.fsr_trace = "route.jsonl";
+        try std.testing.expectEqual(std.mem.eql(u8, family, "qwen4_exp"), other.fsrRefusal("metal") == null);
+        other.ple_on_ssd = false;
+        try std.testing.expectEqual(std.mem.eql(u8, family, "qwen4_exp"), other.fsrRefusal("metal") == null);
+    }
+}

@@ -9,6 +9,7 @@ const quant = @import("core").quant;
 const embed = @import("input_embedding.zig");
 const exl3 = @import("exl3_checkpoint.zig");
 const batch_lookup = @import("batch_lookup.zig");
+const ple_lazy = @import("ple_lazy_rows.zig");
 
 pub fn centeredNorm(name: []const u8) bool {
     for ([_][]const u8{ ".pre_fc_norm_embedding.weight", ".pre_fc_norm_hidden.weight", ".hc_norm.weight", ".q_norm.weight", ".k_norm.weight", ".q_layernorm.weight", ".k_layernorm.weight", ".norm_key.weight", ".norm_query.weight", ".norm_conv.weight" }) |tail|
@@ -333,7 +334,7 @@ pub fn Placed(comptime B: type) type {
             if (start > w.bytes.len or width > w.bytes.len - start) return null;
             return w.bytes[start..][0..width];
         }
-        /// Batched parallel PLE table lookup for prefill (8 threads when rows >= 256, single CachedPle fetch).
+        /// Packed PLE prefill reads cached rows or parallel lazy checkpoint rows.
         pub fn lookupPleBatch(self: *Self, name: []const u8, ids_all: []const usize, rows: usize, heads: usize, width: usize, out: []u16, problem: *cfg.Problem) !void {
             if (rows == 0) return;
             if (self.packedTable(name) and self.reader.stats.packed_ple != .exl3 and !self.reader.lazy) {
@@ -341,10 +342,42 @@ pub fn Placed(comptime B: type) type {
                 const cached = self.ple_cache.get(name) orelse return error.Qwen4MoeTableShardShape;
                 return batch_lookup.runPleBatch(cached, ids_all, rows, heads, width, out);
             }
+            if (self.reader.lazy and self.packedTable(name) and self.reader.stats.packed_ple != .exl3 and rows * heads >= ple_lazy.least_reads)
+                return self.lazyPleBatch(name, ids_all[0 .. rows * heads], width, out[0 .. rows * heads * width]);
             const ple_dim = heads * width;
             for (0..rows) |r| for (0..heads) |j| {
                 try self.lookup(name, ids_all[r * heads + j], out[r * ple_dim + j * width ..][0..width], problem);
             };
+        }
+        /// --ple-on-ssd: a prompt chunk's rows are read by several threads, each read and conversion as `lookup`'s.
+        fn lazyPleBatch(self: *Self, name: []const u8, ids: []const usize, width: usize, out: []u16) !void {
+            const parts = try self.a.alloc(st.Tensor, self.c.ngram_parts);
+            defer self.a.free(parts);
+            const keys = try self.a.alloc([]u8, self.c.ngram_parts);
+            var made: usize = 0;
+            defer {
+                for (keys[0..made]) |k| self.a.free(k);
+                self.a.free(keys);
+            }
+            for (parts, keys, 0..) |*part, *key, s| {
+                key.* = try std.fmt.allocPrint(self.a, "{s}.shard_{d}.weight", .{ name, s });
+                made += 1;
+                part.* = try self.reader.outline(key.*);
+            }
+            const fp8_scale: ?f32 = if (self.reader.stats.packed_ple == .bf16) null else blk: {
+                const scale = scalar(try self.tensor(name, "weight_scale"), 0);
+                if (!std.math.isFinite(scale) or scale <= 0) return error.Qwen4ScaleStorage;
+                break :blk scale;
+            };
+            const Src = struct {
+                checkpoint: *const @TypeOf(self.reader.checkpoint),
+                keys: []const []u8,
+                pub fn read(src: @This(), shard: usize, from: usize, dest: []u8) !void {
+                    return src.checkpoint.readAt(src.keys[shard], from, dest);
+                }
+            };
+            const t: ple_lazy.Table = .{ .first = parts[0], .parts = parts, .width = width, .fp8_scale = fp8_scale };
+            return ple_lazy.read(self.a, Src{ .checkpoint = &self.reader.checkpoint, .keys = keys }, t, ids, out);
         }
         /// Batched parallel BF16 token embedding lookup + stream broadcast for prefill.
         pub fn lookupEmbedBatch(self: *Self, name: []const u8, tokens: []const u32, hidden: usize, streams: usize, out: []u16, problem: *cfg.Problem) !void {
