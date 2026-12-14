@@ -16,6 +16,8 @@ pub const Mock = struct {
     pub var fills: usize = 0;
     pub var submits: usize = 0;
     pub var creates: usize = 0;
+    pub var destroyed: u64 = 0; // bit handle / 10, for handles from `create`
+    pub var destroyed_early: u64 = 0;
     var last_size: usize = 0;
     var storage: []u8 = &.{};
     pub fn init(a: std.mem.Allocator, bytes: []u8) gpu.Context {
@@ -32,6 +34,8 @@ pub const Mock = struct {
         fills = 0;
         submits = 0;
         creates = 0;
+        destroyed = 0;
+        destroyed_early = 0;
         storage = bytes;
         var ctx: gpu.Context = .{ .a = a, .loader = undefined, .instance = @ptrFromInt(1), .inst = undefined, .phys = @ptrFromInt(2), .device = @ptrFromInt(3), .dev = undefined, .compute_queue = @ptrFromInt(4) };
         for (&ctx.cmd_buffers, 0..) |*cb, i| cb.* = @ptrFromInt(100 + i);
@@ -99,9 +103,12 @@ pub const Mock = struct {
         outstanding = false;
         return vk.VK_SUCCESS;
     }
-    fn destroy(_: vk.VkDevice, _: vk.VkBuffer, _: ?*const anyopaque) callconv(vk.VKAPI_CALL) void {
+    fn destroy(_: vk.VkDevice, buffer: vk.VkBuffer, _: ?*const anyopaque) callconv(vk.VKAPI_CALL) void {
         early_release = early_release or outstanding;
         destroys += 1;
+        const bit: u64 = if (buffer / 10 < 64) @as(u64, 1) << @intCast(buffer / 10) else 0;
+        destroyed |= bit;
+        if (outstanding) destroyed_early |= bit;
     }
     fn unmap(_: vk.VkDevice, _: vk.VkDeviceMemory) callconv(vk.VKAPI_CALL) void {
         early_release = early_release or outstanding;

@@ -11,6 +11,7 @@ test {
     _ = @import("dspark.zig");
     _ = @import("exact_accel_gpu_test.zig");
     _ = @import("exact_accel_dispatch_test.zig");
+    _ = @import("exact_accel_reset_test.zig");
     _ = @import("gguf.zig");
     _ = @import("gpu.zig");
     _ = @import("image.zig");
