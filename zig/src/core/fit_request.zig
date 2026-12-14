@@ -1,6 +1,7 @@
 //! One fit request: each serving setting with where it came from, normalized once for `fit` and `serve --auto-fit`.
 const std = @import("std");
 const plan = @import("low_memory_plan.zig");
+const parallel = @import("parallel.zig");
 
 /// Omitted: the flag was absent. Auto: the flag asked for an automatic value. Fixed: the user named the value.
 pub const Provenance = enum { omitted, auto, fixed };
@@ -18,7 +19,8 @@ pub const Context = union(enum) {
 
 pub const Kv = enum { bf16, fp8 };
 
-pub const Lanes = struct { provenance: Provenance = .omitted, value: u32 = 64 };
+/// `value`: the named count when fixed; an omitted or automatic request takes the family's ceiling for the plan.
+pub const Lanes = struct { provenance: Provenance = .omitted, value: u32 = 0 };
 pub const Cache = struct { provenance: Provenance = .omitted, bytes: u64 = 0 };
 /// The weight placement: omitted lets the family's approved order decide; fixed keeps only the first placement.
 pub const Residency = struct { provenance: Provenance = .omitted };
@@ -49,14 +51,10 @@ pub fn fromFlags(flags: Flags) FlagError!FitRequest {
     var r: FitRequest = .{};
     if (flags.context) |n| r.context = if (n == 0) .trained else .{ .fixed = std.math.cast(u32, n) orelse return error.BadContext };
     if (flags.parallel_named) {
-        const t = std.mem.trim(u8, flags.parallel, " ");
-        if (std.ascii.eqlIgnoreCase(t, "auto")) {
-            r.lanes.provenance = .auto;
-        } else {
-            const n = std.fmt.parseInt(u32, t, 10) catch return error.BadParallel;
-            if (n == 0 or n > 4096) return error.BadParallel;
-            r.lanes = .{ .provenance = .fixed, .value = n };
-        }
+        r.lanes = switch (parallel.parse(flags.parallel) orelse return error.BadParallel) {
+            .auto => .{ .provenance = .auto },
+            .fixed => |n| .{ .provenance = .fixed, .value = n },
+        };
     }
     if (flags.prompt_cache_gib) |g| {
         if (!std.math.isFinite(g) or g < 0 or g * (1 << 30) >= 0x1p64) return error.BadCache;
@@ -97,7 +95,7 @@ pub fn resolve(r: FitRequest, limits: Limits) ResolveError!plan.Request {
     }
     const fixed_lanes = r.lanes.provenance == .fixed;
     if (fixed_lanes and r.lanes.value > limits.max_streams) return error.TooManyLanes;
-    const lanes = if (fixed_lanes) r.lanes.value else @min(r.lanes.value, limits.max_streams);
+    const lanes = if (fixed_lanes) r.lanes.value else limits.max_streams; // the plan shrinks it to what memory holds
     const fixed_cache = r.cache.provenance == .fixed;
     return .{
         .context = context,
@@ -136,4 +134,8 @@ pub fn describe(r: FitRequest) struct {
         .kv = r.precision.provenance,
         .kv_value = r.precision.kv,
     };
+}
+
+test {
+    _ = @import("fit_unbounded_test.zig");
 }

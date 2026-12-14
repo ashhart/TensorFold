@@ -25,6 +25,7 @@ pub const deployment_fit = @import("deployment_fit.zig");
 pub const low_memory_plan = @import("low_memory_plan.zig");
 pub const low_memory_plan_bridge = @import("low_memory_plan_bridge.zig");
 pub const fit_request = @import("fit_request.zig");
+pub const parallel = @import("parallel.zig");
 pub const fit_domains = @import("fit_domains.zig");
 pub const fit_receipt = @import("fit_receipt.zig");
 pub const fit_contract = @import("fit_contract.zig");
@@ -203,6 +204,7 @@ test {
     _ = artifact_resolution;
     _ = deployment_fit;
     _ = low_memory_plan;
+    _ = parallel;
     _ = fit_contract;
     _ = @import("expert_strip_test.zig");
     _ = @import("workspace_manifest_test.zig");

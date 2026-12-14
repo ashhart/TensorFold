@@ -45,6 +45,7 @@ pub const Engine = struct {
     trim: ?trim.Trim = null, // a family's row policy in place of the built-in allocation (lanes/trim.zig)
     rule: depth.Rule,
     live: std.ArrayList(*Stream) = .empty, // admitted streams in admission order (Python `_live`)
+    admitted: u32 = 0, // the streams its host serves at once (LaneHost.init; 0: none known), Config.streamsAtOnce
     drafted: u64 = 0,
     accepted: u64 = 0,
     shared_rounds: u64 = 0,
@@ -114,7 +115,6 @@ pub const Engine = struct {
     pub const addStreamCommitted = open.addCommitted;
     pub const addStreams = open.addStreams;
     pub const batchable = open.batchable;
-    pub const max_together = open.max_together;
 
     /// Whether the backend prefills several prompts in one pass (addStreams batches them).
     pub fn batchesPrompts(e: *const Engine) bool {
@@ -158,7 +158,7 @@ pub const Engine = struct {
         };
         if (live.items.len > 1 and e.cfg.family_streams) {
             const k = try e.backend.stageRounds();
-            if (k > 0) try stage_rounds.shared(e, live.items, k, Engine.askDrafts) else try e.roundStreams(try e.turns(live.items, e.cfg.batch_streams));
+            if (k > 0) try stage_rounds.shared(e, live.items, k, Engine.askDrafts) else try e.roundStreams(try e.turns(live.items, e.cfg.streamsAtOnce(e.admitted)));
         } else {
             if (e.stage.count > 0) try e.settle(); // a lone round runs with no shared round in flight
             for (live.items) |s| {
