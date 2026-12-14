@@ -104,7 +104,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     @import("ergo_contract.zig").targets(b, target, optimize, cuda, mods.core);
     const cli = b.createModule(.{ .root_source_file = b.path("zig/src/cli/cuda_main.zig"), .target = target, .optimize = optimize, .link_libc = true, .strip = strip });
     const native = engines(b, target, optimize, cuda, mods.core, mods.lanes, mods.nemotron, mods.heat, mods.qwen35, mods.qwen_vision);
-    for ([_]struct { []const u8, *std.Build.Module }{ .{ "cuda", cuda }, .{ "core", mods.core }, .{ "lanes", mods.lanes }, .{ "nemotron", mods.nemotron }, .{ "dory", native.engines.import_table.get("dory").? }, .{ "cluster", @import("cluster_cuda.zig").module(b, target, optimize, mods.lanes, mods.core, native.canon, native.verbs, native.fabric) }, .{ "ricursive_cuda", native.engines.import_table.get("ricursive_cuda").? } }) |m| cli.addImport(m[0], m[1]);
+    for ([_]struct { []const u8, *std.Build.Module }{ .{ "cuda", cuda }, .{ "core", mods.core }, .{ "lanes", mods.lanes }, .{ "nemotron", mods.nemotron }, .{ "dory", native.engines.import_table.get("dory").? }, .{ "cluster", @import("cluster_cuda.zig").module(b, target, optimize, mods.lanes, mods.core, native.canon, native.verbs, native.fabric) }, .{ "ricursive_cuda", native.engines.import_table.get("ricursive_cuda").? }, .{ "native_engines", native.engines } }) |m| cli.addImport(m[0], m[1]);
     cli.addOptions("build_options", build_options);
     const checkpoint_cli = checkpointCli(b, target, optimize, strip, native.engines, mods.core);
     cli.addImport("checkpoint_cli", checkpoint_cli);
@@ -416,6 +416,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     @import("cuda_int4_host.zig").steps(b, host, cuda, mods.core);
     @import("route_topk_host.zig").steps(b, step, cuda);
     @import("cuda_fitq_host.zig").steps(b, host, cuda, mods.core);
+    @import("kv_paging_host.zig").steps(b, host, cuda, step);
     const bolt = b.step("test-bolt-host", "Nemotron Bolt and shared lane host contracts");
     const cuda_target = b.resolveTargetQuery(.{ .cpu_arch = host.result.cpu.arch, .os_tag = .linux, .abi = .gnu });
     const check_cuda = runtime(b, cuda_target, .debug, &.{});

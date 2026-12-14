@@ -159,6 +159,7 @@ pub const Host = struct { // One loaded model behind the lane host: everything t
     }
 };
 pub const refusals = @import("cuda_refusal.zig");
+pub const host_kv_paging = @import("cuda_host_kv_paging.zig"); // the direct CLI refuses by the same name
 pub const metal_spill = @import("metal_spill.zig");
 const open_family = @import("cuda_open.zig");
 pub const isSpecial = open_family.isSpecial;
@@ -168,6 +169,11 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     const report = platform.optional_libraries.atBoundary();
     defer report.deinit();
     if (try refusals.startup(a, o, problem)) return null;
+    // every CUDA open path, MOSS-Image's included, refuses host KV paging before any dispatch
+    if (try host_kv_paging.refusal()) |why| {
+        problem.* = why;
+        return null;
+    }
     if (@import("save_admission.zig").refused(io, o.dir, problem)) return null;
     // a model_index.json decides before any family's flags: MOSS-Image serves, registered video classes refuse
     const targets: refusals.Targets = .{ .built_sm = cuda.kernels.built_sm, .sms = cuda.kernels.target_sms, .with_kernels = cuda.kernels.available };
@@ -528,6 +534,8 @@ test "Flash Next takes --vision at family admission" {
     try @import("cuda_flashnext_refusal_test.zig").vision();
 }
 test {
+    _ = @import("cuda_host_kv_paging.zig");
+    _ = @import("cuda_host_kv_paging_test.zig");
     _ = @import("cuda_health_test.zig");
     _ = @import("uocr_cuda.zig"); // test-uocr-cuda's "Unlimited-OCR-2 on CUDA" open tests
     _ = @import("cuda_ceiling_test.zig");
