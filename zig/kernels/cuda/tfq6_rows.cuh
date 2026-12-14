@@ -168,19 +168,3 @@ DEFINE_TFQ6_ROWS_KERNEL(10)
 DEFINE_TFQ6_ROWS_KERNEL(11)
 DEFINE_TFQ6_ROWS_KERNEL(12)
 #undef DEFINE_TFQ6_ROWS_KERNEL
-
-// Mixed-rate (FLAG_PER_ROWBLK_RATE) form of tf_tfq6_decode_a16_rows_r*.
-extern "C" __global__ __launch_bounds__(256, 2) void tf_tfq6_decode_a16_rows_mixed(
-    const uint32_t* words, const uint16_t* scales, const uint16_t* su, const uint16_t* sv,
-    const void* x, void* out, float* partials, const uint8_t* rowblk_rates, const uint64_t* rowblk_word_offs,
-    uint32_t N, uint32_t C, uint32_t orig_N, uint32_t orig_C, uint32_t ldx, uint32_t ldo,
-    uint32_t split_k, uint32_t in_f32, uint32_t out_f32, uint32_t rows, uint32_t per_block
-) {
-    __shared__ Tfq6RowsSmem sm;
-    uint32_t br = blockIdx.x;
-    uint64_t base = rowblk_word_offs[br];
-    #define DO_DA16R(R) tfq6_decode_a16_rows_impl<R>(sm, words, scales, su, sv, x, out, partials, N, C, orig_N, orig_C, \
-        ldx, ldo, split_k, in_f32, out_f32, rows, per_block, base)
-    TFQ6_MIXED_SWITCH(rowblk_rates[br], DO_DA16R)
-    #undef DO_DA16R
-}

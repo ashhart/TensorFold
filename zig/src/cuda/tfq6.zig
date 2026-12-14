@@ -178,7 +178,6 @@ pub const Kernels = struct {
     decode_a8: [10]Function,
     prefill_a8: [10]Function,
     decode_a16_mixed: Function,
-    decode_a16_rows_mixed: Function,
     decode_a8_mixed: Function,
     prefill_a8_mixed: Function,
     moe_own_picks: Function,
@@ -231,7 +230,6 @@ pub const Kernels = struct {
             .decode_a8 = da8,
             .prefill_a8 = pf8,
             .decode_a16_mixed = try mod.function("tf_tfq6_decode_a16_mixed"),
-            .decode_a16_rows_mixed = try mod.function("tf_tfq6_decode_a16_rows_mixed"),
             .decode_a8_mixed = try mod.function("tf_tfq6_decode_a8_mixed"),
             .prefill_a8_mixed = try mod.function("tf_tfq6_prefill_a8_mixed"),
             .moe_own_picks = try mod.function("tf_tfq6_moe_own_picks"),
@@ -342,17 +340,17 @@ pub const Kernels = struct {
         if (split_k > 1) try k.launchReduceSv(stream, parts_ptr, w.sv, out, w.n, w.orig_n, ldo, rows, split_k, out_f32);
     }
 
-    /// A16 decode reading the weights once for 2-8 rows; each row keeps its one-row launch's split and bytes.
+    /// A16 decode reading the weights once for 2-8 rows, each row with its one-row bytes; mixed rates go row by row.
     pub fn matvecDecodeA16Rows(k: *const Kernels, stream: Stream, w: DenseWeight, x: u64, ldx: usize, out: u64, ldo: usize, rows: usize, split_k_req: u32, in_f32: bool, out_f32: bool) !void {
         const split_k: u32 = if (split_k_req == 0) pickSplitK(w.n, w.k, 1) else @min(split_k_req, w.k >> 7);
-        if (rows <= 1 or w.prefersA8()) return k.matvecDecodeA16(stream, w, x, ldx, out, ldo, rows, split_k, in_f32, out_f32);
+        if (rows <= 1 or w.prefersA8() or w.isMixed()) return k.matvecDecodeA16(stream, w, x, ldx, out, ldo, rows, split_k, in_f32, out_f32);
         if (w.n == 0 or w.k == 0 or (w.n % 128) != 0 or (w.k % 128) != 0 or ldx < w.effK() or ldo < w.effN()) return error.InvalidTfq6Geometry;
         const parts_ptr = try k.requirePartials(rows, w.n, split_k);
         const groups = (rows + rows_max - 1) / rows_max;
         var a = decodeA16Args(w, x, out, parts_ptr, ldx, ldo, split_k, in_f32, out_f32);
         a.add(@as(u32, @intCast(rows)));
         a.add(@as(u32, @intCast((rows + groups - 1) / groups)));
-        const f = if (w.isMixed()) k.decode_a16_rows_mixed else k.decode_a16_rows[try rateIndex(w.rate_x2)];
+        const f = k.decode_a16_rows[try rateIndex(w.rate_x2)];
         try launch_.launch(f, .{ .grid = .{ .x = w.n >> 7, .y = split_k, .z = @intCast(groups) }, .block = .{ .x = 256 } }, stream, &a);
         if (split_k > 1) try k.launchReduceSv(stream, parts_ptr, w.sv, out, w.n, w.orig_n, ldo, rows, split_k, out_f32);
     }
