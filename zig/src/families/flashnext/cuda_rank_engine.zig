@@ -162,6 +162,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// The first collective once the peer has loaded: the load-ready exchange.
             pub fn afterLoad(s: *Session, io: std.Io, ctx: *const cuda.Context, stream: cuda.Stream) !void {
                 _ = try s.room(std.math.maxInt(u64));
+                const comm = try s.collective.benchmarkShape();
+                if (comm.rank != s.rank) return error.BadRank;
+                _ = try cuda.peer_fabric_nccl.verify(ctx.d, &s.collective.lib, s.collective.comm, comm.rank, comm.world);
                 s.benchmark_group = try @import("core").benchmark_group.cuda(s.gpa, io, ctx, &s.collective, stream);
                 const cap = try @import("cuda_collective.zig").NS(S).roceBytes((@import("sys").environment.Process{}).get("TF_ROCE_MAX_KB"));
                 try s.collective.openRoce(s.gpa, io, ctx.d, stream, cap);

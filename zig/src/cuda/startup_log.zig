@@ -1,4 +1,4 @@
-//! Startup receipts share the same short communicator identity and never change a transfer.
+//! Startup receipts share one communicator identity; production admission checks its peer transfers.
 const std = @import("std");
 const nccl = @import("nccl.zig");
 const cudap = @import("p2p_cuda.zig");
@@ -36,12 +36,14 @@ const Clock = struct {
 };
 
 /// Device queries are optional diagnostics; a missing query or version never becomes a startup refusal.
-pub fn init(io: std.Io, lib: *const nccl.Library, id: nccl.UniqueId, rank: usize, world: usize) !nccl.Comm {
+pub fn init(io: std.Io, d: *const @import("driver.zig").Driver, lib: *const nccl.Library, id: nccl.UniqueId, rank: usize, world: usize) !nccl.Comm {
     var device: ?cudap.Dev = null;
     if (world > 1) if (cudap.Library.open()) |cl| {
         device = deviceWith(&cl.api);
     };
-    return initWith(lib, id, rank, world, if (device) |*d| d else null, Clock{ .io = io }, log);
+    const comm = try initWith(lib, id, rank, world, if (device) |*dev| dev else null, Clock{ .io = io }, log);
+    _ = try @import("peer_fabric_nccl.zig").verify(d, lib, comm, rank, world);
+    return comm;
 }
 
 /// Only the current device's ordinal and bus: no capability query, peer enable or transfer.
