@@ -44,6 +44,7 @@ pub fn Cache(comptime K: type, comptime max_graphs: usize) type {
         /// A capture failed: every later pass runs eagerly (logged once).
         off: bool = false,
 
+        /// Destroys held executables; callers must synchronize the stream first if launches are in flight.
         pub fn clear(c: *Self, gpa: std.mem.Allocator) void {
             var it = c.map.valueIterator();
             while (it.next()) |h| h.exec.deinit();
@@ -65,14 +66,20 @@ pub fn Cache(comptime K: type, comptime max_graphs: usize) type {
                 c.updates += 1;
                 return h.exec.launchOn(stream);
             }
-            if (c.map.count() >= max_graphs or c.seen.count() >= 4 * max_graphs) c.clear(gpa);
+            if (c.map.count() >= max_graphs or c.seen.count() >= 4 * max_graphs) {
+                if (c.map.count() > 0) stream.synchronize() catch {};
+                c.clear(gpa);
+            }
             if (!c.seen.contains(slot)) {
                 try c.seen.put(gpa, slot, {});
                 return pass.run();
             }
             var exec = capture(stream, pass) catch |err| return c.fail(err, pass);
             {
-                errdefer exec.deinit();
+                errdefer {
+                    stream.synchronize() catch {};
+                    exec.deinit();
+                }
                 try c.map.put(gpa, slot, .{ .key = key, .exec = exec });
             }
             // The map owns exec: a failed first launch removes its entry, so no destroyed handle stays held.
@@ -80,6 +87,7 @@ pub fn Cache(comptime K: type, comptime max_graphs: usize) type {
             if (c.captures % 64 == 1) std.log.info("{s} graphs: {d} captured, {d} updated, {d} replayed, {d} held", .{ @typeName(K), c.captures, c.updates, c.replays, c.map.count() });
             exec.launchOn(stream) catch |err| {
                 if (c.map.fetchRemove(slot)) |kv| {
+                    stream.synchronize() catch {};
                     var gone = kv.value.exec;
                     gone.deinit();
                 }
@@ -127,6 +135,7 @@ fn refresh(stream: Stream, pass: anytype, exec: *graph.Exec) !void {
     var fresh = try g.instantiate();
     errdefer fresh.deinit();
     try fresh.upload(stream);
+    stream.synchronize() catch {};
     exec.deinit();
     exec.* = fresh;
 }
