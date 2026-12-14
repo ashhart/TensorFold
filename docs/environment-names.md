@@ -1056,6 +1056,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_TP_PLAN_TIMEOUT` | release, tool, test | other |
 | `TF_TP_PORT` | release, tool, test | other |
 | `TF_TP_RANK` | release, tool, test | other |
+| `TF_TP_RECURRENT_PLE_DIGEST` | release, tool, test | other |
 | `TF_TP_ROCE_BLOCKS` | release, tool, test | other |
 | `TF_TP_ROCE_CHUNKED_KB` | release, tool, test | other |
 | `TF_TP_ROCE_CPU` | release, tool, test | other |

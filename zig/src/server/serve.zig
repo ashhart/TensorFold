@@ -127,6 +127,10 @@ const ProfileEnvironment = struct {
 };
 pub fn validateEnvironment() !void {
     _ = try @import("tool_grammar.zig").autoAllEnv();
+    if (platform.tp_recurrent_ple_digest.liveRefusalProcess()) |why| {
+        std.debug.print("tensorfold: {s}\n", .{why});
+        return error.InvalidEnvironment;
+    }
 }
 /// Serves until a stop signal; the process exit status.
 pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
@@ -139,6 +143,10 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         return 2;
     }
     validateEnvironment() catch return 1;
+    if (platform.tp_recurrent_ple_digest.liveRefusal(env(s, "TF_TP_RECURRENT_PLE_DIGEST"))) |why| {
+        std.debug.print("tensorfold: {s}\n", .{why});
+        return 1;
+    }
     log.setJson(args.log_json);
     if (args.confidential) {
         if (args.confidential_keep_seconds > 0)
