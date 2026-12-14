@@ -14,6 +14,13 @@ const ngram = @import("hybrid_ngram");
 
 const a = std.testing.allocator;
 
+test "only stacked decision experts bypass CUDA packing" {
+    for (std.enums.values(sf.Format)) |fmt| {
+        try std.testing.expect(!cuda_sf.useRowMajor(fmt, false));
+        try std.testing.expectEqual(fmt == .bf16_stacked, cuda_sf.useRowMajor(fmt, true));
+    }
+}
+
 fn entry(dtype: st.DType, dims: []const usize) st.Entry {
     var e: st.Entry = .{ .dtype = dtype, .rank = @intCast(dims.len), .shape = @splat(1), .begin = 0, .end = dtype.size() };
     for (dims, 0..) |d, i| {

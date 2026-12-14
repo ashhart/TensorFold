@@ -100,7 +100,7 @@ pub const Precision = struct {
                 const l = experts.layers[li];
                 const b = if (std.mem.endsWith(u8, key, "gate_up_proj")) l.up else if (std.mem.endsWith(u8, key, "down_proj")) l.down else return error.InvalidExpertWeight;
                 if (t.bytes.len != b.len or l.view.format != .bf16) return error.InvalidExpertWeight;
-                location = 2;
+                location = if (experts.row_major) 1 else 2;
                 ptr = b.ptr;
             } else if (t.dtype == .bf16 and t.rank == 2 and std.mem.endsWith(u8, name, ".weight")) {
                 if (e.model.weights.matrices.get(name[0 .. name.len - 7])) |mat| {
