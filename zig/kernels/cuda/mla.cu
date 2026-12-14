@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 #include "common/mla.cuh"
+#include "common/mla_occ.cuh"
 
 // The 16-head chunk tiles over 576-wide q and keys (the latent, then 64 roped columns), in wide_smem<16, 64>() bytes.
 extern "C" __global__ void __launch_bounds__(256)
@@ -18,6 +19,20 @@ extern "C" __global__ void __launch_bounds__(256)
                             float* pl, int64_t rows, int64_t heads, float scale, int world, int rank) {
   glm_attn::chunks_wide<16, false, 64, true>(qa, lc, pos, nullptr, nullptr, po, pm, pl, rows, heads, 0, scale, 0,
                                              nullptr, 0, nullptr, world, rank);
+}
+
+// tf_mla_chunks_r16's partials in 16-key stages, two blocks an SM, a deep row on wider chunks (mla_occ.cuh).
+extern "C" __global__ void __launch_bounds__(256, 2)
+    tf_mla_chunks_k16w(const __nv_bfloat16* qa, const __nv_bfloat16* lc, const int* pos, float* po, float* pm,
+                       float* pl, int64_t rows, int64_t heads, float scale, int lg) {
+  mla_occ::chunks<16, 2>(qa, lc, pos, po, pm, pl, rows, heads, scale, lg);
+}
+
+// tf_mla_chunks_k16w's partials merged over each row's own chunk count: block (row, head, 128 columns) of 32.
+extern "C" __global__ void __launch_bounds__(32)
+    tf_mla_merge_k16w(const float* po, const float* pm, const float* pl, __nv_bfloat16* out, int64_t rows,
+                      int64_t heads, const int* pos, int lg) {
+  mla_occ::merge<8>(po, pm, pl, out, rows, heads, pos, lg);
 }
 
 // One rank's chunks of a split cache merged into one (o, m, l in fp32), block (row, head) of 128.
