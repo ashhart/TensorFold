@@ -207,7 +207,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.UnsupportedInkling2Taps => "the DSpark checkpoint needs Mini's four visit taps in checkpoint order",
         error.Inkling2CapturedKernels => "Inkling 2 Mini runs the engine's own kernels: unset TENSORFOLD_CUDA_KERNELS",
         error.Inkling2TooManyStreams => "Inkling 2 Mini on CUDA holds at most 16 streams: lower --parallel",
-        error.StructuresUnsupported, error.ChainsOnly => "Inkling 2 Mini serves only unconstrained, non-branching text drafts",
+        error.ChainsOnly => "Inkling 2 Mini serves only non-branching text drafts",
         else => null,
     };
 }
