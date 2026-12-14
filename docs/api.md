@@ -709,8 +709,8 @@ values (including none), a grammar, or a nonzero `presence_penalty` or `frequenc
 The kept set is computed from the rows' 32-bit values, so a token whose cumulative `top_p` sum or `min_p` floor falls
 within about 1e-6 of its cut can be listed on the other side of it, and a GPU sampler may skip a kept token more than
 24 below the best in logit over temperature, whose listed probability is under 4e-11.
-Nonstreamed `/v1/completions` also takes vLLM's `prompt_logprobs`, an integer from 0 through 20, on the same engine
-and on GLM-5.3-Flash's CUDA engine.
+Nonstreamed `/v1/completions` also takes vLLM's `prompt_logprobs`, an integer from 0 through 20, on the same engine,
+on GLM-5.3-Flash's CUDA engine and on ERNIE 5.5's when it serves without `--drafter`.
 `choices[0].prompt_logprobs` has one entry per prompt token: `null` for the first, then an object keyed by token id
 (a string) whose first key is the prompt token itself, followed by the requested best tokens; each value has
 `logprob`, `rank` and `decoded_token`. The prompt token's `rank` counts every vocabulary token at or above it,

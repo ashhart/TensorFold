@@ -94,6 +94,7 @@ pub const Model = struct {
     logits: u64 = 0, // fp32 [heads][vocab]: the last row's MultiMax logits, or a window's rows'
     halves: ?[2]cuda.qmmf.Weight = null, // split: each rank's half of the head for a greedy window (halves.zig)
     hp: u64 = 0, // u32 [2][halves.words][window_rows]: the halves' tops, picks and faults, gathered
+    prompt: ?*const @import("prompt_rows.zig").Pass = null, // rank 0's prompt_logprobs pass while its rows feed
     buffers: std.ArrayList(DeviceBuffer) = .empty,
 
     pub fn buf(m: *Model, len: usize) !u64 {
@@ -566,6 +567,7 @@ pub const Model = struct {
             t.start, t.rows = .{ p0, n };
         }
         st.len += n;
+        if (m.prompt) |p| try p.rows(m, m.res[cur], p0, n);
         if (logit_rows == 0) return;
         // the rows' streams folded, normed, the head's fp32 logits, MultiMax in place
         const eps: f32 = @floatCast(c.eps);
