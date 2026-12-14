@@ -39,6 +39,12 @@ pub const Rec = struct {
     }
 };
 
+/// Candidate masks are per chunk row, not per index batch: layer 20 writes every row and later index sources read it.
+pub fn cmaskBytes(rows: u32, limit: u32) usize {
+    const blocks = std.mem.alignForward(u32, (limit + 7) / 8, 4);
+    return @as(usize, rows) * blocks;
+}
+
 pub const Scratch = struct {
     buf: mtl.Buffer = undefined,
     /// rows a chunk carries, index rows scored at once, the scores' width (positions) and candidate blocks a row
@@ -167,7 +173,7 @@ pub const Scratch = struct {
         s.ixw = L.take(s, &off, R * c.index_heads * 2);
         s.scores = L.take(s, &off, @as(usize, s.ix_rows) * s.keys * 4);
         s.bscore = L.take(s, &off, @as(usize, s.ix_rows) * s.blocks * 4);
-        s.cmask = L.take(s, &off, R * s.blocks);
+        s.cmask = L.take(s, &off, cmaskBytes(rows, limit));
         s.sel = L.take(s, &off, R * attn.max_selected * 4);
         s.oa = L.take(s, &off, R * @as(usize, c.o_groups) * c.o_lora * 2);
         s.ob = L.take(s, &off, R * @as(usize, c.o_groups) * c.o_lora * 2);
@@ -244,4 +250,18 @@ test "the records' places: each field a run of rows, the iota last" {
     try std.testing.expectEqual(@as(usize, 180), r.comp);
     try std.testing.expectEqual(@as(usize, 260), r.iota);
     try std.testing.expectEqual(@as(usize, 260 + back + 10), r.ints);
+}
+
+test "prompt scratch: cmask covers every chunk row across index sources" {
+    const c: Config = .{};
+    var s: Scratch = .{ .units = true };
+    const small = try s.layout(&c, 4096, 64, 262_144);
+    try std.testing.expectEqual(@as(usize, 134_217_728), cmaskBytes(4096, 262_144));
+    try std.testing.expectEqual(@as(usize, 2_860_206_080), small);
+    const big = try s.layout(&c, 4096, 64, 1_048_576);
+    try std.testing.expectEqual(@as(usize, 536_870_912), cmaskBytes(4096, 1_048_576));
+    try std.testing.expectEqual(@as(usize, 3_489_351_680), big);
+    // A 64-row ring would be 2/8 MiB, but layer 20's masks must survive for layers 24, 28, 32 and 36.
+    try std.testing.expectEqual(@as(usize, 2_097_152), cmaskBytes(64, 262_144));
+    try std.testing.expectEqual(@as(usize, 8_388_608), cmaskBytes(64, 1_048_576));
 }

@@ -36,9 +36,15 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         return null;
     };
     const stage_link = try env.path("TF_DSV41_STAGE_LINK", env.Process.get(.{}, "TF_DSV41_STAGE_LINK"));
+    // TF_DSV41_CONTEXT/SLOTS are the tool/test spelling; explicit flags still win.
+    const env_context = if (o.context == null) try env.read(?u64, "TF_DSV41_CONTEXT", null) else null;
+    const env_slots = if (stage_link == null) try env.read(?u32, "TF_DSV41_SLOTS", null) else null;
+    if (env_slots) |n| if (n != o.lanes) std.log.info("dsv41 metal: TF_DSV41_SLOTS={d} overrides --parallel {d}", .{ n, o.lanes });
+    const slots: u32 = if (stage_link != null) 1 else @max(1, @min(env_slots orelse o.lanes, 16));
+    const context: ?u64 = if (o.context) |c| @intCast(@max(c, 1)) else env_context;
     const opts: pkg.boot.Options = .{
-        .slots = if (stage_link != null) 1 else @max(1, @min(o.lanes, 16)),
-        .context = if (o.context) |c| @intCast(@max(c, 1)) else null,
+        .slots = slots,
+        .context = context,
         .drafts = o.drafts,
         .cache_bytes = if (stage_link != null) 0 else if (o.prompt_cache_gib) |g| @intFromFloat(@max(g, 0) * (1 << 30)) else 4 << 30,
         .vision = stage_link == null and o.vision != null,

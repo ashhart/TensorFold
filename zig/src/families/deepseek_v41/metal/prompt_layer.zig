@@ -267,6 +267,7 @@ fn indexer(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, ratio: 
         const keys = (t + rows) / ratio;
         if (keys > s.keys) return error.PastLimit;
         const vis = x.byRatio(s.rec.vis, ratio, t);
+        // Layer 20 writes every row's candidate mask; layers 24/28/32/36 read it, so cmask is not a ring.
         const cmask = x.at(s.cmask, t, s.blocks);
         if (keys > 0) {
             try ix.encode(&x.p.index, e, cv(ix.Ref, x.at(s.ixqc, t, IX / 2)), cv(ix.Ref, x.at(s.ixqs, t, IX / 32)), cv(ix.Ref, x.at(s.ixw, t, 2 * c.index_heads)), cv(ix.Ref, kv.keysRef(src)), cv(ix.Ref, s.scores), cv(ix.Ref, if (masked) cmask else s.scores), .{

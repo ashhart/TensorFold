@@ -158,6 +158,28 @@ test "pool: the setting is refused by name in words, unset keeps a window a seat
     try t.expectEqual(@as(u32, 262_144), exact.window);
 }
 
+test "pool: 4 x 1M needs 16,388 blocks and admits every seat" {
+    var why: []const u8 = "";
+    var buf: [256]u8 = undefined;
+    const s = (try pool.setting(4_194_304, 4, 1_048_576, &why, &buf)).?;
+    try t.expectEqual(@as(u32, 16_388), s.blocks);
+    try t.expectEqual(@as(u64, 4_195_326), pool.tokensOf(s.blocks));
+    var p = try pool.Pool.init(t.allocator, 4, s.blocks);
+    defer p.deinit();
+    for (0..4) |i| {
+        const plan = try p.take(@intCast(i), 1_048_576);
+        try t.expectEqual(@as(u32, 4_097), plan.run.blocks);
+    }
+    try t.expectEqual(@as(u32, 0), p.free());
+    var q = try pool.Pool.init(t.allocator, 5, s.blocks);
+    defer q.deinit();
+    for (0..4) |i| _ = try q.take(@intCast(i), 1_048_576);
+    try t.expectError(error.LaneMemory, q.take(4, 1_048_576));
+    const one = (try pool.setting(1_048_576, 4, 1_048_576, &why, &buf)).?;
+    try t.expectEqual(@as(u32, 4_097), one.blocks);
+    try t.expectError(error.PoolTooLarge, pool.setting(1 << 40, 1 << 12, 1 << 30, &why, &buf));
+}
+
 test "pool: init refuses an empty pool and frees what it made" {
     try t.expectError(error.EmptyPool, pool.Pool.init(t.allocator, 0, 4));
     try t.expectError(error.EmptyPool, pool.Pool.init(t.allocator, 2, 0));
