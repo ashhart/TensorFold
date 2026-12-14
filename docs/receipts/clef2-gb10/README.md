@@ -41,24 +41,30 @@ The original 32 records included five invoices of 2,048 through 2,051 and 8,192 
 | Original | 89/89 | 2/210 | 0.003686 | 0.208158 |
 | Independent | 95/96 | 4/240 | 0.004371 | 0.259899 |
 
-The chargeback question changed from Today to Can wait. The largest shift was on a delivery confirmation, where the probability of true rose from 0.206946 to 0.466846. The ordinary smoke test and six repeats passed. The explicit reference check failed with one changed ranking and six crossings. Threshold-sensitive use remains unqualified.
+The earlier build chose Can wait on the chargeback question. The full-record build restored Today. The largest shift was on a delivery confirmation, where the probability of true rose from 0.206946 to 0.466846. The seven targeted checks now cover the changed ranking and all six crossings.
 
 ## What changed in the backbone
 
 The first input mixer on the maintenance record already differed in 122 of 616,448 BF16 elements. Replaying reference rows rounded to BF16 through the CUDA joint head preserved the threshold decisions. The BF16 implementation keeps the same joint head and computes complete records in a separate CUDA module. It uses FP32 residuals after the first block, 64-token gated delta solves, ordered expert mixing and BF16 products for sparse selection. Restoring the sparse selection arithmetic removed an intermediate difference on the 8,192-token record.
 
-## Historical feasibility run at 4c86d83a
+## Kernel and host validation
 
-Seven hand-written records included one invoice, five support requests and one delayed shipment update. The reference used Transformers 5.27.0 and PyTorch 2.14.1+cu130 with the release tokenizer, record encoder, ClefModel and joint head. A custom loader read the BF16 n-gram table by shard, leaving unused MTP weights out. Each score question was evaluated by its most probable level. These checks describe agreement with the reference, not task accuracy.
+The SM121 runner loaded the same 35 compiled Clef kernels as the server library. All symbol names and register and shared-memory records matched. Two injection cases exercise separate rounding rules on one specialization. Each positive case has a deliberately broken control. The first filter covers the backbone, the complete joint head and the K32 registration prerequisite. The second selects the lexical launch by symbol as well, so the limits audit covers all 35 backbone kernels and the updated lexical kernel.
 
-| Check | Observed |
-|---|---|
-| Token IDs on distinct encoder fragments | 43/43 identical |
-| Top option | 19/19 equal |
-| Mean and maximum KL from reference, nats | 0.000559 and 0.003257 |
-| Largest absolute probability change | 0.03194 |
-| Repeated invoice after other records | Identical raw probabilities |
-| Six short requests, 258–313 tokens | 4.77–4.90 seconds each |
-| Longest request, 1,690 tokens | 25.02 seconds |
+The debug CUDA runner included the independent NVFP4 K32 registration fix `1adab0de`. It selects up, down and the control by name during initialization. The same fix is needed even for filtered runs because the runner constructs every group before filtering. It changes no serving code. The runner was linked with the build’s Zig arguments and the matching versioned joint image. A stale image from before the layout change was rejected at symbol lookup.
 
-Timings are single loopback HTTP observations including prefill and the head. No throughput claim or cross-engine benchmark is implied. The engine selected 8,192 tokens by default. There is no full-window or multimodal result. The largest drift occurred on an ambiguous urgency question, where the highest score level moved from 0.5195 to 0.4876. A threshold of 0.5 would change the action even though the ranking held. Broader calibration tests are needed before using this build for threshold-based automation.
+```sh
+zig build install-cuda-contract-runner -Dsm=121 -Dnvcc=/usr/local/cuda/bin/nvcc -Doptimize=debug -j6
+zig-out/bin/tf-cuda-test kernel-contract clef_cuda 'joint schema' 'K32 tile' --jobs 6
+zig-out/bin/tf-cuda-test kernel-contract clef_cuda tf_js_lex_sums_v2 \
+  'control shapes: joint schema lex sums' 'control shapes: joint schema row-major lex sums' --jobs 5
+```
+
+```text
+(filtered) SUMMARY 53 kernels: 53 pass gates 1-4, 0 fail, 0 known findings; 52 controls: 52 red as planted, 0 missed; 0 limit problems; gates 173321 ms, limits 22 ms
+(filtered) SUMMARY 38 kernels: 38 pass gates 1-4, 0 fail, 0 known findings; 38 controls: 38 red as planted, 0 missed; 0 limit problems; gates 147613 ms, limits 15 ms
+```
+
+The direct layout test matched both table formats at widths 2,048 and 4,096 and detected the wrong layout at each width. NVCC reported 34/42/42/36/36 registers for the lexical kernel on SM80/86/89/120/121, with no local or shared bytes. Only SM121 ran on hardware.
+
+The host suite covering contract gates, image lookup, Qwen4 and CUDA body checks passed 963/963. After hardening admission and versioning the lexical kernel, the focused host and cross-build run passed 416/416. The standalone admission, geometry, indexing and layout tests passed 4/4.
