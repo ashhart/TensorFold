@@ -470,3 +470,84 @@ test "Flash Next CUDA DFlash2 sampled-walk and batched-absorb contract covers 3 
     try std.testing.expect(u_val > 0.0 and u_val < 1.0);
     try std.testing.expectEqual(u_val, uniform24(0x51a7_c0de_1234_5678, 19, 42));
 }
+
+fn fp64ProposalScore(logit: f32, temp: f64, u: f32) f64 {
+    return @as(f64, logit) / @max(temp, 1e-6) + 0.7 * (-@log(-@log(@as(f64, u))));
+}
+
+fn fp32SampledScore(logit: f32, temp: f64, u: f32) f32 {
+    const inv_temp: f32 = @floatCast(1.0 / @max(temp, 1e-6));
+    const gumbel: f32 = 0.7 * (-@log(-@log(u)));
+    return logit * inv_temp + gumbel;
+}
+
+test "Flash Next CUDA DFlash2 sampled-walk FP32 reference matches FP64 proposal reference near ties" {
+    const t = std.testing;
+    const u_min: f32 = 0.5 * (1.0 / 16777216.0);
+    const u_max: f32 = @bitCast(@as(u32, 0x3F7FFFFF));
+
+    // 1. Score-level bound across ordinary + extreme temperatures and CDF uniform boundaries (u -> 0+, u -> 1-).
+    for ([_]f64{ 1e-6, 0.05, 0.3, 0.7, 1.0, 2.0, 10.0 }) |temp| {
+        const eff_t = @max(temp, 1e-6);
+        for ([_]f32{ -20.0, -5.0, -0.1, 0.0, 0.1, 5.0, 20.0 }) |logit| {
+            for ([_]f32{ u_min, 0.25, 0.5, 0.999, u_max }) |u| {
+                const s32: f64 = fp32SampledScore(logit, temp, u);
+                const s64: f64 = @as(f32, @floatCast(fp64ProposalScore(logit, temp, u)));
+                const diff = @abs(s32 - s64);
+                try t.expect(diff / @max(@abs(s64), 1.0) <= 5e-7);
+                try t.expect(diff * eff_t <= 5e-6);
+            }
+        }
+    }
+
+    // 2. Near-tie chains match FP64 for margins >= 1e-5; any sub-ULP flip stays within 5e-6.
+    const zeros_rank: [64 * ref.RANK]f32 = @splat(0);
+    var ui: [cfg.draft_rows * ref.TOPK]u32 = undefined;
+    var uv: [cfg.draft_rows * ref.TOPK]f32 = undefined;
+    var got: [1 + cfg.draft_rows]u32 = undefined;
+    var want64: [1 + cfg.draft_rows]u32 = undefined;
+
+    for ([_]f64{ 0.05, 0.7, 1.0, 2.0 }) |temp| {
+        for ([_]f64{ 1e-3, 1e-4, 1e-5, 1e-6 }) |delta| {
+            for (0..32) |trial| {
+                const seed: u64 = 0x1000 + trial * 17;
+                const pos: u64 = 31 + trial * 5;
+                want64[0] = 2;
+                for (0..cfg.draft_rows) |e| {
+                    for (0..ref.TOPK) |ci| {
+                        const cand: u32 = @intCast((e * 11 + ci * 3 + trial) % 64);
+                        ui[e * ref.TOPK + ci] = cand;
+                        uv[e * ref.TOPK + ci] = -10.0;
+                    }
+                    const id_a = ui[e * ref.TOPK + 0];
+                    const id_b = ui[e * ref.TOPK + 1];
+                    const u_a = uniform24(seed, @intCast(pos + e), id_a);
+                    const u_b = uniform24(seed, @intCast(pos + e), id_b);
+                    const logit_a: f32 = 4.0;
+                    const g_a = 0.7 * (-@log(-@log(@as(f64, u_a))));
+                    const g_b = 0.7 * (-@log(-@log(@as(f64, u_b))));
+                    const logit_b: f32 = @floatCast(@as(f64, logit_a) + temp * (g_a - g_b - delta));
+                    uv[e * ref.TOPK + 0] = logit_a;
+                    uv[e * ref.TOPK + 1] = logit_b;
+                    const s64_a: f32 = @floatCast(fp64ProposalScore(logit_a, temp, u_a));
+                    const s64_b: f32 = @floatCast(fp64ProposalScore(logit_b, temp, u_b));
+                    want64[1 + e] = if (s64_b > s64_a) id_b else id_a;
+                }
+                const sp: ops.SampleParam = .{ .seed = seed, .position = pos, .inv_temp = @floatCast(1.0 / temp), .active = 1 };
+                evalWalk(cfg.draft_rows, 64, 0.0, sp, .{ &uv, zeros_rank[0 .. cfg.draft_rows * ref.RANK], &zeros_rank, &zeros_rank }, &ui, &got);
+                if (delta >= 1e-5) {
+                    try t.expectEqualSlices(u32, &want64, &got);
+                } else {
+                    for (0..cfg.draft_rows) |e| {
+                        if (got[1 + e] == want64[1 + e]) continue;
+                        const id_a = ui[e * ref.TOPK + 0];
+                        const id_b = ui[e * ref.TOPK + 1];
+                        const sa = fp64ProposalScore(uv[e * ref.TOPK + 0], temp, uniform24(seed, @intCast(pos + e), id_a));
+                        const sb = fp64ProposalScore(uv[e * ref.TOPK + 1], temp, uniform24(seed, @intCast(pos + e), id_b));
+                        try t.expect(@abs(sa - sb) / @max(@abs(sa), 1.0) <= 5e-7 or @abs(sa - sb) <= 5e-6);
+                    }
+                }
+            }
+        }
+    }
+}

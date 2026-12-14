@@ -8,7 +8,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, la
     const scoring = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "decision capability:", "the logsumexp" } }));
     b.step("test-flashnext-score-host", "Actual one-rank scoring capability and label reference without devices").dependOn(&scoring.step);
     parent.dependOn(&scoring.step);
-    const shared_graphs = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "lanes' DeltaNet steps:", "PleLanes and TapLanes:", "SharedKey.initStaged", "canStageAll", "Flash Next DFlash2" } }));
+    const shared_graphs = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "lanes' DeltaNet steps:", "PleLanes and TapLanes:", "SharedKey.initStaged", "canStageAll", "shared graph cache:", "Flash Next DFlash2" } }));
     b.step("test-flashnext-shared-graphs-host", "Device-staged GDN/PLE/tap lanes, slot-agnostic SharedKey graphs, and GPU sampled DFlash2 host controls").dependOn(&shared_graphs.step);
     parent.dependOn(&shared_graphs.step);
 }
