@@ -68,6 +68,8 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const metal_draft = b.step("test-qwen4-dflash2-metal-host", "Actual scalar Metal bodies against the serial host kernels");
     metal_draft.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"DFlash2 Metal"} })).step);
     b.step("test-qwen4-dflash2-rope-host", "Exact DFlash2 host trig tables and translated Metal/CUDA RoPE").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"DFlash2 RoPE"} })).step);
+    const startup_run = b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 DFlash2 startup:"} }));
+    b.step("test-qwen4-dflash2-unpriced-startup-host", "Actual Qwen4 lane startup with lone-only DFlash2").dependOn(&startup_run.step);
     const draft = b.step("test-qwen4-dflash2-host", "DFlash2 binding, kernels and exact synthetic lanes without a GPU");
     _ = @import("shard_helper.zig").attach(b, draft, b.addTest(.{ .root_module = m, .filters = &.{"DFlash2"} }), 4);
     // the shared qwen27 DFlash files' own tests, which ran inside the family module before it imported them by name

@@ -248,7 +248,7 @@ fn mtpCase(case: MtpCase) !void {
     try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = text });
     try @import("reader_fixture.zig").writeRouted(tmp.dir, t.io, arena.allocator(), &c, case.mtp);
     const path = try std.fmt.allocPrint(arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
-    const options: Api.Open = .{ .dir = path, .model_type = "qwen4_moe", .context = 48, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0, .mtp_drafts = case.depth };
+    const options: Api.Open = .{ .dir = path, .model_type = "qwen4_moe", .context = 48, .lanes = if (case.depth != null and case.depth.? > 0) 4 else 1, .lanes_fixed = true, .prompt_cache_gib = 0, .mtp_drafts = case.depth };
     if (case.mtp and case.depth != null and case.depth.? > 0) {
         try t.expectError(error.UnpricedSharedDrafts, H.open(a, t.io, options, &p));
         try t.expect(P.live == null);
@@ -408,4 +408,39 @@ test "Qwen4 native host: --no-drafts never binds or refuses --drafter, missing o
     o.drafts = true; // drafting on: the malformed drafter is still refused by name
     try t.expectError(error.UnsupportedQwen4, H.open(a, t.io, o, &p));
     try t.expect(std.mem.startsWith(u8, p.name(), "DFlash2 config.json ("));
+}
+
+test "Qwen4 native host: DFlash2 lone default and explicit priced shared-two policy" {
+    const configure = @import("native_host.zig").configureDflash;
+    const Fake = struct { lone_only: bool = false, pair_block: u32 = 0 };
+    const prices = [_]L.config.Cost{.{ .width = 1, .ms = 1 }};
+    for ([_]bool{ false, true }) |shared_two| for ([_]bool{ false, true }) |priced| {
+        var d: Fake = .{};
+        const model: L.Model = .{ .shared_costs = if (priced) &prices else &.{} };
+        configure(&d, model, shared_two);
+        try t.expectEqual(!shared_two and !priced, d.lone_only);
+        try t.expectEqual(if (shared_two) @as(u32, 4) else 0, d.pair_block);
+        for ([_]u32{ 1, 4 }) |streams| {
+            var resolved = model;
+            resolved.exact_width = 8;
+            resolved.hidden_rows = true;
+            resolved.streams_exact = streams > 1;
+            resolved.max_streams = streams;
+            resolved.mtp = true;
+            resolved.speculate = true;
+            resolved.drafts = 7;
+            resolved.shared_heads = !d.lone_only;
+            resolved.pair_drafts = if (shared_two) 3 else 0;
+            var cfg = try L.Config.init(a, resolved, 8, 7);
+            defer cfg.deinit(a);
+            if (shared_two and !priced and streams > 1) {
+                try t.expectError(error.UnpricedSharedDrafts, cfg.checkSharedPrices());
+            } else try cfg.checkSharedPrices();
+        }
+    };
+    var d: Fake = .{};
+    configure(&d, L.Model{ .window_costs = &prices, .window_costs_lone = true }, false);
+    try t.expect(d.lone_only);
+    configure(&d, L.Model{ .window_costs = &prices }, false);
+    try t.expect(!d.lone_only);
 }
