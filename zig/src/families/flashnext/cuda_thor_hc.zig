@@ -57,12 +57,24 @@ pub const v161_l2fit_env = "TF_THOR_V161_HC_L2FIT";
 pub const v161_strip_env = "TF_THOR_V161_HC_STRIP";
 /// v16.2 Worker C: 1-CTA-per-32-row K128 full-width MXFP8 down_d8 (`TF_THOR_V162_HC_DOWN_FAST=1`, default OFF; 4x->1x norm, 2x->1x H L2, 0 bit diffs!).
 pub const v162_hc_down_fast_env = "TF_THOR_V162_HC_DOWN_FAST";
+/// v16.3 Worker L3 master opt-in toggle (`TF_THOR_V163_HC_FAST=1`, default OFF): enables BM64 1-CTA K128 down, asymmetric S_attn=1280, and <=48-reg split-wave wb_moe16.
+pub const v163_hc_fast_env = "TF_THOR_V163_HC_FAST";
+/// v16.3 Worker L3a sub-toggle (`TF_THOR_V163_HC_DOWN_BM64=0|1|attn|both`, default OFF): 1-CTA BM64 K128 down on `attn` (slices/mode0) or `both` (all HC).
+pub const v163_hc_down_bm64_env = "TF_THOR_V163_HC_DOWN_BM64";
+/// v16.3 Worker L3a asymmetric HC-Attn strip height (`TF_THOR_V163_HC_ATTN_STRIP=1280`, default 0/OFF -> uses uniform `pingpong_rows`; `=1280` under `TF_THOR_V163_HC_FAST=1`).
+pub const v163_hc_attn_strip_env = "TF_THOR_V163_HC_ATTN_STRIP";
+/// v16.3 Worker L3b sub-toggle (`TF_THOR_V163_WB_REG48=1`, default OFF): split-wave <=48-reg 6-CTA/SM `tf_thor_hc_wb_moe16_shbf16_rinv_v163`.
+pub const v163_wb_reg48_env = "TF_THOR_V163_WB_REG48";
 /// Legacy standalone strip tiling disabled by default (use M1 or TF_THOR_HC_STRIP_FUSE=1).
 pub const default_strip_rows: usize = 0;
 /// 20 SMs x 64 rows x 16 KiB = 20.0 MiB H_strip (< 32 MiB Thor L2), 1 exact wave of wb_down64 + 8 exact waves of upmix_128.
 pub const default_strip_fuse_rows: usize = 1280;
 /// Uniform M1 L2-resident strip height: 640 rows = 10.0 MiB H_strip -> 40 CTAs `64s4` (1.000 exact 2/SM wave).
 pub const default_pingpong_rows: usize = 640;
+/// V16.3 asymmetric HC-Attn strip height: 1280 rows = 20.0 MiB H_strip + 5.0 MiB BR (< 32 MiB L2) -> 20 CTAs `64_1c` (1.000 exact 1/SM wave).
+pub const default_v163_attn_strip_rows: usize = 1280;
+/// Safe upper clamp for `TF_THOR_V163_HC_ATTN_STRIP` so 2-slot double-buffered `act + rinv` always fits cached scratch (`2.06 MiB << 8.25 MiB`).
+pub const max_v163_attn_strip_rows: usize = 2048;
 /// V16.1 L2-fit default strip height: 384 rows = 6.0 MiB H_strip -> 24 CTAs `64s4`/`upmix_256` (<= 24.7 MiB peak L2 < 32 MiB).
 pub const default_v161_l2fit_rows: usize = 384;
 /// V16.1 decoupled `ev_down` ring slot count (`rinv_buf[s % 3]`, `ev_wb[s % 3]`, `ev_down[s % 3]`).
@@ -72,7 +84,8 @@ pub const nvfp4_act_gs: f32 = 4.0;
 
 pub const Slots = enum { bf16, fp32 };
 pub const UpmixEmit = enum(u3) { bf16 = 0, rht4 = 1, dual_rht4 = 2, mx8 = 3, dual_mx8 = 4 };
-pub const DownVariant = enum(u3) { auto = 0, s64_2 = 1, s64_4 = 2, s32_2 = 3, s128_2 = 4, s32_1c = 5 };
+pub const DownVariant = enum(u3) { auto = 0, s64_2 = 1, s64_4 = 2, s32_2 = 3, s128_2 = 4, s32_1c = 5, s64_1c = 6 };
+pub const DownBm64Mode = enum(u2) { off = 0, attn = 1, both = 2 };
 
 pub const QuantOut = struct {
     mode: UpmixEmit = .bf16,
@@ -94,6 +107,7 @@ pub fn downVariantFrom(value: ?[]const u8) !DownVariant {
     if (std.mem.eql(u8, v, "32s2") or std.mem.eql(u8, v, "s32_2")) return .s32_2;
     if (std.mem.eql(u8, v, "128s2") or std.mem.eql(u8, v, "s128_2")) return .s128_2;
     if (std.mem.eql(u8, v, "32_1c") or std.mem.eql(u8, v, "s32_1c") or std.mem.eql(u8, v, "321c")) return .s32_1c;
+    if (std.mem.eql(u8, v, "64_1c") or std.mem.eql(u8, v, "s64_1c") or std.mem.eql(u8, v, "641c")) return .s64_1c;
     return error.BadThorHcDownVariant;
 }
 
@@ -106,7 +120,7 @@ pub fn selectDownVariant(tiles128: usize, pref: DownVariant, has_64s2: bool, has
         .s64_2 => if (has_64s2) return .s64_2,
         .s32_2 => if (has_32s2) return .s32_2,
         .s128_2 => if (has_128s2) return .s128_2,
-        .auto, .s32_1c => {},
+        .auto, .s32_1c, .s64_1c => {},
     }
     if (tiles128 <= 5) {
         if (has_64s4) return .s64_4;
@@ -131,6 +145,32 @@ pub fn selectDownVariantV162(tiles128: usize, pref: DownVariant, fast_on: bool, 
     return selectDownVariant(tiles128, pref, has_64s2, has_64s4, has_32s2, has_128s2);
 }
 
+/// V16.3 selector: routes to `.s64_1c` (`BM64=64`, 20 CTAs @ `S_attn=1280` = 1.000 exact 1/SM wave, 10 CTAs @ `S_moe=640`)
+/// when explicit `pref == .s64_1c` or `pref == .auto` with `bm64_mode` active for this call (`attn` or `both`);
+/// otherwise delegates identically to `selectDownVariantV162` (strict OFF invariance).
+pub fn selectDownVariantV163(
+    tiles128: usize,
+    pref: DownVariant,
+    is_attn: bool,
+    bm64_mode: DownBm64Mode,
+    fast32_on: bool,
+    has_64_1c: bool,
+    has_32_1c: bool,
+    has_64s2: bool,
+    has_64s4: bool,
+    has_32s2: bool,
+    has_128s2: bool,
+) DownVariant {
+    if (pref == .s64_1c and has_64_1c) return .s64_1c;
+    const want_bm64 = switch (bm64_mode) {
+        .off => false,
+        .attn => is_attn,
+        .both => true,
+    };
+    if (pref == .auto and want_bm64 and has_64_1c) return .s64_1c;
+    return selectDownVariantV162(tiles128, pref, fast32_on, has_32_1c, has_64s2, has_64s4, has_32s2, has_128s2);
+}
+
 /// CTA count launched by each MXFP8 down geometry for `tiles128` 128-row tiles.
 pub fn downGridCtas(tiles128: usize, variant: DownVariant) usize {
     return switch (variant) {
@@ -139,8 +179,57 @@ pub fn downGridCtas(tiles128: usize, variant: DownVariant) usize {
         .s32_2 => tiles128 * 8,
         .s128_2 => tiles128 * 2,
         .s32_1c => tiles128 * 4,
+        .s64_1c => tiles128 * 2,
         .auto => tiles128 * 2,
     };
+}
+
+/// Parse `TF_THOR_V163_HC_DOWN_BM64` (`0|off|false`, `attn`, `1|both|all`); when unset, inherits `.both` iff `TF_THOR_V163_HC_FAST=1`.
+pub fn v163DownBm64From(specific: ?[]const u8, master_fast: ?[]const u8) !DownBm64Mode {
+    if (specific) |s| {
+        if (std.mem.eql(u8, s, "0") or std.ascii.eqlIgnoreCase(s, "off") or std.ascii.eqlIgnoreCase(s, "false")) return .off;
+        if (std.ascii.eqlIgnoreCase(s, "attn")) return .attn;
+        if (std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "both") or std.ascii.eqlIgnoreCase(s, "all")) return .both;
+        return error.BadThorHcDownBm64;
+    }
+    return if (optIn(master_fast)) .both else .off;
+}
+
+/// Parse `TF_THOR_V163_HC_ATTN_STRIP`: 0 disables asymmetric HC-Attn strip; otherwise 128-row-aligned clamp in `[256, 2048]`.
+/// When unset, defaults to `1280` iff `TF_THOR_V163_HC_FAST=1`, else `0` (strict V16.2 invariance).
+pub fn v163AttnStripFrom(specific: ?[]const u8, master_fast: ?[]const u8) usize {
+    const fallback: usize = if (optIn(master_fast)) default_v163_attn_strip_rows else 0;
+    const s = specific orelse return fallback;
+    const raw = std.fmt.parseInt(usize, s, 10) catch return fallback;
+    if (raw == 0) return 0;
+    const aligned = raw & ~@as(usize, 127);
+    return std.math.clamp(aligned, @as(usize, 256), max_v163_attn_strip_rows);
+}
+
+/// V16.3 split-wave <=48-reg `wb_moe16_shbf16_rinv_v163` toggle (`TF_THOR_V163_WB_REG48` overrides `TF_THOR_V163_HC_FAST`).
+pub fn v163WbReg48Wanted(specific: ?[]const u8, master_fast: ?[]const u8) bool {
+    return v13MasterFlag(specific, master_fast);
+}
+
+/// True for non-MoE HC blocks (`slices` post-Attn/GDN and `mode0` layer-0 entry) that have no `Y16` tensor (`H + BR <= 26.2 MB < 32 MiB L2` @ `S=1280`).
+pub fn isAttnHc(wb: WbMode) bool {
+    return switch (wb) {
+        .slices, .mode0 => true,
+        .moe16, .moe_sum => false,
+    };
+}
+
+/// Effective strip height for a ping-pong HC call: applies `attn_strip` ONLY to non-MoE `HC-Attn` calls when `attn_strip > 0` and `base_step > 0`.
+pub fn effectiveStripForWb(base_step: usize, attn_strip: usize, wb: WbMode) usize {
+    if (base_step == 0 or attn_strip == 0) return base_step;
+    return if (isAttnHc(wb)) attn_strip else base_step;
+}
+
+/// Encode active V16.2/V16.3 kernel variants into `GraphKey.down_tag` while preserving bit 0 for V16.2 (`0`/`1`).
+pub fn graphDownTag(v162_fast: bool, v163_bm64: DownBm64Mode, v163_wb_reg48: bool) u8 {
+    return (if (v162_fast) @as(u8, 1) else 0) |
+        (@as(u8, @intFromEnum(v163_bm64)) << 1) |
+        (if (v163_wb_reg48) @as(u8, 8) else 0);
 }
 
 /// Master V13 toggle helper: specific env wins if set; else falls back to `TF_THOR_V13=1`.
@@ -268,6 +357,8 @@ pub const down_mx8_32_threads: u32 = 224;
 pub const down_mx8_32_s2_smem: u32 = 4 * 23552 + 4 * 256 + 17 * 8 + 8;
 pub const down_mx8_32_1c_threads: u32 = 608;
 pub const down_mx8_32_1c_smem: u32 = 3 * 66560 + 3 * 512 + 13 * 8 + 8;
+pub const down_mx8_64_1c_threads: u32 = 640;
+pub const down_mx8_64_1c_smem: u32 = 3 * 74752 + 3 * 512 + 13 * 8 + 8;
 pub const down_from_mx8_s4_threads: u32 = 192;
 pub const down_from_mx8_s4_smem: u32 = 3 * 29696 + 10 * 8 + 8;
 pub const wb_down64_threads: u32 = 512;
@@ -591,6 +682,7 @@ pub const ThorHc = struct {
     down_mx8_64_s4_rinv: ?cuda.Function = null,
     down_mx8_32_s2_rinv: ?cuda.Function = null,
     down_mx8_32_1c_rinv: ?cuda.Function = null,
+    down_mx8_64_1c_rinv: ?cuda.Function = null,
     down_from_mx8_s4: ?cuda.Function = null,
     wb_down64_mode0: ?cuda.Function = null,
     wb_down64_slices: ?cuda.Function = null,
@@ -619,6 +711,7 @@ pub const ThorHc = struct {
     wb_slices_bf16_rinv: ?cuda.Function = null,
     wb_moe16_rinv: ?cuda.Function = null,
     wb_moe16_shbf16_rinv: ?cuda.Function = null,
+    wb_moe16_shbf16_rinv_v163: ?cuda.Function = null,
     wb_moe_sum_rinv: ?cuda.Function = null,
     wb_moe_sum_shbf16_rinv: ?cuda.Function = null,
     wb_moe_sum_bf16_rinv: ?cuda.Function = null,
@@ -668,6 +761,12 @@ pub const ThorHc = struct {
     v161_l2fit: bool = false,
     /// v16.2 Worker C: 1-CTA-per-32-row K128 full-width MXFP8 down_d8 (`TF_THOR_V162_HC_DOWN_FAST=1`, default OFF).
     v162_hc_down_fast: bool = false,
+    /// v16.3 Worker L3a: 1-CTA-per-64-row K128 full-width MXFP8 down_d8 (`TF_THOR_V163_HC_DOWN_BM64=1|attn|both`, default OFF).
+    v163_down_bm64: DownBm64Mode = .off,
+    /// v16.3 Worker L3a: asymmetric strip height for HC-Attn (`TF_THOR_V163_HC_ATTN_STRIP=1280`, default 0 = uniform `pingpong_rows`).
+    v163_attn_strip: usize = 0,
+    /// v16.3 Worker L3b: split-wave <=48-reg 6-CTA/SM `wb_moe16_shbf16_rinv_v163` (`TF_THOR_V163_WB_REG48=1`, default OFF).
+    v163_wb_reg48: bool = false,
     /// The write-backs skip the shared rows' scatter and the zero slice's reads; off: TF_THOR_HC_LEAN=0.
     lean: bool,
     /// The MoE combine's routed slots (TF_THOR_MOE_SLOTS): bf16 when the experts' down call can store them (Thor.useY16).
@@ -697,6 +796,7 @@ pub const ThorHc = struct {
         var down_mx8_64_s4_rinv: ?cuda.Function = null;
         var down_mx8_32_s2_rinv: ?cuda.Function = null;
         var down_mx8_32_1c_rinv: ?cuda.Function = null;
+        var down_mx8_64_1c_rinv: ?cuda.Function = null;
         var down_from_mx8_s4: ?cuda.Function = null;
         var upmix_256: ?cuda.Function = null;
         var upmix_256_rht4: ?cuda.Function = null;
@@ -721,6 +821,7 @@ pub const ThorHc = struct {
         var wb_slices_bf16_rinv: ?cuda.Function = null;
         var wb_moe16_rinv: ?cuda.Function = null;
         var wb_moe16_shbf16_rinv: ?cuda.Function = null;
+        var wb_moe16_shbf16_rinv_v163: ?cuda.Function = null;
         var wb_moe_sum_rinv: ?cuda.Function = null;
         var wb_moe_sum_shbf16_rinv: ?cuda.Function = null;
         var wb_moe_sum_bf16_rinv: ?cuda.Function = null;
@@ -746,6 +847,10 @@ pub const ThorHc = struct {
         const graph2_req = graph2Wanted(is_d8, two_stream_req, if (std.c.getenv(graph_env)) |v| std.mem.span(v) else null);
         const v161_l2fit_req = is_d8 and optIn(if (std.c.getenv(v161_l2fit_env)) |v| std.mem.span(v) else null);
         const v162_hc_down_fast_req = is_d8 and optIn(if (std.c.getenv(v162_hc_down_fast_env)) |v| std.mem.span(v) else null);
+        const v163_hc_fast_val = if (std.c.getenv(v163_hc_fast_env)) |v| std.mem.span(v) else null;
+        const v163_down_bm64_req: DownBm64Mode = if (is_d8) try v163DownBm64From(if (std.c.getenv(v163_hc_down_bm64_env)) |v| std.mem.span(v) else null, v163_hc_fast_val) else .off;
+        const v163_attn_strip_req: usize = if (is_d8) v163AttnStripFrom(if (std.c.getenv(v163_hc_attn_strip_env)) |v| std.mem.span(v) else null, v163_hc_fast_val) else 0;
+        const v163_wb_reg48_req: bool = is_d8 and v163WbReg48Wanted(if (std.c.getenv(v163_wb_reg48_env)) |v| std.mem.span(v) else null, v163_hc_fast_val);
         const wb_strip_val = if (std.c.getenv(wb_strip_env)) |v| std.mem.span(v) else null;
         const v161_strip_val = if (std.c.getenv(v161_strip_env)) |v| std.mem.span(v) else null;
         const pingpong_rows = if (is_d8) effectivePingPongRows(v161_l2fit_req, wb_strip_val, v161_strip_val) else 0;
@@ -763,6 +868,9 @@ pub const ThorHc = struct {
         var v15_wb_mx8 = false;
         var v161_l2fit = false;
         var v162_hc_down_fast = false;
+        var v163_down_bm64: DownBm64Mode = .off;
+        var v163_attn_strip: usize = 0;
+        var v163_wb_reg48 = false;
         var bf16_br = false;
         var l2_pin = false;
         if (is_d8) {
@@ -805,6 +913,10 @@ pub const ThorHc = struct {
             if (mod.function("tf_thor_hc_down_d8_mx8_32_1c_rinv")) |f| {
                 f.allowDynamicShared(down_mx8_32_1c_smem) catch {};
                 down_mx8_32_1c_rinv = f;
+            } else |_| {}
+            if (mod.function("tf_thor_hc_down_d8_mx8_64_1c_rinv")) |f| {
+                f.allowDynamicShared(down_mx8_64_1c_smem) catch {};
+                down_mx8_64_1c_rinv = f;
             } else |_| {}
             if (mod.function("tf_thor_hc_down_d8_from_mx8_s4")) |f| {
                 f.allowDynamicShared(down_from_mx8_s4_smem) catch {};
@@ -863,6 +975,7 @@ pub const ThorHc = struct {
             wb_slices_bf16_rinv = mod.function("tf_thor_hc_wb_slices_bf16_rinv_d8") catch null;
             wb_moe16_rinv = mod.function("tf_thor_hc_wb_moe16_rinv_d8") catch null;
             wb_moe16_shbf16_rinv = mod.function("tf_thor_hc_wb_moe16_shbf16_rinv_d8") catch null;
+            wb_moe16_shbf16_rinv_v163 = mod.function("tf_thor_hc_wb_moe16_shbf16_rinv_v163") catch null;
             wb_moe_sum_rinv = mod.function("tf_thor_hc_wb_moe_sum_rinv_d8") catch null;
             wb_moe_sum_shbf16_rinv = mod.function("tf_thor_hc_wb_moe_sum_shbf16_rinv_d8") catch null;
             wb_moe_sum_bf16_rinv = mod.function("tf_thor_hc_wb_moe_sum_bf16_rinv_d8") catch null;
@@ -892,6 +1005,9 @@ pub const ThorHc = struct {
                 wb_moe_sum_rinv_mx8 != null and wb_moe_sum_shbf16_rinv_mx8 != null;
             v161_l2fit = v161_l2fit_req and pingpong;
             v162_hc_down_fast = v162_hc_down_fast_req and pingpong and down_mx8_32_1c_rinv != null;
+            v163_down_bm64 = if (pingpong and down_mx8_64_1c_rinv != null) v163_down_bm64_req else .off;
+            v163_attn_strip = if (pingpong) v163_attn_strip_req else 0;
+            v163_wb_reg48 = v163_wb_reg48_req and pingpong and wb_moe16_shbf16_rinv_v163 != null;
             bf16_br = bf16_br_req and wb_slices_bf16 != null and wb_moe16_shbf16 != null and wb_moe_shbf16 != null and sh16_scatter != null and
                 (wb_moe_sum == null or wb_moe_sum_shbf16 != null) and
                 (!strip_fuse or (wb_down64_slices_bf16 != null and wb_down64_moe16_shbf16 != null));
@@ -975,9 +1091,10 @@ pub const ThorHc = struct {
                 .ev_down = ev_down,
             };
             state = st;
-            std.log.info("thor hc (d8): m1={} ({d} rows, 2strm={}, prio={d}, graph2={}, l2fit={}, up256={}, down={s}, s4={}), v13_f3={} (up_emit={s}), v15_wb_mx8={}, strip_fuse={} ({d} rows), bf16_br={}, cache={}, l2_pin_win={d} MiB", .{
+            std.log.info("thor hc (d8): m1={} ({d} rows, attn_strip={d}, 2strm={}, prio={d}, graph2={}, l2fit={}, up256={}, down={s}, s4={}, v162_32_1c={}, v163_bm64={s}, v163_wb48={}), v13_f3={} (up_emit={s}), v15_wb_mx8={}, strip_fuse={} ({d} rows), bf16_br={}, cache={}, l2_pin_win={d} MiB", .{
                 pingpong,
                 pingpong_rows,
+                v163_attn_strip,
                 two_stream_req,
                 hc_priority,
                 graph2_req,
@@ -985,6 +1102,9 @@ pub const ThorHc = struct {
                 upmix_256 != null,
                 @tagName(down_variant),
                 down_mx8_64_s4_rinv != null,
+                v162_hc_down_fast,
+                @tagName(v163_down_bm64),
+                v163_wb_reg48,
                 v13_f3_req,
                 if (v13_upmix_emit) |e| @tagName(e) else if (v13_f3_req) "auto" else "bf16",
                 v15_wb_mx8,
@@ -1014,6 +1134,7 @@ pub const ThorHc = struct {
             .down_mx8_64_s4_rinv = down_mx8_64_s4_rinv,
             .down_mx8_32_s2_rinv = down_mx8_32_s2_rinv,
             .down_mx8_32_1c_rinv = down_mx8_32_1c_rinv,
+            .down_mx8_64_1c_rinv = down_mx8_64_1c_rinv,
             .down_from_mx8_s4 = down_from_mx8_s4,
             .wb_down64_mode0 = wb_down64_mode0,
             .wb_down64_slices = wb_down64_slices,
@@ -1042,6 +1163,7 @@ pub const ThorHc = struct {
             .wb_slices_bf16_rinv = wb_slices_bf16_rinv,
             .wb_moe16_rinv = wb_moe16_rinv,
             .wb_moe16_shbf16_rinv = wb_moe16_shbf16_rinv,
+            .wb_moe16_shbf16_rinv_v163 = wb_moe16_shbf16_rinv_v163,
             .wb_moe_sum_rinv = wb_moe_sum_rinv,
             .wb_moe_sum_shbf16_rinv = wb_moe_sum_shbf16_rinv,
             .wb_moe_sum_bf16_rinv = wb_moe_sum_bf16_rinv,
@@ -1073,6 +1195,9 @@ pub const ThorHc = struct {
             .v15_wb_mx8 = v15_wb_mx8,
             .v161_l2fit = v161_l2fit,
             .v162_hc_down_fast = v162_hc_down_fast,
+            .v163_down_bm64 = v163_down_bm64,
+            .v163_attn_strip = v163_attn_strip,
+            .v163_wb_reg48 = v163_wb_reg48,
             .lean = wanted(if (std.c.getenv(lean_env)) |v| std.mem.span(v) else null),
             .slots = try slotsFrom(if (std.c.getenv(slots_env)) |v| std.mem.span(v) else null),
         };
@@ -1458,8 +1583,10 @@ pub const ThorHc = struct {
                 a.add(wt.eps);
                 break :blk if (use_mx8)
                     (if (mo.sh_bf16 and sh_s != 0) t.wb_moe16_shbf16_rinv_mx8.? else t.wb_moe16_rinv_mx8.?)
+                else if (mo.sh_bf16 and sh_s != 0)
+                    (if (t.v163_wb_reg48 and t.wb_moe16_shbf16_rinv_v163 != null) t.wb_moe16_shbf16_rinv_v163.? else t.wb_moe16_shbf16_rinv.?)
                 else
-                    (if (mo.sh_bf16 and sh_s != 0) t.wb_moe16_shbf16_rinv.? else t.wb_moe16_rinv.?);
+                    t.wb_moe16_rinv.?;
             },
             .moe_sum => |ms| blk: {
                 const inj_in_s = ms.inj_in + r0 * wt.streams * 2;
@@ -1499,6 +1626,7 @@ pub const ThorHc = struct {
         h_mx8: u64,
         h_sf: u64,
         use_mx8: bool,
+        is_attn: bool,
         n_down: usize,
         inj_out: u64,
         act: u64,
@@ -1524,13 +1652,14 @@ pub const ThorHc = struct {
         for ([_]u64{ h_s, rinv, scale, wd, act, inj_out_s }) |v| b.add(v);
         b.add(@as(c_int, @intCast(m)));
         b.add(@as(c_int, @intCast(n_down)));
-        // v14 Track P3: 2-CTA/SM full-wave MXFP8 down selection (0% idle SMs across S=512..2048, split raw/b barriers).
-        // `s64_4` launches 16..40 CTAs @ S=256..640 (93.1 KiB, 2 CTAs/SM);
-        // `s64_2` launches 24..64 CTAs @ S=768..2048 (109.1 KiB, 2 CTAs/SM — never falls back to 1-CTA/SM `down_mx8_rinv`!).
-        const chosen = selectDownVariantV162(
+        // v14 Track P3 -> v16.2 (`32_1c`) -> v16.3 (`64_1c` BM64 K128 full-width 1-CTA/SM).
+        const chosen = selectDownVariantV163(
             tiles128,
             t.down_variant,
+            is_attn,
+            t.v163_down_bm64,
             t.v162_hc_down_fast,
+            t.down_mx8_64_1c_rinv != null,
             t.down_mx8_32_1c_rinv != null,
             t.down_mx8_64_s2_rinv != null,
             t.down_mx8_64_s4_rinv != null,
@@ -1538,6 +1667,11 @@ pub const ThorHc = struct {
             t.down_mx8_rinv != null,
         );
         switch (chosen) {
+            .s64_1c => {
+                const map64 = try streamsMap64(t.enc, h_s, m);
+                b.add(map64);
+                try launchHcKernel(t.down_mx8_64_1c_rinv.?, .{ .grid = .{ .x = @intCast(downGridCtas(tiles128, .s64_1c)) }, .block = .{ .x = down_mx8_64_1c_threads }, .shared = down_mx8_64_1c_smem }, stream, &b, priority);
+            },
             .s32_1c => {
                 const map32 = try streamsMap32(t.enc, h_s, m);
                 b.add(map32);
@@ -1652,6 +1786,7 @@ pub const ThorHc = struct {
         h_mx8: u64,
         h_sf: u64,
         use_mx8: bool,
+        is_attn: bool,
         n_down: usize,
         inj_out: u64,
         mixed: u64,
@@ -1662,7 +1797,7 @@ pub const ThorHc = struct {
         m: usize,
         priority: c_int,
     ) !void {
-        try t.launchDownRinv(stream, wd, h, rinv, scale, h_mx8, h_sf, use_mx8, n_down, inj_out, act, r0, m, priority);
+        try t.launchDownRinv(stream, wd, h, rinv, scale, h_mx8, h_sf, use_mx8, is_attn, n_down, inj_out, act, r0, m, priority);
         try t.launchUpmixRinvQuant(stream, wu, h, rinv, scale, mixed, xsm, qout, act, r0, m, priority);
     }
 
@@ -1722,7 +1857,7 @@ pub const ThorHc = struct {
             const wb_ev = st.evWb(slot);
             try wb_ev.record(stream);
             try hc_stream.wait(wb_ev);
-            try t.launchDownRinv(hc_stream, wd, h, rinv_buf[slot], scale, h_mx8_buf[mx8_idx], h_sf_buf[mx8_idx], use_mx8, n_down, inj_out, act_base, r0, m, st.hc_priority);
+            try t.launchDownRinv(hc_stream, wd, h, rinv_buf[slot], scale, h_mx8_buf[mx8_idx], h_sf_buf[mx8_idx], use_mx8, isAttnHc(wb), n_down, inj_out, act_base, r0, m, st.hc_priority);
             if (s + 2 < n_strips) try ev_down[slot].record(hc_stream);
             try t.launchUpmixRinvQuant(hc_stream, wu, h, rinv_buf[slot], scale, mixed, xsm, qout, act_base, r0, m, st.hc_priority);
         }
@@ -1777,7 +1912,7 @@ pub const ThorHc = struct {
             try t.launchWbRinv(stream, wb, h, rinv_buf[buf], scale, h_mx8_buf[buf], h_sf_buf[buf], r0, m, use_mx8);
             try st.ev_wb[buf].record(stream);
             try hc_stream.wait(st.ev_wb[buf]);
-            try t.launchDownUpmixRinvQuant(hc_stream, wd, wu, h, rinv_buf[buf], scale, h_mx8_buf[buf], h_sf_buf[buf], use_mx8, n_down, inj_out, mixed, xsm, qout, act_buf[buf], r0, m, st.hc_priority);
+            try t.launchDownUpmixRinvQuant(hc_stream, wd, wu, h, rinv_buf[buf], scale, h_mx8_buf[buf], h_sf_buf[buf], use_mx8, isAttnHc(wb), n_down, inj_out, mixed, xsm, qout, act_buf[buf], r0, m, st.hc_priority);
             try st.ev_hc[buf].record(hc_stream);
         }
         try st.ev_end.record(hc_stream);
@@ -1808,7 +1943,8 @@ pub const ThorHc = struct {
         const wu = try t.resolveWeight(stream, up, true, wt.wide, false, wu_fallback);
         const weights_cached = (wd != wd_fallback and wu != wu_fallback);
         const act_base = if (weights_cached) scratch else (wu_fallback + up_tile_bytes);
-        const step = t.pingpong_rows;
+        const step = effectiveStripForWb(t.pingpong_rows, t.v163_attn_strip, wb);
+        const is_attn = isAttnHc(wb);
         const st = t.state.?;
         const is_moe_bf16 = switch (wb) {
             .moe_sum => |ms| ms.moe_bf16,
@@ -1823,30 +1959,31 @@ pub const ThorHc = struct {
         if (rows <= step) {
             const rinv0 = act_base + actBytes(rows);
             try t.launchWbRinv(stream, wb, h, rinv0, scale, h_mx8_0, h_sf_0, 0, rows, use_mx8);
-            try t.launchDownUpmixRinvQuant(stream, wd, wu, h, rinv0, scale, h_mx8_0, h_sf_0, use_mx8, n_down, inj_out, mixed, xsm, qout, act_base, 0, rows, 0);
+            try t.launchDownUpmixRinvQuant(stream, wd, wu, h, rinv0, scale, h_mx8_0, h_sf_0, use_mx8, is_attn, n_down, inj_out, mixed, xsm, qout, act_base, 0, rows, 0);
             return;
         }
 
         const act_slot_bytes = actBytes(step);
         const rinv_slot_bytes = std.mem.alignForward(usize, step * wt.streams * 4, 256);
-        const can_double_buf = if (t.v161_l2fit) blk: {
-            const avail_scratch = if (weights_cached) scratchBytes(rows) else (actBytes(rows) + rows * wt.streams * 4);
-            break :blk v161RingScratchBytes(step) <= avail_scratch;
-        } else (weights_cached or (2 * (act_slot_bytes + rinv_slot_bytes) <= actBytes(rows) + rows * wt.streams * 4));
+        const avail_scratch = if (weights_cached) scratchBytes(rows) else (actBytes(rows) + rows * wt.streams * 4);
+        const can_double_buf = if (t.v161_l2fit)
+            v161RingScratchBytes(step) <= avail_scratch
+        else
+            (2 * (act_slot_bytes + rinv_slot_bytes) <= avail_scratch);
         if (!t.two_stream or !can_double_buf) {
             const rinv0 = act_base + act_slot_bytes;
             var r0: usize = 0;
             while (r0 < rows) {
                 const m = @min(step, rows - r0);
                 try t.launchWbRinv(stream, wb, h, rinv0, scale, h_mx8_0, h_sf_0, r0, m, use_mx8);
-                try t.launchDownUpmixRinvQuant(stream, wd, wu, h, rinv0, scale, h_mx8_0, h_sf_0, use_mx8, n_down, inj_out, mixed, xsm, qout, act_base, r0, m, 0);
+                try t.launchDownUpmixRinvQuant(stream, wd, wu, h, rinv0, scale, h_mx8_0, h_sf_0, use_mx8, is_attn, n_down, inj_out, mixed, xsm, qout, act_base, r0, m, 0);
                 r0 += m;
             }
             return;
         }
 
         if (t.graph2 and (cuda.graph.captureStatus(stream) catch .active) == .none) {
-            const down_tag: u8 = if (t.v162_hc_down_fast) 1 else 0;
+            const down_tag = graphDownTag(t.v162_hc_down_fast, t.v163_down_bm64, t.v163_wb_reg48);
             const key = GraphKey.makeWithDown(stream, wb, t.lean, qout, use_mx8, t.v161_l2fit, down_tag, h, scale, wd, wu, n_down, inj_out, mixed, xsm, act_base, rows, step);
             if (st.graphs.get(key)) |exec| {
                 try exec.launchOn(stream);
@@ -2304,4 +2441,126 @@ test "V16.2 HC down_mx8_32_1c_rinv (TF_THOR_V162_HC_DOWN_FAST=1): SMEM/grid/sele
     try t.expectEqual(@as(u8, 22), k_on.flags);
     try t.expectEqual(@as(u8, 0), k_off.down_tag);
     try t.expectEqual(@as(u8, 1), k_on.down_tag);
+}
+
+test "V16.3 L3 HC BM64 1-CTA K128 down, asymmetric S_attn=1280, split-wave wb_moe16 <=48-reg, scratch sizing & OFF invariance" {
+    const t = std.testing;
+
+    // 1. SMEM & thread ABI match thor_hc_d8.cuh F64_* constants exactly and fit 1 CTA/SM <= 226 KiB (<= 227 KiB opt-in).
+    try t.expectEqual(@as(u32, 640), down_mx8_64_1c_threads);
+    try t.expectEqual(@as(u32, 225904), down_mx8_64_1c_smem);
+    try t.expect(down_mx8_64_1c_smem <= 226 * 1024);
+    try t.expect(down_mx8_64_1c_smem + 1024 <= 227 * 1024);
+
+    // 2. Variant parsing & CTA grid counts: S_attn=1280 -> tiles128=10 -> 20 CTAs (1.000 exact Thor 1/SM wave!); S_moe=640 -> 10 CTAs.
+    try t.expectEqual(DownVariant.s64_1c, try downVariantFrom("64_1c"));
+    try t.expectEqual(DownVariant.s64_1c, try downVariantFrom("s64_1c"));
+    try t.expectEqual(DownVariant.s64_1c, try downVariantFrom("641c"));
+    try t.expectEqual(@as(usize, 20), downGridCtas(10, .s64_1c));
+    try t.expectEqual(@as(usize, 10), downGridCtas(5, .s64_1c));
+    try t.expectEqual(@as(usize, 12), downGridCtas(6, .s64_1c));
+    try t.expectEqual(@as(usize, 16), downGridCtas(8, .s64_1c));
+
+    // 3. Opt-in env parsing & strict OFF invariance (all default OFF when unset).
+    try t.expectEqual(DownBm64Mode.off, try v163DownBm64From(null, null));
+    try t.expectEqual(DownBm64Mode.off, try v163DownBm64From("0", "1"));
+    try t.expectEqual(DownBm64Mode.off, try v163DownBm64From("off", "1"));
+    try t.expectEqual(DownBm64Mode.attn, try v163DownBm64From("attn", null));
+    try t.expectEqual(DownBm64Mode.attn, try v163DownBm64From("attn", "1"));
+    try t.expectEqual(DownBm64Mode.both, try v163DownBm64From("1", null));
+    try t.expectEqual(DownBm64Mode.both, try v163DownBm64From("both", null));
+    try t.expectEqual(DownBm64Mode.both, try v163DownBm64From(null, "1"));
+    try t.expectError(error.BadThorHcDownBm64, v163DownBm64From("bogus", null));
+
+    try t.expectEqual(@as(usize, 0), v163AttnStripFrom(null, null));
+    try t.expectEqual(@as(usize, 1280), v163AttnStripFrom(null, "1"));
+    try t.expectEqual(@as(usize, 0), v163AttnStripFrom("0", "1"));
+    try t.expectEqual(@as(usize, 1280), v163AttnStripFrom("1280", null));
+    try t.expectEqual(@as(usize, 1024), v163AttnStripFrom("1080", null));
+    try t.expectEqual(@as(usize, 256), v163AttnStripFrom("128", null));
+    try t.expectEqual(@as(usize, 2048), v163AttnStripFrom("4096", null));
+
+    try t.expect(!v163WbReg48Wanted(null, null));
+    try t.expect(v163WbReg48Wanted("1", null));
+    try t.expect(v163WbReg48Wanted(null, "1"));
+    try t.expect(!v163WbReg48Wanted("0", "1"));
+
+    // 4. Asymmetric strip dispatch: applies S_attn=1280 ONLY to non-MoE HC-Attn (slices/mode0), keeps HC-MoE at 640.
+    const wb_slices: WbMode = .{ .slices = .{ .br = 2, .inj_in = 1, .rs = 3, .world = 1, .zero = true, .br_bf16 = true } };
+    const wb_mode0: WbMode = .mode0;
+    const wb_moe16: WbMode = .{ .moe16 = .{ .inj_in = 1, .y = 2, .wts = 3, .sh = 4, .sh_bf16 = true } };
+    const wb_moe_sum: WbMode = .{ .moe_sum = .{ .inj_in = 1, .moe_f32 = 2, .wts = 3, .sh = 4, .sh_bf16 = true, .moe_bf16 = true } };
+    try t.expect(isAttnHc(wb_slices));
+    try t.expect(isAttnHc(wb_mode0));
+    try t.expect(!isAttnHc(wb_moe16));
+    try t.expect(!isAttnHc(wb_moe_sum));
+    // Default OFF (attn_strip=0): strictly invariant across all WbModes.
+    try t.expectEqual(@as(usize, 640), effectiveStripForWb(640, 0, wb_slices));
+    try t.expectEqual(@as(usize, 640), effectiveStripForWb(640, 0, wb_moe16));
+    // Asymmetric ON (attn_strip=1280): slices/mode0 -> 1280, moe16/moe_sum -> 640; base_step=0 kill switch still wins.
+    try t.expectEqual(@as(usize, 1280), effectiveStripForWb(640, 1280, wb_slices));
+    try t.expectEqual(@as(usize, 1280), effectiveStripForWb(640, 1280, wb_mode0));
+    try t.expectEqual(@as(usize, 640), effectiveStripForWb(640, 1280, wb_moe16));
+    try t.expectEqual(@as(usize, 640), effectiveStripForWb(640, 1280, wb_moe_sum));
+    try t.expectEqual(@as(usize, 0), effectiveStripForWb(0, 1280, wb_slices));
+
+    // 5. Selector behavior: OFF invariance, attn-only vs both, explicit override, missing-kernel fallback.
+    for ([_]usize{ 3, 4, 5, 6, 8, 10, 16 }) |t128| {
+        const v162_off = selectDownVariantV162(t128, .auto, false, true, true, true, true, true);
+        const v163_off = selectDownVariantV163(t128, .auto, true, .off, false, true, true, true, true, true, true);
+        try t.expectEqual(v162_off, v163_off);
+        const v162_on = selectDownVariantV162(t128, .auto, true, true, true, true, true, true);
+        const v163_v162 = selectDownVariantV163(t128, .auto, false, .off, true, true, true, true, true, true, true);
+        try t.expectEqual(v162_on, v163_v162);
+    }
+    // `attn` mode: HC-Attn -> 64_1c (20 CTAs @ 1280); HC-MoE -> 32_1c when v162=true, else baseline 64s4 @ 640!
+    try t.expectEqual(DownVariant.s64_1c, selectDownVariantV163(10, .auto, true, .attn, true, true, true, true, true, true, true));
+    try t.expectEqual(DownVariant.s32_1c, selectDownVariantV163(5, .auto, false, .attn, true, true, true, true, true, true, true));
+    try t.expectEqual(DownVariant.s64_4, selectDownVariantV163(5, .auto, false, .attn, false, true, true, true, true, true, true));
+    // `both` mode: BOTH HC-Attn and HC-MoE -> 64_1c!
+    try t.expectEqual(DownVariant.s64_1c, selectDownVariantV163(10, .auto, true, .both, true, true, true, true, true, true, true));
+    try t.expectEqual(DownVariant.s64_1c, selectDownVariantV163(5, .auto, false, .both, true, true, true, true, true, true, true));
+    // Explicit override still wins, and missing 64_1c symbol falls back cleanly to V16.2/baseline.
+    try t.expectEqual(DownVariant.s32_1c, selectDownVariantV163(10, .s32_1c, true, .both, true, true, true, true, true, true, true));
+    try t.expectEqual(DownVariant.s64_4, selectDownVariantV163(5, .s64_4, true, .both, true, true, true, true, true, true, true));
+    try t.expectEqual(DownVariant.s32_1c, selectDownVariantV163(10, .auto, true, .both, true, false, true, true, true, true, true));
+    try t.expectEqual(DownVariant.s64_2, selectDownVariantV163(10, .auto, true, .both, false, false, true, true, true, true, true));
+
+    // 6. Scratch buffer capacity verification for S_attn=1280 (and max clamp 2048):
+    //    2-slot double-buffered `act + rinv` AND 3-slot L2-fit ring fit strictly inside `scratchBytes(rows)` for ANY `rows >= 256`!
+    for ([_]usize{ 1280, 2048 }) |step| {
+        try t.expectEqual(@as(usize, 0), step & 127);
+        const two_slot = 2 * (actBytes(step) + std.mem.alignForward(usize, step * wt.streams * 4, 256));
+        try t.expect(two_slot <= scratchBytes(min_rows));
+        try t.expect(two_slot <= scratchBytes(32768));
+        try t.expect(v161RingScratchBytes(step) <= scratchBytes(min_rows));
+        try t.expect(v161RingScratchBytes(step) <= actBytes(step + 1) + (step + 1) * wt.streams * 4);
+    }
+    if (is_d8) {
+        // Exact 35B S_attn=1280 sizes: 2*(640 KiB + 20 KiB) = 1,351,680 B (1.29 MiB << 8.25 MiB cached scratch!),
+        // and H_strip (20.0 MiB) + BR_bf16 (5.0 MiB) = 25.0 MiB (26.21 MB) < 32 MiB Thor L2!
+        try t.expectEqual(@as(usize, 640 * 1024), actBytes(1280));
+        try t.expectEqual(@as(usize, 20 * 1024), std.mem.alignForward(usize, 1280 * wt.streams * 4, 256));
+        try t.expectEqual(@as(usize, 1351680), 2 * (actBytes(1280) + std.mem.alignForward(usize, 1280 * wt.streams * 4, 256)));
+        try t.expectEqual(@as(usize, 20 * 1024 * 1024), 1280 * wt.wide * 2);
+        try t.expectEqual(@as(usize, 5 * 1024 * 1024), 1280 * wt.dims * 2);
+        try t.expect(1280 * wt.wide * 2 + 1280 * wt.dims * 2 < 32 * 1024 * 1024);
+    }
+
+    // 7. GraphKey & down_tag separation across V16.2/V16.3 modes and asymmetric strip sizes.
+    try t.expectEqual(@as(u8, 0), graphDownTag(false, .off, false));
+    try t.expectEqual(@as(u8, 1), graphDownTag(true, .off, false));
+    try t.expectEqual(@as(u8, 2), graphDownTag(false, .attn, false));
+    try t.expectEqual(@as(u8, 4), graphDownTag(false, .both, false));
+    try t.expectEqual(@as(u8, 8), graphDownTag(false, .off, true));
+    try t.expectEqual(@as(u8, 13), graphDownTag(true, .both, true));
+    const stream: cuda.Stream = .{ .d = undefined, .handle = null };
+    const q_rht4: QuantOut = .{ .mode = .rht4, .out_q = 900, .out_sf = 950 };
+    const k_v162_attn = GraphKey.makeWithDown(stream, wb_slices, true, q_rht4, false, false, graphDownTag(true, .off, false), 10, 20, 30, 40, wt.low + 4, 50, 60, 70, 80, 32768, 640);
+    const k_v163_attn = GraphKey.makeWithDown(stream, wb_slices, true, q_rht4, false, false, graphDownTag(true, .both, true), 10, 20, 30, 40, wt.low + 4, 50, 60, 70, 80, 32768, 1280);
+    const k_v162_moe = GraphKey.makeWithDown(stream, wb_moe16, true, q_rht4, false, false, graphDownTag(true, .off, false), 10, 20, 30, 40, wt.low + 4, 50, 60, 70, 80, 32768, 640);
+    const k_v163_moe = GraphKey.makeWithDown(stream, wb_moe16, true, q_rht4, false, false, graphDownTag(true, .both, true), 10, 20, 30, 40, wt.low + 4, 50, 60, 70, 80, 32768, 640);
+    try t.expect(!std.meta.eql(k_v162_attn, k_v163_attn));
+    try t.expect(!std.meta.eql(k_v162_moe, k_v163_moe));
+    try t.expect(!std.meta.eql(k_v163_attn, k_v163_moe));
 }

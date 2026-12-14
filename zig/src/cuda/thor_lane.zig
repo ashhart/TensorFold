@@ -60,8 +60,9 @@ pub const v15_default_min_rows: usize = 128;
 pub const v161_default_min_rows: usize = 128;
 pub const v161_default_mx8_min_k: usize = 256;
 pub const v161_padded_min_n: usize = 256;
-/// Load-time pre-warmed small-M cuBLASLt autotune buckets covering C32/C64 verify (`M=128, 192, 256, 384, 512`).
-pub const c64_buckets = [_]u64{ 128, 192, 256, 384, 512 };
+/// Load-time pre-warmed small-M cuBLASLt autotune buckets covering C32/C64 verify (`M=64, 128, 192, 256, 384, 512`).
+/// Bucket `64` is pre-warmed only when `min_rows <= 64` (e.g. `TF_THOR_V161_TCGEN05_MIN_M=64`), keeping default `min_rows=128` invariant.
+pub const c64_buckets = [_]u64{ 64, 128, 192, 256, 384, 512 };
 /// Lower row floor used exclusively by explicit strip-bucket calls (`takesStrip`/`runStrip`) so `S=512` and aligned tail strips stay on cuBLASLt NVFP4/MXFP8 while decode/verify stay gated by `default_min_rows=513`.
 pub const strip_min_rows: usize = 256;
 /// Persisting L2 cache cap on Thor's 32 MiB L2 (leaves >=8 MiB unpinned for streaming activations; fits W_in_proj=13.58 MiB and W_attn_proj=10.83 MiB).
@@ -131,14 +132,21 @@ pub fn autotuneBucket(m: usize) u64 {
     return 4096;
 }
 
-/// V15-C2b small-M cuBLASLt autotune bucket for C32/C64 verify (`128..512`); `>512` maps to full-prefill bucket `0`.
-pub fn c64AutotuneBucket(m: usize) u64 {
+/// V15-C2b / V16.3-L2b small-M cuBLASLt autotune bucket for C32/C64 verify (`64..512`); `>512` maps to full-prefill bucket `0`.
+/// Bucket `64` is selected only when `min_rows <= 64` (e.g. `TF_THOR_V161_TCGEN05_MIN_M=64`), keeping default `min_rows=128` invariant.
+pub fn c64AutotuneBucketFor(m: usize, min_rows: usize) u64 {
+    if (min_rows <= 64 and m <= 64) return 64;
     if (m <= 128) return 128;
     if (m <= 192) return 192;
     if (m <= 256) return 256;
     if (m <= 384) return 384;
     if (m <= 512) return 512;
     return 0;
+}
+
+/// Small-M cuBLASLt autotune bucket (`64, 128, 192, 256, 384, 512`); `>512` maps to full-prefill bucket `0`.
+pub fn c64AutotuneBucket(m: usize) u64 {
+    return c64AutotuneBucketFor(m, 64);
 }
 
 /// Minimum row count validated by `cublasLtMatmulAlgoCheck` during autotune for `bucket`.
@@ -148,6 +156,7 @@ pub fn bucketMinCheckM(bucket: u64, min_rows: usize, c64_on: bool) u64 {
     if (bucket == 0) return if (c64_on) (@as(u64, min_rows) | 1) else @as(u64, min_rows);
     if (!c64_on) return @min(bucket, @as(u64, strip_min_rows));
     return switch (bucket) {
+        64 => if (min_rows <= 64) 64 else @as(u64, min_rows),
         128, 192, 256, 384 => bucket,
         else => @min(bucket, @as(u64, strip_min_rows)),
     };
@@ -1270,7 +1279,7 @@ pub const Thor = struct {
         }
         const stream_h = streamHandle(s);
         const n_eff = paddedN(w);
-        const bucket: u64 = if (m < default_min_rows) c64AutotuneBucket(m) else 0;
+        const bucket: u64 = if (m < default_min_rows) c64AutotuneBucketFor(m, t.min_rows) else 0;
         if (t.useNvfp4Padded(m, w)) {
             if (t.cached_nvfp4.get(w.codes)) |cw| {
                 if (cw.n_eff == n_eff) {
@@ -1343,7 +1352,7 @@ pub const Thor = struct {
     /// y [m, n] (bf16 or fp32) = x [m, k] (rows `ldx` apart) times w, fp32 sums times w.scale, one rounding.
     pub fn run(t: *Thor, s: Stream, x: u64, ldx: usize, m: usize, w: qmmf.Weight, y: u64, out: qmmf.Out) !void {
         const bucket: u64 = if (t.c64_tcgen05_on and m < default_min_rows and (t.useNvfp4(m, w) or t.useMx8(m, w)))
-            c64AutotuneBucket(m)
+            c64AutotuneBucketFor(m, t.min_rows)
         else
             0;
         return t.runWithBucket(s, x, ldx, m, w, y, out, bucket);
@@ -2768,4 +2777,94 @@ test "V16.1-L4 C64 tcgen05 env gating, mx8_min_k=256 (35B & 80B), padded-N hc_do
     try t.expect(Nvfp4Layout.of(autotune_rows, 272, 8192).total <= scratch_bytes);
     try t.expect(Mx8Layout.of(autotune_rows, 272, 8192).total <= scratch_bytes);
     try t.expect(Mx8Layout.of(autotune_rows, 336, 10240).total <= scratch_bytes);
+}
+
+test "V16.3-L2b MIN_M=64 tcgen05 bucket selection, C1/C4/C8 guard (M<=48 unaffected), and M=64..127 layout alignment" {
+    const t = std.testing;
+    // 1. Default V16.1/V16.2 (TF_THOR_V161_TCGEN05_MIN_M unset) stays 128; explicit "64" unlocks [64, 128).
+    const cfg_dflt = try resolveMinRowsV161("1", null, null, null, null);
+    try t.expectEqual(@as(usize, 128), cfg_dflt.min_rows);
+    const cfg_64 = try resolveMinRowsV161("1", "64", null, null, null);
+    try t.expectEqual(@as(usize, 64), cfg_64.min_rows);
+    try t.expect(cfg_64.c64_on and cfg_64.v161_on);
+    try t.expectError(error.BadThorLaneRows, resolveMinRowsV161("1", "63", null, null, null));
+
+    // 2. Bucket `64` is strictly gated when min_rows <= 64; default min_rows=128 stays 100% invariant.
+    try t.expectEqual(@as(u64, 64), c64AutotuneBucket(64));
+    try t.expectEqual(@as(u64, 128), c64AutotuneBucket(65));
+    try t.expectEqual(@as(u64, 128), c64AutotuneBucket(127));
+    try t.expectEqual(@as(u64, 128), c64AutotuneBucket(128));
+    try t.expectEqual(@as(u64, 64), c64AutotuneBucketFor(64, 64));
+    try t.expectEqual(@as(u64, 128), c64AutotuneBucketFor(64, 128));
+    try t.expectEqual(@as(u64, 128), c64AutotuneBucketFor(96, 64));
+    try t.expectEqual(@as(u64, 128), c64AutotuneBucketFor(127, 64));
+    try t.expectEqual(@as(u64, 0), c64AutotuneBucketFor(513, 64));
+
+    // 3. bucketMinCheckM validates aligned 64 when min_rows<=64, odd fallback 65 for bucket 0 (arbitrary unaligned M>=64).
+    try t.expectEqual(@as(u64, 64), bucketMinCheckM(64, 64, true));
+    try t.expectEqual(@as(u64, 65), bucketMinCheckM(0, 64, true));
+    try t.expectEqual(@as(u64, 128), bucketMinCheckM(128, 64, true));
+    try t.expectEqual(@as(u64, 128), bucketMinCheckM(64, 128, true));
+    try t.expectEqual(@as(u64, 64), bucketMinCheckM(64, 64, false));
+
+    // 4. With min_rows=64: C1/C4/C8 (M <= 48, and up to 63) stay strictly OFF tcgen05; M in [64, 512] takes tcgen05.
+    var mock: Thor = undefined;
+    mock.gpa = t.allocator;
+    mock.mx8_gemm = true;
+    mock.mx8_min_n = default_mx8_min_n;
+    mock.mx8_min_k = mx8MinKFromV161(null, true);
+    mock.nvfp4_min_n = default_nvfp4_min_n;
+    mock.nvfp4_min_k = default_nvfp4_min_k;
+    mock.fp4_nvfp4 = true;
+    mock.rht4_nvfp4 = true;
+    mock.mx8_nvfp4 = false;
+    mock.c64_tcgen05_on = true;
+    mock.v161_c64_tcgen05_on = true;
+    mock.min_rows = 64;
+    mock.max_cache_bytes = default_cache_mb << 20;
+    mock.repack_rht4 = null;
+    mock.stream = null;
+    mock.aux_stream = null;
+    mock.warned = true;
+    mock.act_cache = .{};
+    mock.prequant = .{};
+    mock.marked = .empty;
+    defer mock.marked.deinit(t.allocator);
+    mock.cached_nvfp4 = .empty;
+    defer mock.cached_nvfp4.deinit(t.allocator);
+    mock.cached_mx8 = .empty;
+    defer mock.cached_mx8.deinit(t.allocator);
+
+    const w_in_proj: qmmf.Weight = .{ .mode = .rht4, .codes = 0x401, .scales = 2, .row_scales = 3, .scale = 1.0, .n = 12352, .k = 2048, .npad = 12416 };
+    const w_out_proj: qmmf.Weight = .{ .mode = .mxfp8, .codes = 0x402, .scales = 2, .scale = 1.0, .n = 2048, .k = 4096, .npad = 2048 };
+    const w_hc_down: qmmf.Weight = .{ .mode = .rht4, .codes = 0x403, .scales = 2, .row_scales = 3, .scale = 1.0, .n = 260, .k = 8192, .npad = 384 };
+    try mock.marked.put(t.allocator, w_in_proj.codes, {});
+    try mock.marked.put(t.allocator, w_out_proj.codes, {});
+    try mock.marked.put(t.allocator, w_hc_down.codes, {});
+    try mock.cached_nvfp4.put(t.allocator, w_in_proj.codes, .{ .buf = .{ .d = undefined, .ptr = 0x1000, .len = 1 }, .sf_off = 0, .w_inv_gs = 1.0, .n_eff = 12352 });
+    try mock.cached_mx8.put(t.allocator, w_out_proj.codes, .{ .buf = .{ .d = undefined, .ptr = 0x2000, .len = 1 }, .sf_off = 0, .n_eff = 2048 });
+    try mock.cached_nvfp4.put(t.allocator, w_hc_down.codes, .{ .buf = .{ .d = undefined, .ptr = 0x3000, .len = 1 }, .sf_off = 0, .w_inv_gs = 1.0, .n_eff = 272 });
+
+    const s_main: Stream = .{ .d = undefined, .handle = @ptrFromInt(0x1000) };
+    for ([_]usize{ 1, 4, 8, 16, 24, 32, 48, 63 }) |m| {
+        try t.expect(!mock.takesOut(s_main, m, w_in_proj, 2048, .bf16));
+        try t.expect(!mock.takesOut(s_main, m, w_out_proj, 4096, .f32));
+        try t.expect(!mock.takesPaddedF32(s_main, m, w_hc_down, 8192));
+    }
+    for ([_]usize{ 64, 65, 80, 96, 112, 127, 128, 192, 256 }) |m| {
+        try t.expect(mock.takesOut(s_main, m, w_in_proj, 2048, .bf16));
+        try t.expect(mock.takesOut(s_main, m, w_out_proj, 4096, .f32));
+        try t.expect(mock.takesPaddedF32(s_main, m, w_hc_down, 8192));
+        // Verify 256B-aligned activation/SfAtom layouts (rp_m padded up to 128) fit scratch_bytes for every M in [64, 256].
+        const nl = Nvfp4Layout.actOnly(m, 2048);
+        const ml = Mx8Layout.actOnly(m, 4096);
+        try t.expect((nl.x_sf & 255) == 0 and nl.total <= scratch_bytes);
+        try t.expect((ml.x_sf & 255) == 0 and ml.total <= scratch_bytes);
+    }
+    // Verify load-time pre-warm probe buffers at bucket=64 fit scratch_bytes for every dense & padded-N shape.
+    try t.expect(Nvfp4Layout.of(64, 12352, 2048).total <= scratch_bytes);
+    try t.expect(Nvfp4Layout.of(64, 9856, 2048).total <= scratch_bytes);
+    try t.expect(Mx8Layout.of(64, 2048, 4096).total <= scratch_bytes);
+    try t.expect(Nvfp4Layout.of(64, 272, 8192).total <= scratch_bytes);
+    try t.expect(Mx8Layout.of(64, 8192, 256).total <= scratch_bytes);
 }

@@ -115,11 +115,34 @@ pub fn batches(h: *LaneHost) bool {
     return h.queued.items.len >= 2 and lanes_now -| h.admitted.items.len >= 2;
 }
 
+/// V16.3 opt-in true batched `PREFILL_MANY` admission & immediate fallback delivery (`TF_THOR_V163_PREFILL_MANY=1`, default OFF).
+pub const v163_prefill_many_env = "TF_THOR_V163_PREFILL_MANY";
+
+pub fn v163PrefillManyEnabledFor(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
+}
+
+pub fn v163PrefillManyEnabled() bool {
+    const v = if (std.c.getenv(v163_prefill_many_env)) |p| std.mem.span(p) else null;
+    return v163PrefillManyEnabledFor(v);
+}
+
+/// Under default OFF, only filter via `batchable` when `fills()` is true (legacy).
+/// Under TF_THOR_V163_PREFILL_MANY=1, also filter via `batchable` when `!fills()` and `many_rows > 0`
+/// (e.g. FlashNext + external drafter where `Drafted.backend()` disables `prefill_step` while forwarding `many_rows`),
+/// so images or huge (>many_rows) prompts launch alone instead of poisoning a batch of short prompts.
+pub fn shouldCheckBatchable(fills: bool, many_rows: u32, v163_many: bool) bool {
+    return fills or (v163_many and many_rows > 0);
+}
+
 /// Every queued request a lane is free for, prompts in one pass (lone and warm ones as before); false: none taken.
 pub fn many(h: *LaneHost) bool {
     var jobs: [lanes.Engine.max_together_v15]*Job = undefined;
     var began: [lanes.Engine.max_together_v15]i96 = undefined;
     const limit = @min(jobs.len, lanes.Engine.maxTogether());
+    const v163_many = v163PrefillManyEnabled();
+    const check_batchable = shouldCheckBatchable(h.core.fills(), h.core.backend.vtable.many_rows, v163_many);
     var n: usize = 0;
     var took = false;
     while (n < limit) {
@@ -134,7 +157,7 @@ pub fn many(h: *LaneHost) bool {
         took = true;
         const at = h.setup(job) orelse continue;
         // a prompt-only job ends through `launch`: after `addStreams` nothing would complete it
-        if (h.startsAlone(job) or job.stream.promptOnly() or (h.core.fills() and !h.core.batchable(&job.stream))) { // long, image, resumed: filled
+        if (h.startsAlone(job) or job.stream.promptOnly() or (check_batchable and !h.core.batchable(&job.stream))) { // long, image, resumed: filled
             _ = h.launch(job, at);
             continue;
         }
@@ -157,18 +180,35 @@ pub fn many(h: *LaneHost) bool {
         errs: []?anyerror,
         done: []bool,
         t0: i96,
-        fired: bool = false,
+        last_t: i96,
+        batch_credited: bool = false,
+        serial_fallback: bool = false,
 
         fn onCommitted(ptr: *anyopaque) void {
             const c: *@This() = @ptrCast(@alignCast(ptr));
-            if (c.fired) return;
-            c.fired = true;
-            // Credit the shared prefill pass once before any per-job `prefilled` runs so `busy_ns` stays exact.
-            load.creditBatch(c.host, c.jobs, c.done, c.t0);
-            for (c.jobs, c.began, c.errs) |job, at, err| {
-                if (err != null) continue;
-                c.host.prefilled(job, at);
-                c.host.send(job);
+            var all_done = true;
+            for (c.done) |d| if (!d) {
+                all_done = false;
+                break;
+            };
+            if (!c.batch_credited and !c.serial_fallback and all_done) {
+                // Single shared prefill pass (`openedMany`): credit every completed job once before per-job `prefilled`.
+                c.batch_credited = true;
+                load.creditBatch(c.host, c.jobs, c.done, c.t0);
+            } else if (!c.batch_credited) {
+                // Serial `addEach` fallback (TF_THOR_V163_PREFILL_MANY=1): deliver each completed stream immediately.
+                c.serial_fallback = true;
+            }
+            for (c.jobs, c.began, c.errs, c.done) |job, at, err, d| {
+                if (!d or err != null) continue;
+                if (job.prefilled == null and (job.stream.emitted().len > 0 or job.stream.promptOnly())) {
+                    if (c.serial_fallback and job.load.on and job.load.call_ns == 0) {
+                        job.load.call_ns = c.last_t;
+                    }
+                    c.host.prefilled(job, at);
+                    if (c.serial_fallback) c.last_t = load.clock(c.host);
+                }
+                if (job.prefilled != null) c.host.send(job);
             }
         }
     };
@@ -179,12 +219,13 @@ pub fn many(h: *LaneHost) bool {
         .errs = errs[0..n],
         .done = done[0..n],
         .t0 = t0,
+        .last_t = t0,
     };
     h.core.addStreams(streams[0..n], errs[0..n], .{
         .done = done[0..n],
         .committed = lanes.backend.Committed{ .ptr = &hook_ctx, .call = BatchHook.onCommitted },
     });
-    if (!hook_ctx.fired) load.creditBatch(h, jobs[0..n], done[0..n], t0); // legacy / addEach fallback: credit once here
+    if (!hook_ctx.batch_credited and !hook_ctx.serial_fallback) load.creditBatch(h, jobs[0..n], done[0..n], t0); // legacy / non-v163 addEach fallback
     for (jobs[0..n], began[0..n], errs[0..n]) |job, at, err| {
         if (err) |e| {
             _ = h.failedPass(job, e);
@@ -381,4 +422,358 @@ test "V16.1 admit.many delivers all first tokens BEFORE batched draftIn runs and
     try std.testing.expectEqual(@as(usize, 3), h.admitted.items.len);
     // Credit counted every prompt token exactly once (3 + 3 + 3 + 4 = 13).
     try std.testing.expectEqual(@as(u64, 13), h.load.prefill_compute);
+}
+
+test "V16.3 admit.many filters unbatchable long prompts even when !fills() and delivers addEach fallback tokens immediately" {
+    const a = std.testing.allocator;
+    const api = @import("engine_api.zig");
+    const env = @import("sys").env;
+    const ends = @import("lane_host_end.zig");
+
+    try std.testing.expect(!v163PrefillManyEnabledFor(null));
+    try std.testing.expect(!v163PrefillManyEnabledFor("0"));
+    try std.testing.expect(v163PrefillManyEnabledFor("1"));
+    try std.testing.expect(v163PrefillManyEnabledFor("on"));
+
+    // Policy check: default OFF checks batchable ONLY when fills(); V16.3 checks when !fills() and many_rows > 0.
+    try std.testing.expect(!shouldCheckBatchable(false, 512, false));
+    try std.testing.expect(shouldCheckBatchable(true, 512, false));
+    try std.testing.expect(shouldCheckBatchable(false, 512, true));
+    try std.testing.expect(!shouldCheckBatchable(false, 0, true));
+
+    _ = env.setenv(v163_prefill_many_env, "1", 1);
+    defer _ = env.unsetenv(v163_prefill_many_env);
+
+    // 1. Mixed queue under !fills() + many_rows=8: 1 long (12-tok) prompt launches alone; 3 short prompts batch together!
+    {
+        const MixedRec = struct {
+            prefilled_events: usize = 0,
+            token_events: usize = 0,
+            solo_prefills: usize = 0,
+            many_calls: usize = 0,
+            many_batch_len: usize = 0,
+            target: lanes.fake.Fake = .{ .gpa = a },
+            table: lanes.backend.Backend.VTable = undefined,
+
+            fn onEvent(ctx: *anyopaque, _: api.Id, ev: *const api.Event) void {
+                const r: *@This() = @ptrCast(@alignCast(ctx));
+                switch (ev.*) {
+                    .prefilled => r.prefilled_events += 1,
+                    .tokens => |toks| r.token_events += toks.len,
+                    else => {},
+                }
+            }
+            fn backend(r: *@This()) lanes.backend.Backend {
+                r.table = r.target.batched().vtable.*;
+                r.table.prefill_step = null; // mirrors Drafted.backend() where fills() == false
+                r.table.many_rows = 8;
+                r.table.prefill = prefillOne;
+                r.table.prefill_many = prefillMany;
+                return .{ .ptr = &r.target, .vtable = &r.table, .first_before_draft = true };
+            }
+            fn self(ptr: *anyopaque) *@This() {
+                const t: *lanes.fake.Fake = @ptrCast(@alignCast(ptr));
+                return @fieldParentPtr("target", t);
+            }
+            fn prefillOne(ptr: *anyopaque, s: *lanes.Stream) anyerror!void {
+                const r = self(ptr);
+                r.solo_prefills += 1;
+                try r.target.backend().prefill(s);
+            }
+            fn prefillMany(ptr: *anyopaque, ss: []const *lanes.Stream) anyerror!bool {
+                const r = self(ptr);
+                r.many_calls += 1;
+                r.many_batch_len = ss.len;
+                return r.target.batched().vtable.prefill_many.?(ptr, ss);
+            }
+        };
+
+        var rec: MixedRec = .{};
+        defer rec.target.deinit();
+        var cfg = try lanes.Config.init(a, .{
+            .exact_width = 16,
+            .hidden_rows = true,
+            .mtp = true,
+            .speculate = true,
+            .drafts = 7,
+        }, 16, 7);
+        defer cfg.deinit(a);
+        var clock: lanes.fake.FixedClock = .{};
+        var core = lanes.Engine.init(a, &cfg, rec.backend(), clock.clock());
+        defer core.deinit();
+        var h = LaneHost.init(a, std.testing.io, &core, .{ .lanes = 8 });
+        defer {
+            ends.closeAll(&h);
+            h.stop();
+        }
+
+        const long_p = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+        const req_long: api.Request = .{ .prompt = &long_p, .max_tokens = 4 };
+        const req_short: api.Request = .{ .prompt = &.{ 3, 1, 4 }, .max_tokens = 4 };
+        const reqs = [_]*const api.Request{ &req_long, &req_short, &req_short, &req_short };
+        for (reqs, 0..) |rq, i| {
+            const job = try a.create(Job);
+            job.* = .{ .host = &h, .id = @intCast(i + 1), .request = rq, .sink = .{ .ctx = &rec, .event = MixedRec.onEvent }, .submitted = 1 };
+            try h.queued.append(a, job);
+        }
+
+        try std.testing.expect(many(&h));
+        // Long prompt launched solo (did NOT poison the batch); all 3 short prompts ran in ONE prefill_many!
+        try std.testing.expectEqual(@as(usize, 1), rec.solo_prefills);
+        try std.testing.expectEqual(@as(usize, 1), rec.many_calls);
+        try std.testing.expectEqual(@as(usize, 3), rec.many_batch_len);
+        try std.testing.expectEqual(@as(usize, 4), rec.prefilled_events);
+        try std.testing.expectEqual(@as(usize, 4), rec.token_events);
+        try std.testing.expectEqual(@as(u64, 12 + 3 + 3 + 3), h.load.prefill_compute);
+    }
+
+    // 2. When prefill_many returns false under V16.3, addEach fallback delivers each stream's prefilled + first token
+    // immediately BEFORE the next stream's prefill runs, with exact single-count load accounting!
+    {
+        const FallbackRec = struct {
+            prefilled_events: usize = 0,
+            token_events: usize = 0,
+            prefills: usize = 0,
+            tokens_seen_before_prefill: [3]usize = @splat(0),
+            target: lanes.fake.Fake = .{ .gpa = a },
+            table: lanes.backend.Backend.VTable = undefined,
+
+            fn onEvent(ctx: *anyopaque, _: api.Id, ev: *const api.Event) void {
+                const r: *@This() = @ptrCast(@alignCast(ctx));
+                switch (ev.*) {
+                    .prefilled => r.prefilled_events += 1,
+                    .tokens => |toks| r.token_events += toks.len,
+                    else => {},
+                }
+            }
+            fn backend(r: *@This()) lanes.backend.Backend {
+                r.table = r.target.batched().vtable.*;
+                r.table.prefill_step = null;
+                r.table.many_rows = 512;
+                r.table.prefill_many = refuseMany;
+                r.table.prefill = prefillOne;
+                return .{ .ptr = &r.target, .vtable = &r.table, .first_before_draft = true };
+            }
+            fn self(ptr: *anyopaque) *@This() {
+                const t: *lanes.fake.Fake = @ptrCast(@alignCast(ptr));
+                return @fieldParentPtr("target", t);
+            }
+            fn refuseMany(_: *anyopaque, _: []const *lanes.Stream) anyerror!bool {
+                return false;
+            }
+            fn prefillOne(ptr: *anyopaque, s: *lanes.Stream) anyerror!void {
+                const r = self(ptr);
+                if (r.prefills < r.tokens_seen_before_prefill.len) {
+                    r.tokens_seen_before_prefill[r.prefills] = r.token_events;
+                }
+                r.prefills += 1;
+                try r.target.backend().prefill(s);
+            }
+        };
+
+        var rec: FallbackRec = .{};
+        defer rec.target.deinit();
+        var cfg = try lanes.Config.init(a, .{
+            .exact_width = 16,
+            .hidden_rows = true,
+            .mtp = true,
+            .speculate = true,
+            .drafts = 7,
+        }, 16, 7);
+        defer cfg.deinit(a);
+        var clock: lanes.fake.FixedClock = .{};
+        var core = lanes.Engine.init(a, &cfg, rec.backend(), clock.clock());
+        defer core.deinit();
+        var h = LaneHost.init(a, std.testing.io, &core, .{ .lanes = 8 });
+        defer {
+            ends.closeAll(&h);
+            h.stop();
+        }
+
+        const r0: api.Request = .{ .prompt = &.{ 3, 1, 4 }, .max_tokens = 4 };
+        const r1: api.Request = .{ .prompt = &.{ 2, 7, 1, 8 }, .max_tokens = 4 };
+        const r2: api.Request = .{ .prompt = &.{ 5, 9, 2, 6, 5 }, .max_tokens = 4 };
+        for ([_]*const api.Request{ &r0, &r1, &r2 }, 0..) |rq, i| {
+            const job = try a.create(Job);
+            job.* = .{ .host = &h, .id = @intCast(i + 1), .request = rq, .sink = .{ .ctx = &rec, .event = FallbackRec.onEvent }, .submitted = 1 };
+            try h.queued.append(a, job);
+        }
+
+        try std.testing.expect(many(&h));
+        try std.testing.expectEqual(@as(usize, 3), rec.prefills);
+        // Immediate streaming delivery: 0 tokens before #0, 1 token before #1, 2 tokens before #2!
+        try std.testing.expectEqual(@as(usize, 0), rec.tokens_seen_before_prefill[0]);
+        try std.testing.expectEqual(@as(usize, 1), rec.tokens_seen_before_prefill[1]);
+        try std.testing.expectEqual(@as(usize, 2), rec.tokens_seen_before_prefill[2]);
+        // Exact single delivery & single load credit (3 + 4 + 5 = 12).
+        try std.testing.expectEqual(@as(usize, 3), rec.prefilled_events);
+        try std.testing.expectEqual(@as(usize, 3), rec.token_events);
+        try std.testing.expectEqual(@as(u64, 12), h.load.prefill_compute);
+    }
+}
+
+test "V16.3 prompt_cache Store: batched short prompts with marks resume cleanly without snapshot storm while solo Warm KV keeps snapshotting" {
+    const a = std.testing.allocator;
+    const api = @import("engine_api.zig");
+    const env = @import("sys").env;
+    const ends = @import("lane_host_end.zig");
+    const pc = @import("prompt_cache.zig");
+
+    _ = env.setenv(v163_prefill_many_env, "1", 1);
+    defer _ = env.unsetenv(v163_prefill_many_env);
+
+    const CacheRec = struct {
+        solo_prefills: usize = 0,
+        many_calls: usize = 0,
+        many_batch_len: usize = 0,
+        marks_seen_in_many: usize = 0,
+        prefilled_cached_sum: u64 = 0,
+        prefilled_events: usize = 0,
+        token_events: usize = 0,
+        target: lanes.fake.Fake = .{ .gpa = a },
+        table: lanes.backend.Backend.VTable = undefined,
+
+        fn onEvent(ctx: *anyopaque, _: api.Id, ev: *const api.Event) void {
+            const r: *@This() = @ptrCast(@alignCast(ctx));
+            switch (ev.*) {
+                .prefilled => |cached| {
+                    r.prefilled_events += 1;
+                    r.prefilled_cached_sum += cached;
+                },
+                .tokens => |toks| r.token_events += toks.len,
+                else => {},
+            }
+        }
+        fn snapshots(r: *@This()) pc.Snapshots {
+            return .{ .ptr = &r.target, .vtable = &.{ .bytes = snapBytes, .save = snapSave, .restore = snapRestore, .drop = snapDrop } };
+        }
+        fn snapBytes(_: *anyopaque, at: u32) u64 {
+            return @as(u64, at) * @sizeOf(u32) + 64;
+        }
+        fn snapSave(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!pc.Saved {
+            const t: *lanes.fake.Fake = @ptrCast(@alignCast(ptr));
+            const s: *lanes.Stream = @ptrCast(@alignCast(owner.?));
+            return t.save(s, at);
+        }
+        fn snapRestore(_: *anyopaque, _: ?*anyopaque, _: pc.Saved) anyerror!void {}
+        fn snapDrop(ptr: *anyopaque, saved: pc.Saved) void {
+            const t: *lanes.fake.Fake = @ptrCast(@alignCast(ptr));
+            t.drop(saved);
+        }
+        fn backend(r: *@This()) lanes.backend.Backend {
+            r.table = r.target.batched().vtable.*;
+            r.table.prefill_step = null; // mirrors Drafted.backend() (!fills())
+            r.table.many_rows = 512;
+            r.table.prefill = prefillOne;
+            r.table.prefill_many = prefillMany;
+            return .{ .ptr = &r.target, .vtable = &r.table, .first_before_draft = true };
+        }
+        fn self(ptr: *anyopaque) *@This() {
+            const t: *lanes.fake.Fake = @ptrCast(@alignCast(ptr));
+            return @fieldParentPtr("target", t);
+        }
+        fn prefillOne(ptr: *anyopaque, s: *lanes.Stream) anyerror!void {
+            const r = self(ptr);
+            r.solo_prefills += 1;
+            // Solo path restores s.reuse.saved and invokes s.reuse.hook at every mark via Fake.grow.
+            try r.target.backend().prefill(s);
+        }
+        fn prefillMany(ptr: *anyopaque, ss: []const *lanes.Stream) anyerror!bool {
+            const r = self(ptr);
+            if (ss.len < 2) return false;
+            r.many_calls += 1;
+            r.many_batch_len = ss.len;
+            // Mirrors cuda_lanes.zig V16.3: batched pass restores s.reuse.saved without writing mark snapshots,
+            // and clears non-owning s.reuse.marks only on success (preserving marks if the batch falls back).
+            var saved_marks: [8][]const u32 = undefined;
+            for (ss, 0..) |s, i| {
+                saved_marks[i] = s.reuse.marks;
+                if (s.reuse.marks.len != 0) r.marks_seen_in_many += 1;
+                s.reuse.marks = &.{};
+            }
+            const ok = r.target.batched().vtable.prefill_many.?(ptr, ss) catch |err| {
+                for (ss, 0..) |s, i| s.reuse.marks = saved_marks[i];
+                return err;
+            };
+            if (!ok) {
+                for (ss, 0..) |s, i| s.reuse.marks = saved_marks[i];
+            }
+            return ok;
+        }
+    };
+
+    var rec: CacheRec = .{};
+    defer rec.target.deinit();
+    var store = pc.Store.init(a, rec.snapshots(), .{ .lookahead = 1, .min_prompt = 0 }, 1 << 20);
+    defer store.deinit();
+    var cfg = try lanes.Config.init(a, .{
+        .exact_width = 16,
+        .hidden_rows = true,
+        .mtp = true,
+        .speculate = true,
+        .drafts = 7,
+    }, 16, 7);
+    defer cfg.deinit(a);
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(a, &cfg, rec.backend(), clock.clock());
+    defer core.deinit();
+    var h = LaneHost.init(a, std.testing.io, &core, .{ .lanes = 8 });
+    h.cache = &store;
+    h.advertiseCache(&store);
+    defer {
+        ends.closeAll(&h);
+        h.stop();
+    }
+
+    // 1. Solo Stream #1 (or Voice Warm KV Turn 1): saves prompt-cache prefix at history mark 5.
+    const p1 = [_]u32{ 10, 20, 30, 40, 50, 60, 70, 80 };
+    const req1: api.Request = .{ .prompt = &p1, .history_len = 5, .max_tokens = 4 };
+    const j1 = try a.create(Job);
+    j1.* = .{ .host = &h, .id = 1, .request = &req1, .sink = .{ .ctx = &rec, .event = CacheRec.onEvent }, .submitted = 1 };
+    try h.queued.append(a, j1);
+    try std.testing.expect(!batches(&h));
+    try std.testing.expect(h.admitOne());
+    try std.testing.expectEqual(@as(usize, 1), rec.solo_prefills);
+    try std.testing.expectEqual(@as(usize, 0), rec.many_calls);
+    try std.testing.expectEqual(@as(u64, 1), store.counts.kept);
+    try std.testing.expectEqual(@as(u32, 0), store.entries.items[0].borrowers);
+
+    // 2. Concurrent burst of 3 short prompts sharing prefix [10..60] with marks=[8]:
+    // enters ONE batched prefill_many, restores cached=5, settles borrowers=0, zero snapshot storm!
+    const pb0 = [_]u32{ 10, 20, 30, 40, 50, 60, 71, 81, 91, 101 };
+    const pb1 = [_]u32{ 10, 20, 30, 40, 50, 60, 72, 82, 92, 102 };
+    const pb2 = [_]u32{ 10, 20, 30, 40, 50, 60, 73, 83, 93, 103 };
+    const rb0: api.Request = .{ .prompt = &pb0, .history_len = 8, .max_tokens = 4 };
+    const rb1: api.Request = .{ .prompt = &pb1, .history_len = 8, .max_tokens = 4 };
+    const rb2: api.Request = .{ .prompt = &pb2, .history_len = 8, .max_tokens = 4 };
+    for ([_]*const api.Request{ &rb0, &rb1, &rb2 }, 0..) |rq, i| {
+        const job = try a.create(Job);
+        job.* = .{ .host = &h, .id = @intCast(i + 2), .request = rq, .sink = .{ .ctx = &rec, .event = CacheRec.onEvent }, .submitted = 2 };
+        try h.queued.append(a, job);
+    }
+    try std.testing.expect(batches(&h));
+    try std.testing.expect(h.admitOne());
+    try std.testing.expectEqual(@as(usize, 1), rec.many_calls);
+    try std.testing.expectEqual(@as(usize, 3), rec.many_batch_len);
+    try std.testing.expectEqual(@as(usize, 3), rec.marks_seen_in_many);
+    try std.testing.expectEqual(@as(u64, 15), rec.prefilled_cached_sum); // 0 (solo) + 3 * 5 (batched resumed)
+    try std.testing.expectEqual(@as(u64, 1), store.counts.kept); // ZERO snapshot storm!
+    try std.testing.expectEqual(@as(u64, 3), store.counts.hits);
+    for (store.entries.items) |entry| try std.testing.expectEqual(@as(u32, 0), entry.borrowers);
+    for (h.admitted.items) |job| try std.testing.expect(std.meta.eql(job.cache_promise, .{}));
+
+    // 3. Solo Turn 3 (Voice Warm KV follow-up): stays on solo path, restores cached=5, AND saves mark 10!
+    const p3 = [_]u32{ 10, 20, 30, 40, 50, 60, 79, 89, 99, 109, 119, 129 };
+    const req3: api.Request = .{ .prompt = &p3, .history_len = 10, .max_tokens = 4 };
+    const j3 = try a.create(Job);
+    j3.* = .{ .host = &h, .id = 5, .request = &req3, .sink = .{ .ctx = &rec, .event = CacheRec.onEvent }, .submitted = 3 };
+    try h.queued.append(a, j3);
+    try std.testing.expect(!batches(&h));
+    try std.testing.expect(h.admitOne());
+    try std.testing.expectEqual(@as(usize, 2), rec.solo_prefills);
+    try std.testing.expectEqual(@as(usize, 1), rec.many_calls);
+    try std.testing.expectEqual(@as(u64, 20), rec.prefilled_cached_sum); // +5 restored on Turn 3
+    try std.testing.expectEqual(@as(u64, 2), store.counts.kept); // Solo Warm KV snapshot saved!
+    try std.testing.expectEqual(@as(u64, 4), store.counts.hits);
+    for (store.entries.items) |entry| try std.testing.expectEqual(@as(u32, 0), entry.borrowers);
 }

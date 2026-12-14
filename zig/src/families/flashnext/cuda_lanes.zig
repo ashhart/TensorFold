@@ -19,10 +19,11 @@ const be = lanes.backend;
 const ring = 1024;
 const round_streams = 64; // Streams a round takes at most (a round with more live streams takes them in turns).
 
-/// V15-C1 / V16.1 / V16.2: Batched multi-lane prompt intake (`prefill_many`, gated by `TF_THOR_V15_PREFILL_MANY=1`, `TF_THOR_V161_PREFILL_MANY=1`, or `TF_THOR_V162_PREFILL_MANY=1`, default OFF).
+/// V15-C1 / V16.1 / V16.2 / V16.3: Batched multi-lane prompt intake (`prefill_many`, gated by V15/V16.1/V16.2/V16.3 env flags, default OFF).
 pub const prefill_many_env = "TF_THOR_V15_PREFILL_MANY";
 pub const v161_prefill_many_env = "TF_THOR_V161_PREFILL_MANY";
 pub const v162_prefill_many_env = "TF_THOR_V162_PREFILL_MANY";
+pub const v163_prefill_many_env = "TF_THOR_V163_PREFILL_MANY";
 pub const prefill_many_rows: u32 = @intCast(prompt.batch.att_rows);
 /// V15.1: Zero-gap C64 lane lifecycle (`TF_THOR_V151_C64_ZERO_GAP=1`, default OFF, 100% bit-exact).
 pub const v151_c64_zero_gap_env = kvl.v151_c64_zero_gap_env;
@@ -42,12 +43,20 @@ pub fn v162PrefillManyEnabledFor(v: ?[]const u8) bool {
     return v161PrefillManyEnabledFor(v);
 }
 
+pub fn v163PrefillManyEnabledFor(v: ?[]const u8) bool {
+    return v161PrefillManyEnabledFor(v);
+}
+
 pub fn prefillManyActiveFor(v15_v: ?[]const u8, v161_v: ?[]const u8) bool {
     return v161PrefillManyEnabledFor(v161_v) or prefillManyEnabledFor(v15_v);
 }
 
 pub fn prefillManyActiveAllFor(v15_v: ?[]const u8, v161_v: ?[]const u8, v162_v: ?[]const u8) bool {
     return v162PrefillManyEnabledFor(v162_v) or prefillManyActiveFor(v15_v, v161_v);
+}
+
+pub fn prefillManyActiveV163For(v15_v: ?[]const u8, v161_v: ?[]const u8, v162_v: ?[]const u8, v163_v: ?[]const u8) bool {
+    return v163PrefillManyEnabledFor(v163_v) or prefillManyActiveAllFor(v15_v, v161_v, v162_v);
 }
 
 /// V16.2 (`TF_THOR_V162_PREFILL_MANY=1`): serves post-L39 HC4 rows directly from `head.prefill_streams`
@@ -89,11 +98,59 @@ fn v162PrefillManyEnabled() bool {
     return v162PrefillManyEnabledFor(v);
 }
 
+fn v163PrefillManyEnabled() bool {
+    const v = if (std.c.getenv(v163_prefill_many_env)) |p| std.mem.span(p) else null;
+    return v163PrefillManyEnabledFor(v);
+}
+
+fn v162OrV163PrefillManyEnabled() bool {
+    return v162PrefillManyEnabled() or v163PrefillManyEnabled();
+}
+
 fn prefillManyEnabled() bool {
     const v15 = if (std.c.getenv(prefill_many_env)) |p| std.mem.span(p) else null;
     const v161 = if (std.c.getenv(v161_prefill_many_env)) |p| std.mem.span(p) else null;
     const v162 = if (std.c.getenv(v162_prefill_many_env)) |p| std.mem.span(p) else null;
-    return prefillManyActiveAllFor(v15, v161, v162);
+    const v163 = if (std.c.getenv(v163_prefill_many_env)) |p| std.mem.span(p) else null;
+    return prefillManyActiveV163For(v15, v161, v162, v163);
+}
+
+pub const PrefillManyPrecheckSpec = struct {
+    prompt_len: usize,
+    max_new: usize,
+    has_images: bool = false,
+    has_marks: bool = false,
+    has_saved: bool = false,
+    reuse_at: usize = 0,
+};
+
+/// Pure pre-open gate for `prefillManyFn` (host-testable without GPU):
+/// - Default / V15 / V16.1 / V16.2 (`v163_many == false`): rejects any `has_marks` (exact V16.2 invariant).
+/// - V16.3 (`v163_many == true`): admits short batched prompts (`ss.len >= 2`) even when `has_marks` is set,
+///   checking `has_images == false`, estimated suffix `<= max_per_lane`, and total packed rows `<= max_total_rows`
+///   BEFORE opening any lane.
+pub fn prefillManyPrecheck(
+    specs: []const PrefillManyPrecheckSpec,
+    context: usize,
+    max_per_lane: usize,
+    max_total_rows: usize,
+    v163_many: bool,
+) bool {
+    if (specs.len < 2 or specs.len > round_streams) return false;
+    var est_total: usize = 0;
+    for (specs) |sp| {
+        if (sp.has_images) return false;
+        if (!v163_many and sp.has_marks) return false;
+        if (sp.prompt_len == 0 or sp.prompt_len + sp.max_new > context) return false;
+        if (v163_many) {
+            const est_at: usize = if (sp.has_saved and sp.reuse_at > 0 and sp.reuse_at < sp.prompt_len) sp.reuse_at else 0;
+            const est_rows: usize = sp.prompt_len - est_at;
+            if (est_rows == 0 or est_rows > max_per_lane) return false;
+            est_total += est_rows;
+            if (est_total > max_total_rows) return false;
+        }
+    }
+    return true;
 }
 
 pub const PrefillManySpec = struct {
@@ -331,6 +388,8 @@ pub fn Namespace(comptime Tri: type) type {
             lay: living.Layout = undefined,
             kv: kvl.State = .{},
             one_stream: bool = false,
+            prefill_many_ok: u64 = 0,
+            prefill_many_fallback: u64 = 0,
 
             pub fn tri(self: *Cuda) Tri {
                 return .{ .set = if (self.set) |*x| x else null, .own = &self.glue, .s = self.stream };
@@ -534,6 +593,11 @@ pub fn Namespace(comptime Tri: type) type {
             }
         };
         pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, captured: ?[]const u8, o: Options) !Loaded {
+            // Single-threaded engine boot: let standalone TF_THOR_V163_PREFILL_MANY=1 imply V16.2 downstream
+            // paths (grouped attn64, 512-row RecoverSsm GDN, batched DSpark16 absorb) without overriding explicit =0.
+            if (!@import("builtin").is_test and v163PrefillManyEnabled() and std.c.getenv(v162_prefill_many_env) == null) {
+                _ = @import("sys").env.setenv(v162_prefill_many_env, "1", 0);
+            }
             return @import("cuda_lanes_load.zig").open(@This(), gpa, io, ctx, dir, captured, o);
         }
 
@@ -597,11 +661,11 @@ pub fn Namespace(comptime Tri: type) type {
             return @ptrCast(@alignCast(ptr));
         }
 
-        /// V16.2: resolves post-L39 HC4 streams from `l.shared_hc4` (`head.prefill_streams`) when `prefillManyFn`
+        /// V16.2 / V16.3: resolves post-L39 HC4 streams from `l.shared_hc4` (`head.prefill_streams`) when `prefillManyFn`
         /// handled a suffix exceeding `d.rows_cap`, preserving exact `lane_taps.features` when OFF or cleared.
         fn featuresManyFn(ptr: *anyopaque, s: *lanes.Stream, layers: []const u32, start: u64, count: u32) anyerror!be.Features {
             var f = try lane_taps.features(ptr, s, layers, start, count);
-            if (v162PrefillManyEnabled() and @import("cuda_lanes_taps.zig").wants_hc4) {
+            if (v162OrV163PrefillManyEnabled() and @import("cuda_lanes_taps.zig").wants_hc4) {
                 const self = of(ptr);
                 const l = try self.lane(s);
                 if (resolveSharedHc4(l.shared_hc4, start, count, @intCast(weights.wide * 2))) |norm| {
@@ -619,29 +683,61 @@ pub fn Namespace(comptime Tri: type) type {
             return error.Yielded;
         }
 
-        /// V15-C1: Batched multi-lane prompt intake (`TF_THOR_V15_PREFILL_MANY=1`).
-        /// Prefills `ss` in ONE multi-lane forward pass (plus batched MTP head prefill when drafting),
-        /// rolling back every opened lane cleanly and returning `false` on any ineligible/unsupported case.
+        fn notePrefillManyFallback(self: *Cuda, v163_many: bool, reason: []const u8, count: usize) bool {
+            if (v163_many) {
+                self.prefill_many_fallback += 1;
+                if (!@import("builtin").is_test) {
+                    std.log.info("v163 prefillMany fallback #{d}: {s} ({d} lanes)", .{ self.prefill_many_fallback, reason, count });
+                }
+            }
+            return false;
+        }
+
+        /// V15-C1 / V16.1 / V16.2 / V16.3: Batched multi-lane prompt intake (`prefill_many`).
+        /// Prefills `ss` in ONE multi-lane forward pass (restoring every stream's `s.reuse.saved` prefix via `self.open`,
+        /// plus batched MTP head prefill when drafting), rolling back every opened lane cleanly and returning `false`
+        /// on any ineligible/unsupported case. Under V16.3 (`TF_THOR_V163_PREFILL_MANY=1`), short batched prompts with
+        /// `s.reuse.marks.len != 0` skip intermediate snapshot storms while solo `ss.len == 1` keeps full snapshotting.
         fn prefillManyFn(ptr: *anyopaque, ss: []const *lanes.Stream) anyerror!bool {
             const self = of(ptr);
-            if (self.ranks != null or ss.len < 2 or ss.len > round_streams) return false;
+            const v163_many = v163PrefillManyEnabled();
+            const v162_many = v162PrefillManyEnabled() or v163_many;
+            if (self.ranks != null or ss.len < 2 or ss.len > round_streams) return notePrefillManyFallback(self, v163_many, "ranks_or_count", ss.len);
             const n = ss.len;
             const logits_cap_rows = self.logits.len / (weights.vocab * 2);
-            if (n > logits_cap_rows) return false;
+            if (n > logits_cap_rows) return notePrefillManyFallback(self, v163_many, "logits_cap", n);
+
+            const taps_mod = @import("cuda_batch_taps.zig");
+            const taps_on = taps_mod.on();
+            const lanes_taps_mod = @import("cuda_lanes_taps.zig");
+            const max_per_lane = @min(prompt.batch.att_rows, if (taps_on) lanes_taps_mod.maxPrefillRows() else prompt.batch.att_rows);
 
             // Pre-open gate: reject ineligible streams before opening any lane (zero state mutation on fallback).
             const existing = self.lanes.count();
+            var pre_specs: [round_streams]PrefillManyPrecheckSpec = undefined;
+            var marks_skipped: usize = 0;
             for (ss, 0..) |s, i| {
-                if (s.isCancelled() or s.yields()) return false;
-                if (s.images.len != 0 or s.reuse.marks.len != 0) return false;
+                if (s.isCancelled() or s.yields()) return notePrefillManyFallback(self, v163_many, "cancelled_or_yield", n);
                 const ids = s.prompt();
-                if (ids.len == 0 or ids.len + s.max_new > self.context) return false;
-                if (self.lanes.contains(s)) return false;
-                for (ss[0..i]) |prev| if (prev == s) return false;
-                if (self.kv.waits(ids.len + s.max_new, existing + i)) return false;
+                if (self.lanes.contains(s)) return notePrefillManyFallback(self, v163_many, "already_open", n);
+                for (ss[0..i]) |prev| if (prev == s) return notePrefillManyFallback(self, v163_many, "duplicate", n);
+                if (!v163_many and self.kv.waits(ids.len + s.max_new, existing + i)) return false;
+                if (s.reuse.marks.len != 0) marks_skipped += 1;
+                pre_specs[i] = .{
+                    .prompt_len = ids.len,
+                    .max_new = s.max_new,
+                    .has_images = s.images.len != 0,
+                    .has_marks = s.reuse.marks.len != 0,
+                    .has_saved = s.reuse.saved != null,
+                    .reuse_at = s.reuse.at,
+                };
+            }
+            if (!prefillManyPrecheck(pre_specs[0..n], self.context, max_per_lane, self.engine.chunk, v163_many)) {
+                return notePrefillManyFallback(self, v163_many, "precheck", n);
             }
 
-            // Open all lanes atomically; any error rolls back only the lanes opened in this call.
+            // Open all lanes atomically (each `self.open(s)` restores `s.reuse.saved` prefix state into `l.seq` & `l.draft`
+            // via `snaps.resumeKept`, setting `l.filled = kept.at` and `s.cached = kept.at`); any error rolls back cleanly.
             var opened: usize = 0;
             errdefer for (ss[0..opened]) |rs| releaseFn(ptr, rs);
             for (ss) |s| {
@@ -655,7 +751,7 @@ pub fn Namespace(comptime Tri: type) type {
             for (ss, 0..) |s, i| {
                 const l = self.lanes.getPtr(s) orelse {
                     for (ss[0..opened]) |rs| releaseFn(ptr, rs);
-                    return false;
+                    return notePrefillManyFallback(self, v163_many, "lane_missing", n);
                 };
                 lane_ptrs[i] = l;
                 const dr = if (l.draft) |*d| d else null;
@@ -673,11 +769,6 @@ pub fn Namespace(comptime Tri: type) type {
                 };
             }
 
-            const taps_mod = @import("cuda_batch_taps.zig");
-            const taps_on = taps_mod.on();
-            const lanes_taps_mod = @import("cuda_lanes_taps.zig");
-            const v162_many = v162PrefillManyEnabled();
-            const max_per_lane = @min(prompt.batch.att_rows, if (taps_on) lanes_taps_mod.maxPrefillRows() else prompt.batch.att_rows);
             const plan = planPrefillMany(
                 specs[0..n],
                 max_per_lane,
@@ -686,11 +777,11 @@ pub fn Namespace(comptime Tri: type) type {
                 requireInlineHc4For(taps_on, lanes_taps_mod.wants_hc4, v162_many),
             ) orelse {
                 for (ss[0..opened]) |rs| releaseFn(ptr, rs);
-                return false;
+                return notePrefillManyFallback(self, v163_many, "plan", n);
             };
 
             const e = self.engine;
-            if (plan.shared_stream_rows > 0) self.clearSharedHc4All();
+            if (plan.shared_stream_rows > 0 or v163_many) self.clearSharedHc4All();
             const ps_base: u64 = if (plan.shared_stream_rows > 0)
                 try @import("cuda_mtp_load.zig").ensurePrefillStreams(self.head.?, e.driver, @max(e.chunk, plan.shared_stream_rows))
             else
@@ -804,11 +895,28 @@ pub fn Namespace(comptime Tri: type) type {
             }
 
             try e.complete();
+            var resumed_lanes: usize = 0;
             for (0..n) |i| {
                 const l = lane_ptrs[i];
                 try cuda.memory.download(e.driver, self.logits.ptr + i * weights.vocab * 2, std.mem.sliceAsBytes(l.seq.logits)[0 .. weights.vocab * 2]);
+                if (plan.items[i].at > 0) resumed_lanes += 1;
                 l.seq.fed = ss[i].prompt().len;
                 l.filled = null;
+                // Under V16.3, short batched prompts skip intermediate snapshot storms (job.marks still owns the slice).
+                if (v163_many) ss[i].reuse.marks = &.{};
+            }
+            if (v163_many) {
+                self.prefill_many_ok += 1;
+                if (!@import("builtin").is_test) {
+                    std.log.info("v163 prefillMany executed #{d}: {d} lanes, {d} rows ({d} shared_hc4, {d} resumed, {d} marks_skipped)", .{
+                        self.prefill_many_ok,
+                        n,
+                        plan.total_rows,
+                        plan.shared_stream_rows,
+                        resumed_lanes,
+                        marks_skipped,
+                    });
+                }
             }
             return true;
         }
@@ -1008,6 +1116,7 @@ pub fn Namespace(comptime Tri: type) type {
             _ = env.unsetenv(prefill_many_env);
             _ = env.unsetenv(v161_prefill_many_env);
             _ = env.unsetenv(v162_prefill_many_env);
+            _ = env.unsetenv(v163_prefill_many_env);
             const off_b = self.backend();
             try std.testing.expect(off_b.vtable.prefill_many == null);
             try std.testing.expectEqual(@as(u32, 0), off_b.vtable.many_rows);
@@ -1050,6 +1159,74 @@ pub fn Namespace(comptime Tri: type) type {
             const v162_rank_b = self.backend();
             try std.testing.expect(v162_rank_b.vtable.prefill_many == null);
             try std.testing.expectEqual(@as(u32, 0), v162_rank_b.vtable.many_rows);
+
+            // Standalone TF_THOR_V163_PREFILL_MANY=1 activates prefill_many + featuresManyFn while keeping TP=2 OFF.
+            self.ranks = null;
+            _ = env.unsetenv(v162_prefill_many_env);
+            _ = env.setenv(v163_prefill_many_env, "1", 1);
+            defer _ = env.unsetenv(v163_prefill_many_env);
+            const v163_b = self.backend();
+            try std.testing.expect(v163_b.vtable.prefill_many != null);
+            try std.testing.expectEqual(prefill_many_rows, v163_b.vtable.many_rows);
+            try std.testing.expect(v163_b.vtable.features == featuresManyFn);
+            self.ranks = @ptrFromInt(0x1000);
+            const v163_rank_b = self.backend();
+            try std.testing.expect(v163_rank_b.vtable.prefill_many == null);
+            try std.testing.expectEqual(@as(u32, 0), v163_rank_b.vtable.many_rows);
+        }
+
+        test "V16.3 prefillManyPrecheck & planPrefillMany admit short prompts with reuse.marks and mixed resumed offsets" {
+            const t = std.testing;
+            try t.expect(!v163PrefillManyEnabledFor(null));
+            try t.expect(!v163PrefillManyEnabledFor("0"));
+            try t.expect(v163PrefillManyEnabledFor("1"));
+            try t.expect(v163PrefillManyEnabledFor("true"));
+            try t.expect(v163PrefillManyEnabledFor("ON"));
+            try t.expect(!prefillManyActiveV163For(null, null, null, null));
+            try t.expect(prefillManyActiveV163For(null, null, null, "1"));
+
+            // Reproduce exact V16.2 C32/C64 bounce: 31/63 resumed streams with reuse.marks.len >= 1!
+            var c31: [31]PrefillManyPrecheckSpec = undefined;
+            for (&c31) |*sp| {
+                sp.* = .{ .prompt_len = 60, .max_new = 128, .has_images = false, .has_marks = true, .has_saved = true, .reuse_at = 15 };
+            }
+            // V16.2 (v163_many=false) rejects marks (100% legacy invariant).
+            try t.expect(!prefillManyPrecheck(&c31, 4096, 512, 16384, false));
+            // V16.3 (v163_many=true) admits all 31 streams (31 x 45 = 1,395 <= 16,384)!
+            try t.expect(prefillManyPrecheck(&c31, 4096, 512, 16384, true));
+
+            // Full C63 burst with marks + mixed fresh/resumed streams also passes precheck and packs cleanly.
+            var c63: [63]PrefillManyPrecheckSpec = undefined;
+            var c63_plan_specs: [63]PrefillManySpec = undefined;
+            for (&c63, &c63_plan_specs, 0..) |*pre, *sp, i| {
+                const fresh = (i % 7 == 0);
+                const at: usize = if (fresh) 0 else 15;
+                pre.* = .{ .prompt_len = 60, .max_new = 128, .has_marks = true, .has_saved = !fresh, .reuse_at = at };
+                sp.* = .{ .prompt_len = 60, .filled = at, .seq_fed = at, .seq_cap = 512, .draft = true, .draft_len = at, .draft_cap = 512, .draft_rows_cap = 32 };
+            }
+            try t.expect(!prefillManyPrecheck(&c63, 4096, 512, 16384, false));
+            try t.expect(prefillManyPrecheck(&c63, 4096, 512, 16384, true));
+            const p63 = planPrefillMany(&c63_plan_specs, 512, 16384, 64, requireInlineHc4For(true, true, true)).?;
+            try t.expectEqual(@as(usize, 63), p63.count);
+            try t.expectEqual(@as(usize, 0), p63.items[0].at);
+            try t.expectEqual(@as(usize, 60), p63.items[0].rows);
+            try t.expectEqual(@as(usize, 15), p63.items[1].at);
+            try t.expectEqual(@as(usize, 45), p63.items[1].rows);
+            try t.expectEqual(p63.total_rows, p63.shared_stream_rows);
+
+            // Solo ss.len == 1 is NEVER batched (solo Warm KV keeps 100% full prompt-cache snapshotting!).
+            try t.expect(!prefillManyPrecheck(c31[0..1], 4096, 512, 16384, true));
+
+            // Images, huge suffixes (>512), and total rows > chunk are rejected before opening any lane.
+            var bad_img = c31[0..2].*;
+            bad_img[1].has_images = true;
+            try t.expect(!prefillManyPrecheck(&bad_img, 4096, 512, 16384, true));
+
+            var bad_suffix = c31[0..2].*;
+            bad_suffix[1] = .{ .prompt_len = 600, .max_new = 64, .has_marks = true, .has_saved = true, .reuse_at = 15 };
+            try t.expect(!prefillManyPrecheck(&bad_suffix, 4096, 512, 16384, true));
+
+            try t.expect(!prefillManyPrecheck(&c31, 4096, 512, 1000, true)); // 31*45=1395 > 1000
         }
 
         test "a bad TF_FLASHNEXT_CHUNK, _CHUNK_SOLO or TF_FLASHNEXT_LOAD_THREADS is refused at load before the loader takes a stream, a module or a buffer" {

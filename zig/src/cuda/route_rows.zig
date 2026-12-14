@@ -34,6 +34,38 @@ pub const v13_env = "TF_THOR_V13";
 pub const v13_route_plan_env = "TF_THOR_V13_ROUTE_PLAN";
 pub const v13_plan_max_experts: usize = 520;
 pub const v13_plan_max_slots: usize = 12;
+/// V16.3-L2a: minimum row count for 1-2 CTA `route_topk_tc` and `wide`/`wide288` router tiles (default 64 = exact V16.2).
+/// Setting e.g. `TF_THOR_V163_ROUTE_MIN_M=512` routes `[64, 512)` to 20-SM `tf_route_logits` (`many_fn`, `grid=((M+15)/16, 9)`) + `tf_route_topk_w32`.
+pub const v163_route_min_m_env = "TF_THOR_V163_ROUTE_MIN_M";
+pub const default_route_min_m: u32 = 64;
+
+pub const LogitsKernel = enum { few, many, wide, wide288 };
+pub const RouteDispatch = enum { route_topk_tc, logits_and_topk };
+
+/// Parse `TF_THOR_V163_ROUTE_MIN_M` (u32, default 64 = exact V16.2; clamped `>= 64` so small-M `< 64` never enters tc/wide).
+pub fn routeMinMFrom(v: ?[]const u8) u32 {
+    const s = v orelse return default_route_min_m;
+    const n = std.fmt.parseInt(u32, s, 10) catch return default_route_min_m;
+    return @max(default_route_min_m, n);
+}
+
+/// Pure dispatch decision for `logitsTopk`: skips 1-2 CTA `route_topk_tc` when `rows < route_min_m`.
+pub fn chooseRouteDispatch(has_tc: bool, route_min_m: u32, rows: usize, d: usize, experts: usize, top_k: usize) RouteDispatch {
+    if (has_tc and rows >= route_min_m and d % 64 == 0 and experts <= 256 and top_k <= 8) {
+        return .route_topk_tc;
+    }
+    return .logits_and_topk;
+}
+
+/// Pure kernel selection for `logits`: routes `[17, route_min_m)` to 20-SM `many` (`tf_route_logits`) instead of 1-4 CTA `wide288`/`wide`.
+pub fn chooseLogitsKernel(has_wide288: bool, route_min_m: u32, rows: usize, e: usize) LogitsKernel {
+    if (rows <= 16) return .few;
+    if (rows >= route_min_m) {
+        if (e > 64 and e <= 288 and has_wide288) return .wide288;
+        return .wide;
+    }
+    return .many;
+}
 
 /// V13 Track F4 fused Route+Quant+Plan toggle: on under `TF_THOR_V13_ROUTE_PLAN=1` or `TF_THOR_V13=1` unless `=0`.
 pub fn routePlanV13WantedFor(plan_v: ?[]const u8, master_v: ?[]const u8) bool {
@@ -71,6 +103,7 @@ pub const RouteRows = struct {
     plan_scatter_v13_fn: ?Function = null,
     tma_encode: ?Encode = null,
     sms: usize = 20,
+    route_min_m: u32 = default_route_min_m,
 
     pub fn load(d: *const Driver) !RouteRows {
         if (!kernels.available) return error.BuiltWithoutKernels;
@@ -138,6 +171,7 @@ pub const RouteRows = struct {
             .plan_scatter_v13_fn = plan_scatter_v13_fn,
             .tma_encode = tma_encode,
             .sms = sms,
+            .route_min_m = routeMinMFrom(if (std.c.getenv(v163_route_min_m_env)) |v| std.mem.span(v) else null),
         };
         try r.few_fn.allowDynamicShared(few_shared);
         try r.wide_fn.allowDynamicShared(wide_shared);
@@ -293,22 +327,21 @@ pub const RouteRows = struct {
         if (d % 16 != 0 or x_ld % 8 != 0 or x % 16 != 0 or w % 16 != 0) return error.RowShape;
         if (experts > most_experts or top_k == 0 or top_k > most_picks or top_k > experts or slots < top_k + @intFromBool(shared)) return error.RowShape;
         if (rows == 0) return;
-        if (g.route_topk_tc_fn) |ftc| {
-            if (rows >= 64 and d % 64 == 0 and experts <= 256 and top_k <= 8) {
-                var a: launch_.Args = .{};
-                a.add(x);
-                a.add(@as(i32, @intCast(x_ld)));
-                a.add(w);
-                a.add(picks);
-                a.add(wts);
-                for ([_]usize{ rows, d, experts, top_k, slots, @intFromBool(shared) }) |v| a.add(@as(i32, @intCast(v)));
-                try launch_.launch(ftc, .{
-                    .grid = .{ .x = @intCast((rows + 127) / 128), .y = 1, .z = 1 },
-                    .block = .{ .x = tc_route_threads },
-                    .shared = tc_route_shared,
-                }, s, &a);
-                return;
-            }
+        if (chooseRouteDispatch(g.route_topk_tc_fn != null, g.route_min_m, rows, d, experts, top_k) == .route_topk_tc) {
+            const ftc = g.route_topk_tc_fn.?;
+            var a: launch_.Args = .{};
+            a.add(x);
+            a.add(@as(i32, @intCast(x_ld)));
+            a.add(w);
+            a.add(picks);
+            a.add(wts);
+            for ([_]usize{ rows, d, experts, top_k, slots, @intFromBool(shared) }) |v| a.add(@as(i32, @intCast(v)));
+            try launch_.launch(ftc, .{
+                .grid = .{ .x = @intCast((rows + 127) / 128), .y = 1, .z = 1 },
+                .block = .{ .x = tc_route_threads },
+                .shared = tc_route_shared,
+            }, s, &a);
+            return;
         }
         try g.logits(s, x, x_ld, w, l_scratch, rows, d, need);
         try g.topk(s, l_scratch, need, experts, top_k, picks, wts, slots, rows, shared);
@@ -324,20 +357,15 @@ pub const RouteRows = struct {
         a.add(w);
         a.add(out);
         for ([_]usize{ rows, d, e }) |v| a.add(@as(i32, @intCast(v)));
-        // up to 16 rows, deeper staging (the same sums: the router rows' reads set the time)
-        const few = rows <= 16;
-        if (rows >= 64) {
-            if (e > 64 and e <= 288) {
-                if (g.wide288_fn) |w288| {
-                    try launch_.launch(w288, .{ .grid = .{ .x = @intCast((e + 287) / 288), .y = @intCast((rows + 63) / 64), .z = 1 }, .block = .{ .x = 288 }, .shared = wide288_shared }, s, &a);
-                    return;
-                }
-            }
+        switch (chooseLogitsKernel(g.wide288_fn != null, g.route_min_m, rows, e)) {
+            .wide288 => try launch_.launch(g.wide288_fn.?, .{ .grid = .{ .x = @intCast((e + 287) / 288), .y = @intCast((rows + 63) / 64), .z = 1 }, .block = .{ .x = 288 }, .shared = wide288_shared }, s, &a),
             // 128 rows and 64 experts a block (the same sums); x walks the expert blocks: a row tile's run together
-            try launch_.launch(g.wide_fn, .{ .grid = .{ .x = @intCast((e + 63) / 64), .y = @intCast((rows + 127) / 128), .z = 1 }, .block = .{ .x = 256 }, .shared = wide_shared }, s, &a);
-            return;
+            .wide => try launch_.launch(g.wide_fn, .{ .grid = .{ .x = @intCast((e + 63) / 64), .y = @intCast((rows + 127) / 128), .z = 1 }, .block = .{ .x = 256 }, .shared = wide_shared }, s, &a),
+            // up to 16 rows, deeper staging (the same sums: the router rows' reads set the time)
+            .few => try launch_.launch(g.few_fn, .{ .grid = .{ .x = @intCast((rows + 15) / 16), .y = @intCast((e + 31) / 32), .z = 1 }, .block = .{ .x = 128 }, .shared = few_shared }, s, &a),
+            // 16 rows x 32 experts per CTA: grid=((rows+15)/16, (e+31)/32) = 36..288 CTAs saturating all 20 SMs for M in [64, 512)
+            .many => try launch_.launch(g.logits_fn, .{ .grid = .{ .x = @intCast((rows + 15) / 16), .y = @intCast((e + 31) / 32), .z = 1 }, .block = .{ .x = 128 }, .shared = many_shared }, s, &a),
         }
-        try launch_.launch(if (few) g.few_fn else g.logits_fn, .{ .grid = .{ .x = @intCast((rows + 15) / 16), .y = @intCast((e + 31) / 32), .z = 1 }, .block = .{ .x = 128 }, .shared = if (few) few_shared else many_shared }, s, &a);
     }
 
     /// Each row's top_k of its first `experts` logits into picks and weights [rows, slots]; `shared`: slot top_k too.
@@ -391,4 +419,55 @@ test "the top-k scratch holds a 512-expert router's ten picks" {
         const nblk = (rows * 9 + 1023) / 1024;
         try std.testing.expect(ntiles <= nblk);
     }
+}
+
+test "V16.3-L2a TF_THOR_V163_ROUTE_MIN_M 20-SM router dispatch and default-OFF V16.2 invariance" {
+    const t = std.testing;
+    // Env parser: unset/invalid/sub-64 all default/clamp to 64 (100% V16.2 invariant).
+    try t.expectEqual(@as(u32, 64), routeMinMFrom(null));
+    try t.expectEqual(@as(u32, 64), routeMinMFrom("64"));
+    try t.expectEqual(@as(u32, 64), routeMinMFrom("0"));
+    try t.expectEqual(@as(u32, 64), routeMinMFrom("32"));
+    try t.expectEqual(@as(u32, 64), routeMinMFrom("bogus"));
+    try t.expectEqual(@as(u32, 512), routeMinMFrom("512"));
+
+    // Default V16.2 behavior (route_min_m = 64): rows < 64 use few/many; rows >= 64 use route_topk_tc (or wide288/wide).
+    const dflt = routeMinMFrom(null);
+    try t.expectEqual(RouteDispatch.logits_and_topk, chooseRouteDispatch(true, dflt, 1, 2048, 256, 8));
+    try t.expectEqual(RouteDispatch.logits_and_topk, chooseRouteDispatch(true, dflt, 63, 2048, 256, 8));
+    try t.expectEqual(RouteDispatch.route_topk_tc, chooseRouteDispatch(true, dflt, 64, 2048, 256, 8));
+    try t.expectEqual(RouteDispatch.route_topk_tc, chooseRouteDispatch(true, dflt, 256, 2048, 256, 8));
+    try t.expectEqual(LogitsKernel.few, chooseLogitsKernel(true, dflt, 16, 257));
+    try t.expectEqual(LogitsKernel.many, chooseLogitsKernel(true, dflt, 17, 257));
+    try t.expectEqual(LogitsKernel.many, chooseLogitsKernel(true, dflt, 63, 257));
+    try t.expectEqual(LogitsKernel.wide288, chooseLogitsKernel(true, dflt, 64, 257));
+    try t.expectEqual(LogitsKernel.wide, chooseLogitsKernel(false, dflt, 64, 257));
+    try t.expectEqual(LogitsKernel.wide, chooseLogitsKernel(true, dflt, 64, 513));
+
+    // V16.3-L2a active (TF_THOR_V163_ROUTE_MIN_M=512): rows in [64, 512) bypass 1-2 CTA route_topk_tc AND 1-4 CTA wide288,
+    // taking 20-SM `many` (`tf_route_logits`, grid=((M+15)/16, 9) = 36..288 CTAs) + `tf_route_topk_w32`!
+    const v163 = routeMinMFrom("512");
+    for ([_]usize{ 1, 8, 16 }) |m| {
+        try t.expectEqual(RouteDispatch.logits_and_topk, chooseRouteDispatch(true, v163, m, 2048, 256, 8));
+        try t.expectEqual(LogitsKernel.few, chooseLogitsKernel(true, v163, m, 257));
+    }
+    for ([_]usize{ 17, 63, 64, 96, 128, 192, 256, 384, 511 }) |m| {
+        try t.expectEqual(RouteDispatch.logits_and_topk, chooseRouteDispatch(true, v163, m, 2048, 256, 8));
+        try t.expectEqual(LogitsKernel.many, chooseLogitsKernel(true, v163, m, 257));
+        if (m >= 64) {
+            const grid_x = (m + 15) / 16;
+            const grid_y = (257 + 31) / 32;
+            try t.expectEqual(@as(usize, 9), grid_y);
+            try t.expect(grid_x * grid_y >= 36); // saturates all 20 Thor SMs
+        }
+    }
+    // At M >= 512, fused tcgen05 route_topk_tc resumes cleanly (and wide288/wide if tc disabled).
+    for ([_]usize{ 512, 1024, 4096 }) |m| {
+        try t.expectEqual(RouteDispatch.route_topk_tc, chooseRouteDispatch(true, v163, m, 2048, 256, 8));
+        try t.expectEqual(LogitsKernel.wide288, chooseLogitsKernel(true, v163, m, 257));
+    }
+    // `many_shared` = 26,112 B fits 8 CTAs/SM on Thor (227 KiB SMEM) with zero dynamic opt-in required (<= 48 KiB).
+    try t.expectEqual(@as(u32, 26112), many_shared);
+    try t.expect(many_shared <= 48 * 1024);
+    try t.expect(8 * (many_shared + 1024) <= 227 * 1024);
 }

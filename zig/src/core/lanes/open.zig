@@ -37,11 +37,12 @@ fn addNoted(e: *Engine, s: *Stream, hook: ?be.Committed, done: ?*bool) !void {
 /// How a stream's first drafts are sized: the depth rule, or the head's whole reach under node probabilities.
 pub const Reach = enum { rule, head };
 
-/// Streams a backend prefills in one pass at most (default OFF preserves 16; TF_THOR_V15_PREFILL_MANY=1 or TF_THOR_V161_PREFILL_MANY=1 unlocks 64).
+/// Streams a backend prefills in one pass at most (default OFF preserves 16; V15/V16.1/V16.3 unlocks 64).
 pub const max_together = 16;
 pub const max_together_v15 = 64;
 pub const v15_prefill_many_env = "TF_THOR_V15_PREFILL_MANY";
 pub const v161_prefill_many_env = "TF_THOR_V161_PREFILL_MANY";
+pub const v163_prefill_many_env = "TF_THOR_V163_PREFILL_MANY";
 
 pub fn v15PrefillManyEnabledFor(v: ?[]const u8) bool {
     const s = v orelse return false;
@@ -51,6 +52,10 @@ pub fn v15PrefillManyEnabledFor(v: ?[]const u8) bool {
 pub fn v161PrefillManyEnabledFor(v: ?[]const u8) bool {
     const s = v orelse return false;
     return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
+}
+
+pub fn v163PrefillManyEnabledFor(v: ?[]const u8) bool {
+    return v161PrefillManyEnabledFor(v);
 }
 
 pub fn v15PrefillManyEnabled() bool {
@@ -63,8 +68,17 @@ pub fn v161PrefillManyEnabled() bool {
     return v161PrefillManyEnabledFor(v);
 }
 
+pub fn v163PrefillManyEnabled() bool {
+    const v = if (std.c.getenv(v163_prefill_many_env)) |p| std.mem.span(p) else null;
+    return v163PrefillManyEnabledFor(v);
+}
+
 pub fn prefillManyPolicyEnabledFor(v15_v: ?[]const u8, v161_v: ?[]const u8) bool {
     return v161PrefillManyEnabledFor(v161_v) or v15PrefillManyEnabledFor(v15_v);
+}
+
+pub fn prefillManyPolicyAllFor(v15_v: ?[]const u8, v161_v: ?[]const u8, v163_v: ?[]const u8) bool {
+    return v163PrefillManyEnabledFor(v163_v) or prefillManyPolicyEnabledFor(v15_v, v161_v);
 }
 
 pub fn maxTogetherFor(many_enabled: bool) usize {
@@ -72,12 +86,12 @@ pub fn maxTogetherFor(many_enabled: bool) usize {
 }
 
 pub fn maxTogether() usize {
-    return maxTogetherFor(v161PrefillManyEnabled() or v15PrefillManyEnabled());
+    return maxTogetherFor(v163PrefillManyEnabled() or v161PrefillManyEnabled() or v15PrefillManyEnabled());
 }
 
 /// `add` for several streams, in one pass when the backend takes them; `errs[i]`: its error; `done[i]`: its prompt ran.
 /// `done_or_opts` accepts either `[]bool` (legacy callers) or `.{ .done = []bool, .committed = ?be.Committed }` so hosts
-/// can deliver committed first tokens immediately before batched initial drafting runs under `TF_THOR_V161_PREFILL_MANY=1`.
+/// can deliver committed first tokens immediately before batched initial drafting runs under V16.1/V16.3.
 pub fn addStreams(e: *Engine, ss: []const *Stream, errs: []?anyerror, done_or_opts: anytype) void {
     const T = @TypeOf(done_or_opts);
     switch (@typeInfo(T)) {
@@ -87,23 +101,29 @@ pub fn addStreams(e: *Engine, ss: []const *Stream, errs: []?anyerror, done_or_op
 }
 
 pub fn addStreamsCommitted(e: *Engine, ss: []const *Stream, errs: []?anyerror, done: []bool, hook: ?be.Committed) void {
-    addStreamsWith(e, ss, errs, done, hook, v161PrefillManyEnabled());
+    const v163_many = v163PrefillManyEnabled();
+    addStreamsWithPolicy(e, ss, errs, done, hook, v161PrefillManyEnabled() or v163_many, v163_many);
 }
 
 pub fn addStreamsWith(e: *Engine, ss: []const *Stream, errs: []?anyerror, done: []bool, hook: ?be.Committed, v161_many: bool) void {
+    addStreamsWithPolicy(e, ss, errs, done, hook, v161_many, false);
+}
+
+pub fn addStreamsWithPolicy(e: *Engine, ss: []const *Stream, errs: []?anyerror, done: []bool, hook: ?be.Committed, v161_many: bool, v163_many: bool) void {
     for (errs) |*x| x.* = null;
     for (done) |*d| d.* = false;
-    const many = e.backend.vtable.prefill_many orelse return addEach(e, ss, errs, done);
-    if (ss.len < 2 or ss.len > maxTogetherFor(v161_many or v15PrefillManyEnabled())) return addEach(e, ss, errs, done);
+    const fallback_hook: ?be.Committed = if (v163_many) hook else null;
+    const many = e.backend.vtable.prefill_many orelse return addEach(e, ss, errs, done, fallback_hook);
+    if (ss.len < 2 or ss.len > maxTogetherFor(v163_many or v161_many or v15PrefillManyEnabled())) return addEach(e, ss, errs, done, fallback_hook);
     _ = e.arena.reset(.retain_capacity);
     for (ss) |s| trail.event(e, &.{ f("ev", str("add")), f("stream", str(s.id)) }) catch {};
     const together = many(e.backend.ptr, ss) catch |err| blk: { // one stream's refusal is its own: each goes alone
         std.log.warn("{d} prompts together: {s}; each goes alone", .{ ss.len, @errorName(err) });
         break :blk false;
     };
-    if (!together) return addEach(e, ss, errs, done);
+    if (!together) return addEach(e, ss, errs, done, fallback_hook);
     for (done) |*d| d.* = true;
-    if (!v161_many) {
+    if (!v161_many and !v163_many) {
         for (ss, errs) |s, *x| opened(e, s) catch |err| { // a stream cancelled in the pass gets no first token
             x.* = err;
         };
@@ -114,9 +134,14 @@ pub fn addStreamsWith(e: *Engine, ss: []const *Stream, errs: []?anyerror, done: 
 
 /// Pure helper for `batchable` (host-testable across default OFF and V15/V16.1 ON).
 pub fn batchableFor(many_rows: u32, s: *const Stream, many_enabled: bool) bool {
+    return batchableForPolicy(many_rows, s, many_enabled, false);
+}
+
+/// Pure helper for `batchable` with explicit `allow_marks` (V16.3 allows short prompts with prompt-cache marks).
+pub fn batchableForPolicy(many_rows: u32, s: *const Stream, many_enabled: bool, allow_marks: bool) bool {
     if (many_rows == 0 or s.images.len != 0) return false;
     if (!many_enabled) return s.prompt_len <= many_rows and s.reuse.saved == null;
-    if (s.reuse.marks.len != 0) return false;
+    if (!allow_marks and s.reuse.marks.len != 0) return false;
     if (s.reuse.saved != null) {
         return s.prompt_len > s.reuse.at and s.prompt_len - s.reuse.at <= many_rows;
     }
@@ -124,15 +149,21 @@ pub fn batchableFor(many_rows: u32, s: *const Stream, many_enabled: bool) bool {
 }
 
 /// Whether `s` may join a batched prompt pass beside chunked fills: short, text only, nothing kept to resume from
-/// (or under TF_THOR_V15_PREFILL_MANY=1 / TF_THOR_V161_PREFILL_MANY=1, a resumed suffix of <= many_rows tokens with no marks).
+/// (under V15/V16.1: resumed suffix <= many_rows with no marks; under V16.3: short suffix <= many_rows even with marks).
 pub fn batchable(e: *const Engine, s: *const Stream) bool {
-    return batchableFor(e.backend.vtable.many_rows, s, v161PrefillManyEnabled() or v15PrefillManyEnabled());
+    const v163 = v163PrefillManyEnabled();
+    return batchableForPolicy(e.backend.vtable.many_rows, s, v163 or v161PrefillManyEnabled() or v15PrefillManyEnabled(), v163);
 }
 
-fn addEach(e: *Engine, ss: []const *Stream, errs: []?anyerror, done: []bool) void {
-    for (ss, errs, done) |s, *x, *d| addNoted(e, s, null, d) catch |err| {
-        x.* = err;
-    };
+fn addEach(e: *Engine, ss: []const *Stream, errs: []?anyerror, done: []bool, hook: ?be.Committed) void {
+    for (ss, errs, done) |s, *x, *d| {
+        const early_hook = !s.promptOnly() and e.backend.first_before_draft and e.cfg.family_mtp and s.drafts;
+        addNoted(e, s, hook, d) catch |err| {
+            x.* = err;
+            continue;
+        };
+        if (hook) |h| if (!early_hook) h.call(h.ptr);
+    }
 }
 
 /// V16.1 batched post-prefill open: commit every first token, immediately invoke the delivery hook,
@@ -681,5 +712,181 @@ test "V16.1 addStreams batches draftIn into 1 call, delivers first tokens before
         try std.testing.expect(done[0] and done[1]);
         e.discard(&s0);
         e.discard(&s1);
+    }
+}
+
+test "V16.3 TF_THOR_V163_PREFILL_MANY policy allows short prompts with reuse.marks while keeping default OFF invariant" {
+    try std.testing.expect(!v163PrefillManyEnabledFor(null));
+    try std.testing.expect(!v163PrefillManyEnabledFor("0"));
+    try std.testing.expect(!v163PrefillManyEnabledFor("false"));
+    try std.testing.expect(v163PrefillManyEnabledFor("1"));
+    try std.testing.expect(v163PrefillManyEnabledFor("true"));
+    try std.testing.expect(v163PrefillManyEnabledFor("ON"));
+
+    try std.testing.expect(!prefillManyPolicyAllFor(null, null, null));
+    try std.testing.expect(!prefillManyPolicyAllFor("0", "0", "0"));
+    try std.testing.expect(prefillManyPolicyAllFor(null, null, "1"));
+
+    var saved_token: u8 = 0;
+    const marks = [_]u32{ 15, 59 };
+    const img = [_]sm.Image{.{ .pixels = &.{}, .gh = 1, .gw = 1, .at = 0, .tokens = 1 }};
+    var s: Stream = undefined;
+    s.images = &.{};
+    s.prompt_len = 60;
+    s.reuse = .{ .saved = &saved_token, .at = 15, .marks = &marks };
+
+    // Default OFF and V15/V16.1 (allow_marks=false) reject non-empty reuse.marks (100% V16.2 invariant).
+    try std.testing.expect(!batchableForPolicy(512, &s, false, false));
+    try std.testing.expect(!batchableForPolicy(512, &s, true, false));
+    // V16.3 (allow_marks=true) admits short resumed suffix (45 <= 512) even with reuse.marks.len >= 1!
+    try std.testing.expect(batchableForPolicy(512, &s, true, true));
+
+    // Fresh short prompt with fork/tail marks also admitted under V16.3, rejected when > many_rows.
+    s.reuse = .{ .saved = null, .at = 0, .marks = &marks };
+    try std.testing.expect(batchableForPolicy(512, &s, true, true));
+    s.prompt_len = 513;
+    try std.testing.expect(!batchableForPolicy(512, &s, true, true));
+
+    // Resumed suffix > many_rows rejected even under V16.3.
+    s.prompt_len = 2048 + 513;
+    s.reuse = .{ .saved = &saved_token, .at = 2048, .marks = &marks };
+    try std.testing.expect(!batchableForPolicy(512, &s, true, true));
+
+    // Images always rejected even under V16.3.
+    s.prompt_len = 60;
+    s.reuse = .{ .saved = null, .at = 0, .marks = &marks };
+    s.images = &img;
+    try std.testing.expect(!batchableForPolicy(512, &s, true, true));
+}
+
+test "V16.3 addEach fallback delivers hook immediately per stream before next prefill while default OFF keeps hook null" {
+    const a = std.testing.allocator;
+    const Config = @import("config.zig").Config;
+    const fake = @import("fake.zig");
+
+    const Probe = struct {
+        target: fake.Fake = .{ .gpa = a },
+        table: be.Backend.VTable = undefined,
+        prefills: usize = 0,
+        hooks: usize = 0,
+        hooks_seen_at_prefill: [4]usize = @splat(0),
+        hooks_seen_at_draft: [4]usize = @splat(0),
+        drafts: usize = 0,
+
+        fn backend(p: *@This()) be.Backend {
+            p.table = p.target.batched().vtable.*;
+            p.table.prefill_many = refuseMany;
+            p.table.prefill = prefillOne;
+            p.table.draft = draftOne;
+            return .{ .ptr = &p.target, .vtable = &p.table, .first_before_draft = true };
+        }
+        fn self(ptr: *anyopaque) *@This() {
+            const t: *fake.Fake = @ptrCast(@alignCast(ptr));
+            return @fieldParentPtr("target", t);
+        }
+        fn refuseMany(_: *anyopaque, _: []const *Stream) anyerror!bool {
+            return false;
+        }
+        fn prefillOne(ptr: *anyopaque, s: *Stream) anyerror!void {
+            const p = self(ptr);
+            if (p.prefills < p.hooks_seen_at_prefill.len) p.hooks_seen_at_prefill[p.prefills] = p.hooks;
+            p.prefills += 1;
+            try p.target.backend().prefill(s);
+        }
+        fn draftOne(ptr: *anyopaque, reqs: []const be.DraftRequest) anyerror!void {
+            const p = self(ptr);
+            if (p.drafts < p.hooks_seen_at_draft.len) p.hooks_seen_at_draft[p.drafts] = p.hooks;
+            p.drafts += 1;
+            try p.target.backend().draft(reqs);
+        }
+        fn onHook(ptr: *anyopaque) void {
+            const p: *@This() = @ptrCast(@alignCast(ptr));
+            p.hooks += 1;
+        }
+    };
+
+    const p0 = [_]u32{ 3, 1, 4 };
+    const p1 = [_]u32{ 2, 7, 1, 8 };
+    const p2 = [_]u32{ 5, 9, 2, 6 };
+    const prompts = [_][]const u32{ &p0, &p1, &p2 };
+
+    // 1. V16.3 ON (v163_many=true): when prefill_many returns false, addEach fires hook immediately per stream
+    // BEFORE its own draftIn AND BEFORE the next stream's prefill runs!
+    {
+        var probe: Probe = .{};
+        defer probe.target.deinit();
+        var cfg = try Config.init(a, .{
+            .exact_width = 16,
+            .hidden_rows = true,
+            .mtp = true,
+            .speculate = true,
+            .drafts = 7,
+        }, 16, 7);
+        defer cfg.deinit(a);
+        var clock: fake.FixedClock = .{};
+        var e = Engine.init(a, &cfg, probe.backend(), clock.clock());
+        defer e.deinit();
+
+        var streams: [3]Stream = undefined;
+        var ptrs: [3]*Stream = undefined;
+        for (&streams, &ptrs, prompts, 0..) |*s, *sp, pr, i| {
+            // Mix drafting (0, 2) and plain (1) to verify both early_hook and post-addNoted delivery.
+            s.* = try Stream.init(a, .{ .id = "fb", .prompt = pr, .max_new = 4, .drafts = (i != 1) });
+            sp.* = s;
+        }
+        defer for (&streams) |*s| s.deinit(a);
+
+        var errs: [3]?anyerror = undefined;
+        var done: [3]bool = undefined;
+        addStreamsWithPolicy(&e, &ptrs, &errs, &done, .{ .ptr = &probe, .call = Probe.onHook }, true, true);
+
+        try std.testing.expectEqual(@as(usize, 3), probe.prefills);
+        try std.testing.expectEqual(@as(usize, 3), probe.hooks);
+        // Before stream 0 prefill: 0 hooks; before stream 1 prefill: 1 hook; before stream 2 prefill: 2 hooks!
+        try std.testing.expectEqual(@as(usize, 0), probe.hooks_seen_at_prefill[0]);
+        try std.testing.expectEqual(@as(usize, 1), probe.hooks_seen_at_prefill[1]);
+        try std.testing.expectEqual(@as(usize, 2), probe.hooks_seen_at_prefill[2]);
+        // Drafting streams 0 and 2 fired hook BEFORE their own draftIn (1 and 3 respectively)!
+        try std.testing.expectEqual(@as(usize, 2), probe.drafts);
+        try std.testing.expectEqual(@as(usize, 1), probe.hooks_seen_at_draft[0]);
+        try std.testing.expectEqual(@as(usize, 3), probe.hooks_seen_at_draft[1]);
+        for (errs, done, &streams) |err, d, *s| {
+            try std.testing.expect(err == null);
+            try std.testing.expect(d);
+            e.discard(s);
+        }
+    }
+
+    // 2. V16.3 OFF (v163_many=false): addEach keeps legacy null hook behavior (0 hooks fired on fallback).
+    {
+        var probe: Probe = .{};
+        defer probe.target.deinit();
+        var cfg = try Config.init(a, .{
+            .exact_width = 16,
+            .hidden_rows = true,
+            .mtp = true,
+            .speculate = true,
+            .drafts = 7,
+        }, 16, 7);
+        defer cfg.deinit(a);
+        var clock: fake.FixedClock = .{};
+        var e = Engine.init(a, &cfg, probe.backend(), clock.clock());
+        defer e.deinit();
+
+        var streams: [3]Stream = undefined;
+        var ptrs: [3]*Stream = undefined;
+        for (&streams, &ptrs, prompts) |*s, *sp, pr| {
+            s.* = try Stream.init(a, .{ .id = "leg", .prompt = pr, .max_new = 4, .drafts = true });
+            sp.* = s;
+        }
+        defer for (&streams) |*s| s.deinit(a);
+
+        var errs: [3]?anyerror = undefined;
+        var done: [3]bool = undefined;
+        addStreamsWithPolicy(&e, &ptrs, &errs, &done, .{ .ptr = &probe, .call = Probe.onHook }, true, false);
+
+        try std.testing.expectEqual(@as(usize, 3), probe.prefills);
+        try std.testing.expectEqual(@as(usize, 0), probe.hooks);
+        for (&streams) |*s| e.discard(s);
     }
 }
