@@ -9,7 +9,13 @@ const Draft = @import("runtime_model.zig").Model;
 pub const Proposer = struct { ptr: *anyopaque, call: *const fn (*anyopaque, u32, u32) anyerror!@import("dflash").selector.Tree };
 pub const Result = struct { tokens: []u32, rounds: usize, verified: usize, matched: usize, min_rows: u32 = 0, extended: u32 = 0, extension_landed: u32 = 0, tree_landed: u32 = 0 };
 /// What the context says follows `path` (the pending token first), at most `max` tokens; borrowed until the next call.
-pub const Extender = struct { ptr: *anyopaque, call: *const fn (*anyopaque, []const u32, u32) anyerror![]const u32 };
+pub const Extender = struct {
+    ptr: *anyopaque,
+    call: *const fn (*anyopaque, []const u32, u32) anyerror![]const u32,
+    /// True after `call` when the copy can carry the window alone; the draft sits the round out.
+    skip: ?*const fn (*anyopaque) bool = null,
+};
+
 pub const Generation = GenerationOf(Draft);
 /// Verify rounds over a drafter that provides taps, context state and proposals.
 pub fn GenerationOf(comptime D: type) type {
@@ -253,13 +259,21 @@ pub fn GenerationOf(comptime D: type) type {
             if (available == 0) return error.ContextFull;
             const offered: u32 = @intCast(@min(nodes, available - 1));
             const selection = if (fused) Draft.loneSelection(offered) else @import("dflash").selector.Options{ .nodes = offered };
-            var tree = if (g.proposer) |proposer| try proposer.call(proposer.ptr, pending, offered) else if (@hasDecl(D, "proposeOptions")) try g.draft.proposeOptions(pending, selection) else try g.draft.propose(pending, offered);
+            // A copy that can carry the window answers first; `skip` tells a sure hit.
+            var early: ?[]const u32 = null;
+            var skip_draft = false;
+            if (extend) |x| if (x.skip) |check| {
+                const width: u32 = @min(@as(u32, @intCast(@import("core").tree_round.max_rows - 1)), available - 1);
+                early = if (width > 0) try x.call(x.ptr, &.{pending}, width) else &.{};
+                skip_draft = check(x.ptr) and early.?.len > 0;
+            };
+            var tree = if (skip_draft) @import("dflash").selector.Tree{ .gpa = g.allocator, .tokens = &.{}, .parents = &.{}, .scores = &.{} } else if (g.proposer) |proposer| try proposer.call(proposer.ptr, pending, offered) else if (@hasDecl(D, "proposeOptions")) try g.draft.proposeOptions(pending, selection) else try g.draft.propose(pending, offered);
             defer tree.deinit();
             const drafted = try tree.verifyParents(g.allocator);
             defer g.allocator.free(drafted);
             // A copy shares the matching prefix and hangs below its last shared node.
             const room = @min(extra, @as(u32, @intCast(@import("core").tree_round.max_rows - drafted.len)), available - 1 - @as(u32, @intCast(tree.tokens.len)));
-            const copy: []const u32 = if (extend) |x| (if (room > 0) try x.call(x.ptr, &.{pending}, room + @as(u32, @intCast(tree.tokens.len))) else &.{}) else &.{};
+            const copy: []const u32 = if (extend) |x| (if (early) |got| got else if (room > 0) try x.call(x.ptr, &.{pending}, room + @as(u32, @intCast(tree.tokens.len))) else &.{}) else &.{};
             var last: i32 = 0;
             var shared: usize = 0;
             follow: for (copy) |token| {
