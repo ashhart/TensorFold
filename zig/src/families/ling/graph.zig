@@ -159,8 +159,14 @@ pub const Ops = struct {
     /// A TFQ6 matrix: a window reads the weights once, and each of its rows equals plain decode's.
     fn tfq(o: Ops, t: cuda.tfq6.DenseWeight, x: u64, ldx: usize, rows: usize, out: u64) !void {
         if (o.prompt and t.prefersA8()) return o.tfqA8(t, x, ldx, rows, out);
-        const split = if (o.prompt or rows > tfq_rows) 1 else cuda.tfq6.pickSplitK(t.n, t.k, 1);
-        return o.m.tq.matvecDecodeA16(o.s, a16(t), x, ldx, out, t.effN(), rows, split, false, false);
+        return o.tfqA16(t, x, ldx, rows, out, t.effN());
+    }
+
+    /// The A16 lanes of tfq into rows `ldo` apart.
+    fn tfqA16(o: Ops, t: cuda.tfq6.DenseWeight, x: u64, ldx: usize, rows: usize, out: u64, ldo: usize) !void {
+        const q = o.m.tq;
+        if (o.prompt or rows > tfq_rows) return q.matvecDecodeA16(o.s, a16(t), x, ldx, out, ldo, rows, 1, false, false);
+        return q.matvecDecodeA16Rows(o.s, a16(t), x, ldx, out, ldo, rows, 0, false, false);
     }
 
     /// An A8 pack's prompt rows rotated and rounded to int8, a scale per 128 columns, then the int8 tensor-core kernel.
@@ -196,6 +202,10 @@ pub const Ops = struct {
 
     /// A projection into columns col0 .. col0 + n of rows `stride` wide (bf16), through `tmp`.
     pub fn mmCols(o: Ops, w: Proj, x: u64, ldx: usize, rows: usize, tmp: u64, dst: u64, stride: usize, col0: usize) !void {
+        switch (w) { // decode rows of a TFQ6 matrix go straight into place, the same bytes the copy would leave
+            .tfq => |t| if (!o.prompt) return o.tfqA16(t, x, ldx, rows, dst + col0 * 2, stride),
+            else => {},
+        }
         const n = w.outputs();
         try o.mm(w, x, ldx, rows, tmp);
         try o.copy(tmp, n * 2, dst + col0 * 2, stride * 2, rows, n * 2);

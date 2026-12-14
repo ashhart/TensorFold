@@ -55,9 +55,15 @@ pub fn moe(o: Ops, b: *const state.Buffers, e: weights.Moe, g: *const graph.Grap
 fn tfq(o: Ops, b: *const state.Buffers, a8: cuda.tfq6.MoeLayer, rows: usize, slots: usize, top: usize, lim: f32) !void {
     var l = a8;
     l.prefers_a8 = a8.prefers_a8 and o.prompt;
-    if (o.prompt or rows > 16) return tfqRows(o, l, b.normed, b.pick, b.ey, rows, slots, top, lim);
-    const D: usize = l.dims;
-    for (0..rows) |r| try tfqRows(o, l, b.normed + r * D * 2, b.pick + r * slots * 4, b.ey + r * slots * D * 2, 1, slots, top, lim);
+    l.solo = !o.prompt and rows <= 16;
+    l.split_gu = true;
+    const grp = cuda.tfq6.moe_group;
+    if (l.solo and rows >= 2 and grp.fits(rows, @intCast(top))) {
+        const mode: cuda.tfq6_format.MoeActMode = if (lim > 0) .swiglu_clamp else .swiglu_plain;
+        const s: u32 = @intCast(slots);
+        return grp.launch(o.m.tq, o.s, l, b.normed, l.dims, b.pick, s, b.ey, s, rows, @intCast(top), mode, lim, 0, false, false, null);
+    }
+    return tfqRows(o, l, b.normed, b.pick, b.ey, rows, slots, top, lim);
 }
 
 fn tfqRows(o: Ops, l: cuda.tfq6.MoeLayer, x: u64, pick: u64, ey: u64, rows: usize, slots: usize, top: usize, lim: f32) !void {
