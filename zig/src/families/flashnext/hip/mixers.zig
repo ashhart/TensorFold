@@ -373,6 +373,7 @@ pub fn sparse(
     }
     const qg, const keys, const values, const idx = outs;
     if (try qsa_batch.trySparse(o, m, d, s, segs, layer, qg, keys, values, idx, rows, dev_pos, staged)) |res| return res;
+    if (try qsa_batch.trySparseExact(o, m, d, s, segs, qg, keys, values, idx, rows, dev_pos, staged)) |res| return res;
     const q32 = try o.arena.of(f32, rows * d.heads * hd);
     try o.qkRope(
         qg,

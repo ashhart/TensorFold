@@ -41,14 +41,7 @@ pub const narrows = hip.policy.narrows;
 /// Bytes of the pinned staging a forward's uploads and n-gram rows go through.
 const staging_bytes = 64 << 20;
 
-/// A round's shape: each stream's cache slot, rows, and tree mode; one graph serves every later round of it.
-pub const Key = struct {
-    count: u32 = 0,
-    slots: [forward.max_segs]u32 = @splat(0),
-    rows: [forward.max_segs]u8 = @splat(0),
-    tree: bool = false,
-    anchored: bool = false,
-};
+pub const Key = @import("graph_key.zig").Key;
 
 /// What a round's launches leave: the forward's rows, the logits and where the arena stands after them.
 pub const Done = struct { out: forward.Out, logits: hip.ops.Tensor, used: usize };
@@ -478,6 +471,9 @@ pub const Engine = struct {
             g.c.pooled = (g.pos + g.tokens.len) / e.cfg.index_ratio;
         };
         try @import("tail.zig").beforeRound(e);
+        if (!is_tree) if (e.anchor) |st| if (segs.len > anchor.eager_slot_cap and gdn.allSingle(segs) and st.anyPending(segs)) {
+            for (segs) |g| try e.flushPending(g.c);
+        };
         for (segs) |g| try g.c.prepareWrite(g.pos, g.tokens.len);
         e.host.used = 0;
         e.host.limit = e.host.staging.bytes.len;
@@ -560,15 +556,10 @@ fn body(ctx: Body) anyerror!Done {
 
 fn keyOf(e: *const Engine, segs: []const forward.Seg) !Key {
     if (segs.len > forward.max_segs) return error.TooManyStreams;
-    const is_tree = @import("tree.zig").anyTree(segs);
-    var k: Key = .{ .count = @intCast(segs.len), .tree = is_tree, .anchored = if (e.anchor) |st| !is_tree and (!gdn.allSingle(segs) or st.anyPending(segs)) else false };
-    for (segs, 0..) |g, i| {
-        // a graph names its slot's buffers: caches made elsewhere would have it use another stream's or freed memory
+    for (segs) |g| {
         if (g.c.layout.cap != e.o.capacity or !e.pool.holds(g.c)) return error.CachesNotPooled;
-        k.slots[i] = g.c.id;
-        k.rows[i] = @intCast(g.tokens.len);
     }
-    return k;
+    return @import("graph_key.zig").build(&e.weights.model, e.anchor, segs, @import("tree.zig").anyTree(segs));
 }
 
 fn nowNs(io: std.Io) i96 {

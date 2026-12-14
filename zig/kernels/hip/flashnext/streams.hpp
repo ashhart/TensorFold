@@ -378,4 +378,87 @@ tf_fn_ple_conv_batch_bf16(uint16_t* const* __restrict__ tails, const uint16_t* _
     }
 }
 
+
+// Batched multi-row anchored BF16 PLE shift + scatter + conv + single-row tail commit (0-ULP bit-exact).
+extern "C" __global__ void __launch_bounds__(256)
+tf_fn_ple_conv_anchor_batch_bf16(uint16_t* const* __restrict__ cins, uint16_t* const* __restrict__ tails,
+                                 const int* __restrict__ first, const int* __restrict__ count,
+                                 const int* __restrict__ dev_prev_n, const int* __restrict__ dev_prev_idx,
+                                 const uint16_t* __restrict__ cur, const float* __restrict__ weight,
+                                 const uint16_t* __restrict__ gated, const uint16_t* __restrict__ h,
+                                 uint16_t* __restrict__ out, int slots, int max_window, int width, int taps,
+                                 int dilation) {
+    const int si = blockIdx.y;
+    const int c8 = blockIdx.x * 256 + threadIdx.x;
+    const int w8 = width >> 3;
+    const int tail_rows = dilation * (taps - 1);
+    if (si >= slots || c8 >= w8 || tail_rows > 16) return;
+    const int c0 = c8 << 3;
+    const int cnt = count[si];
+    if (cnt <= 0) return;
+    uint16_t* const cin = cins[si];
+    uint16_t* const tail = tails[si];
+    const int row0 = first[si];
+
+    if (tail_rows > 0) {
+        const int prev_n = dev_prev_n[si];
+        if (prev_n <= 0) {
+            for (int t = 0; t < tail_rows; ++t) {
+                reinterpret_cast<PleU32x4*>(cin + static_cast<long long>(t) * width)[c8] =
+                    reinterpret_cast<const PleU32x4*>(tail + static_cast<long long>(t) * width)[c8];
+            }
+        } else {
+            const int* pidx = dev_prev_idx + static_cast<size_t>(si) * max_window;
+            for (int t = 0; t < tail_rows; ++t) {
+                const int at = prev_n - tail_rows + t;
+                const int src_row = at < 0 ? (tail_rows + at) : (tail_rows + pidx[at]);
+                reinterpret_cast<PleU32x4*>(cin + static_cast<long long>(t) * width)[c8] =
+                    reinterpret_cast<const PleU32x4*>(cin + static_cast<long long>(src_row) * width)[c8];
+            }
+        }
+    }
+
+    for (int lr = 0; lr < cnt; ++lr) {
+        const long long row_off = static_cast<long long>(row0 + lr) * width;
+        const PleU32x4 cur_v = reinterpret_cast<const PleU32x4*>(cur + row_off)[c8];
+        reinterpret_cast<PleU32x4*>(cin + static_cast<long long>(tail_rows + lr) * width)[c8] = cur_v;
+        float y[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+        for (int j = 0; j < taps; ++j) {
+            const PleU32x4 cv =
+                (j + 1 < taps)
+                    ? reinterpret_cast<const PleU32x4*>(cin + static_cast<long long>(lr + dilation * j) * width)[c8]
+                    : cur_v;
+#pragma unroll
+            for (int e = 0; e < 4; ++e) {
+                y[2 * e] = fmaf(weight[(c0 + 2 * e) * taps + j], bf16_to_float(static_cast<uint16_t>(cv[e] & 0xffffu)), y[2 * e]);
+                y[2 * e + 1] =
+                    fmaf(weight[(c0 + 2 * e + 1) * taps + j], bf16_to_float(static_cast<uint16_t>(cv[e] >> 16)), y[2 * e + 1]);
+            }
+        }
+        const PleU32x4 gv = reinterpret_cast<const PleU32x4*>(gated + row_off)[c8];
+        const PleU32x4 hv = reinterpret_cast<const PleU32x4*>(h + row_off)[c8];
+        PleU32x4 ov;
+#pragma unroll
+        for (int e = 0; e < 4; ++e) {
+            const float yb0 = rounded(y[2 * e], 2);
+            const float a0 = rounded(yb0 * rounded(sigmoid(yb0), 2), 2);
+            const float o0 = bf16_to_float(static_cast<uint16_t>(hv[e] & 0xffffu)) +
+                             rounded(bf16_to_float(static_cast<uint16_t>(gv[e] & 0xffffu)) + a0, 2);
+            const float yb1 = rounded(y[2 * e + 1], 2);
+            const float a1 = rounded(yb1 * rounded(sigmoid(yb1), 2), 2);
+            const float o1 = bf16_to_float(static_cast<uint16_t>(hv[e] >> 16)) +
+                             rounded(bf16_to_float(static_cast<uint16_t>(gv[e] >> 16)) + a1, 2);
+            ov[e] = static_cast<unsigned>(float_to_bf16(o0)) | (static_cast<unsigned>(float_to_bf16(o1)) << 16);
+        }
+        reinterpret_cast<PleU32x4*>(out + row_off)[c8] = ov;
+    }
+
+    if (cnt == 1 && tail_rows > 0) {
+        for (int t = 0; t < tail_rows; ++t) {
+            reinterpret_cast<PleU32x4*>(tail + static_cast<long long>(t) * width)[c8] =
+                reinterpret_cast<const PleU32x4*>(cin + static_cast<long long>(1 + t) * width)[c8];
+        }
+    }
+}
+
 }  // namespace
