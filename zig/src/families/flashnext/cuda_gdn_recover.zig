@@ -19,6 +19,7 @@ pub const v15_master_env = "TF_THOR_V15";
 pub const v16_opt_env = "TF_THOR_V16_RECOVER_OPT";
 pub const v161_recover_64reg_env = "TF_THOR_V161_RECOVER_64REG";
 pub const v163_recover_smem_env = "TF_THOR_V163_RECOVER_SMEM";
+pub const v164_recover_fast_env = "TF_THOR_V164_RECOVER_FAST";
 pub const capability: usize = 110;
 /// Optimal Thor commit cadence (4): balances GDN DRAM writes vs replay compute across C1..C64 while 100% bit-exact.
 pub const default_commit: u32 = 4;
@@ -149,6 +150,12 @@ pub fn v163RecoverSmemWanted(specific: ?[]const u8) bool {
     return isTrue(specific);
 }
 
+/// V16.4-L2a 48-reg / 62.5%-occupancy packed-half2 & clamp-free RecoverSSM (`TF_THOR_V164_RECOVER_FAST=1`).
+/// Strictly opt-in (default OFF -> 100% V16.3 invariant; keeps `_v163`, `_v161`, `_v16` untouched for 1-flag A/B).
+pub fn v164RecoverFastWanted(specific: ?[]const u8) bool {
+    return isTrue(specific);
+}
+
 /// Pure symbol priority selector for compact FP16/BF16 RecoverSSM chain kernels (`v161 > v16 > v15 > base`).
 pub fn chainSymbolFor(
     use_v161: bool,
@@ -179,6 +186,24 @@ pub fn chainSymbolForV163(
 ) [:0]const u8 {
     if (use_v163) return v163_sym;
     return chainSymbolFor(use_v161, use_v16, use_v15, v161_sym, v16_sym, v15_sym, base_sym);
+}
+
+/// Pure symbol priority selector including V16.4-L2a 48-reg packed-half2 / clamp-free (`v164 > v163 > v161 > v16 > v15 > base`).
+pub fn chainSymbolForV164(
+    use_v164: bool,
+    use_v163: bool,
+    use_v161: bool,
+    use_v16: bool,
+    use_v15: bool,
+    v164_sym: [:0]const u8,
+    v163_sym: [:0]const u8,
+    v161_sym: [:0]const u8,
+    v16_sym: [:0]const u8,
+    v15_sym: [:0]const u8,
+    base_sym: [:0]const u8,
+) [:0]const u8 {
+    if (use_v164) return v164_sym;
+    return chainSymbolForV163(use_v163, use_v161, use_v16, use_v15, v163_sym, v161_sym, v16_sym, v15_sym, base_sym);
 }
 
 /// Exact worst-case journal ring occupancy `np + n` across consecutive rounds of width <= `max_window_rows`
@@ -254,6 +279,7 @@ pub const RecoverSsm = struct {
     v16_opt: bool = false,
     v161_recover_64reg: bool = false,
     v163_recover_smem: bool = false,
+    v164_recover_fast: bool = false,
     lanes_front_keep_shift_dev_v16: ?cuda.Function = null,
     gdn_norm_v16: ?cuda.Function = null,
     store_above: u32,
@@ -269,8 +295,12 @@ pub const RecoverSsm = struct {
         const v16_opt = v16OptWanted(envSlice(v16_opt_env));
         const v161_64reg = v161Recover64RegWanted(envSlice(v161_recover_64reg_env));
         const v163_smem = v163RecoverSmemWanted(envSlice(v163_recover_smem_env));
+        const v164_fast = v164RecoverFastWanted(envSlice(v164_recover_fast_env));
         const loadOpt = struct {
-            fn get(m: cuda.Module, use_v163: bool, use_v161: bool, use_v16: bool, use_v15: bool, v163_sym: [:0]const u8, v161_sym: [:0]const u8, v16_sym: [:0]const u8, v15_sym: [:0]const u8, base_sym: [:0]const u8) ?cuda.Function {
+            fn get(m: cuda.Module, use_v164: bool, use_v163: bool, use_v161: bool, use_v16: bool, use_v15: bool, v164_sym: [:0]const u8, v163_sym: [:0]const u8, v161_sym: [:0]const u8, v16_sym: [:0]const u8, v15_sym: [:0]const u8, base_sym: [:0]const u8) ?cuda.Function {
+                if (use_v164) {
+                    if (m.function(v164_sym)) |f| return f else |_| {}
+                }
                 if (use_v163) {
                     if (m.function(v163_sym)) |f| return f else |_| {}
                 }
@@ -300,12 +330,12 @@ pub const RecoverSsm = struct {
             .batch_u32_set_dev = mod.function("tf_thor_batch_u32_set_dev") catch null,
             .batch_copy_u4_dev = mod.function("tf_thor_batch_copy_u4_dev") catch null,
             .batch_copy_bytes_dev = mod.function("tf_thor_batch_copy_bytes_dev") catch null,
-            .chain_f16 = loadOpt(mod, v163_smem, v161_64reg, v16_opt, v15_opt, "tf_thor_gdn_recover_chain_v32_f16_v163", "tf_thor_gdn_recover_chain_v32_f16_v161", "tf_thor_gdn_recover_chain_v32_f16_v16", "tf_thor_gdn_recover_chain_v32_f16_v15", "tf_thor_gdn_recover_chain_v32_f16"),
-            .lanes_chain_f16 = loadOpt(mod, v163_smem, v161_64reg, v16_opt, v15_opt, "tf_thor_gdn_recover_lanes_chain_v32_f16_v163", "tf_thor_gdn_recover_lanes_chain_v32_f16_v161", "tf_thor_gdn_recover_lanes_chain_v32_f16_v16", "tf_thor_gdn_recover_lanes_chain_v32_f16_v15", "tf_thor_gdn_recover_lanes_chain_v32_f16"),
-            .lanes_chain_dev_f16 = loadOpt(mod, v163_smem, v161_64reg, v16_opt, v15_opt, "tf_thor_gdn_recover_lanes_chain_dev_v32_f16_v163", "tf_thor_gdn_recover_lanes_chain_dev_v32_f16_v161", "tf_thor_gdn_recover_lanes_chain_dev_v32_f16_v16", "tf_thor_gdn_recover_lanes_chain_dev_v32_f16_v15", "tf_thor_gdn_recover_lanes_chain_dev_v32_f16"),
-            .chain_bf16 = loadOpt(mod, v163_smem, v161_64reg, v16_opt, v15_opt, "tf_thor_gdn_recover_chain_v32_bf16_v163", "tf_thor_gdn_recover_chain_v32_bf16_v161", "tf_thor_gdn_recover_chain_v32_bf16_v16", "tf_thor_gdn_recover_chain_v32_bf16_v15", "tf_thor_gdn_recover_chain_v32_bf16"),
-            .lanes_chain_bf16 = loadOpt(mod, v163_smem, v161_64reg, v16_opt, v15_opt, "tf_thor_gdn_recover_lanes_chain_v32_bf16_v163", "tf_thor_gdn_recover_lanes_chain_v32_bf16_v161", "tf_thor_gdn_recover_lanes_chain_v32_bf16_v16", "tf_thor_gdn_recover_lanes_chain_v32_bf16_v15", "tf_thor_gdn_recover_lanes_chain_v32_bf16"),
-            .lanes_chain_dev_bf16 = loadOpt(mod, v163_smem, v161_64reg, v16_opt, v15_opt, "tf_thor_gdn_recover_lanes_chain_dev_v32_bf16_v163", "tf_thor_gdn_recover_lanes_chain_dev_v32_bf16_v161", "tf_thor_gdn_recover_lanes_chain_dev_v32_bf16_v16", "tf_thor_gdn_recover_lanes_chain_dev_v32_bf16_v15", "tf_thor_gdn_recover_lanes_chain_dev_v32_bf16"),
+            .chain_f16 = loadOpt(mod, v164_fast, v163_smem, v161_64reg, v16_opt, v15_opt, "tf_thor_gdn_recover_chain_v32_f16_v164", "tf_thor_gdn_recover_chain_v32_f16_v163", "tf_thor_gdn_recover_chain_v32_f16_v161", "tf_thor_gdn_recover_chain_v32_f16_v16", "tf_thor_gdn_recover_chain_v32_f16_v15", "tf_thor_gdn_recover_chain_v32_f16"),
+            .lanes_chain_f16 = loadOpt(mod, v164_fast, v163_smem, v161_64reg, v16_opt, v15_opt, "tf_thor_gdn_recover_lanes_chain_v32_f16_v164", "tf_thor_gdn_recover_lanes_chain_v32_f16_v163", "tf_thor_gdn_recover_lanes_chain_v32_f16_v161", "tf_thor_gdn_recover_lanes_chain_v32_f16_v16", "tf_thor_gdn_recover_lanes_chain_v32_f16_v15", "tf_thor_gdn_recover_lanes_chain_v32_f16"),
+            .lanes_chain_dev_f16 = loadOpt(mod, v164_fast, v163_smem, v161_64reg, v16_opt, v15_opt, "tf_thor_gdn_recover_lanes_chain_dev_v32_f16_v164", "tf_thor_gdn_recover_lanes_chain_dev_v32_f16_v163", "tf_thor_gdn_recover_lanes_chain_dev_v32_f16_v161", "tf_thor_gdn_recover_lanes_chain_dev_v32_f16_v16", "tf_thor_gdn_recover_lanes_chain_dev_v32_f16_v15", "tf_thor_gdn_recover_lanes_chain_dev_v32_f16"),
+            .chain_bf16 = loadOpt(mod, v164_fast, v163_smem, v161_64reg, v16_opt, v15_opt, "tf_thor_gdn_recover_chain_v32_bf16_v164", "tf_thor_gdn_recover_chain_v32_bf16_v163", "tf_thor_gdn_recover_chain_v32_bf16_v161", "tf_thor_gdn_recover_chain_v32_bf16_v16", "tf_thor_gdn_recover_chain_v32_bf16_v15", "tf_thor_gdn_recover_chain_v32_bf16"),
+            .lanes_chain_bf16 = loadOpt(mod, v164_fast, v163_smem, v161_64reg, v16_opt, v15_opt, "tf_thor_gdn_recover_lanes_chain_v32_bf16_v164", "tf_thor_gdn_recover_lanes_chain_v32_bf16_v163", "tf_thor_gdn_recover_lanes_chain_v32_bf16_v161", "tf_thor_gdn_recover_lanes_chain_v32_bf16_v16", "tf_thor_gdn_recover_lanes_chain_v32_bf16_v15", "tf_thor_gdn_recover_lanes_chain_v32_bf16"),
+            .lanes_chain_dev_bf16 = loadOpt(mod, v164_fast, v163_smem, v161_64reg, v16_opt, v15_opt, "tf_thor_gdn_recover_lanes_chain_dev_v32_bf16_v164", "tf_thor_gdn_recover_lanes_chain_dev_v32_bf16_v163", "tf_thor_gdn_recover_lanes_chain_dev_v32_bf16_v161", "tf_thor_gdn_recover_lanes_chain_dev_v32_bf16_v16", "tf_thor_gdn_recover_lanes_chain_dev_v32_bf16_v15", "tf_thor_gdn_recover_lanes_chain_dev_v32_bf16"),
             .f32_to_f16 = mod.function("tf_thor_gdn_state_f32_to_f16") catch null,
             .f16_to_f32 = mod.function("tf_thor_gdn_state_f16_to_f32") catch null,
             .f32_to_bf16 = mod.function("tf_thor_gdn_state_f32_to_bf16") catch null,
@@ -313,9 +343,10 @@ pub const RecoverSsm = struct {
             .v16_opt = v16_opt,
             .v161_recover_64reg = v161_64reg,
             .v163_recover_smem = v163_smem,
+            .v164_recover_fast = v164_fast,
             .lanes_front_keep_shift_dev_v16 = if (v16_opt) (mod.function("tf_thor_gdn_lanes_front_keep_shift_dev_v32_v16") catch null) else null,
             .gdn_norm_v16 = if (v16_opt) (mod.function("tf_thor_gdn_norm_v32_v16") catch null) else null,
-            .store_above = commitFromEnvV16(envSlice(v15_store_above_env), envSlice(commit_env), v16_opt or v161_64reg or v163_smem),
+            .store_above = commitFromEnvV16(envSlice(v15_store_above_env), envSlice(commit_env), v16_opt or v161_64reg or v163_smem or v164_fast),
         };
     }
 
@@ -885,4 +916,40 @@ test "V16.3-L2c TF_THOR_V163_RECOVER_SMEM opt-in policy, _v163 symbol priority, 
             bank_group_hit[bg] = true;
         }
     }
+}
+
+test "V16.4-L2a TF_THOR_V164_RECOVER_FAST opt-in policy, _v164 symbol priority, STORE_ABOVE=2, and 10-CTA SMEM budget" {
+    const t = std.testing;
+    // Strict default-OFF invariance: unset/0/false keeps V16.3 and commit=4 default completely untouched.
+    try t.expect(!v164RecoverFastWanted(null));
+    try t.expect(!v164RecoverFastWanted("0"));
+    try t.expect(!v164RecoverFastWanted("false"));
+    try t.expect(v164RecoverFastWanted("1"));
+    try t.expect(v164RecoverFastWanted("true"));
+    try t.expect(v164RecoverFastWanted("on"));
+
+    // Symbol priority: v164 > v163 > v161 > v16 > v15 > base.
+    const s164 = "tf_thor_gdn_recover_lanes_chain_dev_v32_f16_v164";
+    const s163 = "tf_thor_gdn_recover_lanes_chain_dev_v32_f16_v163";
+    const s161 = "tf_thor_gdn_recover_lanes_chain_dev_v32_f16_v161";
+    const s16 = "tf_thor_gdn_recover_lanes_chain_dev_v32_f16_v16";
+    const s15 = "tf_thor_gdn_recover_lanes_chain_dev_v32_f16_v15";
+    const sbase = "tf_thor_gdn_recover_lanes_chain_dev_v32_f16";
+    try t.expectEqualStrings(sbase, chainSymbolForV164(false, false, false, false, false, s164, s163, s161, s16, s15, sbase));
+    try t.expectEqualStrings(s163, chainSymbolForV164(false, true, true, true, true, s164, s163, s161, s16, s15, sbase));
+    try t.expectEqualStrings(s164, chainSymbolForV164(true, false, false, false, false, s164, s163, s161, s16, s15, sbase));
+    try t.expectEqualStrings(s164, chainSymbolForV164(true, true, true, true, true, s164, s163, s161, s16, s15, sbase));
+
+    // STORE_ABOVE=2 default preserved when TF_THOR_V164_RECOVER_FAST=1 (standalone or combined); explicit override wins.
+    try t.expectEqual(@as(u32, 4), commitFromEnvV16(null, null, false));
+    try t.expectEqual(@as(u32, 2), commitFromEnvV16(null, null, v164RecoverFastWanted("1")));
+    try t.expectEqual(@as(u32, 6), commitFromEnvV16("6", null, v164RecoverFastWanted("1")));
+    try t.expect(journalWindowFitsNoFlush(2, 16));
+
+    // StageV164 = 512 (k) + 512 (q) + 64 (v) + 8 (gb) + 8 (pad) = 1104 B -> SmemV164 = 2208 B fits 10 CTAs/SM on Thor (227 KiB).
+    const stage_bytes: usize = 32 * 16 + 32 * 16 + 16 * 4 + 8 + 8;
+    const smem_bytes: usize = 2 * stage_bytes;
+    try t.expectEqual(@as(usize, 1104), stage_bytes);
+    try t.expectEqual(@as(usize, 2208), smem_bytes);
+    try t.expect(10 * (smem_bytes + 1024) <= 227 * 1024);
 }

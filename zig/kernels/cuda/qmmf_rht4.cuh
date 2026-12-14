@@ -31,16 +31,17 @@ extern "C" __global__ void __launch_bounds__(128)
     *reinterpret_cast<uint32_t*>(out + static_cast<size_t>(r) * K + g * 64 + lane * 2) = out2;
 }
 
-template <int BM, int BN, bool F32, bool CLUSTER, bool FUSE, bool STRIDED = false>
+template <int BM, int BN, bool F32, bool CLUSTER, bool FUSE, bool STRIDED = false, int WM = 1>
 __device__ __forceinline__ void qmmf_rht4_body(
         const __nv_bfloat16* __restrict__ x, const unsigned char* __restrict__ w, const uint8_t* __restrict__ bs,
         const float* __restrict__ row_scale, void* __restrict__ out, float* __restrict__ part,
         int M, int N, int K, int SK, int npad, int ldx, int group, int ldy, int blk_x) {
-    using T = Tile<FP4, BM, BN, 1, 4, 4>;
+    using T = Tile<FP4, BM, BN, WM, 4, 4>;
     constexpr int STAGES = 4;
     static_assert(BN == 64 || BN == 32, "rht4 packed 64-col or half 32-col tiles");
     extern __shared__ __align__(128) unsigned char buf[];
-    const int tid = threadIdx.x, lane = tid & 31, wn = tid >> 5;
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    const int wm = (WM == 1) ? 0 : (warp >> 2), wn = warp & 3;
     const int KG = K / GS, slice_groups = KG / SK, per = FUSE ? KG : slice_groups;
     const int2 at = tile_of(blk_x, M, N, BM, BN, group);
     const int m0 = at.x, n0 = at.y, slice = FUSE ? 0 : blockIdx.z, g0 = slice * per;
@@ -137,7 +138,7 @@ __device__ __forceinline__ void qmmf_rht4_body(
             uint32_t a[T::MT][4];
 #pragma unroll
             for (int i = 0; i < T::MT; ++i) {
-                const int r = i * 16 + (lane & 7) + ((lane >> 3) & 1) * 8;
+                const int r = wm * (BM / WM) + i * 16 + (lane & 7) + ((lane >> 3) & 1) * 8;
                 const int ch = kt * 2 + (lane >> 4);
                 ldmatrix4(a[i], p + r * T::ROW + swz<T::CHUNKS>(r, ch) * 16);
             }
@@ -207,7 +208,7 @@ __device__ __forceinline__ void qmmf_rht4_body(
         for (int i = 0; i < T::MT; ++i) {
 #pragma unroll
             for (int h = 0; h < 2; ++h) {
-                const int row = m0 + i * 16 + (lane >> 2) + h * 8;
+                const int row = m0 + wm * (BM / WM) + i * 16 + (lane >> 2) + h * 8;
                 if (row >= M) continue;
                 const float v0 = acc[i][j][2 * h] * rs0;
                 const float v1 = acc[i][j][2 * h + 1] * rs1;
@@ -241,7 +242,21 @@ extern "C" __global__ void __launch_bounds__(128) NAME( \
         const __nv_bfloat16* __restrict__ x, const unsigned char* __restrict__ w, const uint8_t* __restrict__ bs, \
         const float* __restrict__ row_scale, void* __restrict__ out, float* __restrict__ part, \
         int M, int N, int K, int SK, int npad, int ldx, int group) { \
-    qmmf_rht4_body<BM, BN, F32, CLUSTER, FUSE, false>(x, w, bs, row_scale, out, part, M, N, K, SK, npad, ldx, group, N, int(blockIdx.x)); \
+    qmmf_rht4_body<BM, BN, F32, CLUSTER, FUSE, false, 1>(x, w, bs, row_scale, out, part, M, N, K, SK, npad, ldx, group, N, int(blockIdx.x)); \
+}
+#define TF_RHT4_ENTRY128(NAME, F32, CLUSTER) \
+extern "C" __global__ void __launch_bounds__(256, 3) NAME( \
+        const __nv_bfloat16* __restrict__ x, const unsigned char* __restrict__ w, const uint8_t* __restrict__ bs, \
+        const float* __restrict__ row_scale, void* __restrict__ out, float* __restrict__ part, \
+        int M, int N, int K, int SK, int npad, int ldx, int group) { \
+    qmmf_rht4_body<128, 64, F32, CLUSTER, false, false, 2>(x, w, bs, row_scale, out, part, M, N, K, SK, npad, ldx, group, N, int(blockIdx.x)); \
+}
+#define TF_RHT4_ENTRY128F(NAME, F32) \
+extern "C" __global__ void __launch_bounds__(256) NAME( \
+        const __nv_bfloat16* __restrict__ x, const unsigned char* __restrict__ w, const uint8_t* __restrict__ bs, \
+        const float* __restrict__ row_scale, void* __restrict__ out, float* __restrict__ part, \
+        int M, int N, int K, int SK, int npad, int ldx, int group) { \
+    qmmf_rht4_body<128, 64, F32, false, true, false, 2>(x, w, bs, row_scale, out, part, M, N, K, SK, npad, ldx, group, N, int(blockIdx.x)); \
 }
 
 #define TF_RHT4_SET(SFX, F32) \
@@ -259,31 +274,39 @@ extern "C" __global__ void __launch_bounds__(128) NAME( \
     TF_RHT4_ENTRY(tf_qmmf_rht4_48f_##SFX,       48, 64, F32, false, true)  \
     TF_RHT4_ENTRY(tf_qmmf_rht4_64_##SFX,        64, 64, F32, false, false) \
     TF_RHT4_ENTRY(tf_qmmf_rht4_64c_##SFX,       64, 64, F32, true,  false) \
-    TF_RHT4_ENTRY(tf_qmmf_rht4_64f_##SFX,       64, 64, F32, false, true)
+    TF_RHT4_ENTRY(tf_qmmf_rht4_64f_##SFX,       64, 64, F32, false, true)  \
+    TF_RHT4_ENTRY128(tf_qmmf_rht4_128_##SFX,    F32, false) \
+    TF_RHT4_ENTRY128(tf_qmmf_rht4_128c_##SFX,   F32, true)  \
+    TF_RHT4_ENTRY128F(tf_qmmf_rht4_128f_##SFX,  F32)
 
 TF_RHT4_SET(bf16, false)
 TF_RHT4_SET(f32, true)
 #undef TF_RHT4_SET
 #undef TF_RHT4_ENTRY
+#undef TF_RHT4_ENTRY128
+#undef TF_RHT4_ENTRY128F
 
 // Strided F32 shared_down (writes directly into MoE slot s.y, SK=1, PDL-overlapped after xform_x)
-#define TF_SHARED_DOWN_RHT4(NAME, BM, BN) \
-extern "C" __global__ void __launch_bounds__(128) NAME( \
+#define TF_SHARED_DOWN_RHT4_WM(NAME, BM, BN, WM) \
+extern "C" __global__ void __launch_bounds__((WM) * 128) NAME( \
         const __nv_bfloat16* __restrict__ x, const unsigned char* __restrict__ w, const uint8_t* __restrict__ bs, \
         const float* __restrict__ row_scale, float* __restrict__ out, \
         int M, int N, int K, int npad, int ldx, int group, int ldy) { \
-    qmmf_rht4_body<BM, BN, true, false, false, true>(x, w, bs, row_scale, out, nullptr, M, N, K, 1, npad, ldx, group, ldy, int(blockIdx.x)); \
+    qmmf_rht4_body<BM, BN, true, false, false, true, WM>(x, w, bs, row_scale, out, nullptr, M, N, K, 1, npad, ldx, group, ldy, int(blockIdx.x)); \
 }
+#define TF_SHARED_DOWN_RHT4(NAME, BM, BN) TF_SHARED_DOWN_RHT4_WM(NAME, BM, BN, 1)
 TF_SHARED_DOWN_RHT4(tf_qmmf_shared_rht4_16_half, 16, 32)
 TF_SHARED_DOWN_RHT4(tf_qmmf_shared_rht4_16,      16, 64)
 TF_SHARED_DOWN_RHT4(tf_qmmf_shared_rht4_32,      32, 64)
 TF_SHARED_DOWN_RHT4(tf_qmmf_shared_rht4_48,      48, 64)
 TF_SHARED_DOWN_RHT4(tf_qmmf_shared_rht4_64,      64, 64)
+TF_SHARED_DOWN_RHT4_WM(tf_qmmf_shared_rht4_128, 128, 64, 2)
 #undef TF_SHARED_DOWN_RHT4
+#undef TF_SHARED_DOWN_RHT4_WM
 
 // Same-input RHT4 pair launch (shared_expert gate + up in one launch over one x_rot, SK=1 FUSE=false -> low regs & high occupancy!)
-#define TF_RHT4_PAIR(NAME, BM, BN) \
-extern "C" __global__ void __launch_bounds__(128) NAME( \
+#define TF_RHT4_PAIR_WM(NAME, BM, BN, WM) \
+extern "C" __global__ void __launch_bounds__((WM) * 128) NAME( \
         const __nv_bfloat16* __restrict__ x, \
         const unsigned char* __restrict__ w0, const uint8_t* __restrict__ bs0, const float* __restrict__ rs0, void* __restrict__ out0, \
         const unsigned char* __restrict__ w1, const uint8_t* __restrict__ bs1, const float* __restrict__ rs1, void* __restrict__ out1, \
@@ -291,12 +314,15 @@ extern "C" __global__ void __launch_bounds__(128) NAME( \
     (void)SK; \
     const int bx = int(blockIdx.x); \
     const bool second = bx >= half_blocks; \
-    qmmf_rht4_body<BM, BN, false, false, false, false>( \
+    qmmf_rht4_body<BM, BN, false, false, false, false, WM>( \
         x, second ? w1 : w0, second ? bs1 : bs0, second ? rs1 : rs0, second ? out1 : out0, nullptr, \
         M, N, K, 1, npad, ldx, group, N, second ? (bx - half_blocks) : bx); \
 }
+#define TF_RHT4_PAIR(NAME, BM, BN) TF_RHT4_PAIR_WM(NAME, BM, BN, 1)
 TF_RHT4_PAIR(tf_qmmf_rht4_pair_16, 16, 32)
 TF_RHT4_PAIR(tf_qmmf_rht4_pair_32, 32, 64)
 TF_RHT4_PAIR(tf_qmmf_rht4_pair_48, 48, 64)
 TF_RHT4_PAIR(tf_qmmf_rht4_pair_64, 64, 64)
+TF_RHT4_PAIR_WM(tf_qmmf_rht4_pair_128, 128, 64, 2)
 #undef TF_RHT4_PAIR
+#undef TF_RHT4_PAIR_WM

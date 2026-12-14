@@ -128,6 +128,46 @@ pub fn v163PrefillManyEnabled() bool {
     return v163PrefillManyEnabledFor(v);
 }
 
+/// V16.4-L3c: Burst-only `prefillMany` coalescing window in ms (`TF_THOR_V164_BURST_COALESCE_MS`, default `0` = OFF).
+/// STRICT C1 SLA INVARIANT: solo requests (`queued <= 1`) NEVER enter `many()` (`batches()` requires `queued >= 2`)
+/// and `coalesceBurst` re-checks `queued >= 2` under lock -> guaranteed `0.000 ms` added solo latency.
+/// Only when a burst is already confirmed (`queued >= 2`) and `queued < target` does it wait up to `ms` ms,
+/// waking immediately once `queued >= target` or `closing`.
+pub const v164_burst_coalesce_ms_env = "TF_THOR_V164_BURST_COALESCE_MS";
+pub const max_burst_coalesce_ms: u32 = 100;
+
+pub fn burstCoalesceMsFor(raw: ?[]const u8) u32 {
+    const s = raw orelse return 0;
+    const t = std.mem.trim(u8, s, " \t\r\n");
+    if (t.len == 0 or std.mem.eql(u8, t, "0") or std.ascii.eqlIgnoreCase(t, "false") or std.ascii.eqlIgnoreCase(t, "off")) {
+        return 0;
+    }
+    const v = std.fmt.parseInt(u32, t, 10) catch return 0;
+    return @min(v, max_burst_coalesce_ms);
+}
+
+pub fn burstCoalesceMs() u32 {
+    const raw = if (std.c.getenv(v164_burst_coalesce_ms_env)) |p| std.mem.span(p) else null;
+    return burstCoalesceMsFor(raw);
+}
+
+/// Bounded condvar wait inside `many(h)` while a confirmed burst (`queued >= 2`) is still arriving.
+/// Guaranteed 0.000 ms wait when `coalesce_ms == 0`, `queued <= 1`, `queued >= target`, or `closing`.
+pub fn coalesceBurst(h: *LaneHost, limit: usize, coalesce_ms: u32) void {
+    if (coalesce_ms == 0) return;
+    h.lock();
+    defer h.unlock();
+    const lanes_now = @min(h.info_.lanes, h.memory_lanes orelse h.info_.lanes);
+    const target = @min(limit, lanes_now -| h.admitted.items.len);
+    if (h.queued.items.len < 2 or h.queued.items.len >= target or h.closing.load(.acquire)) return;
+    const deadline_ns: i96 = std.Io.Clock.awake.now(h.io).toNanoseconds() + @as(i96, coalesce_ms) * std.time.ns_per_ms;
+    while (h.queued.items.len >= 2 and h.queued.items.len < target and !h.closing.load(.acquire)) {
+        const rem_ns = deadline_ns - std.Io.Clock.awake.now(h.io).toNanoseconds();
+        if (rem_ns <= 0) break;
+        h.wake.waitTimeout(h.io, &h.mutex, .{ .duration = .{ .raw = .{ .nanoseconds = rem_ns }, .clock = .awake } }) catch break;
+    }
+}
+
 /// Under default OFF, only filter via `batchable` when `fills()` is true (legacy).
 /// Under TF_THOR_V163_PREFILL_MANY=1, also filter via `batchable` when `!fills()` and `many_rows > 0`
 /// (e.g. FlashNext + external drafter where `Drafted.backend()` disables `prefill_step` while forwarding `many_rows`),
@@ -141,6 +181,7 @@ pub fn many(h: *LaneHost) bool {
     var jobs: [lanes.Engine.max_together_v15]*Job = undefined;
     var began: [lanes.Engine.max_together_v15]i96 = undefined;
     const limit = @min(jobs.len, lanes.Engine.maxTogether());
+    coalesceBurst(h, limit, burstCoalesceMs());
     const v163_many = v163PrefillManyEnabled();
     const check_batchable = shouldCheckBatchable(h.core.fills(), h.core.backend.vtable.many_rows, v163_many);
     var n: usize = 0;
@@ -776,4 +817,128 @@ test "V16.3 prompt_cache Store: batched short prompts with marks resume cleanly 
     try std.testing.expectEqual(@as(u64, 2), store.counts.kept); // Solo Warm KV snapshot saved!
     try std.testing.expectEqual(@as(u64, 4), store.counts.hits);
     for (store.entries.items) |entry| try std.testing.expectEqual(@as(u32, 0), entry.borrowers);
+}
+
+test "V16.4-L3c TF_THOR_V164_BURST_COALESCE_MS keeps queued==1 at 0 ms wait and coalesces queued>=2 with early wake" {
+    const a = std.testing.allocator;
+    const t = std.testing;
+    const env = @import("sys").env;
+    const api = @import("engine_api.zig");
+    const ends = @import("lane_host_end.zig");
+
+    // 1. Parser invariance + clamp
+    for ([_]?[]const u8{ null, "", "0", " 0 ", "false", "off", "-1", "abc" }) |raw| {
+        try t.expectEqual(@as(u32, 0), burstCoalesceMsFor(raw));
+    }
+    try t.expectEqual(@as(u32, 2), burstCoalesceMsFor("2"));
+    try t.expectEqual(@as(u32, 3), burstCoalesceMsFor(" 3 \n"));
+    try t.expectEqual(max_burst_coalesce_ms, burstCoalesceMsFor("500"));
+
+    const old_env = if (std.c.getenv(v164_burst_coalesce_ms_env)) |v| try a.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer {
+        if (old_env) |v| {
+            _ = env.setenv(v164_burst_coalesce_ms_env, v, 1);
+            a.free(v);
+        } else _ = env.unsetenv(v164_burst_coalesce_ms_env);
+    }
+
+    const Rec = struct {
+        const Self = @This();
+        target: lanes.fake.Fake = .{ .gpa = std.testing.allocator },
+        table: lanes.backend.Backend.VTable = undefined,
+        many_calls: usize = 0,
+        many_batch_len: usize = 0,
+        solo_prefills: usize = 0,
+
+        fn backend(r: *Self) lanes.backend.Backend {
+            r.table = r.target.batched().vtable.*;
+            r.table.prefill = prefillOne;
+            r.table.prefill_many = prefillMany;
+            return .{ .ptr = &r.target, .vtable = &r.table };
+        }
+        fn of(ptr: *anyopaque) *Self {
+            const f: *lanes.fake.Fake = @ptrCast(@alignCast(ptr));
+            return @fieldParentPtr("target", f);
+        }
+        fn prefillOne(ptr: *anyopaque, s: *lanes.Stream) anyerror!void {
+            const r = of(ptr);
+            r.solo_prefills += 1;
+            return r.target.batched().vtable.prefill(ptr, s);
+        }
+        fn prefillMany(ptr: *anyopaque, ss: []const *lanes.Stream) anyerror!bool {
+            const r = of(ptr);
+            r.many_calls += 1;
+            r.many_batch_len = ss.len;
+            return r.target.batched().vtable.prefill_many.?(ptr, ss);
+        }
+    };
+
+    var rec: Rec = .{};
+    defer rec.target.deinit();
+    var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .hidden_rows = true }, 8, 0);
+    defer cfg.deinit(a);
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(a, &cfg, rec.backend(), clock.clock());
+    defer core.deinit();
+    var h = LaneHost.init(a, t.io, &core, .{ .lanes = 5 });
+    defer {
+        ends.closeAll(&h);
+        h.stop();
+    }
+
+    // 2. STRICT C1 INVARIANT: even with coalesce = 80 ms, queued == 1 NEVER waits (both via admitOne and direct coalesceBurst)!
+    try t.expectEqual(@as(c_int, 0), env.setenv(v164_burst_coalesce_ms_env, "80", 1));
+    const p1 = [_]u32{ 1, 2, 3, 4 };
+    const req1: api.Request = .{ .prompt = &p1, .max_tokens = 2 };
+    const j1 = try a.create(Job);
+    j1.* = .{ .host = &h, .id = 1, .request = &req1, .sink = .{ .ctx = &rec, .event = testEvent }, .submitted = 1 };
+    try h.queued.append(a, j1);
+
+    const t0_solo = std.Io.Clock.awake.now(t.io).toNanoseconds();
+    coalesceBurst(&h, 16, 80); // direct call guard: queued == 1 must return immediately
+    try t.expect(!batches(&h)); // batches() is false when queued == 1
+    try t.expect(h.admitOne());
+    const solo_ms = @divTrunc(std.Io.Clock.awake.now(t.io).toNanoseconds() - t0_solo, std.time.ns_per_ms);
+    try t.expect(solo_ms < 25);
+    try t.expectEqual(@as(usize, 1), rec.solo_prefills);
+    try t.expectEqual(@as(usize, 0), rec.many_calls);
+
+    // 3. Burst coalescing (4 free lanes left after j1): start with 2 queued; producer adds 2 more after 2 ms ->
+    // wakes early (< 50 ms despite 80 ms cap) and fires ONE 4-lane prefillMany pass!
+    const req_b: api.Request = .{ .prompt = &p1, .max_tokens = 2 };
+    for (0..2) |i| {
+        const jb = try a.create(Job);
+        jb.* = .{ .host = &h, .id = @intCast(i + 2), .request = &req_b, .sink = .{ .ctx = &rec, .event = testEvent }, .submitted = 2 };
+        try h.queued.append(a, jb);
+    }
+    const j4 = try a.create(Job);
+    j4.* = .{ .host = &h, .id = 4, .request = &req_b, .sink = .{ .ctx = &rec, .event = testEvent }, .submitted = 3 };
+    const j5 = try a.create(Job);
+    j5.* = .{ .host = &h, .id = 5, .request = &req_b, .sink = .{ .ctx = &rec, .event = testEvent }, .submitted = 4 };
+
+    const Producer = struct {
+        host: *LaneHost,
+        a: std.mem.Allocator,
+        j4: *Job,
+        j5: *Job,
+        fn run(ctx: *@This()) void {
+            std.Io.sleep(ctx.host.io, .fromMilliseconds(2), .awake) catch {};
+            ctx.host.lock();
+            ctx.host.queued.append(ctx.a, ctx.j4) catch {};
+            ctx.host.queued.append(ctx.a, ctx.j5) catch {};
+            ctx.host.wake.signal(ctx.host.io);
+            ctx.host.unlock();
+        }
+    };
+    var prod: Producer = .{ .host = &h, .a = a, .j4 = j4, .j5 = j5 };
+    var th = try std.Thread.spawn(.{}, Producer.run, .{&prod});
+    defer th.join();
+
+    const t0_burst = std.Io.Clock.awake.now(t.io).toNanoseconds();
+    try t.expect(batches(&h));
+    try t.expect(h.admitOne());
+    const burst_ms = @divTrunc(std.Io.Clock.awake.now(t.io).toNanoseconds() - t0_burst, std.time.ns_per_ms);
+    try t.expectEqual(@as(usize, 1), rec.many_calls);
+    try t.expectEqual(@as(usize, 4), rec.many_batch_len); // 2 initial + 2 arrived coalesced into ONE pass!
+    try t.expect(burst_ms < 60); // woke early on target=4 instead of waiting full 80 ms!
 }

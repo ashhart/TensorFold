@@ -28,6 +28,22 @@ pub const prefill_many_rows: u32 = @intCast(prompt.batch.att_rows);
 /// V15.1: Zero-gap C64 lane lifecycle (`TF_THOR_V151_C64_ZERO_GAP=1`, default OFF, 100% bit-exact).
 pub const v151_c64_zero_gap_env = kvl.v151_c64_zero_gap_env;
 pub const v151C64ZeroGapFor = kvl.v151C64ZeroGapFor;
+/// V16.4-L3a: Zero-gap drain teardown via bounded `Draft` + contiguous-lane recycling & `deinitNoDrain`
+/// (`TF_THOR_V164_DRAFT_POOL=1`, default OFF = 100% V16.3 invariant).
+pub const v164_draft_pool_env = "TF_THOR_V164_DRAFT_POOL";
+/// Never hoard giant 262K/1M solo sequence buffers in the contiguous lane pool (bounds peak VRAM <= C64 peak).
+pub const max_pooled_contig_cap: usize = 16384;
+
+pub fn v164DraftPoolEnabledFor(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    const t = std.mem.trim(u8, s, " \t\r\n");
+    return std.mem.eql(u8, t, "1") or std.ascii.eqlIgnoreCase(t, "true") or std.ascii.eqlIgnoreCase(t, "on");
+}
+
+pub fn v164DraftPoolEnabled() bool {
+    const v = if (std.c.getenv(v164_draft_pool_env)) |p| std.mem.span(p) else null;
+    return v164DraftPoolEnabledFor(v);
+}
 
 pub fn prefillManyEnabledFor(v: ?[]const u8) bool {
     const s = v orelse return false;
@@ -339,6 +355,8 @@ pub fn Namespace(comptime Tri: type) type {
         /// A stream's caches; with the head, its cache, a window's buffers and the drafts it holds for the next round.
         const Lane = struct {
             seq: prompt.Seq,
+            /// Backing capacity of `seq` (preserved across smaller-cap reuses when `TF_THOR_V164_DRAFT_POOL=1`).
+            alloc_cap: usize = 0,
             draft: ?mtp.Draft = null,
             chain: mtp.Chain = .{},
             /// The prompt's next row while its pass runs a chunk a call; null once the prompt is in.
@@ -351,6 +369,16 @@ pub fn Namespace(comptime Tri: type) type {
             prepared: [prompt.batch.max_marks]?*snap.Snap = .{ null, null }, // kept states filled on the way
             taps: ?cuda.DeviceBuffer = null, // an external drafter's tap ring (cuda_lanes_taps.zig)
             shared_hc4: SharedHc4 = .{}, // V16.2: transient slice into head.prefill_streams for batched drafter absorb
+        };
+        /// V16.4-L3a: Recycled contiguous `(seq, draft)` pair + backing `Parts` blocks (bounded <= `round_streams`).
+        /// Keeping `seq`, `draft`, `part_seq`, and `part_draft` paired is strictly safe even if `Draft.settle`
+        /// swapped `seq.state[i]` with `draft.spare[i]` under `RecoverSSM=0`.
+        const PooledContig = struct {
+            seq: prompt.Seq,
+            alloc_cap: usize,
+            part_seq: ?cuda.DeviceBuffer = null,
+            draft: ?mtp.Draft = null,
+            part_draft: ?cuda.DeviceBuffer = null,
         };
         const Parts = @import("cuda_lane_parts.zig").Parts;
         const seq_parts = @import("cuda_seq_parts.zig");
@@ -380,6 +408,9 @@ pub fn Namespace(comptime Tri: type) type {
             parts: Parts = .{},
             /// V15.1: pooled drafter tap rings (freed on `release()` after stream drain; avoids 338 MiB alloc/free storms).
             taps_pool: std.ArrayList(cuda.DeviceBuffer) = .empty,
+            /// V16.4-L3a: bounded FIFO-reused contiguous `(seq, draft)` pool (`TF_THOR_V164_DRAFT_POOL=1`, cap <= `round_streams`).
+            /// Only accessed when `v164DraftPoolEnabled()` is true or during `release()`.
+            contig_pool: std.ArrayList(PooledContig) = .empty,
             /// A round's scores, every row [round_streams, vocab] bf16.
             logits: cuda.DeviceBuffer,
             drawn: [ring]u32 = undefined,
@@ -515,6 +546,47 @@ pub fn Namespace(comptime Tri: type) type {
                 // a window's rows past the reply's last token (its drafts) still need cache slots
                 const cap = @min(ids.len + s.max_new + (if (drafting) mtp.bufferRows() else 0), prompt.max_tokens);
                 const from = self.kv.choose();
+                const pool_on = v164DraftPoolEnabled();
+                if (pool_on and self.ranks == null and from != .pool) {
+                    if (takePooledContig(self, cap, drafting)) |pooled_init| {
+                        var entry = pooled_init;
+                        {
+                            errdefer {
+                                cuda.completion.drain(self.engine.driver, self.stream, "flashnext: pooled lane reset rollback did not drain");
+                                freePooledContig(self.gpa, &entry);
+                                self.lanes.removeByPtr(gop.key_ptr);
+                            }
+                            try resetSeqForReuse(self, &entry, cap, s.untaught);
+                            if (entry.draft) |*d| {
+                                try d.resetForReuse(self.stream, cap);
+                                d.label = s.id;
+                            }
+                        }
+                        gop.value_ptr.* = .{
+                            .seq = entry.seq,
+                            .alloc_cap = entry.alloc_cap,
+                            .draft = entry.draft,
+                            .from = from,
+                            .part_seq = entry.part_seq,
+                            .part_draft = entry.part_draft,
+                        };
+                        self.kv.opened(from);
+                        const l = gop.value_ptr;
+                        errdefer {
+                            dropLane(self, l);
+                            self.lanes.removeByPtr(gop.key_ptr);
+                        }
+                        try attachTap(self, l);
+                        s.cached = 0;
+                        try snaps.resumeKept(self, s, l, ids.len);
+                        if (s.images.len != 0) {
+                            const v = self.vision orelse return error.VisionNotEnabled;
+                            l.seq.media = try v.state(ids, s.images, l.filled.?);
+                        }
+                        if (l.draft) |*d| d.media = if (l.seq.media) |*m| m.view() else null;
+                        return l;
+                    }
+                }
                 // a contiguous lane's fixed-size buffers from the parts kept from an earlier stream
                 var part_seq: ?cuda.DeviceBuffer = null;
                 if (self.parts.on and self.ranks == null and from != .pool) part_seq = Parts.take(&self.parts.seqs, self.engine.driver, seq_parts.seqPartsBytesFmt(self.engine.heads, self.engine.gdn_state_fmt)) catch null;
@@ -526,23 +598,63 @@ pub fn Namespace(comptime Tri: type) type {
                         kept.kv_nvfp4 == self.engine.kv_nvfp4 and kept.gdn_state_fmt == self.engine.gdn_state_fmt and
                         (!drafting or kept.head);
                 } else false;
-                gop.value_ptr.* = .{ .seq = (if (self.ranks) |r| r.create(cap) else if (from == .pool) self.kv.pool.?.openMode(cap, will_restore) else if (part_seq) |b| seq_parts.newSeqIn(self.engine, cap, b) else self.engine.newSeq(cap)) catch |err| {
-                    if (part_seq) |b| Parts.give(&self.parts.seqs, self.gpa, b);
-                    self.lanes.removeByPtr(gop.key_ptr);
-                    return err;
-                }, .from = from, .part_seq = part_seq };
+                const seq_new = blk: {
+                    const first_try = if (self.ranks) |r| r.create(cap) else if (from == .pool) self.kv.pool.?.openMode(cap, will_restore) else if (part_seq) |b| seq_parts.newSeqIn(self.engine, cap, b) else self.engine.newSeq(cap);
+                    break :blk first_try catch |err| {
+                        // OOM safety: flush pooled contiguous buffers once and retry so pooling never triggers spurious OOM.
+                        if (pool_on and self.ranks == null and (self.contig_pool.items.len > 0 or self.taps_pool.items.len > 0)) {
+                            flushPoolsForOom(self);
+                            if (self.parts.on and from != .pool and part_seq == null) {
+                                part_seq = Parts.take(&self.parts.seqs, self.engine.driver, seq_parts.seqPartsBytesFmt(self.engine.heads, self.engine.gdn_state_fmt)) catch null;
+                            }
+                            const retry = if (from == .pool) self.kv.pool.?.openMode(cap, will_restore) else if (part_seq) |b| seq_parts.newSeqIn(self.engine, cap, b) else self.engine.newSeq(cap);
+                            break :blk retry catch |err2| {
+                                if (part_seq) |b| Parts.give(&self.parts.seqs, self.gpa, b);
+                                self.lanes.removeByPtr(gop.key_ptr);
+                                return err2;
+                            };
+                        }
+                        if (part_seq) |b| Parts.give(&self.parts.seqs, self.gpa, b);
+                        self.lanes.removeByPtr(gop.key_ptr);
+                        return err;
+                    };
+                };
+                gop.value_ptr.* = .{ .seq = seq_new, .alloc_cap = cap, .from = from, .part_seq = part_seq };
                 self.kv.opened(from);
                 const l = gop.value_ptr;
                 l.seq.untaught = s.untaught;
-                try lane_taps.attach(self, l);
+                try attachTap(self, l);
                 errdefer {
                     dropLane(self, l);
                     self.lanes.removeByPtr(gop.key_ptr);
                 }
                 if (drafting and from != .pool and l.part_seq != null) {
-                    l.part_draft = try Parts.take(&self.parts.drafts, self.engine.driver, mtp.Draft.partsBytes(self.head.?.ids.len, mtp.bufferRows(), self.engine.heads));
-                    l.draft = try mtp.Draft.initPartsMode(self.gpa, self.engine.driver, self.stream, cap, self.head.?.ids.len, mtp.bufferRows(), self.engine.heads, l.part_draft.?, self.engine.kv_nvfp4);
-                } else if (drafting) l.draft = if (from == .pool) try self.kv.pool.?.draft(&l.seq, cap) else try mtp.Draft.initMode(self.gpa, self.engine.driver, self.stream, cap, self.head.?.ids.len, mtp.bufferRows(), self.engine.heads, self.engine.kv_nvfp4);
+                    l.part_draft = Parts.take(&self.parts.drafts, self.engine.driver, mtp.Draft.partsBytes(self.head.?.ids.len, mtp.bufferRows(), self.engine.heads)) catch |err| blk: {
+                        if (pool_on and (self.contig_pool.items.len > 0 or self.taps_pool.items.len > 0)) {
+                            flushPoolsForOom(self);
+                            break :blk try Parts.take(&self.parts.drafts, self.engine.driver, mtp.Draft.partsBytes(self.head.?.ids.len, mtp.bufferRows(), self.engine.heads));
+                        }
+                        return err;
+                    };
+                    l.draft = mtp.Draft.initPartsMode(self.gpa, self.engine.driver, self.stream, cap, self.head.?.ids.len, mtp.bufferRows(), self.engine.heads, l.part_draft.?, self.engine.kv_nvfp4) catch |err| blk: {
+                        if (pool_on and (self.contig_pool.items.len > 0 or self.taps_pool.items.len > 0)) {
+                            flushPoolsForOom(self);
+                            break :blk try mtp.Draft.initPartsMode(self.gpa, self.engine.driver, self.stream, cap, self.head.?.ids.len, mtp.bufferRows(), self.engine.heads, l.part_draft.?, self.engine.kv_nvfp4);
+                        }
+                        return err;
+                    };
+                } else if (drafting) {
+                    l.draft = if (from == .pool)
+                        try self.kv.pool.?.draft(&l.seq, cap)
+                    else
+                        mtp.Draft.initMode(self.gpa, self.engine.driver, self.stream, cap, self.head.?.ids.len, mtp.bufferRows(), self.engine.heads, self.engine.kv_nvfp4) catch |err| blk: {
+                            if (pool_on and (self.contig_pool.items.len > 0 or self.taps_pool.items.len > 0)) {
+                                flushPoolsForOom(self);
+                                break :blk try mtp.Draft.initMode(self.gpa, self.engine.driver, self.stream, cap, self.head.?.ids.len, mtp.bufferRows(), self.engine.heads, self.engine.kv_nvfp4);
+                            }
+                            return err;
+                        };
+                }
                 if (l.draft) |*d| d.label = s.id;
                 s.cached = 0;
                 // one rank restores first so a kept state's images skip the tower; ranks send every image's rows unfed
@@ -617,6 +729,8 @@ pub fn Namespace(comptime Tri: type) type {
             var it = own.lanes.valueIterator();
             while (it.next()) |l| dropLane(own, l);
             own.lanes.deinit(own.gpa);
+            flushContigPool(own, false);
+            own.contig_pool.deinit(own.gpa);
             for (own.taps_pool.items) |*b| b.free();
             own.taps_pool.deinit(own.gpa);
             own.parts.deinit(own.gpa);
@@ -633,20 +747,148 @@ pub fn Namespace(comptime Tri: type) type {
             own.gpa.destroy(own);
         }
 
+        fn freePooledContig(gpa: std.mem.Allocator, entry: *PooledContig) void {
+            // Free `draft` and `seq` views before backing `part_draft` / `part_seq` blocks (matches `dropLane` invariant).
+            if (entry.draft) |*d| d.deinitNoDrain();
+            entry.seq.stream = null;
+            entry.seq.deinit(gpa);
+            if (entry.part_draft) |*b| b.free();
+            if (entry.part_seq) |*b| b.free();
+            entry.draft = null;
+            entry.part_draft = null;
+            entry.part_seq = null;
+        }
+
+        fn flushContigPool(self: *Cuda, drain_first: bool) void {
+            if (self.contig_pool.items.len == 0) return;
+            if (drain_first) cuda.completion.drain(self.engine.driver, self.stream, "flashnext: contig pool flush did not drain");
+            for (self.contig_pool.items) |*entry| freePooledContig(self.gpa, entry);
+            self.contig_pool.clearRetainingCapacity();
+        }
+
+        fn flushPoolsForOom(self: *Cuda) void {
+            cuda.completion.drain(self.engine.driver, self.stream, "flashnext: OOM pool flush did not drain");
+            flushContigPool(self, false);
+            for (self.taps_pool.items) |*b| b.free();
+            self.taps_pool.clearRetainingCapacity();
+        }
+
+        fn attachTap(self: *Cuda, l: *Lane) !void {
+            const taps = @import("cuda_batch_taps.zig");
+            if (!taps.on()) return;
+            if (v164DraftPoolEnabled() and !kvl.v151C64ZeroGap()) {
+                const need = taps.plan.ring_rows * taps.plan.rowBytes();
+                while (self.taps_pool.pop()) |b| {
+                    if (b.len == need) {
+                        var tap_ring = b;
+                        errdefer tap_ring.free();
+                        try taps.bind(l.seq.gen, tap_ring.ptr);
+                        l.taps = tap_ring;
+                        return;
+                    }
+                    var drop_b = b;
+                    drop_b.free();
+                }
+            }
+            return lane_taps.attach(self, l);
+        }
+
+        fn takePooledContig(self: *Cuda, cap: usize, drafting: bool) ?PooledContig {
+            var best: ?usize = null;
+            var best_cap: usize = std.math.maxInt(usize);
+            for (self.contig_pool.items, 0..) |*entry, i| {
+                if (entry.alloc_cap < cap or entry.alloc_cap >= best_cap) continue;
+                if (entry.seq.kv_nvfp4 != self.engine.kv_nvfp4) continue;
+                if (entry.seq.gdn_state_fmt != self.engine.gdn_state_fmt) continue;
+                if (!entry.seq.heads.eql(self.engine.heads)) continue;
+                if (drafting) {
+                    const d = if (entry.draft) |*x| x else continue;
+                    if (!d.canReuse(cap, self.head.?.ids.len, mtp.bufferRows(), self.engine.heads, self.engine.kv_nvfp4)) continue;
+                } else if (entry.draft != null) continue;
+                best = i;
+                best_cap = entry.alloc_cap;
+            }
+            const idx = best orelse return null;
+            return self.contig_pool.swapRemove(idx);
+        }
+
+        fn resetSeqForReuse(self: *Cuda, entry: *PooledContig, cap: usize, untaught: bool) !void {
+            const sizes = @import("cuda_seq_bytes.zig");
+            const kv_bytes = sizes.kvBytesMode(cap, entry.seq.heads, entry.seq.kv_nvfp4);
+            const idx_bytes = sizes.indexBytes(cap);
+            const pool_bytes = sizes.pooledBytes(cap);
+            self.engine.round_graph.clear();
+            // When `part_seq` owns conv+state+tail AND no `Draft.settle` swap ever moved `state` into `part_draft`,
+            // one async memset zeros all 73 fixed state buffers on `self.stream` (FIFO-ordered, 0 host syncs).
+            if (entry.part_seq != null and (entry.draft == null or entry.draft.?.recover_ssm)) {
+                try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(entry.part_seq.?.ptr, 0, entry.part_seq.?.len, self.stream.handle), "cuMemsetD8Async");
+            } else {
+                for (entry.seq.conv) |b| try b.fill8(0, self.stream.handle);
+                for (entry.seq.state) |b| try b.fill8(0, self.stream.handle);
+                if (entry.seq.tail.len > 0) try entry.seq.tail.fill8(0, self.stream.handle);
+            }
+            if (kv_bytes > 0) {
+                for (entry.seq.kc) |b| try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(b.ptr, 0, kv_bytes, self.stream.handle), "cuMemsetD8Async");
+                for (entry.seq.vc) |b| try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(b.ptr, 0, kv_bytes, self.stream.handle), "cuMemsetD8Async");
+            }
+            if (idx_bytes > 0) {
+                for (entry.seq.ikc) |b| try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(b.ptr, 0, idx_bytes, self.stream.handle), "cuMemsetD8Async");
+            }
+            if (pool_bytes > 0) {
+                for (entry.seq.pooled) |b| try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(b.ptr, 0, pool_bytes, self.stream.handle), "cuMemsetD8Async");
+            }
+            entry.seq.gen = @import("cuda_window_graph.zig").nextGen();
+            entry.seq.stream = self.stream;
+            entry.seq.media = null;
+            entry.seq.cap = cap;
+            entry.seq.fed = 0;
+            entry.seq.history = .{ self.engine.eos, self.engine.eos };
+            entry.seq.untaught = untaught;
+        }
+
         fn canFastPoolDrop(self: *const Cuda, l: *const Lane) bool {
-            if (!kvl.v151C64ZeroGap() or l.from != .pool or self.ranks != null or l.seq.media != null or l.part_draft != null or l.part_seq != null) return false;
+            if ((!kvl.v151C64ZeroGap() and !v164DraftPoolEnabled()) or l.from != .pool or self.ranks != null or l.seq.media != null or l.part_draft != null or l.part_seq != null) return false;
+            for (l.prepared) |p| if (p != null) return false;
+            return true;
+        }
+
+        fn canFastContigRecycle(self: *const Cuda, l: *const Lane) bool {
+            if (!v164DraftPoolEnabled() or l.from == .pool or self.ranks != null or l.seq.media != null or l.seq.paged != null) return false;
+            const backing_cap = if (l.alloc_cap > 0) l.alloc_cap else l.seq.cap;
+            if (backing_cap == 0 or backing_cap > max_pooled_contig_cap) return false;
+            if (self.contig_pool.items.len >= round_streams) return false;
             for (l.prepared) |p| if (p != null) return false;
             return true;
         }
 
         fn dropLane(self: *Cuda, l: *Lane) void {
             l.shared_hc4 = .{};
+            const pool_on = v164DraftPoolEnabled();
             const zero_gap = kvl.v151C64ZeroGap();
+            if (canFastContigRecycle(self, l)) {
+                const entry: PooledContig = .{
+                    .seq = l.seq,
+                    .alloc_cap = if (l.alloc_cap > 0) l.alloc_cap else l.seq.cap,
+                    .part_seq = l.part_seq,
+                    .draft = l.draft,
+                    .part_draft = l.part_draft,
+                };
+                if (self.contig_pool.append(self.gpa, entry)) |_| {
+                    if (self.taps_pool.items.len < round_streams) lane_taps.detachPooled(self, l) else lane_taps.detach(l);
+                    if (l.from == .own) _ = self.kv.closeNoDrain(.own, &l.seq);
+                    l.draft = null;
+                    l.part_draft = null;
+                    l.part_seq = null;
+                    return;
+                } else |_| {}
+            }
             const fast_drop = canFastPoolDrop(self, l);
             if (!fast_drop) cuda.completion.drain(self.engine.driver, self.stream, "flashnext: a failed or closed lane did not drain");
             snaps.dropPrepared(self, l);
-            if (zero_gap) lane_taps.detachPooled(self, l) else lane_taps.detach(l);
-            if (l.draft) |*d| d.deinit();
+            if ((zero_gap or pool_on) and self.taps_pool.items.len < round_streams) lane_taps.detachPooled(self, l) else lane_taps.detach(l);
+            if (l.draft) |*d| {
+                if (fast_drop) d.deinitNoDrain() else d.deinit();
+            }
             if (self.ranks) |r| r.drop(&l.seq) else if (fast_drop) {
                 _ = self.kv.closeNoDrain(l.from, &l.seq);
             } else if (!self.kv.close(l.from, &l.seq)) l.seq.deinit(self.gpa);
@@ -1092,9 +1334,9 @@ pub fn Namespace(comptime Tri: type) type {
             if (self.lanes.fetchRemove(s)) |kv| {
                 var l = kv.value;
                 // its rounds drain first, or the process ends: a failed wait never frees what the GPU may still use.
-                // Under V15.1 (`TF_THOR_V151_C64_ZERO_GAP=1`), clean single-rank pooled lanes stay on FIFO `self.stream`
-                // and recycle pooled buffers without freeing them, eliminating the 11.2 ms lane-close GPU stall.
-                if (!canFastPoolDrop(self, &l)) @import("qwen_vision").completion.drain(self.engine.driver, self.stream);
+                // Under V15.1 (`TF_THOR_V151_C64_ZERO_GAP=1`) or V16.4 (`TF_THOR_V164_DRAFT_POOL=1`), clean single-rank
+                // lanes stay FIFO-ordered on `self.stream` and recycle buffers without freeing or draining.
+                if (!canFastPoolDrop(self, &l) and !canFastContigRecycle(self, &l)) @import("qwen_vision").completion.drain(self.engine.driver, self.stream);
                 dropLane(self, &l);
             }
         }
@@ -1173,6 +1415,208 @@ pub fn Namespace(comptime Tri: type) type {
             const v163_rank_b = self.backend();
             try std.testing.expect(v163_rank_b.vtable.prefill_many == null);
             try std.testing.expectEqual(@as(u32, 0), v163_rank_b.vtable.many_rows);
+        }
+
+        test "V16.4-L3a TF_THOR_V164_DRAFT_POOL zero-gap drain recycle, best-fit reuse, cap/size bounds, and clean deinit" {
+            const t = std.testing;
+            const env = @import("sys").env;
+            try t.expect(!v164DraftPoolEnabledFor(null));
+            try t.expect(!v164DraftPoolEnabledFor(""));
+            try t.expect(!v164DraftPoolEnabledFor("0"));
+            try t.expect(!v164DraftPoolEnabledFor("false"));
+            try t.expect(v164DraftPoolEnabledFor("1"));
+            try t.expect(v164DraftPoolEnabledFor(" true "));
+            try t.expect(v164DraftPoolEnabledFor("ON"));
+
+            const Mock = struct {
+                var next_ptr: u64 = 0x200000;
+                var allocs: usize = 0;
+                var frees: usize = 0;
+                var host_allocs: usize = 0;
+                var host_frees: usize = 0;
+                var memsets: usize = 0;
+                var syncs: usize = 0;
+
+                fn reset() void {
+                    next_ptr = 0x200000;
+                    allocs = 0;
+                    frees = 0;
+                    host_allocs = 0;
+                    host_frees = 0;
+                    memsets = 0;
+                    syncs = 0;
+                }
+                fn alloc(p: *u64, n: usize) callconv(.c) cuda.abi.Result {
+                    allocs += 1;
+                    p.* = next_ptr;
+                    next_ptr += std.mem.alignForward(usize, @max(n, 256), 256);
+                    return 0;
+                }
+                fn free(_: u64) callconv(.c) cuda.abi.Result {
+                    frees += 1;
+                    return 0;
+                }
+                fn hostAlloc(pp: *?*anyopaque, _: usize, _: c_uint) callconv(.c) cuda.abi.Result {
+                    host_allocs += 1;
+                    pp.* = @ptrFromInt(0x900000 + host_allocs * 256);
+                    return 0;
+                }
+                fn hostFree(_: ?*anyopaque) callconv(.c) cuda.abi.Result {
+                    host_frees += 1;
+                    return 0;
+                }
+                fn memsetD8Async(_: u64, _: u8, _: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+                    memsets += 1;
+                    return 0;
+                }
+                fn streamSync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+                    syncs += 1;
+                    return 0;
+                }
+            };
+
+            const old_pool = if (std.c.getenv(v164_draft_pool_env)) |v| try t.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+            defer {
+                if (old_pool) |v| {
+                    _ = env.setenv(v164_draft_pool_env, v, 1);
+                    t.allocator.free(v);
+                } else _ = env.unsetenv(v164_draft_pool_env);
+            }
+            const old_zg = if (std.c.getenv(v151_c64_zero_gap_env)) |v| try t.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+            defer {
+                if (old_zg) |v| {
+                    _ = env.setenv(v151_c64_zero_gap_env, v, 1);
+                    t.allocator.free(v);
+                } else _ = env.unsetenv(v151_c64_zero_gap_env);
+            }
+            _ = env.unsetenv(v151_c64_zero_gap_env);
+            const prev_late = mtp.Draft.late_on;
+            const prev_rec = mtp.Draft.recover_ssm_on;
+            defer {
+                mtp.Draft.late_on = prev_late;
+                mtp.Draft.recover_ssm_on = prev_rec;
+            }
+            mtp.Draft.late_on = true;
+            mtp.Draft.recover_ssm_on = true;
+
+            Mock.reset();
+            var driver: cuda.Driver = undefined;
+            driver.api.cuMemAlloc_v2 = Mock.alloc;
+            driver.api.cuMemFree_v2 = Mock.free;
+            driver.api.cuMemHostAlloc = Mock.hostAlloc;
+            driver.api.cuMemFreeHost = Mock.hostFree;
+            driver.api.cuMemsetD8Async = Mock.memsetD8Async;
+            driver.api.cuStreamSynchronize = Mock.streamSync;
+            const stream: cuda.Stream = .{ .d = &driver, .handle = @ptrFromInt(0xCAFE) };
+
+            var eng: prompt.Engine = undefined;
+            eng.gpa = t.allocator;
+            eng.driver = &driver;
+            eng.stream = @constCast(&stream);
+            eng.heads = .full;
+            eng.kv_nvfp4 = true;
+            eng.gdn_state_fmt = .f32;
+            eng.eos = 2;
+            eng.round_graph = .{};
+
+            var head_ids = [_]u32{ 1, 2, 3, 4 };
+            var head: mtp.Head = undefined;
+            head.ids = &head_ids;
+
+            var self: Cuda = undefined;
+            self.gpa = t.allocator;
+            self.context = 65536;
+            self.engine = &eng;
+            self.vision = null;
+            self.ranks = null;
+            self.head = &head;
+            self.stream = stream;
+            self.lanes = .empty;
+            self.parts = .{};
+            self.taps_pool = .empty;
+            self.contig_pool = .empty;
+            self.kv = .{};
+            defer {
+                var it = self.lanes.valueIterator();
+                while (it.next()) |l| dropLane(&self, l);
+                self.lanes.deinit(t.allocator);
+                flushContigPool(&self, false);
+                self.contig_pool.deinit(t.allocator);
+                for (self.taps_pool.items) |*b| b.free();
+                self.taps_pool.deinit(t.allocator);
+                self.parts.deinit(t.allocator);
+            }
+
+            // 1. Default OFF invariance: closing a contiguous lane drains + frees everything, pool stays empty.
+            _ = env.unsetenv(v164_draft_pool_env);
+            var s0 = try lanes.Stream.init(t.allocator, .{ .id = "off-0", .prompt = &.{ 1, 2, 3, 4 }, .max_new = 64 });
+            defer s0.deinit(t.allocator);
+            _ = try self.open(&s0);
+            const allocs_off = Mock.allocs;
+            try t.expectEqual(@as(usize, 0), Mock.syncs);
+            releaseFn(&self, &s0);
+            try t.expect(Mock.syncs > 0);
+            try t.expectEqual(allocs_off, Mock.frees);
+            try t.expectEqual(@as(usize, 0), self.contig_pool.items.len);
+
+            // 2. Active TF_THOR_V164_DRAFT_POOL=1: closing a lane recycles with 0 syncs and 0 cuMemFree_v2!
+            Mock.reset();
+            try t.expectEqual(@as(c_int, 0), env.setenv(v164_draft_pool_env, "1", 1));
+            var s1 = try lanes.Stream.init(t.allocator, .{ .id = "on-1", .prompt = &.{ 1, 2, 3, 4 }, .max_new = 256 });
+            defer s1.deinit(t.allocator);
+            const l1 = try self.open(&s1);
+            const gen1 = l1.seq.gen;
+            const dgen1 = l1.draft.?.gen;
+            const kc1 = l1.seq.kc[0].ptr;
+            const dkc1 = l1.draft.?.kc.ptr;
+            l1.seq.fed = 99;
+            l1.draft.?.len = 99;
+            l1.draft.?.open = true;
+            const allocs_1 = Mock.allocs;
+
+            releaseFn(&self, &s1);
+            try t.expectEqual(@as(usize, 0), Mock.syncs);
+            try t.expectEqual(@as(usize, 0), Mock.frees);
+            try t.expectEqual(@as(usize, 0), Mock.host_frees);
+            try t.expectEqual(@as(usize, 1), self.contig_pool.items.len);
+
+            // Re-opening a smaller/equal request reuses exact buffers with 0 new allocs, 0 syncs, fresh gens, clean state!
+            var s2 = try lanes.Stream.init(t.allocator, .{ .id = "on-2", .prompt = &.{ 5, 6, 7 }, .max_new = 64 });
+            defer s2.deinit(t.allocator);
+            const l2 = try self.open(&s2);
+            try t.expectEqual(allocs_1, Mock.allocs);
+            try t.expectEqual(@as(usize, 0), Mock.syncs);
+            try t.expectEqual(@as(usize, 0), self.contig_pool.items.len);
+            try t.expectEqual(kc1, l2.seq.kc[0].ptr);
+            try t.expectEqual(dkc1, l2.draft.?.kc.ptr);
+            try t.expect(l2.seq.gen != gen1);
+            try t.expect(l2.draft.?.gen != dgen1);
+            try t.expectEqual(@as(usize, 0), l2.seq.fed);
+            try t.expectEqual(@as(usize, 0), l2.draft.?.len);
+            try t.expect(!l2.draft.?.open);
+            try t.expectEqualStrings("on-2", l2.draft.?.label);
+            // Backing alloc_cap is preserved across smaller reuse so re-closing can serve original cap again.
+            try t.expect(l2.alloc_cap > l2.seq.cap);
+
+            // Oversized (> max_pooled_contig_cap) lane is never hoarded in the pool.
+            var l_big: Lane = undefined;
+            l_big.from = .none;
+            l_big.seq.media = null;
+            l_big.seq.paged = null;
+            l_big.seq.cap = max_pooled_contig_cap + 1;
+            l_big.alloc_cap = max_pooled_contig_cap + 1;
+            l_big.prepared = .{ null, null };
+            try t.expect(!canFastContigRecycle(&self, &l_big));
+
+            // Closing l2 recycles again (0 syncs), and flushContigPool frees 100% of device + host allocations (0 leaks).
+            releaseFn(&self, &s2);
+            try t.expectEqual(@as(usize, 0), Mock.syncs);
+            try t.expectEqual(@as(usize, 1), self.contig_pool.items.len);
+            flushContigPool(&self, true);
+            try t.expectEqual(@as(usize, 1), Mock.syncs);
+            try t.expectEqual(allocs_1, Mock.frees);
+            try t.expectEqual(Mock.host_allocs, Mock.host_frees);
+            try t.expectEqual(@as(usize, 0), self.contig_pool.items.len);
         }
 
         test "V16.3 prefillManyPrecheck & planPrefillMany admit short prompts with reuse.marks and mixed resumed offsets" {

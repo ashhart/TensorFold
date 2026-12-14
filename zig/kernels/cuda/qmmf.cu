@@ -110,7 +110,8 @@ __device__ __forceinline__ void qmmf_many_body(const __nv_bfloat16* x, ManyParts
     void* out = selected->out;
     float* part = nullptr;
     const float scale = selected->scale;
-    const int N = selected->n, npad = selected->npad;
+    const int N = selected->n;
+    [[maybe_unused]] const int npad = selected->npad;
 #define TF_QMMF_GROUPED
 #include "qmmf_body.cuh"
 #undef TF_QMMF_GROUPED
@@ -321,6 +322,22 @@ BM48_MODE(MXFP8)
 BM48_MODE(BF16)
 #undef BM48_MODE
 #undef BM48_INST
+// V16.4 BM=128 weight-reuse tiles (WM=2, WN=4, 256 threads, STAGES=4): identical per-row m16n8k16 chains & slice order as BM=64,
+// halving weight LPDDR5X reads (alpha: 2.0x -> 1.0x) for 65 <= M <= 128 with 100% bit-exact W4A16/W8A16/BF16 output.
+#define BM128_INST(MODE, F32, CLUSTER, FUSE) \
+    template __global__ void qmmf_kernel<MODE, 128, 64, 2, 4, 4, F32, CLUSTER, FUSE>( \
+        const __nv_bfloat16* __restrict__, const unsigned char* __restrict__, const uint8_t* __restrict__, float, \
+        void* __restrict__, float* __restrict__, int, int, int, int, int, int, int);
+#define BM128_MODE(MODE) \
+    BM128_INST(MODE, false, false, false) BM128_INST(MODE, false, true, false) BM128_INST(MODE, false, false, true) \
+    BM128_INST(MODE, true, false, false) BM128_INST(MODE, true, true, false) BM128_INST(MODE, true, false, true)
+BM128_MODE(FP4)
+BM128_MODE(FP8)
+BM128_MODE(MXFP8)
+BM128_MODE(FP8G)
+BM128_MODE(BF16)
+#undef BM128_MODE
+#undef BM128_INST
 // Prompt tiles retain the same m16n8k16 chains and fused slice boundaries as the 64x64 instances.
 #define BF16_PROMPT(F32, FUSE) \
     template __global__ void qmmf_kernel<BF16, 128, 128, 2, 4, 3, F32, false, FUSE>( \

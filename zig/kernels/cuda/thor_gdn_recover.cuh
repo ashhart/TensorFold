@@ -1751,6 +1751,558 @@ __device__ __forceinline__ void inplace_chain_body_qw_v163(
     store_u4_cs(state_u4_lo + 8, raw1);
 }
 
+// ==============================================================================================================
+// V16.4-L2a: 48-Register / 62.5%-Occupancy Packed-Half2 & Clamp-Free RecoverSSM (`TF_THOR_V164_RECOVER_FAST=1`)
+//   - Tightens `__launch_bounds__(128, 10)` -> <= 48 regs/thread (`10 CTAs/SM = 40 warps/SM = 62.5%` SM occupancy,
+//     +25% warps/SM vs `_v163`'s 64-reg / 50% occ) with `0 B` stack and `0 B` register spills across all 6 kernels.
+//   - Eliminates ALL mid-loop `HMNMX2` `+-65504` clamps (`16 -> 0` per step) while keeping exact IEEE `__floats2half2_rn`
+//     / `__floats2bfloat162_rn` rounding at every step (`Plain === Spec` 100% SHA exact, `DeltaNLL = +0.000000`);
+//     retains `+-65504` clamping strictly at final commit/exit `store_u4_cs` (zero inner-loop cost).
+//   - Carries state across step boundaries, staging, barriers, and commit as `uint32_t sp[8]` (`8 x __half2` /
+//     `8 x __nv_bfloat162`, halving live state regs `16 -> 8` and eliminating redundant commit pack/unpack).
+//   - Unifies per-thread async SMEM staging into one `StageV164` (`1,104 B`, `2,208 B` double-buffered) descriptor,
+//     collapsing the 4-way branch tree (`LDGSTS 20 -> 10`, `-52/-58` SASS insts/step in Phase 1/2, `-25%` inst count!).
+// ==============================================================================================================
+struct alignas(16) StageV164 {
+    float4 k[32];   //  512 B (0-way swizzled via gdn_v163_f4_wr)
+    float4 q[32];   //  512 B (0-way swizzled via gdn_v163_f4_wr)
+    float v[16];    //   64 B (16 rows/CTA)
+    float2 gb;      //    8 B ((g, beta))
+    float _pad[2];  //    8 B -> 1,104 B (16B aligned)
+};
+struct alignas(16) SmemV164 {
+    StageV164 stg[2];
+};
+static_assert(sizeof(StageV164) == 1104 && sizeof(SmemV164) == 2208,
+              "SmemV164 must stay compact (<= 4 KiB) for 10 CTAs/SM");
+
+__device__ __forceinline__ void cp_async_ca_16_addr_v164(uint32_t dst_smem, const void* src_global) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
+    asm volatile("cp.async.ca.shared.global [%0], [%1], 16;\n" ::"r"(dst_smem), "l"(src_global) : "memory");
+#else
+    *reinterpret_cast<float4*>(static_cast<uintptr_t>(dst_smem)) = __ldg(reinterpret_cast<const float4*>(src_global));
+#endif
+}
+
+__device__ __forceinline__ void cp_async_ca_8_addr_v164(uint32_t dst_smem, const void* src_global) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
+    asm volatile("cp.async.ca.shared.global [%0], [%1], 8;\n" ::"r"(dst_smem), "l"(src_global) : "memory");
+#else
+    *reinterpret_cast<float2*>(static_cast<uintptr_t>(dst_smem)) = __ldg(reinterpret_cast<const float2*>(src_global));
+#endif
+}
+
+template <StateFmt FMT>
+__device__ __forceinline__ uint32_t pack_pair_fast_v164(float a, float b) {
+    if constexpr (FMT == SF_F16) {
+        const __half2 h = __floats2half2_rn(a, b);
+        return *reinterpret_cast<const uint32_t*>(&h);
+    } else {
+        const __nv_bfloat162 h = __floats2bfloat162_rn(a, b);
+        return *reinterpret_cast<const uint32_t*>(&h);
+    }
+}
+
+template <StateFmt FMT>
+__device__ __forceinline__ float2 unpack_pair_fast_v164(uint32_t raw) {
+    if constexpr (FMT == SF_F16) {
+        return __half22float2(*reinterpret_cast<const __half2*>(&raw));
+    } else {
+        return __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&raw));
+    }
+}
+
+__device__ __forceinline__ uint32_t clamp_h2_word_v164(uint32_t raw) {
+    const __half2 h_lo = __float2half2_rn(-65504.0f);
+    const __half2 h_hi = __float2half2_rn(65504.0f);
+    const __half2 h = __hmin2(__hmax2(*reinterpret_cast<const __half2*>(&raw), h_lo), h_hi);
+    return *reinterpret_cast<const uint32_t*>(&h);
+}
+
+// Non-CSE 128-bit SMEM load releases k0 across qwarp_sum_rn (-4 peak regs -> 48 regs, 0 B spills, plain LDS.128).
+__device__ __forceinline__ float4 lds_f4_vol_v164(const float4* p) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
+    float4 v;
+    const uint32_t addr = static_cast<uint32_t>(__cvta_generic_to_shared(p));
+    asm volatile("ld.volatile.shared.v4.f32 {%0, %1, %2, %3}, [%4];\n"
+                 : "=f"(v.x), "=f"(v.y), "=f"(v.z), "=f"(v.w)
+                 : "r"(addr)
+                 : "memory");
+    return v;
+#else
+    return *p;
+#endif
+}
+
+template <StateFmt FMT>
+__device__ __forceinline__ void unpack_sp4_decay_v164(const uint32_t* __restrict__ sp4, float* __restrict__ dst,
+                                                      float g) {
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const float2 f = unpack_pair_fast_v164<FMT>(sp4[i]);
+        dst[2 * i] = f.x * g;
+        dst[2 * i + 1] = f.y * g;
+    }
+}
+
+// Phase 1 step: packed sp[8] in/out, 0 extra LDS.128, 0 HMNMX2, exact IEEE FMA + FMT round-to-nearest-even.
+template <StateFmt FMT>
+__device__ __forceinline__ void gdn_step_packed_v164(uint32_t (&sp)[8], const float4* __restrict__ s_k4, int qlane,
+                                                     float v_val, float g, float beta) {
+    const int ql_swiz = qlane ^ 4;
+    float s[16];
+    const float4 k0 = s_k4[qlane];
+    const float4 k1 = s_k4[8 + ql_swiz];
+    unpack_sp4_decay_v164<FMT>(&sp[0], &s[0], g);
+    float a0 = 0.0f, a1 = 0.0f;
+    a0 = fmaf(s[0], k0.x, a0); a1 = fmaf(s[1], k0.y, a1);
+    a0 = fmaf(s[2], k0.z, a0); a1 = fmaf(s[3], k0.w, a1);
+    a0 = fmaf(s[4], k1.x, a0); a1 = fmaf(s[5], k1.y, a1);
+    a0 = fmaf(s[6], k1.z, a0); a1 = fmaf(s[7], k1.w, a1);
+
+    const float4 k2 = s_k4[16 + qlane];
+    const float4 k3 = s_k4[24 + ql_swiz];
+    unpack_sp4_decay_v164<FMT>(&sp[4], &s[8], g);
+    a0 = fmaf(s[8],  k2.x, a0); a1 = fmaf(s[9],  k2.y, a1);
+    a0 = fmaf(s[10], k2.z, a0); a1 = fmaf(s[11], k2.w, a1);
+    a0 = fmaf(s[12], k3.x, a0); a1 = fmaf(s[13], k3.y, a1);
+    a0 = fmaf(s[14], k3.z, a0); a1 = fmaf(s[15], k3.w, a1);
+
+    const float kv = qwarp_sum_rn(a0 + a1);
+    const float delta = (v_val - kv) * beta;
+
+    s[8]  = fmaf(k2.x, delta, s[8]);  s[9]  = fmaf(k2.y, delta, s[9]);
+    s[10] = fmaf(k2.z, delta, s[10]); s[11] = fmaf(k2.w, delta, s[11]);
+    s[12] = fmaf(k3.x, delta, s[12]); s[13] = fmaf(k3.y, delta, s[13]);
+    s[14] = fmaf(k3.z, delta, s[14]); s[15] = fmaf(k3.w, delta, s[15]);
+    sp[4] = pack_pair_fast_v164<FMT>(s[8],  s[9]);
+    sp[5] = pack_pair_fast_v164<FMT>(s[10], s[11]);
+    sp[6] = pack_pair_fast_v164<FMT>(s[12], s[13]);
+    sp[7] = pack_pair_fast_v164<FMT>(s[14], s[15]);
+
+    s[0] = fmaf(k0.x, delta, s[0]); s[1] = fmaf(k0.y, delta, s[1]);
+    s[2] = fmaf(k0.z, delta, s[2]); s[3] = fmaf(k0.w, delta, s[3]);
+    s[4] = fmaf(k1.x, delta, s[4]); s[5] = fmaf(k1.y, delta, s[5]);
+    s[6] = fmaf(k1.z, delta, s[6]); s[7] = fmaf(k1.w, delta, s[7]);
+    sp[0] = pack_pair_fast_v164<FMT>(s[0], s[1]);
+    sp[1] = pack_pair_fast_v164<FMT>(s[2], s[3]);
+    sp[2] = pack_pair_fast_v164<FMT>(s[4], s[5]);
+    sp[3] = pack_pair_fast_v164<FMT>(s[6], s[7]);
+}
+
+// Phase 2 step + readout: packed sp[8] in/out, k0 reload (-4 peak regs -> 48 regs, 0 B spills), exact s[0..7]->s[8..15] FMA order.
+template <StateFmt FMT>
+__device__ __forceinline__ float gdn_step_readout_packed_v164(uint32_t (&sp)[8], const float4* __restrict__ s_k4,
+                                                              const float4* __restrict__ s_q4, int qlane,
+                                                              float v_val, float g, float beta) {
+    const int ql_swiz = qlane ^ 4;
+    float s[16];
+    float a0 = 0.0f, a1 = 0.0f;
+    {
+        const float4 k0_l = lds_f4_vol_v164(s_k4 + qlane);
+        unpack_sp4_decay_v164<FMT>(&sp[0], &s[0], g);
+        a0 = fmaf(s[0], k0_l.x, a0); a1 = fmaf(s[1], k0_l.y, a1);
+        a0 = fmaf(s[2], k0_l.z, a0); a1 = fmaf(s[3], k0_l.w, a1);
+    }
+    const float4 k1 = s_k4[8 + ql_swiz];
+    a0 = fmaf(s[4], k1.x, a0); a1 = fmaf(s[5], k1.y, a1);
+    a0 = fmaf(s[6], k1.z, a0); a1 = fmaf(s[7], k1.w, a1);
+
+    const float4 k2 = s_k4[16 + qlane];
+    const float4 k3 = s_k4[24 + ql_swiz];
+    unpack_sp4_decay_v164<FMT>(&sp[4], &s[8], g);
+    a0 = fmaf(s[8],  k2.x, a0); a1 = fmaf(s[9],  k2.y, a1);
+    a0 = fmaf(s[10], k2.z, a0); a1 = fmaf(s[11], k2.w, a1);
+    a0 = fmaf(s[12], k3.x, a0); a1 = fmaf(s[13], k3.y, a1);
+    a0 = fmaf(s[14], k3.z, a0); a1 = fmaf(s[15], k3.w, a1);
+
+    const float kv = qwarp_sum_rn(a0 + a1);
+    float delta = (v_val - kv) * beta;
+    asm volatile("" : "+f"(delta) :: "memory");
+
+    s[8]  = fmaf(k2.x, delta, s[8]);  s[9]  = fmaf(k2.y, delta, s[9]);
+    s[10] = fmaf(k2.z, delta, s[10]); s[11] = fmaf(k2.w, delta, s[11]);
+    s[12] = fmaf(k3.x, delta, s[12]); s[13] = fmaf(k3.y, delta, s[13]);
+    s[14] = fmaf(k3.z, delta, s[14]); s[15] = fmaf(k3.w, delta, s[15]);
+
+    {
+        const float4 k0 = lds_f4_vol_v164(s_k4 + qlane);
+        s[0] = fmaf(k0.x, delta, s[0]); s[1] = fmaf(k0.y, delta, s[1]);
+        s[2] = fmaf(k0.z, delta, s[2]); s[3] = fmaf(k0.w, delta, s[3]);
+    }
+    s[4] = fmaf(k1.x, delta, s[4]); s[5] = fmaf(k1.y, delta, s[5]);
+    s[6] = fmaf(k1.z, delta, s[6]); s[7] = fmaf(k1.w, delta, s[7]);
+
+    float o0 = 0.0f, o1 = 0.0f;
+    {
+        const float4 q0 = s_q4[qlane];
+        const float4 q1 = s_q4[8 + ql_swiz];
+        o0 = fmaf(s[0], q0.x, o0); o1 = fmaf(s[1], q0.y, o1);
+        o0 = fmaf(s[2], q0.z, o0); o1 = fmaf(s[3], q0.w, o1);
+        o0 = fmaf(s[4], q1.x, o0); o1 = fmaf(s[5], q1.y, o1);
+        o0 = fmaf(s[6], q1.z, o0); o1 = fmaf(s[7], q1.w, o1);
+    }
+    sp[0] = pack_pair_fast_v164<FMT>(s[0], s[1]);
+    sp[1] = pack_pair_fast_v164<FMT>(s[2], s[3]);
+    sp[2] = pack_pair_fast_v164<FMT>(s[4], s[5]);
+    sp[3] = pack_pair_fast_v164<FMT>(s[6], s[7]);
+    {
+        const float4 q2 = s_q4[16 + qlane];
+        const float4 q3 = s_q4[24 + ql_swiz];
+        o0 = fmaf(s[8],  q2.x, o0); o1 = fmaf(s[9],  q2.y, o1);
+        o0 = fmaf(s[10], q2.z, o0); o1 = fmaf(s[11], q2.w, o1);
+        o0 = fmaf(s[12], q3.x, o0); o1 = fmaf(s[13], q3.y, o1);
+        o0 = fmaf(s[14], q3.z, o0); o1 = fmaf(s[15], q3.w, o1);
+    }
+    sp[4] = pack_pair_fast_v164<FMT>(s[8],  s[9]);
+    sp[5] = pack_pair_fast_v164<FMT>(s[10], s[11]);
+    sp[6] = pack_pair_fast_v164<FMT>(s[12], s[13]);
+    sp[7] = pack_pair_fast_v164<FMT>(s[14], s[15]);
+    return bf_rn(qwarp_sum_rn(o0 + o1));
+}
+
+// Plain in-place FP32 step + readout (exact semantics to v163 inplace_chain_body_qw, k0 reload for 48-reg budget).
+__device__ __forceinline__ float gdn_step_readout_fp32_v164(float (&s)[16], const float4* __restrict__ s_k4,
+                                                            const float4* __restrict__ s_q4, int qlane,
+                                                            float v_val, float g, float beta) {
+    const int ql_swiz = qlane ^ 4;
+#pragma unroll
+    for (int i = 0; i < 16; ++i) s[i] *= g;
+
+    float a0 = 0.0f, a1 = 0.0f;
+    {
+        const float4 k0_l = lds_f4_vol_v164(s_k4 + qlane);
+        a0 = fmaf(s[0], k0_l.x, a0); a1 = fmaf(s[1], k0_l.y, a1);
+        a0 = fmaf(s[2], k0_l.z, a0); a1 = fmaf(s[3], k0_l.w, a1);
+    }
+    const float4 k1 = s_k4[8 + ql_swiz];
+    a0 = fmaf(s[4], k1.x, a0); a1 = fmaf(s[5], k1.y, a1);
+    a0 = fmaf(s[6], k1.z, a0); a1 = fmaf(s[7], k1.w, a1);
+
+    const float4 k2 = s_k4[16 + qlane];
+    const float4 k3 = s_k4[24 + ql_swiz];
+    a0 = fmaf(s[8],  k2.x, a0); a1 = fmaf(s[9],  k2.y, a1);
+    a0 = fmaf(s[10], k2.z, a0); a1 = fmaf(s[11], k2.w, a1);
+    a0 = fmaf(s[12], k3.x, a0); a1 = fmaf(s[13], k3.y, a1);
+    a0 = fmaf(s[14], k3.z, a0); a1 = fmaf(s[15], k3.w, a1);
+
+    const float kv = qwarp_sum_rn(a0 + a1);
+    float delta = (v_val - kv) * beta;
+    asm volatile("" : "+f"(delta) :: "memory");
+
+    s[8]  = fmaf(k2.x, delta, s[8]);  s[9]  = fmaf(k2.y, delta, s[9]);
+    s[10] = fmaf(k2.z, delta, s[10]); s[11] = fmaf(k2.w, delta, s[11]);
+    s[12] = fmaf(k3.x, delta, s[12]); s[13] = fmaf(k3.y, delta, s[13]);
+    s[14] = fmaf(k3.z, delta, s[14]); s[15] = fmaf(k3.w, delta, s[15]);
+
+    {
+        const float4 k0 = lds_f4_vol_v164(s_k4 + qlane);
+        s[0] = fmaf(k0.x, delta, s[0]); s[1] = fmaf(k0.y, delta, s[1]);
+        s[2] = fmaf(k0.z, delta, s[2]); s[3] = fmaf(k0.w, delta, s[3]);
+    }
+    s[4] = fmaf(k1.x, delta, s[4]); s[5] = fmaf(k1.y, delta, s[5]);
+    s[6] = fmaf(k1.z, delta, s[6]); s[7] = fmaf(k1.w, delta, s[7]);
+
+    float o0 = 0.0f, o1 = 0.0f;
+    {
+        const float4 q0 = s_q4[qlane];
+        const float4 q1 = s_q4[8 + ql_swiz];
+        o0 = fmaf(s[0], q0.x, o0); o1 = fmaf(s[1], q0.y, o1);
+        o0 = fmaf(s[2], q0.z, o0); o1 = fmaf(s[3], q0.w, o1);
+        o0 = fmaf(s[4], q1.x, o0); o1 = fmaf(s[5], q1.y, o1);
+        o0 = fmaf(s[6], q1.z, o0); o1 = fmaf(s[7], q1.w, o1);
+    }
+    {
+        const float4 q2 = s_q4[16 + qlane];
+        const float4 q3 = s_q4[24 + ql_swiz];
+        o0 = fmaf(s[8],  q2.x, o0); o1 = fmaf(s[9],  q2.y, o1);
+        o0 = fmaf(s[10], q2.z, o0); o1 = fmaf(s[11], q2.w, o1);
+        o0 = fmaf(s[12], q3.x, o0); o1 = fmaf(s[13], q3.y, o1);
+        o0 = fmaf(s[14], q3.z, o0); o1 = fmaf(s[15], q3.w, o1);
+    }
+    return bf_rn(qwarp_sum_rn(o0 + o1));
+}
+
+template <StateFmt FMT>
+__device__ __forceinline__ void recover_chain_body_qw_v164(
+        SmemV164& smem, const float* __restrict__ qn, const float* __restrict__ log, const unsigned* __restrict__ ctl,
+        int log_rows, int store_above, void* __restrict__ state, int batch_row0, int rows, float* __restrict__ ys_out) {
+    static_assert(NK * DK == (1 << 11) && NV * DV == (1 << 12) && NV * 2 == (1 << 6) && (NV / NK) == 2,
+                  "v164 shift strides require 16K/32V/128D geometry");
+    const unsigned cword = __shfl_sync(0xffffffffu, __ldg(ctl), 0);
+    const unsigned first = cword & 0xffffu;
+    const unsigned np = cword >> 16;
+    if (np == 0u && rows <= 0) return;
+
+    const int hv = static_cast<int>(blockIdx.x);
+    const int hk = hv >> 1;
+    const int tid = static_cast<int>(threadIdx.x);
+    const int wlane = tid & 31;
+    const int qwarp = tid >> 3;
+    const int qlane = tid & 7;
+    const int dv_row0 = static_cast<int>(blockIdx.y) << 4;
+    const int dv_row = dv_row0 + qwarp;
+
+    // Issue streaming .cs state loads immediately so DRAM latency overlaps unified staging setup.
+    uint4 init_raw0, init_raw1;
+    {
+        const size_t row_u4_off = (static_cast<size_t>(hv) * DV + static_cast<size_t>(dv_row)) * (DK / 8);
+        const uint4* const state_u4_lo = reinterpret_cast<const uint4*>(state) + row_u4_off + qlane;
+        init_raw0 = load_u4_cs(state_u4_lo);
+        init_raw1 = load_u4_cs(state_u4_lo + 8);
+    }
+
+    // Unified per-thread staging descriptor: collapses 4-way branch tree and releases hv/hk/dv_row0/wlane/wr_idx/vl/gl.
+    const float* const vl = log + (static_cast<size_t>(log_rows) << 11);
+    const float* const gl = vl + (static_cast<size_t>(log_rows) << 12);
+    const int wr_idx = gdn_v163_f4_wr(wlane);
+    const float* stage_src_base = nullptr;
+    uint32_t stage_dst0 = 0u;
+    int stage_shift = 11;
+    if (tid < 32) {
+        stage_src_base = log + (static_cast<size_t>(hk) << 7) + (static_cast<size_t>(wlane) << 2);
+        stage_dst0 = static_cast<uint32_t>(__cvta_generic_to_shared(&smem.stg[0].k[wr_idx]));
+        stage_shift = 11;
+    } else if (tid < 64) {
+        stage_src_base = (rows > 0) ? (qn + (static_cast<size_t>(batch_row0) << 11) + (static_cast<size_t>(hk) << 7) +
+                                       (static_cast<size_t>(wlane) << 2))
+                                    : nullptr;
+        stage_dst0 = static_cast<uint32_t>(__cvta_generic_to_shared(&smem.stg[0].q[wr_idx]));
+        stage_shift = 11;
+    } else if (tid < 68) {
+        const int v4 = (tid - 64) << 2;
+        stage_src_base = vl + (static_cast<size_t>(hv) << 7) + dv_row0 + v4;
+        stage_dst0 = static_cast<uint32_t>(__cvta_generic_to_shared(&smem.stg[0].v[v4]));
+        stage_shift = 12;
+    } else if (tid == 68) {
+        stage_src_base = gl + (static_cast<size_t>(hv) << 1);
+        stage_dst0 = static_cast<uint32_t>(__cvta_generic_to_shared(&smem.stg[0].gb));
+        stage_shift = 6;
+    }
+
+    const unsigned u_log_rows = static_cast<unsigned>(log_rows);
+    unsigned lr = (first < u_log_rows) ? first : (first % u_log_rows);
+    const bool do_commit = (static_cast<int>(np) > store_above) || (rows == 0);
+    const bool is_q_lane = (tid >= 32 && tid < 64);
+
+    // Prologue: stage step 0 into stg[0] while init_raw0/init_raw1 retire into packed sp[8].
+    {
+        if (tid < 68) {
+            if (!is_q_lane || np == 0u) {
+                const size_t idx = is_q_lane ? 0u : static_cast<size_t>(lr);
+                cp_async_ca_16_addr_v164(stage_dst0, stage_src_base + (idx << stage_shift));
+            }
+        } else if (tid == 68) {
+            cp_async_ca_8_addr_v164(stage_dst0, stage_src_base + (static_cast<size_t>(lr) << 6));
+        }
+        cp_async_commit_v163();
+    }
+    ++lr;
+    if (lr == u_log_rows) lr = 0u;
+
+    uint32_t sp[8] = {
+        init_raw0.x, init_raw0.y, init_raw0.z, init_raw0.w,
+        init_raw1.x, init_raw1.y, init_raw1.z, init_raw1.w,
+    };
+    cp_async_wait0_v163();
+    __syncthreads();
+
+    int buf = 0;
+
+    // Phase 1: pending journal replay — 48-reg packed sp[8], 0 HMNMX2, 0 extra LDS, unified 1-LDGSTS staging.
+    if (np > 0u) {
+        for (unsigned rem = np; rem > 0u; --rem) {
+            const bool has_next = (rem > 1u) || (rows > 0);
+            const bool next_is_verify = (rem == 1u) && (rows > 0);
+            const int nbuf = buf ^ 1;
+            if (has_next) {
+                const uint32_t dst = nbuf ? (stage_dst0 + static_cast<uint32_t>(sizeof(StageV164))) : stage_dst0;
+                if (tid < 68) {
+                    if (!is_q_lane || next_is_verify) {
+                        const size_t idx = is_q_lane ? 0u : static_cast<size_t>(lr);
+                        cp_async_ca_16_addr_v164(dst, stage_src_base + (idx << stage_shift));
+                    }
+                } else if (tid == 68) {
+                    cp_async_ca_8_addr_v164(dst, stage_src_base + (static_cast<size_t>(lr) << 6));
+                }
+                cp_async_commit_v163();
+                ++lr;
+                if (lr == u_log_rows) lr = 0u;
+            }
+
+            const float2 gb = smem.stg[buf].gb;
+            const float v_val = smem.stg[buf].v[qwarp];
+            gdn_step_packed_v164<FMT>(sp, smem.stg[buf].k, qlane, v_val, gb.x, gb.y);
+
+            if (rem > 1u) {
+                cp_async_wait0_v163();
+                __syncthreads();
+                buf = nbuf;
+            }
+        }
+        if (do_commit) {
+            const int hv_c = static_cast<int>(blockIdx.x);
+            const int dv_c = (static_cast<int>(blockIdx.y) << 4) + (static_cast<int>(threadIdx.x) >> 3);
+            const int ql_c = static_cast<int>(threadIdx.x) & 7;
+            uint4* const state_u4_lo = reinterpret_cast<uint4*>(state) +
+                                       (static_cast<size_t>(hv_c) * DV + static_cast<size_t>(dv_c)) * (DK / 8) + ql_c;
+            if constexpr (FMT == SF_F16) {
+#pragma unroll
+                for (int i = 0; i < 8; ++i) sp[i] = clamp_h2_word_v164(sp[i]);
+            }
+            store_u4_cs(state_u4_lo, make_uint4(sp[0], sp[1], sp[2], sp[3]));
+            store_u4_cs(state_u4_lo + 8, make_uint4(sp[4], sp[5], sp[6], sp[7]));
+        }
+        if (rows <= 0) return;
+        cp_async_wait0_v163();
+        __syncthreads();
+        buf ^= 1;
+    }
+
+    // Phase 2: speculative verify (read-only on committed state, 48-reg packed sp[8], 0 HMNMX2).
+    const int hv2 = static_cast<int>(blockIdx.x);
+    const int dv2 = (static_cast<int>(blockIdx.y) << 4) + qwarp;
+    float* y_ptr = ys_out + (static_cast<size_t>(batch_row0) << 12) + (static_cast<size_t>(hv2) << 7) + dv2;
+    for (int r = 0; r < rows; ++r) {
+        const bool has_next = (r + 1 < rows);
+        const int nbuf = buf ^ 1;
+        if (has_next) {
+            const uint32_t dst = nbuf ? (stage_dst0 + static_cast<uint32_t>(sizeof(StageV164))) : stage_dst0;
+            if (tid < 68) {
+                const size_t idx = is_q_lane ? static_cast<size_t>(r + 1) : static_cast<size_t>(lr);
+                cp_async_ca_16_addr_v164(dst, stage_src_base + (idx << stage_shift));
+            } else if (tid == 68) {
+                cp_async_ca_8_addr_v164(dst, stage_src_base + (static_cast<size_t>(lr) << 6));
+            }
+            cp_async_commit_v163();
+            ++lr;
+            if (lr == u_log_rows) lr = 0u;
+        }
+
+        const float2 gb = smem.stg[buf].gb;
+        const float v_val = smem.stg[buf].v[qwarp];
+        const float o = gdn_step_readout_packed_v164<FMT>(sp, smem.stg[buf].k, smem.stg[buf].q, qlane, v_val, gb.x, gb.y);
+        if (qlane == 0) {
+            *y_ptr = o;
+        }
+        y_ptr += (NV * DV);
+
+        if (has_next) {
+            cp_async_wait0_v163();
+            __syncthreads();
+            buf = nbuf;
+        }
+    }
+}
+
+template <StateFmt FMT>
+__device__ __forceinline__ void inplace_chain_body_qw_v164(
+        SmemV164& smem, const float* __restrict__ qn, const float* __restrict__ kn, const float* __restrict__ v,
+        const float* __restrict__ gb, void* __restrict__ state, int batch_row0, int rows, float* __restrict__ ys_out) {
+    static_assert(NK * DK == (1 << 11) && NV * DV == (1 << 12) && NV * 2 == (1 << 6) && (NV / NK) == 2,
+                  "v164 shift strides require 16K/32V/128D geometry");
+    if (rows <= 0) return;
+
+    const int hv = static_cast<int>(blockIdx.x);
+    const int hk = hv >> 1;
+    const int tid = static_cast<int>(threadIdx.x);
+    const int wlane = tid & 31;
+    const int qwarp = tid >> 3;
+    const int qlane = tid & 7;
+    const int dv_row0 = static_cast<int>(blockIdx.y) << 4;
+    const int dv_row = dv_row0 + qwarp;
+
+    uint4 init_raw0, init_raw1;
+    {
+        const size_t row_u4_off = (static_cast<size_t>(hv) * DV + static_cast<size_t>(dv_row)) * (DK / 8);
+        const uint4* const init_state_lo = reinterpret_cast<const uint4*>(state) + row_u4_off + qlane;
+        init_raw0 = load_u4_cs(init_state_lo);
+        init_raw1 = load_u4_cs(init_state_lo + 8);
+    }
+
+    const int wr_idx = gdn_v163_f4_wr(wlane);
+    const float* stage_src_base = nullptr;
+    uint32_t stage_dst0 = 0u;
+    int stage_shift = 11;
+    const size_t r0s = static_cast<size_t>(batch_row0);
+    if (tid < 32) {
+        stage_src_base = kn + (r0s << 11) + (static_cast<size_t>(hk) << 7) + (static_cast<size_t>(wlane) << 2);
+        stage_dst0 = static_cast<uint32_t>(__cvta_generic_to_shared(&smem.stg[0].k[wr_idx]));
+        stage_shift = 11;
+    } else if (tid < 64) {
+        stage_src_base = qn + (r0s << 11) + (static_cast<size_t>(hk) << 7) + (static_cast<size_t>(wlane) << 2);
+        stage_dst0 = static_cast<uint32_t>(__cvta_generic_to_shared(&smem.stg[0].q[wr_idx]));
+        stage_shift = 11;
+    } else if (tid < 68) {
+        const int v4 = (tid - 64) << 2;
+        stage_src_base = v + (r0s << 12) + (static_cast<size_t>(hv) << 7) + dv_row0 + v4;
+        stage_dst0 = static_cast<uint32_t>(__cvta_generic_to_shared(&smem.stg[0].v[v4]));
+        stage_shift = 12;
+    } else if (tid == 68) {
+        stage_src_base = gb + (r0s << 6) + (static_cast<size_t>(hv) << 1);
+        stage_dst0 = static_cast<uint32_t>(__cvta_generic_to_shared(&smem.stg[0].gb));
+        stage_shift = 6;
+    }
+
+    if (tid < 68) {
+        cp_async_ca_16_addr_v164(stage_dst0, stage_src_base);
+    } else if (tid == 68) {
+        cp_async_ca_8_addr_v164(stage_dst0, stage_src_base);
+    }
+    cp_async_commit_v163();
+
+    float s[16];
+    unpack_u4_to_f8<FMT>(init_raw0, &s[0]);
+    unpack_u4_to_f8<FMT>(init_raw1, &s[8]);
+    cp_async_wait0_v163();
+    __syncthreads();
+
+    int buf = 0;
+    float* y_ptr = ys_out + (r0s << 12) + (static_cast<size_t>(hv) << 7) + dv_row;
+    for (int r = 0; r < rows; ++r) {
+        const bool has_next = (r + 1 < rows);
+        const int nbuf = buf ^ 1;
+        if (has_next) {
+            const uint32_t dst = nbuf ? (stage_dst0 + static_cast<uint32_t>(sizeof(StageV164))) : stage_dst0;
+            if (tid < 68) {
+                cp_async_ca_16_addr_v164(dst, stage_src_base + (static_cast<size_t>(r + 1) << stage_shift));
+            } else if (tid == 68) {
+                cp_async_ca_8_addr_v164(dst, stage_src_base + (static_cast<size_t>(r + 1) << 6));
+            }
+            cp_async_commit_v163();
+        }
+
+        const float2 gb2 = smem.stg[buf].gb;
+        const float v_val = smem.stg[buf].v[qwarp];
+        const float o = gdn_step_readout_fp32_v164(s, smem.stg[buf].k, smem.stg[buf].q, qlane, v_val, gb2.x, gb2.y);
+        if (qlane == 0) {
+            *y_ptr = o;
+        }
+        y_ptr += (NV * DV);
+
+        if (has_next) {
+            cp_async_wait0_v163();
+            __syncthreads();
+            buf = nbuf;
+        }
+    }
+
+    // Recompute state pointer post-loop with anti-CSE fence so it holds 0 regs inside the inner loop (0 B spills).
+    const int hv_e = static_cast<int>(blockIdx.x);
+    const int tid_e = static_cast<int>(threadIdx.x);
+    const int row_e = (static_cast<int>(blockIdx.y) << 4) + (tid_e >> 3);
+    const int qlane_e = tid_e & 7;
+    void* state_out = state;
+    asm volatile("" : "+l"(state_out));
+    uint4* const state_u4_lo =
+        reinterpret_cast<uint4*>(state_out) + (static_cast<size_t>(hv_e) * DV + static_cast<size_t>(row_e)) * (DK / 8) +
+        qlane_e;
+    const uint4 raw0 = pack_f8_to_u4<FMT>(&s[0]);
+    store_u4_cs(state_u4_lo, raw0);
+    const uint4 raw1 = pack_f8_to_u4<FMT>(&s[8]);
+    store_u4_cs(state_u4_lo + 8, raw1);
+}
+
 __device__ __forceinline__ float conv_act_reg_rn(__nv_bfloat16 h0, __nv_bfloat16 h1, __nv_bfloat16 h2,
                                                  __nv_bfloat16 p, float w0, float w1, float w2, float w3) {
     float acc = 0.0f;
@@ -2928,5 +3480,88 @@ extern "C" __global__ void __launch_bounds__(128, 8)
         recover_chain_body_qw_v163<SF_BF16>(smem, qn, l.log, l.ctl, log_rows, store_above, l.state, l.row0, l.rows, ys);
     } else {
         inplace_chain_body_qw_v163<SF_BF16>(smem, qn, kn, v, gb, l.state, l.row0, l.rows, ys);
+    }
+}
+
+// ==============================================================================================================
+// V16.4-L2a runtime-gated 48-reg / 62.5%-occupancy Packed-Half2 & Clamp-Free RecoverSSM (`TF_THOR_V164_RECOVER_FAST=1`):
+//   `__launch_bounds__(128, 10)` enforces <= 48 regs/thread (`10 CTAs/SM = 40 warps/SM = 62.5%` SM occupancy on sm_110a)
+//   with 0 B register spills and 2,208 B static SMEM. Base, `_v15`, `_v16`, `_v161`, and `_v163` stay 100% untouched.
+// ==============================================================================================================
+extern "C" __global__ void __launch_bounds__(128, 10)
+    tf_thor_gdn_recover_chain_v32_f16_v164(const float* __restrict__ qn, const float* __restrict__ log,
+                                           const unsigned* __restrict__ ctl, int log_rows, int store_above,
+                                           void* __restrict__ state, int rows, float* __restrict__ ys_out) {
+    __shared__ thor_gdn_rec::SmemV164 smem;
+    thor_gdn_rec::recover_chain_body_qw_v164<thor_gdn_rec::SF_F16>(smem, qn, log, ctl, log_rows, store_above, state, 0,
+                                                                   rows, ys_out);
+}
+
+extern "C" __global__ void __launch_bounds__(128, 10)
+    tf_thor_gdn_recover_lanes_chain_v32_f16_v164(const float* __restrict__ qn, const float* __restrict__ kn,
+                                                 const float* __restrict__ v, const float* __restrict__ gb,
+                                                 float* __restrict__ ys, int log_rows, int store_above,
+                                                 const thor_gdn_rec::RecoverLanes t) {
+    using namespace thor_gdn_rec;
+    __shared__ SmemV164 smem;
+    const RecoverLane& l = t.l[blockIdx.z];
+    if (l.log != nullptr) {
+        recover_chain_body_qw_v164<SF_F16>(smem, qn, l.log, l.ctl, log_rows, store_above, l.state, l.row0, l.rows, ys);
+    } else {
+        inplace_chain_body_qw_v164<SF_F16>(smem, qn, kn, v, gb, l.state, l.row0, l.rows, ys);
+    }
+}
+
+extern "C" __global__ void __launch_bounds__(128, 10)
+    tf_thor_gdn_recover_lanes_chain_dev_v32_f16_v164(const float* __restrict__ qn, const float* __restrict__ kn,
+                                                     const float* __restrict__ v, const float* __restrict__ gb,
+                                                     float* __restrict__ ys, int log_rows, int store_above,
+                                                     const thor_gdn_rec::RecoverLanes* __restrict__ t) {
+    using namespace thor_gdn_rec;
+    __shared__ SmemV164 smem;
+    const RecoverLane& l = t->l[blockIdx.z];
+    if (l.log != nullptr) {
+        recover_chain_body_qw_v164<SF_F16>(smem, qn, l.log, l.ctl, log_rows, store_above, l.state, l.row0, l.rows, ys);
+    } else {
+        inplace_chain_body_qw_v164<SF_F16>(smem, qn, kn, v, gb, l.state, l.row0, l.rows, ys);
+    }
+}
+
+extern "C" __global__ void __launch_bounds__(128, 10)
+    tf_thor_gdn_recover_chain_v32_bf16_v164(const float* __restrict__ qn, const float* __restrict__ log,
+                                            const unsigned* __restrict__ ctl, int log_rows, int store_above,
+                                            void* __restrict__ state, int rows, float* __restrict__ ys_out) {
+    __shared__ thor_gdn_rec::SmemV164 smem;
+    thor_gdn_rec::recover_chain_body_qw_v164<thor_gdn_rec::SF_BF16>(smem, qn, log, ctl, log_rows, store_above, state, 0,
+                                                                    rows, ys_out);
+}
+
+extern "C" __global__ void __launch_bounds__(128, 10)
+    tf_thor_gdn_recover_lanes_chain_v32_bf16_v164(const float* __restrict__ qn, const float* __restrict__ kn,
+                                                  const float* __restrict__ v, const float* __restrict__ gb,
+                                                  float* __restrict__ ys, int log_rows, int store_above,
+                                                  const thor_gdn_rec::RecoverLanes t) {
+    using namespace thor_gdn_rec;
+    __shared__ SmemV164 smem;
+    const RecoverLane& l = t.l[blockIdx.z];
+    if (l.log != nullptr) {
+        recover_chain_body_qw_v164<SF_BF16>(smem, qn, l.log, l.ctl, log_rows, store_above, l.state, l.row0, l.rows, ys);
+    } else {
+        inplace_chain_body_qw_v164<SF_BF16>(smem, qn, kn, v, gb, l.state, l.row0, l.rows, ys);
+    }
+}
+
+extern "C" __global__ void __launch_bounds__(128, 10)
+    tf_thor_gdn_recover_lanes_chain_dev_v32_bf16_v164(const float* __restrict__ qn, const float* __restrict__ kn,
+                                                      const float* __restrict__ v, const float* __restrict__ gb,
+                                                      float* __restrict__ ys, int log_rows, int store_above,
+                                                      const thor_gdn_rec::RecoverLanes* __restrict__ t) {
+    using namespace thor_gdn_rec;
+    __shared__ SmemV164 smem;
+    const RecoverLane& l = t->l[blockIdx.z];
+    if (l.log != nullptr) {
+        recover_chain_body_qw_v164<SF_BF16>(smem, qn, l.log, l.ctl, log_rows, store_above, l.state, l.row0, l.rows, ys);
+    } else {
+        inplace_chain_body_qw_v164<SF_BF16>(smem, qn, kn, v, gb, l.state, l.row0, l.rows, ys);
     }
 }

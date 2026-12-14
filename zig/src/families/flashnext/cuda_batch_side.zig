@@ -111,6 +111,15 @@ pub fn run(pass: anytype, st: cuda.Stream, native: anytype, n: usize) !void {
     try down(pass, st, s.shared_act, native, n);
 }
 
+/// Whether `down` writes directly to `s.shared_out` (setting `pass.shared_direct = true`, skipping `fn_shared_scatter`).
+/// Prompt passes keep V16.3 priority (incl. BF16 shared_out); decode passes preserve zero-scatter strided `qmmf_shared`
+/// for small-M C1 (`!thor_down and strided_eligible`) while eliminating `fn_shared_scatter` on tcgen05 (`thor_down`)
+/// or non-strided fallbacks whenever `TF_THOR_V164_SHARED_DIRECT=1`.
+pub fn shouldUseDirectSharedDown(is_prompt: bool, wants_direct: bool, thor_down: bool, strided_eligible: bool) bool {
+    if (!wants_direct) return false;
+    return is_prompt or thor_down or !strided_eligible;
+}
+
 /// The whole shared down into y's slot at any eligible rows (faster than the prompt tile and scatter); else scatter.
 pub fn down(pass: anytype, st: cuda.Stream, input: u64, native: anytype, n: usize) !void {
     const s = pass.s;
@@ -132,15 +141,17 @@ pub fn down(pass: anytype, st: cuda.Stream, input: u64, native: anytype, n: usiz
         return;
     }
     const w = native.shared[2].native.?;
-    if (thor_pass.wantsSharedDirect(pass, st, native.world, n)) {
+    const thor_down = shouldUseThorDown(pass.k.native_lane.thor, st, n, w, native.shared_width, .f32);
+    const strided_eligible = w.n == dims and cuda.qmmf_shared.eligible(pass.k.native_lane, n, w, native.shared_width, s.slots * dims);
+    const is_prompt = if (@hasField(@TypeOf(pass.*), "hooks")) pass.hooks.prompt else false;
+    if (shouldUseDirectSharedDown(is_prompt, thor_pass.wantsSharedDirect(pass, st, native.world, n), thor_down, strided_eligible)) {
         const sh_bf16 = thor_pass.wantsSharedBf16(pass, st, native.world, n);
         try pass.k.nativeMatmul(st, input, native.shared_width, n, w, s.shared_out, s.native_part, if (sh_bf16) .bf16 else .f32);
         if (comptime @hasField(@TypeOf(pass.*), "shared_direct")) pass.shared_direct = true;
         thor_pass.setSharedBf16(pass, sh_bf16);
         return;
     }
-    const thor_down = shouldUseThorDown(pass.k.native_lane.thor, st, n, w, native.shared_width, .f32);
-    if (!thor_down and w.n == dims and cuda.qmmf_shared.eligible(pass.k.native_lane, n, w, native.shared_width, s.slots * dims))
+    if (!thor_down and strided_eligible)
         return pass.k.native_lane.matmulF32Strided(st, input, native.shared_width, n, w, s.y + (s.slots - 1) * dims * 4, s.slots * dims);
     const glue = pass.tri.own orelse return error.NativeGlueRequired;
     try pass.k.nativeMatmul(st, input, native.shared_width, n, w, s.shared_out, s.native_part, .f32);
@@ -237,4 +248,21 @@ test "V16.1-L4 shared_gate/up & shared_down route M=128..512 to tcgen05 on side 
     try t.expect(!shouldUseThorPair(&tl, s_main, 256, w_gate, w_up));
     try t.expect(!shouldUseThorDown(&tl, s_main, 256, w_down, sh_w, .f32));
     try t.expect(!shouldAllowAuxStream(null, 256));
+}
+
+test "V16.4-L3b shouldUseDirectSharedDown eliminates scatter on decode tcgen05/fallback while preserving zero-scatter C1 strided qmmf" {
+    const t = std.testing;
+    // OFF: never direct.
+    try t.expect(!shouldUseDirectSharedDown(false, false, true, false));
+    try t.expect(!shouldUseDirectSharedDown(false, false, false, true));
+    try t.expect(!shouldUseDirectSharedDown(true, false, false, true));
+    // Prompt + wants_direct: always direct (exact V16.3).
+    try t.expect(shouldUseDirectSharedDown(true, true, false, true));
+    try t.expect(shouldUseDirectSharedDown(true, true, true, false));
+    // Decode + wants_direct: C1 small-M (!thor_down && strided_eligible) stays on zero-scatter matmulF32Strided.
+    try t.expect(!shouldUseDirectSharedDown(false, true, false, true));
+    // Decode + wants_direct: C32/C64 tcgen05 (thor_down=true) or non-strided fallback skips fn_shared_scatter!
+    try t.expect(shouldUseDirectSharedDown(false, true, true, true));
+    try t.expect(shouldUseDirectSharedDown(false, true, true, false));
+    try t.expect(shouldUseDirectSharedDown(false, true, false, false));
 }

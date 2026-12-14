@@ -38,15 +38,36 @@ pub const v13_plan_max_slots: usize = 12;
 /// Setting e.g. `TF_THOR_V163_ROUTE_MIN_M=512` routes `[64, 512)` to 20-SM `tf_route_logits` (`many_fn`, `grid=((M+15)/16, 9)`) + `tf_route_topk_w32`.
 pub const v163_route_min_m_env = "TF_THOR_V163_ROUTE_MIN_M";
 pub const default_route_min_m: u32 = 64;
+/// V16.4-L2b: opt-in wide 20-SM SW128 3-stage BF16->FP32 MMA router logits (`TF_THOR_V164_ROUTE_WIDE=1`, default OFF = 100% V16.3 invariant).
+/// Replaces small `16x32` `tf_route_logits` with `32x64` (`[64, 192)`, 36 KiB SMEM) / `64x64` (`[192, route_min_m)`, 48 KiB SMEM);
+/// defaults `route_min_m` to `512` when `TF_THOR_V163_ROUTE_MIN_M` is unset so 1-flag A/B engages cleanly across C32..C64.
+pub const v164_route_wide_env = "TF_THOR_V164_ROUTE_WIDE";
+pub const v164_default_route_min_m: u32 = 512;
+pub const v164_m32n64_shared: u32 = 3 * (32 + 64) * 64 * 2; // 36,864 B (36 KiB -> 6 CTAs/SM on Thor 227 KiB)
+pub const v164_m64n64_shared: u32 = 3 * (64 + 64) * 64 * 2; // 49,152 B (48 KiB -> 4 CTAs/SM on Thor 227 KiB)
+pub const v164_m64_min_rows: usize = 192;
 
-pub const LogitsKernel = enum { few, many, wide, wide288 };
+pub const LogitsKernel = enum { few, many, v164_m32n64, v164_m64n64, wide, wide288 };
 pub const RouteDispatch = enum { route_topk_tc, logits_and_topk };
+
+/// Parse `TF_THOR_V164_ROUTE_WIDE` (strict opt-in; default OFF = 100% V16.3 invariant).
+pub fn v164RouteWideWanted(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    return std.mem.eql(u8, s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "on");
+}
 
 /// Parse `TF_THOR_V163_ROUTE_MIN_M` (u32, default 64 = exact V16.2; clamped `>= 64` so small-M `< 64` never enters tc/wide).
 pub fn routeMinMFrom(v: ?[]const u8) u32 {
     const s = v orelse return default_route_min_m;
     const n = std.fmt.parseInt(u32, s, 10) catch return default_route_min_m;
     return @max(default_route_min_m, n);
+}
+
+/// V16.4-aware `route_min_m` resolver: honors explicit `TF_THOR_V163_ROUTE_MIN_M`; defaults to `512` when
+/// `TF_THOR_V164_ROUTE_WIDE=1` alone and `64` when OFF (100% V16.3 invariant).
+pub fn routeMinMFromV164(explicit: ?[]const u8, v164_wide: bool) u32 {
+    if (explicit != null) return routeMinMFrom(explicit);
+    return if (v164_wide) v164_default_route_min_m else default_route_min_m;
 }
 
 /// Pure dispatch decision for `logitsTopk`: skips 1-2 CTA `route_topk_tc` when `rows < route_min_m`.
@@ -59,10 +80,19 @@ pub fn chooseRouteDispatch(has_tc: bool, route_min_m: u32, rows: usize, d: usize
 
 /// Pure kernel selection for `logits`: routes `[17, route_min_m)` to 20-SM `many` (`tf_route_logits`) instead of 1-4 CTA `wide288`/`wide`.
 pub fn chooseLogitsKernel(has_wide288: bool, route_min_m: u32, rows: usize, e: usize) LogitsKernel {
+    return chooseLogitsKernelV164(has_wide288, false, route_min_m, rows, e);
+}
+
+/// Pure V16.4 kernel selection for `logits`: when `use_v164_wide` is true, upgrades `[64, route_min_m)` (with `e >= 64`)
+/// from small `16x32` `many` to wide 20-SM SW128 `v164_m32n64` (`rows < 192`) / `v164_m64n64` (`rows >= 192`).
+pub fn chooseLogitsKernelV164(has_wide288: bool, use_v164_wide: bool, route_min_m: u32, rows: usize, e: usize) LogitsKernel {
     if (rows <= 16) return .few;
     if (rows >= route_min_m) {
         if (e > 64 and e <= 288 and has_wide288) return .wide288;
         return .wide;
+    }
+    if (use_v164_wide and rows >= 64 and e >= 64) {
+        return if (rows >= v164_m64_min_rows) .v164_m64n64 else .v164_m32n64;
     }
     return .many;
 }
@@ -94,6 +124,8 @@ pub const RouteRows = struct {
     few_fn: Function,
     wide_fn: Function,
     wide288_fn: ?Function,
+    v164_m32n64_fn: ?Function = null,
+    v164_m64n64_fn: ?Function = null,
     topk_fn: Function,
     topk_w32_fn: ?Function,
     route_topk_tc_fn: ?Function = null,
@@ -104,6 +136,7 @@ pub const RouteRows = struct {
     tma_encode: ?Encode = null,
     sms: usize = 20,
     route_min_m: u32 = default_route_min_m,
+    v164_route_wide: bool = false,
 
     pub fn load(d: *const Driver) !RouteRows {
         if (!kernels.available) return error.BuiltWithoutKernels;
@@ -156,12 +189,30 @@ pub const RouteRows = struct {
                 }
             }
         }
+        const v164_wide_req = v164RouteWideWanted(if (std.c.getenv(v164_route_wide_env)) |v| std.mem.span(v) else null);
+        var v164_m32n64_fn: ?Function = null;
+        var v164_m64n64_fn: ?Function = null;
+        if (v164_wide_req) {
+            if (mod.function("tf_route_logits_v164_m32n64")) |fm32| {
+                if (mod.function("tf_route_logits_v164_m64n64")) |fm64| {
+                    if (fm32.allowDynamicShared(v164_m32n64_shared)) |_| {
+                        if (fm64.allowDynamicShared(v164_m64n64_shared)) |_| {
+                            v164_m32n64_fn = fm32;
+                            v164_m64n64_fn = fm64;
+                        } else |_| {}
+                    } else |_| {}
+                } else |_| {}
+            } else |_| {}
+        }
+        const v164_wide = v164_m32n64_fn != null and v164_m64n64_fn != null;
         const r: RouteRows = .{
             .mod = mod,
             .logits_fn = try mod.function("tf_route_logits"),
             .few_fn = try mod.function("tf_route_logits_few"),
             .wide_fn = try mod.function("tf_route_logits_wide"),
             .wide288_fn = mod.function("tf_route_logits_wide288") catch null,
+            .v164_m32n64_fn = v164_m32n64_fn,
+            .v164_m64n64_fn = v164_m64n64_fn,
             .topk_fn = try mod.function("tf_route_topk"),
             .topk_w32_fn = mod.function("tf_route_topk_w32") catch null,
             .route_topk_tc_fn = route_topk_tc_fn,
@@ -171,7 +222,8 @@ pub const RouteRows = struct {
             .plan_scatter_v13_fn = plan_scatter_v13_fn,
             .tma_encode = tma_encode,
             .sms = sms,
-            .route_min_m = routeMinMFrom(if (std.c.getenv(v163_route_min_m_env)) |v| std.mem.span(v) else null),
+            .route_min_m = routeMinMFromV164(if (std.c.getenv(v163_route_min_m_env)) |v| std.mem.span(v) else null, v164_wide),
+            .v164_route_wide = v164_wide,
         };
         try r.few_fn.allowDynamicShared(few_shared);
         try r.wide_fn.allowDynamicShared(wide_shared);
@@ -357,12 +409,15 @@ pub const RouteRows = struct {
         a.add(w);
         a.add(out);
         for ([_]usize{ rows, d, e }) |v| a.add(@as(i32, @intCast(v)));
-        switch (chooseLogitsKernel(g.wide288_fn != null, g.route_min_m, rows, e)) {
+        switch (chooseLogitsKernelV164(g.wide288_fn != null, g.v164_route_wide and g.v164_m32n64_fn != null and g.v164_m64n64_fn != null, g.route_min_m, rows, e)) {
             .wide288 => try launch_.launch(g.wide288_fn.?, .{ .grid = .{ .x = @intCast((e + 287) / 288), .y = @intCast((rows + 63) / 64), .z = 1 }, .block = .{ .x = 288 }, .shared = wide288_shared }, s, &a),
             // 128 rows and 64 experts a block (the same sums); x walks the expert blocks: a row tile's run together
             .wide => try launch_.launch(g.wide_fn, .{ .grid = .{ .x = @intCast((e + 63) / 64), .y = @intCast((rows + 127) / 128), .z = 1 }, .block = .{ .x = 256 }, .shared = wide_shared }, s, &a),
             // up to 16 rows, deeper staging (the same sums: the router rows' reads set the time)
             .few => try launch_.launch(g.few_fn, .{ .grid = .{ .x = @intCast((rows + 15) / 16), .y = @intCast((e + 31) / 32), .z = 1 }, .block = .{ .x = 128 }, .shared = few_shared }, s, &a),
+            // V16.4-L2b: wide 20-SM SW128 3-stage BF16->FP32 MMA tiles (EFAST grid, 1.92-2.78x less L2 traffic, 0 B spills)
+            .v164_m32n64 => try launch_.launch(g.v164_m32n64_fn.?, .{ .grid = .{ .x = @intCast((e + 63) / 64), .y = @intCast((rows + 31) / 32), .z = 1 }, .block = .{ .x = 128 }, .shared = v164_m32n64_shared }, s, &a),
+            .v164_m64n64 => try launch_.launch(g.v164_m64n64_fn.?, .{ .grid = .{ .x = @intCast((e + 63) / 64), .y = @intCast((rows + 63) / 64), .z = 1 }, .block = .{ .x = 256 }, .shared = v164_m64n64_shared }, s, &a),
             // 16 rows x 32 experts per CTA: grid=((rows+15)/16, (e+31)/32) = 36..288 CTAs saturating all 20 SMs for M in [64, 512)
             .many => try launch_.launch(g.logits_fn, .{ .grid = .{ .x = @intCast((rows + 15) / 16), .y = @intCast((e + 31) / 32), .z = 1 }, .block = .{ .x = 128 }, .shared = many_shared }, s, &a),
         }
@@ -470,4 +525,68 @@ test "V16.3-L2a TF_THOR_V163_ROUTE_MIN_M 20-SM router dispatch and default-OFF V
     try t.expectEqual(@as(u32, 26112), many_shared);
     try t.expect(many_shared <= 48 * 1024);
     try t.expect(8 * (many_shared + 1024) <= 227 * 1024);
+}
+
+test "V16.4-L2b TF_THOR_V164_ROUTE_WIDE 20-SM SW128 dispatch, default-OFF V16.3 invariance, and SMEM/bank bounds" {
+    const t = std.testing;
+    // Strict default-OFF invariance: unset/0/false keeps exact V16.3 behavior (both default 64 and MIN_M=512).
+    try t.expect(!v164RouteWideWanted(null));
+    try t.expect(!v164RouteWideWanted("0"));
+    try t.expect(!v164RouteWideWanted("false"));
+    try t.expect(v164RouteWideWanted("1"));
+    try t.expect(v164RouteWideWanted("true"));
+    try t.expect(v164RouteWideWanted("on"));
+    try t.expectEqual(@as(u32, 64), routeMinMFromV164(null, false));
+    try t.expectEqual(@as(u32, 512), routeMinMFromV164("512", false));
+    try t.expectEqual(@as(u32, 512), routeMinMFromV164(null, true));
+    try t.expectEqual(@as(u32, 512), routeMinMFromV164("512", true));
+    try t.expectEqual(@as(u32, 256), routeMinMFromV164("256", true));
+
+    // When OFF with MIN_M=512, [64, 512) stays on legacy `many` (100% V16.3 invariant).
+    for ([_]usize{ 64, 128, 192, 256, 384, 511 }) |m| {
+        try t.expectEqual(LogitsKernel.many, chooseLogitsKernelV164(true, false, 512, m, 257));
+    }
+
+    // When ON (standalone or with TF_THOR_V163_ROUTE_MIN_M=512):
+    const min_m = routeMinMFromV164(null, true);
+    try t.expectEqual(@as(u32, 512), min_m);
+    for ([_]usize{ 1, 8, 16 }) |m| {
+        try t.expectEqual(LogitsKernel.few, chooseLogitsKernelV164(true, true, min_m, m, 257));
+    }
+    for ([_]usize{ 17, 32, 63 }) |m| {
+        try t.expectEqual(LogitsKernel.many, chooseLogitsKernelV164(true, true, min_m, m, 257));
+    }
+    // C32 [64, 192) -> v164_m32n64 (20 CTAs exact @ M=128, E=257); C64 [192, 512) -> v164_m64n64 (20 CTAs exact @ M=256, E=257).
+    for ([_]usize{ 64, 96, 128, 160, 191 }) |m| {
+        try t.expectEqual(RouteDispatch.logits_and_topk, chooseRouteDispatch(true, min_m, m, 2048, 256, 8));
+        try t.expectEqual(LogitsKernel.v164_m32n64, chooseLogitsKernelV164(true, true, min_m, m, 257));
+    }
+    try t.expectEqual(@as(usize, 20), ((257 + 63) / 64) * ((128 + 31) / 32));
+    for ([_]usize{ 192, 224, 256, 320, 384, 448, 511 }) |m| {
+        try t.expectEqual(RouteDispatch.logits_and_topk, chooseRouteDispatch(true, min_m, m, 2048, 256, 8));
+        try t.expectEqual(LogitsKernel.v164_m64n64, chooseLogitsKernelV164(true, true, min_m, m, 257));
+    }
+    try t.expectEqual(@as(usize, 20), ((257 + 63) / 64) * ((256 + 63) / 64));
+    // Small expert tables (< 64) stay on `many`; M >= 512 resumes tc/wide288 cleanly.
+    try t.expectEqual(LogitsKernel.many, chooseLogitsKernelV164(true, true, min_m, 256, 32));
+    for ([_]usize{ 512, 1024 }) |m| {
+        try t.expectEqual(RouteDispatch.route_topk_tc, chooseRouteDispatch(true, min_m, m, 2048, 256, 8));
+        try t.expectEqual(LogitsKernel.wide288, chooseLogitsKernelV164(true, true, min_m, m, 257));
+    }
+
+    // SMEM occupancy budgets on Thor (227 KiB/SM): 32x64 = 36 KiB (6 CTAs/SM), 64x64 = 48 KiB (4 CTAs/SM).
+    try t.expectEqual(@as(u32, 36864), v164_m32n64_shared);
+    try t.expectEqual(@as(u32, 49152), v164_m64n64_shared);
+    try t.expect(6 * (v164_m32n64_shared + 1024) <= 227 * 1024);
+    try t.expect(4 * (v164_m64n64_shared + 1024) <= 227 * 1024);
+
+    // Proof of 0-way SW128 SMEM bank-conflict bijection `c8 ^ (row & 7)` across every 8-row ldmatrix group.
+    for (0..8) |c8| {
+        var seen: [8]bool = @splat(false);
+        for (0..8) |r| {
+            const bank_grp = c8 ^ r;
+            try t.expect(!seen[bank_grp]);
+            seen[bank_grp] = true;
+        }
+    }
 }

@@ -123,7 +123,8 @@ pub fn setPartBf16(pass: anytype, v: bool) void {
 
 /// Whether 1-rank prompt shared expert down writes s.shared_out directly as BF16 for thor_hc writeback.
 pub fn wantsSharedBf16(pass: anytype, st: cuda.Stream, world: usize, n: usize) bool {
-    if (!thor_hc.is_d8 or !wantsSharedDirect(pass, st, world, n)) return false;
+    // Decode `fn_hc_writeback_norm_moe_d8_lean` reads FP32 (`const float* SH`); BF16 shared_out is prompt-only.
+    if (!thor_hc.is_d8 or !isPrompt(pass) or !wantsSharedDirect(pass, st, world, n)) return false;
     const T = switch (@typeInfo(@TypeOf(pass))) {
         .pointer => |p| p.child,
         else => @TypeOf(pass),
@@ -642,11 +643,55 @@ pub fn wantsY16Exl3(pass: anytype, world: usize, n: usize) bool {
     return ok_wb and world == 1 and n >= thor_hc.min_rows and pass.s.slots == wt.slots;
 }
 
-/// Whether shared expert down skips scatter so writeback reads s.shared_out directly (prompt passes only).
+/// V16.4-L3b: Direct shared-expert writeback in decode (`TF_THOR_V164_SHARED_DIRECT=1`, default OFF = V16.3 invariant).
+/// Eliminates `fn_shared_scatter` (38/40 layers) by letting `fn_hc_writeback_norm_moe_d8_lean` read FP32 `s.shared_out`
+/// directly after `shared.join` (`pass.stream.wait(x.join)`); Layer 0 & Layer 39 settle cleanly via `settleShared`.
+pub const v164_shared_direct_env = "TF_THOR_V164_SHARED_DIRECT";
+
+pub fn v164SharedDirectEnabledFor(raw: ?[]const u8) bool {
+    const s = raw orelse return false;
+    const t = std.mem.trim(u8, s, " \t\r\n");
+    return std.mem.eql(u8, t, "1") or std.ascii.eqlIgnoreCase(t, "true") or std.ascii.eqlIgnoreCase(t, "on");
+}
+
+pub fn v164SharedDirectEnabled() bool {
+    const raw = if (std.c.getenv(v164_shared_direct_env)) |v| std.mem.span(v) else null;
+    return v164SharedDirectEnabledFor(raw);
+}
+
+/// Whether shared expert down skips scatter so writeback reads `s.shared_out` directly.
+/// Prompt passes keep exact V16.3 gating; decode passes opt in via `decode_direct` (`TF_THOR_V164_SHARED_DIRECT=1`)
+/// on `pass.stream` or `s.side.?.stream` (strictly synchronized by `shared.join` before any writeback runs).
+pub fn wantsSharedDirectWith(pass: anytype, st: cuda.Stream, world: usize, n: usize, decode_direct: bool) bool {
+    if (world != 1 or n == 0 or pass.s.slots != wt.slots) return false;
+    if (isPrompt(pass)) {
+        const ok_lean = if (pass.k.thor_hc) |th| th.lean else (dims == 2048 and pass.k.thor_hc_lean and pass.tri.writebackOwned());
+        return ok_lean and st.handle == pass.stream.handle and n >= thor_hc.min_rows;
+    }
+    if (!decode_direct or dims != 2048) return false;
+    if (pass.tri.own == null or !pass.tri.writebackOwned()) return false;
+    if (@hasField(@TypeOf(pass.k.*), "forms") and !pass.k.forms.hc_fuse) return false;
+    const min_rows: usize = if (@hasField(@TypeOf(pass.k.*), "hc_fuse_min")) pass.k.hc_fuse_min else 64;
+    if (n < min_rows) return false;
+    const T = switch (@typeInfo(@TypeOf(pass))) {
+        .pointer => |p| p.child,
+        else => @TypeOf(pass),
+    };
+    if (@hasField(T, "hooks")) {
+        if (@hasField(@TypeOf(pass.hooks), "keep") and pass.hooks.keep != null) return false;
+        if (@hasField(@TypeOf(pass.hooks), "moe_add") and pass.hooks.moe_add != null) return false;
+    }
+    const on_main = st.handle == pass.stream.handle;
+    const on_side = if (@hasField(@TypeOf(pass.s.*), "side"))
+        if (pass.s.side) |x| st.handle == x.stream.handle else false
+    else
+        false;
+    return on_main or on_side;
+}
+
+/// Whether shared expert down skips scatter so writeback reads s.shared_out directly.
 pub fn wantsSharedDirect(pass: anytype, st: cuda.Stream, world: usize, n: usize) bool {
-    if (!isPrompt(pass)) return false;
-    const ok_lean = if (pass.k.thor_hc) |th| th.lean else (dims == 2048 and pass.k.thor_hc_lean and pass.tri.writebackOwned());
-    return ok_lean and st.handle == pass.stream.handle and world == 1 and n >= thor_hc.min_rows and pass.s.slots == wt.slots;
+    return wantsSharedDirectWith(pass, st, world, n, v164SharedDirectEnabled());
 }
 
 pub const ScoresOutcome = enum { unhandled, fp32, bf16 };
@@ -796,5 +841,115 @@ test "V16.2 L2SUM_DET pass gating, row-checked BF16 predicate, zero-memset skip 
         fk.thor_hc.?.wb_bf16 = false;
         try std.testing.expect(!wantsMoeFusedSumL2Det(pass));
         try std.testing.expect(!skipsMoeFusedSumMemset(pass, 32768));
+    }
+}
+
+test "V16.4-L3b TF_THOR_V164_SHARED_DIRECT decode gating, side-stream acceptance, FP32-only invariant, and OFF invariance" {
+    const t = std.testing;
+    const env = @import("sys").env;
+    try t.expect(!v164SharedDirectEnabledFor(null));
+    try t.expect(!v164SharedDirectEnabledFor(""));
+    try t.expect(!v164SharedDirectEnabledFor("0"));
+    try t.expect(!v164SharedDirectEnabledFor("false"));
+    try t.expect(v164SharedDirectEnabledFor("1"));
+    try t.expect(v164SharedDirectEnabledFor(" true "));
+    try t.expect(v164SharedDirectEnabledFor("ON"));
+
+    const FakeSide = struct { stream: cuda.Stream };
+    const FakeState = struct {
+        slots: usize = wt.slots,
+        side: ?FakeSide = null,
+    };
+    const FakeThorHc = struct {
+        lean: bool = true,
+        bf16_br: bool = true,
+    };
+    const FakeK = struct {
+        thor_hc: ?FakeThorHc = .{},
+        thor_hc_lean: bool = true,
+        hc_fuse_min: usize = 1,
+        forms: struct { hc_fuse: bool = true } = .{},
+    };
+    const FakeTri = struct {
+        own: ?*const u8 = null,
+        wb_owned: bool = true,
+        pub fn writebackOwned(self: @This()) bool {
+            return self.wb_owned;
+        }
+    };
+    const FakeHooks = struct {
+        prompt: bool = false,
+        keep: ?*const u8 = null,
+        moe_add: ?*const u8 = null,
+    };
+    const FakePass = struct {
+        stream: cuda.Stream,
+        s: *FakeState,
+        k: *FakeK,
+        tri: FakeTri,
+        hooks: FakeHooks = .{},
+    };
+
+    const s_main: cuda.Stream = .{ .d = undefined, .handle = @ptrFromInt(0x1000) };
+    const s_side: cuda.Stream = .{ .d = undefined, .handle = @ptrFromInt(0x2000) };
+    const s_other: cuda.Stream = .{ .d = undefined, .handle = @ptrFromInt(0x3000) };
+    var dummy_own: u8 = 0;
+    var st_buf: FakeState = .{ .side = .{ .stream = s_side } };
+    var fk: FakeK = .{};
+    var p: FakePass = .{
+        .stream = s_main,
+        .s = &st_buf,
+        .k = &fk,
+        .tri = .{ .own = &dummy_own, .wb_owned = true },
+        .hooks = .{ .prompt = false },
+    };
+
+    if (dims == 2048) {
+        // 1. Default OFF invariance: decode ALWAYS returns false on both main and side stream.
+        try t.expect(!wantsSharedDirectWith(&p, s_main, 1, 192, false));
+        try t.expect(!wantsSharedDirectWith(&p, s_side, 1, 256, false));
+
+        // 2. Decode ON: accepts both main stream and synchronized side stream across C32/C64/drain rows.
+        try t.expect(wantsSharedDirectWith(&p, s_main, 1, 128, true));
+        try t.expect(wantsSharedDirectWith(&p, s_side, 1, 192, true));
+        try t.expect(wantsSharedDirectWith(&p, s_side, 1, 256, true));
+        try t.expect(wantsSharedDirectWith(&p, s_side, 1, 1, true));
+
+        // 3. Rejects unknown stream, world > 1, n == 0, hooks active, hc_fuse off, or missing native glue.
+        try t.expect(!wantsSharedDirectWith(&p, s_other, 1, 256, true));
+        try t.expect(!wantsSharedDirectWith(&p, s_side, 2, 256, true));
+        try t.expect(!wantsSharedDirectWith(&p, s_side, 1, 0, true));
+        p.hooks.keep = &dummy_own;
+        try t.expect(!wantsSharedDirectWith(&p, s_side, 1, 256, true));
+        p.hooks.keep = null;
+        p.hooks.moe_add = &dummy_own;
+        try t.expect(!wantsSharedDirectWith(&p, s_side, 1, 256, true));
+        p.hooks.moe_add = null;
+        fk.forms.hc_fuse = false;
+        try t.expect(!wantsSharedDirectWith(&p, s_side, 1, 256, true));
+        fk.forms.hc_fuse = true;
+        p.tri.own = null;
+        try t.expect(!wantsSharedDirectWith(&p, s_side, 1, 256, true));
+        p.tri.own = &dummy_own;
+
+        // 4. Live env check: wantsSharedDirect enables decode while wantsSharedBf16 stays STRICTLY false in decode!
+        const old = if (std.c.getenv(v164_shared_direct_env)) |v| try t.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+        defer {
+            if (old) |v| {
+                _ = env.setenv(v164_shared_direct_env, v, 1);
+                t.allocator.free(v);
+            } else _ = env.unsetenv(v164_shared_direct_env);
+        }
+        try t.expectEqual(@as(c_int, 0), env.setenv(v164_shared_direct_env, "1", 1));
+        try t.expect(wantsSharedDirect(&p, s_side, 1, 256));
+        try t.expect(!wantsSharedBf16(&p, s_side, 1, 256));
+        try t.expect(!wantsSharedBf16(&p, s_main, 1, 256));
+
+        // Prompt pass keeps V16.3 rules (main stream only, n >= thor_hc.min_rows, allows BF16 when bf16_br=true).
+        p.hooks.prompt = true;
+        try t.expect(!wantsSharedDirect(&p, s_side, 1, 512));
+        try t.expect(!wantsSharedDirect(&p, s_main, 1, 64));
+        try t.expect(wantsSharedDirect(&p, s_main, 1, thor_hc.min_rows));
+        if (thor_hc.is_d8) try t.expect(wantsSharedBf16(&p, s_main, 1, thor_hc.min_rows));
     }
 }

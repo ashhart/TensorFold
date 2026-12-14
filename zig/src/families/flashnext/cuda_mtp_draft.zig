@@ -402,8 +402,68 @@ pub const Draft = struct {
         d.pending = 0;
     }
 
-    pub fn deinit(d: *Draft) void {
-        if (d.stream) |stream| cuda.completion.drain(stream.d, stream, "Flash Next draft work did not drain before release");
+    /// Whether this contiguous `Draft` can be recycled in-place for `(cap, draft_n, rows, h, nvfp4)` without reallocation.
+    pub fn canReuse(d: *const Draft, cap: usize, draft_n: usize, rows: usize, h: Heads, nvfp4: bool) bool {
+        if (d.pooled_lane or d.pg.pt != 0) return false;
+        if (d.kv_nvfp4 != nvfp4) return false;
+        const l: Layout = .of(h);
+        if (!std.meta.eql(d.layout, l)) return false;
+        const want_late = late();
+        if ((d.log != null) != want_late) return false;
+        if (d.recover_ssm != (recover_ssm_on and want_late)) return false;
+        if (d.rows_cap < @max(rows, l.rows)) return false;
+        if (d.dlogits.len < draft_n * 2) return false;
+        if (d.host.len < @max(l.rows * vocab, draft_n)) return false;
+        if (d.kc.len < sizes.kvBytesMode(cap, head_heads, nvfp4)) return false;
+        if (d.vc.len < sizes.kvBytesMode(cap, head_heads, nvfp4)) return false;
+        if (d.ikc.len < sizes.indexBytes(cap)) return false;
+        if (d.pooled.len < sizes.pooledBytes(cap)) return false;
+        return true;
+    }
+
+    /// Reset all logical cursors/metadata and async-zero active `[0..cap)` head caches on `stream` (FIFO-ordered, 0 sync).
+    pub fn resetForReuse(d: *Draft, stream: cuda.Stream, cap: usize) !void {
+        const kv_bytes = sizes.kvBytesMode(cap, head_heads, d.kv_nvfp4);
+        const idx_bytes = sizes.indexBytes(cap);
+        const pool_bytes = sizes.pooledBytes(cap);
+        if (kv_bytes > d.kc.len or kv_bytes > d.vc.len or idx_bytes > d.ikc.len or pool_bytes > d.pooled.len) {
+            return error.FlashNextRunTooShort;
+        }
+        d.gen = @import("cuda_window_graph.zig").nextGen();
+        d.label = "unbound";
+        d.head_k = 0;
+        d.skip_logits = false;
+        d.stream = stream;
+        d.media = null;
+        d.len = 0;
+        d.drafted = 0;
+        d.cap = cap;
+        d.prompt_last = 0;
+        d.open = false;
+        d.log_first = 0;
+        d.pending = 0;
+        d.keep = .{};
+        d.history = .{ 0, 0 };
+        d.unused_history = .{ 0, 0 };
+        d.fed0 = 0;
+        d.rows = 0;
+        d.best_ahead = false;
+        d.best_queued = false;
+        if (kv_bytes > 0) {
+            try stream.d.check(stream.d.api.cuMemsetD8Async(d.kc.ptr, 0, kv_bytes, stream.handle), "cuMemsetD8Async");
+            try stream.d.check(stream.d.api.cuMemsetD8Async(d.vc.ptr, 0, kv_bytes, stream.handle), "cuMemsetD8Async");
+        }
+        if (idx_bytes > 0) try stream.d.check(stream.d.api.cuMemsetD8Async(d.ikc.ptr, 0, idx_bytes, stream.handle), "cuMemsetD8Async");
+        if (pool_bytes > 0) try stream.d.check(stream.d.api.cuMemsetD8Async(d.pooled.ptr, 0, pool_bytes, stream.handle), "cuMemsetD8Async");
+        if (d.saved.len > 0) try stream.d.check(stream.d.api.cuMemsetD8Async(d.saved.ptr, 0, d.saved.len, stream.handle), "cuMemsetD8Async");
+        if (d.log) |b| if (b.len >= log_ctl_bytes) {
+            try stream.d.check(stream.d.api.cuMemsetD8Async(b.ptr, 0, log_ctl_bytes, stream.handle), "cuMemsetD8Async");
+        };
+        d.point();
+    }
+
+    /// Free all owned device/host buffers without draining `d.stream` (caller guarantees stream order or prior drain).
+    pub fn deinitNoDrain(d: *Draft) void {
         if (d.best_pin) |*p| if (!d.best_pin_borrowed) p.free();
         if (!d.host_borrowed) d.gpa.free(d.host);
         for (&d.spare) |*b| b.free();
@@ -418,6 +478,11 @@ pub const Draft = struct {
         d.ikc.free();
         d.vc.free();
         d.kc.free();
+    }
+
+    pub fn deinit(d: *Draft) void {
+        if (d.stream) |stream| cuda.completion.drain(stream.d, stream, "Flash Next draft work did not drain before release");
+        d.deinitNoDrain();
     }
 
     /// Drop the head's cache (a new prompt).
@@ -555,4 +620,142 @@ test "V15.1 Draft.deinit skips freeing borrowed host and pinned best_pin buffers
     // Must not call driver.api.cuMemFreeHost (undefined) and must not double-free borrowed_host.
     d.deinit();
     try t.expectEqual(@as(usize, 16), borrowed_host.len);
+}
+
+test "V16.4-L3a Draft.canReuse, resetForReuse (fresh gen + async zero + clean state), and deinitNoDrain (0 syncs)" {
+    const t = std.testing;
+    const Mock = struct {
+        var next_ptr: u64 = 0x100000;
+        var allocs: usize = 0;
+        var frees: usize = 0;
+        var host_allocs: usize = 0;
+        var host_frees: usize = 0;
+        var memsets: usize = 0;
+        var syncs: usize = 0;
+        var last_memset_bytes: usize = 0;
+
+        fn reset() void {
+            next_ptr = 0x100000;
+            allocs = 0;
+            frees = 0;
+            host_allocs = 0;
+            host_frees = 0;
+            memsets = 0;
+            syncs = 0;
+            last_memset_bytes = 0;
+        }
+        fn alloc(p: *u64, n: usize) callconv(.c) cuda.abi.Result {
+            allocs += 1;
+            p.* = next_ptr;
+            next_ptr += std.mem.alignForward(usize, @max(n, 256), 256);
+            return 0;
+        }
+        fn free(_: u64) callconv(.c) cuda.abi.Result {
+            frees += 1;
+            return 0;
+        }
+        fn hostAlloc(pp: *?*anyopaque, _: usize, _: c_uint) callconv(.c) cuda.abi.Result {
+            host_allocs += 1;
+            pp.* = @ptrFromInt(0x800000 + host_allocs * 256);
+            return 0;
+        }
+        fn hostFree(_: ?*anyopaque) callconv(.c) cuda.abi.Result {
+            host_frees += 1;
+            return 0;
+        }
+        fn memsetD8Async(_: u64, _: u8, n: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            memsets += 1;
+            last_memset_bytes = n;
+            return 0;
+        }
+        fn streamSync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            syncs += 1;
+            return 0;
+        }
+    };
+
+    Mock.reset();
+    const prev_late = Draft.late_on;
+    const prev_rec = Draft.recover_ssm_on;
+    defer {
+        Draft.late_on = prev_late;
+        Draft.recover_ssm_on = prev_rec;
+    }
+    Draft.late_on = true;
+    Draft.recover_ssm_on = true;
+
+    var driver: cuda.Driver = undefined;
+    driver.api.cuMemAlloc_v2 = Mock.alloc;
+    driver.api.cuMemFree_v2 = Mock.free;
+    driver.api.cuMemHostAlloc = Mock.hostAlloc;
+    driver.api.cuMemFreeHost = Mock.hostFree;
+    driver.api.cuMemsetD8Async = Mock.memsetD8Async;
+    driver.api.cuStreamSynchronize = Mock.streamSync;
+    const stream: cuda.Stream = .{ .d = &driver, .handle = @ptrFromInt(0xABCD) };
+
+    const draft_n: usize = 1024;
+    const rows: usize = mtp.bufferRows();
+    var d = try Draft.initMode(t.allocator, &driver, stream, 512, draft_n, rows, .full, true);
+    const allocs_init = Mock.allocs;
+    const gen0 = d.gen;
+
+    // Dirty every logical field to simulate a completed request before recycling.
+    d.label = "req-dirty";
+    d.head_k = 8;
+    d.skip_logits = true;
+    d.len = 321;
+    d.drafted = 6;
+    d.prompt_last = 0xDEAD;
+    d.open = true;
+    d.log_first = 12;
+    d.pending = 4;
+    d.history = .{ 111, 222 };
+    d.unused_history = .{ 333, 444 };
+    d.fed0 = 300;
+    d.rows = 7;
+    d.best_ahead = true;
+    d.best_queued = true;
+
+    // Eligibility checks: smaller/equal cap fits; larger cap, mismatched nvfp4, or mismatched heads rejected.
+    try t.expect(d.canReuse(256, draft_n, rows, .full, true));
+    try t.expect(d.canReuse(512, draft_n, rows, .full, true));
+    try t.expect(!d.canReuse(516, draft_n, rows, .full, true));
+    try t.expect(!d.canReuse(256, draft_n, rows, .full, false));
+    try t.expect(!d.canReuse(256, draft_n, rows, .half, true));
+    try t.expect(!d.canReuse(256, draft_n * 2, rows, .full, true));
+
+    // Recycle in place for a smaller cap (256): 0 syncs, 0 allocs/frees, fresh gen, all cursors clean, 6 async memsets (kc,vc,ikc,pooled,saved,log_ctl).
+    Mock.memsets = 0;
+    try d.resetForReuse(stream, 256);
+    try t.expectEqual(@as(usize, 0), Mock.syncs);
+    try t.expectEqual(allocs_init, Mock.allocs);
+    try t.expectEqual(@as(usize, 0), Mock.frees);
+    try t.expectEqual(@as(usize, 6), Mock.memsets);
+    try t.expect(d.gen != gen0);
+    try t.expectEqualStrings("unbound", d.label);
+    try t.expectEqual(@as(u8, 0), d.head_k);
+    try t.expect(!d.skip_logits);
+    try t.expectEqual(@as(usize, 0), d.len);
+    try t.expectEqual(@as(usize, 0), d.drafted);
+    try t.expectEqual(@as(usize, 256), d.cap);
+    try t.expectEqual(@as(u64, 0), d.prompt_last);
+    try t.expect(!d.open);
+    try t.expectEqual(@as(u32, 0), d.log_first);
+    try t.expectEqual(@as(u32, 0), d.pending);
+    try t.expectEqual([2]i64{ 0, 0 }, d.history);
+    try t.expectEqual([2]i64{ 0, 0 }, d.unused_history);
+    try t.expectEqual(@as(usize, 0), d.fed0);
+    try t.expectEqual(@as(usize, 0), d.rows);
+    try t.expect(!d.best_ahead);
+    try t.expect(!d.best_queued);
+    try t.expectEqual(d.log.?.ptr, d.keep.layers[0].log_ctl);
+
+    // Oversized resetForReuse refuses cleanly without mutating or crashing.
+    try t.expectError(error.FlashNextRunTooShort, d.resetForReuse(stream, 1024));
+
+    // deinitNoDrain frees every owned device + pinned host allocation with ZERO cuStreamSynchronize calls.
+    d.deinitNoDrain();
+    try t.expectEqual(@as(usize, 0), Mock.syncs);
+    try t.expectEqual(allocs_init, Mock.frees);
+    try t.expectEqual(Mock.host_allocs, Mock.host_frees);
 }

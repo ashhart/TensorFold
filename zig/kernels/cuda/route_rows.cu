@@ -75,6 +75,21 @@ extern "C" __global__ void __launch_bounds__(128) tf_route_logits_few(const __nv
     tf_router_mma::logits<4, 3, 256>(X, x_ld, W, OUT, M, D, E);
 }
 
+// V16.4-L2b: Wide 20-SM SW128 3-stage BF16->FP32 MMA router logits (`TF_THOR_V164_ROUTE_WIDE=1`).
+// 32x64 tile (4 warps, 36 KiB SMEM, 6 CTAs/SM, 0 B spills): 20 CTAs @ M=128/E=257, 1.92x less L2 traffic than 16x32.
+extern "C" __global__ void __launch_bounds__(128, 6)
+    tf_route_logits_v164_m32n64(const __nv_bfloat16* __restrict__ X, int x_ld, const __nv_bfloat16* __restrict__ W,
+                                float* __restrict__ OUT, int M, int D, int E) {
+    tf_router_mma::logits_sw128<1, 4, 2, 2, 3, true>(X, x_ld, W, OUT, M, D, E);
+}
+
+// 64x64 tile (8 warps, 48 KiB SMEM, 4 CTAs/SM, 0 B spills): 20 CTAs @ M=256/E=257, 2.78x less L2 traffic than 16x32.
+extern "C" __global__ void __launch_bounds__(256, 4)
+    tf_route_logits_v164_m64n64(const __nv_bfloat16* __restrict__ X, int x_ld, const __nv_bfloat16* __restrict__ W,
+                                float* __restrict__ OUT, int M, int D, int E) {
+    tf_router_mma::logits_sw128<2, 4, 2, 2, 3, true>(X, x_ld, W, OUT, M, D, E);
+}
+
 // A row's TOPK largest of NE logits (lower id on ties), bf16(e^(l_k - l_0) / sum); `shared`: slot TOPK gated by NE.
 extern "C" __global__ void __launch_bounds__(NT) tf_route_topk(const float* __restrict__ L, int NL, int NE, int TOPK,
                                                                int* __restrict__ PICK, float* __restrict__ WTS, int SLOTS,

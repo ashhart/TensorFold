@@ -442,6 +442,8 @@ pub const Head1b = struct {
     pub const head_k_dim: usize = 2048;
     pub const chunk_m: usize = 64;
     pub const default_max_m: usize = 64;
+    pub const max_m_env = "TF_THOR_HEAD1B_MAX_M";
+    pub const v164_max_m_env = "TF_THOR_V164_HEAD1B_MAX_M";
 
     mod: cuda.Module,
     prerot_fn: cuda.Function,
@@ -463,10 +465,24 @@ pub const Head1b = struct {
     ws2_3b: f32,
     max_m: usize,
 
+    /// Resolve Head1b max row threshold: TF_THOR_V164_HEAD1B_MAX_M takes precedence over TF_THOR_HEAD1B_MAX_M;
+    /// unset defaults to 64 (exact V16.3 invariant). Setting 16 keeps M<=16 on 1-pass Head1b and routes M>=17 to Mx8Stage1.
+    pub fn resolveMaxM(v164_raw: ?[]const u8, legacy_raw: ?[]const u8) usize {
+        if (v164_raw) |s| if (std.fmt.parseInt(usize, s, 10)) |v| return @max(@as(usize, 1), @min(max_rows, v)) else |_| {};
+        if (legacy_raw) |s| if (std.fmt.parseInt(usize, s, 10)) |v| return @max(@as(usize, 1), @min(max_rows, v)) else |_| {};
+        return default_max_m;
+    }
+
+    /// True iff `n` rows stay on Head1b instead of falling through to exact BF16-refined Mx8Stage1 / Q4 Stage-2.
+    pub fn usesHead1b(n: usize, max_m: usize, has_fallback: bool) bool {
+        return n <= max_m or !has_fallback;
+    }
+
     fn maxMFromEnv() usize {
-        const raw = std.c.getenv("TF_THOR_HEAD1B_MAX_M") orelse return default_max_m;
-        const v = std.fmt.parseInt(usize, std.mem.span(raw), 10) catch return default_max_m;
-        return @max(@as(usize, 1), @min(max_rows, v));
+        return resolveMaxM(
+            if (std.c.getenv(v164_max_m_env)) |p| std.mem.span(p) else null,
+            if (std.c.getenv(max_m_env)) |p| std.mem.span(p) else null,
+        );
     }
 
     pub fn load(gpa: std.mem.Allocator, driver: *const cuda.Driver, bytes: []const u8) !?*Head1b {
@@ -934,7 +950,7 @@ pub const Head2 = struct {
         const st = pass.stream;
         const direct_best = best_out != 0 and k == 1 and h2.check == null;
         if (h2.head1b) |h1b| {
-            if (n <= h1b.max_m or (h2.mx8 == null and h2.q4 == null)) {
+            if (Head1b.usesHead1b(n, h1b.max_m, h2.mx8 != null or h2.q4 != null)) {
                 try h1b.projectBest(st, s.mixed, head, out, n, if (direct_best) best_out else 0);
                 if (h2.check) |chk| {
                     var r0: usize = 0;
@@ -1269,6 +1285,39 @@ test "Head2/Head1b top-k boundary invariant keeps head_k==0 and head_k>64 on exa
     try std.testing.expect(!fastHeadEligible(1, false, vocab / 2, 1));
     try std.testing.expect(!fastHeadEligible(1, false, vocab, 0));
     try std.testing.expect(!fastHeadEligible(1, false, vocab, max_rows + 1));
+}
+
+test "V16.4 Head1b max_m resolver preserves V16.3 default 64 and cleanly routes M in 17..64 to Mx8Stage1 at max_m=16" {
+    const t = std.testing;
+    // Default OFF: exact V16.3 invariant (max_m = 64).
+    try t.expectEqual(@as(usize, 64), Head1b.resolveMaxM(null, null));
+    try t.expectEqual(@as(usize, 64), Head1b.resolveMaxM("bad", "also_bad"));
+    // Both TF_THOR_HEAD1B_MAX_M=16 and TF_THOR_V164_HEAD1B_MAX_M=16 work, with V16.4 flag taking precedence.
+    try t.expectEqual(@as(usize, 16), Head1b.resolveMaxM(null, "16"));
+    try t.expectEqual(@as(usize, 16), Head1b.resolveMaxM("16", null));
+    try t.expectEqual(@as(usize, 16), Head1b.resolveMaxM("16", "64"));
+    // Clamping bounds [1, max_rows].
+    try t.expectEqual(@as(usize, 1), Head1b.resolveMaxM("0", null));
+    try t.expectEqual(max_rows, Head1b.resolveMaxM("9999", null));
+
+    // At max_m=16 with Mx8Stage1 fallback loaded: M in 1..16 stays on fast 1-pass Head1b; every M in 17..64 routes to Mx8Stage1.
+    for (1..17) |n| {
+        try t.expect(Head1b.usesHead1b(n, 16, true));
+        try t.expect(Head1b.usesHead1b(n, 64, true));
+    }
+    for (17..65) |n| {
+        try t.expect(Head1b.usesHead1b(n, 64, true)); // default OFF: V16.3 invariant
+        try t.expect(!Head1b.usesHead1b(n, 16, true)); // V16.4 max_m=16: routes to exact BF16-refined Mx8Stage1
+        // Verify Mx8Stage1 buffer padding and Stage-2 single-chunk invariants for every M in 17..64.
+        const rp = (n + 127) & ~@as(usize, 127);
+        try t.expectEqual(@as(usize, 128), rp);
+        try t.expect(rp <= Mx8Stage1.rp_m);
+        try t.expect(n <= stage2_chunk);
+        try t.expect(n <= max_rows);
+    }
+    // Without fallback (EXL3 maybeLoadFromBf16 where mx8==null and q4==null), Head1b stays active for all M.
+    try t.expect(Head1b.usesHead1b(35, 16, false));
+    try t.expect(Head1b.usesHead1b(128, 16, false));
 }
 
 test {
