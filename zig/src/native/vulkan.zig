@@ -164,6 +164,7 @@ const Host = struct {
 
 /// The engine for `o.dir`, or null with `problem` set when the checkpoint or the flags are not Vulkan's.
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
+    if (try @import("sys").gb10_admit.refused(a, problem)) return null;
     if (!std.mem.eql(u8, o.model_type, "qwen3_5")) {
         problem.* = try std.fmt.allocPrint(a, "the native Vulkan engine has no backend for {s} checkpoints yet; serve with --engine python", .{o.model_type});
         return null;
@@ -229,6 +230,10 @@ test "the registry names qwen3_5 over mlx-q4g64 on the vulkan backend" {
     var has_vulkan = false;
     for (serves) |s| has_vulkan = has_vulkan or std.mem.eql(u8, s, "--backend=vulkan");
     try std.testing.expect(has_vulkan);
+}
+
+test "gb10 strict startup: the Vulkan open refuses TF_GB10_STRICT_MEM_ADMIT before checkpoint or device work" {
+    try @import("gb10_admit_open_test.zig").check(open, .{ .dir = "missing-gb10-admit", .model_type = "llama" }, "the native Vulkan engine has no backend for llama");
 }
 
 test "flags nothing on this engine serves are refused, not ignored" {

@@ -2241,6 +2241,11 @@
       "name": "TF_STAGE_RANK",
       "kind": "environment",
       "reason": "Starts this process as one rank of a stage ring (RFC #2005); the ring's tokens equal one engine's, and unset keeps one engine as before."
+    },
+    {
+      "name": "TF_GB10_STRICT_MEM_ADMIT",
+      "kind": "environment",
+      "reason": "Unified-memory startup admission; 1 refuses startup by name and never selects a kernel or path."
     }
   ]
 }

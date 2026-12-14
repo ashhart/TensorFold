@@ -235,3 +235,10 @@ test "Metal capabilities: open refuses unsupported --variant, --drafter and --vi
     try std.testing.expect((try open(a, std.testing.allocator, io, .{ .dir = "missing", .model_type = "qwen4_exp", .recall = true }, &why)) == null);
     try std.testing.expectStringStartsWith(why, "--recall drafts from a record in the lane engine's rounds;");
 }
+
+test "gb10 strict startup: the Metal open and openFlashNext refuse TF_GB10_STRICT_MEM_ADMIT before checkpoint or device work" {
+    const check = @import("gb10_admit_open_test.zig").check;
+    try check(open, .{ .dir = "missing-gb10-admit", .model_type = "lfm2_moe", .slide = true }, "--slide: lfm2_moe");
+    try check(openFlashNext, .{ .dir = "missing-gb10-admit", .model_type = "qwen4_exp", .slide = true }, "--slide: qwen4_exp");
+    try check(openFlashNext, .{ .dir = "missing-gb10-admit", .model_type = "qwen4_exp" }, "the native Flash Next engine cannot admit ");
+}

@@ -86,3 +86,7 @@ test "draft sources: HIP Flash Next checkpoint head and explicit zero" {
     try check(b.facts(), null, true, false);
     try expectKv(null, b.facts().draft_kv);
 }
+
+test "gb10 strict startup: the HIP open refuses TF_GB10_STRICT_MEM_ADMIT before checkpoint or device work" {
+    try @import("gb10_admit_open_test.zig").check(@import("hip.zig").open, .{ .dir = "missing-gb10-admit", .model_type = "qwen3_5", .slide = true }, "--slide: qwen3_5");
+}
