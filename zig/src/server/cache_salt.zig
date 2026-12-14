@@ -30,6 +30,14 @@ pub fn ofRequest(srv: *const Server, salt: u64, digest: ?[32]u8) u64 {
     return withKey(&srv.tool_ids, srv.config.cache_salt_per_key, salt, digest);
 }
 
+/// The salt a request's prompt states are kept under: `salt` itself without an adapter, else mixed with its identity.
+pub fn withAdapter(secret: *const Key, salt: u64, adapter: @import("core").runtime_lora.CacheIdentity) u64 {
+    return switch (adapter) {
+        .none => salt,
+        .adapter => |d| mix(secret, salt, "adapter", &d),
+    };
+}
+
 /// HMAC-SHA-256 under the server's secret over a domain, the earlier salt and one part; never 0 (0 is no salt).
 fn mix(secret: *const Key, prior: u64, comptime tag: []const u8, part: []const u8) u64 {
     var h = secret.mac; // the tool-call ids' key (ids.zig): a salt can't be tested offline against an exposed cache key

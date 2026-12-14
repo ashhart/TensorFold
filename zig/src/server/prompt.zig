@@ -237,7 +237,8 @@ pub fn prepare(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort:
 /// Every input a text-only preparation reads, as key bytes; null where the memo must not serve (media, prefill, time).
 fn memoKey(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort: ?[]const u8) std.mem.Allocator.Error!?[]const u8 {
     if (!srv.prompt_memo.enabled or input.prefill or srv.info.vision != null or srv.info.audio != null) return null;
-    const salt = if (input.cache_salt != 0) input.cache_salt else cx.cache_salt; // states under one salt serve only it
+    const raw = if (input.cache_salt != 0) input.cache_salt else cx.cache_salt; // states under one salt serve only it
+    const salt = @import("cache_salt.zig").withAdapter(&srv.tool_ids, raw, input.adapter);
     var k: @import("prompt_memo.zig").Key = .{ .a = cx.a };
     try k.bytes('v', "tf-prompt-memo-1");
     try k.int(@intFromPtr(srv.text.ctx));

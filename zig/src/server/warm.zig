@@ -89,9 +89,10 @@ fn start(srv: *Server, input: chat.Input, sent: Value, reasoning: ?[]const u8, t
         p.request.cache_key = x.cache_key;
     }
     // a salted conversation's pass keeps its states under the same salt (an engine keyed by tokens alone: no pass)
-    if (input.cache_salt != 0) p.request.cache_key = if (srv.info.cache_salt) try @import("cache_salt.zig").salted(a, p.request.cacheKey(), input.cache_salt) else return;
-    p.request.salted = input.cache_salt != 0;
-    p.request.cache_salt = input.cache_salt;
+    const salt = @import("cache_salt.zig").withAdapter(&srv.tool_ids, input.cache_salt, input.adapter);
+    if (salt != 0) p.request.cache_key = if (srv.info.cache_salt) try @import("cache_salt.zig").salted(a, p.request.cacheKey(), salt) else return;
+    p.request.salted = salt != 0;
+    p.request.cache_salt = salt;
     const id = srv.next_id.fetchAdd(1, .monotonic);
     try srv.engine.submit(id, &p.request, .{ .ctx = p, .event = Pass.event });
     handed = true;
