@@ -21,7 +21,8 @@ pub fn environment(a: Allocator, args: cli.Args) !?[]const u8 {
         if (std.mem.eql(u8, backend, "xpu")) flags.xpu = true;
         if (std.mem.eql(u8, backend, "cpu")) flags.cpu = true;
     }
-    return settings.refusal(a, settings.Process{}, flags);
+    if (try settings.refusal(a, settings.Process{}, flags)) |why| return why;
+    return @import("sys").gb10_admit.refusal(a, settings.Process{});
 }
 
 /// The serve flags past the common ones the backend lists (tensor parallelism, MTP, kept entries, policy).
@@ -160,4 +161,33 @@ fn listGpus(a: Allocator) ?[]const Gpu {
     const out = a.alloc(Gpu, listed.len) catch return null;
     for (out, listed) |*g, l| g.* = .{ .vendor = .nvidia, .name = l.name, .sm = l.sm, .memory = if (l.integrated) 0 else l.memory, .unified = l.integrated, .source = .driver };
     return out;
+}
+
+test "gb10 strict startup: the server start refuses TF_GB10_STRICT_MEM_ADMIT=1 and malformed text by name" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const gb10 = @import("sys").gb10_admit;
+    const setters = @import("sys").env;
+    const gpa = std.testing.allocator;
+    const saved: ?[:0]u8 = if (std.c.getenv(gb10.name)) |v| try gpa.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer if (saved) |v| {
+        _ = setters.setenv(gb10.name, v, 1);
+        gpa.free(v);
+    } else {
+        _ = setters.unsetenv(gb10.name);
+    };
+    for ([_]?[:0]const u8{ "1", "", "2", "true", "0", null }) |raw| {
+        if (raw) |v| try std.testing.expectEqual(@as(c_int, 0), setters.setenv(gb10.name, v, 1)) else _ = setters.unsetenv(gb10.name);
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const why = try environment(arena.allocator(), .{});
+        errdefer std.debug.print("{s}={?s}: {?s}\n", .{ gb10.name, raw, why });
+        const value = raw orelse "0";
+        if (std.mem.eql(u8, value, "0")) {
+            try std.testing.expect(why == null or std.mem.indexOf(u8, why.?, gb10.name) == null);
+        } else if (std.mem.eql(u8, value, "1")) {
+            try std.testing.expectEqualStrings(gb10.unwired, why orelse return error.TestUnexpectedResult);
+        } else {
+            try std.testing.expectStringStartsWith(why orelse return error.TestUnexpectedResult, gb10.name ++ "=\"");
+        }
+    }
 }

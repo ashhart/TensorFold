@@ -181,3 +181,7 @@ test "CUDA pool after warmup: startup explains both allocation phases and the se
     try t.expect(std.mem.indexOf(u8, line, "measured free 1.00 GiB with initial pool resident") != null);
     try t.expect(std.mem.indexOf(u8, line, "reserve 0.50 GiB, pages 2 -> 4") != null);
 }
+
+test "gb10 strict startup: the CUDA open refuses TF_GB10_STRICT_MEM_ADMIT before checkpoint or device work" {
+    try @import("gb10_admit_open_test.zig").check(@import("cuda.zig").open, .{ .dir = "missing-gb10-admit", .model_type = "qwen4", .slide = true }, "--slide: qwen4");
+}

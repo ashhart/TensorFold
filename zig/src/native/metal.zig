@@ -99,7 +99,7 @@ fn earlyHcCascadeRefusal(o: api.Open) ?[]const u8 {
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     const report = @import("sys").optional_libraries.atBoundary();
     defer report.deinit();
-    if (fsr_options.refuse(o, problem)) return null;
+    if (try platform.gb10_admit.refused(a, problem) or fsr_options.refuse(o, problem)) return null;
     if (o.remote_prefill.on() and !std.mem.eql(u8, o.model_type, "qwen3_5")) {
         problem.* = "--prefill-from serves Qwen3.8-27B only (#1594 step 2b): serve this model without it";
         return null;
@@ -369,9 +369,9 @@ fn openQwen27(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[
         return err;
     };
 }
-
 /// Flash Next uses the dump named by TF_FLASHNEXT_DUMP, or the checked-in kernels when that variable is unset.
 pub fn openFlashNext(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
+    if (try platform.gb10_admit.refused(a, problem)) return null;
     if (try o.slideRefusal(a, "Macs")) |why| {
         problem.* = why;
         return null;

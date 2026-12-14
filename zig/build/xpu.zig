@@ -483,6 +483,7 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
         const fn_refusal = b.addRunArtifact(b.addTest(.{ .root_module = sources, .filters = &.{"flashnext drafter refusal:"} }));
         b.step("test-flashnext-xpu-drafter-refusal-host", "The XPU open refuses an external drafter for Flash Next before checkpoint or device access").dependOn(&fn_refusal.step);
         step.dependOn(&fn_refusal.step);
+        @import("gb10_admit.zig").step(b).dependOn(&b.addRunArtifact(b.addTest(.{ .name = "gb10-admit-xpu", .root_module = sources, .filters = &.{"gb10 strict startup:"} })).step);
         b.step("test-slide-xpu-host", "Unsupported XPU learning refuses before device or checkpoint access").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = sources, .filters = &.{"slide admission:"} })).step);
     }
     if (host.result.os.tag != .windows) nb.hostTests(b, step, sources, xpu);

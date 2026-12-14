@@ -962,6 +962,11 @@
       "name": "TF_INK_TAIL_HASH",
       "kind": "environment",
       "reason": "Logs prefill tail hidden hash for diagnostics."
+    },
+    {
+      "name": "TF_GB10_STRICT_MEM_ADMIT",
+      "kind": "environment",
+      "reason": "Unified-memory startup admission; 1 refuses startup by name and never selects a kernel or path."
     }
   ]
 }

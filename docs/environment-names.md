@@ -677,6 +677,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_FN_GX_GATEUP_MB2` | release, tool, test | other |
 | `TF_FN_GX_SHARED` | release, tool, test | other |
 | `TF_FN_SSD_FORECAST` | release, tool, test | other |
+| `TF_GB10_STRICT_MEM_ADMIT` | release, tool, test | other |
 | `TF_GEMMA4_ARGMAX_GRAPH` | release, tool, test | other |
 | `TF_GEMMA4_CHUNK_SOLO` | release, tool, test | other |
 | `TF_GEMMA4_COPIES` | release, tool, test | other |
