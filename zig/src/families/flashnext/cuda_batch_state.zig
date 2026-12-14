@@ -143,7 +143,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const Hooks = struct {
             logits: Logits = .last,
             logits_out: u64 = 0, // Device [rows, vocab] bf16 for `.all` (else pass's own buffer for last row).
-            greedy_best: ?@import("cuda_head_screen.zig").NS(S).GreedyBestOut = null, // Typed [rows, 4] fp32 argmax for unmasked greedy `.all` passes.
+            greedy_best: ?@import("cuda_head_screen.zig").NS(S).GreedyBestOut = null, // Greedy [rows, 4] fp32.
             keep: ?*Keep = null,
             streams: u64 = 0, // Device [rows, wide] bf16: rows' streams after last write-back; 0: none.
             taps: Taps = .{}, // target hidden-state taps for an external drafter (e.g. DFlash2); count 0: none
