@@ -4,8 +4,11 @@ pub const attendShared = @import("kv_read_attention.zig").attend;
 pub const reads = @import("kv_reads.zig");
 test {
     _ = @import("kv_reads_test.zig");
+    _ = @import("shared_kv_test.zig");
 }
-pub const max_lanes = 16;
+
+/// Lanes taking part in a round, bit i for lane i; its length is the shape's lanes.
+pub const Mask = std.DynamicBitSetUnmanaged;
 
 pub const Shape = struct {
     lanes: usize,
@@ -15,7 +18,7 @@ pub const Shape = struct {
     head_dim: usize,
 
     pub fn validate(s: Shape) !void {
-        if (s.lanes == 0 or s.lanes > max_lanes or s.kv_heads == 0 or s.head_dim == 0 or s.round_capacity == 0) return error.InvalidKvShape;
+        if (s.lanes == 0 or s.kv_heads == 0 or s.head_dim == 0 or s.round_capacity == 0) return error.InvalidKvShape;
         const n = try std.math.add(usize, s.prompt_capacity, try std.math.mul(usize, s.lanes, s.round_capacity));
         if (n > std.math.maxInt(u32)) return error.InvalidKvShape;
         _ = try std.math.mul(usize, n, try std.math.mul(usize, s.kv_heads, s.head_dim));
@@ -26,16 +29,17 @@ pub const Shape = struct {
     pub fn rowElements(s: Shape) usize {
         return s.kv_heads * s.head_dim;
     }
-    pub fn activeMask(s: Shape) u16 {
-        return @intCast((@as(u32, 1) << @intCast(s.lanes)) - 1);
+    /// A mask of this shape's lanes, every lane set when `all`; the caller frees it with `deinit(gpa)`.
+    pub fn mask(s: Shape, gpa: std.mem.Allocator, all: bool) !Mask {
+        return if (all) Mask.initFull(gpa, s.lanes) else Mask.initEmpty(gpa, s.lanes);
     }
 };
 
+/// A pending round's lease: `positions` (one a lane) lives in the cache until the next `begin`.
 pub const Round = struct {
     generation: u64,
     base: usize,
-    active: u16,
-    positions: [max_lanes]u32,
+    positions: []const u32,
 };
 
 pub const View = struct { keys: usize, current_base: ?usize = null, generation: ?u64 = null };
@@ -50,10 +54,12 @@ pub const Cache = struct {
     valid: []u8,
     prompt_len: usize = 0,
     rounds: usize = 0,
-    counts: [max_lanes]u32 = @splat(0),
+    counts: []u32, // committed rounds a lane took part in
+    round_positions: []u32, // the pending round's position a lane
+    active: Mask, // the pending round's lanes
+    filled: Mask, // the pending round's lanes written so far
     generation: u64 = 0,
     pending: ?Round = null,
-    filled: u16 = 0,
 
     pub fn init(gpa: std.mem.Allocator, shape: Shape) !Cache {
         try shape.validate();
@@ -69,12 +75,33 @@ pub const Cache = struct {
         errdefer gpa.free(positions);
         const valid = try gpa.alloc(u8, count);
         errdefer gpa.free(valid);
+        const counts = try gpa.alloc(u32, shape.lanes);
+        errdefer gpa.free(counts);
+        const round_positions = try gpa.alloc(u32, shape.lanes);
+        errdefer gpa.free(round_positions);
+        var active = try shape.mask(gpa, false);
+        errdefer active.deinit(gpa);
+        const filled = try shape.mask(gpa, false);
         @memset(k, 0);
         @memset(v, 0);
         @memset(tokens, 0);
         @memset(positions, 0);
         @memset(valid, 0);
-        return .{ .gpa = gpa, .shape = shape, .k = k, .v = v, .tokens = tokens, .positions = positions, .valid = valid };
+        @memset(counts, 0);
+        @memset(round_positions, 0);
+        return .{
+            .gpa = gpa,
+            .shape = shape,
+            .k = k,
+            .v = v,
+            .tokens = tokens,
+            .positions = positions,
+            .valid = valid,
+            .counts = counts,
+            .round_positions = round_positions,
+            .active = active,
+            .filled = filled,
+        };
     }
     pub fn deinit(c: *Cache) void {
         c.gpa.free(c.k);
@@ -82,6 +109,10 @@ pub const Cache = struct {
         c.gpa.free(c.tokens);
         c.gpa.free(c.positions);
         c.gpa.free(c.valid);
+        c.gpa.free(c.counts);
+        c.gpa.free(c.round_positions);
+        c.active.deinit(c.gpa);
+        c.filled.deinit(c.gpa);
         c.* = undefined;
     }
 
@@ -114,32 +145,34 @@ pub const Cache = struct {
     }
 
     /// Reserve exactly N slots. Inactive lanes leave holes masked out of every query.
-    pub fn begin(c: *Cache, active: u16) !Round {
+    pub fn begin(c: *Cache, active: Mask) !Round {
         if (c.pending != null) return error.RoundInFlight;
         if (c.rounds == c.shape.round_capacity) return error.RoundCapacity;
-        if (active == 0 or active & ~c.shape.activeMask() != 0) return error.InvalidActiveLanes;
+        if (active.bit_length != c.shape.lanes or active.findFirstSet() == null) return error.InvalidActiveLanes;
         if (c.generation == std.math.maxInt(u64)) return error.GenerationExhausted;
-        var r = Round{ .generation = c.generation + 1, .base = c.committed().keys, .active = active, .positions = @splat(0) };
-        for (0..c.shape.lanes) |i| r.positions[i] = try c.position(i);
-        @memset(c.valid[r.base..][0..c.shape.lanes], 0);
-        c.generation = r.generation;
-        c.pending = r;
-        c.filled = 0;
-        return r;
+        const base = c.committed().keys;
+        for (0..c.shape.lanes) |i| {
+            c.round_positions[i] = try c.position(i);
+            c.active.setValue(i, active.isSet(i));
+        }
+        @memset(c.valid[base..][0..c.shape.lanes], 0);
+        c.generation += 1;
+        c.pending = .{ .generation = c.generation, .base = base, .positions = c.round_positions };
+        c.filled.unsetAll();
+        return c.pending.?;
     }
     fn check(c: *const Cache, r: Round) !void {
         const p = c.pending orelse return error.StaleRound;
-        if (!std.meta.eql(p, r)) return error.StaleRound;
+        if (p.generation != r.generation or p.base != r.base or p.positions.ptr != r.positions.ptr or p.positions.len != r.positions.len) return error.StaleRound;
     }
     pub fn slot(c: *const Cache, r: Round, lane: usize) !usize {
         try c.check(r);
-        if (lane >= c.shape.lanes or r.active & (@as(u16, 1) << @intCast(lane)) == 0) return error.InvalidLane;
+        if (lane >= c.shape.lanes or !c.active.isSet(lane)) return error.InvalidLane;
         return r.base + lane;
     }
     pub fn put(c: *Cache, r: Round, lane: usize, token: u32, k: []const u16, v: []const u16) !void {
         const index = try c.slot(r, lane);
-        const bit = @as(u16, 1) << @intCast(lane);
-        if (c.filled & bit != 0) return error.LaneAlreadyWritten;
+        if (c.filled.isSet(lane)) return error.LaneAlreadyWritten;
         if (k.len != c.shape.rowElements() or v.len != k.len) return error.InvalidKvStorage;
         try c.disjoint(std.mem.sliceAsBytes(k));
         try c.disjoint(std.mem.sliceAsBytes(v));
@@ -149,42 +182,46 @@ pub const Cache = struct {
         c.tokens[index] = token;
         c.positions[index] = r.positions[lane];
         c.valid[index] = 1;
-        c.filled |= bit;
+        c.filled.set(lane);
     }
     pub fn current(c: *const Cache, r: Round) !View {
         try c.check(r);
-        if (c.filled != r.active) return error.RoundNotReady;
+        if (!c.filled.eql(c.active)) return error.RoundNotReady;
         return .{ .keys = r.base + c.shape.lanes, .current_base = r.base, .generation = r.generation };
     }
     pub fn commit(c: *Cache, r: Round) !void {
         _ = try c.current(r);
-        for (0..c.shape.lanes) |i| if (r.active & (@as(u16, 1) << @intCast(i)) != 0) {
-            c.counts[i] += 1;
-        };
+        var it = c.active.iterator(.{});
+        while (it.next()) |i| c.counts[i] += 1;
         c.rounds += 1;
         c.pending = null;
-        c.filled = 0;
+        c.filled.unsetAll();
     }
     pub fn abort(c: *Cache, r: Round) !void {
         try c.check(r);
         @memset(c.valid[r.base..][0..c.shape.lanes], 0);
         c.pending = null;
-        c.filled = 0;
+        c.filled.unsetAll();
     }
 
     fn disjoint(c: *const Cache, data: []const u8) !void {
-        for ([_][]const u8{ std.mem.sliceAsBytes(c.k), std.mem.sliceAsBytes(c.v), std.mem.sliceAsBytes(c.tokens), std.mem.sliceAsBytes(c.positions), c.valid }) |own| {
+        const owned = [_][]const u8{
+            std.mem.sliceAsBytes(c.k),               std.mem.sliceAsBytes(c.v), std.mem.sliceAsBytes(c.tokens),
+            std.mem.sliceAsBytes(c.positions),       c.valid,                   std.mem.sliceAsBytes(c.counts),
+            std.mem.sliceAsBytes(c.round_positions), maskBytes(c.active),       maskBytes(c.filled),
+        };
+        for (owned) |own| {
             const aa = @intFromPtr(own.ptr);
             const bb = @intFromPtr(data.ptr);
             const overlaps = if (aa <= bb) bb - aa < own.len else aa - bb < data.len;
-            if (data.len != 0 and overlaps) return error.AliasedKvInput;
+            if (data.len != 0 and own.len != 0 and overlaps) return error.AliasedKvInput;
         }
     }
 
     /// Byte masks [query_row,view.keys], filled from ready slots. The caller can then hide any key per row.
     pub fn visibility(c: *const Cache, view: View, rows: usize, out: []u8) !void {
         try c.disjoint(out);
-        if (rows == 0 or rows > max_lanes or out.len != try std.math.mul(usize, rows, view.keys)) return error.InvalidVisibility;
+        if (rows == 0 or out.len != try std.math.mul(usize, rows, view.keys)) return error.InvalidVisibility;
         try c.checkView(view);
         for (0..rows) |r| @memcpy(out[r * view.keys ..][0..view.keys], c.valid[0..view.keys]);
     }
@@ -192,10 +229,23 @@ pub const Cache = struct {
     pub fn checkView(c: *const Cache, view: View) !void {
         if (view.current_base) |base| {
             const p = c.pending orelse return error.StaleRound;
-            if (view.generation != p.generation or p.base != base or view.keys != base + c.shape.lanes or c.filled != p.active) return error.StaleRound;
+            if (view.generation != p.generation or p.base != base or view.keys != base + c.shape.lanes or !c.filled.eql(c.active)) return error.StaleRound;
         } else if (view.keys > c.committed().keys) return error.StaleRound;
     }
 };
+
+fn maskBytes(m: Mask) []const u8 {
+    const words = (m.bit_length + @bitSizeOf(Mask.MaskInt) - 1) / @bitSizeOf(Mask.MaskInt);
+    return std.mem.sliceAsBytes(m.masks[0..words]);
+}
+
+/// `begin` with lanes from the low bits of `bits`, for the hand-written rounds below.
+pub fn beginBits(c: *Cache, bits: u64) !Round {
+    var m = try c.shape.mask(c.gpa, false);
+    defer m.deinit(c.gpa);
+    for (0..c.shape.lanes) |i| m.setValue(i, i < 64 and bits >> @intCast(i) & 1 != 0);
+    return c.begin(m);
+}
 
 test "one prompt, independent positions, earlier and current lane visibility, no prompt copies" {
     var c = try Cache.init(std.testing.allocator, .{ .lanes = 3, .prompt_capacity = 4, .round_capacity = 4, .kv_heads = 1, .head_dim = 2 });
@@ -208,7 +258,7 @@ test "one prompt, independent positions, earlier and current lane visibility, no
     defer std.testing.allocator.free(prompt_k);
     const prompt_v = try std.testing.allocator.dupe(u16, c.v[0..6]);
     defer std.testing.allocator.free(prompt_v);
-    const first = try c.begin(0b111);
+    const first = try beginBits(&c, 0b111);
     try std.testing.expectEqual(@as(usize, 3), first.base);
     try std.testing.expectEqual(@as(u32, 3), first.positions[2]);
     try c.put(first, 0, 20, &.{ 13, 14 }, &.{ 15, 16 });
@@ -219,11 +269,11 @@ test "one prompt, independent positions, earlier and current lane visibility, no
     try c.visibility(try c.current(first), 3, &mask);
     for (mask) |x| try std.testing.expectEqual(@as(u8, 1), x);
     try c.commit(first);
-    const second = try c.begin(0b101);
+    const second = try beginBits(&c, 0b101);
     try c.put(second, 0, 30, &.{ 25, 26 }, &.{ 27, 28 });
     try c.put(second, 2, 32, &.{ 29, 30 }, &.{ 31, 32 });
     try c.commit(second);
-    const third = try c.begin(0b111);
+    const third = try beginBits(&c, 0b111);
     try std.testing.expectEqualSlices(u32, &.{ 5, 4, 5 }, third.positions[0..3]);
     for (0..3) |i| try c.put(third, i, @intCast(40 + i), &.{ 33, 34 }, &.{ 35, 36 });
     var later: [36]u8 = undefined;
@@ -243,29 +293,32 @@ test "one prompt, independent positions, earlier and current lane visibility, no
 test "an incomplete or aborted round cannot publish; a reused base has a new generation" {
     var c = try Cache.init(std.testing.allocator, .{ .lanes = 2, .prompt_capacity = 0, .round_capacity = 1, .kv_heads = 1, .head_dim = 1 });
     defer c.deinit();
-    try std.testing.expectError(error.InvalidActiveLanes, c.begin(4));
-    const old = try c.begin(3);
+    try std.testing.expectError(error.InvalidActiveLanes, beginBits(&c, 0));
+    var wide = try Mask.initFull(std.testing.allocator, 3);
+    defer wide.deinit(std.testing.allocator);
+    try std.testing.expectError(error.InvalidActiveLanes, c.begin(wide));
+    const old = try beginBits(&c, 3);
     try c.put(old, 0, 1, &.{1}, &.{2});
     try std.testing.expectError(error.RoundNotReady, c.commit(old));
     try std.testing.expectError(error.LaneAlreadyWritten, c.put(old, 0, 1, &.{1}, &.{2}));
     try c.abort(old);
-    const next = try c.begin(1);
+    const next = try beginBits(&c, 1);
     try std.testing.expectEqual(old.base, next.base);
     try std.testing.expectError(error.StaleRound, c.current(old));
     try c.put(next, 0, 3, &.{3}, &.{4});
     try c.commit(next);
-    try std.testing.expectError(error.RoundCapacity, c.begin(1));
+    try std.testing.expectError(error.RoundCapacity, beginBits(&c, 1));
 }
 
 test "visibility leases reject an aborted round even when its base is reused" {
     var c = try Cache.init(std.testing.allocator, .{ .lanes = 1, .prompt_capacity = 1, .round_capacity = 2, .kv_heads = 1, .head_dim = 1 });
     defer c.deinit();
     try c.appendPrompt(&.{1}, &.{2}, &.{3});
-    const prior = try c.begin(1);
+    const prior = try beginBits(&c, 1);
     try c.put(prior, 0, 2, &.{4}, &.{5});
     const stale = try c.current(prior);
     try c.abort(prior);
-    const next = try c.begin(1);
+    const next = try beginBits(&c, 1);
     try c.put(next, 0, 3, &.{6}, &.{7});
     var mask: [2]u8 = undefined;
     try std.testing.expectError(error.StaleRound, c.visibility(stale, 1, &mask));
@@ -273,7 +326,7 @@ test "visibility leases reject an aborted round even when its base is reused" {
     try std.testing.expectEqualSlices(u8, &.{ 1, 1 }, &mask);
     try std.testing.expectError(error.AliasedKvInput, c.visibility(try c.current(next), 1, c.valid[0..2]));
     try c.commit(next);
-    const third = try c.begin(1);
+    const third = try beginBits(&c, 1);
     try std.testing.expectError(error.AliasedKvInput, c.put(third, 0, 4, c.k[0..1], &.{8}));
-    try std.testing.expectEqual(@as(u16, 0), c.filled);
+    try std.testing.expectEqual(@as(usize, 0), c.filled.count());
 }

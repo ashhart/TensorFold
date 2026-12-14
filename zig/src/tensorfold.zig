@@ -27,6 +27,7 @@ pub const drafter_release = @import("core/drafter_release.zig");
 /// The non-loading fit contract `tensorfold fit` and `serve --auto-fit` share, as core's root exports it.
 pub const low_memory_plan = @import("core/low_memory_plan.zig");
 pub const fit_request = @import("core/fit_request.zig");
+pub const parallel = @import("core/parallel.zig");
 pub const fit_domains = @import("core/fit_domains.zig");
 pub const fit_receipt = @import("core/fit_receipt.zig");
 pub const fit_contract = @import("core/fit_contract.zig");
