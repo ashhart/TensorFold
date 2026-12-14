@@ -58,20 +58,25 @@ pub fn block(o: Ops, b: *const state.Buffers, a: weights.Mla, ab: graph.Absorb, 
             try expanded.attend(o, b, a, g, mi, sg, scale);
             continue;
         }
+        const skip = g.windowBase(st.pos) * latent.chunk; // keys the MTP layer's window leaves out
+        const cache = st.cacheAt(mi) + skip * kw * 2;
         var r0: usize = 0;
         while (r0 < sg.rows) : (r0 += b.ar) {
             const m = @min(b.ar, sg.rows - r0);
-            var at = st.pos_dev;
-            if (r0 > 0) {
-                try o.addI32(st.pos_dev, r0, b.at);
-                at = b.at;
-            }
-            const nch = @max(latent.chunksFor(st.pos + r0 + m), o.nch_fix);
+            const at = try keysAt(o, b, st, r0, skip);
+            const nch = @max(latent.chunksFor(st.pos + r0 + m - skip), o.nch_fix);
             const row = r + r0;
-            try ops.attention(&o.m.ling, o.set(), o.s, b.qa + row * H * kw * 2, st.cacheAt(mi), at, b.partials, b.ol + row * H * lw * 2, b.dummy, m, H, lw, nch, scale);
+            try ops.attention(&o.m.ling, o.set(), o.s, b.qa + row * H * kw * 2, cache, at, b.partials, b.ol + row * H * lw * 2, b.dummy, m, H, lw, nch, scale);
         }
     }
     if (!wide) try ops.expandV(&o.m.ling, o.s, b.ol, ab.wv, b.vn, rows, H, dv, lw);
     if (a.gate != null) try o.gate(b.vn, b.g, H, rows, H, dv);
     try o.mm(a.o, b.vn, H * dv, rows, b.y);
+}
+
+/// The device position row r0's attention reads keys below: the sequence's, less the window's skipped keys.
+fn keysAt(o: Ops, b: *const state.Buffers, st: *const state.State, r0: usize, skip: usize) !u64 {
+    if (r0 == 0 and skip == 0) return st.pos_dev;
+    try o.addI32By(st.pos_dev, @as(i64, @intCast(r0)) - @as(i64, @intCast(skip)), b.at);
+    return b.at;
 }

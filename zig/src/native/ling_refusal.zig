@@ -11,6 +11,7 @@ pub fn is(o: api.Open) bool {
 /// Ling's MTP layer takes --mtp-drafts and refuses --mtp-confidence.
 pub fn refusal(o: api.Open) ?[]const u8 {
     if (is(o) and o.mtp_confidence != null) return "--mtp-confidence is not supported by Ling's MTP layer";
+    if (o.mtp_window != null and !is(o)) return "--mtp-window: only Ling's MTP layer reads a window of keys; serve without --mtp-window";
     return null;
 }
 
@@ -19,5 +20,7 @@ test "Ling takes --mtp-drafts and refuses --mtp-confidence" {
         try std.testing.expect(backend(.{ .dir = "d", .model_type = t, .mtp_drafts = 2 }) == null);
         try std.testing.expect(backend(.{ .dir = "d", .model_type = t, .mtp_drafts = 0 }) == null);
         try std.testing.expect(backend(.{ .dir = "d", .model_type = t, .mtp_confidence = 0.5 }) != null);
+        try std.testing.expect(backend(.{ .dir = "d", .model_type = t, .mtp_window = 4096 }) == null);
     }
+    try std.testing.expectStringStartsWith(backend(.{ .dir = "d", .model_type = "qwen3_5", .mtp_window = 4096 }) orelse "", "--mtp-window");
 }

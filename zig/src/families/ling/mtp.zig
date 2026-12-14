@@ -89,7 +89,7 @@ pub const Head = struct {
             .arena = hd.arena.buf.ptr,
             .buffers = b.arena.buf.ptr,
             .rows = @intCast(rows),
-            .parity = 0,
+            .parity = @intCast(h.g.windowBase(hd.pos)), // a windowed layer's start
             .nch = @intCast(f.nch_fix),
         };
         _ = try g.cache.run(key, s, g.epoch, .{ .ctx = &body, .run = Body.run });

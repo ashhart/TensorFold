@@ -23,9 +23,12 @@ pub const Options = struct {
     slide: bool = false,
     room: ?Room = null,
     mtp_drafts: ?u32 = null, // --mtp-drafts: the MTP layer's drafts a round (null: mtp_default)
+    mtp_window: ?u32 = null, // --mtp-window: the newest keys the MTP layer attends to (null: mtp_window_default; 0: all)
 };
 
 const mtp_default = @import("mtp.zig").default_drafts;
+/// The MTP layer's attention window by default: its newest 8,192 keys.
+pub const mtp_window_default = 8192;
 
 /// The server's reading of this rank's room after its load (the budget streams are admitted by); null if unreadable.
 pub const Room = struct { ctx: *anyopaque, read: *const fn (*anyopaque) ?u64 };
@@ -107,6 +110,7 @@ fn openRank(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
         .capacity = capacity(o.context),
         .group = if (own.group) |*g| g else null,
         .mtp = o.drafts and o.mtp_drafts.? > 0,
+        .mtp_window = o.mtp_window orelse mtp_window_default,
     });
     errdefer own.e.deinit();
     var peer: ?Peer = null;
@@ -154,7 +158,7 @@ fn digest(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, o: Options, bytes
     defer gpa.free(text);
     var h = std.crypto.hash.sha2.Sha256.init(.{});
     h.update(text);
-    h.update(std.mem.asBytes(&[_]u64{o.context}));
+    h.update(std.mem.asBytes(&[_]u64{ o.context, o.mtp_window orelse mtp_window_default })); // both ranks draft alike
     const mtp = o.drafts and (o.mtp_drafts orelse 1) > 0; // the MTP layer loaded
     h.update(&[_]u8{@intFromBool(mtp)});
     h.update(&try core.checkpoint_identity.identity(gpa, io, dir)); // the index, each shard's name, size and header

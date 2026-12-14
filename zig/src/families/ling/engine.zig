@@ -31,6 +31,7 @@ pub const Options = struct {
     group: ?*const cuda.tp_group.Group = null, // TP=2: the ranks' group (this rank's share loads, blocks reduce)
     prompt_logits: usize = 1, // rows the prompt pass's logits hold: the last row's is all it reads (checks: more)
     mtp: bool = false, // load the MTP layer, if the checkpoint has one, and draft with it
+    mtp_window: usize = 0, // --mtp-window: the MTP layer's decode attention over its newest keys; 0: all
 };
 
 /// Rank 0's word on its request (cancelled or not), asked before each chunk.
@@ -132,6 +133,7 @@ pub const Engine = struct {
                 e.mtp = null;
                 return err;
             };
+            e.mtp.?.g.window = o.mtp_window;
             std.log.info("ling: the MTP layer (layer {d}) drafts", .{c.layers});
         }
         errdefer if (e.mtp) |*h| h.deinit();

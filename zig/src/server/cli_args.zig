@@ -99,6 +99,7 @@ pub const Args = struct {
     precision: ?api.Precision = null, // an NVFP4 checkpoint's math on CUDA: NVIDIA's own (checkpoint) or full precision
     embedding_residency: ?api.EmbeddingResidency = null,
     mtp_drafts: ?u32 = null,
+    mtp_window: ?u32 = null,
     mtp_confidence: ?f64 = null,
     checkpoint_slots: ?i64 = null,
     spill_gib: ?f64 = null, // disk for states evicted from the prompt cache, every model together (null or 0: off)

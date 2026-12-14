@@ -64,6 +64,10 @@ pub fn gpuFlag(a: Allocator, out: *Args, name: []const u8, v: []const u8, u: *Us
         const n = try int(u, a, name, v);
         if (n < 0 or n > 64) return fail(u, a, "argument --mtp-drafts: a count from 0 to 64: '{s}'", .{v});
         out.mtp_drafts = @intCast(n);
+    } else if (is(name, "--mtp-window")) {
+        const n = try int(u, a, name, v);
+        if (n < 0 or n > 1 << 30) return fail(u, a, "argument --mtp-window: a key count from 0: '{s}'", .{v});
+        out.mtp_window = @intCast(n);
     } else if (is(name, "--mtp-confidence")) {
         const c = try float(u, a, name, v);
         if (!(c >= 0 and c <= 1)) return fail(u, a, "argument --mtp-confidence: a probability in [0, 1]: '{s}'", .{v});

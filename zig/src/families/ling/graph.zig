@@ -228,6 +228,11 @@ pub const Ops = struct {
 
     /// The device i32 at `pos` plus `r` into `out`.
     pub fn addI32(o: Ops, pos: u64, r: usize, out: u64) !void {
+        return o.addI32By(pos, @intCast(r), out);
+    }
+
+    /// The device i32 at `pos` plus `r`, which may be negative, into `out`.
+    pub fn addI32By(o: Ops, pos: u64, r: i64, out: u64) !void {
         var a: cuda.Args = .{};
         inline for (.{ pos, @as(c_int, @intCast(r)), out }) |v| a.add(v);
         try cuda.launch.launch(o.m.add_i32, .{ .grid = .{ .x = 1 }, .block = .{ .x = 32 } }, o.s, &a);
@@ -236,6 +241,9 @@ pub const Ops = struct {
 
 /// An MLA layer's kv_b as the absorbed path reads it, bf16: keys wk [heads][nope][lw] and values wv [heads][v][lw].
 pub const Absorb = struct { wk: u64, wv: u64 };
+
+/// Chunks a windowed attention's start moves by (Graph.windowBase).
+pub const window_step = 8;
 
 /// What the graph derives from the loaded weights: absorbed kv_b, each layer's slot, the rope table, a zero bias.
 pub const Graph = struct {
@@ -248,6 +256,7 @@ pub const Graph = struct {
     freq: u64, // fp32 [32]: the rope's inv_freq
     zero_bias: u64, // fp32 [experts]: select's bias without moe_router_enable_expert_bias
     tp: ?*const cuda.tp_group.Group = null, // TP=2: the ranks' group, set by the engine (each block's one reduce)
+    window: usize = 0, // --mtp-window: the MTP layer's decode attention reads its newest keys only; 0: all
 
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, m: *const Modules, s: cuda.Stream, w: *const weights.Weights) !Graph {
         const c = &w.config;
@@ -282,6 +291,12 @@ pub const Graph = struct {
 
     pub fn deinit(g: *Graph) void {
         g.drop(true);
+    }
+
+    /// Chunks a windowed graph's attention skips at `pos`, in whole steps of `window_step`; 0 without a window.
+    pub fn windowBase(g: *const Graph, pos: usize) usize {
+        if (g.window == 0 or pos <= g.window) return 0;
+        return (pos - g.window) / (latent.chunk * window_step) * window_step;
     }
 
     /// deinit, but the store's device buffers leaked unless `settled` (nothing queued can still use them).

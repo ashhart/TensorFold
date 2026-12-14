@@ -85,6 +85,8 @@ pub const Open = struct {
     embedding_residency: ?EmbeddingResidency = null,
     /// --mtp-drafts and --mtp-confidence; null: the engine's defaults.
     mtp_drafts: ?u32 = null,
+    /// --mtp-window: the newest keys an MTP layer's attention reads (Ling); null: the engine's default.
+    mtp_window: ?u32 = null,
     mtp_confidence: ?f64 = null,
     /// --decode-share: the reply's share of a fill step's wall time beside live decoders; null: the engine's default.
     decode_share: ?f64 = null,
