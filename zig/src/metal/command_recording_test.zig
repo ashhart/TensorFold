@@ -110,7 +110,7 @@ fn encode(encoder: anytype, id: Id, serial: bool) void {
 pub fn check(comptime Encoder: type) !void {
     const id = objc.msg(Id, try fakeClass(), "new", .{});
     defer objc.release(id);
-    var state: metal4.State = .{ .device = id, .queue = id, .event = id, .set = id, .table = undefined };
+    var state: metal4.State = .{ .device = id, .queue = id, .event = id, .residency = .{ .sets = @splat(id) }, .table = undefined };
     var slot: metal4.Slot = .{ .q = &state, .cb = id, .allocator = id, .table = id, .block = undefined };
     var page: [128]u8 = undefined;
     slot.pages[0] = .{ .buf = id, .ptr = &page, .addr = @intFromPtr(&page) };
