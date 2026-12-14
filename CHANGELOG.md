@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add opt-in CUDA Blackwell SwiGLU/L2/PDL prefill controls, zero-sync W4A8 staging, and fail-closed bulk RoCE collectives.
+
 - Add opt-in exact prefill kernels (`qk_64_nosplit`, batched MoE SwiGLU) and shared scratch sizing to `engines/mlx_tf` (default off).
 
 - Add overflow-safe Metal sequence-parallel prefill planners (`sp_plan`, `mcdma_sp`) and qualification-gated DeepSeek v4.1 NAX FP8 MMA contract kernels (default SIMD path unchanged).
