@@ -15,8 +15,8 @@ pub const topk_slices = 16;
 /// Maximum top-K candidates per row supported by the GPU top-K extractor and single-TG chain.
 pub const max_topk = 256;
 const simdgroups = 8;
-/// Rows of a launch (the drafter's 16).
-const R = 16;
+/// Rows of a launch (the drafter's decode max_rows).
+const R = @import("pipelines.zig").max_rows;
 
 pub const Ref = struct { buf: mtl.Buffer, off: usize = 0 };
 const Args = extern struct { vocab: u32, rows: u32, step: u32, parts: u32, dim: u32, asks: u32, topk: u32 };
@@ -182,7 +182,7 @@ pub const Chain = struct {
     }
 };
 
-/// Full-vocab chain of `asks` asks of `rows` drafts (shared-w2 across up to 4 asks per threadgroup).
+/// Full-vocab chain of `asks` asks of `rows` drafts (shared-w2 across up to 8 asks per threadgroup).
 pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, t: *const Tables, o: *const Out, logits: Ref, hf: Ref, ids: Ref, vocab: u32, dim: u32, asks: u32, rows: u32) void {
     var a: Args = .{ .vocab = vocab, .rows = rows, .step = 0, .parts = parts, .dim = dim, .asks = asks, .topk = 0 };
     e.setPipeline(p.hid);
@@ -191,7 +191,7 @@ pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, t: *const Tables, o: *
     e.setBuffer(t.buf, t.cw, 2);
     e.setBuffer(o.buf, Out.hid_at, 3);
     e.dispatchGroups(mtl.Size.of(asks * rows, 1, 1), mtl.Size.of(1024, 1, 1));
-    const y_groups = (asks + 3) / 4;
+    const y_groups = (asks + 7) / 8;
     for (0..rows) |i| {
         a.step = @intCast(i);
         e.barrier();

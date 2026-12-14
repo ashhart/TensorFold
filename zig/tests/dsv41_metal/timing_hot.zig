@@ -129,6 +129,10 @@ fn replay(k: *const Kit, rec: *const recorder.Recording, e: mtl.ComputeEncoder, 
                 if (drop == null or (drop.? != w and drop.? != 1000 + d)) e.dispatchThreads(g[0], g[1]);
                 d += 1;
             },
+            .indirect => |x| {
+                if (drop == null or (drop.? != w and drop.? != 1000 + d)) objc.msg(void, e.id, "dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:", .{ x.b, x.off, x.t });
+                d += 1;
+            },
             .pipe => |p| objc.msg(void, e.id, "setComputePipelineState:", .{p}),
             .buf => |b| objc.msg(void, e.id, "setBuffer:offset:atIndex:", .{ b.b, b.off, b.at }),
             .bytes => |b| e.setBytes(rec.data.items[b.from..][0..b.len], b.at),

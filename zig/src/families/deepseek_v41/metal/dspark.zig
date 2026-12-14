@@ -26,6 +26,8 @@ const R = pipelines.max_rows;
 
 pub const Weights = dw.Weights;
 pub const loadWeights = dw.load;
+pub const loadWeightsAdmitted = dw.loadAdmitted;
+pub const hasFp8Drafts = dw.hasFp8Drafts;
 pub const Run = plan_.Run;
 
 pub const Error = error{ Slots, NotAPrefix, DuplicateSlot, BadOutput, PastLimit, NoDspark };
@@ -183,7 +185,7 @@ pub const Pass = struct {
 
     /// The launch context of `rows` rows (the drafter reads its own rings, so no slot and no first position).
     pub fn ctx(x: *const Pass, rows: u32) Ctx {
-        return .{ .c = x.c, .p = x.p, .s = x.s, .slot = &x.noslot, .tables = x.tables, .p0 = 0, .rows = rows };
+        return .{ .c = x.c, .p = x.p, .s = x.s, .slot = &x.noslot, .tables = x.tables, .p0 = 0, .rows = rows, .dspark = true };
     }
 
     /// The heads the family's chain and trees read.
@@ -356,7 +358,7 @@ pub const Pass = struct {
         return m.topk > 0 or !x.needsTopK(p);
     }
 
-    /// The most slots a launch carries (rows are limited to 16).
+    /// The most slots a launch carries (rows are limited to max_rows).
     pub fn group(x: *const Pass) u32 {
         return @max(1, R / x.c.dspark_block);
     }

@@ -9,12 +9,16 @@ pub const fp8_mma = @embedFile("fp8_mma.metal");
 pub const fp8_rows = @embedFile("fp8_rows.metal");
 /// DeepSeek V4.1 release FP8 dense projections of 2-16 rows on simdgroup MMA, bit-equal to fp8_rows.
 pub const fp8_tile = @embedFile("fp8_tile.metal");
+/// DeepSeek V4.1 FP8 block-32x32 projections on Metal 4 NAX (r8/r16/r32, bit-invariant across row counts).
+pub const fp8_nax = @embedFile("fp8_nax.metal");
 /// DeepSeek V4.1 CSA2 attention: window, selected compressed rows and the sink over one shared latent row.
 pub const csa2_attn = segs_h ++ @embedFile("csa2_attn.metal");
 /// DeepSeek V4.1 CSA2 attention with 1-SG sliding-window and 2-SG short-context decode specialisations.
 pub const csa2_attn_dec = csa2_attn ++ @embedFile("csa2_attn_dec.metal");
 /// DeepSeek V4.1 CSA2 sparse attention on pure Metal 3.2 simdgroup_matrix (M1-M5, single-pass and Split-K).
 pub const csa2_sgmm = segs_h ++ @embedFile("csa2_sgmm.metal");
+/// DeepSeek V4.1 CSA2 sparse attention on Metal 4 NAX (16 heads x 32 keys, direct L1 KV, single-pass and Split-K).
+pub const csa2_nax = segs_h ++ @embedFile("csa2_nax.metal");
 /// DeepSeek V4.1 DSpark bidirectional block attention sharing KV loads across block rows.
 pub const dspark_attn = @embedFile("dspark_attn.metal");
 /// DeepSeek V4.1's copy of Kimi's expert plan, chains and combine: the E8M0 scale over its full range.
@@ -44,6 +48,8 @@ pub const gate_fast = @embedFile("gate_fast.metal");
 pub const cand = segs_h ++ @embedFile("cand.metal");
 /// DeepSeek V4.1's indexer scores: FP4 query and key dots in one stated order, causal and block masks.
 pub const index = segs_h ++ @embedFile("index.metal");
+/// DeepSeek V4.1 Metal 4 NAX FP4 indexer scores (64 rows x 32 keys, shared decoded keys, 0-ULP exact).
+pub const index_nax = @embedFile("index_nax.metal");
 /// DeepSeek V4.1 Engram: FP8 row dequantisation, F16 wkv, the gate and the residual add.
 pub const engram = @embedFile("engram.metal");
 /// DeepSeek-V4.1's MoE route: the top-k of sqrt(softplus(logit)) + bias, per row (deepseek_v41/route.metal).

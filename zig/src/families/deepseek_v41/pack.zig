@@ -345,7 +345,8 @@ pub const Pack = struct {
         const marker_name = try p.marker(prefix, &buf);
         if (p.get(try std.fmt.bufPrint(&buf, "{s}.trellis", .{prefix}))) |t| {
             const g = try exl3.Group.fromShape(t.dims());
-            if (g.k2() % 2 != 0 and (marker_name == null or !std.mem.endsWith(u8, marker_name.?, ".mul1"))) return error.BadMarker;
+            const ok_half = if (marker_name) |mn| std.mem.endsWith(u8, mn, ".mul1") or std.mem.endsWith(u8, mn, ".mcg") else false;
+            if (g.k2() % 2 != 0 and !ok_half) return error.BadMarker;
         }
         const name = marker_name orelse return .inst3;
         const info = p.get(name).?;

@@ -14,7 +14,7 @@ pub const max_cbs = 16;
 const max_samples = 1 << 15;
 /// Rounds between summaries in the log.
 pub const report_every = 4096;
-const row_buckets = [_][]const u8{ "1", "2", "3-4", "5-8", "9-16" };
+const row_buckets = [_][]const u8{ "1", "2", "3-4", "5-8", "9-16", "17-32", "33-64" };
 
 /// A GPU span in seconds as ns; zero for a negative or non-finite span, and capped so the cast cannot trap.
 pub fn secondsNs(s: f64) u64 {
@@ -166,7 +166,7 @@ pub const RoundProf = struct {
     }
 
     pub fn rowBucket(rows: u32) usize {
-        return if (rows <= 2) rows -| 1 else if (rows <= 4) 2 else if (rows <= 8) 3 else 4;
+        return if (rows <= 2) rows -| 1 else if (rows <= 4) 2 else if (rows <= 8) 3 else if (rows <= 16) 4 else if (rows <= 32) 5 else 6;
     }
 
     fn add(p: *RoundProf, r: *const Round) void {
@@ -320,6 +320,8 @@ test "row buckets" {
     try std.testing.expectEqual(@as(usize, 2), RoundProf.rowBucket(4));
     try std.testing.expectEqual(@as(usize, 3), RoundProf.rowBucket(8));
     try std.testing.expectEqual(@as(usize, 4), RoundProf.rowBucket(16));
+    try std.testing.expectEqual(@as(usize, 5), RoundProf.rowBucket(32));
+    try std.testing.expectEqual(@as(usize, 6), RoundProf.rowBucket(64));
 }
 
 test "a failed allocation for a new shape leaves the round unbooked and the profiler usable" {

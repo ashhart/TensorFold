@@ -90,6 +90,7 @@ pub const core_exl3_nax = @embedFile("core/exl3_nax.metal");
 pub const core_exl3_tensorops_dense = @embedFile("core/exl3_tensorops_dense.metal");
 /// Metal 4 tensor-unit grouped MoE over disk-native expert descriptors, the same opt-in path.
 pub const core_exl3_tensorops_moe = @embedFile("core/exl3_tensorops_moe.metal");
+pub const core_exl3_nax_moe = @embedFile("core/exl3_nax_moe.metal") ++ "\n" ++ @embedFile("core/exl3_nax_moe_plan.metal");
 /// The EXL3 projection with its 2-16 row bodies and the gate/up pair's SwiGLU (`core/exl3_rows.metal`).
 pub const core_exl3_rows = core_exl3_projection ++ @embedFile("core/exl3_rows.metal");
 pub const core_exl3_small_m = core_exl3_rows ++ @embedFile("core/exl3_small_m.metal");
@@ -101,7 +102,8 @@ pub const core_exl3_fast = @embedFile("core/exl3_fast_common.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_moe.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_moe128.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_sgmm.metal") ++
-    "\n" ++ @embedFile("core/exl3_fast_epilogue.metal");
+    "\n" ++ @embedFile("core/exl3_fast_epilogue.metal") ++
+    "\n" ++ @embedFile("core/exl3_fast_fused.metal");
 /// Native EXL3 quantizer Metal kernels (FWHT, factored 65,536-state Viterbi, LDLQ update).
 pub const exl3_quant = @import("exl3_quant/sources.zig");
 pub const core_exlr8_projection = @embedFile("core/exlr8_codebooks.h") ++ @embedFile("core/exlr8_projection.metal");

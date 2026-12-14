@@ -148,8 +148,8 @@ def bits_to_halves(bits: float, codebook: str) -> int:
         raise ValueError(f"Bit width {bits} must be a whole or half-integer")
     if halves < 2 or halves > 16:
         raise ValueError(f"Bit width {bits} out of supported range [1.0, 8.0]")
-    if (halves % 2 == 1) and (cb != "mul1" or halves > 7):
-        raise ValueError(f"Half-bit width {bits} is only supported for mul1 (1.5, 2.5, 3.5)")
+    if (halves % 2 == 1) and (cb not in ("mul1", "mcg") or halves > 7):
+        raise ValueError(f"Half-bit width {bits} is only supported for mul1/mcg (1.5, 2.5, 3.5)")
     return halves
 
 

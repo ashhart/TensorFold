@@ -19,6 +19,7 @@ pub const Op = union(enum) {
     use: struct { r: Id, usage: usize },
     groups: [2]Size,
     threads: [2]Size,
+    indirect: struct { b: Id, off: usize, t: Size },
     barrier,
 };
 
@@ -43,7 +44,7 @@ pub const Recording = struct {
 
     pub fn dispatches(r: *const Recording) usize {
         var n: usize = 0;
-        for (r.ops.items) |op| n += @intFromBool(op == .groups or op == .threads);
+        for (r.ops.items) |op| n += @intFromBool(op == .groups or op == .threads or op == .indirect);
         return n;
     }
 
@@ -61,6 +62,7 @@ pub const Recording = struct {
             .use => |u| objc.msg(void, e.id, "useResource:usage:", .{ u.r, u.usage }),
             .groups => |g| e.dispatchGroups(g[0], g[1]),
             .threads => |g| e.dispatchThreads(g[0], g[1]),
+            .indirect => |x| objc.msg(void, e.id, "dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:", .{ x.b, x.off, x.t }),
             .barrier => e.barrier(),
         }
     }
@@ -71,7 +73,7 @@ pub const Recording = struct {
         var pipe: ?Id = null;
         for (r.ops.items) |op| {
             switch (op) {
-                .groups, .threads => {
+                .groups, .threads, .indirect => {
                     if (n == i) {
                         apply(r, e, op);
                         return pipe;
@@ -127,6 +129,10 @@ fn threads(_: *anyopaque, _: objc.Sel, g: Size, t: Size) callconv(.c) void {
     rec().add(.{ .threads = .{ g, t } });
 }
 
+fn indirect(_: *anyopaque, _: objc.Sel, b: Id, off: usize, t: Size) callconv(.c) void {
+    rec().add(.{ .indirect = .{ .b = b, .off = off, .t = t } });
+}
+
 fn barrier(_: *anyopaque, _: objc.Sel, _: usize) callconv(.c) void {
     rec().add(.barrier);
 }
@@ -147,6 +153,7 @@ fn recorderClass() objc.Class {
         .{ .name = "useResource:usage:", .imp = @ptrCast(&useRes) },
         .{ .name = "dispatchThreadgroups:threadsPerThreadgroup:", .imp = @ptrCast(&groups) },
         .{ .name = "dispatchThreads:threadsPerThreadgroup:", .imp = @ptrCast(&threads) },
+        .{ .name = "dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:", .imp = @ptrCast(&indirect) },
         .{ .name = "memoryBarrierWithScope:", .imp = @ptrCast(&barrier) },
         .{ .name = "endEncoding", .imp = @ptrCast(&end) },
     };

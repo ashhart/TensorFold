@@ -37,12 +37,12 @@ struct Dsv41RouteArgs {
     float eps;
 };
 
-// One simdgroup a row: the top-k of score plus bias (ties to the lower id), then each picked score over the sum.
-[[kernel]] void tf_dsv41_route_select(const device float* LOGITS [[buffer(0)]], const device float* BIAS [[buffer(1)]],
-                                      const device float* BIAS_VL [[buffer(2)]], const device uchar* IMAGE [[buffer(3)]],
-                                      constant Dsv41RouteArgs& a [[buffer(4)]], device int* PICK [[buffer(5)]],
-                                      device float* WTS [[buffer(6)]], uint row [[threadgroup_position_in_grid]],
-                                      uint lane [[thread_index_in_simdgroup]]) {
+// One simdgroup a row: top-k of score+bias (ties to lower id), normalized weights; EXL3 mode also writes fused routes.
+template <bool EXL3>
+inline void tf_dsv41_route_select_run(const device float* LOGITS, const device float* BIAS, const device float* BIAS_VL,
+                                      const device uchar* IMAGE, constant Dsv41RouteArgs& a, device int* PICK,
+                                      device float* WTS, device uint* FUSED_IDS, device uint* FUSED_SRC, uint row,
+                                      uint lane) {
     const int r = int(row);
     if (r >= a.rows || a.topk > TF_DSV41_TOPK) return;
     const device float* bias = IMAGE[r] != 0 ? BIAS_VL : BIAS;
@@ -61,37 +61,63 @@ struct Dsv41RouteArgs {
         }
     }
     float w[TF_DSV41_TOPK];
+    const uint total_slots = EXL3 ? uint(a.rows) * uint(a.topk) : 0u;
     for (int k = 0; k < a.topk; k++) {
-        // The lane's own best: its ids ascend with j, so a strict > keeps the lower id on a tie.
         float best = -INFINITY;
-        int bid = TF_DSV41_E; // nothing yet
+        int bid = TF_DSV41_E;
         for (int j = 0; j < TF_DSV41_PER; j++) {
-            const bool nan_wins = TF_CTL == 2 && ch[j] != ch[j]; // control 2: a NaN key beats every other
+            const bool nan_wins = TF_CTL == 2 && ch[j] != ch[j];
             if (eid[j] >= 0 && (nan_wins || ch[j] > best || (ch[j] == best && eid[j] < bid))) { best = ch[j]; bid = eid[j]; }
         }
-        // The butterfly: key descending then id ascending is a total order, so every lane ends with the same pick.
         for (int off = 16; off > 0; off /= 2) {
             const float ob = simd_shuffle_xor(best, off);
             const int oi = simd_shuffle_xor(bid, off);
             if (tf_dsv41_better(ob, oi, best, bid)) { best = ob; bid = oi; }
         }
-        // The winner's own unbiased score: its lane holds it, and the other lanes take it from there.
         float mine = 0.0f;
         if (bid < TF_DSV41_E) {
             for (int j = 0; j < TF_DSV41_PER; j++) {
-                if (eid[j] == bid) { mine = s[j]; eid[j] = -1; ch[j] = -INFINITY; } // the slot is spent
+                if (eid[j] == bid) { mine = s[j]; eid[j] = -1; ch[j] = -INFINITY; }
             }
         }
         w[k] = bid < TF_DSV41_E ? simd_shuffle(mine, uint(bid & 31)) : 0.0f;
-        if (lane == 0) PICK[size_t(r) * a.topk + k] = bid < TF_DSV41_E ? bid : -1;
+        if (lane == 0) {
+            const int pick = bid < TF_DSV41_E ? bid : -1;
+            const size_t slot = size_t(r) * a.topk + k;
+            PICK[slot] = pick;
+            if (EXL3) {
+                const uint ex = uint(pick);
+                FUSED_IDS[slot] = ex;
+                FUSED_IDS[total_slots + slot] = (ex < uint(TF_DSV41_E)) ? (ex + uint(TF_DSV41_E)) : ex;
+                FUSED_SRC[slot] = uint(r);
+                FUSED_SRC[total_slots + slot] = uint(r);
+            }
+        }
     }
     if (lane == 0) {
         float total = w[0];
         for (int k = 1; k < a.topk; k++) total = total + w[k];
         for (int k = 0; k < a.topk; k++) WTS[size_t(r) * a.topk + k] = (w[k] / (total + a.eps)) * a.scale;
-        if (TF_CTL == 3) WTS[size_t(r) * a.topk] += bias[0]; // control 3: the bias added to the chosen weight
-        if (TF_CTL == 4 && r == a.rows - 1) WTS[size_t(r) * a.topk + a.topk] = 1.0f; // control 4: one weight past the last row's picks
+        if (TF_CTL == 3) WTS[size_t(r) * a.topk] += bias[0];
+        if (TF_CTL == 4 && r == a.rows - 1) WTS[size_t(r) * a.topk + a.topk] = 1.0f;
     }
+}
+
+[[kernel]] void tf_dsv41_route_select(const device float* LOGITS [[buffer(0)]], const device float* BIAS [[buffer(1)]],
+                                      const device float* BIAS_VL [[buffer(2)]], const device uchar* IMAGE [[buffer(3)]],
+                                      constant Dsv41RouteArgs& a [[buffer(4)]], device int* PICK [[buffer(5)]],
+                                      device float* WTS [[buffer(6)]], uint row [[threadgroup_position_in_grid]],
+                                      uint lane [[thread_index_in_simdgroup]]) {
+    tf_dsv41_route_select_run<false>(LOGITS, BIAS, BIAS_VL, IMAGE, a, PICK, WTS, nullptr, nullptr, row, lane);
+}
+
+[[kernel]] void tf_dsv41_route_select_exl3(const device float* LOGITS [[buffer(0)]], const device float* BIAS [[buffer(1)]],
+                                           const device float* BIAS_VL [[buffer(2)]], const device uchar* IMAGE [[buffer(3)]],
+                                           constant Dsv41RouteArgs& a [[buffer(4)]], device int* PICK [[buffer(5)]],
+                                           device float* WTS [[buffer(6)]], device uint* FUSED_IDS [[buffer(7)]],
+                                           device uint* FUSED_SRC [[buffer(8)]], uint row [[threadgroup_position_in_grid]],
+                                           uint lane [[thread_index_in_simdgroup]]) {
+    tf_dsv41_route_select_run<true>(LOGITS, BIAS, BIAS_VL, IMAGE, a, PICK, WTS, FUSED_IDS, FUSED_SRC, row, lane);
 }
 
 struct Dsv41PlanArgs {
@@ -124,7 +150,7 @@ inline bool tf_dsv41_before(float bk, int bi, float ak, int ai) {
 struct Dsv41PlanTg {
     Dsv41Cand cand[TF_DSV41_RAT][TF_DSV41_RSG * TF_DSV41_TOPK];
     Dsv41Cand picked[TF_DSV41_RAT][TF_DSV41_TOPK];
-    uint ids[16 * TF_DSV41_TOPK];
+    uint ids[64 * TF_DSV41_TOPK];
     atomic_uint count[1024], cursor[1024];
     uint start[1024], part_n[32], part_s[32];
 };
@@ -139,7 +165,7 @@ inline void tf_dsv41_route_plan_body(const device float* LOGITS, const device fl
     const uint rg = sg / TF_DSV41_RSG, sr = sg % TF_DSV41_RSG, tr = t - rg * TF_DSV41_RSG * 32;
     for (int r0 = 0; r0 < a.rows; r0 += TF_DSV41_RAT) {
         const int r = r0 + int(rg);
-        const bool live = rg < TF_DSV41_RAT && r < a.rows && r < 16;
+        const bool live = rg < TF_DSV41_RAT && r < a.rows && r < 64;
         // the simdgroup's top-k by rank among its 64 experts (lane l holds 64 sr + l and + 32); empty slots hold none
         if (live) {
             const device float* bias = IMAGE[r] != 0 ? BIAS_VL : BIAS;
@@ -217,7 +243,7 @@ inline void tf_dsv41_route_plan_body(const device float* LOGITS, const device fl
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
     // experts_kimi's plan (tf_dsv41_route_plan) of the picks over every expert
-    const uint np = uint(min(a.rows, 16) * topk), nt = 1024;
+    const uint np = uint(min(a.rows, 64) * topk), nt = 1024;
     for (uint x = t; x < 1024; x += nt) {
         atomic_store_explicit(&m.count[x], 0u, memory_order_relaxed);
         atomic_store_explicit(&m.cursor[x], 0u, memory_order_relaxed);

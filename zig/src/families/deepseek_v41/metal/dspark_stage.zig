@@ -210,22 +210,16 @@ pub fn ingest(x: *const Ctx, e: mtl.ComputeEncoder, d: *const dw.Weights, taps: 
     for (d.stages, rings) |*w, ring| try keys(x, e, w, x.s.hq, ring, pos, dest);
 }
 
-/// Dense FP8 projection for ingest: decode kernels up to 16 rows, bit-equal prompt MMA above 16 rows.
+/// Dense FP8 projection for ingest: Metal 4 NAX for all row counts when available, else decode/prompt FP8.
 fn projIngest(x: *const Ctx, e: mtl.ComputeEncoder, in: Ref, w: weights.Fp8, out: Ref) !void {
-    if (x.rows > pipelines.max_rows) {
-        const m = pipelines.fp8_mma;
-        return m.encode(&x.p.mma, e, ctx_.cv(m.Ref, in), ctx_.cv(m.Ref, w.w), ctx_.cv(m.Ref, w.s), ctx_.cv(m.Ref, out), .{ .k = w.k, .n = w.n, .rows = x.rows, .out = .bf16 });
-    }
     return x.proj(e, in, w, out, false);
 }
 
-/// Concurrent batched ingest (1..window rows): mainRows, parallel stages' wkv, then parallel stages' keyStore.
-pub fn ingestConcurrent(x: *const Ctx, e: mtl.ComputeEncoder, d: *const dw.Weights, ib: *const IngestBuf, taps: Ref, rings: []const mtl.Buffer, pos: Ref, dest: Ref) !void {
+/// Concurrent batched ingest after `ib.quant` is filled: main_proj, normq, parallel wkv, parallel keyStore.
+pub fn ingestFromQuant(x: *const Ctx, e: mtl.ComputeEncoder, d: *const dw.Weights, ib: *const IngestBuf, rings: []const mtl.Buffer, pos: Ref, dest: Ref) !void {
     const c = x.c;
     const f = pipelines.fused;
     const cv = ctx_.cv;
-    try cl.actqRows(x.p, e, taps, ib.quant, x.rows, d.main_proj.k);
-    e.barrier();
     try projIngest(x, e, ib.quant, d.main_proj, ib.h);
     e.barrier();
     try cl.normq(x.p, e, ib.h, d.main_norm, ib.hn, ib.hq, x.rows, c.hidden, c.eps);
@@ -249,6 +243,13 @@ pub fn ingestConcurrent(x: *const Ctx, e: mtl.ComputeEncoder, d: *const dw.Weigh
         };
         try cl.key(x.p, e, k, x.rows, c.head_dim, c.eps);
     }
+}
+
+/// Concurrent batched ingest (1..window rows): actq into `ib.quant`, then `ingestFromQuant`.
+pub fn ingestConcurrent(x: *const Ctx, e: mtl.ComputeEncoder, d: *const dw.Weights, ib: *const IngestBuf, taps: Ref, rings: []const mtl.Buffer, pos: Ref, dest: Ref) !void {
+    try cl.actqRows(x.p, e, taps, ib.quant, x.rows, d.main_proj.k);
+    e.barrier();
+    try ingestFromQuant(x, e, d, ib, rings, pos, dest);
 }
 
 /// Encode one concurrent ingest command buffer: optional GPU blit undo settle+save, then `ingestConcurrent`.
@@ -316,13 +317,14 @@ fn attention(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, ring
     try layer_attn.output(x, e, w);
 }
 
-/// The route's shape of a stage: the drafter's own experts, picks, and fused gate+route+plan kernel.
+/// The route's shape of a stage: the drafter's own experts, picks, and fused gate+route+plan kernels.
 pub fn shape(x: *const Ctx) !moe.Shape {
     return .{
         .experts = x.c.dspark_experts,
         .topk = x.c.dspark_topk,
         .route = x.p.route_dspark orelse return error.NoDspark,
         .plan = x.p.gate_plan_dspark,
+        .plan_256 = x.p.gate_plan_dspark_256,
     };
 }
 

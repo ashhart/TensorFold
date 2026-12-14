@@ -39,8 +39,8 @@ pub fn Dense(comptime T: type) type {
     };
 }
 
-/// A layer's EXL3 half: its dense linears, and gate, up and down descriptors of the routed experts in its table.
-pub const Layer = struct { m: Dense(Matrix), experts: xe.Tables };
+/// A layer's EXL3 half: its dense linears, routed expert descriptors, and uniform NAX MoE kind if eligible.
+pub const Layer = struct { m: Dense(Matrix), experts: xe.Tables, expert_kind: ?lane.x3_nax_moe.MoeKind = null };
 
 /// What `place` queued: the dense groups, and the gate (w1), up (w3) and down (w2) of each routed expert.
 pub const Places = struct { dense: Dense(Placed), experts: [][3]Placed };
@@ -185,11 +185,18 @@ pub fn finish(p: Places, arena: mtl.Buffer, table: mtl.Buffer) !Layer {
     }
     const count = p.experts.len;
     const all = table.slice(Descriptor, 3 * count);
+    var uniform_kind: ?lane.x3_nax_moe.MoeKind = null;
     for (p.experts, 0..) |e, i| for (e, 0..) |g, v| {
+        const k = lane.x3_nax_moe.MoeKind.from(g.book, g.halves);
+        if (i == 0 and v == 0) {
+            uniform_kind = k;
+        } else if (uniform_kind != null and k != uniform_kind) {
+            uniform_kind = null;
+        }
         all[v * count + i] = try x3.descriptor(matrix(g, arena));
     };
     const one = count * @sizeOf(Descriptor);
-    return .{ .m = d, .experts = .{ .gate = .{ .buf = table }, .up = .{ .buf = table, .off = one }, .down = .{ .buf = table, .off = 2 * one }, .count = @intCast(count) } };
+    return .{ .m = d, .experts = .{ .gate = .{ .buf = table }, .up = .{ .buf = table, .off = one }, .down = .{ .buf = table, .off = 2 * one }, .count = @intCast(count) }, .expert_kind = uniform_kind };
 }
 
 /// Layer `layer`'s trellises into `w`'s arena and table; its FP8 fields stay empty, so no FP8 kernel reads them.

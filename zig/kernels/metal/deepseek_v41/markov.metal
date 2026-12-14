@@ -80,7 +80,7 @@ inline void tf_mk_vals(device const ushort* t, ulong row, uint rank, uint col, t
   }
 }
 
-// Full-vocab GPU Markov mode (topk == 0): shares each w2[v] load across up to 4 asks.
+// Full-vocab GPU Markov mode (topk == 0): shares each w2[v] load across up to 8 asks.
 template <uint PER>
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_markov_z(
     constant TfMarkovArgs& a [[buffer(0)]], device const float* logits [[buffer(1)]],
@@ -95,10 +95,13 @@ template <uint PER>
   threadgroup float ts[32];
   threadgroup float tz[32];
   threadgroup uint ti[32];
-  threadgroup float te[4][RANK];
+  threadgroup float te[8][RANK];
+  threadgroup float tg_t[8];
+  threadgroup uint tg_samp[8];
+  threadgroup ulong tg_bases[8];
 
-  const uint j0 = tg.y * 4u;
-  const uint nj = min(4u, a.asks - j0);
+  const uint j0 = tg.y * 8u;
+  const uint nj = min(8u, a.asks - j0);
   const uint sub = lane % 8u, quad = lane / 8u;
   const uint stride = 4u * a.parts * nsg;
 
@@ -143,20 +146,25 @@ template <uint PER>
     return;
   }
 
-  TfMarkovAsk ks[4];
-  ulong bases[4];
+  if (tid < nj) {
+    const TfMarkovAsk k = asks[j0 + tid];
+    tg_t[tid] = k.t;
+    tg_samp[tid] = k.sampled;
+    tg_bases[tid] = tf_key_base(k.seed, k.pos0 + a.step);
+  }
   for (uint q = 0; q < nj; ++q) {
-    const uint j = j0 + q;
-    ks[q] = asks[j];
-    bases[q] = tf_key_base(ks[q].seed, ks[q].pos0 + a.step);
-    const uint prev = tf_mk_prev(a, ids, drafts, j);
+    const uint prev = tf_mk_prev(a, ids, drafts, j0 + q);
     if (tid < RANK) te[q][tid] = tf_mk_bf16(w1[ulong(prev) * RANK + tid]);
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
 
-  float bs[4] = {-INFINITY, -INFINITY, -INFINITY, -INFINITY};
-  float bz[4] = {-INFINITY, -INFINITY, -INFINITY, -INFINITY};
-  uint bi[4] = {TF_MK_NONE, TF_MK_NONE, TF_MK_NONE, TF_MK_NONE};
+  float bs[8], bz[8];
+  uint bi[8];
+  for (uint q = 0; q < 8u; ++q) {
+    bs[q] = -INFINITY;
+    bz[q] = -INFINITY;
+    bi[q] = TF_MK_NONE;
+  }
   for (uint v0 = 4u * (tg.x * nsg + sg); v0 < a.vocab; v0 += stride) {
     const uint v = v0 + quad;
     const bool live = v < a.vocab;
@@ -169,7 +177,7 @@ template <uint PER>
       if (sub == 0u && live) {
         const float z = logits[ulong((j0 + q) * a.rows + a.step) * a.vocab + v] + s;
         tf_key_beats(bs[q], bz[q], bi[q],
-                     ks[q].sampled != 0u ? z / ks[q].t + tf_key_gumbel(tf_key_mix(bases[q] ^ ulong(v))) : z, z, v);
+                     tg_samp[q] != 0u ? z / tg_t[q] + tf_key_gumbel(tf_key_mix(tg_bases[q] ^ ulong(v))) : z, z, v);
       }
     }
   }

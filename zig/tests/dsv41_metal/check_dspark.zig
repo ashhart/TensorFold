@@ -148,8 +148,8 @@ pub fn stage(p: *Probe, ds: *const Ds, l: *const Launch, i: usize, x: []const u1
     const R = p.rows;
     const rows = probe.all(R);
     const io = ds.pass.io(i);
-    var at: [16]i32 = undefined;
-    var dest: [16]i32 = undefined;
+    var at: [pkg.pipelines.max_rows]i32 = undefined;
+    var dest: [pkg.pipelines.max_rows]i32 = undefined;
     for (0..R) |r| {
         at[r] = @intCast(l.at[r]);
         dest[r] = @intCast(pkg.dspark_plan.blockRow(c, l.asks[r / c.dspark_block].slot, @intCast(r % c.dspark_block)));

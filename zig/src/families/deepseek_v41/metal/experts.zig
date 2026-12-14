@@ -89,7 +89,7 @@ pub fn perGroup(c: Call) u32 {
 }
 
 pub fn check(c: Call) !void {
-    if (c.rows == 0 or c.rows > 16 or c.k % 32 != 0 or c.k == 0 or c.k > 5120 or c.n % 32 != 0 or c.n == 0) return error.BadExpertShape;
+    if (c.rows == 0 or c.rows > 64 or c.k % 32 != 0 or c.k == 0 or c.k > 5120 or c.n % 32 != 0 or c.n == 0) return error.BadExpertShape;
     if (c.topk == 0 or c.topk > topk or c.experts % 8 != 0 or c.experts < c.topk or c.experts > 1024) return error.BadExpertShape;
 }
 
