@@ -1,5 +1,6 @@
 //! Both device factories serve one native forward owner through the existing lane host and prompt-cache store.
 const std = @import("std");
+const cuda_prefill = @import("cuda_prefill.zig");
 const cfg = @import("config.zig");
 pub const formats: []const []const u8 = &.{ "exlr8", "bf16", "mlx-q4g32", "mlx-q4g64", "mlx-q4g128", "mlx-q8g32", "mlx-q8g64", "mlx-q8g128", "modelopt-fp8", "modelopt-nvfp4", "fp8-block128" };
 pub fn refusal(o: anytype) ?[]const u8 {
@@ -131,6 +132,10 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             const mode: @import("input_embedding.zig").Residency = if (o.embedding_residency) |v| std.meta.stringToEnum(@import("input_embedding.zig").Residency, @tagName(v)).? else .auto;
             if (mode != .auto and E.Gpu.kind != .cuda) return p.reject("--embedding-residency: explicit Qwen4 placement requires CUDA");
             _ = try @import("native_admission.zig").check(&c, E.Gpu.kind, p);
+            const cuda_window = if (E.Gpu.kind == .cuda and try cuda_prefill.requested(p)) blk: {
+                try cuda_prefill.check(&c, p);
+                break :blk cuda_prefill.window;
+            } else @as(usize, 0);
             const uses_tfp6 = if (@hasDecl(E.Gpu, "usesTfp6")) c.experts > 0 and E.Gpu.usesTfp6(a, io, o.dir) else false;
             // --no-drafts never drafts, so it never reads --drafter's files (missing or not, they refuse nothing)
             if (o.drafts) if (o.drafter) |dir| {
@@ -165,7 +170,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                     if (o.vision) |vo| try platform.visionBytes(a, io, o.dir, c.hidden, streams, vo, p) else 0
                 else
                     0;
-                const draw = try D.bytes(c.vocab, rows, streams) + drafterBytes(h, streams, o.drafts) + vis_bytes;
+                const draw = try D.bytes(c.vocab, rows, streams) + drafterBytes(h, streams, o.drafts, @min(cap, cuda_window)) + vis_bytes;
                 if (draw > room - cache) {
                     if (o.lanes_fixed) {
                         if (@hasDecl(P, "fitHint")) P.fitHint(a, io, o, &c, room, p);
@@ -180,7 +185,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const metal_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, 0 };
                 const pw_memory: usize = if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
                 const pw_start = if (wide_prefill) @max(pw_memory, try @import("prefill_invariant.zig").windowStart(a, io, &metal_pw)) else pw_memory;
-                const prefill_candidates: []const usize = if (wide_prefill) metal_pw[pw_start..] else &.{0};
+                const prefill_candidates: []const usize = if (wide_prefill) metal_pw[pw_start..] else &.{cuda_window};
                 var opened = false;
                 for (prefill_candidates) |pw| {
                     const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = @import("native_admission.zig").serving_window, .prefill_window = pw, .streams = streams, .budget = room - cache - draw, .config_digest = digest, .embedding_residency = mode, .pinned_budget = pinned, .shared_pool = shared_pool, .loops = o.loops, .hc_cascade = if (@hasField(Api.Open, "hc_cascade")) o.hc_cascade else null, .hc_cascade_phase_gated = if (@hasField(Api.Open, "hc_cascade_phase_gated")) o.hc_cascade_phase_gated else null, .variant = if (@hasField(Api.Open, "variant")) o.variant else null, .mapped = mapped };
@@ -237,7 +242,12 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const room_now = platform.room(a, io) catch 0;
                 // the default reads the prompt in long head passes; an explicit depth keeps a pass a prompt step
                 const absorb_rows: usize = if (o.mtp_drafts == null) Mtp.prompt_rows else e.o.window;
-                h.mtp = Mtp.load(a, e, &h.adapter, o.mtp_drafts orelse default_mtp_depth, absorb_rows, room_now -| cache, &why) catch |err| {
+                const ring = if (cuda_window == 0) 0 else blk: {
+                    const width = @max(e.o.window, @min(e.o.capacity, cuda_window));
+                    const rows = E.ringRows(width, @min(absorb_rows, e.o.capacity));
+                    break :blk try std.math.mul(usize, e.o.streams * rows, e.c.wide() * 2);
+                };
+                h.mtp = Mtp.load(a, e, &h.adapter, o.mtp_drafts orelse default_mtp_depth, absorb_rows, room_now -| cache -| ring, &why) catch |err| {
                     std.log.warn("Qwen4: MTP drafting is off ({s}); copied drafts remain", .{if (why.name().len > 0) why.name() else @errorName(err)});
                     break :mtp;
                 };
@@ -282,11 +292,14 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             };
             return if (c.experts > 0) "Qwen4 MoE, TFQ5 routed weights with bf16 activations" else "Qwen4 dense, stored weights with bf16 activations";
         }
-        fn drafterBytes(h: *Self, streams: usize, drafts: bool) usize {
+        fn drafterBytes(h: *Self, streams: usize, drafts: bool, prompt_rows: usize) usize {
             if (!has_draft or !drafts) return 0;
             const b = if (h.bound) |*b| b else return 0;
             const extra = if (@hasDecl(P, "draftExtraBytes")) h.p.?.draftExtraBytes(b.graph.config.vocab, b.graph.config.hidden) else 0;
-            return Dflash.deviceBytes(&b.graph, streams) + extra;
+            const base = @import("native_admission.zig").serving_window;
+            const more = E.ringRows(@max(base, prompt_rows), 0) - E.ringRows(base, 0);
+            const row = E.tapRowBytes(b.graph.config.tapIds().len, b.graph.config.hidden);
+            return Dflash.deviceBytes(&b.graph, streams) + extra + streams * more * row;
         }
         fn healthy(p: *anyopaque) bool {
             const h: *Self = @ptrCast(@alignCast(p));
