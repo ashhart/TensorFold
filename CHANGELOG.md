@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add exact Inkling 2 Mini Base variant support on Metal via the shared Inkling 2 Metal engine.
+
 - Add opt-in CUDA device-resident token feedback and 2-slot decode input ring scaffolding (`TF_X_DECODE_FEEDBACK`, default off, strict refusal while unwired).
 
 - Add opt-in CUDA Blackwell SwiGLU/L2/PDL prefill controls, zero-sync W4A8 staging, and fail-closed bulk RoCE collectives.
