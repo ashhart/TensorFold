@@ -401,3 +401,21 @@ extern "C" __global__ void tf_native_fp_check(uint32_t* __restrict__ out) {
 #endif
 }
 #endif
+
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1100
+// The paired prompt tile's packed E2M1/E4M3 operands as contiguous BF16 rows for the Thor GEMM.
+extern "C" __global__ void __launch_bounds__(256) tf_prompt_thor_nvfp4_bf16(
+        const uint32_t* __restrict__ codes, const uint32_t* __restrict__ scales,
+        uint32_t* __restrict__ bf16, int n, int k) {
+    const size_t index = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (index >= static_cast<size_t>(n) * (k / 2)) return;
+    const int row = index / (k / 2), pair = index % (k / 2);
+    const int within = pair % 32;
+    const size_t tile = static_cast<size_t>(row / 64) * (k / 64) + pair / 32;
+    const int lane = (row % 8) * 4 + within % 4;
+    const uint32_t word = codes[tile * 512 + ((row % 64) / 8) * 64 + lane * 2 + within / 16];
+    const uint32_t scale = (scales[tile * 64 + row % 64] >> ((within / 8) * 8)) & 255;
+    const uint32_t sf = tf_common::fp8pair_unit(scale | (scale << 8), 0x7B807B80u);
+    bf16[index] = tf_common::mul2(tf_common::fp4pair(word, ((within % 16) / 4) * 4), sf);
+}
+#endif
