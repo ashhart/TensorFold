@@ -83,7 +83,7 @@ pub const Backend = struct {
     pub fn initBound(a: std.mem.Allocator, target: Target, checkpoint: *core.checkpoint_metal.Checkpoint, c: cfg.Config) !Backend {
         try c.check();
         const cap = if (c.variant == .dflash2) try @import("sys").environment.read(u32, "TF_DFLASH2_PRUNED_VOCAB", 0) else 0;
-        const primitives = try core.draft_ops.Ops.init(target.device);
+        const primitives = try core.draft_ops.Ops.initPhase(a, target.device, target.config.max_position + 512, c.head_dim, c.theta, try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false));
         errdefer primitives.deinit();
         const attention = try core.shared_attention.Attention.init(a, target.device, .{ .query_heads = c.heads, .kv_heads = c.kv_heads, .head_dim = c.head_dim, .capacity = c.window + 16, .output = .bf16 });
         errdefer attention.deinit();

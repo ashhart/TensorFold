@@ -121,6 +121,7 @@ const Role = enum { prompt, live };
 pub const OpenStage = enum(u8) { none, core, ring, ready };
 
 pub const Draft = struct {
+    phase: @import("rope_freq").phase.device.CudaTable(cuda) = .{},
     /// false until open() finishes: deinit() refuses a partially built Draft (the cleanup crash class).
     ready: bool = false,
     /// Stage marks: .none till init() done, then .core, .ring, .ready; deinit() tears down exactly the owned stages.
@@ -394,6 +395,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, e: *E, dir: []const u8) !*Draft 
     const sms: usize = @intCast(try e.ctx.attribute(.multiprocessor_count));
     const d = try gpa.create(Draft);
     errdefer gpa.destroy(d);
+    d.phase = .{};
     d.ready = false; // create() hands over undefined memory: no field default exists until written
     d.ds = .{}; // S5b: the field default never applies under create() — undefined ds = garbage staged flag
     d.open_stage = .none; // maintainer ask 3: create() hands over undefined memory - early cleanup reads this

@@ -21,11 +21,12 @@ kernel void tf_hy4_rotary_table(
     const device int *positions [[buffer(0)]],
     device ushort *table [[buffer(1)]],
     constant Hy4RopeParameters &p [[buffer(2)]],
-    uint2 tid [[thread_position_in_grid]]) {
+    uint2 tid [[thread_position_in_grid]], const device float* phase_words [[buffer(29)]], constant uint& phase_exact [[buffer(30)]]) {
     const uint pair = tid.x, row = tid.y;
     const float phase = float(positions[ulong(row) * 3 + p.axes[pair]]) * p.frequencies[pair];
-    table[ulong(row) * 64 + 2 * pair] = hy4_mla_round(precise::cos(phase));
-    table[ulong(row) * 64 + 2 * pair + 1] = hy4_mla_round(precise::sin(phase));
+    const ulong pa = ulong(positions[ulong(row) * 3 + p.axes[pair]]) * 64ul + 2ul * pair;
+    table[ulong(row) * 64 + 2 * pair] = hy4_mla_round(phase_exact ? phase_words[pa] : precise::cos(phase));
+    table[ulong(row) * 64 + 2 * pair + 1] = hy4_mla_round(phase_exact ? phase_words[pa + 1ul] : precise::sin(phase));
 }
 
 kernel void tf_hy4_rotate(

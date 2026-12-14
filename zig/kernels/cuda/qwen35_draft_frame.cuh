@@ -29,7 +29,7 @@ extern "C" __global__ void tf_q35d_dyn_conv_batch(const __nv_bfloat16* __restric
 
 extern "C" __global__ void __launch_bounds__(32) tf_q35d_norm_rope_batch(const __nv_bfloat16* __restrict__ X, const __nv_bfloat16* __restrict__ W,
                                                                      __nv_bfloat16* __restrict__ OUT, int heads, int stride, const DraftSegment* segments, int block_rows,
-                                                                     float eps, float theta, int f32acc) {
+                                                                     float eps, float theta, int f32acc, const float* phase_words) {
     const int head = blockIdx.x % heads;
     const size_t m = blockIdx.x / heads;
     const int t = threadIdx.x;
@@ -53,9 +53,14 @@ extern "C" __global__ void __launch_bounds__(32) tf_q35d_norm_rope_batch(const _
         const int d = 4 * t + i;
         const float partner = __shfl_xor_sync(0xffffffffu, n[i], 16);
         const int j = d < HD / 2 ? d : d - HD / 2;
-        const float angle = pos * powf(theta, -(float)j / (float)(HD / 2));
         float sn, cs;
-        sincosf(angle, &sn, &cs);
+        if (phase_words) {
+            const size_t phase_at = (size_t)(segments[m / block_rows].position + (long long)(m % block_rows)) * HD + 2 * j;
+            cs = phase_words[phase_at]; sn = phase_words[phase_at + 1];
+        } else {
+            const float angle = pos * powf(theta, -(float)j / (float)(HD / 2));
+            sincosf(angle, &sn, &cs);
+        }
         out[d] = __float2bfloat16_rn(d < HD / 2 ? n[i] * cs - partner * sn : n[i] * cs + partner * sn);
     }
 }

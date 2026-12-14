@@ -20,6 +20,7 @@ pub fn fatbin(b: *std.Build, nvcc: []const u8, version: std.Build.LazyPath, k: K
 }
 
 pub fn fatbinGuarded(b: *std.Build, nvcc: []const u8, version: std.Build.LazyPath, k: Kernel, sms: []const u8, guard: ?*std.Build.Step) std.Build.LazyPath {
+    @import("drafter_math.zig").cuda(b, k.src orelse k.name, k.flags);
     var choices = std.mem.tokenizeScalar(u8, sms, ',');
     var any = false;
     var has_volta = false;

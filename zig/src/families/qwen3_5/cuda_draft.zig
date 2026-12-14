@@ -36,6 +36,7 @@ pub const TapRows = extern struct { n: c_int, rows: [engine.most_window]c_int };
 pub const Ctx = support.Ctx;
 pub const fullHeadEnabled = support.fullHeadEnabled;
 pub const Draft = struct {
+    phase: @import("rope_freq").phase.device.CudaTable(cuda) = .{},
     gpa: std.mem.Allocator,
     io: std.Io,
     e: *E,
@@ -129,6 +130,8 @@ pub const Draft = struct {
         if ((c.n_taps * c.hidden) % 8 == 0 and gather_on) d.gather_vec = .{ .taps = try d.mod.function("tf_q35d_gather_taps_vec"), .rows = try d.mod.function("tf_q35d_gather_rows_vec") };
         d.w = try weights.load(gpa, io, e, dir, .{ .hidden = c.hidden, .intermediate = c.intermediate, .layers = c.layers, .vocab = c.vocab, .q_width = c.qWidth(), .kv_width = c.kvWidth(), .head_dim = c.head_dim, .dynamic = c.dynamic(), .rank = c.rank, .taps = c.n_taps, .dflash2 = c.kind == .dflash2 });
         errdefer d.w.deinit(gpa);
+        d.phase = try @import("rope_freq").phase.device.CudaTable(cuda).init(gpa, e.d, e.g.context + 512, c.head_dim, c.theta, try platform.environment.read(bool, "TF_DRAFT_ROPE_EXACT", false));
+        errdefer d.phase.deinit();
         if (c.kind == .dspine) d.spine = try spine.init(gpa, io, e, dir, c, d.mod);
         errdefer if (c.kind == .dspine) spine.deinit(gpa, d.spine);
         d.scratch = try DeviceBuffer.alloc(e.d, try d.scratchBytes());
@@ -192,6 +195,7 @@ pub const Draft = struct {
         for (d.pool.items) |ctx| d.drop(ctx);
         d.pool.deinit(d.gpa);
         d.staged.free();
+        d.phase.deinit();
         d.scratch.free();
         if (d.c.kind == .dspine) spine.deinit(d.gpa, d.spine);
         d.w.deinit(d.gpa);
@@ -336,7 +340,7 @@ pub const Draft = struct {
     }
 
     pub fn normRope(d: *Draft, x: u64, w: u64, out: u64, rows: usize, heads: usize, pos0: u64) !void {
-        try d.e.run(d.fns.norm_rope, .{ rows * heads, 1, 1 }, .{ 32, 1, 1 }, .{ x, w, out, @as(c_int, @intCast(heads)), @as(c_int, @intCast(heads * d.c.head_dim)), @as(c_longlong, @intCast(pos0)), d.c.eps, d.c.theta });
+        try d.e.run(d.fns.norm_rope, .{ rows * heads, 1, 1 }, .{ 32, 1, 1 }, .{ x, w, out, @as(c_int, @intCast(heads)), @as(c_int, @intCast(heads * d.c.head_dim)), @as(c_longlong, @intCast(pos0)), d.c.eps, d.c.theta, d.phase.ptr() });
     }
 
     /// Target rows [start, start + n) from the tap ring into the context; with `rows`, ring rows start + rows[i].

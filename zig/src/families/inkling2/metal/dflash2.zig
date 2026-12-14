@@ -43,6 +43,7 @@ pub const Drafter = struct {
     loaded: w.Loaded,
     pipelines: k.Pipelines,
     scratch: state.Scratch,
+    phase: @import("rope_freq").phase.device.MetalTable(mtl) = .{},
     contexts: std.AutoHashMapUnmanaged(*Stream, state.Lane) = .empty,
     pending: ?mtl.CommandBuffer = null,
     step_ms: f64 = 0,
@@ -66,6 +67,8 @@ pub const Drafter = struct {
         errdefer d.pipelines.deinit();
         d.scratch = try state.Scratch.init(device);
         errdefer d.scratch.deinit();
+        d.phase = try @import("rope_freq").phase.device.MetalTable(mtl).init(gpa, device, state.max_context + w.block_size, 128, d.loaded.config.theta, try sys.environment.read(bool, "TF_DRAFT_ROPE_EXACT", false));
+        errdefer d.phase.deinit();
         try d.warm();
         std.log.info("inkling2_loop DFlash2: loaded {s} (block={d}, top_k={d}, block_ms={d:.2})", .{
             drafter_dir, d.loaded.config.block, d.loaded.config.top_k, d.step_ms * 7.0,
@@ -78,6 +81,7 @@ pub const Drafter = struct {
         var it = d.contexts.valueIterator();
         while (it.next()) |lane| lane.deinit();
         d.contexts.deinit(d.gpa);
+        d.phase.deinit();
         d.scratch.deinit();
         d.pipelines.deinit();
         d.loaded.deinit();
@@ -85,7 +89,7 @@ pub const Drafter = struct {
     }
 
     pub fn fixedBytes(d: *const Drafter) u64 {
-        return d.loaded.fixedBytes() + scratchBytes();
+        return d.loaded.fixedBytes() + scratchBytes() + d.phase.bytes();
     }
 
     pub fn drafter(d: *Drafter) dr.Drafter {
@@ -249,6 +253,7 @@ pub const Drafter = struct {
             .pipelines = &d.pipelines,
             .scratch = &d.scratch,
             .use_embed_norm = d.use_embed_norm,
+            .phase_words = d.phase.buffer,
         };
     }
 

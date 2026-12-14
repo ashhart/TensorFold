@@ -26,6 +26,7 @@ pub fn setRunner(r: anytype, hook: ?mtl.ResidencySet.Follow) void {
 }
 
 pub fn appendDraft(b: anytype, a: std.mem.Allocator, list: *std.ArrayList(mtl.Buffer)) !void {
+    if (b.primitives.phase.buffer) |x| try list.append(a, x);
     try fields.append(a, list, &b.attention);
     if (@hasField(@TypeOf(b.*), "attention_full")) if (b.attention_full) |*x| try fields.append(a, list, x); // DFlash2
     try fields.append(a, list, &b.topk);
@@ -42,6 +43,7 @@ pub fn appendDraft(b: anytype, a: std.mem.Allocator, list: *std.ArrayList(mtl.Bu
 }
 
 fn draftBuffers(b: anytype, hook: mtl.ResidencySet.Follow, joining: bool) void {
+    if (b.primitives.phase.buffer) |x| fields.one(x, hook, joining);
     fields.apply(&b.attention, hook, joining);
     if (@hasField(@TypeOf(b.*), "attention_full")) if (b.attention_full) |*x| fields.apply(x, hook, joining);
     fields.apply(&b.topk, hook, joining);
@@ -140,11 +142,13 @@ pub fn finishShare(h: anytype, room: u64) !void {
 pub fn appendMtp(m: anytype, a: std.mem.Allocator, list: *std.ArrayList(mtl.Buffer)) !void {
     try fields.append(a, list, m);
     try fields.append(a, list, &m.scratch);
+    if (m.back.runner.model.phase.buffer) |x| try list.append(a, x);
 }
 
 pub fn mtpBuffers(m: anytype, hook: mtl.ResidencySet.Follow, joining: bool) void {
     fields.apply(m, hook, joining);
     fields.apply(&m.scratch, hook, joining);
+    if (m.back.runner.model.phase.buffer) |x| fields.one(x, hook, joining);
 }
 
 const Any = @import("drafter.zig").Any;

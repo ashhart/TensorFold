@@ -199,22 +199,26 @@ pub const Block = struct { caches: *const Caches, anchor: u32, p: usize, from: u
 
 /// Runs the drafter's steps on one rank's forward machinery (`f.b` holds at least `rows` rows).
 pub const Drafter = struct {
+    phase: @import("rope_freq").phase.device.CudaTable(cuda) = .{},
     w: Weights,
     picks: cuda.DeviceBuffer, // per block (pick_set): every rank's (value, id) at pick_stride bytes, then the walk
     scores: cuda.DeviceBuffer, // fp32 [this rank's vocabulary]: one row's Markov scores
     zero: cuda.DeviceBuffer, // fp32 [prompt rows][hidden] zeros: the residual a context row's norm adds to
 
-    pub fn init(d: *const cuda.Driver, w: Weights, world: usize, vocab_share: usize, hidden: usize) !Drafter {
+    pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, w: Weights, world: usize, vocab_share: usize, hidden: usize, c: *const cfg.Config, capacity: usize) !Drafter {
         if (world > 8) return error.TooManyRanks;
         var picks = try cuda.DeviceBuffer.alloc(d, max_blocks * pick_set);
         errdefer picks.free();
         var scores = try cuda.DeviceBuffer.alloc(d, vocab_share * 4);
         errdefer scores.free();
-        const zero = try cuda.DeviceBuffer.alloc(d, state.prompt_rows * hidden * 4);
-        return .{ .w = w, .picks = picks, .scores = scores, .zero = zero };
+        var zero = try cuda.DeviceBuffer.alloc(d, state.prompt_rows * hidden * 4);
+        errdefer zero.free();
+        const phase = try @TypeOf(@as(Drafter, undefined).phase).init(gpa, d, capacity + w.c.block, c.rotary, c.theta, try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false));
+        return .{ .w = w, .picks = picks, .scores = scores, .zero = zero, .phase = phase };
     }
 
     pub fn deinit(dr: *Drafter) void {
+        dr.phase.deinit();
         dr.zero.free();
         dr.scores.free();
         dr.picks.free();
@@ -236,7 +240,7 @@ pub const Drafter = struct {
         for (dr.w.layers[0..dr.w.c.layers], 0..) |l, i| {
             try f.mx(l.kv, b.x, h, rows, b.qkv, .bf16);
             const kv = kern.stacked(b.qkv, 2 * hk * c.head_dim, 0, hk, c.head_dim);
-            try kern.prep(&f.m.k, f.stream, .{ .xq = kv[0], .xk = kv[1], .xv = kv[2], .xi = kv[3], .qw = 0, .kw = l.k_norm, .iqw = 0, .ikw = 0, .q = 0, .iq = 0, .kc = caches.keys(i), .vc = caches.values(i), .ik = 0, .rows = rows, .pos = p0, .hq = 0, .hk = hk, .hi = 0, .rotary = c.rotary, .eps = c.eps, .theta = c.theta });
+            try kern.prep(&f.m.k, f.stream, .{ .xq = kv[0], .xk = kv[1], .xv = kv[2], .xi = kv[3], .qw = 0, .kw = l.k_norm, .iqw = 0, .ikw = 0, .q = 0, .iq = 0, .kc = caches.keys(i), .vc = caches.values(i), .ik = 0, .rows = rows, .pos = p0, .hq = 0, .hk = hk, .hi = 0, .rotary = c.rotary, .eps = c.eps, .theta = c.theta, .phase_words = dr.phase.ptr() });
         }
     }
 
@@ -280,7 +284,7 @@ pub const Drafter = struct {
                 const lo = @max((it.p + 1) -| dr.w.c.window, it.from); // the anchor's window, as absorbed
                 const q = b.q + k * T * hq * D * 2;
                 const in = kern.stacked(b.qkv + k * T * stride * 2, stride, hq, hk, D);
-                try kern.prep(&f.m.k, f.stream, .{ .xq = in[0], .xk = in[1], .xv = in[2], .xi = in[3], .qw = l.q_norm, .kw = l.k_norm, .iqw = 0, .ikw = 0, .q = q, .iq = 0, .kc = it.caches.keys(i), .vc = it.caches.values(i), .ik = 0, .rows = T, .pos = it.p, .hq = hq, .hk = hk, .hi = 0, .rotary = c.rotary, .eps = c.eps, .theta = c.theta });
+                try kern.prep(&f.m.k, f.stream, .{ .xq = in[0], .xk = in[1], .xv = in[2], .xi = in[3], .qw = l.q_norm, .kw = l.k_norm, .iqw = 0, .ikw = 0, .q = q, .iq = 0, .kc = it.caches.keys(i), .vc = it.caches.values(i), .ik = 0, .rows = T, .pos = it.p, .hq = hq, .hk = hk, .hi = 0, .rotary = c.rotary, .eps = c.eps, .theta = c.theta, .phase_words = dr.phase.ptr() });
                 try kern.attnWindow(&f.m.k, f.stream, q, it.caches.keys(i), it.caches.values(i), b.o + k * T * hq * D * 2, T, hq, hk, lo, it.p + T - 1, scale);
             }
             try f.mx(l.o, b.o, hq * D, R, f.slot(R, 1), .f32);

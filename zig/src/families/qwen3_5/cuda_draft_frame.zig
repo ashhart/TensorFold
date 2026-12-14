@@ -62,7 +62,7 @@ fn conv(d: anytype, x: u64, base: u64, res: u64, out: u64, rows: usize, branch: 
     try launch(d, d.fns.dyn_conv_batch, sig.draft_conv, .{ rows, (d.c.hidden + 255) / 256, 1 }, .{ 256, 1, 1 }, .{ x, d.dyn, base, res, out, @as(c_int, @intCast(d.c.hidden)), @as(c_int, @intCast(d.c.group)), @as(c_int, branch), @as(c_int, @intCast(d.c.block)), @as(c_int, 0) }); // trailing f32acc=0: the shared kernel gained the arg (5102) — qwen keeps its incumbent bf16 rounding bit-for-bit
 }
 pub fn rope(d: anytype, x: u64, w: u64, out: u64, rows: usize, heads: usize) !void {
-    try launch(d, d.fns.norm_rope_batch, sig.draft_rope, .{ rows * heads, 1, 1 }, .{ 32, 1, 1 }, .{ x, w, out, @as(c_int, @intCast(heads)), @as(c_int, @intCast(heads * 128)), d.segments, @as(c_int, @intCast(d.c.block)), @as(f32, d.c.eps), @as(f32, d.c.theta), @as(c_int, 0) }); // trailing f32acc=0: the shared kernel gained the arg (5102) — qwen keeps its incumbent bf16 rounding bit-for-bit
+    try launch(d, d.fns.norm_rope_batch, sig.draft_rope, .{ rows * heads, 1, 1 }, .{ 32, 1, 1 }, .{ x, w, out, @as(c_int, @intCast(heads)), @as(c_int, @intCast(heads * 128)), d.segments, @as(c_int, @intCast(d.c.block)), @as(f32, d.c.eps), @as(f32, d.c.theta), @as(c_int, 0), @import("cuda_draft_support.zig").phaseWords(d) });
 }
 pub fn attention(d: anytype, rows: usize, layer: usize) !void {
     const c = d.c;

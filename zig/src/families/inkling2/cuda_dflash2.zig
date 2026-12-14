@@ -223,6 +223,7 @@ pub const Drafter = struct {
         errdefer loaded.deinit();
         var kernels = try ops.Kernels.load(target.d);
         errdefer kernels.unload();
+        kernels.phase = try @import("rope_freq").phase.device.CudaTable(cuda).init(gpa, target.d, target.context + cfg.max_block_size, 128, c.theta, try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false));
         var scratch = try Scratch.init(target.d, c.block);
         errdefer scratch.deinit();
         const d = try gpa.create(Drafter);

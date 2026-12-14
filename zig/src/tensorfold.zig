@@ -281,3 +281,6 @@ pub const workspace_manifest = @import("core/workspace_manifest.zig");
 
 pub const tfq6_format = @import("tfq3_format").tfq6;
 pub const tfq6_moe_layout = @import("tfq3_format").tfq6_moe_layout;
+
+pub const draft_phase_compile = @import("draft_phase_compile_test.zig");
+pub const draft_phase_owner = @import("draft_phase_owner_test.zig");

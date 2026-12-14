@@ -166,6 +166,7 @@ const Lane = struct {
 
 pub const Drafter = struct {
     gpa: std.mem.Allocator,
+    phase: @import("rope_freq").phase.device.CudaTable(cuda) = .{},
     io: std.Io,
     d: *const cuda.Driver,
     m: *fwd.Model,
@@ -193,6 +194,8 @@ pub const Drafter = struct {
         const x = try gpa.create(Drafter);
         errdefer gpa.destroy(x);
         x.* = .{ .gpa = gpa, .io = io, .d = gb.d, .m = m, .k = gb.k, .gb = gb, .s = gb.s, .c = c, .w = .{ .fc = undefined, .hidden_norm = 0, .norm = 0, .layers = undefined }, .ba = undefined };
+        x.phase = try @TypeOf(x.phase).initTagged(gpa, x.d, m.context + rows_most, dim, c.theta, try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false));
+        errdefer x.phase.deinit();
         errdefer x.w.buffers.deinit(gpa);
         errdefer for (x.w.buffers.items) |*b| b.free();
         try load(gpa, io, x.d, x.s, x.k, dir, &x.c, &x.w);
@@ -258,6 +261,7 @@ pub const Drafter = struct {
         for (x.buffers.items) |*b| b.free();
         x.buffers.deinit(x.gpa);
         for (x.w.buffers.items) |*b| b.free();
+        x.phase.deinit();
         x.w.buffers.deinit(x.gpa);
         x.ba.unload();
         x.gpa.destroy(x);
@@ -375,7 +379,7 @@ pub const Drafter = struct {
             const lw = &x.w.layers[i];
             try x.projectMany(&.{ lw.k, lw.v }, s.normed, s.xs, &.{ s.kk, s.vv }, n);
             const src_: cuda.qk_rows.Src = .{ .q = s.kk, .q_ld = @intCast(kw), .q_hs = dim, .k = s.kk, .k_ld = @intCast(kw), .k_hs = dim, .v = s.vv, .v_ld = @intCast(kw), .v_hs = dim };
-            const shape: cuda.qk_rows.Shape = .{ .norms = lw.k_norm, .norm_k = lw.k_norm, .norms_bf16 = true, .inv = s.inv, .rot = dim, .eps = c.eps, .round = true };
+            const shape: cuda.qk_rows.Shape = .{ .norms = lw.k_norm, .norm_k = lw.k_norm, .norms_bf16 = true, .inv = if (x.phase.ptr() != 0) x.phase.ptr() else s.inv, .rot = dim, .eps = c.eps, .round = true };
             const at = p0 * dim * 2;
             try x.k.qk.rowsFrom(x.s, src_, .{ .h = c.kv_heads, .hk = c.kv_heads, .dim = dim }, shape, s.pos, null, .{ .q = s.junk, .k = x.cache(l, i, false) + at, .v = x.cache(l, i, true) + at, .kv_ld = dim, .kv_hs = l.capacity * dim }, n);
         }
@@ -435,7 +439,7 @@ pub const Drafter = struct {
             const lw = &x.w.layers[i];
             try x.projectMany(&.{ lw.q, lw.k, lw.v }, s.normed, s.xs, &.{ s.q, s.kk, s.vv }, rows);
             const src: cuda.qk_rows.Src = .{ .q = s.q, .q_ld = @intCast(qw), .q_hs = dim, .k = s.kk, .k_ld = @intCast(kw), .k_hs = dim, .v = s.vv, .v_ld = @intCast(kw), .v_hs = dim };
-            const shape: cuda.qk_rows.Shape = .{ .norms = lw.q_norm, .norm_k = lw.k_norm, .norms_bf16 = true, .inv = s.inv, .rot = dim, .eps = c.eps, .round = true };
+            const shape: cuda.qk_rows.Shape = .{ .norms = lw.q_norm, .norm_k = lw.k_norm, .norms_bf16 = true, .inv = if (x.phase.ptr() != 0) x.phase.ptr() else s.inv, .rot = dim, .eps = c.eps, .round = true };
             // head-major rows for block_attention: q [heads, rows, 128], k and v [kv heads, rows, 128]
             try x.k.qk.rowsFrom(x.s, src, .{ .h = c.heads, .hk = c.kv_heads, .dim = dim }, shape, s.pos, null, .{ .q = s.qh, .k = s.kb, .v = s.vb, .q_ld = dim, .q_hs = rows * dim, .kv_ld = dim, .kv_hs = rows * dim }, rows);
             // one call a key head (block_attention reads a context's heads [hk, len, 128]; ours are capacity apart)
@@ -463,7 +467,6 @@ pub const Drafter = struct {
         try x.head(s.normed, s.xs, rows);
         try x.k.round.argmax(x.s, s.logits, s.picks, rows, cfg.vocab, cfg.vocab);
     }
-
     /// The target's tied head over the drafter's normed rows.
     fn head(x: *Drafter, in: u64, xs: u64, rows: usize) !void {
         const hd = x.m.w.head;
@@ -485,7 +488,6 @@ pub const Drafter = struct {
             }
         }
     }
-
     /// Each stream's chain of `depth` drafts after `pending` at `position`, up to eight blocks together.
     fn holdFn(ptr: *anyopaque, items: []const dr.Hold) anyerror!void {
         const x = cast(ptr);
@@ -518,12 +520,10 @@ pub const Drafter = struct {
             }
         }
     }
-
     /// Bytes a kept prompt state's drafter context at `at` takes.
     pub fn keptBytes(x: *const Drafter, at: usize) u64 {
         return x.rowBytes() * at;
     }
-
     /// Stream `s`'s context [0, at) into `k.draft` when its lane stands at the state's position (a prompt pass's mark).
     pub fn keep(x: *Drafter, s: *const Stream, k: *snap.Saved) !void {
         const l = x.lanes.get(@constCast(s)) orelse return;
@@ -533,7 +533,6 @@ pub const Drafter = struct {
         try x.copyLane(l, k.at, buf.ptr, true);
         k.draft = buf;
     }
-
     /// The lane takes the context kept with the state its stream's prompt pass resumed at `start`.
     fn resumeLane(x: *Drafter, s: *Stream, l: *Lane, start: u64) !void {
         const saved = s.reuse.saved orelse return error.DraftContextGap;
@@ -542,7 +541,6 @@ pub const Drafter = struct {
         try x.copyLane(l, start, k.draft.?.ptr, false);
         l.end = start;
     }
-
     /// Positions [0, at) of every layer's heads between the lane and a packed buffer (`out`: lane to buffer).
     fn copyLane(x: *Drafter, l: *const Lane, at: usize, buf: u64, out: bool) !void {
         const n = at * dim * 2;
@@ -555,7 +553,6 @@ pub const Drafter = struct {
             to += n;
         };
     }
-
     /// Blocks on an empty lane timed (1 and 15 drafts), then the target's windows of 1 to 16 rows on slot 0.
     fn warm(x: *Drafter) !void {
         const l = try x.newLane(64);
@@ -582,7 +579,6 @@ pub const Drafter = struct {
         }
     }
 };
-
 test "the stock drafter config is admitted against the 31B and refused against the 12B" {
     const stock =
         \\{"architectures":["DFlashDraftModel"],"dflash_config":{"mask_token_id":4,"target_layer_ids":[1,12,23,35,46,57]},"block_size":16,

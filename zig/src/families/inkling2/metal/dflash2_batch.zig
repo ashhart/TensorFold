@@ -33,6 +33,7 @@ pub const Context = struct {
     pipelines: *const k.Pipelines,
     scratch: *const state.Scratch,
     use_embed_norm: bool,
+    phase_words: ?mtl.Buffer = null,
 };
 
 fn proj(ctx: Context, e: mtl.ComputeEncoder, weight: ck.Tensor, input: Ref, out: Ref, rows: usize) void {
@@ -52,13 +53,13 @@ pub fn absorbRows(ctx: Context, e: mtl.ComputeEncoder, lane: *const state.Lane, 
     for (ctx.loaded.weights.layers, 0..) |layer, i| {
         proj(ctx, e, layer.k_proj, at(s.hctx, 0), at(s.ck, 0), rows);
         proj(ctx, e, layer.v_proj, at(s.hctx, 0), at(s.cv, 0), rows);
-        k.ctxKv(ctx.pipelines, e, at(s.ck, 0), at(s.cv, 0), r(layer.k_norm), at(lane.k[i], 0), at(lane.v[i], 0), .{
+        k.ctxKvTable(ctx.pipelines, e, at(s.ck, 0), at(s.cv, 0), r(layer.k_norm), at(lane.k[i], 0), at(lane.v[i], 0), .{
             .rows = @intCast(rows),
             .pos0 = @intCast(start),
             .ring = @intCast(w.ring_size),
             .eps = c.eps,
             .theta = c.theta,
-        });
+        }, ctx.phase_words);
     }
 }
 
@@ -114,7 +115,7 @@ pub fn encodeBlocks(ctx: Context, e: mtl.ComputeEncoder, batch: []const BlockIte
         for (batch, 0..) |item, b| {
             const q_off = b * q_block_bytes;
             const kv_off = b * kv_block_bytes;
-            k.blockQkv(ctx.pipelines, e, at(s.q_raw, q_off), at(s.k_raw, kv_off), at(s.v_raw, kv_off), r(layer.q_norm), r(layer.k_norm), at(s.q, q_off), at(s.kb, kv_off), at(s.vb, kv_off), .{ .rows = n, .block = n, .pos0 = @intCast(item.anchor), .eps = c.eps, .theta = c.theta });
+            k.blockQkvTable(ctx.pipelines, e, at(s.q_raw, q_off), at(s.k_raw, kv_off), at(s.v_raw, kv_off), r(layer.q_norm), r(layer.k_norm), at(s.q, q_off), at(s.kb, kv_off), at(s.vb, kv_off), .{ .rows = n, .block = n, .pos0 = @intCast(item.anchor), .eps = c.eps, .theta = c.theta }, ctx.phase_words);
             k.attend(ctx.pipelines, e, at(s.q, q_off), at(s.kb, kv_off), at(s.vb, kv_off), at(item.lane.k[i], 0), at(item.lane.v[i], 0), at(s.part, 0), at(s.attn, q_off), attend_args[b]);
         }
         proj(ctx, e, layer.o_proj, at(s.attn, 0), at(s.y, 0), total_rows);

@@ -81,7 +81,7 @@ pub const Model = struct {
         errdefer m.checkpoint.deinit();
         const later: ?core.checkpoint_metal.Later = if (mode != .bf16) backbone else null;
         for (shards) |file| try m.checkpoint.addFileSplit(target.device, file, "", null, later);
-        m.primitives = try core.draft_ops.Ops.init(target.device);
+        m.primitives = try core.draft_ops.Ops.initPhase(a, target.device, target.config.max_position + 512, s.head_dim, s.theta, try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false));
         errdefer m.primitives.deinit();
         m.attention = try core.shared_attention.Attention.init(a, target.device, .{ .query_heads = s.heads, .kv_heads = s.kv_heads, .head_dim = s.head_dim, .capacity = s.window + s.block, .output = .bf16 });
         errdefer m.attention.deinit();

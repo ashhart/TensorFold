@@ -64,6 +64,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/table_rows.zig").steps(b);
     @import("zig/build/test_allocator.zig").checks(b);
     @import("zig/build/shared_filtered_tests.zig").checks(b);
+    @import("zig/build/drafter_math.zig").steps(b);
     // -Dgpu: one server for one GPU, nothing else (zig/build/product.zig)
     if (@import("zig/build/product.zig").requested(b)) |gpu| {
         @import("zig/build/product.zig").build(b, gpu);
@@ -107,6 +108,7 @@ pub fn build(b: *std.Build) void {
     const ids_files = b.addWriteFiles();
     _ = ids_files.addCopyFile(b.path("zig/src/families/nemotron/draft_ids.txt"), "draft_ids.txt");
     const draft_ids = b.createModule(.{ .root_source_file = ids_files.add("draft_ids.zig", "pub const text = @embedFile(\"draft_ids.txt\");\n") });
+    @import("zig/build/draft_phase_compile.zig").step(b, draft_ids);
     const test_step = b.step("test", "Unit tests (macOS includes available Metal device checks)");
     @import("zig/build/host_tests.zig").sharedReads(b);
     const uocr_prompt = b.createModule(.{

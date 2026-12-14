@@ -76,6 +76,7 @@ pub const Draft = struct {
         d.* = .{ .gpa = gpa, .io = io, .m = m, .c = c, .rank = m.rank(), .world = world, .w = undefined, .k = undefined, .dense = undefined, .x3 = undefined };
         d.k = try ld.Kernels.load(m.d);
         errdefer d.k.unload();
+        d.k.phase = try @TypeOf(d.k.phase).init(gpa, m.d, @import("config.zig").max_context + c.block, 128, c.theta, try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false));
         d.dense = try cuda.dense_rows.DenseRows.load(m.d);
         errdefer d.dense.unload();
         d.x3 = try cuda.exl3.Dense.load(m.d);

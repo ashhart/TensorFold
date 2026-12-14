@@ -90,7 +90,7 @@ struct Rope { uint width, heads, rows, rotary, activation; float theta; uint h_e
 // Rotate paired halves at each row's position: pair d's axis plane under M-RoPE, plane 0 (t) otherwise.
 kernel void q27_rope(device const uchar* X [[buffer(0)]], device const int* positions [[buffer(1)]],
                      constant Rope& a [[buffer(2)]], device uchar* Y [[buffer(3)]],
-                     uint3 at [[thread_position_in_grid]]) {
+                     uint3 at [[thread_position_in_grid]], device const float* phase_words [[buffer(29)]], constant uint& phase_exact [[buffer(30)]]) {
   if (at.x >= a.width || at.y >= a.heads || at.z >= a.rows) return;
   const uint base = (at.z * a.heads + at.y) * a.width, pairs = a.rotary / 2;
   float value = q27_read(X, base + at.x, a.activation);
@@ -100,8 +100,10 @@ kernel void q27_rope(device const uchar* X [[buffer(0)]], device const int* posi
     const uint axis = d % 3 == 1 && d < a.h_end ? 1u : (d % 3 == 2 && d < a.w_end ? 2u : 0u);
     const float freq = a.yarn_scale != 0.0f ? a.yarn_freq[d] : pow(a.theta, -float(d) / float(pairs));
     const float angle = float(positions[axis * a.plane + at.z]) * freq;
-    const float cs = a.yarn_scale != 0.0f ? cos(angle) * a.yarn_scale : cos(angle);
-    const float sn = a.yarn_scale != 0.0f ? sin(angle) * a.yarn_scale : sin(angle);
+    const ulong pa = ulong(positions[axis * a.plane + at.z]) * a.rotary + 2ul * d;
+    const float co = phase_exact ? phase_words[pa] : cos(angle), si = phase_exact ? phase_words[pa + 1ul] : sin(angle);
+    const float cs = a.yarn_scale != 0.0f ? co * a.yarn_scale : co;
+    const float sn = a.yarn_scale != 0.0f ? si * a.yarn_scale : si;
     const float partner = q27_read(X, base + (second ? d : d + pairs), a.activation);
     value = second ? value * cs + partner * sn : value * cs - partner * sn;
   }

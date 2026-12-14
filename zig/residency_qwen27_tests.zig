@@ -156,6 +156,7 @@ test "residency owner Qwen27: native inventory and lazy owners match every alloc
             var owned: Buffers = .{ .device = device };
             defer owned.deinit();
             var model: model_mod.Model = undefined;
+            model.phase = .{};
             model.device = device;
             model.queue = record.queue();
             model.config = geometry();
@@ -231,6 +232,7 @@ test "residency owner Qwen27: native inventory and lazy owners match every alloc
                 draft_model.committed_end = 0;
                 draft_model.session = try @import("dflash").session.Session.init(draftGeometry(), 1, 0);
                 const b = &draft_model.backend;
+                b.primitives = .{ .pipes = undefined, .phase = .{ .buffer = try owned.take(), .word_count = 16 } };
                 b.residency = null;
                 b.allocator = a;
                 b.failed = false;
@@ -339,8 +341,10 @@ test "residency owner Qwen27: parked context constructor unwinds each failed buf
             var owner = (try mtl.resident.Resident.hold(a, std.testing.io, record.device(), record.queue(), &.{}, "qwen27")).?;
             defer owner.deinit();
             var target: model_mod.Model = undefined;
+            target.phase = .{};
             target.device = record.device();
             var draft: runtime.Model = undefined;
+            draft.backend.primitives = .{ .pipes = undefined };
             draft.backend.target = @import("src/families/qwen27/dflash/runtime_backend.zig").Target.qwen(&target);
             draft.backend.residency = owner.follow();
             draft.graph.config = draftGeometry();
@@ -366,6 +370,7 @@ test "residency owner Qwen27: later ready KVs join through Runner.ensure and fai
         var owner = (try mtl.resident.Resident.hold(a, std.testing.io, record.device(), record.queue(), &.{}, "qwen27")).?;
         defer owner.deinit();
         var model: model_mod.Model = undefined;
+        model.phase = .{};
         model.config = geometry();
         model.device = record.device();
         var r: round_mod.Runner = undefined;
@@ -459,6 +464,7 @@ test "residency owner Qwen27: DSpine's inventory holds every buffer, and its hoo
         var owned: Buffers = .{ .device = device };
         defer owned.deinit();
         var m: dspine.Model = undefined;
+        m.primitives = .{ .pipes = undefined, .phase = .{ .buffer = try owned.take(), .word_count = 16 } };
         m.allocator = a;
         m.residency = null;
         m.checkpoint.shards = .empty;

@@ -149,7 +149,7 @@ kernel void tf_ink2_dspark_fuse_taps(const device bfloat* taps [[buffer(0)]], co
 kernel void tf_ink2_dspark_block_qkv(const device bfloat* q_raw [[buffer(0)]], const device bfloat* k_raw [[buffer(1)]],
     const device bfloat* v_raw [[buffer(2)]], const device bfloat* q_weight [[buffer(3)]], const device bfloat* k_weight [[buffer(4)]],
     device bfloat* q [[buffer(5)]], device bfloat* k [[buffer(6)]], device bfloat* v [[buffer(7)]],
-    constant DsparkPositionArgs& a [[buffer(8)]], uint group [[threadgroup_position_in_grid]],
+    constant DsparkPositionArgs& a [[buffer(8)]], const device float* phase_words [[buffer(29)]], constant uint& phase_exact [[buffer(30)]], uint group [[threadgroup_position_in_grid]],
     uint d [[thread_position_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
   const uint row_g = group / 40u, work = group % 40u, s = row_g / 8u, row = row_g % 8u;
   threadgroup float sh_sum[4];
@@ -167,7 +167,10 @@ kernel void tf_ink2_dspark_block_qkv(const device bfloat* q_raw [[buffer(0)]], c
   const float x = float(bfloat(float(query ? q_raw[at] : k_raw[at]) * scale * float(query ? q_weight[d] : k_weight[d])));
   const uint partner = d < 64u ? d + 64u : d - 64u, other_at = row_g * (query ? DSP_Q : DSP_KV) + h * DSP_HEAD + partner;
   const float other = float(bfloat(float(query ? q_raw[other_at] : k_raw[other_at]) * scale * float(query ? q_weight[partner] : k_weight[partner])));
-  const float angle = dspark_rope_angle(d, a.base[s] + row), cs = cos(angle), sn = sin(angle);
+  const ulong phase_at = ulong(a.base[s] + row) * 128ul + 2ul * (d % 64u);
+  const float angle = phase_exact ? 0.0f : dspark_rope_angle(d, a.base[s] + row);
+  const float cs = phase_exact ? phase_words[phase_at] : cos(angle);
+  const float sn = phase_exact ? phase_words[phase_at + 1ul] : sin(angle);
   const float rotated = d < 64u ? x * cs - other * sn : other * sn + x * cs;
   if (query) q[at] = bfloat(rotated); else k[at] = bfloat(rotated);
 }
@@ -175,7 +178,7 @@ kernel void tf_ink2_dspark_block_qkv(const device bfloat* q_raw [[buffer(0)]], c
 [[max_total_threads_per_threadgroup(128)]]
 kernel void tf_ink2_dspark_context_kv(const device bfloat* k_raw [[buffer(0)]], const device bfloat* v_raw [[buffer(1)]],
     const device bfloat* weight [[buffer(2)]], device bfloat* keys [[buffer(3)]], device bfloat* values [[buffer(4)]],
-    constant DsparkContextArgs& a [[buffer(5)]], uint group [[threadgroup_position_in_grid]], uint d [[thread_position_in_threadgroup]],
+    constant DsparkContextArgs& a [[buffer(5)]], const device float* phase_words [[buffer(29)]], constant uint& phase_exact [[buffer(30)]], uint group [[threadgroup_position_in_grid]], uint d [[thread_position_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
   const uint row = group / 8u, h = group % 8u, src = row * DSP_KV + h * DSP_HEAD + d;
   threadgroup float sh_sum[4];
@@ -187,7 +190,10 @@ kernel void tf_ink2_dspark_context_kv(const device bfloat* k_raw [[buffer(0)]], 
   const uint position = a.base + row, at = (position % a.ring) * DSP_KV + h * DSP_HEAD + d, partner = d < 64u ? d + 64u : d - 64u;
   const float x = float(bfloat(float(k_raw[src]) * scale * float(weight[d])));
   const float other = float(bfloat(float(k_raw[row * DSP_KV + h * DSP_HEAD + partner]) * scale * float(weight[partner])));
-  const float angle = dspark_rope_angle(d, position), cs = cos(angle), sn = sin(angle);
+  const ulong phase_at = ulong(position) * 128ul + 2ul * (d % 64u);
+  const float angle = phase_exact ? 0.0f : dspark_rope_angle(d, position);
+  const float cs = phase_exact ? phase_words[phase_at] : cos(angle);
+  const float sn = phase_exact ? phase_words[phase_at + 1ul] : sin(angle);
   keys[at] = bfloat(d < 64u ? x * cs - other * sn : other * sn + x * cs);
   values[at] = v_raw[src];
 }

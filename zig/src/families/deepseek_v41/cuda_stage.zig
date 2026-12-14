@@ -77,5 +77,63 @@ pub fn uploadRope(gpa: std.mem.Allocator, io: std.Io, a: std.mem.Allocator, asse
             try s.driver.synchronize();
         }
     };
-    try boot_mem.uploadRope(gpa, io, try std.fs.path.join(a, &.{ assets, rope_name }), want, Sink{ .runner = runner, .f = f, .driver = driver });
+    const sink = Sink{ .runner = runner, .f = f, .driver = driver };
+    if (try env.read(bool, "TF_DRAFT_ROPE_EXACT", false)) {
+        const cfg = if (@hasField(@TypeOf(f.*), "cfg")) f.cfg else return error.BadRotaryPhase;
+        const words = try gpa.alloc(f32, want / 4);
+        defer gpa.free(words);
+        for (0..2) |kind| {
+            const frequencies = exactFrequencies(cfg, kind != 0);
+            for (0..words.len / 64) |pos| for (frequencies, 0..) |freq, pair| {
+                const value = try @import("rope_freq").phase.at(pos, freq);
+                words[pos * 64 + pair] = value.cos;
+                words[pos * 64 + 32 + pair] = value.sin;
+            };
+            try sink.table(kind, std.mem.sliceAsBytes(words));
+        }
+        try sink.done();
+    } else try boot_mem.uploadRope(gpa, io, try std.fs.path.join(a, &.{ assets, rope_name }), want, sink);
+}
+
+fn exactFrequencies(c: *const Config, compressed: bool) [32]f32 {
+    const dim: f64 = @floatFromInt(c.rope_dim);
+    const base: f64 = if (!compressed) c.rope.theta else c.rope.compress_theta;
+    const yarn = compressed and c.rope.yarn and c.rope.original_max_positions > 0;
+    var f: [32]f32 = undefined;
+    for (&f, 0..) |*v, i| {
+        const e: f32 = @as(f32, @floatFromInt(2 * i)) / @as(f32, @floatCast(dim));
+        v.* = 1.0 / std.math.pow(f32, @floatCast(base), e);
+    }
+    if (!yarn) return f;
+    const orig: f64 = @floatFromInt(c.rope.original_max_positions);
+    const corrected = struct {
+        fn at(d: f64, o: f64, b: f64, rot: f64) f64 {
+            return d * @log(o / (rot * 2 * std.math.pi)) / (2 * @log(b));
+        }
+    }.at;
+    const low = @max(@floor(corrected(dim, orig, base, c.rope.beta_fast)), 0);
+    const high = @min(@ceil(corrected(dim, orig, base, c.rope.beta_slow)), dim - 1);
+    const factor: f32 = @floatCast(c.rope.factor);
+    for (&f, 0..) |*v, i| {
+        const ramp: f32 = std.math.clamp((@as(f32, @floatFromInt(i)) - @as(f32, @floatCast(low))) / @as(f32, @floatCast(@max(high - low, 1e-3))), 0, 1);
+        const smooth = 1 - ramp;
+        v.* = v.* / factor * (1 - smooth) + v.* * smooth;
+    }
+    return f;
+}
+
+test "phase exact: DeepSeek spectra retain YaRN frequencies with FP64 position products" {
+    var c: Config = undefined;
+    c.rope_dim = 64;
+    c.rope = .{};
+    for ([_]bool{ false, true }) |compressed| {
+        const freq = exactFrequencies(&c, compressed);
+        try std.testing.expectEqual(@as(f32, 1), freq[0]);
+        for ([_]u64{ 32768, 131071, 221184 }) |pos| for (freq) |f| {
+            const got = try @import("rope_freq").phase.at(pos, f);
+            const angle = @as(f64, @floatFromInt(pos)) * @as(f64, f);
+            try std.testing.expectEqual(@as(f32, @floatCast(@cos(angle))), got.cos);
+            try std.testing.expectEqual(@as(f32, @floatCast(@sin(angle))), got.sin);
+        };
+    }
 }

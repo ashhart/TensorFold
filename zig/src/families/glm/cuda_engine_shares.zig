@@ -101,8 +101,8 @@ pub fn seq(e: anytype) !Seq {
 
 /// Bytes sequence `q` takes on this rank: its state arena and each other share's.
 pub fn seqBytes(q: *const Seq) u64 {
-    var n: u64 = q.st.arena.buf.len;
-    for (q.more) |*st| n += st.arena.buf.len;
+    var n: u64 = q.st.arena.buf.len + q.st.phase.bytes();
+    for (q.more) |*st| n += st.arena.buf.len + st.phase.bytes();
     return n;
 }
 

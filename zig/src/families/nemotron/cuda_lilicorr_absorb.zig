@@ -167,7 +167,7 @@ pub fn absorbRows(d: *Draft, ctx: *Ctx, tap_ring: u64, start_: u64, n_: usize, r
         // The backbone runs ONLY in the decode forward over the frame's embeds.
         for (d.w.layers, 0..) |l, i| {
             try projDense(d, l.k, d.thn, d.kabs, rows);
-            try run(d.e, d.fns.norm_rope, .{ rows * c.kv_heads, 1, 1 }, .{ 32, 1, 1 }, .{ d.kabs, l.k_norm, d.kn, @as(c_int, @intCast(c.kv_heads)), @as(c_int, @intCast(c.kv_heads * c.head_dim)), @as(c_longlong, @intCast(start)), c.eps, c.theta });
+            try run(d.e, d.fns.norm_rope, .{ rows * c.kv_heads, 1, 1 }, .{ 32, 1, 1 }, .{ d.kabs, l.k_norm, d.kn, @as(c_int, @intCast(c.kv_heads)), @as(c_int, @intCast(c.kv_heads * c.head_dim)), @as(c_longlong, @intCast(start)), c.eps, c.theta, d.phase.ptr() });
             try projDense(d, l.v, d.thn, d.vabs, rows);
             try run(d.e, d.fns.ring_put, .{ rows, 1, 1 }, .{ 256, 1, 1 }, .{ d.kn, d.vabs, ringK(d, ctx, i), ringV(d, ctx, i), @as(c_int, @intCast(c.kvWidth())), @as(c_longlong, @intCast(start)), @as(c_int, @intCast(c.ringRows())) });
 

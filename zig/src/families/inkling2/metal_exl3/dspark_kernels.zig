@@ -209,6 +209,12 @@ pub fn fuseTaps(p: *const Pipelines, e: mtl.ComputeEncoder, taps: Ref, fuse_weig
 
 /// Raw projections become per-head RMS-normalized rotate-half Q/K and an unchanged BF16 V.
 pub fn blockQkv(p: *const Pipelines, e: mtl.ComputeEncoder, q_raw: Ref, k_raw: Ref, v_raw: Ref, q_norm: Ref, k_norm: Ref, q: Ref, k: Ref, v: Ref, base_position: u32) void {
+    blockQkvTable(p, e, q_raw, k_raw, v_raw, q_norm, k_norm, q, k, v, base_position, null);
+}
+
+pub fn blockQkvTable(p: *const Pipelines, e: mtl.ComputeEncoder, q_raw: Ref, k_raw: Ref, v_raw: Ref, q_norm: Ref, k_norm: Ref, q: Ref, k: Ref, v: Ref, base_position: u32, phase_words: ?mtl.Buffer) void {
+    e.setBuffer(phase_words orelse q_raw.buf, 0, 29);
+    e.setValue(@as(u32, @intFromBool(phase_words != null)), 30);
     e.setPipeline(p.block_qkv);
     bind(e, &.{ q_raw, k_raw, v_raw, q_norm, k_norm, q, k, v });
     e.setValue(PositionArgs{ .base = base_position }, 8);
@@ -217,7 +223,13 @@ pub fn blockQkv(p: *const Pipelines, e: mtl.ComputeEncoder, q_raw: Ref, k_raw: R
 
 /// Context K/V is written at absolute-position modulo ring_capacity for committed rows only.
 pub fn commitContext(p: *const Pipelines, e: mtl.ComputeEncoder, k_raw: Ref, v_raw: Ref, k_norm_ctx: Ref, keys: Ref, values: Ref, base_position: u32, rows: u32, ring_capacity: u32) void {
+    commitContextTable(p, e, k_raw, v_raw, k_norm_ctx, keys, values, base_position, rows, ring_capacity, null);
+}
+
+pub fn commitContextTable(p: *const Pipelines, e: mtl.ComputeEncoder, k_raw: Ref, v_raw: Ref, k_norm_ctx: Ref, keys: Ref, values: Ref, base_position: u32, rows: u32, ring_capacity: u32, phase_words: ?mtl.Buffer) void {
     std.debug.assert(rows > 0 and ring_capacity > 0);
+    e.setBuffer(phase_words orelse k_raw.buf, 0, 29);
+    e.setValue(@as(u32, @intFromBool(phase_words != null)), 30);
     e.setPipeline(p.context_kv);
     bind(e, &.{ k_raw, v_raw, k_norm_ctx, keys, values });
     e.setValue(ContextArgs{ .base = base_position, .rows = rows, .ring = ring_capacity }, 5);

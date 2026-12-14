@@ -30,6 +30,7 @@ const Pass = types.Pass;
 pub const RingOf = types.RingOf;
 
 pub const Mtp = struct {
+    phase: @import("rope_freq").phase.device.CudaTable(cuda) = .{},
     gpa: std.mem.Allocator,
     io: std.Io,
     e: *E,
@@ -131,7 +132,9 @@ pub const Mtp = struct {
         d.depth = @min(d.depth, max_drafts);
         d.batch = try platform.environment.read(bool, "TF_MTP_BATCH", true);
         try d.initializeMemorySizes();
-        try memory.check(gpa, io, e.g, dir, d.scratch_bytes, d.area_bytes, calibration_cache_bytes, room);
+        const exact = try platform.environment.read(bool, "TF_DRAFT_ROPE_EXACT", false);
+        const phase_bytes = if (exact) try std.math.mul(usize, e.g.context + 512, 64 * @sizeOf(f32)) else 0;
+        try memory.check(gpa, io, e.g, dir, d.scratch_bytes + phase_bytes, d.area_bytes, calibration_cache_bytes, room);
         d.mod = try cuda.Module.load(e.d, cuda.kernels.qwen36_mtp);
         errdefer d.mod.unload();
         d.dmod = try cuda.Module.load(e.d, cuda.kernels.qwen35_draft);
@@ -141,6 +144,12 @@ pub const Mtp = struct {
         inline for (@typeInfo(types.Ring).@"struct".field_names) |name| @field(d.ring_fns, name) = try d.dmod.function("tf_q35d_" ++ name);
         d.w = try weights.load(gpa, io, e, dir);
         errdefer d.w.deinit();
+        const Phase = @import("rope_freq").phase.device.CudaTable(cuda);
+        d.phase = switch (e.g.rope) {
+            .plain => try Phase.init(gpa, e.d, e.g.context + 512, 64, types.theta, exact),
+            .yarn => |y| try Phase.initFrequencies(gpa, e.d, e.g.context + 512, y.table[1..], y.table[0], exact),
+        };
+        errdefer d.phase.deinit();
         d.scratch = try DeviceBuffer.alloc(e.d, d.scratch_bytes);
         errdefer d.scratch.free();
         try d.scratch.fill8(0, null);
@@ -194,6 +203,7 @@ pub const Mtp = struct {
         for (d.pool.items) |ctx| d.drop(ctx);
         d.pool.deinit(d.gpa);
         d.staged.free();
+        d.phase.deinit();
         d.scratch.free();
         d.w.deinit();
         d.dmod.unload();
@@ -342,7 +352,7 @@ pub const Mtp = struct {
     /// q or k heads normed and roped from `src` into `out`, with the target's rope (its YaRN table when it has one).
     pub fn normRope(d: *Mtp, src: u64, w: u64, out: u64, heads: usize, stride: usize, in_head: usize, p0: c_longlong, step: c_int, rows: usize) !void {
         const e = d.e;
-        try e.run(d.fns.norm_rope, .{ rows * heads, 1, 1 }, .{ 32, 1, 1 }, .{ src, w, out, @as(c_int, @intCast(heads)), @as(c_int, @intCast(stride)), @as(c_int, @intCast(in_head)), p0, step, e.g.eps, types.theta, e.rope_table });
+        try e.run(d.fns.norm_rope, .{ rows * heads, 1, 1 }, .{ 32, 1, 1 }, .{ src, w, out, @as(c_int, @intCast(heads)), @as(c_int, @intCast(stride)), @as(c_int, @intCast(in_head)), p0, step, e.g.eps, types.theta, e.rope_table, d.phase.ptr() });
     }
 
     /// The layer over `rows` rows at slots pos0..: d.ids their tokens, d.hin their states; x gets their normed outputs.

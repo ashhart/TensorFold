@@ -31,7 +31,8 @@ struct rc_df_prep_args { uint rows, heads, kv_heads, pos0, stride, q_off, k_off,
 [[kernel]] void rc_df_prep(const device bfloat* X [[buffer(0)]], const device bfloat* qw [[buffer(1)]],
     const device bfloat* kw [[buffer(2)]], constant rc_df_prep_args& a [[buffer(3)]], device bfloat* Q [[buffer(4)]],
     device bfloat* K [[buffer(5)]], device bfloat* V [[buffer(6)]], uint2 tg [[threadgroup_position_in_grid]],
-    uint lane [[thread_index_in_simdgroup]]) {
+    uint lane [[thread_index_in_simdgroup]], const device float* phase_words [[buffer(29)]],
+    constant uint& phase_exact [[buffer(30)]]) {
   const uint unit = tg.x, row = tg.y;
   if (unit >= a.heads + a.kv_heads || row >= a.rows) return;
   const bool is_q = unit < a.heads;
@@ -59,7 +60,9 @@ struct rc_df_prep_args { uint rows, heads, kv_heads, pos0, stride, q_off, k_off,
     }
     const uint i = d % 64;
     const float angle = float(p) * (1.0f / precise::pow(a.theta, float(2 * i) / 128.0f));
-    const float c = float(bfloat(precise::cos(angle))), s = float(bfloat(precise::sin(angle)));
+    const size_t at = (size_t)p * 128 + 2 * i;
+    const float c = float(bfloat(phase_exact ? phase_words[at] : precise::cos(angle)));
+    const float s = float(bfloat(phase_exact ? phase_words[at + 1] : precise::sin(angle)));
     const float rot = d < 64 ? -nrm[d + 64] : nrm[d - 64];
     y[d] = bfloat(float(bfloat(nrm[d] * c)) + float(bfloat(rot * s)));
   }

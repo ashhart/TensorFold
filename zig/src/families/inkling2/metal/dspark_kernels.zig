@@ -12,6 +12,7 @@ pub const rank: u32 = 256;
 pub const rnn_width: u32 = 768;
 pub const intermediate: u32 = 9216;
 pub const vocab: u32 = 200058;
+const Phase = @import("rope_freq").phase.device.MetalTable(mtl);
 pub const Ref = @import("inkling2_metal_ref").Ref;
 pub const FuseArgs = extern struct { count: u32, stride_rows: u32 };
 pub const PositionArgs = extern struct { base: [8]u32 };
@@ -210,10 +211,14 @@ pub fn fuseTaps(p: *const Pipelines, e: mtl.ComputeEncoder, taps: Ref, fuse_weig
 
 /// Raw projections become per-head RMS-normalized rotate-half Q/K and unchanged BF16 V across batched streams.
 pub fn blockQkv(p: *const Pipelines, e: mtl.ComputeEncoder, q_raw: Ref, k_raw: Ref, v_raw: Ref, q_norm: Ref, k_norm: Ref, q: Ref, k: Ref, v: Ref, bases: []const u32) void {
+    blockQkvTable(p, e, q_raw, k_raw, v_raw, q_norm, k_norm, q, k, v, bases, null);
+}
+pub fn blockQkvTable(p: *const Pipelines, e: mtl.ComputeEncoder, q_raw: Ref, k_raw: Ref, v_raw: Ref, q_norm: Ref, k_norm: Ref, q: Ref, k: Ref, v: Ref, bases: []const u32, words: ?mtl.Buffer) void {
     std.debug.assert(bases.len > 0 and bases.len <= 8);
     var pos: PositionArgs = .{ .base = @splat(0) };
     @memcpy(pos.base[0..bases.len], bases);
     e.setPipeline(p.block_qkv);
+    (Phase{ .buffer = words }).bind(e, q_raw.buf);
     bind(e, &.{ q_raw, k_raw, v_raw, q_norm, k_norm, q, k, v });
     e.setValue(pos, 8);
     groups(e, bases.len * 8 * 40, 128);
@@ -221,8 +226,12 @@ pub fn blockQkv(p: *const Pipelines, e: mtl.ComputeEncoder, q_raw: Ref, k_raw: R
 
 /// Context K/V is written at absolute-position modulo ring_capacity for committed rows only.
 pub fn commitContext(p: *const Pipelines, e: mtl.ComputeEncoder, k_raw: Ref, v_raw: Ref, k_norm_ctx: Ref, keys: Ref, values: Ref, base_position: u32, rows: u32, ring_capacity: u32) void {
+    commitContextTable(p, e, k_raw, v_raw, k_norm_ctx, keys, values, base_position, rows, ring_capacity, null);
+}
+pub fn commitContextTable(p: *const Pipelines, e: mtl.ComputeEncoder, k_raw: Ref, v_raw: Ref, k_norm_ctx: Ref, keys: Ref, values: Ref, base_position: u32, rows: u32, ring_capacity: u32, words: ?mtl.Buffer) void {
     std.debug.assert(rows > 0 and ring_capacity > 0);
     e.setPipeline(p.context_kv);
+    (Phase{ .buffer = words }).bind(e, k_raw.buf);
     bind(e, &.{ k_raw, v_raw, k_norm_ctx, keys, values });
     e.setValue(ContextArgs{ .base = base_position, .rows = rows, .ring = ring_capacity }, 5);
     groups(e, @as(usize, rows) * 8, 128);

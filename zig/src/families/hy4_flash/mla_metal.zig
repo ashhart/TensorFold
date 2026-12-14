@@ -154,11 +154,18 @@ pub const Projections = struct {
 
     /// Positions [row][3] i32, table [row][32][cos,sin] BF16. Order the table before the rotations that use it.
     pub fn rotaryTable(self: Projections, e: mtl.ComputeEncoder, positions: Ref, table: Ref, rows: u32, p: rotary.Parameters) void {
+        self.rotaryTableExact(e, positions, table, rows, p, null);
+    }
+
+    pub fn rotaryTableExact(self: Projections, e: mtl.ComputeEncoder, positions: Ref, table: Ref, rows: u32, p: rotary.Parameters, phase_words: ?Ref) void {
         if (rows == 0) return;
         e.setPipeline(self.table_pipeline);
         e.setBuffer(positions.buffer, positions.offset, 0);
         e.setBuffer(table.buffer, table.offset, 1);
         e.setValue(p, 2);
+        const phase = phase_words orelse table;
+        e.setBuffer(phase.buffer, phase.offset, 29);
+        e.setValue(@as(u32, @intFromBool(phase_words != null)), 30);
         e.dispatchThreads(mtl.Size.of(rotary.pairs, rows, 1), mtl.Size.of(rotary.pairs, 1, 1));
     }
 
@@ -292,6 +299,7 @@ pub const MlaPass = struct {
     value_logits: Ref,
     positions: Ref,
     rotary_table: Ref,
+    phase_words: ?Ref = null,
     kv: ?KvInput = null,
     attention: Attention.Buffers,
     values: Ref,
@@ -305,7 +313,7 @@ fn rowsPast(r: Ref, bytes: usize) Ref {
 pub fn forward(project: Projections, attend: Attention, e: mtl.ComputeEncoder, b: MlaPass, shape: attention.Shape, p: rotary.Parameters) !void {
     try shape.check();
     if (b.kv) |kv| try (attention.CacheWrite{ .rows = shape.rows, .capacity = kv.capacity, .epsilon = kv.epsilon }).check();
-    project.rotaryTable(e, b.positions, b.rotary_table, shape.rows, p);
+    project.rotaryTableExact(e, b.positions, b.rotary_table, shape.rows, p, b.phase_words);
     if (project.nax) |n|
         Nax.run(n.absorb, e, &.{ b.query, b.key_weights, b.attention.query }, shape.rows, shape.heads, weights.latent / 128)
     else

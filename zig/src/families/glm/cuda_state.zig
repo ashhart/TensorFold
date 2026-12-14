@@ -396,6 +396,7 @@ pub const Buffers = struct {
 };
 /// A sequence's committed caches on a rank (the Python family's State): KDA conv and states, saved rows, DSA caches.
 pub const State = struct {
+    phase: @import("rope_freq").phase.device.CudaTable(cuda) = .{},
     arena: Arena,
     gpa: std.mem.Allocator,
     capacity: usize,
@@ -462,7 +463,7 @@ pub const State = struct {
         defer gpa.free(sizes);
         var total: usize = 0;
         for (sizes) |n| total += std.mem.alignForward(usize, n, 256);
-        return total;
+        return total + @import("cuda_mtp_phase.zig").bytes(w, capacity, head, window_rows);
     }
 
     fn make(gpa: std.mem.Allocator, d: *const cuda.Driver, w: *const weights.Weights, capacity: usize, kv8: bool, paged: ?Paged, head: bool) !State {
@@ -487,9 +488,11 @@ pub const State = struct {
         const shape = shapeOf(w);
         for (caches, 0..) |*x, j| x.* = .{ .lc = p[8 + 4 * j], .ls = if (kv8) p[8 + 4 * j] + capacity * c.latentRow() else 0, .ik = p[9 + 4 * j], .ig = p[10 + 4 * j], .pk = p[11 + 4 * j], .pk_rows = if (shape.pooled(j)) pk_rows else 0 };
         const rings = try gpa.alloc(u64, 2 * (nd + 1));
+        errdefer gpa.free(rings);
         for (0..nd + 1) |j| rings[2 * j ..][0..2].* = .{ p[9 + 4 * j], p[10 + 4 * j] };
         const ring_rows = @min(capacity, shapeOf(w).keys);
         var st: State = .{ .pool = c.kpool, .ring_rows = ring_rows, .ring_row = c.i_dim * 2, .rings = rings, .arena = a, .gpa = gpa, .capacity = capacity, .pos_dev = p[0], .conv = p[1], .rec = p[2], .proj = p[3], .save_k = p[4], .save_v = p[5], .save_g = p[6], .save_b = p[7], .cur = cur, .heads = s.kda.len(), .mtp_caches = .{ .lc = p[8 + 4 * nd], .ls = if (kv8 and head) p[8 + 4 * nd] + capacity * c.latentRow() else 0, .ik = p[9 + 4 * nd], .ig = p[10 + 4 * nd], .pk = p[11 + 4 * nd], .pk_rows = pk_rows }, .mtp_pos_dev = p[12 + 4 * nd], .prompt_hidden = p[13 + 4 * nd], .kda_layers = nk, .caches = caches, .conv_c = 3 * n, .rec_layer = s.kda.len() * kda.dk * kda.dv * 4, .proj_layer = window_rows * kw, .proj_row = kw, .kv8 = kv8, .head = head };
+        st.phase = try @TypeOf(st.phase).initTagged(gpa, d, capacity + window_rows, c.rope, c.rope_theta, head and w.mtp != null and c.rope != 0 and try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false));
         if (paged) |q| {
             st.table = p[14 + 4 * nd];
             if (q.split) st.ltable = p[15 + 4 * nd];
@@ -507,6 +510,7 @@ pub const State = struct {
     }
 
     pub fn deinit(st: *State) void {
+        st.phase.deinit();
         st.arena.buf.free();
         st.gpa.free(st.cur);
         st.gpa.free(st.caches);
@@ -525,7 +529,6 @@ pub const State = struct {
         try st.setPos(stream, 0);
         try st.setMtpLen(stream, 0);
     }
-
     /// Host side of a state just copied back (a kept prompt state): position, MTP rows, KDA parity, nothing pending.
     pub fn restoreHost(st: *State, stream: cuda.Stream, pos: usize, mtp_len: usize, cur: []const u1, bases: [2]usize) !void {
         @memcpy(st.cur, cur);
@@ -535,34 +538,29 @@ pub const State = struct {
         try st.setPos(stream, pos);
         try st.setMtpLen(stream, mtp_len);
     }
-
     /// State.set_mtp_len: rows in the MTP layer's caches (the next MTP step writes from here).
     pub fn setMtpLen(st: *State, stream: cuda.Stream, n: usize) !void {
         st.mtp_len = n;
         const v: i32 = @intCast(n);
         try st.arena.buf.d.check(st.arena.buf.d.api.cuMemsetD32Async(st.mtp_pos_dev, @bitCast(v), 1, stream.handle), "cuMemsetD32Async");
     }
-
     pub fn setPos(st: *State, stream: cuda.Stream, pos: usize) !void {
         st.pos = pos;
         const v: i32 = @intCast(pos);
         try st.arena.buf.d.check(st.arena.buf.d.api.cuMemsetD32Async(st.pos_dev, @bitCast(v), 1, stream.handle), "cuMemsetD32Async");
     }
-
     /// Before a pass of `rows` rows at pos: within capacity, and the index rings holding them (rebased if not).
     pub fn ready(st: *State, stream: cuda.Stream, rows: usize) !void {
         if (st.pos + rows > st.capacity) return error.PastCapacity;
         if (st.pos + rows > st.base + st.ring_rows) try st.rebase(stream, false);
         if (st.pos + rows > st.base + st.ring_rows) return error.PastRing; // rows past the ring overwrite its neighbour
     }
-
     /// Before the MTP head's pass of `n` rows at mtp_len, likewise for its caches.
     pub fn readyMtp(st: *State, stream: cuda.Stream, n: usize) !void {
         if (st.mtp_len + n > st.capacity) return error.PastCapacity;
         if (st.mtp_len + n > st.mtp_base + st.ring_rows) try st.rebase(stream, true);
         if (st.mtp_len + n > st.mtp_base + st.ring_rows) return error.PastRing;
     }
-
     /// Rebase at the earliest pool a rollback may revisit; MTP retains a whole verify window before its cursor.
     fn rebase(st: *State, stream: cuda.Stream, mtp: bool) !void {
         const at = if (mtp) st.mtp_len else st.pos;
@@ -580,7 +578,6 @@ pub const State = struct {
         };
         if (mtp) st.setBases(st.base, nb) else st.setBases(nb, st.mtp_base);
     }
-
     /// The caches' ik and ig pointers for ring bases `main` and `mtp` (position p's row at pointer + p rows).
     fn setBases(st: *State, main: usize, mtp: usize) void {
         st.base = main;
@@ -593,7 +590,6 @@ pub const State = struct {
         st.mtp_caches.ik = st.rings[2 * j] -% mtp * st.ring_row;
         st.mtp_caches.ig = st.rings[2 * j + 1] -% mtp * st.ring_row;
     }
-
     pub fn recAt(st: *const State, copy: u1, li: usize) u64 {
         return st.rec + (@as(usize, copy) * st.kda_layers + li) * st.rec_layer;
     }

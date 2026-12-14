@@ -232,6 +232,8 @@ test "normal close frees every owned byte once — body weights, staging arena, 
     const base = cuda.memory.usage(false);
 
     var d: lc.Draft = undefined;
+
+    d.phase = .{};
     d.gpa = a;
     d.open_stage = .ready;
     d.ready = true;
@@ -354,6 +356,7 @@ test "body weights: the draft adopts them, then dies before init() — they retu
     var e_dummy: lc.E = undefined;
     const c: lc.Config = undefined; // init() dies at the checkpoint open before reading it
     var d: lc.Draft = undefined;
+    d.phase = .{};
     d.open_stage = .none;
     const base = cuda.memory.usage(false);
 
@@ -387,6 +390,7 @@ test "scratch: a staged-carve upload failure frees the opt-in scratch once and u
     var hw_arena = std.heap.ArenaAllocator.init(a);
     defer hw_arena.deinit();
     var d: lc.Draft = undefined;
+    d.phase = .{};
     d.gpa = a;
     d.e = &e_dummy;
     d.ds = .{};
@@ -524,6 +528,8 @@ test "opt-in device scratch: a failed upload frees the carve once and unmarks it
     const base = cuda.memory.usage(false);
 
     var d: lc.Draft = undefined;
+
+    d.phase = .{};
     d.e = &e_dummy;
     d.gpa = a;
     d.hw = try fullHostWeights(hw_arena.allocator());
@@ -546,6 +552,7 @@ test "fixture ladders free their host buffers on a mid-read failure (maintainer 
     const root = try tmp.dir.realPathFileAlloc(io, ".", a);
     defer a.free(root);
     var d_dummy: lc.Draft = undefined; // the second-read failure leaves before any device op or d deref
+    d_dummy.phase = .{};
 
     // each ladder's FIRST read finds its full-size blob; the SECOND read's file is absent
     try putBlob(io, a, &tmp, 56 * 4096 * 4, "token_embeddings.f32");

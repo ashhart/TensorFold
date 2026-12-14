@@ -124,7 +124,7 @@ extern "C" __global__ void tf_rtp2d_conv_out(const float* __restrict__ X, const 
 // One head of a row: RMSNorm over 128 (weight W), then rotate-half RoPE at `pos` unless rope == 0; lane holds 4 values.
 template <int D>
 __device__ __forceinline__ void head_norm(const float* x, const __nv_bfloat16* W, __nv_bfloat16* out, long long pos, float eps,
-                                          float theta, int rope) {
+                                          float theta, int rope, const float* phase_words) {
   const int t = threadIdx.x;
   float v[4], acc = 0.0f;
 #pragma unroll
@@ -148,7 +148,8 @@ __device__ __forceinline__ void head_norm(const float* x, const __nv_bfloat16* W
     const int j = d < HD / 2 ? d : d - HD / 2;
     const float angle = (float)pos * powf(theta, -(float)j / (float)(HD / 2));
     float sn, cs;
-    sincosf(angle, &sn, &cs);
+    if (phase_words) { const size_t at = (size_t)pos * HD + 2 * j; cs = phase_words[at]; sn = phase_words[at + 1]; }
+    else sincosf(angle, &sn, &cs);
     const bool low = D == DROP ? d >= HD / 2 : d < HD / 2;
     out[d] = __float2bfloat16_rn(low ? n[i] * cs - partner * sn : n[i] * cs + partner * sn);
   }
@@ -158,23 +159,23 @@ __device__ __forceinline__ void head_norm(const float* x, const __nv_bfloat16* W
 template <int D>
 __device__ __forceinline__ void heads_rows(const float* __restrict__ X, int stride, const __nv_bfloat16* __restrict__ W,
                                            __nv_bfloat16* __restrict__ OUT, int heads, const Seg* __restrict__ SEGS, int block_rows,
-                                           float eps, float theta, int rope) {
+                                           float eps, float theta, int rope, const float* phase_words) {
   const int head = blockIdx.x % heads;
   const int m = blockIdx.x / heads;
   const long long pos = SEGS[m / block_rows].position + m % block_rows;
-  head_norm<D>(X + (size_t)m * stride + head * HD, W, OUT + ((size_t)m * heads + head) * HD, pos, eps, theta, rope);
+  head_norm<D>(X + (size_t)m * stride + head * HD, W, OUT + ((size_t)m * heads + head) * HD, pos, eps, theta, rope, phase_words);
 }
 
 // Context rows at pos0 + r: keys normed (and roped), values, into a layer's rings at pos % RR. Grid (rows * kv).
 template <int D>
 __device__ __forceinline__ void kv_rows(const float* __restrict__ K, const float* __restrict__ V, const __nv_bfloat16* __restrict__ W,
                                         __nv_bfloat16* __restrict__ RK, __nv_bfloat16* __restrict__ RV, int kv, long long pos0, int RR,
-                                        float eps, float theta, int rope) {
+                                        float eps, float theta, int rope, const float* phase_words) {
   const int head = blockIdx.x % kv;
   const int r = blockIdx.x / kv;
   const long long pos = pos0 + r;
   const size_t slot = (size_t)(pos % RR) * kv * HD + head * HD;
-  head_norm<NONE>(K + ((size_t)r * kv + head) * HD, W, RK + slot, pos, eps, theta, rope);
+  head_norm<NONE>(K + ((size_t)r * kv + head) * HD, W, RK + slot, pos, eps, theta, rope, phase_words);
   const float* v = V + ((size_t)r * kv + head) * HD;
 #pragma unroll
   for (int i = 0; i < 4; i++) {
@@ -546,12 +547,12 @@ TF_RTP2D(, tf_rtp2d_gather, tf_rtp2d_ctl_gather, gather_rows,
          (RING, TR, start, stride, col, width, OUT))
 TF_RTP2D(__launch_bounds__(32), tf_rtp2d_heads, tf_rtp2d_ctl_heads, heads_rows,
          (const float* __restrict__ X, int stride, const __nv_bfloat16* __restrict__ W, __nv_bfloat16* __restrict__ OUT, int heads,
-          const Seg* __restrict__ SEGS, int block_rows, float eps, float theta, int rope),
-         (X, stride, W, OUT, heads, SEGS, block_rows, eps, theta, rope))
+          const Seg* __restrict__ SEGS, int block_rows, float eps, float theta, int rope, const float* phase_words),
+         (X, stride, W, OUT, heads, SEGS, block_rows, eps, theta, rope, phase_words))
 TF_RTP2D(__launch_bounds__(32), tf_rtp2d_kv_put, tf_rtp2d_ctl_kv_put, kv_rows,
          (const float* __restrict__ K, const float* __restrict__ V, const __nv_bfloat16* __restrict__ W, __nv_bfloat16* __restrict__ RK,
-          __nv_bfloat16* __restrict__ RV, int kv, long long pos0, int RR, float eps, float theta, int rope),
-         (K, V, W, RK, RV, kv, pos0, RR, eps, theta, rope))
+          __nv_bfloat16* __restrict__ RV, int kv, long long pos0, int RR, float eps, float theta, int rope, const float* phase_words),
+         (K, V, W, RK, RV, kv, pos0, RR, eps, theta, rope, phase_words))
 TF_RTP2D(, tf_rtp2d_f2b, tf_rtp2d_ctl_f2b, f2b_rows, (const float* __restrict__ X, __nv_bfloat16* __restrict__ OUT, long long n), (X, OUT, n))
 TF_RTP2D(, tf_rtp2d_silu, tf_rtp2d_ctl_silu, silu_rows,
          (const float* __restrict__ G, const float* __restrict__ U, __nv_bfloat16* __restrict__ OUT, long long n), (G, U, OUT, n))

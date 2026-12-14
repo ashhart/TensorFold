@@ -49,8 +49,15 @@ extern "C" __global__ void __launch_bounds__(64) tf_ink2_dsp_qk_many(QkArgs a, c
     const uint16_t* w = isq ? a.qw : a.kw;
     const float y0 = bfr(x0 * inv * bf(w[i])), y1 = bfr(x1 * inv * bf(w[i + 64]));
     const int pos = at[2 * row + 1];
-    const float f = static_cast<float>(pos) * (1.0f / powf(a.theta, static_cast<float>(2 * i) / kD));
-    const float co = cosf(f), si = sinf(f);
+    float co, si;
+    if (a.phase_words) {
+        const size_t offset = static_cast<size_t>(pos) * kD + 2 * i;
+        co = a.phase_words[offset];
+        si = a.phase_words[offset + 1];
+    } else {
+        const float f = static_cast<float>(pos) * (1.0f / powf(a.theta, static_cast<float>(2 * i) / kD));
+        co = cosf(f); si = sinf(f);
+    }
     const uint16_t o0 = tobf(y0 * co - y1 * si), o1 = tobf(y1 * co + y0 * si);
     if (isq) {
         uint16_t* q = a.q + (static_cast<size_t>(row) * a.hq + h) * kD;

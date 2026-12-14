@@ -33,6 +33,7 @@ pub const Target = struct {
     k: *kernels.Kernels,
     w: *const wts.Weights,
     c: cfg.Config,
+    phase_capacity: usize = 262144,
 };
 
 /// Ops a draft frame encodes before committing them (`first_part_ops` opens the first commit earlier).
@@ -105,7 +106,7 @@ pub const Backend = struct {
         if (target.c.tp != 1 or target.c.tp_rank != 0) return error.TargetBinding;
         // the drafter reads the target's own embedding and head: their widths' kernels load here once
         if (!wide.native(target.w.embed) or !wide.native(target.w.head)) try target.k.widen(a, target.device);
-        const primitives = try core.draft_ops.Ops.init(target.device);
+        const primitives = try core.draft_ops.Ops.initPhase(a, target.device, target.phase_capacity + 512, c.head_dim, c.theta, try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false));
         errdefer primitives.deinit();
         const attention = try core.shared_attention.Attention.init(a, target.device, .{ .query_heads = c.heads, .kv_heads = c.kv_heads, .head_dim = c.head_dim, .capacity = c.window + 16, .output = .bf16 });
         errdefer attention.deinit();

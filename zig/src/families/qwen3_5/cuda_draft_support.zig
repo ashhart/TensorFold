@@ -97,3 +97,7 @@ test "TF_TIMING: the platform parses unset, valid and malformed text" {
     try std.testing.expectEqual(@as(?u64, 1), try platform.environment.parse("TF_TIMING", "1"));
     try std.testing.expectError(error.InvalidEnvironment, platform.environment.parse("TF_TIMING", "on"));
 }
+
+pub fn phaseWords(d: anytype) u64 {
+    return if (@hasField(@TypeOf(d.*), "phase")) d.phase.ptr() else 0;
+}

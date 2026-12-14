@@ -187,6 +187,8 @@ pub const Prep = struct {
             p.e.setValue(extern struct { rows: u32, heads: u32, kv_heads: u32, pos0: u32, stride: u32, q_off: u32, k_off: u32, v_off: u32, ring: u32, eps: f32, theta: f32 }{ .rows = rows, .heads = t.heads(), .kv_heads = x.kv, .pos0 = t.pos0(), .stride = @intCast(l.stride), .q_off = @intCast(l.q), .k_off = @intCast(l.k), .v_off = @intCast(l.v), .ring = ring(x), .eps = 1e-6, .theta = x.theta }, 3);
         }
         for (t.outs, 4..) |o, i| p.e.setBuffer(o.buf, o.off, i);
+        p.e.setBuffer(t.ins[0].buf, t.ins[0].off, 29);
+        p.e.setValue(@as(u32, 0), 30);
         p.e.dispatchGroups(mtl.Size.of(t.shape.n, t.shape.rows, 1), mtl.Size.of(32, 1, 1));
         try t.rig.finish(p);
     }

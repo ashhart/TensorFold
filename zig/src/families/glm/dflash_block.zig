@@ -94,6 +94,7 @@ pub fn ingestPass(dr: *Drafter, e: anytype, N: usize) !void {
         a.add(@as(i32, @intCast(li)));
         a.add(df.EPS);
         a.add(df.THETA);
+        a.add(dr.phase.ptr());
         try go(dr.k.ctx_kv, .{ .x = @intCast(N), .y = 8 }, 64, e, &a);
     }
 }
@@ -131,6 +132,7 @@ pub fn pass(dr: *Drafter, e: anytype, S: usize, rank0: bool) !void {
             a.add(dr.q);
             a.add(dr.kb);
             a.add(dr.vb);
+            a.add(dr.phase.ptr());
             try go(dr.k.block_qkv, .{ .x = @intCast(M), .y = 32 + 8 }, 64, e, &a);
         }
         {

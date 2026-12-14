@@ -850,6 +850,23 @@
           "expect": "equal"
         }
       ]
+    },
+    {
+      "name": "TF_DRAFT_ROPE_EXACT",
+      "kind": "environment",
+      "backends": [
+        "cuda",
+        "metal"
+      ],
+      "default": "0",
+      "host": "phase-exact-table",
+      "selector": "zig/src/core/rope_phase.zig; zig/src/core/rope_phase_device.zig",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
     }
   ],
   "non_selectors": [

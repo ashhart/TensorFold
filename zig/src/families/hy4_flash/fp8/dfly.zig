@@ -330,7 +330,9 @@ pub const Weights = struct {
         const hc_down = try store.projPin1(&.{.{ .p = .{ .bf16 = hc_d }, .rows = wholeH }}, hc_sh);
 
         const f = cuda.mla.ropeFreqs(rope_theta);
-        const freqs = try store.upload(std.mem.sliceAsBytes(&f));
+        const exact_words = if (try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false)) try @import("rope_freq").phase.tagged(gpa, c.max_positions + qw, &f) else null;
+        defer if (exact_words) |words| gpa.free(words);
+        const freqs = try store.upload(std.mem.sliceAsBytes(exact_words orelse &f));
 
         var layers: [num_layers]DraftLayer = undefined;
         for (0..num_layers) |li| {

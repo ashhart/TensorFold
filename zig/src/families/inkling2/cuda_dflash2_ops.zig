@@ -6,8 +6,8 @@ const cfg = @import("cuda_dflash2_config.zig");
 pub const EmbedArgs = extern struct { rows: u32, width: u32, use_norm: u32, eps: f32 };
 pub const NormArgs = extern struct { rows: u32, width: u32, eps: f32, add: u32 };
 pub const ConvArgs = extern struct { rows: u32, width: u32, block: u32, groups: u32, side: u32 };
-pub const CtxArgs = extern struct { rows: u32, pos0: u32, ring: u32, eps: f32, theta: f32 };
-pub const BlockQkvArgs = extern struct { rows: u32, block: u32, pos0: u32, eps: f32, theta: f32 };
+pub const CtxArgs = extern struct { rows: u32, pos0: u32, ring: u32, eps: f32, theta: f32, phase_words: u64 = 0 };
+pub const BlockQkvArgs = extern struct { rows: u32, block: u32, pos0: u32, eps: f32, theta: f32, phase_words: u64 = 0 };
 pub const AttendArgs = extern struct {
     rows: u32,
     anchor: u32,
@@ -31,6 +31,7 @@ pub fn chunks(keys: u32) !u32 {
 
 pub const Kernels = struct {
     mod: cuda.Module,
+    phase: @import("rope_freq").phase.device.CudaTable(cuda) = .{},
     embed_fn: cuda.Function,
     norm16_fn: cuda.Function,
     norm_fn: cuda.Function,
@@ -64,6 +65,7 @@ pub const Kernels = struct {
     }
 
     pub fn unload(k: *Kernels) void {
+        k.phase.deinit();
         k.mod.unload();
         k.* = undefined;
     }
@@ -122,7 +124,7 @@ pub fn ctxKv(k: *const Kernels, s: cuda.Stream, kr: u64, vr: u64, kw: u64, ring_
     a.add(kr);
     a.add(vr);
     a.add(kw);
-    a.add(CtxArgs{ .rows = @intCast(rows), .pos0 = @intCast(pos0), .ring = cfg.ring_size, .eps = c.eps, .theta = c.theta });
+    a.add(CtxArgs{ .rows = @intCast(rows), .pos0 = @intCast(pos0), .ring = cfg.ring_size, .eps = c.eps, .theta = c.theta, .phase_words = k.phase.ptr() });
     a.add(ring_k);
     a.add(ring_v);
     try go(k.ctx_kv_fn, s, .{ .x = cfg.kv_heads, .y = @intCast(rows) }, 32, &a);
@@ -136,7 +138,7 @@ pub fn blockQkv(k: *const Kernels, s: cuda.Stream, qr: u64, kr: u64, vr: u64, qw
     a.add(vr);
     a.add(qw);
     a.add(kw);
-    a.add(BlockQkvArgs{ .rows = c.block, .block = c.block, .pos0 = @intCast(anchor), .eps = c.eps, .theta = c.theta });
+    a.add(BlockQkvArgs{ .rows = c.block, .block = c.block, .pos0 = @intCast(anchor), .eps = c.eps, .theta = c.theta, .phase_words = k.phase.ptr() });
     a.add(q);
     a.add(kb);
     a.add(vb);
@@ -200,8 +202,8 @@ test "DFlash2 CUDA launch argument layouts match the by-value kernel ABI" {
     try std.testing.expectEqual(@as(usize, 16), @sizeOf(EmbedArgs));
     try std.testing.expectEqual(@as(usize, 16), @sizeOf(NormArgs));
     try std.testing.expectEqual(@as(usize, 20), @sizeOf(ConvArgs));
-    try std.testing.expectEqual(@as(usize, 20), @sizeOf(CtxArgs));
-    try std.testing.expectEqual(@as(usize, 20), @sizeOf(BlockQkvArgs));
+    try std.testing.expectEqual(@as(usize, 32), @sizeOf(CtxArgs));
+    try std.testing.expectEqual(@as(usize, 32), @sizeOf(BlockQkvArgs));
     try std.testing.expectEqual(@as(usize, 40), @sizeOf(AttendArgs));
     try std.testing.expectEqual(@as(usize, 4), @sizeOf(ActArgs));
     try std.testing.expectEqual(@as(usize, 16), @sizeOf(TopkArgs));

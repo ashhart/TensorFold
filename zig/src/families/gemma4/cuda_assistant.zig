@@ -38,6 +38,7 @@ const Item = struct { lane: *Lane, slot: usize, pending: u32, position: u64, dep
 
 pub const Drafter = struct {
     gpa: std.mem.Allocator,
+    phase: [2]@import("rope_freq").phase.device.CudaTable(cuda) = @splat(.{}),
     io: std.Io,
     d: *const cuda.Driver,
     m: *fwd.Model,
@@ -72,6 +73,15 @@ pub const Drafter = struct {
         errdefer gpa.destroy(x);
         x.* = .{ .gpa = gpa, .io = io, .d = gb.d, .m = m, .k = gb.k, .gb = gb, .s = gb.s, .c = c, .w = undefined, .sources = .{ 0, 0 }, .tap = .{@intCast(m.layers - 1)}, .x = undefined };
         for (0..m.layers) |i| x.sources[@intFromBool(cfg.global(i))] = i;
+        const exact = try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false);
+        var sliding: [cfg.sliding_dim / 2]f32 = undefined;
+        var global: [cfg.global_dim / 2]f32 = undefined;
+        fwd.inverseFrequencies(false, &sliding);
+        fwd.inverseFrequencies(true, &global);
+        x.phase[0] = try @TypeOf(x.phase[0]).initTaggedFrequencies(gpa, x.d, m.context + depth, &sliding, exact);
+        errdefer x.phase[0].deinit();
+        x.phase[1] = try @TypeOf(x.phase[1]).initTaggedFrequencies(gpa, x.d, m.context + depth, &global, exact);
+        errdefer x.phase[1].deinit();
         x.w = try load(gpa, io, x.d, x.s, x.k, dir, &c, geo);
         errdefer x.w.deinit(gpa);
         errdefer x.freeScratch();
@@ -133,6 +143,7 @@ pub const Drafter = struct {
         while (it.next()) |l| dropLane(x, l.*);
         x.lanes.deinit(x.gpa);
         x.freeScratch();
+        for (&x.phase) |*t| t.deinit();
         x.w.deinit(x.gpa);
         x.gpa.destroy(x);
     }
@@ -266,7 +277,7 @@ pub const Drafter = struct {
         try x.project(l.q, s.normed, s.xs, s.qraw, rows);
         // q alone: k reads q's first head into scratch (no cache written), v none
         const src: cuda.qk_rows.Src = .{ .q = s.qraw, .q_ld = @intCast(qw), .q_hs = @intCast(dh), .k = s.qraw, .k_ld = @intCast(qw), .k_hs = @intCast(dh) };
-        const shape: cuda.qk_rows.Shape = .{ .norms = l.q_norm, .norm_k = l.q_norm, .norms_bf16 = true, .inv = if (global) x.m.inv_global else x.m.inv_sliding, .rot = dh, .eps = cfg.eps, .round = true };
+        const shape: cuda.qk_rows.Shape = .{ .norms = l.q_norm, .norm_k = l.q_norm, .norms_bf16 = true, .inv = if (x.phase[@intFromBool(global)].ptr() != 0) x.phase[@intFromBool(global)].ptr() else if (global) x.m.inv_global else x.m.inv_sliding, .rot = dh, .eps = cfg.eps, .round = true };
         try x.k.qk.rowsFrom(x.s, src, .{ .h = c.heads, .hk = 1, .dim = dh }, shape, s.pos, null, .{ .q = s.q, .k = s.kj, .v = 0 }, rows);
         const t = x.sources[@intFromBool(global)];
         const w = x.sourceWindow(i);

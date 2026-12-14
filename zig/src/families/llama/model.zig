@@ -139,9 +139,17 @@ pub const Model = struct {
             m.gemm = gemm;
         }
         errdefer if (m.gemm) |g| for (g) |row| for (row) |p| p.deinit();
-        m.inv = try m.device.buffer(cfg.head_dim / 2 * 4, mtl.ResourceOptions.shared);
+        const phase_exact = try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false);
+        const phase_words = if (phase_exact) cfg.head_dim / 2 + (config.context + @import("state.zig").prompt_rows) * cfg.head_dim else cfg.head_dim / 2;
+        m.inv = try m.device.buffer(phase_words * 4, mtl.ResourceOptions.shared);
         errdefer m.inv.deinit();
         m.config.inverseFrequencies(m.inv.slice(f32, cfg.head_dim / 2));
+        if (phase_exact) {
+            if (config.context == 0) return error.BadRotaryPhase;
+            const words = try @import("rope_freq").phase.tagged(gpa, config.context + @import("state.zig").prompt_rows, m.inv.slice(f32, cfg.head_dim / 2));
+            defer gpa.free(words);
+            @memcpy(m.inv.slice(f32, words.len), words);
+        }
         try loadAffine(m, gpa);
         return m;
     }

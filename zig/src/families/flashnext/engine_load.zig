@@ -70,7 +70,11 @@ pub fn loadConfigured(gpa: Allocator, io: std.Io, model_dir: []const u8, dump_di
     const home = if (platform.c.getenv("HOME")) |v| std.mem.span(v) else "";
     const route = try @import("pack_route.zig").planFor(gpa, io, model_dir, dump_dir, home, admitted.has_mtp);
     defer route.deinit(gpa);
-    var requested = try std.math.add(u64, try std.math.add(u64, selected.startup_extra, placement.extra), if (paired) fz.Tp2.startupBytes() else 0);
+    const exact = @import("phase.zig").enabled();
+    const cache = @import("rotary_cache.zig");
+    const pb = @import("phase_budget.zig");
+    var charge = try pb.startup(selected.startup_extra, if (paired) fz.Tp2.startupBytes() else 0, exact, selected.capacity, cache.growth);
+    var requested = try std.math.add(u64, charge.extra, placement.extra);
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const device = try mtl.Device.init();
@@ -80,24 +84,24 @@ pub fn loadConfigured(gpa: Allocator, io: std.Io, model_dir: []const u8, dump_di
     var plain = try memory.budgetLiveForShape(admitted.shape, admitted.has_mtp, weights, selected.capacity, inventory, base_extra, existing, selected.sibling(paired));
     const ram = mtl.ResidencySet.totalRam();
     const limit_text: ?[]const u8 = if (platform.c.getenv("FLASHNEXT_LOAD_LIMIT_GB")) |v| std.mem.span(v) else null;
-    const cache = @import("rotary_cache.zig");
     var pool_fitted = false;
     const limit = try memory.ceiling(ram, device.maxWorkingSet(), limit_text);
     if (plain.forPhase(route.needs_build) > limit and selected.ssd_experts != null and !paired) {
-        const fitted = try @import("fsr_layout.zig").fitForShape(admitted.shape, admitted.has_mtp, source_inventory, selected, .{ .limit = limit, .existing = existing, .extra = selected.startup_extra, .needs_build = route.needs_build, .paired = paired, .rotary_growth = if (device.tensorUnits()) cache.growth else 0 });
+        const fitted = try @import("fsr_layout.zig").fitForShape(admitted.shape, admitted.has_mtp, source_inventory, selected, .{ .limit = limit, .existing = existing, .extra = charge.extra, .needs_build = route.needs_build, .paired = paired, .rotary_growth = if (device.tensorUnits()) charge.rotary_growth else 0 });
         if (fitted.ssd_experts != selected.ssd_experts) {
             std.log.info("flash next: requested SSD expert maximum {d} bytes exceeds the load ceiling; using {d} bytes", .{ selected.ssd_experts.?, fitted.ssd_experts.? });
             selected = fitted;
             pool_fitted = true;
             placement = try @import("fsr_layout.zig").ofForShape(admitted.shape, admitted.has_mtp, source_inventory, selected);
             inventory.raw = placement.raw;
-            requested = try std.math.add(u64, try std.math.add(u64, selected.startup_extra, placement.extra), if (paired) fz.Tp2.startupBytes() else 0);
+            charge = try pb.startup(selected.startup_extra, if (paired) fz.Tp2.startupBytes() else 0, exact, selected.capacity, cache.growth);
+            requested = try std.math.add(u64, charge.extra, placement.extra);
             base_extra = try std.math.add(u64, requested, existing);
             plain = try memory.budgetLiveForShape(admitted.shape, admitted.has_mtp, weights, selected.capacity, inventory, base_extra, existing, selected.sibling(paired));
         }
     }
-    const rotary_enabled = cache.fits(device.tensorUnits(), plain.steady, limit) and plain.forPhase(route.needs_build) <= limit;
-    if (pool_fitted and device.tensorUnits() and !rotary_enabled) std.log.warn("flash next: minimum SSD pool leaves no rotary-cache room; learned states use the scalar rotary identity", .{});
+    const rotary_enabled = cache.fits(device.tensorUnits() and charge.rotary_growth != 0, plain.steady, limit) and plain.forPhase(route.needs_build) <= limit;
+    if (pool_fitted and device.tensorUnits() and !exact and !rotary_enabled) std.log.warn("flash next: minimum SSD pool leaves no rotary-cache room; learned states use the scalar rotary identity", .{});
     const extra = try std.math.add(u64, base_extra, if (rotary_enabled) cache.growth else 0);
     const startup = try memory.budgetLiveForShape(admitted.shape, admitted.has_mtp, weights, selected.capacity, inventory, extra, existing, selected.sibling(paired));
     const load_limit = memory.admitBudget(limit, startup, route.needs_build) catch |err| {

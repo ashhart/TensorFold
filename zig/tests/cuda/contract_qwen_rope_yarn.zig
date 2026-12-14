@@ -1,4 +1,4 @@
-//! YaRN rope (a 33-float table) in tf_q35_rope, tf_q35_rope8 and tf_q36m_norm_rope against float64, to position 1M.
+//! YaRN rope (a 33-float table) in tf_q35_rope, tf_q35_rope8 and tf_q36m_norm_rope, and its exact phase words, to 1M.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -48,6 +48,37 @@ fn yarnRope(a: f64, b: f64, d: usize, pos: f32, t: [33]f32) Want {
     // the output's bf16 rounding; the products, the factor and sincosf's 2 ulp, of the pair's magnitude
     const bound = c.unit(.bf16) * @abs(want) + (c.gamma(4, c.unit(.f32)) + 4 * c.unit(.f32)) * (@abs(a) + @abs(b)) * f;
     return .{ .want = want, .bound = bound + 0x1p-133 };
+}
+
+/// Element d < 64 at the exact angle (integer position times the stored frequency in FP64), as phase words give it.
+fn exactRope(a: f64, b: f64, d: usize, pos: u64, t: [33]f32) Want {
+    const angle = @as(f64, @floatFromInt(pos)) * t[1 + d % 32];
+    const f: f64 = t[0];
+    const cs = @cos(angle) * f;
+    const sn = @sin(angle) * f;
+    const want = if (d < 32) a * cs - b * sn else b * cs + a * sn;
+    // the output's bf16 rounding; each word's FP32 trig and factor roundings, then the products, of the pair
+    const bound = c.unit(.bf16) * @abs(want) + (c.gamma(4, c.unit(.f32)) + 4 * c.unit(.f32)) * (@abs(a) + @abs(b)) * f;
+    return .{ .want = want, .bound = bound + 0x1p-133 };
+}
+
+/// tf_q36m_norm_rope's twelve arguments: `y` the YaRN table, `phase` the exact phase words (0: none).
+pub fn mtpArgs(xp: u64, wp: u64, out: u64, heads: usize, stride: usize, in_head: usize, pos0: usize, step: usize, y: u64, phase: u64) struct { u64, u64, u64, c_int, c_int, c_int, c_longlong, c_int, f32, f32, u64, u64 } {
+    return .{ xp, wp, out, @intCast(heads), @intCast(stride), @intCast(in_head), @intCast(pos0), @intCast(step), 1e-6, 10000000, y, phase };
+}
+
+/// The MTP rope's cases: YaRN angles with no phase words, exact words, and two wrong tables judged as exact that miss.
+pub const Phase = enum { yarn, exact, shifted, wide };
+
+/// Phase words for positions [0, `positions`): the engine's, one position ahead, or laid out at twice the width.
+pub fn phaseWords(a: std.mem.Allocator, case: Phase, positions: usize, t: [33]f32) ![]f32 {
+    const build = core.rope_freq.phase.tableFrequencies;
+    return switch (case) {
+        .yarn => error.NoPhaseWords,
+        .exact => build(a, positions, t[1..], t[0]),
+        .shifted => (try build(a, positions + 1, t[1..], t[0]))[64..],
+        .wide => build(a, positions, &(t[1..].* ++ t[1..].*), t[0]),
+    };
 }
 
 fn random(a: std.mem.Allocator, rng: std.Random, n: usize, scale: f32) ![]u16 {
@@ -171,8 +202,8 @@ fn target(gpu: tc.Gpu, s: cuda.Stream, f: cuda.Function, fp8: bool, image: bool)
     std.debug.print("PASS {s} YaRN{s}: {d} rows to position 1,048,575 against float64 (worst {d:.3} of the bound), five repeats, guards\n", .{ if (fp8) "tf_q35_rope8" else "tf_q35_rope", if (image) " (image rows, M-RoPE axes)" else "", n, worst });
 }
 
-/// tf_q36m_norm_rope with the table: q and k heads normed, rounded to bf16, then roped at pos0 + row * step.
-fn mtp(gpu: tc.Gpu, s: cuda.Stream, f: cuda.Function, query: bool, pos0: usize, step: usize) !void {
+/// tf_q36m_norm_rope, the table or `case`'s words: q and k heads normed, rounded to bf16, roped at pos0 + row * step.
+fn mtp(gpu: tc.Gpu, s: cuda.Stream, f: cuda.Function, query: bool, pos0: usize, step: usize, case: Phase) !void {
     var arena = std.heap.ArenaAllocator.init(gpu.gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -190,14 +221,16 @@ fn mtp(gpu: tc.Gpu, s: cuda.Stream, f: cuda.Function, query: bool, pos0: usize, 
     const xp = try rig.input(std.mem.sliceAsBytes(x));
     const wp = try rig.input(std.mem.sliceAsBytes(w));
     const y = try rig.input(std.mem.sliceAsBytes(&t));
+    const phase: u64 = if (case == .yarn) 0 else try rig.input(std.mem.sliceAsBytes(try phaseWords(a, case, pos0 + rows * step + 1, t)));
     const out = try rig.output(rows * heads * hd * 2);
     var args: cuda.Args = .{};
-    inline for (.{ xp, wp, out, @as(c_int, @intCast(heads)), @as(c_int, @intCast(stride)), @as(c_int, @intCast(in_head)), @as(c_longlong, @intCast(pos0)), @as(c_int, @intCast(step)), @as(f32, 1e-6), @as(f32, 10000000), y }) |v| args.add(v);
+    inline for (mtpArgs(xp, wp, out, heads, stride, in_head, pos0, step, y, phase)) |v| args.add(v);
     try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(rows * heads) }, .block = .{ .x = 32 } }, s, &args);
     try s.synchronize();
     const got = std.mem.bytesAsSlice(u16, try a.dupe(u8, try rig.outputBytes()));
-    try tc.expect(try rig.intact() and !rig.overlap(), "tf_q36m_norm_rope YaRN broke a guard", .{});
+    try tc.expect(try rig.intact() and !rig.overlap(), "tf_q36m_norm_rope {t} broke a guard", .{case});
     var worst: f64 = 0;
+    var misses: usize = 0;
     for (0..rows) |r| for (0..heads) |h| {
         const row = x[r * stride + h * in_head ..][0..hd];
         var ss: f64 = 0;
@@ -215,16 +248,24 @@ fn mtp(gpu: tc.Gpu, s: cuda.Stream, f: cuda.Function, query: bool, pos0: usize, 
             if (d < 64) {
                 const pa = n[d % 32];
                 const pb = n[d % 32 + 32];
-                want = yarnRope(pa, pb, d, pos, t);
+                want = if (case == .yarn) yarnRope(pa, pb, d, pos, t) else exactRope(pa, pb, d, pos0 + r * step, t);
                 // a normed value whose fp32 and float64 norms round to neighbouring bf16 values: a full spacing each
                 want.bound += (@abs(pa) + @abs(pb)) * 2 * c.unit(.bf16) * t[0] + 64 * c.unit(.f32) * (@abs(pa) + @abs(pb)) * t[0];
             } else want = .{ .want = exact[d], .bound = (2 * c.unit(.bf16) + 64 * c.unit(.f32)) * @abs(exact[d]) + 0x1p-126 };
             const g = c.fromBf16(got[(r * heads + h) * hd + d]);
-            try tc.expect(std.math.isFinite(g) and @abs(g - want.want) <= want.bound, "tf_q36m_norm_rope YaRN {s} at {d} step {d}: row {d} head {d} dim {d}: {d} vs {d}", .{ if (query) "q" else "k", pos0, step, r, h, d, g, want.want });
+            const meets = std.math.isFinite(g) and @abs(g - want.want) <= want.bound;
+            if (case == .yarn or case == .exact) {
+                try tc.expect(meets, "tf_q36m_norm_rope {t} {s} at {d} step {d}: row {d} head {d} dim {d}: {d} vs {d}", .{ case, if (query) "q" else "k", pos0, step, r, h, d, g, want.want });
+            } else misses += @intFromBool(!meets);
             worst = @max(worst, @abs(g - want.want) / want.bound);
         }
     };
-    std.debug.print("PASS tf_q36m_norm_rope YaRN {s}: rows from {d}, step {d}, against float64 (worst {d:.3} of the bound)\n", .{ if (query) "q" else "k", pos0, step, worst });
+    if (case != .yarn and case != .exact) {
+        try tc.expect(misses > 0, "tf_q36m_norm_rope control {t} {s} at {d} met the exact reference", .{ case, if (query) "q" else "k", pos0 });
+        std.debug.print("CONTROL tf_q36m_norm_rope {t} {s}: {d} outputs miss the exact reference, as planted\n", .{ case, if (query) "q" else "k", misses });
+        return;
+    }
+    std.debug.print("PASS tf_q36m_norm_rope {t} {s}: rows from {d}, step {d}, against float64 (worst {d:.3} of the bound)\n", .{ case, if (query) "q" else "k", pos0, step, worst });
 }
 
 /// Every YaRN case: the target's rope on bf16 and e4m3 caches, text and image rows, and the MTP layer's.
@@ -242,5 +283,6 @@ pub fn run(gpu: tc.Gpu) !void {
         try target(gpu, s, try kv8.function("tf_q35_rope8"), true, image);
     }
     const norm_rope = try mtp_mod.function("tf_q36m_norm_rope");
-    for ([_]bool{ true, false }) |query| for ([_][2]usize{ .{ 262144, 0 }, .{ 262144, 1 }, .{ 1048573, 1 }, .{ 1048575, 0 } }) |p| try mtp(gpu, s, norm_rope, query, p[0], p[1]);
+    for ([_]bool{ true, false }) |query| for ([_][2]usize{ .{ 262144, 0 }, .{ 262144, 1 }, .{ 1048573, 1 }, .{ 1048575, 0 } }) |p| try mtp(gpu, s, norm_rope, query, p[0], p[1], .yarn);
+    for ([_]bool{ true, false }) |query| for ([_]Phase{ .exact, .shifted, .wide }) |case| try mtp(gpu, s, norm_rope, query, 262143, 1, case);
 }

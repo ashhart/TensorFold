@@ -501,7 +501,7 @@ pub const Mtp = struct {
             .ldy2 = kv_dim_u32,
         });
         e.barrier();
-        var prep: attn.Preprocess = .{ .qg = m.ref(.qg), .mixed = m.ref(.k), .key_row_stride = kv_dim_u32, .q_gain = wts.ref(w.q_norm), .k_gain = wts.ref(w.k_norm), .norm_q = m.ref(.norm_q), .norm_k = m.ref(.norm_k), .query = m.ref(.query), .rotated_key = m.ref(.rot_k), .positions = pos_ref, .rows = rows, .eps = cfg.eps, .theta = cfg.rope_theta, .geometry = m.geometry, .shift = true, .rope = cfg.rope };
+        var prep: attn.Preprocess = .{ .qg = m.ref(.qg), .mixed = m.ref(.k), .key_row_stride = kv_dim_u32, .q_gain = wts.ref(w.q_norm), .k_gain = wts.ref(w.k_norm), .norm_q = m.ref(.norm_q), .norm_k = m.ref(.norm_k), .query = m.ref(.query), .rotated_key = m.ref(.rot_k), .positions = pos_ref, .rows = rows, .eps = cfg.eps, .theta = cfg.rope_theta, .geometry = m.geometry, .shift = true, .rope = cfg.rope, .phase_words = if (try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false)) m.model.phase.buffer else null };
         if (keys_only) {
             prep.key = m.ref(.k);
             prep.value = m.ref(.v);

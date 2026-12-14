@@ -92,7 +92,7 @@ kernel void gemma_rms_looped(const device bfloat* x [[buffer(0)]], const device 
 
 // gilby's _EMIT's arithmetic: a head's raw values xv (lane + 32 i) normed (v unweighted), q and k roped at pos, in y.
 inline void gemma_norm_rope(int kind, uint lane, thread const float* xv, const device bfloat* QW, const device bfloat* KW,
-                            const device float* INVF, float pos, float eps, thread float* y) {
+                            const device float* INVF, uint pos, float eps, thread float* y) {
   constexpr int PER = DH / 32;
   float ss = 0.0f;
   for (int i = 0; i < PER; i++) ss = fma(xv[i], xv[i], ss);
@@ -105,8 +105,10 @@ inline void gemma_norm_rope(int kind, uint lane, thread const float* xv, const d
   const device bfloat* w = kind == 0 ? QW : KW;
   for (int i = 0; i < PER; i++) y[i] = float(bfloat(float(w[int(lane) + 32 * i]) * float(bfloat(xv[i] * inv))));
   for (int i = 0; i < PER / 2; i++) {
-    const float theta = pos * INVF[int(lane) + 32 * i];
-    const float c = metal::fast::cos(theta), s = metal::fast::sin(theta);
+    const float theta = float(pos) * INVF[int(lane) + 32 * i];
+    const bool exact = as_type<uint>(INVF[0]) == 0xffc0de01u;
+    const ulong pa = DH / 2 + ulong(pos) * DH + 2ul * (int(lane) + 32 * i);
+    const float c = exact ? INVF[pa] : metal::fast::cos(theta), s = exact ? INVF[pa + 1ul] : metal::fast::sin(theta);
     const float x1 = y[i], x2 = y[i + PER / 2];
     y[i] = x1 * c - x2 * s;
     y[i + PER / 2] = x1 * s + x2 * c;
@@ -130,7 +132,7 @@ inline void gemma_emit(int kind, int head, int r, int R, uint lane, thread float
   const size_t at = cm.y ? (size_t(head) * cm.y + (cm.x ? POS[r] % cm.x : POS[r])) * DH : 0;
   constexpr int PER = DH / 32;
   float y[PER];
-  gemma_norm_rope(kind, lane, xv, QW, KW, INVF, float(POS[r]), eps, y);
+  gemma_norm_rope(kind, lane, xv, QW, KW, INVF, uint(POS[r]), eps, y);
   if (kind == 0) {
     for (int i = 0; i < PER; i++) Q[(r * NQ + head) * DH + int(lane) + 32 * i] = bfloat(y[i]);
     return;
@@ -192,12 +194,12 @@ kernel void gemma_attention_partial(const device bfloat* Q [[buffer(0)]], const 
     float xv[DPL], y[DPL];
     if (sgi < G) {
       gemma_head_raw(QKV, r, h * G + sgi, lane, xv);
-      gemma_norm_rope(0, lane, xv, QW, KW, INVF, float(POS[r]), eps, y);
+      gemma_norm_rope(0, lane, xv, QW, KW, INVF, uint(POS[r]), eps, y);
       for (int i = 0; i < DPL; i++) qs[sgi][int(lane) + 32 * i] = bfloat(y[i]);
     } else if (sgi < G + 2 && int(tg.x) + 1 == NCH) {
       const int kind = sgi - G + 1;
       gemma_head_raw(QKV, r, NQ + (kind - 1) * NK + h, lane, xv);
-      gemma_norm_rope(kind, lane, xv, QW, KW, INVF, float(POS[r]), eps, y);
+      gemma_norm_rope(kind, lane, xv, QW, KW, INVF, uint(POS[r]), eps, y);
       device bfloat* cache = (kind == 1 ? KC : VC) + (size_t(h) * CAP + (RING ? POS[r] % RING : POS[r])) * DH;
       for (int i = 0; i < DPL; i++) cache[int(lane) + 32 * i] = bfloat(y[i]);
     }

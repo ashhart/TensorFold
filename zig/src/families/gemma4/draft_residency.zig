@@ -3,6 +3,7 @@ const mtl = @import("metal");
 
 fn buffers(d: anytype, hook: mtl.ResidencySet.Follow, joining: bool) void {
     mtl.resident.fields.apply(d, hook, joining);
+    if (@hasField(@TypeOf(d.*), "ops")) if (d.ops.phase.buffer) |x| mtl.resident.fields.one(x, hook, joining);
     for (d.w.owned.items) |b| mtl.resident.fields.one(b, hook, joining);
     if (@hasField(@TypeOf(d.*), "attention")) mtl.resident.fields.apply(&d.attention, hook, joining);
     var it = d.lanes.valueIterator();

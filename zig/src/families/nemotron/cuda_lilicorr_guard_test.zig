@@ -165,6 +165,8 @@ test "the absorb chunk cap keeps every gathered row at staging_rows (owner ask-5
     e.k.norms.tail_fns = .{ g.fake(&driver, 0x9100), g.fake(&driver, 0x9108) };
 
     var d: lc.Draft = undefined;
+
+    d.phase = .{};
     d.e = &e;
     d.c = .{
         .hidden = 128,
@@ -400,6 +402,8 @@ test "the absorb keep never underflows a narrow ring and the trim keeps the list
     e.k.norms.tail_fns = .{ g.fake(&driver, 0x9100), g.fake(&driver, 0x9108) };
 
     var d: lc.Draft = undefined;
+
+    d.phase = .{};
     d.e = &e;
     d.c = .{
         .hidden = 128,

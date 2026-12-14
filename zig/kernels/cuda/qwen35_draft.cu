@@ -100,7 +100,7 @@ extern "C" __global__ void tf_q35d_dyn_conv(const __nv_bfloat16* __restrict__ X,
 // Per-head RMSNorm then rotate-half RoPE at position pos0 + row; OUT packed (rows, heads, HD), grid (rows * heads).
 extern "C" __global__ void __launch_bounds__(32) tf_q35d_norm_rope(const __nv_bfloat16* __restrict__ X, const __nv_bfloat16* __restrict__ W,
                                                                       __nv_bfloat16* __restrict__ OUT, int heads, int stride, long long pos0,
-                                                                      float eps, float theta) {
+                                                                      float eps, float theta, const float* phase_words) {
     const int head = blockIdx.x % heads;
     const size_t m = blockIdx.x / heads;
     const int t = threadIdx.x;
@@ -124,9 +124,14 @@ extern "C" __global__ void __launch_bounds__(32) tf_q35d_norm_rope(const __nv_bf
         const int d = 4 * t + i;
         const float partner = __shfl_xor_sync(0xffffffffu, n[i], 16);
         const int j = d < HD / 2 ? d : d - HD / 2;
-        const float angle = pos * powf(theta, -(float)j / (float)(HD / 2));
         float sn, cs;
-        sincosf(angle, &sn, &cs);
+        if (phase_words) {
+            const size_t phase_at = (size_t)(pos0 + (long long)m) * HD + 2 * j;
+            cs = phase_words[phase_at]; sn = phase_words[phase_at + 1];
+        } else {
+            const float angle = pos * powf(theta, -(float)j / (float)(HD / 2));
+            sincosf(angle, &sn, &cs);
+        }
         out[d] = __float2bfloat16_rn(d < HD / 2 ? n[i] * cs - partner * sn : n[i] * cs + partner * sn);
     }
 }

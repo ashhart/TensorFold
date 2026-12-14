@@ -75,35 +75,40 @@ fn initMtpFixture(dev: mtl.Device, q: mtl.Queue, cfg: Config, embed_buf: mtl.Buf
     };
 }
 
-test "residency owner Qwen27 MTP: staging and every scratch plane join and leave the same set" {
-    var record: mtl.Record = .{ .gpa = a };
-    defer record.deinit();
-    {
-        var buffers: [5]mtl.Buffer = undefined;
-        var made: usize = 0;
-        defer for (buffers[0..made]) |b| b.deinit();
-        for (&buffers, 0..) |*b, i| {
-            b.* = try record.device().buffer(64 * (i + 1), mtl.ResourceOptions.shared);
-            made += 1;
+test "residency owner Qwen27 MTP: staging, scratch and borrowed phase table join and leave the same set" {
+    for ([_]bool{ false, true }) |exact| {
+        var record: mtl.Record = .{ .gpa = a };
+        defer record.deinit();
+        {
+            var buffers: [6]mtl.Buffer = undefined;
+            const count: usize = if (exact) 6 else 5;
+            var made: usize = 0;
+            defer for (buffers[0..made]) |b| b.deinit();
+            for (buffers[0..count], 0..) |*b, i| {
+                b.* = try record.device().buffer(64 * (i + 1), mtl.ResourceOptions.shared);
+                made += 1;
+            }
+            var target = .{ .phase = .{ .buffer = if (exact) @as(?mtl.Buffer, buffers[5]) else null } };
+            var back = .{ .runner = .{ .model = &target } };
+            var head = .{ .back = &back, .stage = buffers[0], .index = buffers[1], .scratch = .{
+                .planes = buffers[2],
+                .rows = buffers[3],
+                .logits = buffers[4],
+            } };
+            var list: std.ArrayList(mtl.Buffer) = .empty;
+            defer list.deinit(a);
+            try residency.appendMtp(&head, a, &list);
+            try std.testing.expectEqualSlices(mtl.Buffer, buffers[0..count], list.items);
+            var owner = (try mtl.resident.Resident.hold(a, std.testing.io, record.device(), record.queue(), list.items, "qwen27")).?;
+            defer owner.deinit();
+            residency.mtpBuffers(&head, owner.follow(), true);
+            defer residency.mtpBuffers(&head, owner.follow(), false);
+            try std.testing.expectEqual(@as(u32, if (exact) 7 else 6), owner.held.members.count());
+            try std.testing.expectEqual(@as(u64, if (exact) 1408 else 1024), owner.held.bytes);
+            try record.check();
         }
-        var head = .{ .stage = buffers[0], .index = buffers[1], .scratch = .{
-            .planes = buffers[2],
-            .rows = buffers[3],
-            .logits = buffers[4],
-        } };
-        var list: std.ArrayList(mtl.Buffer) = .empty;
-        defer list.deinit(a);
-        try residency.appendMtp(&head, a, &list);
-        try std.testing.expectEqualSlices(mtl.Buffer, &buffers, list.items);
-        var owner = (try mtl.resident.Resident.hold(a, std.testing.io, record.device(), record.queue(), list.items, "qwen27")).?;
-        defer owner.deinit();
-        residency.mtpBuffers(&head, owner.follow(), true);
-        defer residency.mtpBuffers(&head, owner.follow(), false);
-        try std.testing.expectEqual(@as(u32, 6), owner.held.members.count());
-        try std.testing.expectEqual(@as(u64, 1024), owner.held.bytes);
-        try record.check();
+        try record.allFreed();
     }
-    try record.allFreed();
 }
 
 test "residency owner Qwen27 MTP: failed initFromWeights leaves caller weights owned once and frees internal buffers" {

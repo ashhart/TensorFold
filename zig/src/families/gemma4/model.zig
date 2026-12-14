@@ -149,10 +149,18 @@ pub const Model = struct {
             };
         }
         pub fn buffer(m: *Model, global: bool) !mtl.Buffer {
-            return m.device.buffer((if (global) @as(usize, cfg.global_dim) else cfg.sliding_dim) / 2 * 4, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
+            const half = (if (global) @as(usize, cfg.global_dim) else cfg.sliding_dim) / 2;
+            const count = if (try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false)) half + (m.config.context + 512) * half * 2 else half;
+            return m.device.buffer(count * 4, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
         }
         pub fn inverse(m: *Model, global: bool, buf: mtl.Buffer) !void {
             try kernels.inverseFrequencies(&m.kernels, m.queue, m.device, global, buf.slice(f32, (if (global) @as(usize, cfg.global_dim) else cfg.sliding_dim) / 2));
+            if (try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false)) {
+                const half = (if (global) @as(usize, cfg.global_dim) else cfg.sliding_dim) / 2;
+                const words = try @import("rope_freq").phase.tagged(m.gpa, m.config.context + 512, buf.slice(f32, half));
+                defer m.gpa.free(words);
+                @memcpy(buf.slice(f32, words.len), words);
+            }
         }
     };
 

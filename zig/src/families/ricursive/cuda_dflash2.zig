@@ -165,6 +165,7 @@ pub const Drafter = struct {
     made: usize = 0,
     streams: usize = 0, // the blocks the scratch holds
     scratch: DeviceBuffer,
+    phase: @import("rope_freq").phase.device.CudaTable(cuda) = .{},
     b: Bufs = .{},
     host: Host = .{},
     pieces: std.ArrayList(Piece) = .empty,
@@ -221,6 +222,8 @@ pub const Drafter = struct {
             d.layer_at[l] = at;
             at += @as(usize, c.ring(l)) * c.kv_heads * head_dim * 2 * 2;
         }
+        d.phase = try @TypeOf(d.phase).initTagged(gpa, m.d, m.context + c.block, 128, c.theta, try @import("sys").environment.read(bool, "TF_DRAFT_ROPE_EXACT", false));
+        errdefer d.phase.deinit();
         d.gk = try dk.Kernels.load(m.d);
         errdefer d.gk.unload();
         d.ak = try da.Kernels.load(m.d);
@@ -247,6 +250,7 @@ pub const Drafter = struct {
 
     pub fn deinit(d: *Drafter) void {
         d.freeRun();
+        d.phase.deinit();
         d.ak.unload();
         d.gk.unload();
         d.w.deinit();
@@ -264,6 +268,7 @@ pub const Drafter = struct {
             _ = place(&d.c, d.c.vocab, d.clusters, streams, next.ptr, &b);
             const inv = dk.inverseFrequencies(d.c.theta);
             try cuda.copy_source.enqueue(d.m.d, b.inv, std.mem.sliceAsBytes(&inv), d.m.s);
+            if (d.phase.ptr() != 0) b.inv = d.phase.ptr();
             var h: Host = .{};
             errdefer h.free(d.gpa);
             const r = streams * d.c.block;
@@ -510,7 +515,6 @@ pub const Drafter = struct {
             l.held_len = it.depth;
         }
     }
-
     /// The kernels' first launch, then a block timed on a free lane for the depth rule's price, as dflash2.zig's warm.
     fn warm(d: *Drafter) !void {
         const l = d.pool.items[0];
@@ -528,7 +532,6 @@ pub const Drafter = struct {
         try d.m.s.synchronize();
         d.step_ms = ms / @as(f64, @floatFromInt(d.c.block - 1));
     }
-
     /// Verify windows of 1 to 16 rows timed on slot 0 before any stream (Qwen's sweep): median of 3, slot 0 reset.
     pub fn timeWindows(d: *Drafter) !void {
         if (d.lanes.count() != 0) return error.WindowsAfterStreams;
@@ -553,22 +556,17 @@ pub const Drafter = struct {
         std.log.info("Ripple DFlash2 on CUDA: windows of 1 and 16 rows in {d:.2} and {d:.2} ms, a draft {d:.3} ms ({d} streams a batch)", .{ d.costs[0].ms, d.costs[windows - 1].ms, d.step_ms, d.streams });
     }
 };
-
 pub fn now(io: std.Io) i96 {
     return std.Io.Clock.awake.now(io).toNanoseconds();
 }
-
 pub fn msSince(io: std.Io, t0: i96) f64 {
     return @as(f64, @floatFromInt(now(io) - t0)) / 1e6;
 }
-
 const testing = std.testing;
-
 fn release() !Config {
     const target = try cfg.parse(testing.allocator, @embedFile("fixtures/config.json"));
     return spec.parse(testing.allocator, @embedFile("fixtures/dflash2_config.json"), &target);
 }
-
 test "ricursive dflash2 cuda: the release's rings, a stream's bytes and the scratch at 1 and 8 streams" {
     const c = try release();
     try gate(&c);
@@ -585,7 +583,6 @@ test "ricursive dflash2 cuda: the release's rings, a stream's bytes and the scra
     try testing.expectEqual(dw.deviceBytes(c) + runBytes(&c, target, true, 8), openBytes(&c, target, true, 8));
     try testing.expectEqual(eight + 8 * streamBytes(&c, target), runBytes(&c, target, true, 8));
 }
-
 test "ricursive dflash2 cuda: the scratch's regions do not overlap and sit on 256-byte boundaries" {
     const c = try release();
     var b: Bufs = .{};

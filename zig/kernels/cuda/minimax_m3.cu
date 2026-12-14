@@ -68,7 +68,7 @@ extern "C" __global__ void tf_mm3_prep(const Rows XQ, const Rows XK, const Rows 
                                        const bf16* __restrict__ kw, const bf16* __restrict__ iqw,
                                        const bf16* __restrict__ ikw, bf16* __restrict__ Q, bf16* __restrict__ IQ,
                                        bf16* __restrict__ KC, bf16* __restrict__ VC, bf16* __restrict__ IK, int rows,
-                                       int pos, int hq, int hk, int hi, int rotary, float eps, float theta) {
+                                       int pos, int hq, int hk, int hi, int rotary, float eps, float theta, const float* phase_words) {
   constexpr int D = 128;
   const int unit = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
   const int lane = threadIdx.x & 31;
@@ -129,7 +129,9 @@ extern "C" __global__ void tf_mm3_prep(const Rows XQ, const Rows XK, const Rows 
     // theta^(2i/rotary) rounded once to fp32 (Metal's precise::pow, torch's float power), then its reciprocal
     const float freq = 1.0f / (float)pow((double)theta, (double)((float)(2 * i) / (float)rotary));
     const float angle = position * freq;
-    const float c = bf(cosf(angle)), s = bf(sinf(angle));
+    const size_t pa = (size_t)(pos + row) * rotary + 2 * i;
+    const float c = bf(phase_words ? phase_words[pa] : cosf(angle));
+    const float s = bf(phase_words ? phase_words[pa + 1] : sinf(angle));
     const float rot = d < half_r ? -nrm[d + half_r] : nrm[d - half_r];
     out[j] = bf(bf(nrm[d] * c) + bf(rot * s));
   }

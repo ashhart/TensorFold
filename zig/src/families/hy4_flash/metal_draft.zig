@@ -116,6 +116,7 @@ pub const Block = struct {
     target_index: u32,
     heads: u32,
     rope: rope.Parameters,
+    phase: ?mtl.Buffer = null,
     norm: mtl.Buffer,
     q_low: Linear,
     q_norm: mtl.Buffer,
@@ -136,11 +137,14 @@ pub const Block = struct {
         defer weights_.deinit(b.a);
         const t = host.config.value.text_config;
         const heads = weights_.heads.count;
+        const rotary = try t.rotary(t.layer_types[weights_.target_kv]);
+        const phase = try @import("draft_phase.zig").upload(b, t.max_position_embeddings, rotary.frequencies);
         return .{
             .target_kv = weights_.target_kv,
             .target_index = weights_.target_index,
             .heads = heads,
-            .rope = try t.rotary(t.layer_types[weights_.target_kv]),
+            .rope = rotary,
+            .phase = phase,
             .norm = try b.upload(weights_.input_norm.bytes),
             .q_low = try Linear.upload(b, weights_.query_low),
             .q_norm = try b.upload(weights_.query_norm.bytes),
@@ -316,6 +320,7 @@ pub const Draft = struct {
             .value_logits = v.value_logits,
             .positions = cache.positions,
             .rotary_table = v.rotary,
+            .phase_words = if (w.phase) |p| .{ .buffer = p } else null,
             .values = v.values,
             .kv = .{ .projection = v.kv, .gain = reference(w.kv_norm), .write_slots = cache.write_slots, .capacity = cache.capacity, .epsilon = self.epsilon },
             .attention = .{

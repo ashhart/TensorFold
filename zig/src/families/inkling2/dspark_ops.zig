@@ -33,6 +33,7 @@ pub const QkArgs = extern struct {
     pos0: i32,
     eps: f32,
     theta: f32,
+    phase_words: u64 = 0,
 };
 
 /// dspark.cu's AttnArgs, field for field.
@@ -399,7 +400,7 @@ pub fn miniHidden(k: *const Kernels, s: cuda.Stream, y: u64, stride: usize, late
 }
 
 test "dspark ops: argument structs keep dspark.cu's layouts; chunks by absolute position" {
-    try std.testing.expectEqual(@as(usize, 6 * 8 + 8 + 4 * 4 + 2 * 4), @sizeOf(QkArgs));
+    try std.testing.expectEqual(@as(usize, 7 * 8 + 8 + 4 * 4 + 2 * 4), @sizeOf(QkArgs));
     try std.testing.expectEqual(@as(usize, 5 * 8 + 8 * 4), @sizeOf(AttnArgs));
     try std.testing.expectEqual(@as(usize, 1), chunks(0, 1023));
     try std.testing.expectEqual(@as(usize, 2), chunks(1000, 1030));
