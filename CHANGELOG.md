@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add opt-in CUDA device-resident token feedback and 2-slot decode input ring scaffolding (`TF_X_DECODE_FEEDBACK`, default off, strict refusal while unwired).
+
 - Server: a tensor a pack or a checkpoint index does not hold, a projection with no scales and an MTP block with no base tensor are named in the log where the load fails with `MissingTensor`, instead of failing without saying which tensor. DeepSeek-V4.1's plan and projections and Living Weights' shard reads report them; the messages are unchanged.
 ## 1.4.3
 
