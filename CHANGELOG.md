@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add `tensorfold tune --run` bit-exact-gated search driver and sealed per-device recipe loader (`--no-recipe` / `TF_TUNE_RECIPE=0`, `TF_TUNE_RECIPE_DIR`).
+
 qwen4(metal): add opt-in chunk-invariant prefill mode (TF_QWEN4_PREFILL_INVARIANT, default off)
 
 - inkling2 cuda: DFlash2 prices lone depths from a timed one-slot verify; shared rounds charge a fixed block's real hold (#7866). Thanks to @jschmied.
