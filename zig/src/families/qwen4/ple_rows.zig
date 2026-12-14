@@ -3,6 +3,41 @@ const std = @import("std");
 const ngram = @import("hybrid_ngram");
 const mapped = @import("core").safetensors.mapped_rows;
 
+/// `tokens`' PLE rows after `history` into `embedding` rows from `offset`, staged through `o`'s backend when it can.
+pub fn gather(o: anytype, w: anytype, history: []const u32, tokens: []const u32, embedding: anytype, offset: usize) !void {
+    const c = o.model.c;
+    const heads = (c.ngram - 1) * c.ngram_heads;
+    const width = c.ple_dim / heads;
+    const ahead = @hasField(@TypeOf(o.gpu.*), "ple_readahead") and o.gpu.ple_readahead;
+    const at = embedding.offset + offset * c.ple_dim * 2;
+    if (comptime @hasDecl(@TypeOf(o.scratch.backend.*), "beginStage")) {
+        var window: Window = .{};
+        defer window.deinit(o.host);
+        const ids_all = try window.select(o.host, w.policy, @intCast(c.ple_eos), history, tokens);
+        if (ahead) adviseIds(o.host, o.model.weights, w.table, ids_all, width, o.problem, .{}) catch {};
+        const count = try std.math.mul(usize, tokens.len, c.ple_dim);
+        const staged = try o.scratch.backend.beginStage(count * 2);
+        errdefer o.scratch.backend.release(staged);
+        const dst: [*]u16 = @ptrCast(@alignCast(staged.contents()));
+        try o.model.weights.lookupPleBatch(w.table, ids_all, tokens.len, heads, width, dst[0..count], o.problem);
+        return o.scratch.backend.commitStage(embedding.buffer, at, staged, count * 2);
+    }
+    const segment = try o.host.alloc(u16, try std.math.mul(usize, tokens.len, c.ple_dim));
+    defer o.host.free(segment);
+    const sink: Rows = .{ .segment = segment, .dim = c.ple_dim, .width = width };
+    try stage(o.host, o.model.weights, w.table, w.policy, @intCast(c.ple_eos), history, tokens, width, o.problem, sink, if (ahead) .{} else null);
+    try o.scratch.backend.write(embedding.buffer, at, std.mem.sliceAsBytes(segment));
+}
+
+const Rows = struct {
+    segment: []u16,
+    dim: usize,
+    width: usize,
+    pub fn put(s: Rows, r: usize, j: usize, row: []const u16) !void {
+        @memcpy(s.segment[r * s.dim + j * s.width ..][0..s.width], row);
+    }
+};
+
 /// Every row `tokens` read after `history` to `sink.put(token, head, row)`; `advise` first advises all their pages.
 pub fn stage(a: std.mem.Allocator, weights: anytype, table: []const u8, policy: ngram.View, eos: u32, history: []const u32, tokens: []const u32, width: usize, problem: anytype, sink: anytype, advise: ?mapped.Advise) !void {
     const heads = (policy.ngram - 1) * policy.heads_per_ngram;

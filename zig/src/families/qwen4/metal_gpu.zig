@@ -581,18 +581,10 @@ pub fn Gpu(comptime M: type) type {
             }, state.layout.state_bytes, g.last_state_only);
         }
         pub fn loop4hcWorkspaceEntry(g: *Self, w: *const LoopWeights, p_idx: usize, base: Tensor, prevs: []const Tensor, tilde: Tensor, cat: Tensor, base_rms: Tensor, mid: Tensor, out: Tensor) !void {
-            const k = if (g.loop4hc) |*v| v else return error.Qwen4Loop4HcMissing;
-            if (prevs.len == 0 or prevs.len > 3) return error.Qwen4Loop4HcShape;
-            var pv: [3]Loop4Hc.View = undefined;
-            for (prevs, 0..) |t, i| pv[i] = try view(Loop4Hc.View, t);
-            try k.encodeWorkspaceEntry(try g.encoder(), w.adapter, base.rows, w.buffer, w.layout, p_idx, try view(Loop4Hc.View, base), pv[0..prevs.len], .{ .tilde = try view(Loop4Hc.View, tilde), .cat = try view(Loop4Hc.View, cat), .base_rms = try view(Loop4Hc.View, base_rms), .mid = try view(Loop4Hc.View, mid) }, try view(Loop4Hc.View, out));
+            return @import("metal_gpu_loop4hc.zig").pass(Loop4Hc.View, g, w, null, p_idx, base, prevs, tilde, cat, base_rms, mid, out);
         }
         pub fn loop4hcCrossPassMixer(g: *Self, w: *const LoopWeights, mixer_idx: usize, p_idx: usize, base: Tensor, prevs: []const Tensor, tilde: Tensor, cat: Tensor, base_rms: Tensor, mid: Tensor, out: Tensor) !void {
-            const k = if (g.loop4hc) |*v| v else return error.Qwen4Loop4HcMissing;
-            if (prevs.len == 0 or prevs.len > 3) return error.Qwen4Loop4HcShape;
-            var pv: [3]Loop4Hc.View = undefined;
-            for (prevs, 0..) |t, i| pv[i] = try view(Loop4Hc.View, t);
-            try k.encodeCrossPassMixer(try g.encoder(), w.adapter, base.rows, w.buffer, w.layout, mixer_idx, p_idx, try view(Loop4Hc.View, base), pv[0..prevs.len], .{ .tilde = try view(Loop4Hc.View, tilde), .cat = try view(Loop4Hc.View, cat), .base_rms = try view(Loop4Hc.View, base_rms), .mid = try view(Loop4Hc.View, mid) }, try view(Loop4Hc.View, out));
+            return @import("metal_gpu_loop4hc.zig").pass(Loop4Hc.View, g, w, mixer_idx, p_idx, base, prevs, tilde, cat, base_rms, mid, out);
         }
         pub fn loop4hcCdHidden(g: *Self, final_s: Tensor, ref_s: Tensor, omega: f32, eps: f32, out: Tensor) !void {
             const k = if (g.loop4hc) |*v| v else return error.Qwen4Loop4HcMissing;
