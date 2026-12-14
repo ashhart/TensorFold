@@ -4,6 +4,26 @@ const std = @import("std");
 /// The score kernels a call can take.
 pub const Path = enum { fp32, small, tiles };
 
+/// Number of pooled blocks per workgroup for the plain and tree FP32 scorers.
+pub fn fp32Tile(arch: []const u8, kind: c_int, heads: c_int, dims: c_int, blocks: c_int) usize {
+    if (heads != 4 or dims != 128 or (kind != 1 and kind != 2)) return 8;
+    return if (std.mem.eql(u8, arch, "gfx1151") and blocks > 4096) 64 else 8;
+}
+
+test "Flash Next FP32 scores: only the gfx1151 four-head layout groups long key tiles" {
+    for ([_]c_int{ 1, 2 }) |kind| {
+        try std.testing.expectEqual(8, fp32Tile("gfx1151", kind, 4, 128, 4096));
+        try std.testing.expectEqual(64, fp32Tile("gfx1151", kind, 4, 128, 4097));
+        try std.testing.expectEqual(64, fp32Tile("gfx1151", kind, 4, 128, 66576));
+        try std.testing.expectEqual(8, fp32Tile("gfx1151", kind, 3, 128, 8192));
+        try std.testing.expectEqual(8, fp32Tile("gfx1151", kind, 4, 64, 8192));
+        for ([_][]const u8{ "gfx1030", "gfx1100", "gfx1150", "gfx1201", "gfx942" }) |arch| {
+            try std.testing.expectEqual(8, fp32Tile(arch, kind, 4, 128, 8192));
+        }
+    }
+    try std.testing.expectEqual(8, fp32Tile("gfx1151", 0, 4, 128, 8192));
+}
+
 /// A score call's facts the choice reads; addresses are the device pointers' values, 0 for none.
 pub const Call = struct {
     fuse: bool,

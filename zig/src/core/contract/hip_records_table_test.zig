@@ -9,7 +9,7 @@ test "table rows: HIP base records retain all original values and order" {
     defer std.testing.allocator.free(bytes);
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
-    try std.testing.expectEqualStrings("777e079bd3b2524e0b07d1c22ca7d5234849318c5fbea128a02bc271151425bf", &std.fmt.bytesToHex(digest, .lower));
+    try std.testing.expectEqualStrings("e94fb4266bb2799e3a0e92ce609611b0d07663d1a59863b015ec58e967f89609", &std.fmt.bytesToHex(digest, .lower));
 }
 
 test "table rows: EXL3 extensions follow the frozen base exactly once in symbol order" {

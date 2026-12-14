@@ -142,17 +142,21 @@ tf_fn_idx_scores_tree(const float* q, const void* pooled, const void* row_pooled
     const int lane = threadIdx.x & 31;
     const int b0 = blockIdx.x * kFnWaves, b = b0 + (threadIdx.x >> 5);
     const int r0 = blockIdx.y * 8, r1 = min(rows, r0 + 8);
+#if defined(__gfx1151__) && TF_WAVE == 32
+    if (heads == 4 && dims == 128 && (kind == 2 || kind == 1)) {
+        if (kind == 2)
+            fn_idx_scores128<2>(q, pooled, complete, scores, rows, blocks, stride, top,
+                                 row_pooled, pos0_ptr, ratio, extra_blocks);
+        else
+            fn_idx_scores128<1>(q, pooled, complete, scores, rows, blocks, stride, top,
+                                 row_pooled, pos0_ptr, ratio, extra_blocks);
+        return;
+    }
+#endif
     bool tile = false;
     if (b0 < blocks)
         for (int r = r0; r < r1; ++r) tile = tile || (complete[r] > top && b0 < complete[r]);
     if (!tile) return;
-#if defined(__gfx1151__) && TF_WAVE == 32
-    if (heads == 4 && dims == 128 && (kind == 2 || kind == 1)) {
-        fn_idx_scores128(q, pooled, complete, scores, kind, r0, r1, b0, blocks, stride, top,
-                         reinterpret_cast<float4*>(qs), row_pooled, pos0_ptr, ratio, extra_blocks);
-        return;
-    }
-#endif
     const int width = heads * dims;
     const bool staged = width <= kStage;
     if (staged)

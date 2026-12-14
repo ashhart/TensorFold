@@ -44,91 +44,107 @@ tf_fn_idx_pool(const void* raw, void* pooled, const float* scale, int kind, int 
 }
 
 #if defined(__gfx1151__) && TF_WAVE == 32
-// Match the generic lane's four unfused products and its xor butterfly, including the cross-row step.
+// Eight lanes per key. A lane owns the generic partial sums at d, d+8, d+16 and d+24.
 template <int Mask>
 __device__ __forceinline__ float fn_idx_xor(float x) {
     return __int_as_float(__builtin_amdgcn_mov_dpp(__float_as_int(x), 0x160 + Mask, 0xf, 0xf, false));
 }
 
-__device__ __forceinline__ float fn_idx_dot(float4 q, float4 k) {
-    float x = 0.f;
-    x += q.x * k.x;
-    x += q.y * k.y;
-    x += q.z * k.z;
-    x += q.w * k.w;
-    const int bits = __float_as_int(x);
-    x += __int_as_float(__builtin_amdgcn_permlanex16(bits, bits, 0x76543210u, 0xfedcba98u, false, false));
-    x += fn_idx_xor<8>(x);
+__device__ __forceinline__ float fn_idx_dot(const float4* q, const float4* k) {
+    float part[4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        float v = 0.f;
+        v += q[i].x * k[i].x;
+        v += q[i].y * k[i].y;
+        v += q[i].z * k[i].z;
+        v += q[i].w * k[i].w;
+        part[i] = v;
+    }
+    // Xor 16 then 8 in registers. Xor 4, 2 and 1 stay within the eight lanes, even on a partial tile.
+    float x = (part[0] + part[2]) + (part[1] + part[3]);
     x += fn_idx_xor<4>(x);
     x += fn_idx_xor<2>(x);
     x += fn_idx_xor<1>(x);
     return fmaxf(x, 0.f);
 }
 
-__device__ __forceinline__ float4 fn_idx_key(const void* keys, int kind, long long block, int lane) {
+template <int Kind>
+__device__ __forceinline__ float4 fn_idx_key(const void* keys, long long block, int lane) {
     const long long i = block * 128 + lane;
-    return make_float4(load(keys, kind, i), load(keys, kind, i + 32),
-                       load(keys, kind, i + 64), load(keys, kind, i + 96));
+    return make_float4(load(keys, Kind, i), load(keys, Kind, i + 32),
+                       load(keys, Kind, i + 64), load(keys, Kind, i + 96));
 }
 
-// Transpose ownership on fully live tiles: each wave supplies one key, then scores all eight keys for one row.
+// One query per wave. Keep its four heads across batches of eight keys and skip dead waves before loading either.
+template <int Kind>
 __device__ __forceinline__ void fn_idx_scores128(const float* q, const void* pooled, const int* complete, float* scores,
-                                                int kind, int r0, int r1, int b0, int blocks, long long stride, int top,
-                                                float4* shared, const void* row_pooled = nullptr,
-                                                const int* pos0 = nullptr, int ratio = 1, int extra = 0) {
-    int lo = min(blocks, complete[r0]);
-#pragma unroll
-    for (int i = 1; i < 8; ++i) {
-        if (r0 + i >= r1) break;
-        const int n = complete[r0 + i];
-        lo = min(lo, n);
+                                                int rows, int blocks, long long stride, int top,
+                                                const void* row_pooled = nullptr, const int* pos0 = nullptr,
+                                                int ratio = 1, int extra = 0) {
+    const int tid = threadIdx.x, lane = tid & 7, group = (tid & 31) >> 3;
+    const int tile = blocks <= 4096 ? 8 : 64;  // fp32Tile in flashnext_wmma.zig
+    int x = blockIdx.x, y = blockIdx.y;
+    if (rows == 64) {
+        // Visit all eight row groups of a key tile together while its keys are in cache.
+        const int id = y * gridDim.x + x;
+        y = id % 8;
+        x = id / 8;
     }
-    const int lane = threadIdx.x & 31, wave = tf::subwave_id(threadIdx.x);
+    // On short decode rows use two waves for the tile instead of leaving half the waves idle.
+    const int w = tf::subwave_id(tid);
+    const bool split = rows <= 4 && tile == 8;
+    const int r = y * 8 + (split ? w / 2 : w), b0 = x * tile + (split ? (w % 2) * 4 : 0);
+    if (r >= rows || b0 >= blocks) return;
+    const int n = complete[r];
+    if (n <= top || b0 >= n) return;
     const int base = pos0 ? pos0[0] / ratio : blocks;
-    const int b = b0 + wave, last = b0 + kFnWaves - 1;
-    // Keep one key per wave for single queries, partial tiles and the tree's per-row suffix.
-    if (r1 == r0 + 1 || lo <= top || last >= lo || last >= base) {
-        if (b >= blocks || (b >= base && b - base >= extra)) return;
-        for (int r = r0; r < r1; ++r) {
-            if (complete[r] <= top || b >= complete[r]) continue;
-            const long long slot = static_cast<long long>(r) * extra + (b - base);
-            const float4 key = b < base ? fn_idx_key(pooled, kind, b, lane)
-                                        : fn_idx_key(row_pooled, kind, slot, lane);
-            float total = 0.f;
+    const int count = min(split ? 4 : tile, min(blocks, n) - b0);
+    float4 query[4][4];
 #pragma unroll
-            for (int h = 0; h < 4; ++h) {
-                const float* p = q + static_cast<long long>(r) * 512 + h * 128 + lane;
-                total += fn_idx_dot(make_float4(p[0], p[32], p[64], p[96]), key);
-            }
-            if (lane == 0) scores[r * stride + b] = total / sqrtf(128.f);
+    for (int h = 0; h < 4; ++h) {
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const float* p = q + static_cast<long long>(r) * 512 + h * 128 + lane + i * 8;
+            query[h][i] = make_float4(p[0], p[32], p[64], p[96]);
         }
-        return;
     }
 
-    shared[threadIdx.x] = fn_idx_key(pooled, kind, b, lane);
-    __syncthreads();
-    const int r = r0 + wave;
-    if (r >= r1) return;
-    float4 keys[kFnWaves];
-    float query[4][4];
-#pragma unroll
-    for (int h = 0; h < 4; ++h) {
-        const float* p = q + static_cast<long long>(r) * 512 + h * 128 + lane;
-#pragma unroll
-        for (int d = 0; d < 4; ++d) query[h][d] = p[d * 32];
-    }
-#pragma unroll
-    for (int j = 0; j < kFnWaves; ++j) keys[j] = shared[j * 32 + lane];
-    float totals[kFnWaves] = {};
+    const int prefix = min(count, base - b0);
+    int j = 0;
 #pragma unroll 1
-    for (int h = 0; h < 4; ++h) {
-        const float4 v = make_float4(query[h][0], query[h][1], query[h][2], query[h][3]);
+    for (; j + 8 <= prefix; j += 8) {
+        const int b = b0 + j + group;
+        float4 a[4], z[4];
 #pragma unroll
-        for (int j = 0; j < kFnWaves; ++j) totals[j] += fn_idx_dot(v, keys[j]);
+        for (int i = 0; i < 4; ++i) {
+            a[i] = fn_idx_key<Kind>(pooled, b, lane + i * 8);
+            z[i] = fn_idx_key<Kind>(pooled, b + 4, lane + i * 8);
+        }
+        float first = 0.f, second = 0.f;
+#pragma unroll
+        for (int h = 0; h < 4; ++h) {
+            first += fn_idx_dot(query[h], a);
+            second += fn_idx_dot(query[h], z);
+        }
+        if (lane == 0) {
+            scores[r * stride + b] = first / sqrtf(128.f);
+            scores[r * stride + b + 4] = second / sqrtf(128.f);
+        }
     }
-    if (lane == 0) {
+    // The last shared keys and the tree's per-row suffix may straddle a batch.
+    for (j += group; j < count; j += 4) {
+        const int b = b0 + j;
+        if (b >= base && b - base >= extra) return;
+        const long long slot = b < base ? b : static_cast<long long>(r) * extra + (b - base);
+        float4 key[4];
 #pragma unroll
-        for (int j = 0; j < kFnWaves; ++j) scores[r * stride + b0 + j] = totals[j] / sqrtf(128.f);
+        for (int i = 0; i < 4; ++i)
+            key[i] = fn_idx_key<Kind>(b < base ? pooled : row_pooled, slot, lane + i * 8);
+        float total = 0.f;
+#pragma unroll
+        for (int h = 0; h < 4; ++h) total += fn_idx_dot(query[h], key);
+        if (lane == 0) scores[r * stride + b] = total / sqrtf(128.f);
     }
 }
 #endif
@@ -144,17 +160,19 @@ tf_fn_idx_scores(const float* q, const void* pooled, const int* complete, float*
     const int lane = threadIdx.x & 31;
     const int b0 = blockIdx.x * kFnWaves, b = b0 + (threadIdx.x >> 5);
     const int r0 = blockIdx.y * 8, r1 = min(rows, r0 + 8);
+#if defined(__gfx1151__) && TF_WAVE == 32
+    if (heads == 4 && dims == 128 && (kind == 2 || kind == 1)) {
+        if (kind == 2)
+            fn_idx_scores128<2>(q, pooled, complete, scores, rows, blocks, stride, top);
+        else
+            fn_idx_scores128<1>(q, pooled, complete, scores, rows, blocks, stride, top);
+        return;
+    }
+#endif
     bool tile = false;  // a graph launches over a bound of blocks: those no row scores read nothing
     if (b0 < blocks)
         for (int r = r0; r < r1; ++r) tile = tile || (complete[r] > top && b0 < complete[r]);
     if (!tile) return;
-#if defined(__gfx1151__) && TF_WAVE == 32
-    if (heads == 4 && dims == 128 && (kind == 2 || kind == 1)) {
-        fn_idx_scores128(q, pooled, complete, scores, kind, r0, r1, b0, blocks, stride, top,
-                         reinterpret_cast<float4*>(qs));
-        return;
-    }
-#endif
     const int width = heads * dims;
     const bool staged = width <= kStage;
     if (staged)
@@ -223,17 +241,27 @@ __device__ int fn_scan(int v, int* waves, int* total) {
     return x - v + (wave > 0 ? waves[wave - 1] : 0);
 }
 
-// Keys a select thread holds in registers (a row's blocks in contiguous runs): covers up to 65,536 blocks (256K).
+// Keys a select thread holds in registers: covers up to 65,536 blocks (256K).
 constexpr int kSelectHeld = 64;
+#if defined(__gfx1151__) && TF_WAVE == 32
+constexpr bool kStriped = true;
+#else
+constexpr bool kStriped = false;
+#endif
+constexpr int kHistograms = kStriped ? 8 : kSelectWaves;
 
-// Parallel 256-bin suffix scan over per-wave histograms `whist` to select the next radix byte of the top-k cut.
+__device__ __forceinline__ void fn_clear_stripes(int (*whist)[256], int t) {
+    for (int i = t; i < kHistograms * 256; i += kSelectThreads) whist[i / 256][i % 256] = 0;
+}
+
+// Parallel 256-bin suffix scan over histograms `whist` to select the next radix byte of the top-k cut.
 __device__ __forceinline__ void fn_suffix_cut(int (*whist)[256], int* hist, unsigned* cut_s, int* need_s,
                                               unsigned& prefix, int& need, int shift) {
     const int t = threadIdx.x, lane = t & 31, wave = t >> 5;
     int c = 0, x = 0;
     if (t < 256) {
 #pragma unroll 4
-        for (int w = 0; w < kSelectWaves; ++w) c += whist[w][255 - t];  // t's rank from the top bin down
+        for (int w = 0; w < kHistograms; ++w) c += whist[w][255 - t];  // t's rank from the top bin down
         x = c;
 #pragma unroll
         for (int off = 1; off < 32; off <<= 1) {
@@ -257,23 +285,63 @@ __device__ __forceinline__ void fn_suffix_cut(int (*whist)[256], int* hist, unsi
     need = *need_s;
 }
 
-// tf_fn_idx_select's held-key cut: per pass a wave histogram, suffix-scanned over 256 bins; same cut as serial.
+// tf_fn_idx_select's held-key cut: per pass a bank of histograms, suffix-scanned over 256 bins.
 __device__ __forceinline__ void fn_cut_held(const unsigned (&k)[kSelectHeld], int held, int top, int (*whist)[256],
                                             int* hist, unsigned* cut_s, int* need_s, unsigned& prefix, int& need) {
     const int t = threadIdx.x, lane = t & 31, wave = t >> 5;
+    const int bank = kStriped ? wave % kHistograms : wave;
     unsigned mask = 0;
     prefix = 0;
     need = top;
     for (int shift = 24; shift >= 0; shift -= 8) {
-        for (int i = lane; i < 256; i += 32) whist[wave][i] = 0;
+        if constexpr (kStriped) fn_clear_stripes(whist, t);
+        else for (int i = lane; i < 256; i += 32) whist[wave][i] = 0;
         __syncthreads();
+        // Skip empty groups of eight without dynamically indexing the register array.
+        constexpr int batch = kStriped ? 8 : kSelectHeld;
 #pragma unroll
-        for (int i = 0; i < kSelectHeld; ++i)
-            if (i < held && (k[i] & mask) == prefix) atomicAdd(&whist[wave][(k[i] >> shift) & 255u], 1);
+        for (int j = 0; j < kSelectHeld; j += batch) {
+            if (kStriped && j >= held) continue;
+#pragma unroll
+            for (int i = j; i < j + batch; ++i)
+                if (i < held && (k[i] & mask) == prefix) atomicAdd(&whist[bank][(k[i] >> shift) & 255u], 1);
+        }
         __syncthreads();
         fn_suffix_cut(whist, hist, cut_s, need_s, prefix, need, shift);
         mask |= 255u << shift;
     }
+}
+
+// A wave reads contiguous stripes. Each lane then owns two adjacent ballots in increasing block order.
+struct FnIdxHits {
+    unsigned long long above, equal;
+    int start;
+};
+
+__device__ __forceinline__ FnIdxHits fn_idx_hits(const unsigned (&k)[kSelectHeld], unsigned cut, int chunk, int nb) {
+    static_assert(kSelectHeld == 64);
+    const int lane = threadIdx.x & 31, wave = threadIdx.x >> 5;
+    const int base = wave * 32 * chunk;
+    FnIdxHits hits = {0, 0, base + lane * kSelectHeld};
+#pragma unroll
+    for (int j = 0; j < kSelectHeld; j += 8) {
+        if (j >= chunk) continue;
+#pragma unroll
+        for (int i = j; i < j + 8; ++i) {
+            const unsigned long long gt = tf::subwave_ballot(k[i] > cut);
+            const unsigned long long eq = tf::subwave_ballot(k[i] == cut);
+            if (lane == i / 2) {
+                hits.above |= gt << (32 * (i % 2));
+                hits.equal |= eq << (32 * (i % 2));
+            }
+        }
+    }
+    // Padded zeros must not count as ties, even when the cut itself is zero.
+    const int valid = max(0, min(nb, base + 32 * chunk) - hits.start);
+    const auto mask = valid >= 64 ? ~0ull : (1ull << valid) - 1;
+    hits.above &= mask;
+    hits.equal &= mask;
+    return hits;
 }
 
 // Block r: past top complete blocks, the top best (ties: lower id) in block order, then the tail; else keys < ends.
@@ -282,7 +350,7 @@ tf_fn_idx_select(const float* scores, long long stride, const int* complete, con
                  long long key_stride, int* count, int* sparse, int top, int ratio) {
     __shared__ int hist[256];
     __shared__ int waves[kSelectWaves];
-    __shared__ int whist[kSelectWaves][256];
+    __shared__ int whist[kHistograms][256];
     __shared__ unsigned cut_s;
     __shared__ int need_s;
     const int r = blockIdx.x, t = threadIdx.x, lane = t & 31, wave = t >> 5;
@@ -302,7 +370,17 @@ tf_fn_idx_select(const float* scores, long long stride, const int* complete, con
     unsigned k[kSelectHeld];
     const bool held = chunk <= kSelectHeld;
     const bool sc_aligned = (reinterpret_cast<unsigned long long>(sc) & 15ull) == 0;
-    if (held) {
+    if (held && kStriped) {
+        const int start = wave * 32 * chunk + lane;
+        const int active = max(0, min(chunk, (nb + 31 - start) / 32));
+#pragma unroll
+        for (int j = 0; j < kSelectHeld; j += 8) {
+            if (j >= chunk) continue;
+#pragma unroll
+            for (int i = j; i < j + 8; ++i) k[i] = i < active ? fn_order(sc[start + i * 32]) : 0u;
+        }
+        fn_cut_held(k, active, top, whist, hist, &cut_s, &need_s, prefix, need);
+    } else if (held) {
         const bool vec4_ok = sc_aligned && ((lo & 3) == 0);
 #pragma unroll
         for (int g = 0; g < kSelectHeld / 4; ++g) {
@@ -325,19 +403,21 @@ tf_fn_idx_select(const float* scores, long long stride, const int* complete, con
         unsigned mask = 0;
         const int nb4 = sc_aligned ? (nb & ~3) : 0;
         for (int shift = 24; shift >= 0; shift -= 8) {
-            for (int i = lane; i < 256; i += 32) whist[wave][i] = 0;
+            const int bank = kStriped ? wave % kHistograms : wave;
+            if constexpr (kStriped) fn_clear_stripes(whist, t);
+            else for (int i = lane; i < 256; i += 32) whist[wave][i] = 0;
             __syncthreads();
             for (int b = t * 4; b < nb4; b += kSelectThreads * 4) {
                 const float4 v = *reinterpret_cast<const float4*>(sc + b);
                 const unsigned k0 = fn_order(v.x), k1 = fn_order(v.y), k2 = fn_order(v.z), k3 = fn_order(v.w);
-                if ((k0 & mask) == prefix) atomicAdd(&whist[wave][(k0 >> shift) & 255u], 1);
-                if ((k1 & mask) == prefix) atomicAdd(&whist[wave][(k1 >> shift) & 255u], 1);
-                if ((k2 & mask) == prefix) atomicAdd(&whist[wave][(k2 >> shift) & 255u], 1);
-                if ((k3 & mask) == prefix) atomicAdd(&whist[wave][(k3 >> shift) & 255u], 1);
+                if ((k0 & mask) == prefix) atomicAdd(&whist[bank][(k0 >> shift) & 255u], 1);
+                if ((k1 & mask) == prefix) atomicAdd(&whist[bank][(k1 >> shift) & 255u], 1);
+                if ((k2 & mask) == prefix) atomicAdd(&whist[bank][(k2 >> shift) & 255u], 1);
+                if ((k3 & mask) == prefix) atomicAdd(&whist[bank][(k3 >> shift) & 255u], 1);
             }
             for (int b = nb4 + t; b < nb; b += kSelectThreads) {
                 const unsigned kb = fn_order(sc[b]);
-                if ((kb & mask) == prefix) atomicAdd(&whist[wave][(kb >> shift) & 255u], 1);
+                if ((kb & mask) == prefix) atomicAdd(&whist[bank][(kb >> shift) & 255u], 1);
             }
             __syncthreads();
             fn_suffix_cut(whist, hist, &cut_s, &need_s, prefix, need, shift);
@@ -345,7 +425,12 @@ tf_fn_idx_select(const float* scores, long long stride, const int* complete, con
         }
     }
     int above = 0, equal = 0;
-    if (held) {
+    FnIdxHits hits;
+    if (held && kStriped) {
+        hits = fn_idx_hits(k, prefix, chunk, nb);
+        above = __popcll(hits.above);
+        equal = __popcll(hits.equal);
+    } else if (held) {
 #pragma unroll
         for (int i = 0; i < kSelectHeld; ++i)
             if (lo + i < hi) { above += k[i] > prefix; equal += k[i] == prefix; }
@@ -361,7 +446,24 @@ tf_fn_idx_select(const float* scores, long long stride, const int* complete, con
     int pe = fn_scan(equal, waves, &equal_total);
     int out = pa + min(pe, need);
     int* row = keys + r * key_stride;
-    if (held) {
+    if (held && kStriped) {
+        // Keep only the lowest tied ids still needed, then consume both sets in block order.
+        if (pe + equal <= need) {
+            hits.above |= hits.equal;
+        } else {
+            while (hits.equal && pe < need) {
+                hits.above |= hits.equal & -hits.equal;
+                hits.equal &= hits.equal - 1;
+                ++pe;
+            }
+        }
+        while (hits.above) {
+            const int b = hits.start + __ffsll(hits.above) - 1;
+            for (int j = 0; j < ratio; ++j) row[out * ratio + j] = b * ratio + j;
+            ++out;
+            hits.above &= hits.above - 1;
+        }
+    } else if (held) {
 #pragma unroll
         for (int i = 0; i < kSelectHeld; ++i) {
             if (lo + i >= hi) break;
