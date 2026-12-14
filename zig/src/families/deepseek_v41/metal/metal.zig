@@ -81,6 +81,7 @@ test {
     _ = pool;
     _ = pool_bufs;
     _ = model_weights;
+    _ = serve;
 }
 
 test {

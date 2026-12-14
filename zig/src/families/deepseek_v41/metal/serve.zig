@@ -41,6 +41,23 @@ pub const Images = struct { io: std.Io, tokens: u32 = 4096, count: u32 = 4 };
 
 pub const Owner = struct { ctx: *anyopaque, close: *const fn (ctx: *anyopaque) void };
 
+/// Slot precedence: a stage link is one seat; a fixed --parallel wins; else TF_DSV41_SLOTS may override.
+pub fn resolveSlots(stage_link_set: bool, lanes_fixed: bool, lanes: u32, env_slots: ?u32) u32 {
+    if (stage_link_set) return 1;
+    const asked = if (!lanes_fixed) env_slots orelse lanes else lanes;
+    return @max(1, @min(asked, 16));
+}
+
+/// Peak after one reading: a reset restarts at the live value, else the high-water mark climbs.
+pub fn updatePeak(peak: *u64, used: u64, reset_peak: bool) u64 {
+    if (reset_peak) {
+        peak.* = used;
+        return used;
+    }
+    peak.* = @max(peak.*, used);
+    return peak.*;
+}
+
 pub const Options = struct {
     slots: u32 = 4,
     limit: u32,
@@ -221,13 +238,13 @@ pub const Metal = struct {
     }
 
     /// The device's allocated bytes now, the wired weights and the 230 GiB budget beside them.
-    fn memory(ctx: ?*anyopaque, _: bool) ?api.Memory {
+    fn memory(ctx: ?*anyopaque, reset_peak: bool) ?api.Memory {
         const m = self(ctx.?);
         const used = m.parts.env.device.allocated();
-        m.peak = @max(m.peak, used);
+        const peak = updatePeak(&m.peak, used, reset_peak);
         const wired = if (m.parts.resident) |r| r.held.bytes else 0;
         const limit = if (m.parts.resident) |r| r.held.limit else null;
-        return .{ .active = used, .cache = m.t.cache.held, .peak = m.peak, .pinned = wired, .limit = limit };
+        return .{ .active = used, .cache = m.t.cache.held, .peak = peak, .pinned = wired, .limit = limit };
     }
 
     fn gib(x: u64) f64 {
@@ -286,3 +303,24 @@ pub const Metal = struct {
         m.a.destroy(m);
     }
 };
+
+test "serve slots: a fixed --parallel beats TF_DSV41_SLOTS and a stage link is one seat" {
+    try std.testing.expectEqual(@as(u32, 4), resolveSlots(false, true, 4, 1));
+    try std.testing.expectEqual(@as(u32, 1), resolveSlots(false, false, 64, 1));
+    try std.testing.expectEqual(@as(u32, 1), resolveSlots(false, false, 4, 1));
+    try std.testing.expectEqual(@as(u32, 8), resolveSlots(false, false, 8, null));
+    try std.testing.expectEqual(@as(u32, 16), resolveSlots(false, false, 64, null));
+    try std.testing.expectEqual(@as(u32, 1), resolveSlots(true, true, 4, 1));
+    try std.testing.expectEqual(@as(u32, 1), resolveSlots(true, false, 8, null));
+}
+
+test "memory peak: high-water mark climbs, a reset restarts at the live value" {
+    var peak: u64 = 0;
+    try std.testing.expectEqual(@as(u64, 100), updatePeak(&peak, 100, false));
+    try std.testing.expectEqual(@as(u64, 250), updatePeak(&peak, 250, false));
+    try std.testing.expectEqual(@as(u64, 250), updatePeak(&peak, 120, false));
+    try std.testing.expectEqual(@as(u64, 120), updatePeak(&peak, 120, true));
+    try std.testing.expectEqual(@as(u64, 120), peak);
+    try std.testing.expectEqual(@as(u64, 120), updatePeak(&peak, 90, false));
+    try std.testing.expectEqual(@as(u64, 300), updatePeak(&peak, 300, false));
+}

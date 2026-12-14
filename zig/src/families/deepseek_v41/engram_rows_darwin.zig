@@ -248,7 +248,7 @@ pub const Rows = struct {
             if (!quiet) std.log.scoped(.dsv41).err("engram: cannot open {s}", .{path});
             return error.FileNotFound;
         }
-        errdefer _ = c.close(fd); // every failure below leaves the table unopened, so close it once
+        errdefer _ = c.close(fd);
         // uncached reads with read-ahead off: these are one-shot positional reads, not a stream
         _ = c.fcntl(fd, F_NOCACHE, @as(i32, 1));
         _ = c.fcntl(fd, F_RDAHEAD, @as(i32, 0));
