@@ -70,6 +70,7 @@ test "slide admission: DeepSeek refuses before assets or checkpoint access" {
 test {
     _ = @import("env_startup_test.zig");
     _ = @import("carveout_kv_test.zig");
+    _ = @import("slot_tree_test.zig");
 }
 
 test "EXL3 stage: CUDA stage APIs reject a wrong role before device work" {

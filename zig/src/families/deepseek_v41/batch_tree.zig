@@ -24,19 +24,33 @@ pub const Parsed = struct {
     total_rows: u32 = 0,
 };
 
-/// Active parallel shadow-slot tree state owned by `Batch`.
-pub const State = struct {
-    slot: ?u32 = null,
+pub const SlotTree = struct {
+    active: bool = false,
     pending: bool = false,
     start: u64 = 0,
     tree_n: u8 = 0,
     taps_rows: u32 = 0,
+    stashed_slot: ?u32 = null,
     n_branches: u8 = 0,
     branch_slots: [max_branches]u32 = @splat(0),
     branch_base: [max_branches]u32 = @splat(0),
     branch_lens: [max_branches]u8 = @splat(0),
     branch_rows: [max_branches][max_nodes]u8 = undefined,
     map: [max_nodes]u32 = @splat(branches.unrun),
+
+    pub fn clear(st: *SlotTree) void {
+        st.active = false;
+        st.pending = false;
+        st.tree_n = 0;
+        st.taps_rows = 0;
+        st.stashed_slot = null;
+        st.n_branches = 0;
+    }
+};
+
+/// Active parallel shadow-slot tree state owned by `Batch` (indexed by primary slot).
+pub const State = struct {
+    slots: [16]SlotTree = @splat(.{}),
     stats: Stats = .{},
 
     pub const Stats = struct {
@@ -46,10 +60,22 @@ pub const State = struct {
         fallbacks: u64 = 0,
     };
 
-    pub fn clearTaps(s: *State) void {
-        s.slot = null;
-        s.tree_n = 0;
-        s.taps_rows = 0;
+    pub fn clearSlot(s: *State, slot: u32) void {
+        if (slot < s.slots.len) s.slots[slot].clear();
+    }
+
+    pub fn clearAllTaps(s: *State) void {
+        for (&s.slots) |*st| {
+            if (!st.pending) st.clear();
+        }
+    }
+
+    pub fn isShadow(s: *const State, sh: u32) bool {
+        for (s.slots) |st| {
+            if (!st.pending) continue;
+            for (1..st.n_branches) |bi| if (st.branch_slots[bi] == sh) return true;
+        }
+        return false;
     }
 };
 
@@ -86,6 +112,42 @@ pub fn parseBranches(parents: []const i32, draws: []const u64) !Parsed {
     return out;
 }
 
+/// Map tree-node grammar masks onto flattened parallel branch rows `[0..total)`.
+pub fn treeMaskedRows(out: *[gg.max_rows]gg.Row, sg: iface.Segment, parsed: Parsed) ![]gg.Row {
+    if (sg.masks.len == 0) return out[0..0];
+    const rows = sg.tokens.len;
+    if (rows == 0 or sg.masks.len % rows != 0) return error.InvalidGrammarMasks;
+    const words = sg.masks.len / rows;
+    var n: usize = 0;
+    var flat: u32 = 0;
+    for (0..parsed.n_branches) |bi| {
+        for (0..parsed.lens[bi]) |j| {
+            defer flat += 1;
+            const tr = parsed.rows[bi][j];
+            const bits = sg.masks[@as(usize, tr) * words ..][0..words];
+            if (gg.allowsAll(bits)) continue;
+            if (n == out.len) return error.InvalidGrammarMasks;
+            out[n] = .{ .row = flat, .bits = bits };
+            n += 1;
+        }
+    }
+    return out[0..n];
+}
+
+/// Taps view for a slot whose last window was a tree (handles both live `w.taps` and stashed `taps_stash`).
+pub fn tapsOf(b: *const Batch, slot: u32) ?struct { address: u64, rows: u32, map: ?[]const u32 = null } {
+    if (slot >= b.tree.slots.len) return null;
+    const st = &b.tree.slots[slot];
+    if (!st.active or st.tree_n == 0) return null;
+    if (st.stashed_slot) |ws| {
+        const x = b.taps_stash orelse return null;
+        const row = batch.tapsBytes(b.f);
+        return .{ .address = x.ptr + row * rowtab.seg_max * ws, .rows = st.taps_rows, .map = st.map[0..st.tree_n] };
+    }
+    const base = b.f.runner.addressOf("w.taps") orelse return null;
+    return .{ .address = base, .rows = st.taps_rows, .map = st.map[0..st.tree_n] };
+}
+
 /// Copy one logical KV page (`src_pg` -> `dst_pg`) across all families owned by this rank.
 fn copyKvPage(b: *Batch, src_pg: u32, dst_pg: u32) !void {
     const k = b.f.kv orelse return error.RowsNeedPool;
@@ -115,13 +177,28 @@ fn copyStacked(b: *Batch, from_slot: u32, to_slot: u32, include_carries: bool) !
     }
 }
 
-/// Clone `src` slot's committed prefix state at `start` onto idle shadow slot `sh` (local rank).
-pub fn forkShadowLocal(b: *Batch, src: u32, sh: u32, start: u64) !void {
+/// Validate fork preconditions before mutating state or notifying followers.
+fn checkForkPreconditions(b: *const Batch, src: u32, sh: u32, start: u64) !void {
     if (src >= b.ss.n or sh >= b.ss.n or src == sh) return error.Slots;
     const k = b.f.kv orelse return error.RowsNeedPool;
-    const page = k.pool.page;
     if (k.slots[sh].len != 0 or b.pend[sh] != null) return error.BadWindow;
+    const page = k.pool.page;
+    const full_pages: u32 = @intCast(start / page);
+    const rem: u64 = start % page;
+    const src_mapped = k.slots[src].mapped();
+    if (full_pages > src_mapped.len or (rem > 0 and full_pages >= src_mapped.len)) return error.BadWindow;
+}
+
+/// Clone `src` slot's committed prefix state at `start` onto idle shadow slot `sh` (local rank).
+pub fn forkShadowLocal(b: *Batch, src: u32, sh: u32, start: u64) !void {
+    try checkForkPreconditions(b, src, sh, start);
+    const k = b.f.kv.?;
+    const page = k.pool.page;
     try b.ss.deactivate();
+    errdefer {
+        _ = k.slots[sh].releaseAll() catch {};
+        b.ss.states[sh] = .{};
+    }
     const full_pages: u32 = @intCast(start / page);
     const rem: u64 = start % page;
     const src_mapped = k.slots[src].mapped();
@@ -129,7 +206,10 @@ pub fn forkShadowLocal(b: *Batch, src: u32, sh: u32, start: u64) !void {
     if (rem > 0) {
         const partial_src_pg = src_mapped[full_pages];
         const partial_dst_pg = try k.pool.takeAt(full_pages);
-        try k.slots[sh].push(partial_dst_pg);
+        {
+            errdefer k.pool.drop(&.{partial_dst_pg}) catch {};
+            try k.slots[sh].push(partial_dst_pg);
+        }
         try copyKvPage(b, partial_src_pg, partial_dst_pg);
     }
     try copyStacked(b, src, sh, true);
@@ -137,9 +217,14 @@ pub fn forkShadowLocal(b: *Batch, src: u32, sh: u32, start: u64) !void {
     b.ss.states[sh].pending = null;
 }
 
-/// Broadcast `op_rows_fork` to peers, then run `forkShadowLocal`.
+/// Broadcast `op_rows_fork` to peers, then run `forkShadowLocal`; rolls back peers on failure.
 pub fn forkShadow(b: *Batch, src: u32, sh: u32, start: u64) !void {
-    if (b.ss.leads()) try b.f.link.?.send(&.{ slots_mod.op_rows_fork, src, sh, @intCast(start) });
+    try checkForkPreconditions(b, src, sh, start);
+    const sent = b.ss.leads();
+    if (sent) try b.f.link.?.send(&.{ slots_mod.op_rows_fork, src, sh, @intCast(start) });
+    errdefer if (sent) {
+        b.f.link.?.send(&.{ slots_mod.op_rows_unfork, sh }) catch {};
+    };
     try forkShadowLocal(b, src, sh, start);
 }
 
@@ -158,8 +243,13 @@ pub fn takeShadowLocal(b: *Batch, src: u32, sh: u32, start: u64, accepted: u32) 
     for (try f.backbone(la.allocator())) |L| if (f.cfg.isKvSource(L) and f.cfg.compressRatio(L) == 2) {
         const w = 2 * @as(usize, f.cfg.head_dim);
         const dst = b.ss.base(try std.fmt.bufPrint(&nb, "s.L{d}.carry", .{L})) orelse return error.Unbound;
-        const src_comp = r.addressOf(try std.fmt.bufPrint(&nb, "w.L{d}.comp", .{L})) orelse return error.Unbound;
-        try r.kernels.others(r.stream).carry(src_comp, w, 0, p.a + accepted, w, dst.base + src * dst.bytes);
+        if (p.stashed) {
+            const st_addr = b.stashAddr(L, sh) orelse return error.Unbound;
+            try r.kernels.others(r.stream).carry(st_addr, w, 0, accepted, w, dst.base + src * dst.bytes);
+        } else {
+            const src_comp = r.addressOf(try std.fmt.bufPrint(&nb, "w.L{d}.comp", .{L})) orelse return error.Unbound;
+            try r.kernels.others(r.stream).carry(src_comp, w, 0, p.a + accepted, w, dst.base + src * dst.bytes);
+        }
     };
     try copyStacked(b, sh, src, false);
     const k = f.kv orelse return error.RowsNeedPool;
@@ -201,16 +291,41 @@ pub fn unforkShadow(b: *Batch, sh: u32) !void {
     try unforkShadowLocal(b, sh);
 }
 
-/// Release any lingering shadow slots from a dropped tree window.
-pub fn cleanupPendingShadows(b: *Batch) !void {
-    if (!b.tree.pending) return;
-    for (1..b.tree.n_branches) |bi| try unforkShadow(b, b.tree.branch_slots[bi]);
-    b.tree.pending = false;
-    b.tree.clearTaps();
+/// Release shadow slots owned by primary `slot` if its tree is still pending.
+pub fn cleanupSlotShadows(b: *Batch, slot: u32) !void {
+    if (slot >= b.tree.slots.len) return;
+    const st = &b.tree.slots[slot];
+    if (!st.pending) return;
+    for (1..st.n_branches) |bi| try unforkShadow(b, st.branch_slots[bi]);
+    st.clear();
 }
 
-/// Execute a lone tree segment via parallel shadow slots in one forward, falling back to serial chains when needed.
-pub fn targetTreeWindow(b: *Batch, sg: iface.Segment, choice_out: []u32, sampler: ?*samp.GpuSampler, grammar: ?*gg.Masks) !void {
+/// Release any lingering shadow slots across all primary slots.
+pub fn cleanupPendingShadows(b: *Batch) !void {
+    for (0..b.tree.slots.len) |s| try cleanupSlotShadows(b, @intCast(s));
+}
+
+/// Collect up to `max_branches` idle slots not reserved by `reserved_mask` or active as shadows.
+pub fn findFreeShadows(b: *const Batch, primary: u32, reserved_mask: u16, out: *[max_branches]u32) usize {
+    const k = b.f.kv orelse return 0;
+    var n_free: usize = 0;
+    for (0..b.ss.n) |s_usize| {
+        const s: u32 = @intCast(s_usize);
+        if (s == primary) continue;
+        if ((reserved_mask & (@as(u16, 1) << @intCast(s))) != 0) continue;
+        if (b.tree.isShadow(s)) continue;
+        if (b.ss.states[s].pos == 0 and b.ss.states[s].pending == null and b.pend[s] == null and k.slots[s].len == 0) {
+            if (n_free < out.len) {
+                out[n_free] = s;
+                n_free += 1;
+            }
+        }
+    }
+    return n_free;
+}
+
+/// Execute a tree segment via parallel shadow slots in one forward, falling back to serial chains when needed.
+pub fn targetTreeWindow(b: *Batch, sg: iface.Segment, choice_out: []u32, sampler: ?*samp.GpuSampler, grammar: ?*gg.Masks, more: bool, reserved_mask: u16) !void {
     var masked: [gg.max_rows]gg.Row = undefined;
     if ((try gg.segmentRows(&masked, &.{sg})).len > 0 and grammar == null) return error.StructuresUnsupported;
     if (sg.logrows.len != (if (sg.logprobs != null) sg.tokens.len else @as(usize, 0))) return error.LogprobRow;
@@ -220,26 +335,19 @@ pub fn targetTreeWindow(b: *Batch, sg: iface.Segment, choice_out: []u32, sampler
     const parsed = try parseBranches(parents, sg.draws);
 
     var free_slots: [max_branches]u32 = undefined;
-    var n_free: usize = 0;
-    const k = b.f.kv orelse return error.RowsNeedPool;
-    for (0..b.ss.n) |s_usize| {
-        const s: u32 = @intCast(s_usize);
-        if (s == sg.slot) continue;
-        if (b.ss.states[s].pos == 0 and b.ss.states[s].pending == null and b.pend[s] == null and k.slots[s].len == 0) {
-            if (n_free < free_slots.len) {
-                free_slots[n_free] = s;
-                n_free += 1;
-            }
-        }
-    }
+    const n_free = findFreeShadows(b, sg.slot, reserved_mask, &free_slots);
 
-    if (parsed.n_branches >= 2 and n_free >= parsed.n_branches - 1 and parsed.total_rows <= b.cap and sg.masks.len == 0 and sg.logprobs == null) {
-        try b.settle();
+    if (parsed.n_branches >= 2 and n_free >= parsed.n_branches - 1 and parsed.total_rows <= b.cap and sg.logprobs == null) {
+        if (!more) try b.settle();
+        const masked_rows = try treeMaskedRows(&masked, sg, parsed);
         var forked: usize = 0;
+        var window_started = false;
+        var grammar_staged = false;
         errdefer {
             for (0..forked) |fi| unforkShadow(b, free_slots[fi]) catch {};
-            b.tree.pending = false;
-            b.tree.clearTaps();
+            if (window_started and b.pend[sg.slot] != null) b.drop(sg.slot) catch {};
+            if (grammar_staged) if (grammar) |g| g.stage(&.{}) catch {};
+            b.tree.clearSlot(sg.slot);
         }
         for (1..parsed.n_branches) |bi| {
             try forkShadow(b, sg.slot, free_slots[bi - 1], sg.start);
@@ -250,26 +358,31 @@ pub fn targetTreeWindow(b: *Batch, sg: iface.Segment, choice_out: []u32, sampler
         var picks: [64]u32 = undefined;
         var flat_draws: [64]u64 = undefined;
         var draws_buf: [max_branches][max_nodes]u64 = undefined;
+        var local: SlotTree = .{};
         var total: usize = 0;
-        @memset(b.tree.map[0..sg.tokens.len], branches.unrun);
         for (0..parsed.n_branches) |bi| {
             const sl = if (bi == 0) sg.slot else free_slots[bi - 1];
             const blen = parsed.lens[bi];
-            b.tree.branch_slots[bi] = sl;
-            b.tree.branch_base[bi] = @intCast(total);
-            b.tree.branch_lens[bi] = blen;
-            @memcpy(b.tree.branch_rows[bi][0..blen], parsed.rows[bi][0..blen]);
+            local.branch_slots[bi] = sl;
+            local.branch_base[bi] = @intCast(total);
+            local.branch_lens[bi] = blen;
+            @memcpy(local.branch_rows[bi][0..blen], parsed.rows[bi][0..blen]);
             mix[bi] = .{ .slot = sl, .start = sg.start, .rows = blen };
             for (0..blen) |j| {
                 const tr = parsed.rows[bi][j];
                 ids[total] = sg.tokens[tr];
                 flat_draws[total] = sg.draws[tr];
                 draws_buf[bi][j] = sg.draws[tr];
-                if (b.tree.map[tr] == branches.unrun) b.tree.map[tr] = @intCast(total);
+                if (local.map[tr] == branches.unrun) local.map[tr] = @intCast(total);
                 total += 1;
             }
         }
-        try b.window(mix[0..parsed.n_branches], ids[0..total], false);
+        if (grammar) |g| {
+            try g.stage(masked_rows);
+            grammar_staged = masked_rows.len > 0;
+        }
+        window_started = true;
+        try b.window(mix[0..parsed.n_branches], ids[0..total], more);
 
         if (samp.sampled(sg.sampling)) {
             const smp = sg.sampling.?;
@@ -307,29 +420,29 @@ pub fn targetTreeWindow(b: *Batch, sg: iface.Segment, choice_out: []u32, sampler
             }
             a += blen;
         }
-        b.tree.slot = sg.slot;
-        b.tree.pending = true;
-        b.tree.start = sg.start;
-        b.tree.tree_n = @intCast(sg.tokens.len);
-        b.tree.taps_rows = @intCast(total);
-        b.tree.n_branches = parsed.n_branches;
+        local.active = true;
+        local.pending = true;
+        local.start = sg.start;
+        local.tree_n = @intCast(sg.tokens.len);
+        local.taps_rows = @intCast(total);
+        local.n_branches = parsed.n_branches;
+        b.tree.slots[sg.slot] = local;
         b.tree.stats.parallel += 1;
         return;
     }
 
     b.tree.stats.fallbacks += 1;
     var br: branches.Resolver = .{};
-    const Ctx = struct { b: *Batch, sampler: ?*samp.GpuSampler, grammar: ?*gg.Masks, br: *branches.Resolver, masks: []const u32, tree_rows: usize };
-    var ctx: Ctx = .{ .b = b, .sampler = sampler, .grammar = grammar, .br = &br, .masks = sg.masks, .tree_rows = sg.tokens.len };
+    const Ctx = struct { b: *Batch, sampler: ?*samp.GpuSampler, grammar: ?*gg.Masks, br: *branches.Resolver, masks: []const u32, tree_rows: usize, more: bool };
+    var ctx: Ctx = .{ .b = b, .sampler = sampler, .grammar = grammar, .br = &br, .masks = sg.masks, .tree_rows = sg.tokens.len, .more = more };
     const vt: branches.Chains.VTable = .{
         .run = struct {
             fn f(ptr: *anyopaque, slot: u32, start: u64, toks: []const u32, drs: []const u64, smp: ?@import("lanes").Sampling, out: []u32) anyerror!void {
                 const c: *Ctx = @ptrCast(@alignCast(ptr));
                 const cm = try @import("target_masks.zig").chain(c.b.gpa, c.masks, c.tree_rows, c.br.rows[0..toks.len]);
                 defer c.b.gpa.free(cm);
-                var one_seg = [_]iface.Segment{.{ .slot = slot, .start = start, .tokens = toks, .parents = null, .draws = drs, .sampling = smp, .masks = cm }};
-                var one_out = [_][]u32{out};
-                try @import("batch_target.zig").targetWindow(c.b, &one_seg, &one_out, c.sampler, c.grammar);
+                const one_seg: iface.Segment = .{ .slot = slot, .start = start, .tokens = toks, .parents = null, .draws = drs, .sampling = smp, .masks = cm };
+                try @import("batch_target.zig").runOneChain(c.b, one_seg, out, c.sampler, c.grammar, c.more);
             }
         }.f,
         .drop = struct {
@@ -345,35 +458,37 @@ pub fn targetTreeWindow(b: *Batch, sg: iface.Segment, choice_out: []u32, sampler
                 defer c.b.gpa.free(cm);
                 var chain = s;
                 chain.masks = cm;
-                var one_seg = [_]iface.Segment{chain};
-                var one_out = [_][]u32{out};
-                try @import("batch_target.zig").targetWindow(c.b, &one_seg, &one_out, c.sampler, c.grammar);
+                try @import("batch_target.zig").runOneChain(c.b, chain, out, c.sampler, c.grammar, c.more);
             }
         }.f,
     };
     try br.window(.{ .ptr = &ctx, .vtable = &vt }, sg, choice_out);
-    b.tree.slot = sg.slot;
-    b.tree.pending = false;
-    b.tree.start = sg.start;
-    b.tree.tree_n = br.tree_rows;
-    b.tree.taps_rows = br.n;
-    b.tree.n_branches = 1;
-    b.tree.branch_slots[0] = sg.slot;
-    b.tree.branch_lens[0] = br.n;
-    @memcpy(b.tree.branch_rows[0][0..br.n], br.rows[0..br.n]);
-    @memcpy(b.tree.map[0..br.tree_rows], br.of[0..br.tree_rows]);
+    var local: SlotTree = .{};
+    local.active = true;
+    local.pending = false;
+    local.start = sg.start;
+    local.tree_n = br.tree_rows;
+    local.taps_rows = br.n;
+    local.n_branches = 1;
+    local.branch_slots[0] = sg.slot;
+    local.branch_lens[0] = br.n;
+    @memcpy(local.branch_rows[0][0..br.n], br.rows[0..br.n]);
+    @memcpy(local.map[0..br.tree_rows], br.of[0..br.tree_rows]);
+    b.tree.slots[sg.slot] = local;
 }
 
 /// Commit winning `path` (tree row indices starting with 0) for an active tree on `slot`.
 pub fn keepTreePath(b: *Batch, slot: u32, path: []const u32) !void {
-    if (b.tree.slot != slot or path.len == 0) return error.NotAChain;
+    if (slot >= b.tree.slots.len or path.len == 0) return error.NotAChain;
+    const st = &b.tree.slots[slot];
+    if (!st.active) return error.NotAChain;
     var win: ?usize = null;
-    for (0..b.tree.n_branches) |bi| {
-        const blen = b.tree.branch_lens[bi];
+    for (0..st.n_branches) |bi| {
+        const blen = st.branch_lens[bi];
         if (path.len > blen) continue;
         var match = true;
         for (path, 0..) |tr, i| {
-            if (b.tree.branch_rows[bi][i] != tr) {
+            if (st.branch_rows[bi][i] != tr) {
                 match = false;
                 break;
             }
@@ -385,8 +500,15 @@ pub fn keepTreePath(b: *Batch, slot: u32, path: []const u32) !void {
     }
     const wi = win orelse return error.NotAChain;
     try b.f.engramCheck();
-    if (!b.tree.pending) {
+    const win_slot = st.branch_slots[wi];
+    const was_stashed = if (b.pend[win_slot]) |p| p.stashed else false;
+    if (!st.pending) {
         try b.keep(slot, @intCast(path.len - 1));
+        if (was_stashed) {
+            st.stashed_slot = slot;
+            st.taps_rows = st.branch_lens[0];
+            for (0..st.branch_lens[0]) |j| st.map[st.branch_rows[0][j]] = @intCast(j);
+        }
         return;
     }
     if (wi == 0) {
@@ -394,12 +516,18 @@ pub fn keepTreePath(b: *Batch, slot: u32, path: []const u32) !void {
         try b.keep(slot, @intCast(path.len - 1));
     } else {
         b.tree.stats.sib_wins += 1;
-        try takeShadow(b, slot, b.tree.branch_slots[wi], b.tree.start, @intCast(path.len - 1));
+        try takeShadow(b, slot, win_slot, st.start, @intCast(path.len - 1));
     }
-    const win_base = b.tree.branch_base[wi];
-    for (0..b.tree.branch_lens[wi]) |j| b.tree.map[b.tree.branch_rows[wi][j]] = win_base + @as(u32, @intCast(j));
-    for (1..b.tree.n_branches) |bi| try unforkShadow(b, b.tree.branch_slots[bi]);
-    b.tree.pending = false;
+    if (was_stashed) {
+        st.stashed_slot = win_slot;
+        st.taps_rows = st.branch_lens[wi];
+        for (0..st.branch_lens[wi]) |j| st.map[st.branch_rows[wi][j]] = @intCast(j);
+    } else {
+        const win_base = st.branch_base[wi];
+        for (0..st.branch_lens[wi]) |j| st.map[st.branch_rows[wi][j]] = win_base + @as(u32, @intCast(j));
+    }
+    for (1..st.n_branches) |bi| try unforkShadow(b, st.branch_slots[bi]);
+    st.pending = false;
 }
 
 test "parseBranches decomposes first-position sibling tree into root-to-leaf chains" {

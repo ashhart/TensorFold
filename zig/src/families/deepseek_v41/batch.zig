@@ -194,10 +194,7 @@ pub const Batch = struct {
 
     /// The slot's rows of the last window's taps (draft/iface.zig Taps); a stashed window's from the taps stash.
     pub fn tapsOf(b: *const Batch, slot: u32) ?struct { address: u64, rows: u32, map: ?[]const u32 = null } {
-        if (b.tree.slot == slot and b.tree.tree_n > 0) {
-            const base = b.f.runner.addressOf("w.taps") orelse return null;
-            return .{ .address = base, .rows = b.tree.taps_rows, .map = b.tree.map[0..b.tree.tree_n] };
-        }
+        if (batch_tree.tapsOf(b, slot)) |tp| return .{ .address = tp.address, .rows = tp.rows, .map = tp.map };
         const p = b.pend[slot] orelse return null;
         const row = tapsBytes(b.f);
         if (p.stashed) {
@@ -212,6 +209,7 @@ pub const Batch = struct {
 
     /// Every pending window kept whole before a one-slot operation or a new round; the leader sends op_rows_keep.
     pub fn settle(b: *Batch) !void {
+        try batch_tree.cleanupPendingShadows(b);
         for (b.pend, 0..) |p, s| if (p) |x| try b.keep(@intCast(s), x.n - 1);
     }
 
@@ -380,7 +378,7 @@ pub const Batch = struct {
     /// The slot's pending window dropped on every rank with no row committed (op_rows_drop): it stays put.
     pub fn drop(b: *Batch, slot: u32) !void {
         if (slot >= b.ss.n) return error.Slots;
-        if (b.tree.slot == slot) try batch_tree.cleanupPendingShadows(b);
+        try batch_tree.cleanupSlotShadows(b, slot);
         if (b.pend[slot] == null) return;
         if (b.ss.leads()) try b.f.link.?.send(&.{ slots_mod.op_rows_drop, slot });
         try b.dropPending(slot);
@@ -394,9 +392,15 @@ pub const Batch = struct {
         b.ss.state(slot).pending = null;
     }
 
-    fn stashOf(b: *Batch, L: u32) ?*Stash {
+    fn stashOf(b: *const Batch, L: u32) ?*const Stash {
         for (b.stash.items) |*x| if (x.layer == L) return x;
         return null;
+    }
+
+    pub fn stashAddr(b: *const Batch, L: u32, slot: u32) ?u64 {
+        const x = b.stashOf(L) orelse return null;
+        const w = 2 * @as(usize, b.f.cfg.head_dim);
+        return x.buf.ptr + 2 * w * rowtab.seg_max * slot;
     }
 
     /// The pending windows' ratio-2 projection rows copied aside on every rank, before a later forward overwrites them.
@@ -421,10 +425,8 @@ pub const Batch = struct {
     /// A slot leaves (every rank, the leader's order): its pending window dropped, then Forward.release on it.
     pub fn release(b: *Batch, slot: u32) !void {
         if (slot >= b.ss.n) return error.Slots;
-        if (b.tree.slot == slot) {
-            try batch_tree.cleanupPendingShadows(b);
-            b.tree.clearTaps();
-        }
+        try batch_tree.cleanupSlotShadows(b, slot);
+        b.tree.clearSlot(slot);
         if (b.ss.leads()) try b.f.link.?.send(&.{ slots_mod.op_rows_drop, slot });
         try b.dropPending(slot);
         try b.ss.activate(slot);
@@ -434,6 +436,8 @@ pub const Batch = struct {
     /// A slot leaves as a session turn: pending window kept, slot activated, entry saved, slot emptied (every rank).
     pub fn saveTurn(b: *Batch, slot: u32, ss: *sessions_gpu.Sessions) !void {
         if (slot >= b.ss.n) return error.Slots;
+        try batch_tree.cleanupSlotShadows(b, slot);
+        b.tree.clearSlot(slot);
         if (b.pend[slot]) |p| try b.keep(slot, p.n - 1);
         try b.ss.activate(slot);
         _ = try ss.save();
@@ -523,7 +527,7 @@ pub fn rowOptions(f: *const fwd.Forward) block.Options {
     return o;
 }
 
-fn tapsBytes(f: *const fwd.Forward) usize {
+pub fn tapsBytes(f: *const fwd.Forward) usize {
     return 2 * f.cfg.dspark_targets.items().len * @as(usize, f.cfg.hidden);
 }
 
