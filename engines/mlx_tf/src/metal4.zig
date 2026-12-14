@@ -4,6 +4,8 @@
 //! MTL4ArgumentTable, constant-data bump ring, MTLResidencySet, and optional MTL4CounterHeap.
 const std = @import("std");
 const objc = @import("objc.zig");
+const encode_cache = @import("metal_encode_cache.zig");
+const EncoderCache = encode_cache.EncoderCache;
 
 const Id = objc.Id;
 
@@ -154,7 +156,7 @@ pub const BackendApi = enum {
 
 pub const Context = struct {
     pub const max_cmd_buffers = 32;
-    pub const constants_ring_bytes = 2 * 1024 * 1024; // 2 MiB constant bump ring
+    pub const constants_ring_bytes = 2 * 1024 * 1024; // 2 MiB per constants page
 
     api: BackendApi = .metal3_serial,
     device: Id,
@@ -167,8 +169,7 @@ pub const Context = struct {
     arg_table: ?Id = null,
     shared_event: ?Id = null,
     residency: ?Id = null,
-    constants_buf: ?Buffer = null,
-    constants_bump: usize = 0,
+    constants: encode_cache.ConstPages(Buffer) = .{},
     tick: u64 = 0,
     waited_tick: u64 = 0,
     timeline: ?*Timeline = null,
@@ -236,7 +237,7 @@ pub const Context = struct {
                     if (ctx.residency) |res| {
                         objc.send(void, q_opt.?, "addResidencySet:", .{res});
                     }
-                    ctx.constants_buf = try ctx.allocBuffer(constants_ring_bytes);
+                    ctx.constants.pages[0] = try ctx.allocBuffer(constants_ring_bytes);
                     ctx.has_metal4 = true;
                 } else {
                     for (&ctx.cmd_buffers) |*cb| {
@@ -261,7 +262,7 @@ pub const Context = struct {
 
     pub fn deinit(self: *Context) void {
         if (self.last_m3_cb) |cb| objc.release(cb);
-        if (self.constants_buf) |cb| cb.deinit();
+        self.constants.deinit();
         for (self.cmd_buffers) |cb_opt| {
             if (cb_opt) |cb| objc.release(cb);
         }
@@ -415,6 +416,7 @@ pub const Context = struct {
         if (self.waited_tick == self.tick) {
             objc.send(void, self.allocator.?, "reset", .{});
             self.cmd_used = 0;
+            self.constants.recycle();
         }
         std.debug.assert(self.cmd_used < max_cmd_buffers);
         const cb = self.cmd_buffers[self.cmd_used].?;
@@ -424,6 +426,11 @@ pub const Context = struct {
     }
 
     pub fn waitIdle(self: *Context) Error!void {
+        return self.waitIdleWithin(30_000);
+    }
+
+    /// waitIdle with the caller's bound on a Metal 4 flush, in milliseconds.
+    pub fn waitIdleWithin(self: *Context, timeout_ms: u64) Error!void {
         if (!self.isMetal4()) {
             if (self.last_m3_cb) |cb| {
                 objc.send(void, cb, "waitUntilCompleted", .{});
@@ -431,7 +438,7 @@ pub const Context = struct {
             return;
         }
         if (self.waited_tick == self.tick) return;
-        const ok = objc.send(bool, self.shared_event.?, "waitUntilSignaledValue:timeoutMS:", .{ self.tick, @as(u64, 30_000) });
+        const ok = objc.send(bool, self.shared_event.?, "waitUntilSignaledValue:timeoutMS:", .{ self.tick, timeout_ms });
         if (!ok) return error.GpuTimeout;
         self.waited_tick = self.tick;
     }
@@ -475,44 +482,44 @@ pub const Encoder = struct {
     id: Id,
     is_m4: bool = true,
     dirty: bool = false,
+    cache: EncoderCache = .{},
     last_label: [32]u8 = @splat(0),
 
     pub fn setPipeline(self: *Encoder, p: Pipeline) void {
         self.last_label = p.name;
-        objc.send(void, self.id, "setComputePipelineState:", .{p.id});
+        if (self.cache.shouldBindPipeline(@intFromPtr(p.id))) {
+            objc.send(void, self.id, "setComputePipelineState:", .{p.id});
+        }
     }
 
     pub fn setBuffer(self: *Encoder, buf: Buffer, offset: usize, index: usize) void {
-        if (!self.is_m4) {
-            objc.send(void, self.id, "setBuffer:offset:atIndex:", .{ buf.id, offset, index });
-            return;
-        }
-        objc.send(void, self.ctx.arg_table.?, "setAddress:atIndex:", .{ buf.gpu_addr + offset, index });
+        self.setRef(buf.view(offset), index);
     }
 
     pub fn setRef(self: *Encoder, ref: BufferRef, index: usize) void {
         if (!self.is_m4) {
-            objc.send(void, self.id, "setBuffer:offset:atIndex:", .{ ref.buf_id, ref.offset, index });
+            if (self.cache.shouldBindBuffer(index, @intFromPtr(ref.buf_id), ref.offset)) {
+                objc.send(void, self.id, "setBuffer:offset:atIndex:", .{ ref.buf_id, ref.offset, index });
+            }
             return;
         }
-        objc.send(void, self.ctx.arg_table.?, "setAddress:atIndex:", .{ ref.gpu_addr, index });
+        if (self.cache.shouldBindAddr(index, ref.gpu_addr)) {
+            objc.send(void, self.ctx.arg_table.?, "setAddress:atIndex:", .{ ref.gpu_addr, index });
+        }
     }
 
-    /// Copy small POD constants into the Metal 4 ring buffer and bind its GPU address.
+    /// Copy small POD constants into a Metal 4 constants page (with per-encoder dedup) and bind its GPU address.
     pub fn setValue(self: *Encoder, value: anytype, index: usize) void {
         const bytes = std.mem.asBytes(&value);
         if (!self.is_m4) {
+            self.cache.invalidateSlot(index);
             objc.send(void, self.id, "setBytes:length:atIndex:", .{ @as([*]const u8, bytes.ptr), bytes.len, index });
             return;
         }
-        const cbuf = self.ctx.constants_buf.?;
-        if (self.ctx.constants_bump + bytes.len > cbuf.len) {
-            self.ctx.constants_bump = 0;
+        const staged = self.cache.stageConstant(&self.ctx.constants, self.ctx, bytes);
+        if (self.cache.shouldBindAddr(index, staged.addr)) {
+            objc.send(void, self.ctx.arg_table.?, "setAddress:atIndex:", .{ staged.addr, index });
         }
-        const off = self.ctx.constants_bump;
-        @memcpy(cbuf.ptr[off..][0..bytes.len], bytes);
-        objc.send(void, self.ctx.arg_table.?, "setAddress:atIndex:", .{ cbuf.gpu_addr + off, index });
-        self.ctx.constants_bump += (bytes.len + 63) & ~@as(usize, 63);
     }
 
     pub fn dispatchGroups(self: *Encoder, groups: Size, threads: Size) void {

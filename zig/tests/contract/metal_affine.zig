@@ -15,10 +15,10 @@ const mm = tf.affine_mm;
 const lane = tf.lane_projection;
 const identity = @import("affine_identity.zig");
 
-pub const Kind = enum { row, affine_mm, simd, simd_half, simd_sums, simd_bits, lane, lane_reg, qk };
+pub const Kind = enum { row, affine_mm, simd, simd_half, simd_sums, simd_pairs_half, simd_draft_twins, simd_bits, lane, lane_reg, qk };
 
 /// One variant: kernel, code width and group, output, lane K slices; control: simd_half's or simd_sums' planted fault.
-pub const Variant = struct { kind: Kind, bits: u8 = 4, group: usize = 64, f32_out: bool = false, sk: usize = 1, coop: bool = false, glm_m3_fast: bool = false, identity: bool = false, control: bool = false, served: ?[]const c.Shape = null, inline_sums: bool = false };
+pub const Variant = struct { kind: Kind, bits: u8 = 4, group: usize = 64, f32_out: bool = false, sk: usize = 1, coop: bool = false, glm_m3_fast: bool = false, identity: bool = false, control: bool = false, served: ?[]const c.Shape = null, inline_sums: bool = false, sentinel: ?u16 = null, parts: u8 = 1 };
 /// GLM-5.3-Flash's M3 fast tiles (#3921): row tile 32 a block where the plain path takes 64.
 pub const glm_m3 = [_]Reg{
     .{ .v = .{ .kind = .affine_mm, .bits = 4, .group = 64, .glm_m3_fast = true }, .name = "metal affine_mm glm m3 q4 g64" },
@@ -47,6 +47,15 @@ pub const half = [_]Reg{
     .{ .v = .{ .kind = .simd_half, .control = true }, .name = "control: metal simd_qmm half, every tile marked as fitting half" },
     .{ .v = .{ .kind = .simd_sums }, .name = "metal simd_qmm pairs prepass sums q4 g64" },
     .{ .v = .{ .kind = .simd_sums, .control = true }, .name = "control: metal simd_qmm pairs, the prepass's sums left at zero" },
+    .{ .v = .{ .kind = .simd_pairs_half }, .name = "metal simd_qmm pairs half q4 g64" },
+    .{ .v = .{ .kind = .simd_pairs_half, .control = true }, .name = "control: metal simd_qmm pairs half, every tile marked as fitting half" },
+    .{ .v = .{ .kind = .simd_pairs_half, .sentinel = 0x0880 }, .name = "metal simd_qmm pairs half tiny positive q4 g64" },
+    .{ .v = .{ .kind = .simd_pairs_half, .sentinel = 0x8880 }, .name = "metal simd_qmm pairs half tiny negative q4 g64" },
+    .{ .v = .{ .kind = .simd_pairs_half, .sentinel = 0 }, .name = "metal simd_qmm pairs half all zero q4 g64" },
+};
+
+pub const draft_twins = [_]Reg{
+    .{ .v = .{ .kind = .simd_draft_twins }, .name = "qwen27 draft matmul twins" },
 };
 
 /// Each 16-input piece's products, two roundings a piece, a lane's pieces in turn, then a simd_sum tree.
@@ -79,24 +88,37 @@ const router_rows = [_]c.Shape{ .{ .rows = 1024, .n = 320, .k = 3072 }, .{ .rows
 fn laneBase(v: Variant) ?[]const u8 {
     if (v.kind != .lane_reg) return null;
     if (v.inline_sums) return "the reg kernel with its sums pass";
-    return if (v.bits == 4) "the cooperative lane kernel" else if (v.bits == 5 or v.bits == 6) "the lane kernel" else null;
+    return if (v.bits == 4) "the cooperative lane kernel" else if (v.bits == 5 or v.bits == 6 or v.bits == 8) "the lane kernel" else null;
 }
 
 pub fn spec(v: Variant, name: []const u8) c.Spec {
     const out: c.Elem = if (v.f32_out) .f32 else .bf16;
     const step: usize = @max(16, v.group);
     return switch (v.kind) {
-        .row => .{ .name = name, .accum = .f32, .depth = rowDepth, .out = out, .tiles = .{ .{ .size = 2 }, .{ .size = 8, .step = 8, .min = 8 }, .{ .size = 512, .step = step, .min = step } }, .served = &.{ .{ .rows = 16, .n = 2688, .k = 4096 }, .{ .rows = 3, .n = 4608, .k = 2688 } } },
-        .affine_mm => .{ .name = name, .accum = .f32, .depth = groupDepth64, .out = out, .known = if (v.bits == 4 and !v.glm_m3_fast) offset_inf else null, .replaces = if (v.identity) "the frozen affine_mm before exact-nonfinite groups" else null, .tiles = .{ .{ .size = 64 }, .{ .size = 64, .step = 64, .min = 64 }, .{ .size = 128, .step = @max(64, v.group), .min = @max(64, v.group) } }, .served = if (v.bits == 8 and v.group == 64) &router_rows else &.{ .{ .rows = 128, .n = 2048, .k = 4096 }, .{ .rows = 65, .n = 1024, .k = 1024 } } },
+        .row => .{ .name = name, .accum = .f32, .depth = rowDepth, .out = out, .tiles = .{ .{ .size = 2 }, .{ .size = 8, .step = 8, .min = 8 }, .{ .size = 512, .step = step, .min = step } }, .served = v.served orelse &.{ .{ .rows = 16, .n = 2688, .k = 4096 }, .{ .rows = 3, .n = 4608, .k = 2688 } } },
+        .affine_mm => .{ .name = name, .accum = .f32, .depth = groupDepth64, .out = out, .known = if (v.bits == 4 and !v.glm_m3_fast) offset_inf else null, .replaces = if (v.identity) "the frozen affine_mm before exact-nonfinite groups" else null, .tiles = .{ .{ .size = 64 }, .{ .size = 64, .step = 64, .min = 64 }, .{ .size = 128, .step = @max(64, v.group), .min = @max(64, v.group) } }, .served = v.served orelse if (v.bits == 8 and v.group == 64) &router_rows else &.{ .{ .rows = 128, .n = 2048, .k = 4096 }, .{ .rows = 65, .n = 1024, .k = 1024 } } },
         .simd, .simd_bits => .{ .name = name, .accum = .f32, .depth = simdDepth, .out = out, .tiles = .{ .{ .size = 8 }, .{ .size = 32, .step = 8, .min = 8 }, .{ .size = 512, .step = 64, .min = 64 } }, .served = &.{ .{ .rows = 16, .n = 2688, .k = 4096 }, .{ .rows = 9, .n = 6400, .k = 256 } } },
         // the 27B's norm-fed widths past 6,144 (8 chunks), as the prompt chunk's tiles and its 9-row tail take them
+        .simd_draft_twins => .{ .name = name, .accum = .f32, .depth = simdDepth, .out = out, .replaces = "simd_qmm's fp32 tiles", .tiles = .{ .{ .size = 2 }, .{ .size = 32, .step = 8, .min = 8 }, .{ .size = 512, .step = 64, .min = 64 } }, .served = &draftShapes },
         .simd_half => .{ .name = name, .accum = .f32, .depth = simdDepth, .out = out, .replaces = "simd_qmm's fp32 tiles", .tiles = .{ .{ .size = 8 }, .{ .size = 32, .step = 8, .min = 8 }, .{ .size = 512, .step = 64, .min = 64 } }, .served = &.{ .{ .rows = 32, .n = 6240, .k = 512 }, .{ .rows = 9, .n = 12288, .k = 256 } } },
         // the 27B's down and o (16 chunks, four column tiles), as a prompt chunk and an odd tail take them
-        .simd_sums => .{ .name = name, .accum = .f32, .depth = simdDepth, .out = out, .replaces = "simd_qmm's fp32 tiles", .tiles = .{ .{ .size = 16, .min = 9 }, .{ .size = 128, .step = 32, .min = 96 }, .{ .size = 512, .step = 64, .min = 64 } }, .served = &.{ .{ .rows = 64, .n = 5120, .k = 1024 }, .{ .rows = 9, .n = 512, .k = 512 } } },
+        .simd_sums, .simd_pairs_half => .{ .name = name, .accum = .f32, .depth = simdDepth, .out = out, .replaces = "simd_qmm's fp32 tiles", .tiles = .{ .{ .size = 16, .min = 9 }, .{ .size = 128, .step = 32, .min = 96 }, .{ .size = 512, .step = 64, .min = 64 } }, .served = &.{ .{ .rows = 64, .n = 5120, .k = 1024 }, .{ .rows = 9, .n = 512, .k = 512 }, .{ .rows = 65, .n = 512, .k = 64 } } },
         .qk => .{ .name = name, .accum = .f32, .depth = laneDepth, .out = .bf16, .replaces = "tf_lane_reg on the same K split", .tiles = .{ .{ .size = 48 }, .{ .size = 32, .step = 32, .min = 32 }, .{ .size = 256, .step = 64, .min = 64 } }, .served = v.served orelse &.{} },
         .lane, .lane_reg => .{ .name = name, .accum = .f32, .depth = laneDepth, .out = out, .replaces = laneBase(v), .tiles = .{ .{ .size = 16 }, .{ .size = 32, .step = 16, .min = 32 }, .{ .size = 4 * v.group, .step = v.group, .min = v.group } }, .served = v.served orelse &.{ .{ .rows = 16, .n = 2048, .k = 2048 }, .{ .rows = 5, .n = 512, .k = 896 } } },
     };
 }
+
+const draftShapes = [_]c.Shape{
+    .{ .rows = 1, .n = 5120, .k = 25600 },
+    .{ .rows = 2, .n = 5120, .k = 17408 },
+    .{ .rows = 16, .n = 5120, .k = 17408 },
+    .{ .rows = 16, .n = 4096, .k = 5120 },
+    .{ .rows = 16, .n = 5120, .k = 4096 },
+    .{ .rows = 16, .n = 1280, .k = 5120 },
+    .{ .rows = 16, .n = 256, .k = 5120 },
+    .{ .rows = 16, .n = 1024, .k = 5120 },
+    .{ .rows = 2, .n = 17408, .k = 5120 },
+};
 
 /// Inputs half doesn't hold on every third row: 2^20 (past its range) and 2^-15 (a subnormal), in turn across groups.
 fn plant(f: Affine) void {
@@ -129,13 +151,15 @@ pub const Proj = struct {
     base_sums: rig_.Ref = undefined,
     base: rig_.Ref = undefined,
     out: rig_.Ref = undefined,
+    sentinel_flags: bool = false,
     flags: rig_.Ref = undefined,
+    flags_discard: rig_.Ref = undefined,
 
     pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, v: Variant, name: []const u8) !Proj {
         var p = Proj{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .v = v, .name = name };
         switch (v.kind) {
             .row => p.row_p = try row.Pipelines.load(device),
-            .simd, .simd_half, .simd_sums => p.sq_p = try sq.Pipelines.load(device),
+            .simd, .simd_half, .simd_sums, .simd_pairs_half, .simd_draft_twins => p.sq_p = try sq.Pipelines.load(device),
             .simd_bits => p.sqb_p = try sqb.Pipelines.load(device),
             .affine_mm => {
                 const format: mm.Format = .{ .bits = v.bits, .group = @intCast(v.group), .out_f32 = v.f32_out, .glm_m3_fast = v.glm_m3_fast, .exact_nonfinite = v.bits == 4 and v.glm_m3_fast };
@@ -204,9 +228,10 @@ pub const Proj = struct {
         if (shape.rows == 0 or shape.n == 0 or shape.k == 0 or shape.k % p.v.group != 0) return false;
         return switch (p.v.kind) {
             .row => if ((row.Weights{ .w = undefined, .scales = undefined, .biases = undefined, .n = shape.n, .k = shape.k, .group = p.v.group, .bits = p.v.bits }).validate()) |_| true else |_| false,
-            .simd, .simd_bits => shape.n % 8 == 0 and shape.k % 64 == 0,
+            .simd, .simd_bits, .simd_draft_twins => shape.n % 8 == 0 and shape.k % 64 == 0,
             .simd_half => shape.n % 8 == 0 and shape.k % 64 == 0 and sq.chunks(shape.n, 0) == sq.half_chunks,
             .simd_sums => shape.n % 8 == 0 and shape.k % 64 == 0 and (try sq.callSumsAt(&p.sq_p.?, shape.n, shape.k, shape.rows)) != null,
+            .simd_pairs_half => shape.n % 8 == 0 and shape.k % 64 == 0 and (try sq.callPairedHalfAt(&p.sq_p.?, shape.n, shape.k, shape.rows)) != null,
             .affine_mm => shape.n % 64 == 0 and shape.k % 64 == 0,
             .qk => shape.rows <= 2048 and shape.n % 32 == 0 and shape.k % 64 == 0,
             .lane, .lane_reg => shape.rows <= 16 and if (p.layout(shape, false).validate()) |_| true else |_| false,
@@ -220,15 +245,22 @@ pub const Proj = struct {
         if (p.v.kind == .affine_mm and p.v.bits == 4) f.off = 128;
         p.f = f;
         try f.fill(fill, seed);
-        if (p.v.kind == .simd_half and fill == .random) plant(f);
+        if ((p.v.kind == .simd_half or p.v.kind == .simd_pairs_half) and fill == .random) plant(f);
         if (p.v.identity and fill == .random) identity.plant(f);
+        p.sentinel_flags = p.v.sentinel != null and fill == .random;
+        if (p.sentinel_flags) {
+            @memset(f.x, p.v.sentinel.?);
+            for (f.codes, 0..) |*q, i| q.* = @intFromBool(i % 8 == 0);
+            @memset(f.scales, c.toBf16(1));
+            @memset(f.biases, 0);
+        }
         const words = try p.a.alloc(u32, shape.n * shape.k * p.v.bits / 32);
         defer p.a.free(words);
         f.words(words);
         p.x = try p.rig.input(std.mem.sliceAsBytes(f.x));
         const out_bytes = f.outputs() * c.size(spec(p.v, p.name).out);
         switch (p.v.kind) {
-            .row, .simd, .simd_half, .simd_sums, .simd_bits, .affine_mm => {
+            .row, .simd, .simd_half, .simd_sums, .simd_pairs_half, .simd_draft_twins, .simd_bits, .affine_mm => {
                 p.w = try p.rig.input(std.mem.sliceAsBytes(words));
                 p.s = try p.rig.input(std.mem.sliceAsBytes(f.scales));
                 p.b = try p.rig.input(std.mem.sliceAsBytes(f.biases));
@@ -239,11 +271,13 @@ pub const Proj = struct {
                         p.base = try p.rig.scratch(out_bytes);
                     }
                 }
-                if (p.v.kind == .simd_half) p.flags = try p.rig.scratch(sq.fitsBytes(shape.k, shape.rows));
-                if (p.v.kind == .simd_half or p.v.kind == .simd_sums) {
-                    p.sums = try p.rig.scratch(sq.prepBytes(shape.k, shape.rows, p.v.kind == .simd_half));
-                    p.base = try p.rig.scratch(out_bytes);
+                const uses_half = p.v.kind == .simd_half or p.v.kind == .simd_pairs_half;
+                if (uses_half) {
+                    p.flags = try p.rig.scratch(sq.fitsBytes(shape.k, shape.rows));
+                    if (p.v.control) p.flags_discard = try p.rig.scratch(sq.fitsBytes(shape.k, shape.rows));
                 }
+                if (uses_half or p.v.kind == .simd_sums) p.sums = try p.rig.scratch(sq.prepBytes(shape.k, shape.rows, uses_half));
+                if (uses_half or p.v.kind == .simd_sums or p.v.kind == .simd_draft_twins) p.base = try p.rig.scratch(out_bytes);
             },
             .lane, .lane_reg, .qk => {
                 const l = p.layout(shape, false);
@@ -270,7 +304,7 @@ pub const Proj = struct {
                         if (!p.v.control) try o.run(&.{.{ .w = .{ .buf = p.w.buf, .off = p.w.off }, .n = shape.n, .k = shape.k, .bits = p.v.bits }});
                     } else {
                         const reg_words = p.rig.bytes(p.w, pw.len * 4);
-                        try lane.regOrder8(@alignCast(std.mem.bytesAsSlice(u32, reg_words)), shape.n, shape.k);
+                        if (!p.v.control) try lane.regOrder8(@alignCast(std.mem.bytesAsSlice(u32, reg_words)), shape.n, shape.k);
                     }
                     if (laneBase(p.v) != null) {
                         p.coop_p = try lane.Projection.init(p.a, p.rig.device, p.layout(shape, true));
@@ -292,6 +326,10 @@ pub const Proj = struct {
         const shape = f.shape;
         const pass = p.rig.begin();
         const e = pass.e;
+        if (p.v.parts > 1) {
+            try p.runParts(e);
+            return p.rig.finish(pass);
+        }
         switch (p.v.kind) {
             .row => {
                 const cl = try row.call(&p.row_p.?, .{ .w = p.w.buf, .w_off = p.w.off, .scales = p.s.buf, .s_off = p.s.off, .biases = p.b.buf, .b_off = p.b.off, .n = shape.n, .k = shape.k, .group = p.v.group, .bits = p.v.bits }, shape.rows, false);
@@ -301,24 +339,40 @@ pub const Proj = struct {
                 e.setBuffer(p.out.buf, p.out.off, 5);
                 e.dispatchGroups(mtl.Size.of(cl.groups, cl.slots, 1), mtl.Size.of(cl.threads, 1, 1));
             },
+            .simd_draft_twins => {
+                const cl = try sq.call(&p.sq_p.?, shape.n, shape.k, shape.rows, true, shape.rows == 16, 0);
+                sq.encode(e, cl, p.matrix(shape), p.x.buf, p.x.off, p.out.buf, p.out.off);
+            },
             .simd => {
                 const cl = try sq.call(&p.sq_p.?, shape.n, shape.k, shape.rows, false, true, 0);
                 sq.encode(e, cl, .{ .w = p.w.buf, .w_off = p.w.off, .scales = p.s.buf, .s_off = p.s.off, .biases = p.b.buf, .b_off = p.b.off, .n = shape.n, .k = shape.k }, p.x.buf, p.x.off, p.out.buf, p.out.off);
             },
             .simd_half => {
                 const len = sq.fitsBytes(shape.k, shape.rows);
-                if (p.v.control) @memset(std.mem.bytesAsSlice(u32, p.rig.bytes(p.flags, len)), 1) else sq.encodeFits(e, &p.sq_p.?, shape.k, shape.rows, p.x.buf, p.x.off, p.flags.buf, p.flags.off);
-                sq.encodePrep(e, &p.sq_p.?, shape.k, shape.rows, true, p.x.buf, p.x.off, p.sums.buf, p.sums.off);
+                if (p.v.control) {
+                    @memset(std.mem.bytesAsSlice(u32, p.rig.bytes(p.flags, len)), sq.unscaled_scale_word);
+                    sq.encodePrepHalf(e, &p.sq_p.?, shape.k, shape.rows, p.x.buf, p.x.off, p.flags_discard.buf, p.flags_discard.off, p.sums.buf, p.sums.off);
+                } else sq.encodePrepHalf(e, &p.sq_p.?, shape.k, shape.rows, p.x.buf, p.x.off, p.flags.buf, p.flags.off, p.sums.buf, p.sums.off);
                 e.barrier();
                 const cl = (try sq.callHalf(&p.sq_p.?, shape.n, shape.k, shape.rows, 0)) orelse return error.NoHalfTiles;
                 sq.encodeHalf(e, cl, p.matrix(shape), p.x.buf, p.x.off, p.out.buf, p.out.off, p.flags.buf, p.flags.off, p.sums.buf, p.sums.off);
             },
             .simd_sums => {
                 const len = sq.prepBytes(shape.k, shape.rows, false);
-                if (p.v.control) @memset(p.rig.bytes(p.sums, len), 0) else sq.encodePrep(e, &p.sq_p.?, shape.k, shape.rows, false, p.x.buf, p.x.off, p.sums.buf, p.sums.off);
+                if (p.v.control) @memset(p.rig.bytes(p.sums, len), 0) else sq.encodePrep(e, &p.sq_p.?, shape.k, shape.rows, p.x.buf, p.x.off, p.sums.buf, p.sums.off);
                 e.barrier();
                 const cl = (try sq.callSumsAt(&p.sq_p.?, shape.n, shape.k, shape.rows)) orelse return error.NoPairTiles;
                 sq.encodeSums(e, cl, p.matrix(shape), p.x.buf, p.x.off, p.out.buf, p.out.off, p.sums.buf, p.sums.off);
+            },
+            .simd_pairs_half => {
+                const len = sq.fitsBytes(shape.k, shape.rows);
+                if (p.v.control) {
+                    @memset(std.mem.bytesAsSlice(u32, p.rig.bytes(p.flags, len)), sq.unscaled_scale_word);
+                    sq.encodePrepHalf(e, &p.sq_p.?, shape.k, shape.rows, p.x.buf, p.x.off, p.flags_discard.buf, p.flags_discard.off, p.sums.buf, p.sums.off);
+                } else sq.encodePrepHalf(e, &p.sq_p.?, shape.k, shape.rows, p.x.buf, p.x.off, p.flags.buf, p.flags.off, p.sums.buf, p.sums.off);
+                e.barrier();
+                const cl = (try sq.callPairedHalfAt(&p.sq_p.?, shape.n, shape.k, shape.rows)) orelse return error.NoPairHalfTiles;
+                sq.encodeHalf(e, cl, p.matrix(shape), p.x.buf, p.x.off, p.out.buf, p.out.off, p.flags.buf, p.flags.off, p.sums.buf, p.sums.off);
             },
             .simd_bits => {
                 const cl = try sqb.call(&p.sqb_p.?, p.v.bits, shape.n, shape.k, shape.rows, shape.n, false, 0);
@@ -333,6 +387,51 @@ pub const Proj = struct {
             .lane, .lane_reg => try p.lane_p.?.encode(e, ref(p.x), ref(p.w), ref(p.s), ref(p.out), @intCast(shape.rows)),
         }
         try p.rig.finish(pass);
+        if (p.sentinel_flags) {
+            const count_flags = ((shape.rows + 15) / 16) * (shape.k / 64);
+            const flags = std.mem.bytesAsSlice(u32, p.rig.bytes(p.flags, count_flags * 4));
+            const want: u32 = if (p.v.sentinel.? == 0) sq.unscaled_scale_word else 0;
+            for (flags) |flag| if (flag != want) return error.WrongSentinelFlag;
+        }
+    }
+
+    /// The output's columns as `parts` projections side by side (2:1:1 for three, as q|k|v), each a whole unit wide.
+    fn split(n: usize, parts: u8, unit: usize) [3]usize {
+        const first = n / 2 / unit * unit;
+        if (parts == 2) return .{ first, n - first, 0 };
+        const second = (n - first) / 2 / unit * unit;
+        return .{ first, second, n - first - second };
+    }
+
+    /// Each part its own dispatch at the row's pitch (the control: at its own width); affine_mm's group sums once.
+    fn runParts(p: *Proj, e: mtl.ComputeEncoder) !void {
+        const s = p.f.?.shape;
+        const words = s.k * p.v.bits / 32 * 4;
+        const tables = s.k / p.v.group * 2;
+        const out_size: usize = if (p.v.f32_out) 4 else 2;
+        if (p.v.kind == .affine_mm) mm.rowSums(e, p.mm_p.?, @intCast(p.v.group), .{ .buf = p.x.buf, .off = p.x.off }, .{ .buf = p.sums.buf, .off = p.sums.off }, @intCast(s.rows), @intCast(s.k));
+        var first: usize = 0;
+        for (split(s.n, p.v.parts, if (p.v.kind == .affine_mm) 64 else 8)) |n| {
+            defer first += n;
+            if (n == 0) continue;
+            const pitch = if (p.v.control) n else s.n;
+            const w = row.Weights{ .w = p.w.buf, .w_off = p.w.off + first * words, .scales = p.s.buf, .s_off = p.s.off + first * tables, .biases = p.b.buf, .b_off = p.b.off + first * tables, .n = n, .k = s.k, .group = p.v.group, .bits = p.v.bits };
+            const y = .{ .buf = p.out.buf, .off = p.out.off + first * out_size };
+            if (p.v.kind == .affine_mm) {
+                const q = .{ .w = .{ .buf = w.w, .off = w.w_off }, .s = .{ .buf = w.scales, .off = w.s_off }, .b = .{ .buf = w.biases, .off = w.b_off }, .n = @as(u32, @intCast(n)), .k = @as(u32, @intCast(s.k)) };
+                mm.denseBatch(e, p.mm_p.?, .{ .buf = p.x.buf, .off = p.x.off }, .{ .buf = p.sums.buf, .off = p.sums.off }, q, y, @intCast(s.rows), 1, .{ .x_row = @intCast(s.k), .y_row = @intCast(pitch) });
+                continue;
+            }
+            const cl = try row.callStrided(&p.row_p.?, w, s.rows, pitch);
+            e.setPipeline(cl.pipeline);
+            e.setBuffer(p.x.buf, p.x.off, 0);
+            e.setBuffer(w.w, w.w_off, 1);
+            e.setBuffer(w.scales, w.s_off, 2);
+            e.setBuffer(w.biases, w.b_off, 3);
+            e.setValue(cl.dims, 4);
+            e.setBuffer(y.buf, y.off, 5);
+            e.dispatchGroups(mtl.Size.of(cl.groups, 1, 1), mtl.Size.of(cl.threads, 1, 1));
+        }
     }
 
     fn matrix(p: *const Proj, shape: c.Shape) sq.Matrix {
@@ -351,7 +450,8 @@ pub const Proj = struct {
     /// The replaced kernel's bytes on the same inputs: a frozen affine_mm, cooperative lane, or fp32 simd_qmm.
     pub fn replaced(p: *Proj) ![]const u8 {
         const affine_identity = p.v.kind == .affine_mm and p.v.identity;
-        if ((p.v.kind != .lane_reg or laneBase(p.v) == null) and p.v.kind != .simd_half and p.v.kind != .simd_sums and p.v.kind != .qk and !affine_identity) return error.NotAReplacement;
+        const simd_rep = p.v.kind == .simd_half or p.v.kind == .simd_sums or p.v.kind == .simd_pairs_half or p.v.kind == .simd_draft_twins;
+        if ((p.v.kind != .lane_reg or laneBase(p.v) == null) and !simd_rep and p.v.kind != .qk and !affine_identity) return error.NotAReplacement;
         const f = p.f.?;
         const len = f.outputs() * c.size(spec(p.v, p.name).out);
         @memset(p.rig.bytes(p.base, len), 0xff);
@@ -360,7 +460,7 @@ pub const Proj = struct {
             p.encodeAffine(pass.e, p.mm_base_p.?, p.base_sums, p.base, false);
         } else if (p.v.kind == .qk) {
             try p.lane_p.?.encode(pass.e, ref(p.x), ref(p.tiled), ref(p.s), ref(p.base), @intCast(f.shape.rows));
-        } else if (p.v.kind == .simd_half or p.v.kind == .simd_sums) {
+        } else if (simd_rep) {
             sq.encode(pass.e, try sq.call(&p.sq_p.?, f.shape.n, f.shape.k, f.shape.rows, false, false, 0), p.matrix(f.shape), p.x.buf, p.x.off, p.base.buf, p.base.off);
         } else try p.coop_p.?.encode(pass.e, ref(p.x), ref(if (p.v.inline_sums) p.w else p.tiled), ref(p.s), ref(p.base), @intCast(f.shape.rows));
         try p.rig.finish(pass);

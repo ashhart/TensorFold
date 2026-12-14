@@ -71,6 +71,8 @@ pub const Model = struct {
     decode_share: ?f64 = null,
     /// the lanes' speculative pass while TF_DSV41_SPEC_DRAFT is unset (a backend that drafts behind its windows)
     spec_default: bool = false,
+    /// speculative nucleus passes while TF_DSV41_SPEC_NUCLEUS is unset (backends with GPU filtered early picks)
+    spec_nucleus_default: bool = false,
 };
 
 /// The replies' share of wall time beside a prompt in steps when neither --decode-share nor the env names one.
@@ -162,7 +164,7 @@ pub const Served = struct {
         }
         // draft trees (TF_DSV41_TREE / _DUP_MS / _ROWS; off by default): first-position siblings
         const trees = if (dspark_on) backend.trees orelse try tree.Settings.fromEnv() else tree.Settings{};
-        s.x = try ln.Lanes.init(gpa, tgt, pass, s.costs, .{ .shape = backend.shape, .slots = backend.slots, .siblings = trees.siblings, .sib_rows = trees.sib_rows, .dup = trees.dup, .depth = try calib_env.depthSettingsFor(&calib_env.env, backend.shape.block), .spec = if (dspark_on) try spec.Settings.fromEnvOr(backend.spec_default) else .{}, .plain_streams_default = 3, .steps = backend.steps, .step_rows = backend.prefill_step });
+        s.x = try ln.Lanes.init(gpa, tgt, pass, s.costs, .{ .shape = backend.shape, .slots = backend.slots, .siblings = trees.siblings, .sib_rows = trees.sib_rows, .dup = trees.dup, .depth = try calib_env.depthSettingsFor(&calib_env.env, backend.shape.block), .spec = if (dspark_on) try spec.Settings.fromEnvOr2(backend.spec_default, backend.spec_nucleus_default) else .{}, .plain_streams_default = 3, .steps = backend.steps, .step_rows = backend.prefill_step });
         s.arena = std.heap.ArenaAllocator.init(gpa);
         s.cfg = try lanes.Config.init(gpa, try s.x.model(s.arena.allocator(), 64), 16, 15);
         s.x.policy.depth.forward_rows = backend.forward_rows;
@@ -177,6 +179,7 @@ pub const Served = struct {
         s.host = api.LaneHost.init(gpa, io, &s.core, .{ .name = backend.name, .draft_kv = backend.draft_kv, .lanes = backend.slots, .context_window = @intCast(window), .prefill_step = backend.prefill_step, .vision = backend.vision, .decode_share = backend.decode_share });
         applyShare(&s.host, backend);
         if (backend.steps) std.log.info("dsv41 prompts: {d} rows a step between the other streams' rounds, prompts {d:.2} of wall time beside replies", .{ backend.prefill_step, s.host.share.p });
+        s.host.info_.logprobs = tgt.vtable.scored_prompt != null;
         s.host.info_.draft_sources = draftSources(dspark_on, s.cfg.max_copy > 0);
         // the lanes run on LaneHost's thread: a backend whose state is per thread binds it there
         s.host.on_thread = backend.on_thread;
@@ -266,7 +269,7 @@ pub const Recorder = struct {
     const Structure = struct { kind: []const u8, text: []const u8 };
 
     pub fn init(gpa: Allocator, io: std.Io, inner: api.Engine) Recorder {
-        return .{ .gpa = gpa, .io = io, .inner = inner, .path = if (std.c.getenv("TF_DSV41_TRACE_TOKENS")) |p| std.mem.span(p) else null };
+        return .{ .gpa = gpa, .io = io, .inner = inner, .path = if (@import("sys").environment.Process.get(.{}, "TF_DSV41_TRACE_TOKENS")) |p| p else null };
     }
 
     pub fn deinit(r: *Recorder) void {
@@ -283,9 +286,12 @@ pub const Recorder = struct {
         r.gpa.destroy(x);
     }
 
+    const plain_vtable: api.Engine.VTable = .{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory };
+    const stall_vtable: api.Engine.VTable = .{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory, .configure_stall = configureStall };
+
     pub fn engine(r: *Recorder) api.Engine {
         if (r.path == null) return r.inner;
-        return .{ .ctx = r, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory } };
+        return .{ .ctx = r, .vtable = if (r.inner.vtable.configure_stall == null) &plain_vtable else &stall_vtable };
     }
 
     fn self(ctx: *anyopaque) *Recorder {
@@ -302,6 +308,11 @@ pub const Recorder = struct {
     }
     fn memory(ctx: *anyopaque, reset_peak: bool) ?api.Memory {
         return self(ctx).inner.memory(reset_peak);
+    }
+
+    fn configureStall(ctx: *anyopaque, config: api.stall.Config) !void {
+        const r = self(ctx);
+        return r.inner.vtable.configure_stall.?(r.inner.ctx, config);
     }
 
     fn submit(ctx: *anyopaque, id: api.Id, request: *const api.Request, sink: api.Sink) api.SubmitError!void {
@@ -323,7 +334,12 @@ pub const Recorder = struct {
                 return error.Busy;
             };
         }
-        return r.inner.submit(id, request, .{ .ctx = x, .event = event });
+        return r.inner.submit(id, request, .{ .ctx = x, .event = event }) catch |err| {
+            r.mutex.lockUncancelable(r.io);
+            defer r.mutex.unlock(r.io);
+            if (r.live.remove(id)) r.drop(x);
+            return err;
+        };
     }
 
     fn event(ctx: *anyopaque, id: api.Id, ev: *const api.Event) void {
@@ -367,4 +383,60 @@ test "draft sources: DeepSeek names the loaded DSpark pass and never calls NoDra
     try t.expectEqualStrings("DSpark", active.drafter.?.kind);
     const plain = draftSources(false, true);
     try t.expect(plain.copies and !plain.mtp and plain.drafter == null);
+}
+
+test "token recorder: stall configuration reaches the inner engine" {
+    const Fixture = struct {
+        timeout_ns: u64 = 0,
+        fn configure(ctx: *anyopaque, config: api.stall.Config) !void {
+            const f: *@This() = @ptrCast(@alignCast(ctx));
+            f.timeout_ns = config.timeout_ns;
+        }
+    };
+    var f: Fixture = .{};
+    const inner: api.Engine = .{ .ctx = &f, .vtable = &.{
+        .info = undefined,
+        .submit = undefined,
+        .cancel = undefined,
+        .status = undefined,
+        .memory = undefined,
+        .configure_stall = Fixture.configure,
+    } };
+    var r: Recorder = .{ .gpa = std.testing.allocator, .io = std.testing.io, .inner = inner, .path = "unused" };
+    defer r.deinit();
+    const engine_ = r.engine();
+    try std.testing.expect(engine_.vtable.configure_stall != null);
+    try engine_.vtable.configure_stall.?(engine_.ctx, .{ .timeout_ns = 17 });
+    try std.testing.expectEqual(@as(u64, 17), f.timeout_ns);
+}
+
+test "token recorder: a refused submission releases its prompt and live entry" {
+    const Fixture = struct {
+        calls: usize = 0,
+        fn info(_: *anyopaque) api.Info {
+            return .{};
+        }
+        fn submit(ctx: *anyopaque, _: api.Id, _: *const api.Request, _: api.Sink) api.SubmitError!void {
+            const f: *@This() = @ptrCast(@alignCast(ctx));
+            f.calls += 1;
+            return error.Closed;
+        }
+        fn event(_: *anyopaque, _: api.Id, _: *const api.Event) void {}
+    };
+    var f: Fixture = .{};
+    const inner: api.Engine = .{ .ctx = &f, .vtable = &.{
+        .info = Fixture.info,
+        .submit = Fixture.submit,
+        .cancel = undefined,
+        .status = undefined,
+        .memory = undefined,
+    } };
+    var r: Recorder = .{ .gpa = std.testing.allocator, .io = std.testing.io, .inner = inner, .path = "unused" };
+    defer r.deinit();
+    const engine_ = r.engine();
+    const request: api.Request = .{ .prompt = &.{ 1, 2, 3 }, .max_tokens = 1 };
+    const sink: api.Sink = .{ .ctx = &f, .event = Fixture.event };
+    for ([_]api.Id{ 41, 42 }) |id| try std.testing.expectError(error.Closed, engine_.submit(id, &request, sink));
+    try std.testing.expectEqual(@as(usize, 2), f.calls);
+    try std.testing.expectEqual(@as(usize, 0), r.live.count());
 }

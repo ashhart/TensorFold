@@ -45,7 +45,7 @@ pub fn run(comptime B: type, init: std.process.Init) !u8 {
         const texts = [2][]const u8{ args.prompt, args.negative };
         std.debug.print("both prompts encoded natively: {d:.3} s\n", .{try gpu.encode(a, io, checkpoint, texts, &both)});
     } else {
-        std.debug.print("tf-moss-image-generate: this build has no prompt encoder (the Metal build does)\n", .{});
+        std.debug.print("tf-moss-image-generate: this build has no prompt encoder (the Metal and CUDA builds do)\n", .{});
         return 2;
     }
     const text = both[0].len / mi.config.context;
@@ -78,7 +78,7 @@ pub fn run(comptime B: type, init: std.process.Init) !u8 {
         std.debug.print("wrote {s}\n", .{args.out});
         return 0;
     } else {
-        std.debug.print("tf-moss-image-generate: this build has no image decoder (the Metal build does)\n", .{});
+        std.debug.print("tf-moss-image-generate: this build has no image decoder (the Metal and CUDA builds do)\n", .{});
         return 2;
     }
 }

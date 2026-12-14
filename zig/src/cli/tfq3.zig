@@ -477,12 +477,13 @@ pub fn detectModelType(a: Allocator, io: std.Io, dir: []const u8) []const u8 {
     var parsed = std.json.parseFromSlice(std.json.Value, a, text, .{}) catch return "unknown";
     defer parsed.deinit();
     if (parsed.value != .object) return "unknown";
+    const canonical = @import("checkpoint_config").canonicalModelType;
     if (parsed.value.object.get("model_type")) |mt| {
-        if (mt == .string and mt.string.len > 0) return a.dupe(u8, mt.string) catch "unknown";
+        if (mt == .string and mt.string.len > 0) return a.dupe(u8, canonical(mt.string)) catch "unknown";
     }
     if (parsed.value.object.get("text_config")) |tc| {
         if (tc == .object) if (tc.object.get("model_type")) |mt| {
-            if (mt == .string and mt.string.len > 0) return a.dupe(u8, mt.string) catch "unknown";
+            if (mt == .string and mt.string.len > 0) return a.dupe(u8, canonical(mt.string)) catch "unknown";
         };
     }
     return "unknown";

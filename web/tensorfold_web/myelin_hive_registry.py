@@ -1,0 +1,183 @@
+"""A self-hosted Myelin Hive registry with hive-server/worker.js's protocol: pinned publishers only, no re-upload."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import threading
+import time
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+from .myelin_hive import SCHEMA, normalize_backend, normalize_chip, pinned_keys, verify_pckg, vote_message
+
+
+class HiveRegistryStore:
+    """Signed genomes from pinned publisher keys and their votes; a stored genome_id never takes other content."""
+
+    def __init__(self, store_path: Path | None = None, publishers: Iterable[str] = (), crypto: Any = None) -> None:
+        self._path = store_path
+        self._publishers = pinned_keys(publishers)
+        self._crypto_mod = crypto
+        self._lock = threading.Lock()
+        self._genomes: dict[str, dict[str, Any]] = {}
+        self._voters: dict[str, set[str]] = {}
+        self._load()
+
+    def _crypto(self) -> Any:
+        if self._crypto_mod is None:
+            from . import myelin_sign
+            self._crypto_mod = myelin_sign
+        return self._crypto_mod
+
+    def _load(self) -> None:
+        if self._path is None:
+            return
+        try:
+            data = json.loads(self._path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        for g in data.get("genomes") or []:
+            gid = str(g.get("genome_id") or "")
+            if gid:
+                self._genomes[gid] = g
+                self._voters[gid] = set((g.get("hive") or {}).get("voters") or [])
+
+    def _save_locked(self) -> None:
+        if self._path is None:
+            return
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._path.write_text(json.dumps({"genomes": list(self._genomes.values())}, indent=1), encoding="utf-8")
+
+    def list_genomes(
+        self, chip: str | None = None, arch: str | None = None, backend: str | None = None
+    ) -> list[dict[str, Any]]:
+        cn = normalize_chip(chip) if chip else ""
+        al = arch.strip().lower() if arch else ""
+        bn = normalize_backend(backend) if backend else ""
+        with self._lock:
+            items = list(self._genomes.values())
+        if cn:
+            items = [g for g in items if normalize_chip(str((g.get("hardware") or {}).get("chip_norm") or "")) == cn]
+        if al:
+            items = [g for g in items if str((g.get("target") or {}).get("arch") or "").lower() == al]
+        if bn:
+            items = [g for g in items if normalize_backend(str((g.get("hardware") or {}).get("backend") or "")) == bn]
+        items.sort(key=lambda g: float((g.get("proof") or {}).get("gain_pct", 0.0)), reverse=True)
+        return items
+
+    def stats(self) -> dict[str, Any]:
+        items = self.list_genomes()
+        chips = sorted({str((g.get("hardware") or {}).get("chip_norm") or "") for g in items
+                        if (g.get("hardware") or {}).get("chip_norm")})
+        backends: dict[str, int] = {}
+        for g in items:
+            b = normalize_backend(str((g.get("hardware") or {}).get("backend") or "")) or "unknown"
+            backends[b] = backends.get(b, 0) + 1
+        votes = sum(int((g.get("hive") or {}).get("verifications", 1)) for g in items)
+        return {"ok": True, "total_genomes": len(items), "chips": chips, "backends": backends, "total_verifications": votes}
+
+    def publish(self, pckg: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        ok, why = verify_pckg(pckg, self._publishers, self._crypto())
+        if not ok:
+            return 400, {"ok": False, "error": why}
+        gid = str(pckg["genome_id"])
+        pub = str(pckg["publisher_pubkey"]).lower()
+        with self._lock:
+            existing = self._genomes.get(gid)
+            if existing is not None:
+                if existing.get("signature") != pckg.get("signature"):
+                    return 409, {"ok": False, "error": "genome_id already published with other content"}
+                return 200, {"ok": True, "genome_id": gid, "verifications": len(self._voters.get(gid, ()))}
+            voters = {pub}
+            self._voters[gid] = voters
+            stored = {k: v for k, v in pckg.items() if k != "hive"}
+            now = int(time.time() * 1000)
+            stored["hive"] = {"origin": "registry", "verifications": 1, "voters": [pub], "updated_at": now}
+            self._genomes[gid] = stored
+            self._save_locked()
+        return 200, {"ok": True, "genome_id": gid, "verifications": 1}
+
+    def vote(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        gid = str(body.get("genome_id") or "")
+        voter = str(body.get("voter_pubkey") or "").lower()
+        sig = str(body.get("signature") or "")
+        if not (gid and voter and sig):
+            return 400, {"ok": False, "error": "missing vote fields"}
+        if voter not in self._publishers:
+            return 403, {"ok": False, "error": "voter key is not pinned on this registry"}
+        try:
+            good = self._crypto().verify(bytes.fromhex(voter), vote_message(body), bytes.fromhex(sig))
+        except ValueError:
+            good = False
+        if not good:
+            return 400, {"ok": False, "error": "invalid vote Ed25519 signature"}
+        with self._lock:
+            g = self._genomes.get(gid)
+            if g is None:
+                return 404, {"ok": False, "error": "genome not found"}
+            if str(body.get("code_sha256") or "") != str((g.get("payload") or {}).get("code_sha256") or ""):
+                return 409, {"ok": False, "error": "the vote names other code than this genome's"}
+            voters = self._voters.setdefault(gid, set())
+            voters.add(voter)
+            meta = dict(g.get("hive") or {})
+            meta.update(verifications=len(voters), voters=sorted(voters), updated_at=int(time.time() * 1000))
+            g["hive"] = meta
+            self._save_locked()
+            count = len(voters)
+        return 200, {"ok": True, "genome_id": gid, "verifications": count}
+
+
+def create_registry_app(store_path: Path | None = None, publishers: Iterable[str] = (), crypto: Any = None):
+    from fastapi import FastAPI, Request
+    from fastapi.responses import JSONResponse
+
+    app = FastAPI(title="TensorFold Myelin Hive Registry")
+    store = HiveRegistryStore(store_path, publishers, crypto)
+    app.state.store = store
+
+    @app.get("/v1/health")
+    def health() -> dict[str, Any]:
+        return {"ok": True, "service": "tensorfold-myelin-hive", "schema": SCHEMA,
+                "pinned_publishers": len(store._publishers)}
+
+    @app.get("/v1/stats")
+    def stats() -> dict[str, Any]:
+        return store.stats()
+
+    @app.get("/v1/genomes")
+    def genomes(chip: str | None = None, arch: str | None = None, backend: str | None = None) -> dict[str, Any]:
+        return {"genomes": store.list_genomes(chip, arch, backend)}
+
+    @app.post("/v1/genomes")
+    async def publish(request: Request) -> JSONResponse:
+        body = await request.json()
+        code, payload = store.publish(body if isinstance(body, dict) else {})
+        return JSONResponse(payload, status_code=code)
+
+    @app.post("/v1/votes")
+    async def vote(request: Request) -> JSONResponse:
+        body = await request.json()
+        code, payload = store.vote(body if isinstance(body, dict) else {})
+        return JSONResponse(payload, status_code=code)
+
+    return app
+
+
+def main() -> None:
+    import uvicorn
+
+    parser = argparse.ArgumentParser(description="Run a self-hosted TensorFold Myelin Hive registry.")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8787)
+    parser.add_argument("--store", default="", help="Optional JSON store path")
+    parser.add_argument("--publisher-key", action="append", default=[],
+                        help="A publisher's Ed25519 public key (64 hex digits); repeat for each. None: refuse all")
+    args = parser.parse_args()
+    app = create_registry_app(Path(args.store) if args.store else None, args.publisher_key)
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

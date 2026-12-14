@@ -22,6 +22,8 @@ pub const Plan = struct { members: u64, items: u64, counts: u64, rank: u64, hist
 /// experts.cu's plan instances (cuobjdump -symbols of the experts fatbin).
 pub const symbols = struct {
     pub const plan = "_ZN10tf_experts11plan_kernelEPKiiiiPiS2_S2_";
+    pub const plan_wm = "tf_plan_kernel_wm";
+    pub const plan_rows_wm = "tf_plan_rows_wm";
     pub const plan_rows = "_ZN10tf_experts9plan_rowsEPKiiiiPiS2_S2_S1_i";
     pub const rank = "_ZN10tf_experts9plan_rankEPKiiiPiS2_";
     pub const rank_rows = "_ZN10tf_experts14plan_rank_rowsEPKiiiPiS2_S1_i";
@@ -30,8 +32,13 @@ pub const symbols = struct {
     pub const scatter_rows = "_ZN10tf_experts17plan_scatter_rowsEPKiiiS1_S1_PiS1_i";
 };
 
+/// Pairs from which one-block plans use the warp-match twin (same bytes, expected faster above 32 pairs).
+pub const wm_pairs = 33;
+
 pub const Router = struct {
     plan_small: Function,
+    plan_wm: ?Function = null,
+    plan_rows_wm: ?Function = null,
     plan_rows: Function,
     plan_rank: Function,
     plan_offsets: Function,
@@ -41,7 +48,7 @@ pub const Router = struct {
 
     /// The plan kernels from a loaded experts module (kernels.experts).
     pub fn resolve(mod: Module) !Router {
-        return .{ .plan_small = try mod.function(symbols.plan), .plan_rows = try mod.function(symbols.plan_rows), .plan_rank = try mod.function(symbols.rank), .plan_offsets = try mod.function(symbols.offsets), .plan_scatter = try mod.function(symbols.scatter), .plan_rank_rows = try mod.function(symbols.rank_rows), .plan_scatter_rows = try mod.function(symbols.scatter_rows) };
+        return .{ .plan_small = try mod.function(symbols.plan), .plan_wm = try mod.function(symbols.plan_wm), .plan_rows_wm = try mod.function(symbols.plan_rows_wm), .plan_rows = try mod.function(symbols.plan_rows), .plan_rank = try mod.function(symbols.rank), .plan_offsets = try mod.function(symbols.offsets), .plan_scatter = try mod.function(symbols.scatter), .plan_rank_rows = try mod.function(symbols.rank_rows), .plan_scatter_rows = try mod.function(symbols.scatter_rows) };
     }
 
     fn go(f: Function, s: Stream, grid: usize, block: u32, a: *launch_.Args) !void {
@@ -57,7 +64,7 @@ pub const Router = struct {
         for ([_]usize{ pairs, count, tile }) |v| a.add(@as(c_int, @intCast(v)));
         for ([_]u64{ p.members, p.items, p.counts, rows }) |v| a.add(v);
         a.add(@as(c_int, @intCast(per)));
-        return go(r.plan_rows, s, 1, 1024, &a);
+        return go(if (pairs >= wm_pairs) (r.plan_rows_wm orelse r.plan_rows) else r.plan_rows, s, 1, 1024, &a);
     }
 
     /// experts.route: `pairs` int32 expert ids at `picks` grouped into items of at most `tile` pairs (16 decode).
@@ -67,7 +74,7 @@ pub const Router = struct {
         a.add(picks);
         for ([_]usize{ pairs, count, tile }) |v| a.add(@as(c_int, @intCast(v)));
         for ([_]u64{ p.members, p.items, p.counts }) |v| a.add(v);
-        return go(r.plan_small, s, 1, 1024, &a);
+        return go(if (pairs >= wm_pairs) (r.plan_wm orelse r.plan_small) else r.plan_small, s, 1, 1024, &a);
     }
 
     /// The plan ranked in blocks of 1024 pairs; `live` (a device row count and pairs a row) caps the pairs planned.

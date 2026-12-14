@@ -5,9 +5,11 @@ const Io = std.Io;
 const st = @import("safetensors.zig");
 const index_format = @import("checkpoint_index.zig");
 const prefetching = @import("checkpoint_prefetch.zig");
+const fitq = @import("fitq.zig");
 
 pub const cache = @import("checkpoint_cache.zig");
 pub const coded = @import("checkpoint_coded.zig");
+pub const fitq_model = @import("checkpoint_fitq.zig");
 pub const direct = @import("checkpoint_direct.zig");
 pub const Tensor = st.Tensor;
 pub const DType = st.DType;
@@ -75,6 +77,8 @@ pub const Checkpoint = struct {
     copies: ?*const std.StringHashMapUnmanaged([]const u8) = null,
     /// DFloat11 groups answered under their members' weight names (`coded.attach`); null: every name is a header's.
     coded: ?*coded.Coded = null,
+    /// A FITQ model's records (`checkpoint_fitq.open`), coded ones included; `get` answers the `exact` ones.
+    fitq: ?fitq.Index = null,
 
     fn scoped(self: *const Checkpoint, buf: *[320]u8, name: []const u8) ![]const u8 {
         if (self.scope.len == 0) return name;
@@ -88,6 +92,30 @@ pub const Checkpoint = struct {
     pub fn openModelPrefix(gpa: std.mem.Allocator, io: Io, dir: []const u8, prefix: ?[]const u8) !Checkpoint {
         return openModelPrefixes(gpa, io, dir, if (prefix) |p| &.{p} else &.{});
     }
+    /// Every shard bound by `bound`, mapped through its stamped descriptors without reopening pathnames.
+    pub fn openModelBound(gpa: std.mem.Allocator, io: Io, bound: *const @import("checkpoint_identity.zig").Bound) !Checkpoint {
+        try bound.referenced();
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        defer arena.deinit();
+        const scratch = arena.allocator();
+        const names = try bound.shardNames();
+        var ck: Checkpoint = .{ .gpa = gpa, .io = io };
+        errdefer ck.close();
+        try ck.files.ensureTotalCapacityPrecise(gpa, names.len);
+        for (names, 0..) |name, i| {
+            const f = try st.File.openHandleSnapshot(gpa, io, try bound.dupShard(i), name, &.{});
+            ck.files.appendAssumeCapacity(f);
+            try bound.verifyShardBytes(i, f.map.memory);
+        }
+        if (try bound.readIndex(scratch)) |text| try @import("checkpoint_bindings.zig").validateText(scratch, text, names, ck.files.items, &.{});
+        try bound.referenced();
+        return ck;
+    }
+
+    pub fn openModelMaybeBound(gpa: std.mem.Allocator, io: Io, dir: []const u8, bound: ?*const @import("checkpoint_identity.zig").Bound) !Checkpoint {
+        return if (bound) |b| openModelBound(gpa, io, b) else openModel(gpa, io, dir);
+    }
+
     /// Every shard of `dir`, mapped, with only names under `prefixes` indexed (an empty list: every name).
     pub fn openModelPrefixes(gpa: std.mem.Allocator, io: Io, dir: []const u8, prefixes: []const []const u8) !Checkpoint {
         try @import("save_guard").check(io, dir);
@@ -99,6 +127,47 @@ pub const Checkpoint = struct {
         for (paths) |p| ck.files.appendAssumeCapacity(try st.File.openPrefixes(gpa, io, p, prefixes));
         try @import("checkpoint_bindings.zig").validate(gpa, io, dir, paths, ck.files.items, prefixes);
         return ck;
+    }
+
+    /// `openModel` with no shard mapped whole: `get` maps one tensor at a time (safetensors.File.openLazy).
+    pub fn openModelLazy(gpa: std.mem.Allocator, io: Io, dir: []const u8) !Checkpoint {
+        try @import("save_guard").check(io, dir);
+        const paths = try shardFiles(gpa, io, dir);
+        defer freeShardFiles(gpa, paths);
+        var ck: Checkpoint = .{ .gpa = gpa, .io = io };
+        errdefer ck.close();
+        try ck.files.ensureTotalCapacityPrecise(gpa, paths.len);
+        for (paths) |p| {
+            ck.files.appendAssumeCapacity(try st.File.openLazy(gpa, io, p));
+            // one count of mappings for the whole checkpoint, kept by its first file
+            ck.files.items[ck.files.items.len - 1].lazy.?.clock = ck.files.items[0].lazy.?.clock;
+        }
+        try @import("checkpoint_bindings.zig").validate(gpa, io, dir, paths, ck.files.items, &.{});
+        return ck;
+    }
+
+    /// Whether `openModelLazy` opened this checkpoint.
+    pub fn isLazy(self: *const Checkpoint) bool {
+        return self.files.items.len > 0 and self.files.items[0].lazy != null;
+    }
+
+    /// The count of tensors a lazy checkpoint has mapped so far: what `unmapLazy` takes to drop the later ones.
+    pub fn lazyMark(self: *const Checkpoint) u64 {
+        return if (self.isLazy()) self.files.items[0].lazy.?.clock.* else 0;
+    }
+
+    /// Unmaps the tensors mapped since `mark` (0: all of them); only once none of their slices is in use.
+    pub fn unmapLazy(self: *Checkpoint, mark: u64) void {
+        for (self.files.items) |*f| f.unmapViews(mark);
+    }
+
+    /// Bytes [from, from + dest.len) of the header tensor `short`, read from its file and never mapped.
+    pub fn readAt(self: *const Checkpoint, short: []const u8, from: usize, dest: []u8) !void {
+        var buf: [320]u8 = undefined;
+        const name = try self.scoped(&buf, short);
+        for (self.files.items) |*f| if (try f.readAt(self.io, name, from, dest)) return;
+        std.log.err("checkpoint has no tensor {s}", .{name});
+        return error.MissingTensor;
     }
 
     /// One more file (an MTP head beside the model's files).
@@ -126,7 +195,7 @@ pub const Checkpoint = struct {
 
     /// The tensor a header names `name` (the full name), marked as used; null when no file holds it.
     pub fn stored(self: *Checkpoint, name: []const u8) !?Tensor {
-        for (self.files.items) |*f| if (f.get(name)) |t| {
+        for (self.files.items) |*f| if (try f.tensor(name)) |t| {
             const key = f.names.getKey(name).?;
             try self.used.put(self.gpa, key, {});
             var out = t;
@@ -161,7 +230,7 @@ pub const Checkpoint = struct {
     pub fn has(self: *const Checkpoint, short: []const u8) bool {
         var buf: [320]u8 = undefined;
         const name = self.scoped(&buf, short) catch return false;
-        for (self.files.items) |*f| if (f.get(name) != null) return true;
+        for (self.files.items) |*f| if (f.names.contains(name)) return true;
         return if (self.coded) |c| c.names.contains(name) else false;
     }
 

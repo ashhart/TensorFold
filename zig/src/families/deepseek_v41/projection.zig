@@ -67,6 +67,29 @@ fn release(p: *const pk.Pack, prefix: []const u8, w: pk.Info) !Projection {
         else => return error.UnsupportedProjection,
     }
 }
+/// A release projection as stored: FP8 blocks, MXFP4 experts, or a raw BF16 matrix (no rotation scales).
+pub const Release = union(enum) {
+    fp8_block: struct { weight: pk.Info, scale: pk.Info, k: usize, n: usize },
+    mxfp4: struct { weight: pk.Info, scale: pk.Info, k: usize, n: usize },
+    bf16: struct { weight: pk.Info, k: usize, n: usize },
+};
+
+/// The release's `{prefix}.weight` by its stored class; the EXL3 readers (`read`, `cudaGroup`) are unaffected.
+pub fn releaseOf(p: *const pk.Pack, prefix: []const u8) !Release {
+    var buf: [256]u8 = undefined;
+    const w = try p.need(try std.fmt.bufPrint(&buf, "{s}.weight", .{prefix}));
+    if (w.dtype == .bf16) {
+        if (w.rank != 2 or w.shape[0] == 0 or w.shape[1] == 0) return error.UnsupportedProjection;
+        return .{ .bf16 = .{ .weight = w, .k = w.shape[1], .n = w.shape[0] } };
+    }
+    if (w.dtype != .f8_e4m3 and w.dtype != .i8) return error.UnsupportedProjection;
+    return switch (try release(p, prefix, w)) {
+        .fp8_block => |f| .{ .fp8_block = .{ .weight = f.weight, .scale = f.scale, .k = f.k, .n = f.n } },
+        .mxfp4 => |f| .{ .mxfp4 = .{ .weight = f.weight, .scale = f.scale, .k = f.k, .n = f.n } },
+        else => error.UnsupportedProjection,
+    };
+}
+
 /// Kept dense weights take precedence, matching the Metal matrixAny contract. They still require rotation scales.
 pub fn read(p: *const pk.Pack, prefix: []const u8) !Projection {
     var buf: [256]u8 = undefined;
@@ -78,14 +101,16 @@ pub fn read(p: *const pk.Pack, prefix: []const u8) !Projection {
     return readTrellis(p, prefix);
 }
 
+/// The trellis groups take precedence: a pack that keeps a dense sibling of `prefix` is still read as `.exl3`.
+pub fn trellisGroup(p: *const pk.Pack, prefix: []const u8) !Projection {
+    var buf: [256]u8 = undefined;
+    if (p.has(try std.fmt.bufPrint(&buf, "{s}.trellis", .{prefix}))) return readTrellis(p, prefix);
+    return read(p, prefix);
+}
+
 /// CUDA selects its executable trellis even when the pack also keeps a dense sibling.
 pub fn cudaGroup(p: *const pk.Pack, prefix: []const u8) !exl3.Group {
-    var buf: [256]u8 = undefined;
-    const storage = if (p.has(try std.fmt.bufPrint(&buf, "{s}.trellis", .{prefix})))
-        try readTrellis(p, prefix)
-    else
-        try read(p, prefix);
-    return storage.cudaGroup();
+    return (try trellisGroup(p, prefix)).cudaGroup();
 }
 
 fn readTrellis(p: *const pk.Pack, prefix: []const u8) !Projection {
@@ -94,6 +119,8 @@ fn readTrellis(p: *const pk.Pack, prefix: []const u8) !Projection {
     if (trellis.dtype != .i16) return error.BadTrellis;
     const g = try exl3.Group.fromShape(trellis.dims());
     const scale = try scales(p, prefix, g.k(), g.n(), true);
+    // The Metal and CUDA trellis kernels take no bias; refuse a group that carries one rather than drop it.
+    if (p.has(try std.fmt.bufPrint(&buf, "{s}.bias", .{prefix}))) return error.UnsupportedBias;
     const marker_name = try p.marker(prefix, &buf);
     const marker = if (marker_name) |name| p.get(name) else null;
     if (g.k2() % 2 != 0 and (marker_name == null or !std.mem.endsWith(u8, marker_name.?, ".mul1"))) return error.BadMarker;

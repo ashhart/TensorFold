@@ -1,0 +1,258 @@
+[
+ {
+  "file": "p1_sign_small_square.jpg",
+  "temperature": 0.0,
+  "drafted": "3ac30676bcfa7c7a07449f85b0c5ffc043ff29de970b0e8bf3a869f25784c4b3",
+  "draft_false": "3ac30676bcfa7c7a07449f85b0c5ffc043ff29de970b0e8bf3a869f25784c4b3",
+  "equal": true,
+  "tokens": 128,
+  "seconds": [
+   4.355063438415527,
+   3.8662972450256348
+  ],
+  "errors": [
+   null,
+   null
+  ]
+ },
+ {
+  "file": "p1_sign_small_square.jpg",
+  "temperature": 1.0,
+  "drafted": "780d591429cedc3d7c41e16c29c689cee06be320735d0688e34f7cac799e19b8",
+  "draft_false": "780d591429cedc3d7c41e16c29c689cee06be320735d0688e34f7cac799e19b8",
+  "equal": true,
+  "tokens": 128,
+  "seconds": [
+   3.9518673419952393,
+   3.9348580837249756
+  ],
+  "errors": [
+   null,
+   null
+  ]
+ },
+ {
+  "file": "p2_baskets.png",
+  "temperature": 0.0,
+  "drafted": "b819f4c2d94aec597eacc558c28de905c577133b57c16d2fec0248e974c074ae",
+  "draft_false": "b819f4c2d94aec597eacc558c28de905c577133b57c16d2fec0248e974c074ae",
+  "equal": true,
+  "tokens": 128,
+  "seconds": [
+   4.743909120559692,
+   3.9178175926208496
+  ],
+  "errors": [
+   null,
+   null
+  ]
+ },
+ {
+  "file": "p2_baskets.png",
+  "temperature": 1.0,
+  "drafted": "7b149116c38705f3be6c52f32993e3809335be75ccc57916201a1382cd37230f",
+  "draft_false": "7b149116c38705f3be6c52f32993e3809335be75ccc57916201a1382cd37230f",
+  "equal": true,
+  "tokens": 128,
+  "seconds": [
+   4.27543306350708,
+   3.97856068611145
+  ],
+  "errors": [
+   null,
+   null
+  ]
+ },
+ {
+  "file": "p3_cat.webp",
+  "temperature": 0.0,
+  "drafted": "eb5d801ba1621a6ed8931a69cd995c888cf3bf32eb3b3bec408bba425d74ce4c",
+  "draft_false": "eb5d801ba1621a6ed8931a69cd995c888cf3bf32eb3b3bec408bba425d74ce4c",
+  "equal": true,
+  "tokens": 128,
+  "seconds": [
+   4.804133415222168,
+   3.9560470581054688
+  ],
+  "errors": [
+   null,
+   null
+  ]
+ },
+ {
+  "file": "p3_cat.webp",
+  "temperature": 1.0,
+  "drafted": "25f1eefd3415655d08ce01673bdd8d1b97b80d86ea9e23ddae88c259ebb1cb71",
+  "draft_false": "25f1eefd3415655d08ce01673bdd8d1b97b80d86ea9e23ddae88c259ebb1cb71",
+  "equal": true,
+  "tokens": 128,
+  "seconds": [
+   4.2749693393707275,
+   3.9991719722747803
+  ],
+  "errors": [
+   null,
+   null
+  ]
+ },
+ {
+  "file": "p4_apples.jpg",
+  "temperature": 0.0,
+  "drafted": "4762364a73b9c77f556cbeeaf5c0cea24529fab234096de0c6c86f96346cb4a8",
+  "draft_false": "4762364a73b9c77f556cbeeaf5c0cea24529fab234096de0c6c86f96346cb4a8",
+  "equal": true,
+  "tokens": 128,
+  "seconds": [
+   5.410475015640259,
+   3.9946553707122803
+  ],
+  "errors": [
+   null,
+   null
+  ]
+ },
+ {
+  "file": "p4_apples.jpg",
+  "temperature": 1.0,
+  "drafted": "560fa8e43ccf8d663dfc6a870517fa4293d94415e3cef7442b924c6cf95c1bb3",
+  "draft_false": "560fa8e43ccf8d663dfc6a870517fa4293d94415e3cef7442b924c6cf95c1bb3",
+  "equal": true,
+  "tokens": 128,
+  "seconds": [
+   4.039583206176758,
+   3.9560375213623047
+  ],
+  "errors": [
+   null,
+   null
+  ]
+ },
+ {
+  "file": "p5_stop_sign.png",
+  "temperature": 0.0,
+  "drafted": "06130d0d64a8e9d227ad0b52024e7d1e3f0a8ac6042c3ea75ee05c808dc08b1b",
+  "draft_false": "06130d0d64a8e9d227ad0b52024e7d1e3f0a8ac6042c3ea75ee05c808dc08b1b",
+  "equal": true,
+  "tokens": 128,
+  "seconds": [
+   5.142924070358276,
+   3.9501216411590576
+  ],
+  "errors": [
+   null,
+   null
+  ]
+ },
+ {
+  "file": "p5_stop_sign.png",
+  "temperature": 1.0,
+  "drafted": "b889883325af84e854eea582c23a0f8055ca81543c669cc1c20223c7b9eee487",
+  "draft_false": "b889883325af84e854eea582c23a0f8055ca81543c669cc1c20223c7b9eee487",
+  "equal": true,
+  "tokens": 128,
+  "seconds": [
+   4.368207931518555,
+   3.9754114151000977
+  ],
+  "errors": [
+   null,
+   null
+  ]
+ },
+ {
+  "file": "p6_bridge_wide.jpg",
+  "temperature": 0.0,
+  "drafted": "e88e2e400f2dfbac0c5d461749d78173d669af4058b50cff7d5cde81859dc396",
+  "draft_false": "e88e2e400f2dfbac0c5d461749d78173d669af4058b50cff7d5cde81859dc396",
+  "equal": true,
+  "tokens": 128,
+  "seconds": [
+   13.909806966781616,
+   4.057784557342529
+  ],
+  "errors": [
+   null,
+   null
+  ]
+ },
+ {
+  "file": "p6_bridge_wide.jpg",
+  "temperature": 1.0,
+  "drafted": "58b3177cbee678a14b34d9e738ae5c1ae32509b47e3e3b6eaa348c5a2b3d3264",
+  "draft_false": "58b3177cbee678a14b34d9e738ae5c1ae32509b47e3e3b6eaa348c5a2b3d3264",
+  "equal": true,
+  "tokens": 128,
+  "seconds": [
+   4.116495847702026,
+   4.071348190307617
+  ],
+  "errors": [
+   null,
+   null
+  ]
+ },
+ {
+  "file": "v1_duckling_10s.webm",
+  "temperature": 0.0,
+  "drafted": "8c47bdb72b65f8298530e83278cd7581e1e64478c58e5f5612804644fb3c8ce0",
+  "draft_false": "8c47bdb72b65f8298530e83278cd7581e1e64478c58e5f5612804644fb3c8ce0",
+  "equal": true,
+  "tokens": 128,
+  "seconds": [
+   5.342305421829224,
+   4.163287162780762
+  ],
+  "errors": [
+   null,
+   null
+  ]
+ },
+ {
+  "file": "v1_duckling_10s.webm",
+  "temperature": 1.0,
+  "drafted": "2cf67e41cefda1bcd7255cf34182251e745a625a34b055fbc366d70a53a7ebb8",
+  "draft_false": "2cf67e41cefda1bcd7255cf34182251e745a625a34b055fbc366d70a53a7ebb8",
+  "equal": true,
+  "tokens": 128,
+  "seconds": [
+   4.512879848480225,
+   4.2304863929748535
+  ],
+  "errors": [
+   null,
+   null
+  ]
+ },
+ {
+  "file": "v2_intersection_60s.webm",
+  "temperature": 0.0,
+  "drafted": "16ea185af05b3f8750c9c1ab665f234e0379af0bead4eedaf5b6ec25072413c2",
+  "draft_false": "16ea185af05b3f8750c9c1ab665f234e0379af0bead4eedaf5b6ec25072413c2",
+  "equal": true,
+  "tokens": 128,
+  "seconds": [
+   12.458183765411377,
+   6.600754261016846
+  ],
+  "errors": [
+   null,
+   null
+  ]
+ },
+ {
+  "file": "v2_intersection_60s.webm",
+  "temperature": 1.0,
+  "drafted": "955e3d3e5e99437da0dd037bb1a6a47762ff11a0084411dc7629b441926d5bc0",
+  "draft_false": "955e3d3e5e99437da0dd037bb1a6a47762ff11a0084411dc7629b441926d5bc0",
+  "equal": true,
+  "tokens": 128,
+  "seconds": [
+   6.734781742095947,
+   6.317157506942749
+  ],
+  "errors": [
+   null,
+   null
+  ]
+ }
+]

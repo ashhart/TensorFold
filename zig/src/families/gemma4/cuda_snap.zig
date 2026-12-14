@@ -1,7 +1,7 @@
 //! A stream's caches at a prompt position: full layers' [0, at), sliding layers' last window - 1; owning layers only.
 const std = @import("std");
 const cuda = @import("cuda");
-const cfg = @import("cuda_config.zig");
+const cfg = @import("config_base.zig").WithWidths(@import("cuda_widths.zig"));
 const fwd = @import("cuda_forward.zig");
 const Blob = @import("core").kv_prompts.Blob;
 

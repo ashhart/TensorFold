@@ -84,8 +84,12 @@ pub fn match(route: []const u8) ?[]const u8 {
 
 /// The route's answer: 200 with the id when a request had it, else 404 `request_not_found`.
 pub fn answer(io: std.Io, a: Allocator, id: []const u8, owner: ?[32]u8) !struct { status: u16, body: json.Value } {
+    return answerWith(a, id, registry.cancel(io, id, owner));
+}
+
+fn answerWith(a: Allocator, id: []const u8, cancelled: bool) !struct { status: u16, body: json.Value } {
     const o = try json.newObject(a);
-    if (registry.cancel(io, id, owner)) {
+    if (cancelled) {
         try o.put(a, "id", .{ .string = id });
         try o.put(a, "object", .{ .string = "request.cancel" });
         try o.put(a, "cancelled", .{ .bool = true });
@@ -138,7 +142,9 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator, id: []const u8) void {
         if (keyed) return @import("auth_scope_reply.zig").deny(conn, false, .route);
         return routes.sendValue(conn, a, 403, refusal(a) catch return);
     }
-    const got = answer(srv.io, a, id, conn.key_digest) catch return conn.sendError(a, 500, "out of memory", null) catch {};
+    const hit = registry.cancel(srv.io, id, conn.key_digest) or
+        (std.mem.startsWith(u8, id, "resp_") and srv.background_jobs.stopJob(srv.io, id, conn.key_digest));
+    const got = answerWith(a, id, hit) catch return conn.sendError(a, 500, "out of memory", null) catch {};
     routes.sendValue(conn, a, got.status, got.body);
 }
 

@@ -15,11 +15,12 @@ const Allocator = std.mem.Allocator;
 
 test "wait reasons: one distinct code each, and a body that names it" {
     const testing = std.testing;
-    try testing.expectEqual(@as(usize, 3), wait.all.len);
+    try testing.expectEqual(@as(usize, 4), wait.all.len);
     try testing.expectEqual(@as(usize, 3), wait.capacity_codes.len);
     const codes = [_][]const u8{
-        wait.restarting.code, wait.loading.code,       wait.reload_failed.code,
-        wait.engine_busy,     wait.engine_unavailable, wait.memory_pressure,
+        wait.restarting.code,       wait.loading.code, wait.reload_failed.code,
+        wait.engine_switching.code, wait.engine_busy,  wait.engine_unavailable,
+        wait.memory_pressure,
     };
     for (codes, 0..) |code, i| {
         try testing.expect(code.len > 0);

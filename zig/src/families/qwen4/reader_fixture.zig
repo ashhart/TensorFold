@@ -3,7 +3,7 @@ const std = @import("std");
 const cfg = @import("config.zig");
 const weights = @import("weights.zig");
 const ngram = @import("hybrid_ngram");
-const Item = struct { name: []const u8, shape: weights.Shape, bytes: []const u8, dtype: []const u8 };
+pub const Item = struct { name: []const u8, shape: weights.Shape, bytes: []const u8, dtype: []const u8 };
 const Sink = struct {
     a: std.mem.Allocator,
     c: *const cfg.Config,
@@ -50,12 +50,17 @@ const Sink = struct {
         var count: usize = 1;
         for (w.shape.dims[0..w.shape.rank]) |n| count *= n;
         const integers = w.role == .integer_vector;
+        const fp8_table = w.role == .fp8_table;
         const matrix = w.role == .matrix or w.role == .embedding;
         if (matrix and w.recipe.format != .bf16) return s.packedMatrix(name, w);
         const f32_vector = s.f32_vectors and !matrix and !integers;
-        const bytes = try s.a.alloc(u8, count * (if (integers) @as(usize, 8) else if (f32_vector) @as(usize, 4) else 2));
+        const bytes = try s.a.alloc(u8, count * (if (integers) @as(usize, 8) else if (fp8_table) @as(usize, 1) else if (f32_vector) @as(usize, 4) else 2));
         @memset(bytes, 0);
-        if (integers) {
+        if (fp8_table) {
+            for (bytes, 0..) |*v, i| v.* = ([_]u8{ 0x38, 0xc0, 0x01, 0x7e })[i % 4];
+        } else if (w.role == .table_scale) {
+            std.mem.writeInt(u16, bytes[0..2], 0x3f00, .little);
+        } else if (integers) {
             var prime: u64 = s.c.ngram_vocab - 1;
             var offset: i64 = 0;
             for (0..count) |i| {
@@ -77,7 +82,7 @@ const Sink = struct {
                 if (f32_vector) std.mem.writeInt(u32, bytes[4 * i ..][0..4], @bitCast(@as(f32, @bitCast(@as(u32, v) << 16))), .little) else std.mem.writeInt(u16, bytes[2 * i ..][0..2], v, .little);
             }
         }
-        try s.list.append(s.a, .{ .name = try std.fmt.allocPrint(s.a, "{s}{s}", .{ name, if (matrix) ".weight" else "" }), .shape = w.shape, .bytes = bytes, .dtype = if (integers) "I64" else if (f32_vector) "F32" else "BF16" });
+        try s.list.append(s.a, .{ .name = try std.fmt.allocPrint(s.a, "{s}{s}", .{ name, if (matrix) ".weight" else "" }), .shape = w.shape, .bytes = bytes, .dtype = if (integers) "I64" else if (fp8_table) "F8_E4M3" else if (f32_vector) "F32" else "BF16" });
     }
 };
 pub fn write(tmp: std.testing.TmpDir, a: std.mem.Allocator, c: *const cfg.Config, broken: bool) !void {
@@ -96,10 +101,50 @@ pub fn writeDir(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, c: *const cfg
     var sink: Sink = .{ .a = a, .c = c, .broken = broken, .nonzero = nonzero, .f32_vectors = f32_vectors };
     var p: cfg.Problem = .{};
     try weights.walk(c, .causal, &sink, &p);
+    return save(dir, io, a, sink.list.items, "model.safetensors");
+}
+/// A routed pack with packed experts beside it and the MTP head's tensors in the same checkpoint.
+pub fn writeRouted(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, c: *const cfg.Config, mtp: bool) !void {
+    return writeRoutedValues(dir, io, a, c, mtp, false);
+}
+/// As writeRouted; `nonzero`: bf16 tensors take the numeric fixture's values (packed experts stay constant).
+pub fn writeRoutedValues(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, c: *const cfg.Config, mtp: bool, nonzero: bool) !void {
+    var sink: Sink = .{ .a = a, .c = c, .broken = false, .nonzero = nonzero };
+    var p: cfg.Problem = .{};
+    try weights.walkLayout(c, .causal, .scaled_fp8, .tfp6, &sink, &p);
+    if (mtp) try weights.walkMtp(c, &sink, &p);
+    return save(dir, io, a, sink.list.items, "model.safetensors");
+}
+/// The MTP head's tensors alone, with nonzero values, as a checkpoint of their own.
+pub fn writeMtp(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, c: *const cfg.Config) !void {
+    var sink: Sink = .{ .a = a, .c = c, .broken = false, .nonzero = true };
+    var p: cfg.Problem = .{};
+    try weights.walkMtp(c, &sink, &p);
+    return save(dir, io, a, sink.list.items, "model.safetensors");
+}
+/// Every tensor the walk asks for in `ns`, nonzero values, the packed PLE table in `ple`'s storage.
+pub fn collect(a: std.mem.Allocator, c: *const cfg.Config, ns: weights.Namespace, ple: weights.PackedPle) ![]Item {
+    var sink: Sink = .{ .a = a, .c = c, .broken = false, .nonzero = true };
+    var p: cfg.Problem = .{};
+    try weights.walkPacked(c, ns, ple, &sink, &p);
+    return sink.list.items;
+}
+pub fn writeTfp6(tmp: std.testing.TmpDir, a: std.mem.Allocator, c: *const cfg.Config) !void {
+    var sink: Sink = .{ .a = a, .c = c, .broken = false };
+    var p: cfg.Problem = .{};
+    try weights.walkLayout(c, .causal, .scaled_fp8, .tfp6, &sink, &p);
+    return save(tmp.dir, std.testing.io, a, sink.list.items, "model.safetensors");
+}
+fn save(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, items: []const Item, path: []const u8) !void {
+    try dir.writeFile(io, .{ .sub_path = path, .data = try image(a, items, null) });
+}
+/// A safetensors file of `items` in order, with `meta` as its `__metadata__` object when given.
+pub fn image(a: std.mem.Allocator, items: []const Item, meta: ?[]const u8) ![]u8 {
     var header: std.Io.Writer.Allocating = .init(a);
     try header.writer.writeAll("{");
+    if (meta) |m| try header.writer.print("\"__metadata__\":{s}{s}", .{ m, if (items.len == 0) "" else "," });
     var at: usize = 0;
-    for (sink.list.items, 0..) |item, i| {
+    for (items, 0..) |item, i| {
         try header.writer.print("{s}\"{s}\":{{\"dtype\":\"{s}\",\"shape\":[", .{ if (i == 0) "" else ",", item.name, item.dtype });
         for (item.shape.dims[0..item.shape.rank], 0..) |n, j| try header.writer.print("{s}{d}", .{ if (j == 0) "" else ",", n });
         try header.writer.print("],\"data_offsets\":[{d},{d}]}}", .{ at, at + item.bytes.len });
@@ -107,13 +152,13 @@ pub fn writeDir(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, c: *const cfg
     }
     try header.writer.writeAll("}");
     const h = header.written();
-    const image = try a.alloc(u8, 8 + h.len + at);
-    std.mem.writeInt(u64, image[0..8], h.len, .little);
-    @memcpy(image[8..][0..h.len], h);
+    const out = try a.alloc(u8, 8 + h.len + at);
+    std.mem.writeInt(u64, out[0..8], h.len, .little);
+    @memcpy(out[8..][0..h.len], h);
     at = 8 + h.len;
-    for (sink.list.items) |item| {
-        @memcpy(image[at..][0..item.bytes.len], item.bytes);
+    for (items) |item| {
+        @memcpy(out[at..][0..item.bytes.len], item.bytes);
         at += item.bytes.len;
     }
-    try dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = image });
+    return out;
 }

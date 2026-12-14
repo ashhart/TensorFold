@@ -11,7 +11,7 @@ const bolt = @import("metal_bolt.zig");
 const c = contract.spec;
 const g = contract.gates;
 
-pub const Which = enum { rows_in, rows_out, norm, final_norm, gate_add, gate_mix, swiglu, swiglu_gate_first, heads, pool, tile_scores, coarse, attention, modulation, product, product_ragged };
+pub const Which = enum { rows_in, rows_out, norm, final_norm, gate_add, gate_mix, swiglu, swiglu_gate_first, heads, pool, tile_scores, coarse, attention, modulation, product, product_ragged, product_swiglu, product_swiglu_ragged };
 
 /// The geometry the test kernels are compiled for: two heads, up to 16 tiles of 64 slots.
 const heads = 2;
@@ -67,6 +67,8 @@ pub fn spec(w: Which) c.Spec {
         // q at 65 row tiles, one past a band of 64; attention out at one tile (FastH3 and MiniMax-H3-Image alike)
         .product => .{ .name = "metal h3 product h3_gemm_32x64", .accum = .f32, .depth = kChain, .out = .bf16, .replaces = mlx_gemm, .served = &.{ .{ .rows = 4160, .n = 7168, .k = 5376 }, .{ .rows = 64, .n = 5376, .k = 7168 } } },
         .product_ragged => .{ .name = "metal h3 product ragged h3_gemm_32x64_ragged", .accum = .f32, .depth = kChain, .out = .bf16, .replaces = mlx_gemm, .tiles = .{ .{ .size = 64 }, .{}, .{} }, .served = &.{ .{ .rows = 4184, .n = 7168, .k = 5376 }, .{ .rows = 24, .n = 5376, .k = 7168 } } },
+        .product_swiglu => .{ .name = "metal h3 product swiglu h3_gemm_32x32_swiglu", .accum = .f32, .depth = kChain, .ops = 4, .mids = 3, .out = .bf16, .replaces = "h3_gemm_32x64 + h3_swiglu", .served = &.{ .{ .rows = 4160, .n = 14336, .k = 5376 }, .{ .rows = 64, .n = 14336, .k = 5376 } } },
+        .product_swiglu_ragged => .{ .name = "metal h3 product swiglu ragged h3_gemm_32x32_swiglu_ragged", .accum = .f32, .depth = kChain, .ops = 4, .mids = 3, .out = .bf16, .replaces = "h3_gemm_32x64_ragged + h3_swiglu", .tiles = .{ .{ .size = 64 }, .{}, .{} }, .served = &.{ .{ .rows = 4184, .n = 14336, .k = 5376 }, .{ .rows = 24, .n = 14336, .k = 5376 } } },
     };
 }
 
@@ -88,6 +90,8 @@ fn function(w: Which) []const u8 {
         .modulation => "h3_modulation",
         .product => h3k.gemm_32x64,
         .product_ragged => h3k.gemm_32x64_ragged,
+        .product_swiglu => h3k.gemm_swiglu,
+        .product_swiglu_ragged => h3k.gemm_swiglu_ragged,
     };
 }
 
@@ -96,6 +100,8 @@ fn baseline(w: Which) ?[]const u8 {
     return switch (w) {
         .product => h3k.gemm_whole,
         .product_ragged => h3k.gemm_ragged,
+        .product_swiglu => h3k.gemm_32x64,
+        .product_swiglu_ragged => h3k.gemm_32x64_ragged,
         else => null,
     };
 }
@@ -107,6 +113,8 @@ fn control(w: Which) ?bolt.Mut {
     return switch (w) {
         .product => .{ .name = "control: metal h3 product h3_gemm_32x64, whole tiles' K steps reversed", .find = ks ++ "false>", .with = back ++ "false>", .gate = .shapes },
         .product_ragged => .{ .name = "control: metal h3 product ragged h3_gemm_32x64_ragged, edge tile's K steps reversed", .find = ks ++ "true>", .with = back ++ "true>", .gate = .shapes },
+        .product_swiglu => .{ .name = "control: metal h3 product swiglu skips intermediate bf16 rounding", .find = "const float g = float(bfloat(g_f));", .with = "const float g = g_f;", .gate = .shapes },
+        .product_swiglu_ragged => .{ .name = "control: metal h3 product swiglu ragged, edge tile K steps reversed", .find = "for (int kk = 0; kk < 256; kk += 32) h3_step_swiglu<true>", .with = "for (int kk = 224; kk >= 0; kk -= 32) h3_step_swiglu<true>", .gate = .shapes },
         else => null,
     };
 }
@@ -119,8 +127,9 @@ pub const H3 = struct {
     which: Which,
     pipe: mtl.Pipeline,
     mut: ?bolt.Mut = null,
-    /// A product's replaced MLX kernel.
+    /// A product's replaced baseline kernel (and optional second-stage SwiGLU for fused fc1).
     base: ?mtl.Pipeline = null,
+    base_swiglu: ?mtl.Pipeline = null,
     shape: c.Shape = undefined,
     arena: std.heap.ArenaAllocator,
     in: ref.In = .{ .rows = 0, .n = 0, .k = 0 },
@@ -143,7 +152,11 @@ pub const H3 = struct {
         } else return error.UnknownSource;
         const nax = try std.mem.replaceOwned(u8, a, gemm, "#include \"../nax.h\"", sources.nax);
         defer a.free(nax);
-        const both = try std.mem.concat(a, u8, &.{ nax, h3k.gemm_source });
+        const is_swiglu = which == .product_swiglu or which == .product_swiglu_ragged;
+        const both = if (is_swiglu)
+            try std.mem.concat(a, u8, &.{ nax, defines, h3k.source, h3k.gemm_source })
+        else
+            try std.mem.concat(a, u8, &.{ nax, h3k.gemm_source });
         defer a.free(both);
         const src = if (mut) |m| try bolt.mutated(a, both, m) else both;
         defer if (mut != null) a.free(src);
@@ -151,13 +164,17 @@ pub const H3 = struct {
         defer lib.deinit();
         const pipe = try mtl.Pipeline.init(device, lib, function(which), false);
         errdefer pipe.deinit();
-        return .{ .a = a, .rig = rig, .which = which, .pipe = pipe, .mut = mut, .base = try mtl.Pipeline.init(device, lib, mlx, false), .arena = std.heap.ArenaAllocator.init(a) };
+        const base_pipe = try mtl.Pipeline.init(device, lib, mlx, false);
+        errdefer base_pipe.deinit();
+        const base_sw = if (is_swiglu) try mtl.Pipeline.init(device, lib, "h3_swiglu", false) else null;
+        return .{ .a = a, .rig = rig, .which = which, .pipe = pipe, .mut = mut, .base = base_pipe, .base_swiglu = base_sw, .arena = std.heap.ArenaAllocator.init(a) };
     }
 
     pub fn deinit(self: *H3) void {
         self.rig.deinit();
         self.pipe.deinit();
         if (self.base) |b| b.deinit();
+        if (self.base_swiglu) |b| b.deinit();
         self.arena.deinit();
     }
 
@@ -245,6 +262,7 @@ pub const H3 = struct {
         defer self.a.free(scratch);
         switch (self.which) {
             .rows_in, .rows_out, .product, .product_ragged => ref.dot(self.in, s, scratch, want, mag),
+            .product_swiglu, .product_swiglu_ragged => ref.productSwiglu(self.in, true, s, scratch, want, mag),
             .norm => ref.norm(self.in, s, scratch, want, mag),
             .final_norm => ref.finalNorm(self.in, s, scratch, want, mag),
             .gate_add => ref.gated(self.in, false, want, mag),

@@ -54,6 +54,21 @@
           "content": "Describe a lighthouse during a winter storm in four vivid sentences."
         }
       ]
+    },
+    {
+      "id": "logprobs_long",
+      "sampling": "greedy",
+      "logprobs": true,
+      "top_logprobs": 1,
+      "max_tokens": 16384,
+      "temperature": 0.0,
+      "seed": null,
+      "messages": [
+        {
+          "role": "user",
+          "content": "List the integers from 1 to 3600, one per line, starting at 1."
+        }
+      ]
     }
   ]
 }

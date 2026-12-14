@@ -212,3 +212,15 @@ test "q4 logits dequantize each group s*q+b before accumulation and apply option
     try t.expect(std.mem.indexOf(u8, shader, "kernel void tf_ink2_dspark_logits_q4") != null);
     try t.expect(std.mem.indexOf(u8, shader, "fma(s, float((word >> (4u * e)) & 0xfu), b)") != null);
 }
+
+test "the tensor-unit attention spans the kept keys in whole chunks, and none without a key" {
+    try t.expectEqual(@as(u32, 0), k.unitsSpan(0, false, 0).chunks);
+    try t.expectEqual(@as(u32, 0), k.unitsSpan(700, false, 700).chunks);
+    try t.expectEqual(@as(u32, 1), k.unitsSpan(1, false, 0).chunks);
+    try t.expectEqual(@as(u32, 3), k.unitsSpan(2 * k.units_chunk + 1, false, 0).chunks);
+    const sliding = k.unitsSpan(5000, true, 3);
+    try t.expectEqual(@as(u32, 3976), sliding.first);
+    try t.expectEqual((4999 / k.units_chunk) - (3976 / k.units_chunk) + 1, sliding.chunks);
+    try t.expectEqual(@as(u32, 4000), k.unitsSpan(5000, true, 4000).first);
+    try t.expectEqual(@as(usize, 8 * 24 * 2 * 520), k.unitsBytes(2));
+}

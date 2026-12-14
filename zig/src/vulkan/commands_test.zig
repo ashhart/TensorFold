@@ -275,3 +275,61 @@ test "fillInBatch, updateInBatch and zeroBuffers batch transfer writes safely" {
     try std.testing.expectEqual(@as(usize, 3), Calls.fills);
     try std.testing.expectEqual(@as(usize, 1), Calls.submits);
 }
+
+test "copyInBatch barriers only when its spans conflict with in-flight work" {
+    const Calls = struct {
+        var barriers: usize = 0;
+        var copies: usize = 0;
+        fn okCmd(_: c.VkCommandBuffer) callconv(.c) c.VkResult {
+            return c.VK_SUCCESS;
+        }
+        fn okReset(_: c.VkCommandBuffer, _: c.VkCommandBufferResetFlags) callconv(.c) c.VkResult {
+            return c.VK_SUCCESS;
+        }
+        fn okBegin(_: c.VkCommandBuffer, _: [*c]const c.VkCommandBufferBeginInfo) callconv(.c) c.VkResult {
+            return c.VK_SUCCESS;
+        }
+        fn pb(_: c.VkCommandBuffer, _: c.VkPipelineStageFlags, _: c.VkPipelineStageFlags, _: c.VkDependencyFlags, _: u32, _: [*c]const c.VkMemoryBarrier, _: u32, _: [*c]const c.VkBufferMemoryBarrier, _: u32, _: [*c]const c.VkImageMemoryBarrier) callconv(.c) void {
+            barriers += 1;
+        }
+        fn copyBuf(_: c.VkCommandBuffer, _: c.VkBuffer, _: c.VkBuffer, _: u32, _: [*c]const c.VkBufferCopy) callconv(.c) void {
+            copies += 1;
+        }
+    };
+    var api: @import("device.zig").DeviceApi = undefined;
+    api.vkResetCommandBuffer = Calls.okReset;
+    api.vkBeginCommandBuffer = Calls.okBegin;
+    api.vkEndCommandBuffer = Calls.okCmd;
+    api.vkCmdPipelineBarrier = Calls.pb;
+    api.vkCmdCopyBuffer = Calls.copyBuf;
+    var dev: Device = undefined;
+    dev.api = api;
+    dev.handle = @ptrFromInt(0x2000);
+    dev.queue = @ptrFromInt(0x3000);
+    var cmds: Commands = .{ .dev = &dev, .pool = undefined, .cmd = @ptrFromInt(0x1000), .fence = @ptrFromInt(0x4000) };
+    const a: Buffer = .{ .dev = &dev, .handle = @ptrFromInt(0x10), .memory = null, .len = 256, .kind = .device, .mapped = null, .coherent = false };
+    const b: Buffer = .{ .dev = &dev, .handle = @ptrFromInt(0x20), .memory = null, .len = 128, .kind = .device, .mapped = null, .coherent = false };
+    const d: Buffer = .{ .dev = &dev, .handle = @ptrFromInt(0x30), .memory = null, .len = 256, .kind = .device, .mapped = null, .coherent = false };
+    _ = try cmds.begin();
+    // No tracked hazards: only the post-copy barrier records.
+    try commands.copyInBatch(&cmds, b, 0, a, 0, 64);
+    try std.testing.expectEqual(@as(usize, 1), Calls.copies);
+    try std.testing.expectEqual(@as(usize, 1), Calls.barriers);
+    // An unrelated in-flight write does not stall the copy and stays tracked.
+    cmds.hazards.add(&.{}, &.{.{ .buffer = 0x30, .start = 0, .end = 32 }});
+    try commands.copyInBatch(&cmds, b, 0, a, 64, 64);
+    try std.testing.expectEqual(@as(usize, 2), Calls.copies);
+    try std.testing.expectEqual(@as(usize, 2), Calls.barriers);
+    try std.testing.expect(!cmds.hazards.empty());
+    // A tracked write to the destination stalls first and the hazard list resets.
+    try commands.copyInBatch(&cmds, d, 0, d, 128, 64);
+    try std.testing.expectEqual(@as(usize, 3), Calls.copies);
+    try std.testing.expectEqual(@as(usize, 4), Calls.barriers);
+    try std.testing.expect(cmds.hazards.empty());
+    // A tracked write to the source stalls too: the copy reads it.
+    cmds.hazards.add(&.{}, &.{.{ .buffer = 0x10, .start = 32, .end = 96 }});
+    try commands.copyInBatch(&cmds, b, 0, a, 0, 64);
+    try std.testing.expectEqual(@as(usize, 4), Calls.copies);
+    try std.testing.expectEqual(@as(usize, 6), Calls.barriers);
+    try std.testing.expect(cmds.hazards.empty());
+}

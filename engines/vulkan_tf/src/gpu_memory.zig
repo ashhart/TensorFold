@@ -1,5 +1,6 @@
 //! gpu: findMemoryType, allocBufferWithMem, allocBufferWithMemMask, allocHostBuffer, allocSparseBuffer, allocSparseBacking, bindSparseBuffers, allocDeviceBuffer, allocBuffer, flushMapped, invalidateMapped, upload, copyFromHostStaging, download, freeBuffer in their own module.
 const owner_mod = @import("gpu.zig");
+const device_memory = @import("device_memory.zig");
 const Buffer = owner_mod.Buffer;
 const Context = owner_mod.Context;
 const Error = owner_mod.Error;
@@ -9,6 +10,7 @@ const vk = owner_mod.vk;
 const beginCommandBuffer = owner_mod.Context.beginCommandBuffer;
 const default_buffer_usage = owner_mod.Context.default_buffer_usage;
 const waitIdle = owner_mod.Context.waitIdle;
+const dma = @import("gpu_dma_lifetime.zig");
 
 pub const Methods = struct {
     pub fn findMemoryType(self: *const Context, type_bits: u32, required: u32, preferred: u32, forbidden: u32) ?u32 {
@@ -44,78 +46,7 @@ pub const Methods = struct {
     }
 
     pub fn allocBufferWithMemMask(self: *Context, byte_len: usize, required: u32, preferred: u32, forbidden: u32, memory_types: u32) Error!Buffer {
-        const aligned_len = @max((byte_len + 15) & ~@as(usize, 15), 16);
-        if (self.caps.max_alloc_bytes > 0 and aligned_len > self.caps.max_alloc_bytes) {
-            return error.AllocFailed;
-        }
-
-        const buf_ci = vk.VkBufferCreateInfo{
-            .size = aligned_len,
-            .usage = default_buffer_usage,
-            .sharingMode = vk.VK_SHARING_MODE_EXCLUSIVE,
-        };
-        var handle: vk.VkBuffer = vk.VK_NULL_HANDLE;
-        if (self.dev.createBuffer(self.device, &buf_ci, null, &handle) != vk.VK_SUCCESS) {
-            return error.AllocFailed;
-        }
-        errdefer self.dev.destroyBuffer(self.device, handle, null);
-
-        var req = vk.VkMemoryRequirements{};
-        self.dev.getBufferMemoryRequirements(self.device, handle, &req);
-        const mem_idx = self.findMemoryType(req.memoryTypeBits & memory_types, required, preferred, forbidden) orelse return error.AllocFailed;
-
-        const flags_info = vk.VkMemoryAllocateFlagsInfo{
-            .flags = vk.VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT,
-        };
-        const alloc_info = vk.VkMemoryAllocateInfo{
-            .pNext = &flags_info,
-            .allocationSize = req.size,
-            .memoryTypeIndex = mem_idx,
-        };
-        var memory: vk.VkDeviceMemory = vk.VK_NULL_HANDLE;
-        if (self.dev.allocateMemory(self.device, &alloc_info, null, &memory) != vk.VK_SUCCESS) {
-            return error.AllocFailed;
-        }
-        errdefer self.dev.freeMemory(self.device, memory, null);
-
-        if (self.dev.bindBufferMemory(self.device, handle, memory, 0) != vk.VK_SUCCESS) {
-            return error.AllocFailed;
-        }
-
-        const mt_flags = self.mem_props.memoryTypes[mem_idx].propertyFlags;
-        const host_visible = (mt_flags & vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
-        const device_local = (mt_flags & vk.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
-        const coherent = (mt_flags & vk.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
-        const host_cached = (mt_flags & vk.VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
-
-        var mapped_ptr: ?[*]u8 = null;
-        if (host_visible) {
-            var raw: ?*anyopaque = null;
-            if (self.dev.mapMemory(self.device, memory, 0, vk.VK_WHOLE_SIZE, 0, &raw) != vk.VK_SUCCESS or raw == null) {
-                return error.MapFailed;
-            }
-            mapped_ptr = @ptrCast(raw.?);
-        }
-
-        const addr_info = vk.VkBufferDeviceAddressInfo{ .buffer = handle };
-        const gpu_addr = self.dev.getBufferDeviceAddress(self.device, &addr_info);
-        if (gpu_addr == 0) {
-            if (mapped_ptr != null) self.dev.unmapMemory(self.device, memory);
-            return error.AllocFailed;
-        }
-
-        return .{
-            .handle = handle,
-            .memory = memory,
-            .gpu_addr = gpu_addr,
-            .ptr = mapped_ptr,
-            .len = aligned_len,
-            .host_visible = host_visible,
-            .device_local = device_local,
-            .coherent = coherent,
-            .host_cached = host_cached,
-            .external_host = false,
-        };
+        return device_memory.allocBufferWithMemMask(self, byte_len, required, preferred, forbidden, memory_types, default_buffer_usage, findMemoryType);
     }
 
     pub fn allocHostBuffer(self: *Context, byte_len: usize) Error!Buffer {
@@ -179,6 +110,10 @@ pub const Methods = struct {
     }
 
     pub fn allocDeviceBuffer(self: *Context, byte_len: usize) Error!Buffer {
+        return device_memory.allocDeviceBuffer(self, byte_len, allocDeviceBufferImpl);
+    }
+
+    fn allocDeviceBufferImpl(self: *Context, byte_len: usize) Error!Buffer {
         if (self.caps.is_uma) {
             const req = vk.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | vk.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
             return self.allocBufferWithMem(byte_len, req, vk.VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0) catch
@@ -231,6 +166,7 @@ pub const Methods = struct {
 
     pub fn upload(self: *Context, dst: Buffer, dst_offset: usize, data: []const u8) Error!void {
         if (data.len == 0) return;
+        try self.waitIdle();
         if (dst_offset + data.len > dst.len) return error.AllocFailed;
 
         if (dst.ptr) |p| {
@@ -247,31 +183,64 @@ pub const Methods = struct {
             break :blk tb;
         };
 
+        const half = (staging.len / 2) & ~@as(usize, 4095);
+        if (data.len > staging.len and half >= 4096) {
+            var slot_tick = [2]u64{ 0, 0 };
+            var slot: usize = 0;
+            var off: usize = 0;
+            while (off < data.len) {
+                if (slot_tick[slot] != 0) try self.waitTick(slot_tick[slot]);
+                const chunk = @min(data.len - off, half);
+                const stg_off = slot * half;
+                @memcpy(staging.ptr.?[stg_off..][0..chunk], data[off..][0..chunk]);
+                slot_tick[slot] = try self.copyFromHostStagingAsync(dst, dst_offset + off, staging, stg_off, chunk);
+                slot ^= 1;
+                off += chunk;
+            }
+            try self.waitIdle();
+            return;
+        }
+
         var off: usize = 0;
         while (off < data.len) {
             const chunk = @min(data.len - off, staging.len);
             @memcpy(staging.ptr.?[0..chunk], data[off..][0..chunk]);
-            self.flushMapped(staging, 0, chunk);
-            const cb = self.beginCommandBuffer();
-            cb.copyBuffer(dst, dst_offset + off, staging, 0, chunk);
-            try cb.commit();
-            try self.waitIdle();
+            try self.copyFromHostStaging(dst, dst_offset + off, staging, chunk);
             off += chunk;
         }
     }
 
+    pub fn copyFromHostStagingAsync(
+        self: *Context,
+        dst: Buffer,
+        dst_offset: usize,
+        staging: Buffer,
+        staging_offset: usize,
+        len: usize,
+    ) Error!u64 {
+        if (len == 0) return self.tick;
+        if (dst_offset + len > dst.len or staging_offset + len > staging.len) return error.AllocFailed;
+        try dma.reserve(self, &.{ dst, staging });
+        self.flushMapped(staging, staging_offset, len);
+        const cb = self.beginCommandBuffer();
+        cb.copyBuffer(dst, dst_offset, staging, staging_offset, len);
+        cb.commit() catch |err| {
+            if (self.uncertain_submission) dma.submitted(self, &.{ dst, staging });
+            return err;
+        };
+        dma.submitted(self, &.{ dst, staging });
+        return self.tick;
+    }
+
     pub fn copyFromHostStaging(self: *Context, dst: Buffer, dst_offset: usize, staging: Buffer, len: usize) Error!void {
         if (len == 0) return;
-        if (dst_offset + len > dst.len or len > staging.len) return error.AllocFailed;
-        self.flushMapped(staging, 0, len);
-        const cb = self.beginCommandBuffer();
-        cb.copyBuffer(dst, dst_offset, staging, 0, len);
-        try cb.commit();
+        _ = try self.copyFromHostStagingAsync(dst, dst_offset, staging, 0, len);
         try self.waitIdle();
     }
 
     pub fn download(self: *Context, src: Buffer, src_offset: usize, out: []u8) Error!void {
         if (out.len == 0) return;
+        try self.waitIdle();
         if (src_offset + out.len > src.len) return error.AllocFailed;
 
         if (src.ptr) |p| {
@@ -290,12 +259,61 @@ pub const Methods = struct {
             break :blk tb;
         };
 
+        const half = (staging.len / 2) & ~@as(usize, 4095);
+        if (out.len > staging.len and half >= 4096) {
+            var pend_tick = [2]u64{ 0, 0 };
+            var pend_off = [2]usize{ 0, 0 };
+            var pend_len = [2]usize{ 0, 0 };
+            var slot: usize = 0;
+            var off: usize = 0;
+            while (off < out.len) {
+                if (pend_len[slot] > 0) {
+                    try self.waitTick(pend_tick[slot]);
+                    const stg_off = slot * half;
+                    self.invalidateMapped(staging, stg_off, pend_len[slot]);
+                    @memcpy(out[pend_off[slot]..][0..pend_len[slot]], staging.ptr.?[stg_off..][0..pend_len[slot]]);
+                    pend_len[slot] = 0;
+                }
+                const chunk = @min(out.len - off, half);
+                const stg_off = slot * half;
+                try dma.reserve(self, &.{ src, staging });
+                const cb = self.beginCommandBuffer();
+                cb.copyBuffer(staging, stg_off, src, src_offset + off, chunk);
+                cb.commit() catch |err| {
+                    if (self.uncertain_submission) dma.submitted(self, &.{ src, staging });
+                    return err;
+                };
+                dma.submitted(self, &.{ src, staging });
+                pend_tick[slot] = self.tick;
+                pend_off[slot] = off;
+                pend_len[slot] = chunk;
+                slot ^= 1;
+                off += chunk;
+            }
+            for (0..2) |_| {
+                if (pend_len[slot] > 0) {
+                    try self.waitTick(pend_tick[slot]);
+                    const stg_off = slot * half;
+                    self.invalidateMapped(staging, stg_off, pend_len[slot]);
+                    @memcpy(out[pend_off[slot]..][0..pend_len[slot]], staging.ptr.?[stg_off..][0..pend_len[slot]]);
+                    pend_len[slot] = 0;
+                }
+                slot ^= 1;
+            }
+            return;
+        }
+
         var off: usize = 0;
         while (off < out.len) {
             const chunk = @min(out.len - off, staging.len);
+            try dma.reserve(self, &.{ src, staging });
             const cb = self.beginCommandBuffer();
             cb.copyBuffer(staging, 0, src, src_offset + off, chunk);
-            try cb.commit();
+            cb.commit() catch |err| {
+                if (self.uncertain_submission) dma.submitted(self, &.{ src, staging });
+                return err;
+            };
+            dma.submitted(self, &.{ src, staging });
             try self.waitIdle();
             self.invalidateMapped(staging, 0, chunk);
             @memcpy(out[off..][0..chunk], staging.ptr.?[0..chunk]);
@@ -304,6 +322,7 @@ pub const Methods = struct {
     }
 
     pub fn freeBuffer(self: *Context, buf: Buffer) void {
+        if (buf.handle != vk.VK_NULL_HANDLE and dma.deferFree(self, buf)) return;
         if (buf.handle != vk.VK_NULL_HANDLE) {
             self.dev.destroyBuffer(self.device, buf.handle, null);
         }
@@ -313,5 +332,6 @@ pub const Methods = struct {
             }
             self.dev.freeMemory(self.device, buf.memory, null);
         }
+        if (buf.alloc_bytes != 0) self.device_bytes_allocated -|= buf.alloc_bytes;
     }
 };

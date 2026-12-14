@@ -2,6 +2,8 @@
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <stdint.h>
+#include "../metal/core/exlr8_codebooks.h"
+#include "../metal/core/exlr8_dense_v4.h"
 #include "common/reduce.cuh"
 
 #define TF_FULL 0xFFFFFFFFu
@@ -22,14 +24,17 @@ struct TfDenseRows {
 
 // An E4M3 code's value: its 7 low bits as fp16 bits are the value times 2^-8 (normal and subnormal alike).
 __device__ __forceinline__ float tf_e4m3(unsigned code) {
-  const float v = __fmul_rn(__half2float(__ushort_as_half((unsigned short)((code & 0x7Fu) << 7))), 256.0f);
-  const float s = (code & 0x80u) ? -v : v;
-  return (code & 0x7Fu) == 0x7Fu ? __int_as_float(0x7FC00000) : s;
+  return tf_e8_value(code);
 }
 
 // Lane `lane`'s four weights of matrix row o at chunk inputs 4 lane .. 4 lane + 3, chunk c (128 inputs from in0).
 __device__ __forceinline__ void tf_dense_weights(const uint8_t* W, const TfDenseJob& j, unsigned o, unsigned c, unsigned lane, float (&w)[4]) {
   const unsigned i = j.in0 + 128 * c + 4 * lane;
+  if ((j.format & 131072u) || (j.format & 4096u) || j.format == 8u || j.format == 264u || j.format == 13u || j.format == 9u) {
+    for (unsigned n = 0; n < 4; ++n)
+      w[n] = tf_e8_dense_v4(W, j.format, o, i + n, j.out_total, j.in_total, j.w, j.s, j.pad0);
+    return;
+  }
   switch (j.format) {
     case TF_INT4: {
       const unsigned short q = *reinterpret_cast<const unsigned short*>(W + j.w + (uint64_t)o * (j.in_total / 2) + i / 2);
@@ -47,7 +52,7 @@ __device__ __forceinline__ void tf_dense_weights(const uint8_t* W, const TfDense
     case TF_MXFP8: {
       const uint32_t q = *reinterpret_cast<const uint32_t*>(W + j.w + (uint64_t)o * j.in_total + i);
       const unsigned e = W[j.s + (uint64_t)o * (j.in_total / 32) + i / 32];
-      const float s = __uint_as_float(e << 23);
+      const float s = tf_e8_power(e);
       for (int n = 0; n < 4; ++n) w[n] = __fmul_rn(tf_e4m3((q >> (8 * n)) & 0xFFu), s);
       break;
     }
@@ -76,6 +81,20 @@ __device__ __forceinline__ void tf_dense_weights(const uint8_t* W, const TfDense
   }
 }
 
+// A final partial chunk: the lane's first nv inputs, the rest zero (only element-wise formats end in one).
+__device__ __forceinline__ void tf_dense_tail(const uint8_t* W, const TfDenseJob& j, unsigned o, unsigned c, unsigned lane, unsigned nv, float (&w)[4]) {
+  const unsigned i = j.in0 + 128 * c + 4 * lane;
+  for (unsigned n = 0; n < 4; ++n) w[n] = n < nv ? tf_e8_dense_v4(W, j.format, o, i + n, j.out_total, j.in_total, j.w, j.s, j.pad0) : 0.0f;
+}
+
+// The inputs of chunk c in a job (128 but in a final partial chunk) and how many of them are the lane's (0-4).
+__device__ __forceinline__ unsigned tf_dense_left(const TfDenseJob& j, unsigned c) {
+  return min(j.ins - 128 * c, 128u);
+}
+__device__ __forceinline__ unsigned tf_dense_valid(unsigned left, unsigned lane) {
+  return 4 * lane < left ? min(left - 4 * lane, 4u) : 0u;
+}
+
 // The lane's partial sums, added over the warp in the Metal kernels' fixed butterfly.
 __device__ __forceinline__ float tf_dense_lanes(float v) { return tf_common::warp_sum(v); }
 
@@ -89,19 +108,28 @@ __device__ __forceinline__ void tf_dense_job(const float* X, const uint8_t* W, c
   for (int q = 0; q < 4; ++q)
 #pragma unroll
     for (int r = 0; r < R; ++r) acc[q][r] = 0.0f;
-  for (unsigned c = 0; c < j.ins / 128; ++c) {
+  for (unsigned c = 0; c < (j.ins + 127) / 128; ++c) {
+    // inputs past ins are never read; their terms are left out, not added as zero
+    const unsigned left = tf_dense_left(j, c), nv = tf_dense_valid(left, lane);
     for (unsigned i = tid; i < R * 128; i += 256)
-      xs[i] = i / 128 < rows ? X[(uint64_t)(i / 128) * a.x_stride + j.x_col + 128 * c + i % 128] : 0.0f;
+      xs[i] = i / 128 < rows && i % 128 < left ? X[(uint64_t)(i / 128) * a.x_stride + j.x_col + 128 * c + i % 128] : 0.0f;
     __syncthreads();
 #pragma unroll
     for (int q = 0; q < 4; ++q) {
       if (o0 + q >= j.outs) break;
       float w[4];
-      tf_dense_weights(W, j, j.out0 + o0 + q, c, lane, w);
+      if (nv == 4) {
+        tf_dense_weights(W, j, j.out0 + o0 + q, c, lane, w);
 #pragma unroll
-      for (int r = 0; r < R; ++r) {
-        const float4 x = *reinterpret_cast<const float4*>(xs + r * 128 + 4 * lane);
-        acc[q][r] = __fmaf_rn(w[3], x.w, __fmaf_rn(w[2], x.z, __fmaf_rn(w[1], x.y, __fmaf_rn(w[0], x.x, acc[q][r]))));
+        for (int r = 0; r < R; ++r) {
+          const float4 x = *reinterpret_cast<const float4*>(xs + r * 128 + 4 * lane);
+          acc[q][r] = __fmaf_rn(w[3], x.w, __fmaf_rn(w[2], x.z, __fmaf_rn(w[1], x.y, __fmaf_rn(w[0], x.x, acc[q][r]))));
+        }
+      } else {
+        tf_dense_tail(W, j, j.out0 + o0 + q, c, lane, nv, w);
+#pragma unroll
+        for (int r = 0; r < R; ++r)
+          for (unsigned n = 0; n < nv; ++n) acc[q][r] = __fmaf_rn(w[n], xs[r * 128 + 4 * lane + n], acc[q][r]);
       }
     }
     __syncthreads();
@@ -141,7 +169,10 @@ extern "C" __global__ void __launch_bounds__(32) tf_exlr8_dense_decode(const uin
   const TfDenseJob j = jobs[0];
   const unsigned o = blockIdx.y, c = blockIdx.x, lane = threadIdx.x;
   if (o >= j.outs) return;
+  // ceil(ins / 128) chunks wide: a final partial chunk stores only its inputs
+  const unsigned nv = tf_dense_valid(tf_dense_left(j, c), lane);
   float w[4];
-  tf_dense_weights(W, j, j.out0 + o, c, lane, w);
-  for (int n = 0; n < 4; ++n) out[(uint64_t)o * j.ins + 128 * c + 4 * lane + n] = w[n];
+  if (nv == 4) tf_dense_weights(W, j, j.out0 + o, c, lane, w);
+  else tf_dense_tail(W, j, j.out0 + o, c, lane, nv, w);
+  for (unsigned n = 0; n < nv; ++n) out[(uint64_t)o * j.ins + 128 * c + 4 * lane + n] = w[n];
 }

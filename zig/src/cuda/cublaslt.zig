@@ -67,6 +67,7 @@ pub const Api = struct {
     cublasLtMatmulAlgoGetHeuristic: *const fn (Handle, MatmulDesc, Layout, Layout, Layout, Layout, Preference, c_int, [*]Heuristic, *c_int) callconv(.c) S,
     cublasLtMatmulAlgoCheck: *const fn (Handle, MatmulDesc, Layout, Layout, Layout, Layout, *const Algo, *Heuristic) callconv(.c) S,
     cublasLtMatmulAlgoConfigGetAttribute: *const fn (*const Algo, c_int, ?*anyopaque, usize, ?*usize) callconv(.c) S,
+    cublasLtMatmulAlgoConfigSetAttribute: *const fn (*Algo, c_int, CPtr, usize) callconv(.c) S,
     cublasLtMatmul: *const fn (Handle, MatmulDesc, CPtr, abi.DevicePtr, Layout, abi.DevicePtr, Layout, CPtr, abi.DevicePtr, Layout, abi.DevicePtr, Layout, ?*const Algo, abi.DevicePtr, usize, abi.Stream) callconv(.c) S,
 };
 
@@ -74,9 +75,9 @@ pub const Library = struct {
     lib: platform.DynLib,
     api: Api,
 
-    /// The CUDA 13 soname first, then the unversioned link name; on Windows the toolkit's DLL.
+    /// The CUDA 13 soname first, then CUDA 12, then the unversioned link name; on Windows the toolkit's DLL.
     pub fn open() Error!Library {
-        const names: []const []const u8 = if (@import("builtin").os.tag == .windows) &.{"cublasLt64_13.dll"} else &.{ "libcublasLt.so.13", "libcublasLt.so" };
+        const names: []const []const u8 = if (@import("builtin").os.tag == .windows) &.{ "cublasLt64_13.dll", "cublasLt64_12.dll" } else &.{ "libcublasLt.so.13", "libcublasLt.so.12", "libcublasLt.so" };
         for (names) |path| {
             return openCandidate(path) catch |e| switch (e) {
                 error.LibraryUnavailable => continue,

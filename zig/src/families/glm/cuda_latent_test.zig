@@ -268,7 +268,7 @@ test "GLM DSA block: a window's rows from r0 rope full GLM-5.3's keys and querie
     try t.expectError(error.NoRopeFreqs, dsa.attend(k, f.stream(), l, .{ .lc = 0, .ik = 0, .ig = 0, .pk = 0, .pk_rows = 0 }, s, 0, 3, 0x850_0000, 5, 1, 3));
 }
 
-test "prefill exact: E3 boundary dense prefix keeps the full chunk's head block" {
+test "prefill exact: boundary dense prefix keeps the full chunk's head block" {
     var f: Fakes = undefined;
     f.init();
     const k: dsa.Kernels = .{ .set = .{ .glue = &f.ks }, .ops = .{ .d = &f.d, .handle = null } };
@@ -347,7 +347,7 @@ fn expectNoQueryReads(s: dsa.Scratch) !void {
     };
 }
 
-test "prefill exact: E4 keys-only commit slices only safe KV and never reads poisoned queries" {
+test "prefill exact: keys-only commit slices only safe KV and never reads poisoned queries" {
     var f: Fakes = undefined;
     var mk: mm.Kernels = undefined;
     var l = layer(false);

@@ -330,3 +330,79 @@ test "a resumed prompt sends only the images past its resume through the tower, 
     try t_.expectEqualSlices(i32, a.plan.pos, b.plan.pos);
     try t_.expectEqual(a.plan.delta, b.plan.delta);
 }
+
+/// fp32 to bf16, round to nearest even (torch's .to(bfloat16)), the tower's own rule.
+fn bf16(x: f32) u16 {
+    const b: u32 = @bitCast(x);
+    if (std.math.isNan(x)) return 0x7fc0;
+    return @intCast((b + 0x7fff + ((b >> 16) & 1)) >> 16);
+}
+
+test "images kept apart join in bf16 exactly as one fp32 buffer did, at 1, 2 and 3 images" {
+    const a = std.testing.allocator;
+    const grids = [_]v.Grid{ .{ .h = 2, .w = 2 }, .{ .h = 4, .w = 6 }, .{ .h = 6, .w = 2 } };
+    var buffers: [grids.len][]f32 = undefined;
+    var built: usize = 0;
+    // free the prefix allocated so far: a fixture OOM on image 2 or 3 leaves no earlier buffer behind
+    defer for (buffers[0..built]) |b| a.free(b);
+    for (grids, 0..) |g, i| {
+        buffers[i] = try a.alloc(f32, @as(usize, g.h) * g.w * v.patch_width);
+        built += 1;
+        for (buffers[i], 0..) |*p, j| {
+            const k: f32 = @floatFromInt((i * 7919 + j * 104729) % 4096);
+            p.* = (k - 2048.0) * 0.03125 + @as(f32, @floatFromInt(j % 7)) * 1e-7;
+        }
+    }
+    var slices: [grids.len][]const f32 = undefined;
+    for (buffers, 0..) |b, i| slices[i] = b;
+    for ([_]usize{ 1, 2, 3 }) |count| {
+        var total: usize = 0;
+        for (grids[0..count]) |g| total += @as(usize, g.h) * g.w * v.patch_width;
+        const joined = try a.alloc(f32, total);
+        defer a.free(joined);
+        var at: usize = 0;
+        for (buffers[0..count]) |b| {
+            @memcpy(joined[at..][0..b.len], b);
+            at += b.len;
+        }
+        const apart = try a.alloc(u16, total);
+        defer a.free(apart);
+        v.patchesBf16(apart, slices[0..count]);
+        const together = try a.alloc(u16, total);
+        defer a.free(together);
+        for (together, joined) |*o, x| o.* = bf16(x);
+        try std.testing.expect(std.mem.eql(u8, std.mem.sliceAsBytes(together), std.mem.sliceAsBytes(apart)));
+        // a planted one-bit loss must fail the comparison above
+        together[together.len / 2] ^= 1;
+        try std.testing.expect(!std.mem.eql(u8, std.mem.sliceAsBytes(together), std.mem.sliceAsBytes(apart)));
+    }
+}
+
+test "one flat buffer serves several grids: admission passes and every upload runs" {
+    var d: cuda.Driver = undefined;
+    var t: v.Tower = undefined;
+    M.setup(&d, &t);
+    const px = try std.testing.allocator.alloc(f32, 8 * v.patch_width); // two 2 x 2 grids, 8 patches
+    defer std.testing.allocator.free(px);
+    @memset(px, 0.25);
+    try t.encodeWith(px, &.{ .{ .h = 2, .w = 2 }, .{ .h = 2, .w = 2 } }, 0x10000, M.MM);
+    try std.testing.expectEqual(@as(usize, 4), M.copies); // patches, rows, tap indices and tap weights
+    try std.testing.expectEqual(@as(usize, 0), M.bad_free);
+}
+
+test "an oversized grid is refused with BadImagePatches before any upload, alone or accumulated" {
+    var d: cuda.Driver = undefined;
+    var t: v.Tower = undefined;
+    M.setup(&d, &t);
+    var px: [4 * v.patch_width]f32 = @splat(0);
+    const huge = [_]v.Grid{.{ .h = 4_294_967_294, .w = 4_294_967_294 }}; // h * w fits u64, past max_patches
+    try std.testing.expectError(error.BadImagePatches, t.encodeWith(&px, &huge, 0x10000, M.MM));
+    const mixed = [_]v.Grid{ .{ .h = 2, .w = 2 }, .{ .h = 4_294_967_294, .w = 4_294_967_294 } };
+    try std.testing.expectError(error.BadImagePatches, t.encodeWith(&px, &mixed, 0x10000, M.MM));
+    // slices: one slice for two grids, and one slice whose own length is short of its grid
+    const one = [_][]const f32{&px};
+    try std.testing.expectError(error.BadImagePatches, t.encodeSlicesWith(&one, &.{ .{ .h = 2, .w = 2 }, .{ .h = 2, .w = 2 } }, 0x10000, M.MM));
+    try std.testing.expectError(error.BadImagePatches, t.encodeSlicesWith(&one, &huge, 0x10000, M.MM));
+    try std.testing.expectEqual(@as(usize, 0), M.copies);
+    try std.testing.expectEqual(@as(usize, 0), M.live);
+}

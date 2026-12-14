@@ -78,11 +78,14 @@ const Fake = struct {
         f.e.stream = .{ .d = &f.d, .handle = null };
         f.e.capacity = 4096;
         f.e.seqs = .empty;
+        f.e.snaps = .empty;
         f.e.local = &.{};
         f.e.pages = null;
         f.e.images = null;
         f.e.drafter = null;
         f.e.settings = .{ .kv8 = kv8 };
+        f.e.snap_store = null;
+        f.e.resident_snaps = false; // this suite isolates TF_GLM_KEEP_SEQS
         f.e.w = undefined;
         f.e.w.config = .{};
         f.e.w.share = try shard.Share.of(&f.e.w.config, 0, 2);

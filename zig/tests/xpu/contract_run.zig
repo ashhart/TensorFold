@@ -13,6 +13,12 @@ const tp_k = @import("contract_tp.zig");
 const controls_k = @import("contract_controls.zig");
 const attn_k = @import("contract_attn.zig");
 const merge_k = @import("contract_merge.zig");
+const pref_k = @import("contract_pref.zig");
+const flashnext_partials = @import("contract_flashnext_partials.zig");
+const flashnext_gdn = @import("contract_flashnext_gdn.zig");
+const flashnext_fp8 = @import("contract_flashnext_fp8.zig");
+const rows_k = @import("contract_inkling2_rows.zig");
+const prep_k = @import("contract_inkling2_prep.zig");
 
 const g = core.gates;
 
@@ -75,10 +81,108 @@ pub fn main(init: std.process.Init) !u8 {
     var attn_exp = try attn_k.Attn.init(a, &dev, .exp_lanes);
     defer attn_exp.deinit();
     try kernels.append(a, attn_exp.kernel());
+    // XPU_ATTN_PREF's composition on both caches, then each with its two planted controls
+    const caches = std.enums.values(core.xpu_ref.prefix.Cache);
+    const plants = std.enums.values(pref_k.Plant);
+    var prefs: [caches.len * plants.len]pref_k.Pref = undefined;
+    for (&prefs, 0..) |*x, i| x.* = try pref_k.Pref.init(a, &dev, caches[i % caches.len], plants[i / caches.len]);
+    defer for (&prefs) |*x| x.deinit();
+    for (&prefs) |*x| try kernels.append(a, x.kernel());
     var merges: [std.enums.values(merge_k.Variant).len]merge_k.Merge = undefined;
     for (&merges, std.enums.values(merge_k.Variant)) |*x, v| x.* = try merge_k.Merge.init(a, &dev, v);
     defer for (&merges) |*x| x.deinit();
     for (&merges) |*x| try kernels.append(a, x.kernel());
+    var selector = try @import("contract_qsa_select.zig").Selector.init(a, &dev, false);
+    defer selector.deinit();
+    try kernels.append(a, selector.kernel());
+    var selector_control = try @import("contract_qsa_select.zig").Selector.init(a, &dev, true);
+    defer selector_control.deinit();
+    try kernels.append(a, selector_control.kernel());
+    var fast_sel = try @import("contract_flashnext_ctrl.zig").FastSelector.init(a, &dev, false);
+    defer fast_sel.deinit();
+    try kernels.append(a, fast_sel.kernel());
+    var fast_sel_ctrl = try @import("contract_flashnext_ctrl.zig").FastSelector.init(a, &dev, true);
+    defer fast_sel_ctrl.deinit();
+    try kernels.append(a, fast_sel_ctrl.kernel());
+    var moe_compact = try @import("contract_flashnext_compact.zig").Compact.init(a, &dev, false);
+    defer moe_compact.deinit();
+    try kernels.append(a, moe_compact.kernel());
+    var moe_compact_ctrl = try @import("contract_flashnext_compact.zig").Compact.init(a, &dev, true);
+    defer moe_compact_ctrl.deinit();
+    try kernels.append(a, moe_compact_ctrl.kernel());
+    var columns = try flashnext_partials.Columns.init(a, &dev, false);
+    defer columns.deinit();
+    try kernels.append(a, columns.kernel());
+    var columns_control = try flashnext_partials.Columns.init(a, &dev, true);
+    defer columns_control.deinit();
+    try kernels.append(a, columns_control.kernel());
+    var combine = try flashnext_partials.Combine.init(a, &dev, false);
+    defer combine.deinit();
+    try kernels.append(a, combine.kernel());
+    var combine_control = try flashnext_partials.Combine.init(a, &dev, true);
+    defer combine_control.deinit();
+    try kernels.append(a, combine_control.kernel());
+    var fp8_down: [std.enums.values(flashnext_fp8.Variant).len]flashnext_fp8.Down = undefined;
+    for (&fp8_down, std.enums.values(flashnext_fp8.Variant)) |*x, v| x.* = try flashnext_fp8.Down.init(a, &dev, v);
+    defer for (&fp8_down) |*x| x.deinit();
+    for (&fp8_down) |*x| try kernels.append(a, x.kernel());
+    var fp8_up: [std.enums.values(flashnext_fp8.Variant).len]flashnext_fp8.Up = undefined;
+    for (&fp8_up, std.enums.values(flashnext_fp8.Variant)) |*x, v| x.* = try flashnext_fp8.Up.init(a, &dev, v);
+    defer for (&fp8_up) |*x| x.deinit();
+    for (&fp8_up) |*x| try kernels.append(a, x.kernel());
+    var gdn_exact: [std.enums.values(flashnext_gdn.Variant).len]flashnext_gdn.GdnExact = undefined;
+    for (&gdn_exact, std.enums.values(flashnext_gdn.Variant)) |*x, v| x.* = try flashnext_gdn.GdnExact.init(a, &dev, v);
+    defer for (&gdn_exact) |*x| x.deinit();
+    for (&gdn_exact) |*x| try kernels.append(a, x.kernel());
+    var attns: [rows_k.registrations.len]rows_k.Attn = undefined;
+    var made_attns: usize = 0;
+    defer for (attns[0..made_attns]) |*x| x.deinit();
+    for (rows_k.registrations) |o| {
+        attns[made_attns] = try rows_k.Attn.init(a, &dev, o);
+        made_attns += 1;
+        try kernels.append(a, attns[made_attns - 1].kernel());
+    }
+    var preps: [prep_k.registrations.len]prep_k.Prep = undefined;
+    var made_preps: usize = 0;
+    defer for (preps[0..made_preps]) |*x| x.deinit();
+    for (prep_k.registrations) |o| {
+        preps[made_preps] = try prep_k.Prep.init(a, &dev, o.global, o.mode, o.plant);
+        made_preps += 1;
+        try kernels.append(a, preps[made_preps - 1].kernel());
+    }
+    var tables: [3]prep_k.Table = undefined;
+    var made_tables: usize = 0;
+    defer for (tables[0..made_tables]) |*x| x.deinit();
+    for ([_][2]bool{ .{ false, false }, .{ true, false }, .{ false, true } }) |how| {
+        tables[made_tables] = try prep_k.Table.init(a, &dev, how[0], how[1]);
+        made_tables += 1;
+        try kernels.append(a, tables[made_tables - 1].kernel());
+    }
+    const dense = @import("contract_ultra_dense.zig");
+    var projections: [std.enums.values(dense.Op).len * 2]dense.Projection = undefined;
+    var initialized: usize = 0;
+    defer for (projections[0..initialized]) |*projection| projection.deinit();
+    for (std.enums.values(dense.Op)) |op| {
+        for ([_]bool{ false, true }) |control| {
+            const p = &projections[initialized];
+            p.* = try dense.Projection.init(a, &dev, op, control);
+            initialized += 1;
+            try kernels.append(a, p.kernel());
+        }
+    }
+    var ultra = try @import("contract_tfqultra.zig").Combine.init(a, &dev, false);
+    defer ultra.deinit();
+    try kernels.append(a, ultra.kernel());
+    var omitted_shared = try @import("contract_tfqultra.zig").Combine.init(a, &dev, true);
+    defer omitted_shared.deinit();
+    try kernels.append(a, omitted_shared.kernel());
+    const flashnext_gdn_prefill = @import("contract_flashnext_gdn_prefill.zig");
+    var gdn = try flashnext_gdn_prefill.Gdn.init(a, &dev, false);
+    defer gdn.deinit();
+    try kernels.append(a, gdn.kernel());
+    var gdn_control = try flashnext_gdn_prefill.Gdn.init(a, &dev, true);
+    defer gdn_control.deinit();
+    try kernels.append(a, gdn_control.kernel());
     var controls: [std.enums.values(controls_k.Which).len]controls_k.Control = undefined;
     for (&controls, std.enums.values(controls_k.Which)) |*x, w| x.* = try controls_k.Control.init(a, &dev, w);
     defer for (&controls) |*x| x.deinit();
@@ -90,7 +194,8 @@ pub fn main(init: std.process.Init) !u8 {
     const lim = try gate5.table(a) + try live5.live(a, &dev);
     const t2 = ms(init.io);
     const tally = .{ t.kernels, t.passed, t.failed, t.known, t.controls, t.caught, t.missed, lim, t1 - t0, t2 - t1 };
-    std.debug.print("SUMMARY bmg-g31 0x{x} {d} kernels: {d} pass gates 1-4, {d} fail, {d} known findings; {d} controls: " ++
-        "{d} red as planted, {d} missed; {d} limit problems; gates {d} ms, limits {d} ms\n", .{dev.ctx.gpu.props.deviceId} ++ tally);
+    const card = if (core.xpu_limits.selectLiveXe(dev.ctx.gpu.props.deviceId)) |row| row.name else "unregistered";
+    std.debug.print("SUMMARY {s} 0x{x} {d} kernels: {d} pass gates 1-4, {d} fail, {d} known findings; {d} controls: " ++
+        "{d} red as planted, {d} missed; {d} limit problems; gates {d} ms, limits {d} ms\n", .{ card, dev.ctx.gpu.props.deviceId } ++ tally);
     return @intCast(t.problems() + lim);
 }

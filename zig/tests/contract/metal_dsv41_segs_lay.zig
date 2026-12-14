@@ -22,7 +22,7 @@ pub const keep = 32;
 /// Window slots of a ring: the attention window plus a launch's rows, mirrored.
 const nw = 144;
 /// Compressed rows a slot holds, positions a rope table covers, and a slot's publish rows.
-const crows = 64;
+const crows = 128;
 const npos = 384;
 const prows = 20;
 
@@ -35,9 +35,16 @@ const cs = 6;
 const sk = 7;
 const win0 = 8;
 
-pub const Kind = enum { kv, pool, rt, pack, attn, attn_pf };
+pub const Kind = enum { kv, pool, rt, pack, attn, attn_pf, attn_swa, attn_swa_pf, attn_2sg_pf };
 pub const Elem = enum { bf16, f32, raw };
 pub const Out = struct { ref: rig_.Ref, len: usize, init: []const u8, elem: Elem };
+
+fn isAttn(kind: Kind) bool {
+    return switch (kind) {
+        .attn, .attn_pf, .attn_swa, .attn_swa_pf, .attn_2sg_pf => true,
+        else => false,
+    };
+}
 
 /// The pipelines a probe launches: the slot kernels and the per-slot ones, from one TF_CTL.
 pub const Pipes = struct {
@@ -56,7 +63,7 @@ pub const Pipes = struct {
         defer a.free(comp);
         p.compress = try cp.Pipelines.loadSource(device, comp);
         errdefer p.compress.deinit();
-        const att = try text(a, ctl, sources.dsv41.csa2_attn);
+        const att = try text(a, ctl, sources.dsv41.csa2_attn_dec);
         defer a.free(att);
         p.attn = try at.Pipelines.loadSource(device, att);
         errdefer p.attn.deinit();
@@ -138,7 +145,9 @@ pub const Lay = struct {
         const local = try a.alloc(i32, n);
         const slot = try a.alloc(i32, n);
         for (0..L.slots) |j| for (0..L.size[j]) |i| {
-            p[L.base[j] + i] = @intCast(200 + 37 * j + i);
+            // The 3-row, 2-slot attention case ends at 257: ratio 2 has 128 keys and one unpublished carry row.
+            const boundary = kind == .attn_2sg_pf and n == 3 and L.slots == 2;
+            p[L.base[j] + i] = @intCast(if (boundary) 255 - j + i else 200 + 37 * j + i);
             local[L.base[j] + i] = @intCast(i);
             slot[L.base[j] + i] = @intCast(j);
         };
@@ -168,7 +177,7 @@ pub const Lay = struct {
                 }
                 break :blk std.mem.sliceAsBytes(x);
             },
-            .attn, .attn_pf => blk: {
+            .attn, .attn_pf, .attn_swa, .attn_swa_pf, .attn_2sg_pf => blk: {
                 const x = try a.alloc(u16, n * L.heads * D);
                 for (x) |*v| v.* = bf(rng, 1);
                 if (nf and n > 1) {
@@ -194,9 +203,19 @@ pub const Lay = struct {
                 }
                 break :blk std.mem.sliceAsBytes(s);
             },
-            .attn, .attn_pf => blk: {
+            .attn, .attn_pf, .attn_swa, .attn_swa_pf, .attn_2sg_pf => blk: {
                 const ix = try a.alloc(i32, n * 512);
-                for (ix, 0..) |*v, i| v.* = if (i % 7 == 3) -1 else @intCast(rng.uintLessThan(u32, crows));
+                const cap: usize = switch (kind) {
+                    .attn_swa, .attn_swa_pf => 0,
+                    .attn_2sg_pf => at.short_keys,
+                    else => 512,
+                };
+                for (ix, 0..) |*v, i| {
+                    if (kind == .attn_2sg_pf and n == 3 and L.slots == 2) {
+                        const visible = @as(usize, @intCast(p[i / 512] + 1)) / 2;
+                        v.* = if (i % 512 < visible) @intCast(i % 512) else -1;
+                    } else v.* = if (i % 512 >= cap or i % 7 == 3) -1 else @intCast(rng.uintLessThan(u32, crows));
+                }
                 break :blk std.mem.sliceAsBytes(ix);
             },
             else => std.mem.sliceAsBytes(try a.alloc(u32, 1)),
@@ -212,7 +231,7 @@ pub const Lay = struct {
         const sinks = try a.alloc(f32, @max(L.heads, 1));
         for (sinks) |*v| v.* = rng.float(f32) * 2 - 1;
         try L.ins.append(a, try rig.input(std.mem.sliceAsBytes(sinks)));
-        if (kind == .attn or kind == .attn_pf) {
+        if (isAttn(kind)) {
             for (0..2 * L.slots) |i| {
                 const keys = try a.alloc(u16, @as(usize, if (i < L.slots) 2 * nw else crows) * D);
                 for (keys) |*v| v.* = bf(rng, 1);
@@ -237,12 +256,13 @@ pub const Lay = struct {
                 }
                 return std.mem.sliceAsBytes(d);
             },
-            .attn, .attn_pf => {
+            .attn, .attn_pf, .attn_swa, .attn_swa_pf, .attn_2sg_pf => {
                 const m = try L.a.alloc(i32, 8 * n);
                 @memset(m, 0);
+                const ncomp: i32 = if (L.kind == .attn_swa or L.kind == .attn_swa_pf) 0 else 512;
                 for (p, 0..) |v, r| {
                     const lo = @max(v - 127, 0);
-                    m[8 * r ..][0..5].* = .{ v, @mod(lo, nw), lo, 0, 512 };
+                    m[8 * r ..][0..5].* = .{ v, @mod(lo, nw), lo, 0, ncomp };
                 }
                 return std.mem.sliceAsBytes(m);
             },
@@ -285,7 +305,7 @@ pub const Lay = struct {
             },
             .rt => for (0..L.slots) |_| try L.out(rig, prows * D * 2, try L.fill(prows * D * 2, 0xff), .bf16),
             .pack => for (0..L.slots) |_| try L.out(rig, prows * 68, try L.fill(prows * 68, 0), .raw),
-            .attn, .attn_pf => try L.out(rig, n * L.heads * D * 2, try L.fill(n * L.heads * D * 2, 0xff), .bf16),
+            .attn, .attn_pf, .attn_swa, .attn_swa_pf, .attn_2sg_pf => try L.out(rig, n * L.heads * D * 2, try L.fill(n * L.heads * D * 2, 0xff), .bf16),
         }
     }
 
@@ -295,7 +315,7 @@ pub const Lay = struct {
             .kv => .{ outs[3 + j].ref, outs[3 + j].ref },
             .pool => .{ outs[1 + 2 * j].ref, outs[2 + 2 * j].ref },
             .rt, .pack => .{ outs[j].ref, outs[j].ref },
-            .attn, .attn_pf => .{ outs[0].ref, outs[0].ref },
+            .attn, .attn_pf, .attn_swa, .attn_swa_pf, .attn_2sg_pf => .{ outs[0].ref, outs[0].ref },
         };
     }
 
@@ -315,7 +335,7 @@ pub const Lay = struct {
                 },
                 .rt => s.pool = addr(st[0]),
                 .pack => s.keys = addr(st[0]),
-                .attn, .attn_pf => {
+                .attn, .attn_pf, .attn_swa, .attn_swa_pf, .attn_2sg_pf => {
                     s.window = addr(L.ins.items[win0 + j]);
                     s.comp = addr(L.ins.items[win0 + L.slots + j]);
                 },

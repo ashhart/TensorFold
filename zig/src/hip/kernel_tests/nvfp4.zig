@@ -74,7 +74,7 @@ fn product(t: *Rig, p: Proj, hx: []const u16) ![]f32 {
             var acc: f64 = 0;
             var abs: f64 = 0;
             for (0..p.k) |j| {
-                const term = t.value(hx[r * p.k + j]) * wq[c * p.k + j];
+                const term = rig.bf16Value(hx[r * p.k + j]) * wq[c * p.k + j];
                 acc += term;
                 abs += @abs(term);
             }
@@ -115,8 +115,8 @@ fn product(t: *Rig, p: Proj, hx: []const u16) ![]f32 {
     for (want, 0..) |wv, i| {
         const tol = per_element * mag[i];
         if (mag[i] > 0) worst = @max(worst, @abs(@as(f64, got[i]) - wv) / tol);
-        if (@abs(@as(f64, got[i]) - wv) > tol) {
-            std.debug.print("nvfp4 {d}x{d} rows {d} x[0]={d} wq[0]={d} wq[1]={d} want[{d}]={d} got={d}\n", .{ p.n, p.k, rows, t.value(hx[0]), wq[0], wq[1], i, wv, got[i] });
+        if (!@import("finite.zig").within(got[i], wv, tol)) {
+            std.debug.print("nvfp4 {d}x{d} rows {d} x[0]={d} wq[0]={d} wq[1]={d} want[{d}]={d} got={d}\n", .{ p.n, p.k, rows, rig.bf16Value(hx[0]), wq[0], wq[1], i, wv, got[i] });
             return error.TestUnexpectedResult;
         }
     }
@@ -124,9 +124,9 @@ fn product(t: *Rig, p: Proj, hx: []const u16) ![]f32 {
     return got;
 }
 
-fn draw(a: std.mem.Allocator, t: *const Rig, rng: *rig.Rng, rows: usize, k: usize) ![]u16 {
+fn draw(a: std.mem.Allocator, _: *const Rig, rng: *rig.Rng, rows: usize, k: usize) ![]u16 {
     const hx = try a.alloc(u16, rows * k);
-    for (hx) |*v| v.* = t.bits(rng.unit());
+    for (hx) |*v| v.* = rig.bf16Bits(rng.unit());
     return hx;
 }
 

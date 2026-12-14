@@ -2,6 +2,7 @@ test {
     _ = @import("cache_test.zig");
     _ = @import("reader_test.zig");
     _ = @import("arena_test.zig");
+    _ = @import("arena_ahead_test.zig");
     _ = @import("batch_reader_test.zig");
     _ = @import("io_macos_test.zig");
     _ = @import("file.zig");

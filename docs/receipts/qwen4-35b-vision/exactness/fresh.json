@@ -1,0 +1,42 @@
+[
+ {
+  "file": "p4_apples.jpg",
+  "temperature": 0.0,
+  "fresh": "f75041a62787f5db414edb4f3f32ec54c5239990ccc66e85f3f59aef485ac938",
+  "resumed": "f75041a62787f5db414edb4f3f32ec54c5239990ccc66e85f3f59aef485ac938",
+  "prompt_tokens": 1266,
+  "cached_fresh": 0,
+  "cached_resumed": 0,
+  "equal": true
+ },
+ {
+  "file": "p4_apples.jpg",
+  "temperature": 1.0,
+  "fresh": "19b047e8ade56c4039040df8c7c095445bcf9e0b74105619c09362275f2323e1",
+  "resumed": "19b047e8ade56c4039040df8c7c095445bcf9e0b74105619c09362275f2323e1",
+  "prompt_tokens": 1266,
+  "cached_fresh": 0,
+  "cached_resumed": 0,
+  "equal": true
+ },
+ {
+  "file": "v1_duckling_10s.webm",
+  "temperature": 0.0,
+  "fresh": "056bca082c512d2a7efd5aba7cda307adc8d479dcc608c5a2116b5d45de6d4a6",
+  "resumed": "056bca082c512d2a7efd5aba7cda307adc8d479dcc608c5a2116b5d45de6d4a6",
+  "prompt_tokens": 1476,
+  "cached_fresh": 0,
+  "cached_resumed": 0,
+  "equal": true
+ },
+ {
+  "file": "v1_duckling_10s.webm",
+  "temperature": 1.0,
+  "fresh": "06882dba81c731f1f887970fbcdfa42c0e9b25bb17cc1eedf041eb0bdeedf549",
+  "resumed": "06882dba81c731f1f887970fbcdfa42c0e9b25bb17cc1eedf041eb0bdeedf549",
+  "prompt_tokens": 1476,
+  "cached_fresh": 0,
+  "cached_resumed": 0,
+  "equal": true
+ }
+]

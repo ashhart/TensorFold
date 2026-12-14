@@ -213,10 +213,6 @@ template <int TM, int TL>
 inline void am_step(thread frag<float> (&acc)[TM][2], thread const AmRows<TM>& rows, int k,
                     const threadgroup bfloat* tile, const threadgroup float* sb, int tn, short2 home) {
   frag<float> part[TL][2];
-#ifdef TF_AM_EXACT_NONFINITE
-  bool raw[TL][2];
-  frag<float> exact[TL][2];
-#endif
   TF_UNROLL
   for (short q = 0; q < 4; q++) { // the step's four 16-deep slices, every row fragment's chain interleaved
     frag<bfloat> b0, b1, a[TL];
@@ -231,9 +227,6 @@ inline void am_step(thread frag<float> (&acc)[TM][2], thread const AmRows<TM>& r
     for (short m = 0; m < TL; m++) {
       a[m] = am_frag(rows.x[m][0], rows.x[m][1], k + 16 * q, home);
     }
-#ifdef TF_AM_EXACT_NONFINITE
-    if (q % (TF_GROUP / 16) == 0) am_nonfinite<TM, TL>(rows, k + 16 * q, raw);
-#endif
     TF_UNROLL
     for (short m = 0; m < TL; m++) {
       if (q % (TF_GROUP / 16) == 0) {
@@ -241,21 +234,6 @@ inline void am_step(thread frag<float> (&acc)[TM][2], thread const AmRows<TM>& r
       } else {
         mma_16x32<false, true>(part[m][0], part[m][1], a[m], b0, b1);
       }
-#ifdef TF_AM_EXACT_NONFINITE
-      if (simd_any(raw[m][0] || raw[m][1])) {
-        frag<bfloat> r0, r1;
-        TF_UNROLL
-        for (short e = 0; e < 8; e++) {
-          r0[e] = bfloat(b0[e] - OFF);
-          r1[e] = bfloat(b1[e] - OFF);
-        }
-        if (q % (TF_GROUP / 16) == 0) {
-          am_first(exact[m][0], exact[m][1], a[m], r0, r1);
-        } else {
-          mma_16x32<false, true>(exact[m][0], exact[m][1], a[m], r0, r1);
-        }
-      }
-#endif
     }
     if ((q + 1) % (TF_GROUP / 16) == 0) { // a group's sums done: its scale, its bias times the row sums
       const int g = q / (TF_GROUP / 16);
@@ -263,25 +241,22 @@ inline void am_step(thread frag<float> (&acc)[TM][2], thread const AmRows<TM>& r
       TF_UNROLL
       for (short m = 0; m < TL; m++) {
         const float xr0 = rows.s[m][0][k / TF_GROUP + g], xr1 = rows.s[m][1][k / TF_GROUP + g];
+#ifdef TF_AM_EXACT_NONFINITE
+        if (!isfinite(xr0) || !isfinite(xr1)) {
+          am_epilogue_nonfinite(acc[m][0], acc[m][1], part[m][0], part[m][1], rows.x[m][0], rows.x[m][1],
+                                k + g * TF_GROUP, g * (TF_GROUP / 16), tile, sg, tn, home, xr0, xr1);
+          continue;
+        }
+#endif
         TF_UNROLL
         for (short j = 0; j < 2; j++) {
           TF_UNROLL
           for (short c = 0; c < 4; c++) {
             const int col = tn + 16 * j + home.x + TF_COL(c);
             const float s = sg[col];
-#ifdef TF_AM_EXACT_NONFINITE
-            float b0 = sg[64 + col], b1 = b0;
-            if (raw[m][0]) b0 += OFF * s;
-            if (raw[m][1]) b1 += OFF * s;
-            const float p0 = raw[m][0] ? exact[m][j][c] : part[m][j][c];
-            const float p1 = raw[m][1] ? exact[m][j][4 + c] : part[m][j][4 + c];
-            acc[m][j][c] += s * p0 + b0 * xr0;
-            acc[m][j][4 + c] += s * p1 + b1 * xr1;
-#else
             const float b = sg[64 + col];
             acc[m][j][c] += s * part[m][j][c] + b * xr0;
             acc[m][j][4 + c] += s * part[m][j][4 + c] + b * xr1;
-#endif
           }
         }
       }

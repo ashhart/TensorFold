@@ -43,6 +43,10 @@ pub fn run(want: []const u32, depth: u32, seed: u64) !Result {
 }
 
 pub fn runTarget(want: []const u32, depth: u32, seed: u64, comptime Target: type) !Result {
+    return runTargetTemp(want, depth, seed, Target, 1);
+}
+
+pub fn runTargetTemp(want: []const u32, depth: u32, seed: u64, comptime Target: type, temperature: f64) !Result {
     const a = std.testing.allocator;
     var seq: lanes.grammar.Sequence = .{ .want = want, .stop = 96, .gpa = a };
     defer seq.log.deinit(a);
@@ -60,7 +64,7 @@ pub fn runTarget(want: []const u32, depth: u32, seed: u64, comptime Target: type
     var clock: lanes.fake.FixedClock = .{};
     var engine = lanes.Engine.init(a, &cfg, fake.backend(), clock.clock());
     defer engine.deinit();
-    var s = try lanes.Stream.init(a, .{ .id = "tool", .prompt = &.{ 3, 1, 4, 1 }, .max_new = 512, .sampling = .{ .seed = seed, .temperature = 1 }, .drafts = depth > 0, .grammar = &constraint, .eos = &.{96} });
+    var s = try lanes.Stream.init(a, .{ .id = "tool", .prompt = &.{ 3, 1, 4, 1 }, .max_new = 512, .sampling = .{ .seed = seed, .temperature = temperature }, .drafts = depth > 0, .grammar = &constraint, .eos = &.{96} });
     defer s.deinit(a);
     try engine.addStream(&s);
     while (engine.activeCount() > 0) try engine.step();

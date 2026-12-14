@@ -25,6 +25,7 @@ pub fn steps(
         .imports = &.{
             .{ .name = "qwen35_vulkan", .module = m.qwen35_vulkan },
             .{ .name = "qwen35_shaders", .module = m.qwen35_shaders },
+            .{ .name = "vulkan", .module = m.qwen35_vulkan.import_table.get("vulkan").? },
             .{ .name = "core", .module = m.core },
         },
     }) });
@@ -51,6 +52,7 @@ pub fn steps(
     _ = server_build.addTo(b, server.root_module, target, .ReleaseSafe);
     b.step("compile-native-vulkan-server", "Compile the actual server entry point over the Vulkan engines without installing or running").dependOn(&server.step);
     b.step("native-vulkan", "tensorfold-native with the Vulkan engines into zig-out/native/bin").dependOn(&b.addInstallArtifact(server, .{ .dest_dir = .{ .override = .{ .custom = "native/bin" } } }).step);
+    @import("forced_paths.zig").vulkanDevices(b, target, optimize, m, server);
 
     // (c) GPU-free host admission: the adapter's tests, the family backend/engine/forward decls, the probe's parse.
     const host = b.graph.host;
@@ -66,6 +68,7 @@ pub fn steps(
             .{ .name = "lanes", .module = h.engine_api.import_table.get("lanes").? },
             .{ .name = "qwen35_vulkan", .module = h.qwen35_vulkan },
             .{ .name = "qwen35_shaders", .module = h.qwen35_shaders },
+            .{ .name = "vulkan", .module = h.qwen35_vulkan.import_table.get("vulkan").? },
         },
     }) });
     all.dependOn(&b.addRunArtifact(native_tests).step);
@@ -90,6 +93,7 @@ pub fn steps(
         .imports = &.{
             .{ .name = "qwen35_vulkan", .module = h.qwen35_vulkan },
             .{ .name = "qwen35_shaders", .module = h.qwen35_shaders },
+            .{ .name = "vulkan", .module = h.qwen35_vulkan.import_table.get("vulkan").? },
             .{ .name = "core", .module = h.core },
         },
     }) });

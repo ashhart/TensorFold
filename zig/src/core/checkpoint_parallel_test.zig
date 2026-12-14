@@ -33,7 +33,9 @@ test "checkpoint parallel: serial software and parallel auto produce equal recor
     try t.expect(before.bytes_read > 8 << 20);
     try t.expectEqual(@as(usize, 0), before.cache_hits);
     try t.expectEqual(@as(usize, 0), after.cache_hits);
-    try fixture.equalRecords(a, io, serial, parallel, 8);
+    const shard = try std.fs.path.join(a, &.{ path, "model-0.safetensors" });
+    defer a.free(shard);
+    try fixture.equalRecords(a, io, serial, parallel, shard, 8);
     const shared_before = try (try Content.startWithOptions(a, io, path, true, serial, .{ .storage_workers = 1 })).finishWithStats();
     const shared_after = try (try Content.startWithOptions(a, io, path, true, parallel, .{})).finishWithStats();
     try t.expectEqual(shared_before.digest, shared_after.digest);

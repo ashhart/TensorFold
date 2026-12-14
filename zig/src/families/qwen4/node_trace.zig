@@ -6,7 +6,11 @@ pub fn Sink(comptime B: type) type {
         ctx: *anyopaque,
         emit: *const fn (*anyopaque, []const u8, B.Buffer, usize, usize, usize, Kind, usize) anyerror!void,
         pub fn tensor(s: @This(), name: []const u8, x: anytype) !void {
-            return s.emit(s.ctx, name, x.buffer, x.offset, x.rows, x.width, if (x.kind == .bf16) .bf16 else .f32, 0);
+            return s.emit(s.ctx, name, x.buffer, x.offset, x.rows, x.width, switch (x.kind) {
+                .bf16 => .bf16,
+                .f32 => .f32,
+                .i32 => .i32,
+            }, 0);
         }
         pub fn view(s: @This(), name: []const u8, v: anytype, rows: usize, width: usize, kind: Kind, first: usize) !void {
             return s.emit(s.ctx, name, v.buffer, v.offset, rows, width, kind, first);

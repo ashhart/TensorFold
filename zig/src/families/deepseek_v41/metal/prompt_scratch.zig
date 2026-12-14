@@ -110,15 +110,17 @@ pub const Scratch = struct {
     sout: Ref = undefined,
     mout: Ref = undefined,
     meta: Ref = undefined,
+    /// an EXL3 pack's launch scratch, 16 rows at a time, last so a launch past it fails its bounds check
+    x3: Ref = undefined,
 
     /// Buffers for chunks of up to `rows` rows; `limit` positions bound the index scores, scored `ix_rows` at a time.
     pub fn init(device: mtl.Device, c: *const Config, rows: u32, ix_rows: u32, limit: u32) !Scratch {
         if (rows == 0 or ix_rows == 0) return error.BadRows;
         var s: Scratch = .{ .units = xm.units(device) };
-        const size = s.layout(c, rows, ix_rows, limit);
+        const size = try s.layout(c, rows, ix_rows, limit);
         s.buf = try device.buffer(size, mtl.ResourceOptions.shared);
         @memset(s.buf.contents()[0..size], 0);
-        _ = s.layout(c, rows, ix_rows, limit);
+        _ = try s.layout(c, rows, ix_rows, limit);
         @memset(s.f32s(s.ones, rows * c.topk), 1);
         const iota = s.i32s(s.meta, s.rec.ints)[s.rec.iota..];
         for (iota, 0..) |*v, i| v.* = @intCast(i);
@@ -129,7 +131,7 @@ pub const Scratch = struct {
         s.buf.deinit();
     }
 
-    fn layout(s: *Scratch, c: *const Config, rows: u32, ix_rows: u32, limit: u32) usize {
+    fn layout(s: *Scratch, c: *const Config, rows: u32, ix_rows: u32, limit: u32) !usize {
         var off: usize = 0;
         const L = struct {
             fn take(sc: *Scratch, o: *usize, len: usize) Ref {
@@ -186,6 +188,7 @@ pub const Scratch = struct {
         s.yr = L.take(s, &off, R * H * 4);
         inline for (.{ "sg", "su", "sact", "sactq" }) |f| @field(s, f) = L.take(s, &off, R * W * 2);
         s.meta = L.take(s, &off, s.rec.ints * 4);
+        s.x3 = L.take(s, &off, try pipelines.exl3.scratchBytes(c));
         return off;
     }
 

@@ -21,14 +21,26 @@ const Script = struct {
     }
 
     fn info(_: *anyopaque) api.Info {
-        return .{ .context_window = 1 << 17 };
+        return .{ .context_window = 1 << 17, .logprobs = true };
     }
 
-    fn submit(ctx: *anyopaque, id: api.Id, _: *const api.Request, sink: api.Sink) api.SubmitError!void {
+    fn submit(ctx: *anyopaque, id: api.Id, req: *const api.Request, sink: api.Sink) api.SubmitError!void {
         const e: *Script = @ptrCast(@alignCast(ctx));
         sink.event(sink.ctx, id, &.{ .prefilled = 0 });
+        var rows: [16]api.LogprobRow = undefined;
         var at: usize = 0;
-        while (at < e.ids.len) : (at += e.stride) sink.event(sink.ctx, id, &.{ .tokens = e.ids[at..@min(at + e.stride, e.ids.len)] });
+        while (at < e.ids.len) : (at += e.stride) {
+            const ids = e.ids[at..@min(at + e.stride, e.ids.len)];
+            if (req.logprobs != null) {
+                for (ids, rows[0..ids.len]) |t, *r| {
+                    r.* = .{ .token = t, .logprob = -0.25, .count = 1 };
+                    r.ids[0] = t;
+                    r.logprobs[0] = -0.25;
+                }
+                sink.event(sink.ctx, id, &.{ .logprobs = rows[0..ids.len] });
+            }
+            sink.event(sink.ctx, id, &.{ .tokens = ids });
+        }
         sink.event(sink.ctx, id, &.{ .finished = .{ .reason = .stop } });
     }
 
@@ -84,11 +96,13 @@ const Run = struct {
     names: usize = 0,
 };
 
-fn body(a: Allocator, route: Route, tools: bool, max: usize) ![]const u8 {
+fn body(a: Allocator, route: Route, tools: bool, probs: bool, max: usize) ![]const u8 {
     const schema = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}}}";
     return switch (route) {
-        .chat => std.fmt.allocPrint(a, "{{\"model\":\"m\",\"stream\":true,\"max_tokens\":{d},\"messages\":[{{\"role\":\"user\",\"content\":\"x\"}}]{s}}}", .{
-            max, if (tools) ",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"parameters\":" ++ schema ++ "}}]" else "",
+        .chat => std.fmt.allocPrint(a, "{{\"model\":\"m\",\"stream\":true,{s}\"max_tokens\":{d},\"messages\":[{{\"role\":\"user\",\"content\":\"x\"}}]{s}}}", .{
+            if (probs) "\"logprobs\":true,\"top_logprobs\":1," else "",
+            max,
+            if (tools) ",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"parameters\":" ++ schema ++ "}}]" else "",
         }),
         .messages => std.fmt.allocPrint(a, "{{\"model\":\"m\",\"stream\":true,\"max_tokens\":{d},\"thinking\":{{\"type\":\"adaptive\"}},\"messages\":[{{\"role\":\"user\",\"content\":\"x\"}}]{s}}}", .{
             max, if (tools) ",\"tools\":[{\"name\":\"write_file\",\"input_schema\":" ++ schema ++ "}]" else "",
@@ -155,8 +169,8 @@ fn tokenAt(ends: []const usize, bytes: usize) usize {
 }
 
 /// One streamed request: the route's handler on a connection whose writes are timed, then its frames read back.
-fn once(gpa: Allocator, srv: *Server, route: Route, r: scan.Reply, tools: bool, a: Allocator) !Run {
-    const request = try body(a, route, tools, r.ids.len + 64);
+fn once(gpa: Allocator, srv: *Server, route: Route, r: scan.Reply, tools: bool, probs: bool, a: Allocator) !Run {
+    const request = try body(a, route, tools, probs, r.ids.len + 64);
     var capture: Capture = .{ .gpa = gpa };
     defer capture.deinit();
     try capture.bytes.ensureTotalCapacity(gpa, 64 << 20);
@@ -241,7 +255,7 @@ fn perChunk(run: *const Run, mid: usize, half: usize, stride: usize) ?struct { u
     return .{ .us = per(run.ns.items[last] - run.ns.items[f], 1e3 * chunks), .worst_us = worst };
 }
 
-pub const Case = struct { family: scan.Family, route: Route, stride: usize };
+pub const Case = struct { family: scan.Family, route: Route, stride: usize, probs: bool = false };
 
 /// ``n`` over ``unit``, for printing.
 fn per(n: i96, unit: f64) f64 {
@@ -263,7 +277,7 @@ fn measure(case: Case, shape: scan.Shape) !void {
     const srv = try Server.init(gpa, io, script.engine(), text, .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = true, .use_drafts = false }, null);
     defer srv.deinit();
     const tools = case.family != .none;
-    const run = try once(gpa, srv, case.route, r, tools, a);
+    const run = try once(gpa, srv, case.route, r, tools, case.probs, a);
     try std.testing.expectEqualStrings(std.mem.trim(u8, r.reasoning, " \n"), run.reasoning.items);
     try std.testing.expectEqualStrings(std.mem.trimEnd(u8, r.content, " \n"), run.content.items);
     if (tools) {
@@ -299,10 +313,11 @@ fn measure(case: Case, shape: scan.Shape) !void {
 
 /// The measured cases: Qwen on every route, then GLM, DSML, Kimi and no tools on chat, one and two tokens a chunk.
 pub const cases = [_]Case{
-    .{ .family = .qwen, .route = .chat, .stride = 1 },     .{ .family = .qwen, .route = .chat, .stride = 2 },
-    .{ .family = .qwen, .route = .messages, .stride = 1 }, .{ .family = .qwen, .route = .responses, .stride = 1 },
-    .{ .family = .glm, .route = .chat, .stride = 1 },      .{ .family = .dsml, .route = .chat, .stride = 1 },
-    .{ .family = .kimi, .route = .chat, .stride = 1 },     .{ .family = .none, .route = .chat, .stride = 1 },
+    .{ .family = .qwen, .route = .chat, .stride = 1 },                .{ .family = .qwen, .route = .chat, .stride = 2 },
+    .{ .family = .qwen, .route = .messages, .stride = 1 },            .{ .family = .qwen, .route = .responses, .stride = 1 },
+    .{ .family = .glm, .route = .chat, .stride = 1 },                 .{ .family = .dsml, .route = .chat, .stride = 1 },
+    .{ .family = .kimi, .route = .chat, .stride = 1 },                .{ .family = .none, .route = .chat, .stride = 1 },
+    .{ .family = .none, .route = .chat, .stride = 1, .probs = true },
 };
 
 test "stream scan bench: the request arena as the reasoning doubles" {
@@ -322,7 +337,7 @@ test "stream scan bench: the request arena as the reasoning doubles" {
             var script: Script = .{ .ids = r.ids, .stride = case.stride };
             const srv = try Server.init(gpa, io, script.engine(), if (k) |t| t.text() else plain.text(), .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = true, .use_drafts = false }, null);
             defer srv.deinit();
-            const run = try once(gpa, srv, case.route, r, true, a);
+            const run = try once(gpa, srv, case.route, r, true, false, a);
             if (full) std.debug.print(" {d:>9.1}", .{per(@intCast(run.arena_bytes), 1 << 20)});
         }
         if (full) std.debug.print("\n", .{});
@@ -346,7 +361,7 @@ fn boundedArena(family: scan.Family, route: Route) !void {
     var script: Script = .{ .ids = r.ids, .stride = 1 };
     const srv = try Server.init(gpa, io, script.engine(), if (k) |t| t.text() else plain.text(), .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = true, .use_drafts = false }, null);
     defer srv.deinit();
-    const run = try once(gpa, srv, route, r, true, a);
+    const run = try once(gpa, srv, route, r, true, false, a);
     try std.testing.expectEqualStrings(std.mem.trim(u8, r.reasoning, " \n"), run.reasoning.items);
     try std.testing.expectEqualStrings(if (family == .kimi) r.content else std.mem.trimEnd(u8, r.content, " \n"), run.content.items);
     try std.testing.expectEqual(@as(usize, 1), run.names);

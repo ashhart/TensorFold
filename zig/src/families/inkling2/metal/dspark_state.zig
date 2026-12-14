@@ -1,6 +1,7 @@
 //! Fixed eight-row DSpark scratch and committed-only per-stream context rings.
 const std = @import("std");
 const mtl = @import("metal");
+const host = @import("../dspark_lanes.zig");
 
 pub const hidden = 2304;
 pub const query = 3072;
@@ -11,7 +12,7 @@ pub const vocabulary = 200058;
 pub const block = 8;
 pub const max_streams = 8;
 pub const absorb_rows = 64;
-pub const local_ring = std.mem.alignForward(usize, 1024 + block, 128);
+pub const local_ring = host.local_ring;
 pub const logit_groups = (vocabulary + 255) / 256;
 pub const tap_row_bytes: usize = 4 * hidden * 2;
 pub const Tail = struct { buf: mtl.Buffer, off: usize = 0 };
@@ -96,27 +97,19 @@ pub const Scratch = struct {
     }
 };
 /// A global ring's rows come this many at a time.
-pub const global_step = 128;
-pub fn globalRing(capacity: usize) usize {
-    return std.mem.alignForward(usize, capacity, global_step);
+pub const global_step = host.ring_step;
+pub const globalRing = host.globalRing;
+
+/// The tensor-unit attention's partial store at `capacity`; a GPU without the units allocates none and charges 0.
+pub fn scoreBytes(capacity: usize, units: bool) u64 {
+    return if (units) @import("dspark_units.zig").scoreBytes(capacity) else 0;
 }
 
-pub fn scoreBytes(_: usize) u64 {
-    return 0;
-}
-
-/// Two sliding layers hold two fixed K/V rings; layer 1 holds two global K/V rings.
-pub fn laneFixedBytes() u64 {
-    return 2 * 2 * local_ring * kv * 2 + hidden * 2;
-}
-
+pub const laneFixedBytes = host.laneFixedBytes;
 pub fn laneTokenBytes() u64 {
-    return 2 * kv * 2;
+    return host.tokenBytes().lane;
 }
-
-pub fn laneBytes(capacity: usize) u64 {
-    return laneFixedBytes() + globalRing(capacity) * laneTokenBytes();
-}
+pub const laneBytes = host.laneBytes;
 
 pub const Lane = struct {
     k: [3]mtl.Buffer,
@@ -132,7 +125,7 @@ pub const Lane = struct {
 
     pub fn init(device: mtl.Device, capacity: usize) !Lane {
         if (capacity == 0 or capacity > 1048576) return error.DSparkLaneGeometry;
-        var l: Lane = .{ .k = undefined, .v = undefined, .rings = .{ local_ring, globalRing(capacity), local_ring }, .newest = undefined };
+        var l: Lane = .{ .k = undefined, .v = undefined, .rings = host.rings(capacity), .newest = undefined };
         var made: usize = 0;
         errdefer {
             for (0..made) |i| {
@@ -282,11 +275,12 @@ comptime {
     if (local_ring != 1152 or laneTokenBytes() != 4096) @compileError("DSpark ring geometry drift");
 }
 
-test "DSpark stream accounting includes sliding and global context without attention score scratch" {
+test "DSpark stream accounting includes sliding and global context; the unit attention's scores are counted apart" {
     try std.testing.expectEqual(@as(u64, 9_437_184 + 4608), laneFixedBytes());
     try std.testing.expectEqual(laneFixedBytes() + 128 * 4096, laneBytes(1));
     try std.testing.expectEqual(laneFixedBytes() + 1152 * 4096, laneBytes(1025));
-    try std.testing.expectEqual(@as(u64, 0), scoreBytes(1024));
+    try std.testing.expectEqual(@as(u64, 0), scoreBytes(1024, false));
+    try std.testing.expectEqual(@as(u64, 499_200), scoreBytes(1024, true));
     try std.testing.expect(Snap.bytes(0) >= exactSnapBytes(0, false));
     try std.testing.expect(Snap.bytes(1) >= exactSnapBytes(0, true));
     try std.testing.expect(Snap.bytes(1024) >= exactSnapBytes(1024, false));

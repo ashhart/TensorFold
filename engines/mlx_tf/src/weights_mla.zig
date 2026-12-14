@@ -24,8 +24,39 @@ pub fn dequantAffineElem(w_u32: []align(1) const u32, s: st.Tensor, b: st.Tensor
     return @as(f32, @floatFromInt(code)) * readScalarAsF32(s, sb_idx) + readScalarAsF32(b, sb_idx);
 }
 
-/// Assemble BF16 `kv_b_proj` [num_heads * (qk_nope + v_dim), kv_lora] from MLX-Community split
-/// `self_attn.embed_q` [num_heads, kv_lora, qk_nope] and `self_attn.unembed_out` [num_heads, v_dim, kv_lora].
+const AffineLayout = struct { bits: usize, gs: usize };
+
+fn scalarCapacity(t: st.Tensor, count: usize) !void {
+    const width: usize = switch (t.dtype) {
+        .bf16, .f16 => 2,
+        .f32 => 4,
+        else => return error.InvalidCheckpoint,
+    };
+    if (t.rank == 0 or t.rank > t.shape.len) return error.InvalidCheckpoint;
+    var declared: usize = 1;
+    for (t.shape[0..t.rank]) |dim| declared = std.math.mul(usize, declared, dim) catch return error.InvalidCheckpoint;
+    if (declared < count) return error.InvalidCheckpoint;
+    const bytes = std.math.mul(usize, count, width) catch return error.InvalidCheckpoint;
+    if (t.bytes.len % width != 0 or t.bytes.len < bytes) return error.InvalidCheckpoint;
+}
+
+fn affineLayout(w: st.Tensor, s: st.Tensor, b: st.Tensor, rows: usize, k: usize) !AffineLayout {
+    if (rows == 0 or k == 0 or s.rank == 0 or s.rank > s.shape.len) return error.InvalidCheckpoint;
+    const groups = s.shape[s.rank - 1];
+    if (groups == 0 or groups > k or k % groups != 0) return error.InvalidCheckpoint;
+    const row_words_bytes = std.math.mul(usize, rows, 4) catch return error.InvalidCheckpoint;
+    if (w.bytes.len % row_words_bytes != 0) return error.InvalidCheckpoint;
+    const words = w.bytes.len / row_words_bytes;
+    const row_bits = std.math.mul(usize, words, 32) catch return error.InvalidCheckpoint;
+    const bits = row_bits / k;
+    if (bits == 0 or bits >= 32) return error.InvalidCheckpoint;
+    const count = std.math.mul(usize, rows, groups) catch return error.InvalidCheckpoint;
+    try scalarCapacity(s, count);
+    try scalarCapacity(b, count);
+    return .{ .bits = bits, .gs = k / groups };
+}
+
+/// Assemble split embed_q and unembed_out into BF16 kv_b_proj in the consumer row order.
 pub fn assembleMlaKvBFromMlx(ckpt: *const st.Checkpoint, prefix: []const u8, li: usize, c: ModelConfig, dst_bf16: [*]u16) !void {
     var nb: [160]u8 = undefined;
     const eq_w = try getLayer(ckpt, &nb, prefix, li, "self_attn.embed_q.weight");
@@ -39,14 +70,16 @@ pub fn assembleMlaKvBFromMlx(ckpt: *const st.Checkpoint, prefix: []const u8, li:
     const kv_lora = c.kv_lora_rank;
     const qk_nope = c.qk_nope_head_dim;
     const v_dim = c.v_head_dim;
-    const head_rows = qk_nope + v_dim;
+    const head_rows = std.math.add(usize, qk_nope, v_dim) catch return error.InvalidCheckpoint;
+    const eq_rows = std.math.mul(usize, H, kv_lora) catch return error.InvalidCheckpoint;
+    _ = std.math.mul(usize, std.math.mul(usize, H, head_rows) catch return error.InvalidCheckpoint, kv_lora) catch return error.InvalidCheckpoint;
+    const uo_rows = std.math.mul(usize, H, v_dim) catch return error.InvalidCheckpoint;
 
     if (eq_s != null and eq_b != null) {
+        const eq_layout = try affineLayout(eq_w, eq_s.?, eq_b.?, eq_rows, qk_nope);
         const eq_u32 = eq_w.asSlice(u32);
-        const eq_groups = eq_s.?.shape[eq_s.?.rank - 1];
-        const eq_gs = qk_nope / eq_groups;
-        const eq_words = eq_w.bytes.len / (H * kv_lora * 4);
-        const eq_bits = (eq_words * 32) / qk_nope;
+        const eq_bits = eq_layout.bits;
+        const eq_gs = eq_layout.gs;
         for (0..H) |h| {
             for (0..kv_lora) |r| {
                 const row_idx = h * kv_lora + r;
@@ -57,6 +90,7 @@ pub fn assembleMlaKvBFromMlx(ckpt: *const st.Checkpoint, prefix: []const u8, li:
             }
         }
     } else {
+        try scalarCapacity(eq_w, std.math.mul(usize, eq_rows, qk_nope) catch return error.InvalidCheckpoint);
         for (0..H) |h| {
             for (0..kv_lora) |r| {
                 const base = (h * kv_lora + r) * qk_nope;
@@ -68,11 +102,10 @@ pub fn assembleMlaKvBFromMlx(ckpt: *const st.Checkpoint, prefix: []const u8, li:
     }
 
     if (uo_s != null and uo_b != null) {
+        const uo_layout = try affineLayout(uo_w, uo_s.?, uo_b.?, uo_rows, kv_lora);
         const uo_u32 = uo_w.asSlice(u32);
-        const uo_groups = uo_s.?.shape[uo_s.?.rank - 1];
-        const uo_gs = kv_lora / uo_groups;
-        const uo_words = uo_w.bytes.len / (H * v_dim * 4);
-        const uo_bits = (uo_words * 32) / kv_lora;
+        const uo_bits = uo_layout.bits;
+        const uo_gs = uo_layout.gs;
         for (0..H) |h| {
             for (0..v_dim) |v| {
                 const row_idx = h * v_dim + v;
@@ -84,6 +117,7 @@ pub fn assembleMlaKvBFromMlx(ckpt: *const st.Checkpoint, prefix: []const u8, li:
             }
         }
     } else {
+        try scalarCapacity(uo_w, std.math.mul(usize, uo_rows, kv_lora) catch return error.InvalidCheckpoint);
         for (0..H) |h| {
             for (0..v_dim) |v| {
                 const base = (h * v_dim + v) * kv_lora;

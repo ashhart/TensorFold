@@ -13,27 +13,32 @@ const int = trail.int;
 
 /// A stream whose prompt runs in pieces between rounds: `piece`s, then `finishStream`; a failed begin holds nothing.
 pub fn beginStream(e: *Engine, s: *Stream) !be.Backend.Begun {
+    try e.settle(); // no prompt work beside a pipelined round in flight
     try trail.event(e, &.{ f("ev", str("add")), f("stream", str(s.id)) });
     const begin = e.backend.vtable.begin orelse return error.NoPieces;
     const b = try begin(e.backend.ptr, s);
     s.cached = @intCast(b.cached);
+    s.cache_why = b.why;
     return b;
 }
 
 /// Prompt rows [start, end) of a begun stream (`save`: the prompt's snapshot right after them).
 pub fn piece(e: *Engine, s: *Stream, start: u64, end: u64, save: bool) !void {
+    try e.settle(); // no prompt work beside a pipelined round in flight
     const run = e.backend.vtable.piece orelse return error.NoPieces;
     return run(e.backend.ptr, s, start, end, save);
 }
 
 /// A round's pieces of several streams in one backend call (Config.piece_runs, Backend.pieces); else one at a time.
 pub fn pieces(e: *Engine, list: []const be.Backend.Piece) !void {
+    try e.settle(); // no prompt work beside a pipelined round in flight
     if (e.cfg.piece_runs) if (e.backend.vtable.pieces) |run| return run(e.backend.ptr, list);
     for (list) |p| try piece(e, p.stream, p.start, p.end, p.save);
 }
 
 /// A round's finished prompts before their `finishStream` calls (Config.replay_runs, Backend.finals).
 pub fn prepareFinals(e: *Engine, streams: []const *Stream) !void {
+    try e.settle(); // no prompt work beside a pipelined round in flight
     if (!e.cfg.replay_runs or streams.len < 2) return;
     const run = e.backend.vtable.finals orelse return;
     return run(e.backend.ptr, streams);
@@ -41,6 +46,7 @@ pub fn prepareFinals(e: *Engine, streams: []const *Stream) !void {
 
 /// A begun stream's prompt is in: first token and drafts; a failure is the host's to discard (Cancelled: released).
 pub fn finishStream(e: *Engine, s: *Stream) !void {
+    try e.settle(); // no prompt work beside a pipelined round in flight
     _ = e.arena.reset(.retain_capacity);
     // Config.join_tail: the last token waits for the next round (a forced or budget-cut first token keeps its row)
     if (e.cfg.join_tail and e.cfg.family_mtp and s.drafts and s.prompt_len > 0 and s.force.items.len == 0 and !s.cutsNext()) {
@@ -56,6 +62,7 @@ pub fn finishStream(e: *Engine, s: *Stream) !void {
 
 /// A round's finished prompts as `finishStream`, joined ones' first drafts in one call; returns how many joined.
 pub fn finishStreams(e: *Engine, streams: []const *Stream, errs: []?anyerror) !usize {
+    try e.settle(); // no prompt work beside a pipelined round in flight
     _ = e.arena.reset(.retain_capacity);
     const a = e.arena.allocator();
     var reqs: std.ArrayList(be.DraftRequest) = .empty;

@@ -12,9 +12,10 @@ pub fn prepare(dir: Io.Dir, io: Io, fresh: bool) !void {
     if (linux.errno(linux.flock(dir.handle, 2 | 4)) != .SUCCESS) return error.SessionNamespaceBusy;
     // a folder an earlier version made may be readable by others; this one is ours alone
     dir.setPermissions(io, private) catch {};
-    if (!fresh) return;
     var it = dir.iterate();
-    while (try it.next(io)) |entry| try discard(dir, io, entry);
+    while (try it.next(io)) |entry| {
+        if (fresh or std.mem.endsWith(u8, entry.name, ".tmp")) try discard(dir, io, entry);
+    }
 }
 
 pub fn discard(dir: Io.Dir, io: Io, entry: Io.Dir.Entry) !void {

@@ -484,3 +484,12 @@ test "confidential: this Mac's vm.swapusage reads through sysctlbyname" {
     const usage = try confidential.native_ops.swapUsage();
     try t.expect(usage.pagesize > 0);
 }
+
+test "spill age storage flags: the default is accepted and an explicit override names the age flag" {
+    for ([_]f64{ 0, 0.5, 1, 8 }) |days| {
+        const flag = confidential.kept(.{ .spill_max_age_days = days }) orelse return error.TestExpectedEqual;
+        try std.testing.expectEqualStrings("--spill-max-age", flag);
+    }
+    try std.testing.expectEqual(@as(?[]const u8, null), confidential.kept(.{}));
+    try std.testing.expectEqual(@as(?[]const u8, null), confidential.kept(.{ .spill_max_age_days = 7 }));
+}

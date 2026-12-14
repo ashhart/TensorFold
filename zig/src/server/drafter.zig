@@ -2,21 +2,26 @@
 const std = @import("std");
 const json = @import("json");
 const platform = @import("sys");
+const fitq = @import("core").fitq;
 const cli = @import("cli.zig");
 const hub = @import("hub.zig");
 const log = @import("log.zig");
 
-/// ``model_type``, else ``text_config.model_type``, when it is a non-empty string.
+/// The canonical ``model_type`` (``qwen4_moe`` reads ``qwen4_exp``), else ``text_config.model_type``, non-empty.
 pub fn modelType(config: json.Value) ?[]const u8 {
-    if (config.get("model_type")) |t| if (t.truthy()) return t.str();
+    const canon = @import("checkpoint_config").canonicalModelType;
+    if (config.get("model_type")) |t| if (t.truthy()) {
+        const s = t.str() orelse return null;
+        return canon(s);
+    };
     const text = config.get("text_config") orelse return null;
     const t = text.get("model_type") orelse return null;
-    return t.str();
+    return canon(t.str() orelse return null);
 }
 
-/// A drafter made for one family and shape: the target's hidden size and layer count.
-const Known = struct { model_type: []const u8, hidden: i64, layers: i64, repo: []const u8 };
-const known_drafters = [_]Known{.{ .model_type = "qwen3_5", .hidden = 5120, .layers = 64, .repo = "z-lab/Qwen3.8-27B-DFlash2" }};
+/// A drafter made for one family and shape: the target's hidden size and layer count, and the target to pull with it.
+const Known = struct { model_type: []const u8, hidden: i64, layers: i64, repo: []const u8, target: []const u8 };
+const known_drafters = [_]Known{.{ .model_type = "qwen3_5", .hidden = 5120, .layers = 64, .repo = "z-lab/Qwen3.8-27B-DFlash2", .target = "TensorFold/Qwen3.8-27B-MLX-4bit" }};
 
 /// The repo ID of the drafter made for this checkpoint's family and shape (Qwen3.8-27B's DFlash2), else null.
 pub fn knownDrafter(config: json.Value) ?[]const u8 {
@@ -31,6 +36,25 @@ pub fn knownDrafter(config: json.Value) ?[]const u8 {
         }
     }
     return null;
+}
+
+/// A DFlash2 drafter's folder (config.json has dflash_config) given as the model: the line serve refuses it with.
+pub fn servedAsModel(a: std.mem.Allocator, io: std.Io, model: []const u8, dir: []const u8) !?[]const u8 {
+    const bytes = @import("checkpoint_config").optional(a, io, dir) orelse return null;
+    const parsed = try json.parse(a, bytes);
+    if (parsed != .ok or parsed.ok.get("dflash_config") == null) return null;
+    const at_root = try std.fs.path.join(a, &.{ dir, "tokenizer.json" });
+    const in_folder = try std.fs.path.join(a, &.{ dir, "tokenizer", "tokenizer.json" });
+    const has = for ([_][]const u8{ at_root, in_folder }) |p| {
+        if (std.Io.Dir.cwd().access(io, p, .{})) |_| break true else |_| {}
+    } else false;
+    const missing = if (has) "" else try std.fmt.allocPrint(a, " and holds no tokenizer ({s} or {s})", .{ at_root, in_folder });
+    for (known_drafters) |d| {
+        const cached = try std.mem.concat(a, u8, &.{ "models--", try std.mem.replaceOwned(u8, a, d.repo, "/", "--") });
+        if (!std.mem.eql(u8, model, d.repo) and std.mem.indexOf(u8, dir, cached) == null) continue;
+        return try std.fmt.allocPrint(a, "{s} is a DFlash2 drafter, not a model{s}: tensorfold pull {s}, then tensorfold serve {s} --drafter {s}", .{ model, missing, d.target, d.target, model });
+    }
+    return try std.fmt.allocPrint(a, "{s} is a DFlash2 drafter, not a model{s}: serve the model it drafts for with --drafter {s}", .{ model, missing, model });
 }
 
 /// The drafter's directory and the name it was given; `automatic` when serve took it from the table by itself.
@@ -56,15 +80,84 @@ fn bundledInklingDrafter(a: std.mem.Allocator, io: std.Io, env: ?*const std.proc
     return null;
 }
 
+/// Loop CUDA serves plain by default. The mtp keyword opens the target's own head.
+pub fn loopSelection(model_type: []const u8, backend: []const u8, name: ?[]const u8, target: []const u8) ?Selection {
+    if (!std.mem.eql(u8, model_type, "sensenova_loop") or !std.mem.eql(u8, backend, "cuda")) return null;
+    const explicit = name orelse return .{};
+    if (std.mem.eql(u8, explicit, "none")) return .{};
+    if (!std.mem.eql(u8, explicit, "mtp")) return null;
+    return .{ .dir = target, .name = explicit };
+}
+
+fn fitqMessage(a: std.mem.Allocator, prefix: []const u8, err: anyerror, why: *const fitq.Why) ![]const u8 {
+    const detail = if (why.len > 0) why.text() else @errorName(err);
+    return std.fmt.allocPrint(a, "{s}: {s}", .{ prefix, detail });
+}
+
+fn expandHome(a: std.mem.Allocator, env: ?*const std.process.Environ.Map, path: []const u8) ![]const u8 {
+    if (!std.mem.startsWith(u8, path, "~/")) return path;
+    const home = if (env) |e| e.get("HOME") orelse e.get("USERPROFILE") orelse "" else "";
+    return std.fs.path.join(a, &.{ home, path[2..] });
+}
+
+/// Validates a FITQ model folder (`model.fitq`) before serving; non-FITQ folders pass through untouched.
+pub fn validateFitqModel(a: std.mem.Allocator, io: std.Io, dir: []const u8, problem: *[]const u8) !bool {
+    if (!fitq.folder.hasModelFile(io, dir)) return true;
+    var why: fitq.Why = .{};
+    var info = (fitq.folder.detectModel(a, io, dir, .{ .why = &why }) catch |e| {
+        if (e == error.OutOfMemory) return e;
+        problem.* = try fitqMessage(a, "FITQ model folder refused", e, &why);
+        return false;
+    }) orelse return true;
+    info.deinit();
+    return true;
+}
+
+fn pairFitqDrafter(
+    a: std.mem.Allocator,
+    io: std.Io,
+    target: []const u8,
+    explicit_path: ?[]const u8,
+    display_name: []const u8,
+    automatic: bool,
+    problem: *[]const u8,
+) !?Selection {
+    var why: fitq.Why = .{};
+    var model = (fitq.folder.detectModel(a, io, target, .{ .why = &why }) catch |e| {
+        if (e == error.OutOfMemory) return e;
+        problem.* = try fitqMessage(a, "FITQ model folder refused", e, &why);
+        return null;
+    }) orelse {
+        problem.* = "FITQ drafter requires a FITQ model folder (model.fitq)";
+        return null;
+    };
+    defer model.deinit();
+    why = .{};
+    var paired = (fitq.folder.discoverDrafter(a, io, &model, explicit_path, .{ .why = &why }) catch |e| {
+        if (e == error.OutOfMemory) return e;
+        problem.* = try fitqMessage(a, "FITQ drafter refused", e, &why);
+        return null;
+    }) orelse return .{};
+    defer paired.deinit();
+    return .{ .dir = try a.dupe(u8, paired.info.path), .name = display_name, .automatic = automatic };
+}
+
 /// --drafter as given (none: no drafter), else a bundled sidecar or known local drafter; null: `problem`.
 pub fn select(a: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.Map, target: []const u8, explicit: ?[]const u8, no_drafts: bool, backend: []const u8, problem: *[]const u8) !?Selection {
     if (explicit) |name| {
         if (std.mem.eql(u8, name, "none")) return .{};
+        const expanded = try expandHome(a, env, name);
+        if (std.mem.endsWith(u8, expanded, fitq.file_extension))
+            return pairFitqDrafter(a, io, target, expanded, name, false, problem);
         const dir = try hub.resolve(a, io, env, name, problem) orelse return null;
+        if (fitq.folder.hasAnyFitqFile(io, dir))
+            return pairFitqDrafter(a, io, target, dir, name, false, problem);
         return .{ .dir = dir, .name = name };
     }
     // --no-drafts serves the plain reference, and the HIP engine runs no DFlash2 yet
     if (no_drafts or std.mem.eql(u8, backend, "rocm")) return .{};
+    if (fitq.folder.hasModelFile(io, target) and fitq.folder.hasBundledDrafter(io, target))
+        return pairFitqDrafter(a, io, target, null, fitq.folder.drafter_filename, true, problem);
     const bytes = @import("checkpoint_config").optional(a, io, target) orelse return .{};
     const parsed = try json.parse(a, bytes);
     if (parsed != .ok) return .{};

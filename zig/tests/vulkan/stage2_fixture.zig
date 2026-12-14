@@ -7,6 +7,7 @@ const ops = @import("stage2_fixture_ops.zig");
 const f32ops = @import("stage2_fixture_f32.zig");
 comptime {
     _ = f32ops;
+    _ = @import("stage2_add_bits.zig");
 }
 
 pub const tail = ops.tail;

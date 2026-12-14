@@ -31,6 +31,9 @@ pub const Head = struct {
     q: u64 = 0,
     po: u64 = 0,
     pml: u64 = 0,
+    po_buf: ?DeviceBuffer = null,
+    pml_buf: ?DeviceBuffer = null,
+    po_streams: usize = 0,
     att: u64 = 0,
     y: u64 = 0,
     gu: u64 = 0,
@@ -53,13 +56,36 @@ pub const Head = struct {
         return b.ptr;
     }
 
+    /// Attention partials (`po` and `pml`) one reserved stream needs at `context`.
+    pub fn partialsPerStream(context: usize) usize {
+        const cap = context + T;
+        const maxc = cap / dsp.chunk + 2;
+        return maxc * T * 24 * (dsp.head_dim + 2) * 4;
+    }
+
+    /// Size `po` and `pml` for `streams` active lanes (monotonic growth; failure leaves prior buffers intact).
+    pub fn reservePartials(h: *Head, streams: usize) !void {
+        if (streams > max_streams) return error.DSparkHoldGeometry;
+        if (streams <= h.po_streams) return;
+        const maxc = h.cap / dsp.chunk + 2;
+        var po = try DeviceBuffer.alloc(h.d, streams * maxc * T * 24 * dsp.head_dim * 4);
+        errdefer po.free();
+        const pml = try DeviceBuffer.alloc(h.d, streams * maxc * T * 24 * 2 * 4);
+        if (h.po_buf) |*old| old.free();
+        if (h.pml_buf) |*old| old.free();
+        h.po_buf = po;
+        h.pml_buf = pml;
+        h.po = po.ptr;
+        h.pml = pml.ptr;
+        h.po_streams = streams;
+    }
+
     /// `context`: the target's configured context; `cap` reserves `T` transient draft rows past it.
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, w: *const dspark.Weights, k: *const dsp.Kernels, glue: *const ops.Kernels, t: dspark.Target, context: usize) !Head {
         const cap = std.math.add(usize, context, T) catch return error.DSparkHoldGeometry;
         var h: Head = .{ .gpa = gpa, .w = w, .k = k, .glue = glue, .t = t, .d = d, .cap = cap };
         errdefer h.deinit(gpa);
         const batch = max_streams * T;
-        const maxc = cap / dsp.chunk + 2;
         var partial: usize = t.lane.partBytes(max_streams, t.unembed);
         for (w.proj) |p| for ([_]cuda.qmmf.Weight{ p.qkv, p.ctx_kv, p.o, p.gu, p.down }) |weight| {
             partial = @max(partial, t.lane.partBytes(batch, weight));
@@ -70,8 +96,6 @@ pub const Head = struct {
         h.x = try h.alloc(batch * H * 2);
         h.qkv = try h.alloc(batch * (Q + 2 * KV) * 2);
         h.q = try h.alloc(batch * Q * 2);
-        h.po = try h.alloc(max_streams * maxc * T * 24 * dsp.head_dim * 4);
-        h.pml = try h.alloc(max_streams * maxc * T * 24 * 2 * 4);
         h.att = try h.alloc(batch * Q * 2);
         h.y = try h.alloc(batch * H * 4);
         h.gu = try h.alloc(batch * 2 * I * 2);
@@ -86,10 +110,18 @@ pub const Head = struct {
         h.table = try h.alloc(max_streams * @sizeOf(dsp.Stream));
         h.at = try h.alloc(batch * @sizeOf([2]i32));
         h.part = try h.alloc(partial);
+        try h.reservePartials(1);
         return h;
     }
 
     pub fn deinit(h: *Head, gpa: std.mem.Allocator) void {
+        if (h.po_buf) |*b| b.free();
+        if (h.pml_buf) |*b| b.free();
+        h.po_buf = null;
+        h.pml_buf = null;
+        h.po = 0;
+        h.pml = 0;
+        h.po_streams = 0;
         for (h.buffers.items) |*b| b.free();
         h.buffers.deinit(gpa);
     }
@@ -134,7 +166,7 @@ pub const Head = struct {
     /// A batched block pass shares weights; Q/K and attention use #4858's stream-table kernels.
     pub fn draftMany(h: *const Head, s: cuda.Stream, contexts: []const *dspark.Context, pending: []const u32, max_depth: usize, out: []u32) !void {
         const n = contexts.len;
-        if (n == 0 or n > max_streams or pending.len != n or out.len != n * T or max_depth == 0 or max_depth > dspark.depth)
+        if (n == 0 or n > max_streams or n > h.po_streams or h.po == 0 or h.pml == 0 or pending.len != n or out.len != n * T or max_depth == 0 or max_depth > dspark.depth)
             return error.DSparkHoldGeometry;
         const vocab = h.t.w.c.text.unpadded_vocab;
         var table: [max_streams]dsp.Stream = undefined;
@@ -199,7 +231,7 @@ pub const Head = struct {
                 .hi = 0,
                 .c0 = 0,
                 .scale = 1.0 / @sqrt(@as(f32, dsp.head_dim)),
-            }, tab, layer, maxc, n * (h.cap / dsp.chunk + 2), h.att);
+            }, tab, layer, maxc, h.po_streams * (h.cap / dsp.chunk + 2), h.att);
             try h.gemm(s, h.att, n * T, p.o, h.y, .f32);
             try dsp.addNorm(h.k, s, h.resid, h.y, 1, n * T * H, norms.post, h.x, n * T, H, 1e-6);
             try h.gemm(s, h.x, n * T, p.gu, h.gu, .bf16);
@@ -235,4 +267,160 @@ test "dspark head reserves transient draft rows past configured context without 
         // Even a non-zero starting offset spans at most maxc chunks.
         try std.testing.expect(dsp.chunks(dsp.chunk - 1, @intCast(dsp.chunk - 1 + context + T - 1)) <= maxc);
     }
+}
+
+test "dspark head init sizes attention partials for one stream instead of max_streams" {
+    const Hook = struct {
+        bytes: usize = 0,
+        next: u64 = 1 << 32,
+        fn alloc(ctx: *anyopaque, len: usize) ?u64 {
+            const h: *@This() = @ptrCast(@alignCast(ctx));
+            h.bytes += len;
+            const p = h.next;
+            h.next += std.mem.alignForward(u64, len, 512);
+            return p;
+        }
+        fn free(_: *anyopaque, _: u64) bool {
+            return true;
+        }
+    };
+    const w_proj: dspark.Proj = .{
+        .qkv = cuda.modelopt.bf16Weight(0, Q + 2 * KV, H),
+        .ctx_kv = cuda.modelopt.bf16Weight(0, 2 * KV, H),
+        .o = cuda.modelopt.bf16Weight(0, H, Q),
+        .gu = cuda.modelopt.bf16Weight(0, 2 * I, H),
+        .down = cuda.modelopt.bf16Weight(0, H, I),
+    };
+    const w: dspark.Weights = .{
+        .proj = .{ w_proj, w_proj, w_proj },
+        .norms = undefined,
+        .alpha = 0,
+        .dflare = 0,
+        .mask = 0,
+        .norm = 0,
+        .hidden_w = 0,
+        .hidden_b = 0,
+        .markov = 0,
+        .rnn = 0,
+        .rnn_b = 0,
+        .unembed = cuda.modelopt.bf16Weight(0, 200_058, H),
+    };
+    var tw: @import("loop_weights.zig").Weights = undefined;
+    tw.c.text.unpadded_vocab = 200_058;
+    var lane: cuda.qmmf.Lane = undefined;
+    lane.clusters = false;
+    const target: dspark.Target = .{ .w = &tw, .lane = &lane, .unembed = w.unembed };
+    const drv: *const cuda.Driver = @ptrFromInt(0x1000);
+    const dk: *const dsp.Kernels = @ptrFromInt(0x2000);
+    const glue: *const ops.Kernels = @ptrFromInt(0x3000);
+    var small: Hook = .{};
+    const prev = cuda.memory.currentHook();
+    cuda.memory.setHook(.{ .ctx = &small, .alloc = Hook.alloc, .free = Hook.free });
+    defer cuda.memory.setHook(prev);
+    var h_small = try Head.init(std.testing.allocator, drv, &w, dk, glue, target, 4096);
+    defer h_small.deinit(std.testing.allocator);
+    var big: Hook = .{};
+    cuda.memory.setHook(.{ .ctx = &big, .alloc = Hook.alloc, .free = Hook.free });
+    var h_big = try Head.init(std.testing.allocator, drv, &w, dk, glue, target, 131_072);
+    defer h_big.deinit(std.testing.allocator);
+    const delta_chunks = (131_072 + T) / dsp.chunk - (4096 + T) / dsp.chunk;
+    try std.testing.expectEqual(delta_chunks * T * 24 * (dsp.head_dim + 2) * 4, big.bytes - small.bytes);
+    try std.testing.expectEqual(@as(usize, 1), h_small.po_streams);
+    try std.testing.expectEqual(@as(usize, 1), h_big.po_streams);
+}
+
+test "dspark head reservePartials grows monotonically, rolls back on failure, and gates draftMany" {
+    const Hook = struct {
+        allocs: usize = 0,
+        frees: usize = 0,
+        bytes: usize = 0,
+        next: u64 = 1 << 32,
+        fn alloc(ctx: *anyopaque, len: usize) ?u64 {
+            const h: *@This() = @ptrCast(@alignCast(ctx));
+            h.allocs += 1;
+            h.bytes += len;
+            const p = h.next;
+            h.next += std.mem.alignForward(u64, len, 512);
+            return p;
+        }
+        fn free(ctx: *anyopaque, _: u64) bool {
+            const h: *@This() = @ptrCast(@alignCast(ctx));
+            h.frees += 1;
+            return true;
+        }
+    };
+    const w_proj: dspark.Proj = .{
+        .qkv = cuda.modelopt.bf16Weight(0, Q + 2 * KV, H),
+        .ctx_kv = cuda.modelopt.bf16Weight(0, 2 * KV, H),
+        .o = cuda.modelopt.bf16Weight(0, H, Q),
+        .gu = cuda.modelopt.bf16Weight(0, 2 * I, H),
+        .down = cuda.modelopt.bf16Weight(0, H, I),
+    };
+    const w: dspark.Weights = .{
+        .proj = .{ w_proj, w_proj, w_proj },
+        .norms = undefined,
+        .alpha = 0,
+        .dflare = 0,
+        .mask = 0,
+        .norm = 0,
+        .hidden_w = 0,
+        .hidden_b = 0,
+        .markov = 0,
+        .rnn = 0,
+        .rnn_b = 0,
+        .unembed = cuda.modelopt.bf16Weight(0, 200_058, H),
+    };
+    var tw: @import("loop_weights.zig").Weights = undefined;
+    tw.c.text.unpadded_vocab = 200_058;
+    var lane: cuda.qmmf.Lane = undefined;
+    lane.clusters = false;
+    const target: dspark.Target = .{ .w = &tw, .lane = &lane, .unembed = w.unembed };
+    const drv: *const cuda.Driver = @ptrFromInt(0x1000);
+    const dk: *const dsp.Kernels = @ptrFromInt(0x2000);
+    const glue: *const ops.Kernels = @ptrFromInt(0x3000);
+    var rec: Hook = .{};
+    const prev = cuda.memory.currentHook();
+    cuda.memory.setHook(.{ .ctx = &rec, .alloc = Hook.alloc, .free = Hook.free });
+    defer cuda.memory.setHook(prev);
+    {
+        var head = try Head.init(std.testing.allocator, drv, &w, dk, glue, target, 8192);
+        defer head.deinit(std.testing.allocator);
+        try std.testing.expectEqual(@as(usize, 1), head.po_streams);
+        const orig_po = head.po;
+        const orig_pml = head.pml;
+        // Requests above po_streams are refused before any device copy or launch.
+        var c0: dspark.Context = undefined;
+        var c1: dspark.Context = undefined;
+        var out: [2 * T]u32 = undefined;
+        try std.testing.expectError(error.DSparkHoldGeometry, head.draftMany(undefined, &.{ &c0, &c1 }, &.{ 1, 2 }, 1, &out));
+        try std.testing.expectError(error.DSparkHoldGeometry, head.reservePartials(max_streams + 1));
+        // Failing pml allocation rolls back po and preserves the prior single-stream partials.
+        const maxc = head.cap / dsp.chunk + 2;
+        const po4_bytes: u64 = 4 * maxc * T * 24 * dsp.head_dim * 4;
+        const live_before = rec.allocs - rec.frees;
+        const used_before = cuda.memory.usage(false).device;
+        const prev_lim = try cuda.memory.setAllocationLimit(used_before + po4_bytes);
+        defer _ = cuda.memory.setAllocationLimit(prev_lim) catch {};
+        try std.testing.expectError(error.OutOfDeviceMemory, head.reservePartials(4));
+        try std.testing.expectEqual(@as(usize, 1), head.po_streams);
+        try std.testing.expectEqual(orig_po, head.po);
+        try std.testing.expectEqual(orig_pml, head.pml);
+        try std.testing.expectEqual(live_before, rec.allocs - rec.frees);
+        try std.testing.expectEqual(used_before, cuda.memory.usage(false).device);
+        _ = try cuda.memory.setAllocationLimit(prev_lim);
+        // Growing to 4 streams replaces the old buffers and allocates 4 * partialsPerStream bytes.
+        const bytes_before = rec.bytes;
+        const frees_before = rec.frees;
+        try head.reservePartials(4);
+        try std.testing.expectEqual(@as(usize, 4), head.po_streams);
+        try std.testing.expectEqual(4 * Head.partialsPerStream(8192), rec.bytes - bytes_before);
+        try std.testing.expectEqual(frees_before + 2, rec.frees);
+        // Re-reserving at or below po_streams is a zero-allocation no-op.
+        const allocs_after = rec.allocs;
+        try head.reservePartials(0);
+        try head.reservePartials(2);
+        try head.reservePartials(4);
+        try std.testing.expectEqual(allocs_after, rec.allocs);
+    }
+    try std.testing.expectEqual(rec.allocs, rec.frees);
 }

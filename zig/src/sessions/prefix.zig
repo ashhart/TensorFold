@@ -314,16 +314,19 @@ pub fn Index(comptime Extra: type) type {
             x.dead = 0;
         }
 
-        /// The entry's tail matches the prompt there and the entry is shorter (its full pages matched by digest).
-        fn tailOf(e: *const Entry, prompt: []const i32) bool {
-            const at: usize = @intCast(e.pos - e.tail.len);
-            return e.pos < prompt.len and std.mem.eql(i32, e.tail, prompt[at..][0..e.tail.len]);
-        }
+        /// What `find` reports beside the entry: `shared` the stored depth, `inside` a kept entry holds the prompt.
+        pub const Look = struct { best: ?u32 = null, shared: u32 = 0, inside: bool = false };
 
         /// The longest entry of tag whose ids strictly prefix prompt (RAM first on a tie); digests: the prompt's chain.
         pub fn find(x: *Self, tag: u32, prompt: []const i32, digests: []const Digest, tier: Tier) ?u32 {
+            return x.look(tag, prompt, digests, tier).best;
+        }
+
+        /// `find`, plus how far the prompt shares a stored path, for a reply's miss reason (#3686).
+        pub fn look(x: *Self, tag: u32, prompt: []const i32, digests: []const Digest, tier: Tier) Look {
             const full: u32 = @intCast(prompt.len / x.page);
-            const r = x.by_digest.get(root(tag)) orelse return null;
+            var out: Look = .{};
+            const r = x.by_digest.get(root(tag)) orelse return out;
             // the deepest node on the prompt's path: each prefix of an entry's path has a node: binary search
             var lo: u32 = 0;
             var hi: u32 = full;
@@ -331,6 +334,7 @@ pub fn Index(comptime Extra: type) type {
                 const mid = lo + (hi - lo + 1) / 2;
                 if (x.by_digest.contains(digests[mid - 1])) lo = mid else hi = mid - 1;
             }
+            out.shared = lo * x.page;
             var n: u32 = if (lo == 0) r else x.by_digest.get(digests[lo - 1]).?;
             while (n != none) : (n = x.nodes.items[n].parent) {
                 const nd = &x.nodes.items[n];
@@ -340,12 +344,25 @@ pub fn Index(comptime Extra: type) type {
                 while (e != none) : (e = x.entries.items[e].next_at) {
                     const en = &x.entries.items[e];
                     if (tier == .ram and !en.ram) continue;
-                    if (!tailOf(en, prompt)) continue;
+                    const at: usize = @intCast(en.pos - en.tail.len);
+                    if (en.pos >= prompt.len) {
+                        // the prompt ends inside this entry when it matches to the prompt's last token
+                        if (at <= prompt.len and std.mem.eql(i32, en.tail[0 .. prompt.len - at], prompt[at..])) out.inside = true;
+                        continue;
+                    }
+                    // the tokens into its tail the prompt shares before they part
+                    var c: usize = 0;
+                    while (c < en.tail.len and en.tail[c] == prompt[at + c]) c += 1;
+                    out.shared = @max(out.shared, @as(u32, @intCast(at + c)));
+                    if (c < en.tail.len) continue;
                     if (best == none or en.pos > x.entries.items[best].pos or (en.pos == x.entries.items[best].pos and en.ram)) best = e;
                 }
-                if (best != none) return best;
+                if (best != none) {
+                    out.best = best;
+                    return out;
+                }
             }
-            return null;
+            return out;
         }
 
         /// A newer entry of id's chain holds every position it does (tier .ram: in RAM), so id need not be written.

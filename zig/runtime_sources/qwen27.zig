@@ -3,7 +3,7 @@ const std = @import("std");
 const ks = @import("qwen_runtime_sources");
 const Set = @import("set.zig").Set;
 pub fn add(s: *Set) !void {
-    inline for (.{ "glue", "copy", "moe" }) |name|
+    inline for (.{ "glue", "copy", "moe", "sample" }) |name|
         try s.raw("qwen27", name, @field(ks, name));
     try s.rawFrom("qwen27", "moe-rows", &.{ @import("kernel_sources").core_row_projection, ks.moe_rows }, @import("../src/families/qwen27/moe_gpu.zig").rows_source);
     const quant = @import("../src/families/qwen27/quant_gpu.zig");
@@ -43,6 +43,8 @@ pub fn add(s: *Set) !void {
     try s.raw("sensenova", "mhc", ksrc.core_sensenova_mhc);
     try s.fragments("sensenova", "bf16_linear", ksrc.qwen27_bf16_linear);
     try s.fragments("sensenova", "awq_w4a16", ksrc.qwen27_awq_w4a16);
+    try s.raw("qwen27", "moe-pocket", ksrc.qwen3_5_moe_pocket);
+    try s.raw("qwen27", "dspine", ksrc.qwen27_dspine);
 }
 
 fn attentionOrigins(s: *Set, prompt: bool, paged: bool) ![]const []const u8 {

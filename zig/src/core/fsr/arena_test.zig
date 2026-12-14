@@ -99,6 +99,7 @@ test "FSR demand doesn't wait for a forecast read it doesn't need, and reads the
     try s.demand(&.{0});
     source.enabled = true;
     source.bytes.store(0, .monotonic);
+    s.forecast_limit = 5;
     try s.forecast(&.{ 1, 2, 3, 4, 5 });
     defer source.release.store(true, .release);
     while (!source.entered.load(.acquire)) std.Thread.yield() catch {};
@@ -117,6 +118,12 @@ test "FSR demand doesn't wait for a forecast read it doesn't need, and reads the
     try std.testing.expectEqual(@as(usize, 72), source.bytes.load(.monotonic));
     try std.testing.expectEqual(@as(u64, 4), s.cancelled_forecasts);
     for ([_]usize{ 2, 4, 5 }) |key| try std.testing.expect(s.clock.map[key] < 0 and s.clock.pending(key) == null);
+    try std.testing.expectEqual(@as(?usize, 1), s.forecast_limit);
+    try s.forecast(&.{ 1, 2, 4, 5 });
+    try std.testing.expectEqual(@as(usize, 1), s.ahead_count);
+    while (s.finished.load(.acquire) == 0) std.Thread.yield() catch {};
+    try s.join();
+    try std.testing.expectEqual(@as(?usize, 2), s.forecast_limit);
 }
 
 test "FSR demand waits for the forecast read it needs" {

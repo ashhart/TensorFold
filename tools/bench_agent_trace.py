@@ -77,31 +77,41 @@ def prepare(texts, settings):
     return systems, initial, growth, one_offs
 
 
-def requests(settings, fixtures):
-    """Yield one agent and two unique prompts; the caller appends each assistant reply to the yielded history."""
-    systems, initial, growth, one_offs = fixtures
+def request_schedule(settings):
+    """Yield the expected identity of each request in order."""
     conversations, rounds = settings["conversations"], settings["rounds"]
     trace, midpoint = settings["trace"], rounds // 2
-    rng = random.Random(settings["seed"])
-    histories, previous_phase, serial = {}, None, 0
+    serial = 0
     for round_number in range(rounds):
         phase = int(trace == "agent_cohorts" and round_number >= midpoint)
-        if phase != previous_phase:
-            histories = {}
-            previous_phase = phase
         turn = round_number - (midpoint if trace in MIDPOINT_TRACES and round_number >= midpoint else 0)
-        editing = trace == "agent_edits" and round_number == midpoint
         for slot in range(conversations):
-            conversation = phase * conversations + slot
-            if conversation not in histories or editing:
-                opening = "begins with a revised task" if editing else "begins"
-                histories[conversation] = [{"role": "system", "content": systems[phase][0]},
-                                           {"role": "user", "content": f"Conversation {conversation} {opening}.\n" + initial[slot % 3]}]
-            else:
-                histories[conversation].append({"role": "user", "content": f"Conversation {conversation}, step {turn}.\n" + growth})
-            yield {"conversation": conversation, "round": round_number, "turn": turn, "kind": "agent"}, histories[conversation]
+            yield {"conversation": phase * conversations + slot, "round": round_number, "turn": turn, "kind": "agent"}
             for _ in range(2):
-                name = f"oneoff-{serial:08d}"
+                yield {"conversation": f"oneoff-{serial:08d}", "round": round_number, "turn": 0, "kind": "one_off"}
                 serial += 1
-                yield {"conversation": name, "round": round_number, "turn": 0, "kind": "one_off"}, [
-                    {"role": "user", "content": name + "\n" + rng.choice(one_offs)}]
+
+
+def requests(settings, fixtures):
+    """Yield scheduled prompts and let the caller append each assistant reply to its history."""
+    systems, initial, growth, one_offs = fixtures
+    rng = random.Random(settings["seed"])
+    histories, previous_phase = {}, None
+    for identity in request_schedule(settings):
+        conversation = identity["conversation"]
+        if identity["kind"] == "one_off":
+            yield identity, [{"role": "user", "content": conversation + "\n" + rng.choice(one_offs)}]
+            continue
+        phase, slot = divmod(conversation, settings["conversations"])
+        if phase != previous_phase:
+            histories.clear()
+            previous_phase = phase
+        editing = settings["trace"] == "agent_edits" and identity["round"] == settings["rounds"] // 2
+        if conversation not in histories or editing:
+            opening = "begins with a revised task" if editing else "begins"
+            histories[conversation] = [{"role": "system", "content": systems[phase][0]},
+                                       {"role": "user", "content": f"Conversation {conversation} {opening}.\n" + initial[slot % 3]}]
+        else:
+            turn = identity["turn"]
+            histories[conversation].append({"role": "user", "content": f"Conversation {conversation}, step {turn}.\n" + growth})
+        yield identity, histories[conversation]

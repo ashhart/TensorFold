@@ -24,6 +24,13 @@ pub const all_logits = [_]Projection{
     .{ .name = "sharded vocabulary", .n = 124160, .k = 2560, .out = .bf16, .calls = 1 },
 };
 pub const mtp_hidden: Projection = .{ .name = "MTP hidden", .n = 2560, .k = 2560, .out = .f32, .calls = 1 };
+/// dots.mocr's four projections (cuda_dense, 28 layers): the prompt tile is this family's production path.
+pub const dots = [_]Projection{
+    .{ .name = "qkv", .n = 2048, .k = 1536, .out = .f32, .calls = 28 },
+    .{ .name = "attention output", .n = 1536, .k = 1536, .out = .bf16, .calls = 28 },
+    .{ .name = "gate/up", .n = 17920, .k = 1536, .out = .bf16, .calls = 28 },
+    .{ .name = "down", .n = 1536, .k = 8960, .out = .bf16, .calls = 28 },
+};
 const guard = 128;
 
 fn fixturePartBytes(m: usize, n: usize) usize {
@@ -217,6 +224,18 @@ pub fn run(gpu: check.Gpu) !void {
                     try f.compare(m, out, if (m == 4218) 5 else 1);
                     check.pass("qmmf-prompt K32/K64 M={d} N={d} K={d} SK={d} out={t} clusters={}", .{ m, f.w.n, f.w.k, sk, out, clusters });
                 };
+            }
+        }
+    }
+    for (dots) |shape| {
+        var f = try Fixture.init(gpu, s, &lane, shape.n, shape.k, 4218);
+        defer f.deinit();
+        f.w = try q.pinned(f.w, q.splitK(shape.n, shape.k));
+        for ([_]bool{ false, true }) |clusters| {
+            lane.clusters = clusters;
+            for (rows) |m| {
+                try f.compare(m, shape.out, if (m == 4218) 5 else 1);
+                check.pass("qmmf-prompt dots {s} M={d} N={d} K={d} SK={d} out={t} clusters={}", .{ shape.name, m, f.w.n, f.w.k, f.w.sk, shape.out, clusters });
             }
         }
     }

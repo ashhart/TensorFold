@@ -8,4 +8,5 @@ pub const view = @import("xpu/store.zig").view;
 
 test {
     _ = @import("xpu/model.zig");
+    _ = @import("xpu/store.zig");
 }

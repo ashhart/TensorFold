@@ -123,7 +123,7 @@ test "invalid complete records salvage the valid prefix but unknown versions rem
             var unexpected = value;
             unexpected.deinit();
             return error.FutureIndexAccepted;
-        } else |err| try std.testing.expectEqual(error.ImprintRead, err);
+        } else |err| try std.testing.expectEqual(error.LearnedIndexVersion, err);
         try std.testing.expectEqual(@as(u64, 104), try im.indexScratchBytes());
         var path: [1200]u8 = undefined;
         const fd = platform.c.open(try std.fmt.bufPrintSentinel(&path, "{s}/index", .{im.dir}, 0), .{ .ACCMODE = .RDONLY }, @as(platform.c.mode_t, 0));
@@ -188,7 +188,7 @@ test "a live unknown-version suffix refuses add without publishing a new record"
     try learnOne(&im, &first);
     const future = [_]u32{ 0x494d5052, 3, 99, 0, 1, 2, 0, 100, 0 };
     try appendIndex(im.dir, std.mem.sliceAsBytes(&future));
-    try std.testing.expectError(error.ImprintRead, im.add(Imprint.keyOf(&.{ 31, 32 }), 1, &.{ 31, 32 }, &.{}, 100));
+    try std.testing.expectError(error.LearnedIndexVersion, im.add(Imprint.keyOf(&.{ 31, 32 }), 1, &.{ 31, 32 }, &.{}, 100));
     try std.testing.expectEqual(@as(u64, 96), try im.indexScratchBytes());
     try std.testing.expectEqual(@as(usize, 1), im.metas.items.len);
 }
@@ -216,12 +216,12 @@ test "short future-version prefixes preserve index bytes and payloads on open an
             try std.testing.expect(@import("prompt_imprint.zig").readAt(fd, expected[0..len], 0));
             try put(im.dir, "00000000000000af.bin", 7);
             if (live) {
-                try std.testing.expectError(error.ImprintRead, im.add(Imprint.keyOf(&.{ 31, 32 }), 1, &.{ 31, 32 }, &.{}, 100));
+                try std.testing.expectError(error.LearnedIndexVersion, im.add(Imprint.keyOf(&.{ 31, 32 }), 1, &.{ 31, 32 }, &.{}, 100));
             } else if (Imprint.open(a, r, 1, 1 << 20)) |value| {
                 var unexpected = value;
                 unexpected.deinit();
                 return error.FuturePrefixAccepted;
-            } else |err| try std.testing.expectEqual(error.ImprintRead, err);
+            } else |err| try std.testing.expectEqual(error.LearnedIndexVersion, err);
             try std.testing.expectEqual(@as(u64, @intCast(len)), try im.indexScratchBytes());
             var actual: [96]u8 = undefined;
             try std.testing.expect(@import("prompt_imprint.zig").readAt(fd, actual[0..len], 0));
@@ -294,7 +294,7 @@ test "other-identity cap pressure is planned before a current-identity write" {
         defer old.deinit();
         try put(old.dir, "state.bin", 300);
     }
-    var im = try Imprint.open(a, r, 2, 440);
+    var im = try Imprint.openReclaiming(a, r, 2, 440, true);
     defer im.deinit();
     try std.testing.expectEqual(@as(u64, 308), im.others);
     im.admission = .{ .floor = 0, .free = Disk.free, .clock = Disk.clock };
@@ -308,6 +308,33 @@ test "other-identity cap pressure is planned before a current-identity write" {
     _ = try s.lookup(arena.allocator(), &prompt, 7, &.{5}, &.{}, &.{});
     try std.testing.expect(s.keep(&prompt, 5, null, &.{}, &.{}));
     try std.testing.expectEqual(@as(u64, 0), try dirs.otherBytes(r, im.dir, 1));
+    try std.testing.expectEqual(@as(usize, 1), f.writes);
+    try std.testing.expect(im.has(Imprint.keyOf(prompt[0..6])));
+}
+test "without the opt-in a current-identity write neither charges nor removes another identity's directory" {
+    const a = std.testing.allocator;
+    var buf: [128]u8 = undefined;
+    const r = try root(&buf, "others-kept");
+    defer @import("prompt_imprint_test.zig").rmTree(r);
+    {
+        var old = try Imprint.open(a, r, 1, 1 << 20);
+        defer old.deinit();
+        try put(old.dir, "state.bin", 300);
+    }
+    var im = try Imprint.open(a, r, 2, 440);
+    defer im.deinit();
+    try std.testing.expectEqual(@as(u64, 0), im.others);
+    im.admission = .{ .floor = 0, .free = Disk.free, .clock = Disk.clock };
+    var f: Fake = .{ .gpa = a, .at = 5 };
+    var s = pc.Store.init(a, f.learned(), .{ .min_prompt = 0, .min_gap = 1, .lookahead = 1 }, 1 << 20);
+    defer s.deinit();
+    s.imprint = &im;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const prompt = [_]u32{ 7, 7, 7, 7, 7, 7, 9, 10 };
+    _ = try s.lookup(arena.allocator(), &prompt, 7, &.{5}, &.{}, &.{});
+    try std.testing.expect(s.keep(&prompt, 5, null, &.{}, &.{}));
+    try std.testing.expectEqual(@as(u64, 308), try dirs.otherBytes(r, im.dir, 1)); // still there
     try std.testing.expectEqual(@as(usize, 1), f.writes);
     try std.testing.expect(im.has(Imprint.keyOf(prompt[0..6])));
 }
@@ -436,7 +463,7 @@ test "Store learns after old zero-byte and torn used stamps under cap pressure" 
             try put(old.dir, "state.bin", 300);
             try put(old.dir, "used", length);
         }
-        var im = try Imprint.open(a, r, 2, 440);
+        var im = try Imprint.openReclaiming(a, r, 2, 440, true);
         defer im.deinit();
         im.admission = .{ .floor = 0, .free = Disk.free, .clock = Disk.clock };
         var f: Fake = .{ .gpa = a, .at = 5 };

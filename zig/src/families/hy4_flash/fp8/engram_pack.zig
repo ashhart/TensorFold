@@ -41,17 +41,54 @@ pub const TableLoc = struct {
     shard_path: []u8,
     data_offset: u64,
     rows: u64,
+    /// An NVFP4 build's table: e4m3 rows (`data_offset`), and their bf16 scale_inv here, copied as stored.
+    scales: ?struct { shard_path: []u8, data_offset: u64 } = null,
 
     pub fn deinit(t: *TableLoc, gpa: std.mem.Allocator) void {
         gpa.free(t.shard_path);
+        if (t.scales) |sc| gpa.free(sc.shard_path);
         t.* = undefined;
+    }
+
+    /// Bytes one stored row takes: bf16 values, or e4m3 codes.
+    pub fn rowBytes(t: TableLoc) usize {
+        return if (t.scales == null) ep.dim * 2 else ep.dim;
     }
 };
 
-/// Locates `model.layers.{layer}.engram_layer.multi_head_embedding.embedding.weight` without mapping every shard.
+/// Locates layer `layer`'s Engram table (bf16, or e4m3 rows with a bf16 scale_inv) without mapping every shard.
 pub fn locateTable(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, layer: usize) !TableLoc {
     var tbuf: [128]u8 = undefined;
     const tname = try std.fmt.bufPrint(&tbuf, "model.layers.{d}.engram_layer.multi_head_embedding.embedding.weight", .{layer});
+    const bf: ?TableLoc = locate(gpa, io, model_dir, tname, "BF16", ep.dim * 2, true) catch |e| switch (e) {
+        error.UnexpectedTensor => null,
+        else => return e,
+    };
+    if (bf) |l| return l;
+    var loc = try locate(gpa, io, model_dir, tname, "F8_E4M3", ep.dim, true);
+    errdefer loc.deinit(gpa);
+    var sbuf: [144]u8 = undefined;
+    var sc = try locate(gpa, io, model_dir, try std.fmt.bufPrint(&sbuf, "{s}_scale_inv", .{tname}), "BF16", 2, false);
+    if (sc.rows != loc.rows) {
+        sc.deinit(gpa);
+        return error.UnexpectedTensor;
+    }
+    loc.scales = .{ .shard_path = sc.shard_path, .data_offset = sc.data_offset };
+    return loc;
+}
+
+/// Layer `layer`'s table for the bf16 reader (`engram_fp8_embedding` false): an e4m3 table is refused.
+pub fn locateBf16Table(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, layer: usize) !TableLoc {
+    var loc = try locateTable(gpa, io, model_dir, layer);
+    if (loc.scales != null) {
+        loc.deinit(gpa);
+        return error.Fp8EngramNeedsPack;
+    }
+    return loc;
+}
+
+/// `tname`'s shard, data offset and rows: `dtype`, [rows, 96] (`matrix`) or [rows], `row_bytes` a row.
+fn locate(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, tname: []const u8, want: []const u8, row_bytes: u64, matrix: bool) !TableLoc {
     const idx_path = try std.fs.path.join(gpa, &.{ model_dir, "model.safetensors.index.json" });
     defer gpa.free(idx_path);
     const shard_path = blk: {
@@ -86,18 +123,18 @@ pub fn locateTable(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, layer:
     const entry = parsed.value.object.get(tname) orelse return error.MissingEngramTable;
     if (entry != .object) return error.BadSafetensors;
     const dtype = entry.object.get("dtype") orelse return error.BadSafetensors;
-    if (dtype != .string or !std.mem.eql(u8, dtype.string, "BF16")) return error.UnexpectedTensor;
+    if (dtype != .string or !std.mem.eql(u8, dtype.string, want)) return error.UnexpectedTensor;
     const shape = entry.object.get("shape") orelse return error.BadSafetensors;
-    if (shape != .array or shape.array.items.len != 2) return error.UnexpectedTensor;
+    if (shape != .array or shape.array.items.len != @as(usize, if (matrix) 2 else 1)) return error.UnexpectedTensor;
     if (shape.array.items[0] != .integer or shape.array.items[0].integer <= 0) return error.UnexpectedTensor;
-    if (shape.array.items[1] != .integer or shape.array.items[1].integer != ep.dim) return error.UnexpectedTensor;
+    if (matrix and (shape.array.items[1] != .integer or shape.array.items[1].integer != ep.dim)) return error.UnexpectedTensor;
     const rows: u64 = @intCast(shape.array.items[0].integer);
     const offs = entry.object.get("data_offsets") orelse return error.BadSafetensors;
     if (offs != .array or offs.array.items.len != 2) return error.BadSafetensors;
     if (offs.array.items[0] != .integer or offs.array.items[1] != .integer or offs.array.items[0].integer < 0) return error.BadSafetensors;
     const off0: u64 = @intCast(offs.array.items[0].integer);
     const off1: u64 = @intCast(offs.array.items[1].integer);
-    if (off1 < off0 or off1 - off0 != rows * ep.dim * 2) return error.BadSafetensors;
+    if (off1 < off0 or off1 - off0 != rows * row_bytes) return error.BadSafetensors;
     const base = 8 + hlen + off0;
     if (base + (off1 - off0) > try f.length(io)) return error.BadSafetensors;
     return .{ .shard_path = shard_path, .data_offset = base, .rows = rows };
@@ -105,6 +142,16 @@ pub fn locateTable(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, layer:
 
 fn packSlice(in_bytes: []const u8, out_bytes: []u8, r0: usize, r1: usize) void {
     for (r0..r1) |i| ep.packRow(in_bytes[i * ep.dim * 2 ..][0 .. ep.dim * 2], out_bytes[i * ep.row_bytes ..][0..ep.row_bytes]);
+}
+
+/// An NVFP4 build's stored row as the pack's: its 96 e4m3 codes, then its bf16 scale_inv widened to fp32 (exact).
+pub fn copyRow(codes: *const [ep.dim]u8, scale_bf16: *const [2]u8, out: *[ep.row_bytes]u8) void {
+    @memcpy(out[0..ep.dim], codes);
+    std.mem.writeInt(u32, out[ep.dim..][0..4], @as(u32, std.mem.readInt(u16, scale_bf16, .little)) << 16, .little);
+}
+
+fn copySlice(codes: []const u8, scales: []const u8, out_bytes: []u8, r0: usize, r1: usize) void {
+    for (r0..r1) |i| copyRow(codes[i * ep.dim ..][0..ep.dim], scales[i * 2 ..][0..2], out_bytes[i * ep.row_bytes ..][0..ep.row_bytes]);
 }
 
 fn dropCache(file: Io.File, off: u64, len: u64) void {
@@ -132,6 +179,9 @@ fn packLayerRaw(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, out_dir: 
 
     const shard = try Io.Dir.cwd().openFile(io, loc.shard_path, .{});
     defer shard.close(io);
+    const scale_file: ?Io.File = if (loc.scales) |sc| try Io.Dir.cwd().openFile(io, sc.shard_path, .{}) else null;
+    defer if (scale_file) |f| f.close(io);
+    const rb = loc.rowBytes();
     var nbuf: [64]u8 = undefined;
     const name = try ep.fileName(&nbuf, layer);
     var pbuf: [72]u8 = undefined;
@@ -146,8 +196,10 @@ fn packLayerRaw(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, out_dir: 
     try out_file.writePositionalAll(io, &hbytes, 0);
 
     const step: usize = @intCast(@min(@as(u64, chunk_rows), head.rows));
-    const in_buf = try gpa.alloc(u8, step * ep.dim * 2);
+    const in_buf = try gpa.alloc(u8, step * rb);
     defer gpa.free(in_buf);
+    const scale_buf = try gpa.alloc(u8, if (scale_file != null) step * 2 else 0);
+    defer gpa.free(scale_buf);
     const out_buf = try gpa.alloc(u8, step * ep.row_bytes);
     defer gpa.free(out_buf);
     const max_workers = @max(@min(threads, 64), 1);
@@ -157,12 +209,15 @@ fn packLayerRaw(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, out_dir: 
     var done: u64 = 0;
     while (done < head.rows) {
         const k: usize = @intCast(@min(@as(u64, step), head.rows - done));
-        const in_off = loc.data_offset + done * ep.dim * 2;
-        if (try shard.readPositionalAll(io, in_buf[0 .. k * ep.dim * 2], in_off) != k * ep.dim * 2) return error.ShortRead;
-        dropCache(shard, in_off & ~@as(u64, 4095), k * ep.dim * 2);
+        const in_off = loc.data_offset + done * rb;
+        if (try shard.readPositionalAll(io, in_buf[0 .. k * rb], in_off) != k * rb) return error.ShortRead;
+        dropCache(shard, in_off & ~@as(u64, 4095), k * rb);
 
         const workers = @min(max_workers, @max((k + 4095) / 4096, 1));
-        if (workers <= 1) {
+        if (scale_file) |f| {
+            if (try f.readPositionalAll(io, scale_buf[0 .. k * 2], loc.scales.?.data_offset + done * 2) != k * 2) return error.ShortRead;
+            copySlice(in_buf, scale_buf, out_buf, 0, k); // a copy, no arithmetic: one thread keeps up with the reads
+        } else if (workers <= 1) {
             packSlice(in_buf, out_buf, 0, k);
         } else {
             const share = (k + workers - 1) / workers;
@@ -227,13 +282,20 @@ pub fn verifyLayer(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, engram
     for (0..samples) |_| try ids.append(gpa, rng.uintLessThan(u64, h.rows));
 
     var v: Verified = .{};
+    const scale_file: ?Io.File = if (loc.scales) |sc| try Io.Dir.cwd().openFile(io, sc.shard_path, .{}) else null;
+    defer if (scale_file) |f| f.close(io);
     var bf_row: [ep.dim * 2]u8 = undefined;
+    var scale: [2]u8 = undefined;
     var want_rec: [ep.row_bytes]u8 = undefined;
     var got_rec: [ep.row_bytes]u8 = undefined;
+    const rb = loc.rowBytes();
     for (ids.items) |r| {
-        if (try shard.readPositionalAll(io, &bf_row, loc.data_offset + r * ep.dim * 2) != bf_row.len) return error.ShortRead;
+        if (try shard.readPositionalAll(io, bf_row[0..rb], loc.data_offset + r * rb) != rb) return error.ShortRead;
         if (try pfile.readPositionalAll(io, &got_rec, ep.header_bytes + r * ep.row_bytes) != got_rec.len) return error.ShortRead;
-        ep.packRow(&bf_row, &want_rec);
+        if (scale_file) |f| {
+            if (try f.readPositionalAll(io, &scale, loc.scales.?.data_offset + r * 2) != 2) return error.ShortRead;
+            copyRow(bf_row[0..ep.dim], &scale, &want_rec);
+        } else ep.packRow(&bf_row, &want_rec);
         v.rows += 1;
         if (!std.mem.eql(u8, &want_rec, &got_rec)) v.bad += 1;
     }
@@ -327,4 +389,43 @@ test "packLayer and verifyLayer round-trip a synthetic safetensors shard and mat
             try testing.expectEqualSlices(u8, &got_nvme, &got_res);
         }
     }
+}
+
+test "an NVFP4 build's e4m3 table packs as stored: its codes, then its bf16 scale_inv widened, and verifies" {
+    const a = testing.allocator;
+    const io = testing.io;
+    var why: config.Why = .{};
+    var c = try config.parse(a, @embedFile("fixtures/config.json"), &why);
+    c.engram_sizes[0] = .{ 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59 };
+    const total: usize = @intCast(headerOf(c, 0).rows);
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(root);
+    var odir = try tmp.dir.createDirPathOpen(io, "out", .{});
+    defer odir.close(io);
+    const codes_len = total * ep.dim;
+    const t = "model.layers.1.engram_layer.multi_head_embedding.embedding.weight";
+    const hjson = try std.fmt.allocPrint(a, "{{\"{s}\":{{\"dtype\":\"F8_E4M3\",\"shape\":[{d},96],\"data_offsets\":[0,{d}]}},\"{s}_scale_inv\":{{\"dtype\":\"BF16\",\"shape\":[{d}],\"data_offsets\":[{d},{d}]}}}}", .{ t, total, codes_len, t, total, codes_len, codes_len + 2 * total });
+    defer a.free(hjson);
+    const shard = try a.alloc(u8, 8 + hjson.len + codes_len + 2 * total);
+    defer a.free(shard);
+    std.mem.writeInt(u64, shard[0..8], hjson.len, .little);
+    @memcpy(shard[8..][0..hjson.len], hjson);
+    const body = shard[8 + hjson.len ..];
+    for (body[0..codes_len], 0..) |*b, i| b.* = @truncate(i *% 37 +% 5);
+    for (0..total) |r| std.mem.writeInt(u16, body[codes_len + 2 * r ..][0..2], @intCast(0x3C00 + r % 256), .little);
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = shard });
+
+    try testing.expectEqual(@as(u64, total), try packLayerRaw(a, io, root, odir, c, 1, 64, 2, null));
+    const out = try std.fs.path.join(a, &.{ root, "out" });
+    defer a.free(out);
+    try testing.expectEqual(@as(u64, 0), (try verifyLayer(a, io, root, out, c, 1, 32, 3)).bad);
+    const packed_file = try odir.readFileAlloc(io, "engram_layer1.hy4e", a, .limited(1 << 20));
+    defer a.free(packed_file);
+    const row = packed_file[ep.header_bytes + 7 * ep.row_bytes ..][0..ep.row_bytes];
+    try testing.expectEqualSlices(u8, body[7 * ep.dim ..][0..ep.dim], row[0..ep.dim]);
+    try testing.expectEqual(@as(u32, 0x3C07) << 16, std.mem.readInt(u32, row[ep.dim..][0..4], .little));
+    // with engram_fp8_embedding false the bf16 reader would take these e4m3 rows as bf16: refused, nothing leaked
+    try testing.expectError(error.Fp8EngramNeedsPack, locateBf16Table(a, io, root, 1));
 }

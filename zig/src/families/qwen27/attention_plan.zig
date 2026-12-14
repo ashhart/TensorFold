@@ -36,7 +36,14 @@ pub const Geometry = struct {
     wide_prompt: bool = false,
     /// Read the target's attention geometry; the current kernel qualification still applies.
     pub fn fromConfig(c: @import("config.zig").Config, shared_prefix: bool) !Geometry {
-        const g = Geometry{ .heads = std.math.cast(u32, c.heads) orelse return error.TargetAttentionShape, .kv_heads = std.math.cast(u32, c.kv_heads) orelse return error.TargetAttentionShape, .dim = std.math.cast(u32, c.head_dim) orelse return error.TargetAttentionShape, .rotary = std.math.cast(u32, c.rope_dims) orelse return error.TargetAttentionShape, .shared_prefix = shared_prefix, .wide_prompt = c.looped };
+        const g = Geometry{
+            .heads = std.math.cast(u32, c.heads) orelse return error.TargetAttentionShape,
+            .kv_heads = std.math.cast(u32, c.kv_heads) orelse return error.TargetAttentionShape,
+            .dim = std.math.cast(u32, c.head_dim) orelse return error.TargetAttentionShape,
+            .rotary = std.math.cast(u32, c.rope_dims) orelse return error.TargetAttentionShape,
+            .shared_prefix = shared_prefix,
+            .wide_prompt = c.looped,
+        };
         try g.check();
         return g;
     }
@@ -348,41 +355,7 @@ test "a chain's prefix runs to its last key and leaves no tail chunk, any other 
     try std.testing.expect(!canonical.fused);
 }
 
-/// Whether q27_attn_prefix, reading this plan, has a key in its range that some live row of the tile must not see.
-fn prefixMasks(p: Plan) bool {
-    const g = p.geometry.group();
-    for (0..p.tiles) |t| {
-        const st: usize = @intCast(p.tile_stream[t]);
-        const at = global_words + st * stream_words;
-        const rows: usize = @intCast(p.meta[at + 2]);
-        const lt = t - @as(usize, @intCast(p.meta[at + 3]));
-        const first: usize = @intCast(p.meta[at + 6]);
-        const start: u32 = @intCast(p.meta[at + 4]);
-        const limit: u32 = @intCast(p.meta[at + 9]);
-        for (0..@as(usize, @intCast(p.meta[at + 1]))) |c| {
-            for ([_]bool{ false, true }) |widest| {
-                var wa: u32 = std.math.maxInt(u32);
-                var wb: u32 = 0;
-                for (0..16) |i| {
-                    const ck: u32 = @intCast(p.nodes[(first + @min(lt * 16 + i, g * rows - 1) / g) * node_words + 2]);
-                    wa = @min(wa, ck);
-                    wb = @max(wb, ck);
-                }
-                const w = if (widest) wb else wa;
-                var seen: u32 = std.math.maxInt(u32);
-                for (0..16) |i| {
-                    const q = lt * 16 + i;
-                    if (q >= g * rows) continue;
-                    const ck: u32 = @intCast(p.nodes[(first + q / g) * node_words + 2]);
-                    seen = @min(seen, if (ck == w) @min(limit, start + @as(u32, @intCast(q / g)) + 1) else 0);
-                }
-                const kbeg: u32 = @intCast(c * w);
-                if (@max(seen, kbeg) < @min(kbeg + w, limit)) return true;
-            }
-        }
-    }
-    return false;
-}
+const prefixMasks = @import("attention_plan_masks.zig").prefixMasks; // a test helper, kept apart
 
 test "a stream of one row has no key in the prefix kernel's range it must not see, so it runs main's kernel" {
     const gpa = std.testing.allocator;
@@ -526,12 +499,13 @@ test "a window that starts below 8192 keeps its partials within the scratch's ch
 }
 
 test "target attention reads every config dimension without widening kernel qualification" {
-    // fromConfig reads only these four fields; no other config field is consumed here.
+    // fromConfig reads only these five fields; no other config field is consumed here.
     var c: @import("config.zig").Config = undefined;
     c.heads = 24;
     c.kv_heads = 4;
     c.head_dim = 256;
     c.rope_dims = 64;
+    c.looped = false;
     const g = try Geometry.fromConfig(c, false);
     try std.testing.expect(g.sameShape(.{}));
     try std.testing.expect(!g.shared_prefix);
@@ -543,9 +517,12 @@ test "target attention reads every config dimension without widening kernel qual
     c.heads = 16; // the 9B: GQA4 over 4 KV heads, one Mac only
     c.kv_heads = 4;
     try std.testing.expectEqual(@as(u32, 4), (try Geometry.fromConfig(c, true)).group());
-    c.heads = 8; // its rank of a two-way split is not qualified
+    c.heads = 8; // 8/2, whole (the 0.8B) or a two-rank 9B's shard, is not qualified; split_attention is not read
     c.kv_heads = 2;
-    try std.testing.expectError(error.TargetAttentionShape, Geometry.fromConfig(c, true));
+    for ([_]bool{ false, true }) |split| {
+        c.split_attention = split;
+        try std.testing.expectError(error.TargetAttentionShape, Geometry.fromConfig(c, true));
+    }
     c.heads = 20; // GQA5: no shader build takes it
     c.kv_heads = 4;
     try std.testing.expectError(error.TargetAttentionShape, Geometry.fromConfig(c, true));

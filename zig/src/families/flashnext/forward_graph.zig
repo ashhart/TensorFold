@@ -30,13 +30,19 @@ pub fn forward(o: anytype, g: Geometry, state: anytype, tokens: []const u32) !@T
             .linear_attention => try o.delta(i, state, attention.mixed),
             .indexed_attention => try o.indexed(i, state, attention.mixed),
         };
-        h = try o.writeback(h, branch, attention.injection.?);
+        h = if (@hasDecl(@TypeOf(o.*), "writebackNext"))
+            try o.writebackNext(h, branch, attention.injection.?, i, .mlp)
+        else
+            try o.writeback(h, branch, attention.injection.?);
         const mlp = try hyper(o, g, i, .mlp, h, true);
         const y = switch (layer.feed_forward) {
             .dense => try dense(o, g, i, mlp.mixed),
             .routed => try o.routed(i, mlp.mixed),
         };
-        h = try o.writeback(h, y, mlp.injection.?);
+        h = if (@hasDecl(@TypeOf(o.*), "writebackNext") and (i + 1 == g.layers.len or !g.layers[i + 1].ple))
+            try o.writebackNext(h, y, mlp.injection.?, if (i + 1 < g.layers.len) i + 1 else 0, if (i + 1 < g.layers.len) .attention else .readout)
+        else
+            try o.writeback(h, y, mlp.injection.?);
         if (@hasDecl(@TypeOf(o.*), "finishLayer")) try o.finishLayer(h);
     }
     const readout = try hyper(o, g, 0, .readout, h, false);
@@ -51,13 +57,28 @@ fn Mixed(comptime O: type) type {
     return struct { mixed: O.Tensor, injection: ?O.Tensor };
 }
 fn hyper(o: anytype, g: Geometry, layer: usize, boundary: Boundary, h: anytype, inject: bool) !Mixed(@TypeOf(o.*)) {
+    if (@hasDecl(@TypeOf(o.*), "hyper")) {
+        if (try o.hyper(layer, boundary, h, inject)) |done| return .{ .mixed = done.mixed, .injection = done.injection };
+    }
     const normed = try o.hcNorm(layer, boundary, h, g.hidden, g.eps);
-    const down = try o.hcProject(layer, boundary, .down, normed);
-    const low = try o.hcActivate(down, g.streams);
-    const up = try o.hcProject(layer, boundary, .up, low);
-    const mixed = try o.hcMix(up, normed, g.streams);
+    const low = try downAct(o, layer, boundary, normed, g.streams);
+    const mixed = try upMix(o, layer, boundary, low, normed, g.streams);
     const injection = if (inject) try o.hcInjection(try o.hcProject(layer, boundary, .inject, normed), g.streams) else null;
     return .{ .mixed = mixed, .injection = injection };
+}
+
+pub fn downAct(o: anytype, layer: usize, boundary: Boundary, normed: anytype, streams: usize) !@TypeOf(normed) {
+    if (@hasDecl(@TypeOf(o.*), "hcDownAct")) {
+        if (try o.hcDownAct(layer, boundary, normed, streams)) |low| return low;
+    }
+    return o.hcActivate(try o.hcProject(layer, boundary, .down, normed), streams);
+}
+
+pub fn upMix(o: anytype, layer: usize, boundary: Boundary, low: anytype, normed: @TypeOf(low), streams: usize) !@TypeOf(low) {
+    if (@hasDecl(@TypeOf(o.*), "hcUpMix")) {
+        if (try o.hcUpMix(layer, boundary, low, normed, streams)) |mixed| return mixed;
+    }
+    return o.hcMix(try o.hcProject(layer, boundary, .up, low), normed, streams);
 }
 
 /// Every dense target/draft row uses the same projections and BF16 activation seam at every prompt cut.

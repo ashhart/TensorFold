@@ -5,7 +5,8 @@ const json = @import("json");
 const openai = @import("openai.zig");
 const choices = @import("choices.zig");
 const Server = @import("server.zig").Server;
-const Conn = @import("http_conn.zig").Conn;
+const http_conn = @import("http_conn.zig");
+const Conn = http_conn.Conn;
 const fixture = @import("hf_eos_fixture.zig");
 const HfText = @import("hf_text.zig").HfText;
 const Allocator = std.mem.Allocator;
@@ -14,9 +15,15 @@ const t = std.testing;
 /// Each submission's seed, in arrival order (the choices submit from their own threads).
 const Script = struct {
     seeds: [16]u64 = @splat(0),
+    sampled: [16]bool = @splat(false),
     count: std.atomic.Value(usize) = .init(0),
     rows: bool = false, // the engine offers logprob rows
 
+    fn reset(s: *Script) void {
+        s.count.store(0, .monotonic);
+        s.seeds = @splat(0);
+        s.sampled = @splat(false);
+    }
     fn engine(s: *Script) api.Engine {
         return .{ .ctx = s, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory } };
     }
@@ -26,7 +33,9 @@ const Script = struct {
     }
     fn submit(ctx: *anyopaque, id: api.Id, request: *const api.Request, sink: api.Sink) api.SubmitError!void {
         const s: *Script = @ptrCast(@alignCast(ctx));
-        s.seeds[s.count.fetchAdd(1, .monotonic)] = if (request.sampling) |v| v.seed else 0;
+        const idx = s.count.fetchAdd(1, .monotonic);
+        s.seeds[idx] = if (request.sampling) |v| v.seed else 0;
+        s.sampled[idx] = request.sampling != null;
         sink.event(sink.ctx, id, &.{ .prefilled = 0 });
         sink.event(sink.ctx, id, &.{ .tokens = &.{2} });
         sink.event(sink.ctx, id, &.{ .finished = .{ .reason = .stop } });
@@ -279,4 +288,273 @@ test "n choices: a streamed call's id is its own choice's, and choice 0's is the
         try @import("openai_calls.zig").streamed(&r, delta);
         for (delta.get("tool_calls").?.array, 0..) |c, at| try t.expectEqualStrings(try calls.id(a, i, at), c.strField("id").?);
     }
+}
+
+/// Thread-safe scripted entropy for multi-choice route tests, tracking every randomSecure draw across threads.
+const Entropy = struct {
+    var table: std.Io.VTable = undefined;
+    var next: std.atomic.Value(u64) = .init(0);
+    var draws: std.atomic.Value(usize) = .init(0);
+    var fail: std.atomic.Value(bool) = .init(false);
+
+    fn reset(start: u64, no_entropy: bool) void {
+        next.store(start, .seq_cst);
+        draws.store(0, .seq_cst);
+        fail.store(no_entropy, .seq_cst);
+    }
+
+    fn randomSecure(_: ?*anyopaque, bytes: []u8) std.Io.RandomSecureError!void {
+        _ = draws.fetchAdd(1, .seq_cst);
+        if (fail.load(.seq_cst)) return error.EntropyUnavailable;
+        const bits = (next.fetchAdd(1, .seq_cst) + 1) | (@as(u64, 1) << 63);
+        const src = std.mem.asBytes(&bits);
+        var i: usize = 0;
+        while (i < bytes.len) {
+            const take = @min(src.len, bytes.len - i);
+            @memcpy(bytes[i .. i + take], src[0..take]);
+            i += take;
+        }
+    }
+
+    fn io() std.Io {
+        table = std.testing.io.vtable.*;
+        table.randomSecure = randomSecure;
+        return .{ .userdata = std.testing.io.userdata, .vtable = &table };
+    }
+};
+
+const Wire = struct {
+    a: Allocator,
+    bytes: std.ArrayList(u8) = .empty,
+
+    fn write(ctx: *anyopaque, data: []const u8) error{Closed}!void {
+        const w: *Wire = @ptrCast(@alignCast(ctx));
+        w.bytes.appendSlice(w.a, data) catch return error.Closed;
+    }
+};
+
+fn neverGone(_: *anyopaque) bool {
+    return false;
+}
+
+const HttpReply = struct { status: u16, body: json.Value };
+
+/// Dispatch one JSON POST through the native HTTP route table and parse its HTTP status and JSON body.
+fn postRoute(srv: *Server, a: Allocator, path: []const u8, body: []const u8) !HttpReply {
+    var conn = try Conn.init(t.allocator, -1, "127.0.0.1");
+    defer conn.deinit();
+    conn.method = "POST";
+    conn.path = path;
+    conn.version = "HTTP/1.1";
+    conn.quiet_log = true;
+    var len_buf: [32]u8 = undefined;
+    var headers = [_]http_conn.Header{
+        .{ .name = "Content-Type", .value = "application/json" },
+        .{ .name = "Content-Length", .value = try std.fmt.bufPrint(&len_buf, "{d}", .{body.len}) },
+    };
+    conn.headers = &headers;
+    @memcpy(conn.buf[0..body.len], body);
+    conn.start = 0;
+    conn.end = body.len;
+    var wire: Wire = .{ .a = a };
+    conn.write_hooks = .{ .ctx = &wire, .write = Wire.write };
+    conn.gone_hook = .{ .ctx = &wire, .call = neverGone };
+    srv.dispatch(&conn, a);
+    try t.expect(conn.response_complete);
+    const raw = wire.bytes.items;
+    const head_end = std.mem.indexOf(u8, raw, "\r\n\r\n") orelse return error.MissingBody;
+    const line_end = std.mem.indexOf(u8, raw[0..head_end], "\r\n") orelse head_end;
+    var parts = std.mem.splitScalar(u8, raw[0..line_end], ' ');
+    _ = parts.next();
+    const status = try std.fmt.parseInt(u16, parts.next() orelse return error.BadStatus, 10);
+    return .{ .status = status, .body = (try json.parse(a, raw[head_end + 4 ..])).ok };
+}
+
+const SeedRoute = enum { completion, chat, thinking, instruct };
+
+const SeedServer = struct {
+    a: Allocator,
+    script: *Script,
+    f: fixture.Fixture,
+    text: *HfText,
+    srv: *Server,
+
+    fn init(a: Allocator, script: *Script) !SeedServer {
+        var f = try fixture.Fixture.init(t.allocator, t.io, null);
+        errdefer f.deinit();
+        try f.tmp.dir.writeFile(t.io, .{
+            .sub_path = "chat_template.jinja",
+            .data = "{% for m in messages %}{{ m.content }}{% endfor %}{% if enable_thinking %}{% endif %}",
+        });
+        var problem: []const u8 = "";
+        const text = try HfText.load(t.allocator, t.io, f.path, null, a, &problem);
+        errdefer text.deinit();
+        const ids = @import("ids.zig");
+        var key = ids.Key.of(ids.test_key_text);
+        const srv = try Server.init(t.allocator, Entropy.io(), script.engine(), text.text(), .{
+            .served_name = "m",
+            .model_ids = &.{"m"},
+            .enable_thinking = true,
+            .use_drafts = false,
+            .tool_id_key = &key,
+        }, null);
+        return .{ .a = a, .script = script, .f = f, .text = text, .srv = srv };
+    }
+
+    fn deinit(s: *SeedServer) void {
+        s.srv.deinit();
+        s.text.deinit();
+        s.f.deinit();
+    }
+
+    fn post(s: *SeedServer, route: SeedRoute, n: u32, extra: []const u8) !HttpReply {
+        s.script.reset();
+        const body = try std.fmt.allocPrint(s.a, "{{\"model\":\"m\",\"max_tokens\":4,\"n\":{d},{s}{s}{s}}}", .{
+            n,
+            if (route == .completion) "\"prompt\":[0]" else "\"messages\":[{\"role\":\"user\",\"content\":\"H\"}]",
+            switch (route) {
+                .thinking => ",\"chat_template_kwargs\":{\"enable_thinking\":true}",
+                .instruct => ",\"chat_template_kwargs\":{\"enable_thinking\":false}",
+                else => "",
+            },
+            extra,
+        });
+        return postRoute(s.srv, s.a, if (route == .completion) "/v1/completions" else "/v1/chat/completions", body);
+    }
+
+    /// Check the engine seeds and each indexed choice's reported seed against the same base.
+    fn expect(s: *SeedServer, route: SeedRoute, n: u32, extra: []const u8, base: u64) !void {
+        const reply = try s.post(route, n, extra);
+        try t.expectEqual(@as(u16, 200), reply.status);
+        try t.expectEqual(@as(usize, n), s.script.count.load(.monotonic));
+        const list = reply.body.get("choices").?.array;
+        try t.expectEqual(@as(usize, n), list.len);
+        for (list, 0..) |c, i| {
+            const seed = choices.seedOf(base, @intCast(i));
+            try t.expect(s.script.sampled[i]);
+            try t.expect(std.mem.indexOfScalar(u64, s.script.seeds[0..n], seed) != null);
+            if (n > 1) try t.expectEqual(seed, try std.fmt.parseInt(u64, c.get("tensorfold").?.get("seed").?.int, 10));
+        }
+    }
+};
+
+test "request seed: n choices preserve configured default and instruct seeds" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    Entropy.reset(42, false);
+    var script: Script = .{};
+    var ss = try SeedServer.init(a, &script);
+    defer ss.deinit();
+    ss.srv.config.default_sampling = (try json.parse(a, "{\"temperature\":0.7,\"seed\":1234}")).ok;
+    ss.srv.config.instruct_sampling = (try json.parse(a, "{\"temperature\":0.5,\"seed\":5678}")).ok;
+    for ([_]SeedRoute{ .completion, .thinking, .instruct }, [_]u64{ 1234, 1234, 5678 }) |route, seed| {
+        try ss.expect(route, 1, "", seed);
+        try ss.expect(route, 2, "", seed);
+        try ss.expect(route, 2, ",\"seed\":null", seed);
+    }
+    try t.expectEqual(@as(usize, 0), Entropy.draws.load(.seq_cst));
+    // The selected instruct defaults replace the general defaults even when only the latter have a seed.
+    ss.srv.config.instruct_sampling = (try json.parse(a, "{\"temperature\":0.5}")).ok;
+    try ss.expect(.instruct, 1, "", 43);
+    try ss.expect(.instruct, 2, "", 44);
+    try t.expectEqual(@as(usize, 2), Entropy.draws.load(.seq_cst));
+}
+
+test "request seed: n choices preserve explicit seed precedence and signed bits" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    Entropy.reset(0, true);
+    var script: Script = .{};
+    var ss = try SeedServer.init(a, &script);
+    defer ss.deinit();
+    ss.srv.config.prompt_seed = true;
+    ss.srv.config.default_sampling = (try json.parse(a, "{\"temperature\":0.7,\"seed\":1234}")).ok;
+    ss.srv.config.instruct_sampling = (try json.parse(a, "{\"temperature\":0.5,\"seed\":5678}")).ok;
+    for ([_]u32{ 1, 2, 2 }) |n| {
+        try ss.expect(.instruct, n, ",\"seed\":7", 7);
+        try ss.expect(.completion, n, ",\"seed\":-3", @bitCast(@as(i64, -3)));
+    }
+    try t.expectEqual(@as(usize, 0), Entropy.draws.load(.seq_cst));
+}
+
+test "request seed: n choices preserve prompt determinism and configured precedence" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    Entropy.reset(0, true);
+    var script: Script = .{};
+    var ss = try SeedServer.init(a, &script);
+    defer ss.deinit();
+    ss.srv.config.prompt_seed = true;
+    ss.srv.config.seed_salt = -17;
+    ss.srv.config.default_sampling = (try json.parse(a, "{\"temperature\":0.7}")).ok;
+    const chat_one = try ss.post(.chat, 1, "");
+    try t.expectEqual(@as(u16, 200), chat_one.status);
+    const chat_seed = script.seeds[0];
+    for ([_]u32{ 1, 2, 2 }) |n| {
+        try ss.expect(.chat, n, "", chat_seed);
+        try ss.expect(.completion, n, "", api.seedFor(&.{0}, -17));
+    }
+    ss.srv.config.default_sampling = (try json.parse(a, "{\"temperature\":0.7,\"seed\":1234}")).ok;
+    for ([_]u32{ 1, 2 }) |n| try ss.expect(.completion, n, "", 1234);
+    try t.expectEqual(@as(usize, 0), Entropy.draws.load(.seq_cst));
+}
+
+test "request seed: n choices draw entropy once for sampled requests and never for greedy requests" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    Entropy.reset(42, false);
+    var script: Script = .{};
+    var ss = try SeedServer.init(a, &script);
+    defer ss.deinit();
+    ss.srv.config.default_sampling = (try json.parse(a, "{\"temperature\":0.7}")).ok;
+    try ss.expect(.chat, 1, "", 43);
+    try ss.expect(.chat, 2, "", 44);
+    try ss.expect(.chat, 2, ",\"seed\":null", 45);
+    try t.expectEqual(@as(usize, 3), Entropy.draws.load(.seq_cst));
+
+    Entropy.reset(0, true);
+    const greedy = try ss.post(.chat, 2, ",\"temperature\":0");
+    try t.expectEqual(@as(u16, 200), greedy.status);
+    try t.expectEqual(@as(usize, 2), script.count.load(.monotonic));
+    try t.expect(!script.sampled[0] and !script.sampled[1]);
+    for (greedy.body.get("choices").?.array) |c| try t.expect(c.get("tensorfold").?.get("seed").? == .null);
+    try t.expectEqual(@as(usize, 0), Entropy.draws.load(.seq_cst));
+
+    const failed = try ss.post(.completion, 2, "");
+    try t.expectEqual(@as(u16, 500), failed.status);
+    try t.expectEqual(@as(usize, 1), Entropy.draws.load(.seq_cst));
+    try t.expectEqual(@as(usize, 0), script.count.load(.monotonic));
+}
+
+test "request seed: generated choice counts preserve each model seed at every reported index" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    Entropy.reset(397, false);
+    var script: Script = .{};
+    var ss = try SeedServer.init(a, &script);
+    defer ss.deinit();
+    for ([_]u64{ 0, 13, 0x11223344556677, 0x7fffffffffffffff }) |base| {
+        const instruct = base ^ 0x5ad;
+        ss.srv.config.default_sampling = (try json.parse(a, try std.fmt.allocPrint(a, "{{\"temperature\":0.7,\"seed\":{d}}}", .{base}))).ok;
+        ss.srv.config.instruct_sampling = (try json.parse(a, try std.fmt.allocPrint(a, "{{\"temperature\":0.5,\"seed\":{d}}}", .{instruct}))).ok;
+        for ([_]u32{ 2, 3, 5 }) |n| for ([_]SeedRoute{ .completion, .instruct }) |route| {
+            const seed = if (route == .completion) base else instruct;
+            const reply = try ss.post(route, n, "");
+            try t.expectEqual(200, reply.status);
+            const choices_on_wire = reply.body.get("choices").?.array;
+            try t.expectEqual(n, choices_on_wire.len);
+            for (choices_on_wire, 0..) |choice, i| {
+                const wanted = choices.seedOf(seed, @intCast(i));
+                const reported = try std.fmt.parseInt(u64, choice.get("tensorfold").?.get("seed").?.int, 10);
+                if (reported != wanted) return error.GeneratedChoiceSeedLost;
+                try t.expect(std.mem.indexOfScalar(u64, script.seeds[0..n], wanted) != null);
+            }
+        };
+    }
+    try t.expectEqual(0, Entropy.draws.load(.seq_cst));
 }

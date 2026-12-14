@@ -4,7 +4,7 @@ const gen = @import("../src/families/flashnext/hybrid_sources.zig");
 const ctl = @import("../src/families/qwen4/gdn_control_source.zig");
 const edit = @import("../src/families/flashnext/geometry_source.zig");
 pub fn wire(b: *std.Build, module: *std.Build.Module) void {
-    const text = generate(b.allocator) catch @panic("Qwen4 CUDA recurrence source boundaries changed");
+    const text = generate(b.allocator) catch @panic("Qwen4 CUDA recurrence source boundaries changed; a stale CRLF checkout can read as changed");
     module.addIncludePath(b.path("zig/tests/qwen4"));
     module.addCSourceFile(.{ .file = b.addWriteFiles().add("qwen4_gdn_cuda_host.cpp", text), .flags = &.{ "-std=c++20", "-fno-exceptions", "-fno-fast-math", "-ffp-contract=off", "-fno-strict-aliasing" } });
 }
@@ -12,6 +12,7 @@ pub fn generate(a: std.mem.Allocator) ![]const u8 {
     const serving = try gen.Gdn.cuda(a, @embedFile("../kernels/cuda/flashnext_gdn.cu"));
     var text = try ctl.cuda(a, serving);
     text = try edit.once(a, text, "#include \"common/act.cuh\"", @embedFile("../kernels/cuda/common/act.cuh"));
+    text = try edit.once(a, text, "#include \"flashnext_shape.cuh\"", @embedFile("../kernels/cuda/flashnext_shape.cuh"));
     const update = try edit.function(text, "void update(");
     const start = (std.mem.indexOfScalar(u8, update, '{') orelse return error.GdnUpdate) + 1;
     var body = update[start .. update.len - 1];

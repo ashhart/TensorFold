@@ -103,7 +103,7 @@ pub const Reader = struct {
                 const h = try ep.Header.parse(&hb, try file.length(io));
                 if (h.layer != layer or ep.dim != c.engram_dim or h.rows != total_rows) return error.BadHy4EngramPack;
             } else {
-                const loc = try pack.locateTable(gpa, io, dir, layer);
+                const loc = try pack.locateBf16Table(gpa, io, dir, layer);
                 paths[i] = loc.shard_path;
                 paths_made += 1;
                 bases[i] = loc.data_offset;

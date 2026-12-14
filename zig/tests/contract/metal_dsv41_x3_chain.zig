@@ -209,6 +209,7 @@ fn float64(a: std.mem.Allocator, b: *const bank.Bank, plan: eref.Plan, x: []cons
             const g = @min(gv, bank.limit);
             o.* = g / (1 + @exp(-g)) * std.math.clamp(uv, -bank.limit, bank.limit) * plan.weights[q];
         }
+        bank.quantActF64(act);
         const m = b.matrix(.down, e);
         for (rot[0..n], act, m.su) |*r, v, sc| r.* = v * sc;
         fmt.rotate(rot[0..n], 1, n, 1);

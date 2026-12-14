@@ -187,6 +187,16 @@ fn float(o: std.json.ObjectMap, key: []const u8, why: *Why) !f64 {
     };
 }
 
+fn finiteF32(o: std.json.ObjectMap, key: []const u8, positive: bool, why: *Why) !f32 {
+    const x = try float(o, key, why);
+    const narrowed: f32 = @floatCast(x);
+    if (!std.math.isFinite(narrowed) or (positive and narrowed <= 0)) {
+        why.set("{s} must be finite in F32{s}", .{ key, if (positive) " and positive" else "" });
+        return error.NumericRange;
+    }
+    return narrowed;
+}
+
 fn flag(o: std.json.ObjectMap, key: []const u8, default: bool, why: *Why) !bool {
     const v = o.get(key) orelse return default;
     if (v != .bool) {
@@ -377,7 +387,7 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
     c.hidden = try int(o, "hidden_size", why);
     c.layers = try int(o, "num_hidden_layers", why);
     c.vocab = try int(o, "vocab_size", why);
-    c.eps = @floatCast(try float(o, "rms_norm_eps", why));
+    c.eps = try finiteF32(o, "rms_norm_eps", true, why);
     c.group = try int(o, "layer_group_size", why);
     c.dense_layers = try int(o, "first_k_dense_replace", why);
     c.dense_inter = try int(o, "intermediate_size", why);
@@ -386,7 +396,7 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
         why.set("{d} layers in groups of {d}, {d} dense: not a layer schedule", .{ c.layers, c.group, c.dense_layers });
         return error.BadConfig;
     }
-    if (c.layers + c.mtp > max_layers) {
+    if (c.layers > max_layers or c.mtp > max_layers - c.layers) {
         why.set("{d} layers and {d} MTP layers: the loader holds {d}", .{ c.layers, c.mtp, max_layers });
         return error.TooManyLayers;
     }
@@ -411,7 +421,7 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
         why.set("kda_safe_gate with a kda_lower_bound: the engine's KDA gate is the safe one", .{});
         return error.KdaGate;
     }
-    c.lower_bound = @floatCast(try float(o, "kda_lower_bound", why));
+    c.lower_bound = try finiteF32(o, "kda_lower_bound", false, why);
     // MLA
     c.mla_heads = c.kda_heads;
     const ql = o.get("q_lora_rank") orelse std.json.Value.null;
@@ -421,6 +431,10 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
     c.rope_dim = try int(o, "qk_rope_head_dim", why);
     c.v_dim = try int(o, "v_head_dim", why);
     c.rope_theta = try float(o, "rope_theta", why);
+    if (!std.math.isFinite(c.rope_theta) or c.rope_theta <= 0) {
+        why.set("rope_theta must be finite and positive", .{});
+        return error.NumericRange;
+    }
     c.rope_style = if (try flag(o, "rope_interleave", true, why)) .gptj else .neox;
     if (o.get("rope_scaling")) |r| if (r != .null) {
         why.set("rope_scaling: the engine's MLA has plain rope only", .{});
@@ -440,7 +454,7 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
     c.topk = try int(o, "num_experts_per_tok", why);
     c.n_group = if (o.get("n_group")) |_| try int(o, "n_group", why) else 1;
     c.topk_group = if (o.get("topk_group")) |_| try int(o, "topk_group", why) else 1;
-    c.routed_scale = @floatCast(if (o.get("routed_scaling_factor")) |_| try float(o, "routed_scaling_factor", why) else 1.0);
+    c.routed_scale = if (o.get("routed_scaling_factor")) |_| try finiteF32(o, "routed_scaling_factor", true, why) else 1.0;
     c.norm_topk = try flag(o, "norm_topk_prob", true, why);
     if (!c.norm_topk) {
         why.set("norm_topk_prob must be true: the routed weights are renormalized over the top-k", .{});
@@ -459,7 +473,10 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
     c.moe_inter = try int(o, "moe_intermediate_size", why);
     const shared_n = if (o.get("num_shared_experts")) |v| (if (v == .null) 0 else try int(o, "num_shared_experts", why)) else 0;
     const shared_w = if (o.get("moe_shared_expert_intermediate_size")) |_| try int(o, "moe_shared_expert_intermediate_size", why) else c.moe_inter;
-    c.shared_inter = shared_n * shared_w;
+    c.shared_inter = std.math.mul(u32, shared_n, shared_w) catch {
+        why.set("the shared expert's width exceeds the projection size limit", .{});
+        return error.Width;
+    };
     try limits(o, "expert_swiglu_limit_list", c.layers, &c.expert_limit, why);
     try limits(o, "share_expert_swiglu_limit_list", c.layers, &c.shared_limit, why);
     for (0..c.dense_layers) |i| if (c.expert_limit[i] != 0 or c.shared_limit[i] != 0) {

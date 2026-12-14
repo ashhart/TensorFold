@@ -196,6 +196,17 @@ test "tool visibility HTTP: complete tool calls inside inline code or fenced blo
     });
 }
 
+test "tool visibility HTTP: ERNIE 5.5's invokes in inline code or a fenced block stay this reply's bytes" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const call = "<tool_call><invoke name=\"lookup\"><parameter name=\"q\">x</parameter></invoke></tool_call>";
+    const quoted = "Use `" ++ call ++ "` here.";
+    try expectAgrees(a, .{ .reply = quoted, .content = quoted });
+    const fenced = "Example:\n```xml\n" ++ call ++ "\n```\nDone.";
+    try expectAgrees(a, .{ .reply = fenced, .content = fenced });
+}
+
 test "tool visibility HTTP: an unmatched backtick before a real call agrees whole and streamed" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

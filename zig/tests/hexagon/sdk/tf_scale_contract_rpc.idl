@@ -3,4 +3,14 @@
 interface tf_scale_contract_rpc : remote_handle64 {
     long run(in sequence<float> input, rout sequence<float> output,
              in float scale, in long variant, in long fault);
+    long run_rms(in sequence<float> input, in sequence<float> weight, rout sequence<float> output,
+                 in long rows, in long width, in float eps, in long variant, in long repetitions,
+                 rout unsigned long long cycles);
+    long run_qproj(in sequence<float> input, in sequence<octet> weight, rout sequence<float> output,
+                   in long rows, in long variant, in long repetitions, rout unsigned long long cycles);
+    long run_qk_rope(in sequence<float> input, in sequence<float> weight, in sequence<float> trig,
+                     rout sequence<float> output, in long rows, in long heads, in long variant,
+                     in long repetitions, rout unsigned long long cycles);
+    long run_kv_cache(in sequence<float> keys, in sequence<float> values, rout sequence<float> output,
+                      in long variant, rout unsigned long long cycles);
 };

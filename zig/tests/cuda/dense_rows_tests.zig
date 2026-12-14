@@ -8,6 +8,12 @@ const dump = @import("byte_dump.zig");
 const counts = [_]usize{ 1, 3, 17, 40, 300 };
 const most = counts[counts.len - 1];
 
+/// The launch tiles and their column-batched variants' column counts.
+const rtiles = [_]usize{ 1, 4, 16, 32 };
+const rcols = [_]usize{ 4, 4, 4, 2 };
+const csyms = [_][:0]const u8{ "tf_dense_rows_c4_1", "tf_dense_rows_c4_4", "tf_dense_rows_c4_16", "tf_dense_rows_c2_32" };
+const csyms_s = [_][:0]const u8{ "tf_dense_rows_scaled_c4_1", "tf_dense_rows_scaled_c4_4", "tf_dense_rows_scaled_c4_16", "tf_dense_rows_scaled_c2_32" };
+
 fn bf16(x: f32) u16 {
     const u: u32 = @bitCast(x);
     return @truncate((u + 0x7fff + ((u >> 16) & 1)) >> 16);
@@ -66,6 +72,56 @@ fn case(gpu: check.Gpu, a: std.mem.Allocator, s: cuda.Stream, g: *const cuda.den
     }
 }
 
+/// `f`'s launch on `rt` rows and `per_block` columns a block, the wrapper's argument order.
+fn colLaunch(s: cuda.Stream, f: cuda.Function, scale: ?u64, x: u64, w: u64, out: u64, m: usize, n: usize, k: usize, rt: usize, per_block: usize) !void {
+    var a: cuda.Args = .{};
+    a.add(x);
+    a.add(@as(i64, @intCast(k)));
+    a.add(w);
+    if (scale) |v| a.add(v);
+    a.add(out);
+    a.add(@as(i64, @intCast(n)));
+    for ([_]usize{ m, n, k }) |v| a.add(@as(i32, @intCast(v)));
+    const grid: cuda.Dim3 = .{ .x = @intCast((n + per_block - 1) / per_block), .y = @intCast((m + rt - 1) / rt), .z = 1 };
+    try cuda.launch.launch(f, .{ .grid = grid, .block = .{ .x = 256 } }, s, &a);
+    try s.synchronize();
+}
+
+/// Five-column tails match both old epilogues at every row tile; exact-size scales expose out-of-bounds reads.
+fn colsCase(gpu: check.Gpu, a: std.mem.Allocator, s: cuda.Stream, g: *const cuda.dense_rows.DenseRows, rng: std.Random, n: usize, k: usize) !void {
+    const xs = try a.alloc(u16, rtiles[rtiles.len - 1] * k);
+    for (xs) |*h| h.* = bf16(rng.floatNorm(f32));
+    const ws = try a.alloc(u16, n * k);
+    for (ws) |*h| h.* = bf16(rng.floatNorm(f32) * 0.02);
+    const sc = try a.alloc(f32, n);
+    for (sc) |*v| v.* = 20 + 100 * rng.float(f32);
+    var dx = try cuda.DeviceBuffer.fromHost(gpu.d, std.mem.sliceAsBytes(xs));
+    defer dx.free();
+    var dw = try cuda.DeviceBuffer.fromHost(gpu.d, std.mem.sliceAsBytes(ws));
+    defer dw.free();
+    var ds = try cuda.DeviceBuffer.fromHost(gpu.d, std.mem.sliceAsBytes(sc));
+    defer ds.free();
+    var want = try cuda.DeviceBuffer.alloc(gpu.d, rtiles[rtiles.len - 1] * n * 4);
+    defer want.free();
+    var got = try cuda.DeviceBuffer.alloc(gpu.d, rtiles[rtiles.len - 1] * n * 4);
+    defer got.free();
+    const wb = try a.alloc(u8, rtiles[rtiles.len - 1] * n * 4);
+    const gb = try a.alloc(u8, rtiles[rtiles.len - 1] * n * 4);
+    inline for (rtiles, rcols, 0..) |rt, cc, i| {
+        const m = rt;
+        inline for ([_]bool{ false, true }) |scaled| {
+            const scale: ?u64 = if (scaled) ds.ptr else null;
+            try want.fill8(0xff, s.handle);
+            try got.fill8(0xee, s.handle);
+            try colLaunch(s, if (scaled) g.scaled_fns[i] else g.fns[i], scale, dx.ptr, dw.ptr, want.ptr, m, n, k, rt, 8);
+            try colLaunch(s, try g.mod.function(if (scaled) csyms_s[i] else csyms[i]), scale, dx.ptr, dw.ptr, got.ptr, m, n, k, rt, 8 * cc);
+            try want.download(0, wb);
+            try got.download(0, gb);
+            try check.sameBytes(std.fmt.comptimePrint("dense rows {s}: five columns' bits equal the per-column kernel's", .{(if (scaled) csyms_s else csyms)[i]}), gb[0 .. m * n * 4], wb[0 .. m * n * 4]);
+        }
+    }
+}
+
 pub fn run(gpu: check.Gpu) !void {
     var arena: std.heap.ArenaAllocator = .init(gpu.gpa);
     defer arena.deinit();
@@ -79,4 +135,6 @@ pub fn run(gpu: check.Gpu) !void {
     try case(gpu, arena.allocator(), s, &g, prng.random(), 4103, 2560, &worst); // a head's shape, odd columns
     try case(gpu, arena.allocator(), s, &g, prng.random(), 257, 7168, &worst);
     check.pass("dense rows: within float64 tolerance (worst {d:.3}), every row count's bits equal", .{worst});
+    try colsCase(gpu, arena.allocator(), s, &g, prng.random(), 5, 2560);
+    check.pass("dense rows: every column-batched variant's five columns byte-equal the per-column kernel's", .{});
 }

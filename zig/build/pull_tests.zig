@@ -15,6 +15,15 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
     }) }));
     b.step("test-rm-host", "Checkpoint removal in a temporary cache: shared blobs, refs, dry runs, refusals and links out").dependOn(&rm.step);
     test_step.dependOn(&rm.step);
+    const artifact = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/cli/artifact_transaction.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "native_engines", .module = engines }, .{ .name = "core", .module = core } },
+    }) }));
+    b.step("test-artifact-transaction-host", "Pinned target/drafter resolution and recoverable cache publication").dependOn(&artifact.step);
+    test_step.dependOn(&artifact.step);
     if (target.result.os.tag != .windows) { // its fixture is plain files under std.testing.tmpDir; the one POSIX item is `follow`'s rotation check on the stat inode
         const journal_log = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/cli/journal_log.zig"), .target = target, .optimize = optimize }) }));
         b.step("test-journal-log-host", "tensorfold log over a fixture journal and request-log file: list, show, --json and follow across a rotation").dependOn(&journal_log.step);
@@ -25,7 +34,7 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{ .{ .name = "native_engines", .module = engines }, @import("exlr8.zig").cliImport(b, target, optimize, core) },
+        .imports = &.{ .{ .name = "native_engines", .module = engines }, .{ .name = "core", .module = core }, @import("exlr8.zig").cliImport(b, target, optimize, core) },
     });
     const lock_test = b.addRunArtifact(b.addTest(.{ .root_module = mod, .filters = &.{"pull refuses cache mutation"} }));
     b.step("test-pull-cache-lock-host", "Cache mutation refusal before any HTTP request").dependOn(&lock_test.step);
@@ -39,7 +48,7 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{ .{ .name = "native_engines", .module = engines }, @import("exlr8.zig").cliImport(b, target, optimize, core) },
+        .imports = &.{ .{ .name = "native_engines", .module = engines }, .{ .name = "core", .module = core }, @import("exlr8.zig").cliImport(b, target, optimize, core) },
     }) }));
     test_step.dependOn(&security.step);
     b.step("test-pull-security-host", "Credential, metadata, cache and artifact-body containment against a local fake hub").dependOn(&security.step);
@@ -48,7 +57,7 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{ .{ .name = "native_engines", .module = engines }, @import("exlr8.zig").cliImport(b, target, optimize, core) },
+        .imports = &.{ .{ .name = "native_engines", .module = engines }, .{ .name = "core", .module = core }, @import("exlr8.zig").cliImport(b, target, optimize, core) },
     }) }));
     test_step.dependOn(&tfq5_pull.step);
     b.step("test-pull-tfq5-host", "TFQ5 multi-profile puller: presets, GiB budgets, TP byte ranges, mixed-rowblk and XXH64 checks").dependOn(&tfq5_pull.step);
@@ -65,7 +74,7 @@ pub fn compile(b: *std.Build, target: std.Build.ResolvedTarget, draft_ids: *std.
         .target = target,
         .optimize = .debug,
         .link_libc = true,
-        .imports = &.{ .{ .name = "native_engines", .module = native.engines }, @import("exlr8.zig").cliImport(b, target, .debug, mods.core) },
+        .imports = &.{ .{ .name = "native_engines", .module = native.engines }, .{ .name = "core", .module = mods.core }, @import("exlr8.zig").cliImport(b, target, .debug, mods.core) },
     }) });
     const install = b.addInstallArtifact(tests, .{ .dest_dir = .{ .override = .{ .custom = "tests" } } });
     b.step("compile-pull-host", "Compile and install the pull host tests for -Dtarget without executing them").dependOn(&install.step);

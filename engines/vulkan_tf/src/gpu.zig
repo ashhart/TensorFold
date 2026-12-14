@@ -2,12 +2,14 @@ pub const std = @import("std");
 pub const builtin = @import("builtin");
 pub const os = @import("os.zig");
 pub const vk = @import("vk.zig");
+const memory_status = @import("memory_status.zig");
 
 pub const Error = error{
     NoVulkanLoader,
     NoVulkanDevice,
     InitFailed,
     AllocFailed,
+    OutOfDeviceMemory,
     MapFailed,
     ShaderFailed,
     PipelineFailed,
@@ -27,6 +29,7 @@ pub const Buffer = struct {
     coherent: bool = false,
     host_cached: bool = false,
     external_host: bool = false,
+    alloc_bytes: usize = 0,
 
     pub fn slice(self: Buffer, comptime T: type, count: usize) []T {
         return @as([*]T, @ptrCast(@alignCast(self.ptr.?)))[0..count];
@@ -84,9 +87,11 @@ pub const DeviceCaps = struct {
     is_uma: bool = false,
     has_rebar: bool = false,
     has_ext_host_mem: bool = false,
+    has_memory_budget: bool = false,
     has_ext_mem_win32: bool = false,
     has_wmma_fp16_f32: bool = false,
     has_wmma_fp16_f16: bool = false,
+    has_wmma_bf16_f32: bool = false,
     has_wmma_i8_i32: bool = false,
     has_bf16: bool = false,
     has_sparse_buffers: bool = false,
@@ -180,6 +185,7 @@ pub const Context = struct {
     timeline_sem: vk.VkSemaphore = vk.VK_NULL_HANDLE,
     tick: u64 = 0,
     waited_tick: u64 = 0,
+    uncertain_submission: bool = false,
     sparse_tick: u64 = 0,
     query_pool: vk.VkQueryPool = vk.VK_NULL_HANDLE,
     transfer_query_pool: vk.VkQueryPool = vk.VK_NULL_HANDLE,
@@ -188,20 +194,38 @@ pub const Context = struct {
     constants_buf: Buffer = .{},
     constants_bump: usize = 0,
     staging_buf: ?Buffer = null,
+    dma_buffers: std.ArrayList(@import("gpu_dma_lifetime.zig").Retained) = .empty,
     mem_props: vk.VkPhysicalDeviceMemoryProperties = .{},
+    device_bytes_allocated: u64 = 0,
     non_coherent_atom_size: u64 = 64,
     has_sync2: bool = false,
     has_host_query_reset: bool = false,
     has_full_subgroups: bool = false,
     caps: DeviceCaps = .{},
     stats: Stats = .{},
+    last_memory_failure: ?memory_status.Failure = null,
+    requested_context: u32 = 0,
+
+    pub const freeDeviceBytes = @import("device_memory.zig").freeDeviceBytes;
+    pub const noteMemoryFailure = @import("device_memory.zig").noteMemoryFailure;
+    pub const recordMemoryFailure = @import("device_memory.zig").recordMemoryFailure;
+    pub const requireDeviceMemory = @import("device_memory.zig").requireDeviceMemory;
 
     pub const init = @import("gpu_init.zig").Methods.init;
 
     pub const initResources = @import("gpu_init_resources.zig").Methods.initResources;
 
     pub fn destroyOwnedResources(self: *Context) void {
-        _ = self.dev.deviceWaitIdle(self.device);
+        _ = self.releaseOwnedResources();
+    }
+
+    fn releaseOwnedResources(self: *Context) bool {
+        if (self.dev.deviceWaitIdle(self.device) != vk.VK_SUCCESS) return false;
+        self.waited_tick = self.tick;
+        self.uncertain_submission = false;
+        @import("gpu_dma_lifetime.zig").collect(self);
+        self.dma_buffers.deinit(self.a);
+        self.dma_buffers = .empty;
         if (self.staging_buf) |sb| {
             self.freeBuffer(sb);
             self.staging_buf = null;
@@ -243,10 +267,11 @@ pub const Context = struct {
             self.dev.destroyPipelineLayout(self.device, self.pipeline_layout, null);
             self.pipeline_layout = vk.VK_NULL_HANDLE;
         }
+        return true;
     }
 
     pub fn deinit(self: *Context) void {
-        self.destroyOwnedResources();
+        if (!self.releaseOwnedResources()) return;
         self.dev.destroyDevice(self.device, null);
         self.inst.destroyInstance(self.instance, null);
         // Skip FreeLibrary(vulkan-1.dll) on Windows to avoid AMDVLK process-exit teardown race.
@@ -302,6 +327,8 @@ pub const Context = struct {
 
     pub const copyFromHostStaging = @import("gpu_memory.zig").Methods.copyFromHostStaging;
 
+    pub const copyFromHostStagingAsync = @import("gpu_memory.zig").Methods.copyFromHostStagingAsync;
+
     pub const download = @import("gpu_memory.zig").Methods.download;
 
     pub const freeBuffer = @import("gpu_memory.zig").Methods.freeBuffer;
@@ -320,7 +347,11 @@ pub const Context = struct {
 
     pub const beginCommandBuffer = @import("gpu_context_commands.zig").Methods.beginCommandBuffer;
 
+    pub const primeCommandPool = @import("gpu_context_commands.zig").Methods.primeCommandPool;
+
     pub const waitIdle = @import("gpu_context_commands.zig").Methods.waitIdle;
+
+    pub const waitTick = @import("gpu_context_commands.zig").Methods.waitTick;
 
     pub const recordTimestamp = @import("gpu_context_commands.zig").Methods.recordTimestamp;
 
@@ -337,4 +368,5 @@ pub const Encoder = @import("gpu_commands.zig").Encoder;
 
 test {
     _ = @import("gpu_test.zig");
+    _ = @import("gpu_prime_test.zig");
 }

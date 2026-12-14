@@ -1,0 +1,41 @@
+//! DFlash2 native graph, operation schedule and proposal contracts over shared checkpoint contracts.
+pub const checkpoint = @import("core").dflash_checkpoint;
+pub const affine = @import("core").dflash_affine;
+pub const projection = @import("core").dflash_projection;
+pub const config = @import("config.zig");
+pub const known = @import("known.zig");
+pub const weights = @import("weights.zig");
+pub const operators = @import("operators.zig");
+pub const execution = @import("execution.zig");
+pub const session = @import("session.zig");
+pub const selector = @import("selector.zig");
+pub const absorb_batch = @import("absorb_batch.zig");
+pub const caches = @import("caches.zig");
+pub const catchup = @import("catchup.zig");
+pub const fixtures = @import("fixtures.zig");
+pub const round_gpu = @import("round_gpu.zig");
+pub const runtime_frame = @import("runtime_frame.zig");
+pub const runtime_head = @import("runtime_head.zig");
+pub const runtime_lattice = @import("runtime_lattice.zig");
+test {
+    _ = checkpoint;
+    _ = affine;
+    _ = projection;
+    _ = config;
+    _ = known;
+    _ = weights;
+    _ = operators;
+    _ = execution;
+    _ = session;
+    _ = selector;
+    _ = absorb_batch;
+    _ = caches;
+    _ = catchup;
+    _ = fixtures;
+    _ = round_gpu;
+    _ = runtime_frame;
+    _ = runtime_head;
+    _ = runtime_lattice;
+    _ = @import("absorb_batch_test.zig");
+    _ = @import("execution_v1_test.zig");
+}

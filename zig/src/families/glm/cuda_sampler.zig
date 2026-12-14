@@ -5,6 +5,7 @@ const cuda = @import("cuda");
 const lanes = @import("lanes");
 const Span = @import("cuda_shard.zig").Span;
 const Exchange = @import("cuda_forward.zig").Exchange;
+pub const Processor = @import("cuda_repetition_device.zig").Processor;
 
 pub const Sampling = lanes.Sampling;
 
@@ -66,6 +67,9 @@ pub const Sampler = struct {
     rule: cuda.DeviceBuffer,
     meta: cuda.DeviceBuffer,
     tok: cuda.DeviceBuffer,
+    waiter: cuda.host_wait.Waiter = .{}, // TF_CUDA_HOST_WFE: the draw's parked wait
+    repetition_draw: ?cuda.Function = null,
+    repetition_greedy: ?cuda.Function = null,
 
     pub fn init(d: *const cuda.Driver, vocab: usize, rows: usize) !Sampler {
         var m = try cuda.Module.load(d, cuda.kernels.sample);
@@ -81,11 +85,13 @@ pub const Sampler = struct {
         errdefer r.free();
         var meta = try cuda.DeviceBuffer.alloc(d, @max(rows, 4) * @sizeOf(i32));
         errdefer meta.free();
-        const tok = try cuda.DeviceBuffer.alloc(d, rows * 4);
+        var tok = try cuda.DeviceBuffer.alloc(d, rows * 4);
+        errdefer tok.free();
         return .{ .d = d, .module = m, .draws = draws, .tf_logprob_rows = lp, .tf_grammar_mask = gm, .vocab = vocab, .rows = rows, .full = full, .stage = stage, .rule = r, .meta = meta, .tok = tok };
     }
 
     pub fn deinit(s: *Sampler) void {
+        s.waiter.deinit();
         s.tok.free();
         s.meta.free();
         s.rule.free();
@@ -102,6 +108,40 @@ pub const Sampler = struct {
         args.add(@as(i32, 0));
         args.add(s.tok.ptr);
         args.add(@as(u64, 0));
+    }
+
+    /// Loads the active entry points once; the identity path keeps the original allocation untouched.
+    pub fn prepareProcessor(s: *Sampler, rows: usize) !void {
+        if (rows > s.rows or rows > @import("cuda_repetition.zig").max_rows) return error.WindowTooWide;
+        if (s.repetition_draw != null) return;
+        s.repetition_draw = try s.module.function("tf_draw_repetition");
+        s.repetition_greedy = try s.module.function("tf_greedy_repetition");
+    }
+
+    /// The transform stays F32 inside the selected kernel; the whole BF16 input rows remain unchanged.
+    pub fn drawProcessed(s: *Sampler, stream: cuda.Stream, rows: usize, first: u64, r: ?Rule, p: Processor, out: []u32) !void {
+        if (rows == 0 or rows > s.rows or out.len < rows or first == 0) return error.WindowTooWide;
+        var args: cuda.Args = .{};
+        args.add(s.full.ptr);
+        args.add(@as(u32, @intCast(s.vocab)));
+        if (r) |rule_value| {
+            try s.rule.uploadAsync(0, std.mem.asBytes(&rule_value), stream.handle);
+            const meta = [4]i32{ @intCast(first - 1), 0, 0, 0 };
+            try s.meta.uploadAsync(0, std.mem.asBytes(&meta), stream.handle);
+            args.add(s.rule.ptr);
+            args.add(s.meta.ptr);
+            args.add(@as(i32, 0));
+            args.add(s.tok.ptr);
+            args.add(@as(u64, 0));
+        }
+        args.add(p.bits);
+        args.add(p.words);
+        args.add(p.factors);
+        if (r == null) args.add(s.tok.ptr);
+        const kernel = if (r == null) s.repetition_greedy.? else s.repetition_draw.?;
+        try cuda.launch.launch(kernel, .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 1024 } }, stream, &args);
+        try stream.synchronize();
+        try s.tok.download(0, std.mem.sliceAsBytes(out[0..rows]));
     }
 
     /// `rows` rows of `mine` -> `out`, tokens at positions first, first + 1, ...; `spans`: every rank's, rank order.
@@ -123,7 +163,7 @@ pub const Sampler = struct {
         var args: cuda.Args = .{};
         s.appendDrawArgs(&args);
         try cuda.launch.launch(s.draws.draw_fn, .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 1024 } }, stream, &args);
-        try stream.synchronize();
+        try s.waiter.synchronize(stream);
         try s.tok.download(0, std.mem.sliceAsBytes(out[0..rows]));
     }
 
@@ -135,7 +175,7 @@ pub const Sampler = struct {
         // The rank-block staging rows are free once gather's strided copies run on this stream.
         const scratch = if (s.stage.len >= rows * cuda.sample.Draws.row_scratch) s.stage.ptr else null;
         try s.draws.drawRows(stream, s.full.ptr, s.vocab, s.rule.ptr, s.meta.ptr, s.tok.ptr, rows, scratch);
-        try stream.synchronize();
+        try s.waiter.synchronize(stream);
         try s.tok.download(0, std.mem.sliceAsBytes(out[0..rows]));
     }
 
@@ -154,6 +194,39 @@ pub const Sampler = struct {
     fn place(s: *const Sampler, stream: cuda.Stream, full: u64, src: u64, span: Span, rows: usize) !void {
         const p: cuda.abi.Memcpy2D = .{ .src = src, .src_pitch = span.len() * 2, .dst = full + span.lo * 2, .dst_pitch = s.vocab * 2, .width = span.len() * 2, .height = rows };
         try s.d.check(s.d.api.cuMemcpy2DAsync_v2(&p, stream.handle), "cuMemcpy2DAsync");
+    }
+
+    /// `indices.len` selected rows of `logits` made whole in `full` (bf16 [indices.len][vocab]) on every rank.
+    pub fn gatherIndexed(s: *const Sampler, stream: cuda.Stream, exchange: Exchange, spans: []const Span, rank: usize, logits: u64, indices: []const usize, full: u64) !void {
+        const n = indices.len;
+        if (n > s.rows or rank >= spans.len) return error.IndexedGatherExtent;
+        if (n == 0) return;
+        const span = spans[rank];
+        const staged = s.stage.ptr + n * span.lo * 2;
+        for (indices, 0..) |src, row| try s.copy(stream, staged + row * span.len() * 2, logits + src * span.len() * 2, span.len() * 2);
+        switch (exchange) {
+            .local => try s.place(stream, full, staged, span, n),
+            .nccl => |x| {
+                try x.lib.group(Spread{ .lib = x.lib, .comm = x.comm, .stream = stream, .stage = s.stage.ptr, .spans = spans, .mine = &.{}, .rows = n }, Spread.post);
+                for (spans) |part| try s.place(stream, full, s.stage.ptr + n * part.lo * 2, part, n);
+            },
+        }
+    }
+
+    /// Launch rows under each stream's own rule and position; the shared caller owns the completion barrier.
+    pub fn launchMany(s: *Sampler, stream: cuda.Stream, rules: []const Rule, firsts: []const u64) !void {
+        std.debug.assert(rules.len == firsts.len and rules.len <= s.rows and rules.len <= window_rows);
+        const n = rules.len;
+        if (n == 0) return;
+        var metas: [window_rows]i32 = undefined;
+        for (firsts, metas[0..n]) |first, *meta| {
+            std.debug.assert(first >= 1);
+            meta.* = @intCast(first - 1);
+        }
+        try s.rule.uploadAsync(0, std.mem.sliceAsBytes(rules), stream.handle);
+        try s.meta.uploadAsync(0, std.mem.sliceAsBytes(metas[0..n]), stream.handle);
+        const scratch = if (s.stage.len >= n * cuda.sample.Draws.row_scratch) s.stage.ptr else null;
+        try s.draws.drawRows(stream, s.full.ptr, s.vocab, s.rule.ptr, s.meta.ptr, s.tok.ptr, n, scratch);
     }
 
     /// Structured output: each of `rows` whole rows in `full` keeps its allowed tokens (`words` u32 a row at `bits`).

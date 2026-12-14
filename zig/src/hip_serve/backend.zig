@@ -22,6 +22,7 @@ pub const Fill = struct {
     pub fn init(from: usize, marks: []const u32) Fill {
         var f: Fill = .{ .at = from, .count = @min(marks.len, 16) };
         @memcpy(f.stops[0..f.count], marks[0..f.count]);
+        while (f.next < f.count and f.stops[f.next] <= from) f.next += 1;
         return f;
     }
 
@@ -75,11 +76,21 @@ pub fn nowNs() u64 {
 /// The context this thread's HIP calls go to.
 threadlocal var bound: ?*const hip.Context = null;
 
+/// Binds the calling thread to `ctx` when not already bound, caching only on success (0).
+pub fn bindStatus(ctx: *const hip.Context) hip.abi.Result {
+    if (bound == ctx) return 0;
+    const res = ctx.setCurrent();
+    if (res != 0) return res;
+    bound = ctx;
+    return 0;
+}
+
 /// The calling thread bound to the engine's GPU (the lane thread did not open it).
 pub fn bind(ctx: *const hip.Context) void {
-    if (bound == ctx) return;
-    ctx.makeCurrent() catch |err| std.log.err("hipSetDevice on the lane thread: {s}", .{@errorName(err)});
-    bound = ctx;
+    const res = bindStatus(ctx);
+    if (res != 0) {
+        std.log.err("hipSetDevice({d}) on the lane thread: {s} ({d})", .{ ctx.device, ctx.r.errorName(res), res });
+    }
 }
 
 pub fn sampling(s: *const lanes.Stream) ?lanes.Sampling {
@@ -197,6 +208,7 @@ pub fn Backend(comptime F: type) type {
         const vtable: be.Backend.VTable = .{
             .prefill = prefillFn,
             .prefill_step = prefillStepFn,
+            .cancel_prefill = if (@hasField(F, "prefix")) cancelPrefillFn else null,
             .first = firstFn,
             .first_masked = firstMaskedFn,
             .held = heldTokensFn,
@@ -222,6 +234,14 @@ pub fn Backend(comptime F: type) type {
         /// The whole prompt pass, chunk by chunk (a driver of its own, with no rounds between).
         fn prefillFn(ptr: *anyopaque, s: *lanes.Stream) anyerror!void {
             while (!try prefillStepFn(ptr, s, 0)) {} // whole prompts: the 512-row cap would cut where this driver never does
+        }
+
+        fn cancelPrefillFn(ptr: *anyopaque, s: *lanes.Stream) anyerror!void {
+            const h = of(ptr);
+            const lane = try h.streams.get(s);
+            const f = lane.fill orelse return;
+            if (s.readout != null or f.at <= s.cached) return;
+            try h.keepCut(lane, s.prompt(), f.at);
         }
 
         /// One chunk of the prompt pass, ending on the next cut or the prompt's end; the last draws the first token.
@@ -378,6 +398,14 @@ test "a prompt pass stops at its cuts, then the prompt's end" {
     try std.testing.expectEqual(@as(usize, 1000), f.limit(1000));
 }
 
+test "a resumed prompt pass skips cuts at and before its restored row" {
+    var f = Fill.init(64, &.{ 32, 64, 128 });
+    try std.testing.expectEqual(@as(usize, 128), f.limit(1000));
+    try std.testing.expect(!f.cut(64));
+    try std.testing.expect(f.cut(128));
+    try std.testing.expectEqual(@as(usize, 1000), f.limit(1000));
+}
+
 test "drawn tokens are read back by handle while the ring holds them" {
     var d: Drawn = .{};
     try std.testing.expectEqual(@as(u64, 0), d.take(7));
@@ -387,4 +415,44 @@ test "drawn tokens are read back by handle while the ring holds them" {
     try std.testing.expectError(error.NoSuchToken, d.read(2));
     for (0..ring) |_| _ = d.take(1);
     try std.testing.expectError(error.NoSuchToken, d.read(0));
+}
+
+test "bindStatus retries after a failed hipSetDevice and caches only on success" {
+    const Mock = struct {
+        var set_calls: usize = 0;
+        var last_device: hip.abi.Device = -1;
+        var result: hip.abi.Result = 700;
+        fn setDevice(dev: hip.abi.Device) callconv(.c) hip.abi.Result {
+            set_calls += 1;
+            last_device = dev;
+            return result;
+        }
+        fn errorName(_: hip.abi.Result) callconv(.c) ?[*:0]const u8 {
+            return "hipErrorIllegalAddress";
+        }
+    };
+    bound = null;
+    defer bound = null;
+    var r: hip.Runtime = undefined;
+    r.api.hipSetDevice = Mock.setDevice;
+    r.api.hipGetErrorName = Mock.errorName;
+    const ctx: hip.Context = .{ .r = &r, .device = 1, .handle = null };
+    Mock.set_calls = 0;
+    Mock.last_device = -1;
+    Mock.result = 700;
+
+    const failed = bindStatus(&ctx);
+    try std.testing.expectEqual(@as(hip.abi.Result, 700), failed);
+    try std.testing.expectEqualStrings("hipErrorIllegalAddress", ctx.r.errorName(failed));
+    try std.testing.expectEqual(@as(usize, 1), Mock.set_calls);
+    try std.testing.expectEqual(@as(hip.abi.Device, 1), Mock.last_device);
+    try std.testing.expect(bound == null);
+
+    Mock.result = 0;
+    try std.testing.expectEqual(@as(hip.abi.Result, 0), bindStatus(&ctx));
+    try std.testing.expectEqual(@as(usize, 2), Mock.set_calls);
+    try std.testing.expect(bound == &ctx);
+
+    try std.testing.expectEqual(@as(hip.abi.Result, 0), bindStatus(&ctx));
+    try std.testing.expectEqual(@as(usize, 2), Mock.set_calls);
 }

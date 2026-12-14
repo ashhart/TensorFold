@@ -15,7 +15,7 @@ pub const CommandBuffer = struct {
     failed: bool = false,
 
     pub fn beginCompute(self: CommandBuffer) Encoder {
-        return .{ .ctx = self.ctx, .cmd = self.handle };
+        return .{ .ctx = self.ctx, .cmd = self.handle, .failed = self.failed };
     }
 
     pub fn copyBuffer(self: CommandBuffer, dst: Buffer, dst_offset: u64, src: Buffer, src_offset: u64, size: u64) void {
@@ -26,6 +26,15 @@ pub const CommandBuffer = struct {
             .size = size,
         };
         self.ctx.dev.cmdCopyBuffer(self.handle, src.handle, dst.handle, 1, @ptrCast(&region));
+    }
+
+    pub fn fillBuffer(self: CommandBuffer, dst: Buffer, offset: u64, size: u64, data: u32) bool {
+        if (self.failed or size == 0) return false;
+        const fill_fn = self.ctx.dev.cmdFillBuffer orelse return false;
+        if ((offset & 3) != 0) return false;
+        if (size != vk.VK_WHOLE_SIZE and (size & 3) != 0) return false;
+        fill_fn(self.handle, dst.handle, offset, size, data);
+        return true;
     }
 
     pub fn memoryBarrier(self: CommandBuffer) void {
@@ -44,6 +53,39 @@ pub const CommandBuffer = struct {
 
     pub fn commit(self: CommandBuffer) Error!void {
         if (self.failed) return error.SubmitFailed;
+        // Timeline semaphore signals make writes available to the device domain only, not the
+        // host domain (Vulkan spec §7.5/§7.6). Flush device writes to HOST_READ before ending the
+        // command buffer so CPU reads after waitIdle() observe coherent GPU writes on UMA/ReBAR/staging.
+        if (self.ctx.has_sync2) {
+            const mb = vk.VkMemoryBarrier2{
+                .srcStageMask = vk.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                .srcAccessMask = vk.VK_ACCESS_2_MEMORY_WRITE_BIT,
+                .dstStageMask = vk.VK_PIPELINE_STAGE_2_HOST_BIT,
+                .dstAccessMask = vk.VK_ACCESS_2_HOST_READ_BIT,
+            };
+            const dep = vk.VkDependencyInfo{
+                .memoryBarrierCount = 1,
+                .pMemoryBarriers = @ptrCast(&mb),
+            };
+            self.ctx.dev.cmdPipelineBarrier2.?(self.handle, &dep);
+        } else {
+            const mb = vk.VkMemoryBarrier{
+                .srcAccessMask = vk.VK_ACCESS_MEMORY_WRITE_BIT,
+                .dstAccessMask = vk.VK_ACCESS_HOST_READ_BIT,
+            };
+            self.ctx.dev.cmdPipelineBarrier(
+                self.handle,
+                vk.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                vk.VK_PIPELINE_STAGE_HOST_BIT,
+                0,
+                1,
+                @ptrCast(&mb),
+                0,
+                null,
+                0,
+                null,
+            );
+        }
         if (self.ctx.dev.endCommandBuffer(self.handle) != vk.VK_SUCCESS) {
             return error.SubmitFailed;
         }
@@ -72,6 +114,7 @@ pub const CommandBuffer = struct {
                 .pSignalSemaphoreInfos = @ptrCast(&sig_info),
             };
             if (self.ctx.dev.queueSubmit2.?(self.ctx.compute_queue, 1, @ptrCast(&submit), vk.VK_NULL_HANDLE) != vk.VK_SUCCESS) {
+                self.ctx.uncertain_submission = true;
                 return error.SubmitFailed;
             }
         } else {
@@ -97,6 +140,7 @@ pub const CommandBuffer = struct {
                 .pSignalSemaphores = &sig_sem,
             };
             if (self.ctx.dev.queueSubmit(self.ctx.compute_queue, 1, @ptrCast(&submit), vk.VK_NULL_HANDLE) != vk.VK_SUCCESS) {
+                self.ctx.uncertain_submission = true;
                 return error.SubmitFailed;
             }
         }
@@ -105,14 +149,38 @@ pub const CommandBuffer = struct {
 };
 
 pub const Encoder = struct {
+    const const_cache_cap = 16;
+    const ConstCacheEntry = struct {
+        offset: usize = 0,
+        len: u16 = 0,
+        hash: u64 = 0,
+    };
+
     ctx: *Context,
     cmd: vk.VkCommandBuffer,
     slots: PushSlots = .{},
     slots_dirty: bool = false,
+    pushed_once: bool = false,
     dirty: bool = false,
+    failed: bool = false,
     bound_pipeline: vk.VkPipeline = vk.VK_NULL_HANDLE,
+    const_cache: [const_cache_cap]ConstCacheEntry = @splat(.{}),
+    const_cache_len: u8 = 0,
+    const_cache_next: u8 = 0,
+
+    inline fn setSlot(self: *Encoder, value: u64, index: usize) void {
+        if (!self.pushed_once or self.slots.addrs[index] != value) {
+            self.slots.addrs[index] = value;
+            self.slots_dirty = true;
+        }
+    }
 
     pub fn setPipeline(self: *Encoder, p: Pipeline) void {
+        if (self.failed) return;
+        if (p.handle == vk.VK_NULL_HANDLE) {
+            self.failed = true;
+            return;
+        }
         if (p.handle != self.bound_pipeline) {
             self.ctx.dev.cmdBindPipeline(self.cmd, vk.VK_PIPELINE_BIND_POINT_COMPUTE, p.handle);
             self.bound_pipeline = p.handle;
@@ -120,59 +188,77 @@ pub const Encoder = struct {
     }
 
     pub fn setBuffer(self: *Encoder, buf: Buffer, offset: usize, index: usize) void {
-        self.slots.addrs[index] = buf.gpu_addr + offset;
-        self.slots_dirty = true;
+        self.setSlot(buf.gpu_addr + offset, index);
     }
 
     pub fn setRef(self: *Encoder, ref: BufferRef, index: usize) void {
-        self.slots.addrs[index] = ref.gpu_addr;
-        self.slots_dirty = true;
+        self.setSlot(ref.gpu_addr, index);
     }
 
     pub fn setAddr(self: *Encoder, addr: u64, index: usize) void {
-        self.slots.addrs[index] = addr;
-        self.slots_dirty = true;
+        self.setSlot(addr, index);
     }
 
     pub fn setU64(self: *Encoder, value: u64, index: usize) void {
-        self.slots.addrs[index] = value;
-        self.slots_dirty = true;
+        self.setSlot(value, index);
     }
 
     pub fn setU32Pair(self: *Encoder, lo: u32, hi: u32, index: usize) void {
-        self.slots.addrs[index] = @as(u64, lo) | (@as(u64, hi) << 32);
-        self.slots_dirty = true;
+        self.setSlot(@as(u64, lo) | (@as(u64, hi) << 32), index);
     }
 
     pub fn setF32Pair(self: *Encoder, lo: f32, hi: f32, index: usize) void {
         const lo_u: u32 = @bitCast(lo);
         const hi_u: u32 = @bitCast(hi);
-        self.slots.addrs[index] = @as(u64, lo_u) | (@as(u64, hi_u) << 32);
-        self.slots_dirty = true;
+        self.setSlot(@as(u64, lo_u) | (@as(u64, hi_u) << 32), index);
     }
 
     pub fn setF32U32(self: *Encoder, lo: f32, hi: u32, index: usize) void {
         const lo_u: u32 = @bitCast(lo);
-        self.slots.addrs[index] = @as(u64, lo_u) | (@as(u64, hi) << 32);
-        self.slots_dirty = true;
+        self.setSlot(@as(u64, lo_u) | (@as(u64, hi) << 32), index);
     }
 
     pub fn setValue(self: *Encoder, value: anytype, index: usize) void {
         const bytes = std.mem.asBytes(&value);
         const cbuf = self.ctx.constants_buf;
+        const hash = std.hash.Wyhash.hash(0, bytes);
+        if (bytes.len <= std.math.maxInt(u16)) {
+            const want_len: u16 = @intCast(bytes.len);
+            for (self.const_cache[0..self.const_cache_len]) |entry| {
+                if (entry.len == want_len and entry.hash == hash and
+                    entry.offset + bytes.len <= cbuf.len and
+                    std.mem.eql(u8, cbuf.ptr.?[entry.offset..][0..bytes.len], bytes))
+                {
+                    self.setSlot(cbuf.gpu_addr + entry.offset, index);
+                    return;
+                }
+            }
+        }
         const aligned = (bytes.len + 63) & ~@as(usize, 63);
         if (self.ctx.constants_bump + aligned > cbuf.len) {
             self.ctx.constants_bump = 0;
+            self.const_cache_len = 0;
+            self.const_cache_next = 0;
         }
         const off = self.ctx.constants_bump;
         @memcpy(cbuf.ptr.?[off..][0..bytes.len], bytes);
         self.ctx.flushMapped(cbuf, off, bytes.len);
-        self.slots.addrs[index] = cbuf.gpu_addr + off;
-        self.slots_dirty = true;
+        self.setSlot(cbuf.gpu_addr + off, index);
         self.ctx.constants_bump += aligned;
+        if (bytes.len <= std.math.maxInt(u16)) {
+            const slot = self.const_cache_next;
+            self.const_cache[slot] = .{
+                .offset = off,
+                .len = @intCast(bytes.len),
+                .hash = hash,
+            };
+            self.const_cache_next = (slot + 1) % const_cache_cap;
+            if (self.const_cache_len < const_cache_cap) self.const_cache_len += 1;
+        }
     }
 
     pub fn dispatchGroups(self: *Encoder, gx: u32, gy: u32, gz: u32) void {
+        if (self.failed) return;
         if (self.slots_dirty) {
             self.ctx.dev.cmdPushConstants(
                 self.cmd,
@@ -183,6 +269,7 @@ pub const Encoder = struct {
                 &self.slots,
             );
             self.slots_dirty = false;
+            self.pushed_once = true;
         }
         self.ctx.dev.cmdDispatch(self.cmd, gx, gy, gz);
         self.ctx.stats.dispatches += 1;
@@ -190,6 +277,7 @@ pub const Encoder = struct {
     }
 
     pub fn dispatchIndirect(self: *Encoder, buf: Buffer, offset: u64) void {
+        if (self.failed) return;
         if (self.slots_dirty) {
             self.ctx.dev.cmdPushConstants(
                 self.cmd,
@@ -200,6 +288,7 @@ pub const Encoder = struct {
                 &self.slots,
             );
             self.slots_dirty = false;
+            self.pushed_once = true;
         }
         self.ctx.dev.cmdDispatchIndirect(self.cmd, buf.handle, offset);
         self.ctx.stats.dispatches += 1;
@@ -207,7 +296,7 @@ pub const Encoder = struct {
     }
 
     pub fn barrier(self: *Encoder) void {
-        if (!self.dirty) return;
+        if (self.failed or !self.dirty) return;
         self.dirty = false;
         self.ctx.stats.barriers += 1;
         if (self.ctx.has_sync2) {
@@ -243,6 +332,7 @@ pub const Encoder = struct {
     }
 
     pub fn indirectBarrier(self: *Encoder) void {
+        if (self.failed) return;
         self.dirty = false;
         self.ctx.stats.barriers += 1;
         if (self.ctx.has_sync2) {
@@ -278,10 +368,14 @@ pub const Encoder = struct {
     }
 
     pub fn writeTimestamp(self: *Encoder, query_index: u32) void {
+        if (self.failed) return;
         self.ctx.recordTimestamp(self.cmd, query_index);
     }
 
     pub fn end(self: *Encoder) void {
         self.bound_pipeline = vk.VK_NULL_HANDLE;
+        self.pushed_once = false;
+        self.const_cache_len = 0;
+        self.const_cache_next = 0;
     }
 };

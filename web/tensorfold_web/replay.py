@@ -8,9 +8,26 @@ import threading
 import time
 
 import httpx
+from httpx import HTTPError
 
 from . import bench, compare, conversations
 from . import settings as settings_mod
+from .engine_metrics import model_capabilities
+
+
+def _positive_budget(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _supports_thinking_budget(client, base: str, headers: dict[str, str], model: str) -> bool:
+    """Whether the target engine's /v1/models entry for ``model`` explicitly advertises thinking_budget."""
+
+    with contextlib.suppress(HTTPError, ValueError):
+        r = client.get(base + "/v1/models", headers=headers)
+        if r.status_code == 200:
+            caps = model_capabilities(r.json(), model)
+            return bool(caps and caps.get("thinking_budget") is True)
+    return False
 
 
 def label(target: dict) -> str:
@@ -100,6 +117,7 @@ class Replays:
         out: list[dict] = []
         try:
             with httpx.Client(trust_env=False, timeout=httpx.Timeout(600.0, connect=5.0)) as client:
+                supports_budget: bool | None = None
                 msgs = src["messages"]
                 for i, m in enumerate(msgs):
                     if m["role"] != "user":
@@ -114,7 +132,10 @@ class Replays:
                     req = reply.get("request") if isinstance(reply.get("request"), dict) else None
                     system = req.get("system") if req else preset.get("system")
                     thinking = req.get("thinking") if req else st.get("thinking")
-                    budget = req.get("budget") if req else (st.get("budget") if thinking != "off" else None)
+                    budget = _positive_budget(req.get("budget") if req else st.get("budget"))
+                    if budget and thinking != "off" and supports_budget is None:
+                        supports_budget = _supports_thinking_budget(client, base, headers, model)
+                    sent_budget = budget if thinking != "off" and supports_budget else None
                     max_tokens = req.get("max_tokens") if req else preset.get("max_tokens") or 2048
                     if system:
                         history = [{"role": "system", "content": system}, *history]
@@ -129,8 +150,8 @@ class Replays:
                         body["stop"] = stop
                     if thinking in ("on", "off"):
                         body["chat_template_kwargs"] = {"enable_thinking": thinking == "on"}
-                    if thinking != "off" and budget:
-                        body["thinking_budget"] = budget
+                    if sent_budget is not None:
+                        body["thinking_budget"] = sent_budget
                     if target.get("kind") != "address" and target.get("drafts") is False:
                         body["draft"] = False
                     self.current.update(turn=i, question=m["content"][:2000], live_text="", live_reasoning="")
@@ -145,8 +166,8 @@ class Replays:
                             {"role": "assistant", "content": rep.text, "reasoning": rep.reasoning, "model": model,
                              "engine": engine, "turn": i, "outcome": outcome, "error": rep.error,
                              "thinking": thinking, "at": time.time(),
-                             "request": {**(req or {}), "thinking": thinking, "budget": budget, "system": system or "",
-                                         "max_tokens": max_tokens, "temperature": 0.0},
+                             "request": {**(req or {}), "thinking": thinking, "budget": sent_budget,
+                                         "system": system or "", "max_tokens": max_tokens, "temperature": 0.0},
                              "stats": {"tokens": mm["tokens"], "tps": mm["tps"], "ttft": mm["ttft"],
                                        "prompt": mm["prompt_tokens"], "measured": "engine" if rep.usage else "counted",
                                        "timing": "engine" if mm["timing"] == "engine" else "page", "sha": mm["sha"],

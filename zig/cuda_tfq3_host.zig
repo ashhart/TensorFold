@@ -141,11 +141,99 @@ test "CUDA TFQ3 host: standalone heads keep absolute signs across large row boun
 }
 
 test "CUDA TFQ3 host: top-5 shared geometry selects 1280 and top-10 keeps 640" {
-    const loader = @import("flashnext_tfq3");
+    const tfq3 = @import("flashnext_tfq3");
+    const loader = tfq3.NS(tfq3.flashnext_geom.flashnext);
     const five = try loader.sharedGeometry(1280);
     try t.expectEqual(@as(usize, 1280), five.width);
     try t.expectEqualDeep([3][2]usize{ .{ 1280, 2560 }, .{ 1280, 2560 }, .{ 2560, 1280 } }, five.projections);
     const ten = try loader.sharedGeometry(640);
     try t.expectEqual(@as(usize, 640), ten.width);
     try t.expectEqualDeep([3][2]usize{ .{ 640, 2560 }, .{ 640, 2560 }, .{ 2560, 640 } }, ten.projections);
+}
+
+fn bf16Bits(x: f32) u16 {
+    return @truncate(@as(u32, @bitCast(bf16(x))) >> 16);
+}
+
+/// affine_codes.cuh's deq2_fp32, step for step: fp32 q * s (__fmul_rn), + b (__fadd_rn), then bf16 ties to even.
+fn deq2Fp32(q: u32, s: u32, b: u32) u32 {
+    const sf: f32 = @bitCast(s << 16);
+    const bf: f32 = @bitCast(b << 16);
+    const lo_mul = @as(f32, @bitCast(q << 16)) * sf;
+    const hi_mul = @as(f32, @bitCast(q & 0xFFFF0000)) * sf;
+    return @as(u32, bf16Bits(lo_mul + bf)) | @as(u32, bf16Bits(hi_mul + bf)) << 16;
+}
+
+/// The single bf16 rounding of fma.rn.bf16x2 (the arithmetic this path replaced), for sums exact in float64.
+fn fmaBf16Once(q: u8, s: u16, b: u16) u16 {
+    const sf: f32 = @bitCast(@as(u32, s) << 16);
+    const bf: f32 = @bitCast(@as(u32, b) << 16);
+    const v = @as(f64, @floatFromInt(q)) * @as(f64, sf) + @as(f64, bf);
+    const u: u64 = @bitCast(v);
+    const r = (u + ((1 << 44) - 1) + ((u >> 45) & 1)) >> 45 << 45;
+    return bf16Bits(@floatCast(@as(f64, @bitCast(r))));
+}
+
+/// Main's bytes for codes 0..255 at one scale and bias: dequantRow8 over one row of eight 32-code groups.
+fn mainRow(s: u16, b: u16) ![256]u16 {
+    var w: [256]u8 = undefined;
+    for (&w, 0..) |*c, i| c.* = @intCast(i);
+    var sc: [16]u8 = undefined;
+    var bi: [16]u8 = undefined;
+    for (0..8) |g| {
+        std.mem.writeInt(u16, sc[2 * g ..][0..2], s, .little);
+        std.mem.writeInt(u16, bi[2 * g ..][0..2], b, .little);
+    }
+    var out: [256]u16 = undefined;
+    try @import("flashnext_tfq3").dequantRow8(&w, &sc, &bi, 256, 0, &out);
+    return out;
+}
+
+fn checkRow(s: u16, b: u16) !usize {
+    const want = try mainRow(s, b);
+    var once_differs: usize = 0;
+    for (0..256) |i| {
+        const lo: u8 = @intCast(i);
+        const hi: u8 = @intCast(255 - i);
+        const pair = @as(u32, bf16Bits(@floatFromInt(lo))) | @as(u32, bf16Bits(@floatFromInt(hi))) << 16;
+        const got = deq2Fp32(pair, @as(u32, s) * 0x10001, @as(u32, b) * 0x10001);
+        try t.expectEqual(want[lo], @as(u16, @truncate(got)));
+        try t.expectEqual(want[hi], @as(u16, @truncate(got >> 16)));
+        if (fmaBf16Once(lo, s, b) != want[lo]) once_differs += 1;
+    }
+    return once_differs;
+}
+
+test "CUDA TFQ3 host: native group-32 weights round as dequantRow8 does, code by code" {
+    // The midpoint the single bf16 FMA rounded down: 192 * 1.0078125 - 2^-20 is 193.5 in fp32, a tie to even 194.
+    const main_bytes = try mainRow(0x3f81, 0xb580);
+    try t.expectEqual(@as(u16, 0x4342), main_bytes[192]);
+    try t.expectEqual(@as(u32, 0x4342), deq2Fp32(bf16Bits(192), 0x3f81, 0xb580) & 0xFFFF);
+    try t.expectEqual(@as(u16, 0x4341), fmaBf16Once(192, 0x3f81, 0xb580));
+    try t.expect(try checkRow(0x3f81, 0xb580) > 0);
+    var prng = std.Random.DefaultPrng.init(6319);
+    const rng = prng.random();
+    var once_differs: usize = 0;
+    for (0..2048) |_| {
+        // scales 2^-12 to 2, biases +-2^-27 to 8: every float64 sum in fmaBf16Once is exact
+        const s: u16 = @as(u16, rng.intRangeAtMost(u8, 115, 127)) << 7 | rng.int(u7);
+        const b: u16 = @as(u16, rng.int(u1)) << 15 | @as(u16, rng.intRangeAtMost(u8, 100, 129)) << 7 | rng.int(u7);
+        once_differs += try checkRow(s, b);
+    }
+    try t.expect(once_differs > 0);
+    const codes = @embedFile("kernels/cuda/affine_codes.cuh");
+    for ([_][]const u8{
+        "const float sf = __uint_as_float(s << 16), bf = __uint_as_float(b << 16);",
+        "const float lo = __fadd_rn(__fmul_rn(__uint_as_float(q << 16), sf), bf);",
+        "const float hi = __fadd_rn(__fmul_rn(__uint_as_float(q & 0xFFFF0000u), sf), bf);",
+        "const __nv_bfloat162 h = __floats2bfloat162_rn(lo, hi);",
+    }) |line| try t.expect(std.mem.indexOf(u8, codes, line) != null);
+    const gemv = @embedFile("kernels/cuda/affine8.cu");
+    try t.expect(std.mem.indexOf(u8, gemv, "b0 = deq2_fp32(byte_pair(lw[j * KW + kt], 0), sv[j], bv[j]);") != null);
+    try t.expect(std.mem.indexOf(u8, gemv, "b1 = deq2_fp32(byte_pair(lw[j * KW + kt], 16), sv[j], bv[j]);") != null);
+    try t.expect(std.mem.indexOf(u8, gemv, "fma2(") == null);
+    const prefill = @embedFile("kernels/cuda/affine_prefill.cu");
+    try t.expect(std.mem.indexOf(u8, prefill, "if constexpr (GS == 32) {") != null);
+    try t.expect(std.mem.indexOf(u8, prefill, "b0 = deq2_fp32(q0, sv[j], bv[j]);") != null);
+    try t.expect(std.mem.indexOf(u8, prefill, "b1 = deq2_fp32(q1, sv[j], bv[j]);") != null);
 }

@@ -6,10 +6,14 @@ using namespace metal;
 constant constexpr uint D = 128, REL = 16, EXTENT = 1024, KEYS = 64, PAIRS = 128;
 constant constexpr float LOG2E = 1.4426950408889634f;
 struct InkPromptSeg { int row0, n, p0, pad; long off; };
-struct InkPromptArgs { uint heads, kv_heads, ring, chunk, c0, chunks; float scale; };
+struct InkPromptArgs { uint heads, kv_heads, ring, chunk, c0, chunks; float scale; uint window; };
 
 inline size_t ink_prompt_rh(const thread InkPromptSeg& s, uint heads, uint group, uint kvh, uint pair) {
   return (size_t(s.row0) + pair / group) * heads + kvh * group + pair % group;
+}
+
+inline uint ink_prompt_first(constant InkPromptArgs& a, uint pos) {
+  return a.window ? (pos + 1 > a.window ? pos + 1 - a.window : 0u) / a.chunk : a.c0;
 }
 
 #ifndef TF_SIMD_FRAGS
@@ -69,6 +73,8 @@ kernel void tf_ink2_attn_prompt(const device bfloat* q [[buffer(0)]], const devi
   const uint kvh = tg.y, c = a.c0 + tg.z, b_lo = c * a.chunk;
   const uint tile_hi = uint(s.p0) + min(m0 + PAIRS - 1, total - 1) / group;
   if (b_lo > tile_hi) return;
+  const uint first_pos = uint(s.p0) + m0 / group;
+  if (a.window && first_pos + 1 > a.window && b_lo + a.chunk <= first_pos + 1 - a.window) return;
   const uint k_hi = min(b_lo + a.chunk - 1, tile_hi), m = m0 + 16 * sg;
   const short2 home = tfp::frag_home(ushort(lane));
   const uint row_a = m + uint(home.y), row_b = row_a + 8;
@@ -82,9 +88,9 @@ kernel void tf_ink2_attn_prompt(const device bfloat* q [[buffer(0)]], const devi
   size_t slot[2];
   bool stored[2];
   for (uint h = 0; h < 2; ++h) {
-    const uint row = min(m + uint(home.y) + 8 * h, total - 1), pos = uint(s.p0) + row / group;
-    stored[h] = m + uint(home.y) + 8 * h < total && b_lo <= pos;
-    slot[h] = (ink_prompt_rh(s, a.heads, group, kvh, row) * a.chunks + c - a.c0) * D + uint(home.x);
+    const uint row = min(m + uint(home.y) + 8 * h, total - 1), pos = uint(s.p0) + row / group, first = ink_prompt_first(a, pos);
+    stored[h] = m + uint(home.y) + 8 * h < total && b_lo <= pos && c >= first;
+    slot[h] = (ink_prompt_rh(s, a.heads, group, kvh, row) * a.chunks + c - (stored[h] ? first : c)) * D + uint(home.x);
   }
   // The earlier of the lane's two rows: a tile wholly EXTENT or more before it is live and unbiased for both.
   const uint far_pos = uint(s.p0) + min(row_a, total - 1) / group;
@@ -134,7 +140,7 @@ kernel void tf_ink2_attn_prompt(const device bfloat* q [[buffer(0)]], const devi
       float peak[2] = {top[0], top[1]};
       const uint sub_lo = b_lo + ((kt - b_lo) / 1024) * 1024, sub_hi = sub_lo + 1023;
       // A 64-key tile lies inside one 1,024-key fold; one ending EXTENT or more before both rows is live and unbiased.
-      if (kt + KEYS - 1 + EXTENT <= far_pos) {
+      if (a.window == 0u && kt + KEYS - 1 + EXTENT <= far_pos) {
         for (uint f = 0; f < 4; ++f) for (uint e = 0; e < 8; ++e)
           score[f][e] = (e >> 2 ? row_b : row_a) < total ? (score[f][e] * a.scale + 0.0f) * LOG2E : -INFINITY;
       } else for (uint h = 0; h < 2; ++h) {
@@ -151,7 +157,7 @@ kernel void tf_ink2_attn_prompt(const device bfloat* q [[buffer(0)]], const devi
         }
         for (uint f = 0; f < 4; ++f) for (uint ce = 0; ce < 4; ++ce) {
           const uint e = 4 * h + ce, col = uint(home.x) + TF_COL(e), kp = kt + 16 * f + col;
-          const bool live = row_live && kp <= pos && kp >= sub_lo && kp <= sub_hi;
+          const bool live = row_live && kp <= pos && kp >= sub_lo && kp <= sub_hi && (a.window == 0u || kp + a.window > pos);
           const uint distance = live ? pos - kp : 0;
           float bias = 0.0f;
           if (live && distance < EXTENT) {
@@ -216,7 +222,9 @@ kernel void tf_ink2_attn_prompt(const device bfloat* q [[buffer(0)]], const devi
     const uint row = m + uint(home.y) + 8 * h;
     if (row >= total || b_lo > uint(s.p0) + row / group) continue;
     const size_t prow = ink_prompt_rh(s, a.heads, group, kvh, row);
-    part_ml[prow * a.chunks + c - a.c0] = float2(upper[h], whole[h]);
+    const uint first = ink_prompt_first(a, uint(s.p0) + row / group);
+    if (c < first) continue;
+    part_ml[prow * a.chunks + c - first] = float2(upper[h], whole[h]);
   }
 }
 

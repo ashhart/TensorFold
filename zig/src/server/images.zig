@@ -15,6 +15,7 @@ const Cx = errors.Cx;
 /// images.py's limits: an image's and a request's encoded bytes, and the visual tokens of a low-detail image.
 pub const max_image_bytes = 10 << 20;
 pub const max_request_bytes = 20 << 20;
+pub const max_request_pixels: u64 = 32 << 20;
 const low_detail_tokens = 256;
 
 /// A request's encoded image bytes: each image's and all of them together; the defaults are chat's.
@@ -28,6 +29,23 @@ pub const ByteLimits = struct {
     }
 };
 
+/// Encoded byte and decoded pixel ceilings for image admission on one request.
+pub const ImageLimits = struct {
+    bytes: ByteLimits = .{},
+    picture: @import("core").picture.Limits = .{},
+    side_set: bool = false,
+    pixels_set: bool = false,
+    request_pixels: u64 = max_request_pixels,
+
+    pub fn scopedLimits(l: ImageLimits) @import("sys").picture_limits.Limits {
+        return @import("vision_limits_cli.zig").scopedImageLimits(l);
+    }
+    pub fn resolvedFor(l: ImageLimits, defaults: api.PictureLimits) ImageLimits {
+        return @import("vision_limits_cli.zig").resolveImageLimits(l, defaults);
+    }
+};
+pub const dataUrlByteLen = @import("vision_limits_cli.zig").dataUrlByteLen;
+
 pub const Expanded = struct {
     ids: []const u32,
     history_len: usize,
@@ -36,12 +54,11 @@ pub const Expanded = struct {
     frames: []const ?api.Size = &.{}, // one per image part, in part order: the size its tower input was resized to
 };
 
-/// `bytes` as the refusals name it: "10 MB", "10.5 MB" for a part of one, or "2 bytes" below a tenth of one.
-fn megabytes(a: std.mem.Allocator, bytes: usize) error{OutOfMemory}![]const u8 {
+/// `bytes` as refusals name it: whole MiB as "{d} MB", otherwise exact "{d} bytes".
+pub fn formatBytes(a: std.mem.Allocator, bytes: usize) error{OutOfMemory}![]const u8 {
     const mb = 1 << 20;
     if (bytes % mb == 0) return std.fmt.allocPrint(a, "{d} MB", .{bytes / mb});
-    if (bytes < mb / 10) return std.fmt.allocPrint(a, "{d} bytes", .{bytes});
-    return std.fmt.allocPrint(a, "{d:.1} MB", .{@as(f64, @floatFromInt(bytes)) / mb});
+    return std.fmt.allocPrint(a, "{d} bytes", .{bytes});
 }
 
 const Part = struct { video: bool = false, url: []const u8, low: bool = false };
@@ -86,7 +103,7 @@ pub const Fetch = struct {
 
 /// An image part's bytes within `limits`, `used` already taken: a data URL's, or with --vision-urls an HTTPS URL's.
 pub fn sourceBytes(cx: *Cx, fetch: ?Fetch, url: []const u8, limits: ByteLimits, used: usize, deadline: std.Io.Timestamp) errors.Refused![]const u8 {
-    const limit = @min(limits.each, limits.total - used);
+    const limit = @min(limits.each, limits.total -| used);
     if (std.ascii.startsWithIgnoreCase(url, "data:")) {
         if (limits.isChat()) { // images.py's words: the image's own cap, then the request's 20 MB
             const bytes = try dataBytes(cx, url);
@@ -96,7 +113,7 @@ pub fn sourceBytes(cx: *Cx, fetch: ?Fetch, url: []const u8, limits: ByteLimits, 
         return dataBytesOf(cx, url, limit, "image") catch |e| {
             // a size refusal names the limit in use
             if (e != error.Refused or !std.mem.endsWith(u8, cx.message, "the encoded byte limit")) return e;
-            return cx.refuse(try std.fmt.allocPrint(cx.a, "{s} of {s}", .{ cx.message, try megabytes(cx.a, limit) }));
+            return cx.refuse(try std.fmt.allocPrint(cx.a, "{s} of {s}", .{ cx.message, try formatBytes(cx.a, limit) }));
         };
     }
     if (!std.mem.startsWith(u8, url, "https://")) return cx.refuse("images require data URLs or public HTTPS URLs");
@@ -105,7 +122,11 @@ pub fn sourceBytes(cx: *Cx, fetch: ?Fetch, url: []const u8, limits: ByteLimits, 
     var failure: media_fetch.Failure = .{};
     const bytes = f.get(f.ctx, cx.a, f.io, url, limit, media_fetch.within(f.io, deadline, media_fetch.timeout_s), &media_fetch.image_media, &failure) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.Media => return cx.refuse(failure.text),
+        error.Media => {
+            if (!limits.isChat() and std.mem.eql(u8, failure.text, "image response exceeds the encoded byte limit"))
+                return cx.refuse(try std.fmt.allocPrint(cx.a, "{s} of {s}", .{ failure.text, try formatBytes(cx.a, limit) }));
+            return cx.refuse(failure.text);
+        },
     };
     if (bytes.len == 0) return cx.refuse("image is empty or exceeds the encoded byte limit");
     return bytes;
@@ -131,23 +152,34 @@ pub fn dataBytesOf(cx: *Cx, url: []const u8, max: usize, comptime noun: []const 
         if (payload.len > 4 * ((max + 2) / 3)) return cx.refuse(noun ++ " data URL exceeds the encoded byte limit");
         const d = std.base64.standard.Decoder;
         const n = d.calcSizeForSlice(payload) catch return cx.refuse("invalid " ++ noun ++ " data URL encoding");
+        if (n == 0 or n > max) return cx.refuse(noun ++ " is empty or exceeds the encoded byte limit");
         const out = try cx.a.alloc(u8, n);
         d.decode(out, payload) catch return cx.refuse("invalid " ++ noun ++ " data URL encoding");
-        if (out.len == 0 or out.len > max) return cx.refuse(noun ++ " is empty or exceeds the encoded byte limit");
         return out;
     }
-    if (payload.len > max * 3) return cx.refuse(noun ++ " data URL exceeds the encoded byte limit");
-    var out: std.ArrayList(u8) = .empty;
+    if (!@import("resource_limits").enabled() and payload.len > max * 3) return cx.refuse(noun ++ " data URL exceeds the encoded byte limit");
+    var decoded: usize = 0;
     var i: usize = 0;
     while (i < payload.len) : (i += 1) {
         if (payload[i] == '%' and i + 2 < payload.len) {
-            const b = std.fmt.parseInt(u8, payload[i + 1 .. i + 3], 16) catch return cx.refuse("invalid " ++ noun ++ " data URL encoding");
-            try out.append(cx.a, b);
+            _ = std.fmt.parseInt(u8, payload[i + 1 .. i + 3], 16) catch return cx.refuse("invalid " ++ noun ++ " data URL encoding");
             i += 2;
-        } else try out.append(cx.a, payload[i]);
+        }
+        if (decoded >= max) return cx.refuse(noun ++ " is empty or exceeds the encoded byte limit");
+        decoded += 1;
     }
-    if (out.items.len == 0 or out.items.len > max) return cx.refuse(noun ++ " is empty or exceeds the encoded byte limit");
-    return out.items;
+    if (decoded == 0) return cx.refuse(noun ++ " is empty or exceeds the encoded byte limit");
+    const out = try cx.a.alloc(u8, decoded);
+    var at: usize = 0;
+    i = 0;
+    while (i < payload.len) : (i += 1) {
+        if (payload[i] == '%' and i + 2 < payload.len) {
+            out[at] = std.fmt.parseInt(u8, payload[i + 1 .. i + 3], 16) catch unreachable;
+            i += 2;
+        } else out[at] = payload[i];
+        at += 1;
+    }
+    return out;
 }
 
 pub const Format = enum { png, jpeg, gif, webp, other };
@@ -161,11 +193,17 @@ pub fn sniff(bytes: []const u8) Format {
     return .other;
 }
 
-fn refusal(cx: *Cx, v: api.Vision, i: usize, each: usize, err: anyerror) errors.Refused {
-    if (v.explain) |words| if (words(err)) |w| return cx.refuse(try std.fmt.allocPrint(cx.a, "image {d}: {s}", .{ i + 1, w }));
+/// Map an image preprocessor failure into a HTTP 400/500 refusal for 0-based image `i`.
+pub fn refusalFor(cx: *Cx, explain: ?*const fn (anyerror) ?[]const u8, i: usize, each: usize, err: anyerror) errors.Refused {
+    return refusalForLimits(cx, explain, i, .{ .bytes = .{ .each = each } }, err);
+}
+
+/// Map an image preprocessor failure into a HTTP 400/500 refusal naming the active `limits`.
+pub fn refusalForLimits(cx: *Cx, explain: ?*const fn (anyerror) ?[]const u8, i: usize, limits: ImageLimits, err: anyerror) errors.Refused {
+    if (explain) |words| if (words(err)) |w| return cx.refuse(try std.fmt.allocPrint(cx.a, "image {d}: {s}", .{ i + 1, w }));
     return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        error.Oversized => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} exceeds the limits: {s} encoded, 8192 pixels a side, 16 megapixels", .{ i + 1, try megabytes(cx.a, each) })),
+        error.Oversized => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} exceeds the limits: {s} encoded, {d} pixels a side, {s}", .{ i + 1, try formatBytes(cx.a, limits.bytes.each), limits.picture.side, try @import("vision_limits_cli.zig").formatPixels(cx.a, limits.picture.pixels) })),
         error.Animated => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d}: animated and multipage images are unsupported; send a single frame", .{i + 1})),
         error.ImageTooSmall => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d}: the visual-token budget is too small for an image", .{i + 1})),
         else => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} could not be decoded; send PNG, JPEG or WebP", .{i + 1})),
@@ -174,11 +212,16 @@ fn refusal(cx: *Cx, v: api.Vision, i: usize, each: usize, err: anyerror) errors.
 
 /// The prompt with image placeholders expanded to tokens and video ones to frame groups, its images and cache ids.
 pub fn expand(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx: *Cx, messages: Value, ids: []const u32, history_len: usize) errors.Refused!?Expanded {
-    return expandWith(vision, fetch, text, cx, messages, ids, history_len, .{});
+    return expandWith(vision, fetch, text, cx, messages, ids, history_len, .{}, null);
 }
 
-/// `expand` with the request's own encoded-byte limits in place of chat's.
-pub fn expandWith(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx: *Cx, messages: Value, ids: []const u32, history_len: usize, limits: ByteLimits) errors.Refused!?Expanded {
+/// `expand` with the request's own encoded-byte limits in place of chat's, and --vision-image-cache-mib's cache.
+pub fn expandWith(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx: *Cx, messages: Value, ids: []const u32, history_len: usize, limits: ByteLimits, cache: ?@import("image_cache.zig").Use) errors.Refused!?Expanded {
+    return expandWithLimits(vision, fetch, text, cx, messages, ids, history_len, .{ .bytes = limits }, cache);
+}
+
+/// `expand` with explicit encoded-byte and decoded-pixel limits, plus --vision-image-cache-mib's cache.
+pub fn expandWithLimits(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx: *Cx, messages: Value, ids: []const u32, history_len: usize, limits: ImageLimits, cache: ?@import("image_cache.zig").Use) errors.Refused!?Expanded {
     const v = vision orelse return null;
     const ps = try parts(cx, messages, v.part_type);
     var n_images: usize = 0;
@@ -211,7 +254,9 @@ pub fn expandWith(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx:
     const prepared = try cx.a.alloc(api.PreparedImage, n_images);
     const frames = try cx.a.alloc(?api.Size, n_images);
     const clips = try cx.a.alloc(api.PreparedVideo, n_videos);
+    const effective = limits.resolvedFor(v.default_picture_limits);
     var bytes_total: usize = 0;
+    var pixels_total: u64 = 0;
     // every URL's download inside one request's seconds (images.py total_timeout_seconds, videos.py's)
     const deadline: std.Io.Timestamp = if (fetch) |f| std.Io.Clock.awake.now(f.io).addDuration(.fromSeconds(media_fetch.total_s)) else .{ .nanoseconds = 0 };
     var video_budget: videos.Budget = .{ .deadline = if (fetch) |f| std.Io.Clock.awake.now(f.io).addDuration(.fromSeconds(videos.total_s)) else .{ .nanoseconds = 0 } };
@@ -226,14 +271,23 @@ pub fn expandWith(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx:
         }
         const i = ii;
         ii += 1;
-        const bytes = try sourceBytes(cx, fetch, p.url, limits, bytes_total, deadline);
+        const bytes = try sourceBytes(cx, fetch, p.url, limits.bytes, bytes_total, deadline);
         bytes_total += bytes.len;
         switch (sniff(bytes)) { // the Python frontend's formats (images.py: JPEG, PNG, WebP)
             .png, .jpeg, .webp => {},
             .gif, .other => return cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} is not PNG, JPEG or WebP; send one of those", .{i + 1})),
         }
+        if (@import("resource_limits").enabled()) {
+            if (@import("ocr/size.zig").of(bytes)) |wh| {
+                const pixels = @as(u64, wh[0]) * wh[1];
+                if (pixels > effective.request_pixels - pixels_total) return cx.refuse(try std.fmt.allocPrint(cx.a, "the request's images exceed {s} decoded", .{try @import("vision_limits_cli.zig").formatRequestPixels(cx.a, effective.request_pixels)}));
+                pixels_total += pixels;
+            }
+        }
         const cap = if (p.low) @min(budget, low_detail_tokens) else budget;
-        prepared[i] = v.prepare(v.ctx, cx.a, bytes, cap) catch |e| return refusal(cx, v, i, limits.each, e);
+        const limit_scope = @import("sys").picture_limits.enter(@import("vision_limits_cli.zig").scopeOf(effective));
+        defer limit_scope.deinit();
+        prepared[i] = @import("image_cache.zig").prepare(cache, v, cx.a, bytes, cap) catch |e| return refusalForLimits(cx, v.explain, i, effective, e);
         if (prepared[i].tokens == 0 or prepared[i].tokens > cap) return cx.refuse("the image processor exceeded the per-image visual-token budget");
         frames[i] = prepared[i].frame;
     }
@@ -248,6 +302,11 @@ pub fn expandWith(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx:
         const before = out_ids.items.len;
         const after = close;
         close = null;
+        if (v.video) |o| if (videos.replacedMarker(o, ids, src)) { // the groups bring their own markers
+            close = after;
+            if (src < history_len) hist -= 1;
+            continue;
+        };
         if (t == v.image_token and prepared[k].pieces.len > 0) {
             try image_pieces.place(cx.a, &out_ids, &key, &imgs, t, prepared[k]);
             k += 1;
@@ -376,6 +435,28 @@ test "placeholders expand to each image's tokens, the history and cache key with
     _ = messages_mod;
 }
 
+test "a picture between the template's markers keeps them when video groups replace a video's markers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cx: Cx = .{ .a = a };
+    var dummy: u8 = 0;
+    const qwen: api.VideoOffer = .{ .prepare = fakeVideo, .video_token = 8, .group_open = 6, .group_close = 7, .video_tokens = 64, .max_videos = 2, .max_frames = 256, .groups_replace_markers = true };
+    var v: api.Vision = .{ .ctx = &dummy, .prepare = fakePrepare, .image_token = 9, .image_tokens = 64, .max_images = 4, .video = qwen };
+    const msgs = switch (try json.parseText(a,
+        \\[{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:,%FF%D8%FFab"}}, {"type": "text", "text": "x"}]}]
+    )) {
+        .ok => |m| m,
+        .err => return error.TestUnexpectedResult,
+    };
+    const on = (try expand(v, null, MarkText.text(), &cx, msgs, &[_]u32{ 1, 6, 9, 7, 2 }, 0)).?;
+    v.video.?.groups_replace_markers = false;
+    const off = (try expand(v, null, MarkText.text(), &cx, msgs, &[_]u32{ 1, 6, 9, 7, 2 }, 0)).?;
+    try std.testing.expectEqualSlices(u32, &.{ 1, 6, 9, 9, 7, 2 }, on.ids);
+    try std.testing.expectEqualSlices(u32, off.ids, on.ids);
+    try std.testing.expectEqualSlices(u32, off.cache_key, on.cache_key);
+}
+
 test "a wrapped image: the server writes the wrapper around each image's rows, in the history count too" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -475,44 +556,9 @@ test "--vision-urls: an https part's bytes come from the fetch, within what the 
 
 pub const MarkText = @import("mark_text.zig").MarkText;
 
-test "a marker the text spells stays text: only the template's markers are image tokens (#511)" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const conversation =
-        \\[{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:,ab"}}, {"type": "text", "text": "what is <|image|>?"}]},
-        \\ {"role": "tool", "content": "source: x = '<|image|>'"}]
-    ;
-    const msgs = switch (try json.parseText(a, conversation)) {
-        .ok => |m| m,
-        .err => return error.TestUnexpectedResult,
-    };
-    // the "template": one marker per image part, then each message's text
-    var rendered: std.ArrayList(u8) = .empty;
-    try rendered.appendSlice(a, "<|image|>");
-    try rendered.appendSlice(a, msgs.array[0].get("content").?.array[1].get("text").?.string);
-    try rendered.appendSlice(a, msgs.array[1].get("content").?.string);
-    const prompt_text = model_text.Rendered{ .text = rendered.items, .spans = &.{.{ 9, rendered.items.len }} };
-    var problem: []const u8 = "";
-    const ids = try prompt_text.encode(MarkText.text(), a, &problem);
-    var marks: usize = 0;
-    for (ids) |t| marks += @intFromBool(t == 9);
-    try std.testing.expectEqual(@as(usize, 1), marks);
-    // the quoted markers read as their characters, and text without one is exactly encode's
-    try std.testing.expectEqualSlices(u32, try MarkText.encode(undefined, a, "<|image|>what is ", false), ids[0..9]);
-    try std.testing.expectEqual(@as(u32, '<' + 100), ids[9]);
-    const plain_text = "no markers here";
-    try std.testing.expectEqualSlices(u32, try MarkText.encode(undefined, a, plain_text, false), try (model_text.Rendered{ .text = plain_text, .spans = &.{.{ 0, plain_text.len }} }).encode(MarkText.text(), a, &problem));
+test {
+    _ = @import("images_sniff_test.zig");
 }
-
-test "formats from their first bytes" {
-    try std.testing.expectEqual(Format.png, sniff("\x89PNG\r\n\x1a\nrest"));
-    try std.testing.expectEqual(Format.jpeg, sniff("\xff\xd8\xff\xe0"));
-    try std.testing.expectEqual(Format.gif, sniff("GIF89a..."));
-    try std.testing.expectEqual(Format.webp, sniff("RIFF\x10\x00\x00\x00WEBPVP8 "));
-    try std.testing.expectEqual(Format.other, sniff("\x00\x00\x00\x18ftypheic"));
-}
-
 fn fakeVideo(ctx: *anyopaque, a: std.mem.Allocator, src: api.VideoSource, max_tokens: u32, max_frames: u32) anyerror!api.PreparedVideo {
     _ = ctx;
     _ = max_frames;

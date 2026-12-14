@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const ks = @import("kernel_sources");
 const cfg = @import("config.zig");
 const ck = @import("../../core/checkpoint_metal.zig");
+const mv = @import("../../core/bf16_matvec.zig");
 const shards = @import("../../core/checkpoint.zig");
 const rows = @import("../../core/row_projection.zig");
 const affine_mm = @import("../../core/affine_mm.zig");
@@ -19,8 +20,8 @@ fn sampler() ?ks.nemotron.Kernel {
     return null;
 }
 
-pub const glue_names = [_][:0]const u8{ "sp_embed", "sp_embed_bf16", "sp_norm", "sp_add", "sp_add_norm", "sp_prep", "sp_gate", "sp_gelu_gu", "sp_decode_vec", "sp_merge_vec", "sp_argmax", "sp_matvec_1", "sp_matvec_2", "sp_matvec_4", "sp_matvec_8", "sp_matvec_16", "sp_matvec_32" };
-pub const Glue = enum { embed, embed_bf16, norm, add, add_norm, prep, gate, gelu_gu, decode_vec, merge_vec, argmax, matvec_1, matvec_2, matvec_4, matvec_8, matvec_16, matvec_32 };
+pub const glue_names = [_][:0]const u8{ "sp_embed", "sp_embed_bf16", "sp_norm", "sp_add", "sp_add_norm", "sp_prep", "sp_gate", "sp_gelu_gu", "sp_decode_vec", "sp_merge_vec", "sp_argmax", "sp_matvec_1", "sp_matvec_1_o2", "sp_matvec_1_o4", "sp_matvec_1_o8", "sp_matvec_2", "sp_matvec_4", "sp_matvec_8", "sp_matvec_16", "sp_matvec_32" };
+pub const Glue = enum { embed, embed_bf16, norm, add, add_norm, prep, gate, gelu_gu, decode_vec, merge_vec, argmax, matvec_1, matvec_1_o2, matvec_1_o4, matvec_1_o8, matvec_2, matvec_4, matvec_8, matvec_16, matvec_32 };
 
 pub const Model = struct {
     gpa: std.mem.Allocator,
@@ -30,6 +31,7 @@ pub const Model = struct {
     checkpoint: ck.Checkpoint,
     weights: weights.Weights,
     glue: [glue_names.len]mtl.Pipeline,
+    matvec_outputs: mv.Count,
     rows: rows.Pipelines,
     /// Prompt attention on the tensor units by layer kind (sliding, full); decode attention is glue's sp_decode_vec.
     prompt_attn: [2]mtl.Pipeline,
@@ -49,6 +51,7 @@ pub const Model = struct {
         errdefer gpa.destroy(m);
         m.gpa = gpa;
         m.config = try cfg.Config.read(gpa, io, dir);
+        m.matvec_outputs = try mv.readCount();
         m.device = try mtl.Device.init();
         errdefer m.device.deinit();
         m.queue = try m.device.queue();
@@ -57,8 +60,10 @@ pub const Model = struct {
         errdefer m.checkpoint.deinit();
         const files = try shards.shardFiles(gpa, io, dir);
         defer shards.freeShardFiles(gpa, files);
-        for (files) |path| try m.checkpoint.addFile(m.device, path, "");
+        // the stacked members stay in their files, read once into the stacks: the shards keep what is read in place
+        for (files) |path| try m.checkpoint.addFileSplit(m.device, path, "", null, weights.later);
         m.weights = try weights.load(gpa, m.device, &m.checkpoint, &m.config);
+        m.checkpoint.closeFiles();
         errdefer m.weights.deinit(gpa);
         {
             const lib = try mtl.Library.fromSource(m.device, ks.spark25_glue, .{ .language = mtl.CompileOptions.mlx().language, .math_functions = .precise });

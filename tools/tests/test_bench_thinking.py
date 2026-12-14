@@ -128,6 +128,49 @@ class ThinkingDiscovery(unittest.TestCase):
         other = {**row, "thinking_modes": ["not applicable", "off requested (unverified)"]}
         self.assertFalse(bench_thinking.comparison(row, [other])["thinking_comparable"])
 
+    def test_malformed_comparison_receipts_fail_before_requests(self):
+        invalid_fields = ({"thinking": None}, {"thinking": []},
+                          {"thinking_modes": "off"}, {"thinking_modes": ["off", 1]})
+        for module in (bench_openai, bench_concurrent):
+            row = {"prompt": module.PROMPTS[0]["name"], "temperature": 0}
+            levels = []
+            if module is bench_concurrent:
+                row["streams"] = 1
+                levels = ["--levels", "1"]
+            for fields in invalid_fields:
+                with self.subTest(client=module.__name__, fields=fields), tempfile.TemporaryDirectory() as directory:
+                    baseline = Path(directory) / "baseline.json"
+                    output = Path(directory) / "output.json"
+                    rows = [{**row, **fields}]
+                    baseline.write_text(json.dumps({"cells": rows} if levels else rows), encoding="utf-8")
+                    output.write_bytes(b"existing report")
+                    argv = [module.__name__, "http://unused", "fixture", "--tokens", "4", "--reps", "1",
+                            "--temperatures", "0", "--compare-receipt", str(baseline), "--output", str(output), *levels]
+                    stderr = io.StringIO()
+                    with patch.object(sys, "argv", argv), patch.object(module.urllib.request, "urlopen") as http:
+                        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+                            with self.assertRaises(SystemExit) as caught:
+                                module.main()
+                    self.assertEqual(caught.exception.code, 2)
+                    self.assertIn("cannot read comparison receipt", stderr.getvalue())
+                    http.assert_not_called()
+                    self.assertEqual(output.read_bytes(), b"existing report")
+
+    def test_legacy_receipts_without_thinking_fields_still_compare(self):
+        for module in (bench_openai, bench_concurrent):
+            row = {"prompt": module.PROMPTS[1]["name"], "temperature": 0}
+            baseline = [row]
+            if module is bench_concurrent:
+                row["streams"] = 1
+                baseline = {"cells": baseline}
+            with self.subTest(client=module.__name__):
+                _, report = self.run_cli(module, True, baseline=baseline)
+                rows = report if module is bench_openai else report["cells"]
+                comparisons = [entry for entry in rows if "thinking_comparable" in entry]
+                self.assertEqual(len(comparisons), 1)
+                self.assertFalse(comparisons[0]["thinking_comparable"])
+                self.assertEqual(comparisons[0]["comparison_thinking"], ["unknown"])
+
 
 if __name__ == "__main__":
     unittest.main()

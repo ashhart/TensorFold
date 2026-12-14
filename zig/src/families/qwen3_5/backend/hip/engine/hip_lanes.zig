@@ -203,6 +203,8 @@ pub const Hip = struct {
             .window_costs = h.costs.window[0..h.costs.windows],
             .shared_costs = h.costs.shared[0..h.costs.shareds],
             .mtp_step_ms = h.costs.step_ms,
+            // untimed (a TP group, or timing failed): shared rounds would draft at the widest grant, so they go plain
+            .shared_heads = h.costs.windows > 0 or h.costs.shareds > 0,
         };
     }
 
@@ -484,7 +486,10 @@ pub const Hip = struct {
             chained[n] = lane;
             n += 1;
         }
-        try head.chains(&h.e.lib, h.e.stream, m, jobs[0..n], h.e.headGraphs());
+        if (h.e.route_trace) |tr| tr.begin(n, true);
+        const tap: ?hip.ops.RouteTap = if (h.e.route_trace) |tr| tr.tap() else null;
+        try head.chainsTapped(&h.e.lib, h.e.stream, m, jobs[0..n], h.e.headGraphs(), tap);
+        if (h.e.route_trace) |tr| try tr.flush(.mtp, n, n);
         var k: usize = 0;
         for (requests) |r| {
             if (r.depth == 0) continue;
@@ -571,7 +576,10 @@ test "Qwen HIP facts price plain rounds for a copies-only engine" {
     try std.testing.expect(facts.draft_kv == null);
     h.head = &head;
     const with_head = h.facts();
-    try std.testing.expect(with_head.mtp and with_head.copy_guard);
+    try std.testing.expect(with_head.mtp and with_head.copy_guard and with_head.shared_heads);
+    h.costs = .{}; // a TP group, or timing failed: shared rounds take no head drafts
+    try std.testing.expect(h.facts().mtp and !h.facts().shared_heads);
+    h.costs.windows = 1;
     try std.testing.expectEqual(@as(@FieldType(lanes.Model, "draft_kv"), .{ .bytes = 128, .dtype = .f16, .scope = .rank }), with_head.draft_kv);
     test_engine.o.policy.mtp.drafts = 0;
     const disabled_head = h.facts();

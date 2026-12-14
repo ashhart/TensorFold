@@ -324,9 +324,9 @@ test "admitSmallConfig admits Inkling 2 Small EXL3 and refuses ModelOpt, Mini or
     small.quant = .exl3_kortexa_v1;
     try pack.admitSmallConfig(&small, &why);
 
-    var small_floor8k = small;
-    small_floor8k.text.log_floor = 8192;
-    try pack.admitSmallConfig(&small_floor8k, &why);
+    var small_floor128k = small;
+    small_floor128k.text.log_floor = 128000;
+    try pack.admitSmallConfig(&small_floor128k, &why);
 
     var mini = try config.parse(t.allocator, config_test.mini, &why);
     mini.quant = .exl3_kortexa_v1;

@@ -1,0 +1,1 @@
+Qwen3.5 on CUDA: `TF_Q35_GROUP_PROJ=1` also groups compatible NVFP4 projections in verification windows of 17-128 rows, retaining each member's tiles, scales and K slices; the default remains separate launches.

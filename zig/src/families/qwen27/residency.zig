@@ -27,9 +27,9 @@ pub fn setRunner(r: anytype, hook: ?mtl.ResidencySet.Follow) void {
 
 pub fn appendDraft(b: anytype, a: std.mem.Allocator, list: *std.ArrayList(mtl.Buffer)) !void {
     try fields.append(a, list, &b.attention);
-    if (b.attention_full) |*x| try fields.append(a, list, x);
+    if (@hasField(@TypeOf(b.*), "attention_full")) if (b.attention_full) |*x| try fields.append(a, list, x); // DFlash2
     try fields.append(a, list, &b.topk);
-    try list.appendSlice(a, b.head.owned.items);
+    if (@hasField(@TypeOf(b.*), "head")) try list.appendSlice(a, b.head.owned.items); // DSpine reads the target's
     try list.appendSlice(a, b.frame.pool.items);
     for (b.caches) |*c| try fields.append(a, list, c);
     var adapters = b.prepared.valueIterator();
@@ -43,9 +43,9 @@ pub fn appendDraft(b: anytype, a: std.mem.Allocator, list: *std.ArrayList(mtl.Bu
 
 fn draftBuffers(b: anytype, hook: mtl.ResidencySet.Follow, joining: bool) void {
     fields.apply(&b.attention, hook, joining);
-    if (b.attention_full) |*x| fields.apply(x, hook, joining);
+    if (@hasField(@TypeOf(b.*), "attention_full")) if (b.attention_full) |*x| fields.apply(x, hook, joining);
     fields.apply(&b.topk, hook, joining);
-    for (b.head.owned.items) |buffer| fields.one(buffer, hook, joining);
+    if (@hasField(@TypeOf(b.*), "head")) for (b.head.owned.items) |buffer| fields.one(buffer, hook, joining);
     for (b.caches) |*c| fields.apply(c, hook, joining);
     var adapters = b.prepared.valueIterator();
     while (adapters.next()) |adapter| prepared(adapter, hook, joining);
@@ -89,11 +89,24 @@ pub fn setDraft(b: anytype, hook: ?mtl.ResidencySet.Follow) void {
     if (hook) |f| draftBuffers(b, f, true);
 }
 
+fn backRing(b: anytype, hook: mtl.ResidencySet.Follow, joining: bool) void {
+    if (@hasField(@TypeOf(b.*), "gpu_ring")) {
+        fields.apply(&b.gpu_ring, hook, joining);
+        fields.apply(&b.gpu_ring.draw_ops, hook, joining);
+        fields.apply(&b.gpu_ring.flights, hook, joining);
+    }
+}
 pub fn setBack(b: anytype, hook: ?mtl.ResidencySet.Follow) void {
-    if (b.residency) |old| fields.apply(b, old, false);
+    if (b.residency) |old| {
+        fields.apply(b, old, false);
+        backRing(b, old, false);
+    }
     for (b.contexts) |context| if (context) |x| x.setResident(hook);
     b.residency = hook;
-    if (hook) |f| fields.apply(b, f, true);
+    if (hook) |f| {
+        fields.apply(b, f, true);
+        backRing(b, f, true);
+    }
 }
 
 const share_owner = @import("ane_mlp.zig");
@@ -134,6 +147,18 @@ pub fn mtpBuffers(m: anytype, hook: mtl.ResidencySet.Follow, joining: bool) void
     fields.apply(&m.scratch, hook, joining);
 }
 
+const Any = @import("drafter.zig").Any;
+
+/// The drafter's lazy buffers (frame pool, prepared and tiled weights) follow the set: DFlash2's backend or DSpine.
+fn setDrafter(model: anytype, hook: ?mtl.ResidencySet.Follow) void {
+    if (dflashOf(model)) |m| m.backend.setResident(hook) else if (@TypeOf(model) == Any) model.dspine.setResident(hook);
+}
+
+/// A host's drafter as DFlash2's model (null: DSpine), whether the host holds the drafter union or the model.
+fn dflashOf(model: anytype) @TypeOf(if (@TypeOf(model) == Any) model.dflash() else @as(?@TypeOf(model), model)) {
+    return if (@TypeOf(model) == Any) model.dflash() else model;
+}
+
 pub fn hold(h: anytype, io: std.Io) !void {
     var list: std.ArrayList(mtl.Buffer) = .empty;
     defer list.deinit(h.gpa);
@@ -147,15 +172,23 @@ pub fn hold(h: anytype, io: std.Io) !void {
     var projections = h.model.kernels.lanes.valueIterator();
     while (projections.next()) |projection| try fields.append(h.gpa, &list, projection);
     if (h.model.kernels.sn) |*sn| try sn.appendBuffers(h.gpa, &list);
+    if (comptime @hasDecl(@import("core"), "exl3_projection")) {
+        if (h.model.kernels.exl3) |*ex| try ex.appendBuffers(h.gpa, &list);
+    }
     try appendRunner(&h.runner, h.gpa, &list);
     try fields.append(h.gpa, &list, h.back);
+    if (@hasField(@TypeOf(h.back.*), "gpu_ring")) {
+        try fields.append(h.gpa, &list, &h.back.gpu_ring);
+        try fields.append(h.gpa, &list, &h.back.gpu_ring.draw_ops);
+        try fields.append(h.gpa, &list, &h.back.gpu_ring.flights);
+    }
     for (h.back.contexts) |c| if (c) |x| try x.buffers(&list, h.gpa);
     if (h.disk_stage) |b| try list.append(h.gpa, b);
-    if (h.draft) |d| {
-        for (d.model.checkpoint.shards.items) |s| try list.append(h.gpa, s.buffer);
-        try list.append(h.gpa, d.model.pending);
-        try appendDraft(&d.model.backend, h.gpa, &list);
-    }
+    if (h.draft) |d| if (dflashOf(d.model)) |m| {
+        for (m.checkpoint.shards.items) |s| try list.append(h.gpa, s.buffer);
+        try list.append(h.gpa, m.pending);
+        try appendDraft(&m.backend, h.gpa, &list);
+    } else if (@TypeOf(d.model) == Any) try d.model.dspine.buffers(&list, h.gpa);
     if (@hasField(@TypeOf(h.*), "mtp")) if (h.mtp) |m| try appendMtp(m, h.gpa, &list);
     if (@hasField(@TypeOf(h.*), "sn_mtp")) if (h.sn_mtp) |m| try m.appendBuffers(h.gpa, &list);
     if (h.back.vision) |v| {
@@ -167,7 +200,7 @@ pub fn hold(h: anytype, io: std.Io) !void {
         h.model.kernels.setResident(r.follow());
         h.runner.setResident(r.follow());
         setBack(h.back, r.follow());
-        if (h.draft) |d| d.model.backend.setResident(r.follow());
+        if (h.draft) |d| setDrafter(d.model, r.follow());
         if (@hasField(@TypeOf(h.*), "mtp")) if (h.mtp) |m| mtpBuffers(m, r.follow(), true);
         if (@hasField(@TypeOf(h.*), "sn_mtp")) if (h.sn_mtp) |m| m.setResident(r.follow());
     }
@@ -178,7 +211,7 @@ pub fn drop(h: anytype) void {
     h.model.kernels.setResident(null);
     h.runner.setResident(null);
     setBack(h.back, null);
-    if (h.draft) |d| d.model.backend.setResident(null);
+    if (h.draft) |d| setDrafter(d.model, null);
     if (h.resident) |*r| if (@hasField(@TypeOf(h.*), "mtp")) if (h.mtp) |m| mtpBuffers(m, r.follow(), false);
     if (@hasField(@TypeOf(h.*), "sn_mtp")) if (h.sn_mtp) |m| m.setResident(null);
     if (h.resident) |*r| r.deinit();

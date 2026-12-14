@@ -133,11 +133,11 @@ pub const Dense = struct {
 
     /// The first job's weights as fp32 rows (outs x ins) into `out`, as the kernels decode them.
     pub fn decode(k: *const Dense, s: Stream, weights: u64, jobs: u64, outs: u32, ins: u32, out: u64) !void {
-        if (ins % 128 != 0 or outs == 0) return error.InvalidExlr8Jobs;
+        if (ins == 0 or outs == 0) return error.InvalidExlr8Jobs;
         var args: launch_.Args = .{};
         args.add(weights);
         args.add(jobs);
         args.add(out);
-        try launch_.launch(k.decode_fn, .{ .grid = .{ .x = ins / 128, .y = outs, .z = 1 }, .block = .{ .x = 32 } }, s, &args);
+        try launch_.launch(k.decode_fn, .{ .grid = .{ .x = (ins + 127) / 128, .y = outs, .z = 1 }, .block = .{ .x = 32 } }, s, &args);
     }
 };

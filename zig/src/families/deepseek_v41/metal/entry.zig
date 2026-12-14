@@ -11,7 +11,7 @@ const Allocator = std.mem.Allocator;
 pub const backends: []const []const u8 = &.{"metal"};
 /// This family submits through Metal 4 (where the Mac has it): the server compiles the wrapper's Metal 4 path in.
 pub const metal4 = true;
-pub const families: []const api.Family = &.{.{ .model_type = "deepseek_v41", .formats = &.{"fp8"}, .raw_text = false }};
+pub const families: []const api.Family = &.{.{ .model_type = "deepseek_v41", .formats = &.{ "fp8", "exl3" }, .raw_text = false }};
 
 pub fn chip(_: Allocator) ?[]const u8 {
     return null;
@@ -35,27 +35,38 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         };
         return null;
     };
+    const stage_link = try env.path("TF_DSV41_STAGE_LINK", env.Process.get(.{}, "TF_DSV41_STAGE_LINK"));
     const opts: pkg.boot.Options = .{
-        .slots = @max(1, @min(o.lanes, 16)),
+        .slots = if (stage_link != null) 1 else @max(1, @min(o.lanes, 16)),
         .context = if (o.context) |c| @intCast(@max(c, 1)) else null,
         .drafts = o.drafts,
-        .cache_bytes = if (o.prompt_cache_gib) |g| @intFromFloat(@max(g, 0) * (1 << 30)) else 4 << 30,
-        .vision = o.vision != null,
+        .cache_bytes = if (stage_link != null) 0 else if (o.prompt_cache_gib) |g| @intFromFloat(@max(g, 0) * (1 << 30)) else 4 << 30,
+        .vision = stage_link == null and o.vision != null,
         .image_tokens = if (o.vision) |v| v.image_tokens else 4096,
         .max_images = if (o.vision) |v| v.max_images else 4,
         .small = try env.read(bool, "TF_DSV41_SMALL", false),
-        .steps = steps,
+        .steps = if (stage_link != null) false else steps,
         .decode_share = o.decode_share,
         .round_prof = try env.read(bool, "TF_DSV41_ROUND_PROF", false),
-        .pool_tokens = try env.read(?u64, "TF_DSV41_POOL_TOKENS", null),
+        .pool_tokens = if (stage_link != null) null else try env.read(?u64, "TF_DSV41_POOL_TOKENS", null),
+        .stage_link = stage_link,
     };
-    const m = pkg.boot.Boot.open(gpa, io, o.dir, opts) catch |e| {
+    var bound = if (o.remote_prefill.on()) try @import("core").checkpoint_identity.Bound.stamp(gpa, io, o.dir) else null;
+    defer if (bound) |*bn| bn.deinit();
+    var bound_opts = opts;
+    if (bound) |*bn| bound_opts.bound = bn;
+    const m = pkg.boot.Boot.open(gpa, io, o.dir, bound_opts) catch |e| {
         problem.* = try std.fmt.allocPrint(a, "the DeepSeek-V4.1 Metal engine cannot load {s} ({s})", .{ o.dir, @errorName(e) });
         return null;
     };
     const s = serve_lanes.Served.open(gpa, io, m.model(), o.dir, o.context) catch |e| {
         m.model().close(m);
         problem.* = try std.fmt.allocPrint(a, "the DeepSeek-V4.1 Metal engine cannot start its lanes ({s})", .{@errorName(e)});
+        return null;
+    };
+    if (bound) |*bn| bn.referenced() catch |e| {
+        serve_lanes.Served.close(s);
+        problem.* = try std.fmt.allocPrint(a, "the DeepSeek-V4.1 Metal engine cannot attach {s} ({s})", .{ o.dir, @errorName(e) });
         return null;
     };
     return .{ .engine = s.engine(), .close = serve_lanes.Served.close, .ctx = s, .halt = serve_lanes.Served.halt };

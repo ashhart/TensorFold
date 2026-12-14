@@ -135,8 +135,8 @@ pub fn call(r: *Run, role: []const u8, v: *Variant, ins: []const Buf, outs: []co
 fn same(r: *Run, recorded: mtl.Pipeline, two: mtl.Pipeline) !bool {
     const rows = 4;
     const cap = 512;
-    const h = 24;
-    const d = 256;
+    const h = r.shape.heads;
+    const d = r.shape.head_dim;
     const p = 16;
     var prng = std.Random.DefaultPrng.init(0x7e59);
     const rnd = prng.random();
@@ -148,7 +148,7 @@ fn same(r: *Run, recorded: mtl.Pipeline, two: mtl.Pipeline) !bool {
     };
     const ints = try r.buffer((4 + 2 + rows * cap + 2 * rows) * 4);
     const iv = ints.slice(i32, 4 + 2 + rows * cap + 2 * rows);
-    @memcpy(iv[0..6], &[_]i32{ 1, 2, cap, d, rows, cap });
+    @memcpy(iv[0..6], &[_]i32{ 1, 2, cap, @intCast(d), rows, cap });
     const ids = iv[6 .. 6 + rows * cap];
     for (ids, 0..) |*v, i| v.* = @intCast((i * 197 + 31) % cap);
     @memcpy(iv[6 + rows * cap ..][0 .. 2 * rows], &[_]i32{ 300, 301, 200, 303, 0, 1, 0, 1 });

@@ -50,6 +50,10 @@ pub const Metal = struct {
         errdefer gpa.destroy(out);
         out.* = .{ .gpa = gpa, .model = model, .options = options, .fast = try fastPath(), .scratch = try st.Scratch.init(gpa, model.device, @max(options.chunk, st.batch_rows), options.capacity) };
         errdefer out.scratch.deinit();
+        // The share's fp16 columns change logit bits; the lane check runs the GPU pipeline, then the share reattaches.
+        const share = model.ane;
+        model.ane = null;
+        defer model.ane = share;
         @import("qualify.zig").check(model, &out.scratch) catch |err| switch (err) {
             error.QwenCacheLengthMismatch, error.QwenRecurrenceMismatch, error.QwenAttentionCacheMismatch, error.QwenWindowLogitsMismatch, error.QwenCommittedLogitsMismatch => {
                 std.log.warn("Qwen wider lanes failed the local exactness check ({s}); keeping one-row lane rounds", .{@errorName(err)});
@@ -122,7 +126,7 @@ pub const Metal = struct {
         const self = cast(ptr);
         const cache = try self.opening(stream);
         errdefer self.drop(stream);
-        try prefill.run(cache, stream, self.options.chunk, self, promptChunk);
+        try prefill.run(cache, stream, self.options.chunk, self, promptChunk, snapshot);
     }
 
     /// The prompt checked, a lane admitted (paged) and the stream's cache made: what a pass runs on.
@@ -145,7 +149,7 @@ pub const Metal = struct {
         if (!self.fills.contains(stream)) {
             const cache = try self.opening(stream);
             errdefer self.drop(stream);
-            const at = prefill.open(cache, stream);
+            const at = prefill.open(cache, stream, snapshot);
             if (stream.reuse_failed) try lanes.memory_restore.refuseFallback(stream); // never a placeholder row as text
             try self.fills.put(self.gpa, stream, at);
         }

@@ -116,7 +116,8 @@ test "Inkling disk parts cover the complete compact snapshot" {
     var precisions: [24]@import("plan.zig").Precision = @splat(.nvfp4);
     w.p = try @import("plan.zig").build(&w.c.text, &precisions);
     var owner: Owner = undefined;
-    owner.model = .{ .gpa = a, .d = @ptrFromInt(0x1000), .w = &w, .context = 8192, .layout = try @import("loop.zig").CacheLayout.init(&w.c.text, &w.p) };
+    owner.model = .{ .gpa = a, .d = @ptrFromInt(0x1000), .w = &w, .context = 8192, .layout = undefined };
+    owner.model.layout = try @import("loop.zig").CacheLayout.init(&w.c.text, &w.p, @intCast(owner.model.context));
     var list: std.ArrayList(struct { bytes: u64, row: u32 = 0 }) = .empty;
     defer list.deinit(a);
     try V.parts(&owner, 4096, &list, a);
@@ -139,9 +140,10 @@ test "Inkling disk wholeness rejects wrong geometry and truncated storage" {
     var precisions: [24]@import("plan.zig").Precision = @splat(.nvfp4);
     w.p = try @import("plan.zig").build(&w.c.text, &precisions);
     var owner: Owner = undefined;
-    owner.model = .{ .gpa = a, .d = @ptrFromInt(0x1000), .w = &w, .context = 8192, .layout = try @import("loop.zig").CacheLayout.init(&w.c.text, &w.p) };
+    owner.model = .{ .gpa = a, .d = @ptrFromInt(0x1000), .w = &w, .context = 8192, .layout = undefined };
+    owner.model.layout = try @import("loop.zig").CacheLayout.init(&w.c.text, &w.p, @intCast(owner.model.context));
     const bytes = owner.model.snapshotBytes(4096);
-    var st: engine.Model.Saved = .{ .at = 4096, .visits = w.p.n_visits, .passes = w.c.text.loop.?.passes, .hidden = w.c.text.hidden, .buf = .{ .ptr = 0, .len = bytes } };
+    var st: engine.Model.Saved = .{ .at = 4096, .visits = w.p.n_visits, .passes = w.c.text.loop.?.passes, .hidden = w.c.text.hidden, .buf = .{ .d = owner.model.d, .ptr = 0, .len = bytes } };
     try std.testing.expect(V.whole(&owner, &st));
     st.visits += 1;
     try std.testing.expect(!V.whole(&owner, &st));

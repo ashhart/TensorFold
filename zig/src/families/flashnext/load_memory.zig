@@ -1,5 +1,6 @@
 //! The preflight floor is checked before checkpoint buffers or shaders are made.
 const std = @import("std");
+pub const shape = @import("shape.zig");
 pub const prompt = @import("prompt_memory.zig");
 pub const weights_plan = @import("load_weights.zig");
 pub const tfq3_files = @import("tfq3_files.zig");
@@ -34,26 +35,37 @@ pub fn plan(weights: u64, capacity: usize) !Plan {
 }
 
 pub fn planFor(weights: u64, capacity: usize, second_prompt: bool) !Plan {
-    if (capacity < prompt.PMAX or capacity > window.maximum or capacity % 4 != 0) return error.ContextTooLong;
+    return planForShape(shape.flashnext_125b, true, weights, capacity, second_prompt);
+}
+
+pub fn planForShape(s: shape.Shape, has_mtp: bool, weights: u64, capacity: usize, second_prompt: bool) !Plan {
+    if (capacity < prompt.PMAX or capacity > s.maxContext() or capacity % 4 != 0) return error.ContextTooLong;
     const cap: u64 = capacity;
     const planes: u64 = 1 + @as(u64, @intFromBool(second_prompt));
-    const so = 48 * 128 * 128 * 4;
+    const attn_layers: u64 = s.attentionLayerCount(has_mtp);
+    const lin_layers: u64 = s.linearLayers();
+    const kv_per_tok: u64 = s.kvLayerBytesPerToken() + s.pooledBytesPerBlock() / 4;
+    const state_row: u64 = s.csRowBytes() + s.soRowBytes();
     return .{
         .weights = weights,
-        .prompts = planes * prompt.bytes(),
-        .attention = 13 * cap * (2304 + 64),
-        .states = 36 * (1 + 16 + 4) * (prompt.CS_ROW + so),
-        .selectors = planes * selector(prompt.PMAX, cap) + selector(16, cap) + 2 * (16 * cap + 16 * 2051 * 4 + 4096),
+        .prompts = planes * prompt.bytesFor(s),
+        .attention = attn_layers * cap * kv_per_tok,
+        .states = lin_layers * (1 + 16 + 4) * state_row,
+        .selectors = planes * selectorFor(attn_layers, prompt.PMAX, cap) + selectorFor(attn_layers, 16, cap) + 2 * (16 * cap + 16 * 2051 * 4 + 4096),
     };
 }
 
-fn selector(rows: u64, cap: u64) u64 {
+fn selectorFor(attn_layers: u64, rows: u64, cap: u64) u64 {
     const scores = @min(rows * (cap / 4), @max(@as(u64, prompt.PMAX) * (window.trained / 4), 16 * (cap / 4))) * 4;
-    return scores + rows * 2051 * 4 + 4 * @max(rows * 4, 64) + 13 * 256 + 5 * 64;
+    return scores + rows * 2051 * 4 + 4 * @max(rows * 4, 64) + attn_layers * 256 + 5 * 64;
 }
 
 pub fn minimum(weights: u64, capacity: usize) !u64 {
     return (try plan(weights, capacity)).total();
+}
+
+pub fn minimumForShape(s: shape.Shape, has_mtp: bool, weights: u64, capacity: usize) !u64 {
+    return (try planForShape(s, has_mtp, weights, capacity, true)).total();
 }
 
 pub fn admit(device: anytype, weights: u64, capacity: usize) !void {
@@ -96,13 +108,21 @@ pub fn budget(weights: u64, capacity: usize, inventory: weights_plan.Inventory, 
     return budgetLive(weights, capacity, inventory, extra, 0);
 }
 
+pub fn budgetForShape(s: shape.Shape, has_mtp: bool, weights: u64, capacity: usize, inventory: weights_plan.Inventory, extra: u64) !Budget {
+    return budgetLiveForShape(s, has_mtp, weights, capacity, inventory, extra, 0, true);
+}
+
 pub fn budgetLive(source_files: u64, capacity: usize, inventory: weights_plan.Inventory, extra: u64, existing: u64) !Budget {
     return budgetLiveFor(source_files, capacity, inventory, extra, existing, true);
 }
 
 pub fn budgetLiveFor(source_files: u64, capacity: usize, inventory: weights_plan.Inventory, extra: u64, existing: u64, second_prompt: bool) !Budget {
+    return budgetLiveForShape(shape.flashnext_125b, true, source_files, capacity, inventory, extra, existing, second_prompt);
+}
+
+pub fn budgetLiveForShape(s: shape.Shape, has_mtp: bool, source_files: u64, capacity: usize, inventory: weights_plan.Inventory, extra: u64, existing: u64, second_prompt: bool) !Budget {
     _ = source_files; // source file padding and transformed source payloads are not resident decode weights
-    const fixed = try std.math.add(u64, try (try planFor(inventory.raw, capacity, second_prompt)).total(), extra);
+    const fixed = try std.math.add(u64, try (try planForShape(s, has_mtp, inventory.raw, capacity, second_prompt)).total(), extra);
     return .{
         .steady = try std.math.add(u64, fixed, try inventory.resident()),
         .building = try std.math.add(u64, try std.math.add(u64, margin, existing), try inventory.building()),
@@ -286,4 +306,16 @@ test "Flash Next memory: smaller capacities and one prompt plane charge their ac
     const b = try budgetLiveFor(0, 65568, inventory, 0, 0, true);
     try std.testing.expectEqual((try twin.total()) - (try small.total()), b.steady - a.steady);
     try std.testing.expectEqual(a.building, b.building);
+}
+
+test "Flash Next memory: 125B shape pricing matches legacy constants byte for byte and 35B scales down" {
+    try std.testing.expectEqual(@as(u64, 4_400_765_252), prompt.bytesFor(shape.flashnext_125b));
+    try std.testing.expectEqual(prompt.bytes(), prompt.bytesFor(shape.flashnext_125b));
+    try std.testing.expectEqual(@as(u64, 3_186_527_556), prompt.bytesFor(shape.qwen4_35b));
+    try std.testing.expectEqual(@as(u64, 25_886_113_992), try minimumForShape(shape.flashnext_125b, true, 0, trained));
+    try std.testing.expectEqual(try minimum(0, trained), try minimumForShape(shape.flashnext_125b, true, 0, trained));
+    try std.testing.expectEqual(@as(u64, 20_522_917_832), try minimumForShape(shape.qwen4_35b, false, 0, trained));
+    try std.testing.expectEqual(@as(u64, 21_143_675_592), try minimumForShape(shape.qwen4_35b, true, 0, trained));
+    try std.testing.expectEqual(@as(u64, 39_183_376_328), try minimumForShape(shape.qwen4_35b, false, 0, shape.qwen4_35b.trained));
+    try std.testing.expectError(error.ContextTooLong, minimumForShape(shape.qwen4_35b, false, 0, shape.qwen4_35b.maxContext() + 4));
 }

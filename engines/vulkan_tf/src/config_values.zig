@@ -52,14 +52,16 @@ pub fn parseRopeScaling(
     };
 }
 
-pub fn getUsize(obj: std.json.ObjectMap, key: []const u8) usize {
-    return @intCast(obj.get(key).?.integer);
+pub fn getUsize(obj: std.json.ObjectMap, key: []const u8) error{InvalidConfig}!usize {
+    const v = obj.get(key) orelse return error.InvalidConfig;
+    if (v != .integer) return error.InvalidConfig;
+    return std.math.cast(usize, v.integer) orelse error.InvalidConfig;
 }
 
 pub fn getUsizeOr(obj: std.json.ObjectMap, key: []const u8, fallback: usize) usize {
     const v = obj.get(key) orelse return fallback;
-    if (v == .null) return fallback;
-    return @intCast(v.integer);
+    if (v != .integer) return fallback;
+    return std.math.cast(usize, v.integer) orelse fallback;
 }
 
 pub fn asF64(v: std.json.Value) f64 {

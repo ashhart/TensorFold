@@ -87,6 +87,7 @@ test "residency owner Gemma4: real host inventory and later stream constructors 
         projection.sums_buffer = sums;
         try model.projections.list.append(a, .{ .x = undefined, .p = projection });
         model.vision = null;
+        model.exlr8 = null;
         const backend = try gemma_backend.Metal.init(a, std.testing.io, &model, .{ .capacity = 32 });
         defer backend.deinit();
         var host: GemmaHost = .{ .gpa = a, .io = std.testing.io, .model = &model, .metal = backend };
@@ -116,6 +117,7 @@ test "residency owner Gemma4: both real drafter lane constructors pair joins and
             var model: GemmaModel = undefined;
             model.device = device;
             model.config.geo.hidden = 8;
+            model.exlr8 = null;
             var draft: D = undefined;
             draft.gpa = a;
             draft.target = &model;

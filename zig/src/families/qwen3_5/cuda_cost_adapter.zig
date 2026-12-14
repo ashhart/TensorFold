@@ -12,7 +12,7 @@ pub const Kind = enum { dflash, mtp };
 pub fn identify(l: anytype, dir: []const u8, kind: Kind) void {
     const started = profile.now(l.io);
     l.cost_kind = kind;
-    l.cost_identity = file_identity.checkpoint(l.gpa, l.io, dir) catch null;
+    l.cost_identity = file_identity.checkpointVariant(l.gpa, l.io, dir, l.e.g.exlr8_variant) catch null;
     l.startup.load += profile.elapsed(l.io, started);
 }
 
@@ -24,7 +24,7 @@ pub fn identity(l: anytype, d: anytype, reserved: ?*E.Cache) !costs.Keys {
     const gpu = try ctx.name(&name);
     var driver: [64]u8 = undefined;
     const release = try std.fmt.bufPrint(&driver, "sm{d}/sms{d}/driver{d}", .{ try ctx.capability(), try ctx.attribute(.multiprocessor_count), try ctx.d.version() });
-    const target = try file_identity.checkpoint(l.gpa, l.io, l.e.dir);
+    const target = try file_identity.checkpointVariant(l.gpa, l.io, l.e.dir, l.e.g.exlr8_variant);
     const g = l.e.g;
     const geometry = try std.json.Stringify.valueAlloc(l.gpa, .{ .pocket = g.pocket, .hidden = g.hidden, .intermediate = g.intermediate, .layers = g.layers, .vocab = g.vocab, .k_heads = g.k_heads, .v_heads = g.v_heads, .q_heads = g.q_heads, .kv_heads = g.kv_heads, .eps = g.eps, .tied = g.tied, .context = g.context, .linear = g.linear[0..g.layers], .bits = .{ .embed = g.bits.embed, .head = g.bits.head, .proj = g.bits.proj[0..g.layers] }, .experts = g.experts, .top_k = g.top_k, .expert_bits = g.expert_bits }, .{});
     defer l.gpa.free(geometry);

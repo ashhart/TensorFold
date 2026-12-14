@@ -13,6 +13,7 @@ import Bench from './screens/Bench'
 import Chat from './screens/Chat'
 import Fleet from './screens/Fleet'
 import Monitor from './screens/Monitor'
+import Myelin from './screens/Myelin'
 import SettingsScreen from './screens/Settings'
 
 export { ROUTES, type Route } from './navigation'
@@ -23,7 +24,11 @@ const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.tagName
 export default function App() {
   const [route, setRoute] = useState<Route>(readRoute)
   const fleetBack = useRef(['models', 'teach', 'connect'].includes(route) ? location.hash : '#models')
-  const closeFleet = useCallback(() => { location.hash = fleetBack.current }, [])
+  const returnFocus = useRef<HTMLElement | null>(null)
+  const closeFleet = useCallback((opener: HTMLElement | null) => {
+    returnFocus.current = opener
+    location.hash = fleetBack.current
+  }, [])
   const [machine, setMachine] = useState<Machine | null>(null)
   const [engine, setEngine] = useState<EngineInfo | null>(null)
   const [settings, setSettings] = useState<Settings | null>(null)
@@ -52,11 +57,16 @@ export default function App() {
   }, [])
   // each screen names the tab, and a screen reader is taken to the new screen's content, not left in the menu
   const mainRef = useRef<HTMLElement>(null)
-  const firstRoute = useRef(true)
+  const previousRoute = useRef(route)
   useEffect(() => {
     document.title = `${TITLES[route]} · TensorFold Web`
-    if (firstRoute.current) { firstRoute.current = false; return }
-    mainRef.current?.focus({ preventScroll: true })
+    const previous = previousRoute.current
+    previousRoute.current = route
+    if (previous === route || route === 'fleet') return
+    const opener = returnFocus.current
+    returnFocus.current = null
+    if (opener?.isConnected && opener !== document.body) opener.focus()
+    else mainRef.current?.focus({ preventScroll: true })
   }, [route])
   // a refused token is not "the server is not answering": the banner below says what to do
   const explain = useCallback((what: string) => (e: unknown) => { if (!(e instanceof ApiError && e.status === 401)) setError(`${what}: ${e}`) }, [])
@@ -159,6 +169,7 @@ export default function App() {
         <ErrorBoundary name={TITLES[route]}>
           {['models', 'teach', 'connect', 'fleet'].includes(route) && <ModelWorkspace {...ctx} />}
           {route === 'monitor' && <Monitor {...ctx} />}
+          {route === 'myelin' && <Myelin {...ctx} />}
 
           <div hidden={route !== 'chat'}><ErrorBoundary name="Chat"><Chat {...ctx} /></ErrorBoundary></div>
           {route === 'bench' && <Bench {...ctx} />}

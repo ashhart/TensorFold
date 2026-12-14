@@ -53,7 +53,7 @@ pub const Metal = struct {
         errdefer gpa.destroy(out);
         var scratch = try st.Scratch.init(model.device, &model.config, st.batch_rows);
         errdefer scratch.deinit();
-        var prompt = try st.Scratch.init(model.device, &model.config, st.prompt_rows);
+        var prompt = try st.Scratch.init(model.device, &model.config, st.promptRows(&model.config));
         errdefer prompt.deinit();
         const tokens = try model.device.buffer(ring * 4, mtl.ResourceOptions.shared);
         errdefer tokens.deinit();
@@ -177,9 +177,9 @@ pub const Metal = struct {
         const base = cache.len;
         var at: usize = 0;
         while (at < ids.len) {
-            var end = @min(ids.len, at + st.prompt_rows);
+            var end = @min(ids.len, at + st.promptRows(&self.model.config));
             if (stream) |sm| {
-                if (sm.isCancelled()) return error.Cancelled;
+                try checkCancelled(sm, cache.len);
                 for (sm.chunks) |x| if (x > base + at and x < base + end) {
                     end = x - base;
                 };
@@ -261,11 +261,12 @@ pub const Metal = struct {
 
     /// A prompt chunk and a decode window once: the first request skips the GPU's first touch.
     pub fn warm(self: *Metal) !void {
-        var cache = try st.Cache.init(self.model.device, &self.model.config, st.prompt_rows + st.window_rows);
+        const chunk = st.promptRows(&self.model.config);
+        var cache = try st.Cache.init(self.model.device, &self.model.config, chunk + st.window_rows);
         defer cache.deinit();
         var ids: [st.prompt_rows]u32 = undefined;
         for (&ids, 0..) |*t, i| t.* = @intCast((1000 + i * 37) % self.model.config.vocab);
-        try self.feed(&cache, &ids, null);
+        try self.feed(&cache, ids[0..chunk], null);
         try fwd.run(self.model, &self.scratch, &cache, ids[0..st.window_rows], .{ .all = true });
     }
 
@@ -442,4 +443,40 @@ fn argmax(l: []const u16) usize {
         best = i;
     };
     return best;
+}
+
+fn checkCancelled(s: *lanes.Stream, at: usize) error{Cancelled}!void {
+    if (!s.isCancelled()) return;
+    s.keepInterruptedPrefill(@intCast(at));
+    return error.Cancelled;
+}
+
+test "llama prefill: cancellation keeps a restored pass's last completed chunk" {
+    const Observer = struct {
+        cancelled: bool = false,
+        marked: usize = 0,
+        interrupted: ?u32 = null,
+        fn cancel(ptr: *anyopaque) bool {
+            return @as(*@This(), @ptrCast(@alignCast(ptr))).cancelled;
+        }
+        fn mark(ptr: *anyopaque, _: *lanes.Stream, _: u32) void {
+            @as(*@This(), @ptrCast(@alignCast(ptr))).marked += 1;
+        }
+        fn interrupt(ptr: *anyopaque, _: *lanes.Stream, at: u32) void {
+            @as(*@This(), @ptrCast(@alignCast(ptr))).interrupted = at;
+        }
+    };
+    var observer: Observer = .{};
+    const ids: [2 * st.prompt_rows + 17]u32 = @splat(3);
+    var stream = try lanes.Stream.init(std.testing.allocator, .{ .id = "cancel", .prompt = &ids, .max_new = 4, .drafts = false, .cancel_check = .{ .ptr = &observer, .check = Observer.cancel }, .reuse = .{ .hook = .{ .ptr = &observer, .at = Observer.mark, .interrupted = Observer.interrupt } } });
+    defer stream.deinit(std.testing.allocator);
+    stream.cached = 64;
+    const at = 64 + st.prompt_rows;
+    try checkCancelled(&stream, at);
+    try std.testing.expectEqual(@as(usize, 0), observer.marked);
+    try std.testing.expectEqual(@as(?u32, null), observer.interrupted);
+    observer.cancelled = true;
+    try std.testing.expectError(error.Cancelled, checkCancelled(&stream, at));
+    try std.testing.expectEqual(@as(usize, 0), observer.marked);
+    try std.testing.expectEqual(@as(?u32, @intCast(at)), observer.interrupted);
 }

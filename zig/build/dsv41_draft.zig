@@ -13,12 +13,15 @@ pub fn addImportsAt(b: *std.Build, m: *std.Build.Module, target: std.Build.Resol
     m.addImport("json", json);
     m.addImport("tokenizer", tokenizer);
     m.addImport("dsv41_serve", serve);
+    m.addImport("sessions", if (m.import_table.get("kv")) |kv| kv.import_table.get("sessions").? else @import("sessions.zig").module(b, target, optimize));
     m.addImport("engine_api", b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} }));
 }
 pub fn steps(b: *std.Build) void {
+    const diagnostics = @import("dsv41_cuda.zig").module(b, b.graph.host, "layer_hash_test.zig", false);
+    b.step("test-dsv41-layer-hash-host", "DeepSeek per-layer hash receipts and off-path checks without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = diagnostics })).step);
     const source = @import("dsv41_cuda.zig").module(b, b.graph.host, "serve_engine.zig", false);
     b.step("test-dsv41-serve-host", "Tokenizer, encoder goldens and serving contracts without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = source.import_table.get("dsv41_serve").? })).step);
-    b.step("test-draft-dsv41-host", "DeepSeek draft source metadata without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = source, .filters = &.{"draft sources:"} })).step);
+    b.step("test-draft-dsv41-host", "DeepSeek draft source and host capability metadata without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = source, .filters = &.{ "draft sources:", "host info:" } })).step);
     const verdicts = @import("dsv41_cuda.zig").module(b, b.graph.host, "sched_verdict_test.zig", false);
     b.step("test-dsv41-wait-reasons-host", "DeepSeek planner verdicts reach the load ledger as their wait reasons, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = verdicts })).step);
     inline for (.{ false, true }) |cross| {
@@ -35,7 +38,17 @@ pub fn steps(b: *std.Build) void {
             const sampler = b.addExecutable(.{ .name = "tf-dsv41-samp", .root_module = @import("dsv41_cuda.zig").module(b, target, "sampling_check.zig", true) });
             _ = sampler.getEmittedBin();
             b.step("compile-dsv41-sampler", "Emit the actual Linux sampler check, never execute").dependOn(&sampler.step);
-        } else b.step("test-dsv41-device-host", "Host checks of actual row and device plans, no device work").dependOn(&b.addRunArtifact(tests).step);
+        } else {
+            b.step("test-dsv41-device-host", "Host checks of actual row and device plans, no device work").dependOn(&b.addRunArtifact(tests).step);
+            const selected = b.addTest(.{ .root_module = root, .filters = &.{ "layer hash:", "Draft state:", "row mode:", "session protocol:", "restore identity:" } });
+            b.step("test-dsv41-diagnostic-integration-host", "DeepSeek trace, row and session integration without the full AOT enumeration").dependOn(&b.addRunArtifact(selected).step);
+            const stall = b.addTest(.{ .root_module = root, .filters = &.{ "token recorder:", "round progress:", "snapshot stall:", "KV union stall:" } });
+            b.step("test-dsv41-stall-host", "DeepSeek stall progress, recorder forwarding and refusal ownership without devices").dependOn(&b.addRunArtifact(stall).step);
+            const snapshots = b.addTest(.{ .root_module = root, .filters = &.{ "Snapshot state: blob allocation", "Snapshot state: parking peak" } });
+            b.step("test-rows-dsv41-snapshot-host", "Borrowed snapshot blobs preserve bytes and descriptors across allocation failures").dependOn(&b.addRunArtifact(snapshots).step);
+            const startup = b.addTest(.{ .root_module = root, .filters = &.{"DeepSeek strict env:"} });
+            b.step("test-dsv41-startup-env-host", "Actual DeepSeek startup environment checks before resources").dependOn(&b.addRunArtifact(startup).step);
+        }
     }
     inline for (.{ false, true }) |cross| {
         const target = if (cross) b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu }) else b.graph.host;
@@ -72,12 +85,14 @@ pub fn serverOn(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     });
     m.addImport("lanes", engine.import_table.get("lanes").?);
     m.addImport("living", b.createModule(.{ .root_source_file = b.path("zig/src/living/living.zig"), .target = target, .optimize = optimize, .link_libc = true }));
+    m.addImport("qwen4_release", @import("server.zig").qwen4Release(b, m, target, optimize));
     m.addOptions("build_options", build_options);
     // the server's json and the family's text side share the engine's serving module (one `dsv41_serve`)
     m.addImport("json", engine.import_table.get("dsv41_serve").?.import_table.get("json").?);
     m.addImport("dsv41_serve", engine.import_table.get("dsv41_serve").?);
     m.addImport("dsv41_chat", engine.import_table.get("dsv41_serve").?);
     m.addImport("uocr_chat", b.createModule(.{ .root_source_file = b.path("zig/src/families/uocr/chat.zig"), .target = target, .optimize = optimize }));
+    m.addImport("ernie5_5_chat", b.createModule(.{ .root_source_file = b.path("zig/src/families/ernie5_5/chat.zig"), .target = target, .optimize = optimize }));
     // the server's Drama voice catalog reads the prompt builder; this engine set has no drama3 family to share
     m.addImport("drama_prompt", b.createModule(.{ .root_source_file = b.path("zig/src/families/drama3/prompt.zig"), .target = target, .optimize = optimize }));
     // likewise ZONOS3's request side, which tells its release folder by its files

@@ -56,6 +56,10 @@ pub const Library = struct {
         libraries += 1;
         return .{};
     }
+    pub fn fromSourceWithLog(d: Device, source: []const u8, options: CompileOptions, _: []u8, len: *usize) !@This() {
+        len.* = 0;
+        return fromSource(d, source, options);
+    }
     pub fn deinit(_: @This()) void {
         libraries -= 1;
     }
@@ -64,6 +68,10 @@ pub const Pipeline = struct {
     pub fn init(_: Device, _: Library, _: []const u8, _: bool) !@This() {
         pipes += 1;
         return .{};
+    }
+    pub fn initWithLog(d: Device, lib: Library, name: []const u8, indirect: bool, _: []u8, len: *usize) !@This() {
+        len.* = 0;
+        return init(d, lib, name, indirect);
     }
     pub fn deinit(_: @This()) void {
         pipes -= 1;

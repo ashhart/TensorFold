@@ -34,7 +34,7 @@ test "GLM EXL3: Mia-AiLab's 4-bit block and a mixed block without bits pass; oth
     try testing.expectError(error.UnsupportedQuant, x3.admit(gpa, "{\"quantization_config\": {\"quant_method\": \"exl3\", \"avg_bits\": 0.5, \"codebook\": \"mcg\"}}", &why));
     try testing.expectEqualStrings("EXL3 averaging 0.5 bits: the CUDA family reads mcg experts of 1 to 8 bits", why.text());
     try testing.expectError(error.UnsupportedQuant, x3.admit(gpa, "{\"text_config\": {\"quantization_config\": {\"quant_method\": \"exl3\", \"bits\": 4, \"codebook\": \"mul1\"}}}", &why));
-    try testing.expectEqualStrings("EXL3 codebook \"mul1\": the CUDA family reads \"mcg\"", why.text());
+    try testing.expectEqualStrings(x3.mul1_refusal, why.text());
     try testing.expectError(error.UnsupportedQuant, x3.admit(gpa, "{\"quantization_config\": {\"quant_method\": \"exl3\", \"avg_bits\": 3.5}}", &why));
     try testing.expectEqualStrings("EXL3 codebook null: the CUDA family reads \"mcg\"", why.text());
 }
@@ -48,7 +48,7 @@ test "GLM EXL3: a trellis's last dimension gives whole-bit mcg widths from 1 to 
 }
 
 /// A checkpoint in memory and device uploads recorded on the host, as cuda_weights' loader is to `load`.
-const Mock = struct {
+pub const Mock = struct {
     gpa: std.mem.Allocator,
     arena: std.heap.ArenaAllocator,
     tensors: std.StringHashMapUnmanaged(Tensor) = .empty,
@@ -60,16 +60,20 @@ const Mock = struct {
 
     const Put = struct { name: []const u8, bytes: []const u8, ptr: u64 };
 
-    fn init(gpa: std.mem.Allocator) Mock {
+    pub fn init(gpa: std.mem.Allocator) Mock {
         return .{ .gpa = gpa, .arena = .init(gpa) };
     }
-    fn deinit(m: *Mock) void {
+    pub fn deinit(m: *Mock) void {
         m.host.deinit(m.gpa);
         m.arena.deinit();
     }
     pub fn get(m: *Mock, comptime fmt: []const u8, args: anytype) !Tensor {
         m.last = try std.fmt.bufPrint(&m.name_buf, fmt, args);
         return m.tensors.get(m.last) orelse error.MissingTensor;
+    }
+    pub fn has(m: *Mock, comptime fmt: []const u8, args: anytype) !bool {
+        var buf: [192]u8 = undefined;
+        return m.tensors.contains(try std.fmt.bufPrint(&buf, fmt, args));
     }
     pub fn put(m: *Mock, comptime fmt: []const u8, args: anytype) !u64 {
         const a = m.arena.allocator();
@@ -79,13 +83,13 @@ const Mock = struct {
         m.host.clearRetainingCapacity();
         return ptr;
     }
-    fn add(m: *Mock, name: []const u8, dtype: core.checkpoint.DType, shape: []const usize, bytes: []const u8) !void {
+    pub fn add(m: *Mock, name: []const u8, dtype: core.checkpoint.DType, shape: []const usize, bytes: []const u8) !void {
         const a = m.arena.allocator();
         var t: Tensor = .{ .dtype = dtype, .rank = @intCast(shape.len), .shape = @splat(0), .bytes = try a.dupe(u8, bytes) };
         @memcpy(t.shape[0..shape.len], shape);
         try m.tensors.put(a, try a.dupe(u8, name), t);
     }
-    fn find(m: *const Mock, name: []const u8) ?Put {
+    pub fn find(m: *const Mock, name: []const u8) ?Put {
         for (m.puts.items) |p| if (std.mem.eql(u8, p.name, name)) return p;
         return null;
     }

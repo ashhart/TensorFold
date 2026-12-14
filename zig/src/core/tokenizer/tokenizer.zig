@@ -10,13 +10,18 @@ pub const fast_bpe = @import("fast_bpe.zig");
 pub const fast_bpe_parallel = @import("fast_bpe_parallel.zig");
 const fast_split = @import("fast_split.zig");
 const trie_mod = @import("trie.zig");
+pub const unigram = @import("unigram.zig");
+pub const precompiled = @import("precompiled.zig");
+pub const spiece_proto = @import("spiece_proto.zig");
+pub const umt5 = @import("umt5_clean.zig");
+pub const spiece = @import("spiece_load.zig");
 const Allocator = std.mem.Allocator;
 pub const Memo = @import("memo.zig").Memo;
 pub const eos = @import("checkpoint_eos"); // a shared module: std-only families read it too
 pub const identity = @import("identity.zig").identity; // what ids mean as loaded: what Recall keys its record by
 
 pub const Kind = models.Kind;
-pub const Error = models.Error || std.json.ParseError(std.json.Scanner) || error{ UnsupportedAddedToken, BadRequestSpans, UnsafeNormalizedAddedTokenMask, UnsafeAddedTokenMask, TokenizerNestingTooDeep };
+pub const Error = models.Error || std.json.ParseError(std.json.Scanner) || spiece.Error || error{ UnsupportedAddedToken, BadRequestSpans, UnsafeNormalizedAddedTokenMask, UnsafeAddedTokenMask, TokenizerNestingTooDeep };
 pub const Span = [2]usize;
 pub const MaskWork = trie_mod.MaskWork;
 const Trie = trie_mod.Trie;
@@ -97,6 +102,7 @@ pub const Tokenizer = struct {
     decoder: ?steps.Decoder = null,
     raw: Trie = .{},
     normalized: Trie = .{},
+    normalized_masked: Trie = .{},
     specials: std.StringHashMapUnmanaged(void) = .empty,
     memo: ?*Memo = null, // long segments' ids kept between encodes (null: each encode tokenizes everything)
     fast: ?fast_bpe.FastPath = null,
@@ -198,9 +204,9 @@ pub const Tokenizer = struct {
             const request = cursor < valid.spans.len and valid.spans[cursor][0] < seg.end;
             const gap = valid.text[seg.start..seg.end];
             var pre: Pre = .{ .text = gap, .zero = if (seg.start == 0) unicode.decodeAt(gap, 0).len else 0 };
-            const check = request and t.normalized.ends.items.len > 0;
+            const check = request and t.normalized_masked.ends.items.len > 0;
             if (check and t.normalizer != null) pre.text = try t.normalizer.?.apply(&ctx, gap, &pre.zero);
-            if (!check or t.normalized.next(pre.text, 0) == null) {
+            if (!check or t.normalized_masked.next(pre.text, 0) == null) {
                 const from = ids.items.len;
                 try t.encodeSegment(&ctx, gap, seg.start == 0, &ids, if (check) pre else null);
                 if (request) try t.refuseAdded(ids.items[from..]);
@@ -388,18 +394,40 @@ pub const Tokenizer = struct {
     }
 };
 
-/// Loads `path/tokenizer.json`, or `path` itself when it names a .json file; a Qwen2 slow export is converted.
+/// Loads `path/tokenizer.json`, `path/spiece.model`, a .json or .model file; a Qwen2 slow export is converted.
 pub fn loadTokenizer(io: std.Io, a: Allocator, path: []const u8) !Tokenizer {
+    if (std.mem.endsWith(u8, path, ".model")) return loadSpiece(io, a, path);
     const file = if (std.mem.endsWith(u8, path, ".json")) try a.dupe(u8, path) else try std.fmt.allocPrint(a, "{s}/tokenizer.json", .{path});
     defer a.free(file);
     const bytes = std.Io.Dir.cwd().readFileAlloc(io, file, a, .limited(1 << 30)) catch |e| {
         if (e != error.FileNotFound or std.mem.endsWith(u8, path, ".json")) return e;
+        const model = try std.fmt.allocPrint(a, "{s}/spiece.model", .{path});
+        defer a.free(model);
+        if (loadSpiece(io, a, model)) |t| return t else |f| if (f != error.FileNotFound) return f;
         const converted = qwen2_slow.converted(io, a, path) catch |f| return if (f == error.FileNotFound) e else f;
         defer a.free(converted);
         return parse(a, converted);
     };
     defer a.free(bytes);
     return parse(a, bytes);
+}
+
+fn loadSpiece(io: std.Io, a: Allocator, path: []const u8) !Tokenizer {
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 30));
+    defer a.free(bytes);
+    return parseSpiece(a, bytes);
+}
+
+/// Builds a tokenizer from a SentencePiece ModelProto: Unigram pieces, the Precompiled normalizer and Metaspace decode.
+pub fn parseSpiece(a: Allocator, bytes: []const u8) Error!Tokenizer {
+    const arena = try a.create(std.heap.ArenaAllocator);
+    arena.* = .init(a);
+    const parts = spiece.parse(a, arena.allocator(), bytes) catch |e| {
+        arena.deinit();
+        a.destroy(arena);
+        return e;
+    };
+    return .{ .allocator = a, .arena = arena, .vocab = parts.vocab, .id_to_token = .{ .allocator = a, .tokens = parts.tokens }, .model = parts.model, .unk_id = parts.unk_id, .normalizer = parts.normalizer, .pre_tokenizer = parts.pre_tokenizer, .decoder = parts.decoder, .specials = parts.specials };
 }
 
 pub fn parse(a: Allocator, json: []const u8) Error!Tokenizer {
@@ -496,7 +524,8 @@ fn addTokens(t: *Tokenizer, keep: Allocator, scratch: Allocator, list: std.json.
     defer arena.deinit();
     var ctx = steps.Context{ .a = arena.allocator(), .matcher = .{ .a = arena.allocator() } };
     for (tokens.items, 0..) |token, index| {
-        if (t.model.id(&t.vocab, token.content) == null) {
+        const only = t.model.id(&t.vocab, token.content) == null;
+        if (only) {
             try t.vocab.put(token.content, token.id);
             try t.model.added_only.put(keep, token.content, {});
         }
@@ -505,12 +534,15 @@ fn addTokens(t: *Tokenizer, keep: Allocator, scratch: Allocator, list: std.json.
         // Normalization changes the matching key; the decoder retains the added token's original spelling.
         try t.id_to_token.put(token.id, token.content);
         try (if (token.normalized) &t.normalized else &t.raw).insert(keep, text, @intCast(index));
+        if (token.normalized and (token.special or only)) try t.normalized_masked.insert(keep, text, @intCast(index));
     }
     if (tokens.items.len > 0) {
         const size = t.id_to_token.tokens.items.len;
         const bits = try keep.alloc(u64, size / 64 + @intFromBool(size % 64 != 0));
         @memset(bits, 0);
-        for (tokens.items) |token| bits[token.id / 64] |= @as(u64, 1) << @as(u6, @intCast(token.id % 64));
+        for (tokens.items) |token| if (token.special or t.model.added_only.contains(token.content)) {
+            bits[token.id / 64] |= @as(u64, 1) << @as(u6, @intCast(token.id % 64));
+        };
         t.added_ids = bits;
     }
 }
@@ -541,6 +573,11 @@ test {
     _ = @import("masked_test.zig");
     _ = @import("unicode_nfkc_test.zig");
     _ = @import("fast_bpe_test.zig");
+    _ = @import("unigram_test.zig");
+    _ = @import("precompiled_test.zig");
+    _ = @import("spiece_proto_test.zig");
+    _ = @import("unigram_load_test.zig");
+    _ = @import("umt5_clean_test.zig");
 }
 
 /// The first Split whose pattern is a regex, in a pre-tokenizer or its sequence.

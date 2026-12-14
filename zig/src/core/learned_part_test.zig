@@ -36,7 +36,7 @@ test "startup drops only regular owned temporary names before counting every ide
     }
     try put(root, "clock.part", 8);
     try put(root, "notes.part", 1);
-    var im = try Imprint.open(a, root, 2, 1 << 20);
+    var im = try Imprint.openReclaiming(a, root, 2, 1 << 20, true);
     defer im.deinit();
     for (1..3) |id| {
         var path: [1200]u8 = undefined;

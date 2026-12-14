@@ -55,9 +55,10 @@ pub fn decide(ctx: *anyopaque, d: *api.Decision) error{ Failed, Refused }!void {
 
 /// Queues `ask` for the engine thread and waits for its answer; Failed when the host is closing or the answer failed.
 fn put(h: *LaneHost, ask: *Ask) error{Failed}!void {
+    if (h.stall.unhealthy.load(.acquire)) return error.Failed;
     h.lock();
     defer h.unlock();
-    if (h.closing.load(.acquire)) return error.Failed;
+    if (h.closing.load(.acquire) or h.stall.unhealthy.load(.acquire)) return error.Failed;
     @import("lane_activity.zig").restoreWork(h) catch return error.Failed;
     h.scores.asks.append(h.gpa, ask) catch return error.Failed;
     h.wake.broadcast(h.io);

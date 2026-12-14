@@ -10,7 +10,7 @@ pub fn forward(r: anytype, e: mtl.ComputeEncoder, block: usize, weights: wts.Att
     const layer = r.attention_index[block];
     var views: [attn.planning.max_streams]attn.Cache = undefined;
     const caches = r.layerCaches(layer, r.current_round orelse return error.RoundNotReady, &views);
-    try r.bindings[layer].upload(plan, caches);
+    if (!r.async_staged) try r.bindings[layer].upload(plan, caches);
     const attn_loop = if (comptime @hasDecl(@import("core"), "sensenova_loop")) blk: {
         if (!r.model.config.looped) break :blk false;
         try @import("loop.zig").encodeAttnProj(&r.model.kernels, r.model.glue, e, weights, f, rows, @intCast(r.model.config.qDim()), @intCast(r.model.config.kvDim()));

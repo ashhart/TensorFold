@@ -60,7 +60,7 @@ test "inkling2 kernels: one decode row at 1M splits 64 chunks into sub-chunks fo
             return .{ .d = drv, .handle = @ptrFromInt(i) };
         }
     };
-    const kern: k.Kernels = .{ .mod = .{ .d = &d, .handle = null }, .prep = fun.of(&d, 1), .rel_table = fun.of(&d, 2), .attn = fun.of(&d, 3), .merge = fun.of(&d, 4), .attn_fold = fun.of(&d, 3), .pmod = .{ .d = &d, .handle = null }, .attn_prompt = fun.of(&d, 3) };
+    const kern: k.Kernels = .{ .mod = .{ .d = &d, .handle = null }, .prep = fun.of(&d, 1), .rel_table = fun.of(&d, 2), .attn = fun.of(&d, 3), .merge = fun.of(&d, 4), .attn_fold = fun.of(&d, 3), .pmod = .{ .d = &d, .handle = null }, .attn_prompt = fun.of(&d, 3), .attn_slide = fun.of(&d, 5) };
     const s: cuda.Stream = .{ .d = &d, .handle = null };
     const r: k.Rows = .{ .rows = 1, .heads = 24, .kv_heads = 4, .pos = 0, .seg_of = 0, .segs = 0, .tiles = 0, .n_tiles = 1, .last_pos = 1048575 };
     const l = k.Layer.global(1048576);
@@ -91,6 +91,12 @@ test "inkling2 kernels: one decode row at 1M splits 64 chunks into sub-chunks fo
     prompt.rows = 2048;
     try k.attend(&kern, s, prompt, l, 64, 2048 * 24 * 64, 0, .{ .k = 0, .v = 0 }, 0, 0, 0, 0, 0, 0);
     try t.expectEqual([3]u32{ 96, 4, 64 }, Fake.grids[2]);
+    // sliding prompt rows of one stream: one launch, 96 blocks of 128 pairs a key head; decode rows keep the chunks
+    const sl = k.Layer.sliding(1024, 2048);
+    try t.expect(k.slides(prompt, sl) and !k.slides(r, sl) and !k.slides(two, sl) and !k.slides(prompt, l));
+    try k.slide(&kern, s, prompt, sl, 0, .{ .k = 0, .v = 0 }, 0, 0, 0, 0, 0);
+    try t.expectEqual([3]u32{ 96, 4, 1 }, Fake.grids[4]);
+    try t.expectEqual(@as(u32, 98304), Fake.shared[4]);
     try t.expect(!k.split(.{ .rows = 65, .heads = 24, .kv_heads = 4, .pos = 0, .seg_of = 0, .segs = 0, .tiles = 0, .n_tiles = 7, .last_pos = 100 }, 1, 1 << 30));
 }
 
@@ -167,7 +173,7 @@ test "inkling2 loop gateRoles: a bad shape is refused with Inkling2LoopGateShape
         }
     };
     const none = f.of(&d, 8);
-    const kern: lm.Kernels = .{ .mod = .{ .d = &d, .handle = null }, .ar_fn = none, .messages_fn = none, .gate_down_fn = none, .gate_down_prompt_fn = f.of(&d, 4), .gate_up_fn = none, .gate_down_roles_fn = f.of(&d, 1), .gate_down_prompt_roles_fn = f.of(&d, 3), .gate_up_roles_fn = f.of(&d, 2), .project_qkv_fn = none, .qkv_prompt_fn = none, .qkv_rows_fns = @splat(none), .round_bf16_fn = none };
+    const kern: lm.Kernels = .{ .mod = .{ .d = &d, .handle = null }, .ar_fn = none, .ar_reg_fn = none, .messages_fn = none, .gate_down_fn = none, .gate_down_prompt_fn = f.of(&d, 4), .gate_up_fn = none, .gate_down_roles_fn = f.of(&d, 1), .gate_down_prompt_roles_fn = f.of(&d, 3), .gate_up_roles_fn = f.of(&d, 2), .project_qkv_fn = none, .qkv_prompt_fn = none, .qkv_rows_fns = @splat(none), .round_bf16_fn = none };
     const s: cuda.Stream = .{ .d = &d, .handle = null };
     const r: lm.GateRole = .{ .state_f32 = 1, .message_f32 = 2, .down_bf16 = 3, .forget_bf16 = 4, .gain_bf16 = 5, .zeta_bf16 = 6, .out_f32 = 7 };
     const four = [_]lm.GateRole{ r, r, r, r };
@@ -185,7 +191,7 @@ test "inkling2 loop gateRoles: a bad shape is refused with Inkling2LoopGateShape
     try lm.gateRoles(&kern, s, four[0..3], 5, pairs, 2304, 1e-6);
     try t.expectEqual(@as(usize, 2), Fake.count);
     try t.expectEqual([3]u32{ 5, pairs, 3 }, Fake.grids[0]);
-    try t.expectEqual([3]u32{ 5, 36, 3 }, Fake.grids[1]);
+    try t.expectEqual([3]u32{ 5, 36, 3 }, Fake.grids[1]); // up to 128 rows: one a gate-up block
     try t.expectEqual([2]u32{ 256, 64 }, Fake.blocks[0..2].*);
     const wide: lm.GateRole = .{
         .state_f32 = 16,
@@ -199,7 +205,8 @@ test "inkling2 loop gateRoles: a bad shape is refused with Inkling2LoopGateShape
     Fake.count = 0;
     try lm.gateRoles(&kern, s, &.{ wide, wide, wide }, 129, pairs, 2304, 1e-6);
     try t.expectEqual(@as(usize, 2), Fake.count);
-    try t.expectEqual([3]u32{ 129, 1, 3 }, Fake.grids[2]);
+    try t.expectEqual([3]u32{ 33, 1, 3 }, Fake.grids[2]); // 4 prompt rows a gate-down block
+    try t.expectEqual([3]u32{ 17, 36, 3 }, Fake.grids[1]); // past 128 rows: 8 a gate-up block
     Fake.count = 0;
     try lm.gateRoles(&kern, s, &.{ wide, r, wide }, 129, pairs, 2304, 1e-6);
     try t.expectEqual(@as(usize, 2), Fake.count);
@@ -207,9 +214,14 @@ test "inkling2 loop gateRoles: a bad shape is refused with Inkling2LoopGateShape
     Fake.count = 0;
     try lm.gateDown(&kern, s, 16, 32, 48, 96, 129, pairs, 2304, 1e-6);
     try t.expectEqual(@as(usize, 1), Fake.count);
-    try t.expectEqual([3]u32{ 129, 1, 1 }, Fake.grids[3]);
+    try t.expectEqual([3]u32{ 33, 1, 1 }, Fake.grids[3]);
     Fake.count = 0;
     try lm.gateDown(&kern, s, 20, 32, 48, 96, 129, pairs, 2304, 1e-6);
     try t.expectEqual(@as(usize, 1), Fake.count);
     try t.expectEqual([3]u32{ 129, pairs, 1 }, Fake.grids[7]);
+}
+
+test "loop_math ar takes the register kernel up to ar_reg_width columns" {
+    const lm = @import("loop_math_cuda.zig");
+    try std.testing.expect(2304 <= lm.ar_reg_width and 2560 == lm.ar_reg_width);
 }

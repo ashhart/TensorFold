@@ -2,6 +2,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Auth = @import("pull_auth.zig").Auth;
+const Status = @import("pull_progress.zig").Status;
 
 /// Files at least this large come down in pieces.
 pub const threshold: u64 = 64 << 20;
@@ -38,7 +39,7 @@ const Shared = struct {
 };
 
 /// `files` as `bytes`-sized pieces over up to 16 connections; error.RangeUnsupported when a range gets the whole file.
-pub fn fetch(a: Allocator, io: std.Io, files: []const File, bytes: u64, auth: Auth, progress: ?*std.Io.Writer) !void {
+pub fn fetch(a: Allocator, io: std.Io, files: []const File, bytes: u64, auth: Auth, progress: ?*Status) !void {
     const w = std.Io.Dir.cwd();
     const handles = try a.alloc(std.Io.File, files.len);
     var opened: usize = 0;
@@ -71,15 +72,13 @@ pub fn fetch(a: Allocator, io: std.Io, files: []const File, bytes: u64, auth: Au
     };
     const start = std.Io.Clock.awake.now(io).toNanoseconds();
     var shown = start;
+    if (progress) |p| if (n > 0) p.update(0, left, 0);
     while (s.running.load(.acquire) > 0) {
         std.Io.sleep(io, .fromMilliseconds(200), .awake) catch {};
         const now = std.Io.Clock.awake.now(io).toNanoseconds();
         if (progress == null or now - shown < 10 * std.time.ns_per_s) continue;
         shown = now;
-        const got: f64 = @floatFromInt(s.bytes.load(.monotonic));
-        const secs = @as(f64, @floatFromInt(now - start)) / std.time.ns_per_s;
-        progress.?.print("  {d:.2} of {d:.2} GiB, {d:.1} MiB/s\n", .{ got / (1 << 30), @as(f64, @floatFromInt(left)) / (1 << 30), got / (1 << 20) / secs }) catch {};
-        progress.?.flush() catch {};
+        progress.?.update(s.bytes.load(.monotonic), left, now - start);
     }
     for (threads[0..n]) |t| t.join();
     for (failures[0..n]) |failure| if (failure) |e| {
@@ -98,6 +97,7 @@ pub fn fetch(a: Allocator, io: std.Io, files: []const File, bytes: u64, auth: Au
         }
         return e;
     };
+    if (progress) |p| if (n > 0) p.update(left, left, std.Io.Clock.awake.now(io).toNanoseconds() - start);
     for (files) |f| for (0..count(f.size, bytes)) |i| w.deleteFile(io, try marker(a, f.path, i)) catch {};
 }
 

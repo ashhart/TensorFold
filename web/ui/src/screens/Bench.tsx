@@ -3,7 +3,7 @@ import { api, download, gb, num, type BenchBlock, type BenchHardware, type LoadL
 import type { Ctx } from '../ctx'
 import { showSub, useSub } from '../route'
 import { KL_START, KlOptions, KlReport, PeerPick, klReference, klText, useFleetPeers, type KlState } from './BenchKl'
-import { copyText, shareImage } from '../shareCard'
+import { copyText, pairedRates, shareImage } from '../shareCard'
 import CustomSuites from './BenchSuites'
 import Compare from './BenchCompare'
 import Series from './BenchSeries'
@@ -32,19 +32,23 @@ const STATUS: Record<string, string> = { running: 'Running', done: 'Done', cance
 
 
 function Bars({ rows, names }: { rows: [string, BenchBlock][]; names: Record<string, string> }) {
-  const max = Math.max(1, ...rows.flatMap(([, b]) => [b.tps ?? 0, b.tps_no_drafts ?? 0]))
+  const pts = rows.map(([id, b]) => {
+    const [on, off] = pairedRates(b)
+    return [id, on ?? b.tps, off] as const
+  })
+  const max = Math.max(1, ...pts.flatMap(([, on, off]) => [on ?? 0, off ?? 0]))
   return (
     <div className="bars" role="img" aria-label="Tokens a second per suite, with and without drafts">
-      {rows.map(([id, b]) => (
+      {pts.map(([id, on, off]) => (
         <div className="bar-row" key={id}>
           <span className="name">{names[id] ?? id}</span>
           <span className="pair">
-            <i style={{ width: `${((b.tps ?? 0) / max) * 100}%` }} /><em>{tps(b.tps)}</em>
-            {b.tps_no_drafts != null && <><i className="off" style={{ width: `${(b.tps_no_drafts / max) * 100}%` }} /><em className="off">{tps(b.tps_no_drafts)}</em></>}
+            <i style={{ width: `${((on ?? 0) / max) * 100}%` }} /><em>{tps(on)}</em>
+            {off != null && <><i className="off" style={{ width: `${(off / max) * 100}%` }} /><em className="off">{tps(off)}</em></>}
           </span>
         </div>
       ))}
-      <div className="legend"><span><i /> drafts on</span><span><i className="off" /> drafts off</span><span>tokens a second, median of the suite</span></div>
+      <div className="legend"><span><i /> drafts on</span>{pts.some(([, , off]) => off != null) && <span><i className="off" /> drafts off</span>}<span>tokens a second, median of the suite</span></div>
     </div>
   )
 }
@@ -286,8 +290,9 @@ function Share({ run, names, toast }: { run: BenchRun; names: Record<string, str
   )
 }
 
-function Report({ run, names, onDelete, toast }: { run: BenchRun; names: Record<string, string>; onDelete: () => void; toast: Ctx['toast'] }) {
+export function Report({ run, names, onDelete, toast }: { run: BenchRun; names: Record<string, string>; onDelete: () => void; toast: Ctx['toast'] }) {
   const o = run.summary?.overall
+  const [pairedOn, pairedOff] = o ? pairedRates(o) : [null, null]
   const suites = Object.entries(run.summary?.suites ?? {}).sort((a, b) => run.suites.indexOf(a[0]) - run.suites.indexOf(b[0]))
   const timing = run.results.some((r) => r.m.timing === 'engine') ? 'measured by the engine' : 'timed by this TensorFold Web'
   const exactAll = o && o.checked > 0 && o.exact === o.checked
@@ -312,8 +317,9 @@ function Report({ run, names, onDelete, toast }: { run: BenchRun; names: Record<
         <QualityReport run={run} names={names} /></>}
       {(run.mode === 'quick' || run.mode === 'profile') && o && <dl className="figures big">
         <div><dt>Writing</dt><dd>{tps(o.tps)} tok/s</dd></div>
-        {o.tps_no_drafts != null && <div><dt>Without drafts</dt><dd>{tps(o.tps_no_drafts)} tok/s</dd></div>}
-        {o.gain != null && <div><dt>Gain from drafts</dt><dd>{pct(o.gain)}</dd></div>}
+        {pairedOn != null && pairedOff != null && pairedOn !== o.tps && <div><dt>With drafts (paired)</dt><dd>{tps(pairedOn)} tok/s</dd></div>}
+        {pairedOn != null && pairedOff != null && <div><dt>Without drafts</dt><dd>{tps(pairedOff)} tok/s</dd></div>}
+        {pairedOn != null && pairedOff != null && <div><dt>Gain from drafts</dt><dd title={`${tps(pairedOn)} vs ${tps(pairedOff)} tok/s${o.gain_pairs != null ? ` (${o.gain_pairs} ${o.gain_pairs === 1 ? 'pair' : 'pairs'})` : ''}`}>{pct(o.gain)}</dd></div>}
         {o.checked > 0 && <div><dt>Exact</dt><dd className={exactAll ? 'good' : 'bad'}>{o.exact} of {o.checked}</dd></div>}
         <div><dt>First token</dt><dd>{secs(o.ttft)}</dd></div>
         {o.ttft_answer != null && <div><dt>First answer token</dt><dd>{secs(o.ttft_answer)}</dd></div>}
@@ -326,10 +332,11 @@ function Report({ run, names, onDelete, toast }: { run: BenchRun; names: Record<
       {(run.mode === 'quick' || run.mode === 'profile') && suites.length > 0 && (
         <div className="tablewrap"><table className="tbl">
           <thead><tr><th>Suite</th><th>tok/s</th><th>no drafts</th><th>gain</th><th>first token</th><th>prefill</th><th>gaps p50 / p95</th><th>exact</th></tr></thead>
-          <tbody>{suites.map(([id, b]) => (
-            <tr key={id}><td>{names[id] ?? id}</td><td>{tps(b.tps)}</td><td>{tps(b.tps_no_drafts)}</td><td>{pct(b.gain)}</td><td>{secs(b.ttft)}</td><td>{secs(b.prefill_s)}</td>
+          <tbody>{suites.map(([id, b]) => {
+            const [pon, poff] = pairedRates(b)
+            return <tr key={id}><td>{names[id] ?? id}</td><td>{tps(b.tps)}{pon != null && pon !== b.tps ? <small className="muted"> ({tps(pon)} paired)</small> : null}</td><td>{tps(poff)}</td><td>{pct(poff != null ? b.gain : null)}</td><td>{secs(b.ttft)}</td><td>{secs(b.prefill_s)}</td>
               <td>{secs(b.gap_p50)} / {secs(b.gap_p95)}</td><td>{b.checked ? `${b.exact}/${b.checked}` : '—'}{b.errors ? <small className="bad"> {b.errors} failed</small> : null}</td></tr>
-          ))}</tbody>
+          })}</tbody>
         </table></div>
       )}
       <details>
@@ -457,7 +464,7 @@ export default function Bench({ engine, toast, stale }: Ctx) {
 
   return (
     <section>
-      <div className="head"><div><a className="back-link" href="#models">← Models</a><h1>Benchmarks</h1><p>Measure speed, quality and exactness on this machine.</p></div></div>
+      <div className="head"><div><a className="back-link" href="#models"><span aria-hidden="true">← </span>Models</a><h1>Benchmarks</h1><p>Measure speed, quality and exactness on this machine.</p></div></div>
       {err && <div className="notice bad">{err}</div>}
       {(simple ? !servedReady : !ready) && <div className="notice info">Nothing is running yet. Start an AI from <a href="#models">Models</a>, then measure it here.</div>}
 
@@ -556,7 +563,7 @@ export default function Bench({ engine, toast, stale }: Ctx) {
                 <td onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label="Choose for a comparison" disabled={r.status === 'running'} checked={ticked.includes(r.id)}
                   onChange={(e) => setTicked((t) => e.target.checked ? [...t.filter((x) => x !== r.id), r.id].slice(-2) : t.filter((x) => x !== r.id))} /></td>
                 <td>{when(r.created)}</td><td>{KIND[r.mode].toLowerCase()}</td><td>{r.model}</td><td>{r.engine ?? '—'}</td>
-                <td>{r.mode === 'tools' ? (r.summary?.quality ? `${r.summary.quality.overall.passed}/${r.summary.quality.overall.items} passed` : '—') : r.mode === 'quality' ? (r.summary?.quality ? `${r.summary.quality.overall.passed}/${r.summary.quality.overall.items} right` : '—') : r.mode === 'kl' ? (r.kl?.mean_kl != null ? `KL ${r.kl.mean_kl.toFixed(4)}` : '—') : r.mode === 'load' ? (r.summary?.load?.some((l) => l.total_tps != null) ? `${tps(Math.max(...r.summary.load.filter((l) => l.total_tps != null).map((l) => l.total_tps!)))} total` : '—') : r.mode === 'prefill' ? (r.summary?.sweep?.length ? `${num(Math.round(r.summary.sweep.filter((p) => p.prefill_tps).slice(-1)[0]?.prefill_tps ?? 0))} prefill` : '—') : tps(r.summary?.overall.tps)}</td><td>{pct(r.summary?.overall.gain)}</td>
+                <td>{r.mode === 'tools' ? (r.summary?.quality ? `${r.summary.quality.overall.passed}/${r.summary.quality.overall.items} passed` : '—') : r.mode === 'quality' ? (r.summary?.quality ? `${r.summary.quality.overall.passed}/${r.summary.quality.overall.items} right` : '—') : r.mode === 'kl' ? (r.kl?.mean_kl != null ? `KL ${r.kl.mean_kl.toFixed(4)}` : '—') : r.mode === 'load' ? (r.summary?.load?.some((l) => l.total_tps != null) ? `${tps(Math.max(...r.summary.load.filter((l) => l.total_tps != null).map((l) => l.total_tps!)))} total` : '—') : r.mode === 'prefill' ? (r.summary?.sweep?.length ? `${num(Math.round(r.summary.sweep.filter((p) => p.prefill_tps).slice(-1)[0]?.prefill_tps ?? 0))} prefill` : '—') : tps(r.summary?.overall.tps)}</td><td>{pct(r.summary?.overall && pairedRates(r.summary.overall)[1] != null ? r.summary.overall.gain : null)}</td>
                 <td>{r.summary?.overall.checked ? `${r.summary.overall.exact}/${r.summary.overall.checked}` : '—'}</td><td>{(STATUS[r.status] ?? r.status).toLowerCase()}</td>
               </tr>
             ))}</tbody>

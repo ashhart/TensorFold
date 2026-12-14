@@ -1,6 +1,7 @@
 //! The prefix wait: a cut another prompt fills waits to keep it; an identical prompt joins the whole fill.
 const std = @import("std");
 const api = @import("engine_api.zig");
+const exports = @import("lane_export.zig");
 const LaneHost = @import("lane_host.zig").LaneHost;
 const Job = LaneHost.Job;
 const modes = @import("cache_modes.zig");
@@ -11,6 +12,7 @@ pub const Waiting = struct { leader: ?*const Job = null, id: api.Id = 0, at: u32
 /// The wait's bound (TENSORFOLD_PREFIX_WAIT_MS, 0: off) and what it did.
 pub const Wait = struct {
     ns: i96 = @as(i96, default_ms) * std.time.ns_per_ms,
+    discover: bool = false,
     waits: u64 = 0, // requests that waited for another fill's cut
     joins: u64 = 0, // of them, whole-fill joins: identical prompts that waited for a leader's whole fill
     timeouts: u64 = 0, // of them, released at the bound with the cut not reached
@@ -45,22 +47,27 @@ pub fn waits(h: *LaneHost, job: *Job) bool {
     const previous_salt = store.salt;
     store.salt = r.cacheSalt();
     defer store.salt = previous_salt;
-    const have: u32 = if (store.find(r.cacheKey(), r.chunks, spans)) |e| e.at else 0;
+    const key = exports.resumable(r);
+    const have: u32 = if (store.find(key, r.chunks, spans)) |e| e.at else 0;
     const least = have +| @max(store.rules.min_gap, 1); // a cut this far past what is kept already
     var best: Waiting = .{};
     for (h.filling.items) |l| { // admitted fills never wait, so the oldest always runs
         if (!l.started or l.prefilled != null or l.request.background or !keyed(l.request) or l.request.cacheSalt() != r.cacheSalt()) continue;
-        // a single-flight join: the leader's prompt is the waiter's own; armed only when its fill keeps anything
-        if (joinable(h, r, spans, l) and room(h, job, l) and l.marks.len > 0 and store.most != 0) {
+        if (l.stream.reuse.pulled) continue; // a fresh pull has no eligible earlier mark
+        // single-flight whole fills join only at a resumable handoff cut; off-grid cuts never keep a twin's state
+        if (joinable(h, r, spans, l) and exports.keeps(l, l.cut[0]) and room(h, job, l) and l.marks.len > 0 and store.most != 0) {
             best = .{ .leader = l, .id = l.id, .whole = true };
             break; // filling order: the oldest leader
         }
         for (l.marks) |at| {
-            if (at <= l.reached or at < least or at <= best.at) continue;
-            if (store.wouldServe(r.cacheKey(), r.chunks, spans, l.request.cacheKey(), h.spans(l.request), at))
+            // a pass that began past a mark (slot 0's in-place resume, unseen by the plan) never stands there
+            if (at <= l.reached or at <= l.stream.cached or at < least or at <= best.at) continue;
+            if (!exports.keeps(l, at)) continue; // a handoff's cut is kept only where its store resumes it
+            if (store.wouldServe(key, r.chunks, spans, l.request.cacheKey(), h.spans(l.request), at))
                 best = .{ .leader = l, .id = l.id, .at = at };
         }
     }
+    if (best.leader == null and h.prefix.discover) best = @import("lane_fork.zig").extend(h, job, least) orelse return false;
     if (best.leader == null) return false;
     best.since = std.Io.Clock.awake.now(h.io).toNanoseconds();
     best.waited = true;

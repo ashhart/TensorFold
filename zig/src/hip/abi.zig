@@ -32,6 +32,7 @@ pub const DeviceAttribute = enum(c_int) {
     max_shared_memory_per_block = 74,
     shared_mem_per_block_optin = 75,
     warp_size = 87,
+    virtual_memory = 89,
     max_shared_memory_per_multiprocessor = 10002,
 };
 
@@ -80,7 +81,7 @@ pub const Api = struct {
     hipDeviceGet: *const fn (*Device, c_int) callconv(.c) Result,
     hipDevicePrimaryCtxRetain: *const fn (*Context, Device) callconv(.c) Result,
     hipDevicePrimaryCtxRelease: *const fn (Device) callconv(.c) Result,
-    hipCtxSetCurrent: *const fn (Context) callconv(.c) Result,
+    hipSetDevice: *const fn (Device) callconv(.c) Result,
     hipDeviceSynchronize: *const fn () callconv(.c) Result,
     hipMalloc: *const fn (*DevicePtr, usize) callconv(.c) Result,
     hipFree: *const fn (DevicePtr) callconv(.c) Result,

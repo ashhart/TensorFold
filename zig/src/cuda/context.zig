@@ -20,8 +20,8 @@ pub const Context = struct {
         try d.check(d.api.cuDevicePrimaryCtxSetFlags_v2(dev, @backingInt(s)), "cuDevicePrimaryCtxSetFlags");
     }
 
-    pub fn init(d: *const Driver, ordinal: c_int) Error!Context {
-        // a -Dgpu server's images run on that one SM: refuse another GPU here, before any engine loads an image
+    /// A -Dgpu server's images run on that one SM: refuse another GPU here, before any engine loads an image.
+    fn gpuGate(d: *const Driver, ordinal: c_int) Error!void {
         if (@import("kernels.zig").built_sm) |sm| {
             var buf: [192]u8 = undefined;
             if (@import("driver.zig").gpuRefusal(sm, try d.capability(ordinal), ordinal, &buf)) |why| {
@@ -38,6 +38,19 @@ pub const Context = struct {
                 return error.WrongGpu;
             }
         }
+    }
+
+    fn querySharedOptin(d: *const Driver, dev: abi.Device) u32 {
+        const floor = @import("launch.zig").min_shared_optin;
+        var optin: c_int = 0;
+        if (d.api.cuDeviceGetAttribute(&optin, .max_shared_memory_per_block_optin, dev) == abi.success and optin >= @as(c_int, @intCast(floor))) {
+            return @intCast(optin);
+        }
+        return floor;
+    }
+
+    pub fn init(d: *const Driver, ordinal: c_int) Error!Context {
+        try gpuGate(d, ordinal);
         var dev: abi.Device = 0;
         try d.check(d.api.cuDeviceGet(&dev, ordinal), "cuDeviceGet");
         var ctx: abi.Context = null;
@@ -45,7 +58,10 @@ pub const Context = struct {
         errdefer _ = d.api.cuDevicePrimaryCtxRelease_v2(dev);
         try d.check(d.api.cuCtxSetCurrent(ctx), "cuCtxSetCurrent");
         try @import("context_health.zig").retain(d, ctx);
+        errdefer @import("context_health.zig").release(d, ctx);
+        try @import("launch.zig").retainSharedOptin(ctx, querySharedOptin(d, dev));
         @import("copy_source.zig").setCurrent(ctx);
+        @import("launch.zig").setCurrentContext(ctx);
         return .{ .d = d, .device = dev, .handle = ctx };
     }
 
@@ -58,22 +74,52 @@ pub const Context = struct {
         try d.check(d.api.cuCtxGetDevice(&dev), "cuCtxGetDevice");
         var ctx: abi.Context = null;
         try d.check(d.api.cuDevicePrimaryCtxRetain(&ctx, dev), "cuDevicePrimaryCtxRetain");
-        if (ctx != current) {
-            _ = d.api.cuDevicePrimaryCtxRelease_v2(dev);
-            return error.Invalid;
-        }
-        @import("context_health.zig").retain(d, ctx) catch |err| {
-            _ = d.api.cuDevicePrimaryCtxRelease_v2(dev);
-            return err;
-        };
+        errdefer _ = d.api.cuDevicePrimaryCtxRelease_v2(dev);
+        if (ctx != current) return error.Invalid;
+        try @import("context_health.zig").retain(d, ctx);
+        errdefer @import("context_health.zig").release(d, ctx);
+        try @import("launch.zig").retainSharedOptin(ctx, querySharedOptin(d, dev));
         @import("copy_source.zig").setCurrent(ctx); // the host made it current: copy sources are tagged with it
+        @import("launch.zig").setCurrentContext(ctx);
         return .{ .d = d, .device = dev, .handle = ctx };
+    }
+
+    /// A plan's read-only view of the primary context: current here, dropped again without engine bookkeeping.
+    pub const View = struct {
+        ctx: Context,
+        prev: abi.Context = null,
+
+        /// Restores this thread's previous context and drops the retain; anything the engine owns is untouched.
+        pub fn deinit(v: *View) void {
+            const restored = v.ctx.d.api.cuCtxSetCurrent(v.prev) == abi.success;
+            @import("launch.zig").setCurrentContext(if (restored) v.prev else null);
+            _ = v.ctx.d.api.cuDevicePrimaryCtxRelease_v2(v.ctx.device);
+            v.* = undefined;
+        }
+    };
+
+    /// The primary context for a non-loading plan that allocates nothing; the SM gate applies as at `init`.
+    pub fn view(d: *const Driver, ordinal: c_int) Error!View {
+        try gpuGate(d, ordinal);
+        var dev: abi.Device = 0;
+        try d.check(d.api.cuDeviceGet(&dev, ordinal), "cuDeviceGet");
+        var handle: abi.Context = null;
+        try d.check(d.api.cuDevicePrimaryCtxRetain(&handle, dev), "cuDevicePrimaryCtxRetain");
+        errdefer _ = d.api.cuDevicePrimaryCtxRelease_v2(dev);
+        var prev: abi.Context = null;
+        _ = d.api.cuCtxGetCurrent(&prev);
+        try d.check(d.api.cuCtxSetCurrent(handle), "cuCtxSetCurrent");
+        @import("launch.zig").setCurrentContext(handle);
+        return .{ .ctx = .{ .d = d, .device = dev, .handle = handle }, .prev = prev };
     }
 
     /// Waits for all work, then drops this retain; resources made in it must be released first.
     pub fn deinit(self: *Context) void {
         self.d.synchronize() catch {};
         @import("copy_source.zig").dropSpares(self.d, self.handle); // their pinned bytes go with the context
+        if (@import("launch.zig").releaseSharedOptin(self.handle) and @import("launch.zig").currentContext() == self.handle) {
+            @import("launch.zig").setCurrentContext(null);
+        }
         _ = self.d.api.cuDevicePrimaryCtxRelease_v2(self.device);
         @import("context_health.zig").release(self.d, self.handle);
         self.* = undefined;
@@ -83,6 +129,7 @@ pub const Context = struct {
     pub fn makeCurrent(self: *const Context) Error!void {
         try self.d.check(self.d.api.cuCtxSetCurrent(self.handle), "cuCtxSetCurrent");
         @import("copy_source.zig").setCurrent(self.handle);
+        @import("launch.zig").setCurrentContext(self.handle);
     }
 
     /// Readiness can be read from HTTP threads without making the context current.

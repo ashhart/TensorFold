@@ -5,7 +5,6 @@ const dr = @import("lanes").drafter;
 const lanes = @import("lanes");
 const draft = @import("cuda_draft.zig");
 const engine = @import("cuda_engine.zig");
-const tree = @import("cuda_draft_tree.zig");
 const layers = @import("cuda_layers.zig");
 const sig = @import("cuda_signatures.zig");
 pub const ql_span = @import("cuda_draft_ql_span.zig");
@@ -30,12 +29,13 @@ pub fn stagedLen(rank: usize) usize {
 pub fn segments(st: []u8) []Segment {
     return @alignCast(std.mem.bytesAsSlice(Segment, st[segments_at..words_at]));
 }
-pub fn stage(c: draft.Config, items: []const dr.Hold, contexts: []const *draft.Ctx, st: []u8) !void {
+/// `nodes`: the drafter's grown-tree budget, read once at init (tree.nodes()), not again each round.
+pub fn stage(c: draft.Config, nodes: usize, items: []const dr.Hold, contexts: []const *draft.Ctx, st: []u8) !void {
     if (items.len == 0 or items.len > max_streams or contexts.len != items.len or (c.block != 8 and c.block != 16) or st.len < try stagedBytes(c.rank) or @intFromPtr(st.ptr) % 8 != 0) return error.BadDraftFrame;
     for (items, contexts, 0..) |it, ctx, index| {
         if (it.position == 0 or it.position > std.math.maxInt(i64) - c.block or ctx.end != it.position - 1 or ctx.begin > ctx.end) return error.DraftContextBehind;
-        // a chain drafts a row a depth; a grown tree's depth is its node budget (tree.nodes(), up to the window)
-        const most = if (c.block == 16 and it.lanes == null) @max(c.block - 1, try tree.nodes()) else c.block - 1;
+        // a chain drafts a row a depth; a grown tree's depth is its node budget (up to the window)
+        const most = if (c.block == 16 and it.lanes == null) @max(c.block - 1, nodes) else c.block - 1;
         if (it.pending >= c.vocab or it.depth > most) return error.BadDraftFrame;
         for (contexts[0..index]) |prior| if (ctx == prior or ctx.ring.ptr == prior.ring.ptr) return error.OverlappingDraftContexts;
         if (it.lanes) |shape| {
@@ -59,17 +59,20 @@ fn launch(d: anytype, f: cuda.Function, comptime s: sig.Sig, grid: [3]usize, blo
     return d.e.run(f, grid, block, args);
 }
 fn conv(d: anytype, x: u64, base: u64, res: u64, out: u64, rows: usize, branch: c_int) !void {
-    try d.e.run(d.fns.dyn_conv_batch, .{ rows, (d.c.hidden + 255) / 256, 1 }, .{ 256, 1, 1 }, .{ x, d.dyn, base, res, out, @as(c_int, @intCast(d.c.hidden)), @as(c_int, @intCast(d.c.group)), branch, @as(c_int, @intCast(d.c.block)) });
+    try launch(d, d.fns.dyn_conv_batch, sig.draft_conv, .{ rows, (d.c.hidden + 255) / 256, 1 }, .{ 256, 1, 1 }, .{ x, d.dyn, base, res, out, @as(c_int, @intCast(d.c.hidden)), @as(c_int, @intCast(d.c.group)), @as(c_int, branch), @as(c_int, @intCast(d.c.block)), @as(c_int, 0) }); // trailing f32acc=0: the shared kernel gained the arg (5102) — qwen keeps its incumbent bf16 rounding bit-for-bit
 }
 pub fn rope(d: anytype, x: u64, w: u64, out: u64, rows: usize, heads: usize) !void {
-    try d.e.run(d.fns.norm_rope_batch, .{ rows * heads, 1, 1 }, .{ 32, 1, 1 }, .{ x, w, out, @as(c_int, @intCast(heads)), @as(c_int, @intCast(heads * 128)), d.segments, @as(c_int, @intCast(d.c.block)), d.c.eps, d.c.theta });
+    try launch(d, d.fns.norm_rope_batch, sig.draft_rope, .{ rows * heads, 1, 1 }, .{ 32, 1, 1 }, .{ x, w, out, @as(c_int, @intCast(heads)), @as(c_int, @intCast(heads * 128)), d.segments, @as(c_int, @intCast(d.c.block)), @as(f32, d.c.eps), @as(f32, d.c.theta), @as(c_int, 0) }); // trailing f32acc=0: the shared kernel gained the arg (5102) — qwen keeps its incumbent bf16 rounding bit-for-bit
 }
 pub fn attention(d: anytype, rows: usize, layer: usize) !void {
     const c = d.c;
     // causal: DSpine's block rows see the rows up to their own; DFlash2's see the whole block
     const partial = .{ d.q, d.kb, d.vb, d.segments, @as(c_int, @intCast(c.block)), @as(c_int, @intCast(c.heads)), @as(c_int, @intCast(c.kv_heads)), @as(c_int, @intCast(c.ringRows())), @as(c_int, @intCast(c.window)), @as(c_int, @intCast(layer)), @as(c_int, @intCast(c.chunks())), @as(c_int, @intFromBool(c.kind == .dspine)), d.pm, d.pl, d.po };
-    try launch(d, d.fns.attn_partial, sig.draft_partial, .{ rows, c.heads, c.chunks() }, .{ 128, 1, 1 }, partial);
-    const merge = .{ d.pm, d.pl, d.po, @as(c_int, @intCast(c.heads)), @as(c_int, @intCast(c.chunks())), d.att };
+    const kv: ?cuda.Function = if (@hasField(@TypeOf(d.*), "attn_kv")) d.attn_kv else null;
+    if (kv != null and c.kind == .dflash2) {
+        try launch(d, kv.?, sig.draft_partial, .{ rows / 4, c.kv_heads, c.chunks() }, .{ 256, 1, 1 }, partial);
+    } else try launch(d, d.fns.attn_partial, sig.draft_partial, .{ rows, c.heads, c.chunks() }, .{ 128, 1, 1 }, partial);
+    const merge = .{ d.pm, d.pl, d.po, @as(c_int, @intCast(c.heads)), @as(c_int, @intCast(c.chunks())), @as(u64, 0), d.att }; // null sink: qwen's DFlash2 checkpoints carry none
     try launch(d, d.fns.attn_merge, sig.draft_merge, .{ rows, c.heads, 1 }, .{ 32, 1, 1 }, merge);
 }
 pub fn publish(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx) !void {
@@ -139,7 +142,7 @@ pub fn traceSave(d: anytype, t: anytype, items: []const dr.Hold, contexts: []con
     for (items, contexts, 0..) |it, ctx, i| {
         ctx.trace_active = !t.broken and it.lanes == null and it.depth > 0 and ctx.grown > 0;
         if (ctx.trace_active) {
-            ctx.trace_snapshot.save(d.gpa, d.traceCandidates(ctx), &t.captures[i], it.position, it.pending, it.sampling) catch {
+            ctx.trace_snapshot.save(d.gpa, d.traceCandidates(ctx, d.c.block - 1), &t.captures[i], it.position, it.pending, it.sampling) catch {
                 ctx.trace_active = false;
                 t.recordDrop();
             };
@@ -148,11 +151,13 @@ pub fn traceSave(d: anytype, t: anytype, items: []const dr.Hold, contexts: []con
 }
 
 pub fn forward(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx) !void {
+    const attribution = if (comptime @import("profile").round_attribution.enabled) @import("cuda").round_attribution.scope(.candidate_frame) else {};
+    defer if (comptime @import("profile").round_attribution.enabled) attribution.end();
     const c = d.c;
     const e = d.e;
     const B = items.len * c.block;
     const st = d.staged.bytes;
-    try stage(c, items, contexts, st);
+    try stage(c, d.tree_nodes, items, contexts, st);
     for (contexts) |ctx| {
         ctx.held_n = 0;
         ctx.grown = 0;
@@ -171,10 +176,32 @@ pub fn forward(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx)
         for (0..per_stream) |r| {
             const row = i * per_stream + r;
             const w = std.mem.bytesAsSlice(u32, st[words_at + row * lp_words * 4 ..][0 .. lp_words * 4]);
-            for (w[2..][0..c.topk]) |*id| id.* = columnId(id.*);
+            for (w[2..][0..c.topk]) |*id| id.* = try checkedColumnId(id.*);
         }
     };
     try publishRows(d, items, contexts, per_stream);
+}
+
+/// A shorter proposal pass uses the same kernels and ring strides, then the original logical tree budget.
+pub fn forwardBlock(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx, block: usize) !void {
+    if (block == d.c.block) return forward(d, items, contexts);
+    if (block != 8 or d.c.block != 16) return error.BadDraftFrame;
+    for (items) |it| if (it.depth > 7 or it.lanes != null) return error.BadDraftFrame;
+    const logical = d.c.block;
+    const graph_on = d.graphs.on;
+    defer {
+        d.c.block = logical;
+        d.graphs.on = graph_on;
+    }
+    d.c.block = block;
+    // Existing cached hold graphs are sixteen-row graphs; the short pass uses their eager body.
+    d.graphs.on = false;
+    defer d.selection_base = 0;
+    try forward(d, items, contexts);
+    for (items, contexts, 0..) |it, ctx, i| {
+        d.selection_base = i * (block - 1);
+        try d.selectHoldBlock(ctx, it, logical);
+    }
 }
 
 /// A hold frame's kernels, from the embedding to the selector rows; the packed logits when spanned.
@@ -241,7 +268,7 @@ pub fn mixedHeadEligible(h: layers.Proj, contexts: []const *draft.Ctx) bool {
     const supported = switch (h) {
         .a4 => |q| q.n == spans[1][1] and q.k % 64 == 0,
         .x3 => |q| q.n == spans[1][1] and q.k % 128 == 0,
-        .an, .ql, .tfq3, .tfq5, .bf => false,
+        .an, .ql, .x8, .tfq3, .tfq5, .fq, .bf => false,
     };
     if (!supported) return false;
     var wide = false;
@@ -446,6 +473,12 @@ pub fn columnId(column: u32) u32 {
     return if (column >= spans[0][1]) column + @as(u32, @intCast(spans[1][0] - spans[0][1])) else column;
 }
 
+/// A top-k column's token id, refusing out-of-range or non-finite sentinel columns before mapping.
+pub fn checkedColumnId(column: u32) !u32 {
+    if (column >= span_width) return error.ProposalNonfinite;
+    return columnId(column);
+}
+
 /// The column split and id shift a kernel maps spanned columns with (0: the whole head, ids are columns).
 pub fn split(spanned: bool) [2]c_int {
     return if (spanned) .{ @intCast(spans[0][1]), @intCast(spans[1][0] - spans[0][1]) } else .{ 0, 0 };
@@ -477,9 +510,12 @@ fn head(d: anytype, x: u64, logits: u64, rows: usize) !?u64 {
     const first: layers.Proj, const tail: layers.Proj, const tail_at: usize = switch (e.head) {
         .a4 => |q| blk: {
             if (q.n != spans[1][1] or q.k % 64 != 0) return full(d, x, logits, rows);
+            const is_volta = @hasField(@TypeOf(e.affine), "volta") and e.affine.volta != null;
+            if (@hasField(@TypeOf(e.*), "volta")) std.debug.assert(!e.volta or is_volta);
+            const sb_off = if (is_volta) tail_tile * (q.k / 64) * 2 else tail_tile * 2;
             break :blk .{
                 .{ .a4 = .{ .w = q.w, .s = q.s, .b = q.b, .n = spans[0][1], .k = q.k, .npad = q.npad } },
-                .{ .a4 = .{ .w = q.w + tail_tile * q.k / 2, .s = q.s + tail_tile * 2, .b = q.b + tail_tile * 2, .n = q.n - tail_tile, .k = q.k, .npad = q.npad } },
+                .{ .a4 = .{ .w = q.w + tail_tile * q.k / 2, .s = q.s + sb_off, .b = q.b + sb_off, .n = q.n - tail_tile, .k = q.k, .npad = q.npad } },
                 tail_tile,
             };
         },
@@ -507,7 +543,7 @@ fn head(d: anytype, x: u64, logits: u64, rows: usize) !?u64 {
             const tail_w = q.sliceRows(tfq5_tail_at, @intCast(spans[1][1] - tfq5_tail_at)) catch return full(d, x, logits, rows);
             break :blk .{ .{ .tfq5 = first_w }, .{ .tfq5 = tail_w }, tfq5_tail_at };
         },
-        .an, .bf => return full(d, x, logits, rows),
+        .x8, .an, .fq, .bf => return full(d, x, logits, rows),
     };
     const tail_n = spans[1][1] - tail_at;
     const a = logits; // rows x 98,304, then rows x the tail's columns, then the packed rows x 98,592

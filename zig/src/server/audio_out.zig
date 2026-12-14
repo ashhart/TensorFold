@@ -1,7 +1,8 @@
-//! A whole speech take as the reply asks: 16 or 24-bit or float WAV, raw PCM or FLAC, at its rate and channel count.
+//! A whole speech take as asked: WAV (16, 24-bit or float), raw PCM or FLAC at its rate and channels; MP3, Opus or AAC.
 const std = @import("std");
 const audio = @import("core").audio;
 const flac = @import("flac.zig");
+const speech_encode = @import("speech_encode.zig");
 const Allocator = std.mem.Allocator;
 
 pub const Format = enum {
@@ -10,20 +11,42 @@ pub const Format = enum {
     wav32f,
     pcm,
     flac,
+    mp3,
+    opus,
+    aac,
 
     pub fn contentType(f: Format) []const u8 {
         return switch (f) {
             .wav, .wav24, .wav32f => "audio/wav",
             .pcm => "audio/pcm",
             .flac => "audio/flac",
+            .mp3 => "audio/mpeg",
+            .opus => "audio/ogg",
+            .aac => "audio/aac",
+        };
+    }
+
+    /// The lossy formats, each only when a request names it: their library's encoder, mono at the model's rate.
+    pub fn lossy(f: Format) ?speech_encode.Codec {
+        return switch (f) {
+            .mp3 => .mp3,
+            .opus => .opus,
+            .aac => .aac,
+            .wav, .wav24, .wav32f, .pcm, .flac => null,
         };
     }
 };
 
+/// Why a request for `f` is refused here: its encoder library does not load (lossy formats only).
+pub fn unavailable(f: Format, a: Allocator) ?[]const u8 {
+    const codec = f.lossy() orelse return null;
+    return if (speech_encode.available(codec, a)) null else speech_encode.missing(codec);
+}
+
 /// The rates a reply may ask for: each resamples from 24 or 44.1 kHz with a kernel of a few hundred taps a phase.
 pub const rates = [_]u32{ 8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000, 176400, 192000 };
 
-pub const Error = error{ NonFinite, TooLarge, OutOfMemory };
+pub const Error = error{ NonFinite, TooLarge, OutOfMemory, EncodeFailed };
 
 /// The speech route's quantization, (clip(x, -1, 1) * 32767) truncated toward zero.
 pub fn quantize16(x: f32) i16 {
@@ -62,10 +85,18 @@ pub fn encode(a: Allocator, take: []const f32, from: u32, to: u32, channels: u8,
     defer if (from != to) a.free(pcm);
     for (pcm) |x| if (!std.math.isFinite(x)) return error.NonFinite;
     if (format == .flac) return flac.encode(a, pcm, to, channels);
+    if (format.lossy()) |codec| {
+        std.debug.assert(channels == 1 and from == to); // the request refuses other rates and stereo for these
+        const q = try a.alloc(i16, pcm.len);
+        defer a.free(q);
+        for (pcm, q) |x, *o| o.* = quantize16(x);
+        return speech_encode.encode(a, codec, q, to) catch |e| if (e == error.OutOfMemory) error.OutOfMemory else error.EncodeFailed;
+    }
     const width: usize = switch (format) {
         .wav, .pcm => 2,
         .wav24 => 3,
         .wav32f, .flac => 4,
+        .mp3, .opus, .aac => unreachable, // encoded above
     };
     const bytes = std.math.mul(usize, pcm.len, width * channels) catch return error.TooLarge;
     if (bytes > std.math.maxInt(u32) - 36) return error.TooLarge;
@@ -78,6 +109,7 @@ pub fn encode(a: Allocator, take: []const f32, from: u32, to: u32, channels: u8,
             .wav, .pcm => std.mem.writeInt(i16, out[at..][0..2], quantize16(x), .little),
             .wav24 => std.mem.writeInt(i24, out[at..][0..3], quantize24(x), .little),
             .wav32f, .flac => std.mem.writeInt(u32, out[at..][0..4], @bitCast(x), .little),
+            .mp3, .opus, .aac => unreachable,
         }
         at += width;
     };
@@ -117,4 +149,16 @@ test "audio out: raw PCM is the 16-bit quantization, resampled to the asked rate
     defer a.free(half);
     try std.testing.expectEqual(@as(usize, 2205 * 4), pcm.len);
     for (half, 0..) |x, i| for (0..2) |c| try std.testing.expectEqual(quantize16(x), std.mem.readInt(i16, pcm[4 * i + 2 * c ..][0..2], .little));
+}
+
+test "audio out: only mp3, opus and aac are lossy; without their library each is refused by name and fails to encode" {
+    for (std.enums.values(Format)) |f| try std.testing.expectEqual(f == .mp3 or f == .opus or f == .aac, f.lossy() != null);
+    speech_encode.pretendMissing();
+    const a = std.testing.allocator;
+    for ([_]Format{ .wav, .wav24, .wav32f, .pcm, .flac }) |f| try std.testing.expect(unavailable(f, a) == null);
+    const take = [_]f32{ 0.25, -0.5, 0.75 };
+    for ([_]Format{ .mp3, .opus, .aac }) |f| {
+        try std.testing.expectEqualStrings(speech_encode.missing(f.lossy().?), unavailable(f, a).?);
+        try std.testing.expectError(error.EncodeFailed, encode(a, &take, 44100, 44100, 1, f));
+    }
 }

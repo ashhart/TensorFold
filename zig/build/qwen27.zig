@@ -16,7 +16,7 @@ pub const Shared = struct {
 };
 
 /// The 27B's Metal sources, embedded by name (zig/kernels/metal/qwen27).
-const parts = [_][]const u8{ "xsum", "norm_xs", "norm_input", "norm_steer", "mlp_xs", "mlp_ane", "glue", "copy", "moe", "moe_rows", "attention_mpp", "attention_io", "attention_prompt", "attention_prompt_sg" };
+const parts = [_][]const u8{ "xsum", "norm_xs", "norm_input", "norm_steer", "mlp_xs", "mlp_ane", "glue", "copy", "moe", "moe_rows", "attention_mpp", "attention_io", "attention_prompt", "attention_prompt_sg", "sample" };
 
 /// The shared modules, imported into `engine` (whose `core` is itself) for the server and the release binary.
 pub fn engineModules(b: *std.Build, target: std.Build.ResolvedTarget, metal: *std.Build.Module, sources: *std.Build.Module, engine: *std.Build.Module) Shared {
@@ -44,6 +44,8 @@ pub fn engineModules(b: *std.Build, target: std.Build.ResolvedTarget, metal: *st
         .tree_commit = b.createModule(.{ .root_source_file = b.path("zig/src/core/tree_commit_gpu.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tree_round", .module = tree_round }, .{ .name = "tree_commit_sources", .module = b.createModule(.{ .root_source_file = b.path("zig/tree_commit_sources.zig") }) } } }),
         .draft_ops = b.createModule(.{ .root_source_file = b.path("zig/src/core/draft_ops.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "draft_ops_sources", .module = b.createModule(.{ .root_source_file = b.path("zig/draft_ops_sources.zig") }) } } }),
     };
+    const dflash = b.createModule(.{ .root_source_file = b.path("zig/src/families/dflash/root.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "core", .module = engine }, .{ .name = "metal", .module = metal } } });
+    engine.addImport("dflash", dflash);
     engine.addImport("core", engine);
     engine.addImport("core_delta", s.delta);
     engine.addImport("qwen_runtime_sources", s.runtime_sources);
@@ -64,13 +66,14 @@ fn program(b: *std.Build, name: []const u8, about: []const u8, path: []const u8,
 }
 
 /// The core lane, shared-context and 27B programs and host tests; the 27B's module takes `core` from qwen27_core.zig.
-pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal: *std.Build.Module, sources: *std.Build.Module, engine: *std.Build.Module, lanes: *std.Build.Module, s: Shared, test_step: *std.Build.Step) void {
+pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal: *std.Build.Module, sources: *std.Build.Module, engine: *std.Build.Module, lanes: *std.Build.Module, s: Shared, test_step: *std.Build.Step, build_options: *std.Build.Module) void {
     b.step("test-qwen27-metal4", "Metal 4 follow-table host checks").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = metal, .filters = &.{"the follow table"} })).step);
     const core_row = b.createModule(.{ .root_source_file = b.path("zig/src/core/row_projection.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } } });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = core_row })).step);
     const core_lane = b.createModule(.{ .root_source_file = b.path("zig/src/core/lane_projection.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } } });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = core_lane })).step);
     const lane_imports: []const std.Build.Module.Import = &.{ .{ .name = "metal", .module = metal }, .{ .name = "core_lane", .module = core_lane } };
+    _ = program(b, "tf-myelin-check", "Build Myelin GPU bit-exactness and M5 speedup check", "zig/tests/myelin_kernel_check.zig", target, false, &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine } });
     _ = program(b, "tf-core-lane-small", "Build bounded synthetic small-width core timing and retained-byte comparison", "zig/tests/core_lane_small.zig", target, false, lane_imports);
     _ = program(b, "tf-core-lane-reg-check", "Build the reg kernel's byte check against the cooperative kernel (M5 GPU)", "zig/tests/core_lane_reg.zig", target, false, lane_imports);
     const frozen_lane = b.createModule(.{ .root_source_file = b.path("zig/tests/fixtures/fn_lane/golden.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "core_lane", .module = core_lane }} });
@@ -105,6 +108,8 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
 
     const qwen_core = b.createModule(.{ .root_source_file = b.path("zig/qwen27_core.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tokenizer", .module = b.createModule(.{ .root_source_file = b.path("zig/src/core/tokenizer/tokenizer.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true }) } } });
     const qwen27 = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen27/qwen27.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "core", .module = qwen_core }, .{ .name = "metal", .module = metal } } });
+    const dflash = b.createModule(.{ .root_source_file = b.path("zig/src/families/dflash/root.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "core", .module = qwen_core }, .{ .name = "metal", .module = metal } } });
+    qwen27.addImport("dflash", dflash);
     for ([_]struct { []const u8, *std.Build.Module }{ .{ "core", qwen_core }, .{ "core_lane", core_lane }, .{ "core_row", core_row }, .{ "bf16_topk", s.bf16_topk }, .{ "bf16_topk_gpu", s.bf16_topk_gpu }, .{ "tree_round", s.tree_round }, .{ "tree_round_gpu", s.tree_round_gpu }, .{ "tree_commit_gpu", s.tree_commit }, .{ "draft_ops", s.draft_ops }, .{ "kernel_sources", sources } }) |m| qwen_core.addImport(m[0], m[1]);
     for ([_]struct { []const u8, *std.Build.Module }{ .{ "core_lane", core_lane }, .{ "qwen_runtime_sources", s.runtime_sources }, .{ "core_delta", s.delta }, .{ "qwen_gdn_source", s.gdn_source }, .{ "kernel_sources", sources }, .{ "bf16_topk", s.bf16_topk } }) |m| qwen27.addImport(m[0], m[1]);
     for ([_]*std.Build.Module{ s.bf16_topk, s.tree_round, s.draft_ops }) |m| test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
@@ -123,10 +128,15 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     _ = program(b, "tf-qwen27-projection-cases", "Build real-input production projection precision replay", "zig/tests/qwen27/projection_cases.zig", target, true, &.{ .{ .name = "qwen27", .module = qwen27 }, .{ .name = "metal", .module = metal } });
     _ = program(b, "tf-qwen27-dflash-run", "Build the explicit draft prototype and its plain comparison on real weights", "zig/tests/qwen27/dflash_run.zig", target, true, family);
     const engine_only: []const std.Build.Module.Import = &.{ .{ .name = "tensorfold", .module = engine }, .{ .name = "metal", .module = metal } };
+    // the TP gate before any wire: ranks = 1 parity, then two rank-local shards through the loopback link
+    const tp_check = program(b, "tf-qwen27-tp-check", "The 27B TP gate: ranks = 1 parity, then the two-rank loopback stream (SKIP without a checkpoint)", "zig/tests/qwen27/tp_check.zig", target, true, engine_only);
+    test_step.dependOn(&b.addRunArtifact(tp_check).step);
     _ = program(b, "tf-qwen27-pages-resume", "Build kept states saved, restored and moved through KV pages against main's, no models", "zig/tests/qwen27/pages_resume.zig", target, false, engine_only);
     _ = program(b, "tf-qwen27-empty-keep", "Build shared empty/full keep state checks", "zig/tests/qwen27/empty_keep.zig", target, false, engine_only);
     _ = program(b, "tf-qwen27-keep-error", "Build the check that a failing keep returns its error, never aborting", "zig/tests/qwen27/keep_error.zig", target, false, engine_only);
     _ = program(b, "tf-qwen27-synthetic", "Build bounded synthetic native hybrid chunk checks, no models", "zig/tests/qwen27/synthetic.zig", target, false, engine_only);
+    const sample_gpu = program(b, "tf-qwen27-sample-gpu", "Build Qwen27 Metal BF16 top-k + binary64 sampler parity check, no models", "zig/tests/qwen27/sample_gpu.zig", target, false, engine_only);
+    b.step("test-qwen27-sample-gpu", "Run Qwen27 Metal GPU greedy+seeded sampler parity check vs host reference").dependOn(&b.addRunArtifact(sample_gpu).step);
     const tail_check = program(b, "tf-qwen27-prompt-tail", "Build the synthetic prompt tail versus every-row byte check, no models", "zig/tests/qwen27/prompt_tail.zig", target, false, engine_only);
     b.step("test-qwen27-prompt-tail", "Run the synthetic prompt tail byte check on this Mac's GPU, no models").dependOn(&b.addRunArtifact(tail_check).step);
     _ = program(b, "tf-qwen27-dflash-synthetic", "Build model-free native draft context/forward/tree check", "zig/tests/qwen27/dflash_runtime.zig", target, false, engine_only);
@@ -138,7 +148,12 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     // memory_controller.zig imports living: the engine's own, so a file belongs to one module in each tool
     const living = engine.import_table.get("living") orelse b.createModule(.{ .root_source_file = b.path("zig/src/living/living.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true });
     const host = b.createModule(.{ .root_source_file = b.path("zig/src/native/qwen27_served.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "engine_api", .module = api }, .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine }, .{ .name = "living", .module = living } } });
+    host.addImport("build_options", build_options);
     const served: []const std.Build.Module.Import = &.{ .{ .name = "tensorfold", .module = engine }, .{ .name = "metal", .module = metal }, .{ .name = "engine_api", .module = api }, .{ .name = "qwen27_served", .module = host } };
+    // RFC #2005: the 27B as one Metal stage of a ring, fabric/stage's driver over its binding
+    const stage_link = @import("stage.zig").module(b, target, .ReleaseSafe);
+    const metal_stage = b.createModule(.{ .root_source_file = b.path("zig/src/native/qwen27_stage.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine }, .{ .name = "stage", .module = stage_link } } });
+    _ = program(b, "tf-qwen27-stage", "Build the 27B stage check: one engine's logits, or rank N of a Metal stage ring", "zig/tests/qwen27/stage.zig", target, false, &.{ .{ .name = "metal", .module = metal }, .{ .name = "stage", .module = stage_link }, .{ .name = "qwen27_stage", .module = metal_stage } });
     _ = program(b, "tf-qwen27-speed-served", "Build long secondary-slot prompt and shared drafting checks", "zig/tests/qwen27/speed_served.zig", target, false, served);
     _ = program(b, "tf-qwen27-served-check", "Build synthetic CLI versus served-host token check", "zig/tests/qwen27/served.zig", target, false, served);
     _ = program(b, "tf-qwen27-dflash-served-check", "Build synthetic drafted CLI versus served-host token check", "zig/tests/qwen27/dflash_served.zig", target, false, served);
@@ -151,8 +166,13 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     _ = program(b, "tf-qwen27-stack-ab", "Build stock kernels on Metal 3 against qk, flat glue and Metal 4, interleaved on real weights", "zig/tests/qwen27/stack_ab.zig", target, false, served);
     _ = program(b, "tf-qwen27-classes", "Build the per-class projection GPU time against the weight-bytes roofline on real weights", "zig/tests/qwen27/classes.zig", target, false, served);
     _ = program(b, "tf-qwen27-streams", "Build the real-weight check that shared rounds keep each stream's logits alone", "zig/tests/qwen27/streams.zig", target, false, served);
+    _ = program(b, "tf-qwen27-dspine-gate", "Build the DSpine one-round gate: MLX reference taps in, Metal drafts and top-16 compared", "zig/tests/qwen27/dspine_gate.zig", target, false, served);
+    _ = program(b, "tf-qwen27-dspine-run", "Build one-stream greedy speed: plain, DFlash2 trees and DSpine chains", "zig/tests/qwen27/dspine_run.zig", target, false, served);
     _ = program(b, "tf-qwen27-reuse", "Qwen27 prompt reuse through the served host against fresh prompt passes: states and replies", "zig/tests/qwen27/reuse.zig", target, false, served);
     _ = program(b, "tf-qwen27-marks", "Build native marked-prefix state and continuation checks on real weights", "zig/tests/qwen27/marks.zig", target, false, served);
+    const fabric = engine.import_table.get("fabric").?; // hybrid_state is a fabric file: one module owns it
+    const import_imports: []const std.Build.Module.Import = &.{ served[0], served[1], served[2], served[3], .{ .name = "fabric", .module = fabric } };
+    _ = program(b, "tf-qwen27-import", "Build #1594 step 2b's Mac half: a state in the hybrid order restored, its logits checked", "zig/tests/qwen27/import.zig", target, false, import_imports);
     _ = program(b, "tf-qwen27-runtime", "Compile native Qwen interfaces without running a GPU", "zig/tests/qwen27/runtime.zig", target, false, &.{.{ .name = "qwen27", .module = qwen27 }});
     _ = program(b, "tf-qwen27-weights", "Build CPU-only Qwen checkpoint metadata validator", "zig/tests/qwen27/weights.zig", target, false, &.{ .{ .name = "qwen27", .module = qwen27 }, .{ .name = "core", .module = qwen_core } });
     _ = program(b, "tf-qwen27-dflash-inspect", "Build CPU-only target/drafter graph validator", "zig/tests/qwen27/dflash_weights.zig", target, false, &.{ .{ .name = "qwen27", .module = qwen27 }, .{ .name = "core", .module = qwen_core } });
@@ -169,6 +189,53 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const profile_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/gpu_profile.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{.{ .name = "metal", .module = metal }} }) }));
     qwen_test_step.dependOn(&profile_tests.step);
     test_step.dependOn(&profile_tests.step);
+
+    const q27_mem = b.createModule(.{
+        .root_source_file = b.path("zig/src/native/qwen27_memory.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "engine_api", .module = api }, .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine }, .{ .name = "living", .module = living } },
+    });
+    const living_mem_host = b.addRunArtifact(b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("zig/tests/qwen27/living_memory_host.zig"),
+            .target = target,
+            .optimize = .ReleaseSafe,
+            .link_libc = true,
+            .imports = &.{ .{ .name = "living", .module = living }, .{ .name = "qwen27_memory", .module = q27_mem } },
+        }),
+    }));
+    b.step("test-qwen27-living-memory-host", "Qwen27 Metal living memory layout and arch signature host checks").dependOn(&living_mem_host.step);
+    qwen_test_step.dependOn(&living_mem_host.step);
+    test_step.dependOn(&living_mem_host.step);
+
+    const living_mem_gpu = program(b, "tf-qwen27-living-memory", "Build synthetic Qwen27 Metal living weights end-to-end GPU check, no models", "zig/tests/qwen27/living_memory_gpu.zig", target, false, &.{
+        .{ .name = "tensorfold", .module = engine },
+        .{ .name = "metal", .module = metal },
+        .{ .name = "living", .module = living },
+        .{ .name = "qwen27_memory", .module = q27_mem },
+    });
+    b.step("test-qwen27-living-memory-gpu", "Run Qwen27 Metal living weights teach/reload/restore/untaught parity on this Mac GPU, no models").dependOn(&b.addRunArtifact(living_mem_gpu).step);
+    const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .optimize = .Debug, .link_libc = true });
+    core.addImport("gpu_memory", @import("gpu_memory.zig").module(b, target));
+    core.addImport("tokenizer", b.createModule(.{ .root_source_file = b.path("zig/src/core/tokenizer/tokenizer.zig"), .target = target, .link_libc = true }));
+    const moe_pocket = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/qwen3_5/moe_pocket.zig"),
+        .target = target,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "living", .module = living }, .{ .name = "core", .module = core }, .{ .name = "kernel_sources", .module = sources } },
+    });
+    const moe_pocket_run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/qwen35_moe_pocket_metal.zig"),
+        .target = target,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "core", .module = core }, .{ .name = "living", .module = living }, .{ .name = "qwen35_moe_pocket", .module = moe_pocket } },
+    }) }));
+    moe_pocket_run.has_side_effects = true;
+    b.step("test-qwen35-moe-pocket-metal", "Qwen3.6-35B-A3B Living Weights Metal GPU gated pocket and exact group-64 MoE FD backward gate").dependOn(&moe_pocket_run.step);
 }
 /// The external drafter's retained features with recording Metal buffers and no GPU execution.
 pub fn retainedTapHost(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Build.Step) void {
@@ -191,6 +258,7 @@ pub fn retainedTapHost(b: *std.Build, target: std.Build.ResolvedTarget, test_ste
         },
     });
     engine.addImport("engine_api", api);
+    engine.addImport("inkling2_small_ops_plan", b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/small_ops_plan.zig"), .target = target, .optimize = .Debug }));
     _ = engineModules(b, target, metal, engine.import_table.get("kernel_sources").?, engine);
     const root = b.createModule(.{
         .root_source_file = b.path("zig/retained_taps_host.zig"),

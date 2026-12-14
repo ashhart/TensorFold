@@ -45,6 +45,7 @@ pub fn targets(b: *std.Build, ids: *std.Build.Module, options: *std.Build.Step.O
     smoke.dependOn(step);
     const fatbins = b.option([]const u8, "dist-fatbins", "Directory of qualified CUDA fatbins to embed for both Linux CPUs");
     const sdk_override = b.option([]const u8, "dist-macos-sdk", "macOS SDK path, default xcrun macosx SDK on a Mac");
+    const qwen4_tokenizer = b.option([]const u8, "dist-qwen4-tokenizer", "Pinned Qwen4 Ultra release tokenizer asset directory");
     const aot = b.option([]const u8, "dist-cuda-aot", "Optional CUDA capture root with sm<capability>/aot.json and cubins/");
     const host_only = b.option(bool, "dist-host-only", "Verification only: build unusable CUDA archives labelled host-only") orelse false;
     @import("release_paths_step.zig").steps(b, privacy, ids, options, sdk_override);
@@ -93,6 +94,7 @@ pub fn targets(b: *std.Build, ids: *std.Build.Module, options: *std.Build.Step.O
         pack.addPrefixedFileArg("--path-checker=", privacy.getEmittedBin());
         pack.addArg(b.fmt("--build-root={s}", .{@import("cuda_release_paths.zig").absoluteRoot(b)}));
         if (aot != null and p.query.os_tag == .linux and !host_only) pack.addDirectoryArg(b.graph.cwdRelativePath(aot.?));
+        if (qwen4_tokenizer) |dir| pack.addPrefixedDirectoryArg("--qwen4-tokenizer=", b.graph.cwdRelativePath(dir));
         if (xgrammar) |dir| pack.addPrefixedDirectoryArg("--overlay=", grammar.overlay(b, target, dir) orelse {
             step.dependOn(&b.addFail(b.fmt("-Dxgrammar={s} is not an xgrammar " ++ grammar.pinned ++ " checkout: " ++ grammar.clone, .{dir})).step);
             return;

@@ -1,0 +1,85 @@
+[
+  {
+    "tier": "Ultra-4.50",
+    "checkpoint": "TensorFold/Qwen4-35B-A3B-TFQ-Ultra-4.50bpw@76b5c11840f0abd833ff81c7cdd431837a848249",
+    "layers": 40,
+    "projections": 30840,
+    "a8": 30840,
+    "mixed_rowblock_rate_projections": 0,
+    "rowblocks_by_rate_x2": {
+      "7": 43532,
+      "8": 35848,
+      "9": 47140,
+      "10": 64476,
+      "11": 24952,
+      "12": 30772
+    }
+  },
+  {
+    "tier": "Pro-4.00",
+    "checkpoint": "TensorFold/Qwen4-35B-A3B-TFQ-Pro-4.00bpw@99f12739d577ac9166bbcf561efcfced893e08e8",
+    "layers": 40,
+    "projections": 30840,
+    "a8": 30840,
+    "mixed_rowblock_rate_projections": 0,
+    "rowblocks_by_rate_x2": {
+      "6": 43164,
+      "7": 34932,
+      "8": 50220,
+      "9": 52800,
+      "10": 46848,
+      "11": 18756
+    }
+  },
+  {
+    "tier": "Balanced-3.00",
+    "checkpoint": "TensorFold/Qwen4-35B-A3B-TFQ-Balanced-3.00bpw@c5c356b68a7dbffe58296b0730cc1ff3c1ec04d2",
+    "layers": 40,
+    "projections": 30840,
+    "a8": 30840,
+    "mixed_rowblock_rate_projections": 0,
+    "rowblocks_by_rate_x2": {
+      "4": 43380,
+      "5": 36796,
+      "6": 48388,
+      "7": 55144,
+      "8": 41680,
+      "9": 13816,
+      "10": 6556,
+      "11": 960
+    }
+  },
+  {
+    "tier": "Compact-2.50",
+    "checkpoint": "TensorFold/Qwen4-35B-A3B-TFQ-Compact-2.50bpw@d0e0ddbc4cac114a43f31f6e63037d1aa27c451a",
+    "layers": 40,
+    "projections": 30840,
+    "a8": 30840,
+    "mixed_rowblock_rate_projections": 0,
+    "rowblocks_by_rate_x2": {
+      "4": 93508,
+      "5": 54856,
+      "6": 50724,
+      "7": 32860,
+      "8": 9172,
+      "9": 4640,
+      "10": 960
+    }
+  },
+  {
+    "tier": "Micro-2.00",
+    "checkpoint": "TensorFold/Qwen4-35B-A3B-TFQ-Micro-2.00bpw@4af0201b33ef8c7b49cba7675bf9d240553a2b5f",
+    "layers": 40,
+    "projections": 30840,
+    "a8": 30840,
+    "mixed_rowblock_rate_projections": 0,
+    "rowblocks_by_rate_x2": {
+      "3": 87848,
+      "4": 56292,
+      "5": 62792,
+      "6": 28920,
+      "7": 9908,
+      "9": 960
+    }
+  }
+]

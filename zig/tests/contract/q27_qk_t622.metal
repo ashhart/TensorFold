@@ -1,4 +1,4 @@
-// Frozen T622 glue for replacement-byte checks.
+// Frozen unfused glue for replacement-byte checks.
 
 // Qwen's row arithmetic: fp32 accumulation, native checkpoint metadata and explicit activation rounding.
 #include <metal_stdlib>

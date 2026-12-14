@@ -94,7 +94,7 @@ pub fn judge(a: std.mem.Allocator, r: *const Reference, name: []const u8, logits
     const n = r.ids.len;
     const slots = c.top_k + 1;
     // an invalid route first: forced, the reference would index past the experts
-    if (fixture.badRoute(routes, n, c.top_k, c.experts)) |w| {
+    if (fixture.badRoute(routes, n, c.top_k, c.experts, c.dense[0..c.layers])) |w| {
         std.debug.print("FAIL {s}: layer {d} row {d} is not a route\n", .{ name, w.layer, w.row });
         return false;
     }

@@ -9,6 +9,21 @@ const messages = @import("messages.zig");
 const images = @import("images.zig");
 const t = std.testing;
 
+test "model discovery anchor: the off path omits the new key and the enabled path publishes true" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var srv = server(null, false);
+    const off = (try listed(a, &srv))[0].object.get("capabilities").?.object;
+    try t.expect(off.get("prefill_anchor") == null);
+    try t.expectEqual(false, off.get("cache_salt").?.bool);
+    try t.expectEqual(false, off.get("confidential_keep").?.bool);
+    try t.expectEqual(false, off.get("warm_turns").?.bool);
+    srv.info.prefill_anchor = true;
+    const on = (try listed(a, &srv))[0].object.get("capabilities").?.object;
+    try t.expectEqual(true, on.get("prefill_anchor").?.bool);
+}
+
 pub const Wire = struct {
     out: std.Io.Writer.Allocating,
     pub fn write(ctx: *anyopaque, bytes: []const u8) error{Closed}!void {
@@ -47,6 +62,7 @@ pub fn server(vision: ?api.Vision, video_decoder: bool) Server {
     srv.info = .{ .vision = vision };
     srv.config = .{ .served_name = "model", .model_ids = &.{ "model", "alias" } };
     srv.idle_manager = null;
+    srv.switch_state = null; // no --allow-switch: the listing is main's own
     srv.thinking_switch = false;
     srv.effort_levels = &.{};
     srv.think_close = &.{};

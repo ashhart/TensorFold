@@ -11,14 +11,41 @@ const Facts = api.execution_witness.Facts;
 /// Shard workers beside live serving: one, so a hash takes one core and one stream of reads from the decode.
 pub const workers = 1;
 
+/// Before weights load: opt-in flag, one rank, text; no learning, vision or steering (`wanted` excludes drafting).
+pub fn wantedWithDrafter(o: api.Open) bool {
+    return o.execution_witness and o.tp == 1 and o.vision == null and o.glp == null and !o.slide and
+        o.record == null and o.learn == null and !o.recall and (o.mtp_drafts orelse 0) == 0;
+}
+
 /// Before weights load: the opt-in flag, one rank and text; no learning, drafting or steering.
 pub fn wanted(o: api.Open) bool {
-    return o.execution_witness and o.tp == 1 and o.vision == null and o.drafter == null and o.glp == null and !o.slide and
-        o.record == null and o.learn == null and !o.recall and (o.mtp_drafts orelse 0) == 0;
+    return wantedWithDrafter(o) and o.drafter == null;
 }
 
 /// One file the load reads, stamped before it reads it (null: absent then).
 const Stamp = struct { path: []const u8, key: ?Key };
+
+fn appendDirPaths(a: Allocator, io: std.Io, dir: []const u8, paths: *std.ArrayList([]const u8), strict_shards: bool) !void {
+    for ([_][]const u8{ "config.json", "model.safetensors.index.json" }) |name|
+        try paths.append(a, try std.fs.path.join(a, &.{ dir, name }));
+    const shard_names = try core.checkpoint_identity.shardNames(a, io, dir);
+    if (strict_shards) {
+        const idx = try std.fs.path.join(a, &.{ dir, "model.safetensors.index.json" });
+        if (std.Io.Dir.cwd().openFile(io, idx, .{})) |f| f.close(io) else |err| switch (err) {
+            error.FileNotFound => {
+                var d = try std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true });
+                defer d.close(io);
+                var it = d.iterate();
+                while (try it.next(io)) |e| {
+                    if (e.kind != .file and e.kind != .sym_link) continue;
+                    if (std.mem.startsWith(u8, e.name, "model") and std.mem.endsWith(u8, e.name, ".safetensors") and !std.mem.eql(u8, e.name, "model.safetensors")) return error.UnindexedExtraShards;
+                }
+            },
+            else => return err,
+        }
+    }
+    for (shard_names) |name| try paths.append(a, try std.fs.path.join(a, &.{ dir, name }));
+}
 
 /// One engine's attestation over backend `B`: its `domain`, the files it `stamp`s, what it `keep`s and its `tail`.
 pub fn Witness(comptime B: type) type {
@@ -29,6 +56,8 @@ pub fn Witness(comptime B: type) type {
         io: std.Io,
         arena: std.heap.ArenaAllocator,
         dir: []const u8,
+        extra_dir: ?[]const u8 = null,
+        has_extra: bool = false,
         stamps: []const Stamp,
         path: ?[]const u8 = null,
         backend: B = .{},
@@ -43,6 +72,11 @@ pub fn Witness(comptime B: type) type {
 
         /// Stamps config.json, the index, every shard it names and the backend's own files, before the load.
         pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, backend: B) !*Self {
+            return openWithExtra(gpa, io, dir, null, backend);
+        }
+
+        /// Like `open`, also stamping every file in an auxiliary drafter directory before load.
+        pub fn openWithExtra(gpa: Allocator, io: std.Io, dir: []const u8, extra_dir: ?[]const u8, backend: B) !*Self {
             const w = try gpa.create(Self);
             errdefer gpa.destroy(w);
             w.* = .{ .gpa = gpa, .io = io, .arena = .init(gpa), .dir = undefined, .stamps = undefined, .backend = backend };
@@ -50,8 +84,13 @@ pub fn Witness(comptime B: type) type {
             const a = w.arena.allocator();
             w.dir = try a.dupe(u8, dir);
             var paths: std.ArrayList([]const u8) = .empty;
-            for ([_][]const u8{ "config.json", "model.safetensors.index.json" }) |name| try paths.append(a, try std.fs.path.join(a, &.{ dir, name }));
-            for (try core.checkpoint_identity.shardNames(a, io, dir)) |name| try paths.append(a, try std.fs.path.join(a, &.{ dir, name }));
+            try appendDirPaths(a, io, dir, &paths, false);
+            if (extra_dir) |ed| {
+                const copy = try a.dupe(u8, ed);
+                w.extra_dir = copy;
+                w.has_extra = true;
+                try appendDirPaths(a, io, copy, &paths, true);
+            }
             try w.backend.stamp(a, io, &paths);
             const stamps = try a.alloc(Stamp, paths.items.len);
             for (paths.items, stamps) |path, *s| s.* = .{ .path = path, .key = try keyOf(io, path) };
@@ -61,17 +100,22 @@ pub fn Witness(comptime B: type) type {
 
         /// `open`, or when a file cannot be stamped a witness that reads hash_failed; only OutOfMemory fails the load.
         pub fn openOrFailed(gpa: Allocator, io: std.Io, dir: []const u8, backend: B) error{OutOfMemory}!*Self {
-            return open(gpa, io, dir, backend) catch |e| {
+            return openOrFailedWithExtra(gpa, io, dir, null, backend);
+        }
+
+        /// Like `openOrFailed`, also stamping an auxiliary drafter directory when present.
+        pub fn openOrFailedWithExtra(gpa: Allocator, io: std.Io, dir: []const u8, extra_dir: ?[]const u8, backend: B) error{OutOfMemory}!*Self {
+            return openWithExtra(gpa, io, dir, extra_dir, backend) catch |e| {
                 if (e == error.OutOfMemory) return error.OutOfMemory;
                 std.log.warn("execution witness: the checkpoint's files cannot be stamped ({s}); the witness reads hash_failed", .{@errorName(e)});
                 const w = try gpa.create(Self);
-                w.* = .{ .gpa = gpa, .io = io, .arena = .init(gpa), .dir = "", .stamps = &.{}, .state = .{ .unknown = .hash_failed }, .begun = true };
+                w.* = .{ .gpa = gpa, .io = io, .arena = .init(gpa), .dir = "", .has_extra = extra_dir != null, .stamps = &.{}, .state = .{ .unknown = .hash_failed }, .begun = true };
                 return w;
             };
         }
 
         pub fn source(w: *Self) api.execution_witness.Source {
-            return .{ .ctx = w, .read = read, .begin = begin };
+            return .{ .ctx = w, .read = read, .begin = begin, .drafter = w.has_extra };
         }
 
         fn read(ctx: *anyopaque) Facts {
@@ -111,7 +155,11 @@ pub fn Witness(comptime B: type) type {
             field(&h, B.domain);
             field(&h, w.path.?);
             field(&h, &try core.checkpoint_identity.identity(a, w.io, w.dir));
-            field(&h, &try w.weights());
+            field(&h, &try w.weightsOf(w.dir));
+            if (w.extra_dir) |ed| {
+                field(&h, &try core.checkpoint_identity.identity(a, w.io, ed));
+                field(&h, &try w.weightsOf(ed));
+            }
             var kept = Sha256.init(.{});
             try w.backend.keep(&kept, a, w.io);
             try w.unchanged(); // after the shards and the backend's files are read: none moved since the load
@@ -120,9 +168,9 @@ pub fn Witness(comptime B: type) type {
             return h.finalResult();
         }
 
-        /// Every shard byte, read in full (no digest cache), on `workers` threads; a close stops it at its next block.
-        fn weights(w: *Self) ![32]u8 {
-            const c = try Content.startWithOptions(w.gpa, w.io, w.dir, false, null, .{ .storage_workers = workers });
+        /// Every shard byte in `dir`, read in full (no digest cache), on `workers` threads; a close stops it.
+        fn weightsOf(w: *Self, dir: []const u8) ![32]u8 {
+            const c = try Content.startWithOptions(w.gpa, w.io, dir, false, null, .{ .storage_workers = workers });
             w.mutex.lockUncancelable(w.io);
             if (w.stopping) {
                 w.mutex.unlock(w.io);

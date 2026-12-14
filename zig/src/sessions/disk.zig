@@ -4,6 +4,7 @@ const std = @import("std");
 const linux = std.os.linux;
 const Io = std.Io;
 const lanes_mod = @import("lanes.zig");
+const disk_uring = @import("disk_uring.zig");
 const Lanes = lanes_mod.Lanes;
 const Staging = lanes_mod.Staging;
 const Op = lanes_mod.Op;
@@ -43,12 +44,22 @@ pub const Options = struct {
     max_chain: u32 = 8,
     /// Disposable serving namespace; persistent callers keep this false.
     fresh_start: bool = false,
+    /// Batched ids reads on one io_uring (disk_uring.readIds); TF_SESSIONS_DISK_URING=0 turns it off.
+    uring: bool = true,
 };
 
 /// A piece of bounded state (rings, carries, taps): small, host bytes.
 pub const Blob = struct {
     name: []const u8,
     bytes: []const u8,
+    /// Owned blobs transfer both slices; borrowed blobs free only their descriptor array.
+    owned: bool = true,
+
+    pub fn deinit(b: Blob, gpa: std.mem.Allocator) void {
+        if (!b.owned) return;
+        gpa.free(b.name);
+        gpa.free(b.bytes);
+    }
 };
 
 /// What a park writes: the entry, its tokens from first_page on, and this rank's pages per family, in logical order.
@@ -87,10 +98,7 @@ pub const Restored = struct {
     blobs: []Blob,
 
     pub fn deinit(r: *Restored, gpa: std.mem.Allocator) void {
-        for (r.blobs) |b| {
-            gpa.free(b.name);
-            gpa.free(b.bytes);
-        }
+        for (r.blobs) |b| b.deinit(gpa);
         gpa.free(r.blobs);
     }
 };
@@ -121,6 +129,8 @@ pub const Stats = struct {
     bytes_written: u64 = 0,
     bytes_read: u64 = 0,
     bad: u64 = 0,
+    /// files of another format version a restart left on disk unread
+    old_format: u64 = 0,
     evicted: u64 = 0,
 };
 
@@ -214,7 +224,9 @@ pub const Disk = struct {
         }
         for (src.blobs) |b| try segs.append(d.gpa, .{ .name = format.segName(b.name), .kind = .blob, .family = 0, .nbytes = b.bytes.len, .chunk = cap });
         const head: Head = .{ .key = src.key, .base = src.base orelse @splat(0), .compat = d.opts.compat, .tag = src.tag, .kind = src.kind, .page = src.page, .world = d.opts.world, .rank = d.opts.rank, .first_page = src.first_page, .npages = src.npages, .nseg = 0, .ndigest = 0, .pos = src.pos };
-        return Layout.build(d.gpa, head, segs.items);
+        var lay = try Layout.build(d.gpa, head, segs.items);
+        lay.head.charge = @import("disk_charge.zig").charge(src, d.opts.world, lay.head.total);
+        return lay;
     }
 
     /// Writes an entry's file streamed (the pump copies pages to staging, lanes hash and write); returns its bytes.
@@ -299,10 +311,7 @@ pub const Disk = struct {
         if (linux.errno(linux.statx(f.fd, "", linux.AT.EMPTY_PATH, .{ .SIZE = true }, &st)) != .SUCCESS or st.size < lay.head.total) return error.Truncated;
         var out: std.ArrayList(Blob) = .empty;
         errdefer {
-            for (out.items) |b| {
-                d.gpa.free(b.name);
-                d.gpa.free(b.bytes);
-            }
+            for (out.items) |b| b.deinit(d.gpa);
             out.deinit(d.gpa);
         }
         var op = try Op.init(d.gpa, d.io, &d.staging);
@@ -437,10 +446,9 @@ pub const Disk = struct {
         }
     };
 
-    /// Indexes the directory on restart: drops .tmp and bad files, checks ids, registers bases before their deltas.
+    /// Indexes the directory on restart: drops .tmp and bad files, keeps other versions' unread, bases before deltas.
     pub fn scan(d: *Disk, out: *std.ArrayList(Found)) !void {
         if (@import("builtin").os.tag != .linux) return error.UnsupportedPlatform;
-        if (d.opts.world > 1) return error.SplitReconcileUnsupported;
         var it = d.dir.iterate();
         var nb: [48]u8 = undefined;
         while (try it.next(d.io)) |ent| {
@@ -453,13 +461,13 @@ pub const Disk = struct {
                 continue;
             }
             if (!std.mem.endsWith(u8, name, ".tfs")) continue;
-            const f = d.found(name) catch {
-                d.stats.bad += 1;
-                _ = linux.unlinkat(d.dir.handle, name, 0);
+            const f = d.found(name) catch |err| {
+                @import("disk_refuse.zig").refused(d, name, err);
                 continue;
             };
             try out.append(d.gpa, f);
         }
+        if (d.stats.old_format > 0) std.log.warn("sessions: {d} files of another session format kept unread; delete them to free the space", .{d.stats.old_format});
         std.mem.sort(Found, out.items, {}, Found.older);
         var i: usize = 0;
         while (i < out.items.len) {
@@ -473,7 +481,15 @@ pub const Disk = struct {
                 _ = out.orderedRemove(i);
                 continue;
             }
-            _ = try d.add(f.head.key, base, f.head.tag, f.head.kind, f.head.pos, f.head.first_page, f.head.npages, f.size, f.size);
+            const charged = @import("disk_charge.zig").chargeHead(&f.head, f.size) catch {
+                d.stats.bad += 1;
+                var kb: [48]u8 = undefined;
+                _ = linux.unlinkat(d.dir.handle, fileName(f.head.key, "tfs", &kb), 0);
+                d.gpa.free(f.ids);
+                _ = out.orderedRemove(i);
+                continue;
+            };
+            _ = try d.add(f.head.key, base, f.head.tag, f.head.kind, f.head.pos, f.head.first_page, f.head.npages, f.size, charged);
             i += 1;
         }
     }
@@ -493,17 +509,7 @@ pub const Disk = struct {
         if (seg.nbytes % 4 != 0 or h.pos < @as(u64, h.first_page) * h.page or seg.nbytes / 4 != h.pos - @as(u64, h.first_page) * h.page) return error.BadHeader;
         const ids = try d.gpa.alloc(i32, seg.nbytes / 4);
         errdefer d.gpa.free(ids);
-        const sb = try d.staging.get();
-        defer d.staging.put(sb);
-        for (0..seg.nchunks) |ci| {
-            const c = seg.chunkAt(@intCast(ci));
-            const buf = d.staging.buf(sb);
-            try lanes_mod.preadAll(f.fd, buf[0..c.span], c.off);
-            var dg: [32]u8 = undefined;
-            std.crypto.hash.sha2.Sha256.hash(buf[0..c.data], &dg, .{});
-            if (!std.mem.eql(u8, &dg, &lay.digests[seg.first_digest + ci])) return error.ChecksumMismatch;
-            @memcpy(std.mem.sliceAsBytes(ids)[@as(usize, ci) * seg.chunk ..][0..c.data], buf[0..c.data]);
-        }
+        try disk_uring.readIds(d.gpa, &d.staging, f.fd, seg, lay.digests[seg.first_digest..], ids, d.opts.uring);
         return .{ .head = h, .size = st.size, .mtime = st.mtime.sec * std.time.ns_per_s + st.mtime.nsec, .ids = ids };
     }
 
@@ -519,6 +525,13 @@ pub const Disk = struct {
         const r = &d.recs.items[id];
         if (r.older != none) d.recs.items[r.older].newer = r.newer else d.oldest = r.newer;
         if (r.newer != none) d.recs.items[r.newer].older = r.older else d.newest = r.older;
+    }
+
+    /// Moves a single file to the newest LRU slot so split ranks share one eviction order after reconcile.
+    pub fn reorder(d: *Disk, key: Digest) void {
+        const id = d.by_key.get(key) orelse return;
+        d.unlink(id);
+        d.link(id);
     }
 
     /// Marks a file (and its bases) used now: O(chain).

@@ -5,13 +5,54 @@ const limits = @import("xpu_limits.zig");
 const X = limits.XpuLaunch;
 const U = limits.XpuUsage;
 
-/// A launch and what ocloc made of it for each card class; `compiled` false: only the declaration is checked.
-pub const Record = struct { launch: X, usage: [limits.xe.len]U, compiled: bool = true };
+/// A launch and what ocloc made of it per card class; `compiled` false or `later_pending`: declaration only.
+pub const Record = struct { launch: X, usage: [limits.xe.len]U, compiled: bool = true, later_pending: bool = false };
 
 const glue = limits.Format.native;
 
+fn nativeRecord(comptime image: []const u8, comptime symbol: []const u8, threads: u32, slm: u32, simd: u32) Record {
+    return .{
+        .launch = .{ .name = symbol, .symbol = symbol, .image = image, .format = glue, .threads = .{ threads, 1, 1 }, .slm = slm, .sub_group = simd, .grf = 128 },
+        .usage = .{.{ .threads = .{ threads, 1, 1 }, .slm = slm, .sub_group = simd, .grf = 128 }},
+    };
+}
+
 /// Qwen3.8-27B glue and attention, including the replaced pair and the attention-specific shape control.
-pub const records = [_]Record{
+const qwen27 = [_]Record{
+    nativeRecord("tfq6", "tfq6_unpack_tile", 64, 0, 32),
+    nativeRecord("tfq6", "tfq6_a8_prepare", 128, 1056, 32),
+    nativeRecord("tfq6", "tfq6_a8_project", 128, 512, 32),
+    nativeRecord("tfq6", "tfq6_slot_prepare", 128, 1056, 32),
+    nativeRecord("tfq6", "tfq6_slot_project", 128, 512, 32),
+    nativeRecord("tfq6", "tfq6_routed_sum", 128, 0, 32),
+    nativeRecord("tfq6", "tfq6_add_shared", 128, 0, 32),
+    nativeRecord("flashnext_ultra", "fn_hc_writeback_only", 256, 0, 16),
+    nativeRecord("flashnext_ultra", "fn_rmsnorm_rows", 256, 1024, 16),
+    nativeRecord("flashnext_ultra", "fn_ple_conv", 512, 0, 16),
+    nativeRecord("flashnext_ultra", "fn_qsa_scores", 256, 16384, 16),
+    nativeRecord("flashnext_ultra", "fn_qsa_select", 256, 3104, 16),
+    nativeRecord("flashnext_ultra", "fn_hc_writeback_norm", 256, 1024, 16),
+    nativeRecord("flashnext_ultra", "fn_ple_gate", 512, 2048, 16),
+    nativeRecord("flashnext_ultra", "fn_gdn_front", 256, 1024, 16),
+    nativeRecord("flashnext_ultra", "fn_gdn_rows", 16, 0, 16),
+    nativeRecord("flashnext_ultra", "fn_gdn_norm", 128, 512, 16),
+    nativeRecord("flashnext_ultra", "fn_attn_prep", 256, 1024, 16),
+    nativeRecord("flashnext_ultra", "fn_qsa_pool", 128, 1024, 16),
+    nativeRecord("flashnext_ultra", "fn_attn_sparse", 128, 8256, 16),
+    nativeRecord("flashnext_ultra", "fn_attn_merge", 16, 0, 16),
+    nativeRecord("flashnext_ultra", "fn_attn_gate", 256, 0, 16),
+    nativeRecord("flashnext_ultra", "fn_route_topk", 128, 64, 16),
+    nativeRecord("flashnext_ultra", "fn_ultra_dense", 64, 0, 16),
+    nativeRecord("flashnext_ultra", "fn_ultra_hc_down", 64, 0, 16),
+    nativeRecord("flashnext_ultra", "fn_ultra_hc_upmix", 64, 0, 16),
+    nativeRecord("flashnext_fp8", "fn_moe_up_1", 64, 512, 16),
+    nativeRecord("flashnext_fp8", "fn_moe_up_dpas", 256, 8320, 16),
+    nativeRecord("flashnext_fp8", "fn_moe_down_1", 64, 256, 16),
+    nativeRecord("flashnext_fp8", "fn_moe_down_dpas", 128, 8192, 16),
+    nativeRecord("flashnext_fp8", "fn_qsa_select", 256, 3104, 16),
+    nativeRecord("flashnext_fp8", "fn_split_columns", 256, 0, 16),
+    nativeRecord("flashnext_fp8", "fn_moe_combine_pair", 256, 0, 16),
+    nativeRecord("flashnext_fp8", "fn_gdn_rows_prefill", 16, 0, 16),
     .{
         .launch = .{ .name = "add_rmsnorm", .symbol = "add_rmsnorm", .image = "glue", .format = glue, .threads = .{ 128, 1, 1 }, .slm = 10272, .sub_group = 16, .grf = 256 },
         .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 10272, .sub_group = 16, .grf = 256 }},
@@ -112,7 +153,23 @@ pub const records = [_]Record{
         .launch = .{ .name = "planted attn_merge weighing past its last slice", .symbol = "tf_ctl_attn_merge_unguarded", .image = "contract_gate_controls", .format = glue, .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 },
         .usage = .{.{ .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 }},
     },
+    prefRecord("attn_pref", 4096),
+    prefRecord("attn_pref8", 4096),
+    prefRecord("attn_tail", 0),
+    prefRecord("attn_merge2", 0),
 };
+
+/// Every registered launch: the Qwen3.8-27B glue and attention, then Inkling 2's attention (xpu_records_inkling2.zig).
+pub const records = qwen27 ++ @import("xpu_records_inkling2.zig").records;
+
+/// XPU_ATTN_PREF's decode-image launches (attn_pref's 8-query tile: 4096 SLM bytes); no Intel GPU receipt yet.
+fn prefRecord(comptime symbol: []const u8, slm: u32) Record {
+    return .{
+        .launch = .{ .name = symbol, .symbol = symbol, .image = "decode", .format = glue, .threads = .{ 16, 1, 1 }, .slm = slm, .sub_group = 16, .grf = 256 },
+        .usage = .{.{}},
+        .later_pending = true,
+    };
+}
 
 /// Gate 5's planted XPU controls: one for each fit rule the audit must fire.
 pub const controls = [_]Record{
@@ -153,7 +210,7 @@ pub fn check(a: std.mem.Allocator, list: []const Record, quiet: bool) !usize {
     defer out.deinit(a);
     var n: usize = 0;
     for (list) |r| for (limits.xe, r.usage) |t, u| {
-        if (!r.compiled) {
+        if (!r.compiled or r.later_pending) {
             n += try limits.fits(r.launch, t, &out, a);
             continue;
         }
@@ -201,6 +258,22 @@ test "every registered XPU launch fits the BMG card, and each planted control br
         for (&good.usage) |*u| u.* = .{ .threads = .{ 256, 1, 1 }, .sub_group = 16, .grf = 256 };
         try std.testing.expectEqual(@as(usize, 0), try check(a, &.{good}, true));
     }
+}
+
+test "a pending receipt is checked from its declaration, and a declaration that cannot fit still fails" {
+    const a = std.testing.allocator;
+    var pending: usize = 0;
+    for (records) |r| if (r.later_pending) {
+        pending += 1;
+        try std.testing.expect(empty(r.usage[0]));
+        var wide = r;
+        wide.launch.threads = .{ 2048, 1, 1 };
+        try std.testing.expect(try check(a, &.{wide}, true) > 0);
+        var done = r;
+        done.later_pending = false;
+        try std.testing.expectEqual(@as(usize, 1), try check(a, &.{done}, true));
+    };
+    try std.testing.expectEqual(@as(usize, 4), pending);
 }
 
 test "a control cannot fit or lack a compile on any card class" {

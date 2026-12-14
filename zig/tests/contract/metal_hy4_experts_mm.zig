@@ -120,7 +120,7 @@ pub const Proj = struct {
         var p: Proj = .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .v = v, .w = w, .served = undefined };
         const n = if (v.kind == .up or v.kind == .glu) w.inner else w.width;
         const k = if (v.kind == .up or v.kind == .glu) w.width else w.inner;
-        const last: usize = if (v.kind == .up or v.kind == .down) h.hy.metal_routed.max_rows else h.prompt_rows;
+        const last: usize = h.prompt_rows; // the portable rows serve whole prompt chunks on GPUs without tensor units
         const narrow: usize = if (v.kind == .glu) 64 else 128;
         // a narrow base for the edges, then one row, DFly2's window and the largest call, at the routed widths
         p.served = .{ .{ .rows = h.window_rows, .n = narrow, .k = k }, .{ .rows = h.decode_rows, .n = n, .k = k }, .{ .rows = h.window_rows, .n = n, .k = k }, .{ .rows = last, .n = n, .k = k } };
@@ -264,7 +264,7 @@ pub const Proj = struct {
         const n = shape.n;
         const k = shape.k;
         const step: usize = if (p.v.kind == .glu) 32 else 64;
-        const most: usize = if (p.units()) h.prompt_rows else h.hy.metal_routed.max_rows;
+        const most: usize = h.prompt_rows;
         if (shape.rows == 0 or shape.rows > most or n == 0 or n % step != 0 or k == 0 or k % bank.group != 0 or k > bank.max_k) return false;
         p.shape = shape;
         p.fill = fill;

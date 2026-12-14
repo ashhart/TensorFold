@@ -12,10 +12,10 @@ const grouped = cuda.grouped;
 const ex_ = cuda.experts;
 const Bf16 = ex_.Bf16Experts;
 
-pub const Kind = enum { up, down_f32, down_bf16 };
+pub const Kind = enum { up, swiglu, down_f32, down_bf16 };
 
 /// A planted fault: the fp32 down launched one 32-input group short, or contract_controls.cu's bf16-summing down.
-pub const Fault = enum { none, short, bf16_sums };
+pub const Fault = enum { none, short, bf16_sums, swapped };
 
 pub const Entry = struct { name: []const u8, kind: Kind, prompt: bool, fault: Fault = .none };
 
@@ -26,8 +26,11 @@ pub const entries = [_]Entry{
     .{ .name = "cuda bf16 experts prompt up tf_bf16_experts_prompt_up (relu^2)", .kind = .up, .prompt = true },
     .{ .name = "cuda bf16 experts prompt down tf_bf16_experts_prompt_down_f32", .kind = .down_f32, .prompt = true },
     .{ .name = "cuda bf16 experts prompt down tf_bf16_experts_prompt_down_bf16", .kind = .down_bf16, .prompt = true },
+    .{ .name = "cuda bf16 experts gate-up tf_bf16_experts_swiglu", .kind = .swiglu, .prompt = false },
+    .{ .name = "cuda bf16 experts prompt gate-up tf_bf16_experts_prompt_swiglu", .kind = .swiglu, .prompt = true },
     .{ .name = "control: bf16 experts fp32 down launched one 32-input group short", .kind = .down_f32, .prompt = false, .fault = .short },
     .{ .name = "control: bf16 experts fp32 down summing in bf16", .kind = .down_f32, .prompt = false, .fault = .bf16_sums },
+    .{ .name = "control: bf16 experts gate-up with gate and value planes swapped", .kind = .swiglu, .prompt = false, .fault = .swapped },
 };
 
 const experts = 4;
@@ -41,13 +44,19 @@ fn depth(s: c.Shape) usize {
 /// Transcribe's routed experts, up 2,688 to 1,856 and back; decode windows of 1 to 32 rows, prompt items of 2 and 9.
 const ups = [2][]const c.Shape{ &.{ .{ .rows = 1, .n = 1856, .k = 2688 }, .{ .rows = 32, .n = 1856, .k = 2688 } }, &.{ .{ .rows = 40, .n = 1856, .k = 2688 }, .{ .rows = 72, .n = 1856, .k = 2688 } } };
 const downs = [2][]const c.Shape{ &.{ .{ .rows = 1, .n = 2688, .k = 1856 }, .{ .rows = 32, .n = 2688, .k = 1856 } }, &.{ .{ .rows = 40, .n = 2688, .k = 1856 }, .{ .rows = 72, .n = 2688, .k = 1856 } } };
+const gate_ups = [2][]const c.Shape{ &.{ .{ .rows = 1, .n = 512, .k = 2048 }, .{ .rows = 17, .n = 512, .k = 2048 } }, &.{ .{ .rows = 32, .n = 512, .k = 2048 }, .{ .rows = 67, .n = 512, .k = 2048 } } };
 
 pub fn spec(e: Entry) c.Spec {
-    const served = (if (e.kind == .up) ups else downs)[@intFromBool(e.prompt)];
+    const served = (switch (e.kind) {
+        .up => ups,
+        .swiglu => gate_ups,
+        else => downs,
+    })[@intFromBool(e.prompt)];
     const tiles = [3]c.Tile{ .{ .size = (if (e.prompt) ex_.promptTile(.bf16) else 16) / slots }, .{ .size = 64, .step = 32, .min = 32 }, .{ .size = 64, .step = 32, .min = 32 } };
     return switch (e.kind) {
         // bf16(acc)'s rounding enters the square twice
         .up => .{ .name = e.name, .accum = .f32, .depth = depth, .ops = 1, .mids = 2, .out = .bf16, .tiles = tiles, .served = served, .sums = .{ .f16 = 30, .bf16 = 30, .why = "a sum that collapses below 0 gives relu^2 0, which misses by want itself, and the bf16 roundings already allow 3 u of it: at most 1 / (3 u) = 85x is provable" } },
+        .swiglu => .{ .name = e.name, .accum = .f32, .depth = depth, .ops = 5, .mids = 3, .out = .bf16, .tiles = tiles, .served = served, .sums = .{ .bf16 = 30, .why = "the collapse of a projected sum changes the result by about the output; three BF16 intermediate roundings bound the distinguishable error" } },
         .down_f32 => .{ .name = e.name, .accum = .f32, .depth = depth, .out = .f32, .tiles = tiles, .served = served },
         .down_bf16 => .{ .name = e.name, .accum = .f32, .depth = depth, .out = .bf16, .tiles = tiles, .served = served },
     };
@@ -87,7 +96,7 @@ pub const Experts = struct {
     pub fn kernel(self: *Experts) g.Kernel {
         const control: ?g.Gate = switch (self.entry.fault) {
             .none => null,
-            .short => .shapes,
+            .short, .swapped => .shapes,
             .bf16_sums => .sums,
         };
         return .{ .spec = spec(self.entry), .ctx = self, .vt = &vt, .control = control };
@@ -96,7 +105,7 @@ pub const Experts = struct {
     const vt = g.hooks(Experts);
 
     fn up(self: *const Experts) bool {
-        return self.entry.kind == .up;
+        return self.entry.kind == .up or self.entry.kind == .swiglu;
     }
 
     fn pairs(self: *const Experts) usize {
@@ -127,7 +136,8 @@ pub const Experts = struct {
         var prng = std.Random.DefaultPrng.init(seed);
         const rng = prng.random();
         self.x = try a.alloc(u16, self.xRows() * k);
-        self.w = try a.alloc(u16, experts * n * k);
+        const mat_rows = if (self.entry.kind == .swiglu) 2 * n else n;
+        self.w = try a.alloc(u16, experts * mat_rows * k);
         self.picks = try a.alloc(i32, self.pairs());
         for (self.x) |*v| v.* = c.toBf16(rng.float(f32) * 2 - 1);
         for (self.w) |*v| v.* = c.toBf16((rng.float(f32) - 0.5) * 0.25);
@@ -145,13 +155,20 @@ pub const Experts = struct {
         }
         self.xd = try self.rig.input(std.mem.sliceAsBytes(self.x));
         const src = try self.rig.scratch(self.w.len * 2);
-        try (cuda.DeviceBuffer{ .d = self.rig.gpu.d, .ptr = src, .len = self.w.len * 2 }).upload(0, std.mem.sliceAsBytes(self.w));
-        const blocks = Bf16.bytes(experts, n, k);
+        const raw: cuda.DeviceBuffer = .{ .d = self.rig.gpu.d, .ptr = src, .len = self.w.len * 2 };
+        if (self.entry.fault == .swapped) {
+            const plane = n * k;
+            for (0..experts) |e| for (0..2) |m| {
+                const source = (2 * e + 1 - m) * plane;
+                try raw.upload((2 * e + m) * plane * 2, std.mem.sliceAsBytes(self.w[source..][0..plane]));
+            };
+        } else try raw.upload(0, std.mem.sliceAsBytes(self.w));
+        const blocks = Bf16.bytes(experts, mat_rows, k);
         const zeros = try a.alloc(u8, @max(blocks, self.pairs() * 4, self.items() * 12));
         defer a.free(zeros);
         @memset(zeros, 0);
         self.wd = try self.rig.input(zeros[0..blocks]);
-        try self.kx.pack(self.rig.s, src, .{ .stride = n * k, .ld = k, .in_out = false }, self.wd, experts, n, k);
+        try self.kx.pack(self.rig.s, src, .{ .stride = mat_rows * k, .ld = k, .in_out = false }, self.wd, experts, mat_rows, k);
         const ids = try self.rig.input(std.mem.sliceAsBytes(self.picks));
         const hist = (self.pairs() + 1023) / 1024;
         self.plan = .{ .members = try self.rig.input(zeros[0 .. self.pairs() * 4]), .items = try self.rig.input(zeros[0 .. self.items() * 12]), .counts = try self.rig.input(zeros[0..8]), .rank = try self.rig.scratch(self.pairs() * 4), .hist = try self.rig.scratch(hist * experts * 4) };
@@ -165,7 +182,7 @@ pub const Experts = struct {
     fn stress(self: *Experts, rng: std.Random) void {
         const k = self.shape.k;
         const h = k / 2;
-        for (0..experts * self.shape.n) |j| for (0..h) |i| {
+        for (0..self.w.len / k) |j| for (0..h) |i| {
             const v: f32 = @floatFromInt(1 + rng.uintLessThan(u32, 2));
             self.w[j * k + i] = c.toBf16(v);
             self.w[j * k + h + i] = c.toBf16(v);
@@ -182,13 +199,14 @@ pub const Experts = struct {
         const k = self.shape.k;
         const in: ex_.Rows = .{ .x = self.xd, .stride = k, .slots = if (self.up()) slots else 0 };
         switch (self.entry.fault) {
-            .none => {
+            .none, .swapped => {
                 const epi: ex_.Epi = switch (self.entry.kind) {
-                    .up => .up,
+                    .up, .swiglu => .up,
                     .down_f32 => .down_f32,
                     .down_bf16 => .down_bf16,
                 };
-                const l: ex_.Layer = .{ .format = .bf16, .up = self.wd, .down = self.wd, .width = if (self.up()) n else k, .dims = if (self.up()) k else n, .experts = experts, .relu2 = true };
+                const swiglu = self.entry.kind == .swiglu;
+                const l: ex_.Layer = .{ .format = .bf16, .up = self.wd, .down = self.wd, .width = if (self.up()) n else k, .dims = if (self.up()) k else n, .experts = experts, .relu2 = !swiglu, .swiglu = swiglu };
                 try self.kx.run(self.rig.s, self.entry.prompt, epi, in, l, self.plan, self.out, self.items(), -1);
             },
             .short => try self.launch(self.kx.fns[0][1], k / 32 - 1, .{ .x = @intCast((self.items() * n / Bf16.cols + Bf16.warps - 1) / Bf16.warps) }, Bf16.warps * 32),
@@ -217,10 +235,11 @@ pub const Experts = struct {
     }
 
     /// Pair p's products with column j of its expert, in input order.
-    fn terms(self: *const Experts, p: usize, j: usize, t: []f64) void {
+    fn terms(self: *const Experts, p: usize, j: usize, m: usize, t: []f64) void {
         const k = self.shape.k;
         const xr = (if (self.up()) p / slots else p) * k;
-        const wr = (@as(usize, @intCast(self.picks[p])) * self.shape.n + j) * k;
+        const matrices: usize = if (self.entry.kind == .swiglu) 2 else 1;
+        const wr = ((@as(usize, @intCast(self.picks[p])) * matrices + m) * self.shape.n + j) * k;
         for (t, 0..) |*o, i| o.* = c.fromBf16(self.x[xr + i]) * c.fromBf16(self.w[wr + i]);
     }
 
@@ -235,7 +254,7 @@ pub const Experts = struct {
         const t = try self.rig.gpu.gpa.alloc(f64, self.shape.k);
         defer self.rig.gpu.gpa.free(t);
         for (0..self.pairs()) |p| for (0..self.shape.n) |j| {
-            self.terms(p, j, t);
+            self.terms(p, j, 0, t);
             var sum: f64 = 0;
             var abs: f64 = 0;
             for (t) |v| {
@@ -243,6 +262,20 @@ pub const Experts = struct {
                 abs += @abs(v);
             }
             const o = p * self.shape.n + j;
+            if (self.entry.kind == .swiglu) {
+                self.terms(p, j, 1, t);
+                var value: f64 = 0;
+                var value_abs: f64 = 0;
+                for (t) |v| {
+                    value += v;
+                    value_abs += @abs(v);
+                }
+                const silu = sum / (1 + @exp(-sum));
+                want[o] = silu * value;
+                // SiLU's derivative has magnitude below 2.
+                mag[o] = 2 * @abs(value) * abs + @abs(silu) * value_abs;
+                continue;
+            }
             want[o] = self.epilogue(sum);
             // a sum's error reaches relu^2 through its derivative 2 u
             mag[o] = if (self.up()) 2 * @sqrt(want[o]) * abs else abs;
@@ -253,8 +286,14 @@ pub const Experts = struct {
         const t = try self.rig.gpu.gpa.alloc(f64, self.shape.k);
         defer self.rig.gpu.gpa.free(t);
         for (0..self.pairs()) |p| for (0..self.shape.n) |j| {
-            self.terms(p, j, t);
-            out[p * self.shape.n + j] = self.epilogue(contract.rows.sumIn(acc, order, t));
+            self.terms(p, j, 0, t);
+            const sum = contract.rows.sumIn(acc, order, t);
+            const o = p * self.shape.n + j;
+            if (self.entry.kind == .swiglu) {
+                self.terms(p, j, 1, t);
+                const value = contract.rows.sumIn(acc, order, t);
+                out[o] = sum / (1 + @exp(-sum)) * value;
+            } else out[o] = self.epilogue(sum);
         };
     }
 };

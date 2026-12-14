@@ -23,8 +23,13 @@ pub const Config = struct {
         if (@as(u64, g.x) * b.x > std.math.maxInt(u32) or
             @as(u64, g.y) * b.y > std.math.maxInt(u32) or
             @as(u64, g.z) * b.z > std.math.maxInt(u32)) return error.Invalid;
+        // past it a launch reports success and runs no block correctly (gfx1201: 73728 grid rows all wrong)
+        if (g.y > most_yz or g.z > most_yz) return error.Invalid;
     }
 };
+
+/// HIP's grid y and z limit.
+pub const most_yz: u32 = 65535;
 
 pub fn launch(f: Function, cfg: Config, stream: Stream, args: *Args) runtime.Error!void {
     try cfg.validate();
@@ -43,6 +48,9 @@ test "launch geometry refuses zero, oversized blocks and dimension overflow" {
     try std.testing.expectError(error.Invalid, (Config{ .grid = .{ .x = 0 }, .block = .{ .x = 1 } }).validate());
     try std.testing.expectError(error.Invalid, (Config{ .grid = .{ .x = 1 }, .block = .{ .x = 1024, .y = 2 } }).validate());
     try std.testing.expectError(error.Invalid, (Config{ .grid = .{ .x = std.math.maxInt(u32) }, .block = .{ .x = 2 } }).validate());
+    try (Config{ .grid = .{ .x = 1, .y = most_yz, .z = most_yz }, .block = .{ .x = 1 } }).validate();
+    try std.testing.expectError(error.Invalid, (Config{ .grid = .{ .x = 1, .y = 73728 }, .block = .{ .x = 1 } }).validate());
+    try std.testing.expectError(error.Invalid, (Config{ .grid = .{ .x = 1, .z = most_yz + 1 }, .block = .{ .x = 1 } }).validate());
 }
 
 test "a cooperative launch takes HIP's cooperative entry point" {

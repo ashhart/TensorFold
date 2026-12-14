@@ -1,0 +1,7 @@
+//! Standalone EXL3 projection module for DeepSeek-V4.1 Metal packages (keeps exl3_projection.zig out of core/root.zig).
+pub const exl3_projection = @import("exl3_projection.zig");
+pub const exl3_projection_row_ref = exl3_projection.row_ref;
+pub const exl3_projection_decode = exl3_projection.decoder;
+pub const exl3_fast = @import("exl3_fast.zig");
+pub const exl3_tensorops = @import("exl3_tensorops.zig");
+pub const exl3_tensorops_moe = @import("exl3_tensorops_moe.zig");

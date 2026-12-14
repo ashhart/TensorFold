@@ -62,6 +62,13 @@ def load_comparison(path: str | None) -> list[dict]:
     rows = value.get("cells") if isinstance(value, dict) else value
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise ValueError("comparison receipt must hold a row list or cells list")
+    for row in rows:
+        if "thinking" in row and not isinstance(row["thinking"], str):
+            raise ValueError("comparison receipt thinking must be a string")
+        if "thinking_modes" in row:
+            modes = row["thinking_modes"]
+            if not isinstance(modes, list) or not all(isinstance(mode, str) for mode in modes):
+                raise ValueError("comparison receipt thinking_modes must be a list of strings")
     return rows
 
 

@@ -1,0 +1,134 @@
+//! /v1/myelin through the dispatcher: install only on a keyed server for an admin key, and no path probe.
+const std = @import("std");
+const api = @import("engine_api");
+const json = @import("json");
+const scope = @import("auth_scope.zig");
+const routes = @import("routes.zig");
+const http = @import("http_conn.zig");
+const Server = @import("server.zig").Server;
+const Allocator = std.mem.Allocator;
+const t = std.testing;
+
+/// An engine with a Myelin API (or none) that counts what reaches it.
+const Engine = struct {
+    myelin: bool = true,
+    installs: u32 = 0,
+    inspected: ?[]const u8 = null,
+    fn engine(e: *Engine) api.Engine {
+        return .{ .ctx = e, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory, .myelin = myelinApi } };
+    }
+    fn of(ctx: *anyopaque) *Engine {
+        return @ptrCast(@alignCast(ctx));
+    }
+    fn info(_: *anyopaque) api.Info {
+        return .{};
+    }
+    fn submit(_: *anyopaque, _: api.Id, _: *const api.Request, _: api.Sink) api.SubmitError!void {
+        return error.Busy;
+    }
+    fn cancel(_: *anyopaque, _: api.Id) void {}
+    fn status(_: *anyopaque, out: *api.Status, _: []u32) void {
+        out.* = .{};
+    }
+    fn memory(_: *anyopaque, _: bool) ?api.Memory {
+        return null;
+    }
+    fn myelinApi(ctx: *anyopaque) ?api.MyelinApi {
+        if (!of(ctx).myelin) return null;
+        return .{ .ctx = ctx, .vtable = &vtable };
+    }
+    fn text(_: *anyopaque, a: Allocator) Allocator.Error![]u8 {
+        return a.dupe(u8, "{}");
+    }
+    fn none(_: *anyopaque, _: Allocator, _: u32) Allocator.Error!?[]u8 {
+        return null;
+    }
+    fn pair(_: *anyopaque, a: Allocator, _: u32, _: u32) Allocator.Error![]u8 {
+        return a.dupe(u8, "{}");
+    }
+    fn events(_: *anyopaque, a: Allocator, _: u64, _: *u64) Allocator.Error![]u8 {
+        return a.dupe(u8, "");
+    }
+    fn installJson(ctx: *anyopaque, a: Allocator, spec: api.MyelinInstallSpec) Allocator.Error![]u8 {
+        of(ctx).installs += 1;
+        return std.fmt.allocPrint(a, "{{\"installed\":true,\"label\":\"{s}\"}}", .{spec.label});
+    }
+    fn inspect(ctx: *anyopaque, a: Allocator, dir: []const u8) Allocator.Error![]u8 {
+        of(ctx).inspected = dir;
+        return a.dupe(u8, "{}");
+    }
+    fn fuse(_: *anyopaque, a: Allocator, _: []const u8, _: u32) Allocator.Error![]u8 {
+        return a.dupe(u8, "{}");
+    }
+    fn exportPckg(_: *anyopaque, _: Allocator, _: u32, _: u32) Allocator.Error!?[]u8 {
+        return null;
+    }
+    fn plain(_: *anyopaque) void {}
+    fn mode(_: *anyopaque, _: api.MyelinMode) void {}
+    fn flag(_: *anyopaque, _: bool) void {}
+    fn rollback(_: *anyopaque, _: u32) void {}
+    const vtable: api.MyelinApi.VTable = .{ .status_json = text, .source_json = none, .source_open_json = none, .events_sse = events, .install_json = installJson, .uninstall_json = pair, .check_json = pair, .receipts_json = text, .graph_json = text, .inspect_graph_json = inspect, .fuse_json = fuse, .export_pckg_json = exportPckg, .request_profile = plain, .set_mode = mode, .set_continuous = flag, .rollback = rollback, .trigger_step = plain, .reset = flag };
+};
+
+const Wire = struct {
+    a: Allocator,
+    bytes: std.ArrayList(u8) = .empty,
+    fn write(p: *anyopaque, bytes: []const u8) error{Closed}!void {
+        const w: *Wire = @ptrCast(@alignCast(p));
+        w.bytes.appendSlice(w.a, bytes) catch return error.Closed;
+    }
+};
+
+/// One POST through the dispatcher, as the connection thread hands it over after the key gate.
+fn post(srv: *Server, a: Allocator, path: []const u8, body: []const u8, keyed: bool, scopes: scope.Scopes) !struct { status: u16, body: []const u8 } {
+    var wire: Wire = .{ .a = a };
+    const headers = try a.dupe(http.Header, &.{.{ .name = "Content-Length", .value = try std.fmt.allocPrint(a, "{d}", .{body.len}) }});
+    var conn: http.Conn = .{ .fd = -1, .peer = "127.0.0.1", .buf = try a.dupe(u8, body), .end = body.len, .gpa = a, .version = "HTTP/1.1", .method = "POST", .path = path, .headers = headers, .write_hooks = .{ .ctx = &wire, .write = Wire.write }, .auth_enabled = keyed, .key_scopes = scopes };
+    routes.dispatch(srv, &conn, a);
+    const out = wire.bytes.items;
+    const at = std.mem.indexOf(u8, out, "\r\n\r\n") orelse return error.MissingHttpHead;
+    return .{ .status = try std.fmt.parseInt(u16, out["HTTP/1.1 ".len..][0..3], 10), .body = out[at + 4 ..] };
+}
+
+fn serve(e: *Engine) !*Server {
+    const text = @import("embedding_protocol_test.zig").ByteText.model();
+    return Server.init(t.allocator, t.io, e.engine(), text, .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false }, null);
+}
+
+test "myelin server: install compiles nothing without --myelin, API keys and an admin key" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const kernel = "{\"source\":\"kernel void tf_lane_reg() {}\",\"shape_id\":1,\"label\":\"mine\"}";
+    var off: Engine = .{ .myelin = false };
+    const plain = try serve(&off);
+    defer plain.deinit();
+    try t.expectEqual(@as(u16, 501), (try post(plain, a, "/v1/myelin/install", kernel, true, scope.full)).status);
+    var e: Engine = .{};
+    const srv = try serve(&e);
+    defer srv.deinit();
+    const keyless = try post(srv, a, "/v1/myelin/install", kernel, false, scope.full);
+    try t.expectEqual(@as(u16, 403), keyless.status);
+    try t.expect(std.mem.indexOf(u8, keyless.body, "keys_required") != null);
+    const reader = try post(srv, a, "/v1/myelin/install", kernel, true, .{ .read = true, .inference = true });
+    try t.expectEqual(@as(u16, 403), reader.status);
+    try t.expectEqual(@as(u32, 0), e.installs);
+    const admin = try post(srv, a, "/v1/myelin/install", kernel, true, scope.full);
+    try t.expectEqual(@as(u16, 200), admin.status);
+    try t.expectEqual(@as(u32, 1), e.installs);
+    try t.expect(std.mem.indexOf(u8, admin.body, "\"label\":\"mine\"") != null);
+}
+
+test "myelin server: graph inspect reads the served model only, never a path from the request" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var e: Engine = .{};
+    const srv = try serve(&e);
+    defer srv.deinit();
+    const probe = try post(srv, a, "/v1/myelin/graph/inspect", "{\"dir\":\"/etc\"}", true, scope.full);
+    try t.expectEqual(@as(u16, 400), probe.status);
+    try t.expectEqual(@as(?[]const u8, null), e.inspected);
+    try t.expectEqual(@as(u16, 200), (try post(srv, a, "/v1/myelin/graph/inspect", "{}", true, scope.full)).status);
+    try t.expectEqualStrings("", e.inspected.?);
+}

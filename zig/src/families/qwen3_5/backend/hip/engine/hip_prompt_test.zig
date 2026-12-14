@@ -63,7 +63,7 @@ const Drawer = struct {
     }
 };
 
-fn setCurrent(_: abi.Context) callconv(.c) abi.Result {
+fn setDevice(_: abi.Device) callconv(.c) abi.Result {
     return 0;
 }
 
@@ -183,7 +183,7 @@ fn run(final: bool, rows: usize, world: usize, hook: bool, cancel_inside: bool) 
 
     var lane: Lane = .{};
     var rec: Record = .{ .flag = &flag, .world = world, .cancel_inside = cancel_inside };
-    inert.runtime.api.hipCtxSetCurrent = setCurrent;
+    inert.runtime.api.hipSetDevice = setDevice;
     var fake: Fake = .{
         .gpa = T.allocator,
         .e = .{ .ctx = .{ .r = &inert.runtime, .device = 0, .handle = null } },
@@ -398,7 +398,7 @@ test "every piece of a readout, the last too, goes to its readout with no projec
     defer s.deinit(T.allocator);
     var lane: Lane = .{};
     var rec: Record = .{ .flag = &flag };
-    inert.runtime.api.hipCtxSetCurrent = setCurrent;
+    inert.runtime.api.hipSetDevice = setDevice;
     var fake: Fake = .{
         .gpa = T.allocator,
         .e = .{ .ctx = .{ .r = &inert.runtime, .device = 0, .handle = null } },

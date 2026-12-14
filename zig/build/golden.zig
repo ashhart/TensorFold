@@ -31,6 +31,18 @@ pub fn step(b: *std.Build, target: std.Build.ResolvedTarget, server: *std.Build.
         all.dependOn(&run.step);
         if (std.mem.eql(u8, file, "security-cases.json")) b.step("test-security-golden-host", "Native HTTP key, host and origin security with the local fake server").dependOn(&run.step);
     }
+    // serve --router over real serve children: fake_serve under the router's keys, loads, stops and restarts
+    if (target.result.os.tag != .windows) {
+        const children = b.addOptions();
+        children.addOptionPath("path", fake_serve.getEmittedBin());
+        const router = b.createModule(.{ .root_source_file = b.path("zig/src/server/router_serve_test.zig"), .target = target, .optimize = .Debug, .link_libc = true });
+        for (server.import_table.keys(), server.import_table.values()) |name, module| router.addImport(name, module);
+        router.addOptions("fake_serve_exe", children);
+        const run = b.addRunArtifact(b.addTest(.{ .root_module = router, .filters = &.{"serve --router: real serve children"} }));
+        run.setCwd(b.path("."));
+        run.has_side_effects = true; // it starts processes and reads zig/tests/server/fixtures
+        b.step("test-router-serve-host", "serve --router over fake_serve children: their own keys, replies, --max-loaded and restarts").dependOn(&run.step);
+    }
     const security = b.step("test-server-security", "API authentication and hostile HTTP framing on the CPU");
     security.dependOn(@import("nccl_auth_host.zig").step(b)); // NCCL opens only behind the rank key proof
     const wire = b.addSystemCommand(&.{"python3"});
@@ -48,6 +60,14 @@ pub fn step(b: *std.Build, target: std.Build.ResolvedTarget, server: *std.Build.
     inherited.setCwd(b.path("."));
     security.dependOn(&inherited.step);
     security.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"security:"} })).step);
+    // pull's model_index.json admission reads the same core module the platform registry was built with
+    const core = engines.import_table.get("core") orelse b.createModule(.{
+        .root_source_file = b.path("zig/src/core/root.zig"),
+        .target = target,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "tokenizer", .module = tokenizer }},
+    });
     const pull = b.step("test-pull-security", "Checkpoint download paths, byte limits and metadata refusal on the CPU");
     for ([_][]const u8{ "zig/src/cli/hub.zig", "zig/src/cli/pull.zig", "zig/src/cli/pull_test.zig", "zig/src/cli/pull_security_test.zig" }) |path| {
         const checks = b.addTest(.{ .root_module = b.createModule(.{
@@ -55,19 +75,12 @@ pub fn step(b: *std.Build, target: std.Build.ResolvedTarget, server: *std.Build.
             .target = target,
             .optimize = .Debug,
             .link_libc = true,
-            .imports = &.{.{ .name = "native_engines", .module = engines }},
+            .imports = &.{ .{ .name = "native_engines", .module = engines }, .{ .name = "core", .module = core } },
         }), .filters = &.{"security:"} });
         const run = b.addRunArtifact(checks);
         run.setCwd(b.path("."));
         pull.dependOn(&run.step);
     }
-    const core = b.createModule(.{
-        .root_source_file = b.path("zig/src/core/root.zig"),
-        .target = target,
-        .optimize = .Debug,
-        .link_libc = true,
-        .imports = &.{.{ .name = "tokenizer", .module = tokenizer }},
-    });
     const oracle = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/src/cli/cuda_checks.zig"),
         .target = target,

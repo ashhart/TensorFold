@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const sess = @import("sess.zig");
+const sessions = @import("sessions");
 
 pub const grid: u64 = 16;
 pub const GiB: f64 = @floatFromInt(@as(u64, 1) << 30);
@@ -233,17 +234,20 @@ pub const Store = struct {
     vtable: *const VTable,
 
     pub const Hit = struct { id: u32, pos: u64, ram: bool };
+    pub const Miss = sessions.store.Miss;
+    /// The lookup's account: the resumable entry and why it resumes no deeper (#3686).
+    pub const Look = struct { hit: ?Hit = null, miss: Miss = .{} };
 
     pub const VTable = struct {
-        /// The longest saved entry that strictly prefixes the job's prompt (null: none).
-        find: *const fn (ctx: *anyopaque, job: usize) anyerror!?Hit,
+        /// The longest saved entry that strictly prefixes the job's prompt (null: none), with the miss's account.
+        look: *const fn (ctx: *anyopaque, job: usize) anyerror!Look,
         /// The pool decision for the job (`sess.admit`: `keep` entries never spilled, `extra` pages already taken).
         pool: *const fn (ctx: *anyopaque, job: usize, hit: ?Hit, keep: []const u32, extra: u32, spills: *std.ArrayList(u32)) anyerror!sess.Plan,
     };
 };
 
-/// An admitted request's plan: its pages and resumed entry (spills in `Round.spills`, evicted first on every rank).
-pub const Admission = struct { need: u32, hit: ?Store.Hit };
+/// An admitted request's plan: pages, resumed entry and the lookup's miss account (`Round.spills` evicts first).
+pub const Admission = struct { need: u32, hit: ?Store.Hit, miss: Store.Miss = .{} };
 
 pub const Verdict = union(enum) {
     admit: Admission, // start it (its admission); the host begins the stream, then `started`
@@ -252,7 +256,10 @@ pub const Verdict = union(enum) {
     refuse: Refusal, // it cannot run on this server: the request fails with these words
 };
 
-pub const Refusal = enum { too_large, memory };
+pub const Refusal = union(enum) { too_large, memory: Short };
+
+/// A memory refusal's numbers: usable bytes (the floor's last check), the priced need (owed + this prompt), the floor.
+pub const Short = struct { usable: i64, need: i64, floor_gib: f64 };
 
 /// One request in the slots: its prompt's progress.
 pub const Seq = struct {
@@ -364,7 +371,8 @@ pub const Planner = struct {
 
     /// Start, hold (with those behind), skip or refuse one queued request; `now`: seconds, `mem` when a floor is set.
     pub fn admit(p: *Planner, r: *Round, job: Job, store: ?Store, now: f64, mem: ?Meminfo) !Verdict {
-        const hit: ?Store.Hit = if (store) |st| try st.vtable.find(st.ctx, job.key) else null;
+        const look: Store.Look = if (store) |st| try st.vtable.look(st.ctx, job.key) else .{};
+        const hit = look.hit;
         const cached: u64 = if (hit) |h| h.pos else 0;
         const long = job.n - cached > p.s.long_prompt;
         if (long and p.s.concurrent > 0 and r.longs >= p.s.concurrent) {
@@ -377,7 +385,7 @@ pub const Planner = struct {
             price = pr;
             if (!f.check(mi, r.owed + pr.total())) {
                 p.counts.mem_waits += 1;
-                if (try p.neverFits(job, pr, r, now)) return .{ .refuse = .memory };
+                if (try p.neverFits(job, pr, r, now)) return .{ .refuse = .{ .memory = .{ .usable = f.last, .need = r.owed + pr.total(), .floor_gib = f.hard_gib } } };
                 return .wait;
             }
             _ = p.mem_since.remove(job.key);
@@ -405,7 +413,7 @@ pub const Planner = struct {
         if (price) |pr| r.owed += pr.total();
         r.admitted += 1;
         try p.seqs.append(p.gpa, .{ .key = job.key, .n = job.n, .submitted = job.submitted, .done = cached, .cached = cached, .save_at = p.savePoint(job.n, cached), .long = long, .price = price });
-        return .{ .admit = .{ .need = pp.need, .hit = hit } };
+        return .{ .admit = .{ .need = pp.need, .hit = hit, .miss = look.miss } };
     }
 
     fn savePoint(p: *const Planner, n: u64, cached: u64) ?u64 {

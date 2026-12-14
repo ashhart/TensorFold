@@ -228,7 +228,7 @@ fn testCommitAhead(h: *Harness) !void {
     sl.log = false;
     defer if (sl.fence) |f| f.deinit();
     const open = e.begin();
-    sl.open = .{ .cb = open.cb, .enc = open.enc, .pool = mtl.objc.Pool.push() };
+    sl.open = .{ .pass = open, .pool = mtl.objc.Pool.push() };
     var b: glm.backend.Backend = .{ .gpa = std.heap.page_allocator, .sl = &sl };
     var rounds: glm.metal_dflash_rounds.Rounds = undefined;
     rounds.inline_pass = null;

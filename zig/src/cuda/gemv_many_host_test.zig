@@ -61,6 +61,7 @@ test "GB10 grouping: every row count keeps PDL, independent splits and local per
     var d: Driver = undefined;
     d.api.cuLaunchKernelEx = Mock.launch;
     var a: A = undefined;
+    a.volta = null;
     a.pdl = true;
     a.gemv_blocks = 17;
     a.many_fn = .{ .d = &d, .handle = @ptrFromInt(1) };

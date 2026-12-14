@@ -6,7 +6,6 @@ const layer_pattern = @import("qwen35_layers");
 const rules = @import("qwen35_rules");
 const cuda_rope = @import("cuda_rope.zig");
 const fields = @import("config_fields");
-
 pub const max_layers = 128;
 /// qwen35.cu's fixed widths.
 pub const dk = 128;
@@ -17,7 +16,6 @@ pub const max_query_heads = 32;
 pub const max_mhc_iterations = 1000;
 /// The rotary base the kernels fix (parse checks the config says so).
 pub const theta: f32 = 10000000;
-
 /// A layer's projections, each its own MLX width in a mixed checkpoint.
 pub const Slot = enum { gate, up, down, qkv, z, a, b, out, q, k, v, o };
 /// Each slot's module under its layer (`layers.{i}.` before it), as the config's quantization table names it.
@@ -40,7 +38,6 @@ pub const Widths = struct {
     embed: u8 = 4,
     head: u8 = 4,
     proj: [max_layers][std.enums.values(Slot).len]u8 = @splat(@splat(4)),
-
     pub fn of(w: *const Widths, layer: usize, slot: Slot) u8 {
         return w.proj[layer][@backingInt(slot)];
     }
@@ -64,7 +61,6 @@ pub const Kinds = struct {
         return k.proj[layer][@backingInt(slot)];
     }
 };
-
 pub const Geometry = struct {
     pocket: usize = 0,
     hidden: usize,
@@ -84,6 +80,7 @@ pub const Geometry = struct {
     loop_deltas: usize = 0,
     loop_attentions: usize = 0,
     arith: @import("loop_arith.zig").Arith = .qwen,
+    looped_bytes: usize = 0,
     bits: Widths = .{},
     kinds: Kinds = .{},
     /// Routed experts (qwen3_5_moe): their count and the picks a row makes; 0: a dense MLP of `intermediate`.
@@ -97,8 +94,12 @@ pub const Geometry = struct {
     tfq3: bool = false,
     /// A TFQ5 checkpoint (pw_v5_tables.bin + .tffp5 shards): 1.5..5.0 bpw Gaussian Trellis projections.
     tfq5: bool = false,
+    fitq: bool = false, // a FITQ 1.0 model (model.fitq): packed/plain8 projections, exact residuals
     /// A plain BF16 checkpoint (no quantization at all, HF tensor names): every projection bf16, decisions only.
     bf16: bool = false,
+    exlr8: bool = false,
+    /// --variant: the EXLR8 manifest every open of this checkpoint reads (null: the release default).
+    exlr8_variant: ?[]const u8 = null,
     /// A pipeline stage's layers: `layers` of them from global layer `first`, of a model of `whole` (0: this one).
     first: usize = 0,
     whole: usize = 0,
@@ -115,19 +116,18 @@ pub const Geometry = struct {
             if (why.len != 0) std.log.err("{s}: {s}", .{ path, why.text() });
             return e;
         };
+        g.exlr8 = try @import("cuda_exlr8.zig").Reader.probe(gpa, io, dir);
         if (g.kinds.ct) g.kinds = try @import("cuda_modelopt.zig").ctKinds(gpa, io, dir, g);
-        if (!g.moe() and !g.exl3 and (!g.kinds.modelopt or g.bf16) and cuda.tfq5.hasDense(gpa, io, dir)) {
-            g.tfq5 = true;
-            g.bf16 = false;
-            g.kinds = .{};
-        } else if (!g.moe() and !g.exl3 and (!g.kinds.modelopt or g.bf16) and cuda.tfq3_format.hasDense(gpa, io, dir)) {
-            g.tfq3 = true;
-            g.bf16 = false;
-            g.kinds = .{};
-        }
+        if (g.exlr8 or g.moe()) return g;
+        const dense = !g.exl3 and (!g.kinds.modelopt or g.bf16);
+        g.fitq = core.fitq.folder.hasModelFile(io, dir);
+        g.tfq5 = !g.fitq and dense and cuda.tfq5.hasDense(gpa, io, dir);
+        g.tfq3 = !g.fitq and !g.tfq5 and dense and cuda.tfq3_format.hasDense(gpa, io, dir);
+        if (!g.fitq and !g.tfq5 and !g.tfq3) return g;
+        g.exl3, g.bf16 = .{ false, false };
+        g.kinds = .{};
         return g;
     }
-
     /// The dense 27B geometry and weight recipes qualified for the Thor product.
     pub fn sm110Product(g: Geometry) bool {
         if (g.hidden != 5120 or g.layers != 64 or g.intermediate != 17408 or g.vocab != 248320 or
@@ -136,7 +136,7 @@ pub const Geometry = struct {
             return false;
         for (g.linear[0..g.layers], 0..) |linear, i|
             if (linear != !layer_pattern.every(layer_pattern.default_interval, i)) return false;
-        if (g.exl3 or g.tfq3 or g.tfq5 or g.bf16 or g.kinds.ct) return false;
+        if (g.exl3 or g.tfq3 or g.tfq5 or g.fitq or g.bf16 or g.kinds.ct) return false;
         if (!g.kinds.modelopt) return !g.bits.mixed(g.layers);
         if (g.kinds.head != .nvfp4) return false;
         for (0..g.layers) |i| {

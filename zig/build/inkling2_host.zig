@@ -20,6 +20,7 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     }
     m.addImport("metal", metal);
     m.addImport("kernel_sources", b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = target, .optimize = optimize }));
+    m.addImport("automatic_lanes", b.createModule(.{ .root_source_file = b.path("zig/src/native/automatic_lanes.zig"), .target = target, .optimize = optimize }));
     m.addImport("inkling2_metal", @import("inkling2_sources.zig").module(b, target, optimize, m.import_table.get("kernel_sources").?));
     m.addImport("inkling2_exl3_metal", @import("inkling2_sources.zig").exl3(b, target, optimize));
     const inkling2_metal_ref = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/ref.zig"), .target = target, .optimize = optimize });
@@ -39,6 +40,9 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     const depth = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/inkling2_depth_host.zig"), .target = target, .optimize = .Debug }) }));
     b.step("test-inkling2-decode-depth-host", "Frozen main arithmetic, ordered fold witnesses and bounded depth geometry").dependOn(&depth.step);
     test_step.dependOn(&depth.step);
+    const unit_sums = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/inkling2_unit_sums_host.zig"), .target = target, .optimize = .Debug }) }));
+    b.step("test-inkling2-unit-sums-host", "TF_INKLING2_UNIT_SUMS off keeps main's reduction kernels: the gate, main's source bytes and each dispatch").dependOn(&unit_sums.step);
+    test_step.dependOn(&unit_sums.step);
     const dispatch = module(b, target, .debug, "zig/inkling2_depth_dispatch_host.zig");
     const dispatch_run = b.addRunArtifact(b.addTest(.{ .root_module = dispatch }));
     b.step("test-inkling2-decode-depth-dispatch-host", "Record actual depth encoder buffers, ABI values and barriers").dependOn(&dispatch_run.step);
@@ -81,6 +85,24 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     const profile_run = b.addRunArtifact(b.addTest(.{ .root_module = profile_module }));
     b.step("test-inkling2-profile-host", "Inkling 2 profiler counters and unchanged disabled recording-Metal sequence").dependOn(&profile_run.step);
     test_step.dependOn(&profile_run.step);
+    const forced_module = module(b, target, .Debug, "zig/inkling2_forced_path_host.zig");
+    const portable_core = forced_module.import_table.get("core").?;
+    portable_core.root_source_file = b.path("zig/inkling2_forced_path_core.zig");
+    portable_core.addImport("core", portable_core);
+    portable_core.addImport("metal", forced_module.import_table.get("metal").?);
+    portable_core.addImport("kernel_sources", forced_module.import_table.get("kernel_sources").?);
+    forced_module.addImport("forced_path_switches", b.createModule(.{ .root_source_file = b.path("zig/src/platform/forced_path_switches.zig"), .target = target, .optimize = .Debug }));
+    forced_module.addImport("cuda", @import("cuda_runtime.zig").runtime(b, target, .Debug, &.{}));
+    forced_module.addImport("hip", @import("hip.zig").hostRuntime(b, target, .Debug, portable_core));
+    const forced_run = b.addRunArtifact(b.addTest(.{ .root_module = forced_module, .filters = &.{
+        "every generated Inkling selector",      "production host EXL3 layout",            "seeded two-layer plan",
+        "planted unequal random-weight-derived", "batched reset opt-in",                   "production reset ",
+        "admitSmallConfig ",                     "refusal rejects --vision",               "inspectDir ",
+        "exl3_config source admission",          "real Inkling 2 Small EXL3 pack headers",
+    } }));
+    const forced_step = b.step("test-inkling2-forced-path-host", "Inkling 2 path selectors and seeded two-layer output bytes without GPU execution");
+    forced_step.dependOn(&forced_run.step);
+    test_step.dependOn(forced_step);
 
     // The metal module reaches Darwin-only std.c, so these tests run on macOS only, like main's Metal steps.
     if (target.result.os.tag == .macos) {

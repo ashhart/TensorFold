@@ -50,7 +50,8 @@ usual places):
 - `capabilities --json`: the families and formats it serves on this chip, the `serve` flags;
 - `info <model>`: a downloaded checkpoint's weights, memory floor and context;
 - `serve <model> --host … --port …` with `--context`, `--thinking`/`--no-thinking`, `--slide` for a copy that learns,
-  `--cortheon` when Settings' Web research is on (off by default), and the API key through `TENSORFOLD_API_KEY` (never on the command line); the startup lines are read for the admitted
+  `--cortheon` when Settings' Web research is on (off by default), `--myelin` when Settings' Myelin kernel search is on
+  (off by default; see [Myelin in TensorFold Web](../docs/myelin-web.md)), and the API key through `TENSORFOLD_API_KEY` (never on the command line); the startup lines are read for the admitted
   context, the load time and the CUDA sizing.
 
 Its HTTP API: `/health`, `/metrics`, `/v1/models`, `/v1/chat/completions` (streamed, with the `tensorfold` and
@@ -63,3 +64,10 @@ only for the families the native engine does not serve yet, when it is installed
 
 Apache License 2.0, as TensorFold. The logos in `ui/src/assets/` belong to their owners; each folder's README says
 where each one comes from.
+
+Downloads are limited to the shipped catalog's checkpoints and their required or optional drafters.
+Custom repository IDs are refused, including from authenticated clients. A download resolves one
+40-hex commit and its file sizes before checking disk space, and the child fetches that exact revision.
+If the hub cannot supply a commit and complete sizes, the request fails with HTTP 502 and can be retried.
+The progress object includes `revision`. Existing Web token, Host and Origin checks also cover `/api/pull`;
+tokenless loopback mode still accepts same-origin and non-browser local callers for catalog downloads.

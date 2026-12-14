@@ -10,7 +10,7 @@ fn site(comptime file: []const u8, comptime sig: []const u8, comptime v: []const
     return .{ .file = file, .src = @embedFile(file), .sig = sig, .v = v, .decl = @embedFile(decl), .ty = ty };
 }
 
-/// Every non-test create of a struct with defaults (D1314's sweep) at its init; a new by-hand init belongs here.
+/// Every non-test create of a struct with defaults at its init; a new by-hand init belongs here.
 const sites = [_]Site{
     site("src/cuda/roce.zig", "fn setup(g: *Gather", "g", "src/cuda/roce.zig", "Gather"),
     site("src/native/inkling2.zig", "pub fn open(a: std.mem.Allocator", "h", "src/native/inkling2.zig", "Host"),
@@ -35,6 +35,7 @@ const sites = [_]Site{
     site("src/native/gemma4.zig", "fn start(a: std.mem.Allocator", "h", "src/native/gemma4.zig", "Host"),
     site("src/native/qwen27_served.zig", "pub fn attach(parent: Allocator", "h", "src/native/qwen27_served.zig", "Host"),
     site("src/families/lfm3/xpu_engine.zig", "pub fn init(gpa: std.mem.Allocator", "e", "src/families/lfm3/xpu_engine.zig", "Engine"),
+    site("src/families/nanbeige43/xpu_engine.zig", "pub fn init(gpa: std.mem.Allocator", "e", "src/families/nanbeige43/xpu_engine.zig", "Engine"),
     site("src/families/lfm3/model.zig", "pub fn loadWithResidency(gpa: std.mem.Allocator", "m", "src/families/lfm3/model.zig", "Model"),
     site("src/families/drama3/cuda/tts.zig", "fn allocate(gpa: std.mem.Allocator", "t", "src/families/drama3/cuda/tts.zig", "Tts"),
     site("src/families/qwen3_5/backend/hip/engine/engine.zig", "pub fn load(gpa: std.mem.Allocator", "e", "src/families/qwen3_5/backend/hip/engine/engine.zig", "Engine"),
@@ -45,7 +46,7 @@ const sites = [_]Site{
     site("src/families/deepseek_v41/batch.zig", "pub fn init(gpa: std.mem.Allocator", "p", "src/families/deepseek_v41/batch_prof.zig", "WinProf"),
     site("src/families/deepseek_v41/cuda_model.zig", "pub fn open(gpa: std.mem.Allocator", "m", "src/families/deepseek_v41/cuda_model.zig", "Model"),
     site("src/families/deepseek_v41/serve_lanes.zig", "pub fn open(gpa: Allocator", "s", "src/families/deepseek_v41/serve_lanes.zig", "Served"),
-    site("src/families/deepseek_v41/serve_engine.zig", "pub fn open(gpa: Allocator", "s", "src/families/deepseek_v41/serve_engine.zig", "Served"),
+    site("src/families/deepseek_v41/serve_engine.zig", "pub fn openBound(gpa: Allocator", "s", "src/families/deepseek_v41/serve_engine.zig", "Served"),
     site("src/families/deepseek_v41/metal/boot.zig", "pub fn open(a: Allocator", "b", "src/families/deepseek_v41/metal/boot.zig", "Boot"),
     site("src/families/glm/metal_dflash_model.zig", "pub fn open(a: std.mem.Allocator", "model", "src/families/glm/metal_dflash_model.zig", "Model"),
     site("src/families/glm/engine.zig", "pub fn loadWith(gpa: std.mem.Allocator", "e", "src/families/glm/engine.zig", "Engine"),
@@ -72,7 +73,7 @@ const sites = [_]Site{
     site("src/families/nemotron/model.zig", "pub fn load(allocator: std.mem.Allocator", "m", "src/families/nemotron/model.zig", "Model"),
     site("src/families/nemotron/train.zig", "pub fn init(gpa: std.mem.Allocator", "t", "src/families/nemotron/train.zig", "Trainer"),
     site("src/families/nemotron/hip/engine.zig", "pub fn load(gpa: std.mem.Allocator", "e", "src/families/nemotron/hip/engine.zig", "Engine"),
-    site("src/core/rows_prefetch.zig", "pub fn start(f: *Prefetch", "rd.?", "src/core/rows_prefetch.zig", "Read"),
+    site("src/core/rows_prefetch.zig", "pub fn start(f: *Prefetch", "rd", "src/core/rows_prefetch.zig", "Read"),
     site("src/hip/comm/group.zig", "pub fn join(gpa: std.mem.Allocator", "g", "src/hip/comm/group.zig", "Joined"),
     site("src/fabric/mcdma.zig", "fn start(self: *Endpoint", "self", "src/fabric/mcdma.zig", "Endpoint"),
 };

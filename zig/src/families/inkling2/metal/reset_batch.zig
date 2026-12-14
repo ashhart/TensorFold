@@ -3,7 +3,7 @@ const std = @import("std");
 
 pub const hidden: u32 = 2304;
 pub const block_slots: u32 = 4;
-pub const max_rows: usize = 256;
+pub const max_rows: usize = 1024;
 
 pub const CopyArgs = extern struct { count: u32, width: u32, src_stride: u32, dst_stride: u32 };
 pub fn copyArgs(rows: usize) CopyArgs {

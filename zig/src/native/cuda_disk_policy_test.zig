@@ -38,6 +38,7 @@ fn ropeMiss(comptime F: type) !void {
     e.kv8 = false;
     e.n_taps = 0;
     e.int8.on = false;
+    e.exlr8 = null;
     e.g.rope = .plain;
     var target: qwen.reuse.Target = .{ .e = &e, .caches = undefined, .seen = undefined };
     const profile: @import("disk_identity.zig").Profile = .{ .family = F.model_type, .backend = "cuda" };
@@ -182,6 +183,12 @@ test "disk identity: Flash Next CUDA resolved prompt rows, kernel forms and expe
     k.forms.readout_fused = false; // TF_FLASHNEXT_READOUT_FUSED=0: the five launches, as main ran them
     try changed.append(t.allocator, try flashKey(&x, &c));
     k.forms.readout_fused = true;
+    k.forms.tfq3_mma = true; // TF_FLASHNEXT_TFQ3_MMA=1: grouped FP16 MMA routed MoE prefill
+    try changed.append(t.allocator, try flashKey(&x, &c));
+    k.forms.tfq3_mma = false;
+    k.forms.tfq5_mma = true; // TF_FLASHNEXT_TFQ5_MMA=1: FP16 MMA routed MoE on every TFQ5 pass
+    try changed.append(t.allocator, try flashKey(&x, &c));
+    k.forms.tfq5_mma = false;
     k.expert_tile = .{ .mod = undefined, .fns = undefined, .resident = .{ 64, 64 }, .selection = .up };
     const up = try flashKey(&x, &c);
     k.expert_tile.?.selection = .both; // the same grids: the selection alone moves the key
@@ -222,24 +229,35 @@ test "disk identity: Flash Next CUDA prompt forms take each setting's value at l
     const env = @import("sys").env;
     const Engine = @typeInfo(@FieldType(flash.Cuda, "engine")).pointer.child;
     const Forms = @FieldType(@FieldType(Engine, "batch_k"), "forms");
-    const names = [_][:0]const u8{ "TF_FLASHNEXT_GDN_FUSED", "TF_FLASHNEXT_GDN_CHAIN_TPR", "TF_FLASHNEXT_HC_FUSE", "TF_FLASHNEXT_KEEP_INPASS", "TF_FLASHNEXT_READOUT_ROWS", "TF_FLASHNEXT_FACT_ROWS", "TF_FLASHNEXT_READOUT_FUSED" };
+    const names = [_][:0]const u8{ "TF_FLASHNEXT_GDN_FUSED", "TF_FLASHNEXT_GDN_CHAIN_TPR", "TF_FLASHNEXT_HC_FUSE", "TF_FLASHNEXT_KEEP_INPASS", "TF_FLASHNEXT_READOUT_ROWS", "TF_FLASHNEXT_FACT_ROWS", "TF_FLASHNEXT_READOUT_FUSED", "TF_FLASHNEXT_TFQ3_MMA", "TF_FLASHNEXT_TFQ5_MMA" };
     for (names) |n| _ = env.unsetenv(n);
     defer for (names) |n| {
         _ = env.unsetenv(n);
     };
     try t.expectEqualDeep(Forms{}, Forms.resolve());
+    const default_forms = Forms.resolve();
+    try t.expect(!(Forms{}).tfq3Mma(false) and !default_forms.tfq3Mma(false)); // unset: the scalar TFQ3 MoE call
+    _ = env.setenv("TF_FLASHNEXT_TFQ3_MMA", "0", 1);
+    try t.expectEqualDeep(default_forms, Forms.resolve());
+    try t.expect(!Forms.resolve().tfq3Mma(false)); // 0: the scalar TFQ3 MoE call
+    _ = env.unsetenv("TF_FLASHNEXT_TFQ3_MMA");
     try t.expect(Forms.resolve().readout_fused); // TF_FLASHNEXT_READOUT_FUSED is on unless set to 0
     for (names) |n| _ = env.setenv(n, "0", 1);
     const never = std.math.maxInt(usize);
-    try t.expectEqualDeep(Forms{ .gdn_fused = false, .hc_fuse = false, .in_pass = false, .readout_rows = never, .fact_rows = never, .readout_fused = false }, Forms.resolve());
+    try t.expectEqualDeep(Forms{ .gdn_fused = false, .hc_fuse = false, .in_pass = false, .readout_rows = never, .fact_rows = never, .readout_fused = false, .tfq3_mma = false, .tfq5_mma = false }, Forms.resolve());
     _ = env.setenv("TF_FLASHNEXT_READOUT_ROWS", "128", 1);
-    _ = env.setenv("TF_FLASHNEXT_FACT_ROWS", "32", 1);
+    _ = env.setenv("TF_FLASHNEXT_FACT_ROWS", "128", 1); // 0, 64 or 128 only
     try t.expectEqual(@as(usize, 128), Forms.resolve().readout_rows);
-    try t.expectEqual(@as(usize, 32), Forms.resolve().fact_rows);
+    try t.expectEqual(@as(usize, 128), Forms.resolve().fact_rows);
     _ = env.setenv("TF_FLASHNEXT_READOUT_FUSED", "1", 1);
     try t.expect(Forms.resolve().readout_fused);
     _ = env.setenv("TF_FLASHNEXT_GDN_CHAIN_TPR", "1", 1);
     try t.expect(Forms.resolve().gdn_chain_tpr);
+    _ = env.setenv("TF_FLASHNEXT_TFQ3_MMA", "1", 1);
+    try t.expect(Forms.resolve().tfq3_mma);
+    try t.expect(Forms.resolve().tfq3Mma(false) and !Forms.resolve().tfq3Mma(true)); // 1: MMA on TFQ3-only layers
+    _ = env.setenv("TF_FLASHNEXT_TFQ5_MMA", "1", 1);
+    try t.expect(Forms.resolve().tfq5_mma);
 }
 
 test "disk identity: the fused read-out is on unless TF_FLASHNEXT_READOUT_FUSED is 0" {
@@ -324,4 +342,36 @@ test "disk identity: Nemotron CUDA resolved checkpoint math, expert ranks and gr
     e.segments = 4; // staggered segments run only passes that keep no state
     e.nch = 64; // a longer --context on our glue: more chunk programs a row, whose merge reads only its own
     try fixture.misses(before, try nemotronKey(&x, &e), changed.items);
+}
+
+test "disk identity: optional Gemma EXLR8 policy preserves legacy keys and separates profiles" {
+    var x: Fixture = undefined;
+    try x.init();
+    defer x.deinit();
+    var driver: cuda.Driver = undefined;
+    driver.api.cuDeviceGetName = Driver.name;
+    driver.api.cuDeviceGetAttribute = Driver.attribute;
+    driver.api.cuDriverGetVersion = Driver.version;
+    const gpu: cuda.Context = .{ .d = &driver, .device = 0, .handle = null };
+    const Plain = struct {
+        pub fn facts(_: ?u64) [1]u64 {
+            return .{7};
+        }
+    };
+    const Optional = struct {
+        pub const facts = Plain.facts;
+        pub const policy_domain = "gemma-exlr8-profile-v1";
+        pub fn policy(v: ?u64) ?[1]u64 {
+            return if (v) |p| .{p} else null;
+        }
+    };
+    const a = x.arena.allocator();
+    const profile: @import("disk_identity.zig").Profile = .{ .family = "gemma4", .backend = "cuda" };
+    const old = try disk.keptKey(Plain, a, t.io, &gpu, x.dir, null, @as(?u64, null), 42, profile);
+    const same = try disk.keptKey(Optional, a, t.io, &gpu, x.dir, null, @as(?u64, null), 42, profile);
+    const first = try disk.keptKey(Optional, a, t.io, &gpu, x.dir, null, @as(?u64, 217), 42, profile);
+    const other = try disk.keptKey(Optional, a, t.io, &gpu, x.dir, null, @as(?u64, 245), 42, profile);
+    try t.expectEqual(old, same);
+    try fixture.misses(old, same, &.{ first, other });
+    try t.expect(first != other);
 }

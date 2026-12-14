@@ -369,3 +369,113 @@ test "logprob combinations: Responses include alone asks for rows only where the
         try std.testing.expectEqual(@as(usize, 0), events.list.items.len);
     }
 }
+
+test "logprob combinations: streamed reasoning entries arrive in the chunks that carry their tokens, not at the end" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // two replies, each laying out its reasoning range at index 0 while it streams, then answering
+    for ([_]struct { ids: []const u32, thought: []const u8 }{
+        .{ .ids = &.{ 'a', 'b', 'c', 300, '\n', 'H', 'i', 301 }, .thought = "abc" },
+        .{ .ids = &.{ 'x', 'y', ' ', 'z', 'w', 300, '\n', 'O', 'k', 301 }, .thought = "xy zw" },
+    }) |case| {
+        var got = try fixture.send(case.ids, true, .chat, ask ++ ",\"thinking_budget\":9" ++ rows_on ++ ",\"stream\":true}");
+        defer got.deinit();
+        var said: std.ArrayList(u8) = .empty;
+        var spelled: std.ArrayList(u8) = .empty;
+        var carrying: usize = 0; // chunks whose reasoning text came with its entries
+        var before_answer: usize = 0; // reasoning entries sent before the answer's first text
+        var answered = false;
+        for (got.events.items) |event| {
+            const cs = (try parse(a, try a.dupe(u8, event))).get("choices") orelse continue;
+            if (cs.array.len == 0) continue;
+            const delta = cs.array[0].get("delta").?;
+            if (delta.get("content")) |c| if (c == .string and c.string.len > 0) {
+                answered = true;
+            };
+            const thought = if (delta.get("reasoning_content")) |r| (if (r == .string) r.string else "") else "";
+            try said.appendSlice(a, thought);
+            const rows = cs.array[0].get("logprobs");
+            const entries: []const V = if (rows) |r| (if (r.get("reasoning_content")) |t| t.array else &.{}) else &.{};
+            for (entries) |row| for (row.get("bytes").?.array) |b| try spelled.append(a, @intCast(b.int64().?));
+            if (thought.len > 0 and entries.len > 0) carrying += 1;
+            if (!answered) before_answer += entries.len;
+            // after every chunk, the reasoning entries sent spell exactly the reasoning text sent
+            try std.testing.expectEqualStrings(said.items, spelled.items);
+        }
+        try std.testing.expectEqualStrings(case.thought, said.items);
+        try std.testing.expect(carrying >= 1);
+        try std.testing.expectEqual(case.thought.len, before_answer); // one byte token an entry
+    }
+}
+
+test "logprob combinations: forced budget tokens with count == 0 emit finite 0.0 while out-of-step and unforced NaN still fail" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var text: fixture.Text = .{};
+    var backend: fixture.Script = .{ .reply = &.{} };
+    var cfg = named;
+    cfg.enable_thinking = true;
+    var srv = try root.Server.init(std.testing.allocator, std.testing.io, backend.engine(), text.text(), cfg, null);
+    defer srv.deinit();
+
+    // Forced budget/close tokens under logprobs=true without top_logprobs (count == 0).
+    const ids = [_]u32{ 'a', 'W', '!', 300, '\n', 'O', 'k' };
+    const base_sampled = api.LogprobRow{ .token = 'x', .logprob = -0.5, .count = 0 };
+    var top2_sampled = api.LogprobRow{ .token = 'x', .logprob = -0.5, .count = 2 };
+    top2_sampled.ids[0] = 'x';
+    top2_sampled.logprobs[0] = -0.5;
+    top2_sampled.ids[1] = 'y';
+    top2_sampled.logprobs[1] = -1.25;
+    const rows = [_]api.LogprobRow{
+        .{ .token = 'a', .logprob = -0.25, .count = 0 },
+        base_sampled.forToken('W'), // forced warning token, count == 0 -> NaN + forced == true
+        top2_sampled.forToken('!'), // forced warning token absent from top-2 -> NaN + forced == true
+        base_sampled.forToken(300), // forced </think>, count == 0 -> NaN + forced == true
+        base_sampled.forToken('\n'),
+        .{ .token = 'O', .logprob = -0.75, .count = 0 },
+        .{ .token = 'k', .logprob = -0.125, .count = 0 },
+    };
+    try std.testing.expect(rows[1].forced and std.math.isNan(rows[1].logprob));
+    try std.testing.expect(rows[2].forced and std.math.isNan(rows[2].logprob));
+    try std.testing.expect(rows[3].forced and std.math.isNan(rows[3].logprob));
+
+    var cx: errors.Cx = .{ .a = a };
+    const lp = try @import("logprob_parts.zig").project(
+        srv,
+        &cx,
+        .{ .tokens = &ids, .rows = &rows, .thinking = true, .stops = .{ .strings = &.{} }, .opts = .{ .shown = 0 } },
+        "Ok",
+        "aW!",
+        &.{},
+        null,
+        .entries,
+    );
+    const serialized = try json.stringify(a, lp, .{});
+    // Must be valid finite JSON with no NaN tokens.
+    try std.testing.expect(std.mem.indexOf(u8, serialized, "NaN") == null);
+    const reasoning = lp.get("reasoning_content").?.array;
+    try std.testing.expectEqual(@as(usize, 3), reasoning.len);
+    try std.testing.expectEqual(@as(f64, -0.25), reasoning[0].get("logprob").?.float);
+    try std.testing.expectEqual(@as(f64, 0.0), reasoning[1].get("logprob").?.float);
+    try std.testing.expectEqual(@as(usize, 0), reasoning[1].get("top_logprobs").?.array.len);
+    try std.testing.expectEqual(@as(f64, 0.0), reasoning[2].get("logprob").?.float);
+    const prose = lp.get("content").?.array;
+    try std.testing.expectEqual(@as(usize, 2), prose.len);
+    try std.testing.expectEqual(@as(f64, -0.75), prose[0].get("logprob").?.float);
+    try std.testing.expectEqual(@as(f64, -0.125), prose[1].get("logprob").?.float);
+
+    // Direct rowValue with top_logprobs shown: forced missing token still emits 0.0 + top_logprobs.
+    const forced_top = try @import("logprobs.zig").rowValue(srv, a, '!', top2_sampled.forToken('!'), &.{}, false, .{ .shown = 2 });
+    try std.testing.expectEqual(@as(f64, 0.0), forced_top.get("logprob").?.float);
+    try std.testing.expectEqual(@as(usize, 2), forced_top.get("top_logprobs").?.array.len);
+
+    // Genuine out-of-step (r.token != id) MUST still fail loudly.
+    const wrong_id = api.LogprobRow{ .token = 'a', .logprob = -0.25, .count = 0 };
+    try std.testing.expectError(error.Failed, @import("logprobs.zig").rowValue(srv, a, 'b', wrong_id, &.{}, false, .{ .shown = 0 }));
+
+    // Genuine unforced NaN (r.forced == false) MUST still fail loudly.
+    const unforced_nan = api.LogprobRow{ .token = 'a', .logprob = std.math.nan(f32), .count = 0, .forced = false };
+    try std.testing.expectError(error.Failed, @import("logprobs.zig").rowValue(srv, a, 'a', unforced_nan, &.{}, false, .{ .shown = 0 }));
+}

@@ -154,6 +154,20 @@ fn reply(a: Allocator, on: bool, why: ?Why, request_body: []const u8, is_chat: b
 
 const evicted: Why = .{ .reason = .evicted, .shared = 40, .resumed = 0 };
 
+test "cache why: off preserves reply bytes across paged miss reasons at the same response id and cached count" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const baseline = (try json.parse(a, (try chat(a, false, null)).body)).ok;
+    for (std.enums.values(Reason)) |reason| {
+        const plan: api.prompt_radix.Plan = .{ .why = .{ .reason = reason, .shared = 4, .resumed = 0 } };
+        const got = (try json.parse(a, (try chat(a, false, plan.why)).body)).ok;
+        // Request IDs are generated independently of cache diagnostics; hold that unrelated field fixed.
+        try got.object.put(a, "id", baseline.get("id").?);
+        try t.expectEqualStrings(try json.stringify(a, baseline, .{}), try json.stringify(a, got, .{}));
+    }
+}
+
 test "cache why: off, a reply has no prompt_cache field; on, the field is its only difference" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();

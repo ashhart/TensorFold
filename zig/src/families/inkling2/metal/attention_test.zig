@@ -21,7 +21,7 @@ test "inkling2 metal ABI matches the shaders" {
     try t.expectEqual(@as(usize, 8), @sizeOf(rb.Args));
     try t.expectEqual(@as(u32, 245761), rb.default_min_context);
     try t.expectEqual(@as(usize, 24), @sizeOf(p.MergeArgs));
-    try t.expectEqual(@as(usize, 28), @sizeOf(p.PromptArgs));
+    try t.expectEqual(@as(usize, 32), @sizeOf(p.PromptArgs));
     try t.expectEqual(@as(u32, 24), (p.Rows{ .rows = 1, .last_pos = 0 }).heads);
     try t.expectEqual(@as(u32, 8), (p.Rows{ .rows = 1, .last_pos = 0 }).kv_heads);
     try t.expectEqual(@as(f32, 8192), (p.Prep{}).floor);
@@ -63,6 +63,7 @@ test "inkling2 metal decode and prompt dispatch geometry" {
     const lone_sl = try p.attend(.{ .rows = 1, .last_pos = 500 }, sl, 5, 0);
     try t.expectEqual(p.Path.decode, lone_sl.path);
     try t.expectEqual([3]u32{ 24, 5, 1 }, lone_sl.grid);
+    try t.expectEqual(@as(u32, p.decode_fast_threads), lone_sl.threads);
     const gl = p.Layer.global(1048576);
     const one = p.Rows{ .rows = 1, .last_pos = 1048575 };
     const gd = try p.attend(one, gl, 64, 24 * 64 * p.subs - 1);

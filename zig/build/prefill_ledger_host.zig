@@ -1,6 +1,7 @@
 //! Focused prompt attribution receipts, ordinary prompt regressions and real adapter compile coverage.
 const std = @import("std");
 pub fn steps(b: *std.Build, cuda: *std.Build.Module, family: *std.Build.Module, parent: *std.Build.Step) void {
+    @import("platform_clock_host.zig").steps(b, parent);
     const physical = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/platform/sys.zig"), .target = b.graph.host, .link_libc = true }), .filters = &.{ "status lines parse", "64 KiB-page", "missing lines, other units", "a repeated line keeps", "this process's status reads" } }));
     const sys = b.createModule(.{ .root_source_file = b.path("zig/src/platform/sys.zig"), .target = b.graph.host, .link_libc = true });
     const alias = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/server/process_resident.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "sys", .module = sys }} }), .filters = &.{"process resident:"} }));

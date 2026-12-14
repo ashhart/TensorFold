@@ -10,7 +10,7 @@ const DeviceBuffer = cuda.DeviceBuffer;
 const Geometry = recipe.Geometry;
 
 /// Rows a prompt chunk takes.
-pub const prompt_rows = 1024;
+pub const prompt_rows = 2048;
 /// Rows a round of windows takes over every stream.
 pub const round_rows = 128;
 /// Key chunks one decode attention launch walks in parallel at most.

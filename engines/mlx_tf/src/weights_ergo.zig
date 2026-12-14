@@ -50,7 +50,7 @@ pub fn loadErgoLinear(
     };
     const byte_len = align64(expected_n * expected_k * 2);
     const buf = try allocTracked(w, ctx, byte_len);
-    copyRawAsBf16(buf.ptr, t);
+    try copyRawAsBf16(buf.ptr, t);
     return .{ .bf16 = .{ .ref = buf.view(0), .n = @intCast(expected_n), .k = @intCast(expected_k) } };
 }
 
@@ -66,6 +66,46 @@ pub fn loadErgoTransposedBf16(
     ergo_mod.transposeTensorToBf16(t, dst[0 .. in_rows * in_cols], in_rows, in_cols);
     off.* = start + align64(in_rows * in_cols * 2);
     return buf.view(start);
+}
+
+pub fn loadErgoTransposedLinear(
+    w: *ModelWeights,
+    ctx: *mtl.Context,
+    ckpt: *const st.Checkpoint,
+    t5_ptr: ?*const tfq5_mod.Store,
+    tfq5_mod_name: []const u8,
+    ckpt_names: []const []const u8,
+    expected_n: usize,
+    expected_k: usize,
+) !LinearWeight {
+    if (t5_ptr) |t5| {
+        if (t5.find(tfq5_mod_name, expected_n, expected_k)) |m| {
+            return .{ .tfq5 = m };
+        }
+    }
+    var found_t: ?st.Tensor = null;
+    for (ckpt_names) |name| {
+        if (ckpt.getOptional(name)) |t| {
+            found_t = t;
+            break;
+        }
+    }
+    const t = found_t orelse {
+        std.debug.print("Missing Ergo transposed linear tensor: {s}\n", .{ckpt_names[0]});
+        return error.MissingTensor;
+    };
+    const elem_bytes: usize = switch (t.dtype) {
+        .bf16, .f16 => 2,
+        .f32 => 4,
+        else => return error.UnsupportedDType,
+    };
+    if (t.rank != 2 or t.shape[0] != expected_k or t.shape[1] != expected_n or t.bytes.len < expected_k * expected_n * elem_bytes) {
+        return error.InvalidShape;
+    }
+    const buf = try allocTracked(w, ctx, align64(expected_n * expected_k * 2));
+    var off: usize = 0;
+    const ref = loadErgoTransposedBf16(buf, &off, t, expected_k, expected_n);
+    return .{ .bf16 = .{ .ref = ref, .n = @intCast(expected_n), .k = @intCast(expected_k) } };
 }
 
 pub fn loadErgo(
@@ -102,7 +142,7 @@ pub fn loadErgo(
         const fn_t = getPrefixedOpt(ckpt, prefix, "norm.weight") orelse try ckpt.get("norm.weight");
         const fnbuf = try allocTracked(w, ctx, align64(c.hidden_size * 4));
         var off: usize = 0;
-        w.final_norm = copyAsF32(fnbuf, &off, fn_t);
+        w.final_norm = try copyAsF32(fnbuf, &off, fn_t);
 
         const head_names = [_][]const u8{ "output.weight", "lm_head.weight" };
         w.lm_head = try loadErgoLinear(w, ctx, ckpt, t5_ptr, "output", &head_names, c.vocab_size, c.hidden_size);
@@ -147,14 +187,14 @@ pub fn loadErgo(
         const sbuf = try allocTracked(w, ctx, small_bytes);
         var soff: usize = 0;
 
-        el.attention_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "attention_norm.weight"));
-        el.q_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "attention.q_norm.weight"));
-        el.k_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "attention.k_norm.weight"));
-        el.post_attention_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_attention_norm.weight"));
-        el.post_attention_residual_scale = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_attention_residual.scale"));
-        el.ffn_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "ffn_norm.weight"));
-        el.post_ffn_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_ffn_norm.weight"));
-        el.post_ffn_residual_scale = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_ffn_residual.scale"));
+        el.attention_norm = try copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "attention_norm.weight"));
+        el.q_norm = try copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "attention.q_norm.weight"));
+        el.k_norm = try copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "attention.k_norm.weight"));
+        el.post_attention_norm = try copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_attention_norm.weight"));
+        el.post_attention_residual_scale = try copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_attention_residual.scale"));
+        el.ffn_norm = try copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "ffn_norm.weight"));
+        el.post_ffn_norm = try copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_ffn_norm.weight"));
+        el.post_ffn_residual_scale = try copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_ffn_residual.scale"));
 
         // Attention projections (`wqkv`, `wo` — standard [out, in])
         const wqkv_mod = std.fmt.bufPrint(&kbuf0, "layers.{d}.attention.wqkv", .{li}) catch return error.NameTooLong;
@@ -186,23 +226,22 @@ pub fn loadErgo(
             if (gk_t.rank == 2 and gk_t.shape[0] == H and gk_t.shape[1] == E) {
                 el.gate_kernel_t = loadErgoTransposedBf16(sbuf, &soff, gk_t, H, E);
             } else {
-                el.gate_kernel_t = copyTensorAsBf16Into(sbuf, &soff, gk_t);
+                el.gate_kernel_t = try copyTensorAsBf16Into(sbuf, &soff, gk_t);
             }
-            el.router_bias = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.router_bias"));
-            el.expert_output_norm = copyTensorAsBf16Into(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.expert_output_norm.scale"));
-            el.shared_output_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.shared_expert_output_norm.scale"));
+            el.router_bias = try copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.router_bias"));
+            el.expert_output_norm = try copyTensorAsBf16Into(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.expert_output_norm.scale"));
+            el.shared_output_norm = try copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.shared_expert_output_norm.scale"));
 
-            // Shared expert (`shared_up_proj [H, S]` & `shared_down_proj [S, H]` — ALWAYS TRANSPOSE on load!)
-            const sup_t = getLayerOpt(ckpt, &kbuf0, prefix, li, "feed_forward.shared_up_proj") orelse
-                try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.shared_up_proj.weight");
-            const sdn_t = getLayerOpt(ckpt, &kbuf0, prefix, li, "feed_forward.shared_down_proj") orelse
-                try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.shared_down_proj.weight");
-            const sh_buf = try allocTracked(w, ctx, align64(S * H * 2) + align64(H * S * 2));
-            var sh_off: usize = 0;
-            const sup_ref = loadErgoTransposedBf16(sh_buf, &sh_off, sup_t, H, S);
-            const sdn_ref = loadErgoTransposedBf16(sh_buf, &sh_off, sdn_t, S, H);
-            el.shared_up = .{ .bf16 = .{ .ref = sup_ref, .n = @intCast(S), .k = @intCast(H) } };
-            el.shared_down = .{ .bf16 = .{ .ref = sdn_ref, .n = @intCast(H), .k = @intCast(S) } };
+            // Shared expert: TFQ5 [out, in] when present, else BF16 [in, out] transposed on load
+            const sup_mod = std.fmt.bufPrint(&kbuf0, "layers.{d}.feed_forward.shared_up_proj", .{li}) catch return error.NameTooLong;
+            const sup_ck0 = std.fmt.bufPrint(&kbuf1, "{s}layers.{d}.feed_forward.shared_up_proj", .{ prefix, li }) catch return error.NameTooLong;
+            const sup_ck1 = std.fmt.bufPrint(&kbuf2, "{s}layers.{d}.feed_forward.shared_up_proj.weight", .{ prefix, li }) catch return error.NameTooLong;
+            el.shared_up = try loadErgoTransposedLinear(w, ctx, ckpt, t5_ptr, sup_mod, &.{ sup_ck0, sup_ck1 }, S, H);
+
+            const sdn_mod = std.fmt.bufPrint(&kbuf0, "layers.{d}.feed_forward.shared_down_proj", .{li}) catch return error.NameTooLong;
+            const sdn_ck0 = std.fmt.bufPrint(&kbuf1, "{s}layers.{d}.feed_forward.shared_down_proj", .{ prefix, li }) catch return error.NameTooLong;
+            const sdn_ck1 = std.fmt.bufPrint(&kbuf2, "{s}layers.{d}.feed_forward.shared_down_proj.weight", .{ prefix, li }) catch return error.NameTooLong;
+            el.shared_down = try loadErgoTransposedLinear(w, ctx, ckpt, t5_ptr, sdn_mod, &.{ sdn_ck0, sdn_ck1 }, H, S);
 
             // Zero-copy TFQ5 2-projection routed experts (`moe_L{ll}.tffp5`)
             if (t5_ptr) |t5| {

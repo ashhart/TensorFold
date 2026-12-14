@@ -15,6 +15,8 @@ pub const Hook = struct {
     plan: *const Plan,
     linear_index: []const u32,
     accepted_chain: bool = false,
+    skip_upload: bool = false,
+    entry: ?@import("path_b.zig").Entry = null,
     out_sums: ?@import("quant_gpu.zig").Sums = null,
 
     pub fn forward(ptr: *anyopaque, e: metal.ComputeEncoder, block: usize, weight: Weights.Gdn, frame: *Frame, rows: u32) !void {
@@ -33,21 +35,25 @@ pub const Hook = struct {
                     .ldy1 = @intCast(c.zbaDim()),
                 });
                 e.barrier();
-                if (hook.accepted_chain) try hook.pool.forwardChain(layer, devicePlan(hook.plan.*, frame), try refs(weight, frame), e, hook.quant.prompt) else try hook.pool.forward(layer, devicePlan(hook.plan.*, frame), try refs(weight, frame), e);
+                if (hook.accepted_chain) try hook.pool.forwardChain(layer, devicePlan(hook.plan.*, frame, hook.skip_upload), try refs(weight, frame), e, hook.quant.prompt) else try hook.pool.forward(layer, devicePlan(hook.plan.*, frame, false), try refs(weight, frame), e);
                 return;
             }
         }
-        try hook.quant.quant(e, weight.qkv, frame.get(.input), sums, frame.get(.dims), try hook.pool.projected(layer), rows);
-        try hook.quant.quant(e, weight.zba, frame.get(.input), sums, frame.get(.dims), frame.get(.mixed), rows);
-        e.barrier();
+        const projected = try hook.pool.projected(layer);
+        if (hook.entry == null or !hook.entry.?.hit) {
+            try hook.quant.quant(e, weight.qkv, frame.get(.input), sums, frame.get(.dims), projected, rows);
+            try hook.quant.quant(e, weight.zba, frame.get(.input), sums, frame.get(.dims), frame.get(.mixed), rows);
+            e.barrier();
+        }
+        if (hook.entry) |entry| try entry.transfer(hook.glue, e, projected, frame.get(.mixed));
         var operands = try refs(weight, frame);
         operands.out_sums = hook.out_sums;
-        if (hook.accepted_chain) try hook.pool.forwardChain(layer, devicePlan(hook.plan.*, frame), operands, e, hook.quant.prompt) else try hook.pool.forward(layer, devicePlan(hook.plan.*, frame), operands, e);
+        if (hook.accepted_chain) try hook.pool.forwardChain(layer, devicePlan(hook.plan.*, frame, hook.skip_upload), operands, e, hook.quant.prompt) else try hook.pool.forward(layer, devicePlan(hook.plan.*, frame, false), operands, e);
     }
 
     pub fn commit(hook: *Hook, e: metal.ComputeEncoder, block: usize, frame: *Frame) !void {
         if (block >= hook.linear_index.len or hook.linear_index[block] >= hook.pool.budget.layers) return error.BadGdnHook;
-        try hook.pool.commit(hook.linear_index[block], devicePlan(hook.plan.*, frame), e);
+        try hook.pool.commit(hook.linear_index[block], devicePlan(hook.plan.*, frame, false), e);
     }
 };
 
@@ -58,6 +64,6 @@ fn refs(weight: Weights.Gdn, frame: *Frame) !pool_gpu.Refs {
     return .{ .z = mixed, .b = .{ .buffer = mixed.buffer, .offset = mixed.offset + c.zbaB() * 2 }, .a = .{ .buffer = mixed.buffer, .offset = mixed.offset + c.zbaA() * 2 }, .output = frame.get(.mixer_out), .scalars = try pool_gpu.Scalars.from(weight), .zba_stride = @intCast(c.zbaDim()) };
 }
 
-fn devicePlan(plan: Plan, frame: *Frame) pool_gpu.DevicePlan {
-    return .{ .host = plan, .metadata = .{ .parents = frame.get(.parents), .windows = frame.get(.windows), .row_slots = frame.get(.row_slots), .segments = frame.get(.segments), .keeps = frame.get(.keeps), .kept_rows = frame.get(.kept_rows), .slot_steps = frame.get(.slot_steps), .flows = frame.get(.flows) } };
+fn devicePlan(plan: Plan, frame: *Frame, skip_upload: bool) pool_gpu.DevicePlan {
+    return .{ .host = plan, .metadata = .{ .parents = frame.get(.parents), .windows = frame.get(.windows), .row_slots = frame.get(.row_slots), .segments = frame.get(.segments), .keeps = frame.get(.keeps), .kept_rows = frame.get(.kept_rows), .slot_steps = frame.get(.slot_steps), .flows = frame.get(.flows) }, .skip_upload = skip_upload };
 }

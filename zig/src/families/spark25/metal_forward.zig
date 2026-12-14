@@ -7,6 +7,7 @@ const st = @import("metal_state.zig");
 const wts = @import("metal_weights.zig");
 const rows = @import("../../core/row_projection.zig");
 const affine_mm = @import("../../core/affine_mm.zig");
+const mv = @import("../../core/bf16_matvec.zig");
 const Model = @import("metal_model.zig").Model;
 const Glue = @import("metal_model.zig").Glue;
 
@@ -63,14 +64,19 @@ const Enc = struct {
     fn dense(x: Enc, d: wts.Dense, in: mtl.Buffer, out: mtl.Buffer, out_off: usize, n_rows: usize, ldy: usize) !void {
         const e = x.e;
         if (n_rows <= st.batch_rows) {
-            // the variant holding the rows in registers: 1, 2, 4, 8, 16 or 32
-            const variant: Glue = if (n_rows <= 1) .matvec_1 else if (n_rows <= 2) .matvec_2 else if (n_rows <= 4) .matvec_4 else if (n_rows <= 8) .matvec_8 else if (n_rows <= 16) .matvec_16 else .matvec_32;
+            // the row variant; one-row decode shares each X load over the configured adjacent outputs
+            const variant: Glue = if (n_rows <= 1) switch (x.m.matvec_outputs) {
+                .one => .matvec_1,
+                .two => .matvec_1_o2,
+                .four => .matvec_1_o4,
+                .eight => .matvec_1_o8,
+            } else if (n_rows <= 2) .matvec_2 else if (n_rows <= 4) .matvec_4 else if (n_rows <= 8) .matvec_8 else if (n_rows <= 16) .matvec_16 else .matvec_32;
             e.setPipeline(x.m.pipe(variant));
             e.setBuffer(in, 0, 0);
             e.setBuffer(d.buf, d.off, 1);
             e.setValue(MArgs{ .rows = @intCast(n_rows), .n = @intCast(d.n), .k = @intCast(d.k), .ldy = @intCast(ldy) }, 2);
             e.setBuffer(out, out_off, 3);
-            e.dispatchGroups(mtl.Size.of((d.n + 7) / 8, 1, 1), mtl.Size.of(256, 1, 1));
+            e.dispatchGroups(mtl.Size.of(mv.groups(d.n, mv.forRows(n_rows, x.m.matvec_outputs)), 1, 1), mtl.Size.of(256, 1, 1));
             return;
         }
         const g = x.m.gemm orelse return error.UnsupportedSparkWeights;

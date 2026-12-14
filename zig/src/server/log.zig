@@ -78,6 +78,7 @@ pub fn line(comptime fmt: []const u8, args: anytype) void {
     }
     w.writeAll("[tensorfold] ") catch {};
     if (output.active()) withheld(&w, fmt, args) else w.print(fmt, args) catch {}; // a longer line ends at the buffer
+    if (request_len > 0 and !output.active()) w.print(" request_id={s}", .{request_text[0..request_len]}) catch {};
     var escaped: [4 * buf.len + 1]u8 = undefined;
     const text = controlSafe(&escaped, w.buffered());
     if (@import("builtin").is_test) Test.sink.?.call(Test.sink.?.ctx, text) else raw(text);
@@ -142,6 +143,16 @@ pub fn endedLine(id: []const u8, why: ?[]const u8, prompt: usize, tokens: usize,
     const reason: ?[]const u8 = if (why != null and output.active()) "error" else why;
     const text = ended(&buf, id, reason, prompt, tokens, after);
     if (output.active()) line("{f}", .{Safe{ .text = text }}) else line("{s}", .{text});
+}
+
+threadlocal var request_text: [128]u8 = undefined;
+threadlocal var request_len: u8 = 0;
+
+/// The client's X-Request-Id that this thread's lines end with until its next request reads one ("": none).
+pub fn requestId(id: []const u8) void {
+    const n = @min(id.len, request_text.len);
+    @memcpy(request_text[0..n], id[0..n]);
+    request_len = @intCast(n);
 }
 
 /// ``text`` and its newline with every C0, DEL and C1 control as ``\xNN``: a request line cannot drive the terminal.

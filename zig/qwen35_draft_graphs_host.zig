@@ -273,6 +273,8 @@ test "Draft frames: a DFlash2 graph replays the eager launches with this round's
         .wide_verify = false,
     };
     var d: q.draft.Draft = undefined;
+    d.attn_kv = null;
+    d.gather_vec = null;
     d.gpa = T.allocator;
     d.e = &e;
     d.projection_role = .proposal;

@@ -242,6 +242,76 @@ kernel void bf16_linear_mm(const device bfloat* X [[buffer(0)]],
   }
 }
 
+// bf16_linear_mm with each row's sum as one fma chain, the order bf16_linear_mv1 keeps, so an Ergo verify row equals
+// its one-row step; Ergo only, other families keep bf16_linear_mm's dot order.
+// Grid: threadgroups ((N + 3) / 4, (rows + 3) / 4, 1) of 128 threads (4 simdgroups).
+kernel void bf16_linear_mm_fma(const device bfloat* X [[buffer(0)]],
+                               const device bfloat* W [[buffer(1)]],
+                               device bfloat* Y [[buffer(2)]],
+                               constant AffineParams& p [[buffer(3)]],
+                               uint2 grp [[threadgroup_position_in_grid]],
+                               ushort sg [[simdgroup_index_in_threadgroup]],
+                               ushort lane [[thread_index_in_simdgroup]]) {
+  const uint row_n = grp.x * 4u + uint(sg);
+  const uint m0 = grp.y * 4u;
+  if (row_n >= p.N || m0 >= p.rows) return;
+
+  const uint nc = min(4u, p.rows - m0);
+  const device bfloat* wr = W + (size_t)row_n * p.K;
+  const device bfloat* x0 = X + (size_t)(m0 + 0u) * p.ldx;
+  const device bfloat* x1 = X + (size_t)(m0 + (nc > 1u ? 1u : 0u)) * p.ldx;
+  const device bfloat* x2 = X + (size_t)(m0 + (nc > 2u ? 2u : 0u)) * p.ldx;
+  const device bfloat* x3 = X + (size_t)(m0 + (nc > 3u ? 3u : 0u)) * p.ldx;
+
+  float4 acc = float4(0.0f);
+  if ((p.K & 3u) == 0u && (p.ldx & 3u) == 0u) {
+    const uint n4 = p.K >> 2;
+    const device vec<bfloat, 4>* w4 = (const device vec<bfloat, 4>*)wr;
+    const device vec<bfloat, 4>* a0 = (const device vec<bfloat, 4>*)x0;
+    const device vec<bfloat, 4>* a1 = (const device vec<bfloat, 4>*)x1;
+    const device vec<bfloat, 4>* a2 = (const device vec<bfloat, 4>*)x2;
+    const device vec<bfloat, 4>* a3 = (const device vec<bfloat, 4>*)x3;
+    for (uint i = uint(lane); i < n4; i += 32u) {
+      const float4 wv = float4(w4[i]);
+      const float4 v0 = float4(a0[i]);
+      acc.x = fma(wv[0], v0[0], fma(wv[1], v0[1], fma(wv[2], v0[2], fma(wv[3], v0[3], acc.x))));
+      if (nc > 1u) {
+        const float4 v1 = float4(a1[i]);
+        acc.y = fma(wv[0], v1[0], fma(wv[1], v1[1], fma(wv[2], v1[2], fma(wv[3], v1[3], acc.y))));
+      }
+      if (nc > 2u) {
+        const float4 v2 = float4(a2[i]);
+        acc.z = fma(wv[0], v2[0], fma(wv[1], v2[1], fma(wv[2], v2[2], fma(wv[3], v2[3], acc.z))));
+      }
+      if (nc > 3u) {
+        const float4 v3 = float4(a3[i]);
+        acc.w = fma(wv[0], v3[0], fma(wv[1], v3[1], fma(wv[2], v3[2], fma(wv[3], v3[3], acc.w))));
+      }
+    }
+  } else {
+    for (uint c = uint(lane); c < p.K; c += 32u) {
+      const float wv = float(wr[c]);
+      acc.x = fma(wv, float(x0[c]), acc.x);
+      if (nc > 1u) acc.y = fma(wv, float(x1[c]), acc.y);
+      if (nc > 2u) acc.z = fma(wv, float(x2[c]), acc.z);
+      if (nc > 3u) acc.w = fma(wv, float(x3[c]), acc.w);
+    }
+  }
+
+  acc.x = simd_sum(acc.x);
+  if (nc > 1u) acc.y = simd_sum(acc.y);
+  if (nc > 2u) acc.z = simd_sum(acc.z);
+  if (nc > 3u) acc.w = simd_sum(acc.w);
+
+  if (lane == 0u) {
+    for (uint r = 0u; r < nc; ++r) {
+      device bfloat* dst = Y + (size_t)(m0 + r) * p.ldo + row_n;
+      const float val = acc[r];
+      *dst = (p.add_res != 0u) ? bfloat(float(*dst) + val) : bfloat(val);
+    }
+  }
+}
+
 // Universal embedding lookup supporting:
 //   - bits == 0: raw BF16 (sb_dtype=0), F16 (sb_dtype=1), or F32 (sb_dtype=2) embeddings
 //   - bits in {2,3,4,5,6,8}: MLX affine quantized embeddings with gs in {32,64,128}

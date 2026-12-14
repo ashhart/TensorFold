@@ -64,6 +64,7 @@ export function parseInfoOutput(text: string): ModelInfo {
   const field = (name: string) => new RegExp(`^${name}: (.+)$`, 'm').exec(text)?.[1]?.trim() ?? null
   const family = /^(.+) \(([A-Za-z0-9_.-]+)\)$/.exec(field('family') ?? '')
   const weights = /\((\d+) bytes\)/.exec(field('weights') ?? '')
+  // The older line prints the margin; the current engine prints the whole startup budget on the same topic.
   const floor = /^([\d.]+) GiB \(weights plus a ([\d.]+) GiB runtime margin\)$/.exec(field('memory floor') ?? '')
   const budgetLine = field('startup budget') ?? ''
   const startup = STARTUP_BUDGET_RE.exec(budgetLine) ?? STARTUP_BUDGET_AT_CONTEXT_RE.exec(budgetLine)

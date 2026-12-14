@@ -1,0 +1,503 @@
+  [np 1024 rows 512 heads 32] upload inputs
+  [np 1024 rows 512 heads 32] allocate scratch
+  [np 1024 rows 512 heads 32] selectTokens old and new, timed
+  [np 1024 rows 512 heads 32] selectTokens scores-only
+  [np 1024 rows 512 heads 32] compare scores, pools, tokens, scores-only
+    scores: read 2097152 bytes twice
+    pools: read 2097152 bytes twice
+    tokens: read 4200448 bytes twice
+    scores-only scores: read 2097152 bytes twice
+    scores-only pools: read 2097152 bytes twice
+    scores-only tokens: read 4200448 bytes twice
+np 1024 rows 512 heads 32: selectTokens 0.07 ms, with glm_index 0.08 ms
+  [np 1024 rows 512 heads 32] every score block
+  [np 1024 rows 512 heads 32] block: upload its position, clear outputs
+  [np 1024 rows 512 heads 32] block: tf_glm_scores
+  [np 1024 rows 512 heads 32] block: tf_glm_index_scores
+  [np 1024 rows 512 heads 32] block: compare
+    block scores: read 2097152 bytes twice
+  [np 1024 rows 512 heads 32] tied, random and special scores through both selects
+  [np 1024 rows 512 heads 32] ties: upload scores
+  [np 1024 rows 512 heads 32] ties: tf_glm_select_rows
+  [np 1024 rows 512 heads 32] ties: tf_glm_index_pools
+  [np 1024 rows 512 heads 32] ties: read the paths
+  [np 1024 rows 512 heads 32] ties: count the paths
+  [np 1024 rows 512 heads 32] ties: compare pools
+    tied pools: read 2097152 bytes twice
+  [np 1024 rows 512 heads 32] ties: upload scores
+  [np 1024 rows 512 heads 32] ties: tf_glm_select_rows
+  [np 1024 rows 512 heads 32] ties: tf_glm_index_pools
+  [np 1024 rows 512 heads 32] ties: read the paths
+  [np 1024 rows 512 heads 32] ties: count the paths
+  [np 1024 rows 512 heads 32] ties: compare pools
+    random pools: read 2097152 bytes twice
+  [np 1024 rows 512 heads 32] upload inputs
+  [np 1024 rows 512 heads 32] allocate scratch
+  [np 1024 rows 512 heads 32] selectTokens old and new, timed
+  [np 1024 rows 512 heads 32] selectTokens scores-only
+  [np 1024 rows 512 heads 32] compare scores, pools, tokens, scores-only
+    scores: read 2097152 bytes twice
+    pools: read 2097152 bytes twice
+    tokens: read 4200448 bytes twice
+    scores-only scores: read 2097152 bytes twice
+    scores-only pools: read 2097152 bytes twice
+    scores-only tokens: read 4200448 bytes twice
+np 1024 rows 512 heads 32: selectTokens 0.14 ms, with glm_index 0.14 ms
+  [np 1024 rows 512 heads 32] every score block
+  [np 1024 rows 512 heads 32] block: upload its position, clear outputs
+  [np 1024 rows 512 heads 32] block: tf_glm_scores
+  [np 1024 rows 512 heads 32] block: tf_glm_index_scores
+  [np 1024 rows 512 heads 32] block: compare
+    block scores: read 2097152 bytes twice
+  [np 1024 rows 512 heads 32] tied, random and special scores through both selects
+  [np 1024 rows 512 heads 32] ties: upload scores
+  [np 1024 rows 512 heads 32] ties: tf_glm_select_rows
+  [np 1024 rows 512 heads 32] ties: tf_glm_index_pools
+  [np 1024 rows 512 heads 32] ties: read the paths
+  [np 1024 rows 512 heads 32] ties: count the paths
+  [np 1024 rows 512 heads 32] ties: compare pools
+    tied pools: read 2097152 bytes twice
+  [np 1024 rows 512 heads 32] ties: upload scores
+  [np 1024 rows 512 heads 32] ties: tf_glm_select_rows
+  [np 1024 rows 512 heads 32] ties: tf_glm_index_pools
+  [np 1024 rows 512 heads 32] ties: read the paths
+  [np 1024 rows 512 heads 32] ties: count the paths
+  [np 1024 rows 512 heads 32] ties: compare pools
+    random pools: read 2097152 bytes twice
+  [np 4096 rows 512 heads 32] upload inputs
+  [np 4096 rows 512 heads 32] allocate scratch
+  [np 4096 rows 512 heads 32] selectTokens old and new, timed
+  [np 4096 rows 512 heads 32] selectTokens scores-only
+  [np 4096 rows 512 heads 32] compare scores, pools, tokens, scores-only
+    scores: read 8388608 bytes twice
+    pools: read 2097152 bytes twice
+    tokens: read 4200448 bytes twice
+    scores-only scores: read 8388608 bytes twice
+    scores-only pools: read 2097152 bytes twice
+    scores-only tokens: read 4200448 bytes twice
+np 4096 rows 512 heads 32: selectTokens 0.40 ms, with glm_index 0.35 ms
+  [np 4096 rows 512 heads 32] every score block
+  [np 4096 rows 512 heads 32] block: upload its position, clear outputs
+  [np 4096 rows 512 heads 32] block: tf_glm_scores
+  [np 4096 rows 512 heads 32] block: tf_glm_index_scores
+  [np 4096 rows 512 heads 32] block: compare
+    block scores: read 8388608 bytes twice
+  [np 4096 rows 512 heads 32] tied, random and special scores through both selects
+  [np 4096 rows 512 heads 32] ties: upload scores
+  [np 4096 rows 512 heads 32] ties: tf_glm_select_rows
+  [np 4096 rows 512 heads 32] ties: tf_glm_index_pools
+  [np 4096 rows 512 heads 32] ties: read the paths
+  [np 4096 rows 512 heads 32] ties: count the paths
+  [np 4096 rows 512 heads 32] ties: compare pools
+    tied pools: read 2097152 bytes twice
+  [np 4096 rows 512 heads 32] ties: upload scores
+  [np 4096 rows 512 heads 32] ties: tf_glm_select_rows
+  [np 4096 rows 512 heads 32] ties: tf_glm_index_pools
+  [np 4096 rows 512 heads 32] ties: read the paths
+  [np 4096 rows 512 heads 32] ties: count the paths
+  [np 4096 rows 512 heads 32] ties: compare pools
+    random pools: read 2097152 bytes twice
+  [np 16384 rows 512 heads 32] upload inputs
+  [np 16384 rows 512 heads 32] allocate scratch
+  [np 16384 rows 512 heads 32] selectTokens old and new, timed
+  [np 16384 rows 512 heads 32] selectTokens scores-only
+  [np 16384 rows 512 heads 32] compare scores, pools, tokens, scores-only
+    scores: read 33554432 bytes twice
+    pools: read 2097152 bytes twice
+    tokens: read 4200448 bytes twice
+    scores-only scores: read 33554432 bytes twice
+    scores-only pools: read 2097152 bytes twice
+    scores-only tokens: read 4200448 bytes twice
+np 16384 rows 512 heads 32: selectTokens 1.87 ms, with glm_index 1.07 ms
+  [np 16384 rows 512 heads 32] every score block
+  [np 16384 rows 512 heads 32] block: upload its position, clear outputs
+  [np 16384 rows 512 heads 32] block: tf_glm_scores
+  [np 16384 rows 512 heads 32] block: tf_glm_index_scores
+  [np 16384 rows 512 heads 32] block: compare
+    block scores: read 33554432 bytes twice
+  [np 16384 rows 512 heads 32] tied, random and special scores through both selects
+  [np 16384 rows 512 heads 32] ties: upload scores
+  [np 16384 rows 512 heads 32] ties: tf_glm_select_rows
+  [np 16384 rows 512 heads 32] ties: tf_glm_index_pools
+  [np 16384 rows 512 heads 32] ties: read the paths
+  [np 16384 rows 512 heads 32] ties: count the paths
+  [np 16384 rows 512 heads 32] ties: compare pools
+    tied pools: read 2097152 bytes twice
+  [np 16384 rows 512 heads 32] ties: upload scores
+  [np 16384 rows 512 heads 32] ties: tf_glm_select_rows
+  [np 16384 rows 512 heads 32] ties: tf_glm_index_pools
+  [np 16384 rows 512 heads 32] ties: read the paths
+  [np 16384 rows 512 heads 32] ties: count the paths
+  [np 16384 rows 512 heads 32] ties: compare pools
+    random pools: read 2097152 bytes twice
+  [np 16384 rows 1100 heads 32] upload inputs
+  [np 16384 rows 1100 heads 32] allocate scratch
+  [np 16384 rows 1100 heads 32] selectTokens old and new, timed
+  [np 16384 rows 1100 heads 32] selectTokens scores-only
+  [np 16384 rows 1100 heads 32] compare scores, pools, tokens, scores-only
+    scores: read 33554432 bytes twice
+    pools: read 4505600 bytes twice
+    tokens: read 9024400 bytes twice
+    scores-only scores: read 33554432 bytes twice
+    scores-only pools: read 4505600 bytes twice
+    scores-only tokens: read 9024400 bytes twice
+np 16384 rows 1100 heads 32: selectTokens 4.03 ms, with glm_index 2.33 ms
+  [np 16384 rows 1100 heads 32] every score block
+  [np 16384 rows 1100 heads 32] block: upload its position, clear outputs
+  [np 16384 rows 1100 heads 32] block: tf_glm_scores
+  [np 16384 rows 1100 heads 32] block: tf_glm_index_scores
+  [np 16384 rows 1100 heads 32] block: compare
+    block scores: read 33554432 bytes twice
+  [np 16384 rows 1100 heads 32] block: upload its position, clear outputs
+  [np 16384 rows 1100 heads 32] block: tf_glm_scores
+  [np 16384 rows 1100 heads 32] block: tf_glm_index_scores
+  [np 16384 rows 1100 heads 32] block: compare
+    block scores: read 33554432 bytes twice
+  [np 16384 rows 1100 heads 32] block: upload its position, clear outputs
+  [np 16384 rows 1100 heads 32] block: tf_glm_scores
+  [np 16384 rows 1100 heads 32] block: tf_glm_index_scores
+  [np 16384 rows 1100 heads 32] block: compare
+    block scores: read 4980736 bytes twice
+  [np 16384 rows 1100 heads 32] tied, random and special scores through both selects
+  [np 16384 rows 1100 heads 32] ties: upload scores
+  [np 16384 rows 1100 heads 32] ties: tf_glm_select_rows
+  [np 16384 rows 1100 heads 32] ties: tf_glm_index_pools
+  [np 16384 rows 1100 heads 32] ties: read the paths
+  [np 16384 rows 1100 heads 32] ties: count the paths
+  [np 16384 rows 1100 heads 32] ties: compare pools
+    tied pools: read 2097152 bytes twice
+  [np 16384 rows 1100 heads 32] ties: upload scores
+  [np 16384 rows 1100 heads 32] ties: tf_glm_select_rows
+  [np 16384 rows 1100 heads 32] ties: tf_glm_index_pools
+  [np 16384 rows 1100 heads 32] ties: read the paths
+  [np 16384 rows 1100 heads 32] ties: count the paths
+  [np 16384 rows 1100 heads 32] ties: compare pools
+    random pools: read 2097152 bytes twice
+  [np 16384 rows 512 heads 32 paged] upload inputs
+  [np 16384 rows 512 heads 32 paged] allocate scratch
+  [np 16384 rows 512 heads 32 paged] selectTokens old and new, timed
+  [np 16384 rows 512 heads 32 paged] selectTokens scores-only
+  [np 16384 rows 512 heads 32 paged] compare scores, pools, tokens, scores-only
+    scores: read 33554432 bytes twice
+    pools: read 2097152 bytes twice
+    tokens: read 4200448 bytes twice
+    scores-only scores: read 33554432 bytes twice
+    scores-only pools: read 2097152 bytes twice
+    scores-only tokens: read 4200448 bytes twice
+np 16384 rows 512 heads 32 paged: selectTokens 1.86 ms, with glm_index 1.14 ms
+  [np 16384 rows 512 heads 32 paged] every score block
+  [np 16384 rows 512 heads 32 paged] block: upload its position, clear outputs
+  [np 16384 rows 512 heads 32 paged] block: tf_glm_scores
+  [np 16384 rows 512 heads 32 paged] block: tf_glm_index_scores
+  [np 16384 rows 512 heads 32 paged] block: compare
+    block scores: read 33554432 bytes twice
+  [np 16384 rows 512 heads 32 paged] tied, random and special scores through both selects
+  [np 16384 rows 512 heads 32 paged] ties: upload scores
+  [np 16384 rows 512 heads 32 paged] ties: tf_glm_select_rows
+  [np 16384 rows 512 heads 32 paged] ties: tf_glm_index_pools
+  [np 16384 rows 512 heads 32 paged] ties: read the paths
+  [np 16384 rows 512 heads 32 paged] ties: count the paths
+  [np 16384 rows 512 heads 32 paged] ties: compare pools
+    tied pools: read 2097152 bytes twice
+  [np 16384 rows 512 heads 32 paged] ties: upload scores
+  [np 16384 rows 512 heads 32 paged] ties: tf_glm_select_rows
+  [np 16384 rows 512 heads 32 paged] ties: tf_glm_index_pools
+  [np 16384 rows 512 heads 32 paged] ties: read the paths
+  [np 16384 rows 512 heads 32 paged] ties: count the paths
+  [np 16384 rows 512 heads 32 paged] ties: compare pools
+    random pools: read 2097152 bytes twice
+  [np 16384 rows 512 heads 32 split] upload inputs
+  [np 16384 rows 512 heads 32 split] allocate scratch
+  [np 16384 rows 512 heads 32 split] selectTokens old and new, timed
+  [np 16384 rows 512 heads 32 split] selectTokens scores-only
+  [np 16384 rows 512 heads 32 split] compare scores, pools, tokens, scores-only
+    scores: read 33554432 bytes twice
+    pools: read 2097152 bytes twice
+    tokens: read 4200448 bytes twice
+    scores-only scores: read 33554432 bytes twice
+    scores-only pools: read 2097152 bytes twice
+    scores-only tokens: read 4200448 bytes twice
+np 16384 rows 512 heads 32 split: selectTokens 1.91 ms, with glm_index 1.14 ms
+  [np 16384 rows 512 heads 32 split] every score block
+  [np 16384 rows 512 heads 32 split] block: upload its position, clear outputs
+  [np 16384 rows 512 heads 32 split] block: tf_glm_scores
+  [np 16384 rows 512 heads 32 split] block: tf_glm_index_scores
+  [np 16384 rows 512 heads 32 split] block: compare
+    block scores: read 33554432 bytes twice
+  [np 16384 rows 512 heads 32 split] tied, random and special scores through both selects
+  [np 16384 rows 512 heads 32 split] ties: upload scores
+  [np 16384 rows 512 heads 32 split] ties: tf_glm_select_rows
+  [np 16384 rows 512 heads 32 split] ties: tf_glm_index_pools
+  [np 16384 rows 512 heads 32 split] ties: read the paths
+  [np 16384 rows 512 heads 32 split] ties: count the paths
+  [np 16384 rows 512 heads 32 split] ties: compare pools
+    tied pools: read 2097152 bytes twice
+  [np 16384 rows 512 heads 32 split] ties: upload scores
+  [np 16384 rows 512 heads 32 split] ties: tf_glm_select_rows
+  [np 16384 rows 512 heads 32 split] ties: tf_glm_index_pools
+  [np 16384 rows 512 heads 32 split] ties: read the paths
+  [np 16384 rows 512 heads 32 split] ties: count the paths
+  [np 16384 rows 512 heads 32 split] ties: compare pools
+    random pools: read 2097152 bytes twice
+  [np 4096 rows 512 heads 20] upload inputs
+  [np 4096 rows 512 heads 20] allocate scratch
+  [np 4096 rows 512 heads 20] selectTokens old and new, timed
+  [np 4096 rows 512 heads 20] selectTokens scores-only
+  [np 4096 rows 512 heads 20] compare scores, pools, tokens, scores-only
+    scores: read 8388608 bytes twice
+    pools: read 2097152 bytes twice
+    tokens: read 4200448 bytes twice
+    scores-only scores: read 8388608 bytes twice
+    scores-only pools: read 2097152 bytes twice
+    scores-only tokens: read 4200448 bytes twice
+np 4096 rows 512 heads 20: selectTokens 0.41 ms, with glm_index 0.34 ms
+  [np 4096 rows 512 heads 20] every score block
+  [np 4096 rows 512 heads 20] block: upload its position, clear outputs
+  [np 4096 rows 512 heads 20] block: tf_glm_scores
+  [np 4096 rows 512 heads 20] block: tf_glm_index_scores
+  [np 4096 rows 512 heads 20] block: compare
+    block scores: read 8388608 bytes twice
+  [np 4096 rows 512 heads 20] tied, random and special scores through both selects
+  [np 4096 rows 512 heads 20] ties: upload scores
+  [np 4096 rows 512 heads 20] ties: tf_glm_select_rows
+  [np 4096 rows 512 heads 20] ties: tf_glm_index_pools
+  [np 4096 rows 512 heads 20] ties: read the paths
+  [np 4096 rows 512 heads 20] ties: count the paths
+  [np 4096 rows 512 heads 20] ties: compare pools
+    tied pools: read 2097152 bytes twice
+  [np 4096 rows 512 heads 20] ties: upload scores
+  [np 4096 rows 512 heads 20] ties: tf_glm_select_rows
+  [np 4096 rows 512 heads 20] ties: tf_glm_index_pools
+  [np 4096 rows 512 heads 20] ties: read the paths
+  [np 4096 rows 512 heads 20] ties: count the paths
+  [np 4096 rows 512 heads 20] ties: compare pools
+    random pools: read 2097152 bytes twice
+  [np 65536 rows 512 heads 32] upload inputs
+  [np 65536 rows 512 heads 32] allocate scratch
+  [np 65536 rows 512 heads 32] selectTokens old and new, timed
+  [np 65536 rows 512 heads 32] selectTokens scores-only
+  [np 65536 rows 512 heads 32] compare scores, pools, tokens, scores-only
+    scores: read 134217728 bytes twice
+    pools: read 2097152 bytes twice
+    tokens: read 4200448 bytes twice
+    scores-only scores: read 134217728 bytes twice
+    scores-only pools: read 2097152 bytes twice
+    scores-only tokens: read 4200448 bytes twice
+np 65536 rows 512 heads 32: selectTokens 8.26 ms, with glm_index 4.10 ms
+  [np 65536 rows 512 heads 32] every score block
+  [np 65536 rows 512 heads 32] block: upload its position, clear outputs
+  [np 65536 rows 512 heads 32] block: tf_glm_scores
+  [np 65536 rows 512 heads 32] block: tf_glm_index_scores
+  [np 65536 rows 512 heads 32] block: compare
+    block scores: read 134217728 bytes twice
+  [np 65536 rows 512 heads 32] tied, random and special scores through both selects
+  [np 65536 rows 512 heads 32] ties: upload scores
+  [np 65536 rows 512 heads 32] ties: tf_glm_select_rows
+  [np 65536 rows 512 heads 32] ties: tf_glm_index_pools
+  [np 65536 rows 512 heads 32] ties: read the paths
+  [np 65536 rows 512 heads 32] ties: count the paths
+  [np 65536 rows 512 heads 32] ties: compare pools
+    tied pools: read 2097152 bytes twice
+  [np 65536 rows 512 heads 32] ties: upload scores
+  [np 65536 rows 512 heads 32] ties: tf_glm_select_rows
+  [np 65536 rows 512 heads 32] ties: tf_glm_index_pools
+  [np 65536 rows 512 heads 32] ties: read the paths
+  [np 65536 rows 512 heads 32] ties: count the paths
+  [np 65536 rows 512 heads 32] ties: compare pools
+    random pools: read 2097152 bytes twice
+  [np 147456 rows 512 heads 32] upload inputs
+  [np 147456 rows 512 heads 32] allocate scratch
+  [np 147456 rows 512 heads 32] selectTokens old and new, timed
+  [np 147456 rows 512 heads 32] selectTokens scores-only
+  [np 147456 rows 512 heads 32] compare scores, pools, tokens, scores-only
+    scores: read 301989888 bytes twice
+    pools: read 2097152 bytes twice
+    tokens: read 4200448 bytes twice
+    scores-only scores: read 301989888 bytes twice
+    scores-only pools: read 2097152 bytes twice
+    scores-only tokens: read 4200448 bytes twice
+np 147456 rows 512 heads 32: selectTokens 18.07 ms, with glm_index 8.86 ms
+  [np 147456 rows 512 heads 32] every score block
+  [np 147456 rows 512 heads 32] block: upload its position, clear outputs
+  [np 147456 rows 512 heads 32] block: tf_glm_scores
+  [np 147456 rows 512 heads 32] block: tf_glm_index_scores
+  [np 147456 rows 512 heads 32] block: compare
+    block scores: read 301989888 bytes twice
+  [np 147456 rows 512 heads 32] tied, random and special scores through both selects
+  [np 147456 rows 512 heads 32] ties: upload scores
+  [np 147456 rows 512 heads 32] ties: tf_glm_select_rows
+  [np 147456 rows 512 heads 32] ties: tf_glm_index_pools
+  [np 147456 rows 512 heads 32] ties: read the paths
+  [np 147456 rows 512 heads 32] ties: count the paths
+  [np 147456 rows 512 heads 32] ties: compare pools
+    tied pools: read 2097152 bytes twice
+  [np 147456 rows 512 heads 32] ties: upload scores
+  [np 147456 rows 512 heads 32] ties: tf_glm_select_rows
+  [np 147456 rows 512 heads 32] ties: tf_glm_index_pools
+  [np 147456 rows 512 heads 32] ties: read the paths
+  [np 147456 rows 512 heads 32] ties: count the paths
+  [np 147456 rows 512 heads 32] ties: compare pools
+    random pools: read 2097152 bytes twice
+  [np 262144 rows 512 heads 32] upload inputs
+  [np 262144 rows 512 heads 32] allocate scratch
+  [np 262144 rows 512 heads 32] selectTokens old and new, timed
+  [np 262144 rows 512 heads 32] selectTokens scores-only
+  [np 262144 rows 512 heads 32] compare scores, pools, tokens, scores-only
+    scores: read 536870912 bytes twice
+    pools: read 2097152 bytes twice
+    tokens: read 4200448 bytes twice
+    scores-only scores: read 536870912 bytes twice
+    scores-only pools: read 2097152 bytes twice
+    scores-only tokens: read 4200448 bytes twice
+np 262144 rows 512 heads 32: selectTokens 32.44 ms, with glm_index 15.49 ms
+  [np 262144 rows 512 heads 32] every score block
+  [np 262144 rows 512 heads 32] block: upload its position, clear outputs
+  [np 262144 rows 512 heads 32] block: tf_glm_scores
+  [np 262144 rows 512 heads 32] block: tf_glm_index_scores
+  [np 262144 rows 512 heads 32] block: compare
+    block scores: read 536870912 bytes twice
+  [np 262144 rows 512 heads 32] tied, random and special scores through both selects
+  [np 262144 rows 512 heads 32] ties: upload scores
+  [np 262144 rows 512 heads 32] ties: tf_glm_select_rows
+  [np 262144 rows 512 heads 32] ties: tf_glm_index_pools
+  [np 262144 rows 512 heads 32] ties: read the paths
+  [np 262144 rows 512 heads 32] ties: count the paths
+  [np 262144 rows 512 heads 32] ties: compare pools
+    tied pools: read 2097152 bytes twice
+  [np 262144 rows 512 heads 32] ties: upload scores
+  [np 262144 rows 512 heads 32] ties: tf_glm_select_rows
+  [np 262144 rows 512 heads 32] ties: tf_glm_index_pools
+  [np 262144 rows 512 heads 32] ties: read the paths
+  [np 262144 rows 512 heads 32] ties: count the paths
+  [np 262144 rows 512 heads 32] ties: compare pools
+    random pools: read 2097152 bytes twice
+glm_index_pools paths: whole row 2048, candidates 7664, whole row after the candidates missed 1552
+  [np 8192 rows 1 heads 32] decode select: planted scores
+    decode select pools: read 4096 bytes twice
+  [np 8192 rows 1 heads 32] decode select: planted scores
+    decode select pools: read 4096 bytes twice
+  [np 8192 rows 1 heads 32] decode select: planted scores
+    decode select pools: read 4096 bytes twice
+  [np 8192 rows 1 heads 32] decode select: planted scores
+    decode select pools: read 4096 bytes twice
+  [np 8192 rows 1 heads 32] decode select: planted scores
+    decode select pools: read 4096 bytes twice
+  [np 8192 rows 1 heads 32] decode select: planted scores
+    decode select pools: read 4096 bytes twice
+  [np 8192 rows 1 heads 32] decode select: selectTokens, both sets
+    decode scores: read 32768 bytes twice
+    decode pools: read 4096 bytes twice
+    decode tokens: read 8204 bytes twice
+    decode counts: read 4 bytes twice
+decode np 8192 pos 16383 rows 1: selectTokens 0.021 ms, with the decode select 0.019 ms (host-timed, a launch each)
+  [np 8192 rows 2 heads 32] decode select: planted scores
+    decode select pools: read 8192 bytes twice
+  [np 8192 rows 2 heads 32] decode select: planted scores
+    decode select pools: read 8192 bytes twice
+  [np 8192 rows 2 heads 32] decode select: planted scores
+    decode select pools: read 8192 bytes twice
+  [np 8192 rows 2 heads 32] decode select: planted scores
+    decode select pools: read 8192 bytes twice
+  [np 8192 rows 2 heads 32] decode select: planted scores
+    decode select pools: read 8192 bytes twice
+  [np 8192 rows 2 heads 32] decode select: planted scores
+    decode select pools: read 8192 bytes twice
+  [np 8192 rows 2 heads 32] decode select: selectTokens, both sets
+    decode scores: read 65536 bytes twice
+    decode pools: read 8192 bytes twice
+    decode tokens: read 16408 bytes twice
+    decode counts: read 8 bytes twice
+decode np 8192 pos 16387 rows 2: selectTokens 0.021 ms, with the decode select 0.030 ms (host-timed, a launch each)
+  [np 65536 rows 1 heads 32] decode select: planted scores
+    decode select pools: read 4096 bytes twice
+  [np 65536 rows 1 heads 32] decode select: planted scores
+    decode select pools: read 4096 bytes twice
+  [np 65536 rows 1 heads 32] decode select: planted scores
+    decode select pools: read 4096 bytes twice
+  [np 65536 rows 1 heads 32] decode select: planted scores
+    decode select pools: read 4096 bytes twice
+  [np 65536 rows 1 heads 32] decode select: planted scores
+    decode select pools: read 4096 bytes twice
+  [np 65536 rows 1 heads 32] decode select: planted scores
+    decode select pools: read 4096 bytes twice
+  [np 65536 rows 1 heads 32] decode select: selectTokens, both sets
+    decode scores: read 262144 bytes twice
+    decode pools: read 4096 bytes twice
+    decode tokens: read 8204 bytes twice
+    decode counts: read 4 bytes twice
+decode np 65536 pos 131071 rows 1: selectTokens 0.058 ms, with the decode select 0.044 ms (host-timed, a launch each)
+  [np 65536 rows 4 heads 32] decode select: planted scores
+    decode select pools: read 16384 bytes twice
+  [np 65536 rows 4 heads 32] decode select: planted scores
+    decode select pools: read 16384 bytes twice
+  [np 65536 rows 4 heads 32] decode select: planted scores
+    decode select pools: read 16384 bytes twice
+  [np 65536 rows 4 heads 32] decode select: planted scores
+    decode select pools: read 16384 bytes twice
+  [np 65536 rows 4 heads 32] decode select: planted scores
+    decode select pools: read 16384 bytes twice
+  [np 65536 rows 4 heads 32] decode select: planted scores
+    decode select pools: read 16384 bytes twice
+  [np 65536 rows 4 heads 32] decode select: selectTokens, both sets
+    decode scores: read 1048576 bytes twice
+    decode pools: read 16384 bytes twice
+    decode tokens: read 32816 bytes twice
+    decode counts: read 16 bytes twice
+decode np 65536 pos 131068 rows 4: selectTokens 0.079 ms, with the decode select 0.065 ms (host-timed, a launch each)
+  [np 65536 rows 16 heads 32] decode select: planted scores
+    decode select pools: read 65536 bytes twice
+  [np 65536 rows 16 heads 32] decode select: planted scores
+    decode select pools: read 65536 bytes twice
+  [np 65536 rows 16 heads 32] decode select: planted scores
+    decode select pools: read 65536 bytes twice
+  [np 65536 rows 16 heads 32] decode select: planted scores
+    decode select pools: read 65536 bytes twice
+  [np 65536 rows 16 heads 32] decode select: planted scores
+    decode select pools: read 65536 bytes twice
+  [np 65536 rows 16 heads 32] decode select: planted scores
+    decode select pools: read 65536 bytes twice
+  [np 65536 rows 16 heads 32] decode select: selectTokens, both sets
+    decode scores: read 4194304 bytes twice
+    decode pools: read 65536 bytes twice
+    decode tokens: read 131264 bytes twice
+    decode counts: read 64 bytes twice
+decode np 65536 pos 204784 rows 16: selectTokens 0.284 ms, with the decode select 0.142 ms (host-timed, a launch each)
+  [np 216080 rows 1 heads 32] decode select: planted scores
+    decode select pools: read 4096 bytes twice
+  [np 216080 rows 1 heads 32] decode select: planted scores
+    decode select pools: read 4096 bytes twice
+  [np 216080 rows 1 heads 32] decode select: planted scores
+    decode select pools: read 4096 bytes twice
+  [np 216080 rows 1 heads 32] decode select: planted scores
+    decode select pools: read 4096 bytes twice
+  [np 216080 rows 1 heads 32] decode select: planted scores
+    decode select pools: read 4096 bytes twice
+  [np 216080 rows 1 heads 32] decode select: planted scores
+    decode select pools: read 4096 bytes twice
+  [np 216080 rows 1 heads 32] decode select: selectTokens, both sets
+    decode scores: read 864320 bytes twice
+    decode pools: read 4096 bytes twice
+    decode tokens: read 8204 bytes twice
+    decode counts: read 4 bytes twice
+decode np 216080 pos 864255 rows 1: selectTokens 0.411 ms, with the decode select 0.272 ms (host-timed, a launch each)
+  [np 216080 rows 16 heads 32] decode select: planted scores
+    decode select pools: read 65536 bytes twice
+  [np 216080 rows 16 heads 32] decode select: planted scores
+    decode select pools: read 65536 bytes twice
+  [np 216080 rows 16 heads 32] decode select: planted scores
+    decode select pools: read 65536 bytes twice
+  [np 216080 rows 16 heads 32] decode select: planted scores
+    decode select pools: read 65536 bytes twice
+  [np 216080 rows 16 heads 32] decode select: planted scores
+    decode select pools: read 65536 bytes twice
+  [np 216080 rows 16 heads 32] decode select: planted scores
+    decode select pools: read 65536 bytes twice
+  [np 216080 rows 16 heads 32] decode select: selectTokens, both sets
+    decode scores: read 13829120 bytes twice
+    decode pools: read 65536 bytes twice
+    decode tokens: read 131264 bytes twice
+    decode counts: read 64 bytes twice
+decode np 216080 pos 864240 rows 16: selectTokens 1.170 ms, with the decode select 0.448 ms (host-timed, a launch each)
+decode select paths: whole row 6, candidates 57, whole row after the candidates missed 38, ties at the floor 145
+decode scores on glm_index_scores: 2 of 7 windows
+PASS glm-index-check: scores, pools and token lists byte-equal at 11 cases, tied scores through both selects; the decode select at 7 windows

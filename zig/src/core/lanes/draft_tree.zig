@@ -39,6 +39,29 @@ pub const Candidates = struct {
     apart: ?Apart = null, // the rows apart instead of `words` and `projected`
 };
 
+/// Row `r`'s candidate row buffers and top-k width fit the candidate layout before any read.
+fn checkRow(c: Candidates, r: usize) !void {
+    if (c.topk == 0 or c.topk > lp_top) return error.ProposalNonfinite;
+    const row1 = r + 1;
+    if (c.apart) |a| {
+        const need = try std.math.mul(usize, row1, c.topk);
+        if (need > a.ids.len or need > a.logits.len) return error.ProposalNonfinite;
+        if (!c.table and try std.math.mul(usize, row1, c.rank) > a.projected.len) return error.ProposalNonfinite;
+    } else {
+        if (try std.math.add(usize, c.layout.ids, c.topk) > c.layout.words) return error.ProposalNonfinite;
+        if (try std.math.add(usize, c.layout.logits, c.topk) > c.layout.words) return error.ProposalNonfinite;
+        const words_need = try std.math.mul(usize, try std.math.mul(usize, row1, c.layout.words), 4);
+        if (words_need > c.words.len) return error.ProposalNonfinite;
+        if (!c.table and try std.math.mul(usize, try std.math.mul(usize, row1, c.rank), 2) > c.projected.len) {
+            return error.ProposalNonfinite;
+        }
+    }
+    if (c.table) {
+        const table_need = try std.math.mul(usize, try std.math.mul(usize, row1, c.topk * c.topk), 4);
+        if (table_need > c.projected.len) return error.ProposalNonfinite;
+    }
+}
+
 /// Row `r`'s logits after `pred` from the table: its sender's row (row 0: any, all hold the pending token's).
 fn tableRow(c: Candidates, r: usize, pred: u32) ?[]align(1) const f32 {
     const s = if (r == 0) 0 else for (0..c.topk) |j| {
@@ -48,23 +71,35 @@ fn tableRow(c: Candidates, r: usize, pred: u32) ?[]align(1) const f32 {
 }
 
 /// Row `r`'s candidate j's score after `pred`: its table logit, or unary logit plus `weight` x the selector edge.
-fn score(c: Candidates, r: usize, pred: u32, row: ?[]align(1) const f32, j: usize, weight: f64) f64 {
+fn score(c: Candidates, r: usize, pred: u32, row: ?[]align(1) const f32, j: usize, weight: f64) !f64 {
     const unary: f64 = logitAt(c, r, j);
-    if (c.table) return if (row) |t| t[j] else unary;
+    if (c.table) {
+        const v: f64 = if (row) |t| t[j] else unary;
+        if (std.math.isNan(v) or v == std.math.inf(f64)) return error.ProposalNonfinite;
+        return v;
+    }
     const id = idAt(c, r, j);
     if (c.apart) |a| return selected(c, pred, id, a.projected[r * c.rank ..][0..c.rank], unary, weight);
     return selected(c, pred, id, std.mem.bytesAsSlice(u16, c.projected[r * c.rank * 2 ..][0 .. c.rank * 2]), unary, weight);
 }
 
 /// `unary` + `weight` x the selector edge pred . hp . successor(id), `hp` bf16 or f32: choice's f32 sums at weight 1.
-fn selected(c: Candidates, pred: u32, id: u32, hp: anytype, unary: f64, weight: f64) f64 {
+fn selected(c: Candidates, pred: u32, id: u32, hp: anytype, unary: f64, weight: f64) !f64 {
+    if (std.math.isNan(unary) or unary == std.math.inf(f64)) return error.ProposalNonfinite;
+    if (c.rank > 0) {
+        if (@as(usize, pred) >= c.predecessor.len / c.rank or @as(usize, id) >= c.successor.len / c.rank) {
+            return error.ProposalNonfinite;
+        }
+    }
     if (weight == 1) {
         var edge: f32 = 0;
         for (0..c.rank) |k| edge += bf32(c.predecessor[pred * c.rank + k]) * wide(hp[k]) * bf32(c.successor[id * c.rank + k]);
+        if (!std.math.isFinite(edge)) return error.ProposalNonfinite;
         return @as(f32, @floatCast(unary)) + edge;
     }
     var edge: f64 = 0; // chancesAfter's f64 sums
     for (0..c.rank) |k| edge += bf16(c.predecessor[pred * c.rank + k]) * @as(f64, wide(hp[k])) * bf16(c.successor[id * c.rank + k]);
+    if (!std.math.isFinite(edge)) return error.ProposalNonfinite;
     return unary + weight * edge;
 }
 
@@ -127,29 +162,38 @@ fn bf32(h: u16) f32 {
 }
 
 /// Row `r`'s `rank`th candidate after `pred`: unary logit + pred . projected . successor, ties to the earlier one.
-fn choice(c: Candidates, r: usize, pred: u32, rank: usize) u32 {
+fn choice(c: Candidates, r: usize, pred: u32, rank: usize) !u32 {
+    try checkRow(c, r);
+    if (rank >= c.topk) return error.ProposalNonfinite;
     const row = if (c.table) tableRow(c, r, pred) else null;
     var scores: [lp_top]f32 = undefined;
-    for (0..c.topk) |j| scores[j] = @floatCast(drawn(c, r, idAt(c, r, j), score(c, r, pred, row, j, 1)));
+    for (0..c.topk) |j| {
+        const s: f32 = @floatCast(drawn(c, r, idAt(c, r, j), try score(c, r, pred, row, j, 1)));
+        if (std.math.isNan(s) or s == std.math.inf(f32)) return error.ProposalNonfinite;
+        scores[j] = s;
+    }
     var taken: [lp_top]bool = @splat(false);
     var pick: usize = 0;
     for (0..rank + 1) |_| {
         var best: f32 = -std.math.inf(f32);
+        var found = false;
         pick = 0;
         for (0..c.topk) |j| if (!taken[j] and scores[j] > best) {
             best = scores[j];
             pick = j;
+            found = true;
         };
+        if (!found) return error.ProposalNonfinite;
         taken[pick] = true;
     }
     return idAt(c, r, pick);
 }
 
 /// The path through the rows' candidates: each row's best after the one before.
-pub fn chain(c: Candidates, pending: u32, out: []u32) void {
+pub fn chain(c: Candidates, pending: u32, out: []u32) !void {
     var pred = pending;
     for (out, 0..) |*o, r| {
-        o.* = choice(c, r, pred, 0);
+        o.* = try choice(c, r, pred, 0);
         pred = o.*;
     }
 }
@@ -158,7 +202,7 @@ pub fn chain(c: Candidates, pending: u32, out: []u32) void {
 pub fn lanesOf(c: Candidates, pending: u32, rows: usize, l: *const shape.Shape, out: []u32) !void {
     for (l.parents, l.depths, l.ranks, 0..) |par, depth, rank, i| {
         if (depth >= rows or rank >= c.topk or par >= @as(i32, @intCast(i))) return error.BadLanes;
-        out[i] = choice(c, depth, if (par < 0) pending else out[@intCast(par)], rank);
+        out[i] = try choice(c, depth, if (par < 0) pending else out[@intCast(par)], rank);
     }
 }
 
@@ -179,17 +223,31 @@ fn logitAt(c: Candidates, r: usize, j: usize) f32 {
 }
 
 /// Row `r`'s candidates after `pred` as log-chances: softmax of (unary + edge x selector) / scale.
-fn chancesAfter(c: Candidates, r: usize, pred: u32, out: *[lp_top]f64) void {
+fn chancesAfter(c: Candidates, r: usize, pred: u32, out: *[lp_top]f64) !void {
+    try checkRow(c, r);
     const row = if (c.table) tableRow(c, r, pred) else null;
     var most: f64 = -std.math.inf(f64);
     for (0..c.topk) |j| {
-        out[j] = drawn(c, r, idAt(c, r, j), score(c, r, pred, row, j, edge_weight)) / @as(f64, if (c.table) 1 else scale);
-        most = @max(most, out[j]);
+        const s = try score(c, r, pred, row, j, edge_weight);
+        const v = drawn(c, r, idAt(c, r, j), s) / @as(f64, if (c.table) 1 else scale);
+        if (std.math.isNan(v) or v == std.math.inf(f64)) return error.ProposalNonfinite;
+        out[j] = v;
+        most = @max(most, v);
     }
+    if (!std.math.isFinite(most)) return error.ProposalNonfinite;
     var total: f64 = 0;
     for (out[0..c.topk]) |v| total += @exp(v - most);
+    if (!std.math.isFinite(total) or total <= 0) return error.ProposalNonfinite;
     const log_total = most + @log(total);
     for (out[0..c.topk]) |*v| v.* -= log_total;
+}
+
+/// Grown nodes' own log-chances as path scores in place: each node's plus its parent's path.
+pub fn pathScores(parents: []const i32, scores: []f64) void {
+    for (parents, scores, 0..) |p, *s, i| {
+        std.debug.assert(p < @as(i32, @intCast(i)));
+        if (p >= 0) s.* += scores[@intCast(p)];
+    }
 }
 
 /// One recorded insertion; sequence and priority bits let replay reject loss and reordering.
@@ -197,12 +255,12 @@ pub const GrowNode = struct { sequence: u32, cost: f64, parent: i32, token: u32,
 pub const GrowTrace = struct { nodes: []GrowNode, len: usize = 0, expected: usize = 0, overflow: bool = false };
 
 /// Up to `most` nodes best first, with no trace branch in the ordinary specialization.
-pub inline fn grow(comptime most_window: usize, c: Candidates, pending: u32, rows: usize, most: usize, tokens: []u32, parents: []i32, own: []f64) usize {
+pub inline fn grow(comptime most_window: usize, c: Candidates, pending: u32, rows: usize, most: usize, tokens: []u32, parents: []i32, own: []f64) !usize {
     return @call(.always_inline, growImpl, .{ most_window, false, c, pending, rows, most, tokens, parents, own, {} });
 }
 
 /// The traced compile-time specialization records every insertion after selection computes it.
-pub fn growTraced(comptime most_window: usize, c: Candidates, pending: u32, rows: usize, most: usize, tokens: []u32, parents: []i32, own: []f64, trace: *GrowTrace) usize {
+pub fn growTraced(comptime most_window: usize, c: Candidates, pending: u32, rows: usize, most: usize, tokens: []u32, parents: []i32, own: []f64, trace: *GrowTrace) !usize {
     return growImpl(most_window, true, c, pending, rows, most, tokens, parents, own, trace);
 }
 
@@ -217,7 +275,7 @@ fn growImpl(
     parents: []i32,
     own: []f64,
     trace: if (traced) *GrowTrace else void,
-) usize {
+) !usize {
     const Open = struct { cost: f64, parent: i32, token: u32, row: usize, own: f64 };
 
     var open: [branch * (most_window + 1)]Open = undefined;
@@ -231,7 +289,7 @@ fn growImpl(
         // the node just taken (or the pending token) opens its best children on the next row
         if (row < rows) {
             var lc: [lp_top]f64 = undefined;
-            chancesAfter(c, row, pred, &lc);
+            try chancesAfter(c, row, pred, &lc);
             var order: [lp_top]usize = undefined;
             for (order[0..c.topk], 0..) |*o, i| o.* = i;
             std.mem.sort(usize, order[0..c.topk], &lc, struct {
@@ -310,19 +368,30 @@ test "best first: a node's children follow it, the cheapest open node first, cha
     const zeros: [32]u16 = @splat(0);
     const c: Candidates = .{ .words = &words, .projected = std.mem.sliceAsBytes(zeros[0..2]), .topk = 4, .rank = rank, .predecessor = &zeros, .successor = &zeros };
     var lc: [lp_top]f64 = undefined;
-    chancesAfter(c, 0, 0, &lc);
+    try chancesAfter(c, 0, 0, &lc);
     var total: f64 = 0;
     for (lc[0..4]) |v| total += @exp(v);
     try std.testing.expectApproxEqAbs(@as(f64, 1), total, 1e-12);
     var tokens: [6]u32 = undefined;
     var parents: [6]i32 = undefined;
     var own: [6]f64 = undefined;
-    const n = grow(64, c, 5, 2, 6, &tokens, &parents, &own);
+    const n = try grow(64, c, 5, 2, 6, &tokens, &parents, &own);
     try std.testing.expectEqual(@as(usize, 6), n);
     try std.testing.expectEqual(@as(u32, 0), tokens[0]); // row 0's best first
     try std.testing.expectEqual(@as(i32, -1), parents[0]);
     for (parents[0..n], 0..) |p, i| try std.testing.expect(p < @as(i32, @intCast(i)));
     for (tokens[0..n], parents[0..n]) |t, p| try std.testing.expectEqual(p >= 0, t >= 10); // row 1's ids under row 0's
+    // a Tree's scores are paths: less the parent's, each node's own log-chance again, a chance of at most one
+    var path = own;
+    pathScores(parents[0..n], path[0..n]);
+    var over_one = false; // planted: own log-chances read as paths put a child's chance above one
+    for (parents[0..n], own[0..n], path[0..n]) |p, o, s| {
+        const local = s - (if (p >= 0) path[@intCast(p)] else 0);
+        try std.testing.expectApproxEqAbs(o, local, 1e-12);
+        try std.testing.expect(@exp(local) <= 1);
+        over_one = over_one or @exp(o - (if (p >= 0) own[@intCast(p)] else 0)) > 1;
+    }
+    try std.testing.expect(over_one);
 }
 
 test "DSpine table: each row's pick follows its sender's row; unary logits alone (no second pass) pick otherwise" {
@@ -337,18 +406,18 @@ test "DSpine table: each row's pick follows its sender's row; unary logits alone
     const none: [1]u16 = .{0};
     var c: Candidates = .{ .words = &words, .projected = std.mem.asBytes(&table), .topk = 2, .rank = 1, .predecessor = &none, .successor = &none, .table = true };
     var out: [2]u32 = undefined;
-    chain(c, 7, &out);
+    try chain(c, 7, &out);
     try std.testing.expectEqualSlices(u32, &.{ 10, 21 }, &out);
     const lanes_shape: shape.Shape = .{ .parents = @constCast(&[_]i32{ -1, 0 }), .depths = @constCast(&[_]u8{ 0, 1 }), .ranks = @constCast(&[_]u8{ 1, 0 }), .expected = 0 };
     try lanesOf(c, 7, 2, &lanes_shape, &out);
     try std.testing.expectEqualSlices(u32, &.{ 11, 20 }, &out);
     var lc: [lp_top]f64 = undefined;
-    chancesAfter(c, 1, 10, &lc);
+    try chancesAfter(c, 1, 10, &lc);
     try std.testing.expectApproxEqAbs(@as(f64, -2) - @log(1 + @exp(@as(f64, -2))), lc[0], 1e-12);
     c.table = false;
     c.projected = std.mem.sliceAsBytes(none[0..1]);
     c.rank = 0;
-    chain(c, 7, &out);
+    try chain(c, 7, &out);
     try std.testing.expectEqualSlices(u32, &.{ 10, 20 }, &out);
 }
 
@@ -364,7 +433,7 @@ fn expectGrowTrace(comptime most_window: usize, c: Candidates, pending: u32, row
     while (true) {
         if (row < rows) {
             var lc: [lp_top]f64 = undefined;
-            chancesAfter(c, row, pred, &lc);
+            try chancesAfter(c, row, pred, &lc);
             var order: [lp_top]usize = undefined;
             for (order[0..c.topk], 0..) |*o, i| o.* = i;
             std.mem.sort(usize, order[0..c.topk], &lc, struct {
@@ -435,8 +504,8 @@ test "rows apart walk as their words do: a chain, the planner's lanes and a grow
         b.apart = .{ .ids = &ids_apart, .logits = &logits_apart, .projected = &hp_apart };
         var x: [3]u32 = undefined;
         var y: [3]u32 = undefined;
-        chain(a, 6, x[0..2]);
-        chain(b, 6, y[0..2]);
+        try chain(a, 6, x[0..2]);
+        try chain(b, 6, y[0..2]);
         try std.testing.expectEqualSlices(u32, x[0..2], y[0..2]);
         try lanesOf(a, 6, 2, &lanes_shape, &x);
         try lanesOf(b, 6, 2, &lanes_shape, &y);
@@ -444,10 +513,10 @@ test "rows apart walk as their words do: a chain, the planner's lanes and a grow
         var tokens: [2][6]u32 = undefined;
         var parents: [2][6]i32 = undefined;
         var own: [2][6]f64 = undefined;
-        const n = grow(64, a, 6, 2, 6, &tokens[0], &parents[0], &own[0]);
+        const n = try grow(64, a, 6, 2, 6, &tokens[0], &parents[0], &own[0]);
         var captured: [branch * (64 + 1)]GrowNode = undefined;
         var capture: GrowTrace = .{ .nodes = &captured };
-        try std.testing.expectEqual(n, growTraced(64, b, 6, 2, 6, &tokens[1], &parents[1], &own[1], &capture));
+        try std.testing.expectEqual(n, try growTraced(64, b, 6, 2, 6, &tokens[1], &parents[1], &own[1], &capture));
         try std.testing.expectEqualSlices(u32, tokens[0][0..n], tokens[1][0..n]);
         try std.testing.expectEqualSlices(i32, parents[0][0..n], parents[1][0..n]);
         try std.testing.expectEqualSlices(f64, own[0][0..n], own[1][0..n]);
@@ -455,4 +524,8 @@ test "rows apart walk as their words do: a chain, the planner's lanes and a grow
         try std.testing.expect(capture.len > n);
         try expectGrowTrace(64, b, 6, 2, 6, &capture);
     }
+}
+
+test {
+    _ = @import("draft_tree_nonfinite_test.zig");
 }

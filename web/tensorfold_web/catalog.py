@@ -185,6 +185,11 @@ class Catalog:
         hit = self._sizes.get(repo)
         return int(hit["bytes"]) if hit else None
 
+    def allows_pull(self, repo: str) -> bool:
+        """Only shipped checkpoints and their required or optional drafters may be downloaded."""
+
+        return any(repo in (e.id, e.drafter, e.drafter_optional) for e in self.entries)
+
     def weights_of(self, e: Entry) -> int:
         """Bytes the estimate counts as resident: the checkpoint plus the drafter's resident share."""
 

@@ -5,6 +5,7 @@ const spv = @import("spv.zig");
 const verifyKernelModule = @import("kernels_ops_verify.zig").verifyKernelModule;
 const buildArgmaxF32 = kernels_ops.buildArgmaxF32;
 const buildF32ToF16 = kernels_ops.buildF32ToF16;
+const buildF32ToBf16 = kernels_ops.buildF32ToBf16;
 const buildF16ToF32 = kernels_ops.buildF16ToF32;
 const buildLogitSoftcap = kernels_ops.buildLogitSoftcap;
 const buildEmbedLookup = kernels_ops.buildEmbedLookup;
@@ -277,5 +278,67 @@ test "wave17 rms norm wave spirv structure and numeric parity" {
                 }
             }
         }
+    }
+}
+
+test "buildArgmaxF32 emits subgroup barriers in scan loops and buildF32ToBf16 validates" {
+    const a = std.testing.allocator;
+    const arg_words = try buildArgmaxF32(a);
+    defer a.free(arg_words);
+    try spv.validateModule(arg_words);
+
+    var subgroup_barriers: u32 = 0;
+    var workgroup_barriers: u32 = 0;
+    var const_u32 = std.AutoHashMap(u32, u32).init(a);
+    defer const_u32.deinit();
+
+    var pos: usize = 5;
+    while (pos < arg_words.len) {
+        const wc: usize = arg_words[pos] >> 16;
+        const op: u16 = @truncate(arg_words[pos]);
+        if (op == spv.Op.constant and wc == 4) {
+            try const_u32.put(arg_words[pos + 2], arg_words[pos + 3]);
+        } else if (op == spv.Op.control_barrier and wc == 4) {
+            if (const_u32.get(arg_words[pos + 1])) |scope_v| {
+                if (scope_v == spv.Scope.subgroup) subgroup_barriers += 1;
+                if (scope_v == spv.Scope.workgroup) workgroup_barriers += 1;
+            }
+        }
+        pos += wc;
+    }
+    try std.testing.expect(subgroup_barriers >= 2);
+    try std.testing.expect(workgroup_barriers >= 2);
+
+    const bf_words = try buildF32ToBf16(a);
+    defer a.free(bf_words);
+    try spv.validateModule(bf_words);
+}
+
+test "buildF32ToBf16 keeps every NaN a quiet NaN and rounds finite values to nearest even" {
+    const bf = @import("kernels_head_builder.zig").f32ToBf16Bits;
+    const naive = struct {
+        fn f(bits: u32) u16 {
+            return @truncate((bits +% (0x7FFF + ((bits >> 16) & 1))) >> 16);
+        }
+    }.f;
+    const nans = [_]u32{ 0x7F80_0001, 0x7F80_7FFF, 0x7FBF_FFFF, 0x7FC0_0000, 0x7FFF_FFFF, 0xFF80_0001, 0xFFFF_FFFF };
+    for (nans) |n| {
+        const out = bf(n);
+        try std.testing.expect(out & 0x7F80 == 0x7F80 and out & 0x007F != 0);
+        try std.testing.expect(out & 0x0040 != 0);
+        try std.testing.expectEqual(n >> 31, @as(u32, out >> 15));
+    }
+    // The bias alone turns these NaNs into +Inf, -0 and +0: the control the guard exists for.
+    try std.testing.expectEqual(@as(u16, 0x7F80), naive(0x7F80_0001));
+    try std.testing.expectEqual(@as(u16, 0x8000), naive(0x7FFF_FFFF));
+    try std.testing.expectEqual(@as(u16, 0x0000), naive(0xFFFF_FFFF));
+    const finite = [_][2]u32{
+        .{ 0x3F80_0000, 0x3F80 }, .{ 0x3F80_8000, 0x3F80 }, .{ 0x3F81_8000, 0x3F82 }, .{ 0x3F80_8001, 0x3F81 },
+        .{ 0x7F7F_FFFF, 0x7F80 }, .{ 0x7F80_0000, 0x7F80 }, .{ 0xFF80_0000, 0xFF80 }, .{ 0x8000_0000, 0x8000 },
+        .{ 0x0000_0001, 0x0000 }, .{ 0xC2F6_E979, 0xC2F7 },
+    };
+    for (finite) |c| {
+        try std.testing.expectEqual(@as(u16, @intCast(c[1])), bf(c[0]));
+        try std.testing.expectEqual(naive(c[0]), bf(c[0]));
     }
 }

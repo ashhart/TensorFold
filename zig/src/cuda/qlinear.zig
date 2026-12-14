@@ -41,10 +41,17 @@ pub const AffineN = struct {
     k: usize,
     npad: usize,
     bits: u8,
+    group: u8 = 64,
 
-    pub fn layout(n: usize, k: usize, bits: u8) struct { npad: usize, words: usize, scales: usize } {
+    pub const Layout = struct { npad: usize, words: usize, scales: usize };
+
+    pub fn layout(n: usize, k: usize, bits: u8) Layout {
+        return layoutGroup(n, k, bits, 64);
+    }
+
+    pub fn layoutGroup(n: usize, k: usize, bits: u8, group: u8) Layout {
         const npad = (n + 127) / 128 * 128;
-        return .{ .npad = npad, .words = npad * k * bits / 8, .scales = k / 64 * npad * 2 };
+        return .{ .npad = npad, .words = npad * k * bits / 8, .scales = k / group * npad * 2 };
     }
 };
 
@@ -310,8 +317,13 @@ pub const Split = struct {
 
 /// qmm.split_k: K slices fixed by the weight's shape, never by the row count.
 pub fn splitK(n: usize, k: usize) usize {
+    return splitKGroup(n, k, 64);
+}
+
+/// K slices for an `(n, k)` affine weight at `group` inputs per scale/bias group.
+pub fn splitKGroup(n: usize, k: usize, group: u8) usize {
     const tiles = (n + 63) / 64;
-    const groups = k / 64;
+    const groups = k / group;
     var sk: usize = 1;
     while (sk < 8 and tiles * sk < 192 and groups % (sk * 2) == 0 and groups / (sk * 2) >= 8) sk *= 2;
     return sk;
@@ -341,6 +353,13 @@ pub fn prefillSmem(bits: u8) u32 {
     return 50688 + 3072 * @as(u32, bits);
 }
 
+/// Group-32 8-bit pre-dequantized tile shared bytes (affine8.cu and affine_prefill.cu).
+const g32 = @import("qlinear_g32.zig");
+pub const g32_gemv_smem: u32 = g32.gemv_smem;
+pub const g32_split_smem: u32 = g32.split_smem;
+pub const g32_prefill_smem: u32 = g32.prefill_smem;
+pub const g32_prefill_fold_smem: u32 = g32.prefill_fold_smem;
+
 /// The widths AffineNKernels serves, in the order of its function tables.
 pub const tile_widths = [_]u8{ 2, 3, 5, 6, 8 };
 
@@ -348,22 +367,34 @@ fn widthAt(bits: u8) !usize {
     return std.mem.indexOfScalar(u8, &tile_widths, bits) orelse error.UnsupportedWidth;
 }
 
-/// Every MLX width but 4: codes of 2, 3, 5 and 6 bits on tiles of their width, 7 and 8 on 8-bit tiles, unrounded.
+/// Every MLX width but 4 (2/3/5/6/8-bit g64 and pre-dequantized 8-bit g32 tiles, bit-exact across gemv/split/prefill).
 pub const AffineNKernels = struct {
     gemv_fns: [tile_widths.len]Function,
     split_fns: [tile_widths.len]Function,
     prefill_fns: [tile_widths.len]Function,
+    g32_gemv_fns: [2]Function, // [0] bf16 out, [1] f32 out
+    g32_split_fns: [2]Function, // [0] bf16 out, [1] f32 out
+    g32_prefill_fns: [2]Function, // [0] bf16 out, [1] f32 out (128x128, sk == 1)
+    g32_prefill_fold_fns: [2]Function, // [0] bf16 out, [1] f32 out (64x128, sk > 1)
     pack4_fn: Function, // MLX codes of 2 to 4 bits into the affine-4 tiles
     pack8_fn: Function, // MLX codes of 5 to 8 bits into the 8-bit tiles
+    pack8_g32_fn: Function, // MLX 8-bit group-32 codes into 8-bit group-32 tiles
     packn_fn: Function, // MLX codes of 2, 3, 5 or 6 bits into tiles of that width
     widen_fn: Function, // MLX rows into MLX rows of 4 or 8-bit codes (token embeddings)
     scales_fn: Function, // affine4_pack.cu's tf_transpose_pad16
     gemv_blocks: [tile_widths.len]usize, // resident gemv CTAs a width: per SM times SMs
+    g32_gemv_blocks: [2]usize,
+    sms: usize,
     split: ?Split,
     pdl: bool,
 
     /// From loaded affine8, affine_prefill and affine4_pack modules; GB10 decodes without the split form.
     pub fn resolve(d: *const Driver, mod: Module, prefill_mod: Module, pack_mod: Module, sms: usize, gb10: bool) !AffineNKernels {
+        return resolveWithSplit(d, mod, prefill_mod, pack_mod, sms, gb10, false);
+    }
+
+    /// `resolve`, optionally keeping `Split` allocated on GB10 so small-N group-32 shapes can saturate all SMs.
+    pub fn resolveWithSplit(d: *const Driver, mod: Module, prefill_mod: Module, pack_mod: Module, sms: usize, gb10: bool, force_split: bool) !AffineNKernels {
         var a: AffineNKernels = undefined;
         for (tile_widths, &a.gemv_fns, &a.split_fns, &a.prefill_fns, &a.gemv_blocks) |bits, *g, *sp, *pf, *blocks| {
             var name: [32]u8 = undefined;
@@ -375,13 +406,30 @@ pub const AffineNKernels = struct {
             try pf.allowDynamicShared(prefillSmem(bits));
             blocks.* = @max(1, try g.occupancy(128, gemvSmem(bits))) * sms;
         }
+        const g32_gemv_names = [_][:0]const u8{ "tf_affine8_g32_gemv", "tf_affine8_g32_gemv_f32" };
+        const g32_split_names = [_][:0]const u8{ "tf_affine8_g32_split", "tf_affine8_g32_split_f32" };
+        const g32_prefill_names = [_][:0]const u8{ "tf_affine8_g32_prefill", "tf_affine8_g32_prefill_f32" };
+        const g32_fold_names = [_][:0]const u8{ "tf_affine8_g32_prefill_fold", "tf_affine8_g32_prefill_fold_f32" };
+        for (0..2) |i| {
+            a.g32_gemv_fns[i] = try mod.function(g32_gemv_names[i]);
+            a.g32_split_fns[i] = try mod.function(g32_split_names[i]);
+            a.g32_prefill_fns[i] = try prefill_mod.function(g32_prefill_names[i]);
+            a.g32_prefill_fold_fns[i] = try prefill_mod.function(g32_fold_names[i]);
+            try a.g32_gemv_fns[i].allowDynamicShared(g32_gemv_smem);
+            try a.g32_split_fns[i].allowDynamicShared(g32_split_smem);
+            try a.g32_prefill_fns[i].allowDynamicShared(g32_prefill_smem);
+            try a.g32_prefill_fold_fns[i].allowDynamicShared(g32_prefill_fold_smem);
+            a.g32_gemv_blocks[i] = @max(1, try a.g32_gemv_fns[i].occupancy(128, g32_gemv_smem)) * sms;
+        }
         a.pack4_fn = try mod.function("tf_affine8_pack4");
         a.pack8_fn = try mod.function("tf_affine8_pack8");
+        a.pack8_g32_fn = try mod.function("tf_affine8_pack8_g32");
         a.packn_fn = try mod.function("tf_affinen_pack");
         a.widen_fn = try mod.function("tf_affine8_widen");
         a.scales_fn = try pack_mod.function(symbols.pack_scales);
+        a.sms = sms;
         a.pdl = gb10;
-        a.split = if (gb10) null else try Split.init(d);
+        a.split = if (gb10 and !force_split) null else try Split.init(d);
         return a;
     }
 
@@ -392,6 +440,11 @@ pub const AffineNKernels = struct {
     /// MLX words (n, k * bits / 32) on the device into the tiles at `w` of the width `servedBits(bits)` serves.
     pub fn packWords(a: *const AffineNKernels, s: Stream, words: u64, bits: u8, n: usize, k: usize, w: u64) !void {
         return a.packAt(s, words, bits, n, k, w, servedBits(bits));
+    }
+
+    /// MLX 8-bit group-32 words (n, k / 4) on the device into group-32 8-bit tiles [npad/64][k/32][8][32][2] at `w`.
+    pub fn packWordsG32(a: *const AffineNKernels, s: Stream, words: u64, n: usize, k: usize, w: u64) !void {
+        return g32.packWords(a, s, words, n, k, w);
     }
 
     /// `packWords` onto the tiles of width `wide`: `bits` itself, or 4 (Affine4's tiles) or 8 when the codes fit them.
@@ -421,7 +474,13 @@ pub const AffineNKernels = struct {
 
     /// (n, k/64) scales or biases into the tiles' (k/64, npad) layout.
     pub fn packTable(a: *const AffineNKernels, s: Stream, src: u64, n: usize, k: usize, npad: usize, out: u64) !void {
-        const kg = k / 64;
+        return a.packTableGroup(s, src, n, k, npad, 64, out);
+    }
+
+    /// (n, k/group) scales or biases into the tiles' (k/group, npad) layout.
+    pub fn packTableGroup(a: *const AffineNKernels, s: Stream, src: u64, n: usize, k: usize, npad: usize, group: u8, out: u64) !void {
+        if (group == 0 or k % group != 0) return error.UnsupportedShape;
+        const kg = k / group;
         var t: launch_.Args = .{};
         t.add(src);
         for ([_]usize{ n, kg, npad }) |v| t.add(int(v));
@@ -446,6 +505,7 @@ pub const AffineNKernels = struct {
 
     /// x (rows, k) bf16 with group sums xs -> out (rows, n) bf16; a row's bits the same at every row count up to 16.
     pub fn decode(a: *const AffineNKernels, s: Stream, x: u64, xs: u64, q: AffineN, out: u64, rows: usize) !void {
+        if (q.group == 32) return a.decodeG32(s, x, q.k, q, out, rows, false);
         if (rows > 16) return error.WindowTooWide;
         const at = try widthAt(q.bits);
         const sk = splitK(q.n, q.k);
@@ -466,8 +526,14 @@ pub const AffineNKernels = struct {
         try launch_.launch(a.gemv_fns[at], cfg, s, &g);
     }
 
+    /// Group-32 8-bit decode over any `rows` (16-row tiles via grid.y): bit-exact with `promptG32`, BF16 or FP32 out.
+    pub fn decodeG32(a: *const AffineNKernels, s: Stream, x: u64, ldx: usize, q: AffineN, out: u64, rows: usize, f32_out: bool) !void {
+        return g32.decode(a, s, x, ldx, q, out, rows, f32_out);
+    }
+
     /// Prompt rows x (rows, k) -> out (rows, n), bf16: Affine4Kernels.prompt's blocks and bands over AffineN's tiles.
     pub fn prompt(a: *const AffineNKernels, s: Stream, x: u64, q: AffineN, out: u64, rows: usize) !void {
+        if (q.group == 32) return a.promptG32(s, x, q.k, q, out, rows, false);
         const at = try widthAt(q.bits);
         const rows_t = (rows + 127) / 128;
         const band = (12 << 20) / (128 * q.k * 2);
@@ -477,6 +543,16 @@ pub const AffineNKernels = struct {
         for ([_]usize{ rows, q.n, q.k, q.npad, q.k, group }) |v| g.add(int(v));
         const grid = rows_t * ((q.n + 127) / 128);
         try launch_.launch(a.prefill_fns[at], .{ .grid = .{ .x = u(grid) }, .block = .{ .x = 256 }, .shared = prefillSmem(q.bits) }, s, &g);
+    }
+
+    /// Group-32 8-bit prompt GEMM (128x128 for sk == 1, 64x128 folded for sk > 1): bit-exact with `decodeG32`.
+    pub fn promptG32(a: *const AffineNKernels, s: Stream, x: u64, ldx: usize, q: AffineN, out: u64, rows: usize, f32_out: bool) !void {
+        return g32.prompt(a, s, x, ldx, q, out, rows, f32_out);
+    }
+
+    /// Group-32 8-bit matmul over any `rows`: decode/split below 64 rows, prompt GEMM from 64 rows (bit-identical).
+    pub fn matmulG32(a: *const AffineNKernels, s: Stream, x: u64, ldx: usize, q: AffineN, out: u64, rows: usize, f32_out: bool) !void {
+        return g32.matmul(a, s, x, ldx, q, out, rows, f32_out);
     }
 };
 
@@ -506,6 +582,7 @@ test "split_k follows the Python shapes" {
 test {
     _ = @import("qlinear_test.zig");
     _ = @import("qlinear_many.zig");
+    _ = @import("qlinear_g32.zig");
 }
 
 pub const block = exl3.block;

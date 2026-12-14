@@ -10,7 +10,7 @@ const abi = @import("abi.zig");
 
 const Stream = stream_.Stream;
 
-/// Three ranks or more: a wire a family borrows for small all-gathers (fabric/tp's multirank RoCE), every rank or none.
+/// Borrowed wire for small all-gathers (multirank RoCE or one-host mailbox); larger gathers stay on NCCL.
 pub const Multi = struct {
     ctx: *anyopaque,
     fits: *const fn (ctx: *anyopaque, bytes: usize) bool,
@@ -18,6 +18,7 @@ pub const Multi = struct {
     check: *const fn (ctx: *anyopaque) anyerror!void, // a failed gather's error, as Group.check reports it
     abort: *const fn (ctx: *anyopaque) void, // its device waits give up, as NCCL's do on Group.abort
     deinit: *const fn (ctx: *anyopaque) void,
+    name: []const u8 = "RoCE", // the wire as the startup line names it
 };
 
 pub const Group = struct {
@@ -27,7 +28,7 @@ pub const Group = struct {
     world: usize,
     aborted: std.atomic.Value(bool) = .init(false),
     fast: ?*roce.Gather = null, // the ranks' small all-gathers by RoCE writes (openRoce), when every rank brought it up
-    multi: ?Multi = null, // three ranks or more: small all-gathers on a borrowed wire, set once every rank's probe agreed
+    multi: ?Multi = null, // a borrowed wire for small all-gathers (Multi), set once every rank's probe agreed
 
     /// Rank `rank` of `world` (NCCL opened at run time; NCCL_COMM_ID names rank 0's address, every rank the same).
     pub fn open(d: *const driver.Driver, rank: usize, world: usize) !Group {

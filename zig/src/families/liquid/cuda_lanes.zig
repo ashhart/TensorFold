@@ -341,7 +341,7 @@ pub fn Backend(comptime F: type) type {
             fn chunk(x: *Liquid, s: *Stream, l: *Lane) !bool {
                 const p = s.prompt();
                 const at = l.fill.?;
-                if (s.isCancelled()) return error.Cancelled;
+                try @import("cuda.zig").cancelledPrefix(s, at);
                 const points: []const u32 = if (comptime F.request_starts) lanes.cutPoints(s) else &.{};
                 const c = cut(at, p.len, s.reuse.marks, points, prompt_rows, max_taps);
                 const end = c.end;

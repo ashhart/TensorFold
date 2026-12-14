@@ -17,6 +17,27 @@ fn gemm(m: *const Model, enc: mtl.ComputeEncoder, x: mtl.Buffer, w: Ref, d: mtl.
     product(enc, pipe, swizzle, x, w, d, m.rows, n, k, 128);
 }
 
+/// Fused fc1 + SwiGLU: d (rows, mlp) = silu(gate) * value directly from x (rows, k) and w (2*mlp, k).
+fn gemmSwiglu(m: *const Model, enc: mtl.ComputeEncoder, x: mtl.Buffer, w: Ref, d: mtl.Buffer, mlp: usize, k: usize, gate_first: bool) void {
+    const pipe = if (m.rows % 64 == 0) m.pipeline(kernels.gemm_swiglu) else m.pipeline(kernels.gemm_swiglu_ragged);
+    productSwiglu(enc, pipe, swizzle, x, w, d, m.rows, mlp, k, gate_first);
+}
+
+fn productSwiglu(enc: mtl.ComputeEncoder, pipe: mtl.Pipeline, s: usize, x: mtl.Buffer, w: Ref, d: mtl.Buffer, rows: usize, mlp: usize, k: usize, gate_first: bool) void {
+    const band = @as(usize, 1) << @intCast(s);
+    const tn = mlp / 64;
+    const tm = (rows + 63) / 64;
+    enc.setPipeline(pipe);
+    enc.setBuffer(x, 0, 0);
+    enc.setBuffer(w.buffer, w.offset, 1);
+    var p: [16]i32 = @splat(0);
+    const values = [_]usize{ rows, mlp, k, k, k, mlp, tn, tm, s, k / 256, @intFromBool(gate_first) };
+    for (values, 0..) |v, i| p[i] = @intCast(v);
+    enc.setBytes(std.mem.asBytes(&p), 2);
+    enc.setBuffer(d, 0, 3);
+    enc.dispatchGroups(mtl.Size.of(tn * band, (tm + band - 1) / band, 1), mtl.Size.of(32, 4, 1));
+}
+
 fn product(enc: mtl.ComputeEncoder, pipe: mtl.Pipeline, s: usize, x: mtl.Buffer, w: Ref, d: mtl.Buffer, rows: usize, n: usize, k: usize, comptime threads: usize) void {
     const band = @as(usize, 1) << @intCast(s);
     const tn = n / 128;
@@ -127,14 +148,8 @@ pub fn run(m: *Model, pass: *h3.Pass, index: usize) void {
     m.lap(pass, "attention out");
     norm(m, enc.*, b.norm2, b.tables, h3.gate_a, b.tables, h3.scale_m, h3.shift_m);
     m.lap(pass, "norms");
-    // the first projection's rows are [value | gate] ([gate | value] in the released layout), one product
-    gemm(m, enc.*, m.xn, b.fc1, m.wide, 2 * m.mlp, m.hidden);
-    enc.barrier();
-    enc.setPipeline(m.pipeline("h3_swiglu"));
-    enc.setBuffer(m.wide, 0, 0);
-    enc.setValue([3]i32{ @intCast(m.rows), @intCast(m.mlp), @intFromBool(m.base) }, 1);
-    enc.setBuffer(m.act, 0, 2);
-    enc.dispatchThreads(mtl.Size.of(m.mlp, m.rows, 1), mtl.Size.of(256, 1, 1));
+    // fused fc1 + SwiGLU eliminates the intermediate [rows, 2*mlp] wide write/read and barrier bit-for-bit
+    gemmSwiglu(m, enc.*, m.xn, b.fc1, m.act, m.mlp, m.hidden, m.base);
     m.lap(pass, "mlp in");
     gemm(m, enc.*, m.act, b.fc2, m.y, m.hidden, m.mlp);
     m.lap(pass, "mlp out");
@@ -205,5 +220,79 @@ test "h3 gemm: 32x64-warp products write every tile as MLX's 32x32 band of 4 doe
         try std.testing.expectEqualSlices(u16, old.slice(u16, rows * n + guard), after);
         try std.testing.expect(std.mem.indexOfScalar(u16, after[0 .. rows * n], 0xffff) == null);
         for (after[rows * n ..]) |v| try std.testing.expectEqual(@as(u16, 0xffff), v);
+    }
+}
+
+test "h3 gemm swiglu: fused fc1+SwiGLU matches h3_gemm_32x64 + h3_swiglu bit-for-bit across gate layouts and ragged tiles" {
+    const device = mtl.Device.init() catch return error.SkipZigTest;
+    defer device.deinit();
+    if (!device.tensorUnits()) return error.SkipZigTest;
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    const queue = try device.queue();
+    defer queue.deinit();
+    const a = std.testing.allocator;
+    const text = try @import("source.zig").library(a, 56, 18432, 288, "");
+    defer a.free(text);
+    const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
+    defer lib.deinit();
+    const g_whole = try mtl.Pipeline.init(device, lib, kernels.gemm_32x64, false);
+    defer g_whole.deinit();
+    const g_ragged = try mtl.Pipeline.init(device, lib, kernels.gemm_32x64_ragged, false);
+    defer g_ragged.deinit();
+    const swiglu_p = try mtl.Pipeline.init(device, lib, "h3_swiglu", false);
+    defer swiglu_p.deinit();
+    const f_whole = try mtl.Pipeline.init(device, lib, kernels.gemm_swiglu, false);
+    defer f_whole.deinit();
+    const f_ragged = try mtl.Pipeline.init(device, lib, kernels.gemm_swiglu_ragged, false);
+    defer f_ragged.deinit();
+    const mlp = 256;
+    const k = 512;
+    const guard = 64 * mlp;
+    var prng = std.Random.DefaultPrng.init(93);
+    for ([_]bool{ false, true }) |gate_first| {
+        for ([_]usize{ 64 * 64 + 24, 64 * 65, 64 * 65 + 24 }) |rows| {
+            const whole = rows % 64 == 0;
+            const shared = mtl.ResourceOptions.shared;
+            const x = try device.buffer(rows * k * 2, shared);
+            defer x.deinit();
+            const w = try device.buffer(2 * mlp * k * 2, shared);
+            defer w.deinit();
+            const wide = try device.buffer(rows * 2 * mlp * 2, shared);
+            defer wide.deinit();
+            const want = try device.buffer(rows * mlp * 2, shared);
+            defer want.deinit();
+            const got = try device.buffer((rows * mlp + guard) * 2, shared);
+            defer got.deinit();
+            for (x.slice(u16, rows * k)) |*v| v.* = @as(u16, @truncate(@as(u32, @bitCast(@as(f32, prng.random().float(f32) * 2 - 1))) >> 16));
+            for (w.slice(u16, 2 * mlp * k)) |*v| v.* = @as(u16, @truncate(@as(u32, @bitCast(@as(f32, prng.random().float(f32) * 2 - 1))) >> 16));
+            @memset(got.slice(u16, rows * mlp + guard), 0xBEEF);
+            {
+                const cb = queue.commandBuffer();
+                const enc = cb.compute(.concurrent);
+                product(enc, if (whole) g_whole else g_ragged, swizzle, x, .{ .buffer = w, .offset = 0 }, wide, rows, 2 * mlp, k, 128);
+                enc.barrier();
+                enc.setPipeline(swiglu_p);
+                enc.setBuffer(wide, 0, 0);
+                enc.setValue([3]i32{ @intCast(rows), @intCast(mlp), @intFromBool(gate_first) }, 1);
+                enc.setBuffer(want, 0, 2);
+                enc.dispatchThreads(mtl.Size.of(mlp, rows, 1), mtl.Size.of(256, 1, 1));
+                enc.end();
+                cb.commit();
+                cb.wait();
+                try std.testing.expect(cb.failure() == null);
+            }
+            {
+                const cb = queue.commandBuffer();
+                const enc = cb.compute(.concurrent);
+                productSwiglu(enc, if (whole) f_whole else f_ragged, swizzle, x, .{ .buffer = w, .offset = 0 }, got, rows, mlp, k, gate_first);
+                enc.end();
+                cb.commit();
+                cb.wait();
+                try std.testing.expect(cb.failure() == null);
+            }
+            try std.testing.expectEqualSlices(u16, want.slice(u16, rows * mlp), got.slice(u16, rows * mlp));
+            for (got.slice(u16, rows * mlp + guard)[rows * mlp ..]) |v| try std.testing.expectEqual(@as(u16, 0xBEEF), v);
+        }
     }
 }

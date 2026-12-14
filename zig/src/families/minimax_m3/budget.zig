@@ -21,15 +21,22 @@ pub fn caches(ram: u64, working_set: u64, text: ?[]const u8, resident: u64) erro
     }
     return if (limit > resident + margin) limit - resident - margin else 0;
 }
+/// Draft scratch and per-stream bytes; `base` already owns the checkpoint's draft weights.
+pub const Draft = struct { fixed: u64, stream: u64, tap_row: u64 };
 
-/// The longest context one stream's caches fit in `bytes`, at most `most`.
+pub fn residentBytes(base: u64, streams: u64, draft: ?Draft) u64 {
+    const d = draft orelse return base;
+    const shared = @as(u64, st.batch_rows + st.prompt_rows) * d.tap_row;
+    return base + d.fixed + shared + streams * (d.stream + d.tap_row);
+}
+/// The longest context one stream's caches fit in `bytes`, at most `most`; backends allocate one extra position.
 pub fn longest(c: *const cfg.Config, bytes: u64, most: usize) usize {
-    if (st.cacheBytes(c, 1) > bytes) return 0;
+    if (most == 0 or st.cacheBytes(c, 2) > bytes) return 0;
     var lo: usize = 1;
     var hi: usize = most;
     while (lo < hi) {
         const mid = lo + (hi - lo + 1) / 2;
-        if (st.cacheBytes(c, mid) <= bytes) lo = mid else hi = mid - 1;
+        if (st.cacheBytes(c, mid + 1) <= bytes) lo = mid else hi = mid - 1;
     }
     return lo;
 }

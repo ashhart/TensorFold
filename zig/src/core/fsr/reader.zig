@@ -4,6 +4,8 @@ pub const Span = struct { file: usize, offset: u64, length: usize };
 pub const Request = struct { span: Span, destination: []u8 };
 pub const max_read_bytes = 4 * 1024 * 1024;
 pub const width = 9;
+/// Bounded request metadata lets the asynchronous queue refill across component groups.
+pub const batch_width = 8 * width;
 pub const unchecked = std.math.maxInt(u64);
 pub const Stats = struct { calls: u64 = 0, bytes: u64 = 0, logical_bytes: u64 = 0, size_checks: u64 = 0 };
 
@@ -52,7 +54,12 @@ pub fn batchOf(comptime components: usize, source: anytype, jobs: anytype, exper
         try validate(span, sizes[span.file], span.length);
         stats.logical_bytes += span.length;
     };
-    var requests: [width]Request = undefined;
+    const Source = switch (@typeInfo(@TypeOf(source))) {
+        .pointer => |p| p.child,
+        else => @TypeOf(source),
+    };
+    const limit = if (@hasDecl(Source, "rolling_reads")) batch_width else width;
+    var requests: [batch_width]Request = undefined;
     var count: usize = 0;
     for (0..components) |part| {
         var current: ?Request = null;
@@ -68,11 +75,11 @@ pub fn batchOf(comptime components: usize, source: anytype, jobs: anytype, exper
                     run.destination = run.destination.ptr[0..run.span.length];
                     continue;
                 }
-                try enqueue(source, &requests, &count, run.*, stats);
+                try enqueue(source, &requests, &count, run.*, stats, limit);
             }
             current = .{ .span = span, .destination = dst };
         }
-        if (current) |run| try enqueue(source, &requests, &count, run, stats);
+        if (current) |run| try enqueue(source, &requests, &count, run, stats, limit);
     }
     try flush(source, requests[0..count], stats);
     for (sizes, 0..) |size, file| if (size != unchecked) {
@@ -82,14 +89,14 @@ pub fn batchOf(comptime components: usize, source: anytype, jobs: anytype, exper
     };
 }
 
-fn enqueue(source: anytype, requests: *[width]Request, count: *usize, run: Request, stats: *Stats) !void {
+fn enqueue(source: anytype, requests: *[batch_width]Request, count: *usize, run: Request, stats: *Stats, limit: usize) !void {
     var at: usize = 0;
     while (at < run.span.length) {
         const n = @min(max_read_bytes, run.span.length - at);
         requests[count.*] = .{ .span = .{ .file = run.span.file, .offset = run.span.offset + at, .length = n }, .destination = run.destination[at..][0..n] };
         count.* += 1;
-        if (count.* == width) {
-            try flush(source, requests, stats);
+        if (count.* == limit) {
+            try flush(source, requests[0..count.*], stats);
             count.* = 0;
         }
         at += n;

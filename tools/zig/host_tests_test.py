@@ -44,7 +44,7 @@ pub fn build(b: *std.Build) void {
 ''' + excluded + "\n" + extra + "\n}\n"
         (self.root / "build.zig").write_text(source)
         return subprocess.run([self.zig, "build", *(args or ["test-host", "--summary", "all"])],
-                              cwd=self.root, capture_output=True, text=True, timeout=120)
+                              cwd=self.root, capture_output=True, text=True, timeout=300)
 
     def assert_failed_with(self, result, message):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)

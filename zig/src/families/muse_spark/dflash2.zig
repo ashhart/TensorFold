@@ -87,6 +87,14 @@ pub const Drafter = struct {
 
     /// The drafter pack at `dir` on this rank; `taps_override`: target layers to tap (k-layer packs only).
     pub fn init(gpa: std.mem.Allocator, io: std.Io, m: *fwd.Model, dir: []const u8, s: Stream, graphs_on: bool, taps_override: ?[]const usize) !*Drafter {
+        return initMode(gpa, io, m, dir, s, graphs_on, taps_override, false);
+    }
+
+    pub fn initDeferred(gpa: std.mem.Allocator, io: std.Io, m: *fwd.Model, dir: []const u8, s: Stream, graphs_on: bool, taps_override: ?[]const usize) !*Drafter {
+        return initMode(gpa, io, m, dir, s, graphs_on, taps_override, true);
+    }
+
+    fn initMode(gpa: std.mem.Allocator, io: std.Io, m: *fwd.Model, dir: []const u8, s: Stream, graphs_on: bool, taps_override: ?[]const usize, deferred: bool) !*Drafter {
         const d = m.d;
         const w = m.w;
         const text = try dl.readFile(gpa, io, dir, "config.json");
@@ -129,7 +137,9 @@ pub const Drafter = struct {
         errdefer dr.arena.deinit();
         try dl.loadWeights(dr, io, dir);
         errdefer gpa.free(dr.layers);
-        try dl.allocState(dr, s);
+        dr.kc = &.{};
+        dr.vc = &.{};
+        if (!deferred) try dl.allocState(dr, s);
         errdefer {
             gpa.free(dr.kc);
             gpa.free(dr.vc);

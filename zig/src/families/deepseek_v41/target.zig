@@ -13,11 +13,15 @@ const pk = @import("serve_knobs.zig");
 const ced = @import("ced.zig");
 const pf = @import("forward_prefill.zig");
 const gg = @import("grammar_gpu.zig");
+const lp = @import("logprob_gpu.zig");
+const LogRow = lanes.logprob.Row;
 
 pub const Error = error{ TreeWindow, Sampling, Slots, NotAChain, WindowRows };
 
 pub const GpuTarget = struct {
     f: *fwd.Forward,
+    prompt_row: ?*LogRow = null,
+    prompt_k: u8 = 0,
     /// rows a prefill window takes (the decode path's buckets; the forward plans buffers for them)
     prefill_rows: u32 = 16,
     /// a slot that already holds the prompt: prefill returns this choice without running the prompt again
@@ -51,6 +55,9 @@ pub const GpuTarget = struct {
     max_new: [16]?u64 = @splat(null),
     /// the next `begin`'s admission as the round planner decided it (kv/sched.zig); null: priced at `begin`
     admission: ?Planned = null,
+    /// each slot's last `prefill`'s resume point and miss account (`resumed` / `missed`, for the reply's cache stats)
+    last_resumed: [16]u64 = @splat(0),
+    last_miss: [16]?@import("kv").sessions.store.Miss = @splat(null),
     /// releases wait for `settleReleases` (the rounds: after the next round's admissions are decided)
     defer_release: bool = false,
     /// TF_DSV41_ENGRAM_WARM=1 (`warm`): commit and draft-end Engram warms (every rank alike)
@@ -64,13 +71,13 @@ pub const GpuTarget = struct {
     replay_runs: u64 = 0,
 
     /// A request's admission (kv/sched.zig Admission + the round's spills, with its first admission).
-    pub const Planned = struct { need: u32, hit: ?@import("kv").sessions.store.Hit, spills: []const u32 = &.{} };
+    pub const Planned = struct { need: u32, hit: ?@import("kv").sessions.store.Hit, spills: []const u32 = &.{}, miss: @import("kv").sessions.store.Miss = .{} };
 
     pub fn target(t: *GpuTarget) iface.Target {
         return .{ .ptr = t, .vtable = &vtable };
     }
 
-    const vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .release_checked = releaseChecked, .available = available, .admit = admit, .begin = begin, .piece = piece, .finish = finish, .tail = tail, .pieces = pieces, .replays = replays, .warm = warm, .first_mask = firstMask };
+    const vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .release_checked = releaseChecked, .available = available, .admit = admit, .begin = begin, .piece = piece, .finish = finish, .tail = tail, .pieces = pieces, .replays = replays, .warm = warm, .first_mask = firstMask, .resumed = resumed, .missed = missed, .scored_prompt = scoredPrompt };
 
     fn admit(p: *anyopaque, slot: u32, max_new: u64) void {
         const t = self_(p);
@@ -80,6 +87,16 @@ pub const GpuTarget = struct {
     fn firstMask(p: *anyopaque, slot: u32, bits: []const u32) void {
         const t = self_(p);
         if (slot < t.first_bits.len) t.first_bits[slot] = bits;
+    }
+
+    fn resumed(p: *anyopaque, slot: u32) u64 {
+        const t = self_(p);
+        return if (slot < t.last_resumed.len) t.last_resumed[slot] else 0;
+    }
+
+    fn missed(p: *anyopaque, slot: u32) ?@import("kv").sessions.store.Miss {
+        const t = self_(p);
+        return if (slot < t.last_miss.len) t.last_miss[slot] else null;
     }
 
     /// The slot's first token's bits, once (empty: none).
@@ -104,21 +121,42 @@ pub const GpuTarget = struct {
         return @ptrCast(@alignCast(p));
     }
 
+    fn scoredPrompt(p: *anyopaque, slot: u32, ids: []const u32, sampling: ?lanes.Sampling, draw: u64, k: u8, row: *LogRow, finish_: bool) anyerror!u32 {
+        const t = self_(p);
+        t.prompt_row = row;
+        t.prompt_k = k;
+        defer t.prompt_row = null;
+        return if (finish_) finish(p, slot, ids, sampling, draw) else prefill(p, slot, ids, sampling, draw);
+    }
+
     fn prefill(p: *anyopaque, slot: u32, ids: []const u32, sampling: ?lanes.Sampling, draw: u64) anyerror!u32 {
         const t = self_(p);
         const bits = t.takeFirst(slot);
         if (!available(p, slot)) return error.SlotUnavailable;
         if (t.rows) |b| try b.beginPrefill(slot) else if (slot != 0) return error.Slots;
+        if (t.f.opts.trace) try @import("layer_hash_forward.zig").begin(t.f, slot, ids);
         _ = t.takeReplayed(slot);
         const keyed = try t.keyedOf(sampling);
         t.tree.clear();
-        if (t.resume_first) |first| if (t.f.slot.pos == ids.len and t.f.slot.pending == null) return first;
+        if (slot < t.last_resumed.len) {
+            t.last_resumed[slot] = 0;
+            t.last_miss[slot] = null;
+        }
+        if (t.resume_first) |first| if (t.f.slot.pos == ids.len and t.f.slot.pending == null) {
+            if (t.prompt_row != null) return error.LogprobsNoHeadSnapshot;
+            return first;
+        };
         // the request's pool pages, then a saved entry that prefixes the prompt: the slot continues, the rest prefills
         const max_new: ?u64 = if (slot < t.max_new.len) t.max_new[slot] else null;
         if (slot < t.max_new.len) t.max_new[slot] = null;
         // a failed prompt leaves the slot empty on every rank, its pages and reservation back
         errdefer if (t.sessions != null) t.abandon(slot);
-        const at: usize = if (t.sessions) |ss| @intCast((try @import("request_admission.zig").resumeRequest(ss, ids, max_new orelse 0)).at) else 0;
+        const at: usize = if (t.sessions) |ss| blk: {
+            const r = try @import("request_admission.zig").resumeRequest(ss, ids, max_new orelse 0);
+            if (slot < t.last_miss.len) t.last_miss[slot] = r.miss;
+            break :blk @intCast(r.at);
+        } else 0;
+        if (slot < t.last_resumed.len) t.last_resumed[slot] = at;
         const rest = ids[at..];
         if (t.own_prefill and t.prompt_tail == .verify) {
             // the rows before the last token prefill; the last token is the pending row of the first verify window
@@ -139,7 +177,7 @@ pub const GpuTarget = struct {
             try t.handTaps(slot);
             var one: [1]u32 = undefined;
             var out = [_][]u32{&one};
-            try window(p, &.{.{ .slot = slot, .start = ids.len - sp.window, .tokens = ids[ids.len - sp.window ..], .parents = null, .draws = &.{draw}, .sampling = sampling, .masks = bits }}, &out);
+            try window(p, &.{.{ .slot = slot, .start = ids.len - sp.window, .tokens = ids[ids.len - sp.window ..], .parents = null, .draws = &.{draw}, .sampling = sampling, .masks = bits, .logprobs = if (t.prompt_row != null) t.prompt_k else null, .logrows = if (t.prompt_row) |v| @as([*]LogRow, @ptrCast(v))[0..1] else &.{} }}, &out);
             return one[0];
         }
         if (t.own_prefill) {
@@ -147,12 +185,13 @@ pub const GpuTarget = struct {
             try t.f.prefill(rest);
             const seg: usize = @import("forward_prefill.zig").segmentRows(t.f);
             const last = if (rest.len % seg == 0) seg else rest.len % seg;
+            if (t.prompt_row != null) try lp.capture(t.f, @intCast(last - 1), 1);
             try t.stageLast(@intCast(last - 1), bits);
-            if (keyed) |s| return t.pickOne(@intCast(last - 1), s, draw);
+            if (keyed) |s| return t.promptPicked(try t.pickOne(@intCast(last - 1), s, draw));
             const picks = try t.f.gpa.alloc(u32, last);
             defer t.f.gpa.free(picks);
             try t.f.greedy(picks);
-            return picks[last - 1];
+            return t.promptPicked(picks[last - 1]);
         }
         var at_ = at;
         var choice: [1]u32 = .{0};
@@ -160,6 +199,7 @@ pub const GpuTarget = struct {
             const n = @min(@min(t.prefill_rows, t.max_rows), ids.len - at_);
             try t.f.window(ids[at_ .. at_ + n]);
             if (at_ + n == ids.len) {
+                if (t.prompt_row != null) try lp.capture(t.f, @intCast(n - 1), 1);
                 // the keyed choice after the prompt's last row: the last row's greedy pick, or its sampled one
                 try t.stageLast(@intCast(n - 1), bits);
                 if (keyed) |s| choice[0] = try t.pickOne(@intCast(n - 1), s, draw) else {
@@ -171,7 +211,12 @@ pub const GpuTarget = struct {
             try t.f.keep(@intCast(n - 1));
             at_ += n;
         }
-        return choice[0];
+        return t.promptPicked(choice[0]);
+    }
+
+    fn promptPicked(t: *GpuTarget, token: u32) !u32 {
+        if (t.prompt_row) |row| try lp.rows(t.f, 0, &.{token}, t.prompt_k, @as([*]LogRow, @ptrCast(row))[0..1]);
+        return token;
     }
 
     /// The pieces path's slot for an operation: activated (row mode), or the one slot.
@@ -183,6 +228,7 @@ pub const GpuTarget = struct {
         const t = self_(p);
         if (!available(p, slot)) return error.SlotUnavailable;
         if (!(t.own_prefill and t.prompt_tail == .verify)) return error.NoPieces;
+        if (t.f.opts.trace) try @import("layer_hash_forward.zig").begin(t.f, slot, ids);
         _ = t.takeReplayed(slot); // a batched replay of a request that never finished is not this one's
         const planned = t.admission;
         t.admission = null;
@@ -194,13 +240,13 @@ pub const GpuTarget = struct {
         pf.state(t.f).taps_rows = 0;
         const ss = t.sessions orelse return .{};
         if (planned) |a| {
-            const r = try ss.resumePlanned(ids, a.need, a.hit, a.spills);
+            const r = try ss.resumePlanned(ids, a.need, a.hit, a.spills, a.miss);
             if (r.damaged) try @import("request_admission.zig").afterMiss(ss, ids, max_new orelse 0);
-            return .{ .at = r.at, .damaged = r.damaged };
+            return .{ .at = r.at, .damaged = r.damaged, .miss = r.miss };
         }
         const before = ss.stats.damaged;
-        const at = (try @import("request_admission.zig").resumeRequest(ss, ids, max_new orelse 0)).at;
-        return .{ .at = at, .damaged = ss.stats.damaged != before };
+        const r = try @import("request_admission.zig").resumeRequest(ss, ids, max_new orelse 0);
+        return .{ .at = r.at, .damaged = ss.stats.damaged != before, .miss = r.miss };
     }
 
     fn piece(p: *anyopaque, slot: u32, ids: []const u32, start: u64, end: u64, save: bool) anyerror!void {
@@ -249,7 +295,7 @@ pub const GpuTarget = struct {
         }
         var one: [1]u32 = undefined;
         var out = [_][]u32{&one};
-        try window(p, &.{.{ .slot = slot, .start = ids.len - 1, .tokens = ids[ids.len - 1 ..], .parents = null, .draws = &.{draw}, .sampling = sampling, .masks = bits }}, &out);
+        try window(p, &.{.{ .slot = slot, .start = ids.len - 1, .tokens = ids[ids.len - 1 ..], .parents = null, .draws = &.{draw}, .sampling = sampling, .masks = bits, .logprobs = if (t.prompt_row != null) t.prompt_k else null, .logrows = if (t.prompt_row) |v| @as([*]LogRow, @ptrCast(v))[0..1] else &.{} }}, &out);
         return one[0];
     }
 
@@ -291,10 +337,7 @@ pub const GpuTarget = struct {
 
     /// TF_DSV41_ENGRAM_WARM: 0 (default) | 1.
     pub fn engramWarmEnv() !bool {
-        const v = std.mem.trim(u8, std.mem.span(std.c.getenv("TF_DSV41_ENGRAM_WARM") orelse return false), " ");
-        if (v.len == 0 or std.mem.eql(u8, v, "0")) return false;
-        if (std.mem.eql(u8, v, "1")) return true;
-        return error.BadEngramWarm;
+        return @import("sys").environment.read(bool, "TF_DSV41_ENGRAM_WARM", false);
     }
 
     /// `finish` up to the last token (TF_DSV41_TAIL_JOIN): the decoder replay and its taps, no window pending.
@@ -327,6 +370,7 @@ pub const GpuTarget = struct {
         if (t.rows) |b| return b.targetWindow(segments, choices, t.sampler, t.grammar);
         if (segments.len != 1) return error.Slots;
         const s = segments[0];
+        if (s.logrows.len != (if (s.logprobs != null) s.tokens.len else @as(usize, 0))) return error.LogprobRow;
         if (s.slot != 0) return error.Slots;
         if (s.parents != null) {
             t.tree_masks = s.masks;
@@ -347,8 +391,9 @@ pub const GpuTarget = struct {
         var masked: [gg.max_rows]gg.Row = undefined;
         try t.stage(try gg.segmentRows(&masked, &.{s}));
         try t.f.window(s.tokens);
-        if (keyed) |smp| return t.sampler.?.choose(0, @intCast(s.tokens.len), smp, s.draws, choices[0][0..s.tokens.len]);
-        try t.f.greedy(choices[0][0..s.tokens.len]);
+        if (s.logprobs != null) try lp.capture(t.f, 0, s.tokens.len);
+        if (keyed) |smp| try t.sampler.?.choose(0, @intCast(s.tokens.len), smp, s.draws, choices[0][0..s.tokens.len]) else try t.f.greedy(choices[0][0..s.tokens.len]);
+        if (s.logprobs) |k| try lp.rows(t.f, 0, choices[0][0..s.tokens.len], k, s.logrows);
     }
 
     /// The slot's pending window (a chain window never kept), if any.
@@ -453,7 +498,7 @@ pub const GpuTarget = struct {
     }
 
     /// The tree resolver's chains: a chain window through `window` (its rules and refusals), dropped on every rank.
-    const chains: branches.Chains.VTable = .{ .run = chainRun, .drop = chainDrop };
+    const chains: branches.Chains.VTable = .{ .run = chainRun, .drop = chainDrop, .scored = chainScored };
 
     fn chainRun(p: *anyopaque, slot: u32, start: u64, tokens: []const u32, draws: []const u64, sampling: ?lanes.Sampling, out: []u32) anyerror!void {
         const t = self_(p);
@@ -473,12 +518,17 @@ pub const GpuTarget = struct {
 
     /// A tree chain's bits: chain row i takes the tree row the resolver put there (empty without a grammar).
     fn chainMasks(t: *GpuTarget, n: usize) ![]u32 {
-        if (t.tree_masks.len == 0) return &.{};
-        if (t.tree_rows == 0 or t.tree_masks.len % t.tree_rows != 0) return error.InvalidGrammarMasks;
-        const words = t.tree_masks.len / t.tree_rows;
-        const out = try t.f.gpa.alloc(u32, n * words);
-        for (t.tree.rows[0..n], 0..) |row, i| @memcpy(out[i * words ..][0..words], t.tree_masks[@as(usize, row) * words ..][0..words]);
-        return out;
+        return @import("target_masks.zig").chain(t.f.gpa, t.tree_masks, t.tree_rows, t.tree.rows[0..n]);
+    }
+
+    fn chainScored(p: *anyopaque, s: iface.Segment, out: []u32) anyerror!void {
+        const t = self_(p);
+        const masks = try t.chainMasks(s.tokens.len);
+        defer t.f.gpa.free(masks);
+        var chain = s;
+        chain.masks = masks;
+        var one = [_][]u32{out};
+        return window(p, &.{chain}, &one);
     }
 
     fn chainDrop(p: *anyopaque, slot: u32) anyerror!void {

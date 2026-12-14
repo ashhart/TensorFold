@@ -7,8 +7,8 @@ const glue = @import("glue.zig");
 const row = core.row_projection;
 const lane = core.lane_projection;
 
-/// Affine or native/AWQ width of one module.
-pub const Kind = enum(u8) { affine, bf16, awq };
+/// Affine or native/AWQ/EXL3 width of one module.
+pub const Kind = enum(u8) { affine, bf16, awq, exl3 };
 pub const Width = struct { bits: u8, group: u16, kind: Kind = .affine };
 /// The qualified format: today's kernels and launches, unchanged.
 pub const uniform = Width{ .bits = 4, .group = 64 };
@@ -118,8 +118,19 @@ pub const Widths = struct {
         return .{ .allocator = a, .layers = layers, .embed = embed, .head = if (c.tied_head) embed else try one(f, "lm_head") };
     }
 
-    /// Resolve native BF16 or AWQ w4g128 on looped models, or MLX affine everywhere else.
+    /// Resolve EXL3 on dense checkpoints, native BF16 or AWQ w4g128 on looped models, or MLX affine elsewhere.
     pub fn resolveModel(a: std.mem.Allocator, json: []const u8, c: cfg.Config) !Widths {
+        if (c.exl3) {
+            const layers = try a.alloc([members]Width, c.physicalLayers());
+            const ex: Width = .{ .bits = 4, .group = 0, .kind = .exl3 };
+            const bf16: Width = .{ .bits = 16, .group = 0, .kind = .bf16 };
+            for (layers) |*l| {
+                l.* = @splat(ex);
+                l[@backingInt(Member.a)] = bf16;
+                l[@backingInt(Member.b)] = bf16;
+            }
+            return .{ .allocator = a, .layers = layers, .embed = bf16, .head = ex };
+        }
         if (!c.looped) {
             var formats = try affine.Formats.init(a, json);
             defer formats.deinit();
@@ -269,7 +280,7 @@ pub fn admit(w: *const Widths, c: cfg.Config, chip: Chip, why: *Why) !void {
     };
 }
 
-/// One run's kernel: 4-, 5-, and 6-bit g64 take reg lanes; other widths take non-reg lanes or row kernels.
+/// One run's kernel: 4-, 5-, 6- and 8-bit g64 take reg lanes; other widths take non-reg lanes or row kernels.
 fn check(chip: Chip, n: usize, k: usize, w: Width) !void {
     if (w.kind == .bf16) {
         if (n == 0 or k == 0 or k % 8 != 0) return error.BadProjectionShape;
@@ -279,11 +290,15 @@ fn check(chip: Chip, n: usize, k: usize, w: Width) !void {
         if (w.bits != 4 or w.group != 128 or n == 0 or k == 0 or n % 8 != 0 or k % 128 != 0) return error.UnsupportedLaneGroup;
         return;
     }
+    if (w.kind == .exl3) {
+        if (n == 0 or k == 0 or n % 128 != 0 or k % 128 != 0) return error.BadProjectionShape;
+        return;
+    }
     _ = try @import("projection.zig").split(n, k);
     // The lane sums and odd word counts assume group 64 off the 4-bit kernel.
     if (chip.tensor_units and w.bits != 4 and w.group != 64) return error.UnsupportedLaneGroup;
-    const reg = (w.bits == 4 or w.bits == 5 or w.bits == 6) and w.group == 64;
-    if (chip.tensor_units and n % 32 == 0) return (lane.Layout{ .n = n, .k = k, .format = .{ .bits = w.bits, .group = w.group }, .precompute_sums = reg or (w.bits == 8 and w.group == 64), .reg = reg }).validate();
+    const reg = (w.bits == 4 or w.bits == 5 or w.bits == 6 or w.bits == 8) and w.group == 64;
+    if (chip.tensor_units and n % 32 == 0) return (lane.Layout{ .n = n, .k = k, .format = .{ .bits = w.bits, .group = w.group }, .precompute_sums = reg, .reg = reg }).validate();
     if (isUniform(w) and n % 8 == 0) return;
     if (std.mem.indexOfScalar(u8, chip.row_bits, w.bits) == null) return error.UnsupportedRowBits;
     return (row.Weights{ .w = undefined, .scales = undefined, .biases = undefined, .n = n, .k = k, .group = w.group }).validate();

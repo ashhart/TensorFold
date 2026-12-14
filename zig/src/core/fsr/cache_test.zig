@@ -181,3 +181,65 @@ test "FSR occupancy, hits and evictions at a glance" {
     try std.testing.expectEqual(@as(u64, 1), o.hits);
     try std.testing.expect(try c.peek(2) != null);
 }
+
+test "FSR heat: the coldest unleased expert leaves, and of equals the one whose group is demanded last" {
+    var c = try Cache.init(a, 12, 3);
+    defer c.deinit();
+    // four groups of three keys; the owner's counts
+    var heat = [_]u32{ 5, 1, 9, 2, 2, 0, 0, 0, 0, 7, 0, 0 };
+    c.heat = .{ .of = &heat, .per = 3, .groups = 4, .here = 0 };
+    try fill(&c, &.{ 0, 1, 2 });
+    c.release();
+    try fill(&c, &.{9}); // key 1 is the coldest
+    c.release();
+    try std.testing.expect(try c.peek(1) == null);
+    try std.testing.expect(try c.peek(0) != null and try c.peek(2) != null and try c.peek(9) != null);
+    // a demand's own keys are never its victims, however cold
+    heat[9] = 0;
+    try fill(&c, &.{ 9, 10 });
+    try std.testing.expect(try c.peek(9) != null and try c.peek(0) == null and try c.peek(2) != null);
+    c.release();
+    // equal heat: after group 1's demand, group 0 comes round last (after groups 2 and 3)
+    heat[2] = 2;
+    heat[9] = 2;
+    heat[10] = 2;
+    c.heat.?.here = 1;
+    try fill(&c, &.{3});
+    c.release();
+    try std.testing.expect(try c.peek(2) == null and try c.peek(9) != null and try c.peek(10) != null);
+    // a read-ahead takes the coldest too, and gives the slot back when its read never starts
+    heat[10] = 1;
+    const t = (try c.reserve(4, true)).?;
+    try std.testing.expect(try c.peek(10) == null);
+    try c.giveBack(t);
+    try std.testing.expect(try c.peek(10) != null and try c.peek(4) == null);
+}
+
+test "FSR heat: unset, the same demands evict as CLOCK did, and use counts are left alone under heat" {
+    const order = [_][]const usize{ &.{ 0, 1, 2 }, &.{3}, &.{ 0, 4 }, &.{ 5, 1 }, &.{ 2, 3 }, &.{6}, &.{ 0, 6 } };
+    var clock = try Cache.init(a, 8, 3);
+    defer clock.deinit();
+    var plain = try Cache.init(a, 8, 3);
+    defer plain.deinit();
+    for (order) |keys| {
+        for ([_]*Cache{ &clock, &plain }) |c| {
+            try fill(c, keys);
+            c.release();
+        }
+        try std.testing.expectEqualSlices(i32, clock.map, plain.map);
+    }
+    try std.testing.expect(clock.heat == null and clock.evictions == plain.evictions and clock.evictions > 0);
+    // with heat the hand and the use counts take no part: flat heat evicts in slot order, whatever the counts are
+    const flat: [8]u32 = @splat(1);
+    var hot = try Cache.init(a, 8, 3);
+    defer hot.deinit();
+    hot.heat = .{ .of = &flat, .per = 8, .groups = 1 };
+    try fill(&hot, &.{ 0, 1, 2 });
+    hot.release();
+    for (0..3) |_| _ = try hot.resident(0);
+    const hand = hot.hand;
+    try fill(&hot, &.{3});
+    hot.release();
+    try std.testing.expect(try hot.peek(0) == null and try hot.peek(3) != null);
+    try std.testing.expectEqual(hand, hot.hand);
+}

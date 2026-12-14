@@ -3,6 +3,7 @@ const std = @import("std");
 const api = @import("engine_api");
 const json = @import("json");
 const errors = @import("errors.zig");
+const images = @import("images.zig");
 const request = @import("embedding_request.zig");
 const response = @import("embedding_response.zig");
 const openai = @import("openai.zig");
@@ -22,11 +23,27 @@ pub fn reply(srv: *Server, cx: *errors.Cx, body: json.Value, gone: anytype) Fail
         for (srv.config.model_ids) |id| found = found or std.mem.eql(u8, id, model.string);
         if (!found) return cx.refuse("model is not served here");
     }
-    const parsed = try request.parse(cx, srv.text, cap, srv.info.context_window, body);
-    const count = std.math.mul(usize, parsed.ends.len, cap.dimensions) catch return cx.refuse("embedding output size overflows");
+    const fetch = if (srv.config.vision_urls) images.Fetch.network(srv.io) else null;
+    const parsed = try request.parseWithMedia(cx, srv.text, cap, srv.info.context_window, body, srv.info.embedding_media, fetch);
+    const n = if (parsed.count > 0) parsed.count else parsed.ends.len;
+    const count = std.math.mul(usize, n, cap.dimensions) catch return cx.refuse("embedding output size overflows");
     const output = try cx.a.alloc(f32, count);
     @memset(output, std.math.nan(f32));
-    const ask: api.Request = .{ .prompt = parsed.tokens, .max_tokens = 0, .drafts = false, .untaught = true, .embedding = .{ .ends = parsed.ends, .dimensions = cap.dimensions, .output = output } };
+    const tokens_out = try cx.a.alloc(u32, n);
+    @memset(tokens_out, response.unset_tokens);
+    const ask: api.Request = .{
+        .prompt = parsed.tokens,
+        .max_tokens = 0,
+        .drafts = false,
+        .untaught = true,
+        .embedding = .{
+            .ends = parsed.ends,
+            .items = parsed.items,
+            .dimensions = cap.dimensions,
+            .output = output,
+            .tokens_out = tokens_out,
+        },
+    };
     const id = srv.next_id.fetchAdd(1, .monotonic);
     if (gone.check()) return error.Cancelled;
     const ended = @import("prompt_only_wait.zig").run(srv.engine, srv.io, id, &ask, gone) catch |err| return switch (err) {
@@ -40,7 +57,7 @@ pub fn reply(srv: *Server, cx: *errors.Cx, body: json.Value, gone: anytype) Fail
         .failed => return cx.fail(.server, "embedding inference failed", .{}),
         .done => {},
     }
-    return response.encode(cx, srv.config.served_name, parsed, output);
+    return response.encodeWithTokens(cx, srv.config.served_name, parsed, output, tokens_out);
 }
 
 pub fn post(srv: *Server, conn: *Conn, a: std.mem.Allocator) void {

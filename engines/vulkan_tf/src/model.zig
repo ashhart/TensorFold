@@ -21,6 +21,7 @@ const model_util = @import("model_util.zig");
 pub const buildSpliceEmbeddingsF32 = model_util.buildSpliceEmbeddingsF32;
 pub const transferToComputeBarrier = model_util.transferToComputeBarrier;
 pub const zeroBuffer = model_util.zeroBuffer;
+pub const zeroBuffers = model_util.zeroBuffers;
 
 pub const ModelConfig = cfg_mod.ModelConfig;
 pub const ModelWeights = w_mod.ModelWeights;
@@ -48,6 +49,7 @@ pub const GenOptions = struct {
     max_tokens: u32 = 256,
     sampling: samp_mod.SamplingParams = .{},
     stop_on_eos: bool = true,
+    think: ?*@import("think_budget.zig").Budget = null,
 };
 
 pub const GenStats = struct {
@@ -90,6 +92,14 @@ pub fn tfq3BitIndex(bits: u8) ?usize {
         5 => 2,
         else => null,
     };
+}
+
+/// VULKAN_TF_NATIVE_BF16=1 takes the native BF16 cooperative GEMM where the device offers it; unset, blank or
+/// any other value keeps the FP16-emulated BF16 GEMM, whose output bytes the default path keeps.
+pub fn useNativeBf16(env_raw: ?[]const u8, has_caps: bool) bool {
+    if (!has_caps) return false;
+    const raw = env_raw orelse return false;
+    return std.mem.eql(u8, std.mem.trim(u8, raw, " \t\r\n"), "1");
 }
 
 pub fn useM16V4(env_raw: ?[]const u8, has_pipe: bool) bool {
@@ -174,6 +184,7 @@ pub const Pipelines = struct {
     ergo_pipes: ?ergo.ErgoPipelines = null,
     gemm_wmma_f16_nt: ?Pipeline = null,
     gemm_wmma_bf16: ?Pipeline = null,
+    gemm_wmma_bf16_native: bool = false,
     gemm_simd_f16: ?Pipeline = null,
     rms_norm: [3]?Pipeline = .{ null, null, null },
     add_rms_norm: [3]?Pipeline = .{ null, null, null },
@@ -203,6 +214,7 @@ pub const Pipelines = struct {
     splice_embs_f32: ?Pipeline = null,
     argmax_f32: Pipeline,
     f32_to_f16: ?Pipeline = null,
+    f32_to_bf16: ?Pipeline = null,
     logit_softcap: ?Pipeline = null,
 
     pub const compile = @import("model_pipelines.zig").compile;
@@ -342,11 +354,13 @@ pub const Model = struct {
     }
 
     pub fn reset(self: *Model) !void {
-        if (self.gdn_conv_buf.len > 0) try zeroBuffer(self.a, self.ctx, self.gdn_conv_buf);
-        if (self.gdn_state_buf.len > 0) try zeroBuffer(self.a, self.ctx, self.gdn_state_buf);
-        if (self.mamba_conv_state_buf.len > 0) try zeroBuffer(self.a, self.ctx, self.mamba_conv_state_buf);
-        if (self.mamba_ssm_state_buf.len > 0) try zeroBuffer(self.a, self.ctx, self.mamba_ssm_state_buf);
-        if (self.short_conv_state_buf.len > 0) try zeroBuffer(self.a, self.ctx, self.short_conv_state_buf);
+        try zeroBuffers(self.a, self.ctx, &.{
+            self.gdn_conv_buf,
+            self.gdn_state_buf,
+            self.mamba_conv_state_buf,
+            self.mamba_ssm_state_buf,
+            self.short_conv_state_buf,
+        });
         self.pos = 0;
     }
 
@@ -530,7 +544,6 @@ pub const Model = struct {
                 enc.setBuffer(tb, ti * self.taps_layer_stride, 1);
                 enc.setU32Pair(count, 0, 2);
                 enc.dispatchGroups(ceilDiv(count, kpack.CAST_WG_SIZE), 1, 1);
-                enc.barrier();
             }
         }
     }

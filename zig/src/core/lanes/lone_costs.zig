@@ -1,6 +1,7 @@
 //! Price a lone window from its own complete rounds, retaining startup tile steps between measured widths.
 const std = @import("std");
 const Table = @import("table.zig").Table;
+const ctx = @import("ctx_bucket.zig");
 
 fn usable(ms: ?f64) bool {
     const x = ms orelse return false;
@@ -15,6 +16,43 @@ fn observed(s: anytype) Table {
 pub fn enabled(e: anytype, p: anytype) bool {
     return e.alone and e.cfg.lone_cost_tile > 0 and e.cfg.timed and e.cfg.plain_guard and
         e.cfg.draft_confidence == null and p.kind == .head and p.lanes == null;
+}
+
+/// The rule's view of a stream, marked as a lone round priced from its own times or not.
+pub fn marked(who: anytype, lone: bool) @TypeOf(who) {
+    var w = who;
+    w.lone = lone;
+    return w;
+}
+
+/// Widths sampled before a line over rows is fitted: with fewer, a width keeps its own sample or its nearest one.
+const fit_least = 3;
+
+/// A line over rows through the samples beyond the startup model: one noisy timing moves no width's price alone.
+fn fitted(startup: Table, samples: Table, rows: usize) ?f64 {
+    var n: f64 = 0;
+    var sx: f64 = 0;
+    var sy: f64 = 0;
+    var sxx: f64 = 0;
+    var sxy: f64 = 0;
+    for (samples.slots, 1..) |ms, width| {
+        if (!usable(ms)) continue;
+        const model = startup.get(@intCast(width)) orelse continue;
+        if (!usable(model)) continue;
+        const x: f64 = @floatFromInt(width);
+        const y = ms.? - model;
+        n += 1;
+        sx += x;
+        sy += y;
+        sxx += x * x;
+        sxy += x * y;
+    }
+    const spread = sxx - sx * sx / n;
+    if (n < fit_least or spread <= 0) return null;
+    const slope = (sxy - sx * sy / n) / spread;
+    const base = startup.get(@intCast(rows)) orelse return null;
+    const price = base + (sy - slope * sx) / n + slope * @as(f64, @floatFromInt(rows));
+    return if (usable(price)) price else null;
 }
 
 /// Measured full-round time at this width; otherwise the nearest sample plus the startup forward-time difference.
@@ -38,33 +76,58 @@ pub fn estimate(startup: Table, samples: Table, rows: usize, overhead: f64) ?f64
     return base + overhead;
 }
 
-/// Arena-owned complete-round prices; callers must pass zero additional overhead to the allocator.
-pub fn prices(e: anytype, p: anytype) !Table {
+/// `estimate`, or with `line` (a lone XPU tree; the engine keeps each width's own timing) the fitted time when sampled.
+pub fn priceOf(startup: Table, samples: Table, rows: usize, overhead: f64, line: bool) ?f64 {
+    if (line) if (fitted(startup, samples, rows)) |ms| return ms;
+    return estimate(startup, samples, rows, overhead);
+}
+
+/// Complete-round prices in the caller's allocator (an arena or a fixed buffer, never freed), with no added overhead.
+pub fn prices(e: anytype, a: std.mem.Allocator, p: anytype, line: bool) !Table {
     var out: Table = .{};
-    const overhead = e.rule.overheadMs(1, p.stream.sampling != null);
+    const bucket = ctx.ofStream(p.stream);
+    if (p.stream.depth) |*st| st.syncMs(bucket);
+    const overhead = e.rule.overheadMsAt(1, bucket, p.stream.sampling != null);
     const samples = observed(p.stream);
+    const startup = if (e.cfg.priced_windows and !e.cfg.family_costs.empty()) e.cfg.family_costs else e.cfg.shared_costs;
     for (1..p.count() + 2) |rows| {
-        if (estimate(e.cfg.shared_costs, samples, rows, overhead)) |ms|
-            try out.put(e.arena.allocator(), @intCast(rows), ms);
+        if (priceOf(startup, samples, rows, overhead, line)) |ms|
+            try out.put(a, @intCast(rows), ms);
     }
     return out;
 }
 
+/// What a sampled width's retry must be able to beat: the priced pick's expected tokens a ms, by the round's chances.
+pub const Bar = struct { chances: []const f64, rate: f64 };
+
+/// A sampled width no retry can make win: its tokens over the fastest time it or a narrower width has taken.
+fn hopeless(samples: Table, rows: u32, bar: Bar) bool {
+    var floor: ?f64 = null;
+    for (0..rows) |i| if (samples.get(@intCast(i))) |ms| if (usable(ms)) {
+        floor = if (floor) |f| @min(f, ms) else ms;
+    };
+    var expected: f64 = 1;
+    for (bar.chances[0..@min(rows - 1, bar.chances.len)]) |c| expected += c;
+    return if (floor) |f| expected / f < bar.rate else false;
+}
+
 /// Keep overdue calibration through short offers; space later probes from the completed trial.
-pub fn probe(e: anytype, p: anytype) ?u32 {
+pub fn probe(e: anytype, p: anytype, bar: ?Bar) ?u32 {
     const s = p.stream;
     if (s.rounds < s.cost_probe_after) return null;
     const samples = observed(s);
     const most: u32 = @intCast(@min(p.count() + 1, e.cfg.batch_rows));
     var retry: ?u32 = null;
     var earliest: u64 = std.math.maxInt(u64);
-    var rows: u32 = 1;
+    // without plain_guard, when the plan offers a draft, no round is drafted with nothing
+    var rows: u32 = @min(@as(u32, if (e.cfg.plain_guard) 1 else 2), most);
     while (true) {
         if (rows < s.cost_probes.len) {
             const cd = s.cost_probes[rows];
             if (s.rounds >= cd.after) {
                 if (!usable(samples.get(rows - 1))) return rows - 1;
-                if (cd.retry and (retry == null or cd.after < earliest)) {
+                const worth = if (bar) |b| !hopeless(samples, rows, b) else true;
+                if (cd.retry and worth and (retry == null or cd.after < earliest)) {
                     retry = rows - 1;
                     earliest = cd.after;
                 }
@@ -88,9 +151,9 @@ pub fn band(len: usize) usize {
 /// The furthest a kept deadline or spacing reaches into the next stream: carried doublings would end every re-check.
 pub const carry_most: u64 = 256;
 
-/// The kept calibration a stream starts from and leaves: its sampling mode's, at its context's band.
+/// The kept calibration a stream starts from and leaves: its sampling mode's, at its prompt's band, whatever its reply.
 pub fn slot(kept: *[2][bands]?Kept, s: anytype) *?Kept {
-    return &kept[@intFromBool(s.sampling != null)][band(s.context.items.len)];
+    return &kept[@intFromBool(s.sampling != null)][band(s.prompt_len)];
 }
 
 /// A finished lone stream's calibration, so the next stream starts priced instead of probing every width again.
@@ -129,6 +192,7 @@ pub fn seed(gpa: std.mem.Allocator, kept: ?Kept, s: anytype) !void {
         own.deinit(gpa);
     }
     state.ms = .{ .slots = try gpa.dupe(?f64, k.ms.slots) };
+    state.ms_bucket = ctx.ofStream(s);
     for (&s.cost_probes, k.probes) |*cd, old| cd.* = .{ .after = s.rounds + @min(carry_most, old.after -| k.rounds), .spacing = @min(carry_most, old.spacing), .retry = old.retry };
     s.cost_probe_after = s.rounds + @min(carry_most, k.after -| k.rounds);
     s.cost_probe_spacing = @min(carry_most, k.spacing);
@@ -153,6 +217,7 @@ pub fn seedCopies(gpa: std.mem.Allocator, kept: ?Kept, s: anytype) !void {
     const state = if (s.depth) |*d| d else return;
     try fill(gpa, &state.copy_ms, k.copy_ms);
     try fill(gpa, &state.ms, k.ms);
+    state.ms_bucket = ctx.ofStream(s);
     // the landing rate a copy's rows are priced by, a source's only while the stream has seen none of its own copies
     for (&s.copied_landed, &s.copied_broke, k.copied_landed, k.copied_broke) |*landed, *broke, was, broken| {
         if (landed.* >= 0 or was < 0) continue;
@@ -161,6 +226,26 @@ pub fn seedCopies(gpa: std.mem.Allocator, kept: ?Kept, s: anytype) !void {
     }
 }
 
+pub const Pick = struct { counts: []u32, prices: Table, trial: ?u32 };
+
+/// A lone round's drafts, for the engine and a backend alike, after `prepare`: price each width, pick or trial one.
+pub fn choose(e: anytype, a: std.mem.Allocator, p: anytype, chances: []const f64, least_rows: u32, line: bool) !Pick {
+    const priced = try prices(e, a, p, line);
+    const token_rate = if (e.cfg.priced_windows and p.kind == .head and p.parents == null) @import("window_price.zig").tokenRate(e, p.stream, &priced) else null;
+    const counts = try @import("allocate.zig").allocateDrafts(a, &.{1}, &.{chances}, &priced, 0, @max(1, e.cfg.batch_rows), .{ .least_rows = least_rows, .token_rate = token_rate });
+    var out: Pick = .{ .counts = counts, .prices = priced, .trial = null };
+    var expected: f64 = 1;
+    for (chances[0..@min(counts[0], chances.len)]) |c| expected += c;
+    const ms = priced.get(counts[0] + 1);
+    const bar: ?Bar = if (usable(ms)) .{ .chances = chances, .rate = expected / ms.? } else null;
+    if (probe(e, p, bar)) |drafts| {
+        counts[0] = drafts;
+        out.trial = drafts + 1;
+        p.stream.cost_probe_trial = trial(p.stream, chances, drafts + 1);
+    }
+    if (token_rate != null) @import("window_price.zig").selected(e, p.stream, counts[0], &priced);
+    return out;
+}
 fn fill(gpa: std.mem.Allocator, own: *?Table, from: Table) !void {
     if (from.empty()) return;
     if (own.*) |*t| {

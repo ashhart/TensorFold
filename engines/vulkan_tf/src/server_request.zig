@@ -170,43 +170,6 @@ fn appendCompactJson(a: std.mem.Allocator, out: *std.ArrayList(u8), v: std.json.
     }
 }
 
-fn resolveInkling2Effort(obj: std.json.ObjectMap, buf: *[16]u8) []const u8 {
-    if (obj.get("reasoning_effort")) |rv| {
-        switch (rv) {
-            .string => |raw| {
-                const s = std.mem.trim(u8, raw, " \t\r\n");
-                if (std.ascii.eqlIgnoreCase(s, "none") or std.ascii.eqlIgnoreCase(s, "off")) return "0";
-                if (std.ascii.eqlIgnoreCase(s, "minimal")) return "0.1";
-                if (std.ascii.eqlIgnoreCase(s, "low")) return "0.2";
-                if (std.ascii.eqlIgnoreCase(s, "medium")) return "0.7";
-                if (std.ascii.eqlIgnoreCase(s, "high")) return "0.9";
-                if (std.ascii.eqlIgnoreCase(s, "xhigh") or std.ascii.eqlIgnoreCase(s, "max")) return "0.99";
-            },
-            .float => |f| {
-                const c = std.math.clamp(f, 0.0, 0.99);
-                if (c <= 0.0) return "0";
-                return std.fmt.bufPrint(buf, "{d:.2}", .{c}) catch "0.9";
-            },
-            .integer => |i| {
-                if (i <= 0) return "0";
-                return "0.99";
-            },
-            else => {},
-        }
-    }
-    if (obj.get("enable_thinking")) |ev| {
-        if (ev == .bool) return if (ev.bool) "0.9" else "0";
-    }
-    if (obj.get("chat_template_kwargs")) |ctk| {
-        if (ctk == .object) {
-            if (ctk.object.get("enable_thinking")) |ev| {
-                if (ev == .bool) return if (ev.bool) "0.9" else "0";
-            }
-        }
-    }
-    return "0.9";
-}
-
 fn lookupToolNameById(msgs: []const std.json.Value, tool_call_id: []const u8) ?[]const u8 {
     for (msgs) |item| {
         if (item != .object) continue;
@@ -264,8 +227,8 @@ pub fn formatInkling2ChatRequest(a: std.mem.Allocator, obj: std.json.ObjectMap, 
         }
     }
 
-    var eff_buf: [16]u8 = undefined;
-    const effort = resolveInkling2Effort(obj, &eff_buf);
+    var eff_buf: @import("inkling2_effort.zig").Buffer = undefined;
+    const effort = @import("inkling2_effort.zig").resolve(obj, &eff_buf);
     var effort_emitted = false;
 
     for (msgs) |item| {

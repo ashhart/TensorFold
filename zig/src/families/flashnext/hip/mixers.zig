@@ -5,6 +5,9 @@ const model = @import("model.zig");
 const cache = @import("cache.zig");
 const forward = @import("forward.zig");
 const gdn = @import("gdn_replay.zig");
+const anchor = @import("anchor.zig");
+const gdn_batch = @import("gdn_batch.zig");
+const qsa_batch = @import("qsa_batch.zig");
 
 const Ops = hip.ops.Ops;
 const Tensor = hip.ops.Tensor;
@@ -28,15 +31,22 @@ pub fn linear(
     window: bool,
 ) !Tensor {
     const d = m.dims;
+    if (try gdn_batch.tryLinear(o, m, l, segs, index, x, rows, window)) |res| return res;
     const ch = d.convWidth();
     const kw = d.key_heads * d.key_dim;
     const vw = d.value_heads * d.value_dim;
     var outs: [4]Tensor = undefined;
     if (!try o.projectGroup(x, &.{ l.qkv, l.z, l.a, l.b }, rows, &outs)) {
-        for (&outs, [_]model.Projection{ l.qkv, l.z, l.a, l.b }) |*t, p| t.* = try o.project(x, p, rows, false);
+        // Mixed checkpoints keep a and b in bf16 dense while qkv and z share the MLX stream launch.
+        if (!try o.projectGroup(x, &.{ l.qkv, l.z }, rows, outs[0..2])) {
+            outs[0] = try o.project(x, l.qkv, rows, false);
+            outs[1] = try o.project(x, l.z, rows, false);
+        }
+        outs[2] = try o.project(x, l.a, rows, false);
+        outs[3] = try o.project(x, l.b, rows, false);
     }
     const qkv, const z, const a, const b = outs;
-    // a window on the plan path: every row of it through the stream's plan, no state snapshot a row
+    if (window) if (m.anchor) |st| return anchor.linear(o, m, l, segs, index, qkv, z, a, b, rows, st, false);
     if (window) if (m.gdn) |s| return gdn.linear(o, m, l, segs, index, qkv, z, a, b, rows, s);
     const q = try o.arena.of(f32, rows * kw);
     const k = try o.arena.of(f32, rows * kw);
@@ -282,11 +292,62 @@ fn recur(
 }
 
 /// Rows of a prompt's attention a slice: the indexer's scores and the attention's parts stay bounded.
-const slice_rows = 64;
+pub const slice_rows = 64;
 const parts = 16;
 
 /// The rows' ends and complete blocks on the device, and the blocks a window's scores walk (see forward.Staged).
-pub const Rows = struct { ends: u64, complete: u64, bound: usize };
+pub const Rows = struct { ends: u64, complete: u64, bound: usize, sparse_slots: u64 = 0 };
+
+/// `sparse`'s cache writes alone (the MTP head's prompt rows): keys, values, index keys, pooled blocks; no attention.
+pub fn sparseKeys(
+    o: Ops,
+    m: *const model.Model,
+    d: model.Dims,
+    s: model.Sparse,
+    segs: []const forward.Seg,
+    layer: usize,
+    x: Tensor,
+    rows: usize,
+    dev_pos: u64,
+) !void {
+    std.debug.assert(!o.window);
+    const hd = d.head_dim;
+    const di = d.index_dim;
+    const width = (d.index_heads + 1) * di;
+    const kind = @backingInt(m.act);
+    // a prompt's products are separate launches (projectGroup is decode only), so k, v and index keys are the same
+    std.debug.assert(o.prefill);
+    const keys = try o.project(x, s.k, rows, false);
+    const values = try o.project(x, s.v, rows, false);
+    const idx = try o.project(x, s.index, rows, false);
+    var off: usize = 0;
+    for (segs) |g| {
+        const n = g.tokens.len;
+        const kv = g.c.sparse(layer);
+        const cap = g.c.layout.cap;
+        const pos = g.pos;
+        try o.qkRope(forward.at(keys, off * d.kv_heads * hd), d.kv_heads * hd, hd, s.k_norm, d.eps, n, d.kv_heads, hd, d.rotary, d.theta, dev_pos + off * 4, null, kv.k, cap);
+        try o.kvWrite(forward.at(values, off * d.kv_heads * hd), kv.v, n, d.kv_heads, hd, cap, pos);
+        try o.copyCols(forward.at(idx, off * width), width, d.index_heads * di, kv.raw + pos * di * m.act.size(), n, di);
+        const blocks = (pos + n) / d.index_ratio;
+        const pooled = g.c.pooled;
+        if (blocks > pooled) try o.l.fn_idx_pool(
+            @ptrFromInt(kv.raw),
+            @ptrFromInt(kv.pooled + pooled * di * m.act.size()),
+            @ptrFromInt(s.ik_norm),
+            kind,
+            @intCast(pooled),
+            @intCast(blocks - pooled),
+            @intCast(di),
+            @intCast(d.index_ratio),
+            @intCast(d.rotary),
+            d.theta,
+            d.eps,
+            o.stream,
+        );
+        off += n;
+    }
+}
 
 /// The sparse attention over every segment's rows; with `staged`, a window's launches read positions from the device.
 pub fn sparse(
@@ -311,6 +372,7 @@ pub fn sparse(
         for (&outs, [_]model.Projection{ s.q, s.k, s.v, s.index }) |*t, p| t.* = try o.project(x, p, rows, false);
     }
     const qg, const keys, const values, const idx = outs;
+    if (try qsa_batch.trySparse(o, m, d, s, segs, layer, qg, keys, values, idx, rows, dev_pos, staged)) |res| return res;
     const q32 = try o.arena.of(f32, rows * d.heads * hd);
     try o.qkRope(
         qg,
@@ -472,7 +534,7 @@ fn attend(
         if (sparse_rows) {
             const nb: usize = if (graphed) staged.?.bound else @intCast(complete[n - 1]);
             const scores = try o.arena.of(f32, n * nb);
-            try o.l.fn_idx_scores(
+            try o.l.fn_idx_scores_bf16(
                 @ptrFromInt(iq + r0 * d.index_heads * di * 4),
                 @ptrFromInt(kv.pooled),
                 @ptrFromInt(dev_complete),

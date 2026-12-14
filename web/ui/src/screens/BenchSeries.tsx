@@ -22,7 +22,7 @@ function Matrix({ doc, onOpen, onCompare }: { doc: SeriesDoc; onOpen: (id: strin
         const vs = r.vs_first
         return <tr key={r.index}>
           <td>{r.label}{r.error ? <div className="small bad">{r.error}</div> : null}</td>
-          <td>{tps(r.tps)}</td><td>{tps(r.tps_no_drafts)}</td><td>{secs(r.ttft)}</td>
+          <td>{tps(r.tps)}{r.tps_paired != null && r.tps_paired !== r.tps && <small> ({tps(r.tps_paired)} paired)</small>}</td><td>{tps(r.tps_no_drafts)}</td><td>{secs(r.ttft)}</td>
           <td>{doc.mode === 'quality' ? (r.items ? <>{r.right}/{r.items}{vs && 'quality' in vs && vs.quality ? <small className={vs.quality.within_noise ? 'muted' : 'bad'}> {vs.quality.only_a}↔{vs.quality.only_b}{vs.quality.within_noise ? '' : ', real'}</small> : null}</> : '—') : r.checked ? `${r.exact}/${r.checked}` : '—'}</td><td>{joules(r.j_per_token)}</td><td>{gb(r.engine_peak_bytes, 1)}</td>
           <td>{r.served?.context_tokens ? num(r.served.context_tokens) : '—'}</td>
           <td>{!vs ? (r === first ? <span className="muted">reference</span> : '—') : 'refused' in vs ? <span className="small muted">{vs.refused}</span>

@@ -50,6 +50,7 @@ const Head = struct {
         h.d.projection_role = .proposal;
         h.d.scratch_one = 0;
         h.d.target_taps = 0;
+        h.d.attn_kv = null;
         h.d.c = @import("qwen35_draft_frame_host.zig").config();
         h.d.w.predecessor = &h.book;
         h.d.w.successor = &h.book;
@@ -114,7 +115,7 @@ const Head = struct {
         h.widest = @max(h.widest, items.len);
         var contexts: [128]*q.draft.Ctx = undefined;
         for (items, contexts[0..items.len]) |it, *ctx| ctx.* = &h.data.getPtr(it.stream).?.ctx;
-        try F.stage(h.d.c, items, contexts[0..items.len], &h.storage);
+        try F.stage(h.d.c, h.d.tree_nodes, items, contexts[0..items.len], &h.storage);
         const words = std.mem.bytesAsSlice(u32, h.storage[F.words_at..F.hp_at]);
         @memset(words, 0);
         @memset(h.storage[F.hp_at..], 0);

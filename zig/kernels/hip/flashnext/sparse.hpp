@@ -15,10 +15,11 @@ constexpr int kSparseTile = 32;
 constexpr int kSparseRow = kSparseMostDims + 1;
 
 // Block (g, r, p): kv head g's query heads (G at most), row r, part p of its keys, 32 keys staged at a time.
-template <int kSparseGroup>
+template <int kSparseGroup, bool kTree = false>
 __device__ void sparse_parts(const float* q, const void* k, const void* v, int cache_kind, const int* ids,
                              long long id_stride, const int* count, const int* sparse, float* parts_o, float* parts_ms,
-                             int heads, int kv_heads, int dims, long long cap, float scale, int parts) {
+                             int heads, int kv_heads, int dims, long long cap, float scale, int parts,
+                             const int* tree_tab = nullptr, const int* t_base_ptr = nullptr) {
     __shared__ float qs[kSparseGroup][kSparseMostDims];
     __shared__ float kt[kSparseTile][kSparseRow];
     __shared__ float ps[kSparseGroup][kSparseTile];
@@ -46,7 +47,14 @@ __device__ void sparse_parts(const float* q, const void* k, const void* v, int c
     for (int t0 = lo; t0 < hi; t0 += kSparseTile) {
         const int tn = min(kSparseTile, hi - t0);
         __syncthreads();
-        if (t < tn) keys[t] = listed ? ids[r * id_stride + t0 + t] : t0 + t;
+        if (t < tn) {
+            long long kj = listed ? ids[r * id_stride + t0 + t] : t0 + t;
+            if constexpr (kTree) {
+                const int tb = t_base_ptr[0];
+                if (kj >= tb) kj = tb + tree_tab[r * 19 + 3 + (kj - tb)];
+            }
+            keys[t] = kj;
+        }
         __syncthreads();
         for (int i = t; i < tn * dims; i += kSparseWaves * 32) {
             const int j = i / dims, d = i % dims;
@@ -56,9 +64,11 @@ __device__ void sparse_parts(const float* q, const void* k, const void* v, int c
         // scores: a lane a key, a wave a head; then that head's softmax over the tile, folded into its running max
         for (int pair = t; pair < kSparseTile * group; pair += kSparseWaves * 32) {
             const int j = pair % kSparseTile, h = pair / kSparseTile;
-            float sc = 0.f;
-            for (int d = 0; d < dims; ++d) sc += qs[h][d] * kt[j][d];
             const bool live = j < tn;
+            float sc = 0.f;
+            if (live) {
+                for (int d = 0; d < dims; ++d) sc += qs[h][d] * kt[j][d];
+            }
             float top = live ? sc : -INFINITY;
 #pragma unroll
             for (int mask = 16; mask > 0; mask >>= 1) top = fmaxf(top, __shfl_xor(top, mask, 32));
@@ -100,12 +110,20 @@ __device__ void sparse_parts(const float* q, const void* k, const void* v, int c
     }
 }
 
-// The parts kernel for groups of up to 6 query heads (a tp-4 rank's) and of up to 12 (the whole model's).
+// The parts kernel for groups of up to 6 (tp-4), up to 8 (Qwen4-35B), and up to 12 query heads.
 extern "C" __global__ void __launch_bounds__(kSparseWaves * 32)
 tf_fn_sparse_parts6(const float* q, const void* k, const void* v, int cache_kind, const int* ids, long long id_stride,
                     const int* count, const int* sparse, float* parts_o, float* parts_ms, int heads, int kv_heads,
                     int dims, long long cap, float scale, int parts) {
     sparse_parts<6>(q, k, v, cache_kind, ids, id_stride, count, sparse, parts_o, parts_ms, heads, kv_heads, dims, cap,
+                    scale, parts);
+}
+
+extern "C" __global__ void __launch_bounds__(kSparseWaves * 32)
+tf_fn_sparse_parts8(const float* q, const void* k, const void* v, int cache_kind, const int* ids, long long id_stride,
+                    const int* count, const int* sparse, float* parts_o, float* parts_ms, int heads, int kv_heads,
+                    int dims, long long cap, float scale, int parts) {
+    sparse_parts<8>(q, k, v, cache_kind, ids, id_stride, count, sparse, parts_o, parts_ms, heads, kv_heads, dims, cap,
                     scale, parts);
 }
 

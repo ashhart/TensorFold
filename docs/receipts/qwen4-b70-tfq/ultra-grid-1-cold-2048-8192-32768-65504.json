@@ -1,0 +1,141 @@
+{
+  "temperature": 0,
+  "tokens": 16,
+  "resume": false,
+  "rows": [
+    {
+      "context": 2048,
+      "cold": {
+        "passed": true,
+        "requests": [
+          {
+            "tokens": 16,
+            "prompt_tokens": 2048,
+            "cached_tokens": 0,
+            "ttft_s": 13.983231885009445,
+            "decode_tps": 18.347686988030528,
+            "token_sha256": "83f496740c2fc13ce7c3cd985b745cdc033ea9d49cd404a279fda73703881bd8",
+            "error": null
+          }
+        ],
+        "aggregate": {
+          "failed": 0,
+          "unmeasured": 0,
+          "aggregate_tps": 18.347686988030528,
+          "steady_overlap_s": null,
+          "measured_decode_requests": 1,
+          "requested_requests": 1,
+          "timed_requests": 1,
+          "makespan_s": 14.800892568018753,
+          "end_to_end_tps": 1.0810158864724304,
+          "timing_valid": true
+        }
+      },
+      "prompt_tokens_per_cold_ttft": 146.46113408128014,
+      "passed": true
+    },
+    {
+      "context": 8192,
+      "cold": {
+        "passed": true,
+        "requests": [
+          {
+            "tokens": 16,
+            "prompt_tokens": 8192,
+            "cached_tokens": 0,
+            "ttft_s": 61.85967999295099,
+            "decode_tps": 17.40258570190947,
+            "token_sha256": "47d700f64f15b5e14aa72d3529a5f1d0b89bc7c1102251e9d1a978157790fe63",
+            "error": null
+          }
+        ],
+        "aggregate": {
+          "failed": 0,
+          "unmeasured": 0,
+          "aggregate_tps": 17.40258570190947,
+          "steady_overlap_s": null,
+          "measured_decode_requests": 1,
+          "requested_requests": 1,
+          "timed_requests": 1,
+          "makespan_s": 62.72176984598627,
+          "end_to_end_tps": 0.2550948424970805,
+          "timing_valid": true
+        }
+      },
+      "prompt_tokens_per_cold_ttft": 132.42874843409297,
+      "passed": true
+    },
+    {
+      "context": 32768,
+      "cold": {
+        "passed": true,
+        "requests": [
+          {
+            "tokens": 16,
+            "prompt_tokens": 32768,
+            "cached_tokens": 0,
+            "ttft_s": 245.19322706700768,
+            "decode_tps": 18.154236329370217,
+            "token_sha256": "83f496740c2fc13ce7c3cd985b745cdc033ea9d49cd404a279fda73703881bd8",
+            "error": null
+          }
+        ],
+        "aggregate": {
+          "failed": 0,
+          "unmeasured": 0,
+          "aggregate_tps": 18.154236329370217,
+          "steady_overlap_s": null,
+          "measured_decode_requests": 1,
+          "requested_requests": 1,
+          "timed_requests": 1,
+          "makespan_s": 246.01963853399502,
+          "end_to_end_tps": 0.06503545853226314,
+          "timing_valid": true
+        }
+      },
+      "prompt_tokens_per_cold_ttft": 133.6415381124903,
+      "passed": true
+    },
+    {
+      "context": 65504,
+      "cold": {
+        "passed": true,
+        "requests": [
+          {
+            "tokens": 16,
+            "prompt_tokens": 65504,
+            "cached_tokens": 0,
+            "ttft_s": 483.86267252400285,
+            "decode_tps": 17.25306455237883,
+            "token_sha256": "83f496740c2fc13ce7c3cd985b745cdc033ea9d49cd404a279fda73703881bd8",
+            "error": null
+          }
+        ],
+        "aggregate": {
+          "failed": 0,
+          "unmeasured": 0,
+          "aggregate_tps": 17.25306455237883,
+          "steady_overlap_s": null,
+          "measured_decode_requests": 1,
+          "requested_requests": 1,
+          "timed_requests": 1,
+          "makespan_s": 484.7322676250478,
+          "end_to_end_tps": 0.033007911931244464,
+          "timing_valid": true
+        }
+      },
+      "prompt_tokens_per_cold_ttft": 135.37725416657463,
+      "passed": true
+    }
+  ],
+  "passed": true,
+  "tp": 1,
+  "device": "Intel Arc Pro B70",
+  "checkpoint": "TensorFold/Qwen4-35B-A3B-TFQ-Ultra-4.50bpw@76b5c11840f0abd833ff81c7cdd431837a848249",
+  "xpu_source": "fb4303960",
+  "prefill_chunk": 64,
+  "draft": false,
+  "context_capacity": 65536,
+  "request_slots": 1,
+  "prompt_cache_gib": 0
+}

@@ -6,6 +6,7 @@ pub const types = @import("types.zig");
 pub const slice = @import("slice.zig");
 pub const convert = @import("convert.zig");
 pub const mlx = @import("mlx.zig");
+pub const mlx_affine = @import("mlx_affine.zig");
 /// One canonical key per module, whatever prefix a checkpoint or loader writes.
 pub const keys = @import("keys.zig");
 pub const dense = @import("dense.zig");
@@ -18,7 +19,11 @@ pub const fp8 = @import("fp8.zig");
 pub const nvfp4 = @import("nvfp4.zig");
 /// AutoGPTQ v1 weights (4-bit symmetric groups of 128) and their fp64 reference; host only, as `fp8`.
 pub const gptq = @import("gptq.zig");
+/// compressed-tensors' pack-quantized int4/int8 weights and their exact BF16 values; host only, as `gptq`.
+pub const pack_quantized = @import("pack_quantized.zig");
 pub const widen = @import("widen.zig");
+/// EXL3 trellis matrices on a device (no Format: the backend reads them as stored).
+pub const exl3 = @import("exl3.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -189,6 +194,8 @@ pub const Projection = struct {
     nvfp4: ?nvfp4.Matrix = null,
     /// ModelOpt FP8's matrix, the same way.
     fp8: ?fp8.Matrix = null,
+    /// An EXL3 trellis matrix (mul1 or mul24), the same way.
+    exl3: ?exl3.Matrix = null,
 
     pub fn format(p: Projection) ?Format {
         const h = p.handle orelse return null;
@@ -245,4 +252,5 @@ test {
     _ = fp8;
     _ = nvfp4;
     _ = widen;
+    _ = exl3;
 }

@@ -27,10 +27,14 @@ pub fn prefill(e: *Engine, ids: []const u32, from: ?Resume, cancel: ?Cancel, mar
 /// Where a prompt pass of `len` ids starts: 0, or `from`'s position with its kept state restored.
 pub fn prefillStart(e: *Engine, len: usize, from: ?Resume) !usize {
     if (len == 0 or len + fw.window_rows >= e.cur.st.capacity) return error.PromptTooLong;
-    const r = from orelse return 0;
+    const r = from orelse {
+        snapshots.copyOut(e, e.slot, null);
+        return 0;
+    };
     if (r.at == 0 or r.at >= len or !prompt_cuts.coldCut(len, e.cur.cuts.items, r.at)) return error.BadResume;
+    const ring = if (e.snaps.get(r.id)) |s| s.drafter_from != null else false; // DFlash2's context kept with it
     try e.restoreState(r.id);
-    if (e.drafter) |dr| try dr.restart(e.slot, r.at); // the rows before it were never tapped
+    if (!ring) if (e.drafter) |dr| try dr.restart(e.slot, r.at); // the rows before it were never tapped
     return r.at;
 }
 
@@ -38,10 +42,14 @@ pub fn prefillStart(e: *Engine, len: usize, from: ?Resume) !usize {
 pub fn prefillChunk(e: *Engine, part: []const u32, start: usize, len: usize, from: ?Resume, cancel: ?Cancel, marks: ?Marks) !?u32 {
     const split = e.index_split; // this step's alone
     e.index_split = false;
+    e.pass_len = len;
     const capped = e.cap_rows;
     e.cap_rows = 0;
     if ((from != null or start == 0) and try e.prefillStart(len, from) != start) return error.BadChunk;
     const rows = if (capped == 0) try prompt_cuts.stepRows(len, e.cur.cuts.items, start, part.len) else if (e.c.dsa) try prompt_cuts.cappedRows(len, e.cur.cuts.items, start, capped) else return error.BadChunk;
+    const ledger = @import("cuda_prefill_trace.zig").enter(e.prefill_trace, e.stream, e.slot, start, rows, len, from != null);
+    defer ledger.end();
+    errdefer ledger.fail();
     if (rows > fw.prefill_rows and e.pair != null) return prompt_pair.prefill(e, part, start, len, cancel, marks, split);
     if (part.len != @min(len - start, rows + 1)) return error.BadChunk;
     if (rows > fw.prefill_rows and !prompt_solo.allowed(e, start, rows)) return error.BadChunk;
@@ -94,7 +102,7 @@ pub fn prefillChunk(e: *Engine, part: []const u32, start: usize, len: usize, fro
     if (last and f.prof != null) std.log.info("glm prof draw rank={d} slot={d} start={d} rows={d} wall_ms={d:.4}", .{ e.share.rank, e.slot, start, rows, prof_mod.Prof.elapsedMs(e.io, draw_started) });
     if (last) try e.holdPrompt(e.bp.fnormed + (rows - 1) * e.c.hidden * 2);
     stamp = prof_mod.span(f.prof, e.stream, .mtp);
-    if (e.mtp) try prompt_solo.mtpRows(e, &f, as_i32);
+    if (e.mtp and e.drafter == null) try prompt_solo.mtpRows(e, &f, as_i32);
     stamp.end();
     if (f.prof) |p| p.mark(e.stream, .mtp);
     stamp = prof_mod.span(f.prof, e.stream, .commit);

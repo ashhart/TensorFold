@@ -4,6 +4,7 @@ const api = @import("engine_api");
 const lanes = @import("lanes");
 const fam = @import("qwen35_vulkan"); // the family's thin vulkan root: backend and engine
 const sh = @import("qwen35_shaders"); // the build's compiled SPIR-V images, one decl per shader
+const vk_api = @import("vulkan");
 const Allocator = std.mem.Allocator;
 
 /// Every fence wait inside the engine is bound by this; the probes serve with the same bound.
@@ -40,6 +41,7 @@ pub fn refused(o: api.Open) ?[]const u8 {
     if (o.slide) return "--slide learns into the served weights on Metal; the Vulkan engine has no learner: serve without --slide";
     if (o.vision != null) return "--vision: the Vulkan engine reads no images; serve it without --vision";
     if (o.loops != null) return "--loops sets a looped model's recurrent passes (Dory's): the Vulkan engine has none; serve without it";
+    if (o.hcCascadeRefusal()) |why| return why;
     if (o.mtp_drafts != null) return "--mtp-drafts: the Vulkan engine drafts with no head; serve without --mtp-drafts";
     if (o.mtp_confidence != null) return "--mtp-confidence tunes a draft head, and the Vulkan engine has none: serve without --mtp-confidence";
     if ((o.prompt_cache_gib orelse 0) > 0) return "--prompt-cache-gib keeps prompt states between requests; the Vulkan engine resets its state for every prompt: serve without it";
@@ -96,6 +98,8 @@ fn bundle() fam.engine.ShaderBundle {
             .norm_bf16 = &sh.norm_bf16,
             .add_bf16 = &sh.add_bf16,
             .add_preserve_bf16 = &sh.add_preserve_bf16,
+            .add_fix_bf16 = &sh.add_fix_bf16,
+            .add_fix_preserve_bf16 = &sh.add_fix_preserve_bf16,
             .swiglu_bf16 = &sh.swiglu_bf16,
             .norm_f32 = &sh.norm_f32,
             .norm_f32_in = &sh.norm_f32_in,
@@ -130,6 +134,7 @@ fn bundle() fam.engine.ShaderBundle {
         },
         .greedy = .{
             .finite_logits = &sh.finite_logits,
+            .finite_logits_sg = vk_api.greedy.bundleScan(&sh.finite_logits_sg, vk_api.greedy.scanOptInProcess()),
             .argreduce_chunk = &sh.argreduce_chunk,
             .argreduce_combine = &sh.argreduce_combine,
         },
@@ -245,6 +250,9 @@ test "flags nothing on this engine serves are refused, not ignored" {
     try std.testing.expectStringStartsWith(refused(.{ .dir = "d", .model_type = "qwen3_5", .keep = 2 }) orelse "", "--checkpoint-slots");
     try std.testing.expectStringStartsWith(refused(.{ .dir = "d", .model_type = "qwen3_5", .device = 1 }) orelse "", "--device");
     try std.testing.expectStringStartsWith(refused(.{ .dir = "d", .model_type = "qwen3_5", .cfg_enabled = true }) orelse "", "--cfg-*");
+    try std.testing.expectStringStartsWith(refused(.{ .dir = "d", .model_type = "qwen3_5", .hc_cascade = "  adapter.safetensors " }) orelse "", "--hc-cascade:");
+    try std.testing.expectStringStartsWith(refused(.{ .dir = "d", .model_type = "qwen3_5", .hc_cascade_phase_gated = false }) orelse "", "--hc-cascade-mode:");
+    try std.testing.expect(refused(.{ .dir = "d", .model_type = "qwen3_5", .hc_cascade = " off " }) == null);
     try std.testing.expect(refused(.{ .dir = "d", .model_type = "qwen3_5", .prompt_cache_gib = 0 }) == null);
 }
 

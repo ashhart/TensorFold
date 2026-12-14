@@ -75,6 +75,8 @@ pub const Draws = struct {
     slices: ?[2]Function = null,
     /// tf_penalize_rows; null in a kernel set built before it, where penalties are not offered.
     penalize_fn: ?Function = null,
+    /// tf_topk_merge_rows; null in a kernel set built before it, where topkIds is not offered.
+    topk_rows_fn: ?Function = null,
 
     /// sample.cu's SW: a slice's entries.
     pub const draw_slice = 8192;
@@ -85,7 +87,7 @@ pub const Draws = struct {
     pub const topk_slice = 4096;
 
     pub fn resolve(mod: Module) !Draws {
-        return .{ .draw_fn = try mod.function("tf_draw"), .draw_ids_fn = try mod.function("tf_draw_ids"), .logprob_rows_fn = try mod.function("tf_logprob_rows"), .topk_slices_fn = try mod.function("tf_topk_slices"), .topk_merge_fn = try mod.function("tf_topk_merge"), .draw_rows_fn = mod.function("tf_draw_rows") catch null, .draw_ids_rows_fn = mod.function("tf_draw_ids_rows") catch null, .slices = slicesOf(mod), .penalize_fn = mod.function("tf_penalize_rows") catch null };
+        return .{ .draw_fn = try mod.function("tf_draw"), .draw_ids_fn = try mod.function("tf_draw_ids"), .logprob_rows_fn = try mod.function("tf_logprob_rows"), .topk_slices_fn = try mod.function("tf_topk_slices"), .topk_merge_fn = try mod.function("tf_topk_merge"), .draw_rows_fn = mod.function("tf_draw_rows") catch null, .draw_ids_rows_fn = mod.function("tf_draw_ids_rows") catch null, .slices = slicesOf(mod), .penalize_fn = mod.function("tf_penalize_rows") catch null, .topk_rows_fn = mod.function("tf_topk_merge_rows") catch null };
     }
 
     fn slicesOf(mod: Module) ?[2]Function {
@@ -203,24 +205,42 @@ pub const Draws = struct {
 
     /// logprobRows' `k` best ids and logits alone (other words zero), many blocks a row; `parts`: topkPartsBytes.
     pub fn topkRows(d: *const Draws, s: Stream, logits: u64, vocab: usize, k: u8, parts: u64, out: u64, rows: usize) !void {
-        const slices = std.math.divCeil(usize, vocab, topk_slice) catch unreachable;
-        const pv = parts;
-        const pi = parts + rows * slices * k * 4;
-        var a: launch_.Args = .{};
-        a.add(logits);
-        a.add(@as(u32, @intCast(vocab)));
-        a.add(@as(u32, k));
-        a.add(@as(u32, @intCast(slices)));
-        a.add(pv);
-        a.add(pi);
-        try launch_.launch(d.topk_slices_fn, .{ .grid = .{ .x = @intCast(slices), .y = @intCast(rows), .z = 1 }, .block = .{ .x = 256 } }, s, &a);
+        const slices = try d.topkSlices(s, logits, vocab, k, parts, rows);
         var b: launch_.Args = .{};
-        b.add(pv);
-        b.add(pi);
+        b.add(parts);
+        b.add(parts + rows * slices * k * 4);
         b.add(@as(u32, @intCast(slices * k)));
         b.add(@as(u32, k));
         b.add(out);
         try launch_.launch(d.topk_merge_fn, .{ .grid = .{ .x = @intCast(rows), .y = 1, .z = 1 }, .block = .{ .x = 256 } }, s, &b);
+    }
+
+    /// Each row's `k` best (logit desc, id asc; NaN never ranks) as `rows * k` ids at `ids` and logits at `vals`.
+    pub fn topkIds(d: *const Draws, s: Stream, logits: u64, vocab: usize, k: usize, parts: u64, ids: u64, vals: u64, rows: usize) !void {
+        const f = d.topk_rows_fn orelse return error.TopkRowsUnsupported;
+        const slices = try d.topkSlices(s, logits, vocab, k, parts, rows);
+        var b: launch_.Args = .{};
+        b.add(parts);
+        b.add(parts + rows * slices * k * 4);
+        b.add(@as(u32, @intCast(slices * k)));
+        b.add(@as(u32, @intCast(k)));
+        b.add(ids);
+        b.add(vals);
+        try launch_.launch(f, .{ .grid = .{ .x = @intCast(rows), .y = 1, .z = 1 }, .block = .{ .x = 256 } }, s, &b);
+    }
+
+    /// The first stage: each row's slices' `k` best to `parts` (topkPartsBytes: logits, then ids); its slices a row.
+    fn topkSlices(d: *const Draws, s: Stream, logits: u64, vocab: usize, k: usize, parts: u64, rows: usize) !usize {
+        const slices = std.math.divCeil(usize, vocab, topk_slice) catch unreachable;
+        var a: launch_.Args = .{};
+        a.add(logits);
+        a.add(@as(u32, @intCast(vocab)));
+        a.add(@as(u32, @intCast(k)));
+        a.add(@as(u32, @intCast(slices)));
+        a.add(parts);
+        a.add(parts + rows * slices * k * 4);
+        try launch_.launch(d.topk_slices_fn, .{ .grid = .{ .x = @intCast(slices), .y = @intCast(rows), .z = 1 }, .block = .{ .x = 256 } }, s, &a);
+        return slices;
     }
 };
 

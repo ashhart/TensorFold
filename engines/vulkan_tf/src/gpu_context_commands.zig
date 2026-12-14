@@ -12,12 +12,17 @@ const max_timestamp_queries = owner_mod.Context.max_timestamp_queries;
 pub const Methods = struct {
     pub fn beginCommandBuffer(self: *Context) CommandBuffer {
         self.stats.command_buffers += 1;
+        if (self.uncertain_submission) self.waitIdle() catch return .{ .ctx = self, .handle = self.cmd_buffers[0], .failed = true };
         if (self.cmd_used >= max_cmd_buffers and self.waited_tick != self.tick) {
-            self.waitIdle() catch {};
+            self.waitIdle() catch return .{ .ctx = self, .handle = self.cmd_buffers[0], .failed = true };
         }
         var need_cmd_qreset = self.queries_need_cmd_reset;
+        var reset_ok = true;
         if (self.waited_tick == self.tick) {
-            _ = self.dev.resetCommandPool(self.device, self.cmd_pool, 0);
+            if (self.cmd_used > 0) {
+                reset_ok = self.dev.resetCommandPool(self.device, self.cmd_pool, 0) == vk.VK_SUCCESS;
+            }
+            if (!reset_ok) return .{ .ctx = self, .handle = self.cmd_buffers[0], .failed = true };
             self.cmd_used = 0;
             self.constants_bump = 0;
             if (self.queries_dirty) {
@@ -28,6 +33,9 @@ pub const Methods = struct {
                     need_cmd_qreset = true;
                 }
             }
+        }
+        if (!reset_ok or self.cmd_used >= max_cmd_buffers) {
+            return .{ .ctx = self, .handle = self.cmd_buffers[0], .failed = true };
         }
         const cb = self.cmd_buffers[self.cmd_used];
         self.cmd_used += 1;
@@ -44,10 +52,41 @@ pub const Methods = struct {
         return .{ .ctx = self, .handle = cb, .failed = !ok };
     }
 
-    pub fn waitIdle(self: *Context) Error!void {
-        if (self.waited_tick == self.tick) return;
+    // Prime and reset the compute command pool during init so driver-internal pool/channel
+    // state is initialized before Model.init and the first vkCmdDispatch.
+    pub fn primeCommandPool(self: *Context) Error!void {
+        if (self.dev.resetCommandPool(self.device, self.cmd_pool, 0) != vk.VK_SUCCESS) {
+            return error.InitFailed;
+        }
+        const cb = self.cmd_buffers[0];
+        const begin_info = vk.VkCommandBufferBeginInfo{
+            .flags = vk.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+        };
+        if (self.dev.beginCommandBuffer(cb, &begin_info) != vk.VK_SUCCESS) {
+            return error.InitFailed;
+        }
+        const cmd_buf = CommandBuffer{ .ctx = self, .handle = cb, .failed = false };
+        cmd_buf.commit() catch return error.InitFailed;
+        self.waitIdle() catch return error.InitFailed;
+        if (self.dev.resetCommandPool(self.device, self.cmd_pool, 0) != vk.VK_SUCCESS) {
+            return error.InitFailed;
+        }
+        self.cmd_used = 0;
+        self.constants_bump = 0;
+    }
+
+    pub fn waitTick(self: *Context, target_tick: u64) Error!void {
+        if (self.uncertain_submission) {
+            const drained = self.dev.deviceWaitIdle(self.device);
+            if (drained == vk.VK_TIMEOUT) return error.GpuTimeout;
+            if (drained != vk.VK_SUCCESS) return error.SubmitFailed;
+            self.uncertain_submission = false;
+            self.waited_tick = self.tick;
+            @import("gpu_dma_lifetime.zig").collect(self);
+        }
+        if (self.waited_tick >= target_tick) return;
         const sems = [1]vk.VkSemaphore{self.timeline_sem};
-        const vals = [1]u64{self.tick};
+        const vals = [1]u64{target_tick};
         const wait_info = vk.VkSemaphoreWaitInfo{
             .semaphoreCount = 1,
             .pSemaphores = &sems,
@@ -56,7 +95,12 @@ pub const Methods = struct {
         const res = self.dev.waitSemaphores(self.device, &wait_info, 30_000_000_000);
         if (res == vk.VK_TIMEOUT) return error.GpuTimeout;
         if (res != vk.VK_SUCCESS) return error.SubmitFailed;
-        self.waited_tick = self.tick;
+        if (target_tick > self.waited_tick) self.waited_tick = target_tick;
+        @import("gpu_dma_lifetime.zig").collect(self);
+    }
+
+    pub fn waitIdle(self: *Context) Error!void {
+        return self.waitTick(self.tick);
     }
 
     pub fn recordTimestamp(self: *Context, cmd: vk.VkCommandBuffer, query_index: u32) void {

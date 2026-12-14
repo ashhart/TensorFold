@@ -95,9 +95,8 @@ pub fn prepareRgb(a: Allocator, c: *const Config, rgb: picture.Rgb, bytes_hash: 
     const planes = try a.alloc(f32, 3 * th * tw);
     defer a.free(planes);
     try picture.resample.bicubicPlanes(a, .of(rgb.pixels, rgb.width, rgb.height), tw, th, planes);
-    normalize(c, planes);
     const pixels = try a.alloc(f32, planes.len);
-    cut(c, planes, g, pixels);
+    cutNormalized(c, planes, g, pixels);
     const n: u32 = g.h * g.w;
     return .{ .pixels = pixels, .gh = g.h, .gw = g.w, .tokens = n / (Config.shuffle * Config.shuffle), .hash = picture.identity.withGrid(bytes_hash, .{ g.h, g.w }) };
 }
@@ -107,6 +106,19 @@ pub fn normalize(c: *const Config, planes: []f32) void {
     const per = planes.len / 3;
     for (0..3) |ch| for (planes[ch * per ..][0..per]) |*v| {
         v.* = (v.* / 255.0 - c.mean[ch]) / c.std[ch];
+    };
+}
+
+/// The same cut as `cut`, normalizing each sample into its patch: one pass over the planes instead of two.
+pub fn cutNormalized(c: *const Config, planes: []const f32, g: Grid, out: []f32) void {
+    const P = c.patch;
+    const tw = g.w * P;
+    const th = g.h * P;
+    var at: usize = 0;
+    for (0..g.h) |gy| for (0..g.w) |gx| for (0..3) |ch| for (0..P) |py| {
+        const row = planes[(ch * th + gy * P + py) * tw + gx * P ..][0..P];
+        for (row, out[at..][0..P]) |v, *o| o.* = (v / 255.0 - c.mean[ch]) / c.std[ch];
+        at += P;
     };
 }
 
@@ -155,6 +167,56 @@ test "patches: channel, row, column inside each patch, patches row by row; norma
     try std.testing.expectEqual(@as(f32, 14.0), out[12 + 4 + 2]);
     normalize(&c, &planes);
     try std.testing.expectEqual((@as(f32, 14.0) / 255.0 - c.mean[1]) / c.std[1], planes[14]);
+}
+
+test "normalize folded into the cut: the same patch words as normalize then cut, every sample" {
+    const a = std.testing.allocator;
+    var c = test_config;
+    c.patch = 2;
+    const g: Grid = .{ .h = 3, .w = 5 };
+    const n = 3 * (g.h * c.patch) * (g.w * c.patch);
+    const planes = try a.alloc(f32, n);
+    defer a.free(planes);
+    // 0..255 and bicubic's overshoot below and above it, at fractional steps
+    for (planes, 0..) |*p, i| p.* = @as(f32, @floatFromInt(i % 300)) - 20.0 + @as(f32, @floatFromInt(i % 7)) * 0.125;
+    const folded = try a.alloc(f32, n);
+    defer a.free(folded);
+    cutNormalized(&c, planes, g, folded);
+    const worked = try a.dupe(f32, planes);
+    defer a.free(worked);
+    normalize(&c, worked);
+    const separate = try a.alloc(f32, n);
+    defer a.free(separate);
+    cut(&c, worked, g, separate);
+    try std.testing.expect(std.mem.eql(u8, std.mem.sliceAsBytes(separate), std.mem.sliceAsBytes(folded)));
+    // a planted one-ULP change must fail the comparison above
+    separate[separate.len / 2] = @bitCast(@as(u32, @bitCast(separate[separate.len / 2])) + 1);
+    try std.testing.expect(!std.mem.eql(u8, std.mem.sliceAsBytes(separate), std.mem.sliceAsBytes(folded)));
+}
+
+test "prepareRgb's patches are bicubic, normalize then cut, bit for bit, at several sizes" {
+    const a = std.testing.allocator;
+    for ([_][2]usize{ .{ 96, 64 }, .{ 33, 257 }, .{ 1, 1 }, .{ 640, 480 } }) |wh| {
+        const w, const h = wh;
+        const px = try a.alloc(u8, w * h * 3);
+        defer a.free(px);
+        for (px, 0..) |*b, i| b.* = @intCast((i * 11 + i / 5) % 256);
+        const rgb: picture.Rgb = .{ .width = w, .height = h, .pixels = px };
+        const got = try prepareRgb(a, &test_config, rgb, 7, 4096);
+        defer a.free(got.pixels);
+        const g = try grid(&test_config, w, h, try budget(&test_config, 4096));
+        const th = g.h * test_config.patch;
+        const tw = g.w * test_config.patch;
+        const planes = try a.alloc(f32, 3 * th * tw);
+        defer a.free(planes);
+        try picture.resample.bicubicPlanes(a, .of(px, w, h), tw, th, planes);
+        normalize(&test_config, planes);
+        const want = try a.alloc(f32, planes.len);
+        defer a.free(want);
+        cut(&test_config, planes, g, want);
+        try std.testing.expectEqual([2]u32{ g.h, g.w }, [2]u32{ got.gh, got.gw });
+        try std.testing.expect(std.mem.eql(u8, std.mem.sliceAsBytes(want), std.mem.sliceAsBytes(got.pixels)));
+    }
 }
 
 test "the hash names the grid: one picture at two budgets is two images to the cache, at one budget the same" {

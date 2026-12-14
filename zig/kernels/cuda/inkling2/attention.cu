@@ -3,6 +3,9 @@
 #include <cuda_bf16.h>
 
 #include "common/qmm_frag.cuh"
+#if __CUDA_ARCH__ == 1200
+#include "common/cp_async.cuh"
+#endif
 
 namespace ink2 {
 
@@ -208,6 +211,12 @@ __device__ __forceinline__ void attnTile(const uint16_t* __restrict__ q, const u
             for (int e = threadIdx.x; e < kKeys * (kDim / 8); e += 128) {
                 const int key = e >> 4, col = (e & 15) * 8;
                 const int kp = kt + key;
+#if __CUDA_ARCH__ == 1200
+                const bool live = kp >= k_lo && kp <= k_hi;
+                const size_t at = live ? head_base + (slot0 + key) * kDim + col : head_base;
+                tf_common::cp16z(ks + key * kPad + col, kc + at, live);
+                tf_common::cp16z(vs + key * kPad + col, vc + at, live);
+#else
                 uint4 kv = make_uint4(0, 0, 0, 0), vv = make_uint4(0, 0, 0, 0);
                 if (kp >= k_lo && kp <= k_hi) {
                     const size_t at = head_base + (slot0 + key) * kDim + col;
@@ -216,7 +225,13 @@ __device__ __forceinline__ void attnTile(const uint16_t* __restrict__ q, const u
                 }
                 *reinterpret_cast<uint4*>(ks + key * kPad + col) = kv;
                 *reinterpret_cast<uint4*>(vs + key * kPad + col) = vv;
+#endif
             }
+#if __CUDA_ARCH__ == 1200
+            // Each warp waits for its copies before the block shares the K/V tile.
+            tf_common::cp_commit();
+            tf_common::cp_wait<0>();
+#endif
             __syncthreads();
             if (!busy) continue;
             float sc[8][4];

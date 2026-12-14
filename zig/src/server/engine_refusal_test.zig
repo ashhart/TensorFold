@@ -12,6 +12,10 @@ const pre = @import("stream_preflight_test.zig");
 const TestText = pre.TestText;
 const NoHistory = pre.NoHistory;
 
+test {
+    _ = @import("spill_default_test.zig");
+}
+
 /// What the fake engine says when asked; `off` builds a vtable with no `refusal` entry at all.
 const Mode = enum { off, always, tools_only, long_message, literal, empty };
 

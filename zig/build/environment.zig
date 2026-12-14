@@ -5,5 +5,29 @@ pub fn tests(b: *std.Build, parent: *std.Build.Step) void {
     const environment = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/platform/environment.zig"), .target = b.graph.host, .link_libc = true }) });
     const environment_step = b.step("test-environment-host", "Strict startup parsers, unchanged valid settings and named refusals without a driver");
     environment_step.dependOn(&b.addRunArtifact(environment).step);
+    // TF_VULKAN_BF16_ADD_FIX's parse and add-image choice: zig/src/vulkan/add_fix.zig needs no Vulkan headers.
+    const add_fix = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/add_fix.zig"), .target = b.graph.host, .link_libc = true }) });
+    environment_step.dependOn(&b.addRunArtifact(add_fix).step);
+    const scan_policy = b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/greedy.zig"), .target = b.graph.host, .link_libc = true });
+    scan_policy.addImport("stage1_params", b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/params.zig"), .target = b.graph.host }));
+    const scan = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/tests/vulkan/scan_policy_host.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "scan_policy", .module = scan_policy }} }), .filters = &.{"finite scan bundle policy:"} }));
+    scan.has_side_effects = true;
+    scan.setCwd(b.path("."));
+    environment_step.dependOn(&scan.step);
+    b.step("test-vulkan-scan-optin-host", "Actual finite-scan bundle policy and receipt/native wiring without SDK or driver").dependOn(&scan.step);
+    // TF_VULKAN_PLE_SHUFFLE's parse, admission and gate-image choice, with qwen4_ple.comp for its source checks.
+    const ple_comp = b.addWriteFiles();
+    _ = ple_comp.addCopyFile(b.path("zig/kernels/vulkan/qwen4_ple.comp"), "qwen4_ple.comp");
+    const ple_sources = b.createModule(.{ .root_source_file = ple_comp.add("comp_sources.zig", "pub const qwen4_ple = @embedFile(\"qwen4_ple.comp\");\n") });
+    const ple_path = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/ple_path.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "vulkan_comp_sources", .module = ple_sources }} }) });
+    const ple_run = b.addRunArtifact(ple_path);
+    environment_step.dependOn(&ple_run.step);
+    b.step("test-vulkan-ple-host", "Vulkan PLE default image, opt-in capabilities and ordered-sum source without a driver").dependOn(&ple_run.step);
+    const matvec = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/bf16_matvec.zig"), .target = b.graph.host, .link_libc = true }) });
+    const matvec_step = b.step("test-bf16-matvec-host", "BF16 one-row multi-output count parsing and launch grids");
+    matvec_step.dependOn(&b.addRunArtifact(matvec).step);
+    parent.dependOn(matvec_step);
     parent.dependOn(environment_step);
+    const glm_startup = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/native/glm_host.zig"), .target = b.graph.host, .link_libc = true }), .filters = &.{"GLM startup warm-up:"} });
+    b.step("test-glm-startup-warmup-host", "Actual GLM Metal startup opt-in reader without devices").dependOn(&b.addRunArtifact(glm_startup).step);
 }

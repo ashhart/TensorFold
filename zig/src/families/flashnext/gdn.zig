@@ -2,6 +2,8 @@
 const std = @import("std");
 const mtl = @import("metal");
 const ks = @import("kernel_sources");
+const shape_mod = @import("flashnext_memory").shape;
+const shape_sources = @import("shape_sources.zig");
 const replay = @import("replay.zig");
 const Run = replay.Run;
 const Buf = replay.Buf;
@@ -9,16 +11,22 @@ const Buf = replay.Buf;
 /// Bytes of one window's replay record for one layer: k and v of every row and head (bf16), then four floats each.
 pub const RECORD = 2 * replay.MAXR * 48 * 128 * 2 + replay.MAXR * 48 * 4 * 4;
 
+pub fn recordBytes(s: shape_mod.Shape) usize {
+    return 2 * replay.MAXR * s.valueWidth() * 2 + replay.MAXR * s.value_heads * 4 * 4;
+}
+
 /// fz_gdn after recorded helpers: all row states stored, or (`kept`) one state/layer in place, prior rows replayed.
 pub fn compile(r: *Run, kept: bool) !mtl.Pipeline {
-    const text = try std.mem.concat(r.arena, u8, &.{ r.xnew_header, if (kept) "#define FZ_GDN_REPLAY 1\n" else "#define FZ_GDN_REPLAY 0\n", ks.flashnext_gdn });
+    const body = try shape_sources.gdn(r.arena, r.shape, ks.flashnext_gdn);
+    const text = try std.mem.concat(r.arena, u8, &.{ r.xnew_header, if (kept) "#define FZ_GDN_REPLAY 1\n" else "#define FZ_GDN_REPLAY 0\n", body });
     const lib = try r.ownResource(try mtl.Library.fromSource(r.device, text, mtl.CompileOptions.mlx()));
     return r.ownResource(try mtl.Pipeline.init(r.device, lib, "fz_gdn", false));
 }
 
 /// fz_gdn for tree windows: every row's state stored, rows following a tree table (tree.zig) instead of the chain.
 pub fn compileTree(r: *Run) !mtl.Pipeline {
-    const text = try std.mem.concat(r.arena, u8, &.{ r.xnew_header, "#define FZ_GDN_REPLAY 0\n#define FZ_GDN_TREE 1\n", ks.flashnext_gdn });
+    const body = try shape_sources.gdn(r.arena, r.shape, ks.flashnext_gdn);
+    const text = try std.mem.concat(r.arena, u8, &.{ r.xnew_header, "#define FZ_GDN_REPLAY 0\n#define FZ_GDN_TREE 1\n", body });
     const lib = try r.ownResource(try mtl.Library.fromSource(r.device, text, mtl.CompileOptions.mlx()));
     return r.ownResource(try mtl.Pipeline.init(r.device, lib, "fz_gdn", false));
 }

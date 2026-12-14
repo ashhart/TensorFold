@@ -74,6 +74,14 @@ pub const Seg = struct {
     sent_attn: bool = false, // TF_DSV41_PF_OVERLAP: the partial already went out in pieces; no whole exchange
     sent_moe: bool = false,
     pend: i64 = 0, // TF_DSV41_PF_OVERLAP_SITE: the last exchange's k side pieces (marks 1..k); 0: none pending
+    pdl: bool = false,
+
+    /// Whether prefill attention Triton kernels request PDL (opt-in, off by default): `e.o.pdl` if present, or `s.pdl`.
+    pub fn pdlEnabled(s: *const Seg) bool {
+        const O = @TypeOf(s.e.o);
+        if (@hasField(O, "pdl")) return s.e.o.pdl or s.pdl;
+        return s.pdl;
+    }
 
     // -- TF_DSV41_PF_OVERLAP: the exchanges in row pieces, overlapped with their producers' next piece -------------
 
@@ -120,6 +128,7 @@ pub const Seg = struct {
     /// y = x [m, K] @ W [K, N] (`w`'s prefix): per column block, upstream's rot_in, the W_q unpack, `_gemm`.
     pub fn matmul(s: *Seg, w: []const u8, form: Form, x: Arg, k: i64, n: i64, y: Out) !void {
         const e = s.e;
+        if (e.o.format == .release_fp8) return @import("release_dense.zig").matmul(e, w, x, k, n, y.role, y.dt, y.stride, y.offset);
         const m = e.n;
         // a float projection: one `_plain` launch over the segment's rows, into the same columns of `y`
         if (e.w.plain(w)) return e.plain(.{ .w = w, .x = x, .k = @intCast(k), .n = @intCast(n), .y = try e.view(y.role, y.dt, &.{ m, n }, &.{ y.stride, 1 }, y.offset) });
@@ -347,7 +356,10 @@ pub const Seg = struct {
                 try e.glue("trace", &.{ y, .{ .i = L } });
             }
         }
-        if (head) try s.final();
+        if (head)
+            try s.final()
+        else if (s.part == .decoder and e.o.front_stage)
+            try s.postOnly(try e.buf("w.x0", .{}, .bf16, &.{ n, 4 * D }));
         s.unpend();
     }
 
@@ -407,3 +419,16 @@ pub const Keep = block_prefill_emit.Keep;
 pub const ownCalls = block_prefill_emit.ownCalls;
 pub const ownCallsKeep = block_prefill_emit.ownCallsKeep;
 pub const emitTbo = block_prefill_emit.emitTbo;
+
+test "prefill overlap keeps main rank eligibility and opt-in PDL defaults off" {
+    const cfg: Config = .{};
+    var w: block.Widths = .{};
+    for ([_]struct { world: u32, want: i64 }{ .{ .world = 1, .want = 1 }, .{ .world = 2, .want = 4 }, .{ .world = 4, .want = 1 } }) |case| {
+        var e: E = .{ .a = std.testing.allocator, .cfg = &cfg, .w = &w, .o = .{ .world = case.world, .branches = true, .pf_overlap = 4 }, .n = 2048, .start = 0 };
+        var seg: Seg = .{ .e = &e, .staged = false, .ring = 256 };
+        try std.testing.expectEqual(case.want, seg.pieces());
+        try std.testing.expect(!seg.pdlEnabled());
+        seg.pdl = true;
+        try std.testing.expect(seg.pdlEnabled());
+    }
+}

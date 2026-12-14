@@ -35,10 +35,13 @@ fn strip(s: []const u8) []const u8 {
 
 /// Reads one body without consuming the next request on the connection.
 pub fn read(c: *Conn, a: Allocator, max: usize) Allocator.Error!Body {
-    const too_big = if (max >= 1024 * 1024)
+    errdefer c.close = true;
+    const too_big = if (max % (1024 * 1024) == 0)
         try std.fmt.allocPrint(a, "request body exceeds the {d} MiB limit", .{max / (1024 * 1024)})
+    else if (max % 1024 == 0)
+        try std.fmt.allocPrint(a, "request body exceeds the {d} KiB limit", .{max / 1024})
     else
-        try std.fmt.allocPrint(a, "request body exceeds the {d} KiB limit", .{max / 1024});
+        try std.fmt.allocPrint(a, "request body exceeds the {d} bytes limit", .{max});
     var transfers = false;
     var lengths = false;
     for (c.headers) |h| {

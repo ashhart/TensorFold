@@ -5,6 +5,7 @@ pub const Dump = @import("encoder.zig").Dump;
 pub const Kind = @import("encoder.zig").Kind;
 pub const wav = @import("wav.zig");
 pub const kernels = @import("kernels.zig");
+pub const mel = @import("mel.zig");
 
 test {
     _ = @import("config.zig");
@@ -13,4 +14,5 @@ test {
     _ = @import("weights.zig");
     _ = @import("kernels.zig");
     _ = @import("encoder.zig");
+    _ = @import("mel.zig");
 }

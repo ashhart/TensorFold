@@ -32,6 +32,7 @@ memcpy memset mem_flags
 STANDARD |= set("divide signbit ldexp atomic_thread_fence __metal_exp __metal_fabs get_destination_cooperative_tensor get_left_input_cooperative_tensor get_right_input_cooperative_tensor".split())
 MEMBERS = set("load store run slice get_extents get_rank get_dim_size get_shape thread_elements get_multidimensional_index read write sample get_width get_height".split())
 STANDARD.add("ilogb")
+STANDARD.add("nextafter")
 STANDARD_TYPES = set("tensor tensor_view simdgroup_matrix simdgroup_float8x8 simdgroup_half8x8 simdgroup_bfloat8x8 vec array matmul2d_descriptor dextents extents atomic_uint atomic_int atomic_ulong atomic_long atomic_float atomic_bool vote_t".split())
 KEYWORDS = set("if for while switch return sizeof alignof decltype static_assert static_cast reinterpret_cast const_cast dynamic_cast constexpr else _Pragma __attribute__ coherent alignas".split())
 QUALIFIERS = set("const constexpr static inline volatile device constant thread threadgroup packed signed unsigned typename class struct".split())
@@ -264,17 +265,33 @@ def lint(text, metal_version=400):
                     note(i, "unknown-index", word)
     return sorted(found, key=lambda f: (f.line, f.rule, f.name))
 
+def language_version(raw):
+    """MTLLanguageVersion encodes major:minor in 16-bit halves; the preprocessor uses 410 for Metal 4.1."""
+    language = int(raw)
+    major, minor = divmod(language, 1 << 16)
+    if major < 1 or minor > 9:
+        raise ValueError("invalid manifest Metal language version")
+    return major * 100 + minor * 10
+
+
 def sources(path):
     if path.is_file():
         yield path.name, path, 400; return
     manifest = path / "manifest.tsv"
     if not manifest.is_file():
         raise ValueError(f"missing assembled-source manifest: {path.name}")
-    version_file = path / "metal-version.txt"
-    version = int(version_file.read_text()) if version_file.is_file() else 400
+    fallback = None
     for row in manifest.read_text().splitlines():
         fields = row.split("\t")
-        if len(fields) != 5 or Path(fields[0]).name != fields[0]: raise ValueError("invalid assembled-source manifest")
+        if len(fields) not in (5, 6) or Path(fields[0]).name != fields[0]:
+            raise ValueError("invalid assembled-source manifest")
+        if len(fields) == 6:
+            version = language_version(fields[5])
+        else:
+            if fallback is None:
+                version_file = path / "metal-version.txt"
+                fallback = int(version_file.read_text()) if version_file.is_file() else 400
+            version = fallback
         yield "/".join(fields[1:3]), path / fields[0], version
 
 def _lint_batch(batch):

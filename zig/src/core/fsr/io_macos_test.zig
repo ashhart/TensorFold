@@ -15,6 +15,11 @@ const Mock = struct {
     var submitted: usize = 0;
     var finished: usize = 0;
     var fallback: usize = 0;
+    var active: usize = 0;
+    var peak: usize = 0;
+    var first_finished: bool = false;
+    var refilled_before_first: bool = false;
+    var reverse_completion: bool = false;
     var fail_submit: usize = 99;
     var fail_result: usize = 99;
     var short_first: bool = false;
@@ -27,6 +32,11 @@ const Mock = struct {
         submitted = 0;
         finished = 0;
         fallback = 0;
+        active = 0;
+        peak = 0;
+        first_finished = false;
+        refilled_before_first = false;
+        reverse_completion = false;
         fail_submit = 99;
         fail_result = 99;
         short_first = false;
@@ -40,20 +50,28 @@ const Mock = struct {
     }
     pub fn submit(_: *Control) bool {
         if (submitted == fail_submit) return false;
+        if (submitted >= reader.width and !first_finished) refilled_before_first = true;
         submitted += 1;
+        active += 1;
+        peak = @max(peak, active);
         return true;
     }
     pub fn status(c: *Control) c_int {
         if (!c.ready) return @backingInt(std.posix.E.INPROGRESS);
         return if (c.id == fail_result) @backingInt(std.posix.E.IO) else 0;
     }
-    pub fn wait(c: *Control) void {
-        if (submitted != @min(9, fail_submit)) all_queued_before_wait = false;
-        c.ready = true;
+    pub fn wait(list: []const ?*const Control) void {
+        if (submitted < @min(9, fail_submit)) all_queued_before_wait = false;
+        for (0..list.len) |j| if (list[if (reverse_completion) list.len - 1 - j else j]) |c| {
+            @constCast(c).ready = true;
+            break;
+        };
     }
     pub fn result(c: *Control) isize {
         std.debug.assert(c.ready);
         finished += 1;
+        active -= 1;
+        if (c.id == 0) first_finished = true;
         if (c.id == fail_result) return -1;
         const n = c.request.destination.len - @as(usize, if (short_first and c.id == 0) 2 else 0);
         const at: usize = @intCast(c.request.span.offset);
@@ -120,4 +138,70 @@ test "FSR IO validates the entire group before submitting its first read" {
     var stats: reader.Stats = .{};
     try std.testing.expectError(error.NoFile, io.group(Mock, @as([]const Mock.File, &.{Mock.File{}}), &work, &stats));
     try std.testing.expectEqual(@as(usize, 0), Mock.submitted);
+}
+
+test "FSR IO refills completed slots while an earlier request remains in flight" {
+    Mock.reset();
+    Mock.reverse_completion = true;
+    var memory: [reader.batch_width][4]u8 = undefined;
+    var work: [reader.batch_width]reader.Request = undefined;
+    for (&work, &memory, 0..) |*request, *dst, i|
+        request.* = .{ .span = .{ .file = 0, .offset = (i % 9) * 4, .length = 4 }, .destination = dst };
+    var stats: reader.Stats = .{};
+    try io.group(Mock, @as([]const Mock.File, &.{Mock.File{}}), &work, &stats);
+    try std.testing.expect(Mock.refilled_before_first);
+    try std.testing.expectEqual(reader.width, Mock.peak);
+    try std.testing.expectEqual(work.len, Mock.finished);
+    try std.testing.expectEqual(@as(usize, 0), Mock.active);
+    try std.testing.expectEqual(@as(u64, work.len), stats.calls);
+    try std.testing.expectEqual(@as(u64, work.len * 4), stats.bytes);
+    for (memory, 0..) |bytes, i| try std.testing.expectEqualStrings(Mock.data[(i % 9) * 4 ..][0..4], &bytes);
+}
+
+test "FSR rolling IO drains active reads after later submission and completion failures" {
+    var memory: [reader.batch_width][4]u8 = undefined;
+    var work: [reader.batch_width]reader.Request = undefined;
+    for (&work, &memory, 0..) |*request, *dst, i|
+        request.* = .{ .span = .{ .file = 0, .offset = (i % 9) * 4, .length = 4 }, .destination = dst };
+    Mock.reset();
+    Mock.reverse_completion = true;
+    Mock.fail_submit = 12;
+    Mock.require_drained = true;
+    var stats: reader.Stats = .{};
+    try io.group(Mock, @as([]const Mock.File, &.{Mock.File{}}), &work, &stats);
+    try std.testing.expectEqual(@as(usize, 12), Mock.finished);
+    try std.testing.expectEqual(work.len - 12, Mock.fallback);
+    try std.testing.expectEqual(@as(usize, 0), Mock.active);
+    for (memory, 0..) |bytes, i| try std.testing.expectEqualStrings(Mock.data[(i % 9) * 4 ..][0..4], &bytes);
+
+    Mock.reset();
+    Mock.reverse_completion = true;
+    Mock.fail_result = 12;
+    stats = .{};
+    try std.testing.expectError(error.ReadFailed, io.group(Mock, @as([]const Mock.File, &.{Mock.File{}}), &work, &stats));
+    try std.testing.expect(Mock.submitted > reader.width and Mock.submitted < work.len);
+    try std.testing.expectEqual(Mock.submitted, Mock.finished);
+    try std.testing.expectEqual(@as(usize, 0), Mock.active);
+}
+
+test "FSR rolling IO reads exact fixture bytes through uncached macOS descriptors" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    const File = @import("file.zig").File;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "weights", .data = Mock.data });
+    const path = try tmp.dir.realPathFileAlloc(std.testing.io, "weights", std.testing.allocator);
+    defer std.testing.allocator.free(path);
+    const z = try std.fmt.allocPrintSentinel(std.testing.allocator, "{s}", .{path}, 0);
+    defer std.testing.allocator.free(z);
+    const file = try File.open(z);
+    defer file.close();
+    var memory: [18][4]u8 = undefined;
+    var work: [18]reader.Request = undefined;
+    for (&work, &memory, 0..) |*request, *dst, i|
+        request.* = .{ .span = .{ .file = 0, .offset = (i % 9) * 4, .length = 4 }, .destination = dst };
+    var stats: reader.Stats = .{};
+    try io.readMany(@as([]const File, &.{file}), &work, &stats);
+    try std.testing.expectEqual(@as(u64, 72), stats.bytes);
+    for (memory, 0..) |bytes, i| try std.testing.expectEqualStrings(Mock.data[(i % 9) * 4 ..][0..4], &bytes);
 }

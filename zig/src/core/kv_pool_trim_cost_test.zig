@@ -18,7 +18,7 @@ fn firstTrim(context: usize, high: bool) !usize {
     for (used - dropped..used) |i| try kv.retirement.retire(&pool, &lease, i, 7);
     pool.trim(&lease, used - dropped);
     const bytes = counted.allocated_bytes - before;
-    std.debug.print("E98 trim context={d} used={d} dropped={d} high={any} allocated_bytes={d}\n", .{ context, used, dropped, high, bytes });
+    std.debug.print("KV pool trim context={d} used={d} dropped={d} high={any} allocated_bytes={d}\n", .{ context, used, dropped, high, bytes });
     try t.expectEqual(@as(usize, used - dropped), lease.ids.items.len);
     try t.expectEqual(@as(usize, dropped), pool.census().pending);
     for (lease.ids.items, 0..) |id, i| {
@@ -39,7 +39,7 @@ fn firstTrim(context: usize, high: bool) !usize {
     for ([_][]const u32{ pool.refs, pool.leased, pool.free[0..pool.nfree], lease.ids.items }) |part|
         hash.update(std.mem.sliceAsBytes(part));
     const digest = hash.finalResult();
-    std.debug.print("E98 state context={d} high={any} sha256={s}\n", .{ context, high, std.fmt.bytesToHex(digest, .lower) });
+    std.debug.print("KV pool state context={d} high={any} sha256={s}\n", .{ context, high, std.fmt.bytesToHex(digest, .lower) });
     return bytes;
 }
 

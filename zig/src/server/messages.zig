@@ -38,6 +38,7 @@ pub const Media = struct {
     audio: bool = false,
     image_type: []const u8 = "image_url", // the part type the template reads (Vision.part_type)
     max_images: u32 = 50,
+    image_bytes: pdf.ByteLimits = .{},
 
     pub fn of(v: ?api.Vision) Media {
         return ofVision(v, false);
@@ -88,7 +89,10 @@ fn imagePart(cx: *Cx, part: Value, kind: []const u8) errors.Refused!Value {
 }
 
 /// `normalize`, keeping image_url (user/tool, `media.images`) and video_url (user, `media.videos`) parts in order.
+const prompt_budget = @import("prompt_budget.zig");
+
 pub fn normalizeWith(cx: *Cx, messages: ?Value, late_system: []const u8, needs_user_after_tool: bool, media: Media) errors.Refused!Value {
+    try prompt_budget.check(cx, messages, late_system);
     const images = media.images;
     const list = messages orelse return cx.refuse("messages must be a non-empty list");
     if (list != .array or list.array.len == 0) return cx.refuse("messages must be a non-empty list");
@@ -117,10 +121,10 @@ pub fn normalizeWith(cx: *Cx, messages: ?Value, late_system: []const u8, needs_u
                     if (!std.mem.eql(u8, role.?.string, "user") and !std.mem.eql(u8, role.?.string, "tool")) return cx.refuse("image parts are accepted in user and tool messages only");
                     if (pdf.isPdfImagePart(part)) {
                         if (!media.pdfs) return cx.refuse(pdf.off_message);
-                        try pdf.expandPart(cx, part, media.image_type, media.max_images, &pdf_budget, &parts);
+                        try pdf.expandPart(cx, part, media.image_type, media.max_images, media.image_bytes, &pdf_budget, &parts);
                     } else {
                         const img_part = try imagePart(cx, part, media.image_type);
-                        try pdf.noteImagePart(cx, img_part, media.max_images, &pdf_budget);
+                        try pdf.noteImagePart(cx, img_part, media.max_images, media.image_bytes, &pdf_budget);
                         try parts.append(cx.a, img_part);
                     }
                     has_image = true;
@@ -129,7 +133,7 @@ pub fn normalizeWith(cx: *Cx, messages: ?Value, late_system: []const u8, needs_u
                 if (images and (std.mem.eql(u8, kind, "file") or std.mem.eql(u8, kind, "input_file"))) {
                     if (!std.mem.eql(u8, role.?.string, "user") and !std.mem.eql(u8, role.?.string, "tool")) return cx.refuse("file parts are accepted in user and tool messages only");
                     if (!media.pdfs) return cx.refuse(pdf.off_message);
-                    try pdf.expandPart(cx, part, media.image_type, media.max_images, &pdf_budget, &parts);
+                    try pdf.expandPart(cx, part, media.image_type, media.max_images, media.image_bytes, &pdf_budget, &parts);
                     has_image = true;
                     continue;
                 }

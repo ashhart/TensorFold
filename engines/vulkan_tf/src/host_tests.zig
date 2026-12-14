@@ -1,6 +1,7 @@
 //! Host checks import each engine test owner without creating a Vulkan device.
 test {
     _ = @import("batch.zig");
+    _ = @import("bench.zig");
     _ = @import("c_api.zig");
     _ = @import("config.zig");
     _ = @import("convert.zig");
@@ -8,10 +9,14 @@ test {
     _ = @import("drafter.zig");
     _ = @import("drafter_test.zig");
     _ = @import("dspark.zig");
+    _ = @import("exact_accel_gpu_test.zig");
+    _ = @import("exact_accel_dispatch_test.zig");
+    _ = @import("exact_accel_reset_test.zig");
     _ = @import("gguf.zig");
     _ = @import("gpu.zig");
     _ = @import("image.zig");
     _ = @import("inkling2.zig");
+    _ = @import("inkling2_memory_test.zig");
     _ = @import("kernels_dspark.zig");
     _ = @import("kernels_inkling2.zig");
     _ = @import("kernels_inkling2_m4.zig");
@@ -27,15 +32,19 @@ test {
     _ = @import("pack_cache.zig");
     _ = @import("paged_kv.zig");
     _ = @import("prefix_cache.zig");
+    _ = @import("safetensors.zig");
     _ = @import("server.zig");
+    _ = @import("server_slots.zig");
     _ = @import("speculate.zig");
     _ = @import("spv.zig");
     _ = @import("tfq3.zig");
     _ = @import("tfq3_convert.zig");
+    _ = @import("tfq5.zig");
     _ = @import("tokenizer.zig");
     _ = @import("vision.zig");
     _ = @import("vk.zig");
     _ = @import("weights.zig");
     _ = @import("weights_test.zig");
     _ = @import("xdna_npu.zig");
+    _ = @import("think_budget.zig");
 }

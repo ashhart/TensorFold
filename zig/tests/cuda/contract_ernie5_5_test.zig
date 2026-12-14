@@ -8,4 +8,9 @@ test {
     _ = @import("contract_ernie5_5_vha.zig");
     _ = @import("contract_ernie5_5_inv_rope.zig");
     _ = @import("contract_ernie5_5_out_gate.zig");
+    _ = @import("contract_ernie5_5_dsp_tap.zig");
+    _ = @import("contract_ernie5_5_dsp_pick.zig");
+    _ = @import("contract_ernie5_5_hca_lists.zig");
+    _ = @import("contract_ernie5_5_moe_own.zig");
+    _ = @import("contract_ernie5_5_draw.zig");
 }

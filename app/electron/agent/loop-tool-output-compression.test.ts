@@ -128,6 +128,15 @@ try {
     assert.ok(content.includes(result.spills[0].ref), 'the managed source ref is usable')
     assert.ok(content.length < raw.length / 5)
     assert.ok(content.length <= MODEL_TOOL_OUTPUT_MAX_CHARS + 256)
+    const fragment = result.thread.contextFragments?.find((entry) => entry.source === 'tool_output')
+    assert.ok(fragment, 'the compressed result records a bounded context fragment')
+    assert.equal(fragment.epoch, 0)
+    assert.equal(fragment.originalChars, raw.length)
+    assert.ok(fragment.chars < raw.length)
+    assert.equal(fragment.priority, 'normal')
+    assert.equal(fragment.truncated, true)
+    assert.ok(fragment.chars > 0)
+    assert.equal(fragment.estTokens, Math.ceil(fragment.chars / 4))
   })
 
   await check('malicious result text remains untrusted data in the actual provider request', async () => {

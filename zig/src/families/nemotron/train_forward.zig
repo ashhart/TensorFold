@@ -273,7 +273,7 @@ fn pocket(x: Chunk, p: wts.Pocket, in: mtl.Buffer, y: mtl.Buffer, rows: usize, s
     e.bytes([4]u32{ @as(u32, @intCast(rows)) * n, n, from, 0 }, 1);
     e.buf(scale, 0, 2);
     e.run(.{ rows * p.used, 1, 1 }, .{ 256, 1, 1 });
-    e.pipe(k.get("tf_train_lora_out"));
+    e.pipe(k.loraOut());
     e.buf(p.z, 0, 0);
     e.buf(p.down, 0, 1);
     e.buf(y, 0, 2);

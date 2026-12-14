@@ -149,6 +149,8 @@ pub const Text = struct {
     /// The release Inkling 2 reply controls; set only from config.json's model_type.
     native_inkling2: bool = false,
     native_deepseek: bool = false,
+    /// ERNIE 5.5's tool-call markup is read as calls; set only from a tokenizer that holds its marker tokens.
+    native_ernie: bool = false,
     /// The chat template renders ``defer_loading`` and ``tool_reference`` itself (deferred_tools.zig).
     deferred_native: bool = false,
     ctx: *anyopaque,
@@ -171,6 +173,8 @@ pub const Text = struct {
         render: *const fn (ctx: *anyopaque, a: Allocator, messages: json.Value, options: RenderOptions, problem: *[]const u8) Error!Rendered,
         /// The template source, read for the reasoning efforts it names.
         template_source: *const fn (ctx: *anyopaque) []const u8,
+        /// Every template a render may choose (default, tool_use), unallocated; null: the set can't be told.
+        template_parts: ?*const fn (ctx: *anyopaque) [2][]const u8 = null,
         /// Whether an id is a special token (an added token flagged special); null: none are known.
         special: ?*const fn (ctx: *anyopaque, id: u32) bool = null,
         /// Membership in the added-token table, including entries not flagged special; null: none are known.
@@ -181,6 +185,8 @@ pub const Text = struct {
         encode_masked: ?*const fn (ctx: *anyopaque, a: Allocator, text: []const u8, spans: []const Span, problem: *[]const u8) Error![]u32 = null,
         /// A token's own bytes (a partial UTF-8 sequence kept whole) for logprob rows; null: the tokenizer can't say.
         token_bytes: ?*const fn (ctx: *anyopaque, a: Allocator, id: u32) Allocator.Error!?[]u8 = null,
+        /// Borrowed vocabulary piece for `id` with no allocation; null when the tokenizer cannot lend one.
+        token_piece: ?*const fn (ctx: *anyopaque, id: u32) ?[]const u8 = null,
     };
 
     pub fn encode(t: Text, a: Allocator, text: []const u8, add_special: bool) Error![]u32 {
@@ -214,6 +220,12 @@ pub const Text = struct {
         return f(t.ctx, a, id);
     }
 
+    /// Borrowed vocabulary piece for `id` without allocating, or null if unsupported.
+    pub fn tokenPiece(t: Text, id: u32) ?[]const u8 {
+        const f = t.vtable.token_piece orelse return null;
+        return f(t.ctx, id);
+    }
+
     pub fn eosIds(t: Text) []const u32 {
         return t.vtable.eos_ids(t.ctx);
     }
@@ -241,6 +253,11 @@ pub const Text = struct {
 
     pub fn templateSource(t: Text) []const u8 {
         return t.vtable.template_source(t.ctx);
+    }
+
+    pub fn templateParts(t: Text) ?[2][]const u8 {
+        const f = t.vtable.template_parts orelse return null;
+        return f(t.ctx);
     }
 
     pub fn isAdded(t: Text, id: u32) bool {

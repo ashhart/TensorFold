@@ -68,6 +68,7 @@ test "selected live shape reaches real tiled projections and DeltaNet scan dispa
     e.affine.pdl = false;
     e.affine.wide_verify = false;
     e.affine.split = null;
+    e.affine.volta = null;
     e.tables = .{ .d = &d, .ptr = 0x1000, .len = q.round.bytes };
     e.g.v_heads = 4;
     e.geo = .{ .hid = 512, .nk = 2, .nv = 4, .qh = 4, .kvh = 1, .nl = 1 };
@@ -221,6 +222,8 @@ test "deferred calibration: a late failure frees temporary storage and publishes
 
 test "served scratch: one drafter frame does not allocate 128 streams of logits and attention" {
     var d: q.draft.Draft = undefined;
+    d.attn_kv = null;
+    d.gather_vec = null;
     var target: q.engine.Engine = undefined;
     target.g.hidden = 5120;
     target.g.layers = 64;

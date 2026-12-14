@@ -168,8 +168,8 @@ extern "C" __global__ void __launch_bounds__(tf_rms_strided::LT) tf_ctl_tail_moe
 extern "C" __global__ void __launch_bounds__(tf_wrows::NT) tf_ctl_wrows_part_edge(const __nv_bfloat16* q, const __nv_bfloat16* kc,
                                                                                  const __nv_bfloat16* vc, const int* pos, const int* slot,
                                                                                  float* po, float* pm, float* pl, int h, int hk, int win,
-                                                                                 long long ring, float scale) {
-    tf_wrows::part<256, tf_wrows::EDGE>(q, kc, vc, pos, slot, po, pm, pl, h, hk, win, ring, scale);
+                                                                                 long long ring, float scale, int chunks) {
+    tf_wrows::part<256, tf_wrows::EDGE>(q, kc, vc, pos, slot, po, pm, pl, h, hk, win, ring, scale, chunks);
 }
 
 extern "C" __global__ void __launch_bounds__(tf_wrows::NT) tf_ctl_wrows_merge_rescale(const float* po, const float* pm, const float* pl,
@@ -471,6 +471,10 @@ using tf_glue::tf_exp;
 #define SEG_CHUNK tf_ctl_paged_attn_chunk_segs_64
 #define SEG_MERGE tf_ctl_paged_attn_merge_segs_64
 #include "paged_attn_segs.cuh"
+#define PAIR_CHUNK tf_ctl_paged_attn_prompt_pair_128_g6
+#define PAIR_VLANE 1
+#define PAIR_REUSE_KV
+#include "paged_attn_prompt_pair.cuh"
 }  // namespace tf_ctl_paged
 
 #define PATTN_VLANE 1
@@ -492,6 +496,7 @@ extern "C" __global__ void __launch_bounds__(256, 1) tf_ctl_pattn_64(const __nv_
 }
 }  // namespace tf_prefill_attention
 #include "contract_ctl_router.cuh"
+#include "contract_glm_mtp_pick.cuh"
 
 #include "contract_glm_post_base.cuh"
 // DFlash2 selectors: one accepts non-finite scores and one folds a rejected predecessor to row zero.
@@ -584,3 +589,5 @@ extern "C" __global__ void __launch_bounds__(256) tf_ctl_ink2_df2_walk_nonfinite
     __syncthreads();
   }
 }
+
+#include "controls/gdn_vsplit_reference.cuh"

@@ -20,17 +20,59 @@ fn depth(s: c.Shape) usize {
     return s.k + 2 * parts;
 }
 
-const names = [2][]const u8{
+/// Query-head group family tested by this contract instance: 12-head (Flash Next 125B) or 8-head (Qwen4-35B).
+pub const Group = enum { g12, g8 };
+
+/// Either the real launch or a planted control halving the softmax scale (must fail gate 3).
+pub const Fault = enum {
+    none,
+    half_scale,
+
+    fn name(f: Fault, group: Group, k: kit.Kind) ?[]const u8 {
+        return switch (f) {
+            .none => null,
+            .half_scale => switch (group) {
+                .g12 => if (k == .bf16) "control: tf_fn_sparse_lanes12_bf16 halves attention scale" else "control: tf_fn_sparse_lanes12_f16 halves attention scale",
+                .g8 => if (k == .bf16) "control: tf_fn_sparse_lanes8_bf16 halves attention scale" else "control: tf_fn_sparse_lanes8_f16 halves attention scale",
+            },
+        };
+    }
+};
+
+const names_g12 = [2][]const u8{
     "hip tf_fn_sparse_lanes12_f16 and tf_fn_sparse_merge",
     "hip tf_fn_sparse_lanes12_bf16 and tf_fn_sparse_merge",
+};
+const names_g8 = [2][]const u8{
+    "hip tf_fn_sparse_lanes8_f16 and tf_fn_sparse_merge",
+    "hip tf_fn_sparse_lanes8_bf16 and tf_fn_sparse_merge",
+};
+const served_g12 = [_]c.Shape{
+    .{ .rows = 64, .n = 24, .k = 1024 },
+    .{ .rows = 17, .n = 6, .k = 1024 },
+    .{ .rows = 16, .n = 12, .k = 4096 },
+    .{ .rows = 1, .n = 24, .k = 4096 },
+    .{ .rows = 2, .n = 24, .k = 4096 },
+    .{ .rows = 3, .n = 24, .k = 4096 },
+    .{ .rows = 4, .n = 24, .k = 4096 },
+};
+const served_g8 = [_]c.Shape{
+    .{ .rows = 64, .n = 16, .k = 1024 },
+    .{ .rows = 17, .n = 8, .k = 1024 },
+    .{ .rows = 17, .n = 7, .k = 1024 },
+    .{ .rows = 16, .n = 16, .k = 4096 },
+    .{ .rows = 1, .n = 16, .k = 4096 },
+    .{ .rows = 2, .n = 16, .k = 4096 },
+    .{ .rows = 3, .n = 16, .k = 4096 },
+    .{ .rows = 4, .n = 16, .k = 4096 },
 };
 const rule = "a NaN a row did not select never reaches it; a selected value reaches its dim, a selected key the head";
 const why = "the scalar kernel's fp32 sums in its order: a row's keys in 32-key tiles, a dim at a time";
 
-pub fn spec(k: kit.Kind) c.Spec {
+pub fn spec(k: kit.Kind, group: Group) c.Spec {
     return .{
-        .name = names[@intFromBool(k == .bf16)],
-        .replaces = "tf_fn_sparse_parts",
+        .name = (if (group == .g8) names_g8 else names_g12)[@intFromBool(k == .bf16)],
+        .replaces = if (group == .g8) "tf_fn_sparse_parts8" else "tf_fn_sparse_parts",
         .accum = .f32,
         .depth = depth,
         .ops = 6, // exp, the running rescale, the parts merge and the final divide
@@ -38,15 +80,7 @@ pub fn spec(k: kit.Kind) c.Spec {
         .nan = .{ .stated = rule },
         .tiles = .{ .{ .size = 4, .min = 1 }, .{}, .{} },
         // a prompt tile, a rank's tail slice, a deep cache, a decode row and the MTP verify windows of 2 to 4
-        .served = &.{
-            .{ .rows = 64, .n = 24, .k = 1024 },
-            .{ .rows = 17, .n = 6, .k = 1024 },
-            .{ .rows = 16, .n = 12, .k = 4096 },
-            .{ .rows = 1, .n = 24, .k = 4096 },
-            .{ .rows = 2, .n = 24, .k = 4096 },
-            .{ .rows = 3, .n = 24, .k = 4096 },
-            .{ .rows = 4, .n = 24, .k = 4096 },
-        },
+        .served = if (group == .g8) &served_g8 else &served_g12,
         .sums = .{ .f16 = 0, .bf16 = 0, .why = why, .exact = false },
     };
 }
@@ -56,6 +90,8 @@ pub const SparseLanes = struct {
     rig: rig_.Rig,
     l: hip.Launcher,
     k: kit.Kind,
+    group_kind: Group = .g12,
+    fault: Fault = .none,
     arena: std.heap.ArenaAllocator,
     shape: c.Shape = undefined,
     fill: g.Fill = .random,
@@ -73,8 +109,8 @@ pub const SparseLanes = struct {
     base: u64 = 0, // the replaced kernel's output
     msg: [200]u8 = undefined,
 
-    pub fn init(a: std.mem.Allocator, rt: *const hip.Runtime, s: hip.Stream, l: *const hip.Launcher) SparseLanes {
-        return .{ .rig = .{ .a = a, .r = rt, .s = s }, .l = l.*, .k = kit.act(), .arena = .init(a) };
+    pub fn init(a: std.mem.Allocator, rt: *const hip.Runtime, s: hip.Stream, l: *const hip.Launcher, k: kit.Kind, group_kind: Group, fault: Fault) SparseLanes {
+        return .{ .rig = .{ .a = a, .r = rt, .s = s }, .l = l.*, .k = k, .group_kind = group_kind, .fault = fault, .arena = .init(a) };
     }
 
     pub fn deinit(self: *SparseLanes) void {
@@ -83,7 +119,10 @@ pub const SparseLanes = struct {
     }
 
     pub fn kernel(self: *SparseLanes) g.Kernel {
-        return .{ .spec = spec(self.k), .ctx = self, .vt = &vt };
+        var s = spec(self.k, self.group_kind);
+        const control = self.fault.name(self.group_kind, self.k);
+        if (control) |name| s.name = name;
+        return .{ .spec = s, .ctx = self, .vt = &vt, .control = if (control != null) .shapes else null };
     }
 
     const vt = g.hooks(SparseLanes);
@@ -128,7 +167,10 @@ pub const SparseLanes = struct {
 
     /// Random: values in [-1, 1) exact in the kind. Stress: q = 0 and integer values, so every weight is 1.
     pub fn prepare(self: *SparseLanes, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
-        const group: usize = if (shape.n % 12 == 0) 12 else 6;
+        const group: usize = switch (self.group_kind) {
+            .g12 => if (shape.n % 12 == 0) 12 else 6,
+            .g8 => if (shape.n % 8 == 0) 8 else 7,
+        };
         if (shape.rows < 1 or shape.n % group != 0 or shape.k < 12 * shape.rows + 64 or shape.k > 20000) return false;
         self.rig.reset();
         _ = self.arena.reset(.retain_capacity);
@@ -182,6 +224,8 @@ pub const SparseLanes = struct {
     pub fn run(self: *SparseLanes) !void {
         const s = self.shape;
         const d = self.dev;
+        const kv = s.n / self.group;
+        const run_scale: f32 = if (self.fault == .half_scale) scale * 0.5 else scale;
         try self.l.fn_sparse_attention(
             @ptrFromInt(d[0]),
             @ptrFromInt(d[1]),
@@ -196,10 +240,10 @@ pub const SparseLanes = struct {
             @ptrFromInt(self.out),
             @intCast(s.rows),
             @intCast(s.n),
-            @intCast(s.n / self.group),
+            @intCast(kv),
             dims,
             @intCast(s.k),
-            scale,
+            run_scale,
             parts,
             self.rig.s.handle,
         );

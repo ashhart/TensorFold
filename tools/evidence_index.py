@@ -7,7 +7,7 @@ date, at which grade, and whether the evidence is stale or failed.
 
 The sources walked on a checkout are:
 
-- ``docs/receipts/**``            the device and host receipts (free-form README + JSON)
+- ``docs/receipts/*/README.md``   immediate run READMEs, without JSON sidecars or nested directories
 - ``docs/optimization-ledger.md`` the family x optimization status table
 - ``tools/conformance_profiles/`` the served-exactness gate profiles (the kit's inputs)
 - ``docs/recipes/lfm3-native.md`` the LFM3 evidence ledger
@@ -45,6 +45,10 @@ from pathlib import Path
 from evidence_capabilities import CapabilitiesError, read_facts
 
 GRADES = ("host_test", "kernel_contract", "served_exactness", "served_speed")
+
+
+class ProfileError(ValueError):
+    """A consumed conformance profile could not be read or parsed."""
 
 # Canonical family names, from the optimization ledger's family table. The ledger's
 # short codes map to the source directory names under zig/src/families/.
@@ -253,10 +257,18 @@ def read_conformance_profiles(root):
     if not prof_dir.is_dir():
         return records
     for p in sorted(prof_dir.glob("*.json")):
+        source = repr(p.relative_to(root).as_posix()[:160])
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
+        except (OSError, UnicodeError, ValueError, RecursionError):
+            raise ProfileError(f"conformance profile {source}: unreadable or invalid JSON") from None
+        if not isinstance(data, dict):
+            raise ProfileError(f"conformance profile {source}: expected an object")
+        if any(key in data and not isinstance(data[key], str) for key in ("name", "family")):
+            raise ProfileError(f"conformance profile {source}: name and family must be strings")
+        if "gates" in data and (not isinstance(data["gates"], list)
+                                or any(not isinstance(gate, str) for gate in data["gates"])):
+            raise ProfileError(f"conformance profile {source}: gates must be a list of strings")
         m = re.match(r"^\s*(\S+)\s+on\s+(\S+)", data.get("family", ""))
         fam, backend = (m.group(1), m.group(2).lower()) if m else (data.get("family"), None)
         gates = data.get("gates") or ["drafted", "repeat", "concurrent", "resumed", "refusals"]
@@ -527,7 +539,7 @@ def main(argv=None):
 
     try:
         index = build_index(args.root, args.capabilities)
-    except CapabilitiesError as error:
+    except (CapabilitiesError, ProfileError) as error:
         ap.error(str(error))
     text = json.dumps(index, indent=2, ensure_ascii=False)
     if args.output:

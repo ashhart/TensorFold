@@ -5,6 +5,7 @@ const api = @import("engine_api.zig");
 const LaneHost = @import("lane_host.zig").LaneHost;
 const Reason = api.Reason;
 const Request = api.Request;
+const load = @import("lane_host_load.zig");
 
 const Box = struct {
     mutex: std.Io.Mutex = .init,
@@ -56,6 +57,99 @@ const Pool = struct {
 
 const short_prompt = [_]u32{ 3, 1, 4, 1, 5, 9, 2, 6 };
 const long_prompt: [64]u32 = @splat(7);
+
+const refuse_why = "this request can never fit this engine: its prompt and reply pass the window";
+/// A backend whose longs never fit and say why at admission; shorts fit and run. `calls` counts refusal asks.
+const Refuse = struct {
+    var calls = std.atomic.Value(usize).init(0);
+    fn fits(_: *anyopaque, prompt: u32, _: u32) bool {
+        return prompt < long_prompt.len;
+    }
+    fn refuse(_: *anyopaque, prompt: u32, _: u32) ?[]const u8 {
+        _ = calls.fetchAdd(1, .monotonic);
+        return if (prompt >= long_prompt.len) refuse_why else null;
+    }
+};
+
+test "a request that can never fit is refused at admission in the backend's words, with no stream and one failure" {
+    const gpa = std.testing.allocator;
+    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(gpa);
+    var target: lanes.fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(gpa, &cfg, target.backend(), clock.clock());
+    defer core.deinit();
+    var unused: u8 = 0;
+    var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 2, .admit = .{ .ctx = &unused, .fits = Refuse.fits, .refuse = Refuse.refuse } });
+    try host.start();
+    defer host.stop();
+    Refuse.calls.store(0, .monotonic);
+    const e = host.engine();
+    const big: Request = .{ .prompt = &long_prompt, .max_tokens = 4 };
+    var box: Box = .{};
+    try e.submit(1, &big, .{ .ctx = &box, .event = Box.event });
+    try std.testing.expectEqual(@as(?Reason, .failed), box.waitFor(2000));
+    try std.testing.expectEqualStrings(refuse_why, box.message);
+    try std.testing.expectEqual(@as(u64, 1), host.load.failures[@backingInt(load.Failure.prompt_too_large)]);
+    try std.testing.expectEqual(@as(u32, 0), target.lanes.count()); // no stream and no pass started
+    try std.testing.expectEqual(@as(usize, 1), Refuse.calls.load(.monotonic)); // asked once: pick carried the reason to takeJob
+}
+
+test "a request that can never fit is refused while every lane is busy, and queued work still runs" {
+    const gpa = std.testing.allocator;
+    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(gpa);
+    var target: lanes.fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(gpa, &cfg, target.backend(), clock.clock());
+    defer core.deinit();
+    var unused: u8 = 0;
+    var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 1, .admit = .{ .ctx = &unused, .fits = Refuse.fits, .refuse = Refuse.refuse } });
+    try host.start();
+    defer host.stop();
+    const e = host.engine();
+    var running: Box = .{};
+    var big: Box = .{};
+    var small: Box = .{};
+    const busy: Request = .{ .prompt = &short_prompt, .max_tokens = 100000 };
+    const never: Request = .{ .prompt = &long_prompt, .max_tokens = 4 };
+    const fitting: Request = .{ .prompt = &short_prompt, .max_tokens = 4 };
+    try e.submit(1, &busy, .{ .ctx = &running, .event = Box.event });
+    try std.testing.expect(running.startsWithin(2000)); // the only lane runs
+    try e.submit(2, &never, .{ .ctx = &big, .event = Box.event });
+    try e.submit(3, &fitting, .{ .ctx = &small, .event = Box.event });
+    try std.testing.expectEqual(@as(?Reason, .failed), big.waitFor(2000)); // refused ahead of the busy-lane hold
+    try std.testing.expectEqualStrings(refuse_why, big.message);
+    std.Io.sleep(std.testing.io, .fromMilliseconds(50), .awake) catch {};
+    try std.testing.expectEqual(@as(usize, 0), small.state()[0]); // the fitting request waits for its lane
+    e.cancel(1);
+    try std.testing.expectEqual(@as(?Reason, .cancelled), running.waitFor(2000));
+    try std.testing.expectEqual(@as(?Reason, .length), small.waitFor(2000)); // then runs normally
+    try std.testing.expectEqual(@as(u64, 1), host.load.failures[@backingInt(load.Failure.prompt_too_large)]);
+}
+
+test "a fitting request through a refuse-equipped backend runs normally, with no failure counted" {
+    const gpa = std.testing.allocator;
+    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(gpa);
+    var target: lanes.fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(gpa, &cfg, target.backend(), clock.clock());
+    defer core.deinit();
+    var unused: u8 = 0;
+    var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 2, .admit = .{ .ctx = &unused, .fits = Refuse.fits, .refuse = Refuse.refuse } });
+    try host.start();
+    defer host.stop();
+    const small: Request = .{ .prompt = &short_prompt, .max_tokens = 4 };
+    var box: Box = .{};
+    try host.engine().submit(1, &small, .{ .ctx = &box, .event = Box.event });
+    try std.testing.expectEqual(@as(?Reason, .length), box.waitFor(2000));
+    try std.testing.expectEqual(@as(usize, 4), box.state()[0]);
+    try std.testing.expectEqual(@as(u64, 0), host.load.failures[@backingInt(load.Failure.prompt_too_large)]);
+}
 
 test "a short request behind one that waits for pool room runs beside the running stream" {
     const gpa = std.testing.allocator;

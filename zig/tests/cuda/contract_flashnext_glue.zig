@@ -45,7 +45,7 @@ const prompt_served = [_]c.Shape{
     .{ .rows = parts.max_chunk, .n = nv * dv, .k = dk },
 };
 
-/// The existing dispatch seams and chunk limits stay first; KR15's ordinary short-row cells follow.
+/// The existing dispatch seams and chunk limits stay first; ordinary short-row cells follow.
 const chain_served = prompt_served ++ [_]c.Shape{
     .{ .rows = 1, .n = nv * dv, .k = dk },
     .{ .rows = 4, .n = nv * dv, .k = dk },

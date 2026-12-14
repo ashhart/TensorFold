@@ -11,8 +11,13 @@ import env_scope as es
 from lean_check import ROOT, test_only
 
 DOC = "docs/environment-names.md"
-# Test data that only environment_test.zig imports.
-TEST_DATA = ("zig/src/platform/environment_valid_cases.zig",)
+# Test data whose literals are parser inputs, not environment readers.
+TEST_DATA = (
+    "zig/src/platform/environment_valid_cases.zig",
+    "zig/src/platform/forced_path_switches.zig",
+    "zig/src/platform/forced_path_switches_qwen35.zig",
+    "zig/src/platform/forced_path_switches_inkling2.zig",
+)
 # A whole literal shaped like a variable name, for the cross-check that every such spelling is a read or explained.
 SHAPED = re.compile(r'"([A-Z][A-Z0-9]*_[A-Z0-9_]*[A-Z0-9])"')
 # A build option a read can sit behind: the read is in a function only that option's builds call.
@@ -161,6 +166,9 @@ def named(src: er.Source, given: tuple[str, ...] | str, srcs: list[er.Source]) -
     if given == "registry":
         text += next(s.text for s in srcs if s.rel == "zig/src/platform/environment_safe_rules.zig")
         text += next(s.text for s in srcs if s.rel == "zig/src/platform/environment_dsv41_rules.zig")
+        text += next((s.text for s in srcs if s.rel == "zig/src/platform/environment_glm_rules.zig"), "")
+        text += next((s.text for s in srcs if s.rel == "zig/src/platform/environment_nemotron_rules.zig"), "")
+        text += next((s.text for s in srcs if s.rel == "zig/src/platform/environment_stage_rules.zig"), "")
         return tuple(re.findall(r'\.name = "([A-Za-z0-9_]+)"', text))
     switches = re.search(r"pub const Switch = enum \{\n(.*?)\n\};", text, re.S).group(1)
     return tuple(re.findall(r"^\s*([A-Z][A-Z0-9_]*),", switches, re.M)) + tuple(re.findall(r'\.name = "([A-Z0-9_]+)"', text))

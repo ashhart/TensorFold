@@ -1,4 +1,4 @@
-//! Kolibri-1's checkpoint on Metal: each shard's mapping as one no-copy buffer, every tensor a view at its offset.
+//! Kolibri-1's and 1.1's checkpoints on Metal: each shard mapped as one no-copy buffer, every tensor a view into it.
 const std = @import("std");
 const mtl = @import("metal");
 const core = @import("core");
@@ -14,17 +14,17 @@ pub var live: usize = 0;
 
 pub const Layer = struct {
     input_norm: Ref,
-    q: [2]Ref, // codes, scales
-    k: [2]Ref,
-    v: [2]Ref,
+    q: [2]Ref, // codes, scales; 1.1: bf16 rows, twice
+    k: ?[2]Ref, // null: the layer reads another layer's cache (1.1's kv_source_layers)
+    v: ?[2]Ref,
     q_norm: Ref,
-    k_norm: Ref,
+    k_norm: ?Ref,
     o: [2]Ref,
     post_attn_norm: Ref,
     pre_moe_norm: Ref,
-    router: Ref,
-    bias: Ref, // fp32 [E], widened at load (the select reads fp32)
-    experts: blocks.moe_sigmoid.Experts, // E routed, then the shared one
+    router: ?Ref, // null: a dense layer (1.1's mlp_only_layers)
+    bias: ?Ref, // fp32 [E], widened at load (the select reads fp32)
+    experts: blocks.moe_sigmoid.Experts, // E routed, then the shared one; a dense layer: its MLP alone
     post_moe_norm: Ref,
 };
 
@@ -62,9 +62,10 @@ pub const Weights = struct {
         return error.TensorOutsideShards;
     }
 
-    fn proj(w: *const Weights, p: ?names.Proj) ![2]Ref {
-        const x = p orelse return error.KvSourceLayersNotOnMetal;
-        return .{ try w.view(x.w), try w.view(x.s orelse return error.Bf16AttentionNotOnMetal) };
+    /// Block FP8 codes and scales, or (1.1) bf16 rows with no scales, which the products read as bf16 (`bf16 = 1`).
+    fn proj(w: *const Weights, p: names.Proj) ![2]Ref {
+        const rows = try w.view(p.w);
+        return .{ rows, if (p.s) |s| try w.view(s) else rows };
     }
 
     fn keep(w: *Weights, bytes: []const u8) !mtl.Buffer {
@@ -82,7 +83,7 @@ pub const Weights = struct {
         w.owned.deinit(w.gpa);
     }
 
-    /// A layer's experts, all in one shard (one weights buffer); released Kolibri-1 splits 30 of 50: refused here.
+    /// A layer's experts (or its dense MLP), all in one shard (one weights buffer); released Kolibri-1 splits 30 of 50.
     fn experts(w: *Weights, l: names.Layer, width: usize) !blocks.moe_sigmoid.Experts {
         const at = try w.gpa.alloc(ExpertAt, l.experts.len);
         defer w.gpa.free(at);
@@ -99,7 +100,6 @@ pub const Weights = struct {
 /// Every tensor checked by names.zig, each shard mapped once; copied: only expert offset tables and fp32 biases.
 pub fn load(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, dir: []const u8) !Weights {
     const c = try Config.read(gpa, io, dir);
-    if (c.v11) return error.Kolibri11NotOnMetal;
     var w: Weights = .{ .gpa = gpa, .device = device, .config = c, .ck = try core.checkpoint.Checkpoint.openModel(gpa, io, dir), .shards = &.{} };
     errdefer w.ck.close();
     var m = try names.map(gpa, &w.ck, c);
@@ -127,20 +127,22 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, dir: []const
     const bias = try gpa.alloc(f32, c.experts);
     defer gpa.free(bias);
     for (w.layers, m.layers) |*out, l| {
-        for (bias, 0..) |*b, e| b.* = @floatCast(@import("ref.zig").bf16At(l.bias.?, e));
+        if (l.bias) |b| for (bias, 0..) |*x, e| {
+            x.* = @floatCast(@import("ref.zig").bf16At(b, e));
+        };
         out.* = .{
             .input_norm = try w.view(l.input_norm),
             .q = try w.proj(l.q),
-            .k = try w.proj(l.k),
-            .v = try w.proj(l.v),
+            .k = if (l.k) |x| try w.proj(x) else null,
+            .v = if (l.v) |x| try w.proj(x) else null,
             .q_norm = try w.view(l.q_norm),
-            .k_norm = try w.view(l.k_norm orelse return error.KvSourceLayersNotOnMetal),
+            .k_norm = if (l.k_norm) |x| try w.view(x) else null,
             .o = try w.proj(l.o),
             .post_attn_norm = try w.view(l.post_attn_norm),
             .pre_moe_norm = try w.view(l.pre_moe_norm),
-            .router = try w.view(l.router orelse return error.DenseLayersNotOnMetal),
-            .bias = .{ .buf = try w.keep(std.mem.sliceAsBytes(bias)) },
-            .experts = try w.experts(l, c.moe_width),
+            .router = if (l.router) |x| try w.view(x) else null,
+            .bias = if (l.bias != null) .{ .buf = try w.keep(std.mem.sliceAsBytes(bias)) } else null,
+            .experts = try w.experts(l, if (l.router == null) c.dense_width else c.moe_width),
             .post_moe_norm = try w.view(l.post_moe_norm),
         };
     }

@@ -217,3 +217,5 @@ pub fn fp64(book: *const codec.Codebook, d: Data, o: Outputs, check: *ref.Check)
         try check.add(got, want[i], if (o.elem == 4) mag[i] else mag[i] + 256 * @abs(want[i]));
     };
 }
+
+pub const v4 = @import("exlr8_v4_cases.zig");

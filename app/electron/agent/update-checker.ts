@@ -21,7 +21,7 @@ export const MAX_UPDATE_MANIFEST_BYTES = 512 * 1024
 
 function supportedManifestContentType(contentType: string): boolean {
   const mime = contentType.split(';', 1)[0].trim().toLowerCase()
-  return mime === 'application/json' || mime.endsWith('+json') || mime === 'application/rss+xml' || mime === 'application/xml' || mime === 'text/xml'
+  return mime === 'application/json' || mime.endsWith('+json')
 }
 
 async function readManifestResponse(response: Response): Promise<{ text: string; contentType: string }> {
@@ -100,7 +100,7 @@ export async function checkUpdateFeed(
   assertUpdateFeedUrl(feedUrl)
   const target = await resolveUpdateHost(feedUrl, deps.lookup)
   const res = await pinnedFetch(target, {
-    headers: { Accept: 'application/json, application/rss+xml, application/xml, text/xml, */*' },
+    headers: { Accept: 'application/json' },
     signal,
   }, deps.fetchImpl ?? fetch)
   if (!res.ok) {
@@ -137,9 +137,8 @@ export async function checkUpdateFeed(
 }
 
 function parseFeed(text: string, contentType: string): ParsedFeed {
-  const trimmed = text.trim()
-  if (contentType.includes('json') || trimmed.startsWith('{') || trimmed.startsWith('[')) return parseJsonFeed(trimmed)
-  return parseAppcast(trimmed)
+  if (!supportedManifestContentType(contentType)) throw new Error('Update manifests must use JSON')
+  return parseJsonFeed(text.trim())
 }
 
 function parseJsonFeed(text: string): ParsedFeed {
@@ -209,54 +208,6 @@ function pickReleaseAsset(source: any): any | null {
   })
   scored.sort((a: { score: number; index: number }, b: { score: number; index: number }) => b.score - a.score || a.index - b.index)
   return scored[0]?.asset ?? assets[0]
-}
-
-function parseAppcast(xml: string): ParsedFeed {
-  const item = xml.match(/<item\b[\s\S]*?<\/item>/i)?.[0] ?? xml
-  const enclosureAttrs = parseAttrs(item.match(/<enclosure\b([^>]*)>/i)?.[1] ?? '')
-  const version =
-    enclosureAttrs['sparkle:shortVersionString']
-    ?? enclosureAttrs['sparkle:version']
-    ?? tagValue(item, 'sparkle:shortVersionString')
-    ?? tagValue(item, 'sparkle:version')
-  if (!version) throw new Error('Update appcast did not include a Sparkle version')
-  const downloadUrl = publicHttpsUrlValue(enclosureAttrs.url ?? tagValue(item, 'link'), 'update download URL')
-  const checksum = parseChecksum(enclosureAttrs['sparkle:sha256'] ?? enclosureAttrs.sha256 ?? enclosureAttrs.checksum ?? tagValue(item, 'sparkle:sha256') ?? tagValue(item, 'sha256'))
-  return {
-    version,
-    releaseName: tagValue(item, 'title'),
-    releaseNotes: normalizeReleaseNotes(
-      tagValue(item, 'description'),
-      enclosureAttrs['sparkle:releaseNotesLink'] ?? enclosureAttrs.releaseNotesLink ?? enclosureAttrs.releaseNotesUrl ?? tagValue(item, 'sparkle:releaseNotesLink') ?? tagValue(item, 'releaseNotesLink') ?? tagValue(item, 'releaseNotesUrl'),
-    ),
-    downloadUrl,
-    checksum,
-    signature: enclosureAttrs['sparkle:edSignature'] ?? enclosureAttrs.edSignature ?? tagValue(item, 'sparkle:edSignature'),
-    signaturePayload: canonicalJson({
-      version,
-      downloadUrl,
-      checksum: checksum?.value ?? null,
-    }),
-    automaticUpdate: null,
-  }
-}
-
-function parseAttrs(raw: string): Record<string, string> {
-  const attrs: Record<string, string> = {}
-  const re = /([\w:-]+)\s*=\s*["']([^"']+)["']/g
-  let m: RegExpExecArray | null
-  while ((m = re.exec(raw))) attrs[m[1]] = decodeEntities(m[2])
-  return attrs
-}
-
-function tagValue(xml: string, tag: string): string | null {
-  const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const m = xml.match(new RegExp(`<${escaped}\\b[^>]*>([\\s\\S]*?)<\\/${escaped}>`, 'i'))
-  return m ? decodeEntities(stripTags(m[1]).trim()) || null : null
-}
-
-function stripTags(s: string): string {
-  return s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/<[^>]+>/g, ' ')
 }
 
 function stringValue(value: unknown): string | null {
@@ -375,15 +326,6 @@ function sortJson(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortJson)
   if (!value || typeof value !== 'object') return value
   return Object.fromEntries(Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, sortJson(item)]))
-}
-
-function decodeEntities(value: string): string {
-  return value
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
 }
 
 // Semver order, so a beta sorts below its release (1.0.0-beta.1 < 1.0.0 < 1.0.1). Counting every

@@ -36,21 +36,19 @@ export interface SupervisorDeps {
   onPid?: (pid: number | null) => void
   // True when the next start should pass --cortheon.
   cortheon?: () => boolean
+  controlVector?: () => { file: string; alpha: number } | null
   learning?: (repo: string) => { enabled: boolean; graphFile: string } | null
   modelSettings?: (repo: string) => EngineModelGenerationSettings | null
 }
-
 export interface LiveEngine {
   model: string
   baseUrl: string
   apiKey: string
   greedyOnly?: boolean
 }
-
 export interface EngineRequestLease extends LiveEngine {
   release(): void
 }
-
 export interface SupervisorStatus {
   state: EngineState
   model: string | null
@@ -64,16 +62,15 @@ export interface SupervisorStatus {
   contextTokens: number | null
   // The running (or starting) server was given --cortheon.
   cortheonActive: boolean
+  controlVectorActive: boolean
   learningActive: boolean
 }
-
 const LOG_LINES = 200
 const GIB = 1024 ** 3
 
 export function formatGiB(bytes: number): string {
   return `${(bytes / GIB).toFixed(1)} GB`
 }
-
 export async function freeLoopbackPort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = net.createServer()
@@ -117,7 +114,6 @@ export async function probeModels(port: number, apiKey: string, timeoutMs = 2000
   const { ok, doc } = await engineJson(port, apiKey, 'GET', '/v1/models', undefined, timeoutMs)
   return ok && Array.isArray(doc?.data) ? doc : null
 }
-
 function positiveInt(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
 }
@@ -131,11 +127,9 @@ export async function readContextWindow(port: number, apiKey: string, model: str
   if (!ok) return { ok: false, contextWindow: null }
   return { ok: true, contextWindow: positiveInt(doc?.max_model_len) }
 }
-
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
-
 export class EngineSupervisor {
   private state: EngineState = 'stopped'
   private model: string | null = null
@@ -161,6 +155,7 @@ export class EngineSupervisor {
   private cancellation = 0
   private requestModel: string | null = null
   private cortheon = false
+  private controlVector: { file: string; alpha: number } | null = null
   private learning = false
   private greedyOnly = false
   // The TENSORFOLD_REQUEST_LOG value the running launch was given; null while no server runs.
@@ -184,13 +179,11 @@ export class EngineSupervisor {
     if (override && override.bytes > base) return { bytes: override.bytes, basis: `${override.key}=${override.gb} GB from Settings → Engine advanced${override.capped ? ', capped at this Mac\'s memory ceiling' : ''}; the engine applies its own final ceiling` }
     return { bytes: base, basis: this.memoryBudgetBytes < this.deps.totalMemoryBytes ? `70% of the lowered ${formatGiB(this.memoryBudgetBytes)} qualification budget` : `70% of this Mac's ${formatGiB(this.deps.totalMemoryBytes)}` }
   }
-
   memoryLimitFor(modelType: string | null | undefined): number { return this.memoryPolicyFor(modelType).bytes }
 
   get memoryBudgetBytes(): number {
     return loweredEngineMemoryBudget(this.deps.totalMemoryBytes, this.deps.memoryBudgetBytes)
   }
-
   status(): SupervisorStatus {
     return {
       state: this.state,
@@ -204,6 +197,7 @@ export class EngineSupervisor {
       memoryLimitBytes: this.memoryLimitBytes,
       contextTokens: this.contextTokens,
       cortheonActive: this.cortheon && (this.state === 'starting' || this.state === 'ready'),
+      controlVectorActive: this.controlVector != null && (this.state === 'starting' || this.state === 'ready'),
       learningActive: this.learning && (this.state === 'starting' || this.state === 'ready'),
     }
   }
@@ -497,9 +491,11 @@ export class EngineSupervisor {
     if (generation !== this.generation) this.fail('Engine start was cancelled.')
     const apiKey = randomBytes(32).toString('hex')
     this.cortheon = cortheonEnabledForRelease(this.deps.cortheon?.())
+    this.controlVector = this.deps.controlVector?.() ?? null
     const learning = this.deps.learning?.(model)
     this.learning = learning?.enabled === true
-    const args = ['serve', argument, '--host', '127.0.0.1', '--port', String(port), '--name', model, ...profileArgs, ...(drafterArgument ? ['--drafter', drafterArgument] : []), ...(this.cortheon ? ['--cortheon'] : []), ...(learning ? ['--slide-graph', learning.graphFile, ...(learning.enabled ? ['--slide'] : [])] : [])]
+    const controlArgs = this.controlVector ? ['--glp', this.controlVector.file, '--glp-alpha', String(this.controlVector.alpha)] : []
+    const args = ['serve', argument, '--host', '127.0.0.1', '--port', String(port), '--name', model, ...profileArgs, ...(drafterArgument ? ['--drafter', drafterArgument] : []), ...(this.cortheon ? ['--cortheon'] : []), ...controlArgs, ...(learning ? ['--slide-graph', learning.graphFile, ...(learning.enabled ? ['--slide'] : [])] : [])]
     // Independently reject a stale injected binary prefix as well as the normal serve choice.
     if (!CORTHEON_RELEASE_POLICY.enabled && [...binary.args, ...args].includes('--cortheon')) this.fail(CORTHEON_RELEASE_POLICY.reason)
     const env: NodeJS.ProcessEnv = { ...this.deps.env(), TENSORFOLD_API_KEY: apiKey, TENSORFOLD_NO_UPDATE_CHECK: '1' }

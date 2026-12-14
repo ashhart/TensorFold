@@ -44,7 +44,8 @@ pub fn read(ctx: *anyopaque, out: *api.Status, stream_tokens: []u32) void {
         if (stable) break;
     }
     out.* = .{
-        .healthy = !h.closing.load(.acquire) and !h.stale.load(.acquire) and (if (h.health) |source| source.read(source.ctx) else true),
+        .engine_stalls_total = h.stall.count(),
+        .healthy = !h.stall.unhealthy.load(.acquire) and !h.closing.load(.acquire) and !h.stale.load(.acquire) and (if (h.health) |source| source.read(source.ctx) else true),
         .failure = if (h.health) |source| (if (source.reason) |read_reason| read_reason(source.ctx) else null) else null,
         .stop = if (h.health) |source| (if (source.stop) |read_stop| read_stop(source.ctx) else null) else null,
         .running = @intCast(s.running),
@@ -187,10 +188,11 @@ fn fillTotals(h: *LaneHost, out: *api.Status) void {
     out.fill_run = if (run == 0) 1 else run;
 }
 
-/// `n` tokens delivered now; marks older than the window drop.
-pub fn noteDecoded(h: *LaneHost, n: usize, first: bool) void {
+/// `job` has delivered through `emitted` rows now; marks older than the window drop.
+pub fn noteDecoded(h: *LaneHost, job: *LaneHost.Job, emitted: usize) void {
     {
         const now = std.Io.Clock.awake.now(h.io).toNanoseconds();
+        if (h.trace) |t| t.line(.{ .t0_ns = now, .t1_ns = now, .kind = .decode, .id = job.id, .stream = job.seq, .rows_from = job.delivered, .rows_to = emitted });
         h.mutex.lockUncancelable(h.io);
         defer h.mutex.unlock(h.io);
         var keep: usize = 0;
@@ -200,8 +202,9 @@ pub fn noteDecoded(h: *LaneHost, n: usize, first: bool) void {
             keep += 1;
         }
         h.decoded.shrinkRetainingCapacity(keep);
+        const n = emitted - job.delivered;
         h.decoded.append(h.gpa, .{ .at = now, .tokens = n }) catch {};
-        @import("lane_host_load.zig").decoded(h, n, first);
+        @import("lane_host_load.zig").decoded(h, n, job.delivered == 0);
     }
     publish(h);
 }

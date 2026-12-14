@@ -140,3 +140,54 @@ test "landing rates move toward kept drafts; costs extend past the widest by row
     try std.testing.expectEqual(@as(usize, 15), c.copyDrafts(0.99));
     try std.testing.expectEqual(@as(usize, 3), c.copyDrafts(0.6));
 }
+
+/// On SSD, compare whole replies so a change of depth always starts with a fully initialized MTP history.
+pub const SsdDepth = struct {
+    const depths = [_]?usize{ 0, 1, null };
+    cost: [depths.len]f64 = @splat(0),
+    replies: usize = 0,
+
+    pub fn pick(s: SsdDepth) usize {
+        for (s.cost, 0..) |c, i| if (c == 0) return i;
+        const best = std.mem.indexOfMin(f64, &s.cost);
+        return if (s.replies % 16 == 0) (best + 1 + (s.replies / 16) % 2) % depths.len else best;
+    }
+
+    pub fn depth(i: usize) ?usize {
+        return depths[i];
+    }
+
+    pub fn observe(s: *SsdDepth, i: usize, ticks: u64, emitted: usize) void {
+        std.debug.assert(emitted > 0);
+        const cost = @as(f64, @floatFromInt(ticks)) / @as(f64, @floatFromInt(emitted));
+        s.cost[i] = if (s.cost[i] == 0) cost else (s.cost[i] + cost) / 2;
+        s.replies += 1;
+    }
+};
+
+test "SSD selector explores depths and prefers the least elapsed time per emitted token" {
+    var s: SsdDepth = .{};
+    for ([_]u64{ 100, 300, 200 }, 0..) |ticks, i| {
+        try std.testing.expectEqual(i, s.pick());
+        s.observe(i, ticks, 10);
+    }
+    try std.testing.expectEqual(@as(usize, 0), s.pick());
+}
+
+test "short SSD replies still explore every draft depth" {
+    var s: SsdDepth = .{};
+    for ([_]u64{ 100, 300, 200 }, 0..) |ticks, i| {
+        try std.testing.expectEqual(i, s.pick());
+        s.observe(i, ticks, 2); // one token from decode
+    }
+    try std.testing.expectEqual(@as(usize, 0), s.pick());
+}
+
+test "SSD selector counts replies ending after the prompt's first token" {
+    var s: SsdDepth = .{};
+    for ([_]u64{ 100, 300, 200 }, 0..) |ticks, i| {
+        try std.testing.expectEqual(i, s.pick());
+        s.observe(i, ticks, 1);
+    }
+    try std.testing.expectEqual(@as(usize, 0), s.pick());
+}

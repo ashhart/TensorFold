@@ -9,9 +9,11 @@ const Function = @import("../module.zig").Function;
 const util = @import("util.zig");
 
 const Error = runtime.Error;
-/// ceil(n / by) as a grid extent, as the MLX launches write it.
+/// ceil(n / by) as a grid extent, using u64 arithmetic so large n near maxInt(i32) cannot overflow.
 fn cdiv(n: c_int, by: c_int) c_uint {
-    return @intCast(@divTrunc(n + by - 1, by));
+    const nu: u64 = @intCast(n);
+    const bu: u64 = @intCast(by);
+    return @intCast((nu + bu - 1) / bu);
 }
 
 /// quant/mlx.hpp's GroupTable: the group scales' address and their kind (0 f32, 1 bf16, 2 f16).
@@ -33,6 +35,24 @@ pub const Weight = extern struct {
     global: f32 = 1,
 };
 
+/// quant/nvfp4.hpp's Nvfp4Routed: stacked NVFP4 experts dispatched over hip.moe (items, members).
+pub const Routed = extern struct {
+    x: u64,
+    words: u64,
+    scale: Table,
+    globals: u64,
+    out: u64,
+    items: u64,
+    members: u64,
+    x_div: c_int = 1,
+    m: c_int,
+    n: c_int,
+    k: c_int,
+    group: c_int = 16,
+    split_globals: c_int = 0,
+    experts: c_int = 0,
+};
+
 /// Four-bit codes, one scale a 16 inputs.
 pub const bits: c_int = 4;
 pub const group: c_int = 16;
@@ -44,9 +64,10 @@ const threads: c_int = 256;
 const narrow: c_int = 4;
 
 comptime {
-    // quant/nvfp4.hpp's Nvfp4, field for field: x, words, scale, out, m, n, k, group, global
+    // quant/nvfp4.hpp's Nvfp4 and Nvfp4Routed ABI sizes
     std.debug.assert(@sizeOf(Table) == 16);
     std.debug.assert(@sizeOf(Weight) == 64);
+    std.debug.assert(@sizeOf(Routed) == 96);
 }
 
 pub const Kernels = struct {
@@ -55,6 +76,8 @@ pub const Kernels = struct {
     col2: Function,
     col3: Function,
     col4: Function,
+    routed_col1: Function,
+    routed_block: Function,
 
     /// `tiles` is dot2_tiles.hip's module, where every build carries it.
     pub fn load(tiles: Module) Error!Kernels {
@@ -64,7 +87,23 @@ pub const Kernels = struct {
             .col2 = try tiles.function("tf_nvfp4_col2"),
             .col3 = try tiles.function("tf_nvfp4_col3"),
             .col4 = try tiles.function("tf_nvfp4_col4"),
+            .routed_col1 = try tiles.function("tf_nvfp4_routed_col1"),
+            .routed_block = try tiles.function("tf_nvfp4_routed_block"),
         };
+    }
+
+    /// Routed NVFP4 product `out` f32 (pairs, n) over `count` planned items.
+    pub fn routedGo(k: *const Kernels, r: *const runtime.Runtime, a: Routed, count: c_int, s: abi.Stream) Error!void {
+        if (count <= 0 or a.m <= 0 or a.n <= 0 or a.k <= 0 or a.x_div <= 0 or a.experts <= 0 or a.group != group) return error.Invalid;
+        if (@rem(a.k, 32) != 0) return error.Invalid;
+        if (a.split_globals != 0 and @rem(a.n, 2) != 0) return error.Invalid;
+        var args: hl.Args = .{};
+        try args.add(a);
+        const chunk: c_int = 64;
+        if (a.m == 1 and @rem(a.k, chunk) == 0) {
+            return go(r, k.routed_col1, .{ .x = cdiv(a.n, threads), .y = @intCast(count) }, .{ .x = @intCast(threads) }, s, &args);
+        }
+        try go(r, k.routed_block, .{ .x = cdiv(a.n, 64), .y = @intCast(count) }, .{ .x = @intCast(threads) }, s, &args);
     }
 
     /// The product `out` f32 (m, n): one call for a prompt's rows and a round's.

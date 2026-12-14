@@ -1,0 +1,29 @@
+// CDNA3 portable choices; costs rank valid kernels rather than recording timings.
+// Dense overrides retain the ordered group-128 dot2 chain at the listed product dimensions.
+.{
+    .gfx = "gfx942",
+    .dense_dot2_shapes = .{
+        .{ .m = 2, .n = 12288, .k = 4096 },
+        .{ .m = 4, .n = 12288, .k = 4096 },
+    },
+    .entries = .{
+        .{ .id = "mlx.project.decode.stream", .cost = 0 },
+        .{ .id = "mlx.project.decode.row", .cost = 1 },
+        .{ .id = "mlx.project.decode.lanes", .cost = 2 },
+        .{ .id = "mlx.project.decode.block", .cost = 3 },
+        .{ .id = "mlx.group.decode.stream", .cost = 0 },
+        .{ .id = "mlx.routed.decode.row", .cost = 0 },
+        .{ .id = "mlx.routed.decode.lanes", .cost = 1 },
+        .{ .id = "mlx.routed.decode.block", .cost = 2 },
+        .{ .id = "mlx.routed_act.decode.stream", .cost = 0 },
+        .{ .id = "mlx.project.prefill.kp3", .cost = 0, .rows = 8 },
+        .{ .id = "mlx.project.prefill.kp2", .cost = 0.5, .min_rows = 24, .rows = 32 },
+        .{ .id = "mlx.project.prefill.kp1", .cost = 1, .rows = 128 },
+        .{ .id = "mlx.project.prefill.gemm", .cost = 2 },
+        .{ .id = "mlx.project.prefill.block", .cost = 3 },
+        .{ .id = "mlx.routed.prefill.kp3", .cost = 0, .items = 1024, .pairs_per_item = 4 },
+        .{ .id = "mlx.routed.prefill.kp1", .cost = 1, .pairs_per_item = 6 },
+        .{ .id = "mlx.routed.prefill.gemm", .cost = 2 },
+        .{ .id = "mlx.routed.prefill.block", .cost = 3 },
+    },
+}

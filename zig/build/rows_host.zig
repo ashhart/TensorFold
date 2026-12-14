@@ -1,9 +1,25 @@
 //! Disk spill lifecycle runs without shaders, checkpoints or devices.
 const std = @import("std");
 pub fn tests(b: *std.Build, api: *std.Build.Module, all: *std.Build.Step) void {
+    b.step("test-spill-age-idle-host", "Rows retention runs on an actual idle turn without writer work").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{"spill age idle:"} })).step);
+    b.step("test-fork-prefill-host", "Scheduled and discovered prefix checkpoint sharing").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{ "prefix fork:", "prefix wait:", "whole fill:" } })).step);
+    const elastic_filter = b.option([]const u8, "elastic-filter", "One elastic capacity host regression");
+    const elastic_filters: []const []const u8 = if (elastic_filter) |one| &.{one} else &.{ "cache credits:", "cache pool:" };
+    b.step("test-elastic-cache-host", "Interprocess snapshot reservations and idle release").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = elastic_filters })).step);
     const filter = b.option([]const u8, "rows-filter", "One spill lifecycle host regression") orelse "rows_";
     const run = b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{filter} }));
     b.step("test-rows-host", "Spill lifecycle and file exactness without a GPU").dependOn(&run.step);
+    const probe = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/native/probe_hash.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "engine_api", .module = api }},
+    }), .filters = &.{"kept probe:"} }));
+    b.step("test-rows-probe-host", "Bounded native kept-image hashes equal the complete image without a GPU").dependOn(&probe.step);
+    all.dependOn(&probe.step);
+    const cadence = b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{"rows cadence"} }));
+    b.step("test-rows-cadence-host", "Opt-in imprint write cadence floor, coalescing, tips and leaks without a GPU").dependOn(&cadence.step);
     all.dependOn(&run.step);
     // the row projection's cutover table and chip key, without Metal (#3396)
     const cutover = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/row_cutover.zig"), .target = b.graph.host, .optimize = .debug }) }));

@@ -101,6 +101,33 @@ test "a grid point inside a request's own chunk is never its resume point, nor a
     try testing.expectEqualSlices(u32, &.{20}, marks); // the history's 23 floors to the start at 20
 }
 
+test "a request's latest message starts are marks floored to a page edge; the next turn on that prefix resumes there" {
+    const starts: radix.Rules = .{ .page = 4, .lookahead = 0, .min_gap = 1, .min_prompt = 0, .message_starts = 4 };
+    var f: Fake = .{};
+    var s = try radix.Store.init(testing.allocator, f.family(), f.pages(), starts);
+    defer s.deinit();
+    s.limit(.{ .pages = 32, .snaps = 8 });
+    const prompt = seq(40);
+    var q: radix.Query = .of(&prompt);
+    q.message_starts = &.{ 10, 22 };
+    const marks = try s.marks(testing.allocator, q, 0, 38, &.{}, &.{});
+    defer testing.allocator.free(marks);
+    try testing.expectEqualSlices(u32, &.{ 8, 20, 36 }, marks); // the starts at 10 and 22 on the page edges below
+    const mine = [_]u32{ 0, 1, 2, 3, 4 };
+    f.take(&mine);
+    defer f.end(&mine);
+    var path: [5]u32 = undefined;
+    for (marks[0..2]) |m| try testing.expect(s.keep(q, m, null, mine[0 .. m / 4], path[0 .. m / 4]).held);
+    var next = prompt;
+    next[22] = 99; // the next turn edits the message at 22
+    try testing.expectEqual(@as(u32, 20), s.find(.of(&next)).?.at());
+    var other = try radix.Store.init(testing.allocator, f.family(), f.pages(), text); // a family keeping no starts
+    defer other.deinit();
+    const none = try other.marks(testing.allocator, q, 0, 38, &.{}, &.{});
+    defer testing.allocator.free(none);
+    try testing.expectEqualSlices(u32, &.{36}, none);
+}
+
 test "a key of another length than its prompt reuses nothing and keeps nothing" {
     var f: Fake = .{};
     var s = try radix.Store.init(testing.allocator, f.family(), f.pages(), .{ .page = 4, .lookahead = 0, .min_gap = 1, .min_prompt = 0 });

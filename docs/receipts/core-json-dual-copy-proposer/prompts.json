@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "pack_id": "tf-json-copy-v1",
+  "prompts": [
+    {
+      "id": "edit_file_json_zig",
+      "sampling": "greedy",
+      "max_tokens": 512,
+      "temperature": 0.0,
+      "seed": null,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Update the Zig file below by changing ONLY `label: []const u8 = \"default\"` to `label: []const u8 = \"ring0\"` and keeping every other line verbatim. Reply with ONLY a single compact JSON object of the form {\"tool\":\"write_file\",\"path\":\"ring.zig\",\"content\":\"...\"} with standard JSON string escaping (\\n and \\\"). Do not include any explanation or markdown fences.\n\nconst std = @import(\"std\");\nconst Allocator = std.mem.Allocator;\n\npub const RingBuffer = struct {\n    gpa: Allocator,\n    data: []u8,\n    head: usize = 0,\n    tail: usize = 0,\n    count: usize = 0,\n    label: []const u8 = \"default\",\n\n    pub fn init(gpa: Allocator, cap: usize) !RingBuffer {\n        if (cap == 0) return error.ZeroCapacity;\n        return .{ .gpa = gpa, .data = try gpa.alloc(u8, cap) };\n    }\n\n    pub fn deinit(r: *RingBuffer) void {\n        r.gpa.free(r.data);\n        r.* = undefined;\n    }\n\n    pub fn push(r: *RingBuffer, byte: u8) !void {\n        if (r.count == r.data.len) return error.BufferFull;\n        r.data[r.tail] = byte;\n        r.tail = (r.tail + 1) % r.data.len;\n        r.count += 1;\n    }\n\n    pub fn pop(r: *RingBuffer) !u8 {\n        if (r.count == 0) return error.BufferEmpty;\n        const out = r.data[r.head];\n        r.head = (r.head + 1) % r.data.len;\n        r.count -= 1;\n        return out;\n    }\n\n    pub fn formatStatus(r: *const RingBuffer, buf: []u8) ![]const u8 {\n        return std.fmt.bufPrint(buf, \"ring=\\\"{s}\\\" count={d} cap={d}\\n\", .{ r.label, r.count, r.data.len });\n    }\n};\n"
+        }
+      ]
+    },
+    {
+      "id": "write_file_json_py",
+      "sampling": "greedy",
+      "max_tokens": 384,
+      "temperature": 0.0,
+      "seed": null,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Update the Python file below by changing ONLY `limit: int = 64` to `limit: int = 128` and keeping every other line verbatim. Reply with ONLY a single compact JSON object of the form {\"tool\":\"write_file\",\"path\":\"queue.py\",\"content\":\"...\"} with standard JSON string escaping (\\n and \\\"). Do not include any explanation or markdown fences.\n\nimport json\nfrom dataclasses import dataclass\n\n@dataclass\nclass TaskQueue:\n    name: str = \"worker\"\n    limit: int = 64\n\n    def validate(self, items: list[str]) -> bool:\n        if len(items) > self.limit:\n            raise ValueError(f\"queue '{self.name}' exceeded limit={self.limit}\")\n        for idx, item in enumerate(items):\n            if not item or \"\\n\" in item:\n                raise ValueError(f\"invalid item at index {idx}: {item!r}\")\n        return True\n\n    def serialize(self, items: list[str]) -> str:\n        self.validate(items)\n        return json.dumps({\"queue\": self.name, \"limit\": self.limit, \"items\": items})\n\n    def summary(self, items: list[str]) -> str:\n        return f\"queue=\\\"{self.name}\\\" size={len(items)}/{self.limit}\\n\"\n"
+        }
+      ]
+    },
+    {
+      "id": "prose_seeded",
+      "sampling": "seeded",
+      "max_tokens": 64,
+      "temperature": 0.8,
+      "seed": 424242,
+      "control_seed": 989898,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Describe a lighthouse during a winter storm in four vivid sentences."
+        }
+      ]
+    }
+  ]
+}

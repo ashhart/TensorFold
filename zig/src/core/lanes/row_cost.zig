@@ -1,6 +1,7 @@
 //! What a shared round's rows cost past the cost table on this machine, learned from the rounds it ran.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const ctx = @import("ctx_bucket.zig");
 
 const most_rows = 64;
 const rate = 0.1; // weight of the newest round at a width
@@ -14,9 +15,10 @@ const least_ms = 0.5; // a row's excess below this is the table's own noise
 const spread = [_]u64{ 0, 2, 4 }; // rows past the streams' own a round measures while there is no fit
 const most_ms = 25.0; // a row's excess past this is noise
 
-/// The rounds at one stream count: ms past the table, by total rows.
+/// The rounds at one stream count and context bucket: ms past the table, by total rows.
 const Widths = struct {
     streams: u32,
+    ctx_bucket: u8 = 0,
     ms: [most_rows + 1]f64 = @splat(0),
     rounds: [most_rows + 1]u32 = @splat(0),
     last: [most_rows + 1]u64 = @splat(0), // the clock when this width last ran
@@ -68,17 +70,17 @@ const Widths = struct {
     }
 };
 
-/// One fit's rounds, by stream count.
+/// One fit's rounds, by stream count and context bucket.
 const Fit = struct {
     widths: std.ArrayList(Widths) = .empty,
     clock: u64 = 0,
 
-    fn observe(f: *Fit, gpa: Allocator, streams: u32, rows: u64, ms: f64) !void {
+    fn observe(f: *Fit, gpa: Allocator, streams: u32, bucket: u8, rows: u64, ms: f64) !void {
         f.clock += 1;
         const w = for (f.widths.items) |*x| {
-            if (x.streams == streams) break x;
+            if (x.streams == streams and x.ctx_bucket == bucket) break x;
         } else blk: {
-            try f.widths.append(gpa, .{ .streams = streams });
+            try f.widths.append(gpa, .{ .streams = streams, .ctx_bucket = bucket });
             break :blk &f.widths.items[f.widths.items.len - 1];
         };
         const at: usize = @intCast(rows);
@@ -91,10 +93,10 @@ const Fit = struct {
         w.ms[at] += weight * (ms - w.ms[at]);
     }
 
-    /// While a stream count has no fit and has not measured every width of `spread`: the rows this round may take.
-    fn cap(f: *const Fit, streams: usize) ?u64 {
+    /// While a stream count and context bucket have no fit and missed `spread`: the rows this round may take.
+    fn cap(f: *const Fit, streams: usize, bucket: u8) ?u64 {
         const w = for (f.widths.items) |*x| {
-            if (x.streams == streams) break x;
+            if (x.streams == streams and x.ctx_bucket == bucket) break x;
         } else return streams; // nothing measured here yet: start from the plain width
         if (w.slope(f.clock) != null) return null;
         var measured = true;
@@ -103,16 +105,20 @@ const Fit = struct {
         return streams + spread[@intCast((f.clock / enough) % spread.len)];
     }
 
-    /// The fit at the nearest stream count that has one.
-    fn extra(f: *const Fit, streams: usize) f64 {
+    /// The fit at the nearest stream count, then nearest context bucket, that has one.
+    fn extra(f: *const Fit, streams: usize, bucket: u8) f64 {
         var best: ?f64 = null;
         var gap: usize = std.math.maxInt(usize);
+        var ctx_gap: u8 = std.math.maxInt(u8);
         for (f.widths.items) |*w| {
             const d = if (w.streams > streams) w.streams - streams else streams - w.streams;
-            if (d >= gap) continue;
+            const dc = ctx.distance(w.ctx_bucket, bucket);
+            const better = d < gap or (d == gap and dc < ctx_gap);
+            if (!better) continue;
             const s = w.slope(f.clock) orelse continue;
             best = s;
             gap = d;
+            ctx_gap = dc;
         }
         const ms = best orelse return 0;
         return if (@abs(ms) < least_ms) 0 else std.math.clamp(ms, -most_ms, most_ms);
@@ -130,28 +136,44 @@ pub const RowCost = struct {
 
     /// A shared round of `rows` at `streams` took `ms` past the table; a lone stream prices by its own window costs.
     pub fn observe(c: *RowCost, gpa: Allocator, streams: u32, rows: u64, ms: f64, sampled: bool) !void {
+        return c.observeAt(gpa, streams, 0, rows, ms, sampled);
+    }
+
+    pub fn observeAt(c: *RowCost, gpa: Allocator, streams: u32, bucket: u8, rows: u64, ms: f64, sampled: bool) !void {
         if (streams < 2 or rows > most_rows) return;
-        try c.all.observe(gpa, streams, rows, ms);
-        if (sampled) c.greedy.clock += 1 else try c.greedy.observe(gpa, streams, rows, ms);
+        try c.all.observe(gpa, streams, bucket, rows, ms);
+        if (sampled) c.greedy.clock += 1 else try c.greedy.observe(gpa, streams, bucket, rows, ms);
     }
 
     /// The most rows a shared round may take: `most`, or a width to measure while learning (no fit forms at one width).
     pub fn capRows(c: *const RowCost, streams: usize, sampled: bool, most: u64) u64 {
+        return c.capRowsAt(streams, 0, sampled, most);
+    }
+
+    pub fn capRowsAt(c: *const RowCost, streams: usize, bucket: u8, sampled: bool, most: u64) u64 {
         if (streams < 2 or c.all.clock == 0) return most;
-        const width = (if (sampled) c.all else c.greedy).cap(streams) orelse return most;
+        const width = (if (sampled) c.all else c.greedy).cap(streams, bucket) orelse return most;
         return @min(width, most);
     }
 
     /// While learning, the width capRows measures, reached whatever it costs (0 once a fit or the table holds).
     pub fn leastRows(c: *const RowCost, streams: usize, sampled: bool) u64 {
+        return c.leastRowsAt(streams, 0, sampled);
+    }
+
+    pub fn leastRowsAt(c: *const RowCost, streams: usize, bucket: u8, sampled: bool) u64 {
         if (streams < 2 or c.all.clock == 0) return 0;
-        return (if (sampled) c.all else c.greedy).cap(streams) orelse 0;
+        return (if (sampled) c.all else c.greedy).cap(streams, bucket) orelse 0;
     }
 
     /// The ms each row costs past the table (below it when rows cost less); nothing while no fit clears its noise.
     pub fn extraMs(c: *const RowCost, streams: usize, sampled: bool) f64 {
+        return c.extraMsAt(streams, 0, sampled);
+    }
+
+    pub fn extraMsAt(c: *const RowCost, streams: usize, bucket: u8, sampled: bool) f64 {
         if (streams < 2) return 0;
-        return if (sampled) c.all.extra(streams) else c.greedy.extra(streams);
+        return if (sampled) c.all.extra(streams, bucket) else c.greedy.extra(streams, bucket);
     }
 };
 

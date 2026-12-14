@@ -67,3 +67,53 @@ test "a node pulls a missing shard's ranges from its peer over the links and loa
     try std.testing.expectEqual(@as(u64, 3), sim.agents[0].served);
     for (bytes[header + 90_000 ..][0..10]) |b| try std.testing.expectEqual(@as(u8, 8), b);
 }
+
+/// Answers a pull as the fabric might: chunks from another peer first, then the source's own, relayed on another link.
+const Answers = struct {
+    ag: *pull.Agent,
+    step: u32 = 0,
+
+    fn chunk(x: *Answers, link: u8, from: node.NodeId, status: pull.Status, fill: u8, data: []const u8) !void {
+        const wire = @import("wire.zig");
+        var buf: [128]u8 = undefined;
+        var o: wire.Out = .{ .buf = &buf };
+        try o.int(u32, x.ag.next_id);
+        try o.int(u8, @backingInt(status));
+        try o.bytes(&@as([32]u8, @splat(fill)));
+        try o.bytes(data);
+        const s = x.ag.sink();
+        s.handle(s.ctx, link, .{ .kind = .chunk, .from = from, .to = 1, .len = @intCast(o.at) }, buf[wire.header_bytes..o.at]);
+    }
+
+    fn pump(ctx: *anyopaque) anyerror!void {
+        const x: *Answers = @ptrCast(@alignCast(ctx));
+        x.step += 1;
+        switch (x.step) {
+            1 => try x.chunk(2, 2, .failed, 0, ""), // node 2 is not the source: ignored
+            2 => try x.chunk(2, 2, .ok, 0xAA, "BAD!"),
+            3 => try x.chunk(1, 3, .ok, 0xBB, "GOOD"), // the source, on link 1 though the request left on link 2
+            else => {},
+        }
+    }
+};
+
+test "STATE-3: a pull takes only its source's answer, ignoring other peers', and takes it on any link (a relay)" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var net = try fake_net.Net.init(gpa, 3, 3);
+    defer net.deinit();
+    net.cable(0, 2, 1, 2); // the request's route toward node 3
+    var m0 = membership.Membership.init(gpa, .{}, .{ .id = 1 }, 1);
+    defer m0.deinit();
+    try m0.members.append(gpa, .{ .entry = .{ .id = 3, .incarnation = 1 }, .heard = 0, .route = 2 });
+    const files = [_]checkpoint.File{};
+    var answers: Answers = .{ .ag = undefined };
+    var ag: pull.Agent = .{ .io = io, .gpa = gpa, .dir = tmp.dir, .files = &files, .members = &m0, .t = net.transport(0), .pump = Answers.pump, .pump_ctx = &answers, .sources = &.{3} };
+    defer ag.deinit();
+    answers.ag = &ag;
+    var out = [_]u8{ 0, 0, 0, 0 };
+    const src = ag.source();
+    const sha = try src.pull(src.ptr, 0, 0, &out);
+    try std.testing.expectEqual(@as([32]u8, @splat(0xBB)), sha);
+    try std.testing.expectEqualStrings("GOOD", &out);
+}

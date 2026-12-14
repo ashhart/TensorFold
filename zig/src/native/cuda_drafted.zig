@@ -9,6 +9,7 @@ const startup = @import("cuda_startup_costs.zig");
 pub const Served = struct {
     backend: lanes.backend.Backend,
     facts: lanes.Model,
+    target: lanes.Model = .{}, // the family's own facts: every wrap starts here, so Drafted's AND/OR never stick
     stream_bytes: usize,
     held: ?*Held = null,
     source: ?api.DraftSources.Named = null,
@@ -16,10 +17,13 @@ pub const Served = struct {
     /// The family's own per-stream buffers, when its Loaded pre-allocates them.
     family: ?struct { ctx: *anyopaque, reserve: *const fn (*anyopaque, u32) anyerror!void } = null,
 
-    /// The family's and the drafter's per-stream buffers for `streams`, once the server knows the count.
+    /// Per-stream buffers for `streams`; before `calibrate`, whose served tables a later rewrap of `target` would drop.
     pub fn reserve(s: *Served, streams: u32) !void {
         if (s.family) |f| try f.reserve(f.ctx, streams);
-        if (s.held) |h| try h.reserve(h.ctx, streams);
+        if (s.held) |h| {
+            try h.reserve(h.ctx, streams);
+            s.facts = h.drafted.facts(s.target); // a drafter that times at reserve: its step, hold pass and round costs
+        }
     }
 
     pub fn calibrate(s: *Served, gpa: Allocator, cfg: *lanes.Config) !void {
@@ -39,10 +43,11 @@ pub const Served = struct {
 /// A family that times its windows once its pool attaches: prices into `s.facts`; false with `problem` set.
 pub fn price(comptime F: type, a: Allocator, io: std.Io, ctx: anytype, dir: []const u8, family: *anyopaque, s: *Served, problem: *[]const u8) !bool {
     if (comptime !@hasDecl(F, "priceWindows")) return true;
-    s.facts = F.priceWindows(family, io, ctx, dir, s.facts) catch |e| {
+    s.target = F.priceWindows(family, io, ctx, dir, s.target) catch |e| {
         problem.* = try std.fmt.allocPrint(a, "the native CUDA engine cannot time its windows ({s})", .{@errorName(e)});
         return false;
     };
+    s.facts = if (s.held) |h| h.drafted.facts(s.target) else s.target;
     return true;
 }
 
@@ -50,7 +55,7 @@ const Held = struct { drafted: lanes.drafted.Drafted, ctx: *anyopaque, close: *c
 
 /// `loaded`'s backend, wrapped with the drafter `o.drafter` names when it does; null with `problem` set on refusal.
 pub fn wrap(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, loaded: anytype, o: api.Open, problem: *[]const u8) !?Served {
-    var s: Served = .{ .backend = loaded.backend, .facts = loaded.facts, .stream_bytes = loaded.stream_bytes };
+    var s: Served = .{ .backend = loaded.backend, .facts = loaded.facts, .target = loaded.facts, .stream_bytes = loaded.stream_bytes };
     defer if (@hasDecl(F, "finishDrafterOpen")) F.finishDrafterOpen(loaded.ctx);
     if (@hasField(@TypeOf(loaded), "draft_kind")) if (loaded.draft_kind) |kind| {
         s.source = .{ .kind = kind, .name = o.drafter_name orelse o.drafter orelse "" };
@@ -91,6 +96,7 @@ pub fn wrap(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, loaded: 
         return null;
     };
     drafted_initialized = true;
+    if (@hasField(@TypeOf(opened), "first_rows")) h.drafted.first_rows = opened.first_rows; // drafted rounds keep the target's logprob rows
     s.source = .{ .kind = opened.drafter.kind, .name = o.drafter_name orelse dir };
     s.backend = h.drafted.backend();
     s.facts = h.drafted.facts(loaded.facts);
@@ -129,6 +135,53 @@ test "--drafter: a family that loads its own drafter (GLM's DFlash2) serves as i
     try std.testing.expectEqualStrings("--drafter: plain checkpoints load no draft model on CUDA", problem);
 }
 
+test "--drafter: the wrapper offers the target's first logprob row only when the family's drafter keeps rows" {
+    const fixture = lanes.drafted_fixture;
+    const gpa = std.testing.allocator;
+    var target: lanes.fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var head: fixture.FakeDrafter = .{};
+    defer head.deinit();
+    const Opened = struct {
+        drafter: lanes.drafter.Drafter,
+        ctx: *anyopaque,
+        close: *const fn (*anyopaque) void,
+        reserve: *const fn (*anyopaque, u32) anyerror!void,
+        first_rows: bool,
+    };
+    const Keeps = struct {
+        fn open(p: *anyopaque, rows: bool) Opened {
+            return .{ .drafter = @as(*fixture.FakeDrafter, @ptrCast(@alignCast(p))).drafter(), .ctx = p, .close = close, .reserve = reserve, .first_rows = rows };
+        }
+        fn close(_: *anyopaque) void {}
+        fn reserve(_: *anyopaque, _: u32) anyerror!void {}
+    };
+    const Rows = struct {
+        pub const model_type = "rows";
+        pub fn openDrafter(_: Allocator, _: std.Io, p: *anyopaque, _: []const u8, _: u8) !Opened {
+            return Keeps.open(p, true);
+        }
+    };
+    const NoRows = struct {
+        pub const model_type = "no-rows";
+        pub fn openDrafter(_: Allocator, _: std.Io, p: *anyopaque, _: []const u8, _: u8) !Opened {
+            return Keeps.open(p, false);
+        }
+    };
+    const Loaded = struct { backend: lanes.backend.Backend, facts: lanes.Model, stream_bytes: usize, ctx: *anyopaque };
+    const loaded: Loaded = .{ .backend = target.backend(), .facts = fixture.base(), .stream_bytes = 0, .ctx = &head };
+    const o: api.Open = .{ .dir = "target", .model_type = "rows", .drafter = "drafter" };
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var problem: []const u8 = "";
+    var with = (try wrap(Rows, arena.allocator(), gpa, std.testing.io, loaded, o, &problem)) orelse return error.TestUnexpectedResult;
+    defer with.close(gpa);
+    try std.testing.expect(with.held != null and with.backend.vtable.first_row != null);
+    var without = (try wrap(NoRows, arena.allocator(), gpa, std.testing.io, loaded, o, &problem)) orelse return error.TestUnexpectedResult;
+    defer without.close(gpa);
+    try std.testing.expect(without.held != null and without.backend.vtable.first_row == null);
+}
+
 test "--mtp-drafts 0 reaches drafter selection so an MTP refusal does not suppress other drafter kinds" {
     var called = false;
     const Opened = struct {
@@ -153,4 +206,94 @@ test "--mtp-drafts 0 reaches drafter selection so an MTP refusal does not suppre
     const served = (try wrap(F, arena.allocator(), std.testing.allocator, std.testing.io, loaded, o, &problem)) orelse return error.TestUnexpectedResult;
     try std.testing.expect(called);
     try std.testing.expect(served.held == null);
+}
+
+test "--drafter: the served facts carry what the drafter timed at reserve, not the untimed facts it opened with" {
+    const Timed = struct {
+        timed: bool = false,
+        const holds = [_]lanes.hold_price.HoldCost{.{ .streams = 1, .depth = 3, .ms = 2 }};
+        const costs = [_]lanes.config.Cost{ .{ .width = 1, .ms = 12 }, .{ .width = 8, .ms = 20 } };
+        fn of(p: *anyopaque) *@This() {
+            return @ptrCast(@alignCast(p));
+        }
+        fn facts(p: *anyopaque) lanes.drafter.Facts {
+            if (!of(p).timed) return .{ .depth = 3, .step_ms = 0, .shared_heads = false };
+            return .{ .depth = 3, .step_ms = 1.5, .hold_costs = &holds, .window_costs = &costs, .lane_costs = &costs };
+        }
+        fn reserve(p: *anyopaque, _: u32) anyerror!void {
+            of(p).timed = true;
+        }
+        fn close(_: *anyopaque) void {}
+        fn taps(_: *anyopaque) []const u32 {
+            return &.{};
+        }
+        fn open(_: *anyopaque, _: *lanes.Stream) anyerror!void {}
+        fn absorb(_: *anyopaque, _: []const lanes.drafter.Absorb) anyerror!void {}
+        fn hold(_: *anyopaque, _: []const lanes.drafter.Hold) anyerror!void {}
+        fn held(_: *anyopaque, _: []const *lanes.Stream, _: []const []u32) anyerror!void {}
+        fn release(_: *anyopaque, _: *lanes.Stream) void {}
+    };
+    const gpa = std.testing.allocator;
+    var d: Timed = .{};
+    const drafter: lanes.drafter.Drafter = .{ .ptr = &d, .vtable = &.{ .taps = Timed.taps, .facts = Timed.facts, .open = Timed.open, .absorb = Timed.absorb, .hold = Timed.hold, .held = Timed.held, .release = Timed.release } };
+    var target: lanes.fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var h: Held = .{ .drafted = try lanes.drafted.Drafted.init(gpa, target.backend(), drafter), .ctx = &d, .close = Timed.close, .reserve = Timed.reserve };
+    defer h.drafted.deinit();
+    const base: lanes.Model = .{ .exact_width = 8 };
+    var s: Served = .{ .backend = h.drafted.backend(), .facts = h.drafted.facts(base), .target = base, .stream_bytes = 0, .held = &h };
+    try std.testing.expectEqual(@as(f64, 0), s.facts.mtp_step_ms); // opened untimed: no prices yet
+    try std.testing.expect(!s.facts.shared_heads);
+    try std.testing.expectEqual(@as(usize, 0), s.facts.hold_costs.len);
+    try s.reserve(8);
+    try std.testing.expectEqual(@as(f64, 1.5), s.facts.mtp_step_ms);
+    try std.testing.expectEqual(@as(usize, 1), s.facts.hold_costs.len);
+    try std.testing.expectEqual(@as(usize, 2), s.facts.window_costs.len);
+    try std.testing.expect(s.facts.limit_shared_drafts == base.limit_shared_drafts); // the rest as the drafter set it
+    try std.testing.expectEqual(@as(u32, 3), s.facts.drafts);
+    try std.testing.expect(s.facts.shared_heads); // the drafter's reserve facts, not the AND with its open ones
+    const again = s.facts;
+    try s.reserve(8); // a drafter whose facts did not change at reserve serves the facts it had
+    try std.testing.expectEqualDeep(again, s.facts);
+    // a drafter whose facts never change: the old rewrap of the wrapped facts gave exactly what one wrap gives
+    try std.testing.expectEqualDeep(h.drafted.facts(base), h.drafted.facts(h.drafted.facts(base)));
+    const shared = [_]lanes.config.Cost{.{ .width = 16, .ms = 30 }};
+    d.timed = false;
+    const off: lanes.Model = .{ .exact_width = 8, .shared_heads = false, .shared_costs = &shared, .shared_mtp_cap = 2 };
+    var t: Served = .{ .backend = h.drafted.backend(), .facts = h.drafted.facts(off), .target = off, .stream_bytes = 0, .held = &h };
+    try t.reserve(8);
+    try std.testing.expect(!t.facts.shared_heads); // a target that turned shared heads off keeps them off
+    try std.testing.expectEqual(@as(usize, 1), t.facts.shared_costs.len); // and its own prices and caps survive
+    try std.testing.expectEqual(@as(u32, 2), t.facts.shared_mtp_cap);
+}
+
+/// Exercise Loop startup refusal through the serving wrapper with a live family context.
+pub fn checkLoopDrafterRefusal() !void {
+    const qwen35 = @import("qwen35");
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = "{\"dflash_config\":{}}" });
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(dir);
+
+    var e: qwen35.engine.Engine = undefined;
+    e.g.arith = .sensenova;
+    e.g.loop = .{ .start = 0, .end = 0, .count = 1, .mhc = null };
+    var l: qwen35.native.Lanes = undefined;
+    l.e = &e;
+    l.room = .{ .ctx = &l, .read = struct {
+        fn read(_: *anyopaque) ?u64 {
+            unreachable;
+        }
+    }.read };
+    var loaded: qwen35.native.Loaded = undefined;
+    loaded.ctx = &l;
+    var problem: []const u8 = "";
+    const o: api.Open = .{ .dir = dir, .model_type = "sensenova_loop", .drafter = dir };
+    const served = try wrap(qwen35.native_loop, t.allocator, t.allocator, t.io, loaded, o, &problem);
+    try t.expect(served == null);
+    try t.expectStringStartsWith(problem, "--drafter: SenseNova Loop drafts with its MTP head only");
+    try t.expect(l.room == null);
+    try t.expectStringStartsWith(qwen35.native_loop.explain(&l, error.NoLoopMtpFile).?, "--drafter: no MTP file found");
 }

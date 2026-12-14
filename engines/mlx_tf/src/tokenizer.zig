@@ -4,6 +4,7 @@
 //! Qwen pre-tokenization + priority-rank BPE merging, and Qwen3.5/3.8 chat formatting.
 pub const std = @import("std");
 pub const st = @import("safetensors.zig");
+const ws = @import("tokenizer_ws.zig");
 
 pub const SpecialToken = struct {
     content: []const u8,
@@ -28,6 +29,7 @@ pub const Tokenizer = struct {
     // (left_id << 32) | right_id -> merge rank (lower = higher priority)
     merges: std.AutoHashMapUnmanaged(u64, u32) = .empty,
     specials: std.ArrayList(SpecialToken) = .empty,
+    ws_runs: ws.WsRuns = .{},
     // Byte (0..255) -> UTF-8 bytes of its ByteLevel unicode char (1 or 2 bytes)
     byte_to_u8: [256][2]u8 = undefined,
     byte_to_len: [256]u8 = undefined,
@@ -69,6 +71,7 @@ pub const Tokenizer = struct {
             .max_digit_run = if (std.mem.indexOf(u8, raw, "\\p{N}{1,3}") != null) 3 else 1,
             .is_metaspace = (std.mem.indexOf(u8, raw, "\"Metaspace\"") != null or std.mem.indexOf(u8, raw, "\xE2\x96\x81") != null and std.mem.indexOf(u8, raw, "\"ByteLevel\"") == null),
             .id_to_bytes = try a.alloc([]u8, max_id),
+            .add_prefix_space = ws.hfAddsDummyPrefix(root),
         };
         for (tok.id_to_bytes) |*slot| slot.* = &.{};
         errdefer tok.deinit();
@@ -121,6 +124,10 @@ pub const Tokenizer = struct {
                     const id: u32 = jsonUint(iobj.get("id"), u32) orelse return error.InvalidTokenizer;
                     const content = try a.dupe(u8, jsonStr(iobj.get("content")) orelse return error.InvalidTokenizer);
                     try tok.specials.append(a, .{ .content = content, .id = id });
+                    const special = if (iobj.get("special")) |v| (v == .bool and v.bool) else false;
+                    const normalized = if (iobj.get("normalized")) |v| (v == .bool and v.bool) else !special;
+                    const ws_layout = tok.is_metaspace and !tok.add_prefix_space;
+                    if (ws_layout) tok.ws_runs.record(content, id, normalized);
                     if (std.mem.eql(u8, content, "<|start_header_id|>")) tok.chat_style = .llama3;
                     if (std.mem.eql(u8, content, "<start_of_turn>")) tok.chat_style = .gemma;
                     if (std.mem.eql(u8, content, "<|turn>")) tok.chat_style = .gemma4;
@@ -134,7 +141,7 @@ pub const Tokenizer = struct {
                     }
                     if (id < max_id) {
                         if (tok.id_to_bytes[id].len > 0) a.free(tok.id_to_bytes[id]);
-                        tok.id_to_bytes[id] = try a.dupe(u8, content);
+                        tok.id_to_bytes[id] = if (ws_layout and !special) try tok.decodeMetaspace(content) else try a.dupe(u8, content);
                     }
                 }
                 // Sort longest special token first for greedy matching
@@ -327,6 +334,11 @@ pub const Tokenizer = struct {
                 }
                 try ids.append(a, sp.id);
                 pos += sp.content.len;
+                plain_start = pos;
+            } else if (self.ws_runs.matchAt(text, pos)) |r| {
+                if (pos > plain_start) try self.encodePlain(a, text[plain_start..pos], &ids);
+                try ids.append(a, r.id);
+                pos += r.len;
                 plain_start = pos;
             } else {
                 pos += 1;

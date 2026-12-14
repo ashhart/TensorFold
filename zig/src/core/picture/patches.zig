@@ -97,21 +97,11 @@ pub fn prepareRgb(gpa: std.mem.Allocator, img: picture.Rgb, bytes_hash: u64, p: 
     };
 }
 
-fn normalized(value: u8, channel: usize, p: Patches) f32 {
-    if (p.fused) {
-        const bias: f32 = @floatCast(@as(f64, p.mean[channel]) / p.rescale);
-        const divisor: f32 = @floatCast(@as(f64, p.std[channel]) / p.rescale);
-        const centered: f32 = @as(f32, @floatFromInt(value)) - bias;
-        return centered / divisor;
-    }
-    const scaled: f32 = @floatCast(@as(f64, @floatFromInt(value)) * p.rescale);
-    const centered: f32 = scaled - p.mean[channel];
-    return centered / p.std[channel];
-}
-
 pub fn patchify(gpa: std.mem.Allocator, img: picture.Rgb, p: Patches) error{OutOfMemory}![]f32 {
     const gh = img.height / p.patch;
     const gw = img.width / p.patch;
+    // one 256-entry table a channel: each u8's float, the processors' own arithmetic, read a pixel at a time
+    const lut = picture.normalize.table(if (p.fused) .fused else .unfused, p.rescale, p.mean, p.std);
     const out = try gpa.alloc(f32, gh * gw * p.width());
     var at: usize = 0;
     for (0..gh / p.merge) |block_y| for (0..gw / p.merge) |block_x| {
@@ -120,7 +110,7 @@ pub fn patchify(gpa: std.mem.Allocator, img: picture.Rgb, p: Patches) error{OutO
             const left = (block_x * p.merge + merge_x) * p.patch;
             for (0..3) |channel| for (0..p.temporal) |_| {
                 for (0..p.patch) |y| for (0..p.patch) |x| {
-                    out[at] = normalized(img.pixels[((top + y) * img.width + left + x) * 3 + channel], channel, p);
+                    out[at] = lut[channel][img.pixels[((top + y) * img.width + left + x) * 3 + channel]];
                     at += 1;
                 };
             };

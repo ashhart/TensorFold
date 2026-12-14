@@ -442,3 +442,40 @@ test "a scoped request does not read the shared Recall record" {
     try std.testing.expect(recalls.reader(&s.host, &job1) == null);
     try std.testing.expect(!job1.recall.reading);
 }
+
+test "LaneHost preserves legacy head=2, sets short_head=1 on no-MTP models, and keeps privacy gates for short Recall" {
+    const recalls = @import("lane_host_recall.zig");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/recall", .{tmp.sub_path});
+    defer gpa.free(path);
+    const store = try openStore(path, false);
+    defer store.close();
+    store.shared.params = .{ .min_match = 8, .short_max = 6 };
+    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 64, .hidden_rows = true, .batch_rows = 128 }, 64, 63);
+    defer cfg.deinit(gpa);
+    var target: lanes.fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(gpa, &cfg, target.backend(), clock.clock());
+    defer core.deinit();
+    var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 2 });
+    defer host.stop();
+    recalls.attach(&host, store);
+    const p = prompt(40, 29);
+    const req: Request = .{ .prompt = &p, .max_tokens = 8 };
+    var job: LaneHost.Job = .{ .host = &host, .id = 1, .request = &req, .sink = undefined };
+    defer recalls.release(&job);
+    const r = recalls.reader(&host, &job).?;
+    try std.testing.expectEqual(@as(f64, 2), r.head);
+    try std.testing.expectEqual(@as(?f64, 1.0), r.short_head);
+    try std.testing.expectEqual(@as(u32, 8), r.params.min_match);
+    try std.testing.expectEqual(@as(u32, 6), r.params.short_max);
+    // Privacy/scope gates stay closed when short Recall is enabled.
+    const salted: Request = .{ .prompt = &p, .max_tokens = 8, .salted = true };
+    var job_s: LaneHost.Job = .{ .host = &host, .id = 2, .request = &salted, .sink = undefined };
+    try std.testing.expect(recalls.reader(&host, &job_s) == null);
+    const scoped: Request = .{ .prompt = &p, .max_tokens = 8, .scope = 1 };
+    var job_c: LaneHost.Job = .{ .host = &host, .id = 3, .request = &scoped, .sink = undefined };
+    try std.testing.expect(recalls.reader(&host, &job_c) == null);
+}

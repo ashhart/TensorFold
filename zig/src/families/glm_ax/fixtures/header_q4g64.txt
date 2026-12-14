@@ -1,0 +1,129 @@
+glm-5.3-mlx-q4g64 3540 423921722880 mlx-community/GLM-5.3-4bit@81ad9b73c6188f808737dbb52458f082d249dcbe inferencerlabs/GLM-5.3-MTP-MLX@f1187efee8cf60319a7d782c3488cfd96017c5ce
+lm_head.biases BF16 154880x96
+lm_head.scales BF16 154880x96
+lm_head.weight U32 154880x768
+model.embed_tokens.biases BF16 154880x96
+model.embed_tokens.scales BF16 154880x96
+model.embed_tokens.weight U32 154880x768
+model.layers.{L}.input_layernorm.weight BF16 6144 0-77
+model.layers.{L}.mlp.down_proj.biases BF16 6144x192 0-2
+model.layers.{L}.mlp.down_proj.scales BF16 6144x192 0-2
+model.layers.{L}.mlp.down_proj.weight U32 6144x1536 0-2
+model.layers.{L}.mlp.gate.e_score_correction_bias F32 256 3-77
+model.layers.{L}.mlp.gate.weight BF16 256x6144 3-77
+model.layers.{L}.mlp.gate_proj.biases BF16 12288x96 0-2
+model.layers.{L}.mlp.gate_proj.scales BF16 12288x96 0-2
+model.layers.{L}.mlp.gate_proj.weight U32 12288x768 0-2
+model.layers.{L}.mlp.shared_experts.down_proj.biases BF16 6144x32 3-77
+model.layers.{L}.mlp.shared_experts.down_proj.scales BF16 6144x32 3-77
+model.layers.{L}.mlp.shared_experts.down_proj.weight U32 6144x256 3-77
+model.layers.{L}.mlp.shared_experts.gate_proj.biases BF16 2048x96 3-77
+model.layers.{L}.mlp.shared_experts.gate_proj.scales BF16 2048x96 3-77
+model.layers.{L}.mlp.shared_experts.gate_proj.weight U32 2048x768 3-77
+model.layers.{L}.mlp.shared_experts.up_proj.biases BF16 2048x96 3-77
+model.layers.{L}.mlp.shared_experts.up_proj.scales BF16 2048x96 3-77
+model.layers.{L}.mlp.shared_experts.up_proj.weight U32 2048x768 3-77
+model.layers.{L}.mlp.switch_mlp.down_proj.biases BF16 256x6144x32 3-77
+model.layers.{L}.mlp.switch_mlp.down_proj.scales BF16 256x6144x32 3-77
+model.layers.{L}.mlp.switch_mlp.down_proj.weight U32 256x6144x256 3-77
+model.layers.{L}.mlp.switch_mlp.gate_proj.biases BF16 256x2048x96 3-77
+model.layers.{L}.mlp.switch_mlp.gate_proj.scales BF16 256x2048x96 3-77
+model.layers.{L}.mlp.switch_mlp.gate_proj.weight U32 256x2048x768 3-77
+model.layers.{L}.mlp.switch_mlp.up_proj.biases BF16 256x2048x96 3-77
+model.layers.{L}.mlp.switch_mlp.up_proj.scales BF16 256x2048x96 3-77
+model.layers.{L}.mlp.switch_mlp.up_proj.weight U32 256x2048x768 3-77
+model.layers.{L}.mlp.up_proj.biases BF16 12288x96 0-2
+model.layers.{L}.mlp.up_proj.scales BF16 12288x96 0-2
+model.layers.{L}.mlp.up_proj.weight U32 12288x768 0-2
+model.layers.{L}.post_attention_layernorm.weight BF16 6144 0-77
+model.layers.{L}.self_attn.embed_q.biases BF16 64x512x3 0-77
+model.layers.{L}.self_attn.embed_q.scales BF16 64x512x3 0-77
+model.layers.{L}.self_attn.embed_q.weight U32 64x512x24 0-77
+model.layers.{L}.self_attn.indexer.k_norm.bias BF16 128 0-2,6,10,14,18,22,26,30,34,38,42,46,50,54,58,62,66,70,74
+model.layers.{L}.self_attn.indexer.k_norm.weight BF16 128 0-2,6,10,14,18,22,26,30,34,38,42,46,50,54,58,62,66,70,74
+model.layers.{L}.self_attn.indexer.weights_proj.biases BF16 32x96 0-2,6,10,14,18,22,26,30,34,38,42,46,50,54,58,62,66,70,74
+model.layers.{L}.self_attn.indexer.weights_proj.scales BF16 32x96 0-2,6,10,14,18,22,26,30,34,38,42,46,50,54,58,62,66,70,74
+model.layers.{L}.self_attn.indexer.weights_proj.weight U32 32x768 0-2,6,10,14,18,22,26,30,34,38,42,46,50,54,58,62,66,70,74
+model.layers.{L}.self_attn.indexer.wk.biases BF16 128x96 0-2,6,10,14,18,22,26,30,34,38,42,46,50,54,58,62,66,70,74
+model.layers.{L}.self_attn.indexer.wk.scales BF16 128x96 0-2,6,10,14,18,22,26,30,34,38,42,46,50,54,58,62,66,70,74
+model.layers.{L}.self_attn.indexer.wk.weight U32 128x768 0-2,6,10,14,18,22,26,30,34,38,42,46,50,54,58,62,66,70,74
+model.layers.{L}.self_attn.indexer.wq_b.biases BF16 4096x32 0-2,6,10,14,18,22,26,30,34,38,42,46,50,54,58,62,66,70,74
+model.layers.{L}.self_attn.indexer.wq_b.scales BF16 4096x32 0-2,6,10,14,18,22,26,30,34,38,42,46,50,54,58,62,66,70,74
+model.layers.{L}.self_attn.indexer.wq_b.weight U32 4096x256 0-2,6,10,14,18,22,26,30,34,38,42,46,50,54,58,62,66,70,74
+model.layers.{L}.self_attn.kv_a_layernorm.weight BF16 512 0-77
+model.layers.{L}.self_attn.kv_a_proj_with_mqa.biases BF16 576x96 0-77
+model.layers.{L}.self_attn.kv_a_proj_with_mqa.scales BF16 576x96 0-77
+model.layers.{L}.self_attn.kv_a_proj_with_mqa.weight U32 576x768 0-77
+model.layers.{L}.self_attn.o_proj.biases BF16 6144x256 0-77
+model.layers.{L}.self_attn.o_proj.scales BF16 6144x256 0-77
+model.layers.{L}.self_attn.o_proj.weight U32 6144x2048 0-77
+model.layers.{L}.self_attn.q_a_layernorm.weight BF16 2048 0-77
+model.layers.{L}.self_attn.q_a_proj.biases BF16 2048x96 0-77
+model.layers.{L}.self_attn.q_a_proj.scales BF16 2048x96 0-77
+model.layers.{L}.self_attn.q_a_proj.weight U32 2048x768 0-77
+model.layers.{L}.self_attn.q_b_proj.biases BF16 16384x32 0-77
+model.layers.{L}.self_attn.q_b_proj.scales BF16 16384x32 0-77
+model.layers.{L}.self_attn.q_b_proj.weight U32 16384x256 0-77
+model.layers.{L}.self_attn.unembed_out.biases BF16 64x256x8 0-77
+model.layers.{L}.self_attn.unembed_out.scales BF16 64x256x8 0-77
+model.layers.{L}.self_attn.unembed_out.weight U32 64x256x64 0-77
+model.norm.weight BF16 6144
+mtp.eh_proj.biases BF16 6144x192
+mtp.eh_proj.scales BF16 6144x192
+mtp.eh_proj.weight U32 6144x1536
+mtp.enorm.weight BF16 6144
+mtp.hnorm.weight BF16 6144
+mtp.input_layernorm.weight BF16 6144
+mtp.mlp.gate.e_score_correction_bias BF16 256
+mtp.mlp.gate.weight BF16 256x6144
+mtp.mlp.shared_experts.down_proj.biases BF16 6144x32
+mtp.mlp.shared_experts.down_proj.scales BF16 6144x32
+mtp.mlp.shared_experts.down_proj.weight U32 6144x256
+mtp.mlp.shared_experts.gate_proj.biases BF16 2048x96
+mtp.mlp.shared_experts.gate_proj.scales BF16 2048x96
+mtp.mlp.shared_experts.gate_proj.weight U32 2048x768
+mtp.mlp.shared_experts.up_proj.biases BF16 2048x96
+mtp.mlp.shared_experts.up_proj.scales BF16 2048x96
+mtp.mlp.shared_experts.up_proj.weight U32 2048x768
+mtp.mlp.switch_mlp.down_proj.biases BF16 256x6144x32
+mtp.mlp.switch_mlp.down_proj.scales BF16 256x6144x32
+mtp.mlp.switch_mlp.down_proj.weight U32 256x6144x256
+mtp.mlp.switch_mlp.gate_proj.biases BF16 256x2048x96
+mtp.mlp.switch_mlp.gate_proj.scales BF16 256x2048x96
+mtp.mlp.switch_mlp.gate_proj.weight U32 256x2048x768
+mtp.mlp.switch_mlp.up_proj.biases BF16 256x2048x96
+mtp.mlp.switch_mlp.up_proj.scales BF16 256x2048x96
+mtp.mlp.switch_mlp.up_proj.weight U32 256x2048x768
+mtp.post_attention_layernorm.weight BF16 6144
+mtp.self_attn.embed_q.biases BF16 64x512x3
+mtp.self_attn.embed_q.scales BF16 64x512x3
+mtp.self_attn.embed_q.weight U32 64x512x24
+mtp.self_attn.indexer.k_norm.bias BF16 128
+mtp.self_attn.indexer.k_norm.weight BF16 128
+mtp.self_attn.indexer.weights_proj.biases BF16 32x96
+mtp.self_attn.indexer.weights_proj.scales BF16 32x96
+mtp.self_attn.indexer.weights_proj.weight U32 32x768
+mtp.self_attn.indexer.wk.biases BF16 128x96
+mtp.self_attn.indexer.wk.scales BF16 128x96
+mtp.self_attn.indexer.wk.weight U32 128x768
+mtp.self_attn.indexer.wq_b.biases BF16 4096x32
+mtp.self_attn.indexer.wq_b.scales BF16 4096x32
+mtp.self_attn.indexer.wq_b.weight U32 4096x256
+mtp.self_attn.kv_a_layernorm.weight BF16 512
+mtp.self_attn.kv_a_proj_with_mqa.biases BF16 576x96
+mtp.self_attn.kv_a_proj_with_mqa.scales BF16 576x96
+mtp.self_attn.kv_a_proj_with_mqa.weight U32 576x768
+mtp.self_attn.o_proj.biases BF16 6144x256
+mtp.self_attn.o_proj.scales BF16 6144x256
+mtp.self_attn.o_proj.weight U32 6144x2048
+mtp.self_attn.q_a_layernorm.weight BF16 2048
+mtp.self_attn.q_a_proj.biases BF16 2048x96
+mtp.self_attn.q_a_proj.scales BF16 2048x96
+mtp.self_attn.q_a_proj.weight U32 2048x768
+mtp.self_attn.q_b_proj.biases BF16 16384x32
+mtp.self_attn.q_b_proj.scales BF16 16384x32
+mtp.self_attn.q_b_proj.weight U32 16384x256
+mtp.self_attn.unembed_out.biases BF16 64x256x8
+mtp.self_attn.unembed_out.scales BF16 64x256x8
+mtp.self_attn.unembed_out.weight U32 64x256x64
+mtp.shared_head_norm.weight BF16 6144

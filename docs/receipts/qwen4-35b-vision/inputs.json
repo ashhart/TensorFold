@@ -1,0 +1,176 @@
+[
+ {
+  "file": "p1_sign_small_square.jpg",
+  "title": "File:Lloyd George Street Sign in Jerusalem.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:Lloyd_George_Street_Sign_in_Jerusalem.jpg",
+  "source_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/8/8d/Lloyd_George_Street_Sign_in_Jerusalem.jpg/330px-Lloyd_George_Street_Sign_in_Jerusalem.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+  "licence": "CC BY-SA 4.0",
+  "licence_url": "https://creativecommons.org/licenses/by-sa/4.0",
+  "artist": "<a href=\"//commons.wikimedia.org/wiki/User:Korenn\" title=\"User:Korenn\">Korenn</a>",
+  "original_size": [
+   3024,
+   3024
+  ],
+  "sha256": "72cbd0fd46c1cc2b678e464000f95a72234de0d6b2b2b0766ed975b3372e319c",
+  "bytes": 47229,
+  "kind": "picture",
+  "question_kind": "text",
+  "question": "What is written in English letters on the sign? Answer with the text only.",
+  "accept": [
+   "LLOYED GEORGE",
+   "LLOYD GEORGE"
+  ]
+ },
+ {
+  "file": "p2_baskets.png",
+  "title": "File:Three baskets with apples.png",
+  "page": "https://commons.wikimedia.org/wiki/File:Three_baskets_with_apples.png",
+  "source_url": "https://upload.wikimedia.org/wikipedia/commons/3/32/Three_baskets_with_apples.png",
+  "licence": "CC0",
+  "licence_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+  "artist": "<a href=\"//commons.wikimedia.org/wiki/User:Salnitrum\" title=\"User:Salnitrum\">Salnitrum</a>",
+  "original_size": [
+   870,
+   735
+  ],
+  "sha256": "8826b0113206a24a77f20ac6364b1c7867753e2d5c6d6fa33f3761e80362aa5b",
+  "bytes": 241885,
+  "kind": "picture",
+  "question_kind": "count",
+  "question": "How many apples are there in all three baskets together? Answer with a number.",
+  "accept": [
+   "6",
+   "six"
+  ]
+ },
+ {
+  "file": "p3_cat.webp",
+  "title": "File:Calico cat face.webp",
+  "page": "https://commons.wikimedia.org/wiki/File:Calico_cat_face.webp",
+  "source_url": "https://upload.wikimedia.org/wikipedia/commons/7/7e/Calico_cat_face.webp",
+  "licence": "CC BY 4.0",
+  "licence_url": "https://creativecommons.org/licenses/by/4.0",
+  "artist": "<a href=\"//commons.wikimedia.org/w/index.php?title=User:Nahleghini&amp;action=edit&amp;redlink=1\" class=\"new\" title=\"User:Nahleghini (page does not exist)\">User:Nahleghini</a>",
+  "original_size": [
+   1008,
+   756
+  ],
+  "sha256": "3a924dd82bc266bb8dc44b81dfbb0e5ae37e0f86b154debfc8b876c49408aa39",
+  "bytes": 49860,
+  "kind": "picture",
+  "question_kind": "colour",
+  "question": "What colour are the cat's eyes? Answer in one or two words.",
+  "accept": [
+   "yellow",
+   "green"
+  ]
+ },
+ {
+  "file": "p4_apples.jpg",
+  "title": "File:Three apples in hand.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:Three_apples_in_hand.jpg",
+  "source_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/73/Three_apples_in_hand.jpg/1280px-Three_apples_in_hand.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+  "licence": "Public domain",
+  "licence_url": null,
+  "artist": "Paolo Neo",
+  "original_size": [
+   2816,
+   2112
+  ],
+  "sha256": "28d79eb6c0774e606be08417aa7d93866fafc1590a442296346a5e0adab909b0",
+  "bytes": 155313,
+  "kind": "picture",
+  "question_kind": "count",
+  "question": "How many apples is the hand holding? Answer with a number.",
+  "accept": [
+   "3",
+   "three"
+  ]
+ },
+ {
+  "file": "p5_stop_sign.png",
+  "title": "File:UK traffic sign 601 (1965\u20131975).svg",
+  "page": "https://commons.wikimedia.org/wiki/File:UK_traffic_sign_601_(1965%E2%80%931975).svg",
+  "source_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d4/UK_traffic_sign_601_%281965%E2%80%931975%29.svg/960px-UK_traffic_sign_601_%281965%E2%80%931975%29.svg.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+  "licence": "Public domain",
+  "licence_url": null,
+  "artist": "Recreated by <a href=\"//commons.wikimedia.org/wiki/User:Stannered\" title=\"User:Stannered\">User:Stannered</a>",
+  "original_size": [
+   600,
+   600
+  ],
+  "sha256": "6b8d6a5f5a5eb6c87eebcba61dc3e2c4cf003ab0a61a033e9b66f457c9be4b55",
+  "bytes": 69907,
+  "kind": "picture",
+  "question_kind": "text",
+  "question": "What word is written on the sign? Answer with the word only.",
+  "accept": [
+   "STOP"
+  ]
+ },
+ {
+  "file": "p6_bridge_wide.jpg",
+  "title": "File:Eads Bridge panorama 20090119.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:Eads_Bridge_panorama_20090119.jpg",
+  "source_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/6/6d/Eads_Bridge_panorama_20090119.jpg/3840px-Eads_Bridge_panorama_20090119.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+  "licence": "CC BY-SA 3.0",
+  "licence_url": "https://creativecommons.org/licenses/by-sa/3.0",
+  "artist": "<a href=\"//commons.wikimedia.org/wiki/User:Kbh3rd\" title=\"User:Kbh3rd\">Kbh3rd</a>",
+  "original_size": [
+   5237,
+   1289
+  ],
+  "sha256": "fa31ce272ba0531275c1280b462651ae45d4c2c3d8c3ad7e98b4c481d6be9362",
+  "bytes": 872803,
+  "kind": "picture",
+  "question_kind": "count",
+  "question": "How many large arches does the bridge have over the river? Answer with a number.",
+  "accept": [
+   "3",
+   "three"
+  ]
+ },
+ {
+  "file": "v1_duckling_10s.webm",
+  "title": "File:Ugly Duckling Car Sales sign at the Neon Boneyard.webm",
+  "page": "https://commons.wikimedia.org/wiki/File:Ugly_Duckling_Car_Sales_sign_at_the_Neon_Boneyard.webm",
+  "source_url": "https://upload.wikimedia.org/wikipedia/commons/transcoded/6/64/Ugly_Duckling_Car_Sales_sign_at_the_Neon_Boneyard.webm/Ugly_Duckling_Car_Sales_sign_at_the_Neon_Boneyard.webm.480p.vp9.webm",
+  "licence": "CC BY 4.0",
+  "artist": "Missvain",
+  "duration_s": 10.782,
+  "size": [
+   270,
+   480
+  ],
+  "sha256": "6d79c7a5a5e501726f34f5b1b68cd36b40ff53456fa3aceb0517c1b00722d0a0",
+  "bytes": 1326456,
+  "kind": "video",
+  "question_kind": "colour",
+  "question": "What colour is the duck's body in this video? Answer in one word.",
+  "accept": [
+   "yellow"
+  ]
+ },
+ {
+  "file": "v2_intersection_60s.webm",
+  "title": "File:Intersection Pie-IX-Sherbrooke.webm",
+  "page": "https://commons.wikimedia.org/wiki/File:Intersection_Pie-IX-Sherbrooke.webm",
+  "source_url": "https://upload.wikimedia.org/wikipedia/commons/transcoded/1/18/Intersection_Pie-IX-Sherbrooke.webm/Intersection_Pie-IX-Sherbrooke.webm.480p.vp9.webm",
+  "licence": "CC BY-SA 4.0",
+  "artist": "Thomas1313",
+  "duration_s": 60.597,
+  "size": [
+   854,
+   480
+  ],
+  "sha256": "97bb96d2d1a99d7ddd2abdd60166928095cf32da8814430315c8f6ff86a886a3",
+  "bytes": 11831164,
+  "kind": "video",
+  "question_kind": "colour",
+  "question": "A bus drives through the intersection in this video. What colours is the bus? Answer in a few words.",
+  "accept": [
+   "blue",
+   "white"
+  ]
+ }
+]

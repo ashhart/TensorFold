@@ -206,7 +206,7 @@ test "relative-bias production dispatcher records table scalar GQA merge and opt
     try t.expectEqual(k.prompt.id, old.launches[0].pipe.id);
     try t.expectEqual(@as(u16, 255), old.launches[0].buffers);
     try t.expectEqual(@as(usize, 8), old.launches[0].arg_slot);
-    try t.expectEqual(@as(usize, 28), old.launches[0].arg_bytes);
+    try t.expectEqual(@as(usize, 32), old.launches[0].arg_bytes);
     const prompt = try record(&k, 1, 32768, 1, false);
     try t.expectEqual(@as(usize, 2), prompt.count);
     try t.expectEqual(k.prompt.id, prompt.launches[0].pipe.id);
@@ -223,7 +223,7 @@ test "non-Mini decode records uncached prompt and merge without table projection
     try t.expectEqual(k.prompt.id, other.launches[0].pipe.id);
     try t.expectEqual(@as(u16, 255), other.launches[0].buffers);
     try t.expectEqual(@as(usize, 8), other.launches[0].arg_slot);
-    try t.expectEqual(@as(usize, 28), other.launches[0].arg_bytes);
+    try t.expectEqual(@as(usize, 32), other.launches[0].arg_bytes);
     try t.expectEqual([3]usize{ 1, 8, 16 }, .{ other.launches[0].grid.width, other.launches[0].grid.height, other.launches[0].grid.depth });
     try t.expectEqual(k.merge.id, other.launches[1].pipe.id);
 }
@@ -240,6 +240,6 @@ test "resumed multi-row prefill keeps zero slots and the uncached prompt path" {
     try t.expectEqual(k.prompt.id, resumed.launches[0].pipe.id);
     try t.expectEqual(@as(u16, 255), resumed.launches[0].buffers);
     try t.expectEqual(@as(usize, 8), resumed.launches[0].arg_slot);
-    try t.expectEqual(@as(usize, 28), resumed.launches[0].arg_bytes);
+    try t.expectEqual(@as(usize, 32), resumed.launches[0].arg_bytes);
     try t.expectEqual(k.merge.id, resumed.launches[1].pipe.id);
 }

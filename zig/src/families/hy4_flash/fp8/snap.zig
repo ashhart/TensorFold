@@ -6,6 +6,7 @@ const config = @import("config.zig");
 const cuda_cache = @import("cache.zig");
 const cuda_index = @import("index.zig");
 const cuda_pages = @import("pages.zig");
+const cmedia = @import("media.zig");
 const fwd = @import("model.zig");
 
 const Blob = core.kv_prompts.Blob;
@@ -269,7 +270,8 @@ pub fn save(gpa: std.mem.Allocator, spares: ?*Spares, m: *const Model, s: Stream
     }
     try each(m, slot, pos, 0, Copy{ .m = m, .s = s, .buf_base = buf.ptr + pos * 4, .out = true }, copySlice);
     const out = try gpa.create(Saved);
-    out.* = .{ .id = id, .at = at, .active_layers = m.active_layers, .kv8 = m.kv8, .mrope_delta = sq.mrope_delta, .buf = buf, .history = hist };
+    const delta = if (sq.media) |*sm| cmedia.deltaAt(sm.pos3_host, sm.prompt_len, pos) else sq.mrope_delta;
+    out.* = .{ .id = id, .at = at, .active_layers = m.active_layers, .kv8 = m.kv8, .mrope_delta = delta, .buf = buf, .history = hist };
     return out;
 }
 
@@ -286,13 +288,14 @@ pub fn saveShare(gpa: std.mem.Allocator, m: *const Model, s: Stream, slot: usize
         try each(m, slot, at, from, Copy{ .m = m, .s = s, .blob = b_view, .out = true }, copySlice);
     }
     const out = try gpa.create(Saved);
+    const delta = if (sq.media) |*sm| cmedia.deltaAt(sm.pos3_host, sm.prompt_len, at) else sq.mrope_delta;
     out.* = .{
         .id = id,
         .at = at,
         .from = from,
         .active_layers = m.active_layers,
         .kv8 = m.kv8,
-        .mrope_delta = sq.mrope_delta,
+        .mrope_delta = delta,
         .buf = .{ .d = m.d, .ptr = 0, .len = 0, .borrowed = true },
         .blob = blob,
         .history = hist,
@@ -306,6 +309,10 @@ pub fn restore(m: *Model, s: Stream, slot: usize, k: *const Saved) !void {
     const pos: usize = k.at;
     if (pos > sq.cap) return error.CacheOverflow;
     if (pos > 0) @memcpy(sq.history[0..pos], k.history);
+    if (sq.media) |*old| {
+        old.deinit();
+        sq.media = null;
+    }
     sq.mrope_delta = k.mrope_delta;
     if (k.blob.len > 0 or k.from > 0) {
         if (k.blob.len > 0) {

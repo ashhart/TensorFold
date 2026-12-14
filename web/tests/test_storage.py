@@ -245,3 +245,46 @@ def test_the_conversations_clean_up_keeps_pinned_ones(conf):
     assert storage.clean(conf, "conversations", None, dry_run=False, now=NOW)["removed"] == 2    # every unpinned one
     with sqlite3.connect(conf / "chat.sqlite") as db:
         assert [r[0] for r in db.execute("select id from conversations")] == [old["id"]]
+
+
+@pytest.mark.parametrize("change", [{"pinned": True}, {"messages": [{"role": "user", "content": "new turn"}]}],
+                         ids=["pin", "edit"])
+def test_conversation_updated_before_delete_survives(conf, monkeypatch, change):
+    monkeypatch.setattr(conversations.time, "time", lambda: NOW)
+    chats = conversations.Conversations(conf / "chat.sqlite")
+    target = chats.create({})
+    with sqlite3.connect(chats.path) as db:
+        db.execute("update conversations set updated=? where id=?", (NOW - 40 * DAY, target["id"]))
+
+    class UpdateBeforeDelete(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql.startswith("delete from conversations"):
+                chats.update(target["id"], change)
+            return super().execute(sql, *args)
+
+        def executemany(self, sql, args):
+            if sql.startswith("delete from conversations"):
+                chats.update(target["id"], change)
+            return super().executemany(sql, args)
+
+    monkeypatch.setattr(storage, "_connect", lambda p: sqlite3.connect(p, factory=UpdateBeforeDelete))
+    removed = storage.clean(conf, "conversations", 30, dry_run=False, now=NOW)["removed"]
+    assert removed == 1  # the other 40-day-old conversation
+    saved = chats.get(target["id"])
+    assert saved is not None and all(saved[k] == v for k, v in change.items())
+
+
+def test_cleanup_between_chat_read_and_write_refuses_the_save(tmp_path, monkeypatch):
+    chats = conversations.Conversations(tmp_path / "chat.sqlite")
+    cid = chats.create({})["id"]
+
+    class CleanBeforeUpdate(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql.startswith("update conversations set"):
+                assert storage.clean(tmp_path, "conversations", None, dry_run=False)["removed"] == 1
+            return super().execute(sql, *args)
+
+    monkeypatch.setattr(chats, "_db", lambda: sqlite3.connect(chats.path, factory=CleanBeforeUpdate))
+    with pytest.raises(KeyError):
+        chats.update(cid, {"pinned": True})
+    assert chats.get(cid) is None

@@ -2,15 +2,17 @@
 const Engine = @import("engine.zig").Engine;
 const Stream = @import("stream.zig").Stream;
 const trail = @import("trail.zig");
+const lone_costs = @import("lone_costs.zig");
 
 /// Take over a stream another driver decoded so far: its cache settled, `pending` and `cache_len` set, no drafts held.
 pub fn adopt(e: *Engine, s: *Stream) !void {
     try e.live.append(e.gpa, s);
 }
 
-/// Give a live stream to another driver between rounds, its round state dropped (adopt takes it back).
+/// Give a live stream to another driver between rounds, its round state dropped (adopt takes it back); not preempted.
 pub fn detach(e: *Engine, s: *Stream) bool {
-    if (s.inflight != null or s.finished) return false;
+    e.settleOrKeep(); // its round concluded first, if one is in flight
+    if (s.inflight != null or s.finished or (s.paused and e.preempt.holds(s))) return false;
     for (e.live.items, 0..) |x, i| {
         if (x != s) continue;
         _ = e.live.orderedRemove(i);
@@ -23,6 +25,7 @@ pub fn detach(e: *Engine, s: *Stream) bool {
 
 /// Release a cancelled stream between rounds: no pending draws or drafts.
 pub fn discard(e: *Engine, s: *Stream) void {
+    e.settleOrKeep(); // a pipelined round in flight concludes before the cancel
     s.finished = true;
     s.reason = .cancelled;
     for (e.live.items, 0..) |x, i| {

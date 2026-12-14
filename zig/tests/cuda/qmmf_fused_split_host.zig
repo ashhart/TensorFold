@@ -31,6 +31,7 @@ test "fused split isolation: enabling one lane leaves another lane's actual disp
     const base: cuda.Function = .{ .d = &d, .handle = @ptrFromInt(10) };
     const small: cuda.Function = .{ .d = &d, .handle = @ptrFromInt(20) };
     const wide: cuda.Function = .{ .d = &d, .handle = @ptrFromInt(21) };
+    const small_fp4: cuda.Function = .{ .d = &d, .handle = @ptrFromInt(22) };
     var other: qmmf.Lane = .{
         .mod = undefined,
         .fns = @splat(@splat(base)),
@@ -39,13 +40,14 @@ test "fused split isolation: enabling one lane leaves another lane's actual disp
         .half = @splat(@splat(@splat(base))),
         .half_below = 0,
         .fuse_s = @splat(@splat(@splat(small))),
+        .fuse_s_fp4 = @splat(@splat(small_fp4)),
         .clusters = true,
     };
     for (&other.fns) |*set| set[6] = wide;
     for (&other.f32_fns) |*set| set[6] = wide;
     var flash = other;
     const stream: cuda.Stream = .{ .d = &d, .handle = null };
-    for ([_]qmmf.Mode{ .mxfp8, .bf16 }) |mode| for ([_]qmmf.Out{ .bf16, .f32 }) |out| {
+    for ([_]qmmf.Mode{ .fp4, .mxfp8, .bf16 }) |mode| for ([_]qmmf.Out{ .bf16, .f32 }) |out| {
         for ([_]usize{ 1, 17, 33 }) |rows| for ([_]u32{ 2047, 2048, 2560 }) |n| for ([_]bool{ false, true }) |pdl| {
             other.pdl = pdl;
             flash.pdl = pdl;
@@ -59,7 +61,8 @@ test "fused split isolation: enabling one lane leaves another lane's actual disp
             if (n < 2048) {
                 try std.testing.expectEqual(before, Seen.last);
             } else {
-                try std.testing.expectEqual(Seen.Dispatch{ .id = if (rows <= 32) 20 else 21, .grid_z = 1, .pdl = pdl, .slices = 4 }, Seen.last);
+                const want_id: usize = if (rows > 32) 21 else if (mode == .fp4) 22 else 20;
+                try std.testing.expectEqual(Seen.Dispatch{ .id = want_id, .grid_z = 1, .pdl = pdl, .slices = 4 }, Seen.last);
             }
             try other.matmulOut(stream, 0, w.k, rows, w, 0, out, 0);
             try std.testing.expectEqual(before, Seen.last);

@@ -75,14 +75,16 @@ const Box = struct {
             .finished => |f| b.done = f.reason,
         }
     }
-    fn wait(b: *@This()) Reason {
-        while (true) {
+    fn wait(b: *@This()) !Reason {
+        const end = waits.deadline();
+        while (pc.rows.write.nowNs() < end) {
             b.mutex.lockUncancelable(std.testing.io);
             const d = b.done;
             b.mutex.unlock(std.testing.io);
             if (d) |r| return r;
             std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
         }
+        return error.BoxTimedOut;
     }
 };
 
@@ -127,7 +129,7 @@ test "a host writes its kept states while idle and on its stop; the next host re
             defer b.tokens.deinit(std.testing.allocator);
             const req: api.Request = .{ .prompt = &p, .max_tokens = 6, .history_len = 600 };
             try h.engine().submit(1, &req, .{ .ctx = &b, .event = Box.event });
-            try std.testing.expectEqual(Reason.length, b.wait());
+            try std.testing.expectEqual(Reason.length, try b.wait());
             @memcpy(first[0..700], &p);
             @memcpy(first[700..], b.tokens.items);
             var waited: usize = 0;
@@ -145,7 +147,7 @@ test "a host writes its kept states while idle and on its stop; the next host re
             defer b2.tokens.deinit(std.testing.allocator);
             const req2: api.Request = .{ .prompt = &p2, .max_tokens = 2, .history_len = 650 };
             try h.engine().submit(2, &req2, .{ .ctx = &b2, .event = Box.event });
-            try std.testing.expectEqual(Reason.length, b2.wait());
+            try std.testing.expectEqual(Reason.length, try b2.wait());
         }
         fn two(h: *LaneHost, r: *pc.rows.Rows, _: *lanes.fake.Fake) anyerror!void {
             try std.testing.expectEqual(@as(usize, 2), r.states.items.len); // the stop wrote the second
@@ -162,7 +164,7 @@ test "a host writes its kept states while idle and on its stop; the next host re
             defer b.tokens.deinit(std.testing.allocator);
             const req: api.Request = .{ .prompt = &first, .max_tokens = 8, .history_len = 704 };
             try h.engine().submit(3, &req, .{ .ctx = &b, .event = Box.event });
-            try std.testing.expectEqual(Reason.length, b.wait());
+            try std.testing.expectEqual(Reason.length, try b.wait());
             try std.testing.expectEqual(@as(?u32, 600), b.cached);
             // the fake's tokens read the whole history: a wrong row changes them
             var history: std.ArrayList(u32) = .empty;
@@ -186,7 +188,7 @@ test "rows I/O: a host serves another turn while its disk writer is blocked" {
     const Fixture = @import("rows_async_fixture.zig");
     const Check = struct {
         fn run(h: *LaneHost, r: *pc.rows.Rows, _: *lanes.fake.Fake) !void {
-            var gate: Fixture.Gate = .{};
+            var gate: Fixture.Gate = .{ .hold_ns = 20 * std.time.ns_per_s };
             var first: Box = .{};
             var second: Box = .{};
             defer {
@@ -197,11 +199,13 @@ test "rows I/O: a host serves another turn while its disk writer is blocked" {
             }
             r.file_io = gate.io();
             const p = prompt(31);
-            const req: api.Request = .{ .prompt = &p, .max_tokens = 6, .history_len = 600 };
+            // One state chunk per turn leaves the engine free while the writer holds its write.
+            const req: api.Request = .{ .prompt = &p, .max_tokens = 6, .history_len = 200 };
             try h.engine().submit(31, &req, .{ .ctx = &first, .event = Box.event });
             try Fixture.Gate.wait(&gate.entered);
+            _ = try first.wait();
             const q = prompt(32);
-            const next: api.Request = .{ .prompt = &q, .max_tokens = 6, .history_len = 600 };
+            const next: api.Request = .{ .prompt = &q, .max_tokens = 6, .history_len = 200 };
             try h.engine().submit(32, &next, .{ .ctx = &second, .event = Box.event });
             const end = waits.deadline();
             var result: ?Reason = null;
@@ -212,10 +216,11 @@ test "rows I/O: a host serves another turn while its disk writer is blocked" {
                 if (result != null) break;
                 pc.rows.write.io.nap();
             }
+            const left_before_release = gate.left.load(.acquire);
             gate.release.store(true, .release);
-            _ = first.wait();
-            _ = second.wait();
+            _ = try second.wait();
             try std.testing.expectEqual(@as(?Reason, .length), result);
+            try std.testing.expect(!left_before_release);
             try std.testing.expectEqual(@as(usize, 6), second.tokens.items.len);
         }
     };
@@ -235,7 +240,7 @@ test "rows close: a spill-only host wakes with its RAM conversation on disk and 
             defer b.tokens.deinit(std.testing.allocator);
             const req: api.Request = .{ .prompt = &p, .max_tokens = 6, .history_len = 600 };
             try h.engine().submit(71, &req, .{ .ctx = &b, .event = Box.event });
-            try std.testing.expectEqual(Reason.length, b.wait());
+            try std.testing.expectEqual(Reason.length, try b.wait());
             @memcpy(history[0..700], &p);
             @memcpy(history[700..], b.tokens.items);
             var ask: api.ImprintAsk = .{ .op = .where, .prompt = &history };
@@ -256,7 +261,7 @@ test "rows close: a spill-only host wakes with its RAM conversation on disk and 
             defer b.tokens.deinit(std.testing.allocator);
             const req: api.Request = .{ .prompt = &history, .max_tokens = 8, .history_len = 704 };
             try h.engine().submit(72, &req, .{ .ctx = &b, .event = Box.event });
-            try std.testing.expectEqual(Reason.length, b.wait());
+            try std.testing.expectEqual(Reason.length, try b.wait());
             try std.testing.expectEqual(@as(?u32, if (wake) 600 else 0), b.cached);
             try std.testing.expectEqual(@as(u64, if (wake) 1 else 0), r.counts.reads);
             if (wake) @memcpy(&resumed, b.tokens.items) else try std.testing.expectEqualSlices(u32, &resumed, b.tokens.items);
@@ -273,4 +278,66 @@ test "rows close: a spill-only host wakes with its RAM conversation on disk and 
     try session(root, .evicted, S.one);
     try session(root, .evicted, S.two);
     try session(fresh, .evicted, S.fresh);
+}
+
+test "spill age idle: actual idle turns expire with no writer work or imprint ask, in both modes" {
+    const gpa = std.testing.allocator;
+    for ([_]bool{ true, false }) |sync| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", gpa);
+        defer gpa.free(root);
+        var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+        defer cfg.deinit(gpa);
+        var target: lanes.fake.Fake = .{ .gpa = gpa };
+        defer target.deinit();
+        var clock: lanes.fake.FixedClock = .{};
+        var core = lanes.Engine.init(gpa, &cfg, target.backend(), clock.clock());
+        defer core.deinit();
+        var image: @import("rows_fake.zig").Fake = .{ .gpa = gpa };
+        const tokens = prompt(91);
+        image.prompt = &tokens;
+        image.at = 300;
+        const family = image.snapshots();
+        const disk = try pc.rows.Rows.open(gpa, family, .{ .root = root, .identity = 5, .cap = 1 << 30, .floor = 0, .daily = 1 << 30, .sync_writes = sync, .lookahead = 1 });
+        defer disk.deinit();
+        try std.testing.expectEqual(sync, disk.sync_writes);
+        var store = pc.Store.init(gpa, family, .{ .lookahead = 1, .min_gap = 1, .min_prompt = 0 }, 1 << 20);
+        defer store.deinit();
+        store.disk = disk;
+        try std.testing.expect(store.keep(&tokens, 300, null, &.{}, &.{}));
+        try waits.published(disk);
+        try std.testing.expectEqual(@as(usize, 1), disk.states.items.len);
+        disk.states.items[0].written_s = 1;
+        const name = pc.rows.chain.hex(disk.states.items[0].name);
+        var path_buf: [1200]u8 = undefined;
+        const path = try std.fmt.bufPrintSentinel(&path_buf, "{s}/{s}.st", .{ disk.dir, &name }, 0);
+        const before = platform.c.open(path, .{ .ACCMODE = .RDONLY }, @as(platform.c.mode_t, 0));
+        try std.testing.expect(before >= 0);
+        _ = platform.c.close(before);
+        disk.max_age_s = 3600;
+        disk.next_expiry = 0;
+        try std.testing.expect(!pc.rows.write.ready(disk));
+        var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 2 });
+        host.cache = &store;
+        host.lock();
+        const worked = @import("lane_host_rows.zig").idle(&host);
+        if (!worked) host.unlock();
+        try std.testing.expect(worked);
+        try std.testing.expectEqual(@as(usize, 0), disk.states.items.len);
+        const after = platform.c.open(path, .{ .ACCMODE = .RDONLY }, @as(platform.c.mode_t, 0));
+        if (after >= 0) _ = platform.c.close(after);
+        try std.testing.expect(after < 0);
+        try std.testing.expect(disk.next_expiry > 0);
+        host.lock();
+        const again = @import("lane_host_rows.zig").idle(&host);
+        if (!again) host.unlock();
+        try std.testing.expect(!again);
+        disk.max_age_s = 0;
+        disk.next_expiry = 0;
+        host.lock();
+        const disabled = @import("lane_host_rows.zig").idle(&host);
+        if (!disabled) host.unlock();
+        try std.testing.expect(!disabled);
+    }
 }

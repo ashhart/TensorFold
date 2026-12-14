@@ -144,6 +144,14 @@ pub const Model = struct {
 
     /// fp16 K/V caches: full layers [slots, context, HK, 64], sliding layers rings of ringSize rows.
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, w: *const Weights, k3: *const exl3.Kernels, comm: ?tp.Collective, context: usize, rows: usize, slots: usize, s: Stream) !Model {
+        return initMode(gpa, d, w, k3, comm, context, rows, slots, s, false);
+    }
+
+    pub fn initDeferred(gpa: std.mem.Allocator, d: *const cuda.Driver, w: *const Weights, k3: *const exl3.Kernels, comm: ?tp.Collective, context: usize, rows: usize, slots: usize, s: Stream) !Model {
+        return initMode(gpa, d, w, k3, comm, context, rows, slots, s, true);
+    }
+
+    fn initMode(gpa: std.mem.Allocator, d: *const cuda.Driver, w: *const Weights, k3: *const exl3.Kernels, comm: ?tp.Collective, context: usize, rows: usize, slots: usize, s: Stream, deferred: bool) !Model {
         const cfg = w.cfg;
         if (w.world > 1 and comm == null) return error.NeedComm;
         if (rows > DECODE_ROWS or rows == 0) return error.TooManyRows;
@@ -198,12 +206,9 @@ pub const Model = struct {
         errdefer gpa.free(m.kc);
         m.vc = lists.vc;
         errdefer gpa.free(m.vc);
-        for (0..L) |i| {
-            const n = if (cfg.full[i]) context else m.ring;
-            m.kc[i] = try ar.zeros(slots * n * HK * hd * 2);
-            m.vc[i] = try ar.zeros(slots * n * HK * hd * 2);
-            m.kv_bytes += 2 * slots * n * HK * hd * 2;
-        }
+        @memset(m.kc, 0);
+        @memset(m.vc, 0);
+        if (!deferred) try m.allocateCaches(slots);
         // RoPE tables: every RoPE layer of Muse Spark has the same theta (5e5); refuse a second one
         m.theta = 0;
         for (0..L) |i| if (cfg.rope(i)) {
@@ -285,6 +290,34 @@ pub const Model = struct {
 
     fn zBytes(l: exl3.Linear, R: usize) usize {
         return if (l.split[0] > 1) l.split[0] * R * l.n * 4 else 0;
+    }
+
+    fn cacheSizes(m: *const Model, slots: usize) ![]usize {
+        const sizes = try m.gpa.alloc(usize, 2 * m.w.layers.len);
+        for (0..m.w.layers.len) |i| {
+            const rows = if (m.w.cfg.full[i]) m.context else m.ring;
+            const bytes = slots * rows * m.w.cfg.kv_heads * m.w.cfg.head_dim * 2;
+            sizes[2 * i] = bytes;
+            sizes[2 * i + 1] = bytes;
+        }
+        return sizes;
+    }
+
+    pub fn cacheReservation(m: *const Model, slots: usize) !u64 {
+        const sizes = try m.cacheSizes(slots);
+        defer m.gpa.free(sizes);
+        return m.arena.additional(sizes);
+    }
+
+    pub fn allocateCaches(m: *Model, slots: usize) !void {
+        const sizes = try m.cacheSizes(slots);
+        defer m.gpa.free(sizes);
+        for (0..m.w.layers.len) |i| {
+            m.kc[i] = try m.arena.zeros(sizes[2 * i]);
+            m.vc[i] = try m.arena.zeros(sizes[2 * i + 1]);
+            m.kv_bytes += sizes[2 * i] + sizes[2 * i + 1];
+        }
+        m.slots = slots;
     }
 
     pub fn deinit(m: *Model) void {

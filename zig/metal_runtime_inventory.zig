@@ -5,6 +5,13 @@ pub const gpu_profile = engine.gpu_profile;
 pub const sys = @import("sys");
 pub const rope_freq = engine.rope_freq;
 pub const weight_only = engine.weight_only;
+pub const bf16_round = engine.bf16_round;
+pub const tokenizer = engine.tokenizer;
+pub const exl3_format = engine.exl3_format;
+pub const exl3_load = engine.exl3_load;
+pub const exl3_projection = engine.exl3_projection;
+pub const exl3_projection_row_ref = engine.exl3_projection_row_ref;
+pub const exl3_projection_decode = engine.exl3_projection_decode;
 
 test {
     _ = @import("runtime_sources/modes_test.zig");

@@ -4,7 +4,7 @@ pub const image = @import("image.zig");
 pub const vision = @import("vision.zig");
 pub const kernels = @import("kernels.zig");
 pub const ops = @import("ops.zig");
-pub const proj_group = @import("proj_group.zig");
+pub const proj_group = @import("cuda").exl3.proj_group;
 pub const experts = @import("experts.zig");
 pub const modelopt = @import("modelopt.zig");
 pub const loop = @import("loop.zig");
@@ -39,7 +39,10 @@ test {
     _ = cuda_dflash2_weights;
     _ = cuda_dflash2_ops;
     _ = cuda_dflash2;
+    _ = @import("cuda_disk.zig");
     _ = @import("shared_kernels_test.zig");
     _ = @import("loop_round.zig");
     _ = @import("loop_graph_test.zig");
+    _ = @import("loop_prompt_rows.zig");
+    _ = @import("cuda_round_costs.zig");
 }

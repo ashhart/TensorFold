@@ -1,27 +1,15 @@
 //! `zig build -Dgpu=<gpu>`: one stripped server for one hardware GPU, every model family, nothing else.
 const std = @import("std");
 const catalog = @import("cuda_kernels.zig");
-const caps = @import("../src/hip/caps.zig");
-const gpu_builds = @import("../src/cuda/gpu_builds.zig");
+const product_gpu = @import("product_gpu.zig");
 
 /// The `-Dgpu` name, or null for the development build.
 pub fn requested(b: *std.Build) ?[]const u8 {
-    return b.option([]const u8, "gpu", "Build one server for one GPU: sm_80, sm_86, sm_89, sm_110, sm_120, sm_121, spark, or a HIP arch (gfx1201 ...)");
+    return b.option([]const u8, "gpu", "Build one server for one GPU: sm_70, sm_80, sm_86, sm_89, sm_110, sm_120, sm_121, thor, spark, or a HIP arch (gfx1201 ...)");
 }
 
-/// A CUDA SM as `-Dsm` spells it, or an exact HIP architecture.
-const Gpu = union(enum) { cuda: []const u8, hip: []const u8 };
-
-/// The backend and architecture `name` means, or null.
-fn parseGpu(name: []const u8) ?Gpu {
-    if (std.mem.eql(u8, name, "spark")) return .{ .cuda = "121" };
-    if (std.mem.startsWith(u8, name, "sm_")) {
-        inline for (gpu_builds.sms) |sm| if (std.mem.eql(u8, name[3..], std.fmt.comptimePrint("{d}", .{sm}))) return .{ .cuda = name[3..] };
-        return null;
-    }
-    if (std.mem.indexOfScalar(u8, name, ':') == null and caps.Caps.of(name) != null) return .{ .hip = name };
-    return null;
-}
+pub const Gpu = product_gpu.Gpu;
+pub const parseGpu = product_gpu.parse;
 
 /// Every option the product reads, declared before any refusal so that `zig build --help` with any option works.
 const Options = struct {
@@ -73,7 +61,7 @@ fn undeclared(b: *std.Build) ?[]const u8 {
 
 /// Why `-Dgpu=name` with these options builds nothing, or null when it builds.
 fn refusal(b: *std.Build, name: []const u8, gpu: ?Gpu, o: Options) ?[]const u8 {
-    const g = gpu orelse return b.fmt("-Dgpu={s}: not a GPU this build knows; use sm_80, sm_86, sm_89, sm_110, sm_120, sm_121, spark, or an exact HIP arch from zig/src/hip/caps.zig", .{name});
+    const g = gpu orelse return b.fmt("-Dgpu={s}: not a GPU this build knows; use sm_70, sm_80, sm_86, sm_89, sm_110, sm_120, sm_121, thor, spark, or an exact HIP arch from zig/src/hip/caps.zig", .{name});
     if (o.sm) return "-Dsm: -Dgpu sets the architecture";
     if (o.hip) return b.fmt("-Dhip: -Dgpu={s} chooses the backend", .{name});
     if (o.hip_options.hip_arch != null) return "-Dhip-arch: -Dgpu sets the architecture";
@@ -127,6 +115,7 @@ pub fn build(b: *std.Build, name: []const u8) void {
 
 /// The development `native` server for one SM, with every image built for it (nvcc) or checked (prebuilt).
 fn cudaServer(b: *std.Build, o: Options, build_options: *std.Build.Step.Options, sm: []const u8) *std.Build.Step.Compile {
+    @import("tp.zig").configureProduct(b, o.nvcc, sm);
     return cudaProduct(b, o.target, o.optimize, o.nvcc, o.prebuilt, build_options, sm);
 }
 
@@ -138,22 +127,25 @@ fn cudaProduct(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         run.has_side_effects = true;
         break :blk run.captureStdOut(.{});
     } else null;
+    const compiler_check: ?*std.Build.Step = if (version) |v| @import("cuda_compiler.zig").checkStep(b, v, sm, false) else null;
     const target_sm = catalog.Target.parse(sm);
     var images: [catalog.kernels.len]?std.Build.LazyPath = @splat(null);
     const check = b.addRunArtifact(b.addExecutable(.{ .name = "check-product-fatbins", .root_module = b.createModule(.{ .root_source_file = b.path("zig/build/check_product_fatbins.zig"), .target = b.graph.host }) }));
     const empty = b.addWriteFiles();
     for (catalog.kernels, &images) |k, *image| {
         if (nvcc) |tool| {
-            image.* = @import("cuda_fatbin.zig").fatbin(b, tool, version.?, k, sm);
+            image.* = @import("cuda_fatbin.zig").fatbinGuarded(b, tool, version.?, k, sm, compiler_check);
         } else if (prebuilt == null) {
             image.* = empty.add(b.fmt("{s}.fatbin", .{k.name}), "");
         } else {
-            const path = b.graph.cwdRelativePath(b.pathJoin(&.{ prebuilt.?, b.fmt("{s}.fatbin", .{k.name}) }));
-            image.* = path;
-            // an image below its kernel's min_sm is an inert empty file, as the nvcc path makes it
+            // an image outside its kernel's [min_sm, max_sm] is an inert empty file, as the nvcc path makes it
             if (catalog.profile(k, target_sm)) |p| {
+                const path = b.graph.cwdRelativePath(b.pathJoin(&.{ prebuilt.?, b.fmt("{s}.fatbin", .{k.name}) }));
+                image.* = path;
                 check.addArg(b.fmt("{d}{s}", .{ p.number, if (p.arch_specific) "a" else "" }));
                 check.addFileArg(path);
+            } else {
+                image.* = empty.add(b.fmt("unsupported-{s}.fatbin", .{k.name}), "");
             }
         }
     }

@@ -1,0 +1,15 @@
+case 0 (1016K, a 4-row stream among 1-row ones, tails of 31 to 700): 4 streams, 7 rows, widest bucket 262144, 1 runs over 4064 shared blocks
+case 1 (1016K, one stream sharing 1,500 pages): 4 streams, 5 rows, widest bucket 262144, 1 runs over 3000 shared blocks
+case 2 (780K on a 216,080-pool cap (np not a multiple of 64)): 3 streams, 4 rows, widest bucket 216080, 1 runs over 3124 shared blocks
+case 3 (256K, 8 streams at one position): 8 streams, 8 rows, widest bucket 131072, 1 runs over 1024 shared blocks
+planted (it must differ) case 4 stream 1 scores: 65408 words differ
+planted (it must differ) case 4 stream 1 pools: 512 words differ
+planted (it must differ) case 4 stream 1 tokens: 2048 words differ
+planted (it must differ) case 4 stream 2 scores: 128832 words differ
+planted (it must differ) case 4 stream 2 pools: 1022 words differ
+planted (it must differ) case 4 stream 2 tokens: 4088 words differ
+case 4 (a 1016K stream alone in the widest bucket, then a 195K pair): 3 streams, 4 rows, widest bucket 262144, 1 runs over 780 shared blocks
+case 5 (an unrelated stream between two pairs over one prefix, a 4-row stream): 5 streams, 9 rows, widest bucket 131072, 2 runs over 2340 shared blocks
+case 6 (two prefixes in two buckets, a run each): 4 streams, 7 rows, widest bucket 262144, 2 runs over 4844 shared blocks
+case 7 (a stream sharing 60 pages (120 blocks) after a pair: under the bound, alone): 3 streams, 3 rows, widest bucket 131072, 1 runs over 1170 shared blocks
+PASS glm-index-share-check: pools, token lists, counts and runs' scores byte-equal at 8 windows (10 runs, 20346 shared blocks); the planted placement differs in 6 buffers

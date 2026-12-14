@@ -11,12 +11,13 @@ test "a graph write failure names the OS cause in the client's message" {
     defer tmp.cleanup();
     var buf: [160]u8 = undefined;
     const path = try fixture.graphPath(&tmp, &buf, "cause");
-    // The staged temporary cannot be renamed onto a directory: a real OS failure, not a planted fault.
-    try std.Io.Dir.cwd().createDirPath(std.testing.io, path);
     var text: fixture.ByteText = .{};
     var m: fixture.Model = .{};
     const t = try fixture.taughtAt(&text, &m, path);
     defer t.srv.deinit();
+    // Replace the graph file with a directory after startup: rename onto a directory is a real OS failure.
+    std.Io.Dir.cwd().deleteFile(std.testing.io, path) catch {};
+    try std.Io.Dir.cwd().createDirPath(std.testing.io, path);
 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

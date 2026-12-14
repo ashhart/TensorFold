@@ -264,6 +264,48 @@ kernel void tf_train_lora_out(const device float* xa [[buffer(0)]],
   y[at] = bfloat(float(y[at]) + scale * s);
 }
 
+// TF_LORA_ZERO_SKIP=1 skips +-0 xa ranks (no 0*NaN/Inf b); finite b: bytes but an FMA -0.0 sum can flip y's sign.
+kernel void tf_train_lora_out_skip(const device float* xa [[buffer(0)]],
+                                   const device float* b [[buffer(1)]],
+                                   device bfloat* y [[buffer(2)]],
+                                   constant uint4& dims [[buffer(3)]],
+                                   constant float& scale [[buffer(4)]],
+                                   uint2 pos [[thread_position_in_grid]],
+                                   uint tid [[thread_index_in_threadgroup]],
+                                   uint2 tgs [[threads_per_threadgroup]]) {
+  const uint rows = dims.x, n_out = dims.y, rank = dims.z, j = pos.x, r = pos.y;
+  if (r >= rows) return;
+  const device float* xr = xa + size_t(r) * rank;
+  threadgroup float sx[256]; threadgroup atomic_uint chunk_any[2]; // a 256-rank chunk of xr; whether it has a nonzero
+  if (tid == 0) atomic_store_explicit(&chunk_any[0], 0u, memory_order_relaxed);
+  float s = 0;
+  for (uint q0 = 0; q0 < rank; q0 += 256) {
+    const uint slot = (q0 >> 8) & 1u, lim = min(256u, rank - q0);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0) atomic_store_explicit(&chunk_any[slot ^ 1u], 0u, memory_order_relaxed);
+    uint local_nz = 0u;
+    for (uint k = tid; k < lim; k += tgs.x) {
+      const float v = xr[q0 + k];
+      sx[k] = v;
+      if ((as_type<uint>(v) & 0x7fffffffu) != 0u) local_nz = 1u;
+    }
+    if (local_nz != 0u) atomic_store_explicit(&chunk_any[slot], 1u, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (atomic_load_explicit(&chunk_any[slot], memory_order_relaxed) == 0u) continue;
+    if (j < n_out) {
+      for (uint k = 0; k < lim; k++) {
+        const float xq = sx[k];
+        if ((as_type<uint>(xq) & 0x7fffffffu) != 0u) s += xq * b[size_t(q0 + k) * n_out + j];
+      }
+    }
+  }
+  if (j < n_out) {
+    const size_t at = size_t(r) * n_out + j;
+    const bfloat cur = y[at], next = bfloat(float(cur) + scale * s);
+    if (as_type<ushort>(next) != as_type<ushort>(cur)) y[at] = next;
+  }
+}
+
 // db[q, j] += scale sum_r xa[r, first + q] g[r, j] for the open block's ranks; dims (rows, out, rank, first).
 kernel void tf_train_lora_db(const device float* xa [[buffer(0)]],
                              const device float* g [[buffer(1)]],

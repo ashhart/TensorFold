@@ -41,7 +41,6 @@ inline float ink_chain(const device bfloat* w, const device bfloat* x, uint k) {
   }
   return sum;
 }
-
 struct InkEmbedArgs { uint rows; };
 [[max_total_threads_per_threadgroup(256)]]
 kernel void tf_inkling2_embed_norm(
@@ -66,7 +65,6 @@ kernel void tf_inkling2_embed_norm(
   for (uint d = t; d < 2304; d += 256)
     out[size_t(row) * 2304 + d] = bfloat(float(weight[d]) * (float(x[d]) * inverse));
 }
-
 struct InkARArgs { uint sources, queries, rows, blocks_stride, partial_stride, out_stride; };
 struct InkCachedARArgs { uint sources, queries, rows, blocks_stride, partial_stride, inv_stride, out_stride, role_stride; };
 struct InkBlockInvRmsArgs { uint rows, slot; };
@@ -319,26 +317,29 @@ kernel void tf_inkling2_mlp_partial_ar(
 }
 
 struct InkConvArgs { uint rows, channels; };
+inline float ink_tap(const device bfloat* old, const device bfloat* fresh, uint i, uint channels, uint c) {
+  return i < 3u ? float(old[size_t(i) * channels + c]) : float(fresh[size_t(i - 3u) * channels + c]);
+}
 inline void ink_conv_static_at(
-    const device bfloat* taps, const device bfloat* weight, device bfloat* out,
+    const device bfloat* old, const device bfloat* fresh, const device bfloat* weight, device bfloat* out,
     constant InkConvArgs& a, uint c, uint r) {
   if (c >= a.channels || r >= a.rows) return;
-  float sum = float(taps[size_t(r + 3) * a.channels + c]);
+  float sum = ink_tap(old, fresh, r + 3u, a.channels, c);
   for (uint tap = 0; tap < 4; ++tap)
-    sum += float(weight[c * 4 + tap]) * float(taps[size_t(r + tap) * a.channels + c]);
+    sum += float(weight[c * 4 + tap]) * ink_tap(old, fresh, r + tap, a.channels, c);
   out[size_t(r) * a.channels + c] = bfloat(precise::divide(sum, precise::sqrt(5.0f)));
 }
 
 [[max_total_threads_per_threadgroup(32)]]
 kernel void tf_inkling2_conv_static(
-    const device bfloat* taps [[buffer(0)]], const device bfloat* weight [[buffer(1)]],
-    device bfloat* out [[buffer(2)]], constant InkConvArgs& a [[buffer(3)]],
+    const device bfloat* old [[buffer(0)]], const device bfloat* fresh [[buffer(1)]],
+    const device bfloat* weight [[buffer(2)]], device bfloat* out [[buffer(3)]], constant InkConvArgs& a [[buffer(4)]],
     uint2 at [[thread_position_in_grid]]) {
-  ink_conv_static_at(taps, weight, out, a, at.x, at.y);
+  ink_conv_static_at(old, fresh, weight, out, a, at.x, at.y);
 }
 
 inline void ink_conv_dynamic_row(
-    const device bfloat* taps, const device bfloat* input,
+    const device bfloat* old, const device bfloat* fresh, const device bfloat* input,
     const device bfloat* static_w, const device bfloat* projection,
     device bfloat* out, constant InkConvArgs& a,
     uint t, uint r, threadgroup float* projected) {
@@ -348,10 +349,10 @@ inline void ink_conv_dynamic_row(
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
   for (uint c = t; c < a.channels; c += 256) {
-    float sum = float(taps[size_t(r + 3) * a.channels + c]);
+    float sum = ink_tap(old, fresh, r + 3u, a.channels, c);
     for (uint lag = 0; lag < 4; ++lag) {
       const float w = float(static_w[lag * a.channels + c]) + projected[4 * (c / 128) + lag];
-      sum += w * float(taps[size_t(r + 3 - lag) * a.channels + c]);
+      sum += w * ink_tap(old, fresh, r + 3u - lag, a.channels, c);
     }
     out[size_t(r) * a.channels + c] = bfloat(precise::divide(sum, 3.0f));
   }
@@ -359,12 +360,12 @@ inline void ink_conv_dynamic_row(
 
 [[max_total_threads_per_threadgroup(256)]]
 kernel void tf_inkling2_conv_dynamic(
-    const device bfloat* taps [[buffer(0)]], const device bfloat* input [[buffer(1)]],
-    const device bfloat* static_w [[buffer(2)]], const device bfloat* projection [[buffer(3)]],
-    device bfloat* out [[buffer(4)]], constant InkConvArgs& a [[buffer(5)]],
+    const device bfloat* old [[buffer(0)]], const device bfloat* fresh [[buffer(1)]],
+    const device bfloat* input [[buffer(2)]], const device bfloat* static_w [[buffer(3)]],
+    const device bfloat* projection [[buffer(4)]], device bfloat* out [[buffer(5)]], constant InkConvArgs& a [[buffer(6)]],
     uint t [[thread_position_in_threadgroup]], uint r [[threadgroup_position_in_grid]]) {
   threadgroup float projected[32];
-  ink_conv_dynamic_row(taps, input, static_w, projection, out, a, t, r, projected);
+  ink_conv_dynamic_row(old, fresh, input, static_w, projection, out, a, t, r, projected);
 }
 
 struct InkRouteArgs { uint rows; };

@@ -121,6 +121,19 @@ pub fn validateMapped(bytes: []const u8, expected_fingerprint: ?u64) Error!struc
     return .{ .hdr = hdr, .entries = entries };
 }
 
+pub fn cachePlacementError(ctx: *gpu.Context, err: anyerror, needed: usize) anyerror {
+    if (err == error.OutOfDeviceMemory) {
+        if (ctx.last_memory_failure != null) {
+            var failure = ctx.last_memory_failure.?;
+            failure.operation = .cache;
+            ctx.recordMemoryFailure(failure);
+        } else ctx.noteMemoryFailure(.cache, ctx.requested_context, needed);
+        return error.OutOfDeviceMemory;
+    }
+    std.debug.print("Warm pack cache placement failed ({s}, {d} bytes); repacking was not attempted.\n", .{ @errorName(err), needed });
+    return err;
+}
+
 pub const PackCache = struct {
     a: std.mem.Allocator,
     ctx: *gpu.Context,
@@ -134,7 +147,9 @@ pub const PackCache = struct {
     pub const tryLoad = @import("pack_cache_read.zig").Methods.tryLoad;
     pub const tryLoadGguf = @import("pack_cache_read.zig").Methods.tryLoadGguf;
     pub const tryLoadPath = @import("pack_cache_read.zig").Methods.tryLoadPath;
+    pub const tryLoadPathChecked = @import("pack_cache_read.zig").Methods.tryLoadPathChecked;
     pub const tryLoadPathStreaming = @import("pack_cache_read.zig").Methods.tryLoadPathStreaming;
+    pub const shouldUseStreamingCache = @import("pack_cache_read.zig").shouldUseStreamingCache;
     pub fn get(self: *const PackCache, name: []const u8) ?CachedTensor {
         return self.entries.get(name);
     }

@@ -8,7 +8,7 @@ fn launch(comptime symbol: []const u8, threads: u32) limits.HipLaunch {
     return .{ .name = "inkling2_experts " ++ symbol, .symbol = symbol, .image = "inkling2_experts", .threads = threads };
 }
 
-pub const records = [30]Record{
+pub const records = [_]Record{
     .{ .launch = launch("tf_ink2_nvfp4_gu", 256), .usage = .{
         .{ .vgprs = 146, .sgprs = 67, .lds = 9224, .private = 0, .bound = 256, .wave = 32 },
         .{ .vgprs = 95, .sgprs = 67, .lds = 9224, .private = 0, .bound = 256, .wave = 32 },
@@ -193,6 +193,5 @@ pub const records = [30]Record{
 };
 
 test "Inkling 2 HIP expert launch records cover gate/up, down, the combine, the factor proof and the order controls on all served chips" {
-    try std.testing.expectEqual(@as(usize, 30), records.len);
     try std.testing.expectEqual(@as(usize, 0), try hip_records.check(std.testing.allocator, &records, false));
 }

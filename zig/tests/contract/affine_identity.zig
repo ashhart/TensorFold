@@ -39,12 +39,11 @@ pub fn source(device: mtl.Device, a: std.mem.Allocator, f: mm.Format, which: Sou
     return std.fmt.allocPrint(a, "#define TF_BITS {d}\n#define TF_GROUP {d}\n#define TF_OUT_T {s}\n{s}{s}{s}{s}", .{ f.bits, f.group, out, glu, map, m3, body });
 }
 
-/// One source edit: the helper is first, so g128 uses it; smaller groups use the second, live main copy.
-fn roundOne(a: std.mem.Allocator, src: []const u8, second: bool) ![]u8 {
-    const from = "const float p0 = raw[m][0] ? exact[m][j][c] : part[m][j][c];";
-    const to = "const float p0 = bfloat(raw[m][0] ? exact[m][j][c] : part[m][j][c]);";
-    const first = std.mem.indexOf(u8, src, from) orelse return error.ControlEditMissing;
-    const at = if (second) std.mem.indexOfPos(u8, src, first + from.len, from) orelse return error.ControlEditMissing else first;
+/// One source edit: g128 rounds in am_step128; smaller groups round in am_step's finite fast path.
+fn roundOne(a: std.mem.Allocator, src: []const u8, small_group: bool) ![]u8 {
+    const from = if (small_group) "acc[m][j][c] += s * part[m][j][c] + b * xr0;" else "const float p0 = raw[m][0] ? exact[m][j][c] : part[m][j][c];";
+    const to = if (small_group) "acc[m][j][c] += s * float(bfloat(part[m][j][c])) + b * xr0;" else "const float p0 = bfloat(raw[m][0] ? exact[m][j][c] : part[m][j][c]);";
+    const at = (if (small_group) std.mem.lastIndexOf(u8, src, from) else std.mem.indexOf(u8, src, from)) orelse return error.ControlEditMissing;
     return std.mem.concat(a, u8, &.{ src[0..at], to, src[at + from.len ..] });
 }
 

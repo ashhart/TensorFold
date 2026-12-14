@@ -13,6 +13,7 @@ pub fn kernelOptions(b: *std.Build, with_kernels: bool, built_sm: ?u32) *std.Bui
 fn targetOptions(b: *std.Build, with_kernels: bool, built_sm: ?u32, sms: []const u32) *std.Build.Step.Options {
     const options = b.addOptions();
     options.addOption(bool, "with_kernels", with_kernels);
+    options.addOption(bool, "flashnext_qwen4_moe", @import("options.zig").flashnextQwen4Moe(b));
     options.addOption(?u32, "built_sm", built_sm);
     options.addOption([]const u32, "sms", if (built_sm) |sm| &.{sm} else sms);
     return options;

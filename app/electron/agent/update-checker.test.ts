@@ -109,7 +109,7 @@ async function main() {
     checksum: 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff',
   })
   const appcastSignature = sign(null, Buffer.from(appcastPayload), privateKey).toString('base64')
-  const appcast = await checked(`
+  const appcast = `
     <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
       <channel><item>
         <title>TensorFold Studio 0.5.0</title>
@@ -120,10 +120,13 @@ async function main() {
           sparkle:edSignature="${appcastSignature}" />
       </item></channel>
     </rss>
-  `, '0.4.0', 'application/xml')
-  assert.equal(appcast.releaseName, 'TensorFold Studio 0.5.0')
-  assert.equal(appcast.releaseNotes, 'https://example.com/vontra/appcast-notes.html')
-  assert.equal(appcast.signatureVerified, true)
+  `
+  for (const mime of ['application/xml', 'application/rss+xml', 'text/xml', 'application/json']) {
+    await assert.rejects(() => checked(appcast, '0.4.0', mime), /JSON|Content-Type|Unexpected|token/i, 'a valid narrow appcast signature cannot authorize an XML item')
+  }
+  await assert.rejects(() => checked(basicRelease, '0.1.0', 'application/xml'), /JSON|Content-Type/i, 'JSON bodies do not override an XML content type')
+  assert.equal((await checked(basicRelease, '0.1.0', 'Application/JSON; charset=utf-8')).signatureVerified, true)
+  assert.equal((await checked(basicRelease, '0.1.0', 'application/vnd.tensorfold+json')).signatureVerified, true)
 
   await assert.rejects(() => checked({
     ...basicRelease,

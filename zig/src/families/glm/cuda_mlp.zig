@@ -1,20 +1,37 @@
 //! GLM-5.3-Flash's dense MLP (layers 0-2), a rank's share of the Python family's mlp_block: gate/up, SwiGLU, down.
 
 const std = @import("std");
+const core = @import("core");
 const cuda = @import("cuda");
 const cuda_pdl = @import("cuda_pdl.zig");
 const glue = @import("cuda_glue.zig");
 const b16 = @import("cuda_b16.zig");
+const trace = @import("cuda_prefill_trace.zig");
 const projection = @import("cuda_proj.zig");
 
-/// A dense layer's weights: NVFP4 as Fp4Linear holds them, an EXL3 checkpoint's bf16, FP4-Local's MXFP8, TFQ3, or TFQ5.
+/// A dense layer's stored weights: NVFP4, BF16, MXFP8, TFQ, or three independent mul1 matrices.
 pub const Weights = union(enum) {
+    exl3: struct { gu: [2]cuda.exl3.Weight, down: cuda.exl3.Weight },
     nvfp4: struct { gate: cuda.qmmf.Weight, up: cuda.qmmf.Weight, down: cuda.qmmf.Weight },
     bf16: struct { gu: u64, down: u64 }, // [gate | up] rows [2 width][dims], down [dims][width]
     mxfp8: struct { gu: cuda.qmmf.Weight, down: cuda.qmmf.Weight }, // the same two, packed for the lane
     tfq3: struct { gate: cuda.tfq3.DenseWeight, up: cuda.tfq3.DenseWeight, down: cuda.tfq3.DenseWeight },
     tfq5: struct { gate: cuda.tfq5.DenseWeight, up: cuda.tfq5.DenseWeight, down: cuda.tfq5.DenseWeight },
 };
+
+/// How a dense layer stored as `stored` is held: bf16 (EXL3's, or any left unquantized), e4m3 as MXFP8, else NVFP4.
+pub fn held(exl3: bool, stored: core.checkpoint.DType) std.meta.Tag(Weights) {
+    if (exl3 or stored == .bf16) return .bf16;
+    return if (stored == .f8_e4m3) .mxfp8 else .nvfp4;
+}
+
+test "a dense layer stored bf16 is held bf16 in any checkpoint; e4m3 is MXFP8 and FP4 codes are NVFP4" {
+    const Kind = std.meta.Tag(Weights);
+    try std.testing.expectEqual(Kind.bf16, held(false, .bf16));
+    try std.testing.expectEqual(Kind.bf16, held(true, .bf16));
+    try std.testing.expectEqual(Kind.mxfp8, held(false, .f8_e4m3));
+    try std.testing.expectEqual(Kind.nvfp4, held(false, .u8));
+}
 
 /// One dense layer on a rank: gate and up [width][dims] and down [dims][width].
 pub const Layer = struct { w: Weights, width: usize, dims: usize, limit: f32 };
@@ -26,6 +43,8 @@ pub const Kernels = struct { set: glue.Set, linear: cuda.qlinear.Linear, copy_ro
 
 /// Fp4Linear.__call__ (prefill on a prompt chunk): bf16 out, or fp32 with `wide`; the prompt GEMM needs `ldx` % 8 == 0.
 fn mm(k: Kernels, stream: cuda.Stream, w: cuda.qmmf.Weight, x: u64, ldx: usize, rows: usize, out: u64, wide: bool, prompt: bool) !void {
+    const stamp = trace.span(stream, .dense_gemm);
+    defer stamp.end();
     const q: cuda.qlinear.Weight = .{ .nvfp4 = w };
     const in: cuda.qlinear.Rows = .{ .x = x, .ldx = ldx };
     if (prompt) {
@@ -43,7 +62,10 @@ pub fn block(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_st
 
 /// forward.out_proj's fill for the dense MLP: down of rows lo..hi (s.act) into out [hi - lo][dims] fp32.
 pub fn fill(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, lo: usize, hi: usize, prompt: bool, out: u64) !void {
+    const stamp: trace.Scope = if (l.w == .nvfp4) .{} else trace.span(stream, .dense_gemm);
+    defer stamp.end();
     switch (l.w) {
+        .exl3 => |w| try projection.matmul(k.set, stream, .{ .exl3 = w.down }, s.act + lo * l.width * 2, l.width, out, s.mm_part, hi - lo, l.dims, l.width, true),
         .nvfp4 => |w| try mm(k, stream, w.down, s.act + lo * l.width * 2, l.width, hi - lo, out, true, prompt),
         .bf16 => |w| try b16.matmul(k.set, stream, s.act + lo * l.width * 2, l.width, w.down, out, s.mm_part, hi - lo, l.dims, l.width, true),
         .mxfp8 => |w| try projection.matmul(k.set, stream, .{ .mxfp8 = w.down }, s.act + lo * l.width * 2, l.width, out, s.mm_part, hi - lo, l.dims, l.width, true),
@@ -57,15 +79,24 @@ pub fn body(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_str
     const w = l.width;
     const q = switch (l.w) {
         .nvfp4 => |q| q,
+        .exl3 => |p| {
+            try projection.matmul(k.set, stream, .{ .exl3_pair = p.gu }, x, x_stride, s.gu, s.mm_part, rows, 2 * w, l.dims, false);
+            return glue.swiglu(k.set, stream, s.gu, s.act, s.xs_act, l.limit, rows, w);
+        },
         .bf16 => |b| { // [gate | up] in one matmul, as the shared expert's
+            const stamp = trace.span(stream, .dense_gemm);
             try b16.matmul(k.set, stream, x, x_stride, b.gu, s.gu, s.mm_part, rows, 2 * w, l.dims, false);
+            stamp.end();
             return glue.swiglu(k.set, stream, s.gu, s.act, s.xs_act, l.limit, rows, w);
         },
         .mxfp8 => |m| { // [gate | up] stacked on the lane, its rows straight into s.gu
+            const stamp = trace.span(stream, .dense_gemm);
             try projection.matmul(k.set, stream, .{ .mxfp8 = m.gu }, x, x_stride, s.gu, s.mm_part, rows, 2 * w, l.dims, false);
+            stamp.end();
             return glue.swiglu(k.set, stream, s.gu, s.act, s.xs_act, l.limit, rows, w);
         },
         .tfq3 => |t| {
+            const stamp = trace.span(stream, .dense_gemm);
             const tk = k.set.tfq3 orelse return error.FormatNotLoaded;
             if (prompt and rows > 16) {
                 try tk.densePrompt(stream, t.gate, x, x_stride, s.gu, 2 * w, rows, false);
@@ -74,6 +105,7 @@ pub fn body(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_str
                 try tk.dense(stream, t.gate, x, x_stride, s.gu, 2 * w, rows, false);
                 try tk.dense(stream, t.up, x, x_stride, s.gu + w * 2, 2 * w, rows, false);
             }
+            stamp.end();
             return glue.swiglu(k.set, stream, s.gu, s.act, s.xs_act, l.limit, rows, w);
         },
         .tfq5 => |t| {

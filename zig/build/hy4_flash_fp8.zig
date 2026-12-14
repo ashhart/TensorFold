@@ -33,6 +33,8 @@ pub fn moduleShared(
 }
 
 pub fn host(b: *std.Build, m: *std.Build.Module, all: *std.Build.Step) void {
+    const draft = b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"DFly2 metadata"} }));
+    b.step("test-hy4-dfly-config-host", "Hy4-flash DFly2 metadata matches the loaded CUDA draft graph").dependOn(&draft.step);
     const run = b.addRunArtifact(b.addTest(.{ .root_module = m }));
     run.has_side_effects = true;
     b.step("test-hy4-flash-fp8-host", "Hy4-flash FP8 CUDA runtime host tests without a GPU").dependOn(&run.step);

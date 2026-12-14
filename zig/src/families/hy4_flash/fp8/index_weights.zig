@@ -1,5 +1,6 @@
 //! Replicated device weights for Hy4-flash's compressed indexer (docs/recipes/hy4-flash.md).
 const std = @import("std");
+const core = @import("core");
 const cuda = @import("cuda");
 const config = @import("config.zig");
 const names = @import("../fp8_weights.zig");
@@ -70,7 +71,9 @@ pub const Weights = struct {
         errdefer w.values.free();
         w.gates = try DeviceBuffer.fromHost(d, t.gates.bytes);
         errdefer w.gates.free();
-        w.key_norm = try DeviceBuffer.fromHost(d, t.key_norm.bytes);
+        var key_norm: [dim]f32 = undefined; // fp32 as released, or the NVFP4 build's bf16 widened exactly
+        try core.quant.fp8.widen(t.key_norm, &key_norm, true);
+        w.key_norm = try DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(&key_norm));
         errdefer w.key_norm.free();
         w.ape = try DeviceBuffer.fromHost(d, t.ape.bytes);
         errdefer w.ape.free();

@@ -264,6 +264,7 @@ test "parse and capabilities share the table" {
     try std.testing.expect(talks.learn and talks.learn_conversations and talks.learn_daily_gib == 2.5);
     try std.testing.expect((try request(a, "d", "t", talks)).learn_conversations);
     try std.testing.expect(!(try request(a, "d", "t", capped)).learn_conversations);
+    try std.testing.expect((try request(a, "d", "t", try parse(a, &.{ "m", "--learn-reclaim-others" }, &u))).learn_reclaim_others and !(try parse(a, &.{"m"}, &u)).learn_reclaim_others);
     try std.testing.expect(!(try parse(a, &.{"m"}, &u)).recall and (try parse(a, &.{ "m", "--recall" }, &u)).recall);
     const named = try parse(a, &.{ "m", "--recall-dir", "/r", "--recall-gib", "0.5", "--recall-read-only" }, &u);
     try std.testing.expect(named.recall and named.recall_read_only and named.recall_gib == 0.5);
@@ -273,9 +274,8 @@ test "parse and capabilities share the table" {
     var out: std.Io.Writer.Allocating = .init(a);
     try capabilities(&out.writer, .{ .version = "0.6.5" });
     const doc = out.written();
-    try std.testing.expect(std.mem.indexOf(u8, doc, "\"--no-thinking\": {}") != null);
-    try std.testing.expect(std.mem.indexOf(u8, doc, "\"--recall-read-only\": {}") != null);
-    try std.testing.expect(std.mem.indexOf(u8, doc, "\"--drafter\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, doc, "\"--no-thinking\": {}") != null and std.mem.indexOf(u8, doc, "\"--learn-reclaim-others\": {}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, doc, "\"--recall-read-only\": {}") != null and std.mem.indexOf(u8, doc, "\"--drafter\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, doc, "\"--compact-at\": {}") != null);
     const on = try parse(a, &.{ "m", "--compact-at", "auto", "--compact-keep", "100", "--compact-memory", "notes" }, &u);
     try std.testing.expect(on.compact_auto);
@@ -319,8 +319,8 @@ test "an engine is asked for what the flags say, and the defaults of the flags n
     defer arena.deinit();
     const a = arena.allocator();
     const plain = try request(a, "d", "t", .{});
-    const want: api.Open = .{ .dir = "d", .model_type = "t", .learn = null };
-    inline for (.{ "mtp_drafts", "mtp_confidence", "keep", "tp", "rank", "master_port", "lanes", "drafts", "device", "segments" }) |field| try std.testing.expectEqual(@field(want, field), @field(plain, field));
+    const want: api.Open = .{ .dir = "d", .model_type = "t", .learn = null, .lanes = cli.parallel("auto").? };
+    inline for (.{ "mtp_drafts", "mtp_confidence", "keep", "tp", "rank", "master_port", "lanes", "lanes_fixed", "drafts", "device", "segments" }) |field| try std.testing.expectEqual(@field(want, field), @field(plain, field));
     try std.testing.expectEqualStrings("", plain.policy);
     try std.testing.expectEqualStrings("", plain.master);
     const gpu = try request(a, "d", "t", .{ .tp = 4, .rank = 1, .master = "node0", .master_port = 29600, .mtp_drafts = 2, .mtp_confidence = 0.5, .checkpoint_slots = 3, .policy = "matrix=off" });
@@ -356,7 +356,7 @@ test "--device and --segments: CUDA builds serve them, values checked; --speed-u
     try std.testing.expect(try cudaFlag(a, &out, "--loops", "4", &u));
     try std.testing.expectEqual(@as(?u32, 4), (try request(a, "d", "dory", out)).loops);
     try std.testing.expectError(error.Usage, cudaFlag(a, &out, "--loops", "-1", &u));
-    try std.testing.expect(parallelFixed("3") and !parallelFixed("auto") and !parallelFixed("x"));
+    try std.testing.expect(parallelFixed("3") and !parallelFixed("auto") and !parallelFixed("x") and (try request(a, "d", "t", .{ .parallel = "auto" })).lanes == 64);
     // --rope-yarn: a factor that reaches the engine's request; the families and engines that lack YaRN refuse it
     try std.testing.expect(try cudaFlag(a, &out, "--rope-yarn", "4", &u));
     try std.testing.expectEqual(@as(?f64, 4), (try request(a, "d", "qwen3_5_moe", out)).rope_yarn);

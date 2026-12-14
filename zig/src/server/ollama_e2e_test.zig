@@ -39,6 +39,8 @@ const Allocator = std.mem.Allocator;
 pub const Engine = struct {
     embed: bool = false,
     fail_after_tokens: bool = false,
+    reply_text: ?[]const u8 = null,
+    chunk_size: usize = 0,
     fn engine(e: *Engine) api.Engine {
         return .{ .ctx = e, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory } };
     }
@@ -65,7 +67,20 @@ pub const Engine = struct {
             return;
         }
         sink.event(sink.ctx, id, &.{ .prefilled = 0 });
-        sink.event(sink.ctx, id, &.{ .tokens = replyTokens(request.prompt) });
+        if (e.reply_text) |txt| {
+            var buf: [512]u32 = undefined;
+            const n = @min(txt.len, buf.len);
+            for (txt[0..n], buf[0..n]) |b, *slot| slot.* = b;
+            const step = if (e.chunk_size > 0) e.chunk_size else n;
+            var off: usize = 0;
+            while (off < n) {
+                const end = @min(n, off + step);
+                sink.event(sink.ctx, id, &.{ .tokens = buf[off..end] });
+                off = end;
+            }
+        } else {
+            sink.event(sink.ctx, id, &.{ .tokens = replyTokens(request.prompt) });
+        }
         if (e.fail_after_tokens) return error.Closed;
         sink.event(sink.ctx, id, &.{ .finished = .{ .reason = .stop } });
     }
@@ -171,7 +186,7 @@ pub fn statusIs(reply: []const u8, code: u16) bool {
     return std.mem.startsWith(u8, reply, want);
 }
 
-fn lines(a: Allocator, body: []const u8) ![]json.Value {
+pub fn lines(a: Allocator, body: []const u8) ![]json.Value {
     var out: std.ArrayList(json.Value) = .empty;
     var it = std.mem.splitScalar(u8, body, '\n');
     while (it.next()) |line| {
@@ -366,7 +381,51 @@ test "ollama HTTP: two requests on one kept-alive connection both answer" {
     );
     const reply = try h.exchange(a, raw);
     try t.expectEqual(@as(usize, 2), std.mem.count(u8, reply, "HTTP/1.1 200"));
-    try t.expect(std.mem.indexOf(u8, reply, "501") == null);
+    try t.expect(std.mem.indexOf(u8, reply, "HTTP/1.1 501") == null); // a status line: a random id may hold the digits
+}
+
+test "ollama HTTP: GET /api/show with a body drops it once and leaves the next request whole" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var engine: Engine = .{};
+    var h: Harness = .{};
+    try h.start(&engine, null);
+    defer h.deinit();
+    const raw = "GET /api/show HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}" ++
+        "GET /api/version HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    const reply = try h.exchange(a, raw);
+    try t.expectEqual(@as(usize, 2), std.mem.count(u8, reply, "HTTP/1.1 200"));
+    try t.expect(std.mem.indexOf(u8, reply, "HTTP/1.1 501") == null); // a status line: a random id may hold the digits
+    try t.expect(std.mem.indexOf(u8, reply, "\"version\"") != null);
+}
+
+test "ollama HTTP: a lone GET /api/show with a body answers without waiting" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var engine: Engine = .{};
+    var h: Harness = .{};
+    try h.start(&engine, null);
+    defer h.deinit();
+    const reply = try h.exchange(a, "GET /api/show HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+    try t.expect(statusIs(reply, 200));
+}
+
+test "keep-alive HTTP: a 501 from POST /v1/slide/consolidate without --slide leaves the next request whole" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var engine: Engine = .{};
+    var h: Harness = .{};
+    try h.start(&engine, null);
+    defer h.deinit();
+    const raw = "POST /v1/slide/consolidate HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}" ++
+        "GET /api/version HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    const reply = try h.exchange(a, raw);
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, reply, "HTTP/1.1 501"));
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, reply, "HTTP/1.1 200"));
+    try t.expect(std.mem.indexOf(u8, reply, "\"version\"") != null);
 }
 
 test "ollama HTTP: embed answers in Ollama's shape with an embedding fake" {
@@ -455,4 +514,38 @@ test "ollama HTTP: stream takes only true, false or nothing" {
     }
     const absent = try std.fmt.allocPrint(a, "{s}}}", .{prefix});
     try t.expect(statusIs(try h.ask(a, "/api/chat", null, absent), 200));
+}
+
+test "ollama HTTP: legacy /api/embeddings answers in Ollama shape and uses Ollama error shape on refusal" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var engine: Engine = .{ .embed = true };
+    var h: Harness = .{};
+    try h.start(&engine, null);
+    defer h.deinit();
+    const ok_reply = try h.ask(a, "/api/embeddings", null, "{\"model\":\"fake-model\",\"prompt\":\"hello\"}");
+    try t.expect(statusIs(ok_reply, 200));
+    const parsed = json.parse(a, bodyOf(ok_reply)) catch return error.BadJson;
+    try t.expectEqual(@as(usize, 2), parsed.ok.get("embedding").?.array.len);
+    try t.expect(parsed.ok.get("embeddings") == null and parsed.ok.get("object") == null);
+
+    const bad_unknown = try h.ask(a, "/api/embeddings", null, "{\"model\":\"fake-model\",\"prompt\":\"hello\",\"keep_alive\":\"5m\"}");
+    try t.expect(statusIs(bad_unknown, 400));
+    const parsed_err = json.parse(a, bodyOf(bad_unknown)) catch return error.BadJson;
+    const err_val = parsed_err.ok.get("error").?;
+    try t.expect(err_val == .string);
+    try t.expect(std.mem.indexOf(u8, err_val.string, "keep_alive") != null);
+
+    const bad_missing = try h.ask(a, "/api/embeddings", null, "{\"model\":\"fake-model\"}");
+    try t.expect(statusIs(bad_missing, 400));
+    const parsed_miss = json.parse(a, bodyOf(bad_missing)) catch return error.BadJson;
+    try t.expect(parsed_miss.ok.get("error").? == .string);
+
+    for ([_][]const u8{ "{not-json", "[]", "null" }) |bad_body| {
+        const bad_json = try h.ask(a, "/api/embeddings", null, bad_body);
+        try t.expect(statusIs(bad_json, 400));
+        const parsed_bad = json.parse(a, bodyOf(bad_json)) catch return error.BadJson;
+        try t.expect(parsed_bad.ok.get("error").? == .string);
+    }
 }

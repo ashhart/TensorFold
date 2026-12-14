@@ -22,6 +22,7 @@ pub const max_world = layout.max_world;
 pub const peerIndex = layout.peerIndex;
 pub const senderOf = layout.senderOf;
 pub const firstUnreachable = layout.firstUnreachable;
+const host_wait = @import("host_wait.zig");
 
 const max_peers = max_world - 1;
 const send_depth = 256;
@@ -47,9 +48,13 @@ pub fn wanted(world: usize) bool {
 }
 
 /// Every rank's `mine` in rank order: the values cross the group's communicator (an NCCL all-gather).
-fn exchange(comptime T: type, group: *const tp_group.Group, d: *const Driver, s: Stream, mine: T, all: *[max_world]T) ![]T {
+fn exchange(comptime T: type, group: anytype, d: *const Driver, s: Stream, mine: T, all: *[max_world]T) ![]T {
     const out = all[0..group.world];
-    try group.gather(T, d, s, mine, out);
+    if (@hasDecl(@TypeOf(group.*), "gatherHost")) {
+        try group.gatherHost(T, d, s, mine, out);
+    } else {
+        try group.gather(T, d, s, mine, out);
+    }
     return out;
 }
 
@@ -96,6 +101,7 @@ pub const Gather = struct {
     module: Module,
     f: Function,
     post_fn: ?Function = null,
+    sum_f32_fn: ?Function = null,
     max_bytes: usize,
     peer_addr: [max_peers]u64 = @splat(0), // by peerIndex
     peer_rkey: [max_peers][verbs.max_hcas]u32 = @splat(@splat(0)), // by peerIndex, then stripe
@@ -109,6 +115,11 @@ pub const Gather = struct {
 
     /// Every rank's exchange, or null on every rank (a rank with no RDMA path to a peer fails the probe).
     pub fn init(gpa: std.mem.Allocator, io: std.Io, d: *const Driver, group: *const tp_group.Group, s: Stream, want: bool, max_bytes: usize) !?*Gather {
+        return initOver(gpa, io, d, group, s, want, max_bytes);
+    }
+
+    /// Opens RoCE over any communicator exposing `rank`, `world`, and `gatherHost` or `gather`.
+    pub fn initOver(gpa: std.mem.Allocator, io: std.Io, d: *const Driver, group: anytype, s: Stream, want: bool, max_bytes: usize) !?*Gather {
         if (group.world < 2) return error.PeerRefused;
         if (group.world > max_world) {
             std.log.err("RoCE all-gather: {d} ranks; this path carries at most {d}", .{ group.world, max_world });
@@ -144,7 +155,7 @@ pub const Gather = struct {
         g.max_bytes = agreedCap(caps[0..group.world]); // one cap for fits on every rank
         const connected = blk: {
             g.connect(all) catch |e| {
-                std.log.warn("RoCE all-gather: {s} ({s}); NCCL carries every gather", .{ @errorName(e), std.mem.sliceTo(&g.err, 0) });
+                std.log.warn("RoCE all-gather: {s} ({s}); NCCL carries every gather. {s}", .{ @errorName(e), std.mem.sliceTo(&g.err, 0), roce_pairs.reach_rule });
                 break :blk false;
             };
             break :blk true;
@@ -152,13 +163,11 @@ pub const Gather = struct {
         // every rank's queue pairs are ready to receive before any rank's probe write leaves
         var words: [max_world]u32 = undefined;
         const ready = exchange(u32, group, d, s, @intFromBool(connected), &words) catch |e| {
-            g.teardown();
-            gpa.destroy(g);
+            g.deinit(); // setup ran (every blob was ok), so g.gpa is gpa
             return e;
         };
         if (!connected or std.mem.indexOfScalar(u32, ready, 0) != null) {
-            g.teardown();
-            gpa.destroy(g);
+            g.deinit();
             return null;
         }
         // the connect probe: a token to every peer on every HCA, our writes completed and every peer's token in
@@ -170,19 +179,16 @@ pub const Gather = struct {
             break :blk 1;
         };
         const verdicts = exchange(u32, group, d, s, reached, &words) catch |e| {
-            g.teardown();
-            gpa.destroy(g);
+            g.deinit();
             return e;
         };
         if (std.mem.indexOfScalar(u32, verdicts, 0)) |r| { // every rank or none, as for every other failure above
-            g.teardown();
-            gpa.destroy(g);
-            std.log.warn("RoCE all-gather: rank {d} has no RDMA path to every other rank (its log names the peer and the HCA); NCCL carries every gather. Every rank must reach every other: on a switch or a cable the same HCA index, on a switchless mesh the HCA on each peer's /24 (TF_ROCE_HCA naming one function a port); a ring of four has none. TF_ROCE=0 keeps this quiet", .{r});
+            g.deinit();
+            std.log.warn("RoCE all-gather: rank {d} has no RDMA path to every other rank (its log names the peer and the HCA); NCCL carries every gather. {s}", .{ r, roce_pairs.reach_rule });
             return null;
         }
         g.startProxy() catch |e| {
-            g.teardown();
-            gpa.destroy(g);
+            g.deinit();
             return e;
         };
         std.log.info("RoCE all-gather: {d} ranks, {d} HCA(s), {d} stripe(s) a peer, shards up to {d} KiB by RDMA writes", .{ g.world, g.n_hca, g.plan.stripes, g.max_bytes >> 10 });
@@ -216,6 +222,7 @@ pub const Gather = struct {
         errdefer g.module.unload();
         g.f = try g.module.function("roce_gather");
         g.post_fn = g.module.function("roce_gather_post") catch null;
+        g.sum_f32_fn = g.module.function("roce_sum_f32") catch null;
         errdefer g.closeHcas();
         for (0..g.n_hca) |h| try g.openHca(io, gpa, h, names[h][0..lens[h]]);
     }
@@ -431,16 +438,18 @@ pub const Gather = struct {
     /// The proxy: spins on the doorbell and posts each sequence in order (a missed one from its slot's size).
     fn proxy(g: *Gather) void {
         const c = g.ctrl();
+        const wfe = host_wait.on();
+        const m: u64 = if (wfe) 7 else 63; // a park lasts up to 1 ms: the CQs drain every 8 parks, or every 64 polls
         var idle: u64 = 0;
         while (g.running.load(.monotonic)) {
             const seq = @atomicLoad(u32, &c[layout.c_seq], .acquire);
             if (seq == g.last_seq) {
                 idle += 1;
-                if (idle % 64 == 0) for (0..g.n_hca) |h| g.drain(h) catch {
+                if (idle & m == 0) for (0..g.n_hca) |h| g.drain(h) catch {
                     g.failed.store(true, .release);
                     return;
                 };
-                if (idle >= idle_spins) nap.pause();
+                if (wfe) host_wait.idle(&c[layout.c_seq], seq, idle) else if (idle >= idle_spins) nap.pause();
                 continue;
             }
             idle = 0;
@@ -489,6 +498,13 @@ pub const Gather = struct {
         try p.validate();
         if (!g.fits(p.bytes())) return false;
         try @import("roce_launch.zig").gather(g, stream, send, recv, p.bytes(), p);
+        return true;
+    }
+
+    /// In-place rank-order FP32 all-reduce over RoCE; returns false to fall back to NCCL.
+    pub fn sumF32(g: *Gather, stream: abi.Stream, values: abi.DevicePtr, bytes: usize) !bool {
+        if (g.sum_f32_fn == null or !g.fits(bytes) or values % 16 != 0) return false;
+        try @import("roce_launch.zig").sumF32(g, stream, values, bytes);
         return true;
     }
 

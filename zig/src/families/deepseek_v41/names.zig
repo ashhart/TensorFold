@@ -225,12 +225,16 @@ pub fn blockNatives(c: *const Config, layer: u32) !Natives {
     return n;
 }
 
+pub fn embedding(c: *const Config) NativeSpec {
+    var embed = NativeSpec.m("embed.weight", .half, c.vocab, c.hidden);
+    embed.slice = .vocab_rows;
+    return embed;
+}
+
 /// Model-level tensors outside the blocks: this rank's vocabulary rows, the final norm (the head is an EXL3 group).
 pub fn topNatives(c: *const Config) !Natives {
     var n: Natives = .{};
-    var embed = NativeSpec.m("embed.weight", .half, c.vocab, c.hidden);
-    embed.slice = .vocab_rows;
-    try n.push(embed);
+    try n.push(embedding(c));
     try n.push(.v("norm.weight", .norm, c.hidden));
     return n;
 }

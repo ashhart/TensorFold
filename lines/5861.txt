@@ -1,0 +1,1 @@
+- Myelin Web UI, idle self-synthesizer, and signed Global Hive with owner-only defaults and pinned publishers (#5861).

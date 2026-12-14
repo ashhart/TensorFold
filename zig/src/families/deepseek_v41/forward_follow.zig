@@ -68,6 +68,9 @@ pub fn prefillMulti(f: *Forward, segs: []const ft.MultiSeg) !void {
     }
     f.quiet = true;
     defer f.quiet = false;
+    const prev_phase = f.hash_phase;
+    f.hash_phase = .prefill;
+    defer f.hash_phase = prev_phase;
     return (try hooks.prefill()).promptMulti(f, segs);
 }
 
@@ -238,6 +241,11 @@ pub fn follow(f: *Forward) !void {
 /// One of the leader's operations (follow); true: `stop`.
 fn followOp(f: *Forward, msg: []const i64, ids: *std.ArrayList(u32), prompt: *std.ArrayList(u32), picks: *std.ArrayList(u32)) !bool {
     switch (msg[0]) {
+        @import("layer_hash.zig").op_request => try @import("layer_hash_forward.zig").follow(f, msg),
+        @import("logprob_gpu.zig").op => {
+            if (msg.len != 3 or msg[1] < 0 or msg[1] > 4096 or msg[2] <= 0 or msg[2] > 4096) return error.BadPlan;
+            try @import("logprob_gpu.zig").capture(f, @intCast(msg[1]), @intCast(msg[2]));
+        },
         op_window => {
             const n: usize = @intCast(msg[1]);
             ids.clearRetainingCapacity();

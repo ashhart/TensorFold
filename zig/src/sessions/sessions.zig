@@ -18,6 +18,7 @@ pub const jobs = @import("jobs.zig");
 pub const restore = @import("restore.zig");
 pub const store = @import("store.zig");
 pub const Store = store.Store;
+pub const reconcile_split = @import("reconcile_split.zig");
 
 test {
     _ = @import("restore.zig");
@@ -34,6 +35,7 @@ test {
     _ = disk;
     _ = jobs;
     _ = store;
+    _ = reconcile_split;
     _ = @import("disk_test.zig");
     _ = @import("store_test.zig");
 }

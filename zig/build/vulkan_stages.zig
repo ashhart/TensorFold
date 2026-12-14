@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const vulkan_build = @import("vulkan.zig");
+const vulkan_bindings = @import("vulkan_bindings.zig");
 
 /// What a stage's build needs: the graph, the target, the backend module, the host step and the shader compiler.
 pub const Context = struct {
@@ -113,6 +114,9 @@ pub fn hostAdmission(ctx: *Context) void {
     ctx.stage5_host.dependOn(&b.addRunArtifact(stage5_fixture_tests).step);
 }
 
+/// The probe shader's ACT width: one value drives both the glslang define and the binding_bytes derivation.
+const probe_act_f32 = true;
+
 /// vulkan-gpu-build, vulkan-gpu-test, vulkan-probe-build and vulkan-probe: the device tests and the qmm probe.
 pub fn probeSteps(ctx: *Context) void {
     const b = ctx.b;
@@ -125,13 +129,8 @@ pub fn probeSteps(ctx: *Context) void {
     }) });
     b.step("vulkan-gpu-build", "Compile the Vulkan device tests without running GPU work").dependOn(&gpu.step);
     b.step("vulkan-gpu-test", "Real Vulkan device selection and staged device-local buffer round trips").dependOn(&b.addRunArtifact(gpu).step);
-    // vulkan1.2 emits SPIR-V 1.5: 1.6's LocalSizeId needs maintenance4, which Device does not enable
-    const spirv = b.addSystemCommand(&.{ ctx.glslang, "-V", "--target-env", "vulkan1.2", "-S", "comp", "-o" });
-    const qmm = spirv.addOutputFileArg("qmm.spv");
-    spirv.addFileArg(b.path("zig/kernels/vulkan/qmm.comp"));
-    const files = b.addWriteFiles();
-    _ = files.addCopyFile(qmm, "qmm.spv");
-    const shaders = b.createModule(.{ .root_source_file = files.add("shaders.zig", "pub const qmm align(4) = @embedFile(\"qmm.spv\").*;\n") });
+    // vulkan1.2 for SPIR-V 1.5 (1.6's LocalSizeId needs maintenance4); probe_act_f32 drives compile and widths.
+    const shaders = vulkan_bindings.probeQmm(b, ctx.glslang, b.addWriteFiles(), probe_act_f32);
     const probe = b.addExecutable(.{ .name = "tf-vulkan-probe", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/vulkan/probe.zig"),
         .target = ctx.target,

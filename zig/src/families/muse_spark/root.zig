@@ -29,3 +29,8 @@ test {
     _ = @import("dflash2_load.zig");
     _ = @import("rounds.zig");
 }
+
+test {
+    _ = @import("admission.zig");
+    _ = @import("admission_test.zig");
+}

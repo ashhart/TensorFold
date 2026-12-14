@@ -37,7 +37,7 @@ pub fn prepare(s: *state.Scratch, segments: []const Segment, ids: []const u32, c
             const lo = s.lo[kind].slice(i32, ids.len);
             for (lo[at..][0..seg.rows], 0..) |*l, i| {
                 const p = p0 + i;
-                l.* = @intCast(if (global or p + 1 <= cfg.window) 0 else p + 1 - cfg.window);
+                l.* = @intCast(if (global or p + 1 <= seg.cache.geo.sliding_window) 0 else p + 1 - seg.cache.geo.sliding_window);
             }
             var sub: usize = 0;
             while (sub < seg.rows) : (sub += attend_rows) {
@@ -55,6 +55,7 @@ pub fn prepare(s: *state.Scratch, segments: []const Segment, ids: []const u32, c
 
 /// A projection: the row path on a chip without tensor units; at 4/64 on the group sums its input's kernel wrote.
 fn project(m: *Model, s: *state.Scratch, e: mtl.ComputeEncoder, l: weights.Linear, x: mtl.Buffer, y: mtl.Buffer, rows: usize) !void {
+    if (l.exlr8) |value| return m.exlr8.?.encode(e, value, .{ .buf = x }, .{ .buf = y, .off = l.col * 2 }, rows, l.y_stride orelse l.n);
     if (l.raw) |raw| return weights.projectRow(&m.projections, m.device, e, raw, l, .{ .buf = x }, y, rows);
     const p = try m.projections.get(m.gpa, m.device, l);
     const out: lane.Ref = .{ .buf = y, .off = l.col * 2 };
@@ -90,6 +91,7 @@ pub fn run(m: *Model, s: *state.Scratch, segments: []const Segment, ids: []const
         rows += seg.rows;
     }
     if (rows == 0 or rows > state.prompt_rows or rows != ids.len) return error.BadWindow;
+    for (ids) |id| if (id >= cfg.vocab) return error.InvalidGemmaToken; // gemma_embed reads row id unchecked
     var chunks: Chunks = undefined;
     prepare(s, segments, ids, &chunks);
     var at: usize = 0;
@@ -110,6 +112,7 @@ pub fn run(m: *Model, s: *state.Scratch, segments: []const Segment, ids: []const
     bind(e, &.{s.h[0]}, 4);
     e.setValue(embedScale(geo.hidden), 5);
     e.dispatchThreads(.{ .width = geo.hidden / 2, .height = rows }, .{ .width = 256 });
+    if (w.ple) |input| try m.exlr8.?.inputs(e, input, s.ids, s.h[0], rows);
     e.setPipeline(ks.rms);
     bind(e, &.{s.h[0]}, 0);
     bindRef(e, w.layers[0].input_norm, 1);
@@ -118,12 +121,12 @@ pub fn run(m: *Model, s: *state.Scratch, segments: []const Segment, ids: []const
     sumsOut(e, s, rows, 4);
     e.dispatchGroups(.{ .width = rows }, .{ .width = 1024 });
     var cur: usize = 0;
-    const fused = rows == 1 and m.fuse;
+    const fused = m.fusedFor(rows);
     for (0..geo.layers) |i| {
         try layer(m, e, s, segments, &chunks, i, cur, rows, .{}, fused);
         cur = 1 - cur;
     }
-    if (fused) denseTail(m, e, s, geo.layers - 1, 1 - cur, rows); // the last layer's tail, no projection to carry it
+    if (fused) try denseTail(m, e, s, geo.layers - 1, 1 - cur, rows); // the last layer's tail, no projection to carry it
     try project(m, s, e, w.head, s.normed[cur], s.logits, rows);
     e.setPipeline(ks.softcap);
     bind(e, &.{s.logits}, 0);
@@ -166,24 +169,35 @@ pub fn tapOut(e: mtl.ComputeEncoder, m: *const Model, taps: ?mtl.Buffer, spare: 
 }
 
 /// Layer i's dense tail on the window's rows: the next residual and normed input in s.h and s.normed[1 - cur].
-fn denseTail(m: *Model, e: mtl.ComputeEncoder, s: *state.Scratch, i: usize, cur: usize, rows: usize) void {
+fn denseTail(m: *Model, e: mtl.ComputeEncoder, s: *state.Scratch, i: usize, cur: usize, rows: usize) !void {
     const l = &m.weights.layers[i];
+    const next = if (i + 1 < m.config.geo.layers) m.weights.layers[i + 1].input_norm else m.weights.final_norm;
+    if (l.ple) |input| {
+        tail(m, e, s, i, cur, rows, s.hn, l.post_feedforward, .{ .buf = m.exlr8.?.buffers[6] }, next, false);
+        try m.exlr8.?.block(e, input, i, s.h[1 - cur], s.y, rows);
+        tail(m, e, s, i, cur, rows, s.h[1 - cur], input.norm, l.scalar, next, true);
+    } else tail(m, e, s, i, cur, rows, s.hn, l.post_feedforward, l.scalar, next, true);
+}
+fn tail(m: *Model, e: mtl.ComputeEncoder, s: *state.Scratch, i: usize, cur: usize, rows: usize, h: mtl.Buffer, post: weights.Ref, scalar: weights.Ref, next: weights.Ref, tapped: bool) void {
     e.setPipeline(m.kernels.sliding.dense_tail);
-    bind(e, &.{ s.hn, s.y }, 0);
-    bindRef(e, l.post_feedforward, 2);
-    bindRef(e, l.scalar, 3);
-    bindRef(e, if (i + 1 < m.config.geo.layers) m.weights.layers[i + 1].input_norm else m.weights.final_norm, 4);
+    bind(e, &.{ h, s.y }, 0);
+    bindRef(e, post, 2);
+    bindRef(e, scalar, 3);
+    bindRef(e, next, 4);
     e.setValue(cfg.eps, 5);
     bind(e, &.{ s.h[1 - cur], s.normed[1 - cur] }, 6);
     sumsOut(e, s, rows, 8);
-    tapOut(e, m, s.taps, s.hn, i, 10);
+    if (tapped) tapOut(e, m, s.taps, s.hn, i, 10) else {
+        e.setBuffer(s.hn, 0, 10);
+        e.setValue(@as(i32, 0), 11);
+    }
     e.dispatchGroups(.{ .width = rows }, .{ .width = 256 });
 }
 
-/// A fused projection on one row: its prologue's inputs and outputs (gemma4/fused.metal); eps in f.x, a tap in i.x.
-fn projectFused(m: *Model, e: mtl.ComputeEncoder, l: weights.Linear, fuse: u8, x: mtl.Buffer, y: mtl.Buffer, a: [6]lane.Ref, o: [2]lane.Ref, tap: i32) !void {
-    const p = try m.projections.getFused(m.gpa, m.device, l, fuse);
-    try p.encodeFused(e, .{ .buf = x }, .{ .buf = l.w }, .{ .buf = l.sb }, .{ .buf = y }, .{ .a = a, .o = o, .f = .{ cfg.eps, 0, 0, 0 }, .i = .{ tap, 0, 0, 0 } }, 1);
+/// A fused projection's prologue bindings: epsilon in f.x, tap stride in i.x.
+fn projectFused(m: *Model, e: mtl.ComputeEncoder, l: weights.Linear, fuse: u8, x: mtl.Buffer, y: mtl.Buffer, a: [6]lane.Ref, o: [2]lane.Ref, tap: i32, rows: usize) !void {
+    const p = try m.projections.getFused(m.gpa, m.device, l, fuse, rows > 1);
+    try p.encodeFused(e, .{ .buf = x }, .{ .buf = l.w }, .{ .buf = l.sb }, .{ .buf = y }, .{ .a = a, .o = o, .f = .{ cfg.eps, 0, 0, 0 }, .i = .{ tap, 0, 0, 0 } }, @intCast(rows));
 }
 
 /// sqrt(hidden) as MLX multiplies by it: a weak-typed scalar, rounded to bf16 first.
@@ -193,12 +207,13 @@ pub fn embedScale(hidden: usize) f32 {
     return @bitCast((b + 0x7FFF + ((b >> 16) & 1)) & 0xFFFF0000);
 }
 
-/// Layer i on a window's rows; `fused` (one row): dense tails as the next qkv's prologue, attention tails as gate/up's.
+/// Layer i on a window's rows; `fused`: dense tails as the next qkv's prologue, attention tails as gate/up's.
 pub fn layer(m: *Model, e: mtl.ComputeEncoder, s: *state.Scratch, segments: []const Segment, chunks: *const Chunks, i: usize, cur: usize, rows: usize, st: Stages, fused: bool) !void {
     const geo = m.config.geo;
     const global = cfg.global(i);
     const kd: *const Kind = m.kernels.kind(global);
     const l = &m.weights.layers[i];
+    const owner = cfg.cacheOwner(i, geo.cacheLayers()).?;
     const nk = geo.kvHeads(i);
     const dh = cfg.headDim(i);
     const kind: usize = @intFromBool(global);
@@ -206,7 +221,7 @@ pub fn layer(m: *Model, e: mtl.ComputeEncoder, s: *state.Scratch, segments: []co
     if (st.mm and fused and i > 0) {
         const pl = &m.weights.layers[i - 1];
         const tap = tapRef(m, s.taps, s.hn, i - 1);
-        try projectFused(m, e, l.qkv.runs[0], 1, s.y, s.qkv, .{ .{ .buf = s.hn }, .{ .buf = s.y }, pl.post_feedforward, pl.scalar, l.input_norm, l.input_norm }, .{ .{ .buf = s.h[cur] }, tap.ref }, tap.stride);
+        try projectFused(m, e, l.qkv.runs[0], 1, s.y, s.qkv, .{ .{ .buf = s.hn }, .{ .buf = s.y }, pl.post_feedforward, pl.scalar, l.input_norm, l.input_norm }, .{ .{ .buf = s.h[cur] }, tap.ref }, tap.stride, rows);
     } else if (st.mm) try projectStack(m, s, e, &l.qkv, s.normed[cur], s.qkv, rows);
     var at: usize = 0;
     for (segments) |seg| {
@@ -218,7 +233,7 @@ pub fn layer(m: *Model, e: mtl.ComputeEncoder, s: *state.Scratch, segments: []co
         }
         const kv_off = at * nk * dh * 2; // this stream's keys and values [nk, n, dh] in s.k, s.v
         const q_off = at * geo.query_heads * dh * 2;
-        const prep = !(fused and !global); // a fused sliding layer's attention kernel preps its own heads
+        const prep = !(fused and rows == 1 and !global); // a fused sliding layer's attention kernel preps its own heads
         if (prep) {
             e.setPipeline(kd.qkv);
             e.setBuffer(s.qkv, at * width * 2, 0);
@@ -242,7 +257,7 @@ pub fn layer(m: *Model, e: mtl.ComputeEncoder, s: *state.Scratch, segments: []co
                 const nch = chunks[r][kind]; // from the first key, in 256-key chunks (prepare)
                 e.setPipeline(kd.decode_attn);
                 e.setBuffer(s.q, r * geo.query_heads * dh * 2, 0);
-                bind(e, &.{ c.k[i], c.v[i] }, 1);
+                bind(e, &.{ c.k[owner], c.v[owner] }, 1);
                 e.setValue([4]i32{ @intCast(rn), @intCast(c.len + sub), @intCast(state.slotsOf(i, c.capacity)), @intCast(nch) }, 3);
                 bind(e, &.{ s.pm, s.pl, s.po }, 4);
                 e.dispatchGroups(.{ .width = nch, .height = nk, .depth = (rn * kd.heads_per_kv + 15) / 16 }, .{ .width = 32 * dh / 128 });
@@ -258,7 +273,7 @@ pub fn layer(m: *Model, e: mtl.ComputeEncoder, s: *state.Scratch, segments: []co
             const direct = !prep and chunks[r][kind] == 1; // one chunk: the kernel writes the merged output itself
             e.setPipeline(kd.partial);
             e.setBuffer(s.q, r * geo.query_heads * dh * 2, 0);
-            bind(e, &.{ c.k[i], c.v[i], c.k[i], c.v[i] }, 1); // the new rows were written first: every key is a cached one
+            bind(e, &.{ c.k[owner], c.v[owner], c.k[owner], c.v[owner] }, 1); // the new rows were written first: every key is a cached one
             e.setBuffer(s.pos, r * 4, 5);
             e.setBuffer(s.lo[kind], r * 4, 6);
             e.setBuffer(s.meta[kind], r * state.meta_ints * 4, 7);
@@ -293,8 +308,8 @@ pub fn layer(m: *Model, e: mtl.ComputeEncoder, s: *state.Scratch, segments: []co
         return;
     }
     if (fused and st.mm) {
-        try projectFused(m, e, l.gate_up.runs[0], 2, s.o, s.act, .{ .{ .buf = s.h[cur] }, .{ .buf = s.o }, l.post_attention, l.pre_feedforward, l.pre_feedforward, l.pre_feedforward }, .{ .{ .buf = s.hn }, .{ .buf = s.hn } }, 0);
-        try projectFused(m, e, l.down, 3, s.act, s.y, .{ .{ .buf = s.act }, .{ .buf = s.act }, .{ .buf = s.act }, .{ .buf = s.act }, .{ .buf = s.act }, .{ .buf = s.act } }, .{ .{ .buf = s.y }, .{ .buf = s.y } }, 0);
+        try projectFused(m, e, l.gate_up.runs[0], 2, s.o, s.act, .{ .{ .buf = s.h[cur] }, .{ .buf = s.o }, l.post_attention, l.pre_feedforward, l.pre_feedforward, l.pre_feedforward }, .{ .{ .buf = s.hn }, .{ .buf = s.hn } }, 0, rows);
+        try projectFused(m, e, l.down, 3, s.act, s.y, .{ .{ .buf = s.act }, .{ .buf = s.act }, .{ .buf = s.act }, .{ .buf = s.act }, .{ .buf = s.act }, .{ .buf = s.act } }, .{ .{ .buf = s.y }, .{ .buf = s.y } }, 0, rows);
         return;
     }
     e.setPipeline(kd.attn_tail);
@@ -313,5 +328,5 @@ pub fn layer(m: *Model, e: mtl.ComputeEncoder, s: *state.Scratch, segments: []co
     e.setValue(@as(i32, @intFromBool(l.gate_up.interleaved)), 5); // one run: its rows interleaved in 16-row blocks
     e.dispatchGroups(.{ .width = geo.intermediate / 64, .height = rows }, .{ .width = 64 });
     if (st.mm) try project(m, s, e, l.down, s.act, s.y, rows);
-    denseTail(m, e, s, i, cur, rows);
+    try denseTail(m, e, s, i, cur, rows);
 }

@@ -23,6 +23,8 @@ pub const qkScaled = ref.qkScaled;
 pub const sigmoidTopkRouterCpu = ref.sigmoidTopkRouterCpu;
 pub const interleavedRopeCpu = ref.interleavedRopeCpu;
 pub const ropeTable = ref.ropeTable;
+pub const fillInvFreq = ref.fillInvFreq;
+pub const ropeTableWithInvFreq = ref.ropeTableWithInvFreq;
 pub const invFreq = ref.invFreq;
 
 pub const default_rms_norm_eps: f32 = 1e-12;
@@ -187,4 +189,10 @@ pub fn residualNormCpu(
 // ============================================================================
 test {
     _ = @import("ergo_test.zig");
+    _ = @import("weights.zig");
+    _ = @import("tfq3.zig");
+}
+
+test {
+    _ = @import("ergo_batched_test.zig");
 }

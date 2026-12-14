@@ -125,6 +125,7 @@ test "Qwen3.5 Metal libraries: every threadgroup variable is declared in a kerne
             std.debug.print("library of {s} ({d} bytes), line {d}: threadgroup declared in non-kernel function {s}\n", .{ lib.functions[0], lib.source.len, f.line, nameOf(f.function) });
         }
     }
+    bad += (try outsideKernels(arena.allocator(), @import("kernel_sources").qwen35_head_pair)).items.len; // loaded beside them
     try std.testing.expectEqual(@as(usize, 0), bad);
 }
 
@@ -159,4 +160,28 @@ test "Qwen3.5 Metal libraries control: a helper's threadgroup array is found, a 
     try std.testing.expectEqual(@as(usize, 1), found.items.len);
     try std.testing.expectEqual(@as(usize, 12), found.items[0].line);
     try std.testing.expectEqualStrings("bad", nameOf(found.items[0].function));
+}
+
+test "Qwen3.5 Metal qmm entries share one parameterized template across all 7 shapes" {
+    const qwen35 = @import("kernel_sources").qwen35;
+    var qmm_count: usize = 0;
+    for (qwen35.all, 0..) |kernel, i| {
+        if (!std.mem.startsWith(u8, kernel.key, "qmm_")) continue;
+        qmm_count += 1;
+        for (qwen35.all[i + 1 ..]) |other| {
+            try std.testing.expect(!std.mem.eql(u8, kernel.function, other.function));
+        }
+        try std.testing.expect(std.mem.indexOf(u8, kernel.source, "template <int K, int N, int S, int NT>") != null);
+        var host_buf: [256]u8 = undefined;
+        const host_needle = try std.fmt.bufPrint(&host_buf, "[[host_name(\"{s}\")]]", .{kernel.function});
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, kernel.source, host_needle));
+        const tail = kernel.key["qmm_".len..];
+        const sep = std.mem.indexOfScalar(u8, tail, '_').?;
+        const n = try std.fmt.parseInt(usize, tail[0..sep], 10);
+        const k = try std.fmt.parseInt(usize, tail[sep + 1 ..], 10);
+        var args_buf: [64]u8 = undefined;
+        const args_needle = try std.fmt.bufPrint(&args_buf, "qwen35_qmm<{d}, {d}, ", .{ k, n });
+        try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, kernel.source, args_needle));
+    }
+    try std.testing.expectEqual(@as(usize, 7), qmm_count);
 }

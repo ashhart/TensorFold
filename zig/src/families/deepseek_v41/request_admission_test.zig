@@ -41,7 +41,7 @@ const Host = struct {
     pub fn poolPlan(h: *Host, n: u64, max_new: u64, hit: ?sessions.store.Hit, held: []const u32, extra: u32, spills: *std.ArrayList(u32)) !kv.sess.Plan {
         return kv.sess.admit(h.store, hit, n, max_new, h.kx.slot.capacity, held, extra, spills);
     }
-    pub fn resumePlanned(h: *Host, _: []const u32, need: u32, hit: ?sessions.store.Hit, spills: []const u32) !admission.Resumed {
+    pub fn resumePlanned(h: *Host, _: []const u32, need: u32, hit: ?sessions.store.Hit, spills: []const u32, miss: sessions.store.Miss) !admission.Resumed {
         h.sent += 1;
         if (h.fail) |err| return err;
         for (spills) |id| _ = try h.store.evict(id);
@@ -51,12 +51,12 @@ const Host = struct {
         if (hit) |entry| {
             if (h.damage) {
                 try h.store.drop(entry.id);
-                return .{ .damaged = true };
+                return .{ .damaged = true, .miss = miss };
             }
             _ = try h.store.restoreRam(entry.id, h.kx.slot);
-            return .{ .at = entry.pos };
+            return .{ .at = entry.pos, .miss = miss };
         }
-        return .{};
+        return .{ .miss = miss };
     }
 };
 

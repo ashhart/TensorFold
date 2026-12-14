@@ -5,7 +5,7 @@ const cfg = @import("encoder_config.zig");
 const wts = @import("encoder_weights.zig");
 const ks = @import("kernels.zig");
 const bf16_round = @import("bf16_round");
-const rope_freq = @import("../../core/rope_freq.zig");
+const rope_freq = @import("rope_freq");
 const Ref = ks.Ref;
 
 const H = cfg.hidden;

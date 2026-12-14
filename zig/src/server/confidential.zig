@@ -43,6 +43,7 @@ pub fn kept(args: cli.Args) ?[]const u8 {
         .{ "--recall", args.recall },
         .{ "--slide", args.slide or args.slide_graph != null },
         .{ "--spill-gib", (args.spill_gib orelse 0) > 0 },
+        .{ "--spill-max-age", args.spill_max_age_days != 7 },
         .{ "--compact-memory", args.compact_memory != null },
         .{ "--fsr-route-trace", args.fsr_trace != null },
         .{ "--cortheon", args.cortheon },
@@ -136,7 +137,7 @@ pub const native_ops = struct {
     pub fn swapUsage() !SwapUsage {
         var usage: SwapUsage = undefined;
         var len: usize = @sizeOf(SwapUsage);
-        if (std.c.sysctlbyname("vm.swapusage", &usage, &len, null, 0) != 0 or len != @sizeOf(SwapUsage)) return error.SwapUnreadable;
+        if (@import("sys").sysctlByName("vm.swapusage", &usage, &len, null, 0) != 0 or len != @sizeOf(SwapUsage)) return error.SwapUnreadable;
         return usage;
     }
 };

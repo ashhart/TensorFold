@@ -1,5 +1,4 @@
 //! GLM-5.3-Flash NVFP4 native CUDA at TP over processes (--tp, --rank, NCCL's root): rank 0 serves, others follow.
-
 const std = @import("std");
 const cuda = @import("cuda");
 const lanes = @import("lanes");
@@ -28,11 +27,13 @@ pub const max_segments: u32 = 1;
 pub const prompt_rows: u32 = fw.prefill_rows;
 /// Chunk rows change prompt arithmetic: states keep and resume only where a cold pass cuts (cuda_prompt_cuts).
 pub const snap_grid: u32 = prompt_rows;
+pub const share_snapshot_tails = true;
 /// cuda_prompt_cuts cuts a cold pass at the request's chunk starts too, so the server may send its message starts.
 pub const request_starts = true;
 pub const request_starts_switch = "TF_GLM_REQUEST_STARTS";
 /// Starts closer than 256 tokens merge, as in the measured pair receipts (#2404); a 1-row minimum needs its own run.
 pub const request_min_chunk: u32 = 256;
+pub const request_starts_warm_quiet: u64 = 150 * std.time.ns_per_ms; // opted in: warm pass keeps next-turn cuts
 /// TF_GLM_PROMPT_TAIL=1: a prompt that names no history keeps its last chunk start, as the KV pages' store does.
 pub const snap_tail = "TF_GLM_PROMPT_TAIL";
 /// `explain` words this family's open refusals too (where to set the rank and the id).
@@ -83,7 +84,13 @@ pub const Loaded = struct {
     layout: ?kv.Layout = null, // every stream's memory as one pool of KV pages (null: a window each, by TF_KV_PAGES)
     engine_paged: bool = false, // with a layout, the engine's own sequence takes pages too: the plan sets a window aside
     host_snaps: bool = false, // TF_GLM_HOST_CACHE: kept states in pinned host memory, --prompt-cache-gib of it
+    witness_ranks: ?WitnessRanks = null, // rank 0: every rank on its host and folder (cuda_witness.agree); null: not
 };
+
+/// The ranks' gathered facts the execution witness binds, and how many there are.
+pub const WitnessRanks = struct { peers: [32]u8, world: usize };
+/// The execution witness's GLM-5.3-Flash path (native/cuda_witness reads it by this name).
+pub const witness = @import("cuda_witness.zig");
 
 pub fn benchmark(p: *anyopaque) struct { ranks: ?u32, group: ?[]const u8 } {
     const own: *Owned = @ptrCast(@alignCast(p));
@@ -94,7 +101,7 @@ pub fn benchmark(p: *anyopaque) struct { ranks: ?u32, group: ?[]const u8 } {
 pub fn attach(p: *anyopaque, streams: u32, pages: usize) !void {
     const own: *Owned = @ptrCast(@alignCast(p));
     const l = own.layout orelse return error.NoPages;
-    const kept = @import("cuda_kv_host.zig").pagesFor(@import("cuda_state.zig").pageBytes(&own.e.w), own.e.capacity, pages);
+    const kept = @import("cuda_kv_host.zig").pagesFor(pages_mod.pageBytes(own.e), own.e.capacity, pages);
     try own.lanes.x.pool(streams + 1, kept, l.pageBytes());
     own.e.pages = try pages_mod.Pages.init(own.gpa, own.e, l, streams + 1, kept, true);
 }
@@ -128,6 +135,19 @@ pub fn fits(p: *anyopaque, prompt: u32, max_tokens: u32) bool {
     return own.lanes.fits(prompt, max_tokens);
 }
 
+/// The pages a request needs a class (#2444 C1): all from one owner class, which its reservation chooses.
+pub fn kvNeed(p: *anyopaque, prompt: u32, max_tokens: u32) @import("engine_api").kv_ledger.classes.Need {
+    const own: *Owned = @ptrCast(@alignCast(p));
+    const pages = own.e.pages orelse return .{ .one = .{ .n = 0 } };
+    return .{ .one = .{ .n = pages_mod.need(pages.layout, prompt, max_tokens) } };
+}
+
+/// Why a request can never fit (past the window or the KV table): refused at admission, before any rank step.
+pub fn refuse(p: *anyopaque, prompt: u32, max_tokens: u32) ?[]const u8 {
+    const own: *Owned = @ptrCast(@alignCast(p));
+    return own.lanes.refuse(prompt, max_tokens);
+}
+
 /// The page pool the load ledger watches: rank 0's, the one that takes and gives pages for every rank.
 pub fn kvPool(p: *anyopaque) ?kv.Source {
     const own: *Owned = @ptrCast(@alignCast(p));
@@ -140,10 +160,7 @@ const place_mod = @import("cuda_native_place.zig");
 pub const Place = place_mod.Place;
 pub const weightShare = place_mod.weightShare;
 
-/// Slots for `context` plus a verify window, a multiple of 64 so the sparse pool keeps the AOT set.
-pub fn capacity(context: usize) usize {
-    return std.mem.alignForward(usize, context + fw.window_rows, 64);
-}
+pub const capacity = @import("cuda_native_limits.zig").capacity;
 
 /// A request's last verify window: the plan's window holds that many rows past the context, as `capacity` does.
 pub const window_rows: u32 = fw.window_rows;
@@ -160,7 +177,7 @@ const Owned = struct {
     lanes: glm_lanes.Lanes,
     layout: ?kv.Layout,
     share: usize, // TF_KV_SHARE: states the shared store over the pool's pages keeps (0: the host store)
-    copies: bool, // TF_GLM_COPIES=1: verified root and context copies
+    copies: @import("cuda_copy_policy.zig").Policy, // TF_GLM_COPIES=1: verified root and context copies (and TF_GLM_COPY_SHARE)
 };
 
 const env = @import("sys").env;
@@ -221,12 +238,13 @@ fn openRank(a: StartArgs, set: ranks.Settings) !Loaded {
     const o = a.o;
     const p = a.p;
     const roce_bytes = a.roce_bytes;
-    const copies = try cuda.priority_copies.read("TF_GLM_COPIES", o.drafts);
+    const copies = try @import("cuda_copy_policy.zig").read(o.drafts);
     var load_cache = @import("core").checkpoint.cache.Load.begin(io, p.world > 1);
     defer load_cache.deinit();
     // TF_KV_SHARE keeps prompts as the pool's pages: refused before the weights load, every rank told (startup)
     if (a.share > 0 and !set.pages) return error.GlmShareNeedsPages;
     if (@import("cuda_kv_host.zig").onHost() and !set.pages) return error.GlmKvHostNeedsPages;
+    try startup.sharing(set.kv_split, a.share);
     cuda.memory_receipt.emit(@intCast(p.rank), .load_begin, true); // the four phases tools/memory_receipts.py reads
     const own = try gpa.create(Owned);
     errdefer gpa.destroy(own);
@@ -284,6 +302,8 @@ fn openRank(a: StartArgs, set: ranks.Settings) !Loaded {
         .cap = cap,
         .roce_bytes = roce_bytes,
         .load_cache = &load_cache,
+        .dir = dir,
+        .kernels = a.kernels,
     }, finishRank);
 }
 
@@ -296,6 +316,8 @@ const OpenArgs = struct {
     p: Place,
     cap: usize,
     roce_bytes: usize,
+    dir: []const u8,
+    kernels: ?[]const u8,
 };
 
 fn finishRank(a: OpenArgs) !Loaded {
@@ -318,11 +340,11 @@ fn finishRank(a: OpenArgs) !Loaded {
     try @import("cuda_roce_multi.zig").open(gpa, io, ctx.d, &own.group, set.roce_multi); // three ranks or more, likewise
     errdefer if (own.group.multi) |m| m.deinit(m.ctx);
     own.e.installGroup(&own.group, o.launch_from);
-    own.link = try follow.Link.init(gpa, ctx.d, &own.group.lib, own.group.comm, own.e.stream, try linkCapacity(cap, o.vision));
+    own.link = try follow.Link.init(gpa, ctx.d, &own.group.lib, own.group.comm, own.e.stream, try follow.linkCapacity(cap, o.vision));
     errdefer own.link.deinit();
     try @import("cuda_prompt_logprobs.zig").prepare(own.e);
     own.e.snap_setup = .{ .ptr = own, .run = readySnapshots };
-    try @import("cuda_kv_host.zig").prepare(ctx.d, @import("cuda_state.zig").pageBytes(&own.e.w), own.e.capacity, own.e.w.config.latentRow() * 2);
+    try @import("cuda_kv_host.zig").prepare(ctx.d, pages_mod.pageBytes(own.e), own.e.capacity, own.e.w.config.latentRow() * 2);
     if (p.world > 1) try a.load_cache.finishAfter(.{ io, own.e.checkpoint_digest }, cuda.tp_watch.ready) else a.load_cache.finish();
     // Rank 0 admits by the smallest room of the ranks; its sizes are the largest (the first ranks take the remainder).
     const rooms = try gpa.alloc(u64, p.world);
@@ -333,6 +355,7 @@ fn finishRank(a: OpenArgs) !Loaded {
     for (rooms[1..], 1..) |r, q| if (peer == null or r < peer.?.bytes) {
         peer = .{ .bytes = r, .rank = q };
     };
+    const peers = if (p.world > 1) try witness.gather(gpa, witness.mine(gpa, io, ctx, a.dir, a.kernels), ctx.d, &own.group.lib, own.group.comm, own.e.stream, p.rank, p.world) else null;
     own.benchmark_group = try @import("core").benchmark_group.cuda(gpa, io, ctx, &own.group, own.e.stream);
     errdefer if (own.benchmark_group) |b| gpa.free(b);
     // every rank loaded and agreed (cuda_ranks) before the first step; the digest names what they agreed on
@@ -380,6 +403,7 @@ fn finishRank(a: OpenArgs) !Loaded {
         .layout = own.layout,
         .engine_paged = set.pages,
         .host_snaps = try snapshots.pages.onHost(),
+        .witness_ranks = if (peers) |d| .{ .peers = d, .world = p.world } else null,
     };
 }
 
@@ -388,20 +412,19 @@ fn finishRank(a: OpenArgs) !Loaded {
 /// The rounded pages for a committed prefix, including the head's possible verify window.
 pub fn snap_bytes(ptr: *anyopaque, at: u32) u64 {
     const e: *engine.Engine = @ptrCast(@alignCast(ptr));
-    return e.stateBytes(at);
+    return snapshots.residentBytes(e, at);
 }
 
 /// The first legal chunk mark, with the same page rounding and possible head window used by cache admission.
 pub fn snap_min_bytes(ptr: *anyopaque) u64 {
     return snap_bytes(ptr, snap_grid);
 }
-
+pub const snap_link = snapshots.link;
 /// Reserve every spare page inside the admitted cache budget before requests can enter either rank.
 pub fn snap_ready(ptr: *engine.Engine, budget: u64) !u64 {
     if (ptr.snap_setup) |s| try s.run(s.ptr, budget) else try ptr.prepareSnapshots(budget);
     return 0; // the store accounts both held and spare pages through its vtable
 }
-
 fn readySnapshots(ptr: *anyopaque, budget: u64) !void {
     const own: *Owned = @ptrCast(@alignCast(ptr));
     const x: follow.Leader = .{ .e = own.e, .link = &own.link }; // its steps wake the ranks asleep on their lines
@@ -424,6 +447,13 @@ pub fn snap_reuses(ptr: *anyopaque, at: u32) bool {
     return snap_spare(ptr) >= snap_bytes(ptr, at);
 }
 
+/// The radix entry owns these actual prefix pages even when its canonical path names different ones.
+pub fn snap_reclaimable(ptr: *anyopaque, saved: *anyopaque) bool {
+    const e: *engine.Engine = @ptrCast(@alignCast(ptr));
+    const k: *engine.Kept = @ptrCast(@alignCast(saved));
+    return @import("cuda_snapshot_refs.zig").reclaimable(e, k.id);
+}
+
 /// The prompt pass stands at `at` (a mark at a chunk start): copy the state there under a new id, with its cuts below.
 pub fn snap_save(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!*anyopaque {
     _ = owner;
@@ -432,6 +462,7 @@ pub fn snap_save(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!*anyopaq
     const k = try e.gpa.create(engine.Kept);
     errdefer e.gpa.destroy(k);
     k.* = .{ .id = try e.keepState(), .at = at, .below = @import("cuda_prompt_cuts.zig").below(e.cur.cuts.items, at) };
+    e.snaps.getPtr(k.id).?.owner = k;
     return k;
 }
 
@@ -440,7 +471,13 @@ pub fn snap_restore(ptr: *anyopaque, owner: ?*anyopaque, saved: *anyopaque) anye
     const e: *engine.Engine = @ptrCast(@alignCast(ptr));
     if (share_mod.of(e) == null) return error.RestoredInPromptPass;
     const o: *share_mod.Owner = @ptrCast(@alignCast(owner orelse return error.NoGlmOwner));
-    o.pending = @ptrCast(@alignCast(saved));
+    const k: *engine.Kept = @ptrCast(@alignCast(saved));
+    if (@import("cuda_snapshot_refs.zig").active(e)) {
+        if (!@import("cuda_prompt_cuts.zig").resumes(o.len, o.cuts, k.at, k.below)) return error.NonCanonicalResume;
+        try @import("cuda_snapshot_refs.zig").pin(e, k.id);
+        o.pin = k.id;
+    }
+    o.pending = k.*;
 }
 
 /// TF_KV_SHARE: the pool the shared store keeps prompts in, rank 0's pages (null: a window a stream).
@@ -458,7 +495,7 @@ pub fn share_attach(ptr: *anyopaque, prompts: ?kp.Prompts) void {
 
 /// TF_KV_SHARE: rows past the store's pages are each rank's snapshots, paid by the cache's room: it makes no pages.
 pub const share_kept_ppm: u32 = 0;
-
+pub const share_salted = true; // its share query keys by the request's content key and salt (cuda_share.zig)
 pub fn snap_drop(ptr: *anyopaque, saved: *anyopaque) void {
     const e: *engine.Engine = @ptrCast(@alignCast(ptr));
     const k: *engine.Kept = @ptrCast(@alignCast(saved));
@@ -504,10 +541,12 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.RendezvousDisagree => "NCCL_COMM_ID differs from --master:--master-port: give one of them, or equal values",
         error.MasterTooLong => "--master: too long for NCCL's root address (host:port in 320 bytes); give rank 0's address",
         error.RankMismatch => "the ranks' settings differ (each rank's log names the one): start them alike",
+        error.UnsupportedDsaColumns => "TF_GLM_DSA_COLUMNS=1 needs GLM-5.3-Flash BF16 on exactly two tiled ranks; unset it for replicated weights, other models, TFQ3, full GLM or TF_GLM_MM=0",
         error.Fp8OnPages => "--kv-cache fp8 keeps a window per stream: unset TF_KV_PAGES, or set it to auto or off",
+        error.BadKvPages => "TF_KV_PAGES: give auto, on (or 1, all) or off (or 0)",
+        error.PoolTooSmall => "this request's prompt needs more KV pages than the whole pool holds, even with every other stream done: shorten the prompt or lower --context to give the pool more room",
         error.BadKvShare => "TF_KV_SHARE: give how many states the prompt store over the KV pages keeps, or 0 or unset for off",
         error.GlmKvShareMoved => "TF_GLM_KV_SHARE is now TF_KV_SHARE, the prompt store every family on the KV pool shares: set that instead",
-        error.GlmRequestStartsWithSharedKv => "TF_GLM_REQUEST_STARTS=1 cannot be used with TF_KV_SHARE above 0: unset request starts or disable shared KV",
         error.GlmRequestStartsWithLearnConversations => "TF_GLM_REQUEST_STARTS=1 cannot be used with --learn-conversations: unset request starts or serve without it",
         error.GlmShareNeedsPages => "TF_KV_SHARE keeps prompts as KV pool pages: set TF_KV_PAGES=on as well",
         error.GlmShareTooMany => std.fmt.comptimePrint("TF_KV_SHARE keeps at most {d} states: set {d} or fewer", .{ kv.most_snaps, kv.most_snaps }),
@@ -521,48 +560,34 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.SharesNotOnRanks => "full GLM-5.3 sums in three shares: serve it at TF_GLM_WORLD 1 (all three on one GPU) or 3",
         error.SharesOneRankEach => "full GLM-5.3 at TF_GLM_WORLD 1 runs its three shares in one process: serve without --drafter, --vision, --mtp-confidence, KV pages, packed linears, prompt logprobs or structured output",
         error.SharesKeepNoStates => "full GLM-5.3 at TF_GLM_WORLD 1 keeps no prompt states yet: serve with --prompt-cache-gib 0",
-        else => null,
+        else => @import("cuda_copy_policy.zig").explain(err) orelse startup.explain(err), // copy-share and KV-split refusals
     };
 }
 
 test {
     _ = place_mod;
+    _ = @import("cuda_native_limits.zig");
 }
-
 test "a checkpoint refused for its format, at the entry or by the loader, is explained" {
     for ([_]anyerror{ error.NotModelOpt, error.UnsupportedQuant, error.UnreadableFormat, error.UnreadableExl3 }) |e| try std.testing.expect(explain(null, e) != null);
-}
-
-test "TF_KV_SHARE past the slots a startup plan holds is refused, and the refusal is explained" {
     try std.testing.expect(share_mod.tooMany(kv.most_snaps + 1) and explain(null, error.GlmShareTooMany) != null);
 }
-
-test "TF_KV_PAGES: auto pages from two ranks, off and 0 give windows, all and other values page like on" {
-    try std.testing.expect(!try paging(null, 1, false));
-    try std.testing.expect(!try paging("auto", 1, false));
-    for ([_]usize{ 2, 3, 16 }) |w| {
-        try std.testing.expect(try paging(null, w, false));
-        try std.testing.expect(try paging("auto", w, false));
-    }
+test "TF_KV_PAGES: auto pages from two ranks, off and 0 give windows, all and 1 page like on, others are refused" {
+    try std.testing.expect(!try paging(null, 1, false) and !try paging("auto", 1, false));
+    for ([_]usize{ 2, 3, 16 }) |w| try std.testing.expect(try paging(null, w, false) and try paging("auto", w, false));
     for ([_]usize{ 1, 2, 3 }) |w| {
-        try std.testing.expect(try paging("on", w, false));
-        try std.testing.expect(try paging("1", w, false));
-        try std.testing.expect(!try paging("off", w, false));
-        try std.testing.expect(!try paging("0", w, false));
-        try std.testing.expect(try paging("all", w, false));
+        try std.testing.expect(try paging("on", w, false) and try paging("1", w, false) and try paging("all", w, false));
+        try std.testing.expect(!try paging("off", w, false) and !try paging("0", w, false));
+        try std.testing.expectError(error.BadKvPages, paging("yes", w, false));
     }
+    try std.testing.expect(explain(null, error.BadKvPages) != null);
 }
-
-test "TF_KV_PAGES with --kv-cache fp8: auto and off keep windows at every rank count, on and all are refused by name" {
+test "TF_KV_PAGES with --kv-cache fp8: auto and off keep windows at every rank count, on and all page" {
     for ([_]usize{ 1, 2, 3, 16 }) |w| {
-        try std.testing.expect(!try paging(null, w, true));
-        try std.testing.expect(!try paging("auto", w, true));
-        try std.testing.expect(!try paging("off", w, true));
-        try std.testing.expect(!try paging("0", w, true));
-        for ([_][]const u8{ "on", "1", "all" }) |v| try std.testing.expectError(error.Fp8OnPages, paging(v, w, true));
+        try std.testing.expect(!try paging(null, w, true) and !try paging("auto", w, true) and !try paging("off", w, true) and !try paging("0", w, true));
+        for ([_][]const u8{ "on", "1", "all" }) |v| try std.testing.expect(try paging(v, w, true));
     }
-    try std.testing.expect(explain(null, error.Fp8OnPages) != null);
-    try std.testing.expect(explain(null, error.GlmKvHostNeedsPages) != null);
+    for ([_]anyerror{ error.Fp8OnPages, error.PoolTooSmall, error.GlmKvHostNeedsPages, error.KvSplitShare }) |e| try std.testing.expect(explain(null, e) != null);
 }
 
 test "the plan's window, the context and a verify window, takes the pages of a stream's table at that capacity" {
@@ -571,16 +596,4 @@ test "the plan's window, the context and a verify window, takes the pages of a s
         try std.testing.expectEqual(pages_mod.tableLen(capacity(context)), l.pages(context + window_rows));
     }
 }
-
-// Enough words for every offered frame pair and image, even with a small text context.
-pub fn linkCapacity(cap: usize, media: ?images_mod.Limits) !usize {
-    const lim = media orelse return cap;
-    const frames: usize = (@as(usize, lim.max_frames) + 1) / 2;
-    const pairs = std.math.mul(usize, frames, lim.max_videos) catch return error.TooManyImages;
-    const spans = std.math.add(usize, pairs, lim.max_images) catch return error.TooManyImages;
-    const words = std.math.mul(usize, spans, 3) catch return error.TooManyImages;
-    return @max(cap, words);
-}
-test "a small text context still sizes the link for every offered media span" {
-    try std.testing.expectEqual(@as(usize, 792), try linkCapacity(64, .{ .image_tokens = 2048, .max_images = 8, .video_tokens = 4096, .max_videos = 2, .max_frames = 256 }));
-}
+pub const linkCapacity = @import("cuda_link.zig").linkCapacity;

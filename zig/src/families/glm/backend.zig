@@ -51,7 +51,7 @@ pub const Backend = struct {
     }
 
     pub fn backend(b: *Backend) be.Backend {
-        return .{ .ptr = b, .vtable = &.{ .prefill = prefill, .prefill_step = prefillStep, .first = first, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .probabilities = chances, .tree = heldRows, .release = release, .reports_fill = true } };
+        return .{ .ptr = b, .vtable = &.{ .prefill = prefill, .prefill_step = prefillStep, .first = first, .first_masked = firstMasked, .held = held, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .probabilities = chances, .tree = heldRows, .release = release, .reports_fill = true } };
     }
 
     /// Windows of up to 16 rows (drafted == plain at every width), the MTP head's chains, every stream in one forward.
@@ -118,7 +118,10 @@ pub const Backend = struct {
         if (e.ep != null and s.sampling != null and s.sampling.?.temperature > 0) return error.SampledPeerUnsupported;
         const prompt = s.prompt();
         if (prompt.len == 0) return error.EmptyPrompt;
+        for (prompt) |t| if (t >= e.c.vocab) return error.TokenOutsideVocabulary; // before rank 1 hears of the prompt
+        for (s.think_close) |t| if (t >= e.c.vocab) return error.TokenOutsideVocabulary;
         if (prompt.len + s.max_new + st.max_rows + 1 > pool.capacity(b.sl)) return error.ContextFull;
+        if (s.recall) |reader| try reader.checkVocabulary(e.c.vocab);
         const reuse: ?*const snapshot.Snap = if (s.reuse.saved) |saved| @ptrCast(@alignCast(saved)) else null;
         const i = b.sl.pick(reuse) orelse return error.NoFreeSlot;
         try b.by.put(b.gpa, s, i);
@@ -355,6 +358,22 @@ pub const Backend = struct {
         return b.sl.ringPut(Engine.u32s(b.sl.e.sc.picks, 1)[0]);
     }
 
+    /// `first` with the token drawn again from the prompt's last row among `mask`'s allowed tokens (structured output).
+    fn firstMasked(ptr: *anyopaque, s: *Stream, position: u64, mask: []const u32) anyerror!u64 {
+        const b = self(ptr);
+        if (b.sl.e.ep != null) return error.Unsupported; // a pair's rank 1 has no bits
+        const i = try b.slotOf(s);
+        if (position != b.sl.length(i)) return error.PositionMismatch;
+        const draws = @import("draw_rule.zig").promptDraws(s.sampling, @intCast(s.prompt_len), b.sl.e.c.vocab);
+        return b.sl.ringPut(try b.sl.firstMasked(i, mask, if (draws.n > 0) &draws else null));
+    }
+
+    /// The stream's held drafts as host tokens in window order: a grammar walks them before their window.
+    fn held(ptr: *anyopaque, s: *Stream, out: []u32) anyerror!void {
+        const b = self(ptr);
+        try b.sl.heldTokens(try b.slotOf(s), out);
+    }
+
     /// The next one-token round queued ahead: its token the handle's (read on GPU) or the host's, its pick a handle.
     fn queue(ptr: *anyopaque, s: *Stream, feed: be.Feed, position: u64) anyerror!u64 {
         const b = self(ptr);
@@ -363,7 +382,7 @@ pub const Backend = struct {
         if (position != b.sl.length(i) + 1) return error.PositionMismatch;
         const from = switch (feed) {
             .handle => |h| @as(u32, @intCast(h)),
-            .value => |v| b.sl.ringPut(v),
+            .value => |v| if (v < b.sl.e.c.vocab) b.sl.ringPut(v) else return error.TokenOutsideVocabulary,
         };
         // The stream's sampling arms the queued round's keyed draw (a positive temperature); greedy streams stay plain.
         return try b.sl.queueRound(i, from, s.sampling);
@@ -398,7 +417,8 @@ pub const Backend = struct {
             for (w.positions, 0..) |p, r| if (p != at + r + 1) return error.PositionMismatch;
             if (w.held > b.sl.slots[i].held_n or at + w.rows() + 1 > b.sl.slots[i].s.cap) return error.WindowOutOfStep;
             total += w.rows();
-            try b.wins.append(b.gpa, .{ .slot = i, .pending = w.pending, .held = w.held, .tokens = w.tokens });
+            if (w.masks.len > 0 and b.sl.e.ep != null) return error.Unsupported; // a pair's rank 1 hears no bits
+            try b.wins.append(b.gpa, .{ .slot = i, .pending = w.pending, .held = w.held, .tokens = w.tokens, .masks = w.masks });
         }
         if (total > st.max_rows) return error.WindowOutOfStep;
         const draws = @import("draw_rule.zig").windowDraws(windows, b.sl.e.c.vocab);
@@ -456,7 +476,7 @@ pub const Backend = struct {
                 };
                 break :blk ones[k .. k + 1];
             } else r.follow;
-            try b.drafts.append(b.gpa, .{ .slot = try b.slotOf(r.stream), .prompt = r.rows == null, .follow = follow, .depth = r.depth });
+            try b.drafts.append(b.gpa, .{ .slot = try b.slotOf(r.stream), .prompt = r.rows == null, .follow = follow, .depth = r.depth, .sampling = r.stream.sampling });
             if (b.sl.log) std.log.info("glm round: slot {d} source mtp gained {d} drafts {d}", .{ b.drafts.items[b.drafts.items.len - 1].slot, r.follow.len, r.depth });
         }
         try b.sl.checkDrafts(b.drafts.items); // before rank 1 hears of them: it must never fail where rank 0 did not

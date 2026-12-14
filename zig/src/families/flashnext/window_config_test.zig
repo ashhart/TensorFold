@@ -151,9 +151,15 @@ test "Flash Next context: a snapshot outside the smaller cache is refused before
     const fz = @import("replay.zig");
     const E = @import("engine.zig").Engine;
     const snapshots = @import("snapshot.zig");
+    var r: fz.Run = undefined;
+    r.shape = @import("flashnext_memory").shape.flashnext_125b;
+    r.has_mtp = true;
     var model: fz.Model = undefined;
+    model.r = &r;
+    model.has_mtp = true;
     model.cap = 8192;
     var e: E = undefined;
+    e.r = &r;
     e.m = &model;
     var state: snapshots.State = undefined;
     state.at = 8193;
@@ -211,6 +217,8 @@ test "Flash Next context: growth records both KV head strides and preserves MTP 
         }
         fn session(rr: *fz.Run, cap: usize, value: u8) !Session {
             var s: Session = .{ .m = undefined };
+            s.m.r = rr;
+            s.m.has_mtp = true;
             s.m.cap = cap;
             s.m.pos = 32;
             s.m.state = 0;
@@ -267,4 +275,53 @@ test "Flash Next context: growth records both KV head strides and preserves MTP 
         recurrent += 1;
     };
     try t.expectEqual(@as(usize, 1), recurrent);
+}
+
+test "Flash Next context: the 35B shape serves its native 1M window without YaRN and refuses past it" {
+    const shapes = @import("flashnext_memory").shape;
+    const small = shapes.qwen4_35b;
+    const default = try w.planForShape(small, 0, 32, false);
+    try t.expectEqual(@as(usize, 262_144), default.settings.capacity);
+    try t.expectEqual(@as(f64, 0), default.settings.factor);
+    const half = try w.planForShape(small, 524_288, 32, false);
+    try t.expectEqual(@as(usize, 524_320), half.settings.capacity);
+    try t.expectEqual(@as(f64, 0), half.settings.factor);
+    try w.validateForShape(small, half.settings, false);
+    const full = try w.planForShape(small, 1_048_576, 32, false);
+    try t.expectEqual(@as(usize, 1_048_608), full.settings.capacity);
+    try t.expectEqual(@as(f64, 0), full.settings.factor);
+    try t.expectError(error.ContextTooLong, w.planForShape(small, 1_048_577, 32, false));
+    try t.expectError(error.BadRotaryPolicy, w.validateForShape(small, .{ .capacity = 524_320, .factor = 4 }, false));
+}
+
+test "Flash Next context: the 125B shape plans exactly as the unparameterized policy" {
+    const flash = @import("flashnext_memory").shape.flashnext_125b;
+    const old = try w.plan(600_000, w.trained, 32, false);
+    const now = try w.planForShape(flash, 600_000, 32, false);
+    try t.expectEqual(old.settings.capacity, now.settings.capacity);
+    try t.expectEqual(old.settings.factor, now.settings.factor);
+    try t.expect(now.refusal == null);
+    try t.expect((try w.planForShape(flash, 600_000, 32, true)).refusal != null);
+    try t.expectEqual(w.trained, (try w.planForShape(flash, 0, 32, false)).settings.capacity);
+}
+
+test "Flash Next context: session and snapshot sizes follow the shape and keep the 125B bytes" {
+    const shapes = @import("flashnext_memory").shape;
+    const Session = @import("session.zig").Session;
+    const snapshots = @import("snapshot.zig");
+    try t.expectEqual(Session.bytes(65568), Session.bytesFor(shapes.flashnext_125b, true, 65568));
+    try t.expect(Session.bytesFor(shapes.qwen4_35b, false, 65568) < Session.bytes(65568));
+    try t.expectEqual(Session.overhead(65568), Session.overheadFor(shapes.flashnext_125b, true, 65568));
+    try t.expectEqual(snapshots.bytes(1024), snapshots.bytesFor(shapes.flashnext_125b, true, 1024));
+    try t.expect(snapshots.bytesFor(shapes.qwen4_35b, false, 1024) < snapshots.bytes(1024));
+    const layout = snapshots.shapeFor(shapes.flashnext_125b, true);
+    try t.expectEqual(@as(usize, 36 * (61_440 + 3_145_728)), layout.deltanet);
+    try t.expectEqual(@as(usize, 13), layout.layers);
+    try t.expectEqual(@as(usize, 512), layout.key_row);
+    try t.expectEqual(@as(usize, 256), layout.raw_row);
+    try t.expectEqual(@as(usize, 184_320), layout.tail);
+    const small = snapshots.shapeFor(shapes.qwen4_35b, false);
+    try t.expectEqual(@as(usize, 30 * (49_152 + 2_097_152)), small.deltanet);
+    try t.expectEqual(@as(usize, 10), small.layers);
+    try t.expectEqual(@as(usize, 147_456), small.tail);
 }

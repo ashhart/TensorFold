@@ -3,6 +3,7 @@ const std = @import("std");
 const metal = @import("metal");
 const abi = @import("gdn_contract.zig");
 const Plan = @import("gdn_plan.zig").Plan;
+const OpenHook = @import("myelin_open.zig").Hook;
 
 pub const Span = struct {
     buffer: metal.Buffer,
@@ -108,6 +109,7 @@ pub const Round = struct {
     slot_kernel: usize, // which tree_slots kernel holds the plan's peak of live states
     out_sums: ?@import("quant_gpu.zig").Sums = null,
     column_kernel: ?usize = null, // which column scan holds them, if the plan's trees fit one
+    myelin_open: ?OpenHook = null,
 
     pub fn init(shape: abi.Shape, kinds: abi.WeightKinds, p: abi.Params, plan: Plan, b: Buffers, pipelines: Pipelines) !Round {
         if (plan.parents.len != p.rows or plan.segments.len == 0 or plan.keeps.len != plan.segments.len or (plan.compact and plan.slot_steps.len != p.rows)) return error.BadGdnPlan;
@@ -203,7 +205,9 @@ pub const Round = struct {
     }
     pub fn gate(r: Round, e: metal.ComputeEncoder) void {
         const xs = if (r.p.dv == 128) r.out_sums else null;
-        e.setPipeline(if (xs != null) r.pipelines.post_sums.? else r.pipelines.post);
+        // --myelin's gdn_post open kernel replaces only the plain post; the sums variant stays main's
+        const d: @import("myelin_open.zig").Dispatch = if (xs != null) .{ .pipe = r.pipelines.post_sums.? } else OpenHook.resolve(r.myelin_open, 4, r.p.dv, r.p.nv, false, "", r.pipelines.post, r.p.rows);
+        d.bind(e);
         bind(e, .{ r.b.recurrent, r.b.z, r.b.norm }, 0);
         e.setValue(r.p, 3);
         r.b.output.bind(e, 4);
@@ -211,7 +215,7 @@ pub const Round = struct {
             e.setBuffer(x.ref.buffer, x.ref.offset, 5);
             e.setValue(x.stride, 6);
         }
-        e.dispatchGroups(.{ .width = 1, .height = r.p.nv, .depth = r.p.rows }, .{ .width = 32 });
+        e.dispatchGroups(.{ .width = 1, .height = r.p.nv, .depth = r.p.rows }, d.tg(32, 1, 1));
         e.barrier();
     }
     pub fn commitConv(r: Round, e: metal.ComputeEncoder) void {

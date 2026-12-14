@@ -159,7 +159,7 @@ test "residency owner Nemotron: actual native inventory includes nested prompt, 
                 const mtp: @import("src/families/nemotron/weights.zig").Mtp = undefined;
                 model.weights.mtp = mtp;
                 backend.head = try @import("src/families/nemotron/mtp.zig").Head.init(device, model.config, &model.kernels, &model.weights, &backend.pool, 16, 32);
-                backend.masks = .{ .pipeline = undefined, .bits = try device.buffer(64, mtl.ResourceOptions.shared), .rows = 16, .words = 1 };
+                backend.masks = .{ .pipeline = undefined, .bits = try device.buffer(64, mtl.ResourceOptions.shared), .rows = 16, .words = 1, .vocab = 16 };
                 backend.living = try @import("src/families/nemotron/adapters.zig").Sites.init(a, device, model.config, 16, 0);
                 backend.o.block = try @import("src/families/nemotron/head_block.zig").Weights.random(device, model.config.hidden, 4, 1);
             }
@@ -177,25 +177,25 @@ test "residency owner Nemotron: actual native inventory includes nested prompt, 
             const allocations = 4 + 2 * model.config.count(.attention) + @as(usize, if (auxiliary) 2 else 0);
             for (0..allocations) |fail| {
                 record.fail_at = record.allocations.items.len + fail;
-                try std.testing.expectError(error.InjectedBufferFailure, residency.openCache(&backend, &stream, 32));
+                try std.testing.expectError(error.InjectedBufferFailure, residency.openCache(&backend, &stream, 32, 0));
                 record.fail_at = null;
                 host.resident.?.held.flush();
                 try record.check();
             }
             const rids = backend.pool.rids.items.len;
             backend.pool.rids.items.len = 0;
-            try std.testing.expectError(error.ReplayIdsFull, residency.openCache(&backend, &stream, 32));
+            try std.testing.expectError(error.ReplayIdsFull, residency.openCache(&backend, &stream, 32, 0));
             backend.pool.rids.items.len = rids;
             host.resident.?.held.flush();
             try record.check();
             var failed_map = std.testing.FailingAllocator.init(a, .{ .fail_index = 1 });
             backend.gpa = failed_map.allocator();
-            try std.testing.expectError(error.OutOfMemory, residency.openCache(&backend, &stream, 32));
+            try std.testing.expectError(error.OutOfMemory, residency.openCache(&backend, &stream, 32, 0));
             backend.gpa = a;
             try std.testing.expectEqual(rids, backend.pool.rids.items.len);
             host.resident.?.held.flush();
             try record.check();
-            const cache = try residency.openCache(&backend, &stream, 32);
+            const cache = try residency.openCache(&backend, &stream, 32, 0);
             defer {
                 _ = backend.caches.remove(&stream);
                 cache.deinit(&backend.pool);
@@ -204,7 +204,7 @@ test "residency owner Nemotron: actual native inventory includes nested prompt, 
             cache.len = 3;
             cache.mtp_len = if (auxiliary) 3 else 0;
             const snapshot = @import("src/families/nemotron/snapshot.zig");
-            const saved = try snapshot.save(&backend, cache, 3);
+            const saved = try snapshot.save(&backend, cache, 3, false);
             defer snapshot.drop(&backend, saved);
             host.resident.?.held.flush();
             try record.check();

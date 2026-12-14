@@ -147,3 +147,61 @@ test "restore selection: lookahead roles and planned chunk boundaries remain com
     try t.expect(rows.read.resumable(&x.store, &x.prompt, &.{ 3, 7, 10, 20 }, &requested).from == .none);
     try t.expect(rows.read.resumable(&x.store, &x.prompt, &.{ 3, 8, 11, 20 }, &requested).from == .none);
 }
+test "restore selection: a spare-only pool (a spare-only family's shared pages) counts other unborrowed entries as reclaimable" {
+    var x: Rig = .{};
+    x.init();
+    defer x.deinit();
+    var table = x.store.family.vtable.*;
+    table.spare = struct {
+        fn none(_: *anyopaque) u64 {
+            return 0;
+        }
+    }.none;
+    table.trim = null;
+    table.reuses = null;
+    x.store.family.vtable = &table;
+    try x.add(30, 20);
+    // another conversation's state (its tokens no prefix of this prompt): its pages are its own
+    var other: [64]u32 = undefined;
+    for (&other, 0..) |*token, i| token.* = @intCast(9001 + i * 3);
+    x.family.prompt = &other;
+    x.store.disk = null;
+    x.family.at = 5;
+    try t.expect(x.store.keep(&other, 5, null, &.{}, &.{}));
+    x.store.disk = &x.disk;
+    x.family.prompt = &x.prompt;
+    const unrelated = x.store.entries.items[x.store.entries.items.len - 1];
+    _ = try x.hold(6); // the RAM prefix the request resumes (protected)
+    // room for the disk state only once the unrelated entry goes
+    x.store.budget = x.store.held - unrelated.bytes + x.bytes(30);
+    try t.expect(x.status().from == .disk and x.status().disk == 30);
+    try t.expectEqual(@as(u64, 0), x.store.counts.evicted); // planning evicts nothing
+    // borrowed, it cannot go: the RAM prefix stays the choice
+    unrelated.borrowers = 1;
+    try t.expect(x.status().from == .ram);
+}
+
+test "restore selection: a spare-only pool does not count an ancestor of a protected entry (its pages would only turn spare)" {
+    var x: Rig = .{};
+    x.init();
+    defer x.deinit();
+    var table = x.store.family.vtable.*;
+    table.spare = struct {
+        fn none(_: *anyopaque) u64 {
+            return 0;
+        }
+    }.none;
+    table.trim = null;
+    table.reuses = null;
+    x.store.family.vtable = &table;
+    try x.add(30, 20);
+    const ancestor = try x.hold(5); // the same conversation's older state: the protected one maps its pages
+    _ = try x.hold(6); // the RAM prefix the request resumes (protected)
+    x.store.budget = x.store.held - ancestor.bytes + x.bytes(30);
+    try t.expect(x.status().from == .ram);
+    // with trim (a pool that frees what eviction releases), the same entry counts
+    table.trim = struct {
+        fn keep(_: *anyopaque, _: u64) void {}
+    }.keep;
+    try t.expect(x.status().from == .disk and x.status().disk == 30);
+}

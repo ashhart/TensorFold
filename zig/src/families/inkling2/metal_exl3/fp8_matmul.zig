@@ -154,7 +154,7 @@ pub fn naxGemmThreads(band: NaxGemmBand) usize {
 }
 
 pub fn naxWoConvThreads(band: NaxGemmBand) usize {
-    return ([_]usize{ 384, 256, 384, 512 })[@backingInt(band)];
+    return ([_]usize{ 256, 256, 192, 256 })[@backingInt(band)];
 }
 
 pub fn naxLogitsBandFor(rows: u32) NaxLogitsBand {
@@ -277,7 +277,7 @@ pub const Pipelines = struct {
                 "tf_ink2_fp8_wo_conv_partial_nax_r32",
                 "tf_ink2_fp8_wo_conv_partial_nax_r64",
             };
-            const wo_thr = [_]usize{ 384, 256, 384, 512 };
+            const wo_thr = [_]usize{ 256, 256, 192, 256 };
             var wo_arr: [4]mtl.Pipeline = undefined;
             errdefer if (wo_conv == null) for (wo_arr[0..wo_made]) |pipe| pipe.deinit();
             for (wo_names, wo_thr, &wo_arr) |name, need, *pipe| {
@@ -349,10 +349,11 @@ pub const Pipelines = struct {
             return;
         };
         const band = naxGemmBandFor(r);
-        const pipe_idx: usize = if (p.use_nax) @backingInt(band) else if (r <= m3_r8_max_rows) 0 else 1;
-        const cols: u32 = if (p.use_nax) naxGemmCols(band) else m3_cols;
-        const row_tile: u32 = if (p.use_nax) naxGemmRows(band) else if (r <= m3_r8_max_rows) 8 else 32;
-        const thr: usize = if (p.use_nax) naxGemmThreads(band) else m3_threads;
+        const eff_band: NaxGemmBand = if (band == .r8) .r16 else band;
+        const pipe_idx: usize = if (p.use_nax) @backingInt(eff_band) else if (r <= m3_r8_max_rows) 0 else 1;
+        const cols: u32 = if (p.use_nax) naxGemmCols(eff_band) else m3_cols;
+        const row_tile: u32 = if (p.use_nax) naxGemmRows(eff_band) else if (r <= m3_r8_max_rows) 8 else 32;
+        const thr: usize = if (p.use_nax) naxGemmThreads(eff_band) else m3_threads;
         e.setPipeline(p.gemm[pipe_idx]);
         e.setBuffer(x.buf, x.off, 0);
         e.setBuffer(w.buffer, w.offset, 1);
@@ -414,12 +415,13 @@ pub const Pipelines = struct {
             return;
         };
         const band = naxGemmBandFor(r);
-        const row_tile = naxGemmRows(band);
-        const col_tile = naxGemmCols(band);
-        const thr = naxGemmThreads(band);
+        const eff_band: NaxGemmBand = if (band == .r8) .r16 else band;
+        const row_tile = naxGemmRows(eff_band);
+        const col_tile = naxGemmCols(eff_band);
+        const thr = naxGemmThreads(eff_band);
         const total_tiles = tilesFor(nq, col_tile) + tilesFor(nk, col_tile) + tilesFor(nv, col_tile) +
             tilesFor(nr, col_tile) + tilesFor(ng, col_tile) + tilesFor(ns, col_tile);
-        e.setPipeline(pipes[@backingInt(band)]);
+        e.setPipeline(pipes[@backingInt(eff_band)]);
         const bufs = [_]Ref{
             in.xq,
             in.xk,

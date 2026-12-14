@@ -1,4 +1,4 @@
-//! Shares one compiled binary across filtered host test steps whose root module already compiles unfiltered.
+//! Shares one compiled binary across host test steps that share a root module (unfiltered or filtered-only).
 const std = @import("std");
 const Step = std.Build.Step;
 
@@ -18,7 +18,7 @@ const Group = struct {
     compiles: std.AutoHashMapUnmanaged(*Step.Compile, void) = .empty,
     has_filtered: bool = false,
     has_unfiltered: bool = false,
-    has_sharded: bool = false,
+    has_runtime_args: bool = false,
 };
 
 fn runnerSource(b: *std.Build, zero_frame: bool) std.Build.LazyPath {
@@ -27,7 +27,7 @@ fn runnerSource(b: *std.Build, zero_frame: bool) std.Build.LazyPath {
         .root_module = b.createModule(.{
             .root_source_file = b.path("zig/build/test_runner_source.zig"),
             .target = b.graph.host,
-            .optimize = .ReleaseSafe,
+            .optimize = .debug,
         }),
     });
     const run = b.addRunArtifact(generator);
@@ -52,6 +52,18 @@ pub fn checks(b: *std.Build) void {
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pass_mod, .filters = &.{"keep:"} })).step);
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pass_mod, .filters = &.{ "keep:", "also:" } })).step);
 
+    // Filtered-only sharing compiles once with the union of requested filters, excluding unselected failures.
+    const filtered_only_opts = b.addOptions();
+    filtered_only_opts.addOption(bool, "fail", true);
+    const filtered_only_mod = b.createModule(.{
+        .root_source_file = b.path("zig/tests/shared_filter_probe.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    filtered_only_mod.addOptions("filter_probe", filtered_only_opts);
+    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = filtered_only_mod, .filters = &.{"keep:"} })).step);
+    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = filtered_only_mod, .filters = &.{"also:"} })).step);
+
     // Planted failure probe verifies --tf-filter skips unselected failures and catches selected ones.
     const fail_opts = b.addOptions();
     fail_opts.addOption(bool, "fail", true);
@@ -73,6 +85,9 @@ pub fn checks(b: *std.Build) void {
     run_planted.setName("shared filter runner executes selected failing test");
     run_planted.expectExitCode(1);
     step.dependOn(&run_planted.step);
+    const runtime_filter = b.addRunArtifact(b.addTest(.{ .root_module = fail_mod }));
+    runtime_filter.addArg("--tf-filter=keep:");
+    step.dependOn(&runtime_filter.step);
 
     // Shard flags partition one compiled test binary across parallel runs with zero dropped tests.
     const shard_exe = b.addTest(.{ .root_module = pass_mod });
@@ -114,7 +129,7 @@ pub fn wire(b: *std.Build) void {
         } else {
             gop.value_ptr.has_unfiltered = true;
         }
-        if (run.argv.items.len > 1) gop.value_ptr.has_sharded = true;
+        if (run.argv.items.len > 1) gop.value_ptr.has_runtime_args = true;
     }
 
     var filter_runner: ?std.Build.LazyPath = null;
@@ -124,8 +139,8 @@ pub fn wire(b: *std.Build) void {
     while (it.next()) |entry| {
         const key = entry.key_ptr.*;
         const group = entry.value_ptr.*;
-        // Only rewrite when unfiltered sharing applies or a run requests --tf-shard partitioning.
-        if (!group.has_sharded and (!group.has_filtered or !group.has_unfiltered or group.compiles.count() < 2)) continue;
+        // Sharing filters or explicit runtime filter/shard arguments requires the custom runner.
+        if (!group.has_runtime_args and (!group.has_filtered or group.compiles.count() < 2)) continue;
         if (!sameCompileDeps(group.runs.items)) continue;
 
         const first_compile = group.runs.items[0].producer.?;
@@ -138,8 +153,12 @@ pub fn wire(b: *std.Build) void {
             break :blk filter_runner.?;
         };
 
+        // Filtered-only groups compile once with the sorted filter union so stubbed modules skip unselected tests.
+        const shared_filters: []const []const u8 = if (group.has_unfiltered) &.{} else unionFilters(b.allocator, group.runs.items);
+
         const shared = b.addTest(.{
             .root_module = key.root_module,
+            .filters = shared_filters,
             .test_runner = .{ .path = rsrc, .mode = .server },
             .use_llvm = key.use_llvm,
             .use_lld = key.use_lld,
@@ -170,11 +189,30 @@ pub fn wire(b: *std.Build) void {
     }
 }
 
+fn unionFilters(a: std.mem.Allocator, runs: []*Step.Run) []const []const u8 {
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    var out: std.ArrayList([]const u8) = .empty;
+    for (runs) |run| {
+        for (run.producer.?.filters) |flt| {
+            if (!(seen.getOrPut(a, flt) catch @panic("OOM")).found_existing) {
+                out.append(a, flt) catch @panic("OOM");
+            }
+        }
+    }
+    std.mem.sort([]const u8, out.items, {}, lessThanStr);
+    return out.items;
+}
+
+fn lessThanStr(_: void, lhs: []const u8, rhs: []const u8) bool {
+    return std.mem.order(u8, lhs, rhs) == .lt;
+}
+
 fn eligibleCompile(run: *Step.Run, non_run_refs: *const std.AutoHashMapUnmanaged(*Step.Compile, void)) ?*Step.Compile {
     if (run.stdio != .zig_test) return null;
     if (run.argv.items.len == 0) return null;
     for (run.argv.items[1..]) |arg| {
-        if (arg != .bytes or !std.mem.startsWith(u8, arg.bytes, "--tf-shard=")) return null;
+        if (arg != .bytes or (!std.mem.startsWith(u8, arg.bytes, "--tf-shard=") and
+            !std.mem.startsWith(u8, arg.bytes, "--tf-filter="))) return null;
     }
     if (run.argv.items[0] != .artifact) return null;
     const compile = run.producer orelse return null;

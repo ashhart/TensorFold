@@ -31,6 +31,7 @@ class Health:
     prefill_tps: float | None = None
     memory: dict | None = None
     context_length: int | None = None   # the CUDA server reports it in /health
+    capabilities: dict[str, object] | None = None
     counters: dict[str, float] | None = None   # cumulative totals (CUDA /health, or /metrics), for rates between polls
     draft_acceptance: float | None = None      # drafted tokens kept since the engine started, when it counts them
     kv_fill: float | None = None               # share of the KV cache held by requests and kept prompts, 0 to 1
@@ -177,3 +178,31 @@ def prompt_cache_of(m: dict[str, float]) -> dict | None:
     if "prompt_tokens_cached_total" not in m:
         return None
     return {"restored": int(m["prompt_tokens_cached_total"]), "prompt": int(m.get("prompt_tokens_total", 0))}
+
+
+def model_capabilities(body: object, model: str | None) -> dict | None:
+    """Read only capabilities advertised for the exact model that will receive the request."""
+    if not model or not isinstance(body, dict):
+        return None
+    entries = body.get("data", [body])
+    if not isinstance(entries, list):
+        return None
+    matches = [entry for entry in entries if isinstance(entry, dict) and entry.get("id") == model]
+    if len(matches) == 1 and isinstance(matches[0].get("capabilities"), dict):
+        return matches[0]["capabilities"]
+    return None
+
+def apply_models_body(h: Health, body: object) -> None:
+    """Populate model ids, active model, and model capabilities from a /v1/models payload."""
+    if not h.model and isinstance(body, dict):
+        ids = [m.get("id") for m in body.get("data", []) if isinstance(m, dict) and m.get("id")]
+        h.model_ids = ids
+        h.model = ids[0] if ids else None
+    h.capabilities = model_capabilities(body, h.model)
+
+
+def mark_unauthorized(h: Health, key: str) -> None:
+    """Record a 401 response against the active engine key."""
+    h.status = "unauthorized"
+    h.error = ("the engine refuses the API key TensorFold Web holds" if key else
+               "the engine requires an API key TensorFold Web does not have")

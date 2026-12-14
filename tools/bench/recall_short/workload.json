@@ -1,0 +1,126 @@
+{
+  "description": "Original synthetic cases fixed before inference. Training and related prompts share task formats and use disjoint facts. Unrelated prompts test for overhead. No answer text is supplied.",
+  "max_tokens": 160,
+  "cases": [
+    {
+      "id": "incident-search",
+      "split": "train",
+      "family": "incident",
+      "prompt": "Return only a Markdown incident note with a title and three sections named Impact, Cause, and Resolution. Use the facts below, write complete sentences, and do not add facts.\n\nSearch requests returned 503 for seven minutes. An expired internal certificate prevented connections to the index. The on-call engineer renewed the certificate."
+    },
+    {
+      "id": "incident-upload",
+      "split": "train",
+      "family": "incident",
+      "prompt": "Return only a Markdown incident note with a title and three sections named Impact, Cause, and Resolution. Use the facts below, write complete sentences, and do not add facts.\n\nLarge uploads stalled for nine minutes. The storage queue was capped at four workers. Raising the worker cap cleared the queue."
+    },
+    {
+      "id": "incident-catalog",
+      "split": "related",
+      "family": "incident",
+      "prompt": "Return only a Markdown incident note with a title and three sections named Impact, Cause, and Resolution. Use the facts below, write complete sentences, and do not add facts.\n\nCatalog updates arrived twenty minutes late. A deployment reset the polling interval to half an hour. The operator restored a one-minute interval."
+    },
+    {
+      "id": "incident-billing",
+      "split": "related",
+      "family": "incident",
+      "prompt": "Return only a Markdown incident note with a title and three sections named Impact, Cause, and Resolution. Use the facts below, write complete sentences, and do not add facts.\n\nBilling exports were empty for twelve minutes. The overnight job used the previous month as its filter. Rerunning it with the current month restored the exports."
+    },
+    {
+      "id": "validator-port",
+      "split": "train",
+      "family": "validator",
+      "prompt": "Write one standalone typed Python function. Reject invalid input by raising ValueError with a useful message. Return only the function, without Markdown or examples.\n\nFunction: parse_port(value: str) -> int. Accept decimal integers between 1 and 65535 inclusive."
+    },
+    {
+      "id": "validator-aisle",
+      "split": "train",
+      "family": "validator",
+      "prompt": "Write one standalone typed Python function. Reject invalid input by raising ValueError with a useful message. Return only the function, without Markdown or examples.\n\nFunction: parse_aisle(value: str) -> int. Accept decimal integers between 1 and 42 inclusive."
+    },
+    {
+      "id": "validator-priority",
+      "split": "related",
+      "family": "validator",
+      "prompt": "Write one standalone typed Python function. Reject invalid input by raising ValueError with a useful message. Return only the function, without Markdown or examples.\n\nFunction: parse_priority(value: str) -> int. Accept decimal integers between 0 and 7 inclusive."
+    },
+    {
+      "id": "validator-rating",
+      "split": "related",
+      "family": "validator",
+      "prompt": "Write one standalone typed Python function. Reject invalid input by raising ValueError with a useful message. Return only the function, without Markdown or examples.\n\nFunction: parse_rating(value: str) -> int. Accept decimal integers between 1 and 10 inclusive."
+    },
+    {
+      "id": "shipment-cedar",
+      "split": "train",
+      "family": "shipment",
+      "prompt": "Convert the dispatch note to a pretty-printed JSON object. Use the top-level keys shipment_id, destination, items, and insured. Each item has sku and quantity. Use numbers and booleans where appropriate. Return only JSON.\n\nShipment HN-205 travels to Cedar Lake, insured. It has seven boxes of SKU P160 and two of SKU D520."
+    },
+    {
+      "id": "shipment-maple",
+      "split": "train",
+      "family": "shipment",
+      "prompt": "Convert the dispatch note to a pretty-printed JSON object. Use the top-level keys shipment_id, destination, items, and insured. Each item has sku and quantity. Use numbers and booleans where appropriate. Return only JSON.\n\nDispatch RT-634 goes to Maple City without insurance. Cargo is three of SKU K009 and eight of SKU T712."
+    },
+    {
+      "id": "shipment-juniper",
+      "split": "related",
+      "family": "shipment",
+      "prompt": "Convert the dispatch note to a pretty-printed JSON object. Use the top-level keys shipment_id, destination, items, and insured. Each item has sku and quantity. Use numbers and booleans where appropriate. Return only JSON.\n\nSend fourteen of SKU W400 and one of SKU L601 to Juniper Bay under shipment UV-281. Insurance is included."
+    },
+    {
+      "id": "shipment-copper",
+      "split": "related",
+      "family": "shipment",
+      "prompt": "Convert the dispatch note to a pretty-printed JSON object. Use the top-level keys shipment_id, destination, items, and insured. Each item has sku and quantity. Use numbers and booleans where appropriate. Return only JSON.\n\nOrder YA-859 is a shipment to Copper Hill, not insured, containing six of SKU Q678 and five of SKU F023."
+    },
+    {
+      "id": "sql-orders",
+      "split": "train",
+      "family": "sql",
+      "prompt": "Write one PostgreSQL query for the report below. Use an inclusive start and an exclusive end for the supplied date range. Return SQL only.\n\nFrom orders(store_id, ordered_at, total), list the three stores with the highest sum of total in April 2025."
+    },
+    {
+      "id": "sql-repairs",
+      "split": "train",
+      "family": "sql",
+      "prompt": "Write one PostgreSQL query for the report below. Use an inclusive start and an exclusive end for the supplied date range. Return SQL only.\n\nFrom repairs(garage_id, logged_at, charge), list the five garages with the highest sum of charge in June 2025."
+    },
+    {
+      "id": "sql-lessons",
+      "split": "related",
+      "family": "sql",
+      "prompt": "Write one PostgreSQL query for the report below. Use an inclusive start and an exclusive end for the supplied date range. Return SQL only.\n\nFrom lessons(tutor_id, taught_at, minutes), list the four tutors with the highest sum of minutes in September 2026."
+    },
+    {
+      "id": "sql-permits",
+      "split": "related",
+      "family": "sql",
+      "prompt": "Write one PostgreSQL query for the report below. Use an inclusive start and an exclusive end for the supplied date range. Return SQL only.\n\nFrom permits(district_id, issued_at, fee), list the two districts with the highest sum of fee in February 2027."
+    },
+    {
+      "id": "novel-maps",
+      "split": "unrelated",
+      "family": "novel",
+      "prompt": "Explain why paper maps of large areas distort some distances. Include one example using Greenland and one involving a local street map. Use a short paragraph."
+    },
+    {
+      "id": "novel-glass",
+      "split": "unrelated",
+      "family": "novel",
+      "prompt": "A dry drinking glass is placed upside down in a bowl of water without tilting it. Explain what happens to the air and why tilting changes the result."
+    },
+    {
+      "id": "novel-orchard",
+      "split": "unrelated",
+      "family": "novel",
+      "prompt": "Draft a four-line poem about a night watch in a winter orchard. Include a concrete sound in each line and avoid rhyme."
+    },
+    {
+      "id": "novel-braid",
+      "split": "unrelated",
+      "family": "novel",
+      "prompt": "Describe how to braid three cords for someone who cannot see their colors. Give numbered instructions and one way to keep even tension."
+    }
+  ]
+}

@@ -15,6 +15,7 @@ const patterns = [_]Pattern{
     .{ .text = "rccl.uniqueId(", .kind = .helper },
     .{ .text = "nccl.Nccl.init(", .kind = .helper },
     .{ .text = "Collective.init(", .kind = .helper },
+    .{ .text = "Collective.initWorld(", .kind = .helper },
 };
 
 /// Why a function may make a communicator or its id.
@@ -39,26 +40,33 @@ const allowed = [_]Site{
     // serving: tp_watch.start, then tp_group.Group.open
     .{ .path = "zig/src/families/nemotron/cuda_engine.zig", .func = "init", .why = .authenticated },
     .{ .path = "zig/src/families/nemotron/cuda_worker.zig", .func = "serve", .why = .authenticated },
+    // Ripple TP2: tp2_native.open and the TP2 device test run tp_watch.start before Model.load opens the group
+    .{ .path = "zig/src/families/ricursive/tp2_forward.zig", .func = "load", .why = .authenticated },
     // the fabric's Bootstrap proves the key on every connection; the id is broadcast over it
     .{ .path = "zig/src/fabric/tp/tp.zig", .func = "open", .why = .authenticated },
-    // Flash Next's ranks: a wire.Link opened with the key, the id sent over it
-    .{ .path = "zig/src/families/flashnext/cuda_rank_engine.zig", .func = "init", .why = .authenticated },
+    // Flash Next's ranks (TP=2/4): TF_RANK_SECRET_FILE's key opens every wire.Peers link, the id is sent over them
+    .{ .path = "zig/src/families/flashnext/cuda_rank_engine.zig", .func = "initWorld", .why = .authenticated },
     // HIP: link_mod.Link.open with TF_RANK_SECRET_FILE's key, then RCCL's id
     .{ .path = "zig/src/hip/comm/group.zig", .func = "join", .why = .authenticated },
     // GLM's check tools: cuda_rank_meet.meet runs tp_watch.start (TF_RANK_SECRET_FILE) before its opener reaches NCCL
     .{ .path = "zig/src/families/glm/cuda_rank_meet.zig", .func = "open", .why = .authenticated },
     // the CUDA runner's Flash Next rank check: a wire.Link with the public .none key, which rank_auth keeps on one host
     .{ .path = "zig/tests/cuda/flashnext_rank_tests.zig", .func = "run", .why = .authenticated },
+    // the CUDA runner's ERNIE 5.5 pair: tp_watch.start (TF_RANK_SECRET_FILE), then rank 0's id over the proven line
+    .{ .path = "zig/tests/cuda/ernie5_5_tp.zig", .func = "communicator", .why = .authenticated },
     // wrappers: each caller is listed above or below
     .{ .path = "zig/src/cuda/startup_log.zig", .func = "initWith", .why = .helper },
     .{ .path = "zig/src/cuda/tp_group.zig", .func = "open", .why = .helper },
-    .{ .path = "zig/src/families/flashnext/cuda_collective.zig", .func = "init", .why = .helper },
+    .{ .path = "zig/src/families/flashnext/cuda_collective.zig", .func = "initWorld", .why = .helper },
     .{ .path = "zig/src/fabric/tp/nccl.zig", .func = "init", .why = .helper },
     .{ .path = "zig/src/hip/comm/rccl.zig", .func = "uniqueId", .why = .helper },
     .{ .path = "zig/src/hip/comm/rccl.zig", .func = "init", .why = .helper },
     .{ .path = "zig/tests/cuda/glm_lanes_tests.zig", .func = "openComm", .why = .helper },
-    // one device in one process
+    .{ .path = "zig/tests/cuda/glm_mtp_shared_tests.zig", .func = "openComm", .why = .helper },
+    // one device in one process (and fake-callback openComm setup unit test)
     .{ .path = "zig/tests/cuda/libs_tests.zig", .func = "nccl", .why = .single_process },
+    .{ .path = "zig/tests/cuda/glm_shared_starts_tests.zig", .func = "sharedCheck", .why = .single_process },
+    .{ .path = "zig/tests/cuda/glm_lanes_tests.zig", .func = "init", .why = .single_process },
     // main's multi-rank tools and runner checks with no key proof (an id file, a TCP id or NCCL_COMM_ID alone)
     .{ .path = "zig/src/families/minimax_m3/cuda_dump_main.zig", .func = "everyRow", .why = .unauthenticated },
     .{ .path = "zig/tests/cuda/exl3_tp2_tests.zig", .func = "run", .why = .unauthenticated },
@@ -75,6 +83,7 @@ const allowed = [_]Site{
     .{ .path = "zig/tests/cuda/glm_pair_tests.zig", .func = "pairCheck", .why = .unauthenticated },
     .{ .path = "zig/tests/cuda/glm_split_tests.zig", .func = "splitCheck", .why = .unauthenticated },
     .{ .path = "zig/tests/cuda/glm_cap_tests.zig", .func = "capCheck", .why = .unauthenticated },
+    .{ .path = "zig/tests/cuda/glm_mtp_shared_tests.zig", .func = "run", .why = .unauthenticated },
 };
 
 const Found = struct { path: []const u8, func: []const u8, line: usize, text: []const u8 };

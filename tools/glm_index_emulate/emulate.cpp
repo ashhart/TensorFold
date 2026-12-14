@@ -338,7 +338,7 @@ static void scores_case(std::mt19937_64& g, const Case& c, bool check_model) {
   fails += score_diff + pool_diff + token_diff;
 }
 
-// REV25 E8: a copied gather room versus direct own partials, including x/xout aliasing and a poisoned own slot.
+// Direct gather: a copied gather room versus direct own partials, including x/xout aliasing and a poisoned own slot.
 static void hc_post_own_case(std::mt19937_64& g) {
   constexpr int R = 3, D = 4096, S = 4, WORLD = 2, N = R * D;
   std::normal_distribution<float> nd(0.0f, 1.0f);
@@ -372,7 +372,7 @@ static void hc_post_own_case(std::mt19937_64& g) {
     });
     const int plain_diff = std::memcmp(copied.data(), direct.data(), copied.size() * 2) != 0;
     const int alias_diff = std::memcmp(alias_a.data(), alias_b.data(), alias_a.size() * 2) != 0;
-    printf("REV25 E8 hc_post rank %d: copied/direct %d, aliased %d (own gather slot poisoned)\n", me, plain_diff, alias_diff);
+    printf("GLM direct hc_post rank %d: copied/direct %d, aliased %d (own gather slot poisoned)\n", me, plain_diff, alias_diff);
     fails += plain_diff + alias_diff;
   }
 }
@@ -411,11 +411,38 @@ static void fill(std::mt19937_64& g, float* row, int np, int limit, Kind kind) {
     }
 }
 
+static void nan_scores_case() {
+  constexpr int heads = 32, pools = 64, D = 128;
+  const int pos = 255;
+  std::vector<__nv_bfloat16> q(heads * D, __float2bfloat16_rn(1.0f));
+  std::vector<__nv_bfloat16> w(heads, __float2bfloat16_rn(1.0f));
+  std::vector<__nv_bfloat16> keys(pools * D, __float2bfloat16_rn(1.0f));
+  for (float value : {1.0f, -1.0f, 0.0f, -0.0f, std::numeric_limits<float>::quiet_NaN()}) {
+    q[0] = __float2bfloat16_rn(value);
+    std::vector<float> original(pools), corrected(pools);
+    for (bool on : {false, true}) {
+      auto kernel = on ? tf_glm_index_scores_nan : tf_glm_index_scores;
+      auto& out = on ? corrected : original;
+      run_grid(1, 1, 256, [&] {
+        kernel(q.data(), w.data(), heads, keys.data(), out.data(), &pos, 1, pools, 1,
+               1.0f, 1.0f, heads, 1, nullptr, 0, 4, 0, nullptr);
+      });
+    }
+    for (int pool = 0; pool < pools; pool++) {
+      const float want = model_score(q, w, heads, &keys[pool * D], 0, heads, 1.0f, 1.0f);
+      fails += bits(original[pool]) != bits(want);
+      fails += std::isnan(value) ? !std::isnan(corrected[pool]) : bits(original[pool]) != bits(corrected[pool]);
+    }
+  }
+  printf("NaN score opt-in: default matches legacy; finite bits match; enabled keeps NaN\n");
+}
+
 int main(int argc, char** argv) {
-  const bool rev25 = argc == 2 && std::strcmp(argv[1], "--rev25") == 0;
-  if (argc != (rev25 ? 2 : 1)) return 2;
+  const bool direct_gather = argc == 2 && std::strcmp(argv[1], "--rev25") == 0;
+  if (argc != (direct_gather ? 2 : 1)) return 2;
+  nan_scores_case();
   std::mt19937_64 g(0x101);
-  if (rev25) {
+  if (direct_gather) {
     for (const Case& c : {Case{3000, 24, 1024, 16, 32, true}, Case{12000, 8, 4096, 3, 32, false},
                           Case{32767, 8, 8192, 4, 32, true}, Case{3000, 9, 4096, 4, 32, true, 1, 64},
                           Case{32767, 8, 8192, 4, 32, true, 1, 64}})
@@ -430,7 +457,7 @@ int main(int argc, char** argv) {
       scores_case(g, c, true);
   }
   hc_post_own_case(g);
-  if (rev25) {
+  if (direct_gather) {
     printf("%s (%d failures)\n", fails ? "FAIL" : "PASS", fails);
     return fails != 0;
   }

@@ -1,0 +1,1 @@
+- mlx_tf: a malformed request body to `/v1/chat/completions`, `/v1/completions` or `/v1/stream-parallel` now gets a `400 invalid_request_error` instead of panicking the server — non-object bodies, mis-shaped `messages`/`prompt`/`streams`/`shared_*`/`delta_*` fields are refused, and `top_k` wider than u32 clamps, the way `vulkan_tf`'s request layer already behaves (#6509).

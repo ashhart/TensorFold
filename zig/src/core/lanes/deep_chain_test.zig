@@ -45,6 +45,22 @@ test "a lone stream asks for most_drafts on a high first-draft acceptance and st
     try std.testing.expectEqual(@as(i64, 1), try r.headDepth(&who(&t), null, probe));
 }
 
+test "a stream with one token left drafts none, through the head rule and the depth rule alike" {
+    var unused: u8 = 0;
+    const probe: depth.Probe = .{ .ptr = &unused, .copy = NoCopy.copy };
+    var r = rule(&high, 3);
+    defer r.deinit();
+    var s: ?depth.State = null;
+    defer if (s) |*x| x.deinit(std.testing.allocator);
+    var w = who(&s);
+    w.draft_room = 1;
+    try std.testing.expectEqual(@as(i64, 0), try r.headDepth(&w, null, probe));
+    try std.testing.expectEqual(@as(i64, 0), try r.headDepth(&w, 3, probe));
+    try std.testing.expectEqual(@as(i64, 0), try r.depth(w));
+    w.draft_room = 2;
+    try std.testing.expectEqual(@as(i64, 1), try r.headDepth(&w, null, probe));
+}
+
 test "streams that share a round chain at most the shared cap each" {
     var unused: u8 = 0;
     const probe: depth.Probe = .{ .ptr = &unused, .copy = NoCopy.copy };

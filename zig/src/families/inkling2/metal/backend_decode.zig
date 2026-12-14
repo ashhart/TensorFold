@@ -5,6 +5,7 @@ const st = @import("state.zig");
 const fwd = @import("forward.zig");
 const sample = @import("sample.zig");
 const flight = @import("flight.zig");
+const commit = @import("commit.zig");
 const be = lanes.backend;
 const mtl = @import("metal");
 const draws = @import("draw.zig");
@@ -50,12 +51,16 @@ pub fn queue(self: anytype, stream: *lanes.Stream, what: be.Feed, position: u64)
         const generation = if (self.prepared) self.nextTapGeneration() else 0;
         const taps: ?st.Ref = if (self.prepared) .{ .buf = self.scratch.taps.? } else null;
         _ = self.nextVerifyGeneration();
-        try fwd.run(self.model, &self.scratch, cache, &.{token}, .{ .taps = taps, .decode = true, .profile = profiler(self) });
+        // T=0: the GPU's argmax over the logits it just wrote (the scan's own pick); only the token comes back
+        const greedy = sample.drawHow(stream.sampling, position) == .greedy;
+        const pick: ?sample.Draw = if (greedy) .{ .how = .greedy, .out = .{ .buf = self.scratch.picks } } else null;
+        try fwd.run(self.model, &self.scratch, cache, &.{token}, .{ .taps = taps, .decode = true, .draw = pick, .profile = profiler(self) });
         if (self.prepared) cache.tap = .{ .buf = self.scratch.taps, .start = @intCast(cache.len), .rows = 1, .gen = generation };
         cache.len += 1;
         noteRead(self);
         const draw_start = started(self);
-        const handle = self.ring.put(try self.draw(self.logits(cache), stream.sampling, position, &.{}));
+        const next = if (greedy) self.scratch.picks.slice(u32, 1)[0] else try self.draw(self.logits(cache), stream.sampling, position, &.{});
+        const handle = self.ring.put(next);
         host(self, .sampling, draw_start);
         finish(self, decode_start);
         return handle;
@@ -75,17 +80,17 @@ pub fn queue(self: anytype, stream: *lanes.Stream, what: be.Feed, position: u64)
         .value => |v| try self.ring.takeWrite(v),
     };
     const out = try self.ring.take();
-    var cb: mtl.CommandBuffer = undefined;
+    var pieces: commit.Set(mtl) = .{};
     try fwd.run(self.model, &self.scratch, cache, &.{0}, .{
         .ids = self.ring.slotOf(in),
         .meta = self.ring.setMeta(out, cache.len),
         .decode = true,
         .draw = .{ .how = sample.drawHow(stream.sampling, position), .out = self.ring.slotOf(out) },
-        .flight = &cb,
+        .flight = &pieces,
         .taps = taps,
         .profile = profiler(self),
     });
-    self.ring.flights.appendAssumeCapacity(.{ .end = out + 1, .cb = cb });
+    self.ring.flights.appendAssumeCapacity(.{ .end = out + 1, .pieces = pieces });
     if (self.prepared) cache.tap = .{ .buf = self.scratch.taps, .start = @intCast(cache.len), .rows = 1, .gen = generation };
     cache.len += 1;
     finish(self, decode_start);
@@ -116,7 +121,7 @@ pub fn verify(self: anytype, windows: []const be.Window, out: []be.Verified) !vo
         } else {
             for (w.positions, 0..) |p, r| if (p != cache.len + r + 1) return error.InvalidInklingPosition;
         }
-        if (policy.request(self.options.gpu_tokens, self.prepared, self.drafter != null, w.stream) and w.masks.len == 0) {
+        if (gpuDraws(self, w.stream) and w.masks.len == 0) {
             for (w.positions, 0..) |p, r| {
                 draw_ops[total + r] = .{ .how = sample.drawHow(w.stream.sampling, p), .out = .{ .buf = self.scratch.picks, .off = (total + r) * 4 } };
             }
@@ -149,7 +154,7 @@ pub fn verify(self: anytype, windows: []const be.Window, out: []be.Verified) !vo
         seg.cache.logits_base = base;
         seg.cache.logits_gen = verify_gen;
         @memcpy(o.drafts, w.tokens);
-        if (policy.request(self.options.gpu_tokens, self.prepared, self.drafter != null, w.stream) and w.masks.len == 0) {
+        if (gpuDraws(self, w.stream) and w.masks.len == 0) {
             const pick_start = started(self);
             @memcpy(o.sampled, picks[base..][0..seg.rows]);
             host(self, .read, pick_start);
@@ -168,4 +173,9 @@ pub fn verify(self: anytype, windows: []const be.Window, out: []be.Verified) !vo
         base += seg.rows;
     }
     finish(self, decode_start);
+}
+
+/// A window's rows are drawn on the GPU when token flights are on, and at T=0 always: greedy reads no logits back.
+fn gpuDraws(self: anytype, stream: *lanes.Stream) bool {
+    return policy.request(self.options.gpu_tokens, self.prepared, self.drafter != null, stream) or sample.drawHow(stream.sampling, 0) == .greedy;
 }

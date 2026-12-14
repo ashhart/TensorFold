@@ -70,7 +70,8 @@ layout(set = 0, binding = 7, std430) writeonly buffer HF { float v[]; } hfbuf;
 layout(set = 0, binding = 8, std430) readonly buffer GF { float v[]; } gfbuf;
 layout(set = 0, binding = 9, std430) buffer Snap { float v[]; } snapbuf;
 
-shared float part[256];
+shared float part_a[256];
+shared float part_b[256];
 
 float readActQ(uint i) {
 #if defined(ACT_F32)
@@ -149,19 +150,18 @@ void main() {
         }
         float p = 0.0;
         for (uint j = 0u; j < 16u; ++j) p += s[j] * g * kk[j];
-        part[lid] = p;
+        part_a[lid] = p;
         barrier();
         float kv = 0.0;
-        for (uint l = 0u; l < 8u; ++l) kv += part[(lid / 8u) * 8u + l];
+        for (uint l = 0u; l < 8u; ++l) kv += part_a[(lid / 8u) * 8u + l];
         float delta = (readActV(th * Dv + row) - kv) * bta;
-        barrier();
         for (uint j = 0u; j < 16u; ++j) s[j] = s[j] * g + delta * kk[j];
         float p2 = 0.0;
         for (uint j = 0u; j < 16u; ++j) p2 += s[j] * qq[j];
-        part[lid] = p2;
+        part_b[lid] = p2;
         barrier();
         float o = 0.0;
-        for (uint l = 0u; l < 8u; ++l) o += part[(lid / 8u) * 8u + l];
+        for (uint l = 0u; l < 8u; ++l) o += part_b[(lid / 8u) * 8u + l];
         if (output_pass && lane == 0u) {
 #if defined(ACT_F32)
             ybuf.v[th * Dv + row] = o;
@@ -180,6 +180,5 @@ void main() {
         } else if (gl_WorkGroupID.y == params.chunks - 1u && t + 1u == t_end) {
             for (uint j = 0u; j < 16u; ++j) hfbuf.v[state_base + lane * 16u + j] = s[j];
         }
-        barrier();
     }
 }

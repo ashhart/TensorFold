@@ -14,6 +14,9 @@ const Stream = stream_.Stream;
 pub const dim = 128;
 const keys_a_block = 64;
 pub const max_heads = 64;
+/// scores_r8's query rows and keys a block: rows past 8 a call go there (the same bits, a key read once for 8 rows).
+pub const r8_rows = 8;
+const r8_keys = 128;
 
 pub const Phi = enum(i32) { identity = 0, relu = 1 };
 pub const Reduce = enum(i32) { sum = 0, max = 1 };
@@ -83,6 +86,7 @@ pub fn checkBlocks(b: Blocks) error{IndexShape}!void {
 pub const SparseIndex = struct {
     mod: Module,
     scores: Function,
+    scores_r8: Function,
     blocks: Function,
     open_blocks: Function,
 
@@ -90,7 +94,7 @@ pub const SparseIndex = struct {
         if (!kernels.available) return error.BuiltWithoutKernels;
         var mod = try Module.load(d, kernels.sparse_index);
         errdefer mod.unload();
-        return .{ .mod = mod, .scores = try mod.function("tf_index_scores"), .blocks = try mod.function("tf_index_blocks"), .open_blocks = try mod.function("tf_index_open_blocks") };
+        return .{ .mod = mod, .scores = try mod.function("tf_index_scores"), .scores_r8 = try mod.function("tf_index_scores_r8"), .blocks = try mod.function("tf_index_blocks"), .open_blocks = try mod.function("tf_index_open_blocks") };
     }
 
     pub fn unload(x: *SparseIndex) void {
@@ -113,6 +117,25 @@ pub const SparseIndex = struct {
         const grid: launch_.Dim3 = .{ .x = @intCast((sh.ld + keys_a_block - 1) / keys_a_block), .y = @intCast(sh.rows), .z = 1 };
         const smem: u32 = @intCast(sh.h * dim * 2 + sh.h * 4);
         try launch_.launch(x.scores, .{ .grid = grid, .block = .{ .x = keys_a_block }, .shared = smem }, s, &a);
+    }
+
+    /// runScores' scores, bit for bit, 8 rows a block (tf_index_scores_r8): a key head read once for the block's rows.
+    pub fn runScoresR8(x: *const SparseIndex, s: Stream, q: u64, k: u64, w: u64, counts: u64, out: u64, sh: Scores) !void {
+        try checkScores(sh);
+        if (sh.rows == 0 or sh.ld == 0) return;
+        var a: launch_.Args = .{};
+        for ([_]u64{ q, k }) |v| a.add(v);
+        a.add(@as(i64, @intCast(sh.ks)));
+        for ([_]u64{ w, counts, out }) |v| a.add(v);
+        a.add(@as(i64, @intCast(sh.ld)));
+        for ([_]usize{ sh.n, sh.h, sh.hk }) |v| a.add(@as(i32, @intCast(v)));
+        a.add(sh.scale);
+        a.add(@backingInt(sh.phi));
+        a.add(@backingInt(sh.reduce));
+        a.add(@as(i32, @intCast(sh.rows)));
+        const grid: launch_.Dim3 = .{ .x = @intCast((sh.ld + r8_keys - 1) / r8_keys), .y = @intCast((sh.rows + r8_rows - 1) / r8_rows), .z = 1 };
+        const smem: u32 = @intCast(r8_rows * dim * 4 + r8_rows * sh.h * 4);
+        try launch_.launch(x.scores_r8, .{ .grid = grid, .block = .{ .x = r8_keys }, .shared = smem }, s, &a);
     }
 
     /// k bf16 key rows; out bf16 [summaries(b), os] (an open last block summarises the keys it has).

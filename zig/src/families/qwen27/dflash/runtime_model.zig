@@ -2,18 +2,18 @@
 const std = @import("std");
 const core = @import("core");
 const mtl = @import("metal");
-const cfg = @import("config.zig");
+const cfg = @import("dflash").config;
 const ck = @import("../checkpoint.zig");
-const weights = @import("weights.zig");
+const weights = @import("dflash").weights;
 const Backend = @import("runtime_backend.zig").Backend;
 const Target = @import("../model.zig").Model;
-const Session = @import("session.zig").Session;
-const op = @import("operators.zig");
+const Session = @import("dflash").session.Session;
+const op = @import("dflash").operators;
 const tap_ring = @import("../tap_ring.zig");
 const kv_grow = @import("../kv_grow.zig");
-const execution = @import("execution.zig");
-const absorb_batch = @import("absorb_batch.zig");
-const selector = @import("selector.zig");
+const execution = @import("dflash").execution;
+const absorb_batch = @import("dflash").absorb_batch;
+const selector = @import("dflash").selector;
 const backend_mod = @import("runtime_backend.zig");
 const Cache = backend_mod.Cache;
 const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
@@ -59,7 +59,8 @@ pub const Model = struct {
         // the bound target's layer count stands for a num_target_layers the draft's config leaves out
         var c = try cfg.parseWith(a, text, .{ .layers = std.math.cast(u32, target.config.layers) orelse return error.DraftForAnotherTarget });
         if (c.variant == .v1) c.history = history;
-        try c.bind(target.config.hidden, target.config.vocab, target.config.layers);
+        // A pair's rank holds a shard: its `config` is rank-local (a split vocab), so bind the global geometry.
+        if (target.shard) |sh| try c.bind(sh.global.hidden, sh.global.vocab, sh.global.layers) else try c.bind(target.config.hidden, target.config.vocab, target.config.layers);
         const shards = try core.checkpoint_host.shardFiles(a, io, dir);
         defer core.checkpoint_host.freeShardFiles(a, shards);
         return openBound(a, target, c, shards, mode);
@@ -141,6 +142,9 @@ pub const Model = struct {
         e.barrier();
         try m.backend.primitives.norm(e, .{ .buf = out }, try m.backend.weight(m.graph.hidden_norm), .{ .buf = y.buffer, .off = y.offset }, .{ .rows = rows, .heads = 1, .dim = c.hidden, .x_stride = c.hidden, .y_stride = c.hidden, .eps = c.eps });
         e.barrier();
+    }
+    pub fn committedEnd(m: *const Model) u64 {
+        return m.committed_end;
     }
     pub fn absorb(m: *Model, taps: @import("runtime_backend.zig").Ref, rows: u32) !void {
         if (m.backend.failed or m.backend.frame.active or m.backend.transaction != null or rows == 0 or rows > 128) return error.BadCommittedTaps;
@@ -301,8 +305,25 @@ pub const Model = struct {
     const Fresh = struct { ring: mtl.Buffer, slot: u32, rows: u32, first: u64, next: op.Context };
     fn fresh(m: *const Model) ?Fresh {
         const window = m.graph.config.span();
-        const span = @import("catchup.zig").fresh(m.session.ready, m.session.context.begin, m.session.context.end, m.committed_end, window) orelse return null;
+        const span = @import("dflash").catchup.fresh(m.session.ready, m.session.context.begin, m.session.context.end, m.committed_end, window) orelse return null;
         return .{ .ring = m.pending, .slot = span.slot, .rows = span.rows, .first = span.first, .next = .{ .cache = m.session.context.cache, .begin = span.begin, .end = m.committed_end } };
+    }
+    /// Generation's drafter interface: this drafter reads `target`'s taps.
+    pub fn binds(m: *const Model, target: *const Target) bool {
+        return m.backend.target.checkpoint == &target.checkpoint and target.config.hidden == m.graph.config.hidden and target.config.layers == m.graph.config.target_layers;
+    }
+    pub fn tapIds(m: *const Model) []const u32 {
+        return m.graph.config.tapIds();
+    }
+    pub fn tapWidth(m: *const Model) usize {
+        return m.graph.config.tapWidth();
+    }
+    pub fn failed(m: *const Model) bool {
+        return m.backend.failed;
+    }
+    /// No failure, no open frame or context transaction: a round may start.
+    pub fn idle(m: *const Model) bool {
+        return !m.backend.failed and !m.backend.frame.active and m.backend.transaction == null;
     }
     pub fn propose(m: *Model, pending: u32, nodes: u32) !selector.Tree {
         return m.proposeOptions(pending, .{ .nodes = nodes });
@@ -317,7 +338,7 @@ pub const Model = struct {
         const block = @min(m.tree_block, nodes + 1);
         if (block < 2) return .{ .gpa = m.allocator, .tokens = &.{}, .parents = &.{}, .scores = &.{} };
         const window = m.graph.config.span();
-        if (@import("catchup.zig").fresh(m.session.ready, m.session.context.begin, m.session.context.end, m.committed_end, window)) |span| {
+        if (@import("dflash").catchup.fresh(m.session.ready, m.session.context.begin, m.session.context.end, m.committed_end, window)) |span| {
             const rows = span.rows;
             const slot = span.slot;
             var positions: [128]u64 = undefined;
@@ -345,6 +366,7 @@ pub const Context = struct {
     held: u32, // the ring's rows: the span unless it grows as used
     step: ?u32 = null, // a ring that grows as used (TF_Q27_KV_GROW): its first rows and step
     settle: ?Settle = null, // the slot's pending reads land before its ring's buffer changes
+    config: ?cfg.Config = null, // DFlash2's, which its session keeps; null: another drafter's taps ring alone
 
     /// The runner's wait for a blit still reading the slot (Runner.settleSlot).
     pub const Settle = struct { ctx: *anyopaque, slot: u32, run: *const fn (ctx: *anyopaque, slot: u32) void };
@@ -365,7 +387,7 @@ pub const Context = struct {
         errdefer pending.deinit();
         const caches = try backend_mod.newCaches(a, device, c, if (drafting) c.layers else 0);
         errdefer backend_mod.freeCaches(a, caches);
-        x.* = .{ .pending = pending, .caches = caches, .session = try Session.init(c, 1, 0), .device = device, .span = c.span(), .stride = @as(usize, c.ringWidth()) * 2, .held = held, .step = grows };
+        x.* = .{ .pending = pending, .caches = caches, .session = try Session.init(c, 1, 0), .device = device, .span = c.span(), .stride = @as(usize, c.ringWidth()) * 2, .held = held, .step = grows, .config = c };
         x.setResident(m.backend.residency);
         return x;
     }
@@ -402,6 +424,16 @@ pub const Context = struct {
         x.pending = fresh;
         x.held = rows;
     }
+    /// A parked stream's taps ring alone (`window` rows of `stride` bytes), for a drafter without parked sessions.
+    pub fn taps(a: std.mem.Allocator, device: mtl.Device, window: u32, stride: usize, residency: ?mtl.ResidencySet.Follow) !*Context {
+        const x = try a.create(Context);
+        errdefer a.destroy(x);
+        const pending = try device.buffer(@as(usize, window) * stride, opts);
+        errdefer pending.deinit();
+        x.* = .{ .pending = pending, .caches = &.{}, .session = undefined, .device = device, .span = window, .stride = stride, .held = window, .config = null };
+        x.setResident(residency);
+        return x;
+    }
     pub fn setResident(x: *Context, hook: ?mtl.ResidencySet.Follow) void {
         if (x.residency) |f| x.apply(f, false);
         x.residency = hook;
@@ -418,15 +450,15 @@ pub const Context = struct {
         a.destroy(x);
     }
     /// Empty, as Model.reset leaves the model's own.
-    pub fn reset(x: *Context, c: cfg.Config) !void {
+    pub fn reset(x: *Context) !void {
         try x.shrinkRing();
         x.committed_end = 0;
-        x.session = try Session.init(c, 1, 0);
+        if (x.config) |c| x.session = try Session.init(c, 1, 0);
         x.context = .{ .cache = 1, .begin = 0, .end = 0 };
     }
     /// Its taps ring, where the lane backend absorbs the stream's kept rows while it is parked.
-    pub fn ring(x: *Context, c: cfg.Config) @import("../tap_ring.zig").Ring {
-        return .{ .buf = x.pending, .end = &x.committed_end, .window = c.span(), .stride = @as(usize, c.ringWidth()) * 2, .grow = if (x.step != null) .{ .ctx = x, .run = growRing } else null };
+    pub fn ring(x: *Context) @import("../tap_ring.zig").Ring {
+        return .{ .buf = x.pending, .end = &x.committed_end, .window = x.span, .stride = x.stride, .grow = if (x.step != null) .{ .ctx = x, .run = growRing } else null };
     }
     /// Its buffers, for a residency set.
     pub fn buffers(x: *const Context, list: *std.ArrayList(mtl.Buffer), a: std.mem.Allocator) !void {
@@ -441,7 +473,10 @@ pub fn loadGraph(a: std.mem.Allocator, b: *Backend) !weights.Graph {
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const local = arena.allocator();
-    const embed = try binding(local, target, prefix, "model.embed_tokens", .{ .bits = target.weights.embed.bits, .group_size = target.weights.embed.group });
+    const embed: ck.Linear = if (target.weights.embed_bf16) |t|
+        .{ .dense = Backend.cpu(t) }
+    else
+        try binding(local, target, prefix, "model.embed_tokens", .{ .bits = target.weights.embed.bits, .group_size = target.weights.embed.group });
     var names: std.ArrayList([]const u8) = .empty;
     var iterator = b.checkpoint.tensors.keyIterator();
     while (iterator.next()) |name| try names.append(local, name.*);
@@ -454,5 +489,6 @@ fn binding(a: std.mem.Allocator, target: backend_mod.Target, prefix: []const u8,
     const w = try @import("runtime_target.zig").wordView(Backend.cpu(try target.checkpoint.get(try std.mem.concat(a, u8, &.{ stem, ".weight" }))));
     const s = Backend.cpu(try target.checkpoint.get(try std.mem.concat(a, u8, &.{ stem, ".scales" })));
     const b = Backend.cpu(try target.checkpoint.get(try std.mem.concat(a, u8, &.{ stem, ".biases" })));
+    if (target.shard) |sh| return ck.validate(w, s, b, format, sh.global.vocab, sh.global.hidden);
     return ck.validate(w, s, b, format, target.config.vocab, target.config.hidden);
 }

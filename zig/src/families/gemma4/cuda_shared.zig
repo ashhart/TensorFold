@@ -109,6 +109,7 @@ pub fn opening(comptime Lane: type, x: anytype, s: *Stream) !*Lane {
     errdefer if (!adopted) for (adopt.items) |id| x.pool.?.release(id);
     const pr = if (s.images.len == 0) x.prompts else null;
     const plan: core.kv_prompts.Plan = if (pr) |p| try p.begin(.of(prompt), s.history_len, s.shared_prefixes, s, &adopt) else .{};
+    if (pr != null) s.cache_why = plan.why;
     var l: Lane = .{ .slot = slot, .last = x.slot_bufs[2 * slot].ptr, .rule = x.slot_bufs[2 * slot + 1].ptr, .marks = plan.marks, .shared = pr != null };
     errdefer {
         x.m.caps[slot] = 0;

@@ -18,7 +18,7 @@ pub fn cacheable(p: Provenance) bool {
 /// What a source fills: prompt tokens [0, upto); the backend prefills [upto, prompt_len) and draws the first token.
 pub const Offer = struct { upto: u64, provenance: Provenance };
 
-/// Opt-in and experimental: off unless the server was started with the fabric, and outside the exactness contract.
+/// Opt-in: a serving source accepts only a manifest naming the consumer backend.
 pub const Policy = struct {
     enabled: bool = false,
     min_prefix: u64 = 1024,
@@ -64,7 +64,7 @@ pub const PrefillSource = struct {
     }
 };
 
-/// Asks a producer to prefill tokens under a handoff id (an in-band request kind once MCDMA's protocol has one).
+/// Asks a producer to prefill `tokens` under a handoff id: its prefix and one more token (all but it is exported).
 pub const Trigger = struct {
     ptr: *anyopaque,
     start_fn: *const fn (ptr: *anyopaque, handoff: [16]u8, tokens: []const u32) anyerror!void,
@@ -72,11 +72,13 @@ pub const Trigger = struct {
 
 /// The fabric's source: one handoff at a time per link, pulled with the decoder into the stream's caches.
 pub const Remote = struct {
+    backend: manifest.Backend,
     gpa: std.mem.Allocator,
     policy: Policy,
     client: *mailbox.Client,
     trigger: Trigger,
     model: []const u8,
+    protocol: u16 = 1, // 2 to take a producer's recurrent state (MKVH protocol 2); 1 refuses such an export
     busy: bool = false,
     next_id: u64 = 1,
     reason: decoder.Reason = .{},
@@ -100,12 +102,13 @@ pub const Remote = struct {
         if (getentropy(&id, 8) != 0) return error.NoEntropy;
         std.mem.writeInt(u64, id[8..16], r.next_id, .little);
         r.next_id += 1;
+        if (o.upto >= prompt.len) return error.PrefixTooLong; // a token past the prefix goes too
         const tokens = prompt[0..@intCast(o.upto)];
-        try r.trigger.start_fn(r.trigger.ptr, id, tokens);
+        try r.trigger.start_fn(r.trigger.ptr, id, prompt[0..@intCast(o.upto + 1)]);
         var arena: std.heap.ArenaAllocator = .init(r.gpa);
         defer arena.deinit();
         const pass: decoder.Sink = .{ .ptr = sink.ptr, .put_fn = sink.put_fn };
-        const got = try decoder.pull(arena.allocator(), r.client, id, .{ .model = r.model, .tokens = tokens }, pass, &r.reason);
+        const got = try decoder.pull(arena.allocator(), r.client, id, .{ .backend = r.backend, .model = r.model, .tokens = tokens, .protocol = r.protocol }, pass, &r.reason);
         if (got.manifest.first_token != 0) return error.PartialPrefix;
         sink.commit_fn(sink.ptr, o.upto, .remote);
     }

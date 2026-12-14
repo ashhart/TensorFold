@@ -7,6 +7,7 @@ const q = tf.qwen27;
 const lanes = tf.lanes;
 const rows = api.prompt_cache.rows;
 const disk_identity = @import("disk_identity.zig");
+const probe_hash = @import("probe_hash.zig");
 const Host = @import("qwen27_served.zig").Host;
 const State = q.snapshot.State;
 const Allocator = std.mem.Allocator;
@@ -84,6 +85,8 @@ pub fn identity(h: *Host, io: std.Io, a: Allocator, dir: []const u8, drafter: ?[
     try @import("sys").file_identity.current(&w, a, io);
     try disk_identity.checkpoint(&w, a, io, dir);
     if (drafter) |d| try disk_identity.checkpoint(&w, a, io, d);
+    // one EXLR8 folder serves each stored width; its weights live under dense/, outside the checkpoint hash
+    if (h.model.exlr8_variant_tag != 0) w.update(std.mem.asBytes(&h.model.exlr8_variant_tag));
     const p = try probe(h, io);
     const words = [_]u64{ q.disk.sourceHash(), @intFromBool(h.model.device.tensorUnits()), @intFromBool(h.model.ane != null), @intFromBool(h.draft != null), p.hash };
     // a state written with the MTP head holds its keys and values too, so it is read only with the head
@@ -125,24 +128,22 @@ fn probe(h: *Host, io: std.Io) !struct { hash: u64, rate: f64 } {
     be.release(&s);
     const st = hook.saved orelse return hook.failed orelse error.ProbeUnmarked;
     defer q.snapshot.drop(h.gpa, st);
-    const bytes = try h.gpa.alloc(u8, st.bytes + 8);
-    defer h.gpa.free(bytes);
-    try gather(h, st, &.{ .{ .off = 0, .len = 8 }, .{ .off = 8, .len = st.bytes } }, bytes);
+    const digest = try probe_hash.hash(h.gpa, 0x7127, &image, h, st, &.{ 8, st.bytes }, null);
     const rate = @as(f64, @floatFromInt(toks.len)) / (@as(f64, @floatFromInt(@max(ns, 1))) / 1e9);
-    return .{ .hash = std.hash.Wyhash.hash(0x7127, bytes), .rate = rate };
+    return .{ .hash = digest, .rate = rate };
 }
 
 /// The store for --learn-conversations under `root`, attached to the cache; the probe seeds its prompt rate.
 pub fn attach(h: *Host, io: std.Io, a: Allocator, o: Learn, steering: ?*const api.glp.Glp) !void {
     const store = &(h.cache orelse return std.log.warn("Qwen3.8-27B: --learn-conversations needs the prompt cache, which --prompt-cache-gib 0 turned off", .{}));
     const id = try identity(h, io, a, o.dir, o.drafter, steering);
-    const r = try rows.attach(h.gpa, store, .{ .root = o.root, .identity = id.id, .cap = o.cap, .floor = o.floor, .daily = o.daily, .lookahead = store.rules.lookahead, .planned = store.rules.planned, .spill = o.spill, .slots = o.slots, .longest = h.host.info_.context_window });
+    const r = try rows.attach(h.gpa, store, @import("metal_spill.zig").rowOptions(o, id.id, store.rules, h.host.info_.context_window));
     r.prefill_rate = id.rate;
     std.log.info("Qwen3.8-27B: conversation states on disk in {s} ({d} states, {d} MiB of {d} MiB)", .{ r.dir, r.states.items.len, r.held() >> 20, o.cap >> 20 });
 }
 
 /// --learn-conversations' settings, as the server read them (--spill-gib's too, and --checkpoint-slots beside them).
-pub const Learn = struct { root: []const u8, dir: []const u8, drafter: ?[]const u8, cap: u64, floor: u64, daily: u64, spill: rows.Spill = .off, slots: ?usize = null };
+pub const Learn = struct { root: []const u8, dir: []const u8, drafter: ?[]const u8, cap: u64, floor: u64, daily: u64, reclaim_others: bool = false, spill: rows.Spill = .off, slots: ?usize = null, max_age_s: u64 = 0 };
 
 /// Extend a probe identity with the ANE columns and the chunk height; another chunk height starts cold.
 pub fn withPolicy(legacy: u64, h: anytype) u64 {

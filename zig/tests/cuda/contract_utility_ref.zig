@@ -5,7 +5,11 @@ const c = core.contract.spec;
 const g = core.contract.gates;
 
 pub fn depth(s: c.Shape) usize {
-    return s.k - 1;
+    return if (s.k == 0) 1 else s.k - 1;
+}
+
+pub fn storedSlices(k: usize) usize {
+    return if (k == 0) 2 else k;
 }
 
 pub fn sumSpec(bf16: bool) c.Spec {
@@ -43,7 +47,7 @@ pub fn shiftSpec(padded: bool) c.Spec {
 
 /// Bounded fixture domains, not validation added to the production launchers.
 pub fn sumShape(s: c.Shape) bool {
-    return s.rows > 0 and s.rows <= 64 and s.n > 0 and s.n <= 16384 and s.k > 0 and s.k <= 8;
+    return s.rows > 0 and s.rows <= 64 and s.n > 0 and s.n <= 16384 and s.k <= 8;
 }
 
 pub fn shiftShape(s: c.Shape) bool {
@@ -51,6 +55,12 @@ pub fn shiftShape(s: c.Shape) bool {
 }
 
 pub fn sumFill(t: []f32, s: c.Shape, fill: g.Fill, seed: u64) void {
+    if (s.k == 0) {
+        sumFill(t, .{ .rows = s.rows, .n = s.n, .k = 2 }, fill, seed);
+        @memset(t[s.rows * s.n ..], 0.0);
+        t[0] = -0.0;
+        return;
+    }
     var prng = std.Random.DefaultPrng.init(seed);
     const rng = prng.random();
     const e = s.rows * s.n;
@@ -79,7 +89,7 @@ pub fn sumReference(t: []const f32, s: c.Shape, want: []f64, mag: []f64) void {
     for (want, mag, 0..) |*w, *m, i| {
         var total: f64 = 0;
         var absolute: f64 = 0;
-        for (0..s.k) |j| {
+        for (0..storedSlices(s.k)) |j| {
             const term: f64 = t[j * e + i];
             total += term;
             absolute += @abs(term);
@@ -92,14 +102,16 @@ pub fn sumReference(t: []const f32, s: c.Shape, want: []f64, mag: []f64) void {
 pub fn sumSimulate(t: []const f32, s: c.Shape, acc: c.Accum, order: g.Order, out: []f64) void {
     var terms: [8]f64 = undefined;
     for (out, 0..) |*v, i| {
-        for (terms[0..s.k], 0..) |*term, j| term.* = t[j * out.len + i];
-        v.* = core.contract.rows.sumIn(acc, order, terms[0..s.k]);
+        const k = storedSlices(s.k);
+        for (terms[0..k], 0..) |*term, j| term.* = t[j * out.len + i];
+        v.* = core.contract.rows.sumIn(acc, order, terms[0..k]);
     }
 }
 
 /// A separate serial f32 oracle checks the declared slice order and single final conversion.
 pub fn ordered(t: []const f32, e: usize, k: usize, i: usize) f32 {
     var value = t[i];
+    if (k == 0) return value + @as(f32, 0.0);
     for (1..k) |j| value += t[j * e + i];
     return value;
 }
@@ -216,8 +228,9 @@ test "history oracle covers partial replacement, exact replacement and overflow 
     }
 }
 
-test "fixture geometry refuses zero, oversized slice counts and unsafe local history lengths" {
-    try std.testing.expect(!sumShape(.{ .rows = 1, .n = 1, .k = 0 }));
+test "fixture geometry admits the sentinel and refuses oversized counts and unsafe history lengths" {
+    try std.testing.expect(sumShape(.{ .rows = 1, .n = 1, .k = 0 }));
+    try std.testing.expectEqual(@as(usize, 1), depth(.{ .rows = 1, .n = 1, .k = 0 }));
     try std.testing.expect(!sumShape(.{ .rows = 1, .n = 1, .k = 9 }));
     try std.testing.expect(!shiftShape(.{ .rows = 0, .n = 1, .k = 1 }));
     try std.testing.expect(!shiftShape(.{ .rows = 1, .n = 1, .k = 17 }));

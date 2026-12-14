@@ -19,19 +19,12 @@ pub const Settings = struct {
     wait_ns: u64 = 300 * std.time.ns_per_s,
 };
 
-fn get(name: [:0]const u8) ?[]const u8 {
-    const v = std.mem.trim(u8, std.mem.span(std.c.getenv(name) orelse return null), " \t");
-    return if (v.len == 0) null else v;
-}
-
 pub fn settings() !Settings {
     var s: Settings = .{};
-    const raw = get("TF_DSV41_ENGRAM_GATE") orelse return s;
-    s.on = !std.mem.eql(u8, raw, "0");
-    if (get("TF_DSV41_ENGRAM_GATE_ROWS")) |v| s.rows = std.fmt.parseInt(u32, v, 10) catch return error.BadEngramGate;
-    if (s.rows == 0) return error.BadEngramGate;
-    if (get("TF_DSV41_ENGRAM_GATE_TIMEOUT_S")) |v| s.timeout_ns = @intFromFloat(1e9 * (std.fmt.parseFloat(f64, v) catch return error.BadEngramGate));
-    if (get("TF_DSV41_ENGRAM_WAIT_S")) |v| s.wait_ns = @intFromFloat(1e9 * (std.fmt.parseFloat(f64, v) catch return error.BadEngramGate));
+    if (try @import("sys").environment.read(?bool, "TF_DSV41_ENGRAM_GATE", null)) |on| s.on = on else return s;
+    s.rows = try @import("sys").environment.read(u32, "TF_DSV41_ENGRAM_GATE_ROWS", s.rows);
+    s.timeout_ns = @intFromFloat(1e9 * try @import("sys").environment.read(f64, "TF_DSV41_ENGRAM_GATE_TIMEOUT_S", 30));
+    s.wait_ns = @intFromFloat(1e9 * try @import("sys").environment.read(f64, "TF_DSV41_ENGRAM_WAIT_S", 300));
     return s;
 }
 
@@ -344,7 +337,7 @@ pub const Gate = struct {
                 g.stats.failed += 1;
                 if (!quiet) log.warn("engram gate: round {d} failed ({t})", .{ j.seq, e });
             };
-            if (j.seq != 0 and j.failed != null) for (0..g.layers.len) |k| g.publish(j, k); // the GPU must not wait on it
+            if (j.seq != 0 and j.failed != null) for (0..g.layers.len) |k| g.publish(j, k);
             _ = std.c.pthread_mutex_lock(&g.mu);
             j.finished = true;
             const warm_job = j.seq == 0;
@@ -357,14 +350,23 @@ pub const Gate = struct {
     fn run(g: *Gate, j: *Job) !void {
         _ = std.c.pthread_mutex_lock(&g.lock);
         defer _ = std.c.pthread_mutex_unlock(&g.lock);
-        // every layer's reads in flight first (one batch), then rows layer by layer, published as each lands
         var at: [2]usize = .{ 0, 0 };
-        for (0..j.items()) |i| {
-            const it = j.item(i, &at);
-            g.host.prefetch(g.a, g.src, it.ids, it.tail, g.rank, g.world);
+        if (j.seq == 0) {
+            for (0..j.items()) |i| {
+                const it = j.item(i, &at);
+                g.host.prefetch(g.a, g.src, it.ids, it.tail, g.rank, g.world);
+            }
+            return;
         }
-        if (j.seq == 0) return;
+        // Issue and publish one Engram layer at a time so later layers never contend with layer 0's NVMe queue.
         for (g.layers, 0..) |L, k| {
+            if (j.items() > 1) {
+                at = .{ 0, 0 };
+                for (0..j.items()) |i| {
+                    const it = j.item(i, &at);
+                    g.host.prefetchLayer(g.a, g.src, it.ids, it.tail, L, g.rank, g.world);
+                }
+            }
             const out = g.stagingOf(j.seq, k);
             var row: usize = 0;
             at = .{ 0, 0 };
@@ -411,13 +413,26 @@ const testing = std.testing;
 /// A table whose row r holds (r * 31 + j) & 0xffff at column j; `fail`: every read fails.
 const FakeRows = struct {
     fail: bool = false,
+    ctl: ?[]const i64 = null,
+    later_before_first_pub: std.atomic.Value(u32) = .init(0),
     reads: std.atomic.Value(u32) = .init(0),
     fn source(x: *FakeRows) eh.Source {
         return .{ .ptr = x, .vtable = &.{ .issue = issue, .rows = rows } };
     }
-    fn issue(_: *anyopaque, _: usize, _: []const i64) anyerror!void {}
+    fn noteLayer(x: *FakeRows, li: usize) void {
+        if (li == 0) return;
+        const c = x.ctl orelse return;
+        const want = @atomicLoad(i64, &c[ctl_want], .acquire);
+        const pub0 = @atomicLoad(i64, &c[ctl_ready], .acquire);
+        if (want > 0 and pub0 < want) _ = x.later_before_first_pub.fetchAdd(1, .monotonic);
+    }
+    fn issue(p: *anyopaque, li: usize, _: []const i64) anyerror!void {
+        const x: *FakeRows = @ptrCast(@alignCast(p));
+        x.noteLayer(li);
+    }
     fn rows(p: *anyopaque, li: usize, idx: []const i64, dim: usize, out: []u16) anyerror!void {
         const x: *FakeRows = @ptrCast(@alignCast(p));
+        x.noteLayer(li);
         _ = x.reads.fetchAdd(1, .monotonic);
         if (x.fail) return error.EngramReadFailed;
         for (idx, 0..) |r, i| for (0..dim) |j| {
@@ -451,6 +466,7 @@ test "engram gate: the worker stages the old path's rows (row mode padding inclu
     const cols = h.headShard(0, 2)[1] * dim;
     const ctl = try a.alloc(i64, ctl_n);
     defer a.free(ctl);
+    fake.ctl = ctl;
     const staging = try a.alloc(u16, 2 * layers.len * s.rows * cols);
     defer a.free(staging);
     const g = try Gate.init(a, h, fake.source(), layers, 0, 2, dim, s, .{ .ctl = ctl, .staging = staging });
@@ -476,6 +492,7 @@ test "engram gate: the worker stages the old path's rows (row mode padding inclu
             try testing.expectEqualSlices(u16, want, got[0 .. 8 * cols]);
         }
     }
+    try testing.expectEqual(@as(u32, 0), fake.later_before_first_pub.load(.acquire));
     g.warm(&items); // reads only: nothing published
     fake.fail = true;
     try g.arm(&items, 8);

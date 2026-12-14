@@ -2,32 +2,43 @@
 const std = @import("std");
 const pc = @import("prompt_cache.zig");
 
+pub const Eligibility = struct {
+    ctx: *const anyopaque,
+    allows: *const fn (*const anyopaque, *const pc.Entry) bool,
+};
+
 pub fn victimBut(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32) ?usize {
     return victimIn(s, skip, prompt, born, false);
 }
 
 /// `victimBut`'s order over every state, or with `own_only` over the prompt's own conversation's states alone.
 pub fn victimIn(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32, own_only: bool) ?usize {
-    const native = mainIn(s, skip, prompt, born, own_only) orelse return null;
+    return victimEligible(s, skip, prompt, born, own_only, null);
+}
+
+/// Preserve policy order within the subset admitted by the caller, without changing the store or live references.
+pub fn victimEligible(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32, own_only: bool, eligibility: ?Eligibility) ?usize {
+    const native = mainIn(s, skip, prompt, born, own_only, eligibility) orelse return null;
     return if (s.eviction == .decayed_resume)
-        @import("prompt_cache_decay.zig").victim(s, skip, prompt, born, own_only, native)
+        @import("prompt_cache_decay.zig").victimEligible(s, skip, prompt, born, own_only, native, eligibility)
     else
         native;
 }
 
 pub fn victimMain(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32) ?usize {
-    return mainIn(s, skip, prompt, born, false);
+    return mainIn(s, skip, prompt, born, false, null);
 }
 
-fn mainIn(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32, own_only: bool) ?usize {
+fn mainIn(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32, own_only: bool, eligibility: ?Eligibility) ?usize {
     var best: ?usize = null;
     var rung: ?usize = null; // a superseded ladder checkpoint: after every other redundant copy, before any newest state
     var oldest: ?usize = null;
     var oldest_rewind = false;
     for (s.entries.items, 0..) |e, i| { // one prefix compare an entry: the superseded scan and the oldest scan share it
-        if (e.borrowers > 0 or e == skip) continue;
+        if (e.borrowers > 0 or e.spill_pins > 0 or e == skip) continue;
         if (s.reservation_guard) |g| if (g.protects(s, e)) continue;
         if (own_only and !own(e, skip, prompt)) continue;
+        if (eligibility) |filter| if (!filter.allows(filter.ctx, e)) continue;
         const on = e.tokens.len <= prompt.len and std.mem.eql(u32, prompt[0..e.tokens.len], e.tokens);
         const rewind = !e.expired and e.at == s.active_rewind_at and on; // the active rewind state goes last
         if (e.borrowers == 0 and e != skip and (oldest == null or (if (rewind != oldest_rewind) oldest_rewind else e.used < s.entries.items[oldest.?].used))) {
@@ -59,6 +70,11 @@ pub fn own(e: *const pc.Entry, skip: ?*pc.Entry, prompt: []const u32) bool {
     return std.mem.eql(u32, prompt[0..e.tokens.len], e.tokens);
 }
 
+fn extends(short: *const pc.Entry, long: *const pc.Entry) bool {
+    return long.tokens.len > short.tokens.len and std.mem.eql(u32, long.tokens[0..short.tokens.len], short.tokens) and
+        @import("cache_modes.zig").equal(short.decode_spans, long.decode_spans, short.at);
+}
+
 /// Only live continuations make a prefix a branch point or a superseded state.
 pub fn extended(s: *const pc.Store, e: *const pc.Entry) bool {
     if (s.links_lost) return extendedScan(s, e);
@@ -72,15 +88,13 @@ pub fn continuedLater(s: *const pc.Store, e: *const pc.Entry) bool {
         for (e.ext.items) |o| if (!o.expired and o.born > e.born) return true;
         return false;
     }
-    for (s.entries.items) |o| if (!o.expired and o.born > e.born and o.tokens.len > e.tokens.len and
-        std.mem.eql(u32, o.tokens[0..e.tokens.len], e.tokens)) return true;
+    for (s.entries.items) |o| if (!o.expired and o.born > e.born and extends(e, o)) return true;
     return false;
 }
 
 /// `extended` over every entry, for a store whose links an allocation failure left incomplete.
 pub fn extendedScan(s: *const pc.Store, e: *const pc.Entry) bool {
-    for (s.entries.items) |o| if (!o.expired and o != e and (o.born > e.born or (o.born == e.born and !e.rewind)) and o.tokens.len > e.tokens.len and
-        std.mem.eql(u32, o.tokens[0..e.tokens.len], e.tokens)) return true;
+    for (s.entries.items) |o| if (!o.expired and o != e and (o.born > e.born or (o.born == e.born and !e.rewind)) and extends(e, o)) return true;
     return false;
 }
 
@@ -89,7 +103,7 @@ pub fn link(s: *pc.Store, x: *pc.Entry) void {
     for (s.entries.items) |o| {
         if (o == x or o.tokens.len == x.tokens.len) continue;
         const short, const long = if (o.tokens.len < x.tokens.len) .{ o, x } else .{ x, o };
-        if (long.born < short.born or !std.mem.eql(u32, long.tokens[0..short.tokens.len], short.tokens)) continue;
+        if (long.born < short.born or !extends(short, long)) continue;
         short.ext.append(s.gpa, long) catch {
             s.links_lost = true;
         };

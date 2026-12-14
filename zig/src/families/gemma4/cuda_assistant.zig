@@ -2,7 +2,7 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const lanes = @import("lanes");
-const cfg = @import("cuda_config.zig");
+const cfg = @import("config_base.zig").WithWidths(@import("cuda_widths.zig"));
 const fwd = @import("cuda_forward.zig");
 const kern = @import("cuda_kernels.zig");
 const be = @import("cuda_backend.zig");
@@ -293,6 +293,7 @@ pub const Drafter = struct {
         const hid = geo.hidden;
         var host: [3 * max_items]i32 = undefined;
         for (items, 0..) |it, r| {
+            if (it.pending >= cfg.vocab) return error.InvalidGemmaToken; // embed reads the table at id unchecked
             host[r] = @intCast(it.pending);
             host[max_items + r] = @intCast(it.position);
             host[2 * max_items + r] = @intCast(it.slot);

@@ -50,17 +50,17 @@ const mm = "families/minimax_m3/";
 const glm = "families/glm/";
 
 test "CUDA load cache: Qwen dense backbone closes after all load reads" {
-    try scope(qwen ++ "cuda_engine.zig", "initStage", "ck");
+    try scope(qwen ++ "cuda_engine.zig", "initFull", "ck");
     try scope(qwen ++ "cuda_train_load.zig", "weights", "ck");
 }
 test "CUDA load cache: Qwen MoE backbone and its separate heads" {
-    try scope(qwen ++ "cuda_engine.zig", "initStage", "ck");
+    try scope(qwen ++ "cuda_engine.zig", "initFull", "ck");
     try scope(qwen ++ "cuda_mtp_weights.zig", "load", "ck");
     try scope(qwen ++ "cuda_mtp_bf16.zig", "load", "ck");
     try scope(qwen ++ "cuda_draft_weights.zig", "load", "ck");
 }
 test "CUDA load cache: Qwen EXL3 shares the backbone checkpoint owner" {
-    try scope(qwen ++ "cuda_engine.zig", "initStage", "ck");
+    try scope(qwen ++ "cuda_engine.zig", "initFull", "ck");
 }
 test "CUDA load cache: Gemma backbone, vision and both draft loaders" {
     try scope(gemma ++ "cuda_weights.zig", "loadConfig", "ck"); // load reads the config, then calls it
@@ -123,8 +123,15 @@ test "CUDA load cache: LFM2 decision model releases its direct-read fallback" {
 test "CUDA load cache: Qwen4 preserves CPU embedding and PLE lookups after complete placement" {
     const engine = @embedFile("src/families/qwen4/engine.zig");
     const placed = std.mem.indexOf(u8, engine, "e.model = try Model.init") orelse return error.NoModel;
-    const hook = std.mem.indexOf(u8, engine, "if (G.kind == .cuda) @import(\"load_cache.zig\").release(&e.reader.checkpoint, &e.model)") orelse return error.NoQwen4Drop;
-    try t.expect(placed < hook);
+    const release = "@import(\"load_cache.zig\").release(&e.reader.checkpoint, &e.model)";
+    const eager = std.mem.indexOf(u8, engine, "if (G.kind == .cuda and !use_exl3 and !use_safetensors_moe) " ++ release) orelse return error.NoQwen4Drop;
+    const upload = std.mem.indexOf(u8, engine, "try e.gpu.loadExl3(") orelse return error.NoExpertUpload;
+    const deferred = std.mem.indexOfPos(u8, engine, upload, release) orelse return error.NoExl3Drop;
+    const next_layout = std.mem.indexOfPos(u8, engine, upload, "} else if (e.c.experts > 0)") orelse return error.NoLayoutBoundary;
+    const sf_upload = std.mem.indexOfPos(u8, engine, next_layout, "try e.gpu.loadSafetensorsMoe(") orelse return error.NoSafetensorsMoeUpload;
+    const sf_deferred = std.mem.indexOfPos(u8, engine, sf_upload, "if (G.kind == .cuda) " ++ release) orelse return error.NoSafetensorsMoeDrop;
+    const sf_next = std.mem.indexOfPos(u8, engine, sf_upload, "} else if (use_bf16_moe)") orelse return error.NoSafetensorsMoeBoundary;
+    try t.expect(placed < eager and eager < upload and deferred < next_layout and sf_upload < sf_deferred and sf_deferred < sf_next);
 }
 test "CUDA load cache: every TP load scope defers file advice through all-rank readiness" {
     inline for (.{ "flashnext/cuda_lanes_load.zig", "glm/cuda_native.zig", "minimax_m3/cuda_native.zig", "nemotron/cuda_engine.zig", "nemotron/cuda_worker.zig", "deepseek_v41/cuda_model.zig" }) |path| {
@@ -147,7 +154,10 @@ test "CUDA load cache: every TP load scope defers file advice through all-rank r
     const identity = @embedFile("src/core/checkpoint_identity.zig");
     try t.expect(std.mem.indexOf(u8, identity, "@import(\"checkpoint_drop.zig\").range(f, at, n)") != null);
     const pack = @embedFile("src/families/deepseek_v41/pack.zig");
-    try t.expect(std.mem.indexOf(u8, pack, "checkpoint.cache.range(file, offset, len)") != null);
+    try t.expectEqual(@as(usize, 2), std.mem.count(u8, pack, "file.dropCache("));
+    const reader = @embedFile("src/families/deepseek_v41/pack_read.zig");
+    try t.expect(std.mem.indexOf(u8, reader, "core.checkpoint.cache.range(file, offset, len)") != null);
+    try t.expect(std.mem.indexOf(u8, reader, "fadvise") == null);
     const cache = @embedFile("src/core/checkpoint_cache.zig");
     try t.expect(std.mem.indexOf(u8, cache, "@import(\"checkpoint_drop.zig\").drop(file)") != null);
 }

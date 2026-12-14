@@ -481,19 +481,19 @@ test "Inkling 2 reply: a special token between a character's byte tokens leaves 
     }
 }
 
-/// The release fixture tokenizer's id for a control spelling: KS50's fixtures name the full tokenizer's 2000xx ids.
+/// The release fixture tokenizer's control id; the regression fixtures name the full tokenizer's 2000xx ids.
 pub fn control(a: std.mem.Allocator, spelling: []const u8) !u32 {
     const ids = try encodeReply(a, spelling);
     try t.expectEqual(@as(usize, 1), ids.len);
     return ids[0];
 }
 
-/// A KS50 fixture: its control spellings as the fixture tokenizer's ids, its byte and word ids exactly.
+/// A reply fixture: its control spellings as the fixture tokenizer's ids, its byte and word ids exactly.
 pub fn fixture(a: std.mem.Allocator, opener: []const u8, ids: []const u32) ![]const u32 {
     return std.mem.concat(a, u32, &.{ &.{ try control(a, "<|message_model|>"), try control(a, opener) }, ids });
 }
 
-test "Inkling 2 reply: KS50 1, a bare grammar reply cut by the token cap returns its call cut, no markup" {
+test "Inkling 2 reply: a bare grammar reply cut by the token cap returns its call cut, no markup" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -504,7 +504,7 @@ test "Inkling 2 reply: KS50 1, a bare grammar reply cut by the token cap returns
     try t.expectEqualStrings("length", got.finish);
 }
 
-test "Inkling 2 reply: KS50 2, a stop spelled across a removed special shows nothing of it, streamed one token a time" {
+test "Inkling 2 reply: a stop spelled across a removed special shows nothing of it, streamed one token a time" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -514,7 +514,7 @@ test "Inkling 2 reply: KS50 2, a stop spelled across a removed special shows not
     try t.expectEqualStrings("stop", got.finish);
 }
 
-test "Inkling 2 reply: KS50 3, a stop after an invalid byte is placed in the exact bytes, not the lossy text" {
+test "Inkling 2 reply: a stop after an invalid byte is placed in the exact bytes, not the lossy text" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -522,7 +522,7 @@ test "Inkling 2 reply: KS50 3, a stop after an invalid byte is placed in the exa
     try t.expectEqualStrings("\u{fffd}", got.content);
 }
 
-test "Inkling 2 reply: KS50 4, an unfinished character at the cap reads as one replacement" {
+test "Inkling 2 reply: an unfinished character at the cap reads as one replacement" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -531,7 +531,7 @@ test "Inkling 2 reply: KS50 4, an unfinished character at the cap reads as one r
     try t.expectEqualStrings("length", got.finish);
 }
 
-test "Inkling 2 reply: KS50 5, a stop inside thinking cuts what is shown, never the usage" {
+test "Inkling 2 reply: a stop inside thinking cuts what is shown, never the usage" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -541,7 +541,7 @@ test "Inkling 2 reply: KS50 5, a stop inside thinking cuts what is shown, never 
     try t.expectEqual(@as(i64, 3), got.usage.reasoning);
 }
 
-test "Inkling 2 reply: KS50 6, a bare reply's unoffered envelope is reported as the shared route reports it" {
+test "Inkling 2 reply: a bare reply's unoffered envelope is reported as the shared route reports it" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -554,7 +554,7 @@ test "Inkling 2 reply: KS50 6, a bare reply's unoffered envelope is reported as 
     }
 }
 
-test "Inkling 2 reply: KS50 7, a stop of ten two-byte characters ends the reply at its last byte token" {
+test "Inkling 2 reply: a stop of ten two-byte characters ends the reply at its last byte token" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();

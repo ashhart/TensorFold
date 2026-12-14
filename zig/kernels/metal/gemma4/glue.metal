@@ -39,11 +39,17 @@ kernel void gemma_embed(const device uint* ids [[buffer(0)]], const device uchar
                         uint2 pos [[thread_position_in_grid]]) {
   const uint b = pos.x, r = pos.y;
   const size_t id = ids[r];
+#if EB == 16
+  const device bfloat* values = reinterpret_cast<const device bfloat*>(weight);
+  out[size_t(r) * D + 2 * b] = bfloat(float(values[id * D + 2 * b]) * scale);
+  out[size_t(r) * D + 2 * b + 1] = bfloat(float(values[id * D + 2 * b + 1]) * scale);
+#else
   const uint2 v = gemma_codes(weight, id, b);
   const size_t g = id * (D / 64) + (2 * b) / 64;
   const float s = float(scales[g]), z = float(biases[g]);
   out[size_t(r) * D + 2 * b] = bfloat(float(bfloat(s * float(v.x) + z)) * scale);
   out[size_t(r) * D + 2 * b + 1] = bfloat(float(bfloat(s * float(v.y) + z)) * scale);
+#endif
 }
 
 // MLX 0.32's rms_looped (rms_norm.metal, MIT) for bf16, stride-1 w and D wide, its two loops as one; row sums after.

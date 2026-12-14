@@ -168,8 +168,10 @@ class Conversations:
             doc = {**old, **fields, "updated": time.time() if content else old["updated"]}
             if content:
                 doc["rev"] = old.get("rev", 0) + 1
-            db.execute("update conversations set updated=?, title=?, doc=? where id=?",
-                       (doc["updated"], doc.get("title"), json.dumps(doc), cid))
+            changed = db.execute("update conversations set updated=?, title=?, doc=? where id=?",
+                                 (doc["updated"], doc.get("title"), json.dumps(doc), cid))
+            if not changed.rowcount:  # cleanup may have deleted the row after the read
+                raise KeyError(cid)
         return self._shown(doc)
 
     def get(self, cid: str) -> dict | None:

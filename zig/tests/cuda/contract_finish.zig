@@ -15,6 +15,7 @@ pub fn run(gpu: check.Gpu, opt: shard.Options, t: g.Tally, listed: usize, t0: i9
     if (shard.printsGradientPass(if (opt.shard == null) .serial else .shard, !full)) std.debug.print("{s}", .{@import("contract_back_suites.zig").passed});
     const t1 = check.now(gpu.io);
     if (full) try after.suites(gpu, .after, sh, &suites);
+    if (sh.owns(0)) try @import("contract_release_checks.zig").suite(gpu, opt.words);
     var records: shard.Coverage = .{};
     const lim = try live(gpu, opt.words, sh, &records);
     const t2 = check.now(gpu.io);

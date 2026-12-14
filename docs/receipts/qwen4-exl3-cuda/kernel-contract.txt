@@ -1,0 +1,38 @@
+PASS nonfinite cuda Qwen4 MoE mix_exl3 production: the stated rule holds: BF16 products, FP32 sum and sigmoid-gated BF16 residual follow IEEE arithmetic
+PASS repeat cuda Qwen4 MoE mix_exl3 production: five runs byte-identical (1032 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda Qwen4 MoE mix_exl3 production: 12 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums cuda Qwen4 MoE mix_exl3 production: exact sums at k 8, where fp16 sums would miss by 256x and bf16 by 256x
+FAIL nonfinite cuda Qwen4 MoE mix_exl3 bad_nan: gated expert output differs
+CONTROL cuda Qwen4 MoE mix_exl3 bad_nan: red at nonfinite, as planted
+FAIL repeat cuda Qwen4 MoE mix_exl3 bad_repeat: 4 of 4 repeats differ from the first run's bytes, first at byte 0
+CONTROL cuda Qwen4 MoE mix_exl3 bad_repeat: red at repeat, as planted
+FAIL shapes cuda Qwen4 MoE mix_exl3 bad_tail: at 4x129x8: gated expert output differs
+CONTROL cuda Qwen4 MoE mix_exl3 bad_tail: red at shapes, as planted
+FAIL sums cuda Qwen4 MoE mix_exl3 bad_sums: 256.0x over its exact-sum bound at k 8: not fp32 sums (fp16 would miss 256x, bf16 256x)
+CONTROL cuda Qwen4 MoE mix_exl3 bad_sums: red at sums, as planted
+PASS nonfinite cuda weight-only f16 g64 bf16 production: 28 non-finite and 7 finite outputs match the float64 classes
+PASS repeat cuda weight-only f16 g64 bf16 production: five runs byte-identical (42 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda weight-only f16 g64 bf16 production: 16 shapes within the float64 bound (worst 0.993 of the bound), 0 edges refused by the kernel
+PASS sums cuda weight-only f16 g64 bf16 production: exact sums at k 20480, where fp16 sums would miss by infx and bf16 by 256x
+FAIL nonfinite cuda weight-only f16 g64 bf16 nan: 11 of 35 outputs differ in class; first at 0: finite where float64 gives nan
+CONTROL cuda weight-only f16 g64 bf16 nan: red at nonfinite, as planted
+FAIL repeat cuda weight-only f16 g64 bf16 repeat: 4 of 4 repeats differ from the first run's bytes, first at byte 0
+CONTROL cuda weight-only f16 g64 bf16 repeat: red at repeat, as planted
+FAIL shapes cuda weight-only f16 g64 bf16 tail: at 3x7x128 output 0 is -1.281250e0 where float64 gives 7.435425e0: 299.74 of its bound
+CONTROL cuda weight-only f16 g64 bf16 tail: red at shapes, as planted
+FAIL sums cuda weight-only f16 g64 bf16 sums: 256.0x over its exact-sum bound at k 20480: not fp32 sums (fp16 would miss infx, bf16 256x)
+CONTROL cuda weight-only f16 g64 bf16 sums: red at sums, as planted
+PASS limits live sm_121 most shared bytes a block (opt-in): the driver says 101376, the table 101376
+PASS limits live sm_121 threads a block: the driver says 1024, the table 1024
+INFO limits live: images built by nvcc 13.0, checked against nvcc 13.0's records
+PASS limits live qwen4_projection tf_qwen4_projection: 128 threads launched, the driver allows 128; 40 registers, 0 + 0 shared bytes (recorded 40, 0)
+PASS limits live qwen4_projection tf_qwen4_projection_bad_nan: 128 threads launched, the driver allows 128; 40 registers, 0 + 0 shared bytes (recorded 40, 0)
+PASS limits live qwen4_projection tf_qwen4_projection_bad_repeat: 128 threads launched, the driver allows 128; 40 registers, 0 + 0 shared bytes (recorded 40, 0)
+PASS limits live qwen4_projection tf_qwen4_projection_bad_tail: 128 threads launched, the driver allows 128; 38 registers, 0 + 0 shared bytes (recorded 38, 0)
+PASS limits live qwen4_projection tf_qwen4_projection_bad_sums: 128 threads launched, the driver allows 128; 39 registers, 0 + 0 shared bytes (recorded 39, 0)
+PASS limits live qwen4_hc q4_mix_exl3: 128 threads launched, the driver allows 128; 30 registers, 0 + 0 shared bytes (recorded 30, 0)
+PASS limits live qwen4_hc q4_mix_exl3_bad_nan: 128 threads launched, the driver allows 128; 30 registers, 0 + 0 shared bytes (recorded 30, 0)
+PASS limits live qwen4_hc q4_mix_exl3_bad_repeat: 128 threads launched, the driver allows 128; 30 registers, 0 + 0 shared bytes (recorded 30, 0)
+PASS limits live qwen4_hc q4_mix_exl3_bad_tail: 128 threads launched, the driver allows 128; 30 registers, 0 + 0 shared bytes (recorded 30, 0)
+PASS limits live qwen4_hc q4_mix_exl3_bad_sums: 128 threads launched, the driver allows 128; 34 registers, 0 + 0 shared bytes (recorded 34, 0)
+(filtered) SUMMARY 2 kernels: 2 pass gates 1-4, 0 fail, 0 known findings; 8 controls: 8 red as planted, 0 missed; 0 limit problems; gates 96 ms, limits 1 ms

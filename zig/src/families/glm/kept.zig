@@ -206,7 +206,7 @@ fn copySnap(sl: *Slots, slot: *Slot, snap: *snapshot.Snap, into: bool) !void {
     const b = sl.e.begin();
     var view: st.State = undefined;
     try snapshot.copy(&x, b.enc, &slot.s, .{ .buf = snap.buf }, snap.at, into, pool_mod.prefixOf(sl, snap, &view));
-    try sl.e.finish(b.cb, b.enc);
+    try sl.e.finishBoundary(b.cb, b.enc, false, if (into) null else .restore);
 }
 
 /// A new stream's free slot: `reuse`'s home when free, else the least recently used one (leastRecent).

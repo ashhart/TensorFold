@@ -4,7 +4,7 @@ const mtl = @import("metal");
 const ks = @import("kernel_sources");
 const frags = @import("../../core/frags.zig");
 const ck = @import("../../core/checkpoint_metal.zig");
-const rope_freq = @import("../../core/rope_freq.zig");
+const rope_freq = @import("rope_freq");
 const image = @import("image.zig");
 
 pub const width = 1536;

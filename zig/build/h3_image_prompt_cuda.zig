@@ -31,7 +31,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
                     .{ .name = "h3_prompt_cuda", .module = prompt },
                     .{ .name = "tokenizer", .module = build_.createModule(.{ .root_source_file = build_.path("zig/src/core/tokenizer/tokenizer.zig"), .target = tgt, .optimize = opt, .link_libc = true }) },
                     .{ .name = "core", .module = core_mod },
-                    .{ .name = "moss_noise", .module = build_.createModule(.{ .root_source_file = build_.path("zig/src/families/moss_image/noise.zig"), .target = tgt, .optimize = opt }) },
+                    .{ .name = "moss_noise", .module = build_.createModule(.{ .root_source_file = build_.path("zig/src/families/moss_image/noise.zig"), .target = tgt, .optimize = opt, .imports = &.{.{ .name = "core", .module = core_mod }} }) },
                 },
             });
             return .{ .prompt = prompt, .tool = tool };

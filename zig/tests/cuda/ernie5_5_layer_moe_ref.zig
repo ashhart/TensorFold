@@ -1,9 +1,9 @@
 //! `ernie5_5-layer-moe`'s float64 side: the shapes, the weights on the host, and the feed-forward half at chosen rows.
 const std = @import("std");
 const core = @import("core");
-const synth = @import("ernie5_5_synth");
-const mhc_ = @import("ernie5_5_mhc_cuda");
-const moe_ = @import("ernie5_5_moe_cuda");
+const synth = @import("ernie5_5").synth;
+const mhc_ = @import("ernie5_5").mhc_cuda;
+const moe_ = @import("ernie5_5").moe_cuda;
 const l1 = @import("ernie5_5_layer_hca_ref.zig");
 const l2 = @import("ernie5_5_layer_dsa_ref.zig");
 

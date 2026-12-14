@@ -128,7 +128,9 @@ test "shape admission fixes Mini's hidden and routed dimensions" {
     try t.expect(!p.valid(.router, .{ .rows = 1, .n = 8, .k = 128 }));
     try t.expect(!p.valid(.conv_dynamic, .{ .rows = 1, .n = 2304, .k = 4 }));
     try t.expect(p.valid(.kv_conv_static, .{ .rows = 256, .n = p.hidden, .k = 4 }));
-    try t.expect(!p.valid(.kv_conv_static, .{ .rows = 257, .n = 1024, .k = 4 }));
+    try t.expect(p.valid(.kv_conv_static, .{ .rows = 257, .n = 1024, .k = 4 }));
+    try t.expect(p.valid(.kv_conv_static, .{ .rows = 1024, .n = 1024, .k = 4 }));
+    try t.expect(!p.valid(.kv_conv_static, .{ .rows = 1025, .n = 1024, .k = 4 }));
     try t.expect(p.valid(.kv_conv_dynamic, .{ .rows = 256, .n = 1024, .k = 4 }));
     try t.expect(!p.valid(.kv_conv_dynamic, .{ .rows = 1, .n = 2304, .k = 4 }));
     try t.expect(!p.valid(.swiglu, .{ .rows = 1, .n = p.intermediate + 1, .k = 2 }));
@@ -327,6 +329,15 @@ test "expert pick uses sorted IDs and combine accumulates those experts from FP3
     const weights = [_]f32{ 0, 0, 0, 0, 0, 0, 1, 0 };
     try near(90, p.combine(&picked, &weights, 1, 0));
     try near(2 * p.sigmoid(-3), p.sigmoid(-3) * 2);
+}
+
+test "paired router has one reserved symbol and an exact launch record" {
+    const record = records[records.len - 1];
+    try t.expectEqualStrings("metal inkling2 glue router chains2 tf_inkling2_router_chains2", record.name);
+    try t.expectEqual(@as(u32, 256), record.threads);
+    try t.expectEqual(record.threads, record.reserved);
+    try t.expectEqual(@as(u32, 1616), record.tg_memory);
+    try expectMaxThreads(256, "tf_inkling2_router_chains2");
 }
 
 test "glue ownership: the production teardown releases every pipeline exactly once" {

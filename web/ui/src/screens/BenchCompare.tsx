@@ -11,6 +11,7 @@ const when = (t: number) => new Date(t * 1000).toLocaleString(undefined, { dateS
 // for each figure: how it reads, and whether a higher value is the better one
 const ROWS: { key: keyof CompareOverall; label: string; fmt: (x: number | null) => string; higher: boolean }[] = [
   { key: 'tps', label: 'Writing, tok/s', fmt: tps, higher: true },
+  { key: 'tps_paired', label: 'Writing on paired prompts', fmt: tps, higher: true },
   { key: 'tps_no_drafts', label: 'Without drafts', fmt: tps, higher: true },
   { key: 'ttft', label: 'First token', fmt: secs, higher: false },
   { key: 'j_per_token', label: 'Energy per token', fmt: joules, higher: false },
@@ -80,7 +81,8 @@ export default function Compare({ a, b, onClose }: { a: string; b: string; onClo
       {!prefill && <div className="tablewrap"><table className="tbl">
         <thead><tr><th /><th>A</th><th>B</th><th>B against A</th></tr></thead>
         <tbody>{ROWS.filter((r) => v.overall.a[r.key] != null || v.overall.b[r.key] != null).map((r) => {
-          const x = v.overall.a[r.key], y = v.overall.b[r.key]
+          const x = v.overall.a[r.key] ?? null, y = v.overall.b[r.key] ?? null
+          if (r.key === 'tps_paired' && x === v.overall.a.tps && y === v.overall.b.tps) return null
           return <tr key={r.key}><td>{r.label}</td><td>{r.fmt(x)}</td><td>{r.fmt(y)}</td><td><Delta change={x && y ? y / x - 1 : null} higher={r.higher} noise={v.speed.within_noise && (r.key === 'tps' || r.key === 'tps_no_drafts')} /></td></tr>
         })}
           {v.overall.a.checked ? <tr><td>Identical without drafts</td><td>{v.overall.a.exact}/{v.overall.a.checked}</td><td>{v.overall.b.exact}/{v.overall.b.checked}</td><td /></tr> : null}

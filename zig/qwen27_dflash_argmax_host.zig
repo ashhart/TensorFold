@@ -2,7 +2,7 @@
 const std = @import("std");
 const core = @import("core");
 const metal = @import("metal");
-const Matcher = @import("src/families/qwen27/dflash/round_gpu.zig").Matcher;
+const Matcher = @import("src/families/dflash/round_gpu.zig").Matcher;
 
 test "DFlash2 matcher: its drafted tree keeps main's chunked argmax dispatch" {
     const contract = core.tree_round;

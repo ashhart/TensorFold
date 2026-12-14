@@ -13,6 +13,7 @@ const getJsonU32 = @import("server_request.zig").getJsonU32;
 const getJsonUsize = @import("server_request.zig").getJsonUsize;
 const model_mod = @import("model.zig");
 const net = @import("server_net.zig").net;
+const qwen4 = @import("server_qwen4.zig");
 const os = @import("os.zig");
 const runInkling2GenerateEx = @import("server_inkling.zig").runInkling2GenerateEx;
 const samp_mod = @import("sampler.zig");
@@ -33,6 +34,17 @@ pub const Methods = struct {
             return;
         }
         const obj = parsed.value.object;
+        const ultra = if (self.backend == .qwen4) self.backend.qwen4 else null;
+        if (ultra) |backend| {
+            if (qwen4.check(obj, self.model_name, is_chat)) |refusal| {
+                sendError(sock, refusal.status, if (refusal.status == 404) "model_not_found" else "invalid_request_error", refusal.message);
+                return;
+            }
+            if (!backend.available(backend.ctx)) {
+                sendError(sock, 503, "engine_unavailable", "Qwen4 Ultra inference is unavailable");
+                return;
+            }
+        }
 
         const max_tokens: usize = getJsonUsize(obj, "max_tokens", getJsonUsize(obj, "max_completion_tokens", 8192));
         const stream = getJsonBool(obj, "stream", false);
@@ -76,7 +88,29 @@ pub const Methods = struct {
         var shared_prefix_end: usize = 0;
         var tok_ms: f64 = 0.0;
 
-        if (is_chat) {
+        if (ultra) |backend| {
+            const prompt: qwen4.Prompt = if (is_chat)
+                .{ .chat = .{ .messages = obj.get("messages").?, .thinking = enable_thinking } }
+            else blk: {
+                const value = obj.get("prompt") orelse .null;
+                if (value != .string) {
+                    sendError(sock, 400, "invalid_request_error", "prompt must be a string");
+                    return;
+                }
+                break :blk .{ .completion = value.string };
+            };
+            plain_prompt_ids = backend.encode(backend.ctx, self.a, prompt) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                error.MissingChatTemplate => {
+                    sendError(sock, 400, "invalid_request_error", "Qwen4 Ultra chat requires a chat template");
+                    return;
+                },
+                else => {
+                    sendError(sock, 400, "invalid_request_error", "unable to encode the Qwen4 Ultra text request");
+                    return;
+                },
+            };
+        } else if (is_chat) {
             const msgs_val = obj.get("messages") orelse {
                 sendError(sock, 400, "invalid_request_error", "missing messages");
                 return;
@@ -226,6 +260,12 @@ pub const Methods = struct {
         }
         const avail_tokens: usize = @as(usize, max_ctx) - prompt_ids.len;
         const max_tokens_clamped: u32 = @intCast(@min(max_tokens, avail_tokens));
+        if (self.ctx) |ctx| ctx.requested_context = @intCast(prompt_ids.len);
+        if (self.backend == .inkling2) {
+            const ink2 = self.backend.inkling2;
+            if (ink2.global_pages == null and prompt_ids.len > ink2.global_ring)
+                try ink2.prepareGlobalKvCapacity(@intCast(prompt_ids.len));
+        }
 
         const EmitCtx = @import("server_emit.zig").Emitter.Context();
 
@@ -242,6 +282,7 @@ pub const Methods = struct {
         defer emit_ctx.deinit();
 
         if (stream) {
+            self.stream_started = true;
             _ = net.sendAll(sock, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
         }
 
@@ -249,14 +290,17 @@ pub const Methods = struct {
             sampling.frequency_penalty != 0.0 or sampling.presence_penalty != 0.0;
         const is_greedy = (sampling.temperature <= 1e-6) and !has_penalties;
 
+        var think = @import("think_budget.zig").ofRequest(self.a, obj, self.tok, self.backend == .inkling2, self.backend == .inkling2 and self.backend.inkling2.hasDSpark());
         const gen_opts = model_mod.GenOptions{
             .max_tokens = max_tokens_clamped,
             .sampling = sampling,
             .stop_on_eos = true,
+            .think = if (think) |*b| b else null,
         };
 
         var stats: model_mod.GenStats = .{};
         switch (self.backend) {
+            .qwen4 => |backend| stats = try backend.generate(backend.ctx, prompt_ids, max_tokens_clamped, EmitCtx.onTok, &emit_ctx),
             .standard => |m| {
                 if (vis_embs_all.items.len > 0) {
                     try m.reset();
@@ -291,6 +335,22 @@ pub const Methods = struct {
                 }
             },
             .inkling2 => |ink2| {
+                var prev_tokens = &self.ink2_prev_tokens;
+                if (self.slots != null) {
+                    const session_id: ?[]const u8 = blk: {
+                        if (obj.get("session_id")) |v| {
+                            if (v == .string) break :blk v.string;
+                        }
+                        break :blk null;
+                    };
+                    prev_tokens = self.activateSlot(prompt_ids, session_id) catch |err| switch (err) {
+                        error.SlotsExhausted => {
+                            sendError(sock, 503, "engine_unavailable", "all context slots are bound to other sessions");
+                            return;
+                        },
+                        else => return err,
+                    };
+                }
                 const prefixes: Inkling2SystemPrefixes = .{
                     .shared = shared_prefix_end,
                     .full = findInkling2SystemPrefixEnd(self.tok, prompt_ids),
@@ -302,7 +362,7 @@ pub const Methods = struct {
                     gen_opts,
                     self.draft_depth,
                     self.enable_prefix_cache,
-                    &self.ink2_prev_tokens,
+                    prev_tokens,
                     &self.ink2_snaps,
                     prefixes,
                     EmitCtx.onTok,

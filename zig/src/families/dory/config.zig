@@ -10,8 +10,8 @@ pub const max_width = 8192; // the rows kernels' widest row: 4 sixteen-byte load
 /// A sublayer: attention over a sliding window, attention over every key before, or a SwiGLU MLP.
 pub const Kind = enum { sliding, full, mlp };
 
-/// How the projections are stored: NVFP4 W4A16 at group 16, compressed-tensors MXFP8 at group 32, or plain bf16.
-pub const Quant = enum { nvfp4, mxfp8, bf16 };
+/// How the projections are stored: NVFP4 W4A16 at group 16, compressed-tensors MXFP8 at group 32, EXL3, or plain bf16.
+pub const Quant = enum { nvfp4, mxfp8, bf16, exl3 };
 
 /// Why a check refused the checkpoint, kept for the caller's log line (tests read it instead).
 pub const Why = struct {
@@ -221,7 +221,8 @@ fn quantOf(o: std.json.ObjectMap, why: *Why) !Quant {
     if (modelopt and w4a16) return nvfp4Groups(q.object, why);
     const mxfp8 = method != null and method.? == .string and std.mem.eql(u8, method.?.string, "compressed-tensors");
     if (mxfp8) return mxfp8Groups(q.object, why);
-    why.set("Dory on CUDA reads ModelOpt's W4A16_NVFP4, compressed-tensors' mxfp8-quantized or plain bf16; this one is quantized otherwise", .{});
+    if (method != null and method.? == .string and std.mem.eql(u8, method.?.string, "exl3")) return @import("config_exl3.zig").parseExl3(q.object, why);
+    why.set("Dory reads ModelOpt's W4A16_NVFP4, compressed-tensors' mxfp8-quantized, EXL3 or plain bf16; this one is quantized otherwise", .{});
     return error.UnsupportedQuantization;
 }
 

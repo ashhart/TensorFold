@@ -11,6 +11,7 @@ pub const engine = @import("engine.zig");
 pub const residency = @import("residency.zig");
 pub const ep = @import("ep.zig");
 pub const slots = @import("slots.zig");
+pub const slot_masks = @import("slot_masks.zig");
 pub const snapshot = @import("snapshot.zig");
 pub const pool = @import("pool.zig");
 pub const pool_size = @import("pool_size.zig");

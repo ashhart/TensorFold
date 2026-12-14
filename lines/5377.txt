@@ -1,0 +1,1 @@
+- GLM CUDA: shared request-start snapshots retain their prefix pages and private tails through deferred restore and cache reclamation; request starts remain an explicit opt-in (#5377).

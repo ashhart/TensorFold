@@ -3,7 +3,6 @@
 import time
 
 import pytest
-from fastapi.testclient import TestClient
 
 from tensorfold_web import bench, power
 from tensorfold_web import settings as settings_mod
@@ -11,7 +10,6 @@ from tensorfold_web.catalog import Catalog
 from tensorfold_web.engine import Engine
 from tensorfold_web.mock_engine import State as MockState
 from tensorfold_web.mock_engine import serve as mock_serve
-from tensorfold_web.server import create_app
 
 
 @pytest.fixture
@@ -121,7 +119,8 @@ def test_a_quick_run_measures_and_checks_exactness(tmp_path, mock):
     assert all(r["m"]["runtime"]["acceptance_rate"] == 0.75 for r in on)   # read from `speculative`, beside the block
     assert all(r["same"] is True and r["compared_by"] == "token_sha" for r in got["results"] if not r["draft"])
     overall = got["summary"]["overall"]
-    assert overall["checked"] == 3 and overall["exact"] == 3 and overall["gain"] == pytest.approx(1 / 0.7 - 1)
+    assert overall["checked"] == 3 and overall["exact"] == 3 and overall["gain_pairs"] == 3
+    assert overall["tps_paired"] == overall["tps"] and overall["gain"] == pytest.approx(1 / 0.7 - 1)
     assert set(got["summary"]["suites"]) == {"prose_en", "code", "multilingual"}
     assert got["memory"]["samples"] >= 1 and got["memory"]["engine_peak_bytes"] > 0
     assert "hostname" not in got["machine"]
@@ -163,6 +162,10 @@ def test_a_run_left_going_by_a_stopped_studio_is_marked_interrupted(tmp_path):
 
 
 def test_bench_routes(tmp_path, monkeypatch, mock):
+    from fastapi.testclient import TestClient
+
+    from tensorfold_web.server import create_app
+
     monkeypatch.setattr(settings_mod, "config_dir", lambda: tmp_path)
     s = settings_mod.Settings(engine_url=mock, remote=True)
     cat = Catalog()
@@ -543,3 +546,47 @@ def test_a_pair_the_engine_could_not_confirm_is_not_a_checked_one():
             {"suite": "s", "prompt": "b", "draft": False, "m": m, "same": None, "compared_by": "unverified"}]
     block = bench.summarize(rows)["overall"]
     assert (block["checked"], block["exact"]) == (1, 1)         # not "1 of 2 replies differed"
+    assert block["gain_pairs"] == 0 and block["gain"] is None and block["tps_no_drafts"] is None
+
+
+def _row(suite: str, prompt: str, draft: bool, tps: object, rt: dict, **extra) -> dict:
+    return {"suite": suite, "prompt": prompt, "draft": draft, "error": extra.pop("error", None),
+            "m": {"tps": tps, "tokens": 10, "ttft": 0.1, "prefill_s": 0.05, "gap_p50": 0.01, "gap_p95": 0.02, "runtime": rt},
+            **extra}
+
+
+def test_speedup_suppresses_disjoint_and_cross_suite_successes():
+    on_rt, off_rt = {"drafts": True, "drafted": 10}, {"drafts": False, "drafted": 0}
+    rows = [_row("s1", "a", True, 120.0, on_rt), _row("s1", "a", False, None, {}, error="500"),
+            _row("s1", "b", True, None, {}, error="500"), _row("s1", "b", False, 40.0, off_rt),
+            _row("s2", "c", True, 120.0, on_rt), _row("s3", "c", False, 40.0, off_rt)]
+    ov = bench.summarize(rows)["overall"]
+    assert ov["gain"] is None
+    assert ov["tps"] == 120.0 and ov["gain_pairs"] == 0
+    assert ov["tps_paired"] is None and ov["tps_no_drafts"] is None and ov["gain"] is None
+
+
+def test_speedup_uses_matched_confirmed_pairs_only():
+    on_rt, off_rt = {"drafts": True, "drafted": 10}, {"drafts": False, "drafted": 0}
+    rows = [_row("s", "a", True, 100.0, on_rt), _row("s", "a", False, 50.0, off_rt, same=True, compared_by="token_sha"),
+            _row("s", "b", True, 200.0, on_rt), _row("s", "b", False, None, {}, error="500")]
+    s = bench.summarize(rows)
+    for b in (s["overall"], s["suites"]["s"]):
+        assert b["tps"] == 150.0 and b["tps_paired"] == 100.0 and b["tps_no_drafts"] == 50.0
+        assert b["gain_pairs"] == 1 and b["gain"] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("a_tps,b_tps,a_rt,b_rt,extra", [
+    (100.0, 50.0, {}, {}, {}),
+    (100.0, 50.0, {"drafts": True}, {"drafts": True}, {}),
+    (100.0, 50.0, {"drafts": False}, {"drafts": False}, {}),
+    (100.0, 50.0, {"drafts": True, "drafted": 0}, {"drafts": False, "drafted": 0}, {}),
+    (100.0, 50.0, {"drafts": True}, {"drafts": False}, {"same": None, "compared_by": "unverified"}),
+    (0.0, 50.0, {"drafts": True}, {"drafts": False}, {"same": True}),
+    (100.0, None, {"drafts": True}, {"drafts": False}, {"same": True}),
+    (float("nan"), 50.0, {"drafts": True}, {"drafts": False}, {"same": True}),
+])
+def test_speedup_requires_confirmed_modes_and_valid_rates(a_tps, b_tps, a_rt, b_rt, extra):
+    rows = [_row("s", "a", True, a_tps, a_rt), _row("s", "a", False, b_tps, b_rt, **extra)]
+    ov = bench.summarize(rows)["overall"]
+    assert ov["gain_pairs"] == 0 and ov["gain"] is None and ov["tps_paired"] is None and ov["tps_no_drafts"] is None

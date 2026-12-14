@@ -29,6 +29,7 @@ pub const SlotSet = struct {
     transactions: []@import("cuda_transaction.zig").Transaction,
     /// the slot whose views are bound (its state lives in f.slot meanwhile); null: the stacked bases
     active: ?u32 = null,
+    hash_slot: ?*u32 = null,
     roles: std.StringArrayHashMapUnmanaged(Stacked) = .empty,
     /// roles one buffer holds for one slot at a time, each slot's copy aside (`swap`); `owner`: whose bytes are in
     swapped: std.ArrayList(Swapped) = .empty,
@@ -46,7 +47,7 @@ pub const SlotSet = struct {
         @memset(states, .{});
         const transactions = try gpa.alloc(@import("cuda_transaction.zig").Transaction, n);
         @memset(transactions, .{});
-        ss.* = .{ .gpa = gpa, .f = f, .n = n, .states = states, .transactions = transactions };
+        ss.* = .{ .gpa = gpa, .f = f, .n = n, .states = states, .transactions = transactions, .hash_slot = if (f.layer_hash != null) &f.hash_slot else null };
         f.pf_switch = .{ .ctx = ss, .run = viewFn };
         f.pf_stash = .{ .ctx = ss, .run = stashFn };
         return ss;
@@ -124,6 +125,10 @@ pub const SlotSet = struct {
         if (ss.active == s) return;
         ss.store();
         ss.f.slot = ss.states[s];
+        if (ss.hash_slot) |slot| {
+            slot.* = s;
+            ss.f.ids = &.{};
+        }
         ss.f.transaction = ss.transactions[s];
         ss.transactions[s] = .{};
         ss.active = s;
@@ -136,6 +141,10 @@ pub const SlotSet = struct {
         if (ss.active == s) return;
         ss.store();
         ss.f.slot = ss.states[s];
+        if (ss.hash_slot) |slot| {
+            slot.* = s;
+            ss.f.ids = &.{};
+        }
         ss.f.transaction = ss.transactions[s];
         ss.transactions[s] = .{};
         ss.active = s;
@@ -159,6 +168,7 @@ pub const SlotSet = struct {
         ss.store();
         ss.active = null;
         ss.f.slot = .{};
+        if (ss.hash_slot != null) ss.f.ids = &.{};
         for (ss.roles.keys(), ss.roles.values()) |role, st| try ss.f.runner.external(role, st.base);
     }
 

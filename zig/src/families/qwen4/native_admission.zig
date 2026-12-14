@@ -2,15 +2,25 @@
 const std = @import("std");
 const cfg = @import("config.zig");
 const qsa = @import("cuda_attention.zig");
-pub const Backend = enum { metal, cuda };
+pub const Backend = enum { metal, cuda, vulkan };
 pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geometry {
+    if (c.quant.mode == .exl3 and backend != .cuda and backend != .metal) return p.reject("EXL3 backend");
     if (c.streams < 2 or c.streams > 8) return p.reject("hc_count");
     if (c.hidden == 0 or c.hidden % 256 != 0 or c.hidden > std.math.maxInt(i32) / (128 * c.streams)) return p.reject("hidden_size");
     if (c.key_dim != 128) return p.reject("linear_key_head_dim");
     if (c.value_dim != 128) return p.reject("linear_value_head_dim");
     if (c.conv != 4) return p.reject("linear_conv_kernel_dim");
+    if (c.experts != 0) try @import("moe_quant.zig").geometry(c);
     const g = try qsa.Geometry.of(c, p);
-    if (backend == .metal and g.top > 512) return p.reject("indexer_budget");
+    if (backend != .cuda and g.top > 512) return p.reject("indexer_budget");
+    if (backend == .vulkan) {
+        if (c.layers != 40 or c.hidden != 2048 or c.streams != 4 or c.lowrank != 256 or c.vocab != 248320 or c.experts != 256 or c.top_k != 8 or c.intermediate != 512)
+            return p.reject("Vulkan Qwen4 Ultra layer geometry");
+        if (g.heads != 16 or g.kv != 2 or g.index_heads != 4 or g.rotary != 64 or g.ratio != 4 or g.top != 512 or c.key_heads != 16 or c.value_heads != 32)
+            return p.reject("Vulkan Qwen4 Ultra attention geometry");
+        if (c.ple_count != 1 or !c.ple[1] or c.ple_dim != 2048 or c.ple_conv != 4 or c.ngram != 3 or c.ngram_parts != 128 or c.quant.mode != .bf16)
+            return p.reject("Vulkan Qwen4 Ultra lexical and BF16 storage geometry");
+    }
     if (g.top > std.math.maxInt(i32) / (2 * 1024)) return p.reject("indexer_budget");
     if (c.ple_count > 0) {
         const tail = std.math.mul(usize, c.ple_conv - 1, c.ngram) catch return p.reject("ple_conv_kernel_size");
@@ -18,8 +28,38 @@ pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geome
     }
     return g;
 }
-pub const Options = struct { capacity: usize, window: usize = 16, streams: usize = 1, budget: u64, config_digest: ?[32]u8 = null };
+/// The lane host steps 16 rows a stream; the engine and the draft charge size rings from it.
+pub const serving_window: usize = 16;
+pub const Options = struct {
+    variant: ?[]const u8 = null,
+    capacity: usize,
+    window: usize = serving_window,
+    prefill_window: usize = 0,
+    streams: usize = 1,
+    budget: u64,
+    config_digest: ?[32]u8 = null,
+    embedding_residency: @import("input_embedding.zig").Residency = .auto,
+    embedding: @import("input_embedding.zig").Bytes = .{},
+    pinned_budget: u64 = std.math.maxInt(u64),
+    shared_pool: bool = false,
+    mapped: ?@import("mapped_admission.zig").Request = null,
+    loops: ?u32 = null,
+    hc_cascade: ?[]const u8 = null,
+    hc_cascade_phase_gated: ?bool = null,
+    ane_columns: u32 = 0,
+};
+pub fn prefillWindow(o: Options) usize {
+    return if (o.prefill_window > 0) @min(o.prefill_window, o.capacity) else o.window;
+}
+pub fn verifyRows(o: Options) !usize {
+    return @min(@as(usize, 128), try std.math.mul(usize, o.window, o.streams));
+}
+pub fn maxBatchRows(o: Options) !usize {
+    return @max(prefillWindow(o), try verifyRows(o));
+}
 pub const Plan = struct {
+    /// fp16 program weights plus input/output planes for the opted-in ANE share.
+    ane: u64 = 0,
     rows: usize,
     scratch: usize,
     state: usize,
@@ -27,31 +67,24 @@ pub const Plan = struct {
     auxiliary: usize,
     weights: u64,
     device: u64,
+    embedding: @import("input_embedding.zig").Bytes = .{},
     pub fn make(c: *const cfg.Config, backend: Backend, weights: u64, o: Options, p: *cfg.Problem) !Plan {
+        return makeInternal(c, backend, weights, null, 0, o, p);
+    }
+    pub fn makeWithLayout(c: *const cfg.Config, backend: Backend, weights: u64, layout: @import("state_layout.zig").Layout, extra_scratch: usize, o: Options, p: *cfg.Problem) !Plan {
+        return makeInternal(c, backend, weights, layout, extra_scratch, o, p);
+    }
+    fn makeInternal(c: *const cfg.Config, backend: Backend, weights: u64, layout_opt: ?@import("state_layout.zig").Layout, extra_scratch: usize, o: Options, p: *cfg.Problem) !Plan {
         const g = try check(c, backend, p);
         if (o.capacity == 0 or o.capacity > c.context or o.capacity > std.math.maxInt(i32)) return p.reject("--context");
         if (o.window == 0 or o.window > 16) return p.reject("--window");
+        if (o.prefill_window > 8192) return p.reject("--window");
         if (o.streams == 0 or o.streams > 128) return p.reject("--parallel");
-        const rows = @min(@as(usize, 128), try std.math.mul(usize, o.window, o.streams));
-        // Temporary tensors are bounded for one layer; finishLayer reuses them only after its residual write.
-        var columns = try std.math.mul(usize, c.wide(), 64);
-        for ([_]usize{ c.intermediate, c.lowrank, c.ple_dim, c.valueWidth(), c.convWidth(), g.projectionWidth() }) |n| columns = try std.math.add(usize, columns, try std.math.mul(usize, n, 8));
-        columns = try std.math.add(usize, columns, c.vocab);
-        var scratch = try std.math.mul(usize, try std.math.mul(usize, rows, columns), 2);
-        if (c.ple_count > 0) {
-            const tail = try std.math.mul(usize, c.ple_conv - 1, c.ngram);
-            const count = try std.math.mul(usize, try std.math.mul(usize, @min(o.streams, rows), tail), c.wide());
-            scratch = try std.math.add(usize, scratch, try std.math.mul(usize, count, 2));
-        }
-        const call: qsa.Call = .{ .rows = @min(o.window, o.capacity), .start = 0, .capacity = o.capacity, .eps = c.eps };
-        if (backend == .metal) {
-            const z = try @import("metal_attention.zig").sizes(g, call);
-            for ([_]usize{ 6, 7, 10, 13, 14, 15, 16, 17 }) |i| scratch = try std.math.add(usize, scratch, try std.math.add(usize, z.bytes[i], 15));
-        } else {
-            const z = try qsa.sizes(g, call);
-            for ([_]usize{ 1, 7, 10, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 }) |i| scratch = try std.math.add(usize, scratch, try std.math.add(usize, z.bytes[i], 15));
-        }
-        const layout = try @import("state_layout.zig").Layout.of(c, o.capacity);
+        const rows = try maxBatchRows(o);
+        const call_rows = @min(@max(o.window, prefillWindow(o)), o.capacity);
+        const logit_rows = try verifyRows(o);
+        const scratch = try std.math.add(usize, extra_scratch, try scratchBytes(c, g, backend, .{ .rows = rows, .call_rows = call_rows, .logit_rows = logit_rows, .streams = o.streams, .capacity = o.capacity }));
+        const layout = layout_opt orelse try @import("state_layout.zig").Layout.of(c, o.capacity);
         const state = try layout.deviceBytes(o.window);
         const logits = try std.math.mul(usize, c.vocab, 2);
         const slots = try std.math.mul(u64, o.streams, try std.math.add(usize, state, logits));
@@ -59,11 +92,53 @@ pub const Plan = struct {
             if (kind == .indexed_attention) break true;
         } else false;
         const auxiliary: usize = if (indexed) try std.math.mul(usize, 3 + c.rotary / 2, 4) else 0;
-        const total = try std.math.add(u64, auxiliary, try std.math.add(u64, weights, try std.math.add(u64, scratch, slots)));
-        if (total > o.budget) return error.Qwen4PathDoesNotFit;
-        return .{ .rows = rows, .scratch = scratch, .state = state, .last_logits = logits, .auxiliary = auxiliary, .weights = weights, .device = total };
+        const ane: u64 = if (backend == .metal and o.ane_columns != 0) try @import("ane_share.zig").totalBytes(c, o.ane_columns, @import("ane_policy.zig").build_runtime_overhead) else 0;
+        const total = try std.math.add(u64, auxiliary, try std.math.add(u64, ane, try std.math.add(u64, weights, try std.math.add(u64, scratch, slots))));
+        const admitted = try std.math.add(u64, total, if (o.shared_pool) o.embedding.pinned else 0);
+        if (admitted > o.budget or o.embedding.pinned > o.pinned_budget) {
+            @import("input_embedding.zig").refusal(p, o.embedding, admitted, o.budget, o.pinned_budget);
+            return error.Qwen4PathDoesNotFit;
+        }
+        return .{ .ane = ane, .rows = rows, .scratch = scratch, .state = state, .last_logits = logits, .auxiliary = auxiliary, .weights = weights, .device = total, .embedding = o.embedding };
     }
 };
+
+/// Rows of one forward's temporaries, the rows of each attention call, rows given logits, and the streams it serves.
+pub const ScratchShape = struct { rows: usize, call_rows: usize, logit_rows: usize, streams: usize, capacity: usize };
+
+/// Scratch for one layer's temporaries over `s.rows` rows (finishLayer reuses them only after its residual write).
+pub fn scratchBytes(c: *const cfg.Config, g: qsa.Geometry, backend: Backend, s: ScratchShape) !usize {
+    var columns = try std.math.mul(usize, c.wide(), 64);
+    for ([_]usize{ c.intermediate, c.lowrank, c.ple_dim, c.valueWidth(), c.convWidth(), g.projectionWidth() }) |n| columns = try std.math.add(usize, columns, try std.math.mul(usize, n, 8));
+    var scratch = try std.math.mul(usize, try std.math.mul(usize, s.rows, columns), 2);
+    scratch = try std.math.add(usize, scratch, try std.math.mul(usize, try std.math.mul(usize, s.logit_rows, c.vocab), 2));
+    if (c.experts > 0) {
+        const slots = try std.math.mul(usize, s.rows, c.top_k);
+        const expert_width = try std.math.add(usize, c.hidden, c.intermediate);
+        // Each slot has an i32 ID, BF16 weight, BF16 SwiGLU intermediate and BF16 expert output.
+        const slot_bytes = try std.math.add(usize, 6, try std.math.mul(usize, expert_width, 2));
+        // Dense FFN storage covers the shared expert. Add router logits, shared gate and mixed output y.
+        const route_columns = try std.math.add(usize, c.experts + 1, c.hidden);
+        const route_bytes = try std.math.mul(usize, s.rows, try std.math.mul(usize, route_columns, 2));
+        scratch = try std.math.add(usize, scratch, try std.math.mul(usize, slots, slot_bytes));
+        scratch = try std.math.add(usize, scratch, try std.math.add(usize, route_bytes, 7 * 15));
+    }
+    if (c.ple_count > 0) {
+        const tail = try std.math.mul(usize, c.ple_conv - 1, c.ngram);
+        const count = try std.math.mul(usize, try std.math.mul(usize, @min(s.streams, s.rows), tail), c.wide());
+        scratch = try std.math.add(usize, scratch, try std.math.mul(usize, count, 2));
+    }
+    // Reserve the largest live-context workspace; an early short prompt must not undercharge later decode.
+    const call: qsa.Call = .{ .rows = s.call_rows, .start = s.capacity -| s.call_rows, .capacity = s.capacity, .eps = c.eps };
+    if (backend != .cuda) {
+        const z = try @import("metal_attention.zig").sizes(g, call);
+        for ([_]usize{ 6, 7, 10, 13, 14, 15, 16, 17 }) |i| scratch = try std.math.add(usize, scratch, try std.math.add(usize, z.bytes[i], 15));
+    } else {
+        const z = try qsa.sizes(g, call);
+        for ([_]usize{ 1, 7, 10, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 }) |i| scratch = try std.math.add(usize, scratch, try std.math.add(usize, z.bytes[i], 15));
+    }
+    return scratch;
+}
 
 test "Qwen4 native admission: named geometry refusals and the complete device path precede allocation" {
     const t = std.testing;
@@ -90,10 +165,57 @@ test "Qwen4 native admission: named geometry refusals and the complete device pa
     try t.expectError(error.Qwen4PathDoesNotFit, Plan.make(&c, .metal, 12345, short, &p));
     short.budget = plan.device;
     try t.expectEqual(plan, try Plan.make(&c, .metal, 12345, short, &p));
+    for ([_]Backend{ .metal, .cuda }) |backend| {
+        const dense = try Plan.make(&c, backend, 0, options, &p);
+        c.experts = 256;
+        c.top_k = 8;
+        const routed = try Plan.make(&c, backend, 0, options, &p);
+        const Mock = struct {
+            pub const Buffer = void;
+        };
+        var mock: Mock = .{};
+        const charged = routed.scratch - dense.scratch;
+        var arena: @import("arena.zig").Arena(Mock) = .{ .backend = &mock, .buffer = {}, .capacity = charged };
+        _ = try arena.take(routed.rows, c.experts, .bf16); // logits
+        _ = try arena.take(routed.rows, 1, .bf16); // shared gate
+        _ = try arena.take(routed.rows, c.hidden, .bf16); // mixed output y
+        _ = try arena.take(routed.rows, c.top_k, .i32); // picks
+        _ = try arena.take(routed.rows, c.top_k, .bf16); // weights
+        _ = try arena.take(routed.rows, c.top_k * c.hidden, .bf16); // expert output
+        _ = try arena.take(routed.rows, c.top_k * c.intermediate, .bf16); // expert activations
+        try t.expect(charged - arena.used <= 7 * 15);
+        try t.expectEqual(dense.auxiliary, routed.auxiliary);
+        c.top_k = 9;
+        try t.expectError(error.Qwen4RouterGeometry, Plan.make(&c, backend, 0, options, &p));
+        c.experts = 0;
+        c.top_k = 0;
+    }
     short.window = 17;
     try t.expectError(error.UnsupportedQwen4, Plan.make(&c, .metal, 0, short, &p));
     try t.expectEqualStrings("--window", p.name());
     c.lowrank = 1 << 20;
     const large = try Plan.make(&c, .metal, 0, options, &p);
     try t.expect(large.scratch > large.rows * c.lowrank * 8);
+}
+
+test "Qwen4 input residency: pinned budget and exact device/host breakdown are checked before allocation" {
+    const t = std.testing;
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(t.allocator, @embedFile("fixtures/native-dense.json"), &p);
+    defer c.deinit();
+    var o: Options = .{ .capacity = 32, .budget = std.math.maxInt(u64), .pinned_budget = 1023, .embedding = .{ .stored = 1024, .host_ram = 1024, .pinned = 1024 } };
+    try t.expectError(error.Qwen4PathDoesNotFit, Plan.make(&c, .cuda, 100, o, &p));
+    try t.expect(std.mem.indexOf(u8, p.fit_hint[0..p.fit_hint_len], "pinned 1024/1023B/") != null);
+    try t.expect(std.mem.indexOf(u8, p.fit_hint[0..p.fit_hint_len], "host-RAM payload 1024B/") != null);
+    o.pinned_budget = 1024;
+    const plan = try Plan.make(&c, .cuda, 100, o, &p);
+    try t.expectEqual(o.embedding, plan.embedding);
+    o.budget = plan.device - 1;
+    try t.expectError(error.Qwen4PathDoesNotFit, Plan.make(&c, .cuda, 100, o, &p));
+    o.shared_pool = true;
+    o.budget = plan.device + 1023;
+    try t.expectError(error.Qwen4PathDoesNotFit, Plan.make(&c, .cuda, 100, o, &p));
+    o.budget += 1;
+    _ = try Plan.make(&c, .cuda, 100, o, &p);
+    try t.expectEqual(@import("input_embedding.zig").Residency.auto, (Options{ .capacity = 32, .budget = 1 }).embedding_residency);
 }

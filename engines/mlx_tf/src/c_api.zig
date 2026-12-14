@@ -7,6 +7,7 @@ const model_mod = @import("model.zig");
 const tok_mod = @import("tokenizer.zig");
 const spec_mod = @import("speculate.zig");
 const draft_mod = @import("drafter.zig");
+const ergo_dspark_mod = @import("ergo_dspark.zig");
 const cross_mod = @import("cross_draft.zig");
 const samp_mod = @import("sampler.zig");
 const batch_mod = @import("batch.zig");
@@ -70,6 +71,8 @@ pub const MlxTfEngine = struct {
     model: Model,
     dflash: ?draft_mod.Drafter = null,
     dflash_dec: ?draft_mod.HybridDFlashDecoder = null,
+    ergo_dspark: ?ergo_dspark_mod.ErgoDspark = null,
+    ergo_dspark_dec: ?ergo_dspark_mod.ErgoDsparkDecoder = null,
     cross_model: ?Model = null,
     cross_dec: ?cross_mod.CrossModelDecoder = null,
     copy_dec: spec_mod.AdaptiveSpecDecoder,
@@ -166,8 +169,13 @@ pub export fn mlxtf_load_ex(
     errdefer eng.copy_dec.deinit();
 
     if (dflash_dir) |dd| {
-        eng.dflash = draft_mod.Drafter.init(a, &eng.ctx, &eng.model, dd) catch return null;
-        eng.dflash_dec = draft_mod.HybridDFlashDecoder.init(a, &eng.dflash.?, 15) catch return null;
+        if (eng.model.c.arch == .ergo) {
+            eng.ergo_dspark = ergo_dspark_mod.ErgoDspark.init(a, &eng.ctx, &eng.model, dd, .{}) catch return null;
+            eng.ergo_dspark_dec = ergo_dspark_mod.ErgoDsparkDecoder.init(a, &eng.ergo_dspark.?);
+        } else {
+            eng.dflash = draft_mod.Drafter.init(a, &eng.ctx, &eng.model, dd) catch return null;
+            eng.dflash_dec = draft_mod.HybridDFlashDecoder.init(a, &eng.dflash.?, 15) catch return null;
+        }
     } else if (cross_dir) |cd| {
         eng.cross_model = Model.init(a, &eng.ctx, cd, .{ .max_context = ctx_len }) catch return null;
         eng.cross_dec = cross_mod.CrossModelDecoder.init(a, &eng.model, &eng.cross_model.?, 5) catch return null;
@@ -184,6 +192,7 @@ pub export fn mlxtf_free(eng: ?*MlxTfEngine) callconv(.c) void {
     if (e.fork_engine) |*fe| fe.deinit();
     if (e.dflash_dec) |*dd| dd.deinit();
     if (e.dflash) |*d| d.deinit();
+    if (e.ergo_dspark) |*ed| ed.deinit();
     if (e.cross_dec) |*cd| cd.deinit();
     if (e.cross_model) |*cm| cm.deinit();
     e.copy_dec.deinit();

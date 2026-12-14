@@ -98,7 +98,7 @@ pub const Scores = struct {
         return if (self.v == .gqa) .{ .topk = 1, .phi = .identity, .reduce = .max, .key_heads = 4, .scale = 0.0625 } else .{ .topk = 1, .scale = 0.0625 };
     }
 
-    fn sh(self: *const Scores) !gpu.Scores {
+    pub fn sh(self: *const Scores) !gpu.Scores {
         return gpu.scoresFor(self.policy(), .{}, D, self.shape.k, self.shape.rows, self.shape.n, self.ks(), self.ld());
     }
 

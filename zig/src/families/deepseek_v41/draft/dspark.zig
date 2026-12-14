@@ -67,6 +67,14 @@ pub const Params = struct {
         return .{ .seed = s.seed & ((@as(u64, 1) << 63) - 1), .pos0 = p + 1, .top_k = s.top_k, .sampled = true, .temperature = s.temperature, .top_p = s.top_p, .min_p = s.min_p };
     }
 
+    /// Like `of`, scaling draft proposal temperature by `scale` (1.0 = unchanged, 0.0 = greedy draft).
+    pub fn ofScaled(smp: ?Sampling, p: u64, scale: f64) Params {
+        if (scale == 1.0) return of(smp, p);
+        const s = smp orelse return .{ .pos0 = p + 1 };
+        if (s.temperature <= 0.0 or scale <= 0.0) return .{ .pos0 = p + 1 };
+        return .{ .seed = s.seed & ((@as(u64, 1) << 63) - 1), .pos0 = p + 1, .top_k = s.top_k, .sampled = true, .temperature = s.temperature * scale, .top_p = s.top_p, .min_p = s.min_p };
+    }
+
     pub fn sampling(p: Params) ?Sampling {
         if (!p.sampled) return null;
         return .{ .seed = p.seed, .temperature = p.temperature, .top_k = p.top_k, .top_p = p.top_p, .min_p = p.min_p };
@@ -402,4 +410,57 @@ test "the context ring and the block's ids" {
     blockIds(s, 42, &ids);
     try std.testing.expectEqualSlices(u32, &.{ 42, 128799, 128799, 128799, 128799 }, &ids);
     try std.testing.expectEqual(@as(usize, 2), accept(&.{ 1, 5, 6, 9 }, &.{ 5, 6, 7, 8 }));
+}
+
+/// Read TF_DSV41_DRAFT_TEMP_SCALE (default 1.0 = unchanged, 0.0 = greedy draft).
+pub fn draftTempScale() !f64 {
+    return @import("sys").environment.read(f64, "TF_DSV41_DRAFT_TEMP_SCALE", 1.0);
+}
+
+/// Read TF_DSV41_DRAFT_TEMP_ADAPT (default false = static scale; true = EMA confidence ramp).
+pub fn draftTempAdapt() !bool {
+    return @import("sys").environment.read(bool, "TF_DSV41_DRAFT_TEMP_ADAPT", false);
+}
+
+/// Update running EMA of mean draft confidence for TF_DSV41_DRAFT_TEMP_ADAPT.
+pub fn updateConfEma(prev: ?f64, conf: []const f32) ?f64 {
+    if (conf.len == 0) return prev;
+    var sum: f64 = 0.0;
+    for (conf) |f| sum += f;
+    const mean = sum / @as(f64, @floatFromInt(conf.len));
+    return if (prev) |p| p * 0.70 + mean * 0.30 else mean;
+}
+
+/// Per-slot adaptive draft temperature scale gated by EMA draft confidence (0.64..0.78 -> base..1.0).
+pub fn adaptiveScale(base_scale: f64, adapt: bool, conf_ema: ?f64) f64 {
+    if (!adapt or base_scale == 1.0) return base_scale;
+    const c = conf_ema orelse return base_scale;
+    const lo: f64 = 0.64;
+    const hi: f64 = 0.78;
+    if (c <= lo) return base_scale;
+    if (c >= hi) return 1.0;
+    const w = (hi - c) / (hi - lo);
+    return 1.0 - w * (1.0 - base_scale);
+}
+
+test "adaptiveScale relaxes high-confidence streams toward 1.0 and preserves low-confidence base_scale" {
+    try std.testing.expectEqual(@as(f64, 0.7), adaptiveScale(0.7, false, 0.90));
+    try std.testing.expectEqual(@as(f64, 0.7), adaptiveScale(0.7, true, null));
+    try std.testing.expectEqual(@as(f64, 0.7), adaptiveScale(0.7, true, 0.50));
+    try std.testing.expectEqual(@as(f64, 0.7), adaptiveScale(0.7, true, 0.64));
+    // Round each subtraction, division and multiplication to binary64 in the helper's order.
+    try std.testing.expectEqual(@as(u64, 0x3feb333333333332), @as(u64, @bitCast(adaptiveScale(0.7, true, 0.71))));
+    try std.testing.expectEqual(@as(f64, 1.0), adaptiveScale(0.7, true, 0.78));
+    try std.testing.expectEqual(@as(f64, 1.0), adaptiveScale(0.7, true, 0.95));
+    try std.testing.expectEqual(@as(f64, 1.0), adaptiveScale(1.0, true, 0.40));
+}
+
+test "confidence EMA initializes, preserves empty input and follows the exact recurrence" {
+    try std.testing.expectEqual(@as(?f64, null), updateConfEma(null, &.{}));
+    const initial = updateConfEma(null, &.{ 0.25, 0.75 });
+    try std.testing.expectEqual(@as(?f64, 0.5), initial);
+    try std.testing.expectEqual(initial, updateConfEma(initial, &.{}));
+    const next = updateConfEma(initial, &.{ 0.5, 1.0 }).?;
+    // Binary64 products 0.5 * 0.70 and 0.75 * 0.30, then their binary64 sum.
+    try std.testing.expectEqual(@as(u64, 0x3fe2666666666666), @as(u64, @bitCast(next)));
 }

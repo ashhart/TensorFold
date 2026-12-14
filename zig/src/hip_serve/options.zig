@@ -12,6 +12,8 @@ pub const Options = struct {
     vision: ?api.VisionOpen = null,
     /// --drafter: a DFlash2 draft model's directory (null: none), loaded on a lone rank before the streams are sized.
     drafter: ?[]const u8 = null,
+    /// --fsr-route-trace: optional tensorfold-fsr-v1 route trace path (qwen3_5_moe, rank 0 alone).
+    fsr_trace: ?[]const u8 = null,
 };
 
 test "HIP native options: existing callers remain text-only and image limits retain explicit overrides" {

@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const sources = @import("inkling2_metal");
 pub const plan = @import("inkling2_glue_plan");
 const reset = @import("inkling2_glue_plan").reset_batch;
+pub const serial_env = "TF_INKLING2_METAL_SERIAL";
 
 pub const hidden: u32 = 2304;
 pub const experts: u32 = 128;
@@ -28,6 +29,7 @@ pub const Pipelines = struct {
     kv_conv_dynamic: mtl.Pipeline,
     conv_dynamic_segs: mtl.Pipeline,
     router: mtl.Pipeline,
+    router_chains2: mtl.Pipeline,
     route_scores: mtl.Pipeline,
     route_select: mtl.Pipeline,
     swiglu: mtl.Pipeline,
@@ -48,7 +50,7 @@ pub const Pipelines = struct {
     pub fn loadSource(device: mtl.Device, text: []const u8) !Pipelines {
         const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
         defer lib.deinit();
-        var pipes: [26]mtl.Pipeline = undefined;
+        var pipes: [27]mtl.Pipeline = undefined;
         var made: usize = 0;
         errdefer for (pipes[0..made]) |pipe| pipe.deinit();
         for ([_][]const u8{
@@ -78,7 +80,8 @@ pub const Pipelines = struct {
             "tf_inkling2_attn_partial_ar_norm",
             "tf_inkling2_mlp_partial_ar_norm",
             "tf_ink2_argmax",
-        }, [_]usize{ 256, 256, 256, 256, 256, 256, 32, 256, 32, 256, 256, 32, 32, 32, 32, 32, 32, 128, 128, 128, 256, 256, 256, 256, 256, 1024 }, &pipes) |name, req_threads, *pipe| {
+            "tf_inkling2_router_chains2",
+        }, [_]usize{ 256, 256, 256, 256, 256, 256, 32, 256, 32, 256, 256, 32, 32, 32, 32, 32, 32, 128, 128, 128, 256, 256, 256, 256, 256, 1024, 256 }, &pipes) |name, req_threads, *pipe| {
             pipe.* = try mtl.Pipeline.init(device, lib, name, false);
             made += 1;
             if (pipe.maxThreads() < req_threads) return error.GlueThreads;
@@ -115,6 +118,7 @@ pub const Pipelines = struct {
             .argmax = pipes[25],
             .dense4 = d4,
             .dense6 = d6,
+            .router_chains2 = pipes[26],
         };
     }
     fn loadSet(comptime N: usize, device: mtl.Device, lib: mtl.Library, names: [N][:0]const u8, req_threads: [N]usize) ![N]mtl.Pipeline {
@@ -169,7 +173,7 @@ pub fn ar(p: *const Pipelines, e: mtl.ComputeEncoder, blocks: Ref, partial: Ref,
 
 const BlockInvRmsArgs = extern struct { rows: u32, slot: u32 };
 pub fn blockInvRms(p: *const Pipelines, e: mtl.ComputeEncoder, blocks: Ref, inv_rms: Ref, rows: u32, slot: u32) void {
-    std.debug.assert(rows > 0 and rows <= 256 and slot < 4);
+    std.debug.assert(rows > 0 and rows <= 1024 and slot < 4);
     e.setPipeline(p.block_inv_rms);
     inline for (.{ blocks, inv_rms }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
     e.setValue(BlockInvRmsArgs{ .rows = rows, .slot = slot }, 2);
@@ -192,7 +196,7 @@ pub fn cachedArRows(p: anytype, e: anytype, blocks: Ref, partial: Ref, block_inv
 const AttnPartialArArgs = extern struct { rows: u32, sources: u32, boundary: u32 };
 /// Fuses attention_partial, optional block_inv_rms, and single-query MLP cached_ar across all rows.
 pub fn attnPartialAr(p: *const Pipelines, e: mtl.ComputeEncoder, p_: Ref, attn_conv: Ref, blocks: Ref, block_inv_rms: Ref, partial: Ref, query: Ref, out: Ref, rows: u32, sources_: u32, boundary: u32) void {
-    std.debug.assert(rows > 0 and rows <= 256 and sources_ > 0 and sources_ <= 5 and boundary <= 4);
+    std.debug.assert(rows > 0 and rows <= 1024 and sources_ > 0 and sources_ <= 5 and boundary <= 4);
     e.setPipeline(p.attn_partial_ar);
     inline for (.{ p_, attn_conv, blocks, block_inv_rms, partial, query, out }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
     e.setValue(AttnPartialArArgs{ .rows = rows, .sources = sources_, .boundary = boundary }, 7);
@@ -202,7 +206,7 @@ pub fn attnPartialAr(p: *const Pipelines, e: mtl.ComputeEncoder, p_: Ref, attn_c
 const MlpPartialArArgs = extern struct { rows: u32, sources: u32, queries: u32 };
 /// Fuses mlp_partial, BF16->FP32 widen, and next-visit attn_ar (or output_query AR) across all rows.
 pub fn mlpPartialAr(p: *const Pipelines, e: mtl.ComputeEncoder, partial_in: Ref, mlp_conv: Ref, blocks: Ref, block_inv_rms: Ref, queries: Ref, p_out: Ref, partial_out: Ref, ar_out: Ref, rows: u32, sources_: u32, queries_: u32) void {
-    std.debug.assert(rows > 0 and rows <= 256 and sources_ > 0 and sources_ <= 5 and queries_ > 0 and queries_ <= 3);
+    std.debug.assert(rows > 0 and rows <= 1024 and sources_ > 0 and sources_ <= 5 and queries_ > 0 and queries_ <= 3);
     e.setPipeline(p.mlp_partial_ar);
     inline for (.{ partial_in, mlp_conv, blocks, block_inv_rms, queries, p_out, partial_out, ar_out }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
     e.setValue(MlpPartialArArgs{ .rows = rows, .sources = sources_, .queries = queries_ }, 8);
@@ -211,7 +215,7 @@ pub fn mlpPartialAr(p: *const Pipelines, e: mtl.ComputeEncoder, partial_in: Ref,
 
 /// Exact BF16-input RMSNorm matching widen + sp_norm bit-for-bit across all rows.
 pub fn normBf16(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, norm_w: Ref, out: Ref, rows: u32) void {
-    std.debug.assert(rows > 0 and rows <= 256);
+    std.debug.assert(rows > 0 and rows <= 1024);
     e.setPipeline(p.norm_bf16);
     inline for (.{ x, norm_w, out }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
     e.setValue(EmbedArgs{ .rows = rows }, 3);
@@ -220,7 +224,7 @@ pub fn normBf16(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, norm_w: Ref,
 
 /// Fuses attention_partial, optional block_inv_rms, single-query MLP AR, and RMSNorm on ungated visits.
 pub fn attnPartialArNorm(p: *const Pipelines, e: mtl.ComputeEncoder, p_: Ref, attn_conv: Ref, blocks: Ref, block_inv_rms: Ref, partial: Ref, query: Ref, norm_w: Ref, out: Ref, rows: u32, sources_: u32, boundary: u32) void {
-    std.debug.assert(rows > 0 and rows <= 256 and sources_ > 0 and sources_ <= 5 and boundary <= 4);
+    std.debug.assert(rows > 0 and rows <= 1024 and sources_ > 0 and sources_ <= 5 and boundary <= 4);
     e.setPipeline(p.attn_partial_ar_norm);
     inline for (.{ p_, attn_conv, blocks, block_inv_rms, partial, query, norm_w, out }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
     e.setValue(AttnPartialArArgs{ .rows = rows, .sources = sources_, .boundary = boundary }, 8);
@@ -230,7 +234,7 @@ pub fn attnPartialArNorm(p: *const Pipelines, e: mtl.ComputeEncoder, p_: Ref, at
 const MlpPartialArNormArgs = extern struct { rows: u32, sources: u32 };
 /// Fuses mlp_partial, widen, single-query AR, and RMSNorm for ungated local next visits and final output.
 pub fn mlpPartialArNorm(p: *const Pipelines, e: mtl.ComputeEncoder, partial_in: Ref, mlp_conv: Ref, blocks: Ref, block_inv_rms: Ref, query: Ref, norm_w: Ref, p_out: Ref, partial_out: Ref, norm_out: Ref, rows: u32, sources_: u32) void {
-    std.debug.assert(rows > 0 and rows <= 256 and sources_ > 0 and sources_ <= 5);
+    std.debug.assert(rows > 0 and rows <= 1024 and sources_ > 0 and sources_ <= 5);
     e.setPipeline(p.mlp_partial_ar_norm);
     inline for (.{ partial_in, mlp_conv, blocks, block_inv_rms, query, norm_w, p_out, partial_out, norm_out }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
     e.setValue(MlpPartialArNormArgs{ .rows = rows, .sources = sources_ }, 9);
@@ -240,19 +244,25 @@ pub fn mlpPartialArNorm(p: *const Pipelines, e: mtl.ComputeEncoder, partial_in: 
 const ConvArgs = extern struct { rows: u32, channels: u32 };
 /// taps contains three old rows followed by `rows` current BF16 inputs.
 pub fn convStatic(p: *const Pipelines, e: mtl.ComputeEncoder, taps: Ref, weight: Ref, out: Ref, rows: u32, channels: u32) void {
+    convStaticDirect(p, e, taps, .{ .buf = taps.buf, .off = taps.off + 3 * channels * 2 }, weight, out, rows, channels);
+}
+pub fn convStaticDirect(p: *const Pipelines, e: mtl.ComputeEncoder, old: Ref, fresh: Ref, weight: Ref, out: Ref, rows: u32, channels: u32) void {
     std.debug.assert(rows > 0 and channels > 0);
     e.setPipeline(p.conv_static);
-    inline for (.{ taps, weight, out }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
-    e.setValue(ConvArgs{ .rows = rows, .channels = channels }, 3);
+    inline for (.{ old, fresh, weight, out }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
+    e.setValue(ConvArgs{ .rows = rows, .channels = channels }, 4);
     e.dispatchThreads(mtl.Size.of(channels, rows, 1), unit);
 }
 
 /// Dynamic static_w is [lag][channel], the opposite orientation to static convolution taps.
 pub fn convDynamic(p: *const Pipelines, e: mtl.ComputeEncoder, taps: Ref, input: Ref, static_w: Ref, projection: Ref, out: Ref, rows: u32, channels: u32) void {
+    convDynamicDirect(p, e, taps, .{ .buf = taps.buf, .off = taps.off + 3 * channels * 2 }, input, static_w, projection, out, rows, channels);
+}
+pub fn convDynamicDirect(p: *const Pipelines, e: mtl.ComputeEncoder, old: Ref, fresh: Ref, input: Ref, static_w: Ref, projection: Ref, out: Ref, rows: u32, channels: u32) void {
     std.debug.assert(rows > 0 and channels > 0 and channels <= 1024);
     e.setPipeline(p.conv_dynamic);
-    inline for (.{ taps, input, static_w, projection, out }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
-    e.setValue(ConvArgs{ .rows = rows, .channels = channels }, 5);
+    inline for (.{ old, fresh, input, static_w, projection, out }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
+    e.setValue(ConvArgs{ .rows = rows, .channels = channels }, 6);
     e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
 }
 
@@ -302,13 +312,18 @@ pub fn convDynamicKv(
 }
 
 const RouteArgs = extern struct { rows: u32 };
-/// Router IDs and weights are sorted by ascending expert index for the deterministic expert sum.
-pub fn router(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, weight: Ref, bias: Ref, ids: Ref, weights: Ref, rows: u32) void {
+/// Router sorts IDs by expert index; `serial` picks main's kernel, false two exact chains a thread.
+pub fn encodeRouter(comptime Encoder: type, p: *const Pipelines, e: Encoder, x: Ref, weight: Ref, bias: Ref, ids: Ref, weights: Ref, rows: u32, serial: bool) void {
     std.debug.assert(rows > 0);
-    e.setPipeline(p.router);
+    e.setPipeline(if (serial) p.router else p.router_chains2);
     inline for (.{ x, weight, bias, ids, weights }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
     e.setValue(RouteArgs{ .rows = rows }, 5);
     e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
+}
+
+/// Main's original serial router, used as the byte reference and by explicit device probes.
+pub fn router(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, weight: Ref, bias: Ref, ids: Ref, weights: Ref, rows: u32) void {
+    encodeRouter(mtl.ComputeEncoder, p, e, x, weight, bias, ids, weights, rows, true);
 }
 
 /// `router`'s bits in two launches, a thread an (expert, row) score then a thread a row; scores: [rows][128] F32.
@@ -318,6 +333,7 @@ pub fn routerSplit(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, weight: R
     inline for (.{ x, weight, scores }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
     e.setValue(RouteArgs{ .rows = rows }, 3);
     e.dispatchGroups(mtl.Size.of(experts / 32, rows, 1), unit);
+    e.barrier();
     e.setPipeline(p.route_select);
     inline for (.{ scores, bias, ids, weights }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
     e.setValue(RouteArgs{ .rows = rows }, 4);
@@ -337,7 +353,7 @@ const LogitArgs = extern struct { rows: u32, vocab: u32 };
 pub const LogitVariant = enum { r4, r8, r16, r32 };
 pub const LogitLaunch = struct { variant: LogitVariant, tile_r: u32, threads: u32 };
 pub fn logitLaunch(rows: u32) LogitLaunch {
-    std.debug.assert(rows > 0 and rows <= 256);
+    std.debug.assert(rows > 0 and rows <= 1024);
     if (rows <= 4) return .{ .variant = .r4, .tile_r = 4, .threads = 128 };
     if (rows <= 8) return .{ .variant = .r8, .tile_r = 8, .threads = 128 };
     if (rows <= 16) return .{ .variant = .r16, .tile_r = 16, .threads = 128 };
@@ -345,7 +361,7 @@ pub fn logitLaunch(rows: u32) LogitLaunch {
 }
 
 pub fn logits(p: *const Pipelines, e: mtl.ComputeEncoder, h: Ref, unembed: Ref, out: Ref, rows: u32, vocab: u32) void {
-    std.debug.assert(rows > 0 and rows <= 256 and vocab > 0 and vocab <= 200058);
+    std.debug.assert(rows > 0 and rows <= 1024 and vocab > 0 and vocab <= 200058);
     const launch = logitLaunch(rows);
     const pipe = switch (launch.variant) {
         .r4 => p.logits_r4,

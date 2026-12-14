@@ -125,10 +125,49 @@ pub fn upload(u: types.Uploader, h: Host) !Device {
     return .{ .weight = try u.tensor(h.weight), .scale = try u.tensor(h.scale), .global = h.global[0] };
 }
 
-/// What the kernels read of an NVFP4 projection: the codes' address, the group table's and the global scale.
-pub const Matrix = struct { codes: u64, scale: u64, tables: types.Tables, global: f32 };
+/// What the kernels read of an NVFP4 projection: codes, group table, and scalar or per-expert global scale(s).
+pub const Matrix = struct {
+    codes: u64,
+    scale: u64,
+    tables: types.Tables,
+    global: f32,
+    globals: u64 = 0,
+    split_globals: bool = false,
+    experts: u32 = 0,
+};
 
 pub const View = struct { n: u32, k: u32, matrix: Matrix };
+
+/// Uploads a rank-3 routed NVFP4 stack `[E, N, K/2]`, BF16 scales `[E, N, K/16]`, and `[E]` or `[2*E]` globals.
+pub fn uploadStack(u: types.Uploader, w: Tensor, s: Tensor, globals: []const f32, split_globals: bool) !View {
+    if (w.dtype != .u8 or w.rank != 3 or s.dtype != .bf16 or s.rank != 3) return error.UnexpectedTensor;
+    const e = w.shape[0];
+    const n = w.shape[1];
+    const k = std.math.mul(usize, w.shape[2], 2) catch return error.UnexpectedTensor;
+    const sk = std.math.mul(usize, s.shape[2], group) catch return error.UnexpectedTensor;
+    if (e == 0 or n == 0 or k == 0 or k % 32 != 0) return error.UnexpectedTensor;
+    if (s.shape[0] != e or s.shape[1] != n or sk != k) return error.UnexpectedTensor;
+    if (split_globals and n % 2 != 0) return error.UnexpectedTensor;
+    if (std.math.cast(i32, e) == null or std.math.cast(i32, n) == null or std.math.cast(i32, k) == null) return error.UnexpectedTensor;
+    const en = std.math.mul(usize, e, n) catch return error.UnexpectedTensor;
+    const want_w = std.math.mul(usize, en, w.shape[2]) catch return error.UnexpectedTensor;
+    const want_s = std.math.mul(usize, en, std.math.mul(usize, s.shape[2], 2) catch return error.UnexpectedTensor) catch return error.UnexpectedTensor;
+    if (w.bytes.len != want_w or s.bytes.len != want_s) return error.UnexpectedTensor;
+    const want_g = if (split_globals) std.math.mul(usize, e, 2) catch return error.UnexpectedTensor else e;
+    if (globals.len != want_g) return error.UnexpectedTensor;
+    for (globals) |gv| if (!std.math.isFinite(gv) or gv == 0) return error.UnexpectedTensor;
+    const n32: u32 = @intCast(n);
+    const k32: u32 = @intCast(k);
+    const dw = try u.tensor(w);
+    const ds = try u.tensor(s);
+    const gt: Tensor = .{ .dtype = .f32, .rank = 1, .shape = .{ want_g, 1, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(globals) };
+    const dg = try u.tensor(gt);
+    return .{
+        .n = n32,
+        .k = k32,
+        .matrix = .{ .codes = dw.ptr, .scale = ds.ptr, .tables = .bf16, .global = 1, .globals = dg.ptr, .split_globals = split_globals, .experts = @intCast(e) },
+    };
+}
 
 fn tableKind(dtype: types.DType) error{UnsupportedTables}!types.Tables {
     return switch (dtype) {
@@ -328,4 +367,32 @@ test "a stack of experts is refused: a global scale is one a projection" {
     const s: Tensor = .{ .dtype = .f8_e4m3, .rank = 3, .shape = .{ 2, 8, 2, 1, 1 }, .bytes = &scales };
     const gg: Tensor = .{ .dtype = .f32, .rank = 1, .shape = .{ 2, 1, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(&g) };
     try std.testing.expect(unfit(w, s, gg) != null);
+}
+
+test "uploadStack validates byte lengths before uploading any buffer" {
+    const Counter = struct {
+        puts: usize = 0,
+        fn put(ctx: *anyopaque, t: Tensor) !types.Buf {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.puts += 1;
+            return .{ .ptr = self.puts * 0x1000, .len = t.bytes.len, .dtype = t.dtype, .rank = t.rank, .shape = t.shape };
+        }
+    };
+    var cnt: Counter = .{};
+    const u: types.Uploader = .{ .ctx = &cnt, .put = Counter.put };
+    var codes: [2 * 4 * 16]u8 = @splat(0x21);
+    var scales: [2 * 4 * 2 * 2]u8 = @splat(0);
+    const g = [_]f32{ 0.5, 0.25 };
+    const w_ok: Tensor = .{ .dtype = .u8, .rank = 3, .shape = .{ 2, 4, 16, 1, 1 }, .bytes = &codes };
+    const s_ok: Tensor = .{ .dtype = .bf16, .rank = 3, .shape = .{ 2, 4, 2, 1, 1 }, .bytes = &scales };
+    const w_short: Tensor = .{ .dtype = .u8, .rank = 3, .shape = .{ 2, 4, 16, 1, 1 }, .bytes = codes[0 .. codes.len - 1] };
+    const s_short: Tensor = .{ .dtype = .bf16, .rank = 3, .shape = .{ 2, 4, 2, 1, 1 }, .bytes = scales[0 .. scales.len - 2] };
+    try std.testing.expectError(error.UnexpectedTensor, uploadStack(u, w_short, s_ok, &g, false));
+    try std.testing.expectError(error.UnexpectedTensor, uploadStack(u, w_ok, s_short, &g, false));
+    try std.testing.expectEqual(@as(usize, 0), cnt.puts);
+    const v = try uploadStack(u, w_ok, s_ok, &g, false);
+    try std.testing.expectEqual(@as(usize, 3), cnt.puts);
+    try std.testing.expectEqual(@as(u32, 4), v.n);
+    try std.testing.expectEqual(@as(u32, 32), v.k);
+    try std.testing.expect(v.matrix.globals != 0 and !v.matrix.split_globals and v.matrix.experts == 2);
 }

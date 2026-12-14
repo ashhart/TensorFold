@@ -105,18 +105,18 @@ fn norm(m: *const Model, e: mtl.ComputeEncoder, input: Ref, weight: ck.Tensor, o
     e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
 }
 
-fn dense(m: *const Model, e: mtl.ComputeEncoder, weight: ck.Tensor, input: Ref, out: Ref, rows: usize) void {
+pub fn dense(m: *const Model, e: mtl.ComputeEncoder, weight: ck.Tensor, input: Ref, out: Ref, rows: usize) void {
     const k = weight.shape[weight.rank - 1];
     const n = weight.shape[weight.rank - 2];
     var base: usize = 0;
     while (base < rows) {
         const step = denseStep(rows - base);
-        e.setPipeline(m.pipes.dense[step.variant]);
+        e.setPipeline(if (dense_mma.multiIndex(step.variant, m.pipes.matvec_outputs)) |multi| m.pipes.dense_multi[multi] else m.pipes.dense[step.variant]);
         e.setBuffer(input.buf, input.off + base * k * 2, 0);
         e.setBuffer(weight.buffer, weight.offset, 1);
         e.setValue(DenseArgs{ .rows = @intCast(step.rows), .n = @intCast(n), .k = @intCast(k), .ldy = @intCast(n) }, 2);
         e.setBuffer(out.buf, out.off + base * n * 2, 3);
-        e.dispatchGroups(mtl.Size.of((n + 7) / 8, 1, 1), mtl.Size.of(256, 1, 1));
+        e.dispatchGroups(mtl.Size.of(dense_mma.groups(n, step.rows, m.pipes.matvec_outputs), 1, 1), mtl.Size.of(256, 1, 1));
         base += step.rows;
     }
 }

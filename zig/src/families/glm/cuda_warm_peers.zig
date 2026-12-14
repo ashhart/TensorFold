@@ -11,6 +11,7 @@ pub const Peers = enum {
     neighbours,
     gather,
 
+    /// bi's two directions are the send and the receive this posts with each neighbour, so it warms as ring.
     pub fn of(split: bool, ring: bool) Peers {
         return if (!split) .gather else if (ring) .neighbours else .every;
     }
@@ -95,7 +96,7 @@ pub fn timeoutLine(w: *std.Io.Writer, rank: usize, world: usize, peers: Peers, h
     try w.print(" not finished after {d} s (NCCL transport {s}); PeerWarmupTimedOut; stopping every rank", .{ deadline.timeout_ms / 1000, cuda.startup_watch.transportName(how) });
 }
 
-/// The 4 MiB send/receive, to neighbours only for ring; gather connects its all-gather and posts no send/receive.
+/// The 4 MiB send/receive, to neighbours only for ring and bi; gather connects its all-gather and posts none.
 pub fn post(g: *const cuda.tp_group.Group, stream: cuda.Stream, buffer: u64, peers: Peers) !void {
     if (g.world == 0 or g.rank >= g.world) return error.BadWorld;
     if (g.world == 1) return;

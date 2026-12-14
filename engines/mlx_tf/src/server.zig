@@ -17,6 +17,7 @@ const samp_mod = @import("sampler.zig");
 const batch_mod = @import("batch.zig");
 const pcache_mod = @import("prefix_cache.zig");
 const vision_mod = @import("vision.zig");
+const qwen4 = @import("server_qwen4.zig");
 
 const Model = model_mod.Model;
 pub const Tokenizer = tok_mod.Tokenizer;
@@ -98,8 +99,12 @@ pub const StopMatcher = struct {
 
 pub const ServerEngine = struct {
     a: std.mem.Allocator,
-    ctx: *mtl.Context,
-    model: *Model,
+    /// Both are null when `qwen4` serves through the native Metal engine instead of an mlx_tf model.
+    ctx: ?*mtl.Context,
+    model: ?*Model,
+    qwen4: ?qwen4.Backend = null,
+    /// A chat request's `enable_thinking` when it names none; Qwen4 takes the native server's default.
+    default_thinking: bool = false,
     tok: *Tokenizer,
     model_name: []const u8,
     draft_kind: DraftKind = .none,
@@ -151,6 +156,27 @@ pub const ServerEngine = struct {
         };
     }
 
+    /// `tok` decodes replies; `backend` encodes prompts and generates, so no mlx_tf model or context is opened.
+    pub fn initQwen4(a: std.mem.Allocator, backend: qwen4.Backend, tok: *Tokenizer, model_name: []const u8, thinking: bool) !ServerEngine {
+        return .{ .a = a, .ctx = null, .model = null, .qwen4 = backend, .default_thinking = thinking, .tok = tok, .model_name = model_name, .copy_dec = try spec_mod.AdaptiveSpecDecoder.init(a, 127), .max_streams = 1 };
+    }
+
+    fn arch(self: *const ServerEngine) []const u8 {
+        return if (self.qwen4 != null) "qwen4_moe" else @tagName(self.model.?.c.arch);
+    }
+
+    pub fn maxContext(self: *const ServerEngine) u32 {
+        return if (self.qwen4) |q| q.context else self.model.?.max_context;
+    }
+
+    fn deviceName(self: *const ServerEngine) []const u8 {
+        return if (self.qwen4) |q| q.device else self.ctx.?.deviceName();
+    }
+
+    fn tensorOps(self: *const ServerEngine) bool {
+        return if (self.ctx) |c| c.has_tensor_ops else false;
+    }
+
     pub fn deinit(self: *ServerEngine) void {
         if (self.prefix_cache) |*pc| pc.deinit();
         if (self.fork_engine) |*fe| fe.deinit();
@@ -159,7 +185,7 @@ pub const ServerEngine = struct {
 
     pub fn ensureForkEngine(self: *ServerEngine) !*batch_mod.ForkBatchEngine {
         if (self.fork_engine == null) {
-            self.fork_engine = try batch_mod.ForkBatchEngine.init(self.a, self.model, self.max_streams, self.max_suffix);
+            self.fork_engine = try batch_mod.ForkBatchEngine.init(self.a, self.model.?, self.max_streams, self.max_suffix);
         }
         return &self.fork_engine.?;
     }
@@ -187,7 +213,7 @@ pub const ServerEngine = struct {
         if (listen(srv_fd, 64) < 0) return error.ListenFailed;
 
         std.debug.print("TensorFold mlx_tf HTTP server listening on http://{s}:{d} (model={s}, arch={s}, chat={s}, vision={}, draft={s}, m5_tensor_ops={}, max_context={d}, max_streams={d})\n", .{
-            host, port, self.model_name, @tagName(self.model.c.arch), @tagName(self.tok.chat_style), self.vision != null, @tagName(self.draft_kind), self.ctx.has_tensor_ops, self.model.max_context, self.max_streams,
+            host, port, self.model_name, self.arch(), @tagName(self.tok.chat_style), self.vision != null, @tagName(self.draft_kind), self.tensorOps(), self.maxContext(), self.max_streams,
         });
 
         while (true) {
@@ -245,7 +271,7 @@ pub const ServerEngine = struct {
 
         if (std.mem.eql(u8, method, "GET") and std.mem.eql(u8, path, "/health")) {
             const txt = try std.fmt.allocPrint(self.a, "{{\"status\":\"ok\",\"engine\":\"tensorfold-mlx_tf\",\"version\":\"0.4.0\",\"device\":\"{s}\",\"arch\":\"{s}\",\"chat_style\":\"{s}\",\"vision\":{},\"m5_tensor_ops\":{},\"model\":\"{s}\",\"drafter\":\"{s}\",\"max_context\":{d},\"max_streams\":{d}}}", .{
-                self.ctx.deviceName(), @tagName(self.model.c.arch), @tagName(self.tok.chat_style), self.vision != null, self.ctx.has_tensor_ops, self.model_name, @tagName(self.draft_kind), self.model.max_context, self.max_streams,
+                self.deviceName(), self.arch(), @tagName(self.tok.chat_style), self.vision != null, self.tensorOps(), self.model_name, @tagName(self.draft_kind), self.maxContext(), self.max_streams,
             });
             defer self.a.free(txt);
             sendJson(fd, 200, txt);
@@ -254,7 +280,7 @@ pub const ServerEngine = struct {
 
         if (std.mem.eql(u8, method, "GET") and std.mem.eql(u8, path, "/v1/models")) {
             const txt = try std.fmt.allocPrint(self.a, "{{\"object\":\"list\",\"data\":[{{\"id\":\"{s}\",\"object\":\"model\",\"owned_by\":\"tensorfold\",\"arch\":\"{s}\",\"vision\":{},\"context_length\":{d}}}]}}", .{
-                self.model_name, @tagName(self.model.c.arch), self.vision != null, self.model.max_context,
+                self.model_name, self.arch(), self.vision != null, self.maxContext(),
             });
             defer self.a.free(txt);
             sendJson(fd, 200, txt);
@@ -268,7 +294,11 @@ pub const ServerEngine = struct {
         }
 
         if (std.mem.eql(u8, method, "POST") and std.mem.eql(u8, path, "/v1/stream-parallel")) {
-            if (self.model.c.arch == .nemotron_h or self.model.c.arch == .ergo) {
+            if (self.qwen4 != null) {
+                sendError(fd, 400, "invalid_request_error", "Qwen4 on mlx_tf runs one request at a time");
+                return;
+            }
+            if (self.model.?.c.arch == .nemotron_h or self.model.?.c.arch == .ergo) {
                 sendError(fd, 400, "invalid_request_error", "stream-parallel is currently supported on hybrid GDN and dense architectures");
                 return;
             }

@@ -11,6 +11,8 @@ development builds and installer-only releases retain the verified manual instal
   repoint it.
 - The main process checks that feed shortly after startup and every six hours when automatic checks
   are enabled. The renderer can request a manual check but cannot supply a feed or public key.
+- Only JSON manifests are accepted (`application/json` or a `+json` media type); XML/Sparkle appcasts are refused.
+- Manual update checks and status reads require the operator role, as download and install do.
 - Every accepted release needs a SHA-256 checksum and an Ed25519 signature over TensorFold's canonical
   manifest payload. Verification uses the public trust root compiled into the application; runtime
   environment variables cannot replace or disable it.

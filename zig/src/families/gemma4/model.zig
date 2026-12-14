@@ -12,6 +12,7 @@ const vision = @import("vision.zig");
 const vision_unified = @import("vision_unified.zig");
 const image = @import("image.zig");
 const lane = @import("../../core/lane_projection.zig");
+const fuse_rows = @import("fuse_rows.zig");
 
 /// The image input: the 31B's tower (27 encoder layers, pooling) or the 12B's embedder (48-px patches, no layers).
 pub const Tower = union(enum) {
@@ -72,10 +73,24 @@ pub const Model = struct {
     taps: u32 = 0,
     /// One-row windows take the fused pipelines (glue as prologues) when every linear is 4/64; the bench may not.
     fuse: bool = true,
+    /// TF_GEMMA4_FUSE_ROWS=1: windows of 2 to 16 rows take them too. Off, those windows keep the unfused route.
+    fuse_rows: bool = false,
     /// The image input, once loadVision read it (serve --vision).
     vision: ?Tower = null,
+    exlr8: ?*@import("exlr8_gpu.zig").Runtime = null,
+
+    /// Whether a forward of `rows` rows takes the fused pipelines.
+    pub fn fusedFor(m: *const Model, rows: usize) bool {
+        return (fuse_rows.Choice{ .fuse = m.fuse, .rows = m.fuse_rows }).takes(rows);
+    }
 
     pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !*Model {
+        return loadVariant(gpa, io, dir, null);
+    }
+    pub fn loadVariant(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, variant: ?[]const u8) !*Model {
+        const reader = try @import("exlr8_reader.zig").open(@import("core").exlr8, gpa, io, dir, variant);
+        defer if (reader) |r| r.deinit(io);
+        if (reader == null and variant != null) return error.GemmaVariantNeedsExlr8;
         const m = try gpa.create(Model);
         errdefer gpa.destroy(m);
         m.* = undefined;
@@ -83,25 +98,33 @@ pub const Model = struct {
         m.tap_of = @splat(-1);
         m.taps = 0;
         m.vision = null;
+        m.exlr8 = null;
         m.mm = @splat(null);
-        m.config = try cfg.Config.read(gpa, io, dir);
-        try m.config.requireDense();
+        m.config = if (reader != null) try @import("exlr8_config.zig").read(cfg, gpa, io, dir) else try cfg.Config.read(gpa, io, dir);
+        if (reader == null) try m.config.requireDense();
         m.projections = .{ .geo = m.config.geo };
         m.device = try mtl.Device.init();
         errdefer m.device.deinit();
         // the fused one-row path is the reg lane kernel: M5 only. Before it the row path serves the projections.
-        m.fuse = @import("fused_lane.zig").available(m.device) and m.config.widths.allFast(m.config.geo.layers);
+        m.fuse = reader == null and fuse_rows.available(@import("fused_lane.zig").available(m.device), &m.config.widths, m.config.geo.layers);
+        m.fuse_rows = try fuse_rows.setting((@import("sys").environment.Process{}).get(fuse_rows.name));
         m.queue = try m.device.queue();
         errdefer m.queue.deinit();
         m.checkpoint = ckpt.Checkpoint.init(gpa);
         errdefer m.checkpoint.deinit();
-        const files = try shards.shardFiles(gpa, io, dir);
-        defer shards.freeShardFiles(gpa, files);
-        // the layers' linears stay in their files, read once into the packs: the shards keep the embed and norms alone
-        for (files) |path| try m.checkpoint.addFileSplit(m.device, path, "", "language_model.", weights.later);
-        m.weights = try weights.load(gpa, m.device, &m.checkpoint, m.config.geo, &m.config.widths);
-        m.checkpoint.closeFiles();
+        if (reader) |r| {
+            m.weights = try @import("exlr8_weights.zig").load(gpa, m.device, r);
+        } else {
+            const files = try shards.shardFiles(gpa, io, dir);
+            defer shards.freeShardFiles(gpa, files);
+            // Legacy linears stay in their files; the shards retain the embedding and norms.
+            for (files) |path| try m.checkpoint.addFileSplit(m.device, path, "", "language_model.", weights.later);
+            m.weights = try weights.load(gpa, m.device, &m.checkpoint, m.config.geo, &m.config.widths);
+            m.checkpoint.closeFiles();
+        }
         errdefer m.weights.deinit(gpa);
+        if (reader != null) m.exlr8 = try @import("exlr8_gpu.zig").Runtime.init(gpa, m.device);
+        errdefer if (m.exlr8) |r| r.deinit(gpa);
         m.kernels = try kernels.Kernels.init(gpa, m.device, m.config.geo, m.weights.embed_bits);
         errdefer m.kernels.deinit();
         m.picks = try round.Ops.init(m.device);
@@ -115,6 +138,7 @@ pub const Model = struct {
     }
     const PromptOps = struct {
         pub fn pipelines(m: *Model) !void {
+            if (m.exlr8 != null) return;
             for (m.config.widths.layers[0..m.config.geo.layers]) |l| for (l) |w| try m.pipesFor(w.bits);
             try m.pipesFor(m.config.widths.vision.bits);
         }
@@ -163,6 +187,7 @@ pub const Model = struct {
     /// The checkpoint's image input (the 12B's embedder, the 31B's tower); error.NoGemmaVision when it has none.
     pub fn loadVision(m: *Model, io: std.Io, dir: []const u8) !void {
         if (m.vision != null) return;
+        if (m.exlr8 != null) return error.NoGemmaVision;
         const files = try shards.shardFiles(m.gpa, io, dir);
         defer shards.freeShardFiles(m.gpa, files);
         if (m.config.geo.unified()) {
@@ -198,6 +223,7 @@ pub const Model = struct {
         m.picks.deinit();
         for (m.mm) |o| if (o) |ps| for (ps) |p| p.deinit();
         m.kernels.deinit();
+        if (m.exlr8) |r| r.deinit(m.gpa);
         m.weights.deinit(m.gpa);
         m.checkpoint.deinit();
         m.queue.deinit();
@@ -229,6 +255,7 @@ test "a tower that fails to load leaves the model without one, so deinit frees n
     m.checkpoint = ckpt.Checkpoint.init(gpa);
     defer m.checkpoint.deinit();
     m.vision = null;
+    m.exlr8 = null;
     m.config = .{ .geo = cfg.unified12b, .context = 1 };
     m.config.geo.hidden = vision_unified.width + 1; // a width the embedder cannot project to: Embedder.load refuses it
     for (&m.mm) |*p| p.* = @as(affine_mm.Pipes, undefined); // never read: the refusal comes first

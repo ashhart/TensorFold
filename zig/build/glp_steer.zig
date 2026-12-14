@@ -10,7 +10,7 @@ pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     const module = b.createModule(.{
         .root_source_file = b.path("zig/src/families/qwen27/steer_test.zig"),
         .target = target,
-        .optimize = .ReleaseSafe,
+        .optimize = .debug,
         .link_libc = true,
         .imports = &.{.{ .name = "metal", .module = metal }},
     });

@@ -17,11 +17,76 @@ fn kernel(text: []const u8, start: []const u8, end: []const u8) []const u8 {
     return text[first..std.mem.indexOfPos(u8, text, first, end).?];
 }
 
-test "depth source: full main shader and fragment helpers remain frozen" {
+test "depth source: main's shader and fragment helpers remain frozen under the sliding-window prompt edits" {
     try pin(frozen, "48888dc59bdcfabbb1610c6228ab00535e0d2ed13ffbe6a0107e6f93fc1002b5");
     try pin(scalar, "0969f2367a5955f0215ee82017fe536b85d5b9a5f763942383a4f90d1cda6f60");
     try pin(@embedFile("kernels/metal/nax.h"), "e74f7baedfe3532e5b8d2004cffe69a596b9e6cf4a82b262eabe2356c97b97ca");
-    try t.expectEqualStrings(frozen, current);
+    // The sliding-window prompt path is the only change since main: undoing its 7 edits leaves main's bytes.
+    const window_edits = [_][2][]const u8{
+        .{
+            \\struct InkPromptArgs { uint heads, kv_heads, ring, chunk, c0, chunks; float scale; uint window; };
+            ++ "\n",
+            \\struct InkPromptArgs { uint heads, kv_heads, ring, chunk, c0, chunks; float scale; };
+            ++ "\n",
+        },
+        .{
+            \\  return (size_t(s.row0) + pair / group) * heads + kvh * group + pair % group;
+            \\}
+            \\
+            \\inline uint ink_prompt_first(constant InkPromptArgs& a, uint pos) {
+            \\  return a.window ? (pos + 1 > a.window ? pos + 1 - a.window : 0u) / a.chunk : a.c0;
+            ++ "\n",
+            \\  return (size_t(s.row0) + pair / group) * heads + kvh * group + pair % group;
+            ++ "\n",
+        },
+        .{
+            \\  if (b_lo > tile_hi) return;
+            \\  const uint first_pos = uint(s.p0) + m0 / group;
+            \\  if (a.window && first_pos + 1 > a.window && b_lo + a.chunk <= first_pos + 1 - a.window) return;
+            ++ "\n",
+            \\  if (b_lo > tile_hi) return;
+            ++ "\n",
+        },
+        .{
+            \\    const uint row = min(m + uint(home.y) + 8 * h, total - 1), pos = uint(s.p0) + row / group, first = ink_prompt_first(a, pos);
+            \\    stored[h] = m + uint(home.y) + 8 * h < total && b_lo <= pos && c >= first;
+            \\    slot[h] = (ink_prompt_rh(s, a.heads, group, kvh, row) * a.chunks + c - (stored[h] ? first : c)) * D + uint(home.x);
+            ++ "\n",
+            \\    const uint row = min(m + uint(home.y) + 8 * h, total - 1), pos = uint(s.p0) + row / group;
+            \\    stored[h] = m + uint(home.y) + 8 * h < total && b_lo <= pos;
+            \\    slot[h] = (ink_prompt_rh(s, a.heads, group, kvh, row) * a.chunks + c - a.c0) * D + uint(home.x);
+            ++ "\n",
+        },
+        .{
+            \\      if (a.window == 0u && kt + KEYS - 1 + EXTENT <= far_pos) {
+            ++ "\n",
+            \\      if (kt + KEYS - 1 + EXTENT <= far_pos) {
+            ++ "\n",
+        },
+        .{
+            \\          const bool live = row_live && kp <= pos && kp >= sub_lo && kp <= sub_hi && (a.window == 0u || kp + a.window > pos);
+            ++ "\n",
+            \\          const bool live = row_live && kp <= pos && kp >= sub_lo && kp <= sub_hi;
+            ++ "\n",
+        },
+        .{
+            \\    const uint first = ink_prompt_first(a, uint(s.p0) + row / group);
+            \\    if (c < first) continue;
+            \\    part_ml[prow * a.chunks + c - first] = float2(upper[h], whole[h]);
+            ++ "\n",
+            \\    part_ml[prow * a.chunks + c - a.c0] = float2(upper[h], whole[h]);
+            ++ "\n",
+        },
+    };
+    var reverted: []u8 = try t.allocator.dupe(u8, current);
+    defer t.allocator.free(reverted);
+    for (window_edits) |edit| {
+        try t.expectEqual(@as(usize, 1), std.mem.count(u8, reverted, edit[0]));
+        const next = try std.mem.replaceOwned(u8, t.allocator, reverted, edit[0], edit[1]);
+        t.allocator.free(reverted);
+        reverted = next;
+    }
+    try t.expectEqualStrings(frozen, reverted);
     try t.expect(std.mem.indexOf(u8, raw, "#pragma METAL fp contract(off)") != null);
 }
 

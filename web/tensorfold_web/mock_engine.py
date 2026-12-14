@@ -38,6 +38,7 @@ class State:
     learn_seconds = 0.05                           # how long the mock "learns" each fact (the tests of a stop raise it)
     # another engine, for the tests: no `tensorfold` block on replies (so no prefill time), owned by someone else
     plain = False
+    thinking_budget = True
     no_prompt_scores = False                       # an engine without `prompt_logprobs`, as on Metal: a 400
     # The stand-in learns each fact except unknowable ones and recalls facts sharing a long question word.
     facts: ClassVar[list[dict]] = []
@@ -106,6 +107,8 @@ def _handler(rate_tps: float, api_key: str | None = None):
                 if not self._authorized():
                     return self._json(401, {"error": {"message": "invalid API key"}})
                 entry = {"id": MODEL, "object": "model", "owned_by": "library" if State.plain else "tensorfold"}
+                if not State.plain:
+                    entry["capabilities"] = {"thinking_budget": State.thinking_budget}
                 if p.endswith("/models"):
                     return self._json(200, {"object": "list", "data": [entry]})
                 model_id = unquote(p.partition("/models/")[2])

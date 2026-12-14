@@ -2,10 +2,11 @@
 
 const std = @import("std");
 const exl3 = @import("exl3_format.zig");
+pub const Trellis = @import("exlr8_codebooks.zig").Trellis;
 
 /// Bytes of one 16x16 tile at width k: 256 values of k bits.
-pub fn tileBytes(k: u8) usize {
-    return 32 * @as(usize, k);
+pub fn tileBytes(k: u32) usize {
+    return if (k & 65536 != 0) 16 * @as(usize, k & 255) else 32 * @as(usize, k);
 }
 
 /// OCP E4M3 (float8_e4m3fn): nearest even, saturating at 448; NaN keeps its sign as 0x7F.
@@ -43,6 +44,18 @@ pub fn e4m3Value(code: u8) f32 {
     else
         (8 + m) * std.math.ldexp(@as(f32, 1), @as(i32, e) - 10);
     return if (code & 0x80 != 0) -v else v;
+}
+
+/// Scale an E4M3/E2M1 value by its E8M0 exponent without an overflowing power intermediate.
+pub fn scaleQuantized(value: f32, exponent: u8) f32 {
+    const bits: u32 = @bitCast(value);
+    const a = bits & 0x7fffffff;
+    const sign = bits & 0x80000000;
+    if (a == 0 or a >= 0x7f800000) return value;
+    const e = @as(i32, @intCast(a >> 23)) + @as(i32, exponent) - 127;
+    if (e >= 255) return @bitCast(sign | 0x7f800000);
+    if (e > 0) return @bitCast(sign | (@as(u32, @intCast(e)) << 23) | (a & 0x7fffff));
+    return @bitCast(sign | (((a & 0x7fffff) | 0x800000) >> @as(u5, @intCast(1 - e))));
 }
 
 /// One state's weight code: the fp16 sum of the mcg codebook, then E4M3 (the format's rounding).
@@ -155,18 +168,23 @@ pub fn reconstructBlockF32(codes: []const u8, cols: usize, bi: usize, bj: usize,
     for (0..128) |k| for (0..128) |c| {
         t[k][c] = e4m3Value(codes[(bi * 128 + k) * cols + bj * 128 + c]);
     };
+    reconstructValuesBlockF32(&t, suh[bi * 128 ..], svh[bj * 128 ..], out);
+}
+
+/// The same two ordered FP32 Hadamard products for codebooks whose values need more than E4M3 codes.
+pub fn reconstructValuesBlockF32(t: *const [128][128]f32, suh: []const f32, svh: []const f32, out: *[128 * 128]f32) void {
     var x: [128][128]f32 = undefined;
     for (0..128) |i| {
         for (0..128) |c| {
             var acc: f32 = 0;
             for (0..128) |k| acc = @mulAdd(f32, had(i, k), t[k][c], acc);
-            x[i][c] = acc * suh[bi * 128 + i];
+            x[i][c] = acc * suh[i];
         }
     }
     for (0..128) |r| for (0..128) |j| {
         var acc: f32 = 0;
         for (0..128) |m| acc = @mulAdd(f32, x[r][m], had(m, j), acc);
-        out[r * 128 + j] = acc * svh[bj * 128 + j];
+        out[r * 128 + j] = acc * svh[j];
     };
 }
 

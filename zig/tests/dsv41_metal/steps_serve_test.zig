@@ -202,7 +202,7 @@ test "dsv41 metal serve in steps: (e) fcfs steps capped at 128 and 100 rows: rep
         try e.submit(901, &reqs[1], .{ .ctx = &boxes[1], .event = Box.event });
         for (&boxes) |*b| try b.wait();
         const equal = std.mem.eql(u32, want[0], boxes[0].out.items) and std.mem.eql(u32, want[1], boxes[1].out.items);
-        const hits = m.t.pr.stage_hits;
+        const hits = m.t.pr.?.stage_hits;
         const ok = equal and m.t.stats.pieces >= 3 and hits + 1 >= m.t.stats.pieces;
         say(ok, "(e) fcfs, {s} rows a step: {d} pieces, {d} calls on a staged chunk; replies {s} serial", .{ tokens, m.t.stats.pieces, hits, if (equal) "equal" else "differ from" });
         bad += @intFromBool(!ok);

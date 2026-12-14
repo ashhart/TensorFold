@@ -185,3 +185,22 @@ test "a prompt chunk that cuts an image copies that image's rows from its slot o
     try t.expectError(error.Cancelled, b.vtable.prefill_step.?(b.ptr, &s, 0));
     try t.expect(x.lanes.count() == 0);
 }
+
+test "setTaps and deinit drain pending stream work before clearing graphs or freeing buffers" {
+    var e: Engine(fixtures.Tiny) = .{ .d = Fake.driver() };
+    const held = Fake.live;
+    var x = try e.dense({});
+    x.graphs.captures = 1;
+    Fake.pending = true;
+    try x.setTaps(&.{0});
+    try t.expect(!Fake.pending);
+    try t.expectEqual(@as(u64, 1), x.graphs.captures);
+    try x.setTaps(&.{});
+    x.graphs.captures = 0;
+    Fake.pending = true;
+    x.deinit();
+    try t.expect(!Fake.pending);
+    e.m.deinit();
+    try t.expectEqual(held, Fake.live);
+    cuda.copy_source.dropSpares(&e.d, cuda.copy_source.current());
+}

@@ -12,6 +12,9 @@ pub const absorbed_stride = latent + rope;
 
 pub const HeadRange = struct { first: u32, count: u32 };
 
+/// The MLA path's head range: every packed kv_b buffer and FP array is sized from at most this many heads.
+pub const max_heads = 64;
+
 /// The checkpoint's own affine kv_b rows for the selected heads (per head
 pub const Packed = struct {
     bits: u8,
@@ -65,7 +68,7 @@ fn split(a: std.mem.Allocator, input: Input, count: usize) !Weights {
 
 /// Split contiguous BF16 kv_b rows for the selected heads without changing their values.
 pub fn splitBf16(a: std.mem.Allocator, raw: []const u8, count: usize) !Weights {
-    if (count == 0 or count > 64 or raw.len != count * per_head * latent * 2)
+    if (count == 0 or count > max_heads or raw.len != count * per_head * latent * 2)
         return error.BadHy4MlaWeight;
     return split(a, .{ .bf16 = raw }, count);
 }
@@ -77,7 +80,7 @@ pub fn read(a: std.mem.Allocator, model: *loader.Loaded, kind: loader.Attention,
     const shape = t.headShape(index);
     if (t.kv_lora_rank != latent or shape.non_rotary != nope or shape.rotary != rope or shape.value != value_width)
         return error.UnsupportedHy4MlaGeometry;
-    if (range.count == 0 or range.first > shape.heads or range.count > shape.heads - range.first)
+    if (range.count == 0 or range.count > max_heads or range.first > shape.heads or range.count > shape.heads - range.first)
         return error.BadHeadRange;
     var key_buffer: [96]u8 = undefined;
     const prefix = switch (kind) {
@@ -119,4 +122,20 @@ pub fn read(a: std.mem.Allocator, model: *loader.Loaded, kind: loader.Attention,
             return out;
         },
     }
+}
+
+test "splitBf16 enforces the MLA head range and splits one head exactly" {
+    const t = std.testing;
+    const a = t.allocator;
+    try t.expectError(error.BadHy4MlaWeight, splitBf16(a, &.{}, 0));
+    try t.expectError(error.BadHy4MlaWeight, splitBf16(a, &.{}, max_heads + 1));
+    const raw = try a.alloc(u8, per_head * latent * 2);
+    defer a.free(raw);
+    for (0..per_head * latent) |i| std.mem.writeInt(u16, raw[2 * i ..][0..2], @truncate(i *% 7), .little);
+    var w = try splitBf16(a, raw, 1);
+    defer w.deinit(a);
+    try t.expectEqual(nope * latent, w.key.len);
+    try t.expectEqual(value_width * latent, w.value.len);
+    for (w.key, 0..) |got, i| try t.expectEqual(@as(u16, @truncate(i *% 7)), got);
+    for (w.value, 0..) |got, i| try t.expectEqual(@as(u16, @truncate((nope * latent + i) *% 7)), got);
 }

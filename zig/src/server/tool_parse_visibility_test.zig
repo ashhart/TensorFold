@@ -7,6 +7,9 @@ const rt = @import("reply_text.zig");
 
 test {
     _ = rc;
+    _ = @import("tool_protocol_security_test.zig"); // moved from tool_parse.zig; server root imports all three too
+    _ = @import("tool_parse_bounds_test.zig");
+    _ = @import("tool_json_close.zig");
 }
 const tail_mod = @import("reply_tool_tail.zig");
 const lfm2 = @import("tool_lfm2.zig");

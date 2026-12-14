@@ -17,6 +17,14 @@ fn invalidLegacyBlank(raw: ?[]const u8) bool {
     return raw != null and raw.?.len != 0 and std.mem.trim(u8, raw.?, " \t\r\n").len == 0;
 }
 
+/// Graph capture keeps its strict unset-only default while draft pricing trims the same settings.
+fn canonicalNumber(name: [:0]const u8) !void {
+    const raw = @import("sys").environment.rawText(name) orelse return;
+    if (raw.len != 0 and std.mem.eql(u8, raw, std.mem.trim(u8, raw, " \t\r\n"))) return;
+    if (!@import("builtin").is_test) std.log.err("{s}=\"{f}\": expected {s}", .{ name, std.zig.fmtString(raw), @import("sys").environment.rule(name).forms });
+    return error.InvalidEnvironment;
+}
+
 pub const Settings = struct {
     on: bool = false,
     max: u32 = 48,
@@ -44,9 +52,16 @@ pub const Settings = struct {
         var s: Settings = .{ .on = on_default };
         s.on = try @import("sys").environment.read(bool, "TF_DSV41_GRAPHS", on_default);
         s.max = try @import("sys").environment.read(u32, "TF_DSV41_GRAPHS_MAX", 48);
+        try canonicalNumber("TF_DSV41_GRAPH_BUCKET");
         s.bucket = try @import("sys").environment.read(u32, "TF_DSV41_GRAPH_BUCKET", 2048);
         s.grow = try @import("sys").environment.read(f64, "TF_DSV41_GRAPH_BUCKET_GROW", 1.25);
-        s.rows_max = try @import("sys").environment.read(u32, "TF_DSV41_GRAPH_ROWS_MAX", 64);
+        try canonicalNumber("TF_DSV41_GRAPH_ROWS_MAX");
+        const rows = try @import("sys").environment.read(u64, "TF_DSV41_GRAPH_ROWS_MAX", 64);
+        if (rows == 0 or rows > 64) {
+            if (!@import("builtin").is_test) std.log.err("TF_DSV41_GRAPH_ROWS_MAX={d}: graph capture requires 1..64", .{rows});
+            return error.InvalidEnvironment;
+        }
+        s.rows_max = @intCast(rows);
         s.room = try Room.fromEnv();
         if (invalidLegacyBlank(@import("sys").environment.rawText("TF_DSV41_GRAPH_FLOOR"))) return error.BadGraphFloor;
         s.floor_hold = @import("sys").environment.read(bool, "TF_DSV41_GRAPH_FLOOR", false) catch return error.BadGraphFloor;
@@ -165,6 +180,7 @@ fn memAvailableOf(text: []const u8) ?f64 {
 
 /// Every rank's verdict over the Collective (one all-gathered i32 a rank, outside any capture): true when all agree.
 pub const Agreement = struct {
+    d: *const cuda.Driver,
     comm: tp.collective.Collective,
     stream: cuda.Stream,
     dev: cuda.DeviceBuffer,
@@ -177,7 +193,71 @@ pub const Agreement = struct {
             var b = dev;
             b.free();
         }
-        return .{ .comm = comm, .stream = stream, .dev = dev, .host = try cuda.HostBuffer.alloc(d, 4 * (w + 1)) };
+        return .{ .d = d, .comm = comm, .stream = stream, .dev = dev, .host = try cuda.HostBuffer.alloc(d, 4 * (w + 1)) };
+    }
+
+    /// Collective peer for split-rank NVMe restart reconciliation (allGather of rank 0 candidates and rank votes).
+    pub fn peer(a: *Agreement) @import("kv").sessions.reconcile_split.Peer {
+        return .{ .ctx = a, .rank = a.comm.rank(), .world = a.comm.world(), .broadcast = peerBroadcast, .all_and = peerAllAnd };
+    }
+
+    fn peerBroadcast(ctx: *anyopaque, buf: []u8) anyerror!void {
+        if (buf.len == 0) return;
+        const a: *Agreement = @ptrCast(@alignCast(ctx));
+        const w = a.comm.world();
+        const chunk: usize = @min(buf.len, 64 << 10);
+        var send_dev = try cuda.DeviceBuffer.alloc(a.d, chunk);
+        defer send_dev.free();
+        var recv_dev = try cuda.DeviceBuffer.alloc(a.d, chunk * w);
+        defer recv_dev.free();
+        var host = try cuda.HostBuffer.alloc(a.d, chunk);
+        defer host.free();
+        var off: usize = 0;
+        while (off < buf.len) {
+            const n = @min(chunk, buf.len - off);
+            try a.stream.synchronize();
+            if (a.comm.rank() == 0) {
+                @memcpy(host.bytes[0..n], buf[off..][0..n]);
+                try send_dev.uploadAsync(0, host.bytes[0..n], a.stream.handle);
+            }
+            try a.comm.allGather(send_dev.ptr, recv_dev.ptr, n, .u8, a.stream.handle);
+            try recv_dev.downloadAsync(0, host.bytes[0..n], a.stream.handle);
+            try a.stream.synchronize();
+            if (a.comm.rank() != 0) @memcpy(buf[off..][0..n], host.bytes[0..n]);
+            off += n;
+        }
+    }
+
+    fn peerAllAnd(ctx: *anyopaque, vals: []u8) anyerror!void {
+        if (vals.len == 0) return;
+        const a: *Agreement = @ptrCast(@alignCast(ctx));
+        const w = a.comm.world();
+        const chunk: usize = @min(vals.len, 64 << 10);
+        var send_dev = try cuda.DeviceBuffer.alloc(a.d, chunk);
+        defer send_dev.free();
+        var recv_dev = try cuda.DeviceBuffer.alloc(a.d, chunk * w);
+        defer recv_dev.free();
+        var host = try cuda.HostBuffer.alloc(a.d, chunk * w);
+        defer host.free();
+        var off: usize = 0;
+        while (off < vals.len) {
+            const n = @min(chunk, vals.len - off);
+            try a.stream.synchronize();
+            @memcpy(host.bytes[0..n], vals[off..][0..n]);
+            try send_dev.uploadAsync(0, host.bytes[0..n], a.stream.handle);
+            try a.comm.allGather(send_dev.ptr, recv_dev.ptr, n, .u8, a.stream.handle);
+            try recv_dev.downloadAsync(0, host.bytes[0 .. n * w], a.stream.handle);
+            try a.stream.synchronize();
+            for (0..n) |i| {
+                var ok: u8 = 1;
+                for (0..w) |r| if (host.bytes[r * n + i] == 0) {
+                    ok = 0;
+                    break;
+                };
+                vals[off + i] = ok;
+            }
+            off += n;
+        }
     }
 
     pub fn deinit(a: *Agreement) void {

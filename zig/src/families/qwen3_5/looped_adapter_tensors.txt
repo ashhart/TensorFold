@@ -1,682 +1,682 @@
-coda.0.linear_attn.in_proj_a.lora_a F32 16 5120
-coda.0.linear_attn.in_proj_a.lora_b F32 48 16
-coda.0.linear_attn.in_proj_b.lora_a F32 16 5120
-coda.0.linear_attn.in_proj_b.lora_b F32 48 16
-coda.0.linear_attn.in_proj_qkv.lora_a F32 16 5120
-coda.0.linear_attn.in_proj_qkv.lora_b F32 10240 16
-coda.0.linear_attn.out_proj.lora_a F32 16 6144
-coda.0.linear_attn.out_proj.lora_b F32 5120 16
-coda.0.mlp.down_proj.lora_a F32 16 17408
-coda.0.mlp.down_proj.lora_b F32 5120 16
-coda.0.mlp.up_proj.lora_a F32 16 5120
-coda.0.mlp.up_proj.lora_b F32 17408 16
-coda.1.linear_attn.in_proj_a.lora_a F32 16 5120
-coda.1.linear_attn.in_proj_a.lora_b F32 48 16
-coda.1.linear_attn.in_proj_b.lora_a F32 16 5120
-coda.1.linear_attn.in_proj_b.lora_b F32 48 16
-coda.1.linear_attn.in_proj_qkv.lora_a F32 16 5120
-coda.1.linear_attn.in_proj_qkv.lora_b F32 10240 16
-coda.1.linear_attn.out_proj.lora_a F32 16 6144
-coda.1.linear_attn.out_proj.lora_b F32 5120 16
-coda.1.mlp.down_proj.lora_a F32 16 17408
-coda.1.mlp.down_proj.lora_b F32 5120 16
-coda.1.mlp.up_proj.lora_a F32 16 5120
-coda.1.mlp.up_proj.lora_b F32 17408 16
-coda.10.linear_attn.in_proj_a.lora_a F32 16 5120
-coda.10.linear_attn.in_proj_a.lora_b F32 48 16
-coda.10.linear_attn.in_proj_b.lora_a F32 16 5120
-coda.10.linear_attn.in_proj_b.lora_b F32 48 16
-coda.10.linear_attn.in_proj_qkv.lora_a F32 16 5120
-coda.10.linear_attn.in_proj_qkv.lora_b F32 10240 16
-coda.10.linear_attn.out_proj.lora_a F32 16 6144
-coda.10.linear_attn.out_proj.lora_b F32 5120 16
-coda.10.mlp.down_proj.lora_a F32 16 17408
-coda.10.mlp.down_proj.lora_b F32 5120 16
-coda.10.mlp.up_proj.lora_a F32 16 5120
-coda.10.mlp.up_proj.lora_b F32 17408 16
-coda.11.mlp.down_proj.lora_a F32 16 17408
-coda.11.mlp.down_proj.lora_b F32 5120 16
-coda.11.mlp.up_proj.lora_a F32 16 5120
-coda.11.mlp.up_proj.lora_b F32 17408 16
-coda.11.self_attn.k_proj.lora_a F32 16 5120
-coda.11.self_attn.k_proj.lora_b F32 1024 16
-coda.11.self_attn.o_proj.lora_a F32 16 6144
-coda.11.self_attn.o_proj.lora_b F32 5120 16
-coda.11.self_attn.q_proj.lora_a F32 16 5120
-coda.11.self_attn.q_proj.lora_b F32 12288 16
-coda.11.self_attn.v_proj.lora_a F32 16 5120
-coda.11.self_attn.v_proj.lora_b F32 1024 16
-coda.2.linear_attn.in_proj_a.lora_a F32 16 5120
-coda.2.linear_attn.in_proj_a.lora_b F32 48 16
-coda.2.linear_attn.in_proj_b.lora_a F32 16 5120
-coda.2.linear_attn.in_proj_b.lora_b F32 48 16
-coda.2.linear_attn.in_proj_qkv.lora_a F32 16 5120
-coda.2.linear_attn.in_proj_qkv.lora_b F32 10240 16
-coda.2.linear_attn.out_proj.lora_a F32 16 6144
-coda.2.linear_attn.out_proj.lora_b F32 5120 16
-coda.2.mlp.down_proj.lora_a F32 16 17408
-coda.2.mlp.down_proj.lora_b F32 5120 16
-coda.2.mlp.up_proj.lora_a F32 16 5120
-coda.2.mlp.up_proj.lora_b F32 17408 16
-coda.3.mlp.down_proj.lora_a F32 16 17408
-coda.3.mlp.down_proj.lora_b F32 5120 16
-coda.3.mlp.up_proj.lora_a F32 16 5120
-coda.3.mlp.up_proj.lora_b F32 17408 16
-coda.3.self_attn.k_proj.lora_a F32 16 5120
-coda.3.self_attn.k_proj.lora_b F32 1024 16
-coda.3.self_attn.o_proj.lora_a F32 16 6144
-coda.3.self_attn.o_proj.lora_b F32 5120 16
-coda.3.self_attn.q_proj.lora_a F32 16 5120
-coda.3.self_attn.q_proj.lora_b F32 12288 16
-coda.3.self_attn.v_proj.lora_a F32 16 5120
-coda.3.self_attn.v_proj.lora_b F32 1024 16
-coda.4.linear_attn.in_proj_a.lora_a F32 16 5120
-coda.4.linear_attn.in_proj_a.lora_b F32 48 16
-coda.4.linear_attn.in_proj_b.lora_a F32 16 5120
-coda.4.linear_attn.in_proj_b.lora_b F32 48 16
-coda.4.linear_attn.in_proj_qkv.lora_a F32 16 5120
-coda.4.linear_attn.in_proj_qkv.lora_b F32 10240 16
-coda.4.linear_attn.out_proj.lora_a F32 16 6144
-coda.4.linear_attn.out_proj.lora_b F32 5120 16
-coda.4.mlp.down_proj.lora_a F32 16 17408
-coda.4.mlp.down_proj.lora_b F32 5120 16
-coda.4.mlp.up_proj.lora_a F32 16 5120
-coda.4.mlp.up_proj.lora_b F32 17408 16
-coda.5.linear_attn.in_proj_a.lora_a F32 16 5120
-coda.5.linear_attn.in_proj_a.lora_b F32 48 16
-coda.5.linear_attn.in_proj_b.lora_a F32 16 5120
-coda.5.linear_attn.in_proj_b.lora_b F32 48 16
-coda.5.linear_attn.in_proj_qkv.lora_a F32 16 5120
-coda.5.linear_attn.in_proj_qkv.lora_b F32 10240 16
-coda.5.linear_attn.out_proj.lora_a F32 16 6144
-coda.5.linear_attn.out_proj.lora_b F32 5120 16
-coda.5.mlp.down_proj.lora_a F32 16 17408
-coda.5.mlp.down_proj.lora_b F32 5120 16
-coda.5.mlp.up_proj.lora_a F32 16 5120
-coda.5.mlp.up_proj.lora_b F32 17408 16
-coda.6.linear_attn.in_proj_a.lora_a F32 16 5120
-coda.6.linear_attn.in_proj_a.lora_b F32 48 16
-coda.6.linear_attn.in_proj_b.lora_a F32 16 5120
-coda.6.linear_attn.in_proj_b.lora_b F32 48 16
-coda.6.linear_attn.in_proj_qkv.lora_a F32 16 5120
-coda.6.linear_attn.in_proj_qkv.lora_b F32 10240 16
-coda.6.linear_attn.out_proj.lora_a F32 16 6144
-coda.6.linear_attn.out_proj.lora_b F32 5120 16
-coda.6.mlp.down_proj.lora_a F32 16 17408
-coda.6.mlp.down_proj.lora_b F32 5120 16
-coda.6.mlp.up_proj.lora_a F32 16 5120
-coda.6.mlp.up_proj.lora_b F32 17408 16
-coda.7.mlp.down_proj.lora_a F32 16 17408
-coda.7.mlp.down_proj.lora_b F32 5120 16
-coda.7.mlp.up_proj.lora_a F32 16 5120
-coda.7.mlp.up_proj.lora_b F32 17408 16
-coda.7.self_attn.k_proj.lora_a F32 16 5120
-coda.7.self_attn.k_proj.lora_b F32 1024 16
-coda.7.self_attn.o_proj.lora_a F32 16 6144
-coda.7.self_attn.o_proj.lora_b F32 5120 16
-coda.7.self_attn.q_proj.lora_a F32 16 5120
-coda.7.self_attn.q_proj.lora_b F32 12288 16
-coda.7.self_attn.v_proj.lora_a F32 16 5120
-coda.7.self_attn.v_proj.lora_b F32 1024 16
-coda.8.linear_attn.in_proj_a.lora_a F32 16 5120
-coda.8.linear_attn.in_proj_a.lora_b F32 48 16
-coda.8.linear_attn.in_proj_b.lora_a F32 16 5120
-coda.8.linear_attn.in_proj_b.lora_b F32 48 16
-coda.8.linear_attn.in_proj_qkv.lora_a F32 16 5120
-coda.8.linear_attn.in_proj_qkv.lora_b F32 10240 16
-coda.8.linear_attn.out_proj.lora_a F32 16 6144
-coda.8.linear_attn.out_proj.lora_b F32 5120 16
-coda.8.mlp.down_proj.lora_a F32 16 17408
-coda.8.mlp.down_proj.lora_b F32 5120 16
-coda.8.mlp.up_proj.lora_a F32 16 5120
-coda.8.mlp.up_proj.lora_b F32 17408 16
-coda.9.linear_attn.in_proj_a.lora_a F32 16 5120
-coda.9.linear_attn.in_proj_a.lora_b F32 48 16
-coda.9.linear_attn.in_proj_b.lora_a F32 16 5120
-coda.9.linear_attn.in_proj_b.lora_b F32 48 16
-coda.9.linear_attn.in_proj_qkv.lora_a F32 16 5120
-coda.9.linear_attn.in_proj_qkv.lora_b F32 10240 16
-coda.9.linear_attn.out_proj.lora_a F32 16 6144
-coda.9.linear_attn.out_proj.lora_b F32 5120 16
-coda.9.mlp.down_proj.lora_a F32 16 17408
-coda.9.mlp.down_proj.lora_b F32 5120 16
-coda.9.mlp.up_proj.lora_a F32 16 5120
-coda.9.mlp.up_proj.lora_b F32 17408 16
-core_steps.0.layer.linear_attn.in_proj_a.lora_a F32 16 5120
-core_steps.0.layer.linear_attn.in_proj_a.lora_b F32 48 16
-core_steps.0.layer.linear_attn.in_proj_a.pass_delta F32 7 16
-core_steps.0.layer.linear_attn.in_proj_a.rem_delta F32 7 16
-core_steps.0.layer.linear_attn.in_proj_b.lora_a F32 16 5120
-core_steps.0.layer.linear_attn.in_proj_b.lora_b F32 48 16
-core_steps.0.layer.linear_attn.in_proj_b.pass_delta F32 7 16
-core_steps.0.layer.linear_attn.in_proj_b.rem_delta F32 7 16
-core_steps.0.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120
-core_steps.0.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16
-core_steps.0.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16
-core_steps.0.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16
-core_steps.0.layer.linear_attn.out_proj.lora_a F32 16 6144
-core_steps.0.layer.linear_attn.out_proj.lora_b F32 5120 16
-core_steps.0.layer.linear_attn.out_proj.pass_delta F32 7 16
-core_steps.0.layer.linear_attn.out_proj.rem_delta F32 7 16
-core_steps.0.layer.mlp.down_proj.lora_a F32 16 17408
-core_steps.0.layer.mlp.down_proj.lora_b F32 5120 16
-core_steps.0.layer.mlp.down_proj.pass_delta F32 7 16
-core_steps.0.layer.mlp.down_proj.rem_delta F32 7 16
-core_steps.0.layer.mlp.up_proj.lora_a F32 16 5120
-core_steps.0.layer.mlp.up_proj.lora_b F32 17408 16
-core_steps.0.layer.mlp.up_proj.pass_delta F32 7 16
-core_steps.0.layer.mlp.up_proj.rem_delta F32 7 16
-core_steps.0.mixer.delta_kappa F32 5120
-core_steps.0.mixer.dkappa_pass F32 7 5120
-core_steps.0.mixer.dkappa_rem F32 7 5120
-core_steps.0.mixer.gamma F32 5120
-core_steps.0.mixer.gamma_pass F32 7 5120
-core_steps.0.mixer.gamma_rem F32 7 5120
-core_steps.0.mixer.mix_a F32 128 5120
-core_steps.0.mixer.mix_b F32 5120 128
-core_steps.0.mixer.norm.weight F32 5120
-core_steps.1.layer.linear_attn.in_proj_a.lora_a F32 16 5120
-core_steps.1.layer.linear_attn.in_proj_a.lora_b F32 48 16
-core_steps.1.layer.linear_attn.in_proj_a.pass_delta F32 7 16
-core_steps.1.layer.linear_attn.in_proj_a.rem_delta F32 7 16
-core_steps.1.layer.linear_attn.in_proj_b.lora_a F32 16 5120
-core_steps.1.layer.linear_attn.in_proj_b.lora_b F32 48 16
-core_steps.1.layer.linear_attn.in_proj_b.pass_delta F32 7 16
-core_steps.1.layer.linear_attn.in_proj_b.rem_delta F32 7 16
-core_steps.1.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120
-core_steps.1.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16
-core_steps.1.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16
-core_steps.1.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16
-core_steps.1.layer.linear_attn.out_proj.lora_a F32 16 6144
-core_steps.1.layer.linear_attn.out_proj.lora_b F32 5120 16
-core_steps.1.layer.linear_attn.out_proj.pass_delta F32 7 16
-core_steps.1.layer.linear_attn.out_proj.rem_delta F32 7 16
-core_steps.1.layer.mlp.down_proj.lora_a F32 16 17408
-core_steps.1.layer.mlp.down_proj.lora_b F32 5120 16
-core_steps.1.layer.mlp.down_proj.pass_delta F32 7 16
-core_steps.1.layer.mlp.down_proj.rem_delta F32 7 16
-core_steps.1.layer.mlp.up_proj.lora_a F32 16 5120
-core_steps.1.layer.mlp.up_proj.lora_b F32 17408 16
-core_steps.1.layer.mlp.up_proj.pass_delta F32 7 16
-core_steps.1.layer.mlp.up_proj.rem_delta F32 7 16
-core_steps.1.mixer.delta_kappa F32 5120
-core_steps.1.mixer.dkappa_pass F32 7 5120
-core_steps.1.mixer.dkappa_rem F32 7 5120
-core_steps.1.mixer.gamma F32 5120
-core_steps.1.mixer.gamma_pass F32 7 5120
-core_steps.1.mixer.gamma_rem F32 7 5120
-core_steps.1.mixer.mix_a F32 128 5120
-core_steps.1.mixer.mix_b F32 5120 128
-core_steps.1.mixer.norm.weight F32 5120
-core_steps.10.layer.linear_attn.in_proj_a.lora_a F32 16 5120
-core_steps.10.layer.linear_attn.in_proj_a.lora_b F32 48 16
-core_steps.10.layer.linear_attn.in_proj_a.pass_delta F32 7 16
-core_steps.10.layer.linear_attn.in_proj_a.rem_delta F32 7 16
-core_steps.10.layer.linear_attn.in_proj_b.lora_a F32 16 5120
-core_steps.10.layer.linear_attn.in_proj_b.lora_b F32 48 16
-core_steps.10.layer.linear_attn.in_proj_b.pass_delta F32 7 16
-core_steps.10.layer.linear_attn.in_proj_b.rem_delta F32 7 16
-core_steps.10.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120
-core_steps.10.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16
-core_steps.10.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16
-core_steps.10.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16
-core_steps.10.layer.linear_attn.out_proj.lora_a F32 16 6144
-core_steps.10.layer.linear_attn.out_proj.lora_b F32 5120 16
-core_steps.10.layer.linear_attn.out_proj.pass_delta F32 7 16
-core_steps.10.layer.linear_attn.out_proj.rem_delta F32 7 16
-core_steps.10.layer.mlp.down_proj.lora_a F32 16 17408
-core_steps.10.layer.mlp.down_proj.lora_b F32 5120 16
-core_steps.10.layer.mlp.down_proj.pass_delta F32 7 16
-core_steps.10.layer.mlp.down_proj.rem_delta F32 7 16
-core_steps.10.layer.mlp.up_proj.lora_a F32 16 5120
-core_steps.10.layer.mlp.up_proj.lora_b F32 17408 16
-core_steps.10.layer.mlp.up_proj.pass_delta F32 7 16
-core_steps.10.layer.mlp.up_proj.rem_delta F32 7 16
-core_steps.10.mixer.delta_kappa F32 5120
-core_steps.10.mixer.dkappa_pass F32 7 5120
-core_steps.10.mixer.dkappa_rem F32 7 5120
-core_steps.10.mixer.gamma F32 5120
-core_steps.10.mixer.gamma_pass F32 7 5120
-core_steps.10.mixer.gamma_rem F32 7 5120
-core_steps.10.mixer.mix_a F32 128 5120
-core_steps.10.mixer.mix_b F32 5120 128
-core_steps.10.mixer.norm.weight F32 5120
-core_steps.11.layer.mlp.down_proj.lora_a F32 16 17408
-core_steps.11.layer.mlp.down_proj.lora_b F32 5120 16
-core_steps.11.layer.mlp.down_proj.pass_delta F32 7 16
-core_steps.11.layer.mlp.down_proj.rem_delta F32 7 16
-core_steps.11.layer.mlp.up_proj.lora_a F32 16 5120
-core_steps.11.layer.mlp.up_proj.lora_b F32 17408 16
-core_steps.11.layer.mlp.up_proj.pass_delta F32 7 16
-core_steps.11.layer.mlp.up_proj.rem_delta F32 7 16
-core_steps.11.layer.self_attn.k_proj.lora_a F32 16 5120
-core_steps.11.layer.self_attn.k_proj.lora_b F32 1024 16
-core_steps.11.layer.self_attn.k_proj.pass_delta F32 7 16
-core_steps.11.layer.self_attn.k_proj.rem_delta F32 7 16
-core_steps.11.layer.self_attn.o_proj.lora_a F32 16 6144
-core_steps.11.layer.self_attn.o_proj.lora_b F32 5120 16
-core_steps.11.layer.self_attn.o_proj.pass_delta F32 7 16
-core_steps.11.layer.self_attn.o_proj.rem_delta F32 7 16
-core_steps.11.layer.self_attn.q_proj.lora_a F32 16 5120
-core_steps.11.layer.self_attn.q_proj.lora_b F32 12288 16
-core_steps.11.layer.self_attn.q_proj.pass_delta F32 7 16
-core_steps.11.layer.self_attn.q_proj.rem_delta F32 7 16
-core_steps.11.layer.self_attn.v_proj.lora_a F32 16 5120
-core_steps.11.layer.self_attn.v_proj.lora_b F32 1024 16
-core_steps.11.layer.self_attn.v_proj.pass_delta F32 7 16
-core_steps.11.layer.self_attn.v_proj.rem_delta F32 7 16
-core_steps.11.mixer.delta_kappa F32 5120
-core_steps.11.mixer.dkappa_pass F32 7 5120
-core_steps.11.mixer.dkappa_rem F32 7 5120
-core_steps.11.mixer.gamma F32 5120
-core_steps.11.mixer.gamma_pass F32 7 5120
-core_steps.11.mixer.gamma_rem F32 7 5120
-core_steps.11.mixer.mix_a F32 128 5120
-core_steps.11.mixer.mix_b F32 5120 128
-core_steps.11.mixer.norm.weight F32 5120
-core_steps.12.layer.linear_attn.in_proj_a.lora_a F32 16 5120
-core_steps.12.layer.linear_attn.in_proj_a.lora_b F32 48 16
-core_steps.12.layer.linear_attn.in_proj_a.pass_delta F32 7 16
-core_steps.12.layer.linear_attn.in_proj_a.rem_delta F32 7 16
-core_steps.12.layer.linear_attn.in_proj_b.lora_a F32 16 5120
-core_steps.12.layer.linear_attn.in_proj_b.lora_b F32 48 16
-core_steps.12.layer.linear_attn.in_proj_b.pass_delta F32 7 16
-core_steps.12.layer.linear_attn.in_proj_b.rem_delta F32 7 16
-core_steps.12.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120
-core_steps.12.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16
-core_steps.12.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16
-core_steps.12.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16
-core_steps.12.layer.linear_attn.out_proj.lora_a F32 16 6144
-core_steps.12.layer.linear_attn.out_proj.lora_b F32 5120 16
-core_steps.12.layer.linear_attn.out_proj.pass_delta F32 7 16
-core_steps.12.layer.linear_attn.out_proj.rem_delta F32 7 16
-core_steps.12.layer.mlp.down_proj.lora_a F32 16 17408
-core_steps.12.layer.mlp.down_proj.lora_b F32 5120 16
-core_steps.12.layer.mlp.down_proj.pass_delta F32 7 16
-core_steps.12.layer.mlp.down_proj.rem_delta F32 7 16
-core_steps.12.layer.mlp.up_proj.lora_a F32 16 5120
-core_steps.12.layer.mlp.up_proj.lora_b F32 17408 16
-core_steps.12.layer.mlp.up_proj.pass_delta F32 7 16
-core_steps.12.layer.mlp.up_proj.rem_delta F32 7 16
-core_steps.12.mixer.delta_kappa F32 5120
-core_steps.12.mixer.dkappa_pass F32 7 5120
-core_steps.12.mixer.dkappa_rem F32 7 5120
-core_steps.12.mixer.gamma F32 5120
-core_steps.12.mixer.gamma_pass F32 7 5120
-core_steps.12.mixer.gamma_rem F32 7 5120
-core_steps.12.mixer.mix_a F32 128 5120
-core_steps.12.mixer.mix_b F32 5120 128
-core_steps.12.mixer.norm.weight F32 5120
-core_steps.13.layer.linear_attn.in_proj_a.lora_a F32 16 5120
-core_steps.13.layer.linear_attn.in_proj_a.lora_b F32 48 16
-core_steps.13.layer.linear_attn.in_proj_a.pass_delta F32 7 16
-core_steps.13.layer.linear_attn.in_proj_a.rem_delta F32 7 16
-core_steps.13.layer.linear_attn.in_proj_b.lora_a F32 16 5120
-core_steps.13.layer.linear_attn.in_proj_b.lora_b F32 48 16
-core_steps.13.layer.linear_attn.in_proj_b.pass_delta F32 7 16
-core_steps.13.layer.linear_attn.in_proj_b.rem_delta F32 7 16
-core_steps.13.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120
-core_steps.13.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16
-core_steps.13.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16
-core_steps.13.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16
-core_steps.13.layer.linear_attn.out_proj.lora_a F32 16 6144
-core_steps.13.layer.linear_attn.out_proj.lora_b F32 5120 16
-core_steps.13.layer.linear_attn.out_proj.pass_delta F32 7 16
-core_steps.13.layer.linear_attn.out_proj.rem_delta F32 7 16
-core_steps.13.layer.mlp.down_proj.lora_a F32 16 17408
-core_steps.13.layer.mlp.down_proj.lora_b F32 5120 16
-core_steps.13.layer.mlp.down_proj.pass_delta F32 7 16
-core_steps.13.layer.mlp.down_proj.rem_delta F32 7 16
-core_steps.13.layer.mlp.up_proj.lora_a F32 16 5120
-core_steps.13.layer.mlp.up_proj.lora_b F32 17408 16
-core_steps.13.layer.mlp.up_proj.pass_delta F32 7 16
-core_steps.13.layer.mlp.up_proj.rem_delta F32 7 16
-core_steps.13.mixer.delta_kappa F32 5120
-core_steps.13.mixer.dkappa_pass F32 7 5120
-core_steps.13.mixer.dkappa_rem F32 7 5120
-core_steps.13.mixer.gamma F32 5120
-core_steps.13.mixer.gamma_pass F32 7 5120
-core_steps.13.mixer.gamma_rem F32 7 5120
-core_steps.13.mixer.mix_a F32 128 5120
-core_steps.13.mixer.mix_b F32 5120 128
-core_steps.13.mixer.norm.weight F32 5120
-core_steps.14.layer.linear_attn.in_proj_a.lora_a F32 16 5120
-core_steps.14.layer.linear_attn.in_proj_a.lora_b F32 48 16
-core_steps.14.layer.linear_attn.in_proj_a.pass_delta F32 7 16
-core_steps.14.layer.linear_attn.in_proj_a.rem_delta F32 7 16
-core_steps.14.layer.linear_attn.in_proj_b.lora_a F32 16 5120
-core_steps.14.layer.linear_attn.in_proj_b.lora_b F32 48 16
-core_steps.14.layer.linear_attn.in_proj_b.pass_delta F32 7 16
-core_steps.14.layer.linear_attn.in_proj_b.rem_delta F32 7 16
-core_steps.14.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120
-core_steps.14.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16
-core_steps.14.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16
-core_steps.14.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16
-core_steps.14.layer.linear_attn.out_proj.lora_a F32 16 6144
-core_steps.14.layer.linear_attn.out_proj.lora_b F32 5120 16
-core_steps.14.layer.linear_attn.out_proj.pass_delta F32 7 16
-core_steps.14.layer.linear_attn.out_proj.rem_delta F32 7 16
-core_steps.14.layer.mlp.down_proj.lora_a F32 16 17408
-core_steps.14.layer.mlp.down_proj.lora_b F32 5120 16
-core_steps.14.layer.mlp.down_proj.pass_delta F32 7 16
-core_steps.14.layer.mlp.down_proj.rem_delta F32 7 16
-core_steps.14.layer.mlp.up_proj.lora_a F32 16 5120
-core_steps.14.layer.mlp.up_proj.lora_b F32 17408 16
-core_steps.14.layer.mlp.up_proj.pass_delta F32 7 16
-core_steps.14.layer.mlp.up_proj.rem_delta F32 7 16
-core_steps.14.mixer.delta_kappa F32 5120
-core_steps.14.mixer.dkappa_pass F32 7 5120
-core_steps.14.mixer.dkappa_rem F32 7 5120
-core_steps.14.mixer.gamma F32 5120
-core_steps.14.mixer.gamma_pass F32 7 5120
-core_steps.14.mixer.gamma_rem F32 7 5120
-core_steps.14.mixer.mix_a F32 128 5120
-core_steps.14.mixer.mix_b F32 5120 128
-core_steps.14.mixer.norm.weight F32 5120
-core_steps.15.layer.mlp.down_proj.lora_a F32 16 17408
-core_steps.15.layer.mlp.down_proj.lora_b F32 5120 16
-core_steps.15.layer.mlp.down_proj.pass_delta F32 7 16
-core_steps.15.layer.mlp.down_proj.rem_delta F32 7 16
-core_steps.15.layer.mlp.up_proj.lora_a F32 16 5120
-core_steps.15.layer.mlp.up_proj.lora_b F32 17408 16
-core_steps.15.layer.mlp.up_proj.pass_delta F32 7 16
-core_steps.15.layer.mlp.up_proj.rem_delta F32 7 16
-core_steps.15.layer.self_attn.k_proj.lora_a F32 16 5120
-core_steps.15.layer.self_attn.k_proj.lora_b F32 1024 16
-core_steps.15.layer.self_attn.k_proj.pass_delta F32 7 16
-core_steps.15.layer.self_attn.k_proj.rem_delta F32 7 16
-core_steps.15.layer.self_attn.o_proj.lora_a F32 16 6144
-core_steps.15.layer.self_attn.o_proj.lora_b F32 5120 16
-core_steps.15.layer.self_attn.o_proj.pass_delta F32 7 16
-core_steps.15.layer.self_attn.o_proj.rem_delta F32 7 16
-core_steps.15.layer.self_attn.q_proj.lora_a F32 16 5120
-core_steps.15.layer.self_attn.q_proj.lora_b F32 12288 16
-core_steps.15.layer.self_attn.q_proj.pass_delta F32 7 16
-core_steps.15.layer.self_attn.q_proj.rem_delta F32 7 16
-core_steps.15.layer.self_attn.v_proj.lora_a F32 16 5120
-core_steps.15.layer.self_attn.v_proj.lora_b F32 1024 16
-core_steps.15.layer.self_attn.v_proj.pass_delta F32 7 16
-core_steps.15.layer.self_attn.v_proj.rem_delta F32 7 16
-core_steps.15.mixer.delta_kappa F32 5120
-core_steps.15.mixer.dkappa_pass F32 7 5120
-core_steps.15.mixer.dkappa_rem F32 7 5120
-core_steps.15.mixer.gamma F32 5120
-core_steps.15.mixer.gamma_pass F32 7 5120
-core_steps.15.mixer.gamma_rem F32 7 5120
-core_steps.15.mixer.mix_a F32 128 5120
-core_steps.15.mixer.mix_b F32 5120 128
-core_steps.15.mixer.norm.weight F32 5120
-core_steps.2.layer.linear_attn.in_proj_a.lora_a F32 16 5120
-core_steps.2.layer.linear_attn.in_proj_a.lora_b F32 48 16
-core_steps.2.layer.linear_attn.in_proj_a.pass_delta F32 7 16
-core_steps.2.layer.linear_attn.in_proj_a.rem_delta F32 7 16
-core_steps.2.layer.linear_attn.in_proj_b.lora_a F32 16 5120
-core_steps.2.layer.linear_attn.in_proj_b.lora_b F32 48 16
-core_steps.2.layer.linear_attn.in_proj_b.pass_delta F32 7 16
-core_steps.2.layer.linear_attn.in_proj_b.rem_delta F32 7 16
-core_steps.2.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120
-core_steps.2.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16
-core_steps.2.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16
-core_steps.2.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16
-core_steps.2.layer.linear_attn.out_proj.lora_a F32 16 6144
-core_steps.2.layer.linear_attn.out_proj.lora_b F32 5120 16
-core_steps.2.layer.linear_attn.out_proj.pass_delta F32 7 16
-core_steps.2.layer.linear_attn.out_proj.rem_delta F32 7 16
-core_steps.2.layer.mlp.down_proj.lora_a F32 16 17408
-core_steps.2.layer.mlp.down_proj.lora_b F32 5120 16
-core_steps.2.layer.mlp.down_proj.pass_delta F32 7 16
-core_steps.2.layer.mlp.down_proj.rem_delta F32 7 16
-core_steps.2.layer.mlp.up_proj.lora_a F32 16 5120
-core_steps.2.layer.mlp.up_proj.lora_b F32 17408 16
-core_steps.2.layer.mlp.up_proj.pass_delta F32 7 16
-core_steps.2.layer.mlp.up_proj.rem_delta F32 7 16
-core_steps.2.mixer.delta_kappa F32 5120
-core_steps.2.mixer.dkappa_pass F32 7 5120
-core_steps.2.mixer.dkappa_rem F32 7 5120
-core_steps.2.mixer.gamma F32 5120
-core_steps.2.mixer.gamma_pass F32 7 5120
-core_steps.2.mixer.gamma_rem F32 7 5120
-core_steps.2.mixer.mix_a F32 128 5120
-core_steps.2.mixer.mix_b F32 5120 128
-core_steps.2.mixer.norm.weight F32 5120
-core_steps.3.layer.mlp.down_proj.lora_a F32 16 17408
-core_steps.3.layer.mlp.down_proj.lora_b F32 5120 16
-core_steps.3.layer.mlp.down_proj.pass_delta F32 7 16
-core_steps.3.layer.mlp.down_proj.rem_delta F32 7 16
-core_steps.3.layer.mlp.up_proj.lora_a F32 16 5120
-core_steps.3.layer.mlp.up_proj.lora_b F32 17408 16
-core_steps.3.layer.mlp.up_proj.pass_delta F32 7 16
-core_steps.3.layer.mlp.up_proj.rem_delta F32 7 16
-core_steps.3.layer.self_attn.k_proj.lora_a F32 16 5120
-core_steps.3.layer.self_attn.k_proj.lora_b F32 1024 16
-core_steps.3.layer.self_attn.k_proj.pass_delta F32 7 16
-core_steps.3.layer.self_attn.k_proj.rem_delta F32 7 16
-core_steps.3.layer.self_attn.o_proj.lora_a F32 16 6144
-core_steps.3.layer.self_attn.o_proj.lora_b F32 5120 16
-core_steps.3.layer.self_attn.o_proj.pass_delta F32 7 16
-core_steps.3.layer.self_attn.o_proj.rem_delta F32 7 16
-core_steps.3.layer.self_attn.q_proj.lora_a F32 16 5120
-core_steps.3.layer.self_attn.q_proj.lora_b F32 12288 16
-core_steps.3.layer.self_attn.q_proj.pass_delta F32 7 16
-core_steps.3.layer.self_attn.q_proj.rem_delta F32 7 16
-core_steps.3.layer.self_attn.v_proj.lora_a F32 16 5120
-core_steps.3.layer.self_attn.v_proj.lora_b F32 1024 16
-core_steps.3.layer.self_attn.v_proj.pass_delta F32 7 16
-core_steps.3.layer.self_attn.v_proj.rem_delta F32 7 16
-core_steps.3.mixer.delta_kappa F32 5120
-core_steps.3.mixer.dkappa_pass F32 7 5120
-core_steps.3.mixer.dkappa_rem F32 7 5120
-core_steps.3.mixer.gamma F32 5120
-core_steps.3.mixer.gamma_pass F32 7 5120
-core_steps.3.mixer.gamma_rem F32 7 5120
-core_steps.3.mixer.mix_a F32 128 5120
-core_steps.3.mixer.mix_b F32 5120 128
-core_steps.3.mixer.norm.weight F32 5120
-core_steps.4.layer.linear_attn.in_proj_a.lora_a F32 16 5120
-core_steps.4.layer.linear_attn.in_proj_a.lora_b F32 48 16
-core_steps.4.layer.linear_attn.in_proj_a.pass_delta F32 7 16
-core_steps.4.layer.linear_attn.in_proj_a.rem_delta F32 7 16
-core_steps.4.layer.linear_attn.in_proj_b.lora_a F32 16 5120
-core_steps.4.layer.linear_attn.in_proj_b.lora_b F32 48 16
-core_steps.4.layer.linear_attn.in_proj_b.pass_delta F32 7 16
-core_steps.4.layer.linear_attn.in_proj_b.rem_delta F32 7 16
-core_steps.4.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120
-core_steps.4.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16
-core_steps.4.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16
-core_steps.4.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16
-core_steps.4.layer.linear_attn.out_proj.lora_a F32 16 6144
-core_steps.4.layer.linear_attn.out_proj.lora_b F32 5120 16
-core_steps.4.layer.linear_attn.out_proj.pass_delta F32 7 16
-core_steps.4.layer.linear_attn.out_proj.rem_delta F32 7 16
-core_steps.4.layer.mlp.down_proj.lora_a F32 16 17408
-core_steps.4.layer.mlp.down_proj.lora_b F32 5120 16
-core_steps.4.layer.mlp.down_proj.pass_delta F32 7 16
-core_steps.4.layer.mlp.down_proj.rem_delta F32 7 16
-core_steps.4.layer.mlp.up_proj.lora_a F32 16 5120
-core_steps.4.layer.mlp.up_proj.lora_b F32 17408 16
-core_steps.4.layer.mlp.up_proj.pass_delta F32 7 16
-core_steps.4.layer.mlp.up_proj.rem_delta F32 7 16
-core_steps.4.mixer.delta_kappa F32 5120
-core_steps.4.mixer.dkappa_pass F32 7 5120
-core_steps.4.mixer.dkappa_rem F32 7 5120
-core_steps.4.mixer.gamma F32 5120
-core_steps.4.mixer.gamma_pass F32 7 5120
-core_steps.4.mixer.gamma_rem F32 7 5120
-core_steps.4.mixer.mix_a F32 128 5120
-core_steps.4.mixer.mix_b F32 5120 128
-core_steps.4.mixer.norm.weight F32 5120
-core_steps.5.layer.linear_attn.in_proj_a.lora_a F32 16 5120
-core_steps.5.layer.linear_attn.in_proj_a.lora_b F32 48 16
-core_steps.5.layer.linear_attn.in_proj_a.pass_delta F32 7 16
-core_steps.5.layer.linear_attn.in_proj_a.rem_delta F32 7 16
-core_steps.5.layer.linear_attn.in_proj_b.lora_a F32 16 5120
-core_steps.5.layer.linear_attn.in_proj_b.lora_b F32 48 16
-core_steps.5.layer.linear_attn.in_proj_b.pass_delta F32 7 16
-core_steps.5.layer.linear_attn.in_proj_b.rem_delta F32 7 16
-core_steps.5.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120
-core_steps.5.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16
-core_steps.5.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16
-core_steps.5.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16
-core_steps.5.layer.linear_attn.out_proj.lora_a F32 16 6144
-core_steps.5.layer.linear_attn.out_proj.lora_b F32 5120 16
-core_steps.5.layer.linear_attn.out_proj.pass_delta F32 7 16
-core_steps.5.layer.linear_attn.out_proj.rem_delta F32 7 16
-core_steps.5.layer.mlp.down_proj.lora_a F32 16 17408
-core_steps.5.layer.mlp.down_proj.lora_b F32 5120 16
-core_steps.5.layer.mlp.down_proj.pass_delta F32 7 16
-core_steps.5.layer.mlp.down_proj.rem_delta F32 7 16
-core_steps.5.layer.mlp.up_proj.lora_a F32 16 5120
-core_steps.5.layer.mlp.up_proj.lora_b F32 17408 16
-core_steps.5.layer.mlp.up_proj.pass_delta F32 7 16
-core_steps.5.layer.mlp.up_proj.rem_delta F32 7 16
-core_steps.5.mixer.delta_kappa F32 5120
-core_steps.5.mixer.dkappa_pass F32 7 5120
-core_steps.5.mixer.dkappa_rem F32 7 5120
-core_steps.5.mixer.gamma F32 5120
-core_steps.5.mixer.gamma_pass F32 7 5120
-core_steps.5.mixer.gamma_rem F32 7 5120
-core_steps.5.mixer.mix_a F32 128 5120
-core_steps.5.mixer.mix_b F32 5120 128
-core_steps.5.mixer.norm.weight F32 5120
-core_steps.6.layer.linear_attn.in_proj_a.lora_a F32 16 5120
-core_steps.6.layer.linear_attn.in_proj_a.lora_b F32 48 16
-core_steps.6.layer.linear_attn.in_proj_a.pass_delta F32 7 16
-core_steps.6.layer.linear_attn.in_proj_a.rem_delta F32 7 16
-core_steps.6.layer.linear_attn.in_proj_b.lora_a F32 16 5120
-core_steps.6.layer.linear_attn.in_proj_b.lora_b F32 48 16
-core_steps.6.layer.linear_attn.in_proj_b.pass_delta F32 7 16
-core_steps.6.layer.linear_attn.in_proj_b.rem_delta F32 7 16
-core_steps.6.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120
-core_steps.6.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16
-core_steps.6.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16
-core_steps.6.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16
-core_steps.6.layer.linear_attn.out_proj.lora_a F32 16 6144
-core_steps.6.layer.linear_attn.out_proj.lora_b F32 5120 16
-core_steps.6.layer.linear_attn.out_proj.pass_delta F32 7 16
-core_steps.6.layer.linear_attn.out_proj.rem_delta F32 7 16
-core_steps.6.layer.mlp.down_proj.lora_a F32 16 17408
-core_steps.6.layer.mlp.down_proj.lora_b F32 5120 16
-core_steps.6.layer.mlp.down_proj.pass_delta F32 7 16
-core_steps.6.layer.mlp.down_proj.rem_delta F32 7 16
-core_steps.6.layer.mlp.up_proj.lora_a F32 16 5120
-core_steps.6.layer.mlp.up_proj.lora_b F32 17408 16
-core_steps.6.layer.mlp.up_proj.pass_delta F32 7 16
-core_steps.6.layer.mlp.up_proj.rem_delta F32 7 16
-core_steps.6.mixer.delta_kappa F32 5120
-core_steps.6.mixer.dkappa_pass F32 7 5120
-core_steps.6.mixer.dkappa_rem F32 7 5120
-core_steps.6.mixer.gamma F32 5120
-core_steps.6.mixer.gamma_pass F32 7 5120
-core_steps.6.mixer.gamma_rem F32 7 5120
-core_steps.6.mixer.mix_a F32 128 5120
-core_steps.6.mixer.mix_b F32 5120 128
-core_steps.6.mixer.norm.weight F32 5120
-core_steps.7.layer.mlp.down_proj.lora_a F32 16 17408
-core_steps.7.layer.mlp.down_proj.lora_b F32 5120 16
-core_steps.7.layer.mlp.down_proj.pass_delta F32 7 16
-core_steps.7.layer.mlp.down_proj.rem_delta F32 7 16
-core_steps.7.layer.mlp.up_proj.lora_a F32 16 5120
-core_steps.7.layer.mlp.up_proj.lora_b F32 17408 16
-core_steps.7.layer.mlp.up_proj.pass_delta F32 7 16
-core_steps.7.layer.mlp.up_proj.rem_delta F32 7 16
-core_steps.7.layer.self_attn.k_proj.lora_a F32 16 5120
-core_steps.7.layer.self_attn.k_proj.lora_b F32 1024 16
-core_steps.7.layer.self_attn.k_proj.pass_delta F32 7 16
-core_steps.7.layer.self_attn.k_proj.rem_delta F32 7 16
-core_steps.7.layer.self_attn.o_proj.lora_a F32 16 6144
-core_steps.7.layer.self_attn.o_proj.lora_b F32 5120 16
-core_steps.7.layer.self_attn.o_proj.pass_delta F32 7 16
-core_steps.7.layer.self_attn.o_proj.rem_delta F32 7 16
-core_steps.7.layer.self_attn.q_proj.lora_a F32 16 5120
-core_steps.7.layer.self_attn.q_proj.lora_b F32 12288 16
-core_steps.7.layer.self_attn.q_proj.pass_delta F32 7 16
-core_steps.7.layer.self_attn.q_proj.rem_delta F32 7 16
-core_steps.7.layer.self_attn.v_proj.lora_a F32 16 5120
-core_steps.7.layer.self_attn.v_proj.lora_b F32 1024 16
-core_steps.7.layer.self_attn.v_proj.pass_delta F32 7 16
-core_steps.7.layer.self_attn.v_proj.rem_delta F32 7 16
-core_steps.7.mixer.delta_kappa F32 5120
-core_steps.7.mixer.dkappa_pass F32 7 5120
-core_steps.7.mixer.dkappa_rem F32 7 5120
-core_steps.7.mixer.gamma F32 5120
-core_steps.7.mixer.gamma_pass F32 7 5120
-core_steps.7.mixer.gamma_rem F32 7 5120
-core_steps.7.mixer.mix_a F32 128 5120
-core_steps.7.mixer.mix_b F32 5120 128
-core_steps.7.mixer.norm.weight F32 5120
-core_steps.8.layer.linear_attn.in_proj_a.lora_a F32 16 5120
-core_steps.8.layer.linear_attn.in_proj_a.lora_b F32 48 16
-core_steps.8.layer.linear_attn.in_proj_a.pass_delta F32 7 16
-core_steps.8.layer.linear_attn.in_proj_a.rem_delta F32 7 16
-core_steps.8.layer.linear_attn.in_proj_b.lora_a F32 16 5120
-core_steps.8.layer.linear_attn.in_proj_b.lora_b F32 48 16
-core_steps.8.layer.linear_attn.in_proj_b.pass_delta F32 7 16
-core_steps.8.layer.linear_attn.in_proj_b.rem_delta F32 7 16
-core_steps.8.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120
-core_steps.8.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16
-core_steps.8.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16
-core_steps.8.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16
-core_steps.8.layer.linear_attn.out_proj.lora_a F32 16 6144
-core_steps.8.layer.linear_attn.out_proj.lora_b F32 5120 16
-core_steps.8.layer.linear_attn.out_proj.pass_delta F32 7 16
-core_steps.8.layer.linear_attn.out_proj.rem_delta F32 7 16
-core_steps.8.layer.mlp.down_proj.lora_a F32 16 17408
-core_steps.8.layer.mlp.down_proj.lora_b F32 5120 16
-core_steps.8.layer.mlp.down_proj.pass_delta F32 7 16
-core_steps.8.layer.mlp.down_proj.rem_delta F32 7 16
-core_steps.8.layer.mlp.up_proj.lora_a F32 16 5120
-core_steps.8.layer.mlp.up_proj.lora_b F32 17408 16
-core_steps.8.layer.mlp.up_proj.pass_delta F32 7 16
-core_steps.8.layer.mlp.up_proj.rem_delta F32 7 16
-core_steps.8.mixer.delta_kappa F32 5120
-core_steps.8.mixer.dkappa_pass F32 7 5120
-core_steps.8.mixer.dkappa_rem F32 7 5120
-core_steps.8.mixer.gamma F32 5120
-core_steps.8.mixer.gamma_pass F32 7 5120
-core_steps.8.mixer.gamma_rem F32 7 5120
-core_steps.8.mixer.mix_a F32 128 5120
-core_steps.8.mixer.mix_b F32 5120 128
-core_steps.8.mixer.norm.weight F32 5120
-core_steps.9.layer.linear_attn.in_proj_a.lora_a F32 16 5120
-core_steps.9.layer.linear_attn.in_proj_a.lora_b F32 48 16
-core_steps.9.layer.linear_attn.in_proj_a.pass_delta F32 7 16
-core_steps.9.layer.linear_attn.in_proj_a.rem_delta F32 7 16
-core_steps.9.layer.linear_attn.in_proj_b.lora_a F32 16 5120
-core_steps.9.layer.linear_attn.in_proj_b.lora_b F32 48 16
-core_steps.9.layer.linear_attn.in_proj_b.pass_delta F32 7 16
-core_steps.9.layer.linear_attn.in_proj_b.rem_delta F32 7 16
-core_steps.9.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120
-core_steps.9.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16
-core_steps.9.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16
-core_steps.9.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16
-core_steps.9.layer.linear_attn.out_proj.lora_a F32 16 6144
-core_steps.9.layer.linear_attn.out_proj.lora_b F32 5120 16
-core_steps.9.layer.linear_attn.out_proj.pass_delta F32 7 16
-core_steps.9.layer.linear_attn.out_proj.rem_delta F32 7 16
-core_steps.9.layer.mlp.down_proj.lora_a F32 16 17408
-core_steps.9.layer.mlp.down_proj.lora_b F32 5120 16
-core_steps.9.layer.mlp.down_proj.pass_delta F32 7 16
-core_steps.9.layer.mlp.down_proj.rem_delta F32 7 16
-core_steps.9.layer.mlp.up_proj.lora_a F32 16 5120
-core_steps.9.layer.mlp.up_proj.lora_b F32 17408 16
-core_steps.9.layer.mlp.up_proj.pass_delta F32 7 16
-core_steps.9.layer.mlp.up_proj.rem_delta F32 7 16
-core_steps.9.mixer.delta_kappa F32 5120
-core_steps.9.mixer.dkappa_pass F32 7 5120
-core_steps.9.mixer.dkappa_rem F32 7 5120
-core_steps.9.mixer.gamma F32 5120
-core_steps.9.mixer.gamma_pass F32 7 5120
-core_steps.9.mixer.gamma_rem F32 7 5120
-core_steps.9.mixer.mix_a F32 128 5120
-core_steps.9.mixer.mix_b F32 5120 128
-core_steps.9.mixer.norm.weight F32 5120
-workspace_entry.entry_a F32 128 10240
-workspace_entry.entry_b F32 5120 128
-workspace_entry.g_mix_base F32 5120
-workspace_entry.g_mix_pass F32 7 5120
-workspace_entry.g_mix_rem F32 7 5120
-workspace_entry.g_state_base F32 5120
-workspace_entry.g_state_pass F32 7 5120
-workspace_entry.g_state_rem F32 7 5120
-workspace_entry.norm_a.weight F32 5120
-workspace_entry.norm_s.weight F32 5120
+coda.0.linear_attn.in_proj_a.lora_a F32 16 5120 @78948928 79276608
+coda.0.linear_attn.in_proj_a.lora_b F32 48 16 @251411456 251414528
+coda.0.linear_attn.in_proj_b.lora_a F32 16 5120 @50834176 51161856
+coda.0.linear_attn.in_proj_b.lora_b F32 48 16 @242808000 242811072
+coda.0.linear_attn.in_proj_qkv.lora_a F32 16 5120 @185348160 185675840
+coda.0.linear_attn.in_proj_qkv.lora_b F32 10240 16 @250734720 251390080
+coda.0.linear_attn.out_proj.lora_a F32 16 6144 @116941248 117334464
+coda.0.linear_attn.out_proj.lora_b F32 5120 16 @154796288 155123968
+coda.0.mlp.down_proj.lora_a F32 16 17408 @49720064 50834176
+coda.0.mlp.down_proj.lora_b F32 5120 16 @225344128 225671808
+coda.0.mlp.up_proj.lora_a F32 16 5120 @233514112 233841792
+coda.0.mlp.up_proj.lora_b F32 17408 16 @106473536 107587648
+coda.1.linear_attn.in_proj_a.lora_a F32 16 5120 @206868480 207196160
+coda.1.linear_attn.in_proj_a.lora_b F32 48 16 @107915328 107918400
+coda.1.linear_attn.in_proj_b.lora_a F32 16 5120 @242958848 243286528
+coda.1.linear_attn.in_proj_b.lora_b F32 48 16 @212786496 212789568
+coda.1.linear_attn.in_proj_qkv.lora_a F32 16 5120 @105345792 105673472
+coda.1.linear_attn.in_proj_qkv.lora_b F32 10240 16 @228631936 229287296
+coda.1.linear_attn.out_proj.lora_a F32 16 6144 @68091200 68484416
+coda.1.linear_attn.out_proj.lora_b F32 5120 16 @146021440 146349120
+coda.1.mlp.down_proj.lora_a F32 16 17408 @179185984 180300096
+coda.1.mlp.down_proj.lora_b F32 5120 16 @212458816 212786496
+coda.1.mlp.up_proj.lora_a F32 16 5120 @66321728 66649408
+coda.1.mlp.up_proj.lora_b F32 17408 16 @169206656 170320768
+coda.10.linear_attn.in_proj_a.lora_a F32 16 5120 @151781632 152109312
+coda.10.linear_attn.in_proj_a.lora_b F32 48 16 @160195136 160198208
+coda.10.linear_attn.in_proj_b.lora_a F32 16 5120 @160755264 161082944
+coda.10.linear_attn.in_proj_b.lora_b F32 48 16 @241797440 241800512
+coda.10.linear_attn.in_proj_qkv.lora_a F32 16 5120 @178858304 179185984
+coda.10.linear_attn.in_proj_qkv.lora_b F32 10240 16 @165601728 166257088
+coda.10.linear_attn.out_proj.lora_a F32 16 6144 @159385152 159778368
+coda.10.linear_attn.out_proj.lora_b F32 5120 16 @238517120 238844800
+coda.10.mlp.down_proj.lora_a F32 16 17408 @211344704 212458816
+coda.10.mlp.down_proj.lora_b F32 5120 16 @158728896 159056576
+coda.10.mlp.up_proj.lora_a F32 16 5120 @226009152 226336832
+coda.10.mlp.up_proj.lora_b F32 17408 16 @153682176 154796288
+coda.11.mlp.down_proj.lora_a F32 16 17408 @130940864 132054976
+coda.11.mlp.down_proj.lora_b F32 5120 16 @150219712 150547392
+coda.11.mlp.up_proj.lora_a F32 16 5120 @150568768 150896448
+coda.11.mlp.up_proj.lora_b F32 17408 16 @123192640 124306752
+coda.11.self_attn.k_proj.lora_a F32 16 5120 @136273920 136601600
+coda.11.self_attn.k_proj.lora_b F32 1024 16 @210316160 210381696
+coda.11.self_attn.o_proj.lora_a F32 16 6144 @151388416 151781632
+coda.11.self_attn.o_proj.lora_b F32 5120 16 @225681472 226009152
+coda.11.self_attn.q_proj.lora_a F32 16 5120 @177851712 178179392
+coda.11.self_attn.q_proj.lora_b F32 12288 16 @197733056 198519488
+coda.11.self_attn.v_proj.lora_a F32 16 5120 @229287296 229614976
+coda.11.self_attn.v_proj.lora_b F32 1024 16 @152502528 152568064
+coda.2.linear_attn.in_proj_a.lora_a F32 16 5120 @116142528 116470208
+coda.2.linear_attn.in_proj_a.lora_b F32 48 16 @225675328 225678400
+coda.2.linear_attn.in_proj_b.lora_a F32 16 5120 @210873216 211200896
+coda.2.linear_attn.in_proj_b.lora_b F32 48 16 @242128192 242131264
+coda.2.linear_attn.in_proj_qkv.lora_a F32 16 5120 @175754560 176082240
+coda.2.linear_attn.in_proj_qkv.lora_b F32 10240 16 @134961408 135616768
+coda.2.linear_attn.out_proj.lora_a F32 16 6144 @202583168 202976384
+coda.2.linear_attn.out_proj.lora_b F32 5120 16 @230729536 231057216
+coda.2.mlp.down_proj.lora_a F32 16 17408 @164487616 165601728
+coda.2.mlp.down_proj.lora_b F32 5120 16 @235284480 235612160
+coda.2.mlp.up_proj.lora_a F32 16 5120 @140886464 141214144
+coda.2.mlp.up_proj.lora_b F32 17408 16 @234169920 235284032
+coda.3.mlp.down_proj.lora_a F32 16 17408 @201469056 202583168
+coda.3.mlp.down_proj.lora_b F32 5120 16 @149868480 150196160
+coda.3.mlp.up_proj.lora_a F32 16 5120 @227484160 227811840
+coda.3.mlp.up_proj.lora_b F32 17408 16 @209031616 210145728
+coda.3.self_attn.k_proj.lora_a F32 16 5120 @249932480 250260160
+coda.3.self_attn.k_proj.lora_b F32 1024 16 @60734016 60799552
+coda.3.self_attn.o_proj.lora_a F32 16 6144 @55968704 56361920
+coda.3.self_attn.o_proj.lora_b F32 5120 16 @107587648 107915328
+coda.3.self_attn.q_proj.lora_a F32 16 5120 @137466304 137793984
+coda.3.self_attn.q_proj.lora_b F32 12288 16 @76905024 77691456
+coda.3.self_attn.v_proj.lora_a F32 16 5120 @228282880 228610560
+coda.3.self_attn.v_proj.lora_b F32 1024 16 @231384896 231450432
+coda.4.linear_attn.in_proj_a.lora_a F32 16 5120 @189759552 190087232
+coda.4.linear_attn.in_proj_a.lora_b F32 48 16 @146870784 146873856
+coda.4.linear_attn.in_proj_b.lora_a F32 16 5120 @55641024 55968704
+coda.4.linear_attn.in_proj_b.lora_b F32 48 16 @225671808 225674880
+coda.4.linear_attn.in_proj_qkv.lora_a F32 16 5120 @227012672 227340352
+coda.4.linear_attn.in_proj_qkv.lora_b F32 10240 16 @112311104 112966464
+coda.4.linear_attn.out_proj.lora_a F32 16 6144 @79281472 79674688
+coda.4.linear_attn.out_proj.lora_b F32 5120 16 @210545536 210873216
+coda.4.mlp.down_proj.lora_a F32 16 17408 @198847168 199961280
+coda.4.mlp.down_proj.lora_b F32 5120 16 @218311296 218638976
+coda.4.mlp.up_proj.lora_a F32 16 5120 @159057472 159385152
+coda.4.mlp.up_proj.lora_b F32 17408 16 @191550400 192664512
+coda.5.linear_attn.in_proj_a.lora_a F32 16 5120 @215217920 215545600
+coda.5.linear_attn.in_proj_a.lora_b F32 48 16 @242811968 242815040
+coda.5.linear_attn.in_proj_b.lora_a F32 16 5120 @63895552 64223232
+coda.5.linear_attn.in_proj_b.lora_b F32 48 16 @160171584 160174656
+coda.5.linear_attn.in_proj_qkv.lora_a F32 16 5120 @223902336 224230016
+coda.5.linear_attn.in_proj_qkv.lora_b F32 10240 16 @214234880 214890240
+coda.5.linear_attn.out_proj.lora_a F32 16 6144 @238123456 238516672
+coda.5.linear_attn.out_proj.lora_b F32 5120 16 @155779328 156107008
+coda.5.mlp.down_proj.lora_a F32 16 17408 @212789568 213903680
+coda.5.mlp.down_proj.lora_b F32 5120 16 @132199232 132526912
+coda.5.mlp.up_proj.lora_a F32 16 5120 @133519616 133847296
+coda.5.mlp.up_proj.lora_b F32 17408 16 @75789568 76903680
+coda.6.linear_attn.in_proj_a.lora_a F32 16 5120 @143070976 143398656
+coda.6.linear_attn.in_proj_a.lora_b F32 48 16 @71205056 71208128
+coda.6.linear_attn.in_proj_b.lora_a F32 16 5120 @203119744 203447424
+coda.6.linear_attn.in_proj_b.lora_b F32 48 16 @178834752 178837824
+coda.6.linear_attn.in_proj_qkv.lora_a F32 16 5120 @207196160 207523840
+coda.6.linear_attn.in_proj_qkv.lora_b F32 10240 16 @203447424 204102784
+coda.6.linear_attn.out_proj.lora_a F32 16 6144 @68484416 68877632
+coda.6.linear_attn.out_proj.lora_b F32 5120 16 @198519488 198847168
+coda.6.mlp.down_proj.lora_a F32 16 17408 @152568064 153682176
+coda.6.mlp.down_proj.lora_b F32 5120 16 @214890240 215217920
+coda.6.mlp.up_proj.lora_a F32 16 5120 @232854784 233182464
+coda.6.mlp.up_proj.lora_b F32 17408 16 @235939840 237053952
+coda.7.mlp.down_proj.lora_a F32 16 17408 @207917504 209031616
+coda.7.mlp.down_proj.lora_b F32 5120 16 @180693760 181021440
+coda.7.mlp.up_proj.lora_a F32 16 5120 @56382400 56710080
+coda.7.mlp.up_proj.lora_b F32 17408 16 @190435840 191549952
+coda.7.self_attn.k_proj.lora_a F32 16 5120 @190108160 190435840
+coda.7.self_attn.k_proj.lora_b F32 1024 16 @184298240 184363776
+coda.7.self_attn.o_proj.lora_a F32 16 6144 @137072640 137465856
+coda.7.self_attn.o_proj.lora_b F32 5120 16 @183642880 183970560
+coda.7.self_attn.q_proj.lora_a F32 16 5120 @194783936 195111616
+coda.7.self_attn.q_proj.lora_b F32 12288 16 @200354496 201140928
+coda.7.self_attn.v_proj.lora_a F32 16 5120 @201141376 201469056
+coda.7.self_attn.v_proj.lora_b F32 1024 16 @69205760 69271296
+coda.8.linear_attn.in_proj_a.lora_a F32 16 5120 @174399808 174727488
+coda.8.linear_attn.in_proj_a.lora_b F32 48 16 @174396736 174399808
+coda.8.linear_attn.in_proj_b.lora_a F32 16 5120 @51720256 52047936
+coda.8.linear_attn.in_proj_b.lora_b F32 48 16 @175731008 175734080
+coda.8.linear_attn.in_proj_qkv.lora_a F32 16 5120 @237053952 237381632
+coda.8.linear_attn.in_proj_qkv.lora_b F32 10240 16 @178179392 178834752
+coda.8.linear_attn.out_proj.lora_a F32 16 6144 @174003520 174396736
+coda.8.linear_attn.out_proj.lora_b F32 5120 16 @173532480 173860160
+coda.8.mlp.down_proj.lora_a F32 16 17408 @167371648 168485760
+coda.8.mlp.down_proj.lora_b F32 5120 16 @122864512 123192192
+coda.8.mlp.up_proj.lora_a F32 16 5120 @170320768 170648448
+coda.8.mlp.up_proj.lora_b F32 17408 16 @171304256 172418368
+coda.9.linear_attn.in_proj_a.lora_a F32 16 5120 @168878976 169206656
+coda.9.linear_attn.in_proj_a.lora_b F32 48 16 @210289536 210292608
+coda.9.linear_attn.in_proj_b.lora_a F32 16 5120 @227811840 228139520
+coda.9.linear_attn.in_proj_b.lora_b F32 48 16 @214231360 214234432
+coda.9.linear_attn.in_proj_qkv.lora_a F32 16 5120 @170648448 170976128
+coda.9.linear_attn.in_proj_qkv.lora_b F32 10240 16 @64552256 65207616
+coda.9.linear_attn.out_proj.lora_a F32 16 6144 @148532736 148925952
+coda.9.linear_attn.out_proj.lora_b F32 5120 16 @233842240 234169920
+coda.9.mlp.down_proj.lora_a F32 16 17408 @176082240 177196352
+coda.9.mlp.down_proj.lora_b F32 5120 16 @129026240 129353920
+coda.9.mlp.up_proj.lora_a F32 16 5120 @226336832 226664512
+coda.9.mlp.up_proj.lora_b F32 17408 16 @166257088 167371200
+core_steps.0.layer.linear_attn.in_proj_a.lora_a F32 16 5120 @241469760 241797440
+core_steps.0.layer.linear_attn.in_proj_a.lora_b F32 48 16 @146823680 146826752
+core_steps.0.layer.linear_attn.in_proj_a.pass_delta F32 7 16 @164032512 164032960
+core_steps.0.layer.linear_attn.in_proj_a.rem_delta F32 7 16 @243431680 243432128
+core_steps.0.layer.linear_attn.in_proj_b.lora_a F32 16 5120 @146873856 147201536
+core_steps.0.layer.linear_attn.in_proj_b.lora_b F32 48 16 @146847232 146850304
+core_steps.0.layer.linear_attn.in_proj_b.pass_delta F32 7 16 @158728448 158728896
+core_steps.0.layer.linear_attn.in_proj_b.rem_delta F32 7 16 @243430336 243430784
+core_steps.0.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120 @148205056 148532736
+core_steps.0.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16 @147201536 147856896
+core_steps.0.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16 @76904128 76904576
+core_steps.0.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16 @228631488 228631936
+core_steps.0.layer.linear_attn.out_proj.lora_a F32 16 6144 @207524288 207917504
+core_steps.0.layer.linear_attn.out_proj.lora_b F32 5120 16 @226684992 227012672
+core_steps.0.layer.linear_attn.out_proj.pass_delta F32 7 16 @60802624 60803072
+core_steps.0.layer.linear_attn.out_proj.rem_delta F32 7 16 @143398656 143399104
+core_steps.0.layer.mlp.down_proj.lora_a F32 16 17408 @141935936 143050048
+core_steps.0.layer.mlp.down_proj.lora_b F32 5120 16 @151060736 151388416
+core_steps.0.layer.mlp.down_proj.pass_delta F32 7 16 @129353920 129354368
+core_steps.0.layer.mlp.down_proj.rem_delta F32 7 16 @141542272 141542720
+core_steps.0.layer.mlp.up_proj.lora_a F32 16 5120 @141214144 141541824
+core_steps.0.layer.mlp.up_proj.lora_b F32 17408 16 @231596864 232710976
+core_steps.0.layer.mlp.up_proj.pass_delta F32 7 16 @194782592 194783040
+core_steps.0.layer.mlp.up_proj.rem_delta F32 7 16 @94456064 94456512
+core_steps.0.mixer.delta_kappa F32 5120 @146850304 146870784
+core_steps.0.mixer.dkappa_pass F32 7 5120 @160611904 160755264
+core_steps.0.mixer.dkappa_rem F32 7 5120 @136601600 136744960
+core_steps.0.mixer.gamma F32 5120 @59989568 60010048
+core_steps.0.mixer.gamma_pass F32 7 5120 @120099264 120242624
+core_steps.0.mixer.gamma_rem F32 7 5120 @130469824 130613184
+core_steps.0.mixer.mix_a F32 128 5120 @98140608 100762048
+core_steps.0.mixer.mix_b F32 5120 128 @215689856 218311296
+core_steps.0.mixer.norm.weight F32 5120 @148925952 148946432
+core_steps.1.layer.linear_attn.in_proj_a.lora_a F32 16 5120 @95714880 96042560
+core_steps.1.layer.linear_attn.in_proj_a.lora_b F32 48 16 @132526912 132529984
+core_steps.1.layer.linear_attn.in_proj_a.pass_delta F32 7 16 @132198784 132199232
+core_steps.1.layer.linear_attn.in_proj_a.rem_delta F32 7 16 @132198336 132198784
+core_steps.1.layer.linear_attn.in_proj_b.lora_a F32 16 5120 @135616768 135944448
+core_steps.1.layer.linear_attn.in_proj_b.lora_b F32 48 16 @133188416 133191488
+core_steps.1.layer.linear_attn.in_proj_b.pass_delta F32 7 16 @159056576 159057024
+core_steps.1.layer.linear_attn.in_proj_b.rem_delta F32 7 16 @137465856 137466304
+core_steps.1.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120 @111654848 111982528
+core_steps.1.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16 @175075648 175731008
+core_steps.1.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16 @133191488 133191936
+core_steps.1.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16 @184363776 184364224
+core_steps.1.layer.linear_attn.out_proj.lora_a F32 16 6144 @60013120 60406336
+core_steps.1.layer.linear_attn.out_proj.lora_b F32 5120 16 @130613184 130940864
+core_steps.1.layer.linear_attn.out_proj.pass_delta F32 7 16 @242811520 242811968
+core_steps.1.layer.linear_attn.out_proj.rem_delta F32 7 16 @130468928 130469376
+core_steps.1.layer.mlp.down_proj.lora_a F32 16 17408 @129354816 130468928
+core_steps.1.layer.mlp.down_proj.lora_b F32 5120 16 @128370432 128698112
+core_steps.1.layer.mlp.down_proj.pass_delta F32 7 16 @124634432 124634880
+core_steps.1.layer.mlp.down_proj.rem_delta F32 7 16 @146492480 146492928
+core_steps.1.layer.mlp.up_proj.lora_a F32 16 5120 @124306752 124634432
+core_steps.1.layer.mlp.up_proj.lora_b F32 17408 16 @69292224 70406336
+core_steps.1.layer.mlp.up_proj.pass_delta F32 7 16 @123192192 123192640
+core_steps.1.layer.mlp.up_proj.rem_delta F32 7 16 @150896448 150896896
+core_steps.1.mixer.delta_kappa F32 5120 @56361920 56382400
+core_steps.1.mixer.dkappa_pass F32 7 5120 @140743104 140886464
+core_steps.1.mixer.dkappa_rem F32 7 5120 @115999168 116142528
+core_steps.1.mixer.gamma F32 5120 @147856896 147877376
+core_steps.1.mixer.gamma_pass F32 7 5120 @116470208 116613568
+core_steps.1.mixer.gamma_rem F32 7 5120 @149376960 149520320
+core_steps.1.mixer.mix_a F32 128 5120 @185696320 188317760
+core_steps.1.mixer.mix_b F32 5120 128 @117334464 119955904
+core_steps.1.mixer.norm.weight F32 5120 @226664512 226684992
+core_steps.10.layer.linear_attn.in_proj_a.lora_a F32 16 5120 @35468224 35795904
+core_steps.10.layer.linear_attn.in_proj_a.lora_b F32 48 16 @79277504 79280576
+core_steps.10.layer.linear_attn.in_proj_a.pass_delta F32 7 16 @190087232 190087680
+core_steps.10.layer.linear_attn.in_proj_a.rem_delta F32 7 16 @59594560 59595008
+core_steps.10.layer.linear_attn.in_proj_b.lora_a F32 16 5120 @35795904 36123584
+core_steps.10.layer.linear_attn.in_proj_b.lora_b F32 48 16 @233182464 233185536
+core_steps.10.layer.linear_attn.in_proj_b.pass_delta F32 7 16 @227483712 227484160
+core_steps.10.layer.linear_attn.in_proj_b.rem_delta F32 7 16 @42257536 42257984
+core_steps.10.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120 @36778944 37106624
+core_steps.10.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16 @36123584 36778944
+core_steps.10.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16 @164032064 164032512
+core_steps.10.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16 @242811072 242811520
+core_steps.10.layer.linear_attn.out_proj.lora_a F32 16 6144 @42586112 42979328
+core_steps.10.layer.linear_attn.out_proj.lora_b F32 5120 16 @35140096 35467776
+core_steps.10.layer.linear_attn.out_proj.pass_delta F32 7 16 @37249984 37250432
+core_steps.10.layer.linear_attn.out_proj.rem_delta F32 7 16 @111982976 111983424
+core_steps.10.layer.mlp.down_proj.lora_a F32 16 17408 @34025984 35140096
+core_steps.10.layer.mlp.down_proj.lora_b F32 5120 16 @33698304 34025984
+core_steps.10.layer.mlp.down_proj.pass_delta F32 7 16 @110540288 110540736
+core_steps.10.layer.mlp.down_proj.rem_delta F32 7 16 @33697856 33698304
+core_steps.10.layer.mlp.up_proj.lora_a F32 16 5120 @59266880 59594560
+core_steps.10.layer.mlp.up_proj.lora_b F32 17408 16 @32583744 33697856
+core_steps.10.layer.mlp.up_proj.pass_delta F32 7 16 @32583296 32583744
+core_steps.10.layer.mlp.up_proj.rem_delta F32 7 16 @32582848 32583296
+core_steps.10.mixer.delta_kappa F32 5120 @160174656 160195136
+core_steps.10.mixer.dkappa_pass F32 7 5120 @29653760 29797120
+core_steps.10.mixer.dkappa_rem F32 7 5120 @29117184 29260544
+core_steps.10.mixer.gamma F32 5120 @164467136 164487616
+core_steps.10.mixer.gamma_pass F32 7 5120 @243286976 243430336
+core_steps.10.mixer.gamma_rem F32 7 5120 @29797568 29940928
+core_steps.10.mixer.mix_a F32 128 5120 @72054016 74675456
+core_steps.10.mixer.mix_b F32 5120 128 @29940928 32562368
+core_steps.10.mixer.norm.weight F32 5120 @32562368 32582848
+core_steps.11.layer.mlp.down_proj.lora_a F32 16 17408 @26285952 27400064
+core_steps.11.layer.mlp.down_proj.lora_b F32 5120 16 @140415424 140743104
+core_steps.11.layer.mlp.down_proj.pass_delta F32 7 16 @228631040 228631488
+core_steps.11.layer.mlp.down_proj.rem_delta F32 7 16 @143070528 143070976
+core_steps.11.layer.mlp.up_proj.lora_a F32 16 5120 @149540800 149868480
+core_steps.11.layer.mlp.up_proj.lora_b F32 17408 16 @113834688 114948800
+core_steps.11.layer.mlp.up_proj.pass_delta F32 7 16 @130469376 130469824
+core_steps.11.layer.mlp.up_proj.rem_delta F32 7 16 @26285504 26285952
+core_steps.11.layer.self_attn.k_proj.lora_a F32 16 5120 @28002624 28330304
+core_steps.11.layer.self_attn.k_proj.lora_b F32 1024 16 @27937088 28002624
+core_steps.11.layer.self_attn.k_proj.pass_delta F32 7 16 @29797120 29797568
+core_steps.11.layer.self_attn.k_proj.rem_delta F32 7 16 @115998720 115999168
+core_steps.11.layer.self_attn.o_proj.lora_a F32 16 6144 @152109312 152502528
+core_steps.11.layer.self_attn.o_proj.lora_b F32 5120 16 @177196352 177524032
+core_steps.11.layer.self_attn.o_proj.pass_delta F32 7 16 @167371200 167371648
+core_steps.11.layer.self_attn.o_proj.rem_delta F32 7 16 @86683264 86683712
+core_steps.11.layer.self_attn.q_proj.lora_a F32 16 5120 @133191936 133519616
+core_steps.11.layer.self_attn.q_proj.lora_b F32 12288 16 @28330752 29117184
+core_steps.11.layer.self_attn.q_proj.pass_delta F32 7 16 @207523840 207524288
+core_steps.11.layer.self_attn.q_proj.rem_delta F32 7 16 @28330304 28330752
+core_steps.11.layer.self_attn.v_proj.lora_a F32 16 5120 @27609408 27937088
+core_steps.11.layer.self_attn.v_proj.lora_b F32 1024 16 @27543872 27609408
+core_steps.11.layer.self_attn.v_proj.pass_delta F32 7 16 @230729088 230729536
+core_steps.11.layer.self_attn.v_proj.rem_delta F32 7 16 @27543424 27543872
+core_steps.11.mixer.delta_kappa F32 5120 @21021696 21042176
+core_steps.11.mixer.dkappa_pass F32 7 5120 @227340352 227483712
+core_steps.11.mixer.dkappa_rem F32 7 5120 @27400064 27543424
+core_steps.11.mixer.gamma F32 5120 @228610560 228631040
+core_steps.11.mixer.gamma_pass F32 7 5120 @95505984 95649344
+core_steps.11.mixer.gamma_rem F32 7 5120 @20878336 21021696
+core_steps.11.mixer.mix_a F32 128 5120 @23663616 26285056
+core_steps.11.mixer.mix_b F32 5120 128 @21042176 23663616
+core_steps.11.mixer.norm.weight F32 5120 @48899968 48920448
+core_steps.12.layer.linear_attn.in_proj_a.lora_a F32 16 5120 @147877376 148205056
+core_steps.12.layer.linear_attn.in_proj_a.lora_b F32 48 16 @150216640 150219712
+core_steps.12.layer.linear_attn.in_proj_a.pass_delta F32 7 16 @20546688 20547136
+core_steps.12.layer.linear_attn.in_proj_a.rem_delta F32 7 16 @20546240 20546688
+core_steps.12.layer.linear_attn.in_proj_b.lora_a F32 16 5120 @20550208 20877888
+core_steps.12.layer.linear_attn.in_proj_b.lora_b F32 48 16 @20547136 20550208
+core_steps.12.layer.linear_attn.in_proj_b.pass_delta F32 7 16 @149089792 149090240
+core_steps.12.layer.linear_attn.in_proj_b.rem_delta F32 7 16 @115998272 115998720
+core_steps.12.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120 @95178304 95505984
+core_steps.12.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16 @155123968 155779328
+core_steps.12.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16 @20877888 20878336
+core_steps.12.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16 @210289088 210289536
+core_steps.12.layer.linear_attn.out_proj.lora_a F32 16 6144 @237381632 237774848
+core_steps.12.layer.linear_attn.out_proj.lora_b F32 5120 16 @20218560 20546240
+core_steps.12.layer.linear_attn.out_proj.pass_delta F32 7 16 @45932864 45933312
+core_steps.12.layer.linear_attn.out_proj.rem_delta F32 7 16 @26285056 26285504
+core_steps.12.layer.mlp.down_proj.lora_a F32 16 17408 @19104000 20218112
+core_steps.12.layer.mlp.down_proj.lora_b F32 5120 16 @235612160 235939840
+core_steps.12.layer.mlp.down_proj.pass_delta F32 7 16 @20218112 20218560
+core_steps.12.layer.mlp.down_proj.rem_delta F32 7 16 @46610944 46611392
+core_steps.12.layer.mlp.up_proj.lora_a F32 16 5120 @94127936 94455616
+core_steps.12.layer.mlp.up_proj.lora_b F32 17408 16 @17989888 19104000
+core_steps.12.layer.mlp.up_proj.pass_delta F32 7 16 @242815040 242815488
+core_steps.12.layer.mlp.up_proj.rem_delta F32 7 16 @17661760 17662208
+core_steps.12.mixer.delta_kappa F32 5120 @45933760 45954240
+core_steps.12.mixer.dkappa_pass F32 7 5120 @14733120 14876480
+core_steps.12.mixer.dkappa_rem F32 7 5120 @14589760 14733120
+core_steps.12.mixer.gamma F32 5120 @15019840 15040320
+core_steps.12.mixer.gamma_pass F32 7 5120 @14876480 15019840
+core_steps.12.mixer.gamma_rem F32 7 5120 @61130752 61274112
+core_steps.12.mixer.mix_a F32 128 5120 @15040320 17661760
+core_steps.12.mixer.mix_b F32 5120 128 @161082944 163704384
+core_steps.12.mixer.norm.weight F32 5120 @185675840 185696320
+core_steps.13.layer.linear_attn.in_proj_a.lora_a F32 16 5120 @116613568 116941248
+core_steps.13.layer.linear_attn.in_proj_a.lora_b F32 48 16 @71374208 71377280
+core_steps.13.layer.linear_attn.in_proj_a.pass_delta F32 7 16 @13602752 13603200
+core_steps.13.layer.linear_attn.in_proj_a.rem_delta F32 7 16 @225674880 225675328
+core_steps.13.layer.linear_attn.in_proj_b.lora_a F32 16 5120 @17662208 17989888
+core_steps.13.layer.linear_attn.in_proj_b.lora_b F32 48 16 @13603648 13606720
+core_steps.13.layer.linear_attn.in_proj_b.pass_delta F32 7 16 @13603200 13603648
+core_steps.13.layer.linear_attn.in_proj_b.rem_delta F32 7 16 @135944896 135945344
+core_steps.13.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120 @14262080 14589760
+core_steps.13.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16 @13606720 14262080
+core_steps.13.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16 @46282368 46282816
+core_steps.13.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16 @105816832 105817280
+core_steps.13.layer.linear_attn.out_proj.lora_a F32 16 6144 @13209536 13602752
+core_steps.13.layer.linear_attn.out_proj.lora_b F32 5120 16 @12881856 13209536
+core_steps.13.layer.linear_attn.out_proj.pass_delta F32 7 16 @71229504 71229952
+core_steps.13.layer.linear_attn.out_proj.rem_delta F32 7 16 @180693312 180693760
+core_steps.13.layer.mlp.down_proj.lora_a F32 16 17408 @11767744 12881856
+core_steps.13.layer.mlp.down_proj.lora_b F32 5120 16 @242152192 242479872
+core_steps.13.layer.mlp.down_proj.pass_delta F32 7 16 @105345344 105345792
+core_steps.13.layer.mlp.down_proj.rem_delta F32 7 16 @194783488 194783936
+core_steps.13.layer.mlp.up_proj.lora_a F32 16 5120 @11439616 11767296
+core_steps.13.layer.mlp.up_proj.lora_b F32 17408 16 @10325504 11439616
+core_steps.13.layer.mlp.up_proj.pass_delta F32 7 16 @10325056 10325504
+core_steps.13.layer.mlp.up_proj.rem_delta F32 7 16 @238844800 238845248
+core_steps.13.mixer.delta_kappa F32 5120 @42982848 43003328
+core_steps.13.mixer.dkappa_pass F32 7 5120 @10161216 10304576
+core_steps.13.mixer.dkappa_rem F32 7 5120 @55477184 55620544
+core_steps.13.mixer.gamma F32 5120 @10304576 10325056
+core_steps.13.mixer.gamma_pass F32 7 5120 @101548480 101691840
+core_steps.13.mixer.gamma_rem F32 7 5120 @210402176 210545536
+core_steps.13.mixer.mix_a F32 128 5120 @91178816 93800256
+core_steps.13.mixer.mix_b F32 5120 128 @143399552 146020992
+core_steps.13.mixer.norm.weight F32 5120 @86232704 86253184
+core_steps.14.layer.linear_attn.in_proj_a.lora_a F32 16 5120 @213903680 214231360
+core_steps.14.layer.linear_attn.in_proj_a.lora_b F32 48 16 @146820608 146823680
+core_steps.14.layer.linear_attn.in_proj_a.pass_delta F32 7 16 @184364224 184364672
+core_steps.14.layer.linear_attn.in_proj_a.rem_delta F32 7 16 @233513664 233514112
+core_steps.14.layer.linear_attn.in_proj_b.lora_a F32 16 5120 @192664960 192992640
+core_steps.14.layer.linear_attn.in_proj_b.lora_b F32 48 16 @132529984 132533056
+core_steps.14.layer.linear_attn.in_proj_b.pass_delta F32 7 16 @11767296 11767744
+core_steps.14.layer.linear_attn.in_proj_b.rem_delta F32 7 16 @85248320 85248768
+core_steps.14.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120 @9833536 10161216
+core_steps.14.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16 @71398656 72054016
+core_steps.14.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16 @71373760 71374208
+core_steps.14.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16 @9833088 9833536
+core_steps.14.layer.linear_attn.out_proj.lora_a F32 16 6144 @29260544 29653760
+core_steps.14.layer.linear_attn.out_proj.lora_b F32 5120 16 @9505408 9833088
+core_steps.14.layer.linear_attn.out_proj.pass_delta F32 7 16 @41928960 41929408
+core_steps.14.layer.linear_attn.out_proj.rem_delta F32 7 16 @35467776 35468224
+core_steps.14.layer.mlp.down_proj.lora_a F32 16 17408 @133847296 134961408
+core_steps.14.layer.mlp.down_proj.lora_b F32 5120 16 @136744960 137072640
+core_steps.14.layer.mlp.down_proj.pass_delta F32 7 16 @184692352 184692800
+core_steps.14.layer.mlp.down_proj.rem_delta F32 7 16 @71373312 71373760
+core_steps.14.layer.mlp.up_proj.lora_a F32 16 5120 @9177728 9505408
+core_steps.14.layer.mlp.up_proj.lora_b F32 17408 16 @8063616 9177728
+core_steps.14.layer.mlp.up_proj.pass_delta F32 7 16 @8063168 8063616
+core_steps.14.layer.mlp.up_proj.rem_delta F32 7 16 @215688960 215689408
+core_steps.14.mixer.delta_kappa F32 5120 @175734080 175754560
+core_steps.14.mixer.dkappa_pass F32 7 5120 @7878848 8022208
+core_steps.14.mixer.dkappa_rem F32 7 5120 @7735488 7878848
+core_steps.14.mixer.gamma F32 5120 @8022208 8042688
+core_steps.14.mixer.gamma_pass F32 7 5120 @51163200 51306560
+core_steps.14.mixer.gamma_rem F32 7 5120 @250591360 250734720
+core_steps.14.mixer.mix_a F32 128 5120 @204247040 206868480
+core_steps.14.mixer.mix_b F32 5120 128 @181021440 183642880
+core_steps.14.mixer.norm.weight F32 5120 @8042688 8063168
+core_steps.15.layer.mlp.down_proj.lora_a F32 16 17408 @246196928 247311040
+core_steps.15.layer.mlp.down_proj.lora_b F32 5120 16 @174727488 175055168
+core_steps.15.layer.mlp.down_proj.pass_delta F32 7 16 @159057024 159057472
+core_steps.15.layer.mlp.down_proj.rem_delta F32 7 16 @238102528 238102976
+core_steps.15.layer.mlp.up_proj.lora_a F32 16 5120 @5570560 5898240
+core_steps.15.layer.mlp.up_proj.lora_b F32 17408 16 @188645440 189759552
+core_steps.15.layer.mlp.up_proj.pass_delta F32 7 16 @250260160 250260608
+core_steps.15.layer.mlp.up_proj.rem_delta F32 7 16 @235284032 235284480
+core_steps.15.layer.self_attn.k_proj.lora_a F32 16 5120 @146492928 146820608
+core_steps.15.layer.self_attn.k_proj.lora_b F32 1024 16 @51654720 51720256
+core_steps.15.layer.self_attn.k_proj.pass_delta F32 7 16 @136273472 136273920
+core_steps.15.layer.self_attn.k_proj.rem_delta F32 7 16 @6620032 6620480
+core_steps.15.layer.self_attn.o_proj.lora_a F32 16 6144 @180300096 180693312
+core_steps.15.layer.self_attn.o_proj.lora_b F32 5120 16 @5898688 6226368
+core_steps.15.layer.self_attn.o_proj.pass_delta F32 7 16 @129025792 129026240
+core_steps.15.layer.self_attn.o_proj.rem_delta F32 7 16 @5898240 5898688
+core_steps.15.layer.self_attn.q_proj.lora_a F32 16 5120 @7407808 7735488
+core_steps.15.layer.self_attn.q_proj.lora_b F32 12288 16 @6621376 7407808
+core_steps.15.layer.self_attn.q_proj.pass_delta F32 7 16 @6620480 6620928
+core_steps.15.layer.self_attn.q_proj.rem_delta F32 7 16 @6620928 6621376
+core_steps.15.layer.self_attn.v_proj.lora_a F32 16 5120 @6292352 6620032
+core_steps.15.layer.self_attn.v_proj.lora_b F32 1024 16 @6226816 6292352
+core_steps.15.layer.self_attn.v_proj.pass_delta F32 7 16 @6226368 6226816
+core_steps.15.layer.self_attn.v_proj.rem_delta F32 7 16 @90063360 90063808
+core_steps.15.mixer.delta_kappa F32 5120 @210292608 210313088
+core_steps.15.mixer.dkappa_pass F32 7 5120 @231453504 231596864
+core_steps.15.mixer.dkappa_rem F32 7 5120 @149233600 149376960
+core_steps.15.mixer.gamma F32 5120 @286720 307200
+core_steps.15.mixer.gamma_pass F32 7 5120 @143360 286720
+core_steps.15.mixer.gamma_rem F32 7 5120 @0 143360
+core_steps.15.mixer.mix_a F32 128 5120 @2928640 5550080
+core_steps.15.mixer.mix_b F32 5120 128 @307200 2928640
+core_steps.15.mixer.norm.weight F32 5120 @5550080 5570560
+core_steps.2.layer.linear_attn.in_proj_a.lora_a F32 16 5120 @113506560 113834240
+core_steps.2.layer.linear_attn.in_proj_a.lora_b F32 48 16 @113503488 113506560
+core_steps.2.layer.linear_attn.in_proj_a.pass_delta F32 7 16 @113359680 113360128
+core_steps.2.layer.linear_attn.in_proj_a.rem_delta F32 7 16 @141541824 141542272
+core_steps.2.layer.linear_attn.in_proj_b.lora_a F32 16 5120 @237774848 238102528
+core_steps.2.layer.linear_attn.in_proj_b.lora_b F32 48 16 @241466688 241469760
+core_steps.2.layer.linear_attn.in_proj_b.pass_delta F32 7 16 @71208128 71208576
+core_steps.2.layer.linear_attn.in_proj_b.rem_delta F32 7 16 @113834240 113834688
+core_steps.2.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120 @177524032 177851712
+core_steps.2.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16 @115342912 115998272
+core_steps.2.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16 @114949248 114949696
+core_steps.2.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16 @114948800 114949248
+core_steps.2.layer.linear_attn.out_proj.lora_a F32 16 6144 @112966464 113359680
+core_steps.2.layer.linear_attn.out_proj.lora_b F32 5120 16 @111983424 112311104
+core_steps.2.layer.linear_attn.out_proj.pass_delta F32 7 16 @111982528 111982976
+core_steps.2.layer.linear_attn.out_proj.rem_delta F32 7 16 @232710976 232711424
+core_steps.2.layer.mlp.down_proj.lora_a F32 16 17408 @110540736 111654848
+core_steps.2.layer.mlp.down_proj.lora_b F32 5120 16 @194454912 194782592
+core_steps.2.layer.mlp.down_proj.pass_delta F32 7 16 @106473088 106473536
+core_steps.2.layer.mlp.down_proj.rem_delta F32 7 16 @243431232 243431680
+core_steps.2.layer.mlp.up_proj.lora_a F32 16 5120 @105817280 106144960
+core_steps.2.layer.mlp.up_proj.lora_b F32 17408 16 @229614976 230729088
+core_steps.2.layer.mlp.up_proj.pass_delta F32 7 16 @105344896 105345344
+core_steps.2.layer.mlp.up_proj.rem_delta F32 7 16 @105198016 105198464
+core_steps.2.mixer.delta_kappa F32 5120 @251390976 251411456
+core_steps.2.mixer.dkappa_pass F32 7 5120 @102019520 102162880
+core_steps.2.mixer.dkappa_rem F32 7 5120 @105673472 105816832
+core_steps.2.mixer.gamma F32 5120 @102162880 102183360
+core_steps.2.mixer.gamma_pass F32 7 5120 @146349120 146492480
+core_steps.2.mixer.gamma_rem F32 7 5120 @113360128 113503488
+core_steps.2.mixer.mix_a F32 128 5120 @102576576 105198016
+core_steps.2.mixer.mix_b F32 5120 128 @137793984 140415424
+core_steps.2.mixer.norm.weight F32 5120 @175055168 175075648
+core_steps.3.layer.mlp.down_proj.lora_a F32 16 17408 @172418368 173532480
+core_steps.3.layer.mlp.down_proj.lora_b F32 5120 16 @93800256 94127936
+core_steps.3.layer.mlp.down_proj.pass_delta F32 7 16 @243430784 243431232
+core_steps.3.layer.mlp.down_proj.rem_delta F32 7 16 @91178368 91178816
+core_steps.3.layer.mlp.up_proj.lora_a F32 16 5120 @135945344 136273024
+core_steps.3.layer.mlp.up_proj.lora_b F32 17408 16 @90064256 91178368
+core_steps.3.layer.mlp.up_proj.pass_delta F32 7 16 @90063808 90064256
+core_steps.3.layer.mlp.up_proj.rem_delta F32 7 16 @89919552 89920000
+core_steps.3.layer.self_attn.k_proj.lora_a F32 16 5120 @96043008 96370688
+core_steps.3.layer.self_attn.k_proj.lora_b F32 1024 16 @102511040 102576576
+core_steps.3.layer.self_attn.k_proj.pass_delta F32 7 16 @96042560 96043008
+core_steps.3.layer.self_attn.k_proj.rem_delta F32 7 16 @191549952 191550400
+core_steps.3.layer.self_attn.o_proj.lora_a F32 16 6144 @94784640 95177856
+core_steps.3.layer.self_attn.o_proj.lora_b F32 5120 16 @94456960 94784640
+core_steps.3.layer.self_attn.o_proj.pass_delta F32 7 16 @94456512 94456960
+core_steps.3.layer.self_attn.o_proj.rem_delta F32 7 16 @233513216 233513664
+core_steps.3.layer.self_attn.q_proj.lora_a F32 16 5120 @101691840 102019520
+core_steps.3.layer.self_attn.q_proj.lora_b F32 12288 16 @100762048 101548480
+core_steps.3.layer.self_attn.q_proj.pass_delta F32 7 16 @143399104 143399552
+core_steps.3.layer.self_attn.q_proj.rem_delta F32 7 16 @98140160 98140608
+core_steps.3.layer.self_attn.v_proj.lora_a F32 16 5120 @159843904 160171584
+core_steps.3.layer.self_attn.v_proj.lora_b F32 1024 16 @95649344 95714880
+core_steps.3.layer.self_attn.v_proj.pass_delta F32 7 16 @95177856 95178304
+core_steps.3.layer.self_attn.v_proj.rem_delta F32 7 16 @204102784 204103232
+core_steps.3.mixer.delta_kappa F32 5120 @210381696 210402176
+core_steps.3.mixer.dkappa_pass F32 7 5120 @86539904 86683264
+core_steps.3.mixer.dkappa_rem F32 7 5120 @86396544 86539904
+core_steps.3.mixer.gamma F32 5120 @69271296 69291776
+core_steps.3.mixer.gamma_pass F32 7 5120 @86683712 86827072
+core_steps.3.mixer.gamma_rem F32 7 5120 @173860160 174003520
+core_steps.3.mixer.mix_a F32 128 5120 @87154752 89776192
+core_steps.3.mixer.mix_b F32 5120 128 @218659456 221280896
+core_steps.3.mixer.norm.weight F32 5120 @194434432 194454912
+core_steps.4.layer.linear_attn.in_proj_a.lora_a F32 16 5120 @194106752 194434432
+core_steps.4.layer.linear_attn.in_proj_a.lora_b F32 48 16 @231450432 231453504
+core_steps.4.layer.linear_attn.in_proj_a.pass_delta F32 7 16 @110539840 110540288
+core_steps.4.layer.linear_attn.in_proj_a.rem_delta F32 7 16 @129354368 129354816
+core_steps.4.layer.linear_attn.in_proj_b.lora_a F32 16 5120 @84920640 85248320
+core_steps.4.layer.linear_attn.in_proj_b.lora_b F32 48 16 @84917568 84920640
+core_steps.4.layer.linear_attn.in_proj_b.pass_delta F32 7 16 @79277056 79277504
+core_steps.4.layer.linear_attn.in_proj_b.rem_delta F32 7 16 @215689408 215689856
+core_steps.4.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120 @250263680 250591360
+core_steps.4.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16 @85577344 86232704
+core_steps.4.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16 @85249216 85249664
+core_steps.4.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16 @85248768 85249216
+core_steps.4.layer.linear_attn.out_proj.lora_a F32 16 6144 @168485760 168878976
+core_steps.4.layer.linear_attn.out_proj.lora_b F32 5120 16 @183970560 184298240
+core_steps.4.layer.linear_attn.out_proj.pass_delta F32 7 16 @204246592 204247040
+core_steps.4.layer.linear_attn.out_proj.rem_delta F32 7 16 @79276608 79277056
+core_steps.4.layer.mlp.down_proj.lora_a F32 16 17408 @77834816 78948928
+core_steps.4.layer.mlp.down_proj.lora_b F32 5120 16 @102183360 102511040
+core_steps.4.layer.mlp.down_proj.pass_delta F32 7 16 @192664512 192664960
+core_steps.4.layer.mlp.down_proj.rem_delta F32 7 16 @76904576 76905024
+core_steps.4.layer.mlp.up_proj.lora_a F32 16 5120 @231057216 231384896
+core_steps.4.layer.mlp.up_proj.lora_b F32 17408 16 @74675456 75789568
+core_steps.4.layer.mlp.up_proj.pass_delta F32 7 16 @71398208 71398656
+core_steps.4.layer.mlp.up_proj.rem_delta F32 7 16 @71397760 71398208
+core_steps.4.mixer.delta_kappa F32 5120 @242131712 242152192
+core_steps.4.mixer.dkappa_pass F32 7 5120 @150917376 151060736
+core_steps.4.mixer.dkappa_rem F32 7 5120 @71229952 71373312
+core_steps.4.mixer.gamma F32 5120 @71377280 71397760
+core_steps.4.mixer.gamma_pass F32 7 5120 @86253184 86396544
+core_steps.4.mixer.gamma_rem F32 7 5120 @228139520 228282880
+core_steps.4.mixer.mix_a F32 128 5120 @52047936 54669376
+core_steps.4.mixer.mix_b F32 5120 128 @107918400 110539840
+core_steps.4.mixer.norm.weight F32 5120 @143050048 143070528
+core_steps.5.layer.linear_attn.in_proj_a.lora_a F32 16 5120 @68877632 69205312
+core_steps.5.layer.linear_attn.in_proj_a.lora_b F32 48 16 @105198464 105201536
+core_steps.5.layer.linear_attn.in_proj_a.pass_delta F32 7 16 @150568320 150568768
+core_steps.5.layer.linear_attn.in_proj_a.rem_delta F32 7 16 @242131264 242131712
+core_steps.5.layer.linear_attn.in_proj_b.lora_a F32 16 5120 @241800512 242128192
+core_steps.5.layer.linear_attn.in_proj_b.lora_b F32 48 16 @250260608 250263680
+core_steps.5.layer.linear_attn.in_proj_b.pass_delta F32 7 16 @69205312 69205760
+core_steps.5.layer.linear_attn.in_proj_b.rem_delta F32 7 16 @233841792 233842240
+core_steps.5.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120 @233185536 233513216
+core_steps.5.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16 @70549696 71205056
+core_steps.5.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16 @69291776 69292224
+core_steps.5.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16 @194783040 194783488
+core_steps.5.layer.linear_attn.out_proj.lora_a F32 16 6144 @160218688 160611904
+core_steps.5.layer.linear_attn.out_proj.lora_b F32 5120 16 @163704384 164032064
+core_steps.5.layer.linear_attn.out_proj.pass_delta F32 7 16 @238516672 238517120
+core_steps.5.layer.linear_attn.out_proj.rem_delta F32 7 16 @120242624 120243072
+core_steps.5.layer.mlp.down_proj.lora_a F32 16 17408 @66649408 67763520
+core_steps.5.layer.mlp.down_proj.lora_b F32 5120 16 @128698112 129025792
+core_steps.5.layer.mlp.down_proj.pass_delta F32 7 16 @214234432 214234880
+core_steps.5.layer.mlp.down_proj.rem_delta F32 7 16 @211344256 211344704
+core_steps.5.layer.mlp.up_proj.lora_a F32 16 5120 @242479872 242807552
+core_steps.5.layer.mlp.up_proj.lora_b F32 17408 16 @65207616 66321728
+core_steps.5.layer.mlp.up_proj.pass_delta F32 7 16 @136273024 136273472
+core_steps.5.layer.mlp.up_proj.rem_delta F32 7 16 @64551360 64551808
+core_steps.5.mixer.delta_kappa F32 5120 @71209024 71229504
+core_steps.5.mixer.dkappa_pass F32 7 5120 @215545600 215688960
+core_steps.5.mixer.dkappa_rem F32 7 5120 @77691456 77834816
+core_steps.5.mixer.gamma F32 5120 @150896896 150917376
+core_steps.5.mixer.gamma_pass F32 7 5120 @132054976 132198336
+core_steps.5.mixer.gamma_rem F32 7 5120 @210145728 210289088
+core_steps.5.mixer.mix_a F32 128 5120 @247311040 249932480
+core_steps.5.mixer.mix_b F32 5120 128 @61274112 63895552
+core_steps.5.mixer.norm.weight F32 5120 @164446656 164467136
+core_steps.6.layer.linear_attn.in_proj_a.lora_a F32 16 5120 @60406336 60734016
+core_steps.6.layer.linear_attn.in_proj_a.lora_b F32 48 16 @60010048 60013120
+core_steps.6.layer.linear_attn.in_proj_a.pass_delta F32 7 16 @106144960 106145408
+core_steps.6.layer.linear_attn.in_proj_a.rem_delta F32 7 16 @59989120 59989568
+core_steps.6.layer.linear_attn.in_proj_b.lora_a F32 16 5120 @60803072 61130752
+core_steps.6.layer.linear_attn.in_proj_b.lora_b F32 48 16 @60799552 60802624
+core_steps.6.layer.linear_attn.in_proj_b.pass_delta F32 7 16 @170976128 170976576
+core_steps.6.layer.linear_attn.in_proj_b.rem_delta F32 7 16 @76903680 76904128
+core_steps.6.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120 @184364672 184692352
+core_steps.6.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16 @132533056 133188416
+core_steps.6.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16 @243286528 243286976
+core_steps.6.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16 @71208576 71209024
+core_steps.6.layer.linear_attn.out_proj.lora_a F32 16 6144 @164032960 164426176
+core_steps.6.layer.linear_attn.out_proj.lora_b F32 5120 16 @59595456 59923136
+core_steps.6.layer.linear_attn.out_proj.pass_delta F32 7 16 @59595008 59595456
+core_steps.6.layer.linear_attn.out_proj.rem_delta F32 7 16 @59266432 59266880
+core_steps.6.layer.mlp.down_proj.lora_a F32 16 17408 @58152320 59266432
+core_steps.6.layer.mlp.down_proj.lora_b F32 5120 16 @57824640 58152320
+core_steps.6.layer.mlp.down_proj.pass_delta F32 7 16 @135944448 135944896
+core_steps.6.layer.mlp.down_proj.rem_delta F32 7 16 @57824192 57824640
+core_steps.6.layer.mlp.up_proj.lora_a F32 16 5120 @188317760 188645440
+core_steps.6.layer.mlp.up_proj.lora_b F32 17408 16 @56710080 57824192
+core_steps.6.layer.mlp.up_proj.pass_delta F32 7 16 @79281024 79281472
+core_steps.6.layer.mlp.up_proj.rem_delta F32 7 16 @55476736 55477184
+core_steps.6.mixer.delta_kappa F32 5120 @160198208 160218688
+core_steps.6.mixer.dkappa_pass F32 7 5120 @89920000 90063360
+core_steps.6.mixer.dkappa_rem F32 7 5120 @105201536 105344896
+core_steps.6.mixer.gamma F32 5120 @55620544 55641024
+core_steps.6.mixer.gamma_pass F32 7 5120 @204103232 204246592
+core_steps.6.mixer.gamma_rem F32 7 5120 @70406336 70549696
+core_steps.6.mixer.mix_a F32 128 5120 @195111616 197733056
+core_steps.6.mixer.mix_b F32 5120 128 @125748992 128370432
+core_steps.6.mixer.norm.weight F32 5120 @55456256 55476736
+core_steps.7.layer.mlp.down_proj.lora_a F32 16 17408 @224230016 225344128
+core_steps.7.layer.mlp.down_proj.lora_b F32 5120 16 @49063808 49391488
+core_steps.7.layer.mlp.down_proj.pass_delta F32 7 16 @48899520 48899968
+core_steps.7.layer.mlp.down_proj.rem_delta F32 7 16 @48899072 48899520
+core_steps.7.layer.mlp.up_proj.lora_a F32 16 5120 @48571392 48899072
+core_steps.7.layer.mlp.up_proj.lora_b F32 17408 16 @47457280 48571392
+core_steps.7.layer.mlp.up_proj.pass_delta F32 7 16 @47456832 47457280
+core_steps.7.layer.mlp.up_proj.rem_delta F32 7 16 @251390528 251390976
+core_steps.7.layer.self_attn.k_proj.lora_a F32 16 5120 @51327040 51654720
+core_steps.7.layer.self_attn.k_proj.lora_b F32 1024 16 @59923584 59989120
+core_steps.7.layer.self_attn.k_proj.pass_delta F32 7 16 @51162752 51163200
+core_steps.7.layer.self_attn.k_proj.rem_delta F32 7 16 @51162304 51162752
+core_steps.7.layer.self_attn.o_proj.lora_a F32 16 6144 @114949696 115342912
+core_steps.7.layer.self_attn.o_proj.lora_b F32 5120 16 @49392384 49720064
+core_steps.7.layer.self_attn.o_proj.pass_delta F32 7 16 @49391936 49392384
+core_steps.7.layer.self_attn.o_proj.rem_delta F32 7 16 @49391488 49391936
+core_steps.7.layer.self_attn.q_proj.lora_a F32 16 5120 @64223232 64550912
+core_steps.7.layer.self_attn.q_proj.lora_b F32 12288 16 @54669824 55456256
+core_steps.7.layer.self_attn.q_proj.pass_delta F32 7 16 @54669376 54669824
+core_steps.7.layer.self_attn.q_proj.rem_delta F32 7 16 @251390080 251390528
+core_steps.7.layer.self_attn.v_proj.lora_a F32 16 5120 @106145408 106473088
+core_steps.7.layer.self_attn.v_proj.lora_b F32 1024 16 @159778368 159843904
+core_steps.7.layer.self_attn.v_proj.pass_delta F32 7 16 @51161856 51162304
+core_steps.7.layer.self_attn.v_proj.rem_delta F32 7 16 @59923136 59923584
+core_steps.7.mixer.delta_kappa F32 5120 @47415872 47436352
+core_steps.7.mixer.dkappa_pass F32 7 5120 @47272512 47415872
+core_steps.7.mixer.dkappa_rem F32 7 5120 @119955904 120099264
+core_steps.7.mixer.gamma F32 5120 @47436352 47456832
+core_steps.7.mixer.gamma_pass F32 7 5120 @242815488 242958848
+core_steps.7.mixer.gamma_rem F32 7 5120 @89776192 89919552
+core_steps.7.mixer.mix_a F32 128 5120 @156107008 158728448
+core_steps.7.mixer.mix_b F32 5120 128 @238845248 241466688
+core_steps.7.mixer.norm.weight F32 5120 @178837824 178858304
+core_steps.8.layer.linear_attn.in_proj_a.lora_a F32 16 5120 @46943936 47271616
+core_steps.8.layer.linear_attn.in_proj_a.lora_b F32 48 16 @225678400 225681472
+core_steps.8.layer.linear_attn.in_proj_a.pass_delta F32 7 16 @46611840 46612288
+core_steps.8.layer.linear_attn.in_proj_a.rem_delta F32 7 16 @46611392 46611840
+core_steps.8.layer.linear_attn.in_proj_b.lora_a F32 16 5120 @46616256 46943936
+core_steps.8.layer.linear_attn.in_proj_b.lora_b F32 48 16 @46613184 46616256
+core_steps.8.layer.linear_attn.in_proj_b.pass_delta F32 7 16 @46612736 46613184
+core_steps.8.layer.linear_attn.in_proj_b.rem_delta F32 7 16 @46612288 46612736
+core_steps.8.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120 @86827072 87154752
+core_steps.8.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16 @97484800 98140160
+core_steps.8.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16 @47272064 47272512
+core_steps.8.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16 @47271616 47272064
+core_steps.8.layer.linear_attn.out_proj.lora_a F32 16 6144 @141542720 141935936
+core_steps.8.layer.linear_attn.out_proj.lora_b F32 5120 16 @46283264 46610944
+core_steps.8.layer.linear_attn.out_proj.pass_delta F32 7 16 @46282816 46283264
+core_steps.8.layer.linear_attn.out_proj.rem_delta F32 7 16 @46281920 46282368
+core_steps.8.layer.mlp.down_proj.lora_a F32 16 17408 @96370688 97484800
+core_steps.8.layer.mlp.down_proj.lora_b F32 5120 16 @45954240 46281920
+core_steps.8.layer.mlp.down_proj.pass_delta F32 7 16 @201140928 201141376
+core_steps.8.layer.mlp.down_proj.rem_delta F32 7 16 @45933312 45933760
+core_steps.8.layer.mlp.up_proj.lora_a F32 16 5120 @85249664 85577344
+core_steps.8.layer.mlp.up_proj.lora_b F32 17408 16 @192992640 194106752
+core_steps.8.layer.mlp.up_proj.pass_delta F32 7 16 @150567872 150568320
+core_steps.8.layer.mlp.up_proj.rem_delta F32 7 16 @45932416 45932864
+core_steps.8.mixer.delta_kappa F32 5120 @43290496 43310976
+core_steps.8.mixer.dkappa_pass F32 7 5120 @48920448 49063808
+core_steps.8.mixer.dkappa_rem F32 7 5120 @202976384 203119744
+core_steps.8.mixer.gamma F32 5120 @146826752 146847232
+core_steps.8.mixer.gamma_pass F32 7 5120 @43147136 43290496
+core_steps.8.mixer.gamma_rem F32 7 5120 @43003328 43146688
+core_steps.8.mixer.mix_a F32 128 5120 @120243072 122864512
+core_steps.8.mixer.mix_b F32 5120 128 @43310976 45932416
+core_steps.8.mixer.norm.weight F32 5120 @238102976 238123456
+core_steps.9.layer.linear_attn.in_proj_a.lora_a F32 16 5120 @42258432 42586112
+core_steps.9.layer.linear_attn.in_proj_a.lora_b F32 48 16 @210313088 210316160
+core_steps.9.layer.linear_attn.in_proj_a.pass_delta F32 7 16 @242807552 242808000
+core_steps.9.layer.linear_attn.in_proj_a.rem_delta F32 7 16 @42257984 42258432
+core_steps.9.layer.linear_attn.in_proj_b.lora_a F32 16 5120 @67763520 68091200
+core_steps.9.layer.linear_attn.in_proj_b.lora_b F32 48 16 @42979328 42982400
+core_steps.9.layer.linear_attn.in_proj_b.pass_delta F32 7 16 @64550912 64551360
+core_steps.9.layer.linear_attn.in_proj_b.rem_delta F32 7 16 @94455616 94456064
+core_steps.9.layer.linear_attn.in_proj_qkv.lora_a F32 16 5120 @170976576 171304256
+core_steps.9.layer.linear_attn.in_proj_qkv.lora_b F32 10240 16 @184692800 185348160
+core_steps.9.layer.linear_attn.in_proj_qkv.pass_delta F32 7 16 @79280576 79281024
+core_steps.9.layer.linear_attn.in_proj_qkv.rem_delta F32 7 16 @42982400 42982848
+core_steps.9.layer.linear_attn.out_proj.lora_a F32 16 6144 @199961280 200354496
+core_steps.9.layer.linear_attn.out_proj.lora_b F32 5120 16 @41929856 42257536
+core_steps.9.layer.linear_attn.out_proj.pass_delta F32 7 16 @41929408 41929856
+core_steps.9.layer.linear_attn.out_proj.rem_delta F32 7 16 @41928512 41928960
+core_steps.9.layer.mlp.down_proj.lora_a F32 16 17408 @124634880 125748992
+core_steps.9.layer.mlp.down_proj.lora_b F32 5120 16 @41600832 41928512
+core_steps.9.layer.mlp.down_proj.pass_delta F32 7 16 @41600384 41600832
+core_steps.9.layer.mlp.down_proj.rem_delta F32 7 16 @64551808 64552256
+core_steps.9.layer.mlp.up_proj.lora_a F32 16 5120 @41272704 41600384
+core_steps.9.layer.mlp.up_proj.lora_b F32 17408 16 @40158592 41272704
+core_steps.9.layer.mlp.up_proj.pass_delta F32 7 16 @43146688 43147136
+core_steps.9.layer.mlp.up_proj.rem_delta F32 7 16 @146020992 146021440
+core_steps.9.mixer.delta_kappa F32 5120 @164426176 164446656
+core_steps.9.mixer.dkappa_pass F32 7 5120 @37250432 37393792
+core_steps.9.mixer.dkappa_rem F32 7 5120 @37106624 37249984
+core_steps.9.mixer.gamma F32 5120 @190087680 190108160
+core_steps.9.mixer.gamma_pass F32 7 5120 @232711424 232854784
+core_steps.9.mixer.gamma_rem F32 7 5120 @37393792 37537152
+core_steps.9.mixer.mix_a F32 128 5120 @37537152 40158592
+core_steps.9.mixer.mix_b F32 5120 128 @243432128 246053568
+core_steps.9.mixer.norm.weight F32 5120 @51306560 51327040
+workspace_entry.entry_a F32 128 10240 @79674688 84917568
+workspace_entry.entry_b F32 5120 128 @221280896 223902336
+workspace_entry.g_mix_base F32 5120 @218638976 218659456
+workspace_entry.g_mix_pass F32 7 5120 @246053568 246196928
+workspace_entry.g_mix_rem F32 7 5120 @148946432 149089792
+workspace_entry.g_state_base F32 5120 @149520320 149540800
+workspace_entry.g_state_pass F32 7 5120 @211200896 211344256
+workspace_entry.g_state_rem F32 7 5120 @149090240 149233600
+workspace_entry.norm_a.weight F32 5120 @150196160 150216640
+workspace_entry.norm_s.weight F32 5120 @150547392 150567872

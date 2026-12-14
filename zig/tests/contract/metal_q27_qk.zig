@@ -1,4 +1,4 @@
-//! Fused head norm and RoPE: frozen T622 replacement bytes, independent FP64 norm nodes and accumulator stress.
+//! Fused head norm and RoPE: frozen unfused replacement bytes, independent FP64 norm nodes and accumulator stress.
 const std = @import("std");
 const mtl = @import("metal");
 const tf = @import("tensorfold");

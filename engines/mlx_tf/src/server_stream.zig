@@ -11,14 +11,26 @@ const getJsonUsize = server.getJsonUsize;
 const sendError = server.sendError;
 const sendJson = server.sendJson;
 const writeAll = server.writeAll;
+const shape = @import("server_request_shape.zig");
 
 pub const handleStreamParallel = Methods.handleStreamParallel;
 
 pub const Methods = struct {
     pub fn handleStreamParallel(self: *ServerEngine, fd: c_int, body: []const u8) !void {
-        const parsed = try std.json.parseFromSlice(std.json.Value, self.a, body, .{});
+        const parsed = std.json.parseFromSlice(std.json.Value, self.a, body, .{}) catch {
+            sendError(fd, 400, "invalid_request_error", "invalid JSON body");
+            return;
+        };
         defer parsed.deinit();
+        if (parsed.value != .object) {
+            sendError(fd, 400, "invalid_request_error", "JSON body must be an object");
+            return;
+        }
         const obj = parsed.value.object;
+        if (shape.checkStreamParallel(obj)) |msg| {
+            sendError(fd, 400, "invalid_request_error", msg);
+            return;
+        }
 
         const stream_sse = getJsonBool(obj, "stream", false);
         const enable_thinking = getJsonBool(obj, "enable_thinking", false);
@@ -88,7 +100,7 @@ pub const Methods = struct {
                 .sampling = .{
                     .temperature = getJsonF32(so, "temperature", default_temp),
                     .top_p = getJsonF32(so, "top_p", 1.0),
-                    .top_k = @intCast(getJsonUsize(so, "top_k", 0)),
+                    .top_k = shape.getJsonU32(so, "top_k", 0),
                     .min_p = getJsonF32(so, "min_p", 0.0),
                     .seed = @intCast(getJsonUsize(so, "seed", 42 + i)),
                 },

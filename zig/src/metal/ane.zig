@@ -25,6 +25,7 @@ const qos: u32 = 21;
 
 /// True when the private runtime loads and reports a Neural Engine (checked once).
 pub fn available() bool {
+    if (comptime @import("builtin").os.tag != .macos) return false;
     const Once = struct {
         var checked = false;
         var ok = false;
@@ -56,6 +57,7 @@ pub const Surface = struct {
     buffer: Buffer,
 
     pub fn init(device: Device, bytes: usize) !Surface {
+        if (comptime @import("builtin").os.tag != .macos) return error.NoNeuralEngine;
         const pool = objc.Pool.push();
         defer pool.pop();
         const len = std.mem.alignForward(usize, bytes, 16384);
@@ -70,6 +72,7 @@ pub const Surface = struct {
     }
 
     pub fn deinit(s: Surface) void {
+        if (comptime @import("builtin").os.tag != .macos) return;
         objc.release(s.object);
         s.buffer.deinit();
         CFRelease(s.ref);
@@ -161,6 +164,26 @@ pub fn mlpSlice(a: std.mem.Allocator, h: usize, c: usize, s: usize, w1: usize, w
         \\}}
         \\
     , .{ .h = h, .s = s, .c = c, .c2 = 2 * c, .w1 = w1, .w2 = w2 });
+}
+
+/// Raw gate/up columns, no activation: the GPU merges `gu` so both paths' silu inputs stay comparable.
+pub fn gateUpSlice(a: std.mem.Allocator, h: usize, c: usize, s: usize, w1: usize) ![]u8 {
+    return std.fmt.allocPrint(a,
+        \\program(1.3)
+        \\[buildInfo = dict<string, string>({{{{"coremlc-component-MIL", "3510.2.1"}}, {{"coremlc-version", "3505.4.1"}}}})]
+        \\{{
+        \\  func main<ios18>(tensor<fp16, [1, {[h]d}, 1, {[s]d}]> x) {{
+        \\    tensor<fp16, [{[c2]d}, {[h]d}, 1, 1]> w1 = const()[name=string("w1"), val=tensor<fp16, [{[c2]d}, {[h]d}, 1, 1]>(BLOBFILE(path=string("@model_path/weights/weight.bin"), offset=uint64({[w1]d})))];
+        \\    string pt = const()[name=string("pt"), val=string("valid")];
+        \\    tensor<int32, [2]> st = const()[name=string("st"), val=tensor<int32, [2]>([1,1])];
+        \\    tensor<int32, [4]> pd = const()[name=string("pd"), val=tensor<int32, [4]>([0,0,0,0])];
+        \\    tensor<int32, [2]> dl = const()[name=string("dl"), val=tensor<int32, [2]>([1,1])];
+        \\    int32 gr = const()[name=string("gr"), val=int32(1)];
+        \\    tensor<fp16, [1, {[c2]d}, 1, {[s]d}]> gu = conv(dilations=dl, groups=gr, pad=pd, pad_type=pt, strides=st, weight=w1, x=x)[name=string("gu")];
+        \\  }} -> (gu);
+        \\}}
+        \\
+    , .{ .h = h, .s = s, .c2 = 2 * c, .w1 = w1 });
 }
 
 /// A compiled, loaded program.

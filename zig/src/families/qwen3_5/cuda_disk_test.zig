@@ -59,6 +59,8 @@ const Fixture = struct {
         a.cuStreamSynchronize = HostFake.sync;
         f.d = .{ .lib = undefined, .api = a };
         f.e = undefined;
+        f.e.lp = null;
+        f.e.exlr8 = null;
         f.e.kit = null;
         f.e.gpa = std.testing.allocator;
         f.e.d = &f.d;
@@ -237,12 +239,27 @@ test "kept states written to disk read back byte-equal after a restart, sharing 
 const ProbeTarget = struct {
     fail: bool = false,
     releases: usize = 0,
+    capacity: usize = 8192,
 
     fn of(p: *anyopaque) *ProbeTarget {
         return @ptrCast(@alignCast(p));
     }
-    fn prefill(p: *anyopaque, _: *Stream) anyerror!void {
+    fn prefill(p: *anyopaque, s: *Stream) anyerror!void {
+        const limit = of(p).capacity;
+        const len = s.prompt().len;
+        try std.testing.expect(len + s.max_new <= limit);
+        try std.testing.expectEqual(@min(limit - 1, engine.grid_rows + 47), len);
+        const at = s.reuse.marks[0];
+        try std.testing.expect(at > 0 and at < len);
+        if (limit >= engine.grid_rows + 48) {
+            try std.testing.expectEqual(engine.grid_rows, at);
+            try std.testing.expectEqual(0, s.chunks.len);
+        } else {
+            try std.testing.expectEqualSlices(u32, &.{at}, s.chunks);
+        }
         if (of(p).fail) return error.Injected;
+        @import("lanes").prefill_widths.completed(std.testing.allocator, s, s.reuse.marks[0]); // as the lanes do
+        try std.testing.expectEqualSlices(u32, &.{s.reuse.marks[0]}, s.prefill_widths.items);
     }
     fn release(p: *anyopaque, _: *Stream) void {
         of(p).releases += 1;
@@ -283,7 +300,51 @@ test "the probe releases its stream once whether its prompt pass, its wait or it
         var target: ProbeTarget = .{ .fail = c.fail };
         HostFake.fail_sync = c.sync;
         defer HostFake.fail_sync = false;
-        try std.testing.expectError(c.err, disk.probe(std.testing.allocator, io, .{ .ptr = &target, .vtable = &ProbeTarget.vtable }, &f.t));
+        var scratch = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer scratch.deinit();
+        try std.testing.expectError(c.err, disk.probe(scratch.allocator(), io, .{ .ptr = &target, .vtable = &ProbeTarget.vtable }, &f.t));
         try std.testing.expectEqual(@as(usize, 1), target.releases);
     }
+}
+
+test "the probe fits small CUDA windows and preserves the original grid when it fits" {
+    var f: Fixture = undefined;
+    f.init(false);
+    defer f.t.spares.deinit();
+    for ([_]usize{ 2, 3, 128, 4096, 4143, 4144, 8192 }) |limit| {
+        f.t.capacity = limit;
+        var target: ProbeTarget = .{ .capacity = limit, .fail = true };
+        const result = disk.probe(std.testing.allocator, std.testing.io, .{ .ptr = &target, .vtable = &ProbeTarget.vtable }, &f.t);
+        try std.testing.expectError(if (limit < 3) error.InvalidQwenPrompt else error.Injected, result);
+        try std.testing.expectEqual(@as(usize, @intFromBool(limit >= 3)), target.releases);
+    }
+}
+
+test "looped states: saved-state facts bind depth, core range and adapter; a plain Qwen's are unchanged" {
+    const looped = @import("looped_config.zig");
+    const ident = @import("looped_identity.zig");
+    const a: looped.Adapter = .{ .core_start = 24, .core_end = 40, .mixer_rank = 128, .entry_rank = 128, .lora_rank = 16, .lora_alpha = 32, .coda_lora_rank = 16, .coda_lora_layers = 12, .t_max = 4 };
+    var f: Fixture = undefined;
+    f.init(false);
+    f.e.g.rope = .plain;
+    f.e.int8 = .{};
+    f.e.n_taps = 0;
+    const plain = disk.facts(&f.t);
+    const digest: [32]u8 = @splat(7);
+    f.e.lp = .{ .adapter = a, .dims = undefined, .passes = 2, .steps = &.{}, .identity = ident.describe(a, 2, digest) };
+    const two = disk.facts(&f.t);
+    try std.testing.expectEqualSlices(u64, plain[0..3], two[0..3]);
+    try std.testing.expect(plain[3] != two[3]);
+    f.e.lp.?.identity = ident.describe(a, 3, digest);
+    try std.testing.expect(two[3] != disk.facts(&f.t)[3]);
+    var other = digest;
+    other[0] ^= 1;
+    f.e.lp.?.identity = ident.describe(a, 2, other);
+    try std.testing.expect(two[3] != disk.facts(&f.t)[3]);
+    var moved = a;
+    moved.core_start = 20;
+    f.e.lp.?.identity = ident.describe(moved, 2, digest);
+    try std.testing.expect(two[3] != disk.facts(&f.t)[3]);
+    f.e.lp = null;
+    try std.testing.expectEqualSlices(u64, &plain, &disk.facts(&f.t));
 }

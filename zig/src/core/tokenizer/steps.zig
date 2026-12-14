@@ -3,6 +3,7 @@ const std = @import("std");
 const unicode = @import("unicode.zig");
 const regex = @import("regex.zig");
 const fast_split = @import("fast_split.zig");
+const precompiled = @import("precompiled.zig");
 const Value = std.json.Value;
 const Allocator = std.mem.Allocator;
 
@@ -112,6 +113,8 @@ pub const Normalizer = union(enum) {
     replace: struct { pattern: Pattern, content: []const u8 },
     prepend: []const u8,
     strip: struct { left: bool, right: bool },
+    precompiled: precompiled.Map,
+    spiece: precompiled.SentencePiece,
 
     /// Only operations known to preserve every byte position can reuse an incoming request mask.
     pub fn preservesBytes(n: *const Normalizer) bool {
@@ -134,6 +137,12 @@ pub const Normalizer = union(enum) {
         if (std.mem.eql(u8, kind, "NFKD")) return .nfkd;
         if (std.mem.eql(u8, kind, "Replace")) return .{ .replace = .{ .pattern = try Pattern.parse(a, field(v, "pattern")), .content = string(v, "content") orelse return error.InvalidTokenizer } };
         if (std.mem.eql(u8, kind, "Prepend")) return .{ .prepend = string(v, "prepend") orelse return error.InvalidTokenizer };
+        if (std.mem.eql(u8, kind, "Precompiled")) {
+            const text = string(v, "precompiled_charsmap") orelse return error.InvalidTokenizer;
+            // HF tokenizers treats an empty charsmap as the identity normalizer.
+            if (text.len == 0) return .{ .sequence = &.{} };
+            return .{ .precompiled = try precompiled.Map.parse(try precompiled.Map.decodeBase64(a, text)) };
+        }
         if (std.mem.eql(u8, kind, "Strip")) return .{ .strip = .{ .left = flag(v, "strip_left", true), .right = flag(v, "strip_right", true) } };
         return error.UnsupportedNormalizer;
     }
@@ -144,6 +153,7 @@ pub const Normalizer = union(enum) {
                 if (step.hasForms()) break true;
             } else false,
             .nfc, .nfd, .nfkc, .nfkd => true,
+            .precompiled, .spiece => true,
             else => false,
         };
     }
@@ -197,6 +207,14 @@ pub const Normalizer = union(enum) {
                 };
                 zero.* = @min(zero.* -| start, end - start);
                 return s[start..end];
+            },
+            .precompiled => |m| {
+                zero.* = 0;
+                return m.apply(ctx.a, s);
+            },
+            .spiece => |norm| {
+                zero.* = 0;
+                return norm.apply(ctx.a, s);
             },
         }
     }

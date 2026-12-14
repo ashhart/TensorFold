@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const fz = @import("replay.zig");
 const Engine = @import("engine.zig").Engine;
 const Buf = fz.Buf;
+const shape_mod = @import("flashnext_memory").shape;
 
 pub const Session = struct {
     follow: ?mtl.ResidencySet.Follow = null,
@@ -24,6 +25,10 @@ pub const Session = struct {
     round: @import("batch_meta.zig").Round = .{},
 
     pub fn init(gpa: std.mem.Allocator, e: *Engine, capacity: usize, original: bool) !Session {
+        const sh = e.r.shape;
+        const wide = sh.wide();
+        const cs_row = sh.csRowBytes();
+        const so_row = sh.soRowBytes();
         var s: Session = .{ .m = e.m.* };
         errdefer s.deinit(gpa);
         s.m.cap = if (original) e.r.window.capacity else capacity;
@@ -33,14 +38,14 @@ pub const Session = struct {
         if (!original) s.m.recs = null; // the GPU-side rounds run on the engine's own session
         s.m.marks = null;
         if (!original) {
-            for (&s.m.layers) |*l| if (l.linear) {
-                l.cs[0] = try s.buffer(gpa, e, fz.CS_ROW);
-                l.so[0] = try s.buffer(gpa, e, fz.SO_ROW);
+            for (s.m.activeLayers()) |*l| if (l.linear) {
+                l.cs[0] = try s.buffer(gpa, e, cs_row);
+                l.so[0] = try s.buffer(gpa, e, so_row);
             } else {
                 try s.attention(gpa, e, l);
             };
-            try s.attention(gpa, e, &s.m.mtp);
-            s.m.ple.cin = try s.buffer(gpa, e, (fz.PLE_TAIL + fz.MAXR) * fz.WIDE * 2);
+            if (s.m.has_mtp) try s.attention(gpa, e, &s.m.mtp);
+            s.m.ple.cin = try s.buffer(gpa, e, (fz.PLE_TAIL + fz.MAXR) * wide * 2);
         }
         s.m.t.rows = try s.words(gpa, e, &.{1});
         s.m.t.mdims = try s.words(gpa, e, &.{ 1, 16, 0, 0, 0, 0, 0, 0 });
@@ -48,25 +53,28 @@ pub const Session = struct {
         s.m.t.nk8 = try s.buffer(gpa, e, fz.MAXR * 4);
         s.m.t.kvmeta = try s.words(gpa, e, &.{ 0, @intCast(s.m.cap), 1 });
         s.m.t.ple_ids = try s.buffer(gpa, e, fz.MAXR * 16 * 4);
-        s.shape = (try s.words(gpa, e, &.{ 1, 2, @intCast(s.m.cap), 256 })).b;
+        s.shape = (try s.words(gpa, e, &.{ 1, @intCast(sh.kv_heads), @intCast(s.m.cap), @intCast(sh.head_dim) })).b;
         s.blocks = try s.buffer(gpa, e, blockCount(s.m.cap) * 3 * 4);
-        s.last = try s.buffer(gpa, e, fz.WIDE * 2);
-        for (&s.select) |*sel| {
+        s.last = try s.buffer(gpa, e, wide * 2);
+        const catch_n = sh.attentionLayerCount(s.m.has_mtp);
+        for (s.select[0..catch_n]) |*sel| {
             sel.* = try s.selector(gpa, e);
         }
-        s.draft_ids = try s.buffer(gpa, e, fz.MAXR * 4);
-        for (&s.draft_select) |*sel| sel.* = try s.selectorMeta(gpa, e, s.select[fz.CATCH - 1]);
-        // Sessions draft serially, but every encoded step needs immutable host metadata.
-        for (s.m.mtp.slots[0..fz.MAXR]) |*sl| sl.* = .{
-            .rows = try s.words(gpa, e, &.{1}),
-            .md = try s.words(gpa, e, &.{ 1, 16, 0, 0, 0, 0, 0, 0 }),
-            .md4 = try s.words(gpa, e, &.{ 4, 16, 0, 0, 0, 0, 0, 0 }),
-            .ids8 = try s.buffer(gpa, e, fz.MAXR * 4),
-            .pos8 = try s.buffer(gpa, e, fz.MAXR * 4),
-            .nk8 = try s.buffer(gpa, e, fz.MAXR * 4),
-            .kvmeta = try s.buffer(gpa, e, 3 * 4),
-            .n_add = try s.buffer(gpa, e, 4),
-        };
+        if (s.m.has_mtp) {
+            s.draft_ids = try s.buffer(gpa, e, fz.MAXR * 4);
+            for (&s.draft_select) |*sel| sel.* = try s.selectorMeta(gpa, e, s.select[catch_n - 1]);
+            // Sessions draft serially, but every encoded step needs immutable host metadata.
+            for (s.m.mtp.slots[0..fz.MAXR]) |*sl| sl.* = .{
+                .rows = try s.words(gpa, e, &.{1}),
+                .md = try s.words(gpa, e, &.{ 1, 16, 0, 0, 0, 0, 0, 0 }),
+                .md4 = try s.words(gpa, e, &.{ 4, 16, 0, 0, 0, 0, 0, 0 }),
+                .ids8 = try s.buffer(gpa, e, fz.MAXR * 4),
+                .pos8 = try s.buffer(gpa, e, fz.MAXR * 4),
+                .nk8 = try s.buffer(gpa, e, fz.MAXR * 4),
+                .kvmeta = try s.buffer(gpa, e, 3 * 4),
+                .n_add = try s.buffer(gpa, e, 4),
+            };
+        }
         return s;
     }
 
@@ -97,10 +105,11 @@ pub const Session = struct {
     }
 
     fn attention(s: *Session, gpa: std.mem.Allocator, e: *Engine, l: anytype) !void {
-        l.keys = try s.buffer(gpa, e, 2 * s.m.cap * 256 * 2);
-        l.vals = try s.buffer(gpa, e, 2 * s.m.cap * 256 * 2);
-        l.raw = try s.buffer(gpa, e, s.m.cap * 128 * 2);
-        l.pooled = try s.buffer(gpa, e, (s.m.cap + 3) / 4 * 128 * 2);
+        const sh = e.r.shape;
+        l.keys = try s.buffer(gpa, e, sh.kv_heads * s.m.cap * sh.head_dim * 2);
+        l.vals = try s.buffer(gpa, e, sh.kv_heads * s.m.cap * sh.head_dim * 2);
+        l.raw = try s.buffer(gpa, e, s.m.cap * sh.index_kv_heads * sh.index_dim * 2);
+        l.pooled = try s.buffer(gpa, e, (s.m.cap + 3) / 4 * sh.index_kv_heads * sh.index_dim * 2);
         l.pooled_n = 0;
     }
 
@@ -165,17 +174,21 @@ pub const Session = struct {
         if (m.state != 0 or m.state_row != 0 or s.round.pending) return error.StateNotSettled;
         const rows = @min(m.cap, m.pos + 2 * fz.MAXR + 2); // the cache's rows and the head's chained ones past them
         if (rows > d.cap) return error.ContextFull;
+        const sh = e.r.shape;
+        const cs_row = sh.csRowBytes();
+        const so_row = sh.soRowBytes();
+        const wide = sh.wide();
         const cb = e.r.queue.commandBuffer();
         const blit = cb.blit();
-        for (&m.layers, &d.layers) |*a, *b| if (a.linear) {
-            blit.copy(a.cs[0].b, a.cs[0].off, b.cs[0].b, b.cs[0].off, fz.CS_ROW);
-            blit.copy(a.so[0].b, a.so[0].off, b.so[0].b, b.so[0].off, fz.SO_ROW);
+        for (m.layers[0..sh.layers], d.layers[0..sh.layers]) |*a, *b| if (a.linear) {
+            blit.copy(a.cs[0].b, a.cs[0].off, b.cs[0].b, b.cs[0].off, cs_row);
+            blit.copy(a.so[0].b, a.so[0].off, b.so[0].b, b.so[0].off, so_row);
         } else {
-            moveRows(blit, a, b, m.cap, d.cap, rows);
+            moveRows(blit, sh, a, b, m.cap, d.cap, rows);
         };
-        moveRows(blit, &m.mtp, &d.mtp, m.cap, d.cap, rows);
-        blit.copy(m.ple.cin.b, m.ple.cin.off, d.ple.cin.b, d.ple.cin.off, (fz.PLE_TAIL + fz.MAXR) * fz.WIDE * 2);
-        blit.copy(s.last.b, s.last.off, dst.last.b, dst.last.off, fz.WIDE * 2);
+        if (m.has_mtp) moveRows(blit, sh, &m.mtp, &d.mtp, m.cap, d.cap, rows);
+        blit.copy(m.ple.cin.b, m.ple.cin.off, d.ple.cin.b, d.ple.cin.off, (fz.PLE_TAIL + fz.MAXR) * wide * 2);
+        blit.copy(s.last.b, s.last.off, dst.last.b, dst.last.off, wide * 2);
         blit.end();
         if (e.r.tp != null and e.r.tp.?.sync.event != null) {
             try e.r.tp.?.sync.submit(cb);
@@ -191,8 +204,10 @@ pub const Session = struct {
         d.state = 0;
         d.state_row = 0;
         d.ple.hist = m.ple.hist;
-        d.mtp.pos = m.mtp.pos;
-        d.mtp.drafted = m.mtp.drafted;
+        if (m.has_mtp) {
+            d.mtp.pos = m.mtp.pos;
+            d.mtp.drafted = m.mtp.drafted;
+        }
         d.delta = m.delta;
         d.bpos = null;
         if (m.bpos != null) { // the block positions it has, then the blocks past them at their slot plus delta
@@ -210,14 +225,15 @@ pub const Session = struct {
     }
 
     /// A sparse-attention layer's first `rows` keys, values and indexer keys and its pooled blocks, head by head.
-    fn moveRows(blit: mtl.BlitEncoder, a: anytype, b: anytype, from: usize, to: usize, rows: usize) void {
-        const row = 256 * 2;
-        for (0..2) |hd| {
+    fn moveRows(blit: mtl.BlitEncoder, sh: shape_mod.Shape, a: anytype, b: anytype, from: usize, to: usize, rows: usize) void {
+        const row = sh.head_dim * 2;
+        const raw_row = sh.index_kv_heads * sh.index_dim * 2;
+        for (0..sh.kv_heads) |hd| {
             blit.copy(a.keys.b, a.keys.off + hd * from * row, b.keys.b, b.keys.off + hd * to * row, rows * row);
             blit.copy(a.vals.b, a.vals.off + hd * from * row, b.vals.b, b.vals.off + hd * to * row, rows * row);
         }
-        blit.copy(a.raw.b, a.raw.off, b.raw.b, b.raw.off, rows * 128 * 2);
-        if (a.pooled_n > 0) blit.copy(a.pooled.b, a.pooled.off, b.pooled.b, b.pooled.off, a.pooled_n * 128 * 2);
+        blit.copy(a.raw.b, a.raw.off, b.raw.b, b.raw.off, rows * raw_row);
+        if (a.pooled_n > 0) blit.copy(a.pooled.b, a.pooled.off, b.pooled.b, b.pooled.off, a.pooled_n * raw_row);
         b.pooled_n = a.pooled_n;
     }
 
@@ -267,9 +283,11 @@ pub const Session = struct {
     pub fn normalize(s: *Session) void {
         const m = &s.m;
         if (m.state == 0 and m.state_row == 0) return;
-        for (&m.layers) |*l| if (l.linear) {
-            copy(l.cs[m.state].at(m.state_row * fz.CS_ROW), l.cs[0], fz.CS_ROW);
-            copy(l.so[m.state].at(m.state_row * fz.SO_ROW), l.so[0], fz.SO_ROW);
+        const cs_row = m.r.shape.csRowBytes();
+        const so_row = m.r.shape.soRowBytes();
+        for (m.activeLayers()) |*l| if (l.linear) {
+            copy(l.cs[m.state].at(m.state_row * cs_row), l.cs[0], cs_row);
+            copy(l.so[m.state].at(m.state_row * so_row), l.so[0], so_row);
         };
         m.state = 0;
         m.state_row = 0;
@@ -283,11 +301,13 @@ pub const Session = struct {
     pub fn normalizeGpu(s: *Session, blit: mtl.BlitEncoder) void {
         const m = &s.m;
         if (m.state == 0 and m.state_row == 0) return;
-        for (&m.layers) |*l| if (l.linear) {
-            const cs = l.cs[m.state].at(m.state_row * fz.CS_ROW);
-            const so = l.so[m.state].at(m.state_row * fz.SO_ROW);
-            blit.copy(cs.b, cs.off, l.cs[0].b, l.cs[0].off, fz.CS_ROW);
-            blit.copy(so.b, so.off, l.so[0].b, l.so[0].off, fz.SO_ROW);
+        const cs_row = m.r.shape.csRowBytes();
+        const so_row = m.r.shape.soRowBytes();
+        for (m.activeLayers()) |*l| if (l.linear) {
+            const cs = l.cs[m.state].at(m.state_row * cs_row);
+            const so = l.so[m.state].at(m.state_row * so_row);
+            blit.copy(cs.b, cs.off, l.cs[0].b, l.cs[0].off, cs_row);
+            blit.copy(so.b, so.off, l.so[0].b, l.so[0].off, so_row);
         };
     }
 
@@ -295,14 +315,31 @@ pub const Session = struct {
         std.mem.copyForwards(u8, dst.b.contents()[dst.off..][0..n], src.b.contents()[src.off..][0..n]);
     }
 
-    pub fn bytes(capacity: usize) u64 {
-        return 36 * (fz.CS_ROW + fz.SO_ROW) + 13 * (capacity * 2304 + (capacity + 3) / 4 * 256) +
-            overhead(capacity);
+    pub fn bytesFor(s: shape_mod.Shape, has_mtp: bool, capacity: usize) u64 {
+        const attn: u64 = s.attentionLayerCount(has_mtp);
+        const lin: u64 = s.linearLayers();
+        const kv_row: u64 = s.kvLayerBytesPerToken();
+        const pool_block: u64 = s.pooledBytesPerBlock();
+        const cap: u64 = capacity;
+        return lin * (s.csRowBytes() + s.soRowBytes()) +
+            attn * (cap * kv_row + (cap + 3) / 4 * pool_block) +
+            overheadFor(s, has_mtp, capacity);
     }
 
     /// Metadata and selectors are owned even when the original engine supplies this slot's caches.
+    pub fn overheadFor(s: shape_mod.Shape, has_mtp: bool, capacity: usize) u64 {
+        const catch_n: u64 = s.attentionLayerCount(has_mtp);
+        const cap: u64 = capacity;
+        const blocks: u64 = cap / 4 + 1; // blockCount in u64
+        return catch_n * (fz.MAXR * ((cap + 3) / 4) * 4 + fz.MAXR * fz.KW * 4 + 4096) +
+            fz.MAXR * 17 * 64 + 64 + @max(blocks * 3 * 4, 64) + (2 << 20);
+    }
+
+    pub fn bytes(capacity: usize) u64 {
+        return bytesFor(shape_mod.flashnext_125b, true, capacity);
+    }
+
     pub fn overhead(capacity: usize) u64 {
-        return fz.CATCH * (fz.MAXR * ((capacity + 3) / 4) * 4 + fz.MAXR * fz.KW * 4 + 4096) +
-            fz.MAXR * 17 * 64 + 64 + @max(blockCount(capacity) * 3 * 4, 64) + (2 << 20);
+        return overheadFor(shape_mod.flashnext_125b, true, capacity);
     }
 };

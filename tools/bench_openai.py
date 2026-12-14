@@ -64,8 +64,12 @@ def stream(base: str, model: str, item: dict, tokens: int, temperature: float, s
     observed = reply.evidence.finish(reply.usage, reply.runtime, complete)
     n = observed["tokens"]
     span = last - first if first is not None else None
+    runtime = reply.runtime if isinstance(reply.runtime, dict) else {}
     out = {"ttft_s": first - start if complete and first is not None else None, "decode_s": span, **observed,
            "decode_tps": (n - 1) / span if complete and n is not None and n > 1 and span else None,
+           "prefill_seconds": runtime.get("prefill_seconds"),
+           "time_to_first_token": runtime.get("time_to_first_token"),
+           "prefill_widths": runtime.get("prefill_widths"),
            "text": "".join(reply.text), "pieces": pieces, **reply.receipt()}
     return {**out, **bench_metrics.request(out), **bench_thinking.receipt(item)}
 
@@ -123,7 +127,8 @@ def main() -> None:
                    "ttft_s_median": statistics.median(ttfts) if ttfts else None,
                    **{k + "_median": median(r[k] for r in runs) for k in METRICS},
                    "evidence": [{k: r[k] for k in ("prompt_tokens", "cached_tokens", "tokens", "cache_state",
-                                "complete", "token_sha", "output_sha256", "completion", "tool_sha256")} for r in runs],
+                                "complete", "token_sha", "token_sha256", "output_sha256", "completion", "tool_sha256")}
+                                for r in runs],
                    "sample": redact(runs[0]["text"], api_key)[:160], "deprecated_keys": bench_metrics.NOTE}
             row = bench_thinking.comparison(redact(row, api_key), previous)
             shown = ("label", "prompt", "temperature", "thinking", "thinking_off_requested", "decode_tps_median", "decode_tps_all", "ttft_s_median",

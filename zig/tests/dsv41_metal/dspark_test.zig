@@ -258,6 +258,81 @@ test "dsv41 metal dspark: a window ingested before its commit and cut by it leav
     try testing.expectEqual(@as(usize, 0), bad);
 }
 
+/// Every ring buffer's bytes for `slots` slots, stage after stage, into `out`.
+fn ringsInto(ds: *const Ds, slots: usize, out: []u8) void {
+    const size = slots * @as(usize, pkg.dspark_plan.poolRows(&ds.r.c)) * ds.r.c.head_dim * 2;
+    for (ds.pass.rings, 0..) |ring, s| @memcpy(out[s * size ..][0..size], ring.contents()[0..size]);
+}
+
+test "dsv41 metal dspark undo: two slots save and settle a window across the ring's end, every byte as a CPU copy" {
+    const mtl = @import("metal");
+    const a = testing.allocator;
+    const ds = try Ds.init(a, testing.io, limit, 72, 2);
+    defer ds.deinit();
+    const c = &ds.r.c;
+    const u = &ds.pass.undo;
+    const R = pkg.dspark_plan.max_rows;
+    const row = @as(usize, c.head_dim) * 2;
+    const size = 2 * @as(usize, pkg.dspark_plan.poolRows(c)) * row;
+    const stages = ds.pass.rings.len;
+    try testing.expect(stages > 1);
+    const before = try a.alloc(u8, stages * size);
+    defer a.free(before);
+    const want = try a.alloc(u8, stages * size);
+    defer a.free(want);
+    const got = try a.alloc(u8, stages * size);
+    defer a.free(got);
+    var prng = std.Random.DefaultPrng.init(4904);
+    const rnd = prng.random();
+    const win: u64 = c.window;
+    const n: u32 = 5;
+    var bad: usize = 0;
+    // slot 0's window starts window-2 .. window+2 rows into a turn of the ring; slot 1's one row later
+    for (0..5) |j| for (0..n + 1) |kept| {
+        const starts = [2]u64{ 3 * win - 2 + j, 3 * win - 1 + j };
+        for (ds.pass.rings) |ring| rnd.bytes(ring.contents()[0..size]);
+        ringsInto(ds, 2, before);
+        for (u.spans) |*sp| sp.* = null;
+        {
+            const pool = mtl.objc.Pool.push();
+            defer pool.pop();
+            const cb = ds.r.queue.commandBuffer();
+            for (starts, 0..) |at, slot| u.encodeSettleAndSave(cb, @intCast(slot), at, at, n);
+            cb.commit();
+            cb.wait();
+        }
+        // the saved rows are the rows before, row for row
+        for (starts, 0..) |at, slot| for (0..stages) |s| for (0..n) |r| {
+            const ring_at = s * size + @as(usize, pkg.dspark_plan.ringRow(c, @intCast(slot), at + r)) * row;
+            const saved_at = ((slot * stages + s) * R + r) * row;
+            bad += @intFromBool(!std.mem.eql(u8, u.saved.contents()[saved_at..][0..row], before[ring_at..][0..row]));
+        };
+        // the ingest overwrites both windows (here from the CPU); its commit keeps the first `kept` rows of each
+        for (starts, 0..) |at, slot| for (ds.pass.rings) |ring| for (0..n) |r| {
+            rnd.bytes(ring.contents()[@as(usize, pkg.dspark_plan.ringRow(c, @intCast(slot), at + r)) * row ..][0..row]);
+        };
+        ringsInto(ds, 2, want);
+        for (starts, 0..) |at, slot| for (0..stages) |s| for (kept..n) |r| {
+            const ring_at = s * size + @as(usize, pkg.dspark_plan.ringRow(c, @intCast(slot), at + r)) * row;
+            @memcpy(want[ring_at..][0..row], before[ring_at..][0..row]);
+        };
+        {
+            const pool = mtl.objc.Pool.push();
+            defer pool.pop();
+            const cb = ds.r.queue.commandBuffer();
+            for (starts, 0..) |at, slot| _ = u.encodeSettle(cb, @intCast(slot), at + kept);
+            cb.commit();
+            cb.wait();
+        }
+        ringsInto(ds, 2, got);
+        var differ: usize = 0;
+        for (got, want) |x, y| differ += @intFromBool(x != y);
+        if (differ > 0) std.debug.print("FAIL dsv41 metal dspark undo: start {d} into the ring, {d} of {d} rows kept: {d} bytes differ\n", .{ starts[0] % win, kept, n, differ });
+        bad += differ;
+    };
+    try testing.expectEqual(@as(usize, 0), bad);
+}
+
 fn sampled(p: u64) host.dspark.Params {
     return .{ .seed = 0x5eed + p, .pos0 = p + 1, .top_k = 40, .sampled = true, .temperature = 0.9, .top_p = 0.95, .min_p = 0.01 };
 }

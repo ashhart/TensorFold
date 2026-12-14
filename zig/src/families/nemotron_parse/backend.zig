@@ -12,8 +12,9 @@ const engine = @import("engine.zig");
 const Compute = @import("compute.zig").Compute;
 const Tensor = hip.ops.Tensor;
 const prefill = @import("prefill.zig");
+const lane_facts = @import("lane_facts.zig");
 
-pub const max_window = 32;
+pub const max_window = lane_facts.max_window;
 pub const Lane = struct {
     state: decoder.State,
     prefix: hip.DeviceBuffer,
@@ -62,14 +63,14 @@ pub const Backend = struct {
     }
 
     pub fn facts(h: *const Backend) lanes.Model {
-        return .{ .exact_width = max_window, .mtp = h.drafts, .speculate = h.drafts, .speculate_early = false, .drafts = 1, .hidden_rows = true, .batch_rows = @intCast(h.e.streams * max_window), .max_streams = @intCast(h.e.streams), .draft_streams = h.drafts };
+        return lane_facts.factsFor(h.drafts, h.e.streams);
     }
 
     pub fn backend(h: *Backend) be.Backend {
         return .{ .ptr = h, .vtable = &vtable, .penalties = true, .chunk_invariant = true };
     }
 
-    const vtable: be.Backend.VTable = .{ .reports_fill = true, .prefill = fillAll, .prefill_step = fillStep, .first = first, .first_masked = firstMasked, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .tree = tree, .held = held, .release = release };
+    const vtable: be.Backend.VTable = .{ .reports_fill = true, .prefill = fillAll, .prefill_step = fillStep, .cancel_prefill = cancelPrefill, .first = first, .first_masked = firstMasked, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .tree = tree, .held = held, .release = release };
 
     pub fn of(ptr: *anyopaque) *Backend {
         const h: *Backend = @ptrCast(@alignCast(ptr));
@@ -83,6 +84,9 @@ pub const Backend = struct {
 
     fn fillStep(ptr: *anyopaque, s: *lanes.Stream, max_rows: u32) anyerror!bool {
         return prefill.step(of(ptr), s, max_rows);
+    }
+    fn cancelPrefill(ptr: *anyopaque, s: *lanes.Stream) anyerror!void {
+        return prefill.cancel(of(ptr), s);
     }
 
     fn first(ptr: *anyopaque, s: *lanes.Stream, position: u64) anyerror!u64 {

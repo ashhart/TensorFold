@@ -24,15 +24,8 @@ pub fn run(srv: *Server, a: Allocator, out: openai.Out, gone: openai.Gone, is_ch
         return @import("routes.zig").overloaded(gone.conn, false, refusal);
     const field: []const u8 = if (is_chat) "messages" else "prompt";
     var plan = given;
-    // one fresh seed for the request, so every choice's is mix(seed ^ i) of choice 0's (server.resolveSampling's draw)
-    if (!srv.config.prompt_seed and plan.input.fields.field("seed") == null) {
-        var bits: u64 = undefined;
-        if (srv.io.randomSecure(std.mem.asBytes(&bits))) |_| {
-            const f = json.copyObject(a, plan.input.fields.object) catch return;
-            f.put(a, "seed", json.intValue(a, bits & 0x7fff_ffff_ffff_ffff) catch return) catch return;
-            plan.input.fields = .{ .object = f };
-        } else |_| {} // each choice's own draw then fails the request as a single one would
-    }
+    var shared_seed: @import("server.zig").ChoiceSeed = .{};
+    plan.input.choice_seed = &shared_seed;
     var slots: [most]prompt_list.Slot = undefined;
     for (slots[0..n]) |*s| s.* = .{ .arena = .init(srv.gpa) };
     defer for (slots[0..n]) |*s| s.arena.deinit();

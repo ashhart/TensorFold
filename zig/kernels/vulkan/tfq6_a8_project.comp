@@ -1,0 +1,134 @@
+#version 460
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "tfq6_a8_common.glsl"
+
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Weights { uint values[]; } weights_data;
+layout(set = 0, binding = 1, std430) readonly buffer WeightScales { uint16_t values[]; } weight_scales;
+layout(set = 0, binding = 2, std430) readonly buffer Calibrate { uint16_t values[]; } sv_data;
+layout(set = 0, binding = 3, std430) readonly buffer Quant { uint values[]; } quant_data;
+layout(set = 0, binding = 4, std430) readonly buffer QuantScales { float values[]; } quant_scales;
+#ifdef OUT_BF16
+layout(set = 0, binding = 5, std430) writeonly buffer Output { uint16_t values[]; } output_data;
+uint16_t outputValue(float value) {
+    uint bits = floatBitsToUint(value);
+    if (isnan(value)) return uint16_t(0x7fc0u);
+    return uint16_t((bits + 0x7fffu + ((bits >> 16u) & 1u)) >> 16u);
+}
+#else
+layout(set = 0, binding = 5, std430) writeonly buffer Output { float values[]; } output_data;
+float outputValue(float value) { return value; }
+#endif
+
+// Launch groups = [out_cols / 128, rows, 1], over one validated uniform-rate projection.
+layout(push_constant, std430) uniform Params {
+    uint rows;
+    uint cols;
+    uint out_cols;
+    uint original_out_cols;
+    uint out_stride;
+    uint rate_x2;
+    uint tensor_flags;
+    uint weight_offset;
+    uint weight_scale_offset;
+    uint sv_offset;
+    uint quant_offset;
+    uint quant_scale_offset;
+    uint output_offset;
+} p;
+
+uint decodeFour(uint tile, uint step, uint rate) {
+    const uint k_salt0[4] = uint[4](0x6a09e667u, 0xbb67ae85u, 0x3c6ef373u, 0xa54ff53bu);
+    const uint k_salt1[4] = uint[4](0x510e527fu, 0x9b05688du, 0x1f83d9abu, 0x5be0cd19u);
+    const uint k_a[6] = uint[6](1u, 2u, 3u, 3u, 3u, 3u);
+    const uint k_b[6] = uint[6](3u, 5u, 5u, 5u, 2u, 2u);
+    const uint k_bias[6] = uint[6](89u, 53u, 3u, 3u, 8u, 8u);
+    uint coarse_bits = (rate & 1u) != 0u ? 6u : 8u;
+    uint coarse_words = coarse_bits * 2u;
+    uint fine_bits = (rate - 3u) / 2u;
+    uint bit = 14u + (step + 1u) * coarse_bits;
+    uint wi = bit / 32u;
+    uint shift = bit % 32u;
+    uint upper = wi == 0u ? 0x9e375a5au : weights_data.values[tile + wi - 1u];
+    uint lower = wi < coarse_words ? weights_data.values[tile + wi] : 0u;
+    uint window = upper << shift;
+    if (shift > 0u) window |= lower >> (32u - shift);
+    uint state = window >> 14u;
+    uint state_rot = ((state >> 7u) | (state << 11u)) & 0x3ffffu;
+    uint a = state * k_salt0[step % 4u];
+    uint b = state_rot * k_salt1[step % 4u];
+    uint coarse = (a & 0x0f0f0f0fu) + ((a >> 4u) & 0x0f0f0f0fu) +
+        (b & 0x0f0f0f0fu) + ((b >> 4u) & 0x0f0f0f0fu);
+
+    uint fine_base = tile + coarse_words;
+    uint fine;
+    if (fine_bits == 3u) {
+        uint at = fine_base + step / 8u;
+        uint sh = step % 8u;
+        fine = ((weights_data.values[at] >> sh) & 0x01010101u) |
+            (((weights_data.values[at + 8u] >> sh) & 0x01010101u) << 1u) |
+            (((weights_data.values[at + 16u] >> sh) & 0x01010101u) << 2u);
+    } else {
+        uint per = 8u / fine_bits;
+        uint mask = ((1u << fine_bits) - 1u) * 0x01010101u;
+        fine = (weights_data.values[fine_base + step / per] >> (fine_bits * (step % per))) & mask;
+    }
+    uint t = rate - 7u;
+    return (coarse * k_a[t] + fine * (2u * k_b[t]) + k_bias[t] * 0x01010101u) ^ 0x80808080u;
+}
+
+int signedByte(uint word, uint channel) {
+    return int(((word >> (channel * 8u)) & 255u) ^ 128u) - 128;
+}
+
+int dotBlock(uint block_word, uint q_word, uint out_row, uint rate) {
+    uint tile_words = 4u * rate;
+    int sum = 0;
+    for (uint tc = 0u; tc < 8u; ++tc) {
+        uint tile = block_word + (8u * tc + out_row / 16u) * tile_words;
+        for (uint quad = 0u; quad < 4u; ++quad) {
+            uint w = decodeFour(tile, 4u * (out_row % 16u) + quad, rate);
+            uint q = quant_data.values[q_word + 4u * tc + quad];
+            for (uint channel = 0u; channel < 4u; ++channel) {
+                sum += signedByte(w, channel) * signedByte(q, channel);
+            }
+        }
+    }
+    return sum;
+}
+
+void main() {
+    uint row = gl_WorkGroupID.y;
+    uint group_id = gl_WorkGroupID.x;
+    uint lane = gl_LocalInvocationID.x;
+    uint out_cols = p.original_out_cols == 0u ? p.out_cols : p.original_out_cols;
+    if ((p.tensor_flags & 8u) == 0u || (p.tensor_flags & ~11u) != 0u || p.rate_x2 < 7u ||
+        p.rate_x2 > 12u || row >= p.rows || p.cols == 0u || p.cols % 128u != 0u ||
+        group_id >= p.out_cols / 128u || p.out_cols % 128u != 0u ||
+        out_cols > p.out_cols || p.out_stride < out_cols) return;
+
+    const uint k_units[6] = uint[6](0x3dcccccdu, 0x3d54fdf4u, 0x3cfdf3b6u,
+        0x3cfdf3b6u, 0x3d1374bcu, 0x3d16bb99u);
+    float unit = uintBitsToFloat(k_units[p.rate_x2 - 7u]);
+    uint input_groups = p.cols / 128u;
+    precise float acc = 0.0;
+    for (uint bc = 0u; bc < input_groups; ++bc) {
+        uint block_index = group_id * input_groups + bc;
+        int dot = dotBlock(p.weight_offset + block_index * 256u * p.rate_x2,
+            p.quant_offset + (row * p.cols) / 4u + bc * 32u, lane, p.rate_x2);
+        precise float w_scale = tfq6_half(weight_scales.values[p.weight_scale_offset + block_index]) * unit;
+        precise float scale = quant_scales.values[p.quant_scale_offset + row * input_groups + bc] * w_scale;
+        acc = fma(float(dot), scale, acc);
+    }
+    tfq6_transform(lane, acc);
+    uint col = group_id * 128u + lane;
+    if (col >= out_cols) return;
+    precise float y = tfq6_hadamard[lane];
+#ifndef TFQ6_CONTROL_SKIP_SV
+    if ((p.tensor_flags & 2u) != 0u) y *= tfq6_half(sv_data.values[p.sv_offset + col]);
+#endif
+    output_data.values[p.output_offset + row * p.out_stride + col] = outputValue(y);
+}

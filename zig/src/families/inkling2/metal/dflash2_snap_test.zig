@@ -17,7 +17,7 @@ const dflash2 = @import("dflash2.zig");
 
 const gpa = std.testing.allocator;
 
-const SyntheticEnv = struct {
+pub const SyntheticEnv = struct {
     device: mtl.Device,
     queue: mtl.Queue,
     model: model_file.Model,
@@ -42,7 +42,7 @@ const SyntheticEnv = struct {
         return @truncate((bits +% 0x7fff +% ((bits >> 16) & 1)) >> 16);
     }
 
-    fn init(tap_rows: usize) !SyntheticEnv {
+    pub fn init(tap_rows: usize) !SyntheticEnv {
         const device = mtl.Device.init() catch return error.SkipZigTest;
         errdefer device.deinit();
         const queue = try device.queue();
@@ -168,15 +168,17 @@ const SyntheticEnv = struct {
             .loop = undefined,
             .tree = undefined,
             .dense = dense,
+            .matvec_outputs = .one,
+            .dense_multi = undefined,
             .norm = dense[0],
             .dense_mma = null,
             .dense_tiled = null,
             .runtime = undefined,
             .sample = undefined,
         };
-        env.model.weights.embed = makeTensor(vocab_buf, 0, &.{ w.padded_vocab, w.hidden });
+        env.model.weights.embed = .{ .bf16 = makeTensor(vocab_buf, 0, &.{ w.padded_vocab, w.hidden }) };
         env.model.weights.embed_norm = makeTensor(layer_buf, 0, &.{w.hidden});
-        env.model.weights.unembed = makeTensor(vocab_buf, 0, &.{ w.padded_vocab, w.hidden });
+        env.model.weights.unembed = .{ .bf16 = makeTensor(vocab_buf, 0, &.{ w.padded_vocab, w.hidden }) };
 
         var precision: [24]layer_plan.Precision = @splat(.nvfp4);
         for (precision[4..]) |*p| p.* = .mxfp8;
@@ -241,7 +243,7 @@ const SyntheticEnv = struct {
         return env;
     }
 
-    fn deinit(env: *SyntheticEnv) void {
+    pub fn deinit(env: *SyntheticEnv) void {
         env.drafter.settle() catch {};
         var it = env.drafter.contexts.valueIterator();
         while (it.next()) |lane| lane.deinit();
@@ -289,7 +291,7 @@ fn readRingActive(queue: mtl.Queue, device: mtl.Device, lane: *const state.Lane,
     return try gpa.dupe(u8, flat.slice(u8, total));
 }
 
-fn absorbSlice(dr: lanes.drafter.Drafter, s: *lanes.Stream, taps: mtl.Buffer, src_base: usize, start: u64, rows: usize, prompt_mode: bool) !void {
+pub fn absorbSlice(dr: lanes.drafter.Drafter, s: *lanes.Stream, taps: mtl.Buffer, src_base: usize, start: u64, rows: usize, prompt_mode: bool) !void {
     const follow = try gpa.alloc(u32, rows);
     defer gpa.free(follow);
     for (follow, 0..) |*f, i| f.* = @intCast((start + i + 1) % w.valid_vocab);

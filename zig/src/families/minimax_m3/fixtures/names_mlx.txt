@@ -1,0 +1,20 @@
+minimax-m3-mlx 831 257d41a7d0ef798e312796aeae133af95763b70c865b5d283a3576d815c959b1
+model.embed_tokens
+lm_head
+model.norm.weight
+model.layers.{L}.input_layernorm.weight 0-59
+model.layers.{L}.post_attention_layernorm.weight 0-59
+model.layers.{L}.self_attn.qkv_proj 0-59
+model.layers.{L}.self_attn.o_proj 0-59
+model.layers.{L}.self_attn.q_norm.weight 0-59
+model.layers.{L}.self_attn.k_norm.weight 0-59
+model.layers.{L}.self_attn.index_q_norm.weight 0-59
+model.layers.{L}.self_attn.index_k_norm.weight 0-59
+model.layers.{L}.mlp.gate_up_proj 0-2
+model.layers.{L}.mlp.down_proj 0-2
+model.layers.{L}.mlp.gate.weight 3-59
+model.layers.{L}.mlp.e_score_correction_bias 3-59
+model.layers.{L}.mlp.switch_mlp.gate_up_proj 3-59
+model.layers.{L}.mlp.switch_mlp.down_proj 3-59
+model.layers.{L}.mlp.shared_experts.gate_up_proj 3-59
+model.layers.{L}.mlp.shared_experts.down_proj 3-59

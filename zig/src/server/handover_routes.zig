@@ -120,7 +120,7 @@ fn create(srv: *Server, conn: *Conn, a: Allocator) void {
 
 fn exportState(srv: *Server, conn: *Conn, a: Allocator) void {
     var cx: errors.Cx = .{ .a = a };
-    const body = http_body.readJson(conn, &cx) catch return refuseCx(conn, a, &cx);
+    const body = http_body.readJsonMax(conn, &cx, srv.requestBodyLimit(http_body.limit)) catch return refuseCx(conn, a, &cx);
     const hv = body.get("handover") orelse return refuse(conn, a, 400, "handover_required", "an export names its handover: \"handover\": {\"id\", \"token\"}");
     const pair = parsePair(&cx, hv) catch return refuseCx(conn, a, &cx);
     const input = openai.chatInput(srv, &cx, body) catch return refuseCx(conn, a, &cx); // checks the token first
@@ -146,7 +146,7 @@ fn exportState(srv: *Server, conn: *Conn, a: Allocator) void {
 /// POST /v1/imprint/import: owner-only, no links; listed files are hashed while copied into a private 0700 tree.
 fn importState(srv: *Server, conn: *Conn, a: Allocator) void {
     var cx: errors.Cx = .{ .a = a };
-    const body = http_body.readJson(conn, &cx) catch return refuseCx(conn, a, &cx);
+    const body = http_body.readJsonMax(conn, &cx, srv.requestBodyLimit(http_body.limit)) catch return refuseCx(conn, a, &cx);
     const hv = body.get("handover") orelse return refuse(conn, a, 400, "handover_required", "an import names its handover: \"handover\": {\"id\", \"token\"}");
     const pair = parsePair(&cx, hv) catch return refuseCx(conn, a, &cx);
     if (body == .object) _ = body.object.orderedRemove("handover"); // this server may not know the id yet: the import adopts it

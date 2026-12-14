@@ -70,6 +70,7 @@ pub fn check(verify: Verify, keep: Keep) !void {
     @memset(std.mem.asBytes(&m), 0);
     buffers(&m, dummy);
     m.r = &r;
+    m.has_mtp = r.has_mtp;
     m.cap = 128;
     m.ple.sizes = @splat(1);
     const lane: fz.Lane = .{ .six = .{ .wq = dummy, .sbt = dummy } };

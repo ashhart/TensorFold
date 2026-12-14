@@ -1,4 +1,4 @@
-//! Fused Q/K norm and RoPE against the four frozen T622 launches, comparing every downstream byte.
+//! Fused Q/K norm and RoPE against the four frozen unfused launches, comparing every downstream byte.
 const std = @import("std");
 const mtl = @import("metal");
 const tf = @import("tensorfold");

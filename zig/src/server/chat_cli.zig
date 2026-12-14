@@ -448,5 +448,5 @@ fn fail(ctx: *const Context, message: []const u8) !u8 {
 }
 
 test {
-    if (comptime !windows) _ = @import("chat_cli_kp50_test.zig");
+    if (comptime !windows) _ = @import("chat_cli_credential_test.zig");
 }

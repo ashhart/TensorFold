@@ -21,7 +21,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'schedule' && github.ref != 'refs/heads/main' }}
 
-# 19 Nov: a landing train's PR (lead/train-*) skips these jobs. Our local CI runs the same checks on the train's
+# A landing train's PR (lead/train-*) skips the scoped jobs below; evidence-index always runs. Local CI checks the train's
 # tip, and the hosted queue (58 runs behind ~13 jobs) held main's and contributors' checks for hours. A train
 # whose local run is red starts this workflow on its branch by hand (workflow_dispatch) for GitHub's verdict.
 # Forks never skip these jobs.
@@ -30,6 +30,23 @@ concurrency:
 # jobs only (comfyui installer, Linux benchmark clients, pytest, zig); zig-b, zig-windows, release-paths and the macOS
 # dev tools run on main, nightly and dispatch, where zig-b also starts from main's warm cache instead of a cold one.
 jobs:
+  evidence-index:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Generate checkout evidence index and summary
+        run: |
+          set -euo pipefail
+          test -d docs/receipts
+          test -d tools/conformance_profiles
+          test -r docs/optimization-ledger.md
+          test -r docs/recipes/lfm3-native.md
+          test -r docs/known-issues.md
+          python3 tools/evidence_index.py --output out/evidence-index.json
   # Classify PR changes with the base branch's classifier to skip irrelevant Linux jobs on docs/app/web PRs.
   # A fork PR can still edit workflows in its own branch; full local CI on the landing train remains the merge gate.
   # Main pushes, nightly schedules and manual dispatches always run every check.
@@ -100,6 +117,10 @@ jobs:
         run: python -m unittest discover -s tools/tests -p "test_bench*.py" -v
       - name: Evidence index tests
         run: python -m unittest discover -s tools/tests -p "test_evidence*.py" -v
+      - name: Leaderboard receipt verifier tests
+        run: python -m unittest discover -s tools/tests -p "test_leaderboard_verify.py" -v
+      - name: Quality receipt tests
+        run: python -m unittest discover -s tools/tests -p "test_quality_receipt*.py" -v
   # pytest from the root, as an outside evaluator runs it, on its own runner: its five minutes no longer add to zig's.
   pytest:
     needs: [changes]
@@ -228,6 +249,9 @@ jobs:
       - name: zig build test-host-a
         if: ${{ github.event_name != 'pull_request' }}
         run: zig build -Dfixed-cpu test-host-a fuzz-cortheon --test-timeout 20m
+      # The CPU engine's tensorfold-native compiled and linked; its tests (test-cpu) run under test above.
+      - name: zig build native-cpu
+        run: zig build -Dfixed-cpu native-cpu
       - name: Served Flash Next gate regressions
         run: python3 -m unittest discover -s tools/zig -p flashnext_batch_serve_test.py
       # The generated Engram tables: committing a table that its generator no longer reproduces is a silent drift.
@@ -335,6 +359,9 @@ jobs:
       # zig build invocation so build graph evaluation, stdlib compilation, and test execution share one DAG.
       - name: zig build Windows host suite
         run: zig build -Dfixed-cpu test test-golden fuzz-cortheon test-pull-security compile-native-cuda-windows --test-timeout 10m
+      # The CPU engine's tensorfold-native on Windows; its tests (test-cpu) run under test above.
+      - name: zig build native-cpu
+        run: zig build -Dfixed-cpu native-cpu
       - name: Save the build cache
         if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -430,6 +457,9 @@ jobs:
       # Every tf-* developer tool compiled and linked, none installed or run: an engine API change that breaks one fails.
       - name: zig build dev-tools
         run: zig build dev-tools -Doptimize=Debug  # compile and link only: Debug builds about 30% faster
+      # The CPU engine's tests and its tensorfold-native on macOS, as the zig and zig-windows jobs run them.
+      - name: zig build test-cpu native-cpu
+        run: zig build test-cpu native-cpu
       - name: Save the build cache
         if: ${{ !cancelled() && github.event_name != 'pull_request' && github.event_name != 'schedule' && github.ref == 'refs/heads/main' && steps.cache-restore.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0

@@ -1,0 +1,150 @@
+[
+ {
+  "label": "flashnext-wmma-w1-decode",
+  "prompt": "fibonacci-raw",
+  "temperature": 0.0,
+  "tokens": 256,
+  "thinking": "not applicable",
+  "thinking_off_requested": false,
+  "thinking_switch": true,
+  "thinking_applicable": true,
+  "decode_tps_median": 121.55020278037017,
+  "decode_tps_all": [
+   121.23,
+   121.55,
+   121.84
+  ],
+  "ttft_s_median": 0.026826938963495195,
+  "prompt_ttft_tps_median": 521.863,
+  "prefill_tps_median": 521.863,
+  "itl_mean_ms_median": null,
+  "itl_p50_ms_median": null,
+  "itl_p95_ms_median": null,
+  "tpot_ms_median": null,
+  "chunk_tpot_estimate_ms_median": 8.227,
+  "round_gap_p50_ms_median": 16.682,
+  "round_gap_p95_ms_median": 21.111,
+  "tokens_per_chunk_median": 2.081,
+  "headers_s_median": 0.002,
+  "first_payload_s_median": 0.027,
+  "first_content_s_median": 0.027,
+  "first_reasoning_s_median": null,
+  "first_tool_s_median": null,
+  "first_output_s_median": 0.027,
+  "last_output_s_median": 2.125,
+  "evidence": [
+   {
+    "prompt_tokens": 14,
+    "cached_tokens": 0,
+    "tokens": 256,
+    "cache_state": "cold",
+    "complete": true,
+    "token_sha": "b78e84181408",
+    "output_sha256": "11ad479f69f972e4277a3e1bd44736b0ffa19fb3b377550c944888331c1d3b69",
+    "completion": "truncated",
+    "tool_sha256": null
+   },
+   {
+    "prompt_tokens": 14,
+    "cached_tokens": 0,
+    "tokens": 256,
+    "cache_state": "cold",
+    "complete": true,
+    "token_sha": "b78e84181408",
+    "output_sha256": "11ad479f69f972e4277a3e1bd44736b0ffa19fb3b377550c944888331c1d3b69",
+    "completion": "truncated",
+    "tool_sha256": null
+   },
+   {
+    "prompt_tokens": 14,
+    "cached_tokens": 0,
+    "tokens": 256,
+    "cache_state": "cold",
+    "complete": true,
+    "token_sha": "b78e84181408",
+    "output_sha256": "11ad479f69f972e4277a3e1bd44736b0ffa19fb3b377550c944888331c1d3b69",
+    "completion": "truncated",
+    "tool_sha256": null
+   }
+  ],
+  "sample": "\n\nHere's the code:\n```python\ndef fibonacci(n):\n    if n <= 0:\n        return \"Incorrect output\"\n    elif n == 1:\n        return 0\n    else:\n        a, b = 0, 1\n",
+  "deprecated_keys": {
+   "prefill_tps": "deprecated: same value as prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time",
+   "aggregate_prefill_tps": "deprecated: same value as aggregate_prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time"
+  }
+ },
+ {
+  "label": "flashnext-wmma-w1-decode",
+  "prompt": "gpu-chat-no-think",
+  "temperature": 0.0,
+  "tokens": 256,
+  "thinking": "off",
+  "thinking_off_requested": true,
+  "thinking_switch": true,
+  "thinking_applicable": true,
+  "decode_tps_median": 113.90390848670755,
+  "decode_tps_all": [
+   113.74,
+   113.9,
+   113.97
+  ],
+  "ttft_s_median": 0.03820206300588325,
+  "prompt_ttft_tps_median": 811.475,
+  "prefill_tps_median": 811.475,
+  "itl_mean_ms_median": null,
+  "itl_p50_ms_median": null,
+  "itl_p95_ms_median": null,
+  "tpot_ms_median": null,
+  "chunk_tpot_estimate_ms_median": 8.779,
+  "round_gap_p50_ms_median": 15.903,
+  "round_gap_p95_ms_median": 19.11,
+  "tokens_per_chunk_median": 1.896,
+  "headers_s_median": 0.002,
+  "first_payload_s_median": 0.002,
+  "first_content_s_median": 0.038,
+  "first_reasoning_s_median": null,
+  "first_tool_s_median": null,
+  "first_output_s_median": 0.038,
+  "last_output_s_median": 2.277,
+  "evidence": [
+   {
+    "prompt_tokens": 31,
+    "cached_tokens": 0,
+    "tokens": 256,
+    "cache_state": "cold",
+    "complete": true,
+    "token_sha": "864b4bd87a2c",
+    "output_sha256": "727477a68f5d79b35a513f0151c024211597fa6e766b1749e8e1e8649df8d4cc",
+    "completion": "truncated",
+    "tool_sha256": null
+   },
+   {
+    "prompt_tokens": 31,
+    "cached_tokens": 0,
+    "tokens": 256,
+    "cache_state": "cold",
+    "complete": true,
+    "token_sha": "864b4bd87a2c",
+    "output_sha256": "727477a68f5d79b35a513f0151c024211597fa6e766b1749e8e1e8649df8d4cc",
+    "completion": "truncated",
+    "tool_sha256": null
+   },
+   {
+    "prompt_tokens": 31,
+    "cached_tokens": 0,
+    "tokens": 256,
+    "cache_state": "cold",
+    "complete": true,
+    "token_sha": "864b4bd87a2c",
+    "output_sha256": "727477a68f5d79b35a513f0151c024211597fa6e766b1749e8e1e8649df8d4cc",
+    "completion": "truncated",
+    "tool_sha256": null
+   }
+  ],
+  "sample": "### How Matrix Multiplication Uses a GPU (In Plain English)\n\nImagine you have a giant spreadsheet with thousands of rows and columns. To calculate the total sal",
+  "deprecated_keys": {
+   "prefill_tps": "deprecated: same value as prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time",
+   "aggregate_prefill_tps": "deprecated: same value as aggregate_prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time"
+  }
+ }
+]

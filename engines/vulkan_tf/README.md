@@ -30,6 +30,8 @@ python3 tests/test_suite.py --unit-only
 
 The sparse-KV test skips unless `VULKAN_TF_TEST_PAGED_KV=1` enables its device check.
 
+On discrete GPUs the Inkling 2 MoE bucket sort runs as 2 dispatches (`ink2_moe_bucket_par_scatter_meta`) instead of the 3 that unified-memory devices keep. The host tests check its bucket order on the CPU against the 3-dispatch path and pin its SPIR-V slots and stores; only `vulkan_tf bench` (section 9b) runs both kernels on a device and fails when their outputs differ, so run it on a discrete GPU after changing either path.
+
 ## Usage
 
 ```sh
@@ -48,6 +50,12 @@ The server retains eight recent page-boundary checkpoints for edited prompts and
 The sliding-window and recurrent state still use bounded snapshots, and continuation from a shared partial page copies only the rows already written in that page.
 Set `VULKAN_TF_INK2_PREFILL_CHUNK` to `4096` or `8192` to benchmark larger chunks with more GPU scratch space.
 The default is `2048`.
+On devices with BF16 cooperative matrices (`VK_KHR_shader_bfloat16`), `VULKAN_TF_NATIVE_BF16=1` sends BF16 projections and BF16 drafter heads through the native BF16 GEMM.
+Unset, blank or any other value keeps the FP16-emulated BF16 GEMM and its output bytes.
+
+Before an Inkling 2 load allocates anything, its weights, prefill scratch and KV are counted against the device-local heap less `VULKAN_TF_VRAM_RESERVE_MIB` (default `1024`, `0` for none), and a load that does not fit is refused.
+A chat request's `thinking_budget` (tokens, above 0) caps an Inkling 2 reply's thinking: past it, the next tokens close the thought and the answer follows; the DSpark drafter path ignores it and logs so.
+By default an Inkling 2 effort line renders as before; `VULKAN_TF_INK2_EFFORT_TEMPLATE=1` writes a numeric `reasoning_effort` in its shortest form (`0.5`, not `0.50`) and reads `chat_template_kwargs.reasoning_effort`.
 
 ## Verified Live Benchmarks (AMD Ryzen AI Max+ PRO 395, AMD Radeon 8060S Strix Halo `gfx1151`, Windows 11)
 
@@ -108,3 +116,6 @@ The first dense width is separate from the routed expert width. Missing or malfo
 geometry and policy fields are refused with the field name. The implemented routing policy is
 `sigmoid_topk` with `moe_expert_output_rms_norm` enabled. Other policies are refused.
 Supported Ergo geometry allows at most 256 experts and 128 layers; larger counts are refused by field name.
+
+
+See [Inkling memory errors and effort hints](docs/memory-and-effort.md) for load-budget diagnostics, warm-cache failures, KV growth and request effort precedence.

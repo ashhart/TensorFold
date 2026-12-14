@@ -28,6 +28,29 @@ class Store:
                 run = {**json.loads(doc), "status": "interrupted", "progress": None}
                 db.execute("update runs set status='interrupted', doc=? where id=?", (json.dumps(run), rid))
 
+            self._update_legacy_speeds(db)
+
+    @staticmethod
+    def _update_legacy_speeds(db: sqlite3.Connection) -> None:
+        """Recover draft speed comparisons from the prompt rows in older quick and profile receipts."""
+        from .bench_sampling import summarize
+
+        query = """select id, doc from runs where mode in ('quick','profile')
+                   and json_type(doc, '$.summary.overall') = 'object'
+                   and json_type(doc, '$.summary.overall.gain_pairs') is null"""
+        for rid, saved in db.execute(query).fetchall():
+            rows = [json.loads(doc) for (doc,) in db.execute("select doc from results where run_id=? order by seq", (rid,))]
+            run = json.loads(saved)
+            summary = run["summary"]
+            fresh = summarize(rows)
+            blocks = [(summary["overall"], fresh["overall"])]
+            for suite, block in (summary.get("suites") or {}).items():
+                blocks.append((block, fresh["suites"].get(suite, {})))
+            for block, source in blocks:
+                for key in ("tps_paired", "tps_no_drafts", "gain", "gain_pairs"):
+                    block[key] = source.get(key, 0 if key == "gain_pairs" else None)
+            db.execute("update runs set doc=? where id=? and doc=?", (json.dumps(run), rid, saved))
+
     def _db(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=10)
         db.execute("pragma foreign_keys = on")

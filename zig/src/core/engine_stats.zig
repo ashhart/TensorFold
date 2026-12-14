@@ -1,6 +1,17 @@
 //! Counters reported by an engine when one reply ends.
 
 pub const Stats = struct {
+    pub const Adaptive = struct {
+        edit_cache: bool = false,
+        suffix_vote: bool = false,
+        adaptive_depth: bool = false,
+        voted_tokens: u64 = 0,
+        voted_accepted: u64 = 0,
+        adjusted_estimates: u64 = 0,
+    };
+
+    adaptive: ?Adaptive = null,
+    replay: ?struct { checked: u64, kept: u64 } = null,
     rounds: u64 = 0,
     grammar: ?@import("lanes").grammar_time.Sum = null,
     drafted: u64 = 0,
@@ -23,4 +34,8 @@ pub const Stats = struct {
     prompt_cache: ?@import("prompt_cache_why.zig").Why = null,
     /// The drafter's own counters as a JSON object, or empty.
     telemetry_json: []const u8 = "",
+    /// The restored prefix's tokens when it stands on another machine's state (#1594 step 2b): outside exactness.
+    remote_prefix: u32 = 0,
+    /// remote_prefix again when this reply pulled its prefix over the link; 0 when a kept remote state was restored.
+    pulled_prefix: u32 = 0,
 };

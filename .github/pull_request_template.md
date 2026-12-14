@@ -46,6 +46,7 @@
 ## Checklist
 
 - [ ] The title and description match the head commit, including the receipt and the stack.
+- [ ] Documented behavior, options and capabilities match this head's call sites; refusal paths and measured platform coverage are checked.
 - [ ] New tests fail before the change, pass after it, and skip cleanly without their dependency.
 - [ ] Comments and docstrings are one line. No measurements or history in the source.
 - [ ] No personal data, machine names, internal hosts or local paths in the diff or its commits. No AI attribution lines.

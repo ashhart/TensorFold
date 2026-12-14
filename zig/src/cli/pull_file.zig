@@ -1,6 +1,7 @@
 //! One file from the hub into the blob store: range resume, size and sha256 checks, retries, and its snapshot link.
 const std = @import("std");
 const platform = @import("sys");
+const hub = @import("hub.zig");
 const route = @import("pull_route.zig");
 const Allocator = std.mem.Allocator;
 const Auth = @import("pull_auth.zig").Auth;
@@ -224,12 +225,32 @@ pub fn linkIntoSnapshot(a: Allocator, io: std.Io, snapshot_dir: []const u8, path
     if (!snapshotPathOk(path)) return error.SnapshotPath;
     if (!snapshotPathOk(blob_name) or std.mem.indexOfScalar(u8, blob_name, '/') != null) return error.SnapshotPath;
     const link_path = try std.fs.path.join(a, &.{ snapshot_dir, path });
-    if (std.fs.path.dirname(link_path)) |parent| try std.Io.Dir.cwd().createDirPath(io, parent);
+    if (std.fs.path.dirname(link_path)) |parent| try hub.ensureDirPath(io, parent);
     std.Io.Dir.cwd().deleteFile(io, link_path) catch {};
     var target: std.ArrayList(u8) = .empty;
+    defer target.deinit(a);
     for (0..2 + std.mem.count(u8, path, "/")) |_| try target.appendSlice(a, "../");
     try target.appendSlice(a, "blobs/");
     try target.appendSlice(a, blob_name);
+    if (comptime @import("builtin").os.tag != .windows) {
+        const repo_dir = std.fs.path.dirname(std.fs.path.dirname(snapshot_dir) orelse return error.SymLinkFailed) orelse return error.SymLinkFailed;
+        const repo = try std.Io.Dir.cwd().realPathFileAlloc(io, repo_dir, a);
+        defer a.free(repo);
+        const parent = try std.Io.Dir.cwd().realPathFileAlloc(io, std.fs.path.dirname(link_path).?, a);
+        defer a.free(parent);
+        const expected = try std.fs.path.join(a, &.{ repo, "blobs", blob_name });
+        defer a.free(expected);
+        const reached = try std.fs.path.resolve(a, &.{ parent, target.items });
+        defer a.free(reached);
+        if (!std.mem.eql(u8, reached, expected)) {
+            const blob = try std.Io.Dir.cwd().realPathFileAlloc(io, expected, a);
+            defer a.free(blob);
+            const corrected = try std.fs.path.relativeAlloc(a, "/", null, parent, blob);
+            defer a.free(corrected);
+            target.clearRetainingCapacity();
+            try target.appendSlice(a, corrected);
+        }
+    }
     std.Io.Dir.cwd().symLink(io, target.items, link_path, .{}) catch |err| {
         // Windows grants symlinks only with Developer Mode or elevation: a hard link to the blob costs no space
         if (@import("builtin").os.tag != .windows) {
@@ -295,9 +316,46 @@ test "security: nested snapshot links resolve to the verified blob" {
     try tmp.dir.createDirPath(io, "repo/snapshots/revision");
     try tmp.dir.writeFile(io, .{ .sub_path = "repo/blobs/verified", .data = "verified content" });
     const snapshot = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/repo/snapshots/revision", .{tmp.sub_path});
-    for ([_][]const u8{ "config.json", "deep/tokenizer.json", "deep/nested/weights.safetensors" }) |path| {
+    const paths = [_][]const u8{ "config.json", "deep/tokenizer.json", "deep/nested/weights.safetensors" };
+    const targets = [_][]const u8{ "../../blobs/verified", "../../../blobs/verified", "../../../../blobs/verified" };
+    for (paths, targets) |path, target| {
         try linkIntoSnapshot(a, io, snapshot, path, "verified");
+        if (comptime @import("builtin").os.tag != .windows) {
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            const n = try std.Io.Dir.cwd().readLink(io, try std.fs.path.join(a, &.{ snapshot, path }), &buf);
+            try std.testing.expectEqualStrings(target, buf[0..n]);
+        }
         const read = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ snapshot, path }), a, .limited(64));
         try std.testing.expectEqualStrings("verified content", read);
+    }
+}
+
+test "snapshot links reach verified blobs through redirected directories" {
+    if (comptime @import("builtin").os.tag == .windows) return;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    for ([_][]const u8{ "snapshots", "snapshots/revision", "snapshots/revision/deep" }) |redirect| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+        try tmp.dir.createDirPath(io, "repo/blobs");
+        try tmp.dir.createDirPath(io, "elsewhere/members");
+        try tmp.dir.writeFile(io, .{ .sub_path = "repo/blobs/verified", .data = "verified content" });
+        const link = try std.fs.path.join(a, &.{ "repo", redirect });
+        if (std.fs.path.dirname(link)) |parent| try tmp.dir.createDirPath(io, parent);
+        const target = try std.fs.path.join(a, &.{ root, "elsewhere/members" });
+        try tmp.dir.symLink(io, target, link, .{ .is_directory = true });
+        const snapshot = try std.fs.path.join(a, &.{ root, "repo/snapshots/revision" });
+        for ([_][]const u8{ "config.json", "deep/tokenizer.json", "deep/nested/weights.safetensors" }) |path| {
+            try linkIntoSnapshot(a, io, snapshot, path, "verified");
+            const member = try std.fs.path.join(a, &.{ snapshot, path });
+            const read = try std.Io.Dir.cwd().readFileAlloc(io, member, a, .limited(64));
+            try std.testing.expectEqualStrings("verified content", read);
+            const blob = try tmp.dir.realPathFileAlloc(io, "repo/blobs/verified", a);
+            const resolved = try std.Io.Dir.cwd().realPathFileAlloc(io, member, a);
+            try std.testing.expectEqualStrings(blob, resolved);
+        }
     }
 }

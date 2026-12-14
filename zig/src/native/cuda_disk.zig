@@ -5,6 +5,7 @@ const api = @import("engine_api");
 const lanes = @import("lanes");
 const nemotron = @import("nemotron");
 const disk_identity = @import("disk_identity.zig");
+const probe_hash = @import("probe_hash.zig");
 const persistence_policy = @import("persistence_policy.zig");
 const kept = nemotron.native.kept_states;
 const rows = api.prompt_cache.rows;
@@ -128,6 +129,9 @@ pub fn keptKey(comptime K: type, a: Allocator, io: std.Io, g: *const cuda.Contex
     const P = if (@hasDecl(K, "view")) K.view else K; // a kept image's family declares its policy in its view
     if (comptime !@hasDecl(P, "policy")) return id;
     const resolved = P.policy(owner);
+    if (comptime @typeInfo(@TypeOf(resolved)) == .optional) {
+        return if (resolved) |policy_words| persistence_policy.extend(id, P.policy_domain, &policy_words) else id;
+    }
     return persistence_policy.extend(id, P.policy_domain, &resolved);
 }
 
@@ -218,11 +222,9 @@ fn probe(a: Allocator, io: std.Io, backend: lanes.backend.Backend, t: *Target) !
     const saved = hook.saved orelse return hook.failed orelse error.ProbeUnmarked;
     if (!whole(t, saved)) return error.ProbeUnmarked;
     const sh = kept.shape(t, 4136);
-    const bytes = try a.alloc(u8, words + sh.kv + sh.mamba);
-    try gather(t, saved, &.{ .{ .off = 0, .len = words }, .{ .off = words, .len = sh.kv }, .{ .off = words + sh.kv, .len = sh.mamba } }, bytes);
-    // the row count: the last window's, from whatever ran first (a new build measures its windows)
-    @memset(bytes[8..words], 0);
-    return .{ .hash = std.hash.Wyhash.hash(0x6375, bytes), .rate = @as(f64, @floatFromInt(toks.len)) / (@as(f64, @floatFromInt(@max(ns, 1))) / 1e9) };
+    const digest = try probe_hash.hash(a, 0x6375, &image, t, saved, &.{ words, sh.kv, sh.mamba }, .{ .off = 8, .len = words - 8 });
+    const seconds = @as(f64, @floatFromInt(@max(ns, 1))) / 1e9;
+    return .{ .hash = digest, .rate = @as(f64, @floatFromInt(toks.len)) / seconds };
 }
 
 /// --learn-conversations: the identity probed on this thread (its context current), the store opened and attached.
@@ -243,7 +245,14 @@ pub fn attachKept(comptime K: type, name: []const u8, a: Allocator, io: std.Io, 
     // a module that opens the store itself (several ranks' parts, say) declares attach, and takes identityOf from here
     if (comptime @hasDecl(K, "attach")) return K.attach(a, io, ctx, o, root, kernels, loaded, store) else {
         if (@hasDecl(K, "bind")) K.bind(loaded.target, ctx); // the context the store's copies make current
-        const p = try K.probe(a, io, loaded.backend, loaded.target);
+        const probe_cache = @import("xstart_probe_cache.zig");
+        const probe_mode = if (std.mem.eql(u8, name, "qwen3_5")) try probe_cache.mode() else .off;
+        const cached = probe_mode != .off;
+        const policy_key = if (cached) try probeInputs(a, io, o, try keptKey(K, a, io, ctx, o.dir, kernels, loaded.target, 0, .{ .family = name, .backend = "cuda" })) else 0;
+        const p: probe_cache.Result = if (cached) try probe_cache.probe(K, a, io, ctx, o.dir, loaded.backend, loaded.target, policy_key, probe_mode) else blk: {
+            const fresh = try K.probe(a, io, loaded.backend, loaded.target);
+            break :blk .{ .hash = fresh.hash, .rate = fresh.rate };
+        };
         const staging = stagingOf(K, loaded.target);
         const id = try keptKey(K, a, io, ctx, o.dir, kernels, loaded.target, p.hash, .{ .family = name, .backend = "cuda" });
         // a kept image's key also binds the prompt's files and a drafter's checkpoint (native/cuda_kept.zig)
@@ -265,7 +274,7 @@ fn open(o: api.Open, root: []const u8, id: u64, rate: f64, store: *api.prompt_ca
         }
     }.bytes;
     // --spill-gib: evicted states only (or with --learn-conversations, both); --checkpoint-slots bounds RAM beside it
-    var opts: rows.Options = .{ .root = root, .identity = id, .cap = gibs(o.learn_gib), .floor = gibs(o.learn_min_free_gib), .daily = gibs(o.learn_daily_gib), .lookahead = store.rules.lookahead, .planned = store.rules.planned, .grid = store.rules.grid, .spill = o.spill, .slots = @import("disk_spill.zig").slots(o) };
+    var opts: rows.Options = .{ .root = root, .identity = id, .cap = gibs(o.learn_gib), .floor = gibs(o.learn_min_free_gib), .daily = gibs(o.learn_daily_gib), .max_age_s = o.learn_max_age_s, .reclaim_others = o.learn_reclaim_others, .lookahead = store.rules.lookahead, .planned = store.rules.planned, .grid = store.rules.grid, .spill = o.spill, .slots = @import("disk_spill.zig").slots(o) };
     if (staging) |bytes| opts.staging_bytes = bytes; // else the store's own default
     opts.longest = longest; // a whole state at the served window: core prices the permit (rows.attach)
     const r = try rows.attach(store.gpa, store, opts);
@@ -277,6 +286,7 @@ test {
     std.testing.refAllDecls(@This());
     _ = @import("disk_spill.zig");
     _ = @import("cuda_kept.zig");
+    _ = @import("xstart_probe_cache.zig");
 }
 
 test "a disk module that declares attach opens the store itself" {
@@ -401,4 +411,44 @@ test "CUDA disk open: attachKept passes a disk module's staging permit, else the
     const default = (rows.Options{ .root = "", .identity = 0, .cap = 0, .floor = 0, .daily = 0 }).staging_bytes;
     try std.testing.expectEqual(default, try keptStaging(Plain));
     try std.testing.expectEqual(@as(u64, 3 << 30), try keptStaging(Declared));
+}
+
+test "probe cache: real native Qwen caller compiles with the resolved policy key" {
+    const Q = @import("qwen35");
+    const Call = struct {
+        fn open(a: Allocator, io: std.Io, ctx: *const cuda.Context, o: api.Open, root: []const u8, target_q: *Q.reuse.Target, backend_q: lanes.backend.Backend, store: *api.prompt_cache.Store) !void {
+            try attachKept(Q.native.kept_disk, Q.native.model_type, a, io, ctx, o, root, null, .{ .backend = backend_q, .target = target_q }, store);
+        }
+    };
+    std.mem.doNotOptimizeAway(&Call.open);
+}
+
+fn probeInputs(a: Allocator, io: std.Io, o: api.Open, policy: u64) !u64 {
+    const prompted = try @import("cuda_kept.zig").promptHash(a, io, o.dir, o.drafter);
+    return persistence_policy.extend(policy, "qwen-probe-cache-inputs-v1", &.{prompted});
+}
+
+test "probe cache: lookup binds the declared drafter and config before the cached probe" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(t.io, "model", .default_dir);
+    try tmp.dir.createDir(t.io, "draft", .default_dir);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "model/config.json", .data = "{}" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "draft/config.json", .data = "{\"tap_layers\":[1,2]}" });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const n = try tmp.dir.realPath(t.io, &buf);
+    const model = try std.fmt.allocPrint(t.allocator, "{s}/model", .{buf[0..n]});
+    defer t.allocator.free(model);
+    const draft_dir = try std.fmt.allocPrint(t.allocator, "{s}/draft", .{buf[0..n]});
+    defer t.allocator.free(draft_dir);
+    var o: api.Open = .{ .dir = model, .model_type = "qwen3_5" };
+    const plain = try probeInputs(t.allocator, t.io, o, 65);
+    o.drafter = draft_dir;
+    const drafted = try probeInputs(t.allocator, t.io, o, 65);
+    try t.expect(plain != drafted);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "draft/config.json", .data = "{\"tap_layers\":[1,3]}" });
+    const changed = try probeInputs(t.allocator, t.io, o, 65);
+    try t.expect(drafted != changed);
+    try t.expect(changed != try probeInputs(t.allocator, t.io, o, 66));
 }

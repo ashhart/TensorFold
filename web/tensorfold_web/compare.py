@@ -128,9 +128,12 @@ def _pairs(a: dict, b: dict) -> list[dict]:
 def _overall(run: dict) -> dict:
     o = (run.get("summary") or {}).get("overall") or {}
     hw = run.get("hardware") or {}
-    return {"tps": o.get("tps"), "tps_no_drafts": o.get("tps_no_drafts"), "gain": o.get("gain"), "ttft": o.get("ttft"),
-            "exact": o.get("exact"), "checked": o.get("checked"), "j_per_token": hw.get("j_per_token"),
-            "avg_watts": hw.get("avg_watts"), "engine_peak_bytes": (run.get("memory") or {}).get("engine_peak_bytes")}
+    paired_on, paired_off = report._paired_rates(o)
+    return {"tps": o.get("tps"), "tps_paired": paired_on, "tps_no_drafts": paired_off,
+            "gain": o.get("gain") if paired_on and paired_off else None, "gain_pairs": o.get("gain_pairs"),
+            "ttft": o.get("ttft"), "exact": o.get("exact"), "checked": o.get("checked"),
+            "j_per_token": hw.get("j_per_token"), "avg_watts": hw.get("avg_watts"),
+            "engine_peak_bytes": (run.get("memory") or {}).get("engine_peak_bytes")}
 
 
 def _who(run: dict) -> dict:
@@ -240,15 +243,17 @@ def _e(x: object) -> str:
 def html_report(a: dict, b: dict, c: dict) -> str:
     """One self-contained file: the verdicts, the overall deltas, every pair, and both receipts embedded."""
 
-    fmt = {"tps": report._tps, "tps_no_drafts": report._tps, "gain": report._pct, "ttft": report._secs,
+    oa, ob = c["overall"]["a"], c["overall"]["b"]
+    show_paired = any(x.get("tps_paired") is not None and x.get("tps_paired") != x.get("tps") for x in (oa, ob))
+    fmt = {"tps": report._tps, **({"tps_paired": report._tps} if show_paired else {}),
+           "tps_no_drafts": report._tps, "gain": report._pct, "ttft": report._secs,
            "j_per_token": report._joules, "avg_watts": lambda x: f"{report._n(x)} W",
            "engine_peak_bytes": report._gb}
-    labels = {"tps": "Writing, tok/s", "tps_no_drafts": "Without drafts", "gain": "Gain from drafts",
-              "ttft": "First token", "j_per_token": "Energy per token", "avg_watts": "Average power",
-              "engine_peak_bytes": "Engine memory, peak"}
-    oa, ob = c["overall"]["a"], c["overall"]["b"]
-    over = "".join(f"<tr><td>{_e(labels[k])}</td><td>{_e(f(oa[k]))}</td><td>{_e(f(ob[k]))}</td><td>"
-                   f"{_e(report._pct(ob[k] / oa[k] - 1)) if oa[k] and ob[k] and k != 'gain' else ''}</td></tr>"
+    labels = {"tps": "Writing, tok/s", "tps_paired": "With drafts (paired)", "tps_no_drafts": "Without drafts",
+              "gain": "Gain from drafts", "ttft": "First token", "j_per_token": "Energy per token",
+              "avg_watts": "Average power", "engine_peak_bytes": "Engine memory, peak"}
+    over = "".join(f"<tr><td>{_e(labels[k])}</td><td>{_e(f(oa.get(k)))}</td><td>{_e(f(ob.get(k)))}</td><td>"
+                   f"{_e(report._pct(ob.get(k) / oa.get(k) - 1)) if oa.get(k) and ob.get(k) and k != 'gain' else ''}</td></tr>"
                    for k, f in fmt.items() if oa.get(k) is not None or ob.get(k) is not None)
     speed_key = "prefill_tps" if c["a"]["mode"] == "prefill" else "tps"
 

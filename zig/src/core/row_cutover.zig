@@ -91,7 +91,7 @@ test "the chip key reads the tier from the device name, and nothing it does not 
     try std.testing.expectEqual(Chip{ .generation = 17, .tier = .pro }, chipOf(17, "Apple M5 Pro"));
     try std.testing.expectEqual(Chip{ .generation = 17, .tier = .max }, chipOf(17, "Apple M5 Max "));
     try std.testing.expectEqual(Chip{ .generation = 17, .tier = .base }, chipOf(17, "Apple M5"));
-    // names it does not know key no tier (REV75 2): a new tier word, a suffix, a non-M chip, another vendor
+    // names it does not know key no tier: a new tier word, a suffix, a non-M chip, another vendor
     for ([_][]const u8{ "Apple M5 Extreme", "Apple M5 Max (40-core)", "Apple Mx", "Apple A19 Pro", "AMD Radeon Pro", "Foo Max", "Apple Paravirtual device", "Some GPU", "" }) |name|
         try std.testing.expectEqual(Chip{ .generation = 17, .tier = null }, chipOf(17, name));
 }
@@ -103,7 +103,7 @@ test "tf-row-cutover prints the key it uses and the table's cutover at each widt
     try std.testing.expectEqualStrings("device \"Apple M5 Max (40-core)\", generation 16, tier unknown, table cutover q2=never q3=never q4=never q5=never q6=never q8=never", try keyLine(&buf, "Apple M5 Max (40-core)", chipOf(16, "Apple M5 Max (40-core)")));
 }
 
-test "a per-width table routes each code width by its own cutover, as an M5 Max's does (REV75 3)" {
+test "a per-width table routes each code width by its own cutover, as an M5 Max's does" {
     var max: [bit_widths.len]usize = undefined;
     for (&max, bit_widths) |*from, bits| from.* = wideFrom(chipOf(17, "Apple M5 Max"), bits).?;
     try std.testing.expect(takes(&max, 2, 32)); // 2 bits: wide at 32

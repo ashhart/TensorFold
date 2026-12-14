@@ -278,3 +278,61 @@ test "pull connect: DNS elapsed time is deducted once from every TCP attempt" {
     const expired = start.subDuration(.{ .raw = .fromMilliseconds(1), .clock = .awake });
     try std.testing.expectError(error.Timeout, http.timed(io, &address, null, expired));
 }
+
+const ManyLookup = struct {
+    var active_io: Io = undefined;
+    var count: usize = 20;
+
+    fn lookup(_: ?*anyopaque, name: net.HostName, results: *Io.Queue(net.HostName.LookupResult), _: net.HostName.LookupOptions) net.HostName.LookupError!void {
+        defer results.close(active_io);
+        for (0..count) |i| {
+            const addr: net.IpAddress = .{ .ip4 = .{ .bytes = .{ 127, 0, 0, @intCast((i % 250) + 1) }, .port = 443 } };
+            results.putOne(active_io, .{ .address = addr }) catch return error.Canceled;
+        }
+        results.putOne(active_io, .{ .canonical_name = name }) catch return error.Canceled;
+    }
+};
+
+test "pull connect: DNS lookup with >=16 addresses does not deadlock" {
+    var client: @import("pull_test_client.zig").Client = undefined;
+    client.init();
+    defer client.deinit();
+    const io = client.io();
+    ManyLookup.active_io = io;
+    ManyLookup.count = 20;
+    var canonical: [net.HostName.max_len]u8 = undefined;
+    var buf: [http.lookup_queue_capacity]net.HostName.LookupResult = undefined;
+    var results: Io.Queue(net.HostName.LookupResult) = .init(&buf);
+    const deadline = Io.Clock.Timestamp.fromNow(io, .{ .raw = .fromMilliseconds(500), .clock = .awake });
+    try http.lookupTimed(ManyLookup.lookup, null, io, try net.HostName.init("cdn.example.test"), &results, .{ .port = 443, .canonical_name_buffer = &canonical }, deadline);
+    var addresses: usize = 0;
+    var canonicals: usize = 0;
+    while (results.getOne(io)) |item| switch (item) {
+        .address => addresses += 1,
+        .canonical_name => canonicals += 1,
+    } else |_| {}
+    try std.testing.expectEqual(@as(usize, 20), addresses);
+    try std.testing.expectEqual(@as(usize, 1), canonicals);
+}
+
+test "pull connect: direct lookup forwarding with >=16 addresses does not deadlock" {
+    var client: @import("pull_test_client.zig").Client = undefined;
+    client.init();
+    defer client.deinit();
+    const io = client.io();
+    ManyLookup.active_io = io;
+    ManyLookup.count = 20;
+    var canonical: [net.HostName.max_len]u8 = undefined;
+    var buf: [http.lookup_queue_capacity]net.HostName.LookupResult = undefined;
+    var results: Io.Queue(net.HostName.LookupResult) = .init(&buf);
+    const deadline = Io.Clock.Timestamp.fromNow(io, .{ .raw = .fromMilliseconds(500), .clock = .awake });
+    try http.lookupWith(ManyLookup.lookup, null, io, try net.HostName.init("cdn.example.test"), &results, .{ .port = 443, .canonical_name_buffer = &canonical }, deadline);
+    var addresses: usize = 0;
+    var canonicals: usize = 0;
+    while (results.getOne(io)) |item| switch (item) {
+        .address => addresses += 1,
+        .canonical_name => canonicals += 1,
+    } else |_| {}
+    try std.testing.expectEqual(@as(usize, 20), addresses);
+    try std.testing.expectEqual(@as(usize, 1), canonicals);
+}

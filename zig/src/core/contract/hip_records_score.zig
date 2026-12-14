@@ -16,7 +16,7 @@ fn wideScore(comptime symbol: []const u8, usage: [limits.rdna.len]U) Record {
     return .{ .launch = .{ .name = name, .symbol = symbol, .image = "plan", .threads = 128, .dynamic = 16 * 256 * 4 }, .usage = usage };
 }
 
-pub const records = [8]Record{
+pub const records = [_]Record{
     shortScore("tf_plan_score2_f16", .{
         .{ .vgprs = 31, .sgprs = 34, .lds = 0, .private = 0, .bound = 128, .wave = 32 },
         .{ .vgprs = 31, .sgprs = 33, .lds = 0, .private = 0, .bound = 128, .wave = 32 },

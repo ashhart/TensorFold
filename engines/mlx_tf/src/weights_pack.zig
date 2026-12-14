@@ -3,6 +3,7 @@ const weights = @import("weights.zig");
 const dispatch_apply_f = weights.dispatch_apply_f;
 const dispatch_get_global_queue = weights.dispatch_get_global_queue;
 const st = @import("safetensors.zig");
+const pack_validate = @import("pack_validate.zig");
 const std = @import("std");
 const tfq3_mod = @import("tfq3.zig");
 const AffineMatrix = weights.AffineMatrix;
@@ -56,10 +57,10 @@ pub fn quantizeEmbedBf16(ew: st.Tensor, vocab: usize, hidden: usize, dst_codes: 
     dispatch_apply_f(vocab, q, &job, embedQuantWorker);
 }
 
-pub fn packInto(buf: Buffer, off: *usize, srcs: []const RawQuant, n: usize, k: usize) QkMatrix {
+pub fn packInto(buf: Buffer, off: *usize, srcs: []const RawQuant, n: usize, k: usize) !QkMatrix {
     const start = off.*;
     const size = QkMatrix.byteSize(n, k);
-    packQkConcat(buf.ptr + start, srcs, n, k);
+    try packQkConcat(buf.ptr + start, srcs, n, k);
     off.* += align64(size);
     return .{ .ref = buf.view(start), .n = @intCast(n), .k = @intCast(k) };
 }
@@ -82,35 +83,35 @@ pub const TensorSpec = union(enum) {
     tfq5: void,
 };
 
-pub fn detectTensorSpec(rq: RawQuant, k: usize, keep_bf16: bool) TensorSpec {
+pub fn detectTensorSpec(rq: RawQuant, k: usize, keep_bf16: bool) !TensorSpec {
     if (rq.tfq5 != null) return .tfq5;
     if (rq.tfq3 != null) return .tfq3;
-    if (rq.s != null and rq.b != null) {
-        const w_t = rq.w.?;
-        const s = rq.s.?;
-        const groups = s.shape[s.rank - 1];
-        const gs: u16 = @intCast(k / groups);
-        const w_words = w_t.bytes.len / (rq.n * 4);
-        const bits: u8 = @intCast((w_words * 32) / k);
-        const sbd = SbDType.fromSt(s.dtype);
-        if (bits == 4 and gs == 64 and sbd == .bf16 and k % qk_gs == 0) {
+    if (try affineSpecOf(rq, k)) |as| {
+        if (as.bits == 4 and as.gs == 64 and as.sb_dtype == .bf16 and k % qk_gs == 0) {
             return .qk4;
         }
-        return .{ .affine = .{ .bits = bits, .gs = gs, .sb_dtype = sbd } };
+        return .{ .affine = as };
     }
     if (keep_bf16 or k % qk_gs != 0) return .bf16;
     return .qk4;
 }
 
-pub fn affineSpecOf(rq: RawQuant, k: usize) ?AffineSpec {
+/// Null when the source has no affine metadata; present but malformed metadata refuses instead of falling back.
+pub fn affineSpecOf(rq: RawQuant, k: usize) !?AffineSpec {
     if (rq.tfq5 != null or rq.tfq3 != null or rq.s == null or rq.b == null) return null;
     const w_t = rq.w.?;
     const s = rq.s.?;
+    if (s.rank == 0) return error.InvalidCheckpoint;
     const groups = s.shape[s.rank - 1];
-    const gs: u16 = @intCast(k / groups);
+    if (groups == 0 or groups > k) return error.InvalidCheckpoint;
+    const gs_raw = k / groups;
+    if (gs_raw > std.math.maxInt(u16)) return error.InvalidCheckpoint;
     const w_words = w_t.bytes.len / (rq.n * 4);
-    const bits: u8 = @intCast((w_words * 32) / k);
-    return .{ .bits = bits, .gs = gs, .sb_dtype = SbDType.fromSt(s.dtype) };
+    const bits_raw = (w_words * 32) / k;
+    if (bits_raw == 0 or bits_raw > 31) return error.InvalidCheckpoint;
+    const need_sb = std.math.mul(usize, rq.n, groups) catch return error.InvalidCheckpoint;
+    if (s.elemCount() < need_sb or rq.b.?.elemCount() < need_sb) return error.InvalidCheckpoint;
+    return .{ .bits = @intCast(bits_raw), .gs = @intCast(gs_raw), .sb_dtype = SbDType.fromSt(s.dtype) };
 }
 
 pub fn affineByteSize(n: usize, k: usize, spec: AffineSpec) usize {
@@ -119,7 +120,7 @@ pub fn affineByteSize(n: usize, k: usize, spec: AffineSpec) usize {
     return align64(codes_bytes) + align64(sb_bytes) * 2;
 }
 
-pub fn copyRawAsBf16(dst_ptr: [*]u8, t: st.Tensor) void {
+pub fn copyRawAsBf16(dst_ptr: [*]u8, t: st.Tensor) !void {
     if (t.dtype == .bf16) {
         @memcpy(dst_ptr[0..t.bytes.len], t.bytes);
         return;
@@ -136,21 +137,21 @@ pub fn copyRawAsBf16(dst_ptr: [*]u8, t: st.Tensor) void {
         const src = t.asSlice(f32);
         for (0..n) |i| dst[i] = f32ToBf16(src[i]);
     } else {
-        @panic("Unsupported raw tensor dtype for BF16 linear");
+        return error.InvalidCheckpoint;
     }
 }
 
-pub fn measureLinear(srcs: []const RawQuant, total_n: usize, k: usize, keep_bf16: bool) usize {
+pub fn measureLinear(srcs: []const RawQuant, total_n: usize, k: usize, keep_bf16: bool) !usize {
     var all_qk4 = (total_n % qk_nt == 0 and k % qk_gs == 0);
     var all_bf16 = true;
     var all_affine = true;
     var common_aff: ?AffineSpec = null;
 
     for (srcs) |rq| {
-        const sp = detectTensorSpec(rq, k, keep_bf16);
+        const sp = try detectTensorSpec(rq, k, keep_bf16);
         if (sp != .qk4) all_qk4 = false;
         if (sp != .bf16) all_bf16 = false;
-        if (affineSpecOf(rq, k)) |as| {
+        if (try affineSpecOf(rq, k)) |as| {
             if (common_aff) |ca| {
                 if (!ca.eql(as)) all_affine = false;
             } else {
@@ -168,7 +169,7 @@ pub fn measureLinear(srcs: []const RawQuant, total_n: usize, k: usize, keep_bf16
     var total: usize = 0;
     for (srcs) |rq| {
         if (rq.tfq5 != null or rq.tfq3 != null) continue;
-        if (affineSpecOf(rq, k)) |as| {
+        if (try affineSpecOf(rq, k)) |as| {
             total += affineByteSize(rq.n, k, as);
         } else {
             total += align64(rq.n * k * 2);
@@ -219,18 +220,24 @@ pub fn packAffineConcat(buf: Buffer, off: *usize, srcs: []const RawQuant, total_
     };
 }
 
-pub fn packBf16Concat(buf: Buffer, off: *usize, srcs: []const RawQuant, total_n: usize, k: usize) Bf16Matrix {
+pub fn qk4MoeDimsOk(moe_inter: usize, hidden: usize) bool {
+    return moe_inter >= qk_gs and hidden >= qk_gs and
+        moe_inter % qk_nt == 0 and moe_inter % qk_gs == 0 and
+        hidden % qk_nt == 0 and hidden % qk_gs == 0;
+}
+
+pub fn packBf16Concat(buf: Buffer, off: *usize, srcs: []const RawQuant, total_n: usize, k: usize) !Bf16Matrix {
     const start = off.*;
     var cur = start;
     for (srcs) |rq| {
-        copyRawAsBf16(buf.ptr + cur, rq.w.?);
+        try copyRawAsBf16(buf.ptr + cur, rq.w.?);
         cur += rq.n * k * 2;
     }
     off.* = start + align64(total_n * k * 2);
     return .{ .ref = buf.view(start), .n = @intCast(total_n), .k = @intCast(k) };
 }
 
-pub fn packLinearInto(buf_opt: ?Buffer, off: *usize, srcs: []const RawQuant, total_n: usize, k: usize, keep_bf16: bool) LinearWeight {
+pub fn packLinearInto(buf_opt: ?Buffer, off: *usize, srcs: []const RawQuant, total_n: usize, k: usize, keep_bf16: bool) !LinearWeight {
     // Fast zero-copy TFQ5 / TFQ3 single or pair-fused dispatch!
     if (srcs.len == 1 and srcs[0].tfq5 != null) {
         return .{ .tfq5 = srcs[0].tfq5.? };
@@ -248,10 +255,10 @@ pub fn packLinearInto(buf_opt: ?Buffer, off: *usize, srcs: []const RawQuant, tot
     var common_aff: ?AffineSpec = null;
 
     for (srcs) |rq| {
-        const sp = detectTensorSpec(rq, k, keep_bf16);
+        const sp = try detectTensorSpec(rq, k, keep_bf16);
         if (sp != .qk4) all_qk4 = false;
         if (sp != .bf16) all_bf16 = false;
-        if (affineSpecOf(rq, k)) |as| {
+        if (try affineSpecOf(rq, k)) |as| {
             if (common_aff) |ca| {
                 if (!ca.eql(as)) all_affine = false;
             } else {
@@ -262,9 +269,9 @@ pub fn packLinearInto(buf_opt: ?Buffer, off: *usize, srcs: []const RawQuant, tot
         }
     }
 
-    if (all_qk4) return .{ .qk4 = packInto(buf_opt.?, off, srcs, total_n, k) };
+    if (all_qk4) return .{ .qk4 = try packInto(buf_opt.?, off, srcs, total_n, k) };
     if (all_affine and common_aff != null) return .{ .affine = packAffineConcat(buf_opt.?, off, srcs, total_n, k, common_aff.?) };
-    if (all_bf16) return .{ .bf16 = packBf16Concat(buf_opt.?, off, srcs, total_n, k) };
+    if (all_bf16) return .{ .bf16 = try packBf16Concat(buf_opt.?, off, srcs, total_n, k) };
 
     var cat = ConcatLinear{ .count = 0, .n = @intCast(total_n), .k = @intCast(k) };
     var col_off: u32 = 0;
@@ -286,10 +293,10 @@ pub fn packLinearInto(buf_opt: ?Buffer, off: *usize, srcs: []const RawQuant, tot
             cat.parts[cat.count] = .{ .tfq5 = f5 };
         } else if (rq.tfq3) |ft| {
             cat.parts[cat.count] = .{ .tfq3 = ft.tfq3 };
-        } else if (affineSpecOf(rq, k)) |as| {
+        } else if (try affineSpecOf(rq, k)) |as| {
             cat.parts[cat.count] = .{ .affine = packAffineConcat(buf_opt.?, off, &.{rq}, rq.n, k, as) };
         } else {
-            cat.parts[cat.count] = .{ .bf16 = packBf16Concat(buf_opt.?, off, &.{rq}, rq.n, k) };
+            cat.parts[cat.count] = .{ .bf16 = try packBf16Concat(buf_opt.?, off, &.{rq}, rq.n, k) };
         }
         cat.count += 1;
         col_off += @intCast(rq.n);
@@ -346,9 +353,13 @@ pub fn packTileWorker(raw_ctx: ?*anyopaque, tile_idx: usize) callconv(.c) void {
 }
 
 /// Pack vertically concatenated MLX 4-bit matrices into qk tile layout in parallel via GCD.
-pub fn packQkConcat(dst: [*]u8, srcs: []const RawQuant, total_n: usize, k: usize) void {
+pub fn packQkConcat(dst: [*]u8, srcs: []const RawQuant, total_n: usize, k: usize) !void {
     const tiles = total_n / qk_nt;
     const groups = k / qk_gs;
+    var vsrcs: [8]pack_validate.Src = undefined;
+    if (srcs.len > vsrcs.len) return error.InvalidCheckpoint;
+    for (srcs, 0..) |r, i| vsrcs[i] = .{ .w = r.w, .s = r.s, .b = r.b, .n = r.n };
+    try pack_validate.validate(vsrcs[0..srcs.len], tiles * qk_nt, groups, k);
     var job = PackJob{
         .dst = dst,
         .srcs = srcs,

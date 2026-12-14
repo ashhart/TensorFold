@@ -72,7 +72,19 @@ pub fn from(a: std.mem.Allocator, g: qsa.Geometry, texts: [6][]const u8) ![]u8 {
     body[4] = try edit.once(mem, body[4], "Kc + size_t(kvh) * cap * D + lane * PER", "Kc + size_t(kvh) * D + lane * PER");
     body[4] = try edit.once(mem, body[4], "Vc + size_t(kvh) * cap * D + lane * PER", "Vc + size_t(kvh) * D + lane * PER");
     body[4] = try edit.once(mem, body[4], "size_t(sparse ? ids[j] : j) * D", "size_t(sparse ? ids[j] : j) * KVH * D");
-    body[4] = try edit.once(mem, body[4], "  const size_t cap = size_t(Kc_shape[2]);\n", "");
+    body[4] = try edit.once(mem, body[4], "  const size_t cap = size_t(Kc_shape[2]);\n",
+        \\#ifdef __METAL_VERSION__
+        \\  if (lo >= hi) { const size_t at0 = (size_t(r) * H + h) * P + part; for (int d = int(thread_position_in_threadgroup.x); d < D; d += 256) PO[at0 * D + d] = 0.0f; if (thread_position_in_threadgroup.x == 0) { PM[at0 * 2] = -INFINITY; PM[at0 * 2 + 1] = 0.0f; } return; }
+        \\#endif
+        \\
+    );
+    body[4] = try edit.once(mem, body[4], "    for (int i = 0; i < PER; i++) sc = fma(q[i], float(kb[key + i]), sc);",
+        \\#ifdef __METAL_VERSION__
+        \\    { const bfloat4 k0 = *(const device bfloat4*)(kb + key), k1 = *(const device bfloat4*)(kb + key + 4); sc = fma(q[0], float(k0.x), sc); sc = fma(q[1], float(k0.y), sc); sc = fma(q[2], float(k0.z), sc); sc = fma(q[3], float(k0.w), sc); sc = fma(q[4], float(k1.x), sc); sc = fma(q[5], float(k1.y), sc); sc = fma(q[6], float(k1.z), sc); sc = fma(q[7], float(k1.w), sc); }
+        \\#else
+        \\    for (int i = 0; i < PER; i++) sc = fma(q[i], float(kb[key + i]), sc);
+        \\#endif
+    );
     body[5] = try integer(mem, body[5], "H", 24, g.heads);
     body[5] = try integer(mem, body[5], "PW", 13952, g.projectionWidth());
     body[5] = try edit.once(mem, body[5], try std.fmt.allocPrint(mem, "  constexpr int PW = {d};\n", .{g.projectionWidth()}), "");
@@ -98,6 +110,32 @@ pub fn from(a: std.mem.Allocator, g: qsa.Geometry, texts: [6][]const u8) ![]u8 {
         body[4],
         "\n",
         body[5],
+        "\n",
+    });
+}
+pub fn mropeSource(a: std.mem.Allocator, g: qsa.Geometry) ![]u8 {
+    const base = try source(a, g);
+    defer a.free(base);
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    const axis_expr = "((i % 3 == 1 && i < 33) ? 1 : ((i % 3 == 2 && i < 30) ? 2 : 0))";
+    const rotary = try edit.function(base, "inline TF_RotaryScalar tf_rotary_scalar(");
+    var prep = try edit.function(base, "void qwen4_attn_prep(");
+    prep = try edit.once(mem, prep, "void qwen4_attn_prep(", "void qwen4_attn_prep_mrope(");
+    prep = try edit.once(mem, prep, "tf_rotary_scalar(i, POS[r], LOG2BASE)", "tf_rotary_scalar(i, POS[r * 3 + " ++ axis_expr ++ "], LOG2BASE)");
+    var pool = try edit.function(base, "void qwen4_idx_pool(");
+    pool = try edit.once(mem, pool, "void qwen4_idx_pool(", "void qwen4_idx_pool_mrope(");
+    pool = try edit.once(mem, pool, "device bfloat16_t* OUT [[buffer(5)]],", "device bfloat16_t* OUT [[buffer(5)]],\n  const constant int32_t* BPOS [[buffer(6)]],");
+    pool = try edit.once(mem, pool, "tf_rotary_scalar(i, RATIO * b, LOG2BASE)", "tf_rotary_scalar(i, BPOS[j * 3 + " ++ axis_expr ++ "], LOG2BASE)");
+    return std.mem.concat(a, u8, &.{
+        "#include <metal_stdlib>\nusing namespace metal;\ntypedef bfloat bfloat16_t;\nstruct TF_RotaryScalar { float frequency, angle, cosine, sine, co, si; };\n",
+        try std.fmt.allocPrint(mem, "constant constexpr int RATIO = {d};\n", .{g.ratio}),
+        rotary,
+        "\n",
+        prep,
+        "\n",
+        pool,
         "\n",
     });
 }

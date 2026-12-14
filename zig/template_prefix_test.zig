@@ -28,7 +28,7 @@ const tool_json =
 const reasons = [_][]const u8{ "reason-alpha", "reason-answer-one", "reason-beta", "reason-answer-two", "reason-summary" };
 const reason_at = [_]usize{ 2, 4, 6, 8, 10 };
 const Policy = enum { stable, qwen_drop, dory_drop, lfm_drop, glm_drop };
-const Fixture = struct { name: []const u8, source: []const u8, context: []const u8 = "{}", policy: Policy = .stable, medium: bool = false };
+const Fixture = struct { name: []const u8, source: []const u8, context: []const u8 = "{}", policy: Policy = .stable, medium: bool = false, off_hides_reasons: bool = false };
 const fixtures = [_]Fixture{
     .{ .name = "ChatML control", .source = @embedFile("src/server/fixtures/control_tokens/chatml.jinja") },
     .{ .name = "DeepSeek control (not the native encoder)", .source = @embedFile("src/server/fixtures/control_tokens/deepseek.jinja") },
@@ -44,6 +44,8 @@ const fixtures = [_]Fixture{
     .{ .name = "GLM-5.3 clear", .source = @embedFile("src/server/fixtures/thinking/glm53.jinja"), .context = "{\"clear_thinking\":true}", .policy = .glm_drop },
     .{ .name = "LFM2 default", .source = @embedFile("src/server/fixtures/thinking/lfm2.jinja"), .policy = .lfm_drop },
     .{ .name = "LFM2 keep", .source = @embedFile("src/server/fixtures/thinking/lfm2.jinja"), .context = "{\"preserve_thinking\":true}" },
+    // the release's encoder writes no reasoning with thinking off; history stays a prefix either way
+    .{ .name = "ERNIE 5.5", .source = @embedFile("src/families/ernie5_5/chat_template.jinja"), .off_hides_reasons = true },
 };
 
 fn parse(a: A, text: []const u8) !V {
@@ -131,7 +133,7 @@ test "prefix stability: every committed chat fixture retains history or makes on
                 try t.expect(std.mem.indexOf(u8, out, "Keep answers brief") != null);
                 try t.expect(std.mem.indexOf(u8, out, "lookup") != null);
                 try t.expectEqualStrings(out, try template.render(a, &compiled, history, tools, context, false, null));
-                try expectReasons(out, messages, count, fixture.policy != .stable, true);
+                try expectReasons(out, messages, count, fixture.policy != .stable, thinking or !fixture.off_hides_reasons);
                 try expectContent(out, messages, count);
                 const new_user = std.mem.eql(u8, messages.array.items[count - 1].object.get("role").?.string, "user");
                 var expected = try edited(a, before, fixture.policy, new_user);

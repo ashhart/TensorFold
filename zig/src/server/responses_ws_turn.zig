@@ -134,7 +134,7 @@ fn respond(s: *Session, a: Allocator, body: Value, lane: []const u8, history: *S
     if (generate != .bool) return refuse(s, stream_id, .{ .status = 400, .kind = "invalid_request_error", .message = "generate must be a boolean", .param = "generate" });
     for ([_][]const u8{ "type", "stream_id", "generate" }) |k| _ = body.object.orderedRemove(k);
     var cx: Cx = .{ .a = a };
-    var t = translate_mod.translate(&cx, body, history) catch |e| {
+    var t = translate_mod.translateMode(&cx, body, history, s.srv.config.responses_strict) catch |e| {
         if (e == error.OutOfMemory) cx.message = "out of memory";
         return refuse(s, stream_id, .{ .status = 400, .kind = "invalid_request_error", .code = cx.code, .message = cx.message, .param = cx.param });
     };
@@ -155,7 +155,7 @@ fn respond(s: *Session, a: Allocator, body: Value, lane: []const u8, history: *S
 /// ``generate: false``: the turn's own checks and prompt count, then three events and no engine run.
 fn warm(s: *Session, a: Allocator, cx: *Cx, body: Value, t: translate_mod.Request, out: *events.Lane, opts: responses.TurnOptions) Done {
     const gone: openai.Gone = .{ .conn = s.conn };
-    switch (@import("openai_prepare.zig").prepare(s.srv, a, gone, t.chat, t.format, true)) {
+    switch (@import("openai_prepare.zig").prepare(s.srv, a, gone, t.chat, t.format, true, false)) {
         .cancelled => return .{ .status = 0 },
         .refused => |r| return refuse(s, out.stream_id, Problem.fromPayload(r.status, r.payload)),
         .prepared => |p| {
@@ -170,6 +170,7 @@ fn warm(s: *Session, a: Allocator, cx: *Cx, body: Value, t: translate_mod.Reques
 fn gateProblem(a: Allocator, r: request_gate.Refusal) Problem {
     return switch (r) {
         .draining => .{ .status = 503, .kind = "server_error", .code = wait.restarting.code, .message = wait.restarting.message },
+        .switching => .{ .status = 503, .kind = "server_error", .code = wait.engine_switching.code, .message = wait.engine_switching.message },
         .overloaded => |o| .{ .status = 429, .kind = "rate_limit_error", .code = admission.code(o.reason), .message = admission.message(o.reason) },
         .model_kind => |text| Problem.fromBody(a, 400, text),
         .waiting => |w| blk: {

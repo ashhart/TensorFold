@@ -5,14 +5,59 @@ const json = @import("json");
 const errors = @import("errors.zig");
 const Parsed = @import("embedding_request.zig").Parsed;
 
+pub const unset_tokens: u32 = std.math.maxInt(u32);
+
+fn itemIsEmpty(parsed: Parsed, idx: usize) bool {
+    if (parsed.items.len > 0) return switch (parsed.items[idx]) {
+        .text => |span| span.start == span.end,
+        else => false,
+    };
+    return parsed.ends[idx] == (if (idx == 0) 0 else parsed.ends[idx - 1]);
+}
+
+fn resolveUsageTokens(cx: *errors.Cx, parsed: Parsed, n: usize, engine_tokens: ?[]const u32) errors.Refused!usize {
+    if (engine_tokens) |et| {
+        if (et.len != n) return cx.fail(.server, "invalid embedding token usage shape", .{});
+        var any_written = false;
+        var first_unset: ?usize = null;
+        var first_zero: ?usize = null;
+        var total: usize = 0;
+        for (et, 0..) |count, i| {
+            if (count == unset_tokens) {
+                if (first_unset == null) first_unset = i;
+            } else {
+                any_written = true;
+                if (count == 0 and first_zero == null) first_zero = i;
+                total = std.math.add(usize, total, count) catch return cx.refuse("embedding token usage overflows");
+            }
+        }
+        if (any_written) {
+            if (first_unset) |i| return cx.fail(.server, "embedding engine returned partial token usage at index {d}", .{i});
+            if (first_zero) |i| {
+                if (itemIsEmpty(parsed, i)) return cx.fail(.request, "embedding input at index {d} has zero tokens", .{i});
+                return cx.fail(.server, "embedding engine returned zero token usage at index {d}", .{i});
+            }
+            return total;
+        }
+    }
+    if (parsed.items.len > 0 and parsed.prompt_tokens == 0) return cx.fail(.server, "multimodal embedding request is missing prompt_tokens", .{});
+    return if (parsed.prompt_tokens > 0) parsed.prompt_tokens else parsed.tokens.len;
+}
+
 pub fn encode(cx: *errors.Cx, model: []const u8, parsed: Parsed, output: []f32) errors.Refused!json.Value {
+    return encodeWithTokens(cx, model, parsed, output, null);
+}
+
+pub fn encodeWithTokens(cx: *errors.Cx, model: []const u8, parsed: Parsed, output: []f32, engine_tokens: ?[]const u32) errors.Refused!json.Value {
     const full: usize = parsed.full_dimensions;
     const wanted: usize = parsed.dimensions;
-    const size = std.math.mul(usize, parsed.ends.len, full) catch return cx.refuse("embedding output size overflows");
+    const n = if (parsed.count > 0) parsed.count else parsed.ends.len;
+    const usage_tokens = try resolveUsageTokens(cx, parsed, n, engine_tokens);
+    const size = std.math.mul(usize, n, full) catch return cx.refuse("embedding output size overflows");
     if (full == 0 or wanted == 0 or wanted > full or output.len != size)
         return cx.fail(.server, "invalid embedding output shape", .{});
     for (output) |value| if (!std.math.isFinite(value)) return cx.fail(.server, "embedding output is not finite", .{});
-    const data = try cx.a.alloc(json.Value, parsed.ends.len);
+    const data = try cx.a.alloc(json.Value, n);
     for (data, 0..) |*item, i| {
         const values = output[i * full ..][0..wanted];
         if (wanted < full) api.embedding_vector.normalize(values) catch return cx.fail(.server, "embedding truncation has no finite nonzero norm", .{});
@@ -38,8 +83,8 @@ pub fn encode(cx: *errors.Cx, model: []const u8, parsed: Parsed, output: []f32) 
         item.* = .{ .object = object };
     }
     const usage = try json.newObject(cx.a);
-    try usage.put(cx.a, "prompt_tokens", try json.intValue(cx.a, parsed.tokens.len));
-    try usage.put(cx.a, "total_tokens", try json.intValue(cx.a, parsed.tokens.len));
+    try usage.put(cx.a, "prompt_tokens", try json.intValue(cx.a, usage_tokens));
+    try usage.put(cx.a, "total_tokens", try json.intValue(cx.a, usage_tokens));
     const result = try json.newObject(cx.a);
     try result.put(cx.a, "object", .{ .string = "list" });
     try result.put(cx.a, "data", .{ .array = data });

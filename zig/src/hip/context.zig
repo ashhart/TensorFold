@@ -16,12 +16,17 @@ pub const Context = struct {
         try runtime.check(r.api.hipDevicePrimaryCtxRetain(&handle, device));
         errdefer _ = r.api.hipDevicePrimaryCtxRelease(device);
         if (handle == null) return error.Invalid;
-        try runtime.check(r.api.hipCtxSetCurrent(handle));
+        try runtime.check(r.api.hipSetDevice(device));
         return .{ .r = r, .device = device, .handle = handle };
     }
 
+    /// Raw HIP status of binding the calling thread to this context's device (0 on success).
+    pub fn setCurrent(self: Context) abi.Result {
+        return self.r.api.hipSetDevice(self.device);
+    }
+
     pub fn makeCurrent(self: Context) runtime.Error!void {
-        try runtime.check(self.r.api.hipCtxSetCurrent(self.handle));
+        try runtime.check(self.setCurrent());
     }
 
     pub fn synchronize(self: Context) runtime.Error!void {
@@ -81,8 +86,9 @@ test "context synchronization uses the device API and propagates errors" {
 test "failed context selection releases the primary-context retain" {
     const Mock = struct {
         var released: usize = 0;
-        fn device(out: *abi.Device, _: c_int) callconv(.c) c_int {
-            out.* = 0;
+        var seen_device: abi.Device = -1;
+        fn device(out: *abi.Device, ordinal: c_int) callconv(.c) c_int {
+            out.* = ordinal;
             return 0;
         }
         fn retain(out: *abi.Context, _: abi.Device) callconv(.c) c_int {
@@ -93,7 +99,8 @@ test "failed context selection releases the primary-context retain" {
             released += 1;
             return 0;
         }
-        fn current(_: abi.Context) callconv(.c) c_int {
+        fn setDevice(dev: abi.Device) callconv(.c) c_int {
+            seen_device = dev;
             return 1;
         }
     };
@@ -101,11 +108,35 @@ test "failed context selection releases the primary-context retain" {
     r.api.hipDeviceGet = Mock.device;
     r.api.hipDevicePrimaryCtxRetain = Mock.retain;
     r.api.hipDevicePrimaryCtxRelease = Mock.release;
-    r.api.hipCtxSetCurrent = Mock.current;
+    r.api.hipSetDevice = Mock.setDevice;
     Mock.released = 0;
+    Mock.seen_device = -1;
     try std.testing.expectError(error.Invalid, Context.init(&r, -1));
-    try std.testing.expectError(error.HipFailed, Context.init(&r, 0));
+    try std.testing.expectError(error.HipFailed, Context.init(&r, 2));
+    try std.testing.expectEqual(@as(abi.Device, 2), Mock.seen_device);
     try std.testing.expectEqual(@as(usize, 1), Mock.released);
+}
+
+test "setCurrent and makeCurrent bind the retained device ordinal via hipSetDevice" {
+    const Mock = struct {
+        var seen_device: abi.Device = -1;
+        var result: abi.Result = 0;
+        fn setDevice(dev: abi.Device) callconv(.c) abi.Result {
+            seen_device = dev;
+            return result;
+        }
+    };
+    var r: runtime.Runtime = undefined;
+    r.api.hipSetDevice = Mock.setDevice;
+    const ctx = Context{ .r = &r, .device = 3, .handle = null };
+    Mock.seen_device = -1;
+    Mock.result = 0;
+    try std.testing.expectEqual(@as(abi.Result, 0), ctx.setCurrent());
+    try std.testing.expectEqual(@as(abi.Device, 3), Mock.seen_device);
+    try ctx.makeCurrent();
+    Mock.result = 700;
+    try std.testing.expectEqual(@as(abi.Result, 700), ctx.setCurrent());
+    try std.testing.expectError(error.HipFailed, ctx.makeCurrent());
 }
 
 test "memory info passes driver counts through and refuses impossible ones" {

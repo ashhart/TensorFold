@@ -2,8 +2,7 @@
 const std = @import("std");
 const api = @import("engine_api");
 const server = @import("root.zig");
-const json = server.json;
-const model_text = @import("model_text.zig");
+pub const Bytes = @import("test_text_bytes.zig").Bytes;
 const routes = @import("routes.zig");
 const Conn = @import("http_conn.zig").Conn;
 
@@ -102,42 +101,6 @@ pub const Script = struct {
     }
     fn memory(_: *anyopaque, _: bool) ?api.Memory {
         return null;
-    }
-};
-
-/// Every byte is its own token: the route's prompt encoding needs no vocabulary.
-pub const Bytes = struct {
-    pub fn text(t: *Bytes) model_text.Text {
-        return .{ .ctx = t, .vtable = &.{ .encode = encode, .decode = decode, .token_id = tokenId, .token_string = tokenString, .vocab_size = vocabSize, .eos_ids = eosIds, .render = render, .template_source = templateSource } };
-    }
-    pub fn encode(_: *anyopaque, a: std.mem.Allocator, input: []const u8, _: bool) model_text.Error![]u32 {
-        const ids = try a.alloc(u32, input.len);
-        for (input, ids) |byte, *id| id.* = byte;
-        return ids;
-    }
-    fn decode(_: *anyopaque, a: std.mem.Allocator, ids: []const u32) std.mem.Allocator.Error![]u8 {
-        const out = try a.alloc(u8, ids.len);
-        for (ids, out) |id, *byte| byte.* = @intCast(id);
-        return out;
-    }
-    fn tokenId(_: *anyopaque, piece: []const u8) ?u32 {
-        if (std.mem.eql(u8, piece, "<|semantic:0|>")) return 1000;
-        return null;
-    }
-    fn tokenString(_: *anyopaque, a: std.mem.Allocator, id: u32) std.mem.Allocator.Error![]u8 {
-        return std.fmt.allocPrint(a, "{d}", .{id});
-    }
-    fn vocabSize(_: *anyopaque) u32 {
-        return 256;
-    }
-    fn eosIds(_: *anyopaque) []const u32 {
-        return &.{};
-    }
-    fn render(_: *anyopaque, _: std.mem.Allocator, _: json.Value, _: model_text.RenderOptions, _: *[]const u8) model_text.Error!model_text.Rendered {
-        return error.Template;
-    }
-    fn templateSource(_: *anyopaque) []const u8 {
-        return "";
     }
 };
 
@@ -333,6 +296,7 @@ test "a complete stream carries every frame in order, converted, then the termin
     try expectHeader(head, "Content-Type: audio/pcm\r\n");
     try expectHeader(head, "Transfer-Encoding: chunked\r\n");
     try expectHeader(head, "X-Sample-Rate: 44100\r\nX-Channels: 1\r\nX-Bit-Depth: 16\r\n");
+    try expectHeader(head, "X-Audio-Sample-Rate: 44100\r\n");
     try std.testing.expect(std.mem.indexOf(u8, head, "Content-Length") == null);
     var terminated = false;
     const audio = try s.payload(&terminated); // where the route caught each publication is scheduling, not the bytes

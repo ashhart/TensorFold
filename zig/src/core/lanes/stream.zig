@@ -1,6 +1,7 @@
 //! One stream (Python LaneStream) and the round loop's state for it (Python's dicts keyed by stream id).
 const std = @import("std");
 const grammar = @import("grammar.zig");
+const draft_hint = @import("draft_hint.zig");
 const shape = @import("shape.zig");
 const plan_lanes = @import("plan_lanes.zig");
 const Allocator = std.mem.Allocator;
@@ -17,54 +18,23 @@ pub const Reason = enum {
     length,
     @"error",
     cancelled,
-
     pub fn name(r: Reason) []const u8 {
         return if (r == .none) "" else @tagName(r);
     }
 };
 
 pub const Mode = enum { pipe, drain, verify, exit };
-pub const loop_max_period: usize = 8;
-pub const loop_min_run: usize = 256;
-pub const loop_warm_in: usize = 64;
-
-/// Return the shortest exact cycle at the end of a combined token prefix.
-fn cycleAt(head: []const u32, tail: []const u32, n: usize) ?u32 {
-    if (n < loop_min_run + 1) return null;
-    for (1..loop_max_period + 1) |period| {
-        if (n < loop_min_run + period) break;
-        if (n - loop_min_run - period < loop_warm_in) break;
-        var matches = true;
-        for (1..loop_min_run + 1) |k| {
-            const right = n - k;
-            const left = right - period;
-            const right_token = if (right < head.len) head[right] else tail[right - head.len];
-            const left_token = if (left < head.len) head[left] else tail[left - head.len];
-            if (right_token != left_token) {
-                matches = false;
-                break;
-            }
-        }
-        if (matches) return @intCast(period);
-    }
-    return null;
-}
-
-/// Return the first token index in a candidate batch that would fire the guard.
+pub const loop_max_period = long_loop.loop_max_period;
+pub const loop_min_run = long_loop.loop_min_run;
+pub const loop_warm_in = long_loop.loop_warm_in;
+pub const answer_short_min_run = long_loop.answer_short_min_run;
+pub const answer_warm_in = long_loop.answer_warm_in;
+pub const answer_long_min_repeat = long_loop.answer_long_min_repeat;
 pub fn loopCut(s: *const Stream, tokens: []const u32) ?usize {
-    if (!s.loop_guard or !s.think_open or s.think_end < 0 or s.loop_period != null) return null;
-    for (tokens, 0..) |token, i| {
-        if (@as(i64, token) == s.think_end) return null;
-        const n = s.emitted().len + i + 1;
-        if (cycleAt(s.emitted(), tokens, n) != null or s.long_loop.cycleAt(s.emitted(), tokens, n) != null) return i;
-    }
-    return null;
+    return long_loop.loopCut(s, tokens);
 }
-
-/// Return the detected period at the end of committed tokens, or null.
-pub fn detectLoop(emitted: []const u32) ?u32 {
-    return cycleAt(emitted, &.{}, emitted.len);
-}
+pub const detectLoop = long_loop.detectLoop;
+pub const detectAnswerLoop = long_loop.detectAnswerLoop;
 
 /// A stop-string check over the emitted tokens (the server's StopPolicy decodes their tail).
 pub const StopCheck = struct {
@@ -84,6 +54,10 @@ pub const Reuse = struct {
     at: u32 = 0,
     marks: []const u32 = &.{}, // ascending: the pass cuts a chunk at each and calls `hook` there
     hook: ?MarkHook = null,
+    generation: u64 = 0, // prompt-cache request generation shared by prompt and reply-end keeps
+    remote: bool = false, // built on another machine's prefix, pulled or kept (#1594 step 2b): not the engine's own
+    pulled: bool = false, // pulled for this stream just now (a fresh remote prefix), not a kept remote state restored
+    spliced: bool = false, // restored from a zero-RoPE KV-spliced prefix: descendant keeps stay non-shared
 };
 
 /// Called between prompt chunks, the pass standing at `at` (the GPU done with the chunk that ends there).
@@ -147,6 +121,7 @@ pub const Spec = struct {
     logprobs: ?u8 = null, // the target's log probabilities for each committed token, with this many best tokens
     prompt_logprobs: ?u8 = null, // and for each prompt token after the first, with ranks (the prompt pass starts at 0)
     grammar: ?*grammar.Constraint = null, // structured output: the reply stays in it (the creator frees it)
+    draft_hint: ?*draft_hint.Hint = null, // non-binding draft hint: proposes drafts without masking draws
     decode_spans: []const [2]u32 = &.{}, // prompt rows an earlier reply decoded (Request.decode_spans), for backends that keep their bits
     images: []const Image = &.{}, // in prompt order; the backend's tower fills their rows
     audios: []const Audio = &.{}, // in prompt order; the backend's audio encoder fills their rows
@@ -180,13 +155,16 @@ pub const Stream = struct {
     loop_guard: bool,
     loop_stop: bool = false,
     loop_period: ?u32 = null,
+    answer_loop_period: ?u32 = null,
     long_loop: long_loop.Index = .{}, // the reasoning's runs, for passages repeated verbatim (long_loop.zig)
+    answer_long_loop: long_loop.Index = .{}, // answer-phase runs after think_end (never trips on think->answer copy)
     chunks: []const u32,
     message_starts: []const u32,
     history_len: u32,
     shared_prefixes: []const u32,
     logprobs: ?u8 = null,
     grammar: ?*grammar.Constraint = null, // follows each committed token; its masks keep the draws inside it
+    draft_hint: ?*draft_hint.Hint = null, // follows committed tokens; proposes drafts without masking
     problem: []const u8 = "", // why a stream finished with `error` (static text)
     rows: std.ArrayList(Row) = .empty, // with `logprobs`: one a token of emitted(), in order
     prompt_logprobs: ?u8 = null,
@@ -203,7 +181,10 @@ pub const Stream = struct {
     key: []const u32 = &.{},
     cache_salt: ?u64 = null,
     cached: u32 = 0, // prompt tokens the backend restored from `reuse` (its prompt pass started there)
+    rebuilt: ?u32 = null, // a restored stream's pass re-ran the kept rows from here: a fresh_only drafter's taps
+    cache_why: ?@import("why.zig").Why = null, // the backend's account of why it resumed no deeper (#3686)
     fill_at: std.atomic.Value(u32) = .init(0), // prompt tokens the pass has prefilled; the engine thread writes
+    fed: u32 = 0, // the pass's replay frontier: rows its forward has computed (0: none reported; a drafter reads fill_at)
     reuse_failed: bool = false, // the backend's restore of `reuse` failed: it prefilled from 0
     reuse_error: ?anyerror = null, // the rejected restore's reason, logged once when its cache borrow is reported
     context: std.ArrayList(u32) = .empty,
@@ -221,6 +202,7 @@ pub const Stream = struct {
     shared_round: bool = false, // a round beside another stream: its times are not this stream's alone
     settle_step: bool = false, // the lane host bills this prompt step's time to decoders: end it on the device
     prices_seeded: bool = false, // its own prices started from the engine's kept calibration
+    lone_cold: u32 = 0, // a lone tree's band had no kept calibration: its prior nodes, drawn until the stream ends
     copy_landed: [2]f64 = .{ -1, -1 }, // a lone context copy's rows that landed, decayed, by short and long match (-1: unprimed)
     copy_broke: [2]f64 = .{ 0, 0 }, // and its chains that broke before their end: their ratio is a copied row's landing rate
     copied_landed: [2]f64 = .{ -1, -1 }, // a copy window's rows that landed, decayed, by source: context, Recall (-1: unprimed)
@@ -244,7 +226,7 @@ pub const Stream = struct {
     min_rows: u32 = 0,
     grammar_time: @import("grammar_time.zig").Sum = .{},
     grammar_round: @import("grammar_time.zig").Round = .{},
-    gpu_seconds: ?f64 = null, // a timed backend's passes this stream ran in (TF_Q27_PROFILE); null: untimed
+    gpu_seconds: ?f64 = null, // a timed backend's passes this stream ran in; null: untimed
     paused: bool = false,
     depth: ?State = null,
     mode: ?Mode = null,
@@ -292,6 +274,7 @@ pub const Stream = struct {
             .logprobs = spec.logprobs,
             .prompt_logprobs = spec.prompt_logprobs,
             .grammar = spec.grammar,
+            .draft_hint = if (spec.drafts) spec.draft_hint else null,
             .decode_spans = spec.decode_spans,
             .images = spec.images,
             .audios = spec.audios,
@@ -318,6 +301,7 @@ pub const Stream = struct {
         s.prefill_widths.deinit(gpa);
         s.force.deinit(gpa);
         s.long_loop.deinit(gpa);
+        s.answer_long_loop.deinit(gpa);
         s.dropRoundState(gpa);
     }
 
@@ -372,6 +356,13 @@ pub const Stream = struct {
         const e = s.emitted();
         const period = s.long_loop.cycleAt(e, &.{}, e.len);
         s.long_loop.addAssumeCapacity(e);
+        return period;
+    }
+
+    /// A long cycle ending at the last committed answer-phase token (indexed strictly within the answer slice).
+    fn answerLongCycle(s: *Stream, answer_emitted: []const u32) ?u32 {
+        const period = s.answer_long_loop.cycleAtMin(answer_emitted, &.{}, answer_emitted.len, long_loop.answer_long_min_repeat);
+        s.answer_long_loop.addAssumeCapacity(answer_emitted);
         return period;
     }
 
@@ -470,15 +461,7 @@ pub const Stream = struct {
         if (s.finished or tokens.len == 0) return 0;
         try s.context.ensureUnusedCapacity(gpa, tokens.len);
         if (rows.len > 0) try s.rows.ensureUnusedCapacity(gpa, rows.len);
-        if (s.loop_guard and s.think_open) try s.force.ensureTotalCapacity(gpa, s.think_close.len);
-        if (s.loop_guard and s.think_open and s.think_end >= 0 and s.loop_period == null) {
-            var end: usize = 0;
-            for (tokens) |t| {
-                if (@as(i64, t) == s.think_end) break;
-                end += 1;
-            }
-            try s.long_loop.reserve(gpa, s.emitted().len + end);
-        }
+        try long_loop.reserveBatch(s, gpa, tokens);
         var landed: usize = 0;
         for (tokens, 0..) |t, i| {
             if (s.finished) break;
@@ -491,11 +474,15 @@ pub const Stream = struct {
                 }
             }
             s.context.appendAssumeCapacity(t);
+            if (s.draft_hint) |h| h.follow(t);
             if (rows.len > 0) s.rows.appendAssumeCapacity(rows[i]);
             landed += 1;
             if (@as(i64, t) == s.think_end) {
                 s.think_open = false;
-                if (s.answer_from == null) s.answer_from = s.emitted().len;
+                if (s.answer_from == null) {
+                    s.answer_from = s.emitted().len;
+                    s.answer_long_loop.reset();
+                }
             }
             if (s.grammar) |g| {
                 if (g.finished() and !s.isEos(t)) { // the grammar's stop token ends the reply (eos ignored or not)
@@ -504,12 +491,19 @@ pub const Stream = struct {
                     break;
                 }
             }
-            const guarded = s.loop_guard and s.think_open and s.think_end >= 0 and s.loop_period == null;
-            const fire = if (guarded) detectLoop(s.emitted()) orelse s.longCycle() else null;
+            const think_guarded = s.loop_guard and s.think_open and s.think_end >= 0 and s.loop_period == null;
+            const think_fire = if (think_guarded) detectLoop(s.emitted()) orelse s.longCycle() else null;
+            const ans_guarded = s.loop_guard and !s.think_open and s.force.items.len == 0 and s.answer_loop_period == null and @as(i64, t) != s.think_end;
+            const ans_fire = if (ans_guarded) blk: {
+                const ans_start = s.answer_from orelse 0;
+                if (s.emitted().len <= ans_start) break :blk null;
+                const ans = s.emitted()[ans_start..];
+                break :blk detectAnswerLoop(ans) orelse s.answerLongCycle(ans);
+            } else null;
             if (s.isEos(t) or s.stopped()) {
                 s.finished = true;
                 s.reason = .stop;
-            } else if (fire) |period| {
+            } else if (think_fire) |period| {
                 s.loop_period = period;
                 if (s.budgetLeft() <= 0) {
                     s.finished = true;
@@ -522,6 +516,12 @@ pub const Stream = struct {
                     s.force.clearRetainingCapacity();
                     s.force.appendSliceAssumeCapacity(s.think_close);
                 }
+                break;
+            } else if (ans_fire) |period| {
+                s.answer_loop_period = period;
+                if (s.loop_period == null) s.loop_period = period;
+                s.finished = true;
+                s.reason = if (s.budgetLeft() <= 0) .length else .stop;
                 break;
             } else if (s.budgetLeft() <= 0) {
                 s.finished = true;

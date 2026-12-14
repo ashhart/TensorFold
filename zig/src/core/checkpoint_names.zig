@@ -1,5 +1,12 @@
-//! Shared checkpoint index schema and portable shard-name validation.
+//! Shared checkpoint index schema and portable cache and shard-name validation.
 const std = @import("std");
+
+/// A branch, tag or SHA as one cache component: letters, digits, '-', '_' and '.', with no leading dot or '..'.
+pub fn revisionOk(text: []const u8) bool {
+    if (text.len == 0 or text[0] == '.' or std.mem.indexOf(u8, text, "..") != null) return false;
+    for (text) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '_' or ch == '.')) return false;
+    return true;
+}
 
 pub fn plainName(name: []const u8) bool {
     if (name.len == 0 or name[name.len - 1] == '.' or name[name.len - 1] == ' ') return false;

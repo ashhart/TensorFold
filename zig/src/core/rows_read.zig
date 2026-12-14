@@ -9,6 +9,7 @@ const rows_store = @import("rows_store.zig");
 const write = @import("rows_write.zig");
 const select = @import("rows_select.zig");
 const prefetch = @import("rows_prefetch.zig");
+const pin = @import("rows_pin.zig");
 const Rows = rows_store.Rows;
 const Name = chain.Name;
 
@@ -17,20 +18,19 @@ pub fn read(r: *Rows, i: usize) !pc.Saved {
     const f = r.family.vtable;
     const s = r.states.items[i];
     const t0 = write.nowNs();
+    if (r.img.header) |h| try @import("rows_header.zig").check(r.dir, s.name, s.at, h);
     var plan = try prefetch.Plan.of(r, r.gpa, &s);
     defer plan.deinit(r.gpa);
-    const ahead = if (r.fetch) |p| p.take(s.name, &plan) else null; // read on the I/O thread, its files checked there
+    const fetch = r.fetch;
+    const ahead = if (fetch) |p| p.take(s.name, &plan) else null;
+    defer if (ahead) |a| fetch.?.finish(a);
     const saved = try r.img.blank(r.family.ptr, s.at);
     errdefer f.drop(r.family.ptr, saved);
     var bytes: u64 = 0;
-    for (plan.pieces) |p| {
-        if (ahead) |a| {
-            const payload = a.payload(p);
-            try scatter(r, p.name, prefetch.ext(p.kind), saved, plan.rangesOf(p), payload);
-            r.read_cache.remember(r.gpa, p.name, p.kind, payload);
-        } else bytes += try one(r, p.name, p.kind, prefetch.ext(p.kind), p.at, plan.rangesOf(p), saved);
-    }
-    if (ahead) |a| bytes = a.disk;
+    if (ahead) |a| {
+        try drain(r, fetch.?, a, &plan, saved);
+        bytes = a.disk;
+    } else for (plan.pieces) |p| bytes += try one(r, p.name, p.kind, prefetch.ext(p.kind), p.at, plan.rangesOf(p), saved);
     const ns = if (ahead) |a| a.ns else write.nowNs() - t0;
     if (ns > 0 and bytes > 64 << 20) r.read_rate = 0.5 * r.read_rate + 0.5 * @as(f64, @floatFromInt(bytes)) / (@as(f64, @floatFromInt(ns)) / 1e9);
     noteReadLatency(r, ns);
@@ -55,17 +55,94 @@ fn one(r: *Rows, name: Name, kind: file.Kind, ext: []const u8, at: u32, ranges: 
     var o = file.open(p, kind, name) catch |err| return bad(r, name, ext, err);
     defer o.close();
     if (o.trailer.payload != n or o.trailer.block != r.keying.block or o.trailer.at != at) return bad(r, name, ext, error.RowsRead);
-    const stage = try r.staged(n);
-    const got = file.payload(&o, stage) catch |err| return bad(r, name, ext, err);
-    try scatter(r, name, ext, saved, ranges, got);
-    r.read_cache.remember(r.gpa, name, kind, got);
+    const stage = try r.staged(@min(n, image.copyChunk));
+    var retained = r.read_cache.allocate(r.gpa, n);
+    defer if (retained) |bytes| r.gpa.free(bytes);
+    var hash: std.hash.Wyhash = .init(0);
+    var pieces: std.ArrayList(image.Range) = .empty;
+    defer pieces.deinit(r.gpa);
+    var cursor: image.Cursor = .{};
+    var done: u64 = 0;
+    while (done < n) {
+        pieces.clearRetainingCapacity();
+        const take = @min(n - done, image.copyChunk);
+        const planned = try image.nextChunk(ranges, &cursor, take, &pieces, r.gpa);
+        std.debug.assert(planned == take);
+        const offset = done;
+        const got = file.payloadChunk(&o, stage[0..@intCast(take)], &done, &hash) catch |err| return bad(r, name, ext, err);
+        try scatter(r, name, ext, saved, pieces.items, got);
+        if (retained) |bytes| @memcpy(bytes[@intCast(offset)..][0..got.len], got);
+    }
+    if (hash.final() != o.trailer.payload_hash) return bad(r, name, ext, error.RowsHash);
+    if (retained) |bytes| {
+        retained = null;
+        r.read_cache.rememberOwned(r.gpa, name, kind, bytes);
+    }
     return o.trailer.payload + o.trailer.meta + @sizeOf(file.Trailer);
+}
+
+/// Scatter ordered prefetch fragments without retaining a whole-file payload.
+fn drain(r: *Rows, f: *prefetch.Prefetch, rd: *prefetch.Read, plan: *const prefetch.Plan, saved: pc.Saved) !void {
+    var ranges: std.ArrayList(image.Range) = .empty;
+    defer ranges.deinit(r.gpa);
+    var retained: ?[]u8 = null;
+    defer if (retained) |bytes| r.gpa.free(bytes);
+    const Retained = struct { bytes: []u8, name: Name, kind: file.Kind };
+    var checked: ?Retained = null;
+    defer if (checked) |owned| r.gpa.free(owned.bytes);
+    var piece: usize = 0;
+    var cursor: image.Cursor = .{};
+    var done: u64 = 0;
+    while (piece < plan.pieces.len and plan.pieces[piece].len == 0) piece += 1;
+    while (true) {
+        const incoming = f.next(rd) catch |err| {
+            if (rd.failed_piece) |fp| {
+                const p = plan.pieces[fp];
+                return bad(r, p.name, prefetch.ext(p.kind), err);
+            }
+            return err;
+        };
+        if (checked) |owned| {
+            checked = null;
+            r.read_cache.rememberOwned(r.gpa, owned.name, owned.kind, owned.bytes);
+        }
+        const chunk = incoming orelse break;
+        if (piece == plan.pieces.len or chunk.piece != piece or chunk.off != plan.pieces[piece].off + done) {
+            f.recycle(rd, chunk);
+            return error.RowsRead;
+        }
+        const p = plan.pieces[piece];
+        if (done == 0) retained = r.read_cache.allocate(r.gpa, p.len);
+        ranges.clearRetainingCapacity();
+        const n = image.nextChunk(plan.rangesOf(p), &cursor, chunk.bytes.len, &ranges, r.gpa) catch |err| {
+            f.recycle(rd, chunk);
+            return err;
+        };
+        std.debug.assert(n == chunk.bytes.len);
+        scatter(r, p.name, prefetch.ext(p.kind), saved, ranges.items, chunk.bytes) catch |err| {
+            f.recycle(rd, chunk);
+            return err;
+        };
+        if (retained) |bytes| @memcpy(bytes[@intCast(done)..][0..chunk.bytes.len], chunk.bytes);
+        f.recycle(rd, chunk);
+        done += n;
+        if (done != p.len) continue;
+        if (retained) |bytes| {
+            retained = null;
+            checked = .{ .bytes = bytes, .name = p.name, .kind = p.kind };
+        }
+        piece += 1;
+        while (piece < plan.pieces.len and plan.pieces[piece].len == 0) piece += 1;
+        cursor = .{};
+        done = 0;
+    }
+    if (piece != plan.pieces.len) return error.RowsRead;
 }
 
 /// Whether a family refused what a file holds (words that differ, of another world or layout; a size or range unfit).
 fn refused(err: anyerror) bool {
     return switch (err) {
-        error.SnapshotSize, error.BadKeptRange, error.DiskWords, error.KeptWordsDiffer, error.DiskWorld, error.DiskLayout => true,
+        error.SnapshotSize, error.BadKeptRange, error.DiskWords, error.KeptWordsDiffer, error.DiskWorld, error.DiskLayout, error.DiskKdaForm => true,
         else => false,
     };
 }
@@ -140,6 +217,10 @@ fn attempt(s: *pc.Store, prompt: []const u32, born: u32, starts: []const u32, sp
     const name = candidate.name;
     const bytes = r.blankBytes(candidate.at);
     if (bytes > s.budget or s.most == 0) return have;
+    r.pinned_disk = name;
+    defer r.pinned_disk = null;
+    if (have) |h| pin.pinEntry(h);
+    defer if (have) |h| pin.unpinEntry(h);
     if (!ready(s, candidate.at, bytes)) present(r, chosen) catch |err| return failed(before, candidate.at, err, have); // nothing goes to make room for a state whose file is gone
     if (r.spill != .off) r.touch(chosen); // the newest: the spills that make room for it push older states off first
     while (!ready(s, candidate.at, bytes)) {
@@ -148,7 +229,7 @@ fn attempt(s: *pc.Store, prompt: []const u32, born: u32, starts: []const u32, sp
             trim(s.family.ptr, s.budget -| s.held -| bytes);
             if (s.spare() < spare) continue;
         }
-        s.remove(@import("prompt_cache_others.zig").victim(s, have, prompt, born, bytes, 1) orelse return have);
+        s.remove(pin.victimOthers(s, have, prompt, born, bytes, 1) orelse return have);
         s.counts.evicted += 1;
     }
     const i = r.find(name) orelse return have; // a spill that made room went past the disk cap and took it
@@ -157,9 +238,9 @@ fn attempt(s: *pc.Store, prompt: []const u32, born: u32, starts: []const u32, sp
     e.* = .{ .tokens = &.{}, .at = st.at, .saved = undefined, .bytes = bytes, .born = born, .used = s.clock, .last = &.{}, .shared = st.shared };
     var ok = false;
     defer if (!ok) {
-        s.gpa.free(e.tokens);
+        @import("prompt_cache_lifetime.zig").freeTokens(s, e.tokens);
         s.gpa.free(e.decode_spans);
-        s.gpa.free(e.last);
+        @import("prompt_cache_lifetime.zig").freeTokens(s, e.last);
         s.gpa.destroy(e);
     };
     e.tokens = s.gpa.dupe(u32, st.tokens) catch return have;

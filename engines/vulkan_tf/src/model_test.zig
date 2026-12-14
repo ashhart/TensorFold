@@ -36,6 +36,17 @@ test "model helper spirv modules validate" {
     try spv.validateModule(k4);
 }
 
+test "native BF16 GEMM only with VULKAN_TF_NATIVE_BF16=1 on a capable device" {
+    const useNativeBf16 = model.useNativeBf16;
+    try std.testing.expect(!useNativeBf16(null, true));
+    try std.testing.expect(!useNativeBf16("", true));
+    try std.testing.expect(!useNativeBf16("0", true));
+    try std.testing.expect(!useNativeBf16("true", true));
+    try std.testing.expect(!useNativeBf16("1", false));
+    try std.testing.expect(useNativeBf16("1", true));
+    try std.testing.expect(useNativeBf16(" 1\n", true));
+}
+
 test "qk4 super-kernel env toggles useM16V4 and useDense128V4" {
     try std.testing.expect(useM16V4(null, true));
     try std.testing.expect(useM16V4("1", true));

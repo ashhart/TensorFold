@@ -1,4 +1,4 @@
-//! A CUDA family's context window: the model's own (config.json), and what --context makes of it.
+//! A family's context window: the model's own (config.json, read for Metal too), and what --context makes of it.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
@@ -51,6 +51,8 @@ test "context windows: the family default inside the model's, 0 for the model's,
     try std.testing.expectEqual(@as(i64, 4096), try contextWindow(null, 4096, 16384));
     try std.testing.expectEqual(@as(i64, 262144), try contextWindow(0, 262144, 16384));
     try std.testing.expectEqual(@as(i64, 65536), try contextWindow(65536, 262144, 16384));
+    try std.testing.expectEqual(@as(i64, 65536), try contextWindow(65536, 262144, 0)); // cuda.zig passes 0 once asked
+    try std.testing.expectEqual(@as(i64, 262144), try contextWindow(0, 262144, 0));
     try std.testing.expectError(error.PastNative, contextWindow(300000, 262144, 16384));
     try std.testing.expectError(error.Negative, contextWindow(-5, 262144, 16384));
     try std.testing.expectError(error.NoNative, contextWindow(0, 0, 16384));

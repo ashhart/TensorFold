@@ -183,9 +183,10 @@ pub fn dispatchTargetHeadSlice(
         .bf16 => {
             const w_ref = lm.w.at(rs * k * 2);
             if (rows >= 4 and self.p_gemm_wmma_bf16 != null) {
-                if (!x_f16_ready) {
+                const cast_p = if (self.p_gemm_wmma_bf16_native) self.p_f32_to_bf16.? else self.p_f32_to_f16;
+                if (!x_f16_ready or self.p_gemm_wmma_bf16_native) {
                     const elems = rows * lm.k;
-                    enc.setPipeline(self.p_f32_to_f16);
+                    enc.setPipeline(cast_p);
                     enc.setRef(x_ref, 0);
                     enc.setBuffer(self.x_f16_buf, 0, 1);
                     enc.setU32Pair(elems, 0, 2);
@@ -199,7 +200,7 @@ pub fn dispatchTargetHeadSlice(
                 enc.setU32Pair(rows, row_count, 3);
                 enc.setU32Pair(lm.k, 0, 4);
                 enc.dispatchGroups(ceilDiv(row_count, kmath.GEMM_F16_TILE_N), ceilDiv(rows, kmath.GEMM_F16_TILE_M), 1);
-                return .{ .f16_ready = true };
+                return .{ .f16_ready = !self.p_gemm_wmma_bf16_native };
             }
             enc.setPipeline(self.p_gemv_bf16.?);
             const gx = ceilDiv(row_count, kmath.GEMV_ROWS_PER_WG);

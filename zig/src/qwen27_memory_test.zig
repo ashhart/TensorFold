@@ -402,3 +402,108 @@ test "qwen27 memory: a growing taps ring holds the same rows at the same places 
     try std.testing.expectEqual(@as(u32, 48), tap_ring.grownRows(16, 33, 16, 64));
     try std.testing.expectEqual(@as(u32, 64), tap_ring.grownRows(48, 49, 16, 64));
 }
+
+test "qwen27 memory: absorbBytes past the window keeps the trailing window rows bit-exact" {
+    const window: u32 = 16;
+    const stride: usize = 4;
+    const whole_buf = try Growing.make(window, stride);
+    defer Growing.free(whole_buf);
+    var g = Growing{ .buf = try Growing.make(8, stride), .held = 8, .window = window, .stride = stride };
+    defer Growing.free(g.buf);
+    var whole_end: u64 = 5;
+    var grow_end: u64 = 5;
+    const whole = Ring{ .buf = whole_buf, .end = &whole_end, .window = window, .stride = stride };
+    const growing = Ring{ .buf = g.buf, .end = &grow_end, .window = window, .stride = stride, .grow = .{ .ctx = &g, .run = Growing.run } };
+    const src = try Growing.make(80, stride);
+    defer Growing.free(src);
+    var seed_val: u32 = 100;
+    for ([_]u32{ 53, 16, 17, 1 }) |n| {
+        const start = whole_end;
+        for (0..n) |i| std.mem.writeInt(u32, src.contents()[i * stride ..][0..4], seed_val + @as(u32, @intCast(i)), .little);
+        try whole.absorb(src, 0, n);
+        try growing.absorb(src, 0, n);
+        try std.testing.expectEqual(start + n, whole_end);
+        try std.testing.expectEqual(whole_end, grow_end);
+        const keep = @min(n, window);
+        for (0..keep) |k| {
+            const idx = n - keep + k;
+            const at = ((start + idx) % window) * stride;
+            const want = src.contents()[idx * stride ..][0..stride];
+            try std.testing.expectEqualSlices(u8, want, whole_buf.contents()[at..][0..stride]);
+            try std.testing.expectEqualSlices(u8, want, g.buf.contents()[at..][0..stride]);
+        }
+        seed_val += n;
+    }
+}
+
+test "qwen27 memory: startup reserve includes mixed-stack and byte-sum prompt stage buffers" {
+    const c27 = config();
+    var c9 = c27;
+    c9.hidden = 4096;
+    c9.intermediate = 12288;
+    c9.layers = 36;
+    c9.heads = 16;
+    c9.kv_heads = 4;
+    c9.k_heads = 16;
+    c9.v_heads = 32;
+    const s27 = memory.quantStageBytes(c27, 512);
+    const s9 = memory.quantStageBytes(c9, 512);
+    try std.testing.expect(s27 >= 512 * 17408 * 2 + 512 * (17408 / 64) * 4);
+    try std.testing.expect(s9 >= 512 * 12288 * 2 + 512 * (12288 / 64) * 4);
+    try std.testing.expect(s27 > s9);
+}
+
+test "qwen27 memory: default keeps main admission bytes and each opt-in adds only its own scratch" {
+    var f = fixture();
+    const base = try memory.runnerBytes(f.config, f.context, f.slots, f.current_rows, f.shared, f.ring, f.planes);
+    try std.testing.expectEqual(base, try f.cost(f.current_rows, f.slots));
+    f.stack_rows = true;
+    const stage = memory.quantStageBytesFor(f.config, f.current_rows, true, false);
+    try std.testing.expectEqual(base + stage, try f.cost(f.current_rows, f.slots));
+    f.five_bytes = true;
+    try std.testing.expectEqual(base + memory.quantStageBytes(f.config, f.current_rows), try f.cost(f.current_rows, f.slots));
+    f.stack_rows = false;
+    try std.testing.expectEqual(base + memory.quantStageBytesFor(f.config, f.current_rows, false, true), try f.cost(f.current_rows, f.slots));
+}
+
+const start_charge = @import("families/qwen27/start_charge.zig");
+
+test "qwen27 memory: startup reads both scratch switches strictly, byte codes only on tensor units" {
+    const values = [_]?[]const u8{ null, "0", "1" };
+    for ([_]bool{ false, true }) |units| for (values) |stack| for (values) |five| {
+        const s = try start_charge.Scratch.of(units, stack, five);
+        try std.testing.expectEqual(stack != null and stack.?[0] == '1', s.stack_rows);
+        try std.testing.expectEqual(units and five != null and five.?[0] == '1', s.five_bytes);
+    };
+    try std.testing.expectError(error.InvalidEnvironment, start_charge.Scratch.of(false, "yes", null));
+    try std.testing.expectError(error.InvalidEnvironment, start_charge.Scratch.of(true, null, "yes"));
+    try std.testing.expect(!(try start_charge.Scratch.of(false, null, "yes")).five_bytes);
+}
+
+test "qwen27 memory: the fit quote charges each scratch switch at live startup's exact bytes" {
+    const c = config();
+    const rows_value = "512";
+    const base: start_charge.Start = .{ .c = c, .window = 128, .shared = true, .generation = 17, .current = 512, .held = 40 << 30, .left = 1 << 40, .working_set = 96 << 30, .scratch = .{} };
+    const plain = try start_charge.charge(base, 32768, 2, true, 5, rows_value);
+    for ([_]start_charge.Scratch{ .{ .stack_rows = true }, .{ .five_bytes = true }, .{ .stack_rows = true, .five_bytes = true } }) |scratch| {
+        var s = base;
+        s.scratch = scratch;
+        const quote = try start_charge.charge(s, 32768, 2, true, 5, rows_value);
+        const stage = memory.quantStageBytesFor(c, 512, scratch.stack_rows, scratch.five_bytes);
+        try std.testing.expect(stage > 0);
+        try std.testing.expectEqual(plain.total + stage, quote.total);
+        // serve's own sequence beside a loaded model: the same Fit, rows, streams and cost
+        var live = start_charge.fit(c, 32768, s.window, 2, s.shared, 0, 5, s.current, quote.total - s.held, scratch);
+        const rows_live = try start_charge.rows(live, s.generation, s.window, rows_value);
+        try std.testing.expectEqual(quote.rows, rows_live);
+        try std.testing.expectEqual(@as(u32, 2), try live.streams(rows_live, true));
+        live.left -= 1;
+        try std.testing.expectError(error.TooManyStreams, live.streams(rows_live, true));
+        s.left = quote.total - s.held;
+        try std.testing.expectEqual(@as(u32, 2), (try start_charge.charge(s, 32768, 2, true, 5, rows_value)).slots);
+        s.left -= 1;
+        try std.testing.expectEqual(@as(u32, 0), (try start_charge.charge(s, 32768, 2, true, 5, rows_value)).slots);
+        s.scratch = .{};
+        try std.testing.expectEqual(@as(u32, 2), (try start_charge.charge(s, 32768, 2, true, 5, rows_value)).slots);
+    }
+}

@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const config = @import("config.zig");
 const partition = @import("partition.zig");
 const weights = @import("weights.zig");
+const names = @import("../fp8_weights.zig");
 pub const cuda_rows = @import("../rows_cuda.zig");
 const cuda_route = @import("../route_cuda.zig");
 const cuda_prof = @import("prof.zig");
@@ -19,6 +20,7 @@ const DeviceBuffer = cuda.DeviceBuffer;
 pub const Kernels = struct {
     lane: qmmf.Lane,
     fp8x: experts.Fp8Experts,
+    fp4x: ?experts.Nvfp4Experts = null, // an NVFP4 build's routed experts; loaded for that build only
     plan_mod: cuda.Module, // experts.cu: the plan kernels
     router: grouped.Router,
     norms: cuda.norms.Norms,
@@ -29,10 +31,11 @@ pub const Kernels = struct {
     act: cuda.act_rows.ActRows,
     sum: cuda.rank_scatter.RankScatter,
 
-    pub fn load(ctx: *const cuda.Context) !Kernels {
+    pub fn load(ctx: *const cuda.Context, stored: names.Stored) !Kernels {
         const d = ctx.d;
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
         var k: Kernels = undefined;
+        k.fp4x = null;
         k.lane = try qmmf.Lane.load(d, (try ctx.capability()) / 10);
         errdefer k.lane.unload();
         try k.lane.loadPrompt(d);
@@ -54,10 +57,13 @@ pub const Kernels = struct {
         k.act = try cuda.act_rows.ActRows.load(d);
         errdefer k.act.unload();
         k.sum = try cuda.rank_scatter.RankScatter.load(d);
+        errdefer k.sum.unload();
+        if (stored == .nvfp4) k.fp4x = try experts.Nvfp4Experts.load(d, @intCast(try ctx.attribute(.multiprocessor_count)));
         return k;
     }
 
     pub fn deinit(k: *Kernels) void {
+        if (k.fp4x) |*x| x.unload();
         k.sum.unload();
         k.act.unload();
         k.rows.unload();
@@ -172,10 +178,17 @@ pub fn partialProf(k: *const Kernels, s: Stream, c: Config, m: weights.Mlp, x_: 
     }
 }
 
-/// gate and up in one call, bf16(silu(gate) up), then down's fp32 sums over the rank's inputs.
+/// gate and up in one call (NVFP4: one each), bf16(silu(gate) up), then down's fp32 sums over the rank's inputs.
 fn ffn(k: *const Kernels, s: Stream, c: Config, f: weights.Ffn, x_: *const Scratch, x: u64, out: u64, rows: usize, prof: ?*cuda_prof.Prof) !void {
-    try k.lane.matmul(s, x, c.hidden, rows, f.gate_up, x_.gu, x_.part);
-    try k.act.swiglu(s, x_.gu, 2 * f.width, x_.gu + 2 * f.width, 2 * f.width, x_.act, null, rows, f.width);
+    if (f.up) |up| {
+        const u = x_.gu + rows * f.width * 2;
+        try k.lane.matmul(s, x, c.hidden, rows, f.gate_up, x_.gu, x_.part);
+        try k.lane.matmul(s, x, c.hidden, rows, up, u, x_.part);
+        try k.act.swiglu(s, x_.gu, f.width, u, f.width, x_.act, null, rows, f.width);
+    } else {
+        try k.lane.matmul(s, x, c.hidden, rows, f.gate_up, x_.gu, x_.part);
+        try k.act.swiglu(s, x_.gu, 2 * f.width, x_.gu + 2 * f.width, 2 * f.width, x_.act, null, rows, f.width);
+    }
     try k.lane.matmulF32(s, x_.act, f.width, rows, f.down, out, x_.part);
     if (prof) |p| p.mark(s, .l0_ffn);
 }
@@ -185,7 +198,7 @@ fn moe(k: *const Kernels, s: Stream, c: Config, e: weights.Moe, x_: *const Scrat
     const pairs = rows * c.top_k;
     // Tensor-core router GEMM across all widths (SK = 4 invariant for R = 1..4096: zero R=64 resumed==fresh seam).
     try k.lane.matmulF32(s, x, c.hidden, rows, e.router_q, x_.logits, x_.part);
-    const tile: usize = if (prompt) experts.promptTile(.fp8g) else 16;
+    const tile: usize = if (prompt) experts.promptTile(e.experts.format) else 16;
     if (rows == 1 and tile == 16 and cuda_route.serves(c.experts, c.top_k, c.norm_topk)) {
         try k.route.topkPlan1(s, x_.logits, e.bias, c.routed_scale, x_.picks, x_.wts, x_.plan.members, x_.plan.items, x_.plan.counts);
     } else {
@@ -203,7 +216,20 @@ fn moe(k: *const Kernels, s: Stream, c: Config, e: weights.Moe, x_: *const Scrat
     const ds_stride = ld_local + 2 * sw;
     var up_x: u64 = x_.gu;
     var up_stride: usize = ds_stride;
-    if (use_half_ds) {
+    // the shared expert's gate and up rows: in the stack after latent_down, or (NVFP4) [rows, sw] each in `gu`
+    var sg: u64 = x_.gu + ld_local * 2;
+    var su: u64 = x_.gu + (ld_local + sw) * 2;
+    var s_stride: usize = ds_stride;
+    if (e.shared_gate) |gate| {
+        try k.lane.matmul(s, x, c.hidden, rows, e.down_shared, x_.latent, x_.part);
+        sg = x_.gu;
+        su = x_.gu + rows * sw * 2;
+        s_stride = sw;
+        try k.lane.matmul(s, x, c.hidden, rows, gate, sg, x_.part);
+        try k.lane.matmul(s, x, c.hidden, rows, e.shared_up.?, su, x_.part);
+        up_x = x_.latent;
+        up_stride = c.latent;
+    } else if (use_half_ds) {
         const cm = comm.?;
         try k.lane.matmul(s, x, c.hidden, rows, e.down_shared_part.?, x_.gu, x_.part);
         if (rows == 1) {
@@ -220,10 +246,17 @@ fn moe(k: *const Kernels, s: Stream, c: Config, e: weights.Moe, x_: *const Scrat
     }
     if (prof) |p| p.mark(s, .moe_ds);
     const items = grouped.maxItems(pairs, c.experts, tile);
-    const gx: experts.Grouped = .{ .fp8g = &k.fp8x };
+    const gx: experts.Grouped = .{ .fp8g = &k.fp8x, .nvfp4 = if (k.fp4x) |*f| f else null };
     const up_in: experts.Rows = .{ .x = up_x, .stride = up_stride, .slots = c.top_k };
     const down_in: experts.Rows = .{ .x = x_.act, .stride = e.experts.width };
-    if (prompt) {
+    if (prompt and e.experts.format == .nvfp4) {
+        // NVFP4 prompt tiles with decode's sums (runFact): a verify window keeps plain decode's bits, down stays fp32
+        const x4 = if (k.fp4x) |*f| f else return error.FormatNotLoaded;
+        try x4.runFact(s, .up, up_in, e.experts, x_.plan, x_.act, items, -1);
+        if (prof) |p| p.mark(s, .moe_exp_up);
+        try x4.runFact(s, .down_f32, down_in, e.experts, x_.plan, x_.y, items, -1);
+        if (prof) |p| p.mark(s, .moe_exp_dn);
+    } else if (prompt) {
         try gx.prompt(s, .up, up_in, e.experts, x_.plan, x_.act, items, pairs, tile, -1);
         if (prof) |p| p.mark(s, .moe_exp_up);
         try gx.prompt(s, .down_f32, down_in, e.experts, x_.plan, x_.y, items, pairs, tile, -1);
@@ -239,7 +272,7 @@ fn moe(k: *const Kernels, s: Stream, c: Config, e: weights.Moe, x_: *const Scrat
     // the routed rows back to hidden and the shared expert's share, each fp32; routed + shared is the partial
     const n = rows * c.hidden;
     try k.lane.matmulF32(s, x_.comb, c.latent, rows, e.latent_up, x_.two, x_.part);
-    try k.act.swiglu(s, x_.gu + ld_local * 2, ds_stride, x_.gu + (ld_local + sw) * 2, ds_stride, x_.act, null, rows, sw);
+    try k.act.swiglu(s, sg, s_stride, su, s_stride, x_.act, null, rows, sw);
     try k.lane.matmulF32(s, x_.act, sw, rows, e.shared_down, x_.two + n * 4, x_.part);
     try k.sum.rankSum(s, x_.two, x_.two, 2, 0, n, out);
     if (prof) |p| p.mark(s, .moe_lup);

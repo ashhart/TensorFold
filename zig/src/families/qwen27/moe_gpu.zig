@@ -73,6 +73,7 @@ pub const Kernels = struct {
     /// core.affine_mm's pipelines by the experts' width, built when a prompt first takes the tensor units.
     nax: std.AutoHashMapUnmanaged(Key, am.Pipes) = .empty,
     profiler: ?*profile.Trace = null,
+    myelin_open: ?@import("myelin_open.zig").Hook = null,
 
     pub fn init(a: std.mem.Allocator, device: mtl.Device) !Kernels {
         const lib = try mtl.Library.fromSource(device, source.moe, mtl.CompileOptions.mlx());
@@ -222,12 +223,13 @@ pub const Kernels = struct {
     }
 
     fn activation(k: *Kernels, e: mtl.ComputeEncoder, f: *const Frame, slots: u32, inter: u32) void {
-        e.setPipeline(k.glu);
+        const d = @import("myelin_open.zig").Hook.resolve(k.myelin_open, 8, inter, slots, false, "", k.glu, 1); // slots are its key's n
+        d.bind(e);
         e.setBuffer(f.get(.expert_gate).buffer, 0, 0);
         e.setBuffer(f.get(.expert_up).buffer, 0, 1);
         e.setBuffer(f.get(.expert_act).buffer, 0, 2);
         e.setValue(GluArgs{ .width = @intCast(inter) }, 3);
-        e.dispatchThreads(mtl.Size.of(inter, slots, 1), mtl.Size.of(256, 1, 1));
+        e.dispatchThreads(mtl.Size.of(inter, slots, 1), d.tg(256, 1, 1));
     }
 
     /// Slot i takes expert ids[i] on input row i / repeat; id `experts` is the shared expert's `extra` matrix.

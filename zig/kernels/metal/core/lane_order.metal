@@ -81,3 +81,18 @@ kernel void tf_lane_order_q6(device uint* W [[buffer(0)]], uint t [[thread_index
     b[256 + t] = hi_w;
   }
 }
+
+// In-place rewrite for 8-bit g64 from tile order [32 cols][16 words] into 8-bit reg layout (matches regOrder8).
+kernel void tf_lane_order_q8(device uint* W [[buffer(0)]], uint t [[thread_index_in_threadgroup]], uint block [[threadgroup_position_in_grid]]) {
+  threadgroup uint tiled[512];
+  device uint* b = W + (size_t)block * 512;
+  tiled[t] = b[t];
+  tiled[256 + t] = b[256 + t];
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const uint lane = t & 31u, w = t >> 5;
+  const uint col = ((lane >> 1) & 3u) + 4u * ((lane >> 4) & 1u) + 8u * (w >> 1);
+  const uint first = 2u * (((lane >> 3) & 1u) + 4u * (w & 1u)) + (lane & 1u);
+  const uint q = w >> 1, j = 2u * (w & 1u);
+  b[(q * 32u + lane) * 4u + j] = tiled[col * 16u + first];
+  b[(q * 32u + lane) * 4u + j + 1u] = tiled[col * 16u + first + 4u];
+}

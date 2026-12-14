@@ -1,0 +1,76 @@
+cross_pass_mixers.15.g_state_base BF16 4 2048
+cross_pass_mixers.15.g_state_pass BF16 3 4 2048
+cross_pass_mixers.15.g_state_rem BF16 3 4 2048
+cross_pass_mixers.15.gamma_base BF16 4 2048
+cross_pass_mixers.15.gamma_pass BF16 3 4 2048
+cross_pass_mixers.15.gamma_rem BF16 3 4 2048
+cross_pass_mixers.15.k_proj BF16 4 2048 64
+cross_pass_mixers.15.mix_a BF16 128 8192
+cross_pass_mixers.15.mix_b BF16 8192 128
+cross_pass_mixers.15.norm.weight BF16 4 2048
+cross_pass_mixers.15.q_pass_emb BF16 3 4 64
+cross_pass_mixers.15.q_proj BF16 4 2048 64
+cross_pass_mixers.15.q_rem_emb BF16 3 4 64
+cross_pass_mixers.15.self_logit_bias F32 4
+cross_pass_mixers.15.slot_bias BF16 3 4
+cross_pass_mixers.19.g_state_base BF16 4 2048
+cross_pass_mixers.19.g_state_pass BF16 3 4 2048
+cross_pass_mixers.19.g_state_rem BF16 3 4 2048
+cross_pass_mixers.19.gamma_base BF16 4 2048
+cross_pass_mixers.19.gamma_pass BF16 3 4 2048
+cross_pass_mixers.19.gamma_rem BF16 3 4 2048
+cross_pass_mixers.19.k_proj BF16 4 2048 64
+cross_pass_mixers.19.mix_a BF16 128 8192
+cross_pass_mixers.19.mix_b BF16 8192 128
+cross_pass_mixers.19.norm.weight BF16 4 2048
+cross_pass_mixers.19.q_pass_emb BF16 3 4 64
+cross_pass_mixers.19.q_proj BF16 4 2048 64
+cross_pass_mixers.19.q_rem_emb BF16 3 4 64
+cross_pass_mixers.19.self_logit_bias F32 4
+cross_pass_mixers.19.slot_bias BF16 3 4
+cross_pass_mixers.23.g_state_base BF16 4 2048
+cross_pass_mixers.23.g_state_pass BF16 3 4 2048
+cross_pass_mixers.23.g_state_rem BF16 3 4 2048
+cross_pass_mixers.23.gamma_base BF16 4 2048
+cross_pass_mixers.23.gamma_pass BF16 3 4 2048
+cross_pass_mixers.23.gamma_rem BF16 3 4 2048
+cross_pass_mixers.23.k_proj BF16 4 2048 64
+cross_pass_mixers.23.mix_a BF16 128 8192
+cross_pass_mixers.23.mix_b BF16 8192 128
+cross_pass_mixers.23.norm.weight BF16 4 2048
+cross_pass_mixers.23.q_pass_emb BF16 3 4 64
+cross_pass_mixers.23.q_proj BF16 4 2048 64
+cross_pass_mixers.23.q_rem_emb BF16 3 4 64
+cross_pass_mixers.23.self_logit_bias F32 4
+cross_pass_mixers.23.slot_bias BF16 3 4
+cross_pass_mixers.27.g_state_base BF16 4 2048
+cross_pass_mixers.27.g_state_pass BF16 3 4 2048
+cross_pass_mixers.27.g_state_rem BF16 3 4 2048
+cross_pass_mixers.27.gamma_base BF16 4 2048
+cross_pass_mixers.27.gamma_pass BF16 3 4 2048
+cross_pass_mixers.27.gamma_rem BF16 3 4 2048
+cross_pass_mixers.27.k_proj BF16 4 2048 64
+cross_pass_mixers.27.mix_a BF16 128 8192
+cross_pass_mixers.27.mix_b BF16 8192 128
+cross_pass_mixers.27.norm.weight BF16 4 2048
+cross_pass_mixers.27.q_pass_emb BF16 3 4 64
+cross_pass_mixers.27.q_proj BF16 4 2048 64
+cross_pass_mixers.27.q_rem_emb BF16 3 4 64
+cross_pass_mixers.27.self_logit_bias F32 4
+cross_pass_mixers.27.slot_bias BF16 3 4
+workspace_entry.anchor_logit_bias F32 4
+workspace_entry.entry_a BF16 128 16384
+workspace_entry.entry_b BF16 8192 128
+workspace_entry.g_mix_base BF16 4 2048
+workspace_entry.g_mix_pass BF16 3 4 2048
+workspace_entry.g_mix_rem BF16 3 4 2048
+workspace_entry.g_open_base BF16 4 2048
+workspace_entry.g_open_pass BF16 3 4 2048
+workspace_entry.g_open_rem BF16 3 4 2048
+workspace_entry.k_proj BF16 4 2048 64
+workspace_entry.norm_a.weight BF16 4 2048
+workspace_entry.norm_s.weight BF16 4 2048
+workspace_entry.q_pass_emb BF16 3 4 64
+workspace_entry.q_proj BF16 4 2048 64
+workspace_entry.q_rem_emb BF16 3 4 64
+workspace_entry.slot_bias BF16 3 4

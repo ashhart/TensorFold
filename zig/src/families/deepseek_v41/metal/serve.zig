@@ -30,6 +30,8 @@ pub const Parts = struct {
     resident: ?*mtl.resident.Resident = null,
     /// what a request's images may hold (null: the server is told of no image input)
     images: ?Images = null,
+    /// optional MCDMA RoCE front-stage client for disaggregated EXL3 tail serving (ownership transfers to Target)
+    front: ?*host.front_rpc.Client = null,
 };
 
 /// Image input as served: the decoder's io and a request's limits.
@@ -52,6 +54,8 @@ pub const Options = struct {
     early: bool = true,
     /// drafts on the GPU over the whole vocabulary (TF_DSV41_MARKOV_GPU, on by default at boot)
     gpu_chain: bool = false,
+    /// top-K GPU Markov chain width for filtered sampling (TF_DSV41_MARKOV_TOPK; 0: full-vocab; 1..256: top-K)
+    markov_topk: u32 = 64,
     /// the drafts of a pass after a window that verified fewer (0: every pass makes the config's block)
     narrow: u32 = 0,
     /// TF_DSV41_POOL_TOKENS: the slots share one pool of positions (null: `limit` positions a slot)
@@ -60,6 +64,8 @@ pub const Options = struct {
     identity: u64 = 0,
     /// time each decode round and the drafter's passes (TF_DSV41_ROUND_PROF)
     round_prof: bool = false,
+    /// log 3-node disaggregated front RDMA + tail GPU timings (TF_DSV41_3NODE_TIMING)
+    front_timing: bool = false,
 };
 
 /// A position's draft candidates the pass keeps (the shape the lanes size their buffers by).
@@ -84,7 +90,7 @@ pub const Metal = struct {
         const m = try a.create(Metal);
         errdefer a.destroy(m);
         m.* = .{ .a = a, .parts = parts, .opt = opt, .t = undefined };
-        m.t = try target_.Target.init(a, parts.env, .{ .slots = opt.slots, .limit = opt.limit, .prompt = opt.prompt, .cache_bytes = opt.cache_bytes, .resident = parts.resident, .pool = opt.pool });
+        m.t = try target_.Target.init(a, parts.env, .{ .slots = opt.slots, .limit = opt.limit, .prompt = opt.prompt, .cache_bytes = opt.cache_bytes, .resident = parts.resident, .pool = opt.pool, .front = parts.front, .front_timing = opt.front_timing });
         errdefer m.t.deinit();
         if (opt.round_prof) {
             // a diagnostic: without memory for it the server runs unprofiled
@@ -94,7 +100,7 @@ pub const Metal = struct {
         errdefer if (m.rp) |p| p.deinit();
         const e = parts.env;
         if (opt.drafts) if (parts.dspark) |w| {
-            m.dp = try dspark.Pass.init(a, e.device, e.queue, e.c, e.p, e.s, e.tables, parts.top, w, .{ .slots = opt.slots, .candidates = @min(candidates, e.c.vocab), .gpu_chain = opt.gpu_chain, .narrow = opt.narrow });
+            m.dp = try dspark.Pass.init(a, e.device, e.queue, e.c, e.p, e.s, e.tables, parts.top, w, .{ .slots = opt.slots, .candidates = @min(candidates, e.c.vocab), .gpu_chain = opt.gpu_chain, .markov_topk = opt.markov_topk, .narrow = opt.narrow });
             errdefer m.dp.?.deinit();
             m.ad = .{ .x = m.dp.?, .t = m.t };
             if (opt.early) m.early = try early_.Early.init(a, m.dp.?);
@@ -138,6 +144,7 @@ pub const Metal = struct {
             .draft_kv = if (m.dp) |d| .{ .bytes = d.rings.len * d.rings[0].length(), .dtype = .bf16, .scope = .rank } else null,
             .calibrate = calibrate,
             .spec_default = m.early != null,
+            .spec_nucleus_default = m.early != null,
             .memory = .{ .ctx = m, .read = memory },
             .health = .{ .ctx = m, .read = healthy },
             .keepalive = m.keepalive(),

@@ -38,24 +38,45 @@ SOURCES = {
 
 
 class RestatTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.zig = os.environ.get("ZIG") or shutil.which("zig")
+        if not cls.zig:
+            raise unittest.SkipTest("no Zig compiler found (set ZIG, or put zig on PATH)")
+        cls._tool_dir = tempfile.TemporaryDirectory(prefix="tensorfold-restat-bin-")
+        cls.addClassCleanup(cls._tool_dir.cleanup)
+        info = subprocess.run([cls.zig, "env"], capture_output=True, text=True, timeout=60, check=True).stdout
+        lib = re.search(r'^\s*\.lib_dir = ("(?:[^"\\]|\\.)*"),$', info, re.MULTILINE)
+        if not lib:
+            raise AssertionError("zig env did not report .lib_dir")
+        cls.zig_lib = ast.literal_eval(lib[1])
+        exe_name = "zig_cache_restat.exe" if sys.platform == "win32" else "zig_cache_restat"
+        cls.tool_bin = str(Path(cls._tool_dir.name) / exe_name)
+        cls.warm_global = Path(cls._tool_dir.name) / "zg"
+        build_env = {
+            **os.environ,
+            "ZIG_LOCAL_CACHE_DIR": str(Path(cls._tool_dir.name) / "zl"),
+            "ZIG_GLOBAL_CACHE_DIR": str(cls.warm_global),
+        }
+        res = subprocess.run(
+            [cls.zig, "build-exe", "-ODebug", f"-femit-bin={cls.tool_bin}", str(TOOL)],
+            cwd=ROOT, env=build_env, capture_output=True, text=True, timeout=300,
+        )
+        if res.returncode != 0:
+            raise AssertionError(res.stdout + res.stderr)
+
     def setUp(self):
-        self.zig = os.environ.get("ZIG") or shutil.which("zig")
-        if not self.zig:
-            self.skipTest("no Zig compiler found (set ZIG, or put zig on PATH)")
         temporary = tempfile.TemporaryDirectory(prefix="tensorfold-restat-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.cache = self.root / ".zig-cache"
-        self.env = {**os.environ, "ZIG_LOCAL_CACHE_DIR": str(self.cache), "ZIG_GLOBAL_CACHE_DIR": str(self.cache)}
+        self.global_cache = self.warm_global
+        self.env = {**os.environ, "ZIG_LOCAL_CACHE_DIR": str(self.cache), "ZIG_GLOBAL_CACHE_DIR": str(self.global_cache)}
         (self.root / "src").mkdir()
         (self.root / "build.zig").write_text(BUILD, newline="\n")
         for path, text in SOURCES.items():
             (self.root / path).write_text(text, newline="\n")
-        info = self.run_zig([self.zig, "env"])
-        lib = re.search(r'^\s*\.lib_dir = ("(?:[^"\\]|\\.)*"),$', info, re.MULTILINE)
-        self.assertIsNotNone(lib, "zig env did not report .lib_dir")
-        self.restat_command = [self.zig, "run", "-OReleaseFast", "-mcpu=baseline", str(TOOL), "--", str(self.cache),
-                               ast.literal_eval(lib[1])]
+        self.restat_command = [self.tool_bin, str(self.cache), self.zig_lib]
 
     def run_zig(self, command):
         result = subprocess.run(command, cwd=self.root, env=self.env, capture_output=True, text=True, timeout=300)
@@ -101,7 +122,6 @@ class RestatTests(unittest.TestCase):
         (self.root / "src/hello.zig").write_text("pub fn main() void {\n    _ = 1;\n}\n", newline="\n")
         self.assertEqual(self.restat_then_build(), {"c": True, "zig": False, "run": False}, "changed Zig compiles, runs")
 
-
     def test_prune_keeps_one_build(self):
         (self.root / "build.zig").write_text(LINKED, newline="\n")
         calls = "extern fn hello() c_int;\n\npub fn main() void {\n    _ = hello();\n}\n"
@@ -123,6 +143,18 @@ class RestatTests(unittest.TestCase):
         after = {path.name for path in (self.cache / "o").iterdir()}
         self.assertEqual(len(before - after), folders, "the pruned folders are the ones gone")
         self.assertEqual(len(after), len(before), "each pruned folder's build replaced it, so the cache didn't grow")
+
+    def test_prune_keeps_separate_global_cache(self):
+        self.assertNotEqual(self.global_cache.resolve(), self.cache.resolve())
+        (self.root / "build.zig").write_text(LINKED, newline="\n")
+        calls = "extern fn hello() c_int;\n\npub fn main() void {\n    _ = hello();\n}\n"
+        (self.root / "src/hello.zig").write_text(calls, newline="\n")
+        self.run_zig([self.zig, "build"])
+        self.new_ids()
+        self.restore_cache()
+        all_cached = {"c": True, "zig": True, "run": True}
+        self.assertEqual(self.restat_then_build("--prune"), all_cached, "separate global cache must stay cached under --prune")
+        self.assertIn(", 0 pruned", self.restat_line)
 
 
 if __name__ == "__main__":

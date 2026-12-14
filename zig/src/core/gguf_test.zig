@@ -138,6 +138,33 @@ test "GGUF: every supported block size and raw dtype has an exact bounded byte v
     }
 }
 
+test "GGUF: Q6_K row views preserve rank, offset and bounds" {
+    const stride = 2 * g.TensorKind.q6_k.block().bytes;
+    var b = Fixture.init(1, 0);
+    b.tensor("w", &.{ 512, 3 }, .q6_k, 32);
+    b.finish(32, 32 + 3 * stride);
+    var doc = try parse(&b);
+    defer doc.deinit();
+    const matrix = doc.getTensor("w").?;
+    for (0..3) |i| {
+        const row = try matrix.row(i);
+        try t.expectEqual(@as(u8, 1), row.rank);
+        try t.expectEqual([4]u64{ 512, 1, 1, 1 }, row.shape);
+        try t.expectEqual(g.TensorKind.q6_k, row.kind);
+        try t.expectEqual(32 + i * stride, row.offset);
+        try t.expectEqual(stride, row.len);
+        try t.expectEqual(matrix.bytes.ptr + i * stride, row.bytes.ptr);
+    }
+    try t.expectError(error.InvalidTensorRow, matrix.row(3));
+    try t.expectError(error.InvalidTensorRow, (try matrix.row(0)).row(0));
+    var malformed = matrix;
+    malformed.shape[0] = 256;
+    try t.expectError(error.InvalidTensorRow, malformed.row(1));
+    malformed = matrix;
+    malformed.bytes = matrix.bytes[0 .. matrix.len - 1];
+    try t.expectError(error.InvalidTensorRow, malformed.row(0));
+}
+
 test "GGUF: malformed headers, length words, booleans and alignment fail by name" {
     var b = Fixture.init(0, 0);
     b.finish(32, 0);

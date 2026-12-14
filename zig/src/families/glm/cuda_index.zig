@@ -4,6 +4,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const cuda_pdl = @import("cuda_pdl.zig");
 
+pub const nan = @import("cuda_index_nan.zig");
 const sparse = @import("cuda_sparse.zig");
 
 pub const topk = sparse.topk_pools;
@@ -70,7 +71,7 @@ pub const Kernels = struct {
         if (image.len == 0) return error.NoIndexKernels;
         var m = try cuda.Module.load(d, image);
         errdefer m.unload();
-        return .{ .module = m, .scores_fn = try m.function("tf_glm_index_scores"), .pools_fn = try m.function("tf_glm_index_pools"), .select = mode == .both };
+        return .{ .module = m, .scores_fn = try m.function(@import("cuda_index_nan.zig").symbol("tf_glm_index_scores", try @import("cuda_index_nan.zig").enabled())), .pools_fn = try m.function("tf_glm_index_pools"), .select = mode == .both };
     }
 
     pub fn unload(k: *Kernels) void {
@@ -226,4 +227,9 @@ test "GLM index: prompt chunks take the kernels; a decode row, an unaligned key 
             try std.testing.expectEqualSlices(usize, c.want, Recorded.ids[0..Recorded.n]);
         }
     }
+}
+
+test {
+    _ = @import("cuda_index_nan.zig");
+    _ = @import("cuda_index_nan_test.zig");
 }

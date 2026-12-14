@@ -161,12 +161,8 @@ kernel void tfq3_prefill_t(
   threadgroup half* tg_a = (threadgroup half*)tg_f;
   threadgroup half tg_b[4][512];    // 4 KiB: per-SG 2x(16x16) decoded weight subtiles
 
-  // Final accumulated 16x128 float tile is reduced per-block into tg_f via a separate staging or direct scale:
-  // Use tg_accum[16 * 128] or keep per-SG float8x8 accumulators (only 8 matrices = 16 regs/lane!).
-  // Wait: simdgroup_float8x8 supports scaling via threadgroup store/add or element loop; keep tg_acc[16*128] (8 KiB):
-  threadgroup float tg_acc[16 * 128];
-  for (uint i = tid; i < 16u * 128u; i += 128u) tg_acc[i] = 0.0f;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
+  float acc[16];
+  TFQ3_UNROLL for (uint m = 0u; m < 16u; ++m) acc[m] = 0.0f;
 
   const uint row_l = tid >> 3;           // 0..15 (16 rows)
   const uint col_l = (tid & 7u) * 16u;   // 0, 16, ..., 112 (16 halfs = 4 half4 per thread)
@@ -292,15 +288,21 @@ kernel void tfq3_prefill_t(
     }
     simdgroup_barrier(mem_flags::mem_threadgroup);
     const float fsv = float(sc0[bc]);
-    for (uint m = 0u; m < nb; ++m) {
-      const uint idx = m * 128u + uint(sg) * 32u + uint(lane);
-      tg_acc[idx] = fma(tg_f[idx], fsv, tg_acc[idx]);
+    TFQ3_UNROLL for (uint m = 0u; m < 16u; ++m) {
+      if (m < nb) {
+        const uint idx = m * 128u + uint(sg) * 32u + uint(lane);
+        acc[m] = fma(tg_f[idx], fsv, acc[m]);
+      }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }
 
+  TFQ3_UNROLL for (uint m = 0u; m < 16u; ++m) {
+    if (m < nb) tg_f[m * 128u + uint(sg) * 32u + uint(lane)] = acc[m];
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
   for (uint m = uint(sg); m < nb; m += 4u) {
-    const threadgroup float* ys = tg_acc + m * 128u;
+    const threadgroup float* ys = tg_f + m * 128u;
     float4 v = float4(ys[lane], ys[lane + 32u], ys[lane + 64u], ys[lane + 96u]);
     tfq3_fwht128_simd4(v, lane);
     uint sr0 = tfq3_sr0(r0, d.sr_split);

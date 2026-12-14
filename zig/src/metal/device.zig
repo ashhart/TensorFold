@@ -7,6 +7,7 @@ const command = @import("command.zig");
 const sync = @import("sync.zig");
 const residency = @import("residency.zig");
 const metal4 = @import("metal4.zig");
+const first_touch = @import("first_touch.zig");
 
 const Id = objc.Id;
 
@@ -23,6 +24,11 @@ pub const Buffer = struct {
 
     pub fn length(self: Buffer) usize {
         return objc.msg(usize, self.id, "length", .{});
+    }
+
+    /// Notify Metal that CPU writes populated the full buffer range.
+    pub fn didModifyAll(self: Buffer) void {
+        objc.msg(void, self.id, "didModifyRange:", .{types.Range{ .location = 0, .length = self.length() }});
     }
 
     /// Let the OS discard this shared buffer's physical contents until the owner restores them (Volatile).
@@ -176,6 +182,9 @@ pub const MappedFile = struct {
     bytes: []align(std.heap.page_size_min) u8,
     size: usize,
 
+    pub const FirstTouchOptions = first_touch.Options;
+    pub const FirstTouchReport = first_touch.Report;
+
     pub fn open(path: [*:0]const u8) !MappedFile {
         const fd = platform.c.open(path, .{ .ACCMODE = .RDONLY });
         if (fd < 0) return error.OpenFailed;
@@ -187,6 +196,11 @@ pub const MappedFile = struct {
         const len = (size + page - 1) / page * page;
         const bytes = try std.posix.mmap(null, len, .{ .READ = true }, .{ .TYPE = .SHARED }, fd, 0);
         return .{ .bytes = bytes, .size = size };
+    }
+
+    /// Touch synchronously; the caller keeps the file mapped and untruncated until return.
+    pub fn touchResident(self: MappedFile, opts: FirstTouchOptions) FirstTouchReport {
+        return first_touch.Host.touch(self.bytes[0..self.size], opts);
     }
 
     pub fn deinit(self: MappedFile) void {

@@ -26,10 +26,21 @@ fn served(asks: []const Ask, early: bool, skew: u32, out: [][]u32, stats: ?*pkg.
 }
 
 fn servedWith(asks: []const Ask, o: fs.Opts, skew: u32, out: [][]u32, stats: ?*pkg.early.Stats) !Rounds {
+    return servedForced(asks, o, .{ .skew = skew }, out, stats);
+}
+
+/// Chains a test parts: every `skew`th swaps acc, every `bonus`th reads another bonus, every `drain`th drains begun.
+const Force = struct { skew: u32 = 0, bonus: u32 = 0, drain: u32 = 0 };
+
+fn servedForced(asks: []const Ask, o: fs.Opts, f: Force, out: [][]u32, stats: ?*pkg.early.Stats) !Rounds {
     const m = try fs.open(gpa, io, seed, o);
     const s = try Served.open(gpa, io, m.model(), ".", null);
     defer Served.close(s);
-    if (m.early) |e| e.skew_every = skew;
+    if (m.early) |e| {
+        e.skew_every = f.skew;
+        e.bonus_every = f.bonus;
+        e.drain_every = f.drain;
+    }
     var drafted: u64 = 0;
     try serve(s.engine(), asks, false, out, &drafted);
     if (stats) |st| st.* = m.early.?.stats;
@@ -198,4 +209,39 @@ test "dsv41 metal serve: (k) a block of 7 after windows of 5 drafts, 5 after oth
     }
     try testing.expectEqual(@as(usize, 0), bad);
     try testing.expect(same_rounds);
+}
+
+test "dsv41 metal serve: (l) a predicted bonus the host disagrees with, or a begun chain drained, falls back == serial, same rounds" {
+    const p0 = try ids(160, 40);
+    defer gpa.free(p0);
+    const p1 = try ids(220, 41);
+    defer gpa.free(p1);
+    const hot: api.Sampling = .{ .seed = 707, .temperature = 0.9, .top_k = 0, .top_p = 1.0 };
+    const asks = [_]Ask{ .{ .prompt = p0, .max = 48 }, .{ .prompt = p1, .max = 48, .sampling = hot } };
+    var want: [2][]u32 = undefined;
+    try reference(&asks, &want);
+    defer freeAll(&want);
+    var off: [2][]u32 = undefined;
+    const r_off = try served(&asks, false, 0, &off, null);
+    defer freeAll(&off);
+    var on: [2][]u32 = undefined;
+    var st_on: pkg.early.Stats = .{};
+    _ = try served(&asks, true, 0, &on, &st_on);
+    defer freeAll(&on);
+    var bonus: [2][]u32 = undefined;
+    var st_b: pkg.early.Stats = .{};
+    const r_b = try servedForced(&asks, .{ .early = true }, .{ .bonus = 2 }, &bonus, &st_b);
+    defer freeAll(&bonus);
+    var drained: [2][]u32 = undefined;
+    var st_d: pkg.early.Stats = .{};
+    const r_d = try servedForced(&asks, .{ .early = true }, .{ .drain = 2 }, &drained, &st_d);
+    defer freeAll(&drained);
+    const bad = [3]usize{ same(&want, &on), same(&want, &bonus), same(&want, &drained) };
+    const rounds_same = std.meta.eql(r_off, r_b) and std.meta.eql(r_off, r_d);
+    say(bad[0] + bad[1] + bad[2] == 0 and rounds_same, "(l) behind the verify / bonus parted / drained begun vs serial: {d} / {d} / {d} differ; windows {d} / {d} / {d}", .{ bad[0], bad[1], bad[2], r_off.windows, r_b.windows, r_d.windows });
+    say(st_b.forced > 0 and st_d.forced > 0, "(l) dropped: {d} plain, {d} bonus parted ({d} forced), {d} drained ({d} forced)", .{ st_on.dropped, st_b.dropped, st_b.forced, st_d.dropped, st_d.forced });
+    try testing.expectEqual([3]usize{ 0, 0, 0 }, bad);
+    try testing.expect(rounds_same);
+    try testing.expect(st_b.forced > 0 and st_b.dropped >= st_on.dropped + st_b.forced);
+    try testing.expect(st_d.forced > 0 and st_d.dropped >= st_on.dropped + st_d.forced);
 }
