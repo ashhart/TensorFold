@@ -52,6 +52,11 @@ pub const Pipes = struct {
     }
 
     pub fn loadWith(device: mtl.Device, opts: LoadOptions) !Pipes {
+        return loadWithChecked(device, opts, false);
+    }
+
+    /// The same load with a switch that fails after the fast MoE and tensor paths are acquired.
+    pub fn loadWithChecked(device: mtl.Device, opts: LoadOptions, fail_after_fast: bool) !Pipes {
         var rows = try x3.Pipelines.loadWith(device, .{ .split_k = opts.split_k });
         errdefer rows.deinit();
         if (rows.split_k > x3.max_split_k) return error.InvalidExl3SplitK;
@@ -66,10 +71,11 @@ pub const Pipes = struct {
         errdefer pair.deinit();
         var ex_p = try xe.Pipelines.load(device);
         errdefer ex_p.deinit();
-        const fp: ?x3_fast.Pipelines = if (opts.fast_moe)
+        var fp: ?x3_fast.Pipelines = if (opts.fast_moe)
             try x3_fast.Pipelines.loadWith(device, .{ .moe128 = opts.moe128 })
         else
             null;
+        errdefer if (fp) |*q| q.deinit();
         var to: ?x3_to.Pipelines = if (opts.prefill_tensorops and device.tensorUnits())
             try x3_to.Pipelines.load(device)
         else
@@ -80,6 +86,7 @@ pub const Pipes = struct {
         else
             null;
         errdefer if (tom) |*tp| tp.deinit();
+        if (fail_after_fast) return error.InjectedLoadFailure;
         var fd: ?x3_fd.Pipelines = if (opts.fast_decode) try x3_fd.Pipelines.load(device) else null;
         errdefer if (fd) |*q| q.deinit();
         return .{ .proj = rows, .gate_up = pair, .experts = ex_p, .fast = fp, .tensorops = to, .tensorops_moe = tom, .fast_decode = fd };
@@ -214,6 +221,15 @@ fn projExact(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out: Re
 /// `proj` for a wave the caller closes: the fused launch writes `out` with no scratch and no trailing barrier.
 pub fn projWave(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out: Ref, rows: u32, f32_out: bool, scratch: Ref) !void {
     if (rows == 0) return;
+    if (p.tensorops) |*to| {
+        const rs: x3.Rows = .{
+            .count = rows,
+            .x_stride = m.k,
+            .y_stride = m.n,
+            .output = if (f32_out) .f32 else .bf16,
+        };
+        if (try x3_to.encodeDense(to, e, m, view(in), view(out), rs)) return;
+    }
     if (p.fast_decode) |fd| {
         if (x3_fd.eligible(m, rows) and m.n % 128 == 0) {
             try x3_fd.encodeHybrid(&fd, &p.proj, e, m, view(in), view(out), view(scratch), rows, f32_out, false);
@@ -230,7 +246,7 @@ pub const Wave = struct { m: Matrix, in: Ref, out: Ref, f32_out: bool = false };
 pub fn projWaveBatch(p: *const Pipes, e: mtl.ComputeEncoder, items: []const Wave, rows: u32, scratch: Ref, trail_barrier: bool) !void {
     if (rows == 0 or items.len == 0) return;
     if (p.fast_decode) |fd| {
-        var fast = true;
+        var fast = items.len <= 8;
         for (items) |it| {
             if (!x3_fd.eligible(it.m, rows) or it.m.n % 128 != 0) {
                 fast = false;
@@ -244,7 +260,7 @@ pub fn projWaveBatch(p: *const Pipes, e: mtl.ComputeEncoder, items: []const Wave
             return;
         }
     }
-    for (items) |it| try projExact(p, e, it.m, it.in, it.out, rows, it.f32_out, scratch);
+    for (items) |it| try proj(p, e, it.m, it.in, it.out, rows, it.f32_out, scratch);
 }
 
 /// The shared expert's w1 and w3 on x [rows][k], its clamped SwiGLU into y and that SwiGLU's act_quant into yq.

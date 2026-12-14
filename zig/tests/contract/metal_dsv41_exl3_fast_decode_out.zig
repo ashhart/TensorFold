@@ -200,6 +200,161 @@ fn lr(r: rig_.Ref) tf.dsv41_metal.glue_tmp.Ref {
     return .{ .buf = r.buf, .off = r.off };
 }
 
+/// A mul1 matrix whose trellis and unit scales are laid out as the exact and tensor paths read them.
+fn probeMatrix(a: std.mem.Allocator, rig: *rig_.Rig, k: usize, n: usize, halves: u16, seed: u64) !ex.Matrix {
+    const words = try a.alloc(i16, (k / 16) * n * halves / 2);
+    defer a.free(words);
+    var prng = std.Random.DefaultPrng.init(seed);
+    for (words) |*w| w.* = @bitCast(prng.random().int(u16));
+    const tr = try rig.input(std.mem.sliceAsBytes(words));
+    const su = try a.alloc(u16, k);
+    defer a.free(su);
+    for (su) |*v| v.* = @bitCast(@as(f16, 1.0));
+    const sv = try a.alloc(u16, n);
+    defer a.free(sv);
+    for (sv) |*v| v.* = @bitCast(@as(f16, 1.0));
+    const sur = try rig.input(std.mem.sliceAsBytes(su));
+    const svr = try rig.input(std.mem.sliceAsBytes(sv));
+    return .{
+        .trellis = view(tr),
+        .suh = view(sur),
+        .svh = view(svr),
+        .k = k,
+        .n = n,
+        .width = .{ .halves = halves },
+        .codebook = .mul1,
+    };
+}
+
+test "dsv41 exl3 suite: later-load failure frees every EXL3 pipeline and buffer" {
+    const device = try mtl.Device.init();
+    defer device.deinit();
+    const base_alloc = device.allocated();
+    const to_loaded = lane.x3_to.loaded();
+    const tom_loaded = lane.x3_to_moe.loaded();
+    try std.testing.expectError(
+        error.InjectedLoadFailure,
+        lane.Pipes.loadWithChecked(device, .{
+            .fast_moe = true,
+            .prefill_tensorops = true,
+            .fast_decode = true,
+        }, true),
+    );
+    try std.testing.expectEqual(to_loaded, lane.x3_to.loaded());
+    try std.testing.expectEqual(tom_loaded, lane.x3_to_moe.loaded());
+    try std.testing.expect(device.allocated() <= base_alloc);
+    var p = try lane.Pipes.loadWith(device, .{ .fast_moe = true, .prefill_tensorops = true, .fast_decode = true });
+    p.deinit();
+    try std.testing.expect(device.allocated() <= base_alloc);
+    std.debug.print("EXL3_LATER_LOAD_FAILURE allocations=clean loaded=unchanged\n", .{});
+}
+
+test "dsv41 exl3 suite: fast decode env parsing and tensorops dispatch parity" {
+    const a = std.testing.allocator;
+    const device = try mtl.Device.init();
+    defer device.deinit();
+    const queue = try device.queue();
+    defer queue.deinit();
+    const env = @import("sys").environment;
+    const rig = try a.create(rig_.Rig);
+    defer {
+        rig.deinit();
+        a.destroy(rig);
+    }
+    rig.* = .{ .a = a, .device = device, .queue = queue };
+    const k: usize = 512;
+    const n: usize = 256;
+    const m = try probeMatrix(a, rig, k, n, 6, 0x7d58);
+    const xs = try a.alloc(u16, 16 * k);
+    defer a.free(xs);
+    var prng = std.Random.DefaultPrng.init(0x7d59);
+    for (xs) |*v| v.* = @bitCast(@as(f16, @floatCast(prng.random().float(f32) * 2.0 - 1.0)));
+    const x = try rig.input(std.mem.sliceAsBytes(xs));
+    const scr = try rig.scratch(try ex.scratchBytes(k, n, 16));
+    var base = try lane.Pipes.loadWith(device, .{});
+    defer base.deinit();
+    const row_counts = [_]u32{ 1, 8, 16 };
+    var exact: [3][]u8 = undefined;
+    for (row_counts, 0..) |rows, ri| {
+        const y = try rig.output(rows * n * 2);
+        const pass = rig.begin();
+        try lane.proj(&base, pass.e, m, lr(x), lr(y), rows, false, lr(scr));
+        try rig.finish(pass);
+        exact[ri] = try a.dupe(u8, rig.bytes(y, rows * n * 2));
+    }
+    defer for (exact) |b| a.free(b);
+    const out16 = 16 * n * 2;
+    var tensor16: [3][out16]u8 = undefined;
+    var have_tensor16 = false;
+    const raw_modes = [3]?[]const u8{ null, "0", "1" };
+    for (raw_modes) |raw| {
+        const fast = try env.value(bool, "TF_EXL3_FAST_DECODE", raw, false);
+        try std.testing.expectEqual(raw != null and std.mem.eql(u8, raw.?, "1"), fast);
+        for ([2]bool{ false, true }) |pt| {
+            var p = try lane.Pipes.loadWith(device, .{ .prefill_tensorops = pt, .fast_decode = fast });
+            defer p.deinit();
+            for (row_counts, 0..) |rows, ri| {
+                const yp = try rig.output(rows * n * 2);
+                const yw = try rig.output(rows * n * 2);
+                const yb0 = try rig.output(rows * n * 2);
+                const yb1 = try rig.output(rows * n * 2);
+                const before = lane.x3_to.stats().tensorops;
+                const p1 = rig.begin();
+                try lane.proj(&p, p1.e, m, lr(x), lr(yp), rows, false, lr(scr));
+                try rig.finish(p1);
+                const after_proj = lane.x3_to.stats().tensorops;
+                const p2 = rig.begin();
+                try lane.projWave(&p, p2.e, m, lr(x), lr(yw), rows, false, lr(scr));
+                try rig.finish(p2);
+                const after_wave = lane.x3_to.stats().tensorops;
+                var items = [_]lane.Wave{
+                    .{ .m = m, .in = lr(x), .out = lr(yb0), .f32_out = false },
+                    .{ .m = m, .in = lr(x), .out = lr(yb1), .f32_out = false },
+                };
+                const p3 = rig.begin();
+                try lane.projWaveBatch(&p, p3.e, items[0..2], rows, lr(scr), true);
+                try rig.finish(p3);
+                const after_batch = lane.x3_to.stats().tensorops;
+                const d1 = after_proj - before;
+                const d2 = after_wave - after_proj;
+                const d3 = after_batch - after_wave;
+                const special = pt and rows == 16 and device.tensorUnits();
+                if (special) {
+                    try std.testing.expectEqual(@as(u64, 1), d1);
+                    try std.testing.expectEqual(@as(u64, 1), d2);
+                    try std.testing.expectEqual(@as(u64, 2), d3);
+                    if (!fast) {
+                        if (!have_tensor16) {
+                            @memcpy(&tensor16[0], rig.bytes(yp, rows * n * 2));
+                            @memcpy(&tensor16[1], rig.bytes(yw, rows * n * 2));
+                            @memcpy(&tensor16[2], rig.bytes(yb0, rows * n * 2));
+                            have_tensor16 = true;
+                        } else {
+                            try std.testing.expectEqualSlices(u8, &tensor16[0], rig.bytes(yp, rows * n * 2));
+                            try std.testing.expectEqualSlices(u8, &tensor16[1], rig.bytes(yw, rows * n * 2));
+                            try std.testing.expectEqualSlices(u8, &tensor16[2], rig.bytes(yb0, rows * n * 2));
+                        }
+                    } else {
+                        try std.testing.expectEqualSlices(u8, &tensor16[0], rig.bytes(yp, rows * n * 2));
+                        try std.testing.expectEqualSlices(u8, &tensor16[1], rig.bytes(yw, rows * n * 2));
+                        try std.testing.expectEqualSlices(u8, &tensor16[2], rig.bytes(yb0, rows * n * 2));
+                    }
+                    try std.testing.expectEqualSlices(u8, rig.bytes(yb0, rows * n * 2), rig.bytes(yb1, rows * n * 2));
+                } else {
+                    try std.testing.expectEqual(@as(u64, 0), d1);
+                    try std.testing.expectEqual(@as(u64, 0), d2);
+                    try std.testing.expectEqual(@as(u64, 0), d3);
+                    try std.testing.expectEqualSlices(u8, exact[ri], rig.bytes(yp, rows * n * 2));
+                    try std.testing.expectEqualSlices(u8, exact[ri], rig.bytes(yw, rows * n * 2));
+                    try std.testing.expectEqualSlices(u8, exact[ri], rig.bytes(yb0, rows * n * 2));
+                    try std.testing.expectEqualSlices(u8, exact[ri], rig.bytes(yb1, rows * n * 2));
+                }
+            }
+        }
+    }
+    std.debug.print("EXL3_FAST_DECODE_ENV_AND_TENSOROPS modes=6 rows=1,8,16 tensorops=+1/+1/+2 exact=identical\n", .{});
+}
+
 /// A tiny EXL3 layer's routed MoE: shared w1/w3/w2, eight experts' gate, up and down, picks and weights.
 const Moe = struct {
     a: std.mem.Allocator,
