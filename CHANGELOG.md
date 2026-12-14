@@ -68,6 +68,8 @@ DeepSeek-V4.1 Metal: support decode-only logprobs with raw-logit ID ranking and 
 
 Qwen4: capture normalized readout streams alongside draft taps with explicit Metal refusal
 
+- Qwen4 CUDA supports Clef-2 BF16 text and JSON decisions on a single DGX Spark with the native joint head (#7944).
+
 Tests: hold the first background Responses turn while replaying a queued turn to eliminate a parallel CI timing flake.
 
 Flash Next HIP: transpose exact index-score reductions with isolated four-head replacement controls.
