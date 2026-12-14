@@ -43,6 +43,7 @@ fn sharedPrefix(gpu: check.Gpu) !void {
 /// The served, paged, pending, learning, lane, TFQ3, SwiGLU and int4 skipped suites of a full run.
 const served = [_]back.Suite{
     back.entry("tfq3", @import("tfq3_tests.zig").run),
+    back.entry("tfq6-rows", @import("contract_tfq6_rows.zig").run),
     back.entry("qwen-served", @import("contract_qwen_served.zig").run),
     back.entry("qwen-pages", @import("contract_qwen_pages.zig").run),
     back.entry("qwen-mt2-paged", @import("contract_qwen_mt2_paged.zig").run),
