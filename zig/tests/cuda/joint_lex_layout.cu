@@ -45,7 +45,7 @@ int main() {
             std::vector<float> got(n*dim, 0.25f);
             auto* table = upload(mode == 1 ? plain : packed);
             auto* out = upload(got);
-            tf_js_lex_sums<<<dim3(dim/256,n),256>>>(reinterpret_cast<uint16_t*>(table), ix, dim, ranges, out, mode!=0);
+            tf_js_lex_sums_v2<<<dim3(dim/256,n),256>>>(reinterpret_cast<uint16_t*>(table), ix, dim, ranges, out, mode!=0);
             check(cudaGetLastError());
             check(cudaMemcpy(got.data(), out, got.size()*sizeof(float), cudaMemcpyDeviceToHost));
             check(cudaFree(table));
