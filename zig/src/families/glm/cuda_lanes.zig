@@ -83,6 +83,7 @@ pub const Lanes = struct {
     const whole_vt: be.Backend.VTable = .{
         .prefill = prefillFn,
         .prefill_many = prefillManyFn,
+        .many_streams = engine.max_together, // its prompt pass holds this many; the core passes more in turns
         .first = firstFn,
         .queue = queueFn,
         .read = readFn,

@@ -40,7 +40,7 @@ test "shared BF16 reads preserve every bit of independent sparse attention with 
         v.* = g.intRangeAtMost(u16, 0x3c00, 0x40ff);
     }
     try c.appendPrompt(&@as([64]u32, @splat(1)), &keys, &vals);
-    const round = try c.begin(255);
+    const round = try kv.beginBits(&c, 255);
     for (0..8) |i| try c.put(round, i, @intCast(i), keys[i..][0..32], vals[i..][0..32]);
     const view = try c.current(round);
     var q: [8 * 16]f32 = undefined;

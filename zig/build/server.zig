@@ -79,13 +79,14 @@ pub fn startModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: st
     });
 }
 
-/// Attach a server's shared JSON module (tests run apart), and Living Weights' families where the build gave none.
+/// Attach the server's shared core, JSON and family modules where the build supplied none.
 pub fn addTo(
     b: *std.Build,
     m: *std.Build.Module,
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
 ) *std.Build.Module {
+    if (!m.import_table.contains("core")) m.addImport("core", b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .optimize = optimize, .link_libc = true }));
     if (!m.import_table.contains("living")) m.addImport("living", b.createModule(.{ .root_source_file = b.path("zig/src/living/living.zig"), .target = target, .optimize = optimize, .link_libc = true }));
     const j = json(b, target, optimize);
     m.addImport("json", j);

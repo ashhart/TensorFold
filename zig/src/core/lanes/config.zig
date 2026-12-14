@@ -7,6 +7,9 @@ const Constants = @import("depth.zig").Constants;
 
 pub const Cost = alloc.Cost;
 
+/// A shared forward's streams when neither the backend nor its host names a count (and the floor when the host does).
+pub const legacy_streams: u32 = 32;
+
 pub const DraftKv = struct {
     bytes: u64,
     dtype: enum { bf16, f16, fp8, fp8_bf16, f32 },
@@ -56,7 +59,7 @@ pub const Model = struct {
     plain_share: bool = false, // width-one streams may share a forward without a wider per-stream window
     hidden_rows: bool = false, // the backend runs several streams' windows in one forward
     batch_rows: u32 = 0, // a shared forward's rows at most (0: 32)
-    max_streams: u32 = 0, // a shared forward's streams at most (0: 32)
+    max_streams: u32 = 0, // a shared forward's streams at most (0: 32, or the host's count by Config.streamsAtOnce)
     shared_costs: []const Cost = &.{}, // shared forwards' ms by total rows (timed at load)
     draft_probabilities: bool = false, // the head gives each drafted node's chance of landing
     granted_depth: bool = false, // with draft_probabilities: every stream drafts its last grant plus a slack
@@ -108,6 +111,7 @@ pub const Config = struct {
     family_streams: bool,
     batch_rows: u32,
     batch_streams: u32,
+    host_streams: bool = false, // the backend named no count: `streamsAtOnce` may widen to the host's admitted streams
     node_probabilities: bool,
     granted_depth: bool = false, // Model.granted_depth
     plain_streams: u32 = 0, // Model.plain_streams
@@ -212,7 +216,8 @@ pub const Config = struct {
             .draft_confidence = m.draft_confidence,
             .family_streams = streams,
             .batch_rows = batch_rows,
-            .batch_streams = if (streams) (if (m.max_streams != 0) m.max_streams else 32) else 1,
+            .batch_streams = if (streams) (if (m.max_streams != 0) m.max_streams else legacy_streams) else 1,
+            .host_streams = streams and m.max_streams == 0,
             .node_probabilities = m.draft_probabilities or m.draft_confidence != null,
             .granted_depth = m.granted_depth and m.draft_probabilities,
             .plain_streams = m.plain_streams,
@@ -265,6 +270,12 @@ pub const Config = struct {
         c.opening_costs.deinit(gpa);
         c.shared_costs.deinit(gpa);
         c.lane_costs.deinit(gpa);
+    }
+
+    /// A shared forward's streams: the backend's count, else the host's admitted streams within its rows (32 at least).
+    pub fn streamsAtOnce(c: *const Config, admitted: u32) u32 {
+        if (!c.host_streams) return c.batch_streams;
+        return @max(c.batch_streams, @min(admitted, c.batch_rows)); // up to 32 streams round as before
     }
 
     /// Shared head drafts require a measured shared-round price table.
