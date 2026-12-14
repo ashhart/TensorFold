@@ -12,10 +12,15 @@ pub const Shape = struct {
     pool: usize, // rows a pooled key sums: 4 on GLM-5.3-Flash
     keys: usize, // index key and gate rows a cache holds: a ring of index_ring, or maxInt for a whole sequence's
     shared: std.StaticBitSet(config.max_layers) = .empty, // caches whose layer keeps no index keys (full GLM-5.3's)
+    kv8: bool = false, // E4M3 latent rows (codes and fp32 scales) instead of bf16
 
     /// `caches` caches: the loaded layers' (full GLM-5.3: all DSA, cache j is layer j's), then the MTP layer's.
     pub fn of(c: anytype, caches: usize) Shape {
-        var s: Shape = .{ .caches = caches, .row = c.latentRow(), .i_dim = c.i_dim, .pool = c.kpool, .keys = @import("cuda_state.zig").index_ring };
+        return ofFormat(c, caches, false);
+    }
+
+    pub fn ofFormat(c: anytype, caches: usize, kv8: bool) Shape {
+        var s: Shape = .{ .caches = caches, .row = c.latentRow(), .i_dim = c.i_dim, .pool = c.kpool, .keys = @import("cuda_state.zig").index_ring, .kv8 = kv8 };
         if (c.dsa) for (0..caches -| 1) |j| if (c.shared.isSet(j)) s.shared.set(j);
         return s;
     }
@@ -34,7 +39,7 @@ pub const Shape = struct {
 
     /// One cache's latent rows on a page, and their pooled keys.
     pub fn latentBytes(s: Shape) usize {
-        return page_rows * s.row * 2;
+        return if (s.kv8) page_rows * (s.row + 4) else page_rows * s.row * 2;
     }
 
     pub fn pkBytes(s: Shape) usize {
@@ -60,5 +65,15 @@ pub const Shape = struct {
     /// TF_GLM_KV_HOST: every keyed cache's pooled keys on a device page of their own.
     pub fn pkPageBytes(s: Shape) u64 {
         return s.pooledBefore(s.caches) * s.pkBytes();
+    }
+
+    /// Place cache `j` onto pages at `p.kv` (E4M3 codes then scales, then pooled keys).
+    pub fn placeCache(s: Shape, x: anytype, p: anytype, table: u64, j: usize) void {
+        x.lc = p.kv + s.cacheAt(j);
+        x.ls = if (s.kv8) x.lc + page_rows * s.row else 0;
+        x.pk = if (!s.pooled(j)) 0 else if (p.pk != 0) p.pk + s.pooledBefore(j) * s.pkBytes() else x.lc + s.latentBytes();
+        x.pks = p.pk_page;
+        x.pt = table;
+        x.ps = p.page_bytes;
     }
 };

@@ -31,6 +31,7 @@ pub const Suites = struct {
     small: @import("metal_inkling2_small.zig").Suite,
     fp8: @import("metal_inkling2_fp8.zig").Suite,
     route32: @import("metal_inkling2_exl3_route32.zig").Suite,
+    small_dspark: @import("metal_inkling2_small_dspark.zig").Suite,
 
     /// The probes' contexts point into the suites, so the set is built where it stays.
     pub fn init(s: *Suites, a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !void {
@@ -62,6 +63,7 @@ pub const Suites = struct {
             .small = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .fp8 = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .route32 = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
+            .small_dspark = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
         };
         errdefer s.deinit();
         try s.attention.collect(only);
@@ -91,6 +93,7 @@ pub const Suites = struct {
         try s.small.collect(only);
         try s.fp8.collect(only);
         try s.route32.collect(only);
+        try s.small_dspark.collect(only);
     }
 
     pub fn deinit(s: *Suites) void {
@@ -121,6 +124,7 @@ pub const Suites = struct {
         s.small.deinit();
         s.fp8.deinit();
         s.route32.deinit();
+        s.small_dspark.deinit();
     }
 
     pub fn slidingZeroUlp(s: *const Suites, seed: u64, only: ?[]const u8) !void {

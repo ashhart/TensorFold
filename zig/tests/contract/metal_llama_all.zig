@@ -322,7 +322,7 @@ pub const Set = struct {
 /// Query heads a key head at most over the registered geometries: the decode attention launches a simdgroup each.
 fn widestGroup() u32 {
     var most: u32 = 0;
-    for (family.geometries) |geo| most = @max(most, geo.heads / geo.kv_heads);
+    for (family.window_geometries) |geo| most = @max(most, geo.heads / geo.kv_heads);
     return most;
 }
 

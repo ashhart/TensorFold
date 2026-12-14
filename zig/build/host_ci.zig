@@ -69,6 +69,7 @@ const linux_compile = [_][]const u8{
 };
 
 const linux_deepseek = [_][]const u8{
+    "test-deepseek-v41-tail",
     "test-dsv41-device-host",
     "test-dsv41-exl3-experts-host",
     "test-dsv41-forward",
@@ -86,6 +87,7 @@ const linux_fast = [_][]const u8{
     "test-checkpoint-config",
     "test-cluster-membership-host",
     "test-cuda-startup-costs-host",
+    "test-diffusion-host",
     "test-glm-prompt-arena-host",
     "test-grammar-error-host",
     "test-info-config",
@@ -188,6 +190,7 @@ const linux_host = [_][]const u8{
     "test-gemma4-owners-host",
     "test-gemma4-prompt-head-host",
     "test-glm-dflash-host",
+    "test-glm-dflash-round-host",
     "test-glm-gather-cases",
     "test-glm-gathers",
     "test-glm-logprobs-host",
@@ -230,6 +233,7 @@ const linux_host = [_][]const u8{
     "test-qwen27-bank-host",
     "test-qwen27-keep-host",
     "test-qwen27-masks-host",
+    "test-qwen27-pair-start-host",
     "test-qwen27-pass-host",
     "test-qwen27-pass-metrics-host",
     "test-qwen27-plans-host",
@@ -325,6 +329,7 @@ const macos_adapters = [_][]const u8{
 const macos_native = [_][]const u8{"test-native"};
 
 const macos_deepseek = [_][]const u8{
+    "test-deepseek-v41-tail",
     "test-dsv41-device-host",
     "test-dsv41-draft",
     "test-dsv41-forward",
@@ -339,6 +344,7 @@ const macos_fast = [_][]const u8{
     "check-qwen27-speed-host",
     "test-qwen27-metal4-host",
     "test-cluster-membership-host",
+    "test-diffusion-host",
     "test-glm-disk-charge-host",
     "test-living-metal-host",
     "test-metal-formats-host",

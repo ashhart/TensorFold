@@ -351,9 +351,7 @@ pub const Spark = struct {
         l.fill = if (done) null else end;
         if (done) l.len = p.len;
         if (x.prompts) |pr| {
-            if (!done and std.mem.indexOfScalar(u32, l.marks, @intCast(end)) != null) x.keepPages(pr, s, l, end) catch |e| {
-                std.log.warn("spark25: prompt pages not kept: {s}", .{@errorName(e)});
-            };
+            if (!done and std.mem.indexOfScalar(u32, l.marks, @intCast(end)) != null) try x.keepPages(pr, s, l, end);
             if (done) pr.report(p.len, s.cached, l.kept);
             return done;
         }

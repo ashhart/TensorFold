@@ -343,3 +343,29 @@ test "prompt_cache reply keep: end-to-end SSD spill round-trip via rows_store an
     try t.expectEqual(@as(u32, @intCast(p1.len + r1.tokens.items.len - 1)), r2.cached);
     try checkCold(p2, 6, false, &.{}, r2.tokens.items);
 }
+
+test "prompt_cache reply keep: same-turn pre-reply anchor survives eviction ahead of idle entry even when history_len is 0" {
+    const rig = try Rig.open(t.allocator, false, false, true);
+    rig.store.rules.chunk = 0;
+    rig.store.most = 2;
+    try rig.host.start();
+    defer rig.close(t.allocator);
+    // Idle conversation fills slot 1 of 2 with its prompt mark at=4.
+    const idle = [_]u32{ 90, 91, 92, 93 };
+    var r_idle = try rig.turn(1, &.{ .prompt = &idle, .history_len = 4, .max_tokens = 0 });
+    defer r_idle.deinit();
+    try t.expectEqual(@as(usize, 1), rig.store.entries.items.len);
+    // Active turn (history_len=0, tail=true) saves pre-reply anchor B (at=5), then keepReply saves reply end C.
+    rig.store.rules.tail = true;
+    const active = [_]u32{ 1, 2, 3, 4, 5, 6 };
+    var r_active = try rig.turn(2, &.{ .prompt = &active, .max_tokens = 4 });
+    defer r_active.deinit();
+    try t.expectEqual(@as(usize, 2), rig.store.entries.items.len);
+    // Idle entry was evicted; both pre-reply anchor B (at=5) and reply end C survive.
+    try t.expect(rig.store.find(&idle, &.{}, &.{}) == null);
+    // Follow-up with chat-template drift past B resumes at B instead of cold-rebuilding from 0.
+    const drifted = [_]u32{ 1, 2, 3, 4, 5, 6, 99, 100 };
+    var r_drift = try rig.turn(3, &.{ .prompt = &drifted, .max_tokens = 3 });
+    defer r_drift.deinit();
+    try t.expectEqual(@as(u32, 5), r_drift.cached);
+}

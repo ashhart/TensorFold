@@ -137,6 +137,15 @@ pub const Host = struct {
         return s.vtable.rows(s.ptr, li, idx, dim, out);
     }
 
+    /// Starts reading a coming window's rows on one Engram layer; a wrong guess costs a read; errors only logged.
+    pub fn prefetchLayer(h: *const Host, a: std.mem.Allocator, source: ?Source, ids: []const u32, lookback: []const u32, layer: u32, rank: u32, world: u32) void {
+        const s = source orelse return;
+        const li = std.mem.indexOfScalar(u32, h.layer_ids, layer) orelse return;
+        const idx = h.shardIndex(a, ids, lookback, layer, rank, world) catch return;
+        defer a.free(idx);
+        s.vtable.issue(s.ptr, li, idx) catch |e| if (!quiet) std.log.scoped(.dsv41).warn("engram: prefetch of layer {d} failed ({t})", .{ layer, e });
+    }
+
     /// Starts reading a coming window's rows on every Engram layer; a wrong guess costs a read; errors only logged.
     pub fn prefetch(h: *const Host, a: std.mem.Allocator, source: ?Source, ids: []const u32, lookback: []const u32, rank: u32, world: u32) void {
         const s = source orelse return;

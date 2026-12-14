@@ -7,6 +7,7 @@ const Features = @import("device.zig").Features;
 const Buffer = @import("memory.zig").Buffer;
 const commands = @import("commands.zig");
 const hazard = @import("hazard.zig");
+const dcache = @import("dispatch_cache.zig");
 
 const check = runtime.check;
 
@@ -26,6 +27,9 @@ pub const Layout = struct { bindings: u32, push_bytes: u32, writes: u32 };
 /// A device-local byte range for one binding.
 pub const Binding = struct { buffer: *const Buffer, offset: u64 = 0, len: u64 };
 
+/// Sets the cache can hold per pipeline before a miss falls back to the leased ring.
+pub const cache_max = dcache.max;
+
 pub const Pipeline = struct {
     dev: *const Device,
     layout: Layout,
@@ -41,6 +45,10 @@ pub const Pipeline = struct {
     next_slot: usize = 0,
     bound: bool = false,
     staged: [max_bindings]c.VkDescriptorBufferInfo = undefined,
+    /// The staged bindings' key and a pool of never-rewritten cached sets; a repeat bind needs no descriptor write.
+    key: dcache.Key = .{ .n = 0, .parts = @splat(.{ .serial = 0, .handle = 0, .offset = 0, .len = 0 }) },
+    cache_pool: c.VkDescriptorPool = null,
+    cache: [cache_max]?dcache.Entry = @splat(null),
     /// The byte range of each binding of the current bind, for the hazard check of the next run.
     ranges: [max_bindings]hazard.Range = undefined,
 
@@ -137,6 +145,8 @@ pub const Pipeline = struct {
             .pSetLayouts = &set_layouts,
         };
         try check(api.vkAllocateDescriptorSets(h, &alloc_info, &p.sets));
+        p.cache_pool = try dcache.createPool(dev, layout.bindings);
+        errdefer api.vkDestroyDescriptorPool(h, p.cache_pool, null);
         return p;
     }
 
@@ -144,6 +154,7 @@ pub const Pipeline = struct {
     pub fn deinit(p: *Pipeline) void {
         const api = &p.dev.api;
         const h = p.dev.handle;
+        api.vkDestroyDescriptorPool(h, p.cache_pool, null);
         api.vkDestroyDescriptorPool(h, p.pool, null);
         api.vkDestroyPipeline(h, p.pipeline, null);
         api.vkDestroyPipelineLayout(h, p.pipeline_layout, null);
@@ -160,8 +171,10 @@ pub const Pipeline = struct {
             infos[i] = try b.buffer.descriptor(b.offset, b.len);
         }
         try disjoint(bindings, p.layout.writes);
+        p.key = .{ .n = @intCast(bindings.len), .parts = @splat(.{ .serial = 0, .handle = 0, .offset = 0, .len = 0 }) };
         for (bindings, 0..) |b, i| {
             p.staged[i] = infos[i];
+            p.key.parts[i] = .{ .serial = b.buffer.serial, .handle = @intFromPtr(b.buffer.handle.?), .offset = b.offset, .len = b.len };
             p.ranges[i] = .{ .buffer = @intFromPtr(b.buffer.handle), .start = b.offset, .end = b.offset + b.len };
         }
         p.bound = true;
@@ -176,7 +189,9 @@ pub const Pipeline = struct {
         return null;
     }
 
-    fn checkoutSet(p: *Pipeline, cmds: *commands.Commands, timeout_ns: ?u64) Error!struct { set: c.VkDescriptorSet, slot: usize } {
+    fn checkoutSet(p: *Pipeline, cmds: *commands.Commands, timeout_ns: ?u64) Error!struct { set: c.VkDescriptorSet, slot: ?usize } {
+        if (dcache.find(p, &p.key)) |set| return .{ .set = set, .slot = null };
+        if (dcache.write(p)) |set| return .{ .set = set, .slot = null };
         const sid = try cmds.streamId();
         var slot = p.findFreeSlot();
         if (slot == null) {
@@ -193,18 +208,7 @@ pub const Pipeline = struct {
             };
         }
         const idx = slot orelse return error.DescriptorSetsBusy;
-        var writes: [max_bindings]c.VkWriteDescriptorSet = undefined;
-        for (0..p.layout.bindings) |i| {
-            writes[i] = .{
-                .sType = c.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = p.sets[idx],
-                .dstBinding = @intCast(i),
-                .descriptorCount = 1,
-                .descriptorType = c.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                .pBufferInfo = &p.staged[i],
-            };
-        }
-        p.dev.api.vkUpdateDescriptorSets(p.dev.handle, p.layout.bindings, &writes, 0, null);
+        dcache.writeSet(p, p.sets[idx]);
         p.leases[idx] = .{ .stream = sid, .epoch = cmds.epoch };
         p.next_slot = (idx + 1) % batch_max;
         return .{ .set = p.sets[idx], .slot = idx };
@@ -263,7 +267,7 @@ pub const Pipeline = struct {
         const split = try p.hazardSplit(&reads, &writes);
         const leased = try p.checkoutSet(cmds, timeout_ns);
         const cmd = cmds.begin() catch |e| {
-            p.leases[leased.slot] = .{};
+            if (leased.slot) |l| p.leases[l] = .{};
             return e;
         };
         if (cmds.hazards.conflicts(split.reads, split.writes)) {
@@ -343,7 +347,7 @@ pub fn localSize(code: []align(4) const u8) Error![3]u32 {
 
 const required_subgroup_width: u32 = 32;
 
-fn requiredSubgroupSize(features: Features, props: c.VkPhysicalDeviceVulkan13Properties, local: [3]u32) ?u32 {
+pub fn requiredSubgroupSize(features: Features, props: c.VkPhysicalDeviceVulkan13Properties, local: [3]u32) ?u32 {
     if (!features.subgroup_size_control or !features.compute_full_subgroups) return null;
     if (props.requiredSubgroupSizeStages & c.VK_SHADER_STAGE_COMPUTE_BIT == 0) return null;
     if (props.minSubgroupSize > required_subgroup_width or props.maxSubgroupSize < required_subgroup_width) return null;

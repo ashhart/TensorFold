@@ -73,6 +73,68 @@ test "Qwen4 native host: advertised capabilities, real shared host startup and f
     try t.expect(P.live == null);
 }
 
+const PV = struct {
+    const Self = @This();
+    pub const Engine = P.Engine;
+    pub const Drawer = P.Drawer;
+    pub const Vision = struct {
+        pub fn hook(_: *Vision) fixture.A.VisionHook {
+            unreachable;
+        }
+        pub fn offer(_: *Vision) Api.Vision {
+            unreachable;
+        }
+        pub fn deinitDrained(_: *Vision) void {}
+    };
+    a: std.mem.Allocator,
+    storage: support.B = .{},
+    var live: ?*Self = null;
+    pub fn open(mem: std.mem.Allocator, _: std.Io, _: Api.Open) !*Self {
+        const p = try mem.create(Self);
+        p.* = .{ .a = mem };
+        live = p;
+        return p;
+    }
+    pub fn room(_: *Self, _: std.mem.Allocator, _: std.Io) !u64 {
+        return 256 << 20;
+    }
+    pub fn loader(_: *Self) support.Loader {
+        return .{};
+    }
+    pub fn drawer(_: *Self, _: std.mem.Allocator, _: usize, rows: usize, _: usize) !Drawer {
+        return .{ .rows = rows };
+    }
+    pub fn visionBytes(_: *Self, _: std.mem.Allocator, _: std.Io, _: []const u8, _: usize, _: usize, _: Api.VisionOpen, _: *@import("config.zig").Problem) !u64 {
+        return 0;
+    }
+    pub fn openVision(_: *Self, _: std.mem.Allocator, _: std.Io, _: []const u8, _: usize, _: usize, _: Api.VisionOpen, _: *@import("config.zig").Problem) !*Vision {
+        return error.PlantedVision;
+    }
+    pub fn healthy(_: *const Self) bool {
+        return true;
+    }
+    pub fn close(p: *Self) !void {
+        try p.storage.drain();
+        try t.expectEqual(@as(usize, 0), p.storage.held);
+        const mem = p.a;
+        mem.destroy(p);
+        live = null;
+    }
+};
+
+test "Qwen4 native host: a failed vision open leaves initialized cleanup state" {
+    var f = try fixture.Fixture.open();
+    defer f.close();
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const path = try std.fmt.allocPrint(arena.allocator(), ".zig-cache/tmp/{s}", .{f.tmp.sub_path});
+    const H = @import("native_host.zig").Host(PV, Api, L);
+    var problem: @import("config.zig").Problem = .{};
+    const o: Api.Open = .{ .dir = path, .model_type = "qwen4", .context = 32, .lanes = 2, .lanes_fixed = true, .prompt_cache_gib = 0, .vision = .{ .image_tokens = 32, .max_images = 1 } };
+    try t.expectError(error.PlantedVision, H.open(a, std.testing.io, o, &problem));
+    try t.expect(PV.live == null);
+}
+
 test "Qwen4 native host: explicit embedding placement uses the platform pinned-memory admission bound" {
     var f = try fixture.Fixture.open();
     defer f.close();
@@ -169,49 +231,59 @@ test "Qwen4 native host: public requests share the core and kept prompt state th
     try t.expectEqual(@as(u32, 0), plain.cached);
     try t.expectEqualSlices(u32, first.tokens[0..first.count], plain.tokens[0..plain.count]);
 }
-test "Qwen4 native host: a pack's MTP head drafts by default; --mtp-drafts 0 or a pack without one keeps copied drafts" {
+const MtpCase = struct { mtp: bool, depth: ?u32, drafting: bool };
+pub fn unpricedMtpStartup() !void {
+    try mtpCase(.{ .mtp = true, .depth = 2, .drafting = true });
+}
+fn mtpCase(case: MtpCase) !void {
     const H = @import("native_host.zig").Host(P, Api, L);
-    for ([_]struct { mtp: bool, depth: ?u32, drafting: bool }{
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const text = try @import("mtp_fixture.zig").native(arena.allocator(), "\"mtp_num_hidden_layers\": 1");
+    var p: @import("config.zig").Problem = .{};
+    var c = try @import("config.zig").parse(a, text, &p);
+    defer c.deinit();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = text });
+    try @import("reader_fixture.zig").writeRouted(tmp.dir, t.io, arena.allocator(), &c, case.mtp);
+    const path = try std.fmt.allocPrint(arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const options: Api.Open = .{ .dir = path, .model_type = "qwen4_moe", .context = 48, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0, .mtp_drafts = case.depth };
+    if (case.mtp and case.depth != null and case.depth.? > 0) {
+        try t.expectError(error.UnpricedSharedDrafts, H.open(a, t.io, options, &p));
+        try t.expect(P.live == null);
+        return;
+    }
+    const opened = try H.open(a, t.io, options, &p);
+    defer opened.close(opened.ctx);
+    const info = opened.engine.info();
+    try t.expectEqual(case.drafting, info.draft_sources.mtp);
+    try t.expect(info.draft_sources.copies);
+    if (case.drafting) {
+        const h: *H = @ptrCast(@alignCast(opened.ctx));
+        try t.expectEqual(@import("native_host.zig").mtpLoneOnly(case.depth, support.G.kind), h.mtp.?.lone_only);
+    }
+}
+test "Qwen4 native host: a pack's MTP head drafts by default; --mtp-drafts 0 or a pack without one keeps copied drafts" {
+    for ([_]MtpCase{
         .{ .mtp = true, .depth = null, .drafting = true },
-        .{ .mtp = true, .depth = 2, .drafting = true },
         .{ .mtp = true, .depth = 0, .drafting = false },
         .{ .mtp = false, .depth = null, .drafting = false },
-    }) |case| {
-        var arena: std.heap.ArenaAllocator = .init(a);
-        defer arena.deinit();
-        var tmp = t.tmpDir(.{});
-        defer tmp.cleanup();
-        const text = try @import("mtp_fixture.zig").native(arena.allocator(), "\"mtp_num_hidden_layers\": 1");
-        var p: @import("config.zig").Problem = .{};
-        var c = try @import("config.zig").parse(a, text, &p);
-        defer c.deinit();
-        try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = text });
-        try @import("reader_fixture.zig").writeRouted(tmp.dir, t.io, arena.allocator(), &c, case.mtp);
-        const path = try std.fmt.allocPrint(arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
-        const opened = try H.open(a, t.io, .{ .dir = path, .model_type = "qwen4_moe", .context = 48, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0, .mtp_drafts = case.depth }, &p);
-        defer opened.close(opened.ctx);
-        const info = opened.engine.info();
-        try t.expectEqual(case.drafting, info.draft_sources.mtp);
-        try t.expect(info.draft_sources.copies);
-        if (case.drafting) {
-            const h: *H = @ptrCast(@alignCast(opened.ctx));
-            try t.expectEqual(@import("native_host.zig").mtpLoneOnly(case.depth, support.G.kind), h.mtp.?.lone_only);
-        }
-    }
+    }) |case| try mtpCase(case);
     var refused: Api.Open = .{ .dir = "unused", .model_type = "qwen4_moe", .mtp_drafts = 16 };
     try t.expectEqualStrings("Qwen4: --mtp-drafts must be 0 (off) through 15", @import("native_host.zig").refusal(refused).?);
     refused.mtp_drafts = 15;
     try t.expect(@import("native_host.zig").refusal(refused) == null);
 }
 
-test "Qwen4 native host: Metal MTP drafts lone rounds at every depth until a shared-round table lands" {
+test "Qwen4 native host: MTP defaults to lone rounds and allows shared rounds when an explicit depth is given" {
     const mtpLoneOnly = @import("native_host.zig").mtpLoneOnly;
     try t.expect(mtpLoneOnly(null, .cuda));
     try t.expect(mtpLoneOnly(null, .metal));
     try t.expect(!mtpLoneOnly(2, .cuda));
-    try t.expect(mtpLoneOnly(2, .metal));
-    try t.expect(mtpLoneOnly(15, .metal));
-    try t.expect(mtpLoneOnly(0, .metal));
+    try t.expect(!mtpLoneOnly(2, .metal));
+    try t.expect(!mtpLoneOnly(15, .metal));
+    try t.expect(!mtpLoneOnly(0, .metal));
 }
 
 fn cachedMtpReply(cut: u32, request_drafts: bool, head_present: bool) !void {
@@ -244,7 +316,8 @@ fn cachedMtpReply(cut: u32, request_drafts: bool, head_present: bool) !void {
         try resumed.wait();
         try t.expectEqual(cut, resumed.cached);
         try t.expectEqualSlices(u32, fresh.tokens[0..fresh.count], resumed.tokens[0..resumed.count]);
-        if (head_present or !request_drafts) try t.expectEqual(@as(u64, 0), resumed.drafted);
+        if (!request_drafts) try t.expectEqual(@as(u64, 0), resumed.drafted);
+        if (head_present and request_drafts) try t.expect(resumed.drafted > 0);
     }
     var plain: Box = .{};
     var plain_request = request;

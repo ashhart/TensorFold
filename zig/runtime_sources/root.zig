@@ -25,7 +25,11 @@ fn generateInternal(a: std.mem.Allocator, units: bool, generation: u32, os_major
     for (try @import("../src/families/qwen4/metal_source_inventory.zig").generate(a)) |e| {
         if (std.mem.endsWith(u8, e.name, "-production") or std.mem.endsWith(u8, e.name, "-0") or std.mem.startsWith(u8, e.name, "draw-") or
             std.mem.eql(u8, e.name, "bf16-proj") or std.mem.eql(u8, e.name, "gdn-fast") or std.mem.eql(u8, e.name, "moe-exl3"))
+        {
             try s.raw("qwen4", e.name, e.text);
+        } else if (std.mem.startsWith(u8, e.name, "dflash2-q")) {
+            try s.add("qwen4", e.name, e.text, .{ .language = mtl.mlx().language, .math_functions = .precise });
+        }
     }
     try @import("completion.zig").add(&s, device);
     return s;

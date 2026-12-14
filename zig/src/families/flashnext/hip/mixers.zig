@@ -5,6 +5,9 @@ const model = @import("model.zig");
 const cache = @import("cache.zig");
 const forward = @import("forward.zig");
 const gdn = @import("gdn_replay.zig");
+const anchor = @import("anchor.zig");
+const gdn_batch = @import("gdn_batch.zig");
+const qsa_batch = @import("qsa_batch.zig");
 
 const Ops = hip.ops.Ops;
 const Tensor = hip.ops.Tensor;
@@ -28,6 +31,7 @@ pub fn linear(
     window: bool,
 ) !Tensor {
     const d = m.dims;
+    if (try gdn_batch.tryLinear(o, m, l, segs, index, x, rows, window)) |res| return res;
     const ch = d.convWidth();
     const kw = d.key_heads * d.key_dim;
     const vw = d.value_heads * d.value_dim;
@@ -42,7 +46,7 @@ pub fn linear(
         outs[3] = try o.project(x, l.b, rows, false);
     }
     const qkv, const z, const a, const b = outs;
-    // a window on the plan path: every row of it through the stream's plan, no state snapshot a row
+    if (window) if (m.anchor) |st| return anchor.linear(o, m, l, segs, index, qkv, z, a, b, rows, st, false);
     if (window) if (m.gdn) |s| return gdn.linear(o, m, l, segs, index, qkv, z, a, b, rows, s);
     const q = try o.arena.of(f32, rows * kw);
     const k = try o.arena.of(f32, rows * kw);
@@ -288,11 +292,11 @@ fn recur(
 }
 
 /// Rows of a prompt's attention a slice: the indexer's scores and the attention's parts stay bounded.
-const slice_rows = 64;
+pub const slice_rows = 64;
 const parts = 16;
 
 /// The rows' ends and complete blocks on the device, and the blocks a window's scores walk (see forward.Staged).
-pub const Rows = struct { ends: u64, complete: u64, bound: usize };
+pub const Rows = struct { ends: u64, complete: u64, bound: usize, sparse_slots: u64 = 0 };
 
 /// `sparse`'s cache writes alone (the MTP head's prompt rows): keys, values, index keys, pooled blocks; no attention.
 pub fn sparseKeys(
@@ -368,6 +372,7 @@ pub fn sparse(
         for (&outs, [_]model.Projection{ s.q, s.k, s.v, s.index }) |*t, p| t.* = try o.project(x, p, rows, false);
     }
     const qg, const keys, const values, const idx = outs;
+    if (try qsa_batch.trySparse(o, m, d, s, segs, layer, qg, keys, values, idx, rows, dev_pos, staged)) |res| return res;
     const q32 = try o.arena.of(f32, rows * d.heads * hd);
     try o.qkRope(
         qg,
@@ -529,7 +534,7 @@ fn attend(
         if (sparse_rows) {
             const nb: usize = if (graphed) staged.?.bound else @intCast(complete[n - 1]);
             const scores = try o.arena.of(f32, n * nb);
-            try o.l.fn_idx_scores(
+            try o.l.fn_idx_scores_bf16(
                 @ptrFromInt(iq + r0 * d.index_heads * di * 4),
                 @ptrFromInt(kv.pooled),
                 @ptrFromInt(dev_complete),

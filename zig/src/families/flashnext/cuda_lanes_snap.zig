@@ -11,12 +11,18 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// Marks inside a chunk kept without cutting the pass, read once.
         pub fn keepInPass() bool {
-            // the startup check refused every malformed value already, so a plain default stands here
-            return @import("sys").environment.read(bool, "TF_FLASHNEXT_KEEP_INPASS", true) catch true;
+            return keepInPassSet() orelse true;
+        }
+
+        /// TF_FLASHNEXT_KEEP_INPASS as set (null: unset); the startup check refused every malformed value already.
+        pub fn keepInPassSet() ?bool {
+            return @import("sys").environment.read(?bool, "TF_FLASHNEXT_KEEP_INPASS", null) catch null;
         }
 
         pub fn Snaps(comptime Cuda: type) type {
             return struct {
+                const share = @import("cuda_lanes_share.zig").NS(S).Share(Cuda);
+
                 /// The n-gram history (the last two tokens) at position `to` of a pass from `from` that began at `old`.
                 pub fn historyAt(old: [2]i64, ids: []const u32, from: usize, to: usize) [2]i64 {
                     if (to - from >= 2) return .{ ids[to - 2], ids[to - 1] };
@@ -29,8 +35,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     var n: usize = 0;
                     const forms = self.engine.batch_k.forms; // TF_FLASHNEXT_KEEP_INPASS and _GDN_FUSED as the load read them
                     // --loop-adapter and --drafter: in-pass marks hold model slots only; passes cut at marks instead
-                    const inpass = forms.in_pass and self.ranks == null and l.seq.media == null and forms.gdn_fused and self.engine.loop == null and self.dflash == null;
-                    for (s.reuse.marks) |m| if (m > at and m < stop0) {
+                    const shared = self.kv.share; // TF_KV_SHARE: states keep in pool pages, never a pass's buffer
+                    const inpass = forms.in_pass and self.ranks == null and l.seq.media == null and forms.gdn_fused and self.engine.loop == null and self.dflash == null and !shared;
+                    for (if (shared) l.shared.marks else s.reuse.marks) |m| if (m > at and m < stop0) {
                         if (inpass and n < parts.max_marks) {
                             if (snap.prepare(self.gpa, self.engine.driver, m, historyAt(l.seq.history, ids, at, m), self.head != null and l.draft != null, l.seq.heads)) |p| {
                                 l.prepared[n] = p;
@@ -42,6 +49,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         return .{ .stop = m, .kept = n };
                     };
                     return .{ .stop = stop0, .kept = n };
+                }
+
+                /// The pass stands at `stop`: TF_KV_SHARE's store keeps it at a mark; else the cache's hook does.
+                pub fn reached(self: *Cuda, s: *lanes.Stream, l: anytype, stop: usize, last: bool) !void {
+                    if (self.kv.share) return share.reached(self, s, l, stop, last);
+                    if (!last and std.mem.indexOfScalar(u32, s.reuse.marks, @intCast(stop)) != null) if (s.reuse.hook) |k| k.at(k.ptr, s, @intCast(stop));
                 }
 
                 /// After the pass: each kept state finished, then offered to the cache.
@@ -66,6 +79,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
                 pub fn bytes(ptr: *anyopaque, at: u32) u64 {
                     const self = of(ptr);
+                    if (self.kv.share) return share.bytes(self);
                     const base = snap.bytesOf(at, self.head != null, self.engine.heads, @import("cuda_loop_state.zig").slotsOf(self.engine.loop));
                     return base + if (self.dflash != null) dflash2.ringBytes() else 0;
                 }
@@ -73,6 +87,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 /// The owner stream's state, its prompt pass standing at `at`.
                 pub fn save(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!*anyopaque {
                     const self = of(ptr);
+                    if (self.kv.share) return try share.save(self, owner orelse return error.NoStream, at);
                     const s: *lanes.Stream = @ptrCast(@alignCast(owner orelse return error.NoStream));
                     const l = try self.lane(s);
                     // a state its chunk kept on the way (TF_FLASHNEXT_KEEP_INPASS): the cache takes it as it is
@@ -105,7 +120,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
 
                 /// The kept state the stream's reuse names, restored when it fits: the prompt pass starts there.
-                pub fn resumeKept(self: *Cuda, s: *lanes.Stream, l: anytype, len: usize) !void {
+                pub fn resumeKept(self: *Cuda, s: *lanes.Stream, l: anytype, len: usize, shared: *const @import("cuda_lanes_share.zig").NS(S).Begun) !void {
+                    // TF_KV_SHARE: the store's state, not reuse's
+                    if (self.kv.share) return share.resumeAt(self, s, l, shared);
                     const saved = s.reuse.saved orelse return;
                     const kept: *snap.Snap = @ptrCast(@alignCast(saved));
                     const mtp_d = if (self.head != null) (if (l.draft) |*d| d else null) else null;
@@ -128,6 +145,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
                 pub fn restore(ptr: *anyopaque, owner: ?*anyopaque, saved: *anyopaque) anyerror!void {
                     const self = of(ptr);
+                    if (self.kv.share) { // TF_KV_SHARE: put in once the lane holds the adopted pages (share.resumeAt)
+                        const o: *@import("cuda_lanes_share.zig").NS(S).Owner = @ptrCast(@alignCast(owner orelse return error.NoStream));
+                        o.pending = @ptrCast(@alignCast(saved));
+                        return;
+                    }
                     const s: *lanes.Stream = @ptrCast(@alignCast(owner orelse return error.NoStream));
                     const l = try self.lane(s);
                     const kept: *snap.Snap = @ptrCast(@alignCast(saved));
@@ -144,6 +166,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 pub fn drop(ptr: *anyopaque, saved: *anyopaque) void {
                     const self = of(ptr);
                     if (self.ranks) |r| return r.dropSaved(@ptrCast(@alignCast(saved)));
+                    if (self.kv.share) return share.drop(self, @ptrCast(@alignCast(saved)));
                     snap.drop(self.gpa, self.stream, @ptrCast(@alignCast(saved)));
                 }
             };

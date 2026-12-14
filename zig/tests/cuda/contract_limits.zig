@@ -33,6 +33,7 @@ const h3_image_prompt = struct {
 
 /// The named embedded image; only contract_controls may select the planted controls.
 pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
+    if (std.mem.eql(u8, name, "flashnext_gdn_vsplit")) return kk.flashnext_gdn_vsplit;
     if (@import("contract_deepseek_images.zig").image(name)) |bytes| return bytes;
     inline for (.{ "l2pf", "l2pace" }) |n|
         if (std.mem.eql(u8, name, n)) return @field(kk, n);
@@ -51,7 +52,7 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "h3_image_prompt")) return &h3_image_prompt.bytes;
     inline for (.{ "exlr8", "exlr8_dense" }) |n|
         if (std.mem.eql(u8, name, n)) return @field(kk, n);
-    inline for (.{ "qwen4_projection", "qwen4_hc", "qwen4_gdn", "qwen4_ple", "gemma4_ple" }) |n|
+    inline for (.{ "qwen4_projection", "qwen4_hc", "qwen4_gdn", "qwen4_ple", "qwen4_paged_attn", "gemma4_ple" }) |n|
         if (std.mem.eql(u8, name, n)) return @field(kk, n);
     inline for (.{ "tree_round", "act_rows", "gdn_prep", "gdn_prefill", "qk_rows", "norms", "moe", "experts", "qwen36_mtp", "nemotron_attention", "nemotron_route", "nemotron_latent", "qmm_group", "qmm_prefill", "qmm_volta", "lane_gemv", "prompt16", "qmmf", "ck_experts", "nvfp4_experts", "nvfp4_experts_tile", "nvfp4_experts32", "rank_sum", "prefill_attention", "prefill_attention_volta", "vit", "embed_rows", "nvfp4_round", "sparse_rows", "sparse_pool", "route_rows", "flashnext_gdn", "flashnext_batch", "flashnext_hc", "flashnext_attn", "flashnext_mtp", "qwen_vision", "exl3_linear", "exl3_experts", "exl3_candidate", "experts3", "experts3_prefill", "drama3", "drama3_fp8", "drama3_codec", "glm_mm", "glm_dflash", "glm_glue", "glm_ops", "glm_index", "nemotron_mamba", "sample", "qwen35", "qwen35_bf16_rows", "qwen35_keep", "qwen35_kv8", "w4a8_prefill", "qwen35_draft", "ck_lane", "gdn_train", "train_q4", "train_attn", "flashnext_train", "train", "attn_train", "qwen27_train", "tree_attention", "block_attention", "topk_rows", "sparse_index", "window_attention", "window_pages", "moe_glue", "dense_rows", "qmm", "flashnext_fact", "flashnext_hcf", "flashnext_fexp", "experts_rows", "nemotron_ops", "minimax_m3", "minimax_m3_attn", "experts_bf16", "experts_mxfp4", "nemo_audio", "moss_image", "glm_vision", "idol", "idol_decoder", "lfm3", "lfm2_moe", "lfm2", "dots_mocr", "muse_glue", "muse_attention", "muse_linear", "muse_experts2", "muse_dflash", "muse_dflash2", "ricursive", "ricursive_prep" }) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);
     inline for (.{ "inkling2_attn", "inkling2_pattn", "inkling2_ops", "inkling2_rows", "inkling2_experts", "inkling2_modelopt", "inkling2_loop_math", "inkling2_vision", "inkling2_dspark", "inkling2_dflash2" }) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);
@@ -70,8 +71,10 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "tfq3_moe")) return kk.tfq3_moe;
     if (std.mem.eql(u8, name, "tfq4")) return kk.tfq4;
     if (std.mem.eql(u8, name, "tfq5")) return kk.tfq5;
+    if (std.mem.eql(u8, name, "ergo")) return kk.ergo;
     inline for (.{ "hy4_route", "hy4_rows", "hy4_dfly2_glue" }) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);
     if (std.mem.eql(u8, name, "fn_int4")) return kk.fn_int4;
+    inline for (.{ "fitq_load", "fitq_rot", "fitq_dec", "fitq_pre", "fitq_fuse", "fitq_moe", "fitq_mix" }) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);
     if (std.mem.eql(u8, name, "hy4_engram_fp8")) return kk.hy4_engram_fp8;
     inline for (.{ "hy4_mla_paged", "hy4_mla_attn_paged", "hy4_mla_c2" }) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);
     if (std.mem.eql(u8, name, "hy4_index_paged")) return kk.hy4_index_paged;
@@ -115,12 +118,13 @@ pub fn live(gpu: check.Gpu, only: []const []const u8, sh: shard.Shard, coverage:
         std.debug.print("{s} limits live sm_{d} {s}: the driver says {d}, the table {d}\n", .{ if (got == d[2]) "PASS" else "FAIL", sm, d[0], got, d[2] });
     };
     var said: ?limits.Nvcc = null;
+    const base_len = if (sm == 70) contract.volta_cuda_records.sm70.len else registry.all_cuda.len;
     const list: []const registry.CudaRecord = if (sm == 70)
         &(contract.volta_cuda_records.sm70 ++ registry.cuda_controls)
     else
         &(registry.all_cuda ++ registry.cuda_controls);
-    for (list) |r| {
-        const control = std.mem.startsWith(u8, r.launch.name, "control");
+    for (list, 0..) |r, idx| {
+        const control = idx >= base_len;
         if (!full and !after.wanted(r.launch.name, only)) continue;
         coverage.of += 1;
         if (!sh.owns(coverage.of - 1)) continue;
@@ -241,8 +245,8 @@ pub fn fatbins(gpu: check.Gpu, dir: []const u8) !void {
         for (limits.sms) |t| release = release or img.sm == t.sm;
     }
     if (!release and !thor and !volta) return error.NoKnownSmInFatbins;
-    if (release or thor) for (registry.all_cuda ++ registry.cuda_controls) |r| {
-        const control = std.mem.startsWith(u8, r.launch.name, "control");
+    if (release or thor) for (registry.all_cuda ++ registry.cuda_controls, 0..) |r, idx| {
+        const control = idx >= registry.all_cuda.len;
         const any_target = for (limits.sms, 0..) |target, index| {
             if (registry.targetDecision(r, target, r.usage[index]) == .applicable) break true;
         } else false;
@@ -253,7 +257,10 @@ pub fn fatbins(gpu: check.Gpu, dir: []const u8) !void {
         }
         const path = try std.fmt.allocPrint(a, "{s}/{s}.fatbin", .{ dir, r.launch.image });
         defer a.free(path);
-        const bytes = try std.Io.Dir.cwd().readFileAlloc(gpu.io, path, a, .limited(1 << 28));
+        const bytes = std.Io.Dir.cwd().readFileAlloc(gpu.io, path, a, .limited(1 << 28)) catch |err| {
+            std.debug.print("FAIL limits {s}: missing fatbin {s} (build fatbins and kernel-contract-fatbins)\n", .{ r.launch.name, path });
+            return err;
+        };
         defer a.free(bytes);
         const imgs = try contract.cubin.images(a, bytes);
         defer contract.cubin.freeImages(a, imgs);
@@ -386,6 +393,8 @@ pub fn fatbins(gpu: check.Gpu, dir: []const u8) !void {
         check.pass("kernel-contract-limits: every registered launch fits sm_110 from compiled cubins, every control red", .{});
     } else if (volta) {
         check.pass("kernel-contract-limits: every registered launch fits sm_70 and the compiled release cubins, every control red", .{});
+    } else if (thor) {
+        check.pass("kernel-contract-limits: every registered launch fits sm_80, sm_86, sm_89, sm_110, sm_120 and sm_121, every control red", .{});
     } else {
         check.pass("kernel-contract-limits: every registered launch fits sm_80, sm_86, sm_89, sm_120 and sm_121, every control red", .{});
     }

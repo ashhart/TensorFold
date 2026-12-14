@@ -145,8 +145,10 @@ pub const Plan = struct {
         return p.dev.base() + 4 * (Layout.start(p.layers) + slot * Layout.desc(p.layers));
     }
 
+    pub const Kept = struct { k: u64, v: u64, gate: u64, beta: u64 };
+
     /// Linear layer `layer`'s section-major k, v, gate and beta over the window's row `at`.
-    pub fn keptOf(p: *const Plan, layer: usize, at: usize) struct { k: u64, v: u64, gate: u64, beta: u64 } {
+    pub fn keptOf(p: *const Plan, layer: usize, at: usize) Kept {
         const kw = p.key_heads * p.key_dim;
         const vw = p.value_heads * p.value_dim;
         const rows = p.rows;
@@ -155,6 +157,17 @@ pub const Plan = struct {
         const v = base + 4 * rows * kw + 4 * at * vw;
         const gate = base + 4 * rows * (kw + vw) + 4 * at * p.value_heads;
         return .{ .k = k, .v = v, .gate = gate, .beta = gate + 4 * rows * p.value_heads };
+    }
+
+    /// Linear layer slot `slot`'s fixed-room section-major k, v, gate and beta (graph-invariant offsets for tree keep).
+    pub fn keptTreeOf(p: *const Plan, slot: usize) Kept {
+        const kw = p.key_heads * p.key_dim;
+        const vw = p.value_heads * p.value_dim;
+        const base = p.kept.base() + slot * p.kept_stride;
+        const k = base;
+        const v = base + 4 * p.room * kw;
+        const gate = v + 4 * p.room * vw;
+        return .{ .k = k, .v = v, .gate = gate, .beta = gate + 4 * p.room * p.value_heads };
     }
 
     /// The conv samples of layer `layer` (the window's `channels` a row).
@@ -235,7 +248,102 @@ pub const Plan = struct {
     }
 };
 
-/// Every cache slot's window plan: a slot's keep reads its own rows, which the next round over it has not yet written.
+/// Whether every segment in a decode round is a single token (eligible for batched 1-launch conv + GDN).
+pub fn allSingle(segs: []const forward.Seg) bool {
+    if (segs.len == 0 or segs.len > forward.max_segs) return false;
+    for (segs) |g| if (g.tokens.len != 1) return false;
+    return true;
+}
+
+/// Multi-stream single-token decode round plan: batches up to `forward.max_segs` streams into 1 launch/layer.
+pub const RoundPlan = struct {
+    layers: usize,
+    host: hip.HostBuffer,
+    dev: hip.DeviceBuffer,
+    ready: usize = 0,
+
+    const cap = forward.max_segs;
+
+    fn ptrOff() usize {
+        return std.mem.alignForward(usize, 2 * cap, 2);
+    }
+
+    fn descStart() usize {
+        return std.mem.alignForward(usize, ptrOff() + 2 * cap, 2);
+    }
+
+    fn totalWords(layers: usize) usize {
+        return descStart() + cap * Layout.desc(layers);
+    }
+
+    pub fn bytes(layers: usize) usize {
+        return 4 * totalWords(layers);
+    }
+
+    pub fn init(d: *const hip.Runtime, layers: usize) !RoundPlan {
+        const size = bytes(layers);
+        var host = try hip.HostBuffer.alloc(d, size);
+        errdefer host.free();
+        var dev = try hip.DeviceBuffer.alloc(d, size);
+        errdefer dev.free();
+        @memset(host.bytes, 0);
+        return .{ .layers = layers, .host = host, .dev = dev };
+    }
+
+    pub fn deinit(rp: *RoundPlan) void {
+        rp.dev.free();
+        rp.host.free();
+    }
+
+    fn descAt(rp: *const RoundPlan, slot: usize) u64 {
+        return rp.dev.base() + 4 * (descStart() + slot * Layout.desc(rp.layers));
+    }
+
+    fn descriptor(rp: *RoundPlan, slot: usize) []u64 {
+        const at = descStart() + slot * Layout.desc(rp.layers);
+        return rp.host.slice(u64)[at / 2 ..][0 .. Layout.desc(rp.layers) / 2];
+    }
+
+    /// Populate all `segs` (each 1 token) into the multi-slot plan on the host.
+    pub fn fill(rp: *RoundPlan, segs: []const forward.Seg) !void {
+        if (!allSingle(segs)) return error.TooManyRows;
+        const w = rp.host.slice(u32);
+        const ptr = rp.host.slice(u64);
+        const p_off = ptrOff() / 2;
+        for (segs, 0..) |g, si| {
+            const desc = rp.descriptor(si);
+            desc[0] = 0;
+            desc[1] = 0;
+            for (0..rp.layers) |i| {
+                desc[2 + 2 * i ..][0..2].* = if (g.c.linear[i]) .{ g.c.linearAt(i).conv, g.c.linearAt(i).state } else .{ 0, 0 };
+            }
+            w[si] = @intCast(si);
+            w[cap + si] = 1;
+            ptr[p_off + si] = rp.descAt(si);
+        }
+        rp.ready = segs.len;
+    }
+
+    pub fn send(rp: *const RoundPlan, s: hip.abi.Stream) !void {
+        if (rp.ready == 0) return;
+        try hip.raw.upload(rp.dev, 0, rp.host.bytes, s);
+    }
+
+    pub fn ref(rp: *const RoundPlan, n_slots: usize) pops.Plan {
+        const at = rp.dev.base();
+        return .{
+            .args = .{
+                .first = at,
+                .count = at + 4 * cap,
+                .desc = at + 4 * ptrOff(),
+                .snaps = 0,
+            },
+            .rows = n_slots,
+            .slots = n_slots,
+        };
+    }
+};
+
 pub const Slots = struct {
     gpa: std.mem.Allocator,
     plans: []Plan,

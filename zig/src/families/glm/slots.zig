@@ -154,7 +154,7 @@ pub const Slots = struct {
 
     /// Commit the open command buffer and wait for it (and for work committed ahead of it).
     pub fn flush(sl: *Slots) !void {
-        return sl.flushBy(false);
+        return sl.flushBy(false, null);
     }
 
     /// The open buffer committed without a wait, ahead of a drafter that reads what it wrote; the next one reaps it.
@@ -163,7 +163,7 @@ pub const Slots = struct {
     }
 
     /// flush; `spin`: the host spins on the buffer's status (Engine.finishBy).
-    fn flushBy(sl: *Slots, spin: bool) !void {
+    fn flushBy(sl: *Slots, spin: bool, boundary: ?mtl.resident.trace.Kind) !void {
         const o = sl.open orelse return sl.land();
         sl.open = null;
         defer o.pool.pop();
@@ -173,7 +173,7 @@ pub const Slots = struct {
             try sl.land();
             try sl.e.checkPair();
         }
-        const done = sl.e.finishBy(o.pass.cb, o.pass.enc, spin);
+        const done = sl.e.finishBoundary(o.pass.cb, o.pass.enc, spin, boundary);
         try sl.land();
         return done;
     }
@@ -311,7 +311,7 @@ pub const Slots = struct {
         var segs: [st.max_rows]fwd.Seg = undefined;
         if (wins.len == 0 or wins.len > segs.len) return error.WindowOutOfStep;
         const masks = try slot_masks.stage(sl, wins);
-        const t_in = platform.c.mach_absolute_time();
+        const t_in = platform.machAbsoluteTime();
         sl.settleAll();
         try sl.launch(); // the GPU runs the keeps and drafts while the window encodes
         const ids = Engine.u32s(e.sc.ids, st.max_rows);
@@ -340,10 +340,10 @@ pub const Slots = struct {
         fwd.head(&x, pass, e.sc.hidden, e.sc.logits, e.sc.picks, total);
         if (sl.follow) |f| f.encode(f.ctx, sl, sl.open.?.pass.cb, pass.enc, wins);
         sl.ahead = .{ 0, 0 };
-        const waited = sl.flushBy(true);
+        const waited = sl.flushBy(true, null);
         if (sl.follow) |f| f.land(f.ctx, sl, if (waited) |_| true else |_| false);
         try waited;
-        const ret = platform.c.mach_absolute_time();
+        const ret = platform.machAbsoluteTime();
         if (sl.log) {
             const first = if (sl.ahead[1] > 0) sl.ahead[0] else e.gpu[0];
             // start: commit to GPU start; seen: GPU end to the host seeing it (GPU times are host-clock seconds)
@@ -485,6 +485,7 @@ pub const Slots = struct {
     pub fn draftAll(sl: *Slots, reqs: []const Draft) !void {
         const e = sl.e;
         const D: usize = e.c.hidden;
+        const direct = e.early_draft and reqs.len == 1;
         try sl.checkDrafts(reqs);
         var order: [st.max_rows]u32 = undefined; // deepest first: each level's streams are a prefix
         for (reqs, 0..) |r, k| {
@@ -496,20 +497,21 @@ pub const Slots = struct {
         var segs: [st.max_rows]fwd.Seg = undefined;
         var x = e.ctx();
         const pass = sl.encoder();
+        var input = sl.rows;
         var row: u32 = 0;
         for (order[0..reqs.len], segs[0..reqs.len]) |k, *g| {
             const r = reqs[k];
             const slot = &sl.slots[r.slot];
             const n: u32 = @intCast(r.follow.len);
             const h = if (r.prompt) slot.last else e.sc.hidden.at(@as(usize, slot.row0) * D * 2);
-            copyWords(&x, pass.enc, h, sl.rows.at(row * D * 2), @intCast(n * D / 2));
+            if (direct) input = h else copyWords(&x, pass.enc, h, sl.rows.at(row * D * 2), @intCast(n * D / 2));
             @memcpy(ids[row..][0..n], r.follow);
             g.* = .{ .s = &slot.s, .row0 = row, .rows = n, .pos = slot.s.mtp_pos };
             row += n;
         }
         x.s = segs[0].s;
         x.segs = segs[0..reqs.len];
-        mtp.absorb(&x, pass.enc, sl.rows, sl.ids, row, 0); // every row's cache entries; only last rows go on to draft
+        mtp.absorb(&x, pass.enc, input, sl.ids, row, 0); // every row's cache entries; only last rows go on to draft
         var drafting: u32 = 0;
         var solo_row: u32 = 0;
         var lasts: [st.max_rows]fwd.Seg = undefined;
@@ -521,30 +523,20 @@ pub const Slots = struct {
             const at_r = g.row0 + g.rows - 1;
             if (drafting == 0) solo_row = at_r;
             const at = at_r * D * 2;
-            copyWords(&x, pass.enc, e.sc.m_x.at(at), sl.lasts.at(i * D * 2), @intCast(D / 2));
-            copyWords(&x, pass.enc, e.sc.m_xn.at(at), sl.rows.at(i * D * 2), @intCast(D / 2));
+            if (!direct or !x.q_normed) {
+                copyWords(&x, pass.enc, e.sc.m_x.at(at), sl.lasts.at(i * D * 2), @intCast(D / 2));
+                copyWords(&x, pass.enc, e.sc.m_xn.at(at), sl.rows.at(i * D * 2), @intCast(D / 2));
+            }
             lasts[i] = .{ .s = &slot.s, .row0 = @intCast(i), .rows = 1, .pos = slot.s.mtp_pos - 1 };
             drafting += 1;
         }
-        if (drafting == 0) return;
+        if (drafting == 0) {
+            if (e.early_draft and sl.follow == null) try sl.launch();
+            return;
+        }
         x.s = lasts[0].s;
         x.segs = lasts[0..drafting];
-        if (drafting == 1 and e.c.xProj() % 2 == 0 and e.c.i_heads % 2 == 0 and e.c.q_lora % 2 == 0) {
-            if (solo_row == 0) {
-                mtp.finish(&x, pass, e.sc.m_x, e.sc.m_xn, 1, 0, false);
-            } else {
-                const iw_row = @as(usize, solo_row) * e.c.i_heads * 2;
-                copyWords(&x, pass.enc, e.sc.iw.at(iw_row), e.sc.iw, @intCast(e.c.i_heads / 2));
-                if (x.q_normed) {
-                    const qr_row = @as(usize, solo_row) * e.c.q_lora * 2;
-                    copyWords(&x, pass.enc, e.sc.qr.at(qr_row), e.sc.qr, @intCast(e.c.q_lora / 2));
-                } else {
-                    const xp_row = @as(usize, solo_row) * e.c.xProj() * 2;
-                    copyWords(&x, pass.enc, e.sc.xp.at(xp_row), e.sc.xp, @intCast(e.c.xProj() / 2));
-                }
-                mtp.finish(&x, pass, sl.lasts, sl.rows, 1, 0, false);
-            }
-        } else mtp.finish(&x, pass, sl.lasts, sl.rows, drafting, 0, true);
+        @import("slots_draft.zig").finishDraft(&x, pass, e, sl.lasts, sl.rows, segs[0], lasts[0].pos, drafting, solo_row, direct, copyWords);
         var y = e.ctx();
         var dd: fwd.Draws = .{};
         y.draft_draws = sl.draftDraws(&dd, order[0..drafting], reqs, 0);
@@ -565,6 +557,7 @@ pub const Slots = struct {
             mtp.drafts(&y, pass, e.sc.m_x, n, sl.picks);
             sl.hold(pass.enc, order[0..n], reqs, level);
         }
+        if (e.early_draft and sl.follow == null) try sl.launch();
     }
 
     /// Level `level`'s picks (one a stream, in `order`) into each stream's held drafts.
@@ -585,7 +578,7 @@ pub const Slots = struct {
         if (sl.pool != null) pool_mod.leave(sl, i);
         for (sl.slots) |s| if (s.used) return;
         rp.report(sl.prof);
-        sl.flush() catch |err| std.log.err("glm: the slots' last command buffer failed: {s}", .{@errorName(err)});
+        sl.flushBy(false, .release) catch |err| std.log.err("glm: the slots' last command buffer failed: {s}", .{@errorName(err)});
     }
     pub const warmServedMtp = warmup.warmServedMtp;
 };

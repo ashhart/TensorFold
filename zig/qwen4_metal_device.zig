@@ -25,6 +25,7 @@ pub fn main(init: std.process.Init) !void {
     var commands_closed = false;
     defer if (!commands_closed) commands.deinit() catch {};
     var b: B = .{ .device = device, .queue = queue, .commands = &commands };
+    try F.exl3_ngram_gate.run(G, D, @import("lanes"), read, init.gpa, init.io, &b, Loader{});
     try @import("tests/qwen4/exl3_mix_device.zig").run(&b);
     try @import("tests/qwen4/weight_only_f16_device.zig").run(init.gpa, &b);
     var d = try D.load(init.gpa, &b, 32, 32, 2);

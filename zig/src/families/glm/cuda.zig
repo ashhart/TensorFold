@@ -37,6 +37,9 @@ pub const prompt_sink = @import("cuda_prompt_sink.zig");
 pub const prompt_solo = @import("cuda_prompt_solo.zig");
 pub const prompt_logprobs = @import("cuda_prompt_logprobs.zig");
 pub const engine = @import("cuda_engine.zig");
+pub const mtp_loop = @import("cuda_mtp_loop.zig");
+pub const engine_pick = @import("cuda_engine_pick.zig");
+pub const mtp_chance = @import("cuda_mtp_chance.zig");
 pub const prompt_pair = @import("cuda_prompt_pair.zig");
 pub const pages = @import("cuda_pages.zig");
 pub const start = @import("cuda_start.zig");
@@ -59,6 +62,10 @@ pub const disk_ranks = @import("cuda_disk_ranks.zig");
 
 test {
     _ = rank_meet;
+    _ = @import("cuda_prefill_plan.zig");
+    _ = @import("cuda_prefill_account.zig");
+    _ = @import("cuda_prefill_coverage_test.zig");
+    _ = @import("cuda_prefill_test.zig");
     _ = lane_costs;
     _ = @import("cuda_formats_csf0_test.zig");
     _ = @import("cuda_tile.zig");
@@ -83,7 +90,9 @@ test {
     _ = @import("cuda_bi_test.zig");
     _ = @import("cuda_ranks_roce_test.zig");
     _ = @import("cuda_index_share.zig");
+    _ = @import("cuda_opt_in_test.zig");
     _ = @import("cuda_env.zig");
+    _ = @import("cuda_dsa_settings_test.zig");
     _ = @import("cuda_taps_tp_test.zig");
     _ = @import("cuda_pdl.zig");
     _ = @import("cuda_resolve_test.zig");
@@ -92,6 +101,8 @@ test {
     _ = @import("cuda_lanes_test.zig");
     _ = @import("cuda_repetition_tests.zig");
     _ = @import("cuda_processor_wire.zig");
+    _ = @import("cuda_drafter_snap.zig");
+    _ = @import("cuda_prefill_stop.zig");
     _ = @import("cuda_prompt_cuts.zig");
     _ = @import("cuda_request_starts_test.zig");
     _ = @import("cuda_window_graph_test.zig");
@@ -104,6 +115,9 @@ test {
     _ = prompt_pair;
     _ = @import("cuda_disk_image.zig");
     _ = @import("cuda_disk_ranks_test.zig");
+    _ = @import("cuda_disk_half_test.zig");
+    _ = @import("cuda_disk_half_restore_test.zig");
+    _ = @import("cuda_disk_legacy_test.zig");
     _ = experts;
     _ = exl3;
     _ = tfq3;
@@ -134,6 +148,7 @@ test {
     _ = engine;
     _ = follow;
     _ = lanes;
+    _ = lane_costs;
     _ = @import("cuda_zero_budget_test.zig");
     _ = native;
     _ = native_dsa;
@@ -149,6 +164,7 @@ pub const dflash = @import("dflash.zig");
 pub const dflash_select = @import("dflash_select.zig");
 pub const dflash_draw = @import("dflash_draw.zig");
 pub const dflash_candidates = @import("dflash_candidates.zig");
+pub const dflash_block = @import("dflash_block.zig");
 pub const dflash_load_owner = @import("dflash_load_owner.zig");
 pub const dflash_load = @import("dflash_load.zig");
 pub const taps = @import("cuda_taps.zig");

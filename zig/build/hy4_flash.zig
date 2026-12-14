@@ -45,6 +45,7 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step) void {
     _ = @import("qwen27.zig").engineModules(b, b.graph.host, recording, engine.import_table.get("kernel_sources").?, engine);
     engine.addImport("engram_hash_core", hash);
     engine.addImport("config_number", b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/config_number.zig") }));
+    engine.addImport("inkling2_small_ops_plan", b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/small_ops_plan.zig"), .target = b.graph.host, .optimize = .Debug }));
     const lifecycle = b.createModule(.{
         .root_source_file = b.path("zig/src/native/hy4_metal.zig"),
         .target = b.graph.host,

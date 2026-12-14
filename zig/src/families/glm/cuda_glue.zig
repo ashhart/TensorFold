@@ -68,6 +68,7 @@ pub const Kernels = struct {
     expand_v: cuda.Function,
     lat_write: cuda.Function,
     lat_write_fp8: cuda.Function,
+    lat_write_fp8_paged: cuda.Function,
     index_write: cuda.Function,
     pool_keys: cuda.Function,
     select_rows: cuda.Function,
@@ -86,18 +87,23 @@ pub const Kernels = struct {
     chunks_32: cuda.Function,
     chunks_16_fp8: cuda.Function,
     chunks_32_fp8: cuda.Function,
+    chunks_16_fp8_paged: cuda.Function,
+    chunks_32_fp8_paged: cuda.Function,
     merge: cuda.Function,
     scores: cuda.Function,
 
     pub fn load(m: cuda.Module) !Kernels {
         var k: Kernels = undefined;
         inline for (@typeInfo(Kernels).@"struct".field_names) |name| @field(k, name) = try m.function("tf_glm_" ++ name);
+        if (try @import("cuda_index_nan.zig").enabled()) k.scores = try m.function("tf_glm_scores_nan");
         try k.bmm_tile.allowDynamicShared(bmm_tile_smem);
         try k.bmm_tile1.allowDynamicShared(bmm_tile1_smem[1]);
         try k.chunks_16.allowDynamicShared(chunksSmem(16));
         try k.chunks_32.allowDynamicShared(chunksSmem(32));
         try k.chunks_16_fp8.allowDynamicShared(chunksSmem(16));
         try k.chunks_32_fp8.allowDynamicShared(chunksSmem(32));
+        try k.chunks_16_fp8_paged.allowDynamicShared(chunksSmem(16));
+        try k.chunks_32_fp8_paged.allowDynamicShared(chunksSmem(32));
         return k;
     }
 };
@@ -128,6 +134,8 @@ fn pow2(d: usize) i64 {
 
 /// glue.rmsnorm: bf16(w * bf16(x / sqrt(mean(x^2) + eps))) into `out`, with `xs` each 64 outputs' fp32 sum.
 pub fn rmsnorm(set: Set, stream: cuda.Stream, x: u64, x_stride: usize, w: u64, out: u64, o_stride: usize, xs: ?u64, eps: f32, rows: usize, d: usize) !void {
+    const stamp = @import("cuda_prefill_trace.zig").span(stream, .norms);
+    defer stamp.end();
     const f, const warps: u32 = switch (d) {
         4096 => .{ set.glue.rmsnorm_4096, 8 },
         1536 => .{ set.glue.rmsnorm_1536, 4 },
@@ -154,6 +162,8 @@ pub fn rmsnormBy(set: Set, stream: cuda.Stream, x: u64, x_stride: usize, n: Norm
         .bf16 => |w| return rmsnorm(set, stream, x, x_stride, w, out, o_stride, xs, eps, rows, d),
         .f32 => |g| g,
     };
+    const stamp = @import("cuda_prefill_trace.zig").span(stream, .norms);
+    defer stamp.end();
     if (d != 4096) return error.NoRmsnormWidth;
     var a: cuda.Args = .{};
     inline for (.{ x, i64of(x_stride), g, out, i64of(o_stride), xs orelse @as(u64, 0), eps, @as(c_int, @intFromBool(xs != null)) }) |v| a.add(v);

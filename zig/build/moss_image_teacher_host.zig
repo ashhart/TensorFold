@@ -18,6 +18,8 @@ pub fn steps(b: *std.Build, all: *std.Build.Step) void {
     all.dependOn(&run.step);
     generateSteps(b, all);
     compileCuda(b);
+    bindings(b, all);
+    scheduleTests(b, all);
 }
 
 /// The generate driver on an inert backend: seeded latents, schedule, both branches, the two refusals, the seam.
@@ -25,8 +27,11 @@ fn generateSteps(b: *std.Build, all: *std.Build.Step) void {
     const st = b.createModule(.{ .root_source_file = b.path("zig/src/core/safetensors.zig"), .target = b.graph.host });
     st.addImport("sys", b.createModule(.{ .root_source_file = b.path("zig/src/platform/sys.zig"), .target = b.graph.host, .link_libc = true }));
     const family = "zig/src/families/moss_image/";
+    const diffusion = "zig/src/core/diffusion/";
     const files = b.addWriteFiles();
-    for ([_][]const u8{ "config.zig", "noise.zig", "noise_torch.json", "schedule.zig", "schedule_torch.json", "generate.zig" }) |name| _ = files.addCopyFile(b.path(b.fmt("{s}{s}", .{ family, name })), name);
+    for ([_][]const u8{ "config.zig", "schedule.zig", "schedule_torch.json", "generate.zig" }) |name| _ = files.addCopyFile(b.path(b.fmt("{s}{s}", .{ family, name })), name);
+    _ = files.addCopyFile(b.path(b.fmt("{s}noise.zig", .{diffusion})), "noise.zig");
+    _ = files.addCopyFile(b.path(b.fmt("{s}noise_torch.json", .{diffusion})), "noise_torch.json");
     const seam = files.add("moss_generate_tensorfold.zig", "pub const moss_image = .{ .config = @import(\"config.zig\"), .noise = @import(\"noise.zig\"), .schedule = @import(\"schedule.zig\"), .generate = @import(\"generate.zig\") };\n");
     const tensorfold = b.createModule(.{ .root_source_file = seam, .target = b.graph.host });
     const root = b.createModule(.{ .root_source_file = b.path("zig/tests/moss_image_generate_host.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "tensorfold", .module = tensorfold }, .{ .name = "safetensors", .module = st } } });
@@ -63,4 +68,58 @@ pub fn compileMetal(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.
     step.dependOn(&gen_exe.step);
     const rotary = b.addRunArtifact(b.addTest(.{ .root_module = engine, .filters = &.{"moss image rotary:"} }));
     b.step("test-moss-image-rotary-host", "MOSS-Image encoder RoPE words and bf16 tables against the fp32-pow form, no device").dependOn(&rotary.step);
+}
+
+/// Both transformer bindings (CUDA host, Metal aarch64-macos) compiled against transformer.zig and weight_names.zig.
+fn bindings(b: *std.Build, all: *std.Build.Step) void {
+    const step = b.step("check-moss-image-bindings", "Compile MOSS-Image transformer schedules over every backend's binding");
+    const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = b.graph.host, .link_libc = true });
+    const cuda = @import("cuda_runtime.zig").runtime(b, b.graph.host, .Debug, &.{});
+    const cuda_moss = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/moss_image/cuda.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core } },
+    });
+    const mac = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos });
+    const mac_metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = mac });
+    const stub = b.addWriteFiles().add("moss_bindings_sources.zig", "pub const nax: []const u8 = \"\";\npub const core_qwen_vision: []const u8 = \"\";\npub const moss_image: []const u8 = \"\";\npub const moss_image_decoder: []const u8 = \"\";\n");
+    const mac_moss = b.createModule(.{
+        .root_source_file = b.path("zig/src/moss_image_metal.zig"),
+        .target = mac,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "metal", .module = mac_metal },
+            .{ .name = "kernel_sources", .module = b.createModule(.{ .root_source_file = stub, .target = mac }) },
+        },
+    });
+    mac_moss.addImport("core", mac_moss);
+    for ([_]struct { []const u8, *std.Build.Module }{ .{ "cuda", cuda_moss }, .{ "metal", mac_moss } }) |entry| {
+        const root = b.createModule(.{
+            .root_source_file = b.path("zig/tests/moss_image_bindings.zig"),
+            .target = entry[1].resolved_target,
+            .optimize = .debug,
+            .link_libc = true,
+            .imports = &.{.{ .name = "moss_image", .module = entry[1] }},
+        });
+        step.dependOn(&b.addObject(.{ .name = b.fmt("moss_image_{s}", .{entry[0]}), .root_module = root }).step);
+    }
+    all.dependOn(step);
+}
+
+fn scheduleTests(b: *std.Build, all: *std.Build.Step) void {
+    const step = b.step("test-moss-image-host", "MOSS-Image shared transformer schedule and weight-names host tests");
+    inline for (.{ "weight_names_test.zig", "transformer_test.zig" }) |file| {
+        const mod = b.createModule(.{
+            .root_source_file = b.path(b.fmt("zig/src/families/moss_image/{s}", .{file})),
+            .target = b.graph.host,
+            .optimize = .debug,
+            .link_libc = true,
+        });
+        const run = b.addRunArtifact(b.addTest(.{ .root_module = mod }));
+        step.dependOn(&run.step);
+        all.dependOn(&run.step);
+    }
 }

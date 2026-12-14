@@ -18,6 +18,11 @@ pub fn check(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, asked: Asked) 
         if (asked.kv8 or asked.prompt_int8) return error.SenseNovaPrecision;
         return false;
     }
+    if (g.fitq) {
+        if (asked.vision) return error.QwenFitqVision;
+        if (asked.slide) return error.QwenFitqSlide;
+        if (asked.prompt_int8) return error.QwenFitqPromptInt8;
+    }
     const head = present(gpa, io, dir);
     if (!g.bf16) return if (head) error.QwenHeadNeedsBf16 else false;
     if (!head) {
@@ -72,6 +77,9 @@ pub fn explain(err: anyerror) ?[]const u8 {
         error.BadLoops => "--loops: SenseNova Loop accepts a count from 1 to 4",
         error.BadLoopConfig => "invalid SenseNova Loop or mHC configuration",
         error.ScheduleTooLarge => "SenseNova Loop execution schedule is too large",
+        error.QwenFitqVision => "--vision: a FITQ Qwen3.5 checkpoint serves text only on CUDA; serve without --vision",
+        error.QwenFitqSlide => "--slide: a FITQ Qwen3.5 checkpoint does not learn; serve without --slide",
+        error.QwenFitqPromptInt8 => "--prompt-precision int8: FITQ projections already take int8 inputs; serve without it",
         error.QwenBf16DecisionOnly => "BF16 Qwen3.5 serves as a decision backbone only: this checkpoint has no joint_head_config.json",
         error.QwenHeadNeedsBf16 => "the joint schema head needs the BF16 checkpoint: this one is quantized",
         error.QwenJointTied => "the joint schema head is qualified on untied BF16 checkpoints: this one ties its head to the embedding (tie_word_embeddings)",
@@ -85,6 +93,16 @@ pub fn explain(err: anyerror) ?[]const u8 {
         error.QwenBf16ChatSlide => "--slide: a BF16 Qwen3.5 image checkpoint does not learn; serve without --slide",
         error.QwenBf16ChatKv8 => "--kv-cache fp8: a BF16 Qwen3.5 image checkpoint is qualified on bf16 caches only; serve without it",
         error.QwenBf16ChatPromptInt8 => "--prompt-precision int8: a BF16 Qwen3.5 image checkpoint is qualified on bf16 prompts only; serve without it",
+        error.LoopedDrafter => "--drafter: Looped Qwen3.8-27B supports plain decoding only",
+        error.LoopedLearning => "Looped Qwen3.8-27B does not support learning or training",
+        error.LoopedScheduleMismatch => "Looped Qwen3.8-27B: the adapter's schedule and the engine's differ in length",
+        error.LoopedPrecision => "Looped Qwen3.8-27B requires BF16 prompts and KV caches",
+        error.LoopedRanks => "Looped Qwen3.8-27B runs on one rank: no --tp or pipeline stages",
+        error.UnsupportedLoopedBase => "--loop-adapter: only a dense BF16 Qwen3.8-27B (64 layers, 5120 wide) runs the loop adapter",
+        error.BadLoopCount => "--loops: the adapter's loop count is 2 up to its T_max (4 for the published checkpoint)",
+        error.BadAdapterConfig, error.UnsupportedAdapterMode, error.UnsupportedAdapterLayout => "--loop-adapter: the adapter's .json is not the published gated_workspace layout (core 24-39, per-pass gates)",
+        error.MissingAdapterTensor, error.WrongAdapterTensor, error.UnexpectedAdapterTensor => "--loop-adapter: the adapter file's tensors do not match the published layout",
+        error.BadAdapterPath => "--loop-adapter: give the .safetensors file, with its .json beside it",
         error.QwenJointPages => "TF_QWEN_KV_PAGES: the joint schema head plans a window a stream; unset it",
         else => null,
     };
@@ -127,6 +145,24 @@ test "a bf16 checkpoint without a joint head is refused as decision-only on CUDA
     try tmp.dir.deleteFile(io, head_file);
     try std.testing.expect(!try check(a, io, dir, .{ .drafter = true, .kv8 = true }));
     for ([_]anyerror{ error.QwenHeadNeedsBf16, error.QwenBf16Drafter, error.QwenJointPages }) |err| try std.testing.expect(explain(err) != null);
+}
+
+test "a FITQ checkpoint opens with a drafter and refuses images, learning and int8 prompts in words" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer a.free(dir);
+    const plain = try std.mem.replaceOwned(u8, a, config_text, "QUANT", "");
+    defer a.free(plain);
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = plain });
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.fitq", .data = "" });
+    try std.testing.expect(!try check(a, io, dir, .{ .drafter = true }));
+    try std.testing.expectError(error.QwenFitqVision, check(a, io, dir, .{ .vision = true }));
+    try std.testing.expectError(error.QwenFitqSlide, check(a, io, dir, .{ .slide = true }));
+    try std.testing.expectError(error.QwenFitqPromptInt8, check(a, io, dir, .{ .prompt_int8 = true }));
+    for ([_]anyerror{ error.QwenFitqVision, error.QwenFitqSlide, error.QwenFitqPromptInt8 }) |err| try std.testing.expect(explain(err) != null);
 }
 
 test "a bf16 image checkpoint without a joint head opens as chat on CUDA, refusing unqualified flags and a foreign tower" {

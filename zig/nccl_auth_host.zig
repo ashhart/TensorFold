@@ -15,6 +15,7 @@ const patterns = [_]Pattern{
     .{ .text = "rccl.uniqueId(", .kind = .helper },
     .{ .text = "nccl.Nccl.init(", .kind = .helper },
     .{ .text = "Collective.init(", .kind = .helper },
+    .{ .text = "Collective.initWorld(", .kind = .helper },
 };
 
 /// Why a function may make a communicator or its id.
@@ -43,8 +44,8 @@ const allowed = [_]Site{
     .{ .path = "zig/src/families/ricursive/tp2_forward.zig", .func = "load", .why = .authenticated },
     // the fabric's Bootstrap proves the key on every connection; the id is broadcast over it
     .{ .path = "zig/src/fabric/tp/tp.zig", .func = "open", .why = .authenticated },
-    // Flash Next's ranks: a wire.Link opened with the key, the id sent over it
-    .{ .path = "zig/src/families/flashnext/cuda_rank_engine.zig", .func = "init", .why = .authenticated },
+    // Flash Next's ranks (TP=2/4): TF_RANK_SECRET_FILE's key opens every wire.Peers link, the id is sent over them
+    .{ .path = "zig/src/families/flashnext/cuda_rank_engine.zig", .func = "initWorld", .why = .authenticated },
     // HIP: link_mod.Link.open with TF_RANK_SECRET_FILE's key, then RCCL's id
     .{ .path = "zig/src/hip/comm/group.zig", .func = "join", .why = .authenticated },
     // GLM's check tools: cuda_rank_meet.meet runs tp_watch.start (TF_RANK_SECRET_FILE) before its opener reaches NCCL
@@ -56,14 +57,16 @@ const allowed = [_]Site{
     // wrappers: each caller is listed above or below
     .{ .path = "zig/src/cuda/startup_log.zig", .func = "initWith", .why = .helper },
     .{ .path = "zig/src/cuda/tp_group.zig", .func = "open", .why = .helper },
-    .{ .path = "zig/src/families/flashnext/cuda_collective.zig", .func = "init", .why = .helper },
+    .{ .path = "zig/src/families/flashnext/cuda_collective.zig", .func = "initWorld", .why = .helper },
     .{ .path = "zig/src/fabric/tp/nccl.zig", .func = "init", .why = .helper },
     .{ .path = "zig/src/hip/comm/rccl.zig", .func = "uniqueId", .why = .helper },
     .{ .path = "zig/src/hip/comm/rccl.zig", .func = "init", .why = .helper },
     .{ .path = "zig/tests/cuda/glm_lanes_tests.zig", .func = "openComm", .why = .helper },
     .{ .path = "zig/tests/cuda/glm_mtp_shared_tests.zig", .func = "openComm", .why = .helper },
-    // one device in one process
+    // one device in one process (and fake-callback openComm setup unit test)
     .{ .path = "zig/tests/cuda/libs_tests.zig", .func = "nccl", .why = .single_process },
+    .{ .path = "zig/tests/cuda/glm_shared_starts_tests.zig", .func = "sharedCheck", .why = .single_process },
+    .{ .path = "zig/tests/cuda/glm_lanes_tests.zig", .func = "init", .why = .single_process },
     // main's multi-rank tools and runner checks with no key proof (an id file, a TCP id or NCCL_COMM_ID alone)
     .{ .path = "zig/src/families/minimax_m3/cuda_dump_main.zig", .func = "everyRow", .why = .unauthenticated },
     .{ .path = "zig/tests/cuda/exl3_tp2_tests.zig", .func = "run", .why = .unauthenticated },

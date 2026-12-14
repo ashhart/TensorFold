@@ -4,6 +4,8 @@ const std = @import("std");
 const xpu = @import("xpu");
 const cfg = @import("config.zig");
 const names = @import("names.zig");
+const kv = @import("xpu_kv.zig");
+const tiles = xpu.attn_tiles;
 const rt = xpu.rt;
 const ld = xpu.loader;
 
@@ -24,9 +26,9 @@ const tile_outs: u32 = if (gen12) 4 else 8;
 
 pub const Table = struct { w: Buf, s: Buf, b: Buf };
 const Conv = struct { in: Table, out: Table, cw: Buf };
-const Attn = struct { q: Table, k: Table, v: Table, g: Table, o: Table, qn: Buf, kn: Buf, ring: u32, window: u32 };
+pub const Attn = struct { q: Table, k: Table, v: Table, g: Table, o: Table, qn: Buf, kn: Buf, ring: u32, window: u32 };
 const Mixer = union(enum) { conv: Conv, attn: Attn };
-const Layer = struct { op_norm: Buf, post_op: Buf, ffn_norm: Buf, post_ffn: Buf, w1: Table, w3: Table, w2: Table, mixer: Mixer };
+pub const Layer = struct { op_norm: Buf, post_op: Buf, ffn_norm: Buf, post_ffn: Buf, w1: Table, w3: Table, w2: Table, mixer: Mixer };
 
 const Kernels = struct {
     embed: rt.Kernel,
@@ -56,6 +58,7 @@ pub const Seq = struct {
     conv: [cfg.layers]Buf = undefined,
     kc: [cfg.layers]Buf = undefined,
     vc: [cfg.layers]Buf = undefined,
+    slots: u32 = 0, // each full-attention layer's KV slots: xpu_kv.fit grows them as positions need
     pos: u32 = 0,
     /// Each conv layer's state before the last verified window, then its rows' B * x: keepRows' source.
     ext: [cfg.layers]Buf = undefined,
@@ -78,11 +81,15 @@ pub const Out = enum { none, last, rows };
 /// A kept prompt state at `at`: conv rows, the full layers' first `at` KV slots, the sliding rings, in one buffer.
 pub const Snap = struct { at: u32, buf: Buf };
 
-const conv_bytes: usize = 6 * H * 2;
-const ext_bytes: usize = (6 + window_rows) * H * 2;
-const slot_bytes: usize = NKV * HD * 2;
+pub const conv_bytes: usize = 6 * H * 2;
+pub const ext_bytes: usize = (6 + window_rows) * H * 2;
+pub const slot_bytes: usize = NKV * HD * 2;
 
 /// `b` from byte `off` on.
+fn addr(b: Buf) u64 {
+    return @intFromPtr(b.ptr.?);
+}
+
 fn from(b: Buf, off: usize) Buf {
     return .{ .rt = b.rt, .ptr = @ptrFromInt(@intFromPtr(b.ptr.?) + off), .len = b.len - off };
 }
@@ -117,6 +124,7 @@ pub const Model = struct {
     s: Scratch,
     host_rows: []u16,
     cap: u32,
+    grow: bool = false, // TF_XPU_LFM3_KV_GROW=1: full-attention KV from kv.start_slots, grown by kv.fit; else main's
     max_rows: u32,
     maxc: u32,
     pos: u32 = 0,
@@ -200,9 +208,9 @@ pub const Model = struct {
             .a = try l.empty(w * FF * 2),
             .b = try l.empty(w * FF * 2),
             .act = try l.empty(w * FF * 2),
-            .po = try l.empty(w * NQ * maxc * HD * 4),
-            .pm = try l.empty(w * NQ * maxc * 4),
-            .pl = try l.empty(w * NQ * maxc * 4),
+            .po = try l.empty(tiles.scratchRows(w, NQ, maxc, HD) * NQ * maxc * HD * 4),
+            .pm = try l.empty(tiles.scratchRows(w, NQ, maxc, HD) * NQ * maxc * 4),
+            .pl = try l.empty(tiles.scratchRows(w, NQ, maxc, HD) * NQ * maxc * 4),
             .logits = try l.empty(@as(usize, window_rows) * V * 4),
             .am_scratch = try l.empty(window_rows * argmax_parts * 8),
             .am_out = try l.empty(window_rows * 4),
@@ -265,6 +273,7 @@ pub const Model = struct {
         // embed4 and the tied head read rows below V unchecked: [V, H / 8] words, [V, H / 64] bf16 scales and biases
         if (m.emb.w.len != V * (H / 8) * 4 or m.emb.s.len != V * (H / 64) * 2 or m.emb.b.len != m.emb.s.len) return error.UnexpectedShape;
         m.fuse = try @import("sys").environment.read(u32, "LFM3_FUSE", m.fuse);
+        m.grow = try kv.growFlag(@import("sys").environment.rawText("TF_XPU_LFM3_KV_GROW"));
         m.own = try m.newSeq();
         m.seq = m.own;
         return m;
@@ -272,17 +281,22 @@ pub const Model = struct {
 
     /// A new stream state at position 0 (zeroed conv rows; KV slots are only read once written).
     pub fn newSeq(m: *Model) !*Seq {
+        return m.newSeqSlots(null);
+    }
+
+    /// newSeq with at most `slots` KV slots an attention layer (full ones when null: kv.fullSlots, grown if m.grow).
+    pub fn newSeqSlots(m: *Model, slots: ?u32) !*Seq {
         const q = try m.gpa.create(Seq);
         errdefer m.gpa.destroy(q);
-        q.* = .{};
+        q.* = .{ .slots = kv.fullSlots(m, slots) };
         for (m.layers, 0..) |ly, i| switch (ly.mixer) {
             .conv => {
                 q.conv[i] = try m.r.alloc(conv_bytes);
                 q.ext[i] = try m.r.alloc(ext_bytes);
             },
             .attn => |a| {
-                q.kc[i] = try m.r.alloc(@as(usize, a.ring) * slot_bytes);
-                q.vc[i] = try m.r.alloc(@as(usize, a.ring) * slot_bytes);
+                q.kc[i] = try m.r.alloc(kv.slotsOf(a, slots, q.slots) * slot_bytes);
+                q.vc[i] = try m.r.alloc(kv.slotsOf(a, slots, q.slots) * slot_bytes);
             },
         };
         try m.zeroConv(q);
@@ -372,6 +386,7 @@ pub const Model = struct {
 
     /// The bound stream continues from a kept state.
     pub fn snapRestore(m: *Model, sn: *const Snap) !void {
+        try kv.fit(m, m.seq, sn.at, slot_bytes);
         m.seq.pos = sn.at;
         m.seq.win_start = 0;
         m.seq.win_rows = 0;
@@ -433,9 +448,8 @@ pub const Model = struct {
                         try run(&m.k.rope, .{ NKV, k, 1 }, .{ qkv, QKV, NQ * HD, g.q.kc[li], NKV * HD, a.kn, inv, pos, a.ring, cfg.eps });
                         try run(&m.k.vst, .{ NKV * HD / 64, k, 1 }, .{ qkv, QKV, (NQ + NKV) * HD, g.q.vc[li], NKV * HD, pos, a.ring });
                     }
-                    const span = if (a.window == 0) pos + k else @min(pos + k, a.window);
-                    try run(&m.k.part, .{ NKV, (span + chunk - 1) / chunk, k }, .{ q, g.q.kc[li], g.q.vc[li], s.po, s.pm, s.pl, pos, chunk, a.ring, a.window, NKV, m.maxc, scale });
-                    try run(&m.k.merge, .{ NQ, k, 1 }, .{ s.po, s.pm, s.pl, from(s.g, r0 * NQ * 2), from(s.att, r0 * NQ * HD * 2), pos, chunk, a.window, NQ, m.maxc });
+                    const pair: tiles.Pair = .{ .r = m.r, .part = &m.k.part, .merge = &m.k.merge, .kc = addr(g.q.kc[li]), .vc = addr(g.q.vc[li]), .po = addr(s.po), .pm = addr(s.pm), .pl = addr(s.pl), .nq = NQ, .nkv = NKV, .head_dim = HD, .chunk = chunk, .ring = a.ring, .window = a.window, .maxc = m.maxc, .scale = scale };
+                    try pair.attention(.{ .q = addr(q), .gate = addr(from(s.g, r0 * NQ * 2)), .out = addr(from(s.att, r0 * NQ * HD * 2)), .rows = k, .pos0 = pos });
                     r0 += k;
                 }
                 try m.proj(a.o, s.att, s.d, NQ * HD, H, n, H, 0);
@@ -476,6 +490,7 @@ pub const Model = struct {
         for (segs) |g| {
             if (g.ids.len == 0 or (hist and g.ids.len > window_rows)) return error.Invalid;
             if (g.q.pos + g.ids.len > m.cap) return error.ContextFull;
+            try kv.fit(m, g.q, g.q.pos + @as(u32, @intCast(g.ids.len)), slot_bytes);
             for (g.ids) |id| if (id >= V) return error.InvalidLfmToken; // embed4 reads the table at id unchecked
             n += @intCast(g.ids.len);
         }

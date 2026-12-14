@@ -27,7 +27,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try s.ack(h);
         }
         pub fn receive(s: *Session, q: *prompt.Seq, h: wire.Header, payload: []const u8) !void {
-            if (q.media != null or q.fed != 0 or h.arg > q.cap) return error.BadRankFrame;
+            // q.fed: a kept state the leader restored first (its images skipped the tower); its rows come later
+            if (q.media != null or q.fed >= h.arg or h.arg > q.cap) return error.BadRankFrame;
             const v = s.engine.image_factory orelse return error.VisionNotEnabled;
             var runs: [64]shared.media.Run = undefined;
             const n = try decode(payload, &runs);

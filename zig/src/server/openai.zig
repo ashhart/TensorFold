@@ -52,7 +52,7 @@ pub const Out = struct {
 pub fn post(srv: *Server, conn: *Conn, a: Allocator, is_chat: bool) void {
     const startup_at = @import("core").startup_receipt.offset();
     var cx: Cx = .{ .a = a };
-    const body = http_body.readJsonMax(conn, &cx, @import("audio.zig").bodyLimit(srv.info)) catch {
+    const body = http_body.readJsonMax(conn, &cx, srv.requestBodyLimit(@import("audio.zig").bodyLimit(srv.info))) catch {
         const err = errorBody(a, &cx, if (is_chat) "messages" else "prompt") catch return;
         return routes.sendValue(conn, a, cx.status(), wrapError(a, err) catch return);
     };
@@ -107,7 +107,7 @@ pub const Plan = struct {
 /// The body's sampling and grammar fields: the first fields the chat route renders and samples with.
 pub fn copiedFields(cx: *Cx, body: Value) errors.Refused!*json.Object {
     const sampling = try json.newObject(cx.a);
-    for ([_][]const u8{ "temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty", "repetition_penalty", "seed", "priority", "model", "draft", "kv_transfer_params", "thinking_budget", "ignore_eos", "return_token_ids", "return_progress", "stop", "grammar_budget", "deadline_s" } ++ grammar.fields) |k| if (body.get(k)) |v| try sampling.put(cx.a, k, v);
+    for ([_][]const u8{ "temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty", "repetition_penalty", "seed", "priority", "model", "draft", "draft_token_ids", "kv_transfer_params", "thinking_budget", "ignore_eos", "return_token_ids", "return_progress", "stop", "grammar_budget", "deadline_s" } ++ grammar.fields) |k| if (body.get(k)) |v| try sampling.put(cx.a, k, v);
     return sampling;
 }
 
@@ -352,8 +352,9 @@ pub const Run = struct {
         }
     }
 
-    /// A context-window refusal on a stream: the role chunk when there are no tools, then the error event and [DONE].
-    fn streamedContext(r: *Run, cx: *const Cx, tools: bool, field: []const u8) void {
+    /// A context-window refusal before headers: HTTP 400 on TF_CONTEXT_LENGTH_HTTP, else the streamed form.
+    fn contextRefusal(r: *Run, cx: *Cx, tools: bool, field: []const u8) void {
+        if (@import("sys").environment.read(bool, "TF_CONTEXT_LENGTH_HTTP", false) catch false) return r.unsent(cx, error.Refused, field);
         const a = r.a;
         // a context-window refusal: the head opens with no prompt behind it, so it carries no count
         r.out.vt.open(r.out.ctx, 0) catch return;
@@ -511,14 +512,14 @@ pub const Run = struct {
         const a = r.a;
         const tools = r.plan.input.tools.len > 0;
         var cx: Cx = .{ .a = a };
-        // Context-window refusals stay streamed; other pre-admission refusals retain their HTTP status.
+        // Context-window refusals stay streamed unless TF_CONTEXT_LENGTH_HTTP asks for 400; others keep their status.
         var compaction: ?compact.Stamp = null;
         const prepared = if (r.srv.config.compact_at == null) chat.prepare(r.srv, &cx, r.plan.input, gone) catch |e| {
-            if (e == error.Refused and cx.kind == .context_length) return r.streamedContext(&cx, tools, field);
+            if (e == error.Refused and cx.kind == .context_length) return r.contextRefusal(&cx, tools, field);
             return r.unsent(&cx, e, field);
         } else blk: {
             const ready = compact.prepare(r.srv, &cx, r.plan.input, gone) catch |e| {
-                if (e == error.Refused and cx.kind == .context_length) return r.streamedContext(&cx, tools, field);
+                if (e == error.Refused and cx.kind == .context_length) return r.contextRefusal(&cx, tools, field);
                 return r.unsent(&cx, e, field);
             };
             compaction = ready.stamp;
@@ -537,7 +538,7 @@ pub const Run = struct {
         if (gone.delta) live.out = beat.out();
         var reply = (if (r.turn) |t| cortheon.loop.stream(t, r.srv, &cx, &r.plan.input, prepared, sink, live) else chat.generate(r.srv, &cx, prepared, sink, live)) catch |e| {
             if (!sink_state.opened) {
-                if (e == error.Refused and cx.kind == .context_length) return r.streamedContext(&cx, tools, field);
+                if (e == error.Refused and cx.kind == .context_length) return r.contextRefusal(&cx, tools, field);
                 return r.unsent(&cx, e, field);
             }
             switch (e) {

@@ -89,8 +89,10 @@ const Fake = struct {
         f.e.seqs = .empty;
         f.e.local = &.{};
         f.e.pages = null;
+        f.e.share_pages = false;
         f.e.images = null;
         f.e.settings = .{};
+        f.e.mtp = true; // the target MTP head's part on every page (DFlash2 tests turn it off)
         f.e.w = undefined;
         f.e.w.config = .{};
         f.e.w.share = try shard.Share.of(&f.e.w.config, 0, 2);
@@ -577,4 +579,22 @@ test "GLM CUDA admission: a follower's pool bounds a request as rank 0's does" {
     defer f.deinit(p);
     try expect(!p.tableRefusal(600, 100));
     try expect(p.tableRefusal(4096, 0));
+}
+
+test "TF_KV_PAGES: a capped request waits while another stream holds pages, then opens cleanly" {
+    var f: Fake = undefined;
+    try f.init(std.testing.allocator);
+    const l = try pages_mod.layout(std.testing.allocator, &f.e, 0);
+    const p = try f.pool(l, 2, 6, true); // 6 pages = 3072 rows (< capacity 4096 = 8 pages)
+    defer f.deinit(p);
+    try expect(p.replyFor(2000, 1500).? < 1500); // capped to fit 6 pages total
+    try expect(p.fits(2000, 1500)); // fits alone (needs 6 of 6 pages)
+    _ = try p.open(0, 600, 100); // slot 0 holds 2 pages (4 free)
+    try expect(!p.fits(2000, 1500)); // capped need is 6 <= total (6): waits, does not admit & stall
+    p.close(0);
+    try expect(p.fits(2000, 1500));
+    try expectEqual(@as(usize, 6), (try p.open(1, 2000, 1500)).len);
+    p.close(1);
+    try expect(p.fits(3200, 100)); // > total (6) but <= capacity (8): admitted so open() fails with PoolTooSmall
+    try std.testing.expectError(error.PoolTooSmall, p.open(0, 3200, 100));
 }

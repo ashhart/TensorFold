@@ -301,11 +301,12 @@ test "weight-only fast plan: Qwen4 shapes select vector tiles and switches defau
     if (@import("sys").getenv("TF_QWEN4_FAST_PROJ") == null) try t.expect(!(try wo.fastProjEnabled()));
     if (@import("sys").getenv("TF_QWEN4_FUSED_ARGMAX") == null) try t.expect(!(try wo.fusedArgmaxEnabled()));
     const env = @import("sys").environment;
-    inline for (.{ "TF_QWEN4_FAST_PROJ", "TF_QWEN4_FUSED_ARGMAX" }) |name| {
+    inline for (.{ "TF_QWEN4_FAST_PROJ", "TF_QWEN4_FUSED_ARGMAX", "TF_QWEN4_Q8_BACKBONE" }) |name| {
         try t.expect(!try env.value(bool, name, null, false));
         try t.expect(!try env.value(bool, name, "0", false));
         try t.expect(try env.value(bool, name, "1", false));
         try t.expectError(error.InvalidEnvironment, env.value(bool, name, "invalid", false));
+        try t.expectError(error.InvalidEnvironment, env.value(bool, name, "bogus", false));
     }
     const r_aligned: wo.Range = .{ .address = 0x10000, .len = 1 << 30 };
     const r_unaligned: wo.Range = .{ .address = 0x10002, .len = 1 << 30 };

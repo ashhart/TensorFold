@@ -123,7 +123,7 @@ inline float q4_gc_softplus(float x) {
 
     const float neg_exp_a = -metal::exp(ALOG[hv]);
     const float dt_h = DT[hv];
-    threadgroup float sq_sg[4], sk_sg[4];
+    threadgroup float sq_sg[2][4], sk_sg[2][4];
 
     for (uint ri = 0u; ri < RB; ++ri) {
         const uint r = r_base + ri;
@@ -162,11 +162,11 @@ inline float q4_gc_softplus(float x) {
             const float kv = q4_gc_bsilu(a.conv_round != 0u ? float(bfloat(k_sum)) : k_sum);
             const float q_ss = simd_sum(qv * qv);
             const float k_ss = simd_sum(kv * kv);
-            if (lane == 0u) { sq_sg[sg] = q_ss; sk_sg[sg] = k_ss; }
+            const uint sb = ri & 1u;
+            if (lane == 0u) { sq_sg[sb][sg] = q_ss; sk_sg[sb][sg] = k_ss; }
             threadgroup_barrier(mem_flags::mem_threadgroup);
-            const float iq = metal::rsqrt(sq_sg[0] + sq_sg[1] + sq_sg[2] + sq_sg[3] + 1e-6f) * metal::rsqrt(float(DK));
-            const float ik = metal::rsqrt(sk_sg[0] + sk_sg[1] + sk_sg[2] + sk_sg[3] + 1e-6f);
-            threadgroup_barrier(mem_flags::mem_threadgroup);
+            const float iq = metal::rsqrt(sq_sg[sb][0] + sq_sg[sb][1] + sq_sg[sb][2] + sq_sg[sb][3] + 1e-6f) * metal::rsqrt(float(DK));
+            const float ik = metal::rsqrt(sk_sg[sb][0] + sk_sg[sb][1] + sk_sg[sb][2] + sk_sg[sb][3] + 1e-6f);
             const bfloat qn = bfloat(qv * iq);
             K_buf[(ulong(hk) * r_pad + r) * DK + tid] = bfloat(kv * ik);
             for (uint s = 0u; s < ratio; ++s) Q_buf[(ulong(hv + s) * r_pad + r) * DK + tid] = qn;

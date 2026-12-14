@@ -1,5 +1,10 @@
 const flashnext_geom = @import("cuda_shape.zig");
 
+/// Trailing pad rows in y and moe_f32 for reduce-scatter blocks: 1 at TP<=2 (byte-identical), world-1 at TP=4.
+pub fn extraMoeRows(world: usize) usize {
+    return if (world > 2) world - 1 else 1;
+}
+
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
         //! The prompt scratch's buffers sized by use: head_local, native_part, hc_part.
@@ -15,8 +20,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// head_local's rows on one GPU: the draft head's lanes times its ids.
         pub const head_rows_one: usize = 32;
 
-        /// head_local rows, lane K-slice reduce, expert slots, widest shared expert, kept rows, EXL3 scratch.
-        pub const Sizes = struct { head_rows: usize = head_rows_one, lane_reduce: bool = true, slots: usize = wt.slots, shared: usize = wt.moe_w, keep_rows: usize = 0, exl3: bool = false };
+        /// head_local rows, lane K-slice reduce, expert slots, widest shared expert, kept rows, EXL3 scratch, TP world.
+        pub const Sizes = struct { head_rows: usize = head_rows_one, lane_reduce: bool = true, slots: usize = wt.slots, shared: usize = wt.moe_w, keep_rows: usize = 0, exl3: bool = false, tp: usize = 1 };
+
+        pub const extraMoeRows = @import("cuda_scratch_sizes.zig").extraMoeRows;
 
         /// Device bytes of fused EXL3 routed-expert scratch for `cap` rows and `slot_n` slots.
         pub fn exl3Bytes(cap: usize, slot_n: usize) usize {
@@ -39,6 +46,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 .codebook = .mul1,
             };
             return cuda.exl3_experts.fusedBytes(shape, cap, slot_n) catch unreachable;
+        }
+
+        /// moe_act's bytes for `cap` rows of `slot_n` slots: their bf16 pairs, and never under one TFQ5 grouped row.
+        pub fn moeActBytes(cap: usize, slot_n: usize) usize {
+            return @max(cap * slot_n * wt.moe_w * 2, (slot_n - 1) * cuda.tfq5_prompt.pairFloats(wt.moe_w) * 4);
         }
 
         /// hc_part's rows of (low + 4) floats: hc_sk slices of each kept row.

@@ -7,12 +7,14 @@ pub fn flashnext() type {
 }
 const flashnext_mod = @import("flashnext_kernel");
 pub const cache = flashnext_mod.cache;
+pub const kv_pages = flashnext_mod.kv_pages;
 pub const gdn_replay = flashnext_mod.gdn_replay;
 pub const forward = flashnext_mod.forward;
 pub const mixers = flashnext_mod.mixers;
 pub const model = flashnext_mod.model;
 
 const hipmod = @import("root.zig");
+pub const launches = hipmod.launches;
 pub const Launcher = hipmod.Launcher;
 pub const Runtime = hipmod.Runtime;
 pub const Context = hipmod.Context;
@@ -23,9 +25,11 @@ pub const ops = hipmod.ops;
 pub const plan_ops = hipmod.plan_ops;
 pub const counting = hipmod.counting;
 pub const moe = hipmod.moe;
+pub const moe_exl3 = hipmod.moe_exl3;
 pub const collective = hipmod.collective;
 pub const abi = hipmod.abi;
 pub const runtime = hipmod.runtime;
+pub const vmm = hipmod.vmm;
 pub const Stream = hipmod.Stream;
 pub const DeviceBuffer = hipmod.DeviceBuffer;
 pub const HostBuffer = hipmod.HostBuffer;
@@ -37,7 +41,7 @@ test "the code objects load on this device and every kernel the launchers use re
     defer ctx.deinit();
     var arch_buffer: [256]u8 = undefined;
     const arch = try @import("device_arch.zig").query(&r, 0, &arch_buffer);
-    try std.testing.expectEqualStrings(kernels.arch, arch);
+    try std.testing.expect(@import("caps.zig").compatible(kernels.arch, arch));
     var l = try Launcher.load(&r, .{ .products = .{ .gfx12 = true } }, kernels.images);
     defer l.unload();
 }
@@ -60,6 +64,9 @@ test {
     _ = @import("kernel_tests/tap.zig");
     _ = @import("kernel_tests/draft.zig");
     _ = @import("kernel_tests/exl3.zig");
+    _ = @import("kernel_tests/exl3_routed.zig");
+    _ = @import("kernel_tests/exl3_serving.zig");
+    _ = @import("kernel_tests/tfq6_wmma.zig");
     _ = @import("kernel_tests/dsv41.zig");
     _ = @import("kernel_tests/dsv41_route.zig");
     _ = @import("kernel_tests/ops.zig");
@@ -82,9 +89,15 @@ test {
     _ = @import("kernel_tests/graph_split.zig");
     _ = @import("kernel_tests/flashnext.zig");
     _ = @import("kernel_tests/flashnext_attn.zig");
+    _ = @import("kernel_tests/flashnext_idx_select.zig");
+    _ = @import("kernel_tests/flashnext_tree.zig");
+    _ = @import("kernel_tests/flashnext_tree_bf16.zig");
     _ = @import("kernel_tests/moe_gate.zig");
     _ = @import("kernel_tests/moe_live.zig");
     _ = @import("kernel_tests/flashnext_sparse.zig");
+    _ = @import("kernel_tests/flashnext_kv_pages.zig");
+    _ = @import("kernel_tests/flashnext_decode_gdn.zig");
+    _ = @import("kernel_tests/flashnext_decode_batch.zig");
     _ = @import("kernel_tests/nemotron/moe.zig");
     _ = @import("kernel_tests/nemotron/pick.zig");
     _ = @import("kernel_tests/nemotron/attention.zig");

@@ -44,7 +44,40 @@ __device__ __forceinline__ void route(const float* __restrict__ logits, long lon
     }
 }
 
+// A pair a thread: its expert's id in [first, first + count) or -1, its weight or 0; EDGE, SHIFT: the controls.
+template <bool EDGE, bool SHIFT>
+__device__ __forceinline__ void own(const int* __restrict__ ids, const float* __restrict__ wts, int* __restrict__ oid,
+                                    float* __restrict__ owt, int pairs, int first, int count) {
+    const int p = blockIdx.x * blockDim.x + threadIdx.x;
+    if (p >= pairs) return;
+    const int e = ids[p];
+    const bool in = e >= first && (EDGE ? e <= first + count : e < first + count);
+    if (oid) oid[p] = in ? (SHIFT ? e : e - first) : -1;
+    if (owt) owt[p] = in ? wts[p] : 0.0f;
+}
+
 }  // namespace ernie55r
+
+// A rank's picks as its experts' ids, or an owner's weights with the other's slots 0; 256 pairs a block.
+extern "C" __global__ void __launch_bounds__(256)
+    tf_ernie55_moe_own(const int* __restrict__ ids, const float* __restrict__ wts, int* __restrict__ oid,
+                       float* __restrict__ owt, int pairs, int first, int count) {
+    ernie55r::own<false, false>(ids, wts, oid, owt, pairs, first, count);
+}
+
+// The contract's planted control: the range's end taken in.
+extern "C" __global__ void __launch_bounds__(256)
+    tf_ctl_ernie55_moe_own_edge(const int* __restrict__ ids, const float* __restrict__ wts, int* __restrict__ oid,
+                                float* __restrict__ owt, int pairs, int first, int count) {
+    ernie55r::own<true, false>(ids, wts, oid, owt, pairs, first, count);
+}
+
+// The contract's planted control: the ids not moved to the range's start.
+extern "C" __global__ void __launch_bounds__(256)
+    tf_ctl_ernie55_moe_own_shift(const int* __restrict__ ids, const float* __restrict__ wts, int* __restrict__ oid,
+                                 float* __restrict__ owt, int pairs, int first, int count) {
+    ernie55r::own<false, true>(ids, wts, oid, owt, pairs, first, count);
+}
 
 extern "C" __global__ void __launch_bounds__(64)
     tf_ernie55_route(const float* __restrict__ logits, long long ls, const float* __restrict__ bias,

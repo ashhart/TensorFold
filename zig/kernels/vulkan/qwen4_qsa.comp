@@ -1,6 +1,7 @@
 #version 460
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_KHR_shader_subgroup_shuffle : require
 
 const uint NH = 16u;
 const uint NK = 2u;
@@ -52,21 +53,21 @@ const uint GROUPS = 4u;
 layout(set = 0, binding = 2, std430) readonly buffer InverseRope { float v[]; } inv;
 const uint INV = 2u;
 #endif
-shared float reduction[256];
+shared float reduction[8]; // one root per 32-lane group; GROUPS never exceeds 8
 
 float rms(float x, uint width) {
     uint t = gl_LocalInvocationID.x;
-    reduction[t] = x * x;
-    barrier();
+    // The xor butterfly pairs the same lanes in the same order as the old stride-16..1
+    // shared tree, so under precise every lane holds the group's root bits.
+    precise float partial = x * x;
     for (uint d = 16u; d != 0u; d >>= 1u) {
-        if ((t & 31u) < d) {
-            precise float pair = reduction[t] + reduction[t + d];
-            reduction[t] = pair;
-        }
-        barrier();
+        precise float pair = partial + subgroupShuffleXor(partial, d);
+        partial = pair;
     }
+    if ((t & 31u) == 0u) reduction[t >> 5u] = partial;
+    barrier();
     precise float total = 0.0;
-    for (uint g = 0u; g < GROUPS; ++g) total += reduction[g * 32u];
+    for (uint g = 0u; g < GROUPS; ++g) total += reduction[g];
     return 1.0 / sqrt(total / float(width) + p.eps);
 }
 
@@ -152,7 +153,6 @@ layout(local_size_x = 256) in;
 layout(set = 0, binding = 0, std430) readonly buffer IndexQ { uint16_t v[]; } query;
 layout(set = 0, binding = 1, std430) readonly buffer Pool { uint16_t v[]; } pool;
 layout(set = 0, binding = 2, std430) writeonly buffer Scores { float v[]; } scores;
-shared float reduction[256];
 
 void main() {
     uint r = gl_WorkGroupID.y;
@@ -171,17 +171,14 @@ void main() {
                 dot = fma(q, k, dot);
             }
         }
-        reduction[t] = dot;
-        barrier();
+        // The xor butterfly pairs the same lanes in the same order as the old
+        // stride-16..1 shared tree: every lane ends with its group's root bits.
+        precise float partial = dot;
         for (uint d = 16u; d != 0u; d >>= 1u) {
-            if ((t & 31u) < d) {
-                precise float pair = reduction[t] + reduction[t + d];
-                reduction[t] = pair;
-            }
-            barrier();
+            precise float pair = partial + subgroupShuffleXor(partial, d);
+            partial = pair;
         }
-        total += max(reduction[t & ~31u], 0.0);
-        barrier();
+        total += max(partial, 0.0);
     }
     if (b < complete && t % 32u == 0u) scores.v[p.at[2] + r * p.score_stride + b] = total / sqrt(float(DI));
 }
@@ -250,7 +247,9 @@ layout(set = 0, binding = 2, std430) readonly buffer VCache { uint16_t v[]; } va
 layout(set = 0, binding = 3, std430) readonly buffer Selected { uint v[]; } selected;
 layout(set = 0, binding = 4, std430) writeonly buffer PartOutput { float v[]; } part_out;
 layout(set = 0, binding = 5, std430) writeonly buffer PartStats { float v[]; } part_stats;
-shared float reduction[256];
+// Four steps share each barrier pass: one shared tree covers the batch,
+// so the workgroup pays 7 barriers per 32 keys, not per 8.
+shared float reduction[4][256];
 shared float maxima[8];
 shared float totals[8];
 shared float tile[8][256];
@@ -277,31 +276,41 @@ void main() {
     }
     float m = neg_inf();
     float l = 0.0;
-    for (uint step = 0u; step < (hi - lo + 7u) / 8u; ++step) {
-        uint j = lo + group + step * 8u;
-        float dot = 0.0;
-        uint key_index = 0u;
-        if (j < hi) {
-            key_index = sparse ? selected.v[p.at[3] + r * IDS + j] : j;
-            for (uint i = 0u; i < 8u; ++i) dot = fma(q[i], widen(keys.v[p.at[1] + (key_index * NK + kvh) * HD + lane * 8u + i]), dot);
+    const uint nsteps = (hi - lo + 7u) / 8u;
+    for (uint step0 = 0u; step0 < nsteps; step0 += 4u) {
+        const uint sbatch = min(4u, nsteps - step0);
+        uint key_index[4];
+        for (uint s = 0u; s < sbatch; ++s) {
+            uint j = lo + group + (step0 + s) * 8u;
+            float dot = 0.0;
+            key_index[s] = 0u;
+            if (j < hi) {
+                key_index[s] = sparse ? selected.v[p.at[3] + r * IDS + j] : j;
+                for (uint i = 0u; i < 8u; ++i) dot = fma(q[i], widen(keys.v[p.at[1] + (key_index[s] * NK + kvh) * HD + lane * 8u + i]), dot);
+            }
+            reduction[s][t] = dot;
         }
-        reduction[t] = dot;
         barrier();
         for (uint d = 16u; d != 0u; d >>= 1u) {
             if (lane < d) {
-                precise float sum = reduction[t] + reduction[t + d];
-                reduction[t] = sum;
+                for (uint s = 0u; s < sbatch; ++s) {
+                    precise float sum = reduction[s][t] + reduction[s][t + d];
+                    reduction[s][t] = sum;
+                }
             }
             barrier();
         }
-        if (j < hi) {
-            float score = reduction[group * 32u];
-            float next = max(m, score);
-            float old = exp(m - next);
-            float e = exp(score - next);
-            l = fma(l, old, e);
-            for (uint i = 0u; i < 8u; ++i) out_value[i] = fma(e, widen(values.v[p.at[2] + (key_index * NK + kvh) * HD + lane * 8u + i]), out_value[i] * old);
-            m = next;
+        for (uint s = 0u; s < sbatch; ++s) {
+            uint j = lo + group + (step0 + s) * 8u;
+            if (j < hi) {
+                float score = reduction[s][group * 32u];
+                float next = max(m, score);
+                float old = exp(m - next);
+                float e = exp(score - next);
+                l = fma(l, old, e);
+                for (uint i = 0u; i < 8u; ++i) out_value[i] = fma(e, widen(values.v[p.at[2] + (key_index[s] * NK + kvh) * HD + lane * 8u + i]), out_value[i] * old);
+                m = next;
+            }
         }
         barrier();
     }

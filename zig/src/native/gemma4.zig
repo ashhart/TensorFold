@@ -15,7 +15,9 @@ const default_context = 32768;
 /// --drafter loads z-lab's DFlash drafter (31B) or Google's MTP assistant (12B) in front of the engine.
 pub const takes_drafter = true;
 
-const Host = struct {
+const disk = @import("gemma4_disk.zig");
+
+pub const Host = struct {
     gpa: std.mem.Allocator,
     io: std.Io, // the image decoder's, on the HTTP thread
     model: *g.Model,
@@ -29,6 +31,7 @@ const Host = struct {
     clock: lanes.backend.WallClock,
     core: lanes.Engine,
     host: api.LaneHost,
+    disk_owner: ?*api.prompt_cache.rows.Rows,
     cache: ?api.prompt_cache.Store = null, // kept prompt states (--prompt-cache-gib 0: none)
     /// The image wrapper's tokens (--vision): begin, image, end, and each image's rows between the first and last.
     markers: [3]u32 = .{ 255999, 258880, 258882 },
@@ -36,7 +39,8 @@ const Host = struct {
     fn close(ctx: *anyopaque) void {
         const h: *Host = @ptrCast(@alignCast(ctx));
         h.host.stop();
-        if (h.cache) |*store| store.deinit();
+        if (h.cache) |*store| disk.close(h, store);
+        if (h.host.elastic) |pool| pool.destroy(h.gpa);
         h.core.deinit();
         if (h.wrap) |*w| w.deinit();
         g.residency.drop(h);
@@ -129,14 +133,28 @@ fn start(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Open, 
     const facts = if (h.wrap) |*w| w.facts(h.metal.facts()) else h.metal.facts();
     h.config = try lanes.Config.init(gpa, facts, g.state.max_rows, g.state.max_rows - 1);
     errdefer h.config.deinit(gpa);
+    h.config.shared_grammar = drafter == null and (@import("sys").environment.read(bool, "TF_GEMMA4_SHARED_GRAMMAR", false) catch false);
+    h.config.grammar_history = h.config.shared_grammar and (@import("sys").environment.read(bool, "TF_GEMMA4_GRAMMAR_HISTORY", false) catch false);
     h.clock = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.config, if (h.wrap) |*w| w.backend() else h.metal.backend(), h.clock.clock());
     errdefer h.core.deinit();
     const vis: ?api.Vision = if (o.vision) |v| .{ .ctx = h, .prepare = prepareImage, .image_token = h.markers[1], .markers = &h.markers, .wrap = .{ h.markers[0], h.markers[2] }, .part_type = "image", .image_tokens = v.image_tokens, .max_images = v.max_images, .image_share = v.image_share, .explain = g.image_steps.decoderProblem } else null;
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = served, .context_window = @intCast(window), .prefill_step = g.state.chunk_rows, .decode_share = o.decode_share, .draft_sources = .{ .drafter = if (drafter != null) .{ .kind = drafter.?.kind, .name = o.drafter_name orelse draft_dir orelse "" } else null }, .structures = true, .vision = vis });
     h.cache = null;
+    h.disk_owner = null;
     try enableCache(h, a, o, served, @intCast(window), problem);
-    errdefer if (h.cache) |*store| store.deinit();
+    errdefer if (h.cache) |*store| disk.close(h, store);
+    try disk.attach(h, o, a, problem);
+    h.host.prefix.discover = drafter == null and o.vision == null and (@import("sys").environment.read(u32, "TF_GEMMA4_FORK_PREFILL", 0) catch 0) == 1;
+    const pool_path = @import("sys").environment.path("TENSORFOLD_GEMMA_CACHE_POOL", @import("sys").environment.rawText("TENSORFOLD_GEMMA_CACHE_POOL")) catch {
+        problem.* = "TENSORFOLD_GEMMA_CACHE_POOL: expected an absolute local pool directory, unset or blank";
+        return error.Refused;
+    };
+    if (pool_path) |path| api.LaneHost.Elastic.attach(&h.host, path) catch |err| {
+        problem.* = try std.fmt.allocPrint(a, "TENSORFOLD_GEMMA_CACHE_POOL could not reserve its minimum ({s}). Use an initialized pool and a text-only conversation store without --spill-gib.", .{@errorName(err)});
+        return error.Refused;
+    };
+    errdefer if (h.host.elastic) |pool| pool.destroy(h.gpa);
     h.warm = .{ .queue = model.queue };
     g.residency.hold(h) catch |err| std.log.warn("gemma4: no residency set ({s}); the first request after an idle second re-wires the weights", .{@errorName(err)});
     errdefer g.residency.drop(h);
@@ -189,7 +207,7 @@ fn enableCache(h: *Host, a: std.mem.Allocator, o: api.Open, served: u32, window:
     if (plan.budget_bytes == 0) return;
     // a prompt chunk's rows are its own arithmetic: keep and resume only where the request's chunks start
     const rules: api.prompt_cache.Rules = .{ .planned = true, .grid = g.state.chunk_rows, .min_prompt = 0 };
-    h.cache = api.prompt_cache.Store.init(h.gpa, .{ .ptr = h, .vtable = &.{ .bytes = Snaps.bytes, .save = Snaps.save, .restore = Snaps.restore, .drop = Snaps.drop } }, rules, plan.budget_bytes);
+    h.cache = api.prompt_cache.Store.init(h.gpa, .{ .ptr = h, .vtable = &.{ .bytes = Snaps.bytes, .save = Snaps.save, .restore = Snaps.restore, .drop = Snaps.drop, .rows = &disk.image } }, rules, plan.budget_bytes);
     h.host.cache = &h.cache.?;
     h.host.info_.prompt_cache = true;
     h.host.info_.prompt_cache_plan = plan;

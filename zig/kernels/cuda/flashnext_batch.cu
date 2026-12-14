@@ -586,6 +586,8 @@ extern "C" __global__ void fn_ep_picks(const int* picks, int* out, int n, int fi
     out[i] = p >= first && p < first + local ? p - first : local;
 }
 
+#include "flashnext_qsa_select_cl.cuh"
+
 #include "flashnext_gdn_tpr.cuh"
 
 // The prompt GDN block in one kernel a value head (front, chain, gated norm; their bits), no fp32 rows through memory.

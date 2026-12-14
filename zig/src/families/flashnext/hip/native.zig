@@ -2,22 +2,29 @@
 const std = @import("std");
 const hip = @import("hip");
 const lanes = @import("lanes");
+const serve = @import("hip_serve");
 const config = @import("../config.zig");
 const index = @import("../index.zig");
 const plan = @import("plan.zig");
 const Spec = @import("../spec.zig").Spec;
 const Engine = @import("engine.zig").Engine;
 const cache = @import("cache.zig");
+const costs_mod = @import("costs.zig");
+const facts_mod = @import("facts.zig");
 const lanes_mod = @import("lanes.zig");
+const lanes_taps = @import("lanes_taps.zig");
 const worker = @import("worker.zig");
-const serve = @import("hip_serve");
 const tfq6_pack = @import("tfq6_pack.zig");
 
+const Draft = serve.draft.Draft;
+
 pub const model_type = "qwen4_exp";
+/// Single-rank Flash Next accepts a DFlash2 drafter via --drafter.
+pub const takes_drafter = true;
 /// Most MTP drafts `--mtp-drafts` may ask of the head.
 pub const mtp_max_drafts = @import("facts.zig").mtp_max_drafts;
 /// The checkpoints the plan admits: MLX affine (2- to 8-bit, g32/g64), split TFQ6, and ModelOpt NVFP4.
-pub const formats: []const []const u8 = &.{ "mlx-q3g32", "mlx-q4g32", "mlx-q4g64", "mlx-q6g32", "mlx-q8g64", "tfq6", "modelopt-mixed" };
+pub const formats: []const []const u8 = &.{ "mlx-q3g32", "mlx-q4g32", "mlx-q4g64", "mlx-q6g32", "mlx-q8g64", "tfq6", "modelopt-mixed", "exl3" };
 /// Positions a stream holds when neither --context nor the checkpoint's config names a window.
 pub const default_context: i64 = 32768;
 /// The engine cuts prompts itself.
@@ -37,6 +44,8 @@ pub const Loaded = struct {
     streams: usize,
     startup: []const u8,
     offer: serve.Offer = .{},
+    /// The DFlash2 drafter --drafter loaded, its taps already filling the streams' rings (null: none).
+    drafter: ?lanes.drafter.Drafter = null,
 };
 
 pub const Refused = error{Refused};
@@ -139,10 +148,11 @@ fn check(
     var c = config.Config.readHip(gpa, io, dir) catch |err| return refuse(a, problem, "{s} is not a Flash Next checkpoint the HIP engine reads ({s})", .{ dir, @errorName(err) });
     defer c.deinit();
     const text = readIndex(a, io, dir) catch |err| return refuse(a, problem, "cannot read {s}/model.safetensors.index.json ({s})", .{ dir, @errorName(err) });
-    const has_tfq6 = tfq6_pack.marked(io, dir) catch |err| return refuse(a, problem, "cannot inspect {s} for TFQ6 sidecars ({s})", .{ dir, @errorName(err) });
-    const tfq6_bytes: u64 = if (has_tfq6) tfq6_pack.shardBytes(a, io, dir, &c) catch |err| return refuse(a, problem, "invalid Flash Next TFQ6 sidecar in {s} ({s})", .{ dir, @errorName(err) }) else 0;
     const card = cardCaps(gpa, io, dev) catch |err| return refuse(a, problem, "the native HIP engine cannot read the GPU's memory ({s})", .{@errorName(err)});
     const bytes = card.room;
+    if (c.quant_format == .exl3) return checkExl3(a, &c, text, o, bytes, problem);
+    const has_tfq6 = tfq6_pack.marked(io, dir) catch |err| return refuse(a, problem, "cannot inspect {s} for TFQ6 sidecars ({s})", .{ dir, @errorName(err) });
+    const tfq6_bytes: u64 = if (has_tfq6) tfq6_pack.shardBytes(a, io, dir, &c) catch |err| return refuse(a, problem, "invalid Flash Next TFQ6 sidecar in {s} ({s})", .{ dir, @errorName(err) }) else 0;
     const v = admitWithTfq6(a, gpa, &c, text, o.world, o.rank, o.window, bytes, tfq6_bytes, card.bf16, problem) catch |err| return err;
     if (!v.fits) return refuse(
         a,
@@ -152,6 +162,27 @@ fn check(
             "of the {d:.2} GiB this card grants: a {d}-token window does not fit (at most {d}); " ++
             "lower --context, add ranks (--tp), or use a lower-bit checkpoint",
         .{ v.spec.bits, o.world, gibs(v.weights), gibs(v.host), gibs(scratch_bytes), gibs(bytes), o.window, v.most },
+    );
+}
+
+/// An EXL3 checkpoint's admission (exl3_admit.zig): one rank, its names, its bytes and one stream in `room`.
+fn checkExl3(a: std.mem.Allocator, c: *const config.Config, text: []const u8, o: anytype, room: u64, problem: *[]const u8) Refused!void {
+    const enabled = @import("sys").environment.read(bool, "TF_FLASHNEXT_HIP_EXL3", false) catch
+        return refuse(a, problem, "TF_FLASHNEXT_HIP_EXL3 must be 0 or 1", .{});
+    if (!enabled) return refuse(a, problem, "Flash Next EXL3 on HIP is unqualified; explicit TF_FLASHNEXT_HIP_EXL3=1 is required for checkpoint validation of FP16 expert activation arithmetic", .{});
+    var missing: []const u8 = "";
+    const v = @import("exl3_admit.zig").admit(a, c, text, o.world, o.window, room, scratch_bytes, &missing) catch |err| return switch (err) {
+        error.Exl3OneRank => refuse(a, problem, "Flash Next EXL3 on HIP serves on one GPU; serve without --tp", .{}),
+        error.MissingExl3Tensor => refuse(a, problem, "the EXL3 checkpoint's index lacks {s}", .{missing}),
+        error.UnsupportedExl3Mtp => refuse(a, problem, "Flash Next EXL3 on HIP supports a single sparse-attention MTP layer", .{}),
+        else => refuse(a, problem, "the EXL3 checkpoint's index is unreadable ({s})", .{@errorName(err)}),
+    };
+    if (!v.fits) return refuse(
+        a,
+        problem,
+        "Flash Next EXL3 holds {d:.2} GiB of weights ({d:.1} GiB of n-gram tables in host memory) and {d:.1} GiB of " ++
+            "scratch, of the {d:.2} GiB this card grants: a {d}-token window does not fit (at most {d}); lower --context",
+        .{ gibs(v.weights), gibs(v.host), gibs(scratch_bytes), gibs(room), o.window, v.most },
     );
 }
 
@@ -182,8 +213,16 @@ fn engineOf(
     });
 }
 
+/// The DFlash2 drafter in `dir` on `e`, its taps set before stream sizing, frames of up to `streams`.
+fn openDraft(gpa: std.mem.Allocator, io: std.Io, e: *Engine, dir: []const u8, streams: usize) !*Draft {
+    const c = try serve.draft_config.Config.read(gpa, io, dir, serve.draft_config.Target.of(e.weights.model.dims));
+    try lanes_taps.setTaps(e, c.tapLayers());
+    errdefer lanes_taps.setTaps(e, &.{}) catch {};
+    return Draft.init(gpa, io, lanes_taps.draftTarget(e), dir, @min(@max(streams, 1), serve.draft.max_streams));
+}
+
 /// One rank's engine at the window every rank took, and the streams every rank's memory holds.
-const Prepared = struct { e: *Engine, window: usize, fit: usize, per: usize, room: u64, shared: bool = false };
+const Prepared = struct { e: *Engine, window: usize, fit: usize, per: usize, room: u64, shared: bool = false, draft: ?*Draft = null };
 
 /// Every rank, in steps over the link: rank 0's window, this rank's admission and engine, then the streams that fit.
 fn prepare(
@@ -214,7 +253,14 @@ fn prepare(
         ),
     };
     errdefer e.deinit();
-    // the streams the memory left after the weights and the scratch holds at the window
+    const d: ?*Draft = if (o.drafter) |dir_d| openDraft(gpa, io, e, dir_d, o.streams) catch |err| return steps.refuseAll(
+        a,
+        problem,
+        "the native HIP engine cannot load the drafter {s} ({s})",
+        .{ dir_d, @errorName(err) },
+    ) else null;
+    errdefer if (d) |x| x.deinit();
+    // the streams the memory left after the weights, drafter and scratch holds at the window
     const pool = hip.admission.budget(gpa, io, e.ctx) catch |err| return steps.refuseAll(
         a,
         problem,
@@ -222,7 +268,7 @@ fn prepare(
         .{@errorName(err)},
     );
     const room = pool.room(hip.usage(false).device);
-    const per = e.streamBytes(capacity(mine.window));
+    const per = e.streamBytes(capacity(mine.window)) + if (d) |x| x.streamBytes() else 0;
     // the least over the ranks: a follower takes a stream's caches when rank 0 begins it
     const fit: usize = @intCast((try steps.together(a, .{ room / per, 0 }, .least, problem))[0]);
     // every rank holds the same least, so every rank refuses here alike
@@ -234,7 +280,7 @@ fn prepare(
         .{ mine.window, gibs(per), gibs(room) },
     );
     const shared = hip.admission.sharesHost(gpa, io, e.ctx);
-    return .{ .e = e, .window = mine.window, .fit = fit, .per = per, .room = room, .shared = shared };
+    return .{ .e = e, .window = mine.window, .fit = fit, .per = per, .room = room, .shared = shared, .draft = d };
 }
 
 const Owned = struct {
@@ -242,6 +288,8 @@ const Owned = struct {
     e: *Engine,
     fx: *lanes_mod.Fx,
     startup: []const u8,
+    draft: ?*Draft = null,
+    costs: costs_mod.Costs = .{},
 
     fn release(p: *anyopaque) void {
         const own: *Owned = @ptrCast(@alignCast(p));
@@ -253,6 +301,7 @@ const Owned = struct {
     /// Everything but the engine.
     fn free(own: *Owned) void {
         own.fx.deinit();
+        if (own.draft) |d| d.deinit();
         own.gpa.free(own.startup);
         own.gpa.destroy(own);
     }
@@ -267,7 +316,6 @@ fn promptCacheBytes(flag: ?f64, shared: bool, room: u64, streams: u64) u64 {
 
 test promptCacheBytes {
     const g: u64 = 1 << 30;
-    // a card: host RAM is apart
     try std.testing.expectEqual(@as(u64, 16 * g), promptCacheBytes(null, false, 20 * g, 16 * g));
     // shared: what the streams leave
     try std.testing.expectEqual(@as(u64, 4 * g), promptCacheBytes(null, true, 20 * g, 16 * g));
@@ -287,16 +335,14 @@ fn lanesOf(gpa: std.mem.Allocator, dev: hip.Device, o: anytype, p: Prepared, str
     errdefer fx.deinit();
     // the first stream's caches at load: a first prompt otherwise waits on allocating and clearing them
     try p.e.makeFirstSlot();
+    if (p.draft) |d| try d.reserve(streams);
     // kept prompt states live in host memory: --prompt-cache-gib, else 16 GiB (on shared pages, what the streams leave)
     fx.keepPrompts(promptCacheBytes(o.cache_gib, p.shared, p.room, p.per * streams));
     var why: [96]u8 = undefined;
-    const narrowed = if (p.e.narrowed) |n|
-        std.fmt.bufPrint(&why, " ({d}-row chunks would admit fewer of the streams asked for)", .{n}) catch ""
-    else
-        "";
+    const narrowed = if (p.e.narrowed) |n| std.fmt.bufPrint(&why, " ({d}-row chunks would admit fewer of the streams asked for)", .{n}) catch "" else "";
     const startup = try std.fmt.allocPrint(
         gpa,
-        "HIP {s} device {d}, rank {d} of {d}: Flash Next, {d:.2} GiB on the device, " ++
+        "HIP {s} device {d}, rank {d} of {d}: Flash Next, {d:.2} GiB on the device{s}, " ++
             "{d} stream{s} of {d} positions, {d:.2} GiB each; prompts in {d}-row chunks{s}",
         .{
             hip.kernels.arch,
@@ -304,6 +350,7 @@ fn lanesOf(gpa: std.mem.Allocator, dev: hip.Device, o: anytype, p: Prepared, str
             o.rank,
             o.world,
             gibs(hip.usage(false).device),
+            if (p.draft != null) " with its DFlash2 drafter" else "",
             streams,
             if (streams == 1) "" else "s",
             capacity(p.window),
@@ -312,8 +359,14 @@ fn lanesOf(gpa: std.mem.Allocator, dev: hip.Device, o: anytype, p: Prepared, str
             narrowed,
         },
     );
-    own.* = .{ .gpa = gpa, .e = p.e, .fx = fx, .startup = startup };
+    own.* = .{ .gpa = gpa, .e = p.e, .fx = fx, .startup = startup, .draft = p.draft };
     return own;
+}
+
+/// The HIP backend's flag refusal for Flash Next, run on every rank before it reads the checkpoint or opens a device.
+pub fn refusal(o: anytype) ?[]const u8 {
+    _ = o;
+    return @import("../mtp_weights.zig").refusal("HIP", @import("../mtp_weights.zig").format());
 }
 
 /// The engine for `dir` on `dev`; under tensor parallelism this is rank 0, which serves.
@@ -329,6 +382,8 @@ pub fn open(
     var steps: hip.Startup = .{ .link = if (dev.group) |g| g.link() else null };
     const p = try prepare(a, gpa, io, dev, dir, o, &steps, problem);
     errdefer p.e.deinit();
+    var draft_owned = true;
+    errdefer if (draft_owned) if (p.draft) |d| d.deinit();
     if (p.fit < o.streams and o.fixed) return steps.refuseAll(
         a,
         problem,
@@ -337,25 +392,42 @@ pub fn open(
         .{ o.streams, gibs(p.per * o.streams), p.window, gibs(p.room), p.fit },
     );
     const streams = @min(p.fit, @max(o.streams, 1));
+    const credited: u64 = if (p.draft) |x| x.pool.items.len * x.streamBytes() else 0;
+    @import("kv_pages.zig").open(p.e, streams, p.per, credited) catch |err| return steps.refuseAll(
+        a,
+        problem,
+        "the native HIP engine cannot make the KV page pool ({s})",
+        .{@errorName(err)},
+    );
     const own = lanesOf(gpa, dev, o, p, streams) catch |err| return steps.refuseAll(
         a,
         problem,
         "the native HIP engine cannot start Flash Next's lanes ({s})",
         .{@errorName(err)},
     );
+    draft_owned = false;
     errdefer own.free();
     // rank 0 serves only once every follower is ready behind it
     _ = try steps.together(a, .{ 0, 0 }, .first, problem);
-    if (dev.group) |g| own.fx.withLink(g.link());
+    if (dev.group) |g| own.fx.withLink(g.link()) else if (own.draft) |d| {
+        costs_mod.measure(gpa, own.e, streams, &own.costs) catch |err| {
+            std.log.warn("lane costs not timed: {s}", .{@errorName(err)});
+            own.costs = .{};
+        };
+        for (own.costs.window[0..own.costs.windows]) |c| d.setCost(c.width, c.ms);
+    }
+    var facts = own.fx.facts();
+    facts_mod.applyCosts(&facts, &own.costs);
     return .{
         .backend = own.fx.backend(),
-        .facts = own.fx.facts(),
+        .facts = facts,
         .rows = cache.max_window,
         .ctx = own,
         .deinit = Owned.release,
         .streams = streams,
         .startup = own.startup,
         .offer = .{ .cache = own.fx.promptCache() },
+        .drafter = if (own.draft) |d| d.drafter() else null,
     };
 }
 
@@ -374,225 +446,4 @@ pub fn follow(
     defer p.e.deinit();
     _ = try steps.together(a, .{ 0, 0 }, .first, problem);
     try worker.follow(gpa, p.e, dev.group.?.link());
-}
-
-const gib: u64 = 1 << 30;
-
-fn fixture(bits: u8) !config.Config {
-    var buf: [16]u8 = undefined;
-    const text = try std.mem.replaceOwned(u8, std.testing.allocator, @embedFile("../fixtures/config.json"), "\"bits\": 6", try std.fmt.bufPrint(&buf, "\"bits\": {d}", .{bits}));
-    defer std.testing.allocator.free(text);
-    return config.parse(std.testing.allocator, text);
-}
-
-test "admission: the 4-bit checkpoint on four V620s takes the model's window, on one it is refused with a reason" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var c = try fixture(4);
-    defer c.deinit();
-    const idx = @embedFile("../fixtures/index.json");
-    var problem: []const u8 = "";
-    const four = try admit(a, std.testing.allocator, &c, idx, 4, 0, 262144, 28 * gib, &problem);
-    try std.testing.expect(four.fits and four.most >= 262144);
-    const one = try admit(a, std.testing.allocator, &c, idx, 1, 0, 4096, 28 * gib, &problem);
-    try std.testing.expect(!one.fits and one.most == 0);
-    try std.testing.expectError(error.Refused, admit(a, std.testing.allocator, &c, idx, 3, 0, 4096, 28 * gib, &problem));
-    try std.testing.expect(std.mem.indexOf(u8, problem, "--tp 3") != null);
-    try std.testing.expectError(error.Refused, admit(a, std.testing.allocator, &c, "{\"weight_map\": {\"x\": \"a.safetensors\"}}", 4, 0, 4096, 28 * gib, &problem));
-    try std.testing.expect(std.mem.indexOf(u8, problem, "lacks") != null);
-}
-
-test "admission: on two W7800s the 3-bit checkpoint takes the model's window and the 4-bit one a shorter window" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const idx = @embedFile("../fixtures/index.json");
-    var problem: []const u8 = "";
-    var q3 = try fixture(3);
-    defer q3.deinit();
-    var q4 = try fixture(4);
-    defer q4.deinit();
-    const three = try admit(a, std.testing.allocator, &q3, idx, 2, 0, 262144, 43 * gib, &problem);
-    const four = try admit(a, std.testing.allocator, &q4, idx, 2, 0, 262144, 43 * gib, &problem);
-    try std.testing.expect(three.fits);
-    try std.testing.expect(!four.fits and four.most >= 65536);
-    try std.testing.expect(four.weights > three.weights and four.host > three.host);
-}
-
-const cfg_35b_nested =
-    \\{
-    \\  "architectures": ["Qwen4MoeForConditionalGeneration"],
-    \\  "eos_token_id": [248046, 248044],
-    \\  "model_type": "qwen4_moe",
-    \\  "quantization": {"group_size": 64, "bits": 4, "mode": "affine"},
-    \\  "text_config": {
-    \\    "eos_token_id": 248044,
-    \\    "hc_count": 4,
-    \\    "hc_lowrank": 256, "head_dim": 256, "heads_per_ngram": 8, "hidden_size": 2048,
-    \\    "indexer_budget": 2048, "indexer_compress_ratio": 4, "indexer_head_dim": 128,
-    \\    "indexer_kv_heads": 1, "indexer_n_heads": 4,
-    \\    "layer_types": [
-    \\      "linear_attention","linear_attention","linear_attention","full_attention",
-    \\      "linear_attention","linear_attention","linear_attention","full_attention",
-    \\      "linear_attention","linear_attention","linear_attention","full_attention",
-    \\      "linear_attention","linear_attention","linear_attention","full_attention",
-    \\      "linear_attention","linear_attention","linear_attention","full_attention",
-    \\      "linear_attention","linear_attention","linear_attention","full_attention",
-    \\      "linear_attention","linear_attention","linear_attention","full_attention",
-    \\      "linear_attention","linear_attention","linear_attention","full_attention",
-    \\      "linear_attention","linear_attention","linear_attention","full_attention",
-    \\      "linear_attention","linear_attention","linear_attention","full_attention"
-    \\    ],
-    \\    "linear_conv_kernel_dim": 4, "linear_key_head_dim": 128, "linear_num_key_heads": 16,
-    \\    "linear_num_value_heads": 32, "linear_value_head_dim": 128, "make_ngram_vocab_size_divisible_by": 512,
-    \\    "model_type": "qwen4_moe_text", "moe_intermediate_size": 512,
-    \\    "mtp": {"hybrid": true, "layer_types": ["full_attention"], "mtp_use_hidden_state_from_layer": null,
-    \\      "num_hidden_layers": 1, "rope_theta": 10000000},
-    \\    "mtp_num_hidden_layers": 1, "mtp_use_dedicated_embeddings": false, "ngram_size": 3,
-    \\    "ngram_vocab_size_base": 10000000, "num_attention_heads": 16, "num_experts": 256,
-    \\    "num_experts_per_tok": 8, "num_hidden_layers": 40, "num_key_value_heads": 2,
-    \\    "output_gate_type": "sigmoid", "partial_rotary_factor": 0.25, "ple_conv_kernel_size": 4,
-    \\    "ple_embed_dim": 2048, "ple_layer_ids": [2], "rms_norm_eps": 1e-06,
-    \\    "rope_parameters": {"mrope_interleaved": true, "mrope_section": [11, 11, 10],
-    \\      "partial_rotary_factor": 0.25, "rope_theta": 10000000, "rope_type": "default"},
-    \\    "shared_expert_intermediate_size": 512, "split_ngram_parts": 128, "vocab_size": 248320
-    \\  }
-    \\}
-;
-
-/// Builds a 40-layer Qwen4-35B-A3B MLX 4-bit weight_map matching the published checkpoint layout.
-fn build35bIndex(a: std.mem.Allocator, ngram_count: usize, extra_key: ?[]const u8, all_linear: bool) ![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    const sh = "model-00001-of-00007.safetensors";
-    const put = struct {
-        fn part(b: *std.ArrayList(u8), al: std.mem.Allocator, k: []const u8) !void {
-            const sep: []const u8 = if (b.items[b.items.len - 1] == '{') "" else ",";
-            try b.print(al, "{s}\"{s}\":\"{s}\"", .{ sep, k, sh });
-        }
-        fn mat(b: *std.ArrayList(u8), al: std.mem.Allocator, stem: []const u8) !void {
-            for ([_][]const u8{ "weight", "scales", "biases" }) |s| {
-                const sep: []const u8 = if (b.items[b.items.len - 1] == '{') "" else ",";
-                try b.print(al, "{s}\"{s}.{s}\":\"{s}\"", .{ sep, stem, s, sh });
-            }
-        }
-    };
-    try out.appendSlice(a, "{\"metadata\":{\"total_size\":1},\"weight_map\":{");
-    try put.mat(&out, a, "model.embed_tokens");
-    try put.mat(&out, a, "lm_head");
-    try put.part(&out, a, "model.hyper_connection_mixer.hc_norm.weight");
-    try put.mat(&out, a, "model.hyper_connection_mixer.input_mix_weight_down");
-    try put.mat(&out, a, "model.hyper_connection_mixer.input_mix_weight_up");
-    try put.part(&out, a, "vision_tower.pos_embed.weight");
-    var buf: [192]u8 = undefined;
-    for (0..40) |i| {
-        for ([_][]const u8{ "attn_hyper_connection", "mlp_hyper_connection" }) |hc| {
-            try put.part(&out, a, try std.fmt.bufPrint(&buf, "model.layers.{d}.{s}.hc_norm.weight", .{ i, hc }));
-            try put.mat(&out, a, try std.fmt.bufPrint(&buf, "model.layers.{d}.{s}.input_mix_weight_down", .{ i, hc }));
-            try put.mat(&out, a, try std.fmt.bufPrint(&buf, "model.layers.{d}.{s}.input_mix_weight_up", .{ i, hc }));
-        }
-        try put.part(&out, a, try std.fmt.bufPrint(&buf, "model.layers.{d}.mlp.gate.weight", .{i}));
-        for ([_][]const u8{
-            "mlp.shared_expert_gate",      "mlp.shared_expert.gate_proj", "mlp.shared_expert.up_proj",
-            "mlp.shared_expert.down_proj", "mlp.switch_mlp.gate_proj",    "mlp.switch_mlp.up_proj",
-            "mlp.switch_mlp.down_proj",
-        }) |s| try put.mat(&out, a, try std.fmt.bufPrint(&buf, "model.layers.{d}.{s}", .{ i, s }));
-        if (all_linear or i % 4 != 3) {
-            for ([_][]const u8{ "in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a", "out_proj" }) |s|
-                try put.mat(&out, a, try std.fmt.bufPrint(&buf, "model.layers.{d}.linear_attn.{s}", .{ i, s }));
-            for ([_][]const u8{ "A_log", "dt_bias", "conv1d.weight", "norm.weight" }) |s|
-                try put.part(&out, a, try std.fmt.bufPrint(&buf, "model.layers.{d}.linear_attn.{s}", .{ i, s }));
-        } else {
-            for ([_][]const u8{ "q_proj", "k_proj", "v_proj", "o_proj", "indexer.index_qk_proj" }) |s|
-                try put.mat(&out, a, try std.fmt.bufPrint(&buf, "model.layers.{d}.self_attn.{s}", .{ i, s }));
-            for ([_][]const u8{ "q_norm.weight", "k_norm.weight", "indexer.q_layernorm.weight", "indexer.k_layernorm.weight" }) |s|
-                try put.part(&out, a, try std.fmt.bufPrint(&buf, "model.layers.{d}.self_attn.{s}", .{ i, s }));
-        }
-        if (i == 1) {
-            for ([_][]const u8{ "conv1d.weight", "norm_conv.weight", "norm_key.weight", "norm_query.weight" }) |s|
-                try put.part(&out, a, try std.fmt.bufPrint(&buf, "model.layers.1.ple.{s}", .{s}));
-            for ([_][]const u8{ "key_proj", "value_proj" }) |s|
-                try put.mat(&out, a, try std.fmt.bufPrint(&buf, "model.layers.1.ple.{s}", .{s}));
-            for (0..ngram_count) |h|
-                try put.mat(&out, a, try std.fmt.bufPrint(&buf, "model.layers.1.ple.ple_embedding.ngram_embedding.{d}", .{h}));
-        }
-    }
-    if (extra_key) |k| try put.part(&out, a, k);
-    try out.appendSlice(a, "}}");
-    return out.toOwnedSlice(a);
-}
-
-test "admission: nested 35B mlx-q4g64 fixture is admitted on one GPU; bad layouts refused" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const gpa = std.testing.allocator;
-    var c35 = try config.parse(gpa, cfg_35b_nested);
-    defer c35.deinit();
-    try std.testing.expectEqual(@as(usize, 1), c35.mtp.layers);
-    const idx35 = try build35bIndex(a, 16, null, false);
-    var problem: []const u8 = "";
-    const ok = try admit(a, gpa, &c35, idx35, 1, 0, 32768, 48 * gib, &problem);
-    try std.testing.expectEqual(@as(u8, 4), ok.spec.bits);
-    try std.testing.expectEqual(@as(usize, 64), ok.spec.group);
-    try std.testing.expect(!ok.has_mtp);
-    try std.testing.expectEqual(@as(u64, 160_003_086 * 72), ok.host);
-    try std.testing.expect(ok.fits and ok.most >= 32768);
-    // partial MTP (only mtp.fc_embedding.weight), missing embed_tokens, and bad n-gram counts are refused
-    const partial_mtp = try build35bIndex(a, 16, "mtp.fc_embedding.weight", false);
-    try std.testing.expectError(error.Refused, admit(a, gpa, &c35, partial_mtp, 1, 0, 32768, 48 * gib, &problem));
-    const missing_embed = try std.mem.replaceOwned(u8, a, idx35, "\"model.embed_tokens.weight\"", "\"other.weight\"");
-    try std.testing.expectError(error.Refused, admit(a, gpa, &c35, missing_embed, 1, 0, 32768, 48 * gib, &problem));
-    try std.testing.expectError(error.MissingFlashTensor, index.admit(gpa, idx35, &c35));
-    try std.testing.expectError(error.MissingFlashTensor, index.admitHip(gpa, try build35bIndex(a, 15, null, false), &c35));
-    try std.testing.expectError(error.MissingFlashTensor, index.admitHip(gpa, try build35bIndex(a, 17, null, false), &c35));
-    const mixed_ngram = try build35bIndex(a, 16, "model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight", false);
-    try std.testing.expectError(error.MissingFlashTensor, index.admitHip(gpa, mixed_ngram, &c35));
-    // multiple PLE layers and all-linear schedules without sparse attention are refused cleanly
-    var c35_two_ple = try config.parse(gpa, try std.mem.replaceOwned(u8, a, cfg_35b_nested, "\"ple_layer_ids\": [2]", "\"ple_layer_ids\": [2, 3]"));
-    defer c35_two_ple.deinit();
-    try std.testing.expectError(error.Refused, admit(a, gpa, &c35_two_ple, idx35, 1, 0, 4096, 48 * gib, &problem));
-    try std.testing.expect(std.mem.indexOf(u8, problem, "PLE") != null);
-    var c35_linear = try config.parse(gpa, try std.mem.replaceOwned(u8, a, cfg_35b_nested, "full_attention", "linear_attention"));
-    defer c35_linear.deinit();
-    const idx35_lin = try build35bIndex(a, 16, null, true);
-    try std.testing.expectEqual(@as(u64, 0), plan.Fit.window(48 * gib, 1 * gib, 0, 0, 0));
-    try std.testing.expectError(error.Refused, admit(a, gpa, &c35_linear, idx35_lin, 1, 0, 4096, 48 * gib, &problem));
-    try std.testing.expect(std.mem.indexOf(u8, problem, "sparse") != null);
-    try std.testing.expectError(error.Refused, admit(a, gpa, &c35, idx35, 12, 0, 4096, 48 * gib, &problem));
-    // 125B with group=64 fails because ple_dim / 16 = 160 is not divisible by 64
-    const g64_125 = try std.mem.replaceOwned(u8, gpa, @embedFile("../fixtures/config.json"), "\"group_size\": 32", "\"group_size\": 64");
-    defer gpa.free(g64_125);
-    var c125_64 = try config.parse(gpa, g64_125);
-    defer c125_64.deinit();
-    try std.testing.expectError(error.Refused, admit(a, gpa, &c125_64, @embedFile("../fixtures/index.json"), 4, 0, 4096, 48 * gib, &problem));
-    try std.testing.expect(std.mem.indexOf(u8, problem, "divisible") != null);
-    // group=128 is refused outright
-    const g128_35 = try std.mem.replaceOwned(u8, gpa, cfg_35b_nested, "\"group_size\": 64", "\"group_size\": 128");
-    defer gpa.free(g128_35);
-    var c35_128 = try config.parse(gpa, g128_35);
-    defer c35_128.deinit();
-    try std.testing.expectError(error.Refused, admit(a, gpa, &c35_128, idx35, 1, 0, 4096, 48 * gib, &problem));
-    try std.testing.expect(std.mem.indexOf(u8, problem, "128") != null);
-    // TFQ6 refuses multi-rank (--tp > 1) and FP16-activation GPUs, and admits raw BF16 PLE on non-group-aligned widths
-    try std.testing.expectError(error.Refused, admitWithTfq6(a, gpa, &c35, idx35, 2, 0, 4096, 48 * gib, 16 * gib, true, &problem));
-    try std.testing.expect(std.mem.indexOf(u8, problem, "--tp 1") != null);
-    try std.testing.expectError(error.Refused, admitWithTfq6(a, gpa, &c35, idx35, 1, 0, 4096, 48 * gib, 16 * gib, false, &problem));
-    try std.testing.expect(std.mem.indexOf(u8, problem, "BF16") != null);
-    // Strip MLX scales/biases from 125B fixture PLE shards to test raw BF16 PLE with group=64 (160 cols/head)
-    var raw_125: []const u8 = @embedFile("../fixtures/index.json");
-    for (0..c125_64.ngram_shards) |s| {
-        var ps: [48]u8 = undefined;
-        var rs: [32]u8 = undefined;
-        var pb: [48]u8 = undefined;
-        var rb: [32]u8 = undefined;
-        const t1 = try std.mem.replaceOwned(u8, a, raw_125, try std.fmt.bufPrint(&ps, "ngram_embedding.shard_{d}.scales", .{s}), try std.fmt.bufPrint(&rs, "ngram_other.s_{d}", .{s}));
-        raw_125 = try std.mem.replaceOwned(u8, a, t1, try std.fmt.bufPrint(&pb, "ngram_embedding.shard_{d}.biases", .{s}), try std.fmt.bufPrint(&rb, "ngram_other.b_{d}", .{s}));
-    }
-    const v125 = try admitWithTfq6(a, gpa, &c125_64, raw_125, 1, 0, 4096, 96 * gib, 40 * gib, true, &problem);
-    try std.testing.expect(v125.fits and !v125.has_mtp);
-    // Raw BF16 PLE still requires ple_dim % group == 0 for quantized key_proj/value_proj
-    c125_64.ple_dim = 2064;
-    try std.testing.expectError(error.Refused, admitWithTfq6(a, gpa, &c125_64, raw_125, 1, 0, 4096, 96 * gib, 40 * gib, true, &problem));
-    try std.testing.expect(std.mem.indexOf(u8, problem, "divisible") != null);
 }

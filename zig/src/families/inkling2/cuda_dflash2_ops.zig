@@ -25,7 +25,7 @@ pub const TopkArgs = extern struct { rows: u32, vocab: u32, k: u32, stride: u32 
 pub const WalkArgs = extern struct { slots: u32, rank: u32, top: u32, vocab: u32, softcap: f32 };
 
 pub fn chunks(keys: u32) !u32 {
-    if (keys == 0 or keys > cfg.window_size + cfg.block_size) return error.DFlash2Shape;
+    if (keys == 0 or keys > cfg.window_size + cfg.max_block_size) return error.DFlash2Shape;
     return (keys + 127) / 128;
 }
 
@@ -74,7 +74,7 @@ fn go(f: cuda.Function, s: cuda.Stream, grid: cuda.Dim3, threads: u32, a: *cuda.
 }
 
 pub fn embed(k: *const Kernels, s: cuda.Stream, ids: u64, table: u64, weight: u64, out: u64, rows: usize, use_norm: bool, c: *const cfg.Config) !void {
-    if (rows == 0 or rows > cfg.block_size) return error.DFlash2Shape;
+    if (rows == 0 or c.block < 2 or c.block > cfg.max_block_size or rows > c.block) return error.DFlash2Shape;
     var a: cuda.Args = .{};
     a.add(ids);
     a.add(table);
@@ -95,7 +95,7 @@ pub fn norm16(k: *const Kernels, s: cuda.Stream, x: u64, weight: u64, out: u64, 
 }
 
 pub fn norm(k: *const Kernels, s: cuda.Stream, residual: u64, x: u64, weight: u64, out: u64, rows: usize, add: bool, c: *const cfg.Config) !void {
-    if (rows == 0 or rows > cfg.block_size) return error.DFlash2Shape;
+    if (rows == 0 or c.block < 2 or c.block > cfg.max_block_size or rows > c.block) return error.DFlash2Shape;
     var a: cuda.Args = .{};
     a.add(residual);
     a.add(x);
@@ -105,13 +105,13 @@ pub fn norm(k: *const Kernels, s: cuda.Stream, residual: u64, x: u64, weight: u6
     try go(k.norm_fn, s, .{ .x = @intCast(rows) }, 256, &a);
 }
 
-pub fn conv(k: *const Kernels, s: cuda.Stream, x: u64, dyn: u64, base: u64, out: u64, rows: usize, side: u32) !void {
-    if (rows == 0 or rows > cfg.block_size or side > 1) return error.DFlash2Shape;
+pub fn conv(k: *const Kernels, s: cuda.Stream, x: u64, dyn: u64, base: u64, out: u64, rows: usize, side: u32, block: u32) !void {
+    if (rows == 0 or block < 2 or block > cfg.max_block_size or rows > block or side > 1) return error.DFlash2Shape;
     var a: cuda.Args = .{};
     a.add(x);
     a.add(dyn);
     a.add(base);
-    a.add(ConvArgs{ .rows = @intCast(rows), .width = cfg.hidden, .block = cfg.block_size, .groups = cfg.conv_groups, .side = side });
+    a.add(ConvArgs{ .rows = @intCast(rows), .width = cfg.hidden, .block = block, .groups = cfg.conv_groups, .side = side });
     a.add(out);
     try go(k.conv_fn, s, .{ .x = (cfg.hidden + 255) / 256, .y = @intCast(rows) }, 256, &a);
 }
@@ -129,23 +129,24 @@ pub fn ctxKv(k: *const Kernels, s: cuda.Stream, kr: u64, vr: u64, kw: u64, ring_
 }
 
 pub fn blockQkv(k: *const Kernels, s: cuda.Stream, qr: u64, kr: u64, vr: u64, qw: u64, kw: u64, q: u64, kb: u64, vb: u64, anchor: u64, c: *const cfg.Config) !void {
-    if (anchor > std.math.maxInt(u32) - cfg.block_size) return error.DFlash2Shape;
+    if (c.block < 2 or c.block > cfg.max_block_size or anchor > std.math.maxInt(u32) - c.block) return error.DFlash2Shape;
     var a: cuda.Args = .{};
     a.add(qr);
     a.add(kr);
     a.add(vr);
     a.add(qw);
     a.add(kw);
-    a.add(BlockQkvArgs{ .rows = cfg.block_size, .block = cfg.block_size, .pos0 = @intCast(anchor), .eps = c.eps, .theta = c.theta });
+    a.add(BlockQkvArgs{ .rows = c.block, .block = c.block, .pos0 = @intCast(anchor), .eps = c.eps, .theta = c.theta });
     a.add(q);
     a.add(kb);
     a.add(vb);
-    try go(k.block_qkv_fn, s, .{ .x = cfg.q_heads + cfg.kv_heads, .y = cfg.block_size }, 32, &a);
+    try go(k.block_qkv_fn, s, .{ .x = cfg.q_heads + cfg.kv_heads, .y = c.block }, 32, &a);
 }
 
-pub fn attend(k: *const Kernels, s: cuda.Stream, q: u64, kb: u64, vb: u64, ring_k: u64, ring_v: u64, part: u64, out: u64, a: AttendArgs) !void {
-    if (a.rows != cfg.block_size or a.window != cfg.window_size or a.ring != cfg.ring_size or a.keys != a.retained + cfg.block_size or
-        a.chunks != try chunks(a.keys) or a.chunks == 0 or a.retained > a.anchor or a.lo > a.anchor or a.from > a.anchor + 1) return error.DFlash2Shape;
+pub fn attend(k: *const Kernels, s: cuda.Stream, q: u64, kb: u64, vb: u64, ring_k: u64, ring_v: u64, part: u64, out: u64, a: AttendArgs, block: u32) !void {
+    if (block < 2 or block > cfg.max_block_size or a.rows != block or a.window != cfg.window_size or a.ring != cfg.ring_size or
+        a.keys != a.retained + block or a.chunks != try chunks(a.keys) or a.chunks == 0 or a.retained > a.anchor or a.lo > a.anchor or a.from > a.anchor + 1)
+        return error.DFlash2Shape;
     var args: cuda.Args = .{};
     args.add(q);
     args.add(kb);
@@ -154,16 +155,16 @@ pub fn attend(k: *const Kernels, s: cuda.Stream, q: u64, kb: u64, vb: u64, ring_
     args.add(ring_v);
     args.add(a);
     args.add(part);
-    try go(k.attend_fn, s, .{ .x = cfg.kv_heads, .y = cfg.block_size, .z = a.chunks }, 32, &args);
+    try go(k.attend_fn, s, .{ .x = cfg.kv_heads, .y = block, .z = a.chunks }, 32, &args);
     var merge: cuda.Args = .{};
     merge.add(part);
     merge.add(a);
     merge.add(out);
-    try go(k.merge_fn, s, .{ .x = cfg.q_heads, .y = cfg.block_size }, 32, &merge);
+    try go(k.merge_fn, s, .{ .x = cfg.q_heads, .y = block }, 32, &merge);
 }
 
-pub fn silu(k: *const Kernels, s: cuda.Stream, gate: u64, up: u64, out: u64, count: usize) !void {
-    if (count == 0 or count > cfg.block_size * cfg.intermediate) return error.DFlash2Shape;
+pub fn silu(k: *const Kernels, s: cuda.Stream, gate: u64, up: u64, out: u64, count: usize, block: u32) !void {
+    if (block < 2 or block > cfg.max_block_size or count == 0 or count > @as(usize, block) * cfg.intermediate) return error.DFlash2Shape;
     var a: cuda.Args = .{};
     a.add(gate);
     a.add(up);
@@ -172,8 +173,8 @@ pub fn silu(k: *const Kernels, s: cuda.Stream, gate: u64, up: u64, out: u64, cou
     try go(k.silu_fn, s, .{ .x = @intCast((count + 255) / 256) }, 256, &a);
 }
 
-pub fn topk(k: *const Kernels, s: cuda.Stream, logits: u64, vals: u64, ids: u64, rows: usize) !void {
-    if (rows == 0 or rows != cfg.block_size - 1) return error.DFlash2Shape;
+pub fn topk(k: *const Kernels, s: cuda.Stream, logits: u64, vals: u64, ids: u64, rows: usize, block: u32) !void {
+    if (block < 2 or block > cfg.max_block_size or rows != block - 1) return error.DFlash2Shape;
     var a: cuda.Args = .{};
     a.add(logits);
     a.add(TopkArgs{ .rows = @intCast(rows), .vocab = cfg.valid_vocab, .k = cfg.top_k, .stride = cfg.padded_vocab });
@@ -183,13 +184,14 @@ pub fn topk(k: *const Kernels, s: cuda.Stream, logits: u64, vals: u64, ids: u64,
 }
 
 pub fn walk(k: *const Kernels, s: cuda.Stream, vals: u64, ids: u64, h: u64, pred: u64, succ: u64, seq: u64, c: *const cfg.Config) !void {
+    if (c.block < 2 or c.block > cfg.max_block_size) return error.DFlash2Shape;
     var a: cuda.Args = .{};
     a.add(vals);
     a.add(ids);
     a.add(h);
     a.add(pred);
     a.add(succ);
-    a.add(WalkArgs{ .slots = cfg.block_size - 1, .rank = c.rank, .top = c.top_k, .vocab = cfg.valid_vocab, .softcap = c.softcap });
+    a.add(WalkArgs{ .slots = c.block - 1, .rank = c.rank, .top = c.top_k, .vocab = cfg.valid_vocab, .softcap = c.softcap });
     a.add(seq);
     try go(k.walk_fn, s, .{ .x = 1 }, 256, &a);
 }
@@ -207,15 +209,19 @@ test "DFlash2 CUDA launch argument layouts match the by-value kernel ABI" {
     try std.testing.expectEqual(@as(usize, 12), @offsetOf(NormArgs, "add"));
     try std.testing.expectEqual(@as(usize, 36), @offsetOf(AttendArgs, "scale"));
     try std.testing.expectEqual(@as(u32, 17), try chunks(cfg.window_size + cfg.block_size));
+    try std.testing.expectEqual(@as(u32, 17), try chunks(cfg.window_size + cfg.max_block_size));
     try std.testing.expectError(error.DFlash2Shape, chunks(0));
-    try std.testing.expectError(error.DFlash2Shape, chunks(cfg.window_size + cfg.block_size + 1));
+    try std.testing.expectError(error.DFlash2Shape, chunks(cfg.window_size + cfg.max_block_size + 1));
 }
 
 test "DFlash2 launch shape errors precede undefined driver handles" {
     var k: Kernels = undefined;
     const c: cfg.Config = .{};
     try std.testing.expectError(error.DFlash2Shape, norm16(&k, undefined, 0, 0, 0, 0, &c));
-    try std.testing.expectError(error.DFlash2Shape, conv(&k, undefined, 0, 0, 0, 0, cfg.block_size, 2));
-    try std.testing.expectError(error.DFlash2Shape, topk(&k, undefined, 0, 0, 0, 1));
+    try std.testing.expectError(error.DFlash2Shape, conv(&k, undefined, 0, 0, 0, 0, cfg.block_size, 2, cfg.block_size));
+    try std.testing.expectError(error.DFlash2Shape, conv(&k, undefined, 0, 0, 0, 0, 17, 0, cfg.max_block_size));
+    try std.testing.expectError(error.DFlash2Shape, topk(&k, undefined, 0, 0, 0, 1, cfg.block_size));
+    try std.testing.expectError(error.DFlash2Shape, topk(&k, undefined, 0, 0, 0, 7, cfg.max_block_size));
+    try std.testing.expectError(error.DFlash2Shape, silu(&k, undefined, 0, 0, 0, 17 * cfg.intermediate, cfg.max_block_size));
     try std.testing.expectError(error.DFlash2Shape, ctxKv(&k, undefined, 0, 0, 0, 0, 0, 1, @as(u64, std.math.maxInt(u32)), &c));
 }

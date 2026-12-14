@@ -32,8 +32,9 @@ pub fn init(gpa: std.mem.Allocator, target: iface.Target, pass: iface.Pass, pric
     errdefer gpa.free(by_slot);
     @memset(by_slot, null);
     const draft_temp_scale = if (opts.draft_temp_scale != 1.0) opts.draft_temp_scale else try @import("dspark.zig").draftTempScale();
-    if (draft_temp_scale != 1.0) std.log.info("dsv41 draft_temp_scale: {d:.3} (0 = greedy draft, 1 = unchanged)", .{draft_temp_scale});
-    x.* = .{ .gpa = gpa, .target = target, .pass = pass, .opts = opts, .policy = policy, .scratch = std.heap.ArenaAllocator.init(gpa), .drafts = drafts, .conf = conf, .cand = cand, .base = base, .by_slot = by_slot, .draft_temp_scale = draft_temp_scale };
+    const draft_temp_adapt = opts.draft_temp_adapt or try @import("dspark.zig").draftTempAdapt();
+    if (draft_temp_scale != 1.0) std.log.info("dsv41 draft_temp_scale: {d:.3} (adapt={s}, 0 = greedy draft, 1 = unchanged)", .{ draft_temp_scale, if (draft_temp_adapt) "ema" else "static" });
+    x.* = .{ .gpa = gpa, .target = target, .pass = pass, .opts = opts, .policy = policy, .scratch = std.heap.ArenaAllocator.init(gpa), .drafts = drafts, .conf = conf, .cand = cand, .base = base, .by_slot = by_slot, .draft_temp_scale = draft_temp_scale, .draft_temp_adapt = draft_temp_adapt };
     x.policy.owner = x;
     var spec_opts = opts.spec;
     spec_opts.draft_temp_scale = draft_temp_scale;

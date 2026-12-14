@@ -61,6 +61,7 @@ fn poolChecks(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.B
 
 pub fn build(b: *std.Build) void {
     @import("zig/build/fixed_cpu.zig").apply(b); // first: everything below compiles for the host it sets
+    @import("zig/build/table_rows.zig").steps(b);
     @import("zig/build/test_allocator.zig").checks(b);
     @import("zig/build/shared_filtered_tests.zig").checks(b);
     // -Dgpu: one server for one GPU, nothing else (zig/build/product.zig)
@@ -86,6 +87,7 @@ pub fn build(b: *std.Build) void {
     defer @import("zig/build/host_tests.zig").wire(b, target);
     @import("zig/build/copy_source.zig").steps(b);
     @import("zig/build/checkpoint_io_host.zig").steps(b, target);
+    @import("zig/build/auto_fit_host.zig").steps(b, target);
     @import("zig/build/artifact_identity.zig").steps(b, target);
     if (target.result.os.tag == .macos) @import("zig/build/masked_values.zig").steps(b, target, .ReleaseSafe);
     const release_version = b.option([]const u8, "version", "Release version, exactly MAJOR.MINOR.PATCH");
@@ -98,12 +100,15 @@ pub fn build(b: *std.Build) void {
     const slide_test_hooks = b.option(bool, "slide-test-hooks", "Living Weights test hooks, such as TF_SLIDE_FORGET_FAIL (never in a release)") orelse false;
     if (slide_test_hooks and release_version != null) @panic("-Dslide-test-hooks is for test builds: a -Dversion release never carries it");
     build_options.addOption(bool, "slide_test_hooks", slide_test_hooks);
+    // One shared module: every consumer imports the same instance, so no compilation sees two roots for one file.
+    const build_options_module = build_options.createModule();
     const optimize = b.option(std.builtin.OptimizeMode, "optimize", "debug, safe, fast or small (default fast)") orelse .fast;
     // Nemotron's draft vocabulary (zig/src/families/nemotron/draft_ids.txt), for every backend
     const ids_files = b.addWriteFiles();
     _ = ids_files.addCopyFile(b.path("zig/src/families/nemotron/draft_ids.txt"), "draft_ids.txt");
     const draft_ids = b.createModule(.{ .root_source_file = ids_files.add("draft_ids.zig", "pub const text = @embedFile(\"draft_ids.txt\");\n") });
     const test_step = b.step("test", "Unit tests (macOS includes available Metal device checks)");
+    @import("zig/build/host_tests.zig").sharedReads(b);
     const uocr_prompt = b.createModule(.{
         .root_source_file = b.path("zig/src/families/uocr/prompt_plan.zig"),
         .target = target,
@@ -124,8 +129,11 @@ pub fn build(b: *std.Build) void {
     server_build.launchHostTests(b, test_step);
     server_build.confidentialXpuHostTests(b, test_step);
     @import("zig/build/qwen4.zig").steps(b, test_step);
+    @import("zig/build/qwen4_ios.zig").steps(b, draft_ids);
     @import("zig/build/qwen4_loop4hc_host.zig").steps(b, test_step);
     @import("zig/build/qwen4_loop4hc_metal.zig").steps(b);
+    @import("zig/build/qwen4_hc_cascade_host.zig").steps(b, test_step);
+    @import("zig/build/qwen4_hc_cascade_metal.zig").steps(b);
     @import("zig/build/mlx_qwen4.zig").steps(b, optimize, test_step);
     @import("zig/build/fsr.zig").steps(b, test_step);
     @import("zig/build/kernel_symbols.zig").tests(b, test_step);
@@ -135,6 +143,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(pipeline_registry_host);
     @import("zig/build/quant_geometry_host.zig").steps(b, test_step);
     @import("zig/build/glm_tfq3_host.zig").steps(b, test_step);
+    @import("zig/build/prefill_between_host.zig").steps(b);
     @import("zig/build/create_defaults_host.zig").steps(b, test_step);
     @import("zig/build/stage.zig").steps(b, test_step);
     @import("zig/build/glp.zig").tests(b, test_step);
@@ -143,6 +152,9 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/glp_serve.zig").tests(b, test_step);
     @import("zig/build/steer.zig").tests(b, test_step);
     @import("zig/build/dsv41_metal.zig").hostSteps(b);
+    @import("zig/build/exl3_prompt_host.zig").add(b);
+    @import("zig/build/exl3_walk_host.zig").add(b);
+    @import("zig/build/exl3_small_m_host.zig").add(b);
     const compile_kernels = b.step("compile-kernels-all", "Compile all registered CUDA fatbins and Metal runtime libraries without a GPU");
     @import("zig/build/step.zig").steps(b, test_step);
     if (b.graph.host.result.os.tag == .macos) {
@@ -164,6 +176,7 @@ pub fn build(b: *std.Build) void {
         @import("zig/build/glm_tfq3_host.zig").compileSteps(b, cross_mods.metal, cross_mods.engine);
         @import("zig/build/myelin_compile.zig").compileSteps(b, cross_mods.metal, cross_mods.engine);
         @import("zig/build/metal_prompt_sources.zig").steps(b, cross_mods.metal, cross_mods.engine, test_step);
+        b.step("test-step5-host", "Step-5 portable geometry and shared verify recordings").dependOn(@import("zig/build/step5_host.zig").recordingTests(b));
     } else {
         const runtime_mods = metalEngineModules(b, b.graph.host, .Debug, draft_ids);
         const empty = b.addWriteFiles().add("runtime-coverage-no-shaders.metallib", "");
@@ -172,6 +185,7 @@ pub fn build(b: *std.Build) void {
         @import("zig/build/glm_tfq3_host.zig").compileSteps(b, runtime_mods.metal, runtime_mods.engine);
         @import("zig/build/myelin_compile.zig").compileSteps(b, runtime_mods.metal, runtime_mods.engine);
         @import("zig/build/metal_prompt_sources.zig").hostSteps(b, runtime_mods.metal, runtime_mods.engine, test_step);
+        b.step("test-step5-host", "Step-5 portable geometry and shared verify recordings").dependOn(@import("zig/build/step5_host.zig").recordingTests(b));
     }
     @import("zig/build/h3_host.zig").tests(b, target, test_step);
     @import("zig/build/mistral_contrastive_host.zig").tests(b, test_step);
@@ -198,6 +212,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/molmo3_host.zig").steps(b, test_step);
     @import("zig/build/qwen3_asr_host.zig").steps(b, test_step);
     @import("zig/build/parakeet_tdt_host.zig").steps(b, test_step);
+    @import("zig/build/cohere_asr_v2_host.zig").steps(b, test_step);
     if (b.graph.host.result.os.tag == .macos) {
         const budget_mods = metalEngineModules(b, b.graph.host, .Debug, draft_ids);
         const budget_empty = b.addWriteFiles().add("budget-compile-only.metallib", "");
@@ -208,7 +223,7 @@ pub fn build(b: *std.Build) void {
         b.step("test-spark25-budget-metal-host", "Spark2.5's Metal load budget: shards, stacks and scratch against the limit, no device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = budget_mods.engine, .filters = &.{"spark metal budget:"} })).step);
         b.step("test-token-ids-metal-host", "Drafted and fed ids past the embedding refused before any device work").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = budget_mods.engine, .filters = &.{"token ids:"} })).step);
         @import("zig/build/flashnext_budget.zig").compileHost(b, budget_mods.metal, budget_mods.engine, budget_mods.lanes);
-        @import("zig/build/residency_host.zig").compileHost(b, budget_mods.metal, budget_mods.engine, budget_mods.lanes);
+        @import("zig/build/residency_host.zig").compileHost(b, budget_mods.metal, budget_mods.engine, budget_mods.lanes, build_options_module);
         @import("zig/build/dsv41_metal.zig").steps(b, budget_mods.metal, budget_mods.sources, test_step);
         @import("zig/build/slide_host.zig").metal(b, budget_mods);
         @import("zig/build/moss_image_teacher_host.zig").compileMetal(b, budget_mods.metal, budget_mods.engine);
@@ -222,10 +237,9 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/native/xpu_admit.zig"), .target = target }) })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/limits.zig"), .target = target }) })).step);
     @import("zig/build/moss_image_teacher_host.zig").steps(b, test_step);
-    // MOSS-Image's seeded starting latents and its schedule against torch's, host computations on every platform
-    for ([_][]const u8{ "noise", "schedule" }) |name| {
-        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("zig/src/families/moss_image/{s}.zig", .{name})), .target = target }) })).step);
-    }
+    // MOSS-Image's schedule against torch's, host computations on every platform
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/moss_image/schedule.zig"), .target = target }) })).step);
+    @import("zig/build/diffusion_host.zig").steps(b, test_step);
     @import("zig/build/metal_cost_host.zig").compile(b, draft_ids);
     if (b.graph.host.result.os.tag != .macos) {
         const admission_target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos });
@@ -241,7 +255,7 @@ pub fn build(b: *std.Build) void {
         }
         const admission_empty = b.addWriteFiles().add("admission-compile-only.metallib", "");
         admission_mods.sources.addImport("nemotron_packed_metallib", embedded(b, admission_empty, "nemotron_packed.metallib"));
-        @import("zig/build/residency_host.zig").compileTarget(b, admission_target, admission_mods.metal, admission_mods.engine, admission_mods.lanes);
+        @import("zig/build/residency_host.zig").compileTarget(b, admission_target, admission_mods.metal, admission_mods.engine, admission_mods.lanes, build_options_module);
     }
     if (b.graph.host.result.os.tag != .macos) @import("zig/build/persistence_host.zig").steps(b, draft_ids);
     const cost_cases = b.addTest(.{ .root_module = b.createModule(.{
@@ -281,9 +295,11 @@ pub fn build(b: *std.Build) void {
         @import("zig/build/h3_image_prompt_cuda.zig").steps(b, target, optimize, cuda_options, test_step);
     }
     const tp_options = @import("zig/build/options.zig").tp(b);
+    const metal_lib = b.option([]const u8, "metal-lib", "Library (.a or .so) exporting the ObjC/Metal C ABI for Linux arm64 Metal builds");
     switch (target.result.os.tag) {
-        .macos => metalTargets(b, target, optimize, draft_ids, build_options, test_step),
-        .linux, .windows => cuda_build.targets(b, target, optimize, draft_ids, build_options, cuda_options),
+        .macos => metalTargets(b, target, optimize, draft_ids, build_options, test_step, null),
+        .linux => if (metal_lib != null) metalTargets(b, target, optimize, draft_ids, build_options, test_step, metal_lib) else cuda_build.targets(b, target, optimize, draft_ids, build_options, cuda_options),
+        .windows => cuda_build.targets(b, target, optimize, draft_ids, build_options, cuda_options),
         else => {},
     }
     @import("zig/build/gemma4_backward.zig").tests(b, test_step);
@@ -297,12 +313,12 @@ pub fn build(b: *std.Build) void {
         const gemma4_host_mods = metalEngineModules(b, b.graph.host, .Debug, draft_ids);
         gemma4_host_mods.sources.addImport("nemotron_packed_metallib", embedded(b, b.addWriteFiles().add("gemma4-compile-empty.metallib", ""), "nemotron_packed.metallib"));
         @import("zig/build/gemma4_host.zig").compileHost(b, gemma4_host_mods.metal, gemma4_host_mods.engine, gemma4_host_mods.lanes, gemma4_host_mods.sources);
-        @import("zig/build/qwen27_host.zig").compileHost(b, gemma4_host_mods.metal, gemma4_host_mods.engine, gemma4_host_mods.lanes);
+        @import("zig/build/qwen27_host.zig").compileHost(b, gemma4_host_mods.metal, gemma4_host_mods.engine, gemma4_host_mods.lanes, build_options_module);
         @import("zig/build/glm_disk_host.zig").steps(b, gemma4_host_mods.metal, gemma4_host_mods.engine, gemma4_host_mods.lanes, test_step);
         @import("zig/build/prefill_widths_metal.zig").compileHost(b, gemma4_host_mods.engine, gemma4_host_mods.lanes);
         @import("zig/build/prefill_widths_metal.zig").rest(b, gemma4_host_mods.engine, gemma4_host_mods.lanes);
     }
-    @import("zig/build/qwen27_host.zig").tests(b, test_step);
+    @import("zig/build/qwen27_host.zig").tests(b, test_step, build_options_module);
     @import("zig/build/prefill_widths_metal.zig").tests(b, test_step);
     const xgrammar = grammar_build.option(b);
     dist_build.targets(b, draft_ids, build_options, release_version, xgrammar);
@@ -316,8 +332,15 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/gradient_host.zig").add(b);
     @import("zig/build/glm_pdl_scan.zig").add(b);
     @import("zig/build/living_tools_host.zig").steps(b);
-    cuda_build.hostTests(b, draft_ids, build_options, test_step, target.result.os.tag != .macos);
+    cuda_build.hostTests(b, draft_ids, build_options, test_step, target.result.os.tag != .macos and metal_lib == null);
     @import("zig/build/flashnext_loop_host.zig").group(b);
+    const loop_order = b.step("test-cuda-loop-order-host", "Legacy visit and cache-slot parity for the published CUDA loop configs");
+    for ([_][]const u8{
+        "test-nanbeige43-cuda-host",
+        "test-qwen35-loop-host",
+        "test-flashnext-loop-adapter-host",
+        "test-flashnext-loop-graphs-host",
+    }) |name| loop_order.dependOn(&b.top_level_steps.get(name).?.step);
     @import("zig/build/pull_tests.zig").compile(b, target, draft_ids);
     @import("zig/build/env_defaults.zig").steps(b, draft_ids, test_step);
     @import("zig/build/no_backend_host.zig").steps(b, test_step);
@@ -339,6 +362,7 @@ pub fn build(b: *std.Build) void {
     }
     poolChecks(b, b.graph.host, test_step);
     core_checks.tuneHostTests(b, b.graph.host, test_step);
+    core_checks.verifyHostTests(b, b.graph.host, test_step);
     const with_hip = b.option(bool, "hip", "Enable the opt-in HIP backend and its host/device targets") orelse false;
     const hip_options = hip_build.options(b); // declared on every target (#1165), used only with -Dhip=true
     hip_build.loaderTests(b, test_step);
@@ -346,12 +370,13 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/nemotron_parse.zig").hostTests(b, test_step);
     if (with_hip) hip_build.steps(b, target, optimize, build_options, test_step, hip_options);
     const with_vulkan = b.option(bool, "vulkan", "Enable the opt-in Vulkan backend and its host/device targets") orelse false;
+    @import("zig/build/vulkan_greedy_words.zig").tests(b, test_step);
     const vulkan_options = vulkan_build.options(b); // declared on every target, used only with -Dvulkan=true
     if (with_vulkan) {
         vulkan_build.steps(b, target, optimize, test_step, vulkan_options);
         @import("zig/build/vulkan_model.zig").steps(b, target, optimize, test_step, vulkan_options, build_options);
     }
-    exlr8_build.hostTests(b, target, test_step);
+    if (metal_lib == null) exlr8_build.hostTests(b, target, test_step);
     @import("zig/build/exl3_quant.zig").hostTargets(b, target, optimize, test_step);
     @import("zig/build/gemma4_exlr8.zig").hostTests(b, test_step);
     xpu_build.steps(b, target, optimize, build_options);
@@ -397,6 +422,7 @@ pub fn build(b: *std.Build) void {
     // the chat template's nesting, step, stack and memory limits (zig/src/core/template/limits_test.zig), on every host
     const template_limits = b.createModule(.{ .root_source_file = b.path("zig/src/core/template/template.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true });
     b.step("test-template-limits-host", "Chat template nesting, render steps, stack and memory limits without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = template_limits, .filters = &.{"security:"} })).step);
+    @import("zig/build/cuda_round_attribution_host.zig").wire(b, test_step);
     @import("zig/build/template_prefix.zig").add(b, test_step);
     @import("zig/build/cpu.zig").steps(b, target, optimize, build_options, cuda_options.strip, test_step);
     sys_build.wire(b);

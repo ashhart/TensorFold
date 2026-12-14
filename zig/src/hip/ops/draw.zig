@@ -47,3 +47,29 @@ pub fn topkRows(o: Ops, logits: Tensor, rows: usize, n: usize, ks: u64, stride: 
     if (logits.kind == .f32) return error.BadShape;
     try o.l.tf_topk_rows(p(logits.ptr), int(rows), int(n), i(ks), int(stride), i(ids), p(values), o.stream);
 }
+
+/// Merges `tail_n` tail logits at global ids `[tail_offset, tail_offset + tail_n)` into each row's top-k winners.
+pub fn topkMergeTail(
+    o: Ops,
+    tail_logits: Tensor,
+    rows: usize,
+    tail_n: usize,
+    tail_offset: usize,
+    ks: u64,
+    stride: usize,
+    ids: u64,
+    values: u64,
+) Error!void {
+    if (tail_logits.kind == .f32) return error.BadShape;
+    try o.l.tf_topk_merge_tail(
+        p(tail_logits.ptr),
+        int(rows),
+        int(tail_n),
+        int(tail_offset),
+        i(ks),
+        int(stride),
+        i(ids),
+        p(values),
+        o.stream,
+    );
+}

@@ -1,6 +1,6 @@
 # Verified copies on CUDA lane hosts
 
-Gemma 4, MiniMax M3, Kolibri-1, Spark and Dory can opt into the lane core's root and context copies with a four-token match, as Nemotron does. The existing verification widths and model arithmetic are unchanged. Copies come from request history, then the ordinary target verifies them; a mismatched token stops the accepted prefix.
+Gemma 4, MiniMax M3, Bienenelfe-1, Spark and Dory can opt into the lane core's root and context copies with a four-token match, as Nemotron does. The existing verification widths and model arithmetic are unchanged. Copies come from request history, then the ordinary target verifies them; a mismatched token stops the accepted prefix.
 
 The default retains each family's existing suffix-copy policy and eight-token match. Set the matching load-time option to 1 to try root and context copies: `TF_GEMMA4_COPIES`, `TF_MINIMAX_COPIES`, `TF_KOLIBRI_COPIES`, `TF_SPARK_COPIES` or `TF_DORY_COPIES`. Unset or 0 keeps the existing policy. Other values refuse startup by name. Keep MiniMax at its default policy until a runnable CUDA checkpoint has a qualifying cell.
 
@@ -23,6 +23,13 @@ they use GLM's existing two-GB10 EXL3 target-window and shared-row tables as see
 With the opt-in, `--mtp-confidence` caps the head's probability prefix using the shared confidence rule while copied
 rows remain costed. The allocator can choose plain instead of a head proposal. The default confidence path is unchanged.
 No row-cost learner is added here; live learned target costs belong to the lane core (#2111).
+
+`TF_GLM_COPY_SHARE=1`, with `TF_GLM_COPIES=1`, lets a copy in a shared round take the lone ramp too (`2w+1` after a
+copy kept whole, back to the first copy's three tokens after a miss), capped at its stream's share of the round's 32
+rows less its pending row: 15 tokens at two streams, 7 at four, and three from seven streams on. Without it every copy
+in a shared round stays three tokens wide, and only a stream alone ramps. The cap leaves the other streams' rows open;
+the prices still decide what fills them. Unset or 0 keeps the facts above, and 1 without `TF_GLM_COPIES=1` refuses at
+the open. With `TF_GLM_SHARED=0` each stream's copy keeps three tokens, and Recall keeps its width.
 
 Load timing covers short contexts and one stream, and the seed tables came from an older DFlash2 profile, so neither
 establishes total round cost at a new checkpoint, long context, rank layout or high concurrency. Keep the default off until exact TP=2 whole-model replies and measured cost

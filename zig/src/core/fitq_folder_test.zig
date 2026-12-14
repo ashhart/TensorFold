@@ -314,3 +314,30 @@ test "FITQ drafter: golden fixture drafter.fitq passes container and metadata in
     try std.testing.expectEqualStrings("mtp_drafter.", info.source_prefix.?);
     try std.testing.expect(info.target_weights_sha256 == null);
 }
+
+fn inspectGrowthDrafter(allocator: std.mem.Allocator, path: []const u8, model_type: []const u8, prefix: []const u8) !void {
+    var info = try folder.inspectDrafter(allocator, std.testing.io, path, .{});
+    defer info.deinit();
+    try std.testing.expectEqualStrings(model_type, info.target_model_type);
+    try std.testing.expectEqualStrings(prefix, info.source_prefix.?);
+    try std.testing.expectEqualStrings(path, info.path);
+}
+
+test "FITQ drafter: returned arena owns metadata after growth and cleans up allocation failures" {
+    const t = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const model_type = try a.alloc(u8, 4096);
+    @memset(model_type, 'm');
+    const prefix = try a.alloc(u8, 512);
+    @memset(prefix, 'p');
+    const hash = shaHex(model_cfg);
+    var f = try drafterFixture(a, model_type, &hash, null);
+    try setMeta(&f, "drafter", try std.fmt.allocPrint(a, "{{\"linear\":\"plain8\",\"source\":{{\"prefix\":\"{s}\"}},\"target\":{{\"config_sha256\":\"{s}\",\"model_type\":\"{s}\"}}}}", .{ prefix, hash, model_type }));
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "growth.fitq", .data = try f.image(.{}) });
+    const path = try tmp.dir.realPathFileAlloc(t.io, "growth.fitq", a);
+    try t.checkAllAllocationFailures(t.allocator, inspectGrowthDrafter, .{ path, model_type, prefix });
+}

@@ -52,6 +52,11 @@ pub fn main(init: std.process.Init) !u8 {
         const bound: ?[2]f64 = if (bounded) .{ try std.fmt.parseFloat(f64, args[6]), try std.fmt.parseFloat(f64, args[7]) } else null;
         return vision(init, a, args[1], args[3], try std.fmt.parseInt(u32, args[4], 10), bound, args[first..]);
     }
+    if (args.len >= 3 and std.mem.eql(u8, args[2], "looped")) {
+        const code = try @import("qwen35_looped_check.zig").run(init, a, args);
+        if (code == 2) std.debug.print("{s}", .{usage});
+        return code;
+    }
     if (args.len >= 4 and std.mem.eql(u8, args[2], "readout")) {
         const code = try @import("qwen35_cuda_readout.zig").run(init, a, args);
         if (code == 2) std.debug.print("{s}", .{usage});

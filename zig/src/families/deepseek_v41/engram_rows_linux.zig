@@ -19,10 +19,11 @@ const Pool = engram_io.Pool;
 const Aio = engram_io.Aio;
 pub const pollEnv = engram_io.pollEnv;
 pub const aioEnv = engram_io.aioEnv;
+pub const reapBatchEnv = engram_io.reapBatchEnv;
 pub const poolThreads = engram_io.poolThreads;
 const nowNs = engram_io.nowNs;
 
-pub const Stats = struct { hits: u64 = 0, waited: u64 = 0, misses: u64 = 0, issued: u64 = 0, reads: u64 = 0, bytes: u64 = 0, wait_ns: u64 = 0 };
+pub const Stats = struct { hits: u64 = 0, waited: u64 = 0, misses: u64 = 0, issued: u64 = 0, reads: u64 = 0, bytes: u64 = 0, wait_ns: u64 = 0, reap_calls: u64 = 0, reap_max_ask: u32 = 0 };
 
 pub const Rows = struct {
     gpa: std.mem.Allocator,
@@ -32,6 +33,8 @@ pub const Rows = struct {
     pool: ?*Pool = null,
     /// no io_uring, TF_DSV41_ENGRAM_AIO=1: native AIO (in place of the pool)
     aio: ?Aio = null,
+    /// TF_DSV41_ENGRAM_REAP_BATCH=1: wait/drain reap up to 64 completions at a time (default off: 1)
+    reap_batch: bool = false,
     batches: std.ArrayList(Batch) = .empty,
     lut: *[65536]u16,
     cap: u32,
@@ -66,6 +69,7 @@ pub const Rows = struct {
             made += 1;
             if (t.h.layer != l) return error.BadEngramShard;
         }
+        r.reap_batch = try reapBatchEnv();
         // TF_DSV41_ENGRAM_URING=0: the reader threads even where io_uring works (a container that allows it, A/B)
         const uring_off = !try @import("sys").environment.read(bool, "TF_DSV41_ENGRAM_URING", true);
         r.ring = (if (uring_off) error.PermissionDenied else linux.IoUring.init(256, 0)) catch |e| blk: {
@@ -84,6 +88,16 @@ pub const Rows = struct {
             break :blk null;
         };
         return r;
+    }
+
+    pub fn reapCap(r: *const Rows) u32 {
+        return if (r.reap_batch) 64 else 1;
+    }
+
+    pub fn noteReap(r: *Rows, at_least: u32) void {
+        if (r.ring == null and r.aio == null) return;
+        r.stats.reap_calls += 1;
+        r.stats.reap_max_ask = @max(r.stats.reap_max_ask, at_least);
     }
 
     pub const startAio = engram_io.startAio;

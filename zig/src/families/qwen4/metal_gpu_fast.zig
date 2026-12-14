@@ -56,7 +56,7 @@ pub fn hcFused(g: anytype, hc: anytype, h: anytype, normed: anytype, low: anytyp
     const fast = if (g.bf16) |*f| f else return false;
     const Bf16 = Bf16Mod.Kernels(G.Metal);
     if (!hc.norm.prepared or h.rows == 0 or h.rows > G.projection_rows) return false;
-    if ((h.offset & 7) != 0 or (normed.offset & 7) != 0 or (low.offset & 7) != 0 or (g.c.hidden & 3) != 0) return false;
+    if ((h.offset & 7) != 0 or (normed.offset & 15) != 0 or (low.offset & 15) != 0 or (g.c.hidden & 3) != 0) return false;
     if (hc.down.exl3_halves != 0 or hc.up.exl3_halves != 0) return false;
     var down_p = hc.down.params;
     down_p.rows = @intCast(h.rows);
@@ -79,6 +79,14 @@ pub fn hcFused(g: anytype, hc: anytype, h: anytype, normed: anytype, low: anytyp
         fast.encodeAct(enc, down_p, normed.buffer, normed.offset, hc.down.weight, low.buffer, low.offset, low.width, 0, 1, @intCast(g.c.streams), true);
     }
     fast.hcUpMix(enc, h.rows, g.c.hidden, low.width, g.c.streams, low.buffer, low.offset, hc.up.weight, normed.buffer, normed.offset, mixed.buffer, mixed.offset);
+    return true;
+}
+
+pub fn embedBroadcast(g: anytype, src: anytype, dst: anytype, hidden: usize, streams: usize) !bool {
+    if (!enabled(g)) return false;
+    const fast = if (g.bf16) |*f| f else return false;
+    if ((hidden & 7) != 0 or (src.offset & 15) != 0 or (dst.offset & 15) != 0 or src.rows == 0) return false;
+    fast.embedBroadcast(try g.encoder(), src.buffer, src.offset, dst.buffer, dst.offset, src.rows, hidden, streams);
     return true;
 }
 
@@ -113,7 +121,7 @@ pub fn hcFusedPreNormed(g: anytype, hc: anytype, rows: usize, low: anytype, mixe
     const fast = if (g.bf16) |*f| f else return false;
     const Bf16 = Bf16Mod.Kernels(G.Metal);
     const pn = g.pre_normed orelse return false;
-    if (rows == 0 or rows > g.pre_normed_rows or rows > G.projection_rows or (low.offset & 7) != 0 or (g.c.hidden & 3) != 0) return false;
+    if (rows == 0 or rows > g.pre_normed_rows or rows > G.projection_rows or (low.offset & 15) != 0 or (g.c.hidden & 3) != 0) return false;
     if (hc.down.exl3_halves != 0 or hc.up.exl3_halves != 0) return false;
     var down_p = hc.down.params;
     down_p.rows = @intCast(rows);
@@ -175,26 +183,50 @@ pub fn routedFused(
     dp.rows = @intCast(x.rows);
     if (!Bf16.canHandle(rp, x.offset) or !Bf16.canHandle(srp, x.offset) or !Bf16.canHandle(gp, x.offset) or !Bf16.canHandle(up, x.offset) or !Bf16.canHandle(dp, shared_act.offset) or gp.n != up.n or gp.k != up.k) return false;
     const enc = try g.encoder();
+    if (x.rows == 1 and g.c.experts <= 256) {
+        fast.encode(enc, rp, x.buffer, x.offset, router_w.weight, logits.buffer, logits.offset, logits.width, 0, false);
+        fast.encode(enc, srp, x.buffer, x.offset, shared_router_w.weight, shared_gate.buffer, shared_gate.offset, shared_gate.width, 0, true);
+        ex.encodeRouteRotGuR1(enc, g, layer, x, logits, picks, weights, false);
+        fast.encodeGuSwiglu(enc, gp, x.buffer, x.offset, dense.gate.weight, dense.up.weight, shared_act.buffer, shared_act.offset, true);
+        if (ex.canFusedR1(g, layer, 1)) {
+            ex.encodeGuSwigluR1(enc, g, layer, picks, false);
+            fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
+            ex.encodeDownCombR1(enc, g, layer, shared_gate, shared, picks, weights, y, true);
+            return true;
+        }
+        ex.encodeGu(enc, g, layer, x, picks, true);
+        ex.encodeSwigluRot(enc, g, layer, x.rows, picks, false);
+        fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
+        ex.encodeDown(enc, g, layer, x.rows, picks, true);
+        ex.encodeCombine(enc, g, layer, x.rows, shared_gate, shared, picks, weights, y);
+        return true;
+    }
     fast.encode(enc, rp, x.buffer, x.offset, router_w.weight, logits.buffer, logits.offset, logits.width, 0, false);
     fast.encode(enc, srp, x.buffer, x.offset, shared_router_w.weight, shared_gate.buffer, shared_gate.offset, shared_gate.width, 0, false);
     fast.encodeGuSwiglu(enc, gp, x.buffer, x.offset, dense.gate.weight, dense.up.weight, shared_act.buffer, shared_act.offset, true);
-    if (x.rows == 1 and g.c.experts <= 256) {
-        ex.encodeRouteRotGuR1(enc, g, layer, x, logits, picks, weights, false);
-        fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
-        ex.encodeGu(enc, g, layer, x.rows, picks, true);
-    } else if (ex.canRouteBucket(g, layer, x.rows)) {
+    if (ex.canRouteBucket(g, layer, x.rows)) {
         ex.encodeRouteBucket(enc, g, x.rows, logits, picks, weights, false);
         fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
-        ex.encodeRotGuIn(enc, g, layer, x, picks, true);
-        ex.encodeGu(enc, g, layer, x.rows, picks, true);
+        if (!ex.canGuFused(layer, x.rows)) ex.encodeRotGuIn(enc, g, layer, x, picks, true);
+        ex.encodeGu(enc, g, layer, x, picks, true);
     } else {
         ex.encodeRoute(enc, g, x.rows, logits, picks, weights, false);
         fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
         ex.encodePreMatmul(enc, g, layer, x, picks, true);
-        ex.encodeGu(enc, g, layer, x.rows, picks, true);
+        ex.encodeGu(enc, g, layer, x, picks, true);
     }
     ex.encodeSwigluRot(enc, g, layer, x.rows, picks, true);
     ex.encodeDown(enc, g, layer, x.rows, picks, true);
     ex.encodeCombine(enc, g, layer, x.rows, shared_gate, shared, picks, weights, y);
     return true;
+}
+
+pub fn enableQ8(comptime Bf16: type, comptime Q8: type, g: anytype, a: std.mem.Allocator) void {
+    if (comptime Bf16 != void) if (g.bf16) |*b| {
+        b.enableQ8(a, g.backend.device);
+        return;
+    };
+    if (comptime Q8 != void) if (g.q8 == null) {
+        g.q8 = Q8.load(a, g.backend.device);
+    };
 }

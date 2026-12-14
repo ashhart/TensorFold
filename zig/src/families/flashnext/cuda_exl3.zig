@@ -110,6 +110,17 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return @intCast(k2);
         }
 
+        fn sharedInput(suh_g: []const u8, suh_u: []const u8, row_bytes: usize) bool {
+            if (row_bytes == 0 or suh_g.len != suh_u.len or suh_g.len % row_bytes != 0) return false;
+            const first = suh_g[0..row_bytes];
+            var off: usize = 0;
+            while (off < suh_g.len) : (off += row_bytes) {
+                if (!std.mem.eql(u8, suh_g[off..][0..row_bytes], first)) return false;
+                if (!std.mem.eql(u8, suh_u[off..][0..row_bytes], first)) return false;
+            }
+            return true;
+        }
+
         fn uniformK2(k2s: []const i32) u32 {
             if (k2s.len == 0) return 0;
             for (k2s[1..]) |v| if (v != k2s[0]) return 0;
@@ -223,7 +234,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 .uniform_k2 = u_all,
                 .uniform_k2_gu = u_gu,
                 .uniform_k2_d = ud,
-                .shared_input = std.mem.eql(u8, suh_g, suh_u),
+                .shared_input = sharedInput(suh_g, suh_u, d * 2),
                 .gu_stride = 0,
                 .limit = 0,
                 .act_mode = 1, // standard FP32 SiLU/SwiGLU (matches Qwen4 BF16/NVFP4)
@@ -412,6 +423,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
             try q.put(a, "codebook", .{ .string = "bad_cb" });
             try std.testing.expectEqualStrings("quantization_config.codebook", mismatch(q).?);
+        }
+
+        test "sharedInput requires every expert gate and up suh row to match expert zero" {
+            try std.testing.expect(sharedInput(&.{ 1, 2, 1, 2 }, &.{ 1, 2, 1, 2 }, 2));
+            try std.testing.expect(!sharedInput(&.{ 1, 2, 3, 4 }, &.{ 1, 2, 3, 4 }, 2));
+            try std.testing.expect(!sharedInput(&.{ 1, 2, 1, 2 }, &.{ 1, 2, 3, 4 }, 2));
         }
     };
 }

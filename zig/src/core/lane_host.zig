@@ -35,6 +35,8 @@ const reply_keep = @import("lane_host_reply_keep.zig");
 const remote = @import("lane_remote.zig");
 
 pub const LaneHost = struct {
+    pub const Elastic = @import("cache_elastic.zig").Pool;
+    elastic: ?*Elastic = null,
     gpa: Allocator,
     io: std.Io,
     core: *lanes.Engine,
@@ -60,6 +62,7 @@ pub const LaneHost = struct {
     lone_job: ?*Job = null, // the job that driver holds now
     cache_at: i64 = 0, // wall-clock ms of the last full cache and disk copy (republished at 1 Hz at most)
     page_disk: ?*@import("prompt_page_disk.zig").Tier = null,
+    share_store: ?ShareStore = null, // TF_KV_SHARE: a family's store keeps prompts as pool pages (no `cache` then)
     cache: ?*pc.Store = null, // kept prompt states (engine thread only); the backend restores and saves them
     scoped: @import("handover_stores.zig").Stores = .{}, // #2349: each handover scope's own store (engine thread only)
     handoff: remote.Bind = .{}, // remote prefix, export, keep
@@ -87,6 +90,7 @@ pub const LaneHost = struct {
     share: fill.Share = .{}, // prompt work's share of wall time beside decoding streams (lane_host_fill.zig)
     srpt: @import("lane_host_srpt.zig").Srpt = .{}, // TENSORFOLD_PREFILL_ORDER=srpt: less work left goes first
     decode_cap: bool = false, // --decode-share given by flag (the env never opts in): a chunk-invariant family may cap
+    between_rows: u32 = 0, // TENSORFOLD_PREFILL_BETWEEN: a long prompt's rows a visit beside decoders (0: one chunk)
     prefix: @import("lane_host_prefix.zig").Wait = .{}, // a request's wait for a cut another prompt is filling
     priority_age_ns: i96 = 0, // a background request older than this may precede foreground work (0: FIFO)
     finals: std.ArrayList(usize) = .empty,
@@ -114,7 +118,7 @@ pub const LaneHost = struct {
         var shown = info_.ofLanes();
         shown.draft_kv = shown.draft_kv orelse core.cfg.draft_kv;
         shown.draft_sources = shown.draft_sources.ofLanes(core.cfg, shown.lanes);
-        return .{ .gpa = gpa, .io = io, .core = core, .info_ = shown, .share = fill.decodeShare.resolved(info_.decode_share, info_.default_decode_share), .decode_cap = fill.decodeShare.capped(info_.decode_share, info_.default_decode_share), .prefix = .fromEnv(), .priority_age_ns = @import("lane_host_admit.zig").ageFromEnv(), .pressure = .fromEnv(), .srpt = .fromEnv(), .kv = ledger.of(info_) };
+        return .{ .gpa = gpa, .io = io, .core = core, .info_ = shown, .share = fill.decodeShare.resolved(info_.decode_share, info_.default_decode_share), .decode_cap = fill.decodeShare.capped(info_.decode_share, info_.default_decode_share), .prefix = .fromEnv(), .priority_age_ns = @import("lane_host_admit.zig").ageFromEnv(), .pressure = .fromEnv(), .srpt = .fromEnv(), .between_rows = @import("lane_host_between.zig").fromEnv(), .kv = ledger.of(info_) };
     }
     /// A paged family's pool counts in this host's ledger, the only test its promises pass (#1943); before `start`.
     pub fn countPool(h: *LaneHost, pool: anytype) error{ PoolHasHost, NoClassHook }!void {
@@ -126,6 +130,11 @@ pub const LaneHost = struct {
     }
 
     pub fn start(h: *LaneHost) !void {
+        h.core.cfg.checkSharedPrices() catch {
+            std.log.err("shared rounds would draft unpriced: no shared-round cost table (time the target's windows, or set shared_heads = false)", .{});
+            return error.UnpricedSharedDrafts;
+        };
+        if (h.cache) |cache| cache.rules.edit_cache = cache.rules.edit_cache orelse h.core.cfg.edit_cache;
         if (h.rounds != null and ledger.priced(h)) return error.LedgerWithRounds; // a planner admits past takeJob
         // opened here, not at init: an owner failing before start leaks no file; a failed start closes it below
         lane_trace.openInto(&h.trace, h.gpa, h.io);
@@ -206,10 +215,15 @@ pub const LaneHost = struct {
         return @ptrCast(@alignCast(ctx));
     }
 
+    /// A family's share store: it keeps prompts as the cache does, and keys them by salt when `salted`.
+    pub const ShareStore = struct { salted: bool };
+
     fn infoFn(ctx: *anyopaque) Info {
-        var i = self(ctx).info_;
+        const h = self(ctx);
+        var i = h.info_;
+        i.prompt_cache = i.prompt_cache or h.share_store != null;
         // Its store uses the cache key; Recall skips salted requests.
-        i.cache_salt = self(ctx).cache != null or self(ctx).page_disk != null;
+        i.cache_salt = h.cache != null or (if (h.share_store) |x| x.salted else false);
         return i;
     }
 
@@ -328,12 +342,18 @@ pub const LaneHost = struct {
         if (h.rounds) |rd| rd.vtable.left(rd.ctx, @intFromPtr(job));
         job.reported();
         job.cache_promise = .{};
+        const adaptive = if (job.started) job.adaptiveStats() else null;
         if (job.scoped) |x| h.scoped.release(h.gpa, h.cache.?, x);
         h.gpa.free(job.marks);
         h.gpa.free(job.key);
         const s = &job.stream;
         const stats: Stats = if (job.started) .{ .rounds = s.rounds, .grammar = if (s.grammar_time.windows > 0) s.grammar_time else null, .drafted = s.drafted, .accepted = s.accepted, .min_rows = s.min_rows, .prefill_widths = s.prefill_widths.items, .loop_period = s.loop_period, .gpu_seconds = s.gpu_seconds, .memory_version = job.memory_version, .prefill_seconds = if (job.prefilled) |done| @as(f64, @floatFromInt(@as(i64, @intCast(@max(0, done - job.began))))) / 1e9 else null, .remote_prefix = if (s.reuse.remote) s.cached else 0, .pulled_prefix = if (s.reuse.pulled) s.cached else 0, .prompt_cache = if (h.cache != null) job.why.ended(job.stream.cached) else if (job.stream.cache_why) |w| w.ended(job.stream.cached) else null } else .{};
         var told = if (job.started) recalls.finished(h, job, reason, stats) else stats;
+        told.adaptive = adaptive;
+        if (job.started and job.custom == null and job.request.draft_token_ids.len > 0) {
+            const replay = job.proposer.replay;
+            told.replay = .{ .checked = replay.checked, .kept = replay.kept };
+        }
         told.queued_seconds = if (job.admitted_ns) |at| @as(f64, @floatFromInt(@max(0, at - job.submitted))) / 1e9 else 0;
         if (job.started and job.delivered > 0 and job.request.max_tokens > 0 and
             !job.request.background and !job.request.untaught and (reason == .stop or reason == .length))
@@ -568,6 +588,7 @@ pub const LaneHost = struct {
 test {
     _ = @import("lane_trace.zig");
     _ = @import("lane_host_decode_share_test.zig");
+    _ = @import("lane_host_between_test.zig");
     _ = @import("lane_host_srpt.zig");
     _ = @import("lane_host_env.zig");
     _ = @import("lane_host_frame_test.zig");

@@ -198,12 +198,14 @@ pub const stage4_shaders_src =
 /// Stage 5's images: the greedy gate's three passes; argreduce_chunk is -DUSE_BF16, combine reduces the f32 partials.
 pub const stage5_variants = [_]ShaderVariant{
     .{ .name = "finite_logits", .src = "zig/kernels/vulkan/finite_logits.comp", .defines = &.{} },
+    .{ .name = "finite_logits_sg", .src = "zig/kernels/vulkan/finite_logits.comp", .defines = &.{"-DSUBGROUP_FOLD"} },
     .{ .name = "argreduce_chunk", .src = "zig/kernels/vulkan/argreduce_chunk.comp", .defines = &.{"-DUSE_BF16"} },
     .{ .name = "argreduce_combine", .src = "zig/kernels/vulkan/argreduce_combine.comp", .defines = &.{} },
 };
 
 pub const stage5_shaders_src =
     \\pub const finite_logits align(4) = @embedFile("finite_logits.spv").*;
+    \\pub const finite_logits_sg align(4) = @embedFile("finite_logits_sg.spv").*;
     \\pub const argreduce_chunk align(4) = @embedFile("argreduce_chunk.spv").*;
     \\pub const argreduce_combine align(4) = @embedFile("argreduce_combine.spv").*;
 ;
@@ -237,6 +239,7 @@ pub fn serverModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
     const native_engines = b.createModule(.{ .root_source_file = b.path("zig/src/native/vulkan.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{
         .{ .name = "engine_api", .module = engine_api },
         .{ .name = "lanes", .module = lanes },
+        .{ .name = "vulkan", .module = vulkan },
         .{ .name = "qwen35_vulkan", .module = qwen35_vulkan },
         .{ .name = "qwen35_shaders", .module = qwen35_shaders },
     } });
@@ -268,7 +271,7 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     m.addImport("stage1_params", b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/params.zig"), .target = target, .optimize = optimize }));
     // Host-test-only .comp sources: flag-pin tests match push flags against literal masks; shipped ELFs embed SPIR-V.
     const comp_files = b.addWriteFiles();
-    inline for (.{ "gated_delta_decode", "gated_delta_prefill_oracle", "fast_rope", "gdn_conv_decode", "gdn_split" }) |name|
+    inline for (.{ "gated_delta_decode", "gated_delta_prefill_oracle", "fast_rope", "gdn_conv_decode", "gdn_split", "qwen4_hc", "qwen4_ple" }) |name|
         _ = comp_files.addCopyFile(b.path("zig/kernels/vulkan/" ++ name ++ ".comp"), name ++ ".comp");
     m.addImport("vulkan_comp_sources", b.createModule(.{ .root_source_file = comp_files.add("comp_sources.zig",
         \\pub const gated_delta_decode = @embedFile("gated_delta_decode.comp");
@@ -276,6 +279,8 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         \\pub const fast_rope = @embedFile("fast_rope.comp");
         \\pub const gdn_conv_decode = @embedFile("gdn_conv_decode.comp");
         \\pub const gdn_split = @embedFile("gdn_split.comp");
+        \\pub const qwen4_hc = @embedFile("qwen4_hc.comp");
+        \\pub const qwen4_ple = @embedFile("qwen4_ple.comp");
         \\
     ) }));
     return m;
@@ -288,6 +293,7 @@ fn qwen4Standalone(b: *std.Build, target: std.Build.ResolvedTarget, optimize: st
         "ple_gate",         "ple_conv",   "gdn_prepare", "gdn_recurrence", "gdn_output",        "qsa_prepare",      "qsa_pool",
         "qsa_score",        "qsa_select", "qsa_parts",   "qsa_merge",      "tfq6_prepare_bf16", "tfq6_prepare_f32", "tfq6_project_bf16",
         "tfq6_project_f32", "route",      "mix",         "expert_act",     "finite_logits",     "argreduce_chunk",  "argreduce_combine",
+        "ple_gate_shuffle",
     };
     var declarations: []const u8 = "";
     inline for (names) |name| {

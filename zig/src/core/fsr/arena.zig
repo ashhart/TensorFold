@@ -2,6 +2,7 @@
 const std = @import("std");
 const cache = @import("cache.zig");
 const reader = @import("reader.zig");
+const park = @import("park.zig");
 pub const components = 9;
 /// The engine threads' stack: glibc refuses a smaller one when the binary's static TLS needs more (EINVAL).
 pub const worker_stack_bytes = 16 << 20;
@@ -19,6 +20,7 @@ pub fn ArenaOf(comptime Reader: type, comptime component_count: usize) type {
         pub const Job = struct { ticket: cache.Ticket, failure: ?anyerror = null };
         a: std.mem.Allocator,
         source: Reader,
+        ahead_source: Reader, // the worker's: the source's `forAhead` reader where it offers one, else the source
         experts: []const Self.Expert,
         strides: [component_count]usize,
         slabs: [component_count][]u8,
@@ -33,7 +35,10 @@ pub fn ArenaOf(comptime Reader: type, comptime component_count: usize) type {
         stopped: bool = true,
         next: std.atomic.Value(usize) = .init(0), // the worker's next read
         finished: std.atomic.Value(usize) = .init(0), // the reads it has finished
+        /// Where `park.supported`: one thread for the arena's life, started by the first forecast, asleep between them.
         worker: ?std.Thread = null,
+        active: bool = false, // from a forecast until the owner has joined it
+        park: park.Park = .{},
         file_sizes: []u64,
         ahead_sizes: []u64, // the worker's own, as it can read beside demand
         io: reader.Stats = .{},
@@ -79,11 +84,17 @@ pub fn ArenaOf(comptime Reader: type, comptime component_count: usize) type {
             const jobs = try a.alloc(Job, capacity);
             errdefer a.free(jobs);
             const ahead = try a.alloc(Job, capacity);
-            return .{ .a = a, .source = source, .experts = experts, .strides = strides, .slabs = slabs, .clock = clock, .jobs = jobs, .ahead = ahead, .file_sizes = sizes, .ahead_sizes = ahead_sizes };
+            const ahead_source = if (comptime @hasDecl(Decls, "forAhead")) source.forAhead() else source;
+            return .{ .a = a, .source = source, .ahead_source = ahead_source, .experts = experts, .strides = strides, .slabs = slabs, .clock = clock, .jobs = jobs, .ahead = ahead, .file_sizes = sizes, .ahead_sizes = ahead_sizes };
         }
 
         pub fn deinit(s: *Self) void {
             s.join() catch {};
+            if (comptime park.supported) if (s.worker) |worker| {
+                s.park.end();
+                worker.join();
+                s.worker = null;
+            };
             s.clock.release();
             s.clock.deinit();
             s.a.free(s.jobs);
@@ -92,15 +103,34 @@ pub fn ArenaOf(comptime Reader: type, comptime component_count: usize) type {
             s.a.free(s.ahead_sizes);
         }
 
+        /// The reader's own declarations: a pointer reader's are its target's.
+        const Decls = switch (@typeInfo(Reader)) {
+            .pointer => |p| p.child,
+            .@"struct", .@"union", .@"enum", .@"opaque" => Reader,
+            else => struct {},
+        };
+        /// Reads the worker takes at once: the reader's `ahead_batch`, else 1.
+        const ahead_batch: usize = if (@hasDecl(Decls, "ahead_batch")) Decls.ahead_batch else 1;
+
+        /// The thread: asleep until a forecast, then its reads, then idle again; it ends when the arena does.
+        fn work(s: *Self) void {
+            if (comptime !park.supported) return s.readAhead();
+            while (s.park.next()) {
+                s.readAhead();
+                s.park.done();
+            }
+        }
+
         fn readAhead(s: *Self) void {
             while (true) {
-                const i = s.next.fetchAdd(1, .acq_rel);
+                const i = s.next.fetchAdd(ahead_batch, .acq_rel);
                 if (i >= s.ahead_count) return;
-                const job = &s.ahead[i];
-                reader.batchOf(component_count, s.source, @as(*[1]Job, @ptrCast(job)), s.experts, s.strides, s.slabs, s.ahead_sizes, &s.ahead_io) catch |err| {
-                    job.failure = err;
+                const end = @min(i + ahead_batch, s.ahead_count);
+                const jobs = s.ahead[i..end];
+                reader.batchOf(component_count, s.ahead_source, jobs, s.experts, s.strides, s.slabs, s.ahead_sizes, &s.ahead_io) catch |err| {
+                    for (jobs) |*job| job.failure = err;
                 };
-                s.finished.store(i + 1, .release);
+                s.finished.store(end, .release);
             }
         }
 
@@ -135,23 +165,26 @@ pub fn ArenaOf(comptime Reader: type, comptime component_count: usize) type {
             if (failure) |err| return err;
         }
 
-        /// The key of the read a stopped worker is still inside.
-        fn aheadKey(s: *const Self) ?usize {
-            if (s.worker == null or !s.stopped) return null;
+        /// The reads a stopped worker is still inside: one, or the reader's `ahead_batch` of them.
+        fn aheadJobs(s: *const Self) []const Job {
+            if (!s.active or !s.stopped) return &.{};
             const at = s.finished.load(.acquire);
-            return if (at < s.ahead_taken) s.ahead[at].ticket.key else null;
+            return if (at < s.ahead_taken) s.ahead[at..s.ahead_taken] else &.{};
         }
 
         pub fn readingAhead(s: *const Self) bool {
-            return s.aheadKey() != null;
+            return s.aheadJobs().len != 0;
         }
 
         /// Stops any forecast and waits for the read it has under way; every reservation is settled on return.
         pub fn join(s: *Self) !void {
             try s.stopAhead();
-            if (s.worker) |worker| {
-                worker.join();
-                s.worker = null;
+            if (s.active) {
+                if (comptime park.supported) s.park.settle() else {
+                    s.worker.?.join();
+                    s.worker = null;
+                }
+                s.active = false;
                 s.worker_joins += 1;
                 s.io.calls += s.ahead_io.calls;
                 s.io.bytes += s.ahead_io.bytes;
@@ -196,8 +229,11 @@ pub fn ArenaOf(comptime Reader: type, comptime component_count: usize) type {
             // a read this union needs is waited for; any other runs on beside demand's own
             try s.stopAhead();
             try s.settleAhead();
-            const running = s.aheadKey();
-            if (running == null or std.mem.indexOfScalar(usize, keys, running.?) != null) try s.join();
+            const running = s.aheadJobs();
+            const needed = for (running) |job| {
+                if (std.mem.indexOfScalar(usize, keys, job.ticket.key) != null) break true;
+            } else false;
+            if (running.len == 0 or needed) try s.join();
             s.clock.release();
             if (keys.len == 0) return error.NoExperts;
             try s.clock.protect(keys);
@@ -240,12 +276,14 @@ pub fn ArenaOf(comptime Reader: type, comptime component_count: usize) type {
             s.next.store(0, .release);
             s.finished.store(0, .release);
             s.stopped = false;
-            s.worker = std.Thread.spawn(.{ .stack_size = worker_stack_bytes }, readAhead, .{s}) catch |err| {
+            if (s.worker == null) s.worker = std.Thread.spawn(.{ .stack_size = worker_stack_bytes }, work, .{s}) catch |err| {
                 for (s.ahead[0..count]) |job| try s.clock.giveBack(job.ticket);
                 s.stopped = true;
                 s.ahead_count = 0;
                 return err;
             };
+            s.active = true;
+            if (comptime park.supported) s.park.start();
         }
     };
 }

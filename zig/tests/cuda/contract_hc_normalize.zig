@@ -1,4 +1,4 @@
-//! fn_hc_normalize_cols under the contract: fn_hc_normalize's bits; control: a doubled epsilon posing as it.
+//! fn_hc_normalize_cols under the contract: fn_hc_normalize's bits; controls: a doubled epsilon, a reversed stream sum.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -7,7 +7,7 @@ const c = core.contract.spec;
 const g = core.contract.gates;
 const contract = core.contract;
 
-pub const Kind = enum { cols, control };
+pub const Kind = enum { cols, control, reversed };
 
 const rule = "as fn_hc_normalize gives them: NaN and infinite rows, a NaN stream sum, a zero sum (infinite inverse)";
 const eps: f32 = 1e-6;
@@ -19,7 +19,11 @@ fn depth(s: c.Shape) usize {
 
 pub fn spec(kind: Kind) c.Spec {
     return .{
-        .name = if (kind == .cols) "cuda Flash Next fn_hc_normalize_cols (replaces fn_hc_normalize)" else "control: fn_hc_normalize_cols with a doubled epsilon posing as fn_hc_normalize",
+        .name = switch (kind) {
+            .cols => "cuda Flash Next fn_hc_normalize_cols (replaces fn_hc_normalize)",
+            .control => "control: fn_hc_normalize_cols with a doubled epsilon posing as fn_hc_normalize",
+            .reversed => "control: fn_hc_normalize_cols over each stream's partials reversed, posing as fn_hc_normalize",
+        },
         .accum = .f32,
         .depth = depth,
         .ops = 4,
@@ -27,10 +31,23 @@ pub fn spec(kind: Kind) c.Spec {
         .replaces = "fn_hc_normalize",
         .nan = .{ .stated = rule },
         .tiles = .{ .{ .size = 1 }, .{ .size = 256, .step = 256, .min = 256 }, .{} },
-        .served = &.{ .{ .rows = 1, .n = 2560, .k = 4 }, .{ .rows = 17, .n = 2560, .k = 4 }, .{ .rows = 3, .n = 512, .k = 4 } },
+        .served = if (kind == .reversed) &.{.{ .rows = 1, .n = 2560, .k = 4 }} else &.{ .{ .rows = 1, .n = 2560, .k = 4 }, .{ .rows = 17, .n = 2560, .k = 4 }, .{ .rows = 3, .n = 512, .k = 4 } },
         // the only sum is nc fp32 partials; through the root a bf16 sum's error falls under the output's rounding
         .sums = .{ .f16 = 100, .bf16 = 0, .why = "a bf16 sum of the stream partials loses less than the bf16 output rounding after the root" },
     };
+}
+
+fn same(x: f32) f32 {
+    return x;
+}
+
+/// The partials laid [row][chunk][stream], each (row, stream)'s nc chunks reversed: the same total, summed downward.
+fn reversed(a: std.mem.Allocator, pss: []const f32, nc: usize, ss: usize) ![]f32 {
+    const out = try a.alloc(f32, pss.len);
+    for (0..pss.len / (nc * ss)) |r| for (0..nc) |cc| for (0..ss) |st| {
+        out[(r * nc + cc) * ss + st] = pss[(r * nc + nc - 1 - cc) * ss + st];
+    };
+    return out;
 }
 
 pub const Normalize = struct {
@@ -45,6 +62,7 @@ pub const Normalize = struct {
     scale: []f32 = &.{},
     dh: u64 = 0,
     dpss: u64 = 0,
+    rpss: u64 = 0, // the reversed control's partials: each (row, stream)'s nc partials in reverse order
     dscale: u64 = 0,
     out: u64 = 0,
     base: u64 = 0,
@@ -58,7 +76,7 @@ pub const Normalize = struct {
     const vt = g.hooks(Normalize);
 
     pub fn kernel(self: *Normalize) g.Kernel {
-        return .{ .spec = spec(self.kind), .ctx = self, .vt = &vt, .control = if (self.kind == .control) .shapes else null };
+        return .{ .spec = spec(self.kind), .ctx = self, .vt = &vt, .control = if (self.kind == .cols) null else .shapes };
     }
 
     fn streams(self: *const Normalize) usize {
@@ -88,8 +106,14 @@ pub const Normalize = struct {
             self.pss[self.pss.len - 1] = std.math.nan(f32);
             if (shape.rows > 1) @memset(self.pss[0 .. nc * shape.k], 0);
         }
+        // row 0, stream 0: an order witness in its partials (0 summed upward, 1 downward), so a reordered sum shows
+        if (fill == .random and nc >= 3) {
+            for (0..nc) |cc| self.pss[cc * shape.k] = 0;
+            contract.order_witness.cell(f32, self.pss[0 .. 2 * shape.k + 1], shape.k, same);
+        }
         self.dh = try self.rig.input(std.mem.sliceAsBytes(self.h));
         self.dpss = try self.rig.input(std.mem.sliceAsBytes(self.pss));
+        if (self.kind == .reversed) self.rpss = try self.rig.input(std.mem.sliceAsBytes(try reversed(a, self.pss, nc, shape.k)));
         self.dscale = try self.rig.input(std.mem.sliceAsBytes(self.scale));
         self.out = try self.rig.output(shape.rows * wide * 2);
         self.base = try self.rig.scratch(shape.rows * wide * 2);
@@ -98,7 +122,8 @@ pub const Normalize = struct {
 
     fn launch(self: *Normalize, cols: bool, e: f32, out: u64) !void {
         var args: cuda.Args = .{};
-        for ([_]u64{ self.dh, self.dpss, self.dscale, out }) |v| args.add(v);
+        const pss = if (cols and self.kind == .reversed) self.rpss else self.dpss;
+        for ([_]u64{ self.dh, pss, self.dscale, out }) |v| args.add(v);
         args.add(e);
         args.add(@as(c_int, @intCast(self.shape.n)));
         args.add(@as(c_int, @intCast(self.streams())));

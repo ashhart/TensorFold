@@ -263,14 +263,18 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         try self.copy(keep.hist, self.seq.conv[li].ptr, (gdn.taps - 1) * cd * 2);
                     }
                     // every row's conv, norms and gates, the recurrence, then the gated norm
-                    const fused = self.lanes.len == 0 and (n >= 64 or marks.inPass(self)) and self.k.forms.gdn_fused;
-                    const cuts = try marks.cuts(self, li, fused);
+                    const vsplit = self.lanes.len == 0 and n >= 64 and keep.log == 0 and h.eql(.full) and self.k.gdn_vsplit != null;
+                    const fused = !vsplit and self.lanes.len == 0 and (n >= 64 or marks.inPass(self)) and self.k.forms.gdn_fused;
+                    const cuts = try marks.cuts(self, li, fused or vsplit);
                     if (fused and keep.log != 0) return error.UnexpectedTensor;
                     if (fused) {
                         // the three in one kernel a value head: the same per-row op sequences
                         const st = self.seq.state[li].ptr;
                         const in: gdn_fused.In = .{ .proj = s.proj, .conv = self.seq.conv[li].ptr, .cw = lw.cw.ptr, .a_log = lw.a_log.ptr, .dt = lw.dt.ptr, .state = st, .state_out = if (keep.state_out != 0) keep.state_out else st, .norm = lw.norm.ptr, .heads = h, .cuts = cuts };
                         try gdn_fused.launch(g.fused, self.k.pdl, self.stream, in, n, s.gout, s.gxs);
+                    } else if (vsplit) {
+                        try gdn_launch.front(self, g, lw, s.proj, self.seq.conv[li].ptr, n, s.gq, s.gk, s.gv, s.ggb);
+                        try gdn_launch.vsplit(self, s.gq, s.gk, s.gv, s.ggb, self.seq.state[li].ptr, keep.state_out, n, s.ys, cuts);
                     } else if (self.lanes.len == 0 and keep.log != 0) {
                         // pending rows (one GPU, whole heads: --tp refuses them): the window into the log
                         try late.front(self.k, self.stream, lw, s.proj, self.seq.conv[li].ptr, n, s.gq, keep);
@@ -388,17 +392,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                             const sel = r0 - g0; // this block's rows in the selection buffers
                             // rows past `top` complete blocks score theirs; _scores leaves the rest
                             if (ends / ratio > top) try self.tri.qsaScores(iq, pooled, pos, self.seq.scores, nb, m, @min(nb, cdiv(ends, ratio)), pg);
-                            var a: cuda.Args = .{};
-                            a.add(self.seq.scores);
-                            a.add(pos);
-                            a.add(s.qids + sel * idw * 4);
-                            a.add(s.qnk + sel * 4);
-                            a.add(s.qspr + sel * 4);
-                            a.add(cint(nb));
-                            a.add(cint(idw));
-                            a.add(cint(top));
-                            a.add(cint(ratio));
-                            try cuda.launch.launch(self.k.select, .{ .pdl = self.k.pdl, .grid = .{ .x = @intCast(m) }, .block = .{ .x = 1024 } }, self.stream, &a);
+                            try @import("cuda_qsa_select.zig").NS(S).run(self, m, ends, pos, s.qids + sel * idw * 4, s.qnk + sel * 4, s.qspr + sel * 4, nb);
                             if (!fused) {
                                 const chunks = cdiv(@min(ends, wt.dense_keys), 512);
                                 try self.tri.attnChunks(at.q + r0 * qr, kc, vc, pos, s.po, s.pm, s.pl, s.qids, s.qnk, s.qspr, m, h, chunks, true, pg);
@@ -432,14 +426,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         // prompt rows on 64-pair factored tiles, expert_rows' bits
                         try self.k.router.route(self.stream, s.picks, pairs, e, tk.fexp_tile, plan);
                         const items64 = cdiv(pairs, tk.fexp_tile) + e;
-                        try tiles.experts(self.stream, self.k.tiles.fexp_up, 2, s.mixed, dims, s.slots, lw.experts_up.ptr, dims / 32, moe_w / 32, plan, s.moe_act, moe_w, items64);
-                        try tiles.experts(self.stream, self.k.tiles.fexp_down, 4, s.moe_act, moe_w, 0, lw.experts_down.ptr, moe_w / 32, dims / 32, plan, s.y, dims, items64);
+                        try tiles.expertsMaybeIdx(self.stream, self.k.tiles.fexp_up, self.k.tiles.fexp_idx_up, 2, s.mixed, dims, s.slots, lw.experts_up.ptr, lw.experts_up_table.ptr, dims / 32, moe_w / 32, plan, s.moe_act, moe_w, items64);
+                        try tiles.expertsMaybeIdx(self.stream, self.k.tiles.fexp_down, self.k.tiles.fexp_idx_down, 4, s.moe_act, moe_w, 0, lw.experts_down.ptr, lw.experts_down_table.ptr, moe_w / 32, dims / 32, plan, s.y, dims, items64);
                         return;
                     }
                     try self.k.router.route(self.stream, s.picks, pairs, e, rows_tile, plan);
                     const items = cdiv(pairs, rows_tile) + e;
-                    try self.k.moe.run(self.stream, true, s.mixed, dims, s.slots, lw.experts_up.ptr, dims / 32, moe_w / 32, plan, s.moe_act, moe_w, items);
-                    try self.k.moe.run(self.stream, false, s.moe_act, moe_w, 0, lw.experts_down.ptr, moe_w / 32, dims / 32, plan, s.y, dims, items);
+                    try self.k.moe.runMaybeIdx(self.stream, true, s.mixed, dims, s.slots, lw.experts_up.ptr, lw.experts_up_table.ptr, dims / 32, moe_w / 32, plan, s.moe_act, moe_w, items);
+                    try self.k.moe.runMaybeIdx(self.stream, false, s.moe_act, moe_w, 0, lw.experts_down.ptr, lw.experts_down_table.ptr, moe_w / 32, dims / 32, plan, s.y, dims, items);
                 }
 
                 // ---- the pass ----

@@ -4,6 +4,7 @@ const std = @import("std");
 const linux = std.os.linux;
 const Io = std.Io;
 const lanes_mod = @import("lanes.zig");
+const disk_uring = @import("disk_uring.zig");
 const Lanes = lanes_mod.Lanes;
 const Staging = lanes_mod.Staging;
 const Op = lanes_mod.Op;
@@ -43,6 +44,8 @@ pub const Options = struct {
     max_chain: u32 = 8,
     /// Disposable serving namespace; persistent callers keep this false.
     fresh_start: bool = false,
+    /// Batched ids reads on one io_uring (disk_uring.readIds); TF_SESSIONS_DISK_URING=0 turns it off.
+    uring: bool = true,
 };
 
 /// A piece of bounded state (rings, carries, taps): small, host bytes.
@@ -506,17 +509,7 @@ pub const Disk = struct {
         if (seg.nbytes % 4 != 0 or h.pos < @as(u64, h.first_page) * h.page or seg.nbytes / 4 != h.pos - @as(u64, h.first_page) * h.page) return error.BadHeader;
         const ids = try d.gpa.alloc(i32, seg.nbytes / 4);
         errdefer d.gpa.free(ids);
-        const sb = try d.staging.get();
-        defer d.staging.put(sb);
-        for (0..seg.nchunks) |ci| {
-            const c = seg.chunkAt(@intCast(ci));
-            const buf = d.staging.buf(sb);
-            try lanes_mod.preadAll(f.fd, buf[0..c.span], c.off);
-            var dg: [32]u8 = undefined;
-            std.crypto.hash.sha2.Sha256.hash(buf[0..c.data], &dg, .{});
-            if (!std.mem.eql(u8, &dg, &lay.digests[seg.first_digest + ci])) return error.ChecksumMismatch;
-            @memcpy(std.mem.sliceAsBytes(ids)[@as(usize, ci) * seg.chunk ..][0..c.data], buf[0..c.data]);
-        }
+        try disk_uring.readIds(d.gpa, &d.staging, f.fd, seg, lay.digests[seg.first_digest..], ids, d.opts.uring);
         return .{ .head = h, .size = st.size, .mtime = st.mtime.sec * std.time.ns_per_s + st.mtime.nsec, .ids = ids };
     }
 

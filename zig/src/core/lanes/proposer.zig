@@ -15,10 +15,17 @@ pub const TextCodec = struct {
 pub const Proposer = struct {
     ptr: *anyopaque,
     vtable: *const VTable,
+    /// require_majority's exception: a copy matching at least this many tokens keeps its rows (0: none does).
+    minority_match: u32 = 0,
 
     pub const VTable = struct {
         propose: *const fn (ptr: *anyopaque, context: []const u32, max_draft: i64) anyerror![]const u32,
+        /// Its copies yield in a shared round where fewer than half the streams ask for a majority (shared_copy.zig).
+        require_majority: bool = false,
+        /// A priced proposer's window in a shared round; null takes `propose`.
+        propose_shared: ?*const fn (*anyopaque, []const u32, i64) anyerror![]const u32 = null,
         propose_after: ?*const fn (ptr: *anyopaque, history: []const u32, tail: []const u32, max_draft: i64) anyerror![]const u32 = null,
+        voted: ?*const fn (ptr: *anyopaque) bool = null,
         last_match: *const fn (ptr: *anyopaque) i64,
         last_end: ?*const fn (ptr: *anyopaque) usize = null,
         observe: ?*const fn (ptr: *anyopaque, proposed: i64, accepted: i64) void = null,
@@ -37,6 +44,17 @@ pub const Proposer = struct {
     pub fn proposeAfter(p: Proposer, history: []const u32, tail: []const u32, max_draft: i64) ![]const u32 {
         if (p.vtable.propose_after) |call| return call(p.ptr, history, tail, max_draft);
         return if (tail.len == 0) p.propose(history, max_draft) else &.{};
+    }
+
+    pub fn eligible(p: Proposer, minimum: i64) bool {
+        if (p.lastMatch() >= minimum) return true;
+        return if (p.vtable.voted) |check| check(p.ptr) else false;
+    }
+
+    /// A priced proposer's window: its shared form in a shared round when it has one, else its own.
+    pub fn pricedWindow(p: Proposer, context: []const u32, limit: i64, alone: bool) ![]const u32 {
+        if (!alone) if (p.vtable.propose_shared) |shared| return shared(p.ptr, context, limit);
+        return p.propose(context, limit);
     }
 
     pub fn lastMatch(p: Proposer) i64 {
@@ -63,6 +81,8 @@ const Key = [max_ngram]u32;
 pub const Params = struct {
     ngram: usize = 3,
     min_match: i64 = 6,
+    vote_below: i64 = 0,
+    prior_reply: []const u32 = &.{},
     max_extension: i64 = 64,
     /// Asks (`propose` or `proposeAfter` calls with room) left empty after `window` rejected proposals in a row.
     silence_rounds: i64 = 16,
@@ -92,11 +112,14 @@ pub const SuffixLookup = struct {
     proposed_tokens: i64 = 0,
     judged_tokens: i64 = 0,
     accepted_tokens: i64 = 0,
+    voted_tokens: u64 = 0,
+    voted_accepted: u64 = 0,
     silenced_rounds: i64 = 0, // asks the silence answered empty (Python's name: a round may ask more than once)
     last_match: i64 = 0,
     last_confident: bool = false,
     last_end: usize = 0, // the history index the last match's continuation starts at
-    last_source: enum { none, raw, json } = .none,
+    replay: @import("replay_draft.zig").Replay = .{},
+    last_source: enum { none, raw, json, vote, replay } = .none,
     json: json_copy.JsonCopy,
 
     pub fn init(gpa: Allocator, params: Params) !SuffixLookup {
@@ -118,10 +141,15 @@ pub const SuffixLookup = struct {
     }
 
     pub fn proposer(s: *SuffixLookup) Proposer {
-        return .{ .ptr = s, .vtable = &vtable };
+        return .{ .ptr = s, .vtable = if (s.params.vote_below > 0) &vtable else &inactive_vtable };
     }
 
-    pub const vtable: Proposer.VTable = .{ .propose = proposeFn, .propose_after = afterFn, .last_match = lastMatchFn, .last_end = lastEndFn, .observe = observeFn };
+    pub const vtable: Proposer.VTable = .{ .propose = proposeFn, .propose_after = afterFn, .last_match = lastMatchFn, .voted = votedFn, .last_end = lastEndFn, .observe = observeFn };
+    const inactive_vtable: Proposer.VTable = blk: {
+        var result = vtable;
+        result.voted = null;
+        break :blk result;
+    };
 
     fn proposeFn(ptr: *anyopaque, context: []const u32, max_draft: i64) anyerror![]const u32 {
         const s: *SuffixLookup = @ptrCast(@alignCast(ptr));
@@ -131,6 +159,11 @@ pub const SuffixLookup = struct {
     fn afterFn(ptr: *anyopaque, history: []const u32, tail: []const u32, max_draft: i64) anyerror![]const u32 {
         const s: *SuffixLookup = @ptrCast(@alignCast(ptr));
         return s.proposeAfter(history, tail, max_draft);
+    }
+
+    fn votedFn(ptr: *anyopaque) bool {
+        const s: *SuffixLookup = @ptrCast(@alignCast(ptr));
+        return s.last_source == .vote;
     }
 
     fn lastMatchFn(ptr: *anyopaque) i64 {
@@ -191,7 +224,7 @@ pub const SuffixLookup = struct {
         return s.proposeAfter(history, &.{}, max_draft);
     }
 
-    const RawMatch = struct { len: i64 = 0, end: usize = 0, count: usize = 0 };
+    const RawMatch = struct { voted: bool = false, len: i64 = 0, end: usize = 0, count: usize = 0 };
 
     fn matchRaw(s: *SuffixLookup, history: []const u32, tail: []const u32, max_draft: i64) !RawMatch {
         const n = s.params.ngram;
@@ -210,6 +243,7 @@ pub const SuffixLookup = struct {
             .{ .chain = .{ .at = s.head.get(key) orelse return .{}, .prev = s.prev.items } }
         else
             .{ .list = .{ .left = (s.index.get(key) orelse return .{}).items } };
+        var recent = cursor;
         var best_end: usize = 0;
         var best_len: i64 = 0;
         var scanned: usize = 0;
@@ -224,6 +258,19 @@ pub const SuffixLookup = struct {
                 best_len = length;
                 best_end = end;
                 if (length >= s.params.max_extension) break;
+            }
+        }
+        if (best_len < s.params.vote_below and scanned >= 3 and max_draft >= 2) {
+            var votes: @import("suffix_vote.zig").Evidence = .{};
+            while (votes.len < @min(scanned, votes.ends.len)) {
+                const end: usize = @as(usize, recent.next() orelse break) + 1;
+                if (end < history.len) votes.add(end);
+            }
+            if (votes.choose(history, @intCast(max_draft))) |v| {
+                var matched: usize = n;
+                while (matched < v.end and matched < s.params.max_extension and
+                    history[v.end - matched - 1] == joined(history, tail, len - matched - 1)) matched += 1;
+                return .{ .len = @intCast(matched), .end = v.end, .count = v.count, .voted = true };
             }
         }
         const count = if (best_len >= s.params.min_match) @min(history.len - best_end, @as(usize, @intCast(max_draft))) else 0;
@@ -246,9 +293,19 @@ pub const SuffixLookup = struct {
             s.json = .init(s.gpa);
         }
         if (max_draft <= 0) return s.out.items;
+        if (s.params.prior_reply.len != 0 and history.len >= s.params.prompt_len) {
+            if (s.replay.propose(s.params.prior_reply, history[s.params.prompt_len..], tail, @intCast(max_draft))) |m| {
+                s.last_source = .replay;
+                s.last_match = @intCast(m.matched);
+                s.last_end = history.len;
+                s.proposals += 1;
+                s.proposed_tokens += @intCast(m.tokens.len);
+                return m.tokens;
+            }
+        }
         const raw = try s.matchRaw(history, tail, max_draft);
         const want_len: usize = @intCast(max_draft);
-        if (raw.count >= want_len and raw.len >= s.params.confident_match) return s.emitRaw(history, raw);
+        if (!raw.voted and raw.count >= want_len and raw.len >= s.params.confident_match) return s.emitRaw(history, raw);
         if (s.params.codec) |codec| {
             const prompt_end = @min(s.params.prompt_len, history.len);
             if (!s.json.built and s.json.checkCue(codec, history, tail, prompt_end)) {
@@ -256,7 +313,7 @@ pub const SuffixLookup = struct {
             }
             if (s.json.built) {
                 const jm = s.json.match(history, tail, n, s.params.min_match, s.params.max_extension);
-                if (jm.len >= s.params.min_match and (raw.count == 0 or jm.len > raw.len)) {
+                if (jm.len >= s.params.min_match and (raw.voted or raw.count == 0 or jm.len > raw.len)) {
                     const count = @min(s.json.tokens.len - jm.end, want_len);
                     if (count > 0) {
                         try s.out.appendSlice(s.gpa, s.json.tokens[jm.end..][0..count]);
@@ -278,7 +335,7 @@ pub const SuffixLookup = struct {
         s.last_match = raw.len;
         s.last_end = raw.end;
         if (raw.count == 0) return s.out.items;
-        s.last_source = .raw;
+        s.last_source = if (raw.voted) .vote else .raw;
         s.last_confident = raw.len >= s.params.confident_match;
         try s.out.appendSlice(s.gpa, history[raw.end..][0..raw.count]);
         s.proposals += 1;
@@ -319,6 +376,14 @@ pub const SuffixLookup = struct {
         s.judged_tokens += proposed;
         s.accepted_tokens += accepted;
         if (proposed <= 0) return;
+        if (s.last_source == .vote) {
+            s.voted_tokens +|= @intCast(proposed);
+            s.voted_accepted +|= @intCast(accepted);
+        }
+        if (s.last_source == .replay) {
+            s.replay.observe(@intCast(proposed), @intCast(accepted));
+            return;
+        }
         if (s.last_source == .json) {
             s.json.observe(proposed, accepted, s.params.window, s.params.silence_rounds);
             return;

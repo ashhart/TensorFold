@@ -11,6 +11,7 @@ pub const config = @import("config.zig");
 pub const weights = @import("cuda/weights.zig");
 pub const kernels = @import("cuda/kernels.zig");
 pub const engine = @import("cuda/engine.zig");
+pub const forward = @import("cuda/forward.zig");
 pub const guidance = @import("cuda/guidance.zig");
 pub const prompt = @import("prompt.zig");
 pub const codec = @import("cuda/codec.zig");
@@ -38,12 +39,15 @@ test {
     _ = @import("codec_net.zig");
     _ = @import("codec_net_test.zig");
     _ = @import("weight_names_test.zig");
+    _ = @import("tts_test.zig");
+    _ = @import("forward_test.zig");
     _ = @import("cuda/stager.zig");
     _ = @import("cuda/reference_rows.zig");
     _ = prompt;
     _ = guidance;
     _ = @import("guidance.zig");
     _ = wav;
+    _ = @import("engine_test.zig");
 }
 
 test {

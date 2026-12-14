@@ -47,6 +47,7 @@ pub const Copy = struct {
 
 /// The engine, the streams' caches a save copies, and their prompts' images (cuda_native.zig's Lanes owns the maps).
 pub const Target = struct {
+    capacity: usize = std.math.maxInt(usize),
     e: *Engine,
     caches: *std.AutoHashMapUnmanaged(*lanes.Stream, *Cache),
     seen: *std.AutoHashMapUnmanaged(*lanes.Stream, []Seen),
@@ -210,7 +211,15 @@ pub fn save(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!*anyopaque {
     const t: *Target = @ptrCast(@alignCast(ptr));
     const s: *lanes.Stream = @ptrCast(@alignCast(owner orelse return error.NoStream));
     const cache = t.caches.get(s) orelse return error.UnknownStream;
-    return @ptrCast(try saveCache(t.e, cache, at, t.seen.get(s) orelse &.{}, t.onDevice(), &t.spares));
+    const seen = t.seen.get(s) orelse &.{};
+    if (t.e.checkpoint) |c| {
+        if (c.cache == cache and c.at == at) {
+            if (!t.onDevice() or seen.len != 0) return error.NotAtMark;
+            var view = try c.view(t.e);
+            return @ptrCast(try saveCache(t.e, &view, at, seen, true, &t.spares));
+        }
+    }
+    return @ptrCast(try saveCache(t.e, cache, at, seen, t.onDevice(), &t.spares));
 }
 
 /// A copy of `cache` at `at` rows, on the host (from `kept` when given) or the `device`, naming its prompt's images.

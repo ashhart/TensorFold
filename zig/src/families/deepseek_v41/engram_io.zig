@@ -169,6 +169,10 @@ pub fn pollEnv() !bool {
 pub fn aioEnv() !bool {
     return @import("sys").environment.read(bool, "TF_DSV41_ENGRAM_AIO", false);
 }
+/// TF_DSV41_ENGRAM_REAP_BATCH: 0 (default) | 1.
+pub fn reapBatchEnv() !bool {
+    return @import("sys").environment.read(bool, "TF_DSV41_ENGRAM_REAP_BATCH", false);
+}
 
 /// TF_DSV41_ENGRAM_QD: the reader threads without io_uring (default 64; 0: none, reads serial).
 pub fn poolThreads() !u32 {
@@ -491,6 +495,7 @@ pub fn aioReap(r: *Rows, at_least: u32) !void {
 
 /// Takes finished reads off the ring (waiting for at least `at_least`).
 pub fn reap(r: *Rows, at_least: u32) !void {
+    r.noteReap(at_least);
     if (r.aio != null) return r.aioReap(at_least);
     const g = &(r.ring orelse return);
     var cqes: [64]linux.io_uring_cqe = undefined;
@@ -523,7 +528,7 @@ pub fn drain(r: *Rows, bi: u32) !void {
         // Include SQEs not accepted by a failed/partial submit in the completion barrier.
         while (g.sq_ready() > 0) _ = try g.submit();
     }
-    while (r.batches.items[bi].left > 0) try r.reap(1);
+    while (r.batches.items[bi].left > 0) try r.reap(@min(r.batches.items[bi].left, r.reapCap()));
 }
 /// Only a completed batch may relinquish its three arrays and pending map entries.
 pub fn discard(r: anytype, bi: u32) void {
@@ -551,7 +556,7 @@ pub fn wait(r: *Rows, bi: u32) !void {
         if (r.batches.items[bi].failed) return error.EngramReadFailed;
         return;
     }
-    while (r.batches.items[bi].left > 0) try r.reap(1);
+    while (r.batches.items[bi].left > 0) try r.reap(@min(r.batches.items[bi].left, r.reapCap()));
     if (r.batches.items[bi].failed) return error.EngramReadFailed;
 }
 

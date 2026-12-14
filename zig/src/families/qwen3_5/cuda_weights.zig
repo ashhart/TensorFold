@@ -89,6 +89,7 @@ pub fn total(g: Geometry) usize {
             t += 2 * aligned(head_dim * 2);
         }
     }
+    t += g.looped_bytes;
     return t;
 }
 

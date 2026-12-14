@@ -16,7 +16,6 @@ const prep = @import("vision_prep.zig");
 const pp = @import("prompt_prof.zig");
 const pc = @import("prompt_chunk.zig");
 const Chunk = pc.Chunk;
-const submit = pc.submit;
 
 const Config = host.config.Config;
 const ced = host.ced;
@@ -248,6 +247,7 @@ pub const Prompt = struct {
         try g.embed(&env.p.glue, ch.e, env.model.top.embed, bb.ids, bb.streams[0], bb.pres[0], rows, c.hidden, c.vocab);
         if (p.images) |im| im.merge(ch.e, bb.streams[0], a, b);
         var i: u32 = 0;
+        var mark: usize = 0;
         while (i < p.d) : (i += 1) {
             const w = &env.model.layers[i];
             if (w.layer != i) return error.LayerOrder;
@@ -261,9 +261,15 @@ pub const Prompt = struct {
                     // the layers before run while this layer's rows are read and written
                     try p.between(env, ch, l, li, 0, rows);
                 }
+                try ch.room(env.queue);
+                mark = ch.used();
                 try p.engram(&x, ch.e, w, li, bb.streams[at], 0, rows);
+                ch.spent(mark);
             }
+            try ch.room(env.queue);
+            mark = ch.used();
             try pl.encode(&x, ch.e, w, p.io(at), .{ .k = a, .o = a });
+            ch.spent(mark);
         }
         const e = ch.e;
         try pl.publish(&x, e, &env.model.layers[p.d], p.io(p.d % 2));
@@ -280,6 +286,7 @@ pub const Prompt = struct {
     fn between(p: *Prompt, env: Env, ch: *Chunk, l: Late, li: usize, r0: u32, r1: u32) !void {
         const c = env.c;
         ch.close();
+        if (ch.n == Chunk.cap) try ch.flush();
         if (p.prof.first_ns == 0) p.prof.first_ns = now() - p.prof.t0;
         if (li == firstEngram(c) and r0 == 0) {
             // the chunk's first commit is out: the rest of this layer's reads, then the other layers', queue
@@ -302,7 +309,12 @@ pub const Prompt = struct {
             const x = p.px(env, slot, a, a + span[1]);
             const w = &env.model.layers[i];
             try p.engram(&x, ch.e, w, li, p.b.streams[i % 2], span[0], span[1] - span[0]);
-            for (i..end) |j| try pl.encode(&x, ch.e, &env.model.layers[j], p.io(j % 2), .{ .k = a + span[0], .o = a + span[0] });
+            for (i..end) |j| {
+                try ch.room(env.queue);
+                const mark = ch.used();
+                try pl.encode(&x, ch.e, &env.model.layers[j], p.io(j % 2), .{ .k = a + span[0], .o = a + span[0] });
+                ch.spent(mark);
+            }
         }
         return end - 1;
     }
@@ -346,18 +358,17 @@ pub const Prompt = struct {
         p.imageFlags(a, b);
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
-        const cb = env.queue.commandBuffer();
-        const e = cb.compute(.serial);
-        const done = p.decoderPass(env, slot, tail, e, a, b);
-        e.end();
+        var ch: Chunk = .{};
+        ch.open(env.queue);
+        const done = p.decoderPass(env, slot, tail, &ch, a, b);
+        if (done) |_| ch.close() else |_| ch.abandon();
         try done;
-        const tc = mtl.clock.seconds();
-        try submit(cb);
-        p.prof.dec_gpu_s += cb.gpuSeconds();
-        p.prof.dec_late_s += cb.gpuStart() - tc;
+        try ch.wait();
+        p.prof.dec_gpu_s += ch.gpuSeconds();
+        p.prof.dec_late_s += ch.lateSeconds();
     }
 
-    fn decoderPass(p: *Prompt, env: Env, slot: *const kv.Slot, tail: *const Tail, e: mtl.ComputeEncoder, a: u32, b: u32) !void {
+    fn decoderPass(p: *Prompt, env: Env, slot: *const kv.Slot, tail: *const Tail, ch: *Chunk, a: u32, b: u32) !void {
         const c = env.c;
         const n = tail.end;
         const f = tail.done;
@@ -371,8 +382,8 @@ pub const Prompt = struct {
         for ([2][3]u32{ .{ r0, 0, first }, .{ 0, first, rows - first } }) |span| {
             if (span[2] == 0) continue;
             const dest = p.s.metaAt(p.s.rec.iota + span[1]);
-            g.scatter(&env.p.glue, e, plus(whole(tail.x), @as(usize, span[0]) * 8 * H), bb.streams[0], dest, span[2], 8 * H, 1);
-            g.scatter(&env.p.glue, e, plus(whole(tail.pre), @as(usize, span[0]) * 16), bb.pres[0], dest, span[2], 16, 1);
+            g.scatter(&env.p.glue, ch.e, plus(whole(tail.x), @as(usize, span[0]) * 8 * H), bb.streams[0], dest, span[2], 8 * H, 1);
+            g.scatter(&env.p.glue, ch.e, plus(whole(tail.pre), @as(usize, span[0]) * 16), bb.pres[0], dest, span[2], 16, 1);
         }
         const T: u32 = @intCast(c.dspark_targets.len);
         var ran: u32 = p.d;
@@ -384,13 +395,16 @@ pub const Prompt = struct {
             if (ka >= b) break;
             const oa = @min(b, @max(a, p.outStart(c, n, f, L)));
             const at = (L - p.d) % 2;
+            try ch.room(env.queue);
+            const mark = ch.used();
             if (std.mem.indexOfScalar(u32, c.dspark_targets.items(), L)) |t| {
                 // the tap of rows [n - taps, n) of this chunk, and the last row's into the slot (a one-row launch's)
                 const t0 = @max(ka, n - p.taps);
-                if (t0 < b) g.hcmean(&env.p.glue, e, x.at(bb.streams[at], t0, 8 * H), plus(bb.taps, (@as(usize, t0 - (n - p.taps)) * T + t) * H * 2), b - t0, H, T * H);
-                if (b == n) g.hcmean(&env.p.glue, e, x.at(bb.streams[at], n - 1, 8 * H), .{ .buf = slot.taps.?, .off = t * H * 2 }, 1, H, T * H);
+                if (t0 < b) g.hcmean(&env.p.glue, ch.e, x.at(bb.streams[at], t0, 8 * H), plus(bb.taps, (@as(usize, t0 - (n - p.taps)) * T + t) * H * 2), b - t0, H, T * H);
+                if (b == n) g.hcmean(&env.p.glue, ch.e, x.at(bb.streams[at], n - 1, 8 * H), .{ .buf = slot.taps.?, .off = t * H * 2 }, 1, H, T * H);
             }
-            try pl.encode(&x, e, w, p.io(at), .{ .k = ka, .o = oa, .compress = false });
+            try pl.encode(&x, ch.e, w, p.io(at), .{ .k = ka, .o = oa, .compress = false });
+            ch.spent(mark);
             p.keys[li] += b - ka;
             p.outs[li] += b - oa;
             ran = L + 1;
@@ -398,13 +412,16 @@ pub const Prompt = struct {
         if (ran == c.layers) {
             const h0 = @max(a, n - p.head);
             if (h0 < b) {
+                try ch.room(env.queue);
+                const mark = ch.used();
                 const last = (c.layers - p.d) % 2;
                 const hr = plus(bb.hf, @as(usize, h0 - (n - p.head)) * H * 2);
                 const hn = plus(bb.hfn, @as(usize, h0 - (n - p.head)) * H * 2);
                 const lg = plus(bb.logits, @as(usize, h0 - (n - p.head)) * c.vocab * 4);
-                cl.hcpre(env.p, e, x.at(bb.streams[last], h0, 8 * H), x.at(bb.pres[last], h0, 16), hr, b - h0, H);
-                g.rmsnorm(&env.p.glue, e, hr, env.model.top.norm, hn, b - h0, H, c.eps);
-                if (env.model.top.head_x3) |m| try x.x3Proj(e, m, hn, lg, b - h0, true) else try g.mv(&env.p.glue, e, hn, env.model.top.head, lg, b - h0, H, c.vocab, true);
+                cl.hcpre(env.p, ch.e, x.at(bb.streams[last], h0, 8 * H), x.at(bb.pres[last], h0, 16), hr, b - h0, H);
+                g.rmsnorm(&env.p.glue, ch.e, hr, env.model.top.norm, hn, b - h0, H, c.eps);
+                if (env.model.top.head_x3) |m| try x.x3Proj(ch.e, m, hn, lg, b - h0, true) else try g.mv(&env.p.glue, ch.e, hn, env.model.top.head, lg, b - h0, H, c.vocab, true);
+                ch.spent(mark);
             }
         }
     }

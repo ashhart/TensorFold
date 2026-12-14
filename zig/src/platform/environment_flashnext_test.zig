@@ -33,13 +33,21 @@ fn check(name: []const u8, raw: []const u8, valid: bool) !void {
     try t.expect(std.mem.endsWith(u8, why.?, e.rule(name).forms));
 }
 
-test "Flash Next strict env: the table holds all 65 settings: 44 switches, 13 integers, 3 reals, 5 structured" {
+test "Flash Next strict env: the table holds all 68 settings: 46 switches, 12 integers, 3 reals, 7 structured" {
     var counts: [4]usize = @splat(0);
     for (e.rules) |r| if (r.scope == .flashnext) {
         try t.expect(std.mem.startsWith(u8, r.name, "TF_FLASHNEXT_") or std.mem.startsWith(u8, r.name, "FZ_") or std.mem.eql(u8, r.name, "TENSORFOLD_CHECKPOINT_SHA256"));
         counts[@backingInt(group(r))] += 1;
     };
-    try t.expectEqual([4]usize{ 44, 13, 3, 5 }, counts);
+    try t.expectEqual([4]usize{ 46, 12, 3, 7 }, counts);
+}
+
+test "Flash Next strict env: FACT_ROWS takes exactly 0, 64 or 128 and refuses any other row count by name" {
+    const name = "TF_FLASHNEXT_FACT_ROWS";
+    for ([_][]const u8{ "0", "64", "128" }) |raw| try check(name, raw, true);
+    try t.expectEqual(@as(u64, 64), try e.value(u64, name, null, 64));
+    try t.expectEqual(@as(u64, 128), try e.value(u64, name, "128", 64));
+    for ([_][]const u8{ "-1", "128.0", "pairs", "1", "32", "63", "65", "96", "127", "129", "256" }) |raw| try check(name, raw, false);
 }
 
 test "Flash Next strict env: unset reads the caller default and every row keeps its blank contract" {
@@ -156,6 +164,17 @@ test "Flash Next strict env: the draft head keeps bf16 and affine4 in the reader
     for ([_][]const u8{ "BF16", "affine", "fp8", "1", "affine4 " }) |raw| try check(name, raw, false);
 }
 
+test "Flash Next strict env: the drafter's weights keep checkpoint and mxfp8, read blank as checkpoint, refuse other text" {
+    const name = "TF_FLASHNEXT_MTP_WEIGHTS";
+    try check(name, "checkpoint", true);
+    try check(name, "mxfp8", true);
+    // the words' order is the reader's: checkpoint is 0, its default, and mxfp8 is 1
+    try t.expectEqual(@as(u1, 0), try e.value(u1, name, "checkpoint", 1));
+    try t.expectEqual(@as(u1, 1), try e.value(u1, name, "mxfp8", 0));
+    for ([_]?[]const u8{ null, "", " ", "\t", " \t\r\n" }) |raw| try t.expectEqual(@as(u1, 0), try e.value(u1, name, raw, 0));
+    for ([_][]const u8{ "MXFP8", "fp8", "1", "mxfp8 ", "bf16", "checkpoints" }) |raw| try check(name, raw, false);
+}
+
 test "Flash Next strict env: the late keep reads unset and blank as null, and 0 and 1 as false and true" {
     const name = "TF_FLASHNEXT_KEEP_LATE";
     for ([_]?[]const u8{ null, "", " ", "\t", " \t\r\n" }) |raw|
@@ -255,4 +274,21 @@ test "Flash Next migrated shared names keep checkpoint scope and common prefill 
     const flash = (try e.refusal(t.allocator, share, .{ .flashnext = true })).?;
     defer t.allocator.free(flash);
     try t.expect(std.mem.startsWith(u8, flash, share.name));
+}
+
+test "Flash Next strict env: parallel-V GDN refuses blank before device or checkpoint access" {
+    const name = "TF_FLASHNEXT_GDN_VSPLIT";
+    try t.expectEqual(@as(?u64, null), try e.parse(name, null));
+    try e.checkScope(.flashnext, Fixture{ .name = name });
+    for ([_][]const u8{ "0", "1" }) |raw| try check(name, raw, true);
+    for ([_][]const u8{ "", " ", "\t", " \t\r\n", " 1", "1 ", "2", "true" }) |raw| {
+        const fixture: Fixture = .{ .name = name, .raw = raw };
+        try t.expectError(error.InvalidEnvironment, e.checkScope(.flashnext, fixture));
+        try t.expectError(error.InvalidEnvironment, e.parse(name, raw));
+        const why = (try e.refusal(t.allocator, fixture, .{ .flashnext = true })).?;
+        defer t.allocator.free(why);
+        try t.expect(std.mem.startsWith(u8, why, name));
+        try t.expect(std.mem.endsWith(u8, why, e.rule(name).forms));
+        for (why) |byte| try t.expect(byte >= 0x20 and byte <= 0x7e);
+    }
 }

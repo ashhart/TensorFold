@@ -146,6 +146,13 @@ pub fn Session(comptime M: type) type {
             return seconds;
         }
 
+        /// The buffer the last copy or zero went into: the open one, else the newest committed one.
+        pub fn lastBuffer(s: *const Self) ?M.CommandBuffer {
+            if (s.active) |cb| return cb;
+            if (s.pending.items.len == 0) return null;
+            return s.pending.items[s.pending.items.len - 1].cb;
+        }
+
         pub fn discard(s: *Self) void {
             s.endCompute();
             if (s.active) |cb| cb.release();

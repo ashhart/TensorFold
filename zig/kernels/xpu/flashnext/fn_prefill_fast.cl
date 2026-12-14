@@ -545,3 +545,47 @@ KERNEL(64) void fn_moe_gather_bf16(global const ushort *X, global const int *ACT
   global uint4 *dst = (global uint4 *)(XG + (long)p * FN_D);
   for (int i = (int)get_local_id(0); i < FN_D / 8; i += 64) dst[i] = src[i];
 }
+
+// Zero-SLM zero-barrier 128-row BF16 DPAS router (4-quarter K reduction matching fn_router_dpas_mm): WG=256.
+KERNEL(256) void fn_router_dpas_v2(global const ushort *X, global const int *W, global float *OUT, int R) {
+  const int sg = get_sub_group_id(), lane = get_sub_group_local_id();
+  const int sg_m = sg >> 2, sg_n = sg & 3;
+  const int m0 = (int)get_group_id(1) * 128 + sg_m * 32;
+  const int nb = (int)get_group_id(0) * 4 + sg_n;
+  const int router_nb = FN_EXPERTS / 16 + 1;
+  if (m0 >= R || nb >= router_nb) return;
+  float8 acc0 = (float8)(0.0f), acc1 = (float8)(0.0f), acc2 = (float8)(0.0f), acc3 = (float8)(0.0f);
+  for (int q = 0; q < 4; q++) {
+    float8 q0 = (float8)(0.0f), q1 = (float8)(0.0f), q2 = (float8)(0.0f), q3 = (float8)(0.0f);
+    for (int kb = q * (FN_D_TILES / 4); kb < (q + 1) * (FN_D_TILES / 4); kb += 2) {
+      ushort ab[64];
+      intel_sub_group_2d_block_read_16b_32r16x2c((global void *)X, FN_D * 2, R, FN_D * 2, (int2)(kb * 16, m0), ab);
+      global const uint *wp0 = (global const uint *)(W + ((long)nb * FN_D_TILES + kb) * 128);
+      const int8 b0 = as_int8(intel_sub_group_block_read8(wp0));
+      const int8 b1 = as_int8(intel_sub_group_block_read8(wp0 + 128));
+      if (kb + 2 < FN_D_TILES) intel_sub_group_block_prefetch_ui8(wp0 + 256);
+      q0 = intel_sub_group_bf16_bf16_matrix_mad_k16(as_short8(vload8(0, ab + 0)), b0, q0);
+      q0 = intel_sub_group_bf16_bf16_matrix_mad_k16(as_short8(vload8(0, ab + 32)), b1, q0);
+      q1 = intel_sub_group_bf16_bf16_matrix_mad_k16(as_short8(vload8(0, ab + 8)), b0, q1);
+      q1 = intel_sub_group_bf16_bf16_matrix_mad_k16(as_short8(vload8(0, ab + 40)), b1, q1);
+      q2 = intel_sub_group_bf16_bf16_matrix_mad_k16(as_short8(vload8(0, ab + 16)), b0, q2);
+      q2 = intel_sub_group_bf16_bf16_matrix_mad_k16(as_short8(vload8(0, ab + 48)), b1, q2);
+      q3 = intel_sub_group_bf16_bf16_matrix_mad_k16(as_short8(vload8(0, ab + 24)), b0, q3);
+      q3 = intel_sub_group_bf16_bf16_matrix_mad_k16(as_short8(vload8(0, ab + 56)), b1, q3);
+    }
+    acc0 = (q == 0) ? q0 : (acc0 + q0);
+    acc1 = (q == 0) ? q1 : (acc1 + q1);
+    acc2 = (q == 0) ? q2 : (acc2 + q2);
+    acc3 = (q == 0) ? q3 : (acc3 + q3);
+  }
+  const int col = nb * 16 + lane;
+  if (col < FN_EXPERTS + 1) {
+    const float8 av[4] = {acc0, acc1, acc2, acc3};
+    for (int blk = 0; blk < 4; blk++) {
+      for (int r = 0; r < 8; r++) {
+        const int row = m0 + blk * 8 + r;
+        if (row < R) OUT[(long)row * (FN_EXPERTS + 1) + col] = av[blk][r];
+      }
+    }
+  }
+}

@@ -1,6 +1,7 @@
 const std = @import("std");
 const t = std.testing;
 const block = @import("block.zig");
+const block_stage = @import("block_stage.zig");
 const calls = @import("block_calls.zig");
 const listing = @import("widths_listing.zig");
 const Config = @import("config.zig").Config;
@@ -9,6 +10,104 @@ fn widths(a: std.mem.Allocator) !block.Widths {
     try listing.parseDense(a, &w, @embedFile("fixtures/dense-k2.txt"));
     try listing.parseExperts(a, &w, @embedFile("fixtures/expert-k2.txt"));
     return w;
+}
+
+test "EXL3 stage: CUDA stages and TP front stage emit only their layer ranges with boundary tensors" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w = try widths(a);
+    // The shared fixture lists four output groups per TP rank. A whole stage owns all eight.
+    const stage = @import("stage_range.zig");
+    for (0..stage.front_end) |layer| {
+        const source = try std.fmt.allocPrint(a, "L{d}.attn.wo_a.0", .{layer});
+        const k2 = try w.k2(source);
+        for (4..8) |group| {
+            const name = try std.fmt.allocPrint(a, "L{d}.attn.wo_a.{d}", .{ layer, group });
+            try w.dense.put(a, name, k2);
+        }
+    }
+    const c: Config = .{};
+    for ([_]stage.Rank{ .spark_a, .spark_b }) |rank| {
+        const range = stage.ranges[@backingInt(rank)];
+        for ([_]i64{ 1, 16 }) |rows| {
+            const program = try block_stage.emitStage(a, &c, &w, .{ .world = 1, .taps = false }, rank, rows, 20);
+            const front = rank == .spark_a;
+            try t.expectEqual(front, program.input == null);
+            try t.expectEqual(front, program.candidates == null);
+            if (program.input) |input| {
+                try t.expectEqualStrings("w.x0", input.residual.role.buf);
+                try t.expectEqualStrings("w.c0.pre", input.premix.role.buf);
+            }
+            if (program.candidates) |cand| {
+                try t.expectEqualStrings("w.cand", cand.role.buf);
+                try t.expectEqualSlices(i64, &.{ rows, c.candidate_blocks }, cand.shape);
+            }
+            try t.expectEqualSlices(i64, &.{ rows, 4 * 5120 }, program.output.residual.shape);
+            try t.expectEqualSlices(i64, &.{ rows, 4 }, program.output.premix.shape);
+            var embed = false;
+            var layers: [40]bool = @splat(false);
+            for (program.calls) |call| {
+                embed = embed or std.mem.eql(u8, call.name, "glue.embed");
+                try t.expect(!std.mem.eql(u8, call.name, "glue.kit_logits"));
+                for (call.args) |named| {
+                    if (named.arg != .t or named.arg.t.role != .weight) continue;
+                    const name = named.arg.t.role.weight;
+                    if (name[0] != 'L') continue;
+                    const dot = std.mem.indexOfScalar(u8, name, '.') orelse continue;
+                    const layer = std.fmt.parseInt(u32, name[1..dot], 10) catch continue;
+                    try t.expect(layer >= range.first and layer < range.end);
+                    layers[layer] = true;
+                }
+            }
+            try t.expectEqual(front, embed);
+            for (layers[range.first..range.end]) |seen| try t.expect(seen);
+            const last = program.calls[program.calls.len - 1];
+            try t.expectEqualStrings("_site", last.name);
+        }
+    }
+    // Headless TP=2 front stage (layers 0..31) succeeds even without "head" in Widths.
+    var headless = try widths(a);
+    _ = headless.dense.remove("head");
+    const front_prog = try block_stage.emitFront(a, &c, &headless, .{ .world = 2, .rank = 0, .taps = false }, 4, 20);
+    try t.expect(front_prog.input == null);
+    try t.expect(front_prog.candidates != null);
+    try t.expectEqualSlices(i64, &.{ 4, 4 * 5120 }, front_prog.output.residual.shape);
+    const release: Config = .{ .format = .release_fp8 };
+    try t.expectError(error.UnsupportedCudaStage, block_stage.emitStage(a, &release, &w, .{ .world = 1, .taps = false }, .spark_a, 1, 0));
+}
+
+test "EXL3 stage A3: headless front_stage prefill emits .whole segments without head weight" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w = try widths(a);
+    try t.expect(w.dense.remove("head"));
+    const c: Config = .{};
+    const stage = @import("stage_range.zig");
+    var layers: [stage.front_end]u32 = undefined;
+    for (&layers, 0..) |*l, i| {
+        l.* = @intCast(i);
+        try w.gm.put(a, @intCast(i), .{ (1 << 3) | (1 << 4), (1 << 3) | (1 << 4) });
+    }
+    const pf = @import("forward_prefill.zig");
+    var f: @import("forward.zig").Forward = undefined;
+    f.gpa = t.allocator;
+    f.cfg = &c;
+    f.widths = &w;
+    const o: block.Options = .{ .world = 2, .rank = 0, .taps = false, .limit = 4096, .rope_rows = 6144 };
+    // Non-front_stage .whole emits head -> missing "head" weight returns error.NoWidth.
+    f.front_stage = false;
+    try t.expectError(error.NoWidth, pf.emits(&f, o, &layers, 32, 0, .whole));
+    // Headless front_stage .whole omits head -> succeeds without "head" in Widths.
+    f.front_stage = true;
+    try t.expect(try pf.emits(&f, o, &layers, 32, 0, .whole));
+    // CED decoder replay on front_stage (layers 20..31) ends with postOnly into w.x0.
+    const dec = layers[20..];
+    var fo = o;
+    fo.front_stage = true;
+    const dec_calls = try @import("block_prefill.zig").emitReplay(a, &c, &w, fo, dec, 32, 100, .decoder);
+    try t.expectEqualStrings("_site", dec_calls[dec_calls.len - 1].name);
 }
 test "decode emitter rejects zero world before divisions" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);

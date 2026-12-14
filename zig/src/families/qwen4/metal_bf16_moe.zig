@@ -23,7 +23,9 @@ pub fn expertLayout(name: []const u8, map: st.Header) ?ExpertLayout {
     var b: [320]u8 = undefined;
     if (map.contains(std.fmt.bufPrint(&b, "{s}.gate_up_proj", .{name}) catch return null)) return .stacked_bf16;
     if (map.contains(std.fmt.bufPrint(&b, "{s}.gate_up_proj.weight", .{name}) catch return null)) return .stacked_bf16_weight;
-    if (map.contains(std.fmt.bufPrint(&b, "{s}.0.gate_proj.weight", .{name}) catch return null)) return .per_expert_bf16;
+    if (map.get(std.fmt.bufPrint(&b, "{s}.0.gate_proj.weight", .{name}) catch return null)) |e| {
+        if (e.dtype == .bf16) return .per_expert_bf16;
+    }
     return null;
 }
 
@@ -94,7 +96,7 @@ pub fn Experts(comptime M: type) type {
             errdefer route.deinit();
             const mix = try M.Pipeline.init(device, lib, "q4_mix", false);
             errdefer mix.deinit();
-            if (route.maxThreads() < 1 or mix.maxThreads() < 128) return error.Qwen4RouteThreadLimit;
+            if (route.maxThreads() < metal_experts.dispatch.routeThreads().width or mix.maxThreads() < metal_experts.dispatch.mixThreads().width) return error.Qwen4RouteThreadLimit;
             const moe_bf16 = try MoeK.load(device);
             var out: Self = .{ .a = a, .route = route, .mix = mix, .moe_bf16 = moe_bf16 };
             errdefer out.deinit(g.backend);
@@ -188,7 +190,9 @@ pub fn Experts(comptime M: type) type {
             enc.setPipeline(s.route);
             inline for (.{ logits, picks, weights }, 0..) |t, i| enc.setBuffer(t.buffer, t.offset, i);
             enc.setBytes(std.mem.asBytes(&route), 3);
-            enc.dispatchThreads(.{ .width = rows }, .{ .width = 1 });
+            const route_grid = metal_experts.dispatch.routeGrid(rows);
+            const route_threads = metal_experts.dispatch.routeThreads();
+            enc.dispatchThreads(.{ .width = route_grid.width, .height = route_grid.height, .depth = route_grid.depth }, .{ .width = route_threads.width, .height = route_threads.height, .depth = route_threads.depth });
             enc.barrier();
             s.moe_bf16.encodeBf16GateUpSwiglu(enc, args, .{ .buffer = x.buffer, .offset = x.offset, .len = try x.bytes() }, .{ .buffer = st_exp.gate_up, .len = st_exp.gate_up.length() }, .{ .buffer = picks.buffer, .offset = picks.offset, .len = try picks.bytes() }, .{ .buffer = acts.buffer, .offset = acts.offset, .len = try acts.bytes() });
             s.moe_bf16.encodeBf16Down(enc, args, .{ .buffer = acts.buffer, .offset = acts.offset, .len = try acts.bytes() }, .{ .buffer = st_exp.down, .len = st_exp.down.length() }, .{ .buffer = picks.buffer, .offset = picks.offset, .len = try picks.bytes() }, .{ .buffer = expert_out.buffer, .offset = expert_out.offset, .len = try expert_out.bytes() });
@@ -201,6 +205,26 @@ pub fn Experts(comptime M: type) type {
             enc2.setBytes(std.mem.asBytes(&mix), 5);
             enc2.dispatchThreads(.{ .width = x.width, .height = rows }, .{ .width = 128 });
             enc2.barrier();
+        }
+
+        pub fn forwardRoutedOnly(s: *const Self, g: anytype, layer: usize, x: anytype, picks: anytype, weights: anytype, acts: anytype, expert_out: anytype, y: anytype) !void {
+            const c = g.c;
+            const rows = x.rows;
+            if (layer >= s.layers.items.len or rows == 0) return error.Qwen4RouterShape;
+            const hidden = c.hidden;
+            const top = c.top_k;
+            _ = try checked(x, rows, hidden, .bf16);
+            _ = try checked(picks, rows, top, .i32);
+            _ = try checked(weights, rows, top, .bf16);
+            _ = try checked(acts, rows, try std.math.mul(usize, top, c.intermediate), .bf16);
+            _ = try checked(expert_out, rows, try std.math.mul(usize, top, hidden), .bf16);
+            _ = try checked(y, rows, hidden, .bf16);
+            const args: Moe.Args = .{ .rows = @intCast(rows), .hidden = @intCast(hidden), .num_experts = @intCast(c.experts), .top_k = @intCast(top), .moe_inter = @intCast(c.intermediate), .has_shared = 0 };
+            const st_exp = s.layers.items[layer];
+            const enc = try g.backend.commands.?.encoder();
+            s.moe_bf16.encodeBf16GateUpSwiglu(enc, args, .{ .buffer = x.buffer, .offset = x.offset, .len = try x.bytes() }, .{ .buffer = st_exp.gate_up, .len = st_exp.gate_up.length() }, .{ .buffer = picks.buffer, .offset = picks.offset, .len = try picks.bytes() }, .{ .buffer = acts.buffer, .offset = acts.offset, .len = try acts.bytes() });
+            s.moe_bf16.encodeBf16Down(enc, args, .{ .buffer = acts.buffer, .offset = acts.offset, .len = try acts.bytes() }, .{ .buffer = st_exp.down, .len = st_exp.down.length() }, .{ .buffer = picks.buffer, .offset = picks.offset, .len = try picks.bytes() }, .{ .buffer = expert_out.buffer, .offset = expert_out.offset, .len = try expert_out.bytes() });
+            try @import("metal_gpu_hc_cascade.zig").encodeRoutedMix(g, rows, hidden, top, expert_out, weights, y, false);
         }
     };
 }

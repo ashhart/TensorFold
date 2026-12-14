@@ -115,11 +115,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// --loop-adapter overlay, with extra sequence slots; null keeps the stock model.
             loop: ?*loop_state.Loop = null,
             pub fn init(gpa: std.mem.Allocator, io: std.Io, driver: *cuda.Driver, stream: *cuda.Stream, model_dir: []const u8) !*Engine {
-                return initRank(gpa, io, driver, stream, model_dir, 1, 0);
+                return initRank(gpa, io, driver, stream, model_dir, 1, 0, true);
             }
-            pub fn initRank(gpa: std.mem.Allocator, io: std.Io, driver: *cuda.Driver, stream: *cuda.Stream, model_dir: []const u8, world: usize, rank: usize) !*Engine {
+            pub fn initRank(gpa: std.mem.Allocator, io: std.Io, driver: *cuda.Driver, stream: *cuda.Stream, model_dir: []const u8, world: usize, rank: usize, allow_scale_index: bool) !*Engine {
                 if (!cuda.kernels.available) return error.BuiltWithoutKernels;
-                if ((world != 1 and world != 2) or rank >= world) return error.BadRank;
+                if (!@import("cuda_tp_plan.zig").NS(S).isSupportedWorld(world) or rank >= world) return error.BadRank;
                 // refused before anything loads: a bad TF_FLASHNEXT_CHUNK leaves no module or buffer behind
                 const busy = try chunkRows();
                 const chunk = try chunks.soloRows(busy, false);
@@ -184,6 +184,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 var pack_mod = try cuda.Module.load(driver, cuda.kernels.experts_pack);
                 defer pack_mod.unload();
                 const pack_fn = try pack_mod.function(weights.pack_symbol);
+                var rows_mod = try cuda.Module.load(driver, cuda.kernels.experts_rows);
+                defer rows_mod.unload();
+                const pack_idx_fn = try @import("cuda_scale_index.zig").resolve(rows_mod, allow_scale_index);
                 e.pockets = .{};
                 errdefer e.pockets.deinit();
                 const rows = try gpa.alloc(f32, 3 * fb.max_pocket * dims);
@@ -192,7 +195,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 for (0..layers_n) |i| {
                     const cap = fb.max_pocket * dims;
                     var pk: load.Pocket = .{ .gate = rows[0..cap], .up = rows[cap..][0..cap], .down = rows[2 * cap ..][0..cap] };
-                    e.layers[i] = try load.loadLayerRank(gpa, driver, stream, &e.store, pack_fn, i, world, rank, &pk);
+                    e.layers[i] = try load.loadLayerRank(gpa, driver, stream, &e.store, pack_fn, pack_idx_fn, i, world, rank, &pk);
                     e.n_layers += 1;
                     if (e.layers[i].native_experts) |ne| if (ne.shared_width != e.widths.shared) {
                         std.log.err("flashnext: layer {d}'s shared expert has {d} rows; config.json's shared_expert_intermediate_size is {d}", .{ i, ne.shared_width, e.widths.shared });
@@ -384,7 +387,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
                 // head_local: the draft head's lanes on one GPU, a pass's rows split
                 const parts = @import("cuda_batch_state.zig").NS(S);
-                const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows, .exl3 = e.batch_k.exl3 != null };
+                const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows, .exl3 = e.batch_k.exl3 != null, .tp = if (e.collective) |c| c.world else 1 };
                 e.batch_s = try batch.Scratch.alloc(e.gpa, e.driver, e.stream.*, cap, z);
                 return &e.batch_s.?;
             }

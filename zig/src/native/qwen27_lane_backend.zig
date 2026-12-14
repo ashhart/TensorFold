@@ -10,6 +10,7 @@ const Metal = lb.Metal;
 const self = Metal.self;
 const slots = @import("qwen27_slots.zig");
 const gpu_ring_mod = @import("qwen27_gpu_ring.zig");
+const pair_mod = @import("qwen27_pair.zig");
 const Round = q.round_plan.Round;
 const Tree = q.dflash.selector.Tree;
 const max_streams = lb.max_streams;
@@ -24,6 +25,7 @@ fn encodeVerifyDrawTail(ptr: *anyopaque, e: mtl.ComputeEncoder) anyerror!void {
 
 pub fn prefillFn(ptr: *anyopaque, s: *lanes.Stream) anyerror!void {
     const b = self(ptr);
+    try pair_mod.refuseRequest(b.link, s); // before settle, dropRound, promoteDue and bind: nothing moved yet
     b.settle() catch {};
     b.dropRound();
     slots.promoteDue(b);
@@ -43,6 +45,11 @@ pub fn firstFn(ptr: *anyopaque, s: *lanes.Stream, position: u64) anyerror!u64 {
         return try gpu_ring_mod.State.drawFirstGpu(b, s, position);
     }
     var token: [1]u32 = undefined;
+    if (b.runner.reduce != null) {
+        // the prompt's last chunk (head = .last) picked on both ranks: no second round, no unannounced exchange
+        try b.picked(0, 1, &token);
+        return b.push(token[0]);
+    }
     try b.draw(s, 0, 1, &.{position}, &token, &.{}, false); // a reply's first token: no count yet
     try saveFirstRow(b, s, slot, token[0]);
     return b.push(token[0]);
@@ -171,14 +178,15 @@ pub fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified)
     if (windows.len > 1) b.dropTree();
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    b.round = try Round.init(b.gpa, inputs[0..windows.len], @intCast(r.model.config.conv_kernel), r.slots, @intCast(r.model.config.vocab));
+    // Ids are global on every rank (only the head's rows are split), so the round validates the whole vocabulary.
+    b.round = try Round.init(b.gpa, inputs[0..windows.len], @intCast(r.model.config.conv_kernel), r.slots, @intCast(r.model.shard.global.vocab));
     b.count = windows.len;
     errdefer b.dropRound();
     b.rows = total;
     if (b.pass_profile and windows.len == 1) std.log.info("q27_offer width={d} rows={d} tree_nodes={d} copy_rows={d}", .{ b.window, total, b.from_tree, total - 1 - b.from_tree });
     b.pens.clear(); // each penalized window's rows: the reply, its pending token, then the row's own path
     for (windows, b.round.?.firsts) |w, first| try b.pens.stageWindow(b.gpa, w, b.ids[first + 1 ..][0 .. w.rows() - 1], first);
-    const fused = windows.len == 1 and b.windows[0] == 0 and b.draft != null and total > 1 and windows[0].stream.sampling == null and windows[0].masks.len == 0 and b.pens.len() == 0;
+    const fused = b.link == null and windows.len == 1 and b.windows[0] == 0 and b.draft != null and total > 1 and windows[0].stream.sampling == null and windows[0].masks.len == 0 and b.pens.len() == 0;
     // Supported GPU draws run in the forward CB tail; masked and penalized rows stay on host draw.
     b.gpu_ring.plan = gpu_ring_mod.DrawPlan.build(windows, b.round.?.firsts, @intCast(r.model.config.vocab), total);
     const tail_draw = !fused and r.reduce == null and b.gpu_ring.plan.active();
@@ -190,13 +198,29 @@ pub fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified)
     defer if (b.phase_trace) |t| t.end(trace_complete);
     if (b.phase_trace) |t| t.kind = .target;
     const before = r.gpu_seconds;
+    if (b.runner.reduce != null) {
+        // one greedy row a round; a draft round's parents ride .tree, its accepted path rides .commit
+        if (windows.len != 1) return error.CommandOutOfStep;
+        // A follower's local round (measure's timing windows) mirrors rank 0's on the seams alone.
+        if (b.link) |l| if (l.pair.rank == 0 and !b.timing) {
+            // A plain round advances (no tree): it rides .step. A drafted round rides .tree with its parents.
+            if (plain) {
+                if (total != 1) return error.CommandOutOfStep;
+                try l.step(inputs[0].slot, b.ids[0]);
+                b.pair_tree = false;
+            } else {
+                try l.tree(inputs[0].slot, inputs[0].ids, inputs[0].parents.?);
+                b.pair_tree = true;
+            }
+        };
+    }
     if (plain) try r.advance(&b.round.?, .all) else try r.verifyHead(&b.round.?, .all);
     if (b.phase_trace) |t| t.kind = .other;
     try @import("sensenova_features.zig").recordVerify(b, windows, inputs[0..windows.len]);
     for (windows) |w| slots.charge(b, w.stream, before); // a shared round counts whole in each reply
     b.advanced = plain;
     b.rows = total;
-    if (fused) try @import("qwen27_keep.zig").finishPrefetch(b) else if (b.gpu_ring.plan.greedy_any and !tail_draw) try b.argmaxRows(0, total);
+    if (fused) try @import("qwen27_keep.zig").finishPrefetch(b) else if (b.gpu_ring.plan.greedy_any and !tail_draw and b.runner.reduce == null) try @import("qwen27_keep.zig").argmaxRows(b, 0, total);
     var any_lp = false;
     for (windows, out) |w, o| any_lp = any_lp or w.stream.logprobs != null or o.rows.len > 0;
     if (any_lp and r.reduce != null) return error.LogprobsUnsupported;
@@ -291,9 +315,14 @@ pub fn releaseFn(ptr: *anyopaque, s: *lanes.Stream) void {
     const b = self(ptr);
     b.gpu_ring.drain() catch {};
     if (b.slotOf(s)) |slot| {
+        if (b.runner.path_b) |p| if (p.audit != null) {
+            b.settle() catch |err| std.log.err("Bsettle failed {s}", .{@errorName(err)});
+            b.runner.auditSlot(slot) catch |err| std.log.err("Bstate failed {s}", .{@errorName(err)});
+        };
         b.features_state.clearSlot(slot);
         dropFirstRow(b, slot);
     }
     slots.endFill(b, s);
+    if (b.link) |l| if (b.slotOf(s)) |slot| l.end(slot);
     b.unbind(s);
 }

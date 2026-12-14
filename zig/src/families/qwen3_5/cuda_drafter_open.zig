@@ -54,6 +54,7 @@ pub fn loopRoute(declared: bool, bits: u8) !void {
 /// --drafter's directory over engine `p`: DFlash2 by config, else a checkpoint with a usable MTP head.
 pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, p: *anyopaque, dir: []const u8, bits: u8) !Opened {
     const l: *Lanes = @ptrCast(@alignCast(p));
+    try @import("cuda_round_identity.zig").drafter(gpa, io, dir, bits);
     if (l.e.g.arith == .sensenova) {
         try loopRoute(draft_config.declared(gpa, io, dir), bits);
         return openMtp(gpa, io, p, dir, bits);

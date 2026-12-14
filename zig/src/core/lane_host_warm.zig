@@ -6,6 +6,7 @@ const Store = @import("prompt_cache.zig").Store;
 /// A prompt-only pass on a `warm_turns` engine: the backend prefills, the cache keeps its end (a mark, if keyed on)
 pub fn pass(h: *LaneHost, job: *Job, began: i96) bool {
     const be = h.core.backend;
+    h.core.settleOrKeep(); // no prompt work beside a pipelined round in flight
     if (job.promptStore()) |store| if (job.marks.len == 0 and !keepsEnd(store, job)) return h.cancel(job); // it would keep nothing
     var observed: @import("lane_trace.zig").Event = .{ .t0_ns = 0, .t1_ns = 0, .kind = .warm, .id = job.id };
     if (h.trace) |t| {

@@ -16,6 +16,11 @@ test "Inkling assembled runtime has one reservation per kernel including convolu
     try std.testing.expectEqualStrings(ink.runtime, @import("sources.zig").inkling2_runtime);
 }
 
+test "Inkling 2 and EXL3 assemble identical DSpark tensor-unit shaders" {
+    const exl3 = @import("inkling2_exl3_sources.zig");
+    try std.testing.expectEqualStrings(ink.inkling2_dspark_units, exl3.inkling2_dspark_units);
+}
+
 test "equal reservations collapse without altering kernel bodies or unrelated source bytes" {
     const body = "kernel void k() { int x = 2; x += 3; }\n";
     try check(attribute ++ attribute ++ body, attribute ++ body);

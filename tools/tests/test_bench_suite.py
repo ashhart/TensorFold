@@ -1,11 +1,16 @@
 import copy
+from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 from pathlib import Path
+import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bench_suite as bs
 
 
@@ -58,6 +63,49 @@ class _MockOpenAIServer:
 
 
 class BenchSuiteTests(unittest.TestCase):
+    def test_incomplete_streams_fail_without_replacing_reports(self):
+        text = b'data: {"choices":[{"delta":{"content":"hello","token_id":7}}]}\n\n'
+        usage = b'data: {"usage":{"completion_tokens":1}}\n\n'
+        done = b"data: [DONE]\n\n"
+        cases = {
+            "empty": (b"", "ended before [DONE]"),
+            "partial": (text + usage, "ended before [DONE]"),
+            "usage only": (usage + done, "no output"),
+            "error event": (text + b'data: {"error":{"message":"fixture details"}}\n\n' + done, "server sent an error"),
+        }
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "report.json"
+            markdown = Path(td) / "report.md"
+            args = ["run", "--url", "http://unused", "--model", "fixture", "--backend", "cpu",
+                    "--checkpoint", "org/model@rev1", "--cells", "concurrent", "--out", str(out),
+                    "--markdown-out", str(markdown)]
+            for name, (reply, message) in cases.items():
+                with self.subTest(stream=name):
+                    out.write_bytes(b"existing report")
+                    stderr = io.StringIO()
+                    with patch.object(bs.urllib.request, "urlopen", side_effect=lambda *a, **kw: io.BytesIO(reply)):
+                        with redirect_stdout(io.StringIO()) as stdout, redirect_stderr(stderr):
+                            self.assertEqual(bs.main(args), 1)
+                    self.assertIn(message, stderr.getvalue())
+                    self.assertNotIn("fixture details", stderr.getvalue())
+                    self.assertEqual(stdout.getvalue(), "")
+                    self.assertEqual(out.read_bytes(), b"existing report")
+                    self.assertFalse(markdown.exists())
+
+    def test_complete_stream_keeps_text_and_token_id_fallbacks(self):
+        for delta, expected_text, expected_ids, count in (
+            ({"content": "hello world"}, "hello world", [], 2),
+            ({"token_id": 7}, "", [7], 1),
+        ):
+            event = {"choices": [{"delta": delta, "finish_reason": "length"}]}
+            reply = f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n".encode()
+            with self.subTest(delta=delta), patch.object(bs.urllib.request, "urlopen", return_value=io.BytesIO(reply)):
+                result = bs.post_chat_stream("http://unused", "fixture", [], 4)
+                self.assertEqual(result["text"], expected_text)
+                self.assertEqual(result["token_ids"], expected_ids)
+                self.assertEqual(result["completion_tokens"], count)
+                self.assertEqual(result["output_sha256"], bs.canonical_sha256({"text": expected_text, "token_ids": expected_ids}))
+
     def test_v1_pack_verifies_checksums(self):
         pack = bs.load_pack()
         self.assertEqual(pack["schema"], bs.SCHEMA_PACK)
@@ -140,6 +188,68 @@ class BenchSuiteTests(unittest.TestCase):
                 concurrency=4,
             )
         self.assertFalse(rep["cells"]["concurrent"]["serial_exact_ok"])
+
+    def test_compare_cli_rejects_empty_reports_and_invalid_rates(self):
+        report = {
+            "schema": bs.SCHEMA_RESULT,
+            "metadata": {"pack_sha256": "a" * 64, "checkpoint": "org/model@rev1", "exact_mode": "greedy", "seed": 0},
+            "cells": {"solo_cold": {"exactness_sha256": "b" * 64, "median_tok_s": 100.0}},
+        }
+        cases = [("empty reports", {"schema": bs.SCHEMA_RESULT}, {"schema": bs.SCHEMA_RESULT}, "metadata")]
+        for rate in ("NaN", float("nan"), float("inf"), -1, 0, True, None, 10**400):
+            candidate = copy.deepcopy(report)
+            candidate["cells"]["solo_cold"]["median_tok_s"] = rate
+            cases.append((f"rate {rate!r}", report, candidate, "median_tok_s"))
+        with tempfile.TemporaryDirectory() as td:
+            base_path, candidate_path = Path(td) / "base.json", Path(td) / "candidate.json"
+            for name, baseline, candidate, field in cases:
+                with self.subTest(case=name):
+                    base_path.write_text(json.dumps(baseline), encoding="utf-8")
+                    candidate_path.write_text(json.dumps(candidate), encoding="utf-8")
+                    with redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr:
+                        status = bs.main(["compare", "--baseline", str(base_path), "--candidate", str(candidate_path)])
+                    self.assertEqual(status, 1)
+                    self.assertIn(field, stderr.getvalue())
+                    self.assertEqual(stdout.getvalue(), "")
+
+    def test_compare_requires_metadata_hashes_and_serial_evidence(self):
+        report = {
+            "schema": bs.SCHEMA_RESULT,
+            "metadata": {"pack_sha256": "a" * 64, "checkpoint": "org/model@rev1", "exact_mode": "greedy", "seed": 0},
+            "cells": {"concurrent": {"exactness_sha256": "b" * 64, "median_tok_s": 100, "serial_exact_ok": True}},
+        }
+        self.assertEqual(bs.compare_reports(report, report), [])
+        for section, field in (
+            ("metadata", "pack_sha256"), ("metadata", "checkpoint"), ("metadata", "exact_mode"), ("metadata", "seed"),
+            ("concurrent", "exactness_sha256"), ("concurrent", "median_tok_s"), ("concurrent", "serial_exact_ok"),
+        ):
+            with self.subTest(missing=field):
+                incomplete = copy.deepcopy(report)
+                entry = incomplete["metadata"] if section == "metadata" else incomplete["cells"]["concurrent"]
+                del entry[field]
+                self.assertTrue(any(field in error for error in bs.compare_reports(incomplete, incomplete)))
+        for field, value in (("exactness_sha256", "z" * 64), ("serial_exact_ok", 1), ("serial_exact_ok", False)):
+            with self.subTest(field=field, value=value):
+                invalid = copy.deepcopy(report)
+                invalid["cells"]["concurrent"][field] = value
+                self.assertTrue(any(field in error for error in bs.compare_reports(invalid, report)))
+                self.assertTrue(any(field in error for error in bs.compare_reports(report, invalid)))
+        self.assertTrue(bs.compare_reports(report, {**report, "cells": {}}))
+        self.assertTrue(bs.compare_reports([], report))
+        for tolerance in (float("nan"), float("inf"), -1, 101, True):
+            with self.subTest(tolerance=tolerance):
+                self.assertTrue(any("max_regression_pct" in error for error in bs.compare_reports(report, report, tolerance)))
+
+    def test_compare_accepts_selected_cells_and_valid_extra_candidate_cells(self):
+        cell = {"exactness_sha256": "b" * 64, "median_tok_s": 100}
+        baseline = {
+            "schema": bs.SCHEMA_RESULT,
+            "metadata": {"pack_sha256": "a" * 64, "checkpoint": "org/model@rev1", "exact_mode": "seeded", "seed": 2},
+            "cells": {"solo_cold": cell},
+        }
+        candidate = {**baseline, "cells": {**baseline["cells"], "agent_replay": cell}}
+        self.assertEqual(bs.compare_reports(baseline, candidate), [])
+        self.assertTrue(any("missing cell" in error for error in bs.compare_reports(candidate, baseline)))
 
 
 if __name__ == "__main__":

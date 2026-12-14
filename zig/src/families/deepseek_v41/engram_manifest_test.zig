@@ -305,3 +305,86 @@ test "engram manifest: a rank's shard that starts past row 0 reads at its own of
         _ = try em.check(a, io, sdir, odir, false);
     }
 }
+
+test "engram manifest: tables whose release tensor the served pack omits still verify, and a flipped byte refuses" {
+    const a = t.allocator;
+    const io = t.io;
+    var src = t.tmpDir(.{});
+    defer src.cleanup();
+    var out = t.tmpDir(.{});
+    defer out.cleanup();
+    var ext = t.tmpDir(.{});
+    defer ext.cleanup();
+    try release(a, io, src.dir, 1, 7, 3);
+    try release(a, io, src.dir, 14, 8, 3);
+    const sdir = try src.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(sdir);
+    try packRelease(a, io, sdir, out.dir, 11);
+    const odir = try out.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(odir);
+    // a served checkpoint that packs the Engram tables away: no engram tensors in its pack
+    {
+        var nn: [64]u8 = undefined;
+        const specs = [_]pk.Spec{
+            .{ .name = try std.fmt.bufPrint(&nn, "norm1.weight", .{}), .dtype = "BF16", .shape = &.{3}, .fill = 0 },
+        };
+        const img = try pk.image(a, &specs);
+        defer a.free(img);
+        var nb: [64]u8 = undefined;
+        try ext.dir.writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&nb, "model-1.safetensors", .{}), .data = img });
+    }
+    const edir = try ext.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(edir);
+    // the manifest's own shape and range still describe the shards; no row can be sampled
+    const ck = try em.check(a, io, edir, odir, false);
+    try t.expectEqual(@as(u64, 0), ck.samples);
+    // every byte is still hashed when the boot asks for it
+    const full = try em.check(a, io, edir, odir, true);
+    try t.expectEqual(@as(u64, 0), full.samples);
+    try t.expect(full.bytes > ck.bytes);
+    // negative control: one flipped shard byte is still caught by the SHA-256
+    var shard: [512]u8 = undefined;
+    const spath = try std.fmt.bufPrint(&shard, "{s}/engram-l1-r0of1.bin", .{odir});
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, spath, a, .limited(1 << 26));
+    defer a.free(bytes);
+    bytes[bytes.len - 1] ^= 0x01;
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = spath, .data = bytes });
+    try t.expectError(error.EngramShardCorrupt, em.check(a, io, edir, odir, true));
+}
+
+test "engram manifest: a pack that carries the tensors with a mismatched shape still refuses" {
+    const a = t.allocator;
+    const io = t.io;
+    var src = t.tmpDir(.{});
+    defer src.cleanup();
+    var out = t.tmpDir(.{});
+    defer out.cleanup();
+    try release(a, io, src.dir, 1, 7, 3);
+    try release(a, io, src.dir, 14, 8, 3);
+    const sdir = try src.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(sdir);
+    try packRelease(a, io, sdir, out.dir, 11);
+    const odir = try out.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(odir);
+    // the same pack, but layer 1's engram tensor declares a different row count: present, not absent
+    var bad = t.tmpDir(.{});
+    defer bad.cleanup();
+    {
+        var wn: [64]u8 = undefined;
+        var sn: [64]u8 = undefined;
+        var nn: [64]u8 = undefined;
+        const specs = [_]pk.Spec{
+            .{ .name = try std.fmt.bufPrint(&nn, "norm1.weight", .{}), .dtype = "BF16", .shape = &.{3}, .fill = 0 },
+            .{ .name = try std.fmt.bufPrint(&wn, "layers.1.engram.embed.weight", .{}), .dtype = "F8_E4M3", .shape = &.{ rows + 1, 256 }, .fill = 0 },
+            .{ .name = try std.fmt.bufPrint(&sn, "layers.1.engram.embed.scale", .{}), .dtype = "F8_E8M0", .shape = &.{ rows + 1, 8 }, .fill = 0 },
+        };
+        const img = try pk.image(a, &specs);
+        defer a.free(img);
+        var nb: [64]u8 = undefined;
+        try bad.dir.writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&nb, "model-1.safetensors", .{}), .data = img });
+    }
+    const bdir = try bad.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(bdir);
+    // a tensor that IS present but does not match the manifest is a mismatch, never an external table
+    try t.expectError(error.EngramSourceMismatch, em.check(a, io, bdir, odir, false));
+}

@@ -458,17 +458,18 @@ inline bool q4_route_better(float v, int id, float best_v, int best_id) {
     }
 }
 
-// 3. Zero-barrier 4-SG (128 threads/TG) gate/up rotate_out + SwiGLU + down rotate_in (4x fewer TG launches).
+// 3. Zero-barrier gate/up rotate_out + SwiGLU + down rotate_in (1 SG/TG on rows=1, 4 SGs/TG on prefill).
 [[kernel, max_total_threads_per_threadgroup(128)]] void qwen4_moe_exl3_swiglu_rot_in(
     const device float* sums_g [[buffer(0)]], const device float* sums_u [[buffer(1)]],
     const device Qwen4Exl3Expert* desc_g [[buffer(2)]], const device Qwen4Exl3Expert* desc_u [[buffer(3)]],
     const device Qwen4Exl3Expert* desc_d [[buffer(4)]], const device int* picks [[buffer(5)]],
     device half* act_rot [[buffer(6)]], constant Qwen4Exl3Args& a [[buffer(7)]],
     const device uint* bucket_pairs [[buffer(8)]],
-    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint2 tg [[threadgroup_position_in_grid]]
+    uint sgs [[simdgroups_per_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]], uint2 tg [[threadgroup_position_in_grid]]
 ) {
     const uint slot = tg.y, pairs = a.rows * a.top_k;
-    const uint base = (tg.x * 4u + sg) * 128u;
+    const uint base = (tg.x * sgs + sg) * 128u;
     if (slot >= pairs || base >= a.moe_inter) return;
     const uint pair = ((a.has_shared & 2u) != 0u) ? bucket_pairs[slot] : slot;
     const int expert_i = picks[pair];

@@ -1,6 +1,8 @@
 #version 460
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
 
 const uint H = 128u;
 const uint NK = 16u;
@@ -77,19 +79,16 @@ void main() {
     raw_qk[t] = vec2(conv(key_head * H + t), conv((NK + key_head) * H + t));
     float v = conv((2u * NK + value_head) * H + t);
     barrier();
-    if (t < 32u) {
-        precise vec2 s = vec2(0.0);
+    // The 32-wide tree runs as a lane butterfly: xor masks pair the same way as stride d.
+    precise vec2 s = vec2(0.0);
+    if (t < 32u)
         for (uint i = 0u; i < 4u; ++i) s += raw_qk[t * 4u + i] * raw_qk[t * 4u + i];
-        partial[t] = s;
-    }
-    barrier();
     for (uint d = 16u; d != 0u; d >>= 1u) {
-        if (t < d) {
-            precise vec2 pair = partial[t] + partial[t + d];
-            partial[t] = pair;
-        }
-        barrier();
+        precise vec2 pair = s + subgroupShuffleXor(s, d);
+        s = pair;
     }
+    if (t == 0u) partial[0] = s;
+    barrier();
     vec2 scale = vec2(1.0) / sqrt(partial[0] + vec2(1e-6));
     scale.x *= 1.0 / sqrt(float(H));
     vec2 x = raw_qk[t] * scale;
@@ -114,22 +113,14 @@ layout(set = 0, binding = 2, std430) readonly buffer StateBefore { float v[]; } 
 layout(set = 0, binding = 3, std430) writeonly buffer StateAfter { float v[]; } after;
 layout(set = 0, binding = 4, std430) writeonly buffer Output { uint16_t v[]; } output_data;
 
-shared float reduction[32];
-
+// The 32-wide tree runs as a lane butterfly: xor masks pair the same way as stride d,
+// so lane 0's result is the old tree's, and the indexed shuffle broadcasts its bits.
 float sum32(float value) {
-    uint t = gl_LocalInvocationID.x;
-    reduction[t] = value;
-    barrier();
     for (uint d = 16u; d != 0u; d >>= 1u) {
-        if (t < d) {
-            precise float pair = reduction[t] + reduction[t + d];
-            reduction[t] = pair;
-        }
-        barrier();
+        precise float pair = value + subgroupShuffleXor(value, d);
+        value = pair;
     }
-    float result = reduction[0];
-    barrier();
-    return result;
+    return subgroupShuffle(value, 0u);
 }
 
 void main() {
@@ -166,23 +157,16 @@ layout(set = 0, binding = 2, std430) readonly buffer RawOutput { uint16_t v[]; }
 layout(set = 0, binding = 3, std430) writeonly buffer Output { uint16_t v[]; } output_data;
 layout(set = 0, binding = 4, std430) writeonly buffer Sums { float v[]; } sums;
 
-shared float reduction[32];
 shared float head[128];
 
+// The 32-wide tree runs as a lane butterfly: xor masks pair the same way as stride d,
+// so lane 0's result is the old tree's, and the indexed shuffle broadcasts its bits.
 float sum32(float value) {
-    uint t = gl_LocalInvocationID.x;
-    reduction[t] = value;
-    barrier();
     for (uint d = 16u; d != 0u; d >>= 1u) {
-        if (t < d) {
-            precise float pair = reduction[t] + reduction[t + d];
-            reduction[t] = pair;
-        }
-        barrier();
+        precise float pair = value + subgroupShuffleXor(value, d);
+        value = pair;
     }
-    float result = reduction[0];
-    barrier();
-    return result;
+    return subgroupShuffle(value, 0u);
 }
 
 void main() {

@@ -10,7 +10,8 @@ fn drafts() !bool {
 }
 
 pub fn follow(gpa: std.mem.Allocator, io: std.Io, pack: []const u8, assets: []const u8) !u8 {
-    const m = try model.Model.open(gpa, io, pack, assets, .{ .drafts = try drafts(), .own_prefill = (try model.ownPrefillEnv()), .layers = try model.layersEnv(gpa) });
+    const front = try model.frontStageEnv();
+    const m = try model.Model.open(gpa, io, pack, assets, .{ .drafts = if (front) false else try drafts(), .own_prefill = (try model.ownPrefillEnv()), .layers = if (front) null else try model.layersEnv(gpa), .front_stage = front });
     defer m.close();
     @import("model_supervisor.zig").installStopSignals();
     return followLoaded(m, followStartup) catch |err| {

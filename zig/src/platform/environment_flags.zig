@@ -4,6 +4,7 @@ const Rule = @import("environment.zig").Rule;
 
 pub const Flags = struct {
     cuda: bool = false,
+    hip: bool = false,
     metal: bool = false,
     xpu: bool = false,
     cpu: bool = false,
@@ -30,6 +31,7 @@ pub const Flags = struct {
         return switch (scope) {
             .common => true,
             .cuda => f.cuda,
+            .hip => f.hip,
             .metal => f.metal,
             .xpu => f.xpu,
             .cpu => f.cpu,

@@ -217,6 +217,7 @@ pub fn Core(comptime R: type) type {
         fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kernels: ?[]const u8, o: anytype) !*Owned {
             if (kernels != null) return error.CapturedKernels;
             if (o.lanes_fixed and o.lanes > backend.round_rows) return error.ParallelPastRound;
+            if (@hasDecl(R, "admitDevice")) try R.admitDevice(ctx, o.context);
             const g = try R.geometry(gpa, io, dir);
             _ = try recipe.attentionShape(g); // refused by name before the weights load
             const own = try gpa.create(Owned);

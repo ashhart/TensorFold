@@ -134,6 +134,7 @@ KERNEL(256) void fn_moe_compact(global const int *PICK, global int *ACTIVE, glob
       EXP_GRP[g0 + g] = (le << 22) | (m << 16) | (p0 + g * 32);
     }
   }
+  barrier(CLK_LOCAL_MEM_FENCE);
 
   for (int r = tid; r < R; r += 256) {
     global const int *pr = PICK + (long)r * FN_EXPERT_SLOTS;
@@ -394,6 +395,7 @@ KERNEL(128) void fn_moe_sh_up_dpas(global const ushort *X,
                                    global const uint *UW, global const ushort *US, global const ushort *UB,
                                    global ushort *SH_ACT, int sh_w, int R) {
   local ushort xl[32][64];
+  local float q_acc[2][8][8][16];
   const int sg = get_sub_group_id(), lane = get_sub_group_local_id(), lid = get_local_id(0);
   const int sg_m = sg >> 1, sg_n = sg & 1;
   const int m0 = (int)get_group_id(1) * 32;
@@ -402,7 +404,6 @@ KERNEL(128) void fn_moe_sh_up_dpas(global const ushort *X,
   const int nb_max = sh_w / 16;
   const bool nb_ok = (nb < nb_max);
   const long safe_nb = nb_ok ? (long)nb : 0;
-  float8 ga = 0.0f, ua = 0.0f;
   for (int q = 0; q < 4; q++) {
     float8 g0 = 0.0f, u0 = 0.0f;
     for (int g = q * (FN_HIDDEN / 128); g < (q + 1) * (FN_HIDDEN / 128); g += 2) {
@@ -413,31 +414,39 @@ KERNEL(128) void fn_moe_sh_up_dpas(global const ushort *X,
       }
       barrier(CLK_LOCAL_MEM_FENCE);
       for (int sub = 0; sub < 2; sub++) {
-        short8 a0, a1;
         const int kb = sub * 32;
-        for (int r = 0; r < 8; r++) {
-          a0[r] = (short)xl[sg_m * 8 + r][kb + lane];
-          a1[r] = (short)xl[sg_m * 8 + r][kb + 16 + lane];
+        for (int pass = 0; pass < 2; pass++) {
+          short8 a0, a1;
+          for (int r = 0; r < 8; r++) {
+            a0[r] = (short)xl[sg_m * 8 + r][kb + lane];
+            a1[r] = (short)xl[sg_m * 8 + r][kb + 16 + lane];
+          }
+          const float8 xs = dpas32_8(a0, a1, ONES_BF16, ONES_BF16);
+          int8 b0 = 0, b1 = 0;
+          float sc = 0.0f, bi = 0.0f;
+          if (nb_ok) {
+            if (pass == 0) load_projection_tile(GW, GS, GB, safe_nb, (FN_HIDDEN / 32), g + sub, lane, &b0, &b1, &sc, &bi);
+            else load_projection_tile(UW, US, UB, safe_nb, (FN_HIDDEN / 32), g + sub, lane, &b0, &b1, &sc, &bi);
+          }
+          const float8 d = dpas32_8(a0, a1, b0, b1);
+          if (pass == 0) {
+            for (int r = 0; r < 8; r++) g0[r] = fma(xs[r], bi, fma(d[r], sc, g0[r]));
+          } else {
+            for (int r = 0; r < 8; r++) u0[r] = fma(xs[r], bi, fma(d[r], sc, u0[r]));
+          }
         }
-        const float8 xs = dpas32_8(a0, a1, ONES_BF16, ONES_BF16);
-        int8 b0 = 0, b1 = 0;
-        float sc = 0.0f, bi = 0.0f;
-        if (nb_ok) load_projection_tile(GW, GS, GB, safe_nb, (FN_HIDDEN / 32), g + sub, lane, &b0, &b1, &sc, &bi);
-        const float8 gd = dpas32_8(a0, a1, b0, b1);
-        for (int r = 0; r < 8; r++) g0[r] = fma(xs[r], bi, fma(gd[r], sc, g0[r]));
-        if (nb_ok) load_projection_tile(UW, US, UB, safe_nb, (FN_HIDDEN / 32), g + sub, lane, &b0, &b1, &sc, &bi);
-        const float8 ud = dpas32_8(a0, a1, b0, b1);
-        for (int r = 0; r < 8; r++) u0[r] = fma(xs[r], bi, fma(ud[r], sc, u0[r]));
       }
       barrier(CLK_LOCAL_MEM_FENCE);
     }
-    ga = (q == 0) ? g0 : (ga + g0);
-    ua = (q == 0) ? u0 : (ua + u0);
+    for (int r = 0; r < 8; r++) {
+      q_acc[0][sg][r][lane] = (q == 0) ? g0[r] : (q_acc[0][sg][r][lane] + g0[r]);
+      q_acc[1][sg][r][lane] = (q == 0) ? u0[r] : (q_acc[1][sg][r][lane] + u0[r]);
+    }
   }
   if (col < sh_w) {
     for (int r = 0; r < 8; r++) {
       const int row0 = m0 + sg_m * 8 + r;
-      if (row0 < R) SH_ACT[(long)row0 * sh_w + col] = to_bf(bsilu(rbf(ga[r])) * rbf(ua[r]));
+      if (row0 < R) SH_ACT[(long)row0 * sh_w + col] = to_bf(bsilu(rbf(q_acc[0][sg][r][lane])) * rbf(q_acc[1][sg][r][lane]));
     }
   }
 }
@@ -461,6 +470,43 @@ KERNEL(256) void fn_moe_combine(global const float *MOE_DOWN, global const float
   }
   OUT[(long)r * FN_HIDDEN + col] = total;
 }
+
+#ifndef FN_QWEN4_TFQ_ULTRA
+// 128-GRF vectorized FP32 MoE combine in exact ascending slot order: Grid (FN_HIDDEN/256, R), WG=128.
+KERNEL(128) void fn_moe_combine_128(global const float *MOE_DOWN, global const float *SH_OUT,
+                                    global const int *ACTIVE, global const int *ROW_LIST, global const float *WTS,
+                                    global float *OUT, int has_sh, int R) {
+  const int col = (int)get_group_id(0) * 256 + (int)get_local_id(0) * 2;
+  const int r = (int)get_group_id(1);
+  if (col >= FN_HIDDEN || r >= R) return;
+  int pair[FN_TOPK];
+  __attribute__((opencl_unroll_hint)) for (int c = 0; c < FN_TOPK; c++) pair[c] = ROW_LIST[(long)r * FN_EXPERT_SLOTS + c];
+  bool live[FN_TOPK];
+  bool on = true;
+  __attribute__((opencl_unroll_hint)) for (int c = 0; c < FN_TOPK; c++) {
+    on = on && pair[c] >= 0;
+    live[c] = on;
+    if (!on) pair[c] = 0;
+  }
+  float w[FN_TOPK];
+  __attribute__((opencl_unroll_hint)) for (int c = 0; c < FN_TOPK; c++) {
+    const int slot = (ACTIVE[pair[c]] >> 10) & 0xF;
+    w[c] = WTS[(long)r * FN_EXPERT_SLOTS + (live[c] ? slot : 0)];
+  }
+  float2 md[FN_TOPK];
+  __attribute__((opencl_unroll_hint)) for (int c = 0; c < FN_TOPK; c++)
+    md[c] = vload2(0, MOE_DOWN + (long)pair[c] * FN_HIDDEN + col);
+  float2 total = (float2)(0.0f);
+  __attribute__((opencl_unroll_hint)) for (int c = 0; c < FN_TOPK; c++) {
+    if (live[c]) total = fma(md[c], (float2)(w[c]), total);
+  }
+  if (has_sh) {
+    const float2 sh = vload2(0, SH_OUT + (long)r * FN_HIDDEN + col);
+    total = fma(sh, (float2)(WTS[(long)r * FN_EXPERT_SLOTS + FN_TOPK]), total);
+  }
+  vstore2(total, 0, OUT + (long)r * FN_HIDDEN + col);
+}
+#endif
 
 #ifdef FN_QWEN4_FP8
 KERNEL(256) void fn_split_columns(global const ushort *X, global ushort *Y, int half_width) {

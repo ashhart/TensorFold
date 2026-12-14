@@ -20,7 +20,12 @@ pub const Driver = struct {
         d.api.cuMemAlloc_v2 = alloc;
         d.api.cuMemFree_v2 = free;
         d.api.cuMemsetD8_v2 = zero;
+        d.api.cuMemsetD8Async = zeroAsync;
         d.api.cuMemcpyDtoDAsync_v2 = copy;
+        d.api.cuMemcpyDtoH_v2 = dtoh;
+        d.api.cuMemcpyHtoD_v2 = htod;
+        d.api.cuCtxGetDevice = contextDevice;
+        d.api.cuDeviceGetAttribute = deviceAttribute;
         d.api.cuMemHostAlloc = hostAlloc;
         d.api.cuMemHostGetDevicePointer_v2 = hostDevice;
         d.api.cuMemFreeHost = hostFree;
@@ -77,10 +82,29 @@ pub const Driver = struct {
         @memset(bytes(ptr, n), v);
         return 0;
     }
+    fn zeroAsync(ptr: u64, v: u8, n: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+        return zero(ptr, v, n);
+    }
     fn copy(dst: u64, src: u64, n: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
         copies += 1;
         if (fail_copy == copies) return cuda.abi.error_not_ready;
         std.mem.copyForwards(u8, bytes(dst, n), bytes(src, n));
+        return 0;
+    }
+    fn dtoh(dst: ?*anyopaque, src: u64, n: usize) callconv(.c) cuda.abi.Result {
+        @memcpy(@as([*]u8, @ptrCast(dst.?))[0..n], bytes(src, n));
+        return 0;
+    }
+    fn htod(dst: u64, src: ?*const anyopaque, n: usize) callconv(.c) cuda.abi.Result {
+        @memcpy(bytes(dst, n), @as([*]const u8, @ptrCast(src.?))[0..n]);
+        return 0;
+    }
+    fn contextDevice(out: *c_int) callconv(.c) cuda.abi.Result {
+        out.* = 0;
+        return 0;
+    }
+    fn deviceAttribute(out: *c_int, _: cuda.abi.DeviceAttribute, _: c_int) callconv(.c) cuda.abi.Result {
+        out.* = 0;
         return 0;
     }
     fn set(dst: u64, v: c_uint, n: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {

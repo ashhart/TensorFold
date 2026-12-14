@@ -8,6 +8,7 @@ const lanes = tf.lanes;
 const Resident = @import("resident.zig").Resident;
 const cache_room = api.cache_room;
 const metal_admit = @import("metal_admit.zig");
+const verifySharedFlag = @import("step5_verify_flag.zig").verifySharedFlag;
 
 const Host = struct {
     gpa: std.mem.Allocator,
@@ -69,7 +70,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     }
     var ram: u64 = 0;
     var len: usize = @sizeOf(u64);
-    if (std.c.sysctlbyname("hw.memsize", &ram, &len, null, 0) != 0) ram = 0;
+    if (@import("sys").sysctlByName("hw.memsize", &ram, &len, null, 0) != 0) ram = 0;
     const text: ?[]const u8 = if (std.c.getenv("STEP5_LOAD_LIMIT_GB")) |v| std.mem.span(v) else null;
     const c = &model.config; // the decode window's and the prompt chunk's buffers, scores sized for the longest context
     const scratch: u64 = s5.state.scratchBytes(c, c.context, s5.state.window_rows) + s5.state.scratchBytes(c, c.context, s5.state.prompt_rows);
@@ -96,7 +97,8 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.io = io;
     h.model = model;
     h.resident = null;
-    h.metal = try s5.backend.Metal.init(gpa, model, .{ .capacity = @intCast(window), .streams = served, .budget = budget });
+    const verify_shared = verifySharedFlag(gpa, h, model, @import("sys").environment.rawText("TF_STEP5_VERIFY_SHARED"), problem) orelse return null;
+    h.metal = try s5.backend.Metal.init(gpa, model, .{ .capacity = @intCast(window), .streams = served, .budget = budget, .verify_shared = verify_shared });
     errdefer h.metal.deinit();
     try h.metal.warm();
     h.config = try lanes.Config.init(gpa, h.metal.facts(), s5.state.window_rows, s5.state.window_rows - 1);

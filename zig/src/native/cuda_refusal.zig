@@ -8,59 +8,15 @@ const glm_model_type = "glm5_next"; // GLM-5.3-Flash's (glm.cuda_native.model_ty
 
 pub const Targets = struct { built_sm: ?u32, sms: []const u32, with_kernels: bool = true };
 pub const productStartup = @import("cuda_sm70_refusal.zig").productStartup;
-/// Refuse unqualified Thor product combinations before dispatching to a model loader.
-pub fn sm110Startup(
-    a: std.mem.Allocator,
-    io: std.Io,
-    o: api.Open,
-    moss_image: bool,
-    targets: Targets,
-    capability: *const fn (std.mem.Allocator, ?u32, *[]const u8) anyerror!?u32,
-    problem: *[]const u8,
-) !bool {
-    if (targets.built_sm) |sm| {
-        if (sm != 110) return false;
-    } else {
-        if (targets.sms.len < 2 or std.mem.indexOfScalar(u32, targets.sms, 110) == null) return false;
-        // The MOSS-Image and LFM2 loaders open CUDA device 0 regardless of the default device.
-        const fixed_device = moss_image or std.mem.eql(u8, o.model_type, "lfm2_vl");
-        const selected = (try capability(a, if (fixed_device) 0 else o.device, problem)) orelse return true;
-        if (selected != 110) return false;
-    }
-    return sm110Product(a, io, o, moss_image, problem);
-}
-
-/// The first Thor product serves Qwen3.8-27B text with DFlash2 on one GPU.
-pub fn sm110Product(a: std.mem.Allocator, io: std.Io, o: api.Open, moss_image: bool, problem: *[]const u8) !bool {
-    const model = if (moss_image) "MOSS-Image" else o.model_type;
-    if (!std.mem.eql(u8, model, qwen35.native.model_type)) {
-        problem.* = try std.fmt.allocPrint(a, "sm_110 product: {s} is not qualified; serve Qwen3.8-27B", .{model});
-        return true;
-    }
-    problem.* = if (o.tp != 1 or o.rank != 0)
-        "sm_110 product: --tp and --rank must select one GPU"
-    else if (o.vision != null)
-        "sm_110 product: --vision is not qualified; serve text without --vision"
-    else if (o.precision == .full)
-        "sm_110 product: --precision full is not qualified; use checkpoint precision"
-    else if (o.mtp_drafts != null)
-        "sm_110 product: --mtp-drafts is not qualified; use the DFlash2 drafter"
-    else if (!o.drafts or o.drafter == null)
-        "sm_110 product: use --drafter with a DFlash2 checkpoint and omit --no-drafts"
-    else if (o.drafter_bits != 4)
-        "sm_110 product: --drafter-bits must be 4 for the qualified DFlash2 path"
-    else if (!(try qwen35.geometry.Geometry.read(a, io, o.dir)).sm110Product())
-        "sm_110 product: use the Qwen3.8-27B MLX affine 4-bit/group-64 or NVIDIA ModelOpt NVFP4 checkpoint"
-    else
-        return false;
-    return true;
-}
+pub const sm110Startup = @import("cuda_sm110_refusal.zig").startup;
+pub const sm110Product = @import("cuda_sm110_refusal.zig").product;
 
 const loopFlags = @import("cuda_loop_refusal.zig").check;
 
 /// Flags refused whatever the family; null when `o` may open.
 pub fn backend(o: api.Open) ?[]const u8 {
     if (loopFlags(o)) |why| return why;
+    if (o.hcCascadeRefusal()) |why| return why;
     if (std.mem.eql(u8, o.model_type, "sensenova_loop")) {
         if (o.loops) |count| if (count < 1 or count > 4) return "--loops: SenseNova Loop accepts a count from 1 to 4";
         if (o.vision != null) return "SenseNova Loop supports text only; image input and --vision are not supported";
@@ -111,6 +67,11 @@ test "Nemotron 3.5 Transcribe takes --mtp-drafts and --mtp-confidence as the oth
     const fixed = "--mtp-drafts: this CUDA family's drafts are not tunable; serve it without --mtp-drafts or --mtp-confidence";
     try std.testing.expectEqualStrings(fixed, backend(.{ .dir = "d", .model_type = "lfm2", .mtp_drafts = 2 }).?);
     try std.testing.expectEqualStrings(fixed, backend(.{ .dir = "d", .model_type = "lfm2", .mtp_confidence = 0.5 }).?);
+    for ([_][]const u8{ "qwen4_moe", "qwen4_exp", "nemotron_h", "lfm2" }) |t| {
+        try std.testing.expectStringStartsWith(backend(.{ .dir = "d", .model_type = t, .hc_cascade = "  adapter.safetensors " }).?, "--hc-cascade:");
+        try std.testing.expectStringStartsWith(backend(.{ .dir = "d", .model_type = t, .hc_cascade_phase_gated = false }).?, "--hc-cascade-mode:");
+        try std.testing.expect(backend(.{ .dir = "d", .model_type = t, .hc_cascade = " off " }) == null);
+    }
 }
 
 /// LFM2 opens outside `family()`: its ranks are refused here, and --vision goes on to core's gate in its open.
@@ -149,9 +110,6 @@ pub fn family(comptime F: type, o: api.Open) ?[]const u8 {
         return std.fmt.comptimePrint("--spill-gib: {s} on CUDA keeps states on disk " ++
             "with --learn-conversations alone; serve it without it", .{name});
     }
-    // a live-half keep holds one KDA half, and GLM's disk image holds both (cuda_disk_image.zig)
-    if (F == @import("glm_cuda").native and o.learn_conversations and @import("glm_cuda").snapshots.layout.liveHalfEnabled())
-        return "--learn-conversations and TF_GLM_KV_LIVE_HALF=1: GLM-5.3-Flash's disk image holds both KDA halves and a live-half keep one; serve without one of them";
     if (o.drafter != null and !(@hasDecl(F, "takes_drafter") and F.takes_drafter)) {
         if (@hasDecl(F, "drafter_refusal")) return F.drafter_refusal; // a family without an MTP head says so itself
         return "--drafter loads a separate drafter, and this CUDA family drafts with its own MTP head: serve without --drafter";
@@ -160,13 +118,14 @@ pub fn family(comptime F: type, o: api.Open) ?[]const u8 {
     if (o.learn_conversations and o.tp > 1) if (@import("cuda_disk.zig").keptDisk(F)) |K| if (@hasDecl(K, "one_rank") and K.one_rank) return "--learn-conversations keeps one rank's states on disk for this CUDA family: serve without --tp or without --learn-conversations";
     if (o.kv8 and !(@hasDecl(F, "Options") and @hasField(F.Options, "kv8"))) return "--kv-cache fp8: this CUDA family keeps bf16 caches; serve without it";
     if (o.prompt_int8 and !(@hasDecl(F, "Options") and @hasField(F.Options, "prompt_int8"))) return "--prompt-precision int8: this CUDA family's prompt matmuls take bf16 inputs; serve without it";
-    if (o.loops != null and (F == qwen35.native or F == qwen35.native_moe)) return "--loops: this Qwen checkpoint has no recurrent loop";
+    if (@import("cuda_looped_refusal.zig").qwen27(F, o)) |why| return why;
+    if (o.loops != null and @hasDecl(F, "loops_refusal")) return F.loops_refusal; // a fixed published count
     if (o.loops != null and !(@hasDecl(F, "Options") and @hasField(F.Options, "loops"))) return "--loops sets a looped model's recurrent passes (Dory's): this CUDA family has none; serve without it";
     if ((o.prompt_cache_gib orelse 0) > 0 and @import("cuda_kv_pool.zig").keepsNoPrompts(F)) return no_prompts;
     if (o.loop_adapter != null and !(@hasDecl(F, "Options") and @hasField(F.Options, "loop_adapter"))) return "--loop-adapter loads a Looped Qwen3.8-Flash-Next overlay: this CUDA family is not Flash Next; serve without it";
     if (loopFlags(o)) |why| return why;
     // the prompt cache keeps the extra passes' slots (cuda_snap.zig Extra); their disk images do not exist yet
-    if (o.loop_adapter != null and (o.loop_passes orelse 2) > 1 and o.learn_conversations) return "--loop-adapter at two passes or more keeps its prompt states in memory only: serve without --learn-conversations";
+    if (o.loop_adapter != null and F != qwen35.native and (o.loop_passes orelse 2) > 1 and o.learn_conversations) return "--loop-adapter at two passes or more keeps its prompt states in memory only: serve without --learn-conversations";
     return null;
 }
 
@@ -496,8 +455,7 @@ test "--spill-gib and --checkpoint-slots open the families with a disk image; GL
     try std.testing.expect(backend(.{ .dir = "d", .model_type = "m" }) == null);
 }
 
-test "GLM keeps its prompt states on disk with --learn-conversations alone, and refuses it with TF_GLM_KV_LIVE_HALF=1" {
-    // TF_GLM_KV_LIVE_HALF's keeps omit the dead KDA half; they must never reach a store a server without the flag reads
+test "GLM keeps its prompt states on disk with whole or live-half KDA images" {
     const glm = @import("glm_cuda").native;
     try std.testing.expect(@import("cuda_disk.zig").keptDisk(glm) == null);
     const spill: api.Open = .{ .dir = "d", .model_type = "glm5_next", .learn = "/s", .learn_conversations = true, .spill = .evicted };
@@ -507,7 +465,7 @@ test "GLM keeps its prompt states on disk with --learn-conversations alone, and 
     const env = @import("sys").env;
     try std.testing.expectEqual(@as(c_int, 0), env.setenv("TF_GLM_KV_LIVE_HALF", "1", 1));
     defer _ = env.unsetenv("TF_GLM_KV_LIVE_HALF");
-    try std.testing.expectStringStartsWith(family(glm, learn) orelse "", "--learn-conversations and TF_GLM_KV_LIVE_HALF=1");
+    try std.testing.expect(family(glm, learn) == null);
 }
 
 /// The scopes this open's startup check covers, from its flags and model type.

@@ -60,7 +60,7 @@ fn pageBytes() u64 {
 fn sysctl(comptime name: [:0]const u8) ?u64 {
     var v: u64 = 0;
     var len: usize = @sizeOf(u64);
-    if (platform.c.sysctlbyname(name, &v, &len, null, 0) != 0) return null;
+    if (platform.sysctlByName(name, &v, &len, null, 0) != 0) return null;
     return switch (len) {
         8 => v,
         4 => @as(u32, @truncate(v)),

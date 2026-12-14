@@ -22,6 +22,7 @@ fn qwenFacts(gpu_tokens: bool, drafting: bool) lanes.Model {
         .max_streams = 8,
         .allocate_shared_drafts = drafting,
         .draft_streams = false,
+        .shared_costs = &.{ .{ .width = 1, .ms = 1 }, .{ .width = 32, .ms = 32 } },
     };
 }
 

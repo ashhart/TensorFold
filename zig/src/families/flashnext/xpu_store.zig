@@ -40,7 +40,8 @@ pub const max_tp: usize = 4;
 pub const max_verify_rows: usize = 16;
 pub const chunk_rows: usize = 64;
 pub const default_solo_rows: usize = 2048;
-pub const max_chunk_rows: usize = 2048;
+/// Maximum prefill chunk width (`XPU_CHUNK` / `XPU_CHUNK_SOLO` up to 8192 rows via the shared `RankActs.phase_arena`).
+pub const max_chunk_rows: usize = 8192;
 pub const attn_tile_rows: usize = 64;
 
 pub const Tensor = core.safetensors.Tensor;
@@ -199,6 +200,9 @@ pub const Dev = struct {
     kf_q4: ?q4fast.Q4FastKernels = null,
     kf_fuse: ?q4fast.FuseKernels = null,
     kf_prefill: ?prefill.Kernels = null,
+    base_mod: ze.H = null,
+    kf_gdn_chunk: ?@import("xpu_gdn_chunk.zig").Kernels = null,
+    kf_sphc: ?@import("xpu_tp_sphc.zig").Kernels = null,
     staging: []u8 = &.{},
     staging_used: usize = 0,
     snap_staging: []u8 = &.{},
@@ -214,6 +218,7 @@ pub const Dev = struct {
             .tfq => if (@hasDecl(kbin, "flashnext_ultra")) &kbin.flashnext_ultra else return error.Qwen4TfqPrototypeDisabled,
         };
         const m = try d.g.module(image);
+        d.base_mod = m;
         const mg = try d.g.module(if (model.layers == 40) &kbin.flashnext35_gdnexact else &kbin.flashnext_gdnexact);
         const gdn_wg: u32 = if (model.layers == 40) 512 else 768;
         d.k = .{
@@ -294,13 +299,11 @@ pub const Dev = struct {
     pub fn sync(d: *Dev) !void {
         try ze.check(d.g.api.zeCommandListHostSynchronize(d.list, std.math.maxInt(u64)));
     }
-
     pub fn allocBuf(d: *Dev, bytes: usize) !*anyopaque {
         const sz = @max(bytes, 64);
         d.allocated += sz;
         return d.g.deviceAlloc(sz);
     }
-
     pub fn freeBuf(d: *Dev, p: *anyopaque, bytes: usize) void {
         const sz = @max(bytes, 64);
         d.allocated -|= sz;

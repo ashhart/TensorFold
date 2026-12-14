@@ -25,10 +25,11 @@ pub const scale = [3]f32{ 0.7, 1.3, 2.1 };
 /// y: the normed rows (bf16); post and comb: the mixes' fp32 outputs.
 pub const Which = enum { y, post, comb };
 
-/// A planted fault (control entries): the plain mix RMS, or comb's softmax over a column.
-pub const Fault = enum { none, plain_rms, column_softmax };
+/// A planted fault (control entries): the plain mix RMS, comb's softmax over a column, or every row's mixes row 0's.
+pub const Fault = enum { none, plain_rms, column_softmax, row0 };
 
-pub const Entry = struct { name: []const u8, symbol: [:0]const u8, which: Which, fault: Fault = .none };
+/// `mix`: the split pre, `mix` (tf_ernie55_mhc_mix or a control) each mix a block, then `symbol` from the mixes.
+pub const Entry = struct { name: []const u8, symbol: [:0]const u8, which: Which, fault: Fault = .none, mix: ?[:0]const u8 = null };
 
 pub const entries = [_]Entry{
     .{ .name = "cuda ernie5_5 mhc tf_ernie55_mhc_pre (normed rows)", .symbol = "tf_ernie55_mhc_pre", .which = .y },
@@ -36,6 +37,10 @@ pub const entries = [_]Entry{
     .{ .name = "control: ernie5_5 mhc pre with the plain mix RMS, 1 / sqrt(mean + eps)", .symbol = "tf_ctl_ernie55_mhc_pre_plain_rms", .which = .post, .fault = .plain_rms },
     .{ .name = "cuda ernie5_5 mhc tf_ernie55_mhc_pre (comb, Sinkhorn)", .symbol = "tf_ernie55_mhc_pre", .which = .comb },
     .{ .name = "control: ernie5_5 mhc pre with comb's softmax over a column", .symbol = "tf_ctl_ernie55_mhc_pre_column_softmax", .which = .comb, .fault = .column_softmax },
+    .{ .name = "cuda ernie5_5 mhc tf_ernie55_mhc_mix then tf_ernie55_mhc_pre_mixed (normed rows)", .symbol = "tf_ernie55_mhc_pre_mixed", .which = .y, .mix = "tf_ernie55_mhc_mix" },
+    .{ .name = "cuda ernie5_5 mhc tf_ernie55_mhc_mix then tf_ernie55_mhc_pre_mixed (post)", .symbol = "tf_ernie55_mhc_pre_mixed", .which = .post, .mix = "tf_ernie55_mhc_mix" },
+    .{ .name = "cuda ernie5_5 mhc tf_ernie55_mhc_mix then tf_ernie55_mhc_pre_mixed (comb, Sinkhorn)", .symbol = "tf_ernie55_mhc_pre_mixed", .which = .comb, .mix = "tf_ernie55_mhc_mix" },
+    .{ .name = "control: ernie5_5 mhc mix taking row 0's streams for every row", .symbol = "tf_ernie55_mhc_pre_mixed", .which = .y, .fault = .row0, .mix = "tf_ctl_ernie55_mhc_mix_row0" },
 };
 
 /// A thread's 64 terms in one fma chain, the butterfly (5), the 8 warps (7); the normed rows' squares are shorter.
@@ -129,6 +134,8 @@ pub const Pre = struct {
     rig: rig_.Rig,
     entry: Entry,
     f: cuda.Function,
+    mix_f: ?cuda.Function = null, // the split pre's mix kernel (entry.mix)
+    mixes: u64 = 0, // its fp32 [rows][mix_words]
     shape: c.Shape = undefined,
     p: mh.Params = params,
     x: []u16 = &.{}, // rows of 4 bf16 streams
@@ -203,11 +210,15 @@ pub const Pre = struct {
         self.dev = .{ try self.rig.input(std.mem.sliceAsBytes(self.x)), try self.rig.input(std.mem.sliceAsBytes(self.fnw)), try self.rig.input(std.mem.sliceAsBytes(&scale)), try self.rig.input(std.mem.sliceAsBytes(&self.base)), try self.rig.input(std.mem.sliceAsBytes(&w16)) };
         const sizes = [3]usize{ shape.rows * 4 * 4, shape.rows * 16 * 4, shape.rows * d * 2 };
         for (&self.outs, sizes, [3]Which{ .post, .comb, .y }) |*o, n, w| o.* = if (w == self.entry.which) try self.rig.output(n) else try self.rig.scratch(n);
+        self.mixes = if (self.mix_f != null) try self.rig.scratch(shape.rows * ernie.mix_words * 4) else 0;
         return true;
     }
 
     pub fn run(self: *Pre) !void {
-        try ernie.launch(self.f, self.rig.s, self.dev[0], self.dev[1], self.dev[2], self.dev[3], self.dev[4], self.outs[0], self.outs[1], self.outs[2], .{ .rows = self.shape.rows }, self.p);
+        const sh: mh.Shape = .{ .rows = self.shape.rows };
+        if (self.mix_f) |mf| {
+            try ernie.launchSplit(mf, self.f, self.rig.s, self.dev[0], self.dev[1], self.dev[2], self.dev[3], self.dev[4], self.outs[0], self.outs[1], self.outs[2], self.mixes, sh, self.p);
+        } else try ernie.launch(self.f, self.rig.s, self.dev[0], self.dev[1], self.dev[2], self.dev[3], self.dev[4], self.outs[0], self.outs[1], self.outs[2], sh, self.p);
         try self.rig.s.synchronize();
     }
 
@@ -422,7 +433,7 @@ pub const Set = struct {
         var m = try ernie.Mhc.load(gpu.d);
         errdefer m.unload();
         set.* = .{ .gpa = gpu.gpa, .mhc = m };
-        for (&set.items, entries) |*x, e| x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = e, .f = try set.mhc.mod.function(e.symbol) };
+        for (&set.items, entries) |*x, e| x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = e, .f = try set.mhc.mod.function(e.symbol), .mix_f = if (e.mix) |ms| try set.mhc.mod.function(ms) else null };
         for (&set.posts, post_entries) |*x, e| x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = e, .f = try set.mhc.mod.function(e.symbol) };
         for (&set.heads, hd.head_entries) |*x, e| x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = e, .f = try set.mhc.mod.function(e.symbol) };
         for (&set.bcasts, bc.bcast_entries) |*x, e| x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = e, .f = try set.mhc.mod.function(e.symbol) };

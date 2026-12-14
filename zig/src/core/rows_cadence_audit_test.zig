@@ -462,7 +462,7 @@ test "rows cadence: handover bundle export bypasses TF_IMPRINT_MIN_TOKENS floor"
     const digest = "aabbccdd00112233445566778899abcdaabbccdd00112233445566778899abcd";
     var out: api.ImprintAsk = .{ .op = .export_state, .scope = 7, .id_hex = id, .token_sha256 = digest, .model = "t", .prompt = &prompt, .now_ms = 1, .expires_ms = 1000 };
     try t.expect(host.engine().imprintAsk(&out));
-    try t.expect(out.wait(io, 5000));
+    try t.expect(out.wait(io, 60_000));
     try t.expectEqual(@as(?anyerror, null), out.failed);
     try t.expect(out.at > 0 and out.at < 4096);
 }

@@ -16,6 +16,8 @@ test "sparse attention: the lanes kernel gives the scalar kernel's bits at every
     const shapes = [_]Shape{
         .{ .heads = 24, .kv_heads = 2, .dims = 256, .parts = 16 },
         .{ .heads = 24, .kv_heads = 2, .dims = 256, .parts = 1 },
+        .{ .heads = 16, .kv_heads = 2, .dims = 256, .parts = 16 },
+        .{ .heads = 7, .kv_heads = 1, .dims = 72, .parts = 16 },
         .{ .heads = 6, .kv_heads = 1, .dims = 256, .parts = 3 },
         .{ .heads = 6, .kv_heads = 2, .dims = 128, .parts = 16 },
         .{ .heads = 12, .kv_heads = 1, .dims = 128, .parts = 5 },

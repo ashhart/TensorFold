@@ -101,6 +101,7 @@ pub const Prefetch = struct {
     limits: Limits,
     dir: [:0]u8,
     block: u32,
+    header: ?rows_store.Image.Header = null,
     mutex: std.Io.Mutex = .init,
     cond: std.Io.Condition = .init,
     reads: std.ArrayList(*Read) = .empty,
@@ -512,18 +513,16 @@ pub fn ensure(r: *Rows, io: std.Io, notify: Notify) ?*Prefetch {
     if (f.notify == null) f.notify = notify;
     return f;
 }
-
 /// A prefetcher for `r` under `limits` (its thread starts with the first read); `r` owns it from here.
 pub fn make(r: *Rows, _: std.Io, limits: Limits) !*Prefetch {
     const a = write.io.allocator;
     const f = try a.create(Prefetch);
     errdefer a.destroy(f);
-    f.* = .{ .gpa = a, .io = undefined, .limits = limits, .dir = try a.dupeSentinel(u8, r.dir, 0), .block = r.keying.block };
+    f.* = .{ .gpa = a, .io = undefined, .limits = limits, .dir = try a.dupeSentinel(u8, r.dir, 0), .block = r.keying.block, .header = r.img.header };
     f.io = f.owned_io.io();
     r.fetch = f;
     return f;
 }
-
 /// A compatible staged save is not readable until the engine publishes its complete files and state index.
 pub fn writing(s: *pc.Store, prompt: []const u32, starts: []const u32, spans: []const modes.Span) ?Name {
     const r = s.disk orelse return null;
@@ -543,7 +542,6 @@ pub fn writing(s: *pc.Store, prompt: []const u32, starts: []const u32, spans: []
     };
     return name;
 }
-
 /// The disk state a lookup of `prompt` would read back now (null: none, or it would not fit), as `read.recall` chooses.
 pub fn choose(s: *pc.Store, prompt: []const u32, starts: []const u32, spans: []const modes.Span) ?usize {
     const r = s.disk orelse return null;
@@ -551,9 +549,14 @@ pub fn choose(s: *pc.Store, prompt: []const u32, starts: []const u32, spans: []c
     if (r.blankBytes(r.states.items[i].at) > s.budget or s.most == 0) return null;
     return i;
 }
-
 /// Every file of `rd`, checked as a synchronous read checks it, its payload into the buffer (the I/O thread).
 pub fn readFiles(f: *Prefetch, rd: *Read) anyerror!void {
+    if (f.header) |h| {
+        const own = for (rd.plan.pieces) |p| {
+            if (p.kind == .state) break p;
+        } else return error.RowsRead;
+        try @import("rows_header.zig").check(f.dir, own.name, own.at, h);
+    }
     for (rd.plan.pieces, 0..) |p, piece| {
         if (rd.cancel.load(.acquire)) return error.Cancelled;
         rd.failed_piece = piece;
@@ -590,7 +593,6 @@ pub fn readFiles(f: *Prefetch, rd: *Read) anyerror!void {
         rd.disk += o.trailer.payload + o.trailer.meta + @sizeOf(file.Trailer);
     }
 }
-
 test {
     _ = @import("rows_prefetch_borrow_test.zig");
     _ = @import("rows_prefetch_test.zig");

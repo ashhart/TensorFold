@@ -166,3 +166,15 @@ test "Shared down registrations cover four exact geometries and replacement hook
         try std.testing.expect(kernel.spec.replaces != null and kernel.vt.replaced != null);
     }
 }
+
+test "FACT128 registrations carry the launch's threads and dynamic shared bytes, still pending measurement" {
+    const records = @import("core").contract.registry.all_cuda;
+    for ([_][]const u8{ "tf_nvfp4_fact128_swiglu", "tf_nvfp4_fact128_down_f32" }, [_]bool{ true, false }) |symbol, gate| {
+        const record = for (records) |record| {
+            if (std.mem.eql(u8, symbol, record.launch.symbol)) break record;
+        } else return error.MissingFact128Record;
+        const launched = cuda.experts.Nvfp4Experts.factShape(gate, true);
+        try std.testing.expectEqual(launched.shared, record.launch.dynamic);
+        try std.testing.expectEqual(launched.threads, record.launch.threads);
+    }
+}

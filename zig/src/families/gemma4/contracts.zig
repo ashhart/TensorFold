@@ -52,10 +52,12 @@ pub fn requireComplete(list: []const Variant) !void {
 pub const adapt = @import("../../core/frags.zig").source;
 
 // These additions leave the original twelve specializations and their frozen controls intact.
-fn denseWidths() [10]Variant {
-    var out: [10]Variant = undefined;
+const dense_geos = .{ cfg.dense31b, cfg.unified12b };
+const dense_bits = .{ 2, 3, 5, 6, 8 };
+fn denseWidths() [dense_geos.len * dense_bits.len]Variant {
+    var out: [dense_geos.len * dense_bits.len]Variant = undefined;
     var i = 0;
-    inline for (.{ cfg.dense31b, cfg.unified12b }) |geo| inline for (.{ 2, 3, 5, 6, 8 }) |bits| {
+    inline for (dense_geos) |geo| inline for (dense_bits) |bits| {
         out[i] = .{ .name = "gemma4 " ++ geo.name ++ " rounded dense q" ++ std.fmt.comptimePrint("{d}", .{bits}), .geo = geo, .kind = 0, .bits = bits, .n = geo.hidden, .k = geo.hidden };
         i += 1;
     };
@@ -75,11 +77,11 @@ pub const Embed = struct {
         return if (v.assistant) "gemma_assist_input" else "gemma_embed";
     }
 };
-fn embeddings() [24]Embed {
+fn embeddings() [dense_geos.len * cfg.widths.bit_widths.len * 2]Embed {
     @setEvalBranchQuota(20000);
-    var out: [24]Embed = undefined;
+    var out: [dense_geos.len * cfg.widths.bit_widths.len * 2]Embed = undefined;
     var i = 0;
-    inline for (.{ cfg.dense31b, cfg.unified12b }) |geo| inline for (cfg.widths.bit_widths) |bits| inline for (.{ false, true }) |assistant| {
+    inline for (dense_geos) |geo| inline for (cfg.widths.bit_widths) |bits| inline for (.{ false, true }) |assistant| {
         out[i] = .{ .name = "gemma4 " ++ geo.name ++ (if (assistant) " assistant embedding q" else " embedding q") ++ std.fmt.comptimePrint("{d}", .{bits}), .geo = geo, .bits = bits, .assistant = assistant };
         i += 1;
     };

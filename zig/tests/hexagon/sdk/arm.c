@@ -1,6 +1,9 @@
 #include <stdint.h>
 
 #include "contract_call.h"
+#include "kv_cache.h"
+#include "qk_rope_kernel.h"
+#include "qproj_request.h"
 #include "rms_request.h"
 #include "tf_scale_contract_rpc.h"
 
@@ -45,6 +48,61 @@ int tf_rms_contract_run(uint64_t handle, const float *src, const float *weight, 
     uint64 device_cycles;
     int status = tf_scale_contract_rpc_run_rms(handle, src, count, weight, width, dst, count,
                                                rows, width, eps, variant, repetitions, &device_cycles);
+    if (!status) {
+        *cycles = device_cycles;
+    }
+    return status;
+}
+
+static int run_projection(uint64_t handle, const float *src, const unsigned char *weight, float *dst,
+                          int rows, int variant, int repetitions, uint64_t *cycles, int columns) {
+    if (!src || !weight || !dst || !cycles || !valid_qproj_request(rows, variant, repetitions)) {
+        return TF_SCALE_BAD_ARGUMENT;
+    }
+    uint64 device_cycles;
+    int status = tf_scale_contract_rpc_run_qproj(handle, src, rows * TF_QPROJ_WIDTH, weight,
+                                                columns * TF_QPROJ_COLUMN_BYTES, dst, rows * columns,
+                                                rows, variant, repetitions, &device_cycles);
+    if (!status) {
+        *cycles = device_cycles;
+    }
+    return status;
+}
+
+int tf_qproj_contract_run(uint64_t handle, const float *src, const unsigned char *weight, float *dst,
+                          int rows, int variant, int repetitions, uint64_t *cycles) {
+    return run_projection(handle, src, weight, dst, rows, variant, repetitions, cycles, TF_QPROJ_COLUMNS);
+}
+
+int tf_kvproj_contract_run(uint64_t handle, const float *src, const unsigned char *weight, float *dst,
+                           int rows, int variant, int repetitions, uint64_t *cycles) {
+    return run_projection(handle, src, weight, dst, rows, variant, repetitions, cycles, TF_KVPROJ_COLUMNS);
+}
+
+int tf_qk_rope_contract_run(uint64_t handle, const float *src, const float *weight, const float *trig, float *dst,
+                             int rows, int heads, int variant, int repetitions, uint64_t *cycles) {
+    if (!src || !weight || !trig || !dst || !cycles || !valid_qk_rope_request(rows, heads, variant, repetitions)) {
+        return TF_SCALE_BAD_ARGUMENT;
+    }
+    int count = rows * heads * TF_QK_ROPE_WIDTH;
+    uint64 device_cycles;
+    int status = tf_scale_contract_rpc_run_qk_rope(handle, src, count, weight, TF_QK_ROPE_WIDTH,
+                                                   trig, rows * TF_QK_ROPE_WIDTH, dst, count,
+                                                   rows, heads, variant, repetitions, &device_cycles);
+    if (!status) {
+        *cycles = device_cycles;
+    }
+    return status;
+}
+
+int tf_kv_cache_contract_run(uint64_t handle, const float *keys, const float *values, float *output,
+                             int variant, uint64_t *cycles) {
+    if (!keys || !values || !output || !cycles || variant < 0 || variant > 1) {
+        return TF_SCALE_BAD_ARGUMENT;
+    }
+    uint64 device_cycles;
+    int status = tf_scale_contract_rpc_run_kv_cache(handle, keys, TF_KV_INPUT, values, TF_KV_INPUT,
+                                                    output, TF_KV_OUTPUT, variant, &device_cycles);
     if (!status) {
         *cycles = device_cycles;
     }

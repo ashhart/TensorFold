@@ -47,7 +47,7 @@ pub const Kernels = api.Kernels;
 pub fn text(a: std.mem.Allocator) ![]u8 {
     return api.source(a, sources.core_weight_only_body, sources.core_weight_only, true);
 }
-pub fn collect(a: std.mem.Allocator, device: metal.Device, queue: metal.Queue, kernels: *api.Kernels, cases: *[count]Case, out: *std.ArrayList(contract.gates.Kernel), only: ?[]const u8) !void {
+pub fn collect(a: std.mem.Allocator, device: metal.Device, queue: metal.Queue, kernels: *api.Kernels, cases: *[count]Case, out: *std.ArrayList(contract.gates.Kernel), only: ?[]const u8) !usize {
     var i: usize = 0;
     for ([_]bool{ false, true }) |fast| for (common.variants) |variant| for (std.enums.values(common.Control)) |control| {
         if (fast and variant.format == .f16) continue;
@@ -59,6 +59,7 @@ pub fn collect(a: std.mem.Allocator, device: metal.Device, queue: metal.Queue, k
         if (only) |needle| if (std.mem.indexOf(u8, kernel.spec.name, needle) == null) continue;
         try out.append(a, kernel);
     }
+    return i;
 }
 
 const fast_vt = blk: {

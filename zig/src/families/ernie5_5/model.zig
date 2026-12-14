@@ -11,6 +11,7 @@ const hca_cuda = @import("cuda_hca.zig");
 const index_cuda = @import("cuda_index.zig");
 const head_cuda = @import("cuda_head.zig");
 const route = @import("route.zig");
+const halves = @import("halves.zig");
 const tp = @import("tp");
 
 const DeviceBuffer = cuda.DeviceBuffer;
@@ -88,15 +89,14 @@ pub const Model = struct {
     dr: [2]forward.DsaRankBufs = undefined,
     fr: [2]forward.DenseRankBufs = undefined,
     mb: forward.MoeBufs = undefined, // set when a layer is MoE
-    moe_host: []i32 = &.{}, // mb's host room for the picks
     row: u64 = 0, // the rows folded, then normed
     rown: u64 = 0,
     logits: u64 = 0, // fp32 [heads][vocab]: the last row's MultiMax logits, or a window's rows'
-    tok_host: []i32 = &.{},
-    cnt_host: []i32 = &.{},
+    halves: ?[2]cuda.qmmf.Weight = null, // split: each rank's half of the head for a greedy window (halves.zig)
+    hp: u64 = 0, // u32 [2][halves.words][window_rows]: the halves' tops, picks and faults, gathered
     buffers: std.ArrayList(DeviceBuffer) = .empty,
 
-    fn buf(m: *Model, len: usize) !u64 {
+    pub fn buf(m: *Model, len: usize) !u64 {
         const b = try DeviceBuffer.alloc(m.d, @max(len, 4));
         errdefer {
             var x = b;
@@ -172,7 +172,7 @@ pub const Model = struct {
         for (&m.res) |*r| r.* = try m.buf(rows * wide * 2);
         m.h = try m.buf(rows * hidden * 2);
         m.x = try m.buf(rows * hidden * 2);
-        m.mix = .{ .post = try m.buf(rows * c.hc.streams * 4), .comb = try m.buf(rows * c.hc.streams * c.hc.streams * 4) };
+        m.mix = .{ .post = try m.buf(rows * c.hc.streams * 4), .comb = try m.buf(rows * c.hc.streams * c.hc.streams * 4), .mix_rows = m.heads(), .mixes = try m.buf(m.heads() * @import("cuda_mhc.zig").mix_words * 4) };
         const width = m.store.width();
         const hca_nch = (width + hca_cuda.hca.chunk - 1) / hca_cuda.hca.chunk;
         const hca_part = hca_nch * rows * a.heads;
@@ -219,9 +219,9 @@ pub const Model = struct {
             .qi_raw = try m.buf(rows * @as(usize, ix.heads) * ix.dim * 2),
             .qi = try m.buf(rows * @as(usize, ix.heads) * ix.dim * 2),
             .wts = try m.buf(rows * @as(usize, ix.heads) * 4),
-            .scores = try m.buf(rows * positions * 4),
-            .picks = try m.buf(rows * window.topk * 4),
-            .picked = try m.buf(rows * 4),
+            .scores = try m.buf(@min(rows, forward.score_rows) * positions * 4),
+            .picks = try m.buf((rows + 1) / 2 * 2 * window.topk * 4), // two ranks' ceil(n / 2) rows (indexRows)
+            .picked = try m.buf((rows + 1) / 2 * 2 * 4),
             .tok = try m.buf(rows * list * 4),
             .cnt = try m.buf(rows * 4),
             .ol = try m.buf(rows * ml.heads * ml.kv_lora * 2),
@@ -270,8 +270,7 @@ pub const Model = struct {
         m.row = try m.buf(m.heads() * hidden * 2);
         m.rown = try m.buf(m.heads() * hidden * 2);
         m.logits = try m.buf(m.heads() * @as(usize, c.vocab) * 4);
-        m.tok_host = try gpa.alloc(i32, rows * width);
-        m.cnt_host = try gpa.alloc(i32, rows);
+        if (split) try halves.init(&m);
         return m;
     }
 
@@ -281,14 +280,20 @@ pub const Model = struct {
     }
 
     /// Whether this process runs rank i's half: both without a peer.
-    fn mine(m: *const Model, i: usize) bool {
+    pub fn mine(m: *const Model, i: usize) bool {
         return if (m.peer) |p| p.rank == i else true;
     }
 
     /// The other rank's partial into its slot of `parts` (fp32 [2][count]): an in-place all-gather; none alone.
-    fn gather(m: *const Model, parts: u64, count: usize) !void {
+    pub fn gather(m: *const Model, parts: u64, count: usize) !void {
         const p = m.peer orelse return;
         try p.comm.allGather(parts + p.rank * count * 4, parts, count, .f32, m.s.handle);
+    }
+
+    /// The other rank's i32 words into its slot of `words` (i32 [2][count]): an in-place all-gather; none alone.
+    pub fn gatherInts(m: *const Model, words: u64, count: usize) !void {
+        const p = m.peer orelse return;
+        try p.comm.allGather(words + p.rank * count * 4, words, count, .i32, m.s.handle);
     }
 
     /// After a synchronize: a failure of the peer's collectives so far (the transport's, not the stream's), none alone.
@@ -327,9 +332,6 @@ pub const Model = struct {
         if (m.paging) |*p| p.deinit();
         for (m.buffers.items) |*b| b.free();
         m.buffers.deinit(m.gpa);
-        m.gpa.free(m.tok_host);
-        m.gpa.free(m.cnt_host);
-        m.gpa.free(m.moe_host);
         m.* = undefined;
     }
 
@@ -340,9 +342,6 @@ pub const Model = struct {
         const pairs = rows * mo.topk;
         const items = cuda.grouped.maxItems(pairs, mo.experts, cuda.experts.promptTile(.mxfp4));
         const ones = [2]f32{ 1, 1 };
-        m.moe_host = try m.gpa.alloc(i32, 4 * pairs);
-        const host = m.moe_host;
-        const f: [*]f32 = @ptrCast(host.ptr);
         m.mb = .{
             .logits = try m.buf(rows * 2 * @as(usize, mo.experts) * 4),
             .ids = try m.buf(pairs * 4),
@@ -362,9 +361,6 @@ pub const Model = struct {
             .shalves = try m.buf(2 * rows * hidden * 4),
             .ones = try m.put(std.mem.sliceAsBytes(&ones)),
             .plan = .{ .members = try m.buf(pairs * 4), .items = try m.buf(items * 12), .counts = try m.buf(8), .rank = try m.buf(pairs * 4), .hist = try m.buf((pairs + 1023) / 1024 * mo.experts * 4) },
-            .ids_host = host[0..pairs],
-            .wts_host = f[pairs .. 2 * pairs],
-            .wm_host = f[2 * pairs .. 4 * pairs],
         };
     }
 
@@ -373,7 +369,7 @@ pub const Model = struct {
         return m.openFor(m.store.positions);
     }
 
-    /// A stream of up to `cap` positions (at most the model's): its DSA rows, on a pool that many positions' pages.
+    /// A stream of up to `cap` positions (at most the model's): DSA rows on pool pages, the HCA ring rows it reaches.
     pub fn openFor(m: *Model, cap: usize) !Stream {
         const c = &m.w.config;
         if (cap == 0 or cap > m.store.positions) return error.StoreFull;
@@ -387,7 +383,7 @@ pub const Model = struct {
         var j: usize = 0; // DSA layers so far
         for (st.layers, m.plan.layers[0..c.layers]) |*l, kind| {
             l.* = switch (kind.attention) {
-                .hca => .{ .hca = .{ .store = try streamBuf(m, &st, m.store.rows() * @as(usize, c.hca.head_dim) * 2), .st = try streamBuf(m, &st, m.store.stRing() * 2 * @as(usize, c.hca.head_dim) * 4) } },
+                .hca => .{ .hca = .{ .store = try streamBuf(m, &st, (m.store.compressed() + m.store.windowRows(p)) * @as(usize, c.hca.head_dim) * 2), .st = try streamBuf(m, &st, m.store.stRows(p) * 2 * @as(usize, c.hca.head_dim) * 4) } },
                 .dsa => blk: {
                     const cache = if (m.paging) |*pg| pg.base(j) else try streamBuf(m, &st, p * (@as(usize, c.mla.kv_lora) + c.mla.rope) * 2);
                     j += 1;
@@ -437,17 +433,21 @@ pub const Model = struct {
         var at: usize = 0;
         while (at < ids.len) {
             const n = @min(m.rows, ids.len - at);
-            try m.chunk(st, ids[at..][0..n], @intFromBool(n == ids.len - at));
+            try m.chunk(st, ids[at..][0..n], @intFromBool(n == ids.len - at), false);
             at += n;
         }
     }
 
     /// A verify window's `ids` (at most `heads()`) in one call at the stream's next positions: each row's logits.
     pub fn feedWindow(m: *Model, st: *Stream, ids: []const u32) !void {
+        return m.verifyRows(st, ids, false);
+    }
+
+    pub fn verifyRows(m: *Model, st: *Stream, ids: []const u32, half: bool) !void {
         if (ids.len == 0) return error.NoRows;
         if (ids.len > m.heads()) return error.WindowRows;
         if (st.len + ids.len > st.cap) return error.StoreFull;
-        try m.chunk(st, ids, ids.len);
+        try m.chunk(st, ids, ids.len, half);
     }
 
     /// The stream back to its first `len` positions: the next feed writes every row past them again.
@@ -456,8 +456,8 @@ pub const Model = struct {
         st.len = len;
     }
 
-    /// A call's rows; the last `logit_rows` of them folded, normed, through the head and MultiMax (0: none).
-    fn chunk(m: *Model, st: *Stream, ids: []const u32, logit_rows: usize) !void {
+    /// A call's rows; the last `logit_rows` of them folded, normed, through the head (or its halves) and MultiMax.
+    fn chunk(m: *Model, st: *Stream, ids: []const u32, logit_rows: usize, half: bool) !void {
         const c = &m.w.config;
         const k = m.kernels();
         const s = m.s;
@@ -471,15 +471,10 @@ pub const Model = struct {
             if (id >= c.vocab) return error.TokenOutOfVocab;
             try copy(k, s, m.w.embed + id * hidden * 2, m.e + r * hidden * 2, hidden * 2);
         }
-        // cc-defer: HCA lists built on the host (one for every HCA layer), so the last call's kernels finish first
-        try s.synchronize();
+        // the HCA lists (one for every HCA layer) on the stream, after the last call's kernels read theirs
         try m.checkPeer();
         const width = m.store.width();
-        try m.store.lists(p0, n, width, m.tok_host, m.cnt_host);
-        const hb_tok = DeviceBuffer{ .d = m.d, .ptr = m.hb.tok, .len = n * width * 4, .borrowed = true };
-        try hb_tok.upload(0, std.mem.sliceAsBytes(m.tok_host[0 .. n * width]));
-        const hb_cnt = DeviceBuffer{ .d = m.d, .ptr = m.hb.cnt, .len = n * 4, .borrowed = true };
-        try hb_cnt.upload(0, std.mem.sliceAsBytes(m.cnt_host[0..n]));
+        try m.k.index.hcaLists(s, m.store, p0, n, m.hb.tok, m.hb.cnt);
         const nch = (width + hca_cuda.hca.chunk - 1) / hca_cuda.hca.chunk;
         var cur: usize = 0;
         for (m.w.layers, st.layers, 0..) |*wl, ls, li| {
@@ -525,7 +520,11 @@ pub const Model = struct {
                     if (!m.split) {
                         try forward.dsaAttention(k, kx, s, c, &wl.attention.dsa, m.store.positions, b, m.h, m.x, p0, n);
                     } else {
-                        try forward.dsaShared(k, kx, s, c, &wl.attention.dsa, m.store.positions, b, m.h, p0, n);
+                        const own = forward.indexRows(n, if (m.peer) |p| p.rank else null, m.heads());
+                        try forward.dsaShared(k, kx, s, c, &wl.attention.dsa, m.store.positions, b, m.h, p0, n, own);
+                        if (own.count < n) try m.gatherInts(b.picks, (n + 1) / 2 * window.topk);
+                        if (own.count < n) try m.gatherInts(b.picked, (n + 1) / 2);
+                        try forward.dsaLists(kx, s, b, n);
                         const zc = n * @as(usize, c.mla.value) * hca_cuda.hca.vha_rank;
                         for (m.dr, 0..) |r, i| if (m.mine(i)) try forward.dsaRankFront(k, m.sk, s, c, &wl.attention.dsa, b, r, m.sb, i, n);
                         try m.gather(m.sb.zparts, zc);
@@ -572,6 +571,7 @@ pub const Model = struct {
         const eps: f32 = @floatCast(c.eps);
         try m.k.mhc.head(s, m.res[cur] + (n - logit_rows) * wide * 2, m.w.fold_fnw, m.fold_scale, m.w.fold_base, m.row, .{ .rows = logit_rows }, eps, @floatCast(c.hc.eps));
         try m.k.norms.rms(s, m.row, .bf16, m.w.norm, m.rown, .bf16, logit_rows, hidden, eps);
+        if (half) return halves.run(m, logit_rows);
         try m.k.lane.matmulOut(s, m.rown, hidden, logit_rows, m.w.head, m.logits, .f32, m.part);
         try m.k.head.apply(s, m.logits, logit_rows * c.vocab, head_cuda.multimax.Coeffs.fromBf16(m.w.ranges, m.w.ts));
     }

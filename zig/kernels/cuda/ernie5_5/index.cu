@@ -1,10 +1,10 @@
-// ERNIE 5.5's DSA indexer: its keys (k's LayerNorm, then NeoX RoPE), and the sparse MLA's key lists (picks, window).
+// ERNIE 5.5's DSA indexer: its keys (LayerNorm, NeoX RoPE), the sparse MLA's key lists (picks, window), HCA's lists.
 
 #include <cuda_bf16.h>
 
 namespace ernie55i {
 
-enum Fault { none, all_picks, short_window, gptj_pairs, no_bias, unpaged };
+enum Fault { none, all_picks, short_window, gptj_pairs, no_bias, unpaged, no_ring, block_late };
 
 // sincosf out of line: one copy of its large-angle path, not one a dim.
 static __device__ __noinline__ void turn(float a, float* s, float* c) { sincosf(a, s, c); }
@@ -85,7 +85,44 @@ __device__ __forceinline__ void merge(const int* __restrict__ picks, const int* 
     if (threadIdx.x == 0) cnt[row] = static_cast<int>(n + sw);
 }
 
+// HCA's list of row blockIdx.x at p0 + row (state.Store.keys): its window's ring rows, its finished blocks' rows, 0s.
+template <Fault F>
+__device__ __forceinline__ void hca_lists(long long p0, int* __restrict__ tok, int* __restrict__ cnt, long long w,
+                                          long long compressed, long long ring) {
+    constexpr long long window = 128, ratio = 128;
+    const long long row = blockIdx.x, p = p0 + row;
+    const long long ws = p - (p < window - 1 ? p : window - 1), win = p + 1 - ws;
+    const long long n = win + (F == block_late ? p : p + 1) / ratio;
+    int* out = tok + row * w;
+    for (long long c = threadIdx.x; c < w; c += blockDim.x) {
+        const long long at = F == no_ring ? ws + c : (ws + c) % ring;
+        out[c] = static_cast<int>(c < win ? compressed + at : c < n ? c - win : 0);
+    }
+    if (threadIdx.x == 0) cnt[row] = static_cast<int>(n);
+}
+
 }  // namespace ernie55i
+
+// A call's HCA lists, one row a block of 256 threads, w wide (the window's 128 and every compressed row).
+extern "C" __global__ void __launch_bounds__(256)
+    tf_ernie55_hca_lists(long long p0, int* __restrict__ tok, int* __restrict__ cnt, long long w, long long compressed,
+                         long long ring) {
+    ernie55i::hca_lists<ernie55i::none>(p0, tok, cnt, w, compressed, ring);
+}
+
+// The contract's planted control: the window's rows listed as if the ring kept every position.
+extern "C" __global__ void __launch_bounds__(256)
+    tf_ctl_ernie55_hca_lists_no_ring(long long p0, int* __restrict__ tok, int* __restrict__ cnt, long long w,
+                                     long long compressed, long long ring) {
+    ernie55i::hca_lists<ernie55i::no_ring>(p0, tok, cnt, w, compressed, ring);
+}
+
+// The contract's planted control: a block's row listed from the row after its last, not at it.
+extern "C" __global__ void __launch_bounds__(256)
+    tf_ctl_ernie55_hca_lists_block_late(long long p0, int* __restrict__ tok, int* __restrict__ cnt, long long w,
+                                        long long compressed, long long ring) {
+    ernie55i::hca_lists<ernie55i::block_late>(p0, tok, cnt, w, compressed, ring);
+}
 
 // One row a block of 256 threads; lists w wide (at least k + window).
 extern "C" __global__ void __launch_bounds__(256)

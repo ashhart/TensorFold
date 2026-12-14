@@ -11,6 +11,12 @@ pub const Options = @import("options.zig").Options;
 pub const Offer = @import("offer.zig").Offer;
 pub const vision = @import("vision.zig");
 pub const cancel = @import("cancel.zig");
+pub const draft_config = @import("draft/config.zig");
+pub const draft_weights = @import("draft/weights.zig");
+pub const draft_context = @import("draft/context.zig");
+pub const draft_select = @import("draft/select.zig");
+pub const draft_frame = @import("draft/frame.zig");
+pub const draft = @import("draft/draft.zig");
 
 test {
     _ = draw;
@@ -25,4 +31,8 @@ test {
     _ = @import("offer.zig");
     _ = vision;
     _ = cancel;
+    _ = @import("draft/config_test.zig");
+    _ = @import("draft/weights_test.zig");
+    _ = draft;
+    @import("std").testing.refAllDecls(draft.Draft);
 }

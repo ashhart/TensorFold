@@ -224,6 +224,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             v |= @as(u64, f.readout_rows & 0xffff) << 4;
             v |= @as(u64, f.fact_rows & 0xffff) << 20;
             v |= @as(u64, @intFromBool(f.readout_fused)) << 36;
+            v |= @as(u64, @intFromBool(f.gdn_vsplit)) << 37;
             return v;
         }
 

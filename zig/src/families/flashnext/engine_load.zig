@@ -14,7 +14,6 @@ const load_admission = @import("load_admission.zig");
 const tfq3 = @import("tfq3.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const D = fz.D;
 const WIDE = fz.WIDE;
 const LAYERS = fz.LAYERS;
 const VOCAB = fz.VOCAB;
@@ -53,6 +52,7 @@ fn refuseTfq3SsdExperts(io: Io, model_dir: []const u8, ssd_experts: ?u64) !void 
 
 pub fn loadConfigured(gpa: Allocator, io: std.Io, model_dir: []const u8, dump_dir: ?[]const u8, speed_up: ?[]const u8, window: fz.WindowSettings) !*Engine {
     try @import("env_validate.zig").startup();
+    try @import("mtp_weights.zig").refuse("Metal", try @import("mtp_weights.zig").format());
     const admitted = try load_admission.checkAdmitted(gpa, io, model_dir);
     try load_admission.checkFsr(admitted, window);
     const paired = speed_up != null or platform.c.getenv("TF_FLASHNEXT_TP") != null;
@@ -78,7 +78,7 @@ pub fn loadConfigured(gpa: Allocator, io: std.Io, model_dir: []const u8, dump_di
     const existing = device.allocated();
     var base_extra = try std.math.add(u64, requested, existing);
     var plain = try memory.budgetLiveForShape(admitted.shape, admitted.has_mtp, weights, selected.capacity, inventory, base_extra, existing, selected.sibling(paired));
-    const ram = std.process.totalSystemMemory() catch null;
+    const ram = mtl.ResidencySet.totalRam();
     const limit_text: ?[]const u8 = if (platform.c.getenv("FLASHNEXT_LOAD_LIMIT_GB")) |v| std.mem.span(v) else null;
     const cache = @import("rotary_cache.zig");
     var pool_fitted = false;
@@ -509,8 +509,8 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
     const ane_loaded: u32 = if (m.ane) |sh| sh.columns else 0;
     std.log.info("flashnext: Neural Engine shared-expert share requested_columns={d} loaded_columns={d} loaded={any} exact_output_qualified={any}", .{ ane_columns, ane_loaded, m.ane != null, ane_policy.exact_output_qualified });
     const ew = m.embed_w orelse [2]usize{ 6, 32 }; // the embedding's bits and group: its kernel reads row id of each
-    for ([_][]const u8{ "weight", "scales", "biases" }, [_]usize{ D * ew[0] / 8, D / ew[1] * 2, D / ew[1] * 2 }) |part, row| {
-        const name = try std.fmt.allocPrint(arena, "language_model.model.embed_tokens.{s}", .{part});
+    for ([_][]const u8{ "weight", "scales", "biases" }, [_]usize{ d * ew[0] / 8, d / ew[1] * 2, d / ew[1] * 2 }) |part, row| {
+        const name = try index_mod.embedName(arena, r.text_root, part); // the shape's rows, under the load's own names
         if ((try r.entry(name)).len < VOCAB * row) return error.InvalidAffineShape; // fewer than VOCAB rows
     }
     e.pr2 = e.pr;

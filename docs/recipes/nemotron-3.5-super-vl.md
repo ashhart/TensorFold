@@ -47,14 +47,23 @@ Use NCCL 2.30.7 or newer, the tested minimum for this setup. The runtime refuses
 
 Rank 0 runs the whole model and serves; rank 1 holds only its share of every MoE layer's experts (the MTP layer's
 too) and computes it for rank 0's jobs. The ranks meet over NCCL, which the engine opens at run time from the system
-(`libnccl.so.2` on the library path); start rank 1 first, with the same binary and checkpoint on both hosts:
+(`libnccl.so.2` on the library path); start rank 1 first, with the same binary and checkpoint on both hosts.
+Cross-host ranks also need the same owner-only secret file on every host
+([rank authentication](../../SECURITY.md#ranks-on-more-than-one-host)). Generate it once, copy it privately to the other
+host, and use that same file on both ranks:
 
 ```bash
+# on rank 0; copy rank.key privately to rank 1
+umask 077
+head -c 32 /dev/urandom | base64 > rank.key
+# on both hosts
+chmod 600 rank.key
 # on rank 1
-tensorfold serve /models/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4 --tp 2 --rank 1 --master 192.0.2.1 --master-port 29741
+tensorfold serve /models/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4 --tp 2 --rank 1 --master 192.0.2.1 --master-port 29741 \
+  --rank-secret "$PWD/rank.key"
 # on rank 0 (192.0.2.1)
 tensorfold serve /models/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4 --tp 2 --rank 0 --master 192.0.2.1 --master-port 29741 \
-  --name super --vision --host 0.0.0.0
+  --rank-secret "$PWD/rank.key" --name super --vision --host 0.0.0.0
 ```
 
 `TF_NEMOTRON_RANK` and `TF_NEMOTRON_WORLD` still place a rank as aliases of `--rank` and `--tp` for one release; the start-up warning names the release that refuses them

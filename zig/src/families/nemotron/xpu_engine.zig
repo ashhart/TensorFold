@@ -96,6 +96,7 @@ pub const Engine = struct {
             e.head = try mtp.Mtp.load(gpa, &e.m, &e.loader, dir);
             e.last_h = try e.r.alloc(e.cfg.hidden_size * 2);
         }
+        e.loader.releaseStage();
         e.big_ms = e.w.ms;
         e.own = try e.ownSeq();
         e.cur = &e.own;

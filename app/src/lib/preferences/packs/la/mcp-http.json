@@ -8,6 +8,7 @@
   "Local process (stdio)": "Processus localis (stdio)",
   "MCP endpoint URL": "URL termini MCP",
   "Public endpoints require HTTPS. Enable private access for a local or LAN server.": "Termini publici HTTPS requirunt. Pro ministro locali vel in LAN accessum privatum permitte.",
+  "Re-enter the saved header value before renaming the header.": "Antequam nomen capituli mutes, valorem capituli servatum denuo inscribe.",
   "Request headers": "Capitula petitionis",
   "Saved header values stay masked. Re-enter them after changing the endpoint.": "Valores capitulorum servati occultati manent. Post mutatum terminum eos denuo inscribe."
 }

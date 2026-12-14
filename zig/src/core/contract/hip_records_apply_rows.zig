@@ -10,7 +10,7 @@ fn rowsApply(comptime symbol: []const u8, usage: [limits.rdna.len]U) Record {
     return .{ .launch = .{ .name = name, .symbol = symbol, .image = "plan_rows", .threads = 256 }, .usage = usage };
 }
 
-pub const records = [4]Record{
+pub const records = [_]Record{
     rowsApply("tf_plan_lone_apply_f16", .{
         .{ .vgprs = 42, .sgprs = 44, .lds = 8192, .private = 0, .bound = 256, .wave = 32 },
         .{ .vgprs = 42, .sgprs = 44, .lds = 8192, .private = 0, .bound = 256, .wave = 32 },

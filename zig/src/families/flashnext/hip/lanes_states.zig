@@ -38,10 +38,10 @@ pub fn bytes(ptr: *anyopaque, at: u32) u64 {
     var buf: [64]bool = undefined;
     const kinds = f.e.kinds(&buf) catch return std.math.maxInt(u64);
     const main = cache.Layout.of(f.e.weights.model.dims, kinds, 64, f.e.act).stateBytes(at);
-    const head = if (f.e.weights.model.mtp) |h|
+    const head = if (f.e.weights.model.taps.n == 0) if (f.e.weights.model.mtp) |h|
         cache.Layout.of(h.dims, &.{false}, 64, f.e.act).stateBytes(at)
     else
-        0;
+        0 else 0;
     return main + head;
 }
 
@@ -49,6 +49,7 @@ pub fn save(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!pc.Saved {
     const stream: *Stream = @ptrCast(@alignCast(owner orelse return error.NoStream));
     const f = Fx.of(ptr);
     const lane = f.lanes.get(stream) orelse return error.UnknownStream;
+    if (f.marked == null) try f.e.flushPending(&lane.caches);
     const head = if (lane.head) |*h| h else null;
     const saved = if (f.marked) |mk| if (mk.at == at)
         try snapshot.saveMarked(f.gpa, f.copy(), f.e.stream, &lane.caches, head, at, f.e.cfg.index_ratio, mk.side, mk.history)
@@ -74,6 +75,7 @@ pub fn restore(ptr: *anyopaque, owner: ?*anyopaque, saved: pc.Saved) anyerror!vo
         f.e.stopped = true;
         return err;
     };
+    if (f.e.anchor) |st| st.resetSlot(lane.caches.id);
     snapshot.restoreAgreed(
         f.gpa,
         f.copy(),

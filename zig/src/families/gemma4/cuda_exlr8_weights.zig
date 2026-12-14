@@ -2,7 +2,7 @@
 const std = @import("std");
 const core = @import("core");
 const cuda = @import("cuda");
-const cfg = @import("cuda_config.zig");
+const cfg = @import("config_base.zig").WithWidths(@import("cuda_widths.zig"));
 const ex = @import("cuda_exlr8.zig");
 const weights = @import("cuda_weights.zig");
 const B = struct {

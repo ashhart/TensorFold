@@ -17,7 +17,7 @@ fn relu2Tile(comptime bits: u32, comptime rows: u32, comptime cb: u32) limits.Hi
     };
 }
 
-pub const records = [24]Record{
+pub const records = [_]Record{
     .{
         .launch = relu2Tile(5, 1, 2),
         .usage = .{

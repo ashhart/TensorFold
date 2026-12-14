@@ -18,11 +18,14 @@ pub const sh_up_tiles: usize = 4;
 
 pub const wg_qmm: u32 = 16 * qmm_tiles;
 pub const wg_hc_upmix: u32 = 16 * 4 * hc_upmix_tiles;
+pub const wg_hc_upmix_128: u32 = 256;
+pub const wg_router_v2: u32 = 256;
 pub const wg_moe_up: u32 = 16 * 2 * moe_up_tiles;
 pub const wg_moe_down: u32 = 16 * moe_down_tiles;
 pub const wg_sh_up: u32 = 16 * 2 * sh_up_tiles;
 pub const wg_compact: u32 = 256;
 pub const wg_gather_bf16: u32 = 64;
+pub const wg_combine_128: u32 = 128;
 
 pub fn hcDownTilesPerWg(low: usize) usize {
     return (low / 16 + 1 + 2) / 3;
@@ -56,6 +59,22 @@ pub fn hcDownX(n_down: usize, per_wg: usize) u32 {
 
 pub fn hcUpmixX(up_n: usize) u32 {
     return @intCast(up_n / 64 / hc_upmix_tiles);
+}
+
+pub fn hcUpmixPre128X(up_n: usize) u32 {
+    return @intCast(up_n / 256);
+}
+
+pub fn hcUpmixPre128Y(rows: usize) u32 {
+    return @intCast((rows + 31) / 32);
+}
+
+pub fn routerV2X(experts: usize) u32 {
+    return @intCast((experts / 16 + 1 + 3) / 4);
+}
+
+pub fn routerV2Y(rows: usize) u32 {
+    return @intCast((rows + 127) / 128);
 }
 
 pub fn moeUpX(moe_w: usize) u32 {
@@ -93,6 +112,8 @@ pub const Kernels = struct {
     sh_up: ze.H,
     moe_compact64: ze.H,
     moe_gather_bf16: ze.H,
+    router_v2: ze.H,
+    moe_combine_128: ze.H,
     hcd_tiles: usize,
 };
 
@@ -124,12 +145,14 @@ pub fn loadIfEnabled(d: anytype, opt_in: bool) !void {
         .qmm_bf16 = try loadOne(d, m, "fn_qmm_bf16_fast", wg_qmm),
         .qmm_f32 = try loadOne(d, m, "fn_qmm_f32_fast", wg_qmm),
         .hc_down = try loadOne(d, m, "fn_hc_down_wide_fast", wgHcDown(d.model.low)),
-        .hc_upmix = try loadOne(d, m, "fn_hc_upmix_dpas_fast", wg_hc_upmix),
+        .hc_upmix = try loadOne(d, d.base_mod, "fn_hc_upmix_pre128", wg_hc_upmix_128),
         .moe_up = try loadOne(d, m, "fn_moe_up_dpas_fast", wg_moe_up),
         .moe_down = try loadOne(d, m, "fn_moe_down_dpas_fast", wg_moe_down),
         .sh_up = try loadOne(d, m, "fn_moe_sh_up_dpas_fast", wg_sh_up),
         .moe_compact64 = try loadOne(d, m, "fn_moe_compact64", wg_compact),
         .moe_gather_bf16 = try loadOne(d, m, "fn_moe_gather_bf16", wg_gather_bf16),
+        .router_v2 = try loadOne(d, m, "fn_router_dpas_v2", wg_router_v2),
+        .moe_combine_128 = try loadOne(d, d.base_mod, "fn_moe_combine_128", wg_combine_128),
         .hcd_tiles = hcDownTilesPerWg(d.model.low),
     };
 }
@@ -153,7 +176,7 @@ pub fn hcReadout(d: anytype, a: anytype, hc: anytype, rows: usize) !bool {
     try d.launch(kp.hc_down, .{ .x = hcDownX(hc.n_down, kp.hcd_tiles), .y = yt }, .{
         a.norm, hc.down.w.?, hc.down.s.?, hc.down.b.?, a.act, a.inj, r_i, ndn_i, hc.has_inj,
     });
-    try d.launch(kp.hc_upmix, .{ .x = hcUpmixX(hc.up.n), .y = yt }, .{
+    try d.launch(kp.hc_upmix, .{ .x = hcUpmixPre128X(hc.up.n), .y = hcUpmixPre128Y(rows) }, .{
         a.act, a.norm, hc.up.w.?, hc.up.s.?, hc.up.b.?, a.mixed, r_i,
     });
     return true;
@@ -168,7 +191,7 @@ pub fn moeRank(d: anytype, a: anytype, lw: anytype, shp: anytype, rk: usize, row
     const sh_w_i: i32 = @intCast(shp.sh_w);
     const has_sh = shp.sh_w > 0;
 
-    try d.launch(d.k.router_mm, .{ .x = @intCast(d.model.experts / 64 + 1), .y = @intCast((rows + 31) / 32) }, .{
+    try d.launch(kp.router_v2, .{ .x = routerV2X(d.model.experts), .y = routerV2Y(rows) }, .{
         a.mixed, lw.router, a.router_l, r_i,
     });
     try d.launch(d.k.route_topk, .{ .x = @intCast(rows) }, .{ a.router_l, a.picks, a.wts });
@@ -192,7 +215,7 @@ pub fn moeRank(d: anytype, a: anytype, lw: anytype, shp: anytype, rk: usize, row
         });
         _ = try linear(d, lw.shared_down.first, a.sh_act, a.sh_out, rows, true);
     }
-    try d.launch(d.k.moe_combine, .{ .x = @intCast(d.model.hidden / 256), .y = @intCast(rows) }, .{
+    try d.launch(kp.moe_combine_128, .{ .x = @intCast(d.model.hidden / 256), .y = @intCast(rows) }, .{
         a.moe_down, a.sh_out, a.active, a.row_list, a.wts, out_f32, @as(i32, @intFromBool(has_sh)), r_i,
     });
     return true;

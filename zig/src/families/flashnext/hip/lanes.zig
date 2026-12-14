@@ -13,7 +13,9 @@ const load = @import("load.zig");
 const worker = @import("worker.zig");
 const snapshot = @import("snapshot.zig");
 const states = @import("lanes_states.zig");
+const lanes_taps = @import("lanes_taps.zig");
 const ngram = @import("ngram.zig");
+const tree = @import("tree.zig");
 const pc = @import("engine_api").prompt_cache;
 
 const be = lanes.backend;
@@ -45,10 +47,14 @@ pub const Lane = struct {
     held_n: usize = 0,
     /// The prompt pass: the row it reached and the cuts where the prompt cache keeps a state (null once it is in).
     fill: ?Fill = null,
-    /// The last verify's tokens until its keep.
-    pending: ?struct { tokens: [cache.max_window]u32, rows: usize } = null,
+    /// The last verify's tokens until its keep (with tree parents when verified as a tree).
+    pending: ?struct { tokens: [cache.max_window]u32, parents: [cache.max_window]i32 = @splat(-1), rows: usize, is_tree: bool = false } = null,
     first_row: ?[]u16 = null,
     id: u32 = 0,
+    /// First position recorded in `caches.tap` (the prompt-cache resume point, or 0 for a fresh lane).
+    tapped_from: usize = 0,
+    /// Exclusive end of the highest slot in `caches.tap` (survives non-prefix tree keeps until next verify).
+    tapped_end: usize = 0,
 };
 
 pub const Fx = struct {
@@ -90,10 +96,12 @@ pub const Fx = struct {
             .streams = streams,
             .ones = try hip.DeviceBuffer.fromHost(&e.driver, std.mem.sliceAsBytes(host)),
             .draft_ids = &.{},
-            .drafts = facts_mod.capDrafts(e.o.policy.mtp.drafts),
+            .drafts = if (e.weights.model.taps.n > 0) 0 else facts_mod.capDrafts(e.o.policy.mtp.drafts),
         };
         errdefer f.ones.free();
-        if (e.weights.model.mtp != null) f.draft_ids = try load.draftIds(gpa);
+        if (e.weights.model.mtp) |h| if (e.weights.model.taps.n == 0) {
+            f.draft_ids = try @import("draft_head.zig").headIds(gpa, h.draft.n, h.dims.vocab);
+        };
         return f;
     }
 
@@ -156,10 +164,13 @@ pub const Fx = struct {
             .queue = queueFn,
             .read = readFn,
             .verify = verifyFn,
+            .grow = @import("kv_pages.zig").grow,
             .keep = keepFn,
             .draft = draftFn,
             .tree = heldFn,
             .release = releaseFn,
+            .prepare_features = prepareFeaturesFn,
+            .features = featuresFn,
         } };
     }
 
@@ -247,14 +258,15 @@ pub const Fx = struct {
         while (f.slotBusy(slot, gop.key_ptr.*)) slot += 1;
         const caches = try e.lease(slot);
         errdefer e.unlease(caches);
-        var head: ?cache.Caches = if (m.mtp) |*h| try head_mod.caches(
+        if (caches.paged) |pg| try pg.admit(total, prompt.len); // LaneMemory: the request waits for pages
+        var head: ?cache.Caches = if (m.taps.n == 0) if (m.mtp) |*h| try head_mod.caches(
             f.gpa,
             &e.driver,
             h,
             total,
             e.act,
             e.eos,
-        ) else null;
+        ) else null else null;
         errdefer if (head) |*h| h.deinit(f.gpa);
         var streams = try hip.DeviceBuffer.alloc(&e.driver, cache.max_window * m.dims.wide() * m.act.size());
         errdefer streams.free();
@@ -281,6 +293,8 @@ pub const Fx = struct {
                 if (!s.reuse_failed) fill.at = kept.at;
             }
         }
+        lane.tapped_from = fill.at;
+        lane.tapped_end = fill.at;
         s.cached = @intCast(fill.at);
         return lane;
     }
@@ -328,6 +342,7 @@ pub const Fx = struct {
             try f.send(f.msg.items);
         }
         const out = try e.promptMarked(&lane.caches, prompt[at..to], marks[0..n_marks]);
+        lane.tapped_end = to;
         const rows = to - at;
         const row_bytes = m.dims.wide() * m.act.size();
         if (lane.head) |*hc| {
@@ -409,22 +424,44 @@ pub const Fx = struct {
         var tokens: [forward.max_segs][cache.max_window]u32 = undefined;
         var segs: [forward.max_segs]forward.Seg = undefined;
         var total: usize = 0;
+        var any_tree = false;
         if (f.link != null) {
             f.msg.clearRetainingCapacity();
             try f.msg.appendSlice(f.gpa, &.{ @backingInt(worker.Op.verify), @intCast(windows.len), 0 });
         }
         for (windows, 0..) |w, i| {
-            if (w.parents != null) return error.TreesNotBuilt;
+            if (w.parents != null) {
+                if (f.link != null) return error.TreesNotBuilt;
+                any_tree = true;
+            }
             const lane = f.lanes.get(w.stream) orelse return error.UnknownStream;
-            if (lane.pending) |p| try f.mark(lane, p.rows);
+            if (lane.pending) |p| {
+                if (p.is_tree) {
+                    var lin: [cache.max_window]u32 = undefined;
+                    for (0..p.rows) |r| {
+                        if (p.parents[r] != @as(i32, @intCast(r)) - 1) return error.BadKeep;
+                        lin[r] = @intCast(r);
+                    }
+                    if (f.e.tail) |*t| t.clear();
+                    try tree.keepTree(f.e, &lane.caches, p.tokens[0..p.rows], lin[0..p.rows], true);
+                    lane.pending = null;
+                } else try f.mark(lane, p.rows);
+            }
             const n = w.rows();
             if (n > cache.max_window) return error.WindowTooWide;
             if (w.held > lane.held_n or (w.held > 0 and w.tokens.len > 0)) return error.NoHeldDrafts;
             tokens[i][0] = w.pending;
             if (w.held > 0) @memcpy(tokens[i][1..n], lane.held[0..w.held]) else @memcpy(tokens[i][1..n], w.tokens);
             const len = lane.caches.len;
-            for (w.positions, 0..) |p, r| if (p != len + 1 + r) return error.PositionMismatch;
-            segs[i] = .{ .c = &lane.caches, .tokens = tokens[i][0..n], .pos = len };
+            if (w.parents) |ps| {
+                var tab: [cache.max_window][tree.stride]i32 = undefined;
+                try tree.buildTable(ps, n, &tab);
+                if (w.positions.len != n) return error.PositionMismatch;
+                for (w.positions, 0..) |p, r| if (p != len + 1 + @as(usize, @intCast(tab[r][1]))) return error.PositionMismatch;
+            } else {
+                for (w.positions, 0..) |p, r| if (p != len + 1 + r) return error.PositionMismatch;
+            }
+            segs[i] = .{ .c = &lane.caches, .tokens = tokens[i][0..n], .pos = len, .parents = w.parents };
             total += n;
             if (f.link != null) {
                 try f.msg.appendSlice(f.gpa, &.{ lane.id, @intCast(n) });
@@ -474,7 +511,12 @@ pub const Fx = struct {
             @memcpy(v.sampled[0..n], drawn[off..][0..n]);
             @memcpy(v.drafts, if (w.held > 0) lane.held[0..w.held] else w.tokens);
             lane.held_n = 0;
-            lane.pending = .{ .tokens = tokens[i], .rows = n };
+            var ps: [cache.max_window]i32 = @splat(-1);
+            if (w.parents) |wp| {
+                @memcpy(ps[0..n], wp);
+            } else for (0..n) |r| ps[r] = @as(i32, @intCast(r)) - 1;
+            lane.pending = .{ .tokens = tokens[i], .parents = ps, .rows = n, .is_tree = any_tree };
+            lane.tapped_end = lane.caches.len + n;
             off += n;
         }
     }
@@ -482,11 +524,28 @@ pub const Fx = struct {
     fn keepFn(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32) anyerror!void {
         const f = of(ptr);
         states.settle(f);
+        var items: [forward.max_segs]@import("anchor.zig").KeepItem = undefined;
+        var kept_lanes: [forward.max_segs]*Lane = undefined;
+        var n: usize = 0;
         for (windows, paths) |w, path| {
             const lane = f.lanes.get(w.stream) orelse return error.UnknownStream;
-            for (path, 0..) |r, j| if (r != j) return error.TreesNotBuilt;
-            if (lane.pending != null) try f.mark(lane, path.len);
+            const p = lane.pending orelse continue;
+            const is_prefix = try tree.validatePath(if (p.is_tree) p.parents[0..p.rows] else null, p.rows, path);
+            if (p.is_tree or !is_prefix) {
+                if (f.link != null) return error.TreesNotBuilt;
+                if (f.e.tail) |*t| t.clear();
+                try f.e.flushPending(&lane.caches);
+                try tree.keepTree(f.e, &lane.caches, p.tokens[0..p.rows], path, is_prefix);
+                lane.pending = null;
+            } else {
+                if (f.link != null) try f.send(&.{ @backingInt(worker.Op.keep), lane.id, @intCast(path.len), @intCast(p.rows) });
+                items[n] = .{ .caches = &lane.caches, .tokens = p.tokens[0..p.rows], .kept = path.len };
+                kept_lanes[n] = lane;
+                n += 1;
+            }
         }
+        if (n > 0) try f.e.keepWindows(items[0..n]);
+        for (kept_lanes[0..n]) |lane| lane.pending = null;
     }
 
     /// The head absorbs each stream's kept rows (residual streams and the token after each), then chains its drafts.
@@ -507,6 +566,16 @@ pub const Fx = struct {
         const kv = f.lanes.fetchRemove(s) orelse return;
         if (f.link != null) f.send(&.{ @backingInt(worker.Op.release), kv.value.id }) catch {};
         f.free(kv.value);
+    }
+
+    fn prepareFeaturesFn(ptr: *anyopaque, taps: []const u32) anyerror!void {
+        try lanes_taps.prepareFeatures(of(ptr), taps);
+    }
+
+    fn featuresFn(ptr: *anyopaque, s: *lanes.Stream, taps: []const u32, start: u64, count: u32) anyerror!be.Features {
+        const f = of(ptr);
+        const lane = f.lanes.get(s) orelse return error.UnknownStream;
+        return lanes_taps.features(f, lane, taps, start, count);
     }
 };
 

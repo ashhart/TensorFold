@@ -208,6 +208,60 @@ KERNEL(256) void fn_hc_writeback_only(global ushort *H, global const float *BR, 
   }
 }
 
+#ifndef FN_QWEN4_TFQ_ULTRA
+static inline float hcrs_sum1(float mine, float peer, int rank) { return rank == 0 ? mine + peer : peer + mine; }
+
+// XPU_TP_SP_HC=1: fused TP=2 FP32 ReduceScatter sum + HC writeback + RMSNorm on rank's slice: grid (4, sl_n), WG=256.
+KERNEL(256) void fn_hc_rs_wbn_f32(global ushort *H, global const float *BR_MINE, global const float *BR_PEER,
+                                  global const ushort *INJ, global const float *SCALE, global ushort *NORM,
+                                  float eps, int rank) {
+  local float red[16];
+  const int s = get_group_id(0), r = get_group_id(1), lid = get_local_id(0);
+  const int D = FN_HIDDEN;
+  const float inj_v = bf(INJ[(long)r * 4 + s]);
+  const long base = (long)r * (4 * D) + (long)s * D;
+  float hv[FN_HIDDEN / 256];
+  float ss = 0.0f;
+  for (int c = 0; c < FN_HIDDEN / 256; c++) {
+    const int d = c * 256 + lid;
+    const long bo = (long)r * D + d;
+    const float branch = rbf(hcrs_sum1(BR_MINE[bo], BR_PEER[bo], rank));
+    const float v = inject_branch(branch, inj_v, bf(H[base + d]));
+    H[base + d] = to_bf(v);
+    hv[c] = v;
+    ss = fma(v, v, ss);
+  }
+  const float tot = wg_sum(ss, red, 16);
+  const float rinv = rsqrt(tot / (float)D + eps);
+  for (int c = 0; c < FN_HIDDEN / 256; c++) {
+    const int d = c * 256 + lid;
+    NORM[base + d] = to_bf((hv[c] * rinv) * SCALE[s * D + d]);
+  }
+}
+
+// XPU_TP_SP_HC=1: last-layer FP32 ReduceScatter sum + HC writeback on slice: grid (sl_n, FN_HIDDEN/256), WG=256.
+KERNEL(256) void fn_hc_rs_writeback_only_f32(global ushort *H, global const float *BR_MINE,
+                                             global const float *BR_PEER, global const ushort *INJ, int rank) {
+  const int r = get_group_id(0), d = (int)get_group_id(1) * 256 + (int)get_local_id(0);
+  const int D = FN_HIDDEN;
+  const long bo = (long)r * D + d;
+  const float branch = rbf(hcrs_sum1(BR_MINE[bo], BR_PEER[bo], rank));
+  for (int s = 0; s < 4; s++) {
+    const long at = (long)r * (4 * D) + (long)s * D + d;
+    H[at] = to_bf(inject_branch(branch, bf(INJ[(long)r * 4 + s]), bf(H[at])));
+  }
+}
+
+// XPU_TP_SP_HC=1: DFlash2 stream-mean tap on rank 1's slice (matches fn_df2_tap_hc_mean): grid (count, D/256), WG=256.
+KERNEL(256) void fn_hc_stream_mean(global const ushort *H, global ushort *OUT, int row0) {
+  const long g = get_group_id(0), r = g + row0;
+  const int D = FN_HIDDEN, d = (int)get_group_id(1) * 256 + (int)get_local_id(0);
+  global const ushort *h = H + r * (4 * D) + d;
+  const float s = ((bf(h[0]) + bf(h[D])) + bf(h[2 * D])) + bf(h[3 * D]);
+  OUT[g * D + d] = to_bf(0.25f * s);
+}
+#endif
+
 // Two-stage argmax + log-sum-exp over BF16 logits [R, V]: Stage 1 grid (256, R), WG = 256.
 KERNEL(256) void fn_logits_part(global const ushort *L, int V, global float *PV, global int *PI, global float *PS) {
   local float bv[256], bs[256];

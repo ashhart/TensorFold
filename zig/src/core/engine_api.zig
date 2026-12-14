@@ -62,6 +62,7 @@ pub const AudioOffer = vision_types.AudioOffer;
 pub const VisionOpen = vision_types.VisionOpen;
 pub const ImageShare = vision_types.ImageShare;
 pub const Size = vision_types.Size;
+pub const PictureLimits = vision_types.PictureLimits;
 pub const visionGate = vision_types.gate;
 pub const visionDeclared = vision_types.declared;
 pub const visionWords = vision_types.words;
@@ -177,6 +178,7 @@ pub const Info = struct {
     prefill_step: u32 = 0,
     /// The minimum distance between template message cuts; exact-start families may keep adjacent turns.
     prefill_min_chunk: u32 = 256,
+    prefill_anchor: bool = false,
     prompt_cache: bool = false, // the engine keeps prompt states between requests, so ``prefilled`` counts restored tokens
     cache_salt: bool = false, // requests may carry cache_salt: the prompt cache goes by Request.cacheKey() (the lane host's), apart per salt
     confidential_keep: bool = false, // --confidential-keep-seconds wires a bound, a wipe and a per-key salt into its kept states
@@ -495,13 +497,14 @@ pub const ImprintDisk = @import("rows_ask.zig").Disk;
 pub const recall_store = lanes.recall_store;
 /// The idle keepalive's ticker and target contract.
 pub const keepalive = @import("keepalive.zig");
-
 /// A model folder's original files kept before --slide first teaches it, its hold and its rollback (originals.zig).
 pub const originals = @import("originals.zig");
 pub const save_guard = @import("save_guard");
 test {
     _ = @import("engine_api_test.zig");
+    _ = @import("engine_hc_cascade.zig");
     _ = vision_types;
     _ = @import("engine_capabilities.zig");
     _ = cache_room;
+    _ = @import("rows_header_test.zig");
 }

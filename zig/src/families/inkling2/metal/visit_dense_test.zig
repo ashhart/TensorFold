@@ -368,7 +368,7 @@ test "projection explain integration keeps shared plan and fused argument layout
     }
 }
 
-fn countMainProjection(_: anytype, e: *Recorder, _: ck.Tensor, _: fwd.Ref, _: fwd.Ref, _: usize) void {
+fn countMainProjection(_: anytype, e: *Recorder, _: @import("model.zig").DenseWeight, _: fwd.Ref, _: fwd.Ref, _: usize) void {
     e.count += 1;
 }
 fn countMainDense6(_: anytype, e: *Recorder, _: anytype, _: anytype, _: fwd.Ref, _: fwd.Ref, _: usize) void {
@@ -381,12 +381,12 @@ test "main dense6 routes keep precedence for every row and control setting" {
     var p = hostProjections();
     var weights: @import("model.zig").LayerWeights = undefined;
     for (&p) |*d| d.weight.shape[1] = state.hidden;
-    weights.attn.wq = p[0].weight;
-    weights.attn.wk = p[1].weight;
-    weights.attn.wv = p[2].weight;
-    weights.attn.wr = p[3].weight;
-    weights.attn.sink = p[4].weight;
-    weights.attn.gate = p[5].weight;
+    weights.attn.wq = .{ .bf16 = p[0].weight };
+    weights.attn.wk = .{ .bf16 = p[1].weight };
+    weights.attn.wv = .{ .bf16 = p[2].weight };
+    weights.attn.wr = .{ .bf16 = p[3].weight };
+    weights.attn.sink = .{ .bf16 = p[4].weight };
+    weights.attn.gate = .{ .bf16 = p[5].weight };
     const scratch = .{ .q_norm = p[0].input.buf, .q_raw = p[0].out.buf, .k_raw = p[1].out.buf, .v_raw = p[2].out.buf, .rel_raw = p[3].out.buf, .sink = p[4].out.buf, .gate = p[5].out.buf };
     for ([_]bool{ false, true }) |mma| {
         for ([_]bool{ false, true }) |tiled| {

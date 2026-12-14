@@ -78,6 +78,7 @@ fn run(policy: bool, external: bool, seed: ?u64, peers: bool, drafts: bool) !str
     var cfg = try lanes.Config.init(a, m, 16, 15);
     defer cfg.deinit(a);
     cfg.timed = false;
+    cfg.k.reprobe_after = 1000; // zero-grant re-probes (shared_reprobe.zig) wait past this long zero-row interval
     var clock: lanes.fake.FixedClock = .{};
     var e = lanes.Engine.init(a, &cfg, if (external) wrapped.backend() else native, clock.clock());
     defer e.deinit();

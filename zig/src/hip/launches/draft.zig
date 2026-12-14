@@ -12,10 +12,11 @@ const dim = util.dim;
 const cdiv = util.cdiv;
 const invalid = util.invalid;
 
-/// The drafter's head width, the keys a partial scores, and the partials a row: a window of 2048 and a block.
+/// The drafter's head width, keys a partial scores, partials a row (2048 window + block), and queries a partial block.
 pub const head = 128;
 pub const chunk = 256;
 pub const chunks = 9;
+pub const q_tile = 16;
 /// The most rows a gather takes by value, and the most block rows a mask's bits reach.
 pub const most_rows = 64;
 pub const mask_rows = 32;
@@ -157,7 +158,7 @@ pub const Attention = struct {
     /// Whether the kernels take the shape: rows in whole blocks, GQA heads, keys within the partials, mask bits.
     pub fn check(at: Attention, masked: bool) bool {
         if (at.rows == 0 or at.block_rows == 0 or at.rows % at.block_rows != 0 or at.window == 0) return false;
-        if (at.kv_heads == 0 or at.heads % at.kv_heads != 0 or at.ring_rows < at.window) return false;
+        if (at.heads == 0 or at.kv_heads == 0 or at.heads % at.kv_heads != 0 or at.ring_rows < at.window) return false;
         if (masked and at.block_rows > mask_rows) return false;
         return at.window - 1 + at.block_rows <= chunk * chunks;
     }
@@ -182,7 +183,10 @@ pub fn attention(l: *const Launcher, q: u64, kb: u64, vb: u64, mask: u64, segmen
     try a.add(p.m);
     try a.add(p.l);
     try a.add(p.o);
-    try l.go(l.draft.attn_partial, dim(at.rows, at.heads, chunks), dim(128, 1, 1), 0, s, &a);
+    const streams = at.rows / at.block_rows;
+    const gqa = at.heads / at.kv_heads;
+    const q_tiles = cdiv(at.block_rows * gqa, q_tile);
+    try l.go(l.draft.attn_partial, dim(streams * q_tiles, at.kv_heads, chunks), dim(128, 1, 1), 0, s, &a);
     var b: Args = .{};
     try b.add(p.m);
     try b.add(p.l);

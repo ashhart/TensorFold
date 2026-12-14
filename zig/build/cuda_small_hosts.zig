@@ -8,5 +8,6 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     @import("liquid_cuda.zig").host(b, @import("liquid_cuda.zig").module(b, host, .debug, cuda, core, lanes), all);
     const dense = @import("cuda_dense.zig").module(b, host, .debug, cuda, core, lanes);
     @import("cuda_dense.zig").host(b, dense, all);
+    @import("nanbeige43_cuda.zig").host(b, @import("nanbeige43_cuda.zig").module(b, host, .debug, cuda, core, lanes, dense), all);
     @import("dots_mocr_cuda.zig").host(b, @import("dots_mocr_cuda.zig").module(b, host, .debug, cuda, core, lanes, dense), all);
 }

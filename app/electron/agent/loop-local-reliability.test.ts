@@ -121,6 +121,7 @@ try {
   await check('ignored repeated-tool warnings stop before another execution and close without tools', async () => {
     const result = await scenario()
     assert.equal(result.executions, 3, `identical successful tool executed ${result.executions} times`)
+    assert.ok(result.events.some((event) => event.type === 'lifecycle' && event.phase === 'run_start'), 'a run without guardPolicy reaches run_start')
     assert.ok(result.thread.timeline.some((item) => item.kind === 'notice' && /repeat|repeating/i.test(item.text ?? '')), 'the user sees why repetition stopped')
     assert.equal(result.requests.at(-1).tools, undefined, 'the closing summary cannot call tools')
     assert.ok(result.events.some((event) => event.type === 'done'))
@@ -143,6 +144,12 @@ try {
     const result = await scenario({ maxSteps: 1, builtinRead: true, delta: (body) => body.tools?.length ? { tool_calls: Array.from({ length: 5 }, (_, index) => ({ index, id: `read-${index}`, type: 'function', function: { name: 'read_file', arguments: '{"path":"fixture.txt"}' } })) } : { content: 'Done.' } })
     assert.equal(result.executions, 3)
     assert.equal(result.thread.apiMessages.filter((message) => message.role === 'tool').length, 5)
+  })
+  await check('a task resolves its instruction graph before the first provider request', async () => {
+    const result = await scenario({ builtinRead: true, repeatLimit: 3, maxSteps: 1, delta: () => ({ content: 'Done.' }) })
+    assert.equal(result.requests.length, 1)
+    assert.ok(result.events.some((event) => event.type === 'lifecycle' && event.phase === 'run_start'))
+    assert.equal(result.events.some((event) => event.type === 'error'), false)
   })
   await check('different useful arguments remain executable', async () => {
     const result = await scenario({ maxSteps: 6, delta: (body, n) => body.tools?.length ? toolDelta(JSON.stringify({ query: `question ${n}` })) : { content: 'Done.' }, result: (args) => ({ ok: true, output: `Result for ${args.query}` }) })

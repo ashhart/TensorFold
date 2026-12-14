@@ -26,7 +26,7 @@ pub const Part = walk.Part;
 /// Latent caches a plan carries at most: full GLM-5.3's 78 DSA layers and its MTP layer (GLM-5.3-Flash: 12).
 pub const max_caches = 79;
 pub const Plan = struct {
-    parts: [5 * max_caches + 2]Part = undefined,
+    parts: [5 * max_caches + 3]Part = undefined,
     count: usize = 0,
     len: usize = 0,
     ids: []const u32 = &.{}, // a paged sequence's pages in row order
@@ -51,9 +51,52 @@ pub const Plan = struct {
 
     /// A prefix's bytes at `at`, rows to `capacity` counted held or not (a paged sequence holds its request's alone).
     pub fn size(st: *const State, c: *const Config, capacity: usize, at: usize, head: ?usize, shared: usize) !usize {
+        return sizeFor(st, c, capacity, at, head, shared, st.cur);
+    }
+
+    pub fn sizeFor(st: *const State, c: *const Config, capacity: usize, at: usize, head: ?usize, shared: usize, cur: []const u1) !usize {
         var whole = st.*;
         whole.capacity = capacity;
-        return (try make(&whole, c, at, head, shared, true, halfOf(st.cur, st.kda_layers, liveHalfEnabled()))).len;
+        return (try make(&whole, c, at, head, shared, true, halfOf(cur, st.kda_layers, liveHalfEnabled()))).len;
+    }
+
+    pub const Resident = struct { small: Plan, latent: Plan };
+
+    /// Small saved bytes beside the finished slot's latent rows; both plans partition the whole read set.
+    pub fn resident(st: *const State, c: *const Config, at: usize, head: ?usize, shared: usize) !Resident {
+        return split(st, c, at, try init(st, c, at, head, shared));
+    }
+
+    /// The same split with the kept state's parity, for a restore after the slot moved on.
+    pub fn residentFor(st: *const State, c: *const Config, at: usize, head: ?usize, shared: usize, cur: []const u1) !Resident {
+        return split(st, c, at, try initFor(st, c, at, head, shared, cur));
+    }
+
+    fn split(st: *const State, c: *const Config, at: usize, whole: Plan) Resident {
+        var small = whole;
+        var latent = whole;
+        small.count = 0;
+        small.len = 0;
+        latent.count = 0;
+        latent.len = 0;
+        for (whole.parts[0..whole.count]) |part| {
+            const is_latent = latentPart(st, c, at, part);
+            const out = if (is_latent) &latent else &small;
+            out.parts[out.count] = part;
+            out.count += 1;
+            out.len += part.len;
+        }
+        return .{ .small = small, .latent = latent };
+    }
+
+    fn latentPart(st: *const State, c: *const Config, at: usize, part: Part) bool {
+        const s = Shape.of(c, st.caches.len + 1);
+        for (st.caches) |x| {
+            const latent_len = at * s.row * @as(usize, if (x.ls == 0) 2 else 1);
+            if (part.live == x.lc and part.len + part.from == latent_len) return true;
+            if (x.ls != 0 and part.live == x.ls and part.len == at * @sizeOf(f32)) return true;
+        }
+        return false;
     }
 
     fn make(st: *const State, c: *const Config, at: usize, head: ?usize, shared: usize, sizing: bool, half: ?u1) !Plan {
@@ -86,12 +129,14 @@ pub const Plan = struct {
     }
 
     fn rows(p: *Plan, st: *const State, c: *const Config, x: cache.Caches, j: usize, at: usize) !void {
-        const s = Shape.of(c, st.caches.len + 1);
-        const latent = try std.math.mul(usize, at, s.row * @as(usize, if (x.ls == 0) 2 else 1));
+        const s = Shape.ofFormat(c, st.caches.len + 1, x.ls != 0);
+        const latent_row = s.row * @as(usize, if (x.ls == 0) 2 else 1);
+        const latent = try std.math.mul(usize, at, latent_row);
         const ring = if (x.pk_rows == 0) 0 else try std.math.mul(usize, @min(at, st.ring_rows), st.ring_row); // shared: none
         const pooled = try std.math.mul(usize, @min(at / s.pool + 2, x.pk_rows), s.i_dim * 2);
-        try p.addCache(st, x, x.lc, latent, s.latentBytes(), x.ps);
-        if (x.ls != 0) try p.add(st, x.ls, try std.math.mul(usize, at, @sizeOf(f32)));
+        try p.addCache(st, x, x.lc, latent, page_rows * latent_row, x.ps);
+        // E4M3 scales: beside the codes in the arena, or on pages a part's 512 after its codes
+        if (x.ls != 0) try p.addCache(st, x, x.ls, try std.math.mul(usize, at, @sizeOf(f32)), page_rows * @sizeOf(f32), x.ps);
         try p.add(st, st.rings[2 * j], ring);
         try p.add(st, st.rings[2 * j + 1], ring);
         try p.addCache(st, x, x.pk, pooled, s.pkBytes(), if (x.pks != 0) x.pks else x.ps);

@@ -7,10 +7,8 @@ const frame = @import("cuda_draft_frame.zig");
 const layer_mod = @import("cuda_layers.zig");
 const bridge = @import("cuda_dspine_weights.zig");
 const Config = @import("cuda_draft_config.zig").Config;
-
 const lp_words = 43;
 pub const Fns = struct { bridge_read: cuda.Function, bridge_code: cuda.Function, bridge_message: cuda.Function, bridge_write: cuda.Function, senders: cuda.Function, sender_message: cuda.Function, table: cuda.Function, transpose: cuda.Function };
-
 /// The bridge's weights and kernels beside the drafter's.
 pub const Spine = struct {
     fns: Fns,
@@ -560,13 +558,15 @@ test "DSpine mixed width: both head passes, table groups, and scatter keep strea
 }
 /// One DSpine frame for `items`: block, bridge, head over the drafted rows and final_norm * raw rows, table, selection.
 pub fn forward(d: anytype, s: *Spine, items: []const dr.Hold, contexts: []const *draft.Ctx) !void {
+    const attribution = if (comptime @import("profile").round_attribution.enabled) @import("cuda").round_attribution.scope(.candidate_frame) else {};
+    defer if (comptime @import("profile").round_attribution.enabled) attribution.end();
     const c = d.c;
     const e = d.e;
     const B = items.len * c.block;
     const rows = items.len * (c.block - 1);
     const b = bufs(c, d.frame_streams, d.ds);
     const st = d.staged.bytes;
-    try frame.stage(c, items, contexts, st);
+    try frame.stage(c, d.tree_nodes, items, contexts, st);
     for (contexts) |ctx| {
         ctx.held_n = 0;
         ctx.grown = 0;
@@ -593,7 +593,7 @@ pub fn forward(d: anytype, s: *Spine, items: []const dr.Hold, contexts: []const 
         for (0..c.block - 1) |r| {
             const row = i * (c.block - 1) + r;
             const words = std.mem.bytesAsSlice(u32, st[frame.words_at + row * lp_words * 4 ..][0 .. lp_words * 4]);
-            for (words[2..][0..c.topk]) |*id| id.* = frame.columnId(id.*);
+            for (words[2..][0..c.topk]) |*id| id.* = try frame.checkedColumnId(id.*);
         }
     };
     try frame.publish(d, items, contexts);

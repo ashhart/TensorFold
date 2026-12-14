@@ -339,13 +339,6 @@ fn leaseSlotAllRanks(b: *Backend, pg: *cuda_pages.Pages, slot: usize, prompt_len
     try pg.pool.cover(lease, n, table);
 }
 
-fn buildImages(gpa: std.mem.Allocator, imgs: []const lanes.stream.Image) ![]kp.Image {
-    if (imgs.len == 0) return &.{};
-    const out = try gpa.alloc(kp.Image, imgs.len);
-    for (imgs, out) |im, *o| o.* = .{ .at = im.at, .tokens = im.tokens, .gh = im.gh, .gw = im.gw, .hash = im.hash };
-    return out;
-}
-
 pub fn opening(b: *Backend, s: *Stream) !*Lane {
     const p = s.prompt();
     if (p.len == 0) return error.EmptyPrompt;
@@ -380,12 +373,12 @@ pub fn opening(b: *Backend, s: *Stream) !*Lane {
             var plan: kp.Plan = .{};
             b.pending_restore = null;
             if (b.prompts) |pr| {
-                const imgs = buildImages(b.gpa, s.images) catch |e| {
+                const imgs = kp.images(b.gpa, s.images) catch |e| {
                     b.gpa.free(ll);
                     b.lanes_map.removeByPtr(got.key_ptr);
                     return e;
                 };
-                defer if (imgs.len > 0) b.gpa.free(imgs);
+                defer b.gpa.free(imgs);
                 plan = pr.plan(b.gpa, &pg.pool, .{ .key = p, .prompt_len = @intCast(p.len), .images = imgs }, s.history_len, s.shared_prefixes, @ptrCast(s), &adopt) catch |e| {
                     b.gpa.free(ll);
                     b.lanes_map.removeByPtr(got.key_ptr);
@@ -454,8 +447,8 @@ pub fn afterChunk(b: *Backend, s: *Stream, l: *Lane, end: usize, done: bool) !vo
         if (std.mem.indexOfScalar(u32, l.marks, @intCast(end)) != null) {
             b.s.synchronize() catch {};
             const pg = b.m.pages.?;
-            const imgs = try buildImages(b.gpa, s.images);
-            defer if (imgs.len > 0) b.gpa.free(imgs);
+            const imgs = try kp.images(b.gpa, s.images);
+            defer b.gpa.free(imgs);
             var tm: TableMap = .{ .b = b, .pg = pg, .slot = l.slot };
             if (try pr.keepPages(b.gpa, &pg.pool, &pg.leases[l.slot], .{ .key = p, .prompt_len = @intCast(p.len), .images = imgs }, end, @ptrCast(s), cuda_pages.page_tokens, .{ .ctx = &tm, .write = TableMap.write })) {
                 l.kept += 1;

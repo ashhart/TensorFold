@@ -243,7 +243,7 @@ inline bfloat q4_bnax_swiglu(float gv_in, float uv_in) {
     }
 }
 
-// Prefill fused HC up-projection + stream sigmoid mix on native Metal 4 tensor matmul2d (BM=32, BN=64, 2D L2 swizzle).
+// Prefill fused HC up-projection + stream sigmoid mix on native Metal 4 tensor matmul2d (BM=64, BN=64, 2D L2 swizzle).
 [[kernel, max_total_threads_per_threadgroup(128)]] void qwen4_hc_up_mix_nax(
     const device bfloat* LOW [[buffer(0)]],
     const device bfloat* W [[buffer(1)]],
@@ -253,7 +253,7 @@ inline bfloat q4_bnax_swiglu(float gv_in, float uv_in) {
     uint2 tg_in [[threadgroup_position_in_grid]],
     uint2 tgs [[threadgroups_per_grid]]
 ) {
-    constexpr int BM = 32, BN = 64;
+    constexpr int BM = 64, BN = 64;
     const uint2 tg = q4_swizzle_tg(tg_in, tgs, 8u);
     const uint m0 = tg.y * uint(BM);
     const uint n0 = tg.x * uint(BN);
@@ -268,55 +268,11 @@ inline bfloat q4_bnax_swiglu(float gv_in, float uv_in) {
     auto sA = tA.slice(0, int(m0));
     const ulong wide = ulong(a.streams) * a.hidden;
 
-    if (a.streams == 4u) {
-        tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tB0(
-            const_cast<device bfloat*>(W), dextents<int32_t, 2>(int(a.k), int(a.hidden)));
-        tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tB1(
-            const_cast<device bfloat*>(W + ulong(a.hidden) * a.k), dextents<int32_t, 2>(int(a.k), int(a.hidden)));
-        tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tB2(
-            const_cast<device bfloat*>(W + ulong(2u * a.hidden) * a.k), dextents<int32_t, 2>(int(a.k), int(a.hidden)));
-        tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tB3(
-            const_cast<device bfloat*>(W + ulong(3u * a.hidden) * a.k), dextents<int32_t, 2>(int(a.k), int(a.hidden)));
-        auto sB0 = tB0.slice(0, int(n0));
-        auto sB1 = tB1.slice(0, int(n0));
-        auto sB2 = tB2.slice(0, int(n0));
-        auto sB3 = tB3.slice(0, int(n0));
-        auto u0 = op.template get_destination_cooperative_tensor<decltype(sA), decltype(sB0), float>();
-        auto u1 = op.template get_destination_cooperative_tensor<decltype(sA), decltype(sB1), float>();
-        auto u2 = op.template get_destination_cooperative_tensor<decltype(sA), decltype(sB2), float>();
-        auto u3 = op.template get_destination_cooperative_tensor<decltype(sA), decltype(sB3), float>();
-        op.run(sA, sB0, u0);
-        op.run(sA, sB1, u1);
-        op.run(sA, sB2, u2);
-        op.run(sA, sB3, u3);
-
-        #pragma clang loop unroll(full)
-        for (ushort i = 0; i < u0.get_capacity(); ++i) {
-            if (u0.is_valid_element(i)) {
-                const auto idx = u0.get_multidimensional_index(i);
-                const uint r = m0 + uint(idx[1]);
-                const uint c = n0 + uint(idx[0]);
-                if (r < a.rows && c < a.hidden) {
-                    const device bfloat* nr = NORMED + ulong(r) * wide + c;
-                    float tot = 0.0f;
-                    const float vals[4] = { u0[i], u1[i], u2[i], u3[i] };
-                    #pragma unroll
-                    for (uint s = 0u; s < 4u; ++s) {
-                        const float sig = float(bfloat(1.0f / (1.0f + metal::exp(-float(bfloat(vals[s]))))));
-                        tot += float(bfloat(sig * float(nr[ulong(s) * a.hidden])));
-                    }
-                    MIXED[ulong(r) * a.hidden + c] = bfloat(tot * 0.25f);
-                }
-            }
-        }
-        return;
-    }
-
     tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tBp(
         const_cast<device bfloat*>(W), dextents<int32_t, 2>(int(a.k), int(a.hidden)));
     auto sBp = tBp.slice(0, int(n0));
     auto u0 = op.template get_destination_cooperative_tensor<decltype(sA), decltype(sBp), float>();
-    float tot[16];
+    float tot[32];
     #pragma clang loop unroll(full)
     for (ushort i = 0; i < u0.get_capacity(); ++i) tot[i] = 0.0f;
     for (uint s = 0u; s < a.streams; ++s) {

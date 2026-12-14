@@ -2,6 +2,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const kv = @import("kv");
 const mock = @import("load_mock.zig");
+const env = @import("sys").env;
 const t = std.testing;
 var source: ?[*]const u8 = null;
 fn current(_: cuda.abi.Context) callconv(.c) cuda.abi.Result {
@@ -69,14 +70,20 @@ test "Snapshot state: failed page table publication restores the dirty range for
     p.host_table = &ht;
     p.host_local = &hl;
     p.compute = .{ .d = &d, .handle = null };
+    p.skip_clean_sync = false;
     p.table = try cuda.DeviceBuffer.alloc(&d, 8);
     p.local = try cuda.DeviceBuffer.alloc(&d, 8);
     defer {
+        _ = env.unsetenv("TF_DSV41_KV_SKIP_CLEAN_SYNC");
         mock.fail_sync = false;
+        mock.fail_copy = false;
         p.compute.synchronize() catch unreachable;
         p.table.free();
         p.local.free();
     }
+    _ = env.unsetenv("TF_DSV41_KV_SKIP_CLEAN_SYNC");
+    p.skip_clean_sync = try kv.device.skipCleanSyncOn();
+    try t.expect(!p.skip_clean_sync);
     mock.fail_copy = true;
     try t.expectError(error.NotReady, p.syncTables());
     try t.expectEqual(@as(u32, 0), slot.dirty_lo);
@@ -85,4 +92,35 @@ test "Snapshot state: failed page table publication restores the dirty range for
     try p.syncTables();
     try t.expect(slot.takeDirty() == null);
     try t.expectEqual(@as(i32, @intCast(slot.tableAt(0))), ht[0]);
+    // Default (unset) and explicit 0 keep synchronizing even when every slot is clean.
+    mock.fail_sync = true;
+    try t.expectError(error.NotReady, p.syncTables());
+    _ = env.setenv("TF_DSV41_KV_SKIP_CLEAN_SYNC", "0", 1);
+    p.skip_clean_sync = try kv.device.skipCleanSyncOn();
+    try t.expect(!p.skip_clean_sync);
+    try t.expectError(error.NotReady, p.syncTables());
+    // Enabled (=1) skips clean syncs, keeps slot bounds checks, and preserves/drains dirty retries.
+    _ = env.setenv("TF_DSV41_KV_SKIP_CLEAN_SYNC", "1", 1);
+    p.skip_clean_sync = try kv.device.skipCleanSyncOn();
+    try t.expect(p.skip_clean_sync);
+    try p.syncTables();
+    p.slots = 0;
+    try t.expectError(error.TooManySlots, p.syncTables());
+    p.slots = 1;
+    try slot.ensure(8);
+    try t.expectError(error.NotReady, p.syncTables());
+    try t.expectEqual(@as(u32, 1), slot.dirty_lo);
+    try t.expectEqual(@as(u32, 2), slot.dirty_hi);
+    mock.fail_sync = false;
+    mock.fail_copy = true;
+    try t.expectError(error.NotReady, p.syncTables());
+    try t.expectEqual(@as(u32, 1), slot.dirty_lo);
+    try t.expectEqual(@as(u32, 2), slot.dirty_hi);
+    mock.fail_copy = false;
+    try p.syncTables();
+    try t.expect(slot.takeDirty() == null);
+    try t.expectEqual(@as(i32, @intCast(slot.tableAt(1))), ht[1]);
+    mock.fail_sync = true;
+    try p.syncTables();
+    mock.fail_sync = false;
 }

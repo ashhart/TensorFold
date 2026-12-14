@@ -26,6 +26,8 @@ pub const Config = struct {
     /// Ids a request may name for background priority by default (--name-priority); each is in model_ids.
     background_ids: []const []const u8 = &.{},
     default_max_tokens: i64 = 4096,
+    /// --clamp-max-tokens: cap explicit max_tokens to remaining context room when at least one reply token fits.
+    clamp_max_tokens: bool = false,
     enable_thinking: bool = true,
     reasoning_effort: ?[]const u8 = null,
     thinking_budget: i64 = 0,
@@ -49,6 +51,10 @@ pub const Config = struct {
     vision_urls: bool = false,
     /// --vision-pdf: file/input_file and data:application/pdf parts are rendered via PDFium (pdf.zig).
     vision_pdf: bool = false,
+    /// --vision-image-cache-mib: MiB of prepared images kept across requests (image_cache.zig); 0: off.
+    vision_image_cache_mib: u32 = 0,
+    /// --vision-max-side, --vision-max-pixels and --vision-max-image-bytes (vision_limits_cli.zig).
+    vision_limits: @import("vision_limits_cli.zig").Limits = .{},
     seed_salt: i64 = 0,
     silence_mid: bool = false,
     silence_guard: bool = false,

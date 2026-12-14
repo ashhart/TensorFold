@@ -65,6 +65,19 @@ const Harness = struct {
         const raw = try std.fmt.allocPrint(a, "{s} {s} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ method, path, key, body.len, body });
         return x.exchange(a, raw);
     }
+
+    fn waitCompleted(x: *Harness, a: std.mem.Allocator, path: []const u8, key: []const u8) !void {
+        const wait_started = std.Io.Clock.awake.now(t.io).toNanoseconds();
+        while (std.Io.Clock.awake.now(t.io).toNanoseconds() - wait_started < 10 * std.time.ns_per_s) {
+            const reply = try x.ask(a, "GET", path, key, "");
+            try status(reply, 200);
+            const state = (try payload(a, reply)).get("status").?.str().?;
+            if (std.mem.eql(u8, state, "completed")) return;
+            if (std.mem.eql(u8, state, "failed") or std.mem.eql(u8, state, "cancelled")) return error.VideoCompletionFailed;
+            try std.Io.sleep(t.io, .fromMilliseconds(5), .awake);
+        }
+        return error.VideoCompletionTimeout;
+    }
 };
 
 fn status(reply: []const u8, code: u16) !void {
@@ -111,8 +124,11 @@ test "videos_auth_test. inference keys own their jobs; read, foreign inference a
     const own = try x.ask(a, "POST", "/v1/videos", "admin-d", h.body);
     try status(own, 202);
     const own_id = try a.dupe(u8, (try payload(a, own)).get("id").?.str().?);
-    try status(try x.ask(a, "GET", try std.fmt.allocPrint(a, "/v1/videos/{s}", .{own_id}), "admin-d", ""), 200);
+    const own_path = try std.fmt.allocPrint(a, "/v1/videos/{s}", .{own_id});
+    try status(try x.ask(a, "GET", own_path, "admin-d", ""), 200);
     try status(try x.ask(a, "GET", "/v1/videos/x/models", "admin-d", ""), 404);
     try status(try x.ask(a, "GET", "/v1/videos/x/models", "infer-a", ""), 403);
+    try x.waitCompleted(a, path, "infer-a");
+    try x.waitCompleted(a, own_path, "admin-d");
     try t.expectEqual(@as(u32, 2), stub.calls.load(.acquire));
 }

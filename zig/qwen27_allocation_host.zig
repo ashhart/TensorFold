@@ -110,6 +110,7 @@ fn shared(policy: bool, others: u32, seed: ?u64, drop_kept: bool) !struct { wast
     var cfg = try lanes.Config.init(a, .{ .exact_width = 32, .mtp = true, .speculate = true, .speculate_early = false, .drafts = 15, .draft_probabilities = true, .draft_streams = true, .allocate_shared_drafts = policy, .window_costs = &costs, .hidden_rows = true, .batch_rows = 32, .max_streams = 16, .lone_copies = false }, 32, 15);
     defer cfg.deinit(a);
     cfg.timed = false;
+    cfg.k.reprobe_after = 1000; // zero-grant re-probes (lanes/shared_reprobe.zig) wait past this long-backlog fixture
     var counted: Counted = .{ .drop_kept = drop_kept };
     defer counted.fake.deinit();
     var table = counted.fake.backend().vtable.*;

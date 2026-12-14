@@ -477,3 +477,7 @@ test "TFQ5: two tensors' weight words, scales or su/sv may not partly share; one
         } else |err| try std.testing.expectEqualStrings("Tfq5SharedRange", @errorName(err));
     }
 }
+
+test {
+    _ = @import("tfq5_moe_format_test.zig");
+}

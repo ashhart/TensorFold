@@ -7,6 +7,7 @@ const launch_ = @import("launch.zig");
 const stream_ = @import("stream.zig");
 const kernels = @import("kernels.zig");
 const memory = @import("memory.zig");
+pub const Prompt = @import("tfq3_prompt.zig");
 
 const Driver = driver.Driver;
 const Module = module.Module;

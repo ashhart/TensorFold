@@ -318,6 +318,11 @@ pub fn textRoot(map: std.json.ObjectMap) error{MissingFlashTensor}![]const u8 {
     return if (r.top_level) "" else "model.language_model.";
 }
 
+/// The embedding table's `part` (weight, scales or biases) under `text_root`, as the load names it.
+pub fn embedName(a: std.mem.Allocator, text_root: []const u8, part: []const u8) ![]u8 {
+    return std.fmt.allocPrint(a, "{s}model.embed_tokens.{s}", .{ text_root, part });
+}
+
 /// Whether the index holds an MTP head with HIP-supported routed experts (skips unsupported 3D BF16 MTP).
 pub fn mtpHipSupported(map: std.json.ObjectMap, quant_format: @import("config.zig").QuantFormat) bool {
     if (!hasMtp(map)) return false;
@@ -328,6 +333,7 @@ pub fn mtpHipSupported(map: std.json.ObjectMap, quant_format: @import("config.zi
     const supported = switch (quant_format) {
         .mlx => std.fmt.bufPrint(&buf, "{s}.layers.0.mlp.switch_mlp.gate_proj.weight", .{root}) catch return false,
         .modelopt_nvfp4 => std.fmt.bufPrint(&buf, "{s}.layers.0.mlp.experts.0.gate_proj.weight", .{root}) catch return false,
+        .exl3 => std.fmt.bufPrint(&buf, "{s}.layers.0.mlp.experts.0.gate_proj.trellis", .{root}) catch return false,
     };
     return map.get(supported) != null;
 }

@@ -1,4 +1,4 @@
-//! GLM-5.3 on a pair: a stream a slot; prompt chunks, verify windows and MTP drafts, run on both Macs in step.
+//! GLM-5.3 on a pair or one Mac that fits it: a stream a slot; chunks, windows and MTP drafts run in step.
 const std = @import("std");
 const mtl = @import("metal");
 const frags = @import("../../core/frags.zig");
@@ -60,7 +60,7 @@ pub const Engine = struct {
     /// The GPU's time on the last command buffer (ms), for speed work.
     gpu_ms: f64 = 0,
 
-    pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, settings: []const u8, layers: ?u32, mtp: bool, context: u32, streams: u32, limit: u64) !*Engine {
+    pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, settings: ?[]const u8, layers: ?u32, mtp: bool, context: u32, streams: u32, limit: u64) !*Engine {
         const e = try gpa.create(Engine);
         errdefer gpa.destroy(e);
         e.* = .{ .gpa = undefined, .io = undefined, .device = undefined, .queue = undefined, .pair = undefined, .m = undefined, .s = undefined, .slots = undefined, .pass = undefined, .xs = undefined, .q = undefined, .context = undefined }; // its defaults: create applies none
@@ -70,10 +70,10 @@ pub const Engine = struct {
         e.device = try mtl.Device.init();
         e.queue = try e.device.queue();
         try frags.check(e.device, e.queue, gpa); // the fragment layout nax.h gives the EXLR8 prompt kernels
-        e.pair = try pr.Pair.init(gpa, io, e.device, settings, gpu.prompt_rows * 6144 * 4);
+        e.pair = if (settings) |path| try pr.Pair.init(gpa, io, e.device, path, gpu.prompt_rows * 6144 * 4) else try pr.Pair.initSolo(gpa, e.device, gpu.prompt_rows * 6144 * 4);
         const text = try std.Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(gpa, "{s}/config.json", .{dir}), gpa, .limited(1 << 20));
         var c = try cfg.parse(gpa, text);
-        try cfg.split(&c, e.pair.rank, 2);
+        try cfg.split(&c, e.pair.rank, e.pair.ranks());
         e.context = context;
         e.m = try md.Model.load(gpa, io, e.device, dir, c, layers orelse c.layers, mtp, context, streams, e.pair, limit);
         e.s = try gpu.Scratch.init(e.device, &e.m.c, context);

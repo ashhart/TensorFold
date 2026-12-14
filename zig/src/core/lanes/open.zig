@@ -24,6 +24,7 @@ pub fn addCommitted(e: *Engine, s: *Stream, hook: ?be.Committed) !void {
 
 /// `addCommitted`, with `done` set once the prompt pass completes, before the first token can fail.
 fn addNoted(e: *Engine, s: *Stream, hook: ?be.Committed, done: ?*bool) !void {
+    try e.settle(); // no prompt work beside a pipelined round in flight
     _ = e.arena.reset(.retain_capacity);
     try trail.event(e, &.{ f("ev", str("add")), f("stream", str(s.id)) });
     e.backend.prefill(s) catch |err| {
@@ -44,6 +45,9 @@ pub const max_together = 16;
 pub fn addStreams(e: *Engine, ss: []const *Stream, errs: []?anyerror, done: []bool) void {
     for (errs) |*x| x.* = null;
     for (done) |*d| d.* = false;
+    e.settle() catch |err| return for (errs) |*x| {
+        x.* = err;
+    };
     const many = e.backend.vtable.prefill_many orelse return addEach(e, ss, errs, done);
     if (ss.len < 2 or ss.len > max_together) return addEach(e, ss, errs, done);
     _ = e.arena.reset(.retain_capacity);
@@ -82,6 +86,7 @@ pub fn openedWith(e: *Engine, s: *Stream, reach: Reach) !void {
 }
 
 fn openedCommitted(e: *Engine, s: *Stream, reach: Reach, hook: ?be.Committed) !void {
+    try e.settle(); // no prompt work beside a pipelined round in flight
     if (s.promptOnly()) {
         if (s.isCancelled()) {
             e.backend.release(s);
@@ -162,6 +167,7 @@ pub fn fillStream(e: *Engine, s: *Stream, first: bool) !bool {
 
 /// One chunk of a stream's prompt pass, at most `max_rows` rows (0: the engine's own cut); true once opened.
 pub fn fillStreamCommitted(e: *Engine, s: *Stream, first: bool, hook: ?be.Committed, max_rows: u32) !bool {
+    try e.settle(); // no prompt work beside a pipelined round in flight
     _ = e.arena.reset(.retain_capacity);
     if (first) try trail.event(e, &.{ f("ev", str("add")), f("stream", str(s.id)) });
     const chunk = e.backend.vtable.prefill_step orelse return error.NoPrefillSteps;

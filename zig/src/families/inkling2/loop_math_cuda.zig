@@ -5,6 +5,8 @@ const cuda = @import("cuda");
 pub const rank = 64;
 pub const max_blocks = 8;
 pub const max_queries = 3;
+/// loop_ar.cuh's kArRegCols x 512: the widest row tf_ink2_loop_ar_reg holds in registers.
+pub const ar_reg_width = 5 * 512;
 
 /// loop_math.cu's ArArgs, field for field. `out[q][row][c]` is FP32 AR output before any controller or RMSNorm.
 pub const ArArgs = extern struct {
@@ -23,6 +25,7 @@ pub const ArArgs = extern struct {
 pub const Kernels = struct {
     mod: cuda.Module,
     ar_fn: cuda.Function,
+    ar_reg_fn: cuda.Function, // C <= ar_reg_width: each thread's columns in registers, ar_fn's bits
     messages_fn: cuda.Function,
     gate_down_fn: cuda.Function,
     gate_down_prompt_fn: cuda.Function,
@@ -42,6 +45,7 @@ pub const Kernels = struct {
         return .{
             .mod = mod,
             .ar_fn = try mod.function("tf_ink2_loop_ar"),
+            .ar_reg_fn = try mod.function("tf_ink2_loop_ar_reg"),
             .messages_fn = try mod.function("tf_ink2_loop_messages"),
             .gate_down_fn = try mod.function("tf_ink2_loop_gate_down"),
             .gate_down_prompt_fn = try mod.function("tf_ink2_loop_gate_down_prompt"),
@@ -78,9 +82,14 @@ fn go(f: cuda.Function, s: cuda.Stream, grid: cuda.Dim3, threads: u32, a: *cuda.
 pub fn ar(k: *const Kernels, s: cuda.Stream, a: ArArgs) !void {
     if (a.n_blocks < 0 or a.n_blocks > max_blocks or a.nq <= 0 or a.nq > max_queries or a.rows <= 0 or a.c <= 0)
         return error.Inkling2LoopArShape;
+    try launchAr(if (a.c <= ar_reg_width) k.ar_reg_fn else k.ar_fn, s, a); // equal bits either way
+}
+
+/// One AR launch on `f` (tf_ink2_loop_ar or its register twin): a block a row.
+pub fn launchAr(f: cuda.Function, s: cuda.Stream, a: ArArgs) !void {
     var args: cuda.Args = .{};
     args.add(a);
-    try go(k.ar_fn, s, .{ .x = @intCast(a.rows) }, 512, &args);
+    try go(f, s, .{ .x = @intCast(a.rows) }, 512, &args);
 }
 
 /// Messages: BF16 banks, even/odd qm/kv FP32 queries/output; row-local q/k/v/mlp, no scratch/position/mask/cache.

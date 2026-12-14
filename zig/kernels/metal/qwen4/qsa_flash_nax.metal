@@ -25,7 +25,7 @@ struct Qwen4QsaSparseArgs {
     uint ids_stride;
     uint round_mid;
     float scale;
-    uint pad0;
+    uint row_off;
 };
 
 struct Qwen4QsaIdxScoresArgs {
@@ -404,7 +404,7 @@ inline short2 q4_qsa_nax_home(ushort l) {
 ) {
     constexpr uint BK = 32u, D = 256u, LD_P = 36u;
     const uint kvh = tg.x;
-    const uint r = tg.y;
+    const uint r = a.row_off + tg.y;
     if (kvh >= a.kv || r >= a.rows) return;
 
     const uint gqa = a.heads / a.kv;
@@ -499,7 +499,7 @@ inline short2 q4_qsa_nax_home(ushort l) {
                 const float mx = simd_max(sc);
                 const float mn = metal::max(m_cur, mx);
                 const float al = (m_cur == -INFINITY) ? 0.0f : metal::exp(m_cur - mn);
-                const float w = (sc > -INFINITY) ? metal::exp(sc - mn) : 0.0f;
+                const float w = (sc == -INFINITY) ? 0.0f : metal::exp(sc - mn);
                 l_cur = l_cur * al + simd_sum(w);
                 m_cur = mn;
                 Ps[hh * LD_P + lane] = bfloat(w);
@@ -543,8 +543,8 @@ inline short2 q4_qsa_nax_home(ushort l) {
     }
 
     if (lane == 0u) {
-        if (sh0 < gqa) InvL[sh0] = (l_s0 > 0.0f) ? (1.0f / l_s0) : 0.0f;
-        if (sh1 < gqa) InvL[sh1] = (l_s1 > 0.0f) ? (1.0f / l_s1) : 0.0f;
+        if (sh0 < gqa) InvL[sh0] = (l_s0 == 0.0f) ? 0.0f : (1.0f / l_s0);
+        if (sh1 < gqa) InvL[sh1] = (l_s1 == 0.0f) ? 0.0f : (1.0f / l_s1);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -562,11 +562,16 @@ inline short2 q4_qsa_nax_home(ushort l) {
     };
     auto store_o = [&](const thread decltype(o0)& oo, uint dc) {
         const uint c_lo = d_base + dc + hx, c_hi = c_lo + 16u;
+        const bfloat4 gv_lo = *(const device bfloat4*)(g0 + c_lo);
+        const bfloat4 gv_hi = *(const device bfloat4*)(g0 + c_hi);
+        bfloat4 out_lo, out_hi;
         #pragma unroll
         for (short e = 0; e < 4; ++e) {
-            y0[c_lo + uint(e)] = gate_out(oo[e] * il0, float(g0[c_lo + uint(e)]));
-            y0[c_hi + uint(e)] = gate_out(oo[8 + e] * il0, float(g0[c_hi + uint(e)]));
+            out_lo[e] = gate_out(oo[e] * il0, float(gv_lo[e]));
+            out_hi[e] = gate_out(oo[8 + e] * il0, float(gv_hi[e]));
         }
+        *(device bfloat4*)(y0 + c_lo) = out_lo;
+        *(device bfloat4*)(y0 + c_hi) = out_hi;
     };
     store_o(o0, 0u);
     store_o(o1, 32u);

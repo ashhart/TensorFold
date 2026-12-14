@@ -11,6 +11,10 @@ pub const gpu_profile = @import("src/core/gpu_profile.zig");
 const a = std.testing.allocator;
 const t = std.testing;
 
+test {
+    _ = @import("qwen27_qk_quant_test.zig");
+}
+
 test "qwen27 quant: mixed-stack default retains per-row dispatch and batching requires explicit opt-in" {
     for ([_]?bool{ null, false, true }) |setting| {
         var r: mtl.Record = .{};
@@ -574,4 +578,8 @@ test "qwen27 quant: 5-, 6- and 8-bit g64 keep v1.3.4's K split on decode and pro
             if (bits == 4) try t.expect(key.slices == p.slices or key.slices == prompt4) else try t.expectEqual(v134, key.slices);
         }
     };
+}
+
+test {
+    _ = @import("qwen27_inline_sums_test.zig");
 }
