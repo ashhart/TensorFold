@@ -102,10 +102,10 @@ pub const records = [_]r.Override{
     .{ .name = "qwen4_projection tf_qwen4_projection_bad_sums", .usage = .{ .{ .regs = 39, .static = 0, .bound = 128 }, .{ .regs = 39, .static = 0, .bound = 128 }, .{ .regs = 39, .static = 0, .bound = 128 }, .{ .regs = 39, .static = 0, .bound = 128 }, .{ .regs = 39, .static = 0, .bound = 128 } } },
     .{ .name = "qwen4_projection tf_qwen4_projection_bad_tail", .usage = .{ .{ .regs = 40, .static = 0, .bound = 128 }, .{ .regs = 40, .static = 0, .bound = 128 }, .{ .regs = 40, .static = 0, .bound = 128 }, .{ .regs = 38, .static = 0, .bound = 128 }, .{ .regs = 38, .static = 0, .bound = 128 } } },
     .{ .name = "tf_q35_attn_rows8_mt2", .usage = .{ .{ .regs = 0, .static = 0, .bound = 0 }, .{ .regs = 0, .static = 0, .bound = 0 }, .{ .regs = 0, .static = 0, .bound = 0 }, .{ .regs = 243, .static = 36992, .bound = 128 }, .{ .regs = 243, .static = 36992, .bound = 128 } } },
+    // 4cec39c18 changed prompt cache hints. Only sm_121 changed here, measured with nvcc 13.0.88.
     .{ .name = "nvfp4_experts tf_nvfp4_fact128_down_f32", .usage = .{ .{ .regs = 182, .static = 0, .bound = 256 }, .{ .regs = 184, .static = 0, .bound = 256 }, .{ .regs = 186, .static = 0, .bound = 256 }, .{ .regs = 144, .static = 0, .bound = 256 }, .{ .regs = 146, .static = 0, .bound = 256 } } },
     .{ .name = "nvfp4_experts tf_nvfp4_fact_down_f32", .usage = .{ .{ .regs = 185, .static = 0, .bound = 256 }, .{ .regs = 186, .static = 0, .bound = 256 }, .{ .regs = 178, .static = 0, .bound = 256 }, .{ .regs = 141, .static = 0, .bound = 256 }, .{ .regs = 146, .static = 0, .bound = 256 } } },
     .{ .name = "ck tf_ck4_up_nvfp4_prompt", .usage = .{ .{ .regs = 80, .static = 46080, .bound = 256 }, .{ .regs = 88, .static = 46080, .bound = 256 }, .{ .regs = 94, .static = 46080, .bound = 256 }, .{ .regs = 114, .static = 46080, .bound = 256 }, .{ .regs = 118, .static = 46080, .bound = 256 } } },
-    .{ .name = "inkling2 ops tf_ink2_mix_rows", .usage = .{ .{ .regs = 32, .static = 656, .bound = 512 }, .{ .regs = 40, .static = 656, .bound = 512 }, .{ .regs = 40, .static = 656, .bound = 512 }, .{ .regs = 40, .static = 656, .bound = 512 }, .{ .regs = 54, .static = 656, .bound = 512 } } },
 };
 
 pub fn lookup(name: []const u8) ?[5]@import("../limits.zig").Usage {
