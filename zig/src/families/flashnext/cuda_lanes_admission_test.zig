@@ -43,6 +43,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     r.self.stream = r.stream;
                     r.self.ranks = null;
                     r.self.head = &r.head;
+                    r.self.dflash = null;
                     r.self.lanes = .empty;
                     r.self.parts = .{};
                     r.self.kv = .{};

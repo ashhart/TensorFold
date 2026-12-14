@@ -84,7 +84,7 @@ const DrmAneGenericBind = extern struct {
 };
 
 const max_load_secs = 8;
-const max_binds = 16;
+pub const max_binds = 16;
 
 const DrmAneProgLoad = extern struct {
     sections_ptr: u64,

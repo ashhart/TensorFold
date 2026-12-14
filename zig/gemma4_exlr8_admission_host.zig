@@ -11,7 +11,8 @@ test "Gemma EXLR8 admission preserves raw config geometry" {
     defer a.free(path);
     const bytes = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, a, .limited(1 << 20));
     defer a.free(bytes);
-    inline for (.{ @import("src/families/gemma4/config.zig"), @import("src/families/gemma4/cuda_config.zig") }) |cfg| {
+    const config = @import("src/families/gemma4/config.zig");
+    inline for (.{ config.For(.metal), config.For(.cuda) }) |cfg| {
         const c = if (@hasDecl(cfg, "parseExlr8")) try cfg.parseExlr8(a, bytes) else try cfg.parse(a, bytes);
         try std.testing.expectEqual(@as(usize, 2560), c.geo.hidden);
         try std.testing.expectEqual(@as(usize, 42), c.geo.layers);

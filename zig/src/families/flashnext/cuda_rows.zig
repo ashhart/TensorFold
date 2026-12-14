@@ -75,6 +75,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// Every row of `ids` from seq.fed one fused decode step; the last row's scores land in seq.logits.
             pub fn predict(r: *Rows, e: *prompt.Engine, comptime Tri: type, tri: Tri, seq: *prompt.Seq, ids: []const u32) !void {
                 if (e.table.dense or e.head_q.native != null) return error.UnsupportedQuantization;
+                for (e.layers[0..e.n_layers]) |*lw| if (lw.experts_up_table.ptr != 0 or lw.experts_down_table.ptr != 0) return error.UnsupportedQuantization;
                 if (ids.len == 0 or seq.fed + ids.len > seq.cap) return error.UnexpectedTensor;
                 // dense attention only: the reference stops where the indexer would start choosing
                 if (seq.fed + ids.len > weights.dense_nch * 512) return error.UnexpectedTensor;
@@ -197,9 +198,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// `out` gets `new_tokens` greedy ids: the argmax, then one fed back.
         pub fn run(comptime Tri: type, gpa: std.mem.Allocator, io: std.Io, driver: *cuda.Driver, stream: *cuda.Stream, tri: Tri, model_dir: []const u8, tokens: []const u32, new_tokens: usize, out: []u32) !void {
             if (tokens.len == 0 or new_tokens == 0 or out.len < new_tokens or tokens.len + new_tokens > prompt.max_tokens) return error.UnexpectedTensor;
-            var e = try prompt.Engine.init(gpa, io, driver, stream, model_dir);
-            defer e.deinit();
             const by_rows = (try @import("sys").environment.read(?u64, "TF_FLASHNEXT_PROMPT", null)) != null;
+            var e = try prompt.Engine.initRank(gpa, io, driver, stream, model_dir, 1, 0, !by_rows);
+            defer e.deinit();
             var rows: ?Rows = if (by_rows) try Rows.init(gpa, driver, stream) else null;
             defer if (rows) |*r| r.deinit();
             var seq = try e.newSeq(tokens.len + new_tokens);

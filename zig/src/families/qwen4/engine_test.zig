@@ -248,3 +248,22 @@ test "Qwen4 engine owner: whole-path budget before allocation, shared rows, exac
     try e.close();
     try t.expectEqual(@as(usize, 0), b.held);
 }
+
+test "Qwen4 features: untraced Metal optional readout refuses before allocation or owner mutation" {
+    const E = @import("engine.zig").Engine(RecordingGpu(.metal));
+    var b: B = .{};
+    var e: E = .{ .a = a, .backend = &b, .o = .{ .capacity = 32, .budget = 0 }, .slots = &.{} };
+    e.c = undefined;
+    e.c.layers = 2;
+    try t.expect(e.trace == null);
+    try t.expectError(error.Qwen4MetalReadoutUnsupported, e.keepFeatureSet(&.{0}, true));
+    try t.expectEqual(@as(usize, 0), b.allocs + b.copies + b.held);
+    try t.expect(!e.features and !e.tap_readout and e.tap_count == 0);
+    e.c.hidden = 256;
+    e.c.streams = 4;
+    try e.keepFeatures(&.{0});
+    try t.expect(e.features and !e.tap_readout and e.tap_count == 1);
+    try t.expectEqual(@as(usize, 0), b.allocs + b.copies + b.held);
+    try t.expectError(error.Qwen4MetalReadoutUnsupported, e.keepFeatureSet(&.{0}, true));
+    try t.expect(e.features and !e.tap_readout and e.tap_count == 1);
+}

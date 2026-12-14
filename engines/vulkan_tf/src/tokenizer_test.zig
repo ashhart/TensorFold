@@ -486,3 +486,7 @@ test "tokenizer.json malformed shapes refuse instead of panicking" {
         try std.testing.expectError(error.InvalidTokenizer, Tokenizer.load(a, dir));
     }
 }
+
+test {
+    _ = @import("tokenizer_gguf_test.zig");
+}

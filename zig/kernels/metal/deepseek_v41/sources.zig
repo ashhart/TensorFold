@@ -13,6 +13,8 @@ pub const fp8_tile = @embedFile("fp8_tile.metal");
 pub const csa2_attn = segs_h ++ @embedFile("csa2_attn.metal");
 /// DeepSeek V4.1 CSA2 attention with 1-SG sliding-window and 2-SG short-context decode specialisations.
 pub const csa2_attn_dec = csa2_attn ++ @embedFile("csa2_attn_dec.metal");
+/// DeepSeek V4.1 CSA2 sparse attention on pure Metal 3.2 simdgroup_matrix (M1-M5, single-pass and Split-K).
+pub const csa2_sgmm = segs_h ++ @embedFile("csa2_sgmm.metal");
 /// DeepSeek V4.1 DSpark bidirectional block attention sharing KV loads across block rows.
 pub const dspark_attn = @embedFile("dspark_attn.metal");
 /// DeepSeek V4.1's copy of Kimi's expert plan, chains and combine: the E8M0 scale over its full range.
@@ -36,6 +38,8 @@ pub const compress = segs_h ++ @embedFile("compress.metal");
 pub const mv = @embedFile("mv.metal");
 /// DeepSeek-V4.1 prompt matvecs on simdgroup MMA: bit-identical to mv.metal.
 pub const mv_mma = @embedFile("mv_mma.metal");
+/// DeepSeek-V4.1 vectorized multi-row router gate (4 warps/TG, ushort4 loads, zero TG mem, bf16 & f16 weights).
+pub const gate_fast = @embedFile("gate_fast.metal");
 /// DeepSeek-V4.1 candidate blocks: block maxima, the newest block pinned, an exact top-2048 as a byte mask.
 pub const cand = segs_h ++ @embedFile("cand.metal");
 /// DeepSeek V4.1's indexer scores: FP4 query and key dots in one stated order, causal and block masks.

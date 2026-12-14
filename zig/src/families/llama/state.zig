@@ -29,9 +29,14 @@ pub fn kvBytes(c: *const cfg.Config) usize {
     return c.kvWidth() * 2 * 2;
 }
 
-/// Bytes a stream of `capacity` positions holds in caches, its logits row included.
+/// Bytes a stream of `capacity` positions holds in caches (a layer's each pass), its logits row included.
 pub fn cacheBytes(c: *const cfg.Config, capacity: usize) usize {
-    return c.vocab * 2 + c.layers * slots(capacity) * kvBytes(c);
+    return c.vocab * 2 + c.slots() * slots(capacity) * kvBytes(c);
+}
+
+/// Rows a prompt chunk takes: decode windows when prompts run on the row kernels.
+pub fn promptRows(c: *const cfg.Config) usize {
+    return if (c.row_prompts) window_rows else prompt_rows;
 }
 
 pub const Cache = struct {
@@ -51,9 +56,9 @@ pub const Cache = struct {
     }
 
     pub fn init(device: mtl.Device, c: *const cfg.Config, capacity: usize) !Cache {
-        var out = Cache{ .kv = undefined, .logits = undefined, .layers = c.layers, .kv_width = c.kvWidth(), .capacity = capacity };
+        var out = Cache{ .kv = undefined, .logits = undefined, .layers = c.slots(), .kv_width = c.kvWidth(), .capacity = capacity };
         var kv: usize = 0;
-        for (0..c.layers) |i| {
+        for (0..c.slots()) |i| {
             out.layer_at[i] = kv;
             kv += slots(capacity) * kvBytes(c);
         }

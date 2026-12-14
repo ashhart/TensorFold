@@ -12,8 +12,9 @@ const max_timestamp_queries = owner_mod.Context.max_timestamp_queries;
 pub const Methods = struct {
     pub fn beginCommandBuffer(self: *Context) CommandBuffer {
         self.stats.command_buffers += 1;
+        if (self.uncertain_submission) self.waitIdle() catch return .{ .ctx = self, .handle = self.cmd_buffers[0], .failed = true };
         if (self.cmd_used >= max_cmd_buffers and self.waited_tick != self.tick) {
-            self.waitIdle() catch {};
+            self.waitIdle() catch return .{ .ctx = self, .handle = self.cmd_buffers[0], .failed = true };
         }
         var need_cmd_qreset = self.queries_need_cmd_reset;
         var reset_ok = true;
@@ -21,6 +22,7 @@ pub const Methods = struct {
             if (self.cmd_used > 0) {
                 reset_ok = self.dev.resetCommandPool(self.device, self.cmd_pool, 0) == vk.VK_SUCCESS;
             }
+            if (!reset_ok) return .{ .ctx = self, .handle = self.cmd_buffers[0], .failed = true };
             self.cmd_used = 0;
             self.constants_bump = 0;
             if (self.queries_dirty) {
@@ -73,10 +75,18 @@ pub const Methods = struct {
         self.constants_bump = 0;
     }
 
-    pub fn waitIdle(self: *Context) Error!void {
-        if (self.waited_tick == self.tick) return;
+    pub fn waitTick(self: *Context, target_tick: u64) Error!void {
+        if (self.uncertain_submission) {
+            const drained = self.dev.deviceWaitIdle(self.device);
+            if (drained == vk.VK_TIMEOUT) return error.GpuTimeout;
+            if (drained != vk.VK_SUCCESS) return error.SubmitFailed;
+            self.uncertain_submission = false;
+            self.waited_tick = self.tick;
+            @import("gpu_dma_lifetime.zig").collect(self);
+        }
+        if (self.waited_tick >= target_tick) return;
         const sems = [1]vk.VkSemaphore{self.timeline_sem};
-        const vals = [1]u64{self.tick};
+        const vals = [1]u64{target_tick};
         const wait_info = vk.VkSemaphoreWaitInfo{
             .semaphoreCount = 1,
             .pSemaphores = &sems,
@@ -85,7 +95,12 @@ pub const Methods = struct {
         const res = self.dev.waitSemaphores(self.device, &wait_info, 30_000_000_000);
         if (res == vk.VK_TIMEOUT) return error.GpuTimeout;
         if (res != vk.VK_SUCCESS) return error.SubmitFailed;
-        self.waited_tick = self.tick;
+        if (target_tick > self.waited_tick) self.waited_tick = target_tick;
+        @import("gpu_dma_lifetime.zig").collect(self);
+    }
+
+    pub fn waitIdle(self: *Context) Error!void {
+        return self.waitTick(self.tick);
     }
 
     pub fn recordTimestamp(self: *Context, cmd: vk.VkCommandBuffer, query_index: u32) void {

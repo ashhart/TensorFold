@@ -10,7 +10,7 @@ const Rows = experts.Rows;
 const Layer = experts.Layer;
 
 /// nvfp4_expert_waves<2, 2, 4> (SwiGLU gate-up), <1, 0, 4> (fp32 down), nvfp4_expert_half<2, 2, 4>: fns 4, 5, 6.
-pub const symbols = [3][:0]const u8{
+pub const symbols = [_][:0]const u8{
     "_ZN16tf_nvfp4_experts18nvfp4_expert_wavesILi2ELi2ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_Pvifi",
     "_ZN16tf_nvfp4_experts18nvfp4_expert_wavesILi1ELi0ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_Pvifi",
     "_ZN16tf_nvfp4_experts17nvfp4_expert_halfILi2ELi2ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_Pvifi",

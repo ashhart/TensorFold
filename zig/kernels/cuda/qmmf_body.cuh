@@ -6,9 +6,9 @@
     using T = Tile<MODE, BM, BN, WM, WN, STAGES>;
 #endif
 #ifdef TF_QMMF_STRIDED
-    static_assert(BN == 64 || BN == 32, "a block reads one 64-column tile of words and scales, or its half");
+    static_assert(BN == 64 || BN == 32 || (MODE == BF16 && BN == 16), "a block reads 64/32/16-col tiles");
 #else
-    static_assert(BN == 64 || BN == 32 || ((MODE == BF16 || MODE == FP4 || MODE == MXFP8) && BN == 128), "packed column tiles");
+    static_assert(BN == 64 || BN == 32 || ((MODE == BF16 || MODE == FP4 || MODE == MXFP8) && BN == 128) || (MODE == BF16 && BN == 16), "packed column tiles");
 #endif
     extern __shared__ __align__(128) unsigned char buf[];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
@@ -101,6 +101,10 @@
                 for (int c = tid; c < T::S / 16; c += T::THREADS)
                     cp16(ps + c * 16, bs + (static_cast<size_t>(n0 / 64) * KG + g) * (2 * T::S) + half * T::S + c * 16);
             }
+        } else if constexpr (BN == 16) {
+            const int quarter = (n0 % 64) / 16;
+            for (int c = tid; c < T::W / 16; c += T::THREADS)
+                cp16(pw + c * 16, w + (static_cast<size_t>(n0 / 64) * KG + g) * TILE_BYTES + quarter * (TILE_BYTES / 4) + c * 16);
         } else {
         for (int c = tid; c < T::W / 16; c += T::THREADS) {
             const int t = c / (TILE_BYTES / 16), off = c % (TILE_BYTES / 16);
@@ -110,8 +114,12 @@
             unsigned char* ps = pw + T::W;
             constexpr int SCALE_TILE = (MODE == FP4 || MODE == FP8G) ? 64 * 4 : 64 * 2;
             for (int c = tid; c < T::S / 16; c += T::THREADS) {
-                const int t = c / (SCALE_TILE / 16), off = c % (SCALE_TILE / 16);
-                cp16(ps + c * 16, bs + (static_cast<size_t>(n0 / 64 + t) * KG + g) * SCALE_TILE + off * 16);
+                if constexpr (MODE == FP4 && BN == 128)
+                    cp16(ps + c * 16, bs + tf_qmmf_wide_layout::offset(n0 / 64, KG, g, c, SCALE_TILE));
+                else {
+                    const int t = c / (SCALE_TILE / 16), off = c % (SCALE_TILE / 16);
+                    cp16(ps + c * 16, bs + (static_cast<size_t>(n0 / 64 + t) * KG + g) * SCALE_TILE + off * 16);
+                }
             }
         }
         }
@@ -196,7 +204,10 @@
             }
         }
 #pragma unroll
-#ifdef TF_QMMF_K32
+#if defined(TF_QMMF_REVERSE_K16)
+        for (int reverse = 0; reverse < GS / 16; ++reverse) {
+            const int kt = GS / 16 - 1 - reverse;
+#elif defined(TF_QMMF_K32)
         for (int kt = 0; kt < BK / 16; ++kt) {
 #else
         for (int kt = 0; kt < GS / 16; ++kt) {

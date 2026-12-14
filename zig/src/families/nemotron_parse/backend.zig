@@ -12,8 +12,9 @@ const engine = @import("engine.zig");
 const Compute = @import("compute.zig").Compute;
 const Tensor = hip.ops.Tensor;
 const prefill = @import("prefill.zig");
+const lane_facts = @import("lane_facts.zig");
 
-pub const max_window = 32;
+pub const max_window = lane_facts.max_window;
 pub const Lane = struct {
     state: decoder.State,
     prefix: hip.DeviceBuffer,
@@ -62,7 +63,7 @@ pub const Backend = struct {
     }
 
     pub fn facts(h: *const Backend) lanes.Model {
-        return .{ .exact_width = max_window, .mtp = h.drafts, .speculate = h.drafts, .speculate_early = false, .drafts = 1, .hidden_rows = true, .batch_rows = @intCast(h.e.streams * max_window), .max_streams = @intCast(h.e.streams), .draft_streams = h.drafts };
+        return lane_facts.factsFor(h.drafts, h.e.streams);
     }
 
     pub fn backend(h: *Backend) be.Backend {

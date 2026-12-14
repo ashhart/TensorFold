@@ -12,7 +12,7 @@ const model = @import("model.zig");
 pub const fabric = tp;
 
 /// What rank 0 asks of the other rank's model before it runs the same on its own (follower.zig replays them).
-pub const Op = enum(i64) { stop = 0, open = 1, close = 2, feed = 3, window = 4, rewind = 5, save = 6, restore = 7, drop = 8 };
+pub const Op = enum(i64) { stop = 0, open = 1, close = 2, feed = 3, window = 4, rewind = 5, save = 6, restore = 7, drop = 8, greedy = 9 };
 
 /// An op and its arguments: `id` a stream's (rank 0's lane), `sid` a kept state's.
 pub const Call = union(Op) {
@@ -25,6 +25,7 @@ pub const Call = union(Op) {
     save: struct { id: u64, at: u64, sid: u64 },
     restore: struct { id: u64, sid: u64 },
     drop: struct { sid: u64 },
+    greedy: Rows, // a verify window through each rank's half of the head (halves.feed)
 
     pub const Rows = struct { id: u64, ids: []const u32 };
 };
@@ -35,7 +36,7 @@ pub fn encode(gpa: std.mem.Allocator, c: Call, out: *std.ArrayList(i64)) !void {
     try out.append(gpa, @backingInt(@as(Op, c)));
     switch (c) {
         .stop => {},
-        .feed, .window => |r| {
+        .feed, .window, .greedy => |r| {
             try out.appendSlice(gpa, &.{ @intCast(r.id), @intCast(r.ids.len) });
             for (r.ids) |t| try out.append(gpa, t);
         },
@@ -51,7 +52,7 @@ pub fn decode(gpa: std.mem.Allocator, words: []const i64, ids: *std.ArrayList(u3
     const f = words[1..];
     switch (op) {
         .stop => return if (f.len == 0) .stop else error.BadPlan,
-        inline .feed, .window => |o| {
+        inline .feed, .window, .greedy => |o| {
             if (f.len < 2 or f.len != 2 + f[1]) return error.BadPlan;
             ids.clearRetainingCapacity();
             for (f[2..]) |x| try ids.append(gpa, std.math.cast(u32, x) orelse return error.BadPlan);
@@ -240,14 +241,17 @@ test "every call encodes to words that decode to it" {
     var ids: std.ArrayList(u32) = .empty;
     defer ids.deinit(gpa);
     const rows = [_]u32{ 201215, 0, 7 };
-    const calls = [_]Call{ .stop, .{ .open = .{ .id = 3, .cap = 4103 } }, .{ .close = .{ .id = 3 } }, .{ .feed = .{ .id = 4, .ids = &rows } }, .{ .window = .{ .id = 5, .ids = rows[0..1] } }, .{ .rewind = .{ .id = 4, .len = 99 } }, .{ .save = .{ .id = 4, .at = 1000, .sid = 2 } }, .{ .restore = .{ .id = 6, .sid = 2 } }, .{ .drop = .{ .sid = 2 } } };
+    const calls = [_]Call{ .stop, .{ .open = .{ .id = 3, .cap = 4103 } }, .{ .close = .{ .id = 3 } }, .{ .feed = .{ .id = 4, .ids = &rows } }, .{ .window = .{ .id = 5, .ids = rows[0..1] } }, .{ .rewind = .{ .id = 4, .len = 99 } }, .{ .save = .{ .id = 4, .at = 1000, .sid = 2 } }, .{ .restore = .{ .id = 6, .sid = 2 } }, .{ .drop = .{ .sid = 2 } }, .{ .greedy = .{ .id = 7, .ids = rows[1..] } } };
     for (calls) |c| {
         try encode(gpa, c, &words);
         const back = try decode(gpa, words.items, &ids);
         try std.testing.expectEqual(@as(Op, c), @as(Op, back));
         switch (c) {
-            .feed, .window => |r| {
-                const b = if (back == .feed) back.feed else back.window;
+            .feed, .window, .greedy => |r| {
+                const b = switch (back) {
+                    .feed, .window, .greedy => |x| x,
+                    else => unreachable,
+                };
                 try std.testing.expectEqual(r.id, b.id);
                 try std.testing.expectEqualSlices(u32, r.ids, b.ids);
             },
@@ -260,7 +264,7 @@ test "words no encode writes are refused" {
     const gpa = std.testing.allocator;
     var ids: std.ArrayList(u32) = .empty;
     defer ids.deinit(gpa);
-    const bad = [_][]const i64{ &.{}, &.{9}, &.{-1}, &.{ 0, 1 }, &.{ 1, 3 }, &.{ 3, 4, 2, 5 }, &.{ 3, 4, 1, 1 << 40 }, &.{ 8, 2, 2 } };
+    const bad = [_][]const i64{ &.{}, &.{9}, &.{10}, &.{-1}, &.{ 0, 1 }, &.{ 1, 3 }, &.{ 3, 4, 2, 5 }, &.{ 3, 4, 1, 1 << 40 }, &.{ 8, 2, 2 } };
     for (bad) |w| try std.testing.expectError(error.BadPlan, decode(gpa, w, &ids));
     std.testing.refAllDecls(@This());
 }

@@ -43,6 +43,24 @@ extern "C" __global__ void __launch_bounds__(256)
                                  po, pm, pl, rows, heads, w, scale, sparse, nullptr, 0, scales);
 }
 
+// E4M3 variants on KV pages: stream table `pt`, pages `pstep` bytes apart (codes and scales in each).
+extern "C" __global__ void __launch_bounds__(256)
+    tf_glm_chunks_16_fp8_paged(const __nv_bfloat16* qa, const unsigned char* lc, const float* scales, const int* pos,
+                               const int* tok, const int* cnt, float* po, float* pm, float* pl, int64_t rows,
+                               int64_t heads, int64_t w, float scale, int sparse, const int* pt, int64_t pstep) {
+  glm_pdl::enter();
+  glm_attn::chunks_wide<16, true, 0, false, true>(qa, reinterpret_cast<const __nv_bfloat16*>(lc), pos, tok, cnt,
+                                                  po, pm, pl, rows, heads, w, scale, sparse, pt, pstep, scales);
+}
+extern "C" __global__ void __launch_bounds__(256)
+    tf_glm_chunks_32_fp8_paged(const __nv_bfloat16* qa, const unsigned char* lc, const float* scales, const int* pos,
+                               const int* tok, const int* cnt, float* po, float* pm, float* pl, int64_t rows,
+                               int64_t heads, int64_t w, float scale, int sparse, const int* pt, int64_t pstep) {
+  glm_pdl::enter();
+  glm_attn::chunks_wide<32, true, 0, false, true>(qa, reinterpret_cast<const __nv_bfloat16*>(lc), pos, tok, cnt,
+                                                  po, pm, pl, rows, heads, w, scale, sparse, pt, pstep, scales);
+}
+
 // latent._merge, block (row, head), 128 threads: chunks merged in order, o / l by div.full; skips sparse count-0 rows.
 extern "C" __global__ void __launch_bounds__(128)
     tf_glm_merge(const float* po, const float* pm, const float* pl, __nv_bfloat16* out, const int* cnt, int64_t rows,
@@ -73,11 +91,10 @@ extern "C" __global__ void __launch_bounds__(128)
 }
 
 // sparse._scores, a block (row, L pool blocks), 4 warps: sum_h w relu(dots scale); pools of `pool`, roped below `rope`.
-extern "C" __global__ void __launch_bounds__(128)
-    tf_glm_scores(const __nv_bfloat16* qi, const __nv_bfloat16* wts, int64_t w_stride, const __nv_bfloat16* pk,
+template <bool keep_nan>
+__device__ __forceinline__ void tf_glm_scores_body(const __nv_bfloat16* qi, const __nv_bfloat16* wts, int64_t w_stride, const __nv_bfloat16* pk,
                   float* out, const int* pos, int64_t np, int64_t nb, float scale, float wscale, int64_t heads,
                   int loop, const int* pt, int64_t ps, int pool, int rope, const float* inv) {
-  glm_pdl::enter();
   constexpr int D = 128, HP = 32, BP = 64;
   __shared__ __align__(16) __nv_bfloat16 sm[4 * 2 * 16 * D];  // q's 32 rows, then each warp's two 16-pool buffers
   auto at = [](int row, int u) { return row * D + ((u ^ (row & 7)) << 3); };
@@ -145,10 +162,12 @@ extern "C" __global__ void __launch_bounds__(128)
     __syncwarp();
     for (int nt = 0; nt < 2; ++nt)
       for (int e = 0; e < 2; ++e) {
-        const float v0 = fmaxf(__fmul_rn(acc[0][nt][e], scale), 0.0f),
-                    v1 = fmaxf(__fmul_rn(acc[0][nt][e + 2], scale), 0.0f);
-        const float v2 = fmaxf(__fmul_rn(acc[1][nt][e], scale), 0.0f),
-                    v3 = fmaxf(__fmul_rn(acc[1][nt][e + 2], scale), 0.0f);
+        float v0 = __fmul_rn(acc[0][nt][e], scale), v1 = __fmul_rn(acc[0][nt][e + 2], scale);
+        float v2 = __fmul_rn(acc[1][nt][e], scale), v3 = __fmul_rn(acc[1][nt][e + 2], scale);
+        v0 = (keep_nan && isnan(v0)) ? v0 : fmaxf(v0, 0.0f);
+        v1 = (keep_nan && isnan(v1)) ? v1 : fmaxf(v1, 0.0f);
+        v2 = (keep_nan && isnan(v2)) ? v2 : fmaxf(v2, 0.0f);
+        v3 = (keep_nan && isnan(v3)) ? v3 : fmaxf(v3, 0.0f);
         float s = glm_triton::fmul(wv[1], v1);
         s = __fmaf_rn(wv[0], v0, s);
         s = __fmaf_rn(wv[2], v2, s);
@@ -158,4 +177,20 @@ extern "C" __global__ void __launch_bounds__(128)
         if (g == 0 && p < np) out[r * np + p] = p < npool ? s : -INFINITY;
       }
   }
+}
+
+extern "C" __global__ void __launch_bounds__(128)
+    tf_glm_scores(const __nv_bfloat16* qi, const __nv_bfloat16* wts, int64_t w_stride, const __nv_bfloat16* pk,
+                  float* out, const int* pos, int64_t np, int64_t nb, float scale, float wscale, int64_t heads,
+                  int loop, const int* pt, int64_t ps, int pool, int rope, const float* inv) {
+  glm_pdl::enter();
+  tf_glm_scores_body<false>(qi, wts, w_stride, pk, out, pos, np, nb, scale, wscale, heads, loop, pt, ps, pool, rope, inv);
+}
+
+extern "C" __global__ void __launch_bounds__(128)
+    tf_glm_scores_nan(const __nv_bfloat16* qi, const __nv_bfloat16* wts, int64_t w_stride, const __nv_bfloat16* pk,
+                  float* out, const int* pos, int64_t np, int64_t nb, float scale, float wscale, int64_t heads,
+                  int loop, const int* pt, int64_t ps, int pool, int rope, const float* inv) {
+  glm_pdl::enter();
+  tf_glm_scores_body<true>(qi, wts, w_stride, pk, out, pos, np, nb, scale, wscale, heads, loop, pt, ps, pool, rope, inv);
 }

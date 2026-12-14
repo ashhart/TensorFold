@@ -1,5 +1,10 @@
 const std = @import("std");
 test {
+    _ = @import("stage_range.zig");
+    _ = @import("stage_wire.zig");
+    _ = @import("front_rpc.zig");
+    _ = @import("front_sync.zig");
+    _ = @import("front_serve.zig");
     _ = @import("layer_hash_test.zig");
     _ = @import("staging_owner_test.zig");
     _ = @import("cuda_model.zig");
@@ -64,4 +69,19 @@ test "slide admission: DeepSeek refuses before assets or checkpoint access" {
 test {
     _ = @import("env_startup_test.zig");
     _ = @import("carveout_kv_test.zig");
+}
+
+test "EXL3 stage: CUDA stage APIs reject a wrong role before device work" {
+    const Model = @import("cuda_model.zig").Model;
+    const Forward = @import("forward.zig").Forward;
+    try std.testing.expectError(error.UnsupportedCudaStage, Model.open(std.testing.allocator, std.testing.io, "unused", "unused", .{ .stage_rank = .spark_a }));
+    try std.testing.expectError(error.UnsupportedCudaStage, Model.open(std.testing.allocator, std.testing.io, "unused", "unused", .{ .front_stage = true, .drafts = true }));
+    var f: Forward = undefined;
+    f.stage_rank = null;
+    f.front_stage = false;
+    try std.testing.expectError(error.WrongModelRange, f.windowStage(&.{}, .{ .residual_out = &.{}, .premix_out = &.{} }));
+    try std.testing.expectError(error.WrongModelRange, f.windowFront(&.{}, .{ .residual = &.{}, .premix = &.{} }));
+    try std.testing.expectError(error.WrongModelRange, f.stageCache(&.{}, &.{}));
+    try std.testing.expectError(error.WrongModelRange, f.frontCache(0, &.{}, &.{}));
+    try std.testing.expectError(error.WrongModelRange, f.frontReplayOutput(1, .{ .residual = &.{}, .premix = &.{} }));
 }

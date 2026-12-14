@@ -381,8 +381,8 @@ pub const Draft = struct {
         return d.candidates(rows);
     }
 
-    pub fn select(d: *Draft, ctx: *Ctx, pending: u32, rows: usize) void {
-        tree.chain(d.candidates(rows), pending, ctx.held[0..rows]);
+    pub fn select(d: *Draft, ctx: *Ctx, pending: u32, rows: usize) !void {
+        try tree.chain(d.candidates(rows), pending, ctx.held[0..rows]);
     }
 
     pub fn selectLanes(d: *Draft, ctx: *Ctx, pending: u32, rows: usize, shape: *const lanes.shape.Shape) !void {
@@ -433,6 +433,8 @@ pub const Draft = struct {
     }
 
     fn absorbFn(p: *anyopaque, items: []const dr.Absorb) anyerror!void {
+        const attribution = if (comptime @import("profile").round_attribution.enabled) @import("cuda").round_attribution.scope(.proposal) else {};
+        defer if (comptime @import("profile").round_attribution.enabled) attribution.end();
         const d = cast(p);
         const t0 = std.Io.Clock.awake.now(d.io);
         defer timing("absorb", d.io, t0);
@@ -440,6 +442,8 @@ pub const Draft = struct {
     }
 
     fn holdFn(p: *anyopaque, items: []const dr.Hold) anyerror!void {
+        const attribution = if (comptime @import("profile").round_attribution.enabled) @import("cuda").round_attribution.scope(.proposal_hold) else {};
+        defer if (comptime @import("profile").round_attribution.enabled) attribution.end();
         const d = cast(p);
         const t0 = std.Io.Clock.awake.now(d.io);
         defer timing("hold", d.io, t0);
@@ -505,7 +509,7 @@ pub const Draft = struct {
 pub const copy_match_beside_dspine = support.copy_match_beside_dspine;
 pub const copyMatch = support.copyMatch;
 pub const factsCopyMatch = support.factsCopyMatch;
-pub const timing = support.timing;
+pub const timing = @import("cuda_round_timing.zig").timing;
 
 test {
     _ = weights;

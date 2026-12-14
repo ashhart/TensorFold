@@ -29,7 +29,7 @@ const Model = struct {
         m.words = s.words;
         m.restored = s.kept.at;
         const o: *glm.share.Owner = @ptrCast(@alignCast(owner orelse return error.NoGlmOwner));
-        o.pending = &s.kept;
+        o.pending = s.kept;
     }
     fn drop(m: *Model, saved: *anyopaque) void {
         a.destroy(@as(*Snap, @ptrCast(@alignCast(saved))));
@@ -83,6 +83,7 @@ const Cache = struct {
         try c.leases[0].ids.appendSlice(a, &c.ids);
         errdefer c.leases[0].ids.deinit(a);
         c.e.gpa = a;
+        c.e.share_pages = false;
         c.e.pages = &c.pages;
         c.e.group = null;
         c.e.settings = .{};
@@ -142,6 +143,7 @@ test "GLM image cache: the actual lane opening enables a content-keyed image loo
     defer s.deinit(a);
     var e: glm.engine.Engine = undefined;
     e.gpa = a;
+    e.share_pages = false;
     e.capacity = N + 256;
     e.pages = &c.pages;
     var link: glm.follow.Link = undefined;
@@ -196,21 +198,21 @@ test "GLM image cache: A B A and a changed grid resume only matching content and
     try t.expectEqual([2]u64{ 23, 29 }, c.model.words);
     try t.expectEqual(@as(u32, 2048), try c.begin(&sg));
     sa.key = &.{};
-    try t.expect(!glm.share.cacheable(&sa));
+    try t.expect(!core.kv_prompts.cacheable(&sa));
     try t.expectError(error.ImageCacheKeyRequired, c.begin(&sa));
     sa.key = ka[0..10];
-    try t.expect(!glm.share.cacheable(&sa));
+    try t.expect(!core.kv_prompts.cacheable(&sa));
     sa.key = &ka;
     sa.prompt_logprobs = 0;
-    try t.expect(!glm.share.cacheable(&sa));
+    try t.expect(!core.kv_prompts.cacheable(&sa));
     sa.prompt_logprobs = null;
     sa.untaught = true;
-    try t.expect(!glm.share.cacheable(&sa));
+    try t.expect(!core.kv_prompts.cacheable(&sa));
     sa.untaught = false;
     sa.images = &.{};
     sa.key = &.{};
-    try t.expectEqualSlices(u32, &ids, glm.share.cacheKey(&sa).?);
-    try t.expect(glm.share.cacheable(&sa));
+    try t.expectEqualSlices(u32, &ids, core.kv_prompts.cacheKey(&sa).?);
+    try t.expect(core.kv_prompts.cacheable(&sa));
 }
 
 const Device = struct {
@@ -451,6 +453,7 @@ fn checkInterruptedPrefix(planned: []const u32) !void {
     c.e.m.glue.put_words = .{ .d = &d, .handle = null };
     c.e.heat_gate.bands = null;
     c.e.prompt_profs = @splat(null);
+    c.e.prefill_trace = null;
     c.e.profiling_prompt = null;
     c.e.prompt_logprobs = null;
     c.e.drafter = null;

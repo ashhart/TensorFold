@@ -31,6 +31,9 @@ pub const Path = struct {
 };
 
 pub const Policy = struct {
+    /// Device KV on pages of one shared pool (HIP virtual memory): `auto` when the asked streams' windows do not fit.
+    pub const KvPages = enum { auto, on, off };
+
     matrix: Choice = .auto,
     attention: Attention = .auto,
     kernels: Pick = .auto,
@@ -44,6 +47,8 @@ pub const Policy = struct {
     fill_rows: u32 = 512,
     /// gfx12's matrix prompt tiles (TF_HIP_GFX12_WMMA=1): faster, but they change a prompt's bytes, so off by default.
     gfx12_wmma: bool = false,
+    /// Flash Next BF16 WMMA indexer scores (TF_HIP_IDX_WMMA=1): faster on gfx11/gfx12, not exact, off by default.
+    idx_wmma: bool = false,
     /// Set from the serve flags, not keys: rank 0's travel to the other ranks.
     mtp: Mtp = .{},
     /// Snapshots the radix prompt cache keeps (`--checkpoint-slots`).
@@ -52,6 +57,8 @@ pub const Policy = struct {
     graph_fail: i32 = -1,
     /// The RCCL library to load first. Local to a rank.
     rccl_lib: Path = .{},
+    /// KV ranges backed by a shared page pool as streams grow (`auto`: when flat KV admits too few). Local.
+    kv_pages: KvPages = .auto,
 
     pub const Error = error{ UnknownKey, BadValue, StepNotAligned };
 
@@ -82,7 +89,7 @@ pub const Policy = struct {
             .on => .on,
             .off => .off,
         };
-        return .{ .fuse = p.fused(), .wide = p.wideAttention(), .products = .{ .matrix = matrix, .stream = p.streamOn(), .gemm = p.gemmOn(), .gfx12 = p.gfx12_wmma } };
+        return .{ .fuse = p.fused(), .wide = p.wideAttention(), .idx_wmma = p.idx_wmma, .products = .{ .matrix = matrix, .stream = p.streamOn(), .gemm = p.gemmOn(), .gfx12 = p.gfx12_wmma } };
     }
 
     /// Whether the 64-row prefill attention tile is on.
@@ -121,7 +128,11 @@ pub const Policy = struct {
             p.fill_rows = std.fmt.parseInt(u32, value, 10) catch return error.BadValue;
         } else if (eql(u8, key, "graph_fail")) {
             p.graph_fail = std.fmt.parseInt(i32, value, 10) catch return error.BadValue;
-        } else if (eql(u8, key, "rccl_lib")) try p.rccl_lib.set(value) else return error.UnknownKey;
+        } else if (eql(u8, key, "rccl_lib")) {
+            try p.rccl_lib.set(value);
+        } else if (eql(u8, key, "kv_pages")) {
+            p.kv_pages = try parseEnum(KvPages, value);
+        } else return error.UnknownKey;
     }
 
     fn parseEnum(comptime E: type, value: []const u8) Error!E {
@@ -135,6 +146,8 @@ pub const Policy = struct {
         if (p.gemm != .auto) try w.print(",gemm={t}", .{p.gemm});
         if (p.fuse != .auto) try w.print(",fuse={t}", .{p.fuse});
         if (p.gfx12_wmma) try w.writeAll(",gfx12_wmma=1");
+        if (p.idx_wmma) try w.writeAll(",idx_wmma=1");
+        if (p.kv_pages != .auto) try w.print(",kv_pages={t}", .{p.kv_pages});
         if (p.graph_fail >= 0) try w.print(",graph_fail={d}", .{p.graph_fail});
         if (p.rccl_lib.slice()) |path| try w.print(",rccl_lib={s}", .{path});
         try w.print("; mtp drafts {d} under {d}, {d} snapshots", .{ p.mtp.drafts, p.mtp.confidence, p.slots });
@@ -146,8 +159,9 @@ pub const Policy = struct {
     pub fn words(p: Policy) [word_count]u32 {
         const conf: u64 = @bitCast(p.mtp.confidence);
         const pack = [_]u32{
-            @backingInt(p.matrix), @backingInt(p.attention), @backingInt(p.kernels), @backingInt(p.graphs),
-            @backingInt(p.stream), @backingInt(p.gemm),      @backingInt(p.fuse),    @intFromBool(p.gfx12_wmma),
+            @backingInt(p.matrix),    @backingInt(p.attention), @backingInt(p.kernels), @backingInt(p.graphs),
+            @backingInt(p.stream),    @backingInt(p.gemm),      @backingInt(p.fuse),    @intFromBool(p.gfx12_wmma),
+            @intFromBool(p.idx_wmma),
         };
         var nibbles: [2]u32 = .{ 0, 0 };
         for (pack, 0..) |v, i| nibbles[i / 8] |= v << @intCast(4 * (i % 8));
@@ -157,7 +171,7 @@ pub const Policy = struct {
     /// `local` with every field rank 0 sent; a rank keeps its own graph fault and library path.
     pub fn fromWords(w: [word_count]u32, local: Policy) Policy {
         var p = local;
-        var vals: [8]u32 = undefined;
+        var vals: [9]u32 = undefined;
         for (&vals, 0..) |*v, i| v.* = (w[i / 8] >> @intCast(4 * (i % 8))) & 0xf;
         p.matrix = @fromBackingInt(@intCast(vals[0]));
         p.attention = @fromBackingInt(@intCast(vals[1]));
@@ -167,6 +181,7 @@ pub const Policy = struct {
         p.gemm = @fromBackingInt(@intCast(vals[5]));
         p.fuse = @fromBackingInt(@intCast(vals[6]));
         p.gfx12_wmma = vals[7] != 0;
+        p.idx_wmma = vals[8] != 0;
         p.mtp = .{ .drafts = @truncate(w[1] >> 24), .confidence = @bitCast(@as(u64, w[3]) | @as(u64, w[4]) << 32) };
         p.prefill_step = w[2];
         p.slots = w[5];
@@ -174,7 +189,7 @@ pub const Policy = struct {
         return p;
     }
 
-    /// Where TF_POLICY and TF_HIP_GFX12_WMMA are read from, once, at resolution.
+    /// Where TF_POLICY, TF_HIP_GFX12_WMMA, and TF_HIP_IDX_WMMA are read from, once, at resolution.
     pub const Env = struct {
         /// Read the process's variables after `vars`.
         process: bool = false,
@@ -222,6 +237,10 @@ pub const Policy = struct {
             notes.add("TF_HIP_GFX12_WMMA={s}; ", .{text});
             p.gfx12_wmma = if (std.mem.eql(u8, text, "1")) true else if (std.mem.eql(u8, text, "0")) false else return error.BadValue;
         };
+        if (env.get("TF_HIP_IDX_WMMA")) |text| if (text.len != 0) {
+            notes.add("TF_HIP_IDX_WMMA={s}; ", .{text});
+            p.idx_wmma = if (std.mem.eql(u8, text, "1")) true else if (std.mem.eql(u8, text, "0")) false else return error.BadValue;
+        };
         return p;
     }
 };
@@ -261,7 +280,7 @@ test "the RDNA 3.5 iGPUs default to larger prompt chunks and every flag still ov
 }
 
 test "a policy survives its words" {
-    var p: Policy = .{ .mtp = .{ .drafts = 2, .confidence = 0.25 }, .slots = 4, .graph_fail = 1, .gfx12_wmma = true };
+    var p: Policy = .{ .mtp = .{ .drafts = 2, .confidence = 0.25 }, .slots = 4, .graph_fail = 1, .gfx12_wmma = true, .idx_wmma = true };
     try p.apply("matrix=on,attention=f32,graphs=off,fuse=reference,fill_rows=128");
     const back = Policy.fromWords(p.words(), .{ .graph_fail = 1 });
     try std.testing.expectEqualDeep(p, back);
@@ -298,4 +317,28 @@ test "TF_HIP_GFX12_WMMA turns gfx12's matrix prompt tiles on, only as 1, and the
     try std.testing.expect(on.gfx12_wmma and on.choices().products.gfx12);
     try std.testing.expect(!(Policy{}).choices().products.gfx12);
     try std.testing.expectError(error.BadValue, Policy.resolve("", .{ .vars = &.{.{ "TF_HIP_GFX12_WMMA", "on" }} }, &notes));
+}
+
+test "TF_HIP_IDX_WMMA turns Flash Next BF16 WMMA indexer scores on, only as 1, and they stay off by default" {
+    var notes: Policy.Notes = .{};
+    try std.testing.expect(!(try Policy.resolve("", .none, &notes)).idx_wmma);
+    try std.testing.expect(!(try Policy.resolve("", .{ .vars = &.{.{ "TF_HIP_IDX_WMMA", "" }} }, &notes)).idx_wmma);
+    try std.testing.expect(!(try Policy.resolve("", .{ .vars = &.{.{ "TF_HIP_IDX_WMMA", "0" }} }, &notes)).idx_wmma);
+    const on = try Policy.resolve("", .{ .vars = &.{.{ "TF_HIP_IDX_WMMA", "1" }} }, &notes);
+    try std.testing.expect(on.idx_wmma and on.choices().idx_wmma);
+    try std.testing.expect(!(Policy{}).choices().idx_wmma);
+    try std.testing.expectError(error.BadValue, Policy.resolve("", .{ .vars = &.{.{ "TF_HIP_IDX_WMMA", "on" }} }, &notes));
+}
+
+test "kv_pages parses auto, on and off and formats non-default choices" {
+    var p: Policy = .{};
+    try std.testing.expectEqual(Policy.KvPages.auto, p.kv_pages);
+    try p.apply("kv_pages=on");
+    try std.testing.expectEqual(Policy.KvPages.on, p.kv_pages);
+    var buf: [256]u8 = undefined;
+    const text = try std.fmt.bufPrint(&buf, "{f}", .{p});
+    try std.testing.expect(std.mem.indexOf(u8, text, ",kv_pages=on") != null);
+    try p.apply("kv_pages=off");
+    try std.testing.expectEqual(Policy.KvPages.off, p.kv_pages);
+    try std.testing.expectError(error.BadValue, p.apply("kv_pages=maybe"));
 }

@@ -15,6 +15,10 @@ const P = struct {
     pub fn draftKernelBytes() usize {
         return F.metal_dflash2_kernels.device_bytes;
     }
+    pub fn draftExtraBytes(p: *const Self, vocab: usize, hidden: usize) usize {
+        if (!p.storage.queue.isMetal4()) return 0;
+        return F.metal_dflash2_nax.headBudgetBytes(vocab, hidden, p.storage.device.tensorUnits());
+    }
     pub fn draftKernels(p: *Self, a: std.mem.Allocator) !*DraftKernels {
         return DraftKernels.load(a, &p.storage);
     }
@@ -56,9 +60,12 @@ const P = struct {
     }
     const Loader = struct {
         pub fn load(_: @This(), a: std.mem.Allocator, b: *B, c: *const F.Config, problem: *F.Problem) !G {
+            const want_q8 = try @import("sys").environment.read(bool, "TF_QWEN4_Q8_BACKBONE", false);
             var g = try G.load(a, b, c, problem, .hf);
             if (profileEvery()) |every| g.profile = .{ .every = every };
             g.ple_readahead = pleReadahead();
+            if (want_q8) g.enableQ8(a);
+            if (try @import("sys").environment.read(?u32, "TF_QWEN4_METAL_PROJECTION", null) != null) g.projection_body = .scalar;
             return g;
         }
     };
@@ -77,8 +84,12 @@ const P = struct {
     pub fn healthy(_: *const Self) bool {
         return true;
     }
+    pub fn isMetal4(p: *const Self) bool {
+        return p.storage.queue.isMetal4();
+    }
     pub fn close(p: *Self) !void {
         try p.commands.deinit();
+        p.storage.deinit();
         p.storage.queue.deinit();
         p.storage.device.deinit();
         const a = p.a;

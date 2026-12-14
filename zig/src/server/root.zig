@@ -52,6 +52,9 @@ test {
     _ = @import("responses_count_test.zig");
     _ = @import("admission_cli.zig");
     _ = @import("connection_cli.zig");
+    _ = @import("vision_limits_cli.zig");
+    _ = @import("images_limits_test.zig");
+    _ = @import("images_limits_routes_test.zig");
     _ = @import("request_admission_test.zig");
     _ = @import("request_admission_http_test.zig");
     _ = @import("vision_markers_test.zig");
@@ -115,6 +118,7 @@ test {
     _ = @import("structural_tag.zig");
     _ = @import("cache_salt.zig");
     _ = @import("cache_salt_test.zig");
+    _ = @import("share_served_test.zig");
     _ = @import("pyrepr.zig");
     _ = @import("metrics.zig");
     _ = @import("load_metrics.zig");
@@ -164,6 +168,7 @@ test {
     if (comptime @import("builtin").os.tag != .windows) _ = @import("images_progress_test.zig"); // the same
     if (comptime @import("builtin").os.tag != .windows) _ = @import("images_sequence_progress_test.zig"); // the same
     _ = @import("drama_cfg.zig");
+    _ = @import("hc_cascade_cli.zig");
     if (comptime @import("builtin").os.tag != .windows) _ = @import("speech_cfg_test.zig");
     if (comptime @import("builtin").os.tag != .windows) _ = @import("speech_stream_test.zig"); // over a Unix socket pair
     if (comptime @import("builtin").os.tag != .windows) _ = @import("speech_tempo_http_test.zig");
@@ -202,6 +207,7 @@ test {
     _ = @import("pdf_measure_test.zig");
     _ = @import("jpeg_out.zig");
     _ = @import("images.zig");
+    _ = @import("image_cache.zig");
     _ = @import("audio.zig");
     _ = @import("images_video_marker_test.zig");
     _ = @import("handoff_param.zig");
@@ -454,6 +460,7 @@ test {
 test {
     _ = @import("request_starts_turns_test.zig");
     _ = @import("prompt_memo_test.zig");
+    _ = @import("glm_warm_cuts_test.zig");
     _ = @import("thinking_request_test.zig");
     _ = @import("multipart_test.zig");
     _ = @import("query_test.zig");
@@ -515,4 +522,5 @@ test {
 test {
     _ = @import("responses_strict_compat_test.zig");
     _ = @import("responses_strict_test.zig");
+    _ = @import("clamp_max_tokens_test.zig");
 }

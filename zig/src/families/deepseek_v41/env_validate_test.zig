@@ -47,10 +47,10 @@ fn check(name: []const u8, raw: []const u8, valid: bool) !void {
 test "DeepSeek strict env: the shared table holds every runtime setting in its family scope" {
     var counts: [4]usize = @splat(0);
     for (e.rules) |r| if (r.scope == .dsv41) {
-        try t.expect(std.mem.startsWith(u8, r.name, "TF_DSV41_") or std.mem.eql(u8, r.name, "TF_EXPERIMENTAL") or std.mem.eql(u8, r.name, "TF_TP_KERNEL_IMAGE"));
+        try t.expect(std.mem.startsWith(u8, r.name, "TF_DSV41_") or std.mem.eql(u8, r.name, "TF_EXPERIMENTAL") or std.mem.eql(u8, r.name, "TF_TP_KERNEL_IMAGE") or std.mem.eql(u8, r.name, "TF_SESSIONS_DISK_URING"));
         counts[@backingInt(group(r))] += 1;
     };
-    try t.expectEqual([4]usize{ 85, 50, 33, 50 }, counts);
+    try t.expectEqual([4]usize{ 95, 51, 34, 51 }, counts);
     try t.expectEqual(e.Kind.path, e.rule("TF_DSV41_LAYER_HASH").kind);
 }
 
@@ -107,7 +107,7 @@ test "DeepSeek strict env: every switch refuses garbage and keeps 0, 1 and its e
 }
 
 test "DeepSeek strict env: the word forms belong to exactly the switches that read words on main" {
-    const words = [_][]const u8{ "MHC_DEFER", "COEF_LATE", "LOOKUP", "LOOKUP_PLAN", "CODE_ACCEPT", "DRAFT_SKIP", "SAMPLED_CAL", "HYBRID_SPARK", "C1_CONCAVE_COPY", "COPY_LOGISTIC", "HYBRID_CONTAINS", "SPEC_DRAFT", "SPEC_NUCLEUS" };
+    const words = [_][]const u8{ "MHC_DEFER", "COEF_LATE", "LOOKUP", "LOOKUP_PLAN", "CODE_ACCEPT", "DRAFT_SKIP", "SAMPLED_CAL", "HYBRID_SPARK", "C1_CONCAVE_COPY", "COPY_LOGISTIC", "HYBRID_CONTAINS", "SPEC_DRAFT", "SPEC_NUCLEUS", "DRAFT_TEMP_ADAPT" };
     var toggles: usize = 0;
     for (e.rules) |r| if (r.scope == .dsv41 and r.kind == .toggle) {
         toggles += 1;
@@ -141,6 +141,15 @@ test "DeepSeek strict env: every numeric refusal is named, not defaulted or clam
     try check("TF_DSV41_GRAPH_FLOOR_GIB", "3.25", true);
     try check("TF_DSV41_PREFILL_SHARE", "1.1", false);
     try check("TF_DSV41_EXPERT_TOPP", "-0.5", true);
+    try check("TF_DSV41_DRAFT_TEMP_SCALE", "0", true);
+    try check("TF_DSV41_DRAFT_TEMP_SCALE", "0.7", true);
+    try check("TF_DSV41_DRAFT_TEMP_SCALE", "-0.1", false);
+    try check("TF_DSV41_DRAFT_TEMP_ADAPT", "1", true);
+    try check("TF_DSV41_DRAFT_TEMP_ADAPT", "0", true);
+    try check("TF_DSV41_DRAFT_TEMP_ADAPT", "2", false);
+    try check("TF_DSV41_FORESPARK", "1", true);
+    try check("TF_DSV41_FORESPARK", "0", true);
+    try check("TF_DSV41_FORESPARK", "2", false);
 }
 
 test "DeepSeek strict env: layer ranges, row buckets and image modes refuse ignored tails" {
@@ -207,6 +216,11 @@ test "DeepSeek strict env: exact-empty readers reject nonempty whitespace but re
         try check(name, "", true);
         for ([_][]const u8{ " ", "\t", " \t\r\n" }) |raw| try check(name, raw, false);
     }
+}
+
+test "DeepSeek strict env: ForeSpark refuses blanks, word aliases and padding by name" {
+    for ([_][]const u8{ "", " ", "\t", "\r", "\n", " \t\r\n", "on", "off", "true", "false", "YES", "no", "2", "-1", "00", "maybe", " 0 ", "1\n" }) |raw|
+        try check("TF_DSV41_FORESPARK", raw, false);
 }
 
 test "DeepSeek strict env: opening an Engram directory rejects a present blank cache count only" {

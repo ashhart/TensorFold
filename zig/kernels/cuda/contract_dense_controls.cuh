@@ -51,6 +51,13 @@ extern "C" __global__ void __launch_bounds__(64) tf_ctl_dots_qkv_rope(const floa
     tf_dots::qkv_rope<false>(ACC, BIAS, INV, POS, Q, KV, H, HK);
 }
 
+// Biasless rotary with the planted single rounding after adding the two products.
+extern "C" __global__ void __launch_bounds__(64)
+    tf_ctl_dense_qkv_rope_128(const float* __restrict__ ACC, const float* __restrict__ INV, const int* __restrict__ POS,
+                             __nv_bfloat16* __restrict__ Q, __nv_bfloat16* __restrict__ KV, int H, int HK) {
+    tf_dots::qkv_rope<false, false>(ACC, nullptr, INV, POS, Q, KV, H, HK);
+}
+
 // dots.mocr's vision rotary with cos and sin rounded to bf16 first (the text rotary's points, not HF's fp32 freqs).
 #include "dots_vision.cuh"
 extern "C" __global__ void __launch_bounds__(64)

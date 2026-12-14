@@ -16,6 +16,7 @@ pub fn environment(a: Allocator, args: cli.Args) !?[]const u8 {
     var flags: settings.Flags = .{ .slide = args.slide, .device = args.device, .segments = args.segments, .hooks = @import("build_options").slide_test_hooks, .parallel_named = args.parallel_named, .model_switch = args.switching() };
     for (native.backends) |backend| {
         if (std.mem.eql(u8, backend, "cuda")) flags.cuda = true;
+        if (std.mem.eql(u8, backend, "hip")) flags.hip = true;
         if (std.mem.eql(u8, backend, "metal")) flags.metal = true;
         if (std.mem.eql(u8, backend, "xpu")) flags.xpu = true;
         if (std.mem.eql(u8, backend, "cpu")) flags.cpu = true;

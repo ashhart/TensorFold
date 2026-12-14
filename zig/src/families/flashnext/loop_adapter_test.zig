@@ -472,3 +472,80 @@ test "LoopCD-Hidden on the CPU: the published formula, ratio kept, RMS matched, 
 test {
     _ = @import("loop_adapter_diagnostics_test.zig");
 }
+
+/// Flash Next's pre-sharing builder at 672fbde791. Keep the three separate traversal segments as a reference.
+fn legacyOrder(c: la.Config, size: usize, passes: usize, out: []la.Step) []const la.Step {
+    var i: usize = 0;
+    for (0..if (passes == 1) size else c.core_end) |l| {
+        out[i] = .{ .layer = @intCast(l), .save_anchor = passes > 1 and l == c.core_start };
+        i += 1;
+    }
+    if (passes == 1) return out[0..i];
+    for (1..passes) |pass| for (c.core_start..c.core_end) |l| {
+        const first = l == c.core_start;
+        out[i] = .{
+            .layer = @intCast(l),
+            .pass = @intCast(pass),
+            .core_step = @intCast(l - c.core_start),
+            .save_mprev = first,
+            .entry = first,
+            .mixer = true,
+            .save_m0 = pass == 1 and first and c.cdOn(passes) and c.cd_ref_first,
+        };
+        i += 1;
+    };
+    for (c.core_end..size) |l| {
+        out[i] = .{ .layer = @intCast(l), .loop_cd = l == c.core_end and c.cdOn(passes) };
+        i += 1;
+    }
+    return out[0..i];
+}
+
+fn firstMismatch(wanted: []const la.Step, actual: []const la.Step) ?usize {
+    for (wanted, actual, 0..) |w, a, i| if (!std.meta.eql(w, a)) return i;
+    return null;
+}
+
+test "Looped Flash Next: legacy visits, extra state slots and sidecar modes through T=8" {
+    const g: la.Geometry = .{};
+    var ref_order: [384]la.Step = undefined;
+    var linear_map: [384]la.LinearSlot = undefined;
+    // The published v3 and flat-sidecar fixture ranges, plus a core at the end with no coda.
+    const configs = [_]la.Config{
+        .{ .num_passes = 4 },
+        .{ .core_start = 8, .core_end = 24, .t_max = 3, .cd_omega = 0.15 },
+        .{ .cd_omega = 0.15, .cd_ref_first = true },
+        .{ .cd_omega = 0.15, .cd_thinking = false },
+        .{ .core_start = 32, .core_end = 48 },
+    };
+    for (configs) |c| for (1..la.max_passes + 1) |passes| {
+        const wanted = legacyOrder(c, g.layers, passes, &ref_order);
+        const actual = try la.schedule(tt.allocator, c, g.layers, passes);
+        defer tt.allocator.free(actual);
+        try tt.expectEqualDeep(wanted, actual);
+        try tt.expectEqual(@as(?usize, null), firstMismatch(wanted, actual));
+
+        const slots = la.extraSlots(c, g, passes);
+        const n = try la.extraLinear(&linear_map, c, g, passes);
+        var delta: usize = 0;
+        var attention: usize = 0;
+        for (wanted) |visit| {
+            if (visit.pass == 0) continue;
+            if ((visit.layer + 1) % 4 == 0) {
+                attention += 1;
+            } else {
+                try tt.expect(delta < n);
+                try tt.expectEqual(la.LinearSlot{ .pass = visit.pass, .layer = visit.layer }, linear_map[delta]);
+                delta += 1;
+            }
+        }
+        try tt.expectEqual(delta, slots.linear);
+        try tt.expectEqual(delta, n);
+        try tt.expectEqual(attention, slots.attn);
+
+        if (passes > 1) {
+            actual[c.core_end].core_step = 1;
+            try tt.expectEqual(@as(?usize, c.core_end), firstMismatch(wanted, actual));
+        }
+    };
+}

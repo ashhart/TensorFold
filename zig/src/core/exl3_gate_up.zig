@@ -4,6 +4,9 @@ const mtl = @import("metal");
 const sources = @import("kernel_sources");
 const ex = @import("exl3_projection.zig");
 
+/// The gate/up epilogue serves one launch of at most this many rows.
+pub const max_rows: u32 = 256;
+
 /// The epilogue: both matrices' rotate_out, the clamped SwiGLU and its act_quant round trip in one launch.
 pub const Pipelines = struct {
     swiglu: mtl.Pipeline,
@@ -33,10 +36,11 @@ fn bind(e: mtl.ComputeEncoder, v: ex.View, index: usize) void {
     e.setBuffer(v.buffer, v.offset, index);
 }
 
-/// y = bf16 SwiGLU of 1-16 contiguous rows' gate and up clamped as `tf_dsv41_f_swiglu`, yq its act_quant; no alloc.
+/// y = bf16 SwiGLU of 1-256 contiguous rows' gate and up clamped as `tf_dsv41_f_swiglu`, yq its act_quant; no alloc.
 pub fn encode(p: *const ex.Pipelines, q: *const Pipelines, e: mtl.ComputeEncoder, gate: ex.Matrix, up: ex.Matrix, x: ex.View, y: ex.View, yq: ex.View, scratch: ex.View, r: ex.Rows, limit: f32) !void {
     if (gate.k != up.k or gate.n != up.n) return error.Exl3GateUpShape;
-    if (r.count == 0 or r.count > 16 or r.routes != null or r.input_ids != null or r.output_ids != null or r.output != .bf16)
+    if (r.count == 0 or r.count > max_rows or r.routes != null or r.input_ids != null or
+        r.output_ids != null or r.output != .bf16)
         return error.InvalidExl3GateUpRows;
     const half = try ex.scratchBytes(gate.k, gate.n, r.count);
     const sg = scratch;

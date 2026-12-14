@@ -88,6 +88,7 @@ pub const Server = struct {
     recipients: bool = false,
     close_id: ?u32 = null, // the close marker's own token, when the marker is one token
     chunks: chunk_plan.Plan = .{},
+    suffix_gate: @import("suffix_gate.zig").Gate = .{},
     effort_levels: []const []const u8 = &.{},
     /// The effort a template with no thinking switch hears with thinking off: its lowest level, not its default.
     off_effort: ?[]const u8 = null,
@@ -150,9 +151,32 @@ pub const Server = struct {
     /// Recall's record (--recall), which GET and DELETE /v1/recall read and empty; main opens and closes it.
     recall: ?*api.recall_store.Store = null,
     witness: ?*@import("witness.zig").State = null, // serve owns GET /v1/execution/witness state; null: off
+    /// --vision-image-cache-mib's prepared images; null when the flag is off.
+    image_cache: ?*@import("image_cache.zig").Cache = null,
     /// Reads what the template and tokenizer decide once: late system role, think markers, efforts, the forced close.
     pub fn media(srv: *const Server) @import("messages.zig").Media {
         return @import("input_types.zig").media(srv);
+    }
+    /// The prepared-image cache keyed to the model folder now served; null when --vision-image-cache-mib is off.
+    pub fn imageCache(srv: *const Server) ?@import("image_cache.zig").Use {
+        const cache = srv.image_cache orelse return null;
+        return .{ .cache = cache, .model = srv.config.model_dir };
+    }
+    /// Effective image byte and decoded pixel limits; `override` keeps a route's own byte caps (OCR).
+    pub fn imageLimits(srv: *const Server, override: ?@import("images.zig").ByteLimits) @import("images.zig").ImageLimits {
+        return srv.imageLimitsFor(override, null);
+    }
+    /// Effective image limits with optional route byte and decoded-picture overrides (OCR).
+    pub fn imageLimitsFor(srv: *const Server, bytes: ?@import("images.zig").ByteLimits, pic: ?@import("core").picture.Limits) @import("images.zig").ImageLimits {
+        return srv.config.vision_limits.imageLimitsFor(bytes, pic);
+    }
+    /// HTTP request body limit for vision routes: scales above `base` only when `vision` is enabled and bytes rise.
+    pub fn requestBodyLimit(srv: *const Server, base: usize) usize {
+        return if (srv.info.vision != null) srv.config.vision_limits.bodyLimit(base) else base;
+    }
+    /// HTTP request body limit for System One: scales above `base` only when `pictures` is enabled and bytes rise.
+    pub fn picturesBodyLimit(srv: *const Server, base: usize) usize {
+        return if (srv.info.pictures) srv.config.vision_limits.bodyLimit(base) else base;
     }
     pub fn init(gpa: Allocator, io: std.Io, engine: api.Engine, text: model_text.Text, config: Config, keys: ?*auth.Store) !*Server {
         if (config.handover) try @import("handover.zig").platform(); // before anything is made: Windows refuses it
@@ -167,6 +191,7 @@ pub const Server = struct {
         srv.config.tool_id_key = null; // its key is zeroed: `tool_ids` is the one copy
         try srv.video_jobs.setLimits(config);
         srv.prompt_memo.describe(text.ctx, text.templateParts()); // the prompt memo's template set, once per model
+        if (config.vision_image_cache_mib > 0) srv.image_cache = try @import("image_cache.zig").Cache.create(gpa, io, @as(usize, config.vision_image_cache_mib) << 20);
         @import("stale_temps.zig").discard(io, config); // a crash's temporaries beside the note and the graph
         if (srv.info.embeddings != null and srv.info.capability(.text_generation)) return error.InvalidEmbeddingCapabilities;
         if (srv.info.readouts != null and (srv.info.capability(.text_generation) or srv.info.embeddings != null)) return error.InvalidReadoutCapabilities;
@@ -230,6 +255,7 @@ pub const Server = struct {
         if (srv.info.prefill_step > 0) {
             srv.chunks = try chunk_plan.markers(srv, a, srv.info.prefill_step);
             srv.chunks.min_chunk = srv.info.prefill_min_chunk;
+            srv.chunks.anchor = srv.info.prefill_anchor;
             var step: [32]u8 = undefined;
             log.line("prompt chunks of up to {s} tokens, cut at replies {d}+ tokens apart", .{ live.commas(&step, srv.info.prefill_step), srv.chunks.min_chunk });
         }
@@ -259,6 +285,7 @@ pub const Server = struct {
         srv.teacher.deinit();
         if (srv.cortheon) |c| c.deinit();
         srv.prompt_memo.deinit();
+        if (srv.image_cache) |c| c.destroy();
         srv.gpa.destroy(srv);
     }
 

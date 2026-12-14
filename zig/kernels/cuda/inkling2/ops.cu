@@ -65,6 +65,8 @@ struct MixRoles {
 
 extern "C" __global__ void __launch_bounds__(512) tf_ink2_mix_roles(const MixRoles r) { mixRow(r.a[blockIdx.z]); }
 
+#include "mix_reg.cuh"
+
 __device__ __forceinline__ float mixRowsEntry(const MixArgs& a, size_t row, int j, int c) {
     if (j < a.n_blocks) return bf(a.blocks[j][row * a.C + c]);
     return a.partial_bf16 ? bf(static_cast<const uint16_t*>(a.partial)[row * a.C + c])
@@ -261,6 +263,8 @@ extern "C" __global__ void __launch_bounds__(256) tf_ink2_rowdot(const uint16_t*
         static_cast<float*>(out)[row * J + j] = s;
 }
 
+#include "rowdot_small.cuh"
+
 namespace ink2o {
 
 // tf_ink2_rowdot's sums for kRows rows x kOuts outputs a warp: lane l adds columns l, l + 32, ... in order, as there.
@@ -323,7 +327,7 @@ extern "C" __global__ void __launch_bounds__(kStreamWarps * 32) tf_ink2_rowdot_s
         }
 }
 
-// Router picks per row: top-K of score + bias (ties to the lower id), weights score / sum(scores) * scale (fp32).
+// Router top-K of score + bias per row (ties to the lower id, NaN as -inf), weights score / sum(scores) x scale (fp32).
 extern "C" __global__ void __launch_bounds__(512) tf_ink2_topk(const float* __restrict__ scores, const float* __restrict__ bias,
                                                               int* __restrict__ pick, float* __restrict__ wts, int E, int K,
                                                               float scale) {
@@ -337,7 +341,8 @@ extern "C" __global__ void __launch_bounds__(512) tf_ink2_topk(const float* __re
     const int per = (E + blockDim.x - 1) / blockDim.x;
     for (int i = 0; i < per && i < 8; ++i) {
         const int e = threadIdx.x + i * blockDim.x;
-        sel[i] = e < E ? scores[row * E + e] + bias[e] : -INFINITY;
+        const float s = e < E ? scores[row * E + e] + bias[e] : -INFINITY;
+        sel[i] = s == s ? s : -INFINITY;
     }
     for (int k = 0; k < K; ++k) {
         float v = -INFINITY;
@@ -387,6 +392,7 @@ struct ConvArgs {
     uint16_t* out;          // bf16 [rows, C] (modes 0 and 2)
     const int4* segs;       // per stream (blockIdx.y): row0, rows, state slot; null: one stream, all rows
     float* hist;            // fp32 [rows, C]: each row's input as the state keeps it (null: none)
+    const unsigned long long* hists;  // per stream: its history's address, `hist` then a byte offset into each
     long long part_stride;
     long long state_stride;  // elements between the streams' states
     int parts, x_bf16, round_in, heads, C, rows, mode;  // mode 0: out = y; 1: resid = base + bf16(y); 2: resid + bf16(y)
@@ -399,6 +405,8 @@ extern "C" __global__ void __launch_bounds__(128) tf_ink2_conv(const ConvArgs a)
     const int4 sg = a.segs ? a.segs[blockIdx.y] : make_int4(0, a.rows, 0, 0);
     if (c >= C || r0 >= sg.y) return;
     float* state = a.state + sg.z * a.state_stride;
+    float* const hist = a.hists ? reinterpret_cast<float*>(a.hists[blockIdx.y] + reinterpret_cast<size_t>(a.hist)) : a.hist;
+    const int hist_t0 = a.hists ? sg.x : 0;  // a stream's own history counts its rows from its first
     const auto input = [&](int t) {
         const size_t at = static_cast<size_t>(t) * C + c;
         float x = a.x_bf16 ? bf(static_cast<const uint16_t*>(a.x)[at]) : static_cast<const float*>(a.x)[at];
@@ -412,7 +420,7 @@ extern "C" __global__ void __launch_bounds__(128) tf_ink2_conv(const ConvArgs a)
         const size_t at = static_cast<size_t>(t) * C + c;
         const float x = input(t);
         float y;
-        if (a.hist) a.hist[at] = x;
+        if (hist) hist[static_cast<size_t>(t - hist_t0) * C + c] = x;
         if (a.dyn) {
             const float* d = a.dyn + (static_cast<size_t>(t) * a.heads + hd) * kConvTaps;
             y = (bf(a.w[c]) + d[0]) * x + (bf(a.w[C + c]) + d[1]) * h2;

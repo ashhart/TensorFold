@@ -4,9 +4,14 @@ pub const mhc = @import("mhc.zig");
 
 pub const threads = 256;
 
+/// A row's fp32 words between tf_ernie55_mhc_mix and tf_ernie55_mhc_pre_mixed: its mixes, then its squares.
+pub const mix_words = mhc.mixes + 1;
+
 pub const Mhc = struct {
     mod: cuda.Module,
     pre_fn: cuda.Function,
+    mix_fn: cuda.Function,
+    mixed_fn: cuda.Function,
     bcast_fn: cuda.Function,
     post_fn: cuda.Function,
     head_fn: cuda.Function,
@@ -17,6 +22,8 @@ pub const Mhc = struct {
         return .{
             .mod = mod,
             .pre_fn = try mod.function("tf_ernie55_mhc_pre"),
+            .mix_fn = try mod.function("tf_ernie55_mhc_mix"),
+            .mixed_fn = try mod.function("tf_ernie55_mhc_pre_mixed"),
             .bcast_fn = try mod.function("tf_ernie55_mhc_pre_broadcast"),
             .post_fn = try mod.function("tf_ernie55_mhc_post"),
             .head_fn = try mod.function("tf_ernie55_hc_head"),
@@ -30,6 +37,11 @@ pub const Mhc = struct {
     /// bf16 rows of 4 streams, fn f32 [24][16384], scale [3], base [24], the norm's bf16 w: post, comb, bf16 rows.
     pub fn pre(x: *const Mhc, s: cuda.Stream, rows: u64, fnw: u64, scale: u64, base: u64, w: u64, post: u64, comb: u64, out: u64, sh: mhc.Shape, p: mhc.Params) !void {
         try launch(x.pre_fn, s, rows, fnw, scale, base, w, post, comb, out, sh, p);
+    }
+
+    /// pre's outputs to the bit for a few rows: each mix of each row a block into `mixes` (mix_words a row), then pre.
+    pub fn preSplit(x: *const Mhc, s: cuda.Stream, rows: u64, fnw: u64, scale: u64, base: u64, w: u64, post: u64, comb: u64, out: u64, mixes: u64, sh: mhc.Shape, p: mhc.Params) !void {
+        try launchSplit(x.mix_fn, x.mixed_fn, s, rows, fnw, scale, base, w, post, comb, out, mixes, sh, p);
     }
 
     /// The first layer's bf16 rows e, fnb f32 [24][4096]: res's 4 streams, post, comb, bf16 rows (mhc.preBroadcast).
@@ -60,6 +72,27 @@ pub fn launch(f: cuda.Function, s: cuda.Stream, rows: u64, fnw: u64, scale: u64,
     inline for (.{ p.rms_eps, p.hc_eps, p.norm_eps }) |v| a.add(v);
     a.add(@as(c_int, @intCast(p.iters)));
     try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(sh.rows) }, .block = .{ .x = threads } }, s, &a);
+}
+
+/// `mf`, tf_ernie55_mhc_mix or a control, on rows x mix_words blocks into `mixes`; then `f`, tf_ernie55_mhc_pre_mixed.
+pub fn launchSplit(mf: cuda.Function, f: cuda.Function, s: cuda.Stream, rows: u64, fnw: u64, scale: u64, base: u64, w: u64, post: u64, comb: u64, out: u64, mixes: u64, sh: mhc.Shape, p: mhc.Params) !void {
+    try mhc.check(sh, p);
+    if (sh.rows == 0) return;
+    if (mixes == 0) return error.MhcShape;
+    var a: cuda.Args = .{};
+    a.add(rows);
+    a.add(@as(i64, @intCast(sh.xs)));
+    a.add(fnw);
+    a.add(mixes);
+    try cuda.launch.launch(mf, .{ .grid = .{ .x = @intCast(sh.rows), .y = mix_words }, .block = .{ .x = threads } }, s, &a);
+    var b: cuda.Args = .{};
+    b.add(rows);
+    b.add(@as(i64, @intCast(sh.xs)));
+    inline for (.{ mixes, scale, base, w, post, comb, out }) |v| b.add(v);
+    b.add(@as(i64, @intCast(sh.os)));
+    inline for (.{ p.rms_eps, p.hc_eps, p.norm_eps }) |v| b.add(v);
+    b.add(@as(c_int, @intCast(p.iters)));
+    try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(sh.rows) }, .block = .{ .x = threads } }, s, &b);
 }
 
 /// `f`, tf_ernie55_mhc_pre_broadcast or an entry of the image with its arguments, one row a block.

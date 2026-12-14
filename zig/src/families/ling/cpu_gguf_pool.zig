@@ -1,4 +1,4 @@
-//! Persistent exact workers: rows or whole experts are claimed in chunks, and each dot keeps its single-thread order.
+//! Persistent workers keep each dot's selected arithmetic order while claiming rows or whole experts in chunks.
 const std = @import("std");
 const g = @import("core").gguf;
 const rows = @import("cpu_rows.zig");
@@ -8,6 +8,7 @@ const gguf_rows = @import("cpu_gguf_rows.zig");
 pub const Expert = struct { gate: g.Tensor, up: g.Tensor, down: g.Tensor, out: [*]f32 };
 
 const Job = struct {
+    f32_range: @import("cpu_projection.zig").Range = rows.projectRange,
     mode: enum { rows, experts, heads },
     head_ctx: *anyopaque = undefined,
     head_fn: *const fn (*anyopaque, usize, usize) void = undefined,
@@ -25,10 +26,10 @@ const Job = struct {
     chunk: usize = 1,
 };
 
-fn range(t: g.Tensor, input: [*]const f32, output: [*]f32, count: usize, width: usize, n: usize, rounded: bool, lo: usize, hi: usize) void {
+fn range(project: @import("cpu_projection.zig").Range, t: g.Tensor, input: [*]const f32, output: [*]f32, count: usize, width: usize, n: usize, rounded: bool, lo: usize, hi: usize) void {
     if (t.kind == .f32) {
         const dense = rows.Tensor{ .dtype = .f32, .rank = 2, .shape = .{ n, width, 1, 1, 1 }, .bytes = t.bytes };
-        return rows.projectRange(dense, input[0 .. count * width], output[0 .. count * n], count, width, n, rounded, lo, hi);
+        return project(dense, input[0 .. count * width], output[0 .. count * n], count, width, n, rounded, lo, hi);
     }
     gguf_rows.dispatchRange(t.kind, t.bytes.ptr, input, output, count, width, n, rounded, lo, hi);
 }
@@ -39,8 +40,8 @@ fn expert(j: *const Job, e: Expert) void {
     var up_buf: [1024]f32 = undefined;
     const gate = gate_buf[0..j.inter];
     const up = up_buf[0..j.inter];
-    range(e.gate, j.input, gate.ptr, 1, j.width, j.inter, true, 0, j.inter);
-    range(e.up, j.input, up.ptr, 1, j.width, j.inter, true, 0, j.inter);
+    range(j.f32_range, e.gate, j.input, gate.ptr, 1, j.width, j.inter, true, 0, j.inter);
+    range(j.f32_range, e.up, j.input, up.ptr, 1, j.width, j.inter, true, 0, j.inter);
     for (gate, up) |*v, *u| {
         var silu = rows.round(v.* * rows.sigmoid(v.*));
         if (j.limit > 0) {
@@ -49,13 +50,13 @@ fn expert(j: *const Job, e: Expert) void {
         }
         v.* = rows.round(silu * u.*);
     }
-    range(e.down, gate.ptr, e.out, 1, j.inter, j.width, true, 0, j.width);
+    range(j.f32_range, e.down, gate.ptr, e.out, 1, j.inter, j.width, true, 0, j.width);
 }
 
 fn runJob(j: *const Job, lo: usize, hi: usize) void {
     switch (j.mode) {
         .heads => j.head_fn(j.head_ctx, lo, hi),
-        .rows => range(j.tensor, j.input, j.output, j.count, j.width, j.n, j.rounded, lo, hi),
+        .rows => range(j.f32_range, j.tensor, j.input, j.output, j.count, j.width, j.n, j.rounded, lo, hi),
         .experts => for (lo..hi) |i| expert(j, j.experts[i]),
     }
 }
@@ -112,6 +113,7 @@ fn pinSingleCpu(cpu: usize) void {
 pub const Pool = struct {
     const spin_limit: usize = 500_000;
 
+    f32_range: @import("cpu_projection.zig").Range = rows.projectRange,
     allocator: std.mem.Allocator,
     io: std.Io,
     threads: usize,
@@ -226,7 +228,7 @@ pub const Pool = struct {
         const s = try shape(t);
         if (count == 0 or input.len != try std.math.mul(usize, count, s.width) or output.len != try std.math.mul(usize, count, s.n))
             return error.BadLingGgufMatrix;
-        const job = Job{ .mode = .rows, .tensor = t, .input = input.ptr, .output = output.ptr, .count = count, .width = s.width, .n = s.n, .rounded = rounded, .units = s.n, .chunk = chunkFor(s.n, p.threads) };
+        const job = Job{ .f32_range = p.f32_range, .mode = .rows, .tensor = t, .input = input.ptr, .output = output.ptr, .count = count, .width = s.width, .n = s.n, .rounded = rounded, .units = s.n, .chunk = chunkFor(s.n, p.threads) };
         if (p.made == 0 or s.width * s.n < p.min_weights) return runJob(&job, 0, s.n);
         p.dispatch(job);
     }
@@ -238,7 +240,7 @@ pub const Pool = struct {
             const s = try shape(t);
             if (s.width != width or s.n != hidden + inter - width) return error.BadLingGgufMatrix;
         };
-        const job = Job{ .mode = .experts, .input = input.ptr, .width = hidden, .inter = inter, .limit = limit, .experts = list.ptr, .units = list.len, .chunk = 1 };
+        const job = Job{ .f32_range = p.f32_range, .mode = .experts, .input = input.ptr, .width = hidden, .inter = inter, .limit = limit, .experts = list.ptr, .units = list.len, .chunk = 1 };
         if (p.made == 0) return runJob(&job, 0, list.len);
         p.dispatch(job);
     }

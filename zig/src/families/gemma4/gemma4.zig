@@ -24,6 +24,7 @@ test {
     _ = assistant;
     _ = assistant_weights;
     _ = config;
+    _ = @import("config_test.zig").Tests(config);
     _ = dflash_weights;
     _ = image;
     _ = snapshot;

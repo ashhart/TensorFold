@@ -3,6 +3,11 @@ const std = @import("std");
 pub const config = @import("config.zig");
 pub const mxfp4 = @import("mxfp4.zig");
 pub const parallel = @import("parallel.zig");
+pub const serving_config = @import("serving_config.zig");
+pub const DSparkConfig = serving_config.DSparkConfig;
+pub const model_type = serving_config.model_type;
+pub const architecture = serving_config.architecture;
+pub const formats: []const []const u8 = &.{ "tfq5", "bf16" };
 
 /// Synthetic-only: `Config{}` and `checkAdmission` are checked against `config.synthetic_sample`, not a checkpoint.
 pub const synthetic_only = true;
@@ -24,4 +29,5 @@ test {
     _ = config;
     _ = mxfp4;
     _ = parallel;
+    _ = serving_config;
 }

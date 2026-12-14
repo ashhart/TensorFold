@@ -8,10 +8,10 @@ const rig_ = @import("flashnext_rig.zig");
 const tiles = flash.tiles;
 const tk = flash.tile_kernels;
 
-const dims = 2560;
-const streams = 4;
+const dims = flash.shape.dims;
+const streams = flash.shape.streams;
 const wide = streams * dims;
-const low = 320;
+const low = flash.shape.low;
 const n_down = low + streams;
 const nc = dims / 256;
 const eps: f32 = 1e-6;
@@ -106,7 +106,7 @@ pub fn run(gpu: check.Gpu) !void {
     // the engine's lane: qmmf's BF16 prompt tiles loaded, as TF_FLASHNEXT_PROMPT_BF16 leaves it (a copy, one module)
     var served = lane;
     try served.loadPrompt(gpu.d);
-    var t = try tk.TileKernels.load(gpu.d);
+    var t = try tk.TileKernels.load(gpu.d, low == 256);
     defer t.unload();
 
     // bf16 weights in the lane's order, rows padded to 128 with zeros

@@ -7,6 +7,7 @@ test {
     _ = @import("catalog.zig");
     _ = @import("info.zig");
     _ = @import("info_qwen4.zig");
+    _ = @import("info_row_signs.zig");
     _ = @import("fitq_info_test.zig");
     _ = @import("info_hexagon.zig");
     _ = @import("pull.zig");
@@ -31,5 +32,7 @@ test {
     _ = @import("exl3_quant.zig");
     _ = @import("exl3_quant_test.zig");
     _ = @import("setup_agents.zig");
+    _ = @import("verify.zig");
+    _ = @import("verify_test.zig");
     _ = @import("cli.zig");
 }

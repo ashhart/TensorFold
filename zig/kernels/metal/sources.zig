@@ -30,6 +30,7 @@ pub const qwen27_paged = @import("qwen27/paged.zig");
 pub const qwen27_dspine = @embedFile("qwen27/dspine.metal");
 
 pub const qwen35 = @import("qwen3_5/kernels.zig");
+pub const qwen35_head_pair = @embedFile("qwen3_5/head_pair.metal");
 pub const qwen35_layout = @embedFile("qwen3_5/layout.metal");
 pub const qwen35_fused = @embedFile("qwen3_5/fused.metal");
 /// The core KV pool's page address (core/metal_kv_pages.zig checks its page size).
@@ -54,8 +55,9 @@ const core_activations = @embedFile("core/activations.metal");
 const vision_helpers = core_activations ++ @embedFile("prefill/vision_glue.metal");
 /// gemm_nax and the image towers' shared glue.
 const vision_glue = gemm_nax ++ vision_helpers;
+const vision_head_glue = vision_glue ++ @embedFile("prefill/vision_heads.h");
 /// Gemma 4's image tower: gemm_nax and its glue (families/gemma4/vision.zig).
-pub const gemma4_vision = vision_glue ++ @embedFile("gemma4/vision.metal");
+pub const gemma4_vision = vision_head_glue ++ @embedFile("gemma4/vision.metal");
 
 /// LFM2-MoE: embedding, norms, the short conv, attention, the route and the experts' glue.
 pub const lfm2 = @embedFile("lfm2/lfm2.metal") ++ @embedFile("lfm2/lfm2_segments.metal");
@@ -84,8 +86,22 @@ pub const core_tile_qmm = @embedFile("core/tile_qmm.metal") ++ @embedFile("core/
     @embedFile("core/tile_qmv_rows.metal");
 pub const core_exl3_projection = @embedFile("core/exl3_projection.metal");
 pub const core_exl3_nax = @embedFile("core/exl3_nax.metal");
+/// Metal 4 tensor-unit dense prefill over the stored trellis, the opt-in TF_EXL3_PREFILL_TENSOROPS path.
+pub const core_exl3_tensorops_dense = @embedFile("core/exl3_tensorops_dense.metal");
+/// Metal 4 tensor-unit grouped MoE over disk-native expert descriptors, the same opt-in path.
+pub const core_exl3_tensorops_moe = @embedFile("core/exl3_tensorops_moe.metal");
 /// The EXL3 projection with its 2-16 row bodies and the gate/up pair's SwiGLU (`core/exl3_rows.metal`).
 pub const core_exl3_rows = core_exl3_projection ++ @embedFile("core/exl3_rows.metal");
+pub const core_exl3_small_m = core_exl3_rows ++ @embedFile("core/exl3_small_m.metal");
+/// Optional split-K walk library; never compiled by the default row or gate/up loader.
+pub const core_exl3_walk = core_exl3_projection ++ @embedFile("core/exl3_row_walk.metal");
+/// Pure Metal 3.2 EXL3 fast dense, indirect-bucketed MoE (16-col W=8 and 128-col), SGMM, and fused MoE epilogues.
+pub const core_exl3_fast = @embedFile("core/exl3_fast_common.metal") ++
+    "\n" ++ @embedFile("core/exl3_fast_dense.metal") ++
+    "\n" ++ @embedFile("core/exl3_fast_moe.metal") ++
+    "\n" ++ @embedFile("core/exl3_fast_moe128.metal") ++
+    "\n" ++ @embedFile("core/exl3_fast_sgmm.metal") ++
+    "\n" ++ @embedFile("core/exl3_fast_epilogue.metal");
 /// Native EXL3 quantizer Metal kernels (FWHT, factored 65,536-state Viterbi, LDLQ update).
 pub const exl3_quant = @import("exl3_quant/sources.zig");
 pub const core_exlr8_projection = @embedFile("core/exlr8_codebooks.h") ++ @embedFile("core/exlr8_projection.metal");
@@ -327,7 +343,7 @@ pub const step5_sparse = @embedFile("step5/sparse.metal");
 /// Step-5's prompt attention on the tensor units (a KV group's 16 heads one operand; nax.h inlined at load).
 pub const step5_attend_nax = @embedFile("step5/attend_nax.metal");
 /// Step-5's image tower (perception encoder, downsampler convs, projector) on gemm_nax's tensor-unit GEMMs.
-pub const step5_vision = vision_glue ++ @embedFile("step5/vision.metal");
+pub const step5_vision = vision_head_glue ++ @embedFile("step5/vision.metal");
 /// Spark2.5's glue at its PyTorch rounding points: embed, fp32 residual adds and norms, rope, head gate, exact GELU.
 pub const spark25_glue = core_affine_embed ++ @embedFile("core/bf16_matvec.metal") ++ @embedFile("core/bf16_argmax.metal") ++ @embedFile("spark25/glue.metal");
 /// Spark2.5's and Llama's prompt attention on the tensor units (gemma4's prompt kernel; nax.h inlined at load).
@@ -388,6 +404,8 @@ pub const drama3 = struct {
 
 pub const core_weight_only_body = @embedFile("core/weight_only.h");
 pub const core_weight_only = (@embedFile("core/weight_only.metal") ++ @embedFile("core/weight_only_fast_math.metal") ++ @embedFile("core/weight_only_fast.metal") ++ @embedFile("core/weight_only_argmax.metal"));
+pub const core_weight_only_wide_body = @embedFile("core/weight_only_wide.h");
+pub const core_weight_only_wide = @embedFile("core/weight_only_wide.metal");
 pub const core_hc_activation_body = @embedFile("core/hc_activation.h");
 pub const core_hc_activation = @embedFile("core/hc_activation.metal");
 pub const core_hc_pointwise = @embedFile("core/hc_pointwise.metal");

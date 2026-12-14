@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/arch.hpp"
 // TensorFold TFQ v6 (1.5..6.0 bpw zero-LUT pure-ALU IH-4 SWAR) wave32 HIP device primitives and exact activation math.
 
 #include <hip/hip_fp16.h>
@@ -199,18 +200,29 @@ __device__ __forceinline__ void tfq6_load_tile4(const uint32_t* __restrict__ til
 }
 
 // Decode a preloaded 16x16 TFQ6 tile into packed signed-int8 quarters (RATE_KIND: 0=<=8, 1=rate9, 2=>=10).
-template <int RATE_KIND>
-__device__ __forceinline__ void tfq6_decode_loaded_i8(uint32_t w0, uint32_t w1, const Tfq6LaneDesc& d, uint32_t lane,
-                                                      uint32_t& pk_lo, uint32_t& pk_hi) {
+template <int RATE_KIND, bool LDS>
+__device__ __forceinline__ void tfq6_decode_i8(uint32_t w0, uint32_t w1, const uint32_t* tile,
+                                              const Tfq6LaneDesc& d, uint32_t lane,
+                                              uint32_t& pk_lo, uint32_t& pk_hi) {
+    // LDS: the A8 strip holds the whole tile, so gather there; registers: shuffle each lane's two loaded words.
+    const auto lo = [&](uint32_t i) {
+        if constexpr (LDS) return tile[i];
+        else return __shfl(w0, static_cast<int>(i), 32);
+    };
+    const auto hi = [&](uint32_t i) {
+        if constexpr (LDS) return tile[32u + i];
+        else return __shfl(w1, static_cast<int>(i), 32);
+    };
     const uint32_t widx_lo = d.p0 & 0xFFu;
     const uint32_t widx_hi = (d.p0 >> 8) & 0xFFu;
     const uint32_t off = (d.p0 >> 16) & 0xFFu;
 
-    uint32_t t0_lo = __shfl(w0, static_cast<int>(widx_lo > 0u ? widx_lo - 1u : 0u), 32);
+    uint32_t t0_lo = lo(widx_lo > 0u ? widx_lo - 1u : 0u);
     if (widx_lo == 0u) t0_lo = TFQ6_SEED;
-    const uint32_t t1_lo = __shfl(w0, static_cast<int>(widx_lo), 32);
-    const uint32_t t0_hi = __shfl(w0, static_cast<int>(widx_hi - 1u), 32);
-    const uint32_t t1_hi = __shfl(w0, static_cast<int>(widx_hi), 32);
+    const uint32_t t1_lo = lo(widx_lo);
+    const uint32_t t0_hi = lo(widx_hi - 1u);
+    // Rates 3 and 4 can end the last coarse window at the tile boundary, where shifts <= 14 take no bits from word two.
+    const uint32_t t1_hi = lo(LDS && RATE_KIND == 0 && widx_hi >= d.tw() ? 0u : widx_hi);
     const uint32_t x_lo = tfq6_fshl_hi(t0_lo, t1_lo, off) >> 14u;
     const uint32_t x_hi = tfq6_fshl_hi(t0_hi, t1_hi, off) >> 14u;
 
@@ -228,40 +240,54 @@ __device__ __forceinline__ void tfq6_decode_loaded_i8(uint32_t w0, uint32_t w1, 
         const uint32_t fi_lo = 12u + (lane >> 3);
         const uint32_t fi_hi = fi_lo + 4u;
         const uint32_t f_sh = lane & 7u;
-        uint32_t f_lo = (__shfl(w0, static_cast<int>(fi_lo), 32) >> f_sh) & 0x01010101u;
-        uint32_t f_hi = (__shfl(w0, static_cast<int>(fi_hi), 32) >> f_sh) & 0x01010101u;
-        f_lo |= (((__shfl(w0, static_cast<int>(fi_lo + 8u), 32) >> f_sh) & 0x01010101u) << 1) |
-                (((__shfl(w0, static_cast<int>(fi_lo + 16u), 32) >> f_sh) & 0x01010101u) << 2);
-        f_hi |= (((__shfl(w0, static_cast<int>(fi_hi + 8u), 32) >> f_sh) & 0x01010101u) << 1) |
-                (((__shfl(w1, static_cast<int>(lane >> 3), 32) >> f_sh) & 0x01010101u) << 2);
+        uint32_t f_lo = (lo(fi_lo) >> f_sh) & 0x01010101u;
+        uint32_t f_hi = (lo(fi_hi) >> f_sh) & 0x01010101u;
+        f_lo |= (((lo(fi_lo + 8u) >> f_sh) & 0x01010101u) << 1) |
+                (((lo(fi_lo + 16u) >> f_sh) & 0x01010101u) << 2);
+        f_hi |= (((lo(fi_hi + 8u) >> f_sh) & 0x01010101u) << 1) |
+                (((hi(lane >> 3) >> f_sh) & 0x01010101u) << 2);
         const uint32_t u_lo = s4_lo * 3u + f_lo * 10u;
         const uint32_t u_hi = s4_hi * 3u + f_hi * 10u;
         pk_lo = (u_lo + 0x03030303u) ^ 0x80808080u;
         pk_hi = (u_hi + 0x03030303u) ^ 0x80808080u;
     } else {
         const uint32_t tw_n = d.p0 >> 24;
-        const uint32_t fi_lo = d.p1 & 0xFFu;
-        const uint32_t fi_hi = (d.p1 >> 8) & 0xFFu;
+        // Rates 3 and 4 have no fine bits. Their nominal fine index is one past the tile.
+        const bool no_fine = LDS && d.f_mask == 0u;
+        const uint32_t fi_lo = no_fine ? 0u : (d.p1 & 0xFFu);
+        const uint32_t fi_hi = no_fine ? 0u : ((d.p1 >> 8) & 0xFFu);
         const uint32_t f_sh = (d.p1 >> 16) & 0xFFu;
         const uint32_t a_mul = d.p1 >> 24;
-        uint32_t f_lo = (__shfl(w0, static_cast<int>(fi_lo), 32) >> f_sh) & d.f_mask;
+        uint32_t f_lo = (lo(fi_lo) >> f_sh) & d.f_mask;
         uint32_t f_hi;
         if constexpr (RATE_KIND == 0) {
-            f_hi = (__shfl(w0, static_cast<int>(fi_hi), 32) >> f_sh) & d.f_mask;
+            f_hi = (lo(fi_hi) >> f_sh) & d.f_mask;
         } else if (tw_n == 40u) {
-            f_hi = (__shfl(w0, static_cast<int>(fi_hi), 32) >> f_sh) & d.f_mask;
-            f_lo |= (((__shfl(w0, static_cast<int>(fi_lo + 8u), 32) >> f_sh) & 0x01010101u) << 1) |
-                    (((__shfl(w1, static_cast<int>((fi_lo + 16u) & 31u), 32) >> f_sh) & 0x01010101u) << 2);
-            f_hi |= (((__shfl(w0, static_cast<int>(fi_hi + 8u), 32) >> f_sh) & 0x01010101u) << 1) |
-                    (((__shfl(w1, static_cast<int>((fi_hi + 16u) & 31u), 32) >> f_sh) & 0x01010101u) << 2);
+            f_hi = (lo(fi_hi) >> f_sh) & d.f_mask;
+            f_lo |= (((lo(fi_lo + 8u) >> f_sh) & 0x01010101u) << 1) |
+                    (((hi((fi_lo + 16u) & 31u) >> f_sh) & 0x01010101u) << 2);
+            f_hi |= (((lo(fi_hi + 8u) >> f_sh) & 0x01010101u) << 1) |
+                    (((hi((fi_hi + 16u) & 31u) >> f_sh) & 0x01010101u) << 2);
         } else {
-            f_hi = (tfq6_shfl_w(w0, w1, fi_hi) >> f_sh) & d.f_mask;
+            f_hi = ((LDS ? tile[fi_hi] : tfq6_shfl_w(w0, w1, fi_hi)) >> f_sh) & d.f_mask;
         }
         const uint32_t u_lo = s4_lo * a_mul + f_lo * d.b2;
         const uint32_t u_hi = s4_hi * a_mul + f_hi * d.b2;
         pk_lo = (u_lo + d.bias_swar) ^ 0x80808080u;
         pk_hi = (u_hi + d.bias_swar) ^ 0x80808080u;
     }
+}
+
+template <int RATE_KIND>
+__device__ __forceinline__ void tfq6_decode_loaded_i8(uint32_t w0, uint32_t w1, const Tfq6LaneDesc& d, uint32_t lane,
+                                                      uint32_t& pk_lo, uint32_t& pk_hi) {
+    tfq6_decode_i8<RATE_KIND, false>(w0, w1, nullptr, d, lane, pk_lo, pk_hi);
+}
+
+template <int RATE_KIND>
+__device__ __forceinline__ void tfq6_decode_lds_i8(const uint32_t* tile, const Tfq6LaneDesc& d, uint32_t lane,
+                                                   uint32_t& pk_lo, uint32_t& pk_hi) {
+    tfq6_decode_i8<RATE_KIND, true>(0u, 0u, tile, d, lane, pk_lo, pk_hi);
 }
 
 __device__ __forceinline__ void tfq6_fwht128_simd4(float4& v, uint32_t lane) {
@@ -286,7 +312,7 @@ __device__ __forceinline__ void tfq6_fwht128_simd4(float4& v, uint32_t lane) {
 // Per-128-element symmetric INT8 quantization (IEEE RNE, propagates any non-finite via NaN scale).
 __device__ __forceinline__ void tfq6_quant_a8_wave(float4 v, uint32_t& out_pk, float& out_sc) {
     const bool lane_bad = !isfinite(v.x) || !isfinite(v.y) || !isfinite(v.z) || !isfinite(v.w);
-    if (__ballot(lane_bad) != 0u) {
+    if (tf::subwave_ballot(lane_bad) != 0u) {
         out_sc = __uint_as_float(TFQ6_NAN_F32);
         out_pk = 0u;
         return;

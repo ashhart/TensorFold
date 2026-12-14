@@ -98,7 +98,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return semantics(text);
         }
 
-        pub const Mode = enum { affine, modelopt, tfq3, fp8 };
+        pub const Mode = enum { affine, modelopt, tfq3, fp8, exl3 };
+
+        fn exl3Mismatch(text: std.json.ObjectMap, quant: std.json.ObjectMap) ?[]const u8 {
+            return @import("cuda_exl3.zig").NS(S).mismatch(quant) orelse geometry(text);
+        }
 
         fn tfq3Mismatch(text: std.json.ObjectMap, quant: ?std.json.ObjectMap) ?[]const u8 {
             if (quant) |q| {
@@ -229,8 +233,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (given(text, "layer_types")) |v| {
                 if (v != .array or v.array.items.len != wt.layers_n) return "layer_types";
                 for (v.array.items, 0..) |kind, i| {
-                    const want = if (wt.linearLayer(i)) "linear_attention" else "full_attention";
-                    if (!holds(kind, .{ .word = want })) return "layer_types";
+                    if (wt.linearLayer(i)) {
+                        if (!holds(kind, .{ .word = "linear_attention" })) return "layer_types";
+                    } else {
+                        if (!holds(kind, .{ .word = "full_attention" }) and !holds(kind, .{ .word = "indexed_attention" })) return "layer_types";
+                    }
                 }
             }
             const ple = given(text, "ple_layer_ids") orelse return "ple_layer_ids";
@@ -267,9 +274,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const quant = if (root.get("quantization")) |v| (if (v == .object) v.object else null) else null;
             const is_tfq3 = @import("cuda_tfq3.zig").NS(S).isTfq3(gpa, io, dir);
             const qc = object(root, "quantization_config");
-            const selected: Mode = if (is_tfq3) .tfq3 else if (quant != null) .affine else if (fp8Admitted() and isFp8(qc)) .fp8 else .modelopt;
+            const qcfg = qc orelse object(text, "quantization_config");
+            const is_exl3 = if (qcfg) |q| holds(q.get("quant_method") orelse .null, .{ .word = "exl3" }) else false;
+            const selected: Mode = if (is_tfq3) .tfq3 else if (is_exl3) .exl3 else if (quant != null) .affine else if (fp8Admitted() and isFp8(qc)) .fp8 else .modelopt;
             var field = switch (selected) {
                 .tfq3 => tfq3Mismatch(text, quant),
+                .exl3 => exl3Mismatch(text, qcfg.?),
                 .affine => mismatch(text, quant),
                 .modelopt => if (qc) |q| modeloptMismatch(text, q) else "quantization",
                 .fp8 => if (qc) |q| fp8Mismatch(text, q) else "quantization",

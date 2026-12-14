@@ -2,10 +2,12 @@
 
 pub const usage =
     \\usage: tf-cuda-test <command>
+    \\  qwen4-dflash2-rope       exact DFlash2 RoPE words against host tables, repeats and guards
     \\  qwen4                     synthetic native Qwen4: binary64 logits/tokens, state seams, lanes and copied drafts
     \\  qwen4-exl3-contract       Verify the FP16 projection, FP32 expert combine and their CUDA launch records
     \\  qwen4-exl3-logits MODEL DIR   Capture CUDA logits on fixed reference prefixes for the EXL3 fidelity comparison
     \\  inkling2-serving MODEL IDS_FILE  Mini CUDA host-reference, resume, admission and copy-rollback serving equivalence
+    \\  inkling2-dflash2-absorb DRAFTER  Mini DFlash2 absorb: one call a round == one call a stream, K/V bytes and planted control
     \\  qwen-draft-frames MODEL DRAFTER IDS OUT  native 27B DFlash frames: raw bytes equal across partitions, controls red
     \\  qwen-loop-mtp             Loop greedy parity (TF_LOOP9B_DIR, optional TF_LOOP9B_MTP)
     \\  experts-rows              experts_rows.cu's windows and chunks against the decode kernel's one-row launches
@@ -25,7 +27,7 @@ pub const usage =
     \\  moetile                   whole shared down writes only slot 10 with identical FP32 bytes
     \\  moetile-contract          shared down replacement gates and the planted control
     \\  moetile-bench             alternate shared-down plus scatter and direct-slot GPU timings
-    \\  nvfp4-fact                NVFP4 experts' prompt tiles with the decode form's sums: its bytes at every row, FP64
+    \\  nvfp4-fact                NVFP4 FACT64/FACT128 prompt bytes vs decode, including 2048/3072/8192-row chunks, FP64
     \\  hy4-nvfp4-experts         Hy4-flash's ModelOpt NVFP4 routed experts: each pair FP64-bounded under the SwiGLU clamp
     \\  hy4-nvfp4-experts-ckpt <ckpt> <layer>  the published build's experts at one layer: FP64-bounded pairs
     \\  mla-sink [<fatbin>]       the sink merge at Hy4-flash's shapes: the mla image gives Hy4-flash's bytes, FP64-bounded
@@ -107,7 +109,7 @@ pub const usage =
     \\  fp8-experts <dir>         grouped block-FP8 experts against recorded fixture bytes
     \\  nvfp4-experts <dir>       grouped NVFP4 experts against recorded fixture bytes
     \\  bf16-experts [contract]   grouped bf16 experts against float64 (repack, up, downs, rows, forms); contract: gates 1-4, controls red
-    \\  mxfp4-experts [contract]  grouped MXFP4 experts' downs: bf16 experts' bytes on the decoded weights; contract: SiTU's up and the downs, gates 1-4, controls red
+    \\  mxfp4-experts [contract]  grouped MXFP4 experts: the downs give bf16 experts' bytes on the decoded weights, the prompt up its decode bytes; contract: SiTU's up and the downs, gates 1-4, controls red
     \\  gigachat4-norm            GigaChat 4's GatedNorm (RMSNorm, the 16-wide sigmoid gate): contract gates 1-4, controls red
     \\  gigachat4-norm-ckpt DIR   GigaChat 4's GatedNorm at every site of a checkpoint, its own weights, inside float64's range
     \\  ernie5_5-head             ERNIE 5.5's MultiMax on the head's fp32 logits: contract gates 1-4, controls red
@@ -120,9 +122,13 @@ pub const usage =
     \\  ernie5_5-out-gate         ERNIE 5.5's output gate (z bf16(sigmoid(g)) as torch rounds it): contract gates 1-4, controls red
     \\  ernie5_5-long <ckpt> <tokens>  a release cut by layers through a long prompt: greedy draws on the stream's own rows, on shuffled pool pages whole and in chunks, and on two virtual ranks on pages, logits byte for byte
     \\  ernie5_5-tfq6             TFQ v6 routed experts at ERNIE 5.5's widths through launchMoe with SiTU: one call, steps of 4 and of 1, and each half of the experts alone, byte for byte, at A16 and A8
+    \\  tfq6-a8-staged            batched A8 MoE kernels' staged loop byte for byte their former loop: rates 3-12, su or none, fp32/bf16, 1-40 rows
     \\  ernie5_5-moe              ERNIE 5.5's router (two sigmoid scores, top k by score + bias, scaled weights): contract gates 1-4, controls red
     \\  ernie5_5-dsp-tap          ERNIE 5.5's DSpark tap (a row's 4 mHC streams averaged in fp32, rounded once): contract gates 1-4, controls red
     \\  ernie5_5-dsp-pick         ERNIE 5.5's DSpark pick (MultiMax(logits + bias), the lowest greatest index, its Markov row): contract gates 1-4, controls red
+    \\  ernie5_5-hca-lists        ERNIE 5.5's HCA key lists (a call's rows: the window on its ring, then the finished blocks): contract gates 1-4, controls red
+    \\  ernie5_5-moe-own          ERNIE 5.5's range slots (a rank's picks as its experts' ids, an owner's weights, the rest -1 and 0): contract gates 1-4, controls red
+    \\  ernie5_5-draw             ERNIE 5.5's target draw (each fp32 row's lowest greatest index and its logit, -0 equal to +0): contract gates 1-4, controls red
     \\  ernie5_5-window           ERNIE 5.5's verify windows: 1 to 8 rows in one call as fed a row at a time, a window rolled back and a stream saved and restored, byte for byte
     \\  ernie5_5-taps             ERNIE 5.5's DSpark taps (layers' mHC streams averaged): logits untouched, the last layer's against the host, rows the same however fed
     \\  ernie5_5-dspark [ckpt]    ERNIE 5.5's bundled DSpark draft (a fixture's, or ckpt's): drafts and head rows the same however fed, a record for float64
@@ -175,6 +181,7 @@ pub const usage =
     \\  qmm-prefill-tile22-contract the GB10 large-prompt 2x2 tile against the default tile
     \\  qmm-prefill-stages2-contract the GB10 two-stage prompt tile versus three stages, both Qwen shapes
     \\  cuda-prompt-gemm-profile NxK [stages2|stages3]  GB10 affine-g64 M=4096 bytes/occupancy; one target for NCU
+    \\  qmmf-sk1-contract        exact Qwen NVFP4 physical SK1 verify/prompt byte gates and controls
     \\  qmmf-prompt              BF16 K32 prompt staging: parent K64 bytes at current Flash Next shapes
     \\  qmmf-prompt-contract     K64 and K32 replacement gates with both new output controls
     \\  qmmf-prompt-repro        isolate M=65 N=8240 K=2560 SK=4 BF16 without clusters
@@ -183,6 +190,7 @@ pub const usage =
     \\  prompt-swiglu-contract    the lean gate/up SwiGLU pair against two products and the act kernel, controls red
     \\  prompt-swiglu-bench       same-process A-B-A: the lean SwiGLU pair against two products and the act kernel
     \\  int4-contract             the GPTQ int4 experts and head through gates 1-4 on this GPU, each planted control red
+    \\  fitq-contract             FITQ decode rows, producers, fused producers and routed experts through gates 1-4, controls red
     \\  mtp-rows                  tf_q36m_attn_rows: gates 1-4 (byte-equal to tf_q36m_attn a segment) and float64 alone
     \\  qwen-pages                qwen35.cu's attention cache through a page table: paged == contiguous, float64, red controls
     \\  qwen-mt2-paged            paged MT2 through the engine's dispatch == the four-tile kernel and the whole cache, red controls
@@ -215,6 +223,7 @@ pub const usage =
     \\  glm-exl3-layer <ckpt> <layer> <rank> <world>  one checkpoint layer's EXL3 experts through the GLM loader, against float64
     \\  glm-vision MODEL F32 BF16 IMG  GLM's image tower and preparation against vision_ref.py's torch runs
     \\  glm-mm-fixed              Prompt K policies: FP64, every row alone/batched, offsets and guarded tails
+    \\  glm-dsa-columns-contract  Full versus two whole-K DSA shards and gather rows on glm_mm, every byte
     \\  glm-mm-bench              GLM's bf16 linears: b16.matmul against glm_mm, by rows (one GPU)
     \\  glm-index-check           GLM's indexer with glm_index against tf_glm_scores and tf_glm_select_rows, byte for byte (one GPU)
     \\  glm-index-share-check     TF_GLM_INDEX_SHARE's runs: shared-prefix scores in one launch against each stream's own (one GPU)

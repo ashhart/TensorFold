@@ -101,7 +101,7 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
     if (ix_src or kv_src) e.barrier();
     if (ix_src) try indexer.select(x, e, w, ratio, tab);
     // sparse attention over the window and the selected compressed rows, each slot's rows over its own state
-    if (tab) |t| try each.attend(x, e, w, ratio, t) else for (segs) |*px| {
+    if (tab) |t| try each.attend(x, e, w, ratio, t) else for (segs, 0..) |*px, si| {
         const region = &px.slot.regions[l];
         const src = px.slot.source(c, l);
         const b: attn.Bind = .{
@@ -115,7 +115,11 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
             .o = cv(attn.Ref, px.row(s.o, c.heads * D * 2)),
         };
         const call: attn.Call = .{ .rows = px.rows, .heads = c.heads, .out = .bf16 };
-        if (ratio == 0) {
+        if (x.p.attn.sgmm_pipes) |*sp| {
+            const max_keys: u32 = if (ratio == 0) 0 else px.keys(ratio);
+            if (si > 0 and attn.sgmm.splitsOf(px.rows, max_keys) > 1) e.barrier();
+            try attn.sgmm.encodeDecode(sp, e, attn.sgmmBind(b), cv(attn.sgmm.Ref, s.sgmm_parts), attn.sgmmCall(call), max_keys);
+        } else if (ratio == 0) {
             try attn.encodeDecodeSwa(&x.p.attn, e, b, call);
         } else {
             try attn.encodeDecodeComp(&x.p.attn, e, b, call, px.keys(ratio));

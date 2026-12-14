@@ -111,9 +111,9 @@ pub const Lanes = struct {
     }
 
     /// Root/context copies use the same verify/keep path and shared cost allocator as every target window.
-    pub fn factsWithCopies(self: *Lanes, enabled: bool) lanes.Model {
-        self.copy_confidence = enabled and self.x.e.mtp;
-        return copy_policy.apply(self.facts(), enabled, (self.x.e.drafter == null or self.x.e.m.priced_windows) and self.costs != null);
+    pub fn factsWithCopies(self: *Lanes, policy: copy_policy.Policy) lanes.Model {
+        self.copy_confidence = policy.copies and self.x.e.mtp;
+        return copy_policy.apply(self.facts(), policy, (self.x.e.drafter == null or self.x.e.m.priced_windows) and self.costs != null);
     }
 
     fn of(ptr: *anyopaque) *Lanes {
@@ -162,20 +162,42 @@ pub const Lanes = struct {
         self.x.e.gpa.free(kv.value.marks);
     }
 
+    fn slotTaken(self: *const Lanes, slot: u32) bool {
+        var it = self.lanes.valueIterator();
+        while (it.next()) |l| if (l.slot == slot) return true;
+        return false;
+    }
+
     /// The lowest slot no stream holds.
     fn freeSlot(self: *const Lanes) u32 {
         var slot: u32 = 0;
-        while (true) : (slot += 1) {
-            var it = self.lanes.valueIterator();
-            const taken = while (it.next()) |l| {
-                if (l.slot == slot) break true;
-            } else false;
-            if (!taken) return slot;
-        }
+        while (self.slotTaken(slot)) : (slot += 1) {}
+        return slot;
+    }
+
+    /// Resident slot of the stream's matched snapshot when still live and free; null otherwise.
+    pub fn preferredSlot(self: *const Lanes, s: *const lanes.Stream) ?u32 {
+        if (s.prompt_logprobs != null) return null;
+        const saved = s.reuse.saved orelse return null;
+        const k: *const engine.Kept = @ptrCast(@alignCast(saved));
+        const len = s.prompt().len;
+        if (k.at != s.reuse.at or k.at == 0 or k.at >= len or !engine.prompt_cuts.resumes(len, s.chunks, k.at, k.below)) return null;
+        const snap = self.x.e.snaps.get(k.id) orelse return null;
+        if (snap.len == 0) return null;
+        const home = snap.home orelse return null;
+        return if (!self.slotTaken(home)) home else null;
     }
 
     pub fn claim(self: *Lanes, s: *const lanes.Stream) !*Lane {
         return self.claimUsing(s, freeSlot);
+    }
+
+    pub fn claimAt(self: *Lanes, s: *const lanes.Stream, preferred: ?u32) !*Lane {
+        if (self.lanes.getPtr(s)) |existing| return existing;
+        const slot = if (preferred) |want| (if (!self.slotTaken(want)) want else self.freeSlot()) else self.freeSlot();
+        const gop = try self.lanes.getOrPut(self.x.e.gpa, s);
+        gop.value_ptr.* = .{ .slot = slot };
+        return gop.value_ptr;
     }
 
     pub fn claimUsing(self: *Lanes, s: *const lanes.Stream, comptime choose: anytype) !*Lane {
@@ -197,7 +219,7 @@ pub const Lanes = struct {
     }
 
     fn cancelled(ptr: ?*anyopaque) bool {
-        return @as(*lanes.Stream, @ptrCast(@alignCast(ptr.?))).isCancelled();
+        return @import("cuda_prefill_stop.zig").stop(@ptrCast(@alignCast(ptr.?)));
     }
 
     // -- the vtable ---------------------------------------------------------------------------------------------
@@ -301,7 +323,6 @@ pub const Lanes = struct {
     fn cancelNow(_: ?*anyopaque) bool {
         return true;
     }
-
     /// A prompt pass begins: the stream's slot bound and its sequence fresh; where the pass resumes (a kept state).
     fn opening(self: *Lanes, s: *lanes.Stream) !?engine.Resume {
         const ids = s.prompt();
@@ -309,13 +330,16 @@ pub const Lanes = struct {
         const gpa = self.x.e.gpa;
         const share = self.cached(s);
         var owner: share_mod.Owner = .{};
+        defer owner.close(self.x.e);
         var adopt: std.ArrayList(u32) = .empty;
         defer adopt.deinit(gpa);
         // TF_KV_SHARE: the deepest kept state's pages, held for this call until the seat takes them
         const marks: []const u32 = if (share) (try share_mod.begin(self.x.e, s, &owner, &adopt)).marks else &.{};
         var held = true;
         errdefer if (held) gpa.free(marks);
-        const pages = try self.seat(s, ids.len, s.max_new, adopt.items);
+        if (self.x.e.pages) |p| p.capReply(ids.len, &s.max_new);
+        const preferred = if (share) null else self.preferredSlot(s);
+        const pages = try self.seatAt(s, ids.len, s.max_new, adopt.items, preferred);
         errdefer {
             self.x.e.release(self.lanes.get(s).?.slot);
             self.forget(s);
@@ -331,20 +355,24 @@ pub const Lanes = struct {
         held = false;
         if (share) {
             const k = owner.pending orelse return null;
+            self.x.e.cur.resume_pin = owner.pin;
+            owner.pin = null;
             s.cached = k.at;
             return .{ .id = k.id, .at = k.at };
         }
         return if (s.prompt_logprobs != null) null else self.resumeFrom(s, ids.len); // prompt rows need every row
     }
-
     /// Whether the shared prompt store keeps this content-keyed pass, with no prompt logprob rows asked.
     fn cached(self: *const Lanes, s: *const lanes.Stream) bool {
-        return share_mod.of(self.x.e) != null and share_mod.cacheable(s);
+        return share_mod.of(self.x.e) != null and @import("core").kv_prompts.cacheable(s);
     }
-
     /// The stream's slot, its pages (the cache's `adopted` first, given back on a refusal), then its sequence.
     pub fn seat(self: *Lanes, s: *const lanes.Stream, prompt: usize, max_new: usize, adopted: []const u32) ![]const u32 {
-        const l = self.claim(s) catch |err| {
+        return self.seatAt(s, prompt, max_new, adopted, null);
+    }
+
+    fn seatAt(self: *Lanes, s: *const lanes.Stream, prompt: usize, max_new: usize, adopted: []const u32, preferred: ?u32) ![]const u32 {
+        const l = self.claimAt(s, preferred) catch |err| {
             if (self.x.e.pages) |p| p.give(adopted);
             return err;
         };
@@ -374,7 +402,7 @@ pub const Lanes = struct {
 
     /// The lane host's admission: with a pool, a paged sequence and the request's pages are free.
     pub fn fits(self: *const Lanes, prompt: usize, max_tokens: usize) bool {
-        const p = self.x.e.pages orelse return true;
+        const p = self.x.e.pages orelse return true; // its wait note is rank 0's, on the engine thread
         return p.fits(prompt, max_tokens);
     }
 
@@ -532,6 +560,7 @@ pub const Lanes = struct {
     fn chancesFn(ptr: *anyopaque, s: *lanes.Stream, out: []f64) anyerror!bool {
         const self = of(ptr);
         if (self.x.e.drafter == null and self.mtp_confidence == null) return false;
+        if (self.x.e.drafter == null and s.sampling != null) return false; // a sampled draw's chance is a placeholder 1
         const l = self.lanes.getPtr(s) orelse return false;
         if (l.held_n == 0) return false;
         const n = @min(out.len, l.held_n);

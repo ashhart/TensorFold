@@ -156,6 +156,8 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
                 const x = try d.laneOf(item.stream);
                 const n: usize = item.features.rows;
                 if (n == 0 or item.follow.len < n) return error.Qwen4FeatureRows;
+                // A resumed stream opens an empty head cache past row 0: anchor shift to its first absorbed row.
+                if (x.lane.state.pos == 0 and x.lane.pend.rows == 0 and item.start > x.lane.shift) x.lane.shift = item.start;
                 if (item.start < x.lane.shift) return error.Qwen4DraftRowGap;
                 // A prompt step's rows wait for absorb_rows of them, or the prompt's last, then go in one pass.
                 const pend = &x.lane.pend;
@@ -206,7 +208,14 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             for (items) |item| {
                 const x = try d.laneOf(item.stream);
                 if (x.lane.pend.rows > 0) try d.flush(x.lane, x.slot, null);
-                if (!x.lane.absorbed) return error.Qwen4NoDraftRow;
+                if (!x.lane.absorbed) {
+                    // Exact-hit 100% cached prompt restore before the first decode token is absorbed: return depth 0.
+                    if (item.stream.cached == item.stream.prompt_len) {
+                        x.lane.count = 0;
+                        continue;
+                    }
+                    return error.Qwen4NoDraftRow;
+                }
                 const depth = @min(item.depth, max_depth);
                 for (0..depth) |j| {
                     x.lane.held[j] = try d.readout(x.lane);
@@ -242,6 +251,16 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             const normed = try o.hcNorm(0, .readout, h, c.hidden, c.eps);
             const low = try o.hcActivate(try o.hcProject(0, .readout, hybrid.Projection.down, normed), c.streams);
             const mixed = try o.hcMix(try o.hcProject(0, .readout, hybrid.Projection.up, low), normed, c.streams);
+            if (comptime @hasDecl(G, "projectArgmax")) {
+                if (d.e.canFusedArgmax()) {
+                    const out = try d.arena().take(1, 1, .i32);
+                    try d.e.gpu.projectArgmax(d.arena(), d.view.head, mixed, out.buffer, out.offset);
+                    try d.e.gpu.submit();
+                    var token: [1]u32 = undefined;
+                    try d.e.backend.read(out.buffer, out.offset, std.mem.sliceAsBytes(&token));
+                    return token[0];
+                }
+            }
             const logits = try o.project(d.view.head, mixed);
             try d.e.gpu.submit();
             const row = try d.a.alloc(u16, c.vocab);

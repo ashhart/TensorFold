@@ -60,6 +60,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             heads: Heads = .full,
             /// Extra pass slots past model layers (--loop-adapter): matching sequence only; no disk.
             extra: Extra = no_extra,
+            /// External DFlash2 sliding-window K/V rings saved at `at` (null when DFlash2 is inactive).
+            dflash_buf: ?cuda.DeviceBuffer = null,
+            dflash_from: u64 = 0,
+            dflash_end: u64 = 0,
         };
 
         /// Where a kept state's pieces sit in its buffer (move's order).
@@ -236,8 +240,28 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         }
 
+        /// TF_KV_SHARE: a state's own pieces at heads `h` (DeltaNet states, n-gram tail); its rows: the store's pages.
+        pub fn ownBytes(h: Heads) usize {
+            return bytes(0, false, h);
+        }
+
+        /// `seq`'s own pieces to (`out`) or from `kept`, queued on `stream`: at 0 `order` names no attention rows.
+        pub fn moveOwn(stream: cuda.Stream, seq: *prompt.Seq, kept: @import("core").state_walk.Kept, out: bool) !void {
+            var store: [max_parts]W.Part = undefined;
+            var of: [max_parts]u8 = undefined;
+            return W.each(try parts(seq, null, 0, &store, &of), &.{}, kept, Copy{ .s = stream, .out = out }, Copy.run);
+        }
+
+        /// A DFlash2 lane's K and V rings, layer by layer, to (`out`) or from `kept`, queued on `stream`.
+        pub fn moveRings(stream: cuda.Stream, ring: anytype, kept: @import("core").state_walk.Kept, out: bool) !void {
+            var store: [2 * @typeInfo(@TypeOf(ring.k)).array.len]W.Part = undefined;
+            for (ring.k, ring.v, 0..) |k, v, i| store[2 * i ..][0..2].* = .{ .{ .live = k.ptr, .len = k.len }, .{ .live = v.ptr, .len = v.len } };
+            return W.each(&store, &.{}, kept, Copy{ .s = stream, .out = out }, Copy.run);
+        }
+
         pub fn drop(gpa: std.mem.Allocator, stream: cuda.Stream, snap: *Snap) void {
             cuda.completion.drain(stream.d, stream, "a snapshot drop did not drain");
+            if (snap.dflash_buf) |*b| b.free();
             snap.buf.free();
             gpa.destroy(snap);
         }

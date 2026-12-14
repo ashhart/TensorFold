@@ -19,6 +19,11 @@ pub const View = struct {
 
 const fences = 8;
 
+/// TF_DSV41_KV_SKIP_CLEAN_SYNC=1: clean page-table checks skip compute.synchronize() (default off).
+pub fn skipCleanSyncOn() !bool {
+    return @import("sys").environment.read(bool, "TF_DSV41_KV_SKIP_CLEAN_SYNC", false);
+}
+
 pub const DevicePool = struct {
     gpa: std.mem.Allocator,
     d: *const cuda.Driver,
@@ -40,6 +45,7 @@ pub const DevicePool = struct {
     /// TF_CUDA_CARVEOUT=1: the display carveout the family tensors were taken from first, and the bytes it holds
     carve: ?*cuda.Carveout = null,
     carved: u64 = 0,
+    skip_clean_sync: bool = false,
 
     /// Allocates every family's tensor (zeroed), from `carve` first when it is given, and the tables for `slots` slots.
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, ctx: *const cuda.Context, pool: *Pool, compute: cuda.Stream, slots: u32, max_pages: u32, carve: ?*cuda.Carveout) !DevicePool {
@@ -126,6 +132,14 @@ pub const DevicePool = struct {
 
     /// Uploads the table entries each slot changed since the last sync, on the compute stream.
     pub fn syncTables(p: *DevicePool) !void {
+        if (p.skip_clean_sync) {
+            var dirty = false;
+            for (p.pool.slots.items) |s| {
+                if (s.id >= p.slots) return error.TooManySlots;
+                if (s.dirty_lo < s.dirty_hi) dirty = true;
+            }
+            if (!dirty) return;
+        }
         try p.compute.synchronize();
         for (p.pool.slots.items) |s| {
             if (s.id >= p.slots) return error.TooManySlots;

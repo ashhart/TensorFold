@@ -12,7 +12,7 @@ release notes identify the change.
 - Dory on CUDA with `TF_KV_SHARE=n`: a kept state resumes on a 256-token page edge, so a turn prefills up to 255 more
   tokens than the copy store would. A short resume that also keeps a new state can start 17-23 ms later than the copy
   store's on a GB10 (153 against 130 ms at 3K tokens). Each state's sliding caches take 12 pool pages (168 MiB at two loops).
-- Kolibri-1 on CUDA with `TF_KV_SHARE=n`: the prompt store keeps whole 512-token pages, so a shared start shorter
+- Bienenelfe-1 (Kolibri-1) on CUDA with `TF_KV_SHARE=n`: the prompt store keeps whole 512-token pages, so a shared start shorter
   than a page (a chat template's first 45 tokens, say) is not reused, and a prompt is cut at a page boundary. On a GB10,
   cold 2K chat prompts take about 10% longer to the first token than without the store (0.87 against 0.79 s). Decode
   speed and tokens are the same, and prompts with no shared start take the same time.
@@ -48,6 +48,13 @@ release notes identify the change.
 - @Bizuayeu's regression run on shipped 1.1.0 loaded the whole GLM-5.3-Flash NVFP4 checkpoint on two GB10s at TP=2 in 302.1 s, kept one token hash per prompt across three runs and found a passphrase in 199,307 tokens; scored prompts and more than two ranks were not covered ([#1040](https://github.com/ashhart/TensorFold/issues/1040)).
 - DeepSeek-V4.1 CUDA pieces land in this release, but the release CUDA server refuses DeepSeek checkpoints; native Metal
   support remains experimental and requires explicit opt-in.
+- Qwen3.8-27B in speed-up mode, two Macs over Thunderbolt: a pair serves one greedy stream, keeps no prompt cache,
+  does not learn, and decodes slower than one Mac (4.58 against 14.41 tokens a second at plain greedy decode on the
+  contributor's two Macs). `--prompt-cache-gib`, `--learn`, `--vision`, `--parallel` above 1 and `TF_QWEN27_LANES=0`
+  with `--drafter` are refused, and a request that samples or carries a grammar is refused by name at the head of
+  prefill. Each projection's output rows are computed on the rank that owns them with the whole-K reduction one Mac
+  uses, and a `pair_gather` joins the two bf16 halves with no arithmetic between them: pair logits are byte-identical
+  to one Mac's on the recorded fixtures.
 
 
 ## HIP builds

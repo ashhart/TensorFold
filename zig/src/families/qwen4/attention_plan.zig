@@ -8,11 +8,11 @@ pub const Plan = struct {
     pool_count: usize,
     live: usize,
     needs_scores: bool,
-    positions: [128]i32 = undefined,
-    complete: [128]i32 = undefined,
-    ends: [128]i32 = undefined,
-    keys: [128]i32 = undefined,
-    sparse: [128]i32 = undefined,
+    positions: [8192]i32 = undefined,
+    complete: [8192]i32 = undefined,
+    ends: [8192]i32 = undefined,
+    keys: [8192]i32 = undefined,
+    sparse: [8192]i32 = undefined,
     pub fn init(g: qsa.Geometry, p: qsa.Call) !Plan {
         const z = try qsa.sizes(g, p);
         var out: Plan = .{ .rows = p.rows, .start = p.start, .live = p.start + p.rows, .needs_scores = z.sparse, .first_pool = p.start / g.ratio, .pool_count = (p.start + p.rows) / g.ratio - p.start / g.ratio };

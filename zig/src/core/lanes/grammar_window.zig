@@ -9,8 +9,12 @@ pub const Prepared = struct {
     parents: []const i32,
     room: usize,
     forced: bool,
+    history: bool = false,
 };
 pub fn prepare(e: anytype, p: anytype) !Prepared {
+    return bounded(e, p, 0);
+}
+pub fn bounded(e: anytype, p: anytype, extra: usize) !Prepared {
     const a = e.arena.allocator();
     if (p.held > 0) {
         // the held drafts (a chain or a tree, in window order) come back as host tokens, grafts after them
@@ -20,13 +24,17 @@ pub fn prepare(e: anytype, p: anytype) !Prepared {
         p.tokens = try std.mem.concat(a, u32, &.{ held, p.tokens });
         p.held = 0;
     }
-    const rows = try a.alloc(u32, 1 + p.tokens.len);
+    const history: []const u32 = if (extra > 0 and e.cfg.grammar_history and p.tokens.len == 0)
+        @import("grammar_history.zig").propose(p.stream, extra)
+    else
+        &.{};
+    const rows = try a.alloc(u32, 1 + p.tokens.len + history.len);
     rows[0] = p.stream.pending.?;
-    @memcpy(rows[1..], p.tokens);
+    @memcpy(rows[1..], if (history.len != 0) history else p.tokens);
     const grows = p.stream.drafts and p.kind != .forced and e.alone;
-    const room = if (grows) @max(rows.len, e.cfg.family_width) else rows.len;
+    const room = if (grows) @max(rows.len, e.cfg.family_width) else 1 + p.tokens.len + extra;
     const row_parents = try accept.rowParents(a, rows.len, p.parents);
-    return .{ .constraint = p.stream.grammar.?, .rows = rows, .parents = row_parents, .room = room, .forced = p.kind == .forced };
+    return .{ .constraint = p.stream.grammar.?, .rows = rows, .parents = row_parents, .room = room, .history = history.len > 0, .forced = p.kind == .forced };
 }
 pub fn walk(prepared: Prepared, a: std.mem.Allocator, profile: *timing.Profile) !grammar.Window {
     return timing.window(prepared.constraint, a, prepared.rows, prepared.parents, prepared.forced, prepared.room, profile);
@@ -34,12 +42,17 @@ pub fn walk(prepared: Prepared, a: std.mem.Allocator, profile: *timing.Profile) 
 pub fn apply(e: anytype, p: anytype, prepared: Prepared, w: grammar.Window) !void {
     const a = e.arena.allocator();
     p.masks = w.masks;
-    if (w.rows.len == prepared.rows.len and w.extra.len == 0) return;
+    if (!prepared.history and w.rows.len == prepared.rows.len and w.extra.len == 0) return;
     if (w.rows.len < prepared.rows.len) p.lanes = null; // the tree shape no longer matches the rows
     const kept = try a.alloc(u32, w.rows.len - 1 + w.extra.len);
     for (kept[0 .. w.rows.len - 1], w.rows[1..]) |*t, r| t.* = prepared.rows[r];
     @memcpy(kept[w.rows.len - 1 ..], w.extra);
     p.tokens = kept;
+    if (prepared.history) {
+        p.kind = if (kept.len > 0) .grammar else .none;
+        p.grammar_from = @intFromBool(kept.len > 0);
+        return;
+    }
     if (w.extra.len > 0) p.grammar_from = @intCast(w.rows.len);
     if (p.parents != null) {
         // the grammar drafts only past a chain's last kept row (Constraint.chain), so its drafts extend that chain
@@ -60,8 +73,11 @@ pub fn apply(e: anytype, p: anytype, prepared: Prepared, w: grammar.Window) !voi
     if (p.kind != .forced and w.rows.len == 1) p.kind = if (w.extra.len > 0) .grammar else .none;
 }
 pub fn constrain(e: anytype, p: anytype) !void {
+    return constrainBounded(e, p, 0);
+}
+pub fn constrainBounded(e: anytype, p: anytype, extra: usize) !void {
     if (p.stream.grammar == null) return @import("draft_hint.zig").attach(e, p);
-    const prepared = try prepare(e, p);
+    const prepared = try bounded(e, p, extra);
     var profile: timing.Profile = .{ .clock = e.clock };
     defer timing.record(e, p.stream, profile);
     try apply(e, p, prepared, try walk(prepared, e.arena.allocator(), &profile));

@@ -10,6 +10,10 @@ const images = @import("images.zig");
 const audio = @import("audio.zig");
 const Server = @import("server.zig").Server;
 const Value = json.Value;
+
+test {
+    _ = @import("audio_literal_test.zig");
+}
 const Cx = errors.Cx;
 
 /// With image input, `ids` holds each image's tokens, `images` the images and `cache_key` the prompt the cache matches.
@@ -151,8 +155,10 @@ fn render(srv: *Server, a: std.mem.Allocator, messages: Value, options_: model_t
     var options = options_;
     if (starts != null) options.message_starts = &bytes;
     // audio input: the messages the chat template renders (audio.zig)
-    const view = if (srv.info.audio) |o| try audio.forTemplate(a, messages, o.locator) else messages;
-    var rendered = try srv.text.render(a, view, options, problem);
+    const literal = try @import("audio_literal.zig").prepare(a, messages, if (srv.info.audio) |o| o.locator else "", srv.text, options);
+    const view = if (srv.info.audio) |o| try audio.forTemplate(a, literal.messages, o.locator) else messages;
+    var rendered = try literal.restore(a, try srv.text.render(a, view, options, problem));
+    if (literal.marker != null) bytes = &.{};
     if (srv.info.vision) |v| if (v.video) |o| if (o.video_text.len > 0) {
         const word = try srv.text.tokenString(a, o.video_token);
         rendered = try rendered.replaceTemplate(a, o.video_text, word);
@@ -165,7 +171,9 @@ fn render(srv: *Server, a: std.mem.Allocator, messages: Value, options_: model_t
 
 /// The template's text for `messages`; with image input, a marker the text spells is ordinary text (images.zig).
 pub fn renderText(srv: *Server, a: std.mem.Allocator, messages: Value, options: model_text.RenderOptions, problem: *[]const u8) model_text.Error!model_text.Rendered {
-    var rendered = try srv.text.render(a, messages, options, problem);
+    const literal = try @import("audio_literal.zig").prepare(a, messages, if (srv.info.audio) |o| o.locator else "", srv.text, options);
+    const view = if (srv.info.audio) |o| try audio.forTemplate(a, literal.messages, o.locator) else messages;
+    var rendered = try literal.restore(a, try srv.text.render(a, view, options, problem));
     if (srv.info.vision) |v| if (v.video) |o| if (o.video_text.len > 0) {
         const word = try srv.text.tokenString(a, o.video_token);
         rendered = try rendered.replaceTemplate(a, o.video_text, word);
@@ -293,7 +301,7 @@ fn prepareFull(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort:
     if (history_len == 0 and prompt.len > 1 and std.mem.eql(u32, history, prompt)) history_len = prompt.len - 1; // a template with no generation suffix
     if (history_len > 0) history_len = continuedLen(srv, cx, input.messages, input.tools, thinking, effort, history, history_len);
     // --vision: placeholders expanded to image tokens before the window, chunks and cache see it; no rewind kept
-    if (try images.expandWith(srv.info.vision, if (srv.config.vision_urls) images.Fetch.network(srv.io) else null, srv.text, cx, input.messages, prompt, history_len, input.image_bytes)) |x| return .{ .ids = x.ids, .history_len = x.history_len, .images = x.images, .cache_key = x.cache_key, .frames = x.frames };
+    if (try images.expandWithLimits(srv.info.vision, if (srv.config.vision_urls) images.Fetch.network(srv.io) else null, srv.text, cx, input.messages, prompt, history_len, srv.imageLimitsFor(input.image_bytes, input.image_picture), srv.imageCache())) |x| return .{ .ids = x.ids, .history_len = x.history_len, .images = x.images, .cache_key = x.cache_key, .frames = x.frames };
     // audio input: the rendered prompt with each clip's rows (audio.zig)
     if (try audio.expand(srv.info.audio, cx, input.messages, prompt, history_len)) |x| return .{ .ids = x.ids, .history_len = x.history_len, .audios = x.audios, .cache_key = x.cache_key };
     const count = if (input.messages == .array) input.messages.array.len else 0;

@@ -76,7 +76,18 @@ test "glm request starts: a kept state off the new request's cold cuts, or over 
     e.gpa = std.testing.allocator;
     e.snaps = .empty;
     defer e.snaps.deinit(e.gpa);
-    try e.snaps.put(e.gpa, 7, undefined); // every rank holds state 7; resumeFrom reads no more of it
+    const kept: @import("cuda_engine_types.zig").Snap = .{
+        .lease = .{},
+        .len = 1,
+        .pos = 2 * m,
+        .mtp_len = 0,
+        .cur = &.{},
+        .bases = .{ 0, 0 },
+    };
+    try e.snaps.put(e.gpa, 7, kept);
+    var expired = kept;
+    expired.len = 0;
+    try e.snaps.put(e.gpa, 9, expired);
     var self: Lanes = .{ .x = .{ .e = &e, .link = undefined } };
     const Case = struct { kept: []const u32, cuts: []const u32, why: ?anyerror, id: u64 = 7, at: u32 = 2 * m };
     const cases = [_]Case{
@@ -90,6 +101,7 @@ test "glm request starts: a kept state off the new request's cold cuts, or over 
         .{ .kept = &.{m}, .cuts = &.{}, .why = null }, // a start on the grid chunks as the grid does
         .{ .kept = &.{ 300, 2 * m }, .cuts = &.{ 300, 2 * m, 3 * m }, .why = null },
         .{ .kept = &.{ 300, 2 * m }, .cuts = &.{ 300, 2 * m }, .why = error.SnapshotStale, .id = 8 }, // no rank holds 8
+        .{ .kept = &.{ 300, 2 * m }, .cuts = &.{ 300, 2 * m }, .why = error.SnapshotStale, .id = 9 }, // expired cut
     };
     for (cases) |c| {
         var k: engine.Kept = .{ .id = c.id, .at = c.at, .below = prompt_cuts.below(c.kept, c.at) };
@@ -324,7 +336,18 @@ test "shared head costs: facts().draft_streams is true for shared MTP and false 
     try std.testing.expect(shared_lanes.facts().draft_streams);
 }
 
-test "shared head costs: a 3-stream shared MTP round sends one draft message to a fake Leader; lone and alone keep serial draft" {
+test "shared head costs: facts().shared_heads is true only where a shared price table exists" {
+    var e: engine.Engine = undefined;
+    e.mtp = true;
+    e.drafter = null;
+    e.m.priced_windows = false;
+    var shared_lanes: Lanes = .{ .x = .{ .e = &e, .link = undefined } };
+    try std.testing.expect(!shared_lanes.facts().shared_heads); // shared MTP has no table: lone rounds only
+    e.drafter = @ptrFromInt(16);
+    try std.testing.expect(shared_lanes.facts().shared_heads); // DFlash2 prices its shared rounds
+}
+
+test "shared head costs: a 3-stream shared MTP round verifies without head drafts (no shared table); lone and alone keep serial draft" {
     const a = std.testing.allocator;
     var real_e: engine.Engine = undefined;
     real_e.mtp = true;
@@ -353,7 +376,7 @@ test "shared head costs: a 3-stream shared MTP round sends one draft message to 
     fb.x.shared_drafts = 0;
     fb.x.keeps = 0;
     fb.shared_verifies = 0;
-    _ = try core.step(); // one 3-stream shared verify + draft round
+    _ = try core.step(); // one 3-stream shared verify round: the head gets zero unpriced draft depth
     try std.testing.expectEqual(@as(usize, 1), fb.shared_verifies);
     try std.testing.expectEqual(@as(usize, 1), fb.x.draftMessages());
     try std.testing.expectEqual(@as(usize, 1), fb.x.shared_drafts);
@@ -363,7 +386,7 @@ test "shared head costs: a 3-stream shared MTP round sends one draft message to 
     try std.testing.expectEqualSlices(u32, &.{ 0, 1, 2 }, fb.x.last_slots[0..3]);
     for (fb.x.last_kept[0..3], fb.x.last_depths[0..3]) |kept, depth| {
         try std.testing.expect(kept >= 1);
-        try std.testing.expect(depth >= 1);
+        try std.testing.expectEqual(@as(usize, 0), depth);
     }
 
     // One-stream round keeps today's lone Leader.draft path.
@@ -479,4 +502,45 @@ test "shared head costs: cohort validation precedes every keep and device operat
     }
     try std.testing.expectError(error.WindowTooWide, e.draftShared(&parts));
     try std.testing.expectEqual(@as(usize, 10), seqs[0].st.mtp_len);
+}
+
+test "resident slots: preferredSlot claims a free resident home and falls back when taken or ineligible" {
+    const a = std.testing.allocator;
+    const m = fw.prefill_rows;
+    var e: engine.Engine = undefined;
+    e.gpa = a;
+    e.snaps = .empty;
+    defer e.snaps.deinit(a);
+    try e.snaps.put(a, 7, .{
+        .lease = .{},
+        .len = 1,
+        .pos = m,
+        .mtp_len = 0,
+        .cur = &.{},
+        .bases = .{ 0, 0 },
+        .home = 1,
+    });
+    var self: Lanes = .{ .x = .{ .e = &e, .link = undefined } };
+    defer self.lanes.deinit(a);
+    var kept: engine.Kept = .{ .id = 7, .at = m };
+    var tokens: [m + 8]u32 = @splat(1);
+    var s1 = try lanes.Stream.init(a, .{ .id = "s1", .prompt = &tokens, .max_new = 1, .reuse = .{ .at = m, .saved = &kept } });
+    defer s1.deinit(a);
+    // Slot 0 is free, yet preferredSlot picks resident home slot 1.
+    try std.testing.expectEqual(@as(?u32, 1), self.preferredSlot(&s1));
+    const l1 = try self.claimAt(&s1, self.preferredSlot(&s1));
+    try std.testing.expectEqual(@as(u32, 1), l1.slot);
+    // While slot 1 is taken, another stream matching snapshot 7 falls back to free slot 0.
+    var s2 = try lanes.Stream.init(a, .{ .id = "s2", .prompt = &tokens, .max_new = 1, .reuse = .{ .at = m, .saved = &kept } });
+    defer s2.deinit(a);
+    try std.testing.expectEqual(@as(?u32, null), self.preferredSlot(&s2));
+    try std.testing.expectEqual(@as(u32, 0), (try self.claimAt(&s2, self.preferredSlot(&s2))).slot);
+    // Expired snapshot or prompt_logprobs disables preference.
+    _ = self.lanes.remove(&s1);
+    try std.testing.expectEqual(@as(?u32, 1), self.preferredSlot(&s2));
+    s2.prompt_logprobs = 1;
+    try std.testing.expectEqual(@as(?u32, null), self.preferredSlot(&s2));
+    s2.prompt_logprobs = null;
+    e.snaps.getPtr(7).?.len = 0;
+    try std.testing.expectEqual(@as(?u32, null), self.preferredSlot(&s2));
 }

@@ -7,14 +7,14 @@
 #define GUARD_BYTES 32
 #define GUARD_BYTE 0xa7
 
-static inline float *guarded_buffer(unsigned char *memory, size_t bytes) {
+static inline void *guarded_buffer(unsigned char *memory, size_t bytes) {
     unsigned char *data = memory + GUARD_BYTES;
     memset(memory, GUARD_BYTE, GUARD_BYTES);
     memset(data + bytes, GUARD_BYTE, GUARD_BYTES);
-    return (float *)data;
+    return data;
 }
 
-static inline int guards_intact(const float *data, size_t bytes) {
+static inline int guards_intact(const void *data, size_t bytes) {
     const unsigned char *begin = (const unsigned char *)data - GUARD_BYTES;
     const unsigned char *end = (const unsigned char *)data + bytes;
     for (int i = 0; i < GUARD_BYTES; ++i) {

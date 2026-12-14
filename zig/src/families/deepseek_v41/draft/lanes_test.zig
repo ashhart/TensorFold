@@ -11,7 +11,7 @@ const gpa = std.testing.allocator;
 
 const Case = struct { prompt: []const u32, max_new: u32 = 60, sampling: ?lanes.Sampling = null, drafts: bool = true, copies: bool = false };
 
-const Setup = struct { siblings: u32 = 0, joint: u2 = 1, skip: bool = true, costs: Prices = .served, slots: u32 = 4, dims: twin.Dims = .{}, depth: depth.Settings = .{}, spec: bool = false, lane_alloc: bool = false };
+const Setup = struct { siblings: u32 = 0, joint: u2 = 1, skip: bool = true, costs: Prices = .served, slots: u32 = 4, dims: twin.Dims = .{}, depth: depth.Settings = .{}, spec: bool = false, spec_nucleus: bool = false, lane_alloc: bool = false, draft_temp_scale: f64 = 1.0, draft_temp_adapt: bool = false };
 
 const Prices = enum { served, flat, cheap };
 
@@ -65,7 +65,7 @@ fn run(cases: []const Case, setup: Setup) !Run {
         set.joint = setup.joint;
         set.skip = setup.skip;
         break :d set;
-    }, .spec = .{ .on = setup.spec }, .lane_alloc = setup.lane_alloc });
+    }, .spec = .{ .on = setup.spec, .nucleus = setup.spec_nucleus }, .draft_temp_scale = setup.draft_temp_scale, .draft_temp_adapt = setup.draft_temp_adapt, .lane_alloc = setup.lane_alloc });
     defer x.deinit();
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -288,4 +288,43 @@ test "lane allocator: priced copies preserve serial tokens and the same control 
     try std.testing.expectEqual(on.window_hash, replay.window_hash);
     try std.testing.expectEqual(on.rows, replay.rows);
     try std.testing.expectEqual(on.passes, replay.passes);
+}
+
+test "draft_temp_scale preserves exact serial parity at T>0 with spec active" {
+    var p: [40]u32 = undefined;
+    for (&p, 0..) |*x, i| x.* = @intCast((i * 7 + 13) % 40);
+    for ([_]lanes.Sampling{ hot, warm }) |smp| {
+        const c: Case = .{ .prompt = &p, .max_new = 64, .sampling = smp };
+        const want = try serial(c, .{});
+        defer gpa.free(want);
+        for ([_]f64{ 0.0, 0.5, 0.7, 1.0, 1.3 }) |scale| {
+            var r = try run(&.{c}, .{ .spec = true, .draft_temp_scale = scale });
+            defer r.deinit();
+            try std.testing.expectEqualSlices(u32, want, r.out[0]);
+            try std.testing.expectEqual(@as(u64, 0), r.spec.miss.get(.inputs));
+        }
+    }
+}
+
+test "draft_temp_adapt preserves exact serial parity at T>0 with spec active" {
+    const cases = [_]Case{
+        .{ .prompt = &p1, .sampling = hot, .max_new = 40 },
+        .{ .prompt = &p2, .sampling = .{ .temperature = 0.6, .top_p = 0.9, .seed = 7 }, .max_new = 40 },
+    };
+    for (cases) |c| {
+        for ([_]f64{ 0.7, 1.0 }) |scale| {
+            const nucleus = spec_mod.isNucleus(c.sampling);
+            const baseline = try run(&.{c}, .{ .spec = true, .spec_nucleus = nucleus, .draft_temp_scale = scale });
+            defer baseline.deinit();
+            const adapted = try run(&.{c}, .{ .spec = true, .spec_nucleus = nucleus, .draft_temp_scale = scale, .draft_temp_adapt = true });
+            defer adapted.deinit();
+            for ([_]Run{ baseline, adapted }) |r| {
+                try expectSerial(&.{c}, r, .{});
+                try std.testing.expect(r.spec.launched > 0 and r.spec.hit > 0);
+                try std.testing.expectEqual(r.spec.launched, r.spec.hit + r.spec.missed());
+                try std.testing.expectEqual(@as(u64, 0), r.spec.miss.get(.inputs));
+            }
+            for (baseline.out, adapted.out) |a, b| try std.testing.expectEqualSlices(u32, a, b);
+        }
+    }
 }

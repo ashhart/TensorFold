@@ -126,6 +126,8 @@ pub const Group = struct {
     a: std.mem.Allocator,
     mod: cuda.Module,
     entries: [5]Grouped,
+    sum_mod: cuda.Module,
+    items: [4]@import("contract_exl3_items.zig").Items,
 
     pub fn create(a: std.mem.Allocator, gpu: check.Gpu, s: cuda.Stream, controls: cuda.Module, kernels: *std.ArrayList(g.Kernel)) !*Group {
         const self = try a.create(Group);
@@ -143,11 +145,20 @@ pub const Group = struct {
         }
         errdefer for (&self.entries) |*x| x.deinit();
         for (&self.entries) |*x| try kernels.append(a, x.kernel());
+        self.sum_mod = try cuda.Module.load(gpu.d, cuda.kernels.attn_train);
+        errdefer self.sum_mod.unload();
+        const sum_parts = try self.sum_mod.function("tf_sum_parts");
+        for (&self.items, 0..) |*t, i| {
+            t.* = .{ .rig = .{ .gpu = gpu, .s = s }, .mod = self.mod, .sum_parts = sum_parts, .down = i % 2 == 1, .short = i >= 2 };
+            try kernels.append(a, t.kernel());
+        }
         return self;
     }
 
     pub fn destroy(self: *Group) void {
         for (&self.entries) |*x| x.deinit();
+        for (&self.items) |*t| t.deinit();
+        self.sum_mod.unload();
         self.mod.unload();
         self.a.destroy(self);
     }

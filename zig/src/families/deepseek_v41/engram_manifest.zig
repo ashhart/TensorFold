@@ -351,8 +351,8 @@ fn checkText(a: Allocator, io: Io, release_dir: []const u8, tables_dir: []const 
     for (m.tables, 0..) |t, ti| {
         const w = m.sources[ti * 2];
         const s = m.sources[ti * 2 + 1];
-        try sourceMatches(a, io, &pack, w);
-        try sourceMatches(a, io, &pack, s);
+        const w_in = try sourceMatches(a, io, &pack, w);
+        const s_in = try sourceMatches(a, io, &pack, s);
         const tpath = try std.fs.path.join(a, &.{ tables_dir, t.file });
         defer a.free(tpath);
         const f = std.Io.Dir.cwd().openFile(io, tpath, .{}) catch return error.EngramShardCorrupt;
@@ -363,6 +363,19 @@ fn checkText(a: Allocator, io: Io, release_dir: []const u8, tables_dir: []const 
         if (try f.readPositionalAll(io, &hb, 0) != 48) return error.EngramShardCorrupt;
         const h = er.Header.parse(&hb, size) catch return error.EngramShardCorrupt;
         if (h.layer != t.layer or h.lo != t.lo or h.hi != t.hi or h.total != t.total) return error.EngramShardCorrupt;
+        // The manifest's recorded shape must match the shard's row count, as it does when the pack is consulted.
+        if (w.shape.len == 0 or w.shape[0] != t.total or s.shape.len == 0 or s.shape[0] != t.total)
+            return error.EngramShardCorrupt;
+        if (w_in != s_in) return error.EngramSourceMismatch;
+        if (!w_in) {
+            // External tables: size, header, layer and range hold, and full still hashes the shard.
+            if (full) {
+                const whole = try shaOf(f, io);
+                if (!std.mem.eql(u8, &whole, &t.sha)) return error.EngramShardCorrupt;
+                got.bytes += t.size;
+            }
+            continue;
+        }
         const wi = pack.get(w.name).?;
         const si = pack.get(s.name).?;
         // a shard's rows are the release table's: its total must be the tensor's row count, so global reads stay inside
@@ -406,8 +419,9 @@ pub fn shardOf(name: []const u8) ?struct { layer: u32, rank: u32, world: u32 } {
 }
 
 /// One recorded source tensor against its release pack: file, dtype, shape, offset and length still match.
-fn sourceMatches(a: Allocator, io: Io, p: *const Pack, s: Source) !void {
-    const i = p.get(s.name) orelse return error.EngramSourceMismatch;
+fn sourceMatches(a: Allocator, io: Io, p: *const Pack, s: Source) !bool {
+    // A quantized checkpoint omits the Engram embed tables, so the release tensor is not in the pack.
+    const i = p.get(s.name) orelse return false;
     if (!std.mem.eql(u8, dtypeName(i.dtype), s.dtype) or !std.mem.eql(usize, i.dims(), s.shape) or !std.mem.eql(u8, p.files.items[i.file], s.file) or i.start != s.offset or i.nbytes != s.length) return error.EngramSourceMismatch;
     const spath = try std.fs.path.join(a, &.{ p.dir, s.file });
     defer a.free(spath);
@@ -415,6 +429,7 @@ fn sourceMatches(a: Allocator, io: Io, p: *const Pack, s: Source) !void {
     defer f.close(io);
     const len = try f.length(io);
     if (len < i.start + i.nbytes) return error.EngramSourceMismatch;
+    return true;
 }
 
 fn lessName(_: void, x: []const u8, y: []const u8) bool {

@@ -67,7 +67,7 @@ fn attempt(c: *const cfg.Config, backend: admission.Backend, weights: Weights, b
     o.streams = streams;
     o.capacity = capacity;
     o.mapped = null;
-    const draw_bytes = try draw.drawBytes(c.vocab, try admission.maxBatchRows(o), streams);
+    const draw_bytes = try draw.drawBytes(c.vocab, try admission.verifyRows(o), streams);
     if (cache > limit or draw_bytes > limit - cache) return null;
     o.budget = limit - cache - draw_bytes;
     const plan = admission.Plan.make(c, backend, try weights.atRows(try admission.maxBatchRows(o)), o, p) catch |err| {

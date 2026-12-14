@@ -34,6 +34,13 @@ fn shapesOf(n: usize, k: usize) [5]c.Shape {
 }
 const up_shapes = shapesOf(inter, hidden);
 const down_shapes = shapesOf(hidden, inter);
+fn scheduleShapes(n: usize, k: usize) [16]c.Shape {
+    var out: [16]c.Shape = undefined;
+    for (&out, 1..) |*shape, rows| shape.* = .{ .rows = rows, .n = n, .k = k };
+    return out;
+}
+const schedule_up = scheduleShapes(inter, hidden);
+const schedule_down = scheduleShapes(hidden, inter);
 fn none(_: c.Shape) usize {
     return 0;
 }
@@ -74,12 +81,21 @@ pub const Base = struct {
     gate_up: mtl.Pipeline,
     down: mtl.Pipeline,
     quant: mtl.Pipeline,
-    fn init(device: mtl.Device) !Base {
-        const lib = try mtl.Library.fromSource(device, family.metal_tfq6_sources.source, .{ .language = mtl.types.languageVersion(3, 1) });
+    fn init(device: mtl.Device, runtime: bool) !Base {
+        const options: mtl.CompileOptions = if (runtime and device.tensorUnits()) mtl.CompileOptions.mlx() else .{ .language = mtl.types.languageVersion(3, 1) };
+        const lib = try mtl.Library.fromSource(device, family.metal_tfq6_sources.source, options);
         defer lib.deinit();
         var out: Base = undefined;
-        inline for (.{ "bucket", "shared", "gate_up", "down", "quant" }, .{ "tfq6_moe_bucket_tokens", "q4_tfq6_shared_tiles", "tfq6_moe_gu_swiglu_batched_a8", "tfq6_moe_down_batched_a8_bf16", "tfq6_fwht128_x_a8_bf16" }) |field, name|
-            @field(out, field) = try mtl.Pipeline.init(device, lib, name, false);
+        var made: usize = 0;
+        errdefer inline for (.{ "bucket", "shared", "gate_up", "down", "quant" }, 0..) |field, i| {
+            if (i < made) @field(out, field).deinit();
+        };
+        inline for (.{ "bucket", "shared", "gate_up", "down", "quant" }, .{ "tfq6_moe_bucket_tokens", "q4_tfq6_shared_tiles", "tfq6_moe_gu_swiglu_batched_a8", "tfq6_moe_down_batched_a8_bf16", "tfq6_fwht128_x_a8_bf16" }) |field, name| {
+            const pipe = try mtl.Pipeline.init(device, lib, name, false);
+            @field(out, field) = pipe;
+            made += 1;
+            if (runtime and (pipe.maxThreads() < 256 or pipe.simdWidth() != 32)) return error.Qwen4SchedulePipelineLimit;
+        }
         return out;
     }
     fn deinit(b: *Base) void {
@@ -95,6 +111,8 @@ pub const Probe = struct {
     base: *const Base,
     kind: Kind,
     control: Control,
+    scheduling: bool = false,
+    omit_work: bool = false,
     label: [96]u8 = undefined,
     pipes: [4]mtl.Pipeline,
     arena: ?std.heap.ArenaAllocator = null,
@@ -150,16 +168,18 @@ pub const Probe = struct {
             .gate_up => "tfq6_block_quant, tfq6_block_dot, tfq6_block_gate_up",
             .down => "tfq6_block_quant, tfq6_block_dot, tfq6_block_down",
         };
-        const name = if (p.control == .production)
+        const name = if (p.scheduling)
+            std.fmt.bufPrint(&p.label, "{s}qwen4 tfp6 schedule {t}", .{ if (p.omit_work) "control: " else "", p.kind }) catch unreachable
+        else if (p.control == .production)
             std.fmt.bufPrint(&p.label, "qwen4 blocks {t}", .{p.kind}) catch unreachable
         else
             std.fmt.bufPrint(&p.label, "control: qwen4 blocks {t}, {t}", .{ p.kind, p.control }) catch unreachable;
-        return .{ .ctx = p, .vt = &vt, .control = plan(p.control).gate, .spec = .{
+        return .{ .ctx = p, .vt = &vt, .control = if (p.omit_work) .shapes else plan(p.control).gate, .spec = .{
             .name = name,
             .accum = .none,
             .depth = none,
             .out = .raw,
-            .served = if (p.kind == .down) &down_shapes else &up_shapes,
+            .served = if (p.scheduling) (if (p.kind == .down) &schedule_down else &schedule_up) else (if (p.kind == .down) &down_shapes else &up_shapes),
             .replaces = switch (p.kind) {
                 .quant => "tfq6_fwht128_x_a8_bf16",
                 .gate_up => "tfq6_moe_gu_swiglu_batched_a8",
@@ -174,7 +194,7 @@ pub const Probe = struct {
         return @intFromBool(p.kind == .down);
     }
     fn routedTiles(p: *const Probe) usize {
-        return ceil(p.rows * top, bm) + routed;
+        return ceil(p.rows * top, bm) + (if (p.scheduling) @as(usize, 256) else routed);
     }
     fn params(p: *const Probe) Blocks {
         return .{ .rows = @intCast(p.rows), .stage = p.stage(), .tiles = if (p.rows == 1) 0 else @intCast(@min(p.routedTiles(), p.rows * top)) };
@@ -239,15 +259,22 @@ pub const Probe = struct {
         for (picks, 0..) |*v, i| {
             const row = i / top;
             const slot = i % top;
-            v.* = @intCast(rng.uintLessThan(u32, routed));
-            if (row % 5 == 0 and slot == 7) v.* = routed;
-            if (row % 5 == 2 and slot == 3) v.* = -1;
-            if (row % 5 == 4 and slot == 6) v.* = std.math.maxInt(i32);
+            if (p.scheduling) {
+                // Eight experts each hold exactly rows slots; companion order rotates without changing occupancy.
+                v.* = @intCast((slot + row + seed % top) % top);
+            } else {
+                v.* = @intCast(rng.uintLessThan(u32, routed));
+                if (row % 5 == 0 and slot == 7) v.* = routed;
+                if (row % 5 == 2 and slot == 3) v.* = -1;
+                if (row % 5 == 4 and slot == 6) v.* = std.math.maxInt(i32);
+            }
         }
         // Row 0 picks the experts whose block scales the non-finite fill plants.
-        picks[0] = 2;
-        picks[1] = 5;
-        picks[2] = 4;
+        if (!p.scheduling) {
+            picks[0] = 2;
+            picks[1] = 5;
+            picks[2] = 4;
+        }
         p.picks_host = picks;
         const r = &p.rig;
         p.words = try r.input(std.mem.sliceAsBytes(words));
@@ -326,7 +353,7 @@ pub const Probe = struct {
         e.barrier();
     }
     fn bucket(p: *Probe, e: mtl.ComputeEncoder) void {
-        const params_: Bucket = .{ .rows = @intCast(p.rows), .top_k = top, .experts = routed };
+        const params_: Bucket = .{ .rows = @intCast(p.rows), .top_k = top, .experts = if (p.scheduling) 256 else routed };
         e.setPipeline(p.base.bucket);
         set(e, &.{ p.picks, p.tiles[0], p.slots[0] });
         e.setBytes(std.mem.asBytes(&params_), 3);
@@ -334,6 +361,12 @@ pub const Probe = struct {
         e.barrier();
     }
     pub fn run(p: *Probe) !void {
+        if (p.scheduling) {
+            const pass = p.rig.begin();
+            p.batched(pass.e, p.out, true);
+            try p.rig.finish(pass);
+            return;
+        }
         if (p.kind == .quant) @memset(p.rig.bytes(p.xq, p.lens[0] * 4), 0xff);
         const pass = p.rig.begin();
         if (p.kind != .quant and p.rows > 1) p.bucket(pass.e);
@@ -369,32 +402,36 @@ pub const Probe = struct {
                 e.dispatchGroups(mtl.Size.of(hidden / 128, 1, 1), mtl.Size.of(32, 1, 1));
             };
         } else {
-            p.bucket(e);
-            const shared: Bucket = .{ .rows = @intCast(p.rows), .top_k = 1, .experts = ids };
-            e.setPipeline(p.base.shared);
-            set(e, &.{ p.tiles[1], p.slots[1] });
-            e.setBytes(std.mem.asBytes(&shared), 2);
-            e.dispatchThreads(mtl.Size.of(p.rows, 1, 1), mtl.Size.of(64, 1, 1));
-            e.barrier();
-            const down = p.kind == .down;
-            const n: usize = if (down) hidden else inter;
-            const k: usize = if (down) inter else hidden;
-            for (0..2) |i| {
-                const moe: Moe = .{ .rows = @intCast(p.rows), .top_k = if (i == 0) top else 1, .n = @intCast(n), .k = @intCast(k), .orig_n = @intCast(n), .orig_k = @intCast(k) };
-                const tiles = if (i == 0) p.routedTiles() else ceil(p.rows, bm);
-                const input = if (i == 1 and down) p.x_shared else p.x;
-                e.setPipeline(if (down) p.base.down else p.base.gate_up);
-                // rb_rates and rb_woffs are never read for uniform-rate experts
-                if (down) set(e, &.{ p.words, p.scales, p.vecs, p.vecs, p.vecs, p.descs[2], input, p.tiles[i], p.slots[i], p.orig[i] }) else set(e, &.{ p.words, p.scales, p.vecs, p.vecs, p.vecs, p.descs[0], p.descs[1], input, p.tiles[i], p.slots[i], p.orig[i] });
-                e.setBytes(std.mem.asBytes(&moe), if (down) 10 else 11);
-                e.dispatchGroups(mtl.Size.of(tiles, n / 128, 1), mtl.Size.of(256, 1, 1));
-                e.barrier();
-            }
+            p.batched(e, p.orig, false);
         }
         try p.rig.finish(pass);
         p.baseline.clearRetainingCapacity();
         for (p.orig, p.lens) |ref, len| try p.baseline.appendSlice(p.a, p.rig.bytes(ref, len));
         return p.baseline.items;
+    }
+    fn batched(p: *Probe, e: mtl.ComputeEncoder, outputs: [2]rig_.Ref, tight: bool) void {
+        p.bucket(e);
+        const shared: Bucket = .{ .rows = @intCast(p.rows), .top_k = 1, .experts = ids };
+        e.setPipeline(p.base.shared);
+        set(e, &.{ p.tiles[1], p.slots[1] });
+        e.setBytes(std.mem.asBytes(&shared), 2);
+        e.dispatchThreads(mtl.Size.of(p.rows, 1, 1), mtl.Size.of(64, 1, 1));
+        e.barrier();
+        const down = p.kind == .down;
+        const n: usize = if (down) hidden else inter;
+        const k: usize = if (down) inter else hidden;
+        for (0..2) |i| {
+            const moe: Moe = .{ .rows = @intCast(p.rows), .top_k = if (i == 0) top else 1, .n = @intCast(n), .k = @intCast(k), .orig_n = @intCast(n), .orig_k = @intCast(k) };
+            const capacity = if (i == 0) p.routedTiles() else ceil(p.rows, bm);
+            const tiles = if (tight and p.omit_work and i == 0) 1 else family.metal_tfq6_schedule.gridTiles(capacity, p.rows, if (i == 0) top else 1, tight);
+            const input = if (i == 1 and down) p.x_shared else p.x;
+            e.setPipeline(if (down) p.base.down else p.base.gate_up);
+            // rb_rates and rb_woffs are never read for uniform-rate experts
+            if (down) set(e, &.{ p.words, p.scales, p.vecs, p.vecs, p.vecs, p.descs[2], input, p.tiles[i], p.slots[i], outputs[i] }) else set(e, &.{ p.words, p.scales, p.vecs, p.vecs, p.vecs, p.descs[0], p.descs[1], input, p.tiles[i], p.slots[i], outputs[i] });
+            e.setBytes(std.mem.asBytes(&moe), if (down) 10 else 11);
+            e.dispatchGroups(mtl.Size.of(tiles, n / 128, 1), mtl.Size.of(256, 1, 1));
+            e.barrier();
+        }
     }
     fn expertOf(p: *const Probe, unit: usize) ?usize {
         if (unit >= p.rows * top) return if (unit < p.units()) routed else null;
@@ -442,16 +479,17 @@ pub const Probe = struct {
 pub const Suite = struct {
     a: std.mem.Allocator,
     base: Base,
+    schedule_base: ?Base = null,
     probes: std.ArrayList(Probe) = .empty,
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, out: *std.ArrayList(g.Kernel), only: ?[]const u8) !*Suite {
         const s = try a.create(Suite);
-        const base = Base.init(device) catch |err| {
+        const base = Base.init(device, false) catch |err| {
             a.destroy(s);
             return err;
         };
         s.* = .{ .a = a, .base = base };
         errdefer s.destroy();
-        try s.probes.ensureTotalCapacity(a, std.enums.values(Control).len + 2);
+        try s.probes.ensureTotalCapacity(a, std.enums.values(Control).len + 6);
         for (std.enums.values(Control)) |control| {
             const kinds: []const Kind = if (control == .production) &.{ .quant, .gate_up, .down } else &.{plan(control).kind};
             for (kinds) |kind| {
@@ -462,11 +500,22 @@ pub const Suite = struct {
                 if (only == null or std.mem.indexOf(u8, k.spec.name, only.?) != null) try out.append(a, k);
             }
         }
+        if (only == null or std.mem.indexOf(u8, "qwen4 tfp6 schedule", only.?) != null) {
+            s.schedule_base = try Base.init(device, true);
+            for ([_]Kind{ .gate_up, .down }) |kind| for ([_]bool{ false, true }) |omit| {
+                s.probes.appendAssumeCapacity(try Probe.init(a, device, queue, &s.schedule_base.?, kind, .production));
+                const probe = &s.probes.items[s.probes.items.len - 1];
+                probe.scheduling = true;
+                probe.omit_work = omit;
+                try out.append(a, probe.kernel());
+            };
+        }
         return s;
     }
     pub fn destroy(s: *Suite) void {
         for (s.probes.items) |*p| p.deinit();
         s.probes.deinit(s.a);
+        if (s.schedule_base) |*base| base.deinit();
         s.base.deinit();
         s.a.destroy(s);
     }

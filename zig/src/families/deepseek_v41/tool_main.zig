@@ -39,6 +39,7 @@ const usage =
     \\       tf-dsv41 forward-digests PACK REF OUT (our forward vs recipe/dsv41_forward_digests.py's run, one GPU)
     \\       tf-dsv41 decode-tp PACK REF OUT (one NCCL rank, against matching-world reference tokens and digests)
     \\       tf-dsv41 follow PACK ASSETS (a served model's rank > 0: rank 0's forward operations until it stops)
+    \\       tf-dsv41 front-serve PACK ASSETS LINK_JSON (disaggregated CUDA front stage layers 0..31 over MCDMA RoCE)
     \\       tf-dsv41 generate PACK ASSETS TRACE (rank 0: TRACE's prompts through the served engine, ids == recorded)
     \\       tf-dsv41 slot-drafts PACK ASSETS TRACE... (rank 0: drafts over several live slots, batched == alone == recorded)
     \\  PACK     the EXL3 pack (config.json, index, shards)
@@ -84,6 +85,11 @@ pub fn main(init: std.process.Init) !u8 {
     if (args.len == 4 and std.mem.eql(u8, args[1], "follow"))
         return @import("serve_cli.zig").follow(init.gpa, init.io, args[2], args[3]) catch |e| {
             std.debug.print("FAIL tf-dsv41 follow: {t}\n", .{e});
+            return 1;
+        };
+    if (args.len == 5 and std.mem.eql(u8, args[1], "front-serve"))
+        return @import("front_serve.zig").main(init.gpa, init.io, args[2], args[3], args[4]) catch |e| {
+            std.debug.print("FAIL tf-dsv41 front-serve: {t}\n", .{e});
             return 1;
         };
     if (args.len == 5 and std.mem.eql(u8, args[1], "slots"))

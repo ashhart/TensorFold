@@ -149,14 +149,79 @@ pub const Affine8Packer = struct {
     }
 };
 
+/// The drafter's recode window (TF_FLASHNEXT_MTP_WEIGHTS); thread-local, so another thread's load never inherits it.
+pub threadlocal var recode: @import("mtp_weights.zig").Format = .checkpoint;
+/// The BF16 bytes the open window re-coded, for the drafter's startup line.
+pub threadlocal var recoded: usize = 0;
+/// The BF16 bytes the open window left as the checkpoint stores them, for the same line.
+pub threadlocal var kept: usize = 0;
+
+/// Opens the window on this thread: the loader is single-threaded during head init and a nested open is a bug.
+pub fn openWindow(format: @import("mtp_weights.zig").Format) void {
+    std.debug.assert(recode == .checkpoint);
+    recode = format;
+    recoded = 0;
+    kept = 0;
+}
+
+/// Closes the window, so later loads on this thread repack as stored.
+pub fn closeWindow() void {
+    recode = .checkpoint;
+}
+
+/// Scoped TF_FLASHNEXT_MTP_WEIGHTS window around the drafter's own linear loads.
+pub const MtpWindow = struct {
+    weights: @import("mtp_weights.zig").Format,
+    pub fn begin() !MtpWindow {
+        const w = try @import("mtp_weights.zig").format();
+        openWindow(w);
+        return .{ .weights = w };
+    }
+    pub fn reset(_: MtpWindow) void {
+        closeWindow();
+    }
+    pub fn finish(self: MtpWindow) void {
+        closeWindow();
+        if (self.weights != .checkpoint) std.log.info("flashnext: TF_FLASHNEXT_MTP_WEIGHTS={s} re-coded {d} MiB of the drafter's BF16 linears and left {d} MiB as stored", .{ @tagName(self.weights), recoded >> 20, kept >> 20 });
+    }
+};
+
+/// Under mxfp8 a drafter linear stored as anything but BF16 stops the load by name rather than loading as stored.
+pub fn recodable(prefix: []const u8, dtype: core.safetensors.DType) !void {
+    if (recode == .checkpoint or dtype == .bf16) return;
+    if (!@import("builtin").is_test) std.log.err("TF_FLASHNEXT_MTP_WEIGHTS=mxfp8: {s} is stored as {s}, and mxfp8 re-codes BF16 linears only; unset it or set checkpoint", .{ prefix, @tagName(dtype) });
+    return error.InvalidEnvironment;
+}
+
+/// A BF16 tensor loaded for `prefix`: re-coded under mxfp8 unless `mtp_weights` leaves that linear as stored.
+pub fn denseFor(prefix: []const u8, gpa: std.mem.Allocator, driver: *const cuda.Driver, t: core.safetensors.Tensor) !Projection {
+    // the format is chosen per call and handed down; the window itself is not touched
+    if (recode == .mxfp8 and @import("mtp_weights.zig").kept(prefix)) {
+        kept += t.bytes.len;
+        return denseAs(.checkpoint, gpa, driver, t);
+    }
+    return denseAs(recode, gpa, driver, t);
+}
+
 /// Repack the checkpoint's BF16 bits without rounding or widening the resident weight.
 pub fn dense(gpa: std.mem.Allocator, driver: *const cuda.Driver, t: core.safetensors.Tensor) !Projection {
+    return denseAs(recode, gpa, driver, t);
+}
+
+fn denseAs(format: @import("mtp_weights.zig").Format, gpa: std.mem.Allocator, driver: *const cuda.Driver, t: core.safetensors.Tensor) !Projection {
     if (t.rank != 2 or t.dtype != .bf16 or t.dim(0) == 0 or t.dim(1) == 0 or t.dim(1) % 64 != 0)
         return error.UnexpectedTensor;
     const n = t.dim(0);
     const k = t.dim(1);
     const count = try std.math.mul(usize, n, k);
     if (t.bytes.len != try std.math.mul(usize, count, 2)) return error.UnexpectedTensor;
+    switch (format) {
+        .checkpoint => {},
+        .mxfp8 => {
+            recoded += t.bytes.len;
+            return @import("cuda_mtp_mxfp8.zig").project(gpa, driver, t.bytes, n, k);
+        },
+    }
     const input = try gpa.alloc(u16, count);
     defer gpa.free(input);
     for (input, 0..) |*v, i| v.* = std.mem.readInt(u16, t.bytes[i * 2 ..][0..2], .little);

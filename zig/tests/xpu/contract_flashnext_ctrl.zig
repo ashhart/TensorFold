@@ -1,4 +1,4 @@
-//! Bit-exact 4-launch QSA radix select contract against an independent host sort (plus planted negative control).
+//! Bit-exact single-launch SLM top-512 QSA selector contract against an independent host sort (plus planted control).
 const std = @import("std");
 const core = @import("core");
 const xpu = @import("xpu");
@@ -8,8 +8,6 @@ const g = core.gates;
 
 const top: usize = 512;
 const width: usize = 2052;
-const parts: usize = 16;
-const bins: usize = 2048;
 
 fn depth(_: c.Shape) usize {
     return 0;
@@ -21,22 +19,13 @@ fn key(bits: u32) u32 {
 
 pub const FastSelector = struct {
     rig: device.Rig,
-    k_hist: xpu.Kernel,
-    k_collect: xpu.Kernel,
-    k_refine: xpu.Kernel,
-    k_emit: xpu.Kernel,
+    k_sel: xpu.Kernel,
     control: bool,
     arena: std.heap.ArenaAllocator,
     rows: usize = 0,
     pos: usize = 0,
     stride: usize = 0,
     scores: ?*anyopaque = null,
-    hist: ?*anyopaque = null,
-    cand: ?*anyopaque = null,
-    cnt: ?*anyopaque = null,
-    win: ?*anyopaque = null,
-    meta: ?*anyopaque = null,
-    offs: ?*anyopaque = null,
     ids: ?*anyopaque = null,
     counts: ?*anyopaque = null,
     flags: ?*anyopaque = null,
@@ -45,20 +34,14 @@ pub const FastSelector = struct {
     pub fn init(a: std.mem.Allocator, dev: *device.Dev, control: bool) !FastSelector {
         return .{
             .rig = .{ .a = a, .dev = dev },
-            .k_hist = try dev.kernel(.flashnext35_ctrlfast, "fn_qsa_fast_hist", .{ 256, 1, 1 }),
-            .k_collect = try dev.kernel(.flashnext35_ctrlfast, "fn_qsa_fast_collect", .{ 256, 1, 1 }),
-            .k_refine = try dev.kernel(.flashnext35_ctrlfast, "fn_qsa_fast_refine", .{ 256, 1, 1 }),
-            .k_emit = try dev.kernel(.flashnext35_ctrlfast, "fn_qsa_fast_emit", .{ 256, 1, 1 }),
+            .k_sel = try dev.kernel(.flashnext35_ctrlfast, "fn_qsa_topk512_select", .{ 256, 1, 1 }),
             .control = control,
             .arena = .init(a),
         };
     }
 
     pub fn deinit(self: *FastSelector) void {
-        self.k_emit.deinit();
-        self.k_refine.deinit();
-        self.k_collect.deinit();
-        self.k_hist.deinit();
+        self.k_sel.deinit();
         self.arena.deinit();
         self.rig.deinit();
     }
@@ -72,7 +55,7 @@ pub const FastSelector = struct {
 
     pub fn kernel(self: *FastSelector) g.Kernel {
         return .{ .ctx = self, .vt = &vt, .control = if (self.control) .shapes else null, .spec = .{
-            .name = if (self.control) "QSA fast radix selector one token behind" else "QSA fast 4-launch radix block selection",
+            .name = if (self.control) "QSA SLM top-512 selector one token behind" else "QSA single-launch SLM top-512 block selection",
             .accum = .none,
             .depth = depth,
             .out = .raw,
@@ -122,14 +105,7 @@ pub const FastSelector = struct {
             }
             for (0..end % 4) |j| ids[used + j] = @intCast(4 * blocks + j);
         }
-        const cs = (self.stride + parts - 1) / parts;
         self.scores = try self.rig.input(std.mem.sliceAsBytes(scores));
-        self.hist = try self.rig.scratch(self.rows * bins * 4);
-        self.cand = try self.rig.scratch(self.rows * parts * cs * 4);
-        self.cnt = try self.rig.scratch(self.rows * parts * 2 * 4);
-        self.win = try self.rig.scratch(self.rows * 2 * 4);
-        self.meta = try self.rig.scratch(self.rows * 4 * 4);
-        self.offs = try self.rig.scratch(self.rows * parts * 2 * 4);
         self.ids = try self.rig.output(self.rows * width * 4);
         self.counts = try self.rig.output(self.rows * 4);
         self.flags = try self.rig.output(self.rows * 4);
@@ -139,11 +115,7 @@ pub const FastSelector = struct {
     pub fn run(self: *FastSelector) !void {
         const pos: i32 = @intCast(self.pos -| @intFromBool(self.control));
         const nb: i32 = @intCast(self.stride);
-        const r_u: u32 = @intCast(self.rows);
-        try self.rig.launch(self.k_hist, .{ parts, r_u, 1 }, .{ self.scores, pos, self.hist, nb });
-        try self.rig.launch(self.k_collect, .{ parts, r_u, 1 }, .{ self.scores, pos, self.hist, self.cand, self.cnt, self.win, nb });
-        try self.rig.launch(self.k_refine, .{ r_u, 1, 1 }, .{ pos, self.hist, self.cand, self.cnt, self.win, self.meta, self.offs, nb });
-        try self.rig.launch(self.k_emit, .{ parts, r_u, 1 }, .{ self.scores, pos, self.meta, self.offs, self.ids, self.counts, self.flags, nb });
+        try self.rig.launch(self.k_sel, .{ @intCast(self.rows), 1, 1 }, .{ self.scores, pos, self.ids, self.counts, self.flags, nb });
     }
 
     pub fn count(self: *FastSelector) usize {
@@ -157,6 +129,6 @@ pub const FastSelector = struct {
 
     pub fn check(self: *FastSelector, _: g.Gate) !?[]const u8 {
         const got = try self.rig.outputBytes();
-        return if (std.mem.eql(u8, got, std.mem.sliceAsBytes(self.expected))) null else "QSA fast block order, count, sparse flag or unused slot differs";
+        return if (std.mem.eql(u8, got, std.mem.sliceAsBytes(self.expected))) null else "QSA SLM top-512 block order, count, sparse flag or unused slot differs";
     }
 };

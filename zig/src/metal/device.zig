@@ -26,6 +26,11 @@ pub const Buffer = struct {
         return objc.msg(usize, self.id, "length", .{});
     }
 
+    /// Notify Metal that CPU writes populated the full buffer range.
+    pub fn didModifyAll(self: Buffer) void {
+        objc.msg(void, self.id, "didModifyRange:", .{types.Range{ .location = 0, .length = self.length() }});
+    }
+
     /// Let the OS discard this shared buffer's physical contents until the owner restores them (Volatile).
     pub fn makeVolatile(self: Buffer) void {
         _ = objc.msg(usize, self.id, "setPurgeableState:", .{@import("purgeable.zig").release});

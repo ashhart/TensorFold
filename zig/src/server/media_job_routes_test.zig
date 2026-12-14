@@ -80,12 +80,13 @@ fn path(a: Allocator, id: []const u8, suffix: []const u8) ![]const u8 {
 }
 
 fn waitFor(a: Allocator, srv: *Server, stub: *h.Stub, id: []const u8, principal: ?[32]u8, wanted: []const u8) !Reply {
-    for (0..2000) |_| {
+    const deadline = std.Io.Clock.awake.now(t.io).addDuration(.fromSeconds(10));
+    while (true) {
         const reply = try ask(a, srv, stub, "GET", try path(a, id, ""), "", principal);
         if (reply.value) |value| if (value.get("status")) |status| if (status == .string and std.mem.eql(u8, status.string, wanted)) return reply;
-        std.Thread.yield() catch {};
+        if (std.Io.Clock.awake.now(t.io).nanoseconds >= deadline.nanoseconds) return error.MediaJobTimeout;
+        std.Io.sleep(t.io, .fromMilliseconds(1), .awake) catch {};
     }
-    return error.MediaJobTimeout;
 }
 
 fn owner(comptime byte: u8) ?[32]u8 {
@@ -139,8 +140,11 @@ test "media jobs: cancellation reaches the held engine and settles before server
     var open = true;
     defer if (open) srv.deinit();
     const submitted = try ask(a, srv, &stub, "POST", "/v1/images/jobs", "{\"model\":\"m\",\"prompt\":\"hold\"}", owner(3));
+    try t.expectEqual(@as(u16, 202), submitted.status);
     const id = submitted.value.?.get("id").?.string;
     _ = try waitFor(a, srv, &stub, id, owner(3), "running");
+    // Running is persisted before engine submission; acquire the held request before cancelling it.
+    try stub.waitHeld();
     _ = try ask(a, srv, &stub, "POST", try path(a, id, "/cancel"), "", owner(3));
     _ = try waitFor(a, srv, &stub, id, owner(3), "cancelled");
     srv.deinit();
@@ -389,10 +393,7 @@ test "media jobs: workers reload parked engines and hold both leases through fai
     stub.hold_at = 2;
     const second = try ask(a, srv, &stub, "POST", "/v1/images/jobs", "{\"model\":\"m\",\"prompt\":\"hold\"}", owner(1));
     const second_id = second.value.?.get("id").?.string;
-    for (0..2000) |_| {
-        if (stub.pending != null) break;
-        std.Thread.yield() catch {};
-    }
+    try stub.waitHeld();
     try t.expect(stub.pending != null);
     expireIdle(srv);
     std.Io.sleep(t.io, .fromMilliseconds(50), .awake) catch {};

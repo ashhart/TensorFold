@@ -5,22 +5,33 @@ pub fn Batch(comptime S: type) type {
         const Self = @This();
         pub const Segment = struct { state: *S, tokens: []const u32 };
         items: []const Segment,
+        last_only: bool = false,
         pub fn segments(b: *const Self) []const Segment {
             return b.items;
         }
         pub fn count(b: *const Self) !usize {
             if (b.items.len == 0) return error.Qwen4EmptyBatch;
+            const max_seg: usize = if (b.last_only and b.items.len == 1) 8192 else 16;
+            const max_tot: usize = if (b.last_only and b.items.len == 1) 8192 else 128;
             var total: usize = 0;
             for (b.items, 0..) |item, i| {
-                if (item.tokens.len == 0 or item.tokens.len > 16) return error.Qwen4BatchWindow;
+                if (item.tokens.len == 0 or item.tokens.len > max_seg) return error.Qwen4BatchWindow;
                 for (b.items[0..i]) |prior| if (prior.state == item.state) return error.Qwen4DuplicateStream;
                 total = try std.math.add(usize, total, item.tokens.len);
             }
-            if (total > 128) return error.Qwen4BatchRows;
+            if (total > max_tot) return error.Qwen4BatchRows;
             return total;
         }
         pub fn begin(b: *Self) !void {
             _ = try b.count();
+            if (comptime @hasDecl(S, "canBeginMode")) {
+                if (b.last_only and b.items.len == 1) {
+                    try b.items[0].state.canBeginMode(b.items[0].tokens.len, true);
+                    errdefer b.poison();
+                    try b.items[0].state.beginMode(b.items[0].tokens.len, true);
+                    return;
+                }
+            }
             for (b.items) |item| try item.state.canBegin(item.tokens.len);
             errdefer b.poison();
             for (b.items) |item| try item.state.begin(item.tokens.len);

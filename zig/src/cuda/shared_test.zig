@@ -39,6 +39,16 @@ const Fake = struct {
         return abi.success;
     }
 
+    var attr_result: abi.Result = abi.success;
+    var attr_optin: c_int = 98_304;
+
+    fn deviceAttr(out: *c_int, attr: abi.DeviceAttribute, _: abi.Device) callconv(.c) abi.Result {
+        if (attr != .max_shared_memory_per_block_optin) return 1;
+        if (attr_result != abi.success) return attr_result;
+        out.* = attr_optin;
+        return abi.success;
+    }
+
     fn retain(ctx: *abi.Context, dev: abi.Device) callconv(.c) abi.Result {
         retains += 1;
         ctx.* = primary(dev);
@@ -67,6 +77,13 @@ const Fake = struct {
         return abi.success;
     }
 
+    var launches: usize = 0;
+
+    fn launchFn(_: abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+        launches += 1;
+        return abi.success;
+    }
+
     /// A driver whose thread has `ctx` current, on device `dev`; every count starts at zero.
     fn driver(ctx: abi.Context, dev: abi.Device) Driver {
         current = ctx;
@@ -78,30 +95,42 @@ const Fake = struct {
         switches = 0;
         device_reads = 0;
         streams = 0;
+        launches = 0;
+        attr_result = abi.success;
+        attr_optin = 98_304;
         var d: Driver = undefined;
+        d.func_name = null;
         d.api.cuCtxGetCurrent = getCurrent;
         d.api.cuCtxGetDevice = getDevice;
         d.api.cuDeviceGet = deviceGet;
+        d.api.cuDeviceGetAttribute = deviceAttr;
         d.api.cuDevicePrimaryCtxRetain = retain;
         d.api.cuDevicePrimaryCtxRelease_v2 = release;
         d.api.cuCtxSetCurrent = setCurrent;
         d.api.cuCtxSynchronize = synchronize;
         d.api.cuStreamCreate = streamCreate;
+        d.api.cuLaunchKernel = launchFn;
         return d;
     }
 };
 
 test "Context.view retains the primary, makes it current, then restores the thread's own and drops the retain" {
+    const launch = @import("launch.zig");
     var d = Fake.driver(stale, 3);
     source.setCurrent(stale);
     defer source.setCurrent(null);
+    const prior_launch = launch.currentContext();
+    defer launch.setCurrentContext(prior_launch);
+    launch.setCurrentContext(stale);
     var v = try Context.view(&d, 2);
     try std.testing.expectEqual(Fake.primary(7), v.ctx.handle); // ordinal 2 names device 7
     try std.testing.expectEqual(Fake.primary(7), Fake.current);
+    try std.testing.expectEqual(Fake.primary(7), launch.currentContext());
     try std.testing.expectEqual(@as(usize, 1), Fake.retains);
     try std.testing.expectEqual(stale, source.current()); // a plan claims no copy source of its own
     v.deinit();
     try std.testing.expectEqual(stale, Fake.current); // the thread's own context is what it was
+    try std.testing.expectEqual(stale, launch.currentContext());
     try std.testing.expectEqual(@as(usize, 1), Fake.releases);
     try std.testing.expectEqual(@as(abi.Device, 7), Fake.released);
 }
@@ -172,4 +201,152 @@ test "Stream.borrowed carries the caller's handle, null for the legacy stream, a
     try std.testing.expect(s.d == &d);
     try std.testing.expectEqual(@as(abi.Stream, null), Stream.borrowed(&d, null).handle);
     try std.testing.expectEqual(@as(usize, 0), Fake.streams);
+}
+
+test "Context.shared records queried smem_optin and falls back to conservative 48 KB floor when attribute query fails" {
+    const launch = @import("launch.zig");
+    var d = Fake.driver(Fake.primary(3), 3);
+    source.setCurrent(stale);
+    defer source.setCurrent(null);
+
+    // Attribute succeeds with V100 96 KB opt-in.
+    Fake.attr_result = abi.success;
+    Fake.attr_optin = 98_304;
+    var c1 = try Context.shared(&d);
+    try std.testing.expectEqual(@as(u32, 98_304), launch.currentSharedOptin());
+    c1.deinit();
+    try std.testing.expectEqual(@as(u32, 0), launch.currentSharedOptin());
+
+    // Attribute query fails: still records conservative 48 KB architectural minimum (never fail-open).
+    Fake.attr_result = 1;
+    var c2 = try Context.shared(&d);
+    try std.testing.expectEqual(launch.min_shared_optin, launch.currentSharedOptin());
+    c2.deinit();
+    try std.testing.expectEqual(@as(u32, 0), launch.currentSharedOptin());
+}
+
+test "overlapping Context.init and Context.shared keep smem_optin live until final deinit" {
+    const launch = @import("launch.zig");
+    const Function = @import("module.zig").Function;
+    var d = Fake.driver(null, 5);
+    source.setCurrent(stale);
+    defer source.setCurrent(null);
+    const prior_launch = launch.currentContext();
+    defer launch.setCurrentContext(prior_launch);
+
+    var c1 = try Context.init(&d, 0); // ordinal 0 -> device 5, primary 0x1005
+    Fake.device_of_current = 5;
+    var c2 = try Context.shared(&d);
+    try std.testing.expectEqual(c1.handle, c2.handle);
+    const f: Function = .{ .d = &d, .handle = @ptrFromInt(1) };
+    const s = Stream.borrowed(&d, @ptrFromInt(2));
+    var a: launch.Args = .{};
+
+    // Dropping the second handle must not clear smem_optin or break launches on the first live handle.
+    c2.deinit();
+    try std.testing.expectEqual(c1.handle, launch.currentContext());
+    try std.testing.expectEqual(@as(u32, 98_304), launch.currentSharedOptin());
+    Fake.launches = 0;
+    try launch.launch(f, .{ .grid = .{ .x = 1 }, .block = .{ .x = 32 }, .shared = 98_304 }, s, &a);
+    try std.testing.expectEqual(@as(usize, 1), Fake.launches);
+    try std.testing.expectError(error.Invalid, launch.launch(f, .{ .grid = .{ .x = 1 }, .block = .{ .x = 32 }, .shared = 98_305 }, s, &a));
+    try std.testing.expectEqual(@as(usize, 1), Fake.launches);
+
+    // Dropping the final handle clears smem_optin so subsequent shared > 0 launches fail closed.
+    const released_handle = c1.handle;
+    c1.deinit();
+    try std.testing.expectEqual(@as(abi.Context, null), launch.currentContext());
+    try std.testing.expectEqual(@as(u32, 0), launch.currentSharedOptin());
+    launch.setCurrentContext(released_handle);
+    try std.testing.expectError(error.Invalid, launch.validateDynamicShared(f, 4096));
+}
+
+test "Context.view tracks launch.currentContext and restores prior smem_optin enforcement on View.deinit" {
+    const launch = @import("launch.zig");
+    const Function = @import("module.zig").Function;
+    var d = Fake.driver(null, 5);
+    source.setCurrent(stale);
+    defer source.setCurrent(null);
+    const prior_launch = launch.currentContext();
+    defer launch.setCurrentContext(prior_launch);
+
+    Fake.attr_optin = 98_304;
+    var c1 = try Context.init(&d, 0); // ordinal 0 -> device 5 (96 KB opt-in)
+    defer c1.deinit();
+    const f: Function = .{ .d = &d, .handle = @ptrFromInt(1) };
+
+    // Before view: c1's 96 KB cap is active.
+    try std.testing.expectEqual(c1.handle, launch.currentContext());
+    try launch.validateDynamicShared(f, 98_304);
+    try std.testing.expectError(error.Invalid, launch.validateDynamicShared(f, 98_305));
+
+    // Inside view of an unrecorded device: currentContext switches and shared > 0 fails closed.
+    var v1 = try Context.view(&d, 2); // ordinal 2 -> device 7 (no live Context retain)
+    try std.testing.expectEqual(Fake.primary(7), launch.currentContext());
+    try std.testing.expectEqual(@as(u32, 0), launch.currentSharedOptin());
+    try launch.validateDynamicShared(f, 0);
+    try std.testing.expectError(error.Invalid, launch.validateDynamicShared(f, 4096));
+    v1.deinit();
+
+    // After View.deinit: c1 is restored with its 96 KB cap intact.
+    try std.testing.expectEqual(c1.handle, Fake.current);
+    try std.testing.expectEqual(c1.handle, launch.currentContext());
+    try std.testing.expectEqual(@as(u32, 98_304), launch.currentSharedOptin());
+    try launch.validateDynamicShared(f, 98_304);
+    try std.testing.expectError(error.Invalid, launch.validateDynamicShared(f, 98_305));
+
+    // Inside view of another live device with a distinct optin cap (100 KB): its cap applies, then c1 restores.
+    Fake.attr_optin = 101_376;
+    var c2 = try Context.init(&d, 2); // ordinal 2 -> device 7 (100 KB opt-in)
+    defer c2.deinit();
+    try c1.makeCurrent();
+    var v2 = try Context.view(&d, 2);
+    try std.testing.expectEqual(c2.handle, launch.currentContext());
+    try launch.validateDynamicShared(f, 101_376);
+    try std.testing.expectError(error.Invalid, launch.validateDynamicShared(f, 101_377));
+    v2.deinit();
+    try std.testing.expectEqual(c1.handle, launch.currentContext());
+    try launch.validateDynamicShared(f, 98_304);
+    try std.testing.expectError(error.Invalid, launch.validateDynamicShared(f, 98_305));
+}
+
+test "View.deinit clears launch.currentContext when cuCtxSetCurrent restore fails and refuses prev's higher cap" {
+    const launch = @import("launch.zig");
+    const Function = @import("module.zig").Function;
+    var d = Fake.driver(null, 5);
+    source.setCurrent(stale);
+    defer source.setCurrent(null);
+    const prior_launch = launch.currentContext();
+    defer launch.setCurrentContext(prior_launch);
+
+    Fake.attr_optin = 101_376;
+    var c_high = try Context.init(&d, 0); // ordinal 0 -> device 5 (100 KB opt-in)
+    defer c_high.deinit();
+    Fake.attr_optin = 98_304;
+    var c_low = try Context.init(&d, 2); // ordinal 2 -> device 7 (96 KB opt-in)
+    defer c_low.deinit();
+    const f: Function = .{ .d = &d, .handle = @ptrFromInt(1) };
+
+    // Restore failure when driver stays on a lower-cap viewed context: clears currentContext and enforces lower cap.
+    try c_high.makeCurrent();
+    try launch.validateDynamicSharedLive(f, 101_376);
+    var v_low = try Context.view(&d, 2);
+    Fake.set_result = abi.error_not_ready;
+    v_low.deinit();
+    try std.testing.expectEqual(c_low.handle, Fake.current);
+    try std.testing.expectEqual(@as(abi.Context, null), launch.currentContext());
+    try std.testing.expectEqual(@as(u32, 0), launch.currentSharedOptin());
+    try std.testing.expectError(error.Invalid, launch.validateDynamicSharedLive(f, 101_376));
+    try launch.validateDynamicSharedLive(f, 98_304);
+
+    // Restore failure when driver stays on an unrecorded viewed context: shared > 0 fails closed.
+    Fake.set_result = abi.success;
+    try c_high.makeCurrent();
+    var v_unrecorded = try Context.view(&d, 3); // ordinal 3 -> device 8 (unrecorded)
+    Fake.set_result = abi.error_not_ready;
+    v_unrecorded.deinit();
+    try std.testing.expectEqual(Fake.primary(8), Fake.current);
+    try std.testing.expectEqual(@as(abi.Context, null), launch.currentContext());
+    try std.testing.expectError(error.Invalid, launch.validateDynamicSharedLive(f, 4096));
+    try launch.validateDynamicSharedLive(f, 0);
 }

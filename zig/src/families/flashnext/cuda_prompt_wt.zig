@@ -490,6 +490,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var buf: [180]u8 = undefined;
             const down_name = try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_down.weight", .{prefix});
             const down_tensor = try store.tensor(down_name);
+            try @import("cuda_projection.zig").recodable(prefix, down_tensor.dtype);
             if (down_tensor.dtype == .bf16) return loadDenseHc(gpa, driver, store, prefix, inject);
             if (down_tensor.dtype == .f8_e4m3 or down_tensor.dtype == .u8) return @import("cuda_projection_load.zig").NS(S).loadNativeHc(gpa, driver, store, prefix, inject);
             if (down_tensor.dtype == .u32 and down_tensor.rank == 2 and down_tensor.dim(1) == wide / 4) return @import("cuda_tfq3.zig").NS(S).loadMlx8Hc(gpa, driver, store, prefix, inject);
@@ -557,11 +558,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (!inj.is(.bf16, &.{ streams, wide }) or inj.bytes.len != streams * wide * 2) return error.UnexpectedTensor;
                 @memcpy(data[low * wide * 2 ..], inj.bytes);
             }
-            var dq = try projection.dense(gpa, driver, .{ .dtype = .bf16, .rank = 2, .shape = .{ n, wide, 1, 1, 1 }, .bytes = data });
+            var dq = try projection.denseFor(prefix, gpa, driver, .{ .dtype = .bf16, .rank = 2, .shape = .{ n, wide, 1, 1, 1 }, .bytes = data });
             errdefer dq.free();
             const up = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_up.weight", .{prefix}));
             if (!up.is(.bf16, &.{ wide, low })) return error.UnexpectedTensor;
-            var uq = try projection.dense(gpa, driver, up);
+            var uq = try projection.denseFor(prefix, gpa, driver, up);
             errdefer uq.free();
             const gamma = try store.normScale(gpa, try store.tensor(try std.fmt.bufPrint(&buf, "{s}.hc_norm.weight", .{prefix})));
             defer gpa.free(gamma);

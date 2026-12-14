@@ -28,4 +28,6 @@ test {
     _ = @import("prompt_cache_message_starts_test.zig");
     _ = @import("prompt_cache_why_test.zig");
     _ = @import("prompt_cache_remote_test.zig");
+    _ = @import("prompt_splice.zig");
+    _ = @import("prompt_cache_splice.zig");
 }

@@ -54,6 +54,13 @@ pub fn opensStore(comptime F: type, share: bool, cache: u64, limit: usize) bool 
     return share and if (keptPpm(F, true) == 0) limit > 0 else cache > 0;
 }
 
+/// TF_KV_SHARE's store at load: the states it holds (its slots', else TF_KV_SHARE's), or null where none opens.
+pub fn shareStore(comptime F: type, share: bool, cache: u64, slots: ?usize, snaps: usize) !?usize {
+    if (!share) return null;
+    const limit = if (slots != null) snaps else try @import("core").kv_prompts.sharing();
+    return if (opensStore(F, true, cache, limit)) limit else null;
+}
+
 /// TF_KV_SHARE's count when its states take the plan's slots: share on, a layout slot, and the cache on the device.
 pub fn shareSlots(share: bool, snap_bytes: u64, host_cache: bool) !?usize {
     return if (share and snap_bytes > 0 and !host_cache) try @import("core").kv_prompts.sharing() else null;
@@ -153,6 +160,11 @@ test "TF_KV_SHARE makes the whole cache pool pages and opens on a cache, unless 
     try std.testing.expectEqual(@as(u32, 0), keptPpm(Paged, false));
     try std.testing.expect(opensStore(Paged, true, 1, 0) and !opensStore(Paged, true, 0, 0) and !opensStore(Paged, false, 1, 0));
     try std.testing.expect(opensStore(Copies, true, 0, 1) and !opensStore(Copies, true, 1 << 30, 0) and !opensStore(Copies, false, 0, 1));
+    // the store load opens, if any: none where no cache is planned, so the startup line names no prompt cache
+    try std.testing.expectEqual(@as(?usize, null), try shareStore(Paged, true, 0, 4, 4));
+    try std.testing.expectEqual(@as(?usize, 4), try shareStore(Paged, true, 1, 4, 4));
+    try std.testing.expectEqual(@as(?usize, null), try shareStore(Paged, false, 1, 4, 4));
+    try std.testing.expectEqual(@as(?usize, 3), try shareStore(Copies, true, 0, 3, 3));
 }
 
 test "TF_KV_SHARE's states take slots only with share on, a layout slot and the cache on the device" {

@@ -70,11 +70,13 @@ fn promptEntry(srv: *Server, a: Allocator, o: *json.Object, id: u32, logprob: f3
 fn entries(srv: *Server, a: Allocator, tokens: []const u32, rows: []const api.LogprobRow, opts: kept_probs.Opts) error{ Failed, OutOfMemory }![]Value {
     const content = try a.alloc(Value, tokens.len);
     for (content, tokens, rows) |*slot, id, r| {
-        if (r.token != id or std.math.isNan(r.logprob)) return error.Failed;
-        const o = try entry(srv, a, id, r.logprob);
+        if (r.token != id) return error.Failed;
+        // Forced budget/close tokens are deterministic (p = 1 => logprob 0.0) when absent from top-k (e.g. count == 0).
+        const lp: f32 = if (std.math.isNan(r.logprob)) (if (r.forced) 0.0 else return error.Failed) else r.logprob;
+        const o = try entry(srv, a, id, lp);
         const shown = @min(r.count, opts.shown);
         const top = try a.alloc(Value, shown);
-        for (top, r.ids[0..shown], r.logprobs[0..shown]) |*t, alt, lp| t.* = .{ .object = try entry(srv, a, alt, lp) };
+        for (top, r.ids[0..shown], r.logprobs[0..shown]) |*t, alt, alt_lp| t.* = .{ .object = try entry(srv, a, alt, alt_lp) };
         try o.put(a, "top_logprobs", .{ .array = top });
         if (opts.kept) try o.put(a, "kept_probs", try kept_probs.value(srv, a, r, opts.sampling));
         slot.* = .{ .object = o };

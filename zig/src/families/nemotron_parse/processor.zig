@@ -24,8 +24,9 @@ pub const Geometry = struct {
 /// Follow the processor's two sequential float64 truncations, including small-image preservation.
 pub fn geometry(height: usize, width: usize) Error!Geometry {
     if (height == 0 or width == 0) return error.Invalid;
-    if (height > picture.max_side or width > picture.max_side) return error.Oversized;
-    try picture.fits(width, height);
+    const limits = picture.effectiveLimits();
+    if (height > limits.side or width > limits.side) return error.Oversized;
+    try limits.fits(width, height);
     const ratio = @as(f64, @floatFromInt(width)) / @as(f64, @floatFromInt(height));
     var h = height;
     var w = width;

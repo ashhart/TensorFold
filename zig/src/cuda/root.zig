@@ -33,6 +33,7 @@ pub const cublaslt = @import("cublaslt.zig");
 pub const one_row = @import("one_row.zig");
 pub const nccl = @import("nccl.zig");
 pub const roce = @import("roce.zig");
+pub const roce_bulk = @import("roce_bulk.zig");
 pub const roce_pair_rule = @import("roce_pair_rule.zig");
 pub const host_wait = @import("host_wait.zig");
 pub const triton = @import("triton.zig");
@@ -50,6 +51,7 @@ pub const mxfp8 = @import("mxfp8.zig");
 pub const exlr8 = @import("exlr8.zig");
 pub const experts_tile = @import("experts_tile.zig");
 pub const nvfp4 = @import("nvfp4.zig");
+pub const nvfp4_prefill = @import("nvfp4_prefill.zig");
 pub const segments = @import("segments.zig");
 pub const grouped = @import("grouped.zig");
 pub const qlinear = @import("qlinear.zig");
@@ -70,6 +72,8 @@ pub const pair_experts = @import("experts_pair.zig");
 pub const affine_experts = @import("affine_experts.zig");
 /// GPTQ int4 g128 routed experts and the dense head (fn_int4.cu): the packer and the launches.
 pub const int4 = @import("int4.zig");
+/// FITQ A8 CUDA kernels (fitq_*.cu): repack, producer, dense decode/prefill, fused producers, routed experts.
+pub const fitq = @import("fitq.zig");
 pub const experts32 = @import("experts32.zig");
 pub const experts_waves = @import("experts_waves.zig");
 pub const sample = @import("sample.zig");
@@ -106,14 +110,19 @@ pub const tfq3 = @import("tfq3.zig");
 pub const tfq3_tp = @import("tfq3_tp.zig");
 pub const tfq4 = @import("tfq4.zig");
 pub const tfq5 = @import("tfq5.zig");
+pub const tfq5_prompt = @import("tfq5_moe_prompt.zig");
+pub const tfq5_shared = @import("tfq5_moe_shared.zig");
 pub const tfq6 = @import("tfq6.zig");
 pub const tfq6_format = @import("tfq3_format.zig").tfq6;
 pub const tfq6_moe_layout = @import("tfq3_format.zig").tfq6_moe_layout;
+pub const ergo_kernels = @import("ergo_kernels.zig");
+pub const ergo = @import("ergo.zig");
 
 pub const arena = @import("arena.zig");
 pub const pack = @import("pack.zig");
 pub const graph_cache = @import("graph_cache.zig");
 pub const keyed_graph = @import("keyed_graph.zig");
+pub const round_attribution = @import("round_attribution.zig");
 
 test {
     _ = one_row;
@@ -149,11 +158,13 @@ test {
     _ = @import("qk_rows.zig");
     _ = @import("exl3_candidate.zig");
     _ = @import("experts.zig");
+    _ = @import("experts_fact.zig");
     _ = @import("experts32.zig");
     _ = @import("experts_waves.zig");
     _ = int4;
     _ = @import("sample.zig");
     _ = @import("roce.zig");
+    _ = @import("roce_bulk.zig");
     _ = @import("roce_nap.zig");
     _ = @import("roce_layout.zig");
     _ = @import("roce_pairs.zig");
@@ -161,6 +172,7 @@ test {
     _ = @import("rank_scatter.zig");
     _ = @import("relay_plan.zig");
     _ = launch;
+    _ = graph;
     _ = abi;
     _ = aot;
     _ = @import("aot_pdl_test.zig");
@@ -182,7 +194,11 @@ test {
     _ = tfq3_tp;
     _ = tfq4;
     _ = tfq5;
+    _ = tfq5_prompt;
+    _ = tfq5_shared;
     _ = tfq6;
+    _ = ergo_kernels;
+    _ = ergo;
     _ = @import("modelopt.zig");
     _ = @import("ck.zig");
     _ = @import("tp_watch.zig");
@@ -247,6 +263,7 @@ pub const qwen35_bf16_rows = @import("qwen35_bf16_rows.zig");
 
 test {
     _ = @import("tfq3_lifecycle_test.zig");
+    _ = @import("tfq3_prompt.zig");
 }
 
 test {

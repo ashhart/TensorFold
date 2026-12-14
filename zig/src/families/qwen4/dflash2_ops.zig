@@ -5,16 +5,18 @@ const dw = @import("qwen27_dflash").weights;
 const dcfg = @import("qwen27_dflash").config;
 const ck = @import("qwen27_dflash").checkpoint;
 const cfg = @import("config.zig");
+const gather = @import("dflash2_tap_gather.zig");
+const batch_ops = @import("dflash2_ops_batch.zig");
 
 /// Rows one absorb pass takes; the drafter appends longer spans in pieces of this size.
 pub const absorb_rows = 128;
 
-/// Device bytes a pass needs past the weights: a 128-row absorb pass, or a block with its gathered context.
+/// Device bytes a pass needs past the weights: a 128-row absorb pass, or up to 4 batched blocks with their context.
 pub fn scratchBytes(c: dcfg.Config) usize {
     const rows: usize = absorb_rows;
     const row = 10 * @as(usize, c.hidden) + 4 * c.dynamicWidth() + 6 * c.qWidth() + 8 * c.kvWidth() + 3 * @as(usize, c.intermediate);
     const context = 4 * (@as(usize, c.span()) + rows) * c.kvWidth();
-    const logits = @as(usize, c.block) * (@as(usize, c.vocab) + c.rank);
+    const logits = 4 * @as(usize, c.block) * (@as(usize, c.vocab) + c.rank);
     return 2 * (rows * row * c.layers + context * c.layers + logits + rows * c.tapWidth()) + (1 << 20);
 }
 /// Device bytes the drafter takes beside the engine: its tensors as uploaded (norms as f32), caches, scratch and taps.
@@ -38,6 +40,8 @@ pub fn Ops(comptime E: type, comptime K: type) type {
     const wo = @import("core").weight_only;
     return struct {
         const Self = @This();
+        const has_quant = @hasDecl(K, "quantActive");
+        const fused_head_handle: u64 = std.math.maxInt(u64);
         pub const T = Scratch.Tensor;
         pub const Slot = E.Slot;
         /// A stream's draft caches: each layer's keys and values, a ring of `cap` rows; rows [begin, end) are kept.
@@ -51,25 +55,29 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             staged: ?[2]u64 = null, // the kept range before a stage, until its frame completes
             staged_frame: u64 = 0,
         };
-        const Weight = union(enum) { matrix: Matrix, vector: T, base: T };
+        const Weight = union(enum) { matrix: Matrix, quant: usize, vector: T, base: T };
         a: std.mem.Allocator,
         e: *E,
         k: *K,
         c: dcfg.Config,
         scratch: Scratch,
         taps: T,
+        pending_taps: ?struct { source: B.Buffer, params: gather.Params } = null,
         weights: std.AutoHashMapUnmanaged(usize, Weight) = .empty,
         owned: std.ArrayList(B.Buffer) = .empty,
         caches: []Cache,
         cap: usize,
         views: std.ArrayList(T) = .empty,
+        batch_caches: [8]u64 = @splat(0),
+        batch_count: usize = 0,
         frame: u64 = 0,
         submitted: bool = true,
         done: u64 = 0, // the last frame submitted without error
         failed: bool = false, // a submit failed: device work was dropped, so no later draft reads its caches
+        head_quant: bool = false,
         problem: cfg.Problem = .{},
         digest: u64 = 0, // every lattice read back, hashed in order: equal inputs must give an equal digest
-        /// Uploads the draft's tensors (matrices bf16, norms widened to f32); codebooks stay with the host selector.
+        /// Uploads the draft's tensors (matrices bf16 or OTF-Q8, norms f32); codebooks stay with the host selector.
         pub fn init(a: std.mem.Allocator, e: *E, k: *K, g: *const dw.Graph, streams: usize) !*Self {
             const c = g.config;
             if (c.variant != .dflash2 or c.hidden != e.c.hidden or streams == 0) return error.DFlash2Target;
@@ -79,13 +87,36 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             o.* = .{ .a = a, .e = e, .k = k, .c = c, .scratch = undefined, .taps = undefined, .caches = &.{}, .cap = cap };
             errdefer o.freeWeights();
             const dummy = try o.own(try e.backend.allocate(64));
-            for ([_]dw.Tensor{ g.fusion, g.hidden_projection }) |t| try o.matrix(t, dummy);
+            const use_quant = (comptime has_quant) and k.quantActive();
+            var staging: std.ArrayList(B.Buffer) = .empty;
+            defer {
+                for (staging.items) |sb| e.backend.release(sb);
+                staging.deinit(a);
+            }
+            var quant_open = false;
+            if (comptime has_quant) if (use_quant) {
+                try k.beginQuant();
+                quant_open = true;
+            };
+            errdefer if (comptime has_quant) if (use_quant) {
+                if (quant_open) k.abortQuant();
+                k.clearQuant();
+            };
+            try o.matrixMaybeQuant(g.fusion, dummy, use_quant, &staging);
+            try o.matrix(g.hidden_projection, dummy);
             for ([_]dw.Tensor{ g.hidden_norm, g.norm }) |t| try o.vector(t);
             for (g.layers) |l| {
-                for ([_]dw.Tensor{ l.attention.q, l.attention.k, l.attention.v, l.attention.o, l.mlp.gate, l.mlp.up, l.mlp.down, l.attention_conv.projection, l.mlp_conv.projection }) |t| try o.matrix(t, dummy);
+                for ([_]dw.Tensor{ l.attention.q, l.attention.k, l.attention.v, l.attention.o, l.mlp.gate, l.mlp.up, l.mlp.down, l.attention_conv.projection, l.mlp_conv.projection }) |t| try o.matrixMaybeQuant(t, dummy, use_quant, &staging);
                 for ([_]dw.Tensor{ l.input_norm, l.post_norm, l.attention.q_norm, l.attention.k_norm }) |t| try o.vector(t);
                 for ([_]dw.Tensor{ l.attention_conv.base, l.mlp_conv.base }) |t| try o.put(t, .{ .base = try o.upload(t.bytes, .bf16, t.bytes.len / 2) });
             }
+            if (comptime has_quant) if (use_quant) {
+                if (e.model.head.params.format == .bf16 and e.model.head.params.n == c.vocab and e.model.head.params.k == c.hidden) {
+                    o.head_quant = try k.quantizeHead(e.model.head.weight, c.vocab, c.hidden, c.depth(), c.topk);
+                }
+                try k.finishQuant();
+                quant_open = false;
+            };
             const tap = try o.own(try e.backend.allocate(absorb_rows * @as(usize, c.tapWidth()) * 2));
             o.taps = .{ .buffer = tap, .offset = 0, .rows = absorb_rows, .width = c.tapWidth(), .kind = .bf16 };
             o.caches = try a.alloc(Cache, streams);
@@ -99,6 +130,7 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             o.scratch.close() catch {};
             for (o.caches) |*x| o.dropCache(x);
             o.a.free(o.caches);
+            if (comptime has_quant) o.k.clearQuant();
             o.freeWeights();
             o.views.deinit(o.a);
             o.a.destroy(o);
@@ -125,6 +157,28 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             const p: wo.Params = .{ .rows = 1, .n = @intCast(t.shape[0]), .k = @intCast(t.shape[1]), .format = .bf16, .group = 64, .scale_kind = .bf16 };
             _ = try wo.validate(p);
             try o.put(t, .{ .matrix = .{ .weight = (try o.upload(t.bytes, .bf16, t.bytes.len / 2)).buffer, .scales = dummy, .biases = dummy, .params = p } });
+        }
+        fn matrixMaybeQuant(o: *Self, t: dw.Tensor, dummy: B.Buffer, use_quant: bool, staging: *std.ArrayList(B.Buffer)) !void {
+            if (comptime has_quant) if (use_quant) {
+                if (t.rank != 2 or t.dtype != .bf16) return error.DraftOperatorShape;
+                const p: wo.Params = .{ .rows = 1, .n = @intCast(t.shape[0]), .k = @intCast(t.shape[1]), .format = .bf16, .group = 64, .scale_kind = .bf16 };
+                _ = try wo.validate(p);
+                const buf = try o.e.backend.upload(t.bytes);
+                var staged = false;
+                errdefer if (!staged) o.e.backend.release(buf);
+                try staging.append(o.a, buf);
+                staged = true;
+                const key = @intFromPtr(t.bytes.ptr);
+                if (try o.k.quantizeMatrix(key, buf, @intCast(t.shape[0]), @intCast(t.shape[1]))) {
+                    return o.put(t, .{ .quant = key });
+                }
+                _ = staging.pop();
+                staged = false;
+                const kept = try o.own(buf);
+                staged = true;
+                return o.put(t, .{ .matrix = .{ .weight = kept, .scales = dummy, .biases = dummy, .params = p } });
+            };
+            return o.matrix(t, dummy);
         }
         fn vector(o: *Self, t: dw.Tensor) !void {
             if (t.rank != 1 or t.dtype != .bf16) return error.DraftOperatorShape;
@@ -174,18 +228,45 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             x.staged = null;
             return index + 1;
         }
-        fn cacheOf(o: *Self, handle: u64) !*Cache {
+        pub fn cacheOf(o: *Self, handle: u64) !*Cache {
             if (handle == 0 or handle > o.caches.len or !o.caches[handle - 1].open) return error.BadDraftContext;
             return &o.caches[handle - 1];
         }
         /// `count` tapped rows from `start` out of the engine's ring, as the absorb pass's input view.
         pub fn tapView(o: *Self, slot: *const E.Slot, start: u64, count: u32) !op.View {
+            return o.tapViewRows(slot, start, count, null);
+        }
+        /// Optional row selection is copied into owned arguments; no caller slice outlives this call.
+        pub fn tapViewRows(o: *Self, slot: *const E.Slot, start: u64, count: u32, rows: ?[]const u32) !op.View {
+            if (!o.submitted) return error.DFlash2FrameOpen;
+            o.pending_taps = null;
             if (count == 0 or count > absorb_rows) return error.DFlash2AbsorbRows;
             if (o.e.featureRowBytes() != @as(usize, o.c.tapWidth()) * 2) return error.DFlash2TapWidth;
-            try o.e.copyTaps(slot, start, count, o.taps.buffer, 0);
+            const first = std.math.cast(usize, start) orelse return error.Qwen4FeatureRows;
+            if (rows) |rs| {
+                if (rs.len != count or rs.len > 16) return error.DFlash2AbsorbRows;
+                for (rs) |r| _ = try o.e.featureRow(slot, std.math.add(usize, first, r) catch return error.Qwen4FeatureRows);
+            } else {
+                _ = try o.e.featureRow(slot, first);
+                _ = try o.e.featureRow(slot, std.math.add(usize, first, count - 1) catch return error.Qwen4FeatureRows);
+            }
+            if (comptime @hasDecl(K, "hasGatherTaps") and @hasDecl(K, "gatherTapsRows")) {
+                if (o.k.hasGatherTaps() and slot.rows != null and o.e.c.hidden % 8 == 0) {
+                    o.pending_taps = .{ .source = slot.rows.?, .params = try gather.plan(first, count, rows, o.e.tap_count, o.e.featureRows(), o.e.c.hidden) };
+                }
+            }
+            if (o.pending_taps == null) {
+                if (rows) |rs| {
+                    for (rs, 0..) |r, i| try o.e.copyTaps(slot, first + r, 1, o.taps.buffer, i * o.e.featureRowBytes());
+                } else try o.e.copyTaps(slot, first, count, o.taps.buffer, 0);
+            }
             return .{ .handle = 1, .rows = count, .width = o.c.tapWidth(), .stride = o.c.tapWidth(), .dtype = .bf16 };
         }
-        fn get(o: *Self, v: op.View) !T {
+        /// Multiple streams' tapped spans packed contiguously into `o.taps` for a single batched absorb pass.
+        pub fn tapViewStacked(o: *Self, slots: []const *const E.Slot, starts: []const u64, counts: []const u32) !op.View {
+            return batch_ops.tapViewStacked(o, absorb_rows, slots, starts, counts);
+        }
+        pub fn get(o: *Self, v: op.View) !T {
             if (v.handle == 1) {
                 if (v.rows == 0 or v.rows > absorb_rows or v.width != o.c.tapWidth()) return error.DraftOperatorShape;
                 var t = o.taps;
@@ -197,11 +278,11 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             if (t.rows != v.rows or t.width != v.width) return error.DraftOperatorShape;
             return t;
         }
-        fn view(o: *Self, t: T) !op.View {
+        pub fn view(o: *Self, t: T) !op.View {
             try o.views.append(o.a, t);
             return .{ .handle = o.views.items.len + 1, .rows = @intCast(t.rows), .width = @intCast(t.width), .stride = @intCast(t.width), .dtype = if (t.kind == .bf16) .bf16 else .f32 };
         }
-        fn take(o: *Self, rows: usize, width: usize) !T {
+        pub fn take(o: *Self, rows: usize, width: usize) !T {
             return o.scratch.take(rows, width, .bf16);
         }
         fn gops(o: *Self) GOps {
@@ -220,12 +301,21 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             if (!o.submitted) return error.DFlash2FrameOpen;
             try o.e.gpu.begin();
             o.submitted = false;
+            errdefer {
+                o.e.gpu.discard();
+                o.submitted = true;
+            }
+            if (comptime @hasDecl(K, "gatherTapsRows")) if (o.pending_taps) |pending| {
+                o.pending_taps = null;
+                try o.k.gatherTapsRows(pending.source, o.taps.buffer, pending.params);
+            };
             o.views.clearRetainingCapacity();
+            o.batch_count = 0;
             try o.scratch.rewind(0);
             o.frame += 1;
             return o.frame;
         }
-        fn submit(o: *Self) !void {
+        pub fn submit(o: *Self) !void {
             if (o.submitted) return;
             o.submitted = true;
             o.e.gpu.submit() catch |err| {
@@ -248,11 +338,15 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         fn project(p: *anyopaque, _: u64, x: op.View, w: ck.Tensor, mode: op.Mode) !op.View {
             const o = of(p);
             if (mode != .bf16_reference) return error.DraftPreparationUnqualified;
-            const m = switch (try o.weight(w)) {
-                .matrix => |m| m,
+            const in = try o.get(x);
+            switch (try o.weight(w)) {
+                .matrix => |m| return o.view(try o.projectMatrix(m, in)),
+                .quant => |key| {
+                    if (comptime has_quant) if (try o.k.projectQuant(key, in, &o.scratch)) |y| return o.view(y);
+                    return error.DraftOperatorShape;
+                },
                 else => return error.DraftOperatorShape,
-            };
-            return o.view(try o.projectMatrix(m, try o.get(x)));
+            }
         }
         fn norm(p: *anyopaque, _: u64, x: op.View, n: op.Norm) !op.View {
             const o = of(p);
@@ -293,7 +387,8 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         fn attention(p: *anyopaque, _: u64, s: op.Attention) !op.View {
             const o = of(p);
             const c = o.c;
-            if (s.streams.len != 0 or s.layer >= c.layers or s.mask != .all_slots) return error.BadDraftContext;
+            if (s.layer >= c.layers or s.mask != .all_slots) return error.BadDraftContext;
+            if (s.streams.len > 0) return batch_ops.attentionStreams(o, s);
             const x = try o.cacheOf(s.context.cache);
             const window = c.layerWindow(s.layer);
             const begin_ = @max(s.context.begin, s.context.end -| (@as(u64, window) - 1));
@@ -317,23 +412,33 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         fn head(p: *anyopaque, _: u64, x: op.View) !op.Head {
             const o = of(p);
             if (o.e.model.head.params.n != o.c.vocab) return error.DraftCandidateId;
-            return .{ .logits = try o.view(try o.projectMatrix(o.e.model.head, try o.get(x))) };
+            const in = try o.get(x);
+            if (comptime has_quant) if (o.head_quant and try o.k.headTopk(in, o.c.topk)) {
+                return .{ .logits = .{ .handle = fused_head_handle, .rows = @intCast(in.rows), .width = o.c.vocab, .stride = o.c.vocab, .dtype = .bf16 } };
+            };
+            return .{ .logits = try o.view(try o.projectMatrix(o.e.model.head, in)) };
         }
         /// The frame's work is submitted, then each row's top-k and its selector projection are read back.
         fn lattice(p: *anyopaque, _: u64, h: op.Head, projected: op.View, c: dcfg.Config) !op.Lattice {
             const o = of(p);
-            const logits = try o.get(h.logits);
+            const fused = (comptime has_quant) and h.logits.handle == fused_head_handle;
+            const logits: ?T = if (fused) null else try o.get(h.logits);
             const hidden = try o.get(projected);
-            if (h.token_ids != null or hidden.width != c.rank or hidden.rows != logits.rows) return error.DraftOperatorShape;
+            const rows: usize = if (logits) |l| l.rows else h.logits.rows;
+            if (h.token_ids != null or hidden.width != c.rank or hidden.rows != rows) return error.DraftOperatorShape;
+            if (fused and (rows == 0 or h.logits.width != c.vocab)) return error.DraftOperatorShape;
             try o.submit();
-            const rows = logits.rows;
             var out: op.Lattice = .{ .gpa = o.a, .depth = @intCast(rows), .topk = c.topk, .rank = c.rank, .candidates = try o.a.alloc(u32, rows * c.topk), .unary = undefined, .projected = undefined };
             errdefer o.a.free(out.candidates);
             out.unary = try o.a.alloc(f32, out.candidates.len);
             errdefer o.a.free(out.unary);
             out.projected = try o.a.alloc(f32, rows * c.rank);
             errdefer o.a.free(out.projected);
-            try o.k.topk(logits, c.topk, out.candidates, out.unary);
+            if (fused) {
+                try o.k.readHeadTopk(rows, c.topk, out.candidates, out.unary);
+            } else {
+                try o.k.topk(logits.?, c.topk, out.candidates, out.unary);
+            }
             const raw = try o.a.alloc(u16, out.projected.len);
             defer o.a.free(raw);
             try o.e.backend.read(hidden.buffer, hidden.offset, std.mem.sliceAsBytes(raw));
@@ -343,11 +448,13 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             o.digest = hash.final();
             return out;
         }
-        fn lattices(_: *anyopaque, _: u64, _: op.Head, _: op.View, _: dcfg.Config, _: u32, _: []op.Lattice) !void {
-            return error.DFlash2NotBatched;
+        fn lattices(p: *anyopaque, _: u64, h: op.Head, projected: op.View, c: dcfg.Config, block: u32, out: []op.Lattice) !void {
+            return batch_ops.lattices(of(p), has_quant, fused_head_handle, h, projected, c, block, out);
         }
-        fn streamAppend(_: *anyopaque, _: u64, _: u32, _: u32, _: op.View, _: op.View, _: []const u64) !void {
-            return error.DFlash2NotBatched;
+        fn streamAppend(p: *anyopaque, frame: u64, stream: u32, layer: u32, keys: op.View, values: op.View, positions: []const u64) !void {
+            const o = of(p);
+            if (stream >= o.batch_count) return error.BadDraftContext;
+            return contextAppend(p, o.batch_caches[stream], frame, layer, keys, values, positions);
         }
         fn contextBegin(p: *anyopaque, context: op.Context) !u64 {
             const o = of(p);
@@ -358,6 +465,10 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             if (x.begin == x.end and context.begin == context.end) x.* = .{ .keys = x.keys, .values = x.values, .begin = context.end, .end = context.end, .open = true };
             if (x.end != context.end or x.begin > context.begin) return error.BadDraftContext;
             x.pending = true;
+            if (o.batch_count < o.batch_caches.len) {
+                o.batch_caches[o.batch_count] = context.cache;
+                o.batch_count += 1;
+            }
             return context.cache;
         }
         /// Rows at `positions` into the layer's ring; a committed context names which of them are kept.
@@ -431,6 +542,13 @@ pub fn Bound(comptime O: type, comptime A: type, comptime L: type) type {
             const b = of(p);
             return b.ops.tapView(try b.slot(s), start, count);
         }
+        fn tapsStacked(p: *anyopaque, streams: []const *L.Stream, starts: []const u64, counts: []const u32) !op.View {
+            const b = of(p);
+            if (streams.len == 0 or streams.len > 8) return error.DFlash2AbsorbRows;
+            var slots: [8]*const O.Slot = undefined;
+            for (streams, 0..) |s, i| slots[i] = try b.slot(s);
+            return b.ops.tapViewStacked(slots[0..streams.len], starts, counts);
+        }
         fn cache(p: *anyopaque, s: *L.Stream) !u64 {
             const b = of(p);
             const at = try b.slot(s);
@@ -438,7 +556,7 @@ pub fn Bound(comptime O: type, comptime A: type, comptime L: type) type {
             return b.ops.reset((@intFromPtr(at) - @intFromPtr(slots.ptr)) / @sizeOf(O.Slot));
         }
         pub fn source(b: *Self) @import("dflash2_drafter.zig").Source(L) {
-            return .{ .ptr = b, .taps = taps, .cache = cache };
+            return .{ .ptr = b, .taps = taps, .cache = cache, .taps_stacked = tapsStacked };
         }
     };
 }

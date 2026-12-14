@@ -17,6 +17,13 @@ pub const Result = struct { key: Key, value: Value, hit: bool };
 pub const Cache = struct {
     root: ?[]const u8,
     limit: usize = max_entries,
+    /// Only tests pin a volume identity; otherwise each opened file's local APFS volume UUID selects its index.
+    pin: if (builtin.is_test) ?struct { id: ?[16]u8, broken: bool = false } else void = if (builtin.is_test) null else {},
+
+    fn volumeOf(c: Cache, file: Io.File) !?[16]u8 {
+        if (builtin.is_test) if (c.pin) |p| return if (p.broken) error.DigestVolumeFailed else p.id;
+        return descriptor.volume(file);
+    }
 
     /// Only an existing verified digest; a miss never reads payloads or creates a cache directory.
     pub fn lookupFile(c: Cache, a: std.mem.Allocator, io: Io, file: Io.File) !?Result {
@@ -31,18 +38,15 @@ pub const Cache = struct {
     fn lookupFileMode(c: Cache, a: std.mem.Allocator, io: Io, file: Io.File, refuse_stale: bool) !?Result {
         if (!descriptor.persistent or c.root == null) return null;
         if (c.limit == 0 or c.limit > max_entries) return error.BadDigestCacheLimit;
-        const dir = Io.Dir.cwd().openDir(io, c.root.?, .{}) catch |err|
-            return if (err == error.FileNotFound) null else err;
-        defer dir.close(io);
-        const before = try Key.of(file, io);
-        var records = try load(a, io, dir);
-        defer records.deinit(a);
-        if (!before.equal(try Key.of(file, io))) return error.DigestFileChanged;
-        for (records.items) |e| if (e.key.equal(before)) return .{ .key = before, .value = e.value, .hit = true };
-        if (refuse_stale) for (records.items) |e| {
-            if (e.key.device == before.device and e.key.inode == before.inode) return error.DigestFileChanged;
-        };
-        return null;
+        const id = try c.volumeOf(file);
+        var stale = false;
+        if (id) |v| {
+            const own = try volumeRoot(a, c.root.?, v);
+            defer a.free(own);
+            if (try find(a, io, file, own, id, false, &stale)) |hit| return hit;
+        }
+        if (try find(a, io, file, c.root.?, null, false, &stale)) |hit| return hit;
+        return if (refuse_stale and stale) error.DigestFileChanged else null;
     }
 
     pub fn lookup(c: Cache, a: std.mem.Allocator, io: Io, path: []const u8) !?Result {
@@ -67,11 +71,16 @@ pub const Cache = struct {
                 return .{ .sha256 = k.sha256 };
             }
         };
-        const got = try c.get(a, io, path, false, Known{ .io = io, .key = key, .sha256 = sha256 });
+        const got = try c.fetch(a, io, path, false, Known{ .io = io, .key = key, .sha256 = sha256 }, false);
         if (!got.key.equal(key) or !std.mem.eql(u8, &got.value.sha256, &sha256)) return error.DigestFileChanged;
     }
 
     pub fn get(c: Cache, a: std.mem.Allocator, io: Io, path: []const u8, need_shared: bool, loader: anytype) !Result {
+        return c.fetch(a, io, path, need_shared, loader, true);
+    }
+
+    /// Without borrow, an exact shared record only has to agree with the verified bytes that a UUID volume records.
+    fn fetch(c: Cache, a: std.mem.Allocator, io: Io, path: []const u8, need_shared: bool, loader: anytype, borrow: bool) !Result {
         if (c.limit == 0 or c.limit > max_entries) return error.BadDigestCacheLimit;
         const file = try Io.Dir.cwd().openFile(io, path, .{});
         defer file.close(io);
@@ -86,43 +95,85 @@ pub const Cache = struct {
             if (need_shared and result.value.shared == null) return error.DigestProjectionMissing;
             return result;
         }
-        var work_lock = try locks.Guard.open(io, c.root.?, locks.stripe(before));
+        const id = try c.volumeOf(file);
+        const own = if (id) |v| try volumeRoot(a, c.root.?, v) else null;
+        defer if (own) |p| a.free(p);
+        const root = own orelse c.root.?;
+        const key = stored(before, id);
+        var work_lock = try locks.Guard.open(io, root, locks.stripe(before));
         defer work_lock.close(io);
         {
-            var index = try locks.Guard.open(io, c.root.?, null);
+            var index = try locks.Guard.open(io, root, null);
             defer index.close(io);
             try validate(io, path, file, before);
             var records = try load(a, io, index.dir);
             defer records.deinit(a);
-            for (records.items) |e| if (e.key.equal(before) and (!need_shared or e.value.shared != null)) {
+            for (records.items) |e| if (e.key.equal(key) and (!need_shared or e.value.shared != null)) {
                 try validate(io, path, file, before);
                 return .{ .key = before, .value = e.value, .hit = true };
             };
         }
+        var stale = false;
+        var known: ?Value = null;
+        if (own != null) if (try find(a, io, file, c.root.?, null, need_shared, &stale)) |hit| {
+            try validate(io, path, file, before);
+            if (borrow) return hit;
+            known = hit.value;
+        };
         var result = try compute(io, path, file, before, loader);
         if (need_shared and result.value.shared == null) return error.DigestProjectionMissing;
-        var index = try locks.Guard.open(io, c.root.?, null);
+        if (known) |v| if (!std.mem.eql(u8, &v.sha256, &result.value.sha256)) return error.DigestFileChanged;
+        var index = try locks.Guard.open(io, root, null);
         defer index.close(io);
         try validate(io, path, file, before);
         var records = try load(a, io, index.dir);
         defer records.deinit(a);
-        for (records.items) |e| if (e.key.equal(before) and result.value.shared == null) {
+        for (records.items) |e| if (e.key.equal(key) and result.value.shared == null) {
             result.value.shared = e.value.shared;
         };
         var i: usize = 0;
         while (i < records.items.len) {
             const k = records.items[i].key;
-            if (k.device == before.device and k.inode == before.inode) {
+            if (k.device == key.device and k.inode == key.inode) {
                 _ = records.orderedRemove(i);
             } else i += 1;
         }
         while (records.items.len >= c.limit) _ = records.orderedRemove(0);
-        try records.append(a, .{ .key = before, .value = result.value });
+        try records.append(a, .{ .key = key, .value = result.value });
         try publish(a, io, index.dir, records.items);
         try validate(io, path, file, before);
         return result;
     }
 };
+
+/// A UUID volume's own index; its records clear the device number, which a remount can change.
+pub fn volumeRoot(a: std.mem.Allocator, root: []const u8, id: [16]u8) ![]u8 {
+    return std.fs.path.join(a, &.{ root, "volumes", &std.fmt.bytesToHex(id, .lower) });
+}
+
+fn stored(key: Key, id: ?[16]u8) Key {
+    var k = key;
+    if (id != null) k.device = 0;
+    return k;
+}
+
+/// One index's exact record for the open file; a same-inode record with other stamps marks it stale.
+fn find(a: std.mem.Allocator, io: Io, file: Io.File, root: []const u8, id: ?[16]u8, need_shared: bool, stale: *bool) !?Result {
+    const dir = Io.Dir.cwd().openDir(io, root, .{}) catch |err|
+        return if (err == error.FileNotFound) null else err;
+    defer dir.close(io);
+    const before = try Key.of(file, io);
+    var records = try load(a, io, dir);
+    defer records.deinit(a);
+    if (!before.equal(try Key.of(file, io))) return error.DigestFileChanged;
+    const key = stored(before, id);
+    for (records.items) |e| if (e.key.equal(key) and (!need_shared or e.value.shared != null))
+        return .{ .key = before, .value = e.value, .hit = true };
+    for (records.items) |e| if (e.key.device == key.device and e.key.inode == key.inode and !e.key.equal(key)) {
+        stale.* = true;
+    };
+    return null;
+}
 
 fn compute(io: Io, path: []const u8, file: Io.File, before: Key, loader: anytype) !Result {
     const value = try loader.read(file, before.size);

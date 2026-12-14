@@ -26,7 +26,10 @@ pub fn serve(h: anytype, io: std.Io, facts: lanes.Model, rows: u32, info: api.In
     if (facts.head_trees) h.cfg.head_lanes = rows - 1;
     if (facts.head_trees) h.cfg.head_depth = @max(1, facts.drafts);
     h.clock = .{ .io = io };
-    h.core = lanes.Engine.init(h.gpa, &h.cfg, callbacks.backend(h), h.clock.clock());
+    if (comptime @import("profile").round_attribution.enabled) h.policy = try @import("cuda_policy_clock.zig").Policy.open(h.gpa, io, h.clock.clock(), &h.cfg);
+    errdefer if (comptime @import("profile").round_attribution.enabled) if (h.policy) |p| p.close();
+    const clock = if (comptime @import("profile").round_attribution.enabled) (if (h.policy) |p| p.tape.clock() else h.clock.clock()) else h.clock.clock();
+    h.core = lanes.Engine.init(h.gpa, &h.cfg, callbacks.backend(h), clock);
     errdefer h.core.deinit();
     h.host = api.LaneHost.init(h.gpa, io, &h.core, info);
     h.host.on_thread = .{ .ctx = h, .run = callbacks.initThread };
@@ -34,8 +37,11 @@ pub fn serve(h: anytype, io: std.Io, facts: lanes.Model, rows: u32, info: api.In
     h.host.explain = explain;
     h.host.health = @import("cuda_readiness.zig").source(h);
     h.host.cache = h.store;
-    if (h.prompts) |p| h.host.page_disk = p.store.disk;
-    if (h.prompts) |x| h.host.disk.shared = &x.store; // TF_KV_SHARE: flushes, imprint asks and moved weights reach it
+    if (h.prompts) |p| {
+        h.host.page_disk = p.store.disk;
+        h.host.disk.shared = &p.store; // TF_KV_SHARE: flushes, imprint asks and moved weights reach it
+        h.host.share_store = .{ .salted = p.salted };
+    }
     h.host.handoff.exporter = if (h.produce) |x| x.exporter() else null; // --mcdma-produce (#1594 step 2b)
     h.host.warm_quiet = if (info.warm_turns) warm_quiet else 0;
     if (h.lone != null) h.host.lone = .{ .ctx = h, .run = callbacks.loneRun, .sampled = true, .logprobs = h.inner.vtable.first_row != null, .structures = h.inner.vtable.first_masked != null, .min_budget = nemotron.native.lone_min_budget, .resumes = true };

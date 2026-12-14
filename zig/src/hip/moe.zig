@@ -26,6 +26,8 @@ pub const Experts = struct {
     shared: ?Shared = null,
     /// Present when routed and stacked shared experts live in a TFQ v6 layer (A16 or A8 Hadamard).
     tfq6: ?tfq6.Layer = null,
+    /// EXL3 stacks in place of `fused` and `down` (moe_exl3.zig), with the shared expert as a stack of one.
+    exl3: ?@import("moe_exl3.zig").Stacks = null,
 };
 
 /// The router's rows in fp32 (E + 1, D), the shared expert's gate last, and the experts.
@@ -127,6 +129,7 @@ pub fn expertRows(rows: usize, top_k: usize, experts: usize) u32 {
 pub fn run(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize, prefill: bool) ops.Error!Tensor {
     _ = prefill; // the affine experts' arithmetic does not depend on it (the plan's tiles come from `o`)
     const ex = r.experts;
+    if (ex.exl3) |stacks| return @import("moe_exl3.zig").run(o, kind, r, stacks, x, rows);
     const slots = r.top_k + 1;
     const size = planRows(o, r.exact, rows);
     const pairs = rows * slots;
@@ -194,6 +197,7 @@ pub const Parts = struct { y: u64, wts: u64, slots: usize };
 
 pub fn parts(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize) ops.Error!Parts {
     std.debug.assert(r.experts.shared == null);
+    if (r.experts.exl3 != null) return error.BadShape; // EXL3 stacks combine in moe_exl3.run alone
     const slots = r.top_k + 1;
     const size = planRows(o, r.exact, rows);
     const cap = capacity(size * slots, r.rows);
@@ -205,6 +209,21 @@ pub fn parts(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize) ops.Error!Pa
     try o.moeRouterRows(x, r.rows32, r.rows16, logits, rows, r.experts.dims, r.rows);
     const p = try expertParts(o, kind, r, x, rows, logits, pick, wts, items, members, cap);
     return .{ .y = p.y, .wts = wts, .slots = slots };
+}
+
+/// Byte size reserved for TFQ6 MoE intermediate activations (BF16 below wmma_min_rows, fused A8+scales from it).
+fn tfq6ActAllocBytes(rows: usize, slots: usize, width: usize, fused: bool) ops.Error!usize {
+    const pairs = std.math.mul(usize, rows, slots) catch return error.BadShape;
+    if (!fused) {
+        const elems = std.math.mul(usize, pairs, width) catch return error.BadShape;
+        return std.math.mul(usize, elems, 2) catch return error.BadShape;
+    }
+    const dn_bytes = tfq6.fusedDownScratchBytes(pairs, width) orelse return error.BadShape;
+    // Keep scratch arena usage monotonic for all rows >= 1 by flooring against rows = wmma_min_rows - 1.
+    const floor_pairs = std.math.mul(usize, tfq6.wmma_min_rows - 1, slots) catch return error.BadShape;
+    const floor_elems = std.math.mul(usize, floor_pairs, width) catch return error.BadShape;
+    const bf16_act_floor = std.math.mul(usize, floor_elems, 2) catch return error.BadShape;
+    return @max(dn_bytes, bf16_act_floor);
 }
 
 /// Select, plan, gate and up, the activation and down: the rows' slots before the combine.
@@ -222,13 +241,32 @@ fn expertParts(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize, logits: u6
         tile = 1;
         count = slots;
     } else {
-        try o.moeSelect(logits, pick, wts, null, 0, rows, r.count(), r.top_k);
-        if (o.route_tap) |tap| try tap.record(tap.ctx, pick, rows, slots, r.top_k);
         tile = tileFor(o, rows);
         cut = tile;
         // the stacked shared expert is the last id; beside the stack its items are zeroed below, so it keeps the tile
         const shared: ?usize = if (ex.shared == null) r.count() else null;
-        try o.moeRoute(pick, pairs, r.rows, tile, shared, sharedTileFor(o, rows), members, items, cap);
+        const sh_tile = sharedTileFor(o, rows);
+        if (o.l.fuse and o.route_tap == null and rows <= 64 and r.count() <= 256 and r.top_k <= 8) {
+            try o.l.tf_moe_select_route(
+                @ptrFromInt(logits),
+                @ptrFromInt(pick),
+                @ptrFromInt(wts),
+                @ptrFromInt(members),
+                @ptrFromInt(items),
+                @intCast(cap),
+                @intCast(rows),
+                @intCast(r.count()),
+                @intCast(r.top_k),
+                @intCast(tile),
+                if (shared) |sh| @intCast(sh) else -1,
+                @intCast(sh_tile),
+                o.stream,
+            );
+        } else {
+            try o.moeSelect(logits, pick, wts, null, 0, rows, r.count(), r.top_k);
+            if (o.route_tap) |tap| try tap.record(tap.ctx, pick, rows, slots, r.top_k);
+            try o.moeRoute(pick, pairs, r.rows, tile, shared, sh_tile, members, items, cap);
+        }
         // the launches' m: the most rows an item holds, the shared expert's whole item in a prompt pass
         tile = itemRowsFor(o, rows, shared != null);
     }
@@ -239,10 +277,25 @@ fn expertParts(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize, logits: u6
     const n = live(pairs, r.rows, @min(cut, rows), count);
     if (ex.tfq6) |layer| {
         if (kind != .bf16 or x.kind != .bf16 or ex.shared != null) return error.BadShape;
-        const act_buf = try o.arena.take(pairs * ex.width * 2);
+        if (layer.dims != ex.dims or layer.inter != ex.width) return error.BadShape;
+        const fused = tfq6.useWmmaFused(o.l.tfq6, layer, rows);
+        const act_alloc = try tfq6ActAllocBytes(rows, slots, ex.width, fused);
+        if (fused) {
+            const dn_base = try o.arena.take(act_alloc);
+            const y_elems = std.math.mul(usize, pairs, ex.dims) catch return error.BadShape;
+            const y_bytes = std.math.mul(usize, y_elems, @sizeOf(f32)) catch return error.BadShape;
+            const y = try o.arena.of(f32, y_elems);
+            const gu_sc = tfq6.fusedGuScratch(y, y_bytes, pairs, ex.dims) orelse return error.BadShape;
+            const dn_sc = tfq6.fusedDownScratch(dn_base, pairs, ex.width) orelse return error.BadShape;
+            try tfq6.moePrepGuA8(o.l.r, o.l.tfq6, layer, x.ptr, items, members, gu_sc, n, @intCast(slots), @intCast(ex.dims), .{ .in_f32 = false }, o.stream);
+            try tfq6.moeGuA8WmmaFused(o.l.r, o.l.tfq6, layer, gu_sc, items, dn_sc, n, .swiglu_plain, 0, 0, .{ .out_f32 = false }, o.stream);
+            try tfq6.moeDownA8WmmaFused(o.l.r, o.l.tfq6, layer, dn_sc, items, members, y, n, .{ .out_f32 = true }, o.stream);
+            return .{ .y = y };
+        }
+        const act_buf = try o.arena.take(act_alloc);
         const y = try o.arena.of(f32, pairs * ex.dims);
-        try tfq6.moeGu(o.l.r, o.l.tfq6, layer, x.ptr, items, members, act_buf, n, @intCast(slots), @intCast(ex.dims), .swiglu_plain, 0, 0, .{ .in_f32 = false, .out_f32 = false }, o.stream);
-        try tfq6.moeDown(o.l.r, o.l.tfq6, layer, act_buf, items, members, y, n, .{ .in_f32 = false, .out_f32 = true }, o.stream);
+        try tfq6.moeGuWith(o.l.r, tfq6.selectGuFor(o.l.tfq6, layer, rows), layer, x.ptr, items, members, act_buf, n, @intCast(slots), @intCast(ex.dims), .swiglu_plain, 0, 0, .{ .in_f32 = false, .out_f32 = false }, o.stream);
+        try tfq6.moeDownWith(o.l.r, tfq6.selectDownFor(o.l.tfq6, layer, rows), layer, act_buf, items, members, y, n, .{ .in_f32 = false, .out_f32 = true }, o.stream);
         return .{ .y = y };
     }
     const act_t: Tensor = if (try o.projectRoutedAct(x, ex.fused, items, count, members, pairs, slots, @min(tile, rows), ex.limit)) |t| t else blk: {
@@ -356,5 +409,32 @@ test "live covers every item a route of any expert counts can fill" {
         const cap = filled + r.uintLessThan(usize, 8);
         try std.testing.expect(filled <= live(pairs, experts, tile, cap));
         try std.testing.expect(live(pairs, experts, tile, cap) <= cap);
+    }
+}
+
+test "tfq6ActAllocBytes stays monotonically non-decreasing across rows 1..64" {
+    const Case = struct { slots: usize, dims: usize, width: usize };
+    for ([_]Case{
+        .{ .slots = 9, .dims = 2048, .width = 512 },
+        .{ .slots = 9, .dims = 4096, .width = 1024 },
+        .{ .slots = 5, .dims = 128, .width = 128 },
+        .{ .slots = 17, .dims = 2048, .width = 2048 },
+    }) |c| {
+        var prev_act: usize = 0;
+        var prev_total: usize = 0;
+        for (1..65) |rows| {
+            const fused = rows >= tfq6.wmma_min_rows;
+            const act = try tfq6ActAllocBytes(rows, c.slots, c.width, fused);
+            const y_bytes = rows * c.slots * c.dims * @sizeOf(f32);
+            const total = act + y_bytes;
+            try std.testing.expect(act >= prev_act);
+            try std.testing.expect(total >= prev_total);
+            if (fused) {
+                const need = tfq6.fusedDownScratchBytes(rows * c.slots, c.width).?;
+                try std.testing.expect(act >= need);
+            }
+            prev_act = act;
+            prev_total = total;
+        }
     }
 }

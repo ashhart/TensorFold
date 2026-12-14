@@ -7,6 +7,7 @@ const params = @import("stage1_params");
 const tensor = @import("tensor.zig");
 const c = @import("vk");
 const Device = @import("device.zig").Device;
+const subgroup = @import("subgroup.zig");
 const Commands = @import("commands.zig").Commands;
 const Buffer = memory.Buffer;
 const Error = dispatch.Error;
@@ -159,8 +160,13 @@ pub const Gdn = struct {
         if (!dev.features.storage16 or !dev.features.int16) return error.MissingFeature;
         // Row sums need relative shuffles and four row lanes in a subgroup divisible by four.
         if (dev.v11.subgroupSupportedStages & c.VK_SHADER_STAGE_COMPUTE_BIT == 0) return error.MissingFeature;
-        if (dev.v11.subgroupSupportedOperations & c.VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT == 0) return error.MissingFeature;
+        const subgroup_ops = dev.v11.subgroupSupportedOperations;
+        const subgroup_want = c.VK_SUBGROUP_FEATURE_BASIC_BIT |
+            c.VK_SUBGROUP_FEATURE_SHUFFLE_BIT | c.VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT;
+        if (subgroup_ops & subgroup_want != subgroup_want) return error.MissingFeature;
         if (dev.v11.subgroupSize == 0 or dev.v11.subgroupSize % 4 != 0) return error.MissingFeature;
+        // The decode kernel's octet shuffles need a guaranteed 32-lane span.
+        if (!subgroup.lanes32(dev.features, dev.v11, dev.v13, .{ 256, 1, 1 })) return error.MissingFeature;
         var g: Gdn = .{
             .dev = dev,
             .copy_u16 = undefined,

@@ -51,6 +51,9 @@ pub fn Recorded(comptime Out: type) type {
     return struct { vote: collective.Vote, split: ?graph_split.Split = null, out: Out = undefined };
 }
 
+/// The active graph recorder on this thread while `record` captures `body(ctx)` (null when eager or replaying).
+pub threadlocal var active_recorder: ?*graph_split.Recorder = null;
+
 /// `body(ctx)` recorded, nothing run, `tp.*` swapped meanwhile: kept, declined (a cut, `decline`) or failed (OOM).
 pub fn record(
     comptime Out: type,
@@ -65,7 +68,10 @@ pub fn record(
     rec.begin() catch return .{ .vote = .declined };
     const inner = tp.*;
     tp.* = rec.comm();
+    const prev_rec = active_recorder;
+    active_recorder = &rec;
     const got = body(ctx);
+    active_recorder = prev_rec;
     tp.* = inner;
     var split = (rec.finish() catch null) orelse return .{ .vote = .declined };
     const out = got catch |err| {
@@ -222,6 +228,42 @@ test "a recorded step's vote: kept, declined by a cut, an error or on purpose, f
     const unbegun = record(u8, gpa, stream, &tp, false, &Step{ .tp = &tp, .result = 7 }, Step.run);
     try std.testing.expectEqual(collective.Vote.declined, unbegun.vote);
     try std.testing.expect(tp.?.ptr == @as(*anyopaque, &peers));
+}
+
+/// A step's body for the tests: one host cut whose context counts the times it is dropped.
+const Cut = struct {
+    dropped: usize = 0,
+
+    fn run(c: *Cut) anyerror!u8 {
+        try active_recorder.?.cutHost(.{ .call = call, .ctx = c, .drop = drop });
+        return 7;
+    }
+    fn call(_: *anyopaque, _: abi.Stream) anyerror!void {}
+    fn drop(p: *anyopaque) void {
+        const c: *Cut = @ptrCast(@alignCast(p));
+        c.dropped += 1;
+    }
+};
+
+test "a host cut's context is dropped once: with the kept step, with a step not kept, by a cut that failed" {
+    var r = Mock.make();
+    const stream: Stream = .{ .r = &r, .handle = null };
+    var tp: ?collective.Comm = null;
+    const gpa = std.testing.allocator;
+    var c: Cut = .{};
+    var kept = record(u8, gpa, stream, &tp, false, &c, Cut.run);
+    try std.testing.expectEqual(collective.Vote.kept, kept.vote);
+    try std.testing.expectEqual(@as(usize, 3), kept.split.?.pieces.len);
+    try std.testing.expectEqual(@as(usize, 0), c.dropped);
+    kept.split.?.deinit();
+    try std.testing.expectEqual(@as(usize, 1), c.dropped);
+    const asked = record(u8, gpa, stream, &tp, true, &c, Cut.run);
+    try std.testing.expectEqual(collective.Vote.declined, asked.vote);
+    try std.testing.expectEqual(@as(usize, 2), c.dropped);
+    Mock.fail_instantiate = true;
+    const cut = record(u8, gpa, stream, &tp, false, &c, Cut.run);
+    try std.testing.expectEqual(collective.Vote.declined, cut.vote);
+    try std.testing.expectEqual(@as(usize, 3), c.dropped);
 }
 
 test "the votes are gathered in buffers made at startup: one rank's failure is every rank's, and no allocation" {

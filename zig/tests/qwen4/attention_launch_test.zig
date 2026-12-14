@@ -123,6 +123,12 @@ fn driver() cuda.Driver {
     return d;
 }
 test "Qwen4 QSA launch: native Q24 KV4 geometry and seven real launch ABIs; all refusals precede writes" {
+    const mock_ctx: cuda.abi.Context = @ptrFromInt(0x4100);
+    const prior_ctx = cuda.launch.currentContext();
+    try cuda.launch.retainSharedOptin(mock_ctx, 98_304);
+    defer _ = cuda.launch.releaseSharedOptin(mock_ctx);
+    cuda.launch.setCurrentContext(mock_ctx);
+    defer cuda.launch.setCurrentContext(prior_ctx);
     var d = driver();
     const s = cuda.Stream.borrowed(&d, null);
     const image: [8]u8 align(8) = @splat(1);

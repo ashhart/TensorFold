@@ -31,7 +31,7 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator, op: api.ImprintOp) void {
         return off(conn, a);
     }
     var cx: errors.Cx = .{ .a = a };
-    const body = http_body.readJson(conn, &cx) catch return refuse(conn, a, &cx);
+    const body = http_body.readJsonMax(conn, &cx, srv.requestBodyLimit(http_body.limit)) catch return refuse(conn, a, &cx);
     var input = openai.chatInput(srv, &cx, body) catch return refuse(conn, a, &cx);
     input.cache_salt = @import("cache_salt.zig").ofRequest(srv, input.cache_salt, conn.key_digest); // match turn
     const p = chat.prepare(srv, &cx, input, Never{}) catch return refuse(conn, a, &cx);

@@ -8,6 +8,7 @@
   "Local process (stdio)",
   "MCP endpoint URL",
   "Public endpoints require HTTPS. Enable private access for a local or LAN server.",
+  "Re-enter the saved header value before renaming the header.",
   "Request headers",
   "Saved header values stay masked. Re-enter them after changing the endpoint."
 ]

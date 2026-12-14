@@ -92,6 +92,19 @@ pub const CommandBuffer = struct {
         return if (comptime metal4.enabled) self.m4 else null;
     }
 
+    /// The constants bytes this buffer has bound so far; 0 off Metal 4.
+    pub fn constantsBytes(self: CommandBuffer) usize {
+        if (comptime metal4.enabled) if (self.slot()) |s| return s.page * metal4.page_bytes + s.bump;
+        return 0;
+    }
+
+    /// The constants bytes one command buffer may bind before metal4.pageAt panics; 0 off Metal 4.
+    pub fn constantsBudget(self: CommandBuffer) usize {
+        _ = self;
+        if (comptime metal4.enabled) return metal4.max_pages * metal4.page_bytes;
+        return 0;
+    }
+
     fn of(s: *metal4.Slot) CommandBuffer {
         return .{ .id = s.cb, .m4 = s, .use = s.use };
     }
@@ -394,4 +407,10 @@ test "Metal blit fills cover long buffers and high offsets without wrapping" {
         }
         try std.testing.expectEqual(length, covered);
     }
+}
+
+test "metal 4 command buffer: the constants budget is 32 pages of 256 KiB" {
+    try std.testing.expectEqual(@as(usize, 256) << 10, metal4.page_bytes);
+    try std.testing.expectEqual(@as(usize, 32), metal4.max_pages);
+    try std.testing.expectEqual(@as(usize, 8192) << 10, metal4.max_pages * metal4.page_bytes);
 }

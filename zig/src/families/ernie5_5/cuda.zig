@@ -32,4 +32,6 @@ test {
     _ = @import("dspark_init_test.zig");
     _ = @import("tp.zig");
     _ = @import("follower.zig");
+    _ = @import("halves.zig");
+    _ = @import("forward.zig");
 }

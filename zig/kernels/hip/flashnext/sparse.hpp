@@ -15,10 +15,11 @@ constexpr int kSparseTile = 32;
 constexpr int kSparseRow = kSparseMostDims + 1;
 
 // Block (g, r, p): kv head g's query heads (G at most), row r, part p of its keys, 32 keys staged at a time.
-template <int kSparseGroup>
+template <int kSparseGroup, bool kTree = false>
 __device__ void sparse_parts(const float* q, const void* k, const void* v, int cache_kind, const int* ids,
                              long long id_stride, const int* count, const int* sparse, float* parts_o, float* parts_ms,
-                             int heads, int kv_heads, int dims, long long cap, float scale, int parts) {
+                             int heads, int kv_heads, int dims, long long cap, float scale, int parts,
+                             const int* tree_tab = nullptr, const int* t_base_ptr = nullptr) {
     __shared__ float qs[kSparseGroup][kSparseMostDims];
     __shared__ float kt[kSparseTile][kSparseRow];
     __shared__ float ps[kSparseGroup][kSparseTile];
@@ -46,7 +47,14 @@ __device__ void sparse_parts(const float* q, const void* k, const void* v, int c
     for (int t0 = lo; t0 < hi; t0 += kSparseTile) {
         const int tn = min(kSparseTile, hi - t0);
         __syncthreads();
-        if (t < tn) keys[t] = listed ? ids[r * id_stride + t0 + t] : t0 + t;
+        if (t < tn) {
+            long long kj = listed ? ids[r * id_stride + t0 + t] : t0 + t;
+            if constexpr (kTree) {
+                const int tb = t_base_ptr[0];
+                if (kj >= tb) kj = tb + tree_tab[r * 19 + 3 + (kj - tb)];
+            }
+            keys[t] = kj;
+        }
         __syncthreads();
         for (int i = t; i < tn * dims; i += kSparseWaves * 32) {
             const int j = i / dims, d = i % dims;

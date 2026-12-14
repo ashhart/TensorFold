@@ -34,8 +34,9 @@ const P = struct {
         return p;
     }
     pub fn defaultContext(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const F.Config) usize {
-        if (@hasDecl(G, "usesTfp6") and c.experts > 0) {
-            if (G.usesTfp6(a, io, dir)) return F.serve_context.tfp6_cuda_default;
+        if (c.experts > 0) {
+            if (@hasDecl(G, "usesTfp6") and G.usesTfp6(a, io, dir)) return F.serve_context.tfp6_cuda_default;
+            if (F.safetensors_moe.matches(a, io, dir, "qwen4_moe")) return F.serve_context.tfp6_cuda_default;
         }
         return c.context;
     }
@@ -77,7 +78,7 @@ const P = struct {
         return DraftKernels.load(a, &p.storage, .{ .draft = C.kernels.qwen4_dflash2, .topk = C.kernels.inkling2_dflash2, .rows = C.kernels.inkling2_rows });
     }
     pub fn healthy(p: *const Self) bool {
-        return p.context.healthy();
+        return p.storage.healthy() and p.context.healthy();
     }
     pub fn close(p: *Self) !void {
         try p.storage.drain();

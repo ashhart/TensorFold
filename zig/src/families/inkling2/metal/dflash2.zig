@@ -138,6 +138,38 @@ pub const Drafter = struct {
     pub fn saveSnap(d: *Drafter, stream: *Stream, at_pos: u32, tap: mdl_st.Tap, tap_gen: u64) !?st.Snap {
         const lane = d.contexts.getPtr(stream) orelse return null;
         try d.settle();
+        // At in-chunk prefill marks or decode end, trailing rows may still sit unabsorbed in `tap`.
+        if (lane.end + 1 < at_pos) {
+            if (at_pos > st.max_context) return error.SnapshotOutOfStep;
+            const buf = tap.buf orelse return error.SnapshotOutOfStep;
+            if (tap.gen) |g| if (g != tap_gen) return error.StaleInkling2Taps;
+            if (lane.end < tap.start) return error.SnapshotOutOfStep;
+            const rows_before = std.math.cast(usize, lane.end - tap.start) orelse return error.SnapshotOutOfStep;
+            const need = std.math.cast(usize, @as(u64, at_pos) - lane.end) orelse return error.SnapshotOutOfStep;
+            if (need == 0 or rows_before + need > tap.rows) return error.SnapshotOutOfStep;
+            const delta = std.math.mul(usize, rows_before, st.tap_row_bytes) catch return error.SnapshotOutOfStep;
+            const src_off = std.math.add(usize, tap.off, delta) catch return error.SnapshotOutOfStep;
+            const src_bytes = std.math.mul(usize, need, st.tap_row_bytes) catch return error.SnapshotOutOfStep;
+            const src_end = std.math.add(usize, src_off, src_bytes) catch return error.SnapshotOutOfStep;
+            if (src_end > buf.length()) return error.SnapshotOutOfStep;
+            const pool = mtl.objc.Pool.push();
+            defer pool.pop();
+            const cb = d.target.queue.commandBuffer();
+            const e = cb.compute(.serial);
+            var done: usize = 0;
+            while (done < need) {
+                const take = @min(st.absorb_rows, need - done);
+                try d.absorbRows(e, lane, at(buf, src_off + done * st.tap_row_bytes), lane.end + done, take);
+                done += take;
+            }
+            e.end();
+            cb.commit();
+            try failed(cb, "saveSnap absorb");
+            lane.end = at_pos;
+            lane.held_len = 0;
+            lane.probs_valid = false;
+            lane.sampled = false;
+        }
         const tail = try st.resolveTailTap(tap, at_pos, lane.end, tap_gen);
         return try st.Snap.save(d.target.device, d.target.queue, lane, tail);
     }
@@ -346,10 +378,16 @@ pub const Drafter = struct {
             for (items[0..ii], work[0..ii]) |prev_it, prev_w| if (prev_it.stream == item.stream) {
                 prev_end = prev_w.end;
             };
-            if (item.start < prev_end or item.start > st.max_context or features.rows > st.max_context - item.start) return error.DraftContextGap;
+            if (item.start > st.max_context or features.rows > st.max_context - item.start) return error.DraftContextGap;
+            if (item.start < prev_end and !item.prompt) return error.DraftContextGap;
             const end = item.start + features.rows;
-            const horizon = if (item.prompt) promptHorizon(item.stream, item.start) else end;
-            const keep_from = if (item.prompt) @max(item.start, horizon -| keep_window) else item.start;
+            if (end <= prev_end) {
+                wi.* = .{ .lane = lane, .prev_end = prev_end, .start = item.start, .keep_from = prev_end, .end = prev_end, .src = .{ .id = @ptrFromInt(features.buffer) }, .offset = features.offset };
+                continue;
+            }
+            const eff_start = @max(item.start, prev_end);
+            const horizon = if (item.prompt) promptHorizon(item.stream, eff_start) else end;
+            const keep_from = if (item.prompt) @max(eff_start, horizon -| keep_window) else eff_start;
             if (keep_from < end) has_rows = true;
             wi.* = .{ .lane = lane, .prev_end = prev_end, .start = item.start, .keep_from = keep_from, .end = end, .src = .{ .id = @ptrFromInt(features.buffer) }, .offset = features.offset };
         }
@@ -423,8 +461,11 @@ pub const Drafter = struct {
             d.pending = cb.retain();
         }
         for (work) |wi| {
-            if (wi.start > wi.prev_end) wi.lane.from = wi.start;
-            if (wi.keep_from > wi.lane.from and wi.keep_from > wi.prev_end) wi.lane.from = wi.keep_from;
+            if (wi.end <= wi.prev_end) continue;
+            const eff_start = @max(wi.start, wi.prev_end);
+            if (eff_start > wi.prev_end) wi.lane.from = eff_start;
+            const next_from = @min(wi.keep_from, wi.end);
+            if (next_from > wi.lane.from and next_from > wi.prev_end) wi.lane.from = next_from;
             wi.lane.end = wi.end;
             wi.lane.held_len = 0;
             wi.lane.probs_valid = false;

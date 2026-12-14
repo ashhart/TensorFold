@@ -37,12 +37,12 @@ pub const Parsed = struct {
 
 fn findCI(hay: []const u8, needle: []const u8, from: usize) ?usize {
     if (from > hay.len) return null;
-    return std.ascii.findIgnoreCasePos(hay, from, needle);
+    return @import("tool_scan_work.zig").find(hay, from, needle, true);
 }
 
 fn find(hay: []const u8, needle: []const u8, from: usize) ?usize {
     if (from > hay.len) return null;
-    return std.mem.indexOfPos(u8, hay, from, needle);
+    return @import("tool_scan_work.zig").find(hay, from, needle, false);
 }
 
 /// Python's ``\w`` on one byte, non-ASCII bytes counting as letters.
@@ -64,7 +64,7 @@ pub fn envelopes(a: Allocator, text: []const u8) Allocator.Error![]Envelope {
     var closers: tool_closers.Closers = .{ .text = text };
     var no_tc = false;
     var no_gemma = false;
-    while (std.mem.indexOfScalarPos(u8, text, pos, '<')) |s| {
+    while (@import("tool_scan_work.zig").scalar(text, pos, '<')) |s| {
         if (code.check(text, s, true) == .skip) {
             pos = code.skip_end;
             continue;
@@ -131,8 +131,8 @@ fn parseMode(a: Allocator, text: []const u8, tools: []const Value, max_calls: ?u
     }
     const custom = try tool_custom.names(a, tools);
     const functions = try tool_custom.functions(a, tools);
-    if (allow_bare) if (try bareCalls(a, text, &known, max_calls, custom, functions)) |calls| return .{ .content = "", .calls = calls };
     const schemas = try tool_params.schemas(a, tools);
+    if (allow_bare) if (try bareCalls(a, text, &known, max_calls, custom, functions, &schemas)) |calls| return .{ .content = "", .calls = calls };
     const envs = try envelopes(a, text);
     if (envs.len == 0) return .{ .content = text, .calls = null };
     var calls: std.ArrayList(Value) = .empty;
@@ -196,7 +196,8 @@ fn parseMode(a: Allocator, text: []const u8, tools: []const Value, max_calls: ?u
                 kept_malformed += 1;
                 continue :next_envelope;
             }
-            try calls.append(a, try tool_custom.openaiCall(a, (try callName(a, c, &known)).?, c.arguments, custom));
+            const name = (try callName(a, c, &known)).?;
+            try calls.append(a, try tool_custom.openaiCall(a, name, try tool_params.normalizeArguments(a, &schemas, name, c.arguments), custom));
         }
     }
     try residue.appendSlice(a, text[cursor..]);
@@ -282,7 +283,7 @@ fn callName(a: Allocator, c: Call, known: *const std.StringArrayHashMapUnmanaged
     return if (known.get(try std.ascii.allocLowerString(a, name))) |offered| offered else null;
 }
 
-fn bareCalls(a: Allocator, text: []const u8, known: *const std.StringArrayHashMapUnmanaged([]const u8), max_calls: ?usize, custom: []const []const u8, functions: []const []const u8) Allocator.Error!?[]Value {
+fn bareCalls(a: Allocator, text: []const u8, known: *const std.StringArrayHashMapUnmanaged([]const u8), max_calls: ?usize, custom: []const []const u8, functions: []const []const u8, schemas: *const tool_params.Schemas) Allocator.Error!?[]Value {
     const stripped = stripFence(strip(text));
     if (!tool_params.finiteJson(stripped)) return null;
     if (stripped.len == 0 or (stripped[0] != '[' and stripped[0] != '{')) return null;
@@ -310,7 +311,7 @@ fn bareCalls(a: Allocator, text: []const u8, known: *const std.StringArrayHashMa
             if (max_calls == null) return null;
             continue;
         }
-        try calls.append(a, try tool_custom.openaiCall(a, name, c.arguments, custom));
+        try calls.append(a, try tool_custom.openaiCall(a, name, try tool_params.normalizeArguments(a, schemas, name, c.arguments), custom));
     }
     return if (calls.items.len > 0) calls.items else null;
 }
@@ -577,4 +578,9 @@ fn gemmaCall(a: Allocator, block: []const u8) Error!?Call {
     const quoted = try a.alloc([]const u8, strings.items.len);
     for (strings.items, quoted) |value, *q| q.* = try json.quote(a, value, .{ .ascii = false });
     return .{ .name = name, .arguments = try tool_custom.jsonObject(a, .{ .string = try putBack(a, keyed.items, quoted) }) };
+}
+
+test {
+    _ = @import("tool_schema_normalize_test.zig");
+    _ = @import("tool_schema_family_test.zig");
 }

@@ -7,6 +7,7 @@
 #include <cuda_runtime.h>
 
 #include "common/qmm_frag.cuh"
+#include "qmmf_fp4_wide_layout.h"
 
 namespace tf_qmmf {
 
@@ -117,19 +118,35 @@ TF_QMMF_MANY(tf_qmmf_many32c, 32, true)
 TF_QMMF_MANY(tf_qmmf_many64, 64, false)
 TF_QMMF_MANY(tf_qmmf_many64c, 64, true)
 #undef TF_QMMF_MANY
+#include "qmmf_fp4_wide.cuh"
+
+// A real altered-order control: the same operands and slices, K16 groups accumulated in reverse.
+extern "C" __global__ void __launch_bounds__(128) tf_qmmf_fp4_wide_order_control(
+        const __nv_bfloat16* __restrict__ x, const unsigned char* __restrict__ w, const uint8_t* __restrict__ bs,
+        float scale, void* __restrict__ out, float* __restrict__ part, int M, int N, int K, int SK, int npad,
+        int ldx, int group) {
+    constexpr int MODE = FP4, BM = 16, BN = 128, WM = 1, WN = 4, STAGES = 4;
+    constexpr bool F32 = true, CLUSTER = false, FUSE = false;
+    qmm_frag::grid_launch();
+#define TF_QMMF_WFIRST
+#define TF_QMMF_REVERSE_K16
+#include "qmmf_body.cuh"
+#undef TF_QMMF_REVERSE_K16
+#undef TF_QMMF_WFIRST
+}
 
 // The shared down has one K slice; only the output address changes from the existing BF16-weight product.
-#define TF_SHARED_DOWN(NAME, BM, BN) \
-extern "C" __global__ void __launch_bounds__(128) NAME( \
+#define TF_SHARED_DOWN(NAME, BM, BN, WN) \
+extern "C" __global__ void __launch_bounds__((WN) * 32) NAME( \
         const __nv_bfloat16* x, const unsigned char* w, float scale, float* out, \
         int M, int N, int K, int npad, int ldx, int group, int ldy) { \
-    qmmf_body<BF16, BM, BN, 1, 4, 4, true, false, false>( \
+    qmmf_body<BF16, BM, BN, 1, WN, 4, true, false, false>( \
         x, w, nullptr, scale, out, nullptr, M, N, K, 1, npad, ldx, group, ldy); \
 }
-TF_SHARED_DOWN(tf_qmmf_shared16_half, 16, 32)
-TF_SHARED_DOWN(tf_qmmf_shared16, 16, 64)
-TF_SHARED_DOWN(tf_qmmf_shared32, 32, 64)
-TF_SHARED_DOWN(tf_qmmf_shared64, 64, 64)
+TF_SHARED_DOWN(tf_qmmf_shared16_half, 16, 32, 4)
+TF_SHARED_DOWN(tf_qmmf_shared16, 16, 64, 4)
+TF_SHARED_DOWN(tf_qmmf_shared32, 32, 64, 4)
+TF_SHARED_DOWN(tf_qmmf_shared64, 64, 64, 4)
 #undef TF_SHARED_DOWN
 #define TF_SHARED_DOWN_FP4(NAME, BM, BN) \
 extern "C" __global__ void __launch_bounds__(128) NAME( \
@@ -156,6 +173,21 @@ __global__ void reduce_kernel(const float* __restrict__ part, void* __restrict__
     acc = acc * scale;
     if (F32) reinterpret_cast<float*>(out)[i] = acc;
     else reinterpret_cast<__nv_bfloat16*>(out)[i] = __float2bfloat16_rn(acc);
+}
+
+// reduce_kernel<false> sums written strided (ldy elements apart) directly into stitched columns; identical bits.
+extern "C" __global__ void tf_qmmf_reduce_cols(const float* __restrict__ part, __nv_bfloat16* __restrict__ out, int M, int N,
+                                               int SK, float scale, long long ldy) {
+    const int col = static_cast<int>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (col >= N) return;
+    const long long total = static_cast<long long>(M) * N;
+    for (int row = static_cast<int>(blockIdx.y); row < M; row += static_cast<int>(gridDim.y)) {
+        const long long i = static_cast<long long>(row) * N + col;
+        float acc = part[i];
+        for (int s = 1; s < SK; ++s) acc = acc + part[s * total + i];
+        acc = acc * scale;
+        out[static_cast<long long>(row) * ldy + col] = __float2bfloat16_rn(acc);
+    }
 }
 
 template __global__ void qmmf_kernel<MXFP8, 16, 64, 1, 4, 4, false, false, false>(const __nv_bfloat16* __restrict__, const unsigned char* __restrict__, const uint8_t* __restrict__, float, void* __restrict__, float* __restrict__, int, int, int, int, int, int, int);
@@ -256,6 +288,11 @@ template __global__ void qmmf_kernel<BF16, 16, 32, 1, 4, 4, false, false, false>
 template __global__ void qmmf_kernel<BF16, 16, 32, 1, 4, 4, false, true, false>(const __nv_bfloat16* __restrict__, const unsigned char* __restrict__, const uint8_t* __restrict__, float, void* __restrict__, float* __restrict__, int, int, int, int, int, int, int);
 template __global__ void qmmf_kernel<BF16, 16, 32, 1, 4, 4, true, false, false>(const __nv_bfloat16* __restrict__, const unsigned char* __restrict__, const uint8_t* __restrict__, float, void* __restrict__, float* __restrict__, int, int, int, int, int, int, int);
 template __global__ void qmmf_kernel<BF16, 16, 32, 1, 4, 4, true, true, false>(const __nv_bfloat16* __restrict__, const unsigned char* __restrict__, const uint8_t* __restrict__, float, void* __restrict__, float* __restrict__, int, int, int, int, int, int, int);
+// Quarter tiles (16 columns, 2 warps) for narrow BF16 decode grids: same K-loop and cluster sums.
+template __global__ void qmmf_kernel<BF16, 16, 16, 1, 2, 4, false, false, false>(const __nv_bfloat16* __restrict__, const unsigned char* __restrict__, const uint8_t* __restrict__, float, void* __restrict__, float* __restrict__, int, int, int, int, int, int, int);
+template __global__ void qmmf_kernel<BF16, 16, 16, 1, 2, 4, false, true, false>(const __nv_bfloat16* __restrict__, const unsigned char* __restrict__, const uint8_t* __restrict__, float, void* __restrict__, float* __restrict__, int, int, int, int, int, int, int);
+template __global__ void qmmf_kernel<BF16, 16, 16, 1, 2, 4, true, false, false>(const __nv_bfloat16* __restrict__, const unsigned char* __restrict__, const uint8_t* __restrict__, float, void* __restrict__, float* __restrict__, int, int, int, int, int, int, int);
+template __global__ void qmmf_kernel<BF16, 16, 16, 1, 2, 4, true, true, false>(const __nv_bfloat16* __restrict__, const unsigned char* __restrict__, const uint8_t* __restrict__, float, void* __restrict__, float* __restrict__, int, int, int, int, int, int, int);
 // TF_QMMF_HALF_BN: FP4, FP8 and FP8G half tiles, their n8 tiles 0-3 or 4-7 and those columns' scales.
 #define HALF_N(MODE, F32, CLUSTER) \
     template __global__ void qmmf_kernel<MODE, 16, 32, 1, 4, 4, F32, CLUSTER, false>( \
@@ -351,10 +388,10 @@ struct GroupSegs {
 };
 
 // Same-input projections in one launch: a block is one tile and slice of one projection, summed as its own launch.
-template <int MODE, int BN, bool CLUSTER>
+template <int MODE, int BN, bool CLUSTER, int WN = 4>
 __device__ __forceinline__ void qmmf_group_body(const __nv_bfloat16* __restrict__ x, const GroupSegs& segs, int M,
                                                 int K) {
-    constexpr int BM = 16, WM = 1, WN = 4, STAGES = 4;
+    constexpr int BM = 16, WM = 1, STAGES = 4;
     constexpr bool F32 = false, FUSE = false;
     qmm_frag::grid_launch();  // a dependent launch, as qmmf_kernel
     int si = 0;
@@ -385,18 +422,20 @@ __device__ __forceinline__ void qmmf_group_body(const __nv_bfloat16* __restrict_
 #undef TF_QMMF_WFIRST
 }
 
-#define TF_QMMF_GROUP_ENTRY(NAME, MODE, BN, CLUSTER) \
-extern "C" __global__ void __launch_bounds__(128) NAME(const __nv_bfloat16* x, const GroupSegs segs, int M, int K) { \
-    qmmf_group_body<MODE, BN, CLUSTER>(x, segs, M, K); \
+#define TF_QMMF_GROUP_ENTRY(NAME, MODE, BN, CLUSTER, WN) \
+extern "C" __global__ void __launch_bounds__((WN) * 32) NAME(const __nv_bfloat16* x, const GroupSegs segs, int M, int K) { \
+    qmmf_group_body<MODE, BN, CLUSTER, WN>(x, segs, M, K); \
 }
-TF_QMMF_GROUP_ENTRY(tf_qmmf_group_fp4, FP4, 64, false)
-TF_QMMF_GROUP_ENTRY(tf_qmmf_group_fp4_c, FP4, 64, true)
-TF_QMMF_GROUP_ENTRY(tf_qmmf_group_fp8, FP8, 64, false)
-TF_QMMF_GROUP_ENTRY(tf_qmmf_group_fp8_c, FP8, 64, true)
-TF_QMMF_GROUP_ENTRY(tf_qmmf_group_bf16, BF16, 64, false)
-TF_QMMF_GROUP_ENTRY(tf_qmmf_group_bf16_c, BF16, 64, true)
-TF_QMMF_GROUP_ENTRY(tf_qmmf_group_bf16_half, BF16, 32, false)
-TF_QMMF_GROUP_ENTRY(tf_qmmf_group_bf16_half_c, BF16, 32, true)
+TF_QMMF_GROUP_ENTRY(tf_qmmf_group_fp4, FP4, 64, false, 4)
+TF_QMMF_GROUP_ENTRY(tf_qmmf_group_fp4_c, FP4, 64, true, 4)
+TF_QMMF_GROUP_ENTRY(tf_qmmf_group_fp8, FP8, 64, false, 4)
+TF_QMMF_GROUP_ENTRY(tf_qmmf_group_fp8_c, FP8, 64, true, 4)
+TF_QMMF_GROUP_ENTRY(tf_qmmf_group_bf16, BF16, 64, false, 4)
+TF_QMMF_GROUP_ENTRY(tf_qmmf_group_bf16_c, BF16, 64, true, 4)
+TF_QMMF_GROUP_ENTRY(tf_qmmf_group_bf16_half, BF16, 32, false, 4)
+TF_QMMF_GROUP_ENTRY(tf_qmmf_group_bf16_half_c, BF16, 32, true, 4)
+TF_QMMF_GROUP_ENTRY(tf_qmmf_group_bf16_quarter, BF16, 16, false, 2)
+TF_QMMF_GROUP_ENTRY(tf_qmmf_group_bf16_quarter_c, BF16, 16, true, 2)
 #undef TF_QMMF_GROUP_ENTRY
 
 template __global__ void reduce_kernel<true>(const float* __restrict__, void* __restrict__, long long, int, float);
@@ -445,3 +484,5 @@ extern "C" __global__ void tf_qmmf_native_fp4_check(unsigned long long* __restri
 #endif
 }
 #endif
+
+#include "qmmf_bf16_tails.cuh"

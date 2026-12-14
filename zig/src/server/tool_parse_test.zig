@@ -93,33 +93,8 @@ fn caseArguments(a: std.mem.Allocator, c: witness.Case) ![]const u8 {
     return r.calls.?[0].get("function").?.get("arguments").?.string;
 }
 
-test "a reply of many calls searches each opener once, not again after every call" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const tools = (try json.parse(a, "[{\"type\":\"function\",\"function\":{\"name\":\"lookup\"}}]")).ok.array;
-    const call = "<tool_call>{\"name\":\"lookup\",\"arguments\":{\"n\":1}}</tool_call>";
-    const sizes = [_]usize{ 200, 6400 };
-    var replies: [2][]u8 = undefined;
-    for (sizes, &replies) |n, *reply| {
-        reply.* = try a.alloc(u8, n * call.len);
-        for (0..n) |i| @memcpy(reply.*[i * call.len ..][0..call.len], call);
-    }
-    var ns = [_]u64{ std.math.maxInt(u64), std.math.maxInt(u64) };
-    const clock = @import("linear_time.zig").clock(std.testing.io); // the thread's CPU time where it has one
-    // the sizes alternate, so a runner busy with other tests slows both alike; each keeps its best of five
-    for (0..5) |_| for (sizes, replies, &ns) |n, reply, *best| {
-        var run: std.heap.ArenaAllocator = .init(std.testing.allocator);
-        defer run.deinit();
-        const start = clock.now(std.testing.io).nanoseconds;
-        const r = try parse(run.allocator(), reply, tools, null);
-        try std.testing.expectEqualStrings("", try closeCall(run.allocator(), reply, tools));
-        try std.testing.expectEqualStrings("", try @import("reply_text.zig").hideToolCalls(run.allocator(), reply, false));
-        best.* = @min(best.*, @as(u64, @intCast(clock.now(std.testing.io).nanoseconds - start)));
-        try std.testing.expectEqual(n, r.calls.?.len);
-    };
-    // 32x the calls: at most 32x the time (15x in a Debug build on an M3 Ultra), not 1024x
-    try std.testing.expect(ns[1] <= 64 * ns[0]);
+test {
+    _ = @import("tool_parse_work_test.zig");
 }
 
 test "a call the end token left open closes when it parses whole" {

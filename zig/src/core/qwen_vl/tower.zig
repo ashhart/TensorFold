@@ -10,9 +10,9 @@ const wts = @import("weights.zig");
 
 pub const Ref = wts.Ref;
 
-const theta = grid.axial_theta;
+pub const theta = grid.axial_theta;
 
-const Kernels = struct {
+pub const Kernels = struct {
     lib: mtl.Library,
     gemm: [3][2][2]mtl.Pipeline, // [bf16 nt, f32 nt, f32 nn][M % 64 == 0][N % 128 == 0]
     embed: mtl.Pipeline,
@@ -26,7 +26,7 @@ const Kernels = struct {
 
     const names = .{ .{ "embed", "qwv_embed" }, .{ "norm", "qwv_layer_norm" }, .{ "qkv", "qwv_qkv" }, .{ "softmax", "qwv_softmax" }, .{ "heads", "qwv_heads" }, .{ "gelu", "qwv_bias_gelu" }, .{ "residual", "qwv_residual" }, .{ "bias", "qwv_bias" } };
 
-    fn load(gpa: std.mem.Allocator, device: mtl.Device) !Kernels {
+    pub fn load(gpa: std.mem.Allocator, device: mtl.Device) !Kernels {
         const src = try frags.source(device, gpa, sources.core_qwen_vision);
         defer gpa.free(src);
         var k: Kernels = undefined;
@@ -61,26 +61,27 @@ const Kernels = struct {
         }
     }
 
-    fn deinit(k: *Kernels) void {
+    pub fn deinit(k: *Kernels) void {
         k.release(3 * 2 * 2 + names.len);
         k.lib.deinit();
     }
 };
 
 /// One buffer's parts for `P` patches, each 256-aligned, and the query rows one attention pass scores.
-const Scratch = struct {
+pub const Scratch = struct {
     parts: [15]usize,
     chunk: u32,
 
-    fn of(c: Config, P: usize) Scratch {
+    pub fn of(c: Config, P: usize) Scratch {
         const h: usize = c.hidden;
         const hd: usize = c.headDim();
-        // the scores take at most 256 MiB: every head's `chunk` query rows by P keys in fp32
-        const chunk: u32 = @intCast(std.math.clamp((256 << 20) / (c.heads * P * 4) / 64 * 64, 64, 4096));
+        // Cap attention score scratch to 32 MiB on iOS (256 MiB desktop) to stay inside Jetsam limits.
+        const score_budget: usize = if (@import("builtin").os.tag == .ios) (32 << 20) else (256 << 20);
+        const chunk: u32 = @intCast(std.math.clamp(score_budget / (c.heads * P * 4) / 64 * 64, 64, 4096));
         return .{ .chunk = chunk, .parts = .{ P * c.patchWidth() * 2, P * 4 * 4, P * 4 * 4, P * hd * 4, P * hd * 4, P * h * 4, P * h * 2, P * h * 2, P * 3 * h * 2, P * h * 4, P * h * 4, P * h * 4, @as(usize, c.heads) * chunk * P * 4, @as(usize, c.heads) * chunk * hd * 4, P * c.intermediate * 2 } };
     }
 
-    fn bytes(s: Scratch) usize {
+    pub fn bytes(s: Scratch) usize {
         var total: usize = 0;
         for (s.parts) |n| total += std.mem.alignForward(usize, n, 256);
         return total;
@@ -169,8 +170,10 @@ pub const Tower = struct {
     }
 
     pub fn deinit(t: *Tower) void {
+        _ = mtl.objc.msg(usize, t.scratch.id, "setPurgeableState:", .{@as(usize, 4)});
         t.scratch.deinit();
         t.gpa.free(t.inv);
+        _ = mtl.objc.msg(usize, t.w.buf.id, "setPurgeableState:", .{@as(usize, 4)});
         t.w.deinit(t.gpa);
         t.k.deinit();
         t.gpa.destroy(t);
@@ -209,8 +212,10 @@ pub const Tower = struct {
         }
     }
 
+    pub const encodeStreamed = @import("streamed.zig").encodeStreamed;
+
     /// The host's part: bf16 patches, each patch's four learned-position taps, its rotary cos and sin.
-    fn tables(t: *Tower, pixels: []const f32, gh: u32, gw: u32) void {
+    pub fn tables(t: *Tower, pixels: []const f32, gh: u32, gw: u32) void {
         const P: usize = @as(usize, gh) * gw;
         const hd: usize = t.c.headDim();
         const dst: [*]u16 = @ptrCast(@alignCast(t.patches.addr()));
@@ -245,7 +250,7 @@ pub const Tower = struct {
     }
 
     /// The residual's merged rows through `m` to `out`: normed per patch over hidden, or after the shuffle over merged.
-    fn merger(t: *Tower, e: mtl.ComputeEncoder, m: wts.Merger, out: Ref, P: u32, post_shuffle: bool) void {
+    pub fn merger(t: *Tower, e: mtl.ComputeEncoder, m: wts.Merger, out: Ref, P: u32, post_shuffle: bool) void {
         const c = t.c;
         const T = P / (c.merge * c.merge);
         // the merge: four neighbouring patches' rows, in merge order, are one row of x or xn read as [T, merged]
@@ -260,7 +265,7 @@ pub const Tower = struct {
         e.dispatchThreads(mtl.Size.of(c.out_hidden, T, 1), mtl.Size.of(256, 1, 1));
     }
 
-    fn block(t: *Tower, e: mtl.ComputeEncoder, b: wts.Block, P: u32) void {
+    pub fn block(t: *Tower, e: mtl.ComputeEncoder, b: wts.Block, P: u32) void {
         const c = t.c;
         const h = c.hidden;
         const hd = c.headDim();
@@ -298,7 +303,7 @@ pub const Tower = struct {
     }
 
     /// y [M, N] = x [M, K] w^T in bf16 with fp32 sums (w as stored, [N, K]).
-    fn linear(t: *Tower, e: mtl.ComputeEncoder, x: Ref, w: Ref, y: Ref, M: u32, N: u32, K: u32) void {
+    pub fn linear(t: *Tower, e: mtl.ComputeEncoder, x: Ref, w: Ref, y: Ref, M: u32, N: u32, K: u32) void {
         t.gemm(e, 0, x, w, y, M, N, K, K, K, N, 1, 0, 0, 0);
     }
 

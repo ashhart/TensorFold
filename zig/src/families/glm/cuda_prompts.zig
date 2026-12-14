@@ -20,7 +20,13 @@ pub fn fits(parts: []const engine.Prompt, capacity: usize) bool {
 /// The prompts' pass on their slots (each begun, at position 0); `firsts[k]`: prompt k's first token.
 pub fn prefillMany(e: *Engine, parts: []const engine.Prompt, firsts: []u32) !void {
     if (e.local.len > 0) return error.SharesOneRankEach; // full GLM-5.3 at TP=1: one rank's pass (cuda_engine_shares)
-    for (parts) |p| if (p.slot >= e.seqs.items.len or e.seqs.items[p.slot] == null) return error.BadPrompts;
+    if (!fits(parts, e.capacity) or firsts.len < parts.len) return error.BadPrompts;
+    for (parts) |p| {
+        if (p.slot >= e.seqs.items.len or e.seqs.items[p.slot] == null) return error.BadPrompts;
+        const q = e.seqs.items[p.slot].?;
+        if (q.st.pos != 0 or q.st.mtp_len != 0) return error.BadPrompts;
+    }
+    for (parts) |p| @import("cuda_snapshots.zig").copyOut(e, p.slot, null);
     return pass(e, parts, firsts, fw.Forward, fw.Rank);
 }
 
@@ -37,6 +43,10 @@ pub fn pass(e: anytype, parts: []const engine.Prompt, firsts: []u32, comptime Fo
         @memcpy(ids[rows..][0..p.ids.len], p.ids);
         rows += p.ids.len;
     }
+    const trace = @import("cuda_prefill_trace.zig");
+    const ledger: trace.Chunk = if (comptime @hasField(@TypeOf(e.*), "prefill_trace")) trace.enter(e.prefill_trace, e.stream, parts[0].slot, 0, segs[0].rows, parts[0].ids.len, false) else .{};
+    defer ledger.end();
+    errdefer ledger.fail();
     try e.gate(null);
     var one: [1]Rank = .{.{ .w = &e.w, .st = segs[0].st, .b = &e.bp, .segs = segs[0..parts.len] }};
     var f: Forward = .{ .d = e.d, .m = &e.m, .stream = e.stream, .ranks = &one, .exchange = e.exchange(), .pieces = &e.pieces, .split = e.settings.split, .ring = e.settings.ring, .bi = e.settings.bi, .kda_wide = e.settings.kda_wide, .taps = if (e.drafter) |dr| dr.taps(true) else null };

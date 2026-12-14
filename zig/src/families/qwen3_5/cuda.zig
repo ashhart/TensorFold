@@ -6,6 +6,8 @@ pub const prompt_int8 = @import("cuda_prompt_int8.zig");
 pub const modelopt = @import("cuda_modelopt.zig");
 pub const engine = @import("cuda_engine.zig");
 pub const pages = @import("cuda_pages.zig");
+pub const looped_serial = @import("looped_serial.zig");
+pub const looped_adapter = @import("looped_adapter.zig");
 pub const prefill = @import("cuda_prefill.zig");
 pub const cache = @import("cuda_cache.zig");
 pub const solo = @import("cuda_solo.zig");
@@ -26,9 +28,12 @@ pub const joint = @import("cuda_joint_readout.zig");
 /// The joint schema head on the device (cuda/joint_schema), for the runners.
 pub const joint_schema = @import("cuda_joint_schema");
 pub const stage = @import("cuda_stage.zig");
+pub const ring = @import("cuda_ring.zig");
 
 test {
     _ = @import("cuda_explain_test.zig");
+    _ = @import("cuda_ring_keep_test.zig");
+    _ = @import("cuda_ring_ask_test.zig");
     _ = @import("cuda_projection_many.zig");
     _ = @import("cuda_group_proj.zig");
     _ = @import("cuda_attention.zig");

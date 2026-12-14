@@ -146,5 +146,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             // and the head's term does not grow it: the piece stops at piece_rows
             try std.testing.expectEqual(@as(usize, 2 * 262144), sizes.partRows(262144));
         }
+
+        test "Flash Next moe_act: a TFQ5 MMA pass gets a chunk of at least one row at every cap" {
+            const cuda = @import("cuda");
+            for ([_]usize{ 1, 2, 5, 6, 64, 65, 4096 }) |cap| {
+                const bytes = sizes.moeActBytes(cap, wt.slots);
+                try std.testing.expect(bytes >= cap * wt.slots * wt.moe_w * 2);
+                try std.testing.expect(cuda.tfq5_prompt.chunkRows(bytes, @intCast(wt.slots - 1), wt.moe_w) >= 1);
+            }
+        }
     };
 }

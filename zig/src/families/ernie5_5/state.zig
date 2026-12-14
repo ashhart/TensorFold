@@ -30,6 +30,16 @@ pub const Store = struct {
         return if (most >= s.positions) s.positions else @intCast(most);
     }
 
+    /// The window ring's rows a stream of `cap` positions holds: below the ring a position is its own row.
+    pub fn windowRows(s: Store, cap: u64) u32 {
+        return @intCast(@min(s.windowRing(), cap));
+    }
+
+    /// The compressor ring's rows a stream of `cap` positions holds, as windowRows.
+    pub fn stRows(s: Store, cap: u64) u32 {
+        return @intCast(@min(s.stRing(), cap));
+    }
+
     /// The store row of position p's window key.
     pub fn windowRow(s: Store, p: u64) u64 {
         return s.compressed() + p % s.windowRing();
@@ -112,6 +122,16 @@ test "the rings: a call up to chunk rows wide reads no row it or the window's la
             for (b0..b0 + @as(usize, @intCast(b.count))) |j| try t.expectEqual(s.stRow(j * hca.ratio) + hca.ratio - 1, s.stRow(j * hca.ratio + hca.ratio - 1));
         };
     }
+}
+
+test "the rings: a stream of cap positions reads and writes only the ring rows it holds" {
+    for ([_]u32{ 1, 127, 256, 1024 }) |chunk| for ([_]usize{ 1, 127, 128, 300, 383, 384, 1151, 1152, 4096 }) |cap| {
+        const s: Store = .{ .positions = 4096, .chunk = chunk };
+        for (0..cap) |p| {
+            try t.expect(s.windowRow(p) < s.compressed() + s.windowRows(cap));
+            try t.expect(s.stRow(p) < s.stRows(cap));
+        }
+    };
 }
 
 test "the rings: chunk 0 and a chunk past every position keep every row, as before" {

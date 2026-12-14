@@ -53,6 +53,7 @@ pub fn main(init: std.process.Init) !u8 {
     var vec4_fixture = fx.Fixture.init(init.gpa, &dev, &cmds, staging, &vec4_pipeline);
     defer vec4_fixture.deinit();
     vec4_fixture.name = "vulkan qmm_q4_vec4 affine q4 g64 transposed";
+    vec4_fixture.lanes_per_output = @intCast(vk.ops_q4.vec4_team_lanes);
     var tile_pipeline = try vk.dispatch.Pipeline.init(&dev, &shaders.qmm_q4_tile, layout);
     defer tile_pipeline.deinit();
     if (!std.mem.eql(u32, &tile_pipeline.local, &.{ fx.local_size_x, 1, 1 })) return error.LocalSizeMismatch;

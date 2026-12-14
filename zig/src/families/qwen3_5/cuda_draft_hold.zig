@@ -35,6 +35,8 @@ pub fn selectHoldRows(d: *draft.Draft, ctx: *draft.Ctx, it: dr.Hold, row_count: 
 }
 
 fn selectHoldRowsBlock(d: *draft.Draft, ctx: *draft.Ctx, it: dr.Hold, row_count: usize, logical_block: usize) !void {
+    const attribution = if (comptime @import("profile").round_attribution.enabled) @import("cuda").round_attribution.scope(.proposal_select) else {};
+    defer if (comptime @import("profile").round_attribution.enabled) attribution.end();
     ctx.grown = 0;
     // a sampled hold's candidates ranked as its target draw ranks them (its seed, each draft's position)
     d.drawn = .{ .sampling = it.sampling, .position = it.position };
@@ -45,10 +47,10 @@ fn selectHoldRowsBlock(d: *draft.Draft, ctx: *draft.Ctx, it: dr.Hold, row_count:
         // the whole budget whenever drafts are asked: the block's forward costs the same at any depth
         const n = if (it.depth == 0) 0 else limit;
         const capture: ?*draft.tree.GrowTrace = if (d.trace == null or d.trace.?.captures.len == 0) null else &d.trace.?.captures[ctx.trace_base / (d.c.block - 1)];
-        ctx.grown = draft.tree.growTraced(d.candidates(row_count), it.pending, row_count, n, &ctx.held, &ctx.parents, &ctx.own, capture);
+        ctx.grown = try draft.tree.growTraced(d.candidates(row_count), it.pending, row_count, n, &ctx.held, &ctx.parents, &ctx.own, capture);
         ctx.held_n = ctx.grown;
     } else {
-        d.select(ctx, it.pending, row_count);
+        try d.select(ctx, it.pending, row_count);
         ctx.held_n = @min(it.depth, row_count);
     }
 }

@@ -31,6 +31,7 @@ pub const Request = struct {
     copy_codec: ?lanes.proposer.TextCodec = null,
     /// false: one token a round and no drafts, the serial reference drafted replies must equal.
     drafts: bool = true,
+    draft_token_ids: []const u32 = &.{},
     /// Background work yields to foreground arrivals.
     background: bool = false,
     /// The prompt length its kept states count as (0: its own); a pass prefilling a reply carries that request's.

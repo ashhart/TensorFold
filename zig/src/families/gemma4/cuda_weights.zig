@@ -2,7 +2,7 @@
 const std = @import("std");
 const core = @import("core");
 const cuda = @import("cuda");
-const cfg = @import("cuda_config.zig");
+const cfg = @import("config_base.zig").WithWidths(@import("cuda_widths.zig"));
 const kern = @import("cuda_kernels.zig");
 
 const DeviceBuffer = cuda.DeviceBuffer;

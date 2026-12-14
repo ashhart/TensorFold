@@ -137,7 +137,7 @@ pub const native_ops = struct {
     pub fn swapUsage() !SwapUsage {
         var usage: SwapUsage = undefined;
         var len: usize = @sizeOf(SwapUsage);
-        if (std.c.sysctlbyname("vm.swapusage", &usage, &len, null, 0) != 0 or len != @sizeOf(SwapUsage)) return error.SwapUnreadable;
+        if (@import("sys").sysctlByName("vm.swapusage", &usage, &len, null, 0) != 0 or len != @sizeOf(SwapUsage)) return error.SwapUnreadable;
         return usage;
     }
 };

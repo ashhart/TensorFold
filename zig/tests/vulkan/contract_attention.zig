@@ -418,10 +418,12 @@ test "sdpa checkers accept the honest bf16 output and refuse planted ones" {
 
 test "depth derivation is pinned to the shader source this contract reads" {
     const src = sources.sdpa_decode_native;
-    // 256-lane scan and the 8-level binary tree: the denominator's depth.
+    // 256-lane scan and the 8-level tree: the denominator's depth (gather covers levels 128..32, xor butterfly 16..1).
     try testing.expect(std.mem.indexOf(u8, src, "if (thread < 256u)") != null);
     try testing.expect(std.mem.indexOf(u8, src, "index = thread; index < key_end; index += 256u") != null);
-    try testing.expect(std.mem.indexOf(u8, src, "for (uint stride = 128u; stride > 0u; stride >>= 1u)") != null);
+    try testing.expect(std.mem.indexOf(u8, src, "red[thread + 128u]") != null);
+    try testing.expect(std.mem.indexOf(u8, src, "for (uint stride = 16u; stride > 0u; stride >>= 1u)") != null);
+    try testing.expect(std.mem.indexOf(u8, src, "subgroupShuffleXor") != null);
     // The output accumulation's depth: sequential over the visible keys.
     try testing.expect(std.mem.indexOf(u8, src, "key + 16u <= key_end; key += 16u") != null);
     // The causal multi-row bound the served shapes ride.

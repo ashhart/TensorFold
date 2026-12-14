@@ -7,16 +7,15 @@ const Rope = extern struct { rows: u32, heads: u32, dim: u32 };
 const Heads = extern struct { n: u32, heads: u32, dim: u32, cap: u32, begin: u64 };
 const Topk = extern struct { rows: u32, vocab: u32, k: u32, stride: u32 };
 
-/// The small per-call words: positions [128] i32, the attention table and length, RoPE's table, top-k values and ids.
+/// Small per-call words: positions [128] i32, the attention table and length, and top-k values and ids.
 const at_pos = 0;
 const at_table = 512;
 const at_lens = 528;
-const at_inv = 1024;
 const at_vals = 2048;
 const at_ids = 3072;
 const small_bytes = 4096;
-/// Device bytes the kernels allocate beside the engine (the small words only), for the draft charge.
-pub const device_bytes = small_bytes;
+/// Upper bound charged beside the engine, including the largest per-call RoPE table.
+pub const device_bytes = small_bytes + hk.rope_table.max_bytes;
 
 pub fn Kernels(comptime C: type) type {
     const B = @import("cuda_storage.zig").Backend(C);
@@ -40,8 +39,7 @@ pub fn Kernels(comptime C: type) type {
         norms: C.norms.Norms,
         attention: C.block_attention.BlockAttention,
         small: B.Buffer,
-        inv_theta: f64 = 0,
-        inv_dim: u32 = 0,
+        rope_table: hk.rope_table.DeviceTable(B) = .{},
         last_pos: [128]i32 = undefined,
         last_pos_len: usize = 0,
         pub fn load(a: std.mem.Allocator, b: *B, images: Images) !*Self {
@@ -63,6 +61,7 @@ pub fn Kernels(comptime C: type) type {
         }
         pub fn deinit(k: *Self) void {
             k.b.drain() catch {};
+            k.rope_table.deinit(k.b);
             k.b.release(k.small);
             k.attention.unload();
             k.norms.unload();
@@ -105,7 +104,7 @@ pub fn Kernels(comptime C: type) type {
             return y;
         }
         pub fn rope(k: *Self, x: T, positions: []const u64, heads: u32, dim: u32, theta: f64, y: T) !void {
-            if (x.width != @as(usize, heads) * dim or positions.len != x.rows or x.rows > 128 or dim % 2 != 0 or dim > 512) return error.DraftOperatorShape;
+            if (heads == 0 or dim == 0 or x.rows == 0 or x.width != @as(usize, heads) * dim or positions.len != x.rows or x.rows > 128 or dim % 2 != 0 or dim > 512 or x.kind != .bf16 or y.kind != .bf16 or y.rows != x.rows or y.width != x.width) return error.DraftOperatorShape;
             var pos: [128]i32 = undefined;
             for (pos[0..positions.len], positions) |*p, q| p.* = std.math.cast(i32, q) orelse return error.DraftOperatorShape;
             if (positions.len != k.last_pos_len or !std.mem.eql(i32, pos[0..positions.len], k.last_pos[0..k.last_pos_len])) {
@@ -113,15 +112,11 @@ pub fn Kernels(comptime C: type) type {
                 @memcpy(k.last_pos[0..positions.len], pos[0..positions.len]);
                 k.last_pos_len = positions.len;
             }
-            if (theta != k.inv_theta or dim != k.inv_dim) {
-                var inv: [256]f32 = undefined;
-                for (inv[0 .. dim / 2], 0..) |*v, i| v.* = hk.inverse(theta, dim, i);
-                try k.b.write(k.small, at_inv, std.mem.sliceAsBytes(inv[0 .. dim / 2]));
-                k.inv_theta = theta;
-                k.inv_dim = dim;
-            }
+            const words = try hk.rope_table.build(k.a, positions, dim, theta);
+            defer k.a.free(words);
+            const table = try k.rope_table.write(k.b, words);
             var args: C.Args = .{};
-            for ([_]u64{ addr(x), k.small.ptr + at_pos, k.small.ptr + at_inv }) |p| args.add(p);
+            for ([_]u64{ addr(x), k.small.ptr + at_pos, table.ptr }) |p| args.add(p);
             args.add(Rope{ .rows = @intCast(x.rows), .heads = heads, .dim = dim });
             args.add(addr(y));
             try k.launch(k.rope_fn, @intCast(x.rows), heads, 64, &args);
@@ -188,5 +183,5 @@ test "DFlash2 CUDA argument words match qwen4_dflash2.cu's and inkling2's by-val
     try std.testing.expectEqual(@as(usize, 24), @sizeOf(Heads));
     try std.testing.expectEqual(@as(usize, 8), @offsetOf(Heads, "begin") / 2);
     try std.testing.expectEqual(@as(usize, 16), @sizeOf(Topk));
-    try std.testing.expect(at_ids + 256 * 4 <= small_bytes and at_vals + 256 * 4 <= at_ids and at_inv + 256 * 4 <= at_vals);
+    try std.testing.expect(at_ids + 256 * 4 <= small_bytes and at_vals + 256 * 4 <= at_ids);
 }

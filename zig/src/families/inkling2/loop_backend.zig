@@ -56,6 +56,7 @@ pub const Backend = struct {
     slot: [engine.max_slots][2]cuda.DeviceBuffer = undefined, // each slot's last prompt logits and sampling rule
     next: u64 = 0,
     held: usize = 0, // slots with buffers
+    copy_drafts: bool = true, // CLI --drafts / --no-drafts toggle for core lanes.SuffixLookup prompt copies
     sink: ?be.FeatureSink = null,
 
     const be = lanes.backend;
@@ -149,8 +150,9 @@ pub const Backend = struct {
         return .{ .ptr = b, .vtable = &vtable };
     }
 
-    pub fn facts(_: *const Backend) lanes.Model {
-        return .{ .exact_width = window_rows, .gpu_tokens = false, .mtp = false, .speculate = false, .hidden_rows = true, .plain_share = true, .batch_rows = round_rows, .max_streams = engine.max_slots, .streams_exact = true };
+    pub fn facts(b: *const Backend) lanes.Model {
+        // a drafter's window_costs price lone rounds alone: shared rounds keep its shared_costs
+        return .{ .window_costs_lone = true, .exact_width = window_rows, .gpu_tokens = false, .mtp = false, .speculate = false, .hidden_rows = true, .plain_share = true, .batch_rows = round_rows, .max_streams = engine.max_slots, .streams_exact = true, .copy_drafts = b.copy_drafts };
     }
 
     pub fn admits(b: *const Backend, prompt: usize, max_new: usize) bool {
@@ -233,9 +235,9 @@ pub const Backend = struct {
         const prompt = s.prompt();
         const at = l.fill.?;
         if (s.isCancelled()) return error.Cancelled;
-        // A drafter's tap buffers hold prompt_rows rows; TFQ checkpoints keep prompt_rows passes too (wide: ModelOpt).
-        const wide = b.m.s.taps == 0 and b.m.taps == 0 and b.k.tfq3 == null and b.k.tfq5 == null;
-        const step = if (wide) pass_rows else prompt_rows;
+        // DSpark's taps hold prompt_rows rows (DFlash2's a whole pass); TFQ checkpoints keep prompt_rows passes too.
+        const wide = b.m.s.taps == 0 and b.k.tfq3 == null and b.k.tfq5 == null;
+        const step = if (wide) b.m.pass_rows else prompt_rows;
         var end = @min(prompt.len, (at / step + 1) * step);
         for (s.reuse.marks) |mark| {
             if (mark > at and mark < end) end = mark;

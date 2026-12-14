@@ -218,6 +218,17 @@ The V75 test runs one FP32 multiply per element. The input and scale are binary3
 
 `zig build test-hexagon-scale-host` runs the bit fixtures and planted controls without the SDK. On the board, the contract compares the grouped kernel with the scalar kernel on the same DSP. The shape cases cover Gemma’s 256- and 2,560-element embeddings, a two-row input and the four-element group boundaries. The controls drop a NaN, damage an output guard and change the last result by one bit. This scalar worker has no GPU launch grid or shared workgroup memory. [Device build and run instructions](../zig/tests/hexagon/sdk/README.md)
 
+### Hexagon Gemma 4 E4B query and key rotation
+
+The layer 0 fixture applies the ordered binary32 RMS baseline to each 256-value query or key head, then rotates
+split-half pairs using the selected position's FP32 sine and cosine coefficients. The two variants use the same
+multiply and addition order. The SDK-free gate checks all four one- and two-row shapes with 2 or 8 heads against
+an FP64 reference, with five grouped repeats and controls for rotation omission, adjacent pairing and position reuse.
+Each device invocation runs one fixture on the V75 scalar worker under FastRPC. The runner checks RPC success
+and output finiteness. Run all four shapes on the device, then compare the saved outputs across variants and
+against the FP64 reference.
+[Device build and run instructions](../zig/tests/hexagon/sdk/README.md#gemma-4-e4b-layer-0-query-and-key-normalization-and-rope)
+
 ## Adding a kernel
 
 1. Write its test type in `zig/tests/contract/` (Metal), `zig/tests/cuda/contract_*.zig` (CUDA),
@@ -274,6 +285,11 @@ Hy4-flash's `tf_hy4_group_scores` scores a NaN dot as 0 where float64 keeps the 
 Hy4-flash's SwiGLU clip, in `tf_affine_experts_up_4` and `_8` and in affine_mm's `am_swiglu`, gives a finite output for
 a NaN gate or up sum where float64 keeps the NaN: `min(gate, 10)` and `clamp(up, -10, 10)` drop it. Its 4-bit tensor
 gathers carry affine_mm's +128 code offset finding above.
+mlx_tf's `tfq5_moe_down_rmsnorm_sum_bf16` gives a finite output for a NaN in its activations where float64 keeps the
+NaN: `tfq5_rowblk_dot_fused`, the row-block helper it shares with `tfq5_moe_down_f32`, clamps its rotated input to
+fp16's range, which drops the NaN. It has an entry of its own that plants the NaN. The contract and `--repro` both
+fail unless exactly that happens: every output of the planted row NaN in float64 and finite on the GPU, and every
+other row finite and equal to the bytes of the two kernels serving runs.
 
 HIP’s MLX stream tile keeps its finite dot2 sums unchanged. A non-finite result with an actual non-finite
 operand is recomputed by full quantization groups using the factored float64 formula. The plain tile is
@@ -1170,6 +1186,14 @@ below the window, from a decode row at the first position and deep in context, a
 to prompt chunks and the 1M context's last rows (`ernie5_5-index`; three controls: every row taking all k picks, the
 window's oldest position dropped, and the page table ignored). The lists on a pool's pages and ERNIE 5.5's DSpark tap and pick have [their own page](kernel-contract-ernie5_5.md).
 
+CUDA also checks ERNIE 5.5's HCA key lists (`ernie5_5/index.cu`, `tf_ernie55_hca_lists`): a call's rows at their
+positions, each its window's rows from max(0, p - 127) on the store's ring of window keys, then the compressed rows of
+every 128-token block it has finished, 0 past its count, and the count. The lists and counts must be the host's
+(`ernie5_5/state.zig`'s `Store.lists`) to the byte for calls at the store's first rows, at a random row and at its last
+rows, over the served context's prompt chunk, verify window and decode row (rings of a 256-row chunk) and the fixture's,
+rings of every position among them (`ernie5_5-hca-lists`; two controls: the window listed off the ring, and a block
+counted from the row after its last).
+
 CUDA also checks ERNIE 5.5's mHC pre side (`ernie5_5/mhc.cu`, `tf_ernie55_mhc_pre`): a row's 24 mixes of its 4 bf16
 streams with fn's float32 rows (a thread's 64 terms in one fma chain, then the warps' butterflies), times ERNIE's mix
 RMS 1 / (sqrt(mean) + eps); pre, post (2 sigmoid) and comb (each row's softmax plus hc_eps, then 20 rounds of
@@ -1178,7 +1202,9 @@ the norm's weight times the bf16 collapse, rounded to bf16 once. Each output is 
 GLM's float32-weight finish is: the normed rows, post and comb (`ernie5_5/mhc.zig`), from rows near unit RMS, offset
 by 8 and below 1e-6, where the mix RMS's eps outweighs sqrt(mean); gate 4 runs pre at 1/2 on one stream, where every
 fp32 sum is exact (`ernie5_5-mhc`; two controls: the plain mix RMS 1 / sqrt(mean + eps), and comb's softmax over a
-column).
+column). A verify window's few rows take pre split: `tf_ernie55_mhc_mix` sums each mix of each row in a block of its
+own, each thread's chain and the warps' order as pre's, and `tf_ernie55_mhc_pre_mixed` finishes from those mixes; the
+three outputs are held to the same bounds (one control: every row's mixes from row 0's streams).
 CUDA also checks GigaChat 4's GatedNorm (`gigachat4/gated_norm.cu`, `tf_gc4_gated_norm`), one row a block: the RMSNorm
 times its weight, rounded to bf16, then the row times 2 sigmoid(down(silu(up(row)))) through the 16-wide gate, with
 torch's bf16 roundings after the normed row, up, silu, down and the sigmoid, and the scaled row's. Each output must
@@ -1274,6 +1300,13 @@ only near-ties swapped and exact ties to the lower id, and the weights must be w
 a decode row, a verify window and a prompt chunk (`ernie5_5-moe`; two controls: one sigmoid of the two logits
 summed, and weights from score + bias).
 
+CUDA also checks ERNIE 5.5's range slots (`ernie5_5/moe.cu`, `tf_ernie55_moe_own`): each pick's expert in a range of
+the 512 (a rank's half at two ranks, or each owner's half for the unsplit run's two partials) as its id from the range's
+first (else -1), and its weight's bits (else 0). The ids and weights must be the host's to the byte, the range's edges
+(first - 1, first, its last, first + count) and a negative id planted and NaN and both infinities among the weights,
+at a window's and a prompt chunk's picks for both halves (`ernie5_5-moe-own`; two controls: the range's end taken in,
+and the ids not moved to the range's start). It has no sums, so gate 4 has nothing to replay.
+
 CPU: Qwen3.5-2B's affine projection (4 bits, groups of 64, `cpu_kernels.zig`) at the widths the 2B calls it, one row
 to a 128-row prompt chunk, registered once for each chain count of its projection classes (16; 32 for the delta rule's
 a and b; 8 for the head), and its RMS norm over 2048-wide rows; each registration's runs take 1 to 8 threads in turn,
@@ -1344,6 +1377,16 @@ FP16 and BF16 simulations must fail in each of the three accumulator orders. Poo
 reduction separately from the physical grid width, so the small stress grid remains a valid launch.
 NaN and both infinity signs have explicit class controls. These registrations still require the device gates.
 
+## Qwen4 draft tap gather
+
+Qwen4's draft-only `tf_q4d2_gather_taps` copies raw BF16 words from tap planes into position-major draft rows.
+The `qwen4-dflash2 gather` entries compare all bytes with independent row copies, including nonfinite payloads,
+contiguous and scattered rows, ring wraps, five repeats, input guards and 16-byte vector tile edges.
+Each entry has a wrong-position launch control that must fail shapes. There are no sums or output/input aliases.
+`qwen4_dflash2_records.zig` declares 256 reserved threads and zero threadgroup storage; compiler reflection and
+device runs remain required. The pipeline belongs to the drafter, and its gather encodes before draft arithmetic
+in the same command frame. It does not prepare or dispatch target projections.
+
 ## Shared M5 attention products
 
 The shared `attention_nax` defaults to the relaxed tensor P x V: float P is truncated to ten fraction bits.
@@ -1384,3 +1427,6 @@ dynamic per-128-block INT8 activation quantization with NaN propagation, `sdot4`
 per-block FP32 FMA order. `hip_records_tfq6.zig` records Gate 5 usage across all four RDNA chips (`gfx1030`, `gfx1100`,
 `gfx1151`, `gfx1201`), and two planted controls in `contract_controls.hip` (`tf_ctl_tfq6_moe_gu_omit_su`,
 `tf_ctl_tfq6_moe_down_omit_sv`) drop `S_u` or `S_v` calibration and must go red at `shapes`.
+
+`TF_GLM_INDEX_NAN=1` selects NaN-preserving GLM-Flash score kernels and removes that known
+nonfinite finding for the Flash score contract. Full GLM keeps its separate finding.

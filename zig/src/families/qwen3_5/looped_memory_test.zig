@@ -166,3 +166,12 @@ test "looped memory: a sum that fits keeps its exact value" {
     // 2,236,416 weight bytes (16 core layers of 132,608 and 114,688 shared) plus 134,266,880 workspace bytes
     try t.expectEqual(@as(u64, 136503296), try tinyExtra(4096, 8192));
 }
+
+test "looped memory: the workspace holds the larger of the entry and mixer ranks, and of the LoRA and coda ranks" {
+    const d = try dimsOf(base_config);
+    var wide = adapter;
+    wide.entry_rank = 2 * adapter.mixer_rank;
+    wide.coda_lora_rank = 4 * adapter.lora_rank;
+    // one row: two hidden-wide BF16 rows, a rank-256 FP32 row and a rank-64 BF16 row, each padded to 256 bytes
+    try t.expectEqual(@as(usize, 2 * 10240 + 1024 + 256), try memory.workspaceBytes(wide, d, 1));
+}

@@ -11,6 +11,7 @@ pub fn Gpu(comptime C: type) type {
     const Tfp6 = if (@hasDecl(C, "tfq6")) @import("cuda_tfq6_experts.zig").Experts(C) else void;
     const Exlr8 = if (@hasDecl(C, "exlr8")) @import("cuda_exlr8.zig").Experts(C) else void;
     const Exl3 = if (@hasDecl(C, "exl3_experts")) @import("cuda_exl3.zig").Weights(C) else void;
+    const SafetensorsMoe = if (@hasDecl(C, "experts") and @hasDecl(C, "grouped") and @hasDecl(C, "modelopt")) @import("cuda_safetensors_experts.zig").Experts(C) else void;
     const Projection = core.weight_only_cuda_adapter(core.weight_only, C);
     const Activation = core.hc_activation_cuda_adapter(core.hc_activation, C);
     const Pointwise = core.hc_pointwise_cuda_adapter(core.hc_pointwise, C);
@@ -26,10 +27,12 @@ pub fn Gpu(comptime C: type) type {
         /// The ANE prompt share exists only on the Metal backend.
         pub const has_ane = false;
         pub const Images = struct { projection: []const u8, hc_scalar: []const u8, hc: []const u8, gdn: []const u8, attention: []const u8, batch: []const u8, ple: []const u8 };
+        verifier_plan: @import("verifier_plan.zig").Plan = .{},
         experts: ?Routed = null,
         tfp6: ?Tfp6 = null,
         exlr8: ?Exlr8 = null,
         exl3: ?Exl3 = null,
+        safetensors_moe: ?SafetensorsMoe = null,
         backend: *B,
         c: *const cfg.Config,
         rounding: core.hc_pointwise.Rounding,
@@ -81,6 +84,9 @@ pub fn Gpu(comptime C: type) type {
             if (c.ple_count > 0) out.lexical = try Ple.load(b.driver, images.ple, c);
             return out;
         }
+        pub fn tfq5ScratchBytes(c: *const cfg.Config, rows: usize) !usize {
+            return Routed.scratchBytes(c, rows);
+        }
         pub fn loadExperts(g: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: usize, p: *cfg.Problem) !void {
             if (Routed == void) return error.Qwen4RoutedLayer;
             g.experts = try Routed.load(a, io, dir, g, rows, p);
@@ -96,6 +102,17 @@ pub fn Gpu(comptime C: type) type {
         pub fn loadExl3(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, matrices: anytype, rows: usize, p: *cfg.Problem) !void {
             if (Exl3 == void) return error.Qwen4RoutedLayer;
             g.exl3 = try Exl3.load(a, reader, g, matrices, rows, p);
+        }
+        pub fn usesSafetensorsMoe(reader: *const @import("reader.zig").Reader, c: *const cfg.Config) bool {
+            return SafetensorsMoe != void and SafetensorsMoe.matches(reader, c);
+        }
+        pub fn safetensorsMoeBytes(reader: *const @import("reader.zig").Reader, c: *const cfg.Config, rows: usize, p: *cfg.Problem) !usize {
+            if (SafetensorsMoe == void) return error.Qwen4RoutedLayer;
+            return SafetensorsMoe.bytes(reader, c, rows, p);
+        }
+        pub fn loadSafetensorsMoe(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, rows: usize, p: *cfg.Problem) !void {
+            if (SafetensorsMoe == void) return error.Qwen4RoutedLayer;
+            g.safetensors_moe = try SafetensorsMoe.load(a, reader, g, rows, p);
         }
         pub fn usesTfp6(_: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
             return Tfp6 != void and @import("cuda_tfq6_pack.zig").marked(io, dir);
@@ -116,6 +133,8 @@ pub fn Gpu(comptime C: type) type {
         pub fn expertsForward(g: *Self, layer: usize, x: Tensor, logits: Tensor, shared_gate: Tensor, shared: Tensor, picks: Tensor, weights: Tensor, acts: Tensor, expert_out: Tensor, y: Tensor) !void {
             if (Exl3 != void) if (g.exl3) |*v|
                 return v.forward(g.backend.stream, layer, x, logits, shared_gate, shared, picks, weights, y);
+            if (SafetensorsMoe != void) if (g.safetensors_moe) |*v|
+                return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
             if (Exlr8 != void) if (g.exlr8) |*v|
                 return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
             if (Tfp6 != void) if (g.tfp6) |*v|
@@ -124,9 +143,11 @@ pub fn Gpu(comptime C: type) type {
             try g.experts.?.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
         }
         fn drop(g: *Self) void {
+            g.backend.checkHealthy() catch @panic("CUDA completion unproved; owner retained");
             if (Exlr8 != void) if (g.exlr8) |*e| e.deinit();
             if (Routed != void) if (g.experts) |*e| e.deinit();
             if (Tfp6 != void) if (g.tfp6) |*e| e.deinit();
+            if (SafetensorsMoe != void) if (g.safetensors_moe) |*e| e.deinit();
             if (Exl3 != void) if (g.exl3) |*e| e.deinit();
             inline for (.{ "lexical", "gdn", "hc", "pointwise", "activation", "projection" }) |field| if (@field(g, field)) |*k| k.module.unload();
             if (g.attention) |*k| {
@@ -176,6 +197,23 @@ pub fn Gpu(comptime C: type) type {
         }
         fn raw(comptime V: type, b: *const C.DeviceBuffer) V {
             return .{ .buffer = b, .len = b.len };
+        }
+        /// Group two compatible EXL3 projections. A refusal queues no work.
+        pub fn pairedExperts(g: *Self, arena: *Scratch, layer: usize, l: *const Model.Layer, x: Tensor, logits: Tensor) !?Tensor {
+            try g.backend.checkHealthy();
+            if (Exl3 == void or g.trace != null or g.profile != null) return null;
+            const e = if (g.exl3) |*v| v else return null;
+            if (e.lane == null or x.rows == 0 or x.rows > 16) return null;
+            const dense = l.dense orelse return null;
+            const router = l.shared_router orelse return null;
+            return e.parallel(g, arena, layer, dense, router, x, logits);
+        }
+        pub fn projectPair(g: *Self, a: Model.Matrix, b: Model.Matrix, x: Tensor, ya: Tensor, yb: Tensor) !bool {
+            if (Exl3 == void) return false;
+            if (a.exl3_halves == 0 or b.exl3_halves == 0 or x.rows > 16) return false;
+            if (ya.rows != x.rows or yb.rows != x.rows or ya.width != a.params.n or yb.width != b.params.n) return false;
+            const exl3 = if (g.exl3) |*v| v else return false;
+            return exl3.projectPair(g.backend.stream, a, b, x, ya, yb);
         }
         pub fn project(g: *Self, w: Model.Matrix, x: Tensor, y: Tensor) !void {
             var p = w.params;

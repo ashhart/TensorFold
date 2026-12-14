@@ -5,7 +5,7 @@ const reader = @import("reader.zig");
 const platform = @import("sys");
 
 pub fn readMany(files: anytype, requests: []const reader.Request, stats: *reader.Stats) !void {
-    if (comptime builtin.os.tag != .macos) return error.FsrNeedsMacOS;
+    if (comptime !builtin.os.tag.isDarwin()) return error.FsrNeedsMacOS;
     return group(Darwin, files, requests, stats);
 }
 

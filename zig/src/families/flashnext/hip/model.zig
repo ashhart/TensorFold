@@ -1,6 +1,7 @@
 //! Flash Next on a HIP rank: the device weights the forward reads, and the dimensions this rank sees.
 const std = @import("std");
 const hip = @import("hip");
+const serve = @import("hip_serve");
 const config = @import("../config.zig");
 
 pub const Projection = hip.ops.Projection;
@@ -147,7 +148,11 @@ pub const Model = struct {
     ple: Ple,
     mtp: ?Head = null,
     /// The cache slots' DeltaNet plans (null: the per-row snapshot path, which keeps the state a row).
+    anchor: ?*@import("anchor.zig").State = null,
+    idx_work: u64 = 0,
     gdn: ?*@import("gdn_replay.zig").Slots = null,
+    /// A drafter's tapped layers: each tapped layer's attention-entry mix lands in the stream's tap ring.
+    taps: serve.draft_config.Taps = .{},
 };
 
 test "a rank's dimensions: heads, value heads and the vocabulary split, the kv heads held two ranks a head" {

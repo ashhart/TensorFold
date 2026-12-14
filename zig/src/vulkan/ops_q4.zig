@@ -78,10 +78,13 @@ fn q4Push(m: u64, n: u64, k: u64) Error!params.Params {
     };
 }
 
-/// Which qmm image a dispatch runs: `scalar` is qmm.comp, `vec4` is qmm_q4_vec4.comp (same arithmetic, 16-byte loads).
+/// Which qmm image a dispatch runs: `scalar` is qmm.comp, `vec4` is qmm_q4_vec4.comp.
 pub const Qmm = enum { scalar, vec4 };
 
-// vec4 loads uvec4 from x and w: both windows must start 16-byte aligned (k % 64 keeps strides and ranges aligned).
+/// The vec4 image maps one 32-lane team to each output; 256 threads hold eight teams.
+pub const vec4_team_lanes: u64 = 32;
+
+// vec4 loads uvec4 activations and scalar weight words; both windows must start 16-byte aligned.
 pub fn qmmVariant(x: View, w: View) Qmm {
     return if (x.byte_offset % 16 == 0 and w.byte_offset % 16 == 0) .vec4 else .scalar;
 }
@@ -92,6 +95,11 @@ fn qmmPipeline(o: *Ops, force: ?Qmm, act_f32: bool, x: View, w: View) Error!*dis
     const want = force orelse fit;
     if (want == .vec4 and fit == .scalar) return error.Misaligned;
     return if (want == .vec4) &o.qmm_q4_vec4 else &o.qmm_bf16;
+}
+
+fn qmmThreads(o: *Ops, pipe: *const dispatch.Pipeline, count: u32) Error!u32 {
+    if (pipe == &o.qmm_q4_vec4) return try ops_mod.cast32(@as(u64, count) * vec4_team_lanes);
+    return count;
 }
 
 // Q4 projection out[m,n] = x[m,k] . dequant(w,scales,biases)[n,k]; scratch + copy_general above maxStorageBufferRange.
@@ -162,7 +170,8 @@ pub fn projectAs(o: *Ops, force: ?Qmm, cmds: *Commands, out: View, x: View, w: V
         const pipe = try qmmPipeline(o, force, act_f32, x, w);
         try pipe.bind(&.{ x.bind(), w.bind(), scales.bind(), biases.bind(), out.bind() });
         const p = try q4Push(g.m, g.n, k);
-        try pipe.run(cmds, std.mem.asBytes(&p), ops_mod.dispatchGroups(p.count, pipe.local[0]), timeout_ns);
+        const threads = try qmmThreads(o, pipe, p.count);
+        try pipe.run(cmds, std.mem.asBytes(&p), ops_mod.dispatchGroups(threads, pipe.local[0]), timeout_ns);
         return;
     }
     const block = try scratch.alloc(out.kind, g.m * rows);
@@ -197,7 +206,8 @@ pub fn projectAs(o: *Ops, force: ?Qmm, cmds: *Commands, out: View, x: View, w: V
         const pipe = try qmmPipeline(o, force, act_f32, x, w_chunk);
         try pipe.bind(&.{ x.bind(), w_chunk.bind(), s_chunk.bind(), b_chunk.bind(), block_chunk.bind() });
         const p = try q4Push(g.m, chunk, k);
-        try pipe.run(cmds, std.mem.asBytes(&p), ops_mod.dispatchGroups(p.count, pipe.local[0]), timeout_ns);
+        const threads = try qmmThreads(o, pipe, p.count);
+        try pipe.run(cmds, std.mem.asBytes(&p), ops_mod.dispatchGroups(threads, pipe.local[0]), timeout_ns);
         // Scatter the packed block into the full row-major output.
         try scatter.bind(&.{ block_chunk.bind(), o.dummyBinding(), out.bind(), o.dummyBinding() });
         var cp: params.Params = .{
@@ -387,6 +397,7 @@ test "the vec4 qmm image is chosen only when every vector load is 16-byte aligne
     const buf = @import("memory.zig").Buffer{ .dev = &dev, .handle = null, .memory = null, .len = 1 << 20, .kind = .device, .mapped = null, .coherent = false };
     const w = try View.init(&buf, .u32, 2048, 100 * 16);
     const x = try View.init(&buf, .bf16, 64, 3 * 128);
+    // The weight stream is scalar words now; the activation stream still needs uvec4 alignment.
     try testing.expectEqual(Qmm.vec4, qmmVariant(x, w));
     // 4-byte windows are legal views, but a uvec4 load through them would be misaligned.
     try testing.expectEqual(Qmm.scalar, qmmVariant(try View.init(&buf, .bf16, 68, 3 * 128), w));
@@ -446,6 +457,7 @@ test "a chunked projection runs the whole schedule: two qmm and two scatter disp
     const Calls = struct {
         var dispatches: usize = 0;
         var updates: usize = 0;
+        var group_x: [8]u32 = undefined;
         fn updateSets(_: c.VkDevice, _: c_uint, _: [*c]const c.VkWriteDescriptorSet, _: c_uint, _: [*c]const c.VkCopyDescriptorSet) callconv(.c) void {
             updates += 1;
         }
@@ -453,7 +465,8 @@ test "a chunked projection runs the whole schedule: two qmm and two scatter disp
         fn bindSets(_: c.VkCommandBuffer, _: c.VkPipelineBindPoint, _: c.VkPipelineLayout, _: c_uint, _: c_uint, _: [*c]const c.VkDescriptorSet, _: c_uint, _: [*c]const c_uint) callconv(.c) void {}
         fn push(_: c.VkCommandBuffer, _: c.VkPipelineLayout, _: c.VkShaderStageFlags, _: c_uint, _: c_uint, _: ?*const anyopaque) callconv(.c) void {}
         fn bar(_: c.VkCommandBuffer, _: c.VkPipelineStageFlags, _: c.VkPipelineStageFlags, _: c.VkDependencyFlags, _: c_uint, _: [*c]const c.VkMemoryBarrier, _: c_uint, _: [*c]const c.VkBufferMemoryBarrier, _: c_uint, _: [*c]const c.VkImageMemoryBarrier) callconv(.c) void {}
-        fn disp(_: c.VkCommandBuffer, _: c_uint, _: c_uint, _: c_uint) callconv(.c) void {
+        fn disp(_: c.VkCommandBuffer, x: c_uint, _: c_uint, _: c_uint) callconv(.c) void {
+            group_x[dispatches] = x;
             dispatches += 1;
         }
         fn reset(_: c.VkCommandBuffer, _: c.VkCommandBufferResetFlags) callconv(.c) c.VkResult {
@@ -498,6 +511,7 @@ test "a chunked projection runs the whole schedule: two qmm and two scatter disp
     const out = try View.init(&buf, .bf16, 3072, 2 * 18);
     try projectAs(&o, null, &cmds, out, x, w, scales, biases, 64, &arena, 1 << 30);
     try testing.expectEqual(@as(usize, 4), Calls.dispatches);
+    try testing.expectEqualSlices(u32, &.{ 4, 1, 1, 1 }, Calls.group_x[0..Calls.dispatches]);
     try testing.expectEqual(@as(usize, 4), Calls.updates);
     try testing.expectEqual(@as(u32, 4), cmds.pending);
 }

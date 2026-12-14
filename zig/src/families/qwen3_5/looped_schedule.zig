@@ -1,5 +1,5 @@
 //! Looped Qwen3.8-27B execution order: layers 0-23 once, 24-39 per pass, 40-63 once, one state slot per execution.
-const std = @import("std");
+const Order = @import("core").loop_order.Order;
 const config = @import("loop_config.zig");
 const loop = @import("loop_schedule.zig");
 const looped = @import("looped_config.zig");
@@ -44,8 +44,9 @@ pub fn build(a: looped.Adapter, linear: []const bool, passes: usize) !Schedule {
     const cfg: config.Config = .{ .start = a.core_start, .end = a.core_end, .count = n, .mhc = null };
     const order = try loop.build(linear, cfg);
     var s: Schedule = .{ .passes = n, .deltas = order.deltas, .attentions = order.attentions };
-    const core_len = a.coreLen();
+    const visits = try Order.init(linear.len, a.core_start, a.core_end, n);
     for (order.slice(), 0..) |exec, i| {
+        const visit = visits.at(i);
         const layer = exec.layer;
         var step: Step = .{ .exec = exec, .role = .prelude, .pass = 0, .core = null, .coda = null, .entry = false, .rows = null };
         if (layer >= a.core_end) {
@@ -53,10 +54,10 @@ pub fn build(a: looped.Adapter, linear: []const bool, passes: usize) !Schedule {
             if (n > 1 and layer - a.core_end < a.coda_lora_layers) step.coda = layer - a.core_end;
         } else if (layer >= a.core_start) {
             step.role = .core;
-            step.pass = (i - a.core_start) / core_len;
+            step.pass = visit.pass;
             if (step.pass > 0) {
                 step.core = layer - a.core_start;
-                step.entry = layer == a.core_start;
+                step.entry = visit.repeat_start;
                 step.rows = .{ .pass = step.pass - 1, .rem = n - 1 - step.pass };
             }
         }

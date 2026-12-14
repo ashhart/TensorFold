@@ -33,6 +33,7 @@ pub const trim = @import("trim.zig");
 pub const config = @import("config.zig");
 pub const pocket_usage = @import("pocket_usage.zig");
 pub const stream = @import("stream.zig");
+pub const policy_clock = @import("policy_clock.zig");
 pub const backend = @import("backend.zig");
 pub const why = @import("why.zig");
 pub const paged_why = @import("paged_why.zig");
@@ -81,9 +82,13 @@ pub const LogprobRow = logprob.Row;
 pub const Trim = trim.Trim;
 
 test {
+    _ = @import("logprob.zig");
+    _ = @import("suffix_inactive_test.zig");
+    _ = @import("adaptive_flags_test.zig");
     _ = @import("copy_cap_test.zig");
     std.testing.refAllDecls(@This());
     _ = @import("engine_test.zig");
+    _ = @import("stage_rounds_test.zig");
     _ = @import("round_receipt.zig");
     _ = @import("plain_streams_test.zig");
     _ = @import("deep_chain_test.zig");
@@ -106,7 +111,11 @@ test {
     _ = @import("drafted_chances_test.zig");
     _ = @import("drafted_copy_test.zig");
     _ = @import("root_copy_test.zig");
+    _ = @import("suffix_vote_test.zig");
+    _ = @import("adaptive_depth_test.zig");
     _ = @import("json_copy_test.zig");
+    _ = @import("shared_copy_test.zig");
+    _ = @import("path_b_admit_test.zig");
     _ = @import("drafted_grammar_test.zig");
     _ = @import("drafted_mask_hook_test.zig");
     _ = @import("windows_grammar_test.zig");

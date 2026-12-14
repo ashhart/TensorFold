@@ -100,6 +100,10 @@ drafted at one stream, and about 1,430 prompt tokens a second from 2,048 to 65,5
   unchanged. Checked on two GB10 at TP=2 with a modified (ablated) EXL3 4bpw checkpoint, drafts off and on
   (`docs/receipts/glm-kv-live-half-d3e06e76/`), and again on the rebased head with the recipe's EXL3/TR3 checkpoint,
   drafts on, against upstream `main` and a run with no prompt cache (`docs/receipts/glm-kv-live-half-555f052d/`).
+  Saved conversation images (`--learn-conversations`) record whole or live-half form. Use the same setting on every
+  rank and when reopening them: a server refuses the other form before reading state payloads. Existing whole
+  images keep their bytes. A live-half image requires uniform KDA copy bits; a mixed-half keep is refused by name.
+
 - `TF_GLM_KV_HOST=1` on every rank (with KV pages, BF16) keeps the KV pages' latent rows in pinned host memory: the
   device keeps the pooled index keys, and each sparse call copies only the rows it picked into device slots. The KV
   pool then costs the card 768 bytes a token instead of 13,056, so a 1,048,576-token window fits beside the weights.
@@ -119,8 +123,13 @@ drafted at one stream, and about 1,430 prompt tokens a second from 2,048 to 65,5
 - `TF_GLM_REQUEST_STARTS=1` on rank 0 (opt-in, off by default) cuts each prompt pass at the request's message starts
   too, and every 2,048 rows from the last cut, so a chat's next turn resumes where its previous turn's history ends
   instead of at the last 2,048-row point. Rank 0 sends the cuts to the other ranks. A pass with starts takes no solo
-  or batched pass. GLM refuses the switch at startup with `TF_KV_SHARE` above 0 or with `--learn-conversations`
-  (#2404, part of #2396).
+  or batched pass. With a prompt cache it also runs warm turns: 150 ms after a reply, in idle time, rank 0 prefills
+  the reply as the next turn's prompt will render it and keeps the states at the next turn's own cuts inside it, so
+  after a reply longer than 2,048 tokens the next turn resumes inside the reply. The cuts are the ones above (starts
+  at least 256 tokens apart), so a resumed turn chunks as a cold one and its tokens are the same; a request that
+  arrives stops the warm pass at its next chunk. Kept states then carry DFlash2's context ring on every rank, so a
+  resumed turn drafts from the same window as a fresh one. GLM refuses the switch at startup with `TF_KV_SHARE`
+  above 0 or with `--learn-conversations` (#2404, part of #2396; warm turns #3109).
 - `TF_GLM_DENSE_BITS=4` (EXL3 at TP=2, off by default) repacks the BF16 dense layers to 4 bits at load. Decode is
   faster (24.8 to 35.0 tok/s in one user's run), but replies differ from the default, so it is lossy and stays opt-in
   (#1761).
@@ -152,6 +161,16 @@ Faster is a copy-on mean above both copy-off launches, slower one below the copy
 range (0.25% at least), and inside the rest. Other checkpoints and sampled replies may read differently.
 
 ## Window prices
+
+`TF_GLM_MTP_CHAIN=1` on every rank is an unqualified, default-off experiment for native greedy MTP at TP=2.
+At depths 2 to 15, intermediate token IDs stay on the device and all rank-pick words are read once at the end.
+Each depth still runs the same top-1 or top-1-with-sums kernel, rank gather and MTP forward. The original host scan
+still computes the returned IDs and confidence values. Integer comparisons in the intermediate selector preserve
+ties, signed zeros, subnormals and the host scan's NaN rule. Sampled or structured drafts, DFlash2, full GLM-5.3,
+in-process shares and other rank counts retain their existing paths. The switch is part of rank agreement and the
+timing-cache identity. Turning it off requires no new picker symbol in an older kernel image.
+No device speed or whole-model equality receipt is recorded for this experiment. Compare main, head with the
+switch off and head with it on, at identical checkpoint content and settings, before enabling it by default.
 
 Decode windows reach 32 rows and MTP chains 15 drafts. With drafts and enough scratch context, rank 0 races
 classic NVFP4 experts against the factored form, which gives the same bits, over real text on every rank at windows
@@ -289,6 +308,13 @@ and 128-pair block-16 NVFP4 expert items per MoE layer; their activations, slot 
 separate and in the original order. The default-off allocation and 64-pair path are unchanged. At full size, TP=2
 uses 324.30 MiB more scratch on each rank. EXL3 and block-32/CSF0 use the original two-pass path. Device timing
 and token hashes are still required; no speedup is claimed.
+
+`TF_GLM_PREFILL_OVERLAP=1` is a default-off TP=2 scheduling experiment with DFlash2. Every prompt chunk whose taps
+DFlash2 reads runs its tap exchange on the side stream while the main stream queues the final norm and, for the final
+chunk, the LM head; the first tap consumer joins the exchange through an event. The exchange inputs, rank order,
+reductions and output bytes stay the same. Overlap off keeps the old main-stream order. An error or cancellation after
+entering the overlap drains side before returning, so later prompt work and teardown cannot touch taps still in flight.
+A/B runs must compare cold prompt timing and token hashes with a fresh server for each value.
 
 The grid does not move, so warm turns resume where they do unset, and streams decoding beside a prompt see the same
 passes. Replies are the same bytes either way. Two costs remain:

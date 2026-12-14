@@ -39,7 +39,7 @@ fn startupLine(text: []const u8) void {
 }
 
 pub const backends: []const []const u8 = &.{"cuda"};
-pub const families: []const api.Family = &.{.{ .model_type = "deepseek_v41", .formats = &.{"exl3"}, .raw_text = false }};
+pub const families: []const api.Family = &.{.{ .model_type = "deepseek_v41", .formats = &.{ "exl3", "fp8" }, .raw_text = false }};
 
 pub fn chip(_: Allocator) ?[]const u8 {
     return null;
@@ -144,11 +144,15 @@ pub const Served = struct {
         }
         // draft trees (TF_DSV41_TREE / _DUP_MS / _ROWS; off by default): first-position siblings
         const trees = if (m.pass != null) try tree.Settings.fromEnv() else tree.Settings{};
+        const gs = if (m.rows) |b| b.settings else try @import("graphs.zig").Settings.fromEnvOr(m.f.graphs_default);
+        const forward_rows: usize = if (m.rows) |b| b.cap else m.f.planned_rows;
+        const dsettings = try calib_env.bootDepthSettings(&calib_env.env, forward_rows, @min(forward_rows, gs.rows_max), gs.on, trees.siblings);
         // Only rank 0 allocates; its explicit row plans keep every TP follower on the same windows.
         const lane_alloc = try @import("sys").environment.read(bool, "TF_DSV41_LANE_ALLOC", false);
-        s.x = try ln.Lanes.init(gpa, tgt, pass, s.costs, .{ .shape = gate_lanes.shapeOf(&m.f), .slots = m.slots, .siblings = trees.siblings, .sib_rows = trees.sib_rows, .dup = trees.dup, .depth = try calib_env.depthSettings(&calib_env.env), .lane_alloc = lane_alloc, .spec = if (m.pass != null) try spec.Settings.fromEnv() else .{} });
+        s.x = try ln.Lanes.init(gpa, tgt, pass, s.costs, .{ .shape = gate_lanes.shapeOf(&m.f), .slots = m.slots, .siblings = trees.siblings, .sib_rows = trees.sib_rows, .dup = trees.dup, .depth = dsettings, .lane_alloc = lane_alloc, .spec = if (m.pass != null) try spec.Settings.fromEnv() else .{} });
         s.arena = std.heap.ArenaAllocator.init(gpa);
-        s.cfg = try lanes.Config.init(gpa, try s.x.model(s.arena.allocator(), 64), 16, 15);
+        const slot_cap: u32 = if (s.x.policy.depth.set.hybrid.enabled) @intCast(s.x.policy.depth.set.hybrid.max_rows) else 16;
+        s.cfg = try lanes.Config.init(gpa, try s.x.model(s.arena.allocator(), 64), slot_cap, slot_cap - 1);
         s.x.policy.depth.forward_rows = if (m.rows) |b| b.cap else 16;
         // Table pricing keeps HTTP == CLI replay; lane allocation and TF_DSV41_DRAFT_TIMED enable live timing.
         s.cfg.timed = lane_alloc or try @import("sys").environment.read(bool, "TF_DSV41_DRAFT_TIMED", false);
@@ -159,7 +163,7 @@ pub const Served = struct {
         s.core = lanes.Engine.init(gpa, &s.cfg, s.x.backend(), s.clock.clock());
         s.x.attach(&s.core);
         const window: u32 = @intCast(@min(context orelse m.f.opts.limit, m.f.opts.limit));
-        s.host = api.LaneHost.init(gpa, io, &s.core, .{ .benchmark_ranks = m.session.nccl.size, .benchmark_group = m.benchmark_group, .name = "dsv41-cuda", .draft_kv = if (m.pass != null) .{ .bytes = @as(u64, @intCast(@import("dspark_emit.zig").ringRows(m.f.cfg))) * m.f.cfg.mtp_layers * (576 + 8), .dtype = .fp8_bf16 } else null, .lanes = m.slots, .context_window = window, .prefill_step = m.gt.prefill_rows, .structures = m.grammar != null });
+        s.host = api.LaneHost.init(gpa, io, &s.core, hostInfo(.{ .benchmark_ranks = m.session.nccl.size, .benchmark_group = m.benchmark_group, .draft_kv = if (m.pass != null) .{ .bytes = @as(u64, @intCast(@import("dspark_emit.zig").ringRows(m.f.cfg))) * m.f.cfg.mtp_layers * (576 + 8), .dtype = .fp8_bf16 } else null, .lanes = m.slots, .context_window = window, .prefill_step = m.gt.prefill_rows, .structures = m.grammar != null, .sessions = m.sessions != null }));
         s.host.info_.draft_sources = draftSources(m.pass != null, s.cfg.max_copy > 0);
         // the lanes run on LaneHost's thread: the model's CUDA context must be current there
         s.host.on_thread = .{ .ctx = m, .run = bindContext };
@@ -402,8 +406,46 @@ pub const Recorder = struct {
     }
 };
 
+const HostInfo = struct {
+    benchmark_ranks: u32 = 1,
+    benchmark_group: ?[]const u8 = null,
+    draft_kv: ?api.DraftKv = null,
+    lanes: u32 = 1,
+    context_window: u32 = 0,
+    prefill_step: u32 = 0,
+    structures: bool = false,
+    sessions: bool = false,
+};
+
+fn hostInfo(o: HostInfo) api.Info {
+    return .{
+        .benchmark_ranks = o.benchmark_ranks,
+        .benchmark_group = o.benchmark_group,
+        .name = "dsv41-cuda",
+        .draft_kv = o.draft_kv,
+        .lanes = o.lanes,
+        .context_window = o.context_window,
+        .prefill_step = o.prefill_step,
+        .structures = o.structures,
+        .prompt_cache = o.sessions,
+    };
+}
+
 fn draftSources(dspark: bool, copies: bool) api.DraftSources {
     return .{ .copies = copies, .drafter = if (dspark) .{ .kind = "DSpark" } else null };
+}
+
+test "host info: DeepSeek CUDA advertises prompt_cache iff sessions are open without enabling warm_turns" {
+    const t = std.testing;
+    const open_info = hostInfo(.{ .lanes = 4, .context_window = 65536, .prefill_step = 4096, .structures = true, .sessions = true }).ofLanes();
+    try t.expect(open_info.prompt_cache and open_info.capability(.prompt_cache));
+    try t.expect(!open_info.warm_turns and !open_info.capability(.warm_turns));
+    try t.expect(!open_info.cache_salt and !open_info.capability(.cache_salt));
+    try t.expect(open_info.structures and open_info.lanes == 4 and open_info.context_window == 65536);
+
+    const closed_info = hostInfo(.{ .lanes = 4, .context_window = 65536, .sessions = false }).ofLanes();
+    try t.expect(!closed_info.prompt_cache and !closed_info.capability(.prompt_cache));
+    try t.expect(!closed_info.warm_turns and !closed_info.capability(.warm_turns));
 }
 
 test "draft sources: DeepSeek names the loaded DSpark pass and never calls NoDraft an MTP head" {

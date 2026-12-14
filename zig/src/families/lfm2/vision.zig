@@ -8,7 +8,7 @@ const Allocator = std.mem.Allocator;
 const vit = cuda.vit;
 const toBf16 = @import("core").bf16_round.bits;
 
-const patches_most = 1024; // a 512-pixel tile, or a thumbnail of at most 256 tokens
+const patches_most = image.max_patches; // a 512-pixel tile, or a thumbnail of at most 256 tokens
 const tiles_most = image.max_grid + 1; // max_tiles and the thumbnail
 const px_bytes = 2 * tiles_most * patches_most * image.patch_width; // a picture's bf16 patches, 256-byte aligned
 

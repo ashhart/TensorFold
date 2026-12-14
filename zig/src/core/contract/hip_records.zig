@@ -3,7 +3,7 @@ const std = @import("std");
 const limits = @import("limits.zig");
 
 const U = limits.HipUsage;
-
+pub const gfx942 = @import("hip_gfx942_records.zig");
 /// A HIP launch and what hipcc made of it for gfx1030, gfx1100, gfx1151 and gfx1201 (limits.rdna's order).
 pub const Record = struct { launch: limits.HipLaunch, usage: [limits.rdna.len]U };
 
@@ -22,9 +22,9 @@ fn relu2Tile(comptime rows: u32, comptime cb: u32) limits.HipLaunch {
         .symbols = .{ half, brain, brain, brain },
     };
 }
-pub const own_count: usize = 41;
+pub const own_count: usize = own_records.len;
 /// HIP kernels as launched; tf-hip-kernel-contract limits DIR re-derives the usage records from the code objects.
-const own_records = [own_count]Record{
+const own_records = [_]Record{
     .{
         .launch = .{ .name = "RMS norm tf_rms_rows", .symbol = "tf_rms_rows", .image = "ops", .threads = 256 },
         .usage = .{
@@ -493,15 +493,15 @@ const own_records = [own_count]Record{
             .{ .vgprs = 36, .sgprs = 32, .lds = 50688, .private = 0, .bound = 1024, .wave = 32 },
         },
     },
-} ++ @import("hip_records_pair.zig").records ++ @import("hip_records_prompt.zig").records ++ @import("hip_records_draft.zig").records ++ @import("hip_records_exl3.zig").records ++ @import("hip_records_dsv41.zig").records ++
-    @import("hip_records_score.zig").records ++ @import("hip_records_score_rows.zig").records ++ @import("hip_records_apply_rows.zig").records ++ @import("hip_records_embed.zig").records ++ @import("hip_records_tail.zig").records ++ @import("hip_records_tap.zig").records ++ @import("hip_records_sparse.zig").records;
-
-pub const records = own_records ++ @import("hip_records_stream.zig").records ++ @import("hip_records_router.zig").records ++
+};
+pub const base_records = own_records ++ @import("hip_records_pair.zig").records ++ @import("hip_records_prompt.zig").records ++ @import("hip_records_draft.zig").records ++ @import("hip_records_exl3.zig").records ++ @import("hip_records_dsv41.zig").records ++
+    @import("hip_records_score.zig").records ++ @import("hip_records_score_rows.zig").records ++ @import("hip_records_apply_rows.zig").records ++ @import("hip_records_embed.zig").records ++ @import("hip_records_tail.zig").records ++ @import("hip_records_tap.zig").records ++ @import("hip_records_sparse.zig").records ++
+    @import("hip_records_stream.zig").records ++ @import("hip_records_router.zig").records ++
     @import("hip_records_item.zig").records ++ @import("hip_records_qwen3.zig").records ++ @import("hip_records_columns.zig").records ++
     @import("hip_records_vision.zig").records ++ @import("hip_records_dense_text.zig").records ++ @import("hip_records_families.zig").all ++ @import("hip_records_skew.zig").records ++ @import("hip_records_gdn.zig").records ++ @import("hip_records_nvfp4.zig").records ++ @import("hip_records_flashnext_index.zig").records;
-
+pub const records = base_records ++ @import("hip_records_exl3.zig").routed_records ++ @import("hip_records_flashnext_decode.zig").records;
 /// Gate 5's planted HIP controls: a launch past its __launch_bounds__, and 72 KiB of LDS where a workgroup has 64.
-pub const controls = [2]Record{
+pub const controls = [_]Record{
     .{
         .launch = .{
             .name = "control: past its bounds",

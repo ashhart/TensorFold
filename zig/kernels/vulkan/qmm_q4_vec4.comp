@@ -1,9 +1,10 @@
 #version 460
 
-// Clean-room Q4 affine projection, vector loads (issue #5215): out[m, n] =
-// sum_k x[m, k] * (q[n, k] * scale[n, k / 64] + bias[n, k / 64]) in float32.
-// Same arithmetic as the scalar image with x and weights read through uvec4;
-// the host dispatches it only when both windows start 16-byte aligned.
+// Clean-room Q4 affine projection, coalesced team loads (issue #5215):
+// out[m, n] = sum_k x[m, k] * (q[n, k] * scale[n, k / 64] +
+// bias[n, k / 64]) in float32. Thirty-two lanes cover one output; each lane
+// reads one weight word beside the uvec4 holding its eight BF16 activations,
+// then a shared reduction writes the output.
 // Behaviour from spec-qmm-q4-4.md; ABI from zig/src/vulkan/ops_q4.zig.
 
 // BF16 halves ride the low and high 16 bits of each weight-lane word.
@@ -37,7 +38,7 @@ layout(set = 0, binding = 0, std430) readonly buffer InputX {
   uvec4 values[];
 } input_x;
 layout(set = 0, binding = 1, std430) readonly buffer InputW {
-  uvec4 values[];
+  uint values[];
 } input_w;
 layout(set = 0, binding = 2, std430) readonly buffer Scales {
   uint16_t values[];
@@ -73,40 +74,49 @@ layout(push_constant, std430) uniform Params {
   uint out_strides[4];
 } p;
 
+shared float team_partials[256];
+
 void main() {
-  uint tid = gl_GlobalInvocationID.x;
-  if (tid >= p.count) {
-    return;
-  }
-  uint m = tid / p.matrix_n;
-  uint n = tid % p.matrix_n;
+  const uint team_lanes = 32u;
+  uint output_index = gl_GlobalInvocationID.x / team_lanes;
+  uint lane = gl_GlobalInvocationID.x % team_lanes;
+  uint m = output_index / p.matrix_n;
+  uint n = output_index % p.matrix_n;
+  uint words = p.matrix_k / 8u;
 
-  // Element offsets land on whole vectors: host alignment checks guarantee it.
-  uint x_vecs = p.lhs_offset / 8u + m * (p.matrix_k / 8u);
-  uint w_vecs = p.rhs_offset / 4u + n * (p.matrix_k / 32u);
-  uint sb_base = p.aux_offset + n * (p.matrix_k / 64u);
-  uint b_base = p.aux_size + n * (p.matrix_k / 64u);
+  float part = 0.0;
+  if (output_index < p.count) {
+    // Element offsets land on whole vectors: host alignment checks guarantee it.
+    uint x_vecs = p.lhs_offset / 8u + m * words;
+    uint w_words = p.rhs_offset + n * words;
+    uint sb_base = p.aux_offset + n * (p.matrix_k / 64u);
+    uint b_base = p.aux_size + n * (p.matrix_k / 64u);
 
-  float acc = 0.0;
-  for (uint g = 0u; g < p.matrix_k / 64u; ++g) {
-    float s = uintBitsToFloat(uint(scales.values[sb_base + g]) << 16u);
-    float b = uintBitsToFloat(uint(biases.values[b_base + g]) << 16u);
-    // Two uvec4 loads cover one group: 8 words, 32 codes each.
-    for (uint v = 0u; v < 2u; ++v) {
-      uvec4 packed_codes = input_w.values[w_vecs + g * 2u + v];
-      for (uint i = 0u; i < 4u; ++i) {
-        uint word = packed_codes[i];
-        // Eight x uvec4 loads per group, walking code lanes in lockstep.
-        uvec4 packed_x = input_x.values[x_vecs + g * 8u + v * 4u + i];
-        for (uint j = 0u; j < 8u; ++j) {
-          float xv = bf16_pair(packed_x[j / 2u], j % 2u);
-          // Dequantized weight per code: x * (q * s + b), matching
-          // contract_qmm's .dequantized form; the factored form goes NaN
-          // on (inf, q=0).
-          acc += xv * (float((word >> (4u * j)) & 0xfu) * s + b);
-        }
+    for (uint i = lane; i < words; i += team_lanes) {
+      uint word = input_w.values[w_words + i];
+      uvec4 packed_x = input_x.values[x_vecs + i];
+      uint g = i / 8u;
+      float s = uintBitsToFloat(uint(scales.values[sb_base + g]) << 16u);
+      float b = uintBitsToFloat(uint(biases.values[b_base + g]) << 16u);
+      for (uint j = 0u; j < 8u; ++j) {
+        float xv = bf16_pair(packed_x[j / 2u], j % 2u);
+        // Dequantized weight per code: x * (q * s + b), matching
+        // contract_qmm's .dequantized form; the factored form goes NaN
+        // on (inf, q=0).
+        part += xv * (float((word >> (4u * j)) & 0xfu) * s + b);
       }
     }
+  }
+  team_partials[gl_LocalInvocationID.x] = part;
+  barrier();
+
+  if (lane != 0u || output_index >= p.count) {
+    return;
+  }
+  float acc = 0.0;
+  uint first = gl_LocalInvocationID.x;
+  for (uint i = 0u; i < team_lanes; ++i) {
+    acc += team_partials[first + i];
   }
   output_data.values[p.output_offset + m * p.matrix_n + n] = bf16_store(acc);
 }

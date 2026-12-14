@@ -14,35 +14,70 @@ pub fn pool(a: Allocator, io: std.Io, ctx: *const cuda.Context, problem: *[]cons
 pub fn poolCached(a: Allocator, io: std.Io, ctx: *const cuda.Context, cached: u64, problem: *[]const u8) !?budget.Pool {
     return poolForCached(@import("sys").windows, Sources, a, io, ctx, cached, problem);
 }
+/// A cold open's pool before its load: unified Linux waits for an earlier process's release to settle (#7189).
+pub fn poolSettled(a: Allocator, io: std.Io, ctx: *const cuda.Context, problem: *[]const u8) !?budget.Pool {
+    return poolSettledFor(@import("sys").windows, Sources, a, io, ctx, problem);
+}
 const Sources = struct {
     pub const procText = budget.procText;
     pub const env = getenv;
+    /// Between a pool's readings while its host's free figure still climbs.
+    pub fn settle(io: std.Io) void {
+        std.Io.sleep(io, .fromMilliseconds(settle_interval_ms), .awake) catch {};
+    }
 };
 /// The served pool decision with only the OS and host probes supplied by a fixture.
 pub fn poolFor(comptime windows: bool, comptime Host: type, a: Allocator, io: std.Io, ctx: *const cuda.Context, problem: *[]const u8) !?budget.Pool {
     return poolForCached(windows, Host, a, io, ctx, 0, problem);
 }
 pub fn poolForCached(comptime windows: bool, comptime Host: type, a: Allocator, io: std.Io, ctx: *const cuda.Context, cached: u64, problem: *[]const u8) !?budget.Pool {
+    return poolWith(windows, Host, false, a, io, ctx, cached, problem);
+}
+/// `poolSettled` over a fixture, whose `settle` stands in for the wait between readings.
+pub fn poolSettledFor(comptime windows: bool, comptime Host: type, a: Allocator, io: std.Io, ctx: *const cuda.Context, problem: *[]const u8) !?budget.Pool {
+    return poolWith(windows, Host, true, a, io, ctx, 0, problem);
+}
+/// One reading, or with `wait` the settled one; only a unified Linux host that counts procfs probes or sleeps.
+fn poolWith(comptime windows: bool, comptime Host: type, comptime wait: bool, a: Allocator, io: std.Io, ctx: *const cuda.Context, cached: u64, problem: *[]const u8) !?budget.Pool {
     const unified = (try ctx.attribute(.integrated)) != 0;
-    const card = try ctx.memInfo();
+    var card = try ctx.memInfo();
     const counts_text = Host.env("TENSORFOLD_UNIFIED_HOST_COUNTS");
     const wsl_pool = budget.wslPool(counts_text, Host.env("WSL_DISTRO_NAME")) catch {
         problem.* = try @import("sys").environment.describe(a, "TENSORFOLD_UNIFIED_HOST_COUNTS", counts_text.?);
         return null;
     };
     const host_counts = budget.hostCounts(unified, windows, wsl_pool);
-    const text = if (host_counts) Host.procText(a, io, "/proc/meminfo") else null;
-    defer if (text) |bytes| a.free(bytes);
-    // read after MemAvailable, which the lists drain into: a page moving in between is missed, not counted twice
-    const zones = if (host_counts) Host.procText(a, io, "/proc/zoneinfo") else null;
-    defer if (zones) |bytes| a.free(bytes);
-    const measured = budget.counts(host_counts, .{ .total = card.total, .available = card.free }, text) catch {
-        problem.* = "cannot read or parse /proc/meminfo's MemTotal and MemAvailable; refusing CUDA unified-memory admission";
-        return null;
-    };
-    const available = budget.counting(measured, zones);
-    const free = budget.boundFree(host_counts, available.available, card.free, cached);
-    const total = available.total;
+    var measured: budget.MemInfo = .{ .total = card.total, .available = card.free };
+    var counted = measured;
+    if (host_counts) {
+        var host = hostCounted(Host, a, io, .{ .total = card.total, .available = card.free }) catch {
+            problem.* = "cannot read or parse /proc/meminfo's MemTotal and MemAvailable; refusing CUDA unified-memory admission";
+            return null;
+        };
+        if (wait) {
+            std.log.info("the CUDA host reads {d:.2} GiB free", .{toGib(host.counted.available)});
+            // a rising reading is the previous server still releasing its memory (#7189): wait for it to settle
+            var waited: u64 = 0;
+            while (waited < settle_ms) : (waited += settle_interval_ms) {
+                Host.settle(io);
+                card = try ctx.memInfo();
+                const next = hostCounted(Host, a, io, .{ .total = card.total, .available = card.free }) catch {
+                    problem.* = "cannot read or parse /proc/meminfo's MemTotal and MemAvailable; refusing CUDA unified-memory admission";
+                    return null;
+                };
+                std.log.info("the CUDA host reads {d:.2} GiB free", .{toGib(next.counted.available)});
+                if (next.counted.available <= host.counted.available +| settle_within) {
+                    host = next;
+                    break;
+                }
+                host = next;
+            }
+        }
+        measured = host.measured;
+        counted = host.counted;
+    }
+    const free = budget.boundFree(host_counts, counted.available, card.free, cached);
+    const total = counted.total;
     const reserve = budget.reserveBytes(Host.env("TENSORFOLD_MEMORY_RESERVE_GIB"), total, unified) catch {
         problem.* = try std.fmt.allocPrint(a, "TENSORFOLD_MEMORY_RESERVE_GIB={s}: a number of GiB from {d} to the memory's size", .{ Host.env("TENSORFOLD_MEMORY_RESERVE_GIB").?, budget.floor(unified).least });
         return null;
@@ -52,6 +87,21 @@ pub fn poolForCached(comptime windows: bool, comptime Host: type, a: Allocator, 
         return null;
     };
     return .{ .free = free, .total = total, .reserve = reserve, .limit = limit, .unified = unified, .parked = free -| measured.available };
+}
+
+// a restart's previous server returns memory over tens of seconds (#7189)
+const settle_interval_ms: u64 = 2_000;
+const settle_within: u64 = 512 << 20;
+const settle_ms: u64 = 30_000;
+
+/// The host's own counts, MemAvailable then its parked pages (a page moving in between is missed, not counted twice).
+fn hostCounted(comptime Host: type, a: Allocator, io: std.Io, card: budget.MemInfo) error{HostMemoryUnavailable}!struct { measured: budget.MemInfo, counted: budget.MemInfo } {
+    const text = Host.procText(a, io, "/proc/meminfo") orelse return error.HostMemoryUnavailable;
+    defer a.free(text);
+    const zones = Host.procText(a, io, "/proc/zoneinfo");
+    defer if (zones) |bytes| a.free(bytes);
+    const measured = try budget.counts(true, card, text);
+    return .{ .measured = measured, .counted = budget.counting(measured, zones) };
 }
 
 /// `F`'s weight bytes on this rank: tensors or files, a split's share, a tower beside; null if tensors are unreadable.
@@ -68,7 +118,7 @@ pub fn weights(comptime F: type, a: Allocator, io: std.Io, o: api.Open, problem:
         problem.* = try std.fmt.allocPrint(a, "cannot estimate checkpoint weight files ({s}); refusing CUDA admission", .{@errorName(err)});
         return null;
     };
-    const text = if (@hasDecl(F, "placementWeightBytes")) try F.placementWeightBytes(a, io, o.dir, o.tp, o.rank, o.drafts) else if (@hasDecl(F, "weightShare")) share(F, a, io, o.dir, whole, o.drafts, o.rank, o.tp) catch |err| {
+    const text = if (@hasDecl(F, "placementWeightBytes")) try F.placementWeightBytes(a, io, o.dir, o.tp, o.rank, o.drafts and (!@hasDecl(F, "drafterWeightBytes") or o.drafter == null)) else if (@hasDecl(F, "weightShare")) share(F, a, io, o.dir, whole, o.drafts, o.rank, o.tp) catch |err| {
         problem.* = (if (@hasDecl(F, "explains_open")) F.explain(null, err) else null) orelse try std.fmt.allocPrint(a, "cannot size this rank's weights ({s})", .{@errorName(err)});
         return null;
     } else whole;
@@ -76,12 +126,17 @@ pub fn weights(comptime F: type, a: Allocator, io: std.Io, o: api.Open, problem:
         problem.* = try std.fmt.allocPrint(a, "cannot size the loop adapter ({s}): give its .safetensors file with its .json beside it, and the base checkpoint's config.json", .{@errorName(err)});
         return null;
     } else 0;
+    const drafter: u64 = if (@hasDecl(F, "drafterWeightBytes")) F.drafterWeightBytes(a, io, o) catch |err| {
+        problem.* = (if (@hasDecl(F, "explains_open")) F.explain(null, err) else null) orelse try std.fmt.allocPrint(a, "cannot size the drafter ({s})", .{@errorName(err)});
+        return null;
+    } else 0;
     const tower = @import("cuda_vision_offer.zig").weightBytes(F, a, io, o) catch |err| {
         problem.* = (if (@hasDecl(F, "explains_open")) F.explain(null, err) else null) orelse try std.fmt.allocPrint(a, "cannot size the vision tower ({s})", .{@errorName(err)});
         return null;
     };
     const with_adapter = std.math.add(u64, text, adapter) catch return error.WeightSizeOverflow;
-    return std.math.add(u64, with_adapter, tower) catch return error.WeightSizeOverflow;
+    const with_drafter = std.math.add(u64, with_adapter, drafter) catch return error.WeightSizeOverflow;
+    return std.math.add(u64, with_drafter, tower) catch return error.WeightSizeOverflow;
 }
 
 /// `F.weightShare`, plain bytes or an error union (a family whose split settings can be refused).
@@ -223,4 +278,23 @@ test "adapter bytes: base and adapter bytes whose sum overflows 64 bits are refu
         }
     };
     try std.testing.expectEqual(@as(?u64, std.math.maxInt(u64)), try weights(Fits, std.testing.allocator, std.testing.io, open, &problem));
+}
+
+test "drafter bytes: family drafterWeightBytes is included when --drafter is active" {
+    const WithDraft = struct {
+        pub fn tensorWeightBytes(_: Allocator, _: std.Io, _: []const u8, _: bool) !u64 {
+            return 2000;
+        }
+        pub fn drafterWeightBytes(_: Allocator, _: std.Io, o: api.Open) !u64 {
+            return if (o.drafts and o.drafter != null) 800 else 0;
+        }
+    };
+    var problem: []const u8 = "";
+    const plain: api.Open = .{ .dir = "d", .model_type = "test" };
+    try std.testing.expectEqual(@as(?u64, 2000), try weights(WithDraft, std.testing.allocator, std.testing.io, plain, &problem));
+    var drafted = plain;
+    drafted.drafter = "df2";
+    try std.testing.expectEqual(@as(?u64, 2800), try weights(WithDraft, std.testing.allocator, std.testing.io, drafted, &problem));
+    drafted.drafts = false;
+    try std.testing.expectEqual(@as(?u64, 2000), try weights(WithDraft, std.testing.allocator, std.testing.io, drafted, &problem));
 }

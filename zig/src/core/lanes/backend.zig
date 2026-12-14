@@ -85,7 +85,14 @@ pub const PoolStats = struct { free_pages: u32, total_pages: u32 };
 pub const SwapHandle = struct { ptr: *anyopaque, digest: [32]u8, pages: u32 };
 
 pub const Committed = struct { ptr: *anyopaque, call: *const fn (*anyopaque) void };
-pub const RoundObserver = struct { ptr: *anyopaque, done: *const fn (*anyopaque, []const []const u32) void };
+pub const RoundObserver = struct {
+    ptr: *anyopaque,
+    done: *const fn (*anyopaque, []const []const u32) void,
+    begin: ?*const fn (*anyopaque, []const *Stream) void = null,
+    abort: ?*const fn (*anyopaque) void = null,
+    publish: ?*const fn (*anyopaque, bool) void = null,
+    committed: ?*const fn (*anyopaque, *Stream, []const u8, usize, []const u32, []const u32) void = null,
+};
 
 pub const Backend = struct {
     proposal_head: ?*const @import("proposal_head.zig").Service = null,
@@ -101,6 +108,8 @@ pub const Backend = struct {
     chunk_invariant: bool = false,
     /// Whether image requests may run a background warm prefill; wrappers preserve the target policy.
     warm_images: bool = true,
+    /// Shared rounds in flight at once (k) with `verify_issue` and `verify_complete`; 1 runs one round at a time.
+    rounds_in_flight: u32 = 1,
     ptr: *anyopaque,
     vtable: *const VTable,
 
@@ -113,6 +122,8 @@ pub const Backend = struct {
         prefill: *const fn (ptr: *anyopaque, s: *Stream) anyerror!void,
         /// One prompt-pass chunk of at most `max_rows` rows when capped (0: uncapped); null: the pass runs whole.
         prefill_step: ?*const fn (ptr: *anyopaque, s: *Stream, max_rows: u32) anyerror!bool = null,
+        /// Image prompts finish in one step; a drafter uses prefill_features to receive their taps as they are filled.
+        prefill_whole_images: bool = false,
         /// Keep a cancelled partial prompt before release, between prefill_step calls; no prompt work may run.
         cancel_prefill: ?*const fn (ptr: *anyopaque, s: *Stream) anyerror!void = null,
         /// Several prompts in one pass, each as after `prefill`; false or an error leaves none prefilled.
@@ -127,6 +138,10 @@ pub const Backend = struct {
         read: *const fn (ptr: *anyopaque, handle: u64) anyerror!u32,
         /// One forward over every window, each row drawn with its stream's sampling at its position.
         verify: *const fn (ptr: *anyopaque, windows: []const Window, out: []Verified) anyerror!void,
+        /// `verify` in two halves, both or neither (stage_rounds.zig): issue starts one, `rounds_in_flight` at most.
+        verify_issue: ?*const fn (ptr: *anyopaque, windows: []const Window) anyerror!void = null,
+        /// The oldest issued verify (these windows) finished into `out`; other rounds' calls may come in between.
+        verify_complete: ?*const fn (ptr: *anyopaque, windows: []const Window, out: []Verified) anyerror!void = null,
         /// Before a verify: false when the stream's caches find no memory for `w`'s rows; it ends with `length`.
         grow: ?*const fn (ptr: *anyopaque, w: Window) bool = null,
         /// Roll each stream's caches back to its kept rows (a prefix count, or a tree's path).
@@ -201,6 +216,17 @@ pub const Backend = struct {
             b.vtable.evict_lane != null and b.vtable.restore_lane != null and b.vtable.drop_swap != null;
     }
 
+    /// k with the verify pair, else 0; refused by name: half a pair, k = 0, a grow or preemption hook (moves a flier).
+    pub fn stageRounds(b: Backend) !u32 {
+        const issue = b.vtable.verify_issue != null;
+        if (issue != (b.vtable.verify_complete != null)) return error.StageVerifyHalf;
+        if (!issue) return 0;
+        if (b.rounds_in_flight == 0) return error.StageVerifyDepth;
+        if (b.vtable.grow != null or b.canPreempt()) return error.StageVerifyGrow;
+        if (comptime @import("profile").round_attribution.enabled) if (b.rounds_in_flight > 1) return error.StageVerifyAttribution;
+        return b.rounds_in_flight;
+    }
+
     pub fn pieces(b: Backend) bool {
         return b.vtable.begin != null and b.vtable.piece != null and b.vtable.finish != null;
     }
@@ -263,6 +289,7 @@ pub const Backend = struct {
 /// Where the round loop reads time: the depth rule's costs and a shared round's overhead.
 pub const Mark = enum { cost, overhead };
 
+pub const PolicyMark = enum { round, verify, commit, done };
 pub const Clock = struct {
     ptr: *anyopaque,
     vtable: *const VTable,
@@ -273,8 +300,12 @@ pub const Clock = struct {
         host_ns: ?*const fn (ptr: *anyopaque) i128 = null,
         /// The optional host reader can be called by independent grammar workers.
         parallel_host_ns: bool = false,
+        policy: ?*const fn (*anyopaque, PolicyMark, u64) void = null,
     };
 
+    pub fn policy(c: Clock, mark: PolicyMark, key: u64) void {
+        if (c.vtable.policy) |read| read(c.ptr, mark, key);
+    }
     pub fn start(c: Clock) void {
         c.vtable.start(c.ptr);
     }

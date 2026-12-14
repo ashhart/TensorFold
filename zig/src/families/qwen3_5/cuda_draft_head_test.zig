@@ -58,10 +58,10 @@ test "DFlash head pruning: truncated candidates produce the identical bounded tr
             var cut_chances: [15]f64 = undefined;
             c.words = &words;
             c.projected = std.mem.sliceAsBytes(hp);
-            const a = walker.grow(64, c, 0, 15, budget, &all_ids, &all_parents, &all_chances);
+            const a = try walker.grow(64, c, 0, 15, budget, &all_ids, &all_parents, &all_chances);
             c.words = words[0 .. budget * lp_words * 4];
             c.projected = std.mem.sliceAsBytes(hp[0 .. budget * rank]);
-            const b = walker.grow(64, c, 0, budget, budget, &cut_ids, &cut_parents, &cut_chances);
+            const b = try walker.grow(64, c, 0, budget, budget, &cut_ids, &cut_parents, &cut_chances);
             try t.expectEqual(a, b);
             try t.expectEqualSlices(u32, all_ids[0..a], cut_ids[0..b]);
             try t.expectEqualSlices(i32, all_parents[0..a], cut_parents[0..b]);
@@ -443,4 +443,36 @@ test "DFlash head pruning: kernels skip single-stream 2D copy and pack pruned mu
     try t.expectEqual(@as(usize, 60), Trace.head_rows);
     try t.expectEqual(@as(usize, 60), Trace.topk_rows);
     try t.expectEqual(@as(usize, 60), Trace.selector_rows);
+}
+
+test "DFlash checkedColumnId: valid spans keep token ids and sentinels are refused" {
+    const t = std.testing;
+    try t.expectEqual(@as(u32, 0), try frame.checkedColumnId(0));
+    try t.expectEqual(@as(u32, 98303), try frame.checkedColumnId(98303));
+    try t.expectEqual(@as(u32, 248032), try frame.checkedColumnId(98304));
+    try t.expectEqual(@as(u32, 248319), try frame.checkedColumnId(98591));
+    try t.expectError(error.ProposalNonfinite, frame.checkedColumnId(98592));
+    try t.expectError(error.ProposalNonfinite, frame.checkedColumnId(0xFFFF_FFFF));
+}
+
+test "DFlash head pruning: frame staging bounds a tree's depth by the drafter's node budget, not the environment" {
+    const t = std.testing;
+    const c: draft.Config = .{ .hidden = 64, .intermediate = 64, .layers = 1, .vocab = 1000, .heads = 1, .kv_heads = 1, .head_dim = 64, .block = 16, .mask = 999, .window = 16, .group = 64, .rank = 4, .topk = 4, .eps = 1e-6, .theta = 1e4, .taps = @splat(0), .n_taps = 0 };
+    const st = try t.allocator.alignedAlloc(u8, .@"8", stagedLen(c.rank));
+    defer t.allocator.free(st);
+    var ctx: draft.Ctx = .{ .ring = .{ .d = undefined, .ptr = 0x1000, .len = 64 }, .begin = 0, .end = 9 };
+    const contexts = [_]*draft.Ctx{&ctx};
+    for ([_]struct { nodes: usize, depth: u32, ok: bool }{
+        .{ .nodes = 40, .depth = 40, .ok = true }, .{ .nodes = 40, .depth = 41, .ok = false },
+        .{ .nodes = 0, .depth = 15, .ok = true },  .{ .nodes = 0, .depth = 16, .ok = false },
+    }) |case| {
+        const items = [_]dr.Hold{.{ .stream = undefined, .pending = 7, .position = 10, .depth = case.depth }};
+        if (case.ok) {
+            try frame.stage(c, case.nodes, &items, &contexts, st);
+            const ids = std.mem.bytesAsSlice(u32, st[0 .. c.block * 4]);
+            try t.expectEqual(@as(u32, 7), ids[0]);
+            for (ids[1..]) |id| try t.expectEqual(c.mask, id);
+            try t.expectEqual(@as(u64, 0x1000), frame.segments(st)[0].ring);
+        } else try t.expectError(error.BadDraftFrame, frame.stage(c, case.nodes, &items, &contexts, st));
+    }
 }

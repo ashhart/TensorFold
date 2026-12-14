@@ -72,8 +72,10 @@ pub const Input = struct {
     eos: ?[]const u32 = null,
     /// The client's own name for the grammar field (text.format, output_config.format); null on chat and completions.
     format: ?[]const u8 = null,
-    /// The encoded image bytes the request may send; chat's limits unless a route (OCR) sets its own.
-    image_bytes: images.ByteLimits = .{},
+    /// Route-specific encoded image byte override (OCR); null uses the server's configured vision limits.
+    image_bytes: ?images.ByteLimits = null,
+    /// Route-specific decoded image limit override (OCR); null uses the server's configured vision limits.
+    image_picture: ?@import("core").picture.Limits = null,
     /// With a known window, the reply may fill all the room the prompt leaves; max_tokens otherwise.
     fill_room: bool = false,
     /// ``"execution_witness": true``: the reply binds the witness, its prompt, resolved request and tokens.
@@ -245,6 +247,56 @@ test "Server recovery: token staging allocation failure ends the loop without co
     }
 }
 
+test "Server keepalive: chunks that are always waiting still let a silent stream beat, and a fresh write keeps it quiet" {
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const srv = try gpa.create(Server);
+    defer gpa.destroy(srv);
+    srv.io = std.testing.io;
+    // a reply whose text shows nothing yet (a long hidden think): every pass finds a chunk, none writes a byte
+    for ([_]i96{ 10 * std.time.ns_per_s, 0 }) |silent| {
+        var m: Mailbox = .{ .io = std.testing.io, .gpa = gpa, .finished = true };
+        defer m.deinit();
+        for (0..8) |i| {
+            try m.tokens.append(gpa, ' ');
+            try m.chunks.append(gpa, i + 1);
+        }
+        m.unread.store(8, .monotonic);
+        var g: Generation = undefined;
+        g.srv = srv;
+        g.a = arena.allocator();
+        g.box = &m;
+        g.chunk_index = 0;
+        g.consumed = 0;
+        g.lp = null;
+        g.return_progress = false;
+        g.asked = null;
+        g.deadline_ns = null;
+        g.engine_done = false;
+        g.reason = "stop"; // the chunks are only drained: the gate is what this checks
+        g.wrote_ns = clock.nowNs(std.testing.io) - silent;
+        const Gone = struct {
+            beats: *u32,
+            pub fn check(_: @This()) bool {
+                return false;
+            }
+            pub fn beat(s: @This(), silent_ns: i96) error{Closed}!bool {
+                if (silent_ns < std.time.ns_per_s) return false;
+                s.beats.* += 1;
+                return true;
+            }
+        };
+        var beats: u32 = 0;
+        try g.loop(Gone{ .beats = &beats });
+        try std.testing.expect(g.engine_done);
+        try std.testing.expectEqual(@as(usize, 8), g.consumed);
+        try std.testing.expectEqual(@as(u32, 0), m.unread.load(.monotonic));
+        // one keepalive once silent for the period, then the beat's own write restarts the count
+        try std.testing.expectEqual(@as(u32, if (silent > 0) 1 else 0), beats);
+    }
+}
+
 /// A request rendered and checked but not submitted; it holds the preparing count until generate or release.
 pub const Prepared = struct {
     input: Input,
@@ -308,7 +360,7 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
     if (window > 0) {
         const room = window - n;
         if (room < 1) return cx.fail(.context_length, "{s} {d} tokens{s}, but the rendered prompt has {d} tokens and leaves no room for a reply, which exceeds the context window. Compact or shorten the conversation.", .{ errors.context_limit, window, if (srv.info.capability(.context_fitted)) ", the most this server's memory budget fits" else "", n });
-        if (input.max_tokens != null and limit > room) return cx.fail(.context_length, "{s} {d} tokens, but the rendered prompt has {d} tokens and requests {d} reply tokens, which exceeds the context window. Reduce the prompt to at most {d} prompt tokens or request at most {d} reply tokens, including chat template and thinking tokens.", .{ errors.context_limit, window, n, limit, @max(0, window - limit), room });
+        if (!srv.config.clamp_max_tokens and input.max_tokens != null and limit > room) return cx.fail(.context_length, "{s} {d} tokens, but the rendered prompt has {d} tokens and requests {d} reply tokens, which exceeds the context window. Reduce the prompt to at most {d} prompt tokens or request at most {d} reply tokens, including chat template and thinking tokens.", .{ errors.context_limit, window, n, limit, @max(0, window - limit), room });
         limit = if (input.fill_room) room else @min(limit, room);
     }
     const system_len: usize = if (input.prompt != null) 0 else prompt_mod.systemPrefixLen(srv, cx, input.messages, input.tools, rendered.ids, thinking, effort);
@@ -324,6 +376,8 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
     if (sampling) |*s| s.seed = @import("choices.zig").seedOf(s.seed, input.choice); // choice 0: the seed as is
     const draft_field = f.get("draft");
     const drafts = srv.config.use_drafts and !(draft_field != null and draft_field.? == .bool and !draft_field.?.bool);
+    // checked whether or not this request drafts, so a malformed list is refused the same way either way
+    const draft_ids = try @import("replay_tokens.zig").parse(cx, f, @intCast(srv.text.vocabSize()));
     var request: api.Request = .{
         .prompt = rendered.ids,
         .max_tokens = @intCast(@min(limit, std.math.maxInt(u32))),
@@ -331,6 +385,7 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
         .penalties = try srv.resolvePenalties(cx, f, instruct),
         .eos = if (stops_opt.ignore_eos) &.{} else input.eos orelse srv.eos,
         .drafts = drafts,
+        .draft_token_ids = if (drafts) draft_ids else &.{},
         .background = background,
         .history_len = @intCast(rendered.history_len),
         .rewind_len = @intCast(rendered.rewind_len),
@@ -441,6 +496,12 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
     const id = srv.next_id.fetchAdd(1, .monotonic);
     if (srv.keepalive) |k| k.begin(); // the GPU is busy: the idle ticker holds its commits
     defer if (srv.keepalive) |k| k.end();
+    const gate = if (srv.chunks.anchor and input.prompt != null and input.workspace == null)
+        srv.suffix_gate.enter(io, &request)
+    else
+        @import("suffix_gate.zig").Decision.ordinary;
+    defer if (gate == .lead) srv.suffix_gate.leave(io);
+    if (gate == .skip) request.chunks = try srv.chunks.starts(a, request.prompt);
     const bound = if (input.execution_witness and srv.witness != null) try witness_reply.admit(srv, a, &request, stops_opt.strings) else null;
     srv.engine.submit(id, &request, .{ .ctx = &box, .event = Mailbox.onEvent }) catch |e| return switch (e) {
         error.Busy => refusals.count(srv, .engine_busy, cx.wait(wait.engine_busy, "the engine is busy; retry shortly", .{})),

@@ -176,6 +176,8 @@ pub const Options = struct {
     blocks: ?[]const u32 = null,
     /// with `blocks`: also the vocabulary rows, the final norm and the head (a window's finish)
     top: bool = false,
+    /// with `blocks`: only the vocabulary embedding rows (no final norm, head, or DSpark; used by front stages)
+    embed_only: bool = false,
     /// with `blocks` and `top`: also DSpark's heads (main_proj, its norms, the Markov and confidence heads)
     dspark: bool = false,
     /// TF_DSV41_FLOAT_LINEAR: a backbone projection the pack keeps as a float matrix alone is a native, not a group
@@ -367,6 +369,7 @@ pub fn build(gpa: std.mem.Allocator, c: *const Config, pack: *const Pack, o: Opt
     errdefer arena.deinit();
     var b: Builder = .{ .a = arena.allocator(), .c = c, .pack = pack, .o = o };
     const full = o.blocks == null;
+    if (o.embed_only and (full or o.top or o.dspark)) return error.BadStagePlan;
     const layers = try b.a.alloc(LayerPlan, if (o.blocks) |bl| bl.len else c.allLayers());
     for (layers, 0..) |*l, i| {
         const index: u32 = if (o.blocks) |bl| bl[i] else @intCast(i);
@@ -382,6 +385,10 @@ pub fn build(gpa: std.mem.Allocator, c: *const Config, pack: *const Pack, o: Opt
         for (tspecs.items(), top) |s, *v| v.* = try b.native(s.suffix, s);
         head = if (c.format == .release_fp8) try release.head(&b) else try b.group(.wq_a, names.head.suffix, .col, c.hidden, c.vocab);
         if (full or o.dspark) ds = try b.dspark();
+    } else if (o.embed_only) {
+        const embed = names.embedding(c);
+        top = try b.a.alloc(NativePlan, 1);
+        top[0] = try b.native(embed.suffix, embed);
     }
     // coverage: every stored name was planned or is knowingly left (vision, image routing, bf16 copies of groups)
     var left: std.ArrayList([]const u8) = .empty;
@@ -390,6 +397,27 @@ pub fn build(gpa: std.mem.Allocator, c: *const Config, pack: *const Pack, o: Opt
         try left.append(b.a, try b.dupe(k));
     };
     return .{ .arena = arena, .rank = o.rank, .world = o.world, .layers = layers, .top = top, .head = head, .dspark = ds, .leftovers = left.items };
+}
+
+const stage = @import("stage_range.zig");
+
+/// A CUDA stage holds its complete layer range. The first owns the embedding and neither owns the output head.
+pub fn buildStage(a: std.mem.Allocator, c: *const Config, local: *const Pack, rank: stage.Rank) !Plan {
+    if (rank == .studio) return error.UnsupportedCudaStage;
+    try stage.validate(c);
+    const range = stage.ranges[@backingInt(rank)];
+    var buf: [stage.front_end]u32 = undefined;
+    const layers = buf[0 .. range.end - range.first];
+    for (layers, range.first..) |*l, i| l.* = @intCast(i);
+    return build(a, c, local, .{ .rank = 0, .world = 1, .blocks = layers, .embed_only = rank == .spark_a });
+}
+
+/// TP=2 (or TP=1) front stage: layers 0..31 with embedding, no final norm, head, or DSpark.
+pub fn buildFrontTp(a: std.mem.Allocator, c: *const Config, local: *const Pack, rank: u32, world: u32, float_linear: bool) !Plan {
+    try stage.validate(c);
+    var layers: [stage.front_end]u32 = undefined;
+    for (&layers, 0..) |*l, i| l.* = @intCast(i);
+    return build(a, c, local, .{ .rank = rank, .world = world, .blocks = &layers, .embed_only = true, .float_linear = float_linear });
 }
 
 /// Shared storage owners borrow the Pack; the plan owns its list and prefixes. Backends check capabilities explicitly.

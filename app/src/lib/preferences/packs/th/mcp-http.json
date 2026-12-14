@@ -8,6 +8,7 @@
   "Local process (stdio)": "โปรเซสภายในเครื่อง (stdio)",
   "MCP endpoint URL": "URL ปลายทาง MCP",
   "Public endpoints require HTTPS. Enable private access for a local or LAN server.": "ปลายทางสาธารณะต้องใช้ HTTPS เปิดการเข้าถึงเครือข่ายส่วนตัวสำหรับเซิร์ฟเวอร์ภายในเครื่องหรือ LAN",
+  "Re-enter the saved header value before renaming the header.": "ป้อนค่าส่วนหัวที่บันทึกไว้อีกครั้งก่อนเปลี่ยนชื่อส่วนหัว",
   "Request headers": "ส่วนหัวคำขอ",
   "Saved header values stay masked. Re-enter them after changing the endpoint.": "ค่าส่วนหัวที่บันทึกไว้จะยังคงถูกซ่อน โปรดป้อนค่าอีกครั้งหลังจากเปลี่ยนปลายทาง"
 }

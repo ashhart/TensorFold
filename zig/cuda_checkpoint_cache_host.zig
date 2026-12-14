@@ -124,11 +124,14 @@ test "CUDA load cache: Qwen4 preserves CPU embedding and PLE lookups after compl
     const engine = @embedFile("src/families/qwen4/engine.zig");
     const placed = std.mem.indexOf(u8, engine, "e.model = try Model.init") orelse return error.NoModel;
     const release = "@import(\"load_cache.zig\").release(&e.reader.checkpoint, &e.model)";
-    const eager = std.mem.indexOf(u8, engine, "if (G.kind == .cuda and !use_exl3) " ++ release) orelse return error.NoQwen4Drop;
+    const eager = std.mem.indexOf(u8, engine, "if (G.kind == .cuda and !use_exl3 and !use_safetensors_moe) " ++ release) orelse return error.NoQwen4Drop;
     const upload = std.mem.indexOf(u8, engine, "try e.gpu.loadExl3(") orelse return error.NoExpertUpload;
     const deferred = std.mem.indexOfPos(u8, engine, upload, release) orelse return error.NoExl3Drop;
     const next_layout = std.mem.indexOfPos(u8, engine, upload, "} else if (e.c.experts > 0)") orelse return error.NoLayoutBoundary;
-    try t.expect(placed < eager and eager < upload and deferred < next_layout);
+    const sf_upload = std.mem.indexOfPos(u8, engine, next_layout, "try e.gpu.loadSafetensorsMoe(") orelse return error.NoSafetensorsMoeUpload;
+    const sf_deferred = std.mem.indexOfPos(u8, engine, sf_upload, "if (G.kind == .cuda) " ++ release) orelse return error.NoSafetensorsMoeDrop;
+    const sf_next = std.mem.indexOfPos(u8, engine, sf_upload, "} else if (use_bf16_moe)") orelse return error.NoSafetensorsMoeBoundary;
+    try t.expect(placed < eager and eager < upload and deferred < next_layout and sf_upload < sf_deferred and sf_deferred < sf_next);
 }
 test "CUDA load cache: every TP load scope defers file advice through all-rank readiness" {
     inline for (.{ "flashnext/cuda_lanes_load.zig", "glm/cuda_native.zig", "minimax_m3/cuda_native.zig", "nemotron/cuda_engine.zig", "nemotron/cuda_worker.zig", "deepseek_v41/cuda_model.zig" }) |path| {

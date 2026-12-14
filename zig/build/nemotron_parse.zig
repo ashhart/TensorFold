@@ -2,6 +2,7 @@
 const std = @import("std");
 pub fn hostTests(b: *std.Build, all: *std.Build.Step) void {
     const target = b.graph.host;
+    const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .link_libc = true });
     const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .link_libc = true });
     core.addImport("gpu_memory", @import("gpu_memory.zig").module(b, target));
     core.addImport("tokenizer", b.createModule(.{ .root_source_file = b.path("zig/src/core/tokenizer/tokenizer.zig"), .target = target, .link_libc = true }));
@@ -12,7 +13,7 @@ pub fn hostTests(b: *std.Build, all: *std.Build.Step) void {
         .root_source_file = b.path("zig/src/families/nemotron_parse/host_test.zig"),
         .target = target,
         .link_libc = true,
-        .imports = &.{.{ .name = "core", .module = core }},
+        .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "lanes", .module = lanes } },
     });
     mod.addOptions("parse_options", options);
     const run = b.addRunArtifact(b.addTest(.{ .root_module = mod }));

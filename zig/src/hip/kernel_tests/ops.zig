@@ -208,6 +208,105 @@ test "argmax and top-k follow torch's order: the larger value, then the lower in
     try std.testing.expectEqual(@as(i32, -1), gi[2 * stride]);
 }
 
+test "topkMergeTail merges tail logits with exact (value desc, id asc) parity against full top-k" {
+    const t = try Rig.open(1 << 20);
+    defer t.close();
+    var rng: rig.Rng = .{ .state = 0x7091 };
+    const rows = 5;
+    const head_n = 1024;
+    const tail_n = 320;
+    const tail_off = 248000;
+    const stride = 20;
+    const ks = [_]i32{ 16, 16, 0, 1, 20 };
+    const head = try gpa.alloc(u16, rows * head_n);
+    defer gpa.free(head);
+    const tail = try gpa.alloc(u16, rows * tail_n);
+    defer gpa.free(tail);
+    for (head) |*v| v.* = t.bits(rng.unit() * 5);
+    for (tail) |*v| v.* = t.bits(rng.unit() * 5);
+    // Row 0: tie at top (head wins); row 1: tail sweeps top 20; row 4: negative fill so -0/+0 enter top-k.
+    head[0 * head_n + 12] = t.bits(9.0);
+    tail[0 * tail_n + 5] = t.bits(9.0);
+    tail[0 * tail_n + 7] = t.bits(10.0);
+    for (0..20) |j| tail[1 * tail_n + j * 13] = t.bits(12.0 + @as(f32, @floatFromInt(j)) * 0.25);
+    for (head[4 * head_n ..][0..head_n]) |*v| v.* = t.bits(-@abs(rng.unit() * 5) - 0.5);
+    for (tail[4 * tail_n ..][0..tail_n]) |*v| v.* = t.bits(-@abs(rng.unit() * 5) - 0.5);
+    head[4 * head_n + 3] = 0x8000;
+    tail[4 * tail_n + 9] = 0x0000;
+    tail[4 * tail_n + 10] = t.bits(11.0);
+    tail[4 * tail_n + 11] = t.bits(11.0);
+
+    var d_head = try t.upload(head);
+    defer d_head.free();
+    var d_tail = try t.upload(tail);
+    defer d_tail.free();
+    var d_ks = try t.upload(&ks);
+    defer d_ks.free();
+    var ids = try t.alloc(rows * stride * 4);
+    defer ids.free();
+    var vals = try t.alloc(rows * stride * 2);
+    defer vals.free();
+    try ids.fill8(0xff);
+
+    const o = t.ops(&t.on);
+    try o.topkRows(tensor(d_head, act(t)), rows, head_n, at(d_ks), stride, at(ids), at(vals));
+    try o.topkMergeTail(tensor(d_tail, act(t)), rows, tail_n, tail_off, at(d_ks), stride, at(ids), at(vals));
+    try t.stream.synchronize();
+
+    const gi = try rig.download(i32, ids);
+    defer gpa.free(gi);
+    const gv = try rig.download(u16, vals);
+    defer gpa.free(gv);
+
+    const Item = struct { id: i32, bits: u16, val: f64 };
+    const all = try gpa.alloc(Item, head_n + tail_n);
+    defer gpa.free(all);
+    for (0..rows) |r| {
+        const k: usize = @intCast(ks[r]);
+        if (k == 0) {
+            try std.testing.expectEqual(@as(i32, -1), gi[r * stride]);
+            continue;
+        }
+        for (0..head_n) |j| all[j] = .{ .id = @intCast(j), .bits = head[r * head_n + j], .val = t.value(head[r * head_n + j]) };
+        for (0..tail_n) |j| all[head_n + j] = .{ .id = @intCast(tail_off + j), .bits = tail[r * tail_n + j], .val = t.value(tail[r * tail_n + j]) };
+        std.mem.sort(Item, all, {}, struct {
+            fn before(_: void, a: Item, b: Item) bool {
+                return a.val > b.val or (a.val == b.val and a.id < b.id);
+            }
+        }.before);
+        for (0..k) |i| {
+            try std.testing.expectEqual(all[i].id, gi[r * stride + i]);
+            try std.testing.expectEqual(all[i].bits, gv[r * stride + i]);
+        }
+    }
+    // Non-multiple-of-32 tail (37) and max k = 64.
+    const k64 = [_]i32{64};
+    var d_k64 = try t.upload(&k64);
+    defer d_k64.free();
+    var ids64 = try t.alloc(64 * 4);
+    defer ids64.free();
+    var vals64 = try t.alloc(64 * 2);
+    defer vals64.free();
+    try o.topkRows(tensor(d_head, act(t)), 1, head_n, at(d_k64), 64, at(ids64), at(vals64));
+    try o.topkMergeTail(tensor(d_tail, act(t)), 1, 37, tail_off, at(d_k64), 64, at(ids64), at(vals64));
+    try t.stream.synchronize();
+    const gi64 = try rig.download(i32, ids64);
+    defer gpa.free(gi64);
+    const gv64 = try rig.download(u16, vals64);
+    defer gpa.free(gv64);
+    for (0..head_n) |j| all[j] = .{ .id = @intCast(j), .bits = head[j], .val = t.value(head[j]) };
+    for (0..37) |j| all[head_n + j] = .{ .id = @intCast(tail_off + j), .bits = tail[j], .val = t.value(tail[j]) };
+    std.mem.sort(Item, all[0 .. head_n + 37], {}, struct {
+        fn before(_: void, a: Item, b: Item) bool {
+            return a.val > b.val or (a.val == b.val and a.id < b.id);
+        }
+    }.before);
+    for (0..64) |i| {
+        try std.testing.expectEqual(all[i].id, gi64[i]);
+        try std.testing.expectEqual(all[i].bits, gv64[i]);
+    }
+}
+
 fn silu(x: f64) f64 {
     return x / (1 + @exp(-x));
 }

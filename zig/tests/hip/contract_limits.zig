@@ -8,6 +8,7 @@ const contract = core.contract;
 const limits = contract.limits;
 const records = contract.hip_records;
 const hsaco = contract.hsaco;
+const cdna = @import("contract_limits_gfx942.zig");
 
 /// Every record the audits check: the registered launches, then the planted controls.
 const all = records.records ++ records.controls;
@@ -47,7 +48,7 @@ pub fn table(a: std.mem.Allocator) !usize {
 
 /// Gate 5 from `list` alone: each launch on every chip; returns the problems.
 pub fn tableOf(a: std.mem.Allocator, list: []const records.Record) !usize {
-    const n = try records.check(a, list, false);
+    const n = try records.check(a, list, false) + try cdna.table(a, list);
     const word = if (n == 0) "PASS" else "FAIL";
     const chips = "gfx1030/1100/1151/1201";
     const say = "{s} limits: {d} registered HIP launches against {s}, {d} problems\n";
@@ -62,12 +63,8 @@ pub fn live(a: std.mem.Allocator, r: *const hip.Runtime, ctx: hip.Context, arch:
 
 /// `live` over `list`: each record checked in its own code object, whatever image the selection spans.
 pub fn liveOf(a: std.mem.Allocator, r: *const hip.Runtime, ctx: hip.Context, arch: []const u8, list: []const records.Record) !usize {
-    const at = for (limits.rdna, 0..) |t, i| {
-        if (std.mem.eql(u8, t.name, arch)) break i;
-    } else {
-        std.debug.print("N/A  limits live: {s} is not a chip the records cover\n", .{arch});
-        return 0;
-    };
+    if (cdna.accepts(arch)) return cdna.live(a, r, ctx, arch, list, image);
+    const at = try hip.caps.resourceIndex(arch, limits.rdna);
     const t = limits.rdna[at];
     var n: usize = 0;
     const dev = [_]struct { []const u8, hip.abi.DeviceAttribute, u32 }{
@@ -117,7 +114,19 @@ pub fn liveOf(a: std.mem.Allocator, r: *const hip.Runtime, ctx: hip.Context, arc
 
 /// tf-hip-kernel-contract limits DIR: each record against DIR/<chip>/'s code objects, every chip we serve.
 pub fn objects(a: std.mem.Allocator, io: std.Io, dir: []const u8) !usize {
-    var n: usize = 0;
+    var directory = try std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true });
+    defer directory.close(io);
+    var has_cdna = false;
+    var iter = directory.iterate();
+    while (try iter.next(io)) |entry| {
+        if (entry.kind != .directory or !std.mem.startsWith(u8, entry.name, "gfx")) continue;
+        if (cdna.accepts(entry.name)) {
+            has_cdna = true;
+            continue;
+        }
+        _ = try hip.caps.resourceIndex(entry.name, limits.rdna);
+    }
+    var n: usize = if (has_cdna) try cdna.objects(a, io, dir, &all, file) else 0;
     for (all) |rec| {
         const control = isControl(rec);
         var red: usize = 0;

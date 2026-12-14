@@ -330,6 +330,23 @@ test "a streamed Responses request over the window reports the context error in 
     try expectContextInStream(try send(.responses, "{\"model\":\"test-model\",\"input\":\"x\",\"stream\":true,\"max_output_tokens\":100}"), true);
 }
 
+test "a streamed chat over the window answers HTTP 400 on TF_CONTEXT_LENGTH_HTTP" {
+    const name = "TF_CONTEXT_LENGTH_HTTP";
+    const saved = if (std.c.getenv(name)) |v| try std.testing.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer {
+        _ = if (saved) |v| @import("sys").env.setenv(name, v, 1) else @import("sys").env.unsetenv(name);
+        if (saved) |v| std.testing.allocator.free(v);
+    }
+    try std.testing.expectEqual(@as(c_int, 0), @import("sys").env.setenv(name, "1", 1));
+
+    const seen = try send(.chat, "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"stream\":true,\"max_tokens\":100}");
+    try std.testing.expect(!seen.opened);
+    try std.testing.expectEqual(@as(usize, 0), seen.events);
+    try std.testing.expectEqual(@as(?u16, 400), seen.status);
+    try std.testing.expect(seen.context_code);
+    try std.testing.expectEqual(@as(i64, 0), seen.preparing);
+}
+
 test "a valid streamed chat still opens with the role chunk and gives the preparing count back" {
     const seen = try send(.chat, "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"stream\":true,\"max_tokens\":2}");
     try std.testing.expect(seen.opened);

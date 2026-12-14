@@ -8,6 +8,7 @@ const Function = @import("module.zig").Function;
 const Stream = @import("stream.zig").Stream;
 
 pub const tile = 64;
+pub const mul1_tile = 32;
 pub const Scratch = struct { xg: u64, xu: u64, xd: u64, rows: usize, slots: usize };
 /// A group's verified half-bit width: its own field, else uniform_k2; 0 when unverified or the two disagree.
 fn verified(group: u32, uniform: u32) u32 {
@@ -32,7 +33,8 @@ pub fn eligible(l: ex.Layer) bool {
     const w = widths(l);
     const gu = built(w.gu) or builtMixed(l.mixed_gu);
     const d = built(w.d) or builtMixed(l.mixed_d);
-    return l.codebook == .mcg and gu and d and l.gu_stride == 0 and l.dims > 0 and l.width > 0 and l.dims % 256 == 0 and l.width % 128 == 0 and (l.act_mode == 0 or l.act_mode == 1);
+    const cb_ok = (l.codebook == .mcg and gu and d) or (l.codebook == .mul1 and w.gu == 8 and w.d == 8);
+    return cb_ok and l.gu_stride == 0 and l.dims > 0 and l.width > 0 and l.dims % 256 == 0 and l.width % 128 == 0 and (l.act_mode == 0 or l.act_mode == 1);
 }
 fn mul(a: usize, b: usize) !usize {
     return std.math.mul(usize, a, b) catch error.Exl3Shape;
@@ -72,8 +74,11 @@ fn i(n: usize) i32 {
 }
 pub const Kernels = struct {
     rotate: Function,
-    gateup: Function, // 4-bit gate and up
-    down: Function, // 4-bit down
+    rot_in_fused: ?Function = null,
+    gateup: Function, // 4-bit mcg gate and up
+    down: Function, // 4-bit mcg down
+    gateup_mul1: ?Function = null, // 4-bit mul1 gate and up
+    down_mul1: ?Function = null, // 4-bit mul1 down
     gateup_k6: Function, // 3-bit gate and up, gateup's arguments
     down_k6: Function, // 3-bit down, down's arguments
     gateup_m: [3]Function, // mixed widths at 2, 3 and 4 bits: gateup's arguments, then the per-expert widths
@@ -81,8 +86,11 @@ pub const Kernels = struct {
     pub fn resolve(mod: Module) !Kernels {
         return .{
             .rotate = try mod.function("tf_exl3_prompt_rotate"),
+            .rot_in_fused = try mod.function("tf_exl3_experts_rot_in_fused"),
             .gateup = try mod.function("tf_exl3_prompt_gu"),
             .down = try mod.function("tf_exl3_prompt_down"),
+            .gateup_mul1 = try mod.function("tf_exl3_prompt_gu_mul1"),
+            .down_mul1 = try mod.function("tf_exl3_prompt_down_mul1"),
             .gateup_k6 = try mod.function("tf_exl3_prompt_gu_k6"),
             .down_k6 = try mod.function("tf_exl3_prompt_down_k6"),
             .gateup_m = .{ try mod.function("tf_exl3_prompt_gu_m4"), try mod.function("tf_exl3_prompt_gu_m6"), try mod.function("tf_exl3_prompt_gu_m8") },
@@ -98,23 +106,32 @@ pub const Kernels = struct {
         const skip_id: i32 = if (skip) |id| i(id) else -1;
         const pairs = rows * sc.slots;
         const w = widths(l);
-        try router.route(s, picks, pairs, count, tile, p);
+        const row_tile: usize = if (l.codebook == .mul1) mul1_tile else tile;
+        try router.route(s, picks, pairs, count, row_tile, p);
         if (l.shared_input) {
             try go(k.rotate, s, .{ rows, l.dims / 128, 1 }, 32, .{ x, i(stride), l.suh_g, sc.xg, i(l.dims) });
+        } else if (l.dims % 1024 == 0 and stride % 4 == 0 and k.rot_in_fused != null) {
+            var args: launch.Args = .{};
+            inline for (.{ x, i(stride), @as(i32, @backingInt(ex.DType.bf16)), picks, l.suh_g, l.suh_u, sc.xg, sc.xu, i(l.dims), i(sc.slots), i(l.experts) }) |v| args.add(v);
+            try launch.launch(k.rot_in_fused.?, .{ .grid = .{ .x = @intCast(pairs), .y = @intCast(l.dims / 1024), .z = 1 }, .block = .{ .x = 256 } }, s, &args);
         } else {
             var args: launch.Args = .{};
             inline for (.{ x, i(stride), @as(i32, @backingInt(ex.DType.bf16)), picks, l.suh_g, l.suh_u, sc.xg, sc.xu, i(l.dims), i(sc.slots), i(l.experts) }) |v| args.add(v);
             try launch.launch(e.rot_in, .{ .grid = .{ .x = @intCast(pairs), .y = @intCast(l.dims / 128), .z = 2 }, .block = .{ .x = 32 } }, s, &args);
         }
-        const items = grouped.maxItems(pairs, count, tile);
+        const items = grouped.maxItems(pairs, count, row_tile);
         const gu = .{ sc.xg, sc.xu, l.gate, l.up, p.items, p.counts, p.members, l.svh_g, l.svh_u, l.suh_d, sc.xd, i(l.dims), i(l.width), i(if (l.shared_input) sc.slots else 1), l.limit, l.act_mode, skip_id };
-        if (built(w.gu)) {
+        if (l.codebook == .mul1) {
+            try go(k.gateup_mul1.?, s, .{ l.width / 128, items, 1 }, 256, gu);
+        } else if (built(w.gu)) {
             try go(if (w.gu == 6) k.gateup_k6 else k.gateup, s, .{ l.width / 128, items, 1 }, 256, gu);
         } else for (k.gateup_m, mixed_widths) |f, k2| { // a launch a width the layer has
             if (l.mixed_gu & @as(u32, 1) << k2 != 0) try go(f, s, .{ l.width / 128, items, 1 }, 256, gu ++ .{l.gate_k2});
         }
         const dn = .{ sc.xd, l.down, p.items, p.counts, p.members, l.svh_d, y, i(l.width), i(l.dims), skip_id };
-        if (built(w.d)) {
+        if (l.codebook == .mul1) {
+            try go(k.down_mul1.?, s, .{ l.dims / 256, items, 1 }, 256, dn);
+        } else if (built(w.d)) {
             try go(if (w.d == 6) k.down_k6 else k.down, s, .{ l.dims / 256, items, 1 }, 256, dn);
         } else for (k.down_m, mixed_widths) |f, k2| {
             if (l.mixed_d & @as(u32, 1) << k2 != 0) try go(f, s, .{ l.dims / 256, items, 1 }, 256, dn ++ .{l.down_k2});
@@ -154,4 +171,32 @@ test "mixed widths: 2, 3 and 4 bits an expert take a launch a width; a 5-bit exp
     l.mixed_d = 0;
     l.uniform_k2_d = 6;
     try std.testing.expect(eligible(l)); // mixed gate and up, one verified down width
+}
+
+test "mul1 prompt eligibility admits uniform 4-bit layers and rejects other widths, mixed masks and 3inst" {
+    var l: ex.Layer = .{ .gate = 0, .up = 0, .down = 0, .gate_k2 = 0, .up_k2 = 0, .down_k2 = 0, .suh_g = 0, .suh_u = 0, .svh_g = 0, .svh_u = 0, .suh_d = 0, .svh_d = 0, .experts = 9, .dims = 512, .width = 256, .codebook = .mul1, .uniform_k2 = 8 };
+    try std.testing.expect(eligible(l));
+    l.act_mode = 1;
+    try std.testing.expect(eligible(l));
+    l.act_mode = 2;
+    try std.testing.expect(!eligible(l));
+    l.act_mode = 0;
+    l.uniform_k2 = 6;
+    try std.testing.expect(!eligible(l));
+    l.uniform_k2 = 0;
+    l.uniform_k2_gu = 8;
+    l.uniform_k2_d = 8;
+    try std.testing.expect(eligible(l));
+    l.uniform_k2_d = 6;
+    try std.testing.expect(!eligible(l));
+    l.uniform_k2_gu = 0;
+    l.uniform_k2_d = 0;
+    l.mixed_gu = 1 << 8;
+    l.mixed_d = 1 << 8;
+    try std.testing.expect(!eligible(l));
+    l.mixed_gu = 0;
+    l.mixed_d = 0;
+    l.uniform_k2 = 8;
+    l.codebook = .inst3;
+    try std.testing.expect(!eligible(l));
 }

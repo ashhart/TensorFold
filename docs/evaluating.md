@@ -3,6 +3,8 @@
 This page is for anyone reviewing, testing or benchmarking TensorFold from outside the project.
 It covers what to pin, how to check a download, the tests that run without a GPU and the requests worth replaying.
 
+For a four-run comparison of prompt reuse, suffix proposals and draft depth, follow [Replaying adaptive serving experiments](adaptive-serving.md).
+
 ## Pin what you test
 
 Record four things with every result:

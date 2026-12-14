@@ -21,6 +21,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         next_handle: u64 = 1,
         key: [32]u8,
         mtp_attached: bool = false,
+        tap_reach: usize = 0,
         vision: ?VisionHook = null,
         pens: L.penalty_rows.Entries = .{},
         pub fn init(a: std.mem.Allocator, e: *E, d: *D) !Self {
@@ -29,6 +30,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             const identity = if (@hasField(E, "expert_identity")) e.expert_identity else null;
             var h = modelKeyHash(e.config_text, identity);
             if (@hasDecl(E, "loopModeKey")) e.loopModeKey(&h);
+            if (@hasField(E, "hc_cascade")) if (e.hc_cascade) |*rt| @import("hc_cascade_forward.zig").modeKey(rt, &h);
             return .{ .a = a, .e = e, .d = d, .lanes = lanes, .key = h.finalResult() };
         }
         pub fn deinitDrained(l: *Self) void {
@@ -103,12 +105,10 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                     };
                 };
                 lane.filled = slot.state.pos;
+                if (@hasField(E, "hc_cascade")) if (l.e.hc_cascade) |*rt| {
+                    slot.phase.initFromPrefix(s.prompt()[0..lane.filled], rt.think, l.e.c.eos[0..l.e.c.eos_count]);
+                };
                 s.cached = @intCast(lane.filled);
-                // Target snapshots carry no MTP rows; this reply uses the same target's plain decoder.
-                if (l.mtp_attached and s.drafts and s.cached > 0) {
-                    s.drafts = false;
-                    std.log.info("Qwen4: MTP state is not cached; decoding this resumed reply without drafts (cached={d})", .{s.cached});
-                }
                 s.fill_at.store(@intCast(lane.filled), .release);
                 return lane;
             };
@@ -145,7 +145,8 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 return error.Yielded;
             }
             if (lane.filled == s.prompt_len) return true;
-            var end = @min(s.prompt_len, lane.filled + l.e.o.window);
+            const step_win = if (s.images.len > 0) @min(@as(usize, 256), @import("native_admission.zig").prefillWindow(l.e.o)) else @import("native_admission.zig").prefillWindow(l.e.o);
+            var end = @min(s.prompt_len, lane.filled + step_win);
             for (s.chunks) |cut| if (cut > lane.filled) {
                 end = @min(end, cut);
                 break;
@@ -155,9 +156,12 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 break;
             };
             var problem: cfg.Problem = .{};
-            const head_rows: @import("arena.zig").HeadRows = if ((E.Gpu.kind == .cuda or E.Gpu.kind == .metal) and l.e.trace == null) .last else .all;
+            const skip_taps = l.e.features and l.e.tap_count > 0 and l.tap_reach > 0 and s.images.len == 0 and end <= (s.prompt_len - 1) -| l.tap_reach;
+            const head_rows: @import("arena.zig").HeadRows = if ((E.Gpu.kind == .cuda or E.Gpu.kind == .metal) and l.e.trace == null) (if (end < s.prompt_len) .none else .last) else .all;
             const apply_bridges = if (@hasDecl(E, "loopPromptSplit")) !l.e.loopPromptSplit() else true;
-            try l.e.forwardRowsMode(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, E.NoDraw{}, &problem);
+            if (@hasDecl(E, "forwardRowsPrefill")) {
+                try l.e.forwardRowsPrefill(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, skip_taps, E.NoDraw{}, &problem);
+            } else try l.e.forwardRowsMode(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, E.NoDraw{}, &problem);
             try l.e.keep(lane.slot.?, end - lane.filled);
             l.e.backend.drain() catch |err| {
                 l.e.fail();
@@ -229,9 +233,10 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 try l.pens.stageOne(l.a, s, lane.slot.?.state.pos, value, 0);
             }
             if (comptime @hasField(D, "output")) {
-                if (isGreedy(lane.stream.?.sampling) and l.pens.len() == 0 and l.e.canFusedArgmax()) {
+                const segs = [_]E.Segment{.{ .state = &lane.slot.?.state, .tokens = &tokens }};
+                if (isGreedy(lane.stream.?.sampling) and l.pens.len() == 0 and @import("hc_cascade_forward.zig").allowFusedArgmax(l.e, &segs)) {
                     try @import("draw_inputs.zig").check(l.e.c.vocab, &.{pos}, lane.stream.?.sampling, &.{});
-                    try l.e.forwardGreedy(&.{.{ .state = &lane.slot.?.state, .tokens = &tokens }}, l.d.output, l.outputOffset(lane), &problem);
+                    try l.e.forwardGreedy(&segs, l.d.output, l.outputOffset(lane), &problem);
                     try l.e.keep(lane.slot.?, 1);
                     return handle;
                 }
@@ -317,7 +322,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             var problem: cfg.Problem = .{};
             var used_fused = false;
             if (comptime @hasField(D, "output")) {
-                var all_greedy = l.e.canFusedArgmax() and l.pens.len() == 0;
+                var all_greedy = @import("hc_cascade_forward.zig").allowFusedArgmax(l.e, segments[0..windows.len]) and l.pens.len() == 0;
                 if (all_greedy) {
                     for (windows) |w| {
                         if (!isGreedy(w.stream.sampling) or w.masks.len != 0) {
@@ -352,7 +357,14 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 for (path, 0..) |row, i| if (row != i) return error.Qwen4KeepPath;
                 _ = try l.find(w.stream);
             }
-            for (windows, paths) |w, path| try l.e.keep((try l.find(w.stream)).slot.?, path.len);
+            if (windows.len > 1) {
+                try l.e.gpu.begin();
+                errdefer l.e.gpu.discard();
+                for (windows, paths) |w, path| try l.e.keep((try l.find(w.stream)).slot.?, path.len);
+                try l.e.gpu.submit();
+            } else {
+                for (windows, paths) |w, path| try l.e.keep((try l.find(w.stream)).slot.?, path.len);
+            }
         }
         fn draft(_: *anyopaque, requests: []const be.DraftRequest) !void {
             for (requests) |r| if (r.depth != 0 or r.lanes != null or r.early) return error.Qwen4NoDraftHead;

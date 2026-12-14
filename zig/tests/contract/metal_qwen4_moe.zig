@@ -30,7 +30,13 @@ fn Backend(comptime group: bool) type {
         }
 
         pub fn launch(b: *@This(), r: *Rig, kind: common.Kind, shape: ct.spec.Shape, control: common.Control, repeat: u32) !void {
-            const grid: metal.Size = if (kind == .mix) .{ .width = shape.n, .height = shape.rows } else .{ .width = shape.rows };
+            const grid: metal.Size = if (kind == .mix) blk: {
+                const g = family.metal_experts.dispatch.mixGrid(shape.n, shape.rows);
+                break :blk .{ .width = g.width, .height = g.height, .depth = g.depth };
+            } else if (group) .{ .width = shape.rows } else blk: {
+                const g = family.metal_experts.dispatch.routeGrid(shape.rows);
+                break :blk .{ .width = g.width, .height = g.height, .depth = g.depth };
+            };
             b.threads = 1024;
             try b.dispatch(r, kind, shape, control, repeat, grid);
         }
@@ -57,7 +63,8 @@ fn Backend(comptime group: bool) type {
                     .out = b.elements(4, 2),
                 };
                 e.setBytes(std.mem.asBytes(&dims), 5);
-                e.dispatchThreads(grid, .{ .width = 128 });
+                const threads = family.metal_experts.dispatch.mixThreads();
+                e.dispatchThreads(grid, .{ .width = threads.width, .height = threads.height, .depth = threads.depth });
             } else {
                 const dims: family.metal_experts.Route = .{
                     .width = @intCast(shape.n),
@@ -68,7 +75,10 @@ fn Backend(comptime group: bool) type {
                     .weights = b.elements(2, 2),
                 };
                 e.setBytes(std.mem.asBytes(&dims), 3);
-                if (group) e.dispatchGroups(grid, .{ .width = b.threads }) else e.dispatchThreads(grid, .{ .width = 1 });
+                if (group) e.dispatchGroups(grid, .{ .width = b.threads }) else {
+                    const threads = family.metal_experts.dispatch.routeThreads();
+                    e.dispatchThreads(grid, .{ .width = threads.width, .height = threads.height, .depth = threads.depth });
+                }
             }
             try r.finish(pass);
         }
@@ -91,7 +101,13 @@ fn rejectInvalidDispatches(r: *rig.Rig, pipe: metal.Pipeline, comptime kind: com
             const output = if (kind == .route) i > 0 else i == 4;
             b.buffers[i] = if (output) try r.output(len) else try r.input(zeros[0..len]);
         }
-        var grid: metal.Size = if (kind == .mix) .{ .width = width, .height = rows } else .{ .width = rows };
+        var grid: metal.Size = if (kind == .mix) blk: {
+            const g = family.metal_experts.dispatch.mixGrid(width, rows);
+            break :blk .{ .width = g.width, .height = g.height, .depth = g.depth };
+        } else if (group) .{ .width = rows } else blk: {
+            const g = family.metal_experts.dispatch.routeGrid(rows);
+            break :blk .{ .width = g.width, .height = g.height, .depth = g.depth };
+        };
         if (fault == sizes.len) grid.width += 1;
         if (fault == sizes.len + 1) grid.height += 1;
         if (fault == sizes.len + 2) grid.depth += 1;

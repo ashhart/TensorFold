@@ -8,6 +8,7 @@
   "Local process (stdio)": "本機處理程序（stdio）",
   "MCP endpoint URL": "MCP 端點 URL",
   "Public endpoints require HTTPS. Enable private access for a local or LAN server.": "公開端點必須使用 HTTPS。連線至本機或區域網路伺服器時，請啟用私人網路存取。",
+  "Re-enter the saved header value before renaming the header.": "重新命名標頭之前，請重新輸入已儲存的標頭值。",
   "Request headers": "請求標頭",
   "Saved header values stay masked. Re-enter them after changing the endpoint.": "已儲存的標頭值會保持隱藏。變更端點後，請重新輸入這些值。"
 }

@@ -4,12 +4,14 @@ const cfg = @import("config.zig");
 const moe = @import("moe_quant.zig");
 const binding = @import("metal_tfq6_layout.zig");
 const route_contract = @import("metal_experts.zig");
+const dispatch = @import("moe_route_dispatch.zig");
 
 const runtime = @import("metal_tfq6_sources.zig");
 const source = runtime.source;
 const block_source = runtime.block_source;
 const group_source = runtime.group_source;
 const checks = @import("metal_tfq6_check.zig");
+const schedule = @import("metal_tfq6_schedule.zig");
 const block_names = [_][]const u8{ "tfq6_block_quant", "tfq6_block_dot", "tfq6_block_gate_up", "tfq6_block_down" };
 const block_threads = [block_names.len]usize{ 32, 128, 32, 32 };
 const Blocks = extern struct { rows: u32, top: u32, experts: u32, shared: u32, hidden: u32, inter: u32, stage: u32 = 0, tiles: u32 = 0 };
@@ -88,7 +90,8 @@ pub fn Experts(comptime M: type) type {
         slots: M.Buffer,
         layers: []Layer,
         pipes: [names.len]M.Pipeline,
-        rows: usize,
+        rows: u32,
+        tight_tiles: bool = schedule.default_on,
         /// The block plan's pipelines and work buffers (quantized rows, their scales, block dots); null on M5 or off.
         blocks: ?[block_names.len]M.Pipeline = null,
         work: ?[3]M.Buffer = null,
@@ -107,6 +110,7 @@ pub fn Experts(comptime M: type) type {
                 return problem.reject("TFP6 expert launch geometry");
             const device = g.backend.device;
             const on = try blocksEnabled();
+            const tight_tiles = try schedule.enabled();
             // One policy with tfp6Bytes: the block plan with the switch on before M5, its check with both on, any chip.
             const active = plan.runs(on, device.tensorUnits());
             const checking = on and try checks.enabled();
@@ -162,7 +166,7 @@ pub fn Experts(comptime M: type) type {
                 errdefer xsc.deinit();
                 work = .{ xq, xsc, try g.backend.allocate(sizes[2]) };
             }
-            return .{ .a = a, .io = io, .tiles = tiles, .slots = slots, .layers = layers, .pipes = pipes, .rows = rows, .blocks = blocks, .work = work, .block_rows = few, .route_group = route_group, .check = check };
+            return .{ .a = a, .io = io, .tiles = tiles, .slots = slots, .layers = layers, .pipes = pipes, .rows = @intCast(rows), .tight_tiles = tight_tiles and !on, .blocks = blocks, .work = work, .block_rows = few, .route_group = route_group, .check = check };
         }
 
         /// The block plan's pipelines from the Metal 3.1 library; a chip below a kernel's threadgroup is refused.
@@ -188,7 +192,7 @@ pub fn Experts(comptime M: type) type {
 
         /// Pipelines `names[first..][0..out.len]` from `lib`; on an error none of them is left alive.
         fn build(device: M.Device, lib: M.Library, first: usize, out: []M.Pipeline, optional: bool) !void {
-            const threads = [names.len]usize{ 256, 64, 256, 256, 1, 128 };
+            const threads = [names.len]usize{ 256, 64, 256, 256, dispatch.routeThreads().width, dispatch.mixThreads().width };
             var made: usize = 0;
             errdefer for (out[0..made]) |pipe| pipe.deinit();
             for (out, first..) |*pipe, i| {
@@ -224,6 +228,7 @@ pub fn Experts(comptime M: type) type {
         }
 
         fn projects(self: *const Self, enc: M.ComputeEncoder, layer: Layer, tile_count: usize, rows: usize, top: usize, hidden: usize, inter: usize, x: anytype, acts: anytype, out: anytype) void {
+            const groups = schedule.gridTiles(tile_count, rows, top, self.tight_tiles);
             const gate: Params = .{ .rows = @intCast(rows), .top_k = @intCast(top), .n = @intCast(inter), .k = @intCast(hidden), .orig_n = @intCast(inter), .orig_k = @intCast(hidden) };
             const down: Params = .{ .rows = gate.rows, .top_k = gate.top_k, .n = gate.k, .k = gate.n, .orig_n = gate.orig_k, .orig_k = gate.orig_n };
 
@@ -236,7 +241,7 @@ pub fn Experts(comptime M: type) type {
             enc.setBuffer(self.slots, 0, 9);
             bind(enc, acts, 10);
             enc.setBytes(std.mem.asBytes(&gate), 11);
-            enc.dispatchGroups(.{ .width = tile_count, .height = inter / 128 }, .{ .width = 256 });
+            enc.dispatchGroups(.{ .width = groups, .height = inter / 128 }, .{ .width = 256 });
             enc.barrier();
 
             enc.setPipeline(self.pipes[3]);
@@ -247,7 +252,7 @@ pub fn Experts(comptime M: type) type {
             enc.setBuffer(self.slots, 0, 8);
             bind(enc, out, 9);
             enc.setBytes(std.mem.asBytes(&down), 10);
-            enc.dispatchGroups(.{ .width = tile_count, .height = hidden / 128 }, .{ .width = 256 });
+            enc.dispatchGroups(.{ .width = groups, .height = hidden / 128 }, .{ .width = 256 });
             enc.barrier();
         }
 
@@ -386,7 +391,9 @@ pub fn Experts(comptime M: type) type {
                 enc.setPipeline(self.pipes[4]);
                 inline for (.{ logits, picks, w }, 0..) |t, i| bind(enc, t, i);
                 enc.setBytes(std.mem.asBytes(&route), 3);
-                enc.dispatchThreads(.{ .width = rows }, .{ .width = 1 });
+                const route_grid = dispatch.routeGrid(rows);
+                const route_threads = dispatch.routeThreads();
+                enc.dispatchThreads(.{ .width = route_grid.width, .height = route_grid.height, .depth = route_grid.depth }, .{ .width = route_threads.width, .height = route_threads.height, .depth = route_threads.depth });
                 enc.barrier();
                 if (self.route_group != null) route_kept = self.check.?.keep(enc, picks.buffer, picks.offset, rows * moe.top * 4, .picks) and
                     self.check.?.keep(enc, w.buffer, w.offset, rows * moe.top * 2, .weights);
@@ -441,8 +448,35 @@ pub fn Experts(comptime M: type) type {
             enc.setPipeline(self.pipes[5]);
             inline for (.{ expert_out, w, shared_out, shared_gate, y }, 0..) |t, i| bind(enc, t, i);
             enc.setBytes(std.mem.asBytes(&mix), 5);
-            enc.dispatchThreads(.{ .width = hidden, .height = rows }, .{ .width = 128 });
+            const mix_grid = dispatch.mixGrid(hidden, rows);
+            const mix_threads = dispatch.mixThreads();
+            enc.dispatchThreads(.{ .width = mix_grid.width, .height = mix_grid.height, .depth = mix_grid.depth }, .{ .width = mix_threads.width, .height = mix_threads.height, .depth = mix_threads.depth });
             enc.barrier();
+        }
+
+        pub fn forwardRoutedOnly(self: *Self, g: anytype, layer: usize, x: anytype, picks: anytype, w: anytype, acts: anytype, expert_out: anytype, y: anytype) !void {
+            const rows = x.rows;
+            const hidden = g.c.hidden;
+            const inter = g.c.intermediate;
+            if (rows == 0 or rows > self.rows or layer >= self.layers.len) return error.Qwen4RouterShape;
+            _ = try checked(x, rows, hidden, .bf16);
+            _ = try checked(picks, rows, moe.top, .i32);
+            _ = try checked(w, rows, moe.top, .bf16);
+            _ = try checked(acts, rows, moe.top * inter, .bf16);
+            _ = try checked(expert_out, rows, moe.top * hidden, .bf16);
+            _ = try checked(y, rows, hidden, .bf16);
+            self.waiting = null;
+            const enc = try g.backend.commands.?.encoder();
+            enc.setPipeline(self.pipes[0]);
+            const bucket: Bucket = .{ .rows = @intCast(rows), .top_k = moe.top, .experts = moe.experts };
+            bind(enc, picks, 0);
+            enc.setBuffer(self.tiles, 0, 1);
+            enc.setBuffer(self.slots, 0, 2);
+            enc.setBytes(std.mem.asBytes(&bucket), 3);
+            enc.dispatchGroups(.{ .width = 1 }, .{ .width = 256 });
+            enc.barrier();
+            self.projects(enc, self.layers[layer], routedTiles(rows), rows, moe.top, hidden, inter, x, acts, expert_out);
+            try @import("metal_gpu_hc_cascade.zig").encodeRoutedMix(g, rows, hidden, moe.top, expert_out, w, y, false);
         }
     };
 }

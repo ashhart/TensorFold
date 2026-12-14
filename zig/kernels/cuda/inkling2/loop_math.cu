@@ -116,6 +116,8 @@ extern "C" __global__ void __launch_bounds__(512) tf_ink2_loop_ar(const ink2l::A
     ink2l::ar(a);
 }
 
+#include "loop_ar.cuh"
+
 namespace ink2l {
 
 // One block handles one token and role, sharing each bank's normalization across all 12 core queries.

@@ -23,6 +23,8 @@ pub const Widths = struct {
     experts: std.AutoHashMapUnmanaged(u32, [2][2]u32) = .empty,
     /// each routed layer's expert K2s present (bit k2 set), gate/up and down: x3gm runs one launch a width present
     gm: std.AutoHashMapUnmanaged(u32, [2]u32) = .empty,
+    /// a release checkpoint's dense projections by weight prefix: FP8 blocks or BF16 (release_dense.zig)
+    release: std.StringHashMapUnmanaged(@import("release_dense.zig").Form) = .empty,
 
     pub fn k2(w: *const Widths, name: []const u8) !u32 {
         return w.dense.get(name) orelse error.NoWidth;
@@ -76,6 +78,8 @@ pub const Options = struct {
     trace: bool = false,
     /// DSpark's taps: boundaries entering target layers write the streams' mean into "w.taps" bf16 [n, 3 x hidden]
     taps: bool = false,
+    /// disaggregated front stage (layers 0..31): finish CED decoder replay with postOnly into w.x0
+    front_stage: bool = false,
     /// rows a prefill segment holds at most (forward.pchunk): sizes the SWA staging ring (block_prefill.zig)
     prefill_rows: i64 = 2048,
     /// TF_DSV41_PF_4K: prefill segments up to 4,096 rows, router in 2,048-row launches; off: 2,048 (longer refused)
@@ -329,6 +333,10 @@ pub const Emitter = struct {
     }
 
     pub fn fusedNorm(e: *Emitter, tag: []const u8, ps: []const Proj, norm: ?Norm) !void {
+        if (e.o.format == .release_fp8) {
+            if (norm != null) return error.ReleaseRefusesR1; // RMS_FOLD is part of r1, which the release path refuses
+            return @import("release_dense.zig").fused(e, tag, ps);
+        }
         const m: usize = @intCast(e.n);
         const segs = try e.a.alloc(dense.Seg, ps.len);
         for (ps, segs, 0..) |p, *s, i| {
@@ -376,6 +384,7 @@ pub const Emitter = struct {
 
     /// Upstream's rot_in + linear: one projection, its trellis as strips unless one 128-column block.
     pub fn upstream(e: *Emitter, w: []const u8, x: Arg, k: i64, n: i64, y: Arg) !void {
+        if (e.o.format == .release_fp8) return @import("release_dense.zig").upstream(e, w, x, k, n, y);
         const k2: i64 = try e.w.k2(w);
         const xh = try e.buf("L.{s}.xh", .{w}, .f16, &.{ e.n, k });
         try e.ext("tensorfold_exl3_linear_v4.rot_in", &.{ x, try e.weight("{s}.suh", .{w}, .f16, &.{k}), xh });
@@ -495,9 +504,14 @@ pub const Emitter = struct {
 
     /// Every launch of a decode window of `n` rows from `start` over `layers` (ascending), and the head when `head`.
     pub fn window(e: *Emitter, layers: []const u32, head: bool) !void {
+        return e.windowWith(layers, head, true);
+    }
+
+    pub fn windowWith(e: *Emitter, layers: []const u32, head: bool, embedding: bool) !void {
         // the window's positions and streams (this rank's embedding rows, their all-sum: the first exchange)
         try e.glue("positions", &.{ try e.pos(), try e.buf("w.pos64", .{}, .i64, &.{e.n}), try e.buf("w.lo", .{}, .i32, &.{e.n}) });
-        try e.glue("embed", &.{ try e.streams(), try e.buf("w.recv.moe", .{}, .bf16, &.{ e.o.world, e.n, e.cfg.hidden }) });
+        if (embedding) try e.glue("embed", &.{ try e.streams(), try e.buf("w.recv.moe", .{}, .bf16, &.{ e.o.world, e.n, e.cfg.hidden }) });
+        const entry: moe.Mode = if (embedding) .site1 else .site2;
         for (layers, 0..) |L, i| {
             if (i > 0) e.begin = .layer;
             e.layer_ratio = e.cfg.compressRatio(L);
@@ -505,8 +519,8 @@ pub const Emitter = struct {
                 // an Engram block after the first: the last exchange's post alone, Engram, then a site2 collapse
                 if (i > 0) try moe.postOnly(e, null);
                 try moe.engram(e, L);
-                try moe.mhc(e, L, "hc_attn", if (i == 0) .site1 else .site2);
-            } else try moe.mhc(e, L, "hc_attn", if (i == 0) .site1 else .boundary);
+                try moe.mhc(e, L, "hc_attn", if (i == 0) entry else .site2);
+            } else try moe.mhc(e, L, "hc_attn", if (i == 0) entry else .boundary);
             try e.attention(L);
             try e.prefetchF(L);
             const D: i64 = e.cfg.hidden;
@@ -531,16 +545,20 @@ pub const Emitter = struct {
 
 /// The window's calls (arena-owned by `a`).
 pub fn emit(a: std.mem.Allocator, cfg: *const Config, w: *const Widths, o: Options, layers: []const u32, n: i64, start: i64, head: bool) ![]calls.Call {
+    var e = try initWindow(a, cfg, w, o, layers, n, start);
+    try e.windowWith(layers, head, true);
+    if (o.holdsDeferred(n)) calls.holdDeferred(e.out.items);
+    return e.out.items;
+}
+
+pub fn initWindow(a: std.mem.Allocator, cfg: *const Config, w: *const Widths, o: Options, layers: []const u32, n: i64, start: i64) !Emitter {
     try cfg.validate();
     if (o.world == 0 or o.world > 8 or (o.world != 3 and (cfg.heads % o.world != 0 or cfg.o_groups % o.world != 0)) or
         n < 1 or n > 64 or start < 0 or o.limit < n or start > o.limit - n or
         o.rope_rows < n or start > o.rope_rows - n) return error.InvalidBlock;
     _ = partition.outputGroups(cfg.o_groups, o.rank, o.world) catch return error.InvalidBlock;
     try @import("block_admission.zig").options(cfg, o, layers, n);
-    var e: Emitter = .{ .a = a, .cfg = cfg, .w = w, .o = o, .n = n, .start = start };
-    try e.window(layers, head);
-    if (o.holdsDeferred(n)) calls.holdDeferred(e.out.items);
-    return e.out.items;
+    return .{ .a = a, .cfg = cfg, .w = w, .o = o, .n = n, .start = start };
 }
 
 /// exl3 expert_loads.k2_range: the instance covering a layer's half-bit widths [lo, hi].

@@ -8,6 +8,7 @@
   "Local process (stdio)": "Локальный процесс (stdio)",
   "MCP endpoint URL": "URL конечной точки MCP",
   "Public endpoints require HTTPS. Enable private access for a local or LAN server.": "Для публичных конечных точек требуется HTTPS. Для локального сервера или сервера в LAN включите доступ к частной сети.",
+  "Re-enter the saved header value before renaming the header.": "Перед переименованием заголовка заново введите сохранённое значение заголовка.",
   "Request headers": "Заголовки запроса",
   "Saved header values stay masked. Re-enter them after changing the endpoint.": "Сохранённые значения заголовков остаются скрытыми. После изменения конечной точки введите их заново."
 }

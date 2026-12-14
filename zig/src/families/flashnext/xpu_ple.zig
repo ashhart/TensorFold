@@ -19,6 +19,21 @@ fn f32FromBf16(b: []const u8, i: usize) f32 {
     return @bitCast(@as(u32, std.mem.readInt(u16, b[2 * i ..][0..2], .little)) << 16);
 }
 
+const NibV = @Vector(8, f32);
+
+inline fn nibbleVec(word: u32) NibV {
+    return .{
+        @as(f32, @floatFromInt(word & 0xF)),
+        @as(f32, @floatFromInt((word >> 4) & 0xF)),
+        @as(f32, @floatFromInt((word >> 8) & 0xF)),
+        @as(f32, @floatFromInt((word >> 12) & 0xF)),
+        @as(f32, @floatFromInt((word >> 16) & 0xF)),
+        @as(f32, @floatFromInt((word >> 20) & 0xF)),
+        @as(f32, @floatFromInt((word >> 24) & 0xF)),
+        @as(f32, @floatFromInt((word >> 28) & 0xF)),
+    };
+}
+
 /// Dequantize one MLX affine 4-bit group-32 row (`token`) of width `dims` into `out` (bf16 bits), folding `w_scale`.
 pub fn dequantRow(weight: []const u8, scales: []const u8, biases: []const u8, dims: usize, token: usize, w_scale: f32, out: []u16) !void {
     if (dims == 0 or dims % 32 != 0 or out.len != dims) return error.UnexpectedTensor;
@@ -30,15 +45,32 @@ pub fn dequantRow(weight: []const u8, scales: []const u8, biases: []const u8, di
     for (0..groups) |g| {
         const scale = f32FromBf16(scales[soff..], g);
         const bias = f32FromBf16(biases[soff..], g);
+        const svec: NibV = @splat(scale);
+        const bvec: NibV = @splat(bias);
         for (0..4) |i| {
             const word = std.mem.readInt(u32, weight[woff + (g * 4 + i) * 4 ..][0..4], .little);
-            for (0..8) |j| {
-                const q: f32 = @floatFromInt((word >> @intCast(j * 4)) & 0xF);
-                const raw = toBf16(q * scale + bias);
-                out[g * 32 + i * 8 + j] = if (w_scale == 1.0) raw else toBf16(@as(f32, @bitCast(@as(u32, raw) << 16)) * w_scale);
+            const raw = nibbleVec(word) * svec + bvec;
+            const dst = g * 32 + i * 8;
+            if (w_scale == 1.0) {
+                const b8 = toBf16Vec8(raw);
+                inline for (0..8) |j| out[dst + j] = b8[j];
+            } else {
+                inline for (0..8) |j| {
+                    const rb = toBf16(raw[j]);
+                    out[dst + j] = toBf16(@as(f32, @bitCast(@as(u32, rb) << 16)) * w_scale);
+                }
             }
         }
     }
+}
+
+/// Round eight f32 lanes to BF16 bits identically to `core.bf16_round.bits`.
+pub fn toBf16Vec8(v: @Vector(8, f32)) [8]u16 {
+    const u: @Vector(8, u32) = @bitCast(v);
+    const rounded = (u +% @as(@Vector(8, u32), @splat(0x7FFF)) +% ((u >> @as(@Vector(8, u32), @splat(16))) & @as(@Vector(8, u32), @splat(1)))) >> @splat(16);
+    const nan_val = (u >> @as(@Vector(8, u32), @splat(16))) | @as(@Vector(8, u32), @splat(0x0040));
+    const nan_mask = (u & @as(@Vector(8, u32), @splat(0x7FFFFFFF))) > @as(@Vector(8, u32), @splat(0x7F800000));
+    return @bitCast(@as(@Vector(8, u16), @truncate(@select(u32, nan_mask, nan_val, rounded))));
 }
 
 pub const Hash = struct {
@@ -510,7 +542,12 @@ pub const Ngram = struct {
 
     pub fn fill(g: *const Ngram, ids: []const i64, out: []u16, lo: usize, hi: usize) !void {
         const dh = g.hash.dh;
+        const w_stride = if (g.format == .tfq) dh * 2 else if (g.format == .fp8) dh else (dh / 8) * 4;
         for (lo..hi) |i| {
+            if (i + 4 < hi) if (g.hash.locate(ids[i + 4])) |pf| {
+                const wo = pf.local * w_stride;
+                if (wo < g.w[pf.shard].len) @prefetch(g.w[pf.shard].ptr + wo, .{ .rw = .read, .locality = 0, .cache = .data });
+            } else |_| {};
             const loc = try g.hash.locate(ids[i]);
             const row = out[i * dh ..][0..dh];
             if (g.format == .tfq) {
@@ -536,13 +573,19 @@ pub const Ngram = struct {
         }
     };
 
+    /// Gather precomputed per-head n-gram row IDs into `out` using the host thread pool.
+    pub fn fillIds(g: *const Ngram, ids: []const i64, out: []u16) !void {
+        const n_threads = @min(host_pool.max_parts, ids.len / 4);
+        if (n_threads <= 1 or g.pool == null) return g.fill(ids, out, 0, ids.len);
+        const split: Split = .{ .g = g, .ids = ids, .out = out, .per = (ids.len + n_threads - 1) / n_threads };
+        try g.pool.?.run(n_threads, .{ .ctx = &split, .run = Split.part });
+    }
+
     /// Gather `[tokens.len, 2560]` bf16 PLE embeddings from host RAM/mmap and advance `history`.
     pub fn rows(g: *const Ngram, history: []i64, tokens: []const u32, out: []u16) !void {
         const heads = g.hash.heads;
-        const w = g.width();
-        if (history.len != g.hash.n - 1 or out.len != tokens.len * w) return error.UnexpectedTensor;
-        const items = tokens.len * heads;
-        const ids = try g.gpa.alloc(i64, items);
+        if (history.len != g.hash.n - 1 or out.len != tokens.len * g.width()) return error.UnexpectedTensor;
+        const ids = try g.gpa.alloc(i64, tokens.len * heads);
         defer g.gpa.free(ids);
         var hist: [max_n]i64 = undefined;
         @memcpy(hist[0..history.len], history);
@@ -551,13 +594,7 @@ pub const Ngram = struct {
             for (0..history.len - 1) |i| hist[i] = hist[i + 1];
             hist[history.len - 1] = token;
         }
-        const n_threads = @min(host_pool.max_parts, items / 4);
-        if (n_threads <= 1 or g.pool == null) {
-            try g.fill(ids, out, 0, items);
-        } else {
-            const split: Split = .{ .g = g, .ids = ids, .out = out, .per = (items + n_threads - 1) / n_threads };
-            try g.pool.?.run(n_threads, .{ .ctx = &split, .run = Split.part });
-        }
+        try g.fillIds(ids, out);
         @memcpy(history, hist[0..history.len]);
     }
 };

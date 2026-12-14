@@ -155,7 +155,7 @@ pub const Gather = struct {
         g.max_bytes = agreedCap(caps[0..group.world]); // one cap for fits on every rank
         const connected = blk: {
             g.connect(all) catch |e| {
-                std.log.warn("RoCE all-gather: {s} ({s}); NCCL carries every gather", .{ @errorName(e), std.mem.sliceTo(&g.err, 0) });
+                std.log.warn("RoCE all-gather: {s} ({s}); NCCL carries every gather. {s}", .{ @errorName(e), std.mem.sliceTo(&g.err, 0), roce_pairs.reach_rule });
                 break :blk false;
             };
             break :blk true;
@@ -184,7 +184,7 @@ pub const Gather = struct {
         };
         if (std.mem.indexOfScalar(u32, verdicts, 0)) |r| { // every rank or none, as for every other failure above
             g.deinit();
-            std.log.warn("RoCE all-gather: rank {d} has no RDMA path to every other rank (its log names the peer and the HCA); NCCL carries every gather. Every rank must reach every other: on a switch or a cable the same HCA index, on a switchless mesh the HCA on each peer's /24 (TF_ROCE_HCA naming one function a port); a ring of four has none. TF_ROCE=0 keeps this quiet", .{r});
+            std.log.warn("RoCE all-gather: rank {d} has no RDMA path to every other rank (its log names the peer and the HCA); NCCL carries every gather. {s}", .{ r, roce_pairs.reach_rule });
             return null;
         }
         g.startProxy() catch |e| {

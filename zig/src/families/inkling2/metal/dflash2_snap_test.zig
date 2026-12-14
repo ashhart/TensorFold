@@ -8,7 +8,7 @@ const snapshot = @import("snapshot.zig");
 const backend = @import("backend.zig");
 const w = @import("dflash2_weights.zig");
 const state = @import("dflash2_state.zig");
-const SyntheticEnv = @import("dflash2_snap_fixture.zig").SyntheticEnv;
+pub const SyntheticEnv = @import("dflash2_snap_fixture.zig").SyntheticEnv;
 
 const gpa = std.testing.allocator;
 
@@ -41,7 +41,7 @@ fn readRingActive(queue: mtl.Queue, device: mtl.Device, lane: *const state.Lane,
     return try gpa.dupe(u8, flat.slice(u8, total));
 }
 
-fn absorbSlice(dr: lanes.drafter.Drafter, s: *lanes.Stream, taps: mtl.Buffer, src_base: usize, start: u64, rows: usize, prompt_mode: bool) !void {
+pub fn absorbSlice(dr: lanes.drafter.Drafter, s: *lanes.Stream, taps: mtl.Buffer, src_base: usize, start: u64, rows: usize, prompt_mode: bool) !void {
     const follow = try gpa.alloc(u32, rows);
     defer gpa.free(follow);
     for (follow, 0..) |*f, i| f.* = @intCast((start + i + 1) % w.valid_vocab);

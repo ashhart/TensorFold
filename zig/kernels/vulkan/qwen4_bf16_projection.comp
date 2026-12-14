@@ -18,7 +18,9 @@ layout(push_constant, std430) uniform Params {
     uint output_offset;
 } p;
 
-shared float sums[128];
+// Eight slices share each barrier pass: one shared tree covers a batch,
+// so the workgroup pays 7 barriers per 512 inputs, not per 64.
+shared float sums[8][128];
 
 float widen(uint16_t value) {
     return uintBitsToFloat(uint(value) << 16u);
@@ -38,30 +40,37 @@ void main() {
     if (row >= p.rows || p.k == 0u) return;
     const bool valid_column = col < p.n;
     precise float total = 0.0;
-    for (uint start = 0u; start < p.k; start += 64u) {
-        precise float part = 0.0;
-        uint end = min(p.k, start + 64u);
-        if (valid_column) {
-            for (uint k = start + lane; k < end; k += 32u) {
+    for (uint start = 0u; start < p.k; start += 512u) {
+        const uint batch = min(8u, (p.k - start + 63u) / 64u);
+        for (uint t = 0u; t < batch; ++t) {
+            precise float part = 0.0;
+            const uint end = min(p.k, start + t * 64u + 64u);
+            if (valid_column) {
+                for (uint k = start + t * 64u + lane; k < end; k += 32u) {
 #ifdef QWEN4_CONTROL_SKIP_TAIL
-                if (k + 1u == p.k) continue;
+                    if (k + 1u == p.k) continue;
 #endif
-                float a = widen(input_data.values[p.input_offset + row * p.k + k]);
-                float w = widen(weight_data.values[p.weight_offset + col * p.k + k]);
-                part = fma(a, w, part);
+                    float a = widen(input_data.values[p.input_offset + row * p.k + k]);
+                    float w = widen(weight_data.values[p.weight_offset + col * p.k + k]);
+                    part = fma(a, w, part);
+                }
             }
+            sums[t][lid] = part;
         }
-        sums[lid] = part;
         barrier();
         for (uint stride = 16u; stride > 0u; stride >>= 1u) {
             if (lane < stride) {
-                precise float lower = sums[lid];
-                precise float upper = sums[lid + stride];
-                sums[lid] = lower + upper;
+                for (uint t = 0u; t < batch; ++t) {
+                    precise float lower = sums[t][lid];
+                    precise float upper = sums[t][lid + stride];
+                    sums[t][lid] = lower + upper;
+                }
             }
             barrier();
         }
-        if (lane == 0u) total += sums[lid];
+        if (lane == 0u) {
+            for (uint t = 0u; t < batch; ++t) total += sums[t][lid];
+        }
         barrier();
     }
     if (valid_column && lane == 0u) output_data.values[p.output_offset + row * p.n + col] = narrow(total);

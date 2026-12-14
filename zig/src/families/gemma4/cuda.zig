@@ -1,8 +1,8 @@
-//! Gemma 4 on CUDA (#1048 step 8); cuda_ config, widths, plan and layer_input copy their twins, image.zig is shared.
+//! Gemma 4 on CUDA (#1048 step 8); cuda_ widths/plan/layer_input copy their twins, config.zig and image.zig shared.
 
 const std = @import("std");
 
-pub const config = @import("cuda_config.zig");
+pub const config = @import("config_base.zig").WithWidths(@import("cuda_widths.zig"));
 pub const widths = @import("cuda_widths.zig");
 pub const plan = @import("cuda_plan.zig");
 pub const layer_input = @import("cuda_layer_input.zig");
@@ -25,7 +25,7 @@ pub const native31 = @import("cuda_native.zig").Family("gemma4");
 test "each cuda_ twin is its file but for its first lines (doc, imports)" {
     // the copies' width tests log the refusals they plant, as Metal's do: warnings, meant
     std.testing.log_level = .err;
-    const pairs = [_][2][]const u8{ .{ @embedFile("config.zig"), @embedFile("cuda_config.zig") }, .{ @embedFile("widths.zig"), @embedFile("cuda_widths.zig") }, .{ @embedFile("plan.zig"), @embedFile("cuda_plan.zig") }, .{ @embedFile("layer_input.zig"), @embedFile("cuda_layer_input.zig") } };
+    const pairs = [_][2][]const u8{ .{ @embedFile("widths.zig"), @embedFile("cuda_widths.zig") }, .{ @embedFile("plan.zig"), @embedFile("cuda_plan.zig") }, .{ @embedFile("layer_input.zig"), @embedFile("cuda_layer_input.zig") } };
     for (pairs) |p| {
         var a = std.mem.splitScalar(u8, p[0], '\n');
         var b = std.mem.splitScalar(u8, p[1], '\n');
@@ -39,7 +39,8 @@ test "each cuda_ twin is its file but for its first lines (doc, imports)" {
 }
 
 test {
-    _ = @import("cuda_config.zig");
+    _ = config;
+    _ = @import("config_test.zig").Tests(config);
     _ = @import("cuda_widths.zig");
     _ = @import("cuda_plan.zig");
     _ = @import("cuda_layer_input.zig");

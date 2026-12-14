@@ -62,6 +62,7 @@ const m = Backend.metal;
 const c = Backend.cuda;
 
 pub const entries = [_]Entry{
+    .{ .title = "Inkling 2 Mini", .format = "NVFP4", .repo = "Blackfrost-AI/Inkling-2-Mini-Derisked", .revision = "c352150aacc7d0ca4f6e4f4994cfe39b1077daa8", .download = 19_526_019_168 + 635_801_416, .metal = true, .recipe = "docs/recipes/inkling-2-mini-metal.md" },
     .{ .title = "Qwen3.5-2B", .format = "MLX 4-bit", .repo = "mlx-community/Qwen3.5-2B-MLX-4bit", .revision = "93760be4f1f69842a46bc13dbdc0f19e291392a3", .download = 1_722_271_785, .metal = true, .cuda = true, .quality = .{ .passed = 142, .items = 228, .receipt = "docs/receipts/quality-suite/mlx-community--Qwen3.5-2B-MLX-4bit.m5-ultra.json" }, .recipe = "docs/recipes/qwen3.5-2b-native.md" },
     .{ .title = "Qwen3.8-27B", .format = "MLX 4-bit + DFlash2", .repo = "TensorFold/Qwen3.8-27B-MLX-4bit", .drafter = "z-lab/Qwen3.8-27B-DFlash2", .download = 16_054_541_349 + 3_848_817_896, .metal = true, .cuda = true, .recipe = "docs/recipes/qwen3.8-27b.md", .speeds = &.{
         .{ .backend = m, .chip = "M5 Ultra", .tok_s = 126, .src = "CHANGELOG 1.1.0" },
@@ -128,7 +129,7 @@ pub const entries = [_]Entry{
         .{ .backend = m, .chip = "M5 Ultra", .tok_s = 44.0, .src = "docs/recipes/minimax-m3.1-flash.md" },
     } },
     .{ .title = "Recursive Flint 40B-A2.5B", .format = "MLX INT4", .repo = "RecursiveSI/flint-int4", .revision = "3b93f9053b530488405ae9fca51d4900d6ce21f0", .hf_dir = "flint-int4", .download = 22_568_912_600, .resident = tenthsGib(214), .metal = true, .m5 = .only, .recipe = "docs/recipes/flint.md" },
-    .{ .title = "Kolibri-1", .format = "block FP8", .repo = "Aleph-Alpha/Kolibri-1", .revision = "e52eb4627d11516b0c01de49210ab5a4e4061444", .download = 78_841_467_208, .cuda = true, .recipe = "docs/recipes/kolibri-1.md", .speeds = &.{
+    .{ .title = "Bienenelfe-1", .format = "block FP8", .repo = "Aleph-Alpha/Kolibri-1", .revision = "e52eb4627d11516b0c01de49210ab5a4e4061444", .download = 78_841_467_208, .cuda = true, .recipe = "docs/recipes/kolibri-1.md", .speeds = &.{
         .{ .backend = c, .chip = "GB10", .tok_s = 49.8, .src = "docs/recipes/kolibri-1.md" },
     }, .quality = .{ .passed = 199, .items = 228, .receipt = "docs/receipts/quality-suite/Aleph-Alpha--Kolibri-1.gb10.json" } },
 };

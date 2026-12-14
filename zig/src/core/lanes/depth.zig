@@ -1,6 +1,7 @@
 //! Draft depth by expected tokens a millisecond (Python family_depth.py DraftDepth and FamilyRounds._head_depth).
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Predictor = @import("adaptive_depth.zig").Predictor;
 const Table = @import("table.zig").Table;
 const alloc = @import("allocate.zig");
 const ctx = @import("ctx_bucket.zig");
@@ -25,11 +26,14 @@ pub const State = struct {
     copy_wait: ?u64 = null,
     copy_band: ?usize = null,
     copy_rounds: u64 = 0,
+    predictors: []Predictor = &.{},
     seen: []u64 = &.{},
     depth_rounds: u64 = 0,
+    reprobe: @import("shared_reprobe.zig").Track = .{},
 
     pub fn deinit(st: *State, gpa: Allocator) void {
         gpa.free(st.p);
+        gpa.free(st.predictors);
         if (st.seen.len > 0) gpa.free(st.seen);
         if (st.ms) |*t| t.deinit(gpa);
         st.ms_ctx.deinit(gpa);
@@ -120,8 +124,11 @@ pub const Rule = struct {
             const p = try r.gpa.dupe(f64, r.prior[0..n]);
             errdefer r.gpa.free(p);
             const seen = try r.gpa.alloc(u64, n);
+            errdefer r.gpa.free(seen);
             @memset(seen, 0);
-            who.state.* = .{ .p = p, .seen = seen };
+            const predictors: []Predictor = if (r.k.adaptive_depth) try r.gpa.alloc(Predictor, n) else &.{};
+            for (predictors, 0..) |*predictor, i| predictor.* = .init(p[i]);
+            who.state.* = .{ .p = p, .seen = seen, .predictors = predictors };
         }
         return who.state.*.?.p;
     }
@@ -132,12 +139,23 @@ pub const Rule = struct {
         const st = &who.state.*.?;
         st.depth_rounds += 1;
         const n = @min(@max(proposed, 0), @as(i64, @intCast(p.len)));
+        var expected: f64 = 0;
+        var chain: f64 = 1;
+        for (p[0..@intCast(n)]) |x| {
+            chain *= x;
+            expected += chain;
+        }
+        st.reprobe.observed(expected, accepted, @max(1, r.k.reprobe_after / 2));
         var j: i64 = 0;
         while (j < n) : (j += 1) {
             if (accepted < j) break;
             const hit: f64 = if (accepted > j) 1.0 else 0.0;
             const at: usize = @intCast(j);
-            p[at] += r.k.depth_rate * (hit - p[at]);
+            if (at < st.predictors.len) {
+                p[at] = st.predictors[at].observe(hit, r.k.depth_rate);
+            } else {
+                p[at] += r.k.depth_rate * (hit - p[at]);
+            }
             if (at < st.seen.len) st.seen[at] = st.depth_rounds;
         }
     }
@@ -311,7 +329,7 @@ pub const Rule = struct {
         // one token left: a verify of the pending row alone gives it
         const d: i64 = if (who.finished or who.draft_room <= 1) 0 else if (budget) |b| b else if (r.granted_depth)
             try r.grantDepth(who.*)
-        else if (r.node_probabilities and !((who.sampled or r.k.floor_rates) and r.confidence_floor != null))
+        else if (r.node_probabilities and !(r.k.floor_rates or (who.sampled and r.confidence_floor != null)))
             @min(@as(i64, r.most_drafts), @max(1, who.draft_room - 1))
         else
             try r.depth(who.*);
@@ -525,7 +543,17 @@ pub const Rule = struct {
         return r.headCost(depths, r.batched_heads and pricedBatched());
     }
 
+    /// The depths a round's head cost is read from: a timed fixed block's resolved holds, else the budgets as before.
+    pub fn heldDepths(r: *const Rule, asked: []const i64, held: []const i64) []const i64 {
+        return if (r.k.fixed_draft_block and r.k.hold_costs.len > 0) held else asked;
+    }
+
     fn headCost(r: *const Rule, depths: []const i64, batched: bool) f64 {
+        if (r.k.fixed_draft_block and r.k.hold_costs.len > 0) { // a whole block a holding stream, as timed
+            var holds: usize = 0;
+            for (depths) |d| holds += @intFromBool(d > 0);
+            return if (holds == 0) 0 else hold_price.holdMs(r.k.hold_costs, holds, r.most_drafts);
+        }
         var steps: i64 = 0;
         for (depths) |d| steps = if (batched) @max(steps, d) else steps + d;
         return r.sharedStepMs() * @as(f64, @floatFromInt(steps));
@@ -564,6 +592,7 @@ test {
     _ = @import("shared_price_8_test.zig");
     _ = @import("shared_price_modes_test.zig");
     _ = @import("shared_hold_pass_test.zig");
+    _ = @import("shared_reprobe.zig");
 }
 
 test {

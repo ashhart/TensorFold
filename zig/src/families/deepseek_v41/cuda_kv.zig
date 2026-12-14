@@ -203,6 +203,7 @@ pub const Kv = struct {
         k.slot = k.slots[0];
         k.dev = try kv.DevicePool.init(gpa, d, ctx, &k.pool, runner.stream, @intCast(k.slots.len), k.slot.max_pages, o.carve);
         errdefer k.dev.deinit();
+        k.dev.skip_clean_sync = try kv.device.skipCleanSyncOn();
         if (o.carve != null and !quiet) k.logCarved();
         k.ops = .{ .r = runner };
         if (k.layout.opts.split) {

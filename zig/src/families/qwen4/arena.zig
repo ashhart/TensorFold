@@ -4,13 +4,16 @@ const std = @import("std");
 pub const HeadRows = union(enum) {
     all,
     last,
+    none,
     window: Range,
     pub const Range = struct { start: usize, count: usize };
     pub fn range(selection: HeadRows, rows: usize) !Range {
         if (rows == 0) return error.Qwen4HeadRows;
+        if (selection == .none) return .{ .start = 0, .count = 0 };
         const r: Range = switch (selection) {
             .all => .{ .start = 0, .count = rows },
             .last => .{ .start = rows - 1, .count = 1 },
+            .none => unreachable,
             .window => |r| r,
         };
         if (r.count == 0 or r.start > rows or r.count > rows - r.start) return error.Qwen4HeadRows;
@@ -78,6 +81,7 @@ pub fn Arena(comptime B: type) type {
             a.* = undefined;
         }
         pub fn take(a: *Self, rows: usize, width: usize, kind: Kind) !Tensor {
+            if (@hasDecl(B, "checkHealthy")) try a.backend.checkHealthy();
             if (rows == 0 or width == 0) return error.Qwen4TensorShape;
             const n = try std.math.mul(usize, try std.math.mul(usize, rows, width), kind.bytes());
             const mask = a.alignment - 1;
@@ -89,6 +93,7 @@ pub fn Arena(comptime B: type) type {
         }
         /// All earlier users must already be encoded on this owner's queue before their ranges are reused.
         pub fn rewind(a: *Self, mark: usize) !void {
+            if (@hasDecl(B, "checkHealthy")) try a.backend.checkHealthy();
             if (mark > a.used) return error.Qwen4ScratchMark;
             a.used = mark;
         }

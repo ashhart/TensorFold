@@ -25,6 +25,7 @@ pub fn verifyShared(e: *Engine, parts: []const Part) !void {
         if (p.ids.len == 0 or p.ids.len > fw.window_rows or rows + p.ids.len > shared_rows) return error.WindowTooWide;
         for (parts[0..i]) |q| if (q.slot == p.slot) return error.SlotTwice;
         try e.bind(p.slot);
+        if (e.cur.st.pos == 0) @import("cuda_snapshots.zig").copyOut(e, p.slot, null);
         own[i] = .{ .st = &e.cur.st, .row0 = 0, .rows = p.ids.len };
         pages[i] = e.cur.st.pages;
         if (!e.structured) {
@@ -69,4 +70,5 @@ pub fn verifyShared(e: *Engine, parts: []const Part) !void {
             try e.draw(b.logits + g.row0 * e.share.vocab.len() * 2, g.rows, g.st.pos + 1, p.bits, p.out);
         }
     }
+    @import("cuda_prefill_trace.zig").poll(e.prefill_trace);
 }

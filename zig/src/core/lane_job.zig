@@ -38,6 +38,7 @@ pub const Job = struct {
     cache_promise: @import("prompt_cache_reserve.zig").Room = .{}, // net room for this pass, until kept or ended
     scoped: ?*@import("handover_stores.zig").Slot = null, // #2349: its handover scope's store, held while it runs
     handover_refused: bool = false, // #2349: its handed-over state failed to restore; nothing of a fresh prefill goes out
+    fork_mark: bool = false,
     marks: []const u32 = &.{}, // where the pass keeps states (gpa-owned)
     frame: u32 = 0, // exact family frame, before its compact cache-word hash
     key: []u32 = &.{}, // the request's cache key with its image frame in the first word (gpa-owned); empty: its own
@@ -62,6 +63,14 @@ pub const Job = struct {
     remote_looked: bool = false, // queued, it was weighed for a remote fill once
     exported: bool = false, // a handoff request's state went to the exporter (or its failure did)
     cut: [1]u32 = .{0}, // a handoff request's one chunk start: its prompt's last token
+
+    pub fn adaptiveStats(job: *const Job) ?api.Stats.Adaptive {
+        const cfg = job.host.core.cfg;
+        const edit_cache = if (job.promptStore()) |cache| cache.rules.edit_cache orelse cfg.edit_cache else false;
+        if (!cfg.edit_cache and !cfg.suffix_vote and !edit_cache) return null;
+        const votes = cfg.suffix_vote and job.started and job.custom == null;
+        return .{ .edit_cache = edit_cache, .suffix_vote = cfg.suffix_vote, .voted_tokens = if (votes) job.proposer.voted_tokens else 0, .voted_accepted = if (votes) job.proposer.voted_accepted else 0 };
+    }
 
     /// Record first admission once (a family planner's too, a yielding background pass's kept) and clear its wait.
     pub fn noteAdmission(job: *Job) void {
@@ -117,6 +126,9 @@ pub const Job = struct {
         const previous_remote = store.keep_remote;
         store.keep_remote = s.reuse.remote and !s.reuse_failed;
         defer store.keep_remote = previous_remote;
+        const previous_spliced = store.keep_spliced;
+        store.keep_spliced = s.reuse.spliced and !s.reuse_failed;
+        defer store.keep_spliced = previous_spliced;
         const cache = @import("lane_cache_queue.zig");
         if (cancelled) cache.interrupted(job.host, job, s, at) else cache.keep(job.host, job, s, at);
     }
@@ -127,6 +139,9 @@ pub const Job = struct {
         if (s.reuse.remote and !s.reuse_failed and !job.host.handoff.keep_remote) return; // TF_PREFILL_KEEP=0
         store.keep_remote = s.reuse.remote and !s.reuse_failed; // on another machine's prefix (a refused copy prefilled here)
         defer store.keep_remote = false;
+        const previous_spliced = store.keep_spliced;
+        store.keep_spliced = s.reuse.spliced and !s.reuse_failed;
+        defer store.keep_spliced = previous_spliced;
         _ = store.keepBornFrame(job.cacheKey(), job.request.bornLen(), at, s, job.request.chunks, job.host.spans(job.request), job.request.images, job.frame);
     }
 

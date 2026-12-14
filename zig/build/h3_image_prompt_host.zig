@@ -21,7 +21,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         .link_libc = true,
         .imports = &.{
             .{ .name = "core", .module = core },
-            .{ .name = "moss_noise", .module = noise(b, target, optimize) },
+            .{ .name = "moss_noise", .module = noise(b, target, optimize, core) },
         },
     }) }));
     const tests = b.step("test-h3-image-prompt-host", "The prompt stage's case writer: byte for byte the Metal tool's layout, and torch's CPU randn");
@@ -55,11 +55,11 @@ fn tool(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.O
             .{ .name = "h3_prompt", .module = host_prompt },
             .{ .name = "h3_checkpoint", .module = checkpoint },
             .{ .name = "tokenizer", .module = b.createModule(.{ .root_source_file = b.path("zig/src/core/tokenizer/tokenizer.zig"), .target = target, .optimize = optimize, .link_libc = true }) },
-            .{ .name = "moss_noise", .module = noise(b, target, optimize) },
+            .{ .name = "moss_noise", .module = noise(b, target, optimize, core) },
         },
     });
 }
 
-fn noise(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
-    return b.createModule(.{ .root_source_file = b.path("zig/src/families/moss_image/noise.zig"), .target = target, .optimize = optimize });
+fn noise(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, core: *std.Build.Module) *std.Build.Module {
+    return b.createModule(.{ .root_source_file = b.path("zig/src/families/moss_image/noise.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} });
 }

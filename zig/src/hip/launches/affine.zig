@@ -79,7 +79,7 @@ pub const lane_rows = 8; // kLaneRows
 pub const lane_group_max = 128;
 const fast_n = 256;
 pub const stream_cbs = [_]c_int{ 2, 4, 8 }; // columns a lane carries in the stream tile
-pub const stream_rows = [_]u8{ 1, 2, 4 }; // its row counts: columns * rows <= 16
+pub const stream_rows = [_]u8{ 1, 2, 4, 8 }; // its row counts: columns * rows <= 16
 pub const stream_waves = 4; // kStreamWaves
 pub const streams_wanted = 3000; // kStreamWavesWanted
 pub const stream_code_words = 32; // kStreamCodeWords
@@ -161,6 +161,7 @@ pub const Kernels = struct {
         k.stream_interleave = true;
         k.reg = Registry.init(tableFor(caps), &mlx_entries.all);
         k.reg.verify(k.env(), .mlx) catch return error.Invalid;
+        if (caps.generation == .cdna3) @import("../tuning/gfx942_coverage.zig").require(&k.reg) catch return error.Invalid;
         // the GEMM tile's rows of x a lane keeps (tiles/gemm.hpp GemmShape): 8 for BF16, 16 for FP16
         if (wmma) try k.resolve("7DotBF16", "Li8E", tiles_obj) else try k.resolve("6DotF16", "Li16E", tiles_obj);
         k.variants = .load(caps);
@@ -254,6 +255,7 @@ pub const Kernels = struct {
             .rdna3 => &tuning.gfx1100,
             .rdna3_5 => &tuning.gfx1151,
             .rdna4 => &tuning.gfx1201,
+            .cdna3 => &tuning.gfx942,
         };
     }
 

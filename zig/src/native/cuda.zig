@@ -13,6 +13,7 @@ const lfm2 = @import("lfm2.zig");
 const qwen35 = @import("qwen35");
 const Allocator = std.mem.Allocator;
 pub const budget = @import("cuda_memory.zig");
+pub const fit = @import("fit_cuda.zig");
 /// The #4816 non-loading plan and the process-owned ledger a switch and an idle park are gated by.
 const cuda_plan = @import("cuda_plan.zig");
 pub const plan = cuda_plan.plan;
@@ -63,6 +64,7 @@ pub const Host = struct { // One loaded model behind the lane host: everything t
     vtable: lanes.backend.Backend.VTable,
     cfg: lanes.Config,
     clock: lanes.backend.WallClock,
+    policy: ?*@import("cuda_policy_clock.zig").Policy = null,
     core: lanes.Engine,
     host: api.LaneHost,
     startup: []u8 = &.{},
@@ -251,7 +253,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     var stamps = if (o.remote_prefill.produce != null) try @import("core").checkpoint_identity.Bound.stamp(gpa, io, o.dir) else null;
     defer if (stamps) |*b| b.deinit(); // the hand-off's name binds this load
     // the weights and pool come from the same plan the switch preflight reads (cuda_plan.zig)
-    const weighed = (try cuda_plan.weigh(F, a, io, &g.ctx, o, problem)) orelse return null;
+    const weighed = (try cuda_plan.weigh(F, a, io, &g.ctx, o, true, problem)) orelse return null;
     const before = weighed.pool;
     const weights = weighed.weights;
     const held0 = weighed.held;
@@ -273,6 +275,11 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     };
     var probe: Probe = .{ .a = a, .io = io, .ctx = &g.ctx, .held = held0, .weights = weights, .problem = problem };
     var opts: F.Options = .{ .context = @intCast(window), .drafts = o.drafts, .segments = segments, .slide = o.slide };
+    if (comptime @hasField(F.Options, "stage")) opts.stage = @import("cuda_stage_ring.zig").ask(o);
+    if (@import("cuda_stage_ring.zig").other(F)) |why| { // TF_STAGE_RANK=0 on another family: not one engine silently
+        problem.* = why;
+        return null;
+    }
     if (!family_options.setBound(F, o, &opts, if (stamps) |*b| b else null, problem)) return null;
     if (@hasField(F.Options, "room")) opts.room = .{ .ctx = &probe, .read = Probe.read };
     if (admission.device_need > (admission.device.room() orelse 0)) {
@@ -374,7 +381,8 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     try kv_pages.report(a, layout, paged);
     var shown = try kv_pages.text(F, a, served.stream_bytes, layout, paged, kv_pages.enginePaged(loaded), kv_pages.allOnPages(loaded), @intCast(window), kept, o.kv8);
     if (counted.ledger) |lp| shown[0] = try @import("cuda_ledger.zig").text(a, lp, window);
-    const cache_text = try kv_pages.cacheText(a, kv_pages.ownCache(loaded) or share, counted.slots, paged, layout, counted.planned, shown[1]);
+    const store_limit = try @import("cuda_streams.zig").shareStore(F, share, cache, counted.slots, if (paged) |p| p.snaps else 0);
+    const cache_text = try kv_pages.cacheText(a, kv_pages.ownCache(loaded) or store_limit != null, counted.slots, paged, layout, counted.planned, shown[1]);
     h.startup = try std.fmt.allocPrint(gpa, @import("cuda_startup.zig").format, .{
         capability, device,                                                                                                       name,                                                           if (after.unified) ", memory shared with the host" else "", toGib(model), if (learn_bytes > 0) try std.fmt.allocPrint(a, " and {d:.2} GiB kept for --slide's trainer", .{toGib(learn_bytes)}) else "", streams, if (streams == 1) "" else "s", shown[0], toGib(room), toGib(after.reserve), @import("cuda_startup.zig").rows(F, loaded), if (segments > 1) try std.fmt.allocPrint(a, ", {d} staggered segments a call", .{segments}) else "",
         cache_text, if (kernels) |dir| try std.fmt.allocPrint(a, "glue kernels captured at {s}", .{dir}) else "own glue kernels", try @import("cuda_pool_after_warmup.zig").text(a, pool_sizing),
@@ -384,9 +392,8 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     errdefer if (h.store) |store| kv_pages.closeStore(gpa, store);
     if (!try @import("cuda_produce.zig").attach(h, F, gpa, loaded, o, a, if (stamps) |*b| b else null, problem)) return null;
     errdefer if (h.produce) |x| x.stop();
-    const share_limit = if (!share) 0 else if (counted.slots != null) paged.?.snaps else try @import("core").kv_prompts.sharing(); // what its slots hold
-    if (comptime @hasDecl(F, "share_attach")) if (@import("cuda_streams.zig").opensStore(F, share, cache, share_limit)) {
-        h.prompts = try prompt_pages.Adapter.open(F, gpa, loaded.target, @intCast(layout.?.page_tokens), share_limit);
+    if (comptime @hasDecl(F, "share_attach")) if (store_limit) |limit| {
+        h.prompts = try prompt_pages.Adapter.open(F, gpa, loaded.target, @intCast(layout.?.page_tokens), limit);
     };
     errdefer if (h.prompts) |x| x.close();
     if (comptime @import("cuda_glm_disk.zig").serves(F)) if (@import("cuda_glm_page_disk.zig").wanted(F, share, o))
@@ -436,6 +443,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         .context_window = @intCast(window),
         .prefill_step = snaps.requestStep(F),
         .prefill_min_chunk = snaps.requestMinimum(F),
+        .prefill_anchor = o.vision == null and !o.remote_prefill.on() and o.remote_prefill.produce == null and snaps.suffixAnchor(F, h.store),
         .startup = h.startup,
         .cuda_pool_after_warmup = pool_sizing,
         .policy = if (@hasField(@TypeOf(loaded), "policy")) loaded.policy else "",
@@ -557,7 +565,9 @@ test "qwen3 on CUDA refuses the flags it does not serve by name, before any chec
 }
 test {
     _ = @import("copy_drafts_cuda_test.zig");
+    _ = @import("glm_mtp_depth_cuda_test.zig");
     _ = cuda_families;
+    _ = lfm2;
     _ = @import("cuda_slide_audit_test.zig"); // every model type learns or refuses --slide by name
     _ = @import("cuda_lifecycle_test.zig");
 }

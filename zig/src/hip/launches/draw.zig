@@ -1,5 +1,6 @@
 //! Argmax and top-k of logits rows: one 1024-thread block a row.
 
+const std = @import("std");
 const Launcher = @import("../launches.zig").Launcher;
 const util = @import("util.zig");
 const S = util.S;
@@ -66,4 +67,34 @@ pub fn tf_topk_rows(l: *const Launcher, logits: C, rows: c_int, n: c_int, ks: CI
     try a.add(ad(ids));
     try a.add(ad(values));
     try l.go(l.op.topk, dim(rows, 1, 1), dim(1024, 1, 1), 0, s, &a);
+}
+
+/// Maximum per-row k supported by tf_topk_merge_tail.
+pub const max_merge_k = 64;
+
+/// Merges `tail_n` tail logits (global ids starting at `tail_offset`) into each row's ks[r] top-k winners in place.
+pub fn tf_topk_merge_tail(
+    l: *const Launcher,
+    tail_logits: C,
+    rows: c_int,
+    tail_n: c_int,
+    tail_offset: c_int,
+    ks: CI,
+    stride: c_int,
+    ids: I,
+    values: P,
+    s: S,
+) Error!void {
+    if (rows < 0 or tail_n < 0 or tail_offset < 0 or stride <= 0 or stride > max_merge_k) return util.invalid("topk merge tail");
+    if (@as(i64, tail_offset) + tail_n > std.math.maxInt(c_int)) return util.invalid("topk merge tail");
+    if (rows == 0 or tail_n == 0) return;
+    var a: Args = .{};
+    try a.add(ad(tail_logits));
+    try a.add(tail_n);
+    try a.add(tail_offset);
+    try a.add(ad(ks));
+    try a.add(stride);
+    try a.add(ad(ids));
+    try a.add(ad(values));
+    try l.go(l.op.topk_merge_tail, dim(rows, 1, 1), dim(32, 1, 1), 0, s, &a);
 }

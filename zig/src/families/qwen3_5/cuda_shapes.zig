@@ -167,6 +167,11 @@ test "every captured verify shape keys its own graph: a shape after another neve
 
 /// One shape's launches (the engine's `launchShape`): uncaptured for a prompt chunk or the exact path, else replayed.
 pub fn launch(e: anytype, shape: Shape) !void {
+    if (comptime @import("profile").round_attribution.enabled) @import("lanes").policy_clock.frame(shape.key());
+    if (comptime @import("profile").round_attribution.enabled) if (cuda.round_attribution.owner) |t| if (t.active) {
+        t.frames.append(t.a, .{ .correlation = t.scope_id, .live_rows = 0, .windows = 0, .shape_bucket = shape.total, .shape_key = shape.key(), .mt2 = shape.mt2 }) catch t.fail("frame metadata allocation");
+        if (e.learning != null or e.pockets.any()) t.fail("learning or pockets unsupported by attribution");
+    };
     const flags = @as(u32, @intFromBool(shape.record)) | (@as(u32, @intFromBool(shape.prompt)) << 1) |
         (@as(u32, @intFromBool(shape.paged)) << 2) | (@as(u32, @intFromBool(shape.mt2)) << 3) | (@as(u32, @intFromBool(shape.join)) << 4);
     // a prompt chunk's GEMMs (a window's rows keep one-row steps' bits) dwarf its launches: never captured
@@ -176,6 +181,10 @@ pub fn launch(e: anytype, shape: Shape) !void {
     }
     if (e.pockets.any()) {
         explain.reportLaunch(.direct_pockets, shape.total, shape.nseg, shape.slots, flags);
+        return e.body(shape);
+    }
+    if (e.lp != null and e.lp.?.serial != null) {
+        explain.reportLaunch(.direct_serial, shape.total, shape.nseg, shape.slots, flags);
         return e.body(shape);
     }
     if (shape.prompt) {

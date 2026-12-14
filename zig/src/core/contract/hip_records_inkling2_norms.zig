@@ -8,7 +8,7 @@ fn launch(comptime symbol: []const u8, threads: u32) limits.HipLaunch {
     return .{ .name = "inkling2_norms " ++ symbol, .symbol = symbol, .image = "inkling2_norms", .threads = threads };
 }
 
-pub const records = [22]Record{
+pub const records = [_]Record{
     .{ .launch = launch("tf_ink2_embed", 256), .usage = .{ .{ .vgprs = 21, .sgprs = 22, .lds = 4, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 21, .sgprs = 20, .lds = 4, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 21, .sgprs = 20, .lds = 4, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 21, .sgprs = 22, .lds = 4, .private = 0, .bound = 256, .wave = 32 } } },
     .{ .launch = launch("tf_ink2_embed_ctl_serial_rho", 256), .usage = .{ .{ .vgprs = 21, .sgprs = 26, .lds = 4, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 21, .sgprs = 26, .lds = 4, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 21, .sgprs = 26, .lds = 4, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 21, .sgprs = 27, .lds = 4, .private = 0, .bound = 256, .wave = 32 } } },
     .{ .launch = launch("tf_ink2_embed_ctl_norm_bf16", 256), .usage = .{ .{ .vgprs = 29, .sgprs = 22, .lds = 4, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 29, .sgprs = 20, .lds = 4, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 29, .sgprs = 20, .lds = 4, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 29, .sgprs = 22, .lds = 4, .private = 0, .bound = 256, .wave = 32 } } },
@@ -34,6 +34,5 @@ pub const records = [22]Record{
 };
 
 test "Inkling 2 HIP norm launch records cover the embedding, the residuals, the mixes and their controls on all served chips" {
-    try std.testing.expectEqual(@as(usize, 22), records.len);
     try std.testing.expectEqual(@as(usize, 0), try hip_records.check(std.testing.allocator, &records, false));
 }
