@@ -424,3 +424,7 @@ test "lfm3 refusal: a prompt needs room for a reply and other engines keep their
     try checkLength(nem, 14, 1, 16);
     try t.expectError(error.PromptTooLong, checkLength(nem, 15, 1, 16));
 }
+
+test "gb10 strict startup: the XPU open refuses TF_GB10_STRICT_MEM_ADMIT before checkpoint or device work" {
+    try @import("gb10_admit_open_test.zig").check(@import("xpu.zig").open, .{ .dir = "missing-gb10-admit", .model_type = "nemotron_h", .slide = true }, "--slide: nemotron_h");
+}

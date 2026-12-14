@@ -186,6 +186,7 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | inkling2 | `TENSORFOLD_CUDA_KERNELS` | Global CUDA kernel-source override rejected by the Inkling native engine, not an Inkling family path selector |
 | inkling2 | `TF_EXL3_DISP` | Logs EXL3 dispatch and barrier totals; execution path unchanged. |
 | inkling2 | `TF_EXPLAIN` | Logs the chosen kernel or path and why; selection, arithmetic and tokens are unchanged. |
+| inkling2 | `TF_GB10_STRICT_MEM_ADMIT` | Unified-memory startup admission; 1 refuses startup by name and never selects a kernel or path. |
 | inkling2 | `TF_INK2_PROF` | Decode stage timings and host counts; profiling splits command buffers at stage boundaries but selects no kernel or path. |
 | inkling2 | `TF_INKLING2_CKPT` | Real checkpoint manifest fixture path used to exercise single-directory and split Small layouts, not kernel dispatch |
 | inkling2 | `TF_INKLING2_DIR` | Real Small reference model directory used by model and forward tests, not a production arithmetic selector |
@@ -227,6 +228,7 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | qwen35 | `TF_FLASHNEXT_PROMPT_BF16` | Flash Next family setting, not a Qwen path. |
 | qwen35 | `TF_FLASHNEXT_READOUT_FUSED` | Flash Next family setting, not a Qwen path. |
 | qwen35 | `TF_FLASHNEXT_READOUT_ROWS` | Flash Next family setting, not a Qwen path. |
+| qwen35 | `TF_GB10_STRICT_MEM_ADMIT` | Unified-memory startup admission; 1 refuses startup by name and never selects a kernel or path. |
 | qwen35 | `TF_GLM_CONTEXT_CEILING` | GLM family context bound, not a Qwen path. |
 | qwen35 | `TF_GLM_RANK` | GLM distributed-rank configuration, not a Qwen path. |
 | qwen35 | `TF_GLM_WORLD` | GLM distributed-world configuration, not a Qwen path. |
