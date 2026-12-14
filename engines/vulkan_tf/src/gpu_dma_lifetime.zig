@@ -2,17 +2,33 @@
 const std = @import("std");
 const gpu = @import("gpu.zig");
 pub const Retained = struct { buffer: gpu.Buffer, until: u64, release: bool = false };
+const Keep = fn (gpu.Buffer) bool;
 
 pub fn reserve(ctx: *gpu.Context, buffers: []const gpu.Buffer) gpu.Error!void {
-    for (buffers) |b| for (ctx.dma_buffers.items) |held| {
-        if (held.buffer.handle == b.handle and held.release) return error.SubmitFailed;
-    };
-    ctx.dma_buffers.ensureUnusedCapacity(ctx.a, buffers.len) catch return error.AllocFailed;
+    return reserveWhere(ctx, buffers, every);
+}
+
+/// Before any queue work: refuse an operand whose release is pending, and reserve its record without allocating later.
+pub fn reserveWhere(ctx: *gpu.Context, buffers: []const gpu.Buffer, comptime keep: Keep) gpu.Error!void {
+    var n: usize = 0;
+    for (buffers) |b| {
+        if (!keep(b)) continue;
+        n += 1;
+        for (ctx.dma_buffers.items) |held| {
+            if (held.buffer.handle == b.handle and held.release) return error.SubmitFailed;
+        }
+    }
+    ctx.dma_buffers.ensureUnusedCapacity(ctx.a, n) catch return error.AllocFailed;
 }
 
 /// Record successful or uncertain submissions using capacity reserved before the queue call.
 pub fn submitted(ctx: *gpu.Context, buffers: []const gpu.Buffer) void {
+    submittedWhere(ctx, buffers, every);
+}
+
+pub fn submittedWhere(ctx: *gpu.Context, buffers: []const gpu.Buffer, comptime keep: Keep) void {
     for (buffers) |b| {
+        if (!keep(b)) continue;
         var found = false;
         for (ctx.dma_buffers.items) |*held| if (held.buffer.handle == b.handle) {
             held.until = @max(held.until, ctx.tick);
@@ -21,6 +37,10 @@ pub fn submitted(ctx: *gpu.Context, buffers: []const gpu.Buffer) void {
         };
         if (!found) ctx.dma_buffers.appendAssumeCapacity(.{ .buffer = b, .until = ctx.tick });
     }
+}
+
+fn every(_: gpu.Buffer) bool {
+    return true;
 }
 
 /// A free during an outstanding transfer marks existing ownership; this error path never allocates.
