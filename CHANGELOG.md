@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+cache: enforce media-content-keyed audio prefix boundaries and literal placeholder shielding
+
 - inkling2 cuda: DFlash2 prices lone depths from a timed one-slot verify; shared rounds charge a fixed block's real hold (#7866). Thanks to @jschmied.
 
 - drama3: share forward schedule across CUDA and Metal bindings (#4860 D1) (#5941). Thanks to @lxman.
