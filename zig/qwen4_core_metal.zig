@@ -28,3 +28,5 @@ pub const tfq6_moe_layout = owner.tfq6_moe_layout;
 
 pub const exlr8 = owner.exlr8;
 pub const bf16_topk = owner.bf16_topk;
+pub const drafter_vocab_slice = owner.drafter_vocab_slice;
+pub const drafter_vocab_plan = owner.drafter_vocab_plan;

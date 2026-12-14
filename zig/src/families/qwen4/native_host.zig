@@ -72,6 +72,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
         mtp: ?*Mtp = null,
         io: std.Io = undefined,
         bound: ?@import("dflash2.zig").Bound = null,
+        vocab_slice: ?@import("core").drafter_vocab_slice.Slice = null,
         dflash: if (has_draft) ?*Dflash else void = if (has_draft) null else {},
         vis: if (has_vision) ?*Vis else void = if (has_vision) null else {},
         wrap: L.drafted.Drafted = undefined,
@@ -247,6 +248,13 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 facts = h.wrap.facts(facts);
                 backend = h.wrap.backend();
             }
+            if (o.drafts and ((has_draft and h.dflash != null) or h.mtp != null)) {
+                if (try @import("core").drafter_vocab_slice.openConfigured(a, io, @intCast(e.c.vocab))) |slice| {
+                    h.vocab_slice = slice;
+                    if (has_draft) if (h.dflash) |df| try df.o.attachVocabSlice(&h.vocab_slice.?);
+                    if (h.mtp) |m| try m.attachVocabSlice(&h.vocab_slice.?);
+                }
+            }
             h.config = try L.Config.init(a, facts, @intCast(e.o.window), @intCast(e.o.window - 1));
             h.config_ready = true;
             h.clock = .{ .io = io };
@@ -342,6 +350,10 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 d.deinit();
                 h.dflash = null;
             };
+            if (h.vocab_slice) |*vs| {
+                vs.deinit();
+                h.vocab_slice = null;
+            }
             if (h.bound) |*b| {
                 b.deinit(h.io);
                 h.bound = null;

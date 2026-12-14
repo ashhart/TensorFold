@@ -334,6 +334,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DFLASH_GRAPH` | release, tool, test | other |
 | `TF_DFLASH_QL_SPAN` | release, tool, test | other |
 | `TF_DORY_COPIES` | release, tool, test | other |
+| `TF_DRAFTER_VOCAB_SLICE` | release, tool, test | loads |
 | `TF_DRAFT_DEBUG` | release, tool, test | logs-content |
 | `TF_DRAFT_F32ACC` | release, tool, test | other |
 | `TF_DRAFT_NODES` | release, tool, test | other |
