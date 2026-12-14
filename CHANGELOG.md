@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda tfq6: the batched A8 MoE kernels quantize X once a projection and read the next block's words ahead (#7965). Thanks to @Bizuayeu.
+
 - Add Flash Next CUDA TP=4 world, collective, and per-rank follower MTP memory accounting support (TP=1/TP=2 defaults unchanged).
 
 - Cap Qwen4 Metal upload stages with a combined 64-stage free+waiting limit and pass init-cached node budgets into CUDA DFlash/DSpine staging.
