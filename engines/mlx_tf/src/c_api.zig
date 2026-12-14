@@ -1,6 +1,3 @@
-//! TensorFold `mlx_tf` C ABI exported by `libmlxtf.dylib`.
-//! Allows Python, Swift, Rust, and C applications to drive bare-Metal LLM inference directly
-//! with zero IPC and zero Apple MLX dependency.
 const std = @import("std");
 const mtl = @import("metal4.zig");
 const model_mod = @import("model.zig");
@@ -143,7 +140,7 @@ pub export fn mlxtf_load_ex(
         .tok = undefined,
         .model = undefined,
         .copy_dec = undefined,
-        .max_streams = @max(1, @min(@as(usize, if (max_streams == 0) 16 else max_streams), batch_mod.max_streams)),
+        .max_streams = max_streams,
     };
     errdefer eng.ctx.deinit();
 
@@ -281,17 +278,22 @@ pub export fn mlxtf_stream_parallel(
     out_stats: ?*MlxTfStats,
 ) callconv(.c) i32 {
     const e = eng orelse return -1;
-    if (n_streams == 0 or n_streams > e.max_streams) return -2;
+    batch_mod.host.admit(e.max_streams, n_streams) catch return -2;
     const t_all0 = nowMs();
 
-    if (e.fork_engine == null) {
-        e.fork_engine = batch_mod.ForkBatchEngine.init(e.a, &e.model, e.max_streams, 2048) catch return -3;
-    }
-
+    const n: usize = n_streams;
     const shared_ids = e.tok.encode(e.a, shared_ptr[0..shared_len]) catch return -4;
     defer e.a.free(shared_ids);
+    if (out_stats != null) {
+        batch_mod.host.checkCStatsBudget(shared_ids.len, n, max_tokens_arr[0..n]) catch return -7;
+    }
 
-    const n: usize = n_streams;
+    if (e.fork_engine == null) {
+        e.fork_engine = batch_mod.ForkBatchEngine.init(e.a, &e.model, n_streams, 2048) catch return -3;
+    }
+
+    e.fork_engine.?.ensureCapacity(n_streams) catch return -3;
+
     const specs = e.a.alloc(batch_mod.StreamSpec, n) catch return -5;
     defer e.a.free(specs);
     const delta_bufs = e.a.alloc([]u32, n) catch return -5;
@@ -326,16 +328,18 @@ pub export fn mlxtf_stream_parallel(
     var wb = WaveBridge{ .tok = &e.tok, .cb = cb, .ud = user_data };
     const zig_cb: ?batch_mod.StreamTokenCallback = if (cb != null) WaveBridge.onTok else null;
 
-    const ws = e.fork_engine.?.runWave(shared_ids, specs, null, e.a, zig_cb, &wb) catch return -6;
+    var ws = e.fork_engine.?.runWave(shared_ids, specs, null, e.a, zig_cb, &wb) catch return -6;
+    defer ws.deinit(e.a);
 
     if (out_stats) |os| {
+        const counts = batch_mod.host.checkedCStatsCounts(ws) catch return -7;
         os.* = .{
-            .prompt_tokens = @intCast(ws.prefix_tokens),
-            .completion_tokens = @intCast(ws.total_generated),
-            .rounds = @intCast(ws.decode_steps),
+            .prompt_tokens = counts.prompt_tokens,
+            .completion_tokens = counts.completion_tokens,
+            .rounds = counts.rounds,
             .drafts_accepted = 0,
             .drafts_proposed = 0,
-            .cached_tokens = @intCast(ws.cached_tokens),
+            .cached_tokens = counts.cached_tokens,
             .decode_ms = ws.decode_ms,
             .total_ms = nowMs() - t_all0,
             .tok_per_sec = ws.decodeTokPerSec(),

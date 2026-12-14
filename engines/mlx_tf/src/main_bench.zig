@@ -113,7 +113,7 @@ pub fn cmdWaveBench(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const 
             gen_tokens = try std.fmt.parseInt(usize, rest[i], 10);
         }
     }
-    n_streams = @max(1, @min(n_streams, batch_mod.max_streams));
+    try batch_mod.host.admit(0, n_streams);
 
     const t0 = nowMs();
     var tok = try Tokenizer.load(a, model_dir);
@@ -157,13 +157,18 @@ pub fn cmdWaveBench(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const 
     const shared_ids = try tok.encode(a, shared_context);
     defer a.free(shared_ids);
 
-    var delta_ids: [batch_mod.max_streams][]u32 = undefined;
-    var specs: [batch_mod.max_streams]batch_mod.StreamSpec = undefined;
+    const delta_ids = try a.alloc([]u32, n_streams);
+    @memset(delta_ids, &.{});
+    defer {
+        for (delta_ids) |d| a.free(d);
+        a.free(delta_ids);
+    }
+    const specs = try a.alloc(batch_mod.StreamSpec, n_streams);
+    defer a.free(specs);
     for (0..n_streams) |s| {
         delta_ids[s] = try tok.encode(a, questions[s % questions.len]);
         specs[s] = .{ .delta_tokens = delta_ids[s], .max_tokens = gen_tokens, .sampling = .{} };
     }
-    defer for (0..n_streams) |s| a.free(delta_ids[s]);
 
     // 1. Standalone parity reference for stream 0 (using qk_16 so reduction order matches batched decode)
     const full0 = try a.alloc(u32, shared_ids.len + delta_ids[0].len);
@@ -206,13 +211,16 @@ pub fn cmdWaveBench(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const 
     const solo_ms = nowMs() - t_solo0;
     const solo_tps = @as(f64, @floatFromInt(solo_cnt)) / (solo_ms / 1e3);
 
-    // 2. Run zero-copy prefix-forked lockstep wave!
-    // Keep qk_16 for lm_head during parity check when delta prefill has 1-row lm_head
     Model.use_qmv_1 = false;
-    var wave_outs: [batch_mod.max_streams]std.ArrayList(u32) = @splat(.empty);
-    defer for (0..n_streams) |s| wave_outs[s].deinit(a);
+    const wave_outs = try a.alloc(std.ArrayList(u32), n_streams);
+    @memset(wave_outs, .empty);
+    defer {
+        for (wave_outs) |*o| o.deinit(a);
+        a.free(wave_outs);
+    }
 
-    const ws = try fe.runWave(shared_ids, specs[0..n_streams], wave_outs[0..n_streams], a, null, null);
+    var ws = try fe.runWave(shared_ids, specs[0..n_streams], wave_outs[0..n_streams], a, null, null);
+    defer ws.deinit(a);
     Model.use_qmv_1 = prev_qmv;
 
     var match_cnt: usize = 0;
@@ -422,8 +430,6 @@ pub fn cmdRoofline(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u
     const peak_bw_gbs = total_copy_gb / (best_copy_ms / 1e3);
     const mean_bw_gbs = total_copy_gb / (mean_copy_ms / 1e3);
 
-    // 2. Exact per-token memory traffic (4-bit packed matmul weights + GDN recurrent state R+W)
-    // Note: embed lookup reads only 1 row (~1 KB), so active traffic = (total_bytes - embed_bytes) + 2 * gdn_state_bytes.
     const embed_bytes: usize = m.c.vocab_size * (m.c.hidden_size / 2 + (m.c.hidden_size / 64) * 4);
     const active_weight_bytes: usize = if (m.w.total_bytes > embed_bytes) m.w.total_bytes - embed_bytes else m.w.total_bytes;
     const gdn_rw_bytes: usize = if (m.c.numLinearLayers() > 0) 2 * m.gdn_state_buf.len else 0;

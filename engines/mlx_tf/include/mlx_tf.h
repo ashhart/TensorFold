@@ -1,4 +1,4 @@
-/* TensorFold mlx_tf — Bare-Metal Apple Silicon LLM Inference C ABI (Zero Apple MLX) */
+// TensorFold mlx_tf inference C ABI.
 #ifndef TENSORFOLD_MLX_TF_H
 #define TENSORFOLD_MLX_TF_H
 
@@ -58,6 +58,7 @@ typedef uint8_t (*MlxTfWaveTokenCb)(
 
 const char *mlxtf_version(void);
 
+// max_streams=0 admits each requested wave against available device memory.
 MlxTfEngine *mlxtf_load(
     const char *model_dir,
     const char *dflash_dir,
@@ -125,6 +126,7 @@ int32_t mlxtf_generate_with_images(
     MlxTfStats *out_stats
 );
 
+// Returns -7 (WaveStatsOverflow) before model mutation if out_stats is requested and u32 aggregates would overflow.
 int32_t mlxtf_stream_parallel(
     MlxTfEngine *eng,
     const char *shared_ptr,
@@ -162,4 +164,4 @@ int32_t mlxtf_convert_tfq3(
 }
 #endif
 
-#endif /* TENSORFOLD_MLX_TF_H */
+#endif
