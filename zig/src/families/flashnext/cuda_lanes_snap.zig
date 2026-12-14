@@ -121,6 +121,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
                 /// The kept state the stream's reuse names, restored when it fits: the prompt pass starts there.
                 pub fn resumeKept(self: *Cuda, s: *lanes.Stream, l: anytype, len: usize, shared: *const @import("cuda_lanes_share.zig").NS(S).Begun) !void {
+                    if (s.prompt_logprobs != null) return; // prompt_logprobs needs every row from 0
                     // TF_KV_SHARE: the store's state, not reuse's
                     if (self.kv.share) return share.resumeAt(self, s, l, shared);
                     const saved = s.reuse.saved orelse return;
