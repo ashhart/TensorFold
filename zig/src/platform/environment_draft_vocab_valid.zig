@@ -11,6 +11,8 @@ fn Cases(comptime Case: type) type {
             .{ .name = "TF_DFLASH2_PRUNED_VOCAB", .raw = "98304", .n = 98304 },
             .{ .name = "TF_DFLASH2_PRUNED_VOCAB", .raw = "131072", .n = 131072 },
             .{ .name = "TF_DFLASH2_PRUNED_VOCAB", .raw = "4294967295", .n = 4294967295 },
+            .{ .name = "TF_DRAFTER_VOCAB_SLICE", .raw = "slices/top32k.tfdvsl", .n = 0 },
+            .{ .name = "TF_DRAFTER_VOCAB_SLICE", .raw = "/var/cache/drafter/vocab slice.bin", .n = 0 },
         };
     };
 }

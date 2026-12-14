@@ -74,9 +74,13 @@ pub fn lattices(
     const T = Self.T;
     const K = @TypeOf(o.k.*);
     const fused = (comptime has_quant) and h.logits.handle == fused_head_handle;
-    if (fused or h.token_ids != null or block < 2 or out.len == 0 or out.len > o.batch_caches.len) {
+    if (fused or block < 2 or out.len == 0 or out.len > o.batch_caches.len) {
         return error.DraftOperatorShape;
     }
+    if (o.vocab_slice) |vs| {
+        const tid = h.token_ids orelse return error.DraftOperatorShape;
+        if (tid.handle != Self.sliced_ids_handle or tid.width != vs.len()) return error.DraftOperatorShape;
+    } else if (h.token_ids != null) return error.DraftOperatorShape;
     const logits = try o.get(h.logits);
     const hidden = try o.get(projected);
     const total_rows = out.len * block;
@@ -112,6 +116,9 @@ pub fn lattices(
     } else {
         for (0..out.len) |idx| try o.k.topk(sub_logits[idx], c.topk, ids_slices[idx], vals_slices[idx]);
     }
+    if (o.vocab_slice) |vs| {
+        for (out) |*slot| try @import("core").drafter_vocab_plan.remapIdsInPlace(vs, slot.candidates);
+    }
     const raw = try o.a.alloc(u16, depth * c.rank);
     defer o.a.free(raw);
     for (out, 0..) |*slot, idx| {
@@ -126,4 +133,29 @@ pub fn lattices(
         }) |bytes| hash.update(bytes);
         o.digest = hash.final();
     }
+}
+
+pub fn attachVocabSlice(o: anytype, slice: *const @import("core").drafter_vocab_slice.Slice) !void {
+    const plan_mod = @import("core").drafter_vocab_plan;
+    const wo = @import("core").weight_only;
+    if (slice.full_vocab != o.c.vocab) return error.VocabSizeMismatch;
+    if (slice.len() < o.c.topk) return error.EmptyVocabSlice;
+    const src = o.e.model.head;
+    if (src.params.format != .bf16 or src.params.n != @as(c_int, @intCast(o.c.vocab)) or src.params.k != @as(c_int, @intCast(o.c.hidden))) {
+        return error.UnsupportedSlicedHeadFormat;
+    }
+    const full_len = try std.math.mul(usize, o.c.vocab, o.c.hidden);
+    const full_bf16 = try o.a.alloc(u16, full_len);
+    defer o.a.free(full_bf16);
+    try o.e.backend.read(src.weight, 0, std.mem.sliceAsBytes(full_bf16));
+    const slice_rows: u32 = slice.len();
+    const sliced_bf16 = try o.a.alloc(u16, try std.math.mul(usize, slice_rows, o.c.hidden));
+    defer o.a.free(sliced_bf16);
+    try plan_mod.gatherBf16Rows(full_bf16, o.c.vocab, o.c.hidden, slice, sliced_bf16, slice_rows);
+    const buf = try o.own(try o.e.backend.upload(std.mem.sliceAsBytes(sliced_bf16)));
+    const p: wo.Params = .{ .rows = 1, .n = @intCast(slice_rows), .k = @intCast(o.c.hidden), .format = .bf16, .group = 64, .scale_kind = .bf16 };
+    _ = try wo.validate(p);
+    o.head_quant = false;
+    o.sliced_head = .{ .weight = buf, .scales = src.scales, .biases = src.biases, .params = p };
+    o.vocab_slice = slice;
 }

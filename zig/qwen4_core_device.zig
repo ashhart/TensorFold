@@ -41,6 +41,8 @@ pub const bf16_topk_gpu = h.bf16_topk_gpu;
 pub const dflash_checkpoint = h.dflash_checkpoint;
 pub const bf16_round = h.bf16_round;
 pub const kv_pool = h.kv_pool;
+pub const drafter_vocab_slice = h.drafter_vocab_slice;
+pub const drafter_vocab_plan = h.drafter_vocab_plan;
 comptime { // every host core decl must be re-exported here, or the device gate builds a different family
     for (@typeInfo(h).@"struct".decl_names) |name| if (!@hasDecl(@This(), name)) @compileError("qwen4_core_device.zig lacks host core decl " ++ name);
 }

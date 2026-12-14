@@ -45,6 +45,8 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         prompt_readout: bool = false,
         tap: [1]u32,
         problem: cfg.Problem = .{},
+        vocab_slice: ?*const @import("core").drafter_vocab_slice.Slice = null,
+        sliced_head_buf: ?B.Buffer = null,
         /// Loads the head beside an opened engine; `why` names the reason a checkpoint cannot draft.
         pub fn load(a: std.mem.Allocator, e: *E, adapter: *A, depth: u32, absorb_rows: usize, budget: u64, why: *cfg.Problem) !*Self {
             if (@import("mtp_config.zig").refusal(&e.c)) |reason| return why.reject(reason);
@@ -112,6 +114,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         /// The owner drains the engine's device work before this frees the head's buffers.
         pub fn deinitDrained(d: *Self) void {
             d.adapter.mtp_attached = false;
+            if (d.sliced_head_buf) |b| d.e.backend.release(b);
             if (d.scratch) |x| d.e.backend.release(x.buffer);
             for (d.lanes) |*l| d.dropLane(l);
             d.a.free(d.lanes);
@@ -239,6 +242,31 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         fn read(d: *Self, t: T, out: []u16) !void {
             try d.e.backend.read(t.buffer, t.offset, std.mem.sliceAsBytes(out));
         }
+        pub fn attachVocabSlice(d: *Self, slice: *const @import("core").drafter_vocab_slice.Slice) !void {
+            const plan_mod = @import("core").drafter_vocab_plan;
+            const wo = @import("core").weight_only;
+            if (slice.full_vocab != d.c.vocab) return error.VocabSizeMismatch;
+            const src = d.e.model.head;
+            if (src.params.format != .bf16 or src.params.n != @as(c_int, @intCast(d.c.vocab)) or src.params.k != @as(c_int, @intCast(d.c.hidden))) {
+                return error.UnsupportedSlicedHeadFormat;
+            }
+            const full_len = try std.math.mul(usize, d.c.vocab, d.c.hidden);
+            const full_bf16 = try d.a.alloc(u16, full_len);
+            defer d.a.free(full_bf16);
+            try d.e.backend.read(src.weight, 0, std.mem.sliceAsBytes(full_bf16));
+            const slice_rows: u32 = slice.len();
+            const sliced_bf16 = try d.a.alloc(u16, try std.math.mul(usize, slice_rows, d.c.hidden));
+            defer d.a.free(sliced_bf16);
+            try plan_mod.gatherBf16Rows(full_bf16, @intCast(d.c.vocab), @intCast(d.c.hidden), slice, sliced_bf16, slice_rows);
+            const buf = try d.e.backend.upload(std.mem.sliceAsBytes(sliced_bf16));
+            errdefer d.e.backend.release(buf);
+            const p: wo.Params = .{ .rows = 1, .n = @intCast(slice_rows), .k = @intCast(d.c.hidden), .format = .bf16, .group = 64, .scale_kind = .bf16 };
+            _ = try wo.validate(p);
+            if (d.sliced_head_buf) |old| d.e.backend.release(old);
+            d.sliced_head_buf = buf;
+            d.view.head = .{ .weight = buf, .scales = src.scales, .biases = src.biases, .params = p };
+            d.vocab_slice = slice;
+        }
         /// The greedy draft after the lane's last row: the head's readout mixer and the target's lm_head.
         fn readout(d: *Self, lane: *Lane) !u32 {
             const c = &d.c;
@@ -251,6 +279,14 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             const normed = try o.hcNorm(0, .readout, h, c.hidden, c.eps);
             const low = try o.hcActivate(try o.hcProject(0, .readout, hybrid.Projection.down, normed), c.streams);
             const mixed = try o.hcMix(try o.hcProject(0, .readout, hybrid.Projection.up, low), normed, c.streams);
+            if (d.vocab_slice) |slice| {
+                const logits = try o.project(d.view.head, mixed);
+                try d.e.gpu.submit();
+                const row = try d.a.alloc(u16, slice.len());
+                defer d.a.free(row);
+                try d.read(logits, row);
+                return @import("core").drafter_vocab_plan.remapArgmaxBf16(slice, row);
+            }
             if (comptime @hasDecl(G, "projectArgmax")) {
                 if (d.e.canFusedArgmax()) {
                     const out = try d.arena().take(1, 1, .i32);

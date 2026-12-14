@@ -42,6 +42,7 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         const Self = @This();
         const has_quant = @hasDecl(K, "quantActive");
         const fused_head_handle: u64 = std.math.maxInt(u64);
+        pub const sliced_ids_handle: u64 = std.math.maxInt(u64) - 1;
         pub const T = Scratch.Tensor;
         pub const Slot = E.Slot;
         /// A stream's draft caches: each layer's keys and values, a ring of `cap` rows; rows [begin, end) are kept.
@@ -75,6 +76,8 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         done: u64 = 0, // the last frame submitted without error
         failed: bool = false, // a submit failed: device work was dropped, so no later draft reads its caches
         head_quant: bool = false,
+        vocab_slice: ?*const @import("core").drafter_vocab_slice.Slice = null,
+        sliced_head: ?Matrix = null,
         problem: cfg.Problem = .{},
         digest: u64 = 0, // every lattice read back, hashed in order: equal inputs must give an equal digest
         /// Uploads the draft's tensors (matrices bf16 or OTF-Q8, norms f32); codebooks stay with the host selector.
@@ -140,10 +143,13 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             o.owned.deinit(o.a);
             o.weights.deinit(o.a);
         }
-        fn own(o: *Self, b: B.Buffer) !B.Buffer {
+        pub fn own(o: *Self, b: B.Buffer) !B.Buffer {
             errdefer o.e.backend.release(b);
             try o.owned.append(o.a, b);
             return b;
+        }
+        pub fn attachVocabSlice(o: *Self, slice: *const @import("core").drafter_vocab_slice.Slice) !void {
+            return batch_ops.attachVocabSlice(o, slice);
         }
         fn upload(o: *Self, bytes: []const u8, kind: @import("arena.zig").Kind, count: usize) !T {
             const b = try o.own(try o.e.backend.upload(bytes));
@@ -413,6 +419,10 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             const o = of(p);
             if (o.e.model.head.params.n != o.c.vocab) return error.DraftCandidateId;
             const in = try o.get(x);
+            if (o.sliced_head) |sh| {
+                const lv = try o.view(try o.projectMatrix(sh, in));
+                return .{ .logits = lv, .token_ids = .{ .handle = sliced_ids_handle, .rows = 1, .width = lv.width, .stride = lv.width, .dtype = .u32 } };
+            }
             if (comptime has_quant) if (o.head_quant and try o.k.headTopk(in, o.c.topk)) {
                 return .{ .logits = .{ .handle = fused_head_handle, .rows = @intCast(in.rows), .width = o.c.vocab, .stride = o.c.vocab, .dtype = .bf16 } };
             };
@@ -425,7 +435,11 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             const logits: ?T = if (fused) null else try o.get(h.logits);
             const hidden = try o.get(projected);
             const rows: usize = if (logits) |l| l.rows else h.logits.rows;
-            if (h.token_ids != null or hidden.width != c.rank or hidden.rows != rows) return error.DraftOperatorShape;
+            if (o.vocab_slice) |vs| {
+                const tid = h.token_ids orelse return error.DraftOperatorShape;
+                if (tid.handle != sliced_ids_handle or tid.width != vs.len()) return error.DraftOperatorShape;
+            } else if (h.token_ids != null) return error.DraftOperatorShape;
+            if (hidden.width != c.rank or hidden.rows != rows) return error.DraftOperatorShape;
             if (fused and (rows == 0 or h.logits.width != c.vocab)) return error.DraftOperatorShape;
             try o.submit();
             var out: op.Lattice = .{ .gpa = o.a, .depth = @intCast(rows), .topk = c.topk, .rank = c.rank, .candidates = try o.a.alloc(u32, rows * c.topk), .unary = undefined, .projected = undefined };
@@ -438,6 +452,7 @@ pub fn Ops(comptime E: type, comptime K: type) type {
                 try o.k.readHeadTopk(rows, c.topk, out.candidates, out.unary);
             } else {
                 try o.k.topk(logits.?, c.topk, out.candidates, out.unary);
+                if (o.vocab_slice) |vs| try @import("core").drafter_vocab_plan.remapIdsInPlace(vs, out.candidates);
             }
             const raw = try o.a.alloc(u16, out.projected.len);
             defer o.a.free(raw);
