@@ -201,7 +201,7 @@ pub const Engine = struct {
             e.chunk_rows = @min(e.chunk_rows, rows);
         }
         errdefer if (e.pr) |*p| p.deinit();
-        if (!load_plan.fitsLoadLimit(plan_bytes, e.arena.bytes, tower, limit)) { // refused before any weight is read: the floor's one-Mac limit
+        if (!load_plan.fitsLoadLimit(plan_bytes, e.arena.bytes, tower, limit)) { // one-Mac limit before weight reads
             if (tower > 0) std.log.err("glm: --vision's image tower and its rows add {d:.1} GB", .{@as(f64, @floatFromInt(tower)) / 1e9});
             std.log.err("glm: {d:.1} GB of weights and {d:.1} GB of caches pass this Mac's {d:.1} GB load limit ({s}); load a layer subset or the expert-parallel pair, or set GLM_LOAD_LIMIT_GB (past 70% of RAM a load risks a watchdog panic)", .{ @as(f64, @floatFromInt(plan_bytes)) / 1e9, @as(f64, @floatFromInt(e.arena.bytes)) / 1e9, @as(f64, @floatFromInt(limit)) / 1e9, e.limit.source() });
             return error.OverMemoryLimit;
@@ -217,7 +217,7 @@ pub const Engine = struct {
             e.w.deinit();
             gpa.destroy(e.w);
         }
-        if (!e.c.isF32() and !wts.native(e.w, &e.c)) try e.k.widen(gpa, e.device); // a width, split stack or layout past the 4/64 kernels
+        if (!e.c.isF32() and !wts.native(e.w, &e.c)) try e.k.widen(gpa, e.device); // non-4/64 width, split or layout
         if (!e.c.isF32() and e.w.has_tfq3) try e.k.enableTfq3(gpa, e.device);
         try @import("draft_head_q4.zig").maybeMakeFromEnv(gpa, e.device, e.w, &e.c, external_drafter, e.w.bytes + e.arena.bytes + tower, limit);
         try act32.admitWeights(e.w, &e.c);
