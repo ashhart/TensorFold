@@ -520,6 +520,7 @@ test {
     _ = @import("flashnext_loop_records.zig");
     _ = @import("glm_index_nan_pending.zig");
     _ = @import("nvfp4_fact128_pending.zig");
+    _ = @import("tfq3_grouped_pending.zig");
 }
 test "unmeasured CUDA records cannot pass a compiled resource check" {
     for (cuda_pending) |r| {
