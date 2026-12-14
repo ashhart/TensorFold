@@ -19,6 +19,8 @@ pub const rope_width = 64;
 pub const glm_nope = 192;
 /// The wider v heads the expand also takes.
 pub const wide_v = 256;
+/// chunksK16w's rule: each row takes the widest chunks (512 << s keys) that leave it 2^wide_lg of them.
+pub const wide_lg: u5 = 6;
 /// Heads a chunk block takes (the r16 form).
 pub const heads_tile = 16;
 /// Absorb and expand: rows from prompt_rows on go prompt_rb a block (as GLM's latent), fewer rows in one block.
@@ -44,6 +46,11 @@ pub const RopeRows = struct { x: u64, x_row: usize, x_head: usize, out: u64, o_r
 /// wide_smem<hb, 64>(): GLM's chunk tiles with q and key rows 576 wide (the roped columns after the latent).
 pub fn chunksSmem(comptime hb: u32) u32 {
     return (hb * 576 + 2 * 32 * 576 + hb * 32) * 2 + (hb * 4 + 2 * hb) * 4;
+}
+
+/// mla_occ::smem<16, 2>(): two 16-key stages, the four query quarters' scores, p, and each head's m, l and alpha.
+pub fn occSmem() u32 {
+    return 2 * 16 * 576 * 2 + 4 * 16 * 16 * 4 + 16 * 16 * 2 + 3 * 16 * 4;
 }
 
 /// The rope's inv_freq: theta^(-2i / 64) for i < 32, from float64 rounded to fp32.
@@ -77,6 +84,8 @@ pub const Mla = struct {
     gate_fn: Function,
     expand_v_256_fn: Function,
     merge_sink_fn: Function,
+    chunks_k16w_fn: Function,
+    merge_k16w_fn: Function,
 
     pub fn load(d: *const Driver) !Mla {
         if (!kernels.available) return error.BuiltWithoutKernels;
@@ -94,7 +103,11 @@ pub const Mla = struct {
             .gate_fn = try mod.function("tf_mla_gate"),
             .expand_v_256_fn = try mod.function("tf_mla_expand_v_256"),
             .merge_sink_fn = try mod.function("tf_mla_merge_sink"),
+            .chunks_k16w_fn = try mod.function("tf_mla_chunks_k16w"),
+            .merge_k16w_fn = try mod.function("tf_mla_merge_k16w"),
         };
+        try m.chunks_k16w_fn.allowDynamicShared(occSmem());
+        try m.chunks_k16w_fn.setAttribute(.preferred_shared_memory_carveout, 100); // room for two blocks an SM
         try m.chunks_fn.allowDynamicShared(chunksSmem(heads_tile));
         try m.chunks_split_fn.allowDynamicShared(chunksSmem(heads_tile));
         return m;
@@ -157,6 +170,46 @@ pub const Mla = struct {
         try launch_.launch(m.chunks_fn, .{ .grid = .{ .x = @intCast(rows), .y = cdiv(heads, heads_tile), .z = @intCast(nch) }, .block = .{ .x = 256 }, .shared = chunksSmem(heads_tile) }, s, &a);
     }
 
+    /// The chunk tiles' partials in 16-key stages over a linear cache; `nch` 512-key chunks bound the grid.
+    pub fn chunksK16w(
+        m: *const Mla,
+        s: Stream,
+        qa: u64,
+        cache: u64,
+        pos: u64,
+        p: Partials,
+        rows: usize,
+        heads: usize,
+        nch: usize,
+        scale: f32,
+        lg: u5,
+    ) !void {
+        if (rows == 0 or nch == 0) return;
+        var a: Args = .{};
+        const lgc: c_int = lg;
+        inline for (.{ qa, cache, pos, p.po, p.pm, p.pl, i64of(rows), i64of(heads), scale, lgc }) |v| a.add(v);
+        const grid: launch_.Dim3 = .{ .x = @intCast(rows), .y = cdiv(heads, heads_tile), .z = @intCast(nch) };
+        try launch_.launch(m.chunks_k16w_fn, .{ .grid = grid, .block = .{ .x = 256 }, .shared = occSmem() }, s, &a);
+    }
+
+    /// chunksK16w's partials into bf16 rows over each row's own chunks, the positions read on the device.
+    pub fn mergeK16w(
+        m: *const Mla,
+        s: Stream,
+        p: Partials,
+        out: u64,
+        rows: usize,
+        heads: usize,
+        pos: u64,
+        lg: u5,
+    ) !void {
+        if (rows == 0) return;
+        var a: Args = .{};
+        inline for (.{ p.po, p.pm, p.pl, out, i64of(rows), i64of(heads), pos, @as(c_int, lg) }) |v| a.add(v);
+        const grid: launch_.Dim3 = .{ .x = @intCast(rows), .y = @intCast(heads), .z = latent_width / 128 };
+        try launch_.launch(m.merge_k16w_fn, .{ .grid = grid, .block = .{ .x = 32 } }, s, &a);
+    }
+
     /// The chunk tiles over a split cache: this rank's `nch` chunks (chunk z * world + rank of the positions) into `p`.
     pub fn chunksSplit(m: *const Mla, s: Stream, qa: u64, cache: u64, pos: u64, p: Partials, rows: usize, heads: usize, nch: usize, scale: f32, world: usize, rank: usize) !void {
         if (nch == 0 or rows == 0) return;
@@ -191,6 +244,11 @@ pub const Mla = struct {
         try launch_.launch(m.gate_fn, .{ .grid = .{ .x = @intCast(rows), .y = @intCast(heads) }, .block = .{ .x = @intCast(dv) } }, s, &a);
     }
 };
+
+test "mla: two blocks of the 16-key stages fit a GB10 SM" {
+    try std.testing.expectEqual(@as(u32, 41664), occSmem());
+    try std.testing.expect(2 * (occSmem() + 1024) <= 100 * 1024);
+}
 
 test "mla: the roped chunk tiles fit the 99 KiB a GB10 block may take, and other widths are refused" {
     try std.testing.expectEqual(@as(u32, 93568), chunksSmem(heads_tile)); // common/mla.cuh's wide_smem<16, 64>()
