@@ -113,6 +113,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TF_NO_TREES` | CUDA and HIP: exactly `0` or `1`; default off. `1` keeps the drafter's chains only, and retains precedence over `TF_DRAFT_NODES` |
 | `TF_DFLASH_QL_SPAN` | Exactly `0` or `1`; default off. `1` drafts a ModelOpt NVFP4 or FP8 head over the DFlash2 vocabulary spans; other head formats stay whole |
 | `TF_DFLASH_GRAPH` | Exactly `0` or `1`; default off. `1` replays DFlash2 holds and live absorbs from CUDA graphs, with the same kernels and arguments in the same order |
+| `TF_X_DECODE_FEEDBACK` | CUDA: exactly `0` or `1`, default `0`; other text is refused at startup by name. `1` is refused by name on every CUDA open path, MOSS-Image included, and by the direct CLI: the device token feedback ring (zig/src/cuda/decode_feedback) is dormant until a CUDA family decodes through it |
 | `TF_X_PROBE_CACHE` | Qwen CUDA startup: `0` (default/off), `1` (cache), `verify` (fresh probe and comparison). Cache identity binds the existing resolved kept-state key as well as code, checkpoint, device and process settings. |
 | `TF_X_PROBE_CACHE_DIR` | Optional directory override for this cache; unset uses the user cache directory. |
 | `TF_X_DRAFT_CACHE` | Qwen CUDA drafter startup: exactly `0` or `1`, default `0`. Reuses verified quantized affine-4 weight bytes for unchanged source and geometry; a miss or disagreement quantizes normally. |
