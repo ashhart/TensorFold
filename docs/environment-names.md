@@ -1087,6 +1087,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_XPU_FAST_PREFILL` | tool, test | other |
 | `TF_XPU_FAST_Q4` | tool, test | other |
 | `TF_XPU_LFM3_KV_GROW` | tool, test | other |
+| `TF_X_DECODE_FEEDBACK` | release, tool, test | other |
 | `TF_X_DRAFT_ATTN_KV` | release, tool, test | other |
 | `TF_X_DRAFT_CACHE` | release, tool, test | writes, loads |
 | `TF_X_DRAFT_CACHE_DIR` | release, tool, test | writes, loads |

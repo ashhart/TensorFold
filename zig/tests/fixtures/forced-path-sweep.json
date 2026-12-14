@@ -188,6 +188,7 @@
     "TF_SLIDE_POCKET_KEY",
     "TF_STAGE_RANK",
     "TF_TIMING",
+    "TF_X_DECODE_FEEDBACK",
     "TF_X_DRAFT_ATTN_KV",
     "TF_X_DRAFT_CACHE",
     "TF_X_DRAFT_CACHE_DIR",
@@ -3587,6 +3588,12 @@
       "name": "TF_TIMING",
       "kind": "environment",
       "reason": "Wall-clock timing and logging only; no execution-path or model semantics selector.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_X_DECODE_FEEDBACK",
+      "kind": "environment",
+      "reason": "CUDA decode feedback switch, refused by name at startup while no CUDA family decodes through it; not a Qwen3.5 path.",
       "family": "qwen35"
     },
     {
