@@ -1,0 +1,42 @@
+{
+  "base_sha": "8f65199e33cd5ba14fe26738c91685c17e678050",
+  "head_sha": "366d892882eca257759a98ed836239c6ef8cc21f",
+  "base": {
+    "suite": "Build Summary: 1782/1790 steps succeeded (5 failed); 31428/31689 tests passed (256 skipped, 4 failed, 1 crashed)",
+    "golden": true,
+    "diagnostics": [
+      "error: 'glm_metal_structures_host.test.GLM Metal structures: JSON, schema, and forced tool_choice match plain with held-draft rollback' failed:",
+      "error: 'glm_metal_structures_host.test.GLM Metal structures: mixed constrained and free streams match solo runs bit-for-bit' failed:",
+      "error: 'glm_metal_structures_host.test.GLM Metal structures: speed-up pair control refuses structured requests' failed:",
+      "error: 'info_price_test.test.info prices a Qwen3.8-27B start from serve's charge: context, streams and the Mac's working set' failed:",
+      "error: 'xstart_probe_cache.test.probe cache: warm records preserve fresh identity, misses and verify still probe' terminated with signal SYS",
+      "error: 5 compilation errors",
+      "error: process exited with code 1",
+      "tensorfold-native links its own memcpy: find the typed std.json int parse or 128-bit float conversion that pulled in compiler-rt",
+      "zig/src/families/dory/names.zig:212:32: error: struct 'core.checkpoint_metal.Checkpoint' has no member named 'openModel'",
+      "zig/src/families/dory/names.zig:229:28: error: struct 'core.checkpoint_metal.Checkpoint' has no member named 'openModel'",
+      "zig/src/families/dory/names.zig:257:28: error: struct 'core.checkpoint_metal.Checkpoint' has no member named 'openModel'",
+      "zig/src/families/flashnext/ple_scale.zig:87:50: error: expected type '[]const u16', found '[]align(1) u16'",
+      "zig/src/families/uocr/serve.zig:248:13: error: missing struct field: grouped_prompt"
+    ]
+  },
+  "head": {
+    "suite": "Build Summary: 1782/1790 steps succeeded (5 failed); 31432/31693 tests passed (256 skipped, 4 failed, 1 crashed)",
+    "golden": true,
+    "diagnostics": [
+      "error: 'glm_metal_structures_host.test.GLM Metal structures: JSON, schema, and forced tool_choice match plain with held-draft rollback' failed:",
+      "error: 'glm_metal_structures_host.test.GLM Metal structures: mixed constrained and free streams match solo runs bit-for-bit' failed:",
+      "error: 'glm_metal_structures_host.test.GLM Metal structures: speed-up pair control refuses structured requests' failed:",
+      "error: 'info_price_test.test.info prices a Qwen3.8-27B start from serve's charge: context, streams and the Mac's working set' failed:",
+      "error: 'xstart_probe_cache.test.probe cache: warm records preserve fresh identity, misses and verify still probe' terminated with signal SYS",
+      "error: 5 compilation errors",
+      "error: process exited with code 1",
+      "tensorfold-native links its own memcpy: find the typed std.json int parse or 128-bit float conversion that pulled in compiler-rt",
+      "zig/src/families/dory/names.zig:212:32: error: struct 'core.checkpoint_metal.Checkpoint' has no member named 'openModel'",
+      "zig/src/families/dory/names.zig:229:28: error: struct 'core.checkpoint_metal.Checkpoint' has no member named 'openModel'",
+      "zig/src/families/dory/names.zig:257:28: error: struct 'core.checkpoint_metal.Checkpoint' has no member named 'openModel'",
+      "zig/src/families/flashnext/ple_scale.zig:87:50: error: expected type '[]const u16', found '[]align(1) u16'",
+      "zig/src/families/uocr/serve.zig:248:13: error: missing struct field: grouped_prompt"
+    ]
+  }
+}
