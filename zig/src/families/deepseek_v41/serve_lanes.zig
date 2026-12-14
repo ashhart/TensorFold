@@ -26,6 +26,7 @@ pub const Model = struct {
     /// tensor-parallel ranks (1: none)
     world: u32,
     prefill_step: u32,
+    solo_prefill_step: u32 = 0,
     /// the widest forward the depth policy plans (row windows' cap)
     forward_rows: u32,
     /// DSpark's shape at this world, as the backend's model() declares it
@@ -170,20 +171,7 @@ pub const Served = struct {
         }
         // draft trees (TF_DSV41_TREE / _DUP_MS / _ROWS; off by default): first-position siblings
         const trees = if (dspark_on) backend.trees orelse try tree.Settings.fromEnv() else tree.Settings{};
-        var dset_in = try calib_env.depthSettingsFor(&calib_env.env, backend.shape.block);
-        if (dspark_on and backend.hybrid_default and dset_in.mode == .cost) {
-            if (backend.trees == null) dset_in.exact_tree_rows = true;
-            if (calib_env.env("TF_DSV41_SAMPLED_CAL") == null) dset_in.sampled_cal = true;
-            const hr: usize = @min(@as(usize, 16), backend.forward_rows);
-            if (calib_env.env("TF_DSV41_HYBRID_SPARK") == null and hr > backend.shape.block + 1) {
-                dset_in.hybrid = .{ .enabled = true, .max_rows = hr, .concave_copy = false, .copy_logistic = true, .contains = true };
-                if (calib_env.env("TF_DSV41_DRAFT_DEPTH") == null) dset_in.cap = @max(dset_in.cap, hr - 1);
-            } else if (dset_in.hybrid.enabled and dset_in.hybrid.max_rows > hr) {
-                dset_in.hybrid.max_rows = hr;
-                if (dset_in.cap >= hr) dset_in.cap = hr - 1;
-            }
-        }
-        s.x = try ln.Lanes.init(gpa, tgt, pass, s.costs, .{ .shape = backend.shape, .slots = backend.slots, .siblings = trees.siblings, .sib_rows = trees.sib_rows, .dup = trees.dup, .depth = dset_in, .spec = if (dspark_on) try spec.Settings.fromEnvOr2(backend.spec_default, backend.spec_nucleus_default) else .{}, .plain_streams_default = 3, .steps = backend.steps, .step_rows = backend.prefill_step });
+        s.x = try ln.Lanes.init(gpa, tgt, pass, s.costs, .{ .shape = backend.shape, .slots = backend.slots, .siblings = trees.siblings, .sib_rows = trees.sib_rows, .dup = trees.dup, .depth = try calib_env.depthSettingsFor(&calib_env.env, backend.shape.block), .spec = if (dspark_on) try spec.Settings.fromEnvOr2(backend.spec_default, backend.spec_nucleus_default) else .{}, .plain_streams_default = 3, .steps = backend.steps, .step_rows = backend.prefill_step, .solo_step_rows = backend.solo_prefill_step });
         s.arena = std.heap.ArenaAllocator.init(gpa);
         s.cfg = try lanes.Config.init(gpa, try s.x.model(s.arena.allocator(), 64), backend.forward_rows, @min(15, backend.forward_rows - 1));
         s.x.policy.depth.forward_rows = backend.forward_rows;
