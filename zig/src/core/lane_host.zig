@@ -307,29 +307,12 @@ pub const LaneHost = struct {
 
     /// Hands a stream the tokens its rounds committed since the last delivery (their logprob rows first).
     pub fn send(h: *LaneHost, job: *Job) void {
-        const emitted = job.stream.emitted();
-        if (emitted.len > job.delivered) {
-            if (job.stream.logprobs != null) emit(job, .{ .logprobs = job.stream.rows.items[job.delivered..emitted.len] });
-            emit(job, .{ .tokens = emitted[job.delivered..] });
-            status.noteDecoded(h, job, emitted.len);
-            job.delivered = emitted.len;
-        }
+        ends.send(h, job);
     }
 
     /// Sends a stream's new tokens; true once it has finished and left the lists a status read walks.
     pub fn deliver(h: *LaneHost, job: *Job) bool {
-        h.send(job);
-        if (!job.stream.finished) return false;
-        h.remove(job);
-        @import("lane_host_status.zig").publish(h); // the job left the list before the event
-        const reason: Reason = switch (job.stream.reason) {
-            .length => .length,
-            .cancelled => .cancelled,
-            .@"error" => .failed,
-            else => .stop,
-        };
-        h.finish(job, reason, job.stream.problem);
-        return true;
+        return ends.deliver(h, job);
     }
 
     pub fn finish(h: *LaneHost, job: *Job, reason: Reason, message: []const u8) void {
