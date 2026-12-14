@@ -19,7 +19,17 @@ constexpr int GROUPED_LOAD = tf_exl3::PLAIN;
 
 // Defined before the others: nvcc 13.3 then leaves tf_exl3_grouped_2's sm_12x SASS as it was.
 extern "C" __global__ void tf_exl3_grouped_wide_2(tf_exl3::GroupedArgs a) {  // mul1, 64 columns by 32 members
-    tf_exl3::grouped_body<2, 4, 4, GROUPED_LOAD, 2>(a, blockIdx.x, blockIdx.y, blockIdx.z);
+    unsigned item = blockIdx.x, col = blockIdx.y;
+#if __CUDA_ARCH__ == 1210
+    // For full Inkling Small chunks, adjacent blocks reuse one item's rows across columns within each K split.
+    if (a.standard && a.p == 2048 * 8 && a.skip == 384 &&
+        ((a.k == 4608 && a.n == 1152) || (a.k == 1152 && a.n == 4608))) {
+        const unsigned index = col * gridDim.x + item;
+        item = index / gridDim.y;
+        col = index % gridDim.y;
+    }
+#endif
+    tf_exl3::grouped_body<2, 4, 4, GROUPED_LOAD, 2>(a, item, col, blockIdx.z);
 }
 
 extern "C" __global__ void tf_exl3_grouped_0(tf_exl3::GroupedArgs a) {  // 3inst, any width
