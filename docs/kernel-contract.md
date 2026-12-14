@@ -1332,6 +1332,16 @@ A served single-rank path has to keep both splits: VHA's z as two 32-head halves
 and `wo_b`'s two fp32 halves added once. Otherwise one rank stops matching two; `ernie5_5-layer-hca` checks the whole
 HCA block on one rank and on two.
 
+For split prompts, `tf_ernie55_vha_gathered` must give the bytes of the fp32 rank sum followed by
+`tf_ernie55_vha_out_part`. It starts each of the 16 components at rank 0's value, adds rank 1's and scales by one.
+`tf_ernie55_vha_gathered_back` must match that chain followed by `tf_ernie55_inv_rope_heads`, with VHA rounded
+to bf16 before turning the last 64 dimensions and rounding again. The contract tests 32 heads at 9, 1,024 and
+2,048 rows, 512 dimensions for both kernels and 256 for the sum alone. Gate 1 plants NaN and positive infinity
+in the two parts and negative infinity in the residual. Gate 4 adds 2^20 and -2^20 + 24 with V set to 1/16,
+a residual of 1/4 and zero rotation. The exact result is 24.25, where bf16 loses the 24 and fp16 overflows.
+The two controls in `ernie5_5-vha` must fail the byte comparison on ordinary inputs, one reading rank 0 alone
+and the other turning the unrounded VHA output.
+
 CUDA also checks ERNIE 5.5's inverse rope on the attention output (`ernie5_5/hca.cu`, `tf_ernie55_inv_rope`): each of a
 token's 64 heads with its rope dims 448..511 turned back as GPT-J's pairs at the row's position (the HCA rope's YaRN
 frequencies, the angle their fp32 product with the position), x_e c + x_o s and x_o c - x_e s with each step rounded,

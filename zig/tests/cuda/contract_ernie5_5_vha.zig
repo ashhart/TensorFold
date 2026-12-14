@@ -350,6 +350,8 @@ pub fn run(gpu: check_.Gpu) !void {
     defer list.deinit(a);
     const set = try Set.init(gpu, s, a, &list);
     defer set.deinit();
+    const gathered = try @import("contract_ernie5_5_vha_gathered.zig").Set.init(gpu, s, a, &list, &set.hca);
+    defer gathered.deinit();
     var t: g.Tally = .{};
     try g.runAll(a, list.items, 0x766861, &t);
     std.debug.print("SUMMARY ernie5_5 vha: {d} kernels, {d} pass gates 1-4, {d} fail, {d} known findings; {d} controls: {d} red as planted, {d} missed\n", .{ t.kernels, t.passed, t.failed, t.known, t.controls, t.caught, t.missed });

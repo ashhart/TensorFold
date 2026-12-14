@@ -338,12 +338,17 @@ pub fn dsaRankFront(k: Kernels, x: SplitKernels, s: cuda.Stream, c: *const Confi
     try hca_cuda.vhaZPartWith(x.z, s, r.o, w.u + i * rh * hca.vha_rank * 2, sp.zparts + i * n * vd * hca.vha_rank * 4, n, vd, rh);
 }
 
-/// Rank i's DSA from z (the sum; a rank's own part under a planted control) to its o_proj half in fp32.
-pub fn dsaRankBack(k: Kernels, x: SplitKernels, s: cuda.Stream, c: *const Config, w: *const weights.Dsa, b: DsaBufs, r: DsaRankBufs, sp: SplitBufs, z: u64, i: usize, n: usize) !void {
+/// Rank i's DSA from a single z (including controls) or both slots (null) to its o_proj half in fp32.
+pub fn dsaRankBack(k: Kernels, x: SplitKernels, s: cuda.Stream, c: *const Config, w: *const weights.Dsa, b: DsaBufs, r: DsaRankBufs, sp: SplitBufs, z: ?u64, i: usize, n: usize) !void {
     const m = c.mla;
     const vd: usize = m.value;
     const rh: usize = m.heads / 2;
-    try hca_cuda.vhaOutPartWith(x.out, s, r.o, w.v + i * rh * hca.vha_rank * 2, z, r.ov, n, vd, rh);
+    const v = w.v + i * rh * hca.vha_rank * 2;
+    if (z) |single| {
+        try hca_cuda.vhaOutPartWith(x.out, s, r.o, v, single, r.ov, n, vd, rh);
+    } else {
+        try hca_cuda.gatheredWith(x.gathered, s, r.o, v, sp.zparts, r.ov, n, vd, rh, null);
+    }
     try k.mm(s, b.qrn, m.q_lora, n, w.gate_ranks[i], r.g, .bf16);
     try k.hca.outGate(s, r.ov, r.g, r.y, n * rh * vd);
     try k.mm(s, r.y, rh * vd, n, w.wo[i], sp.halves + i * n * @as(usize, c.hidden) * 4, .f32);
@@ -399,12 +404,8 @@ pub fn mhcPost(k: Kernels, s: cuda.Stream, b: MhcBufs, x: u64, res: u64, res_out
     try m.postSide(s, x, res, b.post, b.comb, res_out, .{ .rows = n });
 }
 
-/// Two virtual ranks' entries in the hca image: VHA's z and out over a rank's heads, a rank's heads turned back.
-pub const SplitKernels = struct { z: cuda.Function, out: cuda.Function, inv: cuda.Function };
-
-pub fn splitKernels(h: *const hca_cuda.Hca) !SplitKernels {
-    return .{ .z = try h.mod.function("tf_ernie55_vha_z_part"), .out = try h.mod.function("tf_ernie55_vha_out_part"), .inv = try h.mod.function("tf_ernie55_inv_rope_heads") };
-}
+pub const SplitKernels = hca_cuda.SplitKernels;
+pub const splitKernels = SplitKernels.load;
 
 /// A rank's HCA work rows for n rows of its heads and groups.
 pub const HcaRankBufs = struct { q: u64, qn: u64, o: u64, ov: u64, oi: u64, zt: u64, z: u64, g: u64, y: u64, parts: cuda.mla.Partials };
@@ -439,15 +440,20 @@ pub fn sumZ(k: Kernels, s: cuda.Stream, sp: SplitBufs, count: usize) !void {
     try cuda.launch.launch(k.lane.reduce[@backingInt(cuda.qmmf.Out.f32)], .{ .grid = .{ .x = @intCast((count + 255) / 256) }, .block = .{ .x = 256 } }, s, &a);
 }
 
-/// Rank i's HCA from z (the sum; a rank's own part under a planted control) to its o_proj half in fp32.
-pub fn hcaRankBack(k: Kernels, x: SplitKernels, s: cuda.Stream, c: *const Config, w: *const weights.Hca, b: HcaBufs, r: HcaRankBufs, sp: SplitBufs, z: u64, i: usize, n: usize) !void {
+/// Rank i's HCA from a single z (including controls) or both slots (null) to its o_proj half in fp32.
+pub fn hcaRankBack(k: Kernels, x: SplitKernels, s: cuda.Stream, c: *const Config, w: *const weights.Hca, b: HcaBufs, r: HcaRankBufs, sp: SplitBufs, z: ?u64, i: usize, n: usize) !void {
     const a = c.hca;
     const hd: usize = a.head_dim;
     const rh: usize = a.heads / 2;
     const rg: usize = a.o_groups / 2;
     const ol: usize = a.o_lora;
-    try hca_cuda.vhaOutPartWith(x.out, s, r.o, w.v + i * rh * hca.vha_rank * 2, z, r.ov, n, hd, rh);
-    try hca_cuda.invRopeHeadsWith(x.inv, s, r.ov, b.freq, b.pos, r.oi, n, rh);
+    const v = w.v + i * rh * hca.vha_rank * 2;
+    if (z) |single| {
+        try hca_cuda.vhaOutPartWith(x.out, s, r.o, v, single, r.ov, n, hd, rh);
+        try hca_cuda.invRopeHeadsWith(x.inv, s, r.ov, b.freq, b.pos, r.oi, n, rh);
+    } else {
+        try hca_cuda.gatheredWith(x.back, s, r.o, v, sp.zparts, r.oi, n, hd, rh, .{ .freq = b.freq, .pos = b.pos });
+    }
     for (0..rg) |gl| {
         try k.mm(s, r.oi + gl * (a.heads / a.o_groups) * hd * 2, rh * hd, n, w.wa[i * rg + gl], r.zt, .bf16);
         try k.copy2d(s, r.zt, ol * 2, r.z + gl * ol * 2, rg * ol * 2, ol * 2, n);

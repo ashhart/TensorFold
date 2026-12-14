@@ -195,6 +195,13 @@ pub const Model = struct {
         try p.comm.allGather(parts + p.rank * count * 4, parts, count, .f32, m.s.handle);
     }
 
+    /// Keep the separate sum for decode and verify. A null z tells both rank backs to read the gathered slots.
+    fn prepareZ(m: *const Model, k: forward.Kernels, n: usize, count: usize) !?u64 {
+        if (n > m.heads()) return null;
+        try forward.sumZ(k, m.s, m.sb, count);
+        return m.sb.zsum;
+    }
+
     /// The other rank's i32 words into its slot of `words` (i32 [2][count]): an in-place all-gather; none alone.
     pub fn gatherInts(m: *const Model, words: u64, count: usize) !void {
         const p = m.peer orelse return;
@@ -403,8 +410,8 @@ pub const Model = struct {
                         const zc = n * @as(usize, c.hca.head_dim) * hca_cuda.hca.vha_rank;
                         for (m.hr, 0..) |r, i| if (m.mine(i)) try forward.hcaRankFront(k, m.sk, s, c, &wl.attention.hca, b, r, m.sb, i, n, l);
                         try m.gather(m.sb.zparts, zc);
-                        try forward.sumZ(k, s, m.sb, zc);
-                        for (m.hr, 0..) |r, i| if (m.mine(i)) try forward.hcaRankBack(k, m.sk, s, c, &wl.attention.hca, b, r, m.sb, m.sb.zsum, i, n);
+                        const z = try m.prepareZ(k, n, zc);
+                        for (m.hr, 0..) |r, i| if (m.mine(i)) try forward.hcaRankBack(k, m.sk, s, c, &wl.attention.hca, b, r, m.sb, z, i, n);
                         try m.gather(m.sb.halves, n * @as(usize, c.hidden));
                         try forward.addRanks(k, s, c, m.sb, m.x, n);
                     }
@@ -433,8 +440,8 @@ pub const Model = struct {
                         const zc = n * @as(usize, c.mla.value) * hca_cuda.hca.vha_rank;
                         for (m.dr, 0..) |r, i| if (m.mine(i)) try forward.dsaRankFront(k, m.sk, s, c, &wl.attention.dsa, b, r, m.sb, i, n);
                         try m.gather(m.sb.zparts, zc);
-                        try forward.sumZ(k, s, m.sb, zc);
-                        for (m.dr, 0..) |r, i| if (m.mine(i)) try forward.dsaRankBack(k, m.sk, s, c, &wl.attention.dsa, b, r, m.sb, m.sb.zsum, i, n);
+                        const z = try m.prepareZ(k, n, zc);
+                        for (m.dr, 0..) |r, i| if (m.mine(i)) try forward.dsaRankBack(k, m.sk, s, c, &wl.attention.dsa, b, r, m.sb, z, i, n);
                         try m.gather(m.sb.halves, n * @as(usize, c.hidden));
                         try forward.addRanks(k, s, c, m.sb, m.x, n);
                     }
