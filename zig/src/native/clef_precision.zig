@@ -22,10 +22,35 @@ pub const Precision = struct {
         return max_aux_bytes + (96 << 20) + cap * ((192 + 4) << 10);
     }
 
+    // The sparse index budget counts tokens, in 512 groups of four.
+    fn validateModel(c: anytype) !void {
+        if (c.layers != 40 or c.hidden != 2048 or c.vocab != 248320 or c.quant.mode != .bf16) return error.UnexpectedClefModel;
+        if (c.experts != 256 or c.top_k != 8 or c.intermediate != 512) return error.UnexpectedClefModel;
+        if (c.streams != 4 or c.lowrank != 256 or c.eps != 1e-6 or c.norm_weights != .hf_gamma) return error.UnexpectedClefModel;
+        if (c.heads != 16 or c.kv_heads != 2 or c.head_dim != 256 or c.rotary != 64 or c.theta != 10000000) return error.UnexpectedClefModel;
+        if (c.index_heads != 4 or c.index_dim != 128 or c.index_ratio != 4 or c.index_budget != 2048) return error.UnexpectedClefModel;
+        if (c.key_heads != 16 or c.value_heads != 32 or c.key_dim != 128 or c.value_dim != 128 or c.conv != 4 or c.gate != .sigmoid) return error.UnexpectedClefModel;
+        if (c.ple_count != 1 or !c.ple[1] or c.ple_dim != 2048 or c.ple_conv != 4 or c.ple_eos != 248044) return error.UnexpectedClefModel;
+        if (c.ngram != 3 or c.ngram_heads != 8 or c.ngram_parts != 128) return error.UnexpectedClefModel;
+        for (c.kinds[0..c.layers], 0..) |kind, i| {
+            if ((kind == .indexed_attention) != (i % 4 == 3)) return error.UnexpectedClefModel;
+        }
+    }
+
+    fn expertLayer(key: []const u8, end: usize) !usize {
+        const prefix = "layers.";
+        if (!std.mem.startsWith(u8, key, prefix) or end <= prefix.len or end > key.len) return error.InvalidExpertWeight;
+        const digits = key[prefix.len..end];
+        if (digits.len > 2 or (digits.len == 2 and digits[0] == '0')) return error.InvalidExpertWeight;
+        for (digits) |d| if (!std.ascii.isDigit(d)) return error.InvalidExpertWeight;
+        return std.fmt.parseInt(usize, digits, 10);
+    }
+
     pub fn init(path: []const u8, e: anytype) !Precision {
         if (!std.fs.path.isAbsolute(path)) return error.ExpectedAbsoluteClefPrecisionPath;
         const prefix = "model.language_model.";
-        if (e.reader.lazy or e.c.layers != 40 or e.c.experts != 256 or e.c.hidden != 2048 or e.c.vocab != 248320) return error.UnexpectedClefModel;
+        if (e.reader.lazy) return error.UnexpectedClefModel;
+        try validateModel(&e.c);
         const experts = e.gpu.safetensors_moe orelse return error.NoBf16Experts;
         var lib = try std.DynLib.open(path);
         errdefer lib.close();
@@ -57,7 +82,7 @@ pub const Precision = struct {
             if (std.mem.eql(u8, key, "embed_tokens.weight") or std.mem.indexOf(u8, key, "ngram_embedding.shard_") != null) {
                 location = 0;
             } else if (std.mem.indexOf(u8, key, ".mlp.experts.")) |end| {
-                const li = try std.fmt.parseInt(usize, key["layers.".len..end], 10);
+                const li = try expertLayer(key, end);
                 if (li >= experts.layers.len or t.rank != 3 or t.dtype != .bf16) return error.InvalidExpertWeight;
                 const l = experts.layers[li];
                 const b = if (std.mem.endsWith(u8, key, "gate_up_proj")) l.up else if (std.mem.endsWith(u8, key, "down_proj")) l.down else return error.InvalidExpertWeight;
@@ -97,3 +122,93 @@ pub const Precision = struct {
         if (self.forward(self.ctx, ids.ptr, @intCast(ids.len), &self.rows, null) != 0 or self.rows == 0) return error.PrecisionForwardFailed;
     }
 };
+
+test "Clef-2 admission covers fixed costs and per-token scratch through the largest record" {
+    try std.testing.expectError(error.UnsupportedClefCapacity, Precision.bytes(0));
+    try std.testing.expectEqual(@as(u64, (352 << 20) + (196 << 10)), try Precision.bytes(1));
+    try std.testing.expectEqual(@as(u64, 1920 << 20), try Precision.bytes(8192));
+    try std.testing.expectError(error.UnsupportedClefCapacity, Precision.bytes(8193));
+    try std.testing.expectError(error.UnsupportedClefCapacity, Precision.bytes(std.math.maxInt(usize)));
+}
+
+test "Clef-2 expert names require a canonical layer number before the expert suffix" {
+    const suffix = ".mlp.experts.gate_up_proj";
+    try std.testing.expectEqual(@as(usize, 0), try Precision.expertLayer("layers.0" ++ suffix, "layers.0".len));
+    try std.testing.expectEqual(@as(usize, 39), try Precision.expertLayer("layers.39" ++ suffix, "layers.39".len));
+    inline for (.{ "x", "layers", "layers.", "blocks.1", "layers.01", "layers.+1", "layers.1a", "layers.111" }) |stem| {
+        try std.testing.expectError(error.InvalidExpertWeight, Precision.expertLayer(stem ++ suffix, stem.len));
+    }
+    try std.testing.expectError(error.InvalidExpertWeight, Precision.expertLayer("layers.0", 9));
+}
+
+test "Clef-2 rejects incompatible geometry and same-shape changes to the computation" {
+    // Keep the CUDA admission test runnable without loading the Qwen4 module or the GPU library.
+    const Config = struct {
+        layers: usize = 40,
+        hidden: usize = 2048,
+        vocab: usize = 248320,
+        quant: struct { mode: enum { bf16, exl3 } = .bf16 } = .{},
+        experts: usize = 256,
+        top_k: usize = 8,
+        intermediate: usize = 512,
+        streams: usize = 4,
+        lowrank: usize = 256,
+        eps: f32 = 1e-6,
+        norm_weights: enum { hf_gamma, scale } = .hf_gamma,
+        heads: usize = 16,
+        kv_heads: usize = 2,
+        head_dim: usize = 256,
+        rotary: usize = 64,
+        theta: f64 = 10000000,
+        index_heads: usize = 4,
+        index_dim: usize = 128,
+        index_ratio: usize = 4,
+        index_budget: usize = 2048,
+        key_heads: usize = 16,
+        value_heads: usize = 32,
+        key_dim: usize = 128,
+        value_dim: usize = 128,
+        conv: usize = 4,
+        gate: enum { sigmoid, silu } = .sigmoid,
+        ple_count: usize = 1,
+        ple: [40]bool = @splat(false),
+        ple_dim: usize = 2048,
+        ple_conv: usize = 4,
+        ple_eos: u32 = 248044,
+        ngram: usize = 3,
+        ngram_heads: usize = 8,
+        ngram_parts: usize = 128,
+        kinds: [40]enum { linear_attention, indexed_attention } = @splat(.linear_attention),
+    };
+    var valid: Config = .{};
+    valid.ple[1] = true;
+    for (0..10) |i| valid.kinds[4 * i + 3] = .indexed_attention;
+    try Precision.validateModel(&valid);
+    inline for (.{ "layers", "hidden", "top_k", "streams", "kv_heads", "rotary", "index_ratio", "index_budget", "key_heads", "ple_eos", "ngram_heads" }) |field| {
+        var changed = valid;
+        @field(changed, field) += 1;
+        try std.testing.expectError(error.UnexpectedClefModel, Precision.validateModel(&changed));
+    }
+    var c = valid;
+    c.eps = 1e-5;
+    try std.testing.expectError(error.UnexpectedClefModel, Precision.validateModel(&c));
+    c = valid;
+    c.theta = 1000000;
+    try std.testing.expectError(error.UnexpectedClefModel, Precision.validateModel(&c));
+    c = valid;
+    c.gate = .silu;
+    try std.testing.expectError(error.UnexpectedClefModel, Precision.validateModel(&c));
+    c = valid;
+    c.norm_weights = .scale;
+    try std.testing.expectError(error.UnexpectedClefModel, Precision.validateModel(&c));
+    c = valid;
+    c.quant.mode = .exl3;
+    try std.testing.expectError(error.UnexpectedClefModel, Precision.validateModel(&c));
+    c = valid;
+    c.ple[1] = false;
+    c.ple[2] = true;
+    try std.testing.expectError(error.UnexpectedClefModel, Precision.validateModel(&c));
+    c = valid;
+    std.mem.swap(@TypeOf(c.kinds[0]), &c.kinds[38], &c.kinds[39]);
+    try std.testing.expectError(error.UnexpectedClefModel, Precision.validateModel(&c));
+}
