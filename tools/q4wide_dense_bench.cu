@@ -3,7 +3,7 @@ nvcc -std=c++20 -O3 -arch=sm_121 --fmad=false --ftz=false --prec-div=true --prec
   -D__CUDA_NO_HALF_OPERATORS__ -D__CUDA_NO_HALF_CONVERSIONS__ -D__CUDA_NO_BFLOAT16_CONVERSIONS__ \
   -D__CUDA_NO_HALF2_OPERATORS__ --expt-relaxed-constexpr -Izig/kernels/cuda tools/q4wide_dense_bench.cu \
   zig/kernels/cuda/{qwen4_projection,q4wide_dense}.cu -o tools/q4wide_dense_bench
-tools/q4wide_dense_bench [check|bf16|mlx4|mlx8|fp8|nvfp4|f16] [rounds]
+tools/q4wide_dense_bench [packed|check|bf16|mlx4|mlx8|fp8|nvfp4|f16] [rounds]
 */
 #include <chrono>
 #include <cuda_fp16.h>
@@ -192,13 +192,19 @@ static void bench(TfWeightOnly p, int rounds, Device<unsigned>& scratch, int cou
     CUDA(cudaEventDestroy(stop));
 }
 
+#include "q4wide_dispatch.cuh"
+
 int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1],"packed") == 0) {
+        for (int m : {1,15,16,17,127,128,129,512,1024,2048,4096,8192}) packed(m,4);
+        return 0;
+    }
     const char* formats[] = {"bf16","mlx4","mlx8","fp8","nvfp4","f16","check"};
     int fmt = 0;
     if (argc > 1) while (fmt < 7 && std::strcmp(argv[1],formats[fmt])) ++fmt;
     const int rounds = argc > 2 ? std::atoi(argv[2]) : 2;
     if (fmt == 7 || rounds < 1 || argc > 3) {
-        std::fprintf(stderr,"usage %s [check|bf16|mlx4|mlx8|fp8|nvfp4|f16] [rounds]\n",argv[0]);
+        std::fprintf(stderr,"usage %s [packed|check|bf16|mlx4|mlx8|fp8|nvfp4|f16] [rounds]\n",argv[0]);
         return 2;
     }
     cudaDeviceProp prop{};
