@@ -172,10 +172,34 @@ pub fn identity(gpa: Allocator, io: std.Io, dir: []const u8, eng: *fx.Engine) !?
     @import("disk_identity.zig").profile(&h, .{ .family = "qwen4_exp", .backend = "metal" });
     const id = servingKey(h.final(), gpa, io, dir, eng.r) catch |err| {
         if (err != error.UnverifiedPersistence) return err;
-        std.log.info("flash next: persisted state stays cold until input content digests are verified", .{});
+        const root = tf.digest_cache.environmentRoot(gpa) catch null; // a diagnostic never fails the load
+        defer if (root) |p| gpa.free(p);
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        coldLine(&out.writer, root) catch {};
+        std.log.warn("{s}", .{out.written()});
         return null;
     };
     return .{ .id = id, .rate = 4143.0 / (@as(f64, @floatFromInt(@max(ns, 1))) / 1e9) };
+}
+
+/// The cold disk tier: the unverified cause, the cache path when one is active, and the one action that restores it.
+fn coldLine(w: *std.Io.Writer, digest_root: ?[]const u8) std.Io.Writer.Error!void {
+    try w.writeAll("flash next: persisted state stays cold because no verified digest records the loaded inputs");
+    if (digest_root) |root| {
+        try w.writeAll(" in ");
+        try quoted(w, root);
+        try w.writeAll("; delete the converted checkpoint pack once so the next load re-reads the inputs and restores the disk tier");
+    } else try w.writeAll(" and the digest cache root is unavailable (HOME is unset or not absolute), so verification cannot be recorded; set HOME to an absolute writable path and reload");
+}
+
+/// A POSIX single-quoted path, so cache roots with spaces or quotes stay one unambiguous argument.
+fn quoted(w: *std.Io.Writer, path: []const u8) std.Io.Writer.Error!void {
+    try w.writeByte('\'');
+    for (path) |ch| {
+        if (ch == '\'') try w.writeAll("'\\''") else try w.writeByte(ch);
+    }
+    try w.writeByte('\'');
 }
 
 fn servingKey(legacy: u64, a: Allocator, io: std.Io, dir: []const u8, run: anytype) !u64 {
@@ -271,4 +295,26 @@ test "Flash Next disk: the served window sizes the eviction allowance past the d
     try std.testing.expect(whole > 1 << 30);
     try std.testing.expectEqual(@as(u64, 1 << 30), r.staging_bytes); // the sliced cap stays bounded
     try std.testing.expectEqual(@max(1 << 30, @min(whole, store.budget)), rows.write.slice.evictionAllowance(r));
+}
+
+test "Flash Next disk: the cold tier names the unverified cause and the way out" {
+    var buf: [512]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try coldLine(&w, "/var/cache/tensorfold/file-digests/v1");
+    for ([_][]const u8{ "persisted state stays cold", "no verified digest records the loaded inputs in '/var/cache/tensorfold/file-digests/v1'", "delete the converted checkpoint pack once", "restores the disk tier" }) |text|
+        try std.testing.expect(std.mem.indexOf(u8, w.buffered(), text) != null);
+
+    var bare: [512]u8 = undefined;
+    var b: std.Io.Writer = .fixed(&bare);
+    try coldLine(&b, null);
+    for ([_][]const u8{ "digest cache root is unavailable", "verification cannot be recorded", "set HOME to an absolute writable path" }) |text|
+        try std.testing.expect(std.mem.indexOf(u8, b.buffered(), text) != null);
+    try std.testing.expect(std.mem.indexOf(u8, b.buffered(), "delete") == null); // no deletion can restore an unavailable root
+}
+
+test "Flash Next disk: quoted cache roots survive spaces and quotes" {
+    var buf: [64]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try quoted(&w, "/tmp/a b'c");
+    try std.testing.expectEqualStrings("'/tmp/a b'\\''c'", w.buffered());
 }
