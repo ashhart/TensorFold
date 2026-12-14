@@ -39,6 +39,12 @@ pub fn mtpLoneOnly(mtp_drafts: ?u32, kind: @import("native_admission.zig").Backe
     return mtp_drafts == null;
 }
 
+pub fn configureDflash(drafter: anytype, target: anytype, shared_two: bool) void {
+    const priced = target.shared_costs.len > 0 or (!target.window_costs_lone and target.window_costs.len > 0);
+    drafter.lone_only = !shared_two and !priced;
+    drafter.pair_block = if (shared_two) @import("dflash2_drafter.zig").pair_rows else 0;
+}
+
 pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
     const E = P.Engine;
     const D = P.Drawer;
@@ -185,7 +191,8 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const is_metal4 = if (@hasDecl(P, "isMetal4")) platform.isMetal4() else false;
                 const wide_prefill = (comptime E.Gpu.kind == .metal) and is_metal4 and c.experts > 0 and c.quant.mode == .exl3 and !uses_tfp6;
                 const metal_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, 0 };
-                const pw_start: usize = if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
+                const pw_memory: usize = if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
+                const pw_start = if (wide_prefill) @max(pw_memory, try @import("prefill_invariant.zig").windowStart(a, io, &metal_pw)) else pw_memory;
                 const prefill_candidates: []const usize = if (wide_prefill) metal_pw[pw_start..] else &.{0};
                 var opened = false;
                 for (prefill_candidates) |pw| {
@@ -229,14 +236,15 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 facts = h.wrap.facts(facts);
                 backend = h.wrap.backend();
             };
-            // DFlash2 drafts lone and batched shared rounds; cap Metal MoE shared drafts at 2 for expert bandwidth.
+            // Unpriced DFlash2 heads draft lone rounds; explicit shared heads retain the startup price guard.
             if (has_draft and o.drafts) if (h.bound) |*b| {
                 h.dflash = try Dflash.open(a, platform, e, &h.adapter, &b.graph, b.config.block - 1, 2);
+                const shared_two = try @import("sys").environment.read(bool, "TF_QWEN4_DFLASH_SHARED_2", false);
+                configureDflash(&h.dflash.?.drafter, facts, shared_two);
                 h.wrap = try L.drafted.Drafted.init(a, backend, h.dflash.?.drafter.drafter());
                 h.wrap_ready = true;
                 facts = h.wrap.facts(facts);
-                if (try @import("sys").environment.read(bool, "TF_QWEN4_DFLASH_SHARED_2", false)) {
-                    h.dflash.?.drafter.pair_block = @import("dflash2_drafter.zig").pair_rows;
+                if (shared_two) {
                     facts.pair_drafts = @import("dflash2_drafter.zig").pair_rows - 1;
                 }
                 if (comptime E.Gpu.kind == .metal) {

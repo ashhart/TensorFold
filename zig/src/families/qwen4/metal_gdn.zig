@@ -77,7 +77,7 @@ pub fn Kernels(comptime metal: type) type {
                 }
                 return null;
             }
-            fn deinit(cn: *ChunkNax) void {
+            pub fn deinit(cn: *ChunkNax) void {
                 if (comptime @hasDecl(metal.Buffer, "deinit")) cn.scratch.deinit();
                 cn.recur.deinit();
                 cn.wy.deinit();

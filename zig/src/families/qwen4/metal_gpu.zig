@@ -128,6 +128,7 @@ pub fn Gpu(comptime M: type) type {
                 out.rope = try b.upload(std.mem.sliceAsBytes(table));
             }
             if (c.ple_count > 0) out.lexical = try Ple.load(a, b.device, c);
+            try @import("prefill_invariant.zig").apply(&out);
             return out;
         }
         pub fn loadExperts(g: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: usize, p: *cfg.Problem) !void {

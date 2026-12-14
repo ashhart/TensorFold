@@ -13,6 +13,7 @@ pub fn cmdBench(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, 
     var prompt_len: usize = 128;
     var gen_tokens: usize = 128;
     var warmup: usize = 16;
+    var chunk_size: u32 = 128;
     var sweep_apis = false;
 
     var i: usize = 0;
@@ -26,16 +27,23 @@ pub fn cmdBench(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, 
         } else if (std.mem.eql(u8, rest[i], "--warmup") and i + 1 < rest.len) {
             i += 1;
             warmup = try std.fmt.parseInt(usize, rest[i], 10);
+        } else if (std.mem.eql(u8, rest[i], "--chunk") and i + 1 < rest.len) {
+            i += 1;
+            chunk_size = try std.fmt.parseInt(u32, rest[i], 10);
         } else if (std.mem.eql(u8, rest[i], "--sweep-apis")) {
             sweep_apis = true;
         } else if (std.mem.eql(u8, rest[i], "--no-qmv")) {
             Model.use_qmv_1 = false;
         } else if (std.mem.eql(u8, rest[i], "--no-fused")) {
             Model.use_fused_1 = false;
+        } else if (std.mem.eql(u8, rest[i], "--prefill-nosplit")) {
+            Model.use_nosplit = true;
+        } else if (std.mem.eql(u8, rest[i], "--prefill-batched-moe")) {
+            Model.use_batched_moe = true;
         }
     }
 
-    var m = try Model.init(a, ctx, model_dir, .{ .max_context = @intCast(prompt_len + gen_tokens + 256) });
+    var m = try Model.init(a, ctx, model_dir, .{ .max_context = @intCast(prompt_len + gen_tokens + 256), .max_rows = if (chunk_size == 0) 0 else @max(128, chunk_size) });
     defer m.deinit();
 
     const prompt = try a.alloc(u32, prompt_len);
@@ -70,13 +78,13 @@ pub fn cmdBench(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, 
     }
 
     // Warmup
-    var tok = try m.prefill(prompt, 128);
+    var tok = try m.prefill(prompt, chunk_size);
     for (0..warmup) |_| tok = try m.step(tok);
 
     // Timed run
     m.reset();
     const tp0 = nowMs();
-    tok = try m.prefill(prompt, 128);
+    tok = try m.prefill(prompt, chunk_size);
     const pp_ms = nowMs() - tp0;
 
     const td0 = nowMs();

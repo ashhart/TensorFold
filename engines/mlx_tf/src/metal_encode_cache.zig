@@ -1,0 +1,149 @@
+//! Per-encoder dedup of pipeline, slot and constant binds, and constant pages no queued reader can see rewritten.
+const std = @import("std");
+
+pub const max_cached_slots: usize = 32;
+pub const const_cache_cap: usize = 16;
+pub const max_const_pages: usize = 16;
+
+pub const SlotState = union(enum) {
+    none,
+    addr: u64,
+    buf: struct {
+        id: usize,
+        offset: usize,
+    },
+};
+
+const ConstEntry = struct {
+    ptr: [*]const u8,
+    addr: u64,
+    len: u16,
+    hash: u64,
+};
+
+/// Constants in pages of the first page's size, never rewritten before `recycle`, which only an idle GPU allows.
+pub fn ConstPages(comptime Buffer: type) type {
+    return struct {
+        const Self = @This();
+        pub const Slot = struct { ptr: [*]u8, addr: u64 };
+
+        pages: [max_const_pages]?Buffer = @splat(null),
+        page: usize = 0,
+        bump: usize = 0,
+
+        /// Every committed reader completed and none is being encoded: all pages are writable from their start.
+        pub fn recycle(self: *Self) void {
+            self.page = 0;
+            self.bump = 0;
+        }
+
+        /// `len` fresh bytes, moving to the next page instead of wrapping; null when all pages hold live bytes.
+        pub fn reserve(self: *Self, len: usize, owner: anytype) ?Slot {
+            const first = self.pages[0] orelse return null;
+            if (len > first.len) return null;
+            while (true) {
+                const p = self.pages[self.page] orelse blk: {
+                    const made = owner.allocBuffer(first.len) catch return null;
+                    // the new page joins the residency set before any command buffer that reads it commits
+                    owner.commitResidency();
+                    self.pages[self.page] = made;
+                    break :blk made;
+                };
+                if (self.bump + len <= p.len) {
+                    const off = self.bump;
+                    self.bump += (len + 63) & ~@as(usize, 63);
+                    return .{ .ptr = p.ptr + off, .addr = p.gpu_addr + off };
+                }
+                if (self.page + 1 == max_const_pages) return null;
+                self.page += 1;
+                self.bump = 0;
+            }
+        }
+
+        pub fn deinit(self: *Self) void {
+            for (&self.pages) |*p| if (p.*) |b| {
+                b.deinit();
+                p.* = null;
+            };
+        }
+    };
+}
+
+pub const EncoderCache = struct {
+    bound_pipeline: ?usize = null,
+    slots: [max_cached_slots]SlotState = @splat(.none),
+    const_entries: [const_cache_cap]ConstEntry = undefined,
+    const_len: usize = 0,
+    const_next: usize = 0,
+
+    pub fn shouldBindPipeline(self: *EncoderCache, pipeline_id: usize) bool {
+        if (self.bound_pipeline) |cur| {
+            if (cur == pipeline_id) return false;
+        }
+        self.bound_pipeline = pipeline_id;
+        return true;
+    }
+
+    pub fn shouldBindAddr(self: *EncoderCache, index: usize, gpu_addr: u64) bool {
+        if (index < max_cached_slots) {
+            switch (self.slots[index]) {
+                .addr => |cur| if (cur == gpu_addr) return false,
+                else => {},
+            }
+            self.slots[index] = .{ .addr = gpu_addr };
+        }
+        return true;
+    }
+
+    pub fn shouldBindBuffer(self: *EncoderCache, index: usize, buf_id: usize, offset: usize) bool {
+        if (index < max_cached_slots) {
+            switch (self.slots[index]) {
+                .buf => |cur| if (cur.id == buf_id and cur.offset == offset) return false,
+                else => {},
+            }
+            self.slots[index] = .{ .buf = .{ .id = buf_id, .offset = offset } };
+        }
+        return true;
+    }
+
+    pub fn invalidateSlot(self: *EncoderCache, index: usize) void {
+        if (index < max_cached_slots) {
+            self.slots[index] = .none;
+        }
+    }
+
+    /// The GPU address holding `bytes`: an identical payload this encoder staged, byte-checked, or fresh page bytes.
+    pub fn stageConstant(self: *EncoderCache, pages: anytype, owner: anytype, bytes: []const u8) struct {
+        addr: u64,
+        hit: bool,
+    } {
+        const can_cache = bytes.len <= std.math.maxInt(u16);
+        const h = if (can_cache) hashBytes(bytes) else 0;
+        if (can_cache) {
+            for (self.const_entries[0..self.const_len]) |e| {
+                if (e.len == bytes.len and e.hash == h and std.mem.eql(u8, e.ptr[0..bytes.len], bytes)) {
+                    return .{ .addr = e.addr, .hit = true };
+                }
+            }
+        }
+        // overwriting bytes a queued dispatch still reads would change its inputs, so running out stops here
+        const slot = pages.reserve(bytes.len, owner) orelse @panic("Metal constant pages full before an idle GPU");
+        @memcpy(slot.ptr[0..bytes.len], bytes);
+        if (can_cache) {
+            const entry: ConstEntry = .{ .ptr = slot.ptr, .addr = slot.addr, .len = @intCast(bytes.len), .hash = h };
+            self.const_entries[self.const_next] = entry;
+            self.const_next = (self.const_next + 1) % const_cache_cap;
+            if (self.const_len < const_cache_cap) self.const_len += 1;
+        }
+        return .{ .addr = slot.addr, .hit = false };
+    }
+};
+
+pub fn hashBytes(bytes: []const u8) u64 {
+    var h: u64 = 0xcbf29ce484222325;
+    for (bytes) |b| {
+        h ^= b;
+        h *%= 0x100000001b3;
+    }
+    return h;
+}

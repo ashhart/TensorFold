@@ -436,6 +436,13 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     b.step("test-lfm2", "The LFM2-MoE family's tests: config, draws, state and its shared rounds on this Mac's GPU").dependOn(&lfm2_tests.step);
     const lfm2_dspark = b.addRunArtifact(b.addTest(.{ .root_module = engine, .filters = &.{"lfm2 dspark:"} }));
     b.step("test-lfm2-dspark", "LFM2's taps for a drafter: the tap kernel on this Mac's GPU").dependOn(&lfm2_dspark.step);
+    const exl3_start = b.addTest(.{
+        .root_module = engine,
+        .filters = &.{"Inkling EXL3 startup:"},
+        .test_runner = .{ .path = b.path("zig/lane_start_runner.zig"), .mode = .simple },
+    });
+    b.step("test-inkling2-exl3-startup-host", "Metal EXL3 startup with a drafter, without a device")
+        .dependOn(&b.addRunArtifact(exl3_start).step);
     const inkling2_small = b.addRunArtifact(b.addTest(.{ .root_module = engine, .filters = &.{"inkling2 small:"} }));
     b.step("test-inkling2-small-metal", "Inkling 2 Small EXL3 Metal forward bit-exactness on a synthetic 6-layer model").dependOn(&inkling2_small.step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes })).step);

@@ -151,7 +151,8 @@ pub const Backend = struct {
     }
 
     pub fn facts(b: *const Backend) lanes.Model {
-        return .{ .exact_width = window_rows, .gpu_tokens = false, .mtp = false, .speculate = false, .hidden_rows = true, .plain_share = true, .batch_rows = round_rows, .max_streams = engine.max_slots, .streams_exact = true, .copy_drafts = b.copy_drafts };
+        // a drafter's window_costs price lone rounds alone: shared rounds keep its shared_costs
+        return .{ .window_costs_lone = true, .exact_width = window_rows, .gpu_tokens = false, .mtp = false, .speculate = false, .hidden_rows = true, .plain_share = true, .batch_rows = round_rows, .max_streams = engine.max_slots, .streams_exact = true, .copy_drafts = b.copy_drafts };
     }
 
     pub fn admits(b: *const Backend, prompt: usize, max_new: usize) bool {
