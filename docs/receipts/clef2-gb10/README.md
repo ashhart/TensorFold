@@ -99,3 +99,54 @@ bash zig/tests/cuda/joint_lex_abi.sh
 ```
 
 The ABI test also ran with a five-argument image built from `cbb2e25b9`. Symbol lookup refused it before launch. The current image produced 64 exact row-major sums. Across the two layout fixtures the packed outputs matched all 24,576 FP32 values from that earlier kernel byte for byte.
+
+## CUDA BF16 decision prefill
+
+The baseline is the decision engine at `d56a7e6b0c37609d52e1c64f55c68fcd429c817f`. The candidate is `181d3cc7547cfeb0019d4b3052a22a81e694570f`. The ordinary generation build on main at `cbb2e25b9` does not expose this Clef readout.
+
+In the full-record path, the precision module computes all BF16 rows before the lane passes them to the joint head in order. The earlier windowed engine's wide-prefill code is bypassed. The candidate keeps the stacked BF16 experts in checkpoint order on the device. This avoids packing them at load and unpacking both matrices of each active expert on every decision. The head still consumes up to 16 rows per step. Generation and quantized loaders retain their existing layouts and windows.
+
+### Matched release runs
+
+Both builds used the same Linux GB10, Zig 0.17.0, CUDA 13.0.88 and checkpoint from the BF16 execution section. Build and serve each as above. Use the candidate's smoke client against both servers by running `python3 tools/clef2_smoke.py --check-reference --prefill`. The smoke command checks the selected regressions and emits the five-record digest. The timing experiment separately measured complete loopback requests, including the head and response. It used one warm-up invoice, then the rows below in order, reverse order and finally within the original 32-record suite. Times are median seconds with minimum and maximum in parentheses. The baseline ran first. Some ranges overlap and the 8,192-token gain is small.
+
+| Input tokens | Parent | Candidate | Median speedup |
+|---:|---:|---:|---:|
+| 258 | 0.46408 (0.4622–0.48031) | 0.38834 (0.38384–0.41593) | 1.195× |
+| 1690 | 1.05333 (1.03288–1.34567) | 0.88283 (0.88211–1.24578) | 1.193× |
+| 2048 | 1.12501 (1.12222–1.20916) | 1.02307 (1.01538–1.15223) | 1.100× |
+| 2049 | 1.13308 (1.13287–1.17545) | 1.04568 (1.02642–1.06611) | 1.084× |
+| 2050 | 1.14762 (1.13404–1.15984) | 1.04961 (1.03346–1.06703) | 1.093× |
+| 2051 | 1.14523 (1.13671–1.16433) | 1.04529 (1.03946–1.06551) | 1.096× |
+| 8192 | 4.99184 (4.99035–5.03839) | 4.91032 (4.90695–4.97056) | 1.017× |
+
+The process high-water mark including model loading was 47.65 GiB on the parent and 54.92 GiB on the candidate. During requests the maximum sampled RSS was 2.54 and 2.23 GiB respectively. The system minimum available memory was 48.12 and 48.33 GiB. These are Linux host readings at 50 ms intervals on a shared-memory machine. They cannot isolate device allocations.
+
+| SHA-256 | Parent | Candidate |
+|---|---|---|
+| Serving executable | `edfcbd1605c675b655e9be1e0e12836b61fe1e2ab8f4b619233e44fe98112424` | `092dd0d7d4ad4602caf9678bdc86c881a104fdb9e5a8aa6a49651a1c525349c6` |
+| Mapped library | `102a78c87e86e7fdd9226d24b59568fe78d7e8802d11ddb17c09f27ed0de429c` | `b3e97311351b3dd039dd94abdfaf3a32a6c575607017522f661c90f6e0c2ff46` |
+
+The two libraries came from identical CUDA sources. The SHA-256 of `cuobjdump --dump-sass` output was `bf7a005958901a78d89b4163a27f152f0b91f58ddaf92144875c1fa0ca45e69a` for both. The embedded lexical image in both servers matched the SM121 joint image above.
+
+### Decision and generation checks
+
+The release replies matched exactly across all three 32-record sets above, including all raw probabilities, answers and usage. The five boundary replies together hashed to `1a4ae00e91e652cbc83fde25f33f1006c7c6879c727d265f32aad872514c9cdc` with the smoke command. Both services reproduced the 258- and 2,049-token replies after disconnecting an active 8,192-token decision.
+
+Ordinary Qwen4-35B-A3B generation used the TFQ-Ultra checkpoint at `0af8c5821b3f428dc3a5dce9c856ad9da8c14777` with the fast-projection override unset. Both builds and the lexical parent at `73573fe15` produced identical greedy text and token IDs on 10- and 236-token prompts. Each recorded one streaming disconnect after three nonempty chunks, returned to idle and reproduced both generations on the same instance.
+
+Separate probe runs used the same executables and a diagnostic library. Their responses matched the uninstrumented runs at all five lengths. All 154 payloads per length matched byte for byte, covering prompt IDs, 30 convolution tails, the FP32 and BF16 carries at 30 recurrent layers, PLE n-gram history and convolution tail, and every BF16 readout row. Production skips the final update when no subsequent block consumes it. The probe additionally computed that update on independent scratch space and compared the diagnostic terminal states in both precisions. No probe timings enter the table.
+
+| Tokens | Rows covered by the last live carry | Response SHA-256 | State manifest SHA-256 |
+|---:|---:|---|---|
+| 2048 | 1984 | `e308f47bc923df9341bdc17a4d630aea7fd55adf307fd468a73f699131ec775f` | `beb3945c78cdfaf2b5aa975a2b85a9fedf24ccc165b8611376099ba514f9b879` |
+| 2049 | 2048 | `e7e3b2f7b798720cc0b281f993226299fc6ca41511667e1b28894c6bf81c3673` | `388278e6ea04ba4d4f4fe121dd688c08f57b50cf3486088d1220260090bd0113` |
+| 2050 | 2048 | `866b864c6c237586737f2ba4d8b2c75d1f34114ff7543afaddd12888ac90bb62` | `b9c0ccaf00543f5e28b3a518c95b133e4039203ef7bd321687d83e7072738bdd` |
+| 2051 | 2048 | `229645620664bd64f31cca02c37e9a7a63caa95cea71ad2ea9425e5683e686e8` | `59aba174fa8202a647633563eee60e7e384782fbe88f2e5ec565a726456107b7` |
+| 8192 | 8128 | `dc0eceea7fe8c1075d7bf8251d0551c2463cc3ee0e23a0c1e265b7df15d943d3` | `6edb57767eb7cab9cffc72bb1efadf64e4aeb3324fbaac4ce655429967432e8f` |
+
+Response digests use the same sorted JSON as the smoke client. For each state group, concatenate the raw bytes in layer order and take SHA-256. The manifest digest hashes the sorted JSON mapping of group names to hex digests. The groups are `ids`, `conv_bf16`, `carry_fp32`, `carry_bf16`, `diagnostic_final_fp32`, `diagnostic_final_bf16`, `ple_ngram_ids`, `ple_conv_bf16` and `readout_bf16`.
+
+### Build and device coverage
+
+The candidate passed all 173 host and cross-build steps with 1,143 tests passing and one skipped. The SM121 diagnostic runner used the same CUDA sources and launcher code, with the separate K32 registration change at `3fa64a811` applied to the test registry only. The two filters from the kernel and host section above passed 53/53 and 38/38 kernels, catching all 52 and 38 respective controls. A further filter for `'Qwen4 GDN' 'Qwen4 PLE' qwen4_gdn qwen4_ple` passed 16/16 kernels and caught all 56 controls. No live resource records differed. The filters overlap. The fast-projection suite passed 127 byte-for-byte cases.
