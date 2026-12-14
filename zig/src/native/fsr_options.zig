@@ -4,6 +4,11 @@ pub fn refuse(o: anytype, problem: *[]const u8) bool {
         problem.* = why;
         return true;
     }
+    const sys = @import("sys");
+    if (sys.metal_ple_stage.refusal(sys.environment.rawText("TF_METAL_ASYNC_PLE_STAGE"))) |why| {
+        problem.* = why;
+        return true;
+    }
     return false;
 }
 
