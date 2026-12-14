@@ -7,6 +7,9 @@ validated or not, and is what to read when auditing what a build can be told to 
 `TF_DSV41_FORESPARK` uses a strict `0`/`1` contract in the DeepSeek draft-settings reader. Unset is off; blank,
 padded and word values are refused. Its joint-round scope is described in [Environment validation](environment.md).
 
+`TF_CUDA_HOST_KV_PAGING` is also strict `0`/`1`: unset is off; blank, padded and word values are refused at CUDA
+startup, and `1` is refused by name on every CUDA model, as [Environment validation](environment.md) describes.
+
 ## How the list stays complete
 
 `python3 tools/zig/env_names.py` rebuilds the list from the source and fails when this page disagrees with it. It finds
@@ -311,6 +314,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_CUDA_CARVEOUT_SOCKET` | release, tool, test | loads |
 | `TF_CUDA_CARVEOUT_SOURCE` | release, tool, test | other |
 | `TF_CUDA_DEVICE` | release, tool, test | other |
+| `TF_CUDA_HOST_KV_PAGING` | release, tool, test | other |
 | `TF_CUDA_HOST_WFE` | release, tool, test | other |
 | `TF_CUDA_MEMORY_RECEIPTS` | release, tool, test | logs |
 | `TF_CUDA_POOL_AFTER_WARMUP` | release, tool, test | other |

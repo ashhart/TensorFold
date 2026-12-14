@@ -115,6 +115,8 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     const cli_run = b.addRunArtifact(b.addTest(.{ .root_module = cli }));
     const cli_feedback = b.addRunArtifact(b.addTest(.{ .root_module = cli, .filters = &.{"the decode feedback switch"} }));
     if (b.top_level_steps.get("test-cuda-decode-feedback-host")) |feedback| feedback.step.dependOn(&cli_feedback.step);
+    const cli_paging = b.addRunArtifact(b.addTest(.{ .root_module = cli, .filters = &.{"the host KV paging switch"} }));
+    if (b.top_level_steps.get("test-cuda-host-kv-paging")) |paging| paging.step.dependOn(&cli_paging.step);
     const models_cli = checkpointCli(b, host, .debug, false, native_modules.engines, mods.core);
     models_cli.root_source_file = b.path("zig/src/cli/models.zig");
     const models_run = b.addRunArtifact(b.addTest(.{ .root_module = models_cli }));

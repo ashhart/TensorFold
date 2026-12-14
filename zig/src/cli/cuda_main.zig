@@ -421,10 +421,11 @@ fn run(gpa: std.mem.Allocator, io: std.Io, e: *nemotron.Engine, o: Options) !u8 
     return 0;
 }
 
-/// Refused before the CUDA driver opens: malformed settings, then the dormant decode feedback ring by name.
+/// Refused before the CUDA driver opens: malformed settings, the decode feedback ring, then host KV paging, by name.
 fn startRefusal(a: std.mem.Allocator, environment: anytype, flags: @import("sys").environment.Flags) !?[]const u8 {
     if (try @import("sys").environment.refusal(a, environment, flags)) |why| return why;
-    return @import("native_engines").decode_feedback.refusal();
+    if (try @import("native_engines").decode_feedback.refusal()) |why| return why;
+    return @import("native_engines").host_kv_paging.refusal();
 }
 
 test "the decode feedback switch refuses on the direct CUDA CLI by cuda.open's name" {
@@ -446,6 +447,27 @@ test "the decode feedback switch refuses on the direct CUDA CLI by cuda.open's n
     _ = env.setenv("TF_X_DECODE_FEEDBACK", "on", 1);
     const malformed = (try startRefusal(a, &environ, .{ .cuda = true })).?;
     try std.testing.expect(std.mem.startsWith(u8, malformed, "TF_X_DECODE_FEEDBACK=\"on\": expected 0 or 1"));
+}
+
+test "the host KV paging switch refuses on the direct CUDA CLI by cuda.open's name" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const env = @import("sys").env;
+    const refused = @import("native_engines").host_kv_paging.refused;
+    var environ: std.process.Environ.Map = .{ .array_hash_map = .empty, .allocator = a };
+    try std.testing.expect(try startRefusal(a, &environ, .{ .cuda = true }) == null);
+    defer _ = env.unsetenv("TF_CUDA_HOST_KV_PAGING");
+    for ([_][:0]const u8{ "0", "1" }) |raw| {
+        try environ.put("TF_CUDA_HOST_KV_PAGING", raw);
+        _ = env.setenv("TF_CUDA_HOST_KV_PAGING", raw, 1);
+        const why = try startRefusal(a, &environ, .{ .cuda = true });
+        if (raw[0] == '0') try std.testing.expect(why == null) else try std.testing.expectEqualStrings(refused, why.?);
+    }
+    try environ.put("TF_CUDA_HOST_KV_PAGING", "on");
+    _ = env.setenv("TF_CUDA_HOST_KV_PAGING", "on", 1);
+    const malformed = (try startRefusal(a, &environ, .{ .cuda = true })).?;
+    try std.testing.expect(std.mem.startsWith(u8, malformed, "TF_CUDA_HOST_KV_PAGING=\"on\": expected 0 or 1"));
 }
 
 test "the device ordinal comes from --device, then TF_CUDA_DEVICE, else 0" {
