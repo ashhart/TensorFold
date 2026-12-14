@@ -109,6 +109,12 @@ const PV = struct {
     pub fn visionBytes(_: *Self, _: std.mem.Allocator, _: std.Io, _: []const u8, _: usize, _: usize, _: Api.VisionOpen, _: *@import("config.zig").Problem) !u64 {
         return 0;
     }
+    pub fn decisionBytes(_: std.mem.Allocator, _: std.Io, o: Api.Open, _: usize, _: bool) !u64 {
+        return if (o.vision == null) 1 else 0;
+    }
+    pub fn attachDecision(_: *Self, _: std.mem.Allocator, _: std.Io, _: []const u8, _: *Engine, _: anytype, _: bool) !void {
+        return error.IncompatibleClefPrecision;
+    }
     pub fn openVision(_: *Self, _: std.mem.Allocator, _: std.Io, _: []const u8, _: usize, _: usize, _: Api.VisionOpen, _: *@import("config.zig").Problem) !*Vision {
         return error.PlantedVision;
     }
@@ -123,6 +129,20 @@ const PV = struct {
         live = null;
     }
 };
+
+test "Qwen4 native host: failed decision attachment releases the adapter before retry" {
+    var f = try fixture.Fixture.open();
+    defer f.close();
+    const path = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{f.tmp.sub_path});
+    defer a.free(path);
+    const H = @import("native_host.zig").Host(PV, Api, L);
+    const o: Api.Open = .{ .dir = path, .model_type = "qwen4", .context = 32, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0 };
+    for (0..2) |_| {
+        var problem: @import("config.zig").Problem = .{};
+        try t.expectError(error.IncompatibleClefPrecision, H.open(a, std.testing.io, o, &problem));
+        try t.expect(PV.live == null);
+    }
+}
 
 test "Qwen4 native host: a failed vision open leaves initialized cleanup state" {
     var f = try fixture.Fixture.open();
