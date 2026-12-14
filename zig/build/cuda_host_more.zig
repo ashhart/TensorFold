@@ -82,6 +82,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     cli.addImport("core", mods.core);
     cli.addImport("lanes", mods.lanes);
     cli.addImport("nemotron", mods.nemotron);
+    cli.addImport("native_engines", native_modules.engines);
     cli.addOptions("build_options", build_options);
     const checkpoint_cli = checkpointCli(b, host, .debug, false, native_modules.engines, mods.core);
     cli.addImport("checkpoint_cli", checkpoint_cli);
@@ -112,6 +113,8 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     b.step("test-info-config", "Info shares the checkpoint config reader and diagnostics").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{"issue 934:"} })).step);
     b.step("test-info-start-host", "Info prices omitted and automatic parallel exactly as serve requests them").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{ "info --context", "info prices a Qwen3.8-27B" } })).step);
     const cli_run = b.addRunArtifact(b.addTest(.{ .root_module = cli }));
+    const cli_paging = b.addRunArtifact(b.addTest(.{ .root_module = cli, .filters = &.{"the host KV paging switch"} }));
+    if (b.top_level_steps.get("test-cuda-host-kv-paging")) |paging| paging.step.dependOn(&cli_paging.step);
     const models_cli = checkpointCli(b, host, .debug, false, native_modules.engines, mods.core);
     models_cli.root_source_file = b.path("zig/src/cli/models.zig");
     const models_run = b.addRunArtifact(b.addTest(.{ .root_module = models_cli }));
