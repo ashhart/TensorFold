@@ -68,7 +68,7 @@ fn plan(control: Control) struct { kind: Kind, gate: ?g.Gate } {
     return switch (control) {
         .production => .{ .kind = .quant, .gate = null },
         .quant_scale => .{ .kind = .quant, .gate = .shapes },
-        .dot_index, .gate_up_order, .gate_up_scales => .{ .kind = .gate_up, .gate = .shapes },
+        .dot_index, .dot_one, .gate_up_order, .gate_up_scales => .{ .kind = .gate_up, .gate = .shapes },
         .down_order, .expert_bound => .{ .kind = .down, .gate = .shapes },
         .nan_zero, .nan_payload => .{ .kind = .gate_up, .gate = .nonfinite },
     };
@@ -274,6 +274,12 @@ pub const Probe = struct {
             picks[0] = 2;
             picks[1] = 5;
             picks[2] = 4;
+            // Rate 9 on gate, up and down respectively, even in the one-row fixture.
+            if (p.rows == 1) {
+                picks[3] = 6;
+                picks[4] = 1;
+                picks[5] = 3;
+            }
         }
         p.picks_host = picks;
         const r = &p.rig;
