@@ -26,6 +26,11 @@ pub fn selectTile(rows: usize, format: anytype, prompt_kernel_tile: usize) usize
     };
 }
 
+// Clef reads the original matrices directly. Grouped generation requires tiled weights.
+pub fn useRowMajor(fmt: sf.Format, decision_only: bool) bool {
+    return decision_only and fmt == .bf16_stacked;
+}
+
 pub const PlanLayout = struct {
     members: usize,
     items: usize,
@@ -202,6 +207,7 @@ pub fn Experts(comptime C: type) type {
         experts: usize,
         hidden: usize,
         intermediate: usize,
+        row_major: bool,
 
         pub fn matches(r: *const Reader, c: *const cfg.Config) bool {
             return c.experts > 0 and c.quant.mode != .exl3 and r.stats.routed != .none;
@@ -212,9 +218,10 @@ pub fn Experts(comptime C: type) type {
             return deviceBytes(r.stats.routed, c, rows, C.grouped.small);
         }
 
-        pub fn load(a: std.mem.Allocator, r: *Reader, g: anytype, rows: usize, p: *cfg.Problem) !Self {
+        pub fn load(a: std.mem.Allocator, r: *Reader, g: anytype, rows: usize, decision_only: bool, p: *cfg.Problem) !Self {
             const c = g.c;
             const fmt = r.stats.routed;
+            const row_major = useRowMajor(fmt, decision_only);
             if (fmt == .none) return p.reject("safetensors routed experts");
             try moe.geometry(c);
             if (!C.kernels.available) return error.BuiltWithoutKernels;
@@ -259,13 +266,14 @@ pub fn Experts(comptime C: type) type {
                 .none => unreachable,
                 .nvfp4 => try loadNvfp4Layers(a, driver, stream, r, c, layers, &loaded, p),
                 .fp8_block128 => try loadFp8Layers(a, driver, r, c, layers, &loaded, p),
-                .bf16_stacked, .bf16_stacked_weight, .bf16_per_expert => try loadBf16Layers(a, driver, stream, &kernels.bf16, r, c, fmt, layers, &loaded, p),
+                .bf16_stacked, .bf16_stacked_weight, .bf16_per_expert => try loadBf16Layers(a, driver, stream, &kernels.bf16, r, c, fmt, layers, &loaded, row_major),
             }
             try g.backend.drain();
 
             return .{
                 .a = a,
                 .router_mod = router_mod,
+                .row_major = row_major,
                 .router = router,
                 .kernels = kernels,
                 .plan_buf = plan_buf,
@@ -431,14 +439,14 @@ pub fn Experts(comptime C: type) type {
             }
         }
 
-        fn loadBf16Layers(a: std.mem.Allocator, driver: *const C.Driver, stream: C.Stream, packer: *const C.experts.Bf16Experts, r: *Reader, c: *const cfg.Config, fmt: sf.Format, layers: []LayerBuffers, loaded: *usize, _: *cfg.Problem) !void {
+        fn loadBf16Layers(a: std.mem.Allocator, driver: *const C.Driver, stream: C.Stream, packer: *const C.experts.Bf16Experts, r: *Reader, c: *const cfg.Config, fmt: sf.Format, layers: []LayerBuffers, loaded: *usize, row_major: bool) !void {
             const lb = try bf16LayerBytes(c);
             const up_one = lb.up / c.experts;
             const dn_one = lb.down / c.experts;
             const half_up = up_one / 2;
             const batch = @min(@as(usize, 16), c.experts);
 
-            var stage = try C.DeviceBuffer.alloc(driver, batch * @max(up_one, dn_one));
+            var stage = try C.DeviceBuffer.alloc(driver, if (row_major) 0 else batch * @max(up_one, dn_one));
             defer stage.free();
             errdefer stream.synchronize() catch {};
             const host_stage: []u8 = if (fmt == .bf16_per_expert) try a.alloc(u8, batch * @max(up_one, dn_one)) else &.{};
@@ -494,13 +502,17 @@ pub fn Experts(comptime C: type) type {
                     };
                     inline for (matrices) |m| {
                         const source, const destination, const per, const n, const k = m;
-                        var from: usize = 0;
-                        while (from < c.experts) {
-                            const count = @min(batch, c.experts - from);
-                            try stage.upload(0, source[from * per ..][0 .. count * per]);
-                            try packer.pack(stream, stage.ptr, .{ .stride = n * k, .ld = k, .in_out = false }, try destination.at(from * per), count, n, k);
-                            try stream.synchronize();
-                            from += count;
+                        if (row_major) {
+                            try destination.upload(0, source);
+                        } else {
+                            var from: usize = 0;
+                            while (from < c.experts) {
+                                const count = @min(batch, c.experts - from);
+                                try stage.upload(0, source[from * per ..][0 .. count * per]);
+                                try packer.pack(stream, stage.ptr, .{ .stride = n * k, .ld = k, .in_out = false }, try destination.at(from * per), count, n, k);
+                                try stream.synchronize();
+                                from += count;
+                            }
                         }
                     }
                 }
@@ -537,6 +549,7 @@ pub fn Experts(comptime C: type) type {
         }
 
         pub fn forward(self: *const Self, g: anytype, layer: usize, x: anytype, logits: anytype, shared_gate: anytype, shared: anytype, picks: anytype, weights: anytype, acts: anytype, expert_out: anytype, y: anytype) !void {
+            if (self.row_major) return error.Qwen4GroupedLayoutRequired;
             const rows = x.rows;
             if (rows == 0 or rows > self.max_rows or layer >= self.layers.len) return error.Qwen4RouterShape;
             const width = self.hidden;
