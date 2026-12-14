@@ -236,9 +236,25 @@ pub const HcPost = struct {
 pub const nax_fused = @import("exl3_nax_fused.zig");
 pub const PostNorm = nax_fused.PostNorm;
 pub const NormqPlan = nax_fused.NormqPlan;
+pub const RopeOut = nax_fused.RopeOut;
 pub const tryNormqRotInNoBarrier = nax_fused.tryNormqRotInNoBarrier;
 pub const finishNormqWqbNax = nax_fused.finishNormqWqbNax;
+pub const tryProjRopeNax = nax_fused.tryProjRopeNax;
 pub const tryFusedOutputNax = nax_fused.tryFusedOutputNax;
+
+/// Larger launch chunk for Metal 4 NAX dense prefill (only needs rotated + sums, not TwoSum partials).
+pub fn naxChunkRows(k: usize, n: usize, rows: u32, max_base: u32, scratch_bytes: usize) ?u32 {
+    if (rows <= max_base) return null;
+    const per_row = k * 2 + n * 4;
+    if (per_row == 0 or scratch_bytes <= 512) return null;
+    const raw = @min(@as(usize, rows), (scratch_bytes - 512) / per_row);
+    var cap: u32 = @intCast(if (raw >= 128) (raw & ~@as(usize, 127)) else raw);
+    while (cap > max_base) : (cap -= 128) {
+        const need = x3_fast.partialsOffset(k, n, cap) catch continue;
+        if (need <= scratch_bytes) return cap;
+    }
+    return null;
+}
 
 /// Arguments for the 8-wave overlapped EXL3 MoE pass (shared expert + router + routed experts).
 pub const OverlappedMoe = struct {

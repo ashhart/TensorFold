@@ -90,6 +90,7 @@ pub const LoadOptions = struct {
 pub const Pipelines = struct {
     rotate_in: mtl.Pipeline,
     rotate_out: mtl.Pipeline,
+    rotate_out_rope: mtl.Pipeline,
     rotate_out_reduce: mtl.Pipeline,
     dense: [4][5]mtl.Pipeline,
     narrow: [4][5]mtl.Pipeline,
@@ -166,6 +167,7 @@ pub const Pipelines = struct {
         var p: Pipelines = undefined;
         p.rotate_in = try one(device, lib, "tf_exl3_fast_rotate_in", &loaded, &count);
         p.rotate_out = try one(device, lib, "tf_exl3_fast_rotate_out", &loaded, &count);
+        p.rotate_out_rope = try one(device, lib, "tf_exl3_rotate_out_rope", &loaded, &count);
         p.rotate_out_reduce = try one(device, lib, "tf_exl3_rotate_out_reduce", &loaded, &count);
         for (0..4) |hi| {
             for (0..5) |ri| p.dense[hi][ri] = try one(device, lib, dense_names[hi][ri], &loaded, &count);
@@ -200,6 +202,7 @@ pub const Pipelines = struct {
     pub fn deinit(p: *Pipelines) void {
         p.rotate_in.deinit();
         p.rotate_out.deinit();
+        p.rotate_out_rope.deinit();
         p.rotate_out_reduce.deinit();
         for (0..4) |hi| {
             for (0..5) |ri| p.dense[hi][ri].deinit();

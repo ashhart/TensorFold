@@ -75,9 +75,29 @@ const WobPostArgs = extern struct {
     pad0: f32 = 0,
 };
 
+const RotRopeArgs = extern struct {
+    rows: u32,
+    n: u32,
+    head_dim: u32,
+    positions: u32,
+    sv_signs: u32,
+    has_bias: u32,
+    pad0: u32 = 0,
+    pad1: u32 = 0,
+};
+
+pub const RopeOut = struct {
+    pos: Ref,
+    table: Ref,
+    head_dim: u32,
+    ix_head_dim: u32 = 0,
+    positions: u32,
+};
+
 comptime {
     std.debug.assert(@sizeOf(WoGroup) == 56 and @sizeOf(WoArgs) == 928);
     std.debug.assert(@sizeOf(NormqRotArgs) == 32 and @sizeOf(WobPostArgs) == 24);
+    std.debug.assert(@sizeOf(RotRopeArgs) == 32);
 }
 
 /// Prepared state from `tryNormqRotInNoBarrier` consumed by `finishNormqWqbNax` after the caller's barrier.
@@ -151,17 +171,95 @@ pub fn tryNormqRotInNoBarrier(
     return plan;
 }
 
-/// Finishes `wq_b` (& optional `ix_wq_b`) NAX matmul + `rotate_out` after `tryNormqRotInNoBarrier` and its barrier.
+/// Fused dense `rotate_out` + head-tail 64-dim RoPE (no trailing barrier); bit-equal to `rotate_out` + `g.rope`.
+pub fn encodeRotateOutRopeNoBarrier(
+    fp: *const x3_fast.Pipelines,
+    e: mtl.ComputeEncoder,
+    m: Matrix,
+    sums: x3.View,
+    out: Ref,
+    pos: Ref,
+    table: Ref,
+    rows: u32,
+    head_dim: u32,
+    positions: u32,
+) void {
+    const bias = m.bias orelse m.svh;
+    const args: RotRopeArgs = .{
+        .rows = rows,
+        .n = @intCast(m.n),
+        .head_dim = head_dim,
+        .positions = positions,
+        .sv_signs = @intFromBool(m.svh_format == .packed_signs),
+        .has_bias = @intFromBool(m.bias != null),
+    };
+    e.setPipeline(fp.rotate_out_rope);
+    e.setBuffer(sums.buffer, sums.offset, 0);
+    e.setBuffer(m.svh.buffer, m.svh.offset, 1);
+    e.setBuffer(bias.buffer, bias.offset, 2);
+    e.setBuffer(out.buf, out.off, 3);
+    e.setBuffer(pos.buf, pos.off, 4);
+    e.setBuffer(table.buf, table.off, 5);
+    e.setValue(args, 6);
+    const width: usize = (m.n / 128 + 3) / 4;
+    e.dispatchGroups(.{ .width = width, .height = rows }, .{ .width = 128 });
+}
+
+/// Runs NAX dense projection + fused head-tail 64-dim RoPE in scratch-sized chunks; returns false to fall back.
+pub fn tryProjRopeNax(
+    fp: *const x3_fast.Pipelines,
+    np: *const x3_nax.Pipelines,
+    map: *const std.AutoHashMapUnmanaged(u64, NaxEntry),
+    e: mtl.ComputeEncoder,
+    m: Matrix,
+    in: Ref,
+    out: Ref,
+    pos: Ref,
+    table: Ref,
+    rows: u32,
+    head_dim: u32,
+    positions: u32,
+    scratch: Ref,
+) !bool {
+    if (rows == 0 or head_dim < 128 or head_dim % 128 != 0 or m.n % head_dim != 0) return false;
+    const ne = map.get(nax_lane.trellisKey(m)) orelse return false;
+    const avail = scratch.buf.length() -| scratch.off;
+    const per_row = m.k * 2 + m.n * 4;
+    if (per_row == 0 or avail <= 512) return false;
+    const raw = @min(@as(usize, rows), (avail - 512) / per_row);
+    const step: u32 = @intCast(if (raw >= 32) (raw & ~@as(usize, 31)) else raw);
+    if (step == 0) return false;
+    var r: u32 = 0;
+    while (r < rows) : (r += step) {
+        const n = @min(step, rows - r);
+        const rs: x3.Rows = .{ .count = n, .x_stride = m.k, .y_stride = m.n, .output = .bf16 };
+        const xv = view(at(in, @as(usize, r) * m.k * 2));
+        const yv = at(out, @as(usize, r) * m.n * 2);
+        const pv = at(pos, @as(usize, r) * 4);
+        const sv = view(scratch);
+        const sums = view(at(scratch, try x3_fast.sumsOffset(m.k, n)));
+        try x3_fast.encode.encodeDenseRotateIn(fp, e, m, xv, sv, rs);
+        np.encodeMatmul(e, m, ne.kind, ne.buf, ne.off, sv, sums, n);
+        encodeRotateOutRopeNoBarrier(fp, e, m, sums, yv, pv, table, n, head_dim, positions);
+        e.barrier();
+    }
+    return true;
+}
+
+/// Finishes `wq_b` (& optional `ix_wq_b`) NAX + `rotate_out` (or fused RoPE); returns true if RoPE ran.
 pub fn finishNormqWqbNax(
     fp: *const x3_fast.Pipelines,
     np: *const x3_nax.Pipelines,
     e: mtl.ComputeEncoder,
     plan: NormqPlan,
-    out0: Ref,
-    out1: ?Ref,
+    q_out: Ref,
+    qrope_out: Ref,
+    ixq_out: ?Ref,
+    ixqr_out: ?Ref,
+    rope: ?RopeOut,
     rows: u32,
     scratch: Ref,
-) !void {
+) !bool {
     const sv0 = view(at(scratch, plan.off0));
     const sm0 = view(at(scratch, plan.off0 + plan.sum0));
     np.encodeMatmulNoBarrier(e, plan.m0, plan.ne0.kind, plan.ne0.buf, plan.ne0.off, sv0, sm0, rows);
@@ -171,14 +269,28 @@ pub fn finishNormqWqbNax(
         np.encodeMatmulNoBarrier(e, m1, plan.ne1.?.kind, plan.ne1.?.buf, plan.ne1.?.off, sv1, sm1, rows);
     }
     e.barrier();
+    if (rope) |ro| {
+        const ok0 = ro.head_dim >= 128 and ro.head_dim % 128 == 0 and plan.m0.n % ro.head_dim == 0;
+        const ok1 = if (plan.m1) |m1| (ro.ix_head_dim >= 128 and ro.ix_head_dim % 128 == 0 and m1.n % ro.ix_head_dim == 0) else true;
+        if (ok0 and ok1) {
+            encodeRotateOutRopeNoBarrier(fp, e, plan.m0, sm0, qrope_out, ro.pos, ro.table, rows, ro.head_dim, ro.positions);
+            if (plan.m1) |m1| {
+                const sm1 = view(at(scratch, plan.off1 + plan.sum1));
+                encodeRotateOutRopeNoBarrier(fp, e, m1, sm1, ixqr_out.?, ro.pos, ro.table, rows, ro.ix_head_dim, ro.positions);
+            }
+            e.barrier();
+            return true;
+        }
+    }
     const rs0: x3.Rows = .{ .count = rows, .x_stride = plan.m0.k, .y_stride = plan.m0.n, .output = .bf16 };
-    try x3_fast.encode.encodeDenseRotateOutNoBarrier(fp, e, plan.m0, sm0, view(out0), rs0);
+    try x3_fast.encode.encodeDenseRotateOutNoBarrier(fp, e, plan.m0, sm0, view(q_out), rs0);
     if (plan.m1) |m1| {
         const sm1 = view(at(scratch, plan.off1 + plan.sum1));
         const rs1: x3.Rows = .{ .count = rows, .x_stride = m1.k, .y_stride = m1.n, .output = .bf16 };
-        try x3_fast.encode.encodeDenseRotateOutNoBarrier(fp, e, m1, sm1, view(out1.?), rs1);
+        try x3_fast.encode.encodeDenseRotateOutNoBarrier(fp, e, m1, sm1, view(ixq_out.?), rs1);
     }
     e.barrier();
+    return false;
 }
 
 /// Fused attention output: actq+wo_a rotate_in -> wo_a NAX -> wo_a out+wo_b in -> wo_b NAX + optional postnorm.
@@ -196,7 +308,7 @@ pub fn tryFusedOutputNax(
     scratch: Ref,
 ) !struct { ran: bool, post_done: bool } {
     const G = wo_a.len;
-    if (G == 0 or G > 16 or rows == 0 or rows > 256) return .{ .ran = false, .post_done = false };
+    if (G == 0 or G > 16 or rows == 0 or rows > 4096) return .{ .ran = false, .post_done = false };
     const ne_b = map.get(nax_lane.trellisKey(wo_b)) orelse return .{ .ran = false, .post_done = false };
     var mats: [16]Matrix = undefined;
     var entries: [16]NaxEntry = undefined;
@@ -249,11 +361,41 @@ pub fn tryFusedOutputNax(
     e.dispatchGroups(.{ .width = (kg / 128 + 3) / 4, .height = rows, .depth = G }, .{ .width = 128 });
     e.barrier();
 
-    // Stage 2: all G wo_a Metal 4 NAX matmuls concurrently.
-    for (0..G) |gi| {
-        const sv = view(at(scratch, offs[gi]));
-        const sums = view(at(scratch, offs[gi] + sum_offs[gi]));
-        np.encodeMatmulNoBarrier(e, mats[gi], entries[gi].kind, entries[gi].buf, entries[gi].off, sv, sums, rows);
+    // Stage 2: all G wo_a Metal 4 NAX matmuls in one single batched dispatch when kinds match.
+    var same_kind = true;
+    for (1..G) |gi| {
+        if (entries[gi].kind != entries[0].kind) {
+            same_kind = false;
+            break;
+        }
+    }
+    if (same_kind) {
+        var ba: x3_nax.BatchArgs = .{ .rows = rows, .k = @intCast(kg), .n = @intCast(ol), .groups = @intCast(G) };
+        var used_ids: [16]@TypeOf(entries[0].buf.id) = undefined;
+        var used_n: usize = 0;
+        for (0..G) |gi| {
+            const b = entries[gi].buf;
+            var seen = false;
+            for (used_ids[0..used_n]) |id| if (id == b.id) {
+                seen = true;
+                break;
+            };
+            if (!seen) {
+                e.useResource(b, 1);
+                used_ids[used_n] = b.id;
+                used_n += 1;
+            }
+            ba.trellis[gi] = b.gpuAddress() + entries[gi].off;
+            ba.rot_off[gi] = scratch.off + offs[gi];
+            ba.sum_off[gi] = scratch.off + offs[gi] + sum_offs[gi];
+        }
+        np.encodeBatchMatmulNoBarrier(e, entries[0].kind, scratch.buf, ba);
+    } else {
+        for (0..G) |gi| {
+            const sv = view(at(scratch, offs[gi]));
+            const sums = view(at(scratch, offs[gi] + sum_offs[gi]));
+            np.encodeMatmulNoBarrier(e, mats[gi], entries[gi].kind, entries[gi].buf, entries[gi].off, sv, sums, rows);
+        }
     }
     e.barrier();
 

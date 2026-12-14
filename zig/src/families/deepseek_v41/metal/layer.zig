@@ -65,7 +65,6 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, io:
     }
     const ma = try mixNorm(x, e, io.x, w.hc_attn, s.mix_a, io.pre, w.attn_norm, .{ s.h, s.hn, s.hq });
     e.barrier();
-    mixFin(x, e, ma);
     const post_opt: ?pipelines.exl3.PostNorm = if (w.x3 != null and wide(c.hidden)) .{
         .x = io.x,
         .pre = s.mix_a[0],
@@ -78,7 +77,7 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, io:
         .x1 = s.x1,
         .eps = c.eps,
     } else null;
-    const post_done = try attn.encodeWithPost(x, e, w, post_opt);
+    const post_done = try attn.encodeWithPost(x, e, w, post_opt, ma);
     if (w.x3 == null) e.barrier();
     try ffnWithPost(x, e, w, io, .{ .experts = c.experts, .topk = c.topk, .route = x.p.route, .plan = x.p.gate_plan, .plan_256 = x.p.gate_plan_256 }, post_done);
 }

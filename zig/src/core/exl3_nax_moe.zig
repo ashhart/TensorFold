@@ -71,8 +71,38 @@ pub const MoeArgs = extern struct {
     num_experts: u32,
 };
 
-/// Maximum bucket entries for up to 512 experts and 4096 slots.
+/// Maximum bucket entries for up to 512 experts and 4096 slots (single-pass).
 pub const max_buckets: usize = 1024;
+/// Maximum bucket entries for chunked 4096-row prefill (up to 512 experts and 32768 slots, bmax=32).
+pub const max_all_buckets: usize = 1536;
+/// Buckets processed per indirect chunked prefill slice (96 * 32 = 3072 slots max).
+pub const slice_buckets_step: u32 = 96;
+/// Maximum slots processed per indirect chunked prefill slice.
+pub const slice_cap_slots: u32 = slice_buckets_step * 32;
+
+pub const SliceArgs = extern struct {
+    slice_idx: u32,
+    b_step: u32,
+    cap_slots: u32,
+    topk: u32,
+    num_experts: u32,
+    n_gu_tiles: u32,
+    n_dn_tiles: u32,
+    hidden: u32,
+    expert_width: u32,
+    pad0: u32 = 0,
+    pad1: u32 = 0,
+    pad2: u32 = 0,
+};
+
+pub const CombineArgs = extern struct {
+    rows: u32,
+    hidden: u32,
+    topk: u32,
+    num_experts: u32,
+    has_shared: u32,
+    pad0: u32 = 0,
+};
 /// Byte size of the bucket metadata tail: buckets[1024] + indirect[6] + bucket_pairs[slots].
 pub fn planBytes(slots: usize) usize {
     const b_bytes = max_buckets * 16;
@@ -82,12 +112,15 @@ pub fn planBytes(slots: usize) usize {
 }
 
 pub fn modeFor(rows: u32) Mode {
-    if (rows > 16) return .p32;
+    if (rows > 32) return .p32;
     return if (rows <= 8) .m4 else .m8;
 }
 
 pub const Pipelines = struct {
     bucket: mtl.Pipeline,
+    bucket_all: mtl.Pipeline,
+    slice_prep: mtl.Pipeline,
+    eout_combine: mtl.Pipeline,
     kinds: [std.enums.values(MoeKind).len]KindPipes,
 
     pub fn load(device: mtl.Device) !Pipelines {
@@ -97,6 +130,12 @@ pub const Pipelines = struct {
         defer lib.deinit();
         const bucket = try mtl.Pipeline.init(device, lib, "tf_exl3_nax_moe_bucket", false);
         errdefer bucket.deinit();
+        const bucket_all = try mtl.Pipeline.init(device, lib, "tf_exl3_nax_moe_bucket_all", false);
+        errdefer bucket_all.deinit();
+        const slice_prep = try mtl.Pipeline.init(device, lib, "tf_exl3_nax_moe_slice_prep", false);
+        errdefer slice_prep.deinit();
+        const eout_combine = try mtl.Pipeline.init(device, lib, "tf_exl3_nax_moe_eout_combine", false);
+        errdefer eout_combine.deinit();
 
         const all = std.enums.values(MoeKind);
         var kinds: [all.len]KindPipes = undefined;
@@ -121,11 +160,14 @@ pub const Pipelines = struct {
             kinds[i] = .{ .gu_m4 = gu4, .dn_m4 = dn4, .gu_m8 = gu8, .dn_m8 = dn8, .p32 = p32 };
             built += 1;
         }
-        return .{ .bucket = bucket, .kinds = kinds };
+        return .{ .bucket = bucket, .bucket_all = bucket_all, .slice_prep = slice_prep, .eout_combine = eout_combine, .kinds = kinds };
     }
 
     pub fn deinit(self: *Pipelines) void {
         for (&self.kinds) |*kp| kp.deinit();
+        self.eout_combine.deinit();
+        self.slice_prep.deinit();
+        self.bucket_all.deinit();
         self.bucket.deinit();
     }
 
@@ -222,6 +264,114 @@ pub const Pipelines = struct {
         is_gateup: bool,
     ) void {
         self.encodeMatmulNoBarrier(e, kind, x_rot, desc, plan, sums, slots, k, n, num_experts, mode, is_gateup);
+        e.barrier();
+    }
+
+    /// Buckets all `slots` (`<=32768`) by expert with bmax=32 for chunked 4K prefill.
+    pub fn encodeBucketAll(
+        self: *const Pipelines,
+        e: mtl.ComputeEncoder,
+        picks: exl3.View,
+        all_buckets: exl3.View,
+        all_pairs: exl3.View,
+        total_buckets: exl3.View,
+        slots: u32,
+        num_experts: u32,
+    ) void {
+        const args = BucketArgs{ .slots = slots, .num_experts = num_experts, .n_gu_tiles = 0, .n_dn_tiles = 0, .bmax = 32, .bsh = 5 };
+        e.setPipeline(self.bucket_all);
+        e.setBuffer(picks.buffer, picks.offset, 0);
+        e.setBuffer(all_buckets.buffer, all_buckets.offset, 1);
+        e.setBuffer(all_pairs.buffer, all_pairs.offset, 2);
+        e.setBuffer(total_buckets.buffer, total_buckets.offset, 3);
+        e.setValue(args, 4);
+        e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(256, 1, 1));
+        e.barrier();
+    }
+
+    /// Prepares slice `args.slice_idx` (<=96 buckets) + 5 indirect dispatch args; emits barrier.
+    pub fn encodeSlicePrep(
+        self: *const Pipelines,
+        e: mtl.ComputeEncoder,
+        all_buckets: exl3.View,
+        all_pairs: exl3.View,
+        total_buckets: exl3.View,
+        all_wts: exl3.View,
+        slice_buckets: exl3.View,
+        slice_bucket_pairs: exl3.View,
+        local_pairs: exl3.View,
+        slice_picks: exl3.View,
+        slice_wts: exl3.View,
+        slice_fused_ids: exl3.View,
+        slice_fused_sources: exl3.View,
+        ind: exl3.View,
+        args: SliceArgs,
+    ) void {
+        e.setPipeline(self.slice_prep);
+        e.setBuffer(all_buckets.buffer, all_buckets.offset, 0);
+        e.setBuffer(all_pairs.buffer, all_pairs.offset, 1);
+        e.setBuffer(total_buckets.buffer, total_buckets.offset, 2);
+        e.setBuffer(all_wts.buffer, all_wts.offset, 3);
+        e.setBuffer(slice_buckets.buffer, slice_buckets.offset, 4);
+        e.setBuffer(slice_bucket_pairs.buffer, slice_bucket_pairs.offset, 5);
+        e.setBuffer(local_pairs.buffer, local_pairs.offset, 6);
+        e.setBuffer(slice_picks.buffer, slice_picks.offset, 7);
+        e.setBuffer(slice_wts.buffer, slice_wts.offset, 8);
+        e.setBuffer(slice_fused_ids.buffer, slice_fused_ids.offset, 9);
+        e.setBuffer(slice_fused_sources.buffer, slice_fused_sources.offset, 10);
+        e.setBuffer(ind.buffer, ind.offset, 11);
+        e.setValue(args, 12);
+        e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(256, 1, 1));
+        e.barrier();
+    }
+
+    /// Indirect p32 matmul over explicit slice buffers + indirect arg view; emits barrier.
+    pub fn encodeP32Slice(
+        self: *const Pipelines,
+        e: mtl.ComputeEncoder,
+        kind: MoeKind,
+        x_rot: exl3.View,
+        desc: exl3.View,
+        slice_buckets: exl3.View,
+        slice_bucket_pairs: exl3.View,
+        sums: exl3.View,
+        ind: exl3.View,
+        cap_slots: u32,
+        k: u32,
+        n: u32,
+        num_experts: u32,
+    ) void {
+        const kp = &self.kinds[@backingInt(kind)];
+        const args = MoeArgs{ .slots = cap_slots, .k = k, .n = n, .num_experts = num_experts };
+        e.setPipeline(kp.p32);
+        e.setBuffer(x_rot.buffer, x_rot.offset, 0);
+        e.setBuffer(desc.buffer, desc.offset, 1);
+        e.setBuffer(slice_buckets.buffer, slice_buckets.offset, 2);
+        e.setBuffer(slice_bucket_pairs.buffer, slice_bucket_pairs.offset, 3);
+        e.setBuffer(sums.buffer, sums.offset, 4);
+        e.setValue(args, 5);
+        e.dispatchIndirect(ind.buffer, ind.offset, mtl.Size.of(128, 1, 1));
+        e.barrier();
+    }
+
+    /// Combines per-pair bf16 `eout` (sorted by expert id) + optional `shared_down` -> `mout`.
+    pub fn encodeEoutCombine(
+        self: *const Pipelines,
+        e: mtl.ComputeEncoder,
+        eout: exl3.View,
+        shared_down: exl3.View,
+        picks: exl3.View,
+        mout: exl3.View,
+        args: CombineArgs,
+    ) void {
+        e.setPipeline(self.eout_combine);
+        e.setBuffer(eout.buffer, eout.offset, 0);
+        e.setBuffer(shared_down.buffer, shared_down.offset, 1);
+        e.setBuffer(picks.buffer, picks.offset, 2);
+        e.setBuffer(mout.buffer, mout.offset, 3);
+        e.setValue(args, 4);
+        const width: usize = (args.hidden / 128 + 3) / 4;
+        e.dispatchGroups(mtl.Size.of(width, args.rows, 1), mtl.Size.of(128, 1, 1));
         e.barrier();
     }
 };

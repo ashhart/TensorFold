@@ -219,6 +219,59 @@ test "dsv41 metal exl3 fast: NAX m8 & p32 routed MoE (mul1_6, mul1_7, mul1_8) ma
             std.debug.print("PASS dsv41 metal exl3 fast NAX MoE ({s}, rows={d}): rel={e:.2}\n", .{ @tagName(cfg.kind), rows, err });
             try testing.expect(err < 1e-2);
         }
+
+        if (cfg.kind == .mcg_5) {
+            const rows: u32 = 600;
+            const slots = rows * K;
+            const in_buf = try r.device.buffer(rows * H * 2, mtl.ResourceOptions.shared);
+            defer in_buf.deinit();
+            const picks_buf = try r.device.buffer(slots * 4, mtl.ResourceOptions.shared);
+            defer picks_buf.deinit();
+            const wts_buf = try r.device.buffer(slots * 4, mtl.ResourceOptions.shared);
+            defer wts_buf.deinit();
+            const sh_buf = try r.device.buffer(rows * H * 2, mtl.ResourceOptions.shared);
+            defer sh_buf.deinit();
+            const eout_buf = try r.device.buffer(slots * H * 2, mtl.ResourceOptions.shared);
+            defer eout_buf.deinit();
+            const out_chk = try r.device.buffer(rows * H * 2, mtl.ResourceOptions.shared);
+            defer out_chk.deinit();
+            const out_ref = try r.device.buffer(rows * H * 2, mtl.ResourceOptions.shared);
+            defer out_ref.deinit();
+            const scr_sz = try pkg.exl3_lane.naxMoeChunkedScratchBytes(H, W, slots);
+            const scr_buf = try r.device.buffer(@max(scr_sz, try pkg.exl3_lane.naxMoeScratchBytes(H, W, 512 * K)), mtl.ResourceOptions.shared);
+            defer scr_buf.deinit();
+
+            for (in_buf.slice(u16, rows * H)) |*v| v.* = @truncate(@as(u32, @bitCast(rng.float(f32) - 0.5)) >> 16);
+            for (sh_buf.slice(u16, rows * H)) |*v| v.* = @truncate(@as(u32, @bitCast(rng.float(f32) - 0.5)) >> 16);
+            const picks = picks_buf.slice(u32, slots);
+            const wts = wts_buf.slice(f32, slots);
+            for (0..rows) |row| {
+                for (0..K) |ki| {
+                    picks[row * K + ki] = @intCast((row * 3 + ki) % E);
+                    wts[row * K + ki] = 0.2 + 0.1 * @as(f32, @floatFromInt(ki));
+                }
+            }
+            try testing.expect(pkg.exl3_lane.canNaxExpertsChunked(tables, H, W, K, rows, scr_buf.length(), eout_buf.length()));
+            {
+                const pass = fixture.Pass.begin(r.queue);
+                pass.e.useResource(arena, mtl.ResourceUsage.read);
+                try pkg.exl3_lane.expertsNaxChunked(fp, nm, cfg.kind, pass.e, .{ .buf = in_buf }, tables, .{ .buf = picks_buf }, .{ .buf = wts_buf }, .{ .buf = sh_buf }, .{ .buf = eout_buf }, .{ .buf = out_chk }, .{ .buf = scr_buf }, rows, H, W, K, r.c.swiglu_limit, true);
+                try pass.finish();
+            }
+            {
+                var t: u32 = 0;
+                while (t < rows) : (t += 512) {
+                    const n = @min(@as(u32, 512), rows - t);
+                    const pass = fixture.Pass.begin(r.queue);
+                    pass.e.useResource(arena, mtl.ResourceUsage.read);
+                    try pkg.exl3_lane.expertsNax(fp, nm, cfg.kind, pass.e, .{ .buf = in_buf, .off = t * H * 2 }, tables, .{ .buf = picks_buf, .off = t * K * 4 }, .{ .buf = wts_buf, .off = t * K * 4 }, .{ .buf = sh_buf, .off = t * H * 2 }, .{ .buf = out_ref, .off = t * H * 2 }, .{ .buf = scr_buf }, n, H, W, K, r.c.swiglu_limit, true);
+                    try pass.finish();
+                }
+            }
+            const err = maxRelBf16(out_chk.slice(u16, rows * H), out_ref.slice(u16, rows * H));
+            std.debug.print("PASS dsv41 metal exl3 fast NAX MoE chunked (mcg_5, rows={d}): rel={e:.2}\n", .{ rows, err });
+            try testing.expect(err == 0.0);
+        }
     }
 }
 

@@ -16,6 +16,24 @@ fn env(name: [*:0]const u8) ?[]const u8 {
     return std.mem.span(v);
 }
 
+fn prepareLayerNax(a: std.mem.Allocator, io: std.Io, r: *fixture.Rig, l: *const pkg.weights.Layer) !void {
+    const x = l.x3 orelse return;
+    if (r.p.x3) |*x3p| {
+        if (x3p.nax == null) return;
+        const d = x.m;
+        var mats: std.ArrayList(pkg.pipelines.exl3.Matrix) = .empty;
+        defer mats.deinit(a);
+        try mats.appendSlice(a, &.{ d.wq_a, d.wkv, d.wq_b, d.wo_b, d.shared[0], d.shared[1], d.shared[2] });
+        for (d.wo_a) |o| if (o) |mat| try mats.append(a, mat);
+        if (d.comp_wkv) |mat| try mats.append(a, mat);
+        if (d.comp_wgate) |mat| try mats.append(a, mat);
+        if (d.ix_wk) |mat| try mats.append(a, mat);
+        if (d.ix_wq_b) |mat| try mats.append(a, mat);
+        if (d.engram_wkv) |mat| try mats.append(a, mat);
+        try x3p.prepareNaxMatrices(a, io, r.device, r.queue, mats.items);
+    }
+}
+
 /// A rig of the release's config with only `layer` loaded (no embed or head).
 fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, layer: u32) !*fixture.Rig {
     const r = try a.create(fixture.Rig);
@@ -24,17 +42,19 @@ fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, layer: u32) !*fixture
     r.c = try host.config.Config.read(a, io, dir);
     r.device = try mtl.Device.init();
     r.queue = try r.device.queue();
-    r.p = try pkg.pipelines.Pipelines.load(a, r.device, &r.c);
+    r.p = try pkg.pipelines.Pipelines.loadWith(a, r.device, &r.c, .{ .exl3_fast = r.c.format == .exl3 });
     var pack = try host.pack.Pack.open(a, io, dir);
     defer pack.deinit();
     r.map = null;
     r.layers = try a.alloc(pkg.weights.Layer, 1);
     r.layers[0] = try pkg.weights.loadFrom(a, io, r.device, &pack, &r.c, layer, null);
+    try prepareLayerNax(a, io, r, &r.layers[0]);
     r.top = null;
     r.tables = try pkg.rope.Tables.init(r.device, &r.c, limit);
     r.s = try pkg.scratch.Scratch.init(r.device, &r.c, limit);
     r.slot = try pkg.kv.Slot.init(a, r.device, &r.c, limit);
-    const sizes = [4]usize{ 16 * 4 * r.c.hidden * 2, 16 * 4 * r.c.hidden * 2, 16 * 16, 16 * 16 };
+    const max_r: usize = pkg.pipelines.max_rows;
+    const sizes = [4]usize{ max_r * 4 * r.c.hidden * 2, max_r * 4 * r.c.hidden * 2, max_r * 16, max_r * 16 };
     for (&r.io, sizes) |*b, n| b.* = try r.device.buffer(n, mtl.ResourceOptions.shared);
     return r;
 }
@@ -90,7 +110,9 @@ pub const Names = struct {
             else => {},
         }
         switch (@typeInfo(T)) {
+            .optional => |opt| if (v.*) |*inner| return n.walk(a, opt.child, inner, prefix),
             .@"struct" => |info| inline for (info.field_names, info.field_types) |fname, ft| {
+                if (@typeInfo(ft) == .pointer or ft == std.mem.Allocator) continue;
                 try n.walk(a, ft, &@field(v, fname), try std.fmt.allocPrint(a, "{s}.{s}", .{ prefix, fname }));
             },
             .array => |ar| for (v, 0..) |*x, i| try n.walk(a, ar.child, x, try std.fmt.allocPrint(a, "{s}[{d}]", .{ prefix, i })),
@@ -126,7 +148,7 @@ const Multi = struct {
     slots: u32 = 1,
     extra: []const pkg.kv.Slot = &.{},
 
-    fn ctx(m: Multi, r: *const fixture.Rig, rows: u32, segs: *[16]pkg.ctx.Seg) pkg.ctx.Ctx {
+    fn ctx(m: Multi, r: *const fixture.Rig, rows: u32, segs: *[pkg.pipelines.max_rows]pkg.ctx.Seg) pkg.ctx.Ctx {
         var x = r.ctx(&r.slot, p0, rows);
         if (m.slots == 1) return x;
         const each = rows / m.slots;
@@ -197,8 +219,8 @@ fn once(a: std.mem.Allocator, r: *fixture.Rig, junk: mtl.Buffer, rec: *recorder.
 pub const Launch = struct { w: *const pkg.weights.Layer, ctx: pkg.ctx.Ctx, spans: []const pkg.scratch.Span };
 
 fn report(a: std.mem.Allocator, r: *fixture.Rig, junk: mtl.Buffer, names: *const Names, multi: Multi, rows: u32, n: usize) !void {
-    var segments: [16]pkg.ctx.Seg = undefined;
-    var spans: [16]pkg.scratch.Span = undefined;
+    var segments: [pkg.pipelines.max_rows]pkg.ctx.Seg = undefined;
+    var spans: [pkg.pipelines.max_rows]pkg.scratch.Span = undefined;
     for (spans[0..multi.slots]) |*span| span.* = .{ .p0 = p0, .n = rows / multi.slots };
     const launch: Launch = .{ .w = &r.layers[0], .ctx = multi.ctx(r, rows, &segments), .spans = spans[0..multi.slots] };
     const t = try time(a, r, junk, names, launch, n);
@@ -268,7 +290,7 @@ pub fn time(a: std.mem.Allocator, r: *fixture.Rig, junk: mtl.Buffer, names: *con
         var pipe: ?mtl.objc.Id = null;
         for (rec.ops.items) |op| switch (op) {
             .pipe => |p| pipe = p,
-            .groups, .threads => {
+            .groups, .threads, .indirect => {
                 pipes[k] = pipe;
                 k += 1;
             },
@@ -449,12 +471,12 @@ fn bits(r: *fixture.Rig, rows: u32, n: usize) !void {
 fn parseShape(tok: []const u8) !struct { slots: u32, rows: u32 } {
     const x = std.mem.indexOfScalar(u8, tok, 'x') orelse {
         const rows = try std.fmt.parseInt(u32, tok, 10);
-        if (rows == 0 or rows > 16) return error.BadShape;
+        if (rows == 0 or rows > pkg.pipelines.max_rows) return error.BadShape;
         return .{ .slots = 1, .rows = rows };
     };
     const slots = try std.fmt.parseInt(u32, tok[0..x], 10);
     const each = try std.fmt.parseInt(u32, tok[x + 1 ..], 10);
-    if (slots == 0 or each == 0 or slots > 16 / each) return error.BadShape;
+    if (slots == 0 or each == 0 or slots > pkg.pipelines.max_rows / each) return error.BadShape;
     return .{ .slots = slots, .rows = slots * each };
 }
 

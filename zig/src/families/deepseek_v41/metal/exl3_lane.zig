@@ -9,6 +9,7 @@ pub const x3_to_moe = @import("exl3_proj").exl3_tensorops_moe;
 pub const x3_nax = @import("exl3_proj").exl3_nax;
 pub const x3_nax_moe = @import("exl3_proj").exl3_nax_moe;
 const nax_lane = @import("exl3_nax_lane.zig");
+const nax_prefill = @import("exl3_nax_prefill.zig");
 const xe = @import("experts_exl3.zig");
 const glue = @import("glue.zig");
 
@@ -21,12 +22,17 @@ pub const nax_moe_max_rows = nax_lane.nax_moe_max_rows;
 pub const naxMoeScratchBytes = nax_lane.naxMoeScratchBytes;
 pub const canNaxExperts = nax_lane.canNaxExperts;
 pub const expertsNax = nax_lane.expertsNax;
+pub const naxMoeChunkedScratchBytes = nax_prefill.naxMoeChunkedScratchBytes;
+pub const canNaxExpertsChunked = nax_prefill.canNaxExpertsChunked;
+pub const expertsNaxChunked = nax_prefill.expertsNaxChunked;
 pub const OverlappedMoe = nax_lane.OverlappedMoe;
 pub const PostNorm = nax_lane.PostNorm;
 pub const NormqPlan = nax_lane.NormqPlan;
+pub const RopeOut = nax_lane.RopeOut;
 pub const tryOverlappedMoeNax = nax_lane.tryOverlappedMoeNax;
 pub const tryNormqRotInNoBarrier = nax_lane.tryNormqRotInNoBarrier;
 pub const finishNormqWqbNax = nax_lane.finishNormqWqbNax;
+pub const tryProjRopeNax = nax_lane.tryProjRopeNax;
 pub const tryFusedOutputNax = nax_lane.tryFusedOutputNax;
 const trellisKey = nax_lane.trellisKey;
 
@@ -285,7 +291,9 @@ pub fn proj(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out: Ref
         if (try x3_to.encodeDense(to, e, m, view(in), view(out), .{ .count = rows, .x_stride = m.k, .y_stride = m.n, .output = if (f32_out) .f32 else .bf16 })) return;
     }
     const ob: usize = if (f32_out) 4 else 2;
-    const step = try chunkRows(m.k, m.n, rows, scratch.buf.length() -| scratch.off);
+    const avail = scratch.buf.length() -| scratch.off;
+    const use_nax_wide = p.fast != null and lookupNax(p, m, rows) != null;
+    const step = (if (use_nax_wide) nax_lane.naxChunkRows(m.k, m.n, rows, max_rows, avail) else null) orelse try chunkRows(m.k, m.n, rows, avail);
     var r: u32 = 0;
     while (r < rows) : (r += step) {
         const n = @min(step, rows - r);
@@ -332,9 +340,12 @@ pub fn gateUp(p: *const Pipes, e: mtl.ComputeEncoder, w1: Matrix, w3: Matrix, in
             }
         }
     }
+    const avail = scratch.buf.length() -| scratch.off;
+    const use_nax_wide = p.fast != null and lookupNax(p, w1, rows) != null and lookupNax(p, w3, rows) != null;
+    const step = (if (use_nax_wide) nax_lane.naxChunkRows(w1.k, w1.n, rows, max_rows, avail / 2) else null) orelse max_rows;
     var r: u32 = 0;
-    while (r < rows) : (r += max_rows) {
-        const n = @min(max_rows, rows - r);
+    while (r < rows) : (r += step) {
+        const n = @min(step, rows - r);
         const rs: x3.Rows = .{ .count = n, .x_stride = w1.k, .y_stride = w1.n };
         const xo = r * w1.k * 2;
         const yo = r * w1.n * 2;

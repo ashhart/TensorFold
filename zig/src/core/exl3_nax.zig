@@ -51,8 +51,18 @@ pub const KindPipes = struct {
     m32: mtl.Pipeline,
     m64: mtl.Pipeline,
     prefill: mtl.Pipeline,
+    m8_b: mtl.Pipeline,
+    m16_b: mtl.Pipeline,
+    m32_b: mtl.Pipeline,
+    m64_b: mtl.Pipeline,
+    prefill_b: mtl.Pipeline,
 
     pub fn deinit(self: *KindPipes) void {
+        self.prefill_b.deinit();
+        self.m64_b.deinit();
+        self.m32_b.deinit();
+        self.m16_b.deinit();
+        self.m8_b.deinit();
         self.prefill.deinit();
         self.m64.deinit();
         self.m32.deinit();
@@ -77,6 +87,20 @@ const NaxArgs = extern struct {
     pad0: u32 = 0,
 };
 
+pub const BatchArgs = extern struct {
+    rows: u32,
+    k: u32,
+    n: u32,
+    groups: u32,
+    trellis: [16]u64 = @splat(0),
+    rot_off: [16]u64 = @splat(0),
+    sum_off: [16]u64 = @splat(0),
+};
+
+comptime {
+    std.debug.assert(@sizeOf(BatchArgs) == 400);
+}
+
 pub const Pipelines = struct {
     repack: mtl.Pipeline,
     kinds: [std.enums.values(FastKind).len]KindPipes,
@@ -100,11 +124,21 @@ pub const Pipelines = struct {
             var b2: [64]u8 = undefined;
             var b3: [64]u8 = undefined;
             var b4: [64]u8 = undefined;
+            var b5: [64]u8 = undefined;
+            var b6: [64]u8 = undefined;
+            var b7: [64]u8 = undefined;
+            var b8: [64]u8 = undefined;
+            var b9: [64]u8 = undefined;
             const n8 = try std.fmt.bufPrintSentinel(&b0, "tf_exl3_nax_{s}_m8", .{@tagName(k)}, 0);
             const n16 = try std.fmt.bufPrintSentinel(&b1, "tf_exl3_nax_{s}_m16", .{@tagName(k)}, 0);
             const n32 = try std.fmt.bufPrintSentinel(&b2, "tf_exl3_nax_{s}_m32", .{@tagName(k)}, 0);
             const n64 = try std.fmt.bufPrintSentinel(&b3, "tf_exl3_nax_{s}_m64", .{@tagName(k)}, 0);
             const npf = try std.fmt.bufPrintSentinel(&b4, "tf_exl3_nax_{s}_prefill", .{@tagName(k)}, 0);
+            const n8b = try std.fmt.bufPrintSentinel(&b5, "tf_exl3_nax_{s}_m8_b", .{@tagName(k)}, 0);
+            const n16b = try std.fmt.bufPrintSentinel(&b6, "tf_exl3_nax_{s}_m16_b", .{@tagName(k)}, 0);
+            const n32b = try std.fmt.bufPrintSentinel(&b7, "tf_exl3_nax_{s}_m32_b", .{@tagName(k)}, 0);
+            const n64b = try std.fmt.bufPrintSentinel(&b8, "tf_exl3_nax_{s}_m64_b", .{@tagName(k)}, 0);
+            const npfb = try std.fmt.bufPrintSentinel(&b9, "tf_exl3_nax_{s}_prefill_b", .{@tagName(k)}, 0);
             const m8 = try mtl.Pipeline.init(device, lib, n8, false);
             errdefer m8.deinit();
             const m16 = try mtl.Pipeline.init(device, lib, n16, false);
@@ -114,7 +148,17 @@ pub const Pipelines = struct {
             const m64 = try mtl.Pipeline.init(device, lib, n64, false);
             errdefer m64.deinit();
             const pf = try mtl.Pipeline.init(device, lib, npf, false);
-            kinds[i] = .{ .m8 = m8, .m16 = m16, .m32 = m32, .m64 = m64, .prefill = pf };
+            errdefer pf.deinit();
+            const m8_b = try mtl.Pipeline.init(device, lib, n8b, false);
+            errdefer m8_b.deinit();
+            const m16_b = try mtl.Pipeline.init(device, lib, n16b, false);
+            errdefer m16_b.deinit();
+            const m32_b = try mtl.Pipeline.init(device, lib, n32b, false);
+            errdefer m32_b.deinit();
+            const m64_b = try mtl.Pipeline.init(device, lib, n64b, false);
+            errdefer m64_b.deinit();
+            const pf_b = try mtl.Pipeline.init(device, lib, npfb, false);
+            kinds[i] = .{ .m8 = m8, .m16 = m16, .m32 = m32, .m64 = m64, .prefill = pf, .m8_b = m8_b, .m16_b = m16_b, .m32_b = m32_b, .m64_b = m64_b, .prefill_b = pf_b };
             built += 1;
         }
         return .{ .repack = repack, .kinds = kinds };
@@ -169,6 +213,29 @@ pub const Pipelines = struct {
             exl3.bind(e, sums, 2);
             e.setValue(na, 3);
             e.dispatchGroups(mtl.Size.of(m.n / 32, (rows + 31) / 32, 1), mtl.Size.of(128, 1, 1));
+        }
+    }
+
+    /// Runs `ba.groups` same-shape/same-kind NAX matmuls in a single Metal dispatch (no trailing barrier).
+    pub fn encodeBatchMatmulNoBarrier(
+        self: *const Pipelines,
+        e: mtl.ComputeEncoder,
+        kind: FastKind,
+        scratch: mtl.Buffer,
+        ba: BatchArgs,
+    ) void {
+        const kp = &self.kinds[@backingInt(kind)];
+        if (ba.rows <= 64) {
+            const pipe = if (ba.rows <= 8) kp.m8_b else if (ba.rows <= 16) kp.m16_b else if (ba.rows <= 32) kp.m32_b else kp.m64_b;
+            e.setPipeline(pipe);
+            e.setBuffer(scratch, 0, 0);
+            e.setValue(ba, 1);
+            e.dispatchGroups(mtl.Size.of(ba.n / 32, ba.groups, 1), mtl.Size.of(256, 1, 1));
+        } else {
+            e.setPipeline(kp.prefill_b);
+            e.setBuffer(scratch, 0, 0);
+            e.setValue(ba, 1);
+            e.dispatchGroups(mtl.Size.of(ba.n / 32, (ba.rows + 31) / 32, ba.groups), mtl.Size.of(128, 1, 1));
         }
     }
 

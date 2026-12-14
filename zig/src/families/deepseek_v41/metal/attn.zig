@@ -23,11 +23,11 @@ const whole = ctx_.whole;
 
 /// hn and hq [rows][hidden] to aout [rows][hidden]: q, window key, compressor and indexer in barrier-separated waves.
 pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !void {
-    _ = try encodeWithPost(x, e, w, null);
+    _ = try encodeWithPost(x, e, w, null, null);
 }
 
-/// Same as `encode`, optionally fusing `wo_b` rotate_out with the layer's post-attention `hc_post + prenorm`.
-pub fn encodeWithPost(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, post: ?pipelines.exl3.PostNorm) !bool {
+/// Same as `encode`, optionally fusing `wo_b` postnorm and hiding `mix_a` finish behind `wq_b`.
+pub fn encodeWithPost(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, post: ?pipelines.exl3.PostNorm, mix_a: ?f.Mix) !bool {
     const c = x.c;
     const s = x.s;
     const gp = &x.p.glue;
@@ -106,13 +106,23 @@ pub fn encodeWithPost(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.La
         if (tab) |t| each.pool(x, e, t) else pool(x, e, w, segs);
     }
     e.barrier();
-    // wq_b and the index queries' wq_b on the q latent; the compressed latent's norm
+    // wq_b and the index queries' wq_b on the q latent; the compressed latent's norm; deferred attention hc mixFinish
+    var rope_done = false;
     if (normq_plan) |np| {
+        if (mix_a) |ma| f.mixFinish(&x.p.fused, e, ma, R);
         if (kv_src) g.rmsnorm(gp, e, s.lat, w.comp_norm.?, s.latn, R, D, c.eps);
         const xp = &x.p.x3.?;
-        try pipelines.exl3.finishNormqWqbNax(&xp.fast.?, &xp.nax.?, e, np, s.q, if (ix_src) s.ixq else null, R, s.x3);
+        const ro: pipelines.exl3.RopeOut = .{
+            .pos = pos,
+            .table = table,
+            .head_dim = D,
+            .ix_head_dim = c.index_dim,
+            .positions = @intCast(x.tables.positions),
+        };
+        rope_done = try pipelines.exl3.finishNormqWqbNax(&xp.fast.?, &xp.nax.?, e, np, s.q, s.qrope, if (ix_src) s.ixq else null, if (ix_src) s.ixqr else null, ro, R, s.x3);
     } else if (w.x3 != null and ix_src) {
-        // Overlap compressed latent norm with wq_b Wave 1 (x3Wave ends with a barrier).
+        // Overlap compressed latent norm + mixFinish with wq_b Wave 1 (x3Wave ends with a barrier).
+        if (mix_a) |ma| f.mixFinish(&x.p.fused, e, ma, R);
         if (kv_src) g.rmsnorm(gp, e, s.lat, w.comp_norm.?, s.latn, R, D, c.eps);
         const m = &w.x3.?;
         const wave = [_]pipelines.exl3.WaveItem{
@@ -121,17 +131,21 @@ pub fn encodeWithPost(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.La
         };
         try x.x3Wave(e, &wave);
     } else if (w.x3 != null) {
+        if (mix_a) |ma| f.mixFinish(&x.p.fused, e, ma, R);
         if (kv_src) g.rmsnorm(gp, e, s.lat, w.comp_norm.?, s.latn, R, D, c.eps);
         try x.lin(e, s.qrq, w, .wq_b, s.q);
     } else {
+        if (mix_a) |ma| f.mixFinish(&x.p.fused, e, ma, R);
         try x.lin(e, s.qrq, w, .wq_b, s.q);
         if (ix_src) try x.lin(e, s.qrq, w, .ix_wq_b, s.ixq);
         if (kv_src) g.rmsnorm(gp, e, s.lat, w.comp_norm.?, s.latn, R, D, c.eps);
         e.barrier();
     }
     // RoPE on each head's last 64 dims, the index queries' RoPE; the latent's index key and its RoPE
-    try g.rope(gp, e, s.q, s.qrope, pos, table, R, c.heads, D, @intCast(x.tables.positions));
-    if (ix_src) try g.rope(gp, e, s.ixq, s.ixqr, pos, table, R, c.index_heads, c.index_dim, @intCast(x.tables.positions));
+    if (!rope_done) {
+        try g.rope(gp, e, s.q, s.qrope, pos, table, R, c.heads, D, @intCast(x.tables.positions));
+        if (ix_src) try g.rope(gp, e, s.ixq, s.ixqr, pos, table, R, c.index_heads, c.index_dim, @intCast(x.tables.positions));
+    }
     const cpos = x.byRatio(Meta.cpos, if (ratio > 0) ratio else 1);
     if (kv_src) {
         try g.rope(gp, e, s.latn, s.latr, cpos, table, R, 1, D, @intCast(x.tables.positions));
@@ -178,7 +192,7 @@ pub fn encodeWithPost(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.La
             e.barrier();
         }
     } else {
-        e.barrier();
+        if (!rope_done) e.barrier();
         if (ix_src) {
             const qdim = c.index_heads * c.index_dim;
             cp.fp4pack(&x.p.compress, e, s.ixqr, s.ixqc, s.ixqs, R, .{ .blocks = qdim / 32, .in_stride = qdim, .code_row = qdim / 2, .scale_row = qdim / 32 });

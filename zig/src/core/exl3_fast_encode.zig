@@ -165,6 +165,58 @@ pub fn encodeIndexedRotateIn(p: *const Pipelines, e: mtl.ComputeEncoder, experts
     e.barrier();
 }
 
+/// Indirect fast 4-warp indexed rotate_in without a trailing barrier (for bucket-chunked 4K NAX MoE prefill).
+pub fn encodeIndexedRotateInIndirectNoBarrier(p: *const Pipelines, e: mtl.ComputeEncoder, experts: Experts, x: View, rot: View, ind: View, r: Rows) !void {
+    if (r.routes == null or experts.count == 0 or experts.count > std.math.maxInt(u32)) return error.InvalidExl3Experts;
+    var a = try baseArgs(experts.k, experts.n, r);
+    a.indexed = 1;
+    a.experts = @intCast(experts.count);
+    e.setPipeline(p.rotate_in);
+    bind(e, x, 0);
+    bind(e, rot, 1);
+    bind(e, rot, 2);
+    e.setValue(a, 3);
+    bind(e, r.input_ids orelse rot, 4);
+    bind(e, r.routes.?.ids, 5);
+    bind(e, experts.descriptors, 6);
+    e.dispatchIndirect(ind.buffer, ind.offset, .{ .width = 128 });
+}
+
+/// Indirect fast 4-warp indexed rotate_out (`sums` fp32 -> scattered `y` bf16) with barrier.
+pub fn encodeIndexedRotateOutIndirect(p: *const Pipelines, e: mtl.ComputeEncoder, experts: Experts, sums: View, y: View, ind: View, r: Rows) !void {
+    if (r.routes == null or experts.count == 0 or experts.count > std.math.maxInt(u32)) return error.InvalidExl3Experts;
+    var a = try baseArgs(experts.k, experts.n, r);
+    a.indexed = 1;
+    a.experts = @intCast(experts.count);
+    e.setPipeline(p.rotate_out);
+    bind(e, sums, 0);
+    bind(e, sums, 1);
+    bind(e, sums, 2);
+    bind(e, y, 3);
+    e.setValue(a, 4);
+    bind(e, r.output_ids orelse sums, 5);
+    bind(e, r.routes.?.ids, 6);
+    bind(e, experts.descriptors, 7);
+    e.dispatchIndirect(ind.buffer, ind.offset, .{ .width = 128 });
+    e.barrier();
+}
+
+/// Indirect fused MoE epilogue 1 (gate/up rotate_out + SwiGLU + act_quant + down rotate_in) with barrier.
+pub fn encodeRotSwiGLUPreRotateIndirect(p: *const Pipelines, e: mtl.ComputeEncoder, sums_gate: View, sums_up: View, weights: View, routes: View, gateup_routes: View, gateup_desc: View, down_desc: View, rotated: View, ind: View, d: RotSwiGLU) void {
+    e.setPipeline(p.rot_swiglu_prerotate);
+    bind(e, sums_gate, 0);
+    bind(e, sums_up, 1);
+    bind(e, weights, 2);
+    bind(e, routes, 3);
+    bind(e, gateup_routes, 4);
+    bind(e, gateup_desc, 5);
+    bind(e, down_desc, 6);
+    bind(e, rotated, 7);
+    e.setValue(d, 8);
+    e.dispatchIndirect(ind.buffer, ind.offset, .{ .width = 128 });
+    e.barrier();
+}
+
 /// Direct 16-col W=8 routed MoE matmul (`x_rot` fp16 -> `sums` fp32) without a trailing barrier; ideal for M=1 decode.
 pub fn encodeRoutedNarrowNoBarrier(p: *const Pipelines, e: mtl.ComputeEncoder, experts: Experts, x_rot: View, routes: View, sums: View, r: Rows) !void {
     if (experts.count == 0 or experts.count > std.math.maxInt(u32)) return error.InvalidExl3Experts;

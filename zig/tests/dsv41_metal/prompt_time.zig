@@ -56,11 +56,24 @@ const Rig = struct {
         r.class = class;
         class.apply(&r.c, layer);
         r.device = try mtl.Device.init();
-        r.queue = try r.device.queue();
-        r.p = try pkg.pipelines.Pipelines.load(a, r.device, &r.c);
+        r.queue = try pkg.boot.openQueue(r.device, r.device.hasMetal4());
+        r.p = try pkg.pipelines.Pipelines.loadWith(a, r.device, &r.c, .{ .exl3_fast = r.c.format == .exl3 });
         var pack = try host.pack.Pack.open(a, io, dir);
         defer pack.deinit();
         r.w = try pkg.weights.loadFrom(a, io, r.device, &pack, &r.c, layer, null);
+        if (r.w.x3) |x| if (r.p.x3) |*x3p| if (x3p.nax != null) {
+            const d = x.m;
+            var mats: std.ArrayList(pkg.pipelines.exl3.Matrix) = .empty;
+            defer mats.deinit(a);
+            try mats.appendSlice(a, &.{ d.wq_a, d.wkv, d.wq_b, d.wo_b, d.shared[0], d.shared[1], d.shared[2] });
+            for (d.wo_a) |o| if (o) |mat| try mats.append(a, mat);
+            if (d.comp_wkv) |mat| try mats.append(a, mat);
+            if (d.comp_wgate) |mat| try mats.append(a, mat);
+            if (d.ix_wk) |mat| try mats.append(a, mat);
+            if (d.ix_wq_b) |mat| try mats.append(a, mat);
+            if (d.engram_wkv) |mat| try mats.append(a, mat);
+            try x3p.prepareNaxMatrices(a, io, r.device, r.queue, mats.items);
+        };
         r.tables = try pkg.rope.Tables.init(r.device, &r.c, limit);
         r.slot = try pkg.kv.Slot.init(a, r.device, &r.c, limit);
         r.s = try ps.Scratch.init(r.device, &r.c, rows, envInt("TF_DSV41_PT_IXROWS", 64), limit);

@@ -99,10 +99,13 @@ pub fn scale() f32 {
     return 1.0 / @sqrt(@as(f32, head_dim));
 }
 
-/// Split-K count chosen for decode launches: saturates wide Apple Silicon GPUs at small row counts, 1 otherwise.
+/// Split-K count chosen for decode launches: saturates wide Apple Silicon GPUs up to 32 rows inside max_row_splits.
 pub fn splitsOf(rows: u32, max_keys: u32) u32 {
-    if (max_keys <= window or rows > 8) return 1;
-    return 8;
+    if (max_keys <= window or rows == 0 or rows > max_row_splits) return 1;
+    if (rows <= 8) return 8;
+    if (rows <= 16) return 4;
+    if (rows <= 32) return 2;
+    return 1;
 }
 
 /// Bytes needed in the Split-K partials buffer for `(rows, heads, splits)`.
@@ -199,7 +202,7 @@ pub fn encodeDecodeSegs(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, par
 }
 
 test "csa2 sgmm split selection stays inside the decode partials budget" {
-    for ([_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 16 }) |rows| {
+    for ([_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 32, 33 }) |rows| {
         const sp = splitsOf(rows, 512);
         try std.testing.expect(sp >= 1 and sp <= max_splits);
         try std.testing.expect(rows * sp <= max_row_splits or sp == 1);

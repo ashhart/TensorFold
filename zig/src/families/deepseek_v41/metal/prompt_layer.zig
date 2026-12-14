@@ -183,8 +183,14 @@ fn attention(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, rows:
     try x.lin(e, x.at(s.hq, o, 2 * H), w, .wq_a, x.at(s.qa, o, 2 * c.q_lora), no);
     try cl.normq(x.p, e, x.at(s.qa, o, 2 * c.q_lora), w.q_norm, x.at(s.qr, o, 2 * c.q_lora), x.at(s.qrq, o, 2 * c.q_lora), no, c.q_lora, c.eps);
     const QH = c.heads * D;
-    try x.lin(e, x.at(s.qrq, o, 2 * c.q_lora), w, .wq_b, x.at(s.q, o, 2 * QH), no);
-    try g.rope(gp, e, x.at(s.q, o, 2 * QH), x.at(s.qrope, o, 2 * QH), x.rec(pos, o), table, no, c.heads, D, @intCast(x.tables.positions));
+    var q_roped = false;
+    if (w.x3) |*x3w| if (x.p.x3) |*xp| if (xp.fast != null and xp.nax != null) {
+        q_roped = try pipelines.exl3.tryProjRopeNax(&xp.fast.?, &xp.nax.?, &xp.nax_map, e, x3w.m.wq_b, x.at(s.qrq, o, 2 * c.q_lora), x.at(s.qrope, o, 2 * QH), x.rec(pos, o), table, no, D, @intCast(x.tables.positions), s.x3);
+    };
+    if (!q_roped) {
+        try x.lin(e, x.at(s.qrq, o, 2 * c.q_lora), w, .wq_b, x.at(s.q, o, 2 * QH), no);
+        try g.rope(gp, e, x.at(s.q, o, 2 * QH), x.at(s.qrope, o, 2 * QH), x.rec(pos, o), table, no, c.heads, D, @intCast(x.tables.positions));
+    }
     try cut(x, .q);
     if (ratio > 0 and c.isIndexSource(l)) try indexer(x, e, w, ratio, o);
     const src = x.slot.source(c, l);
@@ -254,8 +260,16 @@ fn indexer(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, ratio: 
     const gp = &x.p.glue;
     const n = x.b - o;
     const IX = c.index_heads * c.index_dim;
-    try x.lin(e, x.at(s.qrq, o, 2 * c.q_lora), w, .ix_wq_b, x.at(s.ixq, o, 2 * IX), n);
-    try g.rope(gp, e, x.at(s.ixq, o, 2 * IX), x.at(s.ixqr, o, 2 * IX), x.rec(s.rec.pos, o), x.table(w.layer), n, c.index_heads, c.index_dim, @intCast(x.tables.positions));
+    var ix_roped = false;
+    if (w.x3) |*m| if (x.p.x3) |*xp| if (xp.fast != null and xp.nax != null) {
+        if (m.m.ix_wq_b) |ix_m| {
+            ix_roped = try pipelines.exl3.tryProjRopeNax(&xp.fast.?, &xp.nax.?, &xp.nax_map, e, ix_m, x.at(s.qrq, o, 2 * c.q_lora), x.at(s.ixqr, o, 2 * IX), x.rec(s.rec.pos, o), x.table(w.layer), n, c.index_dim, @intCast(x.tables.positions), s.x3);
+        }
+    };
+    if (!ix_roped) {
+        try x.lin(e, x.at(s.qrq, o, 2 * c.q_lora), w, .ix_wq_b, x.at(s.ixq, o, 2 * IX), n);
+        try g.rope(gp, e, x.at(s.ixq, o, 2 * IX), x.at(s.ixqr, o, 2 * IX), x.rec(s.rec.pos, o), x.table(w.layer), n, c.index_heads, c.index_dim, @intCast(x.tables.positions));
+    }
     cp.fp4pack(&x.p.compress, e, x.at(s.ixqr, o, 2 * IX), x.at(s.ixqc, o, IX / 2), x.at(s.ixqs, o, IX / 32), n, .{ .blocks = IX / 32, .in_stride = IX, .code_row = IX / 2, .scale_row = IX / 32 });
     try x.mv(e, x.at(s.hn, o, 2 * c.hidden), w.ix_wp.?, x.at(s.ixw, o, 2 * c.index_heads), n, c.hidden, c.index_heads, false);
     const src = x.slot.source(c, w.layer).?;
@@ -292,7 +306,37 @@ fn output(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32) 
     const G = c.o_groups;
     const kg = c.heads / G * c.head_dim;
     const ol = c.o_lora;
-    try cl.actq(x.p, e, x.at(s.o, o, 2 * c.heads * c.head_dim), s.oq, .{ .k = kg, .nb = R, .na = G, .sa = kg, .sb = c.heads * c.head_dim, .ta = R * kg, .tb = kg });
+    const QH = c.heads * c.head_dim;
+    if (w.x3) |*m| {
+        if (x.p.x3) |*xp| {
+            if (xp.fast != null and xp.nax != null) {
+                const avail = s.x3.buf.length() -| s.x3.off;
+                const per_row = @as(usize, G) * (@as(usize, kg) * 2 + @as(usize, ol) * 4) + (@as(usize, G) * ol * 2 + @as(usize, c.hidden) * 4);
+                const raw = if (per_row > 0 and avail > 4096) @min(@as(usize, R), (avail - 4096) / per_row) else 0;
+                const step: u32 = @intCast(if (raw >= 32) (raw & ~@as(usize, 31)) else raw);
+                if (step >= 32) {
+                    ex.use(e, w.backing());
+                    var ok = true;
+                    var r: u32 = 0;
+                    while (r < R) : (r += step) {
+                        const n = @min(step, R - r);
+                        const o_in = plus(x.at(s.o, o, 2 * QH), @as(usize, r) * QH * 2);
+                        const aout = plus(x.at(s.aout, o, 2 * c.hidden), @as(usize, r) * c.hidden * 2);
+                        const res = try pipelines.exl3.tryFusedOutputNax(&xp.fast.?, &xp.nax.?, &xp.nax_map, e, o_in, m.m.wo_a[0..G], m.m.wo_b, aout, null, n, s.x3);
+                        if (!res.ran) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if (ok) {
+                        try cut(x, .out);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    try cl.actq(x.p, e, x.at(s.o, o, 2 * QH), s.oq, .{ .k = kg, .nb = R, .na = G, .sa = kg, .sb = QH, .ta = R * kg, .tb = kg });
     for (0..G) |gi| {
         const in = plus(s.oq, gi * R * kg * 2);
         const out = plus(s.oa, gi * R * ol * 2);
@@ -363,6 +407,14 @@ fn moeExl3(x: *const Px, e: mtl.ComputeEncoder, m: *const weights.X3, o: u32) !v
             if (m.expert_kind) |kind| {
                 const nax_cap = pipelines.exl3.nax_moe_max_rows;
                 const scratch_len = s.x3.buf.length() -| s.x3.off;
+                const eout_len = s.eout.buf.length() -| s.eout.off;
+                if (pipelines.exl3.canNaxExpertsChunked(m.experts, H, W, K, R, scratch_len, eout_len)) {
+                    try pipelines.exl3.gateUp(p, e, sh[0], sh[2], x.at(s.hq2, o, 2 * H), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R, c.swiglu_limit, s.x3);
+                    try x.x3Proj(e, sh[1], x.at(s.sactq, o, 2 * W), x.at(s.sout, o, 2 * H), R, false);
+                    try pipelines.exl3.expertsNaxChunked(fp, nm, kind, e, x.at(s.hq2, o, 2 * H), m.experts, x.at(s.picks, o, 4 * K), x.at(s.wts, o, 4 * K), x.at(s.sout, o, 2 * H), s.eout, x.at(s.mout, o, 2 * H), s.x3, R, H, W, K, c.swiglu_limit, true);
+                    try cut(x, .shared);
+                    return;
+                }
                 if (pipelines.exl3.canNaxExperts(m.experts, H, W, K, @min(nax_cap, R), scratch_len)) {
                     try pipelines.exl3.gateUp(p, e, sh[0], sh[2], x.at(s.hq2, o, 2 * H), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R, c.swiglu_limit, s.x3);
                     try x.x3Proj(e, sh[1], x.at(s.sactq, o, 2 * W), x.at(s.sout, o, 2 * H), R, false);
