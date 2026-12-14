@@ -241,20 +241,26 @@ pub const Group = struct {
     a: std.mem.Allocator,
     rows: g4.ple.PleRows,
     each: [std.enums.values(Which).len]Ple,
+    gather: @import("contract_ple_gather.zig").Group,
 
     pub fn create(a: std.mem.Allocator, gpu: anytype, s: cuda.Stream, controls: cuda.Module, kernels: *std.ArrayList(g.Kernel)) !*Group {
+        const before = kernels.items.len;
+        errdefer kernels.shrinkRetainingCapacity(before);
         const x = try a.create(Group);
         errdefer a.destroy(x);
-        x.* = .{ .a = a, .rows = try g4.ple.PleRows.load(gpu.d), .each = undefined };
+        x.* = .{ .a = a, .rows = try g4.ple.PleRows.load(gpu.d), .each = undefined, .gather = undefined };
+        errdefer x.rows.unload();
         for (std.enums.values(Which), &x.each) |w, *p| {
             const ctl = if (w != .served) try controls.function("tf_ctl_ple_rows") else null;
             p.* = .{ .rig = .{ .gpu = gpu, .s = s }, .which = w, .k = &x.rows, .ctl = ctl };
         }
         for (&x.each) |*p| try kernels.append(a, p.kernel());
+        try x.gather.init(a, gpu, s, &x.rows, kernels);
         return x;
     }
 
     pub fn destroy(x: *Group) void {
+        x.gather.deinit();
         for (&x.each) |*p| p.deinit();
         x.rows.unload();
         x.a.destroy(x);

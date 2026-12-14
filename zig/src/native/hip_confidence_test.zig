@@ -25,3 +25,9 @@ test "Flash Next's MTP floor is 0.8 on one RDNA 3.5 GPU and 0.3 on other cards, 
     const high: api.Open = .{ .dir = "d", .model_type = "qwen4_exp", .mtp_confidence = 0.9 };
     try std.testing.expectEqual(@as(f64, 0.9), floor(flashnext.native, high, "gfx1201", 2));
 }
+
+test "fused PLE gather: direct HIP open and follow refuse enabled and malformed values before checkpoint access" {
+    const check = @import("gemma4_ple_gather_open_test.zig");
+    try check.checkOpen(native_hip.open, "qwen3_5");
+    try check.checkFollow(native_hip.follow, "qwen3_5");
+}
