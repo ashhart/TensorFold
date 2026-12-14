@@ -28,6 +28,7 @@ pub const Options = struct {
     lane_alloc: bool = false, // measured width and priced copy windows (TF_DSV41_LANE_ALLOC, CUDA serving)
     steps: bool = false, // prompts a step at a time between rounds (lane_steps.zig), for a target with pieces
     step_rows: u32 = 0, // a step's rows when the host sets no cap (the target's prompt chunk)
+    solo_step_rows: u32 = 0, // wider step's rows when a single stream is open (0: keep step_rows)
 };
 /// A stream's slot and what the backend holds for it between rounds.
 pub const St = struct {
