@@ -346,6 +346,8 @@ const DecisionProbe = struct {
     pieces: usize = 0,
     seen: usize = 0,
     fail_second: bool = false,
+    borrowed_rows: ?Tensor = null,
+    saves: usize = 0,
 
     fn spec(out: []u16) L.readout.Spec {
         return .{ .question_spans = &.{.{ 0, 2 }}, .question_types = &.{1}, .option_spans = &.{ .{ 2, 6 }, .{ 6, 9 } }, .option_question = &.{ 0, 0 }, .logits = out };
@@ -356,23 +358,27 @@ const DecisionProbe = struct {
     fn from(ptr: *anyopaque) *DecisionProbe {
         return @ptrCast(@alignCast(ptr));
     }
-    fn open(ptr: *anyopaque, request: *const L.readout.Spec, ids: []const u32) !*anyopaque {
+    fn open(ptr: *anyopaque, request: *const L.readout.Spec, ids: []const u32, rows_out: *?*const Tensor) !*anyopaque {
         const p = from(ptr);
         try request.validate(info, ids, 64);
         try t.expectEqualSlices(u32, &prompt, ids);
         try t.expectEqual(p.opens, p.closes);
+        try t.expect(rows_out.* == null);
+        if (p.borrowed_rows) |*rows| rows_out.* = rows;
         p.opens += 1;
         p.seen = 0;
         p.pieces = 0;
         return @ptrCast(&p.seen);
     }
     fn consume(ptr: *anyopaque, state: *anyopaque, rows: Tensor, start: usize, count: usize) !void {
+        const p = from(ptr);
         try t.expectEqual(count, rows.rows);
         try t.expect(rows.kind == .bf16 and rows.width == 256);
-        try consumePiece(ptr, state, start, count);
-    }
-    fn consumePiece(ptr: *anyopaque, state: *anyopaque, start: usize, count: usize) !void {
-        const p = from(ptr);
+        if (p.borrowed_rows) |full| {
+            try t.expect(rows.buffer.ptr == full.buffer.ptr);
+            try t.expectEqual(full.offset + start * 256 * 2, rows.offset);
+            try t.expectEqual(count * 256 * 2, rows.allocation_bytes);
+        }
         try t.expect(state == @as(*anyopaque, &p.seen));
         try t.expectEqual(p.seen, start);
         if (p.fail_second and p.pieces == 1) return error.PlantedConsume;
@@ -397,6 +403,9 @@ const DecisionProbe = struct {
     }
     fn cancelled(_: *anyopaque) bool {
         return true;
+    }
+    fn save(ptr: *anyopaque, _: *L.Stream, _: u32) void {
+        from(ptr).saves += 1;
     }
 };
 
@@ -450,21 +459,30 @@ test "Qwen4 decisions: cancellation and consume failure release the readout once
     try exerciseReadoutRetry(false);
 }
 
-test "Qwen4 decisions: optional reference rows retain ordered pieces, cancellation and release" {
+test "Qwen4 decisions: borrowed rows retain ordered slices, cancellation and release" {
     try exerciseReadoutRetry(true);
 }
 
-fn exerciseReadoutRetry(reference: bool) !void {
+fn exerciseReadoutRetry(borrowed: bool) !void {
     var probe: DecisionProbe = .{};
     var f = try Fixture.open();
     defer f.close();
     f.adapter.joint = probe.joint();
-    if (reference) f.adapter.joint.?.reference = DecisionProbe.consumePiece;
+    if (borrowed) {
+        const rows = try f.e.scratch.take(DecisionProbe.prompt.len + 1, 256, .bf16);
+        probe.borrowed_rows = try rows.subRows(1, DecisionProbe.prompt.len);
+    }
     const b = f.adapter.backend();
     for (0..3) |i| {
         var out = [_]u16{ 0, 0 };
         const request = DecisionProbe.spec(&out);
-        var s = try L.Stream.init(a, .{ .id = "retry", .prompt = &DecisionProbe.prompt, .max_new = 0, .readout = &request });
+        var s = try L.Stream.init(a, .{
+            .id = "retry",
+            .prompt = &DecisionProbe.prompt,
+            .max_new = 0,
+            .readout = &request,
+            .reuse = .{ .marks = &.{ 2, 4 }, .hook = .{ .ptr = &probe, .at = DecisionProbe.save } },
+        });
         defer s.deinit(a);
         probe.fail_second = i == 1;
         try t.expect(!try b.vtable.prefill_step.?(b.ptr, &s, 0));
@@ -472,11 +490,13 @@ fn exerciseReadoutRetry(reference: bool) !void {
         if (i == 0) s.cancel_check = .{ .ptr = &probe, .check = DecisionProbe.cancelled };
         if (i < 2) {
             try t.expectError(if (i == 0) error.Cancelled else error.PlantedConsume, b.prefill(&s));
+            if (i == 0) try b.vtable.cancel_prefill.?(b.ptr, &s);
             try t.expectEqual(@as(u32, 4), s.fill_at.load(.acquire));
             try t.expectEqual(@as(usize, 0), probe.finishes);
             try t.expectEqualSlices(u16, &.{ 0, 0 }, &out);
         } else {
             try b.prefill(&s);
+            try t.expectEqual(@as(u32, DecisionProbe.prompt.len), s.fill_at.load(.acquire));
             try b.vtable.readout_finish.?(b.ptr, &s, &out);
             try t.expectEqualSlices(usize, &.{ 4, 4, 1 }, probe.widths[0..probe.pieces]);
             try t.expectEqualSlices(u16, &DecisionProbe.answer, &out);
@@ -488,5 +508,6 @@ fn exerciseReadoutRetry(reference: bool) !void {
     }
     try t.expectEqual(@as(usize, 3), probe.opens);
     try t.expectEqual(@as(usize, 1), probe.finishes);
-    if (reference) try t.expectEqual(@as(usize, 0), f.e.gpu.submits);
+    try t.expectEqual(@as(usize, 0), probe.saves);
+    if (borrowed) try t.expectEqual(@as(usize, 0), f.e.gpu.submits);
 }
