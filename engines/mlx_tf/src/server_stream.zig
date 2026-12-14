@@ -39,9 +39,9 @@ pub const Methods = struct {
 
         const streams_val = obj.get("streams") orelse return sendError(fd, 400, "invalid_request_error", "missing streams array");
         const n = streams_val.array.items.len;
-        if (n == 0 or n > self.max_streams) {
-            return sendError(fd, 400, "invalid_request_error", "streams count must be between 1 and max_streams");
-        }
+        batch_mod.host.admit(self.max_streams, n) catch {
+            return sendError(fd, 400, "invalid_request_error", "streams count exceeds max_streams or is not a positive uint32");
+        };
 
         const shared_text = if (obj.get("shared_messages")) |sm| blk: {
             var msgs = try self.a.alloc(Tokenizer.ChatMessage, sm.array.items.len);
@@ -68,6 +68,7 @@ pub const Methods = struct {
         var stream_labels = try self.a.alloc([]const u8, n);
         defer self.a.free(stream_labels);
         var delta_allocs = try self.a.alloc([]u32, n);
+        @memset(delta_allocs, &.{});
         defer {
             for (delta_allocs) |d| self.a.free(d);
             self.a.free(delta_allocs);
@@ -108,7 +109,7 @@ pub const Methods = struct {
         }
 
         if (self.prefix_cache) |*pc| pc.invalidate();
-        const fe = try self.ensureForkEngine();
+        const fe = try self.ensureForkEngine(n);
 
         const WaveSseCtx = struct {
             a: std.mem.Allocator,
@@ -144,7 +145,8 @@ pub const Methods = struct {
         }
 
         const cb: ?batch_mod.StreamTokenCallback = if (stream_sse) WaveSseCtx.emit else null;
-        const stats = try fe.runWave(shared_ids, specs, out_lists, self.a, cb, &ws_ctx);
+        var stats = try fe.runWave(shared_ids, specs, out_lists, self.a, cb, &ws_ctx);
+        defer stats.deinit(self.a);
 
         if (stream_sse) {
             const summary = try std.fmt.allocPrint(self.a, "data: {{\"done\":true,\"num_streams\":{d},\"prefix_tokens\":{d},\"cached_tokens\":{d},\"total_generated\":{d},\"decode_tok_per_sec\":{d:.1},\"e2e_tok_per_sec\":{d:.1}}}\n\ndata: [DONE]\n\n", .{

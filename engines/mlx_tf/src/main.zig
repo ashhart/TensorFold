@@ -1,17 +1,3 @@
-//! m4lm CLI: clean-room Metal + Zig inference engine replacing Apple MLX / mlx-lm.
-//!
-//! Commands:
-//!   m4lm inspect      MODEL_DIR
-//!   m4lm generate     MODEL_DIR --prompt "..." [--max-tokens N] [--draft DFLASH] [--cross-draft DRAFT] [--temp F] [--top-p F] [--top-k N] [--min-p F] [--seed N] [--no-chat] [--think] [--no-spec]
-//!   m4lm serve        MODEL_DIR [--draft DFLASH] [--cross-draft DRAFT] [--port 8080] [--name NAME] [--max-streams 16]
-//!   m4lm bench        MODEL_DIR [--prompt-len N] [--tokens N] [--warmup N]
-//!   m4lm wave-bench   MODEL_DIR [--streams 16] [--tokens 128]
-//!   m4lm verify       MODEL_DIR REF_JSON KEY
-//!   m4lm golden       MODEL_DIR PROMPT_JSON EXPECTED_JSON [--limit N]
-//!   m4lm spec-check   MODEL_DIR
-//!   m4lm cross-check  TARGET_DIR DRAFT_DIR [--k 5]
-//!   m4lm dflash-check TARGET_DIR DRAFTER_DIR
-//!   m4lm timeline     MODEL_DIR
 const std = @import("std");
 const mtl = @import("metal4.zig");
 const cfg = @import("config.zig");
@@ -175,7 +161,7 @@ fn printUsage() void {
         \\                      [--draft DFLASH] [--cross-draft DRAFT] [--temp F] [--top-p F] [--top-k N] [--min-p F]
         \\                      [--seed N] [--no-chat] [--think] [--no-spec] [--bf16] [--force-simd]
         \\  mlx_tf serve        MODEL_DIR [--host 127.0.0.1] [--port 8080] [--name NAME] [--max-context 8192]
-        \\                      [--max-streams 16] [--draft DFLASH] [--cross-draft DRAFT] [--bf16] [--force-simd]
+        \\                      [--max-streams auto] [--draft DFLASH] [--cross-draft DRAFT] [--bf16] [--force-simd]
         \\  mlx_tf bench        MODEL_DIR [--prompt-len N] [--tokens N] [--warmup N] [--no-qmv] [--no-fused] [--bf16] [--force-simd]
         \\  mlx_tf roofline     MODEL_DIR [--tokens 64] [--prefill 512]
         \\  mlx_tf wave-bench   MODEL_DIR [--streams 16] [--tokens 128]
@@ -492,7 +478,7 @@ fn cmdServe(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, rest
     var model_name: []const u8 = std.fs.path.basename(model_dir);
     var draft_dir: ?[]const u8 = null;
     var cross_draft_dir: ?[]const u8 = null;
-    var max_streams: usize = 16;
+    var max_streams: usize = 0;
     var max_context: u32 = 8192;
 
     var i: usize = 0;
@@ -514,7 +500,10 @@ fn cmdServe(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, rest
             cross_draft_dir = rest[i];
         } else if (std.mem.eql(u8, rest[i], "--max-streams") and i + 1 < rest.len) {
             i += 1;
-            max_streams = try std.fmt.parseInt(usize, rest[i], 10);
+            max_streams = @import("batch_host.zig").parseLimit(rest[i]) catch {
+                std.debug.print("invalid --max-streams: expected auto, unlimited, 0 or a positive integer\n", .{});
+                return 2;
+            };
         } else if (std.mem.eql(u8, rest[i], "--max-context") and i + 1 < rest.len) {
             i += 1;
             max_context = try std.fmt.parseInt(u32, rest[i], 10);
