@@ -78,7 +78,6 @@ pub fn Gpu(comptime M: type) type {
             return if (has_m4) b.metal4_kernels and b.device.tensorUnits() else false;
         }
         pub fn supportsLastStateOnly(g: *const Self) bool {
-            if (!isMetal4(g.backend)) return false;
             if (g.gdn) |*k| return k.supportsLastOnly();
             return true;
         }
