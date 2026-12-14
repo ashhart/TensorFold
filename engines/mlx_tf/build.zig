@@ -1,14 +1,22 @@
-//! Build script for TensorFold `mlx_tf`:
-//! Builds the standalone `mlx_tf` CLI/server binary and `libmlxtf.dylib` C ABI shared library.
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
+    const dynamic_mod = b.createModule(.{
+        .root_source_file = b.path("src/batch_dynamic_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    });
+    const dynamic = b.addRunArtifact(b.addTest(.{ .root_module = dynamic_mod }));
+    b.step("test-dynamic-streams-host", "Dynamic scheduler and stream admission without a GPU").dependOn(&dynamic.step);
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .ReleaseFast });
 
     const shaders_mod = b.createModule(.{
         .root_source_file = b.path("kernels/embed.zig"),
     });
+
+    dynamic_mod.addImport("shaders", shaders_mod);
 
     const exe_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
@@ -136,6 +144,16 @@ pub fn build(b: *std.Build) void {
     _ = prefill_object.getEmittedBin();
     prefill.dependOn(&prefill_object.step);
 
+    const dynamic_cli = b.addObject(.{ .name = "dynamic-cli", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos }),
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    }) });
+    _ = dynamic_cli.getEmittedBin();
+    b.step("check-dynamic-macos", "Compile standalone CLI, server and C ABI without frameworks").dependOn(&dynamic_cli.step);
+    b.top_level_steps.get("check-dynamic-macos").?.step.dependOn(&prefill_object.step);
     const prefill_gpu_source = b.path("src/prefill_exact_gpu.zig");
     const prefill_gpu_object = b.addObject(.{ .name = "prefill_gpu_compile", .root_module = b.createModule(.{
         .root_source_file = prefill_gpu_source,
@@ -161,6 +179,7 @@ pub fn build(b: *std.Build) void {
     b.step("prefill-exact-gpu", "Compare full logit/token traces against default prefill on an M5 with local model weights").dependOn(&prefill_gpu.step);
 
     const test_step = b.step("test", "Run unit tests");
+    test_step.dependOn(&dynamic.step);
     test_step.dependOn(vision_step);
     test_step.dependOn(config_parse_step);
     test_step.dependOn(request_shape_step);

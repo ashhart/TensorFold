@@ -1,11 +1,3 @@
-//! Native zero-dependency Zig OpenAI HTTP/SSE & `/v1/stream-parallel` server for TensorFold mlx_tf.
-//!
-//! Endpoints:
-//!   GET  /health
-//!   GET  /v1/models
-//!   POST /v1/chat/completions  (streaming SSE + non-streaming JSON, stop sequences, penalties, stream_options)
-//!   POST /v1/completions       (streaming SSE + non-streaming JSON, stop sequences, penalties, stream_options)
-//!   POST /v1/stream-parallel   (zero-copy prefix-forked lockstep multi-stream wave, SSE + JSON)
 const std = @import("std");
 const mtl = @import("metal4.zig");
 const model_mod = @import("model.zig");
@@ -114,7 +106,7 @@ pub const ServerEngine = struct {
     prefix_cache: ?pcache_mod.HybridPrefixCache = null,
     fork_engine: ?batch_mod.ForkBatchEngine = null,
     vision: ?*vision_mod.VisionEncoder = null,
-    max_streams: usize = 16,
+    max_streams: usize = 0,
     max_suffix: u32 = 2048,
 
     pub fn init(
@@ -152,7 +144,7 @@ pub const ServerEngine = struct {
             .copy_dec = try spec_mod.AdaptiveSpecDecoder.init(a, 127),
             .prefix_cache = pcache,
             .vision = vision,
-            .max_streams = @max(1, @min(max_streams, batch_mod.max_streams)),
+            .max_streams = max_streams,
         };
     }
 
@@ -183,10 +175,11 @@ pub const ServerEngine = struct {
         self.copy_dec.deinit();
     }
 
-    pub fn ensureForkEngine(self: *ServerEngine) !*batch_mod.ForkBatchEngine {
+    pub fn ensureForkEngine(self: *ServerEngine, n: usize) !*batch_mod.ForkBatchEngine {
         if (self.fork_engine == null) {
-            self.fork_engine = try batch_mod.ForkBatchEngine.init(self.a, self.model.?, self.max_streams, self.max_suffix);
+            self.fork_engine = try batch_mod.ForkBatchEngine.init(self.a, self.model.?, n, self.max_suffix);
         }
+        try self.fork_engine.?.ensureCapacity(n);
         return &self.fork_engine.?;
     }
 
@@ -223,7 +216,11 @@ pub const ServerEngine = struct {
             _ = setsockopt(client_fd, SOL_SOCKET, SO_NOSIGPIPE, &one, @sizeOf(c_int));
             self.handleClient(client_fd) catch |err| {
                 std.debug.print("HTTP request error: {}\n", .{err});
-                sendError(client_fd, 500, "internal_error", "internal server error");
+                if (err == error.OutOfMemory or err == error.BufferAllocFailed or err == error.StreamMemoryBudgetExceeded) {
+                    sendError(client_fd, 503, "stream_memory_budget_exceeded", "stream memory/KV admission failed");
+                } else if (err == error.StreamKvBudgetExceeded) {
+                    sendError(client_fd, 400, "stream_kv_budget_exceeded", "stream delta exceeds suffix KV capacity");
+                } else sendError(client_fd, 500, "internal_error", "internal server error");
             };
             _ = close(client_fd);
         }
