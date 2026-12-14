@@ -430,9 +430,16 @@ pub fn refill(b: *Metal, prompt: []const u32) !void {
 const Copies = struct {
     lookup: lanes.SuffixLookup,
     history: []const u32 = &.{},
+    asked: u32 = 0,
     fn call(ptr: *anyopaque, path: []const u32, max: u32) anyerror![]const u32 {
         const c: *Copies = @ptrCast(@alignCast(ptr));
+        c.asked = max;
         return c.lookup.proposeAfter(c.history, path[1..], max); // path[0], the pending token, already ends the history
+    }
+    /// The last copy is verbatim enough to carry the window: the draft head sits the round out.
+    fn skip(ptr: *anyopaque) bool {
+        const c: *Copies = @ptrCast(@alignCast(ptr));
+        return c.lookup.skipsDrafter(c.history, c.asked);
     }
 };
 
@@ -471,7 +478,7 @@ pub fn lone(b: *Metal, s: *lanes.Stream, hooks: @import("engine_api").LoneHooks)
         const before = b.runner.gpu_seconds;
         mtl.pass_metrics.begin(b.pass_profile, "serial", b.window, mtl.clock.seconds);
         defer mtl.pass_metrics.end();
-        const extend: ?q.dflash.generation.Extender = if (extra > 0) .{ .ptr = &copies, .call = Copies.call } else null;
+        const extend: ?q.dflash.generation.Extender = if (extra > 0) .{ .ptr = &copies, .call = Copies.call, .skip = Copies.skip } else null;
         if (b.draft_block.enabled) if (g.draft.dflash()) |m| try m.setTreeBlock(b.draft_block.rows(@intFromPtr(s)));
         if (b.phase_trace != null) {
             g.phase_stream = @intFromPtr(s);
