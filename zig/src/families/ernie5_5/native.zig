@@ -100,8 +100,8 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     own.m = try model.Model.init(gpa, ctx.d, own.s, &own.w, &own.k, prompt_rows, @intCast(o.context + window_rows), o.tp == 2);
     errdefer own.m.deinit();
     if (own.link) |l| own.m.peer = l.peer();
-    // at two ranks, the weights after each gather read into L2 while it waits (TF_ERNIE55_L2PF=0: none)
-    if (own.m.peer) |p| if (try @import("sys").environment.read(bool, "TF_ERNIE55_L2PF", true)) {
+    // at two ranks, the weights after each gather read into L2 while it waits, only at TF_ERNIE55_L2PF=1
+    if (own.m.peer) |p| if (try @import("sys").environment.read(bool, "TF_ERNIE55_L2PF", false)) {
         own.m.l2 = try l2pf.L2pf.init(gpa, ctx.d, &own.w, p.rank);
     };
     own.b = try backend.Ernie.init(gpa, &own.m, 1);
