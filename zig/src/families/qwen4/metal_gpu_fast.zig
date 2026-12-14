@@ -44,6 +44,7 @@ fn enabled(g: anytype) bool {
 
 pub fn projectPair(g: anytype, w0: anytype, w1: anytype, x: anytype, y0: anytype, y1: anytype) !bool {
     if (!enabled(g)) return false;
+    if (w0.exl3_halves != 0 or w1.exl3_halves != 0) return false;
     const fast = if (g.bf16) |*f| f else return false;
     const Bf16 = Bf16Mod.Kernels(@TypeOf(g.*).Metal);
     var p0 = w0.params;
@@ -87,9 +88,11 @@ pub fn hcFused(g: anytype, hc: anytype, h: anytype, normed: anytype, low: anytyp
     if (!enabled(g)) return false;
     const G = @TypeOf(g.*);
     if (comptime @hasDecl(G.Metal, "Pipeline")) if (g.int8_prefill.hc) |*hc_i8| {
-        if (hc.norm.prepared and hc.down.exl3_halves == 0 and hc.up.exl3_halves == 0 and hc.down.params.format == .bf16 and hc.up.params.format == .bf16) {
+        const down_ok = hc.down.exl3_halves == 0 and (hc.down.params.format == .bf16 or hc.down.params.format == .f16);
+        const up_ok = hc.up.exl3_halves == 0 and (hc.up.params.format == .bf16 or hc.up.params.format == .f16);
+        if (hc.norm.prepared and down_ok and up_ok) {
             const iw = if (inject_out != null) (hc.inject orelse return error.Qwen4InjectionMissing) else null;
-            const inj_ok = if (iw) |m| (m.exl3_halves == 0 and m.params.format == .bf16) else true;
+            const inj_ok = if (iw) |m| (m.exl3_halves == 0 and m.params.format == hc.down.params.format) else true;
             if (inj_ok and hc_i8.encodeBoundary(
                 try g.encoder(),
                 h.rows,
@@ -102,6 +105,8 @@ pub fn hcFused(g: anytype, hc: anytype, h: anytype, normed: anytype, low: anytyp
                 hc.down.weight,
                 hc.up.weight,
                 if (iw) |m| m.weight else null,
+                hc.down.params.format == .f16,
+                hc.up.params.format == .f16,
                 low.buffer,
                 low.offset,
                 mixed.buffer,
@@ -180,9 +185,11 @@ pub fn hcFusedPreNormed(g: anytype, hc: anytype, rows: usize, low: anytype, mixe
     if (!enabled(g)) return false;
     const G = @TypeOf(g.*);
     if (comptime @hasDecl(G.Metal, "Pipeline")) if (g.int8_prefill.hc) |*hc_i8| if (hc_i8.pre_h != null) {
-        if (hc.norm.prepared and hc.down.exl3_halves == 0 and hc.up.exl3_halves == 0 and hc.down.params.format == .bf16 and hc.up.params.format == .bf16) {
+        const down_ok = hc.down.exl3_halves == 0 and (hc.down.params.format == .bf16 or hc.down.params.format == .f16);
+        const up_ok = hc.up.exl3_halves == 0 and (hc.up.params.format == .bf16 or hc.up.params.format == .f16);
+        if (hc.norm.prepared and down_ok and up_ok) {
             const iw = if (inject_out != null) (hc.inject orelse return error.Qwen4InjectionMissing) else null;
-            const inj_ok = if (iw) |m| (m.exl3_halves == 0 and m.params.format == .bf16) else true;
+            const inj_ok = if (iw) |m| (m.exl3_halves == 0 and m.params.format == hc.down.params.format) else true;
             if (inj_ok and hc_i8.encodeBoundary(
                 try g.encoder(),
                 rows,
@@ -195,6 +202,8 @@ pub fn hcFusedPreNormed(g: anytype, hc: anytype, rows: usize, low: anytype, mixe
                 hc.down.weight,
                 hc.up.weight,
                 if (iw) |m| m.weight else null,
+                hc.down.params.format == .f16,
+                hc.up.params.format == .f16,
                 low.buffer,
                 low.offset,
                 mixed.buffer,
