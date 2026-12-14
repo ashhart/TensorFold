@@ -1078,6 +1078,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_TP_TRACE` | release, tool, test | logs |
 | `TF_TP_WORLD` | release, tool, test | other |
 | `TF_UOCR_GROUPED_PROMPT` | release, tool, test | other |
+| `TF_VERIFY_SINK_AUDIT` | release, tool, test | other |
 | `TF_VULKAN_BF16_ADD_FIX` | tool, test | other |
 | `TF_VULKAN_PLE_SHUFFLE` | tool, test | other |
 | `TF_VULKAN_FINITE_LOGITS_SG` | tool, test | other |
