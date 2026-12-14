@@ -13,6 +13,7 @@ pub const engine = @import("engine.zig");
 pub const lanes = @import("lanes.zig");
 pub const native = @import("native.zig");
 pub const tp = @import("tp.zig");
+pub const rope = @import("rope.zig");
 pub const fake_driver = @import("fake_driver.zig");
 
 const Config = config.Config;
@@ -27,6 +28,8 @@ pub fn limits(c: *const Config, i: u32) Limits {
 
 test {
     _ = @import("config_test.zig");
+    _ = @import("rope.zig");
+    _ = @import("kv_split.zig");
     _ = @import("tp.zig");
     _ = @import("state.zig");
     _ = @import("engine.zig");

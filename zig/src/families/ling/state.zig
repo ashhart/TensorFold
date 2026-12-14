@@ -6,6 +6,7 @@ const weights = @import("weights.zig");
 
 const kda = graph.kda;
 const latent = graph.latent;
+pub const Split = @import("kv_split.zig").Split;
 
 /// A verify window's most rows on one sequence: the KDA saves and projection rows a commit replays.
 pub const window_rows = 16;
@@ -29,18 +30,34 @@ fn partialBytes(nch: usize, ar: usize, heads: usize) [3]usize {
 pub const Att = struct {
     arena: Arena,
     partials: latent.Partials,
-    nch: usize,
+    nch: usize, // the chunks one call's partials hold: all of them, or this rank's under a split
     ar: usize, // the most rows one attention call of any sharing Buffers takes
+    split: ?Split = null,
+    qa_all: u64 = 0, // split: bf16 [world][rows][heads][576], every rank's absorbed queries
+    sent: latent.Partials = .{ .po = 0, .pm = 0, .pl = 0 }, // split: [ar][heads] of o [512], m, l: one rank's merged
+    got: latent.Partials = .{ .po = 0, .pm = 0, .pl = 0 }, // split: [world] of `sent`, every rank's for these heads
 
-    /// Sized once for the widest of `rows` (each sharing Buffers' rows) at `capacity`.
-    pub fn init(d: *const cuda.Driver, w: *const weights.Weights, rows: []const usize, capacity: usize) !Att {
+    /// Sized once for the widest of `rows` (each sharing Buffers' rows) at `capacity`, split or whole.
+    pub fn init(d: *const cuda.Driver, w: *const weights.Weights, rows: []const usize, capacity: usize, split: ?Split) !Att {
         const heads: usize = w.config.mla_heads;
-        const nch = latent.chunksFor(capacity);
+        const nch = if (split) |s| s.owned(latent.chunksFor(capacity)) else latent.chunksFor(capacity);
         var ar: usize = 1;
+        var most: usize = 1;
         for (rows) |r| ar = @max(ar, attRows(r, nch, heads));
-        var p: [3]u64 = undefined;
-        const a = try Arena.init(d, &partialBytes(nch, ar, heads), &p);
-        return .{ .arena = a, .partials = .{ .po = p[0], .pm = p[1], .pl = p[2] }, .nch = nch, .ar = ar };
+        for (rows) |r| most = @max(most, r);
+        const W: usize = if (split) |s| s.world else 0;
+        const pb = partialBytes(nch, ar, heads);
+        const o = ar * heads * 512 * 4;
+        const ml = ar * heads * 4;
+        var p: [10]u64 = undefined;
+        const a = try Arena.init(d, &.{ pb[0], pb[1], pb[2], W * most * heads * cache_width * 2, o, ml, ml, W * o, W * ml, W * ml }, &p);
+        var t: Att = .{ .arena = a, .partials = .{ .po = p[0], .pm = p[1], .pl = p[2] }, .nch = nch, .ar = ar, .split = split };
+        if (split != null) {
+            t.qa_all = p[3];
+            t.sent = .{ .po = p[4], .pm = p[5], .pl = p[6] };
+            t.got = .{ .po = p[7], .pm = p[8], .pl = p[9] };
+        }
+        return t;
     }
 
     pub fn deinit(a: *Att) void {
@@ -157,6 +174,7 @@ pub const Buffers = struct {
     logits: u64, // bf16 [logit_rows][vocab]
     xg: u64, // TP: bf16 [world][rows][hidden] gathered partials, or the head's [rows][vocab / world] then [world][..]
     logit_rows: usize, // the most rows lm_head takes at once (a prompt pass reads its last row only)
+    att: ?*const Att, // the shared partials area: its split and the split's scratch
 
     /// `att`: the engine's shared partials area (null: the scratch's own, as a check's standalone Buffers).
     pub fn init(d: *const cuda.Driver, m: *const graph.Modules, w: *const weights.Weights, rows: usize, prompt: bool, capacity: usize, att: ?*const Att) !Buffers {
@@ -181,8 +199,9 @@ pub const Buffers = struct {
             lanes = true;
         };
         const nch = latent.chunksFor(capacity);
-        const ar = attRows(rows, nch, HM);
-        if (att) |x| if (x.nch != nch or x.ar < ar) return error.AttScratch;
+        const nloc = if (att) |x| if (x.split) |s| s.owned(nch) else nch else nch;
+        const ar = attRows(rows, nloc, HM);
+        if (att) |x| if (x.nch != nloc or x.ar < ar) return error.AttScratch;
         const pb: [3]usize = if (att != null) .{ 0, 0, 0 } else partialBytes(nch, ar, HM); // shared: none of its own
         const W: usize = w.world;
         const lr = logit_rows;
@@ -246,6 +265,7 @@ pub const Buffers = struct {
             .logits = p[45],
             .xg = p[46],
             .logit_rows = lr,
+            .att = att,
         };
     }
 
@@ -274,13 +294,15 @@ pub const State = struct {
     save_v: u64, // bf16, as save_k
     save_g: u64, // fp32, as save_k
     save_b: u64, // fp32 [kda layers][window_rows][heads]
-    cache: u64, // bf16 [mla layers][capacity][576]
+    cache: u64, // bf16 [mla layers][rows][576]
     cur: []u1, // each KDA layer's committed copy of rec
     kda_layers: usize,
     mla_layers: usize,
     heads: usize,
     stride: usize, // kdaStride
     rec_layer: usize, // bytes of one layer's state
+    rows: usize, // a layer's cache rows: capacity, or this rank's chunks and the spare page (Split)
+    split: ?Split,
 
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, g: *const graph.Graph, capacity: usize) !State {
         const c = &g.w.config;
@@ -290,13 +312,14 @@ pub const State = struct {
         const n = H * kda.dk;
         const ps = kdaStride(g.w);
         const W = window_rows;
-        const sizes = [_]usize{ 4, nk * 3 * 3 * n * 2, 2 * nk * n * kda.dv * 4, nk * W * ps * 2, nk * W * n * 4, nk * W * n * 2, nk * W * n * 4, nk * W * H * 4, nm * capacity * cache_width * 2 };
+        const rows = if (g.split) |s| s.rows(capacity) else capacity;
+        const sizes = [_]usize{ 4, nk * 3 * 3 * n * 2, 2 * nk * n * kda.dv * 4, nk * W * ps * 2, nk * W * n * 4, nk * W * n * 2, nk * W * n * 4, nk * W * H * 4, nm * rows * cache_width * 2 };
         var p: [sizes.len]u64 = undefined;
         var a = try Arena.init(d, &sizes, &p);
         errdefer a.buf.free();
         const cur = try gpa.alloc(u1, nk);
         @memset(cur, 0);
-        return .{ .arena = a, .gpa = gpa, .capacity = capacity, .pos_dev = p[0], .conv = p[1], .rec = p[2], .proj = p[3], .save_k = p[4], .save_v = p[5], .save_g = p[6], .save_b = p[7], .cache = p[8], .cur = cur, .kda_layers = nk, .mla_layers = nm, .heads = H, .stride = ps, .rec_layer = n * kda.dv * 4 };
+        return .{ .arena = a, .gpa = gpa, .capacity = capacity, .pos_dev = p[0], .conv = p[1], .rec = p[2], .proj = p[3], .save_k = p[4], .save_v = p[5], .save_g = p[6], .save_b = p[7], .cache = p[8], .cur = cur, .kda_layers = nk, .mla_layers = nm, .heads = H, .stride = ps, .rec_layer = n * kda.dv * 4, .rows = rows, .split = g.split };
     }
 
     pub fn deinit(st: *State) void {
@@ -336,7 +359,12 @@ pub const State = struct {
     }
 
     pub fn cacheAt(st: *const State, mi: usize) u64 {
-        return st.cache + mi * st.capacity * cache_width * 2;
+        return st.cache + mi * st.rows * cache_width * 2;
+    }
+
+    /// The rows of each layer's cache that hold positions below `at` (they lead it): at, or this rank's share.
+    pub fn below(st: *const State, at: usize) usize {
+        return if (st.split) |s| s.below(at) else at;
     }
 
     /// A kept state's part before its cache rows: the conv windows, then each KDA layer's committed state.

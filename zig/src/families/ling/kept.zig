@@ -14,15 +14,15 @@ pub const Snap = struct { buf: cuda.DeviceBuffer, pos: usize, cur: []u1 };
 /// Bytes a sequence kept at `at` holds: its KDA part, its cache rows below `at`, and the MTP layer's rows and held row.
 pub fn bytes(q: *const engine.Seq, at: usize) usize {
     const st = &q.st;
-    const mtp = if (q.hd != null) at * cache_row + (q.hold.?.len) else 0;
-    return st.keptHead() + st.mla_layers * at * cache_row + mtp;
+    const mtp = if (q.hd) |h| h.below(at) * cache_row + (q.hold.?.len) else 0;
+    return st.keptHead() + st.mla_layers * st.below(at) * cache_row + mtp;
 }
 
 /// The MTP layer's rows below `at` and its held row between the sequence and a kept buffer, after the backbone's.
 fn mtpCopy(e: *const Engine, q: *const engine.Seq, kept: u64, at: usize, out: bool) !void {
     const h = q.hd orelse return;
-    const base = kept + q.st.keptHead() + q.st.mla_layers * at * cache_row;
-    const rows = at * cache_row;
+    const base = kept + q.st.keptHead() + q.st.mla_layers * q.st.below(at) * cache_row;
+    const rows = h.below(at) * cache_row;
     const hold = q.hold.?;
     if (rows > 0) try (if (out) e.copy(base, h.cacheAt(0), rows) else e.copy(h.cacheAt(0), base, rows));
     try (if (out) e.copy(base + rows, hold.ptr, hold.len) else e.copy(hold.ptr, base + rows, hold.len));
@@ -40,7 +40,7 @@ fn headCopy(e: *const Engine, st: *const fw.State, kept: u64, cur: []const u1, o
 
 /// MLA rows below `at` between a State's caches and a kept buffer, after its head.
 fn rowsCopy(e: *const Engine, st: *const fw.State, kept: u64, at: usize, out: bool) !void {
-    const rows = at * cache_row;
+    const rows = st.below(at) * cache_row; // a split cache's rows of these positions lead it as well
     if (rows == 0) return;
     for (0..st.mla_layers) |mi| {
         const dst = kept + st.keptHead() + mi * rows;

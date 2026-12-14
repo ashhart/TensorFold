@@ -7,6 +7,8 @@ const weights = @import("weights.zig");
 const fw = @import("forward.zig");
 const tp = @import("tp.zig");
 const steps = @import("steps.zig");
+const rope = @import("rope.zig");
+const kv_split = @import("kv_split.zig");
 const head = @import("mtp.zig");
 
 const sampler = glm.sampler;
@@ -19,8 +21,8 @@ pub const window_rows = fw.window_rows;
 /// A shared verify's most rows and streams.
 pub const shared_rows = 64;
 pub const max_shared = 8;
-/// The native window (max_position_embeddings): open refuses a longer context (YaRN past it is not built here).
-pub const native_window = 262144;
+/// The native window (max_position_embeddings) of Ling-3.1 and 3.2; past it YaRN (rope.zig) reaches 4x, the card's 1M.
+pub const native_window = rope.default_native;
 /// The MTP layer's chain at most.
 pub const max_drafts = head.max_drafts;
 
@@ -30,6 +32,8 @@ pub const Options = struct {
     layers: ?[]const u32 = null, // a thin model's backbone layers, ascending (checks on a real checkpoint); null: all
     group: ?*const cuda.tp_group.Group = null, // TP=2: the ranks' group (this rank's share loads, blocks reduce)
     prompt_logits: usize = 1, // rows the prompt pass's logits hold: the last row's is all it reads (checks: more)
+    rope_yarn: ?f64 = null, // --rope-yarn: YaRN at this factor (rope.of); null: the plain rope
+    context: ?usize = null, // the served context, which decides the split (null: the capacity)
     mtp: bool = false, // load the MTP layer, if the checkpoint has one, and draft with it
     mtp_window: usize = 0, // --mtp-window: the MTP layer's decode attention over its newest keys; 0: all
 };
@@ -98,6 +102,10 @@ pub const Engine = struct {
         };
         defer opened.ck.close();
         const c = opened.c;
+        const span = o.context orelse o.capacity;
+        const nat = rope.native(c.max_pos, c.yarn);
+        const yarn = try rope.of(c.yarn, nat, o.rope_yarn);
+        if (span > rope.window(yarn, nat)) return error.LingContext;
         const mtp = o.mtp and c.mtp > 0 and o.layers == null;
         const e = try gpa.create(Engine);
         errdefer gpa.destroy(e);
@@ -125,7 +133,15 @@ pub const Engine = struct {
         e.g = try fw.Graph.init(gpa, d, &e.m, e.stream, &e.main);
         errdefer e.g.drop(weights.drains(e.stream)); // as e.w
         e.g.tp = o.group;
-        e.att = try fw.Att.init(d, &e.w, &.{ o.prompt_rows, window_rows, shared_rows }, o.capacity);
+        if (yarn) |y| try e.g.useYarn(y);
+        e.g.split = kv_split.of(if (o.group) |x| x.rank else 0, if (o.group) |x| x.world else 1, span);
+        if (e.g.split) |s| { // the cache write's page table, one entry per 512 positions (the graph's store holds it)
+            const t = try gpa.alloc(i32, (o.capacity + kv_split.chunk - 1) / kv_split.chunk);
+            defer gpa.free(t);
+            s.table(t);
+            e.g.table = try e.g.store.keep(std.mem.sliceAsBytes(t), "ling.kv_split.table");
+        }
+        e.att = try fw.Att.init(d, &e.w, &.{ o.prompt_rows, window_rows, shared_rows }, o.capacity, e.g.split);
         errdefer e.att.deinit();
         if (mtp) {
             e.mtp = @as(head.Head, undefined);

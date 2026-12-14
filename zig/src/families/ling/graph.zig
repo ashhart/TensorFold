@@ -10,6 +10,8 @@ pub const latent = glm.latent;
 pub const ops = @import("ops.zig");
 const Proj = weights.Proj;
 const Config = @import("config.zig").Config;
+const rope = @import("rope.zig");
+const Split = @import("kv_split.zig").Split;
 
 /// Every module the graph launches from: GLM's glue, KDA and ops, the lane formats, the grouped experts, our glue.
 pub const Modules = struct {
@@ -254,6 +256,10 @@ pub const Graph = struct {
     kda_layers: usize,
     mla_layers: usize,
     freq: u64, // fp32 [32]: the rope's inv_freq
+    rope_scale: f32 = 1, // YaRN's attention factor on cos and sin, 1 for the plain rope
+    sm: f64 = 1, // YaRN's softmax scale factor (rope.smFactor), 1 for the plain rope
+    split: ?Split = null, // the latent caches split over the ranks (state.zig), set by the engine
+    table: u64 = 0, // a split's i32 [chunks]: each chunk's page in this rank's cache, the spare page for others'
     zero_bias: u64, // fp32 [experts]: select's bias without moe_router_enable_expert_bias
     tp: ?*const cuda.tp_group.Group = null, // TP=2: the ranks' group, set by the engine (each block's one reduce)
     window: usize = 0, // --mtp-window: the MTP layer's decode attention reads its newest keys only; 0: all
@@ -291,6 +297,19 @@ pub const Graph = struct {
 
     pub fn deinit(g: *Graph) void {
         g.drop(true);
+    }
+
+    /// YaRN in place of the plain rope: its inv_freq table, attention factor and softmax factor (rope.zig).
+    pub fn useYarn(g: *Graph, y: rope.Yarn) !void {
+        const f = rope.freqs(g.w.config.rope_theta, y);
+        g.freq = try g.store.keep(std.mem.sliceAsBytes(&f), "ling.rope.yarn_inv_freq");
+        g.rope_scale = @floatCast(rope.attentionFactor(y));
+        g.sm = rope.smFactor(y);
+    }
+
+    /// MLA's softmax scale: qk_head_dim^-0.5, times YaRN's factor (exactly Config.smScale when it is 1).
+    pub fn smScale(g: *const Graph) f32 {
+        return @floatCast(1.0 / @sqrt(@as(f64, @floatFromInt(g.w.config.qkDim()))) * g.sm);
     }
 
     /// Chunks a windowed graph's attention skips at `pos`, in whole steps of `window_step`; 0 without a window.

@@ -42,6 +42,10 @@ pub const Head = struct {
         errdefer h.g.deinit();
         h.g.tp = main.tp;
         h.g.freq = main.freq; // the backbone's rope (YaRN when on), its latent cache rules
+        h.g.rope_scale = main.rope_scale;
+        h.g.sm = main.sm;
+        h.g.split = main.split;
+        h.g.table = main.table;
         h.bm = try fw.Buffers.init(d, m, w, fw.window_rows, false, capacity, att);
         errdefer h.bm.deinit();
         const D: usize = c.hidden;

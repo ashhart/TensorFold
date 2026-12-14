@@ -2,6 +2,7 @@
 const std = @import("std");
 const route = @import("route.zig");
 const config_vl = @import("config_vl.zig");
+const rope = @import("rope.zig");
 
 /// Backbone plus MTP layers the per-layer tables hold (Ling-3.1-flash: 72 + 1).
 pub const max_layers = 80;
@@ -46,6 +47,8 @@ pub const Config = struct {
     rope_theta: f64,
     rope_dim: u32, // qk_rope_head_dim: the modeling's rotary embedding takes it whole (partial factor 1)
     rope_style: RopeStyle,
+    max_pos: u32, // max_position_embeddings, 0 when not given
+    yarn: ?rope.Yarn, // rope_parameters or rope_scaling's yarn (rope.zig); null: the plain rope
     group: u32, // layer_group_size: MLA on each group's last layer and on the tail past the last full group
     dense_layers: u32, // first_k_dense_replace
     dense_inter: u32,
@@ -106,7 +109,7 @@ pub const Config = struct {
         return c.nope + c.rope_dim;
     }
 
-    /// MLA's softmax scale, qk_head_dim^-0.5 (no rope_scaling mscale: parse refuses rope_scaling).
+    /// MLA's softmax scale, qk_head_dim^-0.5 (YaRN's mscale_all_dim factor applies on top: graph.zig).
     pub fn smScale(c: *const Config) f32 {
         return @floatCast(1.0 / @sqrt(@as(f64, @floatFromInt(c.qkDim()))));
     }
@@ -452,10 +455,8 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
     }
     c.rope_style = if (try flag(o, "rope_interleave", true, why)) .gptj else .neox;
     try config_vl.mropeSection(o, &c, why);
-    if (o.get("rope_scaling")) |r| if (r != .null) {
-        why.set("rope_scaling: the engine's MLA has plain rope only", .{});
-        return error.RopeScaling;
-    };
+    c.max_pos = if (o.get("max_position_embeddings") != null) try int(o, "max_position_embeddings", why) else 0;
+    c.yarn = try rope.parse(o, c.rope_theta, c.rope_dim, c.kda_dim, c.max_pos, why);
     const gate = o.get("gated_attention_proj_granularity_type") orelse std.json.Value.null;
     c.head_gate = gate == .string and std.mem.eql(u8, gate.string, "head_wise");
     if (gate != .null and !c.head_gate) {

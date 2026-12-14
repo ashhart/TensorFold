@@ -9,6 +9,7 @@ const state = @import("state.zig");
 const block_kda = @import("block_kda.zig");
 
 const Ops = graph.Ops;
+const latent = graph.latent;
 const kw = state.cache_width;
 
 /// tf_ling_pattn's dynamic shared bytes: two stages of 64 keys, 192 + 128 bf16 dims each.
@@ -27,9 +28,9 @@ pub fn carryOverlaps(ol: u64, vn: u64, rows: usize, heads: usize) bool {
     return ol < vn + rows * heads * 128 * 2 and vn < ol + rows * heads * carry_bytes;
 }
 
-/// Whether MLA rows take the expanded form: prompt rows.
-pub fn takes(o: Ops, b: *const state.Buffers) bool {
-    return o.prompt and b.prompt;
+/// Whether MLA rows take the expanded form: prompt rows (a split cache's need a 1,024-row scratch: two pages).
+pub fn takes(o: Ops, b: *const state.Buffers, split: bool) bool {
+    return o.prompt and b.prompt and (!split or b.rows >= 2 * latent.chunk);
 }
 
 /// Keys one expansion holds: the scratch's absorbed-query area (rows x heads x 576 bf16) as [2 rows][heads][256] bf16.
@@ -51,7 +52,9 @@ pub fn attend(o: Ops, b: *const state.Buffers, a: weights.Mla, g: *const graph.G
     const H: usize = g.w.config.mla_heads;
     const st = sg.st;
     const end = st.pos + sg.rows;
-    const kb = blockKeys(b);
+    const split = g.split;
+    if (split) |s| if (s.world != 2 or g.tp == null) return error.BadWorld;
+    const kb = if (split != null) 2 * latent.chunk else blockKeys(b);
     // b.ol is a buffer of its own, apart from b.vn; the expanded form runs no absorbed attention or expand_v on it
     const co = b.ol; // fp32 carry o [rows][heads][128], then m and l [rows][heads]
     const cm = co + b.rows * H * 128 * 4;
@@ -61,7 +64,12 @@ pub fn attend(o: Ops, b: *const state.Buffers, a: weights.Mla, g: *const graph.G
     var k0: usize = 0;
     while (k0 < end) : (k0 += kb) {
         const n = @min(kb, end - k0);
-        const rows_at = cache + k0 * kw * 2;
+        var rows_at = cache + k0 * kw * 2;
+        if (split != null) { // page k0 / 1,024 of each rank: chunks 2j and 2j + 1, positions k0 .. k0 + 1,024, in b.lat
+            const page = latent.chunk * kw * 2;
+            try g.tp.?.allGather(o.s, cache + (k0 / kb) * page, b.lat, page);
+            rows_at = b.lat;
+        }
         // b.qa holds this block's n keys and values; the kernel zero-fills keys past n and masks rows past sg.rows
         if (o.m.ling.path.keys == .kvb) try keys(o, rows_at, n, g.absorb[mi], H, b.qa) else {
             var j: usize = 0; // kv_b on the decode lane, as the absorbed copies were made

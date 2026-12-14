@@ -119,7 +119,7 @@ test "refusals: one edit each, with the reason" {
     try refused("\"use_kda_lora\": false", "\"use_kda_lora\": true", error.KdaLora, "no_kda_lora");
     try refused("\"kda_safe_gate\": true", "\"kda_safe_gate\": false", error.KdaGate, "kda_safe_gate");
     try refused("\"head_wise\"", "\"element_wise\"", error.GateGranularity, "element_wise");
-    try refused("\"rope_scaling\": null", "\"rope_scaling\": {\"type\": \"yarn\", \"factor\": 4}", error.RopeScaling, "rope_scaling");
+    try refused("\"rope_scaling\": null", "\"rope_scaling\": {\"type\": \"linear\", \"factor\": 4}", error.RopeScaling, "rope_scaling");
     try refused("\"n_group\": 8", "\"n_group\": 7", error.Routing, "groups");
     try refused("\"topk_group\": 4", "\"topk_group\": 9", error.Routing, "groups");
     try refused("\"num_experts\": 512", "\"num_experts\": 1024", error.Routing, "glue.select");
@@ -372,4 +372,21 @@ test "Ling-3.2's mrope_section must cover the rope's 32 column pairs" {
     defer t.allocator.free(bad);
     var why: config.Why = .{};
     try t.expectError(error.RopeScaling, config.parse(t.allocator, bad, &why));
+}
+
+test "YaRN to 1M: Ling-3.2's card override in rope_parameters, and 3.1's rope_scaling; the files alone have none" {
+    try t.expect((try load()).yarn == null and (try load()).max_pos == 262144);
+    const card = "\"max_position_embeddings\": 1048576, \"rope_parameters\": {\"rope_type\": \"yarn\", \"factor\": 4.0, " ++
+        "\"original_max_position_embeddings\": 262144, \"rope_theta\": 6000000, \"partial_rotary_factor\": 0.5, " ++
+        "\"mrope_section\": [8, 12, 12], \"mscale\": 1.0, \"mscale_all_dim\": 0.0}";
+    const j32 = try std.mem.replaceOwned(u8, t.allocator, real32, "\"max_position_embeddings\": 262144", card);
+    defer t.allocator.free(j32);
+    var why: config.Why = .{};
+    const c = try config.parse(t.allocator, j32, &why);
+    try t.expect(c.vl and c.max_pos == 1048576 and c.yarn.?.factor == 4 and c.yarn.?.original == 262144 and c.yarn.?.mscale == 1);
+    const old = "\"rope_scaling\": {\"rope_type\": \"yarn\", \"factor\": 4.0, \"original_max_position_embeddings\": 262144}";
+    const j31 = try edit("\"rope_scaling\": null", old);
+    defer t.allocator.free(j31);
+    const d = try config.parse(t.allocator, j31, &why);
+    try t.expect(!d.vl and d.yarn.?.factor == 4 and d.yarn.?.original == 262144 and d.yarn.?.attention_factor == 0);
 }

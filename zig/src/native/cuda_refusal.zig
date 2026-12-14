@@ -88,7 +88,7 @@ pub fn backend(o: api.Open) ?[]const u8 {
     if (@import("ling_refusal.zig").refusal(o)) |why| return why;
     if (o.policy.len > 0) return "--policy is not supported by this CUDA build";
     if (@import("disk_spill.zig").refusal(o, "")) |why| return why;
-    if (o.rope_yarn != null and !std.mem.eql(u8, o.model_type, "qwen3_5") and !std.mem.eql(u8, o.model_type, "qwen3_5_moe") and !std.mem.eql(u8, o.model_type, "sensenova_loop"))
+    if (o.rope_yarn != null and !@import("ling_refusal.zig").is(o) and !std.mem.eql(u8, o.model_type, "qwen3_5") and !std.mem.eql(u8, o.model_type, "qwen3_5_moe") and !std.mem.eql(u8, o.model_type, "sensenova_loop"))
         return "--rope-yarn: this CUDA family has no YaRN rope; serve it without --rope-yarn";
     if (o.learn != null and !o.learn_conversations) return "--learn learns shared prompt prefixes on Macs only; CUDA keeps conversation states on disk with --learn-conversations: serve with it, or without --learn, --learn-dir or --learn-gib";
     if (o.speed_up != null) return "--speed-up links two Macs: serve without --speed-up on CUDA";
@@ -284,7 +284,7 @@ test "GLM-5.3-Flash takes --mtp-confidence alone: --mtp-drafts, or a drafter bes
 }
 
 test "--rope-yarn opens only Qwen3.5 and 3.6, before any family branch (the routes past openWith too)" {
-    for ([_][]const u8{ "qwen3_5", "qwen3_5_moe" }) |t| try std.testing.expect(backend(.{ .dir = "d", .model_type = t, .rope_yarn = 4 }) == null);
+    for ([_][]const u8{ "qwen3_5", "qwen3_5_moe", "bailing_hybrid" }) |t| try std.testing.expect(backend(.{ .dir = "d", .model_type = t, .rope_yarn = 4 }) == null);
     for ([_][]const u8{ "fish_omni", "qwen4", "qwen4_text", "lfm2_vl", "nemotron_h", "glm4_moe" }) |t|
         try std.testing.expectStringStartsWith(backend(.{ .dir = "d", .model_type = t, .rope_yarn = 4 }) orelse "", "--rope-yarn");
     try std.testing.expect(backend(.{ .dir = "d", .model_type = "qwen4" }) == null);

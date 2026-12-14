@@ -23,6 +23,7 @@ pub const Options = struct {
     slide: bool = false,
     room: ?Room = null,
     mtp_drafts: ?u32 = null, // --mtp-drafts: the MTP layer's drafts a round (null: mtp_default)
+    rope_yarn: ?f64 = null, // --rope-yarn: YaRN at this factor past the native window (Ling-3.2's card: 4, to 1M)
     mtp_window: ?u32 = null, // --mtp-window: the newest keys the MTP layer attends to (null: mtp_window_default; 0: all)
 };
 
@@ -75,7 +76,16 @@ pub fn weightShare(a: std.mem.Allocator, io: std.Io, dir: []const u8, total: u64
 
 /// What this build serves: contexts within the native window (no YaRN, no split latent cache past it).
 pub fn admit(o: Options) !void {
-    if (o.context > engine.native_window) return error.LingContext;
+    if (o.context > engine.native_window and o.rope_yarn == null) return error.YarnOff;
+    if (o.context > 4 * engine.native_window) return error.LingContext;
+}
+
+/// The server's --context ceiling: the native window, or its --rope-yarn multiple up to 4x (the card's 1M).
+pub fn contextCeiling(a: std.mem.Allocator, io: std.Io, dir: []const u8, rope_yarn: ?f64) !i64 {
+    _ = .{ a, io, dir };
+    const f = rope_yarn orelse return engine.native_window;
+    if (!(f >= 1 and f <= 4)) return error.RopeYarnFactor;
+    return @intFromFloat(@floor(@as(f64, engine.native_window) * f));
 }
 
 pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kernels: ?[]const u8, opts: Options) !Loaded {
@@ -111,6 +121,8 @@ fn openRank(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
         .group = if (own.group) |*g| g else null,
         .mtp = o.drafts and o.mtp_drafts.? > 0,
         .mtp_window = o.mtp_window orelse mtp_window_default,
+        .rope_yarn = o.rope_yarn,
+        .context = o.context,
     });
     errdefer own.e.deinit();
     var peer: ?Peer = null;
@@ -158,7 +170,8 @@ fn digest(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, o: Options, bytes
     defer gpa.free(text);
     var h = std.crypto.hash.sha2.Sha256.init(.{});
     h.update(text);
-    h.update(std.mem.asBytes(&[_]u64{ o.context, o.mtp_window orelse mtp_window_default })); // both ranks draft alike
+    const f: f64 = o.rope_yarn orelse 0;
+    h.update(std.mem.asBytes(&[_]u64{ o.context, o.mtp_window orelse mtp_window_default, @bitCast(f) })); // ranks alike
     const mtp = o.drafts and (o.mtp_drafts orelse 1) > 0; // the MTP layer loaded
     h.update(&[_]u8{@intFromBool(mtp)});
     h.update(&try core.checkpoint_identity.identity(gpa, io, dir)); // the index, each shard's name, size and header
@@ -243,7 +256,9 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
     return switch (err) {
         error.Quant => "Ling-3.1 on CUDA reads EXL3 packs (and bf16 for checks): the log names what config.json has",
         error.LingFormat => "Ling-3.1 on CUDA reads EXL3 packs (and bf16 for checks): FP8 and NVFP4 checkpoints are not loaded yet",
-        error.LingContext => "Ling-3.1 on CUDA serves up to its native 262,144 positions: lower --context (YaRN past it is not built here)",
+        error.LingContext => "Ling on CUDA serves its native 262,144 positions, or 4x that with --rope-yarn 4 (the card's 1M)",
+        error.YarnOff => "past 262,144 positions Ling needs YaRN: serve with --rope-yarn (4 reaches 1M)",
+        error.RopeYarnFactor => "--rope-yarn: a factor from 1 to 4, equal to config.json's own yarn factor when it has one",
         error.NoDraftHead => "this Ling checkpoint has no MTP layer, or it is not loaded: drafts come from the context",
         error.BadMtpDrafts => "--mtp-drafts: the MTP layer's drafts a round, 0 to 6",
         error.InfiniteBiasPair => "a MoE layer's expert_bias puts +inf and -inf in one routing group (it scores NaN): the log names it",
@@ -254,7 +269,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.NoCommId => "Ling's ranks meet over NCCL: with TF_LING_WORLD 2, set NCCL_COMM_ID to rank 0's address:port on every host",
         error.TpFormat => "TP=2 reads EXL3 packs (their 128-wide blocks are the cuts): serve another format on one GPU",
         error.TpShape => "this checkpoint's heads or widths do not split into two shares of whole 128-wide blocks (the log names which)",
-        error.RopeScaling => "config.json sets rope_scaling: Ling on CUDA runs the plain rope within the native window",
+        error.RopeScaling => "config.json's rope_parameters or rope_scaling: Ling on CUDA runs the plain rope or yarn (the log says why)",
         else => null,
     };
 }
@@ -264,10 +279,15 @@ test "capacity keeps a verify window past the context and a multiple of 64" {
     try std.testing.expect(capacity(1000) % 64 == 0 and capacity(1000) >= 1016);
 }
 
-test "admission: contexts up to the native 262,144 positions; one past it is refused by name" {
+test "admission: the native 262,144 positions, up to 1M with --rope-yarn; past them refused by name" {
     try admit(.{ .context = engine.native_window, .drafts = true });
-    try std.testing.expectError(error.LingContext, admit(.{ .context = engine.native_window + 1, .drafts = false }));
-    try std.testing.expect(explain(null, error.LingContext) != null and explain(null, error.LingFormat) != null);
+    try admit(.{ .context = 1 << 20, .drafts = false, .rope_yarn = 4 });
+    try std.testing.expectError(error.YarnOff, admit(.{ .context = engine.native_window + 1, .drafts = false }));
+    try std.testing.expectError(error.LingContext, admit(.{ .context = (1 << 20) + 1, .drafts = false, .rope_yarn = 4 }));
+    try std.testing.expect(explain(null, error.LingContext) != null and explain(null, error.YarnOff) != null);
+    try std.testing.expectEqual(@as(i64, engine.native_window), try contextCeiling(std.testing.allocator, undefined, "", null));
+    try std.testing.expectEqual(@as(i64, 1 << 20), try contextCeiling(std.testing.allocator, undefined, "", 4));
+    try std.testing.expectError(error.RopeYarnFactor, contextCeiling(std.testing.allocator, undefined, "", 8));
 }
 
 test "rank 0 admits streams by the smallest room among the other ranks, and names that rank" {
