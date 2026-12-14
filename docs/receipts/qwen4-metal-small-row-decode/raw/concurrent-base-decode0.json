@@ -1,0 +1,1171 @@
+{
+  "label": "base",
+  "tokens": 256,
+  "mixed": false,
+  "cells": [
+    {
+      "prompt": "code",
+      "temperature": 0.0,
+      "thinking": "not applicable",
+      "streams": 1,
+      "failed": 0,
+      "unmeasured": 0,
+      "aggregate_tps": 24.4,
+      "per_stream_tps": 24.4,
+      "ttft_s_max": 0.14,
+      "completions": {
+        "truncated": 3
+      },
+      "timing_valid": true,
+      "end_to_end_tps": 24.21832842068168,
+      "makespan_s": 10.57050658299704,
+      "alone": {
+        "equal": 3,
+        "unequal": 0,
+        "failed": 0,
+        "vacuous": "3 of 3 reps had fewer than two observed decode spans"
+      },
+      "serial": {
+        "equal": 1,
+        "unequal": 0,
+        "failed": 0,
+        "accepted": 149,
+        "plain_drafted": 0
+      },
+      "reps": [
+        {
+          "failed": 0,
+          "aggregate_tps": 24.431285578579033,
+          "per_stream_tps": [
+            24.4
+          ],
+          "ttft_s": [
+            0.14
+          ],
+          "end_to_end_tps": 24.19710574886731,
+          "timing_valid": true,
+          "equal_alone": [
+            true
+          ],
+          "comparisons": [
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              }
+            }
+          ]
+        },
+        {
+          "failed": 0,
+          "aggregate_tps": 24.444696871788683,
+          "per_stream_tps": [
+            24.4
+          ],
+          "ttft_s": [
+            0.14
+          ],
+          "end_to_end_tps": 24.21832842068168,
+          "timing_valid": true,
+          "equal_alone": [
+            true
+          ],
+          "comparisons": [
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              }
+            }
+          ]
+        },
+        {
+          "failed": 0,
+          "aggregate_tps": 24.51621908373931,
+          "per_stream_tps": [
+            24.5
+          ],
+          "ttft_s": [
+            0.14
+          ],
+          "end_to_end_tps": 24.289270311735613,
+          "timing_valid": true,
+          "equal_alone": [
+            true
+          ],
+          "comparisons": [
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "prompt": "code",
+      "temperature": 0.0,
+      "thinking": "not applicable",
+      "streams": 4,
+      "failed": 0,
+      "unmeasured": 0,
+      "aggregate_tps": 43.0,
+      "per_stream_tps": 10.9,
+      "ttft_s_max": 0.63,
+      "completions": {
+        "truncated": 12
+      },
+      "timing_valid": true,
+      "end_to_end_tps": 42.95027118537051,
+      "makespan_s": 23.841525832991465,
+      "alone": {
+        "equal": 12,
+        "unequal": 0,
+        "failed": 0
+      },
+      "serial": {
+        "equal": 1,
+        "unequal": 0,
+        "failed": 0,
+        "accepted": 149,
+        "plain_drafted": 0
+      },
+      "reps": [
+        {
+          "failed": 0,
+          "aggregate_tps": 42.958001054463665,
+          "per_stream_tps": [
+            10.8,
+            11.0,
+            10.9,
+            10.7
+          ],
+          "ttft_s": [
+            0.31,
+            0.63,
+            0.47,
+            0.14
+          ],
+          "end_to_end_tps": 42.87492955216627,
+          "timing_valid": true,
+          "equal_alone": [
+            true,
+            true,
+            true,
+            true
+          ],
+          "comparisons": [
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              }
+            },
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              }
+            },
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              }
+            },
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              }
+            }
+          ]
+        },
+        {
+          "failed": 0,
+          "aggregate_tps": 43.040898331896415,
+          "per_stream_tps": [
+            11.0,
+            10.8,
+            10.8,
+            10.9
+          ],
+          "ttft_s": [
+            0.56,
+            0.14,
+            0.28,
+            0.42
+          ],
+          "end_to_end_tps": 42.95027118537051,
+          "timing_valid": true,
+          "equal_alone": [
+            true,
+            true,
+            true,
+            true
+          ],
+          "comparisons": [
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              }
+            },
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              }
+            },
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              }
+            },
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              }
+            }
+          ]
+        },
+        {
+          "failed": 0,
+          "aggregate_tps": 43.086778186371276,
+          "per_stream_tps": [
+            10.8,
+            11.0,
+            10.8,
+            10.9
+          ],
+          "ttft_s": [
+            0.14,
+            0.55,
+            0.28,
+            0.42
+          ],
+          "end_to_end_tps": 42.99705183146364,
+          "timing_valid": true,
+          "equal_alone": [
+            true,
+            true,
+            true,
+            true
+          ],
+          "comparisons": [
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              }
+            },
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              }
+            },
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              }
+            },
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "fc02af3723440fd9247294c49f78d2ef60ec87293646f84be4a6f5383f6cc9ff",
+                "output_sha256": "ee0115ba97da2448fa1bf906af7ab6db4d9c9b07bae60a62b98185061dec28b2",
+                "complete": true,
+                "error": null,
+                "thinking": "not applicable"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "prompt": "chat",
+      "temperature": 0.0,
+      "thinking": "off",
+      "streams": 1,
+      "failed": 0,
+      "unmeasured": 0,
+      "aggregate_tps": 20.6,
+      "per_stream_tps": 20.6,
+      "ttft_s_max": 0.4,
+      "completions": {
+        "truncated": 3
+      },
+      "timing_valid": true,
+      "end_to_end_tps": 20.00982089983739,
+      "makespan_s": 12.793717708991608,
+      "alone": {
+        "equal": 3,
+        "unequal": 0,
+        "failed": 0,
+        "vacuous": "3 of 3 reps had fewer than two observed decode spans"
+      },
+      "serial": {
+        "equal": 1,
+        "unequal": 0,
+        "failed": 0,
+        "accepted": 114,
+        "plain_drafted": 0
+      },
+      "reps": [
+        {
+          "failed": 0,
+          "aggregate_tps": 20.48129305069566,
+          "per_stream_tps": [
+            20.5
+          ],
+          "ttft_s": [
+            0.4
+          ],
+          "end_to_end_tps": 19.925996134641405,
+          "timing_valid": true,
+          "equal_alone": [
+            true
+          ],
+          "comparisons": [
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              }
+            }
+          ]
+        },
+        {
+          "failed": 0,
+          "aggregate_tps": 20.55360496935802,
+          "per_stream_tps": [
+            20.6
+          ],
+          "ttft_s": [
+            0.39
+          ],
+          "end_to_end_tps": 20.00982089983739,
+          "timing_valid": true,
+          "equal_alone": [
+            true
+          ],
+          "comparisons": [
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              }
+            }
+          ]
+        },
+        {
+          "failed": 0,
+          "aggregate_tps": 20.59523659515202,
+          "per_stream_tps": [
+            20.6
+          ],
+          "ttft_s": [
+            0.39
+          ],
+          "end_to_end_tps": 20.04927095336795,
+          "timing_valid": true,
+          "equal_alone": [
+            true
+          ],
+          "comparisons": [
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "prompt": "chat",
+      "temperature": 0.0,
+      "thinking": "off",
+      "streams": 4,
+      "failed": 0,
+      "unmeasured": 0,
+      "aggregate_tps": 41.4,
+      "per_stream_tps": 10.6,
+      "ttft_s_max": 1.58,
+      "completions": {
+        "truncated": 12
+      },
+      "timing_valid": true,
+      "end_to_end_tps": 40.91886569646434,
+      "makespan_s": 25.025131625006907,
+      "alone": {
+        "equal": 12,
+        "unequal": 0,
+        "failed": 0
+      },
+      "serial": {
+        "equal": 1,
+        "unequal": 0,
+        "failed": 0,
+        "accepted": 114,
+        "plain_drafted": 0
+      },
+      "reps": [
+        {
+          "failed": 0,
+          "aggregate_tps": 41.40163573602708,
+          "per_stream_tps": [
+            10.9,
+            10.7,
+            10.4,
+            10.5
+          ],
+          "ttft_s": [
+            1.58,
+            1.18,
+            0.39,
+            0.79
+          ],
+          "end_to_end_tps": 40.91886569646434,
+          "timing_valid": true,
+          "equal_alone": [
+            true,
+            true,
+            true,
+            true
+          ],
+          "comparisons": [
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              }
+            },
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              }
+            },
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              }
+            },
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              }
+            }
+          ]
+        },
+        {
+          "failed": 0,
+          "aggregate_tps": 41.598196948706736,
+          "per_stream_tps": [
+            10.9,
+            10.7,
+            10.6,
+            10.4
+          ],
+          "ttft_s": [
+            1.54,
+            1.16,
+            0.78,
+            0.39
+          ],
+          "end_to_end_tps": 41.10643062779385,
+          "timing_valid": true,
+          "equal_alone": [
+            true,
+            true,
+            true,
+            true
+          ],
+          "comparisons": [
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              }
+            },
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              }
+            },
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              }
+            },
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              }
+            }
+          ]
+        },
+        {
+          "failed": 0,
+          "aggregate_tps": 41.199217741967,
+          "per_stream_tps": [
+            10.3,
+            10.5,
+            10.8,
+            10.6
+          ],
+          "ttft_s": [
+            0.39,
+            0.77,
+            1.55,
+            1.16
+          ],
+          "end_to_end_tps": 40.720001469734534,
+          "timing_valid": true,
+          "equal_alone": [
+            true,
+            true,
+            true,
+            true
+          ],
+          "comparisons": [
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              }
+            },
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              }
+            },
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              }
+            },
+            {
+              "concurrent": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "alone": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              },
+              "serial": {
+                "tokens": 256,
+                "token_sha256": "680b2b62debc03cd546b587df1f680b324b61fff4cb8467dc919c1b31b5bc283",
+                "output_sha256": "aa383de845ccb6f2438f530d50304d16f253bfba157040807bd63fad145ca53f",
+                "complete": true,
+                "error": null,
+                "thinking": "off"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

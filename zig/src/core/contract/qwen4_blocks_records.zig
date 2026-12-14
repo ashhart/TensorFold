@@ -3,10 +3,10 @@ const std = @import("std");
 const M = @import("limits.zig").MetalLaunch;
 const registry = @import("registry.zig");
 
-/// metal_tfq6_blocks.metal under Metal 3.1 before M5: quant, gate/up and down are one simdgroup, dot four.
+/// metal_tfq6_blocks.metal under Metal 3.1: quant, gate/up and down are one simdgroup, dot four with xs[16][32] float4.
 const blocks = [_]M{
     .{ .name = "qwen4-native blocks tfq6_block_quant", .threads = 32, .reserved = 32, .tg_memory = 0 },
-    .{ .name = "qwen4-native blocks tfq6_block_dot", .threads = 128, .reserved = 128, .tg_memory = 0 },
+    .{ .name = "qwen4-native blocks tfq6_block_dot", .threads = 128, .reserved = 128, .tg_memory = 16 * 32 * 16 },
     .{ .name = "qwen4-native blocks tfq6_block_gate_up", .threads = 32, .reserved = 32, .tg_memory = 0 },
     .{ .name = "qwen4-native blocks tfq6_block_down", .threads = 32, .reserved = 32, .tg_memory = 0 },
 };

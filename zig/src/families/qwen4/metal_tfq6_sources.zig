@@ -7,7 +7,7 @@ pub const source = @embedFile(sources ++ "tfq6.metal") ++
     @embedFile(sources ++ "tfq6_part3.metal") ++
     @embedFile(sources ++ "tfq6_part4.metal") ++
     "\n" ++ @embedFile("metal_tfq6_shared.metal");
-/// Before M5 a few rows take one threadgroup per column block (metal_tfq6_blocks.metal) in the Metal 3.1 library.
+/// Opt-in small-row blocks on every chip, compiled separately under Metal 3.1 even when the baseline uses NAX.
 pub const block_source = source ++ @embedFile("metal_tfq6_blocks.metal");
 /// q4_route and q4_mix with the one-threadgroup router and the check kernels, under MLX's language.
 pub const group_source = @import("limits_sources.zig").moe_source ++ @embedFile("moe_route_group.metal");

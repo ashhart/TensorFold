@@ -36,6 +36,8 @@ pub const Options = struct {
     lanes_fixed: bool = false,
     prompt_cache_gib: ?f64 = null,
     metal4: bool = false,
+    /// TF_QWEN4_WIDE_PROMPT: TFP6 packs read prompts 128 tokens a pass.
+    wide_prompt: bool = false,
 };
 pub const Fit = struct { plan: admission.Plan, context: usize, streams: usize, cache: u64, draw: u64 };
 
@@ -96,7 +98,8 @@ pub fn fit(c: *const cfg.Config, i: Inventory, o: Options, available: u64, p: *c
             2
         else
             6;
-        for (all_pw[pw_start..]) |pw| {
+        const tfp6_pw = [_]usize{ 128, 16 };
+        for (if (o.wide_prompt and i.tfp6) tfp6_pw[0..] else all_pw[pw_start..]) |pw| {
             const o_pw: admission.Options = .{ .capacity = capacity, .window = 16, .prefill_window = pw, .streams = streams, .budget = available - cache - draw, .embedding = i.embedding };
             const plan = admission.Plan.make(c, .metal, try i.at(c, try admission.maxBatchRows(o_pw)), o_pw, p) catch |err| {
                 if (err == error.Qwen4PathDoesNotFit) continue;

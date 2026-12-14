@@ -59,6 +59,7 @@ pub fn Gpu(comptime M: type) type {
         pre_normed: ?M.Buffer = null,
         pre_normed_rows: usize = 0,
         last_state_only: bool = false,
+        wide_prompt: bool = false,
         activation: ?Activation.Kernels = null,
         pointwise: ?Pointwise.Kernels = null,
         hc: ?Hc = null,
@@ -77,7 +78,7 @@ pub fn Gpu(comptime M: type) type {
             return if (has_m4) b.queue.isMetal4() and b.device.tensorUnits() else false;
         }
         pub fn supportsLastStateOnly(g: *const Self) bool {
-            if (!isMetal4(g.backend)) return false;
+            if (!isMetal4(g.backend) and !g.wide_prompt) return false;
             if (g.gdn) |*k| return k.supportsLastOnly();
             return true;
         }
@@ -115,10 +116,11 @@ pub fn Gpu(comptime M: type) type {
                 linear = linear or layer_kind == .linear_attention;
                 has_indexed = has_indexed or layer_kind == .indexed_attention;
             }
+            out.wide_prompt = try @import("native_admission.zig").widePrompt();
             if (linear) {
                 const text = try @import("../flashnext/hybrid_sources.zig").Gdn.metal(a, @embedFile("../../../kernels/metal/decode/fn_gdn.metal"), @embedFile("../../../kernels/metal/flashnext/q4_gdn_step_af87f500308a9afb.metal"), c.key_heads, c.value_heads, c.gate == .sigmoid);
                 defer a.free(text);
-                out.gdn = try Gdn.loadMetal4(b.device, text, c.key_heads, c.value_heads, if (c.gate == .silu) .silu else .sigmoid, metal4);
+                out.gdn = try Gdn.loadMetal4(b.device, text, c.key_heads, c.value_heads, if (c.gate == .silu) .silu else .sigmoid, metal4, out.wide_prompt);
             }
             if (has_indexed) {
                 out.attention = try Attention.loadMetal4(a, b.device, g, metal4);
@@ -161,10 +163,10 @@ pub fn Gpu(comptime M: type) type {
         pub fn usesTfp6(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
             return Tfp6 != void and packed_moe.hasFirst(a, io, dir);
         }
-        pub fn tfp6Bytes(b: *B, a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, rows: usize, p: *cfg.Problem) !usize {
+        pub fn tfp6Bytes(_: *B, a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, rows: usize, p: *cfg.Problem) !usize {
             if (Tfp6 == void) return error.Qwen4RoutedLayer;
             const layers = try @import("metal_tfq6_layout.zig").bytes(a, io, dir, c, p);
-            return std.math.add(usize, layers, packed_moe.scratchBytes(rows) + try packed_moe.blockScratch(c.hidden, c.intermediate, rows, b.device.tensorUnits()));
+            return std.math.add(usize, layers, packed_moe.scratchBytes(rows) + try packed_moe.blockScratch(c.hidden, c.intermediate, rows));
         }
         pub fn loadTfp6(g: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: usize, budget: usize, p: *cfg.Problem) !void {
             if (Tfp6 == void) return error.Qwen4RoutedLayer;
@@ -284,6 +286,9 @@ pub fn Gpu(comptime M: type) type {
                 sp.rows = @intCast(n);
                 try g.projection.?.encode(try g.encoder(), core.weight_only_wide.forRows(g.projection_body, x.rows), sp, try view(Projection.View, try x.subRows(from, n)), raw(Projection.View, w.weight), raw(Projection.View, w.scales), raw(Projection.View, w.biases), try view(Projection.View, try y.subRows(from, n)));
             }
+        }
+        pub fn projectColumns(g: *Self, w: Model.Matrix, x: Tensor, out: Tensor, col: usize) !bool {
+            return @import("metal_gpu_columns.zig").project(Bf16, Q8, Exl3, Projection.View, g, w, x, out, col);
         }
         pub fn projectPair(g: *Self, w0: Model.Matrix, w1: Model.Matrix, x: Tensor, y0: Tensor, y1: Tensor) !bool {
             return if (comptime Bf16 != void) fast_ops.projectPair(g, w0, w1, x, y0, y1) else false;
@@ -576,18 +581,10 @@ pub fn Gpu(comptime M: type) type {
             }, state.layout.state_bytes, g.last_state_only);
         }
         pub fn loop4hcWorkspaceEntry(g: *Self, w: *const LoopWeights, p_idx: usize, base: Tensor, prevs: []const Tensor, tilde: Tensor, cat: Tensor, base_rms: Tensor, mid: Tensor, out: Tensor) !void {
-            const k = if (g.loop4hc) |*v| v else return error.Qwen4Loop4HcMissing;
-            if (prevs.len == 0 or prevs.len > 3) return error.Qwen4Loop4HcShape;
-            var pv: [3]Loop4Hc.View = undefined;
-            for (prevs, 0..) |t, i| pv[i] = try view(Loop4Hc.View, t);
-            try k.encodeWorkspaceEntry(try g.encoder(), w.adapter, base.rows, w.buffer, w.layout, p_idx, try view(Loop4Hc.View, base), pv[0..prevs.len], .{ .tilde = try view(Loop4Hc.View, tilde), .cat = try view(Loop4Hc.View, cat), .base_rms = try view(Loop4Hc.View, base_rms), .mid = try view(Loop4Hc.View, mid) }, try view(Loop4Hc.View, out));
+            return @import("metal_gpu_loop4hc.zig").pass(Loop4Hc.View, g, w, null, p_idx, base, prevs, tilde, cat, base_rms, mid, out);
         }
         pub fn loop4hcCrossPassMixer(g: *Self, w: *const LoopWeights, mixer_idx: usize, p_idx: usize, base: Tensor, prevs: []const Tensor, tilde: Tensor, cat: Tensor, base_rms: Tensor, mid: Tensor, out: Tensor) !void {
-            const k = if (g.loop4hc) |*v| v else return error.Qwen4Loop4HcMissing;
-            if (prevs.len == 0 or prevs.len > 3) return error.Qwen4Loop4HcShape;
-            var pv: [3]Loop4Hc.View = undefined;
-            for (prevs, 0..) |t, i| pv[i] = try view(Loop4Hc.View, t);
-            try k.encodeCrossPassMixer(try g.encoder(), w.adapter, base.rows, w.buffer, w.layout, mixer_idx, p_idx, try view(Loop4Hc.View, base), pv[0..prevs.len], .{ .tilde = try view(Loop4Hc.View, tilde), .cat = try view(Loop4Hc.View, cat), .base_rms = try view(Loop4Hc.View, base_rms), .mid = try view(Loop4Hc.View, mid) }, try view(Loop4Hc.View, out));
+            return @import("metal_gpu_loop4hc.zig").pass(Loop4Hc.View, g, w, mixer_idx, p_idx, base, prevs, tilde, cat, base_rms, mid, out);
         }
         pub fn loop4hcCdHidden(g: *Self, final_s: Tensor, ref_s: Tensor, omega: f32, eps: f32, out: Tensor) !void {
             const k = if (g.loop4hc) |*v| v else return error.Qwen4Loop4HcMissing;

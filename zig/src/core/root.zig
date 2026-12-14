@@ -126,6 +126,7 @@ pub const scale_pairs = @import("scale_pairs.zig");
 test {
     _ = rope_words;
     _ = nanbeige43;
+    _ = weight_only.split;
     _ = sparse_index;
     _ = phase_arena;
     _ = scale_pairs;

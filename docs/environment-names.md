@@ -75,9 +75,9 @@ equal the default path's, so replies and tokens can change. [Environment validat
 - `TF_ANE_COLUMNS` (a non-zero count): Qwen3.8-27B and Flash Next on Metal run that many prompt columns on the Neural
   Engine in fp16. On Flash Next these are whole 64-column groups of the prompt shared expert's gate and up columns.
   The load line reports `exact_output_qualified=false`.
-- `TF_QWEN4_EXPERT_BLOCKS` (`1`): Qwen4 TFP6 packs on Metal before M5 run the routed and shared experts by column
-  block, with each 128-column block of activations quantized to int8 first; the default kernels there keep fp32
-  activations. `TF_QWEN4_EXPERT_BLOCKS_CHECK=1` logs how many 16-bit words differ and refuses nothing.
+- `TF_QWEN4_EXPERT_BLOCKS` (`1`): Qwen4 TFP6 packs on Metal, on every chip, run the routed and shared experts for up
+  to 32 rows by column block, with each 128-column block of activations quantized to int8 first; the default kernels
+  before M5 keep fp32 activations. `TF_QWEN4_EXPERT_BLOCKS_CHECK=1` logs how many 16-bit words differ and refuses nothing.
 
 ## Variables
 
@@ -1077,6 +1077,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_VULKAN_PLE_SHUFFLE` | tool, test | other |
 | `TF_VULKAN_FINITE_LOGITS_SG` | tool, test | other |
 | `TF_WORDS_DUMP` | release, tool, test | logs-content |
+| `TF_WO_SPLIT` | release, tool, test | other |
 | `TF_X3_COPY_CAP` | release, tool, test | other |
 | `TF_XPU_ASR_LAZY_LOAD` | tool, test | other |
 | `TF_XPU_FAST_PREFILL` | tool, test | other |
@@ -1158,3 +1159,4 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `http_proxy` | release, tool, test | other |
 | `https_proxy` | release, tool, test | other |
 | `no_proxy` | release, tool, test | other |
+| `TF_QWEN4_WIDE_PROMPT` | release, tool, test | other |
