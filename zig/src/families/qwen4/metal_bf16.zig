@@ -22,7 +22,7 @@ const HcWbNormArgs = extern struct { rows: u32, hidden: u32, streams: u32, round
 const HcUpMixArgs = extern struct { rows: u32, hidden: u32, k: u32, streams: u32 };
 const HcDownInjectArgs = extern struct { rows: u32, n_down: u32, n_inj: u32, k: u32, ldy_down: u32, ldy_inj: u32, streams: u32, pad0: u32 = 0 };
 pub const MtpExpertDesc = extern struct { gate: u64, up: u64, down: u64 };
-const MtpMoeArgs = extern struct { hidden: u32, inter: u32, num_experts: u32, top_k: u32 };
+pub const MtpMoeArgs = extern struct { hidden: u32, inter: u32, num_experts: u32, top_k: u32 };
 
 pub fn Kernels(comptime M: type) type {
     return struct {
@@ -57,11 +57,12 @@ pub fn Kernels(comptime M: type) type {
             "qwen4_hc_down_inject_ksplit_r8",
             "qwen4_hc_down_inject_ksplit_r16",
             "qwen4_embed_broadcast",
+            "qwen4_hc_stream_mean",
         };
         const min_threads = [_]usize{
             128, 64,  64,  64,  128, 128, 128, 128, 256, 128, 64,  64,  64,  1024,
             32,  256, 256, 256, 256, 256, 128, 128, 128, 128, 128, 128, 128, 128,
-            256,
+            256, 256,
         };
         const NaxPipes = struct {
             gemm: M.Pipeline,
@@ -369,6 +370,16 @@ pub fn Kernels(comptime M: type) type {
             enc.barrier();
         }
 
+        pub fn hcStreamMean(k: *const Self, enc: M.ComputeEncoder, h: M.Buffer, h_off: usize, dst: M.Buffer, dst_off: usize, rows: usize, hidden: usize, streams: usize) void {
+            const args = [4]u32{ @intCast(hidden), @intCast(streams), @intCast(rows), 0 };
+            enc.setPipeline(k.pipes[29]);
+            enc.setBuffer(h, h_off, 0);
+            enc.setBuffer(dst, dst_off, 1);
+            enc.setBytes(std.mem.asBytes(&args), 2);
+            enc.dispatchGroups(M.Size.of((hidden + 255) / 256, rows, 1), M.Size.of(256, 1, 1));
+            enc.barrier();
+        }
+
         pub fn hcWritebackNorm(
             k: *const Self,
             enc: M.ComputeEncoder,
@@ -401,6 +412,68 @@ pub fn Kernels(comptime M: type) type {
             enc.setBuffer(normed_buf, 0, 4);
             enc.setBytes(std.mem.asBytes(&args), 5);
             enc.dispatchGroups(M.Size.of(streams, rows, 1), M.Size.of(256, 1, 1));
+            enc.barrier();
+        }
+
+        pub fn bf16Argmax(k: *const Self, enc: M.ComputeEncoder, logits_buf: M.Buffer, logits_off: usize, out_buf: M.Buffer, out_off: usize, vocab: usize) void {
+            const v: u32 = @intCast(vocab);
+            enc.setPipeline(k.pipes[13]);
+            enc.setBuffer(logits_buf, logits_off, 0);
+            enc.setBuffer(out_buf, out_off, 1);
+            enc.setBytes(std.mem.asBytes(&v), 2);
+            enc.dispatchGroups(M.Size.of(1, 1, 1), M.Size.of(1024, 1, 1));
+            enc.barrier();
+        }
+
+        pub fn mtpMoe(
+            k: *const Self,
+            enc: M.ComputeEncoder,
+            x_buf: M.Buffer,
+            x_off: usize,
+            logits_buf: M.Buffer,
+            logits_off: usize,
+            table_buf: M.Buffer,
+            res_ids: []const M.objc.Id,
+            picks_buf: M.Buffer,
+            picks_off: usize,
+            wts_buf: M.Buffer,
+            wts_off: usize,
+            acts_buf: M.Buffer,
+            acts_off: usize,
+            shared_buf: M.Buffer,
+            shared_off: usize,
+            gate_buf: M.Buffer,
+            gate_off: usize,
+            out_buf: M.Buffer,
+            out_off: usize,
+            args: MtpMoeArgs,
+        ) void {
+            if (res_ids.len > 0) enc.useResources(res_ids, M.ResourceUsage.read);
+            enc.setPipeline(k.pipes[14]);
+            enc.setBuffer(logits_buf, logits_off, 0);
+            enc.setBuffer(picks_buf, picks_off, 1);
+            enc.setBuffer(wts_buf, wts_off, 2);
+            enc.setBytes(std.mem.asBytes(&args), 3);
+            enc.dispatchGroups(M.Size.of(1, 1, 1), M.Size.of(32, 1, 1));
+            enc.barrier();
+            enc.setPipeline(k.pipes[15]);
+            enc.setBuffer(x_buf, x_off, 0);
+            enc.setBuffer(table_buf, 0, 1);
+            enc.setBuffer(picks_buf, picks_off, 2);
+            enc.setBuffer(acts_buf, acts_off, 3);
+            enc.setBytes(std.mem.asBytes(&args), 4);
+            enc.dispatchGroups(M.Size.of((@as(usize, args.inter) + 7) / 8, args.top_k, 1), M.Size.of(256, 1, 1));
+            enc.barrier();
+            enc.setPipeline(k.pipes[16]);
+            enc.setBuffer(acts_buf, acts_off, 0);
+            enc.setBuffer(table_buf, 0, 1);
+            enc.setBuffer(picks_buf, picks_off, 2);
+            enc.setBuffer(wts_buf, wts_off, 3);
+            enc.setBuffer(shared_buf, shared_off, 4);
+            enc.setBuffer(gate_buf, gate_off, 5);
+            enc.setBuffer(out_buf, out_off, 6);
+            enc.setBytes(std.mem.asBytes(&args), 7);
+            enc.dispatchGroups(M.Size.of((@as(usize, args.hidden) + 7) / 8, 1, 1), M.Size.of(256, 1, 1));
             enc.barrier();
         }
     };

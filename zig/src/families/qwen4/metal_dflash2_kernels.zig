@@ -98,6 +98,7 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
             try same(x, y);
             if (heads == 0 or dim == 0 or x.width != @as(usize, heads) * dim or w.width != dim or w.kind != .f32 or x.rows * heads * 4 > source.inverse_bytes or !std.math.isFinite(eps) or eps <= 0) return error.DraftOperatorShape;
             try check(w);
+            if (comptime Q != void) if (k.quant) |*q| if (try q.rmsFast(x, w, heads, dim, eps, y)) return;
             const p: source.Norm = .{ .rows = @intCast(x.rows), .heads = heads, .dim = dim, .eps = eps };
             var e = try k.encoder(0);
             bind(e, x, 0);
@@ -117,9 +118,7 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
             if (heads == 0 or dim == 0 or dim % 2 != 0 or dim > 512 or x.width != @as(usize, heads) * dim or positions.len != x.rows or positions.len > 128 or !std.math.isFinite(theta) or theta <= 0) return error.DraftOperatorShape;
             var pos: [128]i32 = undefined;
             for (pos[0..positions.len], positions) |*p, value| p.* = std.math.cast(i32, value) orelse return error.DraftOperatorShape;
-            const words = try hk.rope_table.build(k.a, positions, dim, theta);
-            defer k.a.free(words);
-            const table = try k.rope_table.write(k.b, words);
+            const table = try k.rope_table.writeCached(k.a, k.b, positions, dim, theta);
             const e = try k.encoder(2);
             bind(e, x, 0);
             e.setBytes(std.mem.sliceAsBytes(pos[0..positions.len]), 1);
@@ -143,12 +142,19 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
             try same(s.q, y);
             try check(s.k);
             try check(s.v);
-            if (s.heads != 16 or s.kv_heads != 2 or s.dim != 128 or s.q.rows > 8 or s.k.rows != s.q.rows or s.v.rows != s.q.rows or s.q.width != 2048 or s.k.width != 256 or s.v.width != 256 or s.k.kind != .bf16 or s.v.kind != .bf16 or s.end < s.begin or s.end - s.begin >= s.cap or s.end - s.begin > 2047 or s.end > std.math.maxInt(u64) - s.q.rows or s.window == 0 or !std.math.isFinite(s.scale)) return error.DraftOperatorShape;
-            const cache_bytes = std.math.mul(usize, s.cap, 256 * 2) catch return error.DraftOperatorShape;
+            const valid_heads = (s.heads == 16 and s.kv_heads == 2) or (s.heads == 32 and s.kv_heads == 8);
+            const qw = @as(usize, s.heads) * 128;
+            const kvw = @as(usize, s.kv_heads) * 128;
+            if (!valid_heads or s.dim != 128 or s.q.rows > 8 or s.k.rows != s.q.rows or s.v.rows != s.q.rows or s.q.width != qw or s.k.width != kvw or s.v.width != kvw or s.k.kind != .bf16 or s.v.kind != .bf16 or s.end < s.begin or s.end - s.begin >= s.cap or s.end - s.begin > 2047 or s.end > std.math.maxInt(u64) - s.q.rows or s.window == 0 or !std.math.isFinite(s.scale)) return error.DraftOperatorShape;
+            const cache_bytes = std.math.mul(usize, s.cap, kvw * 2) catch return error.DraftOperatorShape;
             if (cache_bytes > s.keys.length() or cache_bytes > s.values.length()) return error.DraftOperatorShape;
             const kept = std.math.cast(u32, s.end - s.begin) orelse return error.DraftOperatorShape;
-            const p: source.Attention = .{ .rows = @intCast(s.q.rows), .cap = std.math.cast(u32, s.cap) orelse return error.DraftOperatorShape, .kept = kept, .window = s.window, .causal = @intFromBool(s.causal), .scale = s.scale, .begin = s.begin, .end = s.end };
-            const scores: T = .{ .buffer = k.scores, .offset = 0, .rows = s.q.rows * 16, .width = kept + s.q.rows, .kind = .f32 };
+            const p: source.Attention = .{ .rows = @intCast(s.q.rows), .cap = std.math.cast(u32, s.cap) orelse return error.DraftOperatorShape, .kept = kept, .window = s.window, .causal = @intFromBool(s.causal), .scale = s.scale, .begin = s.begin, .end = s.end, .qh = s.heads, .kvh = s.kv_heads };
+            if (comptime Q != void) if (k.quant) |*q| {
+                const fa: nax.AttendArgs = .{ .rows = p.rows, .cap = p.cap, .kept = p.kept, .window = p.window, .causal = p.causal, .scale = p.scale, .begin = p.begin, .end = p.end, .qh = p.qh, .kvh = p.kvh };
+                if (try q.attendFast(s.q, s.k, s.v, s.keys, s.values, fa, y)) return;
+            };
+            const scores: T = .{ .buffer = k.scores, .offset = 0, .rows = s.q.rows * s.heads, .width = kept + s.q.rows, .kind = .f32 };
             var e = try k.encoder(3);
             bind(e, s.q, 0);
             bind(e, s.k, 1);

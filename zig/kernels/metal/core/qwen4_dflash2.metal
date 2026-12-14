@@ -37,23 +37,23 @@ struct Q4D2Rope { uint rows, heads, dim; };
   Y[at] = bfloat(lo * cs - hi * sn);
   Y[at + pairs] = bfloat(hi * cs + lo * sn);
 }
-struct Q4D2Attention { uint rows, cap, kept, window, causal; float scale; ulong begin, end; };
+struct Q4D2Attention { uint rows, cap, kept, window, causal; float scale; ulong begin, end; uint qh, kvh; };
 [[max_total_threads_per_threadgroup(128)]] [[kernel]] void tf_q4d2_scores(device const bfloat* Q [[buffer(0)]],
     device const bfloat* K [[buffer(1)]], device const bfloat* ring [[buffer(2)]],
     constant Q4D2Attention& a [[buffer(3)]], device float* scores [[buffer(4)]],
     uint i [[thread_position_in_grid]]) {
   const uint keys = a.kept + a.rows;
-  if (i >= a.rows * TF_QH * keys) return;
-  const uint j = i % keys, h = (i / keys) % TF_QH, row = i / (keys * TF_QH);
-  const uint kh = h / (TF_QH / TF_KVH);
+  if (i >= a.rows * a.qh * keys) return;
+  const uint j = i % keys, h = (i / keys) % a.qh, row = i / (keys * a.qh);
+  const uint kh = h / (a.qh / a.kvh);
   const bool visible = j < a.kept ? a.end + row - (a.begin + j) <= a.window : (!a.causal || j - a.kept <= row);
   float score = -INFINITY;
   if (visible) {
-    const size_t at = (j < a.kept ? (a.begin + j) % a.cap : j - a.kept) * TF_KVH * TF_D + kh * TF_D;
+    const size_t at = (j < a.kept ? (a.begin + j) % a.cap : j - a.kept) * a.kvh * TF_D + kh * TF_D;
     float dot = 0.0f;
     for (uint d = 0; d < TF_D; ++d) {
       const float key = j < a.kept ? float(ring[at + d]) : float(K[at + d]);
-      dot = fma(float(Q[(size_t(row) * TF_QH + h) * TF_D + d]), key, dot);
+      dot = fma(float(Q[(size_t(row) * a.qh + h) * TF_D + d]), key, dot);
     }
     score = dot * a.scale;
   }
@@ -63,10 +63,10 @@ struct Q4D2Attention { uint rows, cap, kept, window, causal; float scale; ulong 
     device const bfloat* V [[buffer(1)]], device const bfloat* ring [[buffer(2)]],
     constant Q4D2Attention& a [[buffer(3)]], device bfloat* Y [[buffer(4)]],
     uint i [[thread_position_in_grid]]) {
-  if (i >= a.rows * TF_QH * TF_D) return;
-  const uint d = i % TF_D, h = (i / TF_D) % TF_QH, row = i / (TF_D * TF_QH);
-  const uint keys = a.kept + a.rows, kh = h / (TF_QH / TF_KVH);
-  const size_t first = (size_t(row) * TF_QH + h) * keys;
+  if (i >= a.rows * a.qh * TF_D) return;
+  const uint d = i % TF_D, h = (i / TF_D) % a.qh, row = i / (TF_D * a.qh);
+  const uint keys = a.kept + a.rows, kh = h / (a.qh / a.kvh);
+  const size_t first = (size_t(row) * a.qh + h) * keys;
   float most = -INFINITY;
   for (uint j = 0; j < keys; ++j) most = max(most, scores[first + j]);
   float total = 0.0f, acc = 0.0f;
@@ -75,7 +75,7 @@ struct Q4D2Attention { uint rows, cap, kept, window, causal; float scale; ulong 
     if (score == -INFINITY) continue;
     const float p = precise::exp(score - most);
     total += p;
-    const size_t at = (j < a.kept ? (a.begin + j) % a.cap : j - a.kept) * TF_KVH * TF_D + kh * TF_D + d;
+    const size_t at = (j < a.kept ? (a.begin + j) % a.cap : j - a.kept) * a.kvh * TF_D + kh * TF_D + d;
     const float value = j < a.kept ? float(ring[at]) : float(V[at]);
     acc = fma(p, value, acc);
   }

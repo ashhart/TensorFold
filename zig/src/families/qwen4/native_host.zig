@@ -31,8 +31,8 @@ pub fn refusalFor(o: anytype, backend: @import("native_admission.zig").Backend) 
     if (o.prompt_cache_gib) |g| if (!std.math.isFinite(g) or g < 0 or g >= 0x1p34) return "Qwen4: --prompt-cache-gib must be a finite nonnegative budget";
     return null;
 }
-/// The MTP head's draft cap per round when --mtp-drafts is not given.
-pub const default_mtp_depth: u32 = 4;
+/// The MTP head's draft cap per round when --mtp-drafts is not given (7 drafts -> <=8 verify rows for fused m8 NAX).
+pub const default_mtp_depth: u32 = 7;
 /// An MTP head drafts shared rounds when an explicit depth is given; the default drafts lone rounds.
 pub fn mtpLoneOnly(mtp_drafts: ?u32, kind: @import("native_admission.zig").Backend) bool {
     _ = kind;
@@ -172,7 +172,9 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const is_metal4 = if (@hasDecl(P, "isMetal4")) platform.isMetal4() else false;
                 const wide_prefill = (comptime E.Gpu.kind == .metal) and is_metal4 and c.experts > 0 and c.quant.mode == .exl3 and !uses_tfp6;
                 const metal_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, 0 };
-                const pw_memory: usize = if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
+                const cap_floor: usize = if (cap > 262144) 2 else 0;
+                const room_floor: usize = if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
+                const pw_memory: usize = @max(cap_floor, room_floor);
                 const pw_start = if (wide_prefill) @max(pw_memory, try @import("prefill_invariant.zig").windowStart(a, io, &metal_pw)) else pw_memory;
                 const prefill_candidates: []const usize = if (wide_prefill) metal_pw[pw_start..] else &.{0};
                 var opened = false;
@@ -211,7 +213,8 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             var backend = h.adapter.backend();
             // DFlash2 drafts lone and batched shared rounds; cap Metal MoE shared drafts at 2 for expert bandwidth.
             if (has_draft and o.drafts) if (h.bound) |*b| {
-                h.dflash = try Dflash.open(a, platform, e, &h.adapter, &b.graph, b.config.block - 1, 2);
+                const df_step_ms: f64 = if ((comptime E.Gpu.kind == .metal) and c.quant.mode == .exl3) 0.3 else 2;
+                h.dflash = try Dflash.open(a, platform, e, &h.adapter, &b.graph, b.config.block - 1, df_step_ms);
                 h.wrap = try L.drafted.Drafted.init(a, backend, h.dflash.?.drafter.drafter());
                 h.wrap_ready = true;
                 facts = h.wrap.facts(facts);
@@ -221,6 +224,13 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 }
                 if (comptime E.Gpu.kind == .metal) {
                     if (e.c.experts > 0) facts.shared_drafts = @min(facts.drafts, 2);
+                    if (c.quant.mode == .exl3 and facts.window_costs.len == 0) {
+                        const exl3_lone = [_]L.config.Cost{
+                            .{ .width = 1, .ms = 13.8 }, .{ .width = 2, .ms = 15.8 }, .{ .width = 3, .ms = 17.5 }, .{ .width = 4, .ms = 19.2 },
+                            .{ .width = 5, .ms = 21.0 }, .{ .width = 6, .ms = 22.8 }, .{ .width = 7, .ms = 24.5 }, .{ .width = 8, .ms = 26.2 },
+                        };
+                        facts.window_costs = &exl3_lone;
+                    }
                 }
                 backend = h.wrap.backend();
             };
@@ -238,6 +248,14 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 h.wrap = try L.drafted.Drafted.init(a, backend, h.mtp.?.drafter());
                 h.wrap_ready = true;
                 facts = h.wrap.facts(facts);
+                if (comptime E.Gpu.kind == .metal) if (c.quant.mode == .exl3 and facts.window_costs.len == 0) {
+                    const exl3_lone = [_]L.config.Cost{
+                        .{ .width = 1, .ms = 13.8 }, .{ .width = 2, .ms = 15.8 }, .{ .width = 3, .ms = 17.5 }, .{ .width = 4, .ms = 19.2 },
+                        .{ .width = 5, .ms = 21.0 }, .{ .width = 6, .ms = 22.8 }, .{ .width = 7, .ms = 24.5 }, .{ .width = 8, .ms = 26.2 },
+                    };
+                    facts.window_costs = &exl3_lone;
+                    facts.window_costs_lone = true;
+                };
                 backend = h.wrap.backend();
             }
             h.config = try L.Config.init(a, facts, @intCast(e.o.window), @intCast(e.o.window - 1));

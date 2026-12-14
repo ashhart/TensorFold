@@ -169,18 +169,18 @@ pub fn parseWith(gpa: std.mem.Allocator, raw: []const u8, target: ?Target) !Conf
     return parseProfile(gpa, raw, target, false);
 }
 
-/// Read the published causal Qwen4 profile without admitting it to the stock execution paths.
+/// Read a published Qwen4 drafter profile (causal 35B or non-causal Flash-Next) without admitting it to stock paths.
 pub fn parseQwen4(gpa: std.mem.Allocator, raw: []const u8, target: Target) !Config {
     return parseProfile(gpa, raw, target, true);
 }
 
-fn parseProfile(gpa: std.mem.Allocator, raw: []const u8, target: ?Target, causal: bool) !Config {
+fn parseProfile(gpa: std.mem.Allocator, raw: []const u8, target: ?Target, qwen4: bool) !Config {
     const p = try std.json.parseFromSlice(std.json.Value, gpa, raw, .{});
     defer p.deinit();
     const o = try object(p.value);
     const d = try object(o.get("dflash_config") orelse return error.BadDraftConfig);
     const architectures = o.get("architectures") orelse return error.BadDraftConfig;
-    if (!causal and architectures == .array and architectures.array.items.len == 1 and architectures.array.items[0] == .string and std.mem.eql(u8, architectures.array.items[0].string, "DFlashDraftModel")) return parseV1(o, d, target);
+    if (!qwen4 and architectures == .array and architectures.array.items.len == 1 and architectures.array.items[0] == .string and std.mem.eql(u8, architectures.array.items[0].string, "DFlashDraftModel")) return parseV1(o, d, target);
     if (architectures != .array or architectures.array.items.len != 1 or architectures.array.items[0] != .string or !std.mem.eql(u8, architectures.array.items[0].string, "DFlash2DraftModel")) return error.BadDraftConfig;
     try text(o, "model_type", "qwen3");
     try text(o, "dtype", "bfloat16");
@@ -190,7 +190,10 @@ fn parseProfile(gpa: std.mem.Allocator, raw: []const u8, target: ?Target, causal
         if (v != .bool or v.bool) return error.BadDraftConfig;
     }
     const mask = o.get("is_causal") orelse return error.BadDraftConfig;
-    if (mask != .bool or mask.bool != causal) return error.BadDraftConfig;
+    if (mask != .bool) return error.BadDraftConfig;
+    const flashnext_qwen4 = qwen4 and !mask.bool and target != null and target.?.layers == 48;
+    const causal = qwen4 and !flashnext_qwen4;
+    if (mask.bool != causal) return error.BadDraftConfig;
     const sliding = o.get("use_sliding_window") orelse return error.BadDraftConfig;
     if (sliding != .bool or !sliding.bool or try number(o, "attention_dropout") != 0) return error.BadDraftConfig;
     const rope = try object(o.get("rope_parameters") orelse return error.BadDraftConfig);
@@ -210,8 +213,24 @@ fn parseProfile(gpa: std.mem.Allocator, raw: []const u8, target: ?Target, causal
     const types = o.get("layer_types") orelse return error.BadDraftConfig;
     if (types != .array or types.array.items.len != c.layers) return error.BadDraftConfig;
     for (types.array.items) |v| if (v != .string or !std.mem.eql(u8, v.string, "sliding_attention")) return error.BadDraftConfig;
-    if (causal) try checkQwen4(c, o, d, rope) else try c.requireStock();
+    if (flashnext_qwen4) try checkFlashNext(c) else if (causal) try checkQwen4(c, o, d, rope) else try c.requireStock();
     return c;
+}
+
+fn checkFlashNext(c: Config) !void {
+    try c.check();
+    const expected: Config = .{
+        .causal = false,
+        .hidden = 2560,
+        .intermediate = 7680,
+        .heads = 32,
+        .kv_heads = 8,
+        .target_layers = 48,
+        .mask = 248077,
+        .theta = 10000,
+        .taps = flashnext_tap_ids,
+    };
+    if (!std.meta.eql(c, expected)) return error.UnsupportedQwen4Draft;
 }
 
 fn checkQwen4(c: Config, o: std.json.ObjectMap, d: std.json.ObjectMap, rope: std.json.ObjectMap) !void {

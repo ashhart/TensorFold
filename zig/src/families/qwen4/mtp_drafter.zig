@@ -14,6 +14,8 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
     const Ops = @import("gpu_ops.zig").Ops(G);
     const Scratch = @import("arena.zig").Arena(B);
     const admission = @import("native_admission.zig");
+    const fast_ops = @import("metal_gpu_fast.zig");
+    const has_metal_mtp = @hasDecl(G, "Metal") and @hasField(G, "bf16");
     const T = Ops.Tensor;
     return struct {
         const Self = @This();
@@ -45,6 +47,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         prompt_readout: bool = false,
         tap: [1]u32,
         problem: cfg.Problem = .{},
+        mtp_gpu: if (has_metal_mtp) ?fast_ops.MtpGpu(G.Metal) else void = if (has_metal_mtp) null else {},
         /// Loads the head beside an opened engine; `why` names the reason a checkpoint cannot draft.
         pub fn load(a: std.mem.Allocator, e: *E, adapter: *A, depth: u32, absorb_rows: usize, budget: u64, why: *cfg.Problem) !*Self {
             if (@import("mtp_config.zig").refusal(&e.c)) |reason| return why.reject(reason);
@@ -88,6 +91,9 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
                 made += 1;
             }
             d.lanes = lanes;
+            if (comptime has_metal_mtp) {
+                d.mtp_gpu = try fast_ops.initMtpExperts(G.Metal, &e.gpu, a, d.head.experts);
+            }
             e.absorb_rows = rows;
             adapter.mtp_attached = true;
             return d;
@@ -112,6 +118,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         /// The owner drains the engine's device work before this frees the head's buffers.
         pub fn deinitDrained(d: *Self) void {
             d.adapter.mtp_attached = false;
+            if (comptime has_metal_mtp) if (d.mtp_gpu) |*mg| mg.deinit(d.a);
             if (d.scratch) |x| d.e.backend.release(x.buffer);
             for (d.lanes) |*l| d.dropLane(l);
             d.a.free(d.lanes);
@@ -131,7 +138,8 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         }
         fn facts(p: *anyopaque) dr.Facts {
             const d = self(p);
-            return .{ .depth = d.depth, .step_ms = 2, .stream_bytes = d.lanes[0].state.bytes + d.e.c.wide() * 2, .shared_heads = !d.lone_only };
+            const step: f64 = if (comptime has_metal_mtp) (if (d.mtp_gpu != null) 0.8 else 2.0) else 2.0;
+            return .{ .depth = d.depth, .step_ms = step, .stream_bytes = d.lanes[0].state.bytes + d.e.c.wide() * 2, .shared_heads = !d.lone_only };
         }
         fn laneOf(d: *Self, s: *L.Stream) !struct { lane: *Lane, slot: *E.Slot } {
             const slot = (try d.adapter.find(s)).slot orelse return error.Qwen4ForeignStream;
@@ -262,6 +270,15 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
                 }
             }
             const logits = try o.project(d.view.head, mixed);
+            if (comptime has_metal_mtp) {
+                const out = try d.arena().take(1, 1, .i32);
+                if (try fast_ops.bf16Argmax(&d.e.gpu, logits, out, c.vocab)) {
+                    try d.e.gpu.submit();
+                    var token: [1]u32 = undefined;
+                    try d.e.backend.read(out.buffer, out.offset, std.mem.sliceAsBytes(&token));
+                    return token[0];
+                }
+            }
             try d.e.gpu.submit();
             const row = try d.a.alloc(u16, c.vocab);
             defer d.a.free(row);
@@ -349,6 +366,13 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             const gate = try o.project(l.shared_router.?, last);
             const dense = l.dense.?;
             const shared = try o.project(dense.down, try o.swiglu(try o.project(dense.gate, last), try o.project(dense.up, last)));
+            if (comptime has_metal_mtp) if (d.mtp_gpu) |tbl| {
+                const picks = try d.arena().take(1, c.top_k, .i32);
+                const weights = try d.arena().take(1, c.top_k, .f32);
+                const acts = try d.arena().take(c.top_k, c.intermediate, .bf16);
+                const y_last = try y.row(x.rows - 1);
+                if (try fast_ops.mtpMoe(&d.e.gpu, tbl, last, logits, picks, weights, acts, shared, gate, y_last)) return y;
+            };
             try d.e.gpu.submit();
             const scores = try d.a.alloc(u16, c.experts);
             defer d.a.free(scores);

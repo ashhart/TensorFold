@@ -40,7 +40,7 @@ const runners =
     \\  for(uint r=0;r<rows;++r)for(uint ch=0;ch<width;++ch)dflash2::tf_dynamic_conv2(reinterpret_cast<const bfloat*>(x),reinterpret_cast<const bfloat*>(dyn),reinterpret_cast<const bfloat*>(base),reinterpret_cast<const bfloat*>(res),a,reinterpret_cast<bfloat*>(y),uint2{ch,r});
     \\}
     \\extern "C" void tf_q4d2_metal_attention(const uint16_t* q,const uint16_t* k,const uint16_t* v,const uint16_t* rk,const uint16_t* rv,uint rows,uint cap,uint64_t begin,uint64_t end,uint window,uint causal,float scale,uint16_t* y) {
-    \\  const dflash2::Q4D2Attention a{rows,cap,uint(end-begin),window,causal,scale,begin,end};
+    \\  const dflash2::Q4D2Attention a{rows,cap,uint(end-begin),window,causal,scale,begin,end,16,2};
     \\  const uint n=rows*16*(a.kept+rows);
     \\  auto* scores=static_cast<float*>(malloc(n*4));
     \\  for(uint i=0;i<n;++i)dflash2::tf_q4d2_scores(reinterpret_cast<const bfloat*>(q),reinterpret_cast<const bfloat*>(k),reinterpret_cast<const bfloat*>(rk),a,scores,i);

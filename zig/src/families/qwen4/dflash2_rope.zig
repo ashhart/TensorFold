@@ -27,6 +27,10 @@ pub fn DeviceTable(comptime B: type) type {
     return struct {
         buffer: ?B.Buffer = null,
         capacity: usize = 0,
+        cached_len: usize = 0,
+        cached_dim: u32 = 0,
+        cached_theta: f64 = 0,
+        cached_pos: [128]u64 = undefined,
         pub fn write(self: *@This(), b: *B, words: []const f32) !B.Buffer {
             const bytes = std.mem.sliceAsBytes(words);
             if (bytes.len > self.capacity) {
@@ -37,7 +41,24 @@ pub fn DeviceTable(comptime B: type) type {
             }
             const buffer = self.buffer orelse return error.DraftOperatorShape;
             try b.write(buffer, 0, bytes);
+            self.cached_len = 0;
             return buffer;
+        }
+        /// Reuse the device table when `(positions, dim, theta)` matches the last uploaded table.
+        pub fn writeCached(self: *@This(), a: std.mem.Allocator, b: *B, positions: []const u64, dim: u32, theta: f64) !B.Buffer {
+            if (self.buffer) |buf| {
+                if (self.cached_len == positions.len and self.cached_dim == dim and self.cached_theta == theta and std.mem.eql(u64, self.cached_pos[0..positions.len], positions)) {
+                    return buf;
+                }
+            }
+            const words = try build(a, positions, dim, theta);
+            defer a.free(words);
+            const buf = try self.write(b, words);
+            @memcpy(self.cached_pos[0..positions.len], positions);
+            self.cached_len = positions.len;
+            self.cached_dim = dim;
+            self.cached_theta = theta;
+            return buf;
         }
         pub fn deinit(self: *@This(), b: *B) void {
             if (self.buffer) |buffer| b.release(buffer);

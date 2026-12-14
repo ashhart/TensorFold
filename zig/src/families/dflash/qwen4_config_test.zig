@@ -45,3 +45,27 @@ test "causal Qwen4 rejects wrong taps, noncausal attention and conflicting RoPE 
         try std.testing.expectError(edit.err, cfg.parseQwen4(a, changed, .{ .layers = 40 }));
     }
 }
+
+pub const flashnext_fixture =
+    \\{"architectures":["DFlash2DraftModel"],"model_type":"qwen3","dtype":"bfloat16","hidden_act":"silu",
+    \\"hidden_size":2560,"intermediate_size":7680,"num_hidden_layers":5,"vocab_size":248320,
+    \\"num_attention_heads":32,"num_key_value_heads":8,"head_dim":128,"num_target_layers":48,
+    \\"is_causal":false,"attention_bias":false,"tie_word_embeddings":false,"attention_dropout":0.0,
+    \\"use_sliding_window":true,"sliding_window":2048,"rms_norm_eps":1e-6,
+    \\"rope_parameters":{"rope_type":"default","rope_theta":10000},
+    \\"layer_types":["sliding_attention","sliding_attention","sliding_attention","sliding_attention","sliding_attention"],
+    \\"dflash_config":{"block_size":8,"mask_token_id":248077,"conv_group_size":16,"conv_kernel_size":2,
+    \\"selector_rank":256,"selector_top_k":16,"target_layer_ids":[5,15,25,35,45]}}
+;
+
+test "Flash-Next DFlash2 binds to 48 target layers as non-causal and stays out of stock admission" {
+    const a = std.testing.allocator;
+    const c = try cfg.parseQwen4(a, flashnext_fixture, .{ .layers = 48 });
+    try c.bind(2560, 248320, 48);
+    try std.testing.expect(!c.causal);
+    try std.testing.expectEqualSlices(u32, &.{ 5, 15, 25, 35, 45 }, c.tapIds());
+    try std.testing.expectEqual(@as(u32, 12800), c.tapWidth());
+    try std.testing.expectError(error.NotStockDFlash2, c.requireStock());
+    try std.testing.expectError(error.NotStockDFlash2, cfg.parseWith(a, flashnext_fixture, .{ .layers = 48 }));
+    try std.testing.expectError(error.BadDraftConfig, cfg.parseQwen4(a, flashnext_fixture, .{ .layers = 40 }));
+}

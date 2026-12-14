@@ -374,18 +374,17 @@ inline bool q4_route_better(float v, int id, float best_v, int best_id) {
     uint2 tg [[threadgroup_position_in_grid]]
 ) {
     const uint slot = tg.y;
-    if (slot >= a.top_k || a.top_k == 0u || a.top_k > 16u || a.num_experts > 256u || a.num_experts < a.top_k) return;
+    if (slot >= a.top_k || a.top_k == 0u || a.top_k > 16u || a.num_experts > 512u || a.num_experts < a.top_k) return;
     threadgroup int picked;
     threadgroup int tg_ids[16];
     threadgroup float tg_vals[16];
     if (sg == 0u) {
-        float lv[8];
-        bool alive[8];
+        float lv[16];
+        ushort alive = 0u;
         #pragma unroll
-        for (uint j = 0u; j < 8u; ++j) {
+        for (uint j = 0u; j < 16u; ++j) {
             const uint idx = lane + j * 32u;
-            alive[j] = idx < a.num_experts;
-            lv[j] = alive[j] ? float(logits[idx]) : -INFINITY;
+            if (idx < a.num_experts) { lv[j] = float(logits[idx]); alive |= ushort(1u << j); } else { lv[j] = -INFINITY; }
         }
         const bool write_route = (tg.x == 0u && slot == 0u);
         const uint rounds = write_route ? a.top_k : (slot + 1u);
@@ -394,8 +393,8 @@ inline bool q4_route_better(float v, int id, float best_v, int best_id) {
             float best_v = -INFINITY;
             int best_id = -1;
             #pragma unroll
-            for (uint j = 0u; j < 8u; ++j) {
-                if (!alive[j]) continue;
+            for (uint j = 0u; j < 16u; ++j) {
+                if ((alive & ushort(1u << j)) == 0u) continue;
                 const int id = int(lane + j * 32u);
                 if (q4_route_better(lv[j], id, best_v, best_id)) { best_v = lv[j]; best_id = id; }
             }
@@ -407,7 +406,7 @@ inline bool q4_route_better(float v, int id, float best_v, int best_id) {
             }
             if (write_route && lane == 0u) { tg_ids[k] = best_id; tg_vals[k] = best_v; }
             if (k == slot) last_id = best_id;
-            if (best_id >= 0 && (uint(best_id) & 31u) == lane) alive[uint(best_id) >> 5] = false;
+            if (best_id >= 0 && (uint(best_id) & 31u) == lane) alive &= ushort(~(1u << (uint(best_id) >> 5)));
         }
         if (lane == 0u) {
             picked = last_id;

@@ -4,6 +4,7 @@ const sys = @import("sys");
 const wait_ms = @import("command.zig").wait_ms;
 const objc = @import("objc.zig");
 const types = @import("types.zig");
+const Residency = @import("metal4_residency.zig");
 const Timeline = @import("metal4_timeline.zig").Timeline;
 
 const Id = objc.Id;
@@ -258,13 +259,20 @@ pub const Slot = struct {
 const Table = struct {
     keys: []std.atomic.Value(usize),
     addrs: []u64,
+    parts: []u8,
+    lens: []u64,
     used: usize = 0,
 
     const tomb: usize = 1;
 
     fn init(n: usize) *Table {
         const t = heap.create(Table) catch @panic("metal 4: out of memory");
-        t.* = .{ .keys = heap.alloc(std.atomic.Value(usize), n) catch @panic("metal 4: out of memory"), .addrs = heap.alloc(u64, n) catch @panic("metal 4: out of memory") };
+        t.* = .{
+            .keys = heap.alloc(std.atomic.Value(usize), n) catch @panic("metal 4: out of memory"),
+            .addrs = heap.alloc(u64, n) catch @panic("metal 4: out of memory"),
+            .parts = heap.alloc(u8, n) catch @panic("metal 4: out of memory"),
+            .lens = heap.alloc(u64, n) catch @panic("metal 4: out of memory"),
+        };
         for (t.keys) |*k| k.* = .init(0);
         return t;
     }
@@ -272,6 +280,8 @@ const Table = struct {
     fn deinit(t: *Table) void {
         heap.free(t.keys);
         heap.free(t.addrs);
+        heap.free(t.parts);
+        heap.free(t.lens);
         heap.destroy(t);
     }
 
@@ -289,13 +299,15 @@ const Table = struct {
     }
 
     /// Under the lock, a key that is not there: its address first, so a reader that sees the key sees the address.
-    fn put(t: *Table, k: usize, addr: u64) void {
+    fn put(t: *Table, k: usize, addr: u64, part: u8, len: u64) void {
         var i = t.home(k);
         while (true) : (i = (i + 1) & (t.keys.len - 1)) {
             const key = t.keys[i].load(.monotonic);
             if (key != 0 and key != tomb) continue;
             if (key == 0) t.used += 1;
             t.addrs[i] = addr;
+            t.parts[i] = part;
+            t.lens[i] = len;
             t.keys[i].store(k, .release);
             return;
         }
@@ -323,7 +335,7 @@ pub const State = struct {
     device: Id,
     queue: Id,
     event: Id,
-    set: Id,
+    residency: Residency.Pool,
     lock_word: Lock = .{},
     tick: u64 = 0,
     next: usize = 0,
@@ -331,10 +343,8 @@ pub const State = struct {
     unsent: usize = 0,
     table: std.atomic.Value(*Table),
     retired: std.ArrayList(*Table) = .empty,
-    /// buffers whose owners freed them: still in the set until the queue has nothing in flight
-    dropped: std.ArrayList(Id) = .empty,
-    set_dirty: bool = false,
-    set_grew: bool = false,
+    /// buffers whose owners freed them: still in their sets until the queue has nothing in flight
+    dropped: std.ArrayList(Residency.Dropped) = .empty,
     failures: std.atomic.Value(u32) = .init(0),
     reported: u32 = 0,
     failure_text: [256]u8 = @splat(0),
@@ -350,7 +360,7 @@ pub const State = struct {
             .device = device,
             .queue = queue,
             .event = objc.msg(?Id, device, "newSharedEvent", .{}) orelse @panic("metal 4: no shared event"),
-            .set = newSet(device),
+            .residency = Residency.Pool.init(device, queue),
             .table = .init(Table.init(4096)),
         };
         const td = objc.msg(Id, objc.msg(Id, objc.class("MTL4ArgumentTableDescriptor"), "alloc", .{}), "init", .{});
@@ -366,7 +376,6 @@ pub const State = struct {
                 .block = .{ .isa = &_NSConcreteGlobalBlock, .flags = block_global | block_signature, .reserved = 0, .invoke = Slot.feedback, .descriptor = &descriptor, .slot = s },
             };
         }
-        objc.msg(void, queue, "addResidencySet:", .{q.set});
         if (timeline_rounds > 0) q.timeline = Timeline.init(device, timeline_rounds);
         for (&registry) |*r| if (r.cmpxchgStrong(null, q, .acq_rel, .acquire) == null) {
             _ = registered.fetchAdd(1, .acq_rel);
@@ -374,14 +383,6 @@ pub const State = struct {
             break;
         };
         return q;
-    }
-
-    fn newSet(device: Id) Id {
-        const d = objc.msg(Id, objc.msg(Id, objc.class("MTLResidencySetDescriptor"), "alloc", .{}), "init", .{});
-        defer objc.release(d);
-        objc.msg(void, d, "setInitialCapacity:", .{@as(usize, 1024)});
-        var err: ?Id = null;
-        return objc.msg(?Id, device, "newResidencySetWithDescriptor:error:", .{ d, &err }) orelse @panic("metal 4: no residency set");
     }
 
     fn lock(q: *State) void {
@@ -424,12 +425,7 @@ pub const State = struct {
         objc.msg(void, options, "addFeedbackHandler:", .{&s.block});
         q.lock();
         defer q.unlock();
-        if (q.set_dirty) {
-            objc.msg(void, q.set, "commit", .{});
-            if (q.set_grew) objc.msg(void, q.set, "requestResidency", .{});
-            q.set_dirty = false;
-            q.set_grew = false;
-        }
+        q.residency.commitDirty();
         for (s.waits[0..s.nwaits]) |w| objc.msg(void, q.queue, "waitForEvent:value:", .{ w.id, w.value });
         const list = [1]Id{s.cb};
         objc.msg(void, q.queue, "commit:count:options:", .{ @as([*]const Id, &list), @as(usize, 1), options });
@@ -454,18 +450,18 @@ pub const State = struct {
         return true;
     }
 
-    /// With nothing in flight or being encoded, the buffers their owners freed leave the set.
+    /// With nothing in flight or being encoded, the buffers their owners freed leave their residency sets.
     fn drain(q: *State) void {
         if (q.dropped.items.len == 0) return;
         q.lock();
         defer q.unlock();
         if (q.unsent != 0 or objc.msg(u64, q.event, "signaledValue", .{}) < q.tick) return;
-        for (q.dropped.items) |id| objc.msg(void, q.set, "removeAllocation:", .{id});
+        for (q.dropped.items) |d| q.residency.remove(d.id, d.part, d.len);
         q.dropped.clearRetainingCapacity();
-        objc.msg(void, q.set, "commit", .{});
+        q.residency.commitDirty();
     }
 
-    /// A buffer's GPU address, the buffer joining the residency set the first time it is seen.
+    /// A buffer's GPU address, the buffer joining a residency set the first time it is seen.
     pub fn address(q: *State, buffer: Id) u64 {
         const k = @intFromPtr(buffer);
         const t = q.table.load(.acquire);
@@ -481,10 +477,9 @@ pub const State = struct {
         if (t.find(k)) |i| return t.addrs[i];
         if ((t.used + 1) * 2 > t.keys.len) t = q.grow(t);
         const addr = objc.msg(u64, buffer, "gpuAddress", .{});
-        objc.msg(void, q.set, "addAllocation:", .{buffer});
-        q.set_dirty = true;
-        q.set_grew = true;
-        t.put(k, addr);
+        const len: u64 = objc.msg(usize, buffer, "length", .{});
+        const part = q.residency.add(buffer, len);
+        t.put(k, addr, part, len);
         return addr;
     }
 
@@ -495,9 +490,9 @@ pub const State = struct {
         var n = t.keys.len;
         while ((live + 1) * 4 > n) n *= 2;
         const g = Table.init(n);
-        for (t.keys, t.addrs) |*k, a| {
+        for (t.keys, t.addrs, t.parts, t.lens) |*k, a, p, l| {
             const key = k.load(.monotonic);
-            if (key > Table.tomb) g.put(key, a);
+            if (key > Table.tomb) g.put(key, a, p, l);
         }
         q.retired.append(heap, t) catch @panic("metal 4: out of memory");
         q.table.store(g, .release);
@@ -510,10 +505,11 @@ pub const State = struct {
         defer q.unlock();
         const t = q.table.load(.monotonic);
         const i = t.find(k) orelse return;
+        const part = t.parts[i];
+        const len = t.lens[i];
         t.keys[i].store(Table.tomb, .release);
-        q.dropped.append(heap, buffer) catch {
-            objc.msg(void, q.set, "removeAllocation:", .{buffer});
-            q.set_dirty = true;
+        q.dropped.append(heap, .{ .id = buffer, .part = part, .len = len }) catch {
+            q.residency.remove(buffer, part, len);
         };
     }
 
@@ -549,11 +545,9 @@ pub const State = struct {
             for (s.pages) |p| if (p) |pg| objc.release(pg.buf);
             for ([_]Id{ s.table, s.allocator, s.cb }) |id| objc.release(id);
         }
-        objc.msg(void, q.set, "removeAllAllocations", .{});
-        objc.msg(void, q.set, "commit", .{});
-        objc.msg(void, q.queue, "removeResidencySet:", .{q.set});
+        q.residency.deinit(q.queue);
         if (q.timeline) |t| t.deinit();
-        for ([_]Id{ q.set, q.event, q.queue }) |id| objc.release(id);
+        for ([_]Id{ q.event, q.queue }) |id| objc.release(id);
         for (q.retired.items) |t| t.deinit();
         q.retired.deinit(heap);
         q.dropped.deinit(heap);
@@ -586,15 +580,16 @@ pub fn updateFence(e: Id, fence: Id) void {
 }
 
 test "the follow table: lookups, a dropped key, growth keeps every live address" {
+    _ = Residency;
     const t = Table.init(8);
     defer t.deinit();
-    for (1..4) |i| t.put(i * 64, i * 1000);
+    for (1..4) |i| t.put(i * 64, i * 1000, @intCast(i), i * 4096);
     try std.testing.expectEqual(@as(?usize, null), t.find(5 * 64));
     try std.testing.expectEqual(@as(u64, 2000), t.addrs[t.find(2 * 64).?]);
     t.keys[t.find(2 * 64).?].store(Table.tomb, .release);
     try std.testing.expectEqual(@as(?usize, null), t.find(2 * 64));
     try std.testing.expectEqual(@as(u64, 3000), t.addrs[t.find(3 * 64).?]);
-    t.put(2 * 64, 2222);
+    t.put(2 * 64, 2222, 4, 8192);
     try std.testing.expectEqual(@as(u64, 2222), t.addrs[t.find(2 * 64).?]);
     try std.testing.expectEqual(@as(usize, 3), t.used);
 }
