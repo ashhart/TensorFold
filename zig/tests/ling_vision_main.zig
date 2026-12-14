@@ -64,6 +64,7 @@ pub fn main(init: std.process.Init) !u8 {
         const verdict = if (same) "equal" else "DIFFER";
         std.debug.print("{s} positions: {d} tokens, delta {d}, {s}\n", .{ name, n, delta, verdict });
         if (!same) fail = true;
+        if (!try more.layout(a, ids, grids, .{ vc.image_token, vc.video_token.? }, want)) fail = true;
     }
 
     var driver = try cuda.Driver.open();
@@ -72,6 +73,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer ctx.deinit();
     var stream = try cuda.Stream.init(ctx.d, true);
     defer stream.deinit();
+    const clip = f32Slice((try readNpy(a, io, ref, "video_pixels.npy")).data);
+    if (!try more.video(a, io, ref, vc, clip)) fail = true;
     if (!try more.rope(a, ctx.d, stream)) fail = true;
     const tower = try qv.Tower.load(init.gpa, io, ctx.d, stream, args[1], c);
     defer tower.deinit();

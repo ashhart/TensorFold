@@ -37,6 +37,7 @@ pub const Media = struct {
     pdfs: bool = false,
     audio: bool = false,
     image_type: []const u8 = "image_url", // the part type the template reads (Vision.part_type)
+    video_type: []const u8 = "video_url", // the same for a video (VideoOffer.part_type)
     max_images: u32 = 50,
 
     pub fn of(v: ?api.Vision) Media {
@@ -44,20 +45,20 @@ pub const Media = struct {
     }
 
     pub fn ofVision(v: ?api.Vision, pdfs: bool) Media {
-        return .{ .images = v != null, .videos = v != null and v.?.video != null, .pdfs = v != null and pdfs, .image_type = if (v) |x| x.part_type else "image_url", .max_images = if (v) |x| x.max_images else 50 };
+        return .{ .images = v != null, .videos = v != null and v.?.video != null, .pdfs = v != null and pdfs, .image_type = if (v) |x| x.part_type else "image_url", .video_type = if (v) |x| if (x.video) |o| o.part_type else "video_url" else "video_url", .max_images = if (v) |x| x.max_images else 50 };
     }
 };
 
-/// One video part as the template and video path read it: {"type": "video_url", "video_url": {"url"}, "video": null}.
-fn videoPart(cx: *Cx, part: Value) errors.Refused!Value {
-    const vu = part.get("video_url") orelse return cx.refuse("video_url must contain a non-empty url string");
-    const u = if (vu == .object) vu.get("url") else null;
+/// One video part as the template and video path read it: {"type": `kind`, "video_url": {"url"}, "video": null}.
+fn videoPart(cx: *Cx, part: Value, kind: []const u8) errors.Refused!Value {
+    const plain = part.get("video_url") == null and std.mem.eql(u8, kind, "video") and part.typeIs("video");
+    const u = if (plain) part.get("video") else if (part.get("video_url")) |vu| (if (vu == .object) vu.get("url") else null) else null;
     if (u == null or u.? != .string or u.?.string.len == 0) return cx.refuse("video_url must contain a non-empty url string");
-    for ([_][]const u8{ "image", "images", "image_url", "input_image", "audio", "input_audio", "video" }) |k| if (json.truthyField(part, k)) return cx.refuse("video_url parts cannot contain other media");
+    for ([_][]const u8{ "image", "images", "image_url", "input_image", "audio", "input_audio", "video" }) |k| if ((!plain or !std.mem.eql(u8, k, "video")) and json.truthyField(part, k)) return cx.refuse("video_url parts cannot contain other media");
     const inner = try json.newObject(cx.a);
     try inner.put(cx.a, "url", u.?);
     const out = try json.newObject(cx.a);
-    try out.put(cx.a, "type", .{ .string = "video_url" });
+    try out.put(cx.a, "type", .{ .string = kind });
     try out.put(cx.a, "video_url", .{ .object = inner });
     try out.put(cx.a, "video", .null); // Qwen's template tests `'video' in item`, GLM's the type; null is no medium
     return .{ .object = out };
@@ -139,9 +140,9 @@ pub fn normalizeWith(cx: *Cx, messages: ?Value, late_system: []const u8, needs_u
                     has_image = true;
                     continue;
                 }
-                if (media.videos and std.mem.eql(u8, kind, "video_url")) {
+                if (media.videos and (std.mem.eql(u8, kind, "video_url") or std.mem.eql(u8, kind, media.video_type))) {
                     if (!std.mem.eql(u8, role.?.string, "user")) return cx.refuse("video_url parts are supported only in user messages");
-                    try parts.append(cx.a, try videoPart(cx, part));
+                    try parts.append(cx.a, try videoPart(cx, part, media.video_type));
                     has_image = true;
                     continue;
                 }

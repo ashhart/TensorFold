@@ -61,7 +61,10 @@ pub const Seq = struct {
     lag_rows: ?cuda.DeviceBuffer = null, // those rows
     rows: u64 = 0, // the final-norm rows the next draft reads: `hold`, or the last verify's
     claimed: u64 = 0, // when a stream last took the slot (Lanes' draw count): the oldest free slot goes first
+    media: ?pictures.Media = null, // a picture prompt's rows and positions until its prompt pass ends
 };
+
+const pictures = @import("pictures.zig");
 
 const kept = @import("kept.zig");
 const Snap = kept.Snap;
@@ -95,6 +98,7 @@ pub const Engine = struct {
     dropped: std.ArrayList(u64) = .empty, // kept states dropped since the last step: rank 1 drops them first
     graphs: ?*steps.Graphs = null, // one sequence's verify windows and MTP steps as CUDA graphs
     mtp: ?head.Head = null, // the MTP layer as the draft head
+    vision: ?*pictures.Vision = null, // --vision: the tower (rank 0) and the rows\' splice
 
     /// The checkpoint at `dir` in its own format.
     pub fn init(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, ctx: *const cuda.Context, dir: []const u8, o: Options) !*Engine {
@@ -300,6 +304,7 @@ pub const Engine = struct {
         if (q.lag_rows) |*b| b.free();
         if (q.hd) |*h| h.deinit();
         if (q.hold) |*b| b.free();
+        if (q.media) |*m| m.deinit();
         e.gpa.destroy(q);
         e.seqs.items[slot] = null;
     }
@@ -329,6 +334,7 @@ pub const Engine = struct {
         }
         try e.send(.begin, sh, &.{});
         e.cur.lag.n = 0;
+        pictures.clear(e);
         try e.cur.st.reset(e.stream);
         if (e.cur.hd) |*h| try h.reset(e.stream);
     }
@@ -380,6 +386,7 @@ pub const Engine = struct {
         steps.eager(e.graphs, rows, true); // the prompt path's scratch may move: graphs are captured again after it
         const seg = [_]fw.Seg{.{ .st = &e.cur.st, .row0 = 0, .rows = rows }};
         try f.embed(@ptrCast(ids[0..rows]));
+        try pictures.splice(e, e.bp.x, at, rows);
         try f.stack(&seg);
         try f.final(rows);
         var first: ?u32 = null;
@@ -391,6 +398,7 @@ pub const Engine = struct {
         }
         try e.absorbPrompt(part[0..rows], at);
         try f.commit(&e.cur.st, rows);
+        if (stop == len) try pictures.done(e);
         return .{ .at = stop, .first = first };
     }
 

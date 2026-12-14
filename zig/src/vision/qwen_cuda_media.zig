@@ -3,10 +3,15 @@ const std = @import("std");
 const cuda = @import("cuda");
 const lanes = @import("lanes");
 const vision = @import("qwen_cuda.zig");
-pub const Limits = struct { image_tokens: u32 = 4096, max_images: u32 = 4 };
+/// A request's images, and its videos when the family reads them (0 videos: images only).
+pub const Limits = struct { image_tokens: u32 = 4096, max_images: u32 = 4, video_tokens: u32 = 0, max_videos: u32 = 0, max_frames: u32 = 0 };
 pub fn checkLimits(l: Limits) !void {
     if (l.image_tokens == 0 or l.image_tokens > 4096 or l.max_images == 0 or l.max_images > 64)
         return error.BadImageLimits;
+}
+/// Rows a prompt may hold: its images' and its videos'.
+pub fn maxRows(l: Limits) usize {
+    return @as(usize, l.image_tokens) + l.video_tokens;
 }
 pub const Run = extern struct {
     at: u32,

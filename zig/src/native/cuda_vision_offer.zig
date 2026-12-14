@@ -25,6 +25,7 @@ pub fn offer(v: anytype, open: ?api.VisionOpen) ?api.Vision {
     const wrap: ?[2]u32 = if (@hasDecl(T, "template_wraps")) null else .{ x.marks.open, x.marks.close };
     var out: api.Vision = .{ .ctx = x, .prepare = prepare, .image_token = x.marks.image, .markers = &x.mark_ids, .wrap = wrap, .image_tokens = x.limits.image_tokens, .max_images = x.limits.max_images, .image_share = if (open) |o| o.image_share else .request, .explain = T.explain };
     if (comptime @hasDecl(T, "part_type")) out.part_type = T.part_type; // the template's name for an image part
+    if (comptime @hasField(T, "after_image")) out.after_image = x.after_image; // Ling-3.2's newline after a picture
     if (comptime T == nemotron.native.vision.Vision) {
         // video: the checkpoint's temporal projection, and a reserved token for the template's `<video>`
         if (x.cfg.video_temporal == 2 and x.marks.video != null) if (open) |o| {
@@ -44,6 +45,7 @@ pub fn offer(v: anytype, open: ?api.VisionOpen) ?api.Vision {
     }
     if (comptime @hasDecl(T, "prepareVideo")) if (x.video_ids) |*vm| {
         out.video = .{ .prepare = Video(T).prepare, .video_token = vm[1], .group_open = x.marks.open, .group_close = x.marks.close, .markers = vm, .video_tokens = x.limits.video_tokens, .max_videos = x.limits.max_videos, .max_frames = x.limits.max_frames };
+        if (comptime @hasDecl(T, "video_part_type")) out.video.?.part_type = T.video_part_type; // the template\'s name for a video part
     };
     return out;
 }
@@ -115,7 +117,11 @@ fn omniVideo(ctx: *anyopaque, a: Allocator, src: api.VideoSource, max_tokens: u3
 
 /// The device bytes a family's tower takes beside its text weights on this rank, 0 without --vision.
 pub fn weightBytes(comptime F: type, a: Allocator, io: std.Io, o: api.Open) !u64 {
-    if (comptime @hasDecl(F, "visionBytes")) if (o.vision != null) return F.visionBytes(a, io, o.dir, o.rank, o.tp); // its holder's rank
+    if (comptime @hasDecl(F, "visionBytes")) if (o.vision) |vo| {
+        const tower = try F.visionBytes(a, io, o.dir, o.rank, o.tp); // its holder's rank
+        // a family whose largest request holds its pixels beside the tower (Ling-3.2) counts them here, once
+        return tower + if (comptime @hasDecl(F, "visionRequestBytes")) F.visionRequestBytes(vo, o.rank) else 0;
+    };
     return 0;
 }
 

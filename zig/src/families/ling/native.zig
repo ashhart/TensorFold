@@ -24,8 +24,15 @@ pub const Options = struct {
     room: ?Room = null,
     mtp_drafts: ?u32 = null, // --mtp-drafts: the MTP layer's drafts a round (null: mtp_default)
     rope_yarn: ?f64 = null, // --rope-yarn: YaRN at this factor past the native window (Ling-3.2's card: 4, to 1M)
+    vision: ?pictures.Limits = null, // --vision: pictures and video through the tower (pictures.zig)
     mtp_window: ?u32 = null, // --mtp-window: the newest keys the MTP layer attends to (null: mtp_window_default; 0: all)
 };
+
+const pictures = @import("pictures.zig");
+/// The tower's device bytes on rank 0 beside the text weights.
+pub const visionBytes = pictures.visionBytes;
+/// The largest request's pixels on rank 0, which the shared memory holds beside the tower.
+pub const visionRequestBytes = pictures.requestBytes;
 
 const mtp_default = @import("mtp.zig").default_drafts;
 /// The MTP layer's attention window by default: its newest 8,192 keys.
@@ -50,6 +57,7 @@ pub const Loaded = struct {
     lone: ?LoneRun = null,
     target: *engine.Engine, // the prompt cache keeps this engine's states (snap_*)
     peer_room: ?Peer = null, // rank 0: the server admits streams by this when it is smaller than its own
+    vision: ?*pictures.Vision = null, // --vision: what the server's image and video requests reach
 };
 
 /// Positions a sequence holds: `context` plus a verify window, a multiple of 64.
@@ -58,7 +66,14 @@ pub fn capacity(context: usize) usize {
 }
 
 /// What a rank owns: the engine, rank 0's lanes, and at TP=2 the group and the steps' link.
-const Owned = struct { gpa: std.mem.Allocator, e: *engine.Engine, lanes: ling_lanes.Lanes = undefined, group: ?cuda.tp_group.Group = null, link: ?tp.Link = null };
+const Owned = struct {
+    gpa: std.mem.Allocator,
+    e: *engine.Engine,
+    lanes: ling_lanes.Lanes = undefined,
+    group: ?cuda.tp_group.Group = null,
+    link: ?tp.Link = null,
+    vision: ?*pictures.Vision = null,
+};
 
 /// `explain` words this family's open refusals too (where to set the rank, the world and the id).
 pub const explains_open = true;
@@ -125,6 +140,9 @@ fn openRank(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
         .context = o.context,
     });
     errdefer own.e.deinit();
+    if (o.vision) |lim| own.vision = try pictures.Vision.load(gpa, io, ctx.d, own.e.stream, dir, lim, p.rank);
+    errdefer if (own.vision) |v| v.deinit();
+    own.e.vision = own.vision;
     var peer: ?Peer = null;
     if (own.group) |*g| {
         try tp.roce(g, gpa, io, ctx.d, own.e.stream);
@@ -154,11 +172,13 @@ fn openRank(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
         .backend = own.lanes.backend(),
         .facts = own.lanes.facts(),
         .rows = ling_lanes.max_rows,
-        .stream_bytes = own.e.seqBytes(),
+        .stream_bytes = own.e.seqBytes() +
+            if (o.vision) |l| pictures.seqBytes(l, own.e.c.hidden, capacity(o.context)) else 0,
         .ctx = own,
         .deinit = close,
         .target = own.e,
         .peer_room = peer,
+        .vision = own.vision,
     };
 }
 
@@ -213,6 +233,7 @@ fn close(ptr: *anyopaque) void {
 
 /// What a rank owns, freed by rank 0's close and by a follower before it leaves.
 fn release(own: *Owned) void {
+    if (own.vision) |v| v.deinit();
     own.e.deinit();
     if (own.link) |*l| l.deinit();
     if (own.group) |*g| g.close();

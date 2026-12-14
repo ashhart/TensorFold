@@ -38,6 +38,8 @@ pub const Vision = struct {
     part_type: []const u8 = "image_url", // the content part type the template reads: OpenAI's, or "image" (most HF ones)
     /// Tokens the server writes around each image's rows (Nemotron Omni's <img> and </img>); null: the template's own.
     wrap: ?[2]u32 = null,
+    /// A token the processor writes after each image's closing marker (Ling-3.2's newline); null: none.
+    after_image: ?u32 = null,
     /// Image tokens one request may hold in all, and images.
     image_tokens: u32,
     max_images: u32,
@@ -76,6 +78,8 @@ pub const VideoOffer = struct {
     prepare: *const fn (ctx: *anyopaque, a: Allocator, src: VideoSource, max_tokens: u32, max_frames: u32) anyerror!PreparedVideo,
     /// The token the chat template writes once per video, expanded to its groups.
     video_token: u32,
+    /// The content part type the template reads for a video: OpenAI's, or "video" (Ling's).
+    part_type: []const u8 = "video_url",
     /// The text the template writes for a video, swapped for ``video_token``'s text before encoding (Omni's `<video>`).
     video_text: []const u8 = "",
     /// The tokens around each group's image tokens; the group's time follows as text.

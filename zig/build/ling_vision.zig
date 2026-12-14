@@ -12,7 +12,7 @@ pub fn targets(
     runner: *std.Build.Module,
 ) void {
     const glm = runner.import_table.get("glm_cuda").?;
-    runner.addImport("ling_cuda", @import("cuda_engines.zig").lingCuda(b, target, optimize, cuda, core, lanes, glm));
+    runner.addImport("ling_cuda", @import("cuda_engines.zig").lingCuda(b, target, optimize, cuda, core, lanes, glm, qwen_vision));
     const rope_src = b.path("zig/src/families/ling/vision_rope.zig");
     const rope = b.createModule(.{ .root_source_file = rope_src, .target = target });
     const main = b.createModule(.{

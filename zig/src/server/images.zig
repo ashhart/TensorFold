@@ -47,7 +47,7 @@ fn megabytes(a: std.mem.Allocator, bytes: usize) error{OutOfMemory}![]const u8 {
 const Part = struct { video: bool = false, url: []const u8, low: bool = false };
 
 /// The image and video parts of normalized `messages`, in the order the template meets them.
-fn parts(cx: *Cx, messages: Value, image_type: []const u8) errors.Refused![]const Part {
+fn parts(cx: *Cx, messages: Value, image_type: []const u8, video_type: []const u8) errors.Refused![]const Part {
     var out: std.ArrayList(Part) = .empty;
     if (messages != .array) return out.items;
     for (messages.array) |m| {
@@ -60,7 +60,7 @@ fn parts(cx: *Cx, messages: Value, image_type: []const u8) errors.Refused![]cons
                 const iu = p.get("image_url").?;
                 const detail = iu.get("detail");
                 try out.append(cx.a, .{ .url = iu.get("url").?.string, .low = detail != null and std.mem.eql(u8, detail.?.string, "low") });
-            } else if (std.mem.eql(u8, kind.string, "video_url")) {
+            } else if (std.mem.eql(u8, kind.string, "video_url") or std.mem.eql(u8, kind.string, video_type)) {
                 try out.append(cx.a, .{ .video = true, .url = p.get("video_url").?.get("url").?.string });
             }
         }
@@ -180,7 +180,7 @@ pub fn expand(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx: *Cx
 /// `expand` with the request's own encoded-byte limits in place of chat's.
 pub fn expandWith(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx: *Cx, messages: Value, ids: []const u32, history_len: usize, limits: ByteLimits) errors.Refused!?Expanded {
     const v = vision orelse return null;
-    const ps = try parts(cx, messages, v.part_type);
+    const ps = try parts(cx, messages, v.part_type, if (v.video) |o| o.part_type else "video_url");
     var n_images: usize = 0;
     for (ps) |p| n_images += @intFromBool(!p.video);
     const n_videos = ps.len - n_images;
@@ -282,6 +282,7 @@ pub fn expandWith(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx:
         } else {
             try out_ids.append(cx.a, t);
             try key.append(cx.a, if (after != null and image_key.isMarker(v, t)) after.? else t);
+            if (after != null and image_key.isMarker(v, t)) if (v.after_image) |n| try both(cx.a, &out_ids, &key, n);
         }
         if (src < history_len) hist += out_ids.items.len - before - 1;
     }
@@ -301,8 +302,7 @@ fn appendTime(cx: *Cx, text: model_text.Text, ids: *std.ArrayList(u32), key: *st
 
 /// Appends a token to the prompt and its cache key alike.
 pub fn both(a: std.mem.Allocator, ids: *std.ArrayList(u32), key: *std.ArrayList(u32), t: u32) !void {
-    try ids.append(a, t);
-    try key.append(a, t);
+    for ([_]*std.ArrayList(u32){ ids, key }) |l| try l.append(a, t);
 }
 
 /// Appends one image's rows, its engine entry and its cache words; `named`: the word before them is its marker's.

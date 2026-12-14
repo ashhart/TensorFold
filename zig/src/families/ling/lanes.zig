@@ -248,11 +248,15 @@ pub const Lanes = struct {
         l.held_n = 0;
         try self.e.begin(s.sampling);
         s.cached = 0;
+        if (s.images.len > 0) { // the tower's rows and the prompt's 3D positions; no kept state holds them
+            try @import("pictures.zig").begin(self.e, @backingInt(@import("tp.zig").Kind.vision), ids, s.images);
+            return null;
+        }
         return self.resumeFrom(s, ids.len);
     }
 
     fn marksOf(s: *lanes.Stream) ?engine.Marks {
-        return if (s.reuse.marks.len == 0) null else .{ .at = s.reuse.marks, .ctx = s, .call = keptAt };
+        return if (s.reuse.marks.len == 0 or s.images.len > 0) null else .{ .at = s.reuse.marks, .ctx = s, .call = keptAt };
     }
 
     /// The stream's kept state, where its prompt pass starts (null: none, or no longer held).

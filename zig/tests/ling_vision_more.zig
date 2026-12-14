@@ -1,4 +1,4 @@
-//! tf-ling-vision's MRoPE check: tf_ling_rope3 against the plain rope and float64.
+//! tf-ling-vision's further checks: the shared plan's positions, the clip's frames, and the MRoPE kernel.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -6,6 +6,58 @@ const qv = @import("qwen_vision");
 const lv = @import("ling_vision");
 
 const vl = core.qwen_vl;
+
+/// The shared plan's positions (a run a picture or frame pair) against get_rope_index's.
+pub fn layout(a: std.mem.Allocator, ids: []const u32, grids: []const qv.Grid, marks: [2]u32, want: []const i32) !bool {
+    const runs = try a.alloc(qv.media.Run, grids.len);
+    var g: usize = 0;
+    for (ids, 0..) |t, i| if ((t == marks[0] or t == marks[1]) and (i == 0 or ids[i - 1] != t)) {
+        if (g == grids.len) return false;
+        runs[g] = .{ .at = @intCast(i), .gh = grids[g].h, .gw = grids[g].w };
+        g += 1;
+    };
+    if (g != grids.len) return false;
+    const src = try a.alloc(i32, ids.len);
+    const pos = try a.alloc(i32, 3 * ids.len);
+    const delta = qv.media.layout(ids.len, runs, src, pos);
+    const same = std.mem.eql(i32, pos, want);
+    std.debug.print("  shared plan positions: delta {d}, {s}\n", .{ delta, if (same) "equal" else "DIFFER" });
+    return same;
+}
+
+const Frames = struct { rgb: [8]core.picture.Rgb };
+
+fn decode(ctx: *anyopaque, indices: []const u32, sink: *vl.video.Sink) anyerror!void {
+    const f: *Frames = @ptrCast(@alignCast(ctx));
+    for (indices, 0..) |i, k| {
+        const r = f.rgb[i];
+        try sink.take(k, r.pixels, @intCast(r.width), @intCast(r.height), r.width * 3);
+    }
+}
+
+/// The clip's eight frames (2 fps) through Ling's video sampling, against the processor's pixels.
+pub fn video(a: std.mem.Allocator, io: std.Io, ref: []const u8, c: vl.Config, want: []const f32) !bool {
+    var f: Frames = undefined;
+    for (&f.rgb, 0..) |*r, i| {
+        const path = try std.fmt.allocPrint(a, "{s}/frame{d}.png", .{ ref, i });
+        r.* = try core.picture.decode(io, a, try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 24)));
+    }
+    const w: u32 = @intCast(f.rgb[0].width);
+    const h: u32 = @intCast(f.rgb[0].height);
+    const src: vl.video.Source = .{ .frames = 8, .rate_num = 2, .rate_den = 1, .width = w, .height = h, .ctx = &f, .decode = decode };
+    const p = try vl.video.preparePlan(a, src, c, try lv.clipPlan(vl.video.Plan, a, src, 16384, lv.video_frames, 4096));
+    var got: std.ArrayList(f32) = .empty;
+    for (p.groups, p.times) |g, t| {
+        std.debug.print("  pair: grid {d}x{d}, {d} tokens, at {d:.2} s\n", .{ g.gh, g.gw, g.tokens, t });
+        try got.appendSlice(a, g.pixels);
+    }
+    var max: f32 = 0;
+    if (got.items.len == want.len) for (got.items, want) |x, y| {
+        max = @max(max, @abs(x - y));
+    };
+    std.debug.print("video preprocessing: {d} pairs, {d} values (reference {d}), max diff {e:.3}\n", .{ p.groups.len, got.items.len, want.len, max });
+    return got.items.len == want.len and max <= 0.03;
+}
 
 /// tf_ling_rope3 at equal positions against tf_mla_rope (the same bits), and at 3D positions against float64.
 pub fn rope(a: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream) !bool {

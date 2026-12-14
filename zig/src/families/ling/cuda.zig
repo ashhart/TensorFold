@@ -14,6 +14,7 @@ pub const lanes = @import("lanes.zig");
 pub const native = @import("native.zig");
 pub const tp = @import("tp.zig");
 pub const rope = @import("rope.zig");
+pub const pictures = @import("pictures.zig");
 pub const fake_driver = @import("fake_driver.zig");
 
 const Config = config.Config;
