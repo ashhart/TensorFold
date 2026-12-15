@@ -1,6 +1,7 @@
 //! Per-layer forward helpers: the post-attention norm, MoE and dense MLPs, and the post-MLP norm with taps.
 const std = @import("std");
 const model = @import("model.zig");
+const moe_fast = @import("model_layer_moe.zig");
 const model_params = @import("model_params.zig");
 const mtl = @import("metal4.zig");
 const w_mod = @import("weights.zig");
@@ -73,6 +74,7 @@ pub fn mlpMoe(self: *Model, f: *Fwd, enc: *mtl.Encoder, li: usize, lw: w_mod.Lay
     const rows = f.rows;
     _ = li;
     const mw = lw.swiglu_moe;
+    if (moe_fast.tryFastDecode1(self, f, enc, mw)) return;
     // 1. Router logits overlapped with independent shared-expert gate+up & scalar gate
     enc.setPipeline(self.p.moe_gate_logits.?);
     enc.setBuffer(self.normed_buf, 0, 0);
@@ -165,7 +167,8 @@ pub fn mlpMoe(self: *Model, f: *Fwd, enc: *mtl.Encoder, li: usize, lw: w_mod.Lay
         c.n_routed_experts <= max_bucket_experts and batched_pipes;
     const total_slots: u32 = rows * @as(u32, @intCast(c.num_experts_per_tok));
     const moe_sums_stride: u32 = ((total_slots + 15) / 16) * 16;
-    switch (mw.storage) {
+    const nax_moe = !batched and moe_fast.tryNaxBatched(self, f, enc, mw);
+    if (nax_moe) {} else switch (mw.storage) {
         .qk4 => {
             if (batched) {
                 enc.setPipeline(self.p.moe_bucket_tokens.?);
@@ -257,7 +260,7 @@ pub fn mlpMoe(self: *Model, f: *Fwd, enc: *mtl.Encoder, li: usize, lw: w_mod.Lay
     }
     enc.barrier();
 
-    switch (mw.storage) {
+    if (nax_moe) {} else switch (mw.storage) {
         .qk4 => {
             if (batched) {
                 enc.setPipeline(self.p.moe_gather_x_sums.?);

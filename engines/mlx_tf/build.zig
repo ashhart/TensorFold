@@ -390,6 +390,26 @@ pub fn build(b: *std.Build) void {
     const model_check_step = b.step("check-model-macos", "Compile Metal 4 encoder, model forwards for macOS arm64");
     model_check_step.dependOn(&model_check.step);
 
+    const affine_exact = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/affine_fast_exact_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    }) });
+    const affine_exact_run = b.addRunArtifact(affine_exact);
+    test_step.dependOn(&affine_exact_run.step);
+    b.step("test-affine-fast-host", "Check coalesced affine GEMV arithmetic without Metal").dependOn(&affine_exact_run.step);
+    const pipes_ledger = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/model_pipelines_ledger_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    }) });
+    const pipes_ledger_run = b.addRunArtifact(pipes_ledger);
+    test_step.dependOn(&pipes_ledger_run.step);
+    b.step("test-pipelines-host", "Check pipeline compile cleanup without Metal").dependOn(&pipes_ledger_run.step);
+
     const host_config = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/ergo_config_test.zig"),
         .target = b.graph.host,
@@ -472,4 +492,19 @@ pub fn build(b: *std.Build) void {
     test_ergo_mod.linkFramework("Foundation", .{});
     const test_ergo = b.addTest(.{ .root_module = test_ergo_mod });
     test_step.dependOn(&b.addRunArtifact(test_ergo).step);
+
+    const test_nax_mod = b.createModule(.{
+        .root_source_file = b.path("src/nax_fast_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "shaders", .module = shaders_mod },
+        },
+    });
+    test_nax_mod.linkSystemLibrary("objc", .{});
+    test_nax_mod.linkFramework("Metal", .{});
+    test_nax_mod.linkFramework("Foundation", .{});
+    const test_nax = b.addTest(.{ .root_module = test_nax_mod });
+    test_step.dependOn(&b.addRunArtifact(test_nax).step);
 }
