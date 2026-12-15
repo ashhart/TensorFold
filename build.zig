@@ -363,6 +363,7 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(cuda_admit_step);
     }
     poolChecks(b, b.graph.host, test_step);
+    core_checks.naxHost(b);
     core_checks.tuneHostTests(b, b.graph.host, test_step);
     core_checks.verifyHostTests(b, b.graph.host, test_step);
     const with_hip = b.option(bool, "hip", "Enable the opt-in HIP backend and its host/device targets") orelse false;
