@@ -27,6 +27,13 @@ pub fn message(a: std.mem.Allocator, model_type: []const u8) ![]const u8 {
     return std.fmt.allocPrint(a, "no TensorFold release serves {s} checkpoints yet. To run one, write a recipe with the recipe book (https://github.com/ashhart/TensorFold/blob/main/docs/recipes/README.md), and read the runbook first (https://github.com/ashhart/TensorFold/blob/main/RUNBOOK.md)", .{model_type});
 }
 
+/// What `open` says for `model_type` at `dir`: a host-only family's own admission, else `message`.
+pub fn refusal(a: std.mem.Allocator, io: std.Io, model_type: []const u8, dir: []const u8) ![]const u8 {
+    const minicpm5 = @import("minicpm5_moe");
+    if (std.mem.eql(u8, model_type, minicpm5.model_type)) return minicpm5.refusal(a, io, dir);
+    return message(a, model_type);
+}
+
 test "no backend: every model type 0.6.6 serves still gets its install hint, word for word" {
     const a = std.testing.allocator;
     for (python_066) |t| {
@@ -47,4 +54,14 @@ test "no backend: hy_v4_flash, which 0.6.6 also refuses, is pointed at the recip
     try std.testing.expect(std.mem.indexOf(u8, got, "pip install") == null);
     try std.testing.expect(std.mem.indexOf(u8, got, "docs/recipes/README.md") != null);
     try std.testing.expect(std.mem.indexOf(u8, got, "RUNBOOK.md") != null);
+}
+
+test "no backend: minicpm5_moe is answered by its host admission; every other type keeps the message word for word" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try refusal(a, std.testing.io, "minicpm5_moe", "/nonexistent/minicpm5");
+    try std.testing.expectEqualStrings("no TensorFold release serves minicpm5_moe checkpoints yet, and this one fails host admission: config.json: FileNotFound (see docs/recipes/minicpm5-moe.md)", got);
+    for ([_][]const u8{ "hy_v4_flash", "qwen3_5", "minicpm4" }) |t|
+        try std.testing.expectEqualStrings(try message(a, t), try refusal(a, std.testing.io, t, "/nonexistent/minicpm5"));
 }
