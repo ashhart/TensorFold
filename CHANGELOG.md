@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek V4.1 Metal `prompt_logprobs` (carries #8123):** Enables `prompt_logprobs` on DeepSeek V4.1 lane host and Metal target with exact token ranking and combined-field scoring. Thanks to `@EugeneClaw`.
+
 - **mlx_tf: fix TFQ5/TFQ3 store double-frees, MoE max_eid (#8190):** Standalone engines/mlx_tf exactness, bounds, and allocation hardening with host regression tests.
 
 - **vulkan_tf: fix safetensors duplicate-key UAF/double-free and (#8189):** Standalone engines/vulkan_tf exactness, bounds, and allocation hardening with host regression tests.
