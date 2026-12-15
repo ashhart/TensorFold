@@ -418,7 +418,7 @@ fn serve(srv: *Server, conn: *Conn, a: Allocator, is_generate: bool) void {
     conn.addHeader("Content-Type", "application/x-ndjson") catch return;
     conn.addHeader("Connection", "close") catch return;
     conn.finish("") catch return;
-    openai.runNamed(srv, a, wire.out(), .{ .conn = conn }, true, translated, null, true, false);
+    openai.runNamed(srv, a, wire.out(), .{ .conn = conn }, true, translated, null, true, false, false);
 }
 
 pub fn embed(srv: *Server, conn: *Conn, a: Allocator) void {
