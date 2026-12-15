@@ -107,6 +107,9 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     const forced_step = b.step("test-inkling2-forced-path-host", "Inkling 2 path selectors and seeded two-layer output bytes without GPU execution");
     forced_step.dependOn(&forced_run.step);
     test_step.dependOn(forced_step);
+    const kv8_step = b.step("test-inkling2-metal-kv8-host", "Inkling 2 Mini Metal opt-in 8-bit global KV layout, budget, codec and admission (Debug, ReleaseSafe)");
+    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |mode| kv8_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, mode, "zig/src/inkling2_metal_kv8_host_test.zig") })).step);
+    test_step.dependOn(kv8_step);
 
     // The metal module reaches Darwin-only std.c, so these tests run on macOS only, like main's Metal steps.
     if (target.result.os.tag == .macos) {
