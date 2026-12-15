@@ -98,6 +98,21 @@ test "refused: a shard's header runs past its file" {
     try std.testing.expectError(error.BadHeader, c.id("header"));
 }
 
+test "refused: a config.json nested deeper than the 64 levels its digest walks" {
+    const io = std.testing.io;
+    var c: Case = .init();
+    defer c.deinit();
+    var buf: [8 + head.len + 4096]u8 = undefined;
+    var d = try c.tmp.dir.createDirPathOpen(io, "nested", .{});
+    defer d.close(io);
+    const open: [65]u8 = @splat('[');
+    const close: [65]u8 = @splat(']');
+    const text = try std.mem.concat(c.arena.allocator(), u8, &.{ "{\"hidden_size\": 8, \"nested\": ", &open, &close, "}" });
+    try d.writeFile(io, .{ .sub_path = "config.json", .data = text });
+    try d.writeFile(io, .{ .sub_path = "model.safetensors", .data = shard(&buf, null) });
+    try std.testing.expectError(error.BadConfig, c.id("nested"));
+}
+
 test "refused: a Hugging Face shard one byte away from the sha256 its blob is named by" {
     const io = std.testing.io;
     var c: Case = .init();
