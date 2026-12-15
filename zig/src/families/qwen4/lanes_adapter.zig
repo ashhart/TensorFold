@@ -214,7 +214,10 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             if (lane.filled == s.prompt_len) return true;
             const step_win = if (s.images.len > 0) @min(@as(usize, 256), @import("prompt_rows.zig").rows(l.e)) else @import("prompt_rows.zig").rows(l.e);
             var end = @min(s.prompt_len, lane.filled + step_win);
-            for (s.chunks) |cut| if (cut > lane.filled) {
+            // Prefix-cache hints must not split a Clef decision recurrence tile.
+            const clef = @import("metal_clef.zig");
+            const tiled = (comptime clef.tiled and @hasDecl(E.Gpu, "has_clef") and E.Gpu.has_clef) and s.readout != null and l.e.o.prefill_window == clef.tile_rows;
+            if (!tiled) for (s.chunks) |cut| if (cut > lane.filled) {
                 end = @min(end, cut);
                 break;
             };
