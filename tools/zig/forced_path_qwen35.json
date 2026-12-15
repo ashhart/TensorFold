@@ -2246,6 +2246,11 @@
       "name": "TF_X_DECODE_FEEDBACK",
       "kind": "environment",
       "reason": "CUDA decode feedback switch, refused by name at startup while no CUDA family decodes through it; not a Qwen3.5 path."
+    },
+    {
+      "name": "TF_KV_SCHED_FUZZ_GUARD",
+      "kind": "environment",
+      "reason": "Startup gate only: unset or 0 keeps the default path, and the server and both CUDA starts refuse 1 by name until live serving is wired; the guard only checks the KV page pool's books and never changes KV bytes or tokens."
     }
   ]
 }

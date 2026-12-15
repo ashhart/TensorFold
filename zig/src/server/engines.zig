@@ -21,7 +21,8 @@ pub fn environment(a: Allocator, args: cli.Args) !?[]const u8 {
         if (std.mem.eql(u8, backend, "xpu")) flags.xpu = true;
         if (std.mem.eql(u8, backend, "cpu")) flags.cpu = true;
     }
-    return @import("sys").verify_sink.startup(a, settings.Process{}, flags);
+    if (try @import("sys").verify_sink.startup(a, settings.Process{}, flags)) |why| return why;
+    return @import("sys").kv_sched_guard.refusal(settings.rawText("TF_KV_SCHED_FUZZ_GUARD"));
 }
 
 /// The serve flags past the common ones the backend lists (tensor parallelism, MTP, kept entries, policy).

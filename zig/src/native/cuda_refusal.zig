@@ -526,6 +526,10 @@ fn startupWith(a: std.mem.Allocator, env: anytype, o: api.Open, problem: *[]cons
         problem.* = why;
         return true;
     }
+    if (@import("sys").kv_sched_guard.refusal(env.get("TF_KV_SCHED_FUZZ_GUARD"))) |why| {
+        problem.* = why;
+        return true;
+    }
     if (o.fsrRefusal("cuda")) |why| {
         problem.* = why;
         return true;
@@ -584,4 +588,8 @@ test "SenseNova loop: CUDA rejects unsupported modes" {
 
 test "SenseNova loop: drafter refusal uses the live family context and clears the startup callback" {
     try @import("cuda_drafted.zig").checkLoopDrafterRefusal();
+}
+
+test "kv sched guard startup: CUDA reads the injected environment" {
+    try @import("kv_sched_guard_open_test.zig").checkStartup(startupWith);
 }
