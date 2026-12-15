@@ -4,8 +4,7 @@ Every environment variable the engine's Zig source reads, where it is read, and 
 [Environment validation](environment.md) documents each validated setting's accepted values; this page lists every name,
 validated or not, and is what to read when auditing what a build can be told to do from its environment.
 
-`TF_DSV41_FORESPARK` uses a strict `0`/`1` contract in the DeepSeek draft-settings reader. Unset is off; blank,
-padded and word values are refused. Its joint-round scope is described in [Environment validation](environment.md).
+`TF_DSV41_FORESPARK` uses a strict `0`/`1` contract in the DeepSeek draft-settings reader. Unset is off; blank, padded and word values are refused. Its joint-round scope is described in [Environment validation](environment.md).
 
 ## How the list stays complete
 
@@ -1087,6 +1086,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_VULKAN_PLE_SHUFFLE` | tool, test | other |
 | `TF_VULKAN_FINITE_LOGITS_SG` | tool, test | other |
 | `TF_VULKAN_PLE_SHUFFLE` | tool, test | other |
+| `TF_VULKAN_QMM_VEC4_SG` | tool, test | other |
 | `TF_WORDS_DUMP` | release, tool, test | logs-content |
 | `TF_X3_COPY_CAP` | release, tool, test | other |
 | `TF_XPU_ASR_LAZY_LOAD` | tool, test | other |

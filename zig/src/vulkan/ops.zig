@@ -1,9 +1,12 @@
 //! Stage 1 Vulkan operators: cast, raw copy, gather and affine dequant, each validated before any dispatch.
 const std = @import("std");
+const c = @import("vk");
 const memory = @import("memory.zig");
 const device = @import("device.zig");
 const commands = @import("commands.zig");
 const dispatch = @import("dispatch.zig");
+const subgroup = @import("subgroup.zig");
+const vec4_sg = @import("qmm_vec4_sg.zig");
 const params = @import("stage1_params");
 const tensor = @import("tensor.zig");
 const Device = device.Device;
@@ -15,6 +18,7 @@ const Error = dispatch.Error;
 pub const Shaders = struct {
     qmm_bf16: []align(4) const u8,
     qmm_q4_vec4: []align(4) const u8,
+    qmm_q4_vec4_sg: ?[]align(4) const u8 = null,
     qmm_f32: []align(4) const u8,
     qmm_q4_tile: []align(4) const u8,
     qmm_q4_tile_rows: []align(4) const u8,
@@ -120,7 +124,7 @@ pub const Ops = struct {
         errdefer o.dummy.deinit();
         o.qmm_bf16 = try dispatch.Pipeline.init(dev, shaders.qmm_bf16, .{ .bindings = 5, .push_bytes = params.push_bytes, .writes = 1 << 4 });
         errdefer o.qmm_bf16.deinit();
-        o.qmm_q4_vec4 = try dispatch.Pipeline.init(dev, shaders.qmm_q4_vec4, .{ .bindings = 5, .push_bytes = params.push_bytes, .writes = 1 << 4 });
+        o.qmm_q4_vec4 = try dispatch.Pipeline.init(dev, vec4Image(dev, shaders), .{ .bindings = 5, .push_bytes = params.push_bytes, .writes = 1 << 4 });
         errdefer o.qmm_q4_vec4.deinit();
         o.qmm_f32 = try dispatch.Pipeline.init(dev, shaders.qmm_f32, .{ .bindings = 5, .push_bytes = params.push_bytes, .writes = 1 << 4 });
         errdefer o.qmm_f32.deinit();
@@ -146,6 +150,24 @@ pub const Ops = struct {
         errdefer o.copy_u16.deinit();
         o.copy_f32_bf16 = try dispatch.Pipeline.init(dev, shaders.copy_f32_bf16, .{ .bindings = 4, .push_bytes = params.push_bytes, .writes = 1 << 2 });
         return o;
+    }
+
+    fn vec4Caps(dev: *const Device) vec4_sg.Caps {
+        const ops = dev.v11.subgroupSupportedOperations;
+        return .{
+            .compute = dev.v11.subgroupSupportedStages & c.VK_SHADER_STAGE_COMPUTE_BIT != 0,
+            .basic = ops & c.VK_SUBGROUP_FEATURE_BASIC_BIT != 0,
+            .shuffle = ops & c.VK_SUBGROUP_FEATURE_SHUFFLE_BIT != 0,
+            .lanes32 = subgroup.lanes32(dev.features, dev.v11, dev.v13, .{ 256, 1, 1 }),
+        };
+    }
+
+    pub fn vec4SubgroupAdmitted(dev: *const Device) bool {
+        return vec4_sg.admitted(vec4Caps(dev));
+    }
+
+    fn vec4Image(dev: *const Device, shaders: Shaders) []align(4) const u8 {
+        return vec4_sg.selectImage(vec4Caps(dev), shaders.qmm_q4_vec4, shaders.qmm_q4_vec4_sg);
     }
 
     /// Destroys the pipelines and the dummy; call only after the last submission using them returned success.
