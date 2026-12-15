@@ -14,7 +14,9 @@ const PackContext = weights.PackContext;
 const StackedExpertWeight = weights.StackedExpertWeight;
 const WeightArena = weights.WeightArena;
 const dequantAffineElem = weights.dequantAffineElem;
+const dequantAffineToU16 = weights.dequantAffineToU16;
 const f32ToBf16 = weights.f32ToBf16;
+const validateAffineQuantGeometry = weights.validateAffineQuantGeometry;
 const getLayer = weights.getLayer;
 const getLayerOpt = weights.getLayerOpt;
 const loadAsBf16Bytes = weights.loadAsBf16Bytes;
@@ -38,7 +40,8 @@ pub fn loadStacked3DExpert(
     n: usize,
     k: usize,
 ) !StackedExpertWeight {
-    const total_n = n_experts * n;
+    const total_n = std.math.mul(usize, n_experts, n) catch return error.ShapeMismatch;
+    if (total_n == 0 or k == 0) return error.ShapeMismatch;
     if (pctx.allow_pack and canon_key.len > 0) {
         if (pctx.findCachedQk4(canon_key, total_n, k)) |ref| {
             return .{
@@ -56,24 +59,15 @@ pub fn loadStacked3DExpert(
     if (s_opt != null and b_opt != null) {
         const s = s_opt.?;
         const b = b_opt.?;
-        if (s.rank == 0) return error.ShapeMismatch;
-        const groups = s.shape[s.rank - 1];
-        if (groups == 0 or groups > k) return error.ShapeMismatch;
-        if (k / groups > std.math.maxInt(u16)) return error.ShapeMismatch;
-        const gs: u16 = @intCast(k / groups);
-        const words_per_row = w_t.bytes.len / (total_n * 4);
-        const bits = (words_per_row * 32) / k;
-        if (bits == 0 or bits >= 32) return error.ShapeMismatch;
-        const need_sb = std.math.mul(usize, total_n, groups) catch return error.ShapeMismatch;
-        if (s.elemCount() < need_sb or b.elemCount() < need_sb) return error.ShapeMismatch;
+        const geom = try validateAffineQuantGeometry(total_n, k, w_t.bytes.len, s, b);
 
-        if (pctx.allow_pack and bits == 4 and (gs == 64 or gs == 128) and (k % kpack.QK4_TILE_ELEMS) == 0) {
+        if (pctx.allow_pack and geom.bits == 4 and (geom.gs == 64 or geom.gs == 128) and (k % kpack.QK4_TILE_ELEMS) == 0) {
             const sc = try tensorAsScaleU16Bytes(arena.a, s);
             defer if (sc.owned) |ow| arena.a.free(ow);
             const bi = try tensorAsScaleU16Bytes(arena.a, b);
             defer if (bi.owned) |ow| arena.a.free(ow);
             if (sc.is_bf16 == bi.is_bf16) {
-                const ref = try pctx.packQ4BytesToQk4(arena, canon_key, w_t.bytes, sc.bytes, bi.bytes, total_n, k, gs, sc.is_bf16);
+                const ref = try pctx.packQ4BytesToQk4(arena, canon_key, w_t.bytes, sc.bytes, bi.bytes, total_n, k, geom.gs, sc.is_bf16);
                 return .{
                     .storage = .qk4,
                     .w = ref,
@@ -86,7 +80,8 @@ pub fn loadStacked3DExpert(
             }
         }
 
-        if (bits == 4 and (gs == 32 or gs == 64 or gs == 128)) {
+        const sb_same_fmt = (s.dtype != .f16) == (b.dtype != .f16);
+        if (geom.bits == 4 and (geom.gs == 32 or geom.gs == 64 or geom.gs == 128) and sb_same_fmt) {
             const s_up = try loadScaleOrBiasU16(arena, s);
             const b_up = try loadScaleOrBiasU16(arena, b);
             return .{
@@ -97,20 +92,14 @@ pub fn loadStacked3DExpert(
                 .n_experts = @intCast(n_experts),
                 .n = @intCast(n),
                 .k = @intCast(k),
-                .group_size = gs,
+                .group_size = geom.gs,
                 .scale_is_bf16 = s_up.is_bf16,
             };
         }
 
         // Dequantize unusual bit widths into stacked BF16 for kernels_moe.buildMoeGemvBf16.
-        const out_bf = try arena.a.alloc(u16, total_n * k);
+        const out_bf = try dequantAffineToU16(arena.a, w_t, s, b, total_n, k, geom, false);
         defer arena.a.free(out_bf);
-        const w_u32 = w_t.asSlice(u32);
-        for (0..total_n) |r| {
-            for (0..k) |col| {
-                out_bf[r * k + col] = f32ToBf16(dequantAffineElem(w_u32, s, b, r, col, k, bits, gs));
-            }
-        }
         return .{
             .storage = .bf16,
             .w = try arena.uploadBytes(std.mem.sliceAsBytes(out_bf)),
@@ -120,8 +109,11 @@ pub fn loadStacked3DExpert(
         };
     }
 
+    const total_elems = std.math.mul(usize, total_n, k) catch return error.ShapeMismatch;
+    const want_bytes = std.math.mul(usize, total_elems, 2) catch return error.ShapeMismatch;
     const bf = try loadAsBf16Bytes(arena.a, w_t);
     defer if (bf.owned) |ow| arena.a.free(ow);
+    if (bf.bytes.len != want_bytes) return error.ShapeMismatch;
     const ref = if (bf.owned != null) try arena.uploadBytes(bf.bytes) else try arena.uploadRaw(bf.bytes);
     return .{
         .storage = .bf16,
@@ -146,7 +138,8 @@ pub fn loadPerExpertStacked(
 ) !StackedExpertWeight {
     var kb: [160]u8 = undefined;
     const canon = std.fmt.bufPrint(&kb, "layers.{d}.{s}experts.{s}", .{ li, moe_pfx, proj_name }) catch return error.NameTooLong;
-    const total_n = n_experts * n;
+    const total_n = std.math.mul(usize, n_experts, n) catch return error.ShapeMismatch;
+    if (total_n == 0 or k == 0) return error.ShapeMismatch;
     if (pctx.allow_pack) {
         if (pctx.findCachedQk4(canon, total_n, k)) |ref| {
             return .{
@@ -169,31 +162,26 @@ pub fn loadPerExpertStacked(
 
     if (e0_s != null and e0_b != null) {
         const s0 = e0_s.?;
-        if (s0.rank == 0) return error.ShapeMismatch;
-        const groups = s0.shape[s0.rank - 1];
-        if (groups == 0 or groups > k) return error.ShapeMismatch;
-        if (k / groups > std.math.maxInt(u16)) return error.ShapeMismatch;
-        const gs: u16 = @intCast(k / groups);
-        const words_per_row = e0_w.bytes.len / (n * 4);
-        const bits = (words_per_row * 32) / k;
-        const s_ecount = std.math.mul(usize, n, groups) catch return error.ShapeMismatch;
-        if (s0.elemCount() < s_ecount) return error.ShapeMismatch;
+        const b0 = e0_b.?;
+        const geom = try validateAffineQuantGeometry(n, k, e0_w.bytes.len, s0, b0);
+        const s_ecount = geom.need_sb;
 
-        // every expert layout validates, not just the packed qk4 path:
-        // size and scale/bias element-count checks hoisted above the branch
+        // Validate every expert layout before any allocation or fast-path upload.
         for (0..n_experts) |e| {
             if (e == 0) continue;
             const ew = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.weight", .{ moe_pfx, e, proj_name }) catch return error.NameTooLong);
             if (ew.bytes.len != e0_w.bytes.len) return error.ShapeMismatch;
             const es = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.scales", .{ moe_pfx, e, proj_name }) catch return error.NameTooLong);
             const eb = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.biases", .{ moe_pfx, e, proj_name }) catch return error.NameTooLong);
-            if (es.elemCount() < s_ecount or eb.elemCount() < s_ecount) return error.ShapeMismatch;
+            const es_elems = es.checkedElemCount() catch return error.ShapeMismatch;
+            const eb_elems = eb.checkedElemCount() catch return error.ShapeMismatch;
+            if (es_elems < s_ecount or eb_elems < s_ecount) return error.ShapeMismatch;
         }
 
-        if (bits == 4 and (gs == 32 or gs == 64 or gs == 128)) {
+        const is_bf16 = (s0.dtype != .f16);
+        const sb0_same_fmt = (s0.dtype != .f16) == (b0.dtype != .f16);
+        if (geom.bits == 4 and (geom.gs == 32 or geom.gs == 64 or geom.gs == 128) and sb0_same_fmt) {
             const w_esize = e0_w.bytes.len;
-            const is_bf16 = (s0.dtype != .f16);
-
             const all_w = try arena.a.alloc(u8, std.math.mul(usize, n_experts, w_esize) catch return error.ShapeMismatch);
             defer arena.a.free(all_w);
             const all_sb = std.math.mul(usize, n_experts, s_ecount) catch return error.ShapeMismatch;
@@ -212,13 +200,14 @@ pub fn loadPerExpertStacked(
                 defer if (sc.owned) |ow| arena.a.free(ow);
                 const bi = try tensorAsScaleU16Bytes(arena.a, eb);
                 defer if (bi.owned) |ow| arena.a.free(ow);
+                if (sc.is_bf16 != is_bf16 or bi.is_bf16 != is_bf16) return error.UnsupportedDType;
                 if (sc.bytes.len != s_ecount * 2 or bi.bytes.len != s_ecount * 2) return error.ShapeMismatch;
                 @memcpy(std.mem.sliceAsBytes(all_s[e * s_ecount ..][0..s_ecount]), sc.bytes);
                 @memcpy(std.mem.sliceAsBytes(all_b[e * s_ecount ..][0..s_ecount]), bi.bytes);
             }
 
-            if (pctx.allow_pack and (gs == 64 or gs == 128) and (k % kpack.QK4_TILE_ELEMS) == 0) {
-                const ref = try pctx.packQ4BytesToQk4(arena, canon, all_w, std.mem.sliceAsBytes(all_s), std.mem.sliceAsBytes(all_b), total_n, k, gs, is_bf16);
+            if (pctx.allow_pack and (geom.gs == 64 or geom.gs == 128) and (k % kpack.QK4_TILE_ELEMS) == 0) {
+                const ref = try pctx.packQ4BytesToQk4(arena, canon, all_w, std.mem.sliceAsBytes(all_s), std.mem.sliceAsBytes(all_b), total_n, k, geom.gs, is_bf16);
                 return .{
                     .storage = .qk4,
                     .w = ref,
@@ -238,23 +227,26 @@ pub fn loadPerExpertStacked(
                 .n_experts = @intCast(n_experts),
                 .n = @intCast(n),
                 .k = @intCast(k),
-                .group_size = gs,
+                .group_size = geom.gs,
                 .scale_is_bf16 = is_bf16,
             };
         }
 
-        const out_bf = try arena.a.alloc(u16, total_n * k);
+        const total_elems = std.math.mul(usize, total_n, k) catch return error.ShapeMismatch;
+        const out_bf = try arena.a.alloc(u16, total_elems);
         defer arena.a.free(out_bf);
         for (0..n_experts) |e| {
             const ew = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.weight", .{ moe_pfx, e, proj_name }) catch return error.NameTooLong);
             const es = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.scales", .{ moe_pfx, e, proj_name }) catch return error.NameTooLong);
             const eb = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.biases", .{ moe_pfx, e, proj_name }) catch return error.NameTooLong);
             if (ew.bytes.len != e0_w.bytes.len) return error.ShapeMismatch;
-            if (es.elemCount() < s_ecount or eb.elemCount() < s_ecount) return error.ShapeMismatch;
+            const es_elems = es.checkedElemCount() catch return error.ShapeMismatch;
+            const eb_elems = eb.checkedElemCount() catch return error.ShapeMismatch;
+            if (es_elems < s_ecount or eb_elems < s_ecount) return error.ShapeMismatch;
             const w_u32 = ew.asSlice(u32);
             for (0..n) |r| {
                 for (0..k) |col| {
-                    out_bf[(e * n + r) * k + col] = f32ToBf16(dequantAffineElem(w_u32, es, eb, r, col, k, bits, gs));
+                    out_bf[(e * n + r) * k + col] = f32ToBf16(dequantAffineElem(w_u32, es, eb, r, col, k, geom.bits, geom.gs));
                 }
             }
         }
@@ -267,14 +259,17 @@ pub fn loadPerExpertStacked(
         };
     }
 
-    const out_bf = try arena.a.alloc(u16, total_n * k);
+    const total_elems = std.math.mul(usize, total_n, k) catch return error.ShapeMismatch;
+    const expert_elems = std.math.mul(usize, n, k) catch return error.ShapeMismatch;
+    const expert_bytes = std.math.mul(usize, expert_elems, 2) catch return error.ShapeMismatch;
+    const out_bf = try arena.a.alloc(u16, total_elems);
     defer arena.a.free(out_bf);
     for (0..n_experts) |e| {
         const ew = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.weight", .{ moe_pfx, e, proj_name }) catch return error.NameTooLong);
         const bf = try loadAsBf16Bytes(arena.a, ew);
         defer if (bf.owned) |ow| arena.a.free(ow);
-        if (bf.bytes.len != n * k * 2) return error.ShapeMismatch;
-        @memcpy(std.mem.sliceAsBytes(out_bf[e * n * k ..][0 .. n * k]), bf.bytes);
+        if (bf.bytes.len != expert_bytes) return error.ShapeMismatch;
+        @memcpy(std.mem.sliceAsBytes(out_bf[e * expert_elems ..][0..expert_elems]), bf.bytes);
     }
     return .{
         .storage = .bf16,
@@ -360,28 +355,37 @@ pub fn loadSwigluMoeLayer(arena: *WeightArena, pctx: *PackContext, ckpt: *const 
     // Layout B: HuggingFace fused 3D mlp.experts.gate_up_proj [E, 2*I, H] + mlp.experts.down_proj [E, H, I].
     if (getLayerOpt(ckpt, &nb, prefix, li, "mlp.experts.gate_up_proj")) |gu_3d| {
         const dn_3d = try getLayer(ckpt, &nb, prefix, li, "mlp.experts.down_proj");
-        const elem_b: usize = if (gu_3d.dtype == .f32) 4 else 2;
-        const single_src = inter * h * elem_b;
-        const g_bf = try arena.a.alloc(u16, n_exp * inter * h);
+        const elem_b: usize = switch (gu_3d.dtype) {
+            .f32 => 4,
+            .bf16, .f16 => 2,
+            else => return error.UnsupportedDType,
+        };
+        const inter_h = std.math.mul(usize, inter, h) catch return error.ShapeMismatch;
+        const single_src = std.math.mul(usize, inter_h, elem_b) catch return error.ShapeMismatch;
+        const pair_src = std.math.mul(usize, 2, single_src) catch return error.ShapeMismatch;
+        const need_gu = std.math.mul(usize, n_exp, pair_src) catch return error.ShapeMismatch;
+        if (n_exp == 0 or inter_h == 0 or gu_3d.bytes.len < need_gu) return error.ShapeMismatch;
+        const total_elems = std.math.mul(usize, n_exp, inter_h) catch return error.ShapeMismatch;
+        const g_bf = try arena.a.alloc(u16, total_elems);
         defer arena.a.free(g_bf);
-        const u_bf = try arena.a.alloc(u16, n_exp * inter * h);
+        const u_bf = try arena.a.alloc(u16, total_elems);
         defer arena.a.free(u_bf);
         for (0..n_exp) |e| {
             var gt = gu_3d;
-            gt.bytes = gu_3d.bytes[e * 2 * single_src ..][0..single_src];
+            gt.bytes = gu_3d.bytes[e * pair_src ..][0..single_src];
             gt.shape = .{ inter, h, 0, 0, 0, 0 };
             gt.rank = 2;
             const g_conv = try loadAsBf16Bytes(arena.a, gt);
             defer if (g_conv.owned) |ow| arena.a.free(ow);
-            @memcpy(std.mem.sliceAsBytes(g_bf[e * inter * h ..][0 .. inter * h]), g_conv.bytes);
+            @memcpy(std.mem.sliceAsBytes(g_bf[e * inter_h ..][0..inter_h]), g_conv.bytes);
 
             var ut = gu_3d;
-            ut.bytes = gu_3d.bytes[(e * 2 + 1) * single_src ..][0..single_src];
+            ut.bytes = gu_3d.bytes[e * pair_src + single_src ..][0..single_src];
             ut.shape = .{ inter, h, 0, 0, 0, 0 };
             ut.rank = 2;
             const u_conv = try loadAsBf16Bytes(arena.a, ut);
             defer if (u_conv.owned) |ow| arena.a.free(ow);
-            @memcpy(std.mem.sliceAsBytes(u_bf[e * inter * h ..][0 .. inter * h]), u_conv.bytes);
+            @memcpy(std.mem.sliceAsBytes(u_bf[e * inter_h ..][0..inter_h]), u_conv.bytes);
         }
         out.fc1_or_gate = .{
             .storage = .bf16,

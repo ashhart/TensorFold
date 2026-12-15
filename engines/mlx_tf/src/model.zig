@@ -289,9 +289,11 @@ pub const Model = struct {
     // Multimodal VLM embedding splice state (active only during prefillWithEmbeddings)
     splice_idx_buf: Buffer,
     splice_embs_ref: ?BufferRef = null,
+    retained_splice_buf: ?Buffer = null,
     mamba_state_stride: usize,
     mamba_hist_stride: usize,
     pos: u32 = 0,
+    reset_owed: bool = false,
     tape_capture: bool = false,
     auto_api: bool = true,
     last_timing: PassTiming = .{},
@@ -306,10 +308,7 @@ pub const Model = struct {
     pub const init = @import("model_init.zig").Methods.init;
 
     pub fn deinit(self: *Model) void {
-        self.freeScratch();
-        self.fence.deinit();
-        self.p.deinit();
-        self.w.deinit();
+        _ = @import("owner_lifecycle.zig").deinitModel(self, 30_000);
     }
 
     pub fn allocScratch(self: *Model, len: usize) !Buffer {
@@ -328,6 +327,7 @@ pub const Model = struct {
     }
 
     pub const reset = @import("model_io.zig").Methods.reset;
+    pub const resetChecked = @import("model_io.zig").Methods.resetChecked;
 
     /// Prefill prompt tokens in chunks up to `chunk_size` (<= max_rows).
     /// Returns the greedy next token ID predicted from the final prompt position (and populates `logits_buf`).
@@ -347,7 +347,7 @@ pub const Model = struct {
     /// Returns the slice of target greedy picks `picks[0..rows]` (in shared memory, valid until next call).
     pub const verifyChain = @import("model_verify.zig").Methods.verifyChain;
 
-    /// Speculatively verify an arbitrary tree (`parents[0] == -1`, `parents[r] < r`) without committing GDN state or `pos`.
+    /// Speculatively verify a draft tree (`parents[0] == -1`, `parents[r] < r`) without committing GDN state or `pos`.
     /// Returns greedy picks `picks[0..rows]`. Call `commitKeep` afterwards with the accepted row indices!
     pub const verifyTree = @import("model_verify.zig").Methods.verifyTree;
 
@@ -426,6 +426,7 @@ pub const Model = struct {
 /// GDN scan schedule (`steps[i] = row | (restore_slot << 16) | (save_slot << 24)`).
 /// Returns the maximum number of concurrent threadgroup state slots needed (1..8).
 pub const compileTreeSteps = @import("tree_steps.zig").compileTreeSteps;
+pub const checkTreeParents = @import("tree_steps.zig").checkParents;
 
 pub fn align256(n: usize) usize {
     return (n + 255) & ~@as(usize, 255);

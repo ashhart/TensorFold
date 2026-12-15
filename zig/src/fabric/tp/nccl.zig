@@ -46,6 +46,7 @@ pub const Nccl = struct {
         var comm: nccl.Comm = null;
         try lib.check(lib.api.ncclCommInitRank(&comm, @intCast(world), id, @intCast(rank)), "ncclCommInitRank");
         errdefer _ = lib.api.ncclCommDestroy(comm);
+        _ = try cuda.peer_fabric_nccl.verify(d, lib, comm, rank, world);
         var scratch = try cuda.DeviceBuffer.alloc(d, 4 * (world + 1));
         errdefer scratch.free();
         try scratch.fill8(0, null);

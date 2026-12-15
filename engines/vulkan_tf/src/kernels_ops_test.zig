@@ -307,7 +307,7 @@ test "buildArgmaxF32 emits subgroup barriers in scan loops and buildF32ToBf16 va
         pos += wc;
     }
     try std.testing.expect(subgroup_barriers >= 2);
-    try std.testing.expect(workgroup_barriers >= 2);
+    try std.testing.expectEqual(@as(u32, 1), workgroup_barriers);
 
     const bf_words = try buildF32ToBf16(a);
     defer a.free(bf_words);

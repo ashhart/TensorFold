@@ -20,15 +20,23 @@ pub const WsMatch = struct { id: u32, len: usize };
 /// Added tokens that are runs of one whitespace character, by kind (' ', '\n', '\t') and run length; 0 = none.
 pub const WsRuns = struct {
     table: [3][ws_run_cap + 1]u32 = @splat(@splat(0)),
+    max_len: [3]u8 = @splat(0),
+    any: bool = false,
 
     pub fn record(self: *WsRuns, content: []const u8, id: u32, spaces_as_metaspace: bool) void {
         if (wsRunOf(content, spaces_as_metaspace)) |r| {
             self.table[r.kind][r.len] = id;
+            // ID 0 reads as none in matchAt, as it always has, so it widens no scan bound
+            if (id == 0) return;
+            const len_u8: u8 = @intCast(r.len);
+            if (len_u8 > self.max_len[r.kind]) self.max_len[r.kind] = len_u8;
+            self.any = true;
         }
     }
 
     /// The longest whitespace-run added token starting at `pos`.
     pub fn matchAt(self: *const WsRuns, text: []const u8, pos: usize) ?WsMatch {
+        if (!self.any or pos >= text.len) return null;
         const c = text[pos];
         const kind: usize = switch (c) {
             ' ', 0xE2 => 0,
@@ -36,10 +44,12 @@ pub const WsRuns = struct {
             '\t' => 2,
             else => return null,
         };
+        const lim: usize = self.max_len[kind];
+        if (lim == 0) return null;
         var ends: [ws_run_cap + 1]usize = undefined;
         var n: usize = 0;
         var p = pos;
-        while (n < ws_run_cap and p < text.len) {
+        while (n < lim and p < text.len) {
             if (kind == 0) {
                 if (text[p] == ' ') {
                     p += 1;

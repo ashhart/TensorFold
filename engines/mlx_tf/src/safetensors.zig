@@ -68,6 +68,14 @@ pub const Tensor = struct {
         for (self.shape[0..self.rank]) |d| n *= d;
         return n;
     }
+
+    pub fn checkedElemCount(self: Tensor) Error!usize {
+        if (self.rank > self.shape.len) return error.InvalidCheckpoint;
+        if (self.rank == 0) return 0;
+        var n: usize = 1;
+        for (self.shape[0..self.rank]) |d| n = std.math.mul(usize, n, d) catch return error.InvalidCheckpoint;
+        return n;
+    }
 };
 
 pub const Checkpoint = struct {
@@ -103,11 +111,14 @@ pub const Checkpoint = struct {
                 try ckpt.addShard(shard_path);
             }
             return ckpt;
-        } else |_| {
-            const single = try std.fs.path.join(a, &.{ dir, "model.safetensors" });
-            defer a.free(single);
-            try ckpt.addShard(single);
-            return ckpt;
+        } else |err| switch (err) {
+            error.FileNotFound => {
+                const single = try std.fs.path.join(a, &.{ dir, "model.safetensors" });
+                defer a.free(single);
+                try ckpt.addShard(single);
+                return ckpt;
+            },
+            else => return err,
         }
     }
 
@@ -120,7 +131,10 @@ pub const Checkpoint = struct {
 
     fn addShard(self: *Checkpoint, path: []const u8) !void {
         const file = try mapFile(self.a, path);
-        try self.maps.append(self.a, file);
+        self.maps.append(self.a, file) catch |err| {
+            unmapFile(file);
+            return err;
+        };
         if (file.len < 8) return error.InvalidCheckpoint;
         const header_len = std.mem.readInt(u64, file[0..8], .little);
         if (header_len > file.len - 8) return error.InvalidCheckpoint;
@@ -136,7 +150,7 @@ pub const Checkpoint = struct {
             if (entry.value_ptr.* != .object) return error.InvalidCheckpoint;
             const obj = entry.value_ptr.object;
             const offsets_val = obj.get("data_offsets") orelse return error.InvalidCheckpoint;
-            if (offsets_val != .array or offsets_val.array.items.len < 2) return error.InvalidCheckpoint;
+            if (offsets_val != .array or offsets_val.array.items.len != 2) return error.InvalidCheckpoint;
             const start = uint(offsets_val.array.items[0]) orelse return error.InvalidCheckpoint;
             const end = uint(offsets_val.array.items[1]) orelse return error.InvalidCheckpoint;
             if (start > end or end > data.len) return error.InvalidCheckpoint;
@@ -162,15 +176,18 @@ pub const Checkpoint = struct {
             if (shape_arr.len > t.shape.len) return error.InvalidCheckpoint;
             for (shape_arr, 0..) |dim, i| t.shape[i] = uint(dim) orelse return error.InvalidCheckpoint;
             t.rank = shape_arr.len;
-            if (dt.byteSize() != 0) {
-                // the shape times the dtype width must be the data_offsets span exactly
-                var need: usize = dt.byteSize();
-                for (t.shape[0..t.rank]) |d| need = std.math.mul(usize, need, d) catch return error.InvalidCheckpoint;
-                if (t.bytes.len != need) return error.InvalidCheckpoint;
-            }
+            // Any whole-byte dtype, not only the four this engine reads, must span shape x width exactly.
+            try @import("safetensors_dtype.zig").checkSpan(dt_str, t.shape[0..t.rank], t.bytes.len);
 
-            const key_copy = try self.a.dupe(u8, entry.key_ptr.*);
-            try self.tensors.put(self.a, key_copy, t);
+            if (self.tensors.getPtr(entry.key_ptr.*)) |existing| {
+                existing.* = t;
+            } else {
+                const key_copy = try self.a.dupe(u8, entry.key_ptr.*);
+                self.tensors.putNoClobber(self.a, key_copy, t) catch |err| {
+                    self.a.free(key_copy);
+                    return err;
+                };
+            }
         }
     }
 
@@ -222,7 +239,7 @@ pub fn checkPackedEmbed(ew: Tensor, es: Tensor, eb: Tensor, vocab: usize, hidden
     if (row_bits % hidden != 0) return error.InvalidCheckpoint;
     const bits_raw = row_bits / hidden;
     if (bits_raw == 0 or bits_raw > 31) return error.InvalidCheckpoint;
-    if (es.rank == 0) return error.InvalidCheckpoint;
+    if (es.rank == 0 or es.rank > es.shape.len or eb.rank > eb.shape.len) return error.InvalidCheckpoint;
     if (es.dtype != .bf16 and es.dtype != .f16 and es.dtype != .f32) return error.InvalidCheckpoint;
     // The loader reads biases with the scales' dtype and grouping.
     if (eb.dtype != es.dtype or eb.rank != es.rank) return error.InvalidCheckpoint;
@@ -524,4 +541,54 @@ test "safetensors: tensors whose bytes do not match their shape refuse" {
         defer a.free(path);
         try loadShard(a, path);
     }
+}
+
+test "safetensors: duplicate keys, OOM, bad index, and extra offsets refuse cleanly" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const hdr = "{\"w\":{\"dtype\":\"U32\",\"shape\":[2],\"data_offsets\":[0,8]}}";
+    var raw: [8 + hdr.len + 8]u8 = @splat(0);
+    std.mem.writeInt(u64, raw[0..8], hdr.len, .little);
+    @memcpy(raw[8..][0..hdr.len], hdr);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.safetensors", .data = &raw });
+    try tmp.dir.writeFile(io, .{ .sub_path = "b.safetensors", .data = &raw });
+    const pa = try tmp.dir.realPathFileAlloc(io, "a.safetensors", a);
+    defer a.free(pa);
+    const pb = try tmp.dir.realPathFileAlloc(io, "b.safetensors", a);
+    defer a.free(pb);
+
+    var ck = Checkpoint{ .a = a };
+    defer ck.close();
+    try ck.addShard(pa);
+    try ck.addShard(pb);
+    try std.testing.expectEqual(@as(usize, 8), (try ck.get("w")).bytes.len);
+
+    var fail_idx: usize = 0;
+    while (fail_idx < 24) : (fail_idx += 1) {
+        var fa = std.testing.FailingAllocator.init(a, .{ .fail_index = fail_idx });
+        var oom_ck = Checkpoint{ .a = fa.allocator() };
+        defer oom_ck.close();
+        if (oom_ck.addShard(pa)) |_| break else |err| try std.testing.expectEqual(error.OutOfMemory, err);
+    }
+
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = &raw });
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = "" });
+    try std.testing.expectError(error.InvalidCheckpoint, Checkpoint.openDir(a, dir));
+
+    const bad_off = "{\"w\":{\"dtype\":\"U32\",\"shape\":[2],\"data_offsets\":[0,8,16]}}";
+    var bad_raw: [8 + bad_off.len + 8]u8 = @splat(0);
+    std.mem.writeInt(u64, bad_raw[0..8], bad_off.len, .little);
+    @memcpy(bad_raw[8..][0..bad_off.len], bad_off);
+    try tmp.dir.writeFile(io, .{ .sub_path = "bad.safetensors", .data = &bad_raw });
+    const pbad = try tmp.dir.realPathFileAlloc(io, "bad.safetensors", a);
+    defer a.free(pbad);
+    try std.testing.expectError(error.InvalidCheckpoint, Checkpoint.openFile(a, pbad));
+}
+
+test {
+    _ = @import("packed_embed_rank_test.zig");
 }

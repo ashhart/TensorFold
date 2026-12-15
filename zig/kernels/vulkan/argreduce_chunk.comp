@@ -1,6 +1,10 @@
 #version 450
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#ifdef SUBGROUP_FOLD
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#endif
 
 // Chunked argmax for the greedy gate: workgroup x owns chunk
 // [x*matrix_m, min((x+1)*matrix_m, reduce_size)), 256 threads scan up to 16
@@ -55,6 +59,33 @@ void main() {
             best_idx = i;
         }
     }
+#ifdef SUBGROUP_FOLD
+    float sg_val = subgroupMax(best);
+    uint sg_idx = subgroupMin((best == sg_val) ? best_idx : 0xffffffffu);
+    if (subgroupElect()) {
+        svals[gl_SubgroupID] = sg_val;
+        sidxs[gl_SubgroupID] = sg_idx;
+    }
+    barrier();
+    if (gl_SubgroupID == 0u) {
+        float w_val = -3.4028234663852886e38;
+        uint w_idx = 0xffffffffu;
+        for (uint i = gl_SubgroupInvocationID; i < gl_NumSubgroups; i += gl_SubgroupSize) {
+            float ov = svals[i];
+            uint oi = sidxs[i];
+            if (ov > w_val || (ov == w_val && oi < w_idx)) {
+                w_val = ov;
+                w_idx = oi;
+            }
+        }
+        float final_val = subgroupMax(w_val);
+        uint final_idx = subgroupMin((w_val == final_val) ? w_idx : 0xffffffffu);
+        if (subgroupElect()) {
+            pbuf.v[gl_WorkGroupID.x].val = final_val;
+            pbuf.v[gl_WorkGroupID.x].idx = final_idx;
+        }
+    }
+#else
     svals[lid] = best;
     sidxs[lid] = best_idx;
     barrier();
@@ -73,4 +104,5 @@ void main() {
         pbuf.v[gl_WorkGroupID.x].val = svals[0];
         pbuf.v[gl_WorkGroupID.x].idx = sidxs[0];
     }
+#endif
 }

@@ -125,6 +125,7 @@ fn train2D(a: std.mem.Allocator, k_cnt: usize, seed: u64, n_iter: usize) ![]P2 {
     }
 
     const cen = try a.alloc(P2, k_cnt);
+    errdefer a.free(cen);
     const phi2: f64 = 1.3247179572447460;
     const a1: f64 = 1.0 / phi2;
     const a2: f64 = 1.0 / (phi2 * phi2);
@@ -253,6 +254,7 @@ pub fn buildGrid(a: std.mem.Allocator, lut_u32: []const u32, n_sym: usize, c_shi
     const n_cb = lut_u32.len / n_sym;
     const rmax: f32 = 3.2;
     const grid = try a.alloc(u16, n_cb * g_dim * g_dim * kc);
+    errdefer a.free(grid);
     const pts = try a.alloc(P2, lut_u32.len);
     defer a.free(pts);
     for (lut_u32, 0..) |u, i| {
@@ -379,6 +381,14 @@ pub const ResidualOut = struct {
     data: []u8,
 };
 
+/// Appends `s` as one quoted JSON string: quotes, backslashes and control bytes in a tensor name are escaped.
+fn appendJsonString(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
+    var w: std.Io.Writer.Allocating = .init(a);
+    defer w.deinit();
+    std.json.Stringify.encodeJsonString(s, .{}, &w.writer) catch return error.OutOfMemory;
+    try out.appendSlice(a, w.written());
+}
+
 pub fn writeSafetensors(a: std.mem.Allocator, path: []const u8, tensors: []const ResidualOut) !void {
     var hdr: std.ArrayList(u8) = .empty;
     defer hdr.deinit(a);
@@ -386,7 +396,9 @@ pub fn writeSafetensors(a: std.mem.Allocator, path: []const u8, tensors: []const
     var offset: usize = 0;
     for (tensors) |ot| {
         const end_off = offset + ot.data.len;
-        const pre = try std.fmt.allocPrint(a, ",\"{s}\":{{\"dtype\":\"{s}\",\"shape\":[", .{ ot.name, ot.dtype_str });
+        try hdr.append(a, ',');
+        try appendJsonString(a, &hdr, ot.name);
+        const pre = try std.fmt.allocPrint(a, ":{{\"dtype\":\"{s}\",\"shape\":[", .{ot.dtype_str});
         defer a.free(pre);
         try hdr.appendSlice(a, pre);
         for (0..ot.rank) |di| {
@@ -518,3 +530,70 @@ pub fn layerPrefixOf(name: []const u8) []const u8 {
 }
 
 pub const convertModelTfq3 = @import("tfq3_convert_model.zig").convertModelTfq3;
+
+fn trainWithAllocationFailures(a: std.mem.Allocator, iterations: usize) !void {
+    const centroids = try train2D(a, 4, 17, iterations);
+    defer a.free(centroids);
+    try std.testing.expectEqual(@as(usize, 4), centroids.len);
+    for (centroids) |point| {
+        try std.testing.expect(std.math.isFinite(point.x));
+        try std.testing.expect(std.math.isFinite(point.y));
+    }
+}
+
+test "TFQ codebook training releases centroids on every allocation failure" {
+    for ([_]usize{ 0, 1 }) |iterations| {
+        try std.testing.checkAllAllocationFailures(std.testing.allocator, trainWithAllocationFailures, .{iterations});
+    }
+}
+
+fn buildGridWithAllocationFailures(a: std.mem.Allocator) !void {
+    const lut = [_]u32{ packH2(2, 2), packH2(-2, -2), packH2(2, -2), packH2(-2, 2) };
+    const grid = try buildGrid(a, &lut, 4, 0, 2, 1);
+    defer a.free(grid);
+    try std.testing.expectEqualSlices(u16, &.{ 1, 2, 3, 0 }, grid);
+}
+
+test "TFQ codebook training grid releases its table on every allocation failure" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, buildGridWithAllocationFailures, .{});
+}
+
+test "TFQ codebook training residual header keeps every tensor name one exact key" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const names = [_][]const u8{
+        "model.norm.weight",
+        "q\"k\\v\tw\n",
+        "x\":{\"dtype\":\"U8\",\"shape\":[1],\"data_offsets\":[0,1]},\"y",
+    };
+    var data: [names.len][4]u8 = undefined;
+    var outs: [names.len]ResidualOut = undefined;
+    for (names, 0..) |n, i| {
+        data[i] = @splat(@intCast(i + 1));
+        outs[i] = .{ .name = n, .dtype_str = "BF16", .rank = 1, .data = &data[i] };
+        outs[i].shape[0] = 2;
+    }
+    try tmp.dir.writeFile(io, .{ .sub_path = "r.safetensors", .data = "" }); // macOS open flags: no create on Linux
+    const path = try tmp.dir.realPathFileAlloc(io, "r.safetensors", a);
+    defer a.free(path);
+    try writeSafetensors(a, path, outs[0..1]);
+    const want = "{\"__metadata__\":{\"format\":\"mlx_tf_tfq3\"},\"model.norm.weight\":" ++
+        "{\"dtype\":\"BF16\",\"shape\":[2],\"data_offsets\":[0,4]}} ";
+    const plain = try tmp.dir.readFileAlloc(io, "r.safetensors", a, .unlimited);
+    defer a.free(plain);
+    try std.testing.expectEqualStrings(want, plain[8..][0..@intCast(std.mem.readInt(u64, plain[0..8], .little))]);
+    try writeSafetensors(a, path, &outs);
+    const file = try tmp.dir.readFileAlloc(io, "r.safetensors", a, .unlimited);
+    defer a.free(file);
+    const hlen: usize = @intCast(std.mem.readInt(u64, file[0..8], .little));
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, file[8..][0..hlen], .{});
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(usize, names.len + 1), parsed.value.object.count());
+    for (names, 0..) |n, i| {
+        const offs = parsed.value.object.get(n).?.object.get("data_offsets").?.array.items;
+        const lo: usize = @intCast(offs[0].integer);
+        try std.testing.expectEqualSlices(u8, &data[i], file[8 + hlen ..][lo..@intCast(offs[1].integer)]);
+    }
+}

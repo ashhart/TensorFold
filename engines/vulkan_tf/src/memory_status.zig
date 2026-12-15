@@ -35,7 +35,7 @@ pub fn freeDeviceBytes(props: *const vk.VkPhysicalDeviceMemoryProperties, budget
 pub fn reserveBytes() u64 {
     const raw = os.getEnv("VULKAN_TF_VRAM_RESERVE_MIB") orelse return 1024 << 20;
     const mib = std.fmt.parseInt(u64, std.mem.trim(u8, raw, " \t\r\n"), 10) catch return 1024 << 20;
-    return mib << 20;
+    return std.math.mul(u64, mib, 1 << 20) catch std.math.maxInt(u64);
 }
 
 /// Checks a load estimate against the device-local heap less reserve (no-op when heap is unknown).
@@ -95,4 +95,70 @@ test "Inkling memory: load pre-flight respects device-local heap minus reserve" 
     try std.testing.expectError(error.OutOfDeviceMemory, requireHeap((15 << 30) + 1, 16 << 30, 1 << 30));
     try requireHeap(16 << 30, 16 << 30, 0);
     try requireHeap(16 << 30, 0, 1 << 30);
+}
+
+const ReserveTestEnv = struct {
+    const name = "VULKAN_TF_VRAM_RESERVE_MIB";
+    extern "c" fn setenv([*:0]const u8, [*:0]const u8, c_int) c_int;
+    extern "c" fn unsetenv([*:0]const u8) c_int;
+    extern "c" fn _putenv_s([*:0]const u8, [*:0]const u8) c_int;
+
+    saved: ?[:0]u8,
+
+    fn init() !ReserveTestEnv {
+        return .{ .saved = if (os.getEnv(name)) |value| try std.testing.allocator.dupeSentinel(u8, value, 0) else null };
+    }
+
+    fn set(value: ?[:0]const u8) !void {
+        const result = if (comptime @import("builtin").os.tag == .windows)
+            _putenv_s(name, if (value) |v| v.ptr else "")
+        else if (value) |v|
+            setenv(name, v.ptr, 1)
+        else
+            unsetenv(name);
+        if (result != 0) return error.EnvironmentUpdateFailed;
+    }
+
+    fn deinit(self: *ReserveTestEnv) void {
+        set(self.saved) catch @panic("could not restore reserve test environment");
+        if (self.saved) |value| std.testing.allocator.free(value);
+    }
+};
+
+test "FX118 overflowing memory reserves saturate before heap admission" {
+    var env = try ReserveTestEnv.init();
+    defer env.deinit();
+    for ([_][:0]const u8{ "17592186044416", "18446744073709551615" }) |raw| {
+        try ReserveTestEnv.set(raw);
+        try std.testing.expectEqual(std.math.maxInt(u64), reserveBytes());
+        try std.testing.expectError(error.OutOfDeviceMemory, requireHeap(1, 16 << 30, reserveBytes()));
+        try requireHeap(0, 16 << 30, reserveBytes());
+    }
+}
+
+test "FX118 representable memory reserves retain exact byte counts" {
+    var env = try ReserveTestEnv.init();
+    defer env.deinit();
+    const cases = [_]struct { text: [:0]const u8, bytes: u64 }{
+        .{ .text = "0", .bytes = 0 },
+        .{ .text = "1", .bytes = 1048576 },
+        .{ .text = "1024", .bytes = 1073741824 },
+        .{ .text = " \t2\r\n", .bytes = 2097152 },
+        .{ .text = "17592186044415", .bytes = 0xfffffffffff00000 },
+    };
+    for (cases) |c| {
+        try ReserveTestEnv.set(c.text);
+        try std.testing.expectEqual(c.bytes, reserveBytes());
+    }
+}
+
+test "FX118 missing and malformed reserve options preserve the default" {
+    var env = try ReserveTestEnv.init();
+    defer env.deinit();
+    try ReserveTestEnv.set(null);
+    try std.testing.expectEqual(@as(u64, 1073741824), reserveBytes());
+    for ([_][:0]const u8{ "", "bad", "-1", "1.5", "18446744073709551616" }) |raw| {
+        try ReserveTestEnv.set(raw);
+        try std.testing.expectEqual(@as(u64, 1073741824), reserveBytes());
+    }
 }

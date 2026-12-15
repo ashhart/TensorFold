@@ -258,20 +258,32 @@ pub fn layerAttention(self: *Model, f: *Fwd, enc: *mtl.Encoder, li: usize, lw: w
                 .sliding_window = l_sw,
                 .softcap = c.attn_softcap,
             };
-            enc.setPipeline(self.p.attn_std128_flash);
-            enc.setBuffer(self.attn_q_buf, 0, 0);
-            enc.setRef(k_ref, 1);
-            enc.setRef(v_ref, 2);
-            enc.setBuffer(self.seq_lens_buf, 0, 3);
-            enc.setBuffer(self.tree_masks_buf, 0, 4);
-            enc.setBuffer(self.act_buf, 0, 5);
-            enc.setBuffer(self.sums_buf, 0, 6);
-            enc.setValue(fp, 7);
-            enc.dispatchGroups(.{ .width = c.num_heads, .height = rows, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+            if (!is_tree and rows >= 16 and self.p.has_tensor_ops and self.p.attn_nax_hd128_prefill != null) {
+                enc.setPipeline(self.p.attn_nax_hd128_prefill.?);
+                enc.setBuffer(self.attn_q_buf, 0, 0);
+                enc.setRef(k_ref, 1);
+                enc.setRef(v_ref, 2);
+                enc.setBuffer(self.seq_lens_buf, 0, 3);
+                enc.setBuffer(self.act_buf, 0, 4);
+                enc.setBuffer(self.sums_buf, 0, 5);
+                enc.setValue(fp, 6);
+                enc.dispatchGroups(.{ .width = (rows + 15) / 16, .height = c.num_heads, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+            } else {
+                enc.setPipeline(self.p.attn_std128_flash);
+                enc.setBuffer(self.attn_q_buf, 0, 0);
+                enc.setRef(k_ref, 1);
+                enc.setRef(v_ref, 2);
+                enc.setBuffer(self.seq_lens_buf, 0, 3);
+                enc.setBuffer(self.tree_masks_buf, 0, 4);
+                enc.setBuffer(self.act_buf, 0, 5);
+                enc.setBuffer(self.sums_buf, 0, 6);
+                enc.setValue(fp, 7);
+                enc.dispatchGroups(.{ .width = c.num_heads, .height = rows, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+            }
             enc.barrier();
         }
     } else if (c.arch == .qwen2_dense or !c.attn_output_gate) {
-        // Universal general-HD path (HD = 64..512; optional Q/K/V norm, k_eq_v, bias, dual RoPE, sliding_window, softcap)
+        // Universal general-HD path (HD 64..512; optional Q/K/V norm, k_eq_v, bias, dual RoPE, sliding window, softcap)
         const bias_ref = lw.full.qkv_bias orelse self.w.final_norm;
         enc.setPipeline(self.p.attn_gen_rope_store);
         enc.setBuffer(self.proj_big_buf, 0, 0);
@@ -398,6 +410,30 @@ pub fn layerAttention(self: *Model, f: *Fwd, enc: *mtl.Encoder, li: usize, lw: w
                 enc.setBuffer(self.sums_buf, 0, 4);
                 enc.setValue(fp, 5);
                 enc.dispatchGroups(.{ .width = c.num_heads, .height = rows, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
+                enc.barrier();
+            } else if (!is_tree and rows >= 16 and l_hd == 256 and c.attn_softcap == 0.0 and self.p.has_tensor_ops and self.p.attn_nax_hd256_prefill != null) {
+                enc.setPipeline(self.p.attn_nax_hd256_prefill.?);
+                enc.setBuffer(self.attn_q_buf, 0, 0);
+                enc.setBuffer(self.proj_big_buf, 0, 1);
+                enc.setRef(k_ref, 2);
+                enc.setRef(v_ref, 3);
+                enc.setBuffer(self.seq_lens_buf, 0, 4);
+                enc.setBuffer(self.act_buf, 0, 5);
+                enc.setBuffer(self.sums_buf, 0, 6);
+                enc.setValue(AttnFlashParams{
+                    .rows = rows,
+                    .num_heads = @intCast(c.num_heads),
+                    .num_kv_heads = @intCast(c.num_kv_heads),
+                    .qkv_stride = attn_qkv_stride,
+                    .sums_stride = self.sums_stride,
+                    .scale = scale,
+                    .splits = 1,
+                    .base_pos = self.pos,
+                    .is_tree = 0,
+                    .sliding_window = l_sw,
+                    .softcap = c.attn_softcap,
+                }, 7);
+                enc.dispatchGroups(.{ .width = (rows + 15) / 16, .height = c.num_heads, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
                 enc.barrier();
             } else {
                 enc.setPipeline(self.p.attn_flash_fused);

@@ -32,16 +32,18 @@ pub const Methods = struct {
         const sums_stride = ((max_rows + 15) / 16) * 16;
         const gdn_all_n = c.gdnQkvDim() + c.gdnValDim() + 2 * c.gdn_v_heads;
         const attn_qkv_n = c.maxAttnQkvOut();
+        const layout = @import("model_prefill_layout.zig");
+        const shared_moe = layout.sharedMoeExtent(c, w.layers);
         const max_proj_out = if (c.arch == .ergo)
-            @max(@max(c.first_dense_intermediate_size, attn_qkv_n), c.moe_shared_intermediate_size)
+            @max(@max(c.first_dense_intermediate_size, attn_qkv_n), shared_moe.inter)
         else
-            @max(@max(2 * c.intermediate_size, gdn_all_n), @max(attn_qkv_n, @max(c.mambaInProjOut(), 2 * c.moe_shared_intermediate_size)));
-        const max_act_dim = @max(@max(c.intermediate_size, c.gdnValDim()), @max(c.maxAttnOutDim(), @max(c.mambaInterDim(), c.moe_shared_intermediate_size)));
-        const max_groups = @max(@as(usize, 1), @max(@max(c.hidden_size, max_act_dim), @max(c.q_lora_rank, c.kv_lora_rank)) / 64);
+            @max(@max(2 * c.intermediate_size, gdn_all_n), @max(attn_qkv_n, @max(c.mambaInProjOut(), 2 * shared_moe.inter)));
+        const max_act_dim = @max(@max(c.intermediate_size, c.gdnValDim()), @max(c.maxAttnOutDim(), @max(c.mambaInterDim(), shared_moe.inter)));
+        const max_groups = @max(@as(usize, 1), layout.groupsForDim(@max(@max(c.hidden_size, max_act_dim), @max(c.q_lora_rank, c.kv_lora_rank))));
         const chunks: usize = (c.vocab_size + 1023) / 1024;
 
-        const gdn_vl = @import("model_prefill_layout.zig").gdn(c, verify_rows);
-        const gdn_pf_vl = @import("model_prefill_layout.zig").gdn(c, max_rows);
+        const gdn_vl = layout.gdn(c, verify_rows);
+        const gdn_pf_vl = layout.gdn(c, max_rows);
 
         var m = Model{
             .a = a,
@@ -181,7 +183,7 @@ pub const Methods = struct {
         const n_mamba = c.numMambaLayers();
         const is_nem = (c.arch == .nemotron_h);
         const is_ergo = (c.arch == .ergo);
-        const moe_sb = @import("model_prefill_layout.zig").moeScratch(c, max_rows);
+        const moe_sb = layout.moeScratchWithShared(c, max_rows, shared_moe.has_shared);
         m.mamba_state_buf = try m.allocScratch(@max(@as(usize, 256), n_mamba * m.mamba_state_stride));
         m.mamba_hist_buf = try m.allocScratch(@max(@as(usize, 256), n_mamba * m.mamba_hist_stride));
         m.mamba_hist_alt_buf = try m.allocScratch(@max(@as(usize, 256), n_mamba * m.mamba_hist_stride));
