@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **MLX Engine weight-pack bounds:** Refuse affine metadata whose spans overrun packed buffers in `engines/mlx_tf`.
+
 - **MLX Engine Ergo-dspark bounds:** Refuse out-of-range `u32` Ergo-dspark fields in `engines/mlx_tf` with host regression coverage.
 
 - **mlx_tf TFQ store hardening:** mlx_tf: guard TFQ5 store section spans, rowblock resize, open.
