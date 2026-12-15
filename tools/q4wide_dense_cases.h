@@ -86,6 +86,16 @@ struct Data {
 template<class Run>
 void sweep(Run run) {
     run(Data({1,1,64,0,64,0,0,0,1}, 5, cancel), true);
+    // Aligned production paths, including a complete 512-row raster.
+    for (int n : {1,4,32,64}) {
+        run(Data({128,n,192,0,64,0,0,0,1}, 5, cancel, 0), true);
+        run(Data({128,n,192,0,64,0,0,0,1}, 7, edges, 0), false);
+    }
+    run(Data({512,128,192,0,64,0,0,0,1}, 9, normal, 0), false);
+    run(Data({64,32,2048,0,64,0,0,0,1}, 12320, normal, 0), false);
+    run(Data({65,4,8192,0,64,0,0,0,1}, 0, normal, 0), false);
+    run(Data({128,64,64,0,64,0,0,0,1}, 0, normal, 0), false);
+    run(Data({128,64,64,0,64,0,0,0,1}, 0, normal), false);
     Data ties({2,1,64,0,64,0,0,0,1}, 0, normal, 0);
     std::fill(ties.x.begin(),ties.x.end(),0);
     ties.x[0] = 0x3f80;
