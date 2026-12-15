@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Opt-in Vulkan `qmm_q4_vec4` subgroup fold (`TF_VULKAN_QMM_Q4_VEC4_SG`):** Adds a capability-gated zero-barrier subgroup reduction variant with subgroup-coordinate ownership and contract tests while preserving default execution byte-identically.
+
 - **`vulkan_tf` `drafter_spv` exact single-subgroup fast path:** Eliminates LDS traffic and workgroup barriers when `sg_size >= wg_size` while keeping multi-subgroup default reduction order bit-identical.
 
 - **CUDA EXL3 decode (#8050):** Add Hopper+ L2 eviction hints to EXL3 decode GEMM/GEMV loads so single-use trellis weight streams do not pollute L2 while reused activations stay resident. Thanks to @micachi.
