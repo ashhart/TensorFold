@@ -515,3 +515,7 @@ test "tokenizer.json added-token ownership survives every allocation failure" {
     });
     try std.testing.checkAllAllocationFailures(a, loadAddedTokensWithFailures, .{dir});
 }
+
+test {
+    _ = @import("tokenizer_scratch_test.zig");
+}
