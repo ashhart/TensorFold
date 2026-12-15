@@ -151,6 +151,9 @@ pub fn build(b: *std.Build) void {
     const owner_mod = b.createModule(.{ .root_source_file = b.path("src/pipeline_owner_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true });
     const owner_run = b.addRunArtifact(b.addTest(.{ .root_module = owner_mod }));
     b.step("test-pipeline-owner-host", "Single-owner pipeline cleanup and transfer fault-injection tests without a device").dependOn(&owner_run.step);
+    const drafter_topk_mod = b.createModule(.{ .root_source_file = b.path("src/drafter_topk_spv_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true });
+    const drafter_topk_run = b.addRunArtifact(b.addTest(.{ .root_module = drafter_topk_mod }));
+    b.step("test-drafter-topk-spv-host", "DFlash2 top-k16 SPIR-V subgroup reduction structural and exactness checks without a device").dependOn(&drafter_topk_run.step);
     const regression_mod = b.createModule(.{ .root_source_file = b.path("src/inkling2_request_test.zig"), .target = target, .optimize = optimize, .link_libc = true });
     linkPlatformLibs(regression_mod, target.result.os.tag);
     const regression = b.addRunArtifact(b.addTest(.{ .root_module = regression_mod, .filters = &.{"Inkling memory:"} }));
