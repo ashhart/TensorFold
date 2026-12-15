@@ -109,6 +109,7 @@ pub const Drafted = struct {
     pub fn facts(x: *const Drafted, target: Model) Model {
         const d = x.drafter.facts();
         var m = target;
+        m.shared_price_policy = .require_table; // an external drafter cannot inherit an embedded head's exception
         m.mtp = true;
         m.draft_kv = d.draft_kv;
         m.speculate = true;

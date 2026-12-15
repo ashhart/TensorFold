@@ -11,6 +11,24 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const cfg = @import("cuda_dflash2_config.zig");
         const fixtures = @import("cuda_lanes_restore_test.zig").NS(S);
 
+        test "lane prices: Flash Next DFlash2 drafts shared rounds only after warming the target" {
+            var head: dflash2.Drafter = undefined;
+            head.chunk_cap = 16;
+            head.step_ms = 0;
+            head.timed_windows = 0;
+            const lanes = @import("lanes");
+            var cold = try lanes.Config.init(std.testing.allocator, head.facts(8, 16, 4), 8, 7);
+            defer cold.deinit(std.testing.allocator);
+            try std.testing.expect(!cold.shared_heads and cold.shared_costs.empty());
+            try cold.checkSharedPrices();
+            head.window_costs[0] = .{ .width = 1, .ms = 1 };
+            head.timed_windows = 1;
+            var warm = try lanes.Config.init(std.testing.allocator, head.facts(8, 16, 4), 8, 7);
+            defer warm.deinit(std.testing.allocator);
+            try std.testing.expect(warm.shared_heads and !warm.shared_costs.empty());
+            try warm.checkSharedPrices();
+        }
+
         test "Flash Next DFlash2 stream, scratch, and non-cluster qmmf reduction accounting" {
             try std.testing.expectEqual(@as(usize, 2176), cfg.ring_size);
             try std.testing.expectEqual(@as(usize, 17), state_mod.max_chunks);

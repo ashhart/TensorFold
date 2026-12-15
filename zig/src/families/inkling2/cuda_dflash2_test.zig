@@ -169,6 +169,11 @@ test "Inkling 2 Mini CUDA wires copy_drafts and drafter copy_first consistently 
     ds.context = 4096;
     const ds_facts = ds.drafter().facts();
     try std.testing.expect(ds_facts.copy_first);
+    try std.testing.expect(!ds_facts.shared_heads);
+    var shared = try lanes.Config.init(a, try lanes.shared_head_cost_check.attached(on, ds_facts), 16, 7);
+    defer shared.deinit(a);
+    try std.testing.expect(shared.family_mtp and shared.family_streams and shared.shared_costs.empty());
+    try shared.checkSharedPrices();
     try std.testing.expectEqual(@as(i64, 12), ds_facts.copy_match);
 }
 
