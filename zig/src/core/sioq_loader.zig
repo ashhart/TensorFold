@@ -1,19 +1,15 @@
 //! SiOQ 9.0 indexed L0 wrapper: an index JSON, per-shard 256-byte wire records, eager CRC-32C and read-only maps.
-
 const std = @import("std");
 const builtin = @import("builtin");
 const st = @import("safetensors.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const crc32c = std.hash.crc.@"CRC-32/ISCSI";
-
 pub const index_name = "model.sioq.index.json";
 /// The most ordinary names one index may list, and the largest index or metadata blob read.
 pub const max_names: usize = 1_000_000;
 pub const max_json_bytes: usize = 100_000_000;
-/// Read-only private maps go through POSIX mmap, so a Windows build refuses the open by name.
-pub const supported = builtin.os.tag != .windows;
-
+pub const supported = builtin.os.tag == .macos or builtin.os.tag == .linux;
 const Map = []align(std.heap.page_size_min) const u8;
 const header_bytes: usize = 256;
 const record_bytes: usize = 256;
@@ -27,7 +23,6 @@ const magic: u64 = 0x31303030514f4953; // "SIOQ0001", read little-endian
 const flags_known: u32 = (1 << 20) | (1 << 23) | (1 << 24);
 const flag_aux: u32 = 1 << 23;
 const flag_canonical: u32 = 1 << 24;
-
 /// Every way this reader refuses an index, a shard or a record.
 pub const Refusal = error{
     OutOfMemory,
@@ -68,25 +63,20 @@ pub const Refusal = error{
     BadMetadata,
     PayloadCrc,
 };
-
 pub const Why = struct { name: [127]u8 = @splat(0), len: u8 = 0, tier: ?u32 = null, shard: ?u32 = null };
-
 pub const Tensor = struct { name: []const u8, shard: u32, tier: u32, entry: st.Entry, bytes: []const u8 };
-
 /// A decoded index: owned names in insertion order, each mapped to the shard the weight_map names.
 pub const Index = struct {
     arena: std.heap.ArenaAllocator,
     names: std.StringArrayHashMapUnmanaged(u32),
-    layout_abi: ?u32,
-    payload_align_bytes: ?u32,
-    total_size: ?u64,
-
+    layout_abi: ?u32 = null,
+    payload_align_bytes: ?u32 = null,
+    total_size: ?u64 = null,
     pub fn deinit(self: *Index) void {
         self.arena.deinit();
         self.* = undefined;
     }
 };
-
 const Wire = struct {
     id: u32,
     shards: u32,
@@ -98,42 +88,36 @@ const Wire = struct {
     source: [32]u8,
     expect: usize,
 };
-
 const Rec = struct { name: []const u8, tier: u32, data: usize, len: usize, crc: u32 };
-
 pub const Mapper = struct {
     map: *const fn (size: usize, fd: std.posix.fd_t) Refusal!Map,
     unmap: *const fn (m: Map) void,
-
     pub const real: Mapper = .{ .map = mapReal, .unmap = unmapReal };
-
     fn mapReal(size: usize, fd: std.posix.fd_t) Refusal!Map {
         return std.posix.mmap(null, size, .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0) catch error.MapFailed;
     }
-
     fn unmapReal(m: Map) void {
         std.posix.munmap(@constCast(m));
     }
 };
-
 /// A directory's indexed SiOQ wrapper: the index, one immutable map per referenced shard and its records.
 pub const Reader = struct {
     gpa: Allocator,
     index: Index,
     maps: [max_shards]?Map,
     tensors: []Tensor,
-
+    mapper: Mapper,
     /// Reads `model.sioq.index.json` from `dir` and every shard it references; a refusal sets `why`.
     pub fn open(gpa: Allocator, io: Io, dir: Io.Dir, why: ?*Why) Refusal!Reader {
-        if (comptime !supported) return error.MappingUnsupported;
-        return openWith(gpa, io, dir, why, Mapper.real);
+        if (comptime supported) return openWith(gpa, io, dir, why, Mapper.real);
+        if (why) |w| w.* = .{};
+        return error.MappingUnsupported;
     }
-
     /// `open` through an injected mapper: the seam that counts mappings and injects a failure.
     pub fn openWith(gpa: Allocator, io: Io, dir: Io.Dir, why: ?*Why, mapper: Mapper) Refusal!Reader {
-        if (comptime !supported) return error.MappingUnsupported;
         if (why) |w| w.* = .{};
-        var index: Index = .{ .arena = .init(gpa), .names = .empty, .layout_abi = null, .payload_align_bytes = null, .total_size = null };
+        if (comptime !supported) return error.MappingUnsupported;
+        var index: Index = .{ .arena = .init(gpa), .names = .empty };
         var maps: [max_shards]?Map = @splat(null);
         var tensors: ?[]Tensor = null;
         var seen: ?[]bool = null;
@@ -148,13 +132,17 @@ pub const Reader = struct {
         index = try parseIndex(gpa, bytes);
         var expect: [max_shards]usize = @splat(0);
         var min_id: u32 = max_shards;
+        var max_id: u32 = 0;
         var names = index.names.iterator();
         while (names.next()) |kv| {
             const id = kv.value_ptr.*;
             if (id >= max_shards) return error.AbsentShard;
             expect[id] += 1;
             min_id = @min(min_id, id);
+            max_id = @max(max_id, id);
         }
+        var k = min_id;
+        while (k <= max_id) : (k += 1) if (expect[k] == 0) return error.AbsentShard;
         var first: Wire = undefined;
         var id = min_id;
         while (true) : (id += 1) {
@@ -164,11 +152,12 @@ pub const Reader = struct {
             w.expect = expect[id];
             if (id == min_id) {
                 first = w;
-                if (min_id >= w.shards) return error.AbsentShard;
-                var k = min_id;
-                while (k < w.shards) : (k += 1) if (expect[k] == 0) return error.AbsentShard;
+                if (max_id + 1 != w.shards) return error.AbsentShard;
                 if (index.layout_abi) |abi| if (abi != w.abi) return error.IndexMismatch;
-                if (index.payload_align_bytes) |al| if (al != 0 and al != w.align_bytes) return error.IndexMismatch;
+                if (index.payload_align_bytes) |raw| {
+                    const hint = if (raw == 0) alignDefault(w.abi).? else raw;
+                    if (hint != w.align_bytes) return error.IndexMismatch;
+                }
                 const n = index.names.count();
                 seen = gpa.alloc(bool, n) catch return error.OutOfMemory;
                 tensors = gpa.alloc(Tensor, n) catch return error.OutOfMemory;
@@ -184,9 +173,8 @@ pub const Reader = struct {
         if (index.total_size) |want| if (want != total) return error.IndexMismatch;
         gpa.free(seen.?);
         seen = null;
-        return .{ .gpa = gpa, .index = index, .maps = maps, .tensors = rows };
+        return .{ .gpa = gpa, .index = index, .maps = maps, .tensors = rows, .mapper = mapper };
     }
-
     pub fn all(self: *const Reader) []const Tensor {
         return self.tensors;
     }
@@ -197,15 +185,13 @@ pub const Reader = struct {
     pub fn view(self: *const Reader, name: []const u8) ?[]const u8 {
         return (self.find(name) orelse return null).bytes;
     }
-
     pub fn deinit(self: *Reader) void {
-        for (self.maps) |m| if (m) |x| Mapper.unmapReal(x);
+        for (self.maps) |m| if (m) |x| self.mapper.unmap(x);
         self.index.deinit();
         if (self.tensors.len != 0) self.gpa.free(self.tensors);
         self.* = undefined;
     }
 };
-
 fn readIndex(gpa: Allocator, io: Io, dir: Io.Dir) Refusal![]u8 {
     const file = dir.openFile(io, index_name, .{ .follow_symlinks = false }) catch |e| return switch (e) {
         error.FileNotFound => error.MissingIndex,
@@ -220,10 +206,10 @@ fn readIndex(gpa: Allocator, io: Io, dir: Io.Dir) Refusal![]u8 {
     if ((file.readPositionalAll(io, bytes, 0) catch return error.IoFailure) != bytes.len) return error.IoFailure;
     return bytes;
 }
-
-/// Maps one referenced shard read-only; its name is rebuilt from the index's id, never taken from a path.
 fn openShard(io: Io, dir: Io.Dir, id: u32, mapper: Mapper) Refusal!Map {
-    const name = shardName(id);
+    var name = "model-00000.sioq".*;
+    name[10] = '0' + @as(u8, @intCast(id % 10));
+    name[9] = '0' + @as(u8, @intCast(id / 10 % 10));
     const file = dir.openFile(io, &name, .{ .follow_symlinks = false }) catch |e| return switch (e) {
         error.FileNotFound => error.MissingShard,
         else => error.IoFailure,
@@ -234,29 +220,12 @@ fn openShard(io: Io, dir: Io.Dir, id: u32, mapper: Mapper) Refusal!Map {
     if (size < header_bytes) return error.TruncatedHeader;
     return mapper.map(size, file.handle);
 }
-
-/// `model-` + five digits + `.sioq`, with no path, sign or escape in it.
-fn shardName(id: u32) [16]u8 {
-    var name = "model-00000.sioq".*;
-    name[10] = '0' + @as(u8, @intCast(id % 10));
-    name[9] = '0' + @as(u8, @intCast(id / 10 % 10));
-    return name;
-}
-
-/// The shard id a weight_map value names, or null when it is not `model-` + five digits + `.sioq`.
-fn shardId(name: []const u8) ?u32 {
-    if (name.len != 16 or !std.mem.startsWith(u8, name, "model-") or !std.mem.endsWith(u8, name, ".sioq")) return null;
-    for (name[6..11]) |d| if (d < '0' or d > '9') return null;
-    return std.fmt.parseInt(u32, name[6..11], 10) catch null;
-}
-
 fn wireName(field: []const u8) Refusal![]const u8 {
     const end = std.mem.indexOfScalar(u8, field, 0) orelse return error.NameTooLong;
     try checkName(field[0..end]);
     if (!std.mem.allEqual(u8, field[end..], 0)) return error.InvalidName;
     return field[0..end];
 }
-
 fn checkName(name: []const u8) Refusal!void {
     if (name.len == 0) return error.InvalidName;
     if (name.len > 127) return error.NameTooLong;
@@ -264,15 +233,9 @@ fn checkName(name: []const u8) Refusal!void {
     if (std.mem.indexOfScalar(u8, name, 0) != null) return error.InvalidName;
     if (std.mem.eql(u8, name, "__metadata__")) return error.InvalidName;
 }
-
 fn at(comptime T: type, b: []const u8, off: usize) T {
     return std.mem.readInt(T, b[off..][0..@sizeOf(T)], .little);
 }
-
-fn zeroes(b: []const u8) bool {
-    return std.mem.allEqual(u8, b, 0);
-}
-
 fn alignDefault(abi: u32) ?u64 {
     return switch (abi) {
         0, 1, 2 => 16384,
@@ -280,22 +243,15 @@ fn alignDefault(abi: u32) ?u64 {
         else => null,
     };
 }
-
-fn note(why: ?*Why, name: []const u8, tier: ?u32, shard: ?u32) void {
-    const w = why orelse return;
-    w.len = @intCast(@min(name.len, w.name.len));
-    @memcpy(w.name[0..w.len], name[0..w.len]);
-    w.tier = tier;
-    w.shard = shard;
+fn refuse(why: ?*Why, name: []const u8, tier: ?u32, shard: u32, e: Refusal) Refusal {
+    if (why) |w| {
+        w.len = @intCast(@min(name.len, w.name.len));
+        @memcpy(w.name[0..w.len], name[0..w.len]);
+        w.tier = tier;
+        w.shard = shard;
+    }
+    return e;
 }
-
-fn crcOf(map: Map, r: Rec) u32 {
-    var h = crc32c.init();
-    h.update(map[r.data..][0..r.len]);
-    return h.final();
-}
-
-/// One shard header: length, magic, version and size before the CRC, then every semantic field in order.
 fn wire(map: Map, id: u32) Refusal!Wire {
     const size = map.len;
     if (size < header_bytes) return error.TruncatedHeader;
@@ -318,8 +274,10 @@ fn wire(map: Map, id: u32) Refusal!Wire {
     const flags = at(u32, map, 64);
     if (flags & ~flags_known != 0 or flags & flag_aux == 0) return error.UnsupportedFlags;
     if (flags & flag_canonical != 0 and abi != 16) return error.UnsupportedFlags;
-    if (at(u16, map, 176) != 0 or at(u16, map, 178) != 0 or at(u16, map, 180) != 0) return error.BadHeader;
-    if (at(u16, map, 182) != 0 or !zeroes(map[184..header_bytes])) return error.BadHeader;
+    if (at(u16, map, 176) != 0 or at(u16, map, 178) != 0 or
+        at(u16, map, 180) != 0) return error.BadHeader;
+    if (at(u16, map, 182) != 0 or !std.mem.allEqual(u8, map[184..header_bytes], 0))
+        return error.BadHeader;
     const shards = at(u32, map, 24);
     if (shards == 0 or shards > max_shards) return error.BadHeader;
     if (at(u32, map, 20) != id or at(u32, map, 20) >= shards) return error.ShardMismatch;
@@ -335,71 +293,111 @@ fn wire(map: Map, id: u32) Refusal!Wire {
     const payload_end = std.math.add(u64, payload, payload_bytes) catch return error.Overflow;
     if (payload_end > size) return error.OutOfBounds;
     const slack = (page - table_end % page) % page;
-    if (payload != std.math.add(u64, table_end, slack) catch return error.Overflow) return error.Misaligned;
+    if (payload != std.math.add(u64, table_end, slack) catch return error.Overflow)
+        return error.Misaligned;
     if (payload_end < @as(u64, size)) return error.BadHeader;
     if (@as(u64, size) % page != 0) return error.Misaligned;
-    return .{ .id = id, .shards = shards, .count = count, .abi = abi, .align_bytes = page, .payload = payload, .size = size, .source = map[72..104].*, .expect = 0 };
+    return .{
+        .id = id,
+        .shards = shards,
+        .count = count,
+        .abi = abi,
+        .align_bytes = page,
+        .payload = payload,
+        .size = size,
+        .source = map[72..104].*,
+        .expect = 0,
+    };
 }
-
-/// One 256-byte descriptor window: name, tier, reserve marker, geometry and its checked data span.
 fn record(win: []const u8, w: Wire, aux: bool, why: ?*Why) Refusal!Rec {
     const name = try wireName(win[0..128]);
+    if (at(u32, win, 128) != w.id) return error.ShardMismatch;
     const tier = at(u32, win, 132);
-    if (at(u64, win, 188) != 0 or at(u64, win, 196) != 0 or at(u64, win, 204) != 0 or at(u64, win, 212) != 0)
-        return error.BadMetadata;
-    if (at(u32, win, 140) != 0 or at(u32, win, 144) != 0 or at(u32, win, 148) != 0) return error.BadMetadata;
+    if (at(u64, win, 188) != 0 or at(u64, win, 196) != 0 or
+        at(u64, win, 204) != 0 or at(u64, win, 212) != 0) return error.BadMetadata;
+    if (at(u32, win, 140) != 0 or at(u32, win, 144) != 0 or
+        at(u32, win, 148) != 0) return error.BadMetadata;
     if (at(u16, win, 152) != 0 or at(u16, win, 154) != 0) return error.BadMetadata;
     if (at(u64, win, 220) != 0 or at(u64, win, 228) != 0) return error.BadMetadata;
     const reserve = win[240..256];
     if (aux) {
         if (!std.mem.eql(u8, name, meta_name)) return error.BadMetadata;
-        if (tier != aux_tier) return error.UnsupportedEncoding;
-        if (reserve[8] != 0x10 or reserve[9] != 1 or reserve[10] != 0) return error.BadMetadata;
-        if (!zeroes(reserve[0..8]) or !zeroes(reserve[11..16])) return error.BadMetadata;
+        if (tier != aux_tier) return refuse(why, name, tier, w.id, error.UnsupportedEncoding);
+        if (reserve[8] == 0) return error.BadMetadata;
+        if (reserve[8] != 0x10) return refuse(why, name, tier, w.id, error.UnsupportedEncoding);
+        if (reserve[9] != 1 or reserve[10] != 0) return error.BadMetadata;
+        if (!std.mem.allEqual(u8, reserve[0..8], 0) or
+            !std.mem.allEqual(u8, reserve[11..16], 0)) return error.BadMetadata;
     } else {
         if (std.mem.eql(u8, name, meta_name)) return error.InvalidName;
         if (tier > 3) {
-            note(why, name, tier, w.id);
-            return if (tier <= aux_tier) error.UnsupportedEncoding else error.UnknownEncoding;
+            const e: Refusal = if (tier <= aux_tier) error.UnsupportedEncoding else error.UnknownEncoding;
+            return refuse(why, name, tier, w.id, e);
         }
-        if (at(u32, win, 136) != 1 or at(u32, win, 164) != 1 or at(u32, win, 168) != 1) return error.BadMetadata;
-        if (!zeroes(reserve)) return error.BadMetadata;
+        if (at(u32, win, 136) != 1 or at(u32, win, 164) != 1 or
+            at(u32, win, 168) != 1) return error.BadMetadata;
+        if (!std.mem.allEqual(u8, reserve, 0)) return error.BadMetadata;
     }
     const data = at(u64, win, 172);
     const len = at(u64, win, 180);
+    const end = std.math.add(u64, data, len) catch return error.Overflow;
     if (aux and (data != w.payload or len == 0)) return error.BadMetadata;
     if (len == 0) {
         if (data != 0) return error.BadMetadata;
         return .{ .name = name, .tier = tier, .data = 0, .len = 0, .crc = at(u32, win, 236) };
     }
-    const end = std.math.add(u64, data, len) catch return error.Overflow;
     if (data % w.align_bytes != 0) return error.Misaligned;
     if (data < w.payload) return error.OutOfBounds;
     if (end > @as(u64, w.size)) return error.OutOfBounds;
-    return .{ .name = name, .tier = tier, .data = std.math.cast(usize, data) orelse return error.OutOfBounds, .len = std.math.cast(usize, len) orelse return error.OutOfBounds, .crc = at(u32, win, 236) };
-}
-
-fn dtypeFits(dtype: st.DType, tier: u32) bool {
-    return switch (tier) {
-        1 => dtype == .f16,
-        2 => dtype == .f32,
-        3 => dtype == .f8_e4m3,
-        else => dtype != .f16 and dtype != .f32 and dtype != .f8_e4m3,
+    return .{
+        .name = name,
+        .tier = tier,
+        .data = std.math.cast(usize, data) orelse return error.OutOfBounds,
+        .len = std.math.cast(usize, len) orelse return error.OutOfBounds,
+        .crc = at(u32, win, 236),
     };
 }
-
-/// One shard's records: metadata CRC, embedded JSON, then every ordinary descriptor against the index.
-fn fillShard(gpa: Allocator, map: Map, w: Wire, index: *const Index, seen: []bool, tensors: []Tensor, why: ?*Why) Refusal!void {
-    const meta = try record(map[header_bytes..][0..record_bytes], w, true, why);
-    if (crcOf(map, meta) != meta.crc) {
-        note(why, meta.name, meta.tier, w.id);
-        return error.PayloadCrc;
+fn shapeError(e: anyerror) Refusal {
+    return if (e == error.OutOfMemory) error.OutOfMemory else error.BadMetadata;
+}
+fn jsonError(e: anyerror) Refusal {
+    return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.UnexpectedEndOfInput => error.TruncatedIndex,
+        else => error.BadIndex,
+    };
+}
+fn metaShape(bytes: []const u8, arena: Allocator) Refusal!void {
+    nesting(bytes, arena) catch |e| return shapeError(e);
+    var scan = std.json.Scanner.initCompleteInput(arena, bytes);
+    var tok = scan.nextAllocMax(arena, .alloc_if_needed, max_json_bytes) catch |e| return shapeError(e);
+    if (tok != .object_begin) return error.BadMetadata;
+    while (true) {
+        tok = scan.nextAllocMax(arena, .alloc_if_needed, max_json_bytes) catch |e| return shapeError(e);
+        if (tok == .object_end) break;
+        const key = text(tok) orelse return error.BadMetadata;
+        if (std.mem.eql(u8, key, "__metadata__")) {
+            const kind = scan.peekNextTokenType() catch return error.BadMetadata;
+            if (kind != .object_begin) return error.BadMetadata;
+        }
+        scan.skipValue() catch |e| return shapeError(e);
     }
+    tok = scan.nextAllocMax(arena, .alloc_if_needed, max_json_bytes) catch |e| return shapeError(e);
+    if (tok != .end_of_document) return error.BadMetadata;
+}
+fn fillShard(a: Allocator, m: Map, w: Wire, idx: *const Index, seen: []bool, rows: []Tensor, why: ?*Why) Refusal!void {
+    if (w.count > idx.names.count() + 1) return error.TooLarge;
+    const meta = try record(m[header_bytes..][0..record_bytes], w, true, why);
     if (meta.len > max_json_bytes) return error.TooLarge;
-    const meta_end = meta.data + meta.len;
-    var scratch: std.heap.ArenaAllocator = .init(gpa);
+    if (crc32c.hash(m[meta.data..][0..meta.len]) != meta.crc)
+        return refuse(why, meta.name, meta.tier, w.id, error.PayloadCrc);
+    const meta_end = std.math.add(usize, meta.data, meta.len) catch return error.Overflow;
+    if (meta_end > w.size) return error.OutOfBounds;
+    var scratch: std.heap.ArenaAllocator = .init(a);
     defer scratch.deinit();
-    const header = st.parseHeader(scratch.allocator(), map[meta.data..][0..meta.len], w.size) catch |e| return switch (e) {
+    const meta_bytes = m[meta.data..][0..meta.len];
+    try metaShape(meta_bytes, scratch.allocator());
+    const header = st.parseHeader(scratch.allocator(), meta_bytes, w.size) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.DuplicateField => error.DuplicateName,
         error.OverlappingTensors => error.Overlap,
@@ -409,30 +407,41 @@ fn fillShard(gpa: Allocator, map: Map, w: Wire, index: *const Index, seen: []boo
     var routed: usize = 0;
     var i: usize = 1;
     while (i < w.count) : (i += 1) {
-        const rec = try record(map[header_bytes + i * record_bytes ..][0..record_bytes], w, false, why);
-        const slot = index.names.getIndex(rec.name) orelse return error.IndexMismatch;
-        if (index.names.values()[slot] != w.id) return error.IndexMismatch;
+        const row = std.math.mul(usize, i, record_bytes) catch return error.Overflow;
+        const off = std.math.add(usize, header_bytes, row) catch return error.Overflow;
+        const rec = try record(m[off..][0..record_bytes], w, false, why);
+        const slot = idx.names.getIndex(rec.name) orelse return error.IndexMismatch;
         if (seen[slot]) return error.DuplicateName;
+        if (idx.names.values()[slot] != w.id) return error.IndexMismatch;
         if (rec.len > 0 and rec.data < meta_end) return error.Overlap;
         const entry = header.get(rec.name) orelse return error.BadMetadata;
-        if (!dtypeFits(entry.dtype, rec.tier)) return error.BadMetadata;
+        if (!switch (rec.tier) {
+            1 => entry.dtype == .f16,
+            2 => entry.dtype == .f32,
+            3 => entry.dtype == .f8_e4m3,
+            else => entry.dtype != .f16 and entry.dtype != .f32 and entry.dtype != .f8_e4m3,
+        }) return error.BadMetadata;
+        const rec_end = std.math.add(usize, rec.data, rec.len) catch return error.Overflow;
         if (rec.len == 0) {
             if (entry.begin != entry.end) return error.BadMetadata;
             if (entry.begin < meta_end or entry.begin > w.size) return error.BadMetadata;
             if (@as(u64, entry.begin) % w.align_bytes != 0) return error.Misaligned;
-        } else if (entry.begin != rec.data or entry.end != rec.data + rec.len) return error.BadMetadata;
-        if (crcOf(map, rec) != rec.crc) {
-            note(why, rec.name, rec.tier, w.id);
-            return error.PayloadCrc;
-        }
+        } else if (entry.begin != rec.data or entry.end != rec_end) return error.BadMetadata;
+        if (crc32c.hash(m[rec.data..][0..rec.len]) != rec.crc)
+            return refuse(why, rec.name, rec.tier, w.id, error.PayloadCrc);
         seen[slot] = true;
         routed += 1;
-        tensors[slot] = .{ .name = index.names.keys()[slot], .shard = w.id, .tier = rec.tier, .entry = entry, .bytes = if (rec.len == 0) &.{} else map[rec.data..][0..rec.len] };
+        rows[slot] = .{
+            .name = idx.names.keys()[slot],
+            .shard = w.id,
+            .tier = rec.tier,
+            .entry = entry,
+            .bytes = if (rec.len == 0) &.{} else m[rec.data..][0..rec.len],
+        };
     }
     if (routed != w.expect) return error.IndexMismatch;
     if (header.count() != routed) return error.BadMetadata;
 }
-
 /// The index document: `metadata` and `weight_map` only, both required, one complete trailing object.
 fn document(c: *Cursor, out: *Index) Refusal!void {
     try c.next();
@@ -458,25 +467,26 @@ fn document(c: *Cursor, out: *Index) Refusal!void {
     if (c.tok != .end_of_document) return error.BadIndex;
     if (out.names.count() == 0) return error.EmptyIndex;
 }
-
 /// The packer's metadata: format and version required, the optional hints checked, unknown keys opaque.
 fn metadata(c: *Cursor, out: *Index) Refusal!void {
     try c.next();
     if (c.tok != .object_begin) return error.BadIndex;
+    const arena = out.arena.allocator();
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    defer seen.deinit(arena);
     var have_format = false;
     var have_version = false;
     while (true) {
         try c.next();
         if (c.tok == .object_end) break;
         const key = text(c.tok) orelse return error.BadIndex;
-        if (std.mem.eql(u8, key, "format")) {
+        const gop = seen.getOrPut(arena, key) catch return error.OutOfMemory;
+        if (gop.found_existing) return error.BadIndex;
+        if (std.mem.eql(u8, key, "format") or std.mem.eql(u8, key, "version")) {
             try c.next();
-            if (!std.mem.eql(u8, text(c.tok) orelse return error.BadIndex, "sioq")) return error.BadIndex;
-            have_format = true;
-        } else if (std.mem.eql(u8, key, "version")) {
-            try c.next();
-            if (!std.mem.eql(u8, text(c.tok) orelse return error.BadIndex, "0.9.0")) return error.BadIndex;
-            have_version = true;
+            const want = if (key[0] == 'f') "sioq" else "0.9.0";
+            if (!std.mem.eql(u8, text(c.tok) orelse return error.BadIndex, want)) return error.BadIndex;
+            if (key[0] == 'f') have_format = true else have_version = true;
         } else if (std.mem.eql(u8, key, "layout_abi")) {
             try c.next();
             const abi = try unsigned(c, u32);
@@ -500,9 +510,11 @@ fn metadata(c: *Cursor, out: *Index) Refusal!void {
         } else try c.skip();
     }
     if (!have_format or !have_version) return error.BadIndex;
+    if (out.layout_abi) |abi| if (out.payload_align_bytes) |raw| {
+        if (raw != 0 and raw < alignDefault(abi).?) return error.Misaligned;
+    };
 }
-
-/// The weight_map: name → `model-00000.sioq`, decoded keys unique, insertion order kept.
+/// The weight_map: name -> `model-00000.sioq`, decoded keys unique, insertion order kept.
 fn weightMap(c: *Cursor, out: *Index) Refusal!void {
     try c.next();
     if (c.tok != .object_begin) return error.BadIndex;
@@ -510,68 +522,54 @@ fn weightMap(c: *Cursor, out: *Index) Refusal!void {
     while (true) {
         try c.next();
         if (c.tok == .object_end) break;
+        if (out.names.count() >= max_names) return error.TooLarge;
         const key = text(c.tok) orelse return error.BadIndex;
         try checkName(key);
         if (std.mem.eql(u8, key, meta_name)) return error.InvalidName;
         if (out.names.contains(key)) return error.DuplicateName;
         try c.next();
-        const id = shardId(text(c.tok) orelse return error.BadIndex) orelse return error.BadShardName;
-        if (out.names.count() >= max_names) return error.TooLarge;
-        out.names.put(arena, arena.dupe(u8, key) catch return error.OutOfMemory, id) catch return error.OutOfMemory;
+        const file = text(c.tok) orelse return error.BadIndex;
+        if (file.len != 16 or !std.mem.startsWith(u8, file, "model-") or
+            !std.mem.endsWith(u8, file, ".sioq")) return error.BadShardName;
+        for (file[6..11]) |d| if (d < '0' or d > '9') return error.BadShardName;
+        const id = std.fmt.parseInt(u32, file[6..11], 10) catch return error.BadShardName;
+        if (id >= max_shards) return error.AbsentShard;
+        const owned = arena.dupe(u8, key) catch return error.OutOfMemory;
+        out.names.put(arena, owned, id) catch return error.OutOfMemory;
     }
 }
-
-/// One JSON number, which must be an unsigned decimal integer literal that fits `T`.
 fn unsigned(c: *Cursor, comptime T: type) Refusal!T {
     const digits = switch (c.tok) {
-        .number => |s| s,
-        .allocated_number => |s| s,
+        .number, .allocated_number => |s| s,
         else => return error.BadIndex,
     };
+    for (digits) |d| if (d < '0' or d > '9') return error.BadIndex;
     return std.fmt.parseInt(T, digits, 10) catch error.BadIndex;
 }
-
 fn text(tok: std.json.Token) ?[]const u8 {
     return switch (tok) {
-        .string => |s| s,
-        .allocated_string => |s| s,
+        .string, .allocated_string => |s| s,
         else => null,
     };
 }
-
 /// A JSON token cursor over the whole index: escaped keys arrive decoded, nesting is capped at 8.
 const Cursor = struct {
     scan: std.json.Scanner,
     tok: std.json.Token = .null,
     arena: Allocator,
-
     fn next(self: *Cursor) Refusal!void {
-        self.tok = self.scan.nextAllocMax(self.arena, .alloc_if_needed, max_json_bytes) catch |e| return switch (e) {
-            error.OutOfMemory => error.OutOfMemory,
-            error.UnexpectedEndOfInput => error.TruncatedIndex,
-            else => error.BadIndex,
-        };
+        self.tok = self.scan.nextAllocMax(self.arena, .alloc_if_needed, max_json_bytes) catch |e|
+            return jsonError(e);
     }
-
     fn skip(self: *Cursor) Refusal!void {
-        self.scan.skipValue() catch |e| return switch (e) {
-            error.OutOfMemory => error.OutOfMemory,
-            error.UnexpectedEndOfInput => error.TruncatedIndex,
-            else => error.BadIndex,
-        };
+        self.scan.skipValue() catch |e| return jsonError(e);
     }
 };
-
-/// Every container nests no deeper than 8, checked on the token stream before any structural parse.
 fn nesting(bytes: []const u8, arena: Allocator) Refusal!void {
     var scan = std.json.Scanner.initCompleteInput(arena, bytes);
     var d: u8 = 0;
     while (true) {
-        const tok = scan.next() catch |e| return switch (e) {
-            error.OutOfMemory => error.OutOfMemory,
-            error.UnexpectedEndOfInput => error.TruncatedIndex,
-            else => error.BadIndex,
-        };
+        const tok = scan.next() catch |e| return jsonError(e);
         switch (tok) {
             .object_begin, .array_begin => {
                 d += 1;
@@ -586,11 +584,10 @@ fn nesting(bytes: []const u8, arena: Allocator) Refusal!void {
         }
     }
 }
-
 /// `bytes` as the wrapper's index; every key is copied into the returned arena, none borrows `bytes`.
 pub fn parseIndex(gpa: Allocator, bytes: []const u8) Refusal!Index {
     if (bytes.len > max_json_bytes) return error.TooLarge;
-    var out: Index = .{ .arena = .init(gpa), .names = .empty, .layout_abi = null, .payload_align_bytes = null, .total_size = null };
+    var out: Index = .{ .arena = .init(gpa), .names = .empty };
     errdefer out.deinit();
     const arena = out.arena.allocator();
     try nesting(bytes, arena);
