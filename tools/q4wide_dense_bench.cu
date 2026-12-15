@@ -3,7 +3,7 @@ nvcc -std=c++20 -O3 -arch=sm_121 --fmad=false --ftz=false --prec-div=true --prec
   -D__CUDA_NO_HALF_OPERATORS__ -D__CUDA_NO_HALF_CONVERSIONS__ -D__CUDA_NO_BFLOAT16_CONVERSIONS__ \
   -D__CUDA_NO_HALF2_OPERATORS__ --expt-relaxed-constexpr -Izig/kernels/cuda tools/q4wide_dense_bench.cu \
   zig/kernels/cuda/{qwen4_projection,q4wide_dense}.cu -o tools/q4wide_dense_bench
-tools/q4wide_dense_bench [packed|check|bf16|mlx4|mlx8|fp8|nvfp4|f16] [rounds]
+tools/q4wide_dense_bench [weighted|packed|check|bf16|mlx4|mlx8|fp8|nvfp4|f16] [rounds]
 */
 #include <chrono>
 #include <cuda_fp16.h>
@@ -24,6 +24,9 @@ using namespace cases;
 #define DECLARE(name) \
     extern "C" __global__ void name(const Word*,const Byte*,const Byte*,const Byte*,Word*,TfWeightOnly,int)
 DECLARE(tf_q4wide_dense);
+DECLARE(tf_q4wide_bf16_64);
+DECLARE(tf_q4wide_bf16_32);
+DECLARE(tf_q4wide_bf16_tiny);
 DECLARE(tf_qwen4_projection);
 DECLARE(tf_qwen4_fast_bf16_k512_m1_n2);
 DECLARE(tf_qwen4_fast_bf16_k512_m16);
@@ -76,11 +79,36 @@ struct Device {
     }
 };
 
-enum Arm { baseline, fast, wide };
-const char* names[] = {"main","fast","wide"};
+// Match cuda_prompt.zig for multi-row calls. M=1 remains a raw-kernel micro.
+static bool sm121;
+static const char* prompt(const Word* x, const Byte* w, const Byte* s, const Byte* b,
+                          Word* y, TfWeightOnly p, int stride, bool use_tiles) {
+    if (use_tiles && sm121 && p.rows > 1 && p.format == 0 && p.group == 64 && p.k%64 == 0) {
+        if (p.n == 1 || p.n == 4) {
+            tf_q4wide_bf16_tiny<<<dim3(1,(p.rows+3)/4),128>>>(x,w,s,b,y,p,stride);
+            return "tf_q4wide_bf16_tiny";
+        }
+        if (p.rows%64 == 0 && ((uintptr_t(x)|uintptr_t(w)) & 15) == 0) {
+            if (p.n == 32) {
+                tf_q4wide_bf16_32<<<dim3(1,p.rows/64),128>>>(x,w,s,b,y,p,stride);
+                return "tf_q4wide_bf16_32";
+            }
+            if (p.n%64 == 0 && p.rows%128 == 0) {
+                tf_q4wide_bf16_64<<<dim3(p.n/64,p.rows/128),256>>>(x,w,s,b,y,p,stride);
+                return "tf_q4wide_bf16_64";
+            }
+        }
+    }
+    tf_q4wide_dense<<<dim3((p.n+31)/32,(p.rows+127)/128),256>>>(x,w,s,b,y,p,stride);
+    return "tf_q4wide_dense";
+}
+
+enum Arm { baseline, fast, wide, parent };
+const char* names[] = {"main","fast","wide","parent"};
 
 struct Job {
     const Data& d;
+    const char* kernel = nullptr;
     Device<Word> x, ref, out;
     Device<Byte> w, s, b;
     explicit Job(const Data& a) : d(a), x(d.x), ref(size_t(d.p.rows)*d.p.n),
@@ -91,9 +119,8 @@ struct Job {
         const auto* weights = w.data+d.offset;
         const auto* scales = s.data ? s.data+d.offset : nullptr;
         const auto* biases = b.data ? b.data+d.offset : nullptr;
-        if (arm == wide) {
-            tf_q4wide_dense<<<dim3((p.n+31)/32,(p.rows+127)/128),256>>>(
-                x.data+d.offset,weights,scales,biases,out.data+1,p,d.stride);
+        if (arm == wide || arm == parent) {
+            kernel = prompt(x.data+d.offset,weights,scales,biases,out.data+1,p,d.stride,arm == wide);
             CUDA(cudaGetLastError());
             return;
         }
@@ -142,6 +169,9 @@ static void parity(const Data& d, bool control) {
     Job job(d);
     job.reset();
     job.launch(baseline);
+    job.launch(parent);
+    job.compare(parent);
+    job.reset();
     job.launch(wide);
     job.compare(wide);
     if (control) {
@@ -192,9 +222,65 @@ static void bench(TfWeightOnly p, int rounds, Device<unsigned>& scratch, int cou
     CUDA(cudaEventDestroy(stop));
 }
 
+// One cold 2048-id Qwen4 35B-A3B-FP8 pass, excluding the single-row head.
+// Measure both kernels against the same main reference and actual call mix.
+static void weighted(int rounds, Device<unsigned>& scratch, int count) {
+    if (!sm121) std::abort();
+    struct Shape { int n, k, calls; };
+    const Shape shapes[] = {
+        {8192,2048,41},{8192,256,81},{4096,2048,30},{2048,4096,40},
+        {2048,512,40},{2048,2048,1},{640,2048,10},{512,2048,100},
+        {256,2048,40},{256,8192,81},{32,2048,60},{4,8192,80},{1,2048,40},
+    };
+    cudaEvent_t start, stop;
+    CUDA(cudaEventCreate(&start));
+    CUDA(cudaEventCreate(&stop));
+    for (int rep = 0; rep < rounds; ++rep) {
+        double totals[2]{}, work = 0;
+        int calls = 0;
+        for (auto shape : shapes) {
+            const auto [n,k,mult] = shape;
+            Data d({2048,n,k,0,64,0,0,0,1},0,normal,0,42+rep);
+            Job job(d);
+            job.launch(baseline);
+            job.launch(parent);
+            job.launch(wide);
+            calls += mult;
+            work += 2.0*2048*n*k*mult;
+            for (int i = 0; i < 2; ++i) {
+                const int idx = i ^ (rep & 1);
+                const Arm arm = idx ? wide : parent;
+                job.reset();
+                evict<<<(count+255)/256,256>>>(scratch.data,count);
+                CUDA(cudaGetLastError());
+                CUDA(cudaDeviceSynchronize());
+                CUDA(cudaEventRecord(start));
+                job.launch(arm);
+                CUDA(cudaEventRecord(stop));
+                CUDA(cudaEventSynchronize(stop));
+                float ms;
+                CUDA(cudaEventElapsedTime(&ms,start,stop));
+                job.compare(arm);
+                if (idx && std::strcmp(job.kernel,"tf_q4wide_dense") == 0) std::abort();
+                totals[idx] += double(ms)*mult;
+                std::printf("rep=%d N=%d K=%d calls=%d %s %s %.6f ms\n",rep,n,k,mult,names[arm],job.kernel,ms);
+            }
+        }
+        if (calls != 644) std::abort();
+        std::printf("weighted rep=%d parent=%.3f ms candidate=%.3f ms speedup=%.3f TF/s=%.3f\n",
+            rep,totals[0],totals[1],totals[0]/totals[1],work/(totals[1]*1e9));
+        std::fflush(stdout);
+    }
+    CUDA(cudaEventDestroy(start));
+    CUDA(cudaEventDestroy(stop));
+}
+
 #include "q4wide_dispatch.cuh"
 
 int main(int argc, char** argv) {
+    cudaDeviceProp prop{};
+    CUDA(cudaGetDeviceProperties(&prop,0));
+    sm121 = prop.major == 12 && prop.minor == 1;
     if (argc == 2 && std::strcmp(argv[1],"packed") == 0) {
         for (int m : {1,15,16,17,127,128,129,512,1024,2048,4096,8192}) packed(m,4);
         return 0;
@@ -203,24 +289,36 @@ int main(int argc, char** argv) {
     int fmt = 0;
     if (argc > 1) while (fmt < 7 && std::strcmp(argv[1],formats[fmt])) ++fmt;
     const int rounds = argc > 2 ? std::atoi(argv[2]) : 2;
-    if (fmt == 7 || rounds < 1 || argc > 3) {
-        std::fprintf(stderr,"usage %s [packed|check|bf16|mlx4|mlx8|fp8|nvfp4|f16] [rounds]\n",argv[0]);
+    const bool mix = argc > 1 && std::strcmp(argv[1],"weighted") == 0;
+    if ((fmt == 7 && !mix) || rounds < 1 || argc > 3) {
+        std::fprintf(stderr,"usage %s [weighted|packed|check|bf16|mlx4|mlx8|fp8|nvfp4|f16] [rounds]\n",argv[0]);
         return 2;
     }
-    cudaDeviceProp prop{};
     cudaFuncAttributes attr{};
     int active;
-    CUDA(cudaGetDeviceProperties(&prop,0));
     CUDA(cudaFuncGetAttributes(&attr,tf_q4wide_dense));
     CUDA(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&active,tf_q4wide_dense,256,0));
     std::printf("%s L2=%d regs=%d shared=%zu local=%zu blocks/SM=%d\n",
         prop.name,prop.l2CacheSize,attr.numRegs,attr.sharedSizeBytes,attr.localSizeBytes,active);
+    if (sm121) {
+#define REPORT(name, threads) do { \
+    CUDA(cudaFuncGetAttributes(&attr,name)); \
+    CUDA(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&active,name,threads,0)); \
+    std::printf(#name " regs=%d shared=%zu local=%zu blocks/SM=%d\n",attr.numRegs,attr.sharedSizeBytes,attr.localSizeBytes,active); \
+    if (active == 0) std::abort(); \
+} while (false)
+        REPORT(tf_q4wide_bf16_64,256);
+        REPORT(tf_q4wide_bf16_32,128);
+        REPORT(tf_q4wide_bf16_tiny,128);
+#undef REPORT
+    }
     sweep(parity);
     std::puts("all format and tail checks passed");
     if (fmt == 6) return 0;
     const int count = std::max(prop.l2CacheSize,1<<20)/2;
     Device<unsigned> scratch(count);
     CUDA(cudaMemset(scratch.data,0,count*sizeof(unsigned)));
+    if (mix) { weighted(rounds,scratch,count); return 0; }
     std::puts("format,M,N,K,round,arm,event_ms,wall_ms,min_bytes,GB10_floor_ms,TFLOPs");
     // PLE key/value at ple_embed_dim=2048 share the QKV shape and add 2048x2048 respectively.
     const int shapes[][2] = {{8192,2048},{4096,2048},{640,2048},{512,2048},{256,2048},{32,2048},
