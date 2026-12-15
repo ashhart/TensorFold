@@ -125,6 +125,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const widths = b.step("test-qwen4-prefill-widths-host", "Existing adapter fixture counts Metal prompt passes and excludes CUDA and verify");
     for ([_]*std.Build.Module{ m, widths_root }) |root| widths.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"Qwen4 lanes:"} })).step);
     b.step("test-qwen4-fast-projection-host", "Source-bound projection models, argmax and fused shared lanes").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "weight-only fast", "weight-only fused", "Qwen4 fused greedy:" } })).step);
+    b.step("test-qwen4-cuda-decode-accept-host", "Sampled MTP drafts keyed as verify draws; strided CUDA row copies with row-by-row bytes").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 MTP sampled drafts:", "Qwen4 row copies:", "Qwen4 GDN: ", "Qwen4 MTP drafter:", "Qwen4 native numeric:" } })).step);
     const mixer_step = b.step("test-qwen4-native-mixers-host", "Actual native mixer bodies under CPU collective instruments");
     mixer_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 GDN native contract", "Qwen4 HC native contract", "Qwen4 rounding bounds", "Qwen4 PLE native contract" } })).step);
     const readahead = b.step("test-qwen4-ple-readahead-host", "Mapped PLE page advice, unchanged staged rows and row lookup bounds without a GPU");

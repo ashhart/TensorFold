@@ -360,7 +360,7 @@ pub fn Ops(comptime G: type) type {
             var col: usize = 0;
             for (matrices) |m| {
                 const y = try o.project(m, x);
-                for (0..x.rows) |r| try o.scratch.backend.copy(out.buffer, out.offset + (r * width + col) * 2, y.buffer, y.offset + r * y.width * 2, y.width * 2);
+                try @import("row_copy.zig").copyRows(o.scratch.backend, out.buffer, out.offset + col * 2, width * 2, y.buffer, y.offset, y.width * 2, y.width * 2, x.rows);
                 col += y.width;
                 try o.scratch.rewind(mark);
             }

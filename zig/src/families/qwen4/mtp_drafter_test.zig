@@ -4,11 +4,11 @@ const t = std.testing;
 const a = t.allocator;
 const L = @import("core").lanes;
 const cfg = @import("config.zig");
-const support = @import("engine_test.zig");
+pub const support = @import("engine_test.zig");
 const lanes = @import("drafted_lanes_test.zig");
-const E = @import("engine.zig").Engine(support.G);
+pub const E = @import("engine.zig").Engine(support.G);
 /// Zero arithmetic makes every draft token 0; this target picks 0 at most positions, so deep chains are accepted.
-const D = struct {
+pub const D = struct {
     rows: usize = 16,
     out: [256]u32 = @splat(0),
     pub const bytes = lanes.D.bytes;
@@ -21,14 +21,14 @@ const D = struct {
         @memcpy(out, d.out[off / 4 ..][0..out.len]);
     }
 };
-const A = @import("lanes_adapter.zig").Adapter(E, D, L);
-const M = @import("mtp_drafter.zig").Drafter(E, A, L);
+pub const A = @import("lanes_adapter.zig").Adapter(E, D, L);
+pub const M = @import("mtp_drafter.zig").Drafter(E, A, L);
 
-const Pack = struct {
+pub const Pack = struct {
     tmp: t.TmpDir,
     mem: std.heap.ArenaAllocator,
     path: []const u8,
-    fn open(fields: []const u8, mtp: bool) !Pack {
+    pub fn open(fields: []const u8, mtp: bool) !Pack {
         return openWith(fields, mtp, &.{});
     }
     /// `swaps`: fixture key texts, each present once, replaced (the device's stream count and context).
@@ -49,7 +49,7 @@ const Pack = struct {
         try @import("reader_fixture.zig").writeRouted(tmp.dir, t.io, mem.allocator(), &c, mtp);
         return .{ .tmp = tmp, .mem = mem, .path = try std.fmt.allocPrint(mem.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path}) };
     }
-    fn close(k: *Pack) void {
+    pub fn close(k: *Pack) void {
         k.tmp.cleanup();
         k.mem.deinit();
     }

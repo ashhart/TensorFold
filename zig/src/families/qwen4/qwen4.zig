@@ -186,6 +186,8 @@ test {
     _ = @import("../../../tests/qwen4/gdn_fast_cut_test.zig");
     _ = @import("prefill_invariant.zig");
     _ = @import("gdn_copy_test.zig");
+    _ = @import("row_copy.zig");
+    _ = @import("mtp_sampled_test.zig");
     _ = @import("qsa_scores_contract.zig");
     _ = @import("qsa_paged_layout.zig");
     _ = @import("qsa_select_contract.zig");

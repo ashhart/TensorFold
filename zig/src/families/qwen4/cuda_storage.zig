@@ -51,6 +51,16 @@ pub fn Backend(comptime cuda: type) type {
             if (n == 0) return;
             try self.driver.check(self.driver.api.cuMemcpyDtoDAsync_v2(try to.at(to_offset), try from.at(from_offset), n, self.stream.handle), "qwen4 state copy");
         }
+        /// `rows` rows of `width` bytes, each side's rows its pitch apart, as one queued 2D copy on the stream.
+        pub fn copyRows(self: *Self, to: Buffer, to_offset: usize, to_pitch: usize, from: Buffer, from_offset: usize, from_pitch: usize, width: usize, rows: usize) !void {
+            try self.enter();
+            if (self.stream.d != self.driver or to.d != self.driver or from.d != self.driver) return error.Qwen4DeviceContext;
+            const row_copy = @import("row_copy.zig");
+            if (try row_copy.end(to_offset, to_pitch, width, rows) > to.len or try row_copy.end(from_offset, from_pitch, width, rows) > from.len) return error.Qwen4StateRange;
+            if (rows == 0 or width == 0) return;
+            const p: cuda.abi.Memcpy2D = .{ .src = try from.at(from_offset), .src_pitch = from_pitch, .dst = try to.at(to_offset), .dst_pitch = to_pitch, .width = width, .height = rows };
+            try self.driver.check(self.driver.api.cuMemcpy2DAsync_v2(&p, self.stream.handle), "qwen4 state row copy");
+        }
         pub fn upload(self: *Self, bytes: []const u8) !Buffer {
             try self.enter();
             if (self.stream.d != self.driver) return error.Qwen4DeviceContext;

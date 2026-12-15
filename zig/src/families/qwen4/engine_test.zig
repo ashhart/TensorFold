@@ -54,6 +54,13 @@ pub const B = struct {
         b.copies += 1;
         @memcpy(to[to_off..][0..n], from[from_off..][0..n]);
     }
+    /// CUDA storage's strided rows: one queued copy, as cuMemcpy2DAsync takes them.
+    pub fn copyRows(b: *B, to: Buffer, to_off: usize, to_pitch: usize, from: Buffer, from_off: usize, from_pitch: usize, n: usize, rows: usize) !void {
+        b.copies += 1;
+        const row_copy = @import("row_copy.zig");
+        if (try row_copy.end(to_off, to_pitch, n, rows) > to.len or try row_copy.end(from_off, from_pitch, n, rows) > from.len) return error.Qwen4StateRange;
+        for (0..rows) |r| @memcpy(to[to_off + r * to_pitch ..][0..n], from[from_off + r * from_pitch ..][0..n]);
+    }
     pub fn read(b: *B, from: Buffer, off: usize, out: []u8) !void {
         b.reads += 1;
         @memcpy(out, from[off..][0..out.len]);

@@ -41,10 +41,12 @@ pub fn saveConv(backend: anytype, p: Params, dest: anytype, projection: anytype,
     const input_stride = z.projection / p.rows;
     const stride = if (p.row_stride == 0) z.conv_state else p.row_stride;
     if (dest.len < try extent(p, z.conv_state) or projection.len < z.projection or prior.len < z.conv_state) return error.Qwen4GdnBuffer;
-    for (0..p.rows) |r| for (0..3) |tap| {
-        const at = r + tap + 1;
-        if (at < 3) try backend.copy(dest.buffer, dest.offset + r * stride + tap * width, prior.buffer, prior.offset + at * width, width) else try backend.copy(dest.buffer, dest.offset + r * stride + tap * width, projection.buffer, projection.offset + (at - 3) * input_stride, width);
-    };
+    // Tap t of row r: prior column r + t + 1 below 3, else projection row r + t - 2, so rows from 2 - t are strided.
+    for (0..3) |tap| {
+        const first = @min(2 - tap, p.rows);
+        for (0..first) |r| try backend.copy(dest.buffer, dest.offset + r * stride + tap * width, prior.buffer, prior.offset + (r + tap + 1) * width, width);
+        if (p.rows > first) try @import("row_copy.zig").copyRows(backend, dest.buffer, dest.offset + first * stride + tap * width, stride, projection.buffer, projection.offset + (first + tap - 2) * input_stride, input_stride, width, p.rows - first);
+    }
 }
 fn overlaps(a: wo.Range, b: wo.Range) bool {
     if (a.len == 0 or b.len == 0) return false;
